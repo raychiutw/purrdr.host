@@ -45,6 +45,7 @@ pub async fn run_service(arguments: &[String]) -> ExitCode {
     // 安裝好的那份才會自動更新(開發中直接執行的不會)。
     let _auto_update = crate::auto_update::spawn_for_installed_service(herdr_socket, service.plugin_updater());
     startup_delay_for_tests().await;
+    panic_for_tests();
     let termination = tokio::select! {
         reason = signals.wait() => crate::shutdown::Termination::Signal(reason),
         () = service.wait() => crate::shutdown::Termination::ListenerEnded,
@@ -76,3 +77,14 @@ async fn startup_delay_for_tests() {
 
 #[cfg(not(debug_assertions))]
 async fn startup_delay_for_tests() {}
+
+/// 測試用:`PURRDR_TEST_PANIC=1` 在背景執行緒觸發 panic,驗證 panic 會寫進 log 檔(只有 debug 建置認得)。
+#[cfg(debug_assertions)]
+fn panic_for_tests() {
+    if std::env::var_os("PURRDR_TEST_PANIC").is_some() {
+        std::thread::spawn(|| panic!("PURRDR_TEST_PANIC"));
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn panic_for_tests() {}
