@@ -356,3 +356,32 @@ mod real_process {
         assert!(text.contains(&format!("pid {killed_pid}")), "{text}");
     }
 }
+
+/// 跨平台(含 Windows):panic 要寫進 log 檔,不只 stderr(#114)。
+mod panic_log {
+    use super::*;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_panic_is_written_to_the_log_file() {
+        let state = TempDirectory::new("unclean-panic");
+        let mut child = Command::new(env!("CARGO_BIN_EXE_purrdr-host-service"))
+            .args(["--port", "0", "--state-dir"])
+            .arg(&state.0)
+            .env("HERDR_SOCKET_PATH", "purrdr-unclean-missing-socket")
+            .env("PURRDR_TEST_PANIC", "1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !log_text(&state.0).contains("panic:") {
+            assert!(Instant::now() < deadline, "log 裡等不到 panic:\n{}", log_text(&state.0));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        child.kill().ok();
+        child.wait().ok();
+        assert!(log_text(&state.0).contains("PURRDR_TEST_PANIC"));
+    }
+}
