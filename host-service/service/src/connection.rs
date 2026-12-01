@@ -110,6 +110,8 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         subscriptions: HashMap::new(),
         accepted_subscription: None,
         files: context.files.clone(),
+        host_id: context.host_id.clone(),
+        journal: context.journal.clone(),
         file_cache: Arc::new(std::sync::Mutex::new(FileAccessCache::default())),
         file_pacing: RequestPacing::default(),
         file_snapshot: None,
@@ -129,6 +131,7 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         transcript_environment: context.transcripts.clone(),
         files: context.files.clone(),
         host_id: context.host_id.clone(),
+        journal: context.journal.clone(),
         push: context.push.clone(),
         service_management: context.service_management.clone(),
         devices: context.devices.clone(),
@@ -336,6 +339,7 @@ fn is_ordered(message: &ClientMessage) -> bool {
             | ClientMessage::TranscriptSubagent(_)
             | ClientMessage::TranscriptWorkflow(_)
             | ClientMessage::TranscriptDelegation(_)
+            | ClientMessage::JournalRead(_)
             | ClientMessage::EventsSubscribe(_)
             | ClientMessage::EventsUnsubscribe(_)
             | ClientMessage::FileStat(_)
@@ -448,6 +452,7 @@ struct SharedHandlers {
     transcript_environment: TranscriptEnvironment,
     files: FileAccessEnvironment,
     host_id: Option<String>,
+    journal: Option<crate::event_journal::EventJournal>,
     push: PushPlugin,
     service_management: Option<ServiceManagement>,
     devices: DeviceStore,
@@ -479,6 +484,8 @@ struct ClientConnection {
     /// herdr 剛接受、等訂閱結果送出後才開始轉送的訂閱。
     accepted_subscription: Option<(String, HerdrSubscription)>,
     files: FileAccessEnvironment,
+    host_id: Option<String>,
+    journal: Option<crate::event_journal::EventJournal>,
     /// 主機取檔：對話紀錄裡 Agent 寫出的路徑與版本快取(在 blocking 執行緒用)。
     file_cache: Arc<std::sync::Mutex<FileAccessCache>>,
     file_pacing: RequestPacing,
@@ -612,6 +619,7 @@ impl SharedHandlers {
             | ClientMessage::TranscriptSubagent(_)
             | ClientMessage::TranscriptWorkflow(_)
             | ClientMessage::TranscriptDelegation(_)
+            | ClientMessage::JournalRead(_)
             | ClientMessage::EventsSubscribe(_)
             | ClientMessage::EventsUnsubscribe(_)
             | ClientMessage::PaneTerminalOpen(_)
@@ -651,6 +659,10 @@ impl ClientConnection {
             ClientMessage::TranscriptSubagent(request) => self.transcripts.subagent(request).await,
             ClientMessage::TranscriptWorkflow(request) => self.transcripts.workflow(request).await,
             ClientMessage::TranscriptDelegation(request) => self.transcripts.delegation(request).await,
+            ClientMessage::JournalRead(request) => {
+                let readable = self.transcripts.is_readable(&request.path);
+                crate::event_journal::respond(self.journal.clone(), self.host_id.clone(), readable, request).await
+            }
             ClientMessage::EventsSubscribe(request) => self.events_subscribe(request).await,
             ClientMessage::EventsUnsubscribe(request) => {
                 if let Some(forwarding) = self.subscriptions.remove(&request.stream_id) {
@@ -1463,6 +1475,7 @@ impl SharedHandlers {
             read_only,
             home_directory: self.files.home.as_ref().map(|home| home.to_string_lossy().into_owned()),
             host_id: self.host_id.clone(),
+            journal_id: self.journal.as_ref().map(|journal| journal.journal_id().to_owned()),
         })
     }
 

@@ -24,10 +24,10 @@ use serde_json::Value;
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
+use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::header::AUTHORIZATION;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 static NEXT_SOCKET: AtomicU32 = AtomicU32::new(0);
 
@@ -304,9 +304,36 @@ fn listen(socket: &HerdrSocket, shared: Arc<FakeHerdrState>) {
     });
 }
 
+/// 協定測試的位元組通道：直連的 TCP 或橋接程序的 stdio。
+pub trait ByteStream: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> ByteStream for T {}
+
+/// `PURRDR_TEST_TRANSPORT=bridge` 時，協定測試改經主機橋接連線(raychiutw/purrdr.host#119)。
+pub fn connects_through_bridge() -> bool {
+    std::env::var("PURRDR_TEST_TRANSPORT").is_ok_and(|transport| transport == "bridge")
+}
+
+/// 執行 `purrdr-host-service bridge <arguments>`,stdin／stdout 接成一條位元組通道。
+pub fn spawn_bridge(arguments: &[&str]) -> (tokio::process::Child, Box<dyn ByteStream>) {
+    let mut bridge = tokio::process::Command::new(env!("CARGO_BIN_EXE_purrdr-host-service"))
+        .arg("bridge")
+        .args(arguments)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("啟動橋接");
+    let output = bridge.stdout.take().unwrap();
+    let input = bridge.stdin.take().unwrap();
+    (bridge, Box::new(tokio::io::join(output, input)))
+}
+
 /// 以真正的 WebSocket client 連上主機服務。
 pub struct TestClient {
-    stream: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    stream: WebSocketStream<Box<dyn ByteStream>>,
+    /// 經橋接連線時的橋接程序;drop 時一併結束。
+    pub bridge: Option<tokio::process::Child>,
 }
 
 impl TestClient {
@@ -317,12 +344,33 @@ impl TestClient {
 
     /// `device_token` 為 None 時不帶 Authorization。
     pub async fn connect_with_token(service: &TestHostService, device_token: Option<&str>) -> TestClient {
+        if connects_through_bridge() {
+            return TestClient::connect_through_bridge(service, device_token).await;
+        }
+        let tcp = TcpStream::connect(service.local_addr()).await.expect("連上主機服務");
+        TestClient::handshake(service, device_token, Box::new(tcp), None).await
+    }
+
+    /// 經 `purrdr-host-service bridge --port <埠>` 連線，上面照跑 WebSocket。
+    pub async fn connect_through_bridge(service: &TestHostService, device_token: Option<&str>) -> TestClient {
+        let port = service.local_addr().port().to_string();
+        let (bridge, byte_stream) = spawn_bridge(&["--port", &port]);
+        TestClient::handshake(service, device_token, byte_stream, Some(bridge)).await
+    }
+
+    /// 在已接上的位元組通道上完成 WebSocket 升級。
+    pub async fn handshake(
+        service: &TestHostService,
+        device_token: Option<&str>,
+        byte_stream: Box<dyn ByteStream>,
+        bridge: Option<tokio::process::Child>,
+    ) -> TestClient {
         let mut request = format!("ws://{}/v1/ws", service.local_addr()).into_client_request().unwrap();
         if let Some(device_token) = device_token {
             request.headers_mut().insert(AUTHORIZATION, format!("Bearer {device_token}").parse().unwrap());
         }
-        let (stream, _) = tokio_tungstenite::connect_async(request).await.expect("連上主機服務");
-        TestClient { stream }
+        let (stream, _) = tokio_tungstenite::client_async(request, byte_stream).await.expect("連上主機服務");
+        TestClient { stream, bridge }
     }
 
     /// 等到主機服務關閉連線，回傳 close code 與原因。
