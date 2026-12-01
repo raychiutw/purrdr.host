@@ -36,6 +36,18 @@ pub fn reserved_port() -> u16 {
     }
 }
 
+/// 在 `port` 開始聽;被占用時最多等 3 秒。
+fn bind_with_retry(port: u16) -> TcpListener {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        match TcpListener::bind(("127.0.0.1", port)) {
+            Ok(listener) => return listener,
+            Err(error) if std::time::Instant::now() >= deadline => panic!("假主機服務的埠被占用：{port}: {error}"),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+        }
+    }
+}
+
 pub const FQDN: &str = "studio.tail1234.ts.net";
 pub const LAUNCH_AGENT_LABEL: &str = "com.raychiu.purrdr.host-service";
 pub const SYSTEMD_UNIT: &str = "purrdr-host-service.service";
@@ -289,7 +301,9 @@ impl FakeSystem {
         }
         std::fs::write(marker_file, marker.to_string()).unwrap();
         if let Some(port) = self.service_port {
-            self.service_listener = Some(TcpListener::bind(("127.0.0.1", port)).expect("假主機服務的埠被占用"));
+            // 重啟取代仍在聽的舊程序;剛關掉的埠可能短暫還不能 bind,稍等重試。
+            self.service_listener = None;
+            self.service_listener = Some(bind_with_retry(port));
         }
     }
 

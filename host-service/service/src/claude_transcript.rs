@@ -1244,7 +1244,7 @@ fn grapheme_prefix(text: &str, limit: usize) -> &str {
 }
 
 /// 超過 `limit` 個字時截斷並加上「…」。
-fn truncated(text: &str, limit: usize) -> String {
+pub(crate) fn truncated(text: &str, limit: usize) -> String {
     if grapheme_count(text) > limit {
         format!("{}…", grapheme_prefix(text, limit))
     } else {

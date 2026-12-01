@@ -681,11 +681,23 @@ impl SharedHandlers {
                 structure_operations::agent_start(&self.herdr, request, &self.transcript_environment, &self.files.state_directory).await
             }
             ClientMessage::HostServiceStatus(request) => remote_management::status(self.service_management.clone(), request.request_id).await,
-            ClientMessage::HostServiceUpdate(request) => remote_management::update(self.service_management.clone(), request.request_id).await,
+            ClientMessage::HostServiceUpdate(request) => {
+                // herdr 連不上時當作沒有 Agent 在工作(同背景自動更新)。
+                let agents_working = || async {
+                    self.agent_state
+                        .snapshot()
+                        .await
+                        .is_ok_and(|result| crate::agent_activity::snapshot_has_working_agent(&result))
+                };
+                remote_management::update(self.service_management.clone(), request.request_id, agents_working).await
+            }
             ClientMessage::HostServiceSetAutoUpdate(request) => {
                 remote_management::set_auto_update(self.service_management.clone(), request.request_id, request.enabled).await
             }
             ClientMessage::DevicesList(request) => self.devices_list(request.request_id, device).await,
+            ClientMessage::JournalStatus(request) => crate::event_journal::status(self.journal.clone(), request).await,
+            ClientMessage::JournalSetRetention(request) => crate::event_journal::set_retention(self.journal.clone(), request).await,
+            ClientMessage::JournalClear(request) => crate::event_journal::clear(self.journal.clone(), request).await,
             ClientMessage::DevicesRevoke(request) => self.devices_revoke(request.request_id, request.device_id, device).await,
             ClientMessage::Hello(_)
             | ClientMessage::TranscriptLocate(_)
@@ -1553,7 +1565,7 @@ impl SharedHandlers {
             read_only,
             home_directory: self.files.home.as_ref().map(|home| home.to_string_lossy().into_owned()),
             host_id: self.host_id.clone(),
-            journal_id: self.journal.as_ref().map(|journal| journal.journal_id().to_owned()),
+            journal_id: self.journal.as_ref().and_then(|journal| journal.journal_id()),
         })
     }
 

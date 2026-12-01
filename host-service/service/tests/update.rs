@@ -260,6 +260,58 @@ fn new_version_that_does_not_start_is_rolled_back() {
     }
 }
 
+/// 只放 `files` 的 0.5.1 Release(`files` 是下載路徑底下的檔名與內容)。
+fn publish_files(server: &FakeReleaseServer, files: &[(&str, Vec<u8>)]) {
+    server.put("releases/latest", br#"{"tag_name":"host-service-v0.5.1"}"#.to_vec());
+    for (name, contents) in files {
+        server.put(&format!("releases/download/host-service-v0.5.1/{name}"), contents.clone());
+    }
+}
+
+type PrepareRelease = Box<dyn Fn(&FakeReleaseServer)>;
+
+#[test]
+fn a_failure_at_download_verify_or_start_leaves_the_old_version_serving() {
+    for platform in PLATFORMS {
+        let asset = install_support::release::asset_name(platform);
+        let corrupt_archive = b"not an archive".to_vec();
+        let corrupt_checksums = format!("{}  {asset}\n", sha256_hex(&corrupt_archive)).into_bytes();
+        let failing_steps: [(&str, PrepareRelease); 3] = [
+            (
+                "壓縮檔下載不到",
+                Box::new(move |server: &FakeReleaseServer| publish_files(server, &[("SHA256SUMS", b"".to_vec())])),
+            ),
+            (
+                "壓縮檔解不開",
+                Box::new(move |server: &FakeReleaseServer| {
+                    publish_files(server, &[("SHA256SUMS", corrupt_checksums.clone()), (asset.as_str(), corrupt_archive.clone())])
+                }),
+            ),
+            (
+                "新版起不來",
+                Box::new(move |server: &FakeReleaseServer| publish(server, platform, "0.5.1", "broken")),
+            ),
+        ];
+        for (step, prepare_release) in failing_steps {
+            let mut installed = InstalledHost::new(platform);
+            let server = FakeReleaseServer::start();
+            prepare_release(&server);
+            let mut updater = installed.updater(&server);
+
+            assert!(updater.apply().is_err(), "{platform:?} {step}");
+
+            for name in executable_names(platform) {
+                assert!(
+                    installed.installed_executable(name).starts_with("fake-host-service 0.5.0 "),
+                    "{platform:?} {step} {name}"
+                );
+            }
+            assert!(is_listening(installed.port), "{platform:?} {step}:舊版要繼續服務");
+            assert_eq!(updater.check().unwrap().installed, Some(version(INSTALLED)), "{platform:?} {step}");
+        }
+    }
+}
+
 #[test]
 fn unreachable_release_server_is_a_network_error_and_changes_nothing() {
     for platform in PLATFORMS {

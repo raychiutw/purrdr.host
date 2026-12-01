@@ -310,3 +310,231 @@ async fn turning_the_journal_off_removes_it_hides_the_journal_id_and_refuses_rea
     assert_eq!(refused["code"], "journal_disabled", "{refused}");
     assert!(!fixture.journal_folder().exists());
 }
+
+/// 已握手的連線送一個請求。
+async fn request_once(fixture: &Fixture, message: Value) -> Value {
+    let (mut client, _) = fixture.located_client().await;
+    client.request(message).await
+}
+
+async fn journal_status(fixture: &Fixture) -> Value {
+    request_once(fixture, json!({"type": "journal.status", "request_id": "s1"})).await
+}
+
+async fn set_retention(fixture: &Fixture, retention: &str) -> Value {
+    request_once(fixture, json!({"type": "journal.set_retention", "request_id": "s2", "retention": retention})).await
+}
+
+#[tokio::test]
+async fn status_reports_30_days_by_default_with_the_journal_id_usage_and_a_2_gib_capacity() {
+    let fixture = Fixture::start().await;
+    fixture.write_transcript(&[user_line("u1", "第一句")]);
+    let first = fixture.read(None).await;
+
+    let status = journal_status(&fixture).await;
+
+    assert_eq!(status["type"], "journal.status.result", "{status}");
+    assert_eq!(status["journal"]["retention"], "days_30");
+    assert_eq!(status["journal"]["journal_id"], first["journal_id"]);
+    assert!(status["journal"]["used_bytes"].as_i64().is_some_and(|used| used > 0), "{status}");
+    assert_eq!(status["journal"]["capacity_bytes"], 2_i64 << 30);
+}
+
+#[tokio::test]
+async fn retention_can_be_set_to_7_or_90_days_or_forever_and_survives_a_restart() {
+    let mut fixture = Fixture::start().await;
+    fixture.write_transcript(&[user_line("u1", "第一句")]);
+    let journal_id = journal_status(&fixture).await["journal"]["journal_id"].clone();
+
+    for retention in ["days_7", "days_90", "forever"] {
+        let changed = set_retention(&fixture, retention).await;
+        fixture.restart().await;
+        let status = journal_status(&fixture).await;
+
+        assert_eq!(changed["type"], "journal.set_retention.result", "{changed}");
+        assert_eq!(changed["journal"]["retention"], retention);
+        assert_eq!(status["journal"]["retention"], retention, "{status}");
+        assert_eq!(status["journal"]["journal_id"], journal_id);
+    }
+}
+
+#[tokio::test]
+async fn setting_retention_off_turns_the_journal_off_and_turning_it_back_on_starts_a_new_journal() {
+    let mut fixture = Fixture::start().await;
+    fixture.write_transcript(&[user_line("u1", "第一句")]);
+    let before = fixture.read(None).await;
+
+    let turned_off = set_retention(&fixture, "off").await;
+    let folder_removed = !fixture.journal_folder().exists();
+    let (mut client, welcome) = fixture.located_client().await;
+    let refused = read_journal(&mut client, &fixture.transcript_path(), None).await;
+    fixture.restart().await;
+    let status_after_restart = journal_status(&fixture).await;
+    let turned_on = set_retention(&fixture, "days_30").await;
+    let reread = fixture.read(Some(position(&before, 1))).await;
+
+    assert_eq!(turned_off["journal"]["retention"], "off", "{turned_off}");
+    assert!(turned_off["journal"].get("journal_id").is_none(), "{turned_off}");
+    assert_eq!(turned_off["journal"]["used_bytes"], 0);
+    assert!(folder_removed);
+    assert!(welcome.get("journal_id").is_none(), "{welcome}");
+    assert_eq!(refused["code"], "journal_disabled", "{refused}");
+    assert_eq!(status_after_restart["journal"]["retention"], "off", "{status_after_restart}");
+    assert_ne!(turned_on["journal"]["journal_id"], before["journal_id"], "{turned_on}");
+    assert_eq!(reread["journal_id"], turned_on["journal"]["journal_id"]);
+    assert_eq!(reread["reset"], true, "{reread}");
+    assert_eq!(summary(&reread), vec![event(1, "message", "u1", "第一句")]);
+}
+
+#[tokio::test]
+async fn clearing_removes_the_events_and_gives_the_journal_a_new_id() {
+    let fixture = Fixture::start().await;
+    fixture.write_transcript(&[user_line("u1", "第一句"), assistant_line("a1", "第二句")]);
+    let before = fixture.read(None).await;
+    let used_before = journal_status(&fixture).await["journal"]["used_bytes"].as_i64().unwrap();
+
+    let cleared = request_once(&fixture, json!({"type": "journal.clear", "request_id": "c1"})).await;
+    let (_, welcome) = fixture.located_client().await;
+    let reread = fixture.read(Some(position(&before, 2))).await;
+
+    assert_eq!(cleared["type"], "journal.clear.result", "{cleared}");
+    assert_ne!(cleared["journal"]["journal_id"], before["journal_id"]);
+    assert!(cleared["journal"]["used_bytes"].as_i64().unwrap() < used_before, "{cleared}");
+    assert_eq!(welcome["journal_id"], cleared["journal"]["journal_id"]);
+    assert_eq!(reread["reset"], true, "{reread}");
+    assert_eq!(summary(&reread), vec![event(1, "message", "u1", "第一句"), event(2, "message", "a1", "第二句")]);
+}
+
+#[tokio::test]
+async fn a_read_only_device_cannot_change_retention_or_clear_the_journal() {
+    let fixture = Fixture::start().await;
+    let service = fixture.service.as_ref().unwrap();
+    let read_only = service.pair_device("借出的 iPad", true);
+    let mut client = TestClient::connect_with_token(service, Some(&read_only.device_token)).await;
+    client.request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1})).await;
+
+    let retention = client
+        .request(json!({"type": "journal.set_retention", "request_id": "w1", "retention": "off"}))
+        .await;
+    let clear = client.request(json!({"type": "journal.clear", "request_id": "w2"})).await;
+    let status = client.request(json!({"type": "journal.status", "request_id": "w3"})).await;
+
+    assert_eq!(retention["code"], "read_only_device", "{retention}");
+    assert_eq!(clear["code"], "read_only_device", "{clear}");
+    assert_eq!(status["journal"]["retention"], "days_30", "{status}");
+}
+
+/// 把日誌資料夾裡每段對話的最後寫入時間改成 `days` 天前。
+fn age_conversations(fixture: &Fixture, days: u64) {
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 24 * 60 * 60);
+    for entry in std::fs::read_dir(fixture.journal_folder()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|extension| extension == "jsonl") {
+            std::fs::File::options().write(true).open(&path).unwrap().set_modified(long_ago).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn conversations_idle_past_the_retention_are_removed_and_old_positions_reread_from_the_first_kept_event() {
+    let mut fixture = Fixture::start().await;
+    fixture.write_transcript(&[user_line("u1", "第一句")]);
+    let before = fixture.read(None).await;
+    age_conversations(&fixture, 31);
+
+    fixture.restart().await;
+    let status = journal_status(&fixture).await;
+    let reread = fixture.read(Some(position(&before, 1))).await;
+
+    assert_eq!(reread["journal_id"], before["journal_id"]);
+    assert!(status["journal"]["used_bytes"].as_i64().unwrap() < 200, "{status}");
+    assert_eq!(reread["reset"], true, "{reread}");
+    assert_eq!(summary(&reread), vec![event(2, "message", "u1", "第一句")]);
+}
+
+#[tokio::test]
+async fn shortening_the_retention_removes_older_conversations_at_once_and_forever_keeps_them() {
+    let fixture = Fixture::start().await;
+    fixture.write_transcript(&[user_line("u1", "第一句")]);
+    fixture.read(None).await;
+    age_conversations(&fixture, 400);
+    let used_before = journal_status(&fixture).await["journal"]["used_bytes"].as_i64().unwrap();
+
+    let kept = set_retention(&fixture, "forever").await;
+    let shortened = set_retention(&fixture, "days_7").await;
+
+    assert_eq!(kept["journal"]["used_bytes"], used_before, "{kept}");
+    assert!(shortened["journal"]["used_bytes"].as_i64().unwrap() < used_before, "{shortened}");
+}
+
+#[tokio::test]
+async fn going_over_the_capacity_removes_the_conversation_written_longest_ago() {
+    let mut fixture = Fixture::start().await;
+    std::fs::write(fixture.state.path().join("journal-settings.json"), r#"{"capacity_bytes": 1500}"#).unwrap();
+    fixture.restart().await;
+    let filler = "內容".repeat(150);
+    fixture.write_transcript(&[user_line("u1", &filler)]);
+    let main_conversation = fixture.read(None).await;
+    age_conversations(&fixture, 1);
+    let subagent = fixture.transcript_path().with_extension("").join("subagents").join("agent-a1.jsonl");
+    std::fs::create_dir_all(subagent.parent().unwrap()).unwrap();
+    std::fs::write(&subagent, format!("{}\n", user_line("s1", &filler))).unwrap();
+
+    let (mut client, _) = fixture.located_client().await;
+    let subagent_read = read_journal(&mut client, &subagent, None).await;
+    let status = client.request(json!({"type": "journal.status", "request_id": "s1"})).await;
+    let main_reread = read_journal(&mut client, &fixture.transcript_path(), Some(position(&main_conversation, 1))).await;
+
+    assert_eq!(status["journal"]["capacity_bytes"], 1500, "{status}");
+    assert!(status["journal"]["used_bytes"].as_i64().unwrap() <= 1500, "{status}");
+    assert_eq!(summary(&subagent_read).len(), 1, "{subagent_read}");
+    assert_eq!(main_reread["reset"], true, "{main_reread}");
+}
+
+#[tokio::test]
+async fn known_secret_patterns_are_masked_before_they_reach_the_journal() {
+    let fixture = Fixture::start().await;
+    let anthropic_key = format!("sk-ant-api03-{}", "A1b2C3d4".repeat(6));
+    let github_token = format!("ghp_{}", "x9Y8z7W6".repeat(5));
+    let aws_key = "AKIAIOSFODNN7EXAMPLE";
+    let private_key = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----";
+    let text = format!("金鑰 {anthropic_key} 與 {github_token}、{aws_key}\n{private_key}\n用 sk-learn 跑 task-runner");
+    fixture.write_transcript(&[user_line("u1", &text)]);
+
+    let result = fixture.read(None).await;
+    let stored: String = std::fs::read_dir(fixture.journal_folder())
+        .unwrap()
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect();
+
+    let returned = &summary(&result)[0].3;
+    for secret in [anthropic_key.as_str(), github_token.as_str(), aws_key, "b3BlbnNzaC1rZXktdjEAAAAA"] {
+        assert!(!returned.contains(secret), "{returned}");
+        assert!(!stored.contains(secret), "{stored}");
+    }
+    assert!(returned.starts_with("金鑰 [REDACTED] 與 [REDACTED]、[REDACTED]\n[REDACTED]\n"), "{returned}");
+    assert!(returned.ends_with("用 sk-learn 跑 task-runner"), "{returned}");
+}
+
+#[tokio::test]
+async fn tool_output_is_stored_only_as_a_bounded_excerpt() {
+    let fixture = Fixture::start().await;
+    let long_output = "輸出行\n".repeat(3_000);
+    let tool_result = json!({"type": "user", "uuid": "t1", "timestamp": "2026-12-01T08:00:02.000Z", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call1", "content": long_output}]}}).to_string();
+    let shell_output = user_line("b1", &format!("<bash-stdout>{long_output}</bash-stdout><bash-stderr></bash-stderr>"));
+    fixture.write_transcript(&[tool_result, shell_output]);
+
+    let result = fixture.read(None).await;
+
+    let messages: Vec<Value> = result["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| serde_json::from_str(event["message"].as_str().unwrap()).unwrap())
+        .collect();
+    let tool_text = messages[0]["parts"][0]["text"].as_str().unwrap();
+    let shell_part = &messages[1]["parts"][0];
+    assert!(tool_text.chars().count() <= 4_001, "{}", tool_text.chars().count());
+    assert!(shell_part["stdout"].as_str().unwrap().chars().count() <= 4_001, "{shell_part}");
+    assert_eq!(shell_part["isTruncated"], true, "{shell_part}");
+}
