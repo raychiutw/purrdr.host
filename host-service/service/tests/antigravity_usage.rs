@@ -88,7 +88,10 @@ fn wrapper_saves_only_the_fields_it_uses() {
     let home = tempfile::tempdir().unwrap();
     let resets = now() + 500_000;
 
-    let run = run_wrapper(home.path(), &status_line_input(resets).to_string());
+    // 期望值取自同一份輸入：重算會用到下一秒的 now()。
+    let input = status_line_input(resets);
+
+    let run = run_wrapper(home.path(), &input.to_string());
 
     assert_eq!(run.code, Some(0));
     assert_eq!(run.stdout, "", "沒有原本的 status line 就不輸出");
@@ -99,10 +102,10 @@ fn wrapper_saves_only_the_fields_it_uses() {
         json!({
             "model": {"id": "Gemini 4 Argon (Medium)", "display_name": "Gemini 4 Argon (Medium)"},
             "quota": {
-                "gemini-5h": status_line_input(resets)["quota"]["gemini-5h"],
+                "gemini-5h": input["quota"]["gemini-5h"],
                 "gemini-weekly": {"remaining_fraction": 0.9378, "reset_time": rfc3339(resets), "reset_in_seconds": 560580},
                 "3p-5h": {"remaining_fraction": 0.5, "disabled": true},
-                "3p-weekly": status_line_input(resets)["quota"]["3p-weekly"]
+                "3p-weekly": input["quota"]["3p-weekly"]
             }
         })
     );
