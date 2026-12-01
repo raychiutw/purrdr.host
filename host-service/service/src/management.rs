@@ -186,7 +186,7 @@ fn revoke(state_directory: &Path, device_id: &str, now: SystemTime) -> Result<St
                 now,
             );
             Ok(format!(
-                "Revoked {} ({}). Its open connections close on their next message.\n",
+                "Revoked {} ({}). Its open connections close within 15 seconds.\n",
                 device.device_id, device.name
             ))
         }

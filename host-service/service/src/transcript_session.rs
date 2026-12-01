@@ -4,7 +4,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use tokio::sync::mpsc::Sender;
 use tokio::task::JoinHandle;
 
 use crate::connection::error;
@@ -14,6 +13,7 @@ use crate::protocol::{
     TranscriptPreview, TranscriptPreviews, TranscriptPreviewsResult, TranscriptRecord, TranscriptStreamEnd, TranscriptSubagent, TranscriptSubagentResult,
     TranscriptUnfollow, TranscriptUnfollowResult, TranscriptUpdate, TranscriptWindow, TranscriptWindowResult, TranscriptWorkflow, TranscriptWorkflowResult,
 };
+use crate::subscription_queue::{SubscriptionQueue, SubscriptionQueues};
 use crate::transcript::{self, AgentSessionInfo, LongLineScan, Record, Tail, TranscriptEnvironment, TranscriptFailure};
 use crate::transcript_reads;
 
@@ -25,8 +25,8 @@ pub(crate) struct TranscriptSession {
     located: HashSet<String>,
     /// 追蹤中的串流;連線結束(drop)時全部停止。
     streams: HashMap<String, JoinHandle<()>>,
-    /// 推送給 app 的訊息。
-    pushes: Sender<ServerMessage>,
+    /// 每條追蹤串流各自的待送佇列。
+    subscription_queues: SubscriptionQueues,
 }
 
 impl Drop for TranscriptSession {
@@ -38,12 +38,12 @@ impl Drop for TranscriptSession {
 }
 
 impl TranscriptSession {
-    pub fn new(environment: TranscriptEnvironment, pushes: Sender<ServerMessage>) -> Self {
+    pub fn new(environment: TranscriptEnvironment, subscription_queues: SubscriptionQueues) -> Self {
         TranscriptSession {
             environment,
             located: HashSet::new(),
             streams: HashMap::new(),
-            pushes,
+            subscription_queues,
         }
     }
 
@@ -77,7 +77,7 @@ impl TranscriptSession {
                 anchor: update.anchor.clone(),
                 scan,
             };
-            let task = tokio::spawn(track(path, follow, limit, request.stream_id.clone(), self.pushes.clone()));
+            let task = tokio::spawn(track(path, follow, limit, request.stream_id.clone(), self.subscription_queues.open()));
             self.streams.insert(request.stream_id.clone(), task);
         }
         ServerMessage::TranscriptFollowResult(TranscriptFollowResult {
@@ -317,7 +317,8 @@ struct Following {
 }
 
 /// 定期檢查檔案，有新的完整行就推送(每次最多 `limit` bytes,落後很多時分段接著送);檔案變小、被換掉、讀不到時推送結束原因後停止。
-async fn track(path: PathBuf, mut follow: Following, limit: u64, stream_id: String, pushes: Sender<ServerMessage>) {
+/// app 跟不上時等這條串流有空間才讀下一段：內容留在磁碟上，之後從游標接著讀，不缺也不佔記憶體。
+async fn track(path: PathBuf, mut follow: Following, limit: u64, stream_id: String, queue: SubscriptionQueue) {
     loop {
         tokio::time::sleep(FOLLOW_INTERVAL).await;
         let reading = path.clone();
@@ -350,7 +351,8 @@ async fn track(path: PathBuf, mut follow: Following, limit: u64, stream_id: Stri
             records: protocol_records(update.records),
             ended: update.ended,
         });
-        if pushes.send(message).await.is_err() || ended {
+        queue.send(&message).await;
+        if ended {
             return;
         }
     }

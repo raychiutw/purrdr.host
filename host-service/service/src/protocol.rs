@@ -699,7 +699,7 @@ pub struct TranscriptFollowResult {
     pub ended: Option<TranscriptStreamEnd>,
 }
 
-/// 追蹤中的對話紀錄有了新的完整行，或追蹤結束(ended)。主機服務主動推送，沒有 request_id。
+/// 追蹤中的對話紀錄有了新的完整行，或追蹤結束(ended)。主機服務主動推送，沒有 request_id。app 跟不上、這條串流待送達 1,000 則或 8 MiB 時，主機服務暫停讀檔，之後從游標接著推送，內容不缺(0.56.0 起,raychiutw/purrdr.host#125)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptUpdate {
     pub stream_id: String,
@@ -1384,7 +1384,7 @@ pub struct SubscribedEvent {
     pub pane_id: Option<String>,
 }
 
-/// 事件串流在主機端結束(沒有 request_id)。有 code 表示失敗;herdr 的 events_lost 是 code herdr_error 加 herdr_code events_lost,app 重新訂閱並對帳。
+/// 事件串流在主機端結束(沒有 request_id)。有 code 表示失敗;herdr 的 events_lost 是 code herdr_error 加 herdr_code events_lost,app 重新訂閱並對帳。app 跟不上、這個訂閱待送超過 1,000 則或 8 MiB 時，主機服務丟掉待送的一般事件(Agent 等核准的狀態變化不丟)並以同一組 code／herdr_code 結束(0.56.0 起,raychiutw/purrdr.host#125)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EventsEnded {
     pub stream_id: String,

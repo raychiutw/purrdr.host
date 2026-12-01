@@ -11,14 +11,14 @@ use futures_util::{SinkExt, StreamExt};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::agent_observer::{AgentObserver, MAXIMUM_PROMPT_BYTES, MAXIMUM_QUEUED_PROMPTS, QueueFailure};
 use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
 use crate::claude_usage::ClaudeUsage;
 use crate::codex_usage::{self, CodexCli, CodexUsageFailure};
-use crate::device_store::{Device, DeviceStore, RevokeFailure};
+use crate::device_store::{Device, DeviceStore, RevokeFailure, TokenRejection};
 use crate::directory_list::{self, ListError};
 use crate::git_changes::{self, GitFailure};
 use crate::herdr_cli::HerdrCli;
@@ -44,6 +44,7 @@ use crate::push_plugin::{PushFailure, PushPlugin, PushState};
 use crate::remote_management::{self, ServiceManagement};
 use crate::session_history;
 use crate::structure_operations;
+use crate::subscription_queue::{Offered, SubscriptionQueues};
 use crate::text_format::rfc3339;
 use crate::transcript::{AgentSessionInfo, TranscriptEnvironment};
 use crate::transcript_session::TranscriptSession;
@@ -88,11 +89,21 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
     let heartbeat = context.heartbeat;
     let Channel { mut incoming, outgoing } = channel;
     let (outbound, outbound_queue) = mpsc::channel(OUTBOUND_QUEUE_CAPACITY);
-    // 串流(對話紀錄追蹤)推送的訊息也由送出段送出;連線結束時 `connection` 一起 drop,串流隨之停止。
-    let (pushes, pushed) = mpsc::channel(PUSH_QUEUE_CAPACITY);
+    // 事件串流與對話紀錄追蹤各有自己的待送上限;連線結束時 `connection` 一起 drop,訂閱隨之停止。
+    let subscription_queues = SubscriptionQueues::default();
     // Pane 終端機的畫面更新：有界，送出段跟不上時 herdr 那端等(herdr 只送最新畫面)。
     let (terminal_frames, terminal_frame_queue) = mpsc::channel(TERMINAL_FRAME_CAPACITY);
-    let writer = tokio::spawn(write_outbound(outgoing, outbound_queue, pushed, terminal_frame_queue, heartbeat.interval));
+    let (end_connection, connection_ending) = oneshot::channel();
+    let mut writer = tokio::spawn(write_outbound(
+        outgoing,
+        OutboundSources {
+            ending: connection_ending,
+            queue: outbound_queue,
+            subscriptions: subscription_queues.clone(),
+            terminal_frames: terminal_frame_queue,
+        },
+        heartbeat.interval,
+    ));
     let (requests, request_queue) = mpsc::channel(REQUEST_QUEUE_CAPACITY);
     let terminals = TerminalLane {
         herdr_cli: context.herdr_cli.clone(),
@@ -106,7 +117,8 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         agent_state: context.agent_state.clone(),
         audit: context.audit.clone(),
         outbound: outbound.clone(),
-        transcripts: TranscriptSession::new(context.transcripts.clone(), pushes),
+        transcripts: TranscriptSession::new(context.transcripts.clone(), subscription_queues.clone()),
+        subscription_queues,
         subscriptions: HashMap::new(),
         accepted_subscription: None,
         files: context.files.clone(),
@@ -135,29 +147,90 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         push: context.push.clone(),
         service_management: context.service_management.clone(),
         devices: context.devices.clone(),
+        revocations: context.revocations.clone(),
         observer: context.observer.clone(),
         heavy_reads: Arc::new(Semaphore::new(MAXIMUM_HEAVY_READS)),
     };
     let dispatcher = Dispatcher::new(shared, ordered, terminals, context.pane_locks.clone());
-    let handler = tokio::spawn(handle_requests(dispatcher, request_queue, context, device_token));
+    let mut revocations = context.revocations.subscribe();
+    // 主機上的 `purrdr revoke` 是另一個程序，收不到通知：每個心跳間隔重新驗證一次。
+    let mut token_checks = tokio::time::interval_at(tokio::time::Instant::now() + heartbeat.interval, heartbeat.interval);
+    let handler = tokio::spawn(handle_requests(dispatcher, request_queue, context.clone(), device_token.clone()));
     // 逾時沒收到任何 frame(含 pong)就當作 app 已經不在。
-    while let Ok(Some(frame)) = tokio::time::timeout(heartbeat.timeout, incoming.next()).await {
-        match frame {
-            InboundFrame::Text(text) => {
-                let _ = requests.send(text).await;
+    let mut idle_deadline = tokio::time::Instant::now() + heartbeat.timeout;
+    let rejection_code = loop {
+        tokio::select! {
+            frame = tokio::time::timeout_at(idle_deadline, incoming.next()) => {
+                let Ok(Some(frame)) = frame else {
+                    break None;
+                };
+                idle_deadline = tokio::time::Instant::now() + heartbeat.timeout;
+                match frame {
+                    InboundFrame::Text(text) => {
+                        let _ = requests.send(text).await;
+                    }
+                    InboundFrame::Binary => {
+                        let _ = outbound
+                            .send(Outbound::Message(error(None, ErrorCode::InvalidMessage, "binary messages are not supported")))
+                            .await;
+                    }
+                    InboundFrame::Control => {}
+                    InboundFrame::Close => break None,
+                }
             }
-            InboundFrame::Binary => {
-                let _ = outbound
-                    .send(Outbound::Message(error(None, ErrorCode::InvalidMessage, "binary messages are not supported")))
-                    .await;
+            revoked = revocations.recv() => match revoked {
+                Ok(revoked_device_id) if revoked_device_id != device.device_id => {}
+                // 自己被撤銷，或通知落後而不知道漏了誰：以裝置檔為準。
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {
+                    if let Some(code) = token_rejection(&context, device_token.as_deref()).await {
+                        break Some(code);
+                    }
+                }
+                Err(broadcast::error::RecvError::Closed) => {}
+            },
+            _ = token_checks.tick() => {
+                if let Some(code) = token_rejection(&context, device_token.as_deref()).await {
+                    break Some(code);
+                }
             }
-            InboundFrame::Close => break,
-            InboundFrame::Control => continue,
         }
-    }
-    // 結束處理就放掉這條連線的 herdr 訂閱，Pane 終端機的子行程一併收尾。
+    };
+    // 結束處理就放掉這條連線的 herdr 訂閱與對話紀錄追蹤，Pane 終端機的子行程一併收尾。
     handler.abort();
-    writer.abort();
+    let Some(code) = rejection_code else {
+        writer.abort();
+        return;
+    };
+    // 撤銷：不再推送，送出錯誤與 close 後等 app 回 close(直接斷線 app 讀不到 close code)。
+    let _ = end_connection.send(code);
+    if tokio::time::timeout(CLOSE_HANDSHAKE_TIMEOUT, &mut writer).await.is_err() {
+        writer.abort();
+        return;
+    }
+    wait_for_close(&mut incoming).await;
+}
+
+/// 權杖已撤銷或無效時的錯誤種類;讀不到裝置檔不算(不因暫時的讀取錯誤斷線)。不記稽核：撤銷本身已記過。
+async fn token_rejection(context: &ServiceContext, device_token: Option<&str>) -> Option<ErrorCode> {
+    let devices = context.devices.clone();
+    let device_token = device_token?.to_owned();
+    match blocking(move || devices.authenticate(&device_token)).await {
+        Err(TokenRejection::Revoked(_)) => Some(ErrorCode::DeviceTokenRevoked),
+        Err(TokenRejection::Invalid) => Some(ErrorCode::DeviceTokenInvalid),
+        Ok(_) | Err(TokenRejection::Storage(_)) => None,
+    }
+}
+
+/// 等 app 回 close,最多 `CLOSE_HANDSHAKE_TIMEOUT`。
+async fn wait_for_close(incoming: &mut crate::transport::Incoming) {
+    let _ = tokio::time::timeout(CLOSE_HANDSHAKE_TIMEOUT, async {
+        while let Some(frame) = incoming.next().await {
+            if frame == InboundFrame::Close {
+                break;
+            }
+        }
+    })
+    .await;
 }
 
 /// Pane 終端機畫面更新等待送出的上限。
@@ -165,7 +238,6 @@ const TERMINAL_FRAME_CAPACITY: usize = 32;
 
 /// 待送與待處理佇列的上限;滿了就讓產生端等，慢的 app 不會讓記憶體無限成長。
 const OUTBOUND_QUEUE_CAPACITY: usize = 256;
-const PUSH_QUEUE_CAPACITY: usize = 64;
 const REQUEST_QUEUE_CAPACITY: usize = 64;
 
 /// 要送給 app 的訊息。
@@ -175,25 +247,43 @@ enum Outbound {
     Close(OutboundFrame),
 }
 
-/// 依序送出訊息，並每 `ping_interval` 送一次 ping。
-async fn write_outbound(
-    mut outgoing: Outgoing,
-    mut queue: mpsc::Receiver<Outbound>,
-    mut pushes: mpsc::Receiver<ServerMessage>,
-    mut terminal_frames: mpsc::Receiver<ServerMessage>,
-    ping_interval: Duration,
-) {
+/// 送出段的來源。
+struct OutboundSources {
+    /// 連線被撤銷：丟下其他待送，送錯誤與 close 後結束。
+    ending: oneshot::Receiver<ErrorCode>,
+    queue: mpsc::Receiver<Outbound>,
+    subscriptions: SubscriptionQueues,
+    terminal_frames: mpsc::Receiver<ServerMessage>,
+}
+
+/// 依序送出訊息，並每 `ping_interval` 送一次 ping。回應優先於訂閱推送，訂閱結果才不會晚於它的第一則事件。
+async fn write_outbound(mut outgoing: Outgoing, sources: OutboundSources, ping_interval: Duration) {
+    let OutboundSources {
+        mut ending,
+        mut queue,
+        subscriptions,
+        mut terminal_frames,
+    } = sources;
     let mut pings = tokio::time::interval_at(tokio::time::Instant::now() + ping_interval, ping_interval);
     loop {
         let (frame, last) = tokio::select! {
+            biased;
+            code = &mut ending => {
+                if let Ok(code) = code {
+                    let (message, frame) = rejection(code);
+                    let _ = outgoing.send(text_frame(&message)).await;
+                    let _ = outgoing.send(frame).await;
+                }
+                return;
+            }
             item = queue.recv() => match item {
                 Some(Outbound::Message(message)) => (text_frame(&message), false),
                 Some(Outbound::Close(frame)) => (frame, true),
                 None => return,
             },
-            Some(push) = pushes.recv() => (text_frame(&push), false),
             Some(frame) = terminal_frames.recv() => (text_frame(&frame), false),
             _ = pings.tick() => (OutboundFrame::Ping, false),
+            text = subscriptions.next() => (OutboundFrame::Text(text), false),
         };
         if outgoing.send(frame).await.is_err() || last {
             return;
@@ -429,14 +519,7 @@ async fn reject(channel: Channel, code: ErrorCode) {
     let _ = outgoing.send(text_frame(&message)).await;
     let _ = outgoing.send(frame).await;
     // 等 app 回 close 再斷線;直接斷線會讓 app 收到 TCP reset 而讀不到 close code。
-    let _ = tokio::time::timeout(CLOSE_HANDSHAKE_TIMEOUT, async {
-        while let Some(frame) = incoming.next().await {
-            if frame == InboundFrame::Close {
-                break;
-            }
-        }
-    })
-    .await;
+    wait_for_close(&mut incoming).await;
 }
 
 /// 不必依序處理的請求用的部分;每個請求一份 clone,彼此並行。
@@ -455,6 +538,8 @@ struct SharedHandlers {
     push: PushPlugin,
     service_management: Option<ServiceManagement>,
     devices: DeviceStore,
+    /// 撤銷後通知被撤銷裝置的連線。
+    revocations: broadcast::Sender<String>,
     /// Send When Done 佇列;觀察者沒啟動時 None。
     observer: Option<AgentObserver>,
     /// 這條連線的重讀取名額。
@@ -478,6 +563,8 @@ struct ClientConnection {
     audit: AuditLog,
     outbound: mpsc::Sender<Outbound>,
     transcripts: TranscriptSession,
+    /// 各訂閱的待送佇列。
+    subscription_queues: SubscriptionQueues,
     /// 事件串流識別碼 → 轉送 herdr 事件的 task。
     subscriptions: HashMap<String, JoinHandle<()>>,
     /// herdr 剛接受、等訂閱結果送出後才開始轉送的訂閱。
@@ -712,7 +799,7 @@ impl SharedHandlers {
         })
     }
 
-    /// 撤銷指定裝置;它的下一個訊息由每則重新驗證拒絕(4401)。
+    /// 撤銷指定裝置，並通知它開著的連線主動以 4401 關閉。
     async fn devices_revoke(&self, request_id: String, device_id: String, requester: &Device) -> ServerMessage {
         if device_id == requester.device_id {
             return error(
@@ -725,6 +812,7 @@ impl SharedHandlers {
         let target_device_id = device_id.clone();
         match blocking(move || devices.revoke(&target_device_id, SystemTime::now())).await {
             Ok(_) => {
+                let _ = self.revocations.send(device_id.clone());
                 self.audit.record(
                     AuditEvent::Revoked {
                         device_id: device_id.clone(),
@@ -1110,8 +1198,9 @@ impl ClientConnection {
     }
 
     /// 轉送 herdr 事件;herdr 結束訂閱時送 `events.ended`(失敗時帶錯誤碼)。
+    /// app 跟不上而超過這個訂閱的待送上限時，丟掉待送的一般事件、以 events_lost 結束，app 重新訂閱並對帳。
     fn start_forwarding(&mut self, stream_id: String, mut subscription: HerdrSubscription) {
-        let outbound = self.outbound.clone();
+        let queue = self.subscription_queues.open();
         let forwarded_stream_id = stream_id.clone();
         let forwarding = tokio::spawn(async move {
             let mut ended = EventsEnded {
@@ -1123,17 +1212,21 @@ impl ClientConnection {
             loop {
                 match subscription.next_event().await {
                     Ok(Some(event)) => {
-                        let _ = outbound
-                            .send(Outbound::Message(ServerMessage::SubscribedEvent(SubscribedEvent {
-                                stream_id: forwarded_stream_id.clone(),
-                                event: event["event"].as_str().unwrap_or_default().to_owned(),
-                                // 有些事件的 pane id 在 data 頂層，有些包在 pane 物件內。
-                                pane_id: event["data"]["pane_id"]
-                                    .as_str()
-                                    .or_else(|| event["data"]["pane"]["pane_id"].as_str())
-                                    .map(str::to_owned),
-                            })))
-                            .await;
+                        let forwarded = ServerMessage::SubscribedEvent(SubscribedEvent {
+                            stream_id: forwarded_stream_id.clone(),
+                            event: event["event"].as_str().unwrap_or_default().to_owned(),
+                            // 有些事件的 pane id 在 data 頂層，有些包在 pane 物件內。
+                            pane_id: event["data"]["pane_id"]
+                                .as_str()
+                                .or_else(|| event["data"]["pane"]["pane_id"].as_str())
+                                .map(str::to_owned),
+                        });
+                        if queue.offer(&forwarded, is_waiting_for_answer(&event)) == Offered::Overflowed {
+                            ended.code = Some(ErrorCode::HerdrError);
+                            ended.message = Some(SUBSCRIBER_FELL_BEHIND.to_owned());
+                            ended.herdr_code = Some(EVENTS_LOST.to_owned());
+                            break;
+                        }
                     }
                     Ok(None) => break,
                     Err(HerdrFailure::Herdr { code, message }) => {
@@ -1149,7 +1242,7 @@ impl ClientConnection {
                     }
                 }
             }
-            let _ = outbound.send(Outbound::Message(ServerMessage::EventsEnded(ended))).await;
+            queue.offer(&ServerMessage::EventsEnded(ended), true);
         });
         self.subscriptions.insert(stream_id, forwarding);
     }
@@ -1767,6 +1860,18 @@ pub(crate) fn guard_error(request_id: String, failure: GuardFailure) -> ServerMe
         GuardFailure::Changed(message) => error(Some(request_id), ErrorCode::PaneChanged, &message),
         GuardFailure::Herdr { method, failure } => herdr_error(request_id, method, failure),
     }
+}
+
+/// app 跟不上而丟事件時，沿用 herdr 丟事件的錯誤碼:0.55.x 的 app 已會重新訂閱並對帳。
+const EVENTS_LOST: &str = "events_lost";
+const SUBSCRIBER_FELL_BEHIND: &str = "the app fell behind; the host service dropped events it could not deliver";
+
+/// Agent 停下來等核准或回答的事件：超量時也不丟。
+fn is_waiting_for_answer(event: &Value) -> bool {
+    let is_status_change = event["event"]
+        .as_str()
+        .is_some_and(|name| name.replace('.', "_") == "pane_agent_status_changed");
+    is_status_change && event["data"]["agent_status"] == "blocked"
 }
 
 /// 佇列變更推給這條連線(跟不上而漏掉的就略過，app 可再 queue.list)。
