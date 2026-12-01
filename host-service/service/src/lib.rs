@@ -20,6 +20,7 @@ mod git_changes;
 pub mod herdr_cli;
 pub mod herdr_client;
 pub mod herdr_socket;
+mod herdr_state;
 pub mod host_files;
 pub mod host_heartbeat;
 pub mod host_path_mentions;
@@ -229,6 +230,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     };
     let socket_path = config.herdr_socket.path().to_owned();
     let herdr = HerdrClient::new(config.herdr_socket);
+    let agent_state = herdr_state::HerdrState::new(herdr.clone());
     let push = push_plugin::PushPlugin::new(config.herdr_cli.clone(), config.transcripts.home.clone()).with_observer(config.observer.is_some());
     // 主機服務直接送 blocked／done 與維護 lease(raychiutw/purrdr.host#48):需要觀察者與家目錄。
     let plugin_updater = push.updater();
@@ -248,7 +250,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     });
     let observer = config.observer.map(|options| {
         let observer = agent_observer::AgentObserver::load(&config.state_directory);
-        let task = agent_observer::spawn(herdr.clone(), observer.clone(), options, config.transcripts.home.clone(), direct);
+        let task = agent_observer::spawn(agent_state.clone(), observer.clone(), options, config.transcripts.home.clone(), direct);
         (observer, task)
     });
     // 方案用量推播(raychiutw/purrdr.host#98):跟觀察者一起開關(測試關掉觀察者時不讀真的用量)，需要家目錄。
@@ -258,6 +260,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         .map(|home| usage_push::spawn(home, config.codex_cli.clone(), usage_push::UsagePushOptions::default()));
     let context = http::ServiceContext {
         herdr,
+        agent_state,
         observer: observer.as_ref().map(|(observer, _)| observer.clone()),
         push,
         herdr_cli: config.herdr_cli,

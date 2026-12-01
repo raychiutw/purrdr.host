@@ -1,24 +1,24 @@
-//! Agent 觀察者(raychiutw/purrdr.host#30):主機服務常駐訂閱 herdr 的 Agent 狀態事件，不論 app 是否連線。
+//! Agent 觀察者(raychiutw/purrdr.host#30):依 herdr 狀態 module(`herdr_state`)回報的 Agent 狀態轉換工作，不論 app 是否連線。
 //!
 //! 第一個用途是 Send When Done:每個 pane 一條佇列，Agent 從 working 變成 idle／done 時送出第一則
 //! (經 `pane_guard` 比對 expected_session);`blocked` 之後的 idle 不算做完，session 不符時暫停並標記。
 //! 佇列存在狀態資料夾，重啟後還原。另外定時讀 working Agent 的畫面指紋判斷可能卡住、看 blocked 多久提醒仍在等你
 //! (raychiutw/purrdr.host#31),經推播配對送後台。觀察者不記活動紀錄與對話內容(佇列本身就是使用者要送的文字)。
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
 use crate::agent_push;
 use crate::attention::{Alert, AttentionDetector, REMINDER_AFTER, STUCK_AFTER};
 use crate::direct_push::DirectDelivery;
-use crate::herdr_client::{HerdrClient, HerdrSubscription};
+use crate::herdr_state::{HerdrState, Reconciliation, StateEvent, TrackOptions, check_interval};
 use crate::pane_guard::{self, GuardFailure};
 use crate::pane_screen;
 use crate::protocol::{PaneQueue, QueueChanged, QueuePause, QueuedPrompt, ServerMessage};
@@ -238,12 +238,12 @@ fn new_item_id() -> Result<String, getrandom::Error> {
     Ok(hex(&bytes))
 }
 
-/// 啟動常駐 task:逐一 pane 訂閱 herdr 的 Agent 狀態事件(pane 增減時重新訂閱、斷線退避重連),依狀態轉換送出佇列，並定時檢查卡住與仍在等你。
+/// 啟動常駐 task:依 herdr 狀態 module 回報的狀態轉換送出佇列，並定時檢查卡住與仍在等你。
 /// `home` 是推播配對(`~/.purrdr/push-*`)所在的家目錄;None 時不推播。
 /// `direct` 不為 None 時，轉換成 blocked／done 也由主機服務直接推播(raychiutw/purrdr.host#48):
 /// 每個檢查週期(預設 30 秒)重新判斷能不能送(舊版外掛在就不送)並更新 lease,訂閱斷掉時收回 lease。
 pub(crate) fn spawn(
-    herdr: HerdrClient,
+    state: HerdrState,
     observer: AgentObserver,
     options: ObserverOptions,
     home: Option<PathBuf>,
@@ -254,136 +254,109 @@ pub(crate) fn spawn(
         if let Some(direct) = &direct {
             direct.release();
         }
-        let mut statuses: HashMap<String, String> = HashMap::new();
+        let (mut state_events, _tracking) = state.track(TrackOptions {
+            reconnect_initial: options.reconnect_initial,
+            reconnect_maximum: options.reconnect_maximum,
+            pane_check_interval: options.screen_check_interval,
+        });
         let mut attention = AttentionDetector::new(options.stuck_after, options.reminder_after);
-        let mut delay = options.reconnect_initial;
-        // 上一輪是因 pane 增減而重新訂閱(lease 一直由主機服務持有，外掛沒有送)。
-        let mut resubscribing = false;
+        let mut sending = false;
+        let mut subscribed = false;
+        let mut checks = check_interval(options.screen_check_interval);
         loop {
-            if let Some((subscription, subscribed_panes)) = subscribe_to_panes(&herdr).await {
-                delay = options.reconnect_initial;
-                // pane 有增減時重新訂閱(不收回 lease、不等退避);herdr 結束訂閱才算斷線。
-                let mut panes_changed = false;
-                // 訂閱之後才讀 snapshot:中間的轉換會在訂閱裡，不會漏掉。
-                if let Ok(snapshot) = herdr.request("session.snapshot", json!({})).await {
-                    // 讀第一份 snapshot 到訂閱之間新開或關掉的 pane:訂閱沒涵蓋，重新訂閱。
-                    panes_changed = snapshot_panes(&snapshot) != subscribed_panes;
-                    let current = snapshot_statuses(&snapshot);
-                    // 重新訂閱的空檔裡變成 blocked／done 的 pane:外掛看到 lease 會讓位，所以由主機服務補送。
-                    let missed: Vec<(String, &'static str)> = if resubscribing {
-                        current
-                            .iter()
-                            .filter(|(pane_id, status)| statuses.get(*pane_id) != Some(status))
-                            .filter_map(|(pane_id, status)| Some((pane_id.clone(), direct_status(status)?)))
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
-                    if let Some(home) = home.as_deref() {
-                        for (pane_id, kind) in missed {
-                            let (herdr, home) = (herdr.clone(), home.to_owned());
-                            tokio::spawn(async move { push(&herdr, &home, &pane_id, kind, None).await });
-                        }
-                    }
-                    for (pane_id, status) in &current {
-                        attention.snapshot_status(pane_id, status, Instant::now());
-                    }
-                    // 斷線期間做完的 Agent:重連前還是 working、現在已 idle／done,照樣送出佇列。
-                    let finished: Vec<String> = current
-                        .iter()
-                        .filter(|(pane_id, status)| statuses.get(*pane_id).map(String::as_str) == Some("working") && is_finished(status))
-                        .map(|(pane_id, _)| pane_id.clone())
-                        .collect();
-                    statuses = current;
-                    for pane_id in finished {
-                        send_next(&herdr, &observer, &pane_id, home.as_deref()).await;
-                    }
-                }
-                let mut sending = match &direct {
-                    Some(direct) => direct.refresh().await,
-                    None => false,
-                };
-                let (mut events, reader) = read_events(subscription);
-                let mut checks = tokio::time::interval(options.screen_check_interval);
-                while !panes_changed {
-                    tokio::select! {
-                        event = events.recv() => {
-                            let Some(event) = event else { break };
-                            // 訂閱裡除了 Agent 狀態只有 pane 新增／關閉;不比對事件名稱(herdr 有 `pane.x` 與 `pane_x` 兩種寫法)。
-                            let Some((pane_id, status)) = status_change(&event) else {
-                                panes_changed = true;
-                                continue;
+            tokio::select! {
+                event = state_events.recv() => {
+                    let Some(event) = event else { return };
+                    match event {
+                        StateEvent::Subscribed { reconciliation, after_resubscribe } => {
+                            if let Some(reconciliation) = reconciliation {
+                                reconcile(&state, &observer, &mut attention, reconciliation, after_resubscribe, home.as_deref()).await;
+                            }
+                            sending = match &direct {
+                                Some(direct) => direct.refresh().await,
+                                None => false,
                             };
+                            subscribed = true;
+                            checks = check_interval(options.screen_check_interval);
+                        }
+                        StateEvent::Changed { pane_id, previous, status } => {
+                            let now = Instant::now();
+                            // 要在 status() 之前算:done 的期間會把開始時間清掉。
+                            let work_seconds = if status == "done" { attention.finish_work(&pane_id, now) } else { None };
+                            attention.status(&pane_id, &status, now);
+                            if previous.as_deref() == Some("working") && is_finished(&status) {
+                                send_next(&state, &observer, &pane_id, home.as_deref()).await;
+                            }
+                            // 只在「事件」上送、狀態有變才送;重連後的對帳不補送(斷線期間可能已由外掛接手)。
+                            if sending
+                                && previous.as_deref() != Some(status.as_str())
+                                && let Some(kind) = direct_status(&status)
+                                && let Some(home) = home.as_deref()
                             {
-                                let now = Instant::now();
-                                // 要在 status() 之前算:done 的期間會把開始時間清掉。
-                                let work_seconds = if status == "done" { attention.finish_work(&pane_id, now) } else { None };
-                                attention.status(&pane_id, &status, now);
-                                let previous = statuses.insert(pane_id.clone(), status.clone());
-                                if previous.as_deref() == Some("working") && is_finished(&status) {
-                                    send_next(&herdr, &observer, &pane_id, home.as_deref()).await;
-                                }
-                                // 只在「事件」上送、狀態有變才送;重連後的 snapshot 對帳不補送(斷線期間可能已由外掛接手)。
-                                if sending
-                                    && previous.as_deref() != Some(status.as_str())
-                                    && let Some(kind) = direct_status(&status)
-                                    && let Some(home) = home.as_deref()
-                                {
-                                    let (herdr, home, pane_id) = (herdr.clone(), home.to_owned(), pane_id.clone());
-                                    tokio::spawn(async move { push(&herdr, &home, &pane_id, kind, work_seconds).await });
-                                }
+                                let (state, home) = (state.clone(), home.to_owned());
+                                tokio::spawn(async move { push(&state, &home, &pane_id, kind, work_seconds).await });
                             }
                         }
-                        _ = checks.tick() => {
+                        StateEvent::Lost => {
+                            // 沒有人在觀察，收回 lease 讓外掛接手。
+                            subscribed = false;
+                            sending = false;
                             if let Some(direct) = &direct {
-                                sending = direct.refresh().await;
+                                direct.release();
                             }
-                            // herdr 不一定為每個新 pane 發事件(例如新 workspace 的第一個 pane):定時比對一次。
-                            if let Ok(snapshot) = herdr.request("session.snapshot", json!({})).await
-                                && snapshot_panes(&snapshot) != subscribed_panes
-                            {
-                                panes_changed = true;
-                                continue;
-                            }
-                            check_attention(&herdr, &mut attention, home.as_deref()).await;
                         }
                     }
                 }
-                reader.abort();
-                resubscribing = panes_changed;
-                if panes_changed {
-                    continue;
+                _ = checks.tick(), if subscribed => {
+                    if let Some(direct) = &direct {
+                        sending = direct.refresh().await;
+                    }
+                    check_attention(&state, &mut attention, home.as_deref()).await;
                 }
             }
-            // herdr 結束訂閱或訂閱不上(含重新訂閱失敗):沒有人在觀察，收回 lease 讓外掛接手。
-            resubscribing = false;
-            if let Some(direct) = &direct {
-                direct.release();
-            }
-            tokio::time::sleep(delay).await;
-            delay = (delay * 2).min(options.reconnect_maximum);
         }
     })
 }
 
-/// 在另一個 task 讀訂閱(讀一行不能被中途取消),事件經 channel 交出;訂閱結束時 channel 關閉。
-fn read_events(mut subscription: HerdrSubscription) -> (mpsc::UnboundedReceiver<Value>, JoinHandle<()>) {
-    let (sender, receiver) = mpsc::unbounded_channel();
-    let reader = tokio::spawn(async move {
-        while let Ok(Some(event)) = subscription.next_event().await {
-            if sender.send(event).is_err() {
-                return;
+/// 訂閱上後的對帳：重新訂閱空檔裡變成 blocked／done 的補推播，斷線期間做完的 Agent 照樣送出佇列。
+async fn reconcile(
+    state: &HerdrState,
+    observer: &AgentObserver,
+    attention: &mut AttentionDetector,
+    reconciliation: Reconciliation,
+    after_resubscribe: bool,
+    home: Option<&Path>,
+) {
+    let Reconciliation { previous, current } = reconciliation;
+    // 重新訂閱的空檔裡變成 blocked／done 的 pane:外掛看到 lease 會讓位，所以由主機服務補送。
+    if after_resubscribe && let Some(home) = home {
+        for (pane_id, status) in &current {
+            if previous.get(pane_id) != Some(status)
+                && let Some(kind) = direct_status(status)
+            {
+                let (state, home, pane_id) = (state.clone(), home.to_owned(), pane_id.clone());
+                tokio::spawn(async move { push(&state, &home, &pane_id, kind, None).await });
             }
         }
-    });
-    (receiver, reader)
+    }
+    for (pane_id, status) in &current {
+        attention.snapshot_status(pane_id, status, Instant::now());
+    }
+    let finished: Vec<&String> = current
+        .iter()
+        .filter(|(pane_id, status)| previous.get(*pane_id).map(String::as_str) == Some("working") && is_finished(status))
+        .map(|(pane_id, _)| pane_id)
+        .collect();
+    for pane_id in finished {
+        send_next(state, observer, pane_id, home).await;
+    }
 }
 
 /// working 的 Agent 讀畫面指紋判斷可能卡住;blocked 夠久的提醒仍在等你。
-async fn check_attention(herdr: &HerdrClient, attention: &mut AttentionDetector, home: Option<&Path>) {
+async fn check_attention(state: &HerdrState, attention: &mut AttentionDetector, home: Option<&Path>) {
     let mut alerts = Vec::new();
     for pane_id in attention.working_panes() {
-        if let Ok(fingerprint) = pane_screen::current_fingerprint(herdr, &pane_id).await
+        if let Ok(fingerprint) = pane_screen::current_fingerprint(state.client(), &pane_id).await
             && attention.screen(&pane_id, &fingerprint, Instant::now()) == Some(Alert::Stuck)
         {
             alerts.push((pane_id, "stuck"));
@@ -395,14 +368,14 @@ async fn check_attention(herdr: &HerdrClient, attention: &mut AttentionDetector,
     };
     // 另開 task 送：後台慢的時候不擋住 Send When Done 的事件處理。
     for (pane_id, status) in alerts {
-        let (herdr, home) = (herdr.clone(), home.to_owned());
-        tokio::spawn(async move { push(&herdr, &home, &pane_id, status, None).await });
+        let (state, home) = (state.clone(), home.to_owned());
+        tokio::spawn(async move { push(&state, &home, &pane_id, status, None).await });
     }
 }
 
 /// 推播一則 Agent 狀態:workspace 名稱與 session(靜音比對)取自當下的 snapshot。
-async fn push(herdr: &HerdrClient, home: &Path, pane_id: &str, status: &'static str, work_seconds: Option<u64>) {
-    let Ok(snapshot) = herdr.request("session.snapshot", json!({})).await else {
+async fn push(state: &HerdrState, home: &Path, pane_id: &str, status: &'static str, work_seconds: Option<u64>) {
+    let Ok(snapshot) = state.snapshot().await else {
         return;
     };
     let session = pane_guard::session_of(&snapshot, pane_id);
@@ -488,52 +461,12 @@ fn is_finished(status: &str) -> bool {
     matches!(status, "idle" | "done")
 }
 
-fn snapshot_statuses(snapshot: &Value) -> HashMap<String, String> {
-    snapshot["snapshot"]["agents"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|agent| Some((agent["pane_id"].as_str()?.to_owned(), agent["agent_status"].as_str()?.to_owned())))
-        .collect()
-}
-
-/// herdr 0.9.5 的 `pane.agent_status_changed` 只能逐一 pane 訂閱(必須帶 `pane_id`,raychiutw/purrdr.host#71):
-/// 讀 snapshot 的 pane,訂閱每個 pane 的狀態變化，加上不必指定 pane 的 `pane.created`／`pane.closed`(pane 增減時重新訂閱)。
-async fn subscribe_to_panes(herdr: &HerdrClient) -> Option<(HerdrSubscription, BTreeSet<String>)> {
-    let snapshot = herdr.request("session.snapshot", json!({})).await.ok()?;
-    let panes = snapshot_panes(&snapshot);
-    let subscriptions: Vec<Value> = [json!({"type": "pane.created"}), json!({"type": "pane.closed"})]
-        .into_iter()
-        .chain(panes.iter().map(|pane_id| json!({"type": "pane.agent_status_changed", "pane_id": pane_id})))
-        .collect();
-    let subscription = herdr.subscribe(json!({ "subscriptions": subscriptions })).await.ok()?;
-    Some((subscription, panes))
-}
-
-/// snapshot 裡所有 pane 的 id(不論有沒有 Agent)。
-fn snapshot_panes(snapshot: &Value) -> BTreeSet<String> {
-    snapshot["snapshot"]["panes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|pane| Some(pane["pane_id"].as_str()?.to_owned()))
-        .collect()
-}
-
-fn status_change(event: &Value) -> Option<(String, String)> {
-    if event["event"] != "pane.agent_status_changed" {
-        return None;
-    }
-    let data = &event["data"];
-    Some((data["pane_id"].as_str()?.to_owned(), data["agent_status"].as_str()?.to_owned()))
-}
-
 /// 送出佇列第一則：比對通過才送，送出後從佇列移除;session 不符時暫停並標記(並推播 `queue_paused`,raychiutw/purrdr.host#97);herdr 失敗時留著等下次。
-async fn send_next(herdr: &HerdrClient, observer: &AgentObserver, pane_id: &str, home: Option<&Path>) {
+async fn send_next(state: &HerdrState, observer: &AgentObserver, pane_id: &str, home: Option<&Path>) {
     let Some(item) = observer.next(pane_id) else {
         return;
     };
-    match pane_guard::check(herdr, pane_id, Some(&item.expected_session), None).await {
+    match pane_guard::check(state, pane_id, Some(&item.expected_session), None).await {
         Ok(()) => {}
         Err(GuardFailure::Changed(_)) => {
             // 只在「由未暫停變成暫停」時推播:同一次暫停不重送，佇列恢復(移除、重排)後再暫停才會再送。
@@ -548,14 +481,14 @@ async fn send_next(herdr: &HerdrClient, observer: &AgentObserver, pane_id: &str,
                 && let Some(home) = home
             {
                 // 推播要抓 snapshot 再等 HTTP,不能卡住事件迴圈:與其他推播一樣 spawn 出去。
-                let (herdr, home, pane_id) = (herdr.clone(), home.to_owned(), pane_id.to_owned());
-                tokio::spawn(async move { push(&herdr, &home, &pane_id, "queue_paused", None).await });
+                let (state, home, pane_id) = (state.clone(), home.to_owned(), pane_id.to_owned());
+                tokio::spawn(async move { push(&state, &home, &pane_id, "queue_paused", None).await });
             }
             return;
         }
         Err(GuardFailure::Herdr { .. }) => return,
     }
-    if herdr.request("agent.prompt", json!({"target": pane_id, "text": item.text})).await.is_ok() {
+    if state.client().request("agent.prompt", json!({"target": pane_id, "text": item.text})).await.is_ok() {
         let sent = item.item_id.clone();
         let _ = observer.change(pane_id, Some(sent), |queue| {
             queue.items.retain(|queued| queued.item_id != item.item_id);

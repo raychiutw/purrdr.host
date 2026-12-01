@@ -34,6 +34,8 @@ const MAX_DEVICE_NAME_LENGTH: usize = 64;
 #[derive(Clone)]
 pub(crate) struct ServiceContext {
     pub herdr: HerdrClient,
+    /// herdr 狀態(snapshot 一律經這裡讀)。
+    pub agent_state: crate::herdr_state::HerdrState,
     pub herdr_cli: HerdrCli,
     pub codex_cli: crate::codex_usage::CodexCli,
     pub devices: DeviceStore,
