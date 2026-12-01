@@ -29,6 +29,38 @@ pub trait HostSystem {
     fn user_path(&mut self) -> std::io::Result<Option<String>>;
     /// 寫入 Windows 使用者層級 PATH(None 刪除這個值),並通知其他程式環境變數已變更。
     fn set_user_path(&mut self, value: Option<&str>) -> std::io::Result<()>;
+    /// 已存在檔案的 Windows 8.3 短路徑(GetShortPathNameW);取不到或不是 Windows 時 None。
+    fn short_path(&mut self, path: &Path) -> Option<PathBuf> {
+        windows_short_path(path)
+    }
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)] // 只有這個函式:GetShortPathNameW。
+fn windows_short_path(path: &Path) -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+
+    let wide_path: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    // SAFETY:wide_path 以 NUL 結尾;長度 0 只查需要的緩衝區大小。
+    let needed = unsafe { GetShortPathNameW(wide_path.as_ptr(), std::ptr::null_mut(), 0) };
+    if needed == 0 {
+        return None;
+    }
+    let mut buffer = vec![0_u16; needed as usize];
+    // SAFETY:buffer 有 needed 個 u16。
+    let written = unsafe { GetShortPathNameW(wide_path.as_ptr(), buffer.as_mut_ptr(), needed) };
+    if written == 0 || written >= needed {
+        return None;
+    }
+    buffer.truncate(written as usize);
+    Some(PathBuf::from(OsString::from_wide(&buffer)))
+}
+
+#[cfg(not(windows))]
+fn windows_short_path(_path: &Path) -> Option<PathBuf> {
+    None
 }
 
 /// 真正執行程式的系統。這是主機服務裡唯一會執行子行程的地方(`no_command_execution` 測試把關)，

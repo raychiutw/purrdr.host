@@ -814,10 +814,21 @@ impl InstallRecord {
     }
 }
 
-/// 主機橋接要執行的絕對路徑:app 不經 shell 引號直接呼叫，有空白就不能用。
-fn bridge_executable(layout: &ServiceLayout) -> Option<String> {
-    let executable = layout.executable().to_string_lossy().into_owned();
-    (!executable.chars().any(char::is_whitespace)).then_some(executable)
+/// 主機橋接要執行的絕對路徑:app 不經 shell 引號直接呼叫，有空白就不能用;Windows 改用 8.3 短路徑。
+fn bridge_executable(layout: &ServiceLayout, platform: InstallPlatform, system: &mut impl HostSystem) -> Option<String> {
+    let has_no_whitespace = |path: &String| !path.chars().any(char::is_whitespace);
+    let executable = layout.executable();
+    let full_path = executable.to_string_lossy().into_owned();
+    if has_no_whitespace(&full_path) {
+        return Some(full_path);
+    }
+    if platform != InstallPlatform::Windows {
+        return None;
+    }
+    system
+        .short_path(&executable)
+        .map(|short_path| short_path.to_string_lossy().into_owned())
+        .filter(has_no_whitespace)
 }
 
 fn enabled() -> bool {
@@ -942,7 +953,7 @@ impl<S: HostSystem> Installer<S> {
             }
         };
         let mut warnings = Vec::new();
-        let bridge_executable = bridge_executable(&layout);
+        let bridge_executable = bridge_executable(&layout, self.environment.platform, &mut self.system);
         if bridge_executable.is_none() {
             warnings.push(format!("the SSH bridge is not available: {} contains spaces", layout.executable().display()));
         }
@@ -1187,7 +1198,7 @@ impl<S: HostSystem> Installer<S> {
             &layout.config_file(),
             &ServiceConfig {
                 https_address: serve_plan.map(|plan| plan.https_address.as_str()),
-                bridge_executable: bridge_executable(layout).as_deref(),
+                bridge_executable: bridge_executable(layout, self.environment.platform, &mut self.system).as_deref(),
             },
         )?;
 
