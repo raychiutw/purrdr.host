@@ -60,7 +60,7 @@ fn first_install_with_yes_goes_ahead_and_reports_the_notice_it_agreed_to() {
 
     let installed = install_without_prompting(&mut installer, &host.options(47_820), true, |question| asked.push(question.clone())).unwrap();
 
-    assert_eq!(installed.https_address, format!("https://{FQDN}"));
+    assert_eq!(installed.https_address, Some(format!("https://{FQDN}")));
     assert_eq!(asked, vec![InstallQuestion::CertificateTransparency { host_name: FQDN.to_owned() }]);
 }
 
@@ -147,7 +147,7 @@ fn taken_default_https_port_switches_to_the_suggestion_without_asking_and_says_w
 
     let installed = install_without_prompting(&mut installer, &host.options(47_820), true, |_| {}).unwrap();
 
-    assert_eq!(installed.https_address, format!("https://{FQDN}:8443"));
+    assert_eq!(installed.https_address, Some(format!("https://{FQDN}:8443")));
     assert_eq!(installed.settings.https_port.value, 8443);
     assert_eq!(installed.settings.https_port.source, Source::Suggested, "自動換埠不是預設值");
     assert_eq!(

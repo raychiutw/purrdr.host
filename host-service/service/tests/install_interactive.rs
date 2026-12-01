@@ -42,7 +42,7 @@ fn enter_installs_with_the_suggested_settings_after_showing_everything_that_will
     ] {
         assert!(screen.contains(expected), "摘要缺少 {expected:?}:\n{screen}");
     }
-    assert_eq!(installed.https_address, format!("https://{FQDN}"));
+    assert_eq!(installed.https_address, Some(format!("https://{FQDN}")));
     assert!(installer.system().state.serve.contains_key(&format!("{FQDN}:443")));
     assert!(prompter.unused().is_empty());
 }
@@ -58,7 +58,7 @@ fn summary_says_why_the_default_https_port_was_skipped_and_which_one_is_used() {
     let screen = &prompter.transcript;
     assert!(screen.contains("HTTPS port: 8443"), "{screen}");
     assert!(screen.contains("443 is used by / -> http://127.0.0.1:8765"), "{screen}");
-    assert_eq!(installed.https_address, format!("https://{FQDN}:8443"));
+    assert_eq!(installed.https_address, Some(format!("https://{FQDN}:8443")));
     assert!(!screen.contains("Use HTTPS 8443?"), "選 1 就是同意換埠，不再問一次:\n{screen}");
 }
 
@@ -142,7 +142,7 @@ fn customizing_rejects_bad_ports_and_taken_https_ports_and_asks_again() {
     assert!(screen.contains("8443 is used by / -> http://127.0.0.1:3000"), "{screen}");
     assert_eq!(installed.settings.port.value, 47_821);
     assert_eq!(installed.settings.https_port.value, 10_000);
-    assert_eq!(installed.https_address, format!("https://{FQDN}:10000"));
+    assert_eq!(installed.https_address, Some(format!("https://{FQDN}:10000")));
     assert!(prompter.unused().is_empty());
 }
 

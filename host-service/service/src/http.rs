@@ -52,6 +52,8 @@ pub(crate) struct ServiceContext {
     pub service_management: Option<crate::remote_management::ServiceManagement>,
     /// Send When Done 佇列;觀察者沒啟動時 None。
     pub observer: Option<crate::agent_observer::AgentObserver>,
+    /// 主機 ID;存不了時 None,welcome 省略。
+    pub host_id: Option<String>,
 }
 
 impl ServiceContext {
@@ -217,5 +219,5 @@ fn sanitized_device_name(name: &str) -> String {
 /// 先完成升級再驗證權杖，被拒絕時才能以 close code 告訴 app 原因。
 async fn websocket(State(context): State<ServiceContext>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
     let device_token = bearer_token(&headers);
-    upgrade.on_upgrade(move |socket| connection::serve(socket, context, device_token))
+    upgrade.on_upgrade(move |socket| connection::serve(crate::transport::websocket(socket), context, device_token))
 }
