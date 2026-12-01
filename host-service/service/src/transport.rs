@@ -2,9 +2,12 @@
 
 use std::pin::Pin;
 
-use axum::extract::ws::{CloseFrame, Message, WebSocket};
+use axum::body::Bytes;
 use futures_util::{Sink, SinkExt, Stream, StreamExt, future, sink, stream};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
+use yawc::close::CloseCode;
+use yawc::{Frame, OpCode};
 
 /// 從 app 收到的 frame。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,17 +43,15 @@ pub(crate) struct Channel {
     pub outgoing: Outgoing,
 }
 
-/// WebSocket adapter:讀到錯誤即視為斷線。
-pub(crate) fn websocket(socket: WebSocket) -> Channel {
+/// WebSocket adapter:讀到錯誤即視為斷線。ping 與 close 的回覆由 yawc 代送。
+pub(crate) fn websocket<S>(socket: yawc::WebSocket<S>) -> Channel
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let (socket_sink, socket_stream) = socket.split();
-    let incoming = stream::unfold(socket_stream, |mut socket_stream| async move {
-        match socket_stream.next().await {
-            Some(Ok(message)) => Some((inbound_from_message(message), socket_stream)),
-            _ => None,
-        }
-    });
+    let incoming = socket_stream.map(inbound_from_frame);
     let outgoing = socket_sink
-        .with(|frame: OutboundFrame| future::ready(Ok::<_, axum::Error>(message_from_outbound(frame))))
+        .with(|frame: OutboundFrame| future::ready(Ok::<_, yawc::WebSocketError>(frame_from_outbound(frame))))
         .sink_map_err(|_| ChannelClosed);
     Channel {
         incoming: Box::pin(incoming),
@@ -58,20 +59,20 @@ pub(crate) fn websocket(socket: WebSocket) -> Channel {
     }
 }
 
-fn inbound_from_message(message: Message) -> InboundFrame {
-    match message {
-        Message::Text(text) => InboundFrame::Text(text.to_string()),
-        Message::Binary(_) => InboundFrame::Binary,
-        Message::Close(_) => InboundFrame::Close,
-        Message::Ping(_) | Message::Pong(_) => InboundFrame::Control,
+fn inbound_from_frame(frame: Frame) -> InboundFrame {
+    match frame.opcode() {
+        OpCode::Text => InboundFrame::Text(frame.as_str().to_owned()),
+        OpCode::Binary | OpCode::Continuation => InboundFrame::Binary,
+        OpCode::Close => InboundFrame::Close,
+        OpCode::Ping | OpCode::Pong => InboundFrame::Control,
     }
 }
 
-fn message_from_outbound(frame: OutboundFrame) -> Message {
+fn frame_from_outbound(frame: OutboundFrame) -> Frame {
     match frame {
-        OutboundFrame::Text(text) => Message::Text(text.into()),
-        OutboundFrame::Ping => Message::Ping(Default::default()),
-        OutboundFrame::Close { code, reason } => Message::Close(Some(CloseFrame { code, reason: reason.into() })),
+        OutboundFrame::Text(text) => Frame::text(text),
+        OutboundFrame::Ping => Frame::ping(Bytes::new()),
+        OutboundFrame::Close { code, reason } => Frame::close(CloseCode::from(code), reason),
     }
 }
 

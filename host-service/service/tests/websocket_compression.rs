@@ -29,7 +29,9 @@ struct RawClient {
 impl RawClient {
     async fn connect(service: &TestHostService, extensions_offer: Option<&str>) -> RawClient {
         let mut stream = TcpStream::connect(service.local_addr()).await.unwrap();
-        let extensions_line = extensions_offer.map(|offer| format!("Sec-WebSocket-Extensions: {offer}\r\n")).unwrap_or_default();
+        let extensions_line = extensions_offer
+            .map(|offer| format!("Sec-WebSocket-Extensions: {offer}\r\n"))
+            .unwrap_or_default();
         let request = format!(
             "GET /v1/ws HTTP/1.1\r\nHost: {}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer {}\r\n{extensions_line}\r\n",
             service.local_addr(),
@@ -52,7 +54,10 @@ impl RawClient {
     }
 
     fn header(&self, name: &str) -> Option<&str> {
-        self.response_headers.iter().find(|(header_name, _)| header_name == name).map(|(_, value)| value.as_str())
+        self.response_headers
+            .iter()
+            .find(|(header_name, _)| header_name == name)
+            .map(|(_, value)| value.as_str())
     }
 
     async fn send_text(&mut self, text: &str, compress: bool) {
