@@ -572,6 +572,11 @@ fn agent_case(parser: &str) -> (Vec<String>, Vec<String>) {
     (lines, summaries)
 }
 
+/// 以 `/` 分段接在 `root` 底下(Windows 上主機服務回報的路徑用 `\`)。
+fn under(root: &Path, relative: &str) -> PathBuf {
+    relative.split('/').fold(root.to_owned(), |path, segment| path.join(segment))
+}
+
 /// 以只有一個 Agent 的 snapshot 定位 `transcript` 後讀日誌，回傳 message 事件的摘要。
 async fn journal_summaries_for(home: &Path, agent: &str, session_kind: &str, session_value: &str, transcript: &Path, lines: &[String]) -> Vec<String> {
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
@@ -629,16 +634,18 @@ async fn each_agent_is_journaled_with_its_own_transcript_parser() {
             "codex" => (
                 "id",
                 CODEX_SESSION.to_owned(),
-                home.path()
-                    .join(format!(".codex/sessions/2026/11/14/rollout-2026-11-14T09-00-00-{CODEX_SESSION}.jsonl")),
+                under(
+                    home.path(),
+                    &format!(".codex/sessions/2026/11/14/rollout-2026-11-14T09-00-00-{CODEX_SESSION}.jsonl"),
+                ),
             ),
             "grok" => (
                 "id",
                 GROK_SESSION.to_owned(),
-                home.path().join(format!(".grok/sessions/demo/{GROK_SESSION}/updates.jsonl")),
+                under(home.path(), &format!(".grok/sessions/demo/{GROK_SESSION}/updates.jsonl")),
             ),
             _ => {
-                let transcript = home.path().join(format!("{agent}/session.jsonl"));
+                let transcript = under(home.path(), &format!("{agent}/session.jsonl"));
                 ("path", transcript.to_string_lossy().into_owned(), transcript)
             }
         };
