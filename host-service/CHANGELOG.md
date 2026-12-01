@@ -2,7 +2,7 @@
 
 主機服務每個版本的更新內容。發行時 Release 頁面會帶上對應版本這一段;發新版前先在最上面加一段 `## <版本>`。
 
-## 未發行
+## 0.19.0
 
 - 沒有 Tailscale 也能安裝：`purrdr install --no-tailscale`(或環境變數 `PURRDR_TAILSCALE=0`)略過 `tailscale serve`,只用 SSH 連線。
 - SSH 主機也能用主機服務:app 經 SSH 執行 `purrdr-host-service bridge` 接上本機的主機服務，功能與 HTTPS 相同;`purrdr-host-service ssh-pair` 讓 app 登入後自動換到裝置權杖，不必掃 QR code。Windows 家目錄有空白時改用 8.3 短路徑。
