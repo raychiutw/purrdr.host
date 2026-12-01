@@ -1,12 +1,13 @@
 //! Pi 與 OMP 共用的 session journal 逐行解析成訊息(行為規格 §4.5,raychiutw/purrdr.host#137)。
 //!
 //! 規則與 app 的 `PiJournalParser` 相同，兩端共用 `protocol/agent-transcript-cases.json`。依檔案順序讀，不重建分支。
+//! 認不得的內容區塊保留原文(`Unrecognized`,只適用主機服務，ADR-0018)。
 
 use serde_json::{Map, Value};
 
 use crate::claude_transcript::{
     Role, TOOL_RESULT_LIMIT, TranscriptMessage, TranscriptPart, date_from_unix_milliseconds, file_path, input_preview, is_blank, normalized_date, object_array,
-    stable_id, string, truncated,
+    stable_id, string, truncated, unrecognized,
 };
 
 /// 解析一行。看不懂的行回空陣列。
@@ -44,14 +45,14 @@ pub fn messages(line: &str) -> Vec<TranscriptMessage> {
             let (role, parts) = match string(body, "role") {
                 Some("user") => (Role::User, user_parts(body.get("content"))),
                 Some("assistant") => (Role::Assistant, assistant_parts(body.get("content"))),
-                Some("toolResult") => (
-                    Role::User,
-                    vec![TranscriptPart::ToolResult {
+                Some("toolResult") => {
+                    let result = TranscriptPart::ToolResult {
                         call_id: string(body, "toolCallId").map(str::to_owned),
                         text: truncated(&texts(body.get("content")).join("\n"), TOOL_RESULT_LIMIT),
                         is_error: body.get("isError").and_then(Value::as_bool).unwrap_or(false),
-                    }],
-                ),
+                    };
+                    (Role::User, std::iter::once(result).chain(unknown_blocks(body.get("content"))).collect())
+                }
                 // system(prompt 與工具宣告)、bashExecution、custom…:不顯示。
                 _ => return Vec::new(),
             };
@@ -83,6 +84,7 @@ fn user_parts(content: Option<&Value>) -> Vec<TranscriptPart> {
     if !text.is_empty() {
         parts.push(TranscriptPart::Text { text: text.to_owned() });
     }
+    parts.extend(unknown_blocks(content));
     let images = blocks.iter().filter(|block| string(block, "type") == Some("image")).count();
     if images > 0 {
         parts.push(TranscriptPart::Images { count: images });
@@ -124,14 +126,22 @@ fn assistant_parts(content: Option<&Value>) -> Vec<TranscriptPart> {
                 });
             }
             Some("image") => images += 1,
-            // redactedThinking 與不認得的 block:略過。
-            _ => {}
+            Some("redactedThinking") => {}
+            _ => parts.push(unrecognized(block)),
         }
     }
     if images > 0 {
         parts.push(TranscriptPart::Images { count: images });
     }
     parts
+}
+
+/// 使用者訊息與工具結果中不是文字或圖片的區塊，保留原文。
+fn unknown_blocks(content: Option<&Value>) -> impl Iterator<Item = TranscriptPart> {
+    object_array(content)
+        .into_iter()
+        .filter(|block| !matches!(string(block, "type"), Some("text" | "image")))
+        .map(unrecognized)
 }
 
 fn texts(content: Option<&Value>) -> Vec<&str> {

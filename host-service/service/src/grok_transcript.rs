@@ -1,12 +1,13 @@
 //! Grok 對話紀錄(ACP `session/update` 通知的 JSONL)逐行解析成訊息(行為規格 §4.3,raychiutw/purrdr.host#137)。
 //!
 //! 規則與 app 的 `GrokTranscriptParser` 相同，兩端共用 `protocol/agent-transcript-cases.json`。
+//! 認不得的內容保留原文(`Unrecognized`,只適用主機服務，ADR-0018)。
 
 use serde_json::{Map, Value};
 
 use crate::claude_transcript::{
     Role, TOOL_RESULT_LIMIT, TranscriptMessage, TranscriptPart, date_from_unix_milliseconds, file_path, input_preview, is_blank, object_array, stable_id,
-    string, truncated,
+    string, truncated, unrecognized,
 };
 
 /// 解析一行。看不懂的行回空陣列。
@@ -66,17 +67,11 @@ pub fn messages(line: &str) -> Vec<TranscriptMessage> {
         }
         "agent_message_chunk" => message(
             Role::Assistant,
-            text(update.get("content"))
-                .map(|text| TranscriptPart::Text { text: text.to_owned() })
-                .into_iter()
-                .collect(),
+            agent_parts(update.get("content"), |text| TranscriptPart::Text { text: text.to_owned() }),
         ),
         "agent_thought_chunk" => message(
             Role::Assistant,
-            text(update.get("content"))
-                .map(|text| TranscriptPart::Thinking { text: text.to_owned() })
-                .into_iter()
-                .collect(),
+            agent_parts(update.get("content"), |text| TranscriptPart::Thinking { text: text.to_owned() }),
         ),
         "tool_call" => {
             let tool_name = update_meta
@@ -103,14 +98,17 @@ pub fn messages(line: &str) -> Vec<TranscriptMessage> {
             if !matches!(status, Some("completed" | "failed")) {
                 return Vec::new();
             }
-            message(
-                Role::User,
-                vec![TranscriptPart::ToolResult {
-                    call_id: string(update, "toolCallId").map(str::to_owned),
-                    text: truncated(&result_text(update.get("content")), TOOL_RESULT_LIMIT),
-                    is_error: status == Some("failed"),
-                }],
-            )
+            let result = TranscriptPart::ToolResult {
+                call_id: string(update, "toolCallId").map(str::to_owned),
+                text: truncated(&result_text(update.get("content")), TOOL_RESULT_LIMIT),
+                is_error: status == Some("failed"),
+            };
+            // 結果裡認不得的項目保留原文，接在結果後。
+            let unknown_items = object_array(update.get("content"))
+                .into_iter()
+                .filter(|item| !matches!(string(item, "type"), Some("content" | "diff")))
+                .map(unrecognized);
+            message(Role::User, std::iter::once(result).chain(unknown_items).collect())
         }
         _ => Vec::new(),
     }
@@ -125,9 +123,19 @@ fn text(content: Option<&Value>) -> Option<&str> {
     string(block, "text").filter(|text| !is_blank(text))
 }
 
+/// 不是文字區塊的內容(物件)保留原文;文字照 `make` 轉成片段。
+fn agent_parts(content: Option<&Value>, make: impl Fn(&str) -> TranscriptPart) -> Vec<TranscriptPart> {
+    if let Some(block) = content.and_then(Value::as_object).filter(|block| string(block, "type") != Some("text")) {
+        return vec![unrecognized(block)];
+    }
+    text(content).map(make).into_iter().collect()
+}
+
 fn user_parts(content: Option<&Value>) -> Vec<TranscriptPart> {
-    if content.and_then(Value::as_object).is_some_and(|block| string(block, "type") == Some("image")) {
-        return vec![TranscriptPart::Images { count: 1 }];
+    match content.and_then(Value::as_object) {
+        Some(block) if string(block, "type") == Some("image") => return vec![TranscriptPart::Images { count: 1 }],
+        Some(block) if string(block, "type") != Some("text") => return vec![unrecognized(block)],
+        _ => {}
     }
     text(content)
         .map(|text| TranscriptPart::Text { text: text.trim().to_owned() })

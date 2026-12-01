@@ -1,6 +1,6 @@
 {
-  "description": "Claude 以外的 Agent 對話紀錄逐行解析成訊息(raychiutw/purrdr.host#137、raychiutw/purrdr.ios#752)。agent 是方言:codex(rollout JSONL)、grok(ACP session/update log)、antigravity(agy step JSONL)、pi-journal(Pi 與 OMP 的 journal)。app(PurrdrCore 的 CodexTranscriptParser、GrokTranscriptParser、AntigravityTranscriptParser、PiJournalParser)與主機服務(codex_transcript.rs、grok_transcript.rs、antigravity_transcript.rs、pi_journal.rs)跑同一組案例，全部一致後 app 才刪除自己的解析器。lines 是對話紀錄的原始行(逐行解析，結果依序接起來);messages 是期望的訊息。錄製案例取自 app 的 tests/PurrdrTestSupport/Fixtures/other-agents/,其餘以單行補足情境。only 列出適用的實作(app、host-service),沒有就是全部。",
-  "messageFormat": "與 claude-transcript-cases.json 相同;另有 agentFile 的 origin generatedImage(Codex 圖片生成)。",
+  "description": "Claude 以外的 Agent 對話紀錄逐行解析成訊息(raychiutw/purrdr.host#137、raychiutw/purrdr.ios#752)。agent 是方言:codex(rollout JSONL)、grok(ACP session/update log)、antigravity(agy step JSONL)、pi-journal(Pi 與 OMP 的 journal)。app(PurrdrCore 的 CodexTranscriptParser、GrokTranscriptParser、AntigravityTranscriptParser、PiJournalParser)與主機服務(codex_transcript.rs、grok_transcript.rs、antigravity_transcript.rs、pi_journal.rs)跑同一組案例，全部一致後 app 才刪除自己的解析器。lines 是對話紀錄的原始行(逐行解析，結果依序接起來);messages 是期望的訊息。錄製案例取自 app 的 tests/PurrdrTestSupport/Fixtures/other-agents/,其餘以單行補足情境。only 列出適用的實作(app、host-service),沒有就是全部;只適用 host-service 的是主機服務新增、app 解析器沒有的行為：認不得的內容區塊(Antigravity 是認不得的 step 種類)保留原文(ADR-0018),認得但刻意不顯示的照舊隱藏。",
+  "messageFormat": "與 claude-transcript-cases.json 相同;另有 agentFile 的 origin generatedImage(Codex 圖片生成)。unrecognized 的 raw 是鍵排序的精簡 JSON,超過 4000 字截斷加「…」。",
   "cases": [
     {
       "name": "Codex:錄製的 rollout(rollout.jsonl,去識別化)",
@@ -385,7 +385,7 @@
       "agent": "codex",
       "lines": [
         "{\"timestamp\":\"2026-11-14T10:00:22.000Z\",\"type\":\"response_item\",\"payload\":{\"role\":\"user\",\"content\":[{\"type\":\"input_image\",\"image_url\":\"data:\"},{\"type\":\"input_image\",\"image_url\":\"data:\"}],\"type\":\"message\"}}",
-        "{\"timestamp\":\"2026-11-14T10:00:23.000Z\",\"type\":\"response_item\",\"payload\":{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"附圖\"},{\"type\":\"input_image\",\"image_url\":\"data:\"},{\"type\":\"input_file\",\"file_id\":\"f\"}],\"type\":\"message\"}}",
+        "{\"timestamp\":\"2026-11-14T10:00:23.000Z\",\"type\":\"response_item\",\"payload\":{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"附圖\"},{\"type\":\"input_image\",\"image_url\":\"data:\"}],\"type\":\"message\"}}",
         "{\"timestamp\":\"2026-11-14T10:00:24.000Z\",\"type\":\"response_item\",\"payload\":{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"混了字串\"},\"不是物件\"],\"type\":\"message\"}}",
         "{\"timestamp\":\"2026-11-14T10:00:25.000Z\",\"type\":\"response_item\",\"payload\":{\"role\":\"user\",\"content\":[],\"type\":\"message\"}}"
       ],
@@ -404,7 +404,7 @@
         },
         {
           "date": "2026-11-14T10:00:23.000Z",
-          "id": "codex:2026-11-14T10:00:23.000Z:6178db37987e966",
+          "id": "codex:2026-11-14T10:00:23.000Z:ee1551ace4228db7",
           "isSidechain": false,
           "parts": [
             {
@@ -428,7 +428,7 @@
         "{\"timestamp\":\"2026-11-14T10:00:27.000Z\",\"type\":\"response_item\",\"payload\":{\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"答案 <oai-mem-citation>沒有關閉\\n很多行\"}],\"type\":\"message\"}}",
         "{\"timestamp\":\"2026-11-14T10:00:28.000Z\",\"type\":\"response_item\",\"payload\":{\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"<oai-mem-citation>只有引用</oai-mem-citation>  \"}],\"type\":\"message\"}}",
         "{\"timestamp\":\"2026-11-14T10:00:29.000Z\",\"type\":\"response_item\",\"payload\":{\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"第一段\"},{\"type\":\"output_text\",\"text\":\"  \"},{\"type\":\"output_text\",\"text\":\"第二段\"}],\"type\":\"message\"}}",
-        "{\"timestamp\":\"2026-11-14T10:00:30.000Z\",\"type\":\"response_item\",\"payload\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"text 區塊\"},{\"type\":\"summary_text\",\"text\":\"摘要區塊\"},{\"type\":\"refusal\",\"refusal\":\"不取\"}],\"type\":\"message\"}}",
+        "{\"timestamp\":\"2026-11-14T10:00:30.000Z\",\"type\":\"response_item\",\"payload\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"text 區塊\"},{\"type\":\"summary_text\",\"text\":\"摘要區塊\"}],\"type\":\"message\"}}",
         "{\"timestamp\":\"2026-11-14T10:00:31.000Z\",\"type\":\"response_item\",\"payload\":{\"role\":\"assistant\",\"content\":\"字串形式\",\"type\":\"message\"}}"
       ],
       "messages": [
@@ -474,7 +474,7 @@
         },
         {
           "date": "2026-11-14T10:00:30.000Z",
-          "id": "codex:2026-11-14T10:00:30.000Z:12cd11fa73445002",
+          "id": "codex:2026-11-14T10:00:30.000Z:783fa21c68704f5b",
           "isSidechain": false,
           "parts": [
             {
@@ -1664,8 +1664,7 @@
         "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"user_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"提醒\"},\"_meta\":{\"hideFromScrollback\":true}},\"_meta\":{\"eventId\":\"ev-104\",\"agentTimestampMs\":1792073600104}}}",
         "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"user_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"照常\"},\"_meta\":{\"syntheticPrompt\":false}},\"_meta\":{\"eventId\":\"ev-105\",\"agentTimestampMs\":1792073600105}}}",
         "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"user_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\" \\n \"}},\"_meta\":{\"eventId\":\"ev-106\",\"agentTimestampMs\":1792073600106}}}",
-        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"user_message_chunk\",\"content\":{\"type\":\"resource_link\",\"uri\":\"file:///x\"}},\"_meta\":{\"eventId\":\"ev-107\",\"agentTimestampMs\":1792073600107}}}",
-        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"user_message_chunk\",\"content\":[{\"type\":\"text\",\"text\":\"陣列不算\"}]},\"_meta\":{\"eventId\":\"ev-108\",\"agentTimestampMs\":1792073600108}}}"
+        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"user_message_chunk\",\"content\":[{\"type\":\"text\",\"text\":\"陣列不算\"}]},\"_meta\":{\"eventId\":\"ev-107\",\"agentTimestampMs\":1792073600107}}}"
       ],
       "messages": [
         {
@@ -1710,15 +1709,14 @@
       "name": "Grok:agent 文字與思考不修剪，空白不顯示",
       "agent": "grok",
       "lines": [
-        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"  回答保留前後空白 \"}},\"_meta\":{\"eventId\":\"ev-109\",\"agentTimestampMs\":1792073600109}}}",
-        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"content\":{\"type\":\"text\",\"text\":\"思考\"}},\"_meta\":{\"eventId\":\"ev-110\",\"agentTimestampMs\":1792073600110}}}",
-        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"\\n\"}},\"_meta\":{\"eventId\":\"ev-111\",\"agentTimestampMs\":1792073600111}}}",
-        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"content\":{\"type\":\"image\"}},\"_meta\":{\"eventId\":\"ev-112\",\"agentTimestampMs\":1792073600112}}}"
+        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"  回答保留前後空白 \"}},\"_meta\":{\"eventId\":\"ev-108\",\"agentTimestampMs\":1792073600108}}}",
+        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"content\":{\"type\":\"text\",\"text\":\"思考\"}},\"_meta\":{\"eventId\":\"ev-109\",\"agentTimestampMs\":1792073600109}}}",
+        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"\\n\"}},\"_meta\":{\"eventId\":\"ev-110\",\"agentTimestampMs\":1792073600110}}}"
       ],
       "messages": [
         {
-          "date": "2026-10-15T14:13:20.109Z",
-          "id": "acp:ev-109",
+          "date": "2026-10-15T14:13:20.108Z",
+          "id": "acp:ev-108",
           "isSidechain": false,
           "parts": [
             {
@@ -1729,8 +1727,8 @@
           "role": "assistant"
         },
         {
-          "date": "2026-10-15T14:13:20.110Z",
-          "id": "acp:ev-110",
+          "date": "2026-10-15T14:13:20.109Z",
+          "id": "acp:ev-109",
           "isSidechain": false,
           "parts": [
             {
@@ -1746,15 +1744,15 @@
       "name": "Grok:工具呼叫名稱取 x.ai/tool,空的退回 title;輸入預覽與檔案路徑",
       "agent": "grok",
       "lines": [
-        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"tc-a\",\"title\":\"Read a.ts\",\"rawInput\":{\"path\":\"/w/a.ts\",\"limit\":10},\"_meta\":{\"x.ai/tool\":{\"name\":\"read_file\"}}},\"_meta\":{\"eventId\":\"ev-113\",\"agentTimestampMs\":1792073600113}}}",
-        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"tc-b\",\"title\":\"Search\",\"rawInput\":{\"pattern\":\"TODO\"},\"_meta\":{\"x.ai/tool\":{\"name\":\"\"}}},\"_meta\":{\"eventId\":\"ev-114\",\"agentTimestampMs\":1792073600114}}}",
-        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"tc-c\",\"rawInput\":{\"z\":1,\"a\":\"b\"}},\"_meta\":{\"eventId\":\"ev-115\",\"agentTimestampMs\":1792073600115}}}",
-        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"tool_call\",\"title\":\"沒有輸入\"},\"_meta\":{\"eventId\":\"ev-116\",\"agentTimestampMs\":1792073600116}}}"
+        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"tc-a\",\"title\":\"Read a.ts\",\"rawInput\":{\"path\":\"/w/a.ts\",\"limit\":10},\"_meta\":{\"x.ai/tool\":{\"name\":\"read_file\"}}},\"_meta\":{\"eventId\":\"ev-111\",\"agentTimestampMs\":1792073600111}}}",
+        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"tc-b\",\"title\":\"Search\",\"rawInput\":{\"pattern\":\"TODO\"},\"_meta\":{\"x.ai/tool\":{\"name\":\"\"}}},\"_meta\":{\"eventId\":\"ev-112\",\"agentTimestampMs\":1792073600112}}}",
+        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"tc-c\",\"rawInput\":{\"z\":1,\"a\":\"b\"}},\"_meta\":{\"eventId\":\"ev-113\",\"agentTimestampMs\":1792073600113}}}",
+        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"tool_call\",\"title\":\"沒有輸入\"},\"_meta\":{\"eventId\":\"ev-114\",\"agentTimestampMs\":1792073600114}}}"
       ],
       "messages": [
         {
-          "date": "2026-10-15T14:13:20.113Z",
-          "id": "acp:ev-113",
+          "date": "2026-10-15T14:13:20.111Z",
+          "id": "acp:ev-111",
           "isSidechain": false,
           "parts": [
             {
@@ -1768,8 +1766,8 @@
           "role": "assistant"
         },
         {
-          "date": "2026-10-15T14:13:20.114Z",
-          "id": "acp:ev-114",
+          "date": "2026-10-15T14:13:20.112Z",
+          "id": "acp:ev-112",
           "isSidechain": false,
           "parts": [
             {
@@ -1782,8 +1780,8 @@
           "role": "assistant"
         },
         {
-          "date": "2026-10-15T14:13:20.115Z",
-          "id": "acp:ev-115",
+          "date": "2026-10-15T14:13:20.113Z",
+          "id": "acp:ev-113",
           "isSidechain": false,
           "parts": [
             {
@@ -1796,8 +1794,8 @@
           "role": "assistant"
         },
         {
-          "date": "2026-10-15T14:13:20.116Z",
-          "id": "acp:ev-116",
+          "date": "2026-10-15T14:13:20.114Z",
+          "id": "acp:ev-114",
           "isSidechain": false,
           "parts": [
             {
@@ -1814,16 +1812,16 @@
       "name": "Grok:工具更新只有 completed／failed 是結果;內容文字與 diff 的「Edited <path>」,4000 字截斷",
       "agent": "grok",
       "lines": [
-        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"tc-a\",\"status\":\"pending\"},\"_meta\":{\"eventId\":\"ev-117\",\"agentTimestampMs\":1792073600117}}}",
-        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"tc-a\",\"status\":\"in_progress\",\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"進度\"}}]},\"_meta\":{\"eventId\":\"ev-118\",\"agentTimestampMs\":1792073600118}}}",
-        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"tc-a\",\"status\":\"completed\",\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"第一段\"}},{\"type\":\"diff\",\"path\":\"/w/a.ts\",\"oldText\":\"a\",\"newText\":\"b\"},{\"type\":\"terminal\",\"terminalId\":\"t\"},{\"type\":\"content\",\"content\":{\"type\":\"image\"}},{\"type\":\"diff\"}]},\"_meta\":{\"eventId\":\"ev-119\",\"agentTimestampMs\":1792073600119}}}",
-        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"tc-b\",\"status\":\"failed\",\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯\"}}]},\"_meta\":{\"eventId\":\"ev-120\",\"agentTimestampMs\":1792073600120}}}",
-        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"status\":\"completed\"},\"_meta\":{\"eventId\":\"ev-121\",\"agentTimestampMs\":1792073600121}}}"
+        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"tc-a\",\"status\":\"pending\"},\"_meta\":{\"eventId\":\"ev-115\",\"agentTimestampMs\":1792073600115}}}",
+        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"tc-a\",\"status\":\"in_progress\",\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"進度\"}}]},\"_meta\":{\"eventId\":\"ev-116\",\"agentTimestampMs\":1792073600116}}}",
+        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"tc-a\",\"status\":\"completed\",\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"第一段\"}},{\"type\":\"diff\",\"path\":\"/w/a.ts\",\"oldText\":\"a\",\"newText\":\"b\"},{\"type\":\"content\",\"content\":{\"type\":\"image\"}},{\"type\":\"diff\"}]},\"_meta\":{\"eventId\":\"ev-117\",\"agentTimestampMs\":1792073600117}}}",
+        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"tc-b\",\"status\":\"failed\",\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯錯\"}}]},\"_meta\":{\"eventId\":\"ev-118\",\"agentTimestampMs\":1792073600118}}}",
+        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"status\":\"completed\"},\"_meta\":{\"eventId\":\"ev-119\",\"agentTimestampMs\":1792073600119}}}"
       ],
       "messages": [
         {
-          "date": "2026-10-15T14:13:20.119Z",
-          "id": "acp:ev-119",
+          "date": "2026-10-15T14:13:20.117Z",
+          "id": "acp:ev-117",
           "isSidechain": false,
           "parts": [
             {
@@ -1836,8 +1834,8 @@
           "role": "user"
         },
         {
-          "date": "2026-10-15T14:13:20.120Z",
-          "id": "acp:ev-120",
+          "date": "2026-10-15T14:13:20.118Z",
+          "id": "acp:ev-118",
           "isSidechain": false,
           "parts": [
             {
@@ -1850,8 +1848,8 @@
           "role": "user"
         },
         {
-          "date": "2026-10-15T14:13:20.121Z",
-          "id": "acp:ev-121",
+          "date": "2026-10-15T14:13:20.119Z",
+          "id": "acp:ev-119",
           "isSidechain": false,
           "parts": [
             {
@@ -1871,9 +1869,9 @@
         "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"有 eventId\"}},\"_meta\":{\"eventId\":\"e-1\",\"agentTimestampMs\":1792073600123}}}",
         "{\"timestamp\":1792073601,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"空 eventId\"}},\"_meta\":{\"eventId\":\"\"}}}",
         "{\"timestamp\":1792073602.25,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"沒有 _meta\"}}}}",
-        "{\"timestamp\":1792073603,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"負的毫秒退回秒數\"}},\"_meta\":{\"eventId\":\"ev-125\",\"agentTimestampMs\":-5}}}",
-        "{\"timestamp\":\"1792073604\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"字串時間不算\"}},\"_meta\":{\"eventId\":\"ev-126\",\"agentTimestampMs\":\"1792073600000\"}}}",
-        "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"沒有任何時間\"}},\"_meta\":{\"eventId\":\"ev-127\"}}}"
+        "{\"timestamp\":1792073603,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"負的毫秒退回秒數\"}},\"_meta\":{\"eventId\":\"ev-123\",\"agentTimestampMs\":-5}}}",
+        "{\"timestamp\":\"1792073604\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"字串時間不算\"}},\"_meta\":{\"eventId\":\"ev-124\",\"agentTimestampMs\":\"1792073600000\"}}}",
+        "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"沒有任何時間\"}},\"_meta\":{\"eventId\":\"ev-125\"}}}"
       ],
       "messages": [
         {
@@ -1914,7 +1912,7 @@
         },
         {
           "date": "2026-10-15T14:13:23.000Z",
-          "id": "acp:ev-125",
+          "id": "acp:ev-123",
           "isSidechain": false,
           "parts": [
             {
@@ -1925,7 +1923,7 @@
           "role": "assistant"
         },
         {
-          "id": "acp:ev-126",
+          "id": "acp:ev-124",
           "isSidechain": false,
           "parts": [
             {
@@ -1936,7 +1934,7 @@
           "role": "assistant"
         },
         {
-          "id": "acp:ev-127",
+          "id": "acp:ev-125",
           "isSidechain": false,
           "parts": [
             {
@@ -1952,20 +1950,20 @@
       "name": "Grok:_x.ai/session/update 也接受;其他 method、其他 sessionUpdate 與壞掉的行不產生訊息",
       "agent": "grok",
       "lines": [
-        "{\"timestamp\":1792073600,\"method\":\"_x.ai/session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"x.ai 通知\"}},\"_meta\":{\"eventId\":\"ev-128\",\"agentTimestampMs\":1792073600128}}}",
-        "{\"timestamp\":1792073600,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"別的 method\"}},\"_meta\":{\"eventId\":\"ev-129\",\"agentTimestampMs\":1792073600129}}}",
-        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"plan\",\"entries\":[]},\"_meta\":{\"eventId\":\"ev-130\",\"agentTimestampMs\":1792073600130}}}",
-        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[]},\"_meta\":{\"eventId\":\"ev-131\",\"agentTimestampMs\":1792073600131}}}",
-        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"current_mode_update\",\"currentModeId\":\"code\"},\"_meta\":{\"eventId\":\"ev-132\",\"agentTimestampMs\":1792073600132}}}",
-        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"content\":{\"type\":\"text\",\"text\":\"沒有 sessionUpdate\"}},\"_meta\":{\"eventId\":\"ev-133\",\"agentTimestampMs\":1792073600133}}}",
+        "{\"timestamp\":1792073600,\"method\":\"_x.ai/session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"x.ai 通知\"}},\"_meta\":{\"eventId\":\"ev-126\",\"agentTimestampMs\":1792073600126}}}",
+        "{\"timestamp\":1792073600,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"別的 method\"}},\"_meta\":{\"eventId\":\"ev-127\",\"agentTimestampMs\":1792073600127}}}",
+        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"plan\",\"entries\":[]},\"_meta\":{\"eventId\":\"ev-128\",\"agentTimestampMs\":1792073600128}}}",
+        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[]},\"_meta\":{\"eventId\":\"ev-129\",\"agentTimestampMs\":1792073600129}}}",
+        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"current_mode_update\",\"currentModeId\":\"code\"},\"_meta\":{\"eventId\":\"ev-130\",\"agentTimestampMs\":1792073600130}}}",
+        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"content\":{\"type\":\"text\",\"text\":\"沒有 sessionUpdate\"}},\"_meta\":{\"eventId\":\"ev-131\",\"agentTimestampMs\":1792073600131}}}",
         "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\"}}",
         "{\"method\":\"session/update\",\"params\":{",
-        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"壞行之後照常\"}},\"_meta\":{\"eventId\":\"ev-134\",\"agentTimestampMs\":1792073600134}}}"
+        "{\"timestamp\":1792073600,\"method\":\"session/update\",\"params\":{\"sessionId\":\"0000a0c0-0000-4000-8000-000000000001\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"壞行之後照常\"}},\"_meta\":{\"eventId\":\"ev-132\",\"agentTimestampMs\":1792073600132}}}"
       ],
       "messages": [
         {
-          "date": "2026-10-15T14:13:20.128Z",
-          "id": "acp:ev-128",
+          "date": "2026-10-15T14:13:20.126Z",
+          "id": "acp:ev-126",
           "isSidechain": false,
           "parts": [
             {
@@ -1976,8 +1974,8 @@
           "role": "assistant"
         },
         {
-          "date": "2026-10-15T14:13:20.134Z",
-          "id": "acp:ev-134",
+          "date": "2026-10-15T14:13:20.132Z",
+          "id": "acp:ev-132",
           "isSidechain": false,
           "parts": [
             {
@@ -2684,7 +2682,6 @@
         "{\"step_index\":35,\"source\":\"MODEL\",\"type\":3,\"content\":\"type 不是字串\"}",
         "{\"step_index\":36,\"source\":\"SYSTEM\",\"type\":\"SYSTEM_MESSAGE\",\"status\":\"DONE\",\"created_at\":\"2026-11-22T17:00:36Z\",\"content\":\"系統訊息\"}",
         "{\"step_index\":37,\"source\":\"SYSTEM\",\"type\":\"EPHEMERAL_MESSAGE\",\"status\":\"DONE\",\"created_at\":\"2026-11-22T17:00:37Z\",\"content\":\"提醒\"}",
-        "{\"step_index\":38,\"source\":\"MODEL\",\"type\":\"CHECKPOINT\",\"status\":\"DONE\",\"created_at\":\"2026-11-22T17:00:38Z\",\"content\":\"未知種類\"}",
         "{\"step_index\":39,\"source\":\"MODEL\",\"type\":\"PLANNER_RE",
         "{\"step_index\":40,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"2026-11-22T17:00:40Z\",\"content\":\"壞行之後照常\"}"
       ],
@@ -2966,10 +2963,10 @@
       ]
     },
     {
-      "name": "Pi／OMP:assistant 的文字、思考、工具呼叫與圖片;redacted 與空白思考、未知區塊略過",
+      "name": "Pi／OMP:assistant 的文字、思考、工具呼叫與圖片;redacted 與空白思考略過",
       "agent": "pi-journal",
       "lines": [
-        "{\"type\":\"message\",\"id\":\"9b000007\",\"parentId\":null,\"timestamp\":\"2026-10-14T10:00:00.000Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"先讀\"},{\"type\":\"text\",\"text\":\"好\"},{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"read\",\"arguments\":{\"path\":\"/w/a.ts\"}},{\"type\":\"image\",\"data\":\"\"},{\"type\":\"thinking\",\"thinking\":\"藏起來\",\"redacted\":true},{\"type\":\"thinking\",\"thinking\":\" \"},{\"type\":\"redactedThinking\",\"data\":\"x\"},{\"type\":\"future\",\"x\":1},{\"type\":\"text\",\"text\":\"  \"},{\"type\":\"toolCall\",\"name\":\"bash\",\"arguments\":{\"command\":\"npm test\",\"timeout\":5}},{\"type\":\"toolCall\"}]}}",
+        "{\"type\":\"message\",\"id\":\"9b000007\",\"parentId\":null,\"timestamp\":\"2026-10-14T10:00:00.000Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"先讀\"},{\"type\":\"text\",\"text\":\"好\"},{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"read\",\"arguments\":{\"path\":\"/w/a.ts\"}},{\"type\":\"image\",\"data\":\"\"},{\"type\":\"thinking\",\"thinking\":\"藏起來\",\"redacted\":true},{\"type\":\"thinking\",\"thinking\":\" \"},{\"type\":\"redactedThinking\",\"data\":\"x\"},{\"type\":\"text\",\"text\":\"  \"},{\"type\":\"toolCall\",\"name\":\"bash\",\"arguments\":{\"command\":\"npm test\",\"timeout\":5}},{\"type\":\"toolCall\"}]}}",
         "{\"type\":\"message\",\"id\":\"9b000008\",\"parentId\":null,\"timestamp\":\"2026-10-14T10:00:00.000Z\",\"message\":{\"role\":\"assistant\",\"content\":\"字串形式的 assistant\"}}",
         "{\"type\":\"message\",\"id\":\"9b000009\",\"parentId\":null,\"timestamp\":\"2026-10-14T10:00:00.000Z\",\"message\":{\"role\":\"assistant\",\"content\":\" \\n\"}}",
         "{\"type\":\"message\",\"id\":\"9b00000a\",\"parentId\":null,\"timestamp\":\"2026-10-14T10:00:00.000Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"沒有 redacted 欄位\",\"redacted\":false}]}}"
@@ -3267,6 +3264,262 @@
             }
           ],
           "role": "user"
+        }
+      ]
+    },
+    {
+      "name": "Codex:認不得的內容區塊保留原文(使用者的接在文字後、圖片前,assistant 的依原順序),超過 4000 字截斷",
+      "agent": "codex",
+      "only": [
+        "host-service"
+      ],
+      "lines": [
+        "{\"timestamp\":\"2026-11-14T11:00:00.000Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"附檔\"},{\"type\":\"input_file\",\"file_id\":\"file-1\",\"filename\":\"a.pdf\"},{\"type\":\"input_image\",\"image_url\":\"data:\"}]}}",
+        "{\"timestamp\":\"2026-11-14T11:00:00.000Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_audio\",\"data\":\"x\"}]}}",
+        "{\"timestamp\":\"2026-11-14T11:00:00.000Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"前\"},{\"type\":\"refusal\",\"refusal\":\"不能做\"},{\"text\":\"沒有 type\"},{\"type\":\"output_text\",\"text\":\"後\"},{\"type\":\"future_block\",\"payload\":\"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\"}]}}",
+        "{\"timestamp\":\"2026-11-14T11:00:00.000Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"<oai-mem-citation>只有引用</oai-mem-citation>\"}]}}"
+      ],
+      "messages": [
+        {
+          "id": "codex:2026-11-14T11:00:00.000Z:18730752b1440d55",
+          "role": "user",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "附檔"
+            },
+            {
+              "type": "unrecognized",
+              "raw": "{\"file_id\":\"file-1\",\"filename\":\"a.pdf\",\"type\":\"input_file\"}"
+            },
+            {
+              "type": "images",
+              "count": 1
+            }
+          ],
+          "date": "2026-11-14T11:00:00.000Z"
+        },
+        {
+          "id": "codex:2026-11-14T11:00:00.000Z:3b29ec6c26ebf231",
+          "role": "user",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "unrecognized",
+              "raw": "{\"data\":\"x\",\"type\":\"input_audio\"}"
+            }
+          ],
+          "date": "2026-11-14T11:00:00.000Z"
+        },
+        {
+          "id": "codex:2026-11-14T11:00:00.000Z:220f5da8bb015fbd",
+          "role": "assistant",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "前"
+            },
+            {
+              "type": "unrecognized",
+              "raw": "{\"refusal\":\"不能做\",\"type\":\"refusal\"}"
+            },
+            {
+              "type": "unrecognized",
+              "raw": "{\"text\":\"沒有 type\"}"
+            },
+            {
+              "type": "text",
+              "text": "後"
+            },
+            {
+              "type": "unrecognized",
+              "raw": "{\"payload\":\"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy…"
+            }
+          ],
+          "date": "2026-11-14T11:00:00.000Z"
+        }
+      ]
+    },
+    {
+      "name": "Grok:認不得的內容保留原文：使用者與 agent 的非文字內容、工具結果裡不認得的項目接在結果後",
+      "agent": "grok",
+      "only": [
+        "host-service"
+      ],
+      "lines": [
+        "{\"timestamp\":1792073700,\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"user_message_chunk\",\"content\":{\"type\":\"resource_link\",\"uri\":\"file:///w/a.ts\",\"name\":\"a.ts\"}},\"_meta\":{\"eventId\":\"u-1\",\"agentTimestampMs\":1792073700000}}}",
+        "{\"timestamp\":1792073700,\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"audio\",\"data\":\"x\",\"mimeType\":\"audio/wav\"}},\"_meta\":{\"eventId\":\"u-2\",\"agentTimestampMs\":1792073700000}}}",
+        "{\"timestamp\":1792073700,\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"agent_thought_chunk\",\"content\":{\"type\":\"image\",\"data\":\"\",\"mimeType\":\"image/png\"}},\"_meta\":{\"eventId\":\"u-3\",\"agentTimestampMs\":1792073700000}}}",
+        "{\"timestamp\":1792073700,\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"  \"}},\"_meta\":{\"eventId\":\"u-4\",\"agentTimestampMs\":1792073700000}}}",
+        "{\"timestamp\":1792073700,\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"tc-9\",\"status\":\"completed\",\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"輸出\"}},{\"type\":\"terminal\",\"terminalId\":\"t-1\"},{\"type\":\"diff\",\"path\":\"/w/a.ts\"}]},\"_meta\":{\"eventId\":\"u-5\",\"agentTimestampMs\":1792073700000}}}"
+      ],
+      "messages": [
+        {
+          "id": "acp:u-1",
+          "role": "user",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "unrecognized",
+              "raw": "{\"name\":\"a.ts\",\"type\":\"resource_link\",\"uri\":\"file:///w/a.ts\"}"
+            }
+          ],
+          "date": "2026-10-15T14:15:00.000Z"
+        },
+        {
+          "id": "acp:u-2",
+          "role": "assistant",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "unrecognized",
+              "raw": "{\"data\":\"x\",\"mimeType\":\"audio/wav\",\"type\":\"audio\"}"
+            }
+          ],
+          "date": "2026-10-15T14:15:00.000Z"
+        },
+        {
+          "id": "acp:u-3",
+          "role": "assistant",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "unrecognized",
+              "raw": "{\"data\":\"\",\"mimeType\":\"image/png\",\"type\":\"image\"}"
+            }
+          ],
+          "date": "2026-10-15T14:15:00.000Z"
+        },
+        {
+          "id": "acp:u-5",
+          "role": "user",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "toolResult",
+              "callId": "tc-9",
+              "text": "輸出\nEdited /w/a.ts",
+              "isError": false
+            },
+            {
+              "type": "unrecognized",
+              "raw": "{\"terminalId\":\"t-1\",\"type\":\"terminal\"}"
+            }
+          ],
+          "date": "2026-10-15T14:15:00.000Z"
+        }
+      ]
+    },
+    {
+      "name": "Antigravity:認不得的 step 種類保留原文(系統訊息),認得但刻意不顯示的種類照舊隱藏",
+      "agent": "antigravity",
+      "only": [
+        "host-service"
+      ],
+      "lines": [
+        "{\"step_index\":50,\"source\":\"SYSTEM\",\"type\":\"CHECKPOINT\",\"status\":\"DONE\",\"created_at\":\"2026-11-22T18:00:50Z\",\"content\":\"摘要\"}",
+        "{\"step_index\":51,\"source\":\"SYSTEM\",\"type\":\"SYSTEM_MESSAGE\",\"status\":\"DONE\",\"created_at\":\"2026-11-22T18:00:51Z\",\"content\":\"認得、刻意不顯示\"}",
+        "{\"step_index\":52,\"source\":\"SYSTEM\",\"type\":\"EPHEMERAL_MESSAGE\",\"status\":\"DONE\",\"created_at\":\"2026-11-22T18:00:52Z\",\"content\":\"認得、刻意不顯示\"}",
+        "{\"step_index\":53,\"source\":\"MODEL\",\"type\":\"BROWSER_SUBAGENT\",\"status\":\"DONE\",\"created_at\":\"2026-11-22T18:00:53Z\",\"content\":\"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"}"
+      ],
+      "messages": [
+        {
+          "id": "agy:2026-11-22T18:00:50Z:50",
+          "role": "system",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "unrecognized",
+              "raw": "{\"content\":\"摘要\",\"created_at\":\"2026-11-22T18:00:50Z\",\"source\":\"SYSTEM\",\"status\":\"DONE\",\"step_index\":50,\"type\":\"CHECKPOINT\"}"
+            }
+          ],
+          "date": "2026-11-22T18:00:50.000Z"
+        },
+        {
+          "id": "agy:2026-11-22T18:00:53Z:53",
+          "role": "system",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "unrecognized",
+              "raw": "{\"content\":\"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz…"
+            }
+          ],
+          "date": "2026-11-22T18:00:53.000Z"
+        }
+      ]
+    },
+    {
+      "name": "Pi／OMP:認不得的內容區塊保留原文(assistant 依原順序，使用者與工具結果的接在後面);redactedThinking 照舊隱藏",
+      "agent": "pi-journal",
+      "only": [
+        "host-service"
+      ],
+      "lines": [
+        "{\"type\":\"message\",\"id\":\"h-1\",\"parentId\":null,\"timestamp\":\"2026-10-14T11:00:00.000Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"前\"},{\"type\":\"future\",\"x\":1},{\"type\":\"redactedThinking\",\"data\":\"x\"},{\"type\":\"image\",\"data\":\"\"},{\"type\":\"text\",\"text\":\"後\"}]}}",
+        "{\"type\":\"message\",\"id\":\"h-2\",\"parentId\":null,\"timestamp\":\"2026-10-14T11:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"看附件\"},{\"type\":\"document\",\"name\":\"a.pdf\"}]}}",
+        "{\"type\":\"message\",\"id\":\"h-3\",\"parentId\":null,\"timestamp\":\"2026-10-14T11:00:00.000Z\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"c9\",\"content\":[{\"type\":\"text\",\"text\":\"結果\"},{\"type\":\"image\",\"data\":\"\"},{\"type\":\"audio\",\"data\":\"x\"}],\"isError\":false}}"
+      ],
+      "messages": [
+        {
+          "id": "omp:h-1",
+          "role": "assistant",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "前"
+            },
+            {
+              "type": "unrecognized",
+              "raw": "{\"type\":\"future\",\"x\":1}"
+            },
+            {
+              "type": "text",
+              "text": "後"
+            },
+            {
+              "type": "images",
+              "count": 1
+            }
+          ],
+          "date": "2026-10-14T11:00:00.000Z"
+        },
+        {
+          "id": "omp:h-2",
+          "role": "user",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "看附件"
+            },
+            {
+              "type": "unrecognized",
+              "raw": "{\"name\":\"a.pdf\",\"type\":\"document\"}"
+            }
+          ],
+          "date": "2026-10-14T11:00:00.000Z"
+        },
+        {
+          "id": "omp:h-3",
+          "role": "user",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "toolResult",
+              "callId": "c9",
+              "text": "結果",
+              "isError": false
+            },
+            {
+              "type": "unrecognized",
+              "raw": "{\"data\":\"x\",\"type\":\"audio\"}"
+            }
+          ],
+          "date": "2026-10-14T11:00:00.000Z"
         }
       ]
     }
