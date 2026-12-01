@@ -29,8 +29,13 @@ async fn connected(service: &TestHostService, device_token: &str) -> TestClient 
 
 /// app 什麼都不送，等撤銷後主機服務主動送的錯誤與 close。
 async fn messages_until_closed(client: &mut TestClient) -> (Vec<Value>, Option<(u16, String)>) {
-    let rejected = client.receive_within(Duration::from_secs(3)).await;
-    (vec![rejected], client.closed().await)
+    // 心跳很短時 ping 不斷進來，單則的逾時不會觸發，所以整段另設上限。
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let rejected = client.receive().await;
+        (vec![rejected], client.closed().await)
+    })
+    .await
+    .expect("撤銷後 5 秒內沒收到錯誤與 close")
 }
 
 #[tokio::test]
