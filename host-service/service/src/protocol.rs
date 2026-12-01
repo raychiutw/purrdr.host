@@ -2076,6 +2076,9 @@ pub struct HostServiceStatusResult {
     /// 上次更新後起不來、已換回舊版的版本;背景自動更新不再重試它，host_service.update 仍會再試。更新成功後清掉。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rolled_back: Option<String>,
+    /// 0.56.0 起：這台主機現在有沒有 working 的 Agent,app 送 host_service.update 前用來提醒使用者;herdr 連不上時為 false。舊版主機服務沒有這欄。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents_working: Option<bool>,
 }
 
 /// 上一次檢查或更新的時間與結果(update.json)。

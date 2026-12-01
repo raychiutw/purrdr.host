@@ -4473,8 +4473,10 @@ extension HostServiceProtocol {
         public var lastUpdate: HostServiceUpdateRecord?
         /// 上次更新後起不來、已換回舊版的版本;背景自動更新不再重試它，host_service.update 仍會再試。更新成功後清掉。
         public var rolledBack: String?
+        /// 0.56.0 起：這台主機現在有沒有 working 的 Agent,app 送 host_service.update 前用來提醒使用者;herdr 連不上時為 false。舊版主機服務沒有這欄。
+        public var agentsWorking: Bool?
 
-        public init(requestId: String, installedVersion: String, latestVersion: String? = nil, latestError: String? = nil, updateAvailable: Bool, autoUpdate: Bool, lastUpdate: HostServiceUpdateRecord? = nil, rolledBack: String? = nil) {
+        public init(requestId: String, installedVersion: String, latestVersion: String? = nil, latestError: String? = nil, updateAvailable: Bool, autoUpdate: Bool, lastUpdate: HostServiceUpdateRecord? = nil, rolledBack: String? = nil, agentsWorking: Bool? = nil) {
             self.requestId = requestId
             self.installedVersion = installedVersion
             self.latestVersion = latestVersion
@@ -4483,6 +4485,7 @@ extension HostServiceProtocol {
             self.autoUpdate = autoUpdate
             self.lastUpdate = lastUpdate
             self.rolledBack = rolledBack
+            self.agentsWorking = agentsWorking
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -4494,6 +4497,7 @@ extension HostServiceProtocol {
             case autoUpdate = "auto_update"
             case lastUpdate = "last_update"
             case rolledBack = "rolled_back"
+            case agentsWorking = "agents_working"
         }
     }
 }

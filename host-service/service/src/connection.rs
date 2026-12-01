@@ -799,16 +799,11 @@ impl SharedHandlers {
             ClientMessage::AgentStart(request) => {
                 structure_operations::agent_start(&self.herdr, request, &self.transcript_environment, &self.files.state_directory).await
             }
-            ClientMessage::HostServiceStatus(request) => remote_management::status(self.service_management.clone(), request.request_id).await,
+            ClientMessage::HostServiceStatus(request) => {
+                remote_management::status(self.service_management.clone(), request.request_id, || self.agents_working()).await
+            }
             ClientMessage::HostServiceUpdate(request) => {
-                // herdr 連不上時當作沒有 Agent 在工作(同背景自動更新)。
-                let agents_working = || async {
-                    self.agent_state
-                        .snapshot()
-                        .await
-                        .is_ok_and(|result| crate::agent_activity::snapshot_has_working_agent(&result))
-                };
-                remote_management::update(self.service_management.clone(), request.request_id, agents_working).await
+                remote_management::update(self.service_management.clone(), request.request_id, || self.agents_working()).await
             }
             ClientMessage::HostServiceSetAutoUpdate(request) => {
                 remote_management::set_auto_update(self.service_management.clone(), request.request_id, request.enabled).await
@@ -1692,6 +1687,14 @@ impl SharedHandlers {
             host_id: self.host_id.clone(),
             journal_id: self.journal.as_ref().and_then(|journal| journal.journal_id()),
         })
+    }
+
+    /// 有沒有 working 的 Agent;herdr 連不上時當作沒有(同背景自動更新)。
+    async fn agents_working(&self) -> bool {
+        self.agent_state
+            .snapshot()
+            .await
+            .is_ok_and(|result| crate::agent_activity::snapshot_has_working_agent(&result))
     }
 
     async fn agents_list(&self, request_id: String) -> ServerMessage {

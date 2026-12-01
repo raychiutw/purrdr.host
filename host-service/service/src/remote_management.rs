@@ -151,10 +151,14 @@ async fn run<T: Send + 'static>(
     blocking(move || operation(management.as_ref())).await
 }
 
-/// `host_service.status`。
-pub(crate) async fn status(management: Option<ServiceManagement>, request_id: String) -> ServerMessage {
+/// `host_service.status`:另帶 `agents_working`,app 送更新前可以提醒。
+pub(crate) async fn status<F: Future<Output = bool>>(
+    management: Option<ServiceManagement>,
+    request_id: String,
+    agents_working: impl FnOnce() -> F,
+) -> ServerMessage {
     match run(management, |management| management.status()).await {
-        Ok(state) => status_result(request_id, state),
+        Ok(state) => status_result(request_id, state, agents_working().await),
         Err(update_error) => failure(request_id, update_error),
     }
 }
@@ -197,7 +201,7 @@ fn update_result(request_id: String, launch: UpdateLaunch, agents_working: Optio
     })
 }
 
-fn status_result(request_id: String, state: HostServiceState) -> ServerMessage {
+fn status_result(request_id: String, state: HostServiceState, agents_working: bool) -> ServerMessage {
     let check = state.check;
     let update_available = check.update_available();
     let (Some(current), Some(auto_update)) = (check.installed, check.auto_update) else {
@@ -219,6 +223,7 @@ fn status_result(request_id: String, state: HostServiceState) -> ServerMessage {
             result: record.result,
         }),
         rolled_back: state.rolled_back.map(|version| version.to_string()),
+        agents_working: Some(agents_working),
     })
 }
 
