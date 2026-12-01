@@ -449,6 +449,9 @@ pub enum AgentStatus {
     Done,
     #[serde(rename = "unknown")]
     Unknown,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
 }
 
 /// herdr 的 agent_session:定位對話紀錄用。
@@ -543,6 +546,9 @@ pub enum PaneTerminalEnding {
     Disconnected,
     #[serde(rename = "failed")]
     Failed,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
 }
 
 /// Pane 終端機的鍵盤輸入(herdr terminal.input)。不回應;稽核只在開啟時記一筆，不記內容。
@@ -580,6 +586,9 @@ pub enum TerminalScrollDirection {
     Up,
     #[serde(rename = "down")]
     Down,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
 }
 
 /// 捲動來源:wheel 是滾輪或單指滑動;page_key 是實體鍵盤 Page Up／Down,herdr 依 Pane 狀態捲主機 scrollback 或送 Page 鍵給程式。
@@ -589,6 +598,9 @@ pub enum TerminalScrollSource {
     Wheel,
     #[serde(rename = "page_key")]
     PageKey,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
 }
 
 /// 關閉 Pane 終端機:control 關閉 stdin(等同 release),observe 結束子行程。不回應。
@@ -702,6 +714,9 @@ pub enum TranscriptStreamEnd {
     Absent,
     #[serde(rename = "unreadable")]
     Unreadable,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
 }
 
 /// 停止追蹤(對話關閉)。
@@ -758,6 +773,9 @@ pub enum TranscriptPreviewChange {
     Appended,
     #[serde(rename = "whole")]
     Whole,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
 }
 
 /// 找呼叫 call_id 啟動的 subagent 對話紀錄(raychiutw/purrdr.host#17):在 path 的 session 資料夾的 subagents/ 下找 toolUseId 完全等於 call_id 的 agent-*.meta.json。path 必須是這條連線可讀的對話紀錄。沒有 meta 回 transcript_absent,不只一個回 transcript_ambiguous。
@@ -803,6 +821,9 @@ pub enum TranscriptWorkflowKind {
     Run,
     #[serde(rename = "journal")]
     Journal,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
 }
 
 /// 父對話紀錄中含 call_id 或 agent_id 的行(委派是否結束，raychiutw/purrdr.host#17)。path 必須是這條連線可讀的對話紀錄。
@@ -871,6 +892,9 @@ pub enum PaneReadSource {
     RecentUnwrapped,
     #[serde(rename = "detection")]
     Detection,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
 }
 
 /// text 去掉 ANSI(預設);ansi 保留 ANSI 跳脫序列。
@@ -880,6 +904,9 @@ pub enum PaneReadFormat {
     Text,
     #[serde(rename = "ansi")]
     Ansi,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
 }
 
 /// 畫面文字與指紋。screen 是 text 的 UTF-8 bytes 的 SHA-256(小寫 hex);以 source visible、format text 讀到的 screen 可作為 expected_screen。
@@ -1079,6 +1106,9 @@ pub enum ClaudePermissionMode {
     Auto,
     #[serde(rename = "bypassPermissions")]
     BypassPermissions,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
 }
 
 /// Agent 已在 pane 啟動。herdr 0.9.5 的 agent.start 一律立刻回成功(agent 帶 launch_pending:true,連已信任資料夾也是),不等 Agent 就緒;所以主機服務在 herdr 回成功後輪詢 herdr 的 agent.get,等到 launch_pending 消失(Agent 已就緒)、停在 blocked(例如資料夾尚未被 Claude 信任,要有人在桌機回答)或超過 timeout_ms(省略時 30 秒),再回報最終的 launch_pending。讀不到 Agent 狀態時保守回 true。launch_pending 為 true 時 app 不要立刻送 agent.prompt(會得到 herdr_error:agent_not_ready 或 agent_blocked),應把第一則訊息留在輸入框。agent.prompt 在 Agent 尚未就緒時回 herdr_error(herdr_code agent_not_ready:Agent 還在啟動,herdr 訊息 "is not an active named agent";agent_blocked:Agent 在等互動輸入,例如信任資料夾)。
@@ -1105,6 +1135,9 @@ pub enum ResumableAgentKind {
     Claude,
     #[serde(rename = "codex")]
     Codex,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
 }
 
 /// 可續接的 session;資料夾不在時是空的。
@@ -1149,6 +1182,9 @@ pub enum GitChangeKind {
     Deleted,
     #[serde(rename = "untracked")]
     Untracked,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
 }
 
 /// 唯讀的 git diff(工作目錄相對 HEAD 的 unified diff,前後 3 行)。cwd 規則同 git.status;帶 path 時只回這個檔案(必須是變更清單裡的路徑)。
@@ -1190,6 +1226,9 @@ pub enum GitDiffOmitted {
     TooLarge,
     #[serde(rename = "excluded")]
     Excluded,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
 }
 
 /// Send When Done 佇列(raychiutw/purrdr.host#30):主機服務的 Agent 觀察者在 Agent 從 working 變成 idle／done 時送出佇列的第一則(經 expected_session 比對)。帶 pane_id 時只回這個 pane。
@@ -1229,6 +1268,9 @@ pub struct QueuedPrompt {
 pub enum QueuePause {
     #[serde(rename = "session_changed")]
     SessionChanged,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
 }
 
 /// 排一則訊息到 pane 的佇列尾端;expected_session 必填(送出前比對，對象換了就不送)。每個 pane 最多 20 則(超過回 queue_full),每則最多 64 KiB(UTF-8)。佇列存在狀態資料夾，主機服務重啟後還在;稽核不記內容。
@@ -1445,6 +1487,9 @@ pub enum FileStatus {
     Denied,
     #[serde(rename = "too_large")]
     TooLarge,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
 }
 
 /// 依版本讀 offset 起最多 length bytes(每次最多 1 MiB)。從頭讀(offset 0)或還沒有這個檔案的快照時，主機服務先檢查存取規則、把檔案讀成這條連線的快照並比對版本;之後的分塊從快照讀，分塊之間檔案被覆寫也不會拼出兩個版本。版本不符回 file_changed。
@@ -1718,6 +1763,9 @@ pub enum PlanUsagePeriodKind {
     FiveHour,
     #[serde(rename = "week")]
     Week,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
 }
 
 /// 上傳圖片或檔案(raychiutw/purrdr.host#16):開始一次分塊上傳。主機服務在系統暫存目錄底下的上傳資料夾(x-upload-folder)建暫存檔，檔名由主機服務產生(不採用 app 給的名稱),超過 7 天的上傳檔定期刪除。size 超過 x-maximum-file-size 回 upload_too_large。中繼資料剝除在 app 端做，主機服務不解析內容。
@@ -1862,6 +1910,9 @@ pub enum HostServiceUpdateOutcome {
     Started,
     #[serde(rename = "up_to_date")]
     UpToDate,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
 }
 
 /// 開關背景自動更新(同主機上的 auto-update on|off,改安裝紀錄的 auto_update);背景服務下一次檢查時就照新的設定。
@@ -1999,4 +2050,7 @@ pub enum ErrorCode {
     QueueItemUnknown,
     #[serde(rename = "internal_error")]
     InternalError,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
 }
