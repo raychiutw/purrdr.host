@@ -159,3 +159,26 @@ fn antigravity_statusline_only_runs_the_users_own_original_status_line() {
     let connection = std::fs::read_to_string(source_directory().join("connection.rs")).unwrap();
     assert!(!connection.contains("antigravity_statusline"), "連線收到的訊息碰不到包裝");
 }
+
+#[test]
+fn antigravity_install_takes_nothing_from_the_app_and_keeps_only_the_users_own_command() {
+    let schema: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../protocol/host-service.schema.json")).unwrap()).unwrap();
+    for message in ["AntigravityUsageInstall", "AntigravityUsageRemove"] {
+        let mut fields: Vec<&String> = schema["$defs"][message]["properties"].as_object().unwrap().keys().collect();
+        fields.sort();
+        assert_eq!(fields, ["request_id", "type"], "{message} 不收 app 傳來的參數");
+    }
+
+    let source = std::fs::read_to_string(source_directory().join("antigravity_usage.rs")).unwrap();
+    assert!(source.contains("fn install(&self) ->"), "install 沒有參數");
+    assert!(source.contains("ClientMessage::AntigravityUsageInstall(request) => match self.install()"));
+    assert_eq!(source.matches(r#""original-command""#).count(), 1, "只有一個地方寫 original-command");
+    assert!(
+        source.contains("let current_line = status_line(settings.contents());"),
+        "原本的指令只取自使用者既有的設定檔"
+    );
+    assert!(source.contains(".and_then(|_| current_command.clone());"));
+    assert!(source.contains("if let Some(command) = &original_command {"));
+    assert!(source.contains(r#"write_atomically(&directory.join("original-command"), command.as_bytes())?;"#));
+}
