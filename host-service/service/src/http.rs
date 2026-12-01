@@ -2,8 +2,9 @@
 
 use std::time::SystemTime;
 
+use axum::body::Body;
 use axum::body::Bytes;
-use axum::extract::{State, WebSocketUpgrade};
+use axum::extract::State;
 use axum::http::header::AUTHORIZATION;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -34,8 +35,11 @@ const MAX_DEVICE_NAME_LENGTH: usize = 64;
 #[derive(Clone)]
 pub(crate) struct ServiceContext {
     pub herdr: HerdrClient,
+    /// herdr 狀態(snapshot 一律經這裡讀)。
+    pub agent_state: crate::herdr_state::HerdrState,
     pub herdr_cli: HerdrCli,
-    pub codex_cli: crate::codex_usage::CodexCli,
+    /// 方案用量(整個主機服務共用節流與上次的值)。
+    pub plan_usage: crate::plan_usage::PlanUsage,
     pub devices: DeviceStore,
     pub audit: AuditLog,
     /// 主機服務自己的 log(`logs/host-service.log`)。
@@ -52,8 +56,14 @@ pub(crate) struct ServiceContext {
     pub service_management: Option<crate::remote_management::ServiceManagement>,
     /// Send When Done 佇列;觀察者沒啟動時 None。
     pub observer: Option<crate::agent_observer::AgentObserver>,
+    /// 同一 Pane 的寫入排隊(全主機共用，跨連線也不交錯)。
+    pub pane_locks: crate::pane_lock::PaneLocks,
+    /// 帶 idempotency_key 的請求(全主機共用，重送常在另一條連線上)。
+    pub accepted_requests: crate::accepted_requests::AcceptedRequests,
     /// 主機 ID;存不了時 None,welcome 省略。
     pub host_id: Option<String>,
+    /// 事件日誌;關閉或開不了時 None,welcome 省略日誌 ID。
+    pub journal: Option<crate::event_journal::EventJournal>,
 }
 
 impl ServiceContext {
@@ -206,7 +216,7 @@ fn error_response(status: StatusCode, code: ErrorCode, message: &str) -> Respons
 }
 
 /// 裝置名稱會顯示在主機的終端機：去掉控制字元(避免跳脫序列)並限制長度。
-fn sanitized_device_name(name: &str) -> String {
+pub(crate) fn sanitized_device_name(name: &str) -> String {
     let cleaned: String = name.chars().filter(|character| !character.is_control()).take(MAX_DEVICE_NAME_LENGTH).collect();
     let trimmed = cleaned.trim();
     if trimmed.is_empty() {
@@ -216,8 +226,27 @@ fn sanitized_device_name(name: &str) -> String {
     }
 }
 
+/// 單一 frame 與整則訊息的上限，沿用 axum 內建 WebSocket 的預設值(16 MiB／64 MiB)。
+const MAX_FRAME_BYTES: usize = 16 << 20;
+const MAX_MESSAGE_BYTES: usize = 64 << 20;
+
+/// app 有提 permessage-deflate 才壓縮，沒提的照常連線。
+fn websocket_options() -> yawc::Options {
+    yawc::Options::default()
+        .with_balanced_compression()
+        .with_limits(MAX_FRAME_BYTES, MAX_MESSAGE_BYTES)
+}
+
 /// 先完成升級再驗證權杖，被拒絕時才能以 close code 告訴 app 原因。
-async fn websocket(State(context): State<ServiceContext>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
+async fn websocket(State(context): State<ServiceContext>, headers: HeaderMap, upgrade: yawc::IncomingUpgrade) -> Response {
     let device_token = bearer_token(&headers);
-    upgrade.on_upgrade(move |socket| connection::serve(crate::transport::websocket(socket), context, device_token))
+    let Ok((response, upgraded)) = upgrade.upgrade(websocket_options()) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    tokio::spawn(async move {
+        if let Ok(socket) = upgraded.await {
+            connection::serve(crate::transport::websocket(socket), context, device_token).await;
+        }
+    });
+    response.map(Body::new)
 }

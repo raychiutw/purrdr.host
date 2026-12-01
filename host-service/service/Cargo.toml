@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws", "json"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json"] }
 base64 = "0.22.1"
 # 主機取檔：開檔後以 handle 取得實際路徑(macOS F_GETPATH、Linux /proc/self/fd、Windows GetFinalPathNameByHandle)。
 filepath = "0.2.0"
@@ -34,6 +34,8 @@ unicode-normalization = "0.1.26"
 unicode-segmentation = "1.12.0"
 # 更新：向 GitHub Release 取版本與下載(rustls、ring)。
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
+# app 的 WebSocket(axum 內建的不支援 permessage-deflate);zlib 讓 server_max_window_bits 協商正確。
+yawc = { version = "0.5.0", default-features = false, features = ["axum", "zlib"] }
 zip = { version = "9.7.3", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(unix)'.dependencies]
@@ -80,6 +82,11 @@ harness = false
 
 [[test]]
 name = "codex_usage"
+harness = false
+
+# 假的 claude 是這支測試執行檔本身，所以不用 libtest。
+[[test]]
+name = "claude_plan_usage"
 harness = false
 
 # 自己當「呼叫端」程序，所以不用 libtest。

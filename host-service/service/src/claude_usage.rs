@@ -1,16 +1,16 @@
-//! Claude 方案用量與每個 session 的 context(raychiutw/purrdr.host#62、#64)。
+//! Claude 舊 status line 包裝的還原與每個 session 的 context(raychiutw/purrdr.host#62、#64、#141)。
 //!
-//! 安裝與還原 Claude Code 的 status line 包裝:與 app 經 SSH 的 `ClaudePlanUsageHost`／`ReversibleHostWrite`
-//! (purrdr.ios,ADR-0002)同一套規則與檔案,所以兩條路徑可以互相關閉:
+//! 0.56.0 起方案用量走 API(`claude_cli.rs`),不再安裝包裝;已裝的(app 經 SSH 或舊主機服務)在主機服務啟動時與
+//! `claude_usage.install`／`remove` 還原。還原依 app 的 `ClaudePlanUsageHost`／`ReversibleHostWrite`
+//! (purrdr.ios,ADR-0002)同一套規則與檔案:
 //! - 包裝腳本與原本的指令放在 `~/.purrdr/claude-usage/`(`statusline.sh`／`statusline.ps1`、`original-command`);
 //! - `journal.json` 是 app 的 `HostWriteJournal`(`version`、`entries[{path, original, installed, installedDigest}]`、
 //!   `createdDirectories`;`original`／`installed` 是標準 base64,`path` 相對家目錄);
 //!   `installed`(安裝後完整內容)與 `installedDigest`(安裝後內容的 SHA-256,小寫 hex,purrdr.ios#789／#790)
-//!   至少有一個,兩者都在時以內容為準。主機服務只「讀」只有雜湊的新格式,自己寫的紀錄仍含 `installed`,
-//!   因為舊版 app 還原時要求 `installed`;
+//!   至少有一個,兩者都在時以內容為準;
 //! - 還原時設定檔仍是安裝寫入的樣子 → 換回安裝前的 bytes,否則只撤掉 `statusLine` 的修改(merge)。
 //!
-//! 讀取:`usage.json`(整台主機的方案用量)與 `sessions/<session_id>.json`(每個 session 的 context),
+//! 讀取:`sessions/<session_id>.json`(每個 session 的 context)與 `usage.json`(只剩用量推播讀，#145 改掉),
 //! 腳本寫的格式見 `claude-usage/statusline.sh`。
 
 use std::fs;
@@ -20,20 +20,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::{Map, Value, json};
+use serde::{Deserialize, Deserializer};
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::connection::error;
 use crate::protocol::{
     ClaudeUsageInstallResult, ClaudeUsageRemoveResult, ClaudeUsageStatusResult, ClientMessage, ErrorCode, PlanUsagePeriod, PlanUsagePeriodKind, ServerMessage,
-    SessionContext, UsageClaudeResult, UsageSessionContextResult,
+    SessionContext, UsageSessionContextResult,
 };
 
-/// 包裝腳本(單一來源在 repo 的 `claude-usage/`,app 以 sync 取回同一份)。
-const SHELL_WRAPPER: &str = include_str!("../../../claude-usage/statusline.sh");
-const POWERSHELL_WRAPPER: &str = include_str!("../../../claude-usage/statusline.ps1");
-/// 寫進 `statusLine.command` 的指令(Claude Code 以 shell 執行，`~` 會展開;同 app 的 `wrapperCommand`)。
+/// 舊包裝寫進 `statusLine.command` 的指令(同 app 的 `wrapperCommand`)。
 const SHELL_COMMAND: &str = "~/.purrdr/claude-usage/statusline.sh";
 const POWERSHELL_SCRIPT: &str = ".purrdr/claude-usage/statusline.ps1";
 /// 安裝紀錄裡設定檔的路徑(相對家目錄,同 app)。
@@ -44,28 +41,19 @@ const MAX_FILE_BYTES: u64 = 1024 * 1024;
 /// `usage.session_context` 一次最多的 session 數。
 pub(crate) const MAX_SESSIONS: usize = 50;
 
-/// 同一時間只處理一個安裝或還原(兩支裝置同時按時不會交錯)。
+/// 同一時間只處理一個還原(兩支裝置同時按時不會交錯)。
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// 包裝目前的狀態。
+/// 舊包裝目前的狀態。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ClaudeUsageState {
-    pub installed: bool,
     pub wrapper_active: bool,
     pub claude_found: bool,
-}
-
-pub(crate) struct PlanUsage {
-    pub installed: bool,
-    pub captured_at: Option<String>,
-    pub periods: Vec<PlanUsagePeriod>,
 }
 
 #[derive(Debug)]
 pub(crate) enum ClaudeUsageFailure {
     InvalidRequest(&'static str),
-    /// Claude Code 的設定資料夾不存在。
-    ClaudeNotFound,
     /// 設定檔不是(嚴格的)JSON 物件。
     SettingsNotJson,
     /// 檔案不能安全地修改(安裝紀錄壞了、不是一般檔案、讀取後被改過…)。
@@ -81,30 +69,24 @@ impl From<std::io::Error> for ClaudeUsageFailure {
 
 // MARK: - 安裝紀錄(app 的 HostWriteJournal)
 
-/// `~/.purrdr/claude-usage/journal.json`。欄位順序同 Swift `JSONEncoder(sortedKeys)` 的輸出。
-#[derive(Debug, Serialize, Deserialize)]
+/// `~/.purrdr/claude-usage/journal.json`。
+#[derive(Debug, Deserialize)]
 struct Journal {
-    #[serde(rename = "createdDirectories", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "createdDirectories", default)]
     created_directories: Option<Vec<String>>,
     entries: Vec<JournalEntry>,
-    #[serde(default = "journal_version")]
-    version: i64,
 }
 
-fn journal_version() -> i64 {
-    1
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct JournalEntry {
     /// 安裝後的完整內容;新格式的紀錄可省略,改以 `installed_digest` 比對。
-    #[serde(default, skip_serializing_if = "Option::is_none", with = "optional_base64_bytes")]
+    #[serde(default, deserialize_with = "optional_base64_bytes")]
     installed: Option<Vec<u8>>,
-    /// 安裝後內容的 SHA-256(小寫 hex)。序列化順序在 `installed` 之後(sortedKeys)。
-    #[serde(default, rename = "installedDigest", skip_serializing_if = "Option::is_none")]
+    /// 安裝後內容的 SHA-256(小寫 hex)。
+    #[serde(default, rename = "installedDigest")]
     installed_digest: Option<String>,
     /// 安裝前的內容;沒有表示原本不存在。
-    #[serde(default, skip_serializing_if = "Option::is_none", with = "optional_base64_bytes")]
+    #[serde(default, deserialize_with = "optional_base64_bytes")]
     original: Option<Vec<u8>>,
     path: String,
 }
@@ -124,21 +106,10 @@ impl JournalEntry {
     }
 }
 
-mod optional_base64_bytes {
-    use super::*;
-
-    pub fn serialize<S: Serializer>(bytes: &Option<Vec<u8>>, serializer: S) -> Result<S::Ok, S::Error> {
-        match bytes {
-            Some(bytes) => serializer.serialize_str(&STANDARD.encode(bytes)),
-            None => serializer.serialize_none(),
-        }
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Vec<u8>>, D::Error> {
-        Option::<String>::deserialize(deserializer)?
-            .map(|text| STANDARD.decode(text).map_err(serde::de::Error::custom))
-            .transpose()
-    }
+fn optional_base64_bytes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Vec<u8>>, D::Error> {
+    Option::<String>::deserialize(deserializer)?
+        .map(|text| STANDARD.decode(text).map_err(serde::de::Error::custom))
+        .transpose()
 }
 
 // MARK: - 檔案狀態
@@ -249,7 +220,7 @@ fn render(value: &Value, depth: usize, output: &mut String) {
 // MARK: - 寫檔
 
 /// 以暫存檔寫好再換上(讀的一方不會讀到寫一半的檔);已存在的檔案沿用原本的權限,symlink 寫到它指向的檔案。
-fn write_atomically(path: &Path, contents: &[u8], executable: bool) -> std::io::Result<()> {
+fn write_atomically(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     if let Some(directory) = target.parent() {
         fs::create_dir_all(directory)?;
@@ -264,8 +235,6 @@ fn write_atomically(path: &Path, contents: &[u8], executable: bool) -> std::io::
         fs::write(&temporary, contents)?;
         if let Ok(existing) = fs::metadata(&target) {
             fs::set_permissions(&temporary, existing.permissions())?;
-        } else if executable {
-            set_executable(&temporary)?;
         }
         fs::rename(&temporary, &target)
     })();
@@ -275,23 +244,12 @@ fn write_atomically(path: &Path, contents: &[u8], executable: bool) -> std::io::
     written
 }
 
-#[cfg(unix)]
-fn set_executable(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
-}
-
-#[cfg(not(unix))]
-fn set_executable(_path: &Path) -> std::io::Result<()> {
-    Ok(())
-}
-
 /// 讀取之後檔案沒被改過才寫(compare-and-swap;同 app 的 `expecting: .version`):`expected` 是讀到的內容。
 fn write_unless_changed(path: &Path, expected: &FileState, contents: &[u8]) -> Result<(), ClaudeUsageFailure> {
     if &FileState::read(path) != expected {
         return Err(changed(path));
     }
-    Ok(write_atomically(path, contents, false)?)
+    Ok(write_atomically(path, contents)?)
 }
 
 fn changed(path: &Path) -> ClaudeUsageFailure {
@@ -304,19 +262,11 @@ fn changed(path: &Path) -> ClaudeUsageFailure {
 #[derive(Debug, Clone)]
 pub(crate) struct ClaudeUsage {
     home: Option<PathBuf>,
-    /// Windows 主機:包裝是 PowerShell 版。
-    windows: bool,
-}
-
-/// 安裝或還原前讀到的設定檔與安裝紀錄。
-struct Inspection {
-    settings: FileState,
-    journal: Option<Journal>,
 }
 
 impl ClaudeUsage {
     pub fn new(home: Option<PathBuf>) -> Self {
-        ClaudeUsage { home, windows: cfg!(windows) }
+        ClaudeUsage { home }
     }
 
     fn home(&self) -> Result<&Path, ClaudeUsageFailure> {
@@ -339,17 +289,6 @@ impl ClaudeUsage {
         Ok(self.config_directory()?.join("settings.json"))
     }
 
-    /// 這台主機要寫的包裝指令(Windows 用 PowerShell 版,家目錄以 `/` 分隔;同 app 的 `wrapperCommand(for:home:)`)。
-    fn wrapper_command(&self) -> Result<String, ClaudeUsageFailure> {
-        if !self.windows {
-            return Ok(SHELL_COMMAND.to_owned());
-        }
-        let home = self.home()?.to_string_lossy().replace('\\', "/");
-        Ok(format!(
-            "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '{home}/{POWERSHELL_SCRIPT}'"
-        ))
-    }
-
     fn read_journal(&self) -> Result<Option<Journal>, ClaudeUsageFailure> {
         let path = self.directory()?.join("journal.json");
         match FileState::read(&path) {
@@ -369,18 +308,12 @@ impl ClaudeUsage {
         }
     }
 
-    fn inspect(&self) -> Result<Inspection, ClaudeUsageFailure> {
-        Ok(Inspection {
-            settings: FileState::read(&self.settings_path()?),
-            journal: self.read_journal()?,
-        })
-    }
-
+    /// 安裝紀錄壞了也回報(之後才還原得了)。
     fn state(&self) -> Result<ClaudeUsageState, ClaudeUsageFailure> {
-        let inspection = self.inspect()?;
+        self.read_journal()?;
+        let settings = FileState::read(&self.settings_path()?);
         Ok(ClaudeUsageState {
-            installed: inspection.journal.is_some(),
-            wrapper_active: is_wrapper(status_line_command(inspection.settings.contents()).as_deref()),
+            wrapper_active: is_wrapper(status_line_command(settings.contents()).as_deref()),
             claude_found: self.config_directory()?.is_dir(),
         })
     }
@@ -390,82 +323,8 @@ impl ClaudeUsage {
         self.state()
     }
 
-    /// 安裝包裝。只在讀取後 `settings.json` 沒被改過時寫入。
-    pub async fn install(&self) -> Result<ClaudeUsageState, ClaudeUsageFailure> {
-        let _serial = SERIAL.lock().await;
-        let settings_path = self.settings_path()?;
-        let key = SETTINGS_KEY.to_owned();
-        let inspection = self.inspect()?;
-        let mut settings = match &inspection.settings {
-            FileState::MissingDirectory => return Err(ClaudeUsageFailure::ClaudeNotFound),
-            FileState::Missing => Map::new(),
-            FileState::File(bytes) => json_object(bytes).ok_or(ClaudeUsageFailure::SettingsNotJson)?,
-            FileState::Unusable => {
-                return Err(ClaudeUsageFailure::WriteFailed(
-                    "settings.json is not a regular file or cannot be read".to_owned(),
-                ));
-            }
-        };
-        // 安裝前的內容:包裝仍在用、且有安裝紀錄,就沿用紀錄裡的(重複安裝不會把安裝後的內容當成原本的)。
-        // 使用者在安裝後自己換掉 status line(目前的不是包裝)就當作全新安裝:以目前的設定為原本的,
-        // 否則還原時會把使用者手動改的 status line 蓋回第一次安裝前的樣子。
-        let wrapper_active = is_wrapper(status_line_command(inspection.settings.contents()).as_deref());
-        let recorded = inspection
-            .journal
-            .as_ref()
-            .filter(|_| wrapper_active)
-            .and_then(|journal| journal.entries.iter().find(|entry| entry.path == key));
-        let original: Option<Vec<u8>> = match recorded {
-            Some(entry) => entry.original.clone(),
-            None => inspection.settings.contents().map(<[u8]>::to_vec),
-        };
-        // 包裝本身永遠不會被存成「原本的」:否則執行時會一直呼叫自己。
-        let original_command = status_line_command(original.as_deref()).filter(|command| !is_wrapper(Some(command)));
-
-        let mut status_line = settings.get("statusLine").and_then(Value::as_object).cloned().unwrap_or_default();
-        status_line.insert("type".to_owned(), json!("command"));
-        status_line.insert("command".to_owned(), json!(self.wrapper_command()?));
-        settings.insert("statusLine".to_owned(), Value::Object(status_line));
-        let installed = render_settings(&settings);
-
-        let mut entries: Vec<JournalEntry> = inspection
-            .journal
-            .as_ref()
-            .map(|journal| journal.entries.iter().filter(|entry| entry.path != key).cloned().collect())
-            .unwrap_or_default();
-        entries.push(JournalEntry {
-            installed: Some(installed.clone()),
-            installed_digest: None,
-            original,
-            path: key,
-        });
-        let journal = Journal {
-            created_directories: inspection.journal.and_then(|journal| journal.created_directories),
-            entries,
-            version: 1,
-        };
-
-        // 先寫自己的檔案，設定檔最後寫:中途失敗時使用者的設定檔還沒動。
-        let directory = self.directory()?;
-        if FileState::read(&settings_path) != inspection.settings {
-            return Err(changed(&settings_path));
-        }
-        let encoded = serde_json::to_vec(&journal).map_err(|error| ClaudeUsageFailure::Internal(error.to_string()))?;
-        write_atomically(&directory.join("journal.json"), &encoded, false)?;
-        if self.windows {
-            write_atomically(&directory.join("statusline.ps1"), POWERSHELL_WRAPPER.as_bytes(), false)?;
-        } else {
-            write_atomically(&directory.join("statusline.sh"), SHELL_WRAPPER.as_bytes(), true)?;
-        }
-        if let Some(command) = original_command {
-            write_atomically(&directory.join("original-command"), command.as_bytes(), false)?;
-        }
-        write_unless_changed(&settings_path, &inspection.settings, &installed)?;
-        self.state()
-    }
-
     /// 還原原本的設定，移除 `~/.purrdr/claude-usage/`。沒有安裝紀錄時什麼都不做。
-    pub async fn remove(&self) -> Result<ClaudeUsageState, ClaudeUsageFailure> {
+    pub async fn restore(&self) -> Result<ClaudeUsageState, ClaudeUsageFailure> {
         let _serial = SERIAL.lock().await;
         let Some(journal) = self.read_journal()? else {
             return self.state();
@@ -538,18 +397,10 @@ impl ClaudeUsage {
 
     // MARK: - 協定
 
-    /// 處理 `usage.claude`、`usage.session_context` 與 `claude_usage.*` 請求(其他訊息不會送到這裡)。
+    /// 處理 `usage.session_context` 與 `claude_usage.*` 請求(其他訊息不會送到這裡)。`installed` 一律 true:
+    /// 用量不再需要安裝(舊 app 依它顯示「未安裝」);`install` 不再安裝，與 `remove` 一樣還原舊包裝。
     pub async fn handle(&self, message: ClientMessage) -> ServerMessage {
         match message {
-            ClientMessage::UsageClaude(request) => match self.plan_usage() {
-                Ok(usage) => ServerMessage::UsageClaudeResult(UsageClaudeResult {
-                    request_id: request.request_id,
-                    installed: usage.installed,
-                    captured_at: usage.captured_at,
-                    periods: usage.periods,
-                }),
-                Err(failure) => failure_reply(request.request_id, failure),
-            },
             ClientMessage::UsageSessionContext(request) => match self.session_context(&request.session_ids) {
                 Ok(sessions) => ServerMessage::UsageSessionContextResult(UsageSessionContextResult {
                     request_id: request.request_id,
@@ -560,25 +411,25 @@ impl ClaudeUsage {
             ClientMessage::ClaudeUsageStatus(request) => match self.status().await {
                 Ok(state) => ServerMessage::ClaudeUsageStatusResult(ClaudeUsageStatusResult {
                     request_id: request.request_id,
-                    installed: state.installed,
+                    installed: true,
                     wrapper_active: state.wrapper_active,
                     claude_found: state.claude_found,
                 }),
                 Err(failure) => failure_reply(request.request_id, failure),
             },
-            ClientMessage::ClaudeUsageInstall(request) => match self.install().await {
+            ClientMessage::ClaudeUsageInstall(request) => match self.restore().await {
                 Ok(state) => ServerMessage::ClaudeUsageInstallResult(ClaudeUsageInstallResult {
                     request_id: request.request_id,
-                    installed: state.installed,
+                    installed: true,
                     wrapper_active: state.wrapper_active,
                     claude_found: state.claude_found,
                 }),
                 Err(failure) => failure_reply(request.request_id, failure),
             },
-            ClientMessage::ClaudeUsageRemove(request) => match self.remove().await {
+            ClientMessage::ClaudeUsageRemove(request) => match self.restore().await {
                 Ok(state) => ServerMessage::ClaudeUsageRemoveResult(ClaudeUsageRemoveResult {
                     request_id: request.request_id,
-                    installed: state.installed,
+                    installed: true,
                     wrapper_active: state.wrapper_active,
                     claude_found: state.claude_found,
                 }),
@@ -590,17 +441,11 @@ impl ClaudeUsage {
 
     // MARK: - 讀取用量
 
-    /// 整台主機的方案用量(`usage.json`)。沒有檔案、檔案壞掉都是空的 periods。
-    pub fn plan_usage(&self) -> Result<PlanUsage, ClaudeUsageFailure> {
+    /// 舊包裝留下的方案用量(`usage.json`,只剩用量推播讀)。沒有檔案、檔案壞掉都是空的。
+    pub fn plan_usage_periods(&self) -> Result<Vec<PlanUsagePeriod>, ClaudeUsageFailure> {
         let directory = self.directory()?;
-        let installed = directory.join("journal.json").is_file();
-        let empty = PlanUsage {
-            installed,
-            captured_at: None,
-            periods: Vec::new(),
-        };
         let Some(file) = read_json_file(&directory.join("usage.json")) else {
-            return Ok(empty);
+            return Ok(Vec::new());
         };
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |elapsed| elapsed.as_secs_f64());
         let limits = &file["status_line_input"]["rate_limits"];
@@ -620,11 +465,7 @@ impl ClaudeUsage {
                 resets_at: resets.and_then(format_time),
             });
         }
-        Ok(PlanUsage {
-            installed,
-            captured_at: epoch_seconds(&file["captured_at"]).and_then(format_time),
-            periods,
-        })
+        Ok(periods)
     }
 
     /// 每個 session 的 context(`sessions/<session_id>.json`),依請求順序;一次 1–50 個。
@@ -649,7 +490,6 @@ fn failure_reply(request_id: String, failure: ClaudeUsageFailure) -> ServerMessa
     let request_id = Some(request_id);
     match failure {
         ClaudeUsageFailure::InvalidRequest(message) => error(request_id, ErrorCode::InvalidMessage, message),
-        ClaudeUsageFailure::ClaudeNotFound => error(request_id, ErrorCode::ClaudeNotFound, "Claude Code settings directory was not found"),
         ClaudeUsageFailure::SettingsNotJson => error(request_id, ErrorCode::ClaudeSettingsNotJson, "Claude settings.json is not a valid JSON object"),
         ClaudeUsageFailure::WriteFailed(message) => error(request_id, ErrorCode::HostWriteFailed, &message),
         ClaudeUsageFailure::Internal(message) => error(request_id, ErrorCode::InternalError, &message),
@@ -730,22 +570,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn windows_hosts_use_the_powershell_command_form_of_the_app() {
-        let usage = ClaudeUsage {
-            home: Some(PathBuf::from("C:\\Users\\ray")),
-            windows: true,
-        };
-
-        let command = usage.wrapper_command().unwrap();
-
-        assert_eq!(
-            command,
-            "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'C:/Users/ray/.purrdr/claude-usage/statusline.ps1'"
-        );
-        assert!(is_wrapper(Some(&command)));
-    }
-
-    #[test]
     fn only_purrdrs_own_commands_are_wrappers() {
         assert!(is_wrapper(Some(SHELL_COMMAND)));
         assert!(!is_wrapper(None));
@@ -774,15 +598,15 @@ mod tests {
         // 舊的固定暫存檔名被一個資料夾佔住:每次寫入各用自己的暫存檔名,不會撞到。
         fs::create_dir(directory.path().join(".settings.json.purrdr-tmp")).unwrap();
         let path = directory.path().join("settings.json");
-        write_atomically(&path, b"one", false).unwrap();
-        write_atomically(&path, b"two", false).unwrap();
+        write_atomically(&path, b"one").unwrap();
+        write_atomically(&path, b"two").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "two");
 
         // 目標是資料夾所以改名失敗:暫存檔要被清掉。
         let blocked = directory.path().join("blocked");
         fs::create_dir(&blocked).unwrap();
         fs::write(blocked.join("keep"), "x").unwrap();
-        assert!(write_atomically(&blocked, b"nope", false).is_err());
+        assert!(write_atomically(&blocked, b"nope").is_err());
         let leftovers: Vec<String> = fs::read_dir(directory.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
