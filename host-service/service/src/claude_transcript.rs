@@ -9,9 +9,9 @@ use serde_json::{Map, Value};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// 工具輸入預覽的上限(字)。
-const INPUT_PREVIEW_LIMIT: usize = 2_000;
+pub(crate) const INPUT_PREVIEW_LIMIT: usize = 2_000;
 /// 工具結果與認不得區塊原文的上限(字)。
-const TOOL_RESULT_LIMIT: usize = 4_000;
+pub(crate) const TOOL_RESULT_LIMIT: usize = 4_000;
 /// 本地指令輸出註記的上限(字)。
 const NOTE_LIMIT: usize = 600;
 /// `!` 指令每個輸出串流的上限(字)。
@@ -169,6 +169,8 @@ pub enum AgentFileOrigin {
     Edited,
     ReadImage,
     ToolImage,
+    /// Codex 圖片生成存下的檔案。
+    GeneratedImage,
 }
 
 /// 圖片的原始寬高。
@@ -302,7 +304,7 @@ fn unrecognized(block: &Map<String, Value>) -> TranscriptPart {
 }
 
 /// 工具輸入的扁平化預覽：常見欄位直接取值，其他依鍵排序列成 `key: value`。
-fn input_preview(input: &Map<String, Value>) -> String {
+pub(crate) fn input_preview(input: &Map<String, Value>) -> String {
     for key in [
         "command",
         "file_path",
@@ -347,7 +349,7 @@ fn sorted_keys(value: &Value) -> Value {
     }
 }
 
-fn file_path(input: &Map<String, Value>) -> Option<String> {
+pub(crate) fn file_path(input: &Map<String, Value>) -> Option<String> {
     ["file_path", "notebook_path", "path"]
         .into_iter()
         .find_map(|key| string(input, key).filter(|value| !value.is_empty()).map(str::to_owned))
@@ -940,16 +942,16 @@ fn edit_snapshot(patch: &[&Map<String, Value>]) -> AgentFileSnapshot {
 
 // MARK: - 工具
 
-fn string<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+pub(crate) fn string<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     object.get(key).and_then(Value::as_str)
 }
 
-fn integer(object: &Map<String, Value>, key: &str) -> Option<i64> {
+pub(crate) fn integer(object: &Map<String, Value>, key: &str) -> Option<i64> {
     object.get(key).and_then(Value::as_i64)
 }
 
 /// 每個元素都是物件的陣列;有任一個不是物件時整個視為沒有(與 Swift 的 `as? [[String: Any]]` 相同)。
-fn object_array(value: Option<&Value>) -> Vec<&Map<String, Value>> {
+pub(crate) fn object_array(value: Option<&Value>) -> Vec<&Map<String, Value>> {
     let Some(Value::Array(items)) = value else {
         return Vec::new();
     };
@@ -969,7 +971,7 @@ fn string_array(value: Option<&Value>) -> Vec<String> {
 }
 
 /// 沒有 `uuid` 的行：整行的 FNV-1a 64 位元雜湊(十六進位、不補零)。
-fn stable_id(line: &str) -> String {
+pub(crate) fn stable_id(line: &str) -> String {
     let hash = line
         .bytes()
         .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
@@ -999,7 +1001,7 @@ fn last_component(path: &str) -> Option<&str> {
     }
 }
 
-fn is_absolute(path: &str) -> bool {
+pub(crate) fn is_absolute(path: &str) -> bool {
     path.starts_with('/') || is_windows_drive_path(path)
 }
 
@@ -1058,7 +1060,7 @@ fn remove_escapes(text: &str, matcher: impl Fn(&str) -> Option<usize>) -> String
 }
 
 /// RFC 3339／ISO 8601(含或不含小數秒，`Z` 或 `±hh:mm`)→ UTC、精確到毫秒;看不懂回 `None`。
-fn normalized_date(text: &str) -> Option<String> {
+pub(crate) fn normalized_date(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let digits = |range: std::ops::Range<usize>| -> Option<i64> {
         let slice = bytes.get(range)?;
@@ -1108,6 +1110,16 @@ fn normalized_date(text: &str) -> Option<String> {
     Some(humantime::format_rfc3339_millis(time).to_string())
 }
 
+/// 1970 起的毫秒(可有小數)→ UTC、精確到毫秒的 RFC 3339;不是有限的非負數時回 `None`。
+pub(crate) fn date_from_unix_milliseconds(milliseconds: f64) -> Option<String> {
+    if !milliseconds.is_finite() || milliseconds < 0.0 {
+        return None;
+    }
+    let milliseconds = milliseconds.round();
+    let time = std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_millis(milliseconds as u64))?;
+    Some(humantime::format_rfc3339_millis(time).to_string())
+}
+
 fn days_in_month(year: i64, month: i64) -> i64 {
     match month {
         2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
@@ -1140,7 +1152,7 @@ fn is_note_or_skill(part: &TranscriptPart) -> bool {
     )
 }
 
-fn is_blank(text: &str) -> bool {
+pub(crate) fn is_blank(text: &str) -> bool {
     text.chars().all(char::is_whitespace)
 }
 
