@@ -79,6 +79,8 @@ pub struct RequestedSettings {
     pub herdr_session: Option<Sourced<String>>,
     pub auto_update: Option<Sourced<bool>>,
     pub add_to_path: Option<Sourced<bool>>,
+    /// `--tailscale`／`--no-tailscale`(`PURRDR_TAILSCALE`)。
+    pub tailscale: Option<Sourced<bool>>,
 }
 
 /// 這次安裝最後採用的設定與各自的來源。
@@ -89,6 +91,8 @@ pub struct InstallSettings {
     pub herdr_session: Sourced<Option<String>>,
     pub auto_update: Sourced<bool>,
     pub add_to_path: Sourced<bool>,
+    /// 設定 `tailscale serve`;關閉時只能經 SSH 連線。
+    pub tailscale: Sourced<bool>,
 }
 
 impl InstallSettings {
@@ -101,6 +105,7 @@ impl InstallSettings {
             format!("  herdr session: {} ({})", session_name(&self.herdr_session.value), self.herdr_session.source),
             format!("  Auto update: {} ({})", on_off(self.auto_update.value), self.auto_update.source),
             format!("  Add to PATH: {} ({})", yes_no(self.add_to_path.value), self.add_to_path.source),
+            format!("  Tailscale: {} ({})", on_off(self.tailscale.value), self.tailscale.source),
         ]
         .join("\n")
     }
@@ -152,6 +157,7 @@ impl RequestedSettings {
             https_port,
             auto_update,
             add_to_path,
+            tailscale,
             ..
         } = command
         else {
@@ -196,6 +202,7 @@ impl RequestedSettings {
             })?,
             auto_update: decide(auto_update, "PURRDR_AUTO_UPDATE", "0 or 1", &environment, flag)?,
             add_to_path: decide(add_to_path, "PURRDR_ADD_TO_PATH", "0 or 1", &environment, flag)?,
+            tailscale: decide(tailscale, "PURRDR_TAILSCALE", "0 or 1", &environment, flag)?,
         })
     }
 }
@@ -216,6 +223,7 @@ pub struct PreviousSettings {
     pub herdr_session: Option<String>,
     pub auto_update: bool,
     pub add_to_path: bool,
+    pub tailscale: bool,
 }
 
 /// 明確指定的值優先，其次上次安裝的紀錄，最後預設值。
@@ -252,6 +260,7 @@ impl InstallSettings {
             herdr_session: pick(session.as_ref(), previous.as_ref().map(|previous| previous.herdr_session.clone()), None),
             auto_update: pick(requested.auto_update.as_ref(), previous.as_ref().map(|previous| previous.auto_update), true),
             add_to_path: pick(requested.add_to_path.as_ref(), previous.as_ref().map(|previous| previous.add_to_path), true),
+            tailscale: pick(requested.tailscale.as_ref(), previous.as_ref().map(|previous| previous.tailscale), true),
         }
     }
 }

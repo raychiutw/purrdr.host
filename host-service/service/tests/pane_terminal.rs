@@ -486,6 +486,36 @@ async fn terminal_content_never_reaches_the_audit_log() {
     );
 }
 
+async fn terminal_keys_do_not_queue_behind_a_slow_herdr_subscription() {
+    let herdr = FakeHerdr::start_delayed(vec![
+        ("ping", recorded("ping.ndjson"), Duration::ZERO),
+        ("events.subscribe", recorded("events.subscribe.started.ndjson"), Duration::from_secs(3)),
+    ])
+    .await;
+    let herdr_cli = FakeHerdrCli::new();
+    let service = start_service_with_herdr_cli(herdr.socket.clone(), herdr_cli.cli()).await;
+    let mut client = TestClient::connect(&service).await;
+    client.request(hello()).await;
+    client.request(open("t1", "01-handshake-echo-release")).await;
+
+    client
+        .send(json!({"type": "events.subscribe", "request_id": "slow", "stream_id": "s1", "subscriptions": [{"event": "workspace.created"}]}))
+        .await;
+    client
+        .send(json!({"type": "pane.terminal.input", "stream_id": "t1", "bytes": base64(b"ls\r")}))
+        .await;
+    let typed_at = std::time::Instant::now();
+    let reached = tokio::time::timeout(Duration::from_secs(1), async {
+        while herdr_cli.stdin().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+
+    assert!(reached.is_ok(), "按鍵排在慢的 herdr 請求後面，等了 {:?}", typed_at.elapsed());
+    assert_eq!(herdr_cli.stdin(), [json!({"type": "terminal.input", "bytes": base64(b"ls\r")})]);
+}
+
 // MARK: - 執行
 
 type TestCase = (&'static str, fn() -> Pin<Box<dyn Future<Output = ()>>>);
@@ -526,6 +556,9 @@ fn tests() -> Vec<TestCase> {
         }),
         ("terminal_content_never_reaches_the_audit_log", || {
             Box::pin(terminal_content_never_reaches_the_audit_log())
+        }),
+        ("terminal_keys_do_not_queue_behind_a_slow_herdr_subscription", || {
+            Box::pin(terminal_keys_do_not_queue_behind_a_slow_herdr_subscription())
         }),
     ]
 }

@@ -48,3 +48,17 @@ async fn an_app_that_stops_answering_is_disconnected_after_the_timeout() {
 
     assert!(ended, "逾時沒有回應的連線被主機服務關閉");
 }
+
+#[tokio::test]
+async fn an_app_that_stops_answering_after_talking_is_disconnected_after_the_timeout() {
+    let herdr = herdr().await;
+    let service = start_service_with_heartbeat(herdr.socket.clone(), SHORT).await;
+    let mut client = TestClient::connect(&service).await;
+    client.request(json!({"type": "hello", "request_id": "r1", "protocol_version": 1})).await;
+
+    // 計時從最後一次收到 frame 起算，不因主機服務自己的定期工作(例如重新驗證權杖)重設。
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let (_, ended) = client.read_for(Duration::from_secs(2)).await;
+
+    assert!(ended, "講過話後才停止回應的連線也會被關閉");
+}

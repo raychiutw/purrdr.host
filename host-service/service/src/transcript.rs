@@ -9,6 +9,7 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::agent_kind::AgentKind;
 use crate::herdr_socket::{Platform, SocketEnvironment};
 
 /// 找對話紀錄用到的位置;沒設定的變數用各 agent 的預設。
@@ -71,26 +72,26 @@ pub struct AgentSessionInfo {
 
 /// 依 agent 種類與 session 找出對話紀錄。
 pub fn locate(environment: &TranscriptEnvironment, session: &AgentSessionInfo) -> Result<PathBuf, TranscriptFailure> {
-    match (session.agent.as_str(), session.kind.as_str()) {
-        ("claude", "id") => {
+    match (AgentKind::from_herdr(&session.agent), session.kind.as_str()) {
+        (Some(AgentKind::Claude), "id") => {
             require_safe_id(&session.value)?;
             Ok(locate_claude(environment, &session.value, &session.cwd))
         }
-        ("codex", "id") => {
+        (Some(AgentKind::Codex), "id") => {
             require_safe_id(&session.value)?;
             locate_codex(environment, &session.value, Some(&session.cwd))
         }
-        ("grok", "id") => {
+        (Some(AgentKind::Grok), "id") => {
             require_safe_id(&session.value)?;
             locate_grok(environment, &session.value)
         }
-        ("agy", "id") => {
+        (Some(AgentKind::Antigravity), "id") => {
             require_safe_id(&session.value)?;
             let brain = home_relative(environment, &[".gemini", "antigravity-cli", "brain"]);
             Ok(joined(&brain, &[&session.value, ".system_generated", "logs", "transcript.jsonl"]))
         }
         // 只有 agy、Pi、OMP 的 integration 以路徑回報(行為規格 §4.0)。
-        ("agy" | "pi" | "omp", "path") if is_safe_reported_path(&session.value) => Ok(PathBuf::from(&session.value)),
+        (Some(AgentKind::Antigravity | AgentKind::Pi | AgentKind::Omp), "path") if is_safe_reported_path(&session.value) => Ok(PathBuf::from(&session.value)),
         (_, "path") => Err(TranscriptFailure::NotAllowed),
         _ => Err(TranscriptFailure::Unsupported),
     }

@@ -1,7 +1,8 @@
 //! Codex 的方案用量(raychiutw/purrdr.host#62):以本機使用者身分執行一次 `codex app-server`,
-//! 讀 `account/rateLimits/read`(與 app 經 SSH 的 `CodexPlanUsageHost` 同一套交談)。
+//! 讀 `account/read`(帳號 email 與工作區，raychiutw/purrdr.host#141)與 `account/rateLimits/read`
+//! (與 app 經 SSH 的 `CodexPlanUsageHost` 同一套交談)。
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -9,6 +10,8 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{ChildStdout, Command};
 
+use crate::cli_search::{child_path, locate};
+use crate::plan_usage::{FailedReading, UsageAccount, UsageFailure, UsageSnapshot};
 use crate::protocol::{PlanUsagePeriod, PlanUsagePeriodKind};
 
 use ExchangeFailure::{AppServer, Ended};
@@ -48,59 +51,11 @@ impl CodexCli {
     }
 }
 
-/// 讀不到 Codex 用量的原因。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CodexUsageFailure {
-    NotFound,
-    NotSignedIn,
-    /// 帶原因。
-    Failed(String),
-}
-
-/// 讀到的用量：讀取時間(RFC 3339)與週期。
-pub(crate) struct CodexUsage {
-    pub captured_at: String,
-    pub periods: Vec<PlanUsagePeriod>,
-}
-
 impl CodexCli {
     /// 要執行的檔案;找不到時 `None`。
     fn program(&self) -> Option<PathBuf> {
-        self.program.clone().or_else(locate)
+        self.program.clone().or_else(|| locate("codex"))
     }
-}
-
-/// 依序找 PATH 與常見的安裝位置(自動啟動時 PATH 只有系統目錄)的 `codex`;Windows 是 `codex.exe`／`codex.cmd`。
-fn locate() -> Option<PathBuf> {
-    let names: &[&str] = if cfg!(windows) { &["codex.exe", "codex.cmd"] } else { &["codex"] };
-    search_directories()
-        .iter()
-        .flat_map(|directory| names.iter().map(move |name| directory.join(name)))
-        .find(|candidate| candidate.is_file())
-}
-
-/// PATH 加上常見的安裝位置:Homebrew、`/usr/local/bin`、`~/.local/bin`、npm 的全域位置、`~/bin`;
-/// Windows 是 `%APPDATA%\npm`。
-fn search_directories() -> Vec<PathBuf> {
-    let variable = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-    let mut directories: Vec<PathBuf> = variable("PATH").map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
-    if cfg!(windows) {
-        directories.extend(variable("APPDATA").map(|app_data| Path::new(&app_data).join("npm")));
-    } else {
-        directories.extend([PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")]);
-        if let Some(home) = variable("HOME") {
-            let home = Path::new(&home);
-            directories.extend([home.join(".local/bin"), home.join(".npm-global/bin"), home.join("bin")]);
-        }
-    }
-    directories
-}
-
-/// 子程序的 PATH:codex 所在的資料夾優先，再接 PATH 與常見的安裝位置。npm 裝的 codex 是 `#!/usr/bin/env node`,
-/// 背景服務的 PATH 只有系統目錄時也要找得到 node(app 經 SSH 時以 `HerdrCommand.pathPrefix` 補)。
-fn child_path(program: &Path) -> std::ffi::OsString {
-    let directories = program.parent().map(Path::to_path_buf).into_iter().chain(search_directories());
-    std::env::join_paths(directories).unwrap_or_default()
 }
 
 /// 結束子程序(npm 的 codex 是 node 再啟動原生的 app-server:最上層結束後管線關閉，底下的 app-server 跟著結束)。
@@ -108,9 +63,11 @@ fn stop(child: &mut tokio::process::Child) {
     let _ = child.start_kill();
 }
 
-/// 執行一次 `codex app-server`:`initialize` → `initialized` → `account/rateLimits/read`,讀到回應就結束子程序。
-pub(crate) async fn read(cli: &CodexCli) -> Result<CodexUsage, CodexUsageFailure> {
-    let program = cli.program().ok_or(CodexUsageFailure::NotFound)?;
+/// 執行一次 `codex app-server`:`initialize` → `initialized` → `account/read` → `account/rateLimits/read`,
+/// 讀到回應就結束子程序。
+pub(crate) async fn read(cli: &CodexCli) -> Result<UsageSnapshot, FailedReading> {
+    let failed = |failure: UsageFailure, account: Option<UsageAccount>| FailedReading { failure, account };
+    let program = cli.program().ok_or_else(|| failed(UsageFailure::NotFound, None))?;
     let mut command = Command::new(&program);
     command
         .args(&cli.program_arguments)
@@ -123,37 +80,52 @@ pub(crate) async fn read(cli: &CodexCli) -> Result<CodexUsage, CodexUsageFailure
     #[cfg(windows)]
     command.creation_flags(CREATE_NO_WINDOW);
     let mut child = command.spawn().map_err(|error| match error.kind() {
-        std::io::ErrorKind::NotFound => CodexUsageFailure::NotFound,
-        _ => CodexUsageFailure::Failed(format!("cannot start codex: {error}")),
+        std::io::ErrorKind::NotFound => failed(UsageFailure::NotFound, None),
+        _ => failed(UsageFailure::Failed(format!("cannot start codex: {error}")), None),
     })?;
     let captured_at = humantime::format_rfc3339_seconds(SystemTime::now()).to_string();
     let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         stop(&mut child);
-        return Err(CodexUsageFailure::Failed("cannot talk to codex app-server".to_owned()));
+        return Err(failed(UsageFailure::Failed("cannot talk to codex app-server".to_owned()), None));
     };
+    let mut account: Option<UsageAccount> = None;
     let exchange = async {
         let mut lines = BufReader::new(stdout).lines();
         let initialize = json!({"method": "initialize", "id": 0, "params": {"clientInfo": {"name": "purrdr", "title": "Purrdr", "version": "1.0"}}});
         send(&mut stdin, &[initialize]).await?;
         result_for(&mut lines, 0).await?;
-        send(
-            &mut stdin,
-            &[json!({"method": "initialized"}), json!({"method": "account/rateLimits/read", "id": 1})],
-        )
-        .await?;
-        result_for(&mut lines, 1).await
+        send(&mut stdin, &[json!({"method": "initialized"}), json!({"method": "account/read", "id": 1})]).await?;
+        // 舊版 codex 沒有 account/read:讀不到帳號照樣讀用量。
+        match result_for(&mut lines, 1).await {
+            Ok(result) => account = account_from(&result),
+            Err(AppServer(_)) => {}
+            Err(Ended) => return Err(Ended),
+        }
+        send(&mut stdin, &[json!({"method": "account/rateLimits/read", "id": 2})]).await?;
+        result_for(&mut lines, 2).await
     };
     let outcome = tokio::time::timeout(TIMEOUT, exchange).await;
     stop(&mut child);
     let result = match outcome {
         Ok(Ok(result)) => result,
-        Ok(Err(Ended)) => return Err(CodexUsageFailure::Failed("codex app-server ended without an answer".to_owned())),
-        Ok(Err(AppServer(failure))) => return Err(failure),
-        Err(_) => return Err(CodexUsageFailure::Failed("codex app-server did not answer in time".to_owned())),
+        Ok(Err(Ended)) => return Err(failed(UsageFailure::Failed("codex app-server ended without an answer".to_owned()), account)),
+        Ok(Err(AppServer(failure))) => return Err(failed(failure, account)),
+        Err(_) => return Err(failed(UsageFailure::Failed("codex app-server did not answer in time".to_owned()), account)),
     };
-    Ok(CodexUsage {
-        captured_at,
-        periods: periods(&result).ok_or_else(|| CodexUsageFailure::Failed("cannot read the rate limits codex returned".to_owned()))?,
+    match periods(&result) {
+        Some(periods) => Ok(UsageSnapshot { captured_at, periods, account }),
+        None => Err(failed(UsageFailure::Failed("cannot read the rate limits codex returned".to_owned()), account)),
+    }
+}
+
+/// `account/read` 的 ChatGPT 帳號;沒有 email(API key 等)就當作認不出帳號。
+fn account_from(result: &Value) -> Option<UsageAccount> {
+    let account = &result["account"];
+    let text = |key: &str| account[key].as_str().filter(|value| !value.is_empty()).map(str::to_owned);
+    let email = text("email")?;
+    Some(UsageAccount {
+        email: Some(email),
+        workspace: text("workspaceName"),
     })
 }
 
@@ -162,7 +134,7 @@ enum ExchangeFailure {
     /// 子程序結束或關閉了輸出。
     Ended,
     /// app-server 回報錯誤。
-    AppServer(CodexUsageFailure),
+    AppServer(UsageFailure),
 }
 
 /// 一行一則 JSON-RPC(不帶 jsonrpc 欄位,同 codex app-server 的 stdio)。
@@ -183,9 +155,9 @@ async fn result_for(lines: &mut Lines<BufReader<ChildStdout>>, id: i64) -> Resul
         if let Some(error) = message.get("error") {
             let text = error["message"].as_str().unwrap_or_default();
             return Err(AppServer(if text.contains(NOT_SIGNED_IN_FRAGMENT) {
-                CodexUsageFailure::NotSignedIn
+                UsageFailure::NotSignedIn
             } else {
-                CodexUsageFailure::Failed(text.to_owned())
+                UsageFailure::Failed(text.to_owned())
             }));
         }
         return Ok(message["result"].clone());

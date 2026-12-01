@@ -1,32 +1,39 @@
 //! 一條 app 連線上的對話紀錄操作(#59):記住這條連線定位過的路徑，讀取只接受這些路徑與其 subagent 對話紀錄。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
 
+use crate::agent_kind::AgentKind;
 use crate::connection::error;
 use crate::http::blocking;
 use crate::protocol::{
-    ErrorCode, ServerMessage, TranscriptDelegation, TranscriptDelegationResult, TranscriptFollow, TranscriptFollowResult, TranscriptLocateResult,
-    TranscriptPreview, TranscriptPreviews, TranscriptPreviewsResult, TranscriptRecord, TranscriptStreamEnd, TranscriptSubagent, TranscriptSubagentResult,
-    TranscriptUnfollow, TranscriptUnfollowResult, TranscriptUpdate, TranscriptWindow, TranscriptWindowResult, TranscriptWorkflow, TranscriptWorkflowResult,
+    ErrorCode, ServerMessage, TranscriptContext, TranscriptDelegation, TranscriptDelegationResult, TranscriptFollow, TranscriptFollowResult,
+    TranscriptLocateResult, TranscriptPreview, TranscriptPreviews, TranscriptPreviewsResult, TranscriptRecord, TranscriptStreamEnd, TranscriptSubagent,
+    TranscriptSubagentResult, TranscriptUnfollow, TranscriptUnfollowResult, TranscriptUpdate, TranscriptWindow, TranscriptWindowResult, TranscriptWorkflow,
+    TranscriptWorkflowResult,
 };
+use crate::subscription_queue::{SubscriptionQueue, SubscriptionQueues};
 use crate::transcript::{self, AgentSessionInfo, LongLineScan, Record, Tail, TranscriptEnvironment, TranscriptFailure};
+use crate::transcript_context::ContextDialect;
 use crate::transcript_reads;
 
 /// 追蹤中的對話紀錄多久檢查一次(主機本機的檔案大小，不經 herdr)。
 const FOLLOW_INTERVAL: Duration = Duration::from_millis(250);
+/// 開始追蹤時往回找最後一則回覆的範圍。
+const CONTEXT_LOOKBACK_LINES: usize = 200;
+const CONTEXT_LOOKBACK_BYTES: u64 = 4 << 20;
 
 pub(crate) struct TranscriptSession {
     environment: TranscriptEnvironment,
-    located: HashSet<String>,
+    /// 定位過的路徑與它的 Agent 種類。
+    located: HashMap<String, Option<AgentKind>>,
     /// 追蹤中的串流;連線結束(drop)時全部停止。
     streams: HashMap<String, JoinHandle<()>>,
-    /// 推送給 app 的訊息。
-    pushes: UnboundedSender<ServerMessage>,
+    /// 每條追蹤串流各自的待送佇列。
+    subscription_queues: SubscriptionQueues,
 }
 
 impl Drop for TranscriptSession {
@@ -38,12 +45,12 @@ impl Drop for TranscriptSession {
 }
 
 impl TranscriptSession {
-    pub fn new(environment: TranscriptEnvironment, pushes: UnboundedSender<ServerMessage>) -> Self {
+    pub fn new(environment: TranscriptEnvironment, subscription_queues: SubscriptionQueues) -> Self {
         TranscriptSession {
             environment,
-            located: HashSet::new(),
+            located: HashMap::new(),
             streams: HashMap::new(),
-            pushes,
+            subscription_queues,
         }
     }
 
@@ -58,15 +65,18 @@ impl TranscriptSession {
         let (Ok(from), Ok(limit)) = (u64::try_from(request.from), u64::try_from(request.limit)) else {
             return invalid(request.request_id, "from and limit must not be negative");
         };
+        let dialect = self.located.get(&request.path).copied().flatten().and_then(AgentKind::context_dialect);
         let path = PathBuf::from(&request.path);
         let reading = path.clone();
         let tail = blocking(move || {
             let anchor = transcript::anchor(&reading, from)?;
             let mut scan = LongLineScan::default();
-            transcript::tail(&reading, from, limit, &anchor, &mut scan).map(|tail| (tail, scan))
+            let tail = transcript::tail(&reading, from, limit, &anchor, &mut scan)?;
+            let context = dialect.and_then(|dialect| starting_context(dialect, &reading, from, &tail));
+            Ok((tail, scan, context))
         })
         .await;
-        let (tail, scan) = match tail {
+        let (tail, scan, context) = match tail {
             Ok(tail) => tail,
             Err(failure) => return failure_message(request.request_id, failure),
         };
@@ -77,7 +87,7 @@ impl TranscriptSession {
                 anchor: update.anchor.clone(),
                 scan,
             };
-            let task = tokio::spawn(track(path, follow, limit, request.stream_id.clone(), self.pushes.clone()));
+            let task = tokio::spawn(track(path, follow, limit, dialect, request.stream_id.clone(), self.subscription_queues.open()));
             self.streams.insert(request.stream_id.clone(), task);
         }
         ServerMessage::TranscriptFollowResult(TranscriptFollowResult {
@@ -86,6 +96,7 @@ impl TranscriptSession {
             size: update.size as i64,
             start: from as i64,
             records: protocol_records(update.records),
+            context,
             ended: update.ended,
         })
     }
@@ -103,6 +114,7 @@ impl TranscriptSession {
     /// 定位並取得大小;成功後這個路徑才可讀。
     pub async fn locate(&mut self, request_id: String, session: AgentSessionInfo, header: bool) -> ServerMessage {
         let environment = self.environment.clone();
+        let agent = AgentKind::from_herdr(&session.agent);
         let located = blocking(move || {
             let path = transcript::locate(&environment, &session)?;
             let size = transcript::probe(&path)?;
@@ -113,7 +125,7 @@ impl TranscriptSession {
         match located {
             Ok((path, size, header)) => {
                 let path = path.to_string_lossy().into_owned();
-                self.located.insert(path.clone());
+                self.located.insert(path.clone(), agent);
                 ServerMessage::TranscriptLocateResult(TranscriptLocateResult {
                     request_id,
                     path,
@@ -127,7 +139,7 @@ impl TranscriptSession {
 
     /// 這條連線定位過的對話紀錄(主機取檔以其中出現的路徑放行)。
     pub fn located_paths(&self) -> Vec<PathBuf> {
-        self.located.iter().map(PathBuf::from).collect()
+        self.located.keys().map(PathBuf::from).collect()
     }
 
     /// 讀視窗;路徑必須是這條連線可讀的(`is_readable`)。
@@ -159,17 +171,28 @@ impl TranscriptSession {
     }
 
     /// 這條連線可讀的對話紀錄：定位過的，或其 session 資料夾 `subagents/` 底下的 `.jsonl`(subagent、workflow agent)。
-    fn is_readable(&self, path: &str) -> bool {
-        if self.located.contains(path) {
-            return true;
+    pub fn is_readable(&self, path: &str) -> bool {
+        self.located.contains_key(path) || self.located_parent(path).is_some()
+    }
+
+    /// 可讀的對話紀錄由哪種 Agent 寫的;subagent 對話紀錄跟定位過的主對話同種。
+    pub fn readable_agent(&self, path: &str) -> Option<AgentKind> {
+        match self.located.get(path) {
+            Some(agent) => *agent,
+            None => self.located_parent(path).and_then(|parent| self.located[parent]),
         }
+    }
+
+    /// `path` 在哪個定位過的對話紀錄的 `subagents/` 底下。
+    fn located_parent(&self, path: &str) -> Option<&String> {
         let requested = Path::new(path);
         let lexically_safe = path.ends_with(".jsonl") && !requested.components().any(|component| component == Component::ParentDir);
-        lexically_safe
-            && self
-                .located
-                .iter()
-                .any(|located| requested.starts_with(transcript_reads::subagents_folder(Path::new(located))))
+        if !lexically_safe {
+            return None;
+        }
+        self.located
+            .keys()
+            .find(|located| requested.starts_with(transcript_reads::subagents_folder(Path::new(located))))
     }
 
     /// 列表預覽;每個路徑都必須是這條連線可讀的。讀不到的不在結果裡。
@@ -317,7 +340,8 @@ struct Following {
 }
 
 /// 定期檢查檔案，有新的完整行就推送(每次最多 `limit` bytes,落後很多時分段接著送);檔案變小、被換掉、讀不到時推送結束原因後停止。
-async fn track(path: PathBuf, mut follow: Following, limit: u64, stream_id: String, pushes: UnboundedSender<ServerMessage>) {
+/// app 跟不上時等這條串流有空間才讀下一段：內容留在磁碟上，之後從游標接著讀，不缺也不佔記憶體。
+async fn track(path: PathBuf, mut follow: Following, limit: u64, dialect: Option<ContextDialect>, stream_id: String, queue: SubscriptionQueue) {
     loop {
         tokio::time::sleep(FOLLOW_INTERVAL).await;
         let reading = path.clone();
@@ -343,17 +367,35 @@ async fn track(path: PathBuf, mut follow: Following, limit: u64, stream_id: Stri
             anchor: update.anchor,
             scan,
         };
+        let context = dialect.and_then(|dialect| latest_context(dialect, &update.records));
         let message = ServerMessage::TranscriptUpdate(TranscriptUpdate {
             stream_id: stream_id.clone(),
             size: update.size as i64,
             start: from as i64,
             records: protocol_records(update.records),
+            context,
             ended: update.ended,
         });
-        if pushes.send(message).is_err() || ended {
+        queue.send(&message).await;
+        if ended {
             return;
         }
     }
+}
+
+fn latest_context(dialect: ContextDialect, records: &[Record]) -> Option<TranscriptContext> {
+    dialect.latest(records.iter().map(|record| record.text.as_str()))
+}
+
+/// 開始追蹤時的 context:游標之後的行裡最後一則回覆，沒有就往回看游標前有限的範圍。
+fn starting_context(dialect: ContextDialect, path: &Path, from: u64, tail: &Tail) -> Option<TranscriptContext> {
+    let Tail::Lines { chunk, .. } = tail else {
+        return None;
+    };
+    latest_context(dialect, &chunk.records).or_else(|| {
+        let earlier = transcript::window(path, from, CONTEXT_LOOKBACK_LINES, Some(CONTEXT_LOOKBACK_BYTES)).ok()?;
+        latest_context(dialect, &earlier.records)
+    })
 }
 
 fn protocol_records(records: Vec<Record>) -> Vec<TranscriptRecord> {

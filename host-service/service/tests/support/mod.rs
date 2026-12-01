@@ -4,17 +4,19 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use futures_util::{SinkExt, StreamExt};
 use purrdr_host_service::agent_observer::ObserverOptions;
+use purrdr_host_service::claude_cli::ClaudeCli;
 use purrdr_host_service::codex_usage::CodexCli;
 use purrdr_host_service::device_store::{DeviceStore, IssuedDevice};
 use purrdr_host_service::herdr_cli::HerdrCli;
 use purrdr_host_service::herdr_socket::{HerdrSocket, Platform};
+use purrdr_host_service::protocol::TEMPORARY_FILE_LOCATIONS;
 use purrdr_host_service::remote_management::ServiceManagement;
 use purrdr_host_service::transcript::TranscriptEnvironment;
 use purrdr_host_service::{Heartbeat, HostServiceConfig, RunningHostService};
@@ -22,10 +24,10 @@ use serde_json::Value;
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
+use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::header::AUTHORIZATION;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 static NEXT_SOCKET: AtomicU32 = AtomicU32::new(0);
 
@@ -34,9 +36,25 @@ pub fn package_directory() -> PathBuf {
     std::env::var_os("PURRDR_HOST_SERVICE_PACKAGE_DIR").map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from)
 }
 
-/// 測試檔案的暫存區(不在系統暫存目錄);交叉編譯到別台執行時以 `PURRDR_TEST_TMPDIR` 指定。
+/// 測試檔案的暫存區;交叉編譯到別台執行時以 `PURRDR_TEST_TMPDIR` 指定。
+///
+/// 不能在系統暫存目錄(`TEMPORARY_FILE_LOCATIONS`)底下：取檔規則放行 Agent 提到的暫存路徑，假家目錄放在那裡會整個被放行。
+/// 例如 `CARGO_TARGET_DIR=/tmp/…` 時直接停下，要求以 `PURRDR_TEST_TMPDIR` 指到別處。
 pub fn test_files_directory() -> PathBuf {
-    std::env::var_os("PURRDR_TEST_TMPDIR").map_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")), PathBuf::from)
+    let configured = std::env::var_os("PURRDR_TEST_TMPDIR").map_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")), PathBuf::from);
+    assert!(
+        !is_under_system_temporary_location(&configured),
+        "測試檔案的暫存區 {} 在系統暫存目錄({TEMPORARY_FILE_LOCATIONS:?})底下：取檔規則會放行 Agent 提到的暫存路徑，假家目錄因此整個被放行。請設 PURRDR_TEST_TMPDIR 指到系統暫存目錄以外的資料夾。",
+        configured.display()
+    );
+    configured
+}
+
+/// 建立資料夾後以實際路徑比對(macOS 的 `/var` 是 `/private/var` 的 symlink)。
+fn is_under_system_temporary_location(directory: &Path) -> bool {
+    std::fs::create_dir_all(directory).unwrap();
+    let resolved = std::fs::canonicalize(directory).unwrap();
+    TEMPORARY_FILE_LOCATIONS.iter().any(|location| resolved.starts_with(location))
 }
 
 /// 從真實主機錄下的 herdr 回應(repo 根目錄的 `fixtures/herdr-0.9.5/`)。
@@ -286,9 +304,36 @@ fn listen(socket: &HerdrSocket, shared: Arc<FakeHerdrState>) {
     });
 }
 
+/// 協定測試的位元組通道：直連的 TCP 或橋接程序的 stdio。
+pub trait ByteStream: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> ByteStream for T {}
+
+/// `PURRDR_TEST_TRANSPORT=bridge` 時，協定測試改經主機橋接連線(raychiutw/purrdr.host#119)。
+pub fn connects_through_bridge() -> bool {
+    std::env::var("PURRDR_TEST_TRANSPORT").is_ok_and(|transport| transport == "bridge")
+}
+
+/// 執行 `purrdr-host-service bridge <arguments>`,stdin／stdout 接成一條位元組通道。
+pub fn spawn_bridge(arguments: &[&str]) -> (tokio::process::Child, Box<dyn ByteStream>) {
+    let mut bridge = tokio::process::Command::new(env!("CARGO_BIN_EXE_purrdr-host-service"))
+        .arg("bridge")
+        .args(arguments)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("啟動橋接");
+    let output = bridge.stdout.take().unwrap();
+    let input = bridge.stdin.take().unwrap();
+    (bridge, Box::new(tokio::io::join(output, input)))
+}
+
 /// 以真正的 WebSocket client 連上主機服務。
 pub struct TestClient {
-    stream: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    stream: WebSocketStream<Box<dyn ByteStream>>,
+    /// 經橋接連線時的橋接程序;drop 時一併結束。
+    pub bridge: Option<tokio::process::Child>,
 }
 
 impl TestClient {
@@ -299,12 +344,33 @@ impl TestClient {
 
     /// `device_token` 為 None 時不帶 Authorization。
     pub async fn connect_with_token(service: &TestHostService, device_token: Option<&str>) -> TestClient {
+        if connects_through_bridge() {
+            return TestClient::connect_through_bridge(service, device_token).await;
+        }
+        let tcp = TcpStream::connect(service.local_addr()).await.expect("連上主機服務");
+        TestClient::handshake(service, device_token, Box::new(tcp), None).await
+    }
+
+    /// 經 `purrdr-host-service bridge --port <埠>` 連線，上面照跑 WebSocket。
+    pub async fn connect_through_bridge(service: &TestHostService, device_token: Option<&str>) -> TestClient {
+        let port = service.local_addr().port().to_string();
+        let (bridge, byte_stream) = spawn_bridge(&["--port", &port]);
+        TestClient::handshake(service, device_token, byte_stream, Some(bridge)).await
+    }
+
+    /// 在已接上的位元組通道上完成 WebSocket 升級。
+    pub async fn handshake(
+        service: &TestHostService,
+        device_token: Option<&str>,
+        byte_stream: Box<dyn ByteStream>,
+        bridge: Option<tokio::process::Child>,
+    ) -> TestClient {
         let mut request = format!("ws://{}/v1/ws", service.local_addr()).into_client_request().unwrap();
         if let Some(device_token) = device_token {
             request.headers_mut().insert(AUTHORIZATION, format!("Bearer {device_token}").parse().unwrap());
         }
-        let (stream, _) = tokio_tungstenite::connect_async(request).await.expect("連上主機服務");
-        TestClient { stream }
+        let (stream, _) = tokio_tungstenite::client_async(request, byte_stream).await.expect("連上主機服務");
+        TestClient { stream, bridge }
     }
 
     /// 等到主機服務關閉連線，回傳 close code 與原因。
@@ -464,13 +530,13 @@ pub async fn start_file_service(herdr_socket: HerdrSocket, options: FileServiceO
         options.state_directory,
         None,
         None,
-        CodexCli::search(),
+        UsageClis::none(),
     )
     .await
 }
 
 async fn start_service_with(herdr_socket: HerdrSocket, herdr_cli: HerdrCli, heartbeat: Heartbeat, transcripts: TranscriptEnvironment) -> TestHostService {
-    start_service_with_options(herdr_socket, herdr_cli, heartbeat, transcripts, None, None, None, None, CodexCli::search()).await
+    start_service_with_options(herdr_socket, herdr_cli, heartbeat, transcripts, None, None, None, None, UsageClis::none()).await
 }
 
 /// 從 app 管理主機服務的測試：指定安裝位置(暫存家目錄加假系統);None 代表不是安裝好的那份。
@@ -484,7 +550,7 @@ pub async fn start_service_with_management(herdr_socket: HerdrSocket, service_ma
         None,
         service_management,
         None,
-        CodexCli::search(),
+        UsageClis::none(),
     )
     .await
 }
@@ -500,9 +566,49 @@ pub async fn start_service_with_codex_cli(herdr_socket: HerdrSocket, codex_cli: 
         None,
         None,
         None,
-        codex_cli,
+        UsageClis {
+            codex: codex_cli,
+            ..UsageClis::none()
+        },
     )
     .await
+}
+
+/// Claude 方案用量的測試：指定 claude 執行檔(假的 claude)與家目錄。
+pub async fn start_service_with_claude_cli(herdr_socket: HerdrSocket, home: PathBuf, claude_cli: ClaudeCli) -> TestHostService {
+    start_service_with_options(
+        herdr_socket,
+        HerdrCli::search(None),
+        Heartbeat::default(),
+        TranscriptEnvironment {
+            home: Some(home),
+            ..TranscriptEnvironment::default()
+        },
+        None,
+        None,
+        None,
+        None,
+        UsageClis {
+            claude: claude_cli,
+            ..UsageClis::none()
+        },
+    )
+    .await
+}
+
+/// 方案用量執行的 claude 與 codex。測試預設都是不存在的程式，絕不碰這台電腦真的帳號。
+pub struct UsageClis {
+    pub codex: CodexCli,
+    pub claude: ClaudeCli,
+}
+
+impl UsageClis {
+    pub fn none() -> UsageClis {
+        UsageClis {
+            codex: CodexCli::at_path(PathBuf::from("purrdr-test-no-such-codex"), Vec::new()),
+            claude: ClaudeCli::at_path(PathBuf::from("purrdr-test-no-such-claude"), Vec::new()),
+        }
+    }
 }
 
 // 測試內部的組合點：各個 start_service_* 只是挑不同的參數組合呼叫它。
@@ -516,7 +622,7 @@ async fn start_service_with_options(
     state_directory: Option<PathBuf>,
     service_management: Option<ServiceManagement>,
     observer: Option<ObserverOptions>,
-    codex_cli: CodexCli,
+    usage_clis: UsageClis,
 ) -> TestHostService {
     let state_root = tempfile::tempdir().unwrap();
     let state_path = state_directory.unwrap_or_else(|| state_root.path().to_owned());
@@ -530,7 +636,8 @@ async fn start_service_with_options(
         temporary_directory,
         service_management,
         observer,
-        codex_cli,
+        codex_cli: usage_clis.codex,
+        claude_cli: usage_clis.claude,
     })
     .await
     .expect("啟動主機服務");
@@ -612,7 +719,7 @@ pub async fn start_service_with_observer_and_cli(
         state_directory,
         None,
         Some(observer),
-        CodexCli::search(),
+        UsageClis::none(),
     )
     .await
 }

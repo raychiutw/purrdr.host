@@ -97,6 +97,7 @@ fn rerun_command_repeats_every_given_option_including_the_https_port() {
         json: false,
         auto_update: Some(false),
         add_to_path: Some(false),
+        tailscale: None,
     };
 
     let rerun = rerun_install_command("curl -fsSL https://example.test/install.sh | sh -s --", &command, InstallPlatform::Linux);
@@ -117,6 +118,7 @@ fn rerun_command_repeats_the_switches_that_turn_settings_on() {
         json: false,
         auto_update: Some(true),
         add_to_path: Some(true),
+        tailscale: None,
     };
 
     let rerun = rerun_install_command("sh -s --", &command, InstallPlatform::Linux);
@@ -134,6 +136,7 @@ fn rerun_command_quotes_a_session_name_for_the_shell_that_runs_it() {
         json: false,
         auto_update: None,
         add_to_path: None,
+        tailscale: None,
     };
 
     let posix = rerun_install_command("sh -s --", &command("my work; rm -rf ~"), InstallPlatform::MacOs);
@@ -155,6 +158,7 @@ fn taken_https_port_suggests_the_other_port_without_repeating_the_taken_one() {
         json: false,
         auto_update: None,
         add_to_path: None,
+        tailscale: None,
     };
     let rerun = rerun_install_command("sh -s --", &command, InstallPlatform::Linux);
     let error = InstallError::ServePortTaken {
@@ -224,6 +228,7 @@ fn rerun_command_keeps_json_before_the_https_port() {
         json: true,
         auto_update: None,
         add_to_path: None,
+        tailscale: None,
     };
 
     let rerun = rerun_install_command("purrdr install", &command, InstallPlatform::Linux);

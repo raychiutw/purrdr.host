@@ -1,0 +1,1 @@
+{"type":"usage.claude.result","request_id":"r37","installed":true,"captured_at":"2026-12-01T03:00:00Z","periods":[{"kind":"five_hour","used_percentage":26.0,"resets_at":"2026-12-01T05:30:00Z"},{"kind":"week","used_percentage":41.0,"resets_at":"2026-12-05T00:00:00Z"}],"account_email":"user@example.com","account_workspace":"Example Team","stale":true}

@@ -46,6 +46,7 @@ impl InstalledHost {
         let mut installer = Installer::new(host.environment(), system);
         installer.install(&host.options(port), |_| true).unwrap();
         std::fs::write(host.service_directory().join("devices.json"), r#"{"devices":["paired"]}"#).unwrap();
+        std::fs::write(host.service_directory().join("host-id"), "3f9a1c7e5b2d4a8f9c0e1b2a3d4c5e6f").unwrap();
         let mut system = installer.into_system();
         system.commands.clear();
         assert!(is_listening(port), "安裝後背景服務要在聽");
@@ -79,9 +80,9 @@ impl InstalledHost {
         std::fs::read_to_string(self.host.service_directory().join("bin").join(name)).unwrap()
     }
 
-    /// 執行檔以外的設定與已配對裝置。
+    /// 執行檔以外的設定、已配對裝置與主機 ID。
     fn settings(&self) -> Vec<String> {
-        ["install.json", "config.json", "devices.json"]
+        ["install.json", "config.json", "devices.json", "host-id"]
             .iter()
             .map(|name| std::fs::read_to_string(self.host.service_directory().join(name)).unwrap())
             .collect()
@@ -256,6 +257,58 @@ fn new_version_that_does_not_start_is_rolled_back() {
         assert_eq!(installed.settings(), settings_before, "{platform:?}");
         assert!(is_listening(installed.port), "{platform:?}:退回後舊版要在跑");
         assert_eq!(updater.check().unwrap().installed, Some(version(INSTALLED)), "{platform:?}");
+    }
+}
+
+/// 只放 `files` 的 0.5.1 Release(`files` 是下載路徑底下的檔名與內容)。
+fn publish_files(server: &FakeReleaseServer, files: &[(&str, Vec<u8>)]) {
+    server.put("releases/latest", br#"{"tag_name":"host-service-v0.5.1"}"#.to_vec());
+    for (name, contents) in files {
+        server.put(&format!("releases/download/host-service-v0.5.1/{name}"), contents.clone());
+    }
+}
+
+type PrepareRelease = Box<dyn Fn(&FakeReleaseServer)>;
+
+#[test]
+fn a_failure_at_download_verify_or_start_leaves_the_old_version_serving() {
+    for platform in PLATFORMS {
+        let asset = install_support::release::asset_name(platform);
+        let corrupt_archive = b"not an archive".to_vec();
+        let corrupt_checksums = format!("{}  {asset}\n", sha256_hex(&corrupt_archive)).into_bytes();
+        let failing_steps: [(&str, PrepareRelease); 3] = [
+            (
+                "壓縮檔下載不到",
+                Box::new(move |server: &FakeReleaseServer| publish_files(server, &[("SHA256SUMS", b"".to_vec())])),
+            ),
+            (
+                "壓縮檔解不開",
+                Box::new(move |server: &FakeReleaseServer| {
+                    publish_files(server, &[("SHA256SUMS", corrupt_checksums.clone()), (asset.as_str(), corrupt_archive.clone())])
+                }),
+            ),
+            (
+                "新版起不來",
+                Box::new(move |server: &FakeReleaseServer| publish(server, platform, "0.5.1", "broken")),
+            ),
+        ];
+        for (step, prepare_release) in failing_steps {
+            let mut installed = InstalledHost::new(platform);
+            let server = FakeReleaseServer::start();
+            prepare_release(&server);
+            let mut updater = installed.updater(&server);
+
+            assert!(updater.apply().is_err(), "{platform:?} {step}");
+
+            for name in executable_names(platform) {
+                assert!(
+                    installed.installed_executable(name).starts_with("fake-host-service 0.5.0 "),
+                    "{platform:?} {step} {name}"
+                );
+            }
+            assert!(is_listening(installed.port), "{platform:?} {step}:舊版要繼續服務");
+            assert_eq!(updater.check().unwrap().installed, Some(version(INSTALLED)), "{platform:?} {step}");
+        }
     }
 }
 

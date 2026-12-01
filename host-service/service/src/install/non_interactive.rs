@@ -33,11 +33,11 @@ pub fn install_without_prompting<S: HostSystem>(
             port_changes.push(format!("HTTPS {}; using HTTPS {alternative} instead", describe_skipped(skipped)));
             true
         }
-        InstallQuestion::CertificateTransparency { .. } if assume_yes => {
+        InstallQuestion::CertificateTransparency { .. } | InstallQuestion::InstallWithoutTailscale if assume_yes => {
             on_question(question);
             true
         }
-        InstallQuestion::CertificateTransparency { .. } => {
+        InstallQuestion::CertificateTransparency { .. } | InstallQuestion::InstallWithoutTailscale => {
             needs_consent = Some(question.to_string());
             false
         }
@@ -63,10 +63,11 @@ fn settings_json(settings: &InstallSettings) -> Value {
         "herdr_session": sourced(&settings.herdr_session),
         "auto_update": sourced(&settings.auto_update),
         "add_to_path": sourced(&settings.add_to_path),
+        "tailscale": sourced(&settings.tailscale),
     })
 }
 
-/// `--json` 成功時的輸出:HTTPS 網址、各設定的值與來源、警告、配對指令。
+/// `--json` 成功時的輸出:HTTPS 網址(略過 Tailscale 時 null)、各設定的值與來源、警告、配對指令與 SSH 橋接的執行檔。
 pub fn success_json(installed: &Installed) -> Value {
     json!({
         "ok": true,
@@ -74,6 +75,7 @@ pub fn success_json(installed: &Installed) -> Value {
         "settings": settings_json(&installed.settings),
         "warnings": installed.warnings,
         "pair_command": installed.pair_command,
+        "bridge_executable": installed.bridge_executable,
     })
 }
 

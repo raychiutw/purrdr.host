@@ -3,7 +3,7 @@
 //! 只支援協定用到的子集合(`$defs` 底下):
 //! - 物件:`type: object`,`properties` 為 string／integer／boolean／`$ref`／array;不在 `required` 的欄位是 optional。
 //!   `type` 欄位若是 `const`,當作訊息種類，不產生欄位。
-//! - 字串列舉:`type: string` + `enum`。
+//! - 字串列舉:`type: string` + `enum`。產生的列舉多一個 `unrecognized`,接住較新版本才有的值;schema 不能用這個值。
 //! - 訊息聯集:`oneOf` 只列 `$ref`,每個都是帶 `type` const 的物件。
 //!   有變體標 `x-write: true` 時，聯集多產生 `is_write()`(Swift `isWrite`)。
 //! - 頂層 `x-excluded-file-locations`、`x-temporary-file-locations`(字串陣列)、`x-upload-folder`(字串)與 `x-maximum-file-size`、`x-maximum-file-chunk`(整數):
@@ -15,6 +15,9 @@ use serde_json::Value;
 pub const SCHEMA_PATH: &str = "protocol/host-service.schema.json";
 pub const RUST_OUTPUT_PATH: &str = "host-service/service/src/protocol.rs";
 pub const SWIFT_OUTPUT_PATH: &str = "generated/swift/HostServiceProtocol.swift";
+
+/// 產生的列舉接住不認得的值所用的成員名稱。
+const UNRECOGNIZED: &str = "unrecognized";
 
 const HEADER: &str = "由 protocol/host-service.schema.json 產生，不要手動修改。重新產生:cd host-service && cargo run -p protocol-codegen";
 
@@ -209,7 +212,10 @@ fn parse_definition(name: &str, definition: &Value, schema: &Value) -> Result<De
             let values = values
                 .iter()
                 .map(|value| value.as_str().map(str::to_owned).ok_or_else(|| format!("{name}:enum 值必須是字串")))
-                .collect::<Result<_, _>>()?;
+                .collect::<Result<Vec<_>, _>>()?;
+            if values.iter().any(|value| value == UNRECOGNIZED) {
+                return Err(format!("{name}:enum 值 {UNRECOGNIZED} 保留給不認得的值"));
+            }
             Ok(Definition::StringEnum {
                 name: name.to_owned(),
                 description,
@@ -330,6 +336,7 @@ fn rust_definition(definition: &Definition) -> String {
             for value in values {
                 output += &format!("    #[serde(rename = \"{value}\")]\n    {},\n", pascal_case(value));
             }
+            output += "    /// 不認得的值(較新版本才有);只用於解碼，不能送出。\n    #[serde(other, skip_serializing)]\n    Unrecognized,\n";
             output + "}\n"
         }
         Definition::Object { name, description, fields, .. } => {
@@ -504,6 +511,11 @@ fn swift_definition(definition: &Definition) -> String {
                     output += &format!("        case {} = \"{value}\"\n", swift_identifier(&case_name));
                 }
             }
+            output += "        /// 不認得的值(較新版本才有)。\n        case unrecognized\n\n";
+            output += "        public init(from decoder: any Decoder) throws {\n";
+            output += "            let value = try decoder.singleValueContainer().decode(String.self)\n";
+            output += &format!("            self = {name}(rawValue: value) ?? .unrecognized\n");
+            output += "        }\n";
             output += "    }\n";
         }
         Definition::Object { name, description, fields, .. } => {

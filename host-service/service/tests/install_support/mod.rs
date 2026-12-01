@@ -36,6 +36,18 @@ pub fn reserved_port() -> u16 {
     }
 }
 
+/// 在 `port` 開始聽;被占用時最多等 3 秒。
+fn bind_with_retry(port: u16) -> TcpListener {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        match TcpListener::bind(("127.0.0.1", port)) {
+            Ok(listener) => return listener,
+            Err(error) if std::time::Instant::now() >= deadline => panic!("假主機服務的埠被占用：{port}: {error}"),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+        }
+    }
+}
+
 pub const FQDN: &str = "studio.tail1234.ts.net";
 pub const LAUNCH_AGENT_LABEL: &str = "com.raychiu.purrdr.host-service";
 pub const SYSTEMD_UNIT: &str = "purrdr-host-service.service";
@@ -142,6 +154,16 @@ impl TestHost {
         options
     }
 
+    /// 指定 `--no-tailscale` 的安裝選項。
+    pub fn options_without_tailscale(&self, port: u16) -> InstallOptions {
+        let mut options = self.options(port);
+        options.requested.tailscale = Some(Sourced {
+            value: false,
+            source: Source::Argument,
+        });
+        options
+    }
+
     /// 指定 `--https-port` 的安裝選項。
     pub fn options_on_https_port(&self, port: u16, https_port: u16) -> InstallOptions {
         let mut options = self.options(port);
@@ -225,6 +247,8 @@ pub struct FakeSystem {
     pub service_port: Option<u16>,
     /// 執行中的假主機服務。
     pub service_listener: Option<TcpListener>,
+    /// Windows 8.3 短路徑;沒列到的取不到。
+    pub short_paths: BTreeMap<PathBuf, PathBuf>,
 }
 
 /// 正式版的 Apple Team ID(更新只接受這個 Team 的 Developer ID 簽章)。
@@ -257,6 +281,7 @@ impl FakeSystem {
             deferred_removals: Vec::new(),
             service_port: None,
             service_listener: None,
+            short_paths: BTreeMap::new(),
         }
     }
 
@@ -279,7 +304,9 @@ impl FakeSystem {
         }
         std::fs::write(marker_file, marker.to_string()).unwrap();
         if let Some(port) = self.service_port {
-            self.service_listener = Some(TcpListener::bind(("127.0.0.1", port)).expect("假主機服務的埠被占用"));
+            // 重啟取代仍在聽的舊程序;剛關掉的埠可能短暫還不能 bind,稍等重試。
+            self.service_listener = None;
+            self.service_listener = Some(bind_with_retry(port));
         }
     }
 
@@ -544,6 +571,10 @@ fn failed(stderr: &str) -> CommandOutput {
 }
 
 impl HostSystem for FakeSystem {
+    fn short_path(&mut self, path: &Path) -> Option<PathBuf> {
+        self.short_paths.get(path).cloned()
+    }
+
     fn run(&mut self, program: &str, arguments: &[String]) -> std::io::Result<CommandOutput> {
         self.commands.push(format!("{program} {}", arguments.join(" ")));
         if program == "id" && arguments == ["-u"] {

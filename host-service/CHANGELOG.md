@@ -2,6 +2,14 @@
 
 主機服務每個版本的更新內容。發行時 Release 頁面會帶上對應版本這一段;發新版前先在最上面加一段 `## <版本>`。
 
+## 未發行
+
+- 沒有 Tailscale 也能安裝：`purrdr install --no-tailscale`(或環境變數 `PURRDR_TAILSCALE=0`)略過 `tailscale serve`,只用 SSH 連線。
+- SSH 主機也能用主機服務:app 經 SSH 執行 `purrdr-host-service bridge` 接上本機的主機服務，功能與 HTTPS 相同;`purrdr-host-service ssh-pair` 讓 app 登入後自動換到裝置權杖，不必掃 QR code。Windows 家目錄有空白時改用 8.3 短路徑。
+- `purrdr bypass-permissions allow|deny`:決定 app 能不能以 bypassPermissions 啟動 Claude(預設允許)。
+- Antigravity 的方案用量：從 app 開啟後，`purrdr-host-service antigravity-statusline` 會當作 Antigravity 的 status line,存下用量再照常執行你原本的 status line;關閉時完整還原設定。目前不支援 Windows。
+- 舊版 app 仍連得上新主機服務：新增的錯誤種類會換成舊版 app 認得的。
+
 ## 0.18.2
 
 - 用量顯示的安裝紀錄可以只記「安裝後內容的雜湊」,不必存整份設定檔;主機服務現在讀得懂這種新格式(舊格式照常),關閉用量顯示時依然能完整還原,也保留你在安裝後自己改過的設定。為了讓舊版 app 也還原得了,主機服務自己寫的紀錄維持原本格式。

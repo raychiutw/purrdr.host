@@ -19,6 +19,12 @@ pub enum AuditEvent {
         device_name: String,
         read_only: bool,
     },
+    /// SSH 登入後以 `ssh-pair` 換得裝置權杖(ADR-0018)。
+    PairedOverSsh {
+        device_id: String,
+        device_name: String,
+        read_only: bool,
+    },
     PairingFailed {
         reason: &'static str,
     },
@@ -43,6 +49,9 @@ pub enum AuditEvent {
         workspace_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pane_id: Option<String>,
+        /// agent.start 的 args 旗標名稱(認不得的記成 `?`),不記值。
+        #[serde(skip_serializing_if = "Option::is_none")]
+        arguments: Option<Vec<String>>,
         allowed: bool,
     },
     /// 主機取檔(raychiutw/purrdr.ios#227):路徑、結果(`FileStatus` 或 `changed`)與大小，不記內容。

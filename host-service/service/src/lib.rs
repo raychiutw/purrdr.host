@@ -4,31 +4,54 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
+mod accepted_requests;
 pub mod agent_activity;
+mod agent_arguments;
+mod agent_kind;
 pub mod agent_observer;
 mod agent_push;
+pub mod antigravity_statusline;
+pub mod antigravity_transcript;
+pub mod antigravity_usage;
+mod atomic_file;
 pub mod attention;
 pub mod audit_log;
 pub mod auto_update;
+pub mod claude_cli;
+pub mod claude_transcript;
 mod claude_usage;
+mod cli_search;
+pub mod codex_transcript;
 pub mod codex_usage;
 mod connection;
 pub mod device_store;
 mod direct_push;
 mod directory_list;
+mod event_journal;
 mod git_changes;
+pub mod grok_transcript;
 pub mod herdr_cli;
 pub mod herdr_client;
 pub mod herdr_socket;
+mod herdr_state;
+pub mod host_bridge;
 pub mod host_files;
 pub mod host_heartbeat;
+mod host_id;
 pub mod host_path_mentions;
+mod host_policy;
 mod http;
 pub mod install;
+mod journal_privacy;
+pub mod legacy_app;
 pub mod management;
+pub mod model_catalog;
 mod pane_guard;
+mod pane_lock;
 mod pane_screen;
 mod pane_terminal;
+pub mod pi_journal;
+mod plan_usage;
 mod push_plugin;
 pub use push_plugin::{PluginUpdate, PluginUpdater};
 #[rustfmt::skip] // 由 codegen 產生。
@@ -38,13 +61,18 @@ pub mod running_service;
 pub mod service_log;
 pub mod shutdown;
 mod slash_list;
+pub mod ssh_pairing;
 pub mod state_directory;
 mod structure_operations;
+mod subscription_queue;
 pub mod supervisor;
 mod text_format;
 pub mod transcript;
+mod transcript_context;
+mod transcript_json;
 pub mod transcript_reads;
 mod transcript_session;
+pub mod transport;
 pub mod update;
 pub mod update_push;
 pub mod uploads;
@@ -82,6 +110,8 @@ pub struct HostServiceConfig {
     pub observer: Option<agent_observer::ObserverOptions>,
     /// Codex 方案用量執行的 codex。
     pub codex_cli: codex_usage::CodexCli,
+    /// Claude 方案用量執行的 claude。
+    pub claude_cli: claude_cli::ClaudeCli,
 }
 
 /// 預設埠(127.0.0.1 上)。
@@ -141,9 +171,13 @@ impl HostServiceConfig {
                 .and_then(remote_management::for_installed_copy),
             observer: Some(agent_observer::ObserverOptions::default()),
             codex_cli: codex_usage::CodexCli::search(),
+            claude_cli: claude_cli::ClaudeCli::search(),
         })
     }
 }
+
+/// 撤銷通知的緩衝;落後時各連線改為重新驗證權杖。
+const REVOCATION_CHANNEL_CAPACITY: usize = 16;
 
 /// 執行中的主機服務;drop 時停止接受新連線。
 pub struct RunningHostService {
@@ -157,10 +191,14 @@ pub struct RunningHostService {
     host_heartbeat: Option<tokio::task::JoinHandle<()>>,
     /// 方案用量推播的常駐 task(raychiutw/purrdr.host#98)。
     usage_push: Option<tokio::task::JoinHandle<()>>,
+    /// 定期套用事件日誌保存期限的 task(raychiutw/purrdr.host#138)。
+    journal_maintenance: Option<tokio::task::JoinHandle<()>>,
     /// 直接送推播的 lease;停止時收回，外掛才會立刻接回。
     lease: Option<direct_push::Lease>,
     /// 與服務共用 serial 鎖的外掛更新器(自動更新排程用)。
     plugin_updater: PluginUpdater,
+    /// 連線共用的依賴(記憶體通道接進來時用)。
+    context: http::ServiceContext,
 }
 
 impl RunningHostService {
@@ -172,6 +210,13 @@ impl RunningHostService {
     /// 與服務自己處理安裝／移除共用同一把鎖的外掛更新器。
     pub fn plugin_updater(&self) -> PluginUpdater {
         self.plugin_updater.clone()
+    }
+
+    /// 以記憶體通道接上一條連線，協定與 WebSocket 相同。
+    pub fn connect_in_memory(&self, device_token: Option<String>) -> transport::MemoryPeer {
+        let (channel, peer) = transport::memory(transport::MEMORY_CHANNEL_CAPACITY);
+        tokio::spawn(connection::serve(channel, self.context.clone(), device_token));
+        peer
     }
 
     /// 一直執行到接受連線的迴圈結束(正式執行用)。
@@ -194,6 +239,9 @@ impl Drop for RunningHostService {
         }
         if let Some(usage_push) = &self.usage_push {
             usage_push.abort();
+        }
+        if let Some(journal_maintenance) = &self.journal_maintenance {
+            journal_maintenance.abort();
         }
         if let Some(lease) = &self.lease {
             lease.remove();
@@ -219,6 +267,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     };
     let socket_path = config.herdr_socket.path().to_owned();
     let herdr = HerdrClient::new(config.herdr_socket);
+    let agent_state = herdr_state::HerdrState::new(herdr.clone());
     let push = push_plugin::PushPlugin::new(config.herdr_cli.clone(), config.transcripts.home.clone()).with_observer(config.observer.is_some());
     // 主機服務直接送 blocked／done 與維護 lease(raychiutw/purrdr.host#48):需要觀察者與家目錄。
     let plugin_updater = push.updater();
@@ -238,7 +287,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     });
     let observer = config.observer.map(|options| {
         let observer = agent_observer::AgentObserver::load(&config.state_directory);
-        let task = agent_observer::spawn(herdr.clone(), observer.clone(), options, config.transcripts.home.clone(), direct);
+        let task = agent_observer::spawn(agent_state.clone(), observer.clone(), options, config.transcripts.home.clone(), direct);
         (observer, task)
     });
     // 方案用量推播(raychiutw/purrdr.host#98):跟觀察者一起開關(測試關掉觀察者時不讀真的用量)，需要家目錄。
@@ -246,12 +295,33 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         .observer
         .and(config.transcripts.home.clone())
         .map(|home| usage_push::spawn(home, config.codex_cli.clone(), usage_push::UsagePushOptions::default()));
-    let router = http::router(http::ServiceContext {
+    // 方案用量改走 API(raychiutw/purrdr.host#141):舊的 status line 包裝在啟動時還原，使用者改過的不動。
+    if let Some(home) = config.transcripts.home.clone()
+        && let Err(failure) = claude_usage::ClaudeUsage::new(Some(home)).restore().await
+    {
+        log.record(&format!("the old Claude status line wrapper was not restored: {failure:?}"));
+    }
+    // Antigravity 的用量仍靠 status line(raychiutw/purrdr.host#142):app 裝的舊腳本換成這個執行檔。
+    if let Some(home) = config.transcripts.home.clone()
+        && let Err(failure) = antigravity_usage::AntigravityUsage::new(Some(home)).take_over_old_wrapper()
+    {
+        log.record(&format!("the old Antigravity status line wrapper was not taken over: {failure:?}"));
+    }
+    let plan_usage = plan_usage::PlanUsage::new(config.claude_cli, config.codex_cli.clone(), config.transcripts.home.clone());
+    let host_id = host_id::load_or_create(&config.state_directory)
+        .inspect_err(|error| log.record(&format!("host ID was not saved: {error}")))
+        .ok();
+    let journal = event_journal::EventJournal::open(&config.state_directory)
+        .inspect_err(|error| log.record(&format!("event journal was not opened: {error}")))
+        .ok();
+    let journal_maintenance = journal.clone().map(event_journal::spawn_maintenance);
+    let context = http::ServiceContext {
         herdr,
+        agent_state,
         observer: observer.as_ref().map(|(observer, _)| observer.clone()),
         push,
         herdr_cli: config.herdr_cli,
-        codex_cli: config.codex_cli,
+        plan_usage,
         devices: DeviceStore::new(&config.state_directory),
         audit: AuditLog::new(&config.state_directory),
         log: log.clone(),
@@ -264,7 +334,13 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         },
         transcripts: config.transcripts,
         service_management: config.service_management,
-    });
+        pane_locks: pane_lock::PaneLocks::default(),
+        accepted_requests: accepted_requests::AcceptedRequests::load(&config.state_directory),
+        host_id,
+        journal,
+        revocations: tokio::sync::broadcast::channel(REVOCATION_CHANNEL_CAPACITY).0,
+    };
+    let router = http::router(context.clone());
     let accept_log = log;
     let accept_loop = tokio::spawn(async move {
         if let Err(error) = axum::serve(listener, router).await {
@@ -277,8 +353,10 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         upload_cleanup,
         observer: observer.map(|(_, task)| task),
         usage_push,
+        journal_maintenance,
         lease,
         plugin_updater,
         host_heartbeat,
+        context,
     })
 }

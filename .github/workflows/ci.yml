@@ -49,6 +49,12 @@ jobs:
           version="$(scripts/host-service-version.sh)"
           grep -qx "## $version" host-service/CHANGELOG.md || { echo "::error::host-service/CHANGELOG.md 缺少 ## $version 的版本說明"; exit 1; }
 
+      # 發行 workflow 的觸發條件與發不發行的判斷(含 release/* 與試跑)。
+      - name: 發行流程測試
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: scripts/tests/host-service-release-test.sh
+
       - name: 格式與 clippy
         if: runner.os == 'Linux'
         run: |
@@ -57,3 +63,9 @@ jobs:
 
       - name: cargo test
         run: cargo test --workspace --locked
+
+      # 主機橋接(raychiutw/purrdr.host#119):同一份協定測試改經 `purrdr-host-service bridge` 的 stdio 再跑一次。
+      - name: 協定測試走主機橋接
+        env:
+          PURRDR_TEST_TRANSPORT: bridge
+        run: cargo test --locked -p purrdr-host-service --tests

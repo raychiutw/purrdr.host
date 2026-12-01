@@ -21,7 +21,7 @@ fn macos_install_starts_launch_agent_and_serves_https_through_tailscale() {
 
     let installed = installer.install(&host.options(PORT), |_| true).unwrap();
 
-    assert_eq!(installed.https_address, format!("https://{FQDN}"));
+    assert_eq!(installed.https_address, Some(format!("https://{FQDN}")));
     let system = installer.system();
     assert!(system.state.launchd_loaded.contains(LAUNCH_AGENT_LABEL));
     assert_eq!(system.state.serve[&format!("{FQDN}:443")]["/"], "http://127.0.0.1:47820");
@@ -87,6 +87,24 @@ fn install_creates_the_logs_folder_and_uninstall_removes_it_with_what_the_servic
         assert!(logs.is_dir(), "{platform:?}");
         std::fs::write(logs.join("host-service.log"), "started\n").unwrap();
         std::fs::write(logs.join("host-service.log.1"), "older\n").unwrap();
+
+        installer.uninstall().unwrap();
+
+        assert!(!host.service_directory().exists(), "{platform:?}");
+    }
+}
+
+#[test]
+fn uninstall_removes_the_event_journal_and_its_settings() {
+    for platform in PLATFORMS {
+        let host = TestHost::new(platform);
+        let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
+        installer.install(&host.options(PORT), |_| true).unwrap();
+        let journal = host.service_directory().join("journal");
+        std::fs::create_dir_all(&journal).unwrap();
+        std::fs::write(journal.join("journal-id"), "0123456789abcdef0123456789abcdef").unwrap();
+        std::fs::write(journal.join("0123456789abcdef0123456789abcdef.jsonl"), "{\"seq\":1}\n").unwrap();
+        std::fs::write(host.service_directory().join("journal-settings.json"), r#"{"retention":"forever"}"#).unwrap();
 
         installer.uninstall().unwrap();
 
@@ -358,7 +376,7 @@ fn taken_443_moves_to_the_first_free_https_port_when_accepted() {
 
         let installed = installer.install(&host.options(PORT), |_| true).unwrap();
 
-        assert_eq!(installed.https_address, format!("https://{FQDN}:9443"), "{platform:?}");
+        assert_eq!(installed.https_address, Some(format!("https://{FQDN}:9443")), "{platform:?}");
         let serve = &installer.system().state.serve;
         assert_eq!(serve[&format!("{FQDN}:443")]["/"], "http://127.0.0.1:8765");
         assert_eq!(serve[&format!("{FQDN}:8443")]["/"], "http://127.0.0.1:3000");
@@ -575,7 +593,7 @@ fn https_port_option_serves_beside_another_tool_and_uninstall_closes_only_that_p
 
         let installed = installer.install(&host.options_on_https_port(PORT, 8443), |_| true).unwrap();
 
-        assert_eq!(installed.https_address, format!("https://{FQDN}:8443"), "{platform:?}");
+        assert_eq!(installed.https_address, Some(format!("https://{FQDN}:8443")), "{platform:?}");
         let serve = &installer.system().state.serve;
         assert_eq!(serve[&format!("{FQDN}:443")]["/"], "http://127.0.0.1:8765", "{platform:?}");
         assert_eq!(serve[&format!("{FQDN}:8443")]["/"], "http://127.0.0.1:47820", "{platform:?}");
@@ -597,7 +615,7 @@ fn installing_again_keeps_the_saved_https_port() {
 
         let updated = installer.install(&host.options(PORT), |_| true).unwrap();
 
-        assert_eq!(updated.https_address, format!("https://{FQDN}:8443"), "{platform:?}");
+        assert_eq!(updated.https_address, Some(format!("https://{FQDN}:8443")), "{platform:?}");
         let serve = &installer.system().state.serve;
         assert_eq!(serve.keys().collect::<Vec<_>>(), [&format!("{FQDN}:8443")], "{platform:?}");
     }
@@ -788,4 +806,34 @@ fn installing_again_on_the_same_host_name_does_not_repeat_the_certificate_notice
         .unwrap();
 
     assert_eq!((first, again), (1, 0));
+}
+
+#[test]
+fn uninstall_restores_the_antigravity_status_line_that_points_at_the_installed_executable() {
+    use base64::Engine as _;
+    use sha2::{Digest, Sha256};
+    let host = TestHost::new(InstallPlatform::Linux);
+    let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
+    installer.install(&host.options(PORT), |_| true).unwrap();
+    let original = "{\"theme\": \"dark\"}
+";
+    let installed = "{\"statusLine\": {\"command\": \"~/.purrdr/host-service/bin/purrdr-host-service antigravity-statusline\"}, \"theme\": \"dark\"}
+";
+    let settings = host.home.0.join(".gemini/antigravity-cli/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, installed).unwrap();
+    let digest: String = Sha256::digest(installed.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
+    let journal = serde_json::json!({"version": 1, "entries": [{
+        "path": ".gemini/antigravity-cli/settings.json",
+        "original": base64::engine::general_purpose::STANDARD.encode(original),
+        "installedDigest": digest
+    }]});
+    std::fs::create_dir_all(host.home.0.join(".purrdr/antigravity-usage")).unwrap();
+    std::fs::write(host.home.0.join(".purrdr/antigravity-usage/journal.json"), journal.to_string()).unwrap();
+
+    let uninstalled = installer.uninstall().unwrap();
+
+    assert!(uninstalled.warnings.is_empty(), "{:?}", uninstalled.warnings);
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), original);
+    assert!(!host.home.0.join(".purrdr/antigravity-usage").exists());
 }

@@ -701,6 +701,75 @@ async fn follow_refuses_paths_this_connection_did_not_locate() {
     assert_eq!(reply["code"], "transcript_not_allowed");
 }
 
+/// 一行約 256 KiB 的對話紀錄(換行另計);文字有空白，不會被當成 base64 圖片剝掉。
+fn large_line(index: usize) -> String {
+    format!("{{\"n\":{index},\"t\":\"{}\"}}\n", "lorem ipsum ".repeat((256 << 10) / 12))
+}
+
+/// 讀 transcript.update 直到結束或收滿 `expected_bytes`;回傳收到的總行長與結束原因，並檢查各段首尾相接。
+async fn read_updates(client: &mut TestClient, mut cursor: u64, expected_bytes: Option<u64>) -> (u64, Option<String>) {
+    let mut delivered = 0;
+    loop {
+        let update = client.receive_within(std::time::Duration::from_secs(20)).await;
+        assert_eq!(update["type"], "transcript.update");
+        assert_eq!(update["start"].as_u64(), Some(cursor), "內容不缺：每段從上一段結束的位置開始");
+        for record in update["records"].as_array().unwrap() {
+            let length = record["length"].as_u64().unwrap();
+            delivered += length + 1;
+            cursor += length + 1;
+        }
+        if let Some(ended) = update["ended"].as_str() {
+            return (delivered, Some(ended.to_owned()));
+        }
+        if expected_bytes.is_some_and(|expected| delivered >= expected) {
+            return (delivered, None);
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_app_that_falls_behind_a_followed_transcript_gets_every_line_once_it_reads_again() {
+    let fixture = Fixture::recorded_snapshot().await;
+    let transcript = fixture.claude_transcript("{}\n");
+    let mut client = fixture.client().await;
+    client.request(locate("r1", "id", CLAUDE_SESSION)).await;
+    client.request(follow("r2", "s1", &path_text(&transcript), 3, 1 << 20)).await;
+
+    // 超過每訂閱 8 MiB 的量，app 這段時間不讀。
+    let appended: String = (0..40).map(large_line).collect();
+    append(&transcript, &appended);
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    let (delivered, ended) = read_updates(&mut client, 3, Some(appended.len() as u64)).await;
+
+    assert_eq!(ended, None);
+    assert_eq!(delivered, appended.len() as u64);
+}
+
+#[tokio::test]
+async fn the_host_does_not_read_a_followed_transcript_far_ahead_of_an_app_that_stopped_reading() {
+    const APPENDED_LINES: usize = 192;
+    let fixture = Fixture::recorded_snapshot().await;
+    let transcript = fixture.claude_transcript("{}\n");
+    // 固定小的接收緩衝：不然 TCP 自動調整(Linux 可到 32 MiB)會替主機服務吸掉大半的量。
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(64 << 10).unwrap();
+    let tcp = socket.connect(fixture.service.local_addr()).await.unwrap();
+    let mut client = TestClient::handshake(&fixture.service, Some(&fixture.service.device_token), Box::new(tcp), None).await;
+    client.request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1})).await;
+    client.request(locate("r1", "id", CLAUDE_SESSION)).await;
+    client.request(follow("r2", "s1", &path_text(&transcript), 3, 4 << 20)).await;
+
+    // 48 MiB:沒有上限時主機服務幾秒內就全部讀進記憶體排隊;有上限時停在約 20 MiB(待送 8 MiB 加讀到一半與 TCP 緩衝)。
+    append(&transcript, &(0..APPENDED_LINES).map(large_line).collect::<String>());
+    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+    std::fs::write(&transcript, "{}\n").unwrap();
+    let (delivered, ended) = read_updates(&mut client, 3, None).await;
+
+    println!("app 停讀時對話紀錄長了 48 MiB,恢復後先收到 {} MiB 才看到檔案變小", delivered >> 20);
+    assert_eq!(ended.as_deref(), Some("shrank"));
+    assert!(delivered < 36 << 20, "主機服務先讀了 {} MiB 排隊，待送沒有上限", delivered >> 20);
+}
+
 #[tokio::test]
 async fn two_streams_on_one_connection_are_followed_independently() {
     let fixture = Fixture::recorded_snapshot().await;

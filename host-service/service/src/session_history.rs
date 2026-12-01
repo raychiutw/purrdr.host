@@ -30,6 +30,7 @@ pub(crate) fn list(environment: &TranscriptEnvironment, cwd: &str, kind: Resumab
     match kind {
         ResumableAgentKind::Claude => claude_sessions(environment, cwd),
         ResumableAgentKind::Codex => codex_sessions(environment, cwd),
+        ResumableAgentKind::Unrecognized => Vec::new(),
     }
 }
 
@@ -38,7 +39,19 @@ pub(crate) fn exists(environment: &TranscriptEnvironment, kind: ResumableAgentKi
     match kind {
         ResumableAgentKind::Claude => transcript::locate_claude(environment, id, "").is_file(),
         ResumableAgentKind::Codex => matches!(transcript::locate_codex(environment, id, None), Ok(_) | Err(TranscriptFailure::Ambiguous)),
+        ResumableAgentKind::Unrecognized => false,
     }
+}
+
+/// Antigravity CLI 的這段對話是否有對話紀錄(`--conversation` 恢復前確認)。
+pub(crate) fn antigravity_conversation_exists(environment: &TranscriptEnvironment, id: &str) -> bool {
+    let conversation = transcript::AgentSessionInfo {
+        agent: "agy".to_owned(),
+        cwd: String::new(),
+        kind: "id".to_owned(),
+        value: id.to_owned(),
+    };
+    transcript::locate(environment, &conversation).is_ok_and(|path| path.is_file())
 }
 
 fn claude_sessions(environment: &TranscriptEnvironment, cwd: &str) -> Vec<HistorySession> {

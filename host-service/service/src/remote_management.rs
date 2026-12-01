@@ -1,5 +1,6 @@
 //! 從 app 管理主機服務(raychiutw/purrdr.host#18):狀態查詢、立即更新與開關自動更新，都走既有的 `Updater`。
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -150,18 +151,27 @@ async fn run<T: Send + 'static>(
     blocking(move || operation(management.as_ref())).await
 }
 
-/// `host_service.status`。
-pub(crate) async fn status(management: Option<ServiceManagement>, request_id: String) -> ServerMessage {
+/// `host_service.status`:另帶 `agents_working`,app 送更新前可以提醒。
+pub(crate) async fn status<F: Future<Output = bool>>(
+    management: Option<ServiceManagement>,
+    request_id: String,
+    agents_working: impl FnOnce() -> F,
+) -> ServerMessage {
     match run(management, |management| management.status()).await {
-        Ok(state) => status_result(request_id, state),
+        Ok(state) => status_result(request_id, state, agents_working().await),
         Err(update_error) => failure(request_id, update_error),
     }
 }
 
-/// `host_service.update`。
-pub(crate) async fn update(management: Option<ServiceManagement>, request_id: String) -> ServerMessage {
+/// `host_service.update`:不因 Agent 工作中而延後;啟動後以 `agents_working` 回報有沒有 Agent 在工作。
+pub(crate) async fn update<F: Future<Output = bool>>(
+    management: Option<ServiceManagement>,
+    request_id: String,
+    agents_working: impl FnOnce() -> F,
+) -> ServerMessage {
     match run(management, |management| management.update_now()).await {
-        Ok(launch) => update_result(request_id, launch),
+        Ok(launch @ UpdateLaunch::Started { .. }) => update_result(request_id, launch, Some(agents_working().await)),
+        Ok(launch) => update_result(request_id, launch, None),
         Err(update_error) => failure(request_id, update_error),
     }
 }
@@ -177,7 +187,7 @@ pub(crate) async fn set_auto_update(management: Option<ServiceManagement>, reque
     }
 }
 
-fn update_result(request_id: String, launch: UpdateLaunch) -> ServerMessage {
+fn update_result(request_id: String, launch: UpdateLaunch, agents_working: Option<bool>) -> ServerMessage {
     let (outcome, from, to) = match launch {
         UpdateLaunch::Started { from, to } => (HostServiceUpdateOutcome::Started, from, to),
         UpdateLaunch::UpToDate { installed, latest } => (HostServiceUpdateOutcome::UpToDate, installed, latest),
@@ -187,10 +197,11 @@ fn update_result(request_id: String, launch: UpdateLaunch) -> ServerMessage {
         outcome,
         from_version: from.to_string(),
         to_version: to.to_string(),
+        agents_working,
     })
 }
 
-fn status_result(request_id: String, state: HostServiceState) -> ServerMessage {
+fn status_result(request_id: String, state: HostServiceState, agents_working: bool) -> ServerMessage {
     let check = state.check;
     let update_available = check.update_available();
     let (Some(current), Some(auto_update)) = (check.installed, check.auto_update) else {
@@ -212,6 +223,7 @@ fn status_result(request_id: String, state: HostServiceState) -> ServerMessage {
             result: record.result,
         }),
         rolled_back: state.rolled_back.map(|version| version.to_string()),
+        agents_working: Some(agents_working),
     })
 }
 

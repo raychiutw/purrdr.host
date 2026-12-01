@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws", "json"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json"] }
 base64 = "0.22.1"
 # 主機取檔：開檔後以 handle 取得實際路徑(macOS F_GETPATH、Linux /proc/self/fd、Windows GetFinalPathNameByHandle)。
 filepath = "0.2.0"
@@ -30,8 +30,12 @@ tokio = { workspace = true, features = ["process", "signal"] }
 toml = "1.2.1"
 # 主機取檔排除清單比對前做 NFKC,擋下 ſ、ﬅ 這類相似字元(raychiutw/purrdr.host#94)。
 unicode-normalization = "0.1.26"
+# 對話紀錄解析的字數以字素計，與 app(Swift `String.count`)一致(raychiutw/purrdr.host#122)。
+unicode-segmentation = "1.12.0"
 # 更新：向 GitHub Release 取版本與下載(rustls、ring)。
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
+# app 的 WebSocket(axum 內建的不支援 permessage-deflate);zlib 讓 server_max_window_bits 協商正確。
+yawc = { version = "0.5.0", default-features = false, features = ["axum", "zlib"] }
 zip = { version = "9.7.3", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(unix)'.dependencies]
@@ -39,8 +43,8 @@ zip = { version = "9.7.3", default-features = false, features = ["deflate-flate2
 libc = "0.2.191"
 
 [target.'cfg(windows)'.dependencies]
-# 背景啟動程式前把自己的標準 handle 設成不可繼承(raychiutw/purrdr.host#35)。
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading"] }
+# 背景啟動程式前把自己的標準 handle 設成不可繼承(raychiutw/purrdr.host#35);橋接路徑取 8.3 短路徑。
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
 futures-util.workspace = true
@@ -78,6 +82,11 @@ harness = false
 
 [[test]]
 name = "codex_usage"
+harness = false
+
+# 假的 claude 是這支測試執行檔本身，所以不用 libtest。
+[[test]]
+name = "claude_plan_usage"
 harness = false
 
 # 自己當「呼叫端」程序，所以不用 libtest。

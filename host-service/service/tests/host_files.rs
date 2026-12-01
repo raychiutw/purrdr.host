@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use purrdr_host_service::protocol::{EXCLUDED_FILE_LOCATIONS, MAXIMUM_FILE_SIZE};
+use purrdr_host_service::protocol::{EXCLUDED_FILE_LOCATIONS, MAXIMUM_FILE_SIZE, TEMPORARY_FILE_LOCATIONS};
 use purrdr_host_service::transcript::TranscriptEnvironment;
 use serde_json::{Value, json};
 use support::{FakeHerdr, FileServiceOptions, TestClient, TestHostService, recorded, start_file_service};
@@ -679,6 +679,19 @@ async fn a_prompted_upload_still_goes_through_the_excluded_locations() {
     let reply = client.request(stat(&secret)).await;
 
     assert_eq!(reply["status"], "denied");
+}
+
+#[tokio::test]
+async fn the_fixture_home_is_outside_every_system_temporary_location() {
+    let fixture = Fixture::start().await;
+
+    let enclosing_locations: Vec<&str> = TEMPORARY_FILE_LOCATIONS
+        .iter()
+        .copied()
+        .filter(|location| fixture.home.starts_with(location))
+        .collect();
+
+    assert!(enclosing_locations.is_empty(), "{} 在 {enclosing_locations:?} 底下", fixture.home.display());
 }
 
 #[tokio::test]
