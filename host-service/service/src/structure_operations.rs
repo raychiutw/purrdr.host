@@ -197,7 +197,7 @@ pub async fn agent_start(herdr: &HerdrClient, request: AgentStart, transcripts: 
     match resume {
         Some((ResumableAgentKind::Claude, session)) => args.extend([json!("--resume"), json!(session)]),
         Some((ResumableAgentKind::Codex, session)) => args.extend([json!("resume"), json!(session)]),
-        None => {}
+        Some((ResumableAgentKind::Unrecognized, _)) | None => {}
     }
     if !args.is_empty() {
         params["args"] = json!(args);
