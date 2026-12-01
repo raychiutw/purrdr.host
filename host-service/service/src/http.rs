@@ -59,6 +59,8 @@ pub(crate) struct ServiceContext {
     pub pane_locks: crate::pane_lock::PaneLocks,
     /// 主機 ID;存不了時 None,welcome 省略。
     pub host_id: Option<String>,
+    /// 事件日誌;關閉或開不了時 None,welcome 省略日誌 ID。
+    pub journal: Option<crate::event_journal::EventJournal>,
 }
 
 impl ServiceContext {
@@ -211,7 +213,7 @@ fn error_response(status: StatusCode, code: ErrorCode, message: &str) -> Respons
 }
 
 /// 裝置名稱會顯示在主機的終端機：去掉控制字元(避免跳脫序列)並限制長度。
-fn sanitized_device_name(name: &str) -> String {
+pub(crate) fn sanitized_device_name(name: &str) -> String {
     let cleaned: String = name.chars().filter(|character| !character.is_control()).take(MAX_DEVICE_NAME_LENGTH).collect();
     let trimmed = cleaned.trim();
     if trimmed.is_empty() {

@@ -3,6 +3,8 @@
 //! `purrdr-host-service --version`:印出版本(一行安裝腳本與 app 的更新提示用，#198)。
 //! `purrdr-host-service install [--port <埠>] [--session <herdr session>] [--yes]`、`uninstall`、`status`:安裝(見 `install`)。
 //! `purrdr-host-service update [--check] [--yes]`、`version`:更新到最新 Release、顯示版本(見 `update`)。
+//! `purrdr-host-service bridge [--port <埠>] [--state-dir <資料夾>]`:SSH 的主機橋接(見 `host_bridge`)。
+//! `purrdr-host-service ssh-pair [--state-dir <資料夾>]`:SSH 登入後換裝置權杖(見 `ssh_pairing`)。
 //! `purrdr-host-service help`:印出可用指令。安裝時在 `bin/` 放的別名 `purrdr` 不帶參數時也印這份(#53)。
 
 use std::process::ExitCode;
@@ -11,6 +13,7 @@ use std::time::SystemTime;
 use purrdr_host_service::herdr_socket::{Platform, SocketEnvironment};
 use purrdr_host_service::install::{self, InstallCommand};
 use purrdr_host_service::management;
+use purrdr_host_service::{host_bridge, ssh_pairing};
 
 /// 可用指令(用別名 `purrdr` 的寫法)。
 const HELP: &str = "\
@@ -25,6 +28,10 @@ usage: purrdr <command>  (same as purrdr-host-service <command>)
   purrdr auto-update on|off                                        turn automatic updates on or off
   purrdr version                                                   show the installed version
   purrdr uninstall                                                 remove the host service
+
+Used by the Purrdr app over SSH (not typed by hand):
+  purrdr-host-service bridge [--port <port>]                       connect stdin/stdout to the local host service
+  purrdr-host-service ssh-pair                                     issue a device token (request JSON on stdin)
 
 pair, devices and revoke also take --state-dir <dir> (default ~/.purrdr/host-service).
 
@@ -47,6 +54,13 @@ For AI agents:       https://raychiutw.github.io/purrdr/host-service/llms.txt
 const BLOCKING_TASK_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 
 fn main() -> ExitCode {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    // app 經 SSH 執行的兩個子命令不進 tokio runtime:橋接結束時不能等卡在讀 stdin 的執行緒。
+    match arguments.split_first().map(|(command, rest)| (command.as_str(), rest)) {
+        Some(("bridge", rest)) => return host_bridge::run(rest, Platform::current(), &SocketEnvironment::from_process()),
+        Some(("ssh-pair", rest)) => return ssh_pairing::run(rest, Platform::current(), &SocketEnvironment::from_process()),
+        _ => {}
+    }
     purrdr_host_service::shutdown::run_with_grace(run(), BLOCKING_TASK_GRACE)
 }
 
