@@ -109,6 +109,7 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         terminal_frames,
         files: context.files.clone(),
         host_id: context.host_id.clone(),
+        journal: context.journal.clone(),
         file_cache: Arc::new(std::sync::Mutex::new(FileAccessCache::default())),
         file_pacing: RequestPacing::default(),
         file_snapshot: None,
@@ -284,6 +285,7 @@ struct ClientConnection {
     terminal_frames: mpsc::Sender<ServerMessage>,
     files: FileAccessEnvironment,
     host_id: Option<String>,
+    journal: Option<crate::event_journal::EventJournal>,
     /// 主機取檔：對話紀錄裡 Agent 寫出的路徑與版本快取(在 blocking 執行緒用)。
     file_cache: Arc<std::sync::Mutex<FileAccessCache>>,
     file_pacing: RequestPacing,
@@ -377,6 +379,10 @@ impl ClientConnection {
             ClientMessage::TranscriptSubagent(request) => self.transcripts.subagent(request).await,
             ClientMessage::TranscriptWorkflow(request) => self.transcripts.workflow(request).await,
             ClientMessage::TranscriptDelegation(request) => self.transcripts.delegation(request).await,
+            ClientMessage::JournalRead(request) => {
+                let readable = self.transcripts.is_readable(&request.path);
+                crate::event_journal::respond(self.journal.clone(), self.host_id.clone(), readable, request).await
+            }
             ClientMessage::PaneSendText(request) => self.pane_send_text(request).await,
             ClientMessage::PaneRead(request) => pane_screen::read(&self.herdr, request).await,
             ClientMessage::SessionsList(request) => self.sessions_list(request).await,
@@ -1213,6 +1219,7 @@ impl ClientConnection {
             read_only,
             home_directory: self.files.home.as_ref().map(|home| home.to_string_lossy().into_owned()),
             host_id: self.host_id.clone(),
+            journal_id: self.journal.as_ref().map(|journal| journal.journal_id().to_owned()),
         })
     }
 

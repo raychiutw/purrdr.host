@@ -56,6 +56,8 @@ pub(crate) struct ServiceContext {
     pub observer: Option<crate::agent_observer::AgentObserver>,
     /// 主機 ID;存不了時 None,welcome 省略。
     pub host_id: Option<String>,
+    /// 事件日誌;關閉或開不了時 None,welcome 省略日誌 ID。
+    pub journal: Option<crate::event_journal::EventJournal>,
 }
 
 impl ServiceContext {

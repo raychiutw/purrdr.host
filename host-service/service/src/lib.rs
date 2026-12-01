@@ -17,6 +17,7 @@ mod connection;
 pub mod device_store;
 mod direct_push;
 mod directory_list;
+mod event_journal;
 mod git_changes;
 pub mod herdr_cli;
 pub mod herdr_client;
@@ -263,6 +264,10 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     let host_id = host_id::load_or_create(&config.state_directory)
         .inspect_err(|error| log.record(&format!("host ID was not saved: {error}")))
         .ok();
+    let journal = event_journal::EventJournal::open(&config.state_directory)
+        .inspect_err(|error| log.record(&format!("event journal was not opened: {error}")))
+        .ok()
+        .flatten();
     let context = http::ServiceContext {
         herdr,
         agent_state,
@@ -283,6 +288,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         transcripts: config.transcripts,
         service_management: config.service_management,
         host_id,
+        journal,
     };
     let router = http::router(context.clone());
     let accept_log = log;
