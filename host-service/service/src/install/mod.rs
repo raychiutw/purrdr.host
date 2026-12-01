@@ -415,6 +415,8 @@ pub struct Installed {
     pub warnings: Vec<String>,
     /// 產生配對碼的指令(安裝好的執行檔 `pair`)。
     pub pair_command: String,
+    /// app 經 SSH 直接執行的主機服務執行檔(`bridge`、`ssh-pair`);路徑有空白時 None(不能不加引號呼叫)。
+    pub bridge_executable: Option<String>,
     /// `bin/` 已加進使用者 PATH(`--no-path` 時 false)。
     pub added_to_path: bool,
     /// 這次安裝最後採用的設定與各自的來源。
@@ -812,6 +814,12 @@ impl InstallRecord {
     }
 }
 
+/// 主機橋接要執行的絕對路徑:app 不經 shell 引號直接呼叫，有空白就不能用。
+fn bridge_executable(layout: &ServiceLayout) -> Option<String> {
+    let executable = layout.executable().to_string_lossy().into_owned();
+    (!executable.chars().any(char::is_whitespace)).then_some(executable)
+}
+
 fn enabled() -> bool {
     true
 }
@@ -825,6 +833,8 @@ fn default_https_port() -> u16 {
 struct ServiceConfig<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     https_address: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bridge_executable: Option<&'a str>,
 }
 
 /// 這次安裝要設定的 `tailscale serve`。
@@ -932,6 +942,10 @@ impl<S: HostSystem> Installer<S> {
             }
         };
         let mut warnings = Vec::new();
+        let bridge_executable = bridge_executable(&layout);
+        if bridge_executable.is_none() {
+            warnings.push(format!("the SSH bridge is not available: {} contains spaces", layout.executable().display()));
+        }
         let command_alias = match command_alias::ensure(&layout) {
             Ok(command_alias::CommandAlias::Created | command_alias::CommandAlias::Present) => true,
             Ok(command_alias::CommandAlias::Taken(file)) => {
@@ -966,6 +980,7 @@ impl<S: HostSystem> Installer<S> {
             https_address: serve_plan.map(|plan| plan.https_address),
             warnings,
             pair_command: format!("{} pair", shell_quoted(&layout.executable(), self.environment.platform)),
+            bridge_executable,
             added_to_path: record.add_to_path,
             settings,
             herdr_shortcut,
@@ -1172,6 +1187,7 @@ impl<S: HostSystem> Installer<S> {
             &layout.config_file(),
             &ServiceConfig {
                 https_address: serve_plan.map(|plan| plan.https_address.as_str()),
+                bridge_executable: bridge_executable(layout).as_deref(),
             },
         )?;
 

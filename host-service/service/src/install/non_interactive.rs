@@ -67,7 +67,7 @@ fn settings_json(settings: &InstallSettings) -> Value {
     })
 }
 
-/// `--json` 成功時的輸出:HTTPS 網址(略過 Tailscale 時 null)、各設定的值與來源、警告、配對指令。
+/// `--json` 成功時的輸出:HTTPS 網址(略過 Tailscale 時 null)、各設定的值與來源、警告、配對指令與 SSH 橋接的執行檔。
 pub fn success_json(installed: &Installed) -> Value {
     json!({
         "ok": true,
@@ -75,6 +75,7 @@ pub fn success_json(installed: &Installed) -> Value {
         "settings": settings_json(&installed.settings),
         "warnings": installed.warnings,
         "pair_command": installed.pair_command,
+        "bridge_executable": installed.bridge_executable,
     })
 }
 

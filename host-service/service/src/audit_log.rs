@@ -19,6 +19,12 @@ pub enum AuditEvent {
         device_name: String,
         read_only: bool,
     },
+    /// SSH 登入後以 `ssh-pair` 換得裝置權杖(ADR-0018)。
+    PairedOverSsh {
+        device_id: String,
+        device_name: String,
+        read_only: bool,
+    },
     PairingFailed {
         reason: &'static str,
     },
