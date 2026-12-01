@@ -68,8 +68,8 @@ pub fn readings_from(agent: UsageAgent, periods: &[PlanUsagePeriod]) -> Vec<Read
 
 /// 讀 Claude 的 status line 用量檔(沒有檔案、已過重置時間的週期都沒有讀數)。
 pub fn claude_usage_reading(home: &Path) -> Vec<Reading> {
-    match ClaudeUsage::new(Some(home.to_owned())).plan_usage() {
-        Ok(usage) => readings_from(UsageAgent::Claude, &usage.periods),
+    match ClaudeUsage::new(Some(home.to_owned())).plan_usage_periods() {
+        Ok(periods) => readings_from(UsageAgent::Claude, &periods),
         Err(_) => Vec::new(),
     }
 }
