@@ -90,6 +90,10 @@ struct Harness {
 impl Harness {
     /// `version`:herdr 回報已安裝的外掛版本(None 是沒裝)。
     async fn start(version: Option<&str>) -> Harness {
+        Harness::start_with(version, options()).await
+    }
+
+    async fn start_with(version: Option<&str>, observer_options: ObserverOptions) -> Harness {
         let herdr = FakeHerdr::start(vec![
             ("ping", recorded("ping.ndjson")),
             ("session.snapshot", recorded("session.snapshot.ndjson")),
@@ -109,7 +113,7 @@ impl Harness {
             std::env::current_exe().unwrap(),
             vec![FAKE_HERDR.to_owned(), fake.path().to_string_lossy().into_owned()],
         );
-        let service = start_service_with_observer_and_cli(herdr.socket.clone(), cli, None, Some(home.path().to_owned()), options()).await;
+        let service = start_service_with_observer_and_cli(herdr.socket.clone(), cli, None, Some(home.path().to_owned()), observer_options).await;
         herdr.wait_until(|herdr| herdr.open_subscriptions() == 1).await;
         Harness {
             herdr,
@@ -507,7 +511,16 @@ async fn lease_records_the_observed_socket_and_is_refreshed() {
 }
 
 async fn lease_is_removed_when_the_herdr_subscription_ends() {
-    let harness = Harness::start(None).await;
+    // 重連間隔要遠大於輪詢間隔，否則收回後又立刻寫回，輪詢可能剛好錯過。
+    let harness = Harness::start_with(
+        None,
+        ObserverOptions {
+            reconnect_initial: Duration::from_secs(1),
+            reconnect_maximum: Duration::from_secs(1),
+            ..options()
+        },
+    )
+    .await;
     harness.wait_for_lease().await;
 
     harness.herdr.end_subscriptions(None);
