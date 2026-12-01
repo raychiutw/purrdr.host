@@ -104,6 +104,7 @@ pub async fn serve(socket: WebSocket, context: ServiceContext, device_token: Opt
         terminals: HashMap::new(),
         terminal_frames,
         files: context.files.clone(),
+        host_id: context.host_id.clone(),
         file_cache: Arc::new(std::sync::Mutex::new(FileAccessCache::default())),
         file_pacing: RequestPacing::default(),
         file_snapshot: None,
@@ -270,6 +271,7 @@ struct ClientConnection {
     terminals: HashMap<String, PaneTerminal>,
     terminal_frames: mpsc::Sender<ServerMessage>,
     files: FileAccessEnvironment,
+    host_id: Option<String>,
     /// 主機取檔：對話紀錄裡 Agent 寫出的路徑與版本快取(在 blocking 執行緒用)。
     file_cache: Arc<std::sync::Mutex<FileAccessCache>>,
     file_pacing: RequestPacing,
@@ -1190,6 +1192,7 @@ impl ClientConnection {
             },
             read_only,
             home_directory: self.files.home.as_ref().map(|home| home.to_string_lossy().into_owned()),
+            host_id: self.host_id.clone(),
         })
     }
 
