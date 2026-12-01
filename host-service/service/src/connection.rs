@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::{Semaphore, mpsc};
 use tokio::task::{JoinHandle, JoinSet};
 
+use crate::accepted_requests::{AcceptedRequests, Admission, MAXIMUM_KEY_LENGTH};
 use crate::agent_arguments;
 use crate::agent_observer::{AgentObserver, MAXIMUM_PROMPT_BYTES, MAXIMUM_QUEUED_PROMPTS, QueueFailure};
 use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
@@ -37,8 +38,8 @@ use crate::protocol::{
     FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart, FileUploadStartResult, GitDiff, GitDiffResult, GitStatus,
     GitStatusResult, HerdrServer, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult, PaneTerminalOpen,
     PaneTerminalOpenResult, PushTestResult, QueueAdd, QueueAddResult, QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder,
-    QueueReorderResult, ServerMessage, SessionsList, SessionsListResult, SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource, TranscriptLocate,
-    Welcome, Workspace,
+    QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource,
+    TranscriptLocate, Welcome, Workspace,
 };
 use crate::protocol::{Layout, LayoutPane, LayoutRect, LayoutSplit, Pane};
 use crate::push_plugin::{PushFailure, PushPlugin, PushState};
@@ -139,7 +140,7 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         observer: context.observer.clone(),
         heavy_reads: Arc::new(Semaphore::new(MAXIMUM_HEAVY_READS)),
     };
-    let dispatcher = Dispatcher::new(shared, ordered, terminals, context.pane_locks.clone());
+    let dispatcher = Dispatcher::new(shared, ordered, terminals, context.pane_locks.clone(), context.accepted_requests.clone());
     let handler = tokio::spawn(handle_requests(dispatcher, request_queue, context, device_token));
     // 逾時沒收到任何 frame(含 pong)就當作 app 已經不在。
     while let Ok(Some(frame)) = tokio::time::timeout(heartbeat.timeout, incoming.next()).await {
@@ -232,11 +233,18 @@ struct Dispatcher {
     terminal: mpsc::Sender<(ClientMessage, Device)>,
     in_flight: Arc<Semaphore>,
     pane_locks: PaneLocks,
+    accepted_requests: AcceptedRequests,
     tasks: JoinSet<()>,
 }
 
 impl Dispatcher {
-    fn new(shared: SharedHandlers, ordered_state: ClientConnection, terminal_state: TerminalLane, pane_locks: PaneLocks) -> Dispatcher {
+    fn new(
+        shared: SharedHandlers,
+        ordered_state: ClientConnection,
+        terminal_state: TerminalLane,
+        pane_locks: PaneLocks,
+        accepted_requests: AcceptedRequests,
+    ) -> Dispatcher {
         let (ordered, ordered_queue) = mpsc::channel(ORDERED_QUEUE_CAPACITY);
         let (terminal, terminal_queue) = mpsc::channel(TERMINAL_QUEUE_CAPACITY);
         let mut tasks = JoinSet::new();
@@ -249,6 +257,7 @@ impl Dispatcher {
             terminal,
             in_flight: Arc::new(Semaphore::new(MAXIMUM_REQUESTS_IN_FLIGHT)),
             pane_locks,
+            accepted_requests,
             tasks,
         }
     }
@@ -273,6 +282,10 @@ impl Dispatcher {
                 let _ = self.ordered.send((message, device.clone())).await;
             }
             message => {
+                if let Some((request_id, idempotency_key)) = idempotent_request(&message) {
+                    let (request_id, idempotency_key) = (request_id.to_owned(), idempotency_key.to_owned());
+                    return self.dispatch_once(message, request_id, idempotency_key, device).await;
+                }
                 let permit = self.in_flight.clone().acquire_owned().await.expect("semaphore 不會關閉");
                 // 在這裡排隊，順位才會跟收到的順序一致。
                 let pane_turn = written_pane(&message).map(|pane_id| self.pane_locks.enqueue(pane_id));
@@ -297,6 +310,63 @@ impl Dispatcher {
                 });
             }
         }
+    }
+
+    /// 帶識別碼的請求：先回已收到;第一次才執行(連線斷了也做完),重送等第一次的結果。
+    async fn dispatch_once(&mut self, message: ClientMessage, request_id: String, idempotency_key: String, device: &Device) {
+        if idempotency_key.is_empty() || idempotency_key.len() > MAXIMUM_KEY_LENGTH {
+            let reply = error(Some(request_id), ErrorCode::InvalidMessage, "idempotency_key must be 1 to 128 bytes");
+            return self.shared.send(reply).await;
+        }
+        let (completion, pending) = match self.accepted_requests.admit(&device.device_id, &idempotency_key, &message) {
+            Admission::Conflict => {
+                let reply = error(
+                    Some(request_id),
+                    ErrorCode::InvalidMessage,
+                    "idempotency_key was already used for a different request",
+                );
+                return self.shared.send(reply).await;
+            }
+            Admission::Repeated(pending) => (None, pending),
+            Admission::Fresh(completion, pending) => (Some(completion), pending),
+        };
+        let accepted = ServerMessage::RequestAccepted(RequestAccepted {
+            request_id: request_id.clone(),
+            idempotency_key,
+            repeated: completion.is_none(),
+        });
+        self.shared.send(accepted).await;
+        if let Some(completion) = completion {
+            let permit = self.in_flight.clone().acquire_owned().await.expect("semaphore 不會關閉");
+            let pane_turn = written_pane(&message).map(|pane_id| self.pane_locks.enqueue(pane_id));
+            let shared = self.shared.clone();
+            let device = device.clone();
+            // 不放進這條連線的 tasks:斷線時不中止，重送才拿得到結果。
+            tokio::spawn(async move {
+                let mut pane_turn = pane_turn;
+                if let Some(turn) = pane_turn.as_mut() {
+                    turn.wait().await;
+                }
+                if let Some(reply) = shared.reply(message, &device).await {
+                    completion.finish(&reply);
+                }
+                drop(pane_turn);
+                drop(permit);
+            });
+        }
+        let shared = self.shared.clone();
+        self.tasks.spawn(async move {
+            shared.send(pending.reply(request_id).await).await;
+        });
+    }
+}
+
+/// 帶 idempotency_key 的請求(agent.prompt、agent.start)的 request_id 與識別碼。
+fn idempotent_request(message: &ClientMessage) -> Option<(&str, &str)> {
+    match message {
+        ClientMessage::AgentPrompt(request) => request.idempotency_key.as_deref().map(|key| (request.request_id.as_str(), key)),
+        ClientMessage::AgentStart(request) => request.idempotency_key.as_deref().map(|key| (request.request_id.as_str(), key)),
+        _ => None,
     }
 }
 
