@@ -217,5 +217,5 @@ fn sanitized_device_name(name: &str) -> String {
 /// 先完成升級再驗證權杖，被拒絕時才能以 close code 告訴 app 原因。
 async fn websocket(State(context): State<ServiceContext>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
     let device_token = bearer_token(&headers);
-    upgrade.on_upgrade(move |socket| connection::serve(socket, context, device_token))
+    upgrade.on_upgrade(move |socket| connection::serve(crate::transport::websocket(socket), context, device_token))
 }

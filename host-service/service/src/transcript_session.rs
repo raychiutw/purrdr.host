@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::Sender;
 use tokio::task::JoinHandle;
 
 use crate::connection::error;
@@ -26,7 +26,7 @@ pub(crate) struct TranscriptSession {
     /// 追蹤中的串流;連線結束(drop)時全部停止。
     streams: HashMap<String, JoinHandle<()>>,
     /// 推送給 app 的訊息。
-    pushes: UnboundedSender<ServerMessage>,
+    pushes: Sender<ServerMessage>,
 }
 
 impl Drop for TranscriptSession {
@@ -38,7 +38,7 @@ impl Drop for TranscriptSession {
 }
 
 impl TranscriptSession {
-    pub fn new(environment: TranscriptEnvironment, pushes: UnboundedSender<ServerMessage>) -> Self {
+    pub fn new(environment: TranscriptEnvironment, pushes: Sender<ServerMessage>) -> Self {
         TranscriptSession {
             environment,
             located: HashSet::new(),
@@ -317,7 +317,7 @@ struct Following {
 }
 
 /// 定期檢查檔案，有新的完整行就推送(每次最多 `limit` bytes,落後很多時分段接著送);檔案變小、被換掉、讀不到時推送結束原因後停止。
-async fn track(path: PathBuf, mut follow: Following, limit: u64, stream_id: String, pushes: UnboundedSender<ServerMessage>) {
+async fn track(path: PathBuf, mut follow: Following, limit: u64, stream_id: String, pushes: Sender<ServerMessage>) {
     loop {
         tokio::time::sleep(FOLLOW_INTERVAL).await;
         let reading = path.clone();
@@ -350,7 +350,7 @@ async fn track(path: PathBuf, mut follow: Following, limit: u64, stream_id: Stri
             records: protocol_records(update.records),
             ended: update.ended,
         });
-        if pushes.send(message).is_err() || ended {
+        if pushes.send(message).await.is_err() || ended {
             return;
         }
     }
