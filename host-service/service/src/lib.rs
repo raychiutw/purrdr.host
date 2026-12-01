@@ -4,12 +4,14 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
+mod accepted_requests;
 pub mod agent_activity;
 pub mod agent_observer;
 mod agent_push;
 pub mod attention;
 pub mod audit_log;
 pub mod auto_update;
+pub mod claude_cli;
 pub mod claude_transcript;
 mod claude_usage;
 pub mod codex_usage;
@@ -30,11 +32,13 @@ mod host_id;
 pub mod host_path_mentions;
 mod http;
 pub mod install;
+mod journal_privacy;
 pub mod management;
 mod pane_guard;
 mod pane_lock;
 mod pane_screen;
 mod pane_terminal;
+mod plan_usage;
 mod push_plugin;
 pub use push_plugin::{PluginUpdate, PluginUpdater};
 #[rustfmt::skip] // 由 codegen 產生。
@@ -91,6 +95,8 @@ pub struct HostServiceConfig {
     pub observer: Option<agent_observer::ObserverOptions>,
     /// Codex 方案用量執行的 codex。
     pub codex_cli: codex_usage::CodexCli,
+    /// Claude 方案用量執行的 claude。
+    pub claude_cli: claude_cli::ClaudeCli,
 }
 
 /// 預設埠(127.0.0.1 上)。
@@ -150,6 +156,7 @@ impl HostServiceConfig {
                 .and_then(remote_management::for_installed_copy),
             observer: Some(agent_observer::ObserverOptions::default()),
             codex_cli: codex_usage::CodexCli::search(),
+            claude_cli: claude_cli::ClaudeCli::search(),
         })
     }
 }
@@ -169,6 +176,8 @@ pub struct RunningHostService {
     host_heartbeat: Option<tokio::task::JoinHandle<()>>,
     /// 方案用量推播的常駐 task(raychiutw/purrdr.host#98)。
     usage_push: Option<tokio::task::JoinHandle<()>>,
+    /// 定期套用事件日誌保存期限的 task(raychiutw/purrdr.host#138)。
+    journal_maintenance: Option<tokio::task::JoinHandle<()>>,
     /// 直接送推播的 lease;停止時收回，外掛才會立刻接回。
     lease: Option<direct_push::Lease>,
     /// 與服務共用 serial 鎖的外掛更新器(自動更新排程用)。
@@ -215,6 +224,9 @@ impl Drop for RunningHostService {
         }
         if let Some(usage_push) = &self.usage_push {
             usage_push.abort();
+        }
+        if let Some(journal_maintenance) = &self.journal_maintenance {
+            journal_maintenance.abort();
         }
         if let Some(lease) = &self.lease {
             lease.remove();
@@ -268,20 +280,27 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         .observer
         .and(config.transcripts.home.clone())
         .map(|home| usage_push::spawn(home, config.codex_cli.clone(), usage_push::UsagePushOptions::default()));
+    // 方案用量改走 API(raychiutw/purrdr.host#141):舊的 status line 包裝在啟動時還原，使用者改過的不動。
+    if let Some(home) = config.transcripts.home.clone()
+        && let Err(failure) = claude_usage::ClaudeUsage::new(Some(home)).restore().await
+    {
+        log.record(&format!("the old Claude status line wrapper was not restored: {failure:?}"));
+    }
+    let plan_usage = plan_usage::PlanUsage::new(config.claude_cli, config.codex_cli.clone(), config.transcripts.home.clone());
     let host_id = host_id::load_or_create(&config.state_directory)
         .inspect_err(|error| log.record(&format!("host ID was not saved: {error}")))
         .ok();
     let journal = event_journal::EventJournal::open(&config.state_directory)
         .inspect_err(|error| log.record(&format!("event journal was not opened: {error}")))
-        .ok()
-        .flatten();
+        .ok();
+    let journal_maintenance = journal.clone().map(event_journal::spawn_maintenance);
     let context = http::ServiceContext {
         herdr,
         agent_state,
         observer: observer.as_ref().map(|(observer, _)| observer.clone()),
         push,
         herdr_cli: config.herdr_cli,
-        codex_cli: config.codex_cli,
+        plan_usage,
         devices: DeviceStore::new(&config.state_directory),
         audit: AuditLog::new(&config.state_directory),
         log: log.clone(),
@@ -295,6 +314,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         transcripts: config.transcripts,
         service_management: config.service_management,
         pane_locks: pane_lock::PaneLocks::default(),
+        accepted_requests: accepted_requests::AcceptedRequests::load(&config.state_directory),
         host_id,
         journal,
         revocations: tokio::sync::broadcast::channel(REVOCATION_CHANNEL_CAPACITY).0,
@@ -312,6 +332,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         upload_cleanup,
         observer: observer.map(|(_, task)| task),
         usage_push,
+        journal_maintenance,
         lease,
         plugin_updater,
         host_heartbeat,

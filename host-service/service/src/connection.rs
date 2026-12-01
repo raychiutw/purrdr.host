@@ -14,10 +14,10 @@ use serde_json::{Value, json};
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
 
+use crate::accepted_requests::{AcceptedRequests, Admission, MAXIMUM_KEY_LENGTH};
 use crate::agent_observer::{AgentObserver, MAXIMUM_PROMPT_BYTES, MAXIMUM_QUEUED_PROMPTS, QueueFailure};
 use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
 use crate::claude_usage::ClaudeUsage;
-use crate::codex_usage::{self, CodexCli, CodexUsageFailure};
 use crate::device_store::{Device, DeviceStore, RevokeFailure, TokenRejection};
 use crate::directory_list::{self, ListError};
 use crate::git_changes::{self, GitFailure};
@@ -30,14 +30,15 @@ use crate::pane_guard::{self, GuardFailure};
 use crate::pane_lock::PaneLocks;
 use crate::pane_screen;
 use crate::pane_terminal::{self, PaneTerminal};
+use crate::plan_usage::{self, PlanUsage};
 use crate::protocol::{
     Agent, AgentPrompt, AgentPromptResult, AgentSession, AgentStatus, AgentsListResult, ClientMessage, DevicesListResult, DevicesRevokeResult, DirectoryList,
     DirectoryListResult, ErrorCode, ErrorMessage, EventsEnded, EventsSubscribe, EventsSubscribeResult, EventsUnsubscribeResult, FileRead, FileReadResult,
     FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart, FileUploadStartResult, GitDiff, GitDiffResult, GitStatus,
     GitStatusResult, HerdrServer, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult, PaneTerminalOpen,
     PaneTerminalOpenResult, PushTestResult, QueueAdd, QueueAddResult, QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder,
-    QueueReorderResult, ServerMessage, SessionsList, SessionsListResult, SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource, TranscriptLocate,
-    UsageCodexResult, Welcome, Workspace,
+    QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource,
+    TranscriptLocate, Welcome, Workspace,
 };
 use crate::protocol::{Layout, LayoutPane, LayoutRect, LayoutSplit, Pane};
 use crate::push_plugin::{PushFailure, PushPlugin, PushState};
@@ -137,7 +138,7 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
     let shared = SharedHandlers {
         herdr: context.herdr.clone(),
         agent_state: context.agent_state.clone(),
-        codex_cli: context.codex_cli.clone(),
+        plan_usage: context.plan_usage.clone(),
         audit: context.audit.clone(),
         outbound: outbound.clone(),
         transcript_environment: context.transcripts.clone(),
@@ -151,7 +152,7 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         observer: context.observer.clone(),
         heavy_reads: Arc::new(Semaphore::new(MAXIMUM_HEAVY_READS)),
     };
-    let dispatcher = Dispatcher::new(shared, ordered, terminals, context.pane_locks.clone());
+    let dispatcher = Dispatcher::new(shared, ordered, terminals, context.pane_locks.clone(), context.accepted_requests.clone());
     let mut revocations = context.revocations.subscribe();
     // 主機上的 `purrdr revoke` 是另一個程序，收不到通知：每個心跳間隔重新驗證一次。
     let mut token_checks = tokio::time::interval_at(tokio::time::Instant::now() + heartbeat.interval, heartbeat.interval);
@@ -321,11 +322,18 @@ struct Dispatcher {
     terminal: mpsc::Sender<(ClientMessage, Device)>,
     in_flight: Arc<Semaphore>,
     pane_locks: PaneLocks,
+    accepted_requests: AcceptedRequests,
     tasks: JoinSet<()>,
 }
 
 impl Dispatcher {
-    fn new(shared: SharedHandlers, ordered_state: ClientConnection, terminal_state: TerminalLane, pane_locks: PaneLocks) -> Dispatcher {
+    fn new(
+        shared: SharedHandlers,
+        ordered_state: ClientConnection,
+        terminal_state: TerminalLane,
+        pane_locks: PaneLocks,
+        accepted_requests: AcceptedRequests,
+    ) -> Dispatcher {
         let (ordered, ordered_queue) = mpsc::channel(ORDERED_QUEUE_CAPACITY);
         let (terminal, terminal_queue) = mpsc::channel(TERMINAL_QUEUE_CAPACITY);
         let mut tasks = JoinSet::new();
@@ -338,6 +346,7 @@ impl Dispatcher {
             terminal,
             in_flight: Arc::new(Semaphore::new(MAXIMUM_REQUESTS_IN_FLIGHT)),
             pane_locks,
+            accepted_requests,
             tasks,
         }
     }
@@ -362,6 +371,10 @@ impl Dispatcher {
                 let _ = self.ordered.send((message, device.clone())).await;
             }
             message => {
+                if let Some((request_id, idempotency_key)) = idempotent_request(&message) {
+                    let (request_id, idempotency_key) = (request_id.to_owned(), idempotency_key.to_owned());
+                    return self.dispatch_once(message, request_id, idempotency_key, device).await;
+                }
                 let permit = self.in_flight.clone().acquire_owned().await.expect("semaphore 不會關閉");
                 // 在這裡排隊，順位才會跟收到的順序一致。
                 let pane_turn = written_pane(&message).map(|pane_id| self.pane_locks.enqueue(pane_id));
@@ -386,6 +399,63 @@ impl Dispatcher {
                 });
             }
         }
+    }
+
+    /// 帶識別碼的請求：先回已收到;第一次才執行(連線斷了也做完),重送等第一次的結果。
+    async fn dispatch_once(&mut self, message: ClientMessage, request_id: String, idempotency_key: String, device: &Device) {
+        if idempotency_key.is_empty() || idempotency_key.len() > MAXIMUM_KEY_LENGTH {
+            let reply = error(Some(request_id), ErrorCode::InvalidMessage, "idempotency_key must be 1 to 128 bytes");
+            return self.shared.send(reply).await;
+        }
+        let (completion, pending) = match self.accepted_requests.admit(&device.device_id, &idempotency_key, &message) {
+            Admission::Conflict => {
+                let reply = error(
+                    Some(request_id),
+                    ErrorCode::InvalidMessage,
+                    "idempotency_key was already used for a different request",
+                );
+                return self.shared.send(reply).await;
+            }
+            Admission::Repeated(pending) => (None, pending),
+            Admission::Fresh(completion, pending) => (Some(completion), pending),
+        };
+        let accepted = ServerMessage::RequestAccepted(RequestAccepted {
+            request_id: request_id.clone(),
+            idempotency_key,
+            repeated: completion.is_none(),
+        });
+        self.shared.send(accepted).await;
+        if let Some(completion) = completion {
+            let permit = self.in_flight.clone().acquire_owned().await.expect("semaphore 不會關閉");
+            let pane_turn = written_pane(&message).map(|pane_id| self.pane_locks.enqueue(pane_id));
+            let shared = self.shared.clone();
+            let device = device.clone();
+            // 不放進這條連線的 tasks:斷線時不中止，重送才拿得到結果。
+            tokio::spawn(async move {
+                let mut pane_turn = pane_turn;
+                if let Some(turn) = pane_turn.as_mut() {
+                    turn.wait().await;
+                }
+                if let Some(reply) = shared.reply(message, &device).await {
+                    completion.finish(&reply);
+                }
+                drop(pane_turn);
+                drop(permit);
+            });
+        }
+        let shared = self.shared.clone();
+        self.tasks.spawn(async move {
+            shared.send(pending.reply(request_id).await).await;
+        });
+    }
+}
+
+/// 帶 idempotency_key 的請求(agent.prompt、agent.start)的 request_id 與識別碼。
+fn idempotent_request(message: &ClientMessage) -> Option<(&str, &str)> {
+    match message {
+        ClientMessage::AgentPrompt(request) => request.idempotency_key.as_deref().map(|key| (request.request_id.as_str(), key)),
+        ClientMessage::AgentStart(request) => request.idempotency_key.as_deref().map(|key| (request.request_id.as_str(), key)),
+        _ => None,
     }
 }
 
@@ -527,7 +597,8 @@ async fn reject(channel: Channel, code: ErrorCode) {
 struct SharedHandlers {
     herdr: HerdrClient,
     agent_state: HerdrState,
-    codex_cli: CodexCli,
+    /// 方案用量(整個主機服務共用節流與上次的值)。
+    plan_usage: PlanUsage,
     audit: AuditLog,
     outbound: mpsc::Sender<Outbound>,
     /// 續接 session 時找對話紀錄的位置。
@@ -672,9 +743,9 @@ impl SharedHandlers {
                 push_reply(request.request_id, outcome, PushState::muted_result)
             }
             ClientMessage::PushRemove(request) => push_reply(request.request_id, self.push.unpair(&request.device_id).await, PushState::unpaired_result),
-            ClientMessage::UsageCodex(request) => codex_usage_reply(request.request_id, codex_usage::read(&self.codex_cli).await),
-            message @ (ClientMessage::UsageClaude(_)
-            | ClientMessage::UsageSessionContext(_)
+            ClientMessage::UsageCodex(request) => plan_usage::codex_reply(request.request_id, self.plan_usage.codex(request.refresh == Some(true)).await),
+            ClientMessage::UsageClaude(request) => plan_usage::claude_reply(request.request_id, self.plan_usage.claude(request.refresh == Some(true)).await),
+            message @ (ClientMessage::UsageSessionContext(_)
             | ClientMessage::ClaudeUsageStatus(_)
             | ClientMessage::ClaudeUsageInstall(_)
             | ClientMessage::ClaudeUsageRemove(_)) => self.claude_usage().handle(message).await,
@@ -695,6 +766,9 @@ impl SharedHandlers {
                 remote_management::set_auto_update(self.service_management.clone(), request.request_id, request.enabled).await
             }
             ClientMessage::DevicesList(request) => self.devices_list(request.request_id, device).await,
+            ClientMessage::JournalStatus(request) => crate::event_journal::status(self.journal.clone(), request).await,
+            ClientMessage::JournalSetRetention(request) => crate::event_journal::set_retention(self.journal.clone(), request).await,
+            ClientMessage::JournalClear(request) => crate::event_journal::clear(self.journal.clone(), request).await,
             ClientMessage::DevicesRevoke(request) => self.devices_revoke(request.request_id, request.device_id, device).await,
             ClientMessage::Hello(_)
             | ClientMessage::TranscriptLocate(_)
@@ -1567,7 +1641,7 @@ impl SharedHandlers {
             read_only,
             home_directory: self.files.home.as_ref().map(|home| home.to_string_lossy().into_owned()),
             host_id: self.host_id.clone(),
-            journal_id: self.journal.as_ref().map(|journal| journal.journal_id().to_owned()),
+            journal_id: self.journal.as_ref().and_then(|journal| journal.journal_id()),
         })
     }
 
@@ -1949,20 +2023,6 @@ fn push_error(request_id: String, failure: PushFailure) -> ServerMessage {
         PushFailure::NotPaired => error(Some(request_id), ErrorCode::PushNotPaired, "this device has no push pairing on this host"),
         PushFailure::SendFailed(message) => error(Some(request_id), ErrorCode::PushSendFailed, &message),
         PushFailure::Internal(message) => error(Some(request_id), ErrorCode::InternalError, &message),
-    }
-}
-
-/// Codex 方案用量的結果轉成回應或錯誤。
-fn codex_usage_reply(request_id: String, outcome: Result<codex_usage::CodexUsage, CodexUsageFailure>) -> ServerMessage {
-    match outcome {
-        Ok(usage) => ServerMessage::UsageCodexResult(UsageCodexResult {
-            request_id,
-            captured_at: usage.captured_at,
-            periods: usage.periods,
-        }),
-        Err(CodexUsageFailure::NotFound) => error(Some(request_id), ErrorCode::CodexNotFound, "codex was not found on this host"),
-        Err(CodexUsageFailure::NotSignedIn) => error(Some(request_id), ErrorCode::CodexNotSignedIn, "Codex is not signed in with ChatGPT"),
-        Err(CodexUsageFailure::Failed(message)) => error(Some(request_id), ErrorCode::CodexFailed, &message),
     }
 }
 
