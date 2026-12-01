@@ -1,0 +1,139 @@
+{
+  "description": "同一個 Codex session 有多份 rollout 時讀哪一份(raychiutw/purrdr.host#137、行為規格 §4.2)。倒帶會寫 rollout-<時間>-<id>_<rolloutId>.jsonl 並保留舊檔。app(SSH 路線)與主機服務刻意不同:app 只在唯讀查到 Codex 狀態資料庫(state_*.sqlite 的 threads.rollout_path)等於候選之一時選它，否則有歧義;主機服務不執行指令也不開 SQLite,改看各檔第一行 session_meta:先留 payload.id 相符的，再留 cwd 與 pane 相同的(候選有 cwd 卻都不符時有歧義),還有多個就取 payload.timestamp 唯一最新的，仍分不出來有歧義。files 是家目錄底下的相對路徑與第一行;stateDatabase 是 app 查得到的 rollout_path(主機服務不讀);expected 依實作列出結果：選到的檔案(相對路徑)、ambiguous、absent 或 compressed。",
+  "sessionId": "0000c0de-0000-4000-8000-000000000001",
+  "cases": [
+    {
+      "name": "只有一份 rollout:兩邊都讀它",
+      "cwd": "/Users/demo/Projects/notes",
+      "files": [
+        {
+          "path": ".codex/sessions/2026/11/14/rollout-2026-11-14T09-00-00-0000c0de-0000-4000-8000-000000000001.jsonl",
+          "firstLine": "{\"timestamp\":\"2026-11-14T09:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"0000c0de-0000-4000-8000-000000000001\",\"timestamp\":\"2026-11-14T09:00:00.000Z\",\"cwd\":\"/Users/demo/Projects/notes\"}}"
+        }
+      ],
+      "expected": {
+        "app": ".codex/sessions/2026/11/14/rollout-2026-11-14T09-00-00-0000c0de-0000-4000-8000-000000000001.jsonl",
+        "host-service": ".codex/sessions/2026/11/14/rollout-2026-11-14T09-00-00-0000c0de-0000-4000-8000-000000000001.jsonl"
+      }
+    },
+    {
+      "name": "倒帶留下兩份、cwd 相同:app 沒有狀態資料庫可問時有歧義，主機服務取 session_meta 時間最新的",
+      "cwd": "/Users/demo/Projects/notes",
+      "files": [
+        {
+          "path": ".codex/sessions/2026/11/14/rollout-2026-11-14T09-00-00-0000c0de-0000-4000-8000-000000000001.jsonl",
+          "firstLine": "{\"timestamp\":\"2026-11-14T09:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"0000c0de-0000-4000-8000-000000000001\",\"timestamp\":\"2026-11-14T09:00:00.000Z\",\"cwd\":\"/Users/demo/Projects/notes\"}}"
+        },
+        {
+          "path": ".codex/sessions/2026/11/15/rollout-2026-11-15T10-00-00-0000c0de-0000-4000-8000-000000000001_0000beef-0000-4000-8000-000000000002.jsonl",
+          "firstLine": "{\"timestamp\":\"2026-11-15T10:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"0000c0de-0000-4000-8000-000000000001\",\"timestamp\":\"2026-11-15T10:00:00.000Z\",\"cwd\":\"/Users/demo/Projects/notes\"}}"
+        }
+      ],
+      "expected": {
+        "app": "ambiguous",
+        "host-service": ".codex/sessions/2026/11/15/rollout-2026-11-15T10-00-00-0000c0de-0000-4000-8000-000000000001_0000beef-0000-4000-8000-000000000002.jsonl"
+      }
+    },
+    {
+      "name": "狀態資料庫指向較舊的一份:app 照資料庫，主機服務不開 SQLite、仍取時間最新的",
+      "cwd": "/Users/demo/Projects/notes",
+      "files": [
+        {
+          "path": ".codex/sessions/2026/11/14/rollout-2026-11-14T09-00-00-0000c0de-0000-4000-8000-000000000001.jsonl",
+          "firstLine": "{\"timestamp\":\"2026-11-14T09:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"0000c0de-0000-4000-8000-000000000001\",\"timestamp\":\"2026-11-14T09:00:00.000Z\",\"cwd\":\"/Users/demo/Projects/notes\"}}"
+        },
+        {
+          "path": ".codex/sessions/2026/11/15/rollout-2026-11-15T10-00-00-0000c0de-0000-4000-8000-000000000001_0000beef-0000-4000-8000-000000000002.jsonl",
+          "firstLine": "{\"timestamp\":\"2026-11-15T10:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"0000c0de-0000-4000-8000-000000000001\",\"timestamp\":\"2026-11-15T10:00:00.000Z\",\"cwd\":\"/Users/demo/Projects/notes\"}}"
+        }
+      ],
+      "stateDatabase": ".codex/sessions/2026/11/14/rollout-2026-11-14T09-00-00-0000c0de-0000-4000-8000-000000000001.jsonl",
+      "expected": {
+        "app": ".codex/sessions/2026/11/14/rollout-2026-11-14T09-00-00-0000c0de-0000-4000-8000-000000000001.jsonl",
+        "host-service": ".codex/sessions/2026/11/15/rollout-2026-11-15T10-00-00-0000c0de-0000-4000-8000-000000000001_0000beef-0000-4000-8000-000000000002.jsonl"
+      }
+    },
+    {
+      "name": "兩份中只有一份的 cwd 是 pane 的工作目錄:app 有歧義，主機服務取 cwd 相符的(即使它較舊)",
+      "cwd": "/Users/demo/Projects/notes",
+      "files": [
+        {
+          "path": ".codex/sessions/2026/11/14/rollout-2026-11-14T09-00-00-0000c0de-0000-4000-8000-000000000001.jsonl",
+          "firstLine": "{\"timestamp\":\"2026-11-14T09:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"0000c0de-0000-4000-8000-000000000001\",\"timestamp\":\"2026-11-14T09:00:00.000Z\",\"cwd\":\"/Users/demo/Projects/notes\"}}"
+        },
+        {
+          "path": ".codex/archived_sessions/rollout-2026-11-15T10-00-00-0000c0de-0000-4000-8000-000000000001_0000beef-0000-4000-8000-000000000002.jsonl",
+          "firstLine": "{\"timestamp\":\"2026-11-15T10:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"0000c0de-0000-4000-8000-000000000001\",\"timestamp\":\"2026-11-15T10:00:00.000Z\",\"cwd\":\"/Users/demo/Projects/other\"}}"
+        }
+      ],
+      "expected": {
+        "app": "ambiguous",
+        "host-service": ".codex/sessions/2026/11/14/rollout-2026-11-14T09-00-00-0000c0de-0000-4000-8000-000000000001.jsonl"
+      }
+    },
+    {
+      "name": "兩份的 cwd 都不是 pane 的工作目錄:兩邊都有歧義(主機服務不改取最新的)",
+      "cwd": "/Users/demo/Projects/notes",
+      "files": [
+        {
+          "path": ".codex/sessions/2026/11/14/rollout-2026-11-14T09-00-00-0000c0de-0000-4000-8000-000000000001.jsonl",
+          "firstLine": "{\"timestamp\":\"2026-11-14T09:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"0000c0de-0000-4000-8000-000000000001\",\"timestamp\":\"2026-11-14T09:00:00.000Z\",\"cwd\":\"/Users/demo/Projects/other\"}}"
+        },
+        {
+          "path": ".codex/sessions/2026/11/15/rollout-2026-11-15T10-00-00-0000c0de-0000-4000-8000-000000000001_0000beef-0000-4000-8000-000000000002.jsonl",
+          "firstLine": "{\"timestamp\":\"2026-11-15T10:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"0000c0de-0000-4000-8000-000000000001\",\"timestamp\":\"2026-11-15T10:00:00.000Z\",\"cwd\":\"/Users/demo/Projects/elsewhere\"}}"
+        }
+      ],
+      "expected": {
+        "app": "ambiguous",
+        "host-service": "ambiguous"
+      }
+    },
+    {
+      "name": "兩份的 session_meta 完全相同:兩邊都有歧義，不猜",
+      "cwd": "/Users/demo/Projects/notes",
+      "files": [
+        {
+          "path": ".codex/sessions/2026/11/14/rollout-2026-11-14T09-00-00-0000c0de-0000-4000-8000-000000000001.jsonl",
+          "firstLine": "{\"timestamp\":\"2026-11-14T09:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"0000c0de-0000-4000-8000-000000000001\",\"timestamp\":\"2026-11-14T09:00:00.000Z\",\"cwd\":\"/Users/demo/Projects/notes\"}}"
+        },
+        {
+          "path": ".codex/sessions/2026/11/14/rollout-2026-11-14T09-00-00-0000c0de-0000-4000-8000-000000000001_0000beef-0000-4000-8000-000000000002.jsonl",
+          "firstLine": "{\"timestamp\":\"2026-11-14T09:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"0000c0de-0000-4000-8000-000000000001\",\"timestamp\":\"2026-11-14T09:00:00.000Z\",\"cwd\":\"/Users/demo/Projects/notes\"}}"
+        }
+      ],
+      "expected": {
+        "app": "ambiguous",
+        "host-service": "ambiguous"
+      }
+    },
+    {
+      "name": "只有壓縮過的 rollout:兩邊都回已壓縮，不是缺席",
+      "cwd": "/Users/demo/Projects/notes",
+      "files": [
+        {
+          "path": ".codex/sessions/2026/11/14/rollout-2026-11-14T09-00-00-0000c0de-0000-4000-8000-000000000001.jsonl.zst",
+          "firstLine": "zstd"
+        }
+      ],
+      "expected": {
+        "app": "compressed",
+        "host-service": "compressed"
+      }
+    },
+    {
+      "name": "沒有這個 session 的 rollout:兩邊都是缺席",
+      "cwd": "/Users/demo/Projects/notes",
+      "files": [
+        {
+          "path": ".codex/sessions/2026/11/14/rollout-2026-11-14T08-00-00-0000c0de-0000-4000-8000-000000000009.jsonl",
+          "firstLine": "{\"timestamp\":\"2026-11-14T08:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"0000c0de-0000-4000-8000-000000000009\",\"timestamp\":\"2026-11-14T08:00:00.000Z\",\"cwd\":\"/Users/demo/Projects/notes\"}}"
+        }
+      ],
+      "expected": {
+        "app": "absent",
+        "host-service": "absent"
+      }
+    }
+  ]
+}
