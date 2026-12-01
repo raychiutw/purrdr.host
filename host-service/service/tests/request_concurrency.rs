@@ -129,17 +129,22 @@ async fn heavy_reads_on_one_connection_run_at_most_two_at_a_time() {
     let mut client = TestClient::connect(&service).await;
     client.request(hello()).await;
 
+    // 同時要的 snapshot 共用一次讀取，所以從回應時間看：每批最多 2 個，每批約 1 秒。
+    let sent_at = Instant::now();
     for index in 0..5 {
         client
             .send(json!({"type": "git.status", "request_id": format!("g{index}"), "cwd": "/not/an/agent/cwd"}))
             .await;
     }
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let reading_at_once = herdr.methods().iter().filter(|method| *method == "session.snapshot").count();
-    let replies = reply_order(&mut client, 5).await;
+    let mut reply_times = Vec::new();
+    for _ in 0..5 {
+        client.receive().await;
+        reply_times.push(sent_at.elapsed());
+    }
+    let first_batch = reply_times.iter().filter(|elapsed| **elapsed < Duration::from_millis(1500)).count();
 
-    assert_eq!(reading_at_once, 2, "同時進行的重讀取");
-    assert_eq!(replies.len(), 5, "超過上限的重讀取也都會回應");
+    assert_eq!(first_batch, 2, "第一秒內回應的重讀取:{reply_times:?}");
+    assert_eq!(reply_times.len(), 5, "超過上限的重讀取也都會回應");
 }
 
 #[tokio::test]
