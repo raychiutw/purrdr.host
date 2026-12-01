@@ -5,14 +5,16 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::agent_arguments;
 use crate::connection::{error, herdr_error};
 use crate::herdr_client::HerdrClient;
+use crate::host_policy;
 use crate::http::blocking;
 use crate::pane_terminal;
 use crate::protocol::{
-    AgentStart, AgentStartResult, ErrorCode, ResumableAgentKind, ServerMessage, TabClose, TabCloseResult, TabCreate, TabCreateResult, TabRename,
-    TabRenameResult, WorkspaceClose, WorkspaceCloseResult, WorkspaceCreate, WorkspaceCreateResult, WorkspaceRename, WorkspaceRenameResult, WorktreeCreate,
-    WorktreeCreateResult,
+    AgentStart, AgentStartResult, ClaudePermissionMode, ErrorCode, ResumableAgentKind, ServerMessage, TabClose, TabCloseResult, TabCreate, TabCreateResult,
+    TabRename, TabRenameResult, WorkspaceClose, WorkspaceCloseResult, WorkspaceCreate, WorkspaceCreateResult, WorkspaceRename, WorkspaceRenameResult,
+    WorktreeCreate, WorktreeCreateResult,
 };
 use crate::session_history;
 use crate::transcript::TranscriptEnvironment;
@@ -162,7 +164,7 @@ pub async fn worktree_create(herdr: &HerdrClient, request: WorktreeCreate) -> Se
 }
 
 /// 在 pane 的 shell 啟動 Agent。
-pub async fn agent_start(herdr: &HerdrClient, request: AgentStart, transcripts: &TranscriptEnvironment) -> ServerMessage {
+pub async fn agent_start(herdr: &HerdrClient, request: AgentStart, transcripts: &TranscriptEnvironment, state_directory: &Path) -> ServerMessage {
     let timeout_is_valid = request.timeout_ms.is_none_or(|timeout| AGENT_START_TIMEOUT_MS.contains(&timeout));
     if !is_valid_id(&request.pane_id) || !is_valid_id(&request.name) || !is_valid_agent_kind(&request.kind) || !timeout_is_valid {
         return invalid(request.request_id, "invalid pane_id, name, kind or timeout_ms");
@@ -175,13 +177,40 @@ pub async fn agent_start(herdr: &HerdrClient, request: AgentStart, transcripts: 
         Some(Some(resume)) => Some(resume),
         Some(None) => return invalid(request.request_id, "resume_session needs a claude or codex session id (letters, digits and -)"),
     };
-    if let Some((kind, session)) = resume.clone() {
+    let checked = match agent_arguments::check(&request.kind, request.args.as_deref().unwrap_or_default()) {
+        Ok(checked) => checked,
+        Err(position) => return argument_not_allowed(request.request_id, &format!("args[{position}] is not allowed for {}", request.kind)),
+    };
+    if checked.resumes && resume.is_some() {
+        return argument_not_allowed(request.request_id, "args cannot resume together with resume_session");
+    }
+    if checked.permission_mode.is_some() && request.permission_mode.is_some() {
+        return argument_not_allowed(request.request_id, "args cannot repeat permission_mode");
+    }
+    let asks_bypass = request.permission_mode == Some(ClaudePermissionMode::BypassPermissions)
+        || checked.permission_mode.as_deref() == Some(agent_arguments::BYPASS_PERMISSIONS);
+    if asks_bypass {
+        let directory = state_directory.to_owned();
+        if !blocking(move || host_policy::allows_bypass_permissions(&directory)).await {
+            return error(
+                Some(request.request_id),
+                ErrorCode::BypassPermissionsDisabled,
+                "bypassPermissions is turned off on this host",
+            );
+        }
+    }
+    let resumed_session = match (resume.clone(), checked.resume_session.clone()) {
+        (Some((kind, session)), _) => Some((resumable_kind_name(kind), session)),
+        (None, Some(session)) => Some((request.kind.clone(), session)),
+        (None, None) => None,
+    };
+    if let Some((kind, session)) = resumed_session {
         let environment = transcripts.clone();
-        if !blocking(move || session_history::exists(&environment, kind, &session)).await {
+        if !blocking(move || session_exists(&environment, &kind, &session)).await {
             return error(
                 Some(request.request_id),
                 ErrorCode::TranscriptAbsent,
-                "no transcript for resume_session on this host",
+                "no transcript for the session to resume on this host",
             );
         }
     }
@@ -194,6 +223,7 @@ pub async fn agent_start(herdr: &HerdrClient, request: AgentStart, transcripts: 
     if let Some(permission_mode) = request.permission_mode {
         args.extend([json!("--permission-mode"), json!(permission_mode)]);
     }
+    args.extend(checked.arguments.into_iter().map(Value::String));
     match resume {
         Some((ResumableAgentKind::Claude, session)) => args.extend([json!("--resume"), json!(session)]),
         Some((ResumableAgentKind::Codex, session)) => args.extend([json!("resume"), json!(session)]),
@@ -282,6 +312,28 @@ fn is_valid_label(label: &str) -> bool {
 
 fn has_control_characters(text: &str) -> bool {
     text.chars().any(char::is_control)
+}
+
+/// 要續接的 session 在這台主機有對話紀錄(herdr 對不存在的 session 一樣回已啟動)。
+fn session_exists(environment: &TranscriptEnvironment, kind: &str, session: &str) -> bool {
+    match kind {
+        "claude" => session_history::exists(environment, ResumableAgentKind::Claude, session),
+        "codex" => session_history::exists(environment, ResumableAgentKind::Codex, session),
+        "agy" => session_history::antigravity_conversation_exists(environment, session),
+        _ => false,
+    }
+}
+
+fn resumable_kind_name(kind: ResumableAgentKind) -> String {
+    match kind {
+        ResumableAgentKind::Claude => "claude".to_owned(),
+        ResumableAgentKind::Codex => "codex".to_owned(),
+        ResumableAgentKind::Unrecognized => String::new(),
+    }
+}
+
+fn argument_not_allowed(request_id: String, message: &str) -> ServerMessage {
+    error(Some(request_id), ErrorCode::AgentArgumentNotAllowed, message)
 }
 
 fn invalid(request_id: String, message: &str) -> ServerMessage {

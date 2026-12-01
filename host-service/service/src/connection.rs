@@ -15,6 +15,7 @@ use tokio::sync::{Semaphore, mpsc};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::accepted_requests::{AcceptedRequests, Admission, MAXIMUM_KEY_LENGTH};
+use crate::agent_arguments;
 use crate::agent_observer::{AgentObserver, MAXIMUM_PROMPT_BYTES, MAXIMUM_QUEUED_PROMPTS, QueueFailure};
 use crate::antigravity_usage::AntigravityUsage;
 use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
@@ -610,6 +611,10 @@ impl SharedHandlers {
                         operation: value["type"].as_str().unwrap_or_default().to_owned(),
                         workspace_id: value["workspace_id"].as_str().map(str::to_owned),
                         pane_id: value["pane_id"].as_str().map(str::to_owned),
+                        arguments: match &message {
+                            ClientMessage::AgentStart(start) => start.args.as_deref().map(|args| agent_arguments::flag_names(&start.kind, args)),
+                            _ => None,
+                        },
                         allowed: !device.read_only,
                     },
                     SystemTime::now(),
@@ -677,7 +682,9 @@ impl SharedHandlers {
             ClientMessage::TabClose(request) => structure_operations::tab_close(&self.herdr, request).await,
             ClientMessage::WorkspaceClose(request) => structure_operations::workspace_close(&self.herdr, request).await,
             ClientMessage::WorktreeCreate(request) => structure_operations::worktree_create(&self.herdr, request).await,
-            ClientMessage::AgentStart(request) => structure_operations::agent_start(&self.herdr, request, &self.transcript_environment).await,
+            ClientMessage::AgentStart(request) => {
+                structure_operations::agent_start(&self.herdr, request, &self.transcript_environment, &self.files.state_directory).await
+            }
             ClientMessage::HostServiceStatus(request) => remote_management::status(self.service_management.clone(), request.request_id).await,
             ClientMessage::HostServiceUpdate(request) => {
                 // herdr 連不上時當作沒有 Agent 在工作(同背景自動更新)。
@@ -905,6 +912,7 @@ impl TerminalLane {
                     operation: "pane.terminal.open".to_owned(),
                     workspace_id: None,
                     pane_id: Some(request.target.clone()),
+                    arguments: None,
                     allowed: true,
                 },
                 SystemTime::now(),

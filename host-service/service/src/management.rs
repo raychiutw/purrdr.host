@@ -3,6 +3,7 @@
 //!   `--wait` 印完後等使用者按 Enter 才結束(herdr 快捷鍵的 popup 在指令結束時就關掉，raychiutw/purrdr.host#47)
 //! - `devices`:列出裝置與最後連線時間
 //! - `revoke <裝置 ID>`:撤銷裝置
+//! - `bypass-permissions allow|deny`:允許或關閉 app 以 Claude 的略過權限啟動 Agent(只能在主機上改，預設允許)
 //!
 //! 每個指令都接受 `--state-dir <資料夾>`(預設 `~/.purrdr/host-service`)。
 
@@ -18,7 +19,8 @@ use crate::device_store::{DeviceStore, PAIRING_CODE_LIFETIME, RevokeFailure};
 use crate::herdr_socket::{Platform, SocketEnvironment};
 use crate::state_directory::resolve_state_directory;
 
-const USAGE: &str = "usage: purrdr pair [--read-only] [--address <https address>] [--wait] | devices | revoke <device id>  [--state-dir <dir>]";
+const USAGE: &str =
+    "usage: purrdr pair [--read-only] [--address <https address>] [--wait] | devices | revoke <device id> | bypass-permissions allow|deny  [--state-dir <dir>]";
 
 #[derive(Default)]
 struct Options {
@@ -86,6 +88,10 @@ pub fn run(arguments: &[String], platform: Platform, environment: &SocketEnviron
         "revoke" => {
             accepts_only(1, false)?;
             revoke(&state_directory, &options.positionals[0], now)
+        }
+        "bypass-permissions" => {
+            accepts_only(1, false)?;
+            bypass_permissions(&state_directory, &options.positionals[0])
         }
         _ => Err(USAGE.to_owned()),
     }
@@ -172,6 +178,25 @@ fn devices(state_directory: &Path) -> Result<String, String> {
         );
     }
     Ok(output)
+}
+
+fn bypass_permissions(state_directory: &Path, setting: &str) -> Result<String, String> {
+    let allowed = match setting {
+        "allow" => true,
+        "deny" => false,
+        _ => return Err(USAGE.to_owned()),
+    };
+    crate::host_policy::set_bypass_permissions(state_directory, allowed)
+        .map_err(|error| format!("cannot save the setting in {}: {error}", state_directory.display()))?;
+    Ok(if allowed {
+        "Purrdr may start Claude with --permission-mode bypassPermissions (the app still asks every time).
+"
+        .to_owned()
+    } else {
+        "Purrdr can no longer start Claude with --permission-mode bypassPermissions.
+"
+        .to_owned()
+    })
 }
 
 fn revoke(state_directory: &Path, device_id: &str, now: SystemTime) -> Result<String, String> {

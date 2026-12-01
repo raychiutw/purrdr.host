@@ -1,5 +1,5 @@
 //! `purrdr-host-service [--port <埠>] [--session <herdr session>] [--state-dir <資料夾>]`:執行主機服務。
-//! `purrdr-host-service pair | devices | revoke …`:管理連線配對與裝置(見 `management`)。
+//! `purrdr-host-service pair | devices | revoke | bypass-permissions …`:管理連線配對與裝置(見 `management`)。
 //! `purrdr-host-service --version`:印出版本(一行安裝腳本與 app 的更新提示用，#198)。
 //! `purrdr-host-service install [--port <埠>] [--session <herdr session>] [--yes]`、`uninstall`、`status`:安裝(見 `install`)。
 //! `purrdr-host-service update [--check] [--yes]`、`version`:更新到最新 Release、顯示版本(見 `update`)。
@@ -23,6 +23,7 @@ usage: purrdr <command>  (same as purrdr-host-service <command>)
   purrdr pair [--read-only] [--address <https address>] [--wait]   show a pairing QR code
   purrdr devices                                                   list paired devices
   purrdr revoke <device id>                                        remove a paired device
+  purrdr bypass-permissions allow|deny                             allow or block starting Claude with bypassPermissions from the app
   purrdr install [options]                                         install or reinstall (see Install options)
   purrdr status                                                    show the service status
   purrdr update [--check] [--yes]                                  update to the latest release
@@ -37,7 +38,7 @@ Used by the Purrdr app over SSH (not typed by hand):
 Used by Antigravity (set up from the Purrdr app):
   purrdr-host-service antigravity-statusline                       save plan usage, then run your own status line
 
-pair, devices and revoke also take --state-dir <dir> (default ~/.purrdr/host-service).
+pair, devices, revoke and bypass-permissions also take --state-dir <dir> (default ~/.purrdr/host-service).
 
 Install options (each can also be set with an environment variable; an option wins over the variable):
   --port <port>             local port                    PURRDR_PORT
@@ -91,7 +92,7 @@ async fn run() -> ExitCode {
         };
     }
     match arguments.first().map(String::as_str) {
-        Some("pair" | "devices" | "revoke") => run_management(&arguments),
+        Some("pair" | "devices" | "revoke" | "bypass-permissions") => run_management(&arguments),
         _ => purrdr_host_service::run_service(&arguments).await,
     }
 }
