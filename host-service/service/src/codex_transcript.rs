@@ -2,12 +2,13 @@
 //!
 //! 規則與 app 的 `CodexTranscriptParser` 相同，兩端共用 `protocol/agent-transcript-cases.json`。
 //! 只有 `response_item` 成為訊息;`event_msg` 是同一輪的重複，只取圖片生成結束的存檔路徑。
+//! 訊息中認不得的內容區塊保留原文(`Unrecognized`,只適用主機服務，ADR-0018)。
 
 use serde_json::{Map, Value};
 
 use crate::claude_transcript::{
     AgentFileOrigin, AgentFileReference, INPUT_PREVIEW_LIMIT, Role, TOOL_RESULT_LIMIT, TranscriptMessage, TranscriptPart, file_path, input_preview,
-    is_absolute, normalized_date, object_array, stable_id, string, truncated,
+    is_absolute, normalized_date, object_array, stable_id, string, truncated, unrecognized,
 };
 
 /// 解析一行。看不懂的行回空陣列。
@@ -47,14 +48,7 @@ pub fn messages(line: &str) -> Vec<TranscriptMessage> {
             }
             match string(payload, "role") {
                 Some("user") => message(Role::User, false, user_parts(payload.get("content"))),
-                Some("assistant") => {
-                    let parts = texts(payload.get("content"))
-                        .into_iter()
-                        .filter_map(assistant_text)
-                        .map(|text| TranscriptPart::Text { text })
-                        .collect();
-                    message(Role::Assistant, false, parts)
-                }
+                Some("assistant") => message(Role::Assistant, false, assistant_parts(payload.get("content"))),
                 _ => Vec::new(),
             }
         }
@@ -200,21 +194,47 @@ fn texts(content: Option<&Value>) -> Vec<&str> {
     }
     object_array(content)
         .into_iter()
-        .filter(|block| matches!(string(block, "type"), Some("input_text" | "output_text" | "text" | "summary_text")))
+        .filter(|block| is_text_kind(string(block, "type")))
         .filter_map(|block| string(block, "text"))
         .collect()
 }
 
-fn user_parts(content: Option<&Value>) -> Vec<TranscriptPart> {
-    let images = object_array(content)
+/// assistant 訊息：依原順序，文字區塊各成一段，認不得的區塊保留原文。
+fn assistant_parts(content: Option<&Value>) -> Vec<TranscriptPart> {
+    if let Some(Value::String(text)) = content {
+        return assistant_text(text).map(|text| TranscriptPart::Text { text }).into_iter().collect();
+    }
+    object_array(content)
         .into_iter()
-        .filter(|block| string(block, "type") == Some("input_image"))
-        .count();
+        .filter_map(|block| {
+            if !is_text_kind(string(block, "type")) {
+                return Some(unrecognized(block));
+            }
+            assistant_text(string(block, "text")?).map(|text| TranscriptPart::Text { text })
+        })
+        .collect()
+}
+
+/// 是文字區塊的種類。
+fn is_text_kind(kind: Option<&str>) -> bool {
+    matches!(kind, Some("input_text" | "output_text" | "text" | "summary_text"))
+}
+
+/// 使用者訊息：文字合成一段，接著認不得的區塊(保留原文),圖片數最後。
+fn user_parts(content: Option<&Value>) -> Vec<TranscriptPart> {
+    let blocks = object_array(content);
+    let images = blocks.iter().filter(|block| string(block, "type") == Some("input_image")).count();
     let text = texts(content).into_iter().filter_map(user_text).collect::<Vec<_>>().join("\n\n");
     let mut parts = Vec::new();
     if !text.is_empty() {
         parts.push(TranscriptPart::Text { text });
     }
+    parts.extend(
+        blocks
+            .into_iter()
+            .filter(|block| !is_text_kind(string(block, "type")) && string(block, "type") != Some("input_image"))
+            .map(unrecognized),
+    );
     if images > 0 {
         parts.push(TranscriptPart::Images { count: images });
     }
