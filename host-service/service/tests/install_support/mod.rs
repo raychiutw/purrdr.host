@@ -142,6 +142,16 @@ impl TestHost {
         options
     }
 
+    /// 指定 `--no-tailscale` 的安裝選項。
+    pub fn options_without_tailscale(&self, port: u16) -> InstallOptions {
+        let mut options = self.options(port);
+        options.requested.tailscale = Some(Sourced {
+            value: false,
+            source: Source::Argument,
+        });
+        options
+    }
+
     /// 指定 `--https-port` 的安裝選項。
     pub fn options_on_https_port(&self, port: u16, https_port: u16) -> InstallOptions {
         let mut options = self.options(port);

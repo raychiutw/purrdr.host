@@ -394,7 +394,8 @@ pub const LLMS_URL: &str = "https://raychiutw.github.io/purrdr/host-service/llms
 /// 安裝完成。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installed {
-    pub https_address: String,
+    /// 略過 Tailscale 時 None。
+    pub https_address: Option<String>,
     /// 沒能完成、但不影響安裝結果的項目(例如關掉換埠前的舊 HTTPS 埠)。
     pub warnings: Vec<String>,
     /// 產生配對碼的指令(安裝好的執行檔 `pair`)。
@@ -419,7 +420,7 @@ impl Installed {
 impl std::fmt::Display for Installed {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         writeln!(formatter, "Installed. The host service starts at login.")?;
-        writeln!(formatter, "HTTPS address: {}", self.https_address)?;
+        writeln!(formatter, "HTTPS address: {}", self.https_address.as_deref().unwrap_or_default())?;
         writeln!(formatter, "To pair a device:")?;
         // 別名要等新終端機讀到 PATH 才打得到，沒加 PATH 時只給完整路徑。
         let short_name = self.command_alias && self.added_to_path;
@@ -438,7 +439,7 @@ impl std::fmt::Display for Installed {
         write!(
             formatter,
             "  2. In Purrdr, tap Add host -> HTTPS and scan the QR code (or enter {} and the pairing code).",
-            self.https_address
+            self.https_address.as_deref().unwrap_or_default()
         )?;
         if self.added_to_path {
             let name = if self.command_alias { command_alias::NAME } else { "purrdr-host-service" };
@@ -755,6 +756,9 @@ struct InstallRecord {
     /// 安裝對 herdr config 加的快捷鍵(0.8.0 及以前的紀錄沒有這欄)。
     #[serde(default)]
     herdr_shortcut: herdr_shortcut::ShortcutChange,
+    /// 設定 `tailscale serve`(0.56.0 以前的紀錄沒有這欄，視為開啟)。
+    #[serde(default = "enabled")]
+    tailscale: bool,
 }
 
 impl InstallRecord {
@@ -771,6 +775,7 @@ impl InstallRecord {
             herdr_session: self.herdr_session.clone(),
             auto_update: self.auto_update,
             add_to_path: self.add_to_path,
+            tailscale: self.tailscale,
         }
     }
 }
@@ -899,6 +904,7 @@ impl<S: HostSystem> Installer<S> {
             add_to_path: settings.add_to_path.value,
             path: previous.as_ref().map(|record| record.path.clone()).unwrap_or_default(),
             herdr_shortcut: previous.as_ref().map(|record| record.herdr_shortcut.clone()).unwrap_or_default(),
+            tailscale: settings.tailscale.value,
         };
         if previous.is_some() {
             // 先停掉執行中的舊版，執行檔才換得掉(Windows)。
@@ -940,7 +946,7 @@ impl<S: HostSystem> Installer<S> {
             warnings.push(format!("the previous HTTPS {} was not removed: {error}", previous.https_port));
         }
         Ok(Installed {
-            https_address: record.https_address,
+            https_address: Some(record.https_address),
             warnings,
             pair_command: format!("{} pair", shell_quoted(&layout.executable(), self.environment.platform)),
             added_to_path: record.add_to_path,
