@@ -126,7 +126,10 @@ fn wrapper_without_quota_keeps_the_previous_usage() {
     let garbage = run_wrapper(home.path(), "not json");
 
     assert_eq!((run.code, garbage.code), (Some(0), Some(0)));
-    assert_eq!(std::fs::read_to_string(home.path().join(".purrdr/antigravity-usage/usage.json")).unwrap(), before);
+    assert_eq!(
+        std::fs::read_to_string(home.path().join(".purrdr/antigravity-usage/usage.json")).unwrap(),
+        before
+    );
 }
 
 #[cfg(unix)]
@@ -291,7 +294,11 @@ async fn disabled_buckets_are_not_reported() {
 
     let usage = harness.usage().await;
 
-    assert_eq!(usage["periods"], json!([{"group": "gemini", "kind": "week", "used_percentage": 50.0}]), "{usage}");
+    assert_eq!(
+        usage["periods"],
+        json!([{"group": "gemini", "kind": "week", "used_percentage": 50.0}]),
+        "{usage}"
+    );
 }
 
 #[tokio::test]
@@ -423,7 +430,9 @@ async fn session_context_includes_antigravity_sessions() {
             .to_string(),
     );
 
-    let reply = harness.send(json!({"type": "usage.session_context", "request_id": "c1", "session_ids": ["ag-1", "none"]})).await;
+    let reply = harness
+        .send(json!({"type": "usage.session_context", "request_id": "c1", "session_ids": ["ag-1", "none"]}))
+        .await;
 
     assert_eq!(
         reply["sessions"],
@@ -461,7 +470,10 @@ fn old_installed_settings() -> String {
 async fn startup_takes_over_the_apps_old_wrapper_and_remove_still_restores_the_original() {
     let harness = Harness::start_after(|write, _| {
         write(SETTINGS, &old_installed_settings());
-        write(".purrdr/antigravity-usage/journal.json", &app_journal(Some(OLD_ORIGINAL), &old_installed_settings()));
+        write(
+            ".purrdr/antigravity-usage/journal.json",
+            &app_journal(Some(OLD_ORIGINAL), &old_installed_settings()),
+        );
         write(".purrdr/antigravity-usage/statusline.sh", "#!/bin/sh\n");
         write(".purrdr/antigravity-usage/original-command", "~/old/line.sh");
     })
@@ -486,7 +498,10 @@ async fn startup_leaves_a_status_line_the_user_replaced_alone() {
     let replaced = r#"{"statusLine": {"type": "command", "command": "~/mine.sh"}}"#;
     let harness = Harness::start_after(|write, _| {
         write(SETTINGS, replaced);
-        write(".purrdr/antigravity-usage/journal.json", &app_journal(Some(OLD_ORIGINAL), &old_installed_settings()));
+        write(
+            ".purrdr/antigravity-usage/journal.json",
+            &app_journal(Some(OLD_ORIGINAL), &old_installed_settings()),
+        );
     })
     .await;
 

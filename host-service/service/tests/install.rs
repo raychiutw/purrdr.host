@@ -95,6 +95,24 @@ fn install_creates_the_logs_folder_and_uninstall_removes_it_with_what_the_servic
 }
 
 #[test]
+fn uninstall_removes_the_event_journal_and_its_settings() {
+    for platform in PLATFORMS {
+        let host = TestHost::new(platform);
+        let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
+        installer.install(&host.options(PORT), |_| true).unwrap();
+        let journal = host.service_directory().join("journal");
+        std::fs::create_dir_all(&journal).unwrap();
+        std::fs::write(journal.join("journal-id"), "0123456789abcdef0123456789abcdef").unwrap();
+        std::fs::write(journal.join("0123456789abcdef0123456789abcdef.jsonl"), "{\"seq\":1}\n").unwrap();
+        std::fs::write(host.service_directory().join("journal-settings.json"), r#"{"retention":"forever"}"#).unwrap();
+
+        installer.uninstall().unwrap();
+
+        assert!(!host.service_directory().exists(), "{platform:?}");
+    }
+}
+
+#[test]
 fn linux_unit_goes_to_xdg_config_home_when_set() {
     let host = TestHost::new(InstallPlatform::Linux);
     let mut environment = host.environment();

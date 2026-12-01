@@ -102,6 +102,14 @@ fn hex_digest(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// 包裝存下的用量。
+#[derive(Debug, Default)]
+struct StoredUsage {
+    captured_at: Option<String>,
+    periods: Vec<AntigravityUsagePeriod>,
+    model: Option<String>,
+}
+
 /// Antigravity 包裝的主機端。
 #[derive(Debug, Clone)]
 pub struct AntigravityUsage {
@@ -136,7 +144,12 @@ impl AntigravityUsage {
         match FileState::read(&self.journal_path()?) {
             FileState::File(bytes) => serde_json::from_slice::<Journal>(&bytes)
                 .ok()
-                .filter(|journal| journal.entries.iter().all(|entry| entry.installed.is_some() || entry.installed_digest.is_some()))
+                .filter(|journal| {
+                    journal
+                        .entries
+                        .iter()
+                        .all(|entry| entry.installed.is_some() || entry.installed_digest.is_some())
+                })
                 .map(Some)
                 .ok_or_else(unreadable),
             FileState::Unusable => Err(unreadable()),
@@ -182,7 +195,9 @@ impl AntigravityUsage {
             FileState::MissingDirectory => return Err(AntigravityUsageFailure::NotFound),
             FileState::File(bytes) => json_object(bytes).ok_or(AntigravityUsageFailure::SettingsNotJson)?,
             FileState::Unusable => {
-                return Err(AntigravityUsageFailure::WriteFailed("settings.json is not a regular file or cannot be read".to_owned()));
+                return Err(AntigravityUsageFailure::WriteFailed(
+                    "settings.json is not a regular file or cannot be read".to_owned(),
+                ));
             }
         };
         let journal = self.read_journal()?;
@@ -190,7 +205,9 @@ impl AntigravityUsage {
         let current_command = current_line.as_ref().and_then(|line| line.get("command")?.as_str().map(str::to_owned));
         if is_wrapper(current_command.as_deref()) {
             let Some(journal) = journal else {
-                return Err(AntigravityUsageFailure::WriteFailed("the wrapper is active without an install journal".to_owned()));
+                return Err(AntigravityUsageFailure::WriteFailed(
+                    "the wrapper is active without an install journal".to_owned(),
+                ));
             };
             self.adopt(&journal, &settings, object)?;
             return self.state();
@@ -284,7 +301,9 @@ impl AntigravityUsage {
                 FileState::File(current) => current,
                 FileState::Missing | FileState::MissingDirectory => continue,
                 FileState::Unusable => {
-                    return Err(AntigravityUsageFailure::WriteFailed("settings.json is not a regular file or cannot be read".to_owned()));
+                    return Err(AntigravityUsageFailure::WriteFailed(
+                        "settings.json is not a regular file or cannot be read".to_owned(),
+                    ));
                 }
             };
             let target = if entry.matches_installed(current) {
@@ -326,12 +345,12 @@ impl AntigravityUsage {
     }
 
     /// 包裝存下的用量;重置時間已過的週期不回。
-    fn usage(&self) -> Result<(Option<String>, Vec<AntigravityUsagePeriod>, Option<String>), AntigravityUsageFailure> {
+    fn usage(&self) -> Result<StoredUsage, AntigravityUsageFailure> {
         let Some(file) = read_json_file(&self.directory()?.join("usage.json")) else {
-            return Ok((None, Vec::new(), None));
+            return Ok(StoredUsage::default());
         };
         let Some(captured) = epoch_seconds(&file["captured_at"]) else {
-            return Ok((None, Vec::new(), None));
+            return Ok(StoredUsage::default());
         };
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |elapsed| elapsed.as_secs_f64());
         let input = &file["status_line_input"];
@@ -360,8 +379,15 @@ impl AntigravityUsage {
                 resets_at: resets.and_then(format_time),
             });
         }
-        let model = input["model"]["id"].as_str().or_else(|| input["model"]["display_name"].as_str()).map(str::to_owned);
-        Ok((format_time(captured), periods, model))
+        let model = input["model"]["id"]
+            .as_str()
+            .or_else(|| input["model"]["display_name"].as_str())
+            .map(str::to_owned);
+        Ok(StoredUsage {
+            captured_at: format_time(captured),
+            periods,
+            model,
+        })
     }
 
     // MARK: - 協定
@@ -370,13 +396,13 @@ impl AntigravityUsage {
     pub(crate) async fn handle(&self, message: ClientMessage) -> ServerMessage {
         match message {
             ClientMessage::UsageAntigravity(request) => match self.status().and_then(|state| Ok((state, self.usage()?))) {
-                Ok((state, (captured_at, periods, model))) => ServerMessage::UsageAntigravityResult(UsageAntigravityResult {
+                Ok((state, usage)) => ServerMessage::UsageAntigravityResult(UsageAntigravityResult {
                     request_id: request.request_id,
                     wrapper_active: state.wrapper_active,
                     antigravity_found: state.antigravity_found,
-                    captured_at,
-                    periods,
-                    model,
+                    captured_at: usage.captured_at,
+                    periods: usage.periods,
+                    model: usage.model,
                 }),
                 Err(failure) => failure_reply(request.request_id, failure),
             },
@@ -490,7 +516,12 @@ fn model_fields(input: &Value) -> Option<Value> {
     let model = input.get("model")?.as_object()?;
     let kept: Map<String, Value> = ["id", "display_name"]
         .into_iter()
-        .filter_map(|field| model.get(field).filter(|value| value.is_string()).map(|value| (field.to_owned(), value.clone())))
+        .filter_map(|field| {
+            model
+                .get(field)
+                .filter(|value| value.is_string())
+                .map(|value| (field.to_owned(), value.clone()))
+        })
         .collect();
     (!kept.is_empty()).then_some(Value::Object(kept))
 }
