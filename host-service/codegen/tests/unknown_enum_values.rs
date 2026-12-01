@@ -34,10 +34,7 @@ fn schema_enum_value_named_unrecognized_is_rejected() {
 fn swift_enum_falls_back_to_unrecognized_when_decoding_unknown_value() {
     let swift = status_protocol().swift();
 
-    for expected in [
-        "        case unrecognized\n",
-        "            self = Status(rawValue: value) ?? .unrecognized\n",
-    ] {
+    for expected in ["        case unrecognized\n", "            self = Status(rawValue: value) ?? .unrecognized\n"] {
         assert!(swift.contains(expected), "缺少 {expected}:\n{swift}");
     }
 }

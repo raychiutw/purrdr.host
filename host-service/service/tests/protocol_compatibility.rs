@@ -85,7 +85,11 @@ fn violations_against(schema: &Value, node: &Value, value: &Value, path: &str) -
         };
     }
     if let Some(constant) = node.get("const") {
-        return if constant == value { Vec::new() } else { vec![format!("{path}:應為 {constant},實際 {value}")] };
+        return if constant == value {
+            Vec::new()
+        } else {
+            vec![format!("{path}:應為 {constant},實際 {value}")]
+        };
     }
     let type_matches = match node["type"].as_str() {
         Some("object") => value.is_object(),
@@ -208,7 +212,13 @@ fn reachable_definitions(schema: &Value, root: &str) -> BTreeSet<String> {
 }
 
 fn required_fields(definition: &Value) -> BTreeSet<String> {
-    definition["required"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
+    definition["required"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
 }
 
 /// 欄位的型別簽章(忽略 description、minimum 等說明與限制)。
@@ -286,7 +296,10 @@ fn current_schema_has_no_breaking_change_from_frozen_schema() {
 fn deleting_a_field_or_changing_its_type_is_a_breaking_change() {
     let frozen = frozen_schema();
     let mut deleted_field = frozen.clone();
-    deleted_field["$defs"]["Welcome"]["properties"].as_object_mut().unwrap().remove("host_service_version");
+    deleted_field["$defs"]["Welcome"]["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("host_service_version");
     let mut changed_type = frozen.clone();
     changed_type["$defs"]["Hello"]["properties"]["protocol_version"]["type"] = Value::from("string");
 

@@ -26,7 +26,9 @@ fn server_message_with_future_error_code_still_decodes() {
 
     let message: ServerMessage = serde_json::from_str(json).unwrap();
 
-    let ServerMessage::ErrorMessage(error) = message else { panic!("不是 error") };
+    let ServerMessage::ErrorMessage(error) = message else {
+        panic!("不是 error")
+    };
     assert_eq!(error.code, ErrorCode::Unrecognized);
     assert_eq!(error.request_id.as_deref(), Some("r1"));
 }
