@@ -11,8 +11,8 @@ use futures_util::{SinkExt, StreamExt};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
+use tokio::sync::{Semaphore, mpsc};
+use tokio::task::{JoinHandle, JoinSet};
 
 use crate::agent_observer::{AgentObserver, MAXIMUM_PROMPT_BYTES, MAXIMUM_QUEUED_PROMPTS, QueueFailure};
 use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
@@ -89,15 +89,12 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
     let (terminal_frames, terminal_frame_queue) = mpsc::channel(TERMINAL_FRAME_CAPACITY);
     let writer = tokio::spawn(write_outbound(outgoing, outbound_queue, pushed, terminal_frame_queue, heartbeat.interval));
     let (requests, request_queue) = mpsc::channel(REQUEST_QUEUE_CAPACITY);
-    let connection = ClientConnection {
+    let ordered = ClientConnection {
         herdr: context.herdr.clone(),
         herdr_cli: context.herdr_cli.clone(),
-        codex_cli: context.codex_cli.clone(),
         audit: context.audit.clone(),
         outbound: outbound.clone(),
-        handshaken: false,
         transcripts: TranscriptSession::new(context.transcripts.clone(), pushes),
-        transcript_environment: context.transcripts.clone(),
         subscriptions: HashMap::new(),
         accepted_subscription: None,
         terminals: HashMap::new(),
@@ -106,18 +103,26 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         file_cache: Arc::new(std::sync::Mutex::new(FileAccessCache::default())),
         file_pacing: RequestPacing::default(),
         file_snapshot: None,
-        push: context.push.clone(),
         uploads: context.uploads.clone(),
         pending_uploads: HashMap::new(),
-        service_management: context.service_management.clone(),
-        devices: context.devices.clone(),
-        observer: context.observer.clone(),
         queue_changes: context
             .observer
             .as_ref()
             .map(|observer| forward_queue_changes(observer.subscribe(), outbound.clone())),
     };
-    let handler = tokio::spawn(handle_requests(connection, request_queue, context, device_token));
+    let shared = SharedHandlers {
+        herdr: context.herdr.clone(),
+        codex_cli: context.codex_cli.clone(),
+        audit: context.audit.clone(),
+        outbound: outbound.clone(),
+        transcript_environment: context.transcripts.clone(),
+        files: context.files.clone(),
+        push: context.push.clone(),
+        service_management: context.service_management.clone(),
+        devices: context.devices.clone(),
+        observer: context.observer.clone(),
+    };
+    let handler = tokio::spawn(handle_requests(Dispatcher::new(shared, ordered), request_queue, context, device_token));
     // 逾時沒收到任何 frame(含 pong)就當作 app 已經不在。
     while let Ok(Some(frame)) = tokio::time::timeout(heartbeat.timeout, incoming.next()).await {
         match frame {
@@ -179,18 +184,110 @@ async fn write_outbound(
     }
 }
 
-/// 依序處理請求;每個訊息都重新驗證權杖，被拒時送錯誤與 close frame 後停止。
-async fn handle_requests(mut connection: ClientConnection, mut queue: mpsc::Receiver<String>, context: ServiceContext, device_token: Option<String>) {
+/// 依收到的順序分派請求;每個訊息都重新驗證權杖，被拒時送錯誤與 close frame 後停止。
+async fn handle_requests(mut dispatcher: Dispatcher, mut queue: mpsc::Receiver<String>, context: ServiceContext, device_token: Option<String>) {
     while let Some(text) = queue.recv().await {
         match context.authenticate(device_token.as_deref()).await {
-            Ok(device) => connection.handle(&text, &device).await,
+            Ok(device) => dispatcher.dispatch(&text, &device).await,
             Err(code) => {
                 let (message, frame) = rejection(code);
-                let _ = connection.outbound.send(Outbound::Message(message)).await;
-                let _ = connection.outbound.send(Outbound::Close(frame)).await;
+                let _ = dispatcher.shared.outbound.send(Outbound::Message(message)).await;
+                let _ = dispatcher.shared.outbound.send(Outbound::Close(frame)).await;
                 return;
             }
         }
+    }
+}
+
+/// 同時處理中的請求上限;滿了就不再收，記憶體不會無限成長。
+const MAXIMUM_REQUESTS_IN_FLIGHT: usize = 32;
+
+/// 依序通道的待處理上限。
+const ORDERED_QUEUE_CAPACITY: usize = 64;
+
+/// 把請求分到依序通道(串流、上傳、對話紀錄、取檔)或並行處理。drop 時一併中止。
+struct Dispatcher {
+    shared: SharedHandlers,
+    handshaken: bool,
+    ordered: mpsc::Sender<(ClientMessage, Device)>,
+    in_flight: Arc<Semaphore>,
+    tasks: JoinSet<()>,
+}
+
+impl Dispatcher {
+    fn new(shared: SharedHandlers, ordered_state: ClientConnection) -> Dispatcher {
+        let (ordered, ordered_queue) = mpsc::channel(ORDERED_QUEUE_CAPACITY);
+        let mut tasks = JoinSet::new();
+        tasks.spawn(run_ordered_lane(ordered_state, ordered_queue));
+        Dispatcher {
+            shared,
+            handshaken: false,
+            ordered,
+            in_flight: Arc::new(Semaphore::new(MAXIMUM_REQUESTS_IN_FLIGHT)),
+            tasks,
+        }
+    }
+
+    async fn dispatch(&mut self, text: &str, device: &Device) {
+        while self.tasks.try_join_next().is_some() {}
+        let message = match self.shared.admit(text, device, self.handshaken) {
+            Ok(message) => message,
+            Err(reply) => return self.shared.send(*reply).await,
+        };
+        match message {
+            // 握手前其他請求都被拒，所以 hello 在這裡等完再收下一則。
+            ClientMessage::Hello(hello) => {
+                let reply = self.shared.hello(hello.request_id, hello.protocol_version, device.read_only).await;
+                self.handshaken |= matches!(reply, ServerMessage::Welcome(_));
+                self.shared.send(reply).await;
+            }
+            message if is_ordered(&message) => {
+                let _ = self.ordered.send((message, device.clone())).await;
+            }
+            message => {
+                let permit = self.in_flight.clone().acquire_owned().await.expect("semaphore 不會關閉");
+                let shared = self.shared.clone();
+                let device = device.clone();
+                self.tasks.spawn(async move {
+                    if let Some(reply) = shared.reply(message, &device).await {
+                        shared.send(reply).await;
+                    }
+                    drop(permit);
+                });
+            }
+        }
+    }
+}
+
+/// 彼此有先後關係、要照收到順序處理的訊息。
+fn is_ordered(message: &ClientMessage) -> bool {
+    matches!(
+        message,
+        ClientMessage::TranscriptLocate(_)
+            | ClientMessage::TranscriptWindow(_)
+            | ClientMessage::TranscriptFollow(_)
+            | ClientMessage::TranscriptUnfollow(_)
+            | ClientMessage::TranscriptPreviews(_)
+            | ClientMessage::TranscriptSubagent(_)
+            | ClientMessage::TranscriptWorkflow(_)
+            | ClientMessage::TranscriptDelegation(_)
+            | ClientMessage::EventsSubscribe(_)
+            | ClientMessage::EventsUnsubscribe(_)
+            | ClientMessage::PaneTerminalOpen(_)
+            | ClientMessage::PaneTerminalInput(_)
+            | ClientMessage::PaneTerminalResize(_)
+            | ClientMessage::PaneTerminalScroll(_)
+            | ClientMessage::PaneTerminalClose(_)
+            | ClientMessage::FileStat(_)
+            | ClientMessage::FileRead(_)
+            | ClientMessage::FileUploadStart(_)
+            | ClientMessage::FileUploadChunk(_)
+    )
+}
+
+async fn run_ordered_lane(mut connection: ClientConnection, mut queue: mpsc::Receiver<(ClientMessage, Device)>) {
+    while let Some((message, device)) = queue.recv().await {
+        connection.handle(message, &device).await;
     }
 }
 
@@ -257,21 +354,34 @@ async fn reject(channel: Channel, code: ErrorCode) {
     .await;
 }
 
-/// 一條 app WebSocket 連線的狀態(不是 herdr 的 session)。drop 時結束這條連線的 herdr 訂閱。
+/// 不必依序處理的請求用的部分;每個請求一份 clone,彼此並行。
+#[derive(Clone)]
+struct SharedHandlers {
+    herdr: HerdrClient,
+    codex_cli: CodexCli,
+    audit: AuditLog,
+    outbound: mpsc::Sender<Outbound>,
+    /// 續接 session 時找對話紀錄的位置。
+    transcript_environment: TranscriptEnvironment,
+    files: FileAccessEnvironment,
+    push: PushPlugin,
+    service_management: Option<ServiceManagement>,
+    devices: DeviceStore,
+    /// Send When Done 佇列;觀察者沒啟動時 None。
+    observer: Option<AgentObserver>,
+}
+
+/// 一條 app 連線中要依序處理的狀態(不是 herdr 的 session)。drop 時結束這條連線的 herdr 訂閱。
 struct ClientConnection {
     herdr: HerdrClient,
     audit: AuditLog,
     outbound: mpsc::Sender<Outbound>,
-    handshaken: bool,
     transcripts: TranscriptSession,
-    /// 續接 session 時找對話紀錄的位置。
-    transcript_environment: TranscriptEnvironment,
     /// 事件串流識別碼 → 轉送 herdr 事件的 task。
     subscriptions: HashMap<String, JoinHandle<()>>,
     /// herdr 剛接受、等訂閱結果送出後才開始轉送的訂閱。
     accepted_subscription: Option<(String, HerdrSubscription)>,
     herdr_cli: HerdrCli,
-    codex_cli: CodexCli,
     /// 開著的 Pane 終端機，以串流識別碼(開啟請求的 request_id)為 key;drop 時子行程收尾。
     terminals: HashMap<String, PaneTerminal>,
     terminal_frames: mpsc::Sender<ServerMessage>,
@@ -281,15 +391,10 @@ struct ClientConnection {
     file_pacing: RequestPacing,
     /// 主機取檔最近一次從頭讀的快照。
     file_snapshot: Option<FileSnapshot>,
-    push: PushPlugin,
     /// 家目錄的上傳資料夾;找不到家目錄時不能上傳。
     uploads: Option<UploadDirectory>,
     /// 進行中的上傳，以 upload_id(開始請求的 request_id)為 key;連線結束時一併刪掉暫存檔。
     pending_uploads: HashMap<String, PendingUpload>,
-    service_management: Option<ServiceManagement>,
-    devices: DeviceStore,
-    /// Send When Done 佇列;觀察者沒啟動時 None。
-    observer: Option<AgentObserver>,
     /// 把 queue.changed 轉給這條連線的 task。
     queue_changes: Option<JoinHandle<()>>,
 }
@@ -305,31 +410,20 @@ impl Drop for ClientConnection {
     }
 }
 
-impl ClientConnection {
-    /// Claude 方案用量:位置只由家目錄與 `CLAUDE_CONFIG_DIR` 決定，app 不能指定路徑。
-    fn claude_usage(&self) -> ClaudeUsage {
-        ClaudeUsage::new(self.transcript_environment.home.clone())
+impl SharedHandlers {
+    async fn send(&self, reply: ServerMessage) {
+        let _ = self.outbound.send(Outbound::Message(reply)).await;
     }
 
-    async fn handle(&mut self, text: &str, device: &Device) {
-        // Pane 終端機的輸入與關閉沒有回應。
-        if let Some(reply) = self.reply(text, device).await {
-            let _ = self.outbound.send(Outbound::Message(reply)).await;
-        }
-        // 訂閱結果送出後才開始轉送，事件不會比結果早到。
-        if let Some((stream_id, subscription)) = self.accepted_subscription.take() {
-            self.start_forwarding(stream_id, subscription);
-        }
-    }
-
-    async fn reply(&mut self, text: &str, device: &Device) -> Option<ServerMessage> {
+    /// 解析並檢查一則訊息(稽核寫入、唯讀、握手);Err 是要回的錯誤。
+    fn admit(&self, text: &str, device: &Device, handshaken: bool) -> Result<ClientMessage, Box<ServerMessage>> {
         let Ok(value) = serde_json::from_str::<Value>(text) else {
-            return Some(error(None, ErrorCode::InvalidMessage, "message is not valid JSON"));
+            return Err(Box::new(error(None, ErrorCode::InvalidMessage, "message is not valid JSON")));
         };
         let request_id = value.get("request_id").and_then(Value::as_str).map(str::to_owned);
         let message = match serde_json::from_value::<ClientMessage>(value.clone()) {
             Ok(message) => message,
-            Err(decoding_error) => return Some(error(request_id, ErrorCode::InvalidMessage, &decoding_error.to_string())),
+            Err(decoding_error) => return Err(Box::new(error(request_id, ErrorCode::InvalidMessage, &decoding_error.to_string()))),
         };
         if message.is_write() {
             // 只記操作種類與目標;串流輸入不記，允許的上傳分塊改在完成或失敗時記一筆 upload。
@@ -347,24 +441,25 @@ impl ClientConnection {
                 );
             }
             if device.read_only {
-                return Some(error(request_id, ErrorCode::ReadOnlyDevice, "this device is paired read-only"));
+                return Err(Box::new(error(request_id, ErrorCode::ReadOnlyDevice, "this device is paired read-only")));
             }
         }
-        if requires_handshake(&message) && !self.handshaken {
-            return Some(error(request_id, ErrorCode::HandshakeRequired, "send hello first"));
+        if requires_handshake(&message) && !handshaken {
+            return Err(Box::new(error(request_id, ErrorCode::HandshakeRequired, "send hello first")));
         }
+        Ok(message)
+    }
+
+    /// Claude 方案用量:位置只由家目錄與 `CLAUDE_CONFIG_DIR` 決定，app 不能指定路徑。
+    fn claude_usage(&self) -> ClaudeUsage {
+        ClaudeUsage::new(self.transcript_environment.home.clone())
+    }
+
+    /// 並行處理的訊息;hello 與依序通道的訊息不會來這裡。
+    async fn reply(&self, message: ClientMessage, device: &Device) -> Option<ServerMessage> {
         let reply = match message {
-            ClientMessage::Hello(hello) => self.hello(hello.request_id, hello.protocol_version, device.read_only).await,
             ClientMessage::AgentsList(request) => self.agents_list(request.request_id).await,
             ClientMessage::PaneSendKeys(request) => self.pane_send_keys(request).await,
-            ClientMessage::TranscriptLocate(request) => self.transcript_locate(request).await,
-            ClientMessage::TranscriptWindow(request) => self.transcripts.window(request).await,
-            ClientMessage::TranscriptFollow(request) => self.transcripts.follow(request).await,
-            ClientMessage::TranscriptUnfollow(request) => self.transcripts.unfollow(request),
-            ClientMessage::TranscriptPreviews(request) => self.transcripts.previews(request).await,
-            ClientMessage::TranscriptSubagent(request) => self.transcripts.subagent(request).await,
-            ClientMessage::TranscriptWorkflow(request) => self.transcripts.workflow(request).await,
-            ClientMessage::TranscriptDelegation(request) => self.transcripts.delegation(request).await,
             ClientMessage::PaneSendText(request) => self.pane_send_text(request).await,
             ClientMessage::PaneRead(request) => pane_screen::read(&self.herdr, request).await,
             ClientMessage::SessionsList(request) => self.sessions_list(request).await,
@@ -375,6 +470,90 @@ impl ClientConnection {
             ClientMessage::QueueRemove(request) => self.queue_remove(request),
             ClientMessage::QueueReorder(request) => self.queue_reorder(request),
             ClientMessage::AgentPrompt(request) => self.agent_prompt(request).await,
+            ClientMessage::DirectoryList(request) => self.directory_list(request).await,
+            ClientMessage::SlashList(request) => self.slash_list(request).await,
+            ClientMessage::PushStatus(request) => push_reply(request.request_id, self.push.status(&request.device_id).await, PushState::status_result),
+            ClientMessage::PushInstall(request) => {
+                let outcome = self.push.pair(&request.device_id, &request.pairing).await;
+                push_reply(request.request_id, outcome, PushState::paired_result)
+            }
+            ClientMessage::PushUpdateMuted(request) => {
+                let outcome = self.push.update_muted(&request.device_id, request.muted).await;
+                push_reply(request.request_id, outcome, PushState::muted_result)
+            }
+            ClientMessage::PushRemove(request) => push_reply(request.request_id, self.push.unpair(&request.device_id).await, PushState::unpaired_result),
+            ClientMessage::UsageCodex(request) => codex_usage_reply(request.request_id, codex_usage::read(&self.codex_cli).await),
+            message @ (ClientMessage::UsageClaude(_)
+            | ClientMessage::UsageSessionContext(_)
+            | ClientMessage::ClaudeUsageStatus(_)
+            | ClientMessage::ClaudeUsageInstall(_)
+            | ClientMessage::ClaudeUsageRemove(_)) => self.claude_usage().handle(message).await,
+            ClientMessage::PushTest(request) => {
+                push_test_reply(request.request_id, self.push.send_test(&request.device_id, request.host_name.as_deref()).await)
+            }
+            ClientMessage::WorkspaceCreate(request) => structure_operations::workspace_create(&self.herdr, request).await,
+            ClientMessage::WorkspaceRename(request) => structure_operations::workspace_rename(&self.herdr, request).await,
+            ClientMessage::TabRename(request) => structure_operations::tab_rename(&self.herdr, request).await,
+            ClientMessage::TabCreate(request) => structure_operations::tab_create(&self.herdr, request).await,
+            ClientMessage::TabClose(request) => structure_operations::tab_close(&self.herdr, request).await,
+            ClientMessage::WorkspaceClose(request) => structure_operations::workspace_close(&self.herdr, request).await,
+            ClientMessage::WorktreeCreate(request) => structure_operations::worktree_create(&self.herdr, request).await,
+            ClientMessage::AgentStart(request) => structure_operations::agent_start(&self.herdr, request, &self.transcript_environment).await,
+            ClientMessage::HostServiceStatus(request) => remote_management::status(self.service_management.clone(), request.request_id).await,
+            ClientMessage::HostServiceUpdate(request) => remote_management::update(self.service_management.clone(), request.request_id).await,
+            ClientMessage::HostServiceSetAutoUpdate(request) => {
+                remote_management::set_auto_update(self.service_management.clone(), request.request_id, request.enabled).await
+            }
+            ClientMessage::DevicesList(request) => self.devices_list(request.request_id, device).await,
+            ClientMessage::DevicesRevoke(request) => self.devices_revoke(request.request_id, request.device_id, device).await,
+            ClientMessage::Hello(_)
+            | ClientMessage::TranscriptLocate(_)
+            | ClientMessage::TranscriptWindow(_)
+            | ClientMessage::TranscriptFollow(_)
+            | ClientMessage::TranscriptUnfollow(_)
+            | ClientMessage::TranscriptPreviews(_)
+            | ClientMessage::TranscriptSubagent(_)
+            | ClientMessage::TranscriptWorkflow(_)
+            | ClientMessage::TranscriptDelegation(_)
+            | ClientMessage::EventsSubscribe(_)
+            | ClientMessage::EventsUnsubscribe(_)
+            | ClientMessage::PaneTerminalOpen(_)
+            | ClientMessage::PaneTerminalInput(_)
+            | ClientMessage::PaneTerminalResize(_)
+            | ClientMessage::PaneTerminalScroll(_)
+            | ClientMessage::PaneTerminalClose(_)
+            | ClientMessage::FileStat(_)
+            | ClientMessage::FileRead(_)
+            | ClientMessage::FileUploadStart(_)
+            | ClientMessage::FileUploadChunk(_) => return None,
+        };
+        Some(reply)
+    }
+}
+
+impl ClientConnection {
+    async fn handle(&mut self, message: ClientMessage, device: &Device) {
+        // Pane 終端機的輸入與關閉沒有回應。
+        if let Some(reply) = self.reply(message, device).await {
+            let _ = self.outbound.send(Outbound::Message(reply)).await;
+        }
+        // 訂閱結果送出後才開始轉送，事件不會比結果早到。
+        if let Some((stream_id, subscription)) = self.accepted_subscription.take() {
+            self.start_forwarding(stream_id, subscription);
+        }
+    }
+
+    /// 依序通道的訊息;其他訊息不會來這裡。
+    async fn reply(&mut self, message: ClientMessage, device: &Device) -> Option<ServerMessage> {
+        let reply = match message {
+            ClientMessage::TranscriptLocate(request) => self.transcript_locate(request).await,
+            ClientMessage::TranscriptWindow(request) => self.transcripts.window(request).await,
+            ClientMessage::TranscriptFollow(request) => self.transcripts.follow(request).await,
+            ClientMessage::TranscriptUnfollow(request) => self.transcripts.unfollow(request),
+            ClientMessage::TranscriptPreviews(request) => self.transcripts.previews(request).await,
+            ClientMessage::TranscriptSubagent(request) => self.transcripts.subagent(request).await,
+            ClientMessage::TranscriptWorkflow(request) => self.transcripts.workflow(request).await,
+            ClientMessage::TranscriptDelegation(request) => self.transcripts.delegation(request).await,
             ClientMessage::EventsSubscribe(request) => self.events_subscribe(request).await,
             ClientMessage::EventsUnsubscribe(request) => {
                 if let Some(forwarding) = self.subscriptions.remove(&request.stream_id) {
@@ -413,54 +592,22 @@ impl ClientConnection {
                     .await;
                 return None;
             }
-            ClientMessage::FileStat(request) => self.file_stat(request, device).await,
-            ClientMessage::FileRead(request) => self.file_read(request, device).await,
-            ClientMessage::DirectoryList(request) => self.directory_list(request).await,
-            ClientMessage::SlashList(request) => self.slash_list(request).await,
-            ClientMessage::PushStatus(request) => push_reply(request.request_id, self.push.status(&request.device_id).await, PushState::status_result),
-            ClientMessage::PushInstall(request) => {
-                let outcome = self.push.pair(&request.device_id, &request.pairing).await;
-                push_reply(request.request_id, outcome, PushState::paired_result)
-            }
-            ClientMessage::PushUpdateMuted(request) => {
-                let outcome = self.push.update_muted(&request.device_id, request.muted).await;
-                push_reply(request.request_id, outcome, PushState::muted_result)
-            }
-            ClientMessage::PushRemove(request) => push_reply(request.request_id, self.push.unpair(&request.device_id).await, PushState::unpaired_result),
-            ClientMessage::UsageCodex(request) => codex_usage_reply(request.request_id, codex_usage::read(&self.codex_cli).await),
-            message @ (ClientMessage::UsageClaude(_)
-            | ClientMessage::UsageSessionContext(_)
-            | ClientMessage::ClaudeUsageStatus(_)
-            | ClientMessage::ClaudeUsageInstall(_)
-            | ClientMessage::ClaudeUsageRemove(_)) => self.claude_usage().handle(message).await,
-            ClientMessage::PushTest(request) => {
-                push_test_reply(request.request_id, self.push.send_test(&request.device_id, request.host_name.as_deref()).await)
-            }
-            ClientMessage::WorkspaceCreate(request) => structure_operations::workspace_create(&self.herdr, request).await,
-            ClientMessage::WorkspaceRename(request) => structure_operations::workspace_rename(&self.herdr, request).await,
-            ClientMessage::TabRename(request) => structure_operations::tab_rename(&self.herdr, request).await,
-            ClientMessage::TabCreate(request) => structure_operations::tab_create(&self.herdr, request).await,
-            ClientMessage::TabClose(request) => structure_operations::tab_close(&self.herdr, request).await,
-            ClientMessage::WorkspaceClose(request) => structure_operations::workspace_close(&self.herdr, request).await,
-            ClientMessage::WorktreeCreate(request) => structure_operations::worktree_create(&self.herdr, request).await,
-            ClientMessage::AgentStart(request) => structure_operations::agent_start(&self.herdr, request, &self.transcript_environment).await,
-            ClientMessage::FileUploadStart(request) => self.upload_start(request, device).await,
-            ClientMessage::FileUploadChunk(request) => self.upload_chunk(request, device).await,
-            ClientMessage::HostServiceStatus(request) => remote_management::status(self.service_management.clone(), request.request_id).await,
-            ClientMessage::HostServiceUpdate(request) => remote_management::update(self.service_management.clone(), request.request_id).await,
-            ClientMessage::HostServiceSetAutoUpdate(request) => {
-                remote_management::set_auto_update(self.service_management.clone(), request.request_id, request.enabled).await
-            }
-            ClientMessage::DevicesList(request) => self.devices_list(request.request_id, device).await,
-            ClientMessage::DevicesRevoke(request) => self.devices_revoke(request.request_id, request.device_id, device).await,
             ClientMessage::PaneTerminalClose(close) => {
                 // drop:關閉 stdin(control 等同 release)並結束子行程。
                 self.terminals.remove(&close.stream_id);
                 return None;
             }
+            ClientMessage::FileStat(request) => self.file_stat(request, device).await,
+            ClientMessage::FileRead(request) => self.file_read(request, device).await,
+            ClientMessage::FileUploadStart(request) => self.upload_start(request, device).await,
+            ClientMessage::FileUploadChunk(request) => self.upload_chunk(request, device).await,
+            _ => return None,
         };
         Some(reply)
     }
+}
+
+impl SharedHandlers {
 
     /// 已配對(未撤銷)的裝置，不含權杖。
     async fn devices_list(&self, request_id: String, requester: &Device) -> ServerMessage {
@@ -524,6 +671,9 @@ impl ClientConnection {
         }
     }
 
+}
+
+impl ClientConnection {
     /// 開著的 Pane 終端機;已關閉或不存在時略過那個訊息。
     fn terminal(&mut self, stream_id: &str) -> Option<&mut PaneTerminal> {
         self.terminals.get_mut(stream_id)
@@ -564,6 +714,9 @@ impl ClientConnection {
         })
     }
 
+}
+
+impl SharedHandlers {
     fn queue_list(&self, request: QueueList) -> ServerMessage {
         let Some(observer) = &self.observer else {
             return observer_missing(request.request_id);
@@ -811,6 +964,9 @@ impl ClientConnection {
         }
     }
 
+}
+
+impl ClientConnection {
     /// 開 herdr 訂閱;herdr 接受後先回結果，再開始轉送事件(順序不會顛倒)。
     async fn events_subscribe(&mut self, request: EventsSubscribe) -> ServerMessage {
         if self.subscriptions.contains_key(&request.stream_id) {
@@ -926,6 +1082,9 @@ impl ClientConnection {
         );
     }
 
+}
+
+impl SharedHandlers {
     /// 只回子資料夾名稱;排除與 symlink 規則在 `directory_list`。
     async fn directory_list(&self, request: DirectoryList) -> ServerMessage {
         let path = request.path.clone();
@@ -969,7 +1128,9 @@ impl ClientConnection {
             truncated: listing.truncated,
         })
     }
+}
 
+impl ClientConnection {
     async fn file_stat(&mut self, request: FileStat, device: &Device) -> ServerMessage {
         let located = match self.locate_file(&request.path, Purpose::Status).await {
             Ok(located) => located,
@@ -1137,7 +1298,9 @@ impl ClientConnection {
         };
         self.transcripts.locate(request.request_id, session, request.header).await
     }
+}
 
+impl SharedHandlers {
     async fn pane_send_keys(&self, request: PaneSendKeys) -> ServerMessage {
         if let Err(failure) = pane_guard::check(
             &self.herdr,
@@ -1158,7 +1321,7 @@ impl ClientConnection {
         }
     }
 
-    async fn hello(&mut self, request_id: String, protocol_version: i64, read_only: bool) -> ServerMessage {
+    async fn hello(&self, request_id: String, protocol_version: i64, read_only: bool) -> ServerMessage {
         if protocol_version != PROTOCOL_VERSION {
             let mut unsupported = error_message(
                 Some(request_id),
@@ -1186,7 +1349,6 @@ impl ClientConnection {
             })
             .unwrap_or_default();
         capabilities.sort();
-        self.handshaken = true;
         ServerMessage::Welcome(Welcome {
             request_id,
             protocol_version: PROTOCOL_VERSION,
