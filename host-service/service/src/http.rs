@@ -54,6 +54,8 @@ pub(crate) struct ServiceContext {
     pub observer: Option<crate::agent_observer::AgentObserver>,
     /// 同一 Pane 的寫入排隊(全主機共用，跨連線也不交錯)。
     pub pane_locks: crate::pane_lock::PaneLocks,
+    /// 主機 ID;存不了時 None,welcome 省略。
+    pub host_id: Option<String>,
 }
 
 impl ServiceContext {

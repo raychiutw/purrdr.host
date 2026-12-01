@@ -111,7 +111,11 @@ async fn keys_from_another_device_are_not_inserted_into_a_write_in_progress() {
 
     let methods: Vec<String> = herdr.methods().into_iter().filter(|method| method.starts_with("pane.")).collect();
     assert_eq!(methods, ["pane.send_text", "pane.send_keys"]);
-    assert_eq!(typing.receive_within(Duration::from_millis(100)).await["request_id"], "text-p1", "Enter 插進還沒完成的文字");
+    assert_eq!(
+        typing.receive_within(Duration::from_millis(100)).await["request_id"],
+        "text-p1",
+        "Enter 插進還沒完成的文字"
+    );
 }
 
 #[tokio::test]

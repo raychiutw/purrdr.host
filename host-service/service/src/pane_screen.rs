@@ -65,6 +65,7 @@ fn source_name(source: PaneReadSource) -> &'static str {
         PaneReadSource::Recent => "recent",
         PaneReadSource::RecentUnwrapped => "recent_unwrapped",
         PaneReadSource::Detection => "detection",
+        PaneReadSource::Unrecognized => unreachable!("{}", crate::connection::UNRECOGNIZED_VALUE_REJECTED),
     }
 }
 
@@ -72,5 +73,6 @@ fn format_name(format: PaneReadFormat) -> &'static str {
     match format {
         PaneReadFormat::Text => "text",
         PaneReadFormat::Ansi => "ansi",
+        PaneReadFormat::Unrecognized => unreachable!("{}", crate::connection::UNRECOGNIZED_VALUE_REJECTED),
     }
 }

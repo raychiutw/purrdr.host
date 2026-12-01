@@ -34,6 +34,7 @@ Install options (each can also be set with an environment variable; an option wi
   --session <name>          herdr session                 PURRDR_SESSION
   --auto-update, --no-auto-update   automatic updates     PURRDR_AUTO_UPDATE=1|0
   --path, --no-path         add bin/ to your PATH         PURRDR_ADD_TO_PATH=1|0
+  --tailscale, --no-tailscale   set up tailscale serve    PURRDR_TAILSCALE=1|0
   --yes                     do not ask for confirmation   PURRDR_YES=1
   --json                    print one JSON object, never ask (still needs --yes to agree)
 Order of precedence: option > environment variable > previous install > default.

@@ -10,6 +10,7 @@ mod agent_push;
 pub mod attention;
 pub mod audit_log;
 pub mod auto_update;
+pub mod claude_transcript;
 mod claude_usage;
 pub mod codex_usage;
 mod connection;
@@ -22,6 +23,7 @@ pub mod herdr_client;
 pub mod herdr_socket;
 pub mod host_files;
 pub mod host_heartbeat;
+mod host_id;
 pub mod host_path_mentions;
 mod http;
 pub mod install;
@@ -257,6 +259,9 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         .observer
         .and(config.transcripts.home.clone())
         .map(|home| usage_push::spawn(home, config.codex_cli.clone(), usage_push::UsagePushOptions::default()));
+    let host_id = host_id::load_or_create(&config.state_directory)
+        .inspect_err(|error| log.record(&format!("host ID was not saved: {error}")))
+        .ok();
     let context = http::ServiceContext {
         herdr,
         observer: observer.as_ref().map(|(observer, _)| observer.clone()),
@@ -276,6 +281,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         transcripts: config.transcripts,
         service_management: config.service_management,
         pane_locks: pane_lock::PaneLocks::default(),
+        host_id,
     };
     let router = http::router(context.clone());
     let accept_log = log;

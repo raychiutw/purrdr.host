@@ -62,6 +62,9 @@ const ENTER_WAIT: Duration = Duration::from_millis(2500);
 /// 送出 close 後等 app 回 close 的上限。
 const CLOSE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// 帶較新版本列舉值的訊息在解碼後就被拒絕，處理流程不會看到 `Unrecognized`。
+pub(crate) const UNRECOGNIZED_VALUE_REJECTED: &str = "帶不認得列舉值的訊息已在解碼後拒絕";
+
 /// 驗證權杖後處理到連線關閉為止。每個訊息都重新驗證，撤銷立即生效。
 pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_token: Option<String>) {
     let device = match context.authenticate(device_token.as_deref()).await {
@@ -122,6 +125,7 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         outbound: outbound.clone(),
         transcript_environment: context.transcripts.clone(),
         files: context.files.clone(),
+        host_id: context.host_id.clone(),
         push: context.push.clone(),
         service_management: context.service_management.clone(),
         devices: context.devices.clone(),
@@ -438,6 +442,7 @@ struct SharedHandlers {
     /// 續接 session 時找對話紀錄的位置。
     transcript_environment: TranscriptEnvironment,
     files: FileAccessEnvironment,
+    host_id: Option<String>,
     push: PushPlugin,
     service_management: Option<ServiceManagement>,
     devices: DeviceStore,
@@ -507,6 +512,10 @@ impl SharedHandlers {
             Ok(message) => message,
             Err(decoding_error) => return Err(Box::new(error(request_id, ErrorCode::InvalidMessage, &decoding_error.to_string()))),
         };
+        // `Unrecognized` 不能序列化，序列化失敗就代表帶了較新版本的列舉值。
+        if serde_json::to_value(&message).is_err() {
+            return Err(Box::new(error(request_id, ErrorCode::InvalidMessage, "message has an unrecognized enum value")));
+        }
         if message.is_write() {
             // 只記操作種類與目標;串流輸入不記，允許的上傳分塊改在完成或失敗時記一筆 upload。
             let allowed_upload_chunk = matches!(message, ClientMessage::FileUploadChunk(_)) && !device.read_only;
@@ -656,7 +665,6 @@ impl ClientConnection {
 }
 
 impl SharedHandlers {
-
     /// 已配對(未撤銷)的裝置，不含權杖。
     async fn devices_list(&self, request_id: String, requester: &Device) -> ServerMessage {
         let devices = self.devices.clone();
@@ -718,7 +726,6 @@ impl SharedHandlers {
             ),
         }
     }
-
 }
 
 impl TerminalLane {
@@ -744,10 +751,12 @@ impl TerminalLane {
                 let direction = match scroll.direction {
                     TerminalScrollDirection::Up => "up",
                     TerminalScrollDirection::Down => "down",
+                    TerminalScrollDirection::Unrecognized => unreachable!("{UNRECOGNIZED_VALUE_REJECTED}"),
                 };
                 let source = match scroll.source {
                     Some(TerminalScrollSource::PageKey) => "page_key",
                     Some(TerminalScrollSource::Wheel) | None => "wheel",
+                    Some(TerminalScrollSource::Unrecognized) => unreachable!("{UNRECOGNIZED_VALUE_REJECTED}"),
                 };
                 self.terminal(&scroll.stream_id)?
                     .scroll(direction, scroll.lines, scroll.column, scroll.row, source)
@@ -803,7 +812,6 @@ impl TerminalLane {
             read_only: observe,
         })
     }
-
 }
 
 impl SharedHandlers {
@@ -1053,7 +1061,6 @@ impl SharedHandlers {
             Err(failure) => Err(failure),
         }
     }
-
 }
 
 impl ClientConnection {
@@ -1171,7 +1178,6 @@ impl ClientConnection {
             SystemTime::now(),
         );
     }
-
 }
 
 impl SharedHandlers {
@@ -1450,6 +1456,7 @@ impl SharedHandlers {
             },
             read_only,
             home_directory: self.files.home.as_ref().map(|home| home.to_string_lossy().into_owned()),
+            host_id: self.host_id.clone(),
         })
     }
 

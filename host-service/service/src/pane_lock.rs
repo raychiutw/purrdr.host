@@ -25,10 +25,7 @@ impl PaneLocks {
         // 已做完的寫入不必留著，表格只剩還在進行或排隊的 Pane。
         tails.retain(|_, tail| !matches!(tail.try_recv(), Err(oneshot::error::TryRecvError::Closed)));
         let previous = tails.insert(pane_id.to_owned(), next);
-        PaneTurn {
-            previous,
-            _finished: finished,
-        }
+        PaneTurn { previous, _finished: finished }
     }
 }
 
