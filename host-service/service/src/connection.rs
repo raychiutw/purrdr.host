@@ -122,6 +122,7 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         service_management: context.service_management.clone(),
         devices: context.devices.clone(),
         observer: context.observer.clone(),
+        heavy_reads: Arc::new(Semaphore::new(MAXIMUM_HEAVY_READS)),
     };
     let dispatcher = Dispatcher::new(shared, ordered, context.pane_locks.clone());
     let handler = tokio::spawn(handle_requests(dispatcher, request_queue, context, device_token));
@@ -259,15 +260,39 @@ impl Dispatcher {
                     if let Some(turn) = pane_turn.as_mut() {
                         turn.wait().await;
                     }
+                    let heavy_read = if is_heavy_read(&message) {
+                        Some(shared.heavy_reads.clone().acquire_owned().await.expect("semaphore 不會關閉"))
+                    } else {
+                        None
+                    };
                     if let Some(reply) = shared.reply(message, &device).await {
                         shared.send(reply).await;
                     }
+                    drop(heavy_read);
                     drop(pane_turn);
                     drop(permit);
                 });
             }
         }
     }
+}
+
+/// 一條連線同時進行的重讀取上限(讀檔案、跑 git／codex)。
+const MAXIMUM_HEAVY_READS: usize = 2;
+
+/// 要讀大量檔案或跑子行程的請求。
+fn is_heavy_read(message: &ClientMessage) -> bool {
+    matches!(
+        message,
+        ClientMessage::GitStatus(_)
+            | ClientMessage::GitDiff(_)
+            | ClientMessage::SessionsList(_)
+            | ClientMessage::DirectoryList(_)
+            | ClientMessage::SlashList(_)
+            | ClientMessage::UsageClaude(_)
+            | ClientMessage::UsageSessionContext(_)
+            | ClientMessage::UsageCodex(_)
+    )
 }
 
 /// 會寫進 Pane 的請求鎖住的 Pane;整個請求(含送出確認補的 Enter)做完才輪到下一個。
@@ -390,6 +415,8 @@ struct SharedHandlers {
     devices: DeviceStore,
     /// Send When Done 佇列;觀察者沒啟動時 None。
     observer: Option<AgentObserver>,
+    /// 這條連線的重讀取名額。
+    heavy_reads: Arc<Semaphore>,
 }
 
 /// 一條 app 連線中要依序處理的狀態(不是 herdr 的 session)。drop 時結束這條連線的 herdr 訂閱。
