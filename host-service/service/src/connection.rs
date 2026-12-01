@@ -90,16 +90,20 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
     let (terminal_frames, terminal_frame_queue) = mpsc::channel(TERMINAL_FRAME_CAPACITY);
     let writer = tokio::spawn(write_outbound(outgoing, outbound_queue, pushed, terminal_frame_queue, heartbeat.interval));
     let (requests, request_queue) = mpsc::channel(REQUEST_QUEUE_CAPACITY);
+    let terminals = TerminalLane {
+        herdr_cli: context.herdr_cli.clone(),
+        audit: context.audit.clone(),
+        outbound: outbound.clone(),
+        terminals: HashMap::new(),
+        terminal_frames,
+    };
     let ordered = ClientConnection {
         herdr: context.herdr.clone(),
-        herdr_cli: context.herdr_cli.clone(),
         audit: context.audit.clone(),
         outbound: outbound.clone(),
         transcripts: TranscriptSession::new(context.transcripts.clone(), pushes),
         subscriptions: HashMap::new(),
         accepted_subscription: None,
-        terminals: HashMap::new(),
-        terminal_frames,
         files: context.files.clone(),
         file_cache: Arc::new(std::sync::Mutex::new(FileAccessCache::default())),
         file_pacing: RequestPacing::default(),
@@ -124,7 +128,7 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         observer: context.observer.clone(),
         heavy_reads: Arc::new(Semaphore::new(MAXIMUM_HEAVY_READS)),
     };
-    let dispatcher = Dispatcher::new(shared, ordered, context.pane_locks.clone());
+    let dispatcher = Dispatcher::new(shared, ordered, terminals, context.pane_locks.clone());
     let handler = tokio::spawn(handle_requests(dispatcher, request_queue, context, device_token));
     // 逾時沒收到任何 frame(含 pong)就當作 app 已經不在。
     while let Ok(Some(frame)) = tokio::time::timeout(heartbeat.timeout, incoming.next()).await {
@@ -205,28 +209,33 @@ async fn handle_requests(mut dispatcher: Dispatcher, mut queue: mpsc::Receiver<S
 /// 同時處理中的請求上限;滿了就不再收，記憶體不會無限成長。
 const MAXIMUM_REQUESTS_IN_FLIGHT: usize = 32;
 
-/// 依序通道的待處理上限。
+/// 依序通道與終端機通道各自的待處理上限。
 const ORDERED_QUEUE_CAPACITY: usize = 64;
+const TERMINAL_QUEUE_CAPACITY: usize = 64;
 
-/// 把請求分到依序通道(串流、上傳、對話紀錄、取檔)或並行處理。drop 時一併中止。
+/// 把請求分到依序通道(串流、上傳、對話紀錄、取檔)、終端機通道或並行處理。drop 時一併中止。
 struct Dispatcher {
     shared: SharedHandlers,
     handshaken: bool,
     ordered: mpsc::Sender<(ClientMessage, Device)>,
+    terminal: mpsc::Sender<(ClientMessage, Device)>,
     in_flight: Arc<Semaphore>,
     pane_locks: PaneLocks,
     tasks: JoinSet<()>,
 }
 
 impl Dispatcher {
-    fn new(shared: SharedHandlers, ordered_state: ClientConnection, pane_locks: PaneLocks) -> Dispatcher {
+    fn new(shared: SharedHandlers, ordered_state: ClientConnection, terminal_state: TerminalLane, pane_locks: PaneLocks) -> Dispatcher {
         let (ordered, ordered_queue) = mpsc::channel(ORDERED_QUEUE_CAPACITY);
+        let (terminal, terminal_queue) = mpsc::channel(TERMINAL_QUEUE_CAPACITY);
         let mut tasks = JoinSet::new();
         tasks.spawn(run_ordered_lane(ordered_state, ordered_queue));
+        tasks.spawn(run_terminal_lane(terminal_state, terminal_queue));
         Dispatcher {
             shared,
             handshaken: false,
             ordered,
+            terminal,
             in_flight: Arc::new(Semaphore::new(MAXIMUM_REQUESTS_IN_FLIGHT)),
             pane_locks,
             tasks,
@@ -245,6 +254,9 @@ impl Dispatcher {
                 let reply = self.shared.hello(hello.request_id, hello.protocol_version, device.read_only).await;
                 self.handshaken |= matches!(reply, ServerMessage::Welcome(_));
                 self.shared.send(reply).await;
+            }
+            message if is_terminal(&message) => {
+                let _ = self.terminal.send((message, device.clone())).await;
             }
             message if is_ordered(&message) => {
                 let _ = self.ordered.send((message, device.clone())).await;
@@ -319,11 +331,6 @@ fn is_ordered(message: &ClientMessage) -> bool {
             | ClientMessage::TranscriptDelegation(_)
             | ClientMessage::EventsSubscribe(_)
             | ClientMessage::EventsUnsubscribe(_)
-            | ClientMessage::PaneTerminalOpen(_)
-            | ClientMessage::PaneTerminalInput(_)
-            | ClientMessage::PaneTerminalResize(_)
-            | ClientMessage::PaneTerminalScroll(_)
-            | ClientMessage::PaneTerminalClose(_)
             | ClientMessage::FileStat(_)
             | ClientMessage::FileRead(_)
             | ClientMessage::FileUploadStart(_)
@@ -331,9 +338,30 @@ fn is_ordered(message: &ClientMessage) -> bool {
     )
 }
 
+/// Pane 終端機的訊息：自己一條通道，不等 herdr 的請求。
+fn is_terminal(message: &ClientMessage) -> bool {
+    matches!(
+        message,
+        ClientMessage::PaneTerminalOpen(_)
+            | ClientMessage::PaneTerminalInput(_)
+            | ClientMessage::PaneTerminalResize(_)
+            | ClientMessage::PaneTerminalScroll(_)
+            | ClientMessage::PaneTerminalClose(_)
+    )
+}
+
 async fn run_ordered_lane(mut connection: ClientConnection, mut queue: mpsc::Receiver<(ClientMessage, Device)>) {
     while let Some((message, device)) = queue.recv().await {
         connection.handle(message, &device).await;
+    }
+}
+
+async fn run_terminal_lane(mut lane: TerminalLane, mut queue: mpsc::Receiver<(ClientMessage, Device)>) {
+    while let Some((message, device)) = queue.recv().await {
+        // 輸入與關閉沒有回應。
+        if let Some(reply) = lane.reply(message, &device).await {
+            let _ = lane.outbound.send(Outbound::Message(reply)).await;
+        }
     }
 }
 
@@ -419,6 +447,16 @@ struct SharedHandlers {
     heavy_reads: Arc<Semaphore>,
 }
 
+/// 一條連線開著的 Pane 終端機;drop 時子行程收尾。
+struct TerminalLane {
+    herdr_cli: HerdrCli,
+    audit: AuditLog,
+    outbound: mpsc::Sender<Outbound>,
+    /// 以串流識別碼(開啟請求的 request_id)為 key。
+    terminals: HashMap<String, PaneTerminal>,
+    terminal_frames: mpsc::Sender<ServerMessage>,
+}
+
 /// 一條 app 連線中要依序處理的狀態(不是 herdr 的 session)。drop 時結束這條連線的 herdr 訂閱。
 struct ClientConnection {
     herdr: HerdrClient,
@@ -429,10 +467,6 @@ struct ClientConnection {
     subscriptions: HashMap<String, JoinHandle<()>>,
     /// herdr 剛接受、等訂閱結果送出後才開始轉送的訂閱。
     accepted_subscription: Option<(String, HerdrSubscription)>,
-    herdr_cli: HerdrCli,
-    /// 開著的 Pane 終端機，以串流識別碼(開啟請求的 request_id)為 key;drop 時子行程收尾。
-    terminals: HashMap<String, PaneTerminal>,
-    terminal_frames: mpsc::Sender<ServerMessage>,
     files: FileAccessEnvironment,
     /// 主機取檔：對話紀錄裡 Agent 寫出的路徑與版本快取(在 blocking 執行緒用)。
     file_cache: Arc<std::sync::Mutex<FileAccessCache>>,
@@ -611,40 +645,6 @@ impl ClientConnection {
                     request_id: request.request_id,
                 })
             }
-            ClientMessage::PaneTerminalOpen(request) => self.open_terminal(request, device),
-            ClientMessage::PaneTerminalInput(input) => {
-                if input.bytes.len() > pane_terminal::MAX_INPUT_BASE64_LENGTH {
-                    return Some(error(None, ErrorCode::InvalidMessage, "terminal input is larger than 64 KiB"));
-                }
-                self.terminal(&input.stream_id)?.input(input.bytes).await;
-                return None;
-            }
-            ClientMessage::PaneTerminalResize(resize) => {
-                if !pane_terminal::is_valid_size(resize.columns, resize.rows) {
-                    return Some(error(None, ErrorCode::InvalidMessage, "terminal size is out of range"));
-                }
-                self.terminal(&resize.stream_id)?.resize(resize.columns, resize.rows).await;
-                return None;
-            }
-            ClientMessage::PaneTerminalScroll(scroll) => {
-                let direction = match scroll.direction {
-                    TerminalScrollDirection::Up => "up",
-                    TerminalScrollDirection::Down => "down",
-                };
-                let source = match scroll.source {
-                    Some(TerminalScrollSource::PageKey) => "page_key",
-                    Some(TerminalScrollSource::Wheel) | None => "wheel",
-                };
-                self.terminal(&scroll.stream_id)?
-                    .scroll(direction, scroll.lines, scroll.column, scroll.row, source)
-                    .await;
-                return None;
-            }
-            ClientMessage::PaneTerminalClose(close) => {
-                // drop:關閉 stdin(control 等同 release)並結束子行程。
-                self.terminals.remove(&close.stream_id);
-                return None;
-            }
             ClientMessage::FileStat(request) => self.file_stat(request, device).await,
             ClientMessage::FileRead(request) => self.file_read(request, device).await,
             ClientMessage::FileUploadStart(request) => self.upload_start(request, device).await,
@@ -721,7 +721,49 @@ impl SharedHandlers {
 
 }
 
-impl ClientConnection {
+impl TerminalLane {
+    /// 終端機通道的訊息;其他訊息不會來這裡。輸入、調整尺寸、捲動與關閉沒有回應。
+    async fn reply(&mut self, message: ClientMessage, device: &Device) -> Option<ServerMessage> {
+        let reply = match message {
+            ClientMessage::PaneTerminalOpen(request) => self.open_terminal(request, device),
+            ClientMessage::PaneTerminalInput(input) => {
+                if input.bytes.len() > pane_terminal::MAX_INPUT_BASE64_LENGTH {
+                    return Some(error(None, ErrorCode::InvalidMessage, "terminal input is larger than 64 KiB"));
+                }
+                self.terminal(&input.stream_id)?.input(input.bytes).await;
+                return None;
+            }
+            ClientMessage::PaneTerminalResize(resize) => {
+                if !pane_terminal::is_valid_size(resize.columns, resize.rows) {
+                    return Some(error(None, ErrorCode::InvalidMessage, "terminal size is out of range"));
+                }
+                self.terminal(&resize.stream_id)?.resize(resize.columns, resize.rows).await;
+                return None;
+            }
+            ClientMessage::PaneTerminalScroll(scroll) => {
+                let direction = match scroll.direction {
+                    TerminalScrollDirection::Up => "up",
+                    TerminalScrollDirection::Down => "down",
+                };
+                let source = match scroll.source {
+                    Some(TerminalScrollSource::PageKey) => "page_key",
+                    Some(TerminalScrollSource::Wheel) | None => "wheel",
+                };
+                self.terminal(&scroll.stream_id)?
+                    .scroll(direction, scroll.lines, scroll.column, scroll.row, source)
+                    .await;
+                return None;
+            }
+            ClientMessage::PaneTerminalClose(close) => {
+                // drop:關閉 stdin(control 等同 release)並結束子行程。
+                self.terminals.remove(&close.stream_id);
+                return None;
+            }
+            _ => return None,
+        };
+        Some(reply)
+    }
+
     /// 開著的 Pane 終端機;已關閉或不存在時略過那個訊息。
     fn terminal(&mut self, stream_id: &str) -> Option<&mut PaneTerminal> {
         self.terminals.get_mut(stream_id)
