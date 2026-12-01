@@ -7,9 +7,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde_json::{Value, json};
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared};
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -169,7 +169,11 @@ pub(crate) enum StateEvent {
         after_resubscribe: bool,
     },
     /// herdr 事件帶來的狀態轉換;`previous` 是之前記得的狀態。
-    Changed { pane_id: String, previous: Option<String>, status: String },
+    Changed {
+        pane_id: String,
+        previous: Option<String>,
+        status: String,
+    },
     /// herdr 結束訂閱或訂閱不上，退避後重連。
     Lost,
 }

@@ -4,8 +4,8 @@ use serde_json::Value;
 use tokio::runtime::Handle;
 
 use crate::herdr_client::HerdrClient;
-use crate::herdr_state::HerdrState;
 use crate::herdr_socket::HerdrSocket;
+use crate::herdr_state::HerdrState;
 use crate::update::AgentActivity;
 
 /// 問 herdr 本機 socket 的 `AgentActivity`。

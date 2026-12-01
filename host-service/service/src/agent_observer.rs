@@ -488,7 +488,12 @@ async fn send_next(state: &HerdrState, observer: &AgentObserver, pane_id: &str, 
         }
         Err(GuardFailure::Herdr { .. }) => return,
     }
-    if state.client().request("agent.prompt", json!({"target": pane_id, "text": item.text})).await.is_ok() {
+    if state
+        .client()
+        .request("agent.prompt", json!({"target": pane_id, "text": item.text}))
+        .await
+        .is_ok()
+    {
         let sent = item.item_id.clone();
         let _ = observer.change(pane_id, Some(sent), |queue| {
             queue.items.retain(|queued| queued.item_id != item.item_id);

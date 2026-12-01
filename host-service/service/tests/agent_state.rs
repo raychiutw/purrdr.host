@@ -48,7 +48,11 @@ async fn simultaneous_agent_lists_share_one_herdr_snapshot() {
 
 #[tokio::test]
 async fn a_later_agent_list_reads_herdr_again() {
-    let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson")), ("session.snapshot", recorded("session.snapshot.ndjson"))]).await;
+    let herdr = FakeHerdr::start(vec![
+        ("ping", recorded("ping.ndjson")),
+        ("session.snapshot", recorded("session.snapshot.ndjson")),
+    ])
+    .await;
     let service = start_service(herdr.socket.clone()).await;
     let mut client = TestClient::connect(&service).await;
     client.request(hello("r1")).await;
@@ -102,7 +106,9 @@ async fn reconnecting_reconciles_statuses_so_an_idle_after_a_missed_blocked_does
     let mut client = TestClient::connect(&service).await;
     client.request(hello("r1")).await;
     let added = client
-        .request(json!({"type": "queue.add", "request_id": "add", "pane_id": "w1:pA", "text": "later", "expected_session": "00000000-0000-0000-0000-000000000002"}))
+        .request(
+            json!({"type": "queue.add", "request_id": "add", "pane_id": "w1:pA", "text": "later", "expected_session": "00000000-0000-0000-0000-000000000002"}),
+        )
         .await;
     assert_eq!(added["type"], "queue.add.result", "{added}");
 
