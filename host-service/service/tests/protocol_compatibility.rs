@@ -8,10 +8,14 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use purrdr_host_service::claude_cli::ClaudeCli;
+use purrdr_host_service::herdr_cli::HerdrCli;
 use purrdr_host_service::legacy_app::legacy_error_code;
 use purrdr_host_service::protocol::{ClientMessage, ErrorCode, PairRequest, PairResponse, ServerMessage};
 use serde_json::{Map, Value, json};
-use support::{FakeHerdr, FileServiceOptions, TestClient, TestHostService, recorded, start_file_service, start_service, start_service_with_claude_cli};
+use support::{
+    FakeHerdr, FileServiceOptions, TestClient, TestHostService, recorded, start_file_service, start_service, start_service_with_claude_cli,
+    start_service_with_herdr_cli_and_home,
+};
 
 fn protocol_directory() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../protocol")
@@ -337,6 +341,67 @@ async fn service_answers_frozen_app_messages_in_a_shape_the_frozen_app_decodes()
     assert_frozen_app_can_decode(&agents, "agents.list.result");
     assert_eq!(unsupported["type"], "error");
     assert_frozen_app_can_decode(&unsupported, "error");
+}
+
+/// 0.55.x 的每個 client 範例實際送進服務：回覆與期間收到的推送都要讓 0.55.x app 解得開。
+/// 範例裡的路徑、裝置、佇列在這台假主機上不存在，多數回錯誤；要的是錯誤路徑的形狀也對。
+#[tokio::test]
+async fn every_frozen_client_example_gets_replies_the_frozen_app_decodes() {
+    let herdr = FakeHerdr::start(vec![
+        ("ping", recorded("ping.ndjson")),
+        ("session.snapshot", recorded("session.snapshot.ndjson")),
+        ("agent.prompt", recorded("agent.prompt.ndjson")),
+        ("agent.wait", recorded("agent.wait.matched.ndjson")),
+        ("agent.start", recorded("agent.start.ndjson")),
+        ("agent.get", recorded("agent.get.ready.ndjson")),
+        ("pane.read", recorded("pane.read.visible.ndjson")),
+        ("pane.send_keys", recorded("pane.send_keys.ndjson")),
+        ("pane.send_text", recorded("pane.send_keys.ndjson")),
+        ("events.subscribe", recorded("events.subscribe.started.ndjson")),
+        ("tab.create", recorded("tab.create.ndjson")),
+        ("tab.rename", recorded("tab.rename.ndjson")),
+        ("tab.close", recorded("tab.close.ndjson")),
+        ("workspace.create", recorded("workspace.create.ndjson")),
+        ("workspace.rename", recorded("workspace.rename.ndjson")),
+        ("workspace.close", recorded("workspace.close.ndjson")),
+        ("worktree.create", recorded("worktree.create.ndjson")),
+    ])
+    .await;
+    let home = tempfile::tempdir().unwrap();
+    // herdr CLI 不存在：推播外掛與 Pane 終端機不會碰到這台電腦真的 herdr。
+    let service = start_service_with_herdr_cli_and_home(
+        herdr.socket.clone(),
+        HerdrCli::at_path(PathBuf::from("/nonexistent/herdr"), Vec::new()),
+        home.path().to_owned(),
+    )
+    .await;
+    let mut client = TestClient::connect(&service).await;
+    let mut frozen_hello = frozen_example("client.hello.json");
+    frozen_hello["app_version"] = json!("0.55.2");
+    assert_eq!(client.request(frozen_hello).await["type"], "welcome");
+
+    for (name, example) in frozen_examples("examples")
+        .into_iter()
+        .filter(|(name, _)| name.starts_with("client.") && name != "client.hello.json")
+    {
+        client.send(example.clone()).await;
+        let Some(request_id) = example["request_id"].as_str() else {
+            continue;
+        };
+        loop {
+            let message = client.receive_within(Duration::from_secs(10)).await;
+            assert_frozen_app_can_decode(&message, &name);
+            if message["request_id"] == request_id && message["type"] != "request.accepted" {
+                break;
+            }
+        }
+    }
+    let (trailing_frames, _) = client.read_for(Duration::from_millis(300)).await;
+    for frame in trailing_frames {
+        if let tokio_tungstenite::tungstenite::Message::Text(text) = frame {
+            assert_frozen_app_can_decode(&serde_json::from_str(&text).unwrap(), "結尾的推送");
+        }
+    }
 }
 
 #[test]
