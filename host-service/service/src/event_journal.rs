@@ -15,6 +15,7 @@ use std::time::{Duration, SystemTime};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::agent_kind::AgentKind;
 use crate::claude_transcript;
 use crate::connection::error;
 use crate::device_store::{create_private_directory, write_private_file};
@@ -187,7 +188,7 @@ impl EventJournal {
     }
 
     /// 收進對話紀錄新增的內容，回傳 `after` 之後最多 `limit` 筆事件;日誌關閉時 `Ok(None)`。
-    fn read(&self, transcript_path: &str, after: Option<u64>, limit: usize) -> Result<Option<Page>, TranscriptFailure> {
+    fn read(&self, transcript_path: &str, agent: AgentKind, after: Option<u64>, limit: usize) -> Result<Option<Page>, TranscriptFailure> {
         let mut state = self.lock();
         let Some(journal_id) = state.journal_id.clone() else {
             return Ok(None);
@@ -199,7 +200,7 @@ impl EventJournal {
                 entry.insert(Conversation::load(&self.inner.folder, &stem).map_err(|_| TranscriptFailure::Unreadable)?)
             }
         };
-        conversation.ingest(Path::new(transcript_path))?;
+        conversation.ingest(Path::new(transcript_path), agent)?;
         let last_seq = conversation.last_seq;
         let start_after = after.filter(|seq| *seq <= last_seq && (conversation.base_seq == 0 || *seq > conversation.base_seq));
         let mut events: Vec<StoredEvent> = stored_events(&conversation.file)
@@ -361,13 +362,13 @@ impl Conversation {
     }
 
     /// 從上次的位置收進對話紀錄的完整行;檔案變小或被換掉時從頭再收一次(已記過且沒變的訊息不重記)。
-    fn ingest(&mut self, transcript_path: &Path) -> Result<(), TranscriptFailure> {
+    fn ingest(&mut self, transcript_path: &Path, agent: AgentKind) -> Result<(), TranscriptFailure> {
         loop {
             match transcript::tail(transcript_path, self.cursor, INGEST_STEP_BYTES, &self.anchor, &mut self.scan)? {
                 Tail::Lines { chunk, anchor, .. } => {
                     let reached_end = chunk.records.is_empty() || chunk.end == self.cursor;
                     for record in &chunk.records {
-                        for message in claude_transcript::messages(&record.text) {
+                        for message in agent.messages(&record.text) {
                             self.record(&message).map_err(|_| TranscriptFailure::Unreadable)?;
                         }
                     }
@@ -410,13 +411,13 @@ impl Conversation {
 }
 
 /// 處理 `journal.read`:路徑要是這條連線可讀的;主機 ID 或日誌 ID 對不上時從頭給並標 reset。
-pub(crate) async fn respond(journal: Option<EventJournal>, host_id: Option<String>, readable: bool, request: JournalRead) -> ServerMessage {
+pub(crate) async fn respond(journal: Option<EventJournal>, host_id: Option<String>, agent: Option<AgentKind>, request: JournalRead) -> ServerMessage {
     let Some((journal, journal_id)) = journal.and_then(|journal| journal.journal_id().map(|journal_id| (journal, journal_id))) else {
         return disabled(request.request_id);
     };
-    if !readable {
+    let Some(agent) = agent else {
         return error(Some(request.request_id), ErrorCode::TranscriptNotAllowed, "session reference is not allowed");
-    }
+    };
     let limit = match request.limit.map(usize::try_from) {
         None => DEFAULT_READ_LIMIT,
         Some(Ok(limit)) if limit > 0 => limit,
@@ -435,7 +436,7 @@ pub(crate) async fn respond(journal: Option<EventJournal>, host_id: Option<Strin
         }
     };
     let path = request.path.clone();
-    match blocking(move || journal.read(&path, after, limit)).await {
+    match blocking(move || journal.read(&path, agent, after, limit)).await {
         Ok(Some(page)) => ServerMessage::JournalReadResult(JournalReadResult {
             request_id: request.request_id,
             host_id,

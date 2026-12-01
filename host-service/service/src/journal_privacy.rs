@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use crate::claude_transcript::{self, TranscriptMessage};
+use crate::claude_transcript::TranscriptMessage;
 
 /// 日誌裡工具結果、`!` 指令輸出與檔案快照內容的上限(字)。
 const TOOL_OUTPUT_LIMIT: usize = 4_000;
@@ -73,7 +73,7 @@ fn trim_field(object: &mut Value, key: &str) -> bool {
     let Some(Value::String(text)) = object.get_mut(key) else {
         return false;
     };
-    let trimmed = claude_transcript::truncated(text, TOOL_OUTPUT_LIMIT);
+    let trimmed = crate::transcript_json::truncated(text, TOOL_OUTPUT_LIMIT);
     let changed = trimmed != *text;
     *text = trimmed;
     changed

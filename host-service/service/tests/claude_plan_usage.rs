@@ -151,7 +151,9 @@ impl Harness {
 
     async fn client(&self) -> TestClient {
         let mut client = TestClient::connect(&self.service).await;
-        client.request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1})).await;
+        client
+            .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.56.0"}))
+            .await;
         client
     }
 
@@ -368,7 +370,9 @@ async fn read_only_devices_can_read_usage() {
     let harness = Harness::start("usage").await;
     let device = harness.service.pair_device("借出的 iPad", true);
     let mut client = TestClient::connect_with_token(&harness.service, Some(&device.device_token)).await;
-    client.request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1})).await;
+    client
+        .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.56.0"}))
+        .await;
 
     let reply = client.request(json!({"type": "usage.claude", "request_id": "u1"})).await;
 

@@ -5,10 +5,8 @@
 
 use serde_json::{Map, Value};
 
-use crate::claude_transcript::{
-    Role, TOOL_RESULT_LIMIT, TranscriptMessage, TranscriptPart, file_path, input_preview, is_blank, normalized_date, object_array, string, truncated,
-    unrecognized,
-};
+use crate::claude_transcript::{Role, TOOL_RESULT_LIMIT, TranscriptMessage, TranscriptPart, file_path, input_preview, is_blank, unrecognized};
+use crate::transcript_json::{normalized_date, object_array, string, truncated};
 
 /// 解析一行。看不懂的行回空陣列。
 pub fn messages(line: &str) -> Vec<TranscriptMessage> {

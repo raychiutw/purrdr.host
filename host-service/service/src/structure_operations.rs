@@ -6,6 +6,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::agent_arguments;
+use crate::agent_kind::AgentKind;
 use crate::connection::{error, herdr_error};
 use crate::herdr_client::HerdrClient;
 use crate::host_policy;
@@ -169,10 +170,11 @@ pub async fn agent_start(herdr: &HerdrClient, request: AgentStart, transcripts: 
     if !is_valid_id(&request.pane_id) || !is_valid_id(&request.name) || !is_valid_agent_kind(&request.kind) || !timeout_is_valid {
         return invalid(request.request_id, "invalid pane_id, name, kind or timeout_ms");
     }
-    if request.permission_mode.is_some() && request.kind != "claude" {
+    let agent = AgentKind::from_herdr(&request.kind);
+    if request.permission_mode.is_some() && agent != Some(AgentKind::Claude) {
         return invalid(request.request_id, "permission_mode is only for claude");
     }
-    let resume = match request.resume_session.as_deref().map(|session| resume_kind(&request.kind, session)) {
+    let resume = match request.resume_session.as_deref().map(|session| resume_kind(agent, session)) {
         None => None,
         Some(Some(resume)) => Some(resume),
         Some(None) => return invalid(request.request_id, "resume_session needs a claude or codex session id (letters, digits and -)"),
@@ -200,13 +202,12 @@ pub async fn agent_start(herdr: &HerdrClient, request: AgentStart, transcripts: 
         }
     }
     let resumed_session = match (resume.clone(), checked.resume_session.clone()) {
-        (Some((kind, session)), _) => Some((resumable_kind_name(kind), session)),
-        (None, Some(session)) => Some((request.kind.clone(), session)),
+        (Some((_, session)), _) | (None, Some(session)) => Some(session),
         (None, None) => None,
     };
-    if let Some((kind, session)) = resumed_session {
+    if let Some(session) = resumed_session {
         let environment = transcripts.clone();
-        if !blocking(move || session_exists(&environment, &kind, &session)).await {
+        if !blocking(move || session_exists(&environment, agent, &session)).await {
             return error(
                 Some(request.request_id),
                 ErrorCode::TranscriptAbsent,
@@ -217,7 +218,7 @@ pub async fn agent_start(herdr: &HerdrClient, request: AgentStart, transcripts: 
     let mut params = json!({"name": request.name, "kind": request.kind, "pane_id": request.pane_id});
     let mut args = Vec::new();
     // Codex 固定帶 --no-daemon(herdr 官方建議);續接時順序是 `codex --no-daemon resume <id>`。
-    if request.kind == "codex" {
+    if agent == Some(AgentKind::Codex) {
         args.push(json!("--no-daemon"));
     }
     if let Some(permission_mode) = request.permission_mode {
@@ -270,10 +271,10 @@ async fn wait_until_launched(herdr: &HerdrClient, name: &str, budget: Duration) 
 }
 
 /// 可以續接的 Agent 與安全的 session id;不行時 None。
-fn resume_kind(kind: &str, session: &str) -> Option<(ResumableAgentKind, String)> {
-    let kind = match kind {
-        "claude" => ResumableAgentKind::Claude,
-        "codex" => ResumableAgentKind::Codex,
+fn resume_kind(agent: Option<AgentKind>, session: &str) -> Option<(ResumableAgentKind, String)> {
+    let kind = match agent? {
+        AgentKind::Claude => ResumableAgentKind::Claude,
+        AgentKind::Codex => ResumableAgentKind::Codex,
         _ => return None,
     };
     session_history::is_safe_id(session).then(|| (kind, session.to_owned()))
@@ -315,20 +316,12 @@ fn has_control_characters(text: &str) -> bool {
 }
 
 /// 要續接的 session 在這台主機有對話紀錄(herdr 對不存在的 session 一樣回已啟動)。
-fn session_exists(environment: &TranscriptEnvironment, kind: &str, session: &str) -> bool {
-    match kind {
-        "claude" => session_history::exists(environment, ResumableAgentKind::Claude, session),
-        "codex" => session_history::exists(environment, ResumableAgentKind::Codex, session),
-        "agy" => session_history::antigravity_conversation_exists(environment, session),
+fn session_exists(environment: &TranscriptEnvironment, agent: Option<AgentKind>, session: &str) -> bool {
+    match agent {
+        Some(AgentKind::Claude) => session_history::exists(environment, ResumableAgentKind::Claude, session),
+        Some(AgentKind::Codex) => session_history::exists(environment, ResumableAgentKind::Codex, session),
+        Some(AgentKind::Antigravity) => session_history::antigravity_conversation_exists(environment, session),
         _ => false,
-    }
-}
-
-fn resumable_kind_name(kind: ResumableAgentKind) -> String {
-    match kind {
-        ResumableAgentKind::Claude => "claude".to_owned(),
-        ResumableAgentKind::Codex => "codex".to_owned(),
-        ResumableAgentKind::Unrecognized => String::new(),
     }
 }
 

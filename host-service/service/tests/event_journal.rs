@@ -78,7 +78,9 @@ impl Fixture {
     /// 已握手、已定位錄製 session 對話紀錄的連線與它的 welcome。
     async fn located_client(&self) -> (TestClient, Value) {
         let mut client = TestClient::connect(self.service.as_ref().unwrap()).await;
-        let welcome = client.request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1})).await;
+        let welcome = client
+            .request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1, "app_version": "0.56.0"}))
+            .await;
         assert_eq!(welcome["type"], "welcome", "{welcome}");
         let located = client
             .request(json!({"type": "transcript.locate", "request_id": "r1", "session": {"kind": "id", "value": CLAUDE_SESSION}, "header": false}))
@@ -267,7 +269,9 @@ async fn a_path_the_connection_did_not_locate_is_not_allowed() {
     let fixture = Fixture::start().await;
     fixture.write_transcript(&[user_line("u1", "第一句")]);
     let mut client = TestClient::connect(fixture.service.as_ref().unwrap()).await;
-    client.request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1})).await;
+    client
+        .request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1, "app_version": "0.56.0"}))
+        .await;
 
     let refused = read_journal(&mut client, &fixture.transcript_path(), None).await;
 
@@ -411,7 +415,9 @@ async fn a_read_only_device_cannot_change_retention_or_clear_the_journal() {
     let service = fixture.service.as_ref().unwrap();
     let read_only = service.pair_device("借出的 iPad", true);
     let mut client = TestClient::connect_with_token(service, Some(&read_only.device_token)).await;
-    client.request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1})).await;
+    client
+        .request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1, "app_version": "0.56.0"}))
+        .await;
 
     let retention = client
         .request(json!({"type": "journal.set_retention", "request_id": "w1", "retention": "off"}))
@@ -537,4 +543,110 @@ async fn tool_output_is_stored_only_as_a_bounded_excerpt() {
     assert!(tool_text.chars().count() <= 4_001, "{}", tool_text.chars().count());
     assert!(shell_part["stdout"].as_str().unwrap().chars().count() <= 4_001, "{shell_part}");
     assert_eq!(shell_part["isTruncated"], true, "{shell_part}");
+}
+
+/// 比對用的訊息摘要(角色、時間、第一段種類);id 含整行雜湊，日誌收的是剝掉圖片後的行，不拿來比。
+fn message_summary(message: &Value) -> String {
+    format!("{} {} {}", message["role"], message["date"], message["parts"][0]["type"])
+}
+
+/// `protocol/agent-transcript-cases.json` 裡這種解析器的第一個案例:(各行, 期望的訊息摘要，同 id 只取第一次)。
+fn agent_case(parser: &str) -> (Vec<String>, Vec<String>) {
+    let vectors: Value = serde_json::from_str(include_str!("../../../protocol/agent-transcript-cases.json")).unwrap();
+    let case = vectors["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["agent"] == parser && case["only"].is_null())
+        .unwrap_or_else(|| panic!("沒有 {parser} 的案例"));
+    let lines = case["lines"].as_array().unwrap().iter().map(|line| line.as_str().unwrap().to_owned()).collect();
+    let mut seen_ids: Vec<&str> = Vec::new();
+    let mut summaries = Vec::new();
+    for message in case["messages"].as_array().unwrap() {
+        let id = message["id"].as_str().unwrap();
+        if !seen_ids.contains(&id) {
+            seen_ids.push(id);
+            summaries.push(message_summary(message));
+        }
+    }
+    (lines, summaries)
+}
+
+/// 以只有一個 Agent 的 snapshot 定位 `transcript` 後讀日誌，回傳 message 事件的摘要。
+async fn journal_summaries_for(home: &Path, agent: &str, session_kind: &str, session_value: &str, transcript: &Path, lines: &[String]) -> Vec<String> {
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    std::fs::write(transcript, lines.iter().map(|line| format!("{line}\n")).collect::<String>()).unwrap();
+    let snapshot = json!({"id": "", "result": {"type": "session_snapshot", "snapshot": {
+        "workspaces": [{"workspace_id": "w1", "label": "demo"}],
+        "agents": [{"pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "w1:t1", "agent": agent, "agent_status": "idle",
+                    "cwd": "/Users/demo/Projects/demo",
+                    "agent_session": {"source": format!("herdr:{agent}"), "agent": agent, "kind": session_kind, "value": session_value}}]
+    }}});
+    let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson")), ("session.snapshot", snapshot)]).await;
+    let service = start_file_service(
+        herdr.socket.clone(),
+        FileServiceOptions {
+            transcripts: TranscriptEnvironment {
+                home: Some(home.to_owned()),
+                ..TranscriptEnvironment::default()
+            },
+            temporary_directory: None,
+            state_directory: None,
+        },
+    )
+    .await;
+    let mut client = TestClient::connect(&service).await;
+    client
+        .request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1, "app_version": "0.56.0"}))
+        .await;
+    let located = client
+        .request(json!({"type": "transcript.locate", "request_id": "r1", "session": {"kind": session_kind, "value": session_value}, "header": false}))
+        .await;
+    assert_eq!(located["path"], transcript.to_string_lossy().as_ref(), "{agent}:{located}");
+    let result = read_journal(&mut client, transcript, None).await;
+    result["events"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{agent}:{result}"))
+        .iter()
+        .filter(|event| event["kind"] == "message")
+        .map(|event| message_summary(&serde_json::from_str(event["message"].as_str().unwrap()).unwrap()))
+        .collect()
+}
+
+#[tokio::test]
+async fn each_agent_is_journaled_with_its_own_transcript_parser() {
+    const CODEX_SESSION: &str = "019a5b2c-0000-7000-8000-000000000042";
+    const GROK_SESSION: &str = "0000a0c0-0000-4000-8000-000000000001";
+    for (agent, parser) in [
+        ("codex", "codex"),
+        ("grok", "grok"),
+        ("agy", "antigravity"),
+        ("pi", "pi-journal"),
+        ("omp", "pi-journal"),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let (session_kind, session_value, transcript) = match agent {
+            "codex" => (
+                "id",
+                CODEX_SESSION.to_owned(),
+                home.path()
+                    .join(format!(".codex/sessions/2026/11/14/rollout-2026-11-14T09-00-00-{CODEX_SESSION}.jsonl")),
+            ),
+            "grok" => (
+                "id",
+                GROK_SESSION.to_owned(),
+                home.path().join(format!(".grok/sessions/demo/{GROK_SESSION}/updates.jsonl")),
+            ),
+            _ => {
+                let transcript = home.path().join(format!("{agent}/session.jsonl"));
+                ("path", transcript.to_string_lossy().into_owned(), transcript)
+            }
+        };
+        let (lines, expected) = agent_case(parser);
+
+        let journaled = journal_summaries_for(home.path(), agent, session_kind, &session_value, &transcript, &lines).await;
+
+        assert!(!expected.is_empty(), "{parser} 案例沒有訊息");
+        assert_eq!(journaled, expected, "{agent}");
+    }
 }

@@ -58,42 +58,62 @@ For AI agents:       https://raychiutw.github.io/purrdr/host-service/llms.txt
 /// 結束訊號之後最多再等這麼久讓 `spawn_blocking` 的工作收尾,之後直接結束程序。
 const BLOCKING_TASK_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 
-fn main() -> ExitCode {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
-    // app 經 SSH 執行的兩個子命令與 agy 的 status line 不進 tokio runtime:橋接結束時不能等卡在讀 stdin 的執行緒。
-    match arguments.split_first().map(|(command, rest)| (command.as_str(), rest)) {
-        Some(("bridge", rest)) => return host_bridge::run(rest, Platform::current(), &SocketEnvironment::from_process()),
-        Some(("antigravity-statusline", _)) => return antigravity_statusline::run_from_process(),
-        Some(("ssh-pair", rest)) => return ssh_pairing::run(rest, Platform::current(), &SocketEnvironment::from_process()),
-        _ => {}
-    }
-    purrdr_host_service::shutdown::run_with_grace(run(), BLOCKING_TASK_GRACE)
+/// 命令列要做的事;只在 `main` 解析一次。
+enum Subcommand {
+    Bridge,
+    AntigravityStatusline,
+    SshPair,
+    Help,
+    /// 只打別名 `purrdr`:人在問怎麼用。
+    AliasUsage,
+    Version,
+    Install(Result<InstallCommand, String>),
+    Management,
+    Service,
 }
 
-async fn run() -> ExitCode {
+impl Subcommand {
+    fn parse(arguments: &[String], invoked_as_alias: bool) -> Subcommand {
+        match arguments {
+            [command, ..] if command == "bridge" => Subcommand::Bridge,
+            [command, ..] if command == "antigravity-statusline" => Subcommand::AntigravityStatusline,
+            [command, ..] if command == "ssh-pair" => Subcommand::SshPair,
+            [command] if matches!(command.as_str(), "help" | "--help" | "-h") => Subcommand::Help,
+            // 自動啟動以完整名稱不帶參數啟動服務。
+            [] if invoked_as_alias => Subcommand::AliasUsage,
+            [flag] if matches!(flag.as_str(), "--version" | "-V") => Subcommand::Version,
+            [command, ..] if matches!(command.as_str(), "pair" | "devices" | "revoke" | "bypass-permissions") => Subcommand::Management,
+            _ => InstallCommand::parse(arguments).map_or(Subcommand::Service, Subcommand::Install),
+        }
+    }
+}
+
+fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    if matches!(arguments.as_slice(), [command] if command == "help" || command == "--help" || command == "-h") {
-        print!("{HELP}");
-        return ExitCode::SUCCESS;
-    }
-    // 自動啟動以完整名稱不帶參數啟動服務;只打別名 `purrdr` 時是人在問怎麼用。
-    if arguments.is_empty() && invoked_as_command_alias() {
-        eprint!("{HELP}");
-        return ExitCode::from(2);
-    }
-    if matches!(arguments.as_slice(), [flag] if flag == "--version" || flag == "-V") {
-        println!("purrdr-host-service {}", env!("CARGO_PKG_VERSION"));
-        return ExitCode::SUCCESS;
-    }
-    if let Some(command) = InstallCommand::parse(&arguments) {
-        return match command {
-            Ok(command) => install::run_command(command).await,
-            Err(message) => install::report_invalid_arguments(&arguments, &message),
-        };
-    }
-    match arguments.first().map(String::as_str) {
-        Some("pair" | "devices" | "revoke" | "bypass-permissions") => run_management(&arguments),
-        _ => purrdr_host_service::run_service(&arguments).await,
+    let rest = arguments.get(1..).unwrap_or_default();
+    // app 經 SSH 執行的兩個子命令與 agy 的 status line 不進 tokio runtime:橋接結束時不能等卡在讀 stdin 的執行緒。
+    match Subcommand::parse(&arguments, invoked_as_command_alias()) {
+        Subcommand::Bridge => host_bridge::run(rest, Platform::current(), &SocketEnvironment::from_process()),
+        Subcommand::AntigravityStatusline => antigravity_statusline::run_from_process(),
+        Subcommand::SshPair => ssh_pairing::run(rest, Platform::current(), &SocketEnvironment::from_process()),
+        Subcommand::Help => {
+            print!("{HELP}");
+            ExitCode::SUCCESS
+        }
+        Subcommand::AliasUsage => {
+            eprint!("{HELP}");
+            ExitCode::from(2)
+        }
+        Subcommand::Version => {
+            println!("purrdr-host-service {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
+        Subcommand::Management => purrdr_host_service::shutdown::run_with_grace(async { run_management(&arguments) }, BLOCKING_TASK_GRACE),
+        Subcommand::Install(Err(message)) => {
+            purrdr_host_service::shutdown::run_with_grace(async { install::report_invalid_arguments(&arguments, &message) }, BLOCKING_TASK_GRACE)
+        }
+        Subcommand::Install(Ok(command)) => purrdr_host_service::shutdown::run_with_grace(install::run_command(command), BLOCKING_TASK_GRACE),
+        Subcommand::Service => purrdr_host_service::shutdown::run_with_grace(purrdr_host_service::run_service(&arguments), BLOCKING_TASK_GRACE),
     }
 }
 

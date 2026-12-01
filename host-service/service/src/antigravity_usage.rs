@@ -16,8 +16,9 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::atomic_file::write_atomically;
 use crate::claude_usage::{
-    ClaudeUsageFailure, FileState, Journal, epoch_seconds, format_time, json_object, read_json_file, render_settings, write_atomically, write_unless_changed,
+    ClaudeUsageFailure, FileState, Journal, epoch_seconds, format_time, json_object, read_json_file, render_settings, write_unless_changed,
 };
 use crate::connection::error;
 use crate::protocol::{

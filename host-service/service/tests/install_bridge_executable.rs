@@ -38,6 +38,25 @@ fn install_reports_the_absolute_path_the_app_runs_over_ssh() {
 }
 
 #[test]
+fn windows_home_with_spaces_uses_the_8_3_short_path() {
+    let mut host = TestHost::new(InstallPlatform::Windows);
+    host.home = TempDirectory::new("home with space");
+    let executable = host.service_directory().join("bin").join(executable_names(InstallPlatform::Windows)[0]);
+    let short_path = std::path::PathBuf::from(r"C:\Users\HOMEWI~1\.purrdr\HOST-S~1\bin\PURRDR~1.EXE");
+    let mut system = without_tailscale_installed(&host);
+    system.short_paths.insert(executable, short_path.clone());
+    let mut installer = Installer::new(host.environment(), system);
+
+    let installed = install_without_prompting(&mut installer, &host.options_without_tailscale(PORT), true, |_| {}).unwrap();
+    let json = success_json(&installed);
+
+    assert_eq!(json["bridge_executable"], short_path.to_string_lossy().as_ref());
+    let config: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(host.service_directory().join("config.json")).unwrap()).unwrap();
+    assert_eq!(config["bridge_executable"], short_path.to_string_lossy().as_ref());
+    assert!(!json["warnings"].to_string().contains("contains spaces"), "{}", json["warnings"]);
+}
+
+#[test]
 fn home_with_spaces_has_no_bridge_executable_and_warns() {
     for platform in PLATFORMS {
         let mut host = TestHost::new(platform);

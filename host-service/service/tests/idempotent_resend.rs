@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use support::{FakeHerdr, FileServiceOptions, TestClient, TestHostService, recorded, start_file_service};
 
 fn hello() -> Value {
-    json!({"type": "hello", "request_id": "h1", "protocol_version": 1})
+    json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.56.0"})
 }
 
 fn prompt(request_id: &str, idempotency_key: Option<&str>) -> Value {

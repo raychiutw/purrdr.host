@@ -169,9 +169,22 @@ async fn status_reports_installed_and_latest_versions_and_auto_update() {
             "installed_version": INSTALLED,
             "latest_version": "0.5.1",
             "update_available": true,
-            "auto_update": true
+            "auto_update": true,
+            "agents_working": false
         })
     );
+}
+
+#[tokio::test]
+async fn status_reports_whether_an_agent_is_working_before_the_app_asks_to_update() {
+    let working = ManagedHost::start_with_herdr(herdr_with_snapshot(recorded("session.snapshot.ndjson"))).await;
+    let idle = ManagedHost::start_with_herdr(herdr_with_snapshot(snapshot_without_working_agents())).await;
+
+    let working_reply = working.client(false).await.request(status("s4")).await;
+    let idle_reply = idle.client(false).await.request(status("s5")).await;
+
+    assert_eq!(working_reply["agents_working"], true, "{working_reply}");
+    assert_eq!(idle_reply["agents_working"], false, "{idle_reply}");
 }
 
 #[tokio::test]

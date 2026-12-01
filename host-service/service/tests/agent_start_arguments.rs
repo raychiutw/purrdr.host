@@ -12,7 +12,7 @@ use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service, s
 use tempfile::TempDir;
 
 fn hello(request_id: &str) -> Value {
-    json!({"type": "hello", "request_id": request_id, "protocol_version": 1})
+    json!({"type": "hello", "request_id": request_id, "protocol_version": 1, "app_version": "0.56.0"})
 }
 
 async fn herdr() -> FakeHerdr {

@@ -247,6 +247,8 @@ pub struct FakeSystem {
     pub service_port: Option<u16>,
     /// 執行中的假主機服務。
     pub service_listener: Option<TcpListener>,
+    /// Windows 8.3 短路徑;沒列到的取不到。
+    pub short_paths: BTreeMap<PathBuf, PathBuf>,
 }
 
 /// 正式版的 Apple Team ID(更新只接受這個 Team 的 Developer ID 簽章)。
@@ -279,6 +281,7 @@ impl FakeSystem {
             deferred_removals: Vec::new(),
             service_port: None,
             service_listener: None,
+            short_paths: BTreeMap::new(),
         }
     }
 
@@ -568,6 +571,10 @@ fn failed(stderr: &str) -> CommandOutput {
 }
 
 impl HostSystem for FakeSystem {
+    fn short_path(&mut self, path: &Path) -> Option<PathBuf> {
+        self.short_paths.get(path).cloned()
+    }
+
     fn run(&mut self, program: &str, arguments: &[String]) -> std::io::Result<CommandOutput> {
         self.commands.push(format!("{program} {}", arguments.join(" ")));
         if program == "id" && arguments == ["-u"] {

@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use tokio::task::JoinHandle;
 
+use crate::agent_kind::AgentKind;
 use crate::connection::error;
 use crate::http::blocking;
 use crate::protocol::{
@@ -27,8 +28,8 @@ const CONTEXT_LOOKBACK_BYTES: u64 = 4 << 20;
 
 pub(crate) struct TranscriptSession {
     environment: TranscriptEnvironment,
-    /// 定位過的路徑與能算 context 的 Agent 種類。
-    located: HashMap<String, Option<ContextDialect>>,
+    /// 定位過的路徑與它的 Agent 種類。
+    located: HashMap<String, Option<AgentKind>>,
     /// 追蹤中的串流;連線結束(drop)時全部停止。
     streams: HashMap<String, JoinHandle<()>>,
     /// 每條追蹤串流各自的待送佇列。
@@ -64,7 +65,7 @@ impl TranscriptSession {
         let (Ok(from), Ok(limit)) = (u64::try_from(request.from), u64::try_from(request.limit)) else {
             return invalid(request.request_id, "from and limit must not be negative");
         };
-        let dialect = self.located.get(&request.path).copied().flatten();
+        let dialect = self.located.get(&request.path).copied().flatten().and_then(AgentKind::context_dialect);
         let path = PathBuf::from(&request.path);
         let reading = path.clone();
         let tail = blocking(move || {
@@ -113,7 +114,7 @@ impl TranscriptSession {
     /// 定位並取得大小;成功後這個路徑才可讀。
     pub async fn locate(&mut self, request_id: String, session: AgentSessionInfo, header: bool) -> ServerMessage {
         let environment = self.environment.clone();
-        let dialect = ContextDialect::of_agent(&session.agent);
+        let agent = AgentKind::from_herdr(&session.agent);
         let located = blocking(move || {
             let path = transcript::locate(&environment, &session)?;
             let size = transcript::probe(&path)?;
@@ -124,7 +125,7 @@ impl TranscriptSession {
         match located {
             Ok((path, size, header)) => {
                 let path = path.to_string_lossy().into_owned();
-                self.located.insert(path.clone(), dialect);
+                self.located.insert(path.clone(), agent);
                 ServerMessage::TranscriptLocateResult(TranscriptLocateResult {
                     request_id,
                     path,
@@ -171,16 +172,27 @@ impl TranscriptSession {
 
     /// 這條連線可讀的對話紀錄：定位過的，或其 session 資料夾 `subagents/` 底下的 `.jsonl`(subagent、workflow agent)。
     pub fn is_readable(&self, path: &str) -> bool {
-        if self.located.contains_key(path) {
-            return true;
+        self.located.contains_key(path) || self.located_parent(path).is_some()
+    }
+
+    /// 可讀的對話紀錄由哪種 Agent 寫的;subagent 對話紀錄跟定位過的主對話同種。
+    pub fn readable_agent(&self, path: &str) -> Option<AgentKind> {
+        match self.located.get(path) {
+            Some(agent) => *agent,
+            None => self.located_parent(path).and_then(|parent| self.located[parent]),
         }
+    }
+
+    /// `path` 在哪個定位過的對話紀錄的 `subagents/` 底下。
+    fn located_parent(&self, path: &str) -> Option<&String> {
         let requested = Path::new(path);
         let lexically_safe = path.ends_with(".jsonl") && !requested.components().any(|component| component == Component::ParentDir);
-        lexically_safe
-            && self
-                .located
-                .keys()
-                .any(|located| requested.starts_with(transcript_reads::subagents_folder(Path::new(located))))
+        if !lexically_safe {
+            return None;
+        }
+        self.located
+            .keys()
+            .find(|located| requested.starts_with(transcript_reads::subagents_folder(Path::new(located))))
     }
 
     /// 列表預覽;每個路徑都必須是這條連線可讀的。讀不到的不在結果裡。

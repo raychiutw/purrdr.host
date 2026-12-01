@@ -43,8 +43,8 @@ zip = { version = "9.7.3", default-features = false, features = ["deflate-flate2
 libc = "0.2.191"
 
 [target.'cfg(windows)'.dependencies]
-# 背景啟動程式前把自己的標準 handle 設成不可繼承(raychiutw/purrdr.host#35)。
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading"] }
+# 背景啟動程式前把自己的標準 handle 設成不可繼承(raychiutw/purrdr.host#35);橋接路徑取 8.3 短路徑。
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
 futures-util.workspace = true
