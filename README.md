@@ -36,6 +36,8 @@ irm https://github.com/raychiutw/purrdr.host/releases/latest/download/install.ps
 purrdr pair
 ```
 
+沒有 Tailscale、只用 SSH 連線時，安裝加上 `--no-tailscale`(或環境變數 `PURRDR_TAILSCALE=0`,例如 `curl … | PURRDR_TAILSCALE=0 sh`)。
+
 完整說明：https://raychiutw.github.io/purrdr/host-service/ · 安裝參數總表：https://raychiutw.github.io/purrdr/host-service/#install-options
 
 ## English
@@ -71,5 +73,7 @@ Then open a new terminal, run the command below, and scan the QR code with the a
 ```sh
 purrdr pair
 ```
+
+Without Tailscale (SSH only), install with `--no-tailscale` (or the environment variable `PURRDR_TAILSCALE=0`, e.g. `curl … | PURRDR_TAILSCALE=0 sh`).
 
 Full guide: https://raychiutw.github.io/purrdr/host-service/ · All install options: https://raychiutw.github.io/purrdr/host-service/#install-options
