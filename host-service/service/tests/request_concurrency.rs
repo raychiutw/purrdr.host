@@ -53,6 +53,91 @@ async fn other_requests_do_not_wait_while_herdr_takes_four_seconds() {
     assert_agents_list_does_not_wait_for_slow_herdr(Duration::from_secs(4)).await;
 }
 
+fn send_text(request_id: &str, pane_id: &str) -> Value {
+    json!({"type": "pane.send_text", "request_id": request_id, "pane_id": pane_id, "text": "make test"})
+}
+
+fn send_enter(request_id: &str, pane_id: &str) -> Value {
+    json!({"type": "pane.send_keys", "request_id": request_id, "pane_id": pane_id, "keys": ["enter"]})
+}
+
+/// `pane.send_text` 慢 1 秒、`pane.send_keys` 立刻回的 herdr。
+async fn herdr_with_slow_text() -> FakeHerdr {
+    FakeHerdr::start_delayed(vec![
+        ("ping", recorded("ping.ndjson"), Duration::ZERO),
+        ("pane.send_text", recorded("pane.send_keys.ndjson"), Duration::from_secs(1)),
+        ("pane.send_keys", recorded("pane.send_keys.ndjson"), Duration::ZERO),
+    ])
+    .await
+}
+
+/// 收到的回應依序列出 request_id。
+async fn reply_order(client: &mut TestClient, count: usize) -> Vec<String> {
+    let mut request_ids = Vec::new();
+    for _ in 0..count {
+        request_ids.push(client.receive().await["request_id"].as_str().unwrap_or_default().to_owned());
+    }
+    request_ids
+}
+
+#[tokio::test]
+async fn keys_for_a_pane_wait_for_its_earlier_write_while_other_panes_do_not() {
+    let herdr = herdr_with_slow_text().await;
+    let service = start_service(herdr.socket.clone()).await;
+    let mut client = TestClient::connect(&service).await;
+    client.request(hello()).await;
+
+    client.send(send_text("text-p1", "w1:p1")).await;
+    client.send(send_enter("enter-p1", "w1:p1")).await;
+    client.send(send_enter("enter-p2", "w1:p2")).await;
+
+    assert_eq!(reply_order(&mut client, 3).await, ["enter-p2", "text-p1", "enter-p1"]);
+}
+
+#[tokio::test]
+async fn keys_from_another_device_are_not_inserted_into_a_write_in_progress() {
+    let herdr = herdr_with_slow_text().await;
+    let service = start_service(herdr.socket.clone()).await;
+    let mut typing = TestClient::connect(&service).await;
+    typing.request(hello()).await;
+    let other_device = service.pair_device("另一支手機", false);
+    let mut interrupting = TestClient::connect_with_token(&service, Some(&other_device.device_token)).await;
+    interrupting.request(hello()).await;
+
+    typing.send(send_text("text-p1", "w1:p1")).await;
+    herdr.wait_until(|herdr| herdr.methods().contains(&"pane.send_text".to_owned())).await;
+    interrupting.send(send_enter("enter-p1", "w1:p1")).await;
+    interrupting.receive().await;
+
+    let methods: Vec<String> = herdr.methods().into_iter().filter(|method| method.starts_with("pane.")).collect();
+    assert_eq!(methods, ["pane.send_text", "pane.send_keys"]);
+    assert_eq!(typing.receive_within(Duration::from_millis(100)).await["request_id"], "text-p1", "Enter 插進還沒完成的文字");
+}
+
+#[tokio::test]
+async fn heavy_reads_on_one_connection_run_at_most_two_at_a_time() {
+    let herdr = FakeHerdr::start_delayed(vec![
+        ("ping", recorded("ping.ndjson"), Duration::ZERO),
+        ("session.snapshot", recorded("session.snapshot.ndjson"), Duration::from_secs(1)),
+    ])
+    .await;
+    let service = start_service(herdr.socket.clone()).await;
+    let mut client = TestClient::connect(&service).await;
+    client.request(hello()).await;
+
+    for index in 0..5 {
+        client
+            .send(json!({"type": "git.status", "request_id": format!("g{index}"), "cwd": "/not/an/agent/cwd"}))
+            .await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let reading_at_once = herdr.methods().iter().filter(|method| *method == "session.snapshot").count();
+    let replies = reply_order(&mut client, 5).await;
+
+    assert_eq!(reading_at_once, 2, "同時進行的重讀取");
+    assert_eq!(replies.len(), 5, "超過上限的重讀取也都會回應");
+}
+
 #[tokio::test]
 async fn pipelined_upload_chunks_are_stored_in_the_order_they_were_sent() {
     let home = tempfile::tempdir_in(support::test_files_directory()).unwrap();
