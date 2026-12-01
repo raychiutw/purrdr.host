@@ -11,15 +11,16 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use purrdr_host_service::transcript::TranscriptEnvironment;
 use serde_json::{Value, json};
 use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service_with_transcripts};
 use tempfile::TempDir;
 
 const SETTINGS: &str = ".gemini/antigravity-cli/settings.json";
+// 安裝包裝只在 macOS／Linux(Windows 回 antigravity_unsupported)。
+#[cfg(unix)]
 const WRAPPER_COMMAND: &str = "~/.purrdr/host-service/bin/purrdr-host-service antigravity-statusline";
+#[cfg(unix)]
 const OLD_WRAPPER_COMMAND: &str = "~/.purrdr/antigravity-usage/statusline.sh";
 
 fn now() -> u64 {
@@ -205,6 +206,7 @@ impl Harness {
         self.send(json!({"type": "antigravity_usage.install", "request_id": "i1"})).await
     }
 
+    #[cfg(unix)]
     async fn remove(&self) -> Value {
         self.send(json!({"type": "antigravity_usage.remove", "request_id": "x1"})).await
     }
@@ -227,6 +229,7 @@ impl Harness {
         std::fs::read_to_string(self.path(relative)).ok()
     }
 
+    #[cfg(unix)]
     fn settings(&self) -> Value {
         serde_json::from_str(&self.read(SETTINGS).expect("settings.json 存在")).unwrap()
     }
@@ -237,7 +240,11 @@ fn state(kind: &str, request_id: &str, wrapper_active: bool, antigravity_found: 
 }
 
 /// app(Swift `JSONEncoder`)寫的舊安裝紀錄:`/` 跳脫成 `\/`。
+#[cfg(unix)]
 fn app_journal(original: Option<&str>, installed: &str) -> String {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+
     let mut entry = json!({"path": SETTINGS, "installed": STANDARD.encode(installed)});
     if let Some(original) = original {
         entry["original"] = json!(STANDARD.encode(original));
@@ -463,8 +470,10 @@ async fn remove_keeps_a_status_line_the_user_replaced_after_installing() {
 
 // MARK: - 接手舊腳本
 
+#[cfg(unix)]
 const OLD_ORIGINAL: &str = "{\n  \"statusLine\": { \"type\": \"command\", \"command\": \"~/old/line.sh\" }\n}\n";
 
+#[cfg(unix)]
 fn old_installed_settings() -> String {
     format!("{{\n  \"statusLine\" : {{\n    \"command\" : \"{OLD_WRAPPER_COMMAND}\",\n    \"enabled\" : true,\n    \"type\" : \"command\"\n  }}\n}}\n")
 }
