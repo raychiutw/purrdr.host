@@ -115,6 +115,29 @@ async fn bridge_exits_as_soon_as_the_app_closes_its_end() {
 }
 
 #[tokio::test]
+async fn bridge_exits_when_the_app_closes_even_if_the_other_side_stays_open() {
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = silent.local_addr().unwrap().port().to_string();
+    let (held_connection, accepted) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let (connection, _) = silent.accept().await.unwrap();
+        let _ = held_connection.send(connection);
+    });
+    let mut bridge = tokio::process::Command::new(env!("CARGO_BIN_EXE_purrdr-host-service"))
+        .args(["bridge", "--port", &port])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let _connection_kept_open = accepted.await.unwrap();
+
+    drop(bridge.stdin.take());
+
+    assert_eq!(exit_code_within(&mut bridge, Duration::from_secs(3)).await, Some(0));
+}
+
+#[tokio::test]
 async fn bridge_reports_clearly_when_the_host_service_is_not_running() {
     let port = unused_port().to_string();
     let bridge = tokio::process::Command::new(env!("CARGO_BIN_EXE_purrdr-host-service"))
