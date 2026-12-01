@@ -4,12 +4,18 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::push_delivery;
 use crate::push_plugin::PairingCredentials;
 use crate::update::UpdateEvent;
 
 /// 送一則推播;回 HTTP 狀態碼，連不上時回錯誤。
 pub trait PushTransport: Send {
     fn post_json(&mut self, endpoint: &str, body: &str) -> Result<u16, String>;
+
+    /// 送一則推播，回狀態碼與回應本文;沒有本文的 transport 回空字串。
+    fn post_json_with_reply(&mut self, endpoint: &str, body: &str) -> Result<(u16, String), String> {
+        self.post_json(endpoint, body).map(|status| (status, String::new()))
+    }
 }
 
 /// 以 HTTP 送(正式)。
@@ -35,9 +41,13 @@ impl Default for HttpPushTransport {
 /// 測試通知讀回應本文的上限(後台的錯誤本文很短)。
 const MAXIMUM_REPLY_BYTES: u64 = 4096;
 
-impl HttpPushTransport {
-    /// 送一則推播，回狀態碼與本文(最多 `MAXIMUM_REPLY_BYTES`,讀不了是空字串);連不上時回錯誤。
-    pub(crate) fn post_json_with_reply(&mut self, endpoint: &str, body: &str) -> Result<(u16, String), String> {
+impl PushTransport for HttpPushTransport {
+    fn post_json(&mut self, endpoint: &str, body: &str) -> Result<u16, String> {
+        self.post_json_with_reply(endpoint, body).map(|(status, _)| status)
+    }
+
+    /// 回狀態碼與本文(最多 `MAXIMUM_REPLY_BYTES`,讀不了是空字串);連不上時回錯誤。
+    fn post_json_with_reply(&mut self, endpoint: &str, body: &str) -> Result<(u16, String), String> {
         let mut response = self
             .agent
             .post(endpoint)
@@ -55,19 +65,10 @@ impl HttpPushTransport {
     }
 }
 
-impl PushTransport for HttpPushTransport {
-    fn post_json(&mut self, endpoint: &str, body: &str) -> Result<u16, String> {
-        self.post_json_with_reply(endpoint, body).map(|(status, _)| status)
-    }
-}
-
 /// 送過的事件紀錄(狀態資料夾裡)。
 const SENT_RECORD: &str = "update-push.json";
 /// 紀錄只留最近幾個事件。
 const MAXIMUM_SENT_EVENTS: usize = 20;
-/// 後台：這支裝置的配對已撤銷。
-const REVOKED: u16 = 410;
-
 /// 某個家目錄的推播配對。
 pub struct UpdateEventPush<'transport> {
     purrdr_directory: PathBuf,
@@ -99,13 +100,9 @@ impl<'transport> UpdateEventPush<'transport> {
             if already_sent.contains(&device) {
                 continue;
             }
-            let body = serde_json::json!({
-                "key": pairing.key,
-                "event": event.name(),
-                "version": event.version().to_string(),
-            });
-            match self.transport.post_json(&pairing.endpoint, &body.to_string()) {
-                Ok(REVOKED) => pairing.remove_if_unchanged(),
+            let body = serde_json::json!({"event": event.name(), "version": event.version().to_string()});
+            match push_delivery::deliver(self.transport, &pairing, body, push_delivery::EVENT_TTL) {
+                Ok((push_delivery::REVOKED, _)) => {}
                 Ok(_) => delivered.push(device),
                 Err(_) => {}
             }

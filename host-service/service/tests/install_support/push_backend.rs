@@ -18,6 +18,8 @@ pub struct FakePushBackend {
     received: Received,
     status_by_key: StatusByKey,
     stopped: Arc<AtomicBool>,
+    legacy: Arc<AtomicBool>,
+    rejected: Received,
 }
 
 impl FakePushBackend {
@@ -27,14 +29,22 @@ impl FakePushBackend {
         let received: Received = Arc::default();
         let status_by_key: StatusByKey = Arc::default();
         let stopped = Arc::new(AtomicBool::new(false));
-        let (thread_received, thread_status, thread_stopped) = (received.clone(), status_by_key.clone(), stopped.clone());
+        let legacy = Arc::new(AtomicBool::new(false));
+        let rejected: Received = Arc::default();
+        let thread_context = Context {
+            received: received.clone(),
+            status_by_key: status_by_key.clone(),
+            legacy: legacy.clone(),
+            rejected: rejected.clone(),
+        };
+        let thread_stopped = stopped.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 if thread_stopped.load(Ordering::SeqCst) {
                     break;
                 }
                 if let Ok(stream) = stream {
-                    respond(stream, &thread_received, &thread_status);
+                    respond(stream, &thread_context);
                 }
             }
         });
@@ -43,7 +53,19 @@ impl FakePushBackend {
             received,
             status_by_key,
             stopped,
+            legacy,
+            rejected,
         }
+    }
+
+    /// 模擬舊後台:不認得 `expiresAt`(未知欄位)，帶它的請求回 400 `invalid_request`，不算收到。
+    pub fn reject_expires_at(&self) {
+        self.legacy.store(true, Ordering::SeqCst);
+    }
+
+    /// 被舊後台模式擋下(400)的請求本文。
+    pub fn rejected_bodies(&self) -> Vec<Value> {
+        self.rejected.lock().unwrap().iter().map(|(_, body)| body.clone()).collect()
     }
 
     /// 配對檔的 `endpoint=`。
@@ -61,14 +83,32 @@ impl FakePushBackend {
         self.status_by_key.lock().unwrap().insert(key.to_owned(), (status, Some(body.to_owned())));
     }
 
-    /// 收到的請求(路徑、JSON 本文)。
+    /// 收到的請求(路徑、JSON 本文;本文不含 `expiresAt`,到期時間用 `bodies_with_expiry` 看)。
     pub fn received(&self) -> Vec<(String, Value)> {
+        self.received_with_expiry()
+            .into_iter()
+            .map(|(path, mut body)| {
+                if let Some(fields) = body.as_object_mut() {
+                    fields.remove("expiresAt");
+                }
+                (path, body)
+            })
+            .collect()
+    }
+
+    /// 收到的請求(含 `expiresAt`)。
+    pub fn received_with_expiry(&self) -> Vec<(String, Value)> {
         self.received.lock().unwrap().clone()
     }
 
-    /// 收到的本文。
+    /// 收到的本文(不含 `expiresAt`)。
     pub fn bodies(&self) -> Vec<Value> {
         self.received().into_iter().map(|(_, body)| body).collect()
+    }
+
+    /// 收到的本文(含 `expiresAt`)。
+    pub fn bodies_with_expiry(&self) -> Vec<Value> {
+        self.received_with_expiry().into_iter().map(|(_, body)| body).collect()
     }
 }
 
@@ -79,7 +119,15 @@ impl Drop for FakePushBackend {
     }
 }
 
-fn respond(mut stream: TcpStream, received: &Received, status_by_key: &StatusByKey) {
+struct Context {
+    received: Received,
+    status_by_key: StatusByKey,
+    legacy: Arc<AtomicBool>,
+    rejected: Received,
+}
+
+fn respond(mut stream: TcpStream, context: &Context) {
+    let (received, status_by_key) = (&context.received, &context.status_by_key);
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut request_line = String::new();
     if reader.read_line(&mut request_line).is_err() || request_line.is_empty() {
@@ -108,6 +156,27 @@ fn respond(mut stream: TcpStream, received: &Received, status_by_key: &StatusByK
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             response_body.len()
         );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(response_body.as_bytes());
+        return;
+    }
+    if context.legacy.load(Ordering::SeqCst) && json.get("expiresAt").is_some() {
+        let response_body = r#"{"error":{"code":"invalid_request","message":"Unknown field: expiresAt."}}"#;
+        let head = format!(
+            "HTTP/1.1 400 X
+
+Content-Type: application/json
+
+Content-Length: {}
+
+Connection: close
+
+
+
+",
+            response_body.len()
+        );
+        context.rejected.lock().unwrap().push((path, json));
         let _ = stream.write_all(head.as_bytes());
         let _ = stream.write_all(response_body.as_bytes());
         return;
