@@ -158,6 +158,17 @@ fn app_journal(original: Option<&str>, installed: &str) -> String {
     json!({"version": 1, "entries": [entry]}).to_string().replace('/', "\\/")
 }
 
+/// 新格式安裝紀錄(purrdr.ios#790):沒有 `installed`,只有安裝後內容的 SHA-256(小寫 hex)`installedDigest`。
+fn digest_journal(original: Option<&str>, installed: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest: String = Sha256::digest(installed.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
+    let mut entry = json!({"path": ".claude/settings.json", "installedDigest": digest});
+    if let Some(original) = original {
+        entry["original"] = json!(encoded(original));
+    }
+    json!({"version": 1, "entries": [entry]}).to_string().replace('/', "\\/")
+}
+
 // MARK: - 安裝
 
 #[tokio::test]
@@ -969,4 +980,96 @@ async fn session_context_never_follows_symlinks_out_of_the_folder() {
         .await;
 
     assert_eq!(named["sessions"], json!([]), "{named}");
+}
+
+// MARK: - 只存雜湊的新格式安裝紀錄(purrdr.ios#789、#790)
+
+#[tokio::test]
+async fn remove_restores_a_digest_only_journal_when_settings_are_unchanged() {
+    let harness = Harness::start().await;
+    let original = "{\n  \"statusLine\": { \"type\": \"command\", \"command\": \"~/old/line.sh\" },\n  \"theme\": \"dark\"\n}\n";
+    let installed = harness.app_installed_settings("  \"theme\" : \"dark\",\n");
+    harness.write(".claude/settings.json", &installed);
+    harness.write(".purrdr/claude-usage/journal.json", &digest_journal(Some(original), &installed));
+
+    let reply = harness.remove().await;
+
+    assert_eq!(reply, state("claude_usage.remove.result", "x1", false, false, true), "{reply}");
+    assert_eq!(harness.read(".claude/settings.json").as_deref(), Some(original), "byte 相同地換回");
+    assert!(!harness.exists(".purrdr/claude-usage"));
+}
+
+#[tokio::test]
+async fn remove_merges_a_digest_only_journal_the_user_edited_afterwards() {
+    let harness = Harness::start().await;
+    let original = "{\"statusLine\":{\"type\":\"command\",\"command\":\"~/old/line.sh\"}}";
+    let installed = harness.app_installed_settings("");
+    harness.write(".claude/settings.json", &harness.app_installed_settings("  \"model\" : \"opus\",\n"));
+    harness.write(".purrdr/claude-usage/journal.json", &digest_journal(Some(original), &installed));
+
+    harness.remove().await;
+
+    assert_eq!(
+        harness.settings(),
+        json!({"statusLine": {"type": "command", "command": "~/old/line.sh"}, "model": "opus"})
+    );
+    assert!(!harness.exists(".purrdr/claude-usage"));
+}
+
+#[tokio::test]
+async fn remove_deletes_settings_created_by_a_digest_only_journal() {
+    let harness = Harness::start().await;
+    let installed = harness.app_installed_settings("");
+    harness.write(".claude/settings.json", &installed);
+    harness.write(".purrdr/claude-usage/journal.json", &digest_journal(None, &installed));
+
+    harness.remove().await;
+
+    assert!(!harness.exists(".claude/settings.json"));
+    assert!(!harness.exists(".purrdr/claude-usage"));
+}
+
+#[tokio::test]
+async fn content_wins_when_a_journal_has_both_installed_and_digest() {
+    let harness = Harness::start().await;
+    let original = "{\"theme\":\"dark\"}";
+    let installed = harness.app_installed_settings("");
+    harness.write(".claude/settings.json", &installed);
+    // 雜湊是錯的,但有 installed 內容就以內容為準。
+    let journal = json!({"version": 1, "entries": [{
+        "path": ".claude/settings.json", "installed": encoded(&installed),
+        "installedDigest": "0".repeat(64), "original": encoded(original),
+    }]})
+    .to_string();
+    harness.write(".purrdr/claude-usage/journal.json", &journal);
+
+    harness.remove().await;
+
+    assert_eq!(harness.read(".claude/settings.json").as_deref(), Some(original));
+}
+
+#[tokio::test]
+async fn reinstall_keeps_the_digest_only_entries_of_other_paths_readable_and_still_writes_installed() {
+    let harness = Harness::start().await;
+    harness.write(".claude/settings.json", "{}");
+
+    harness.install().await;
+
+    // 主機服務自己寫的紀錄維持舊格式(有 installed),舊版 app 才讀得懂。
+    let entry = &harness.journal()["entries"][0];
+    assert_eq!(entry["installed"], encoded(&harness.read(".claude/settings.json").unwrap()));
+    assert!(entry.get("installedDigest").is_none(), "{entry}");
+}
+
+#[tokio::test]
+async fn a_journal_entry_with_neither_installed_nor_digest_is_unreadable_and_kept() {
+    let harness = Harness::start().await;
+    harness.write(".claude/settings.json", "{}");
+    let journal = json!({"version": 1, "entries": [{"path": ".claude/settings.json"}]}).to_string();
+    harness.write(".purrdr/claude-usage/journal.json", &journal);
+
+    let reply = harness.remove().await;
+
+    assert_eq!(reply["type"], "error", "{reply}");
+    assert_eq!(harness.read(".purrdr/claude-usage/journal.json").as_deref(), Some(journal.as_str()));
 }

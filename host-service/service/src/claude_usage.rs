@@ -3,8 +3,11 @@
 //! 安裝與還原 Claude Code 的 status line 包裝:與 app 經 SSH 的 `ClaudePlanUsageHost`／`ReversibleHostWrite`
 //! (purrdr.ios,ADR-0002)同一套規則與檔案,所以兩條路徑可以互相關閉:
 //! - 包裝腳本與原本的指令放在 `~/.purrdr/claude-usage/`(`statusline.sh`／`statusline.ps1`、`original-command`);
-//! - `journal.json` 是 app 的 `HostWriteJournal`(`version`、`entries[{path, original, installed}]`、
+//! - `journal.json` 是 app 的 `HostWriteJournal`(`version`、`entries[{path, original, installed, installedDigest}]`、
 //!   `createdDirectories`;`original`／`installed` 是標準 base64,`path` 相對家目錄);
+//!   `installed`(安裝後完整內容)與 `installedDigest`(安裝後內容的 SHA-256,小寫 hex,purrdr.ios#789／#790)
+//!   至少有一個,兩者都在時以內容為準。主機服務只「讀」只有雜湊的新格式,自己寫的紀錄仍含 `installed`,
+//!   因為舊版 app 還原時要求 `installed`;
 //! - 還原時設定檔仍是安裝寫入的樣子 → 換回安裝前的 bytes,否則只撤掉 `statusLine` 的修改(merge)。
 //!
 //! 讀取:`usage.json`(整台主機的方案用量)與 `sessions/<session_id>.json`(每個 session 的 context),
@@ -19,6 +22,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::connection::error;
 use crate::protocol::{
@@ -93,24 +97,30 @@ fn journal_version() -> i64 {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct JournalEntry {
-    #[serde(with = "base64_bytes")]
-    installed: Vec<u8>,
+    /// 安裝後的完整內容;新格式的紀錄可省略,改以 `installed_digest` 比對。
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "optional_base64_bytes")]
+    installed: Option<Vec<u8>>,
+    /// 安裝後內容的 SHA-256(小寫 hex)。序列化順序在 `installed` 之後(sortedKeys)。
+    #[serde(default, rename = "installedDigest", skip_serializing_if = "Option::is_none")]
+    installed_digest: Option<String>,
     /// 安裝前的內容;沒有表示原本不存在。
     #[serde(default, skip_serializing_if = "Option::is_none", with = "optional_base64_bytes")]
     original: Option<Vec<u8>>,
     path: String,
 }
 
-mod base64_bytes {
-    use super::*;
-
-    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&STANDARD.encode(bytes))
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        STANDARD.decode(text).map_err(serde::de::Error::custom)
+impl JournalEntry {
+    /// 目前的檔案內容是否就是安裝寫入的樣子:有 `installed` 以內容比對,否則以 SHA-256 比對。
+    /// 兩者都沒有的紀錄讀取時就已拒絕(`read_journal`)。
+    fn matches_installed(&self, current: &[u8]) -> bool {
+        match (&self.installed, &self.installed_digest) {
+            (Some(installed), _) => installed == current,
+            (None, Some(digest)) => {
+                let actual: String = Sha256::digest(current).iter().map(|byte| format!("{byte:02x}")).collect();
+                actual.eq_ignore_ascii_case(digest)
+            }
+            (None, None) => false,
+        }
     }
 }
 
@@ -343,9 +353,17 @@ impl ClaudeUsage {
     fn read_journal(&self) -> Result<Option<Journal>, ClaudeUsageFailure> {
         let path = self.directory()?.join("journal.json");
         match FileState::read(&path) {
-            FileState::File(bytes) => serde_json::from_slice(&bytes)
+            FileState::File(bytes) => serde_json::from_slice::<Journal>(&bytes)
+                .ok()
+                // 每個項目至少要有安裝後的內容或它的雜湊,否則還原時沒有依據判斷使用者是否改過。
+                .filter(|journal| {
+                    journal
+                        .entries
+                        .iter()
+                        .all(|entry| entry.installed.is_some() || entry.installed_digest.is_some())
+                })
                 .map(Some)
-                .map_err(|_| ClaudeUsageFailure::WriteFailed("the install journal is unreadable".to_owned())),
+                .ok_or_else(|| ClaudeUsageFailure::WriteFailed("the install journal is unreadable".to_owned())),
             FileState::Unusable => Err(ClaudeUsageFailure::WriteFailed("the install journal is unreadable".to_owned())),
             FileState::Missing | FileState::MissingDirectory => Ok(None),
         }
@@ -416,7 +434,8 @@ impl ClaudeUsage {
             .map(|journal| journal.entries.iter().filter(|entry| entry.path != key).cloned().collect())
             .unwrap_or_default();
         entries.push(JournalEntry {
-            installed: installed.clone(),
+            installed: Some(installed.clone()),
+            installed_digest: None,
             original,
             path: key,
         });
@@ -466,7 +485,7 @@ impl ClaudeUsage {
                     ));
                 }
             };
-            let target = if *current == entry.installed {
+            let target = if entry.matches_installed(current) {
                 entry.original.clone()
             } else {
                 Some(merge(current, entry.original.as_deref())?)
