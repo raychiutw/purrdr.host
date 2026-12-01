@@ -295,7 +295,7 @@ fn assistant_block(block: &Map<String, Value>) -> Option<TranscriptPart> {
 }
 
 fn unrecognized(block: &Map<String, Value>) -> TranscriptPart {
-    let raw = serde_json::to_string(block).unwrap_or_default();
+    let raw = serde_json::to_string(&sorted_keys(&Value::Object(block.clone()))).unwrap_or_default();
     TranscriptPart::Unrecognized {
         raw: truncated(&raw, TOOL_RESULT_LIMIT),
     }
@@ -330,7 +330,20 @@ fn flatten(value: &Value) -> String {
         Value::String(text) => text.clone(),
         Value::Number(number) => number.to_string(),
         Value::Bool(flag) => if *flag { "1" } else { "0" }.to_owned(),
-        other => serde_json::to_string(other).unwrap_or_default().replace('/', "\\/"),
+        other => serde_json::to_string(&sorted_keys(other)).unwrap_or_default().replace('/', "\\/"),
+    }
+}
+
+/// 物件的鍵逐層排序;workspace 其他 crate 開了 serde_json 的 `preserve_order`,不能靠 `Map` 本身的順序。
+fn sorted_keys(value: &Value) -> Value {
+    match value {
+        Value::Object(object) => {
+            let mut entries: Vec<(&String, &Value)> = object.iter().collect();
+            entries.sort_by_key(|&(key, _)| key);
+            Value::Object(entries.into_iter().map(|(key, item)| (key.clone(), sorted_keys(item))).collect())
+        }
+        Value::Array(items) => Value::Array(items.iter().map(sorted_keys).collect()),
+        other => other.clone(),
     }
 }
 
