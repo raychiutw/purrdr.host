@@ -725,6 +725,9 @@ pub struct TranscriptFollowResult {
     /// records 第一行的位置(byte)。
     pub start: i64,
     pub records: Vec<TranscriptRecord>,
+    /// 到 size 為止最後一則回覆的 context 用量(raychiutw/purrdr.host#143,0.56.0 起);只往回看檔尾有限的範圍，找不到、不是主對話紀錄(如 subagent)或 Agent 不支援時沒有這欄。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<TranscriptContext>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<TranscriptStreamEnd>,
 }
@@ -737,8 +740,21 @@ pub struct TranscriptUpdate {
     /// records 第一行的位置(byte)。
     pub start: i64,
     pub records: Vec<TranscriptRecord>,
+    /// records 裡最後一則回覆的 context 用量(raychiutw/purrdr.host#143,0.56.0 起);records 沒有帶 token 數的回覆時沒有這欄。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<TranscriptContext>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<TranscriptStreamEnd>,
+}
+
+/// 一則回覆後的 context 用量(raychiutw/purrdr.host#143,ADR-0023),由主機服務從對話紀錄算出，不依賴 status line。Claude:主對話(非 sidechain、非 <synthetic>、非 API 錯誤)assistant 行的 input + cache 寫入 + cache 讀取 + output;Codex:token_count 的 last_token_usage.total_tokens,上限是同一筆的 model_context_window;Antigravity:PLANNER_RESPONSE 的 input_tokens + cache_read_tokens + output_tokens。Claude 與 Antigravity 的上限查主機服務內嵌的模型目錄(protocol/model-catalog.json)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TranscriptContext {
+    /// 已用 token 數。
+    pub tokens: i64,
+    /// context 上限(token 數);查不到，或同一模型有 200k 與 1M 兩種而 token 數分不出來時沒有這欄(不猜)。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i64>,
 }
 
 /// 主機服務停止追蹤的原因:shrank 檔案變小(換新)、replaced 檔案被換成同長或更長的新檔(游標前的內容變了)、absent 檔案不見了、unreadable 讀不到。too_far_behind 只有 #173 之前的主機服務會送(落後超過 limit;現在改為分段送出),app 仍要能接受。
