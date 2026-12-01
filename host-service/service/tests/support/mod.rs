@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use futures_util::{SinkExt, StreamExt};
 use purrdr_host_service::agent_observer::ObserverOptions;
+use purrdr_host_service::claude_cli::ClaudeCli;
 use purrdr_host_service::codex_usage::CodexCli;
 use purrdr_host_service::device_store::{DeviceStore, IssuedDevice};
 use purrdr_host_service::herdr_cli::HerdrCli;
@@ -529,13 +530,13 @@ pub async fn start_file_service(herdr_socket: HerdrSocket, options: FileServiceO
         options.state_directory,
         None,
         None,
-        CodexCli::search(),
+        UsageClis::none(),
     )
     .await
 }
 
 async fn start_service_with(herdr_socket: HerdrSocket, herdr_cli: HerdrCli, heartbeat: Heartbeat, transcripts: TranscriptEnvironment) -> TestHostService {
-    start_service_with_options(herdr_socket, herdr_cli, heartbeat, transcripts, None, None, None, None, CodexCli::search()).await
+    start_service_with_options(herdr_socket, herdr_cli, heartbeat, transcripts, None, None, None, None, UsageClis::none()).await
 }
 
 /// 從 app 管理主機服務的測試：指定安裝位置(暫存家目錄加假系統);None 代表不是安裝好的那份。
@@ -549,7 +550,7 @@ pub async fn start_service_with_management(herdr_socket: HerdrSocket, service_ma
         None,
         service_management,
         None,
-        CodexCli::search(),
+        UsageClis::none(),
     )
     .await
 }
@@ -565,9 +566,49 @@ pub async fn start_service_with_codex_cli(herdr_socket: HerdrSocket, codex_cli: 
         None,
         None,
         None,
-        codex_cli,
+        UsageClis {
+            codex: codex_cli,
+            ..UsageClis::none()
+        },
     )
     .await
+}
+
+/// Claude 方案用量的測試：指定 claude 執行檔(假的 claude)與家目錄。
+pub async fn start_service_with_claude_cli(herdr_socket: HerdrSocket, home: PathBuf, claude_cli: ClaudeCli) -> TestHostService {
+    start_service_with_options(
+        herdr_socket,
+        HerdrCli::search(None),
+        Heartbeat::default(),
+        TranscriptEnvironment {
+            home: Some(home),
+            ..TranscriptEnvironment::default()
+        },
+        None,
+        None,
+        None,
+        None,
+        UsageClis {
+            claude: claude_cli,
+            ..UsageClis::none()
+        },
+    )
+    .await
+}
+
+/// 方案用量執行的 claude 與 codex。測試預設都是不存在的程式，絕不碰這台電腦真的帳號。
+pub struct UsageClis {
+    pub codex: CodexCli,
+    pub claude: ClaudeCli,
+}
+
+impl UsageClis {
+    pub fn none() -> UsageClis {
+        UsageClis {
+            codex: CodexCli::at_path(PathBuf::from("purrdr-test-no-such-codex"), Vec::new()),
+            claude: ClaudeCli::at_path(PathBuf::from("purrdr-test-no-such-claude"), Vec::new()),
+        }
+    }
 }
 
 // 測試內部的組合點：各個 start_service_* 只是挑不同的參數組合呼叫它。
@@ -581,7 +622,7 @@ async fn start_service_with_options(
     state_directory: Option<PathBuf>,
     service_management: Option<ServiceManagement>,
     observer: Option<ObserverOptions>,
-    codex_cli: CodexCli,
+    usage_clis: UsageClis,
 ) -> TestHostService {
     let state_root = tempfile::tempdir().unwrap();
     let state_path = state_directory.unwrap_or_else(|| state_root.path().to_owned());
@@ -595,7 +636,8 @@ async fn start_service_with_options(
         temporary_directory,
         service_management,
         observer,
-        codex_cli,
+        codex_cli: usage_clis.codex,
+        claude_cli: usage_clis.claude,
     })
     .await
     .expect("啟動主機服務");
@@ -677,7 +719,7 @@ pub async fn start_service_with_observer_and_cli(
         state_directory,
         None,
         Some(observer),
-        CodexCli::search(),
+        UsageClis::none(),
     )
     .await
 }

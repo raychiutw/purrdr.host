@@ -10,6 +10,7 @@ mod agent_push;
 pub mod attention;
 pub mod audit_log;
 pub mod auto_update;
+pub mod claude_cli;
 pub mod claude_transcript;
 mod claude_usage;
 pub mod codex_usage;
@@ -36,6 +37,7 @@ mod pane_guard;
 mod pane_lock;
 mod pane_screen;
 mod pane_terminal;
+mod plan_usage;
 mod push_plugin;
 pub use push_plugin::{PluginUpdate, PluginUpdater};
 #[rustfmt::skip] // 由 codegen 產生。
@@ -91,6 +93,8 @@ pub struct HostServiceConfig {
     pub observer: Option<agent_observer::ObserverOptions>,
     /// Codex 方案用量執行的 codex。
     pub codex_cli: codex_usage::CodexCli,
+    /// Claude 方案用量執行的 claude。
+    pub claude_cli: claude_cli::ClaudeCli,
 }
 
 /// 預設埠(127.0.0.1 上)。
@@ -150,6 +154,7 @@ impl HostServiceConfig {
                 .and_then(remote_management::for_installed_copy),
             observer: Some(agent_observer::ObserverOptions::default()),
             codex_cli: codex_usage::CodexCli::search(),
+            claude_cli: claude_cli::ClaudeCli::search(),
         })
     }
 }
@@ -270,6 +275,13 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         .observer
         .and(config.transcripts.home.clone())
         .map(|home| usage_push::spawn(home, config.codex_cli.clone(), usage_push::UsagePushOptions::default()));
+    // 方案用量改走 API(raychiutw/purrdr.host#141):舊的 status line 包裝在啟動時還原，使用者改過的不動。
+    if let Some(home) = config.transcripts.home.clone()
+        && let Err(failure) = claude_usage::ClaudeUsage::new(Some(home)).restore().await
+    {
+        log.record(&format!("the old Claude status line wrapper was not restored: {failure:?}"));
+    }
+    let plan_usage = plan_usage::PlanUsage::new(config.claude_cli, config.codex_cli.clone(), config.transcripts.home.clone());
     let host_id = host_id::load_or_create(&config.state_directory)
         .inspect_err(|error| log.record(&format!("host ID was not saved: {error}")))
         .ok();
@@ -283,7 +295,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         observer: observer.as_ref().map(|(observer, _)| observer.clone()),
         push,
         herdr_cli: config.herdr_cli,
-        codex_cli: config.codex_cli,
+        plan_usage,
         devices: DeviceStore::new(&config.state_directory),
         audit: AuditLog::new(&config.state_directory),
         log: log.clone(),

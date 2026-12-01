@@ -1,13 +1,12 @@
-//! Claude 方案用量(raychiutw/purrdr.host#62、#64):
-//! - 安裝與還原 status line 包裝:`claude_usage.status`／`install`／`remove`,與 app 經 SSH 的
-//!   `ClaudePlanUsageHost`／`ReversibleHostWrite` 共用 `~/.purrdr/claude-usage/journal.json`,兩條路徑可互相關閉;
-//! - 讀用量:`usage.claude`(整台主機)與 `usage.session_context`(每個 session)。
+//! Claude 方案用量的舊 status line 包裝(raychiutw/purrdr.host#62、#64、#141):
+//! - 0.56.0 起不再安裝;已裝的(app 經 SSH 或舊主機服務，新舊安裝紀錄)在主機服務啟動時與 `claude_usage.install`／`remove` 還原;
+//! - `usage.session_context`(每個 session)仍讀包裝留下的檔案。用量本身走 API,見 `claude_plan_usage.rs`。
 //!
 //! 以真正的 WebSocket client 從協定這一端驗證，外部行為只看回應與暫存家目錄裡的檔案(絕不碰真正的家目錄)。
 
 mod support;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -56,8 +55,24 @@ impl Harness {
 
     /// 家目錄是空的;`claude_config_dir` 是 `CLAUDE_CONFIG_DIR`(相對家目錄)。
     async fn start_bare(claude_config_dir: Option<&str>) -> Harness {
-        let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
+        Harness::start_in(tempfile::tempdir().unwrap(), claude_config_dir).await
+    }
+
+    /// 主機服務啟動前，以 `prepare` 在家目錄放好檔案(拿到 `(相對路徑, 內容)` 的寫入函式與家目錄)。
+    async fn start_after(prepare: impl FnOnce(&dyn Fn(&str, &str), &Path)) -> Harness {
         let home = tempfile::tempdir().unwrap();
+        let root = home.path().to_owned();
+        let write = |relative: &str, contents: &str| {
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        };
+        prepare(&write, home.path());
+        Harness::start_in(home, None).await
+    }
+
+    async fn start_in(home: TempDir, claude_config_dir: Option<&str>) -> Harness {
+        let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
         let transcripts = TranscriptEnvironment {
             home: Some(home.path().to_owned()),
             claude_config_dir: claude_config_dir.map(|directory| home.path().join(directory)),
@@ -114,10 +129,6 @@ impl Harness {
         serde_json::from_str(&self.read(".claude/settings.json").expect("settings.json 存在")).unwrap()
     }
 
-    fn journal(&self) -> Value {
-        serde_json::from_str(&self.read(".purrdr/claude-usage/journal.json").expect("journal.json 存在")).unwrap()
-    }
-
     fn exists(&self, relative: &str) -> bool {
         self.path(relative).exists()
     }
@@ -126,11 +137,26 @@ impl Harness {
         expected_wrapper_command(self.home.path())
     }
 
+    /// 模擬 0.55.x 以前裝好的包裝：目前的設定換上包裝，安裝紀錄記下安裝前後的內容。
+    fn old_install(&self) {
+        let original = self.read(".claude/settings.json");
+        let mut settings: Value = original.as_deref().map_or_else(|| json!({}), |text| serde_json::from_str(text).unwrap());
+        settings["statusLine"] = json!({"type": "command", "command": self.wrapper_command()});
+        let installed = serde_json::to_string_pretty(&settings).unwrap();
+        self.write(".claude/settings.json", &installed);
+        self.write(".purrdr/claude-usage/journal.json", &app_journal(original.as_deref(), &installed));
+        self.write(WRAPPER_FILE, WRAPPER_SCRIPT);
+    }
+
     /// app(Foundation `JSONSerialization`,prettyPrinted + sortedKeys)寫的設定:鍵與值之間是 ` : `。
     fn app_installed_settings(&self, extra_before: &str) -> String {
-        let command = self.wrapper_command();
-        format!("{{\n{extra_before}  \"statusLine\" : {{\n    \"command\" : \"{command}\",\n    \"type\" : \"command\"\n  }}\n}}\n")
+        app_installed_settings_in(self.home.path(), extra_before)
     }
+}
+
+fn app_installed_settings_in(home: &Path, extra_before: &str) -> String {
+    let command = expected_wrapper_command(home);
+    format!("{{\n{extra_before}  \"statusLine\" : {{\n    \"command\" : \"{command}\",\n    \"type\" : \"command\"\n  }}\n}}\n")
 }
 
 fn state(kind: &str, request_id: &str, installed: bool, wrapper_active: bool, claude_found: bool) -> Value {
@@ -169,188 +195,6 @@ fn digest_journal(original: Option<&str>, installed: &str) -> String {
     json!({"version": 1, "entries": [entry]}).to_string().replace('/', "\\/")
 }
 
-// MARK: - 安裝
-
-#[tokio::test]
-async fn install_on_settings_without_status_line_keeps_other_settings() {
-    let harness = Harness::start().await;
-    let original = "{\n    \"theme\": \"dark\",\n    \"permissions\": {\"allow\": [\"Bash(ls:*)\"]}\n}\n";
-    harness.write(".claude/settings.json", original);
-
-    let reply = harness.install().await;
-
-    assert_eq!(reply, state("claude_usage.install.result", "i1", true, true, true), "{reply}");
-    let settings = harness.settings();
-    assert_eq!(settings["theme"], "dark");
-    assert_eq!(settings["permissions"], json!({"allow": ["Bash(ls:*)"]}));
-    assert_eq!(settings["statusLine"], json!({"type": "command", "command": harness.wrapper_command()}));
-    assert_eq!(harness.read(WRAPPER_FILE).as_deref(), Some(WRAPPER_SCRIPT));
-    assert!(!harness.exists(".purrdr/claude-usage/original-command"), "原本沒有 status line,沒有東西要存");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(harness.path(WRAPPER_FILE)).unwrap().permissions().mode();
-        assert_ne!(mode & 0o100, 0, "包裝腳本要能執行:{mode:o}");
-    }
-    // 安裝紀錄是 app 的 HostWriteJournal:version、entries(path／original／installed 為 base64)。
-    let journal = harness.journal();
-    assert_eq!(journal["version"], 1);
-    assert!(journal.get("createdDirectories").is_none(), "{journal}");
-    assert_eq!(journal["entries"].as_array().unwrap().len(), 1);
-    let entry = &journal["entries"][0];
-    assert_eq!(entry["path"], ".claude/settings.json");
-    assert_eq!(entry["original"], encoded(original));
-    assert_eq!(entry["installed"], encoded(&harness.read(".claude/settings.json").unwrap()));
-}
-
-#[tokio::test]
-async fn install_writes_settings_the_way_the_app_does() {
-    let harness = Harness::start().await;
-    harness.write(".claude/settings.json", "{}");
-
-    harness.install().await;
-
-    // 與 app(JSONSerialization prettyPrinted + sortedKeys + 結尾換行)同樣的排版:app 不必因排版不同而重寫。
-    assert_eq!(harness.read(".claude/settings.json").unwrap(), harness.app_installed_settings(""));
-}
-
-#[tokio::test]
-async fn install_stores_the_existing_status_line_command_as_original() {
-    let harness = Harness::start().await;
-    let command = "~/bin/my-line.sh --compact";
-    harness.write(
-        ".claude/settings.json",
-        &json!({"statusLine": {"type": "command", "command": command, "padding": 2}, "model": "opus"}).to_string(),
-    );
-
-    harness.install().await;
-
-    assert_eq!(harness.read(".purrdr/claude-usage/original-command").as_deref(), Some(command));
-    let settings = harness.settings();
-    assert_eq!(
-        settings["statusLine"],
-        json!({"type": "command", "command": harness.wrapper_command(), "padding": 2})
-    );
-    assert_eq!(settings["model"], "opus");
-}
-
-#[tokio::test]
-async fn install_without_settings_file_creates_it() {
-    let harness = Harness::start().await;
-
-    let reply = harness.install().await;
-
-    assert_eq!(reply["type"], "claude_usage.install.result", "{reply}");
-    assert_eq!(
-        harness.settings(),
-        json!({"statusLine": {"type": "command", "command": harness.wrapper_command()}})
-    );
-    assert!(harness.journal()["entries"][0].get("original").is_none(), "原本不存在:紀錄沒有 original");
-
-    // 還原:原本不存在就刪除,家目錄回到安裝前(.claude 是使用者的,保留)。
-    let removed = harness.remove().await;
-    assert_eq!(removed, state("claude_usage.remove.result", "x1", false, false, true), "{removed}");
-    assert!(!harness.exists(".claude/settings.json"));
-    assert!(!harness.exists(".purrdr/claude-usage"));
-    assert!(harness.exists(".claude"));
-}
-
-#[tokio::test]
-async fn install_without_claude_settings_directory_is_refused() {
-    let harness = Harness::start_bare(None).await;
-
-    let reply = harness.install().await;
-
-    assert_eq!(reply["type"], "error", "{reply}");
-    assert_eq!(reply["code"], "claude_not_found");
-    assert!(!harness.exists(".purrdr"), "什麼都不寫");
-    assert!(!harness.exists(".claude"));
-}
-
-#[tokio::test]
-async fn reinstall_keeps_the_first_original_and_never_stores_the_wrapper() {
-    let harness = Harness::start().await;
-    let first = "{\"statusLine\":{\"type\":\"command\",\"command\":\"echo first\"}}";
-    harness.write(".claude/settings.json", first);
-    harness.install().await;
-    let journal_before = harness.journal();
-
-    let reply = harness.install().await;
-
-    assert_eq!(reply["type"], "claude_usage.install.result", "{reply}");
-    assert_eq!(harness.read(".purrdr/claude-usage/original-command").as_deref(), Some("echo first"));
-    assert_eq!(harness.journal()["entries"][0]["original"], journal_before["entries"][0]["original"]);
-    assert_eq!(harness.journal()["entries"].as_array().unwrap().len(), 1, "同一個檔案只有一筆");
-    assert_eq!(harness.settings()["statusLine"]["command"], harness.wrapper_command());
-    // 還原後回到第一次安裝前。
-    harness.remove().await;
-    assert_eq!(harness.read(".claude/settings.json").as_deref(), Some(first));
-}
-
-/// 設定裡已經是包裝(例如安裝紀錄被刪掉)時重裝:包裝不能被存成「原本的」,否則執行時會一直呼叫自己。
-#[tokio::test]
-async fn install_over_an_existing_wrapper_without_journal_does_not_store_it_as_original() {
-    let harness = Harness::start().await;
-    harness.write(".claude/settings.json", &harness.app_installed_settings(""));
-
-    let reply = harness.install().await;
-
-    assert_eq!(reply["type"], "claude_usage.install.result", "{reply}");
-    assert!(!harness.exists(".purrdr/claude-usage/original-command"));
-}
-
-#[tokio::test]
-async fn reinstall_after_user_changed_other_settings_keeps_them_and_the_original() {
-    let harness = Harness::start().await;
-    harness.write(".claude/settings.json", "{\"statusLine\":{\"type\":\"command\",\"command\":\"echo first\"}}");
-    harness.install().await;
-    let mut settings = harness.settings();
-    settings["model"] = json!("sonnet");
-    harness.write(".claude/settings.json", &settings.to_string());
-
-    harness.install().await;
-
-    assert_eq!(harness.settings()["model"], "sonnet");
-    assert_eq!(harness.read(".purrdr/claude-usage/original-command").as_deref(), Some("echo first"));
-    assert_eq!(
-        harness.journal()["entries"][0]["original"],
-        encoded("{\"statusLine\":{\"type\":\"command\",\"command\":\"echo first\"}}")
-    );
-}
-
-#[tokio::test]
-async fn install_with_invalid_settings_json_is_refused_and_leaves_everything_alone() {
-    for broken in [
-        "{\"statusLine\": ",
-        "{\n  // 註解\n  \"theme\": \"dark\"\n}",
-        "{\"a\": 1,}",
-        "[1, 2]",
-        "\"text\"",
-        "",
-    ] {
-        let harness = Harness::start().await;
-        harness.write(".claude/settings.json", broken);
-
-        let reply = harness.install().await;
-
-        assert_eq!(reply["type"], "error", "{broken:?}: {reply}");
-        assert_eq!(reply["code"], "claude_settings_not_json", "{broken:?}: {reply}");
-        assert_eq!(harness.read(".claude/settings.json").as_deref(), Some(broken), "設定檔一個 byte 都不動");
-        assert!(!harness.exists(".purrdr"), "{broken:?}:連包裝腳本都不寫");
-    }
-}
-
-#[tokio::test]
-async fn install_refuses_settings_that_are_not_a_regular_file() {
-    let harness = Harness::start().await;
-    std::fs::create_dir_all(harness.path(".claude/settings.json")).unwrap();
-
-    let reply = harness.install().await;
-
-    assert_eq!(reply["code"], "host_write_failed", "{reply}");
-    assert!(!harness.exists(".purrdr"));
-}
-
 #[tokio::test]
 async fn read_only_device_cannot_install_or_remove_but_can_read_status() {
     let harness = Harness::start().await;
@@ -362,73 +206,121 @@ async fn read_only_device_cannot_install_or_remove_but_can_read_status() {
 
     assert_eq!(install["code"], "read_only_device", "{install}");
     assert_eq!(remove["code"], "read_only_device", "{remove}");
-    assert_eq!(status, state("claude_usage.status.result", "s2", false, false, true), "{status}");
+    assert_eq!(status, state("claude_usage.status.result", "s2", true, false, true), "{status}");
     assert_eq!(harness.read(".claude/settings.json").as_deref(), Some("{}"));
     assert!(!harness.exists(".purrdr"));
 }
 
+// MARK: - 啟動時還原舊包裝(raychiutw/purrdr.host#141)
+
+const OLD_ORIGINAL: &str = "{\n  \"statusLine\": { \"type\": \"command\", \"command\": \"~/old/line.sh\" },\n  \"theme\": \"dark\"\n}\n";
+
 #[tokio::test]
-async fn install_ignores_claude_config_dir_and_always_uses_the_home_settings_like_the_app() {
-    let harness = Harness::start_bare(Some("elsewhere/claude")).await;
-    harness.write("elsewhere/claude/settings.json", "{\"theme\":\"light\"}");
+async fn startup_restores_an_old_wrapper_byte_identically() {
+    let harness = Harness::start_after(|write, home| {
+        let installed = app_installed_settings_in(home, "  \"theme\" : \"dark\",\n");
+        write(".claude/settings.json", &installed);
+        write(".purrdr/claude-usage/journal.json", &app_journal(Some(OLD_ORIGINAL), &installed));
+        write(WRAPPER_FILE, WRAPPER_SCRIPT);
+        write(".purrdr/claude-usage/original-command", "~/old/line.sh");
+        write(".purrdr/claude-usage/usage.json", "{}");
+    })
+    .await;
+
+    assert_eq!(harness.read(".claude/settings.json").as_deref(), Some(OLD_ORIGINAL));
+    assert!(!harness.exists(".purrdr/claude-usage"), "包裝資料夾移除");
+    assert_eq!(harness.status().await, state("claude_usage.status.result", "s1", true, false, true));
+}
+
+#[tokio::test]
+async fn startup_restores_a_digest_only_journal() {
+    let harness = Harness::start_after(|write, home| {
+        let installed = app_installed_settings_in(home, "  \"theme\" : \"dark\",\n");
+        write(".claude/settings.json", &installed);
+        write(".purrdr/claude-usage/journal.json", &digest_journal(Some(OLD_ORIGINAL), &installed));
+    })
+    .await;
+
+    assert_eq!(harness.read(".claude/settings.json").as_deref(), Some(OLD_ORIGINAL));
+    assert!(!harness.exists(".purrdr/claude-usage"));
+}
+
+#[tokio::test]
+async fn startup_only_undoes_the_status_line_and_keeps_the_users_later_edits() {
+    let harness = Harness::start_after(|write, home| {
+        let installed = app_installed_settings_in(home, "  \"theme\" : \"dark\",\n");
+        write(
+            ".claude/settings.json",
+            &app_installed_settings_in(home, "  \"model\" : \"opus\",\n  \"theme\" : \"dark\",\n"),
+        );
+        write(".purrdr/claude-usage/journal.json", &app_journal(Some(OLD_ORIGINAL), &installed));
+    })
+    .await;
+
+    assert_eq!(
+        harness.settings(),
+        json!({"statusLine": {"type": "command", "command": "~/old/line.sh"}, "theme": "dark", "model": "opus"})
+    );
+}
+
+#[tokio::test]
+async fn startup_leaves_a_status_line_the_user_replaced() {
+    let replaced = json!({"statusLine": {"type": "command", "command": "echo mine"}}).to_string();
+    let harness = Harness::start_after(|write, home| {
+        let installed = app_installed_settings_in(home, "");
+        write(".claude/settings.json", &replaced);
+        write(".purrdr/claude-usage/journal.json", &app_journal(Some(OLD_ORIGINAL), &installed));
+    })
+    .await;
+
+    assert_eq!(harness.read(".claude/settings.json").as_deref(), Some(replaced.as_str()));
+    assert!(!harness.exists(".purrdr/claude-usage"));
+}
+
+#[tokio::test]
+async fn startup_with_an_unreadable_journal_changes_nothing() {
+    let harness = Harness::start_after(|write, home| {
+        write(".claude/settings.json", &app_installed_settings_in(home, ""));
+        write(".purrdr/claude-usage/journal.json", "not json");
+    })
+    .await;
+
+    assert_eq!(harness.read(".purrdr/claude-usage/journal.json").as_deref(), Some("not json"));
+    assert_eq!(harness.read(".claude/settings.json"), Some(harness.app_installed_settings("")));
+}
+
+#[tokio::test]
+async fn install_no_longer_writes_a_wrapper() {
+    let harness = Harness::start().await;
     harness.write(".claude/settings.json", "{\"theme\":\"dark\"}");
 
     let reply = harness.install().await;
 
-    assert_eq!(reply["type"], "claude_usage.install.result", "{reply}");
-    assert_eq!(
-        harness.read("elsewhere/claude/settings.json").as_deref(),
-        Some("{\"theme\":\"light\"}"),
-        "CLAUDE_CONFIG_DIR 不動"
-    );
-    assert_eq!(harness.settings()["statusLine"]["command"], harness.wrapper_command());
-    assert_eq!(harness.journal()["entries"][0]["path"], ".claude/settings.json");
-    harness.remove().await;
+    assert_eq!(reply, state("claude_usage.install.result", "i1", true, false, true), "{reply}");
     assert_eq!(harness.read(".claude/settings.json").as_deref(), Some("{\"theme\":\"dark\"}"));
+    assert!(!harness.exists(".purrdr"));
 }
 
 #[tokio::test]
-async fn reinstall_after_the_user_replaced_the_status_line_takes_the_new_one_as_original() {
+async fn install_restores_an_old_wrapper_installed_after_startup() {
     let harness = Harness::start().await;
-    harness.write(".claude/settings.json", "{\"statusLine\":{\"type\":\"command\",\"command\":\"echo first\"}}");
-    harness.install().await;
-    harness.write(".claude/settings.json", "{\"statusLine\":{\"type\":\"command\",\"command\":\"echo mine\"}}");
+    harness.write(".claude/settings.json", "{\"theme\":\"dark\"}");
+    harness.old_install();
 
-    let reinstall = harness.install().await;
+    let reply = harness.install().await;
 
-    assert_eq!(reinstall["type"], "claude_usage.install.result", "{reinstall}");
-    assert_eq!(harness.read(".purrdr/claude-usage/original-command").as_deref(), Some("echo mine"));
-    harness.remove().await;
-    assert_eq!(
-        harness.settings()["statusLine"]["command"],
-        "echo mine",
-        "手動改的 status line 不會在還原時消失"
-    );
+    assert_eq!(reply, state("claude_usage.install.result", "i1", true, false, true), "{reply}");
+    assert_eq!(harness.read(".claude/settings.json").as_deref(), Some("{\"theme\":\"dark\"}"));
+    assert!(!harness.exists(".purrdr/claude-usage"));
 }
 
 // MARK: - 狀態
 
 #[tokio::test]
-async fn status_follows_install_and_user_replacing_the_status_line() {
-    let harness = Harness::start().await;
-    harness.write(".claude/settings.json", "{}");
-    assert_eq!(harness.status().await, state("claude_usage.status.result", "s1", false, false, true));
-
-    harness.install().await;
-    assert_eq!(harness.status().await, state("claude_usage.status.result", "s1", true, true, true));
-
-    harness.write(".claude/settings.json", "{\"statusLine\":{\"type\":\"command\",\"command\":\"echo mine\"}}");
-    assert_eq!(harness.status().await, state("claude_usage.status.result", "s1", true, false, true));
-
-    harness.remove().await;
-    assert_eq!(harness.status().await, state("claude_usage.status.result", "s1", false, false, true));
-}
-
-#[tokio::test]
 async fn status_without_claude_directory_reports_not_found() {
     let harness = Harness::start_bare(None).await;
 
-    assert_eq!(harness.status().await, state("claude_usage.status.result", "s1", false, false, false));
+    assert_eq!(harness.status().await, state("claude_usage.status.result", "s1", true, false, false));
 }
 
 #[tokio::test]
@@ -456,12 +348,12 @@ async fn remove_restores_byte_identical_settings_when_unchanged() {
     // 刻意不是 app／主機服務會產生的排版:四格縮排、CRLF、沒有結尾換行、非 ASCII。
     let original = "{\r\n    \"statusLine\": {\"type\": \"command\", \"command\": \"echo 貓\"},\r\n    \"theme\":   \"dark\"\r\n}";
     harness.write(".claude/settings.json", original);
-    harness.install().await;
+    harness.old_install();
     assert_ne!(harness.read(".claude/settings.json").as_deref(), Some(original));
 
     let reply = harness.remove().await;
 
-    assert_eq!(reply, state("claude_usage.remove.result", "x1", false, false, true), "{reply}");
+    assert_eq!(reply, state("claude_usage.remove.result", "x1", true, false, true), "{reply}");
     assert_eq!(harness.read(".claude/settings.json").as_deref(), Some(original), "與安裝前完全相同");
     assert!(!harness.exists(".purrdr/claude-usage"), "包裝資料夾移除");
 }
@@ -473,7 +365,7 @@ async fn remove_after_user_edited_settings_only_undoes_the_status_line() {
         ".claude/settings.json",
         &json!({"statusLine": {"type": "command", "command": "echo mine", "padding": 1}, "theme": "dark"}).to_string(),
     );
-    harness.install().await;
+    harness.old_install();
     let mut settings = harness.settings();
     settings["model"] = json!("opus");
     harness.write(".claude/settings.json", &settings.to_string());
@@ -493,7 +385,7 @@ async fn remove_after_user_edited_settings_only_undoes_the_status_line() {
 async fn remove_after_user_edit_drops_status_line_when_there_was_none_before() {
     let harness = Harness::start().await;
     harness.write(".claude/settings.json", "{\"theme\":\"dark\"}");
-    harness.install().await;
+    harness.old_install();
     let mut settings = harness.settings();
     settings["model"] = json!("opus");
     harness.write(".claude/settings.json", &settings.to_string());
@@ -507,7 +399,7 @@ async fn remove_after_user_edit_drops_status_line_when_there_was_none_before() {
 async fn remove_leaves_a_status_line_the_user_replaced_after_install() {
     let harness = Harness::start().await;
     harness.write(".claude/settings.json", "{\"statusLine\":{\"type\":\"command\",\"command\":\"echo first\"}}");
-    harness.install().await;
+    harness.old_install();
     let replaced = json!({"statusLine": {"type": "command", "command": "echo second"}, "theme": "light"}).to_string();
     harness.write(".claude/settings.json", &replaced);
 
@@ -525,7 +417,7 @@ async fn remove_leaves_a_status_line_the_user_replaced_after_install() {
 async fn remove_respects_a_settings_file_the_user_deleted_after_install() {
     let harness = Harness::start().await;
     harness.write(".claude/settings.json", "{\"theme\":\"dark\"}");
-    harness.install().await;
+    harness.old_install();
     std::fs::remove_file(harness.path(".claude/settings.json")).unwrap();
 
     let reply = harness.remove().await;
@@ -539,7 +431,7 @@ async fn remove_respects_a_settings_file_the_user_deleted_after_install() {
 async fn remove_with_edited_invalid_settings_is_refused_and_keeps_everything() {
     let harness = Harness::start().await;
     harness.write(".claude/settings.json", "{\"theme\":\"dark\"}");
-    harness.install().await;
+    harness.old_install();
     harness.write(".claude/settings.json", "{ broken");
 
     let reply = harness.remove().await;
@@ -557,7 +449,7 @@ async fn remove_without_a_journal_does_nothing() {
 
     let reply = harness.remove().await;
 
-    assert_eq!(reply, state("claude_usage.remove.result", "x1", false, false, true), "{reply}");
+    assert_eq!(reply, state("claude_usage.remove.result", "x1", true, false, true), "{reply}");
     assert_eq!(harness.read(".claude/settings.json").as_deref(), Some("{\"theme\":\"dark\"}"));
     assert!(harness.exists(".purrdr/claude-usage/usage.json"));
 }
@@ -579,7 +471,7 @@ async fn remove_restores_an_install_made_by_the_app_over_ssh() {
 
     let reply = harness.remove().await;
 
-    assert_eq!(reply, state("claude_usage.remove.result", "x1", false, false, true), "{reply}");
+    assert_eq!(reply, state("claude_usage.remove.result", "x1", true, false, true), "{reply}");
     assert_eq!(harness.read(".claude/settings.json").as_deref(), Some(original), "byte 相同地換回");
     assert!(!harness.exists(".purrdr/claude-usage"));
 }
@@ -649,189 +541,6 @@ async fn remove_refuses_journal_paths_outside_the_settings_file() {
         assert_eq!(harness.read("victim.txt").as_deref(), Some("keep me"), "{path}");
         assert!(harness.exists(".purrdr/claude-usage/journal.json"), "{path}");
     }
-}
-
-// MARK: - 方案用量
-
-fn usage_file(captured_at: u64, status_line_input: Value) -> String {
-    json!({"captured_at": captured_at, "status_line_input": status_line_input}).to_string()
-}
-
-#[tokio::test]
-async fn usage_without_install_is_empty_and_marked_not_installed() {
-    let harness = Harness::start_bare(None).await;
-
-    let reply = harness.send(json!({"type": "usage.claude", "request_id": "u1"})).await;
-
-    assert_eq!(
-        reply,
-        json!({"type": "usage.claude.result", "request_id": "u1", "installed": false, "periods": []}),
-        "{reply}"
-    );
-}
-
-#[tokio::test]
-async fn usage_after_install_but_before_any_report_is_installed_without_captured_at() {
-    let harness = Harness::start().await;
-    harness.install().await;
-
-    let reply = harness.send(json!({"type": "usage.claude", "request_id": "u1"})).await;
-
-    assert_eq!(
-        reply,
-        json!({"type": "usage.claude.result", "request_id": "u1", "installed": true, "periods": []}),
-        "{reply}"
-    );
-}
-
-#[tokio::test]
-async fn usage_reads_both_windows_in_order() {
-    let harness = Harness::start().await;
-    harness.install().await;
-    let captured = now() - 30;
-    let five_hour = now() + 3_600;
-    let week = now() + 5 * 86_400;
-    harness.write(
-        ".purrdr/claude-usage/usage.json",
-        &usage_file(
-            captured,
-            json!({"rate_limits": {
-                "seven_day": {"used_percentage": 12, "resets_at": week},
-                "five_hour": {"used_percentage": 42.5, "resets_at": five_hour},
-            }, "context_window": {"used_percentage": 3}}),
-        ),
-    );
-
-    let reply = harness.send(json!({"type": "usage.claude", "request_id": "u1"})).await;
-
-    assert_eq!(reply["type"], "usage.claude.result", "{reply}");
-    assert_eq!(reply["installed"], true);
-    assert_eq!(reply["captured_at"], rfc3339(captured));
-    assert_eq!(
-        reply["periods"],
-        json!([
-            {"kind": "five_hour", "used_percentage": 42.5, "resets_at": rfc3339(five_hour)},
-            {"kind": "week", "used_percentage": 12.0, "resets_at": rfc3339(week)},
-        ]),
-        "{reply}"
-    );
-}
-
-#[tokio::test]
-async fn usage_tolerates_missing_rate_limits_nulls_and_garbage() {
-    let future = now() + 600;
-    let cases = [
-        json!({"model": {"id": "x"}}),
-        json!({"rate_limits": null}),
-        json!({"rate_limits": {"five_hour": null, "seven_day": "oops"}}),
-        json!({"rate_limits": {"five_hour": {"used_percentage": null, "resets_at": future}, "seven_day": {"resets_at": future}}}),
-        json!({"rate_limits": {"five_hour": {"used_percentage": "42", "resets_at": future}}}),
-    ];
-    for input in cases {
-        let harness = Harness::start().await;
-        harness.install().await;
-        harness.write(".purrdr/claude-usage/usage.json", &usage_file(now(), input.clone()));
-
-        let reply = harness.send(json!({"type": "usage.claude", "request_id": "u1"})).await;
-
-        assert_eq!(reply["type"], "usage.claude.result", "{input}: {reply}");
-        assert_eq!(reply["periods"], json!([]), "{input}: {reply}");
-        assert!(reply["captured_at"].is_string(), "{input}: {reply}");
-    }
-}
-
-#[tokio::test]
-async fn usage_keeps_a_window_without_resets_at_and_clamps_the_percentage() {
-    let harness = Harness::start().await;
-    harness.install().await;
-    harness.write(
-        ".purrdr/claude-usage/usage.json",
-        &usage_file(
-            now(),
-            json!({"rate_limits": {"five_hour": {"used_percentage": 140.0, "resets_at": null}, "seven_day": {"used_percentage": -4}}}),
-        ),
-    );
-
-    let reply = harness.send(json!({"type": "usage.claude", "request_id": "u1"})).await;
-
-    assert_eq!(
-        reply["periods"],
-        json!([{"kind": "five_hour", "used_percentage": 100.0}, {"kind": "week", "used_percentage": 0.0}]),
-        "{reply}"
-    );
-}
-
-#[tokio::test]
-async fn usage_omits_windows_whose_reset_time_has_passed() {
-    let harness = Harness::start().await;
-    harness.install().await;
-    let week = now() + 86_400;
-    harness.write(
-        ".purrdr/claude-usage/usage.json",
-        &usage_file(
-            now() - 7_200,
-            json!({"rate_limits": {"five_hour": {"used_percentage": 99, "resets_at": now() - 60}, "seven_day": {"used_percentage": 50, "resets_at": week}}}),
-        ),
-    );
-
-    let reply = harness.send(json!({"type": "usage.claude", "request_id": "u1"})).await;
-
-    assert_eq!(
-        reply["periods"],
-        json!([{"kind": "week", "used_percentage": 50.0, "resets_at": rfc3339(week)}]),
-        "{reply}"
-    );
-}
-
-#[tokio::test]
-async fn usage_with_an_absurdly_large_reset_time_does_not_panic() {
-    let harness = Harness::start().await;
-    harness.install().await;
-    harness.write(
-        ".purrdr/claude-usage/usage.json",
-        r#"{"captured_at": 1e30, "status_line_input": {"rate_limits": {"five_hour": {"used_percentage": 10, "resets_at": 1e30}}}}"#,
-    );
-
-    let reply = harness.send(json!({"type": "usage.claude", "request_id": "u1"})).await;
-
-    assert_eq!(reply["type"], "usage.claude.result", "{reply}");
-    assert!(reply.get("captured_at").is_none(), "{reply}");
-    assert_eq!(reply["periods"][0]["used_percentage"], 10.0, "{reply}");
-    assert!(reply["periods"][0].get("resets_at").is_none(), "{reply}");
-}
-
-#[tokio::test]
-async fn usage_with_a_corrupt_file_is_empty_not_an_error() {
-    let harness = Harness::start().await;
-    harness.install().await;
-    harness.write(".purrdr/claude-usage/usage.json", "{ half");
-
-    let reply = harness.send(json!({"type": "usage.claude", "request_id": "u1"})).await;
-
-    assert_eq!(
-        reply,
-        json!({"type": "usage.claude.result", "request_id": "u1", "installed": true, "periods": []}),
-        "{reply}"
-    );
-}
-
-#[tokio::test]
-async fn read_only_device_can_read_usage_and_session_context() {
-    let harness = Harness::start().await;
-    harness.install().await;
-    harness.write(
-        ".purrdr/claude-usage/sessions/abc.json",
-        &json!({"captured_at": now(), "session_id": "abc", "status_line_input": {"context_window": {"used_percentage": 7}}}).to_string(),
-    );
-
-    let usage = harness.send_read_only(json!({"type": "usage.claude", "request_id": "u1"})).await;
-    let sessions = harness
-        .send_read_only(json!({"type": "usage.session_context", "request_id": "c1", "session_ids": ["abc"]}))
-        .await;
-
-    assert_eq!(usage["type"], "usage.claude.result", "{usage}");
-    assert_eq!(sessions["type"], "usage.session_context.result", "{sessions}");
-    assert_eq!(sessions["sessions"][0]["used_percentage"], 7.0);
 }
 
 // MARK: - 每個 session 的 context
@@ -994,7 +703,7 @@ async fn remove_restores_a_digest_only_journal_when_settings_are_unchanged() {
 
     let reply = harness.remove().await;
 
-    assert_eq!(reply, state("claude_usage.remove.result", "x1", false, false, true), "{reply}");
+    assert_eq!(reply, state("claude_usage.remove.result", "x1", true, false, true), "{reply}");
     assert_eq!(harness.read(".claude/settings.json").as_deref(), Some(original), "byte 相同地換回");
     assert!(!harness.exists(".purrdr/claude-usage"));
 }
@@ -1046,19 +755,6 @@ async fn content_wins_when_a_journal_has_both_installed_and_digest() {
     harness.remove().await;
 
     assert_eq!(harness.read(".claude/settings.json").as_deref(), Some(original));
-}
-
-#[tokio::test]
-async fn reinstall_keeps_the_digest_only_entries_of_other_paths_readable_and_still_writes_installed() {
-    let harness = Harness::start().await;
-    harness.write(".claude/settings.json", "{}");
-
-    harness.install().await;
-
-    // 主機服務自己寫的紀錄維持舊格式(有 installed),舊版 app 才讀得懂。
-    let entry = &harness.journal()["entries"][0];
-    assert_eq!(entry["installed"], encoded(&harness.read(".claude/settings.json").unwrap()));
-    assert!(entry.get("installedDigest").is_none(), "{entry}");
 }
 
 #[tokio::test]
