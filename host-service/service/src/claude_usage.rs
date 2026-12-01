@@ -71,30 +71,30 @@ impl From<std::io::Error> for ClaudeUsageFailure {
 
 /// `~/.purrdr/claude-usage/journal.json`。
 #[derive(Debug, Deserialize)]
-struct Journal {
+pub(crate) struct Journal {
     #[serde(rename = "createdDirectories", default)]
-    created_directories: Option<Vec<String>>,
-    entries: Vec<JournalEntry>,
+    pub(crate) created_directories: Option<Vec<String>>,
+    pub(crate) entries: Vec<JournalEntry>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-struct JournalEntry {
+pub(crate) struct JournalEntry {
     /// 安裝後的完整內容;新格式的紀錄可省略,改以 `installed_digest` 比對。
     #[serde(default, deserialize_with = "optional_base64_bytes")]
-    installed: Option<Vec<u8>>,
+    pub(crate) installed: Option<Vec<u8>>,
     /// 安裝後內容的 SHA-256(小寫 hex)。
     #[serde(default, rename = "installedDigest")]
-    installed_digest: Option<String>,
+    pub(crate) installed_digest: Option<String>,
     /// 安裝前的內容;沒有表示原本不存在。
     #[serde(default, deserialize_with = "optional_base64_bytes")]
-    original: Option<Vec<u8>>,
-    path: String,
+    pub(crate) original: Option<Vec<u8>>,
+    pub(crate) path: String,
 }
 
 impl JournalEntry {
     /// 目前的檔案內容是否就是安裝寫入的樣子:有 `installed` 以內容比對,否則以 SHA-256 比對。
     /// 兩者都沒有的紀錄讀取時就已拒絕(`read_journal`)。
-    fn matches_installed(&self, current: &[u8]) -> bool {
+    pub(crate) fn matches_installed(&self, current: &[u8]) -> bool {
         match (&self.installed, &self.installed_digest) {
             (Some(installed), _) => installed == current,
             (None, Some(digest)) => {
@@ -116,7 +116,7 @@ fn optional_base64_bytes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<O
 
 /// 檔案讀到的樣子(同 app 的 `HostFileState`)。
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum FileState {
+pub(crate) enum FileState {
     Missing,
     /// 檔案所在的資料夾不存在。
     MissingDirectory,
@@ -126,7 +126,7 @@ enum FileState {
 }
 
 impl FileState {
-    fn read(path: &Path) -> FileState {
+    pub(crate) fn read(path: &Path) -> FileState {
         match fs::metadata(path) {
             Ok(metadata) if metadata.is_file() && metadata.len() <= 16 * MAX_FILE_BYTES => match fs::read(path) {
                 Ok(bytes) => FileState::File(bytes),
@@ -145,7 +145,7 @@ impl FileState {
     }
 
     /// 檔案現有的內容(不存在是 `None`)。
-    fn contents(&self) -> Option<&[u8]> {
+    pub(crate) fn contents(&self) -> Option<&[u8]> {
         match self {
             FileState::File(bytes) => Some(bytes),
             _ => None,
@@ -156,7 +156,7 @@ impl FileState {
 // MARK: - 設定檔
 
 /// 只接受 Claude Code 也讀得了的嚴格 JSON 物件。
-fn json_object(bytes: &[u8]) -> Option<Map<String, Value>> {
+pub(crate) fn json_object(bytes: &[u8]) -> Option<Map<String, Value>> {
     match serde_json::from_slice::<Value>(bytes).ok()? {
         Value::Object(object) => Some(object),
         _ => None,
@@ -176,7 +176,7 @@ fn is_wrapper(command: Option<&str>) -> bool {
 
 /// 排版同 Foundation `JSONSerialization`(prettyPrinted、sortedKeys):兩格縮排、`"鍵" : 值`、空容器 `{\n\n}`;
 /// 結尾換行。app 與主機服務寫出的設定檔因此排版一致。
-fn render_settings(object: &Map<String, Value>) -> Vec<u8> {
+pub(crate) fn render_settings(object: &Map<String, Value>) -> Vec<u8> {
     let mut output = String::new();
     render(&Value::Object(object.clone()), 0, &mut output);
     output.push('\n');
@@ -220,7 +220,7 @@ fn render(value: &Value, depth: usize, output: &mut String) {
 // MARK: - 寫檔
 
 /// 以暫存檔寫好再換上(讀的一方不會讀到寫一半的檔);已存在的檔案沿用原本的權限,symlink 寫到它指向的檔案。
-fn write_atomically(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomically(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     if let Some(directory) = target.parent() {
         fs::create_dir_all(directory)?;
@@ -245,14 +245,14 @@ fn write_atomically(path: &Path, contents: &[u8]) -> std::io::Result<()> {
 }
 
 /// 讀取之後檔案沒被改過才寫(compare-and-swap;同 app 的 `expecting: .version`):`expected` 是讀到的內容。
-fn write_unless_changed(path: &Path, expected: &FileState, contents: &[u8]) -> Result<(), ClaudeUsageFailure> {
+pub(crate) fn write_unless_changed(path: &Path, expected: &FileState, contents: &[u8]) -> Result<(), ClaudeUsageFailure> {
     if &FileState::read(path) != expected {
         return Err(changed(path));
     }
     Ok(write_atomically(path, contents)?)
 }
 
-fn changed(path: &Path) -> ClaudeUsageFailure {
+pub(crate) fn changed(path: &Path) -> ClaudeUsageFailure {
     let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     ClaudeUsageFailure::WriteFailed(format!("{name} changed since it was read"))
 }
@@ -482,7 +482,13 @@ impl ClaudeUsage {
                 "session_ids must be 1-128 characters of A-Za-z0-9._- and not . or ..",
             ));
         }
-        Ok(ids.iter().filter_map(|id| read_session(&sessions, id)).map(|(_, session)| session).collect())
+        // Antigravity 的包裝也存同格式的 session 檔(#142);session id 是 UUID,兩邊不會撞名。
+        let antigravity_sessions = self.home()?.join(crate::antigravity_usage::SESSIONS_DIRECTORY);
+        Ok(ids
+            .iter()
+            .filter_map(|id| read_session(&sessions, id).or_else(|| read_session(&antigravity_sessions, id)))
+            .map(|(_, session)| session)
+            .collect())
     }
 }
 
@@ -515,12 +521,12 @@ fn merge(current: &[u8], original: Option<&[u8]>) -> Result<Vec<u8>, ClaudeUsage
 // MARK: - 用量檔
 
 /// 與包裝腳本同一條規則:1–128 個 `A-Za-z0-9._-`,不是 `.` 或 `..`。
-fn is_valid_session_id(id: &str) -> bool {
+pub(crate) fn is_valid_session_id(id: &str) -> bool {
     (1..=128).contains(&id.len()) && id != "." && id != ".." && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
 /// 只讀資料夾裡的一般檔案(不跟隨 symlink)並解析成 JSON;太大、讀不到、壞掉都是 `None`。
-fn read_json_file(path: &Path) -> Option<Value> {
+pub(crate) fn read_json_file(path: &Path) -> Option<Value> {
     let metadata = fs::symlink_metadata(path).ok()?;
     if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
         return None;
@@ -528,19 +534,19 @@ fn read_json_file(path: &Path) -> Option<Value> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
-fn epoch_seconds(value: &Value) -> Option<f64> {
+pub(crate) fn epoch_seconds(value: &Value) -> Option<f64> {
     value.as_f64().filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
 }
 
 /// 轉成 RFC 3339;`SystemTime` 表示不了的時間(例如 `1e30`)當作沒有,不 panic。
-fn format_time(seconds: f64) -> Option<String> {
+pub(crate) fn format_time(seconds: f64) -> Option<String> {
     let time = UNIX_EPOCH.checked_add(Duration::from_secs(seconds as u64))?;
     // humantime 只格式化到年 9999 之前;超過一樣當作沒有。
     (time <= UNIX_EPOCH + Duration::from_secs(253_402_300_799)).then(|| humantime::format_rfc3339_seconds(time).to_string())
 }
 
 /// 一個 session 檔;回傳 captured_at(排序用)與內容。
-fn read_session(directory: &Path, id: &str) -> Option<(f64, SessionContext)> {
+pub(crate) fn read_session(directory: &Path, id: &str) -> Option<(f64, SessionContext)> {
     let file = read_json_file(&directory.join(format!("{id}.json")))?;
     let captured = epoch_seconds(&file["captured_at"])?;
     let captured_at = format_time(captured)?;

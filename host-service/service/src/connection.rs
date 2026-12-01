@@ -16,6 +16,7 @@ use tokio::task::{JoinHandle, JoinSet};
 
 use crate::agent_observer::{AgentObserver, MAXIMUM_PROMPT_BYTES, MAXIMUM_QUEUED_PROMPTS, QueueFailure};
 use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
+use crate::antigravity_usage::AntigravityUsage;
 use crate::claude_usage::ClaudeUsage;
 use crate::device_store::{Device, DeviceStore, RevokeFailure};
 use crate::directory_list::{self, ListError};
@@ -592,6 +593,10 @@ impl SharedHandlers {
             | ClientMessage::ClaudeUsageStatus(_)
             | ClientMessage::ClaudeUsageInstall(_)
             | ClientMessage::ClaudeUsageRemove(_)) => self.claude_usage().handle(message).await,
+            message @ (ClientMessage::UsageAntigravity(_)
+            | ClientMessage::AntigravityUsageStatus(_)
+            | ClientMessage::AntigravityUsageInstall(_)
+            | ClientMessage::AntigravityUsageRemove(_)) => AntigravityUsage::new(self.transcript_environment.home.clone()).handle(message).await,
             ClientMessage::PushTest(request) => {
                 push_test_reply(request.request_id, self.push.send_test(&request.device_id, request.host_name.as_deref()).await)
             }

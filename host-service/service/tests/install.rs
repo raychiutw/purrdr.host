@@ -789,3 +789,33 @@ fn installing_again_on_the_same_host_name_does_not_repeat_the_certificate_notice
 
     assert_eq!((first, again), (1, 0));
 }
+
+#[test]
+fn uninstall_restores_the_antigravity_status_line_that_points_at_the_installed_executable() {
+    use base64::Engine as _;
+    use sha2::{Digest, Sha256};
+    let host = TestHost::new(InstallPlatform::Linux);
+    let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
+    installer.install(&host.options(PORT), |_| true).unwrap();
+    let original = "{\"theme\": \"dark\"}
+";
+    let installed = "{\"statusLine\": {\"command\": \"~/.purrdr/host-service/bin/purrdr-host-service antigravity-statusline\"}, \"theme\": \"dark\"}
+";
+    let settings = host.home.0.join(".gemini/antigravity-cli/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, installed).unwrap();
+    let digest: String = Sha256::digest(installed.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
+    let journal = serde_json::json!({"version": 1, "entries": [{
+        "path": ".gemini/antigravity-cli/settings.json",
+        "original": base64::engine::general_purpose::STANDARD.encode(original),
+        "installedDigest": digest
+    }]});
+    std::fs::create_dir_all(host.home.0.join(".purrdr/antigravity-usage")).unwrap();
+    std::fs::write(host.home.0.join(".purrdr/antigravity-usage/journal.json"), journal.to_string()).unwrap();
+
+    let uninstalled = installer.uninstall().unwrap();
+
+    assert!(uninstalled.warnings.is_empty(), "{:?}", uninstalled.warnings);
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), original);
+    assert!(!host.home.0.join(".purrdr/antigravity-usage").exists());
+}

@@ -1305,6 +1305,10 @@ impl<S: HostSystem> Installer<S> {
                 warnings.push(format!("tailscale serve was not removed: {error}"));
             }
         }
+        // 包裝指向即將刪除的執行檔，先還原 Antigravity 的 status line(raychiutw/purrdr.host#142)。
+        if let Err(failure) = crate::antigravity_usage::AntigravityUsage::new(Some(self.environment.home.clone())).restore() {
+            warnings.push(format!("the Antigravity status line was not restored: {failure:?}"));
+        }
         self.remove_files(&layout, &record)?;
         Ok(Uninstalled { warnings })
     }
