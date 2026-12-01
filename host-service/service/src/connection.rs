@@ -11,8 +11,8 @@ use futures_util::{SinkExt, StreamExt};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
+use tokio::sync::{Semaphore, mpsc};
+use tokio::task::{JoinHandle, JoinSet};
 
 use crate::agent_arguments;
 use crate::agent_observer::{AgentObserver, MAXIMUM_PROMPT_BYTES, MAXIMUM_QUEUED_PROMPTS, QueueFailure};
@@ -28,6 +28,7 @@ use crate::herdr_state::{HerdrState, SNAPSHOT_METHOD};
 use crate::host_files::{self, FileAccessCache, FileAccessEnvironment, FileAccessRules, FileSnapshot, Located, Purpose, RequestPacing};
 use crate::http::{ServiceContext, blocking};
 use crate::pane_guard::{self, GuardFailure};
+use crate::pane_lock::PaneLocks;
 use crate::pane_screen;
 use crate::pane_terminal::{self, PaneTerminal};
 use crate::protocol::{
@@ -94,37 +95,49 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
     let (terminal_frames, terminal_frame_queue) = mpsc::channel(TERMINAL_FRAME_CAPACITY);
     let writer = tokio::spawn(write_outbound(outgoing, outbound_queue, pushed, terminal_frame_queue, heartbeat.interval));
     let (requests, request_queue) = mpsc::channel(REQUEST_QUEUE_CAPACITY);
-    let connection = ClientConnection {
-        herdr: context.herdr.clone(),
-        agent_state: context.agent_state.clone(),
+    let terminals = TerminalLane {
         herdr_cli: context.herdr_cli.clone(),
-        codex_cli: context.codex_cli.clone(),
         audit: context.audit.clone(),
         outbound: outbound.clone(),
-        handshaken: false,
-        transcripts: TranscriptSession::new(context.transcripts.clone(), pushes),
-        transcript_environment: context.transcripts.clone(),
-        subscriptions: HashMap::new(),
-        accepted_subscription: None,
         terminals: HashMap::new(),
         terminal_frames,
+    };
+    let ordered = ClientConnection {
+        herdr: context.herdr.clone(),
+        agent_state: context.agent_state.clone(),
+        audit: context.audit.clone(),
+        outbound: outbound.clone(),
+        transcripts: TranscriptSession::new(context.transcripts.clone(), pushes),
+        subscriptions: HashMap::new(),
+        accepted_subscription: None,
         files: context.files.clone(),
-        host_id: context.host_id.clone(),
         file_cache: Arc::new(std::sync::Mutex::new(FileAccessCache::default())),
         file_pacing: RequestPacing::default(),
         file_snapshot: None,
-        push: context.push.clone(),
         uploads: context.uploads.clone(),
         pending_uploads: HashMap::new(),
-        service_management: context.service_management.clone(),
-        devices: context.devices.clone(),
-        observer: context.observer.clone(),
         queue_changes: context
             .observer
             .as_ref()
             .map(|observer| forward_queue_changes(observer.subscribe(), outbound.clone())),
     };
-    let handler = tokio::spawn(handle_requests(connection, request_queue, context, device_token));
+    let shared = SharedHandlers {
+        herdr: context.herdr.clone(),
+        agent_state: context.agent_state.clone(),
+        codex_cli: context.codex_cli.clone(),
+        audit: context.audit.clone(),
+        outbound: outbound.clone(),
+        transcript_environment: context.transcripts.clone(),
+        files: context.files.clone(),
+        host_id: context.host_id.clone(),
+        push: context.push.clone(),
+        service_management: context.service_management.clone(),
+        devices: context.devices.clone(),
+        observer: context.observer.clone(),
+        heavy_reads: Arc::new(Semaphore::new(MAXIMUM_HEAVY_READS)),
+    };
+    let dispatcher = Dispatcher::new(shared, ordered, terminals, context.pane_locks.clone());
+    let handler = tokio::spawn(handle_requests(dispatcher, request_queue, context, device_token));
     // 逾時沒收到任何 frame(含 pong)就當作 app 已經不在。
     while let Ok(Some(frame)) = tokio::time::timeout(heartbeat.timeout, incoming.next()).await {
         match frame {
@@ -186,17 +199,176 @@ async fn write_outbound(
     }
 }
 
-/// 依序處理請求;每個訊息都重新驗證權杖，被拒時送錯誤與 close frame 後停止。
-async fn handle_requests(mut connection: ClientConnection, mut queue: mpsc::Receiver<String>, context: ServiceContext, device_token: Option<String>) {
+/// 依收到的順序分派請求;每個訊息都重新驗證權杖，被拒時送錯誤與 close frame 後停止。
+async fn handle_requests(mut dispatcher: Dispatcher, mut queue: mpsc::Receiver<String>, context: ServiceContext, device_token: Option<String>) {
     while let Some(text) = queue.recv().await {
         match context.authenticate(device_token.as_deref()).await {
-            Ok(device) => connection.handle(&text, &device).await,
+            Ok(device) => dispatcher.dispatch(&text, &device).await,
             Err(code) => {
                 let (message, frame) = rejection(code);
-                let _ = connection.outbound.send(Outbound::Message(message)).await;
-                let _ = connection.outbound.send(Outbound::Close(frame)).await;
+                let _ = dispatcher.shared.outbound.send(Outbound::Message(message)).await;
+                let _ = dispatcher.shared.outbound.send(Outbound::Close(frame)).await;
                 return;
             }
+        }
+    }
+}
+
+/// 同時處理中的請求上限;滿了就不再收，記憶體不會無限成長。
+const MAXIMUM_REQUESTS_IN_FLIGHT: usize = 32;
+
+/// 依序通道與終端機通道各自的待處理上限。
+const ORDERED_QUEUE_CAPACITY: usize = 64;
+const TERMINAL_QUEUE_CAPACITY: usize = 64;
+
+/// 把請求分到依序通道(串流、上傳、對話紀錄、取檔)、終端機通道或並行處理。drop 時一併中止。
+struct Dispatcher {
+    shared: SharedHandlers,
+    handshaken: bool,
+    ordered: mpsc::Sender<(ClientMessage, Device)>,
+    terminal: mpsc::Sender<(ClientMessage, Device)>,
+    in_flight: Arc<Semaphore>,
+    pane_locks: PaneLocks,
+    tasks: JoinSet<()>,
+}
+
+impl Dispatcher {
+    fn new(shared: SharedHandlers, ordered_state: ClientConnection, terminal_state: TerminalLane, pane_locks: PaneLocks) -> Dispatcher {
+        let (ordered, ordered_queue) = mpsc::channel(ORDERED_QUEUE_CAPACITY);
+        let (terminal, terminal_queue) = mpsc::channel(TERMINAL_QUEUE_CAPACITY);
+        let mut tasks = JoinSet::new();
+        tasks.spawn(run_ordered_lane(ordered_state, ordered_queue));
+        tasks.spawn(run_terminal_lane(terminal_state, terminal_queue));
+        Dispatcher {
+            shared,
+            handshaken: false,
+            ordered,
+            terminal,
+            in_flight: Arc::new(Semaphore::new(MAXIMUM_REQUESTS_IN_FLIGHT)),
+            pane_locks,
+            tasks,
+        }
+    }
+
+    async fn dispatch(&mut self, text: &str, device: &Device) {
+        while self.tasks.try_join_next().is_some() {}
+        let message = match self.shared.admit(text, device, self.handshaken) {
+            Ok(message) => message,
+            Err(reply) => return self.shared.send(*reply).await,
+        };
+        match message {
+            // 握手前其他請求都被拒，所以 hello 在這裡等完再收下一則。
+            ClientMessage::Hello(hello) => {
+                let reply = self.shared.hello(hello.request_id, hello.protocol_version, device.read_only).await;
+                self.handshaken |= matches!(reply, ServerMessage::Welcome(_));
+                self.shared.send(reply).await;
+            }
+            message if is_terminal(&message) => {
+                let _ = self.terminal.send((message, device.clone())).await;
+            }
+            message if is_ordered(&message) => {
+                let _ = self.ordered.send((message, device.clone())).await;
+            }
+            message => {
+                let permit = self.in_flight.clone().acquire_owned().await.expect("semaphore 不會關閉");
+                // 在這裡排隊，順位才會跟收到的順序一致。
+                let pane_turn = written_pane(&message).map(|pane_id| self.pane_locks.enqueue(pane_id));
+                let shared = self.shared.clone();
+                let device = device.clone();
+                self.tasks.spawn(async move {
+                    let mut pane_turn = pane_turn;
+                    if let Some(turn) = pane_turn.as_mut() {
+                        turn.wait().await;
+                    }
+                    let heavy_read = if is_heavy_read(&message) {
+                        Some(shared.heavy_reads.clone().acquire_owned().await.expect("semaphore 不會關閉"))
+                    } else {
+                        None
+                    };
+                    if let Some(reply) = shared.reply(message, &device).await {
+                        shared.send(reply).await;
+                    }
+                    drop(heavy_read);
+                    drop(pane_turn);
+                    drop(permit);
+                });
+            }
+        }
+    }
+}
+
+/// 一條連線同時進行的重讀取上限(讀檔案、跑 git／codex)。
+const MAXIMUM_HEAVY_READS: usize = 2;
+
+/// 要讀大量檔案或跑子行程的請求。
+fn is_heavy_read(message: &ClientMessage) -> bool {
+    matches!(
+        message,
+        ClientMessage::GitStatus(_)
+            | ClientMessage::GitDiff(_)
+            | ClientMessage::SessionsList(_)
+            | ClientMessage::DirectoryList(_)
+            | ClientMessage::SlashList(_)
+            | ClientMessage::UsageClaude(_)
+            | ClientMessage::UsageSessionContext(_)
+            | ClientMessage::UsageCodex(_)
+    )
+}
+
+/// 會寫進 Pane 的請求鎖住的 Pane;整個請求(含送出確認補的 Enter)做完才輪到下一個。
+fn written_pane(message: &ClientMessage) -> Option<&str> {
+    match message {
+        ClientMessage::PaneSendKeys(request) => Some(&request.pane_id),
+        ClientMessage::PaneSendText(request) => Some(&request.pane_id),
+        ClientMessage::AgentPrompt(request) => Some(&request.pane_id),
+        _ => None,
+    }
+}
+
+/// 彼此有先後關係、要照收到順序處理的訊息。
+fn is_ordered(message: &ClientMessage) -> bool {
+    matches!(
+        message,
+        ClientMessage::TranscriptLocate(_)
+            | ClientMessage::TranscriptWindow(_)
+            | ClientMessage::TranscriptFollow(_)
+            | ClientMessage::TranscriptUnfollow(_)
+            | ClientMessage::TranscriptPreviews(_)
+            | ClientMessage::TranscriptSubagent(_)
+            | ClientMessage::TranscriptWorkflow(_)
+            | ClientMessage::TranscriptDelegation(_)
+            | ClientMessage::EventsSubscribe(_)
+            | ClientMessage::EventsUnsubscribe(_)
+            | ClientMessage::FileStat(_)
+            | ClientMessage::FileRead(_)
+            | ClientMessage::FileUploadStart(_)
+            | ClientMessage::FileUploadChunk(_)
+    )
+}
+
+/// Pane 終端機的訊息：自己一條通道，不等 herdr 的請求。
+fn is_terminal(message: &ClientMessage) -> bool {
+    matches!(
+        message,
+        ClientMessage::PaneTerminalOpen(_)
+            | ClientMessage::PaneTerminalInput(_)
+            | ClientMessage::PaneTerminalResize(_)
+            | ClientMessage::PaneTerminalScroll(_)
+            | ClientMessage::PaneTerminalClose(_)
+    )
+}
+
+async fn run_ordered_lane(mut connection: ClientConnection, mut queue: mpsc::Receiver<(ClientMessage, Device)>) {
+    while let Some((message, device)) = queue.recv().await {
+        connection.handle(message, &device).await;
+    }
+}
+
+async fn run_terminal_lane(mut lane: TerminalLane, mut queue: mpsc::Receiver<(ClientMessage, Device)>) {
+    while let Some((message, device)) = queue.recv().await {
+        // 輸入與關閉沒有回應。
+        if let Some(reply) = lane.reply(message, &device).await {
+            let _ = lane.outbound.send(Outbound::Message(reply)).await;
         }
     }
 }
@@ -264,41 +436,58 @@ async fn reject(channel: Channel, code: ErrorCode) {
     .await;
 }
 
-/// 一條 app WebSocket 連線的狀態(不是 herdr 的 session)。drop 時結束這條連線的 herdr 訂閱。
+/// 不必依序處理的請求用的部分;每個請求一份 clone,彼此並行。
+#[derive(Clone)]
+struct SharedHandlers {
+    herdr: HerdrClient,
+    agent_state: HerdrState,
+    codex_cli: CodexCli,
+    audit: AuditLog,
+    outbound: mpsc::Sender<Outbound>,
+    /// 續接 session 時找對話紀錄的位置。
+    transcript_environment: TranscriptEnvironment,
+    files: FileAccessEnvironment,
+    host_id: Option<String>,
+    push: PushPlugin,
+    service_management: Option<ServiceManagement>,
+    devices: DeviceStore,
+    /// Send When Done 佇列;觀察者沒啟動時 None。
+    observer: Option<AgentObserver>,
+    /// 這條連線的重讀取名額。
+    heavy_reads: Arc<Semaphore>,
+}
+
+/// 一條連線開著的 Pane 終端機;drop 時子行程收尾。
+struct TerminalLane {
+    herdr_cli: HerdrCli,
+    audit: AuditLog,
+    outbound: mpsc::Sender<Outbound>,
+    /// 以串流識別碼(開啟請求的 request_id)為 key。
+    terminals: HashMap<String, PaneTerminal>,
+    terminal_frames: mpsc::Sender<ServerMessage>,
+}
+
+/// 一條 app 連線中要依序處理的狀態(不是 herdr 的 session)。drop 時結束這條連線的 herdr 訂閱。
 struct ClientConnection {
     herdr: HerdrClient,
     agent_state: HerdrState,
     audit: AuditLog,
     outbound: mpsc::Sender<Outbound>,
-    handshaken: bool,
     transcripts: TranscriptSession,
-    /// 續接 session 時找對話紀錄的位置。
-    transcript_environment: TranscriptEnvironment,
     /// 事件串流識別碼 → 轉送 herdr 事件的 task。
     subscriptions: HashMap<String, JoinHandle<()>>,
     /// herdr 剛接受、等訂閱結果送出後才開始轉送的訂閱。
     accepted_subscription: Option<(String, HerdrSubscription)>,
-    herdr_cli: HerdrCli,
-    codex_cli: CodexCli,
-    /// 開著的 Pane 終端機，以串流識別碼(開啟請求的 request_id)為 key;drop 時子行程收尾。
-    terminals: HashMap<String, PaneTerminal>,
-    terminal_frames: mpsc::Sender<ServerMessage>,
     files: FileAccessEnvironment,
-    host_id: Option<String>,
     /// 主機取檔：對話紀錄裡 Agent 寫出的路徑與版本快取(在 blocking 執行緒用)。
     file_cache: Arc<std::sync::Mutex<FileAccessCache>>,
     file_pacing: RequestPacing,
     /// 主機取檔最近一次從頭讀的快照。
     file_snapshot: Option<FileSnapshot>,
-    push: PushPlugin,
     /// 家目錄的上傳資料夾;找不到家目錄時不能上傳。
     uploads: Option<UploadDirectory>,
     /// 進行中的上傳，以 upload_id(開始請求的 request_id)為 key;連線結束時一併刪掉暫存檔。
     pending_uploads: HashMap<String, PendingUpload>,
-    service_management: Option<ServiceManagement>,
-    devices: DeviceStore,
-    /// Send When Done 佇列;觀察者沒啟動時 None。
-    observer: Option<AgentObserver>,
     /// 把 queue.changed 轉給這條連線的 task。
     queue_changes: Option<JoinHandle<()>>,
 }
@@ -314,35 +503,24 @@ impl Drop for ClientConnection {
     }
 }
 
-impl ClientConnection {
-    /// Claude 方案用量:位置只由家目錄與 `CLAUDE_CONFIG_DIR` 決定，app 不能指定路徑。
-    fn claude_usage(&self) -> ClaudeUsage {
-        ClaudeUsage::new(self.transcript_environment.home.clone())
+impl SharedHandlers {
+    async fn send(&self, reply: ServerMessage) {
+        let _ = self.outbound.send(Outbound::Message(reply)).await;
     }
 
-    async fn handle(&mut self, text: &str, device: &Device) {
-        // Pane 終端機的輸入與關閉沒有回應。
-        if let Some(reply) = self.reply(text, device).await {
-            let _ = self.outbound.send(Outbound::Message(reply)).await;
-        }
-        // 訂閱結果送出後才開始轉送，事件不會比結果早到。
-        if let Some((stream_id, subscription)) = self.accepted_subscription.take() {
-            self.start_forwarding(stream_id, subscription);
-        }
-    }
-
-    async fn reply(&mut self, text: &str, device: &Device) -> Option<ServerMessage> {
+    /// 解析並檢查一則訊息(稽核寫入、唯讀、握手);Err 是要回的錯誤。
+    fn admit(&self, text: &str, device: &Device, handshaken: bool) -> Result<ClientMessage, Box<ServerMessage>> {
         let Ok(value) = serde_json::from_str::<Value>(text) else {
-            return Some(error(None, ErrorCode::InvalidMessage, "message is not valid JSON"));
+            return Err(Box::new(error(None, ErrorCode::InvalidMessage, "message is not valid JSON")));
         };
         let request_id = value.get("request_id").and_then(Value::as_str).map(str::to_owned);
         let message = match serde_json::from_value::<ClientMessage>(value.clone()) {
             Ok(message) => message,
-            Err(decoding_error) => return Some(error(request_id, ErrorCode::InvalidMessage, &decoding_error.to_string())),
+            Err(decoding_error) => return Err(Box::new(error(request_id, ErrorCode::InvalidMessage, &decoding_error.to_string()))),
         };
         // `Unrecognized` 不能序列化，序列化失敗就代表帶了較新版本的列舉值。
         if serde_json::to_value(&message).is_err() {
-            return Some(error(request_id, ErrorCode::InvalidMessage, "message has an unrecognized enum value"));
+            return Err(Box::new(error(request_id, ErrorCode::InvalidMessage, "message has an unrecognized enum value")));
         }
         if message.is_write() {
             // 只記操作種類與目標;串流輸入不記，允許的上傳分塊改在完成或失敗時記一筆 upload。
@@ -364,24 +542,25 @@ impl ClientConnection {
                 );
             }
             if device.read_only {
-                return Some(error(request_id, ErrorCode::ReadOnlyDevice, "this device is paired read-only"));
+                return Err(Box::new(error(request_id, ErrorCode::ReadOnlyDevice, "this device is paired read-only")));
             }
         }
-        if requires_handshake(&message) && !self.handshaken {
-            return Some(error(request_id, ErrorCode::HandshakeRequired, "send hello first"));
+        if requires_handshake(&message) && !handshaken {
+            return Err(Box::new(error(request_id, ErrorCode::HandshakeRequired, "send hello first")));
         }
+        Ok(message)
+    }
+
+    /// Claude 方案用量:位置只由家目錄與 `CLAUDE_CONFIG_DIR` 決定，app 不能指定路徑。
+    fn claude_usage(&self) -> ClaudeUsage {
+        ClaudeUsage::new(self.transcript_environment.home.clone())
+    }
+
+    /// 並行處理的訊息;hello 與依序通道的訊息不會來這裡。
+    async fn reply(&self, message: ClientMessage, device: &Device) -> Option<ServerMessage> {
         let reply = match message {
-            ClientMessage::Hello(hello) => self.hello(hello.request_id, hello.protocol_version, device.read_only).await,
             ClientMessage::AgentsList(request) => self.agents_list(request.request_id).await,
             ClientMessage::PaneSendKeys(request) => self.pane_send_keys(request).await,
-            ClientMessage::TranscriptLocate(request) => self.transcript_locate(request).await,
-            ClientMessage::TranscriptWindow(request) => self.transcripts.window(request).await,
-            ClientMessage::TranscriptFollow(request) => self.transcripts.follow(request).await,
-            ClientMessage::TranscriptUnfollow(request) => self.transcripts.unfollow(request),
-            ClientMessage::TranscriptPreviews(request) => self.transcripts.previews(request).await,
-            ClientMessage::TranscriptSubagent(request) => self.transcripts.subagent(request).await,
-            ClientMessage::TranscriptWorkflow(request) => self.transcripts.workflow(request).await,
-            ClientMessage::TranscriptDelegation(request) => self.transcripts.delegation(request).await,
             ClientMessage::PaneSendText(request) => self.pane_send_text(request).await,
             ClientMessage::PaneRead(request) => pane_screen::read(&self.herdr, request).await,
             ClientMessage::SessionsList(request) => self.sessions_list(request).await,
@@ -392,48 +571,6 @@ impl ClientConnection {
             ClientMessage::QueueRemove(request) => self.queue_remove(request),
             ClientMessage::QueueReorder(request) => self.queue_reorder(request),
             ClientMessage::AgentPrompt(request) => self.agent_prompt(request).await,
-            ClientMessage::EventsSubscribe(request) => self.events_subscribe(request).await,
-            ClientMessage::EventsUnsubscribe(request) => {
-                if let Some(forwarding) = self.subscriptions.remove(&request.stream_id) {
-                    forwarding.abort();
-                }
-                ServerMessage::EventsUnsubscribeResult(EventsUnsubscribeResult {
-                    request_id: request.request_id,
-                })
-            }
-            ClientMessage::PaneTerminalOpen(request) => self.open_terminal(request, device),
-            ClientMessage::PaneTerminalInput(input) => {
-                if input.bytes.len() > pane_terminal::MAX_INPUT_BASE64_LENGTH {
-                    return Some(error(None, ErrorCode::InvalidMessage, "terminal input is larger than 64 KiB"));
-                }
-                self.terminal(&input.stream_id)?.input(input.bytes).await;
-                return None;
-            }
-            ClientMessage::PaneTerminalResize(resize) => {
-                if !pane_terminal::is_valid_size(resize.columns, resize.rows) {
-                    return Some(error(None, ErrorCode::InvalidMessage, "terminal size is out of range"));
-                }
-                self.terminal(&resize.stream_id)?.resize(resize.columns, resize.rows).await;
-                return None;
-            }
-            ClientMessage::PaneTerminalScroll(scroll) => {
-                let direction = match scroll.direction {
-                    TerminalScrollDirection::Up => "up",
-                    TerminalScrollDirection::Down => "down",
-                    TerminalScrollDirection::Unrecognized => unreachable!("{UNRECOGNIZED_VALUE_REJECTED}"),
-                };
-                let source = match scroll.source {
-                    Some(TerminalScrollSource::PageKey) => "page_key",
-                    Some(TerminalScrollSource::Wheel) | None => "wheel",
-                    Some(TerminalScrollSource::Unrecognized) => unreachable!("{UNRECOGNIZED_VALUE_REJECTED}"),
-                };
-                self.terminal(&scroll.stream_id)?
-                    .scroll(direction, scroll.lines, scroll.column, scroll.row, source)
-                    .await;
-                return None;
-            }
-            ClientMessage::FileStat(request) => self.file_stat(request, device).await,
-            ClientMessage::FileRead(request) => self.file_read(request, device).await,
             ClientMessage::DirectoryList(request) => self.directory_list(request).await,
             ClientMessage::SlashList(request) => self.slash_list(request).await,
             ClientMessage::PushStatus(request) => push_reply(request.request_id, self.push.status(&request.device_id).await, PushState::status_result),
@@ -465,8 +602,6 @@ impl ClientConnection {
             ClientMessage::AgentStart(request) => {
                 structure_operations::agent_start(&self.herdr, request, &self.transcript_environment, &self.files.state_directory).await
             }
-            ClientMessage::FileUploadStart(request) => self.upload_start(request, device).await,
-            ClientMessage::FileUploadChunk(request) => self.upload_chunk(request, device).await,
             ClientMessage::HostServiceStatus(request) => remote_management::status(self.service_management.clone(), request.request_id).await,
             ClientMessage::HostServiceUpdate(request) => remote_management::update(self.service_management.clone(), request.request_id).await,
             ClientMessage::HostServiceSetAutoUpdate(request) => {
@@ -474,15 +609,74 @@ impl ClientConnection {
             }
             ClientMessage::DevicesList(request) => self.devices_list(request.request_id, device).await,
             ClientMessage::DevicesRevoke(request) => self.devices_revoke(request.request_id, request.device_id, device).await,
-            ClientMessage::PaneTerminalClose(close) => {
-                // drop:關閉 stdin(control 等同 release)並結束子行程。
-                self.terminals.remove(&close.stream_id);
-                return None;
-            }
+            ClientMessage::Hello(_)
+            | ClientMessage::TranscriptLocate(_)
+            | ClientMessage::TranscriptWindow(_)
+            | ClientMessage::TranscriptFollow(_)
+            | ClientMessage::TranscriptUnfollow(_)
+            | ClientMessage::TranscriptPreviews(_)
+            | ClientMessage::TranscriptSubagent(_)
+            | ClientMessage::TranscriptWorkflow(_)
+            | ClientMessage::TranscriptDelegation(_)
+            | ClientMessage::EventsSubscribe(_)
+            | ClientMessage::EventsUnsubscribe(_)
+            | ClientMessage::PaneTerminalOpen(_)
+            | ClientMessage::PaneTerminalInput(_)
+            | ClientMessage::PaneTerminalResize(_)
+            | ClientMessage::PaneTerminalScroll(_)
+            | ClientMessage::PaneTerminalClose(_)
+            | ClientMessage::FileStat(_)
+            | ClientMessage::FileRead(_)
+            | ClientMessage::FileUploadStart(_)
+            | ClientMessage::FileUploadChunk(_) => return None,
         };
         Some(reply)
     }
+}
 
+impl ClientConnection {
+    async fn handle(&mut self, message: ClientMessage, device: &Device) {
+        // Pane 終端機的輸入與關閉沒有回應。
+        if let Some(reply) = self.reply(message, device).await {
+            let _ = self.outbound.send(Outbound::Message(reply)).await;
+        }
+        // 訂閱結果送出後才開始轉送，事件不會比結果早到。
+        if let Some((stream_id, subscription)) = self.accepted_subscription.take() {
+            self.start_forwarding(stream_id, subscription);
+        }
+    }
+
+    /// 依序通道的訊息;其他訊息不會來這裡。
+    async fn reply(&mut self, message: ClientMessage, device: &Device) -> Option<ServerMessage> {
+        let reply = match message {
+            ClientMessage::TranscriptLocate(request) => self.transcript_locate(request).await,
+            ClientMessage::TranscriptWindow(request) => self.transcripts.window(request).await,
+            ClientMessage::TranscriptFollow(request) => self.transcripts.follow(request).await,
+            ClientMessage::TranscriptUnfollow(request) => self.transcripts.unfollow(request),
+            ClientMessage::TranscriptPreviews(request) => self.transcripts.previews(request).await,
+            ClientMessage::TranscriptSubagent(request) => self.transcripts.subagent(request).await,
+            ClientMessage::TranscriptWorkflow(request) => self.transcripts.workflow(request).await,
+            ClientMessage::TranscriptDelegation(request) => self.transcripts.delegation(request).await,
+            ClientMessage::EventsSubscribe(request) => self.events_subscribe(request).await,
+            ClientMessage::EventsUnsubscribe(request) => {
+                if let Some(forwarding) = self.subscriptions.remove(&request.stream_id) {
+                    forwarding.abort();
+                }
+                ServerMessage::EventsUnsubscribeResult(EventsUnsubscribeResult {
+                    request_id: request.request_id,
+                })
+            }
+            ClientMessage::FileStat(request) => self.file_stat(request, device).await,
+            ClientMessage::FileRead(request) => self.file_read(request, device).await,
+            ClientMessage::FileUploadStart(request) => self.upload_start(request, device).await,
+            ClientMessage::FileUploadChunk(request) => self.upload_chunk(request, device).await,
+            _ => return None,
+        };
+        Some(reply)
+    }
+}
+
+impl SharedHandlers {
     /// 已配對(未撤銷)的裝置，不含權杖。
     async fn devices_list(&self, request_id: String, requester: &Device) -> ServerMessage {
         let devices = self.devices.clone();
@@ -544,6 +738,52 @@ impl ClientConnection {
             ),
         }
     }
+}
+
+impl TerminalLane {
+    /// 終端機通道的訊息;其他訊息不會來這裡。輸入、調整尺寸、捲動與關閉沒有回應。
+    async fn reply(&mut self, message: ClientMessage, device: &Device) -> Option<ServerMessage> {
+        let reply = match message {
+            ClientMessage::PaneTerminalOpen(request) => self.open_terminal(request, device),
+            ClientMessage::PaneTerminalInput(input) => {
+                if input.bytes.len() > pane_terminal::MAX_INPUT_BASE64_LENGTH {
+                    return Some(error(None, ErrorCode::InvalidMessage, "terminal input is larger than 64 KiB"));
+                }
+                self.terminal(&input.stream_id)?.input(input.bytes).await;
+                return None;
+            }
+            ClientMessage::PaneTerminalResize(resize) => {
+                if !pane_terminal::is_valid_size(resize.columns, resize.rows) {
+                    return Some(error(None, ErrorCode::InvalidMessage, "terminal size is out of range"));
+                }
+                self.terminal(&resize.stream_id)?.resize(resize.columns, resize.rows).await;
+                return None;
+            }
+            ClientMessage::PaneTerminalScroll(scroll) => {
+                let direction = match scroll.direction {
+                    TerminalScrollDirection::Up => "up",
+                    TerminalScrollDirection::Down => "down",
+                    TerminalScrollDirection::Unrecognized => unreachable!("{UNRECOGNIZED_VALUE_REJECTED}"),
+                };
+                let source = match scroll.source {
+                    Some(TerminalScrollSource::PageKey) => "page_key",
+                    Some(TerminalScrollSource::Wheel) | None => "wheel",
+                    Some(TerminalScrollSource::Unrecognized) => unreachable!("{UNRECOGNIZED_VALUE_REJECTED}"),
+                };
+                self.terminal(&scroll.stream_id)?
+                    .scroll(direction, scroll.lines, scroll.column, scroll.row, source)
+                    .await;
+                return None;
+            }
+            ClientMessage::PaneTerminalClose(close) => {
+                // drop:關閉 stdin(control 等同 release)並結束子行程。
+                self.terminals.remove(&close.stream_id);
+                return None;
+            }
+            _ => return None,
+        };
+        Some(reply)
+    }
 
     /// 開著的 Pane 終端機;已關閉或不存在時略過那個訊息。
     fn terminal(&mut self, stream_id: &str) -> Option<&mut PaneTerminal> {
@@ -585,7 +825,9 @@ impl ClientConnection {
             read_only: observe,
         })
     }
+}
 
+impl SharedHandlers {
     fn queue_list(&self, request: QueueList) -> ServerMessage {
         let Some(observer) = &self.observer else {
             return observer_missing(request.request_id);
@@ -832,7 +1074,9 @@ impl ClientConnection {
             Err(failure) => Err(failure),
         }
     }
+}
 
+impl ClientConnection {
     /// 開 herdr 訂閱;herdr 接受後先回結果，再開始轉送事件(順序不會顛倒)。
     async fn events_subscribe(&mut self, request: EventsSubscribe) -> ServerMessage {
         if self.subscriptions.contains_key(&request.stream_id) {
@@ -947,7 +1191,9 @@ impl ClientConnection {
             SystemTime::now(),
         );
     }
+}
 
+impl SharedHandlers {
     /// 只回子資料夾名稱;排除與 symlink 規則在 `directory_list`。
     async fn directory_list(&self, request: DirectoryList) -> ServerMessage {
         let path = request.path.clone();
@@ -991,7 +1237,9 @@ impl ClientConnection {
             truncated: listing.truncated,
         })
     }
+}
 
+impl ClientConnection {
     async fn file_stat(&mut self, request: FileStat, device: &Device) -> ServerMessage {
         let located = match self.locate_file(&request.path, Purpose::Status).await {
             Ok(located) => located,
@@ -1159,7 +1407,9 @@ impl ClientConnection {
         };
         self.transcripts.locate(request.request_id, session, request.header).await
     }
+}
 
+impl SharedHandlers {
     async fn pane_send_keys(&self, request: PaneSendKeys) -> ServerMessage {
         if let Err(failure) = pane_guard::check(
             &self.agent_state,
@@ -1180,7 +1430,7 @@ impl ClientConnection {
         }
     }
 
-    async fn hello(&mut self, request_id: String, protocol_version: i64, read_only: bool) -> ServerMessage {
+    async fn hello(&self, request_id: String, protocol_version: i64, read_only: bool) -> ServerMessage {
         if protocol_version != PROTOCOL_VERSION {
             let mut unsupported = error_message(
                 Some(request_id),
@@ -1208,7 +1458,6 @@ impl ClientConnection {
             })
             .unwrap_or_default();
         capabilities.sort();
-        self.handshaken = true;
         ServerMessage::Welcome(Welcome {
             request_id,
             protocol_version: PROTOCOL_VERSION,
