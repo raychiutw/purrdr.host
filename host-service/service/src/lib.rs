@@ -67,6 +67,7 @@ pub mod supervisor;
 mod text_format;
 pub mod transcript;
 mod transcript_context;
+mod transcript_json;
 pub mod transcript_reads;
 mod transcript_session;
 pub mod transport;
