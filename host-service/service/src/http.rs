@@ -2,8 +2,9 @@
 
 use std::time::SystemTime;
 
+use axum::body::Body;
 use axum::body::Bytes;
-use axum::extract::{State, WebSocketUpgrade};
+use axum::extract::State;
 use axum::http::header::AUTHORIZATION;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -223,8 +224,27 @@ pub(crate) fn sanitized_device_name(name: &str) -> String {
     }
 }
 
+/// 單一 frame 與整則訊息的上限，沿用 axum 內建 WebSocket 的預設值(16 MiB／64 MiB)。
+const MAX_FRAME_BYTES: usize = 16 << 20;
+const MAX_MESSAGE_BYTES: usize = 64 << 20;
+
+/// app 有提 permessage-deflate 才壓縮，沒提的照常連線。
+fn websocket_options() -> yawc::Options {
+    yawc::Options::default()
+        .with_balanced_compression()
+        .with_limits(MAX_FRAME_BYTES, MAX_MESSAGE_BYTES)
+}
+
 /// 先完成升級再驗證權杖，被拒絕時才能以 close code 告訴 app 原因。
-async fn websocket(State(context): State<ServiceContext>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
+async fn websocket(State(context): State<ServiceContext>, headers: HeaderMap, upgrade: yawc::IncomingUpgrade) -> Response {
     let device_token = bearer_token(&headers);
-    upgrade.on_upgrade(move |socket| connection::serve(crate::transport::websocket(socket), context, device_token))
+    let Ok((response, upgraded)) = upgrade.upgrade(websocket_options()) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    tokio::spawn(async move {
+        if let Ok(socket) = upgraded.await {
+            connection::serve(crate::transport::websocket(socket), context, device_token).await;
+        }
+    });
+    response.map(Body::new)
 }
