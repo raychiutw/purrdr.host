@@ -146,7 +146,10 @@ async fn reading_without_a_position_returns_every_message_in_sequence_with_the_j
     assert_eq!(result["host_id"], welcome["host_id"]);
     assert_eq!(result["reset"], false);
     assert_eq!(result["last_seq"], 2);
-    assert_eq!(summary(&result), vec![event(1, "message", "u1", "幫我看測試"), event(2, "message", "a1", "好的")]);
+    assert_eq!(
+        summary(&result),
+        vec![event(1, "message", "u1", "幫我看測試"), event(2, "message", "a1", "好的")]
+    );
 }
 
 fn position(result: &Value, seq: i64) -> Value {
@@ -246,7 +249,9 @@ async fn limit_pages_the_events_and_says_more_remain() {
     let (mut client, _) = fixture.located_client().await;
     let path = fixture.transcript_path().to_string_lossy().into_owned();
 
-    let first_page = client.request(json!({"type": "journal.read", "request_id": "j1", "path": path, "limit": 2})).await;
+    let first_page = client
+        .request(json!({"type": "journal.read", "request_id": "j1", "path": path, "limit": 2}))
+        .await;
     let second_page = client
         .request(json!({"type": "journal.read", "request_id": "j2", "path": path, "limit": 2, "position": position(&first_page, 2)}))
         .await;

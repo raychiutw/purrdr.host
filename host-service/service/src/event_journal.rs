@@ -230,7 +230,11 @@ pub(crate) async fn respond(journal: Option<EventJournal>, host_id: Option<Strin
         Some(position) => {
             let same_journal = Some(&position.host_id) == host_id.as_ref() && position.journal_id == journal.journal_id();
             // 對不上時給一個比任何序號都新的位置，讓 read 判為 reset。
-            Some(if same_journal { u64::try_from(position.seq).unwrap_or(u64::MAX) } else { u64::MAX })
+            Some(if same_journal {
+                u64::try_from(position.seq).unwrap_or(u64::MAX)
+            } else {
+                u64::MAX
+            })
         }
     };
     let reading = journal.clone();
@@ -257,7 +261,11 @@ pub(crate) async fn respond(journal: Option<EventJournal>, host_id: Option<Strin
             more: page.more,
         }),
         Err(TranscriptFailure::Absent) => error(Some(request.request_id), ErrorCode::TranscriptAbsent, "transcript does not exist yet"),
-        Err(_) => error(Some(request.request_id), ErrorCode::TranscriptUnreadable, "transcript or journal is not readable"),
+        Err(_) => error(
+            Some(request.request_id),
+            ErrorCode::TranscriptUnreadable,
+            "transcript or journal is not readable",
+        ),
     }
 }
 
