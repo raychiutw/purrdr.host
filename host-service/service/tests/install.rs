@@ -21,7 +21,7 @@ fn macos_install_starts_launch_agent_and_serves_https_through_tailscale() {
 
     let installed = installer.install(&host.options(PORT), |_| true).unwrap();
 
-    assert_eq!(installed.https_address, format!("https://{FQDN}"));
+    assert_eq!(installed.https_address, Some(format!("https://{FQDN}")));
     let system = installer.system();
     assert!(system.state.launchd_loaded.contains(LAUNCH_AGENT_LABEL));
     assert_eq!(system.state.serve[&format!("{FQDN}:443")]["/"], "http://127.0.0.1:47820");
@@ -358,7 +358,7 @@ fn taken_443_moves_to_the_first_free_https_port_when_accepted() {
 
         let installed = installer.install(&host.options(PORT), |_| true).unwrap();
 
-        assert_eq!(installed.https_address, format!("https://{FQDN}:9443"), "{platform:?}");
+        assert_eq!(installed.https_address, Some(format!("https://{FQDN}:9443")), "{platform:?}");
         let serve = &installer.system().state.serve;
         assert_eq!(serve[&format!("{FQDN}:443")]["/"], "http://127.0.0.1:8765");
         assert_eq!(serve[&format!("{FQDN}:8443")]["/"], "http://127.0.0.1:3000");
@@ -575,7 +575,7 @@ fn https_port_option_serves_beside_another_tool_and_uninstall_closes_only_that_p
 
         let installed = installer.install(&host.options_on_https_port(PORT, 8443), |_| true).unwrap();
 
-        assert_eq!(installed.https_address, format!("https://{FQDN}:8443"), "{platform:?}");
+        assert_eq!(installed.https_address, Some(format!("https://{FQDN}:8443")), "{platform:?}");
         let serve = &installer.system().state.serve;
         assert_eq!(serve[&format!("{FQDN}:443")]["/"], "http://127.0.0.1:8765", "{platform:?}");
         assert_eq!(serve[&format!("{FQDN}:8443")]["/"], "http://127.0.0.1:47820", "{platform:?}");
@@ -597,7 +597,7 @@ fn installing_again_keeps_the_saved_https_port() {
 
         let updated = installer.install(&host.options(PORT), |_| true).unwrap();
 
-        assert_eq!(updated.https_address, format!("https://{FQDN}:8443"), "{platform:?}");
+        assert_eq!(updated.https_address, Some(format!("https://{FQDN}:8443")), "{platform:?}");
         let serve = &installer.system().state.serve;
         assert_eq!(serve.keys().collect::<Vec<_>>(), [&format!("{FQDN}:8443")], "{platform:?}");
     }

@@ -30,6 +30,8 @@ tokio = { workspace = true, features = ["process", "signal"] }
 toml = "1.2.1"
 # 主機取檔排除清單比對前做 NFKC,擋下 ſ、ﬅ 這類相似字元(raychiutw/purrdr.host#94)。
 unicode-normalization = "0.1.26"
+# 對話紀錄解析的字數以字素計，與 app(Swift `String.count`)一致(raychiutw/purrdr.host#122)。
+unicode-segmentation = "1.12.0"
 # 更新：向 GitHub Release 取版本與下載(rustls、ring)。
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 zip = { version = "9.7.3", default-features = false, features = ["deflate-flate2"] }

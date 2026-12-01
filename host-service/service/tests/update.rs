@@ -46,6 +46,7 @@ impl InstalledHost {
         let mut installer = Installer::new(host.environment(), system);
         installer.install(&host.options(port), |_| true).unwrap();
         std::fs::write(host.service_directory().join("devices.json"), r#"{"devices":["paired"]}"#).unwrap();
+        std::fs::write(host.service_directory().join("host-id"), "3f9a1c7e5b2d4a8f9c0e1b2a3d4c5e6f").unwrap();
         let mut system = installer.into_system();
         system.commands.clear();
         assert!(is_listening(port), "安裝後背景服務要在聽");
@@ -79,9 +80,9 @@ impl InstalledHost {
         std::fs::read_to_string(self.host.service_directory().join("bin").join(name)).unwrap()
     }
 
-    /// 執行檔以外的設定與已配對裝置。
+    /// 執行檔以外的設定、已配對裝置與主機 ID。
     fn settings(&self) -> Vec<String> {
-        ["install.json", "config.json", "devices.json"]
+        ["install.json", "config.json", "devices.json", "host-id"]
             .iter()
             .map(|name| std::fs::read_to_string(self.host.service_directory().join(name)).unwrap())
             .collect()
