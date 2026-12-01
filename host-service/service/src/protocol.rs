@@ -1935,6 +1935,9 @@ pub struct HostServiceUpdateResult {
     pub from_version: String,
     /// 最新版本(started 時是要更新到的版本)。
     pub to_version: String,
+    /// 0.56.0 起，started 時帶：更新啟動時這台主機有沒有 working 的 Agent(app 要求的更新不因此延後，由 app 告知使用者);herdr 連不上時為 false。up_to_date 與舊版主機服務沒有這欄。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents_working: Option<bool>,
 }
 
 /// 立即更新的結果。
