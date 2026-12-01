@@ -60,6 +60,7 @@ mod slash_list;
 pub mod ssh_pairing;
 pub mod state_directory;
 mod structure_operations;
+mod subscription_queue;
 pub mod supervisor;
 mod text_format;
 pub mod transcript;
@@ -169,6 +170,9 @@ impl HostServiceConfig {
         })
     }
 }
+
+/// 撤銷通知的緩衝;落後時各連線改為重新驗證權杖。
+const REVOCATION_CHANNEL_CAPACITY: usize = 16;
 
 /// 執行中的主機服務;drop 時停止接受新連線。
 pub struct RunningHostService {
@@ -329,6 +333,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         accepted_requests: accepted_requests::AcceptedRequests::load(&config.state_directory),
         host_id,
         journal,
+        revocations: tokio::sync::broadcast::channel(REVOCATION_CHANNEL_CAPACITY).0,
     };
     let router = http::router(context.clone());
     let accept_log = log;

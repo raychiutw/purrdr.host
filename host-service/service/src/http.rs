@@ -64,6 +64,8 @@ pub(crate) struct ServiceContext {
     pub host_id: Option<String>,
     /// 事件日誌;關閉或開不了時 None,welcome 省略日誌 ID。
     pub journal: Option<crate::event_journal::EventJournal>,
+    /// 這個程序裡撤銷的裝置 ID;連線收到自己的就主動關閉。
+    pub revocations: tokio::sync::broadcast::Sender<String>,
 }
 
 impl ServiceContext {
@@ -185,6 +187,7 @@ async fn revoke_self(State(context): State<ServiceContext>, headers: HeaderMap) 
     let device_id = device.device_id.clone();
     match blocking(move || devices.revoke(&device_id, SystemTime::now())).await {
         Ok(_) => {
+            let _ = context.revocations.send(device.device_id.clone());
             context.audit.record(
                 AuditEvent::Revoked {
                     device_id: device.device_id,
