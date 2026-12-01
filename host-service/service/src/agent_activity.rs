@@ -34,7 +34,8 @@ impl AgentActivity for HerdrAgentActivity {
     }
 }
 
-fn snapshot_has_working_agent(result: &Value) -> bool {
+/// snapshot(`session.snapshot` 的 `result`)裡有沒有 `working` 的 Agent。
+pub(crate) fn snapshot_has_working_agent(result: &Value) -> bool {
     result["snapshot"]["agents"]
         .as_array()
         .is_some_and(|agents| agents.iter().any(|agent| agent["agent_status"] == "working"))

@@ -1,10 +1,11 @@
 //! `purrdr-host-service [--port <埠>] [--session <herdr session>] [--state-dir <資料夾>]`:執行主機服務。
-//! `purrdr-host-service pair | devices | revoke …`:管理連線配對與裝置(見 `management`)。
+//! `purrdr-host-service pair | devices | revoke | bypass-permissions …`:管理連線配對與裝置(見 `management`)。
 //! `purrdr-host-service --version`:印出版本(一行安裝腳本與 app 的更新提示用，#198)。
 //! `purrdr-host-service install [--port <埠>] [--session <herdr session>] [--yes]`、`uninstall`、`status`:安裝(見 `install`)。
 //! `purrdr-host-service update [--check] [--yes]`、`version`:更新到最新 Release、顯示版本(見 `update`)。
 //! `purrdr-host-service bridge [--port <埠>] [--state-dir <資料夾>]`:SSH 的主機橋接(見 `host_bridge`)。
 //! `purrdr-host-service ssh-pair [--state-dir <資料夾>]`:SSH 登入後換裝置權杖(見 `ssh_pairing`)。
+//! `purrdr-host-service antigravity-statusline`:Antigravity 的 status line 包裝(見 `antigravity_statusline`)。
 //! `purrdr-host-service help`:印出可用指令。安裝時在 `bin/` 放的別名 `purrdr` 不帶參數時也印這份(#53)。
 
 use std::process::ExitCode;
@@ -13,7 +14,7 @@ use std::time::SystemTime;
 use purrdr_host_service::herdr_socket::{Platform, SocketEnvironment};
 use purrdr_host_service::install::{self, InstallCommand};
 use purrdr_host_service::management;
-use purrdr_host_service::{host_bridge, ssh_pairing};
+use purrdr_host_service::{antigravity_statusline, host_bridge, ssh_pairing};
 
 /// 可用指令(用別名 `purrdr` 的寫法)。
 const HELP: &str = "\
@@ -22,6 +23,7 @@ usage: purrdr <command>  (same as purrdr-host-service <command>)
   purrdr pair [--read-only] [--address <https address>] [--wait]   show a pairing QR code
   purrdr devices                                                   list paired devices
   purrdr revoke <device id>                                        remove a paired device
+  purrdr bypass-permissions allow|deny                             allow or block starting Claude with bypassPermissions from the app
   purrdr install [options]                                         install or reinstall (see Install options)
   purrdr status                                                    show the service status
   purrdr update [--check] [--yes]                                  update to the latest release
@@ -33,7 +35,10 @@ Used by the Purrdr app over SSH (not typed by hand):
   purrdr-host-service bridge [--port <port>]                       connect stdin/stdout to the local host service
   purrdr-host-service ssh-pair                                     issue a device token (request JSON on stdin)
 
-pair, devices and revoke also take --state-dir <dir> (default ~/.purrdr/host-service).
+Used by Antigravity (set up from the Purrdr app):
+  purrdr-host-service antigravity-statusline                       save plan usage, then run your own status line
+
+pair, devices, revoke and bypass-permissions also take --state-dir <dir> (default ~/.purrdr/host-service).
 
 Install options (each can also be set with an environment variable; an option wins over the variable):
   --port <port>             local port                    PURRDR_PORT
@@ -55,9 +60,10 @@ const BLOCKING_TASK_GRACE: std::time::Duration = std::time::Duration::from_secs(
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    // app 經 SSH 執行的兩個子命令不進 tokio runtime:橋接結束時不能等卡在讀 stdin 的執行緒。
+    // app 經 SSH 執行的兩個子命令與 agy 的 status line 不進 tokio runtime:橋接結束時不能等卡在讀 stdin 的執行緒。
     match arguments.split_first().map(|(command, rest)| (command.as_str(), rest)) {
         Some(("bridge", rest)) => return host_bridge::run(rest, Platform::current(), &SocketEnvironment::from_process()),
+        Some(("antigravity-statusline", _)) => return antigravity_statusline::run_from_process(),
         Some(("ssh-pair", rest)) => return ssh_pairing::run(rest, Platform::current(), &SocketEnvironment::from_process()),
         _ => {}
     }
@@ -86,7 +92,7 @@ async fn run() -> ExitCode {
         };
     }
     match arguments.first().map(String::as_str) {
-        Some("pair" | "devices" | "revoke") => run_management(&arguments),
+        Some("pair" | "devices" | "revoke" | "bypass-permissions") => run_management(&arguments),
         _ => purrdr_host_service::run_service(&arguments).await,
     }
 }

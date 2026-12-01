@@ -24,6 +24,35 @@
   "x-maximum-file-size": 26214400,
   "x-maximum-file-chunk": 1048576,
   "x-maximum-file-size-description": "主機取檔與上傳的大小上限(25 MiB),以及一次 file.read 回傳或 file.upload.chunk 送出的 bytes 上限(1 MiB)。主機服務、app 與 SSH 取檔腳本共用。",
+  "x-agent-start-arguments": {
+    "claude": {
+      "--resume": "session",
+      "--continue": "none",
+      "--permission-mode": ["manual", "acceptEdits", "plan", "auto", "bypassPermissions"],
+      "--model": "name",
+      "--effort": ["low", "medium", "high", "xhigh", "max"]
+    },
+    "codex": {
+      "resume": "session"
+    },
+    "agy": {
+      "--conversation": "session",
+      "-c": "none",
+      "--model": "name",
+      "--effort": "name",
+      "--mode": ["accept-edits", "auto", "plan"]
+    }
+  },
+  "x-agent-start-arguments-description": "agent.start 的 args 允許清單(ADR-0023),依 herdr 的 Agent 種類分開，由主機服務判定;清單外的旗標或不在清單裡的 Agent 帶 args,整個請求以 agent_argument_not_allowed 拒絕。每個旗標後面接的值:none = 不接值;session = session／對話識別碼(英數字與 -,不能以 - 開頭),主機服務先確認對話紀錄存在，不在時回 transcript_absent;name = 1 到 64 個英數字、.、_、-,不能以 - 開頭;陣列 = 只收這些值。herdr 在 Pane 的 shell 裡執行啟動指令(0.9.5 在 POSIX shell 會替每個參數加單引號,Windows 未確認),所以值一律不收需要加引號的字元。同一個旗標不能重複，續接類旗標(session 與 none)最多一個，也不能與 resume_session 同時帶;--permission-mode 不能與 permission_mode 同時帶。Codex 的 --no-daemon 由主機服務自動加在最前面。",
+  "x-agent-start-arguments-never": {
+    "all": [
+      "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--yolo", "--dangerously-bypass-approvals-and-sandbox",
+      "--settings", "--setting-sources", "--mcp-config", "--strict-mcp-config", "--plugin-*", "--add-dir",
+      "--system-prompt", "--system-prompt-file", "--append-system-prompt", "--append-system-prompt-file", "--remote-control"
+    ],
+    "codex": ["-c", "--config"]
+  },
+  "x-agent-start-arguments-never-description": "永遠不收的旗標(ADR-0023):跳過權限、改設定、外掛與 MCP、額外資料夾、系統提示、遠端控制;codex 另外不收 -c／--config(在 Codex 是改設定)。* 結尾比對開頭。不能加進 x-agent-start-arguments。Claude 的略過權限只能以 --permission-mode bypassPermissions(或 permission_mode)帶入，主機可用 purrdr bypass-permissions deny 關閉(預設允許，只能在主機上改),關閉時回 bypass_permissions_disabled。",
   "$defs": {
     "ClientMessage": {
       "description": "app 送給主機服務的訊息，以 type 區分。標 x-write 的是寫入類操作，唯讀裝置送出時被拒絕(read_only_device)。",
@@ -63,6 +92,10 @@
         { "$ref": "#/$defs/ClaudeUsageStatus" },
         { "$ref": "#/$defs/ClaudeUsageInstall" },
         { "$ref": "#/$defs/ClaudeUsageRemove" },
+        { "$ref": "#/$defs/UsageAntigravity" },
+        { "$ref": "#/$defs/AntigravityUsageStatus" },
+        { "$ref": "#/$defs/AntigravityUsageInstall" },
+        { "$ref": "#/$defs/AntigravityUsageRemove" },
         { "$ref": "#/$defs/WorkspaceCreate" },
         { "$ref": "#/$defs/WorkspaceRename" },
         { "$ref": "#/$defs/TabRename" },
@@ -131,6 +164,10 @@
         { "$ref": "#/$defs/ClaudeUsageStatusResult" },
         { "$ref": "#/$defs/ClaudeUsageInstallResult" },
         { "$ref": "#/$defs/ClaudeUsageRemoveResult" },
+        { "$ref": "#/$defs/UsageAntigravityResult" },
+        { "$ref": "#/$defs/AntigravityUsageStatusResult" },
+        { "$ref": "#/$defs/AntigravityUsageInstallResult" },
+        { "$ref": "#/$defs/AntigravityUsageRemoveResult" },
         { "$ref": "#/$defs/WorkspaceCreateResult" },
         { "$ref": "#/$defs/WorkspaceRenameResult" },
         { "$ref": "#/$defs/TabRenameResult" },
@@ -579,6 +616,7 @@
         "size": { "type": "integer", "minimum": 0 },
         "start": { "type": "integer", "minimum": 0, "description": "records 第一行的位置(byte)。" },
         "records": { "type": "array", "items": { "$ref": "#/$defs/TranscriptRecord" } },
+        "context": { "$ref": "#/$defs/TranscriptContext", "description": "到 size 為止最後一則回覆的 context 用量(raychiutw/purrdr.host#143,0.56.0 起);只往回看檔尾有限的範圍，找不到、不是主對話紀錄(如 subagent)或 Agent 不支援時沒有這欄。" },
         "ended": { "$ref": "#/$defs/TranscriptStreamEnd" }
       },
       "required": ["type", "request_id", "stream_id", "size", "start", "records"]
@@ -592,9 +630,19 @@
         "size": { "type": "integer", "minimum": 0 },
         "start": { "type": "integer", "minimum": 0, "description": "records 第一行的位置(byte)。" },
         "records": { "type": "array", "items": { "$ref": "#/$defs/TranscriptRecord" } },
+        "context": { "$ref": "#/$defs/TranscriptContext", "description": "records 裡最後一則回覆的 context 用量(raychiutw/purrdr.host#143,0.56.0 起);records 沒有帶 token 數的回覆時沒有這欄。" },
         "ended": { "$ref": "#/$defs/TranscriptStreamEnd" }
       },
       "required": ["type", "stream_id", "size", "start", "records"]
+    },
+    "TranscriptContext": {
+      "description": "一則回覆後的 context 用量(raychiutw/purrdr.host#143,ADR-0023),由主機服務從對話紀錄算出，不依賴 status line。Claude:主對話(非 sidechain、非 <synthetic>、非 API 錯誤)assistant 行的 input + cache 寫入 + cache 讀取 + output;Codex:token_count 的 last_token_usage.total_tokens,上限是同一筆的 model_context_window;Antigravity:PLANNER_RESPONSE 的 input_tokens + cache_read_tokens + output_tokens。Claude 與 Antigravity 的上限查主機服務內嵌的模型目錄(protocol/model-catalog.json)。",
+      "type": "object",
+      "properties": {
+        "tokens": { "type": "integer", "minimum": 0, "description": "已用 token 數。" },
+        "limit": { "type": "integer", "minimum": 1, "description": "context 上限(token 數);查不到，或同一模型有 200k 與 1M 兩種而 token 數分不出來時沒有這欄(不猜)。" }
+      },
+      "required": ["tokens"]
     },
     "TranscriptStreamEnd": {
       "description": "主機服務停止追蹤的原因:shrank 檔案變小(換新)、replaced 檔案被換成同長或更長的新檔(游標前的內容變了)、absent 檔案不見了、unreadable 讀不到。too_far_behind 只有 #173 之前的主機服務會送(落後超過 limit;現在改為分段送出),app 仍要能接受。",
@@ -1000,7 +1048,7 @@
       "required": ["type", "request_id", "workspace_id", "root_pane_id"]
     },
     "AgentStart": {
-      "description": "在 pane 的 shell 啟動 Agent(herdr agent.start)。新增聊天 = workspace.create 或 worktree.create 後對 root pane 送這個。不接受任意參數：只有 Claude Code 可帶 permission_mode(轉成 --permission-mode),Claude Code 與 Codex 可帶 resume_session。主機服務等 herdr 的時間隨 timeout_ms 延長;Agent 停在啟動問題、pane 不在 shell 提示字元等以 herdr_error 回報(herdr_code 如 agent_not_ready、agent_pane_busy、agent_name_taken)。",
+      "description": "在 pane 的 shell 啟動 Agent(herdr agent.start)。新增聊天 = workspace.create 或 worktree.create 後對 root pane 送這個。不接受任意參數：只有 Claude Code 可帶 permission_mode(轉成 --permission-mode),Claude Code 與 Codex 可帶 resume_session,其餘參數只收 args 裡 x-agent-start-arguments 列出的(ADR-0023)。主機服務等 herdr 的時間隨 timeout_ms 延長;Agent 停在啟動問題、pane 不在 shell 提示字元等以 herdr_error 回報(herdr_code 如 agent_not_ready、agent_pane_busy、agent_name_taken)。",
       "type": "object",
       "x-write": true,
       "properties": {
@@ -1010,6 +1058,7 @@
         "name": { "type": "string", "description": "herdr 的 Agent 名稱：英數字、-、_、.,不能以 - 開頭。" },
         "kind": { "type": "string", "description": "herdr 的 Agent 種類(herdr agent start --kind,例如 claude、codex),只有小寫英文字母與數字。" },
         "permission_mode": { "$ref": "#/$defs/ClaudePermissionMode" },
+        "args": { "type": "array", "items": { "type": "string" }, "description": "啟動 Agent 的參數，旗標與值各占一個元素(例如 [\"--model\", \"opus\"]),只收 x-agent-start-arguments 列出的;規則見 x-agent-start-arguments-description。主機服務照順序轉給 herdr(在 permission_mode 之後、resume_session 之前)。" },
         "resume_session": { "type": "string", "description": "續接的 session id(sessions.list 的 id;英數字與 -),只限 claude(轉成 --resume)與 codex(轉成 resume 子指令)。主機服務先確認這個 session 的對話紀錄存在，不在時回 transcript_absent、不啟動(herdr 對不存在的 session 一樣回已啟動，Agent 隨即結束)。" },
         "timeout_ms": { "type": "integer", "minimum": 3001, "maximum": 300000, "description": "等 Agent 就緒的時間;省略時用 herdr 的預設(30 秒)。" },
         "idempotency_key": { "type": "string", "description": "送出識別碼，規則同 agent.prompt 的 idempotency_key。" }
@@ -1636,7 +1685,7 @@
       "required": ["type", "request_id", "installed", "periods"]
     },
     "UsageSessionContext": {
-      "description": "每個 Claude session 的 context 用量(raychiutw/purrdr.host#62、#64,0.12.0 起):讀包裝腳本每個 session 存的 ~/.purrdr/claude-usage/sessions/<session_id>.json 的 status_line_input.context_window。唯讀，唯讀裝置也可用。只讀這個資料夾裡的檔案;沒有檔案的 session 不出現在結果。session_id 與腳本同一規則(1–128 個 A-Za-z0-9._- 字元,不是 . 或 ..),不合格回 invalid_message。",
+      "description": "每個 Claude session 的 context 用量(raychiutw/purrdr.host#62、#64,0.12.0 起):讀包裝腳本每個 session 存的 ~/.purrdr/claude-usage/sessions/<session_id>.json 的 status_line_input.context_window;0.56.0 起也讀 Antigravity 包裝存的 ~/.purrdr/antigravity-usage/sessions/<session_id>.json(同格式,raychiutw/purrdr.host#142)。唯讀，唯讀裝置也可用。只讀這兩個資料夾裡的檔案;沒有檔案的 session 不出現在結果。session_id 與腳本同一規則(1–128 個 A-Za-z0-9._- 字元,不是 . 或 ..),不合格回 invalid_message。",
       "type": "object",
       "properties": {
         "type": { "const": "usage.session_context" },
@@ -1730,6 +1779,110 @@
         "claude_found": { "type": "boolean" }
       },
       "required": ["type", "request_id", "installed", "wrapper_active", "claude_found"]
+    },
+    "UsageAntigravity": {
+      "description": "Antigravity 的方案用量(raychiutw/purrdr.host#142,0.56.0 起，ADR-0023):讀 status line 包裝存下的 ~/.purrdr/antigravity-usage/usage.json(agy 交給 status line 的 quota,只存用得到的欄位)。Antigravity 沒有查詢介面，所以不另外查;agy 沒在跑就不會更新。唯讀，唯讀裝置也可用。",
+      "type": "object",
+      "properties": {
+        "type": { "const": "usage.antigravity" },
+        "request_id": { "type": "string" }
+      },
+      "required": ["type", "request_id"]
+    },
+    "UsageAntigravityResult": {
+      "description": "Antigravity 的方案用量。已過 resets_at 的週期不回;disabled 或沒有 remaining_fraction 的 bucket 略過;不認得的 bucket 忽略。",
+      "type": "object",
+      "properties": {
+        "type": { "const": "usage.antigravity.result" },
+        "request_id": { "type": "string" },
+        "wrapper_active": { "type": "boolean", "description": "同 antigravity_usage.status.result。" },
+        "antigravity_found": { "type": "boolean", "description": "同 antigravity_usage.status.result。" },
+        "captured_at": { "type": "string", "description": "RFC 3339(UTC,到秒):包裝最後一次存下 quota 的時間;還沒有用量時沒有這欄。" },
+        "periods": { "type": "array", "items": { "$ref": "#/$defs/AntigravityUsagePeriod" }, "description": "依 gemini、third_party,再依 five_hour、week 排序;可能是空陣列。" },
+        "model": { "type": "string", "description": "存下用量時 agy 回報的模型(model.id,沒有時 model.display_name);沒有時沒有這欄。" }
+      },
+      "required": ["type", "request_id", "wrapper_active", "antigravity_found", "periods"]
+    },
+    "AntigravityUsagePeriod": {
+      "description": "Antigravity 一個模型群組的一個週期(quota 的 gemini-5h、gemini-weekly、3p-5h、3p-weekly)。",
+      "type": "object",
+      "properties": {
+        "group": { "$ref": "#/$defs/AntigravityModelGroup" },
+        "kind": { "$ref": "#/$defs/PlanUsagePeriodKind" },
+        "used_percentage": { "type": "number", "minimum": 0, "maximum": 100, "description": "已用比例:(1 - remaining_fraction) × 100,夾在 0～100。" },
+        "resets_at": { "type": "string", "description": "RFC 3339(UTC,到秒):reset_time;沒有或看不懂時沒有這欄。" }
+      },
+      "required": ["group", "kind", "used_percentage"]
+    },
+    "AntigravityModelGroup": {
+      "description": "Antigravity 的額度群組:gemini 是 Gemini 模型，third_party 是第三方模型(quota 的 3p-*)。",
+      "type": "string",
+      "enum": ["gemini", "third_party"]
+    },
+    "AntigravityUsageStatus": {
+      "description": "Antigravity status line 包裝的狀態(raychiutw/purrdr.host#142,0.56.0 起)。唯讀，唯讀裝置也可用。安裝紀錄壞了回 host_write_failed。",
+      "type": "object",
+      "properties": {
+        "type": { "const": "antigravity_usage.status" },
+        "request_id": { "type": "string" }
+      },
+      "required": ["type", "request_id"]
+    },
+    "AntigravityUsageStatusResult": {
+      "description": "Antigravity status line 包裝的狀態(antigravity_usage.install／remove 的結果欄位相同)。",
+      "type": "object",
+      "properties": {
+        "type": { "const": "antigravity_usage.status.result" },
+        "request_id": { "type": "string" },
+        "wrapper_active": { "type": "boolean", "description": "~/.gemini/antigravity-cli/settings.json 的 statusLine.command 現在是 Purrdr 的包裝(主機服務執行檔的 antigravity-statusline 子命令)。使用者安裝後自己換掉 status line 時是 false。" },
+        "antigravity_found": { "type": "boolean", "description": "Antigravity 的設定資料夾 ~/.gemini/antigravity-cli 存在。" },
+        "supported": { "type": "boolean", "description": "這個平台可以安裝包裝;false 時 antigravity_usage.install 回 antigravity_unsupported(目前 Windows 未實測，不開放)。" }
+      },
+      "required": ["type", "request_id", "wrapper_active", "antigravity_found", "supported"]
+    },
+    "AntigravityUsageInstall": {
+      "description": "安裝 Antigravity status line 包裝(raychiutw/purrdr.host#142,0.56.0 起;需要使用者同意,app 先取得同意再送)。包裝就是主機服務執行檔(~/.purrdr/host-service/bin/purrdr-host-service antigravity-statusline):把 agy 交給 status line 的輸入只取 quota、model、context_window 存到 ~/.purrdr/antigravity-usage/,再原樣交給使用者原本的 status line(指令存在 original-command;包裝本身永遠不會被存成原本的，停用的也不接)。沒有原本的 status line 時裝成 stack_with_default: true(內建狀態列照常，包裝不輸出)。其餘設定保留;安裝前的內容記在 journal.json(格式同 app 的 HostWriteJournal,只存 installedDigest)。app 經 SSH 裝的舊包裝(statusline.sh)在主機服務啟動或安裝時接手：換成執行檔、沿用舊的安裝紀錄，不疊兩層。只在讀取之後設定檔沒被改過才寫入(否則回 host_write_failed)。設定檔不是合法 JSON 物件回 antigravity_settings_not_json;設定資料夾不存在回 antigravity_not_found;Windows 回 antigravity_unsupported。",
+      "type": "object",
+      "x-write": true,
+      "properties": {
+        "type": { "const": "antigravity_usage.install" },
+        "request_id": { "type": "string" }
+      },
+      "required": ["type", "request_id"]
+    },
+    "AntigravityUsageInstallResult": {
+      "description": "安裝完成，帶安裝後的狀態(欄位同 antigravity_usage.status.result)。",
+      "type": "object",
+      "properties": {
+        "type": { "const": "antigravity_usage.install.result" },
+        "request_id": { "type": "string" },
+        "wrapper_active": { "type": "boolean", "description": "~/.gemini/antigravity-cli/settings.json 的 statusLine.command 現在是 Purrdr 的包裝(主機服務執行檔的 antigravity-statusline 子命令)。使用者安裝後自己換掉 status line 時是 false。" },
+        "antigravity_found": { "type": "boolean", "description": "Antigravity 的設定資料夾 ~/.gemini/antigravity-cli 存在。" },
+        "supported": { "type": "boolean", "description": "這個平台可以安裝包裝;false 時 antigravity_usage.install 回 antigravity_unsupported(目前 Windows 未實測，不開放)。" }
+      },
+      "required": ["type", "request_id", "wrapper_active", "antigravity_found", "supported"]
+    },
+    "AntigravityUsageRemove": {
+      "description": "還原 Antigravity status line 包裝(raychiutw/purrdr.host#142,0.56.0 起;app 以 SSH 或主機服務裝的都能還原，解除安裝主機服務時也會還原)。設定檔仍是安裝寫入的內容 → 換回安裝前的 bytes(原本不存在就刪除);安裝後使用者又改過 → 只撤掉 statusLine 的修改(已被使用者換掉就不動);最後移除 ~/.purrdr/antigravity-usage/。沒有安裝紀錄時什麼都不做。",
+      "type": "object",
+      "x-write": true,
+      "properties": {
+        "type": { "const": "antigravity_usage.remove" },
+        "request_id": { "type": "string" }
+      },
+      "required": ["type", "request_id"]
+    },
+    "AntigravityUsageRemoveResult": {
+      "description": "還原完成，帶還原後的狀態(欄位同 antigravity_usage.status.result)。",
+      "type": "object",
+      "properties": {
+        "type": { "const": "antigravity_usage.remove.result" },
+        "request_id": { "type": "string" },
+        "wrapper_active": { "type": "boolean", "description": "~/.gemini/antigravity-cli/settings.json 的 statusLine.command 現在是 Purrdr 的包裝(主機服務執行檔的 antigravity-statusline 子命令)。使用者安裝後自己換掉 status line 時是 false。" },
+        "antigravity_found": { "type": "boolean", "description": "Antigravity 的設定資料夾 ~/.gemini/antigravity-cli 存在。" },
+        "supported": { "type": "boolean", "description": "這個平台可以安裝包裝;false 時 antigravity_usage.install 回 antigravity_unsupported(目前 Windows 未實測，不開放)。" }
+      },
+      "required": ["type", "request_id", "wrapper_active", "antigravity_found", "supported"]
     },
     "PlanUsagePeriod": {
       "description": "方案用量的一個週期。",
@@ -1897,7 +2050,8 @@
         "request_id": { "type": "string" },
         "outcome": { "$ref": "#/$defs/HostServiceUpdateOutcome" },
         "from_version": { "type": "string", "description": "已安裝的版本。" },
-        "to_version": { "type": "string", "description": "最新版本(started 時是要更新到的版本)。" }
+        "to_version": { "type": "string", "description": "最新版本(started 時是要更新到的版本)。" },
+        "agents_working": { "type": "boolean", "description": "0.56.0 起，started 時帶：更新啟動時這台主機有沒有 working 的 Agent(app 要求的更新不因此延後，由 app 告知使用者);herdr 連不上時為 false。up_to_date 與舊版主機服務沒有這欄。" }
       },
       "required": ["type", "request_id", "outcome", "from_version", "to_version"]
     },
@@ -2101,7 +2255,7 @@
       "enum": ["days_7", "days_30", "days_90", "forever", "off"]
     },
     "ErrorCode": {
-      "description": "錯誤種類。WSS 收到 device_token_invalid／device_token_revoked 後，主機服務以 close code 4401 關閉連線;HTTPS 請求回 401。transcript_not_allowed:session 不是 herdr 目前回報的，或路徑不是這條連線定位過的(或其 session 資料夾 subagents/ 底下的 .jsonl);transcript_unsupported:這種 agent 的對話紀錄主機服務還讀不了;file_changed:file.read 時檔案已不是要求的版本;push_plugin_failed:herdr plugin list／install／uninstall 失敗(message 是 herdr 的輸出);push_not_paired:push.update_muted／push.test 時這支裝置在這台主機沒有推播配對(push.test 另含後台回 404／410);codex_not_found:usage.codex 找不到 codex 執行檔;codex_not_signed_in:Codex 沒以 ChatGPT 登入(或用 API key);codex_failed:codex app-server 回報失敗、沒有回應或回應看不懂(message 是原因);claude_not_found:claude_usage.install 時 Claude Code 的設定資料夾(~/.claude)不存在;claude_settings_not_json:Claude 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.12.0 起);claude_cli_not_found:usage.claude 找不到 claude 執行檔;claude_not_signed_in:Claude Code 沒以 claude.ai 方案登入(API key、第三方供應商時方案用量不適用);claude_usage_failed:claude 的 get_usage 失敗、沒有回應或回應看不懂(message 是原因);host_write_failed:claude_usage.* 的檔案無法安全修改(安裝紀錄壞了、設定檔不是一般檔案或讀不到、讀取之後被改過;message 是原因);push_send_failed:push.test 連不上後台或後台回其他狀態碼(message 是後台的錯誤碼，例如 subscription_required、rate_limited、apns_failed;沒有錯誤碼時是 http <狀態碼> 或連線錯誤);device_unknown:devices.revoke 的 device_id 不是這台主機配對過的裝置;upload_too_large:上傳的總大小或分塊超過 x-maximum-file-size／x-maximum-file-chunk;host_service_not_installed:主機服務不是安裝好的那份，不能從 app 管理;update_in_progress:已有另一個更新在進行;update_failed:取不到最新版本、改不了設定或啟動不了更新程序(message 是原因);pane_changed:送出前比對 expected_session／expected_screen 不符，沒有送出;cwd_not_allowed:git.status／git.diff 的 cwd 不是 herdr 目前回報的 Agent 工作目錄;not_git_repository:cwd 不在 git repo 的工作目錄裡;queue_full:這個 pane 的 Send When Done 佇列已有 20 則;queue_item_unknown:queue.remove／queue.reorder 的 item_id 不在佇列裡;request_interrupted:帶 idempotency_key 的請求在主機服務重啟前沒做完，結果不明，app 先看畫面再決定要不要用新的識別碼重送(0.56.0 起);transcript_too_large:transcript.window 沒給 max_bytes 時，往前讀到 16 MiB 仍湊不滿 lines 行(超大對話檔，#108;改給 max_bytes 取得上限內的部分，或減少 lines);journal_disabled:事件日誌已關閉(0.56.0 起);其他 transcript_* 對應行為規格 §4.7 的缺席、不可讀、有歧義、已壓縮。",
+      "description": "錯誤種類。WSS 收到 device_token_invalid／device_token_revoked 後，主機服務以 close code 4401 關閉連線;HTTPS 請求回 401。transcript_not_allowed:session 不是 herdr 目前回報的，或路徑不是這條連線定位過的(或其 session 資料夾 subagents/ 底下的 .jsonl);transcript_unsupported:這種 agent 的對話紀錄主機服務還讀不了;file_changed:file.read 時檔案已不是要求的版本;push_plugin_failed:herdr plugin list／install／uninstall 失敗(message 是 herdr 的輸出);push_not_paired:push.update_muted／push.test 時這支裝置在這台主機沒有推播配對(push.test 另含後台回 404／410);codex_not_found:usage.codex 找不到 codex 執行檔;codex_not_signed_in:Codex 沒以 ChatGPT 登入(或用 API key);codex_failed:codex app-server 回報失敗、沒有回應或回應看不懂(message 是原因);claude_not_found:claude_usage.install 時 Claude Code 的設定資料夾(~/.claude)不存在;claude_settings_not_json:Claude 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.12.0 起);claude_cli_not_found:usage.claude 找不到 claude 執行檔;claude_not_signed_in:Claude Code 沒以 claude.ai 方案登入(API key、第三方供應商時方案用量不適用);claude_usage_failed:claude 的 get_usage 失敗、沒有回應或回應看不懂(message 是原因);antigravity_not_found:antigravity_usage.install 時 Antigravity 的設定資料夾(~/.gemini/antigravity-cli)不存在(0.56.0 起);antigravity_settings_not_json:Antigravity 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.56.0 起);antigravity_unsupported:這個平台還不能安裝 Antigravity 的 status line 包裝(0.56.0 起，目前是 Windows);host_write_failed:claude_usage.*／antigravity_usage.* 的檔案無法安全修改(安裝紀錄壞了、設定檔不是一般檔案或讀不到、讀取之後被改過;message 是原因);push_send_failed:push.test 連不上後台或後台回其他狀態碼(message 是後台的錯誤碼，例如 subscription_required、rate_limited、apns_failed;沒有錯誤碼時是 http <狀態碼> 或連線錯誤);device_unknown:devices.revoke 的 device_id 不是這台主機配對過的裝置;upload_too_large:上傳的總大小或分塊超過 x-maximum-file-size／x-maximum-file-chunk;host_service_not_installed:主機服務不是安裝好的那份，不能從 app 管理;update_in_progress:已有另一個更新在進行;update_failed:取不到最新版本、改不了設定或啟動不了更新程序(message 是原因);pane_changed:送出前比對 expected_session／expected_screen 不符，沒有送出;cwd_not_allowed:git.status／git.diff 的 cwd 不是 herdr 目前回報的 Agent 工作目錄;not_git_repository:cwd 不在 git repo 的工作目錄裡;queue_full:這個 pane 的 Send When Done 佇列已有 20 則;queue_item_unknown:queue.remove／queue.reorder 的 item_id 不在佇列裡;request_interrupted:帶 idempotency_key 的請求在主機服務重啟前沒做完，結果不明，app 先看畫面再決定要不要用新的識別碼重送(0.56.0 起);agent_argument_not_allowed:agent.start 的 args 有清單外的旗標或不合格的值(見 x-agent-start-arguments-description;message 只指出第幾個參數);bypass_permissions_disabled:主機關閉了 Claude 的略過權限(purrdr bypass-permissions deny),要求 bypassPermissions 時不啟動;transcript_too_large:transcript.window 沒給 max_bytes 時，往前讀到 16 MiB 仍湊不滿 lines 行(超大對話檔，#108;改給 max_bytes 取得上限內的部分，或減少 lines);journal_disabled:事件日誌已關閉(0.56.0 起);其他 transcript_* 對應行為規格 §4.7 的缺席、不可讀、有歧義、已壓縮。",
       "type": "string",
       "enum": [
         "invalid_message",
@@ -2135,6 +2289,9 @@
         "claude_cli_not_found",
         "claude_not_signed_in",
         "claude_usage_failed",
+        "antigravity_not_found",
+        "antigravity_settings_not_json",
+        "antigravity_unsupported",
         "upload_too_large",
         "device_unknown",
         "host_service_not_installed",
@@ -2148,6 +2305,8 @@
         "directory_unreadable",
         "queue_full",
         "queue_item_unknown",
+        "agent_argument_not_allowed",
+        "bypass_permissions_disabled",
         "request_interrupted",
         "journal_disabled",
         "internal_error"

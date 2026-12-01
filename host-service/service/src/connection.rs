@@ -15,7 +15,9 @@ use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::accepted_requests::{AcceptedRequests, Admission, MAXIMUM_KEY_LENGTH};
+use crate::agent_arguments;
 use crate::agent_observer::{AgentObserver, MAXIMUM_PROMPT_BYTES, MAXIMUM_QUEUED_PROMPTS, QueueFailure};
+use crate::antigravity_usage::AntigravityUsage;
 use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
 use crate::claude_usage::ClaudeUsage;
 use crate::device_store::{Device, DeviceStore, RevokeFailure, TokenRejection};
@@ -696,6 +698,10 @@ impl SharedHandlers {
                         operation: value["type"].as_str().unwrap_or_default().to_owned(),
                         workspace_id: value["workspace_id"].as_str().map(str::to_owned),
                         pane_id: value["pane_id"].as_str().map(str::to_owned),
+                        arguments: match &message {
+                            ClientMessage::AgentStart(start) => start.args.as_deref().map(|args| agent_arguments::flag_names(&start.kind, args)),
+                            _ => None,
+                        },
                         allowed: !device.read_only,
                     },
                     SystemTime::now(),
@@ -749,6 +755,10 @@ impl SharedHandlers {
             | ClientMessage::ClaudeUsageStatus(_)
             | ClientMessage::ClaudeUsageInstall(_)
             | ClientMessage::ClaudeUsageRemove(_)) => self.claude_usage().handle(message).await,
+            message @ (ClientMessage::UsageAntigravity(_)
+            | ClientMessage::AntigravityUsageStatus(_)
+            | ClientMessage::AntigravityUsageInstall(_)
+            | ClientMessage::AntigravityUsageRemove(_)) => AntigravityUsage::new(self.transcript_environment.home.clone()).handle(message).await,
             ClientMessage::PushTest(request) => {
                 push_test_reply(request.request_id, self.push.send_test(&request.device_id, request.host_name.as_deref()).await)
             }
@@ -759,9 +769,20 @@ impl SharedHandlers {
             ClientMessage::TabClose(request) => structure_operations::tab_close(&self.herdr, request).await,
             ClientMessage::WorkspaceClose(request) => structure_operations::workspace_close(&self.herdr, request).await,
             ClientMessage::WorktreeCreate(request) => structure_operations::worktree_create(&self.herdr, request).await,
-            ClientMessage::AgentStart(request) => structure_operations::agent_start(&self.herdr, request, &self.transcript_environment).await,
+            ClientMessage::AgentStart(request) => {
+                structure_operations::agent_start(&self.herdr, request, &self.transcript_environment, &self.files.state_directory).await
+            }
             ClientMessage::HostServiceStatus(request) => remote_management::status(self.service_management.clone(), request.request_id).await,
-            ClientMessage::HostServiceUpdate(request) => remote_management::update(self.service_management.clone(), request.request_id).await,
+            ClientMessage::HostServiceUpdate(request) => {
+                // herdr 連不上時當作沒有 Agent 在工作(同背景自動更新)。
+                let agents_working = || async {
+                    self.agent_state
+                        .snapshot()
+                        .await
+                        .is_ok_and(|result| crate::agent_activity::snapshot_has_working_agent(&result))
+                };
+                remote_management::update(self.service_management.clone(), request.request_id, agents_working).await
+            }
             ClientMessage::HostServiceSetAutoUpdate(request) => {
                 remote_management::set_auto_update(self.service_management.clone(), request.request_id, request.enabled).await
             }
@@ -979,6 +1000,7 @@ impl TerminalLane {
                     operation: "pane.terminal.open".to_owned(),
                     workspace_id: None,
                     pane_id: Some(request.target.clone()),
+                    arguments: None,
                     allowed: true,
                 },
                 SystemTime::now(),

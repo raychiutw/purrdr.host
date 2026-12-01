@@ -6,14 +6,19 @@ use std::time::Duration;
 
 mod accepted_requests;
 pub mod agent_activity;
+mod agent_arguments;
 pub mod agent_observer;
 mod agent_push;
+pub mod antigravity_statusline;
+pub mod antigravity_transcript;
+pub mod antigravity_usage;
 pub mod attention;
 pub mod audit_log;
 pub mod auto_update;
 pub mod claude_cli;
 pub mod claude_transcript;
 mod claude_usage;
+pub mod codex_transcript;
 pub mod codex_usage;
 mod connection;
 pub mod device_store;
@@ -21,6 +26,7 @@ mod direct_push;
 mod directory_list;
 mod event_journal;
 mod git_changes;
+pub mod grok_transcript;
 pub mod herdr_cli;
 pub mod herdr_client;
 pub mod herdr_socket;
@@ -30,14 +36,17 @@ pub mod host_files;
 pub mod host_heartbeat;
 mod host_id;
 pub mod host_path_mentions;
+mod host_policy;
 mod http;
 pub mod install;
 mod journal_privacy;
 pub mod management;
+pub mod model_catalog;
 mod pane_guard;
 mod pane_lock;
 mod pane_screen;
 mod pane_terminal;
+pub mod pi_journal;
 mod plan_usage;
 mod push_plugin;
 pub use push_plugin::{PluginUpdate, PluginUpdater};
@@ -55,6 +64,7 @@ mod subscription_queue;
 pub mod supervisor;
 mod text_format;
 pub mod transcript;
+mod transcript_context;
 pub mod transcript_reads;
 mod transcript_session;
 pub mod transport;
@@ -285,6 +295,12 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         && let Err(failure) = claude_usage::ClaudeUsage::new(Some(home)).restore().await
     {
         log.record(&format!("the old Claude status line wrapper was not restored: {failure:?}"));
+    }
+    // Antigravity 的用量仍靠 status line(raychiutw/purrdr.host#142):app 裝的舊腳本換成這個執行檔。
+    if let Some(home) = config.transcripts.home.clone()
+        && let Err(failure) = antigravity_usage::AntigravityUsage::new(Some(home)).take_over_old_wrapper()
+    {
+        log.record(&format!("the old Antigravity status line wrapper was not taken over: {failure:?}"));
     }
     let plan_usage = plan_usage::PlanUsage::new(config.claude_cli, config.codex_cli.clone(), config.transcripts.home.clone());
     let host_id = host_id::load_or_create(&config.state_directory)

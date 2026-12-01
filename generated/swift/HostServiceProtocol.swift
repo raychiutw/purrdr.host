@@ -56,6 +56,10 @@ extension HostServiceProtocol {
         case claudeUsageStatus(ClaudeUsageStatus)
         case claudeUsageInstall(ClaudeUsageInstall)
         case claudeUsageRemove(ClaudeUsageRemove)
+        case usageAntigravity(UsageAntigravity)
+        case antigravityUsageStatus(AntigravityUsageStatus)
+        case antigravityUsageInstall(AntigravityUsageInstall)
+        case antigravityUsageRemove(AntigravityUsageRemove)
         case workspaceCreate(WorkspaceCreate)
         case workspaceRename(WorkspaceRename)
         case tabRename(TabRename)
@@ -127,6 +131,10 @@ extension HostServiceProtocol {
             case "claude_usage.status": self = .claudeUsageStatus(try ClaudeUsageStatus(from: decoder))
             case "claude_usage.install": self = .claudeUsageInstall(try ClaudeUsageInstall(from: decoder))
             case "claude_usage.remove": self = .claudeUsageRemove(try ClaudeUsageRemove(from: decoder))
+            case "usage.antigravity": self = .usageAntigravity(try UsageAntigravity(from: decoder))
+            case "antigravity_usage.status": self = .antigravityUsageStatus(try AntigravityUsageStatus(from: decoder))
+            case "antigravity_usage.install": self = .antigravityUsageInstall(try AntigravityUsageInstall(from: decoder))
+            case "antigravity_usage.remove": self = .antigravityUsageRemove(try AntigravityUsageRemove(from: decoder))
             case "workspace.create": self = .workspaceCreate(try WorkspaceCreate(from: decoder))
             case "workspace.rename": self = .workspaceRename(try WorkspaceRename(from: decoder))
             case "tab.rename": self = .tabRename(try TabRename(from: decoder))
@@ -267,6 +275,18 @@ extension HostServiceProtocol {
             case .claudeUsageRemove(let message):
                 try container.encode("claude_usage.remove", forKey: .type)
                 try message.encode(to: encoder)
+            case .usageAntigravity(let message):
+                try container.encode("usage.antigravity", forKey: .type)
+                try message.encode(to: encoder)
+            case .antigravityUsageStatus(let message):
+                try container.encode("antigravity_usage.status", forKey: .type)
+                try message.encode(to: encoder)
+            case .antigravityUsageInstall(let message):
+                try container.encode("antigravity_usage.install", forKey: .type)
+                try message.encode(to: encoder)
+            case .antigravityUsageRemove(let message):
+                try container.encode("antigravity_usage.remove", forKey: .type)
+                try message.encode(to: encoder)
             case .workspaceCreate(let message):
                 try container.encode("workspace.create", forKey: .type)
                 try message.encode(to: encoder)
@@ -354,7 +374,7 @@ extension HostServiceProtocol {
         /// 寫入類訊息(schema 的 `x-write`);唯讀裝置送出時被拒絕。
         public var isWrite: Bool {
             switch self {
-            case .paneSendKeys, .paneSendText, .agentPrompt, .paneTerminalInput, .paneTerminalResize, .paneTerminalScroll, .pushInstall, .pushRemove, .pushUpdateMuted, .pushTest, .claudeUsageInstall, .claudeUsageRemove, .workspaceCreate, .workspaceRename, .tabRename, .tabCreate, .tabClose, .workspaceClose, .worktreeCreate, .agentStart, .fileUploadStart, .fileUploadChunk, .devicesRevoke, .hostServiceUpdate, .hostServiceSetAutoUpdate, .queueAdd, .queueRemove, .queueReorder, .journalSetRetention, .journalClear: return true
+            case .paneSendKeys, .paneSendText, .agentPrompt, .paneTerminalInput, .paneTerminalResize, .paneTerminalScroll, .pushInstall, .pushRemove, .pushUpdateMuted, .pushTest, .claudeUsageInstall, .claudeUsageRemove, .antigravityUsageInstall, .antigravityUsageRemove, .workspaceCreate, .workspaceRename, .tabRename, .tabCreate, .tabClose, .workspaceClose, .worktreeCreate, .agentStart, .fileUploadStart, .fileUploadChunk, .devicesRevoke, .hostServiceUpdate, .hostServiceSetAutoUpdate, .queueAdd, .queueRemove, .queueReorder, .journalSetRetention, .journalClear: return true
             default: return false
             }
         }
@@ -400,6 +420,10 @@ extension HostServiceProtocol {
         case claudeUsageStatusResult(ClaudeUsageStatusResult)
         case claudeUsageInstallResult(ClaudeUsageInstallResult)
         case claudeUsageRemoveResult(ClaudeUsageRemoveResult)
+        case usageAntigravityResult(UsageAntigravityResult)
+        case antigravityUsageStatusResult(AntigravityUsageStatusResult)
+        case antigravityUsageInstallResult(AntigravityUsageInstallResult)
+        case antigravityUsageRemoveResult(AntigravityUsageRemoveResult)
         case workspaceCreateResult(WorkspaceCreateResult)
         case workspaceRenameResult(WorkspaceRenameResult)
         case tabRenameResult(TabRenameResult)
@@ -475,6 +499,10 @@ extension HostServiceProtocol {
             case "claude_usage.status.result": self = .claudeUsageStatusResult(try ClaudeUsageStatusResult(from: decoder))
             case "claude_usage.install.result": self = .claudeUsageInstallResult(try ClaudeUsageInstallResult(from: decoder))
             case "claude_usage.remove.result": self = .claudeUsageRemoveResult(try ClaudeUsageRemoveResult(from: decoder))
+            case "usage.antigravity.result": self = .usageAntigravityResult(try UsageAntigravityResult(from: decoder))
+            case "antigravity_usage.status.result": self = .antigravityUsageStatusResult(try AntigravityUsageStatusResult(from: decoder))
+            case "antigravity_usage.install.result": self = .antigravityUsageInstallResult(try AntigravityUsageInstallResult(from: decoder))
+            case "antigravity_usage.remove.result": self = .antigravityUsageRemoveResult(try AntigravityUsageRemoveResult(from: decoder))
             case "workspace.create.result": self = .workspaceCreateResult(try WorkspaceCreateResult(from: decoder))
             case "workspace.rename.result": self = .workspaceRenameResult(try WorkspaceRenameResult(from: decoder))
             case "tab.rename.result": self = .tabRenameResult(try TabRenameResult(from: decoder))
@@ -620,6 +648,18 @@ extension HostServiceProtocol {
                 try message.encode(to: encoder)
             case .claudeUsageRemoveResult(let message):
                 try container.encode("claude_usage.remove.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .usageAntigravityResult(let message):
+                try container.encode("usage.antigravity.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .antigravityUsageStatusResult(let message):
+                try container.encode("antigravity_usage.status.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .antigravityUsageInstallResult(let message):
+                try container.encode("antigravity_usage.install.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .antigravityUsageRemoveResult(let message):
+                try container.encode("antigravity_usage.remove.result", forKey: .type)
                 try message.encode(to: encoder)
             case .workspaceCreateResult(let message):
                 try container.encode("workspace.create.result", forKey: .type)
@@ -1587,14 +1627,17 @@ extension HostServiceProtocol {
         /// records 第一行的位置(byte)。
         public var start: Int
         public var records: [TranscriptRecord]
+        /// 到 size 為止最後一則回覆的 context 用量(raychiutw/purrdr.host#143,0.56.0 起);只往回看檔尾有限的範圍，找不到、不是主對話紀錄(如 subagent)或 Agent 不支援時沒有這欄。
+        public var context: TranscriptContext?
         public var ended: TranscriptStreamEnd?
 
-        public init(requestId: String, streamId: String, size: Int, start: Int, records: [TranscriptRecord], ended: TranscriptStreamEnd? = nil) {
+        public init(requestId: String, streamId: String, size: Int, start: Int, records: [TranscriptRecord], context: TranscriptContext? = nil, ended: TranscriptStreamEnd? = nil) {
             self.requestId = requestId
             self.streamId = streamId
             self.size = size
             self.start = start
             self.records = records
+            self.context = context
             self.ended = ended
         }
 
@@ -1604,6 +1647,7 @@ extension HostServiceProtocol {
             case size
             case start
             case records
+            case context
             case ended
         }
     }
@@ -1617,13 +1661,16 @@ extension HostServiceProtocol {
         /// records 第一行的位置(byte)。
         public var start: Int
         public var records: [TranscriptRecord]
+        /// records 裡最後一則回覆的 context 用量(raychiutw/purrdr.host#143,0.56.0 起);records 沒有帶 token 數的回覆時沒有這欄。
+        public var context: TranscriptContext?
         public var ended: TranscriptStreamEnd?
 
-        public init(streamId: String, size: Int, start: Int, records: [TranscriptRecord], ended: TranscriptStreamEnd? = nil) {
+        public init(streamId: String, size: Int, start: Int, records: [TranscriptRecord], context: TranscriptContext? = nil, ended: TranscriptStreamEnd? = nil) {
             self.streamId = streamId
             self.size = size
             self.start = start
             self.records = records
+            self.context = context
             self.ended = ended
         }
 
@@ -1632,7 +1679,28 @@ extension HostServiceProtocol {
             case size
             case start
             case records
+            case context
             case ended
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 一則回覆後的 context 用量(raychiutw/purrdr.host#143,ADR-0023),由主機服務從對話紀錄算出，不依賴 status line。Claude:主對話(非 sidechain、非 <synthetic>、非 API 錯誤)assistant 行的 input + cache 寫入 + cache 讀取 + output;Codex:token_count 的 last_token_usage.total_tokens,上限是同一筆的 model_context_window;Antigravity:PLANNER_RESPONSE 的 input_tokens + cache_read_tokens + output_tokens。Claude 與 Antigravity 的上限查主機服務內嵌的模型目錄(protocol/model-catalog.json)。
+    public struct TranscriptContext: Codable, Sendable, Equatable {
+        /// 已用 token 數。
+        public var tokens: Int
+        /// context 上限(token 數);查不到，或同一模型有 200k 與 1M 兩種而 token 數分不出來時沒有這欄(不猜)。
+        public var limit: Int?
+
+        public init(tokens: Int, limit: Int? = nil) {
+            self.tokens = tokens
+            self.limit = limit
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case tokens
+            case limit
         }
     }
 }
@@ -2450,7 +2518,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 在 pane 的 shell 啟動 Agent(herdr agent.start)。新增聊天 = workspace.create 或 worktree.create 後對 root pane 送這個。不接受任意參數：只有 Claude Code 可帶 permission_mode(轉成 --permission-mode),Claude Code 與 Codex 可帶 resume_session。主機服務等 herdr 的時間隨 timeout_ms 延長;Agent 停在啟動問題、pane 不在 shell 提示字元等以 herdr_error 回報(herdr_code 如 agent_not_ready、agent_pane_busy、agent_name_taken)。
+    /// 在 pane 的 shell 啟動 Agent(herdr agent.start)。新增聊天 = workspace.create 或 worktree.create 後對 root pane 送這個。不接受任意參數：只有 Claude Code 可帶 permission_mode(轉成 --permission-mode),Claude Code 與 Codex 可帶 resume_session,其餘參數只收 args 裡 x-agent-start-arguments 列出的(ADR-0023)。主機服務等 herdr 的時間隨 timeout_ms 延長;Agent 停在啟動問題、pane 不在 shell 提示字元等以 herdr_error 回報(herdr_code 如 agent_not_ready、agent_pane_busy、agent_name_taken)。
     public struct AgentStart: Codable, Sendable, Equatable {
         public var requestId: String
         public var paneId: String
@@ -2459,6 +2527,8 @@ extension HostServiceProtocol {
         /// herdr 的 Agent 種類(herdr agent start --kind,例如 claude、codex),只有小寫英文字母與數字。
         public var kind: String
         public var permissionMode: ClaudePermissionMode?
+        /// 啟動 Agent 的參數，旗標與值各占一個元素(例如 ["--model", "opus"]),只收 x-agent-start-arguments 列出的;規則見 x-agent-start-arguments-description。主機服務照順序轉給 herdr(在 permission_mode 之後、resume_session 之前)。
+        public var args: [String]?
         /// 續接的 session id(sessions.list 的 id;英數字與 -),只限 claude(轉成 --resume)與 codex(轉成 resume 子指令)。主機服務先確認這個 session 的對話紀錄存在，不在時回 transcript_absent、不啟動(herdr 對不存在的 session 一樣回已啟動，Agent 隨即結束)。
         public var resumeSession: String?
         /// 等 Agent 就緒的時間;省略時用 herdr 的預設(30 秒)。
@@ -2466,12 +2536,13 @@ extension HostServiceProtocol {
         /// 送出識別碼，規則同 agent.prompt 的 idempotency_key。
         public var idempotencyKey: String?
 
-        public init(requestId: String, paneId: String, name: String, kind: String, permissionMode: ClaudePermissionMode? = nil, resumeSession: String? = nil, timeoutMs: Int? = nil, idempotencyKey: String? = nil) {
+        public init(requestId: String, paneId: String, name: String, kind: String, permissionMode: ClaudePermissionMode? = nil, args: [String]? = nil, resumeSession: String? = nil, timeoutMs: Int? = nil, idempotencyKey: String? = nil) {
             self.requestId = requestId
             self.paneId = paneId
             self.name = name
             self.kind = kind
             self.permissionMode = permissionMode
+            self.args = args
             self.resumeSession = resumeSession
             self.timeoutMs = timeoutMs
             self.idempotencyKey = idempotencyKey
@@ -2483,6 +2554,7 @@ extension HostServiceProtocol {
             case name
             case kind
             case permissionMode = "permission_mode"
+            case args
             case resumeSession = "resume_session"
             case timeoutMs = "timeout_ms"
             case idempotencyKey = "idempotency_key"
@@ -3739,7 +3811,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 每個 Claude session 的 context 用量(raychiutw/purrdr.host#62、#64,0.12.0 起):讀包裝腳本每個 session 存的 ~/.purrdr/claude-usage/sessions/<session_id>.json 的 status_line_input.context_window。唯讀，唯讀裝置也可用。只讀這個資料夾裡的檔案;沒有檔案的 session 不出現在結果。session_id 與腳本同一規則(1–128 個 A-Za-z0-9._- 字元,不是 . 或 ..),不合格回 invalid_message。
+    /// 每個 Claude session 的 context 用量(raychiutw/purrdr.host#62、#64,0.12.0 起):讀包裝腳本每個 session 存的 ~/.purrdr/claude-usage/sessions/<session_id>.json 的 status_line_input.context_window;0.56.0 起也讀 Antigravity 包裝存的 ~/.purrdr/antigravity-usage/sessions/<session_id>.json(同格式,raychiutw/purrdr.host#142)。唯讀，唯讀裝置也可用。只讀這兩個資料夾裡的檔案;沒有檔案的 session 不出現在結果。session_id 與腳本同一規則(1–128 個 A-Za-z0-9._- 字元,不是 . 或 ..),不合格回 invalid_message。
     public struct UsageSessionContext: Codable, Sendable, Equatable {
         public var requestId: String
         /// 要讀的 session(herdr 回報的 agent session);必填,1–50 個,超過或空陣列回 invalid_message。
@@ -3919,6 +3991,223 @@ extension HostServiceProtocol {
             case installed
             case wrapperActive = "wrapper_active"
             case claudeFound = "claude_found"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// Antigravity 的方案用量(raychiutw/purrdr.host#142,0.56.0 起，ADR-0023):讀 status line 包裝存下的 ~/.purrdr/antigravity-usage/usage.json(agy 交給 status line 的 quota,只存用得到的欄位)。Antigravity 沒有查詢介面，所以不另外查;agy 沒在跑就不會更新。唯讀，唯讀裝置也可用。
+    public struct UsageAntigravity: Codable, Sendable, Equatable {
+        public var requestId: String
+
+        public init(requestId: String) {
+            self.requestId = requestId
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// Antigravity 的方案用量。已過 resets_at 的週期不回;disabled 或沒有 remaining_fraction 的 bucket 略過;不認得的 bucket 忽略。
+    public struct UsageAntigravityResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        /// 同 antigravity_usage.status.result。
+        public var wrapperActive: Bool
+        /// 同 antigravity_usage.status.result。
+        public var antigravityFound: Bool
+        /// RFC 3339(UTC,到秒):包裝最後一次存下 quota 的時間;還沒有用量時沒有這欄。
+        public var capturedAt: String?
+        /// 依 gemini、third_party,再依 five_hour、week 排序;可能是空陣列。
+        public var periods: [AntigravityUsagePeriod]
+        /// 存下用量時 agy 回報的模型(model.id,沒有時 model.display_name);沒有時沒有這欄。
+        public var model: String?
+
+        public init(requestId: String, wrapperActive: Bool, antigravityFound: Bool, capturedAt: String? = nil, periods: [AntigravityUsagePeriod], model: String? = nil) {
+            self.requestId = requestId
+            self.wrapperActive = wrapperActive
+            self.antigravityFound = antigravityFound
+            self.capturedAt = capturedAt
+            self.periods = periods
+            self.model = model
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case wrapperActive = "wrapper_active"
+            case antigravityFound = "antigravity_found"
+            case capturedAt = "captured_at"
+            case periods
+            case model
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// Antigravity 一個模型群組的一個週期(quota 的 gemini-5h、gemini-weekly、3p-5h、3p-weekly)。
+    public struct AntigravityUsagePeriod: Codable, Sendable, Equatable {
+        public var group: AntigravityModelGroup
+        public var kind: PlanUsagePeriodKind
+        /// 已用比例:(1 - remaining_fraction) × 100,夾在 0～100。
+        public var usedPercentage: Double
+        /// RFC 3339(UTC,到秒):reset_time;沒有或看不懂時沒有這欄。
+        public var resetsAt: String?
+
+        public init(group: AntigravityModelGroup, kind: PlanUsagePeriodKind, usedPercentage: Double, resetsAt: String? = nil) {
+            self.group = group
+            self.kind = kind
+            self.usedPercentage = usedPercentage
+            self.resetsAt = resetsAt
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case group
+            case kind
+            case usedPercentage = "used_percentage"
+            case resetsAt = "resets_at"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// Antigravity 的額度群組:gemini 是 Gemini 模型，third_party 是第三方模型(quota 的 3p-*)。
+    public enum AntigravityModelGroup: String, Codable, Sendable, CaseIterable {
+        case gemini
+        case thirdParty = "third_party"
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = AntigravityModelGroup(rawValue: value) ?? .unrecognized
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// Antigravity status line 包裝的狀態(raychiutw/purrdr.host#142,0.56.0 起)。唯讀，唯讀裝置也可用。安裝紀錄壞了回 host_write_failed。
+    public struct AntigravityUsageStatus: Codable, Sendable, Equatable {
+        public var requestId: String
+
+        public init(requestId: String) {
+            self.requestId = requestId
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// Antigravity status line 包裝的狀態(antigravity_usage.install／remove 的結果欄位相同)。
+    public struct AntigravityUsageStatusResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        /// ~/.gemini/antigravity-cli/settings.json 的 statusLine.command 現在是 Purrdr 的包裝(主機服務執行檔的 antigravity-statusline 子命令)。使用者安裝後自己換掉 status line 時是 false。
+        public var wrapperActive: Bool
+        /// Antigravity 的設定資料夾 ~/.gemini/antigravity-cli 存在。
+        public var antigravityFound: Bool
+        /// 這個平台可以安裝包裝;false 時 antigravity_usage.install 回 antigravity_unsupported(目前 Windows 未實測，不開放)。
+        public var supported: Bool
+
+        public init(requestId: String, wrapperActive: Bool, antigravityFound: Bool, supported: Bool) {
+            self.requestId = requestId
+            self.wrapperActive = wrapperActive
+            self.antigravityFound = antigravityFound
+            self.supported = supported
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case wrapperActive = "wrapper_active"
+            case antigravityFound = "antigravity_found"
+            case supported
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 安裝 Antigravity status line 包裝(raychiutw/purrdr.host#142,0.56.0 起;需要使用者同意,app 先取得同意再送)。包裝就是主機服務執行檔(~/.purrdr/host-service/bin/purrdr-host-service antigravity-statusline):把 agy 交給 status line 的輸入只取 quota、model、context_window 存到 ~/.purrdr/antigravity-usage/,再原樣交給使用者原本的 status line(指令存在 original-command;包裝本身永遠不會被存成原本的，停用的也不接)。沒有原本的 status line 時裝成 stack_with_default: true(內建狀態列照常，包裝不輸出)。其餘設定保留;安裝前的內容記在 journal.json(格式同 app 的 HostWriteJournal,只存 installedDigest)。app 經 SSH 裝的舊包裝(statusline.sh)在主機服務啟動或安裝時接手：換成執行檔、沿用舊的安裝紀錄，不疊兩層。只在讀取之後設定檔沒被改過才寫入(否則回 host_write_failed)。設定檔不是合法 JSON 物件回 antigravity_settings_not_json;設定資料夾不存在回 antigravity_not_found;Windows 回 antigravity_unsupported。
+    public struct AntigravityUsageInstall: Codable, Sendable, Equatable {
+        public var requestId: String
+
+        public init(requestId: String) {
+            self.requestId = requestId
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 安裝完成，帶安裝後的狀態(欄位同 antigravity_usage.status.result)。
+    public struct AntigravityUsageInstallResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        /// ~/.gemini/antigravity-cli/settings.json 的 statusLine.command 現在是 Purrdr 的包裝(主機服務執行檔的 antigravity-statusline 子命令)。使用者安裝後自己換掉 status line 時是 false。
+        public var wrapperActive: Bool
+        /// Antigravity 的設定資料夾 ~/.gemini/antigravity-cli 存在。
+        public var antigravityFound: Bool
+        /// 這個平台可以安裝包裝;false 時 antigravity_usage.install 回 antigravity_unsupported(目前 Windows 未實測，不開放)。
+        public var supported: Bool
+
+        public init(requestId: String, wrapperActive: Bool, antigravityFound: Bool, supported: Bool) {
+            self.requestId = requestId
+            self.wrapperActive = wrapperActive
+            self.antigravityFound = antigravityFound
+            self.supported = supported
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case wrapperActive = "wrapper_active"
+            case antigravityFound = "antigravity_found"
+            case supported
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 還原 Antigravity status line 包裝(raychiutw/purrdr.host#142,0.56.0 起;app 以 SSH 或主機服務裝的都能還原，解除安裝主機服務時也會還原)。設定檔仍是安裝寫入的內容 → 換回安裝前的 bytes(原本不存在就刪除);安裝後使用者又改過 → 只撤掉 statusLine 的修改(已被使用者換掉就不動);最後移除 ~/.purrdr/antigravity-usage/。沒有安裝紀錄時什麼都不做。
+    public struct AntigravityUsageRemove: Codable, Sendable, Equatable {
+        public var requestId: String
+
+        public init(requestId: String) {
+            self.requestId = requestId
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 還原完成，帶還原後的狀態(欄位同 antigravity_usage.status.result)。
+    public struct AntigravityUsageRemoveResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        /// ~/.gemini/antigravity-cli/settings.json 的 statusLine.command 現在是 Purrdr 的包裝(主機服務執行檔的 antigravity-statusline 子命令)。使用者安裝後自己換掉 status line 時是 false。
+        public var wrapperActive: Bool
+        /// Antigravity 的設定資料夾 ~/.gemini/antigravity-cli 存在。
+        public var antigravityFound: Bool
+        /// 這個平台可以安裝包裝;false 時 antigravity_usage.install 回 antigravity_unsupported(目前 Windows 未實測，不開放)。
+        public var supported: Bool
+
+        public init(requestId: String, wrapperActive: Bool, antigravityFound: Bool, supported: Bool) {
+            self.requestId = requestId
+            self.wrapperActive = wrapperActive
+            self.antigravityFound = antigravityFound
+            self.supported = supported
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case wrapperActive = "wrapper_active"
+            case antigravityFound = "antigravity_found"
+            case supported
         }
     }
 }
@@ -4253,12 +4542,15 @@ extension HostServiceProtocol {
         public var fromVersion: String
         /// 最新版本(started 時是要更新到的版本)。
         public var toVersion: String
+        /// 0.56.0 起，started 時帶：更新啟動時這台主機有沒有 working 的 Agent(app 要求的更新不因此延後，由 app 告知使用者);herdr 連不上時為 false。up_to_date 與舊版主機服務沒有這欄。
+        public var agentsWorking: Bool?
 
-        public init(requestId: String, outcome: HostServiceUpdateOutcome, fromVersion: String, toVersion: String) {
+        public init(requestId: String, outcome: HostServiceUpdateOutcome, fromVersion: String, toVersion: String, agentsWorking: Bool? = nil) {
             self.requestId = requestId
             self.outcome = outcome
             self.fromVersion = fromVersion
             self.toVersion = toVersion
+            self.agentsWorking = agentsWorking
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -4266,6 +4558,7 @@ extension HostServiceProtocol {
             case outcome
             case fromVersion = "from_version"
             case toVersion = "to_version"
+            case agentsWorking = "agents_working"
         }
     }
 }
@@ -4680,7 +4973,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 錯誤種類。WSS 收到 device_token_invalid／device_token_revoked 後，主機服務以 close code 4401 關閉連線;HTTPS 請求回 401。transcript_not_allowed:session 不是 herdr 目前回報的，或路徑不是這條連線定位過的(或其 session 資料夾 subagents/ 底下的 .jsonl);transcript_unsupported:這種 agent 的對話紀錄主機服務還讀不了;file_changed:file.read 時檔案已不是要求的版本;push_plugin_failed:herdr plugin list／install／uninstall 失敗(message 是 herdr 的輸出);push_not_paired:push.update_muted／push.test 時這支裝置在這台主機沒有推播配對(push.test 另含後台回 404／410);codex_not_found:usage.codex 找不到 codex 執行檔;codex_not_signed_in:Codex 沒以 ChatGPT 登入(或用 API key);codex_failed:codex app-server 回報失敗、沒有回應或回應看不懂(message 是原因);claude_not_found:claude_usage.install 時 Claude Code 的設定資料夾(~/.claude)不存在;claude_settings_not_json:Claude 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.12.0 起);claude_cli_not_found:usage.claude 找不到 claude 執行檔;claude_not_signed_in:Claude Code 沒以 claude.ai 方案登入(API key、第三方供應商時方案用量不適用);claude_usage_failed:claude 的 get_usage 失敗、沒有回應或回應看不懂(message 是原因);host_write_failed:claude_usage.* 的檔案無法安全修改(安裝紀錄壞了、設定檔不是一般檔案或讀不到、讀取之後被改過;message 是原因);push_send_failed:push.test 連不上後台或後台回其他狀態碼(message 是後台的錯誤碼，例如 subscription_required、rate_limited、apns_failed;沒有錯誤碼時是 http <狀態碼> 或連線錯誤);device_unknown:devices.revoke 的 device_id 不是這台主機配對過的裝置;upload_too_large:上傳的總大小或分塊超過 x-maximum-file-size／x-maximum-file-chunk;host_service_not_installed:主機服務不是安裝好的那份，不能從 app 管理;update_in_progress:已有另一個更新在進行;update_failed:取不到最新版本、改不了設定或啟動不了更新程序(message 是原因);pane_changed:送出前比對 expected_session／expected_screen 不符，沒有送出;cwd_not_allowed:git.status／git.diff 的 cwd 不是 herdr 目前回報的 Agent 工作目錄;not_git_repository:cwd 不在 git repo 的工作目錄裡;queue_full:這個 pane 的 Send When Done 佇列已有 20 則;queue_item_unknown:queue.remove／queue.reorder 的 item_id 不在佇列裡;request_interrupted:帶 idempotency_key 的請求在主機服務重啟前沒做完，結果不明，app 先看畫面再決定要不要用新的識別碼重送(0.56.0 起);transcript_too_large:transcript.window 沒給 max_bytes 時，往前讀到 16 MiB 仍湊不滿 lines 行(超大對話檔，#108;改給 max_bytes 取得上限內的部分，或減少 lines);journal_disabled:事件日誌已關閉(0.56.0 起);其他 transcript_* 對應行為規格 §4.7 的缺席、不可讀、有歧義、已壓縮。
+    /// 錯誤種類。WSS 收到 device_token_invalid／device_token_revoked 後，主機服務以 close code 4401 關閉連線;HTTPS 請求回 401。transcript_not_allowed:session 不是 herdr 目前回報的，或路徑不是這條連線定位過的(或其 session 資料夾 subagents/ 底下的 .jsonl);transcript_unsupported:這種 agent 的對話紀錄主機服務還讀不了;file_changed:file.read 時檔案已不是要求的版本;push_plugin_failed:herdr plugin list／install／uninstall 失敗(message 是 herdr 的輸出);push_not_paired:push.update_muted／push.test 時這支裝置在這台主機沒有推播配對(push.test 另含後台回 404／410);codex_not_found:usage.codex 找不到 codex 執行檔;codex_not_signed_in:Codex 沒以 ChatGPT 登入(或用 API key);codex_failed:codex app-server 回報失敗、沒有回應或回應看不懂(message 是原因);claude_not_found:claude_usage.install 時 Claude Code 的設定資料夾(~/.claude)不存在;claude_settings_not_json:Claude 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.12.0 起);claude_cli_not_found:usage.claude 找不到 claude 執行檔;claude_not_signed_in:Claude Code 沒以 claude.ai 方案登入(API key、第三方供應商時方案用量不適用);claude_usage_failed:claude 的 get_usage 失敗、沒有回應或回應看不懂(message 是原因);antigravity_not_found:antigravity_usage.install 時 Antigravity 的設定資料夾(~/.gemini/antigravity-cli)不存在(0.56.0 起);antigravity_settings_not_json:Antigravity 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.56.0 起);antigravity_unsupported:這個平台還不能安裝 Antigravity 的 status line 包裝(0.56.0 起，目前是 Windows);host_write_failed:claude_usage.*／antigravity_usage.* 的檔案無法安全修改(安裝紀錄壞了、設定檔不是一般檔案或讀不到、讀取之後被改過;message 是原因);push_send_failed:push.test 連不上後台或後台回其他狀態碼(message 是後台的錯誤碼，例如 subscription_required、rate_limited、apns_failed;沒有錯誤碼時是 http <狀態碼> 或連線錯誤);device_unknown:devices.revoke 的 device_id 不是這台主機配對過的裝置;upload_too_large:上傳的總大小或分塊超過 x-maximum-file-size／x-maximum-file-chunk;host_service_not_installed:主機服務不是安裝好的那份，不能從 app 管理;update_in_progress:已有另一個更新在進行;update_failed:取不到最新版本、改不了設定或啟動不了更新程序(message 是原因);pane_changed:送出前比對 expected_session／expected_screen 不符，沒有送出;cwd_not_allowed:git.status／git.diff 的 cwd 不是 herdr 目前回報的 Agent 工作目錄;not_git_repository:cwd 不在 git repo 的工作目錄裡;queue_full:這個 pane 的 Send When Done 佇列已有 20 則;queue_item_unknown:queue.remove／queue.reorder 的 item_id 不在佇列裡;request_interrupted:帶 idempotency_key 的請求在主機服務重啟前沒做完，結果不明，app 先看畫面再決定要不要用新的識別碼重送(0.56.0 起);agent_argument_not_allowed:agent.start 的 args 有清單外的旗標或不合格的值(見 x-agent-start-arguments-description;message 只指出第幾個參數);bypass_permissions_disabled:主機關閉了 Claude 的略過權限(purrdr bypass-permissions deny),要求 bypassPermissions 時不啟動;transcript_too_large:transcript.window 沒給 max_bytes 時，往前讀到 16 MiB 仍湊不滿 lines 行(超大對話檔，#108;改給 max_bytes 取得上限內的部分，或減少 lines);journal_disabled:事件日誌已關閉(0.56.0 起);其他 transcript_* 對應行為規格 §4.7 的缺席、不可讀、有歧義、已壓縮。
     public enum ErrorCode: String, Codable, Sendable, CaseIterable {
         case invalidMessage = "invalid_message"
         case handshakeRequired = "handshake_required"
@@ -4713,6 +5006,9 @@ extension HostServiceProtocol {
         case claudeCliNotFound = "claude_cli_not_found"
         case claudeNotSignedIn = "claude_not_signed_in"
         case claudeUsageFailed = "claude_usage_failed"
+        case antigravityNotFound = "antigravity_not_found"
+        case antigravitySettingsNotJson = "antigravity_settings_not_json"
+        case antigravityUnsupported = "antigravity_unsupported"
         case uploadTooLarge = "upload_too_large"
         case deviceUnknown = "device_unknown"
         case hostServiceNotInstalled = "host_service_not_installed"
@@ -4726,6 +5022,8 @@ extension HostServiceProtocol {
         case directoryUnreadable = "directory_unreadable"
         case queueFull = "queue_full"
         case queueItemUnknown = "queue_item_unknown"
+        case agentArgumentNotAllowed = "agent_argument_not_allowed"
+        case bypassPermissionsDisabled = "bypass_permissions_disabled"
         case requestInterrupted = "request_interrupted"
         case journalDisabled = "journal_disabled"
         case internalError = "internal_error"
