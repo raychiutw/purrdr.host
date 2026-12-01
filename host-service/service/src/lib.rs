@@ -46,6 +46,7 @@ mod text_format;
 pub mod transcript;
 pub mod transcript_reads;
 mod transcript_session;
+pub mod transport;
 pub mod update;
 pub mod update_push;
 pub mod uploads;
@@ -162,6 +163,8 @@ pub struct RunningHostService {
     lease: Option<direct_push::Lease>,
     /// 與服務共用 serial 鎖的外掛更新器(自動更新排程用)。
     plugin_updater: PluginUpdater,
+    /// 連線共用的依賴(記憶體通道接進來時用)。
+    context: http::ServiceContext,
 }
 
 impl RunningHostService {
@@ -173,6 +176,13 @@ impl RunningHostService {
     /// 與服務自己處理安裝／移除共用同一把鎖的外掛更新器。
     pub fn plugin_updater(&self) -> PluginUpdater {
         self.plugin_updater.clone()
+    }
+
+    /// 以記憶體通道接上一條連線，協定與 WebSocket 相同。
+    pub fn connect_in_memory(&self, device_token: Option<String>) -> transport::MemoryPeer {
+        let (channel, peer) = transport::memory(transport::MEMORY_CHANNEL_CAPACITY);
+        tokio::spawn(connection::serve(channel, self.context.clone(), device_token));
+        peer
     }
 
     /// 一直執行到接受連線的迴圈結束(正式執行用)。
@@ -250,7 +260,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     let host_id = host_id::load_or_create(&config.state_directory)
         .inspect_err(|error| log.record(&format!("host ID was not saved: {error}")))
         .ok();
-    let router = http::router(http::ServiceContext {
+    let context = http::ServiceContext {
         herdr,
         observer: observer.as_ref().map(|(observer, _)| observer.clone()),
         push,
@@ -269,7 +279,8 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         transcripts: config.transcripts,
         service_management: config.service_management,
         host_id,
-    });
+    };
+    let router = http::router(context.clone());
     let accept_log = log;
     let accept_loop = tokio::spawn(async move {
         if let Err(error) = axum::serve(listener, router).await {
@@ -285,5 +296,6 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         lease,
         plugin_updater,
         host_heartbeat,
+        context,
     })
 }
