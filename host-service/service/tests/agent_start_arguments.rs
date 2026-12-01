@@ -179,6 +179,8 @@ async fn enumerated_values_and_session_ids_are_checked_on_their_own() {
         ("claude", json!(["--model"])),
         ("agy", json!(["--mode", "bypass"])),
         ("agy", json!(["--conversation", "a;b"])),
+        ("agy", json!(["--conversation", "conversation.1"])),
+        ("claude", json!(["--resume", "session_1"])),
         ("codex", json!(["resume", "$(id)"])),
     ] {
         rejected(start(kind, args), "agent_argument_not_allowed").await;
@@ -195,6 +197,8 @@ async fn repeated_flags_and_conflicting_resumes_are_rejected() {
         start("claude", json!(["--model", "opus", "--model", "sonnet"])),
         start("claude", json!(["--continue", "--resume", "0b9e6f1c-2d4a-4c8e-9f00-5a1b2c3d4e5f"])),
         start("agy", json!(["-c", "--conversation", "0b9e6f1c-2d4a-4c8e-9f00-5a1b2c3d4e5f"])),
+        start("claude", json!(["--resume", "0b9e6f1c-2d4a-4c8e-9f00-5a1b2c3d4e5f", "--continue"])),
+        start("agy", json!(["--conversation", "0b9e6f1c-2d4a-4c8e-9f00-5a1b2c3d4e5f", "-c"])),
         with_permission_mode,
         with_resume_session,
     ] {
@@ -303,6 +307,17 @@ async fn an_unreadable_host_policy_turns_bypass_permissions_off() {
     let herdr = herdr().await;
     let (service, mut client) = connected(&herdr).await;
     std::fs::write(service.state_path.join("host-policy.json"), "not json").unwrap();
+
+    let reply = client.request(start("claude", json!(["--permission-mode", "bypassPermissions"]))).await;
+
+    assert_eq!(reply["code"], "bypass_permissions_disabled", "{reply}");
+}
+
+#[tokio::test]
+async fn a_host_policy_that_cannot_be_read_turns_bypass_permissions_off() {
+    let herdr = herdr().await;
+    let (service, mut client) = connected(&herdr).await;
+    std::fs::create_dir(service.state_path.join("host-policy.json")).unwrap();
 
     let reply = client.request(start("claude", json!(["--permission-mode", "bypassPermissions"]))).await;
 
