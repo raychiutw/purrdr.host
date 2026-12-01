@@ -402,10 +402,7 @@ async fn clearing_removes_the_events_and_gives_the_journal_a_new_id() {
     assert!(cleared["journal"]["used_bytes"].as_i64().unwrap() < used_before, "{cleared}");
     assert_eq!(welcome["journal_id"], cleared["journal"]["journal_id"]);
     assert_eq!(reread["reset"], true, "{reread}");
-    assert_eq!(
-        summary(&reread),
-        vec![event(1, "message", "u1", "第一句"), event(2, "message", "a1", "第二句")]
-    );
+    assert_eq!(summary(&reread), vec![event(1, "message", "u1", "第一句"), event(2, "message", "a1", "第二句")]);
 }
 
 #[tokio::test]
@@ -479,11 +476,7 @@ async fn going_over_the_capacity_removes_the_conversation_written_longest_ago() 
     fixture.write_transcript(&[user_line("u1", &filler)]);
     let main_conversation = fixture.read(None).await;
     age_conversations(&fixture, 1);
-    let subagent = fixture
-        .transcript_path()
-        .with_extension("")
-        .join("subagents")
-        .join("agent-a1.jsonl");
+    let subagent = fixture.transcript_path().with_extension("").join("subagents").join("agent-a1.jsonl");
     std::fs::create_dir_all(subagent.parent().unwrap()).unwrap();
     std::fs::write(&subagent, format!("{}\n", user_line("s1", &filler))).unwrap();
 
