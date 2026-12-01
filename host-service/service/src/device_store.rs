@@ -160,12 +160,7 @@ impl DeviceStore {
             .map(|character| character.to_ascii_uppercase())
             .collect();
         let candidate = sha256_hex(&normalized);
-        let mut device_token_bytes = [0u8; 32];
-        let mut device_id_bytes = [0u8; 8];
-        fill_random(&mut device_token_bytes).map_err(PairingFailure::Storage)?;
-        fill_random(&mut device_id_bytes).map_err(PairingFailure::Storage)?;
-        let device_token = format!("{DEVICE_TOKEN_PREFIX}{}", hex(&device_token_bytes));
-        let device_id = hex(&device_id_bytes);
+        let (device_id, device_token) = new_device_credentials().map_err(PairingFailure::Storage)?;
         let now_seconds = unix_seconds(now);
 
         self.update(|state| {
@@ -186,20 +181,15 @@ impl DeviceStore {
                 return Err(PairingFailure::Expired);
             }
             state.failed_pairing_attempts = 0;
-            let stored = StoredDevice {
-                device_id,
-                name: device_name.to_owned(),
-                token_sha256: sha256_hex(&device_token),
-                read_only: pending.read_only,
-                paired_at: now_seconds,
-                last_connected_at: None,
-                revoked_at: None,
-            };
-            let device = stored.device();
-            state.devices.push(stored);
-            Ok(IssuedDevice { device, device_token })
+            Ok(add_device(state, device_id, device_token, device_name, pending.read_only, now_seconds))
         })
         .map_err(PairingFailure::Storage)?
+    }
+
+    /// 不經配對碼直接發裝置權杖(SSH 登入已證明是主機使用者，ADR-0018)。
+    pub fn issue_device(&self, device_name: &str, read_only: bool, now: SystemTime) -> io::Result<IssuedDevice> {
+        let (device_id, device_token) = new_device_credentials()?;
+        self.update(|state| add_device(state, device_id, device_token, device_name, read_only, unix_seconds(now)))
     }
 
     /// 找出權杖所屬的裝置。
@@ -288,6 +278,31 @@ impl DeviceStore {
             Err(error) => Err(error),
         }
     }
+}
+
+/// 新的裝置 ID 與裝置權杖明文。
+fn new_device_credentials() -> io::Result<(String, String)> {
+    let mut device_token_bytes = [0u8; 32];
+    let mut device_id_bytes = [0u8; 8];
+    fill_random(&mut device_token_bytes)?;
+    fill_random(&mut device_id_bytes)?;
+    Ok((hex(&device_id_bytes), format!("{DEVICE_TOKEN_PREFIX}{}", hex(&device_token_bytes))))
+}
+
+/// 存入裝置(只存權杖雜湊),回傳含明文權杖的結果。
+fn add_device(state: &mut StoredState, device_id: String, device_token: String, device_name: &str, read_only: bool, now_seconds: u64) -> IssuedDevice {
+    let stored = StoredDevice {
+        device_id,
+        name: device_name.to_owned(),
+        token_sha256: sha256_hex(&device_token),
+        read_only,
+        paired_at: now_seconds,
+        last_connected_at: None,
+        revoked_at: None,
+    };
+    let device = stored.device();
+    state.devices.push(stored);
+    IssuedDevice { device, device_token }
 }
 
 fn fill_random(buffer: &mut [u8]) -> io::Result<()> {
