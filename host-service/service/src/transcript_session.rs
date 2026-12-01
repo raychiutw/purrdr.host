@@ -159,7 +159,7 @@ impl TranscriptSession {
     }
 
     /// 這條連線可讀的對話紀錄：定位過的，或其 session 資料夾 `subagents/` 底下的 `.jsonl`(subagent、workflow agent)。
-    fn is_readable(&self, path: &str) -> bool {
+    pub fn is_readable(&self, path: &str) -> bool {
         if self.located.contains(path) {
             return true;
         }
