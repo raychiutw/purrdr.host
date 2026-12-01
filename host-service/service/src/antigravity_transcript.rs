@@ -1,11 +1,13 @@
 //! Antigravity(`agy`)的 step JSONL 逐行解析成訊息(行為規格 §4.4,raychiutw/purrdr.host#137)。
 //!
 //! 規則與 app 的 `AntigravityTranscriptParser` 相同，兩端共用 `protocol/agent-transcript-cases.json`。
+//! 認不得的 step 種類保留原文(`Unrecognized`,只適用主機服務，ADR-0018)。
 
 use serde_json::{Map, Value};
 
 use crate::claude_transcript::{
     Role, TOOL_RESULT_LIMIT, TranscriptMessage, TranscriptPart, file_path, input_preview, is_blank, normalized_date, object_array, string, truncated,
+    unrecognized,
 };
 
 /// 解析一行。看不懂的行回空陣列。
@@ -76,7 +78,10 @@ pub fn messages(line: &str) -> Vec<TranscriptMessage> {
                 }],
             )
         }
-        _ => Vec::new(),
+        // 認得但刻意不顯示的種類。
+        "SYSTEM_MESSAGE" | "EPHEMERAL_MESSAGE" => Vec::new(),
+        // 認不得的 step 種類保留原文。
+        _ => message(Role::System, vec![unrecognized(&step)]),
     }
 }
 

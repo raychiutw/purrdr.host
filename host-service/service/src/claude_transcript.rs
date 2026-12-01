@@ -296,7 +296,7 @@ fn assistant_block(block: &Map<String, Value>) -> Option<TranscriptPart> {
     }
 }
 
-fn unrecognized(block: &Map<String, Value>) -> TranscriptPart {
+pub(crate) fn unrecognized(block: &Map<String, Value>) -> TranscriptPart {
     let raw = serde_json::to_string(&sorted_keys(&Value::Object(block.clone()))).unwrap_or_default();
     TranscriptPart::Unrecognized {
         raw: truncated(&raw, TOOL_RESULT_LIMIT),
