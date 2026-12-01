@@ -1,14 +1,12 @@
-//! 一條 app 的 WebSocket 連線：解析協定訊息，轉成 herdr 請求。只處理協定定義的訊息種類。
+//! 一條 app 連線(WebSocket 或其他通道):解析協定訊息，轉成 herdr 請求。只處理協定定義的訊息種類。
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
@@ -47,6 +45,7 @@ use crate::structure_operations;
 use crate::text_format::rfc3339;
 use crate::transcript::{AgentSessionInfo, TranscriptEnvironment};
 use crate::transcript_session::TranscriptSession;
+use crate::transport::{Channel, InboundFrame, OutboundFrame, Outgoing};
 use crate::uploads::{ChunkOutcome, PendingUpload, UploadDirectory, UploadFailure};
 
 /// 權杖無效或已撤銷時的 close code(4000–4999 由應用程式自訂)。
@@ -62,11 +61,14 @@ const ENTER_WAIT: Duration = Duration::from_millis(2500);
 /// 送出 close 後等 app 回 close 的上限。
 const CLOSE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// 帶較新版本列舉值的訊息在解碼後就被拒絕，處理流程不會看到 `Unrecognized`。
+pub(crate) const UNRECOGNIZED_VALUE_REJECTED: &str = "帶不認得列舉值的訊息已在解碼後拒絕";
+
 /// 驗證權杖後處理到連線關閉為止。每個訊息都重新驗證，撤銷立即生效。
-pub async fn serve(socket: WebSocket, context: ServiceContext, device_token: Option<String>) {
+pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_token: Option<String>) {
     let device = match context.authenticate(device_token.as_deref()).await {
         Ok(device) => device,
-        Err(code) => return reject(socket, code).await,
+        Err(code) => return reject(channel, code).await,
     };
     let devices = context.devices.clone();
     let device_id = device.device_id.clone();
@@ -82,14 +84,14 @@ pub async fn serve(socket: WebSocket, context: ServiceContext, device_token: Opt
 
     // 讀取、處理、送出分開：處理請求(等 herdr)時仍持續收訊息、回 pong,事件與心跳也能隨時送出。
     let heartbeat = context.heartbeat;
-    let (sink, mut incoming) = socket.split();
-    let (outbound, outbound_queue) = mpsc::unbounded_channel();
+    let Channel { mut incoming, outgoing } = channel;
+    let (outbound, outbound_queue) = mpsc::channel(OUTBOUND_QUEUE_CAPACITY);
     // 串流(對話紀錄追蹤)推送的訊息也由送出段送出;連線結束時 `connection` 一起 drop,串流隨之停止。
-    let (pushes, pushed) = mpsc::unbounded_channel();
+    let (pushes, pushed) = mpsc::channel(PUSH_QUEUE_CAPACITY);
     // Pane 終端機的畫面更新：有界，送出段跟不上時 herdr 那端等(herdr 只送最新畫面)。
     let (terminal_frames, terminal_frame_queue) = mpsc::channel(TERMINAL_FRAME_CAPACITY);
-    let writer = tokio::spawn(write_outbound(sink, outbound_queue, pushed, terminal_frame_queue, heartbeat.interval));
-    let (requests, request_queue) = mpsc::unbounded_channel();
+    let writer = tokio::spawn(write_outbound(outgoing, outbound_queue, pushed, terminal_frame_queue, heartbeat.interval));
+    let (requests, request_queue) = mpsc::channel(REQUEST_QUEUE_CAPACITY);
     let connection = ClientConnection {
         herdr: context.herdr.clone(),
         herdr_cli: context.herdr_cli.clone(),
@@ -104,6 +106,7 @@ pub async fn serve(socket: WebSocket, context: ServiceContext, device_token: Opt
         terminals: HashMap::new(),
         terminal_frames,
         files: context.files.clone(),
+        host_id: context.host_id.clone(),
         file_cache: Arc::new(std::sync::Mutex::new(FileAccessCache::default())),
         file_pacing: RequestPacing::default(),
         file_snapshot: None,
@@ -120,16 +123,18 @@ pub async fn serve(socket: WebSocket, context: ServiceContext, device_token: Opt
     };
     let handler = tokio::spawn(handle_requests(connection, request_queue, context, device_token));
     // 逾時沒收到任何 frame(含 pong)就當作 app 已經不在。
-    while let Ok(Some(Ok(message))) = tokio::time::timeout(heartbeat.timeout, incoming.next()).await {
-        match message {
-            Message::Text(text) => {
-                let _ = requests.send(text.to_string());
+    while let Ok(Some(frame)) = tokio::time::timeout(heartbeat.timeout, incoming.next()).await {
+        match frame {
+            InboundFrame::Text(text) => {
+                let _ = requests.send(text).await;
             }
-            Message::Binary(_) => {
-                let _ = outbound.send(Outbound::Message(error(None, ErrorCode::InvalidMessage, "binary messages are not supported")));
+            InboundFrame::Binary => {
+                let _ = outbound
+                    .send(Outbound::Message(error(None, ErrorCode::InvalidMessage, "binary messages are not supported")))
+                    .await;
             }
-            Message::Close(_) => break,
-            _ => continue,
+            InboundFrame::Close => break,
+            InboundFrame::Control => continue,
         }
     }
     // 結束處理就放掉這條連線的 herdr 訂閱，Pane 終端機的子行程一併收尾。
@@ -140,18 +145,23 @@ pub async fn serve(socket: WebSocket, context: ServiceContext, device_token: Opt
 /// Pane 終端機畫面更新等待送出的上限。
 const TERMINAL_FRAME_CAPACITY: usize = 32;
 
+/// 待送與待處理佇列的上限;滿了就讓產生端等，慢的 app 不會讓記憶體無限成長。
+const OUTBOUND_QUEUE_CAPACITY: usize = 256;
+const PUSH_QUEUE_CAPACITY: usize = 64;
+const REQUEST_QUEUE_CAPACITY: usize = 64;
+
 /// 要送給 app 的訊息。
 enum Outbound {
     Message(ServerMessage),
     /// 送出 close frame 後不再送任何東西。
-    Close(CloseFrame),
+    Close(OutboundFrame),
 }
 
 /// 依序送出訊息，並每 `ping_interval` 送一次 ping。
 async fn write_outbound(
-    mut sink: SplitSink<WebSocket, Message>,
-    mut queue: mpsc::UnboundedReceiver<Outbound>,
-    mut pushes: mpsc::UnboundedReceiver<ServerMessage>,
+    mut outgoing: Outgoing,
+    mut queue: mpsc::Receiver<Outbound>,
+    mut pushes: mpsc::Receiver<ServerMessage>,
     mut terminal_frames: mpsc::Receiver<ServerMessage>,
     ping_interval: Duration,
 ) {
@@ -159,29 +169,29 @@ async fn write_outbound(
     loop {
         let (frame, last) = tokio::select! {
             item = queue.recv() => match item {
-                Some(Outbound::Message(message)) => (Message::Text(serde_json::to_string(&message).expect("協定訊息可序列化").into()), false),
-                Some(Outbound::Close(frame)) => (Message::Close(Some(frame)), true),
+                Some(Outbound::Message(message)) => (text_frame(&message), false),
+                Some(Outbound::Close(frame)) => (frame, true),
                 None => return,
             },
-            Some(push) = pushes.recv() => (Message::Text(serde_json::to_string(&push).expect("協定訊息可序列化").into()), false),
-            Some(frame) = terminal_frames.recv() => (Message::Text(serde_json::to_string(&frame).expect("協定訊息可序列化").into()), false),
-            _ = pings.tick() => (Message::Ping(Default::default()), false),
+            Some(push) = pushes.recv() => (text_frame(&push), false),
+            Some(frame) = terminal_frames.recv() => (text_frame(&frame), false),
+            _ = pings.tick() => (OutboundFrame::Ping, false),
         };
-        if sink.send(frame).await.is_err() || last {
+        if outgoing.send(frame).await.is_err() || last {
             return;
         }
     }
 }
 
 /// 依序處理請求;每個訊息都重新驗證權杖，被拒時送錯誤與 close frame 後停止。
-async fn handle_requests(mut connection: ClientConnection, mut queue: mpsc::UnboundedReceiver<String>, context: ServiceContext, device_token: Option<String>) {
+async fn handle_requests(mut connection: ClientConnection, mut queue: mpsc::Receiver<String>, context: ServiceContext, device_token: Option<String>) {
     while let Some(text) = queue.recv().await {
         match context.authenticate(device_token.as_deref()).await {
             Ok(device) => connection.handle(&text, &device).await,
             Err(code) => {
                 let (message, frame) = rejection(code);
-                let _ = connection.outbound.send(Outbound::Message(message));
-                let _ = connection.outbound.send(Outbound::Close(frame));
+                let _ = connection.outbound.send(Outbound::Message(message)).await;
+                let _ = connection.outbound.send(Outbound::Close(frame)).await;
                 return;
             }
         }
@@ -214,8 +224,12 @@ fn requires_handshake(message: &ClientMessage) -> bool {
     )
 }
 
+fn text_frame(message: &ServerMessage) -> OutboundFrame {
+    OutboundFrame::Text(serde_json::to_string(message).expect("協定訊息可序列化"))
+}
+
 /// 權杖被拒時的錯誤訊息與 close frame。
-fn rejection(code: ErrorCode) -> (ServerMessage, CloseFrame) {
+fn rejection(code: ErrorCode) -> (ServerMessage, OutboundFrame) {
     let (close_code, reason, message) = match code {
         ErrorCode::DeviceTokenRevoked => (UNAUTHORIZED_CLOSE_CODE, "device_token_revoked", "device token was revoked"),
         ErrorCode::DeviceTokenInvalid => (UNAUTHORIZED_CLOSE_CODE, "device_token_invalid", "missing or unknown device token"),
@@ -223,22 +237,23 @@ fn rejection(code: ErrorCode) -> (ServerMessage, CloseFrame) {
     };
     (
         error(None, code, message),
-        CloseFrame {
+        OutboundFrame::Close {
             code: close_code,
-            reason: reason.into(),
+            reason: reason.to_owned(),
         },
     )
 }
 
 /// 連線一開始權杖就被拒：送出錯誤訊息後以 close code 關閉。
-async fn reject(mut socket: WebSocket, code: ErrorCode) {
+async fn reject(channel: Channel, code: ErrorCode) {
+    let Channel { mut incoming, mut outgoing } = channel;
     let (message, frame) = rejection(code);
-    let _ = send(&mut socket, &message).await;
-    let _ = socket.send(Message::Close(Some(frame))).await;
+    let _ = outgoing.send(text_frame(&message)).await;
+    let _ = outgoing.send(frame).await;
     // 等 app 回 close 再斷線;直接斷線會讓 app 收到 TCP reset 而讀不到 close code。
     let _ = tokio::time::timeout(CLOSE_HANDSHAKE_TIMEOUT, async {
-        while let Some(Ok(message)) = socket.recv().await {
-            if matches!(message, Message::Close(_)) {
+        while let Some(frame) = incoming.next().await {
+            if frame == InboundFrame::Close {
                 break;
             }
         }
@@ -246,16 +261,11 @@ async fn reject(mut socket: WebSocket, code: ErrorCode) {
     .await;
 }
 
-async fn send(socket: &mut WebSocket, message: &ServerMessage) -> Result<(), axum::Error> {
-    let text = serde_json::to_string(message).expect("協定訊息可序列化");
-    socket.send(Message::Text(text.into())).await
-}
-
 /// 一條 app WebSocket 連線的狀態(不是 herdr 的 session)。drop 時結束這條連線的 herdr 訂閱。
 struct ClientConnection {
     herdr: HerdrClient,
     audit: AuditLog,
-    outbound: mpsc::UnboundedSender<Outbound>,
+    outbound: mpsc::Sender<Outbound>,
     handshaken: bool,
     transcripts: TranscriptSession,
     /// 續接 session 時找對話紀錄的位置。
@@ -270,6 +280,7 @@ struct ClientConnection {
     terminals: HashMap<String, PaneTerminal>,
     terminal_frames: mpsc::Sender<ServerMessage>,
     files: FileAccessEnvironment,
+    host_id: Option<String>,
     /// 主機取檔：對話紀錄裡 Agent 寫出的路徑與版本快取(在 blocking 執行緒用)。
     file_cache: Arc<std::sync::Mutex<FileAccessCache>>,
     file_pacing: RequestPacing,
@@ -308,7 +319,7 @@ impl ClientConnection {
     async fn handle(&mut self, text: &str, device: &Device) {
         // Pane 終端機的輸入與關閉沒有回應。
         if let Some(reply) = self.reply(text, device).await {
-            let _ = self.outbound.send(Outbound::Message(reply));
+            let _ = self.outbound.send(Outbound::Message(reply)).await;
         }
         // 訂閱結果送出後才開始轉送，事件不會比結果早到。
         if let Some((stream_id, subscription)) = self.accepted_subscription.take() {
@@ -325,6 +336,10 @@ impl ClientConnection {
             Ok(message) => message,
             Err(decoding_error) => return Some(error(request_id, ErrorCode::InvalidMessage, &decoding_error.to_string())),
         };
+        // `Unrecognized` 不能序列化，序列化失敗就代表帶了較新版本的列舉值。
+        if serde_json::to_value(&message).is_err() {
+            return Some(error(request_id, ErrorCode::InvalidMessage, "message has an unrecognized enum value"));
+        }
         if message.is_write() {
             // 只記操作種類與目標;串流輸入不記，允許的上傳分塊改在完成或失敗時記一筆 upload。
             let allowed_upload_chunk = matches!(message, ClientMessage::FileUploadChunk(_)) && !device.read_only;
@@ -397,10 +412,12 @@ impl ClientConnection {
                 let direction = match scroll.direction {
                     TerminalScrollDirection::Up => "up",
                     TerminalScrollDirection::Down => "down",
+                    TerminalScrollDirection::Unrecognized => unreachable!("{UNRECOGNIZED_VALUE_REJECTED}"),
                 };
                 let source = match scroll.source {
                     Some(TerminalScrollSource::PageKey) => "page_key",
                     Some(TerminalScrollSource::Wheel) | None => "wheel",
+                    Some(TerminalScrollSource::Unrecognized) => unreachable!("{UNRECOGNIZED_VALUE_REJECTED}"),
                 };
                 self.terminal(&scroll.stream_id)?
                     .scroll(direction, scroll.lines, scroll.column, scroll.row, source)
@@ -847,15 +864,17 @@ impl ClientConnection {
             loop {
                 match subscription.next_event().await {
                     Ok(Some(event)) => {
-                        let _ = outbound.send(Outbound::Message(ServerMessage::SubscribedEvent(SubscribedEvent {
-                            stream_id: forwarded_stream_id.clone(),
-                            event: event["event"].as_str().unwrap_or_default().to_owned(),
-                            // 有些事件的 pane id 在 data 頂層，有些包在 pane 物件內。
-                            pane_id: event["data"]["pane_id"]
-                                .as_str()
-                                .or_else(|| event["data"]["pane"]["pane_id"].as_str())
-                                .map(str::to_owned),
-                        })));
+                        let _ = outbound
+                            .send(Outbound::Message(ServerMessage::SubscribedEvent(SubscribedEvent {
+                                stream_id: forwarded_stream_id.clone(),
+                                event: event["event"].as_str().unwrap_or_default().to_owned(),
+                                // 有些事件的 pane id 在 data 頂層，有些包在 pane 物件內。
+                                pane_id: event["data"]["pane_id"]
+                                    .as_str()
+                                    .or_else(|| event["data"]["pane"]["pane_id"].as_str())
+                                    .map(str::to_owned),
+                            })))
+                            .await;
                     }
                     Ok(None) => break,
                     Err(HerdrFailure::Herdr { code, message }) => {
@@ -871,7 +890,7 @@ impl ClientConnection {
                     }
                 }
             }
-            let _ = outbound.send(Outbound::Message(ServerMessage::EventsEnded(ended)));
+            let _ = outbound.send(Outbound::Message(ServerMessage::EventsEnded(ended))).await;
         });
         self.subscriptions.insert(stream_id, forwarding);
     }
@@ -1190,6 +1209,7 @@ impl ClientConnection {
             },
             read_only,
             home_directory: self.files.home.as_ref().map(|home| home.to_string_lossy().into_owned()),
+            host_id: self.host_id.clone(),
         })
     }
 
@@ -1485,12 +1505,12 @@ pub(crate) fn guard_error(request_id: String, failure: GuardFailure) -> ServerMe
 }
 
 /// 佇列變更推給這條連線(跟不上而漏掉的就略過，app 可再 queue.list)。
-fn forward_queue_changes(mut changes: tokio::sync::broadcast::Receiver<ServerMessage>, outbound: mpsc::UnboundedSender<Outbound>) -> JoinHandle<()> {
+fn forward_queue_changes(mut changes: tokio::sync::broadcast::Receiver<ServerMessage>, outbound: mpsc::Sender<Outbound>) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             match changes.recv().await {
                 Ok(change) => {
-                    if outbound.send(Outbound::Message(change)).is_err() {
+                    if outbound.send(Outbound::Message(change)).await.is_err() {
                         return;
                     }
                 }

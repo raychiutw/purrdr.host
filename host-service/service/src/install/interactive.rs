@@ -116,7 +116,7 @@ pub fn install_interactively<S: HostSystem>(
     };
     let https_port = plan.settings.https_port.value;
     installer.install(&options, |question| match question {
-        InstallQuestion::CertificateTransparency { .. } => true,
+        InstallQuestion::CertificateTransparency { .. } | InstallQuestion::InstallWithoutTailscale => true,
         InstallQuestion::UseAnotherHttpsPort { alternative, .. } if *alternative == https_port => true,
         other => {
             prompter.say(&other.to_string());
@@ -139,18 +139,23 @@ fn customize<S: HostSystem>(installer: &mut Installer<S>, options: &mut InstallO
             .filter(|port| *port != 0)
             .ok_or_else(|| "That is not a port number (1-65535).".to_owned())
     })?;
-    let https_port = prompter.ask_validated("HTTPS port", &current.https_port.value.to_string(), |text| {
-        let https_port = text
-            .parse::<u16>()
-            .ok()
-            .filter(|port| *port != 0)
-            .ok_or_else(|| "That is not a port number (1-65535).".to_owned())?;
-        match installer.https_port_taken_by(https_port, port) {
-            Ok(Some(handlers)) => Err(format!("{https_port} is used by {handlers}. Choose another port.")),
-            Ok(None) => Ok(https_port),
-            Err(error) => Err(error.to_string()),
-        }
-    })?;
+    // 略過 Tailscale 時沒有 HTTPS 埠可問。
+    let https_port = if plan.https_address.is_none() {
+        current.https_port.value
+    } else {
+        prompter.ask_validated("HTTPS port", &current.https_port.value.to_string(), |text| {
+            let https_port = text
+                .parse::<u16>()
+                .ok()
+                .filter(|port| *port != 0)
+                .ok_or_else(|| "That is not a port number (1-65535).".to_owned())?;
+            match installer.https_port_taken_by(https_port, port) {
+                Ok(Some(handlers)) => Err(format!("{https_port} is used by {handlers}. Choose another port.")),
+                Ok(None) => Ok(https_port),
+                Err(error) => Err(error.to_string()),
+            }
+        })?
+    };
     let session_default = session_name(&current.herdr_session.value);
     let session = prompter.ask_validated("herdr session", session_default, |text| Ok(text.to_owned()))?;
     let auto_update = prompter.ask_yes_no("Auto update", current.auto_update.value)?;
@@ -186,8 +191,31 @@ pub fn summary(plan: &InstallPlan) -> String {
         }
         .to_owned(),
         format!("  Local port: {}", settings.port.value),
-        format!("  HTTPS port: {}", settings.https_port.value),
     ];
+    match &plan.https_address {
+        Some(address) => {
+            lines.push(format!("  HTTPS port: {}", settings.https_port.value));
+            push_https_port_conflict(plan, &mut lines);
+            lines.push(format!("  HTTPS address: {address}"));
+        }
+        None => lines.push("  Tailscale: skipped (Purrdr connects over SSH only)".to_owned()),
+    }
+    lines.push(format!("  herdr session: {}", session_name(&settings.herdr_session.value)));
+    lines.push(format!("  Auto update: {}", on_off(settings.auto_update.value)));
+    lines.push(format!("  Add to PATH: {}", yes_no(settings.add_to_path.value)));
+    if let Some(host_name) = plan.host_name.as_deref().filter(|_| plan.certificate_notice) {
+        lines.push(String::new());
+        lines.push(certificate_transparency_notice(host_name));
+    } else if !plan.reinstall && plan.https_address.is_none() {
+        lines.push(String::new());
+        lines.push(InstallQuestion::InstallWithoutTailscale.to_string());
+    }
+    lines.push(String::new());
+    lines.join("\n")
+}
+
+fn push_https_port_conflict(plan: &InstallPlan, lines: &mut Vec<String>) {
+    let settings = &plan.settings;
     if let Some(conflict) = &plan.https_port_conflict {
         let reasons = describe_skipped(&conflict.skipped);
         let outcome = if conflict.port == settings.https_port.value {
@@ -197,14 +225,4 @@ pub fn summary(plan: &InstallPlan) -> String {
         };
         lines.push(format!("    ({reasons}; {outcome})"));
     }
-    lines.push(format!("  HTTPS address: {}", plan.https_address));
-    lines.push(format!("  herdr session: {}", session_name(&settings.herdr_session.value)));
-    lines.push(format!("  Auto update: {}", on_off(settings.auto_update.value)));
-    lines.push(format!("  Add to PATH: {}", yes_no(settings.add_to_path.value)));
-    if plan.certificate_notice {
-        lines.push(String::new());
-        lines.push(certificate_transparency_notice(&plan.host_name));
-    }
-    lines.push(String::new());
-    lines.join("\n")
 }

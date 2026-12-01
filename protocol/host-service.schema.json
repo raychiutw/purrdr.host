@@ -175,7 +175,8 @@
         "host_service_version": { "type": "string" },
         "herdr": { "$ref": "#/$defs/HerdrServer" },
         "read_only": { "type": "boolean", "description": "這支裝置配對成唯讀：寫入類操作會被拒絕(read_only_device),app 停用輸入。" },
-        "home_directory": { "type": "string", "description": "這台主機使用者家目錄的絕對路徑(0.12.0 起);主機找不到家目錄時省略。app 用它把 ~ 換成路徑、當作 directory.list 的起點;舊版主機沒有這個欄位。" }
+        "home_directory": { "type": "string", "description": "這台主機使用者家目錄的絕對路徑(0.12.0 起);主機找不到家目錄時省略。app 用它把 ~ 換成路徑、當作 directory.list 的起點;舊版主機沒有這個欄位。" },
+        "host_id": { "type": "string", "pattern": "^[0-9a-f]{32}$", "description": "主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。" }
       },
       "required": ["type", "request_id", "protocol_version", "host_service_version", "herdr", "read_only"]
     },

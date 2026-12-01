@@ -705,14 +705,17 @@ extension HostServiceProtocol {
         public var readOnly: Bool
         /// 這台主機使用者家目錄的絕對路徑(0.12.0 起);主機找不到家目錄時省略。app 用它把 ~ 換成路徑、當作 directory.list 的起點;舊版主機沒有這個欄位。
         public var homeDirectory: String?
+        /// 主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。
+        public var hostId: String?
 
-        public init(requestId: String, protocolVersion: Int, hostServiceVersion: String, herdr: HerdrServer, readOnly: Bool, homeDirectory: String? = nil) {
+        public init(requestId: String, protocolVersion: Int, hostServiceVersion: String, herdr: HerdrServer, readOnly: Bool, homeDirectory: String? = nil, hostId: String? = nil) {
             self.requestId = requestId
             self.protocolVersion = protocolVersion
             self.hostServiceVersion = hostServiceVersion
             self.herdr = herdr
             self.readOnly = readOnly
             self.homeDirectory = homeDirectory
+            self.hostId = hostId
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -722,6 +725,7 @@ extension HostServiceProtocol {
             case herdr
             case readOnly = "read_only"
             case homeDirectory = "home_directory"
+            case hostId = "host_id"
         }
     }
 }
@@ -1036,6 +1040,13 @@ extension HostServiceProtocol {
         case blocked
         case done
         case unknown
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = AgentStatus(rawValue: value) ?? .unrecognized
+        }
     }
 }
 
@@ -1229,6 +1240,13 @@ extension HostServiceProtocol {
         case closed
         case disconnected
         case failed
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = PaneTerminalEnding(rawValue: value) ?? .unrecognized
+        }
     }
 }
 
@@ -1307,6 +1325,13 @@ extension HostServiceProtocol {
     public enum TerminalScrollDirection: String, Codable, Sendable, CaseIterable {
         case up
         case down
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = TerminalScrollDirection(rawValue: value) ?? .unrecognized
+        }
     }
 }
 
@@ -1315,6 +1340,13 @@ extension HostServiceProtocol {
     public enum TerminalScrollSource: String, Codable, Sendable, CaseIterable {
         case wheel
         case pageKey = "page_key"
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = TerminalScrollSource(rawValue: value) ?? .unrecognized
+        }
     }
 }
 
@@ -1564,6 +1596,13 @@ extension HostServiceProtocol {
         case tooFarBehind = "too_far_behind"
         case absent
         case unreadable
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = TranscriptStreamEnd(rawValue: value) ?? .unrecognized
+        }
     }
 }
 
@@ -1687,6 +1726,13 @@ extension HostServiceProtocol {
         case unchanged
         case appended
         case whole
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = TranscriptPreviewChange(rawValue: value) ?? .unrecognized
+        }
     }
 }
 
@@ -1783,6 +1829,13 @@ extension HostServiceProtocol {
     public enum TranscriptWorkflowKind: String, Codable, Sendable, CaseIterable {
         case run
         case journal
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = TranscriptWorkflowKind(rawValue: value) ?? .unrecognized
+        }
     }
 }
 
@@ -1914,6 +1967,13 @@ extension HostServiceProtocol {
         case recent
         case recentUnwrapped = "recent_unwrapped"
         case detection
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = PaneReadSource(rawValue: value) ?? .unrecognized
+        }
     }
 }
 
@@ -1922,6 +1982,13 @@ extension HostServiceProtocol {
     public enum PaneReadFormat: String, Codable, Sendable, CaseIterable {
         case text
         case ansi
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = PaneReadFormat(rawValue: value) ?? .unrecognized
+        }
     }
 }
 
@@ -2351,6 +2418,13 @@ extension HostServiceProtocol {
         case plan
         case auto
         case bypassPermissions
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = ClaudePermissionMode(rawValue: value) ?? .unrecognized
+        }
     }
 }
 
@@ -2400,6 +2474,13 @@ extension HostServiceProtocol {
     public enum ResumableAgentKind: String, Codable, Sendable, CaseIterable {
         case claude
         case codex
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = ResumableAgentKind(rawValue: value) ?? .unrecognized
+        }
     }
 }
 
@@ -2486,6 +2567,13 @@ extension HostServiceProtocol {
         case modified
         case deleted
         case untracked
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = GitChangeKind(rawValue: value) ?? .unrecognized
+        }
     }
 }
 
@@ -2563,6 +2651,13 @@ extension HostServiceProtocol {
         case binary
         case tooLarge = "too_large"
         case excluded
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = GitDiffOmitted(rawValue: value) ?? .unrecognized
+        }
     }
 }
 
@@ -2648,6 +2743,13 @@ extension HostServiceProtocol {
     /// 佇列暫停的原因。session_changed:要送出時 pane 的 Agent session 已不是第一則的 expected_session,沒有送出;remove 或 reorder 換掉第一則後解除(add 加在後面不解除),下次 Agent 做完再試。
     public enum QueuePause: String, Codable, Sendable, CaseIterable {
         case sessionChanged = "session_changed"
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = QueuePause(rawValue: value) ?? .unrecognized
+        }
     }
 }
 
@@ -3118,6 +3220,13 @@ extension HostServiceProtocol {
         case unreadable
         case denied
         case tooLarge = "too_large"
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = FileStatus(rawValue: value) ?? .unrecognized
+        }
     }
 }
 
@@ -3730,6 +3839,13 @@ extension HostServiceProtocol {
     public enum PlanUsagePeriodKind: String, Codable, Sendable, CaseIterable {
         case fiveHour = "five_hour"
         case week
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = PlanUsagePeriodKind(rawValue: value) ?? .unrecognized
+        }
     }
 }
 
@@ -4047,6 +4163,13 @@ extension HostServiceProtocol {
     public enum HostServiceUpdateOutcome: String, Codable, Sendable, CaseIterable {
         case started
         case upToDate = "up_to_date"
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = HostServiceUpdateOutcome(rawValue: value) ?? .unrecognized
+        }
     }
 }
 
@@ -4203,5 +4326,12 @@ extension HostServiceProtocol {
         case queueFull = "queue_full"
         case queueItemUnknown = "queue_item_unknown"
         case internalError = "internal_error"
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = ErrorCode(rawValue: value) ?? .unrecognized
+        }
     }
 }
