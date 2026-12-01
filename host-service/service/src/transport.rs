@@ -1,6 +1,7 @@
 //! 協定的傳輸通道：連線處理只看收送的 frame,WebSocket 與記憶體各由一個 adapter 接上。
 
 use std::pin::Pin;
+use std::time::Duration;
 
 use axum::body::Bytes;
 use futures_util::{Sink, SinkExt, Stream, StreamExt, future, sink, stream};
@@ -27,6 +28,9 @@ pub enum OutboundFrame {
     Close { code: u16, reason: String },
 }
 
+/// 送出排好的 close frame 最多等多久(app 不讀時不卡住收尾)。
+const CLOSE_FLUSH_TIMEOUT: Duration = Duration::from_secs(1);
+
 /// 記憶體通道每個方向的容量。
 pub(crate) const MEMORY_CHANNEL_CAPACITY: usize = 32;
 
@@ -49,7 +53,20 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let (socket_sink, socket_stream) = socket.split();
-    let incoming = socket_stream.map(inbound_from_frame);
+    let incoming = stream::unfold(Some(socket_stream), |socket_stream| async move {
+        let mut socket_stream = socket_stream?;
+        match socket_stream.next().await {
+            Some(frame) if frame.opcode() == OpCode::Close => {
+                flush_pending_close(&mut socket_stream).await;
+                Some((InboundFrame::Close, None))
+            }
+            Some(frame) => inbound_from_frame(frame).map(|inbound| (inbound, Some(socket_stream))),
+            None => {
+                flush_pending_close(&mut socket_stream).await;
+                None
+            }
+        }
+    });
     let outgoing = socket_sink
         .with(|frame: OutboundFrame| future::ready(Ok::<_, yawc::WebSocketError>(frame_from_outbound(frame))))
         .sink_map_err(|_| ChannelClosed);
@@ -59,12 +76,18 @@ where
     }
 }
 
-fn inbound_from_frame(frame: Frame) -> InboundFrame {
+/// yawc 收到 close 或協定錯誤時只把要回的 close frame 排進佇列，要再讀一次才會送出。
+async fn flush_pending_close(socket_stream: &mut (impl Stream<Item = Frame> + Unpin)) {
+    let _ = tokio::time::timeout(CLOSE_FLUSH_TIMEOUT, socket_stream.next()).await;
+}
+
+/// 文字 frame 不是合法 UTF-8 時回 None(斷線)。
+fn inbound_from_frame(frame: Frame) -> Option<InboundFrame> {
     match frame.opcode() {
-        OpCode::Text => InboundFrame::Text(frame.as_str().to_owned()),
-        OpCode::Binary | OpCode::Continuation => InboundFrame::Binary,
-        OpCode::Close => InboundFrame::Close,
-        OpCode::Ping | OpCode::Pong => InboundFrame::Control,
+        OpCode::Text => String::from_utf8(frame.payload().to_vec()).ok().map(InboundFrame::Text),
+        OpCode::Binary | OpCode::Continuation => Some(InboundFrame::Binary),
+        OpCode::Close => Some(InboundFrame::Close),
+        OpCode::Ping | OpCode::Pong => Some(InboundFrame::Control),
     }
 }
 

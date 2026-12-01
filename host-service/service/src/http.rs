@@ -230,7 +230,6 @@ fn websocket_options() -> yawc::Options {
     yawc::Options::default()
         .with_balanced_compression()
         .with_limits(MAX_FRAME_BYTES, MAX_MESSAGE_BYTES)
-        .with_utf8()
 }
 
 /// 先完成升級再驗證權杖，被拒絕時才能以 close code 告訴 app 原因。
