@@ -868,8 +868,8 @@ impl ClientConnection {
             ClientMessage::TranscriptWorkflow(request) => self.transcripts.workflow(request).await,
             ClientMessage::TranscriptDelegation(request) => self.transcripts.delegation(request).await,
             ClientMessage::JournalRead(request) => {
-                let readable = self.transcripts.is_readable(&request.path);
-                crate::event_journal::respond(self.journal.clone(), self.host_id.clone(), readable, request).await
+                let agent = self.transcripts.readable_agent(&request.path);
+                crate::event_journal::respond(self.journal.clone(), self.host_id.clone(), agent, request).await
             }
             ClientMessage::EventsSubscribe(request) => self.events_subscribe(request).await,
             ClientMessage::EventsUnsubscribe(request) => {

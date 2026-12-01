@@ -14,16 +14,6 @@ pub enum ContextDialect {
 }
 
 impl ContextDialect {
-    /// herdr 的 agent 名稱;不支援的回 `None`。
-    pub fn of_agent(agent: &str) -> Option<ContextDialect> {
-        match agent {
-            "claude" => Some(ContextDialect::Claude),
-            "codex" => Some(ContextDialect::Codex),
-            "agy" => Some(ContextDialect::Antigravity),
-            _ => None,
-        }
-    }
-
     /// 這些行裡最後一則帶 token 數的回覆的 context;沒有時回 `None`。
     pub fn latest<'a>(self, lines: impl IntoIterator<Item = &'a str>) -> Option<TranscriptContext> {
         lines.into_iter().filter_map(|line| self.context(line)).last()
