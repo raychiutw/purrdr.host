@@ -82,6 +82,11 @@ harness = false
 name = "codex_usage"
 harness = false
 
+# 假的 claude 是這支測試執行檔本身，所以不用 libtest。
+[[test]]
+name = "claude_plan_usage"
+harness = false
+
 # 自己當「呼叫端」程序，所以不用 libtest。
 [[test]]
 name = "detached_stdio"
