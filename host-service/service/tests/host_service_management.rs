@@ -75,6 +75,11 @@ struct ManagedHost {
 
 impl ManagedHost {
     async fn start() -> ManagedHost {
+        ManagedHost::start_with_herdr(vec![("ping", recorded("ping.ndjson"))]).await
+    }
+
+    /// 同 `start`,herdr 回應 `herdr_replies`。
+    async fn start_with_herdr(herdr_replies: Vec<(&str, Value)>) -> ManagedHost {
         let host = Arc::new(TestHost::new(PLATFORM));
         for name in executable_names(PLATFORM) {
             std::fs::write(host.downloads.0.join(name), fake_host_service(INSTALLED, name)).unwrap();
@@ -107,7 +112,7 @@ impl ManagedHost {
             )
             .with_clock(move || *now.lock().unwrap())
         };
-        let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
+        let herdr = FakeHerdr::start(herdr_replies).await;
         let service = start_service_with_management(herdr.socket.clone(), Some(ServiceManagement::new(management))).await;
         ManagedHost {
             host,
@@ -252,7 +257,7 @@ async fn update_replies_before_the_restart_and_the_helper_installs_the_new_versi
 
     assert_eq!(
         reply,
-        json!({"type": "host_service.update.result", "request_id": "u1", "outcome": "started", "from_version": INSTALLED, "to_version": "0.5.1"})
+        json!({"type": "host_service.update.result", "request_id": "u1", "outcome": "started", "from_version": INSTALLED, "to_version": "0.5.1", "agents_working": false})
     );
     assert_eq!(managed.helper.launches.load(Ordering::SeqCst), 1);
     assert!(installed_executable(&managed).starts_with("fake-host-service 0.5.0 "), "回應時還沒替換、沒重啟");
@@ -262,6 +267,57 @@ async fn update_replies_before_the_restart_and_the_helper_installs_the_new_versi
     let after = client.request(status("u2")).await;
     assert_eq!(after["installed_version"], "0.5.1", "{after}");
     assert_eq!(after["last_update"]["result"], "updated 0.5.0 -> 0.5.1", "{after}");
+}
+
+/// 錄製的 snapshot 有 `working` 的 Agent;把它們都換成 idle。
+fn snapshot_without_working_agents() -> Value {
+    let recorded = serde_json::to_string(&recorded("session.snapshot.ndjson")).unwrap();
+    serde_json::from_str(&recorded.replace(r#""agent_status":"working""#, r#""agent_status":"idle""#)).unwrap()
+}
+
+fn herdr_with_snapshot(snapshot: Value) -> Vec<(&'static str, Value)> {
+    vec![("ping", recorded("ping.ndjson")), ("session.snapshot", snapshot)]
+}
+
+#[tokio::test]
+async fn update_starts_even_while_an_agent_is_working_and_reports_it() {
+    let managed = ManagedHost::start_with_herdr(herdr_with_snapshot(recorded("session.snapshot.ndjson"))).await;
+    publish(&managed.server, "0.5.1", "");
+    let mut client = managed.client(false).await;
+
+    let reply = client.request(update("w1")).await;
+
+    assert_eq!(reply["outcome"], "started", "{reply}");
+    assert_eq!(reply["agents_working"], true, "{reply}");
+    assert_eq!(managed.helper.launches.load(Ordering::SeqCst), 1, "不因 Agent 工作中而延後");
+}
+
+#[tokio::test]
+async fn update_without_working_agents_reports_none_working() {
+    let managed = ManagedHost::start_with_herdr(herdr_with_snapshot(snapshot_without_working_agents())).await;
+    publish(&managed.server, "0.5.1", "");
+    let mut client = managed.client(false).await;
+
+    let reply = client.request(update("w2")).await;
+
+    assert_eq!(reply["outcome"], "started", "{reply}");
+    assert_eq!(reply["agents_working"], false, "{reply}");
+}
+
+#[tokio::test]
+async fn update_when_the_host_is_newer_than_the_latest_release_starts_nothing() {
+    let managed = ManagedHost::start_with_herdr(herdr_with_snapshot(recorded("session.snapshot.ndjson"))).await;
+    publish(&managed.server, "0.4.9", "");
+    let mut client = managed.client(false).await;
+
+    let reply = client.request(update("w3")).await;
+
+    assert_eq!(
+        reply,
+        json!({"type": "host_service.update.result", "request_id": "w3", "outcome": "up_to_date", "from_version": INSTALLED, "to_version": "0.4.9"})
+    );
+    assert_eq!(managed.helper.launches.load(Ordering::SeqCst), 0);
+    assert!(installed_executable(&managed).starts_with("fake-host-service 0.5.0 "), "不降版");
 }
 
 #[tokio::test]

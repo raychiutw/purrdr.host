@@ -674,7 +674,16 @@ impl SharedHandlers {
             ClientMessage::WorktreeCreate(request) => structure_operations::worktree_create(&self.herdr, request).await,
             ClientMessage::AgentStart(request) => structure_operations::agent_start(&self.herdr, request, &self.transcript_environment).await,
             ClientMessage::HostServiceStatus(request) => remote_management::status(self.service_management.clone(), request.request_id).await,
-            ClientMessage::HostServiceUpdate(request) => remote_management::update(self.service_management.clone(), request.request_id).await,
+            ClientMessage::HostServiceUpdate(request) => {
+                // herdr 連不上時當作沒有 Agent 在工作(同背景自動更新)。
+                let agents_working = || async {
+                    self.agent_state
+                        .snapshot()
+                        .await
+                        .is_ok_and(|result| crate::agent_activity::snapshot_has_working_agent(&result))
+                };
+                remote_management::update(self.service_management.clone(), request.request_id, agents_working).await
+            }
             ClientMessage::HostServiceSetAutoUpdate(request) => {
                 remote_management::set_auto_update(self.service_management.clone(), request.request_id, request.enabled).await
             }
