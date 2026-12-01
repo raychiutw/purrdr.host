@@ -1950,6 +1950,16 @@ pub struct PairResponse {
     pub read_only: bool,
 }
 
+/// SSH 登入後換裝置權杖：app 以 SSH exec 執行主機服務執行檔的 ssh-pair,把這個物件寫進 stdin;成功時 stdout 是 PairResponse,失敗時是 ErrorMessage。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SshPairRequest {
+    /// 顯示在主機裝置列表的名稱。
+    pub device_name: String,
+    /// 發唯讀的裝置權杖;沒帶時是完整權限。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only: Option<bool>,
+}
+
 /// 請求失敗(WSS 訊息，也是配對與撤銷 HTTPS 請求失敗時的本文)。訊息本身無法解析時沒有 request_id。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ErrorMessage {

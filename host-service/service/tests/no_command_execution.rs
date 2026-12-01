@@ -4,6 +4,7 @@
 //! 以及推播外掛代裝(raychiutw/purrdr.ios#261)執行 `herdr plugin list|install|uninstall`(`push_plugin.rs`)、
 //! Codex 方案用量(raychiutw/purrdr.host#62)執行 `codex app-server`(`codex_usage.rs`)、
 //! Windows 看門狗(raychiutw/purrdr.host#112)以自己的執行檔加固定旗標啟動子程序(`supervisor.rs`)。都是固定的指令，參數不來自 app。
+//! 主機橋接(raychiutw/purrdr.host#119)不執行子行程，只把 stdio 接到 127.0.0.1 的主機服務。
 
 use std::path::{Path, PathBuf};
 
@@ -110,4 +111,13 @@ fn supervisor_only_relaunches_its_own_executable() {
         source.contains(".map(|executable| (directory, executable))"),
         "current_exe() 的結果直接成為子程序的執行檔"
     );
+}
+
+#[test]
+fn host_bridge_only_relays_bytes_to_the_local_host_service() {
+    let source = std::fs::read_to_string(source_directory().join("host_bridge.rs")).unwrap();
+
+    assert_eq!(source.matches("TcpStream::connect").count(), 1, "只能連一個地方");
+    assert!(source.contains("SocketAddr::from((Ipv4Addr::LOCALHOST, port))"), "只能連 127.0.0.1");
+    assert!(source.contains("TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)"));
 }

@@ -63,3 +63,9 @@ jobs:
 
       - name: cargo test
         run: cargo test --workspace --locked
+
+      # 主機橋接(raychiutw/purrdr.host#119):同一份協定測試改經 `purrdr-host-service bridge` 的 stdio 再跑一次。
+      - name: 協定測試走主機橋接
+        env:
+          PURRDR_TEST_TRANSPORT: bridge
+        run: cargo test --locked -p purrdr-host-service --tests

@@ -210,7 +210,7 @@ fn error_response(status: StatusCode, code: ErrorCode, message: &str) -> Respons
 }
 
 /// 裝置名稱會顯示在主機的終端機：去掉控制字元(避免跳脫序列)並限制長度。
-fn sanitized_device_name(name: &str) -> String {
+pub(crate) fn sanitized_device_name(name: &str) -> String {
     let cleaned: String = name.chars().filter(|character| !character.is_control()).take(MAX_DEVICE_NAME_LENGTH).collect();
     let trimmed = cleaned.trim();
     if trimmed.is_empty() {

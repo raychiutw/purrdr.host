@@ -4252,6 +4252,26 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
+    /// SSH 登入後換裝置權杖：app 以 SSH exec 執行主機服務執行檔的 ssh-pair,把這個物件寫進 stdin;成功時 stdout 是 PairResponse,失敗時是 ErrorMessage。
+    public struct SshPairRequest: Codable, Sendable, Equatable {
+        /// 顯示在主機裝置列表的名稱。
+        public var deviceName: String
+        /// 發唯讀的裝置權杖;沒帶時是完整權限。
+        public var readOnly: Bool?
+
+        public init(deviceName: String, readOnly: Bool? = nil) {
+            self.deviceName = deviceName
+            self.readOnly = readOnly
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case deviceName = "device_name"
+            case readOnly = "read_only"
+        }
+    }
+}
+
+extension HostServiceProtocol {
     /// 請求失敗(WSS 訊息，也是配對與撤銷 HTTPS 請求失敗時的本文)。訊息本身無法解析時沒有 request_id。
     public struct ErrorMessage: Codable, Sendable, Equatable {
         public var requestId: String?
