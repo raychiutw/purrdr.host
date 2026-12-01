@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use base64::Engine;
@@ -97,6 +98,8 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
     // Pane 終端機的畫面更新：有界，送出段跟不上時 herdr 那端等(herdr 只送最新畫面)。
     let (terminal_frames, terminal_frame_queue) = mpsc::channel(TERMINAL_FRAME_CAPACITY);
     let (end_connection, connection_ending) = oneshot::channel();
+    // hello 之前一律當舊 app。
+    let legacy_app = Arc::new(AtomicBool::new(true));
     let mut writer = tokio::spawn(write_outbound(
         outgoing,
         OutboundSources {
@@ -104,6 +107,7 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
             queue: outbound_queue,
             subscriptions: subscription_queues.clone(),
             terminal_frames: terminal_frame_queue,
+            legacy_app: legacy_app.clone(),
         },
         heartbeat.interval,
     ));
@@ -154,7 +158,14 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         observer: context.observer.clone(),
         heavy_reads: Arc::new(Semaphore::new(MAXIMUM_HEAVY_READS)),
     };
-    let dispatcher = Dispatcher::new(shared, ordered, terminals, context.pane_locks.clone(), context.accepted_requests.clone());
+    let dispatcher = Dispatcher::new(
+        shared,
+        ordered,
+        terminals,
+        context.pane_locks.clone(),
+        context.accepted_requests.clone(),
+        legacy_app,
+    );
     let mut revocations = context.revocations.subscribe();
     // 主機上的 `purrdr revoke` 是另一個程序，收不到通知：每個心跳間隔重新驗證一次。
     let mut token_checks = tokio::time::interval_at(tokio::time::Instant::now() + heartbeat.interval, heartbeat.interval);
@@ -257,6 +268,8 @@ struct OutboundSources {
     queue: mpsc::Receiver<Outbound>,
     subscriptions: SubscriptionQueues,
     terminal_frames: mpsc::Receiver<ServerMessage>,
+    /// app 比 0.56.0 舊：送出前換掉它不認得的錯誤碼。
+    legacy_app: Arc<AtomicBool>,
 }
 
 /// 依序送出訊息，並每 `ping_interval` 送一次 ping。回應優先於訂閱推送，訂閱結果才不會晚於它的第一則事件。
@@ -266,7 +279,15 @@ async fn write_outbound(mut outgoing: Outgoing, sources: OutboundSources, ping_i
         mut queue,
         subscriptions,
         mut terminal_frames,
+        legacy_app,
     } = sources;
+    let encode = |message: ServerMessage| {
+        if legacy_app.load(Ordering::Acquire) {
+            text_frame(&crate::legacy_app::for_legacy_app(message))
+        } else {
+            text_frame(&message)
+        }
+    };
     let mut pings = tokio::time::interval_at(tokio::time::Instant::now() + ping_interval, ping_interval);
     loop {
         let (frame, last) = tokio::select! {
@@ -280,11 +301,11 @@ async fn write_outbound(mut outgoing: Outgoing, sources: OutboundSources, ping_i
                 return;
             }
             item = queue.recv() => match item {
-                Some(Outbound::Message(message)) => (text_frame(&message), false),
+                Some(Outbound::Message(message)) => (encode(message), false),
                 Some(Outbound::Close(frame)) => (frame, true),
                 None => return,
             },
-            Some(frame) = terminal_frames.recv() => (text_frame(&frame), false),
+            Some(frame) = terminal_frames.recv() => (encode(frame), false),
             _ = pings.tick() => (OutboundFrame::Ping, false),
             text = subscriptions.next() => (OutboundFrame::Text(text), false),
         };
@@ -326,6 +347,8 @@ struct Dispatcher {
     pane_locks: PaneLocks,
     accepted_requests: AcceptedRequests,
     tasks: JoinSet<()>,
+    /// hello 依 app_version 設定，送出段讀。
+    legacy_app: Arc<AtomicBool>,
 }
 
 impl Dispatcher {
@@ -335,6 +358,7 @@ impl Dispatcher {
         terminal_state: TerminalLane,
         pane_locks: PaneLocks,
         accepted_requests: AcceptedRequests,
+        legacy_app: Arc<AtomicBool>,
     ) -> Dispatcher {
         let (ordered, ordered_queue) = mpsc::channel(ORDERED_QUEUE_CAPACITY);
         let (terminal, terminal_queue) = mpsc::channel(TERMINAL_QUEUE_CAPACITY);
@@ -350,6 +374,7 @@ impl Dispatcher {
             pane_locks,
             accepted_requests,
             tasks,
+            legacy_app,
         }
     }
 
@@ -362,6 +387,8 @@ impl Dispatcher {
         match message {
             // 握手前其他請求都被拒，所以 hello 在這裡等完再收下一則。
             ClientMessage::Hello(hello) => {
+                let is_legacy = crate::legacy_app::is_legacy_app(hello.app_version.as_deref());
+                self.legacy_app.store(is_legacy, Ordering::Release);
                 let reply = self.shared.hello(hello.request_id, hello.protocol_version, device.read_only).await;
                 self.handshaken |= matches!(reply, ServerMessage::Welcome(_));
                 self.shared.send(reply).await;

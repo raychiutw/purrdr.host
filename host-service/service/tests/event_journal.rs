@@ -78,7 +78,9 @@ impl Fixture {
     /// 已握手、已定位錄製 session 對話紀錄的連線與它的 welcome。
     async fn located_client(&self) -> (TestClient, Value) {
         let mut client = TestClient::connect(self.service.as_ref().unwrap()).await;
-        let welcome = client.request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1})).await;
+        let welcome = client
+            .request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1, "app_version": "0.56.0"}))
+            .await;
         assert_eq!(welcome["type"], "welcome", "{welcome}");
         let located = client
             .request(json!({"type": "transcript.locate", "request_id": "r1", "session": {"kind": "id", "value": CLAUDE_SESSION}, "header": false}))
@@ -267,7 +269,9 @@ async fn a_path_the_connection_did_not_locate_is_not_allowed() {
     let fixture = Fixture::start().await;
     fixture.write_transcript(&[user_line("u1", "第一句")]);
     let mut client = TestClient::connect(fixture.service.as_ref().unwrap()).await;
-    client.request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1})).await;
+    client
+        .request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1, "app_version": "0.56.0"}))
+        .await;
 
     let refused = read_journal(&mut client, &fixture.transcript_path(), None).await;
 
@@ -411,7 +415,9 @@ async fn a_read_only_device_cannot_change_retention_or_clear_the_journal() {
     let service = fixture.service.as_ref().unwrap();
     let read_only = service.pair_device("借出的 iPad", true);
     let mut client = TestClient::connect_with_token(service, Some(&read_only.device_token)).await;
-    client.request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1})).await;
+    client
+        .request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1, "app_version": "0.56.0"}))
+        .await;
 
     let retention = client
         .request(json!({"type": "journal.set_retention", "request_id": "w1", "retention": "off"}))

@@ -186,14 +186,18 @@ impl Harness {
 
     async fn send(&self, message: Value) -> Value {
         let mut client = TestClient::connect(&self.service).await;
-        client.request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1})).await;
+        client
+            .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.56.0"}))
+            .await;
         client.request(message).await
     }
 
     async fn send_read_only(&self, message: Value) -> Value {
         let device = self.service.pair_device("借出的 iPad", true);
         let mut client = TestClient::connect_with_token(&self.service, Some(&device.device_token)).await;
-        client.request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1})).await;
+        client
+            .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.56.0"}))
+            .await;
         client.request(message).await
     }
 

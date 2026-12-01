@@ -5,10 +5,13 @@ mod support;
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::time::Duration;
 
-use purrdr_host_service::protocol::{ClientMessage, PairRequest, PairResponse, ServerMessage};
-use serde_json::{Map, Value};
-use support::{FakeHerdr, TestClient, recorded, start_service};
+use purrdr_host_service::claude_cli::ClaudeCli;
+use purrdr_host_service::legacy_app::legacy_error_code;
+use purrdr_host_service::protocol::{ClientMessage, ErrorCode, PairRequest, PairResponse, ServerMessage};
+use serde_json::{Map, Value, json};
+use support::{FakeHerdr, FileServiceOptions, TestClient, TestHostService, recorded, start_file_service, start_service, start_service_with_claude_cli};
 
 fn protocol_directory() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../protocol")
@@ -334,4 +337,134 @@ async fn service_answers_frozen_app_messages_in_a_shape_the_frozen_app_decodes()
     assert_frozen_app_can_decode(&agents, "agents.list.result");
     assert_eq!(unsupported["type"], "error");
     assert_frozen_app_can_decode(&unsupported, "error");
+}
+
+#[test]
+fn every_current_error_code_has_a_counterpart_the_frozen_app_decodes() {
+    let frozen_codes = frozen_schema()["$defs"]["ErrorCode"]["enum"].clone();
+    for current_code in current_schema()["$defs"]["ErrorCode"]["enum"].as_array().unwrap() {
+        let code: ErrorCode = serde_json::from_value(current_code.clone()).unwrap();
+        let sent_to_frozen_app = serde_json::to_value(legacy_error_code(code)).unwrap();
+
+        assert!(
+            frozen_codes.as_array().unwrap().contains(&sent_to_frozen_app),
+            "{current_code} 送給 0.55.x app 時變成 {sent_to_frozen_app},舊 app 不認得"
+        );
+    }
+}
+
+fn hello_as(app_version: Option<&str>) -> Value {
+    let mut hello = json!({"type": "hello", "request_id": "h1", "protocol_version": 1});
+    if let Some(app_version) = app_version {
+        hello["app_version"] = json!(app_version);
+    }
+    hello
+}
+
+/// 觸發 0.55.x schema 沒有的錯誤碼：家目錄是空的、claude 不存在、主機政策壞了。
+async fn error_paths_service() -> (FakeHerdr, tempfile::TempDir, TestHostService) {
+    let herdr = FakeHerdr::start(vec![
+        ("ping", recorded("ping.ndjson")),
+        ("agent.start", json!({"id": "", "result": {"type": "agent_started"}})),
+    ])
+    .await;
+    let home = tempfile::tempdir().unwrap();
+    let service = start_service_with_claude_cli(
+        herdr.socket.clone(),
+        home.path().to_owned(),
+        ClaudeCli::at_path(PathBuf::from("/nonexistent/claude"), Vec::new()),
+    )
+    .await;
+    std::fs::write(service.state_path.join("host-policy.json"), "not json").unwrap();
+    (herdr, home, service)
+}
+
+/// (預期錯誤碼的開頭, 回覆)。
+async fn new_error_code_replies(app_version: Option<&str>) -> Vec<(&'static str, Value)> {
+    let (_herdr, _home, service) = error_paths_service().await;
+    let mut client = TestClient::connect(&service).await;
+    client.request(hello_as(app_version)).await;
+    let mut replies = Vec::new();
+    for (expected_code, request) in [
+        ("claude_cli_not_found", json!({"type": "usage.claude", "request_id": "u1"})),
+        ("antigravity_", json!({"type": "antigravity_usage.install", "request_id": "a1"})),
+        (
+            "agent_argument_not_allowed",
+            json!({"type": "agent.start", "request_id": "s1", "pane_id": "w3:p1", "name": "garden", "kind": "claude", "args": ["--verbose"]}),
+        ),
+        (
+            "bypass_permissions_disabled",
+            json!({"type": "agent.start", "request_id": "s2", "pane_id": "w3:p1", "name": "garden", "kind": "claude", "args": ["--permission-mode", "bypassPermissions"]}),
+        ),
+    ] {
+        replies.push((expected_code, client.request(request).await));
+    }
+    client
+        .request(json!({"type": "journal.set_retention", "request_id": "j0", "retention": "off"}))
+        .await;
+    let journal_read = client
+        .request(json!({"type": "journal.read", "request_id": "j1", "path": "/nowhere/session.jsonl"}))
+        .await;
+    replies.push(("journal_disabled", journal_read));
+    replies
+}
+
+#[tokio::test]
+async fn new_error_codes_reach_a_frozen_app_as_codes_it_decodes() {
+    for app_version in [Some("0.55.2"), Some("0.9.0"), None] {
+        for (expected_code, reply) in new_error_code_replies(app_version).await {
+            assert_eq!(reply["type"], "error", "{expected_code}:{reply}");
+            assert_frozen_app_can_decode(&reply, &format!("{app_version:?} {expected_code}"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn apps_from_0_56_0_keep_receiving_the_new_error_codes() {
+    for app_version in ["0.56.0", "0.56.1", "1.0.0"] {
+        for (expected_code, reply) in new_error_code_replies(Some(app_version)).await {
+            let code = reply["code"].as_str().unwrap_or_default();
+            assert!(code.starts_with(expected_code), "{app_version} {expected_code}:{reply}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_interrupted_resend_reaches_a_frozen_app_as_a_code_it_decodes() {
+    let herdr = FakeHerdr::start_delayed(vec![
+        ("ping", recorded("ping.ndjson"), Duration::ZERO),
+        ("session.snapshot", recorded("session.snapshot.ndjson"), Duration::ZERO),
+        (
+            "agent.prompt",
+            json!({"id": "", "result": {"type": "agent_prompted", "delivery": "written_to_pty"}}),
+            Duration::from_secs(5),
+        ),
+    ])
+    .await;
+    let state_root = tempfile::tempdir().unwrap();
+    let options = || FileServiceOptions {
+        transcripts: Default::default(),
+        temporary_directory: None,
+        state_directory: Some(state_root.path().to_owned()),
+    };
+    let prompt = |request_id: &str| json!({"type": "agent.prompt", "request_id": request_id, "pane_id": "w1:p6", "text": "看一下", "idempotency_key": "key-1"});
+    let before_restart = start_file_service(herdr.socket.clone(), options()).await;
+    let mut client = TestClient::connect(&before_restart).await;
+    client.request(hello_as(Some("0.55.2"))).await;
+    client.send(prompt("p1")).await;
+    client.receive().await;
+    herdr.wait_until(|herdr| herdr.methods().contains(&"agent.prompt".to_owned())).await;
+    let device_token = before_restart.device_token.clone();
+    drop(client);
+    drop(before_restart);
+
+    let after_restart = start_file_service(herdr.socket.clone(), options()).await;
+    let mut client = TestClient::connect_with_token(&after_restart, Some(&device_token)).await;
+    client.request(hello_as(Some("0.55.2"))).await;
+    client.send(prompt("p2")).await;
+    client.receive().await;
+    let reply = client.receive_within(Duration::from_secs(2)).await;
+
+    assert_eq!(reply["type"], "error", "{reply}");
+    assert_frozen_app_can_decode(&reply, "request_interrupted");
 }

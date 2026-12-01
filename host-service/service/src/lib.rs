@@ -40,6 +40,7 @@ mod host_policy;
 mod http;
 pub mod install;
 mod journal_privacy;
+pub mod legacy_app;
 pub mod management;
 pub mod model_catalog;
 mod pane_guard;
