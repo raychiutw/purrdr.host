@@ -3,13 +3,21 @@
 //! Pane 終端機(#61)以子行程執行 `herdr terminal session control|observe`(`pane_terminal.rs`),
 //! 以及推播外掛代裝(raychiutw/purrdr.ios#261)執行 `herdr plugin list|install|uninstall`(`push_plugin.rs`)、
 //! Codex 方案用量(raychiutw/purrdr.host#62)執行 `codex app-server`(`codex_usage.rs`)、
+//! Claude 方案用量(raychiutw/purrdr.host#141)執行 claude 的 stream-json 控制介面(`claude_cli.rs`)、
 //! Windows 看門狗(raychiutw/purrdr.host#112)以自己的執行檔加固定旗標啟動子程序(`supervisor.rs`)。都是固定的指令，參數不來自 app。
 
 use std::path::{Path, PathBuf};
 
 const FORBIDDEN: [&str; 5] = ["remote-api-bridge", "std::process::Command", "tokio::process", "Command::new", "process::Stdio"];
 /// 可以執行子行程的檔案(相對 `src/`)。
-const PROCESS_ALLOWED: [&str; 5] = ["codex_usage.rs", "install/system.rs", "pane_terminal.rs", "push_plugin.rs", "supervisor.rs"];
+const PROCESS_ALLOWED: [&str; 6] = [
+    "claude_cli.rs",
+    "codex_usage.rs",
+    "install/system.rs",
+    "pane_terminal.rs",
+    "push_plugin.rs",
+    "supervisor.rs",
+];
 
 fn rust_files(directory: &Path, files: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(directory).unwrap() {
@@ -97,6 +105,21 @@ fn codex_usage_only_runs_codex_app_server() {
     assert_eq!(source.matches(".arg(").count(), 1, "唯一的參數是 app-server");
     assert!(source.contains(r#".arg("app-server")"#));
     assert!(source.contains(".args(&cli.program_arguments)"), "其他參數只有測試的假 codex 用的固定參數");
+}
+
+#[test]
+fn claude_usage_only_runs_the_claude_control_interface_with_fixed_flags() {
+    let source = std::fs::read_to_string(source_directory().join("claude_cli.rs")).unwrap();
+
+    assert_eq!(source.matches("Command::new(").count(), 1, "只能有一個子行程");
+    assert!(source.contains("Command::new(&program)"));
+    assert_eq!(source.matches(".args(").count(), 2, "參數只有固定的旗標與測試的假 claude 參數");
+    assert!(source.contains(".args(&cli.program_arguments)"));
+    assert!(source.contains(".args(CONTROL_FLAGS)"));
+    for flag in [r#""--setting-sources=""#, r#""--no-session-persistence""#, r#""--strict-mcp-config""#] {
+        assert!(source.contains(flag), "少了 {flag}");
+    }
+    assert!(!source.contains(".arg("), "沒有其他單獨的參數");
 }
 
 #[test]

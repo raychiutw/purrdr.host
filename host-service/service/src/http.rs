@@ -35,7 +35,8 @@ const MAX_DEVICE_NAME_LENGTH: usize = 64;
 pub(crate) struct ServiceContext {
     pub herdr: HerdrClient,
     pub herdr_cli: HerdrCli,
-    pub codex_cli: crate::codex_usage::CodexCli,
+    /// 方案用量(整個主機服務共用節流與上次的值)。
+    pub plan_usage: crate::plan_usage::PlanUsage,
     pub devices: DeviceStore,
     pub audit: AuditLog,
     /// 主機服務自己的 log(`logs/host-service.log`)。
