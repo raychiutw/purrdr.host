@@ -43,6 +43,17 @@ pub(crate) fn exists(environment: &TranscriptEnvironment, kind: ResumableAgentKi
     }
 }
 
+/// Antigravity CLI 的這段對話是否有對話紀錄(`--conversation` 恢復前確認)。
+pub(crate) fn antigravity_conversation_exists(environment: &TranscriptEnvironment, id: &str) -> bool {
+    let conversation = transcript::AgentSessionInfo {
+        agent: "agy".to_owned(),
+        cwd: String::new(),
+        kind: "id".to_owned(),
+        value: id.to_owned(),
+    };
+    transcript::locate(environment, &conversation).is_ok_and(|path| path.is_file())
+}
+
 fn claude_sessions(environment: &TranscriptEnvironment, cwd: &str) -> Vec<HistorySession> {
     let folder = transcript::claude_projects(environment).join(transcript::claude_project_folder(cwd));
     let Ok(entries) = std::fs::read_dir(&folder) else {

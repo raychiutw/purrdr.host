@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub mod agent_activity;
+mod agent_arguments;
 pub mod agent_observer;
 mod agent_push;
 pub mod attention;
@@ -24,6 +25,7 @@ pub mod host_files;
 pub mod host_heartbeat;
 mod host_id;
 pub mod host_path_mentions;
+mod host_policy;
 mod http;
 pub mod install;
 pub mod management;

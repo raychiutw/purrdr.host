@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use crate::agent_arguments;
 use crate::agent_observer::{AgentObserver, MAXIMUM_PROMPT_BYTES, MAXIMUM_QUEUED_PROMPTS, QueueFailure};
 use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
 use crate::claude_usage::ClaudeUsage;
@@ -350,6 +351,10 @@ impl ClientConnection {
                         operation: value["type"].as_str().unwrap_or_default().to_owned(),
                         workspace_id: value["workspace_id"].as_str().map(str::to_owned),
                         pane_id: value["pane_id"].as_str().map(str::to_owned),
+                        arguments: match &message {
+                            ClientMessage::AgentStart(start) => start.args.as_deref().map(|args| agent_arguments::flag_names(&start.kind, args)),
+                            _ => None,
+                        },
                         allowed: !device.read_only,
                     },
                     SystemTime::now(),
@@ -454,7 +459,9 @@ impl ClientConnection {
             ClientMessage::TabClose(request) => structure_operations::tab_close(&self.herdr, request).await,
             ClientMessage::WorkspaceClose(request) => structure_operations::workspace_close(&self.herdr, request).await,
             ClientMessage::WorktreeCreate(request) => structure_operations::worktree_create(&self.herdr, request).await,
-            ClientMessage::AgentStart(request) => structure_operations::agent_start(&self.herdr, request, &self.transcript_environment).await,
+            ClientMessage::AgentStart(request) => {
+                structure_operations::agent_start(&self.herdr, request, &self.transcript_environment, &self.files.state_directory).await
+            }
             ClientMessage::FileUploadStart(request) => self.upload_start(request, device).await,
             ClientMessage::FileUploadChunk(request) => self.upload_chunk(request, device).await,
             ClientMessage::HostServiceStatus(request) => remote_management::status(self.service_management.clone(), request.request_id).await,
@@ -562,6 +569,7 @@ impl ClientConnection {
                     operation: "pane.terminal.open".to_owned(),
                     workspace_id: None,
                     pane_id: Some(request.target.clone()),
+                    arguments: None,
                     allowed: true,
                 },
                 SystemTime::now(),
