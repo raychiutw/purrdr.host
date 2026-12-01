@@ -80,6 +80,9 @@ extension HostServiceProtocol {
         case queueRemove(QueueRemove)
         case queueReorder(QueueReorder)
         case journalRead(JournalRead)
+        case journalStatus(JournalStatus)
+        case journalSetRetention(JournalSetRetention)
+        case journalClear(JournalClear)
 
         private enum TypeKey: String, CodingKey {
             case type
@@ -148,6 +151,9 @@ extension HostServiceProtocol {
             case "queue.remove": self = .queueRemove(try QueueRemove(from: decoder))
             case "queue.reorder": self = .queueReorder(try QueueReorder(from: decoder))
             case "journal.read": self = .journalRead(try JournalRead(from: decoder))
+            case "journal.status": self = .journalStatus(try JournalStatus(from: decoder))
+            case "journal.set_retention": self = .journalSetRetention(try JournalSetRetention(from: decoder))
+            case "journal.clear": self = .journalClear(try JournalClear(from: decoder))
             default:
                 throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown message type \(type)")
             }
@@ -333,13 +339,22 @@ extension HostServiceProtocol {
             case .journalRead(let message):
                 try container.encode("journal.read", forKey: .type)
                 try message.encode(to: encoder)
+            case .journalStatus(let message):
+                try container.encode("journal.status", forKey: .type)
+                try message.encode(to: encoder)
+            case .journalSetRetention(let message):
+                try container.encode("journal.set_retention", forKey: .type)
+                try message.encode(to: encoder)
+            case .journalClear(let message):
+                try container.encode("journal.clear", forKey: .type)
+                try message.encode(to: encoder)
             }
         }
 
         /// 寫入類訊息(schema 的 `x-write`);唯讀裝置送出時被拒絕。
         public var isWrite: Bool {
             switch self {
-            case .paneSendKeys, .paneSendText, .agentPrompt, .paneTerminalInput, .paneTerminalResize, .paneTerminalScroll, .pushInstall, .pushRemove, .pushUpdateMuted, .pushTest, .claudeUsageInstall, .claudeUsageRemove, .workspaceCreate, .workspaceRename, .tabRename, .tabCreate, .tabClose, .workspaceClose, .worktreeCreate, .agentStart, .fileUploadStart, .fileUploadChunk, .devicesRevoke, .hostServiceUpdate, .hostServiceSetAutoUpdate, .queueAdd, .queueRemove, .queueReorder: return true
+            case .paneSendKeys, .paneSendText, .agentPrompt, .paneTerminalInput, .paneTerminalResize, .paneTerminalScroll, .pushInstall, .pushRemove, .pushUpdateMuted, .pushTest, .claudeUsageInstall, .claudeUsageRemove, .workspaceCreate, .workspaceRename, .tabRename, .tabCreate, .tabClose, .workspaceClose, .worktreeCreate, .agentStart, .fileUploadStart, .fileUploadChunk, .devicesRevoke, .hostServiceUpdate, .hostServiceSetAutoUpdate, .queueAdd, .queueRemove, .queueReorder, .journalSetRetention, .journalClear: return true
             default: return false
             }
         }
@@ -412,6 +427,9 @@ extension HostServiceProtocol {
         case queueReorderResult(QueueReorderResult)
         case queueChanged(QueueChanged)
         case journalReadResult(JournalReadResult)
+        case journalStatusResult(JournalStatusResult)
+        case journalSetRetentionResult(JournalSetRetentionResult)
+        case journalClearResult(JournalClearResult)
 
         private enum TypeKey: String, CodingKey {
             case type
@@ -484,6 +502,9 @@ extension HostServiceProtocol {
             case "queue.reorder.result": self = .queueReorderResult(try QueueReorderResult(from: decoder))
             case "queue.changed": self = .queueChanged(try QueueChanged(from: decoder))
             case "journal.read.result": self = .journalReadResult(try JournalReadResult(from: decoder))
+            case "journal.status.result": self = .journalStatusResult(try JournalStatusResult(from: decoder))
+            case "journal.set_retention.result": self = .journalSetRetentionResult(try JournalSetRetentionResult(from: decoder))
+            case "journal.clear.result": self = .journalClearResult(try JournalClearResult(from: decoder))
             default:
                 throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown message type \(type)")
             }
@@ -680,6 +701,15 @@ extension HostServiceProtocol {
                 try message.encode(to: encoder)
             case .journalReadResult(let message):
                 try container.encode("journal.read.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .journalStatusResult(let message):
+                try container.encode("journal.status.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .journalSetRetentionResult(let message):
+                try container.encode("journal.set_retention.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .journalClearResult(let message):
+                try container.encode("journal.clear.result", forKey: .type)
                 try message.encode(to: encoder)
             }
         }
@@ -4430,7 +4460,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 事件日誌的一段。reset 是 true 時 app 要丟掉這段對話的副本，以這次回傳的事件(從序號 1 起)重建。
+    /// 事件日誌的一段。reset 是 true 時 app 要丟掉這段對話的副本，以這次回傳的事件重建(通常從序號 1 起;對話曾因保存期限或容量上限被刪掉時，從刪掉後的第一筆起)。
     public struct JournalReadResult: Codable, Sendable, Equatable {
         public var requestId: String
         /// 同 welcome 的 host_id;存不了時省略。
@@ -4498,6 +4528,153 @@ extension HostServiceProtocol {
         public init(from decoder: any Decoder) throws {
             let value = try decoder.singleValueContainer().decode(String.self)
             self = JournalEventKind(rawValue: value) ?? .unrecognized
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 事件日誌的保存期限、用量與容量上限(0.56.0 起,raychiutw/purrdr.host#138)。唯讀，唯讀裝置也可用。
+    public struct JournalStatus: Codable, Sendable, Equatable {
+        public var requestId: String
+
+        public init(requestId: String) {
+            self.requestId = requestId
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 事件日誌目前的狀態。
+    public struct JournalStatusResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var journal: JournalState
+
+        public init(requestId: String, journal: JournalState) {
+            self.requestId = requestId
+            self.journal = journal
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case journal
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 改事件日誌的保存期限(0.56.0 起,raychiutw/purrdr.host#138)。off 關閉日誌並刪掉內容;從 off 改回其他期限時是新的日誌(新的日誌 ID)。縮短期限時立刻刪掉超過期限的對話。
+    public struct JournalSetRetention: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var retention: JournalRetention
+
+        public init(requestId: String, retention: JournalRetention) {
+            self.requestId = requestId
+            self.retention = retention
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case retention
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 已改好，帶改完後的狀態。
+    public struct JournalSetRetentionResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var journal: JournalState
+
+        public init(requestId: String, journal: JournalState) {
+            self.requestId = requestId
+            self.journal = journal
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case journal
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 清除事件日誌的全部內容(0.56.0 起,raychiutw/purrdr.host#138);日誌 ID 換新，舊位置續讀時回 reset。日誌關閉時回 journal_disabled。
+    public struct JournalClear: Codable, Sendable, Equatable {
+        public var requestId: String
+
+        public init(requestId: String) {
+            self.requestId = requestId
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 已清除，帶清除後的狀態(新的日誌 ID)。
+    public struct JournalClearResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var journal: JournalState
+
+        public init(requestId: String, journal: JournalState) {
+            self.requestId = requestId
+            self.journal = journal
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case journal
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 事件日誌的保存期限、日誌 ID、用量與容量上限。超過期限(以對話最後一次寫入日誌的時間計)或總量超過容量上限時，從最久沒寫入的對話整段刪掉;之後再讀該對話，序號接著舊的往後，舊位置回 reset。
+    public struct JournalState: Codable, Sendable, Equatable {
+        public var retention: JournalRetention
+        /// 同 welcome 的 journal_id;關閉時省略。
+        public var journalId: String?
+        /// 日誌目前占用的 bytes(關閉時是 0)。
+        public var usedBytes: Int
+        /// 容量上限(預設 2 GiB)。
+        public var capacityBytes: Int
+
+        public init(retention: JournalRetention, journalId: String? = nil, usedBytes: Int, capacityBytes: Int) {
+            self.retention = retention
+            self.journalId = journalId
+            self.usedBytes = usedBytes
+            self.capacityBytes = capacityBytes
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case retention
+            case journalId = "journal_id"
+            case usedBytes = "used_bytes"
+            case capacityBytes = "capacity_bytes"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 保存期限:days_7／days_30(預設)／days_90、forever 永久保存、off 關閉。
+    public enum JournalRetention: String, Codable, Sendable, CaseIterable {
+        case days7 = "days_7"
+        case days30 = "days_30"
+        case days90 = "days_90"
+        case forever
+        case off
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = JournalRetention(rawValue: value) ?? .unrecognized
         }
     }
 }

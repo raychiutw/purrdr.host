@@ -142,12 +142,18 @@ pub enum ClientMessage {
     QueueReorder(QueueReorder),
     #[serde(rename = "journal.read")]
     JournalRead(JournalRead),
+    #[serde(rename = "journal.status")]
+    JournalStatus(JournalStatus),
+    #[serde(rename = "journal.set_retention")]
+    JournalSetRetention(JournalSetRetention),
+    #[serde(rename = "journal.clear")]
+    JournalClear(JournalClear),
 }
 
 impl ClientMessage {
     /// 寫入類訊息(schema 的 `x-write`);唯讀裝置送出時被拒絕。
     pub fn is_write(&self) -> bool {
-        matches!(self, ClientMessage::PaneSendKeys(_) | ClientMessage::PaneSendText(_) | ClientMessage::AgentPrompt(_) | ClientMessage::PaneTerminalInput(_) | ClientMessage::PaneTerminalResize(_) | ClientMessage::PaneTerminalScroll(_) | ClientMessage::PushInstall(_) | ClientMessage::PushRemove(_) | ClientMessage::PushUpdateMuted(_) | ClientMessage::PushTest(_) | ClientMessage::ClaudeUsageInstall(_) | ClientMessage::ClaudeUsageRemove(_) | ClientMessage::WorkspaceCreate(_) | ClientMessage::WorkspaceRename(_) | ClientMessage::TabRename(_) | ClientMessage::TabCreate(_) | ClientMessage::TabClose(_) | ClientMessage::WorkspaceClose(_) | ClientMessage::WorktreeCreate(_) | ClientMessage::AgentStart(_) | ClientMessage::FileUploadStart(_) | ClientMessage::FileUploadChunk(_) | ClientMessage::DevicesRevoke(_) | ClientMessage::HostServiceUpdate(_) | ClientMessage::HostServiceSetAutoUpdate(_) | ClientMessage::QueueAdd(_) | ClientMessage::QueueRemove(_) | ClientMessage::QueueReorder(_))
+        matches!(self, ClientMessage::PaneSendKeys(_) | ClientMessage::PaneSendText(_) | ClientMessage::AgentPrompt(_) | ClientMessage::PaneTerminalInput(_) | ClientMessage::PaneTerminalResize(_) | ClientMessage::PaneTerminalScroll(_) | ClientMessage::PushInstall(_) | ClientMessage::PushRemove(_) | ClientMessage::PushUpdateMuted(_) | ClientMessage::PushTest(_) | ClientMessage::ClaudeUsageInstall(_) | ClientMessage::ClaudeUsageRemove(_) | ClientMessage::WorkspaceCreate(_) | ClientMessage::WorkspaceRename(_) | ClientMessage::TabRename(_) | ClientMessage::TabCreate(_) | ClientMessage::TabClose(_) | ClientMessage::WorkspaceClose(_) | ClientMessage::WorktreeCreate(_) | ClientMessage::AgentStart(_) | ClientMessage::FileUploadStart(_) | ClientMessage::FileUploadChunk(_) | ClientMessage::DevicesRevoke(_) | ClientMessage::HostServiceUpdate(_) | ClientMessage::HostServiceSetAutoUpdate(_) | ClientMessage::QueueAdd(_) | ClientMessage::QueueRemove(_) | ClientMessage::QueueReorder(_) | ClientMessage::JournalSetRetention(_) | ClientMessage::JournalClear(_))
     }
 }
 
@@ -281,6 +287,12 @@ pub enum ServerMessage {
     QueueChanged(QueueChanged),
     #[serde(rename = "journal.read.result")]
     JournalReadResult(JournalReadResult),
+    #[serde(rename = "journal.status.result")]
+    JournalStatusResult(JournalStatusResult),
+    #[serde(rename = "journal.set_retention.result")]
+    JournalSetRetentionResult(JournalSetRetentionResult),
+    #[serde(rename = "journal.clear.result")]
+    JournalClearResult(JournalClearResult),
 }
 
 /// 握手：連線後第一個請求，帶 app 使用的協定版本。
@@ -2045,7 +2057,7 @@ pub struct JournalPosition {
     pub seq: i64,
 }
 
-/// 事件日誌的一段。reset 是 true 時 app 要丟掉這段對話的副本，以這次回傳的事件(從序號 1 起)重建。
+/// 事件日誌的一段。reset 是 true 時 app 要丟掉這段對話的副本，以這次回傳的事件重建(通常從序號 1 起;對話曾因保存期限或容量上限被刪掉時，從刪掉後的第一筆起)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JournalReadResult {
     pub request_id: String,
@@ -2077,6 +2089,77 @@ pub enum JournalEventKind {
     Message,
     #[serde(rename = "correction")]
     Correction,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// 事件日誌的保存期限、用量與容量上限(0.56.0 起,raychiutw/purrdr.host#138)。唯讀，唯讀裝置也可用。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JournalStatus {
+    pub request_id: String,
+}
+
+/// 事件日誌目前的狀態。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JournalStatusResult {
+    pub request_id: String,
+    pub journal: JournalState,
+}
+
+/// 改事件日誌的保存期限(0.56.0 起,raychiutw/purrdr.host#138)。off 關閉日誌並刪掉內容;從 off 改回其他期限時是新的日誌(新的日誌 ID)。縮短期限時立刻刪掉超過期限的對話。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JournalSetRetention {
+    pub request_id: String,
+    pub retention: JournalRetention,
+}
+
+/// 已改好，帶改完後的狀態。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JournalSetRetentionResult {
+    pub request_id: String,
+    pub journal: JournalState,
+}
+
+/// 清除事件日誌的全部內容(0.56.0 起,raychiutw/purrdr.host#138);日誌 ID 換新，舊位置續讀時回 reset。日誌關閉時回 journal_disabled。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JournalClear {
+    pub request_id: String,
+}
+
+/// 已清除，帶清除後的狀態(新的日誌 ID)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JournalClearResult {
+    pub request_id: String,
+    pub journal: JournalState,
+}
+
+/// 事件日誌的保存期限、日誌 ID、用量與容量上限。超過期限(以對話最後一次寫入日誌的時間計)或總量超過容量上限時，從最久沒寫入的對話整段刪掉;之後再讀該對話，序號接著舊的往後，舊位置回 reset。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JournalState {
+    pub retention: JournalRetention,
+    /// 同 welcome 的 journal_id;關閉時省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal_id: Option<String>,
+    /// 日誌目前占用的 bytes(關閉時是 0)。
+    pub used_bytes: i64,
+    /// 容量上限(預設 2 GiB)。
+    pub capacity_bytes: i64,
+}
+
+/// 保存期限:days_7／days_30(預設)／days_90、forever 永久保存、off 關閉。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum JournalRetention {
+    #[serde(rename = "days_7")]
+    Days7,
+    #[serde(rename = "days_30")]
+    Days30,
+    #[serde(rename = "days_90")]
+    Days90,
+    #[serde(rename = "forever")]
+    Forever,
+    #[serde(rename = "off")]
+    Off,
     /// 不認得的值(較新版本才有);只用於解碼，不能送出。
     #[serde(other, skip_serializing)]
     Unrecognized,
