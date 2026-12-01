@@ -13,7 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 
 use crate::antigravity_usage::{FEATURE_DIRECTORY, SESSION_RETENTION, session_record, usage_record};
-use crate::claude_usage::write_atomically;
+use crate::atomic_file::write_atomically;
 
 /// 以這個程序的家目錄(Unix `HOME`、Windows `USERPROFILE`)執行。
 pub fn run_from_process() -> ExitCode {

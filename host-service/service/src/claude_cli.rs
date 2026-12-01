@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{ChildStdin, ChildStdout, Command};
 
-use crate::codex_usage::{child_path, locate};
+use crate::cli_search::{child_path, locate};
 use crate::plan_usage::{FailedReading, UsageAccount, UsageFailure, UsageSnapshot};
 use crate::protocol::{PlanUsagePeriod, PlanUsagePeriodKind};
 
