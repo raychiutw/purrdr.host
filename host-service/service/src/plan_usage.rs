@@ -1,0 +1,214 @@
+//! 方案用量的查詢節流(raychiutw/purrdr.host#141,ADR-0023):同一來源 5 分鐘最多查一次、同時只查一個，
+//! 手動重新整理一律查;失敗時回同一帳號上次成功的值。帳號 email 只回給裝置，不寫入記錄。
+
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+use crate::claude_cli::{self, ClaudeCli};
+use crate::codex_usage::{self, CodexCli};
+use crate::connection::error;
+use crate::protocol::{ErrorCode, PlanUsagePeriod, ServerMessage, UsageClaudeResult, UsageCodexResult};
+
+/// 同一來源兩次自動查詢的最短間隔(不論上次成敗)。
+const MINIMUM_INTERVAL: Duration = Duration::from_secs(5 * 60);
+
+/// 查詢時登入的帳號。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UsageAccount {
+    pub email: Option<String>,
+    pub workspace: Option<String>,
+}
+
+/// 讀不到用量的原因。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UsageFailure {
+    NotFound,
+    NotSignedIn,
+    /// 帶原因。
+    Failed(String),
+}
+
+/// 一次成功的查詢。
+#[derive(Debug, Clone)]
+pub(crate) struct UsageSnapshot {
+    /// RFC 3339(UTC,到秒)。
+    pub captured_at: String,
+    pub periods: Vec<PlanUsagePeriod>,
+    pub account: Option<UsageAccount>,
+}
+
+/// 一次失敗的查詢;查得到帳號時一併帶回，用來判斷是否換了帳號。
+#[derive(Debug, Clone)]
+pub(crate) struct FailedReading {
+    pub failure: UsageFailure,
+    pub account: Option<UsageAccount>,
+}
+
+/// 回給裝置的用量。
+#[derive(Debug, Clone)]
+pub(crate) struct ServedUsage {
+    pub snapshot: UsageSnapshot,
+    /// 這次查詢失敗，回的是上次成功的值。
+    pub stale: bool,
+}
+
+#[derive(Default)]
+struct SourceState {
+    last_attempt: Option<Instant>,
+    last_success: Option<UsageSnapshot>,
+    last_failure: Option<UsageFailure>,
+}
+
+impl SourceState {
+    fn record(&mut self, reading: Result<UsageSnapshot, FailedReading>) {
+        self.last_attempt = Some(Instant::now());
+        match reading {
+            Ok(snapshot) => {
+                self.last_success = Some(snapshot);
+                self.last_failure = None;
+            }
+            Err(failed) => {
+                // 登出、找不到程式或換了帳號:舊的值不屬於現在的帳號。
+                let other_account = failed.account.is_some() && self.last_success.as_ref().is_some_and(|snapshot| snapshot.account != failed.account);
+                if other_account || matches!(failed.failure, UsageFailure::NotFound | UsageFailure::NotSignedIn) {
+                    self.last_success = None;
+                }
+                self.last_failure = Some(failed.failure);
+            }
+        }
+    }
+
+    fn serve(&self) -> Result<ServedUsage, UsageFailure> {
+        match &self.last_success {
+            Some(snapshot) => Ok(ServedUsage {
+                snapshot: without_expired_periods(snapshot),
+                stale: self.last_failure.is_some(),
+            }),
+            None => Err(self
+                .last_failure
+                .clone()
+                .unwrap_or_else(|| UsageFailure::Failed("no usage was read".to_owned()))),
+        }
+    }
+}
+
+/// 重置時間已過的週期不顯示成現在的值。
+fn without_expired_periods(snapshot: &UsageSnapshot) -> UsageSnapshot {
+    let now = SystemTime::now();
+    let mut current = snapshot.clone();
+    current.periods.retain(|period| {
+        period
+            .resets_at
+            .as_deref()
+            .and_then(|text| humantime::parse_rfc3339(text).ok())
+            .is_none_or(|resets_at| resets_at > now)
+    });
+    current
+}
+
+/// 一個用量來源(一種 Agent)。
+#[derive(Default)]
+pub(crate) struct UsageSource {
+    state: tokio::sync::Mutex<SourceState>,
+}
+
+impl UsageSource {
+    /// `refresh` 是手動重新整理。查詢期間其他請求排隊，輪到時多半直接拿到剛查到的值。
+    pub async fn query<Reading>(&self, refresh: bool, read: impl FnOnce() -> Reading) -> Result<ServedUsage, UsageFailure>
+    where
+        Reading: Future<Output = Result<UsageSnapshot, FailedReading>>,
+    {
+        let mut state = self.state.lock().await;
+        let recently_queried = state.last_attempt.is_some_and(|attempt| attempt.elapsed() < MINIMUM_INTERVAL);
+        if refresh || !recently_queried {
+            let reading = read().await;
+            state.record(reading);
+        }
+        state.serve()
+    }
+}
+
+/// 整個主機服務共用的方案用量來源。
+#[derive(Clone)]
+pub(crate) struct PlanUsage {
+    claude_cli: ClaudeCli,
+    codex_cli: CodexCli,
+    home: Option<PathBuf>,
+    claude: Arc<UsageSource>,
+    codex: Arc<UsageSource>,
+}
+
+impl PlanUsage {
+    pub fn new(claude_cli: ClaudeCli, codex_cli: CodexCli, home: Option<PathBuf>) -> Self {
+        PlanUsage {
+            claude_cli,
+            codex_cli,
+            home,
+            claude: Arc::default(),
+            codex: Arc::default(),
+        }
+    }
+
+    pub async fn claude(&self, refresh: bool) -> Result<ServedUsage, UsageFailure> {
+        self.claude.query(refresh, || claude_cli::read(&self.claude_cli, self.home.as_deref())).await
+    }
+
+    pub async fn codex(&self, refresh: bool) -> Result<ServedUsage, UsageFailure> {
+        self.codex.query(refresh, || codex_usage::read(&self.codex_cli)).await
+    }
+}
+
+/// Codex 方案用量的結果轉成回應或錯誤。
+pub(crate) fn codex_reply(request_id: String, outcome: Result<ServedUsage, UsageFailure>) -> ServerMessage {
+    match outcome {
+        Ok(served) => {
+            let (account_email, account_workspace) = account_fields(&served);
+            ServerMessage::UsageCodexResult(UsageCodexResult {
+                request_id,
+                captured_at: served.snapshot.captured_at,
+                periods: served.snapshot.periods,
+                account_email,
+                account_workspace,
+                stale: served.stale.then_some(true),
+            })
+        }
+        Err(UsageFailure::NotFound) => error(Some(request_id), ErrorCode::CodexNotFound, "codex was not found on this host"),
+        Err(UsageFailure::NotSignedIn) => error(Some(request_id), ErrorCode::CodexNotSignedIn, "Codex is not signed in with ChatGPT"),
+        Err(UsageFailure::Failed(message)) => error(Some(request_id), ErrorCode::CodexFailed, &message),
+    }
+}
+
+/// Claude 方案用量的結果轉成回應或錯誤。`installed` 一律 true:用量不再需要安裝(舊 app 依它顯示「未安裝」)。
+pub(crate) fn claude_reply(request_id: String, outcome: Result<ServedUsage, UsageFailure>) -> ServerMessage {
+    match outcome {
+        Ok(served) => {
+            let (account_email, account_workspace) = account_fields(&served);
+            ServerMessage::UsageClaudeResult(UsageClaudeResult {
+                request_id,
+                installed: true,
+                captured_at: Some(served.snapshot.captured_at),
+                periods: served.snapshot.periods,
+                account_email,
+                account_workspace,
+                stale: served.stale.then_some(true),
+            })
+        }
+        Err(UsageFailure::NotFound) => error(Some(request_id), ErrorCode::ClaudeCliNotFound, "claude was not found on this host"),
+        Err(UsageFailure::NotSignedIn) => error(
+            Some(request_id),
+            ErrorCode::ClaudeNotSignedIn,
+            "Claude Code is not signed in with a claude.ai plan",
+        ),
+        Err(UsageFailure::Failed(message)) => error(Some(request_id), ErrorCode::ClaudeUsageFailed, &message),
+    }
+}
+
+fn account_fields(served: &ServedUsage) -> (Option<String>, Option<String>) {
+    let account = served.snapshot.account.clone();
+    (
+        account.as_ref().and_then(|account| account.email.clone()),
+        account.and_then(|account| account.workspace),
+    )
+}

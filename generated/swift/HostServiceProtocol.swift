@@ -3565,16 +3565,20 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// Codex 的方案用量(raychiutw/purrdr.host#62,0.12.0 起):主機服務以本機使用者身分執行一次 codex app-server,讀 account/rateLimits/read(同 app 經 SSH 的 CodexPlanUsageHost),讀到就結束子程序。唯讀，唯讀裝置也可用。找不到 codex 回 codex_not_found;沒以 ChatGPT 登入回 codex_not_signed_in;其他失敗回 codex_failed。
+    /// Codex 的方案用量(raychiutw/purrdr.host#62,0.12.0 起):主機服務以本機使用者身分執行一次 codex app-server,讀 account/read 與 account/rateLimits/read(同 app 經 SSH 的 CodexPlanUsageHost),讀到就結束子程序。同一來源 5 分鐘最多查一次、同時只查一個(raychiutw/purrdr.host#141);查詢失敗時回同一帳號上次成功的值(stale)。唯讀，唯讀裝置也可用。沒有上次的值時：找不到 codex 回 codex_not_found;沒以 ChatGPT 登入回 codex_not_signed_in;其他失敗回 codex_failed。
     public struct UsageCodex: Codable, Sendable, Equatable {
         public var requestId: String
+        /// 手動重新整理(0.56.0 起):true 時一律查詢(仍與進行中的查詢排隊);省略或 false 時，同一來源 5 分鐘內查過(不論成敗)就回上次的結果，不另外查。
+        public var refresh: Bool?
 
-        public init(requestId: String) {
+        public init(requestId: String, refresh: Bool? = nil) {
             self.requestId = requestId
+            self.refresh = refresh
         }
 
         private enum CodingKeys: String, CodingKey {
             case requestId = "request_id"
+            case refresh
         }
     }
 }
@@ -3585,54 +3589,79 @@ extension HostServiceProtocol {
         public var requestId: String
         /// RFC 3339(UTC,到秒):主機服務讀取的時間。
         public var capturedAt: String
-        /// 依 five_hour、week 排序;Codex 沒回的週期不出現(可能是空陣列)。
+        /// 依 five_hour、week 排序;Codex 沒回的週期、重置時間已過的週期不出現(可能是空陣列)。
         public var periods: [PlanUsagePeriod]
+        /// 查詢時登入的帳號 email(0.56.0 起),只給裝置比對同一帳號，不寫入主機的記錄;查不到時沒有這欄。
+        public var accountEmail: String?
+        /// 查詢時的工作區或組織名稱(0.56.0 起),同 account_email 只給裝置比對;沒有時沒有這欄。
+        public var accountWorkspace: String?
+        /// true:這次查詢失敗，回的是同一帳號上次成功的值,captured_at 是那次的時間(0.56.0 起);成功時沒有這欄。
+        public var stale: Bool?
 
-        public init(requestId: String, capturedAt: String, periods: [PlanUsagePeriod]) {
+        public init(requestId: String, capturedAt: String, periods: [PlanUsagePeriod], accountEmail: String? = nil, accountWorkspace: String? = nil, stale: Bool? = nil) {
             self.requestId = requestId
             self.capturedAt = capturedAt
             self.periods = periods
+            self.accountEmail = accountEmail
+            self.accountWorkspace = accountWorkspace
+            self.stale = stale
         }
 
         private enum CodingKeys: String, CodingKey {
             case requestId = "request_id"
             case capturedAt = "captured_at"
             case periods
+            case accountEmail = "account_email"
+            case accountWorkspace = "account_workspace"
+            case stale
         }
     }
 }
 
 extension HostServiceProtocol {
-    /// Claude Code 的方案用量(raychiutw/purrdr.host#62,0.12.0 起):讀 Claude status line 包裝腳本存的 ~/.purrdr/claude-usage/usage.json(整台主機一份,輸入含 rate_limits 時才寫;安裝見 claude_usage.install)的 status_line_input.rate_limits.five_hour／seven_day。唯讀，唯讀裝置也可用。沒有檔案不是錯誤:回空的 periods;installed 告訴 app 是「還沒安裝」(false)還是「已安裝、Claude Code 還沒回報」(true 且沒有 captured_at)。
+    /// Claude Code 的方案用量(raychiutw/purrdr.host#62,0.12.0 起;0.56.0 起改走 API,raychiutw/purrdr.host#141):主機服務以本機使用者身分短暫執行 claude(stream-json 控制介面，關閉設定來源與 hook、不存 session),只送 initialize 與 get_usage,不開對話、不送訊息，讀到就結束子程序。同一來源 5 分鐘最多查一次、同時只查一個;查詢失敗時回同一帳號上次成功的值(stale)。唯讀，唯讀裝置也可用。沒有上次的值時：找不到 claude 回 claude_cli_not_found;沒以 claude.ai 方案登入回 claude_not_signed_in;其他失敗回 claude_usage_failed。
     public struct UsageClaude: Codable, Sendable, Equatable {
         public var requestId: String
+        /// 手動重新整理(0.56.0 起):true 時一律查詢(仍與進行中的查詢排隊);省略或 false 時，同一來源 5 分鐘內查過(不論成敗)就回上次的結果，不另外查。
+        public var refresh: Bool?
 
-        public init(requestId: String) {
+        public init(requestId: String, refresh: Bool? = nil) {
             self.requestId = requestId
+            self.refresh = refresh
         }
 
         private enum CodingKeys: String, CodingKey {
             case requestId = "request_id"
+            case refresh
         }
     }
 }
 
 extension HostServiceProtocol {
-    /// Claude Code 的方案用量。已過 resets_at 的視窗不回(那個視窗已重置，檔案裡的比例過時了);缺少 used_percentage 或它為 null／不是數字的視窗略過;沒有 resets_at 的視窗照回(無法判斷是否過期，resets_at 欄位省略)。
+    /// Claude Code 的方案用量(get_usage 的 rate_limits.five_hour／seven_day)。已過 resets_at 的視窗不回;utilization 缺少、為 null 或不是數字的視窗略過;沒有 resets_at 的視窗照回(resets_at 欄位省略);不認得的欄位忽略。
     public struct UsageClaudeResult: Codable, Sendable, Equatable {
         public var requestId: String
-        /// 主機上有 Claude 方案用量的安裝紀錄(~/.purrdr/claude-usage/journal.json;不論是 app 經 SSH 或主機服務裝的)。false 代表 app 該顯示「未安裝」。
+        /// 0.56.0 起方案用量不需安裝，一律 true(舊 app 依它決定是否顯示「未安裝」)。
         public var installed: Bool
-        /// RFC 3339(UTC,到秒):包裝腳本存下這份用量的時間(usage.json 的 captured_at);還沒有 usage.json 時沒有這欄。
+        /// RFC 3339(UTC,到秒):主機服務查到這份用量的時間(stale 時是上次成功的時間)。
         public var capturedAt: String?
         /// 依 five_hour、week 排序(five_hour 對應 rate_limits.five_hour,week 對應 seven_day);可能是空陣列。
         public var periods: [PlanUsagePeriod]
+        /// 查詢時登入的帳號 email(0.56.0 起),只給裝置比對同一帳號，不寫入主機的記錄;查不到時沒有這欄。
+        public var accountEmail: String?
+        /// 查詢時的工作區或組織名稱(0.56.0 起),同 account_email 只給裝置比對;沒有時沒有這欄。
+        public var accountWorkspace: String?
+        /// true:這次查詢失敗，回的是同一帳號上次成功的值,captured_at 是那次的時間(0.56.0 起);成功時沒有這欄。
+        public var stale: Bool?
 
-        public init(requestId: String, installed: Bool, capturedAt: String? = nil, periods: [PlanUsagePeriod]) {
+        public init(requestId: String, installed: Bool, capturedAt: String? = nil, periods: [PlanUsagePeriod], accountEmail: String? = nil, accountWorkspace: String? = nil, stale: Bool? = nil) {
             self.requestId = requestId
             self.installed = installed
             self.capturedAt = capturedAt
             self.periods = periods
+            self.accountEmail = accountEmail
+            self.accountWorkspace = accountWorkspace
+            self.stale = stale
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -3640,6 +3669,9 @@ extension HostServiceProtocol {
             case installed
             case capturedAt = "captured_at"
             case periods
+            case accountEmail = "account_email"
+            case accountWorkspace = "account_workspace"
+            case stale
         }
     }
 }
@@ -3728,7 +3760,7 @@ extension HostServiceProtocol {
     /// Claude 方案用量包裝的狀態(claude_usage.install／remove 的結果欄位相同)。
     public struct ClaudeUsageStatusResult: Codable, Sendable, Equatable {
         public var requestId: String
-        /// 有安裝紀錄(~/.purrdr/claude-usage/journal.json)。
+        /// 0.56.0 起方案用量不需安裝，一律 true;舊包裝的安裝紀錄由主機服務啟動時還原(raychiutw/purrdr.host#141)。
         public var installed: Bool
         /// settings.json(固定 ~/.claude,不看 CLAUDE_CONFIG_DIR,同 app)的 statusLine.command 現在是 Purrdr 的包裝。使用者安裝後自己換掉 status line 時是 false。
         public var wrapperActive: Bool
@@ -3752,7 +3784,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 安裝 Claude status line 包裝(raychiutw/purrdr.host#62,0.12.0 起;需要使用者同意,app 先取得同意再送)。與 app 經 SSH 的 ClaudePlanUsageHost／ReversibleHostWrite 相同:把 claude-usage/statusline.sh(Windows 主機是 statusline.ps1,指令為 powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '<家目錄>/.purrdr/claude-usage/statusline.ps1')寫到 ~/.purrdr/claude-usage/,使用者原本的 statusLine.command 存進 original-command(包裝本身永遠不會被存成原本的),把 settings.json(固定 ~/.claude,不看 CLAUDE_CONFIG_DIR,同 app)的 statusLine 換成包裝,其餘設定保留。安裝前的內容記在 journal.json(格式同 app 的 HostWriteJournal),重複安裝在包裝仍生效時沿用第一次的紀錄(使用者安裝後自己換掉 status line 則以目前的設定為原本的);只在讀取之後設定檔沒被改過才寫入(否則回 host_write_failed)。設定檔不是合法 JSON 物件回 claude_settings_not_json、不動檔案;Claude Code 的設定資料夾不存在回 claude_not_found。
+    /// 0.56.0 起不再安裝包裝(raychiutw/purrdr.host#141):有舊包裝時與 claude_usage.remove 一樣還原，回目前的狀態;以下是 0.55.x 以前的行為。安裝 Claude status line 包裝(raychiutw/purrdr.host#62,0.12.0 起;需要使用者同意,app 先取得同意再送)。與 app 經 SSH 的 ClaudePlanUsageHost／ReversibleHostWrite 相同:把 claude-usage/statusline.sh(Windows 主機是 statusline.ps1,指令為 powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '<家目錄>/.purrdr/claude-usage/statusline.ps1')寫到 ~/.purrdr/claude-usage/,使用者原本的 statusLine.command 存進 original-command(包裝本身永遠不會被存成原本的),把 settings.json(固定 ~/.claude,不看 CLAUDE_CONFIG_DIR,同 app)的 statusLine 換成包裝,其餘設定保留。安裝前的內容記在 journal.json(格式同 app 的 HostWriteJournal),重複安裝在包裝仍生效時沿用第一次的紀錄(使用者安裝後自己換掉 status line 則以目前的設定為原本的);只在讀取之後設定檔沒被改過才寫入(否則回 host_write_failed)。設定檔不是合法 JSON 物件回 claude_settings_not_json、不動檔案;Claude Code 的設定資料夾不存在回 claude_not_found。
     public struct ClaudeUsageInstall: Codable, Sendable, Equatable {
         public var requestId: String
 
@@ -4439,7 +4471,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 錯誤種類。WSS 收到 device_token_invalid／device_token_revoked 後，主機服務以 close code 4401 關閉連線;HTTPS 請求回 401。transcript_not_allowed:session 不是 herdr 目前回報的，或路徑不是這條連線定位過的(或其 session 資料夾 subagents/ 底下的 .jsonl);transcript_unsupported:這種 agent 的對話紀錄主機服務還讀不了;file_changed:file.read 時檔案已不是要求的版本;push_plugin_failed:herdr plugin list／install／uninstall 失敗(message 是 herdr 的輸出);push_not_paired:push.update_muted／push.test 時這支裝置在這台主機沒有推播配對(push.test 另含後台回 404／410);codex_not_found:usage.codex 找不到 codex 執行檔;codex_not_signed_in:Codex 沒以 ChatGPT 登入(或用 API key);codex_failed:codex app-server 回報失敗、沒有回應或回應看不懂(message 是原因);claude_not_found:claude_usage.install 時 Claude Code 的設定資料夾(~/.claude)不存在;claude_settings_not_json:Claude 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.12.0 起);host_write_failed:claude_usage.* 的檔案無法安全修改(安裝紀錄壞了、設定檔不是一般檔案或讀不到、讀取之後被改過;message 是原因);push_send_failed:push.test 連不上後台或後台回其他狀態碼(message 是後台的錯誤碼，例如 subscription_required、rate_limited、apns_failed;沒有錯誤碼時是 http <狀態碼> 或連線錯誤);device_unknown:devices.revoke 的 device_id 不是這台主機配對過的裝置;upload_too_large:上傳的總大小或分塊超過 x-maximum-file-size／x-maximum-file-chunk;host_service_not_installed:主機服務不是安裝好的那份，不能從 app 管理;update_in_progress:已有另一個更新在進行;update_failed:取不到最新版本、改不了設定或啟動不了更新程序(message 是原因);pane_changed:送出前比對 expected_session／expected_screen 不符，沒有送出;cwd_not_allowed:git.status／git.diff 的 cwd 不是 herdr 目前回報的 Agent 工作目錄;not_git_repository:cwd 不在 git repo 的工作目錄裡;queue_full:這個 pane 的 Send When Done 佇列已有 20 則;queue_item_unknown:queue.remove／queue.reorder 的 item_id 不在佇列裡;agent_argument_not_allowed:agent.start 的 args 有清單外的旗標或不合格的值(見 x-agent-start-arguments-description;message 只指出第幾個參數);bypass_permissions_disabled:主機關閉了 Claude 的略過權限(purrdr bypass-permissions deny),要求 bypassPermissions 時不啟動;transcript_too_large:transcript.window 沒給 max_bytes 時，往前讀到 16 MiB 仍湊不滿 lines 行(超大對話檔，#108;改給 max_bytes 取得上限內的部分，或減少 lines);journal_disabled:事件日誌已關閉(0.56.0 起);其他 transcript_* 對應行為規格 §4.7 的缺席、不可讀、有歧義、已壓縮。
+    /// 錯誤種類。WSS 收到 device_token_invalid／device_token_revoked 後，主機服務以 close code 4401 關閉連線;HTTPS 請求回 401。transcript_not_allowed:session 不是 herdr 目前回報的，或路徑不是這條連線定位過的(或其 session 資料夾 subagents/ 底下的 .jsonl);transcript_unsupported:這種 agent 的對話紀錄主機服務還讀不了;file_changed:file.read 時檔案已不是要求的版本;push_plugin_failed:herdr plugin list／install／uninstall 失敗(message 是 herdr 的輸出);push_not_paired:push.update_muted／push.test 時這支裝置在這台主機沒有推播配對(push.test 另含後台回 404／410);codex_not_found:usage.codex 找不到 codex 執行檔;codex_not_signed_in:Codex 沒以 ChatGPT 登入(或用 API key);codex_failed:codex app-server 回報失敗、沒有回應或回應看不懂(message 是原因);claude_not_found:claude_usage.install 時 Claude Code 的設定資料夾(~/.claude)不存在;claude_settings_not_json:Claude 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.12.0 起);claude_cli_not_found:usage.claude 找不到 claude 執行檔;claude_not_signed_in:Claude Code 沒以 claude.ai 方案登入(API key、第三方供應商時方案用量不適用);claude_usage_failed:claude 的 get_usage 失敗、沒有回應或回應看不懂(message 是原因);host_write_failed:claude_usage.* 的檔案無法安全修改(安裝紀錄壞了、設定檔不是一般檔案或讀不到、讀取之後被改過;message 是原因);push_send_failed:push.test 連不上後台或後台回其他狀態碼(message 是後台的錯誤碼，例如 subscription_required、rate_limited、apns_failed;沒有錯誤碼時是 http <狀態碼> 或連線錯誤);device_unknown:devices.revoke 的 device_id 不是這台主機配對過的裝置;upload_too_large:上傳的總大小或分塊超過 x-maximum-file-size／x-maximum-file-chunk;host_service_not_installed:主機服務不是安裝好的那份，不能從 app 管理;update_in_progress:已有另一個更新在進行;update_failed:取不到最新版本、改不了設定或啟動不了更新程序(message 是原因);pane_changed:送出前比對 expected_session／expected_screen 不符，沒有送出;cwd_not_allowed:git.status／git.diff 的 cwd 不是 herdr 目前回報的 Agent 工作目錄;not_git_repository:cwd 不在 git repo 的工作目錄裡;queue_full:這個 pane 的 Send When Done 佇列已有 20 則;queue_item_unknown:queue.remove／queue.reorder 的 item_id 不在佇列裡;agent_argument_not_allowed:agent.start 的 args 有清單外的旗標或不合格的值(見 x-agent-start-arguments-description;message 只指出第幾個參數);bypass_permissions_disabled:主機關閉了 Claude 的略過權限(purrdr bypass-permissions deny),要求 bypassPermissions 時不啟動;transcript_too_large:transcript.window 沒給 max_bytes 時，往前讀到 16 MiB 仍湊不滿 lines 行(超大對話檔，#108;改給 max_bytes 取得上限內的部分，或減少 lines);journal_disabled:事件日誌已關閉(0.56.0 起);其他 transcript_* 對應行為規格 §4.7 的缺席、不可讀、有歧義、已壓縮。
     public enum ErrorCode: String, Codable, Sendable, CaseIterable {
         case invalidMessage = "invalid_message"
         case handshakeRequired = "handshake_required"
@@ -4469,6 +4501,9 @@ extension HostServiceProtocol {
         case claudeNotFound = "claude_not_found"
         case claudeSettingsNotJson = "claude_settings_not_json"
         case hostWriteFailed = "host_write_failed"
+        case claudeCliNotFound = "claude_cli_not_found"
+        case claudeNotSignedIn = "claude_not_signed_in"
+        case claudeUsageFailed = "claude_usage_failed"
         case uploadTooLarge = "upload_too_large"
         case deviceUnknown = "device_unknown"
         case hostServiceNotInstalled = "host_service_not_installed"

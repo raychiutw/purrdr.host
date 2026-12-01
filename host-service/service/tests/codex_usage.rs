@@ -17,6 +17,7 @@ use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service_wi
 use tempfile::TempDir;
 
 const FAKE_CODEX: &str = "fake-codex";
+const EMAIL: &str = "ray@example.com";
 
 // MARK: - 假的 codex
 
@@ -29,6 +30,12 @@ fn fake_codex(arguments: &[String]) -> i32 {
         return 3;
     }
     std::fs::write(directory.join("path"), std::env::var("PATH").unwrap_or_default()).unwrap();
+    let mut launches = std::fs::OpenOptions::new().create(true).append(true).open(directory.join("launches")).unwrap();
+    writeln!(launches, "launch").unwrap();
+    let account: Value = std::fs::read_to_string(directory.join("account"))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| json!({"type": "chatgpt", "email": EMAIL, "planType": "plus", "workspaceName": "Ray's Workspace"}));
     let mut received = std::fs::OpenOptions::new().create(true).append(true).open(directory.join("received")).unwrap();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
@@ -38,6 +45,7 @@ fn fake_codex(arguments: &[String]) -> i32 {
         let message: Value = serde_json::from_str(&line).unwrap();
         let reply = match (message["method"].as_str(), message["id"].as_i64()) {
             (Some("initialize"), Some(id)) => json!({"id": id, "result": {"userAgent": "codex/0.1"}}),
+            (Some("account/read"), Some(id)) => json!({"id": id, "result": {"account": account, "requiresOpenaiAuth": true, "futureField": 1}}),
             (Some("account/rateLimits/read"), Some(id)) => {
                 // 回應前先送一則通知，與一則 id 相同的 app-server 請求：主機服務只收回應。
                 writeln!(out, "{}", json!({"method": "account/updated", "params": {}})).unwrap();
@@ -59,17 +67,17 @@ fn rate_limits_reply(scenario: &str, id: i64) -> Value {
             "rateLimitsByLimitId": {
                 "other": {"primary": {"usedPercent": 88.0}},
                 "codex": {
-                    "primary": {"usedPercent": 42.4, "windowDurationMins": 300, "resetsAt": 1_795_000_000},
+                    "primary": {"usedPercent": 42.4, "windowDurationMins": 300, "resetsAt": 1_895_000_000},
                     "secondary": {"usedPercent": 12.6, "windowDurationMins": 10080}
                 }
             }
         }}),
         "single" => json!({"id": id, "result": {"rateLimits": {
             "primary": {"usedPercent": 150.0},
-            "secondary": {"usedPercent": -3.0, "windowDurationMins": 10080, "resetsAt": 1_795_000_000}
+            "secondary": {"usedPercent": -3.0, "windowDurationMins": 10080, "resetsAt": 1_895_000_000}
         }}}),
         "remap" => json!({"id": id, "result": {"rateLimits": {
-            "primary": {"usedPercent": 70.0, "windowDurationMins": 10080, "resetsAt": 1_795_000_000.6},
+            "primary": {"usedPercent": 70.0, "windowDurationMins": 10080, "resetsAt": 1_895_000_000.6},
             "secondary": {"usedPercent": 5.0, "windowDurationMins": 10080}
         }}}),
         "not-signed-in" => json!({"id": id, "error": {"code": -32600, "message": "authentication required to read rate limits"}}),
@@ -105,9 +113,25 @@ impl Harness {
     }
 
     async fn request(&self) -> Value {
+        self.send(json!({"type": "usage.codex", "request_id": "u1"})).await
+    }
+
+    async fn refresh(&self) -> Value {
+        self.send(json!({"type": "usage.codex", "request_id": "u2", "refresh": true})).await
+    }
+
+    async fn send(&self, message: Value) -> Value {
         let mut client = TestClient::connect(&self.service).await;
         client.request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1})).await;
-        client.request(json!({"type": "usage.codex", "request_id": "u1"})).await
+        client.request(message).await
+    }
+
+    fn set(&self, name: &str, contents: &str) {
+        std::fs::write(self.fake.path().join(name), contents).unwrap();
+    }
+
+    fn launches(&self) -> usize {
+        std::fs::read_to_string(self.fake.path().join("launches")).unwrap_or_default().lines().count()
     }
 
     /// 假 codex 收到的 JSON-RPC 方法(依序)。
@@ -137,11 +161,47 @@ async fn reads_the_codex_bucket() {
     assert_eq!(
         reply["periods"],
         json!([
-            {"kind": "five_hour", "used_percentage": 42.4, "resets_at": "2026-11-18T11:06:40Z"},
+            {"kind": "five_hour", "used_percentage": 42.4, "resets_at": "2030-01-18T20:53:20Z"},
             {"kind": "week", "used_percentage": 12.6}
         ])
     );
-    assert_eq!(harness.received_methods(), ["initialize", "initialized", "account/rateLimits/read"]);
+    assert_eq!(reply["account_email"], EMAIL);
+    assert_eq!(reply["account_workspace"], "Ray's Workspace");
+    assert_eq!(
+        harness.received_methods(),
+        ["initialize", "initialized", "account/read", "account/rateLimits/read"]
+    );
+}
+
+async fn a_second_query_within_five_minutes_reuses_the_answer_unless_refreshed() {
+    let harness = Harness::start("buckets").await;
+
+    let first = harness.request().await;
+    let second = harness.request().await;
+    let refreshed = harness.refresh().await;
+
+    assert_eq!(second["captured_at"], first["captured_at"], "{second}");
+    assert_eq!(second["periods"], first["periods"]);
+    assert_eq!(refreshed["type"], "usage.codex.result", "{refreshed}");
+    assert_eq!(harness.launches(), 2);
+}
+
+async fn a_failed_query_returns_the_last_value_of_the_same_account() {
+    let harness = Harness::start("buckets").await;
+    let first = harness.request().await;
+    harness.set("scenario", "fails");
+
+    let failed = harness.refresh().await;
+    harness.set(
+        "account",
+        &json!({"type": "chatgpt", "email": "someone-else@example.com", "planType": "plus"}).to_string(),
+    );
+    let other_account = harness.refresh().await;
+
+    assert_eq!(failed["stale"], true, "{failed}");
+    assert_eq!(failed["captured_at"], first["captured_at"]);
+    assert_eq!(failed["periods"], first["periods"]);
+    assert_eq!(other_account["code"], "codex_failed", "換帳號後不顯示舊帳號的值:{other_account}");
 }
 
 async fn without_buckets_reads_rate_limits_and_clamps_percentages() {
@@ -153,7 +213,7 @@ async fn without_buckets_reads_rate_limits_and_clamps_percentages() {
         reply["periods"],
         json!([
             {"kind": "five_hour", "used_percentage": 100.0},
-            {"kind": "week", "used_percentage": 0.0, "resets_at": "2026-11-18T11:06:40Z"}
+            {"kind": "week", "used_percentage": 0.0, "resets_at": "2030-01-18T20:53:20Z"}
         ]),
         "{reply}"
     );
@@ -167,7 +227,7 @@ async fn window_length_decides_the_kind_and_duplicates_are_skipped() {
     // primary 是一週長：算 week;secondary 也是 week,重複的略過。重置時間帶小數也收。
     assert_eq!(
         reply["periods"],
-        json!([{"kind": "week", "used_percentage": 70.0, "resets_at": "2026-11-18T11:06:40Z"}]),
+        json!([{"kind": "week", "used_percentage": 70.0, "resets_at": "2030-01-18T20:53:20Z"}]),
         "{reply}"
     );
 }
@@ -230,6 +290,12 @@ fn tests() -> Vec<TestCase> {
         }),
         ("failures_have_their_own_error_codes", || Box::pin(failures_have_their_own_error_codes())),
         ("read_only_devices_can_read_usage", || Box::pin(read_only_devices_can_read_usage())),
+        ("a_second_query_within_five_minutes_reuses_the_answer_unless_refreshed", || {
+            Box::pin(a_second_query_within_five_minutes_reuses_the_answer_unless_refreshed())
+        }),
+        ("a_failed_query_returns_the_last_value_of_the_same_account", || {
+            Box::pin(a_failed_query_returns_the_last_value_of_the_same_account())
+        }),
     ]
 }
 
