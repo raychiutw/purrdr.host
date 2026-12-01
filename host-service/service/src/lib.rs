@@ -27,6 +27,7 @@ mod http;
 pub mod install;
 pub mod management;
 mod pane_guard;
+mod pane_lock;
 mod pane_screen;
 mod pane_terminal;
 mod push_plugin;
@@ -274,6 +275,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         },
         transcripts: config.transcripts,
         service_management: config.service_management,
+        pane_locks: pane_lock::PaneLocks::default(),
     };
     let router = http::router(context.clone());
     let accept_log = log;

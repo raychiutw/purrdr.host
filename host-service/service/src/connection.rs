@@ -26,6 +26,7 @@ use crate::herdr_client::{HerdrClient, HerdrFailure, HerdrSubscription};
 use crate::host_files::{self, FileAccessCache, FileAccessEnvironment, FileAccessRules, FileSnapshot, Located, Purpose, RequestPacing};
 use crate::http::{ServiceContext, blocking};
 use crate::pane_guard::{self, GuardFailure};
+use crate::pane_lock::PaneLocks;
 use crate::pane_screen;
 use crate::pane_terminal::{self, PaneTerminal};
 use crate::protocol::{
@@ -122,7 +123,8 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         devices: context.devices.clone(),
         observer: context.observer.clone(),
     };
-    let handler = tokio::spawn(handle_requests(Dispatcher::new(shared, ordered), request_queue, context, device_token));
+    let dispatcher = Dispatcher::new(shared, ordered, context.pane_locks.clone());
+    let handler = tokio::spawn(handle_requests(dispatcher, request_queue, context, device_token));
     // 逾時沒收到任何 frame(含 pong)就當作 app 已經不在。
     while let Ok(Some(frame)) = tokio::time::timeout(heartbeat.timeout, incoming.next()).await {
         match frame {
@@ -211,11 +213,12 @@ struct Dispatcher {
     handshaken: bool,
     ordered: mpsc::Sender<(ClientMessage, Device)>,
     in_flight: Arc<Semaphore>,
+    pane_locks: PaneLocks,
     tasks: JoinSet<()>,
 }
 
 impl Dispatcher {
-    fn new(shared: SharedHandlers, ordered_state: ClientConnection) -> Dispatcher {
+    fn new(shared: SharedHandlers, ordered_state: ClientConnection, pane_locks: PaneLocks) -> Dispatcher {
         let (ordered, ordered_queue) = mpsc::channel(ORDERED_QUEUE_CAPACITY);
         let mut tasks = JoinSet::new();
         tasks.spawn(run_ordered_lane(ordered_state, ordered_queue));
@@ -224,6 +227,7 @@ impl Dispatcher {
             handshaken: false,
             ordered,
             in_flight: Arc::new(Semaphore::new(MAXIMUM_REQUESTS_IN_FLIGHT)),
+            pane_locks,
             tasks,
         }
     }
@@ -246,16 +250,33 @@ impl Dispatcher {
             }
             message => {
                 let permit = self.in_flight.clone().acquire_owned().await.expect("semaphore 不會關閉");
+                // 在這裡排隊，順位才會跟收到的順序一致。
+                let pane_turn = written_pane(&message).map(|pane_id| self.pane_locks.enqueue(pane_id));
                 let shared = self.shared.clone();
                 let device = device.clone();
                 self.tasks.spawn(async move {
+                    let mut pane_turn = pane_turn;
+                    if let Some(turn) = pane_turn.as_mut() {
+                        turn.wait().await;
+                    }
                     if let Some(reply) = shared.reply(message, &device).await {
                         shared.send(reply).await;
                     }
+                    drop(pane_turn);
                     drop(permit);
                 });
             }
         }
+    }
+}
+
+/// 會寫進 Pane 的請求鎖住的 Pane;整個請求(含送出確認補的 Enter)做完才輪到下一個。
+fn written_pane(message: &ClientMessage) -> Option<&str> {
+    match message {
+        ClientMessage::PaneSendKeys(request) => Some(&request.pane_id),
+        ClientMessage::PaneSendText(request) => Some(&request.pane_id),
+        ClientMessage::AgentPrompt(request) => Some(&request.pane_id),
+        _ => None,
     }
 }
 
