@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -15,6 +15,7 @@ use purrdr_host_service::codex_usage::CodexCli;
 use purrdr_host_service::device_store::{DeviceStore, IssuedDevice};
 use purrdr_host_service::herdr_cli::HerdrCli;
 use purrdr_host_service::herdr_socket::{HerdrSocket, Platform};
+use purrdr_host_service::protocol::TEMPORARY_FILE_LOCATIONS;
 use purrdr_host_service::remote_management::ServiceManagement;
 use purrdr_host_service::transcript::TranscriptEnvironment;
 use purrdr_host_service::{Heartbeat, HostServiceConfig, RunningHostService};
@@ -34,9 +35,25 @@ pub fn package_directory() -> PathBuf {
     std::env::var_os("PURRDR_HOST_SERVICE_PACKAGE_DIR").map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from)
 }
 
-/// 測試檔案的暫存區(不在系統暫存目錄);交叉編譯到別台執行時以 `PURRDR_TEST_TMPDIR` 指定。
+/// 測試檔案的暫存區;交叉編譯到別台執行時以 `PURRDR_TEST_TMPDIR` 指定。
+///
+/// 不能在系統暫存目錄(`TEMPORARY_FILE_LOCATIONS`)底下：取檔規則放行 Agent 提到的暫存路徑，假家目錄放在那裡會整個被放行。
+/// 例如 `CARGO_TARGET_DIR=/tmp/…` 時直接停下，要求以 `PURRDR_TEST_TMPDIR` 指到別處。
 pub fn test_files_directory() -> PathBuf {
-    std::env::var_os("PURRDR_TEST_TMPDIR").map_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")), PathBuf::from)
+    let configured = std::env::var_os("PURRDR_TEST_TMPDIR").map_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")), PathBuf::from);
+    assert!(
+        !is_under_system_temporary_location(&configured),
+        "測試檔案的暫存區 {} 在系統暫存目錄({TEMPORARY_FILE_LOCATIONS:?})底下：取檔規則會放行 Agent 提到的暫存路徑，假家目錄因此整個被放行。請設 PURRDR_TEST_TMPDIR 指到系統暫存目錄以外的資料夾。",
+        configured.display()
+    );
+    configured
+}
+
+/// 建立資料夾後以實際路徑比對(macOS 的 `/var` 是 `/private/var` 的 symlink)。
+fn is_under_system_temporary_location(directory: &Path) -> bool {
+    std::fs::create_dir_all(directory).unwrap();
+    let resolved = std::fs::canonicalize(directory).unwrap();
+    TEMPORARY_FILE_LOCATIONS.iter().any(|location| resolved.starts_with(location))
 }
 
 /// 從真實主機錄下的 herdr 回應(repo 根目錄的 `fixtures/herdr-0.9.5/`)。
