@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
+mod accepted_requests;
 pub mod agent_activity;
 pub mod agent_observer;
 mod agent_push;
@@ -31,6 +32,7 @@ mod host_id;
 pub mod host_path_mentions;
 mod http;
 pub mod install;
+mod journal_privacy;
 pub mod management;
 mod pane_guard;
 mod pane_lock;
@@ -170,6 +172,8 @@ pub struct RunningHostService {
     host_heartbeat: Option<tokio::task::JoinHandle<()>>,
     /// 方案用量推播的常駐 task(raychiutw/purrdr.host#98)。
     usage_push: Option<tokio::task::JoinHandle<()>>,
+    /// 定期套用事件日誌保存期限的 task(raychiutw/purrdr.host#138)。
+    journal_maintenance: Option<tokio::task::JoinHandle<()>>,
     /// 直接送推播的 lease;停止時收回，外掛才會立刻接回。
     lease: Option<direct_push::Lease>,
     /// 與服務共用 serial 鎖的外掛更新器(自動更新排程用)。
@@ -216,6 +220,9 @@ impl Drop for RunningHostService {
         }
         if let Some(usage_push) = &self.usage_push {
             usage_push.abort();
+        }
+        if let Some(journal_maintenance) = &self.journal_maintenance {
+            journal_maintenance.abort();
         }
         if let Some(lease) = &self.lease {
             lease.remove();
@@ -281,8 +288,8 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         .ok();
     let journal = event_journal::EventJournal::open(&config.state_directory)
         .inspect_err(|error| log.record(&format!("event journal was not opened: {error}")))
-        .ok()
-        .flatten();
+        .ok();
+    let journal_maintenance = journal.clone().map(event_journal::spawn_maintenance);
     let context = http::ServiceContext {
         herdr,
         agent_state,
@@ -303,6 +310,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         transcripts: config.transcripts,
         service_management: config.service_management,
         pane_locks: pane_lock::PaneLocks::default(),
+        accepted_requests: accepted_requests::AcceptedRequests::load(&config.state_directory),
         host_id,
         journal,
     };
@@ -319,6 +327,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         upload_cleanup,
         observer: observer.map(|(_, task)| task),
         usage_push,
+        journal_maintenance,
         lease,
         plugin_updater,
         host_heartbeat,
