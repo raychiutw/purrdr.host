@@ -705,14 +705,17 @@ extension HostServiceProtocol {
         public var readOnly: Bool
         /// 這台主機使用者家目錄的絕對路徑(0.12.0 起);主機找不到家目錄時省略。app 用它把 ~ 換成路徑、當作 directory.list 的起點;舊版主機沒有這個欄位。
         public var homeDirectory: String?
+        /// 主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。
+        public var hostId: String?
 
-        public init(requestId: String, protocolVersion: Int, hostServiceVersion: String, herdr: HerdrServer, readOnly: Bool, homeDirectory: String? = nil) {
+        public init(requestId: String, protocolVersion: Int, hostServiceVersion: String, herdr: HerdrServer, readOnly: Bool, homeDirectory: String? = nil, hostId: String? = nil) {
             self.requestId = requestId
             self.protocolVersion = protocolVersion
             self.hostServiceVersion = hostServiceVersion
             self.herdr = herdr
             self.readOnly = readOnly
             self.homeDirectory = homeDirectory
+            self.hostId = hostId
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -722,6 +725,7 @@ extension HostServiceProtocol {
             case herdr
             case readOnly = "read_only"
             case homeDirectory = "home_directory"
+            case hostId = "host_id"
         }
     }
 }
