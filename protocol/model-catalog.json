@@ -1,0 +1,23 @@
+{
+  "description": "context 上限的模型目錄(raychiutw/purrdr.host#143,ADR-0023):隨主機服務一起發行，主機服務編譯時內嵌。id 比對模型 id 的開頭(後面接 -、[ 或結束),最長的勝出。windows 列出這個模型可能的上限(token 數):只有一個就是它;有兩個以上時取唯一大於等於已用 token 數的那個，還分不出來就不給上限(不猜)。模型 id 帶 [1m] 時是 1,000,000。查不到的模型只給 token 數。Codex 用對話紀錄回報的上限，不查這裡。",
+  "models": [
+    { "id": "claude-fable-5", "windows": [1000000] },
+    { "id": "claude-mythos-5", "windows": [1000000] },
+    { "id": "claude-opus-5", "windows": [1000000] },
+    { "id": "claude-sonnet-5", "windows": [1000000] },
+    { "id": "claude-haiku-5", "windows": [1000000] },
+    { "id": "claude-opus-4-8", "windows": [200000, 1000000] },
+    { "id": "claude-opus-4-7", "windows": [200000, 1000000] },
+    { "id": "claude-opus-4-6", "windows": [200000, 1000000] },
+    { "id": "claude-opus-4-5", "windows": [200000] },
+    { "id": "claude-opus-4-1", "windows": [200000] },
+    { "id": "claude-opus-4", "windows": [200000] },
+    { "id": "claude-sonnet-4-6", "windows": [200000, 1000000] },
+    { "id": "claude-sonnet-4-5", "windows": [200000, 1000000] },
+    { "id": "claude-sonnet-4", "windows": [200000, 1000000] },
+    { "id": "claude-haiku-4-5", "windows": [200000] },
+    { "id": "claude-3", "windows": [200000] },
+    { "id": "gemini-3", "windows": [1048576] },
+    { "id": "gemini-2.5", "windows": [1048576] }
+  ]
+}

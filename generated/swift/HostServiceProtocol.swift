@@ -1627,14 +1627,17 @@ extension HostServiceProtocol {
         /// records 第一行的位置(byte)。
         public var start: Int
         public var records: [TranscriptRecord]
+        /// 到 size 為止最後一則回覆的 context 用量(raychiutw/purrdr.host#143,0.56.0 起);只往回看檔尾有限的範圍，找不到、不是主對話紀錄(如 subagent)或 Agent 不支援時沒有這欄。
+        public var context: TranscriptContext?
         public var ended: TranscriptStreamEnd?
 
-        public init(requestId: String, streamId: String, size: Int, start: Int, records: [TranscriptRecord], ended: TranscriptStreamEnd? = nil) {
+        public init(requestId: String, streamId: String, size: Int, start: Int, records: [TranscriptRecord], context: TranscriptContext? = nil, ended: TranscriptStreamEnd? = nil) {
             self.requestId = requestId
             self.streamId = streamId
             self.size = size
             self.start = start
             self.records = records
+            self.context = context
             self.ended = ended
         }
 
@@ -1644,6 +1647,7 @@ extension HostServiceProtocol {
             case size
             case start
             case records
+            case context
             case ended
         }
     }
@@ -1657,13 +1661,16 @@ extension HostServiceProtocol {
         /// records 第一行的位置(byte)。
         public var start: Int
         public var records: [TranscriptRecord]
+        /// records 裡最後一則回覆的 context 用量(raychiutw/purrdr.host#143,0.56.0 起);records 沒有帶 token 數的回覆時沒有這欄。
+        public var context: TranscriptContext?
         public var ended: TranscriptStreamEnd?
 
-        public init(streamId: String, size: Int, start: Int, records: [TranscriptRecord], ended: TranscriptStreamEnd? = nil) {
+        public init(streamId: String, size: Int, start: Int, records: [TranscriptRecord], context: TranscriptContext? = nil, ended: TranscriptStreamEnd? = nil) {
             self.streamId = streamId
             self.size = size
             self.start = start
             self.records = records
+            self.context = context
             self.ended = ended
         }
 
@@ -1672,7 +1679,28 @@ extension HostServiceProtocol {
             case size
             case start
             case records
+            case context
             case ended
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 一則回覆後的 context 用量(raychiutw/purrdr.host#143,ADR-0023),由主機服務從對話紀錄算出，不依賴 status line。Claude:主對話(非 sidechain、非 <synthetic>、非 API 錯誤)assistant 行的 input + cache 寫入 + cache 讀取 + output;Codex:token_count 的 last_token_usage.total_tokens,上限是同一筆的 model_context_window;Antigravity:PLANNER_RESPONSE 的 input_tokens + cache_read_tokens + output_tokens。Claude 與 Antigravity 的上限查主機服務內嵌的模型目錄(protocol/model-catalog.json)。
+    public struct TranscriptContext: Codable, Sendable, Equatable {
+        /// 已用 token 數。
+        public var tokens: Int
+        /// context 上限(token 數);查不到，或同一模型有 200k 與 1M 兩種而 token 數分不出來時沒有這欄(不猜)。
+        public var limit: Int?
+
+        public init(tokens: Int, limit: Int? = nil) {
+            self.tokens = tokens
+            self.limit = limit
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case tokens
+            case limit
         }
     }
 }
