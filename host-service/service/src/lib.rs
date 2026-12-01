@@ -9,6 +9,8 @@ pub mod agent_activity;
 mod agent_arguments;
 pub mod agent_observer;
 mod agent_push;
+pub mod antigravity_statusline;
+pub mod antigravity_usage;
 pub mod attention;
 pub mod audit_log;
 pub mod auto_update;
@@ -283,6 +285,12 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         && let Err(failure) = claude_usage::ClaudeUsage::new(Some(home)).restore().await
     {
         log.record(&format!("the old Claude status line wrapper was not restored: {failure:?}"));
+    }
+    // Antigravity 的用量仍靠 status line(raychiutw/purrdr.host#142):app 裝的舊腳本換成這個執行檔。
+    if let Some(home) = config.transcripts.home.clone()
+        && let Err(failure) = antigravity_usage::AntigravityUsage::new(Some(home)).take_over_old_wrapper()
+    {
+        log.record(&format!("the old Antigravity status line wrapper was not taken over: {failure:?}"));
     }
     let plan_usage = plan_usage::PlanUsage::new(config.claude_cli, config.codex_cli.clone(), config.transcripts.home.clone());
     let host_id = host_id::load_or_create(&config.state_directory)
