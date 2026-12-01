@@ -21,6 +21,7 @@ fn install_subcommands_are_parsed() {
             json: false,
             auto_update: None,
             add_to_path: None,
+            tailscale: None,
         }))
     );
     assert_eq!(
@@ -33,6 +34,7 @@ fn install_subcommands_are_parsed() {
             json: false,
             auto_update: None,
             add_to_path: None,
+            tailscale: None,
         }))
     );
     assert_eq!(
@@ -45,6 +47,7 @@ fn install_subcommands_are_parsed() {
             json: false,
             auto_update: None,
             add_to_path: None,
+            tailscale: None,
         }))
     );
     assert_eq!(InstallCommand::parse(&arguments("uninstall")), Some(Ok(InstallCommand::Uninstall)));
@@ -80,6 +83,7 @@ fn install_subcommands_are_parsed() {
             json: false,
             auto_update: Some(false),
             add_to_path: None,
+            tailscale: None,
         }))
     );
     assert_eq!(
@@ -92,6 +96,7 @@ fn install_subcommands_are_parsed() {
             json: false,
             auto_update: None,
             add_to_path: Some(false),
+            tailscale: None,
         }))
     );
     assert_eq!(
@@ -104,6 +109,7 @@ fn install_subcommands_are_parsed() {
             json: false,
             auto_update: Some(true),
             add_to_path: Some(true),
+            tailscale: None,
         }))
     );
     assert_eq!(
