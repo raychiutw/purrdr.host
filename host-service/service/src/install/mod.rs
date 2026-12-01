@@ -187,6 +187,8 @@ pub enum InstallCommand {
         auto_update: Option<bool>,
         /// `--path`(`Some(true)`)／`--no-path`(`Some(false)`)。
         add_to_path: Option<bool>,
+        /// `--tailscale`(`Some(true)`)／`--no-tailscale`(`Some(false)`)。
+        tailscale: Option<bool>,
     },
     Uninstall,
     Status,
@@ -239,7 +241,7 @@ impl InstallCommand {
 
     fn parse_install(options: &[String]) -> Result<Self, String> {
         let (mut port, mut herdr_session, mut https_port, mut assume_yes, mut json) = (None, None, None, false, false);
-        let (mut auto_update, mut add_to_path): (Option<bool>, Option<bool>) = (None, None);
+        let (mut auto_update, mut add_to_path, mut tailscale): (Option<bool>, Option<bool>, Option<bool>) = (None, None, None);
         // 成對開關互相矛盾時報錯，不靜默以後者為準。
         let pair = |slot: &mut Option<bool>, value: bool, on: &str, off: &str| match *slot {
             Some(earlier) if earlier != value => Err(format!("conflicting options: {on} and {off}")),
@@ -272,6 +274,8 @@ impl InstallCommand {
                 "--no-auto-update" => pair(&mut auto_update, false, "--auto-update", "--no-auto-update")?,
                 "--path" => pair(&mut add_to_path, true, "--path", "--no-path")?,
                 "--no-path" => pair(&mut add_to_path, false, "--path", "--no-path")?,
+                "--tailscale" => pair(&mut tailscale, true, "--tailscale", "--no-tailscale")?,
+                "--no-tailscale" => pair(&mut tailscale, false, "--tailscale", "--no-tailscale")?,
                 other => return Err(format!("unknown argument: {other}")),
             }
         }
@@ -283,6 +287,7 @@ impl InstallCommand {
             json,
             auto_update,
             add_to_path,
+            tailscale,
         })
     }
 
@@ -340,6 +345,8 @@ pub enum InstallQuestion {
     },
     /// 主機名稱會進 Certificate Transparency 公開紀錄。
     CertificateTransparency { host_name: String },
+    /// 第一次安裝且略過 Tailscale:同意這次會改的東西。
+    InstallWithoutTailscale,
 }
 
 impl std::fmt::Display for InstallQuestion {
@@ -356,9 +363,15 @@ impl std::fmt::Display for InstallQuestion {
                  The installer leaves it unchanged and can serve Purrdr on HTTPS {alternative} instead."
             ),
             InstallQuestion::CertificateTransparency { host_name } => write!(formatter, "{}", certificate_transparency_notice(host_name)),
+            InstallQuestion::InstallWithoutTailscale => formatter.write_str(WITHOUT_TAILSCALE_NOTICE),
         }
     }
 }
+
+/// 略過 Tailscale 的第一次安裝要同意的說明。
+const WITHOUT_TAILSCALE_NOTICE: &str = "The Purrdr host service will be installed in ~/.purrdr/host-service and start at login \
+     (it may also add itself to your PATH and a herdr shortcut). Tailscale is skipped, so Purrdr connects over SSH only. \
+     Uninstall restores everything.";
 
 /// 預設或指定的 HTTPS 埠已被別的服務占用。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -376,8 +389,10 @@ pub struct HttpsPortConflict {
 pub struct InstallPlan {
     /// 採用的設定;預設的 HTTPS 埠被占用時 `https_port` 已是建議的替代埠。
     pub settings: settings::InstallSettings,
-    pub host_name: String,
-    pub https_address: String,
+    /// 略過 Tailscale 時 None。
+    pub host_name: Option<String>,
+    /// 略過 Tailscale 時 None。
+    pub https_address: Option<String>,
     /// 已經安裝過(重新安裝)。
     pub reinstall: bool,
     /// HTTPS 埠被占用的情形;沒有占用時 `None`。
@@ -420,7 +435,11 @@ impl Installed {
 impl std::fmt::Display for Installed {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         writeln!(formatter, "Installed. The host service starts at login.")?;
-        writeln!(formatter, "HTTPS address: {}", self.https_address.as_deref().unwrap_or_default())?;
+        let Some(https_address) = &self.https_address else {
+            write!(formatter, "Tailscale was skipped: in Purrdr, add this host over SSH.")?;
+            return self.write_change_later(formatter);
+        };
+        writeln!(formatter, "HTTPS address: {https_address}")?;
         writeln!(formatter, "To pair a device:")?;
         // 別名要等新終端機讀到 PATH 才打得到，沒加 PATH 時只給完整路徑。
         let short_name = self.command_alias && self.added_to_path;
@@ -438,9 +457,16 @@ impl std::fmt::Display for Installed {
         }
         write!(
             formatter,
-            "  2. In Purrdr, tap Add host -> HTTPS and scan the QR code (or enter {} and the pairing code).",
-            self.https_address.as_deref().unwrap_or_default()
+            "  2. In Purrdr, tap Add host -> HTTPS and scan the QR code (or enter {https_address} and the pairing code)."
         )?;
+        self.write_change_later(formatter)
+    }
+}
+
+impl Installed {
+    /// 加入 PATH 的提醒與之後怎麼改設定。
+    fn write_change_later(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let short_name = self.command_alias && self.added_to_path;
         if self.added_to_path {
             let name = if self.command_alias { command_alias::NAME } else { "purrdr-host-service" };
             write!(formatter, "\nAdded to your PATH: open a new terminal to run {name} directly.")?;
@@ -470,6 +496,7 @@ pub fn rerun_install_command(prefix: &str, command: &InstallCommand, platform: I
         json,
         auto_update,
         add_to_path,
+        tailscale,
     } = command
     else {
         return prefix.to_owned();
@@ -492,6 +519,11 @@ pub fn rerun_install_command(prefix: &str, command: &InstallCommand, platform: I
     match add_to_path {
         Some(true) => parts.push("--path".to_owned()),
         Some(false) => parts.push("--no-path".to_owned()),
+        None => {}
+    }
+    match tailscale {
+        Some(true) => parts.push("--tailscale".to_owned()),
+        Some(false) => parts.push("--no-tailscale".to_owned()),
         None => {}
     }
     if *json {
@@ -791,7 +823,17 @@ fn default_https_port() -> u16 {
 /// 主機服務讀取的設定(`pair` 以 `https_address` 當預設位址)。
 #[derive(Serialize)]
 struct ServiceConfig<'a> {
-    https_address: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    https_address: Option<&'a str>,
+}
+
+/// 這次安裝要設定的 `tailscale serve`。
+struct ServePlan {
+    tailscale: Tailscale,
+    https_port: u16,
+    https_address: String,
+    /// 已經轉到這次的本機埠，不必再設。
+    in_place: bool,
 }
 
 /// 一個 HTTPS 埠的使用狀況。
@@ -852,14 +894,100 @@ impl<S: HostSystem> Installer<S> {
         let previous = self.read_record(&layout)?;
         let mut settings = settings::InstallSettings::from_options(&options.requested, previous.as_ref().map(InstallRecord::settings_snapshot));
         self.attempted = Some(settings.clone());
+        let serve_plan = if settings.tailscale.value {
+            Some(self.plan_serve(&mut settings, previous.as_ref(), &mut confirm)?)
+        } else {
+            // 沒有憑證公開的提醒可同意，第一次安裝改為同意這次會改的東西。
+            if previous.is_none() && !confirm(&InstallQuestion::InstallWithoutTailscale) {
+                return Err(InstallError::Declined);
+            }
+            None
+        };
+
+        let mut record = InstallRecord {
+            port: settings.port.value,
+            herdr_session: settings.herdr_session.value.clone(),
+            https_port: serve_plan.as_ref().map_or(settings.https_port.value, |plan| plan.https_port),
+            https_address: serve_plan.as_ref().map(|plan| plan.https_address.clone()).unwrap_or_default(),
+            serve_configured: serve_plan.is_some() && previous.as_ref().is_some_and(|record| record.serve_configured),
+            created_directories: previous.as_ref().map(|record| record.created_directories.clone()).unwrap_or_default(),
+            auto_update: settings.auto_update.value,
+            add_to_path: settings.add_to_path.value,
+            path: previous.as_ref().map(|record| record.path.clone()).unwrap_or_default(),
+            herdr_shortcut: previous.as_ref().map(|record| record.herdr_shortcut.clone()).unwrap_or_default(),
+            tailscale: settings.tailscale.value,
+        };
+        if previous.is_some() {
+            // 先停掉執行中的舊版，執行檔才換得掉(Windows)。
+            autostart::unregister(&mut self.system, &layout, self.environment.user_name.as_deref())?;
+        }
+        let shortcut = match self.apply(&layout, serve_plan.as_ref(), options, &mut record) {
+            Ok(shortcut) => shortcut,
+            Err(error) => {
+                // 重新安裝失敗時保留已配對的裝置，不還原。
+                if previous.is_none() {
+                    self.roll_back(&layout, serve_plan.as_ref().map(|plan| &plan.tailscale), &record);
+                }
+                return Err(error);
+            }
+        };
+        let mut warnings = Vec::new();
+        let command_alias = match command_alias::ensure(&layout) {
+            Ok(command_alias::CommandAlias::Created | command_alias::CommandAlias::Present) => true,
+            Ok(command_alias::CommandAlias::Taken(file)) => {
+                warnings.push(format!("the purrdr command was not added: {} already exists", file.display()));
+                false
+            }
+            Err(error) => {
+                warnings.push(format!("the purrdr command was not added: {error}"));
+                false
+            }
+        };
+        let herdr_shortcut = match shortcut {
+            herdr_shortcut::Outcome::Added => Some(herdr_shortcut::KEY.to_owned()),
+            herdr_shortcut::Outcome::Skipped(warning) => {
+                warnings.push(warning);
+                None
+            }
+        };
+        // 換了 HTTPS 埠或改成略過 Tailscale:關掉上次安裝設的舊埠。
+        if let Some(previous) = previous.filter(|previous| previous.serve_configured && (!record.serve_configured || previous.https_port != record.https_port))
+        {
+            let removed = match &serve_plan {
+                Some(plan) => plan.tailscale.remove_serve(&mut self.system, previous.https_port, previous.port),
+                None => Tailscale::locate(&mut self.system, self.environment.platform)
+                    .and_then(|tailscale| tailscale.remove_serve(&mut self.system, previous.https_port, previous.port)),
+            };
+            if let Err(error) = removed {
+                warnings.push(format!("the previous HTTPS {} was not removed: {error}", previous.https_port));
+            }
+        }
+        Ok(Installed {
+            https_address: serve_plan.map(|plan| plan.https_address),
+            warnings,
+            pair_command: format!("{} pair", shell_quoted(&layout.executable(), self.environment.platform)),
+            added_to_path: record.add_to_path,
+            settings,
+            herdr_shortcut,
+            command_alias,
+        })
+    }
+
+    /// 找 Tailscale、決定 HTTPS 埠並取得同意;還沒改任何東西。
+    fn plan_serve(
+        &mut self,
+        settings: &mut settings::InstallSettings,
+        previous: Option<&InstallRecord>,
+        confirm: &mut impl FnMut(&InstallQuestion) -> bool,
+    ) -> Result<ServePlan, InstallError> {
         let tailscale = Tailscale::locate(&mut self.system, self.environment.platform)?;
         let host_name = tailscale.host_name(&mut self.system)?;
         let preferred = settings.https_port.value;
-        let (https_port, serve_in_place) = match self.check_https_port(&tailscale, preferred, settings.port.value, previous.as_ref())? {
+        let (https_port, in_place) = match self.check_https_port(&tailscale, preferred, settings.port.value, previous)? {
             PortUse::Free => (preferred, false),
             PortUse::Ours { in_place } => (preferred, in_place),
             PortUse::Taken(handlers) => {
-                let suggestion = self.suggest_https_port_with(&tailscale, settings.port.value, previous.as_ref())?;
+                let suggestion = self.suggest_https_port_with(&tailscale, settings.port.value, previous)?;
                 let available = suggestion.port.filter(|candidate| *candidate != preferred);
                 let taken = InstallError::ServePortTaken {
                     https_port: preferred,
@@ -888,71 +1016,15 @@ impl<S: HostSystem> Installer<S> {
             }
         };
         // 主機名稱和上次安裝相同就不再提醒。
-        let host_name_changed = previous.as_ref().is_none_or(|record| record.host_name() != host_name);
+        let host_name_changed = previous.is_none_or(|record| record.host_name() != host_name);
         if host_name_changed && !confirm(&InstallQuestion::CertificateTransparency { host_name: host_name.clone() }) {
             return Err(InstallError::Declined);
         }
-
-        let mut record = InstallRecord {
-            port: settings.port.value,
-            herdr_session: settings.herdr_session.value.clone(),
-            https_port,
+        Ok(ServePlan {
             https_address: tailscale::https_address(&host_name, https_port),
-            serve_configured: previous.as_ref().is_some_and(|record| record.serve_configured),
-            created_directories: previous.as_ref().map(|record| record.created_directories.clone()).unwrap_or_default(),
-            auto_update: settings.auto_update.value,
-            add_to_path: settings.add_to_path.value,
-            path: previous.as_ref().map(|record| record.path.clone()).unwrap_or_default(),
-            herdr_shortcut: previous.as_ref().map(|record| record.herdr_shortcut.clone()).unwrap_or_default(),
-            tailscale: settings.tailscale.value,
-        };
-        if previous.is_some() {
-            // 先停掉執行中的舊版，執行檔才換得掉(Windows)。
-            autostart::unregister(&mut self.system, &layout, self.environment.user_name.as_deref())?;
-        }
-        let shortcut = match self.apply(&layout, &tailscale, options, serve_in_place, &mut record) {
-            Ok(shortcut) => shortcut,
-            Err(error) => {
-                // 重新安裝失敗時保留已配對的裝置，不還原。
-                if previous.is_none() {
-                    self.roll_back(&layout, &tailscale, &record);
-                }
-                return Err(error);
-            }
-        };
-        let mut warnings = Vec::new();
-        let command_alias = match command_alias::ensure(&layout) {
-            Ok(command_alias::CommandAlias::Created | command_alias::CommandAlias::Present) => true,
-            Ok(command_alias::CommandAlias::Taken(file)) => {
-                warnings.push(format!("the purrdr command was not added: {} already exists", file.display()));
-                false
-            }
-            Err(error) => {
-                warnings.push(format!("the purrdr command was not added: {error}"));
-                false
-            }
-        };
-        let herdr_shortcut = match shortcut {
-            herdr_shortcut::Outcome::Added => Some(herdr_shortcut::KEY.to_owned()),
-            herdr_shortcut::Outcome::Skipped(warning) => {
-                warnings.push(warning);
-                None
-            }
-        };
-        // 換了 HTTPS 埠：關掉上次安裝設的舊埠。
-        if let Some(previous) = previous.filter(|previous| previous.serve_configured && previous.https_port != record.https_port)
-            && let Err(error) = tailscale.remove_serve(&mut self.system, previous.https_port, previous.port)
-        {
-            warnings.push(format!("the previous HTTPS {} was not removed: {error}", previous.https_port));
-        }
-        Ok(Installed {
-            https_address: Some(record.https_address),
-            warnings,
-            pair_command: format!("{} pair", shell_quoted(&layout.executable(), self.environment.platform)),
-            added_to_path: record.add_to_path,
-            settings,
-            herdr_shortcut,
-            command_alias,
+            tailscale,
+            https_port,
+            in_place,
         })
     }
 
@@ -960,9 +1032,19 @@ impl<S: HostSystem> Installer<S> {
     pub fn plan(&mut self, options: &InstallOptions) -> Result<InstallPlan, InstallError> {
         let layout = self.layout();
         let previous = self.read_record(&layout)?;
+        let mut settings = settings::InstallSettings::from_options(&options.requested, previous.as_ref().map(InstallRecord::settings_snapshot));
+        if !settings.tailscale.value {
+            return Ok(InstallPlan {
+                settings,
+                host_name: None,
+                https_address: None,
+                reinstall: previous.is_some(),
+                https_port_conflict: None,
+                certificate_notice: false,
+            });
+        }
         let tailscale = Tailscale::locate(&mut self.system, self.environment.platform)?;
         let host_name = tailscale.host_name(&mut self.system)?;
-        let mut settings = settings::InstallSettings::from_options(&options.requested, previous.as_ref().map(InstallRecord::settings_snapshot));
         let preferred = settings.https_port.value;
         let mut https_port_conflict = None;
         if let PortUse::Taken(handlers) = self.check_https_port(&tailscale, preferred, settings.port.value, previous.as_ref())? {
@@ -990,11 +1072,11 @@ impl<S: HostSystem> Installer<S> {
             });
         }
         Ok(InstallPlan {
-            https_address: tailscale::https_address(&host_name, settings.https_port.value),
+            https_address: Some(tailscale::https_address(&host_name, settings.https_port.value)),
             certificate_notice: previous.as_ref().is_none_or(|record| record.host_name() != host_name),
             reinstall: previous.is_some(),
             settings,
-            host_name,
+            host_name: Some(host_name),
             https_port_conflict,
         })
     }
@@ -1072,9 +1154,8 @@ impl<S: HostSystem> Installer<S> {
     fn apply(
         &mut self,
         layout: &ServiceLayout,
-        tailscale: &Tailscale,
+        serve_plan: Option<&ServePlan>,
         options: &InstallOptions,
-        serve_in_place: bool,
         record: &mut InstallRecord,
     ) -> Result<herdr_shortcut::Outcome, InstallError> {
         for directory in [layout.bin_directory(), layout.log_file().parent().unwrap().to_path_buf()] {
@@ -1090,13 +1171,13 @@ impl<S: HostSystem> Installer<S> {
         write_json(
             &layout.config_file(),
             &ServiceConfig {
-                https_address: &record.https_address,
+                https_address: serve_plan.map(|plan| plan.https_address.as_str()),
             },
         )?;
 
-        if !serve_in_place {
+        if let Some(plan) = serve_plan.filter(|plan| !plan.in_place) {
             record.serve_configured = true;
-            tailscale.serve(&mut self.system, record.https_port, record.port)?;
+            plan.tailscale.serve(&mut self.system, record.https_port, record.port)?;
         }
 
         if record.add_to_path {
@@ -1136,11 +1217,11 @@ impl<S: HostSystem> Installer<S> {
     }
 
     /// 安裝失敗時盡力還原;還原本身的錯誤不蓋過原本的錯誤。
-    fn roll_back(&mut self, layout: &ServiceLayout, tailscale: &Tailscale, record: &InstallRecord) {
+    fn roll_back(&mut self, layout: &ServiceLayout, tailscale: Option<&Tailscale>, record: &InstallRecord) {
         let _ = autostart::unregister(&mut self.system, layout, self.environment.user_name.as_deref());
         let _ = user_path::remove(&mut self.system, layout, &mut record.path.clone());
         let _ = herdr_shortcut::remove(&mut record.herdr_shortcut.clone());
-        if record.serve_configured {
+        if let Some(tailscale) = tailscale.filter(|_| record.serve_configured) {
             let _ = tailscale.remove_serve(&mut self.system, record.https_port, record.port);
         }
         let _ = self.remove_files(layout, record);
@@ -1179,7 +1260,7 @@ impl<S: HostSystem> Installer<S> {
             listening,
             port,
             https_port,
-            https_address: record.map(|record| record.https_address),
+            https_address: record.map(|record| record.https_address).filter(|address| !address.is_empty()),
             serve,
             herdr: herdr_status(self.environment.platform, session.as_deref(), socket_environment).await,
             auto_update: auto_update_setting,

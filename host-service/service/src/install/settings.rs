@@ -105,6 +105,7 @@ impl InstallSettings {
             format!("  herdr session: {} ({})", session_name(&self.herdr_session.value), self.herdr_session.source),
             format!("  Auto update: {} ({})", on_off(self.auto_update.value), self.auto_update.source),
             format!("  Add to PATH: {} ({})", yes_no(self.add_to_path.value), self.add_to_path.source),
+            format!("  Tailscale: {} ({})", on_off(self.tailscale.value), self.tailscale.source),
         ]
         .join("\n")
     }
@@ -156,6 +157,7 @@ impl RequestedSettings {
             https_port,
             auto_update,
             add_to_path,
+            tailscale,
             ..
         } = command
         else {
@@ -200,7 +202,7 @@ impl RequestedSettings {
             })?,
             auto_update: decide(auto_update, "PURRDR_AUTO_UPDATE", "0 or 1", &environment, flag)?,
             add_to_path: decide(add_to_path, "PURRDR_ADD_TO_PATH", "0 or 1", &environment, flag)?,
-            tailscale: None,
+            tailscale: decide(tailscale, "PURRDR_TAILSCALE", "0 or 1", &environment, flag)?,
         })
     }
 }
