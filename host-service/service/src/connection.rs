@@ -23,6 +23,7 @@ use crate::directory_list::{self, ListError};
 use crate::git_changes::{self, GitFailure};
 use crate::herdr_cli::HerdrCli;
 use crate::herdr_client::{HerdrClient, HerdrFailure, HerdrSubscription};
+use crate::herdr_state::{HerdrState, SNAPSHOT_METHOD};
 use crate::host_files::{self, FileAccessCache, FileAccessEnvironment, FileAccessRules, FileSnapshot, Located, Purpose, RequestPacing};
 use crate::http::{ServiceContext, blocking};
 use crate::pane_guard::{self, GuardFailure};
@@ -94,6 +95,7 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
     let (requests, request_queue) = mpsc::channel(REQUEST_QUEUE_CAPACITY);
     let connection = ClientConnection {
         herdr: context.herdr.clone(),
+        agent_state: context.agent_state.clone(),
         herdr_cli: context.herdr_cli.clone(),
         codex_cli: context.codex_cli.clone(),
         audit: context.audit.clone(),
@@ -264,6 +266,7 @@ async fn reject(channel: Channel, code: ErrorCode) {
 /// 一條 app WebSocket 連線的狀態(不是 herdr 的 session)。drop 時結束這條連線的 herdr 訂閱。
 struct ClientConnection {
     herdr: HerdrClient,
+    agent_state: HerdrState,
     audit: AuditLog,
     outbound: mpsc::Sender<Outbound>,
     handshaken: bool,
@@ -644,9 +647,9 @@ impl ClientConnection {
 
     /// git.status／git.diff 只讀 herdr 目前回報的 Agent 工作目錄。Err 是要回的錯誤。
     async fn reported_working_directory(&self, request_id: &str, cwd: &str) -> Result<PathBuf, Box<ServerMessage>> {
-        let result = match self.herdr.request("session.snapshot", json!({})).await {
+        let result = match self.agent_state.snapshot().await {
             Ok(result) => result,
-            Err(failure) => return Err(Box::new(herdr_error(request_id.to_owned(), "session.snapshot", failure))),
+            Err(failure) => return Err(Box::new(herdr_error(request_id.to_owned(), SNAPSHOT_METHOD, failure))),
         };
         let snapshot = serde_json::from_value::<SnapshotResult>(result).unwrap_or_default().snapshot;
         if snapshot.agents.iter().any(|agent| agent.cwd.as_deref() == Some(cwd)) {
@@ -693,7 +696,7 @@ impl ClientConnection {
 
     async fn pane_send_text(&self, request: PaneSendText) -> ServerMessage {
         if let Err(failure) = pane_guard::check(
-            &self.herdr,
+            &self.agent_state,
             &request.pane_id,
             request.expected_session.as_deref(),
             request.expected_screen.as_deref(),
@@ -713,7 +716,7 @@ impl ClientConnection {
 
     async fn agent_prompt(&self, request: AgentPrompt) -> ServerMessage {
         if let Err(failure) = pane_guard::check(
-            &self.herdr,
+            &self.agent_state,
             &request.pane_id,
             request.expected_session.as_deref(),
             request.expected_screen.as_deref(),
@@ -779,7 +782,7 @@ impl ClientConnection {
             Ok(false) => {}
             Err(_) => return,
         }
-        let Ok(snapshot) = self.herdr.request("session.snapshot", json!({})).await else {
+        let Ok(snapshot) = self.agent_state.snapshot().await else {
             return;
         };
         let current = snapshot["snapshot"]["agents"]
@@ -897,7 +900,7 @@ impl ClientConnection {
 
     /// 主機取檔的規則:herdr snapshot 目前回報的工作目錄、這條連線定位過的對話紀錄與主機服務的環境。
     async fn file_access_rules(&self) -> Result<FileAccessRules, HerdrFailure> {
-        let result = self.herdr.request("session.snapshot", json!({})).await?;
+        let result = self.agent_state.snapshot().await?;
         let snapshot = serde_json::from_value::<SnapshotResult>(result).unwrap_or_default().snapshot;
         Ok(FileAccessRules {
             working_directories: snapshot.agents.into_iter().filter_map(|agent| agent.cwd).map(PathBuf::from).collect(),
@@ -984,7 +987,7 @@ impl ClientConnection {
     async fn file_stat(&mut self, request: FileStat, device: &Device) -> ServerMessage {
         let located = match self.locate_file(&request.path, Purpose::Status).await {
             Ok(located) => located,
-            Err(failure) => return herdr_error(request.request_id, "session.snapshot", failure),
+            Err(failure) => return herdr_error(request.request_id, SNAPSHOT_METHOD, failure),
         };
         self.audit_file_access(device, "file.stat", &request.path, status_name(located.status()), located.size());
         ServerMessage::FileStatResult(FileStatResult {
@@ -1007,7 +1010,7 @@ impl ClientConnection {
         if !reusable {
             let located = match self.locate_file(&request.path, Purpose::Contents).await {
                 Ok(located) => located,
-                Err(failure) => return herdr_error(request.request_id, "session.snapshot", failure),
+                Err(failure) => return herdr_error(request.request_id, SNAPSHOT_METHOD, failure),
             };
             let (contents, version) = match located {
                 Located::File { contents, version, .. } => (contents.unwrap_or_default(), version),
@@ -1126,9 +1129,9 @@ impl ClientConnection {
 
     /// 對話紀錄只能依 herdr 目前回報的 agent_session 定位(#59)。
     async fn transcript_locate(&mut self, request: TranscriptLocate) -> ServerMessage {
-        let result = match self.herdr.request("session.snapshot", json!({})).await {
+        let result = match self.agent_state.snapshot().await {
             Ok(result) => result,
-            Err(failure) => return herdr_error(request.request_id, "session.snapshot", failure),
+            Err(failure) => return herdr_error(request.request_id, SNAPSHOT_METHOD, failure),
         };
         let snapshot = serde_json::from_value::<SnapshotResult>(result).unwrap_or_default().snapshot;
         let reported = snapshot.agents.iter().find(|agent| {
@@ -1151,7 +1154,7 @@ impl ClientConnection {
 
     async fn pane_send_keys(&self, request: PaneSendKeys) -> ServerMessage {
         if let Err(failure) = pane_guard::check(
-            &self.herdr,
+            &self.agent_state,
             &request.pane_id,
             request.expected_session.as_deref(),
             request.expected_screen.as_deref(),
@@ -1214,9 +1217,9 @@ impl ClientConnection {
     }
 
     async fn agents_list(&self, request_id: String) -> ServerMessage {
-        match self.herdr.request("session.snapshot", json!({})).await {
+        match self.agent_state.snapshot().await {
             Ok(result) => ServerMessage::AgentsListResult(agents_list_result(request_id, result)),
-            Err(failure) => herdr_error(request_id, "session.snapshot", failure),
+            Err(failure) => herdr_error(request_id, SNAPSHOT_METHOD, failure),
         }
     }
 }
