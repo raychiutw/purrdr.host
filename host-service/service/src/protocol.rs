@@ -114,6 +114,8 @@ pub enum ClientMessage {
     AgentRequestsUnsubscribe(AgentRequestsUnsubscribe),
     #[serde(rename = "permission.answer")]
     PermissionAnswer(PermissionAnswer),
+    #[serde(rename = "question.answer")]
+    QuestionAnswer(QuestionAnswer),
     #[serde(rename = "workspace.create")]
     WorkspaceCreate(WorkspaceCreate),
     #[serde(rename = "workspace.rename")]
@@ -173,7 +175,7 @@ pub enum ClientMessage {
 impl ClientMessage {
     /// 寫入類訊息(schema 的 `x-write`);唯讀裝置送出時被拒絕。
     pub fn is_write(&self) -> bool {
-        matches!(self, ClientMessage::PaneSendKeys(_) | ClientMessage::PaneSendText(_) | ClientMessage::AgentPrompt(_) | ClientMessage::PaneTerminalInput(_) | ClientMessage::PaneTerminalResize(_) | ClientMessage::PaneTerminalScroll(_) | ClientMessage::PushInstall(_) | ClientMessage::PushRemove(_) | ClientMessage::PushUpdateMuted(_) | ClientMessage::PushTest(_) | ClientMessage::ClaudeUsageInstall(_) | ClientMessage::ClaudeUsageRemove(_) | ClientMessage::AntigravityUsageInstall(_) | ClientMessage::AntigravityUsageRemove(_) | ClientMessage::ClaudeHooksInstall(_) | ClientMessage::ClaudeHooksRemove(_) | ClientMessage::PermissionAnswer(_) | ClientMessage::WorkspaceCreate(_) | ClientMessage::WorkspaceRename(_) | ClientMessage::TabRename(_) | ClientMessage::TabCreate(_) | ClientMessage::TabClose(_) | ClientMessage::WorkspaceClose(_) | ClientMessage::WorktreeCreate(_) | ClientMessage::AgentStart(_) | ClientMessage::FileUploadStart(_) | ClientMessage::FileUploadChunk(_) | ClientMessage::DevicesRevoke(_) | ClientMessage::HostServiceUpdate(_) | ClientMessage::HostServiceSetAutoUpdate(_) | ClientMessage::QueueAdd(_) | ClientMessage::QueueRemove(_) | ClientMessage::QueueReorder(_) | ClientMessage::JournalSetRetention(_) | ClientMessage::JournalClear(_))
+        matches!(self, ClientMessage::PaneSendKeys(_) | ClientMessage::PaneSendText(_) | ClientMessage::AgentPrompt(_) | ClientMessage::PaneTerminalInput(_) | ClientMessage::PaneTerminalResize(_) | ClientMessage::PaneTerminalScroll(_) | ClientMessage::PushInstall(_) | ClientMessage::PushRemove(_) | ClientMessage::PushUpdateMuted(_) | ClientMessage::PushTest(_) | ClientMessage::ClaudeUsageInstall(_) | ClientMessage::ClaudeUsageRemove(_) | ClientMessage::AntigravityUsageInstall(_) | ClientMessage::AntigravityUsageRemove(_) | ClientMessage::ClaudeHooksInstall(_) | ClientMessage::ClaudeHooksRemove(_) | ClientMessage::PermissionAnswer(_) | ClientMessage::QuestionAnswer(_) | ClientMessage::WorkspaceCreate(_) | ClientMessage::WorkspaceRename(_) | ClientMessage::TabRename(_) | ClientMessage::TabCreate(_) | ClientMessage::TabClose(_) | ClientMessage::WorkspaceClose(_) | ClientMessage::WorktreeCreate(_) | ClientMessage::AgentStart(_) | ClientMessage::FileUploadStart(_) | ClientMessage::FileUploadChunk(_) | ClientMessage::DevicesRevoke(_) | ClientMessage::HostServiceUpdate(_) | ClientMessage::HostServiceSetAutoUpdate(_) | ClientMessage::QueueAdd(_) | ClientMessage::QueueRemove(_) | ClientMessage::QueueReorder(_) | ClientMessage::JournalSetRetention(_) | ClientMessage::JournalClear(_))
     }
 }
 
@@ -273,6 +275,8 @@ pub enum ServerMessage {
     AgentRequestsUnsubscribeResult(AgentRequestsUnsubscribeResult),
     #[serde(rename = "permission.answer.result")]
     PermissionAnswerResult(PermissionAnswerResult),
+    #[serde(rename = "question.answer.result")]
+    QuestionAnswerResult(QuestionAnswerResult),
     #[serde(rename = "agent_request.opened")]
     AgentRequestOpened(AgentRequestOpened),
     #[serde(rename = "agent_request.closed")]
@@ -368,7 +372,7 @@ pub struct Welcome {
     /// 日誌 ID(0.56.0 起,raychiutw/purrdr.host#123):這台主機事件日誌的識別碼，日誌清空或重建就換新，序號只在同一個日誌 ID 之內有意義。日誌關閉或存不了時省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub journal_id: Option<String>,
-    /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)。舊版主機沒有這個欄位，等於沒有任何功能。
+    /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)。舊版主機沒有這個欄位，等於沒有任何功能。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub features: Option<Vec<String>>,
 }
@@ -2040,6 +2044,9 @@ pub struct AgentRequestsSubscribe {
     pub request_id: String,
     /// 這條訂閱的識別碼，推送訊息帶回;同一條連線不能重複。
     pub stream_id: String,
+    /// 要收的請求種類(0.56.0 起,welcome.features 有 agent_questions 才認得 question)。沒給等於只收 permission，舊 app 不受影響;給了就只收列出的種類，pending 與推送、結束通知都照這份篩選。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<Vec<AgentRequestKind>>,
 }
 
 /// 訂閱成功，帶訂閱當下還在等的請求(之後的變化以推送為準)。
@@ -2064,11 +2071,13 @@ pub struct AgentRequestsUnsubscribeResult {
     pub stream_id: String,
 }
 
-/// Agent 請求的種類。permission:Claude 的權限請求(允許一次、拒絕或 Claude 的選項)。
+/// Agent 請求的種類。permission:Claude 的權限請求(允許一次、拒絕或 Claude 的選項);question:Agent 的提問(Claude 的 AskUserQuestion;與 Agent 種類無關，之後的 Antigravity 提問用同一種)，以 question.answer 回答。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AgentRequestKind {
     #[serde(rename = "permission")]
     Permission,
+    #[serde(rename = "question")]
+    Question,
     /// 不認得的值(較新版本才有);只用於解碼，不能送出。
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -2088,6 +2097,9 @@ pub struct AgentRequest {
     /// kind 是 permission 時的內容。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission: Option<PermissionContent>,
+    /// kind 是 question 時的內容。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<QuestionContent>,
 }
 
 /// Claude 權限請求的內容(來自 PermissionRequest hook)。只在連線上送給已認證的裝置，不寫進任何紀錄檔，也不放進推播。
@@ -2139,6 +2151,110 @@ pub struct PermissionAnswer {
 pub struct PermissionAnswerResult {
     pub request_id: String,
     pub agent_request_id: String,
+}
+
+/// 提問的內容(Claude 的 AskUserQuestion,來自 PermissionRequest hook)。一次可以有多題，整組一起回答。只在連線上送給已認證的裝置，不寫進任何紀錄檔，也不放進推播。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuestionContent {
+    /// 題目，依 Agent 給的順序;question.answer 的 answers 依同樣順序一題一個。
+    pub questions: Vec<Question>,
+}
+
+/// 一題。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Question {
+    /// 題目全文。
+    pub question: String,
+    /// 短標題;Agent 沒給時省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    pub options: Vec<QuestionOption>,
+    /// true 是多選;false 是單選。兩種都可以另外自訂文字。
+    pub multi_select: bool,
+}
+
+/// 題目的一個選項。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuestionOption {
+    /// 選項名稱;回答時以它指定。
+    pub label: String,
+    /// 說明;Agent 沒給時省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// 預覽(Markdown 或程式碼文字);Agent 沒給時省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+}
+
+/// 對提問的處理。answer:整組回答;discuss:先討論(帶可不填的說明與已選的答案，Agent 繼續這一輪);cancel:取消提問(中斷整輪，效果等於在 TUI 按 Esc)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum QuestionAction {
+    #[serde(rename = "answer")]
+    Answer,
+    #[serde(rename = "discuss")]
+    Discuss,
+    #[serde(rename = "cancel")]
+    Cancel,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// 一題的答案。selected 是選項的 label;text 是自訂文字(多選時與 selected 並存，單選時二選一)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuestionAnswerItem {
+    /// 選的選項 label;沒選時省略或空陣列。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<Vec<String>>,
+    /// 自訂文字。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// 回答一個提問(0.56.0 起,raychiutw/purrdr.host#151;welcome.features 有 agent_questions 才能用)。寫入類:唯讀裝置回 read_only_device。action 是 answer 時 answers 依題目順序一題一個，每題都要有非空答案(缺題、空字串、不存在的選項、單選選兩個、單選又選又寫都回 invalid_message，請求仍在等)，因為 Claude 會把缺答案或空字串當成使用者不答;discuss 的 answers 可以空或只含已選的，note 可不填;cancel 不看 answers。識別碼不認得、已結束(TUI 先答、Agent 離開、等太久)、舊的或不是提問，回 agent_request_unknown(不是提問回 invalid_message)。成功的結果以 Agent 的對話紀錄為準:出現結果前不會回 adopted，等不到回 unconfirmed，不自動重送。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuestionAnswer {
+    pub request_id: String,
+    pub agent_request_id: String,
+    pub action: QuestionAction,
+    pub answers: Vec<QuestionAnswerItem>,
+    /// action 是 discuss 時可帶的說明。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// 回答送出後對話紀錄顯示的結果。adopted:Agent 採用了這次回答(只有對話紀錄出現結果且與送出的相符才回);answered_elsewhere:結果與送出的不同(別人先答掉)，actual_answers 是實際答案;gone:題目已不在(Esc、被取消，結果沒有答案);unconfirmed:時限內沒看到結果，無法確認，請到終端機確認。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum QuestionOutcome {
+    #[serde(rename = "adopted")]
+    Adopted,
+    #[serde(rename = "answered_elsewhere")]
+    AnsweredElsewhere,
+    #[serde(rename = "gone")]
+    Gone,
+    #[serde(rename = "unconfirmed")]
+    Unconfirmed,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// 對話紀錄裡一題的實際答案。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuestionActualAnswer {
+    pub question: String,
+    pub answer: String,
+}
+
+/// 回答已交給 Agent，並依對話紀錄確認結果。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuestionAnswerResult {
+    pub request_id: String,
+    pub agent_request_id: String,
+    pub outcome: QuestionOutcome,
+    /// outcome 是 answered_elsewhere 時的實際答案。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_answers: Option<Vec<QuestionActualAnswer>>,
 }
 
 /// 有新的請求在等裝置回答(沒有 request_id)。每個訂閱都會收到;重連後以 agent_requests.subscribe.result 的 pending 對帳，跟不上時可能重複收到同一個 agent_request_id。

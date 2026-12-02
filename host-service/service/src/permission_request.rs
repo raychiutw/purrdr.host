@@ -47,6 +47,8 @@ impl PermissionHookRequest {
                 tool_input_json: self.tool_input.to_string(),
                 options,
             }),
+            question: None,
+            transcript_path: self.transcript_path,
             tool_name: self.tool_name,
             content: Content::Permission {
                 suggestions: self.permission_suggestions,
@@ -57,7 +59,9 @@ impl PermissionHookRequest {
 
 /// 回答變成 hook 的輸出(Claude 的 `hookSpecificOutput.decision`);回答不合格時回原因。
 pub(crate) fn decision_output(content: &Content, decision: PermissionDecision, option_index: Option<i64>) -> Result<Value, String> {
-    let Content::Permission { suggestions } = content;
+    let Content::Permission { suggestions } = content else {
+        return Err("the request is not a permission request".to_owned());
+    };
     let decision = match decision {
         PermissionDecision::AllowOnce => json!({"behavior": "allow"}),
         PermissionDecision::Deny => json!({"behavior": "deny", "message": DENIED_FROM_PHONE}),

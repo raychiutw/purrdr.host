@@ -40,12 +40,13 @@ use crate::protocol::{
     DirectoryListResult, ErrorCode, ErrorMessage, EventsEnded, EventsSubscribe, EventsSubscribeResult, EventsUnsubscribeResult, FileRead, FileReadResult,
     FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart, FileUploadStartResult, GitDiff, GitDiffResult, GitStatus,
     GitStatusResult, HerdrServer, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult, PaneTerminalOpen,
-    PaneTerminalOpenResult, PermissionAnswer, PermissionAnswerResult, PushTestResult, QueueAdd, QueueAddResult, QueueList, QueueListResult, QueueRemove,
-    QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, SubscribedEvent, Tab,
-    TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
+    PaneTerminalOpenResult, PermissionAnswer, PermissionAnswerResult, PushTestResult, QuestionActualAnswer, QuestionAnswer, QuestionAnswerResult,
+    QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted,
+    ServerMessage, SessionsList, SessionsListResult, SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
 };
 use crate::protocol::{Layout, LayoutPane, LayoutRect, LayoutSplit, Pane};
 use crate::push_plugin::{PushFailure, PushPlugin, PushState};
+use crate::question_confirmation::Confirmation;
 use crate::remote_management::{self, ServiceManagement};
 use crate::request_stream::RequestStreams;
 use crate::session_history;
@@ -62,6 +63,7 @@ pub const UNAUTHORIZED_CLOSE_CODE: u16 = 4401;
 
 /// `welcome.features`:支援 Agent 請求(權限請求經 hook 送到裝置)。
 const FEATURE_AGENT_REQUESTS: &str = "agent_requests";
+const FEATURE_AGENT_QUESTIONS: &str = "agent_questions";
 
 /// 主機服務內部錯誤的 close code(RFC 6455)。
 const INTERNAL_ERROR_CLOSE_CODE: u16 = 1011;
@@ -163,6 +165,7 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         revocations: context.revocations.clone(),
         observer: context.observer.clone(),
         agent_requests: context.agent_requests.clone(),
+        question_confirmation_wait: context.question_confirmation_wait,
         heavy_reads: Arc::new(Semaphore::new(MAXIMUM_HEAVY_READS)),
     };
     let dispatcher = Dispatcher::new(
@@ -653,6 +656,8 @@ struct SharedHandlers {
     observer: Option<AgentObserver>,
     /// 等裝置回答的請求(權限請求)。
     agent_requests: AgentRequests,
+    /// 提問回答送出後等對話紀錄結果的上限。
+    question_confirmation_wait: Duration,
     /// 這條連線的重讀取名額。
     heavy_reads: Arc<Semaphore>,
 }
@@ -773,6 +778,7 @@ impl SharedHandlers {
             ClientMessage::GitStatus(request) => self.git_status(request).await,
             ClientMessage::GitDiff(request) => self.git_diff(request).await,
             ClientMessage::PermissionAnswer(request) => self.permission_answer(request),
+            ClientMessage::QuestionAnswer(request) => self.question_answer(request).await,
             ClientMessage::QueueList(request) => self.queue_list(request),
             ClientMessage::QueueAdd(request) => self.queue_add(request),
             ClientMessage::QueueRemove(request) => self.queue_remove(request),
@@ -1680,13 +1686,45 @@ impl SharedHandlers {
             crate::permission_request::decision_output(content, request.decision, request.option_index)
         });
         match answered {
-            Ok(()) => ServerMessage::PermissionAnswerResult(PermissionAnswerResult {
+            Ok(_) => ServerMessage::PermissionAnswerResult(PermissionAnswerResult {
                 request_id: request.request_id,
                 agent_request_id: request.agent_request_id,
             }),
             Err(AnswerFailure::Unknown) => error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
             Err(AnswerFailure::Invalid(reason)) => error(request_id, ErrorCode::InvalidMessage, &reason),
         }
+    }
+
+    /// 裝置回答提問:先交給 hook，再以對話紀錄確認結果(出現結果才算採用);請求已結束、識別碼不認得或是舊的就拒絕。
+    async fn question_answer(&self, request: QuestionAnswer) -> ServerMessage {
+        let request_id = Some(request.request_id.clone());
+        let mut sent_answers = None;
+        let answered = self.agent_requests.answer(&request.agent_request_id, |content| {
+            let reply = crate::question_request::reply(content, &request)?;
+            sent_answers = Some(reply.sent_answers).filter(|sent| !sent.is_empty());
+            Ok(reply.output)
+        });
+        let receipt = match answered {
+            Ok(receipt) => receipt,
+            Err(AnswerFailure::Unknown) => return error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
+            Err(AnswerFailure::Invalid(reason)) => return error(request_id, ErrorCode::InvalidMessage, &reason),
+        };
+        let confirmation = crate::question_confirmation::confirm(receipt, sent_answers, self.question_confirmation_wait).await;
+        let (outcome, actual_answers) = match confirmation {
+            Confirmation::Adopted => (QuestionOutcome::Adopted, None),
+            Confirmation::AnsweredElsewhere(actual) => (
+                QuestionOutcome::AnsweredElsewhere,
+                Some(actual.into_iter().map(|(question, answer)| QuestionActualAnswer { question, answer }).collect()),
+            ),
+            Confirmation::Gone => (QuestionOutcome::Gone, None),
+            Confirmation::Unconfirmed => (QuestionOutcome::Unconfirmed, None),
+        };
+        ServerMessage::QuestionAnswerResult(QuestionAnswerResult {
+            request_id: request.request_id,
+            agent_request_id: request.agent_request_id,
+            outcome,
+            actual_answers,
+        })
     }
 
     async fn hello(&self, request_id: String, protocol_version: i64, read_only: bool) -> ServerMessage {
@@ -1730,7 +1768,7 @@ impl SharedHandlers {
             home_directory: self.files.home.as_ref().map(|home| home.to_string_lossy().into_owned()),
             host_id: self.host_id.clone(),
             journal_id: self.journal.as_ref().and_then(|journal| journal.journal_id()),
-            features: Some(vec![FEATURE_AGENT_REQUESTS.to_owned()]),
+            features: Some(vec![FEATURE_AGENT_REQUESTS.to_owned(), FEATURE_AGENT_QUESTIONS.to_owned()]),
         })
     }
 

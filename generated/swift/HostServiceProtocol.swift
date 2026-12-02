@@ -66,6 +66,7 @@ extension HostServiceProtocol {
         case agentRequestsSubscribe(AgentRequestsSubscribe)
         case agentRequestsUnsubscribe(AgentRequestsUnsubscribe)
         case permissionAnswer(PermissionAnswer)
+        case questionAnswer(QuestionAnswer)
         case workspaceCreate(WorkspaceCreate)
         case workspaceRename(WorkspaceRename)
         case tabRename(TabRename)
@@ -147,6 +148,7 @@ extension HostServiceProtocol {
             case "agent_requests.subscribe": self = .agentRequestsSubscribe(try AgentRequestsSubscribe(from: decoder))
             case "agent_requests.unsubscribe": self = .agentRequestsUnsubscribe(try AgentRequestsUnsubscribe(from: decoder))
             case "permission.answer": self = .permissionAnswer(try PermissionAnswer(from: decoder))
+            case "question.answer": self = .questionAnswer(try QuestionAnswer(from: decoder))
             case "workspace.create": self = .workspaceCreate(try WorkspaceCreate(from: decoder))
             case "workspace.rename": self = .workspaceRename(try WorkspaceRename(from: decoder))
             case "tab.rename": self = .tabRename(try TabRename(from: decoder))
@@ -317,6 +319,9 @@ extension HostServiceProtocol {
             case .permissionAnswer(let message):
                 try container.encode("permission.answer", forKey: .type)
                 try message.encode(to: encoder)
+            case .questionAnswer(let message):
+                try container.encode("question.answer", forKey: .type)
+                try message.encode(to: encoder)
             case .workspaceCreate(let message):
                 try container.encode("workspace.create", forKey: .type)
                 try message.encode(to: encoder)
@@ -404,7 +409,7 @@ extension HostServiceProtocol {
         /// 寫入類訊息(schema 的 `x-write`);唯讀裝置送出時被拒絕。
         public var isWrite: Bool {
             switch self {
-            case .paneSendKeys, .paneSendText, .agentPrompt, .paneTerminalInput, .paneTerminalResize, .paneTerminalScroll, .pushInstall, .pushRemove, .pushUpdateMuted, .pushTest, .claudeUsageInstall, .claudeUsageRemove, .antigravityUsageInstall, .antigravityUsageRemove, .claudeHooksInstall, .claudeHooksRemove, .permissionAnswer, .workspaceCreate, .workspaceRename, .tabRename, .tabCreate, .tabClose, .workspaceClose, .worktreeCreate, .agentStart, .fileUploadStart, .fileUploadChunk, .devicesRevoke, .hostServiceUpdate, .hostServiceSetAutoUpdate, .queueAdd, .queueRemove, .queueReorder, .journalSetRetention, .journalClear: return true
+            case .paneSendKeys, .paneSendText, .agentPrompt, .paneTerminalInput, .paneTerminalResize, .paneTerminalScroll, .pushInstall, .pushRemove, .pushUpdateMuted, .pushTest, .claudeUsageInstall, .claudeUsageRemove, .antigravityUsageInstall, .antigravityUsageRemove, .claudeHooksInstall, .claudeHooksRemove, .permissionAnswer, .questionAnswer, .workspaceCreate, .workspaceRename, .tabRename, .tabCreate, .tabClose, .workspaceClose, .worktreeCreate, .agentStart, .fileUploadStart, .fileUploadChunk, .devicesRevoke, .hostServiceUpdate, .hostServiceSetAutoUpdate, .queueAdd, .queueRemove, .queueReorder, .journalSetRetention, .journalClear: return true
             default: return false
             }
         }
@@ -460,6 +465,7 @@ extension HostServiceProtocol {
         case agentRequestsSubscribeResult(AgentRequestsSubscribeResult)
         case agentRequestsUnsubscribeResult(AgentRequestsUnsubscribeResult)
         case permissionAnswerResult(PermissionAnswerResult)
+        case questionAnswerResult(QuestionAnswerResult)
         case agentRequestOpened(AgentRequestOpened)
         case agentRequestClosed(AgentRequestClosed)
         case workspaceCreateResult(WorkspaceCreateResult)
@@ -547,6 +553,7 @@ extension HostServiceProtocol {
             case "agent_requests.subscribe.result": self = .agentRequestsSubscribeResult(try AgentRequestsSubscribeResult(from: decoder))
             case "agent_requests.unsubscribe.result": self = .agentRequestsUnsubscribeResult(try AgentRequestsUnsubscribeResult(from: decoder))
             case "permission.answer.result": self = .permissionAnswerResult(try PermissionAnswerResult(from: decoder))
+            case "question.answer.result": self = .questionAnswerResult(try QuestionAnswerResult(from: decoder))
             case "agent_request.opened": self = .agentRequestOpened(try AgentRequestOpened(from: decoder))
             case "agent_request.closed": self = .agentRequestClosed(try AgentRequestClosed(from: decoder))
             case "workspace.create.result": self = .workspaceCreateResult(try WorkspaceCreateResult(from: decoder))
@@ -725,6 +732,9 @@ extension HostServiceProtocol {
             case .permissionAnswerResult(let message):
                 try container.encode("permission.answer.result", forKey: .type)
                 try message.encode(to: encoder)
+            case .questionAnswerResult(let message):
+                try container.encode("question.answer.result", forKey: .type)
+                try message.encode(to: encoder)
             case .agentRequestOpened(let message):
                 try container.encode("agent_request.opened", forKey: .type)
                 try message.encode(to: encoder)
@@ -864,7 +874,7 @@ extension HostServiceProtocol {
         public var hostId: String?
         /// 日誌 ID(0.56.0 起,raychiutw/purrdr.host#123):這台主機事件日誌的識別碼，日誌清空或重建就換新，序號只在同一個日誌 ID 之內有意義。日誌關閉或存不了時省略。
         public var journalId: String?
-        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)。舊版主機沒有這個欄位，等於沒有任何功能。
+        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)。舊版主機沒有這個欄位，等於沒有任何功能。
         public var features: [String]?
 
         public init(requestId: String, protocolVersion: Int, hostServiceVersion: String, herdr: HerdrServer, readOnly: Bool, homeDirectory: String? = nil, hostId: String? = nil, journalId: String? = nil, features: [String]? = nil) {
@@ -4418,15 +4428,19 @@ extension HostServiceProtocol {
         public var requestId: String
         /// 這條訂閱的識別碼，推送訊息帶回;同一條連線不能重複。
         public var streamId: String
+        /// 要收的請求種類(0.56.0 起,welcome.features 有 agent_questions 才認得 question)。沒給等於只收 permission，舊 app 不受影響;給了就只收列出的種類，pending 與推送、結束通知都照這份篩選。
+        public var kinds: [AgentRequestKind]?
 
-        public init(requestId: String, streamId: String) {
+        public init(requestId: String, streamId: String, kinds: [AgentRequestKind]? = nil) {
             self.requestId = requestId
             self.streamId = streamId
+            self.kinds = kinds
         }
 
         private enum CodingKeys: String, CodingKey {
             case requestId = "request_id"
             case streamId = "stream_id"
+            case kinds
         }
     }
 }
@@ -4489,9 +4503,10 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// Agent 請求的種類。permission:Claude 的權限請求(允許一次、拒絕或 Claude 的選項)。
+    /// Agent 請求的種類。permission:Claude 的權限請求(允許一次、拒絕或 Claude 的選項);question:Agent 的提問(Claude 的 AskUserQuestion;與 Agent 種類無關，之後的 Antigravity 提問用同一種)，以 question.answer 回答。
     public enum AgentRequestKind: String, Codable, Sendable, CaseIterable {
         case permission
+        case question
         /// 不認得的值(較新版本才有)。
         case unrecognized
 
@@ -4515,14 +4530,17 @@ extension HostServiceProtocol {
         public var openedAt: Int
         /// kind 是 permission 時的內容。
         public var permission: PermissionContent?
+        /// kind 是 question 時的內容。
+        public var question: QuestionContent?
 
-        public init(agentRequestId: String, kind: AgentRequestKind, paneId: String, sessionId: String, openedAt: Int, permission: PermissionContent? = nil) {
+        public init(agentRequestId: String, kind: AgentRequestKind, paneId: String, sessionId: String, openedAt: Int, permission: PermissionContent? = nil, question: QuestionContent? = nil) {
             self.agentRequestId = agentRequestId
             self.kind = kind
             self.paneId = paneId
             self.sessionId = sessionId
             self.openedAt = openedAt
             self.permission = permission
+            self.question = question
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -4532,6 +4550,7 @@ extension HostServiceProtocol {
             case sessionId = "session_id"
             case openedAt = "opened_at"
             case permission
+            case question
         }
     }
 }
@@ -4634,6 +4653,197 @@ extension HostServiceProtocol {
         private enum CodingKeys: String, CodingKey {
             case requestId = "request_id"
             case agentRequestId = "agent_request_id"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 提問的內容(Claude 的 AskUserQuestion,來自 PermissionRequest hook)。一次可以有多題，整組一起回答。只在連線上送給已認證的裝置，不寫進任何紀錄檔，也不放進推播。
+    public struct QuestionContent: Codable, Sendable, Equatable {
+        /// 題目，依 Agent 給的順序;question.answer 的 answers 依同樣順序一題一個。
+        public var questions: [Question]
+
+        public init(questions: [Question]) {
+            self.questions = questions
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case questions
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 一題。
+    public struct Question: Codable, Sendable, Equatable {
+        /// 題目全文。
+        public var question: String
+        /// 短標題;Agent 沒給時省略。
+        public var header: String?
+        public var options: [QuestionOption]
+        /// true 是多選;false 是單選。兩種都可以另外自訂文字。
+        public var multiSelect: Bool
+
+        public init(question: String, header: String? = nil, options: [QuestionOption], multiSelect: Bool) {
+            self.question = question
+            self.header = header
+            self.options = options
+            self.multiSelect = multiSelect
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case question
+            case header
+            case options
+            case multiSelect = "multi_select"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 題目的一個選項。
+    public struct QuestionOption: Codable, Sendable, Equatable {
+        /// 選項名稱;回答時以它指定。
+        public var label: String
+        /// 說明;Agent 沒給時省略。
+        public var description: String?
+        /// 預覽(Markdown 或程式碼文字);Agent 沒給時省略。
+        public var preview: String?
+
+        public init(label: String, description: String? = nil, preview: String? = nil) {
+            self.label = label
+            self.description = description
+            self.preview = preview
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case label
+            case description
+            case preview
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 對提問的處理。answer:整組回答;discuss:先討論(帶可不填的說明與已選的答案，Agent 繼續這一輪);cancel:取消提問(中斷整輪，效果等於在 TUI 按 Esc)。
+    public enum QuestionAction: String, Codable, Sendable, CaseIterable {
+        case answer
+        case discuss
+        case cancel
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = QuestionAction(rawValue: value) ?? .unrecognized
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 一題的答案。selected 是選項的 label;text 是自訂文字(多選時與 selected 並存，單選時二選一)。
+    public struct QuestionAnswerItem: Codable, Sendable, Equatable {
+        /// 選的選項 label;沒選時省略或空陣列。
+        public var selected: [String]?
+        /// 自訂文字。
+        public var text: String?
+
+        public init(selected: [String]? = nil, text: String? = nil) {
+            self.selected = selected
+            self.text = text
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case selected
+            case text
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 回答一個提問(0.56.0 起,raychiutw/purrdr.host#151;welcome.features 有 agent_questions 才能用)。寫入類:唯讀裝置回 read_only_device。action 是 answer 時 answers 依題目順序一題一個，每題都要有非空答案(缺題、空字串、不存在的選項、單選選兩個、單選又選又寫都回 invalid_message，請求仍在等)，因為 Claude 會把缺答案或空字串當成使用者不答;discuss 的 answers 可以空或只含已選的，note 可不填;cancel 不看 answers。識別碼不認得、已結束(TUI 先答、Agent 離開、等太久)、舊的或不是提問，回 agent_request_unknown(不是提問回 invalid_message)。成功的結果以 Agent 的對話紀錄為準:出現結果前不會回 adopted，等不到回 unconfirmed，不自動重送。
+    public struct QuestionAnswer: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var agentRequestId: String
+        public var action: QuestionAction
+        public var answers: [QuestionAnswerItem]
+        /// action 是 discuss 時可帶的說明。
+        public var note: String?
+
+        public init(requestId: String, agentRequestId: String, action: QuestionAction, answers: [QuestionAnswerItem], note: String? = nil) {
+            self.requestId = requestId
+            self.agentRequestId = agentRequestId
+            self.action = action
+            self.answers = answers
+            self.note = note
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case agentRequestId = "agent_request_id"
+            case action
+            case answers
+            case note
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 回答送出後對話紀錄顯示的結果。adopted:Agent 採用了這次回答(只有對話紀錄出現結果且與送出的相符才回);answered_elsewhere:結果與送出的不同(別人先答掉)，actual_answers 是實際答案;gone:題目已不在(Esc、被取消，結果沒有答案);unconfirmed:時限內沒看到結果，無法確認，請到終端機確認。
+    public enum QuestionOutcome: String, Codable, Sendable, CaseIterable {
+        case adopted
+        case answeredElsewhere = "answered_elsewhere"
+        case gone
+        case unconfirmed
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = QuestionOutcome(rawValue: value) ?? .unrecognized
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 對話紀錄裡一題的實際答案。
+    public struct QuestionActualAnswer: Codable, Sendable, Equatable {
+        public var question: String
+        public var answer: String
+
+        public init(question: String, answer: String) {
+            self.question = question
+            self.answer = answer
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case question
+            case answer
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 回答已交給 Agent，並依對話紀錄確認結果。
+    public struct QuestionAnswerResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var agentRequestId: String
+        public var outcome: QuestionOutcome
+        /// outcome 是 answered_elsewhere 時的實際答案。
+        public var actualAnswers: [QuestionActualAnswer]?
+
+        public init(requestId: String, agentRequestId: String, outcome: QuestionOutcome, actualAnswers: [QuestionActualAnswer]? = nil) {
+            self.requestId = requestId
+            self.agentRequestId = agentRequestId
+            self.outcome = outcome
+            self.actualAnswers = actualAnswers
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case agentRequestId = "agent_request_id"
+            case outcome
+            case actualAnswers = "actual_answers"
         }
     }
 }

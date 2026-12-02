@@ -59,6 +59,8 @@ pub mod pi_journal;
 mod plan_usage;
 mod push_delivery;
 mod push_plugin;
+mod question_confirmation;
+mod question_request;
 mod request_stream;
 pub use push_plugin::{PluginUpdate, PluginUpdater};
 #[rustfmt::skip] // 由 codegen 產生。
@@ -121,6 +123,8 @@ pub struct HostServiceConfig {
     pub claude_cli: claude_cli::ClaudeCli,
     /// 權限請求等裝置回答的上限;逾時不放行，交還給 TUI。
     pub approval_wait: Duration,
+    /// 提問回答送出後等對話紀錄出現結果的上限;逾時回「無法確認」。
+    pub question_confirmation_wait: Duration,
 }
 
 /// 預設埠(127.0.0.1 上)。
@@ -182,6 +186,7 @@ impl HostServiceConfig {
             codex_cli: codex_usage::CodexCli::search(),
             claude_cli: claude_cli::ClaudeCli::search(),
             approval_wait: agent_requests::DEFAULT_WAIT,
+            question_confirmation_wait: agent_requests::DEFAULT_CONFIRMATION_WAIT,
         })
     }
 }
@@ -351,6 +356,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         hook_events: hook_events::HookEvents::default(),
         agent_requests: agent_requests::AgentRequests::default(),
         approval_wait: config.approval_wait,
+        question_confirmation_wait: config.question_confirmation_wait,
         revocations: tokio::sync::broadcast::channel(REVOCATION_CHANNEL_CAPACITY).0,
     };
     let router = http::router(context.clone());
