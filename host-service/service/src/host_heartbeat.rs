@@ -127,8 +127,7 @@ impl<T: HeartbeatTransport> HostHeartbeat<T> {
             }
             let Some(url) = heartbeat_url(&pairing.endpoint) else { continue };
             let body = serde_json::json!({"key": pairing.key, "state": state.name()});
-            match self.transport.post(&url, &body.to_string()) {
-                Ok((push_delivery::REVOKED, _)) => push_delivery::forget_revoked(&pairing),
+            match push_delivery::settle_revocation(&pairing, self.transport.post(&url, &body.to_string())) {
                 Ok((200..=299, reply)) if not_needed(&reply) => {
                     self.stopped.insert(pairing.key.clone(), now);
                 }
