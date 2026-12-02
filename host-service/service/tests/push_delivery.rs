@@ -95,7 +95,11 @@ fn a_legacy_backend_that_rejects_expires_at_still_receives_the_push_without_it()
         backend.bodies_with_expiry(),
         vec![json!({"key": KEY, "status": "usage", "agent": "claude", "threshold": 80, "resetsAt": 1000})]
     );
-    assert_eq!(backend.rejected_bodies().len(), 1, "先帶 expiresAt 試一次");
+    let rejected = backend.rejected_bodies();
+    assert_eq!(rejected.len(), 1, "先帶 expiresAt 試一次");
+    let mut rejected_without_expiry = rejected[0].clone();
+    rejected_without_expiry.as_object_mut().unwrap().remove("expiresAt");
+    assert_eq!(rejected_without_expiry, backend.bodies()[0], "重送與原本只差 expiresAt，去重身分相同");
     assert!(home.path().join(".purrdr/push-phone/pairing").is_file(), "400 不是撤銷，不刪配對");
 }
 
