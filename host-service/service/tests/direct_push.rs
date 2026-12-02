@@ -656,6 +656,38 @@ async fn blocked_body_with(snapshot: Value) -> Value {
     harness.bodies("blocked").into_iter().find(|body| body["key"] == PHONE_KEY).unwrap()
 }
 
+/// Antigravity(`agy`)在 herdr 回報 blocked(權限提示或 `ask_question` 提問，herdr 都是 blocked,#126)時送等待推播,
+/// working 不送;本文只帶狀態與 Agent 名稱，不帶對話內容。Antigravity 不裝 hook，等核准以 herdr 狀態為準。
+async fn an_antigravity_pane_that_herdr_reports_blocked_is_pushed_without_conversation_content() {
+    let harness = Harness::start(None).await;
+    harness.wait_for_lease().await;
+    harness.herdr.set_reply("session.snapshot", snapshot_with_tab(None, Some("agy")));
+    let report = |status: &str| {
+        harness.herdr.push_event(
+            json!({"event": "pane.agent_status_changed", "data": {"agent": "agy", "agent_status": status, "pane_id": "w1:pB", "workspace_id": "w1"}}),
+        );
+    };
+
+    // 執行中(含長指令)不送。
+    report("working");
+    harness.settle().await;
+    assert_eq!(harness.bodies("blocked").len(), 0, "{:?}", harness.backend.bodies());
+
+    // 權限提示:herdr 回報 blocked。
+    report("blocked");
+    wait(|| harness.sent(PHONE_KEY, "blocked", "w1:pB") == 1, "權限提示的 blocked 沒有送").await;
+    // 核准後繼續工作，之後又問了一題(ask_question):同樣是 blocked,要再送一則。
+    report("working");
+    report("blocked");
+    wait(|| harness.sent(PHONE_KEY, "blocked", "w1:pB") == 2, "ask_question 的 blocked 沒有送").await;
+
+    let body = harness.bodies("blocked").into_iter().find(|body| body["key"] == PHONE_KEY).unwrap();
+    assert_eq!(
+        body,
+        json!({"key": PHONE_KEY, "workspace": "garden-journal", "status": "blocked", "pane": "w1:pB", "tab": "agy"})
+    );
+    assert_eq!(harness.bodies("working").len(), 0);
+}
 /// 有 Tab label:`tab` 用它;終端機標題(對話內容)不會跟著送出。
 async fn the_tab_label_is_sent_when_the_tab_has_one() {
     let body = blocked_body_with(snapshot_with_tab(Some("後台 API"), Some("claude"))).await;
@@ -719,6 +751,9 @@ fn tests() -> Vec<TestCase> {
     vec![
         ("blocked_and_done_are_sent_directly_once_per_transition", || {
             Box::pin(blocked_and_done_are_sent_directly_once_per_transition())
+        }),
+        ("an_antigravity_pane_that_herdr_reports_blocked_is_pushed_without_conversation_content", || {
+            Box::pin(an_antigravity_pane_that_herdr_reports_blocked_is_pushed_without_conversation_content())
         }),
         ("the_tab_label_is_sent_when_the_tab_has_one", || {
             Box::pin(the_tab_label_is_sent_when_the_tab_has_one())
