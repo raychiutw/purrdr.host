@@ -589,6 +589,25 @@ async fn a_fully_typed_answer_closes_the_request_as_answered_only_after_the_keys
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_pane_leaving_blocked_while_keys_are_typed_does_not_close_the_request_as_gone() {
+    let fixture = Fixture::start_with(Duration::from_secs(10), Duration::from_millis(150)).await;
+    let mut device = fixture.device().await;
+    let mut observer = fixture.device().await;
+    let id = fixture.asked(&mut device, &one_drink()).await;
+    fixture.herdr.script_screens(vec![drink_box(1, 1, 1), drink_box(1, 1, 1)]);
+    fixture.write_result_after(1, result_step(16, "A1: Tea"));
+    device
+        .send(json!({"type": "question.answer", "request_id": "q1", "agent_request_id": id, "action": "answer", "answers": [{"selected": ["Tea"]}]}))
+        .await;
+    tokio::time::sleep(Duration::from_millis(40)).await;
+
+    fixture.report("idle");
+
+    let closed = next_message_of_type(&mut observer, "agent_request.closed").await;
+    assert_eq!(closed["outcome"], "answered", "送鍵期間離開 blocked 要等送完才結束，結果才是真的:{closed}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_second_answer_while_the_keys_are_still_being_typed_is_rejected() {
     let fixture = Fixture::start_with(Duration::from_secs(10), Duration::from_millis(150)).await;
     let mut first = fixture.device().await;
