@@ -11,6 +11,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::agent_requests::{Content, Receipt};
+use crate::antigravity_question::StepResult;
 
 /// 輪詢對話紀錄的間隔。
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -37,8 +38,10 @@ enum Found {
 
 /// 等對話紀錄出現這次提問的結果;`sent_answers` 是送出的各題答案(沒有答案的動作傳 `None`)。
 pub(crate) async fn confirm(receipt: Receipt, sent_answers: Option<Vec<(String, String)>>, wait: Duration) -> Confirmation {
-    let Content::Question { questions, .. } = &receipt.content else {
-        return Confirmation::Unconfirmed;
+    let (questions, terminal_call_step) = match &receipt.content {
+        Content::Question { questions, .. } => (questions, None),
+        Content::TerminalQuestion { questions, call_step } => (questions, Some(*call_step)),
+        Content::Permission { .. } => return Confirmation::Unconfirmed,
     };
     let question_texts: Vec<String> = questions.iter().map(|question| question.question.clone()).collect();
     let mut scanner = Scanner {
@@ -46,6 +49,7 @@ pub(crate) async fn confirm(receipt: Receipt, sent_answers: Option<Vec<(String, 
         cursor: receipt.transcript_offset,
         tool_use_id: receipt.tool_use_id,
         question_texts: question_texts.clone(),
+        terminal_call_step,
     };
     let polling = async {
         loop {
@@ -69,7 +73,14 @@ pub(crate) async fn confirm(receipt: Receipt, sent_answers: Option<Vec<(String, 
         (Found::NoAnswers, Some(_)) => Confirmation::Gone,
         (Found::NoAnswers, None) => Confirmation::Adopted,
         (Found::Answers(actual), sent) => {
-            let same = sent.is_some_and(|sent| as_set(&sent) == as_set(&actual));
+            // Antigravity 的多選答案依選項順序列出，與裝置送的順序無關。
+            let same = sent.is_some_and(|sent| {
+                if terminal_call_step.is_some() {
+                    as_parts(&sent) == as_parts(&actual)
+                } else {
+                    as_set(&sent) == as_set(&actual)
+                }
+            });
             if same {
                 Confirmation::Adopted
             } else {
@@ -81,6 +92,18 @@ pub(crate) async fn confirm(receipt: Receipt, sent_answers: Option<Vec<(String, 
 
 fn as_set(answers: &[(String, String)]) -> HashSet<(&str, &str)> {
     answers.iter().map(|(question, answer)| (question.as_str(), answer.as_str())).collect()
+}
+
+/// 每題的答案拆成逗號分隔的各項再排序，比對時不看順序。
+fn as_parts(answers: &[(String, String)]) -> HashSet<(&str, Vec<&str>)> {
+    answers
+        .iter()
+        .map(|(question, answer)| {
+            let mut parts: Vec<&str> = answer.split(", ").collect();
+            parts.sort_unstable();
+            (question.as_str(), parts)
+        })
+        .collect()
 }
 
 /// 依題目順序排列;題目以外的鍵接在後面。
@@ -95,6 +118,8 @@ struct Scanner {
     cursor: u64,
     tool_use_id: Option<String>,
     question_texts: Vec<String>,
+    /// Antigravity 的提問:對話紀錄裡提問那個 step 的序號(結果在下一個 step)。
+    terminal_call_step: Option<i64>,
 }
 
 impl Scanner {
@@ -116,7 +141,26 @@ impl Scanner {
             .find_map(|line| self.result_in(&line))
     }
 
+    /// Antigravity 的結果:提問的下一個 step(`GENERIC`)，內容是 `A<n>: 答案` 或 `User Skipped`。
+    fn terminal_result_in(&self, line: &Value, call_step: i64) -> Option<Found> {
+        if line.get("step_index")?.as_i64()? != call_step + 1 || line.get("type")?.as_str()? != "GENERIC" {
+            return None;
+        }
+        Some(match crate::antigravity_question::parse_result(line.get("content")?.as_str()?)? {
+            StepResult::Skipped => Found::NoAnswers,
+            StepResult::Answers(answers) => Found::Answers(
+                answers
+                    .into_iter()
+                    .filter_map(|(number, answer)| Some((self.question_texts.get(number.checked_sub(1)?)?.clone(), answer)))
+                    .collect(),
+            ),
+        })
+    }
+
     fn result_in(&self, line: &Value) -> Option<Found> {
+        if let Some(call_step) = self.terminal_call_step {
+            return self.terminal_result_in(line, call_step);
+        }
         let blocks = line.pointer("/message/content")?.as_array()?;
         let tool_use_ids: Vec<&str> = blocks
             .iter()

@@ -18,7 +18,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use crate::accepted_requests::{AcceptedRequests, Admission, MAXIMUM_KEY_LENGTH};
 use crate::agent_arguments;
 use crate::agent_observer::{AgentObserver, MAXIMUM_PROMPT_BYTES, MAXIMUM_QUEUED_PROMPTS, QueueFailure};
-use crate::agent_requests::{AgentRequests, AnswerFailure};
+use crate::agent_requests::{AgentRequests, AnswerFailure, Content};
 use crate::antigravity_usage::AntigravityUsage;
 use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
 use crate::claude_usage::ClaudeUsage;
@@ -416,7 +416,15 @@ impl Dispatcher {
                 }
                 let permit = self.in_flight.clone().acquire_owned().await.expect("semaphore 不會關閉");
                 // 在這裡排隊，順位才會跟收到的順序一致。
-                let pane_turn = written_pane(&message).map(|pane_id| self.pane_locks.enqueue(pane_id));
+                let pane_turn = match &message {
+                    // Antigravity 的提問由主機送鍵:整串期間鎖住這個 Pane。
+                    ClientMessage::QuestionAnswer(request) => self
+                        .shared
+                        .agent_requests
+                        .terminal_pane(&request.agent_request_id)
+                        .map(|pane_id| self.pane_locks.enqueue(&pane_id)),
+                    other => written_pane(other).map(|pane_id| self.pane_locks.enqueue(pane_id)),
+                };
                 let shared = self.shared.clone();
                 let device = device.clone();
                 self.tasks.spawn(async move {
@@ -1695,11 +1703,19 @@ impl SharedHandlers {
         }
     }
 
-    /// 裝置回答提問:先交給 hook，再以對話紀錄確認結果(出現結果才算採用);請求已結束、識別碼不認得或是舊的就拒絕。
+    /// 裝置回答提問:Claude 先交給 hook，Antigravity 由主機兩段送鍵;再以對話紀錄確認結果(出現結果才算採用);
+    /// 請求已結束、識別碼不認得或是舊的就拒絕。
     async fn question_answer(&self, request: QuestionAnswer) -> ServerMessage {
         let request_id = Some(request.request_id.clone());
         let mut sent_answers = None;
+        let mut typing = None;
         let answered = self.agent_requests.answer(&request.agent_request_id, |content| {
+            if let Content::TerminalQuestion { questions, .. } = content {
+                let reply = crate::antigravity_question::reply(questions, &request)?;
+                sent_answers = Some(reply.sent_answers).filter(|sent| !sent.is_empty());
+                typing = Some((reply.plan, questions.clone()));
+                return Ok(Value::Null);
+            }
             let reply = crate::question_request::reply(content, &request)?;
             sent_answers = Some(reply.sent_answers).filter(|sent| !sent.is_empty());
             Ok(reply.output)
@@ -1709,6 +1725,18 @@ impl SharedHandlers {
             Err(AnswerFailure::Unknown) => return error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
             Err(AnswerFailure::Invalid(reason)) => return error(request_id, ErrorCode::InvalidMessage, &reason),
         };
+        if let Some((plan, questions)) = typing
+            && let Err(stopped) =
+                crate::antigravity_flow::type_plan(&self.herdr, &self.agent_state, &receipt.pane_id, &receipt.session_id, &plan, &questions).await
+        {
+            return ServerMessage::QuestionAnswerResult(QuestionAnswerResult {
+                request_id: request.request_id,
+                agent_request_id: request.agent_request_id,
+                outcome: QuestionOutcome::Unconfirmed,
+                actual_answers: None,
+                leftover_input: stopped.leftover_input.then_some(true),
+            });
+        }
         let confirmation = crate::question_confirmation::confirm(receipt, sent_answers, self.question_confirmation_wait).await;
         let (outcome, actual_answers) = match confirmation {
             Confirmation::Adopted => (QuestionOutcome::Adopted, None),
@@ -1724,6 +1752,7 @@ impl SharedHandlers {
             agent_request_id: request.agent_request_id,
             outcome,
             actual_answers,
+            leftover_input: None,
         })
     }
 

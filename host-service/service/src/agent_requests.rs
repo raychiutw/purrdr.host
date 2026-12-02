@@ -52,12 +52,16 @@ pub(crate) enum Content {
     Permission { suggestions: Vec<Value> },
     /// Agent 的提問:題目(檢查回答用)與 hook 收到的原始工具輸入(回答時原樣帶回)。
     Question { questions: Vec<AskedQuestion>, input: Value },
+    /// Antigravity 的提問(`ask_question`):沒有 hook，主機依題目送鍵;`call_step` 是對話紀錄裡提問那個 step 的序號。
+    TerminalQuestion { questions: Vec<AskedQuestion>, call_step: i64 },
 }
 
 /// 回答被接受後，要到哪裡確認結果(提問以對話紀錄為準)。
 #[derive(Debug, Clone)]
 pub(crate) struct Receipt {
     pub content: Content,
+    pub pane_id: String,
+    pub session_id: String,
     pub transcript_path: String,
     /// 開啟請求時對話紀錄的長度:之前的內容不算這次的結果。
     pub transcript_offset: u64,
@@ -131,6 +135,20 @@ impl Default for AgentRequests {
 impl AgentRequests {
     /// 開一個請求並通知訂閱者;回傳的 [`Waiting`] 被 drop(hook 行程被結束)就算 Agent 離開。
     pub fn open(&self, seed: Seed) -> io::Result<Waiting> {
+        let (agent_request_id, resolution) = self.register(seed)?;
+        Ok(Waiting {
+            requests: self.clone(),
+            agent_request_id,
+            resolution,
+        })
+    }
+
+    /// 開一個沒有 hook 在等的請求(Antigravity 的提問):結束由對話紀錄、pane 狀態或回答決定。回傳請求識別碼。
+    pub fn open_observed(&self, seed: Seed) -> io::Result<String> {
+        self.register(seed).map(|(agent_request_id, _)| agent_request_id)
+    }
+
+    fn register(&self, seed: Seed) -> io::Result<(String, oneshot::Receiver<Resolution>)> {
         let mut random = [0u8; 16];
         getrandom::fill(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
         let agent_request_id = hex(&random);
@@ -162,11 +180,7 @@ impl AgentRequests {
         });
         let _ = self.changes.send(Change::Opened(request));
         drop(state);
-        Ok(Waiting {
-            requests: self.clone(),
-            agent_request_id,
-            resolution,
-        })
+        Ok((agent_request_id, resolution))
     }
 
     /// 裝置回答:`build` 依請求內容檢查並產生要交給 hook 的 JSON;成功就結束請求(先答先贏)。
@@ -187,10 +201,42 @@ impl AgentRequests {
         });
         Ok(Receipt {
             content: open.content,
+            pane_id: open.request.pane_id,
+            session_id: open.session_id,
             transcript_path: open.transcript_path,
             transcript_offset: open.transcript_offset,
             tool_use_id: open.tool_use_id,
         })
+    }
+
+    /// 這個請求若是主機送鍵的提問(Antigravity)，回它的 pane;其他回 `None`。
+    pub fn terminal_pane(&self, agent_request_id: &str) -> Option<String> {
+        self.lock()
+            .open
+            .iter()
+            .find(|open| open.request.agent_request_id == agent_request_id && matches!(open.content, Content::TerminalQuestion { .. }))
+            .map(|open| open.request.pane_id.clone())
+    }
+
+    /// 這個 pane 已經有主機送鍵的提問在等。
+    pub fn has_terminal_question(&self, pane_id: &str) -> bool {
+        self.lock()
+            .open
+            .iter()
+            .any(|open| open.request.pane_id == pane_id && matches!(open.content, Content::TerminalQuestion { .. }))
+    }
+
+    /// 結束這個 pane 上主機送鍵的提問(pane 不再等回答)。
+    pub fn close_terminal_questions(&self, pane_id: &str, outcome: AgentRequestOutcome) -> usize {
+        self.close_where(
+            |open| open.request.pane_id == pane_id && matches!(open.content, Content::TerminalQuestion { .. }),
+            outcome,
+        )
+    }
+
+    /// 請求還在等。
+    pub fn is_open(&self, agent_request_id: &str) -> bool {
+        self.lock().open.iter().any(|open| open.request.agent_request_id == agent_request_id)
     }
 
     /// 結束一個請求(沒有答案);已經結束就什麼都不做。

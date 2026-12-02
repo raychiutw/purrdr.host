@@ -1,0 +1,762 @@
+//! Antigravity 的提問(raychiutw/purrdr.host#152、ADR-0020 2026-12-02):題目讀對話紀錄、回答由主機兩段送鍵並核對畫面，
+//! 結果以對話紀錄為準。協定與 Claude 的提問(#151)相同，來源與送出方式不同。
+//!
+//! 畫面與對話紀錄的形狀是**手寫的**(Antigravity CLI 1.5.21，依 raychiutw/purrdr.host#126 留言描述)，不是真 TUI 錄製;
+//! 提問框的版面(`Question n/m: 題目`、`> 1. [x] 選項` 的游標與勾選記號)需要在真 Antigravity 上驗證。
+
+mod install_support;
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use purrdr_host_service::agent_observer::ObserverOptions;
+use serde_json::{Value, json};
+use support::{FakeHerdr, TestClient, TestHostService, recorded, start_antigravity_question_service};
+use tempfile::TempDir;
+
+const SESSION: &str = "0b9e6f1c-2d4a-4c8e-9f00-5a1b2c3d4e5f";
+const PANE: &str = "w1:pB";
+const FRUIT: &str = "Which fruits?";
+const DRINK: &str = "Which drink?";
+
+struct Fixture {
+    home: TempDir,
+    herdr: FakeHerdr,
+    service: TestHostService,
+}
+
+fn options() -> ObserverOptions {
+    ObserverOptions {
+        reconnect_initial: Duration::from_millis(20),
+        reconnect_maximum: Duration::from_millis(80),
+        ..ObserverOptions::default()
+    }
+}
+
+/// w1:pB 是 Antigravity(`agy`)，session 是 `SESSION`。
+fn antigravity_snapshot(session: &str, status: &str) -> Value {
+    let mut snapshot = recorded("session.snapshot.ndjson");
+    let agent = snapshot["result"]["snapshot"]["agents"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|agent| agent["pane_id"] == PANE)
+        .unwrap();
+    agent["agent"] = json!("agy");
+    agent["agent_status"] = json!(status);
+    agent["agent_session"] = json!({"source": "herdr:agy", "agent": "agy", "kind": "id", "value": session});
+    snapshot
+}
+
+impl Fixture {
+    async fn start() -> Fixture {
+        Fixture::start_with(Duration::from_secs(10), Duration::ZERO).await
+    }
+
+    async fn start_with(confirmation_wait: Duration, screen_delay: Duration) -> Fixture {
+        let home = tempfile::tempdir().unwrap();
+        let herdr = FakeHerdr::start_delayed(vec![
+            ("ping", recorded("ping.ndjson"), Duration::ZERO),
+            ("session.snapshot", antigravity_snapshot(SESSION, "blocked"), Duration::ZERO),
+            ("events.subscribe", recorded("events.subscribe.started.ndjson"), Duration::ZERO),
+            ("pane.send_keys", json!({"result": {"type": "ok"}}), Duration::ZERO),
+            ("pane.send_text", json!({"result": {"type": "ok"}}), Duration::ZERO),
+            (
+                "pane.read",
+                json!({"result": {"type": "pane_read", "read": {"text": "", "truncated": false}}}),
+                screen_delay,
+            ),
+        ])
+        .await;
+        let service = start_antigravity_question_service(herdr.socket.clone(), home.path().to_owned(), options(), confirmation_wait).await;
+        herdr
+            .wait_until(|herdr| herdr.open_subscriptions() == 1 && herdr.methods().iter().any(|method| method == "session.snapshot"))
+            .await;
+        Fixture { home, herdr, service }
+    }
+
+    fn transcript_path(&self) -> PathBuf {
+        [".gemini", "antigravity-cli", "brain", SESSION, ".system_generated", "logs", "transcript.jsonl"]
+            .iter()
+            .fold(self.home.path().to_owned(), |path, component| path.join(component))
+    }
+
+    fn append(&self, line: &Value) {
+        append_line(&self.transcript_path(), line);
+    }
+
+    fn report(&self, status: &str) {
+        self.herdr
+            .push_event(json!({"event": "pane.agent_status_changed", "data": {"agent": "agy", "agent_status": status, "pane_id": PANE, "workspace_id": "w1"}}));
+    }
+
+    async fn device(&self) -> TestClient {
+        let mut client = TestClient::connect(&self.service).await;
+        client
+            .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.56.0"}))
+            .await;
+        let reply = client
+            .request(json!({"type": "agent_requests.subscribe", "request_id": "s1", "stream_id": "requests-1", "kinds": ["question"]}))
+            .await;
+        assert_eq!(reply["type"], "agent_requests.subscribe.result", "{reply}");
+        client
+    }
+
+    /// 對話紀錄裡有一個沒回答的 `ask_question`，pane 變成 blocked，等裝置收到請求。
+    async fn asked(&self, device: &mut TestClient, questions: &Value) -> String {
+        self.append(&user_input(13));
+        self.append(&ask_step(15, questions));
+        self.report("blocked");
+        let opened = next_message_of_type(device, "agent_request.opened").await;
+        opened["agent_request"]["agent_request_id"].as_str().unwrap().to_owned()
+    }
+
+    fn send_calls(&self) -> Vec<Value> {
+        self.herdr
+            .requests()
+            .into_iter()
+            .filter(|request| matches!(request["method"].as_str(), Some("pane.send_keys" | "pane.send_text")))
+            .map(|request| {
+                let params = &request["params"];
+                match request["method"].as_str() {
+                    Some("pane.send_keys") => json!({"keys": params["keys"]}),
+                    _ => json!({"text": params["text"]}),
+                }
+            })
+            .collect()
+    }
+
+    /// 等第 `count` 批送鍵出去後，扮演 Antigravity 寫結果。
+    fn write_result_after(&self, count: usize, step: Value) {
+        let herdr_requests = self.herdr_handle();
+        let path = self.transcript_path();
+        tokio::spawn(async move {
+            while herdr_requests.send_count() < count {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            append_line(&path, &step);
+        });
+    }
+
+    fn herdr_handle(&self) -> SendCounter {
+        SendCounter {
+            socket: self.herdr.requests_source(),
+        }
+    }
+}
+
+struct SendCounter {
+    socket: Box<dyn Fn() -> Vec<Value> + Send + Sync>,
+}
+
+impl SendCounter {
+    fn send_count(&self) -> usize {
+        (self.socket)()
+            .iter()
+            .filter(|request| matches!(request["method"].as_str(), Some("pane.send_keys" | "pane.send_text")))
+            .count()
+    }
+}
+
+fn append_line(path: &Path, line: &Value) {
+    use std::io::Write;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+    writeln!(file, "{line}").unwrap();
+}
+
+async fn next_message_of_type(client: &mut TestClient, wanted: &str) -> Value {
+    loop {
+        let message = client.receive_within(Duration::from_secs(15)).await;
+        if message["type"] == wanted {
+            return message;
+        }
+    }
+}
+
+async fn reply_to(client: &mut TestClient, request_id: &str, message: Value) -> Value {
+    client.send(message).await;
+    loop {
+        let reply = client.receive_within(Duration::from_secs(20)).await;
+        if reply["request_id"] == request_id {
+            return reply;
+        }
+    }
+}
+
+async fn answer(client: &mut TestClient, agent_request_id: &str, answers: Value) -> Value {
+    reply_to(
+        client,
+        "q1",
+        json!({"type": "question.answer", "request_id": "q1", "agent_request_id": agent_request_id, "action": "answer", "answers": answers}),
+    )
+    .await
+}
+
+// MARK: - 手寫的對話紀錄與畫面
+
+fn user_input(step_index: i64) -> Value {
+    json!({"step_index": step_index, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-02T08:00:00Z",
+        "content": "<USER_REQUEST>\nAsk me some questions.\n</USER_REQUEST>"})
+}
+
+/// `PLANNER_RESPONSE` 帶一個 `ask_question`:`args.questions` 是 JSON 文字(與 agent-transcript-cases.json 的真實紀錄相同)。
+fn ask_step(step_index: i64, questions: &Value) -> Value {
+    json!({"step_index": step_index, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-02T08:00:01Z",
+        "model": "gemini-4-neon-low", "tool_calls": [{"name": "ask_question", "args": {"questions": questions.to_string()}}]})
+}
+
+/// 結果 step(`GENERIC`):`A<n>: <答案>` 一題一行;跳過是 `User Skipped`。
+fn result_step(step_index: i64, body: &str) -> Value {
+    json!({"step_index": step_index, "source": "MODEL", "type": "GENERIC", "status": "DONE", "created_at": "2026-12-02T08:00:09Z",
+        "content": format!("Created At: 2026-12-02T16:00:01+08:00\nCompleted At: 2026-12-02T16:00:09+08:00\n{body}")})
+}
+
+fn fruit_and_drink() -> Value {
+    json!([
+        {"is_multi_select": true, "options": ["Apple", "Banana", "Cherry"], "question": FRUIT},
+        {"is_multi_select": false, "options": ["Tea", "Coffee"], "question": DRINK},
+    ])
+}
+
+fn one_drink() -> Value {
+    json!([{"is_multi_select": false, "options": ["Tea", "Coffee", "Water"], "question": DRINK}])
+}
+
+fn one_fruit() -> Value {
+    json!([{"is_multi_select": true, "options": ["Apple", "Banana", "Cherry"], "question": FRUIT}])
+}
+
+/// 提問框畫面:前面是對話裡的題目回顯(不能拿它當提問框)。
+#[allow(clippy::too_many_arguments)]
+fn question_box(index: usize, total: usize, question: &str, labels: &[&str], checked: &[usize], cursor: usize, multi: bool, input: &str) -> String {
+    let mut screen = format!("▸ Use ask_question to ask me: {question}\n\n Question {index}/{total}: {question}\n\n");
+    for (position, label) in labels.iter().enumerate() {
+        let number = position + 1;
+        let marker = if cursor == number { ">" } else { " " };
+        let check = if multi { if checked.contains(&number) { "[x] " } else { "[ ] " } } else { "" };
+        screen.push_str(&format!(" {marker} {number}. {check}{label}\n"));
+    }
+    let write_in = labels.len() + 1;
+    let marker = if cursor == write_in { ">" } else { " " };
+    screen.push_str(&format!(" {marker} {write_in}. Write-in...\n"));
+    if !input.is_empty() {
+        screen.push_str(&format!("\n │ {input} │\n"));
+    }
+    screen
+}
+
+fn fruit_box(index: usize, total: usize, checked: &[usize], input: &str) -> String {
+    question_box(index, total, FRUIT, &["Apple", "Banana", "Cherry"], checked, 1, true, input)
+}
+
+fn drink_box(index: usize, total: usize, cursor: usize) -> String {
+    question_box(index, total, DRINK, &["Tea", "Coffee"], &[], cursor, false, "")
+}
+
+fn keys(names: &[&str]) -> Value {
+    json!({"keys": names})
+}
+
+// MARK: - 發現提問
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blocked_antigravity_pane_with_an_unanswered_ask_question_reaches_the_device() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+
+    fixture.append(&user_input(13));
+    fixture.append(&ask_step(15, &fruit_and_drink()));
+    fixture.report("blocked");
+
+    let opened = next_message_of_type(&mut device, "agent_request.opened").await;
+    let request = &opened["agent_request"];
+    assert_eq!(request["kind"], "question");
+    assert_eq!(request["pane_id"], PANE);
+    assert_eq!(request["session_id"], SESSION);
+    let questions = request["question"]["questions"].as_array().unwrap();
+    assert_eq!(questions.len(), 2);
+    assert_eq!(questions[0]["question"], FRUIT);
+    assert_eq!(questions[0]["multi_select"], true);
+    assert_eq!(
+        questions[0]["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|option| option["label"].clone())
+            .collect::<Vec<_>>(),
+        ["Apple", "Banana", "Cherry"]
+    );
+    assert_eq!(questions[1]["multi_select"], false);
+    assert_eq!(request["question"]["discuss_available"], false, "Antigravity 沒有「先討論」");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blocked_pane_without_an_unanswered_ask_question_opens_nothing() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+
+    // 權限提示:最後一個 step 是別的工具呼叫，不是提問。
+    fixture.append(&user_input(13));
+    fixture.append(
+        &json!({"step_index": 15, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-02T08:00:01Z",
+        "tool_calls": [{"name": "run_command", "args": {"CommandLine": "rm -rf build"}}]}),
+    );
+    fixture.report("blocked");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+
+    let reply = device
+        .request(json!({"type": "agent_requests.subscribe", "request_id": "s2", "stream_id": "requests-2", "kinds": ["question"]}))
+        .await;
+    assert_eq!(reply["pending"], json!([]), "{reply}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_that_was_already_answered_in_the_transcript_opens_nothing() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+
+    fixture.append(&ask_step(15, &one_drink()));
+    fixture.append(&result_step(16, "A1: Tea"));
+    fixture.report("blocked");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+
+    let reply = device
+        .request(json!({"type": "agent_requests.subscribe", "request_id": "s2", "stream_id": "requests-2", "kinds": ["question"]}))
+        .await;
+    assert_eq!(reply["pending"], json!([]), "{reply}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_with_more_than_nine_options_is_not_offered() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let twelve: Vec<String> = (1..=12).map(|number| format!("Option {number}")).collect();
+
+    fixture.append(&ask_step(15, &json!([{"is_multi_select": false, "options": twelve, "question": "Pick one?"}])));
+    fixture.report("blocked");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+
+    let reply = device
+        .request(json!({"type": "agent_requests.subscribe", "request_id": "s2", "stream_id": "requests-2", "kinds": ["question"]}))
+        .await;
+    assert_eq!(reply["pending"], json!([]), "數字鍵超過 9 個選項無效，維持到終端機回答:{reply}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn answering_on_the_terminal_closes_the_request() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = fixture.asked(&mut device, &one_drink()).await;
+
+    fixture.append(&result_step(16, "A1: Coffee"));
+
+    let closed = next_message_of_type(&mut device, "agent_request.closed").await;
+    assert_eq!(closed["agent_request_id"], id);
+    assert_eq!(closed["outcome"], "answered_on_terminal");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_request_is_gone_when_the_pane_stops_waiting_without_a_result() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = fixture.asked(&mut device, &one_drink()).await;
+
+    fixture.report("idle");
+
+    let closed = next_message_of_type(&mut device, "agent_request.closed").await;
+    assert_eq!(closed["agent_request_id"], id);
+    assert_eq!(closed["outcome"], "gone");
+}
+
+// MARK: - 兩段送鍵
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_questions_are_typed_per_question_and_the_final_enter_comes_last_after_checking_the_screen() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = fixture.asked(&mut device, &fruit_and_drink()).await;
+    fixture.herdr.script_screens(vec![
+        fruit_box(1, 2, &[], ""),
+        fruit_box(1, 2, &[1, 3], ""),
+        drink_box(2, 2, 1),
+        drink_box(2, 2, 2),
+        drink_box(2, 2, 2),
+    ]);
+    fixture.write_result_after(4, result_step(16, "A1: Apple, Cherry\nA2: Coffee"));
+
+    let result = answer(&mut device, &id, json!([{"selected": ["Apple", "Cherry"]}, {"selected": ["Coffee"]}])).await;
+
+    assert_eq!(result["type"], "question.answer.result", "{result}");
+    assert_eq!(result["outcome"], "adopted");
+    assert_eq!(
+        fixture.send_calls(),
+        [keys(&["1", "3"]), keys(&["enter"]), keys(&["down"]), keys(&["enter"])],
+        "最後一題單選不送數字鍵(數字鍵本身會送出)，用方向鍵選定、核對後才送 Enter"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_single_question_single_select_never_sends_a_digit_and_enter_is_the_last_key() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = fixture.asked(&mut device, &one_drink()).await;
+    let drink = |cursor| question_box(1, 1, DRINK, &["Tea", "Coffee", "Water"], &[], cursor, false, "");
+    fixture.herdr.script_screens(vec![drink(1), drink(3), drink(3)]);
+    fixture.write_result_after(2, result_step(16, "A1: Water"));
+
+    let result = answer(&mut device, &id, json!([{"selected": ["Water"]}])).await;
+
+    assert_eq!(result["outcome"], "adopted", "{result}");
+    assert_eq!(fixture.send_calls(), [keys(&["down", "down"]), keys(&["enter"])]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn choosing_the_first_option_of_a_single_question_only_sends_enter() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = fixture.asked(&mut device, &one_drink()).await;
+    let drink = |cursor| question_box(1, 1, DRINK, &["Tea", "Coffee", "Water"], &[], cursor, false, "");
+    fixture.herdr.script_screens(vec![drink(1), drink(1)]);
+    fixture.write_result_after(1, result_step(16, "A1: Tea"));
+
+    let result = answer(&mut device, &id, json!([{"selected": ["Tea"]}])).await;
+
+    assert_eq!(result["outcome"], "adopted", "{result}");
+    assert_eq!(fixture.send_calls(), [keys(&["enter"])]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_custom_text_goes_in_through_the_write_in_option_before_the_final_enter() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = fixture.asked(&mut device, &one_fruit()).await;
+    fixture.herdr.script_screens(vec![
+        fruit_box(1, 1, &[], ""),
+        fruit_box(1, 1, &[1], ""),
+        fruit_box(1, 1, &[1], "dragon fruit 火龍果"),
+        fruit_box(1, 1, &[1], "dragon fruit 火龍果"),
+    ]);
+    fixture.write_result_after(3, result_step(16, "A1: Apple, dragon fruit 火龍果"));
+
+    let result = answer(&mut device, &id, json!([{"selected": ["Apple"], "text": "dragon fruit 火龍果"}])).await;
+
+    assert_eq!(result["outcome"], "adopted", "{result}");
+    assert_eq!(
+        fixture.send_calls(),
+        [keys(&["1", "4"]), json!({"text": "dragon fruit 火龍果"}), keys(&["enter"])],
+        "Write-in 是最後一個選項的序號"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_narrow_screen_that_wraps_the_question_still_matches() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = fixture.asked(&mut device, &one_fruit()).await;
+    let wrap = |screen: String| screen.replace(&format!("Question 1/1: {FRUIT}"), "Question 1/1: Which\n fruits?");
+    fixture.herdr.script_screens(vec![
+        wrap(fruit_box(1, 1, &[], "")),
+        wrap(fruit_box(1, 1, &[2], "")),
+        wrap(fruit_box(1, 1, &[2], "")),
+    ]);
+    fixture.write_result_after(2, result_step(16, "A1: Banana"));
+
+    let result = answer(&mut device, &id, json!([{"selected": ["Banana"]}])).await;
+
+    assert_eq!(result["outcome"], "adopted", "{result}");
+}
+
+// MARK: - 對不上就停手
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_screen_that_is_not_the_question_box_sends_nothing() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = fixture.asked(&mut device, &one_drink()).await;
+    // 只有對話裡的題目回顯，提問框還沒畫出來。
+    fixture
+        .herdr
+        .script_screens(vec![format!("▸ Use ask_question to ask me: {DRINK}\n\n(thinking...)\n")]);
+
+    let result = answer(&mut device, &id, json!([{"selected": ["Tea"]}])).await;
+
+    assert_eq!(result["outcome"], "unconfirmed", "{result}");
+    assert!(result.get("leftover_input").is_none(), "還沒送任何鍵:{result}");
+    assert_eq!(fixture.send_calls(), Vec::<Value>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_screen_asking_a_different_question_sends_nothing() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = fixture.asked(&mut device, &fruit_and_drink()).await;
+    fixture.herdr.script_screens(vec![question_box(
+        1,
+        2,
+        "Another question entirely?",
+        &["Apple", "Banana", "Cherry"],
+        &[],
+        1,
+        true,
+        "",
+    )]);
+
+    let result = answer(&mut device, &id, json!([{"selected": ["Apple"]}, {"selected": ["Tea"]}])).await;
+
+    assert_eq!(result["outcome"], "unconfirmed", "{result}");
+    assert_eq!(fixture.send_calls(), Vec::<Value>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn options_that_someone_already_ticked_stop_before_sending() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = fixture.asked(&mut device, &one_fruit()).await;
+    fixture.herdr.script_screens(vec![fruit_box(1, 1, &[1], "")]);
+
+    let result = answer(&mut device, &id, json!([{"selected": ["Cherry"]}])).await;
+
+    assert_eq!(result["outcome"], "unconfirmed", "{result}");
+    assert_eq!(fixture.send_calls(), Vec::<Value>::new(), "已被勾過 Apple，再送 1 3 會把勾選反過來");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_screen_that_no_longer_matches_after_the_selection_stops_without_enter_and_reports_leftover_keys() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = fixture.asked(&mut device, &fruit_and_drink()).await;
+    // 送出選擇鍵後，題目已被人在電腦上答掉:畫面回到下一題。
+    fixture.herdr.script_screens(vec![fruit_box(1, 2, &[], ""), drink_box(2, 2, 1)]);
+
+    let result = answer(&mut device, &id, json!([{"selected": ["Apple", "Cherry"]}, {"selected": ["Tea"]}])).await;
+
+    assert_eq!(result["outcome"], "unconfirmed", "{result}");
+    assert_eq!(result["leftover_input"], true, "沒有 Enter 的殘鍵留在輸入框，請使用者到終端機確認:{result}");
+    assert_eq!(fixture.send_calls(), [keys(&["1", "3"])], "不重送、不送 Enter");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn when_the_agent_session_changed_nothing_is_sent() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = fixture.asked(&mut device, &one_drink()).await;
+    fixture.herdr.script_screens(vec![drink_box(1, 1, 1)]);
+    fixture
+        .herdr
+        .set_reply("session.snapshot", antigravity_snapshot("11111111-1111-1111-1111-111111111111", "blocked"));
+
+    let result = answer(&mut device, &id, json!([{"selected": ["Tea"]}])).await;
+
+    assert_eq!(result["outcome"], "unconfirmed", "{result}");
+    assert_eq!(fixture.send_calls(), Vec::<Value>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_result_in_the_transcript_the_outcome_is_unconfirmed_and_nothing_is_resent() {
+    let fixture = Fixture::start_with(Duration::from_millis(400), Duration::ZERO).await;
+    let mut device = fixture.device().await;
+    let id = fixture.asked(&mut device, &one_drink()).await;
+    fixture.herdr.script_screens(vec![drink_box(1, 1, 1), drink_box(1, 1, 1)]);
+
+    let result = answer(&mut device, &id, json!([{"selected": ["Tea"]}])).await;
+
+    assert_eq!(result["outcome"], "unconfirmed", "{result}");
+    assert!(result.get("leftover_input").is_none(), "Enter 已送出，不是殘字:{result}");
+    assert_eq!(fixture.send_calls(), [keys(&["enter"])]);
+}
+
+// MARK: - 結果以對話紀錄為準
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_different_answer_in_the_transcript_is_reported_as_answered_elsewhere() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = fixture.asked(&mut device, &one_drink()).await;
+    fixture.herdr.script_screens(vec![drink_box(1, 1, 1), drink_box(1, 1, 1)]);
+    fixture.write_result_after(1, result_step(16, "A1: Coffee"));
+
+    let result = answer(&mut device, &id, json!([{"selected": ["Tea"]}])).await;
+
+    assert_eq!(result["outcome"], "answered_elsewhere", "{result}");
+    assert_eq!(result["actual_answers"], json!([{"question": DRINK, "answer": "Coffee"}]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skipped_result_after_sending_an_answer_means_the_question_was_gone() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = fixture.asked(&mut device, &one_drink()).await;
+    fixture.herdr.script_screens(vec![drink_box(1, 1, 1), drink_box(1, 1, 1)]);
+    fixture.write_result_after(1, result_step(16, "User Skipped"));
+
+    let result = answer(&mut device, &id, json!([{"selected": ["Tea"]}])).await;
+
+    assert_eq!(result["outcome"], "gone", "{result}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn skipping_sends_escape_and_is_adopted_when_the_transcript_says_user_skipped() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = fixture.asked(&mut device, &fruit_and_drink()).await;
+    fixture.herdr.script_screens(vec![fruit_box(1, 2, &[], ""), fruit_box(1, 2, &[], "")]);
+    fixture.write_result_after(1, result_step(16, "User Skipped"));
+
+    let result = reply_to(
+        &mut device,
+        "q2",
+        json!({"type": "question.answer", "request_id": "q2", "agent_request_id": id, "action": "cancel", "answers": []}),
+    )
+    .await;
+
+    assert_eq!(result["outcome"], "adopted", "{result}");
+    assert_eq!(fixture.send_calls(), [keys(&["esc"])]);
+}
+
+// MARK: - 回答不合格
+
+#[tokio::test(flavor = "multi_thread")]
+async fn discussing_first_is_not_available_for_antigravity_and_the_request_keeps_waiting() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = fixture.asked(&mut device, &one_drink()).await;
+
+    let rejected = reply_to(
+        &mut device,
+        "q3",
+        json!({"type": "question.answer", "request_id": "q3", "agent_request_id": id, "action": "discuss", "answers": []}),
+    )
+    .await;
+
+    assert_eq!(rejected["type"], "error", "{rejected}");
+    assert_eq!(rejected["code"], "invalid_message");
+    fixture.herdr.script_screens(vec![drink_box(1, 1, 1), drink_box(1, 1, 1)]);
+    fixture.write_result_after(1, result_step(16, "A1: Tea"));
+    assert_eq!(answer(&mut device, &id, json!([{"selected": ["Tea"]}])).await["outcome"], "adopted");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_with_a_missing_question_or_text_for_a_nine_option_question_is_rejected() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let nine: Vec<String> = (1..=9).map(|number| format!("Option {number}")).collect();
+    let id = fixture
+        .asked(
+            &mut device,
+            &json!([{"is_multi_select": false, "options": nine, "question": "Pick?"}, {"is_multi_select": false, "options": ["Yes", "No"], "question": "Sure?"}]),
+        )
+        .await;
+
+    let missing = answer(&mut device, &id, json!([{"selected": ["Option 1"]}])).await;
+    assert_eq!(missing["code"], "invalid_message", "{missing}");
+    let unreachable_write_in = answer(&mut device, &id, json!([{"text": "mine"}, {"selected": ["Yes"]}])).await;
+    assert_eq!(
+        unreachable_write_in["code"], "invalid_message",
+        "九個選項時 Write-in 是第 10 個，數字鍵送不出去:{unreachable_write_in}"
+    );
+    assert_eq!(fixture.send_calls(), Vec::<Value>::new());
+}
+
+// MARK: - Pane 寫入鎖
+
+#[tokio::test(flavor = "multi_thread")]
+async fn other_writes_to_the_pane_wait_until_the_whole_answer_is_done() {
+    let fixture = Fixture::start_with(Duration::from_secs(10), Duration::from_millis(120)).await;
+    let mut device = fixture.device().await;
+    let id = fixture.asked(&mut device, &fruit_and_drink()).await;
+    fixture.herdr.script_screens(vec![
+        fruit_box(1, 2, &[], ""),
+        fruit_box(1, 2, &[1, 3], ""),
+        drink_box(2, 2, 1),
+        drink_box(2, 2, 2),
+        drink_box(2, 2, 2),
+    ]);
+    fixture.write_result_after(4, result_step(16, "A1: Apple, Cherry\nA2: Coffee"));
+    let mut other = TestClient::connect(&fixture.service).await;
+    other
+        .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.56.0"}))
+        .await;
+
+    device
+        .send(
+            json!({"type": "question.answer", "request_id": "q1", "agent_request_id": id, "action": "answer",
+            "answers": [{"selected": ["Apple", "Cherry"]}, {"selected": ["Coffee"]}]}),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let intruder = other
+        .request(json!({"type": "pane.send_keys", "request_id": "x1", "pane_id": PANE, "keys": ["x"]}))
+        .await;
+    assert_eq!(intruder["type"], "pane.send_keys.result", "{intruder}");
+
+    let calls = fixture.send_calls();
+    assert_eq!(calls.last().unwrap(), &keys(&["x"]), "別人的寫入排在整串之後:{calls:?}");
+    assert_eq!(&calls[..4], [keys(&["1", "3"]), keys(&["enter"]), keys(&["down"]), keys(&["enter"])]);
+}
+
+// MARK: - 核對選擇結果(mutation 後補)
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ticks_in_a_different_order_than_the_transcript_lists_them_are_still_adopted() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = fixture.asked(&mut device, &one_fruit()).await;
+    fixture
+        .herdr
+        .script_screens(vec![fruit_box(1, 1, &[], ""), fruit_box(1, 1, &[1, 3], ""), fruit_box(1, 1, &[1, 3], "")]);
+    fixture.write_result_after(2, result_step(16, "A1: Apple, Cherry"));
+
+    let result = answer(&mut device, &id, json!([{"selected": ["Cherry", "Apple"]}])).await;
+
+    assert_eq!(result["outcome"], "adopted", "多選答案依選項順序列出，與送出順序無關:{result}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn other_options_ticked_than_asked_for_stop_before_enter() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = fixture.asked(&mut device, &one_fruit()).await;
+    fixture.herdr.script_screens(vec![fruit_box(1, 1, &[], ""), fruit_box(1, 1, &[1, 2], "")]);
+
+    let result = answer(&mut device, &id, json!([{"selected": ["Apple", "Cherry"]}])).await;
+
+    assert_eq!(result["outcome"], "unconfirmed", "{result}");
+    assert_eq!(result["leftover_input"], true);
+    assert_eq!(fixture.send_calls(), [keys(&["1", "3"])], "勾的不是要的選項，不送 Enter");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cursor_on_the_wrong_option_stops_before_enter() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = fixture.asked(&mut device, &one_drink()).await;
+    let drink = |cursor| question_box(1, 1, DRINK, &["Tea", "Coffee", "Water"], &[], cursor, false, "");
+    fixture.herdr.script_screens(vec![drink(1), drink(2)]);
+
+    let result = answer(&mut device, &id, json!([{"selected": ["Water"]}])).await;
+
+    assert_eq!(result["outcome"], "unconfirmed", "{result}");
+    assert_eq!(fixture.send_calls(), [keys(&["down", "down"])], "游標停在 Coffee，不送 Enter");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_custom_text_that_never_shows_up_on_screen_stops_before_enter() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = fixture.asked(&mut device, &one_fruit()).await;
+    fixture
+        .herdr
+        .script_screens(vec![fruit_box(1, 1, &[], ""), fruit_box(1, 1, &[1], ""), fruit_box(1, 1, &[1], "")]);
+
+    let result = answer(&mut device, &id, json!([{"selected": ["Apple"], "text": "dragon fruit"}])).await;
+
+    assert_eq!(result["outcome"], "unconfirmed", "{result}");
+    assert_eq!(result["leftover_input"], true);
+    assert_eq!(
+        fixture.send_calls(),
+        [keys(&["1", "4"]), json!({"text": "dragon fruit"})],
+        "文字沒出現在畫面上，不送 Enter"
+    );
+}

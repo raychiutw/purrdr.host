@@ -11,6 +11,8 @@ mod agent_kind;
 pub mod agent_observer;
 mod agent_push;
 pub mod agent_requests;
+mod antigravity_flow;
+mod antigravity_question;
 pub mod antigravity_statusline;
 pub mod antigravity_transcript;
 pub mod antigravity_usage;
@@ -296,8 +298,10 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         ))
     });
     let plan_usage = plan_usage::PlanUsage::new(config.claude_cli, config.codex_cli.clone(), config.transcripts.home.clone());
+    let agent_requests = agent_requests::AgentRequests::default();
     let observer = config.observer.map(|options| {
         let observer = agent_observer::AgentObserver::load(&config.state_directory);
+        let antigravity_questions = antigravity_flow::AntigravityQuestions::new(agent_state.clone(), agent_requests.clone(), config.transcripts.clone());
         let task = agent_observer::spawn(
             agent_state.clone(),
             observer.clone(),
@@ -305,6 +309,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
             config.transcripts.home.clone(),
             direct,
             plan_usage.clone(),
+            antigravity_questions,
         );
         (observer, task)
     });
@@ -354,7 +359,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
             .inspect_err(|error| log.record(&format!("hook token was not saved: {error}")))
             .ok(),
         hook_events: hook_events::HookEvents::default(),
-        agent_requests: agent_requests::AgentRequests::default(),
+        agent_requests,
         approval_wait: config.approval_wait,
         question_confirmation_wait: config.question_confirmation_wait,
         revocations: tokio::sync::broadcast::channel(REVOCATION_CHANNEL_CAPACITY).0,
