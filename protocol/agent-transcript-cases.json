@@ -3522,6 +3522,14 @@
           "date": "2026-10-14T11:00:00.000Z"
         }
       ]
+    },
+    {
+      "name": "Codex(#153):<turn_aborted> 中斷標記是 harness 文字，隱藏",
+      "agent": "codex",
+      "lines": [
+        "{\"timestamp\":\"2026-12-02T05:00:00.000Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"<turn_aborted>\\nThe user interrupted the previous turn on purpose.\\n</turn_aborted>\"}]}}"
+      ],
+      "messages": []
     }
   ]
 }

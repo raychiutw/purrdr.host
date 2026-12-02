@@ -2,6 +2,10 @@
 
 主機服務每個版本的更新內容。發行時 Release 頁面會帶上對應版本這一段;發新版前先在最上面加一段 `## <版本>`。
 
+## 未發行
+
+- 對話：停止 Agent 後的「[Request interrupted by user]」不再顯示成你打的字，改成「已中斷」系統註記;Claude 的 `No response requested.` 不再顯示，API 錯誤（例如用量上限）改成系統註記而不是 Agent 的回覆。
+
 ## 0.19.0
 
 - 沒有 Tailscale 也能安裝：`purrdr install --no-tailscale`(或環境變數 `PURRDR_TAILSCALE=0`)略過 `tailscale serve`,只用 SSH 連線。
