@@ -10,6 +10,7 @@ mod agent_arguments;
 mod agent_kind;
 pub mod agent_observer;
 mod agent_push;
+pub mod antigravity_hook;
 pub mod antigravity_statusline;
 pub mod antigravity_transcript;
 pub mod antigravity_usage;
