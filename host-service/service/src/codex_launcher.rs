@@ -422,7 +422,8 @@ fn reply(
     }
 }
 
-#[cfg(test)]
+// Windows 不支援安裝(回 Unsupported),回滾只在 Unix 有意義。
+#[cfg(all(test, unix))]
 mod tests {
     use serde_json::json;
 
