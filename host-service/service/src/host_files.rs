@@ -610,7 +610,7 @@ pub(crate) fn resolve(path: &Path) -> Option<PathBuf> {
 }
 
 /// 版本：內容的 SHA-256(十六進位)。
-fn version_of(contents: &[u8]) -> String {
+pub(crate) fn version_of(contents: &[u8]) -> String {
     hex(&Sha256::digest(contents))
 }
 

@@ -865,3 +865,17 @@ fn uninstall_restores_the_claude_hooks_that_point_at_the_installed_executable() 
     assert_eq!(std::fs::read_to_string(&settings).unwrap(), original);
     assert!(!host.home.0.join(".purrdr/claude-hooks").exists());
 }
+
+#[test]
+fn uninstall_removes_the_theme_reference_folder() {
+    let host = TestHost::new(InstallPlatform::Linux);
+    let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
+    installer.install(&host.options(PORT), |_| true).unwrap();
+    std::fs::create_dir_all(host.home.0.join(".purrdr/theme")).unwrap();
+    std::fs::write(host.home.0.join(".purrdr/theme/README.md"), "# Purrdr host theme\n").unwrap();
+
+    let uninstalled = installer.uninstall().unwrap();
+
+    assert!(uninstalled.warnings.is_empty(), "{:?}", uninstalled.warnings);
+    assert!(!host.home.0.join(".purrdr/theme").exists());
+}

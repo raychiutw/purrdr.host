@@ -64,6 +64,7 @@ pub const UNAUTHORIZED_CLOSE_CODE: u16 = 4401;
 /// `welcome.features`:支援 Agent 請求(權限請求經 hook 送到裝置)。
 const FEATURE_AGENT_REQUESTS: &str = "agent_requests";
 const FEATURE_AGENT_QUESTIONS: &str = "agent_questions";
+const FEATURE_HERDR_THEME: &str = "herdr_theme";
 
 /// 主機服務內部錯誤的 close code(RFC 6455)。
 const INTERNAL_ERROR_CLOSE_CODE: u16 = 1011;
@@ -822,6 +823,10 @@ impl SharedHandlers {
             }
             message @ (ClientMessage::ClaudeHooksStatus(_) | ClientMessage::ClaudeHooksInstall(_) | ClientMessage::ClaudeHooksRemove(_)) => {
                 crate::claude_hooks::ClaudeHooks::new(&self.transcript_environment).handle(message).await
+            }
+            ClientMessage::HerdrThemeRead(request) => crate::herdr_theme::handle_read(&self.transcript_environment, request),
+            message @ (ClientMessage::ThemeReferenceStatus(_) | ClientMessage::ThemeReferenceInstall(_) | ClientMessage::ThemeReferenceRemove(_)) => {
+                crate::herdr_theme::ThemeReference::new(&self.transcript_environment).handle(message)
             }
             ClientMessage::PushTest(request) => {
                 push_test_reply(request.request_id, self.push.send_test(&request.device_id, request.host_name.as_deref()).await)
@@ -1801,7 +1806,11 @@ impl SharedHandlers {
             home_directory: self.files.home.as_ref().map(|home| home.to_string_lossy().into_owned()),
             host_id: self.host_id.clone(),
             journal_id: self.journal.as_ref().and_then(|journal| journal.journal_id()),
-            features: Some(vec![FEATURE_AGENT_REQUESTS.to_owned(), FEATURE_AGENT_QUESTIONS.to_owned()]),
+            features: Some(vec![
+                FEATURE_AGENT_REQUESTS.to_owned(),
+                FEATURE_AGENT_QUESTIONS.to_owned(),
+                FEATURE_HERDR_THEME.to_owned(),
+            ]),
         })
     }
 

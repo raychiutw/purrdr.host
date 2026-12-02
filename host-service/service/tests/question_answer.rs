@@ -267,7 +267,7 @@ async fn welcome_declares_the_question_feature_beside_agent_requests() {
 
     let welcome = handshake(&mut client).await;
 
-    assert_eq!(welcome["features"], json!(["agent_requests", "agent_questions"]));
+    assert_eq!(welcome["features"], json!(["agent_requests", "agent_questions", "herdr_theme"]));
 }
 
 #[tokio::test(flavor = "multi_thread")]

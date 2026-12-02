@@ -39,6 +39,7 @@ pub mod herdr_cli;
 pub mod herdr_client;
 pub mod herdr_socket;
 mod herdr_state;
+pub(crate) mod herdr_theme;
 mod hook_events;
 pub mod host_bridge;
 pub mod host_files;

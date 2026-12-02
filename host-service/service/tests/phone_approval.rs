@@ -210,7 +210,7 @@ async fn welcome_declares_the_agent_requests_feature() {
     let welcome = handshake(&mut client).await;
 
     assert_eq!(welcome["type"], "welcome");
-    assert_eq!(welcome["features"], json!(["agent_requests", "agent_questions"]));
+    assert_eq!(welcome["features"], json!(["agent_requests", "agent_questions", "herdr_theme"]));
 }
 
 // MARK: - 請求送到裝置、回答送回 hook

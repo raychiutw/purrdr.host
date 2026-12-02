@@ -35,17 +35,27 @@ pub(super) enum Outcome {
 /// herdr 讀的 config.toml:`HERDR_CONFIG_PATH`,其次 `XDG_CONFIG_HOME/herdr`(各平台都看),
 /// 再來 Windows 的 `APPDATA\herdr`(沒有就 `%USERPROFILE%\AppData\Roaming\herdr`)、macOS／Linux 的 `~/.config/herdr`。
 pub(super) fn config_file(environment: &HostEnvironment) -> PathBuf {
-    if let Some(file) = &environment.herdr_config_file {
-        return file.clone();
+    herdr_config_file(
+        environment.herdr_config_file.as_deref(),
+        environment.xdg_config_home.as_deref(),
+        environment.platform == InstallPlatform::Windows,
+        environment.app_data.as_deref(),
+        &environment.home,
+    )
+}
+
+/// `config_file` 的規則(快捷鍵安裝與 `herdr_theme.read` 共用)。
+pub(crate) fn herdr_config_file(explicit: Option<&Path>, xdg_config_home: Option<&Path>, windows: bool, app_data: Option<&Path>, home: &Path) -> PathBuf {
+    if let Some(file) = explicit {
+        return file.to_owned();
     }
-    let directory = match (&environment.xdg_config_home, environment.platform) {
+    let directory = match (xdg_config_home, windows) {
         (Some(config_home), _) => config_home.join("herdr"),
-        (None, InstallPlatform::Windows) => environment
-            .app_data
-            .clone()
-            .unwrap_or_else(|| environment.home.join("AppData").join("Roaming"))
+        (None, true) => app_data
+            .map(Path::to_owned)
+            .unwrap_or_else(|| home.join("AppData").join("Roaming"))
             .join("herdr"),
-        (None, _) => environment.home.join(".config").join("herdr"),
+        (None, false) => home.join(".config").join("herdr"),
     };
     directory.join("config.toml")
 }

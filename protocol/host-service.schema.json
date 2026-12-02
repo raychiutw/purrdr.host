@@ -99,6 +99,10 @@
         { "$ref": "#/$defs/ClaudeHooksStatus" },
         { "$ref": "#/$defs/ClaudeHooksInstall" },
         { "$ref": "#/$defs/ClaudeHooksRemove" },
+        { "$ref": "#/$defs/HerdrThemeRead" },
+        { "$ref": "#/$defs/ThemeReferenceStatus" },
+        { "$ref": "#/$defs/ThemeReferenceInstall" },
+        { "$ref": "#/$defs/ThemeReferenceRemove" },
         { "$ref": "#/$defs/AgentRequestsSubscribe" },
         { "$ref": "#/$defs/AgentRequestsUnsubscribe" },
         { "$ref": "#/$defs/PermissionAnswer" },
@@ -178,6 +182,10 @@
         { "$ref": "#/$defs/ClaudeHooksStatusResult" },
         { "$ref": "#/$defs/ClaudeHooksInstallResult" },
         { "$ref": "#/$defs/ClaudeHooksRemoveResult" },
+        { "$ref": "#/$defs/HerdrThemeReadResult" },
+        { "$ref": "#/$defs/ThemeReferenceStatusResult" },
+        { "$ref": "#/$defs/ThemeReferenceInstallResult" },
+        { "$ref": "#/$defs/ThemeReferenceRemoveResult" },
         { "$ref": "#/$defs/AgentRequestsSubscribeResult" },
         { "$ref": "#/$defs/AgentRequestsUnsubscribeResult" },
         { "$ref": "#/$defs/PermissionAnswerResult" },
@@ -240,7 +248,7 @@
         "home_directory": { "type": "string", "description": "這台主機使用者家目錄的絕對路徑(0.12.0 起);主機找不到家目錄時省略。app 用它把 ~ 換成路徑、當作 directory.list 的起點;舊版主機沒有這個欄位。" },
         "host_id": { "type": "string", "pattern": "^[0-9a-f]{32}$", "description": "主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。" },
         "journal_id": { "type": "string", "pattern": "^[0-9a-f]{32}$", "description": "日誌 ID(0.56.0 起,raychiutw/purrdr.host#123):這台主機事件日誌的識別碼，日誌清空或重建就換新，序號只在同一個日誌 ID 之內有意義。日誌關閉或存不了時省略。" },
-        "features": { "type": "array", "items": { "type": "string" }, "description": "主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)。舊版主機沒有這個欄位，等於沒有任何功能。" }
+        "features": { "type": "array", "items": { "type": "string" }, "description": "主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)。舊版主機沒有這個欄位，等於沒有任何功能。" }
       },
       "required": ["type", "request_id", "protocol_version", "host_service_version", "herdr", "read_only"]
     },
@@ -1965,6 +1973,93 @@
         "locked_reason": { "type": "string", "description": "設定被鎖、不能安裝時的說明(英文，給人看)：組織管理設定的 allowManagedHooksOnly 或 disableAllHooks、使用者設定的 disableAllHooks、settings.json 唯讀。沒被鎖時沒有這欄。" }
       },
       "required": ["type", "request_id", "hooks_active", "claude_found"]
+    },
+    "HerdrThemeState": {
+      "description": "herdr 設定檔的主題狀態。theme:有 [theme](回內容);no_theme:設定檔存在但沒有 [theme](herdr 用預設主題);missing:沒有設定檔(herdr 用預設主題);invalid:設定檔不是合法 TOML(app 當作預設主題)。",
+      "type": "string",
+      "enum": ["theme", "no_theme", "missing", "invalid"]
+    },
+    "HerdrThemeRead": {
+      "description": "讀 herdr 設定檔的主題(raychiutw/purrdr.host#155,0.56.0 起;welcome.features 有 herdr_theme 才能用)。唯讀，唯讀裝置也可用，主機服務絕不改 herdr 的設定。設定檔位置規則同快捷鍵安裝:HERDR_CONFIG_PATH、XDG_CONFIG_HOME/herdr、Windows 的 APPDATA 下的 herdr、macOS／Linux 的 ~/.config/herdr。設定檔不存在、沒有 [theme]、TOML 壞掉都是正常的回應(state),不是錯誤。",
+      "type": "object",
+      "properties": {
+        "type": { "const": "herdr_theme.read" },
+        "request_id": { "type": "string" },
+        "known_version": { "type": "string", "description": "app 手上的版本指紋(上一次回的 version);設定檔沒變就回 unchanged 且不帶內容。" }
+      },
+      "required": ["type", "request_id"]
+    },
+    "HerdrThemeReadResult": {
+      "description": "herdr 主題。toml 只含 [theme] 與它底下的子表(如 [theme.custom]、[theme.custom.dark]),寫成表頭加 鍵 = 字串／true／false 的形式，app 現有的主題解析可直接使用;設定檔的其他段落不回傳。",
+      "type": "object",
+      "properties": {
+        "type": { "const": "herdr_theme.read.result" },
+        "request_id": { "type": "string" },
+        "state": { "$ref": "#/$defs/HerdrThemeState" },
+        "unchanged": { "type": "boolean", "description": "設定檔的版本與 known_version 相同:不帶 toml,app 沿用上次的內容。" },
+        "version": { "type": "string", "description": "設定檔內容的版本指紋(SHA-256 十六進位);設定檔不存在(missing)時沒有這欄。" },
+        "toml": { "type": "string", "description": "只在 state 是 theme 且 unchanged 為 false 時有。" }
+      },
+      "required": ["type", "request_id", "state", "unchanged"]
+    },
+    "ThemeReferenceStatus": {
+      "description": "主題參考檔 ~/.purrdr/theme/README.md 的安裝狀態(raychiutw/purrdr.host#155,0.56.0 起;welcome.features 有 herdr_theme 才能用)。唯讀，唯讀裝置也可用。安裝紀錄壞了回 host_write_failed。",
+      "type": "object",
+      "properties": {
+        "type": { "const": "theme_reference.status" },
+        "request_id": { "type": "string" }
+      },
+      "required": ["type", "request_id"]
+    },
+    "ThemeReferenceStatusResult": {
+      "description": "主題參考檔的安裝狀態(theme_reference.install／remove 的結果欄位相同)。",
+      "type": "object",
+      "properties": {
+        "type": { "const": "theme_reference.status.result" },
+        "request_id": { "type": "string" },
+        "installed": { "type": "boolean", "description": "~/.purrdr/theme/README.md 存在(使用者自己刪掉後是 false)。" }
+      },
+      "required": ["type", "request_id", "installed"]
+    },
+    "ThemeReferenceInstall": {
+      "description": "放主題參考檔 ~/.purrdr/theme/README.md(raychiutw/purrdr.host#155,0.56.0 起;需要使用者同意,app 先取得同意再送)。內容說明 Purrdr 用了 herdr 主題的哪些 token 與對比規則(英文，給主機上的人與 agent 看)。只寫 ~/.purrdr/theme/,不改 herdr 設定;安裝紀錄在 ~/.purrdr/theme/journal.json。已裝好時結果相同。寫入類:唯讀裝置回 read_only_device。",
+      "type": "object",
+      "x-write": true,
+      "properties": {
+        "type": { "const": "theme_reference.install" },
+        "request_id": { "type": "string" }
+      },
+      "required": ["type", "request_id"]
+    },
+    "ThemeReferenceInstallResult": {
+      "description": "安裝完成，帶安裝後的狀態(欄位同 theme_reference.status.result)。",
+      "type": "object",
+      "properties": {
+        "type": { "const": "theme_reference.install.result" },
+        "request_id": { "type": "string" },
+        "installed": { "type": "boolean", "description": "~/.purrdr/theme/README.md 存在(使用者自己刪掉後是 false)。" }
+      },
+      "required": ["type", "request_id", "installed"]
+    },
+    "ThemeReferenceRemove": {
+      "description": "移除主題參考檔(raychiutw/purrdr.host#155,0.56.0 起;解除安裝主機服務時也會移除)。整個 ~/.purrdr/theme/ 刪除，主機與安裝前相同;沒有安裝時什麼都不做。寫入類:唯讀裝置回 read_only_device。",
+      "type": "object",
+      "x-write": true,
+      "properties": {
+        "type": { "const": "theme_reference.remove" },
+        "request_id": { "type": "string" }
+      },
+      "required": ["type", "request_id"]
+    },
+    "ThemeReferenceRemoveResult": {
+      "description": "移除完成，帶移除後的狀態(欄位同 theme_reference.status.result)。",
+      "type": "object",
+      "properties": {
+        "type": { "const": "theme_reference.remove.result" },
+        "request_id": { "type": "string" },
+        "installed": { "type": "boolean", "description": "~/.purrdr/theme/README.md 存在(使用者自己刪掉後是 false)。" }
+      },
+      "required": ["type", "request_id", "installed"]
     },
     "AgentRequestsSubscribe": {
       "description": "訂閱 Agent 的請求(0.56.0 起,raychiutw/purrdr.host#129;welcome.features 有 agent_requests 才能用):Agent 停下來等裝置回答的事，目前是 Claude 的權限請求(kind permission)。唯讀裝置也能訂閱(只能看，不能回答)。回結果帶目前還在等的請求，之後以 agent_request.opened／agent_request.closed 推送，直到 agent_requests.unsubscribe 或連線結束。請求不因壅塞遺失:訂閱的待送超量時這些推送照送。請求只存在記憶體，不進任何紀錄檔。",

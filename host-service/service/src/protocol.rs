@@ -108,6 +108,14 @@ pub enum ClientMessage {
     ClaudeHooksInstall(ClaudeHooksInstall),
     #[serde(rename = "claude_hooks.remove")]
     ClaudeHooksRemove(ClaudeHooksRemove),
+    #[serde(rename = "herdr_theme.read")]
+    HerdrThemeRead(HerdrThemeRead),
+    #[serde(rename = "theme_reference.status")]
+    ThemeReferenceStatus(ThemeReferenceStatus),
+    #[serde(rename = "theme_reference.install")]
+    ThemeReferenceInstall(ThemeReferenceInstall),
+    #[serde(rename = "theme_reference.remove")]
+    ThemeReferenceRemove(ThemeReferenceRemove),
     #[serde(rename = "agent_requests.subscribe")]
     AgentRequestsSubscribe(AgentRequestsSubscribe),
     #[serde(rename = "agent_requests.unsubscribe")]
@@ -175,7 +183,7 @@ pub enum ClientMessage {
 impl ClientMessage {
     /// 寫入類訊息(schema 的 `x-write`);唯讀裝置送出時被拒絕。
     pub fn is_write(&self) -> bool {
-        matches!(self, ClientMessage::PaneSendKeys(_) | ClientMessage::PaneSendText(_) | ClientMessage::AgentPrompt(_) | ClientMessage::PaneTerminalInput(_) | ClientMessage::PaneTerminalResize(_) | ClientMessage::PaneTerminalScroll(_) | ClientMessage::PushInstall(_) | ClientMessage::PushRemove(_) | ClientMessage::PushUpdateMuted(_) | ClientMessage::PushTest(_) | ClientMessage::ClaudeUsageInstall(_) | ClientMessage::ClaudeUsageRemove(_) | ClientMessage::AntigravityUsageInstall(_) | ClientMessage::AntigravityUsageRemove(_) | ClientMessage::ClaudeHooksInstall(_) | ClientMessage::ClaudeHooksRemove(_) | ClientMessage::PermissionAnswer(_) | ClientMessage::QuestionAnswer(_) | ClientMessage::WorkspaceCreate(_) | ClientMessage::WorkspaceRename(_) | ClientMessage::TabRename(_) | ClientMessage::TabCreate(_) | ClientMessage::TabClose(_) | ClientMessage::WorkspaceClose(_) | ClientMessage::WorktreeCreate(_) | ClientMessage::AgentStart(_) | ClientMessage::FileUploadStart(_) | ClientMessage::FileUploadChunk(_) | ClientMessage::DevicesRevoke(_) | ClientMessage::HostServiceUpdate(_) | ClientMessage::HostServiceSetAutoUpdate(_) | ClientMessage::QueueAdd(_) | ClientMessage::QueueRemove(_) | ClientMessage::QueueReorder(_) | ClientMessage::JournalSetRetention(_) | ClientMessage::JournalClear(_))
+        matches!(self, ClientMessage::PaneSendKeys(_) | ClientMessage::PaneSendText(_) | ClientMessage::AgentPrompt(_) | ClientMessage::PaneTerminalInput(_) | ClientMessage::PaneTerminalResize(_) | ClientMessage::PaneTerminalScroll(_) | ClientMessage::PushInstall(_) | ClientMessage::PushRemove(_) | ClientMessage::PushUpdateMuted(_) | ClientMessage::PushTest(_) | ClientMessage::ClaudeUsageInstall(_) | ClientMessage::ClaudeUsageRemove(_) | ClientMessage::AntigravityUsageInstall(_) | ClientMessage::AntigravityUsageRemove(_) | ClientMessage::ClaudeHooksInstall(_) | ClientMessage::ClaudeHooksRemove(_) | ClientMessage::ThemeReferenceInstall(_) | ClientMessage::ThemeReferenceRemove(_) | ClientMessage::PermissionAnswer(_) | ClientMessage::QuestionAnswer(_) | ClientMessage::WorkspaceCreate(_) | ClientMessage::WorkspaceRename(_) | ClientMessage::TabRename(_) | ClientMessage::TabCreate(_) | ClientMessage::TabClose(_) | ClientMessage::WorkspaceClose(_) | ClientMessage::WorktreeCreate(_) | ClientMessage::AgentStart(_) | ClientMessage::FileUploadStart(_) | ClientMessage::FileUploadChunk(_) | ClientMessage::DevicesRevoke(_) | ClientMessage::HostServiceUpdate(_) | ClientMessage::HostServiceSetAutoUpdate(_) | ClientMessage::QueueAdd(_) | ClientMessage::QueueRemove(_) | ClientMessage::QueueReorder(_) | ClientMessage::JournalSetRetention(_) | ClientMessage::JournalClear(_))
     }
 }
 
@@ -269,6 +277,14 @@ pub enum ServerMessage {
     ClaudeHooksInstallResult(ClaudeHooksInstallResult),
     #[serde(rename = "claude_hooks.remove.result")]
     ClaudeHooksRemoveResult(ClaudeHooksRemoveResult),
+    #[serde(rename = "herdr_theme.read.result")]
+    HerdrThemeReadResult(HerdrThemeReadResult),
+    #[serde(rename = "theme_reference.status.result")]
+    ThemeReferenceStatusResult(ThemeReferenceStatusResult),
+    #[serde(rename = "theme_reference.install.result")]
+    ThemeReferenceInstallResult(ThemeReferenceInstallResult),
+    #[serde(rename = "theme_reference.remove.result")]
+    ThemeReferenceRemoveResult(ThemeReferenceRemoveResult),
     #[serde(rename = "agent_requests.subscribe.result")]
     AgentRequestsSubscribeResult(AgentRequestsSubscribeResult),
     #[serde(rename = "agent_requests.unsubscribe.result")]
@@ -372,7 +388,7 @@ pub struct Welcome {
     /// 日誌 ID(0.56.0 起,raychiutw/purrdr.host#123):這台主機事件日誌的識別碼，日誌清空或重建就換新，序號只在同一個日誌 ID 之內有意義。日誌關閉或存不了時省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub journal_id: Option<String>,
-    /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)。舊版主機沒有這個欄位，等於沒有任何功能。
+    /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)。舊版主機沒有這個欄位，等於沒有任何功能。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub features: Option<Vec<String>>,
 }
@@ -2036,6 +2052,88 @@ pub struct ClaudeHooksRemoveResult {
     /// 設定被鎖、不能安裝時的說明(英文，給人看)：組織管理設定的 allowManagedHooksOnly 或 disableAllHooks、使用者設定的 disableAllHooks、settings.json 唯讀。沒被鎖時沒有這欄。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locked_reason: Option<String>,
+}
+
+/// herdr 設定檔的主題狀態。theme:有 [theme](回內容);no_theme:設定檔存在但沒有 [theme](herdr 用預設主題);missing:沒有設定檔(herdr 用預設主題);invalid:設定檔不是合法 TOML(app 當作預設主題)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HerdrThemeState {
+    #[serde(rename = "theme")]
+    Theme,
+    #[serde(rename = "no_theme")]
+    NoTheme,
+    #[serde(rename = "missing")]
+    Missing,
+    #[serde(rename = "invalid")]
+    Invalid,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// 讀 herdr 設定檔的主題(raychiutw/purrdr.host#155,0.56.0 起;welcome.features 有 herdr_theme 才能用)。唯讀，唯讀裝置也可用，主機服務絕不改 herdr 的設定。設定檔位置規則同快捷鍵安裝:HERDR_CONFIG_PATH、XDG_CONFIG_HOME/herdr、Windows 的 APPDATA 下的 herdr、macOS／Linux 的 ~/.config/herdr。設定檔不存在、沒有 [theme]、TOML 壞掉都是正常的回應(state),不是錯誤。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HerdrThemeRead {
+    pub request_id: String,
+    /// app 手上的版本指紋(上一次回的 version);設定檔沒變就回 unchanged 且不帶內容。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_version: Option<String>,
+}
+
+/// herdr 主題。toml 只含 [theme] 與它底下的子表(如 [theme.custom]、[theme.custom.dark]),寫成表頭加 鍵 = 字串／true／false 的形式，app 現有的主題解析可直接使用;設定檔的其他段落不回傳。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HerdrThemeReadResult {
+    pub request_id: String,
+    pub state: HerdrThemeState,
+    /// 設定檔的版本與 known_version 相同:不帶 toml,app 沿用上次的內容。
+    pub unchanged: bool,
+    /// 設定檔內容的版本指紋(SHA-256 十六進位);設定檔不存在(missing)時沒有這欄。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// 只在 state 是 theme 且 unchanged 為 false 時有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toml: Option<String>,
+}
+
+/// 主題參考檔 ~/.purrdr/theme/README.md 的安裝狀態(raychiutw/purrdr.host#155,0.56.0 起;welcome.features 有 herdr_theme 才能用)。唯讀，唯讀裝置也可用。安裝紀錄壞了回 host_write_failed。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThemeReferenceStatus {
+    pub request_id: String,
+}
+
+/// 主題參考檔的安裝狀態(theme_reference.install／remove 的結果欄位相同)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThemeReferenceStatusResult {
+    pub request_id: String,
+    /// ~/.purrdr/theme/README.md 存在(使用者自己刪掉後是 false)。
+    pub installed: bool,
+}
+
+/// 放主題參考檔 ~/.purrdr/theme/README.md(raychiutw/purrdr.host#155,0.56.0 起;需要使用者同意,app 先取得同意再送)。內容說明 Purrdr 用了 herdr 主題的哪些 token 與對比規則(英文，給主機上的人與 agent 看)。只寫 ~/.purrdr/theme/,不改 herdr 設定;安裝紀錄在 ~/.purrdr/theme/journal.json。已裝好時結果相同。寫入類:唯讀裝置回 read_only_device。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThemeReferenceInstall {
+    pub request_id: String,
+}
+
+/// 安裝完成，帶安裝後的狀態(欄位同 theme_reference.status.result)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThemeReferenceInstallResult {
+    pub request_id: String,
+    /// ~/.purrdr/theme/README.md 存在(使用者自己刪掉後是 false)。
+    pub installed: bool,
+}
+
+/// 移除主題參考檔(raychiutw/purrdr.host#155,0.56.0 起;解除安裝主機服務時也會移除)。整個 ~/.purrdr/theme/ 刪除，主機與安裝前相同;沒有安裝時什麼都不做。寫入類:唯讀裝置回 read_only_device。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThemeReferenceRemove {
+    pub request_id: String,
+}
+
+/// 移除完成，帶移除後的狀態(欄位同 theme_reference.status.result)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThemeReferenceRemoveResult {
+    pub request_id: String,
+    /// ~/.purrdr/theme/README.md 存在(使用者自己刪掉後是 false)。
+    pub installed: bool,
 }
 
 /// 訂閱 Agent 的請求(0.56.0 起,raychiutw/purrdr.host#129;welcome.features 有 agent_requests 才能用):Agent 停下來等裝置回答的事，目前是 Claude 的權限請求(kind permission)。唯讀裝置也能訂閱(只能看，不能回答)。回結果帶目前還在等的請求，之後以 agent_request.opened／agent_request.closed 推送，直到 agent_requests.unsubscribe 或連線結束。請求不因壅塞遺失:訂閱的待送超量時這些推送照送。請求只存在記憶體，不進任何紀錄檔。
