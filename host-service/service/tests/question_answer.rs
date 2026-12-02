@@ -313,6 +313,7 @@ async fn a_device_that_did_not_ask_for_questions_only_sees_permission_requests()
     let opened = next_message_of_type(&mut legacy, "agent_request.opened").await;
     assert_eq!(opened["agent_request"]["kind"], "permission", "提問不送給沒要求的訂閱");
     drop(question);
+    tokio::time::sleep(Duration::from_millis(300)).await;
     drop(_permission);
     let closed = next_message_of_type(&mut legacy, "agent_request.closed").await;
     assert_eq!(
@@ -336,6 +337,24 @@ async fn a_question_that_is_still_waiting_shows_up_in_the_pending_list_of_a_late
     let pending = reply["pending"].as_array().unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0]["kind"], "question");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plain_subscription_lists_only_the_waiting_permission_requests() {
+    let fixture = Fixture::start().await;
+    let _question = fixture.ask(&one_question("Ship it?")).await;
+    let _permission = fixture.permission(json!({"command": "ls"})).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let mut client = TestClient::connect(&fixture.service).await;
+    handshake(&mut client).await;
+    let reply = client
+        .request(json!({"type": "agent_requests.subscribe", "request_id": "s1", "stream_id": "plain"}))
+        .await;
+
+    let pending = reply["pending"].as_array().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0]["kind"], "permission");
 }
 
 // MARK: - 回答送回 hook，結果以對話紀錄為準
@@ -514,6 +533,7 @@ async fn answers_that_would_read_as_not_answered_are_rejected_before_reaching_cl
         ("選項不存在", json!([{"selected": ["Durian"]}, {"selected": ["Tea"]}])),
         ("單選選兩個", json!([{"selected": ["Apple"]}, {"selected": ["Tea", "Coffee"]}])),
         ("單選又選又寫", json!([{"selected": ["Apple"]}, {"selected": ["Tea"], "text": "Matcha"}])),
+        ("重複選同一個", json!([{"selected": ["Apple", "Apple"]}, {"selected": ["Tea"]}])),
         ("多餘的答案", json!([{"selected": ["Apple"]}, {"selected": ["Tea"]}, {"selected": ["x"]}])),
     ];
 
