@@ -332,9 +332,7 @@ impl AgentRequests {
 
     fn close_where(&self, matches: impl Fn(&Open) -> bool, outcome: AgentRequestOutcome) -> usize {
         let mut state = self.lock();
-        let (closing, remaining): (Vec<Open>, Vec<Open>) = std::mem::take(&mut state.open)
-            .into_iter()
-            .partition(|open| !open.answering && matches(open));
+        let (closing, remaining): (Vec<Open>, Vec<Open>) = std::mem::take(&mut state.open).into_iter().partition(|open| !open.answering && matches(open));
         state.open = remaining;
         let count = closing.len();
         for open in closing {

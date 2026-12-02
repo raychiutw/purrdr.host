@@ -1730,8 +1730,7 @@ impl SharedHandlers {
             match typed {
                 Ok(()) => self.agent_requests.finish_answer(&request.agent_request_id, AgentRequestOutcome::Answered),
                 Err(stopped) => {
-                    self.agent_requests
-                        .finish_answer(&request.agent_request_id, AgentRequestOutcome::Unconfirmed);
+                    self.agent_requests.finish_answer(&request.agent_request_id, AgentRequestOutcome::Unconfirmed);
                     return ServerMessage::QuestionAnswerResult(QuestionAnswerResult {
                         request_id: request.request_id,
                         agent_request_id: request.agent_request_id,
