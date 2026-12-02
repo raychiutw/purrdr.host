@@ -625,6 +625,43 @@ async fn cancel_denies_with_interrupt_to_stop_the_whole_turn() {
 // MARK: - TUI 先答、Esc、逾時、平行提問
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_question_that_cannot_be_parsed_is_terminal_only_and_never_becomes_a_permission_card() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let tool_input = json!({"questions": [
+        {"question": "Which one?", "options": "not-a-list"},
+        {"question": "Sure?", "options": [{"label": "Yes"}, {"description": "no label"}]},
+    ]});
+    fixture.event("PreToolUse", "toolu_Q9", Some(&tool_input)).await;
+    let hook = fixture.ask(&tool_input).await;
+
+    let opened = next_message_of_type(&mut device, "agent_request.opened").await;
+
+    let request = &opened["agent_request"];
+    assert_eq!(request["kind"], "question", "解析失敗不能退成允許／拒絕的權限卡:{opened}");
+    assert_eq!(request["question"]["terminal_only"], true);
+    assert!(request.get("permission").is_none());
+    let id = request["agent_request_id"].as_str().unwrap();
+    let rejected = answer(&mut device, id, json!([{"selected": ["Yes"]}])).await;
+    assert_eq!(rejected["code"], "invalid_message", "{rejected}");
+    fixture.event("PostToolUse", "toolu_Q9", None).await;
+    let closed = next_message_of_type(&mut device, "agent_request.closed").await;
+    assert_eq!(closed["outcome"], "answered_on_terminal");
+    assert_eq!(hook.response().await.0, 204);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_well_formed_question_is_not_marked_terminal_only() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let _hook = fixture.ask(&one_question("Ship it?")).await;
+
+    let opened = next_message_of_type(&mut device, "agent_request.opened").await;
+
+    assert!(opened["agent_request"]["question"].get("terminal_only").is_none(), "{opened}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn answering_in_the_tui_first_closes_the_question_and_the_hook_lets_go() {
     let fixture = Fixture::start().await;
     let mut device = fixture.device().await;
