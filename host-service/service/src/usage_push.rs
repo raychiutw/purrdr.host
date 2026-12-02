@@ -16,12 +16,11 @@ use tokio::task::JoinHandle;
 use crate::claude_usage::ClaudeUsage;
 use crate::codex_usage::{self, CodexCli};
 use crate::protocol::{PlanUsagePeriod, PlanUsagePeriodKind};
+use crate::push_delivery;
 use crate::update_push::{HttpPushTransport, PushTransport, pairings};
 
 /// 要通知的用量門檻(百分比)。
 pub const THRESHOLDS: [u8; 2] = [80, 95];
-/// 後台：這支裝置的配對已撤銷。
-const REVOKED: u16 = 410;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UsageAgent {
@@ -104,17 +103,14 @@ impl UsageNotifier {
                 let mut delivered = false;
                 for pairing in &pairings {
                     let body = serde_json::json!({
-                        "key": pairing.key,
                         "status": "usage",
                         "agent": reading.agent.name(),
                         "threshold": threshold,
                         "resetsAt": resets_at,
                     });
-                    match transport.post_json(&pairing.endpoint, &body.to_string()) {
-                        Ok(REVOKED) => pairing.remove_if_unchanged(),
-                        // 只有 2xx 才算送達(與外掛一致);4xx/5xx、連不上都留待下次重試。
-                        Ok(200..=299) => delivered = true,
-                        Ok(_) | Err(_) => {}
+                    // 只有 2xx 才算送達(與外掛一致);4xx/5xx、連不上都留待下次重試。
+                    if let Ok((200..=299, _)) = push_delivery::deliver(transport, pairing, body, push_delivery::EVENT_TTL) {
+                        delivered = true;
                     }
                 }
                 if delivered {

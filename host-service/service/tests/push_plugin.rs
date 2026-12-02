@@ -514,6 +514,7 @@ async fn push_test_sends_one_test_event_to_this_device_only() {
 
     assert_eq!(reply, json!({"type": "push.test.result", "request_id": "t1"}));
     assert_eq!(backend.bodies(), vec![json!({"key": KEY, "event": "test"})]);
+    assert!(backend.bodies_with_expiry()[0]["expiresAt"].is_u64(), "測試通知也帶到期時間(#139)");
     assert!(harness.calls().is_empty(), "不經過 herdr:{:?}", harness.calls());
 }
 

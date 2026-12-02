@@ -66,6 +66,8 @@ fn eighty_sends_the_documented_body_without_workspace_pane_or_tab() {
     pair(home.path());
     let (mut notifier, mut transport) = (UsageNotifier::new(), Recorder::default());
     notifier.notify(home.path(), &mut transport, &[claude(80.0, Some(1000))]);
+    assert!(transport.bodies[0]["expiresAt"].is_u64(), "每則推播帶到期時間(#139)");
+    transport.bodies[0].as_object_mut().unwrap().remove("expiresAt");
     assert_eq!(
         transport.bodies,
         vec![json!({"key": KEY, "status": "usage", "agent": "claude", "threshold": 80, "resetsAt": 1000})]

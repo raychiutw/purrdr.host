@@ -52,6 +52,7 @@ mod pane_screen;
 mod pane_terminal;
 pub mod pi_journal;
 mod plan_usage;
+mod push_delivery;
 mod push_plugin;
 pub use push_plugin::{PluginUpdate, PluginUpdater};
 #[rustfmt::skip] // 由 codegen 產生。
