@@ -4,6 +4,7 @@
 //! 假的 claude 就是這支測試執行檔本身(`fake-claude <資料夾> <claude 的參數…>`):依資料夾裡 `scenario`、`account`
 //! 的內容回應，參數、環境與收到的每一行都記在資料夾裡。所以不用 libtest(`harness = false`)。
 
+mod install_support;
 mod support;
 
 use std::future::Future;
@@ -12,6 +13,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::time::Duration;
 
+use install_support::push_backend::{FakePushBackend, pair_home};
 use purrdr_host_service::claude_cli::ClaudeCli;
 use serde_json::{Value, json};
 use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service_with_claude_cli};
@@ -100,6 +102,10 @@ fn usage_response(scenario: &str, request_id: Value) -> Value {
             "extra_usage": {"is_enabled": false},
             "spend": {"enabled": false}
         })),
+        "high" => success(json!({
+            "five_hour": {"utilization": 85.0, "resets_at": "2030-01-02T03:04:05Z"},
+            "seven_day": {"utilization": 96.0, "resets_at": "2030-01-08T00:00:00Z"}
+        })),
         "odd" => success(json!({
             "five_hour": {"utilization": null, "resets_at": "2030-01-02T03:04:05Z"},
             "seven_day": {"utilization": 150.0, "resets_at": "not a time"},
@@ -122,7 +128,7 @@ fn usage_response(scenario: &str, request_id: Value) -> Value {
 struct Harness {
     _herdr: FakeHerdr,
     fake: TempDir,
-    _home: TempDir,
+    home: TempDir,
     service: TestHostService,
 }
 
@@ -144,7 +150,7 @@ impl Harness {
         Harness {
             _herdr: herdr,
             fake,
-            _home: home,
+            home,
             service,
         }
     }
@@ -379,6 +385,79 @@ async fn read_only_devices_can_read_usage() {
     assert_eq!(reply["type"], "usage.claude.result", "{reply}");
 }
 
+// MARK: - 用量通知順帶發出(#145)
+
+const KEY: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const FIVE_HOUR_RESET: u64 = 1_893_553_445;
+const WEEK_RESET: u64 = 1_894_060_800;
+
+fn paired_backend(harness: &Harness) -> FakePushBackend {
+    let backend = FakePushBackend::start();
+    pair_home(harness.home.path(), "phone", &backend.endpoint(), KEY);
+    backend
+}
+
+fn usage_body(threshold: u64, resets_at: u64) -> Value {
+    json!({"key": KEY, "status": "usage", "agent": "claude", "threshold": threshold, "resetsAt": resets_at})
+}
+
+async fn a_finished_query_round_sends_the_notifications_it_crossed() {
+    let harness = Harness::start("high").await;
+    let backend = paired_backend(&harness);
+
+    harness.request().await;
+
+    let mut sent = backend.wait_for_bodies(3);
+    sent.sort_by_key(|body| (body["resetsAt"].as_u64(), body["threshold"].as_u64()));
+    assert_eq!(
+        sent,
+        vec![usage_body(80, FIVE_HOUR_RESET), usage_body(80, WEEK_RESET), usage_body(95, WEEK_RESET)],
+        "{sent:?}"
+    );
+}
+
+async fn answers_served_from_the_five_minute_limit_and_refreshes_do_not_resend() {
+    let harness = Harness::start("high").await;
+    let backend = paired_backend(&harness);
+    harness.request().await;
+    backend.wait_for_bodies(3);
+
+    harness.request().await;
+    harness.refresh().await;
+
+    assert_eq!(backend.bodies_after_settling().len(), 3);
+}
+
+async fn a_failed_query_sends_nothing() {
+    let harness = Harness::start("error").await;
+    let backend = paired_backend(&harness);
+
+    harness.request().await;
+
+    assert!(backend.bodies_after_settling().is_empty());
+}
+
+async fn a_backend_that_rejects_antigravity_does_not_stop_claude_notifications() {
+    let harness = Harness::start("high").await;
+    let backend = paired_backend(&harness);
+    backend.reject_agent("agy");
+    let directory = harness.home.path().join(".purrdr/antigravity-usage");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(
+        directory.join("usage.json"),
+        json!({"captured_at": 1_000_000, "status_line_input": {"quota": {"gemini-5h": {"remaining_fraction": 0.05, "reset_time": "2099-07-06T07:50:32Z"}}}})
+            .to_string(),
+    )
+    .unwrap();
+
+    harness.client().await.request(json!({"type": "usage.antigravity", "request_id": "a1"})).await;
+    harness.request().await;
+
+    let sent = backend.wait_for_bodies(3);
+    assert!(sent.iter().all(|body| body["agent"] == "claude"), "{sent:?}");
+    assert_eq!(backend.bodies_after_settling().len(), 3);
+}
+
 // MARK: - 執行
 
 type TestCase = (&'static str, fn() -> Pin<Box<dyn Future<Output = ()>>>);
@@ -419,6 +498,16 @@ fn tests() -> Vec<TestCase> {
             Box::pin(the_account_email_is_never_written_to_host_records())
         }),
         ("read_only_devices_can_read_usage", || Box::pin(read_only_devices_can_read_usage())),
+        ("a_finished_query_round_sends_the_notifications_it_crossed", || {
+            Box::pin(a_finished_query_round_sends_the_notifications_it_crossed())
+        }),
+        ("answers_served_from_the_five_minute_limit_and_refreshes_do_not_resend", || {
+            Box::pin(answers_served_from_the_five_minute_limit_and_refreshes_do_not_resend())
+        }),
+        ("a_failed_query_sends_nothing", || Box::pin(a_failed_query_sends_nothing())),
+        ("a_backend_that_rejects_antigravity_does_not_stop_claude_notifications", || {
+            Box::pin(a_backend_that_rejects_antigravity_does_not_stop_claude_notifications())
+        }),
     ]
 }
 

@@ -785,7 +785,13 @@ impl SharedHandlers {
             message @ (ClientMessage::UsageAntigravity(_)
             | ClientMessage::AntigravityUsageStatus(_)
             | ClientMessage::AntigravityUsageInstall(_)
-            | ClientMessage::AntigravityUsageRemove(_)) => AntigravityUsage::new(self.transcript_environment.home.clone()).handle(message).await,
+            | ClientMessage::AntigravityUsageRemove(_)) => {
+                let antigravity = AntigravityUsage::new(self.transcript_environment.home.clone());
+                if matches!(message, ClientMessage::UsageAntigravity(_)) {
+                    self.plan_usage.notify_antigravity(antigravity.notification_readings());
+                }
+                antigravity.handle(message).await
+            }
             ClientMessage::PushTest(request) => {
                 push_test_reply(request.request_id, self.push.send_test(&request.device_id, request.host_name.as_deref()).await)
             }

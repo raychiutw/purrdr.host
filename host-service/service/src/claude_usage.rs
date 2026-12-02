@@ -10,13 +10,13 @@
 //!   至少有一個,兩者都在時以內容為準;
 //! - 還原時設定檔仍是安裝寫入的樣子 → 換回安裝前的 bytes,否則只撤掉 `statusLine` 的修改(merge)。
 //!
-//! 讀取:`sessions/<session_id>.json`(每個 session 的 context)與 `usage.json`(只剩用量推播讀，#145 改掉),
+//! 讀取:`sessions/<session_id>.json`(每個 session 的 context),
 //! 腳本寫的格式見 `claude-usage/statusline.sh`。
 
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -27,8 +27,8 @@ use sha2::{Digest, Sha256};
 use crate::atomic_file::write_atomically;
 use crate::connection::error;
 use crate::protocol::{
-    ClaudeUsageInstallResult, ClaudeUsageRemoveResult, ClaudeUsageStatusResult, ClientMessage, ErrorCode, PlanUsagePeriod, PlanUsagePeriodKind, ServerMessage,
-    SessionContext, UsageSessionContextResult,
+    ClaudeUsageInstallResult, ClaudeUsageRemoveResult, ClaudeUsageStatusResult, ClientMessage, ErrorCode, ServerMessage, SessionContext,
+    UsageSessionContextResult,
 };
 
 /// 舊包裝寫進 `statusLine.command` 的指令(同 app 的 `wrapperCommand`)。
@@ -414,33 +414,6 @@ impl ClaudeUsage {
     }
 
     // MARK: - 讀取用量
-
-    /// 舊包裝留下的方案用量(`usage.json`,只剩用量推播讀)。沒有檔案、檔案壞掉都是空的。
-    pub fn plan_usage_periods(&self) -> Result<Vec<PlanUsagePeriod>, ClaudeUsageFailure> {
-        let directory = self.directory()?;
-        let Some(file) = read_json_file(&directory.join("usage.json")) else {
-            return Ok(Vec::new());
-        };
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |elapsed| elapsed.as_secs_f64());
-        let limits = &file["status_line_input"]["rate_limits"];
-        let mut periods = Vec::new();
-        for (key, kind) in [("five_hour", PlanUsagePeriodKind::FiveHour), ("seven_day", PlanUsagePeriodKind::Week)] {
-            let Some(used) = limits[key]["used_percentage"].as_f64().filter(|used| used.is_finite()) else {
-                continue;
-            };
-            let resets = epoch_seconds(&limits[key]["resets_at"]);
-            // 已過重置時間:那個視窗已經重置，檔案裡的比例過時了。
-            if resets.is_some_and(|resets| resets <= now) {
-                continue;
-            }
-            periods.push(PlanUsagePeriod {
-                kind,
-                used_percentage: used.clamp(0.0, 100.0),
-                resets_at: resets.and_then(format_time),
-            });
-        }
-        Ok(periods)
-    }
 
     /// 每個 session 的 context(`sessions/<session_id>.json`),依請求順序;一次 1–50 個。
     pub fn session_context(&self, ids: &[String]) -> Result<Vec<SessionContext>, ClaudeUsageFailure> {

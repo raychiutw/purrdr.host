@@ -574,6 +574,28 @@ pub async fn start_service_with_codex_cli(herdr_socket: HerdrSocket, codex_cli: 
     .await
 }
 
+/// Codex 用量通知的測試：同 `start_service_with_codex_cli`,另外指定家目錄(推播配對所在)。
+pub async fn start_service_with_codex_cli_and_home(herdr_socket: HerdrSocket, home: PathBuf, codex_cli: CodexCli) -> TestHostService {
+    start_service_with_options(
+        herdr_socket,
+        HerdrCli::search(None),
+        Heartbeat::default(),
+        TranscriptEnvironment {
+            home: Some(home),
+            ..TranscriptEnvironment::default()
+        },
+        None,
+        None,
+        None,
+        None,
+        UsageClis {
+            codex: codex_cli,
+            ..UsageClis::none()
+        },
+    )
+    .await
+}
+
 /// Claude 方案用量的測試：指定 claude 執行檔(假的 claude)與家目錄。
 pub async fn start_service_with_claude_cli(herdr_socket: HerdrSocket, home: PathBuf, claude_cli: ClaudeCli) -> TestHostService {
     start_service_with_options(
