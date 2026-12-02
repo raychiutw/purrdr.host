@@ -218,3 +218,185 @@ async fn a_service_that_never_answers_does_not_hold_claude_up() {
     assert!(run.elapsed < Duration::from_secs(6), "等了 {:?}", run.elapsed);
     drop(accepting);
 }
+
+// MARK: - PermissionRequest:等手機回答(raychiutw/purrdr.host#129)
+
+fn permission_input(fixture: &Fixture, command: &str) -> String {
+    json!({
+        "hook_event_name": "PermissionRequest",
+        "session_id": CLAUDE_SESSION,
+        "transcript_path": fixture.transcript_path().to_string_lossy(),
+        "cwd": "/Users/demo/garden",
+        "prompt_id": "p1",
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+        "permission_suggestions": [{"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "ls:*"}], "behavior": "allow", "destination": "localSettings"}]
+    })
+    .to_string()
+}
+
+fn tool_event_input(fixture: &Fixture, event: &str, command: &str) -> String {
+    json!({
+        "hook_event_name": event,
+        "session_id": CLAUDE_SESSION,
+        "transcript_path": fixture.transcript_path().to_string_lossy(),
+        "cwd": "/Users/demo/garden",
+        "tool_name": "Bash",
+        "tool_use_id": "toolu_42",
+        "tool_input": {"command": command}
+    })
+    .to_string()
+}
+
+async fn subscribed_device(service: &TestHostService) -> support::TestClient {
+    let mut device = support::TestClient::connect(service).await;
+    device
+        .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.56.0"}))
+        .await;
+    let reply = device
+        .request(json!({"type": "agent_requests.subscribe", "request_id": "s1", "stream_id": "requests-1"}))
+        .await;
+    assert_eq!(reply["type"], "agent_requests.subscribe.result", "{reply}");
+    device
+}
+
+async fn receive_of_type(device: &mut support::TestClient, wanted: &str) -> serde_json::Value {
+    loop {
+        let message = device.receive().await;
+        if message["type"] == wanted {
+            return message;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permission_request_waits_for_the_phone_and_prints_the_decision_for_claude() {
+    let fixture = Fixture::start().await;
+    fixture.write_transcript();
+    let mut device = subscribed_device(&fixture.service).await;
+    let home = fixture.home.path().to_owned();
+    let input = permission_input(&fixture, "ls -la");
+    let hook = tokio::spawn(async move { run_hook(&home, Some("w1:p6"), input).await });
+
+    let opened = receive_of_type(&mut device, "agent_request.opened").await;
+    assert_eq!(opened["agent_request"]["permission"]["tool_name"], "Bash");
+    assert!(!hook.is_finished(), "還沒人回答前 hook 一直等，Claude 的 TUI 照常顯示");
+    device
+        .send(json!({"type": "permission.answer", "request_id": "a1", "agent_request_id": opened["agent_request"]["agent_request_id"], "decision": "claude_option", "option_index": 0}))
+        .await;
+
+    let run = hook.await.unwrap();
+    assert_eq!(run.code, Some(0));
+    assert_eq!(run.stderr, "");
+    let output: serde_json::Value = serde_json::from_str(run.stdout.trim()).unwrap();
+    let decision = &output["hookSpecificOutput"]["decision"];
+    assert_eq!(output["hookSpecificOutput"]["hookEventName"], "PermissionRequest");
+    assert_eq!(decision["behavior"], "allow");
+    assert_eq!(decision["updatedPermissions"][0]["rules"][0]["ruleContent"], "ls:*");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_hook_keeps_waiting_longer_than_the_short_event_timeout() {
+    let fixture = Fixture::start().await;
+    fixture.write_transcript();
+    let mut device = subscribed_device(&fixture.service).await;
+    let home = fixture.home.path().to_owned();
+    let input = permission_input(&fixture, "ls -la");
+    let hook = tokio::spawn(async move { run_hook(&home, Some("w1:p6"), input).await });
+    let opened = receive_of_type(&mut device, "agent_request.opened").await;
+
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    device
+        .send(
+            json!({"type": "permission.answer", "request_id": "a1", "agent_request_id": opened["agent_request"]["agent_request_id"], "decision": "allow_once"}),
+        )
+        .await;
+
+    let run = hook.await.unwrap();
+    assert!(run.stdout.contains("\"allow\""), "等超過 3 秒仍要收到決定:{:?}", run.stdout);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn answering_in_the_terminal_lets_go_of_the_waiting_hook_without_output() {
+    let fixture = Fixture::start().await;
+    fixture.write_transcript();
+    let mut device = subscribed_device(&fixture.service).await;
+    let home = fixture.home.path().to_owned();
+    let pre_run = run_hook(&home, Some("w1:p6"), tool_event_input(&fixture, "PreToolUse", "ls -la")).await;
+    assert_silent_success(&pre_run);
+    let waiting_home = home.clone();
+    let input = permission_input(&fixture, "ls -la");
+    let hook = tokio::spawn(async move { run_hook(&waiting_home, Some("w1:p6"), input).await });
+    receive_of_type(&mut device, "agent_request.opened").await;
+
+    let post_run = run_hook(&home, Some("w1:p6"), tool_event_input(&fixture, "PostToolUse", "ls -la")).await;
+
+    assert_silent_success(&post_run);
+    let closed = receive_of_type(&mut device, "agent_request.closed").await;
+    assert_eq!(closed["outcome"], "answered_on_terminal");
+    assert_silent_success(&hook.await.unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_that_goes_away_while_the_hook_waits_lets_go_quietly() {
+    let fixture = Fixture::start().await;
+    let home = tempfile::tempdir().unwrap();
+    let state = home.path().join(".purrdr/host-service");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("hook-token"), "token\n").unwrap();
+    let dying = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    running_service::write(&state, dying.local_addr().unwrap().port()).unwrap();
+    let closing = std::thread::spawn(move || {
+        let connection = dying.incoming().next().unwrap().unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        drop(connection);
+    });
+
+    let run = run_hook(home.path(), Some("w1:p6"), permission_input(&fixture, "ls")).await;
+
+    assert_silent_success(&run);
+    assert!(run.elapsed < Duration::from_secs(8), "等了 {:?}", run.elapsed);
+    closing.join().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_process_that_is_killed_while_waiting_closes_its_request() {
+    let fixture = Fixture::start().await;
+    fixture.write_transcript();
+    let mut device = subscribed_device(&fixture.service).await;
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_purrdr-host-service"));
+    command
+        .arg("claude-hook")
+        .env("HOME", fixture.home.path())
+        .env("USERPROFILE", fixture.home.path())
+        .env("HERDR_ENV", "1")
+        .env("HERDR_PANE_ID", "w1:p6")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(permission_input(&fixture, "ls").as_bytes()).unwrap();
+    drop(stdin);
+    receive_of_type(&mut device, "agent_request.opened").await;
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    let closed = receive_of_type(&mut device, "agent_request.closed").await;
+    assert_eq!(closed["outcome"], "gone");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permission_request_without_a_service_or_outside_herdr_lets_go_at_once() {
+    let home = tempfile::tempdir().unwrap();
+    let fixture = Fixture::start().await;
+    let input = permission_input(&fixture, "ls");
+
+    let no_service = run_hook(home.path(), Some("w1:p6"), input.clone()).await;
+    let outside_herdr = run_hook(fixture.home.path(), None, input).await;
+
+    assert_silent_success(&no_service);
+    assert_silent_success(&outside_herdr);
+    assert!(no_service.elapsed < Duration::from_secs(5), "等了 {:?}", no_service.elapsed);
+}

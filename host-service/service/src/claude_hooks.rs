@@ -28,8 +28,9 @@ const FEATURE_DIRECTORY: &str = ".purrdr/claude-hooks";
 /// 安裝紀錄裡設定檔的路徑(相對家目錄)。
 const SETTINGS_KEY: &str = ".claude/settings.json";
 const EXECUTABLE: &str = "~/.purrdr/host-service/bin/purrdr-host-service";
-/// 要接的事件與 `timeout`(秒;Claude 不寫就是 600 秒)。之後的票(手機核准、提問)在這裡加事件。
-pub(crate) const HOOK_EVENTS: [(&str, u64); 3] = [("PreToolUse", 10), ("PostToolUse", 10), ("Stop", 10)];
+/// 要接的事件與 `timeout`(秒;Claude 不寫就是 600 秒)。`PermissionRequest` 要等手機回答，明寫 24 小時
+/// (raychiutw/purrdr.host#126:Claude 照設定值砍 hook,2,700 秒實測仍有效);其餘只是通知。
+pub(crate) const HOOK_EVENTS: [(&str, u64); 4] = [("PreToolUse", 10), ("PostToolUse", 10), ("Stop", 10), ("PermissionRequest", 86_400)];
 
 /// 同一個行程裡一次只改一次設定。
 static SERIAL: Mutex<()> = Mutex::new(());

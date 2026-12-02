@@ -68,6 +68,10 @@ pub(crate) struct ServiceContext {
     pub hook_token: Option<String>,
     /// 收到的 hook 事件(手機核准、提問訂閱)。
     pub hook_events: crate::hook_events::HookEvents,
+    /// 等裝置回答的請求(Claude 的權限請求;之後的提問共用)。
+    pub agent_requests: crate::agent_requests::AgentRequests,
+    /// 權限請求等裝置回答的上限。
+    pub approval_wait: std::time::Duration,
     /// 這個程序裡撤銷的裝置 ID;連線收到自己的就主動關閉。
     pub revocations: tokio::sync::broadcast::Sender<String>,
 }
@@ -125,6 +129,7 @@ pub(crate) fn router(context: ServiceContext) -> Router {
         .route(PAIR_PATH, post(pair))
         .route(REVOKE_PATH, post(revoke_self))
         .route(crate::hook_events::HOOK_PATH, post(crate::hook_events::hook))
+        .route(crate::hook_events::PERMISSION_PATH, post(crate::hook_events::permission))
         .with_state(context)
 }
 

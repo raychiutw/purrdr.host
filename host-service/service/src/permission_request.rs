@@ -1,0 +1,75 @@
+//! Claude 的權限請求(`PermissionRequest` hook,raychiutw/purrdr.host#129、ADR-0020):
+//! 把 hook 輸入變成 [`AgentRequest`](agent_requests.rs)，並把裝置的回答變成 hook 要輸出的決定。
+//! 只提供「允許一次」「拒絕」與 Claude 自己的選項(`permission_suggestions`)。
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::agent_requests::{Content, Seed};
+use crate::claude_hook::input_digest;
+use crate::protocol::{AgentRequestKind, PermissionContent, PermissionDecision, PermissionOption};
+
+/// 拒絕時回給 Claude 的說明。
+const DENIED_FROM_PHONE: &str = "Denied from Purrdr on the phone";
+
+/// hook 送來的權限請求(`POST /v1/hook/permission`)。
+#[derive(Debug, Deserialize)]
+pub(crate) struct PermissionHookRequest {
+    pub session_id: String,
+    pub transcript_path: String,
+    /// herdr 的 `HERDR_PANE_ID`。
+    pub pane_id: String,
+    pub tool_name: String,
+    #[serde(default)]
+    pub tool_input: Value,
+    #[serde(default)]
+    pub permission_suggestions: Vec<Value>,
+}
+
+impl PermissionHookRequest {
+    pub fn into_seed(self) -> Seed {
+        let options = self
+            .permission_suggestions
+            .iter()
+            .enumerate()
+            .map(|(index, suggestion)| PermissionOption {
+                index: i64::try_from(index).unwrap_or(i64::MAX),
+                suggestion_json: suggestion.to_string(),
+            })
+            .collect();
+        Seed {
+            kind: AgentRequestKind::Permission,
+            pane_id: self.pane_id,
+            session_id: self.session_id,
+            input_digest: input_digest(&self.tool_input),
+            permission: Some(PermissionContent {
+                tool_name: self.tool_name.clone(),
+                tool_input_json: self.tool_input.to_string(),
+                options,
+            }),
+            tool_name: self.tool_name,
+            content: Content::Permission {
+                suggestions: self.permission_suggestions,
+            },
+        }
+    }
+}
+
+/// 回答變成 hook 的輸出(Claude 的 `hookSpecificOutput.decision`);回答不合格時回原因。
+pub(crate) fn decision_output(content: &Content, decision: PermissionDecision, option_index: Option<i64>) -> Result<Value, String> {
+    let Content::Permission { suggestions } = content;
+    let decision = match decision {
+        PermissionDecision::AllowOnce => json!({"behavior": "allow"}),
+        PermissionDecision::Deny => json!({"behavior": "deny", "message": DENIED_FROM_PHONE}),
+        PermissionDecision::ClaudeOption => {
+            let index = option_index.ok_or("option_index is required for claude_option")?;
+            let suggestion = usize::try_from(index)
+                .ok()
+                .and_then(|index| suggestions.get(index))
+                .ok_or("option_index is out of range")?;
+            json!({"behavior": "allow", "updatedPermissions": [suggestion]})
+        }
+        PermissionDecision::Unrecognized => return Err("decision is not recognized".to_owned()),
+    };
+    Ok(json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}}))
+}

@@ -10,6 +10,7 @@ mod agent_arguments;
 mod agent_kind;
 pub mod agent_observer;
 mod agent_push;
+pub mod agent_requests;
 pub mod antigravity_statusline;
 pub mod antigravity_transcript;
 pub mod antigravity_usage;
@@ -53,10 +54,12 @@ mod pane_guard;
 mod pane_lock;
 mod pane_screen;
 mod pane_terminal;
+mod permission_request;
 pub mod pi_journal;
 mod plan_usage;
 mod push_delivery;
 mod push_plugin;
+mod request_stream;
 pub use push_plugin::{PluginUpdate, PluginUpdater};
 #[rustfmt::skip] // 由 codegen 產生。
 pub mod protocol;
@@ -116,6 +119,8 @@ pub struct HostServiceConfig {
     pub codex_cli: codex_usage::CodexCli,
     /// Claude 方案用量執行的 claude。
     pub claude_cli: claude_cli::ClaudeCli,
+    /// 權限請求等裝置回答的上限;逾時不放行，交還給 TUI。
+    pub approval_wait: Duration,
 }
 
 /// 預設埠(127.0.0.1 上)。
@@ -176,6 +181,7 @@ impl HostServiceConfig {
             observer: Some(agent_observer::ObserverOptions::default()),
             codex_cli: codex_usage::CodexCli::search(),
             claude_cli: claude_cli::ClaudeCli::search(),
+            approval_wait: agent_requests::DEFAULT_WAIT,
         })
     }
 }
@@ -343,6 +349,8 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
             .inspect_err(|error| log.record(&format!("hook token was not saved: {error}")))
             .ok(),
         hook_events: hook_events::HookEvents::default(),
+        agent_requests: agent_requests::AgentRequests::default(),
+        approval_wait: config.approval_wait,
         revocations: tokio::sync::broadcast::channel(REVOCATION_CHANNEL_CAPACITY).0,
     };
     let router = http::router(context.clone());

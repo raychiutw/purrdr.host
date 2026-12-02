@@ -139,13 +139,25 @@ async fn install_adds_only_its_own_entries_and_keeps_everything_else() {
     );
     let own = own_commands(&settings);
     let events: Vec<&str> = own.iter().map(|(event, _)| event.as_str()).collect();
-    assert_eq!(events, ["PostToolUse", "PreToolUse", "Stop"], "每個事件各一筆，在使用者的項目之外");
+    assert_eq!(
+        events,
+        ["PermissionRequest", "PostToolUse", "PreToolUse", "Stop"],
+        "每個事件各一筆，在使用者的項目之外"
+    );
     for (event, hook) in own {
         assert_eq!(hook["type"], "command", "{event}");
         assert!(
             hook["timeout"].as_u64().is_some_and(|timeout| timeout > 0),
             "{event} 要明寫 timeout(不寫是 600 秒)"
         );
+        if event == "PermissionRequest" {
+            assert_eq!(
+                hook["timeout"], 86_400,
+                "權限請求要能等 24 小時(Claude 的 timeout 照設定值，2,700 秒實測仍有效)"
+            );
+        } else {
+            assert!(hook["timeout"].as_u64().unwrap() <= 60, "{event} 只是通知，不能拖住 Claude");
+        }
     }
 }
 
@@ -160,7 +172,7 @@ async fn installing_twice_does_not_duplicate_entries() {
 
     assert_eq!(reply["hooks_active"], true);
     assert_eq!(harness.read(SETTINGS).unwrap(), once);
-    assert_eq!(own_commands(&harness.settings()).len(), 3);
+    assert_eq!(own_commands(&harness.settings()).len(), 4);
     harness.remove().await;
     assert_eq!(harness.read(SETTINGS).as_deref(), Some("{\"theme\":\"dark\"}"), "裝兩次也還原得回最初的內容");
 }
@@ -181,7 +193,7 @@ async fn install_creates_settings_when_missing_and_remove_deletes_it_again() {
     let harness = Harness::start().await;
 
     harness.install().await;
-    assert_eq!(own_commands(&harness.settings()).len(), 3);
+    assert_eq!(own_commands(&harness.settings()).len(), 4);
     let removed = harness.remove().await;
 
     assert_eq!(removed, state("claude_hooks.remove.result", "x1", false, true), "{removed}");
