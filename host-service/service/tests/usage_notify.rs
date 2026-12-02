@@ -155,6 +155,18 @@ async fn a_bucket_without_a_reset_time_sends_nothing() {
 }
 
 #[tokio::test]
+async fn groups_with_different_reset_times_do_not_make_each_other_resend() {
+    let harness = Harness::start().await;
+    harness.write_quota(&[("gemini-5h", 85.0, Some(FAR_FUTURE)), ("3p-5h", 85.0, Some(FAR_FUTURE_NEXT_WEEK))]);
+    harness.read_usage().await;
+    harness.backend.wait_for_bodies(2);
+
+    harness.read_usage().await;
+
+    assert_eq!(harness.backend.bodies_after_settling().len(), 2);
+}
+
+#[tokio::test]
 async fn below_the_first_threshold_sends_nothing() {
     let harness = Harness::start().await;
     harness.write_quota(&[("gemini-5h", 79.0, Some(FAR_FUTURE))]);
