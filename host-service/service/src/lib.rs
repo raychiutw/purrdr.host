@@ -26,6 +26,7 @@ pub(crate) mod claude_hooks;
 pub mod claude_transcript;
 mod claude_usage;
 mod cli_search;
+pub(crate) mod codex_launcher;
 pub mod codex_transcript;
 pub mod codex_usage;
 mod connection;
