@@ -2,7 +2,7 @@
 //! 比對畫面上的提問框、把回答變成兩段送鍵的計畫。實際送鍵與確認見 `antigravity_flow.rs`。
 //!
 //! 按鍵規則(Antigravity CLI 1.5.21,#126):單選按數字就選定並前進(最後一題直接送出);多選按數字切換勾選、Enter 送出這題;
-//! `Write-in...` 是最後一個選項，按它的數字進入輸入框、打字、Enter。超過 9 個選項數字鍵無效，所以不開放。
+//! `Write-in...` 是最後一個選項，按它的數字進入輸入框、打字、Enter。超過 9 個選項數字鍵無效，所以只發「到終端機回答」。
 
 use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom};
@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::protocol::{QuestionAction, QuestionAnswer, QuestionAnswerItem};
 use crate::question_request::{AskedQuestion, complete_answers};
 
-/// 數字鍵只到 9:選項更多的題目不開放，到終端機回答。
+/// 數字鍵只到 9:選項更多的題目只發「到終端機回答」。
 pub(crate) const MAXIMUM_OPTIONS: usize = 9;
 /// 讀對話紀錄檔尾找提問的上限 bytes。
 const TAIL_BYTES: u64 = 1 << 20;
@@ -23,9 +23,11 @@ const TAIL_BYTES: u64 = 1 << 20;
 pub(crate) struct Pending {
     pub call_step: i64,
     pub questions: Vec<AskedQuestion>,
+    /// 有題目的形狀沒驗證過(沒選項、超過 9 個、選項重複):題目照常帶，但只能到終端機回答。
+    pub terminal_only: bool,
 }
 
-/// 對話紀錄最後一個 step 是 `ask_question` 的呼叫時回它;題目形狀不合(沒選項、超過 9 個、選項重複)回 `None`。
+/// 對話紀錄最後一個 step 是 `ask_question` 的呼叫時回它;看不懂題目文字或選項標籤的才回 `None`。
 pub(crate) fn pending_in(transcript: &str) -> Option<Pending> {
     let steps: Vec<Value> = transcript.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).collect();
     let last_index = steps.iter().filter_map(|step| step.get("step_index")?.as_i64()).max()?;
@@ -51,28 +53,33 @@ pub(crate) fn pending_in(transcript: &str) -> Option<Pending> {
         other => other,
     };
     let asked = questions.as_array()?.iter().map(asked_question).collect::<Option<Vec<AskedQuestion>>>()?;
+    let terminal_only = asked.iter().any(|question| !is_typeable(&question.labels));
     (!asked.is_empty()).then_some(Pending {
         call_step: last_index,
         questions: asked,
+        terminal_only,
     })
 }
 
 fn asked_question(entry: &Value) -> Option<AskedQuestion> {
     let labels: Vec<String> = entry
-        .get("options")?
-        .as_array()?
+        .get("options")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice)
         .iter()
         .map(|option| option.as_str().or_else(|| option.get("label")?.as_str()).map(str::to_owned))
         .collect::<Option<_>>()?;
-    let distinct: HashSet<&String> = labels.iter().collect();
-    if labels.is_empty() || labels.len() > MAXIMUM_OPTIONS || distinct.len() != labels.len() {
-        return None;
-    }
     Some(AskedQuestion {
         question: entry.get("question")?.as_str()?.to_owned(),
         multi_select: entry.get("is_multi_select").and_then(Value::as_bool).unwrap_or(false),
         labels,
     })
+}
+
+/// 數字鍵送得出去的形狀:有選項、不超過 9 個、沒有重複。
+fn is_typeable(labels: &[String]) -> bool {
+    let distinct: HashSet<&String> = labels.iter().collect();
+    !labels.is_empty() && labels.len() <= MAXIMUM_OPTIONS && distinct.len() == labels.len()
 }
 
 /// 讀檔尾(最多 1 MiB)裡的提問;檔案讀不到回 `None`。

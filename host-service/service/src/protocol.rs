@@ -2161,6 +2161,9 @@ pub struct QuestionContent {
     /// false 表示這個 Agent 沒有「先討論」(Antigravity，discuss 會回 invalid_message);省略代表有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discuss_available: Option<bool>,
+    /// true 表示這組題目只能到終端機回答(形狀沒驗證過或看不懂，例如選項超過 9 個);題目照常帶讓使用者看得到在問什麼，question.answer 會回 invalid_message。省略代表可以回答。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_only: Option<bool>,
 }
 
 /// 一題。
@@ -2270,7 +2273,7 @@ pub struct AgentRequestOpened {
     pub agent_request: AgentRequest,
 }
 
-/// 請求結束的原因。answered:某個裝置回答了(可能是別台);answered_on_terminal:TUI 先答;gone:Agent 那邊不再等(Esc、關 session、一輪結束);timed_out:等太久(上限 24 小時，沒有放行)。後三者之後 app 退回看畫面、送按鍵或到終端機處理，不自動重送。
+/// 請求結束的原因。answered:某個裝置回答了(可能是別台);answered_on_terminal:TUI 先答;gone:Agent 那邊不再等(Esc、關 session、一輪結束);timed_out:等太久(上限 24 小時，沒有放行);unconfirmed:主機送鍵回答時中途停手，無法確認結果，請到終端機確認(只有 Antigravity 的提問會有)。gone／timed_out／unconfirmed 與 answered_on_terminal 之後 app 退回看畫面、送按鍵或到終端機處理，不自動重送。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AgentRequestOutcome {
     #[serde(rename = "answered")]
@@ -2281,6 +2284,8 @@ pub enum AgentRequestOutcome {
     Gone,
     #[serde(rename = "timed_out")]
     TimedOut,
+    #[serde(rename = "unconfirmed")]
+    Unconfirmed,
     /// 不認得的值(較新版本才有);只用於解碼，不能送出。
     #[serde(other, skip_serializing)]
     Unrecognized,

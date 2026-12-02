@@ -39,15 +39,15 @@ pub(crate) fn deliver(transport: &mut dyn PushTransport, pairing: &Pairing, mut 
     } else {
         transport.post_json_with_reply(&pairing.endpoint, &body.to_string())
     };
-    if let Ok((REVOKED, _)) = reply {
-        forget_revoked(pairing);
-    }
-    reply
+    settle_revocation(pairing, reply)
 }
 
-/// 後台回 410:這組配對已撤銷，刪掉(送出期間重新配對的不刪)。
-pub(crate) fn forget_revoked(pairing: &Pairing) {
-    pairing.remove_if_unchanged();
+/// 後台回 410(配對已撤銷)就刪掉這組配對(送出期間重新配對的不刪);回應原樣回傳。心跳也走這裡。
+pub(crate) fn settle_revocation<E>(pairing: &Pairing, reply: Result<(u16, String), E>) -> Result<(u16, String), E> {
+    if let Ok((REVOKED, _)) = reply {
+        pairing.remove_if_unchanged();
+    }
+    reply
 }
 
 fn resend_without_expiry(transport: &mut dyn PushTransport, pairing: &Pairing, body: &Value) -> Result<(u16, String), String> {

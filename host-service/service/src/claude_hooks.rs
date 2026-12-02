@@ -286,35 +286,52 @@ impl ClaudeHooks {
     /// 處理 `claude_hooks.*`。
     pub(crate) async fn handle(&self, message: ClientMessage) -> ServerMessage {
         match message {
-            ClientMessage::ClaudeHooksStatus(request) => match self.status() {
-                Ok(state) => ServerMessage::ClaudeHooksStatusResult(ClaudeHooksStatusResult {
-                    request_id: request.request_id,
-                    hooks_active: state.hooks_active,
-                    claude_found: state.claude_found,
-                    locked_reason: state.locked_reason,
-                }),
-                Err(failure) => failure_reply(request.request_id, failure),
-            },
-            ClientMessage::ClaudeHooksInstall(request) => match self.install() {
-                Ok(state) => ServerMessage::ClaudeHooksInstallResult(ClaudeHooksInstallResult {
-                    request_id: request.request_id,
-                    hooks_active: state.hooks_active,
-                    claude_found: state.claude_found,
-                    locked_reason: state.locked_reason,
-                }),
-                Err(failure) => failure_reply(request.request_id, failure),
-            },
-            ClientMessage::ClaudeHooksRemove(request) => match self.restore().and_then(|()| self.status()) {
-                Ok(state) => ServerMessage::ClaudeHooksRemoveResult(ClaudeHooksRemoveResult {
-                    request_id: request.request_id,
-                    hooks_active: state.hooks_active,
-                    claude_found: state.claude_found,
-                    locked_reason: state.locked_reason,
-                }),
-                Err(failure) => failure_reply(request.request_id, failure),
-            },
+            ClientMessage::ClaudeHooksStatus(request) => {
+                state_reply(request.request_id, self.status(), |request_id, hooks_active, claude_found, locked_reason| {
+                    ServerMessage::ClaudeHooksStatusResult(ClaudeHooksStatusResult {
+                        request_id,
+                        hooks_active,
+                        claude_found,
+                        locked_reason,
+                    })
+                })
+            }
+            ClientMessage::ClaudeHooksInstall(request) => {
+                state_reply(request.request_id, self.install(), |request_id, hooks_active, claude_found, locked_reason| {
+                    ServerMessage::ClaudeHooksInstallResult(ClaudeHooksInstallResult {
+                        request_id,
+                        hooks_active,
+                        claude_found,
+                        locked_reason,
+                    })
+                })
+            }
+            ClientMessage::ClaudeHooksRemove(request) => state_reply(
+                request.request_id,
+                self.restore().and_then(|()| self.status()),
+                |request_id, hooks_active, claude_found, locked_reason| {
+                    ServerMessage::ClaudeHooksRemoveResult(ClaudeHooksRemoveResult {
+                        request_id,
+                        hooks_active,
+                        claude_found,
+                        locked_reason,
+                    })
+                },
+            ),
             _ => error(None, ErrorCode::InternalError, "not a Claude hooks request"),
         }
+    }
+}
+
+/// 三種結果訊息共用的狀態欄位:成功時交給 `build` 組訊息，失敗回錯誤。
+fn state_reply(
+    request_id: String,
+    outcome: Result<ClaudeHooksState, ClaudeHooksFailure>,
+    build: impl FnOnce(String, bool, bool, Option<String>) -> ServerMessage,
+) -> ServerMessage {
+    match outcome {
+        Ok(state) => build(request_id, state.hooks_active, state.claude_found, state.locked_reason),
+        Err(failure) => failure_reply(request_id, failure),
     }
 }
 

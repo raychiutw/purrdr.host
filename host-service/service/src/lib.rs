@@ -358,7 +358,6 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         hook_token: hook_events::load_or_create_token(&config.state_directory)
             .inspect_err(|error| log.record(&format!("hook token was not saved: {error}")))
             .ok(),
-        hook_events: hook_events::HookEvents::default(),
         agent_requests,
         approval_wait: config.approval_wait,
         question_confirmation_wait: config.question_confirmation_wait,

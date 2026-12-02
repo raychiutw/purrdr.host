@@ -4664,15 +4664,19 @@ extension HostServiceProtocol {
         public var questions: [Question]
         /// false 表示這個 Agent 沒有「先討論」(Antigravity，discuss 會回 invalid_message);省略代表有。
         public var discussAvailable: Bool?
+        /// true 表示這組題目只能到終端機回答(形狀沒驗證過或看不懂，例如選項超過 9 個);題目照常帶讓使用者看得到在問什麼，question.answer 會回 invalid_message。省略代表可以回答。
+        public var terminalOnly: Bool?
 
-        public init(questions: [Question], discussAvailable: Bool? = nil) {
+        public init(questions: [Question], discussAvailable: Bool? = nil, terminalOnly: Bool? = nil) {
             self.questions = questions
             self.discussAvailable = discussAvailable
+            self.terminalOnly = terminalOnly
         }
 
         private enum CodingKeys: String, CodingKey {
             case questions
             case discussAvailable = "discuss_available"
+            case terminalOnly = "terminal_only"
         }
     }
 }
@@ -4875,12 +4879,13 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 請求結束的原因。answered:某個裝置回答了(可能是別台);answered_on_terminal:TUI 先答;gone:Agent 那邊不再等(Esc、關 session、一輪結束);timed_out:等太久(上限 24 小時，沒有放行)。後三者之後 app 退回看畫面、送按鍵或到終端機處理，不自動重送。
+    /// 請求結束的原因。answered:某個裝置回答了(可能是別台);answered_on_terminal:TUI 先答;gone:Agent 那邊不再等(Esc、關 session、一輪結束);timed_out:等太久(上限 24 小時，沒有放行);unconfirmed:主機送鍵回答時中途停手，無法確認結果，請到終端機確認(只有 Antigravity 的提問會有)。gone／timed_out／unconfirmed 與 answered_on_terminal 之後 app 退回看畫面、送按鍵或到終端機處理，不自動重送。
     public enum AgentRequestOutcome: String, Codable, Sendable, CaseIterable {
         case answered
         case answeredOnTerminal = "answered_on_terminal"
         case gone
         case timedOut = "timed_out"
+        case unconfirmed
         /// 不認得的值(較新版本才有)。
         case unrecognized
 

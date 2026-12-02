@@ -44,7 +44,7 @@ use crate::protocol::{
     QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted,
     ServerMessage, SessionsList, SessionsListResult, SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
 };
-use crate::protocol::{Layout, LayoutPane, LayoutRect, LayoutSplit, Pane};
+use crate::protocol::{AgentRequestOutcome, Layout, LayoutPane, LayoutRect, LayoutSplit, Pane};
 use crate::push_plugin::{PushFailure, PushPlugin, PushState};
 use crate::question_confirmation::Confirmation;
 use crate::remote_management::{self, ServiceManagement};
@@ -1725,17 +1725,21 @@ impl SharedHandlers {
             Err(AnswerFailure::Unknown) => return error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
             Err(AnswerFailure::Invalid(reason)) => return error(request_id, ErrorCode::InvalidMessage, &reason),
         };
-        if let Some((plan, questions)) = typing
-            && let Err(stopped) =
-                crate::antigravity_flow::type_plan(&self.herdr, &self.agent_state, &receipt.pane_id, &receipt.session_id, &plan, &questions).await
-        {
-            return ServerMessage::QuestionAnswerResult(QuestionAnswerResult {
-                request_id: request.request_id,
-                agent_request_id: request.agent_request_id,
-                outcome: QuestionOutcome::Unconfirmed,
-                actual_answers: None,
-                leftover_input: stopped.leftover_input.then_some(true),
-            });
+        if let Some((plan, questions)) = typing {
+            let typed = crate::antigravity_flow::type_plan(&self.herdr, &self.agent_state, &receipt.pane_id, &receipt.session_id, &plan, &questions).await;
+            match typed {
+                Ok(()) => self.agent_requests.finish_answer(&request.agent_request_id, AgentRequestOutcome::Answered),
+                Err(stopped) => {
+                    self.agent_requests.finish_answer(&request.agent_request_id, AgentRequestOutcome::Unconfirmed);
+                    return ServerMessage::QuestionAnswerResult(QuestionAnswerResult {
+                        request_id: request.request_id,
+                        agent_request_id: request.agent_request_id,
+                        outcome: QuestionOutcome::Unconfirmed,
+                        actual_answers: None,
+                        leftover_input: stopped.leftover_input.then_some(true),
+                    });
+                }
+            }
         }
         let confirmation = crate::question_confirmation::confirm(receipt, sent_answers, self.question_confirmation_wait).await;
         let (outcome, actual_answers) = match confirmation {

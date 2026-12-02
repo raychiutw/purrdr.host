@@ -108,6 +108,7 @@ impl AntigravityQuestions {
             question: Some(QuestionContent {
                 questions: content_questions,
                 discuss_available: Some(false),
+                terminal_only: pending.terminal_only.then_some(true),
             }),
             transcript_path: transcript_path.to_string_lossy().into_owned(),
             content: Content::TerminalQuestion {
