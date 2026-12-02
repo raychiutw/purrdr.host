@@ -106,25 +106,28 @@ pub fn input_digest(tool_input: &Value) -> String {
 /// 權限請求要讓裝置看到工具輸入與 Claude 的選項,所以整個帶過去(只送到本機的主機服務)。
 fn permission_payload(parsed: &Value, pane_id: &str) -> Option<Value> {
     let text = |key: &str| parsed.get(key).and_then(Value::as_str);
+    let mut payload = session_payload(parsed, pane_id)?;
+    payload["tool_name"] = json!(text("tool_name")?);
+    payload["tool_input"] = parsed.get("tool_input").cloned().unwrap_or(Value::Null);
+    payload["permission_suggestions"] = parsed.get("permission_suggestions").cloned().unwrap_or_else(|| json!([]));
+    Some(payload)
+}
+
+/// 每種 hook 輸入都有的欄位:session、對話紀錄路徑與 herdr Pane。
+fn session_payload(parsed: &Value, pane_id: &str) -> Option<Value> {
+    let text = |key: &str| parsed.get(key).and_then(Value::as_str);
     Some(json!({
         "session_id": text("session_id")?,
         "transcript_path": text("transcript_path")?,
         "pane_id": pane_id,
-        "tool_name": text("tool_name")?,
-        "tool_input": parsed.get("tool_input").cloned().unwrap_or(Value::Null),
-        "permission_suggestions": parsed.get("permission_suggestions").cloned().unwrap_or_else(|| json!([])),
     }))
 }
 
 /// Claude 交給 hook 的輸入只取要用的欄位(工具輸入只留指紋，不送內容)。
 fn payload(parsed: &Value, pane_id: &str) -> Option<Value> {
     let text = |key: &str| parsed.get(key).and_then(Value::as_str);
-    let mut payload = json!({
-        "event": text("hook_event_name")?,
-        "session_id": text("session_id")?,
-        "transcript_path": text("transcript_path")?,
-        "pane_id": pane_id,
-    });
+    let mut payload = session_payload(parsed, pane_id)?;
+    payload["event"] = json!(text("hook_event_name")?);
     for (field, key) in [("cwd", "cwd"), ("tool_name", "tool_name"), ("tool_use_id", "tool_use_id")] {
         if let Some(value) = text(key) {
             payload[field] = json!(value);
