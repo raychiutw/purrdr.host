@@ -329,19 +329,38 @@ async fn a_question_that_was_already_answered_in_the_transcript_opens_nothing() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_question_with_more_than_nine_options_is_not_offered() {
+async fn a_question_with_more_than_nine_options_is_shown_but_can_only_be_answered_on_the_terminal() {
     let fixture = Fixture::start().await;
     let mut device = fixture.device().await;
     let twelve: Vec<String> = (1..=12).map(|number| format!("Option {number}")).collect();
 
-    fixture.append(&ask_step(15, &json!([{"is_multi_select": false, "options": twelve, "question": "Pick one?"}])));
-    fixture.report("blocked");
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    let id = fixture
+        .asked(&mut device, &json!([{"is_multi_select": false, "options": twelve, "question": "Pick one?"}]))
+        .await;
 
     let reply = device
         .request(json!({"type": "agent_requests.subscribe", "request_id": "s2", "stream_id": "requests-2", "kinds": ["question"]}))
         .await;
-    assert_eq!(reply["pending"], json!([]), "數字鍵超過 9 個選項無效，維持到終端機回答:{reply}");
+    let request = &reply["pending"][0];
+    assert_eq!(request["question"]["terminal_only"], true, "沒驗過的形狀只發「到終端機回答」:{reply}");
+    assert_eq!(request["question"]["questions"][0]["question"], "Pick one?", "題目照常帶，手機看得到在問什麼");
+    assert_eq!(request["question"]["questions"][0]["options"].as_array().unwrap().len(), 12);
+    let rejected = answer(&mut device, &id, json!([{"selected": ["Option 1"]}])).await;
+    assert_eq!(rejected["code"], "invalid_message", "{rejected}");
+    assert_eq!(fixture.send_calls(), Vec::<Value>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_supported_question_does_not_claim_to_be_terminal_only() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    fixture.append(&user_input(13));
+    fixture.append(&ask_step(15, &one_drink()));
+    fixture.report("blocked");
+
+    let opened = next_message_of_type(&mut device, "agent_request.opened").await;
+
+    assert!(opened["agent_request"]["question"].get("terminal_only").is_none(), "{opened}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -535,6 +554,61 @@ async fn a_screen_that_no_longer_matches_after_the_selection_stops_without_enter
     assert_eq!(result["outcome"], "unconfirmed", "{result}");
     assert_eq!(result["leftover_input"], true, "沒有 Enter 的殘鍵留在輸入框，請使用者到終端機確認:{result}");
     assert_eq!(fixture.send_calls(), [keys(&["1", "3"])], "不重送、不送 Enter");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_answer_closes_the_request_as_unconfirmed_and_never_as_answered() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let mut observer = fixture.device().await;
+    let id = fixture.asked(&mut device, &fruit_and_drink()).await;
+    fixture.herdr.script_screens(vec![fruit_box(1, 2, &[], ""), drink_box(2, 2, 1)]);
+
+    let result = answer(&mut device, &id, json!([{"selected": ["Apple", "Cherry"]}, {"selected": ["Tea"]}])).await;
+
+    assert_eq!(result["outcome"], "unconfirmed", "{result}");
+    let closed = next_message_of_type(&mut observer, "agent_request.closed").await;
+    assert_eq!(closed["agent_request_id"], id);
+    assert_eq!(closed["outcome"], "unconfirmed", "停手時不能對其他裝置謊報已回答:{closed}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fully_typed_answer_closes_the_request_as_answered_only_after_the_keys_were_sent() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let mut observer = fixture.device().await;
+    let id = fixture.asked(&mut device, &one_drink()).await;
+    fixture.herdr.script_screens(vec![drink_box(1, 1, 1), drink_box(1, 1, 1)]);
+    fixture.write_result_after(1, result_step(16, "A1: Tea"));
+
+    let result = answer(&mut device, &id, json!([{"selected": ["Tea"]}])).await;
+
+    assert_eq!(result["outcome"], "adopted", "{result}");
+    let closed = next_message_of_type(&mut observer, "agent_request.closed").await;
+    assert_eq!(closed["outcome"], "answered", "{closed}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_answer_while_the_keys_are_still_being_typed_is_rejected() {
+    let fixture = Fixture::start_with(Duration::from_secs(10), Duration::from_millis(150)).await;
+    let mut first = fixture.device().await;
+    let mut second = fixture.device().await;
+    let id = fixture.asked(&mut first, &one_drink()).await;
+    fixture.herdr.script_screens(vec![drink_box(1, 1, 1), drink_box(1, 1, 1)]);
+    fixture.write_result_after(1, result_step(16, "A1: Tea"));
+    first
+        .send(json!({"type": "question.answer", "request_id": "q1", "agent_request_id": id, "action": "answer", "answers": [{"selected": ["Tea"]}]}))
+        .await;
+    tokio::time::sleep(Duration::from_millis(40)).await;
+
+    let late = reply_to(
+        &mut second,
+        "q9",
+        json!({"type": "question.answer", "request_id": "q9", "agent_request_id": id, "action": "answer", "answers": [{"selected": ["Tea"]}]}),
+    )
+    .await;
+
+    assert_eq!(late["type"], "error", "{late}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -100,6 +100,8 @@ struct Open {
     tool_use_id: Option<String>,
     transcript_path: String,
     transcript_offset: u64,
+    /// 主機正在送鍵回答:期間其他結束原因(離開 blocked、終端機先答)都等它做完。
+    answering: bool,
     resolve: oneshot::Sender<Resolution>,
 }
 
@@ -176,6 +178,7 @@ impl AgentRequests {
             tool_use_id,
             transcript_path: seed.transcript_path,
             transcript_offset,
+            answering: false,
             resolve,
         });
         let _ = self.changes.send(Change::Opened(request));
@@ -191,7 +194,27 @@ impl AgentRequests {
             .iter()
             .position(|open| open.request.agent_request_id == agent_request_id)
             .ok_or(AnswerFailure::Unknown)?;
-        let output = build(&state.open[index].content).map_err(AnswerFailure::Invalid)?;
+        let target = &state.open[index];
+        if target.answering {
+            return Err(AnswerFailure::Invalid("the request is already being answered".to_owned()));
+        }
+        if target.request.question.as_ref().is_some_and(|question| question.terminal_only == Some(true)) {
+            return Err(AnswerFailure::Invalid("this question can only be answered on the terminal".to_owned()));
+        }
+        let output = build(&target.content).map_err(AnswerFailure::Invalid)?;
+        if matches!(target.content, Content::TerminalQuestion { .. }) {
+            // 主機還要送鍵:先佔住，送完(或停手)才由 `finish_answer` 結束，其他裝置才看得到真實結果。
+            let target = &mut state.open[index];
+            target.answering = true;
+            return Ok(Receipt {
+                content: target.content.clone(),
+                pane_id: target.request.pane_id.clone(),
+                session_id: target.session_id.clone(),
+                transcript_path: target.transcript_path.clone(),
+                transcript_offset: target.transcript_offset,
+                tool_use_id: target.tool_use_id.clone(),
+            });
+        }
         let open = state.open.remove(index);
         let _ = open.resolve.send(Resolution::Answered(output));
         let _ = self.changes.send(Change::Closed {
@@ -207,6 +230,21 @@ impl AgentRequests {
             transcript_offset: open.transcript_offset,
             tool_use_id: open.tool_use_id,
         })
+    }
+
+    /// 主機送鍵的提問送完或停手:結束請求並通知訂閱者(`Answered` 或 `Unconfirmed`)。
+    pub fn finish_answer(&self, agent_request_id: &str, outcome: AgentRequestOutcome) {
+        let mut state = self.lock();
+        let Some(index) = state.open.iter().position(|open| open.request.agent_request_id == agent_request_id) else {
+            return;
+        };
+        let open = state.open.remove(index);
+        let _ = open.resolve.send(Resolution::Closed);
+        let _ = self.changes.send(Change::Closed {
+            agent_request_id: open.request.agent_request_id,
+            kind: open.request.kind,
+            outcome,
+        });
     }
 
     /// 這個請求若是主機送鍵的提問(Antigravity)，回它的 pane;其他回 `None`。
@@ -294,7 +332,9 @@ impl AgentRequests {
 
     fn close_where(&self, matches: impl Fn(&Open) -> bool, outcome: AgentRequestOutcome) -> usize {
         let mut state = self.lock();
-        let (closing, remaining): (Vec<Open>, Vec<Open>) = std::mem::take(&mut state.open).into_iter().partition(|open| matches(open));
+        let (closing, remaining): (Vec<Open>, Vec<Open>) = std::mem::take(&mut state.open)
+            .into_iter()
+            .partition(|open| !open.answering && matches(open));
         state.open = remaining;
         let count = closing.len();
         for open in closing {

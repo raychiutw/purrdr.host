@@ -82,6 +82,7 @@ pub(crate) fn seed(request: &PermissionHookRequest) -> Option<Seed> {
         question: Some(QuestionContent {
             questions: content_questions,
             discuss_available: None,
+            terminal_only: None,
         }),
         transcript_path: request.transcript_path.clone(),
         content: Content::Question {
