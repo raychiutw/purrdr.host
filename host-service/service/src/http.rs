@@ -72,6 +72,8 @@ pub(crate) struct ServiceContext {
     pub agent_requests: crate::agent_requests::AgentRequests,
     /// 權限請求等裝置回答的上限。
     pub approval_wait: std::time::Duration,
+    /// 提問回答送出後等對話紀錄結果的上限。
+    pub question_confirmation_wait: std::time::Duration,
     /// 這個程序裡撤銷的裝置 ID;連線收到自己的就主動關閉。
     pub revocations: tokio::sync::broadcast::Sender<String>,
 }

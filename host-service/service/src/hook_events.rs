@@ -207,7 +207,8 @@ pub(crate) async fn permission(State(context): State<ServiceContext>, headers: H
     if let Err(rejection) = authorize_transcript(&context, &request.transcript_path) {
         return *rejection;
     }
-    let waiting = match context.agent_requests.open(request.into_seed()) {
+    let seed = crate::question_request::seed(&request).unwrap_or_else(|| request.into_seed());
+    let waiting = match context.agent_requests.open(seed) {
         Ok(waiting) => waiting,
         Err(failure) => {
             context.log.record(&format!("permission request was not opened: {failure}"));

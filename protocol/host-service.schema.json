@@ -102,6 +102,7 @@
         { "$ref": "#/$defs/AgentRequestsSubscribe" },
         { "$ref": "#/$defs/AgentRequestsUnsubscribe" },
         { "$ref": "#/$defs/PermissionAnswer" },
+        { "$ref": "#/$defs/QuestionAnswer" },
         { "$ref": "#/$defs/WorkspaceCreate" },
         { "$ref": "#/$defs/WorkspaceRename" },
         { "$ref": "#/$defs/TabRename" },
@@ -180,6 +181,7 @@
         { "$ref": "#/$defs/AgentRequestsSubscribeResult" },
         { "$ref": "#/$defs/AgentRequestsUnsubscribeResult" },
         { "$ref": "#/$defs/PermissionAnswerResult" },
+        { "$ref": "#/$defs/QuestionAnswerResult" },
         { "$ref": "#/$defs/AgentRequestOpened" },
         { "$ref": "#/$defs/AgentRequestClosed" },
         { "$ref": "#/$defs/WorkspaceCreateResult" },
@@ -238,7 +240,7 @@
         "home_directory": { "type": "string", "description": "這台主機使用者家目錄的絕對路徑(0.12.0 起);主機找不到家目錄時省略。app 用它把 ~ 換成路徑、當作 directory.list 的起點;舊版主機沒有這個欄位。" },
         "host_id": { "type": "string", "pattern": "^[0-9a-f]{32}$", "description": "主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。" },
         "journal_id": { "type": "string", "pattern": "^[0-9a-f]{32}$", "description": "日誌 ID(0.56.0 起,raychiutw/purrdr.host#123):這台主機事件日誌的識別碼，日誌清空或重建就換新，序號只在同一個日誌 ID 之內有意義。日誌關閉或存不了時省略。" },
-        "features": { "type": "array", "items": { "type": "string" }, "description": "主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)。舊版主機沒有這個欄位，等於沒有任何功能。" }
+        "features": { "type": "array", "items": { "type": "string" }, "description": "主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)。舊版主機沒有這個欄位，等於沒有任何功能。" }
       },
       "required": ["type", "request_id", "protocol_version", "host_service_version", "herdr", "read_only"]
     },
@@ -1970,7 +1972,8 @@
       "properties": {
         "type": { "const": "agent_requests.subscribe" },
         "request_id": { "type": "string" },
-        "stream_id": { "type": "string", "description": "這條訂閱的識別碼，推送訊息帶回;同一條連線不能重複。" }
+        "stream_id": { "type": "string", "description": "這條訂閱的識別碼，推送訊息帶回;同一條連線不能重複。" },
+        "kinds": { "type": "array", "items": { "$ref": "#/$defs/AgentRequestKind" }, "description": "要收的請求種類(0.56.0 起,welcome.features 有 agent_questions 才認得 question)。沒給等於只收 permission，舊 app 不受影響;給了就只收列出的種類，pending 與推送、結束通知都照這份篩選。" }
       },
       "required": ["type", "request_id", "stream_id"]
     },
@@ -2006,9 +2009,9 @@
       "required": ["type", "request_id", "stream_id"]
     },
     "AgentRequestKind": {
-      "description": "Agent 請求的種類。permission:Claude 的權限請求(允許一次、拒絕或 Claude 的選項)。",
+      "description": "Agent 請求的種類。permission:Claude 的權限請求(允許一次、拒絕或 Claude 的選項);question:Agent 的提問(Claude 的 AskUserQuestion;與 Agent 種類無關，之後的 Antigravity 提問用同一種)，以 question.answer 回答。",
       "type": "string",
-      "enum": ["permission"]
+      "enum": ["permission", "question"]
     },
     "AgentRequest": {
       "description": "一個等著裝置回答的 Agent 請求。agent_request_id 是主機服務產生的隨機識別碼，只在這次等待之內有效:回答綁它，已結束或被別人答掉的識別碼會被拒(agent_request_unknown)。",
@@ -2019,7 +2022,8 @@
         "pane_id": { "type": "string", "description": "請求所在的 herdr Pane。" },
         "session_id": { "type": "string", "description": "Claude 的 session。" },
         "opened_at": { "type": "integer", "minimum": 0, "description": "主機服務收到請求的時間(Unix 秒)。" },
-        "permission": { "$ref": "#/$defs/PermissionContent", "description": "kind 是 permission 時的內容。" }
+        "permission": { "$ref": "#/$defs/PermissionContent", "description": "kind 是 permission 時的內容。" },
+        "question": { "$ref": "#/$defs/QuestionContent", "description": "kind 是 question 時的內容。" }
       },
       "required": ["agent_request_id", "kind", "pane_id", "session_id", "opened_at"]
     },
@@ -2069,6 +2073,88 @@
         "agent_request_id": { "type": "string" }
       },
       "required": ["type", "request_id", "agent_request_id"]
+    },
+    "QuestionContent": {
+      "description": "提問的內容(Claude 的 AskUserQuestion,來自 PermissionRequest hook)。一次可以有多題，整組一起回答。只在連線上送給已認證的裝置，不寫進任何紀錄檔，也不放進推播。",
+      "type": "object",
+      "properties": {
+        "questions": { "type": "array", "items": { "$ref": "#/$defs/Question" }, "description": "題目，依 Agent 給的順序;question.answer 的 answers 依同樣順序一題一個。" }
+      },
+      "required": ["questions"]
+    },
+    "Question": {
+      "description": "一題。",
+      "type": "object",
+      "properties": {
+        "question": { "type": "string", "description": "題目全文。" },
+        "header": { "type": "string", "description": "短標題;Agent 沒給時省略。" },
+        "options": { "type": "array", "items": { "$ref": "#/$defs/QuestionOption" } },
+        "multi_select": { "type": "boolean", "description": "true 是多選;false 是單選。兩種都可以另外自訂文字。" }
+      },
+      "required": ["question", "options", "multi_select"]
+    },
+    "QuestionOption": {
+      "description": "題目的一個選項。",
+      "type": "object",
+      "properties": {
+        "label": { "type": "string", "description": "選項名稱;回答時以它指定。" },
+        "description": { "type": "string", "description": "說明;Agent 沒給時省略。" },
+        "preview": { "type": "string", "description": "預覽(Markdown 或程式碼文字);Agent 沒給時省略。" }
+      },
+      "required": ["label"]
+    },
+    "QuestionAction": {
+      "description": "對提問的處理。answer:整組回答;discuss:先討論(帶可不填的說明與已選的答案，Agent 繼續這一輪);cancel:取消提問(中斷整輪，效果等於在 TUI 按 Esc)。",
+      "type": "string",
+      "enum": ["answer", "discuss", "cancel"]
+    },
+    "QuestionAnswerItem": {
+      "description": "一題的答案。selected 是選項的 label;text 是自訂文字(多選時與 selected 並存，單選時二選一)。",
+      "type": "object",
+      "properties": {
+        "selected": { "type": "array", "items": { "type": "string" }, "description": "選的選項 label;沒選時省略或空陣列。" },
+        "text": { "type": "string", "description": "自訂文字。" }
+      }
+    },
+    "QuestionAnswer": {
+      "description": "回答一個提問(0.56.0 起,raychiutw/purrdr.host#151;welcome.features 有 agent_questions 才能用)。寫入類:唯讀裝置回 read_only_device。action 是 answer 時 answers 依題目順序一題一個，每題都要有非空答案(缺題、空字串、不存在的選項、單選選兩個、單選又選又寫都回 invalid_message，請求仍在等)，因為 Claude 會把缺答案或空字串當成使用者不答;discuss 的 answers 可以空或只含已選的，note 可不填;cancel 不看 answers。識別碼不認得、已結束(TUI 先答、Agent 離開、等太久)、舊的或不是提問，回 agent_request_unknown(不是提問回 invalid_message)。成功的結果以 Agent 的對話紀錄為準:出現結果前不會回 adopted，等不到回 unconfirmed，不自動重送。",
+      "type": "object",
+      "x-write": true,
+      "properties": {
+        "type": { "const": "question.answer" },
+        "request_id": { "type": "string" },
+        "agent_request_id": { "type": "string" },
+        "action": { "$ref": "#/$defs/QuestionAction" },
+        "answers": { "type": "array", "items": { "$ref": "#/$defs/QuestionAnswerItem" } },
+        "note": { "type": "string", "description": "action 是 discuss 時可帶的說明。" }
+      },
+      "required": ["type", "request_id", "agent_request_id", "action", "answers"]
+    },
+    "QuestionOutcome": {
+      "description": "回答送出後對話紀錄顯示的結果。adopted:Agent 採用了這次回答(只有對話紀錄出現結果且與送出的相符才回);answered_elsewhere:結果與送出的不同(別人先答掉)，actual_answers 是實際答案;gone:題目已不在(Esc、被取消，結果沒有答案);unconfirmed:時限內沒看到結果，無法確認，請到終端機確認。",
+      "type": "string",
+      "enum": ["adopted", "answered_elsewhere", "gone", "unconfirmed"]
+    },
+    "QuestionActualAnswer": {
+      "description": "對話紀錄裡一題的實際答案。",
+      "type": "object",
+      "properties": {
+        "question": { "type": "string" },
+        "answer": { "type": "string" }
+      },
+      "required": ["question", "answer"]
+    },
+    "QuestionAnswerResult": {
+      "description": "回答已交給 Agent，並依對話紀錄確認結果。",
+      "type": "object",
+      "properties": {
+        "type": { "const": "question.answer.result" },
+        "request_id": { "type": "string" },
+        "agent_request_id": { "type": "string" },
+        "outcome": { "$ref": "#/$defs/QuestionOutcome" },
+        "actual_answers": { "type": "array", "items": { "$ref": "#/$defs/QuestionActualAnswer" }, "description": "outcome 是 answered_elsewhere 時的實際答案。" }
+      },
+      "required": ["type", "request_id", "agent_request_id", "outcome"]
     },
     "AgentRequestOpened": {
       "description": "有新的請求在等裝置回答(沒有 request_id)。每個訂閱都會收到;重連後以 agent_requests.subscribe.result 的 pending 對帳，跟不上時可能重複收到同一個 agent_request_id。",

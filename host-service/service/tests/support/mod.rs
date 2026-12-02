@@ -659,6 +659,22 @@ impl UsageClis {
 
 /// 手機核准的測試:權限請求等裝置回答的上限可以縮短。
 pub async fn start_approval_service(herdr_socket: HerdrSocket, transcripts: TranscriptEnvironment, approval_wait: Duration) -> TestHostService {
+    start_question_service(
+        herdr_socket,
+        transcripts,
+        approval_wait,
+        purrdr_host_service::agent_requests::DEFAULT_CONFIRMATION_WAIT,
+    )
+    .await
+}
+
+/// 提問的測試:另外可縮短回答送出後等對話紀錄結果的上限。
+pub async fn start_question_service(
+    herdr_socket: HerdrSocket,
+    transcripts: TranscriptEnvironment,
+    approval_wait: Duration,
+    confirmation_wait: Duration,
+) -> TestHostService {
     start_service_configured(
         herdr_socket,
         HerdrCli::search(None),
@@ -670,6 +686,7 @@ pub async fn start_approval_service(herdr_socket: HerdrSocket, transcripts: Tran
         None,
         UsageClis::none(),
         approval_wait,
+        confirmation_wait,
     )
     .await
 }
@@ -698,6 +715,7 @@ async fn start_service_with_options(
         observer,
         usage_clis,
         purrdr_host_service::agent_requests::DEFAULT_WAIT,
+        purrdr_host_service::agent_requests::DEFAULT_CONFIRMATION_WAIT,
     )
     .await
 }
@@ -714,6 +732,7 @@ async fn start_service_configured(
     observer: Option<ObserverOptions>,
     usage_clis: UsageClis,
     approval_wait: Duration,
+    confirmation_wait: Duration,
 ) -> TestHostService {
     let state_root = tempfile::tempdir().unwrap();
     let state_path = state_directory.unwrap_or_else(|| state_root.path().to_owned());
@@ -730,6 +749,7 @@ async fn start_service_configured(
         codex_cli: usage_clis.codex,
         claude_cli: usage_clis.claude,
         approval_wait,
+        question_confirmation_wait: confirmation_wait,
     })
     .await
     .expect("啟動主機服務");
