@@ -73,6 +73,8 @@ pub(crate) struct Receipt {
 pub(crate) enum AnswerFailure {
     /// 識別碼不認得、已結束或是舊的。
     Unknown,
+    /// 題目只能在終端機回答(請求仍在等)。
+    TerminalOnly,
     /// 回答本身不合格(請求仍在等)。
     Invalid(String),
 }
@@ -199,7 +201,7 @@ impl AgentRequests {
             return Err(AnswerFailure::Invalid("the request is already being answered".to_owned()));
         }
         if target.request.question.as_ref().is_some_and(|question| question.terminal_only == Some(true)) {
-            return Err(AnswerFailure::Invalid("this question can only be answered on the terminal".to_owned()));
+            return Err(AnswerFailure::TerminalOnly);
         }
         let output = build(&target.content).map_err(AnswerFailure::Invalid)?;
         if matches!(target.content, Content::TerminalQuestion { .. }) {

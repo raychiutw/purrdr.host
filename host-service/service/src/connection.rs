@@ -272,6 +272,9 @@ enum Outbound {
     Close(OutboundFrame),
 }
 
+/// 題目只能在終端機回答時的錯誤訊息。
+const TERMINAL_ONLY_MESSAGE: &str = "this question can only be answered on the terminal";
+
 /// 送出段的來源。
 struct OutboundSources {
     /// 連線被撤銷：丟下其他待送，送錯誤與 close 後結束。
@@ -1704,6 +1707,7 @@ impl SharedHandlers {
                 agent_request_id: request.agent_request_id,
             }),
             Err(AnswerFailure::Unknown) => error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
+            Err(AnswerFailure::TerminalOnly) => error(request_id, ErrorCode::AgentRequestTerminalOnly, TERMINAL_ONLY_MESSAGE),
             Err(AnswerFailure::Invalid(reason)) => error(request_id, ErrorCode::InvalidMessage, &reason),
         }
     }
@@ -1728,6 +1732,7 @@ impl SharedHandlers {
         let receipt = match answered {
             Ok(receipt) => receipt,
             Err(AnswerFailure::Unknown) => return error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
+            Err(AnswerFailure::TerminalOnly) => return error(request_id, ErrorCode::AgentRequestTerminalOnly, TERMINAL_ONLY_MESSAGE),
             Err(AnswerFailure::Invalid(reason)) => return error(request_id, ErrorCode::InvalidMessage, &reason),
         };
         if let Some((plan, questions)) = typing {

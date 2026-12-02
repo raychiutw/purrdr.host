@@ -346,7 +346,7 @@ async fn a_question_with_more_than_nine_options_is_shown_but_can_only_be_answere
     assert_eq!(request["question"]["questions"][0]["question"], "Pick one?", "題目照常帶，手機看得到在問什麼");
     assert_eq!(request["question"]["questions"][0]["options"].as_array().unwrap().len(), 12);
     let rejected = answer(&mut device, &id, json!([{"selected": ["Option 1"]}])).await;
-    assert_eq!(rejected["code"], "invalid_message", "{rejected}");
+    assert_eq!(rejected["code"], "agent_request_terminal_only", "{rejected}");
     assert_eq!(fixture.send_calls(), Vec::<Value>::new());
 }
 

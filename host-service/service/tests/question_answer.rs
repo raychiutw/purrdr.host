@@ -127,8 +127,16 @@ impl Fixture {
 
     /// 已握手並訂閱(含提問)的裝置。
     async fn device(&self) -> TestClient {
+        self.device_with_app_version(Some("0.56.0")).await
+    }
+
+    async fn device_with_app_version(&self, app_version: Option<&str>) -> TestClient {
         let mut client = TestClient::connect(&self.service).await;
-        handshake(&mut client).await;
+        let mut hello = json!({"type": "hello", "request_id": "h1", "protocol_version": 1});
+        if let Some(app_version) = app_version {
+            hello["app_version"] = json!(app_version);
+        }
+        client.request(hello).await;
         let reply = client
             .request(json!({"type": "agent_requests.subscribe", "request_id": "s1", "stream_id": "requests-1", "kinds": ["permission", "question"]}))
             .await;
@@ -643,11 +651,28 @@ async fn a_question_that_cannot_be_parsed_is_terminal_only_and_never_becomes_a_p
     assert!(request.get("permission").is_none());
     let id = request["agent_request_id"].as_str().unwrap();
     let rejected = answer(&mut device, id, json!([{"selected": ["Yes"]}])).await;
-    assert_eq!(rejected["code"], "invalid_message", "{rejected}");
+    assert_eq!(rejected["code"], "agent_request_terminal_only", "{rejected}");
     fixture.event("PostToolUse", "toolu_Q9", None).await;
     let closed = next_message_of_type(&mut device, "agent_request.closed").await;
     assert_eq!(closed["outcome"], "answered_on_terminal");
     assert_eq!(hook.response().await.0, 204);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminal_only_question_answered_by_an_app_older_than_0_56_0_gets_invalid_message() {
+    for app_version in [None, Some("0.55.2")] {
+        let fixture = Fixture::start().await;
+        let mut device = fixture.device_with_app_version(app_version).await;
+        let tool_input = json!({"questions": [{"question": "Which one?", "options": "not-a-list"}]});
+        fixture.event("PreToolUse", "toolu_Q10", Some(&tool_input)).await;
+        let _hook = fixture.ask(&tool_input).await;
+        let opened = next_message_of_type(&mut device, "agent_request.opened").await;
+        let id = opened["agent_request"]["agent_request_id"].as_str().unwrap();
+
+        let rejected = answer(&mut device, id, json!([{"selected": ["Yes"]}])).await;
+
+        assert_eq!(rejected["code"], "invalid_message", "{app_version:?}:{rejected}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
