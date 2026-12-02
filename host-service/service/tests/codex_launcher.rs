@@ -3,6 +3,8 @@
 //!
 //! 外部行為只看協定的回應與暫存家目錄裡的檔案(絕不碰真正的 codex 或使用者設定)。
 
+#![cfg_attr(windows, allow(dead_code, unused_imports))]
+
 mod support;
 
 use std::path::PathBuf;
@@ -93,6 +95,7 @@ fn write_app_install(harness: &Harness, original_launcher_dirs: &[&str]) {
 
 // MARK: - 安裝與狀態
 
+#[cfg(unix)]
 #[tokio::test]
 async fn install_writes_an_executable_launcher_and_an_app_compatible_journal() {
     let harness = Harness::start().await;
@@ -117,6 +120,7 @@ async fn install_writes_an_executable_launcher_and_an_app_compatible_journal() {
     assert_eq!(journal["createdDirectories"], json!([".local", ".local/bin"]));
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn installing_twice_is_harmless() {
     let harness = Harness::start().await;
@@ -131,6 +135,7 @@ async fn installing_twice_is_harmless() {
     assert_eq!(harness.journal(), first_journal);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn status_is_false_before_any_install() {
     let harness = Harness::start().await;
@@ -139,6 +144,7 @@ async fn status_is_false_before_any_install() {
     assert!(!harness.path(".purrdr").exists());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn install_does_not_overwrite_a_codex_the_user_put_there() {
     let harness = Harness::start().await;
@@ -152,6 +158,7 @@ async fn install_does_not_overwrite_a_codex_the_user_put_there() {
     assert_eq!(harness.request("status").await, result("status", false));
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn install_does_not_overwrite_a_codex_the_user_swapped_in_after_installing() {
     let harness = Harness::start().await;
@@ -166,6 +173,7 @@ async fn install_does_not_overwrite_a_codex_the_user_swapped_in_after_installing
     assert_eq!(status, result("status", false));
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_launcher_the_app_installed_earlier_counts_as_installed_and_is_taken_over() {
     let harness = Harness::start().await;
@@ -185,6 +193,7 @@ async fn a_launcher_the_app_installed_earlier_counts_as_installed_and_is_taken_o
 }
 
 /// app 實際寫的新格式:`createdDirectories` 為空時省略這個欄位。
+#[cfg(unix)]
 #[tokio::test]
 async fn a_launcher_from_an_app_journal_without_created_directories_is_taken_over_and_restored() {
     let harness = Harness::start().await;
@@ -205,6 +214,7 @@ async fn a_launcher_from_an_app_journal_without_created_directories_is_taken_ove
 }
 
 /// 舊版 app 的格式:帶完整的 `installed`(base64)而沒有 `installedDigest`。
+#[cfg(unix)]
 #[tokio::test]
 async fn a_launcher_from_a_legacy_app_journal_with_installed_contents_is_taken_over_and_restored() {
     use base64::Engine;
@@ -230,6 +240,7 @@ async fn a_launcher_from_a_legacy_app_journal_with_installed_contents_is_taken_o
     assert!(!harness.path(".local").exists());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_broken_install_journal_is_reported_instead_of_guessing() {
     let harness = Harness::start().await;
@@ -260,6 +271,7 @@ async fn windows_is_reported_as_unsupported_without_writing_anything() {
 
 // MARK: - 還原
 
+#[cfg(unix)]
 #[tokio::test]
 async fn remove_restores_the_host_to_how_it_was() {
     let harness = Harness::start().await;
@@ -272,6 +284,7 @@ async fn remove_restores_the_host_to_how_it_was() {
     assert!(!harness.path(".purrdr/codex-launcher").exists());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn remove_keeps_directories_that_existed_before_or_got_other_files() {
     let harness = Harness::start().await;
@@ -286,6 +299,7 @@ async fn remove_keeps_directories_that_existed_before_or_got_other_files() {
     assert!(!harness.path(".purrdr/codex-launcher").exists());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn remove_keeps_a_codex_the_user_swapped_in_after_installing() {
     let harness = Harness::start().await;
@@ -299,6 +313,7 @@ async fn remove_keeps_a_codex_the_user_swapped_in_after_installing() {
     assert!(!harness.path(".purrdr/codex-launcher").exists());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn remove_restores_a_launcher_the_app_installed() {
     let harness = Harness::start().await;
@@ -311,6 +326,7 @@ async fn remove_restores_a_launcher_the_app_installed() {
     assert!(!harness.path(".purrdr/codex-launcher").exists());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn remove_without_an_install_changes_nothing() {
     let harness = Harness::start().await;
@@ -324,6 +340,7 @@ async fn remove_without_an_install_changes_nothing() {
 
 // MARK: - 權限與宣告
 
+#[cfg(unix)]
 #[tokio::test]
 async fn read_only_device_cannot_install_or_remove_but_can_read_the_status() {
     let harness = Harness::start().await;
