@@ -96,6 +96,9 @@
         { "$ref": "#/$defs/AntigravityUsageStatus" },
         { "$ref": "#/$defs/AntigravityUsageInstall" },
         { "$ref": "#/$defs/AntigravityUsageRemove" },
+        { "$ref": "#/$defs/ClaudeHooksStatus" },
+        { "$ref": "#/$defs/ClaudeHooksInstall" },
+        { "$ref": "#/$defs/ClaudeHooksRemove" },
         { "$ref": "#/$defs/WorkspaceCreate" },
         { "$ref": "#/$defs/WorkspaceRename" },
         { "$ref": "#/$defs/TabRename" },
@@ -168,6 +171,9 @@
         { "$ref": "#/$defs/AntigravityUsageStatusResult" },
         { "$ref": "#/$defs/AntigravityUsageInstallResult" },
         { "$ref": "#/$defs/AntigravityUsageRemoveResult" },
+        { "$ref": "#/$defs/ClaudeHooksStatusResult" },
+        { "$ref": "#/$defs/ClaudeHooksInstallResult" },
+        { "$ref": "#/$defs/ClaudeHooksRemoveResult" },
         { "$ref": "#/$defs/WorkspaceCreateResult" },
         { "$ref": "#/$defs/WorkspaceRenameResult" },
         { "$ref": "#/$defs/TabRenameResult" },
@@ -1883,6 +1889,71 @@
         "supported": { "type": "boolean", "description": "這個平台可以安裝包裝;false 時 antigravity_usage.install 回 antigravity_unsupported(目前 Windows 未實測，不開放)。" }
       },
       "required": ["type", "request_id", "wrapper_active", "antigravity_found", "supported"]
+    },
+    "ClaudeHooksStatus": {
+      "description": "Claude Code hook 的安裝狀態(raychiutw/purrdr.host#128,0.56.0 起)。唯讀，唯讀裝置也可用。安裝紀錄壞了回 host_write_failed。",
+      "type": "object",
+      "properties": {
+        "type": { "const": "claude_hooks.status" },
+        "request_id": { "type": "string" }
+      },
+      "required": ["type", "request_id"]
+    },
+    "ClaudeHooksStatusResult": {
+      "description": "Claude Code hook 的安裝狀態(claude_hooks.install／remove 的結果欄位相同)。",
+      "type": "object",
+      "properties": {
+        "type": { "const": "claude_hooks.status.result" },
+        "request_id": { "type": "string" },
+        "hooks_active": { "type": "boolean", "description": "~/.claude/settings.json 裡有 Purrdr 的 hook 項目(主機服務執行檔的 claude-hook 子命令)。使用者自己刪掉項目後是 false。" },
+        "claude_found": { "type": "boolean", "description": "Claude Code 的設定資料夾 ~/.claude 存在。" },
+        "locked_reason": { "type": "string", "description": "設定被鎖、不能安裝時的說明(英文，給人看)：組織管理設定的 allowManagedHooksOnly 或 disableAllHooks、使用者設定的 disableAllHooks、settings.json 唯讀。沒被鎖時沒有這欄。" }
+      },
+      "required": ["type", "request_id", "hooks_active", "claude_found"]
+    },
+    "ClaudeHooksInstall": {
+      "description": "安裝 Claude Code hook(raychiutw/purrdr.host#128,0.56.0 起;需要使用者同意,app 先取得同意再送)。只在 ~/.claude/settings.json 的 hooks 加入 Purrdr 自己的項目(PreToolUse、PostToolUse、Stop 各一筆，指令是主機服務執行檔的 claude-hook 子命令，明寫 timeout),使用者的其他設定與 hook 一概不動;已裝好時不重複加。hook 只對 herdr Pane 內的 session 作用，出錯一律放手(結束碼 0、不輸出),Claude 照常運作;它把事件交給主機服務，主機服務立刻把該 session 的對話紀錄收進事件日誌(分批文字，內容以對話紀錄為準，不重複)。安裝前的內容記在 ~/.purrdr/claude-hooks/journal.json(格式同 app 的 HostWriteJournal,只存 installedDigest)。設定被鎖(組織管理設定的 allowManagedHooksOnly 或 disableAllHooks、使用者設定的 disableAllHooks、settings.json 唯讀)時不安裝，回結果帶 locked_reason、hooks_active 為 false。只在讀取之後設定檔沒被改過才寫入(否則回 host_write_failed)。設定檔不是合法 JSON 物件回 claude_settings_not_json;設定資料夾不存在回 claude_not_found。",
+      "type": "object",
+      "x-write": true,
+      "properties": {
+        "type": { "const": "claude_hooks.install" },
+        "request_id": { "type": "string" }
+      },
+      "required": ["type", "request_id"]
+    },
+    "ClaudeHooksInstallResult": {
+      "description": "安裝完成(或被鎖而沒安裝)，帶安裝後的狀態(欄位同 claude_hooks.status.result)。",
+      "type": "object",
+      "properties": {
+        "type": { "const": "claude_hooks.install.result" },
+        "request_id": { "type": "string" },
+        "hooks_active": { "type": "boolean", "description": "~/.claude/settings.json 裡有 Purrdr 的 hook 項目(主機服務執行檔的 claude-hook 子命令)。使用者自己刪掉項目後是 false。" },
+        "claude_found": { "type": "boolean", "description": "Claude Code 的設定資料夾 ~/.claude 存在。" },
+        "locked_reason": { "type": "string", "description": "設定被鎖、不能安裝時的說明(英文，給人看)：組織管理設定的 allowManagedHooksOnly 或 disableAllHooks、使用者設定的 disableAllHooks、settings.json 唯讀。沒被鎖時沒有這欄。" }
+      },
+      "required": ["type", "request_id", "hooks_active", "claude_found"]
+    },
+    "ClaudeHooksRemove": {
+      "description": "還原 Claude Code hook(raychiutw/purrdr.host#128,0.56.0 起;解除安裝主機服務時也會還原，這是主機首頁單獨關閉 hook 的做法)。設定檔仍是安裝寫入的內容 → 換回安裝前的 bytes(原本不存在就刪除);安裝後使用者又改過 → 只撤掉 Purrdr 自己的 hook 項目(使用者的一概保留);最後移除 ~/.purrdr/claude-hooks/。沒有安裝紀錄時什麼都不做。",
+      "type": "object",
+      "x-write": true,
+      "properties": {
+        "type": { "const": "claude_hooks.remove" },
+        "request_id": { "type": "string" }
+      },
+      "required": ["type", "request_id"]
+    },
+    "ClaudeHooksRemoveResult": {
+      "description": "還原完成，帶還原後的狀態(欄位同 claude_hooks.status.result)。",
+      "type": "object",
+      "properties": {
+        "type": { "const": "claude_hooks.remove.result" },
+        "request_id": { "type": "string" },
+        "hooks_active": { "type": "boolean", "description": "~/.claude/settings.json 裡有 Purrdr 的 hook 項目(主機服務執行檔的 claude-hook 子命令)。使用者自己刪掉項目後是 false。" },
+        "claude_found": { "type": "boolean", "description": "Claude Code 的設定資料夾 ~/.claude 存在。" },
+        "locked_reason": { "type": "string", "description": "設定被鎖、不能安裝時的說明(英文，給人看)：組織管理設定的 allowManagedHooksOnly 或 disableAllHooks、使用者設定的 disableAllHooks、settings.json 唯讀。沒被鎖時沒有這欄。" }
+      },
+      "required": ["type", "request_id", "hooks_active", "claude_found"]
     },
     "PlanUsagePeriod": {
       "description": "方案用量的一個週期。",

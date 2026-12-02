@@ -1320,6 +1320,10 @@ impl<S: HostSystem> Installer<S> {
         if let Err(failure) = crate::antigravity_usage::AntigravityUsage::new(Some(self.environment.home.clone())).restore() {
             warnings.push(format!("the Antigravity status line was not restored: {failure:?}"));
         }
+        // hook 指向即將刪除的執行檔(raychiutw/purrdr.host#128)。
+        if let Err(failure) = crate::claude_hooks::ClaudeHooks::for_home(self.environment.home.clone()).restore() {
+            warnings.push(format!("the Claude hooks were not restored: {failure:?}"));
+        }
         self.remove_files(&layout, &record)?;
         Ok(Uninstalled { warnings })
     }

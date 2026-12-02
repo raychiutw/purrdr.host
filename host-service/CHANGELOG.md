@@ -7,8 +7,8 @@
 - 對話：停止 Agent 後的「[Request interrupted by user]」不再顯示成你打的字，改成「已中斷」系統註記;Claude 的 `No response requested.` 不再顯示，API 錯誤（例如用量上限）改成系統註記而不是 Agent 的回覆。
 - 推播帶到期時間：主機送出的每則推播都會註明有效期限(狀態通知 10 分鐘、用量與更新通知 1 小時)，後台補送太晚時不再送出過期的通知。連到還不認得這個欄位的舊後台時，自動改用舊格式，推播照常送達。
 - 用量通知改為順帶發出：不再定時查詢，改在 Agent 做完一輪時查一次用量（Claude、Codex 同一來源 5 分鐘最多一次；Antigravity 讀 status line 存下的用量），app 查用量時也一樣。跨過 80%、95% 才通知，app 沒開也會通知；數字回跳再上來不重送，Antigravity 各模型群組與週期各算一則，沒有重置時間不送。連到還不認得 Antigravity 的舊後台時，只略過 Antigravity，其他通知照常。
-
 - Antigravity 的「在等核准」以 herdr 回報的狀態為準，不安裝 Antigravity hook：Antigravity 的 hook 一出錯、逾時就會擋掉工具，而且 hook 分不出「在等核准」與「指令執行很久」(被拒絕或按 Esc 後也沒有結束事件)。實測 herdr 對權限提示與 `ask_question` 提問都回報 blocked，主機服務照常送等待推播，執行中不送，推播不帶對話內容。
+- Claude Code hook(從 app 開啟，需要你同意):只在 `~/.claude/settings.json` 加入 Purrdr 自己的項目(PreToolUse、PostToolUse、Stop),你的其他設定與 hook 完全不動;關閉時換回安裝前的內容，解除安裝主機服務也會一併還原。hook 只對 herdr Pane 內的 Claude 作用，出錯一律放手，Claude 照常運作。每次工具呼叫與回覆結束時，主機服務立刻把新的對話內容收進事件日誌，所以回覆分批出現，不必等整段做完，也不會和對話紀錄重複。組織的管理設定限制了 hook(`allowManagedHooksOnly`、`disableAllHooks`)、你的 `disableAllHooks` 或設定檔唯讀時不安裝，並說明原因。
 
 ## 0.19.0
 

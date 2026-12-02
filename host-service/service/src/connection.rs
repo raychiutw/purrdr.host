@@ -792,6 +792,9 @@ impl SharedHandlers {
                 }
                 antigravity.handle(message).await
             }
+            message @ (ClientMessage::ClaudeHooksStatus(_) | ClientMessage::ClaudeHooksInstall(_) | ClientMessage::ClaudeHooksRemove(_)) => {
+                crate::claude_hooks::ClaudeHooks::new(&self.transcript_environment).handle(message).await
+            }
             ClientMessage::PushTest(request) => {
                 push_test_reply(request.request_id, self.push.send_test(&request.device_id, request.host_name.as_deref()).await)
             }
