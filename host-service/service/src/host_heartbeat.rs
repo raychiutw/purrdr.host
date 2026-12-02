@@ -16,14 +16,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::update_push::{HttpPushTransport, pairings};
+use crate::push_delivery;
+use crate::update_push::{HttpPushTransport, PushTransport, pairings};
 
 /// 心跳週期。
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5 * 60);
 /// 後台說不需要後，隔多久再問一次。
 pub const RECHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
-/// 後台：這支裝置的配對已撤銷。
-const REVOKED: u16 = 410;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostState {
@@ -128,8 +127,7 @@ impl<T: HeartbeatTransport> HostHeartbeat<T> {
             }
             let Some(url) = heartbeat_url(&pairing.endpoint) else { continue };
             let body = serde_json::json!({"key": pairing.key, "state": state.name()});
-            match self.transport.post(&url, &body.to_string()) {
-                Ok((REVOKED, _)) => pairing.remove_if_unchanged(),
+            match push_delivery::settle_revocation(&pairing, self.transport.post(&url, &body.to_string())) {
                 Ok((200..=299, reply)) if not_needed(&reply) => {
                     self.stopped.insert(pairing.key.clone(), now);
                 }

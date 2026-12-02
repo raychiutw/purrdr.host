@@ -837,3 +837,45 @@ fn uninstall_restores_the_antigravity_status_line_that_points_at_the_installed_e
     assert_eq!(std::fs::read_to_string(&settings).unwrap(), original);
     assert!(!host.home.0.join(".purrdr/antigravity-usage").exists());
 }
+
+#[test]
+fn uninstall_restores_the_claude_hooks_that_point_at_the_installed_executable() {
+    use base64::Engine as _;
+    use sha2::{Digest, Sha256};
+    let host = TestHost::new(InstallPlatform::Linux);
+    let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
+    installer.install(&host.options(PORT), |_| true).unwrap();
+    let original = "{\"theme\": \"dark\"}\n";
+    let installed = "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"command\": \"[ -x ~/.purrdr/host-service/bin/purrdr-host-service ] && ~/.purrdr/host-service/bin/purrdr-host-service claude-hook; exit 0\", \"type\": \"command\"}]}]}, \"theme\": \"dark\"}\n";
+    let settings = host.home.0.join(".claude/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, installed).unwrap();
+    let digest: String = Sha256::digest(installed.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
+    let journal = serde_json::json!({"version": 1, "entries": [{
+        "path": ".claude/settings.json",
+        "original": base64::engine::general_purpose::STANDARD.encode(original),
+        "installedDigest": digest
+    }]});
+    std::fs::create_dir_all(host.home.0.join(".purrdr/claude-hooks")).unwrap();
+    std::fs::write(host.home.0.join(".purrdr/claude-hooks/journal.json"), journal.to_string()).unwrap();
+
+    let uninstalled = installer.uninstall().unwrap();
+
+    assert!(uninstalled.warnings.is_empty(), "{:?}", uninstalled.warnings);
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), original);
+    assert!(!host.home.0.join(".purrdr/claude-hooks").exists());
+}
+
+#[test]
+fn uninstall_removes_the_theme_reference_folder() {
+    let host = TestHost::new(InstallPlatform::Linux);
+    let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
+    installer.install(&host.options(PORT), |_| true).unwrap();
+    std::fs::create_dir_all(host.home.0.join(".purrdr/theme")).unwrap();
+    std::fs::write(host.home.0.join(".purrdr/theme/README.md"), "# Purrdr host theme\n").unwrap();
+
+    let uninstalled = installer.uninstall().unwrap();
+
+    assert!(uninstalled.warnings.is_empty(), "{:?}", uninstalled.warnings);
+    assert!(!host.home.0.join(".purrdr/theme").exists());
+}

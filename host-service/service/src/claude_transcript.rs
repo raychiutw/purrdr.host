@@ -73,6 +73,10 @@ pub enum TranscriptPart {
     Note {
         text: String,
     },
+    /// 使用者中斷了 Agent:只傳種類，英文原文由 app 依種類顯示在地化文字。
+    Interruption {
+        kind: InterruptionKind,
+    },
     Images {
         count: usize,
     },
@@ -95,6 +99,16 @@ pub enum TranscriptPart {
     Unrecognized {
         raw: String,
     },
+}
+
+/// 中斷的種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InterruptionKind {
+    /// 使用者停止了 Agent 的回應。
+    Stopped,
+    /// 使用者中斷，正要執行的工具沒有執行。
+    ToolNotRun,
 }
 
 /// `Agent`／`Task`／`Workflow` 工具呼叫。
@@ -227,12 +241,21 @@ pub fn messages(line: &str) -> Vec<TranscriptMessage> {
     };
     match string(&object, "type") {
         Some("assistant") => {
-            let parts = assistant_parts(&object);
-            if parts.is_empty() {
-                Vec::new()
-            } else {
-                vec![message(Role::Assistant, parts)]
+            let mut parts = assistant_parts(&object);
+            if is_no_response_requested(&object, &parts) || parts.is_empty() {
+                return Vec::new();
             }
+            let mut role = Role::Assistant;
+            if object.get("isApiErrorMessage") == Some(&Value::Bool(true)) {
+                // API 錯誤、用量上限是 Claude 的說明，不是 Agent 的回覆:原文留著，改成系統註記。
+                for part in &mut parts {
+                    if let TranscriptPart::Text { text } = part {
+                        *part = TranscriptPart::Note { text: std::mem::take(text) };
+                    }
+                }
+                role = Role::System;
+            }
+            vec![message(role, parts)]
         }
         Some("user") => {
             let parts = if is_harness(&object) { harness_parts(&object) } else { user_parts(&object) };
@@ -248,6 +271,12 @@ pub fn messages(line: &str) -> Vec<TranscriptMessage> {
 }
 
 // MARK: - assistant
+
+/// `<synthetic>` 模型寫的「No response requested.」:沒有內容，不顯示。
+fn is_no_response_requested(object: &Map<String, Value>, parts: &[TranscriptPart]) -> bool {
+    let model = object.get("message").and_then(Value::as_object).and_then(|message| string(message, "model"));
+    matches!(parts, [TranscriptPart::Text { text }] if model == Some("<synthetic>") && text.trim() == "No response requested.")
+}
 
 fn assistant_parts(object: &Map<String, Value>) -> Vec<TranscriptPart> {
     let content = object.get("message").and_then(Value::as_object).and_then(|message| message.get("content"));
@@ -443,6 +472,20 @@ fn texts(object: &Map<String, Value>) -> Vec<&str> {
 /// 使用者文字 → 片段:本地指令輸出成為系統註記,`!` 指令成為輸入／輸出，其餘清理後成為文字。
 fn user_text_parts(raw: &str) -> Vec<TranscriptPart> {
     let trimmed = raw.trim();
+    // 中斷是 Claude 寫成 `user` 行的固定文字;只認整段相符，使用者打的句子照常顯示。
+    match trimmed {
+        "[Request interrupted by user]" => {
+            return vec![TranscriptPart::Interruption {
+                kind: InterruptionKind::Stopped,
+            }];
+        }
+        "[Request interrupted by user for tool use]" => {
+            return vec![TranscriptPart::Interruption {
+                kind: InterruptionKind::ToolNotRun,
+            }];
+        }
+        _ => {}
+    }
     for tag in ["local-command-stdout", "local-command-stderr"] {
         if let Some(inner) = whole_element(tag, trimmed) {
             let note = truncated(strip_ansi(inner).replace('`', "").trim(), NOTE_LIMIT);
@@ -1042,6 +1085,7 @@ fn is_note_or_skill(part: &TranscriptPart) -> bool {
     matches!(
         part,
         TranscriptPart::Note { .. }
+            | TranscriptPart::Interruption { .. }
             | TranscriptPart::Skill { .. }
             | TranscriptPart::TaskNotification(_)
             | TranscriptPart::HandBack { .. }

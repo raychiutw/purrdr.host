@@ -64,6 +64,14 @@ pub(crate) struct ServiceContext {
     pub host_id: Option<String>,
     /// 事件日誌;關閉或開不了時 None,welcome 省略日誌 ID。
     pub journal: Option<crate::event_journal::EventJournal>,
+    /// Claude hook 的權杖(`hook-token`);存不了時 None，hook 事件一律回 503。
+    pub hook_token: Option<String>,
+    /// 等裝置回答的請求(Claude 的權限請求;之後的提問共用)。
+    pub agent_requests: crate::agent_requests::AgentRequests,
+    /// 權限請求等裝置回答的上限。
+    pub approval_wait: std::time::Duration,
+    /// 提問回答送出後等對話紀錄結果的上限。
+    pub question_confirmation_wait: std::time::Duration,
     /// 這個程序裡撤銷的裝置 ID;連線收到自己的就主動關閉。
     pub revocations: tokio::sync::broadcast::Sender<String>,
 }
@@ -109,7 +117,7 @@ pub(crate) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send 
 }
 
 /// `Authorization: Bearer <權杖>`。
-fn bearer_token(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<String> {
     let value = headers.get(AUTHORIZATION)?.to_str().ok()?;
     let (scheme, token) = value.split_once(' ')?;
     scheme.eq_ignore_ascii_case("bearer").then(|| token.trim().to_owned())
@@ -120,6 +128,8 @@ pub(crate) fn router(context: ServiceContext) -> Router {
         .route(WEBSOCKET_PATH, get(websocket))
         .route(PAIR_PATH, post(pair))
         .route(REVOKE_PATH, post(revoke_self))
+        .route(crate::hook_events::HOOK_PATH, post(crate::hook_events::hook))
+        .route(crate::hook_events::PERMISSION_PATH, post(crate::hook_events::permission))
         .with_state(context)
 }
 
@@ -214,7 +224,7 @@ fn token_error_response(code: ErrorCode) -> Response {
     }
 }
 
-fn error_response(status: StatusCode, code: ErrorCode, message: &str) -> Response {
+pub(crate) fn error_response(status: StatusCode, code: ErrorCode, message: &str) -> Response {
     (status, Json(connection::error(None, code, message))).into_response()
 }
 

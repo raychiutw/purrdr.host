@@ -30,7 +30,8 @@ pub fn legacy_error_code(code: ErrorCode) -> ErrorCode {
         | ErrorCode::AntigravitySettingsNotJson
         | ErrorCode::AntigravityUnsupported
         | ErrorCode::RequestInterrupted
-        | ErrorCode::JournalDisabled => ErrorCode::InternalError,
+        | ErrorCode::JournalDisabled
+        | ErrorCode::AgentRequestUnknown => ErrorCode::InternalError,
         other => other,
     }
 }

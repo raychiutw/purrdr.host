@@ -102,6 +102,28 @@ pub enum ClientMessage {
     AntigravityUsageInstall(AntigravityUsageInstall),
     #[serde(rename = "antigravity_usage.remove")]
     AntigravityUsageRemove(AntigravityUsageRemove),
+    #[serde(rename = "claude_hooks.status")]
+    ClaudeHooksStatus(ClaudeHooksStatus),
+    #[serde(rename = "claude_hooks.install")]
+    ClaudeHooksInstall(ClaudeHooksInstall),
+    #[serde(rename = "claude_hooks.remove")]
+    ClaudeHooksRemove(ClaudeHooksRemove),
+    #[serde(rename = "herdr_theme.read")]
+    HerdrThemeRead(HerdrThemeRead),
+    #[serde(rename = "theme_reference.status")]
+    ThemeReferenceStatus(ThemeReferenceStatus),
+    #[serde(rename = "theme_reference.install")]
+    ThemeReferenceInstall(ThemeReferenceInstall),
+    #[serde(rename = "theme_reference.remove")]
+    ThemeReferenceRemove(ThemeReferenceRemove),
+    #[serde(rename = "agent_requests.subscribe")]
+    AgentRequestsSubscribe(AgentRequestsSubscribe),
+    #[serde(rename = "agent_requests.unsubscribe")]
+    AgentRequestsUnsubscribe(AgentRequestsUnsubscribe),
+    #[serde(rename = "permission.answer")]
+    PermissionAnswer(PermissionAnswer),
+    #[serde(rename = "question.answer")]
+    QuestionAnswer(QuestionAnswer),
     #[serde(rename = "workspace.create")]
     WorkspaceCreate(WorkspaceCreate),
     #[serde(rename = "workspace.rename")]
@@ -161,7 +183,7 @@ pub enum ClientMessage {
 impl ClientMessage {
     /// 寫入類訊息(schema 的 `x-write`);唯讀裝置送出時被拒絕。
     pub fn is_write(&self) -> bool {
-        matches!(self, ClientMessage::PaneSendKeys(_) | ClientMessage::PaneSendText(_) | ClientMessage::AgentPrompt(_) | ClientMessage::PaneTerminalInput(_) | ClientMessage::PaneTerminalResize(_) | ClientMessage::PaneTerminalScroll(_) | ClientMessage::PushInstall(_) | ClientMessage::PushRemove(_) | ClientMessage::PushUpdateMuted(_) | ClientMessage::PushTest(_) | ClientMessage::ClaudeUsageInstall(_) | ClientMessage::ClaudeUsageRemove(_) | ClientMessage::AntigravityUsageInstall(_) | ClientMessage::AntigravityUsageRemove(_) | ClientMessage::WorkspaceCreate(_) | ClientMessage::WorkspaceRename(_) | ClientMessage::TabRename(_) | ClientMessage::TabCreate(_) | ClientMessage::TabClose(_) | ClientMessage::WorkspaceClose(_) | ClientMessage::WorktreeCreate(_) | ClientMessage::AgentStart(_) | ClientMessage::FileUploadStart(_) | ClientMessage::FileUploadChunk(_) | ClientMessage::DevicesRevoke(_) | ClientMessage::HostServiceUpdate(_) | ClientMessage::HostServiceSetAutoUpdate(_) | ClientMessage::QueueAdd(_) | ClientMessage::QueueRemove(_) | ClientMessage::QueueReorder(_) | ClientMessage::JournalSetRetention(_) | ClientMessage::JournalClear(_))
+        matches!(self, ClientMessage::PaneSendKeys(_) | ClientMessage::PaneSendText(_) | ClientMessage::AgentPrompt(_) | ClientMessage::PaneTerminalInput(_) | ClientMessage::PaneTerminalResize(_) | ClientMessage::PaneTerminalScroll(_) | ClientMessage::PushInstall(_) | ClientMessage::PushRemove(_) | ClientMessage::PushUpdateMuted(_) | ClientMessage::PushTest(_) | ClientMessage::ClaudeUsageInstall(_) | ClientMessage::ClaudeUsageRemove(_) | ClientMessage::AntigravityUsageInstall(_) | ClientMessage::AntigravityUsageRemove(_) | ClientMessage::ClaudeHooksInstall(_) | ClientMessage::ClaudeHooksRemove(_) | ClientMessage::ThemeReferenceInstall(_) | ClientMessage::ThemeReferenceRemove(_) | ClientMessage::PermissionAnswer(_) | ClientMessage::QuestionAnswer(_) | ClientMessage::WorkspaceCreate(_) | ClientMessage::WorkspaceRename(_) | ClientMessage::TabRename(_) | ClientMessage::TabCreate(_) | ClientMessage::TabClose(_) | ClientMessage::WorkspaceClose(_) | ClientMessage::WorktreeCreate(_) | ClientMessage::AgentStart(_) | ClientMessage::FileUploadStart(_) | ClientMessage::FileUploadChunk(_) | ClientMessage::DevicesRevoke(_) | ClientMessage::HostServiceUpdate(_) | ClientMessage::HostServiceSetAutoUpdate(_) | ClientMessage::QueueAdd(_) | ClientMessage::QueueRemove(_) | ClientMessage::QueueReorder(_) | ClientMessage::JournalSetRetention(_) | ClientMessage::JournalClear(_))
     }
 }
 
@@ -249,6 +271,32 @@ pub enum ServerMessage {
     AntigravityUsageInstallResult(AntigravityUsageInstallResult),
     #[serde(rename = "antigravity_usage.remove.result")]
     AntigravityUsageRemoveResult(AntigravityUsageRemoveResult),
+    #[serde(rename = "claude_hooks.status.result")]
+    ClaudeHooksStatusResult(ClaudeHooksStatusResult),
+    #[serde(rename = "claude_hooks.install.result")]
+    ClaudeHooksInstallResult(ClaudeHooksInstallResult),
+    #[serde(rename = "claude_hooks.remove.result")]
+    ClaudeHooksRemoveResult(ClaudeHooksRemoveResult),
+    #[serde(rename = "herdr_theme.read.result")]
+    HerdrThemeReadResult(HerdrThemeReadResult),
+    #[serde(rename = "theme_reference.status.result")]
+    ThemeReferenceStatusResult(ThemeReferenceStatusResult),
+    #[serde(rename = "theme_reference.install.result")]
+    ThemeReferenceInstallResult(ThemeReferenceInstallResult),
+    #[serde(rename = "theme_reference.remove.result")]
+    ThemeReferenceRemoveResult(ThemeReferenceRemoveResult),
+    #[serde(rename = "agent_requests.subscribe.result")]
+    AgentRequestsSubscribeResult(AgentRequestsSubscribeResult),
+    #[serde(rename = "agent_requests.unsubscribe.result")]
+    AgentRequestsUnsubscribeResult(AgentRequestsUnsubscribeResult),
+    #[serde(rename = "permission.answer.result")]
+    PermissionAnswerResult(PermissionAnswerResult),
+    #[serde(rename = "question.answer.result")]
+    QuestionAnswerResult(QuestionAnswerResult),
+    #[serde(rename = "agent_request.opened")]
+    AgentRequestOpened(AgentRequestOpened),
+    #[serde(rename = "agent_request.closed")]
+    AgentRequestClosed(AgentRequestClosed),
     #[serde(rename = "workspace.create.result")]
     WorkspaceCreateResult(WorkspaceCreateResult),
     #[serde(rename = "workspace.rename.result")]
@@ -340,6 +388,9 @@ pub struct Welcome {
     /// 日誌 ID(0.56.0 起,raychiutw/purrdr.host#123):這台主機事件日誌的識別碼，日誌清空或重建就換新，序號只在同一個日誌 ID 之內有意義。日誌關閉或存不了時省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub journal_id: Option<String>,
+    /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)。舊版主機沒有這個欄位，等於沒有任何功能。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub features: Option<Vec<String>>,
 }
 
 /// herdr 伺服器(不是 CLI)的版本與能力。
@@ -1946,6 +1997,406 @@ pub struct AntigravityUsageRemoveResult {
     pub supported: bool,
 }
 
+/// Claude Code hook 的安裝狀態(raychiutw/purrdr.host#128,0.56.0 起)。唯讀，唯讀裝置也可用。安裝紀錄壞了回 host_write_failed。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClaudeHooksStatus {
+    pub request_id: String,
+}
+
+/// Claude Code hook 的安裝狀態(claude_hooks.install／remove 的結果欄位相同)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClaudeHooksStatusResult {
+    pub request_id: String,
+    /// ~/.claude/settings.json 裡有 Purrdr 的 hook 項目(主機服務執行檔的 claude-hook 子命令)。使用者自己刪掉項目後是 false。
+    pub hooks_active: bool,
+    /// Claude Code 的設定資料夾 ~/.claude 存在。
+    pub claude_found: bool,
+    /// 設定被鎖、不能安裝時的說明(英文，給人看)：組織管理設定的 allowManagedHooksOnly 或 disableAllHooks、使用者設定的 disableAllHooks、settings.json 唯讀。沒被鎖時沒有這欄。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked_reason: Option<String>,
+}
+
+/// 安裝 Claude Code hook(raychiutw/purrdr.host#128,0.56.0 起;需要使用者同意,app 先取得同意再送)。只在 ~/.claude/settings.json 的 hooks 加入 Purrdr 自己的項目(PreToolUse、PostToolUse、Stop 各一筆，指令是主機服務執行檔的 claude-hook 子命令，明寫 timeout),使用者的其他設定與 hook 一概不動;已裝好時不重複加。hook 只對 herdr Pane 內的 session 作用，出錯一律放手(結束碼 0、不輸出),Claude 照常運作;它把事件交給主機服務，主機服務立刻把該 session 的對話紀錄收進事件日誌(分批文字，內容以對話紀錄為準，不重複)。安裝前的內容記在 ~/.purrdr/claude-hooks/journal.json(格式同 app 的 HostWriteJournal,只存 installedDigest)。設定被鎖(組織管理設定的 allowManagedHooksOnly 或 disableAllHooks、使用者設定的 disableAllHooks、settings.json 唯讀)時不安裝，回結果帶 locked_reason、hooks_active 為 false。只在讀取之後設定檔沒被改過才寫入(否則回 host_write_failed)。設定檔不是合法 JSON 物件回 claude_settings_not_json;設定資料夾不存在回 claude_not_found。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClaudeHooksInstall {
+    pub request_id: String,
+}
+
+/// 安裝完成(或被鎖而沒安裝)，帶安裝後的狀態(欄位同 claude_hooks.status.result)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClaudeHooksInstallResult {
+    pub request_id: String,
+    /// ~/.claude/settings.json 裡有 Purrdr 的 hook 項目(主機服務執行檔的 claude-hook 子命令)。使用者自己刪掉項目後是 false。
+    pub hooks_active: bool,
+    /// Claude Code 的設定資料夾 ~/.claude 存在。
+    pub claude_found: bool,
+    /// 設定被鎖、不能安裝時的說明(英文，給人看)：組織管理設定的 allowManagedHooksOnly 或 disableAllHooks、使用者設定的 disableAllHooks、settings.json 唯讀。沒被鎖時沒有這欄。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked_reason: Option<String>,
+}
+
+/// 還原 Claude Code hook(raychiutw/purrdr.host#128,0.56.0 起;解除安裝主機服務時也會還原，這是主機首頁單獨關閉 hook 的做法)。設定檔仍是安裝寫入的內容 → 換回安裝前的 bytes(原本不存在就刪除);安裝後使用者又改過 → 只撤掉 Purrdr 自己的 hook 項目(使用者的一概保留);最後移除 ~/.purrdr/claude-hooks/。沒有安裝紀錄時什麼都不做。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClaudeHooksRemove {
+    pub request_id: String,
+}
+
+/// 還原完成，帶還原後的狀態(欄位同 claude_hooks.status.result)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClaudeHooksRemoveResult {
+    pub request_id: String,
+    /// ~/.claude/settings.json 裡有 Purrdr 的 hook 項目(主機服務執行檔的 claude-hook 子命令)。使用者自己刪掉項目後是 false。
+    pub hooks_active: bool,
+    /// Claude Code 的設定資料夾 ~/.claude 存在。
+    pub claude_found: bool,
+    /// 設定被鎖、不能安裝時的說明(英文，給人看)：組織管理設定的 allowManagedHooksOnly 或 disableAllHooks、使用者設定的 disableAllHooks、settings.json 唯讀。沒被鎖時沒有這欄。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked_reason: Option<String>,
+}
+
+/// herdr 設定檔的主題狀態。theme:有 [theme](回內容);no_theme:設定檔存在但沒有 [theme](herdr 用預設主題);missing:沒有設定檔(herdr 用預設主題);invalid:設定檔不是合法 TOML(app 當作預設主題)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HerdrThemeState {
+    #[serde(rename = "theme")]
+    Theme,
+    #[serde(rename = "no_theme")]
+    NoTheme,
+    #[serde(rename = "missing")]
+    Missing,
+    #[serde(rename = "invalid")]
+    Invalid,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// 讀 herdr 設定檔的主題(raychiutw/purrdr.host#155,0.56.0 起;welcome.features 有 herdr_theme 才能用)。唯讀，唯讀裝置也可用，主機服務絕不改 herdr 的設定。設定檔位置規則同快捷鍵安裝:HERDR_CONFIG_PATH、XDG_CONFIG_HOME/herdr、Windows 的 APPDATA 下的 herdr、macOS／Linux 的 ~/.config/herdr。設定檔不存在、沒有 [theme]、TOML 壞掉都是正常的回應(state),不是錯誤。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HerdrThemeRead {
+    pub request_id: String,
+    /// app 手上的版本指紋(上一次回的 version);設定檔沒變就回 unchanged 且不帶內容。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_version: Option<String>,
+}
+
+/// herdr 主題。toml 只含 [theme] 與它底下的子表(如 [theme.custom]、[theme.custom.dark]),寫成表頭加 鍵 = 字串／true／false 的形式，app 現有的主題解析可直接使用;設定檔的其他段落不回傳。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HerdrThemeReadResult {
+    pub request_id: String,
+    pub state: HerdrThemeState,
+    /// 設定檔的版本與 known_version 相同:不帶 toml,app 沿用上次的內容。
+    pub unchanged: bool,
+    /// 設定檔內容的版本指紋(SHA-256 十六進位);設定檔不存在(missing)時沒有這欄。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// 只在 state 是 theme 且 unchanged 為 false 時有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toml: Option<String>,
+}
+
+/// 主題參考檔 ~/.purrdr/theme/README.md 的安裝狀態(raychiutw/purrdr.host#155,0.56.0 起;welcome.features 有 herdr_theme 才能用)。唯讀，唯讀裝置也可用。安裝紀錄壞了回 host_write_failed。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThemeReferenceStatus {
+    pub request_id: String,
+}
+
+/// 主題參考檔的安裝狀態(theme_reference.install／remove 的結果欄位相同)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThemeReferenceStatusResult {
+    pub request_id: String,
+    /// ~/.purrdr/theme/README.md 存在(使用者自己刪掉後是 false)。
+    pub installed: bool,
+}
+
+/// 放主題參考檔 ~/.purrdr/theme/README.md(raychiutw/purrdr.host#155,0.56.0 起;需要使用者同意,app 先取得同意再送)。內容說明 Purrdr 用了 herdr 主題的哪些 token 與對比規則(英文，給主機上的人與 agent 看)。只寫 ~/.purrdr/theme/,不改 herdr 設定;安裝紀錄在 ~/.purrdr/theme/journal.json。已裝好時結果相同。寫入類:唯讀裝置回 read_only_device。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThemeReferenceInstall {
+    pub request_id: String,
+}
+
+/// 安裝完成，帶安裝後的狀態(欄位同 theme_reference.status.result)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThemeReferenceInstallResult {
+    pub request_id: String,
+    /// ~/.purrdr/theme/README.md 存在(使用者自己刪掉後是 false)。
+    pub installed: bool,
+}
+
+/// 移除主題參考檔(raychiutw/purrdr.host#155,0.56.0 起;解除安裝主機服務時也會移除)。整個 ~/.purrdr/theme/ 刪除，主機與安裝前相同;沒有安裝時什麼都不做。寫入類:唯讀裝置回 read_only_device。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThemeReferenceRemove {
+    pub request_id: String,
+}
+
+/// 移除完成，帶移除後的狀態(欄位同 theme_reference.status.result)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThemeReferenceRemoveResult {
+    pub request_id: String,
+    /// ~/.purrdr/theme/README.md 存在(使用者自己刪掉後是 false)。
+    pub installed: bool,
+}
+
+/// 訂閱 Agent 的請求(0.56.0 起,raychiutw/purrdr.host#129;welcome.features 有 agent_requests 才能用):Agent 停下來等裝置回答的事，目前是 Claude 的權限請求(kind permission)。唯讀裝置也能訂閱(只能看，不能回答)。回結果帶目前還在等的請求，之後以 agent_request.opened／agent_request.closed 推送，直到 agent_requests.unsubscribe 或連線結束。請求不因壅塞遺失:訂閱的待送超量時這些推送照送。請求只存在記憶體，不進任何紀錄檔。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentRequestsSubscribe {
+    pub request_id: String,
+    /// 這條訂閱的識別碼，推送訊息帶回;同一條連線不能重複。
+    pub stream_id: String,
+    /// 要收的請求種類(0.56.0 起,welcome.features 有 agent_questions 才認得 question)。沒給等於只收 permission，舊 app 不受影響;給了就只收列出的種類，pending 與推送、結束通知都照這份篩選。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<Vec<AgentRequestKind>>,
+}
+
+/// 訂閱成功，帶訂閱當下還在等的請求(之後的變化以推送為準)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentRequestsSubscribeResult {
+    pub request_id: String,
+    pub stream_id: String,
+    pub pending: Vec<AgentRequest>,
+}
+
+/// 關閉一條請求訂閱。不認得的串流識別碼也回成功。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentRequestsUnsubscribe {
+    pub request_id: String,
+    pub stream_id: String,
+}
+
+/// 請求訂閱已關閉，之後不再有這條串流的訊息。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentRequestsUnsubscribeResult {
+    pub request_id: String,
+    pub stream_id: String,
+}
+
+/// Agent 請求的種類。permission:Claude 的權限請求(允許一次、拒絕或 Claude 的選項);question:Agent 的提問(Claude 的 AskUserQuestion;與 Agent 種類無關，之後的 Antigravity 提問用同一種)，以 question.answer 回答。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AgentRequestKind {
+    #[serde(rename = "permission")]
+    Permission,
+    #[serde(rename = "question")]
+    Question,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// 一個等著裝置回答的 Agent 請求。agent_request_id 是主機服務產生的隨機識別碼，只在這次等待之內有效:回答綁它，已結束或被別人答掉的識別碼會被拒(agent_request_unknown)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentRequest {
+    pub agent_request_id: String,
+    pub kind: AgentRequestKind,
+    /// 請求所在的 herdr Pane。
+    pub pane_id: String,
+    /// Claude 的 session。
+    pub session_id: String,
+    /// 主機服務收到請求的時間(Unix 秒)。
+    pub opened_at: i64,
+    /// kind 是 permission 時的內容。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<PermissionContent>,
+    /// kind 是 question 時的內容。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<QuestionContent>,
+}
+
+/// Claude 權限請求的內容(來自 PermissionRequest hook)。只在連線上送給已認證的裝置，不寫進任何紀錄檔，也不放進推播。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PermissionContent {
+    pub tool_name: String,
+    /// 工具輸入的 JSON 文字(例如 Bash 的 command)。
+    pub tool_input_json: String,
+    /// Claude 給的選項(permission_suggestions,例如永遠允許某個指令);沒有就是空陣列。允許一次與拒絕不在這裡，固定提供。
+    pub options: Vec<PermissionOption>,
+}
+
+/// Claude 提供的一個選項。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PermissionOption {
+    /// 回答時帶 option_index。
+    pub index: i64,
+    /// Claude 這個選項的 JSON 文字(addRules、setMode 等),app 自行排版。
+    pub suggestion_json: String,
+}
+
+/// 權限請求的回答。allow_once:允許這一次;deny:拒絕;claude_option:採用 Claude 的選項(帶 option_index)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PermissionDecision {
+    #[serde(rename = "allow_once")]
+    AllowOnce,
+    #[serde(rename = "deny")]
+    Deny,
+    #[serde(rename = "claude_option")]
+    ClaudeOption,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// 回答一個權限請求(0.56.0 起,raychiutw/purrdr.host#129)。寫入類:唯讀裝置回 read_only_device。與 TUI 先答先贏:請求已結束(別人答掉、TUI 先答、Agent 已離開、等太久)、識別碼不認得或是舊的，一律回 agent_request_unknown 且不做任何事。claude_option 的 option_index 缺少或超出範圍回 invalid_message，請求仍在等。成功只代表回答已交給 Claude 的 hook，不保證 Claude 之後怎麼做。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PermissionAnswer {
+    pub request_id: String,
+    pub agent_request_id: String,
+    pub decision: PermissionDecision,
+    /// decision 是 claude_option 時必填。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option_index: Option<i64>,
+}
+
+/// 回答已交給 Claude 的 hook。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PermissionAnswerResult {
+    pub request_id: String,
+    pub agent_request_id: String,
+}
+
+/// 提問的內容(Claude 的 AskUserQuestion,來自 PermissionRequest hook)。一次可以有多題，整組一起回答。只在連線上送給已認證的裝置，不寫進任何紀錄檔，也不放進推播。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuestionContent {
+    /// 題目，依 Agent 給的順序;question.answer 的 answers 依同樣順序一題一個。
+    pub questions: Vec<Question>,
+    /// false 表示這個 Agent 沒有「先討論」(Antigravity，discuss 會回 invalid_message);省略代表有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discuss_available: Option<bool>,
+    /// true 表示這組題目只能到終端機回答(形狀沒驗證過或看不懂，例如選項超過 9 個);題目照常帶讓使用者看得到在問什麼，question.answer 會回 invalid_message。省略代表可以回答。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_only: Option<bool>,
+}
+
+/// 一題。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Question {
+    /// 題目全文。
+    pub question: String,
+    /// 短標題;Agent 沒給時省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    pub options: Vec<QuestionOption>,
+    /// true 是多選;false 是單選。兩種都可以另外自訂文字。
+    pub multi_select: bool,
+}
+
+/// 題目的一個選項。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuestionOption {
+    /// 選項名稱;回答時以它指定。
+    pub label: String,
+    /// 說明;Agent 沒給時省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// 預覽(Markdown 或程式碼文字);Agent 沒給時省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+}
+
+/// 對提問的處理。answer:整組回答;discuss:先討論(帶可不填的說明與已選的答案，Agent 繼續這一輪);cancel:取消提問(中斷整輪，效果等於在 TUI 按 Esc)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum QuestionAction {
+    #[serde(rename = "answer")]
+    Answer,
+    #[serde(rename = "discuss")]
+    Discuss,
+    #[serde(rename = "cancel")]
+    Cancel,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// 一題的答案。selected 是選項的 label;text 是自訂文字(多選時與 selected 並存，單選時二選一)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuestionAnswerItem {
+    /// 選的選項 label;沒選時省略或空陣列。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<Vec<String>>,
+    /// 自訂文字。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// 回答一個提問(0.56.0 起,raychiutw/purrdr.host#151;welcome.features 有 agent_questions 才能用)。寫入類:唯讀裝置回 read_only_device。action 是 answer 時 answers 依題目順序一題一個，每題都要有非空答案(缺題、空字串、不存在的選項、單選選兩個、單選又選又寫都回 invalid_message，請求仍在等)，因為 Claude 會把缺答案或空字串當成使用者不答;discuss 的 answers 可以空或只含已選的，note 可不填;cancel 不看 answers。識別碼不認得、已結束(TUI 先答、Agent 離開、等太久)、舊的或不是提問，回 agent_request_unknown(不是提問回 invalid_message)。成功的結果以 Agent 的對話紀錄為準:出現結果前不會回 adopted，等不到回 unconfirmed，不自動重送。Antigravity 的提問(0.56.0 起,raychiutw/purrdr.host#152)由主機依題目送鍵:送鍵前與途中核對畫面是同一題，對不上就停手回 unconfirmed(可能帶 leftover_input);discuss 回 invalid_message(QuestionContent.discuss_available 為 false);cancel 對應 Esc(略過)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuestionAnswer {
+    pub request_id: String,
+    pub agent_request_id: String,
+    pub action: QuestionAction,
+    pub answers: Vec<QuestionAnswerItem>,
+    /// action 是 discuss 時可帶的說明。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// 回答送出後對話紀錄顯示的結果。adopted:Agent 採用了這次回答(只有對話紀錄出現結果且與送出的相符才回);answered_elsewhere:結果與送出的不同(別人先答掉)，actual_answers 是實際答案;gone:題目已不在(Esc、被取消，結果沒有答案);unconfirmed:時限內沒看到結果，無法確認，請到終端機確認。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum QuestionOutcome {
+    #[serde(rename = "adopted")]
+    Adopted,
+    #[serde(rename = "answered_elsewhere")]
+    AnsweredElsewhere,
+    #[serde(rename = "gone")]
+    Gone,
+    #[serde(rename = "unconfirmed")]
+    Unconfirmed,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// 對話紀錄裡一題的實際答案。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuestionActualAnswer {
+    pub question: String,
+    pub answer: String,
+}
+
+/// 回答已交給 Agent，並依對話紀錄確認結果。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuestionAnswerResult {
+    pub request_id: String,
+    pub agent_request_id: String,
+    pub outcome: QuestionOutcome,
+    /// outcome 是 answered_elsewhere 時的實際答案。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_answers: Option<Vec<QuestionActualAnswer>>,
+    /// true 表示主機停手時，已送出的選擇鍵可能還留在終端機的輸入框(沒有 Enter，不會送出)，請使用者到終端機確認。只有 Antigravity 的提問(主機送鍵)會帶。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leftover_input: Option<bool>,
+}
+
+/// 有新的請求在等裝置回答(沒有 request_id)。每個訂閱都會收到;重連後以 agent_requests.subscribe.result 的 pending 對帳，跟不上時可能重複收到同一個 agent_request_id。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentRequestOpened {
+    pub stream_id: String,
+    pub agent_request: AgentRequest,
+}
+
+/// 請求結束的原因。answered:某個裝置回答了(可能是別台);answered_on_terminal:TUI 先答;gone:Agent 那邊不再等(Esc、關 session、一輪結束);timed_out:等太久(上限 24 小時，沒有放行);unconfirmed:主機送鍵回答時中途停手，無法確認結果，請到終端機確認(只有 Antigravity 的提問會有)。gone／timed_out／unconfirmed 與 answered_on_terminal 之後 app 退回看畫面、送按鍵或到終端機處理，不自動重送。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AgentRequestOutcome {
+    #[serde(rename = "answered")]
+    Answered,
+    #[serde(rename = "answered_on_terminal")]
+    AnsweredOnTerminal,
+    #[serde(rename = "gone")]
+    Gone,
+    #[serde(rename = "timed_out")]
+    TimedOut,
+    #[serde(rename = "unconfirmed")]
+    Unconfirmed,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// 請求已結束(沒有 request_id)，裝置收起請求。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentRequestClosed {
+    pub stream_id: String,
+    pub agent_request_id: String,
+    pub outcome: AgentRequestOutcome,
+}
+
 /// 方案用量的一個週期。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlanUsagePeriod {
@@ -2308,7 +2759,7 @@ pub enum JournalRetention {
     Unrecognized,
 }
 
-/// 錯誤種類。WSS 收到 device_token_invalid／device_token_revoked 後，主機服務以 close code 4401 關閉連線;HTTPS 請求回 401。transcript_not_allowed:session 不是 herdr 目前回報的，或路徑不是這條連線定位過的(或其 session 資料夾 subagents/ 底下的 .jsonl);transcript_unsupported:這種 agent 的對話紀錄主機服務還讀不了;file_changed:file.read 時檔案已不是要求的版本;push_plugin_failed:herdr plugin list／install／uninstall 失敗(message 是 herdr 的輸出);push_not_paired:push.update_muted／push.test 時這支裝置在這台主機沒有推播配對(push.test 另含後台回 404／410);codex_not_found:usage.codex 找不到 codex 執行檔;codex_not_signed_in:Codex 沒以 ChatGPT 登入(或用 API key);codex_failed:codex app-server 回報失敗、沒有回應或回應看不懂(message 是原因);claude_not_found:claude_usage.install 時 Claude Code 的設定資料夾(~/.claude)不存在;claude_settings_not_json:Claude 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.12.0 起);claude_cli_not_found:usage.claude 找不到 claude 執行檔;claude_not_signed_in:Claude Code 沒以 claude.ai 方案登入(API key、第三方供應商時方案用量不適用);claude_usage_failed:claude 的 get_usage 失敗、沒有回應或回應看不懂(message 是原因);antigravity_not_found:antigravity_usage.install 時 Antigravity 的設定資料夾(~/.gemini/antigravity-cli)不存在(0.56.0 起);antigravity_settings_not_json:Antigravity 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.56.0 起);antigravity_unsupported:這個平台還不能安裝 Antigravity 的 status line 包裝(0.56.0 起，目前是 Windows);host_write_failed:claude_usage.*／antigravity_usage.* 的檔案無法安全修改(安裝紀錄壞了、設定檔不是一般檔案或讀不到、讀取之後被改過;message 是原因);push_send_failed:push.test 連不上後台或後台回其他狀態碼(message 是後台的錯誤碼，例如 subscription_required、rate_limited、apns_failed;沒有錯誤碼時是 http <狀態碼> 或連線錯誤);device_unknown:devices.revoke 的 device_id 不是這台主機配對過的裝置;upload_too_large:上傳的總大小或分塊超過 x-maximum-file-size／x-maximum-file-chunk;host_service_not_installed:主機服務不是安裝好的那份，不能從 app 管理;update_in_progress:已有另一個更新在進行;update_failed:取不到最新版本、改不了設定或啟動不了更新程序(message 是原因);pane_changed:送出前比對 expected_session／expected_screen 不符，沒有送出;cwd_not_allowed:git.status／git.diff 的 cwd 不是 herdr 目前回報的 Agent 工作目錄;not_git_repository:cwd 不在 git repo 的工作目錄裡;queue_full:這個 pane 的 Send When Done 佇列已有 20 則;queue_item_unknown:queue.remove／queue.reorder 的 item_id 不在佇列裡;request_interrupted:帶 idempotency_key 的請求在主機服務重啟前沒做完，結果不明，app 先看畫面再決定要不要用新的識別碼重送(0.56.0 起);agent_argument_not_allowed:agent.start 的 args 有清單外的旗標或不合格的值(見 x-agent-start-arguments-description;message 只指出第幾個參數);bypass_permissions_disabled:主機關閉了 Claude 的略過權限(purrdr bypass-permissions deny),要求 bypassPermissions 時不啟動;transcript_too_large:transcript.window 沒給 max_bytes 時，往前讀到 16 MiB 仍湊不滿 lines 行(超大對話檔，#108;改給 max_bytes 取得上限內的部分，或減少 lines);journal_disabled:事件日誌已關閉(0.56.0 起);其他 transcript_* 對應行為規格 §4.7 的缺席、不可讀、有歧義、已壓縮。hello.app_version 比 0.56.0 舊或沒給的連線只收 0.55.x 認得的碼:claude_cli_not_found 送 claude_not_found;agent_argument_not_allowed、bypass_permissions_disabled 送 invalid_message;claude_not_signed_in、claude_usage_failed、antigravity_*、request_interrupted、journal_disabled 送 internal_error(message 不變)。
+/// 錯誤種類。WSS 收到 device_token_invalid／device_token_revoked 後，主機服務以 close code 4401 關閉連線;HTTPS 請求回 401。transcript_not_allowed:session 不是 herdr 目前回報的，或路徑不是這條連線定位過的(或其 session 資料夾 subagents/ 底下的 .jsonl);transcript_unsupported:這種 agent 的對話紀錄主機服務還讀不了;file_changed:file.read 時檔案已不是要求的版本;push_plugin_failed:herdr plugin list／install／uninstall 失敗(message 是 herdr 的輸出);push_not_paired:push.update_muted／push.test 時這支裝置在這台主機沒有推播配對(push.test 另含後台回 404／410);codex_not_found:usage.codex 找不到 codex 執行檔;codex_not_signed_in:Codex 沒以 ChatGPT 登入(或用 API key);codex_failed:codex app-server 回報失敗、沒有回應或回應看不懂(message 是原因);claude_not_found:claude_usage.install 時 Claude Code 的設定資料夾(~/.claude)不存在;claude_settings_not_json:Claude 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.12.0 起);claude_cli_not_found:usage.claude 找不到 claude 執行檔;claude_not_signed_in:Claude Code 沒以 claude.ai 方案登入(API key、第三方供應商時方案用量不適用);claude_usage_failed:claude 的 get_usage 失敗、沒有回應或回應看不懂(message 是原因);antigravity_not_found:antigravity_usage.install 時 Antigravity 的設定資料夾(~/.gemini/antigravity-cli)不存在(0.56.0 起);antigravity_settings_not_json:Antigravity 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.56.0 起);antigravity_unsupported:這個平台還不能安裝 Antigravity 的 status line 包裝(0.56.0 起，目前是 Windows);host_write_failed:claude_usage.*／antigravity_usage.* 的檔案無法安全修改(安裝紀錄壞了、設定檔不是一般檔案或讀不到、讀取之後被改過;message 是原因);push_send_failed:push.test 連不上後台或後台回其他狀態碼(message 是後台的錯誤碼，例如 subscription_required、rate_limited、apns_failed;沒有錯誤碼時是 http <狀態碼> 或連線錯誤);device_unknown:devices.revoke 的 device_id 不是這台主機配對過的裝置;upload_too_large:上傳的總大小或分塊超過 x-maximum-file-size／x-maximum-file-chunk;host_service_not_installed:主機服務不是安裝好的那份，不能從 app 管理;update_in_progress:已有另一個更新在進行;update_failed:取不到最新版本、改不了設定或啟動不了更新程序(message 是原因);pane_changed:送出前比對 expected_session／expected_screen 不符，沒有送出;cwd_not_allowed:git.status／git.diff 的 cwd 不是 herdr 目前回報的 Agent 工作目錄;not_git_repository:cwd 不在 git repo 的工作目錄裡;queue_full:這個 pane 的 Send When Done 佇列已有 20 則;queue_item_unknown:queue.remove／queue.reorder 的 item_id 不在佇列裡;request_interrupted:帶 idempotency_key 的請求在主機服務重啟前沒做完，結果不明，app 先看畫面再決定要不要用新的識別碼重送(0.56.0 起);agent_argument_not_allowed:agent.start 的 args 有清單外的旗標或不合格的值(見 x-agent-start-arguments-description;message 只指出第幾個參數);bypass_permissions_disabled:主機關閉了 Claude 的略過權限(purrdr bypass-permissions deny),要求 bypassPermissions 時不啟動;transcript_too_large:transcript.window 沒給 max_bytes 時，往前讀到 16 MiB 仍湊不滿 lines 行(超大對話檔，#108;改給 max_bytes 取得上限內的部分，或減少 lines);journal_disabled:事件日誌已關閉(0.56.0 起);agent_request_unknown:permission.answer 的 agent_request_id 不認得、已結束或是舊的(0.56.0 起);其他 transcript_* 對應行為規格 §4.7 的缺席、不可讀、有歧義、已壓縮。hello.app_version 比 0.56.0 舊或沒給的連線只收 0.55.x 認得的碼:claude_cli_not_found 送 claude_not_found;agent_argument_not_allowed、bypass_permissions_disabled 送 invalid_message;claude_not_signed_in、claude_usage_failed、antigravity_*、request_interrupted、journal_disabled、agent_request_unknown 送 internal_error(message 不變)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ErrorCode {
     #[serde(rename = "invalid_message")]
@@ -2413,6 +2864,8 @@ pub enum ErrorCode {
     RequestInterrupted,
     #[serde(rename = "journal_disabled")]
     JournalDisabled,
+    #[serde(rename = "agent_request_unknown")]
+    AgentRequestUnknown,
     #[serde(rename = "internal_error")]
     InternalError,
     /// 不認得的值(較新版本才有);只用於解碼，不能送出。

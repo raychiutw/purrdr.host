@@ -18,6 +18,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use crate::accepted_requests::{AcceptedRequests, Admission, MAXIMUM_KEY_LENGTH};
 use crate::agent_arguments;
 use crate::agent_observer::{AgentObserver, MAXIMUM_PROMPT_BYTES, MAXIMUM_QUEUED_PROMPTS, QueueFailure};
+use crate::agent_requests::{AgentRequests, AnswerFailure, Content};
 use crate::antigravity_usage::AntigravityUsage;
 use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
 use crate::claude_usage::ClaudeUsage;
@@ -39,13 +40,15 @@ use crate::protocol::{
     DirectoryListResult, ErrorCode, ErrorMessage, EventsEnded, EventsSubscribe, EventsSubscribeResult, EventsUnsubscribeResult, FileRead, FileReadResult,
     FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart, FileUploadStartResult, GitDiff, GitDiffResult, GitStatus,
     GitStatusResult, HerdrServer, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult, PaneTerminalOpen,
-    PaneTerminalOpenResult, PushTestResult, QueueAdd, QueueAddResult, QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder,
-    QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource,
-    TranscriptLocate, Welcome, Workspace,
+    PaneTerminalOpenResult, PermissionAnswer, PermissionAnswerResult, PushTestResult, QuestionActualAnswer, QuestionAnswer, QuestionAnswerResult,
+    QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted,
+    ServerMessage, SessionsList, SessionsListResult, SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
 };
-use crate::protocol::{Layout, LayoutPane, LayoutRect, LayoutSplit, Pane};
+use crate::protocol::{AgentRequestOutcome, Layout, LayoutPane, LayoutRect, LayoutSplit, Pane};
 use crate::push_plugin::{PushFailure, PushPlugin, PushState};
+use crate::question_confirmation::Confirmation;
 use crate::remote_management::{self, ServiceManagement};
+use crate::request_stream::RequestStreams;
 use crate::session_history;
 use crate::structure_operations;
 use crate::subscription_queue::{Offered, SubscriptionQueues};
@@ -57,6 +60,11 @@ use crate::uploads::{ChunkOutcome, PendingUpload, UploadDirectory, UploadFailure
 
 /// 權杖無效或已撤銷時的 close code(4000–4999 由應用程式自訂)。
 pub const UNAUTHORIZED_CLOSE_CODE: u16 = 4401;
+
+/// `welcome.features`:支援 Agent 請求(權限請求經 hook 送到裝置)。
+const FEATURE_AGENT_REQUESTS: &str = "agent_requests";
+const FEATURE_AGENT_QUESTIONS: &str = "agent_questions";
+const FEATURE_HERDR_THEME: &str = "herdr_theme";
 
 /// 主機服務內部錯誤的 close code(RFC 6455)。
 const INTERNAL_ERROR_CLOSE_CODE: u16 = 1011;
@@ -125,6 +133,7 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         audit: context.audit.clone(),
         outbound: outbound.clone(),
         transcripts: TranscriptSession::new(context.transcripts.clone(), subscription_queues.clone()),
+        request_streams: RequestStreams::new(context.agent_requests.clone(), subscription_queues.clone()),
         subscription_queues,
         subscriptions: HashMap::new(),
         accepted_subscription: None,
@@ -156,6 +165,8 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         devices: context.devices.clone(),
         revocations: context.revocations.clone(),
         observer: context.observer.clone(),
+        agent_requests: context.agent_requests.clone(),
+        question_confirmation_wait: context.question_confirmation_wait,
         heavy_reads: Arc::new(Semaphore::new(MAXIMUM_HEAVY_READS)),
     };
     let dispatcher = Dispatcher::new(
@@ -406,7 +417,15 @@ impl Dispatcher {
                 }
                 let permit = self.in_flight.clone().acquire_owned().await.expect("semaphore 不會關閉");
                 // 在這裡排隊，順位才會跟收到的順序一致。
-                let pane_turn = written_pane(&message).map(|pane_id| self.pane_locks.enqueue(pane_id));
+                let pane_turn = match &message {
+                    // Antigravity 的提問由主機送鍵:整串期間鎖住這個 Pane。
+                    ClientMessage::QuestionAnswer(request) => self
+                        .shared
+                        .agent_requests
+                        .terminal_pane(&request.agent_request_id)
+                        .map(|pane_id| self.pane_locks.enqueue(&pane_id)),
+                    other => written_pane(other).map(|pane_id| self.pane_locks.enqueue(pane_id)),
+                };
                 let shared = self.shared.clone();
                 let device = device.clone();
                 self.tasks.spawn(async move {
@@ -531,6 +550,8 @@ fn is_ordered(message: &ClientMessage) -> bool {
             | ClientMessage::JournalRead(_)
             | ClientMessage::EventsSubscribe(_)
             | ClientMessage::EventsUnsubscribe(_)
+            | ClientMessage::AgentRequestsSubscribe(_)
+            | ClientMessage::AgentRequestsUnsubscribe(_)
             | ClientMessage::FileStat(_)
             | ClientMessage::FileRead(_)
             | ClientMessage::FileUploadStart(_)
@@ -642,6 +663,10 @@ struct SharedHandlers {
     revocations: broadcast::Sender<String>,
     /// Send When Done 佇列;觀察者沒啟動時 None。
     observer: Option<AgentObserver>,
+    /// 等裝置回答的請求(權限請求)。
+    agent_requests: AgentRequests,
+    /// 提問回答送出後等對話紀錄結果的上限。
+    question_confirmation_wait: Duration,
     /// 這條連線的重讀取名額。
     heavy_reads: Arc<Semaphore>,
 }
@@ -683,6 +708,8 @@ struct ClientConnection {
     pending_uploads: HashMap<String, PendingUpload>,
     /// 把 queue.changed 轉給這條連線的 task。
     queue_changes: Option<JoinHandle<()>>,
+    /// Agent 請求訂閱(權限請求)。
+    request_streams: RequestStreams,
 }
 
 impl Drop for ClientConnection {
@@ -759,6 +786,8 @@ impl SharedHandlers {
             ClientMessage::SessionsList(request) => self.sessions_list(request).await,
             ClientMessage::GitStatus(request) => self.git_status(request).await,
             ClientMessage::GitDiff(request) => self.git_diff(request).await,
+            ClientMessage::PermissionAnswer(request) => self.permission_answer(request),
+            ClientMessage::QuestionAnswer(request) => self.question_answer(request).await,
             ClientMessage::QueueList(request) => self.queue_list(request),
             ClientMessage::QueueAdd(request) => self.queue_add(request),
             ClientMessage::QueueRemove(request) => self.queue_remove(request),
@@ -785,7 +814,20 @@ impl SharedHandlers {
             message @ (ClientMessage::UsageAntigravity(_)
             | ClientMessage::AntigravityUsageStatus(_)
             | ClientMessage::AntigravityUsageInstall(_)
-            | ClientMessage::AntigravityUsageRemove(_)) => AntigravityUsage::new(self.transcript_environment.home.clone()).handle(message).await,
+            | ClientMessage::AntigravityUsageRemove(_)) => {
+                let antigravity = AntigravityUsage::new(self.transcript_environment.home.clone());
+                if matches!(message, ClientMessage::UsageAntigravity(_)) {
+                    self.plan_usage.notify_antigravity(antigravity.notification_readings());
+                }
+                antigravity.handle(message).await
+            }
+            message @ (ClientMessage::ClaudeHooksStatus(_) | ClientMessage::ClaudeHooksInstall(_) | ClientMessage::ClaudeHooksRemove(_)) => {
+                crate::claude_hooks::ClaudeHooks::new(&self.transcript_environment).handle(message).await
+            }
+            ClientMessage::HerdrThemeRead(request) => crate::herdr_theme::handle_read(&self.transcript_environment, request),
+            message @ (ClientMessage::ThemeReferenceStatus(_) | ClientMessage::ThemeReferenceInstall(_) | ClientMessage::ThemeReferenceRemove(_)) => {
+                crate::herdr_theme::ThemeReference::new(&self.transcript_environment).handle(message)
+            }
             ClientMessage::PushTest(request) => {
                 push_test_reply(request.request_id, self.push.send_test(&request.device_id, request.host_name.as_deref()).await)
             }
@@ -825,6 +867,8 @@ impl SharedHandlers {
             | ClientMessage::JournalRead(_)
             | ClientMessage::EventsSubscribe(_)
             | ClientMessage::EventsUnsubscribe(_)
+            | ClientMessage::AgentRequestsSubscribe(_)
+            | ClientMessage::AgentRequestsUnsubscribe(_)
             | ClientMessage::PaneTerminalOpen(_)
             | ClientMessage::PaneTerminalInput(_)
             | ClientMessage::PaneTerminalResize(_)
@@ -849,6 +893,7 @@ impl ClientConnection {
         if let Some((stream_id, subscription)) = self.accepted_subscription.take() {
             self.start_forwarding(stream_id, subscription);
         }
+        self.request_streams.start_accepted();
     }
 
     /// 依序通道的訊息;其他訊息不會來這裡。
@@ -875,6 +920,8 @@ impl ClientConnection {
                     request_id: request.request_id,
                 })
             }
+            ClientMessage::AgentRequestsSubscribe(request) => self.request_streams.subscribe(request),
+            ClientMessage::AgentRequestsUnsubscribe(request) => self.request_streams.unsubscribe(request),
             ClientMessage::FileStat(request) => self.file_stat(request, device).await,
             ClientMessage::FileRead(request) => self.file_read(request, device).await,
             ClientMessage::FileUploadStart(request) => self.upload_start(request, device).await,
@@ -1645,6 +1692,79 @@ impl SharedHandlers {
         }
     }
 
+    /// 裝置回答權限請求:先答先贏;請求已結束、識別碼不認得或是舊的就拒絕。
+    fn permission_answer(&self, request: PermissionAnswer) -> ServerMessage {
+        let request_id = Some(request.request_id.clone());
+        let answered = self.agent_requests.answer(&request.agent_request_id, |content| {
+            crate::permission_request::decision_output(content, request.decision, request.option_index)
+        });
+        match answered {
+            Ok(_) => ServerMessage::PermissionAnswerResult(PermissionAnswerResult {
+                request_id: request.request_id,
+                agent_request_id: request.agent_request_id,
+            }),
+            Err(AnswerFailure::Unknown) => error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
+            Err(AnswerFailure::Invalid(reason)) => error(request_id, ErrorCode::InvalidMessage, &reason),
+        }
+    }
+
+    /// 裝置回答提問:Claude 先交給 hook，Antigravity 由主機兩段送鍵;再以對話紀錄確認結果(出現結果才算採用);
+    /// 請求已結束、識別碼不認得或是舊的就拒絕。
+    async fn question_answer(&self, request: QuestionAnswer) -> ServerMessage {
+        let request_id = Some(request.request_id.clone());
+        let mut sent_answers = None;
+        let mut typing = None;
+        let answered = self.agent_requests.answer(&request.agent_request_id, |content| {
+            if let Content::TerminalQuestion { questions, .. } = content {
+                let reply = crate::antigravity_question::reply(questions, &request)?;
+                sent_answers = Some(reply.sent_answers).filter(|sent| !sent.is_empty());
+                typing = Some((reply.plan, questions.clone()));
+                return Ok(Value::Null);
+            }
+            let reply = crate::question_request::reply(content, &request)?;
+            sent_answers = Some(reply.sent_answers).filter(|sent| !sent.is_empty());
+            Ok(reply.output)
+        });
+        let receipt = match answered {
+            Ok(receipt) => receipt,
+            Err(AnswerFailure::Unknown) => return error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
+            Err(AnswerFailure::Invalid(reason)) => return error(request_id, ErrorCode::InvalidMessage, &reason),
+        };
+        if let Some((plan, questions)) = typing {
+            let typed = crate::antigravity_flow::type_plan(&self.herdr, &self.agent_state, &receipt.pane_id, &receipt.session_id, &plan, &questions).await;
+            match typed {
+                Ok(()) => self.agent_requests.finish_answer(&request.agent_request_id, AgentRequestOutcome::Answered),
+                Err(stopped) => {
+                    self.agent_requests.finish_answer(&request.agent_request_id, AgentRequestOutcome::Unconfirmed);
+                    return ServerMessage::QuestionAnswerResult(QuestionAnswerResult {
+                        request_id: request.request_id,
+                        agent_request_id: request.agent_request_id,
+                        outcome: QuestionOutcome::Unconfirmed,
+                        actual_answers: None,
+                        leftover_input: stopped.leftover_input.then_some(true),
+                    });
+                }
+            }
+        }
+        let confirmation = crate::question_confirmation::confirm(receipt, sent_answers, self.question_confirmation_wait).await;
+        let (outcome, actual_answers) = match confirmation {
+            Confirmation::Adopted => (QuestionOutcome::Adopted, None),
+            Confirmation::AnsweredElsewhere(actual) => (
+                QuestionOutcome::AnsweredElsewhere,
+                Some(actual.into_iter().map(|(question, answer)| QuestionActualAnswer { question, answer }).collect()),
+            ),
+            Confirmation::Gone => (QuestionOutcome::Gone, None),
+            Confirmation::Unconfirmed => (QuestionOutcome::Unconfirmed, None),
+        };
+        ServerMessage::QuestionAnswerResult(QuestionAnswerResult {
+            request_id: request.request_id,
+            agent_request_id: request.agent_request_id,
+            outcome,
+            actual_answers,
+            leftover_input: None,
+        })
+    }
+
     async fn hello(&self, request_id: String, protocol_version: i64, read_only: bool) -> ServerMessage {
         if protocol_version != PROTOCOL_VERSION {
             let mut unsupported = error_message(
@@ -1686,6 +1806,11 @@ impl SharedHandlers {
             home_directory: self.files.home.as_ref().map(|home| home.to_string_lossy().into_owned()),
             host_id: self.host_id.clone(),
             journal_id: self.journal.as_ref().and_then(|journal| journal.journal_id()),
+            features: Some(vec![
+                FEATURE_AGENT_REQUESTS.to_owned(),
+                FEATURE_AGENT_QUESTIONS.to_owned(),
+                FEATURE_HERDR_THEME.to_owned(),
+            ]),
         })
     }
 

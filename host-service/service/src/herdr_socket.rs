@@ -33,6 +33,10 @@ pub struct SocketEnvironment {
     pub codex_home: Option<String>,
     /// `GROK_HOME`(對話紀錄位置，#105)。
     pub grok_home: Option<String>,
+    /// `XDG_CONFIG_HOME`(herdr 設定位置，#155)。
+    pub xdg_config_home: Option<String>,
+    /// `HERDR_CONFIG_PATH`(herdr config.toml 的位置，#155)。
+    pub herdr_config_path: Option<String>,
 }
 
 impl SocketEnvironment {
@@ -48,6 +52,8 @@ impl SocketEnvironment {
             claude_config_dir: variable("CLAUDE_CONFIG_DIR"),
             codex_home: variable("CODEX_HOME"),
             grok_home: variable("GROK_HOME"),
+            xdg_config_home: variable("XDG_CONFIG_HOME"),
+            herdr_config_path: variable("HERDR_CONFIG_PATH"),
         }
     }
 }

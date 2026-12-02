@@ -83,6 +83,10 @@ async fn an_unchanged_working_agent_is_reported_stuck_once_to_each_device() {
     assert_eq!(sent(&bodies, PHONE_KEY, "stuck", "w1:pB"), 1, "{bodies:?}");
     // 只帶密鑰、workspace 名稱、狀態與 pane id(後台多一個欄位就回 400)。
     assert!(bodies.contains(&json!({"key": PHONE_KEY, "workspace": "garden-journal", "status": "stuck", "pane": "w1:pA", "tab": "claude"})));
+    assert!(
+        backend.bodies_with_expiry().iter().all(|body| body["expiresAt"].is_u64()),
+        "Agent 狀態推播帶到期時間(#139)"
+    );
     // watch 靜音了 w1:pA 的聊天。
     assert_eq!(sent(&bodies, WATCH_KEY, "stuck", "w1:pA"), 0);
     assert_eq!(sent(&bodies, WATCH_KEY, "stuck", "w1:pB"), 1);

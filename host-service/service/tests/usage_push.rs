@@ -1,11 +1,11 @@
 //! 方案用量推播(raychiutw/purrdr.host#98):門檻判斷、每個週期每個門檻只送一次、週期重置後可再送、
-//! 沒有用量檔或沒有重置時間不送。以假的 transport 與暫存家目錄驗證(不起 codex)。
+//! 沒有重置時間不送。以假的 transport 與暫存家目錄驗證。
 
 use std::path::Path;
 
 use purrdr_host_service::protocol::{PlanUsagePeriod, PlanUsagePeriodKind};
 use purrdr_host_service::update_push::PushTransport;
-use purrdr_host_service::usage_push::{Reading, UsageAgent, UsageNotifier, claude_usage_reading, readings_from};
+use purrdr_host_service::usage_push::{Reading, UsageAgent, UsageNotifier, readings_from};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -37,6 +37,7 @@ fn pair(home: &Path) {
 fn reading(agent: UsageAgent, kind: PlanUsagePeriodKind, used: f64, resets_at: Option<u64>) -> Reading {
     Reading {
         agent,
+        group: None,
         kind,
         used_percentage: used,
         resets_at,
@@ -66,6 +67,8 @@ fn eighty_sends_the_documented_body_without_workspace_pane_or_tab() {
     pair(home.path());
     let (mut notifier, mut transport) = (UsageNotifier::new(), Recorder::default());
     notifier.notify(home.path(), &mut transport, &[claude(80.0, Some(1000))]);
+    assert!(transport.bodies[0]["expiresAt"].is_u64(), "每則推播帶到期時間(#139)");
+    transport.bodies[0].as_object_mut().unwrap().remove("expiresAt");
     assert_eq!(
         transport.bodies,
         vec![json!({"key": KEY, "status": "usage", "agent": "claude", "threshold": 80, "resetsAt": 1000})]
@@ -179,24 +182,6 @@ fn readings_parse_the_rfc3339_reset_time_and_keep_periods_without_one() {
     assert_eq!(readings.len(), 2);
     assert_eq!(readings[0].resets_at, Some(1000));
     assert_eq!(readings[1].resets_at, None);
-}
-
-#[test]
-fn claude_usage_file_missing_yields_no_readings() {
-    let home = TempDir::new().unwrap();
-    assert!(claude_usage_reading(home.path()).is_empty());
-}
-
-#[test]
-fn claude_usage_file_yields_readings_for_a_future_reset() {
-    let home = TempDir::new().unwrap();
-    let directory = home.path().join(".purrdr/claude-usage");
-    std::fs::create_dir_all(&directory).unwrap();
-    let resets = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 3600;
-    let input = json!({"rate_limits": {"five_hour": {"used_percentage": 91.0, "resets_at": resets}}});
-    std::fs::write(directory.join("usage.json"), json!({"captured_at": 1, "status_line_input": input}).to_string()).unwrap();
-    let readings = claude_usage_reading(home.path());
-    assert_eq!(readings, vec![reading(UsageAgent::Claude, PlanUsagePeriodKind::FiveHour, 91.0, Some(resets))]);
 }
 
 #[test]

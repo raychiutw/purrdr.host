@@ -4,6 +4,7 @@
 //! 假的 codex 就是這支測試執行檔本身(`fake-codex <資料夾> app-server`):依資料夾裡 `scenario` 的內容回應，
 //! 收到的每一行記在 `received`。所以不用 libtest(`harness = false`)。
 
+mod install_support;
 mod support;
 
 use std::future::Future;
@@ -11,9 +12,14 @@ use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::pin::Pin;
 
+use install_support::push_backend::{FakePushBackend, pair_home};
+use purrdr_host_service::agent_observer::ObserverOptions;
 use purrdr_host_service::codex_usage::CodexCli;
 use serde_json::{Value, json};
-use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service_with_codex_cli};
+use support::{
+    FakeHerdr, TestClient, TestHostService, UsageClis, recorded, start_service_with_codex_cli, start_service_with_codex_cli_and_home,
+    start_service_with_observer_and_usage,
+};
 use tempfile::TempDir;
 
 const FAKE_CODEX: &str = "fake-codex";
@@ -72,6 +78,10 @@ fn rate_limits_reply(scenario: &str, id: i64) -> Value {
                 }
             }
         }}),
+        "high" => json!({"id": id, "result": {"rateLimits": {
+            "primary": {"usedPercent": 96.0, "windowDurationMins": 300, "resetsAt": 1_895_000_000},
+            "secondary": {"usedPercent": 50.0, "windowDurationMins": 10080}
+        }}}),
         "single" => json!({"id": id, "result": {"rateLimits": {
             "primary": {"usedPercent": 150.0},
             "secondary": {"usedPercent": -3.0, "windowDurationMins": 10080, "resetsAt": 1_895_000_000}
@@ -146,6 +156,89 @@ impl Harness {
 
 fn is_rfc3339_seconds(text: &str) -> bool {
     text.len() == 20 && text.ends_with('Z') && text.as_bytes()[10] == b'T'
+}
+
+// MARK: - 用量通知順帶發出(#145)
+
+const KEY: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+
+async fn a_finished_query_round_sends_the_notifications_it_crossed() {
+    let fake = tempfile::tempdir().unwrap();
+    std::fs::write(fake.path().join("scenario"), "high").unwrap();
+    let codex = CodexCli::at_path(
+        std::env::current_exe().unwrap(),
+        vec![FAKE_CODEX.to_owned(), fake.path().to_string_lossy().into_owned()],
+    );
+    let home = tempfile::tempdir().unwrap();
+    let backend = FakePushBackend::start();
+    pair_home(home.path(), "phone", &backend.endpoint(), KEY);
+    let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
+    let service = start_service_with_codex_cli_and_home(herdr.socket.clone(), home.path().to_owned(), codex).await;
+    let mut client = TestClient::connect(&service).await;
+    client.request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1})).await;
+
+    client.request(json!({"type": "usage.codex", "request_id": "u1"})).await;
+    client.request(json!({"type": "usage.codex", "request_id": "u2"})).await;
+
+    let mut sent = backend.wait_for_bodies(2);
+    sent.sort_by_key(|body| body["threshold"].as_u64());
+    let body = |threshold: u64| json!({"key": KEY, "status": "usage", "agent": "codex", "threshold": threshold, "resetsAt": 1_895_000_000_u64});
+    assert_eq!(sent, vec![body(80), body(95)], "{sent:?}");
+    assert_eq!(backend.bodies_after_settling().len(), 2, "第二次查詢走快取，也不重送");
+}
+
+async fn a_finished_codex_round_queries_usage_and_notifies_without_any_app() {
+    let fake = tempfile::tempdir().unwrap();
+    std::fs::write(fake.path().join("scenario"), "high").unwrap();
+    let codex = CodexCli::at_path(
+        std::env::current_exe().unwrap(),
+        vec![FAKE_CODEX.to_owned(), fake.path().to_string_lossy().into_owned()],
+    );
+    let home = tempfile::tempdir().unwrap();
+    let backend = FakePushBackend::start();
+    pair_home(home.path(), "phone", &backend.endpoint(), KEY);
+    let herdr = FakeHerdr::start(vec![
+        ("ping", recorded("ping.ndjson")),
+        ("session.snapshot", recorded("session.snapshot.ndjson")),
+        ("events.subscribe", recorded("events.subscribe.started.ndjson")),
+    ])
+    .await;
+    let options = ObserverOptions {
+        reconnect_initial: std::time::Duration::from_millis(20),
+        reconnect_maximum: std::time::Duration::from_millis(80),
+        ..ObserverOptions::default()
+    };
+    let usage_clis = UsageClis { codex, ..UsageClis::none() };
+    let _service = start_service_with_observer_and_usage(herdr.socket.clone(), home.path().to_owned(), options, usage_clis).await;
+    herdr
+        .wait_until(|herdr| herdr.open_subscriptions() == 1 && herdr.methods().iter().any(|method| method == "session.snapshot"))
+        .await;
+
+    for status in ["working", "idle"] {
+        herdr.push_event(
+            json!({"event": "pane.agent_status_changed", "data": {"agent": "codex", "agent_status": status, "pane_id": "w1:pA", "workspace_id": "w1"}}),
+        );
+    }
+
+    let mut sent = backend.wait_for_bodies(2);
+    sent.sort_by_key(|body| body["threshold"].as_u64());
+    assert_eq!(
+        sent.iter().map(|body| body["agent"].clone()).collect::<Vec<_>>(),
+        [json!("codex"), json!("codex")],
+        "{sent:?}"
+    );
+
+    // 5 分鐘內再做完幾輪:共用 app 的限制，不再起 codex。
+    for _ in 0..2 {
+        for status in ["working", "idle"] {
+            herdr.push_event(
+                json!({"event": "pane.agent_status_changed", "data": {"agent": "codex", "agent_status": status, "pane_id": "w1:pB", "workspace_id": "w1"}}),
+            );
+        }
+    }
+    backend.bodies_after_settling();
+    let launches = std::fs::read_to_string(fake.path().join("launches")).unwrap_or_default().lines().count();
+    assert_eq!(launches, 1);
 }
 
 // MARK: - 測試
@@ -278,6 +371,12 @@ type TestCase = (&'static str, fn() -> Pin<Box<dyn Future<Output = ()>>>);
 
 fn tests() -> Vec<TestCase> {
     vec![
+        ("a_finished_codex_round_queries_usage_and_notifies_without_any_app", || {
+            Box::pin(a_finished_codex_round_queries_usage_and_notifies_without_any_app())
+        }),
+        ("a_finished_query_round_sends_the_notifications_it_crossed", || {
+            Box::pin(a_finished_query_round_sends_the_notifications_it_crossed())
+        }),
         ("reads_the_codex_bucket", || Box::pin(reads_the_codex_bucket())),
         ("window_length_decides_the_kind_and_duplicates_are_skipped", || {
             Box::pin(window_length_decides_the_kind_and_duplicates_are_skipped())

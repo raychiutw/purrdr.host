@@ -11,6 +11,7 @@ mod autostart;
 mod command;
 mod command_alias;
 mod herdr_shortcut;
+pub(crate) use herdr_shortcut::herdr_config_file;
 pub mod interactive;
 mod location;
 pub mod non_interactive;
@@ -1319,6 +1320,14 @@ impl<S: HostSystem> Installer<S> {
         // 包裝指向即將刪除的執行檔，先還原 Antigravity 的 status line(raychiutw/purrdr.host#142)。
         if let Err(failure) = crate::antigravity_usage::AntigravityUsage::new(Some(self.environment.home.clone())).restore() {
             warnings.push(format!("the Antigravity status line was not restored: {failure:?}"));
+        }
+        // hook 指向即將刪除的執行檔(raychiutw/purrdr.host#128)。
+        if let Err(failure) = crate::claude_hooks::ClaudeHooks::for_home(self.environment.home.clone()).restore() {
+            warnings.push(format!("the Claude hooks were not restored: {failure:?}"));
+        }
+        // 主題參考檔(raychiutw/purrdr.host#155)。
+        if let Err(failure) = crate::herdr_theme::ThemeReference::for_home(self.environment.home.clone()).restore() {
+            warnings.push(format!("the theme reference was not removed: {failure:?}"));
         }
         self.remove_files(&layout, &record)?;
         Ok(Uninstalled { warnings })

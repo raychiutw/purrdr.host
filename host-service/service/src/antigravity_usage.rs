@@ -391,6 +391,13 @@ impl AntigravityUsage {
         })
     }
 
+    /// 用量檔目前的讀數(給用量通知);讀不到就是空的。
+    pub(crate) fn notification_readings(&self) -> Vec<crate::usage_push::Reading> {
+        self.usage()
+            .map(|usage| crate::usage_push::antigravity_readings_from(&usage.periods))
+            .unwrap_or_default()
+    }
+
     // MARK: - 協定
 
     /// 處理 `usage.antigravity` 與 `antigravity_usage.*`。

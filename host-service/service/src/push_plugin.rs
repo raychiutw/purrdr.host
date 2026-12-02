@@ -13,6 +13,7 @@ use tokio::sync::Mutex;
 use crate::direct_push::PluginPresence;
 use crate::herdr_cli::HerdrCli;
 use crate::protocol::{PushInstallResult, PushPairing, PushRemoveResult, PushStatusResult, PushUpdateMutedResult, ServerMessage};
+use crate::push_delivery;
 use crate::update_push::{HttpPushTransport, Pairing};
 
 /// 主機外掛(`host-plugin/herdr-plugin.toml`)的 id。
@@ -32,8 +33,6 @@ const MAX_ENDPOINT_LENGTH: usize = 2048;
 const MAX_HOST_NAME_LENGTH: usize = 64;
 /// 後台：不認得這組配對(raychiutw/purrdr.server#19)。
 const PAIRING_NOT_FOUND: u16 = 404;
-/// 後台：這組配對已撤銷。
-const PAIRING_REVOKED: u16 = 410;
 
 /// 更新推播外掛的結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,23 +264,18 @@ impl PushPlugin {
         validate_device_id(device_id)?;
         validate_host_name(host_name)?;
         let pairing = Pairing::read(&self.purrdr_directory()?.join(format!("push-{device_id}"))).ok_or(PushFailure::NotPaired)?;
-        let mut body = serde_json::json!({"key": pairing.key, "event": "test"});
+        let mut body = serde_json::json!({"event": "test"});
         if let Some(host_name) = host_name {
             body["host_name"] = Value::from(host_name);
         }
-        let (endpoint, body) = (pairing.endpoint.clone(), body.to_string());
-        let reply = tokio::task::spawn_blocking(move || HttpPushTransport::default().post_json_with_reply(&endpoint, &body))
+        // 與 push.install／push.remove 互斥：送出期間撤銷(410)刪配對時，不刪到剛重新寫入的。
+        let _serial = self.serial.lock().await;
+        let reply = tokio::task::spawn_blocking(move || push_delivery::deliver(&mut HttpPushTransport::default(), &pairing, body, push_delivery::STATUS_TTL))
             .await
             .map_err(|error| PushFailure::Internal(error.to_string()))?;
         match reply {
             Ok((status, _)) if (200..300).contains(&status) => Ok(()),
-            Ok((PAIRING_NOT_FOUND, _)) => Err(PushFailure::NotPaired),
-            Ok((PAIRING_REVOKED, _)) => {
-                // 與 push.install／push.remove 互斥：不刪到剛重新寫入的配對。
-                let _serial = self.serial.lock().await;
-                pairing.remove_if_unchanged();
-                Err(PushFailure::NotPaired)
-            }
+            Ok((PAIRING_NOT_FOUND | push_delivery::REVOKED, _)) => Err(PushFailure::NotPaired),
             Ok((status, reply)) => Err(PushFailure::SendFailed(backend_error_code(&reply).unwrap_or_else(|| format!("http {status}")))),
             Err(error) => Err(PushFailure::SendFailed(error)),
         }

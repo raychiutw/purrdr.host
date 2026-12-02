@@ -15,12 +15,15 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
+use crate::agent_kind::AgentKind;
 use crate::agent_push;
+use crate::antigravity_flow::AntigravityQuestions;
 use crate::attention::{Alert, AttentionDetector, REMINDER_AFTER, STUCK_AFTER};
 use crate::direct_push::DirectDelivery;
 use crate::herdr_state::{HerdrState, Reconciliation, StateEvent, TrackOptions, check_interval};
 use crate::pane_guard::{self, GuardFailure};
 use crate::pane_screen;
+use crate::plan_usage::PlanUsage;
 use crate::protocol::{PaneQueue, QueueChanged, QueuePause, QueuedPrompt, ServerMessage};
 use crate::text_format::hex;
 use crate::update_push::HttpPushTransport;
@@ -248,6 +251,8 @@ pub(crate) fn spawn(
     options: ObserverOptions,
     home: Option<PathBuf>,
     direct: Option<DirectDelivery>,
+    plan_usage: PlanUsage,
+    antigravity_questions: AntigravityQuestions,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         // 上次異常結束可能留下還新鮮的 lease;先收回，確定能送了才重新宣告。
@@ -279,13 +284,22 @@ pub(crate) fn spawn(
                             subscribed = true;
                             checks = check_interval(options.screen_check_interval);
                         }
-                        StateEvent::Changed { pane_id, previous, status } => {
+                        StateEvent::Changed { pane_id, previous, status, agent } => {
                             let now = Instant::now();
                             // 要在 status() 之前算:done 的期間會把開始時間清掉。
                             let work_seconds = if status == "done" { attention.finish_work(&pane_id, now) } else { None };
                             attention.status(&pane_id, &status, now);
+                            // Antigravity 的提問沒有 hook:blocked 時讀對話紀錄找題目(只處理 agy 的 pane)。
+                            if agent.as_deref().is_none_or(|name| AgentKind::from_herdr(name) == Some(AgentKind::Antigravity)) {
+                                antigravity_questions.status_changed(&pane_id, &status);
+                            }
                             if previous.as_deref() == Some("working") && is_finished(&status) {
                                 send_next(&state, &observer, &pane_id, home.as_deref()).await;
+                                // 做完一輪才查用量(不定時查);另開 task,查詢慢不擋事件處理。
+                                if let Some(kind) = agent.as_deref().and_then(AgentKind::from_herdr) {
+                                    let plan_usage = plan_usage.clone();
+                                    tokio::spawn(async move { plan_usage.after_round(kind).await });
+                                }
                             }
                             // 只在「事件」上送、狀態有變才送;重連後的對帳不補送(斷線期間可能已由外掛接手)。
                             if sending

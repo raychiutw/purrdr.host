@@ -10,6 +10,9 @@ mod agent_arguments;
 mod agent_kind;
 pub mod agent_observer;
 mod agent_push;
+pub mod agent_requests;
+mod antigravity_flow;
+mod antigravity_question;
 pub mod antigravity_statusline;
 pub mod antigravity_transcript;
 pub mod antigravity_usage;
@@ -18,6 +21,8 @@ pub mod attention;
 pub mod audit_log;
 pub mod auto_update;
 pub mod claude_cli;
+pub mod claude_hook;
+pub(crate) mod claude_hooks;
 pub mod claude_transcript;
 mod claude_usage;
 mod cli_search;
@@ -34,6 +39,8 @@ pub mod herdr_cli;
 pub mod herdr_client;
 pub mod herdr_socket;
 mod herdr_state;
+pub(crate) mod herdr_theme;
+mod hook_events;
 pub mod host_bridge;
 pub mod host_files;
 pub mod host_heartbeat;
@@ -50,9 +57,14 @@ mod pane_guard;
 mod pane_lock;
 mod pane_screen;
 mod pane_terminal;
+mod permission_request;
 pub mod pi_journal;
 mod plan_usage;
+mod push_delivery;
 mod push_plugin;
+mod question_confirmation;
+mod question_request;
+mod request_stream;
 pub use push_plugin::{PluginUpdate, PluginUpdater};
 #[rustfmt::skip] // 由 codegen 產生。
 pub mod protocol;
@@ -112,6 +124,10 @@ pub struct HostServiceConfig {
     pub codex_cli: codex_usage::CodexCli,
     /// Claude 方案用量執行的 claude。
     pub claude_cli: claude_cli::ClaudeCli,
+    /// 權限請求等裝置回答的上限;逾時不放行，交還給 TUI。
+    pub approval_wait: Duration,
+    /// 提問回答送出後等對話紀錄出現結果的上限;逾時回「無法確認」。
+    pub question_confirmation_wait: Duration,
 }
 
 /// 預設埠(127.0.0.1 上)。
@@ -172,6 +188,8 @@ impl HostServiceConfig {
             observer: Some(agent_observer::ObserverOptions::default()),
             codex_cli: codex_usage::CodexCli::search(),
             claude_cli: claude_cli::ClaudeCli::search(),
+            approval_wait: agent_requests::DEFAULT_WAIT,
+            question_confirmation_wait: agent_requests::DEFAULT_CONFIRMATION_WAIT,
         })
     }
 }
@@ -189,8 +207,6 @@ pub struct RunningHostService {
     observer: Option<tokio::task::JoinHandle<()>>,
     /// 主機心跳的常駐 task。
     host_heartbeat: Option<tokio::task::JoinHandle<()>>,
-    /// 方案用量推播的常駐 task(raychiutw/purrdr.host#98)。
-    usage_push: Option<tokio::task::JoinHandle<()>>,
     /// 定期套用事件日誌保存期限的 task(raychiutw/purrdr.host#138)。
     journal_maintenance: Option<tokio::task::JoinHandle<()>>,
     /// 直接送推播的 lease;停止時收回，外掛才會立刻接回。
@@ -237,9 +253,6 @@ impl Drop for RunningHostService {
         if let Some(host_heartbeat) = &self.host_heartbeat {
             host_heartbeat.abort();
         }
-        if let Some(usage_push) = &self.usage_push {
-            usage_push.abort();
-        }
         if let Some(journal_maintenance) = &self.journal_maintenance {
             journal_maintenance.abort();
         }
@@ -285,16 +298,22 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
             host_heartbeat::system_sleep_signals(),
         ))
     });
+    let plan_usage = plan_usage::PlanUsage::new(config.claude_cli, config.codex_cli.clone(), config.transcripts.home.clone());
+    let agent_requests = agent_requests::AgentRequests::default();
     let observer = config.observer.map(|options| {
         let observer = agent_observer::AgentObserver::load(&config.state_directory);
-        let task = agent_observer::spawn(agent_state.clone(), observer.clone(), options, config.transcripts.home.clone(), direct);
+        let antigravity_questions = antigravity_flow::AntigravityQuestions::new(agent_state.clone(), agent_requests.clone(), config.transcripts.clone());
+        let task = agent_observer::spawn(
+            agent_state.clone(),
+            observer.clone(),
+            options,
+            config.transcripts.home.clone(),
+            direct,
+            plan_usage.clone(),
+            antigravity_questions,
+        );
         (observer, task)
     });
-    // 方案用量推播(raychiutw/purrdr.host#98):跟觀察者一起開關(測試關掉觀察者時不讀真的用量)，需要家目錄。
-    let usage_push = config
-        .observer
-        .and(config.transcripts.home.clone())
-        .map(|home| usage_push::spawn(home, config.codex_cli.clone(), usage_push::UsagePushOptions::default()));
     // 方案用量改走 API(raychiutw/purrdr.host#141):舊的 status line 包裝在啟動時還原，使用者改過的不動。
     if let Some(home) = config.transcripts.home.clone()
         && let Err(failure) = claude_usage::ClaudeUsage::new(Some(home)).restore().await
@@ -307,7 +326,6 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     {
         log.record(&format!("the old Antigravity status line wrapper was not taken over: {failure:?}"));
     }
-    let plan_usage = plan_usage::PlanUsage::new(config.claude_cli, config.codex_cli.clone(), config.transcripts.home.clone());
     let host_id = host_id::load_or_create(&config.state_directory)
         .inspect_err(|error| log.record(&format!("host ID was not saved: {error}")))
         .ok();
@@ -338,6 +356,12 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         accepted_requests: accepted_requests::AcceptedRequests::load(&config.state_directory),
         host_id,
         journal,
+        hook_token: hook_events::load_or_create_token(&config.state_directory)
+            .inspect_err(|error| log.record(&format!("hook token was not saved: {error}")))
+            .ok(),
+        agent_requests,
+        approval_wait: config.approval_wait,
+        question_confirmation_wait: config.question_confirmation_wait,
         revocations: tokio::sync::broadcast::channel(REVOCATION_CHANNEL_CAPACITY).0,
     };
     let router = http::router(context.clone());
@@ -352,7 +376,6 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         accept_loop,
         upload_cleanup,
         observer: observer.map(|(_, task)| task),
-        usage_push,
         journal_maintenance,
         lease,
         plugin_updater,

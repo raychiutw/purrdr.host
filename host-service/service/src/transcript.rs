@@ -23,6 +23,10 @@ pub struct TranscriptEnvironment {
     pub codex_home: Option<PathBuf>,
     /// `GROK_HOME`。
     pub grok_home: Option<PathBuf>,
+    /// Claude Code 的組織管理設定檔(managed-settings.json);沒有指定時不檢查。
+    pub claude_managed_settings: Option<PathBuf>,
+    /// herdr 的 config.toml(`HERDR_CONFIG_PATH`、`XDG_CONFIG_HOME`、平台預設，規則同快捷鍵安裝)。
+    pub herdr_config_file: Option<PathBuf>,
 }
 
 impl TranscriptEnvironment {
@@ -33,12 +37,35 @@ impl TranscriptEnvironment {
             Platform::Unix => &environment.home,
             Platform::Windows => &environment.user_profile,
         };
+        let home_directory = path(home);
+        let herdr_config_file = path(&environment.herdr_config_path).or_else(|| {
+            home_directory.as_deref().map(|home| {
+                crate::install::herdr_config_file(
+                    None,
+                    path(&environment.xdg_config_home).as_deref(),
+                    platform == Platform::Windows,
+                    path(&environment.app_data).as_deref(),
+                    home,
+                )
+            })
+        });
         TranscriptEnvironment {
-            home: path(home),
+            home: home_directory,
             claude_config_dir: path(&environment.claude_config_dir),
             codex_home: path(&environment.codex_home),
             grok_home: path(&environment.grok_home),
+            claude_managed_settings: Some(default_claude_managed_settings(platform)),
+            herdr_config_file,
         }
+    }
+}
+
+/// Claude Code 組織管理設定檔的預設位置(依平台)。
+fn default_claude_managed_settings(platform: Platform) -> PathBuf {
+    match platform {
+        Platform::Windows => PathBuf::from(r"C:\Program Files\ClaudeCode\managed-settings.json"),
+        Platform::Unix if cfg!(target_os = "macos") => PathBuf::from("/Library/Application Support/ClaudeCode/managed-settings.json"),
+        Platform::Unix => PathBuf::from("/etc/claude-code/managed-settings.json"),
     }
 }
 

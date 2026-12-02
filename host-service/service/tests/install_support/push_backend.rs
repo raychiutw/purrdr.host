@@ -18,6 +18,9 @@ pub struct FakePushBackend {
     received: Received,
     status_by_key: StatusByKey,
     stopped: Arc<AtomicBool>,
+    legacy: Arc<AtomicBool>,
+    rejected: Received,
+    rejected_agents: Arc<Mutex<Vec<String>>>,
 }
 
 impl FakePushBackend {
@@ -27,14 +30,24 @@ impl FakePushBackend {
         let received: Received = Arc::default();
         let status_by_key: StatusByKey = Arc::default();
         let stopped = Arc::new(AtomicBool::new(false));
-        let (thread_received, thread_status, thread_stopped) = (received.clone(), status_by_key.clone(), stopped.clone());
+        let legacy = Arc::new(AtomicBool::new(false));
+        let rejected: Received = Arc::default();
+        let rejected_agents: Arc<Mutex<Vec<String>>> = Arc::default();
+        let thread_context = Context {
+            received: received.clone(),
+            status_by_key: status_by_key.clone(),
+            legacy: legacy.clone(),
+            rejected: rejected.clone(),
+            rejected_agents: rejected_agents.clone(),
+        };
+        let thread_stopped = stopped.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 if thread_stopped.load(Ordering::SeqCst) {
                     break;
                 }
                 if let Ok(stream) = stream {
-                    respond(stream, &thread_received, &thread_status);
+                    respond(stream, &thread_context);
                 }
             }
         });
@@ -43,7 +56,25 @@ impl FakePushBackend {
             received,
             status_by_key,
             stopped,
+            legacy,
+            rejected,
+            rejected_agents,
         }
+    }
+
+    /// 模擬舊後台:不認得 `expiresAt`(未知欄位)，帶它的請求回 400 `invalid_request`，不算收到。
+    pub fn reject_expires_at(&self) {
+        self.legacy.store(true, Ordering::SeqCst);
+    }
+
+    /// 模擬舊後台:不認得這個 Agent 代號(例如 `agy`),帶它的請求回 400 `invalid_request`，不算收到。
+    pub fn reject_agent(&self, agent: &str) {
+        self.rejected_agents.lock().unwrap().push(agent.to_owned());
+    }
+
+    /// 被舊後台模式擋下(400)的請求本文。
+    pub fn rejected_bodies(&self) -> Vec<Value> {
+        self.rejected.lock().unwrap().iter().map(|(_, body)| body.clone()).collect()
     }
 
     /// 配對檔的 `endpoint=`。
@@ -61,14 +92,32 @@ impl FakePushBackend {
         self.status_by_key.lock().unwrap().insert(key.to_owned(), (status, Some(body.to_owned())));
     }
 
-    /// 收到的請求(路徑、JSON 本文)。
+    /// 收到的請求(路徑、JSON 本文;本文不含 `expiresAt`,到期時間用 `bodies_with_expiry` 看)。
     pub fn received(&self) -> Vec<(String, Value)> {
+        self.received_with_expiry()
+            .into_iter()
+            .map(|(path, mut body)| {
+                if let Some(fields) = body.as_object_mut() {
+                    fields.remove("expiresAt");
+                }
+                (path, body)
+            })
+            .collect()
+    }
+
+    /// 收到的請求(含 `expiresAt`)。
+    pub fn received_with_expiry(&self) -> Vec<(String, Value)> {
         self.received.lock().unwrap().clone()
     }
 
-    /// 收到的本文。
+    /// 收到的本文(不含 `expiresAt`)。
     pub fn bodies(&self) -> Vec<Value> {
         self.received().into_iter().map(|(_, body)| body).collect()
+    }
+
+    /// 收到的本文(含 `expiresAt`)。
+    pub fn bodies_with_expiry(&self) -> Vec<Value> {
+        self.received_with_expiry().into_iter().map(|(_, body)| body).collect()
     }
 }
 
@@ -79,7 +128,16 @@ impl Drop for FakePushBackend {
     }
 }
 
-fn respond(mut stream: TcpStream, received: &Received, status_by_key: &StatusByKey) {
+struct Context {
+    received: Received,
+    status_by_key: StatusByKey,
+    legacy: Arc<AtomicBool>,
+    rejected: Received,
+    rejected_agents: Arc<Mutex<Vec<String>>>,
+}
+
+fn respond(mut stream: TcpStream, context: &Context) {
+    let (received, status_by_key) = (&context.received, &context.status_by_key);
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut request_line = String::new();
     if reader.read_line(&mut request_line).is_err() || request_line.is_empty() {
@@ -112,6 +170,30 @@ fn respond(mut stream: TcpStream, received: &Received, status_by_key: &StatusByK
         let _ = stream.write_all(response_body.as_bytes());
         return;
     }
+    let unknown_agent = json["agent"]
+        .as_str()
+        .is_some_and(|agent| context.rejected_agents.lock().unwrap().iter().any(|rejected| rejected == agent));
+    if unknown_agent || context.legacy.load(Ordering::SeqCst) && json.get("expiresAt").is_some() {
+        let response_body = r#"{"error":{"code":"invalid_request","message":"Unknown field: expiresAt."}}"#;
+        let head = format!(
+            "HTTP/1.1 400 X
+
+Content-Type: application/json
+
+Content-Length: {}
+
+Connection: close
+
+
+
+",
+            response_body.len()
+        );
+        context.rejected.lock().unwrap().push((path, json));
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(response_body.as_bytes());
+        return;
+    }
     let (status, configured_body) = json["key"]
         .as_str()
         .and_then(|key| status_by_key.lock().unwrap().get(key).cloned())
@@ -132,4 +214,37 @@ fn respond(mut stream: TcpStream, received: &Received, status_by_key: &StatusByK
     );
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(response_body.as_bytes());
+}
+
+/// 在 `home` 寫一組推播配對(`~/.purrdr/push-<device>/pairing`)。
+pub fn pair_home(home: &std::path::Path, device: &str, endpoint: &str, key: &str) {
+    let directory = home.join(".purrdr").join(format!("push-{device}"));
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(
+        directory.join("pairing"),
+        format!(
+            "purrdr-push 1
+endpoint={endpoint}
+key={key}
+"
+        ),
+    )
+    .unwrap();
+}
+
+impl FakePushBackend {
+    /// 等到至少收到 `count` 則(最多 5 秒);回目前收到的本文(不含 `expiresAt`)。
+    pub fn wait_for_bodies(&self, count: usize) -> Vec<Value> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while self.bodies().len() < count && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        self.bodies()
+    }
+
+    /// 給還在送的推播一點時間落地之後，回收到的本文(用來斷言「沒有再送」)。
+    pub fn bodies_after_settling(&self) -> Vec<Value> {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        self.bodies()
+    }
 }
