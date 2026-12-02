@@ -79,7 +79,10 @@ pub(crate) fn seed(request: &PermissionHookRequest) -> Option<Seed> {
         tool_name: request.tool_name.clone(),
         input_digest: input_digest(&request.tool_input),
         permission: None,
-        question: Some(QuestionContent { questions: content_questions }),
+        question: Some(QuestionContent {
+            questions: content_questions,
+            discuss_available: None,
+        }),
         transcript_path: request.transcript_path.clone(),
         content: Content::Question {
             questions,
@@ -131,7 +134,7 @@ fn decision(decision: Value) -> Value {
 }
 
 /// 每題都要有合格的非空答案。
-fn complete_answers(questions: &[AskedQuestion], items: &[QuestionAnswerItem]) -> Result<Vec<(String, String)>, String> {
+pub(crate) fn complete_answers(questions: &[AskedQuestion], items: &[QuestionAnswerItem]) -> Result<Vec<(String, String)>, String> {
     if items.len() != questions.len() {
         return Err(format!(
             "answers must have one entry per question ({} expected, {} given)",

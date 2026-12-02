@@ -91,6 +91,8 @@ struct FakeHerdrState {
     subscriptions: Mutex<Vec<Subscription>>,
     /// method → 只回一次的回應(先進先出，用完回到 `replies`)。
     once: Mutex<HashMap<String, std::collections::VecDeque<Value>>>,
+    /// 畫面腳本:`pane.read` 回第(已收到的 send_keys／send_text 次數)張，超過就停在最後一張。
+    screens: Mutex<Vec<String>>,
 }
 
 /// 一條開著的訂閱：訂了哪些(類型, pane)與推送的管道。
@@ -148,6 +150,7 @@ impl FakeHerdr {
             requests: Mutex::new(Vec::new()),
             subscriptions: Mutex::new(Vec::new()),
             once: Mutex::new(HashMap::new()),
+            screens: Mutex::new(Vec::new()),
         });
         listen(&socket, shared.clone());
         FakeHerdr { socket, shared }
@@ -163,9 +166,20 @@ impl FakeHerdr {
         self.shared.once.lock().unwrap().entry(method.to_owned()).or_default().push_back(reply);
     }
 
+    /// 之後的 `pane.read` 依「已收到幾次 send_keys／send_text」回腳本裡對應的畫面(模擬每送一批鍵畫面變一次)。
+    pub fn script_screens(&self, screens: Vec<String>) {
+        *self.shared.screens.lock().unwrap() = screens;
+    }
+
     /// 收到的請求(整行 JSON),依收到順序。
     pub fn requests(&self) -> Vec<Value> {
         self.shared.requests.lock().unwrap().clone()
+    }
+
+    /// 可以搬到別的 task 的「讀目前收到的請求」。
+    pub fn requests_source(&self) -> Box<dyn Fn() -> Vec<Value> + Send + Sync> {
+        let shared = self.shared.clone();
+        Box::new(move || shared.requests.lock().unwrap().clone())
     }
 
     /// 收到的請求的 method,依收到順序。
@@ -243,6 +257,16 @@ async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(stream: S, shared: 
                 line.clear();
                 shared.requests.lock().unwrap().push(request.clone());
                 let method = request["method"].as_str().unwrap_or_default();
+                if method == "pane.read"
+                    && let Some(text) = scripted_screen(&shared)
+                {
+                    let delay = shared.replies.lock().unwrap().get("pane.read").map_or(Duration::ZERO, |(_, delay)| *delay);
+                    tokio::time::sleep(delay).await;
+                    let mut reply = serde_json::json!({"result": {"type": "pane_read", "read": {"pane_id": "w1:pB", "source": "visible", "format": "text", "text": text, "truncated": false}}});
+                    reply["id"] = request["id"].clone();
+                    write_line(&mut writing, &reply).await;
+                    continue;
+                }
                 let once = shared.once.lock().unwrap().get_mut(method).and_then(std::collections::VecDeque::pop_front);
                 let Some((reply, delay)) = once.map(|reply| (reply, Duration::ZERO)).or_else(|| shared.replies.lock().unwrap().get(method).cloned()) else {
                     return;
@@ -268,6 +292,22 @@ async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(stream: S, shared: 
             },
         }
     }
+}
+
+/// 畫面腳本目前該回的畫面;沒設腳本回 None。
+fn scripted_screen(shared: &FakeHerdrState) -> Option<String> {
+    let screens = shared.screens.lock().unwrap();
+    if screens.is_empty() {
+        return None;
+    }
+    let sent = shared
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|request| matches!(request["method"].as_str(), Some("pane.send_keys" | "pane.send_text")))
+        .count();
+    Some(screens[sent.min(screens.len() - 1)].clone())
 }
 
 async fn write_line<W: AsyncWrite + Unpin>(writing: &mut W, line: &Value) {
@@ -686,6 +726,32 @@ pub async fn start_question_service(
         None,
         UsageClis::none(),
         approval_wait,
+        confirmation_wait,
+    )
+    .await
+}
+
+/// Antigravity 提問的測試:觀察者開著(從 herdr 狀態發現提問)，家目錄放對話紀錄，另可縮短等結果的上限。
+pub async fn start_antigravity_question_service(
+    herdr_socket: HerdrSocket,
+    home: PathBuf,
+    observer: ObserverOptions,
+    confirmation_wait: Duration,
+) -> TestHostService {
+    start_service_configured(
+        herdr_socket,
+        HerdrCli::at_path(PathBuf::from("purrdr-test-no-such-herdr"), Vec::new()),
+        Heartbeat::default(),
+        TranscriptEnvironment {
+            home: Some(home),
+            ..TranscriptEnvironment::default()
+        },
+        None,
+        None,
+        None,
+        Some(observer),
+        UsageClis::none(),
+        purrdr_host_service::agent_requests::DEFAULT_WAIT,
         confirmation_wait,
     )
     .await

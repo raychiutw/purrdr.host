@@ -4662,13 +4662,17 @@ extension HostServiceProtocol {
     public struct QuestionContent: Codable, Sendable, Equatable {
         /// 題目，依 Agent 給的順序;question.answer 的 answers 依同樣順序一題一個。
         public var questions: [Question]
+        /// false 表示這個 Agent 沒有「先討論」(Antigravity，discuss 會回 invalid_message);省略代表有。
+        public var discussAvailable: Bool?
 
-        public init(questions: [Question]) {
+        public init(questions: [Question], discussAvailable: Bool? = nil) {
             self.questions = questions
+            self.discussAvailable = discussAvailable
         }
 
         private enum CodingKeys: String, CodingKey {
             case questions
+            case discussAvailable = "discuss_available"
         }
     }
 }
@@ -4761,7 +4765,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 回答一個提問(0.56.0 起,raychiutw/purrdr.host#151;welcome.features 有 agent_questions 才能用)。寫入類:唯讀裝置回 read_only_device。action 是 answer 時 answers 依題目順序一題一個，每題都要有非空答案(缺題、空字串、不存在的選項、單選選兩個、單選又選又寫都回 invalid_message，請求仍在等)，因為 Claude 會把缺答案或空字串當成使用者不答;discuss 的 answers 可以空或只含已選的，note 可不填;cancel 不看 answers。識別碼不認得、已結束(TUI 先答、Agent 離開、等太久)、舊的或不是提問，回 agent_request_unknown(不是提問回 invalid_message)。成功的結果以 Agent 的對話紀錄為準:出現結果前不會回 adopted，等不到回 unconfirmed，不自動重送。
+    /// 回答一個提問(0.56.0 起,raychiutw/purrdr.host#151;welcome.features 有 agent_questions 才能用)。寫入類:唯讀裝置回 read_only_device。action 是 answer 時 answers 依題目順序一題一個，每題都要有非空答案(缺題、空字串、不存在的選項、單選選兩個、單選又選又寫都回 invalid_message，請求仍在等)，因為 Claude 會把缺答案或空字串當成使用者不答;discuss 的 answers 可以空或只含已選的，note 可不填;cancel 不看 answers。識別碼不認得、已結束(TUI 先答、Agent 離開、等太久)、舊的或不是提問，回 agent_request_unknown(不是提問回 invalid_message)。成功的結果以 Agent 的對話紀錄為準:出現結果前不會回 adopted，等不到回 unconfirmed，不自動重送。Antigravity 的提問(0.56.0 起,raychiutw/purrdr.host#152)由主機依題目送鍵:送鍵前與途中核對畫面是同一題，對不上就停手回 unconfirmed(可能帶 leftover_input);discuss 回 invalid_message(QuestionContent.discuss_available 為 false);cancel 對應 Esc(略過)。
     public struct QuestionAnswer: Codable, Sendable, Equatable {
         public var requestId: String
         public var agentRequestId: String
@@ -4831,12 +4835,15 @@ extension HostServiceProtocol {
         public var outcome: QuestionOutcome
         /// outcome 是 answered_elsewhere 時的實際答案。
         public var actualAnswers: [QuestionActualAnswer]?
+        /// true 表示主機停手時，已送出的選擇鍵可能還留在終端機的輸入框(沒有 Enter，不會送出)，請使用者到終端機確認。只有 Antigravity 的提問(主機送鍵)會帶。
+        public var leftoverInput: Bool?
 
-        public init(requestId: String, agentRequestId: String, outcome: QuestionOutcome, actualAnswers: [QuestionActualAnswer]? = nil) {
+        public init(requestId: String, agentRequestId: String, outcome: QuestionOutcome, actualAnswers: [QuestionActualAnswer]? = nil, leftoverInput: Bool? = nil) {
             self.requestId = requestId
             self.agentRequestId = agentRequestId
             self.outcome = outcome
             self.actualAnswers = actualAnswers
+            self.leftoverInput = leftoverInput
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -4844,6 +4851,7 @@ extension HostServiceProtocol {
             case agentRequestId = "agent_request_id"
             case outcome
             case actualAnswers = "actual_answers"
+            case leftoverInput = "leftover_input"
         }
     }
 }

@@ -11,6 +11,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::agent_requests::{Content, Receipt};
+use crate::antigravity_question::StepResult;
 
 /// 輪詢對話紀錄的間隔。
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -37,8 +38,10 @@ enum Found {
 
 /// 等對話紀錄出現這次提問的結果;`sent_answers` 是送出的各題答案(沒有答案的動作傳 `None`)。
 pub(crate) async fn confirm(receipt: Receipt, sent_answers: Option<Vec<(String, String)>>, wait: Duration) -> Confirmation {
-    let Content::Question { questions, .. } = &receipt.content else {
-        return Confirmation::Unconfirmed;
+    let (questions, terminal_call_step) = match &receipt.content {
+        Content::Question { questions, .. } => (questions, None),
+        Content::TerminalQuestion { questions, call_step } => (questions, Some(*call_step)),
+        Content::Permission { .. } => return Confirmation::Unconfirmed,
     };
     let question_texts: Vec<String> = questions.iter().map(|question| question.question.clone()).collect();
     let mut scanner = Scanner {
@@ -46,6 +49,7 @@ pub(crate) async fn confirm(receipt: Receipt, sent_answers: Option<Vec<(String, 
         cursor: receipt.transcript_offset,
         tool_use_id: receipt.tool_use_id,
         question_texts: question_texts.clone(),
+        terminal_call_step,
     };
     let polling = async {
         loop {
@@ -69,9 +73,16 @@ pub(crate) async fn confirm(receipt: Receipt, sent_answers: Option<Vec<(String, 
         (Found::NoAnswers, Some(_)) => Confirmation::Gone,
         (Found::NoAnswers, None) => Confirmation::Adopted,
         (Found::Answers(actual), sent) => {
-            let same = sent.is_some_and(|sent| as_set(&sent) == as_set(&actual));
+            let terminal = terminal_call_step.is_some();
+            // 送的是「略過」(Esc):結果裡有被略過的題目就是採用了(前幾題可能已經在電腦上答掉)。
+            if terminal && sent.is_none() && actual.iter().any(|(_, answer)| answer == SKIPPED) {
+                return Confirmation::Adopted;
+            }
+            let same = sent.as_ref().is_some_and(|sent| as_parts(sent, !terminal) == as_parts(&actual, !terminal));
             if same {
                 Confirmation::Adopted
+            } else if terminal && is_ambiguous(questions, sent.as_deref().unwrap_or_default(), &actual) {
+                Confirmation::Unconfirmed
             } else {
                 Confirmation::AnsweredElsewhere(in_question_order(actual, &question_texts))
             }
@@ -79,8 +90,54 @@ pub(crate) async fn confirm(receipt: Receipt, sent_answers: Option<Vec<(String, 
     }
 }
 
-fn as_set(answers: &[(String, String)]) -> HashSet<(&str, &str)> {
-    answers.iter().map(|(question, answer)| (question.as_str(), answer.as_str())).collect()
+/// Antigravity 對話紀錄裡略過的題目的答案。
+const SKIPPED: &str = "User Skipped";
+
+/// 每題的答案拆成逗號分隔的各項再排序，比對時不看順序。`unquote` 是 Claude:含逗號的自訂文字會被加上雙引號，先拿掉。
+fn as_parts(answers: &[(String, String)], unquote: bool) -> HashSet<(&str, Vec<String>)> {
+    answers
+        .iter()
+        .map(|(question, answer)| {
+            let plain = if unquote { strip_quotes(answer) } else { answer.clone() };
+            let mut parts: Vec<String> = plain.split(", ").map(str::to_owned).collect();
+            parts.sort_unstable();
+            (question.as_str(), parts)
+        })
+        .collect()
+}
+
+/// 拿掉 Claude 加在含逗號文字外的雙引號(只認一項的開頭與結尾)。
+fn strip_quotes(answer: &str) -> String {
+    let characters: Vec<char> = answer.chars().collect();
+    let mut stripped = String::new();
+    let mut in_quote = false;
+    for (index, character) in characters.iter().enumerate() {
+        let at_start = index == 0 || (index >= 2 && characters[index - 2] == ',' && characters[index - 1] == ' ');
+        let at_end = index + 1 == characters.len() || characters[index + 1..].starts_with(&[',', ' ']);
+        if *character == '"' && !in_quote && at_start {
+            in_quote = true;
+        } else if *character == '"' && in_quote && at_end {
+            in_quote = false;
+        } else {
+            stripped.push(*character);
+        }
+    }
+    stripped
+}
+
+/// Antigravity 沒有引號:自訂文字含 `, ` 時，選項與文字無法切開(選項以外的片段不只一個)，不能據此斷定被別人答掉。
+fn is_ambiguous(questions: &[crate::question_request::AskedQuestion], sent: &[(String, String)], actual: &[(String, String)]) -> bool {
+    sent.iter().chain(actual).any(|(question, answer)| {
+        let labels = questions
+            .iter()
+            .find(|candidate| &candidate.question == question)
+            .map(|candidate| &candidate.labels);
+        let outside = answer
+            .split(", ")
+            .filter(|piece| labels.is_none_or(|labels| !labels.iter().any(|label| label == piece)))
+            .count();
+        outside >= 2
+    })
 }
 
 /// 依題目順序排列;題目以外的鍵接在後面。
@@ -95,6 +152,8 @@ struct Scanner {
     cursor: u64,
     tool_use_id: Option<String>,
     question_texts: Vec<String>,
+    /// Antigravity 的提問:對話紀錄裡提問那個 step 的序號(結果在下一個 step)。
+    terminal_call_step: Option<i64>,
 }
 
 impl Scanner {
@@ -116,7 +175,26 @@ impl Scanner {
             .find_map(|line| self.result_in(&line))
     }
 
+    /// Antigravity 的結果:提問的下一個 step(`GENERIC`)，內容是 `A<n>: 答案` 或 `User Skipped`。
+    fn terminal_result_in(&self, line: &Value, call_step: i64) -> Option<Found> {
+        if line.get("step_index")?.as_i64()? != call_step + 1 || line.get("type")?.as_str()? != "GENERIC" {
+            return None;
+        }
+        Some(match crate::antigravity_question::parse_result(line.get("content")?.as_str()?)? {
+            StepResult::Skipped => Found::NoAnswers,
+            StepResult::Answers(answers) => Found::Answers(
+                answers
+                    .into_iter()
+                    .filter_map(|(number, answer)| Some((self.question_texts.get(number.checked_sub(1)?)?.clone(), answer)))
+                    .collect(),
+            ),
+        })
+    }
+
     fn result_in(&self, line: &Value) -> Option<Found> {
+        if let Some(call_step) = self.terminal_call_step {
+            return self.terminal_result_in(line, call_step);
+        }
         let blocks = line.pointer("/message/content")?.as_array()?;
         let tool_use_ids: Vec<&str> = blocks
             .iter()

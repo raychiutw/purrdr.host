@@ -17,6 +17,7 @@ use tokio::task::JoinHandle;
 
 use crate::agent_kind::AgentKind;
 use crate::agent_push;
+use crate::antigravity_flow::AntigravityQuestions;
 use crate::attention::{Alert, AttentionDetector, REMINDER_AFTER, STUCK_AFTER};
 use crate::direct_push::DirectDelivery;
 use crate::herdr_state::{HerdrState, Reconciliation, StateEvent, TrackOptions, check_interval};
@@ -251,6 +252,7 @@ pub(crate) fn spawn(
     home: Option<PathBuf>,
     direct: Option<DirectDelivery>,
     plan_usage: PlanUsage,
+    antigravity_questions: AntigravityQuestions,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         // 上次異常結束可能留下還新鮮的 lease;先收回，確定能送了才重新宣告。
@@ -287,6 +289,10 @@ pub(crate) fn spawn(
                             // 要在 status() 之前算:done 的期間會把開始時間清掉。
                             let work_seconds = if status == "done" { attention.finish_work(&pane_id, now) } else { None };
                             attention.status(&pane_id, &status, now);
+                            // Antigravity 的提問沒有 hook:blocked 時讀對話紀錄找題目(只處理 agy 的 pane)。
+                            if agent.as_deref().is_none_or(|name| AgentKind::from_herdr(name) == Some(AgentKind::Antigravity)) {
+                                antigravity_questions.status_changed(&pane_id, &status);
+                            }
                             if previous.as_deref() == Some("working") && is_finished(&status) {
                                 send_next(&state, &observer, &pane_id, home.as_deref()).await;
                                 // 做完一輪才查用量(不定時查);另開 task,查詢慢不擋事件處理。
