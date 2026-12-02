@@ -1,6 +1,6 @@
 {
   "description": "Claude Code 對話紀錄(JSONL)逐行解析成訊息(raychiutw/purrdr.host#122、raychiutw/purrdr.ios#752)。app(PurrdrCore ClaudeTranscriptParser)與主機服務(claude_transcript.rs)跑同一組案例，全部一致後 app 才刪除自己的解析器。lines 是對話紀錄的原始行(逐行解析，結果依序接起來);messages 是期望的訊息。前幾個案例取自 app 的去識別化錄製檔(tests/PurrdrTestSupport/Fixtures/claude-code/),其餘以單行改動補足情境。only 列出適用的實作(app、host-service),沒有就是全部;只適用 host-service 的是主機服務新增、app 解析器沒有的行為(認不得的內容區塊保留原文，ADR-0018)。",
-  "messageFormat": "訊息:id(uuid,沒有時是 line- 加整行 UTF-8 的 FNV-1a 64 十六進位)、role(user／assistant／system)、date(UTC、毫秒的 RFC 3339,沒有或看不懂時省略)、isSidechain、parts。片段以 type 區分:text{text}、thinking{text}、toolCall{id?,name,input,path?}、toolResult{callId?,text,isError}、skill{name}、note{text}、images{count}、delegation{kind,callId?,title?,detail?,agentType?,model?,isBackground}、taskNotification{taskId?,callId?,status,summary?,result?,tokens?,toolUses?,durationMs?}、handBack{from,report}、shellInput{command}、shellOutput{stdout,stderr,isTruncated}、agentFile{origin,path,snapshot?,byteCount?,mediaType?,pixelSize?}、unrecognized{raw}。沒有值的選用欄位省略。字數上限以字素計。",
+  "messageFormat": "訊息:id(uuid,沒有時是 line- 加整行 UTF-8 的 FNV-1a 64 十六進位)、role(user／assistant／system)、date(UTC、毫秒的 RFC 3339,沒有或看不懂時省略)、isSidechain、parts。片段以 type 區分:text{text}、thinking{text}、toolCall{id?,name,input,path?}、toolResult{callId?,text,isError}、skill{name}、note{text}、interruption{kind:stopped|toolNotRun;只傳種類，app 依種類顯示在地化文字}、images{count}、delegation{kind,callId?,title?,detail?,agentType?,model?,isBackground}、taskNotification{taskId?,callId?,status,summary?,result?,tokens?,toolUses?,durationMs?}、handBack{from,report}、shellInput{command}、shellOutput{stdout,stderr,isTruncated}、agentFile{origin,path,snapshot?,byteCount?,mediaType?,pixelSize?}、unrecognized{raw}。沒有值的選用欄位省略。字數上限以字素計。",
   "cases": [
     {
       "lines": [
@@ -1471,13 +1471,13 @@
           "parts": [
             {
               "text": "CSV 匯出整理好了 ✅,欄位順序改成 **日期、金額、備註**。\n\n| 欄位 | 型別 | 對齊 |\n|:--|:-:|--:|\n| date | `String` | 左 |\n| amount | `Decimal` | 右 |\n| note | `String \\| nil` |\n\n```swift\nstatic let columns = [\"date\", \"amount\", \"note\"]\n```\n\n細節見 [RFC 4180](https://www.rfc-editor.org/rfc/rfc4180) 與 [本機檔案](file:///Users/demo/Projects/ledger/README.md)。",
-              "type": "text"
+              "type": "note"
             }
           ],
-          "role": "assistant"
+          "role": "system"
         }
       ],
-      "name": "<synthetic> 模型的 API 錯誤行照常顯示"
+      "name": "<synthetic> 模型的 API 錯誤行(#153):保留原文，改成系統註記"
     },
     {
       "lines": [
@@ -2240,6 +2240,185 @@
                   }
                 ]
               }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "中斷(#153):整段等於 [Request interrupted by user] 成為 stopped 中斷片段，角色 system，不是使用者文字",
+      "lines": [
+        "{\"type\":\"user\",\"uuid\":\"i1\",\"timestamp\":\"2026-12-02T05:00:00Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user]\"}]},\"interruptedMessageId\":\"m1\"}",
+        "{\"type\":\"user\",\"uuid\":\"i2\",\"timestamp\":\"2026-12-02T05:00:00Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user]\"}]}}"
+      ],
+      "messages": [
+        {
+          "id": "i1",
+          "role": "system",
+          "date": "2026-12-02T05:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "interruption",
+              "kind": "stopped"
+            }
+          ]
+        },
+        {
+          "id": "i2",
+          "role": "system",
+          "date": "2026-12-02T05:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "interruption",
+              "kind": "stopped"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "中斷(#153):for tool use 版本是 toolNotRun;字串內容、前後空白也認得",
+      "lines": [
+        "{\"type\":\"user\",\"uuid\":\"i3\",\"timestamp\":\"2026-12-02T05:00:00Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user for tool use]\"}]},\"interruptedMessageId\":\"m1\"}",
+        "{\"type\":\"user\",\"uuid\":\"i4\",\"timestamp\":\"2026-12-02T05:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"[Request interrupted by user for tool use]\\n\"}}",
+        "{\"type\":\"user\",\"uuid\":\"i5\",\"timestamp\":\"2026-12-02T05:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"[Request interrupted by user]\\n\"}}"
+      ],
+      "messages": [
+        {
+          "id": "i3",
+          "role": "system",
+          "date": "2026-12-02T05:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "interruption",
+              "kind": "toolNotRun"
+            }
+          ]
+        },
+        {
+          "id": "i4",
+          "role": "system",
+          "date": "2026-12-02T05:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "interruption",
+              "kind": "toolNotRun"
+            }
+          ]
+        },
+        {
+          "id": "i5",
+          "role": "system",
+          "date": "2026-12-02T05:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "interruption",
+              "kind": "stopped"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "中斷(#153):使用者真的打了包含這段文字的訊息，照原樣是使用者文字",
+      "lines": [
+        "{\"type\":\"user\",\"uuid\":\"t1\",\"timestamp\":\"2026-12-02T05:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"why does it say [Request interrupted by user]?\"}}",
+        "{\"type\":\"user\",\"uuid\":\"t2\",\"timestamp\":\"2026-12-02T05:00:00Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user] please continue\"}]}}",
+        "{\"type\":\"user\",\"uuid\":\"t3\",\"timestamp\":\"2026-12-02T05:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"[Request interrupted by someone]\"}}"
+      ],
+      "messages": [
+        {
+          "id": "t1",
+          "role": "user",
+          "date": "2026-12-02T05:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "why does it say [Request interrupted by user]?"
+            }
+          ]
+        },
+        {
+          "id": "t2",
+          "role": "user",
+          "date": "2026-12-02T05:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "[Request interrupted by user] please continue"
+            }
+          ]
+        },
+        {
+          "id": "t3",
+          "role": "user",
+          "date": "2026-12-02T05:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "[Request interrupted by someone]"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "合成回覆(#153):<synthetic> 的 No response requested. 不產生訊息;其他文字或一般模型照常",
+      "lines": [
+        "{\"type\":\"assistant\",\"uuid\":\"s1\",\"timestamp\":\"2026-12-02T05:00:00Z\",\"message\":{\"role\":\"assistant\",\"model\":\"<synthetic>\",\"content\":[{\"type\":\"text\",\"text\":\"No response requested.\"}]}}",
+        "{\"type\":\"assistant\",\"uuid\":\"s2\",\"timestamp\":\"2026-12-02T05:00:00Z\",\"message\":{\"role\":\"assistant\",\"model\":\"<synthetic>\",\"content\":[{\"type\":\"text\",\"text\":\"Done.\"}]}}",
+        "{\"type\":\"assistant\",\"uuid\":\"s3\",\"timestamp\":\"2026-12-02T05:00:00Z\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-4-7\",\"content\":[{\"type\":\"text\",\"text\":\"No response requested.\"}]}}"
+      ],
+      "messages": [
+        {
+          "id": "s2",
+          "role": "assistant",
+          "date": "2026-12-02T05:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "Done."
+            }
+          ]
+        },
+        {
+          "id": "s3",
+          "role": "assistant",
+          "date": "2026-12-02T05:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "No response requested."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "API 錯誤(#153):isApiErrorMessage 的 assistant 行保留原文，改成 system 角色的 note",
+      "lines": [
+        "{\"type\":\"assistant\",\"uuid\":\"e1\",\"timestamp\":\"2026-12-02T05:00:00Z\",\"message\":{\"role\":\"assistant\",\"model\":\"<synthetic>\",\"content\":[{\"type\":\"text\",\"text\":\"You've hit your limit\"}]},\"isApiErrorMessage\":true}"
+      ],
+      "messages": [
+        {
+          "id": "e1",
+          "role": "system",
+          "date": "2026-12-02T05:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "note",
+              "text": "You've hit your limit"
             }
           ]
         }
