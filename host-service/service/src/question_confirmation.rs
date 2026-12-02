@@ -73,16 +73,16 @@ pub(crate) async fn confirm(receipt: Receipt, sent_answers: Option<Vec<(String, 
         (Found::NoAnswers, Some(_)) => Confirmation::Gone,
         (Found::NoAnswers, None) => Confirmation::Adopted,
         (Found::Answers(actual), sent) => {
-            // Antigravity 的多選答案依選項順序列出，與裝置送的順序無關。
-            let same = sent.is_some_and(|sent| {
-                if terminal_call_step.is_some() {
-                    as_parts(&sent) == as_parts(&actual)
-                } else {
-                    as_set(&sent) == as_set(&actual)
-                }
-            });
+            let terminal = terminal_call_step.is_some();
+            // 送的是「略過」(Esc):結果裡有被略過的題目就是採用了(前幾題可能已經在電腦上答掉)。
+            if terminal && sent.is_none() && actual.iter().any(|(_, answer)| answer == SKIPPED) {
+                return Confirmation::Adopted;
+            }
+            let same = sent.as_ref().is_some_and(|sent| as_parts(sent, !terminal) == as_parts(&actual, !terminal));
             if same {
                 Confirmation::Adopted
+            } else if terminal && is_ambiguous(questions, sent.as_deref().unwrap_or_default(), &actual) {
+                Confirmation::Unconfirmed
             } else {
                 Confirmation::AnsweredElsewhere(in_question_order(actual, &question_texts))
             }
@@ -90,20 +90,54 @@ pub(crate) async fn confirm(receipt: Receipt, sent_answers: Option<Vec<(String, 
     }
 }
 
-fn as_set(answers: &[(String, String)]) -> HashSet<(&str, &str)> {
-    answers.iter().map(|(question, answer)| (question.as_str(), answer.as_str())).collect()
-}
+/// Antigravity 對話紀錄裡略過的題目的答案。
+const SKIPPED: &str = "User Skipped";
 
-/// 每題的答案拆成逗號分隔的各項再排序，比對時不看順序。
-fn as_parts(answers: &[(String, String)]) -> HashSet<(&str, Vec<&str>)> {
+/// 每題的答案拆成逗號分隔的各項再排序，比對時不看順序。`unquote` 是 Claude:含逗號的自訂文字會被加上雙引號，先拿掉。
+fn as_parts(answers: &[(String, String)], unquote: bool) -> HashSet<(&str, Vec<String>)> {
     answers
         .iter()
         .map(|(question, answer)| {
-            let mut parts: Vec<&str> = answer.split(", ").collect();
+            let plain = if unquote { strip_quotes(answer) } else { answer.clone() };
+            let mut parts: Vec<String> = plain.split(", ").map(str::to_owned).collect();
             parts.sort_unstable();
             (question.as_str(), parts)
         })
         .collect()
+}
+
+/// 拿掉 Claude 加在含逗號文字外的雙引號(只認一項的開頭與結尾)。
+fn strip_quotes(answer: &str) -> String {
+    let characters: Vec<char> = answer.chars().collect();
+    let mut stripped = String::new();
+    let mut in_quote = false;
+    for (index, character) in characters.iter().enumerate() {
+        let at_start = index == 0 || (index >= 2 && characters[index - 2] == ',' && characters[index - 1] == ' ');
+        let at_end = index + 1 == characters.len() || characters[index + 1..].starts_with(&[',', ' ']);
+        if *character == '"' && !in_quote && at_start {
+            in_quote = true;
+        } else if *character == '"' && in_quote && at_end {
+            in_quote = false;
+        } else {
+            stripped.push(*character);
+        }
+    }
+    stripped
+}
+
+/// Antigravity 沒有引號:自訂文字含 `, ` 時，選項與文字無法切開(選項以外的片段不只一個)，不能據此斷定被別人答掉。
+fn is_ambiguous(questions: &[crate::question_request::AskedQuestion], sent: &[(String, String)], actual: &[(String, String)]) -> bool {
+    sent.iter().chain(actual).any(|(question, answer)| {
+        let labels = questions
+            .iter()
+            .find(|candidate| &candidate.question == question)
+            .map(|candidate| &candidate.labels);
+        let outside = answer
+            .split(", ")
+            .filter(|piece| labels.is_none_or(|labels| !labels.iter().any(|label| label == piece)))
+            .count();
+        outside >= 2
+    })
 }
 
 /// 依題目順序排列;題目以外的鍵接在後面。

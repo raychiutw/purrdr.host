@@ -93,7 +93,7 @@ pub(crate) fn pending_in_file(path: &Path) -> Option<Pending> {
     pending_in(text)
 }
 
-/// 結果 step 的內容:`A<n>: <答案>` 一題一行，或 `User Skipped`。
+/// 結果 step 的內容:`A<n>: <答案>` 一題一行，略過的題目答案是 `User Skipped`。
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum StepResult {
     /// (題號從 1 起, 答案)。
@@ -109,9 +109,6 @@ pub(crate) fn parse_result(content: &str) -> Option<StepResult> {
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with("Created At: ") && !line.starts_with("Completed At: "))
         .collect();
-    if lines.iter().any(|line| line.eq_ignore_ascii_case("User Skipped")) {
-        return Some(StepResult::Skipped);
-    }
     let answers: Vec<(usize, String)> = lines
         .iter()
         .filter_map(|line| {
@@ -119,7 +116,14 @@ pub(crate) fn parse_result(content: &str) -> Option<StepResult> {
             Some((number.parse::<usize>().ok()?, answer.to_owned()))
         })
         .collect();
-    (!answers.is_empty()).then_some(StepResult::Answers(answers))
+    if answers.is_empty() {
+        return None;
+    }
+    // 每題都是 `A<n>: User Skipped` 才是整個略過;前幾題已答、後面略過時保留各題答案。
+    if answers.iter().all(|(_, answer)| answer == "User Skipped") {
+        return Some(StepResult::Skipped);
+    }
+    Some(StepResult::Answers(answers))
 }
 
 // MARK: - 畫面

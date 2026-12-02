@@ -207,7 +207,7 @@ fn ask_step(step_index: i64, questions: &Value) -> Value {
         "model": "gemini-4-neon-low", "tool_calls": [{"name": "ask_question", "args": {"questions": questions.to_string()}}]})
 }
 
-/// 結果 step(`GENERIC`):`A<n>: <答案>` 一題一行;跳過是 `User Skipped`。
+/// 結果 step(`GENERIC`):`A<n>: <答案>` 一題一行;略過的題目答案是 `User Skipped`(`A1: User Skipped`)。
 fn result_step(step_index: i64, body: &str) -> Value {
     json!({"step_index": step_index, "source": "MODEL", "type": "GENERIC", "status": "DONE", "created_at": "2026-12-02T08:00:09Z",
         "content": format!("Created At: 2026-12-02T16:00:01+08:00\nCompleted At: 2026-12-02T16:00:09+08:00\n{body}")})
@@ -242,7 +242,7 @@ fn question_box(index: usize, total: usize, question: &str, labels: &[&str], che
     let marker = if cursor == write_in { ">" } else { " " };
     screen.push_str(&format!(" {marker} {write_in}. Write-in...\n"));
     if !input.is_empty() {
-        screen.push_str(&format!("\n │ {input} │\n"));
+        screen.push_str(&format!("\n  Your answer:\n  {input}\n\n\n  enter Submit · esc Back\n"));
     }
     screen
 }
@@ -589,7 +589,7 @@ async fn a_skipped_result_after_sending_an_answer_means_the_question_was_gone() 
     let mut device = fixture.device().await;
     let id = fixture.asked(&mut device, &one_drink()).await;
     fixture.herdr.script_screens(vec![drink_box(1, 1, 1), drink_box(1, 1, 1)]);
-    fixture.write_result_after(1, result_step(16, "User Skipped"));
+    fixture.write_result_after(1, result_step(16, "A1: User Skipped"));
 
     let result = answer(&mut device, &id, json!([{"selected": ["Tea"]}])).await;
 
@@ -602,7 +602,7 @@ async fn skipping_sends_escape_and_is_adopted_when_the_transcript_says_user_skip
     let mut device = fixture.device().await;
     let id = fixture.asked(&mut device, &fruit_and_drink()).await;
     fixture.herdr.script_screens(vec![fruit_box(1, 2, &[], ""), fruit_box(1, 2, &[], "")]);
-    fixture.write_result_after(1, result_step(16, "User Skipped"));
+    fixture.write_result_after(1, result_step(16, "A1: User Skipped"));
 
     let result = reply_to(
         &mut device,
@@ -759,4 +759,247 @@ async fn a_custom_text_that_never_shows_up_on_screen_stops_before_enter() {
         [keys(&["1", "4"]), json!({"text": "dragon fruit"})],
         "文字沒出現在畫面上，不送 Enter"
     );
+}
+
+// MARK: - 真 TUI 錄製(Antigravity CLI 1.5.21,fixtures/antigravity-1.5.21/)
+
+fn capture_path(file: &str) -> PathBuf {
+    support::package_directory().join("../../fixtures/antigravity-1.5.21").join(file)
+}
+
+/// 錄製檔裡的畫面:(標題, 畫面文字),依出現順序。
+fn recorded_screens(file: &str) -> Vec<(String, String)> {
+    let text = std::fs::read_to_string(capture_path(file)).unwrap();
+    let mut screens = Vec::new();
+    let mut current: Option<(String, Vec<&str>)> = None;
+    for line in text.lines() {
+        if let Some(header) = line.strip_prefix("===== SCREEN: ") {
+            let label = header.split(" (").next().unwrap().trim_end_matches(" =====").to_owned();
+            current = Some((label, Vec::new()));
+        } else if line == "===== END =====" {
+            if let Some((label, lines)) = current.take() {
+                screens.push((label, lines.join("\n")));
+            }
+        } else if let Some((_, lines)) = current.as_mut() {
+            lines.push(line);
+        }
+    }
+    screens
+}
+
+/// 錄製檔裡標題是 `label` 的第 `nth` 張畫面(從 0 起)。
+fn recorded_screen(file: &str, label: &str, nth: usize) -> String {
+    recorded_screens(file)
+        .into_iter()
+        .filter(|(candidate, _)| candidate == label)
+        .nth(nth)
+        .unwrap_or_else(|| panic!("{file} 沒有第 {nth} 張「{label}」"))
+        .1
+}
+
+/// 錄製的對話紀錄 step(`agy-transcript.jsonl` 或各檔裡的 TRANSCRIPT 段)。
+fn recorded_step(file: &str, step_index: i64) -> Value {
+    let text = std::fs::read_to_string(capture_path(file)).unwrap();
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|step| step["step_index"] == step_index)
+        .unwrap_or_else(|| panic!("{file} 沒有 step {step_index}"))
+}
+
+const THREE: &str = "agy-c-three-mixed-write-in.txt";
+
+fn three_question_screens() -> Vec<String> {
+    vec![
+        recorded_screen(THREE, "before Q1 toggle 1", 0),
+        recorded_screen(THREE, "after Q1 write-in 4 again", 0),
+        recorded_screen(THREE, "after Q1 type text", 1),
+        recorded_screen(THREE, "after Q1 submit", 1),
+        recorded_screen(THREE, "after Q2 write-in 3", 0),
+        recorded_screen(THREE, "after Q2 type text", 0),
+        recorded_screen(THREE, "after Q2 submit", 0),
+        recorded_screen(THREE, "after Q3 down", 0),
+        recorded_screen(THREE, "after Q3 submit all", 0),
+    ]
+}
+
+async fn asked_with_recorded(fixture: &Fixture, device: &mut TestClient, file: &str, user_step: i64, call_step: i64) -> String {
+    fixture.append(&recorded_step(file, user_step));
+    fixture.append(&recorded_step(file, call_step));
+    fixture.report("blocked");
+    let opened = next_message_of_type(device, "agent_request.opened").await;
+    opened["agent_request"]["agent_request_id"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_recorded_three_question_call_is_read_and_answered_with_write_in_text_containing_a_comma() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = asked_with_recorded(&fixture, &mut device, THREE, 8, 9).await;
+    fixture.herdr.script_screens(three_question_screens());
+    fixture.write_result_after(8, recorded_step(THREE, 10));
+
+    let result = answer(
+        &mut device,
+        &id,
+        json!([{"selected": ["Apple"], "text": "芒果, 還有 kiwi"}, {"text": "烏龍茶(冰的)"}, {"selected": ["Evening"]}]),
+    )
+    .await;
+
+    assert_eq!(result["outcome"], "adopted", "{result}");
+    assert_eq!(
+        fixture.send_calls(),
+        [
+            keys(&["1", "4"]),
+            json!({"text": "芒果, 還有 kiwi"}),
+            keys(&["enter"]),
+            keys(&["3"]),
+            json!({"text": "烏龍茶(冰的)"}),
+            keys(&["enter"]),
+            keys(&["down"]),
+            keys(&["enter"]),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_write_in_box_stops_before_enter_even_when_the_text_equals_an_option_label() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = asked_with_recorded(&fixture, &mut device, THREE, 8, 9).await;
+    // 文字沒進輸入框(Your answer: 下面是空的);"Banana" 在選項裡出現過，不能拿它當作文字已輸入。
+    let empty_box = recorded_screen(THREE, "after Q1 write-in 4 again", 0);
+    fixture.herdr.script_screens(vec![recorded_screen(THREE, "before Q1 toggle 1", 0), empty_box]);
+
+    let result = answer(
+        &mut device,
+        &id,
+        json!([{"selected": ["Apple"], "text": "Banana"}, {"selected": ["Tea"]}, {"selected": ["Evening"]}]),
+    )
+    .await;
+
+    assert_eq!(result["outcome"], "unconfirmed", "{result}");
+    assert_eq!(result["leftover_input"], true);
+    assert_eq!(
+        fixture.send_calls(),
+        [keys(&["1", "4"]), json!({"text": "Banana"})],
+        "輸入框是空的，Enter 會直接送出這題:不送"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_part_of_the_text_in_the_write_in_box_stops_before_enter() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = asked_with_recorded(&fixture, &mut device, THREE, 8, 9).await;
+    let typed = recorded_screen(THREE, "after Q1 type text", 1);
+    fixture.herdr.script_screens(vec![
+        recorded_screen(THREE, "before Q1 toggle 1", 0),
+        recorded_screen(THREE, "after Q1 write-in 4 again", 0),
+        typed,
+    ]);
+
+    let result = answer(
+        &mut device,
+        &id,
+        json!([{"selected": ["Apple"], "text": "芒果, 還有 kiwi 而且更多"}, {"selected": ["Tea"]}, {"selected": ["Evening"]}]),
+    )
+    .await;
+
+    assert_eq!(result["outcome"], "unconfirmed", "{result}");
+    assert_eq!(result["leftover_input"], true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_recorded_single_question_skip_is_adopted_when_cancelling() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = asked_with_recorded(&fixture, &mut device, "agy-transcript.jsonl", 12, 13).await;
+    let box_screen = recorded_screen("agy-d-esc-skip.txt", "after enter prompt", 0);
+    fixture.herdr.script_screens(vec![box_screen.clone(), box_screen]);
+    fixture.write_result_after(1, recorded_step("agy-transcript.jsonl", 14));
+
+    let result = reply_to(
+        &mut device,
+        "q2",
+        json!({"type": "question.answer", "request_id": "q2", "agent_request_id": id, "action": "cancel", "answers": []}),
+    )
+    .await;
+
+    assert_eq!(result["outcome"], "adopted", "A1: User Skipped 是略過:{result}");
+    assert_eq!(fixture.send_calls(), [keys(&["esc"])]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn skipping_the_rest_after_the_first_question_was_answered_is_adopted_when_cancelling() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = asked_with_recorded(&fixture, &mut device, "agy-transcript.jsonl", 16, 17).await;
+    let second_question = recorded_screen("agy-d2-esc-skip-after-first-answer.txt", "before Q2 skip", 0);
+    fixture.herdr.script_screens(vec![second_question.clone(), second_question]);
+    fixture.write_result_after(1, recorded_step("agy-transcript.jsonl", 18));
+
+    let result = reply_to(
+        &mut device,
+        "q2",
+        json!({"type": "question.answer", "request_id": "q2", "agent_request_id": id, "action": "cancel", "answers": []}),
+    )
+    .await;
+
+    assert_eq!(result["outcome"], "adopted", "A1: Tainan／A2: User Skipped:{result}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recorded_skip_after_sending_an_answer_means_the_question_was_gone() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = asked_with_recorded(&fixture, &mut device, "agy-transcript.jsonl", 12, 13).await;
+    let box_screen = recorded_screen("agy-d-esc-skip.txt", "after enter prompt", 0);
+    fixture.herdr.script_screens(vec![box_screen.clone(), box_screen]);
+    fixture.write_result_after(1, recorded_step("agy-transcript.jsonl", 14));
+
+    let result = answer(&mut device, &id, json!([{"selected": ["Spring"]}])).await;
+
+    assert_eq!(result["outcome"], "gone", "{result}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_custom_text_with_commas_that_cannot_be_told_apart_from_options_is_never_reported_as_answered_elsewhere() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = fixture.asked(&mut device, &one_fruit()).await;
+    fixture.herdr.script_screens(vec![
+        fruit_box(1, 1, &[], ""),
+        fruit_box(1, 1, &[1], ""),
+        fruit_box(1, 1, &[1], "a, b"),
+        fruit_box(1, 1, &[1], "a, b"),
+    ]);
+    // 結果的文字部分和送出的不同，但含逗號、無法切開哪段是選項哪段是文字:不下「被別人答掉」的結論。
+    fixture.write_result_after(3, result_step(16, "A1: Apple, a, c"));
+
+    let result = answer(&mut device, &id, json!([{"selected": ["Apple"], "text": "a, b"}])).await;
+
+    assert_eq!(result["outcome"], "unconfirmed", "{result}");
+    assert!(result.get("actual_answers").is_none(), "{result}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_in_box_that_already_holds_longer_text_stops_before_enter() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = asked_with_recorded(&fixture, &mut device, THREE, 8, 9).await;
+    fixture.herdr.script_screens(vec![
+        recorded_screen(THREE, "before Q1 toggle 1", 0),
+        recorded_screen(THREE, "after Q1 write-in 4 again", 0),
+        recorded_screen(THREE, "after Q1 type text", 1),
+    ]);
+
+    let result = answer(
+        &mut device,
+        &id,
+        json!([{"selected": ["Apple"], "text": "芒果"}, {"selected": ["Tea"]}, {"selected": ["Evening"]}]),
+    )
+    .await;
+
+    assert_eq!(result["outcome"], "unconfirmed", "輸入框裡的文字比要送的長，不是我們打的:{result}");
+    assert_eq!(result["leftover_input"], true);
 }

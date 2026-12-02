@@ -824,3 +824,50 @@ async fn a_question_is_not_lost_when_the_device_is_slow_to_read() {
     assert_eq!(seen.len(), 300);
     drop(hooks);
 }
+
+/// 真 TUI 錄製(Claude Code 2.1.334):含逗號的自訂文字，TUI 會加雙引號再串起來。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tui_answer_that_quotes_a_custom_text_with_a_comma_matches_what_was_sent() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let tool_input = two_questions();
+    fixture.event("PreToolUse", "toolu_Q1", Some(&tool_input)).await;
+    let _hook = fixture.ask(&tool_input).await;
+    let id = opened_id(&mut device).await;
+    fixture.append_transcript(&answered_line(
+        "toolu_Q1",
+        &json!({"Which fruits?": "Apple, Cherry, \"芒果, 還有 kiwi\"", "Which drink?": "Tea"}),
+    ));
+
+    let reply = answer(
+        &mut device,
+        &id,
+        json!([{"selected": ["Apple", "Cherry"], "text": "芒果, 還有 kiwi"}, {"selected": ["Tea"]}]),
+    )
+    .await;
+
+    assert_eq!(reply["outcome"], "adopted", "{reply}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quoted_custom_text_that_differs_from_what_was_sent_is_answered_elsewhere_with_the_raw_answer() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let tool_input = two_questions();
+    fixture.event("PreToolUse", "toolu_Q1", Some(&tool_input)).await;
+    let _hook = fixture.ask(&tool_input).await;
+    let id = opened_id(&mut device).await;
+    fixture.append_transcript(&answered_line(
+        "toolu_Q1",
+        &json!({"Which fruits?": "Apple, \"別的, 文字\"", "Which drink?": "Tea"}),
+    ));
+
+    let reply = answer(
+        &mut device,
+        &id,
+        json!([{"selected": ["Apple", "Cherry"], "text": "芒果, 還有 kiwi"}, {"selected": ["Tea"]}]),
+    )
+    .await;
+
+    assert_eq!(reply["outcome"], "answered_elsewhere", "{reply}");
+}

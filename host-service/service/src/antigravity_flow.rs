@@ -30,6 +30,8 @@ const WATCH_INTERVAL: Duration = Duration::from_millis(200);
 /// 送鍵後等畫面變成預期樣子的上限與輪詢間隔(對不上就停手)。
 const SCREEN_WAIT: Duration = Duration::from_millis(1000);
 const SCREEN_POLL: Duration = Duration::from_millis(40);
+/// Write-in 輸入框的提示(去掉空白);下一行起是輸入的文字，再下面是 `enter Submit · esc Back`。
+const INPUT_LABEL: &str = "Youranswer:";
 
 /// 發現並盯著 Antigravity 的提問;與觀察者共用 herdr 狀態事件。
 #[derive(Clone)]
@@ -291,8 +293,14 @@ fn matches_expectation(found: &QuestionBox, expect: &Expectation) -> bool {
         return false;
     }
     if let Some(text) = &expect.text {
+        // 文字要完整出現在「Your answer:」下面的輸入框(空的輸入框按 Enter 會直接送出這題;
+        // 文字也可能剛好等於某個選項，不能只看畫面上有沒有)。
         let squashed: String = text.chars().filter(|character| !character.is_whitespace()).collect();
-        if !found.below_squashed.contains(&squashed) {
+        let in_input_box = found
+            .below_squashed
+            .split_once(INPUT_LABEL)
+            .is_some_and(|(_, after)| after.strip_prefix(squashed.as_str()).is_some_and(|rest| rest.starts_with("enter")));
+        if !in_input_box {
             return false;
         }
     }
