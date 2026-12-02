@@ -9,6 +9,7 @@
 - 用量通知改為順帶發出：不再定時查詢，改在 Agent 做完一輪時查一次用量（Claude、Codex 同一來源 5 分鐘最多一次；Antigravity 讀 status line 存下的用量），app 查用量時也一樣。跨過 80%、95% 才通知，app 沒開也會通知；數字回跳再上來不重送，Antigravity 各模型群組與週期各算一則，沒有重置時間不送。連到還不認得 Antigravity 的舊後台時，只略過 Antigravity，其他通知照常。
 - Antigravity 的「在等核准」以 herdr 回報的狀態為準，不安裝 Antigravity hook：Antigravity 的 hook 一出錯、逾時就會擋掉工具，而且 hook 分不出「在等核准」與「指令執行很久」(被拒絕或按 Esc 後也沒有結束事件)。實測 herdr 對權限提示與 `ask_question` 提問都回報 blocked，主機服務照常送等待推播，執行中不送，推播不帶對話內容。
 - Claude Code hook(從 app 開啟，需要你同意):只在 `~/.claude/settings.json` 加入 Purrdr 自己的項目(PreToolUse、PostToolUse、Stop),你的其他設定與 hook 完全不動;關閉時換回安裝前的內容，解除安裝主機服務也會一併還原。hook 只對 herdr Pane 內的 Claude 作用，出錯一律放手，Claude 照常運作。每次工具呼叫與回覆結束時，主機服務立刻把新的對話內容收進事件日誌，所以回覆分批出現，不必等整段做完，也不會和對話紀錄重複。組織的管理設定限制了 hook(`allowManagedHooksOnly`、`disableAllHooks`)、你的 `disableAllHooks` 或設定檔唯讀時不安裝，並說明原因。
+- 手機核准：Claude 要你允許工具時(`PermissionRequest`),手機可以直接回答「允許一次」「拒絕」或採用 Claude 提供的選項，不必回電腦。電腦(TUI)與手機先答先贏，另一邊的請求會自動收起;每個請求有自己的識別碼，舊的、已被答掉的回答會被拒絕;唯讀裝置只能看、不能答。等不到回答(上限 24 小時)時不會自動放行，交還給電腦照常詢問;主機服務停掉、Esc、關掉 session 時，電腦的提示也照常運作。請求內容只在連線上送給你已配對的裝置，不寫進任何紀錄檔，也不放進推播。舊版 app 不受影響(新功能由 `welcome.features` 宣告)。安裝 hook 時會多加 `PermissionRequest` 一項(明寫 24 小時 `timeout`),已安裝的請從 app 重新安裝一次。
 
 ## 0.19.0
 

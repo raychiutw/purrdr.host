@@ -63,6 +63,9 @@ extension HostServiceProtocol {
         case claudeHooksStatus(ClaudeHooksStatus)
         case claudeHooksInstall(ClaudeHooksInstall)
         case claudeHooksRemove(ClaudeHooksRemove)
+        case agentRequestsSubscribe(AgentRequestsSubscribe)
+        case agentRequestsUnsubscribe(AgentRequestsUnsubscribe)
+        case permissionAnswer(PermissionAnswer)
         case workspaceCreate(WorkspaceCreate)
         case workspaceRename(WorkspaceRename)
         case tabRename(TabRename)
@@ -141,6 +144,9 @@ extension HostServiceProtocol {
             case "claude_hooks.status": self = .claudeHooksStatus(try ClaudeHooksStatus(from: decoder))
             case "claude_hooks.install": self = .claudeHooksInstall(try ClaudeHooksInstall(from: decoder))
             case "claude_hooks.remove": self = .claudeHooksRemove(try ClaudeHooksRemove(from: decoder))
+            case "agent_requests.subscribe": self = .agentRequestsSubscribe(try AgentRequestsSubscribe(from: decoder))
+            case "agent_requests.unsubscribe": self = .agentRequestsUnsubscribe(try AgentRequestsUnsubscribe(from: decoder))
+            case "permission.answer": self = .permissionAnswer(try PermissionAnswer(from: decoder))
             case "workspace.create": self = .workspaceCreate(try WorkspaceCreate(from: decoder))
             case "workspace.rename": self = .workspaceRename(try WorkspaceRename(from: decoder))
             case "tab.rename": self = .tabRename(try TabRename(from: decoder))
@@ -302,6 +308,15 @@ extension HostServiceProtocol {
             case .claudeHooksRemove(let message):
                 try container.encode("claude_hooks.remove", forKey: .type)
                 try message.encode(to: encoder)
+            case .agentRequestsSubscribe(let message):
+                try container.encode("agent_requests.subscribe", forKey: .type)
+                try message.encode(to: encoder)
+            case .agentRequestsUnsubscribe(let message):
+                try container.encode("agent_requests.unsubscribe", forKey: .type)
+                try message.encode(to: encoder)
+            case .permissionAnswer(let message):
+                try container.encode("permission.answer", forKey: .type)
+                try message.encode(to: encoder)
             case .workspaceCreate(let message):
                 try container.encode("workspace.create", forKey: .type)
                 try message.encode(to: encoder)
@@ -389,7 +404,7 @@ extension HostServiceProtocol {
         /// 寫入類訊息(schema 的 `x-write`);唯讀裝置送出時被拒絕。
         public var isWrite: Bool {
             switch self {
-            case .paneSendKeys, .paneSendText, .agentPrompt, .paneTerminalInput, .paneTerminalResize, .paneTerminalScroll, .pushInstall, .pushRemove, .pushUpdateMuted, .pushTest, .claudeUsageInstall, .claudeUsageRemove, .antigravityUsageInstall, .antigravityUsageRemove, .claudeHooksInstall, .claudeHooksRemove, .workspaceCreate, .workspaceRename, .tabRename, .tabCreate, .tabClose, .workspaceClose, .worktreeCreate, .agentStart, .fileUploadStart, .fileUploadChunk, .devicesRevoke, .hostServiceUpdate, .hostServiceSetAutoUpdate, .queueAdd, .queueRemove, .queueReorder, .journalSetRetention, .journalClear: return true
+            case .paneSendKeys, .paneSendText, .agentPrompt, .paneTerminalInput, .paneTerminalResize, .paneTerminalScroll, .pushInstall, .pushRemove, .pushUpdateMuted, .pushTest, .claudeUsageInstall, .claudeUsageRemove, .antigravityUsageInstall, .antigravityUsageRemove, .claudeHooksInstall, .claudeHooksRemove, .permissionAnswer, .workspaceCreate, .workspaceRename, .tabRename, .tabCreate, .tabClose, .workspaceClose, .worktreeCreate, .agentStart, .fileUploadStart, .fileUploadChunk, .devicesRevoke, .hostServiceUpdate, .hostServiceSetAutoUpdate, .queueAdd, .queueRemove, .queueReorder, .journalSetRetention, .journalClear: return true
             default: return false
             }
         }
@@ -442,6 +457,11 @@ extension HostServiceProtocol {
         case claudeHooksStatusResult(ClaudeHooksStatusResult)
         case claudeHooksInstallResult(ClaudeHooksInstallResult)
         case claudeHooksRemoveResult(ClaudeHooksRemoveResult)
+        case agentRequestsSubscribeResult(AgentRequestsSubscribeResult)
+        case agentRequestsUnsubscribeResult(AgentRequestsUnsubscribeResult)
+        case permissionAnswerResult(PermissionAnswerResult)
+        case agentRequestOpened(AgentRequestOpened)
+        case agentRequestClosed(AgentRequestClosed)
         case workspaceCreateResult(WorkspaceCreateResult)
         case workspaceRenameResult(WorkspaceRenameResult)
         case tabRenameResult(TabRenameResult)
@@ -524,6 +544,11 @@ extension HostServiceProtocol {
             case "claude_hooks.status.result": self = .claudeHooksStatusResult(try ClaudeHooksStatusResult(from: decoder))
             case "claude_hooks.install.result": self = .claudeHooksInstallResult(try ClaudeHooksInstallResult(from: decoder))
             case "claude_hooks.remove.result": self = .claudeHooksRemoveResult(try ClaudeHooksRemoveResult(from: decoder))
+            case "agent_requests.subscribe.result": self = .agentRequestsSubscribeResult(try AgentRequestsSubscribeResult(from: decoder))
+            case "agent_requests.unsubscribe.result": self = .agentRequestsUnsubscribeResult(try AgentRequestsUnsubscribeResult(from: decoder))
+            case "permission.answer.result": self = .permissionAnswerResult(try PermissionAnswerResult(from: decoder))
+            case "agent_request.opened": self = .agentRequestOpened(try AgentRequestOpened(from: decoder))
+            case "agent_request.closed": self = .agentRequestClosed(try AgentRequestClosed(from: decoder))
             case "workspace.create.result": self = .workspaceCreateResult(try WorkspaceCreateResult(from: decoder))
             case "workspace.rename.result": self = .workspaceRenameResult(try WorkspaceRenameResult(from: decoder))
             case "tab.rename.result": self = .tabRenameResult(try TabRenameResult(from: decoder))
@@ -691,6 +716,21 @@ extension HostServiceProtocol {
             case .claudeHooksRemoveResult(let message):
                 try container.encode("claude_hooks.remove.result", forKey: .type)
                 try message.encode(to: encoder)
+            case .agentRequestsSubscribeResult(let message):
+                try container.encode("agent_requests.subscribe.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .agentRequestsUnsubscribeResult(let message):
+                try container.encode("agent_requests.unsubscribe.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .permissionAnswerResult(let message):
+                try container.encode("permission.answer.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .agentRequestOpened(let message):
+                try container.encode("agent_request.opened", forKey: .type)
+                try message.encode(to: encoder)
+            case .agentRequestClosed(let message):
+                try container.encode("agent_request.closed", forKey: .type)
+                try message.encode(to: encoder)
             case .workspaceCreateResult(let message):
                 try container.encode("workspace.create.result", forKey: .type)
                 try message.encode(to: encoder)
@@ -824,8 +864,10 @@ extension HostServiceProtocol {
         public var hostId: String?
         /// 日誌 ID(0.56.0 起,raychiutw/purrdr.host#123):這台主機事件日誌的識別碼，日誌清空或重建就換新，序號只在同一個日誌 ID 之內有意義。日誌關閉或存不了時省略。
         public var journalId: String?
+        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)。舊版主機沒有這個欄位，等於沒有任何功能。
+        public var features: [String]?
 
-        public init(requestId: String, protocolVersion: Int, hostServiceVersion: String, herdr: HerdrServer, readOnly: Bool, homeDirectory: String? = nil, hostId: String? = nil, journalId: String? = nil) {
+        public init(requestId: String, protocolVersion: Int, hostServiceVersion: String, herdr: HerdrServer, readOnly: Bool, homeDirectory: String? = nil, hostId: String? = nil, journalId: String? = nil, features: [String]? = nil) {
             self.requestId = requestId
             self.protocolVersion = protocolVersion
             self.hostServiceVersion = hostServiceVersion
@@ -834,6 +876,7 @@ extension HostServiceProtocol {
             self.homeDirectory = homeDirectory
             self.hostId = hostId
             self.journalId = journalId
+            self.features = features
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -845,6 +888,7 @@ extension HostServiceProtocol {
             case homeDirectory = "home_directory"
             case hostId = "host_id"
             case journalId = "journal_id"
+            case features
         }
     }
 }
@@ -4369,6 +4413,288 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
+    /// 訂閱 Agent 的請求(0.56.0 起,raychiutw/purrdr.host#129;welcome.features 有 agent_requests 才能用):Agent 停下來等裝置回答的事，目前是 Claude 的權限請求(kind permission)。唯讀裝置也能訂閱(只能看，不能回答)。回結果帶目前還在等的請求，之後以 agent_request.opened／agent_request.closed 推送，直到 agent_requests.unsubscribe 或連線結束。請求不因壅塞遺失:訂閱的待送超量時這些推送照送。請求只存在記憶體，不進任何紀錄檔。
+    public struct AgentRequestsSubscribe: Codable, Sendable, Equatable {
+        public var requestId: String
+        /// 這條訂閱的識別碼，推送訊息帶回;同一條連線不能重複。
+        public var streamId: String
+
+        public init(requestId: String, streamId: String) {
+            self.requestId = requestId
+            self.streamId = streamId
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case streamId = "stream_id"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 訂閱成功，帶訂閱當下還在等的請求(之後的變化以推送為準)。
+    public struct AgentRequestsSubscribeResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var streamId: String
+        public var pending: [AgentRequest]
+
+        public init(requestId: String, streamId: String, pending: [AgentRequest]) {
+            self.requestId = requestId
+            self.streamId = streamId
+            self.pending = pending
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case streamId = "stream_id"
+            case pending
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 關閉一條請求訂閱。不認得的串流識別碼也回成功。
+    public struct AgentRequestsUnsubscribe: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var streamId: String
+
+        public init(requestId: String, streamId: String) {
+            self.requestId = requestId
+            self.streamId = streamId
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case streamId = "stream_id"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 請求訂閱已關閉，之後不再有這條串流的訊息。
+    public struct AgentRequestsUnsubscribeResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var streamId: String
+
+        public init(requestId: String, streamId: String) {
+            self.requestId = requestId
+            self.streamId = streamId
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case streamId = "stream_id"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// Agent 請求的種類。permission:Claude 的權限請求(允許一次、拒絕或 Claude 的選項)。
+    public enum AgentRequestKind: String, Codable, Sendable, CaseIterable {
+        case permission
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = AgentRequestKind(rawValue: value) ?? .unrecognized
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 一個等著裝置回答的 Agent 請求。agent_request_id 是主機服務產生的隨機識別碼，只在這次等待之內有效:回答綁它，已結束或被別人答掉的識別碼會被拒(agent_request_unknown)。
+    public struct AgentRequest: Codable, Sendable, Equatable {
+        public var agentRequestId: String
+        public var kind: AgentRequestKind
+        /// 請求所在的 herdr Pane。
+        public var paneId: String
+        /// Claude 的 session。
+        public var sessionId: String
+        /// 主機服務收到請求的時間(Unix 秒)。
+        public var openedAt: Int
+        /// kind 是 permission 時的內容。
+        public var permission: PermissionContent?
+
+        public init(agentRequestId: String, kind: AgentRequestKind, paneId: String, sessionId: String, openedAt: Int, permission: PermissionContent? = nil) {
+            self.agentRequestId = agentRequestId
+            self.kind = kind
+            self.paneId = paneId
+            self.sessionId = sessionId
+            self.openedAt = openedAt
+            self.permission = permission
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case agentRequestId = "agent_request_id"
+            case kind
+            case paneId = "pane_id"
+            case sessionId = "session_id"
+            case openedAt = "opened_at"
+            case permission
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// Claude 權限請求的內容(來自 PermissionRequest hook)。只在連線上送給已認證的裝置，不寫進任何紀錄檔，也不放進推播。
+    public struct PermissionContent: Codable, Sendable, Equatable {
+        public var toolName: String
+        /// 工具輸入的 JSON 文字(例如 Bash 的 command)。
+        public var toolInputJson: String
+        /// Claude 給的選項(permission_suggestions,例如永遠允許某個指令);沒有就是空陣列。允許一次與拒絕不在這裡，固定提供。
+        public var options: [PermissionOption]
+
+        public init(toolName: String, toolInputJson: String, options: [PermissionOption]) {
+            self.toolName = toolName
+            self.toolInputJson = toolInputJson
+            self.options = options
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case toolName = "tool_name"
+            case toolInputJson = "tool_input_json"
+            case options
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// Claude 提供的一個選項。
+    public struct PermissionOption: Codable, Sendable, Equatable {
+        /// 回答時帶 option_index。
+        public var index: Int
+        /// Claude 這個選項的 JSON 文字(addRules、setMode 等),app 自行排版。
+        public var suggestionJson: String
+
+        public init(index: Int, suggestionJson: String) {
+            self.index = index
+            self.suggestionJson = suggestionJson
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case index
+            case suggestionJson = "suggestion_json"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 權限請求的回答。allow_once:允許這一次;deny:拒絕;claude_option:採用 Claude 的選項(帶 option_index)。
+    public enum PermissionDecision: String, Codable, Sendable, CaseIterable {
+        case allowOnce = "allow_once"
+        case deny
+        case claudeOption = "claude_option"
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = PermissionDecision(rawValue: value) ?? .unrecognized
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 回答一個權限請求(0.56.0 起,raychiutw/purrdr.host#129)。寫入類:唯讀裝置回 read_only_device。與 TUI 先答先贏:請求已結束(別人答掉、TUI 先答、Agent 已離開、等太久)、識別碼不認得或是舊的，一律回 agent_request_unknown 且不做任何事。claude_option 的 option_index 缺少或超出範圍回 invalid_message，請求仍在等。成功只代表回答已交給 Claude 的 hook，不保證 Claude 之後怎麼做。
+    public struct PermissionAnswer: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var agentRequestId: String
+        public var decision: PermissionDecision
+        /// decision 是 claude_option 時必填。
+        public var optionIndex: Int?
+
+        public init(requestId: String, agentRequestId: String, decision: PermissionDecision, optionIndex: Int? = nil) {
+            self.requestId = requestId
+            self.agentRequestId = agentRequestId
+            self.decision = decision
+            self.optionIndex = optionIndex
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case agentRequestId = "agent_request_id"
+            case decision
+            case optionIndex = "option_index"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 回答已交給 Claude 的 hook。
+    public struct PermissionAnswerResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var agentRequestId: String
+
+        public init(requestId: String, agentRequestId: String) {
+            self.requestId = requestId
+            self.agentRequestId = agentRequestId
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case agentRequestId = "agent_request_id"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 有新的請求在等裝置回答(沒有 request_id)。每個訂閱都會收到;重連後以 agent_requests.subscribe.result 的 pending 對帳，跟不上時可能重複收到同一個 agent_request_id。
+    public struct AgentRequestOpened: Codable, Sendable, Equatable {
+        public var streamId: String
+        public var agentRequest: AgentRequest
+
+        public init(streamId: String, agentRequest: AgentRequest) {
+            self.streamId = streamId
+            self.agentRequest = agentRequest
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case streamId = "stream_id"
+            case agentRequest = "agent_request"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 請求結束的原因。answered:某個裝置回答了(可能是別台);answered_on_terminal:TUI 先答;gone:Agent 那邊不再等(Esc、關 session、一輪結束);timed_out:等太久(上限 24 小時，沒有放行)。後三者之後 app 退回看畫面、送按鍵或到終端機處理，不自動重送。
+    public enum AgentRequestOutcome: String, Codable, Sendable, CaseIterable {
+        case answered
+        case answeredOnTerminal = "answered_on_terminal"
+        case gone
+        case timedOut = "timed_out"
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = AgentRequestOutcome(rawValue: value) ?? .unrecognized
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 請求已結束(沒有 request_id)，裝置收起請求。
+    public struct AgentRequestClosed: Codable, Sendable, Equatable {
+        public var streamId: String
+        public var agentRequestId: String
+        public var outcome: AgentRequestOutcome
+
+        public init(streamId: String, agentRequestId: String, outcome: AgentRequestOutcome) {
+            self.streamId = streamId
+            self.agentRequestId = agentRequestId
+            self.outcome = outcome
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case streamId = "stream_id"
+            case agentRequestId = "agent_request_id"
+            case outcome
+        }
+    }
+}
+
+extension HostServiceProtocol {
     /// 方案用量的一個週期。
     public struct PlanUsagePeriod: Codable, Sendable, Equatable {
         public var kind: PlanUsagePeriodKind
@@ -5133,7 +5459,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 錯誤種類。WSS 收到 device_token_invalid／device_token_revoked 後，主機服務以 close code 4401 關閉連線;HTTPS 請求回 401。transcript_not_allowed:session 不是 herdr 目前回報的，或路徑不是這條連線定位過的(或其 session 資料夾 subagents/ 底下的 .jsonl);transcript_unsupported:這種 agent 的對話紀錄主機服務還讀不了;file_changed:file.read 時檔案已不是要求的版本;push_plugin_failed:herdr plugin list／install／uninstall 失敗(message 是 herdr 的輸出);push_not_paired:push.update_muted／push.test 時這支裝置在這台主機沒有推播配對(push.test 另含後台回 404／410);codex_not_found:usage.codex 找不到 codex 執行檔;codex_not_signed_in:Codex 沒以 ChatGPT 登入(或用 API key);codex_failed:codex app-server 回報失敗、沒有回應或回應看不懂(message 是原因);claude_not_found:claude_usage.install 時 Claude Code 的設定資料夾(~/.claude)不存在;claude_settings_not_json:Claude 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.12.0 起);claude_cli_not_found:usage.claude 找不到 claude 執行檔;claude_not_signed_in:Claude Code 沒以 claude.ai 方案登入(API key、第三方供應商時方案用量不適用);claude_usage_failed:claude 的 get_usage 失敗、沒有回應或回應看不懂(message 是原因);antigravity_not_found:antigravity_usage.install 時 Antigravity 的設定資料夾(~/.gemini/antigravity-cli)不存在(0.56.0 起);antigravity_settings_not_json:Antigravity 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.56.0 起);antigravity_unsupported:這個平台還不能安裝 Antigravity 的 status line 包裝(0.56.0 起，目前是 Windows);host_write_failed:claude_usage.*／antigravity_usage.* 的檔案無法安全修改(安裝紀錄壞了、設定檔不是一般檔案或讀不到、讀取之後被改過;message 是原因);push_send_failed:push.test 連不上後台或後台回其他狀態碼(message 是後台的錯誤碼，例如 subscription_required、rate_limited、apns_failed;沒有錯誤碼時是 http <狀態碼> 或連線錯誤);device_unknown:devices.revoke 的 device_id 不是這台主機配對過的裝置;upload_too_large:上傳的總大小或分塊超過 x-maximum-file-size／x-maximum-file-chunk;host_service_not_installed:主機服務不是安裝好的那份，不能從 app 管理;update_in_progress:已有另一個更新在進行;update_failed:取不到最新版本、改不了設定或啟動不了更新程序(message 是原因);pane_changed:送出前比對 expected_session／expected_screen 不符，沒有送出;cwd_not_allowed:git.status／git.diff 的 cwd 不是 herdr 目前回報的 Agent 工作目錄;not_git_repository:cwd 不在 git repo 的工作目錄裡;queue_full:這個 pane 的 Send When Done 佇列已有 20 則;queue_item_unknown:queue.remove／queue.reorder 的 item_id 不在佇列裡;request_interrupted:帶 idempotency_key 的請求在主機服務重啟前沒做完，結果不明，app 先看畫面再決定要不要用新的識別碼重送(0.56.0 起);agent_argument_not_allowed:agent.start 的 args 有清單外的旗標或不合格的值(見 x-agent-start-arguments-description;message 只指出第幾個參數);bypass_permissions_disabled:主機關閉了 Claude 的略過權限(purrdr bypass-permissions deny),要求 bypassPermissions 時不啟動;transcript_too_large:transcript.window 沒給 max_bytes 時，往前讀到 16 MiB 仍湊不滿 lines 行(超大對話檔，#108;改給 max_bytes 取得上限內的部分，或減少 lines);journal_disabled:事件日誌已關閉(0.56.0 起);其他 transcript_* 對應行為規格 §4.7 的缺席、不可讀、有歧義、已壓縮。hello.app_version 比 0.56.0 舊或沒給的連線只收 0.55.x 認得的碼:claude_cli_not_found 送 claude_not_found;agent_argument_not_allowed、bypass_permissions_disabled 送 invalid_message;claude_not_signed_in、claude_usage_failed、antigravity_*、request_interrupted、journal_disabled 送 internal_error(message 不變)。
+    /// 錯誤種類。WSS 收到 device_token_invalid／device_token_revoked 後，主機服務以 close code 4401 關閉連線;HTTPS 請求回 401。transcript_not_allowed:session 不是 herdr 目前回報的，或路徑不是這條連線定位過的(或其 session 資料夾 subagents/ 底下的 .jsonl);transcript_unsupported:這種 agent 的對話紀錄主機服務還讀不了;file_changed:file.read 時檔案已不是要求的版本;push_plugin_failed:herdr plugin list／install／uninstall 失敗(message 是 herdr 的輸出);push_not_paired:push.update_muted／push.test 時這支裝置在這台主機沒有推播配對(push.test 另含後台回 404／410);codex_not_found:usage.codex 找不到 codex 執行檔;codex_not_signed_in:Codex 沒以 ChatGPT 登入(或用 API key);codex_failed:codex app-server 回報失敗、沒有回應或回應看不懂(message 是原因);claude_not_found:claude_usage.install 時 Claude Code 的設定資料夾(~/.claude)不存在;claude_settings_not_json:Claude 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.12.0 起);claude_cli_not_found:usage.claude 找不到 claude 執行檔;claude_not_signed_in:Claude Code 沒以 claude.ai 方案登入(API key、第三方供應商時方案用量不適用);claude_usage_failed:claude 的 get_usage 失敗、沒有回應或回應看不懂(message 是原因);antigravity_not_found:antigravity_usage.install 時 Antigravity 的設定資料夾(~/.gemini/antigravity-cli)不存在(0.56.0 起);antigravity_settings_not_json:Antigravity 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.56.0 起);antigravity_unsupported:這個平台還不能安裝 Antigravity 的 status line 包裝(0.56.0 起，目前是 Windows);host_write_failed:claude_usage.*／antigravity_usage.* 的檔案無法安全修改(安裝紀錄壞了、設定檔不是一般檔案或讀不到、讀取之後被改過;message 是原因);push_send_failed:push.test 連不上後台或後台回其他狀態碼(message 是後台的錯誤碼，例如 subscription_required、rate_limited、apns_failed;沒有錯誤碼時是 http <狀態碼> 或連線錯誤);device_unknown:devices.revoke 的 device_id 不是這台主機配對過的裝置;upload_too_large:上傳的總大小或分塊超過 x-maximum-file-size／x-maximum-file-chunk;host_service_not_installed:主機服務不是安裝好的那份，不能從 app 管理;update_in_progress:已有另一個更新在進行;update_failed:取不到最新版本、改不了設定或啟動不了更新程序(message 是原因);pane_changed:送出前比對 expected_session／expected_screen 不符，沒有送出;cwd_not_allowed:git.status／git.diff 的 cwd 不是 herdr 目前回報的 Agent 工作目錄;not_git_repository:cwd 不在 git repo 的工作目錄裡;queue_full:這個 pane 的 Send When Done 佇列已有 20 則;queue_item_unknown:queue.remove／queue.reorder 的 item_id 不在佇列裡;request_interrupted:帶 idempotency_key 的請求在主機服務重啟前沒做完，結果不明，app 先看畫面再決定要不要用新的識別碼重送(0.56.0 起);agent_argument_not_allowed:agent.start 的 args 有清單外的旗標或不合格的值(見 x-agent-start-arguments-description;message 只指出第幾個參數);bypass_permissions_disabled:主機關閉了 Claude 的略過權限(purrdr bypass-permissions deny),要求 bypassPermissions 時不啟動;transcript_too_large:transcript.window 沒給 max_bytes 時，往前讀到 16 MiB 仍湊不滿 lines 行(超大對話檔，#108;改給 max_bytes 取得上限內的部分，或減少 lines);journal_disabled:事件日誌已關閉(0.56.0 起);agent_request_unknown:permission.answer 的 agent_request_id 不認得、已結束或是舊的(0.56.0 起);其他 transcript_* 對應行為規格 §4.7 的缺席、不可讀、有歧義、已壓縮。hello.app_version 比 0.56.0 舊或沒給的連線只收 0.55.x 認得的碼:claude_cli_not_found 送 claude_not_found;agent_argument_not_allowed、bypass_permissions_disabled 送 invalid_message;claude_not_signed_in、claude_usage_failed、antigravity_*、request_interrupted、journal_disabled、agent_request_unknown 送 internal_error(message 不變)。
     public enum ErrorCode: String, Codable, Sendable, CaseIterable {
         case invalidMessage = "invalid_message"
         case handshakeRequired = "handshake_required"
@@ -5186,6 +5512,7 @@ extension HostServiceProtocol {
         case bypassPermissionsDisabled = "bypass_permissions_disabled"
         case requestInterrupted = "request_interrupted"
         case journalDisabled = "journal_disabled"
+        case agentRequestUnknown = "agent_request_unknown"
         case internalError = "internal_error"
         /// 不認得的值(較新版本才有)。
         case unrecognized

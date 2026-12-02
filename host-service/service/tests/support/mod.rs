@@ -657,6 +657,23 @@ impl UsageClis {
     }
 }
 
+/// 手機核准的測試:權限請求等裝置回答的上限可以縮短。
+pub async fn start_approval_service(herdr_socket: HerdrSocket, transcripts: TranscriptEnvironment, approval_wait: Duration) -> TestHostService {
+    start_service_configured(
+        herdr_socket,
+        HerdrCli::search(None),
+        Heartbeat::default(),
+        transcripts,
+        None,
+        None,
+        None,
+        None,
+        UsageClis::none(),
+        approval_wait,
+    )
+    .await
+}
+
 // 測試內部的組合點：各個 start_service_* 只是挑不同的參數組合呼叫它。
 #[allow(clippy::too_many_arguments)]
 async fn start_service_with_options(
@@ -669,6 +686,34 @@ async fn start_service_with_options(
     service_management: Option<ServiceManagement>,
     observer: Option<ObserverOptions>,
     usage_clis: UsageClis,
+) -> TestHostService {
+    start_service_configured(
+        herdr_socket,
+        herdr_cli,
+        heartbeat,
+        transcripts,
+        temporary_directory,
+        state_directory,
+        service_management,
+        observer,
+        usage_clis,
+        purrdr_host_service::agent_requests::DEFAULT_WAIT,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn start_service_configured(
+    herdr_socket: HerdrSocket,
+    herdr_cli: HerdrCli,
+    heartbeat: Heartbeat,
+    transcripts: TranscriptEnvironment,
+    temporary_directory: Option<PathBuf>,
+    state_directory: Option<PathBuf>,
+    service_management: Option<ServiceManagement>,
+    observer: Option<ObserverOptions>,
+    usage_clis: UsageClis,
+    approval_wait: Duration,
 ) -> TestHostService {
     let state_root = tempfile::tempdir().unwrap();
     let state_path = state_directory.unwrap_or_else(|| state_root.path().to_owned());
@@ -684,6 +729,7 @@ async fn start_service_with_options(
         observer,
         codex_cli: usage_clis.codex,
         claude_cli: usage_clis.claude,
+        approval_wait,
     })
     .await
     .expect("啟動主機服務");
