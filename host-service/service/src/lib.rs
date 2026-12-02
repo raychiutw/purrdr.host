@@ -18,6 +18,8 @@ pub mod attention;
 pub mod audit_log;
 pub mod auto_update;
 pub mod claude_cli;
+pub mod claude_hook;
+pub(crate) mod claude_hooks;
 pub mod claude_transcript;
 mod claude_usage;
 mod cli_search;
@@ -34,6 +36,7 @@ pub mod herdr_cli;
 pub mod herdr_client;
 pub mod herdr_socket;
 mod herdr_state;
+mod hook_events;
 pub mod host_bridge;
 pub mod host_files;
 pub mod host_heartbeat;
@@ -336,6 +339,10 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         accepted_requests: accepted_requests::AcceptedRequests::load(&config.state_directory),
         host_id,
         journal,
+        hook_token: hook_events::load_or_create_token(&config.state_directory)
+            .inspect_err(|error| log.record(&format!("hook token was not saved: {error}")))
+            .ok(),
+        hook_events: hook_events::HookEvents::default(),
         revocations: tokio::sync::broadcast::channel(REVOCATION_CHANNEL_CAPACITY).0,
     };
     let router = http::router(context.clone());
