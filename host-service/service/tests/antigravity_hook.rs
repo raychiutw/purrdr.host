@@ -292,48 +292,44 @@ fn command_stays_silent_when_the_state_directory_cannot_be_written() {
     assert_silent_success(&run);
 }
 
-fn marker_path(home: &Path) -> PathBuf {
-    home.join(".purrdr/antigravity-hook/waiting/c0ffee-1234.json")
-}
-
+/// 等核准與提問以 herdr 回報的 blocked 為準(#126:herdr 0.9.5 在權限提示與 `ask_question` 都回報 blocked),hook 不另外記錄。
 #[cfg(unix)]
 #[test]
-fn ask_question_leaves_a_marker_until_it_is_answered() {
+fn hook_never_writes_anything_for_any_tool_event() {
     let home = tempfile::tempdir().unwrap();
     install_executable(home.path());
+    let before = std::fs::read_dir(home.path()).unwrap().count();
 
-    run_command(home.path(), &pre_tool_use("ask_question"));
-    let marker: Value = serde_json::from_slice(&std::fs::read(marker_path(home.path())).unwrap()).unwrap();
-    assert_eq!(marker["toolName"], "ask_question");
-    assert_eq!(marker["conversationId"], "c0ffee-1234");
-    assert!(marker["at"].as_u64().is_some());
+    for input in [
+        pre_tool_use("ask_question"),
+        post_tool_use("ask_question"),
+        pre_tool_use("run_command"),
+        post_tool_use("run_command"),
+    ] {
+        assert_silent_success(&run_command(home.path(), &input));
+    }
 
-    run_command(home.path(), &post_tool_use("ask_question"));
-    assert!(!marker_path(home.path()).exists());
+    assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), before);
+    assert!(!home.path().join(".purrdr/antigravity-hook").exists());
 }
 
+/// 外層指令指向不存在的檔案(升級中、被移除):不輸出、結束碼 0。
 #[cfg(unix)]
 #[test]
-fn other_tools_never_leave_a_marker_and_never_guess_at_approval() {
+fn outer_command_pointing_at_a_missing_file_is_silent_and_exits_zero() {
+    use std::io::Write as _;
     let home = tempfile::tempdir().unwrap();
-    install_executable(home.path());
+    let mut child = std::process::Command::new("sh")
+        .args(["-c", HOOK_COMMAND])
+        .env("HOME", home.path().join("nowhere"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _ = child.stdin.take().unwrap().write_all(pre_tool_use("run_command").as_bytes());
+    let output = child.wait_with_output().unwrap();
 
-    run_command(home.path(), &pre_tool_use("run_command"));
-
-    assert!(!marker_path(home.path()).exists(), "PreToolUse 無法分辨等核准與長指令(#126)");
-    assert!(!home.path().join(".purrdr/antigravity-hook/waiting").exists());
-}
-
-#[cfg(unix)]
-#[test]
-fn a_conversation_id_that_could_escape_the_directory_writes_nothing() {
-    let home = tempfile::tempdir().unwrap();
-    install_executable(home.path());
-    let hostile = json!({"hookEventName": "PreToolUse", "conversationId": "../../escape", "toolCall": {"name": "ask_question"}}).to_string();
-
-    let run = run_command(home.path(), &hostile);
-
-    assert_silent_success(&run);
-    assert!(!home.path().join(".purrdr/escape.json").exists());
-    assert!(!home.path().join(".purrdr/antigravity-hook/waiting").exists());
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty() && output.stderr.is_empty());
 }

@@ -2,31 +2,27 @@
 //!
 //! 只通知、不攔截:agy 的 hook 出錯、逾時、執行檔不見、回 `{}` 都會擋掉工具(fail-closed,#126),
 //! 所以 hook 不輸出任何東西、結束碼一律 0,外層指令先檢查執行檔。
-//! 「在等核准」不開放(`PreToolUse` 在權限判斷之前觸發，分不出等核准與長指令),等核准以 herdr 狀態為準;
-//! 只有工具名明確的 `ask_question` 留下等待標記，作答後清掉。
+//! 「在等核准」不開放(`PreToolUse` 在權限判斷之前觸發，分不出等核准與長指令),等核准與提問以 herdr 狀態為準。
 
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 
 use crate::atomic_file::write_atomically;
-use crate::claude_usage::{FileState, is_valid_session_id, json_object, render_settings, write_unless_changed};
+use crate::claude_usage::{FileState, json_object, render_settings, write_unless_changed};
 
 /// hook 項目在 `hooks.json` 裡的名稱。
 const HOOK_NAME: &str = "purrdr";
 /// 全域 hook 設定(相對家目錄);`~/.gemini/antigravity-cli/settings.json` 不會載入 hook。
 const HOOKS_KEY: &str = ".gemini/config/hooks.json";
-/// 安裝紀錄與等待標記的資料夾(相對家目錄)。
+/// 安裝紀錄的資料夾(相對家目錄)。
 const FEATURE_DIRECTORY: &str = ".purrdr/antigravity-hook";
-/// agy 等 hook 的秒數上限;處理只有一次小檔寫入。
+/// agy 等 hook 的秒數上限;hook 只讀完輸入就結束。
 const TIMEOUT_SECONDS: u64 = 5;
-/// 會停下來等人作答、工具名明確的工具。
-const QUESTION_TOOL: &str = "ask_question";
 
 /// 寫進 `hooks.json` 的指令:執行檔存在才執行，任何輸出與失敗都吞掉，結束碼固定 0(`~` 由 shell 展開)。
 pub const HOOK_COMMAND: &str =
@@ -186,37 +182,10 @@ fn hook_entry() -> Value {
 
 // MARK: - hook 指令
 
-/// 以這個程序的家目錄執行:讀 stdin 的事件、記下等待標記,不輸出任何東西、結束碼一律 0。
+/// 讀完 stdin 就結束，不輸出任何東西、結束碼一律 0。
+/// 等核准與提問由 herdr 回報的 blocked 推播(#126:herdr 0.9.5 對權限提示與 `ask_question` 都回報 blocked)，hook 不重複通知。
 pub fn run_from_process() -> ExitCode {
-    let variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     let mut input = Vec::new();
-    // 只收合理大小的事件(標記只看前幾個欄位)。
     let _ = std::io::stdin().take(1024 * 1024).read_to_end(&mut input);
-    if let Some(home) = std::env::var_os(variable).filter(|home| !home.is_empty()).map(PathBuf::from) {
-        record_event(&home, &input);
-    }
     ExitCode::SUCCESS
-}
-
-/// `ask_question` 開始時留下標記，結束(`PostToolUse`)時清掉;其他事件與任何錯誤都略過。
-fn record_event(home: &Path, input: &[u8]) {
-    let Ok(event) = serde_json::from_slice::<Value>(input) else { return };
-    let Some(conversation_id) = event["conversationId"].as_str().filter(|id| is_valid_session_id(id)) else {
-        return;
-    };
-    if event["toolCall"]["name"].as_str() != Some(QUESTION_TOOL) {
-        return;
-    }
-    let marker = home.join(FEATURE_DIRECTORY).join("waiting").join(format!("{conversation_id}.json"));
-    match event["hookEventName"].as_str() {
-        Some("PreToolUse") => {
-            let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
-            let record = json!({"conversationId": conversation_id, "toolName": QUESTION_TOOL, "at": at});
-            let _ = write_atomically(&marker, record.to_string().as_bytes());
-        }
-        Some("PostToolUse") => {
-            let _ = fs::remove_file(&marker);
-        }
-        _ => {}
-    }
 }
