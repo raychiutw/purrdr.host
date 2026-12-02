@@ -13,9 +13,13 @@ use std::path::PathBuf;
 use std::pin::Pin;
 
 use install_support::push_backend::{FakePushBackend, pair_home};
+use purrdr_host_service::agent_observer::ObserverOptions;
 use purrdr_host_service::codex_usage::CodexCli;
 use serde_json::{Value, json};
-use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service_with_codex_cli, start_service_with_codex_cli_and_home};
+use support::{
+    FakeHerdr, TestClient, TestHostService, UsageClis, recorded, start_service_with_codex_cli, start_service_with_codex_cli_and_home,
+    start_service_with_observer_and_usage,
+};
 use tempfile::TempDir;
 
 const FAKE_CODEX: &str = "fake-codex";
@@ -183,6 +187,48 @@ async fn a_finished_query_round_sends_the_notifications_it_crossed() {
     assert_eq!(backend.bodies_after_settling().len(), 2, "第二次查詢走快取，也不重送");
 }
 
+async fn a_finished_codex_round_queries_usage_and_notifies_without_any_app() {
+    let fake = tempfile::tempdir().unwrap();
+    std::fs::write(fake.path().join("scenario"), "high").unwrap();
+    let codex = CodexCli::at_path(
+        std::env::current_exe().unwrap(),
+        vec![FAKE_CODEX.to_owned(), fake.path().to_string_lossy().into_owned()],
+    );
+    let home = tempfile::tempdir().unwrap();
+    let backend = FakePushBackend::start();
+    pair_home(home.path(), "phone", &backend.endpoint(), KEY);
+    let herdr = FakeHerdr::start(vec![
+        ("ping", recorded("ping.ndjson")),
+        ("session.snapshot", recorded("session.snapshot.ndjson")),
+        ("events.subscribe", recorded("events.subscribe.started.ndjson")),
+    ])
+    .await;
+    let options = ObserverOptions {
+        reconnect_initial: std::time::Duration::from_millis(20),
+        reconnect_maximum: std::time::Duration::from_millis(80),
+        ..ObserverOptions::default()
+    };
+    let usage_clis = UsageClis { codex, ..UsageClis::none() };
+    let _service = start_service_with_observer_and_usage(herdr.socket.clone(), home.path().to_owned(), options, usage_clis).await;
+    herdr
+        .wait_until(|herdr| herdr.open_subscriptions() == 1 && herdr.methods().iter().any(|method| method == "session.snapshot"))
+        .await;
+
+    for status in ["working", "idle"] {
+        herdr.push_event(
+            json!({"event": "pane.agent_status_changed", "data": {"agent": "codex", "agent_status": status, "pane_id": "w1:pA", "workspace_id": "w1"}}),
+        );
+    }
+
+    let mut sent = backend.wait_for_bodies(2);
+    sent.sort_by_key(|body| body["threshold"].as_u64());
+    assert_eq!(
+        sent.iter().map(|body| body["agent"].clone()).collect::<Vec<_>>(),
+        [json!("codex"), json!("codex")],
+        "{sent:?}"
+    );
+}
+
 // MARK: - 測試
 
 async fn reads_the_codex_bucket() {
@@ -313,6 +359,9 @@ type TestCase = (&'static str, fn() -> Pin<Box<dyn Future<Output = ()>>>);
 
 fn tests() -> Vec<TestCase> {
     vec![
+        ("a_finished_codex_round_queries_usage_and_notifies_without_any_app", || {
+            Box::pin(a_finished_codex_round_queries_usage_and_notifies_without_any_app())
+        }),
         ("a_finished_query_round_sends_the_notifications_it_crossed", || {
             Box::pin(a_finished_query_round_sends_the_notifications_it_crossed())
         }),

@@ -12,7 +12,10 @@ use install_support::push_backend::{FakePushBackend, pair_home};
 use purrdr_host_service::agent_observer::ObserverOptions;
 use purrdr_host_service::transcript::TranscriptEnvironment;
 use serde_json::{Value, json};
-use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service_with_observer, start_service_with_transcripts};
+use support::{
+    FakeHerdr, TestClient, TestHostService, UsageClis, recorded, start_service_with_observer, start_service_with_observer_and_usage,
+    start_service_with_transcripts,
+};
 use tempfile::TempDir;
 
 const KEY: &str = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -211,4 +214,57 @@ async fn the_service_no_longer_polls_usage_on_a_timer() {
     tokio::time::sleep(Duration::from_millis(1500)).await;
 
     assert!(backend.bodies().is_empty(), "沒有人查用量就不該有用量通知:{:?}", backend.bodies());
+}
+
+async fn observing_antigravity_round(home: &Path) -> (FakeHerdr, TestHostService) {
+    let herdr = FakeHerdr::start(vec![
+        ("ping", recorded("ping.ndjson")),
+        ("session.snapshot", recorded("session.snapshot.ndjson")),
+        ("events.subscribe", recorded("events.subscribe.started.ndjson")),
+    ])
+    .await;
+    let options = ObserverOptions {
+        reconnect_initial: Duration::from_millis(20),
+        reconnect_maximum: Duration::from_millis(80),
+        ..ObserverOptions::default()
+    };
+    let service = start_service_with_observer_and_usage(herdr.socket.clone(), home.to_owned(), options, UsageClis::none()).await;
+    herdr
+        .wait_until(|herdr| herdr.open_subscriptions() == 1 && herdr.methods().iter().any(|method| method == "session.snapshot"))
+        .await;
+    (herdr, service)
+}
+
+fn finish_round(herdr: &FakeHerdr, agent: &str, pane_id: &str) {
+    for status in ["working", "idle"] {
+        herdr.push_event(
+            json!({"event": "pane.agent_status_changed", "data": {"agent": agent, "agent_status": status, "pane_id": pane_id, "workspace_id": "w1"}}),
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_antigravity_round_reads_the_file_and_notifies_without_any_app() {
+    let home = tempfile::tempdir().unwrap();
+    let backend = FakePushBackend::start();
+    pair_home(home.path(), "phone", &backend.endpoint(), KEY);
+    write_quota(home.path(), &[("gemini-5h", 85.0, Some(FAR_FUTURE))]);
+    let (herdr, _service) = observing_antigravity_round(home.path()).await;
+
+    finish_round(&herdr, "agy", "w1:pA");
+
+    assert_eq!(backend.wait_for_bodies(1), vec![usage_body("gemini", 80)]);
+}
+
+#[tokio::test]
+async fn a_round_of_another_agent_does_not_read_the_antigravity_file() {
+    let home = tempfile::tempdir().unwrap();
+    let backend = FakePushBackend::start();
+    pair_home(home.path(), "phone", &backend.endpoint(), KEY);
+    write_quota(home.path(), &[("gemini-5h", 85.0, Some(FAR_FUTURE))]);
+    let (herdr, _service) = observing_antigravity_round(home.path()).await;
+
+    finish_round(&herdr, "pi", "w1:pA");
+
+    assert!(backend.bodies_after_settling().is_empty());
 }

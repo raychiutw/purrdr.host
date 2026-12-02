@@ -6,10 +6,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::agent_kind::AgentKind;
+use crate::antigravity_usage::AntigravityUsage;
 use crate::claude_cli::{self, ClaudeCli};
 use crate::codex_usage::{self, CodexCli};
 use crate::connection::error;
 use crate::protocol::{ErrorCode, PlanUsagePeriod, ServerMessage, UsageClaudeResult, UsageCodexResult};
+use crate::update_push::pairings;
 use crate::usage_push::{Reading, UsageAgent, UsageNotifications, readings_from};
 
 /// 同一來源兩次自動查詢的最短間隔(不論上次成敗)。
@@ -178,6 +181,33 @@ impl PlanUsage {
     fn notify_after_query<Failure>(&self, agent: UsageAgent, reading: &Result<UsageSnapshot, Failure>) {
         if let Ok(snapshot) = reading {
             self.notifications.send(readings_from(agent, &snapshot.periods));
+        }
+    }
+
+    /// Agent 做完一輪(ADR-0023):沒有推播配對就不查;Claude／Codex 走 app 同一條查詢(5 分鐘限制、同時只查一個),
+    /// Antigravity 讀 status line 存下的用量檔,查到就順帶通知。其他 Agent 沒有用量。
+    pub async fn after_round(&self, agent: AgentKind) {
+        let Some(home) = self.home.clone() else { return };
+        let paired = tokio::task::spawn_blocking(move || !pairings(&home.join(".purrdr")).is_empty())
+            .await
+            .unwrap_or(false);
+        if !paired {
+            return;
+        }
+        match agent {
+            AgentKind::Claude => {
+                let _ = self.claude(false).await;
+            }
+            AgentKind::Codex => {
+                let _ = self.codex(false).await;
+            }
+            AgentKind::Antigravity => {
+                let antigravity = AntigravityUsage::new(self.home.clone());
+                if let Ok(readings) = tokio::task::spawn_blocking(move || antigravity.notification_readings()).await {
+                    self.notify_antigravity(readings);
+                }
+            }
+            AgentKind::Grok | AgentKind::Pi | AgentKind::Omp => {}
         }
     }
 

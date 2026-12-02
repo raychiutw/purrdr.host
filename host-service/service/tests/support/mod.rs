@@ -596,6 +596,30 @@ pub async fn start_service_with_codex_cli_and_home(herdr_socket: HerdrSocket, ho
     .await
 }
 
+/// 「Agent 做完一輪就查用量」的測試：觀察者開著(沒有任何 app 連線),家目錄放推播配對，查用量的 claude／codex 是假的。
+pub async fn start_service_with_observer_and_usage(
+    herdr_socket: HerdrSocket,
+    home: PathBuf,
+    observer: ObserverOptions,
+    usage_clis: UsageClis,
+) -> TestHostService {
+    start_service_with_options(
+        herdr_socket,
+        HerdrCli::at_path(PathBuf::from("purrdr-test-no-such-herdr"), Vec::new()),
+        Heartbeat::default(),
+        TranscriptEnvironment {
+            home: Some(home),
+            ..TranscriptEnvironment::default()
+        },
+        None,
+        None,
+        None,
+        Some(observer),
+        usage_clis,
+    )
+    .await
+}
+
 /// Claude 方案用量的測試：指定 claude 執行檔(假的 claude)與家目錄。
 pub async fn start_service_with_claude_cli(herdr_socket: HerdrSocket, home: PathBuf, claude_cli: ClaudeCli) -> TestHostService {
     start_service_with_options(

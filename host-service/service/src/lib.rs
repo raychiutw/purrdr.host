@@ -281,9 +281,17 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
             host_heartbeat::system_sleep_signals(),
         ))
     });
+    let plan_usage = plan_usage::PlanUsage::new(config.claude_cli, config.codex_cli.clone(), config.transcripts.home.clone());
     let observer = config.observer.map(|options| {
         let observer = agent_observer::AgentObserver::load(&config.state_directory);
-        let task = agent_observer::spawn(agent_state.clone(), observer.clone(), options, config.transcripts.home.clone(), direct);
+        let task = agent_observer::spawn(
+            agent_state.clone(),
+            observer.clone(),
+            options,
+            config.transcripts.home.clone(),
+            direct,
+            plan_usage.clone(),
+        );
         (observer, task)
     });
     // 方案用量改走 API(raychiutw/purrdr.host#141):舊的 status line 包裝在啟動時還原，使用者改過的不動。
@@ -298,7 +306,6 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     {
         log.record(&format!("the old Antigravity status line wrapper was not taken over: {failure:?}"));
     }
-    let plan_usage = plan_usage::PlanUsage::new(config.claude_cli, config.codex_cli.clone(), config.transcripts.home.clone());
     let host_id = host_id::load_or_create(&config.state_directory)
         .inspect_err(|error| log.record(&format!("host ID was not saved: {error}")))
         .ok();

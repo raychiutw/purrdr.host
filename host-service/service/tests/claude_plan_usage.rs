@@ -14,9 +14,10 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use install_support::push_backend::{FakePushBackend, pair_home};
+use purrdr_host_service::agent_observer::ObserverOptions;
 use purrdr_host_service::claude_cli::ClaudeCli;
 use serde_json::{Value, json};
-use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service_with_claude_cli};
+use support::{FakeHerdr, TestClient, TestHostService, UsageClis, recorded, start_service_with_claude_cli, start_service_with_observer_and_usage};
 use tempfile::TempDir;
 
 const FAKE_CLAUDE: &str = "fake-claude";
@@ -153,6 +154,52 @@ impl Harness {
             home,
             service,
         }
+    }
+
+    /// 觀察者開著、沒有任何 app 連線;假 herdr 有 pane w1:pA、w1:pB(可推 Agent 狀態事件)。
+    async fn observing(scenario: &str) -> Harness {
+        let fake = tempfile::tempdir().unwrap();
+        std::fs::write(fake.path().join("scenario"), scenario).unwrap();
+        let claude = ClaudeCli::at_path(
+            std::env::current_exe().unwrap(),
+            vec![FAKE_CLAUDE.to_owned(), fake.path().to_string_lossy().into_owned()],
+        );
+        let herdr = FakeHerdr::start(vec![
+            ("ping", recorded("ping.ndjson")),
+            ("session.snapshot", recorded("session.snapshot.ndjson")),
+            ("events.subscribe", recorded("events.subscribe.started.ndjson")),
+        ])
+        .await;
+        let home = tempfile::tempdir().unwrap();
+        let options = ObserverOptions {
+            reconnect_initial: Duration::from_millis(20),
+            reconnect_maximum: Duration::from_millis(80),
+            ..ObserverOptions::default()
+        };
+        let usage_clis = UsageClis { claude, ..UsageClis::none() };
+        let service = start_service_with_observer_and_usage(herdr.socket.clone(), home.path().to_owned(), options, usage_clis).await;
+        herdr
+            .wait_until(|herdr| herdr.open_subscriptions() == 1 && herdr.methods().iter().any(|method| method == "session.snapshot"))
+            .await;
+        Harness {
+            _herdr: herdr,
+            fake,
+            home,
+            service,
+        }
+    }
+
+    /// herdr 回報 pane 上的 Agent 狀態變了。
+    fn agent_status(&self, agent: &str, pane_id: &str, status: &str) {
+        self._herdr.push_event(
+            json!({"event": "pane.agent_status_changed", "data": {"agent": agent, "agent_status": status, "pane_id": pane_id, "workspace_id": "w1"}}),
+        );
+    }
+
+    /// Agent 做完一輪:working 之後變 idle。
+    fn finish_round(&self, agent: &str, pane_id: &str) {
+        self.agent_status(agent, pane_id, "working");
+        self.agent_status(agent, pane_id, "idle");
     }
 
     async fn client(&self) -> TestClient {
@@ -458,6 +505,56 @@ async fn a_backend_that_rejects_antigravity_does_not_stop_claude_notifications()
     assert_eq!(backend.bodies_after_settling().len(), 3);
 }
 
+// MARK: - Agent 做完一輪就查用量(#145,ADR-0023)
+
+async fn a_finished_claude_round_queries_usage_and_notifies_without_any_app() {
+    let harness = Harness::observing("high").await;
+    let backend = paired_backend(&harness);
+
+    harness.finish_round("claude", "w1:pA");
+
+    let mut sent = backend.wait_for_bodies(3);
+    sent.sort_by_key(|body| (body["resetsAt"].as_u64(), body["threshold"].as_u64()));
+    assert_eq!(
+        sent,
+        vec![usage_body(80, FIVE_HOUR_RESET), usage_body(80, WEEK_RESET), usage_body(95, WEEK_RESET)],
+        "{sent:?}"
+    );
+    assert_eq!(harness.launches(), 1);
+}
+
+async fn two_rounds_within_five_minutes_query_only_once() {
+    let harness = Harness::observing("high").await;
+    let backend = paired_backend(&harness);
+    harness.finish_round("claude", "w1:pA");
+    backend.wait_for_bodies(3);
+
+    harness.finish_round("claude", "w1:pB");
+    harness.finish_round("claude", "w1:pA");
+
+    backend.bodies_after_settling();
+    assert_eq!(harness.launches(), 1);
+}
+
+async fn a_round_of_another_agent_does_not_query_claude() {
+    let harness = Harness::observing("high").await;
+    let backend = paired_backend(&harness);
+
+    harness.finish_round("pi", "w1:pA");
+
+    assert!(backend.bodies_after_settling().is_empty());
+    assert_eq!(harness.launches(), 0);
+}
+
+async fn without_a_pairing_a_finished_round_does_not_start_claude() {
+    let harness = Harness::observing("high").await;
+
+    harness.finish_round("claude", "w1:pA");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+
+    assert_eq!(harness.launches(), 0);
+}
+
 // MARK: - 執行
 
 type TestCase = (&'static str, fn() -> Pin<Box<dyn Future<Output = ()>>>);
@@ -498,6 +595,18 @@ fn tests() -> Vec<TestCase> {
             Box::pin(the_account_email_is_never_written_to_host_records())
         }),
         ("read_only_devices_can_read_usage", || Box::pin(read_only_devices_can_read_usage())),
+        ("a_finished_claude_round_queries_usage_and_notifies_without_any_app", || {
+            Box::pin(a_finished_claude_round_queries_usage_and_notifies_without_any_app())
+        }),
+        ("two_rounds_within_five_minutes_query_only_once", || {
+            Box::pin(two_rounds_within_five_minutes_query_only_once())
+        }),
+        ("a_round_of_another_agent_does_not_query_claude", || {
+            Box::pin(a_round_of_another_agent_does_not_query_claude())
+        }),
+        ("without_a_pairing_a_finished_round_does_not_start_claude", || {
+            Box::pin(without_a_pairing_a_finished_round_does_not_start_claude())
+        }),
         ("a_finished_query_round_sends_the_notifications_it_crossed", || {
             Box::pin(a_finished_query_round_sends_the_notifications_it_crossed())
         }),
