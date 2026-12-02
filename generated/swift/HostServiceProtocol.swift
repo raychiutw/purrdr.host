@@ -63,6 +63,10 @@ extension HostServiceProtocol {
         case claudeHooksStatus(ClaudeHooksStatus)
         case claudeHooksInstall(ClaudeHooksInstall)
         case claudeHooksRemove(ClaudeHooksRemove)
+        case herdrThemeRead(HerdrThemeRead)
+        case themeReferenceStatus(ThemeReferenceStatus)
+        case themeReferenceInstall(ThemeReferenceInstall)
+        case themeReferenceRemove(ThemeReferenceRemove)
         case agentRequestsSubscribe(AgentRequestsSubscribe)
         case agentRequestsUnsubscribe(AgentRequestsUnsubscribe)
         case permissionAnswer(PermissionAnswer)
@@ -145,6 +149,10 @@ extension HostServiceProtocol {
             case "claude_hooks.status": self = .claudeHooksStatus(try ClaudeHooksStatus(from: decoder))
             case "claude_hooks.install": self = .claudeHooksInstall(try ClaudeHooksInstall(from: decoder))
             case "claude_hooks.remove": self = .claudeHooksRemove(try ClaudeHooksRemove(from: decoder))
+            case "herdr_theme.read": self = .herdrThemeRead(try HerdrThemeRead(from: decoder))
+            case "theme_reference.status": self = .themeReferenceStatus(try ThemeReferenceStatus(from: decoder))
+            case "theme_reference.install": self = .themeReferenceInstall(try ThemeReferenceInstall(from: decoder))
+            case "theme_reference.remove": self = .themeReferenceRemove(try ThemeReferenceRemove(from: decoder))
             case "agent_requests.subscribe": self = .agentRequestsSubscribe(try AgentRequestsSubscribe(from: decoder))
             case "agent_requests.unsubscribe": self = .agentRequestsUnsubscribe(try AgentRequestsUnsubscribe(from: decoder))
             case "permission.answer": self = .permissionAnswer(try PermissionAnswer(from: decoder))
@@ -310,6 +318,18 @@ extension HostServiceProtocol {
             case .claudeHooksRemove(let message):
                 try container.encode("claude_hooks.remove", forKey: .type)
                 try message.encode(to: encoder)
+            case .herdrThemeRead(let message):
+                try container.encode("herdr_theme.read", forKey: .type)
+                try message.encode(to: encoder)
+            case .themeReferenceStatus(let message):
+                try container.encode("theme_reference.status", forKey: .type)
+                try message.encode(to: encoder)
+            case .themeReferenceInstall(let message):
+                try container.encode("theme_reference.install", forKey: .type)
+                try message.encode(to: encoder)
+            case .themeReferenceRemove(let message):
+                try container.encode("theme_reference.remove", forKey: .type)
+                try message.encode(to: encoder)
             case .agentRequestsSubscribe(let message):
                 try container.encode("agent_requests.subscribe", forKey: .type)
                 try message.encode(to: encoder)
@@ -409,7 +429,7 @@ extension HostServiceProtocol {
         /// 寫入類訊息(schema 的 `x-write`);唯讀裝置送出時被拒絕。
         public var isWrite: Bool {
             switch self {
-            case .paneSendKeys, .paneSendText, .agentPrompt, .paneTerminalInput, .paneTerminalResize, .paneTerminalScroll, .pushInstall, .pushRemove, .pushUpdateMuted, .pushTest, .claudeUsageInstall, .claudeUsageRemove, .antigravityUsageInstall, .antigravityUsageRemove, .claudeHooksInstall, .claudeHooksRemove, .permissionAnswer, .questionAnswer, .workspaceCreate, .workspaceRename, .tabRename, .tabCreate, .tabClose, .workspaceClose, .worktreeCreate, .agentStart, .fileUploadStart, .fileUploadChunk, .devicesRevoke, .hostServiceUpdate, .hostServiceSetAutoUpdate, .queueAdd, .queueRemove, .queueReorder, .journalSetRetention, .journalClear: return true
+            case .paneSendKeys, .paneSendText, .agentPrompt, .paneTerminalInput, .paneTerminalResize, .paneTerminalScroll, .pushInstall, .pushRemove, .pushUpdateMuted, .pushTest, .claudeUsageInstall, .claudeUsageRemove, .antigravityUsageInstall, .antigravityUsageRemove, .claudeHooksInstall, .claudeHooksRemove, .themeReferenceInstall, .themeReferenceRemove, .permissionAnswer, .questionAnswer, .workspaceCreate, .workspaceRename, .tabRename, .tabCreate, .tabClose, .workspaceClose, .worktreeCreate, .agentStart, .fileUploadStart, .fileUploadChunk, .devicesRevoke, .hostServiceUpdate, .hostServiceSetAutoUpdate, .queueAdd, .queueRemove, .queueReorder, .journalSetRetention, .journalClear: return true
             default: return false
             }
         }
@@ -462,6 +482,10 @@ extension HostServiceProtocol {
         case claudeHooksStatusResult(ClaudeHooksStatusResult)
         case claudeHooksInstallResult(ClaudeHooksInstallResult)
         case claudeHooksRemoveResult(ClaudeHooksRemoveResult)
+        case herdrThemeReadResult(HerdrThemeReadResult)
+        case themeReferenceStatusResult(ThemeReferenceStatusResult)
+        case themeReferenceInstallResult(ThemeReferenceInstallResult)
+        case themeReferenceRemoveResult(ThemeReferenceRemoveResult)
         case agentRequestsSubscribeResult(AgentRequestsSubscribeResult)
         case agentRequestsUnsubscribeResult(AgentRequestsUnsubscribeResult)
         case permissionAnswerResult(PermissionAnswerResult)
@@ -550,6 +574,10 @@ extension HostServiceProtocol {
             case "claude_hooks.status.result": self = .claudeHooksStatusResult(try ClaudeHooksStatusResult(from: decoder))
             case "claude_hooks.install.result": self = .claudeHooksInstallResult(try ClaudeHooksInstallResult(from: decoder))
             case "claude_hooks.remove.result": self = .claudeHooksRemoveResult(try ClaudeHooksRemoveResult(from: decoder))
+            case "herdr_theme.read.result": self = .herdrThemeReadResult(try HerdrThemeReadResult(from: decoder))
+            case "theme_reference.status.result": self = .themeReferenceStatusResult(try ThemeReferenceStatusResult(from: decoder))
+            case "theme_reference.install.result": self = .themeReferenceInstallResult(try ThemeReferenceInstallResult(from: decoder))
+            case "theme_reference.remove.result": self = .themeReferenceRemoveResult(try ThemeReferenceRemoveResult(from: decoder))
             case "agent_requests.subscribe.result": self = .agentRequestsSubscribeResult(try AgentRequestsSubscribeResult(from: decoder))
             case "agent_requests.unsubscribe.result": self = .agentRequestsUnsubscribeResult(try AgentRequestsUnsubscribeResult(from: decoder))
             case "permission.answer.result": self = .permissionAnswerResult(try PermissionAnswerResult(from: decoder))
@@ -723,6 +751,18 @@ extension HostServiceProtocol {
             case .claudeHooksRemoveResult(let message):
                 try container.encode("claude_hooks.remove.result", forKey: .type)
                 try message.encode(to: encoder)
+            case .herdrThemeReadResult(let message):
+                try container.encode("herdr_theme.read.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .themeReferenceStatusResult(let message):
+                try container.encode("theme_reference.status.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .themeReferenceInstallResult(let message):
+                try container.encode("theme_reference.install.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .themeReferenceRemoveResult(let message):
+                try container.encode("theme_reference.remove.result", forKey: .type)
+                try message.encode(to: encoder)
             case .agentRequestsSubscribeResult(let message):
                 try container.encode("agent_requests.subscribe.result", forKey: .type)
                 try message.encode(to: encoder)
@@ -874,7 +914,7 @@ extension HostServiceProtocol {
         public var hostId: String?
         /// 日誌 ID(0.56.0 起,raychiutw/purrdr.host#123):這台主機事件日誌的識別碼，日誌清空或重建就換新，序號只在同一個日誌 ID 之內有意義。日誌關閉或存不了時省略。
         public var journalId: String?
-        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)。舊版主機沒有這個欄位，等於沒有任何功能。
+        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)。舊版主機沒有這個欄位，等於沒有任何功能。
         public var features: [String]?
 
         public init(requestId: String, protocolVersion: Int, hostServiceVersion: String, herdr: HerdrServer, readOnly: Bool, homeDirectory: String? = nil, hostId: String? = nil, journalId: String? = nil, features: [String]? = nil) {
@@ -4418,6 +4458,174 @@ extension HostServiceProtocol {
             case hooksActive = "hooks_active"
             case claudeFound = "claude_found"
             case lockedReason = "locked_reason"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// herdr 設定檔的主題狀態。theme:有 [theme](回內容);no_theme:設定檔存在但沒有 [theme](herdr 用預設主題);missing:沒有設定檔(herdr 用預設主題);invalid:設定檔不是合法 TOML(app 當作預設主題)。
+    public enum HerdrThemeState: String, Codable, Sendable, CaseIterable {
+        case theme
+        case noTheme = "no_theme"
+        case missing
+        case invalid
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = HerdrThemeState(rawValue: value) ?? .unrecognized
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 讀 herdr 設定檔的主題(raychiutw/purrdr.host#155,0.56.0 起;welcome.features 有 herdr_theme 才能用)。唯讀，唯讀裝置也可用，主機服務絕不改 herdr 的設定。設定檔位置規則同快捷鍵安裝:HERDR_CONFIG_PATH、XDG_CONFIG_HOME/herdr、Windows 的 APPDATA 下的 herdr、macOS／Linux 的 ~/.config/herdr。設定檔不存在、沒有 [theme]、TOML 壞掉都是正常的回應(state),不是錯誤。
+    public struct HerdrThemeRead: Codable, Sendable, Equatable {
+        public var requestId: String
+        /// app 手上的版本指紋(上一次回的 version);設定檔沒變就回 unchanged 且不帶內容。
+        public var knownVersion: String?
+
+        public init(requestId: String, knownVersion: String? = nil) {
+            self.requestId = requestId
+            self.knownVersion = knownVersion
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case knownVersion = "known_version"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// herdr 主題。toml 只含 [theme] 與它底下的子表(如 [theme.custom]、[theme.custom.dark]),寫成表頭加 鍵 = 字串／true／false 的形式，app 現有的主題解析可直接使用;設定檔的其他段落不回傳。
+    public struct HerdrThemeReadResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var state: HerdrThemeState
+        /// 設定檔的版本與 known_version 相同:不帶 toml,app 沿用上次的內容。
+        public var unchanged: Bool
+        /// 設定檔內容的版本指紋(SHA-256 十六進位);設定檔不存在(missing)時沒有這欄。
+        public var version: String?
+        /// 只在 state 是 theme 且 unchanged 為 false 時有。
+        public var toml: String?
+
+        public init(requestId: String, state: HerdrThemeState, unchanged: Bool, version: String? = nil, toml: String? = nil) {
+            self.requestId = requestId
+            self.state = state
+            self.unchanged = unchanged
+            self.version = version
+            self.toml = toml
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case state
+            case unchanged
+            case version
+            case toml
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 主題參考檔 ~/.purrdr/theme/README.md 的安裝狀態(raychiutw/purrdr.host#155,0.56.0 起;welcome.features 有 herdr_theme 才能用)。唯讀，唯讀裝置也可用。安裝紀錄壞了回 host_write_failed。
+    public struct ThemeReferenceStatus: Codable, Sendable, Equatable {
+        public var requestId: String
+
+        public init(requestId: String) {
+            self.requestId = requestId
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 主題參考檔的安裝狀態(theme_reference.install／remove 的結果欄位相同)。
+    public struct ThemeReferenceStatusResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        /// ~/.purrdr/theme/README.md 存在(使用者自己刪掉後是 false)。
+        public var installed: Bool
+
+        public init(requestId: String, installed: Bool) {
+            self.requestId = requestId
+            self.installed = installed
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case installed
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 放主題參考檔 ~/.purrdr/theme/README.md(raychiutw/purrdr.host#155,0.56.0 起;需要使用者同意,app 先取得同意再送)。內容說明 Purrdr 用了 herdr 主題的哪些 token 與對比規則(英文，給主機上的人與 agent 看)。只寫 ~/.purrdr/theme/,不改 herdr 設定;安裝紀錄在 ~/.purrdr/theme/journal.json。已裝好時結果相同。寫入類:唯讀裝置回 read_only_device。
+    public struct ThemeReferenceInstall: Codable, Sendable, Equatable {
+        public var requestId: String
+
+        public init(requestId: String) {
+            self.requestId = requestId
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 安裝完成，帶安裝後的狀態(欄位同 theme_reference.status.result)。
+    public struct ThemeReferenceInstallResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        /// ~/.purrdr/theme/README.md 存在(使用者自己刪掉後是 false)。
+        public var installed: Bool
+
+        public init(requestId: String, installed: Bool) {
+            self.requestId = requestId
+            self.installed = installed
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case installed
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 移除主題參考檔(raychiutw/purrdr.host#155,0.56.0 起;解除安裝主機服務時也會移除)。整個 ~/.purrdr/theme/ 刪除，主機與安裝前相同;沒有安裝時什麼都不做。寫入類:唯讀裝置回 read_only_device。
+    public struct ThemeReferenceRemove: Codable, Sendable, Equatable {
+        public var requestId: String
+
+        public init(requestId: String) {
+            self.requestId = requestId
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 移除完成，帶移除後的狀態(欄位同 theme_reference.status.result)。
+    public struct ThemeReferenceRemoveResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        /// ~/.purrdr/theme/README.md 存在(使用者自己刪掉後是 false)。
+        public var installed: Bool
+
+        public init(requestId: String, installed: Bool) {
+            self.requestId = requestId
+            self.installed = installed
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case installed
         }
     }
 }
