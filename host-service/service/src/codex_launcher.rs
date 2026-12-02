@@ -6,16 +6,11 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-
-use crate::atomic_file::write_atomically;
-use crate::claude_usage::{FileState, Journal};
+use crate::atomic_file::{write_atomically, write_atomically_with_mode};
+use crate::claude_usage::{FileState, Journal, hex_digest, home_relative_path, single_entry_journal};
 use crate::connection::error;
 use crate::protocol::{ClientMessage, CodexLauncherInstallResult, CodexLauncherRemoveResult, CodexLauncherStatusResult, ErrorCode, ServerMessage};
 use crate::transcript::TranscriptEnvironment;
@@ -92,6 +87,9 @@ fi
 exec "$real" "$@"
 "##;
 
+/// 啟動器檔案的寫法(測試用來模擬寫入失敗)。
+type LauncherWriter = dyn Fn(&Path, &[u8]) -> Result<(), CodexLauncherFailure>;
+
 /// Windows 的 pane 預設是 PowerShell，PATH 上的 codex 是 `.cmd`／`.exe`，POSIX sh 啟動器不會被找到，先不開放。
 fn platform_supported() -> bool {
     !cfg!(windows)
@@ -117,10 +115,6 @@ impl From<std::io::Error> for CodexLauncherFailure {
 pub(crate) struct CodexLauncherState {
     pub installed: bool,
     pub supported: bool,
-}
-
-fn hex_digest(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// 主機端的狀態(安裝紀錄與啟動器檔案)。
@@ -218,6 +212,11 @@ impl CodexLauncher {
 
     /// 安裝啟動器;自己裝過(含 app 先前裝的)就更新內容並沿用安裝紀錄，別人的檔案不動。
     pub(crate) fn install(&self) -> Result<CodexLauncherState, CodexLauncherFailure> {
+        self.install_with(&write_launcher_file)
+    }
+
+    /// `install`,啟動器檔案的寫法由呼叫端給(測試用來模擬寫入失敗)。
+    fn install_with(&self, write_launcher: &LauncherWriter) -> Result<CodexLauncherState, CodexLauncherFailure> {
         let _serial = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if !platform_supported() {
             return Err(CodexLauncherFailure::Unsupported);
@@ -256,15 +255,52 @@ impl CodexLauncher {
             .as_ref()
             .and_then(|journal| journal.entries.iter().find(|entry| entry.path == LAUNCHER_KEY))
             .and_then(|entry| entry.original.as_deref());
-        let existed = self.directory()?.exists();
-        let written = self.write_journal(original, contents, &created).and_then(|()| self.write_launcher(contents));
+        let previous_journal = fs::read(self.journal_path()?).ok();
+        let previous_launcher = if owned { inspection.launcher.contents().map(<[u8]>::to_vec) } else { None };
+        let prior_directories = inspection
+            .journal
+            .as_ref()
+            .and_then(|journal| journal.created_directories.clone())
+            .unwrap_or_default();
+        let newly_created: Vec<String> = created.iter().filter(|name| !prior_directories.contains(name)).cloned().collect();
+        let written = self
+            .write_journal(original, contents, &created)
+            .and_then(|()| write_launcher(&self.launcher_path()?, contents));
         if let Err(failure) = written {
-            if !existed {
-                let _ = fs::remove_dir_all(self.directory()?);
-            }
+            self.roll_back(previous_launcher.as_deref(), previous_journal.as_deref(), &newly_created, contents);
             return Err(failure);
         }
         self.state()
+    }
+
+    /// 安裝失敗:換回安裝前的啟動器與安裝紀錄;這次才建立的啟動器、資料夾與紀錄資料夾一併移除，不留下沒有紀錄的啟動器。
+    fn roll_back(&self, previous_launcher: Option<&[u8]>, previous_journal: Option<&[u8]>, newly_created: &[String], installed: &[u8]) {
+        let (Ok(launcher_path), Ok(journal_path), Ok(directory)) = (self.launcher_path(), self.journal_path(), self.directory()) else {
+            return;
+        };
+        match previous_launcher {
+            Some(previous) => {
+                let _ = write_launcher_file(&launcher_path, previous);
+            }
+            None => {
+                if fs::read(&launcher_path).is_ok_and(|current| current == installed) {
+                    let _ = fs::remove_file(&launcher_path);
+                }
+            }
+        }
+        for name in newly_created.iter().rev() {
+            if let Some(path) = self.relative_path(name) {
+                let _ = fs::remove_dir(path);
+            }
+        }
+        match previous_journal {
+            Some(previous) => {
+                let _ = write_atomically(&journal_path, previous);
+            }
+            None => {
+                let _ = fs::remove_dir_all(directory);
+            }
+        }
     }
 
     fn journal_matches(&self, inspection: &Inspection, contents: &[u8]) -> bool {
@@ -278,23 +314,10 @@ impl CodexLauncher {
 
     /// 寫安裝紀錄(app 的 `HostWriteJournal` 格式，只存 `installedDigest`)。
     fn write_journal(&self, original: Option<&[u8]>, installed: &[u8], created: &[String]) -> Result<(), CodexLauncherFailure> {
-        let mut entry = json!({"path": LAUNCHER_KEY, "installedDigest": hex_digest(installed)});
-        if let Some(original) = original {
-            entry["original"] = Value::String(STANDARD.encode(original));
-        }
-        let journal = json!({"version": 1, "entries": [entry], "createdDirectories": created});
-        Ok(write_atomically(&self.journal_path()?, journal.to_string().as_bytes())?)
-    }
-
-    fn write_launcher(&self, contents: &[u8]) -> Result<(), CodexLauncherFailure> {
-        let path = self.launcher_path()?;
-        write_atomically(&path, contents)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
-        }
-        Ok(())
+        Ok(write_atomically(
+            &self.journal_path()?,
+            single_entry_journal(LAUNCHER_KEY, original, installed, created).as_bytes(),
+        )?)
     }
 
     /// 還原:啟動器還是安裝寫入的樣子就換回安裝前(原本不存在就刪除);使用者後來換成自己的就保留。
@@ -341,9 +364,7 @@ impl CodexLauncher {
 
     /// 安裝紀錄裡的資料夾只接受家目錄底下的相對路徑。
     fn relative_path(&self, text: &str) -> Option<PathBuf> {
-        let path = Path::new(text);
-        let safe = !text.is_empty() && path.components().all(|component| matches!(component, Component::Normal(_)));
-        safe.then(|| self.home.as_ref().map(|home| home.join(path))).flatten()
+        home_relative_path(self.home.as_deref(), text)
     }
 
     /// 處理 `codex_launcher.*`。
@@ -375,6 +396,10 @@ impl CodexLauncher {
     }
 }
 
+fn write_launcher_file(path: &Path, contents: &[u8]) -> Result<(), CodexLauncherFailure> {
+    Ok(write_atomically_with_mode(path, contents, Some(0o755))?)
+}
+
 fn reply(
     request_id: String,
     outcome: Result<CodexLauncherState, CodexLauncherFailure>,
@@ -394,5 +419,66 @@ fn reply(
         ),
         Err(CodexLauncherFailure::WriteFailed(message)) => error(Some(request_id), ErrorCode::HostWriteFailed, &message),
         Err(CodexLauncherFailure::Internal(message)) => error(Some(request_id), ErrorCode::InternalError, &message),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn failing_after_writing(path: &Path, contents: &[u8]) -> Result<(), CodexLauncherFailure> {
+        write_launcher_file(path, contents)?;
+        Err(CodexLauncherFailure::WriteFailed("simulated failure after the launcher was written".to_owned()))
+    }
+
+    #[test]
+    fn a_failed_install_leaves_no_launcher_directories_or_journal_behind() {
+        let home = tempfile::tempdir().unwrap();
+        let launcher = CodexLauncher::for_home(home.path().to_owned());
+
+        let failure = launcher.install_with(&failing_after_writing);
+
+        assert!(matches!(failure, Err(CodexLauncherFailure::WriteFailed(_))));
+        assert!(!home.path().join(LAUNCHER_KEY).exists(), "沒有紀錄的啟動器會被當成使用者的檔案");
+        assert!(!home.path().join(".local").exists());
+        assert!(!home.path().join(FEATURE_DIRECTORY).exists());
+        assert!(launcher.install().is_ok(), "失敗後重試要能成功，不是 Exists");
+    }
+
+    #[test]
+    fn a_failed_install_keeps_directories_that_were_already_there() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".local/bin")).unwrap();
+        let launcher = CodexLauncher::for_home(home.path().to_owned());
+
+        let _ = launcher.install_with(&failing_after_writing);
+
+        assert!(home.path().join(".local/bin").is_dir());
+        assert!(!home.path().join(LAUNCHER_KEY).exists());
+    }
+
+    #[test]
+    fn a_failed_takeover_update_keeps_the_previous_launcher_and_journal() {
+        let home = tempfile::tempdir().unwrap();
+        let launcher = CodexLauncher::for_home(home.path().to_owned());
+        launcher.install().unwrap();
+        let previous_launcher = std::fs::read(home.path().join(LAUNCHER_KEY)).unwrap();
+        let old_script = b"#!/bin/sh
+# old
+";
+        std::fs::write(home.path().join(LAUNCHER_KEY), old_script).unwrap();
+        let journal_path = home.path().join(FEATURE_DIRECTORY).join(JOURNAL_FILE);
+        let journal = json!({"version": 1, "entries": [{"path": LAUNCHER_KEY, "installedDigest": hex_digest(old_script)}], "createdDirectories": [".local", ".local/bin"]});
+        std::fs::write(&journal_path, journal.to_string()).unwrap();
+
+        let failure = launcher.install_with(&|_, _| Err(CodexLauncherFailure::WriteFailed("simulated".to_owned())));
+
+        assert!(failure.is_err());
+        assert_ne!(previous_launcher, old_script);
+        assert_eq!(std::fs::read(home.path().join(LAUNCHER_KEY)).unwrap(), old_script);
+        assert_eq!(std::fs::read_to_string(&journal_path).unwrap(), journal.to_string());
+        assert!(launcher.status().unwrap().installed, "仍是 Purrdr 裝的");
     }
 }

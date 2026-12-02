@@ -184,6 +184,52 @@ async fn a_launcher_the_app_installed_earlier_counts_as_installed_and_is_taken_o
     assert_eq!(harness.request("install").await, result("install", true));
 }
 
+/// app 實際寫的新格式:`createdDirectories` 為空時省略這個欄位。
+#[tokio::test]
+async fn a_launcher_from_an_app_journal_without_created_directories_is_taken_over_and_restored() {
+    let harness = Harness::start().await;
+    harness.write(LAUNCHER, APP_LAUNCHER);
+    let journal = json!({"version": 1, "entries": [{"path": LAUNCHER, "installedDigest": digest(APP_LAUNCHER)}]});
+    harness.write(JOURNAL, &journal.to_string());
+
+    let status = harness.request("status").await;
+    let installed = harness.request("install").await;
+    let removed = harness.request("remove").await;
+
+    assert_eq!(status, result("status", true), "{status}");
+    assert_eq!(installed, result("install", true), "{installed}");
+    assert_eq!(removed, result("remove", false), "{removed}");
+    assert!(!harness.path(LAUNCHER).exists());
+    assert!(harness.path(".local/bin").is_dir(), "紀錄沒有建立的資料夾，就不移除");
+    assert!(!harness.path(".purrdr/codex-launcher").exists());
+}
+
+/// 舊版 app 的格式:帶完整的 `installed`(base64)而沒有 `installedDigest`。
+#[tokio::test]
+async fn a_launcher_from_a_legacy_app_journal_with_installed_contents_is_taken_over_and_restored() {
+    use base64::Engine;
+    let harness = Harness::start().await;
+    harness.write(LAUNCHER, APP_LAUNCHER);
+    let journal = json!({
+        "version": 1,
+        "entries": [{"path": LAUNCHER, "installed": base64::engine::general_purpose::STANDARD.encode(APP_LAUNCHER)}],
+        "createdDirectories": [".local", ".local/bin"],
+    });
+    harness.write(JOURNAL, &journal.to_string());
+
+    let status = harness.request("status").await;
+    let installed = harness.request("install").await;
+
+    assert_eq!(status, result("status", true), "{status}");
+    assert_eq!(installed, result("install", true), "{installed}");
+    let launcher = std::fs::read_to_string(harness.path(LAUNCHER)).unwrap();
+    let journal = harness.journal();
+    assert_eq!(journal["entries"][0]["installedDigest"], digest(&launcher));
+    assert_eq!(journal["createdDirectories"], json!([".local", ".local/bin"]));
+    assert_eq!(harness.request("remove").await, result("remove", false));
+    assert!(!harness.path(".local").exists());
+}
+
 #[tokio::test]
 async fn a_broken_install_journal_is_reported_instead_of_guessing() {
     let harness = Harness::start().await;
