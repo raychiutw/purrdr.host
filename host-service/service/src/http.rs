@@ -66,8 +66,6 @@ pub(crate) struct ServiceContext {
     pub journal: Option<crate::event_journal::EventJournal>,
     /// Claude hook 的權杖(`hook-token`);存不了時 None，hook 事件一律回 503。
     pub hook_token: Option<String>,
-    /// 收到的 hook 事件(手機核准、提問訂閱)。
-    pub hook_events: crate::hook_events::HookEvents,
     /// 等裝置回答的請求(Claude 的權限請求;之後的提問共用)。
     pub agent_requests: crate::agent_requests::AgentRequests,
     /// 權限請求等裝置回答的上限。

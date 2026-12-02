@@ -1,8 +1,8 @@
 //! Claude hook 事件的入口(raychiutw/purrdr.host#128、ADR-0020):`POST /v1/hook`。
 //!
 //! hook(`claude_hook.rs`)以主機服務資料夾裡的 `hook-token` 認證，只有本人讀得到。收到事件就把該 session 的對話紀錄
-//! 收進事件日誌(分批文字，內容以對話紀錄為準，同一則訊息不會重複記),並把事件發給 [`HookEvents`] 的訂閱者
-//! (手機核准、提問等後續功能接在這裡)。
+//! 收進事件日誌(分批文字，內容以對話紀錄為準，同一則訊息不會重複記),並依工具呼叫的開始、結束與一輪結束
+//! 通知 `agent_requests`(權限請求與提問靠它知道 TUI 是否先答)。
 
 use std::io;
 use std::path::{Component, Path};
@@ -12,7 +12,7 @@ use axum::extract::State;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use subtle::ConstantTimeEq;
 
 use crate::agent_kind::AgentKind;
@@ -35,20 +35,17 @@ const TOKEN_BYTES: usize = 32;
 const MAX_BODY_BYTES: usize = 64 * 1024;
 /// 權限請求本文上限(含工具輸入，例如要寫入的檔案內容)。
 const MAX_PERMISSION_BODY_BYTES: usize = 2 << 20;
-/// 訂閱者落後時最多留幾個事件。
-const EVENT_CAPACITY: usize = 256;
 
 /// hook 送來的事件(只含需要的欄位，不含工具輸入與輸出)。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub(crate) struct HookEvent {
     /// Claude 的 `hook_event_name`(PreToolUse、PostToolUse、Stop…)。
     pub event: String,
     pub session_id: String,
     pub transcript_path: String,
-    #[serde(default)]
-    pub cwd: Option<String>,
-    /// herdr 的 `HERDR_PANE_ID`。
-    pub pane_id: String,
+    /// herdr 的 `HERDR_PANE_ID`:只驗證有帶(沒帶回 400)，沒有人讀它。
+    #[serde(rename = "pane_id")]
+    pub _pane_id: String,
     #[serde(default)]
     pub tool_name: Option<String>,
     #[serde(default)]
@@ -56,31 +53,6 @@ pub(crate) struct HookEvent {
     /// `PreToolUse` 的工具輸入指紋(`claude_hook::input_digest`);權限請求靠它對上 `tool_use_id`。
     #[serde(default)]
     pub tool_input_digest: Option<String>,
-}
-
-/// 收到的 hook 事件，供其他功能訂閱。
-#[derive(Clone)]
-pub(crate) struct HookEvents {
-    sender: tokio::sync::broadcast::Sender<HookEvent>,
-}
-
-impl Default for HookEvents {
-    fn default() -> Self {
-        HookEvents {
-            sender: tokio::sync::broadcast::channel(EVENT_CAPACITY).0,
-        }
-    }
-}
-
-impl HookEvents {
-    #[allow(dead_code, reason = "手機核准與提問(raychiutw/purrdr.host#129、#151)訂閱事件")]
-    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<HookEvent> {
-        self.sender.subscribe()
-    }
-
-    fn publish(&self, event: HookEvent) {
-        let _ = self.sender.send(event);
-    }
 }
 
 /// 讀主機服務資料夾裡的 hook 權杖;沒有時產生新的並存成只有本人可讀的檔案。
@@ -122,24 +94,36 @@ fn allowed_transcript(path: &str, projects: &Path) -> bool {
     }
 }
 
+/// hook 權杖不能用的原因。
+enum HookTokenRejection {
+    /// 主機服務沒有 hook 權杖(存不了)。
+    Unavailable,
+    /// 帶來的權杖不對。
+    Invalid,
+}
+
+impl HookTokenRejection {
+    /// 協定沒有 hook 專用的錯誤碼，權杖不對沿用 `device_token_invalid`(HTTP 401);內部以這個型別與裝置權杖區分。
+    fn into_response(self) -> Response {
+        match self {
+            HookTokenRejection::Unavailable => error_response(StatusCode::SERVICE_UNAVAILABLE, ErrorCode::InternalError, "hook token is not available"),
+            HookTokenRejection::Invalid => error_response(StatusCode::UNAUTHORIZED, ErrorCode::DeviceTokenInvalid, "hook token is not valid"),
+        }
+    }
+}
+
 /// 驗證 hook 權杖;不合格時回要送的錯誤。
 fn authorize(context: &ServiceContext, headers: &HeaderMap) -> Result<(), Box<Response>> {
-    let Some(expected) = context.hook_token.as_deref() else {
-        return Err(Box::new(error_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::InternalError,
-            "hook token is not available",
-        )));
-    };
-    let presented = bearer_token(headers).unwrap_or_default();
-    if !bool::from(presented.as_bytes().ct_eq(expected.as_bytes())) {
-        return Err(Box::new(error_response(
-            StatusCode::UNAUTHORIZED,
-            ErrorCode::DeviceTokenInvalid,
-            "hook token is not valid",
-        )));
+    check_hook_token(context.hook_token.as_deref(), &bearer_token(headers).unwrap_or_default()).map_err(|rejection| Box::new(rejection.into_response()))
+}
+
+fn check_hook_token(expected: Option<&str>, presented: &str) -> Result<(), HookTokenRejection> {
+    let expected = expected.ok_or(HookTokenRejection::Unavailable)?;
+    if bool::from(presented.as_bytes().ct_eq(expected.as_bytes())) {
+        Ok(())
+    } else {
+        Err(HookTokenRejection::Invalid)
     }
-    Ok(())
 }
 
 /// 對話紀錄要在 Claude 專案資料夾裡;不合格時回要送的錯誤。
@@ -176,7 +160,6 @@ pub(crate) async fn hook(State(context): State<ServiceContext>, headers: HeaderM
         }
     }
     note_request_progress(&context, &event);
-    context.hook_events.publish(event);
     StatusCode::NO_CONTENT.into_response()
 }
 
