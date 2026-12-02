@@ -187,19 +187,33 @@ impl EventJournal {
         self.prune(&mut state, SystemTime::now())
     }
 
+    /// 收進對話紀錄新增的內容(hook 事件觸發，分批文字);日誌關閉時什麼都不做。
+    pub(crate) fn ingest(&self, transcript_path: &str, agent: AgentKind) -> Result<(), TranscriptFailure> {
+        let mut state = self.lock();
+        if state.journal_id.is_none() {
+            return Ok(());
+        }
+        self.conversation(&mut state, transcript_path)?.ingest(Path::new(transcript_path), agent)?;
+        self.prune(&mut state, SystemTime::now()).map_err(|_| TranscriptFailure::Unreadable)
+    }
+
+    fn conversation<'state>(&self, state: &'state mut OpenState, transcript_path: &str) -> Result<&'state mut Conversation, TranscriptFailure> {
+        Ok(match state.conversations.entry(transcript_path.to_owned()) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let stem = conversation_file_stem(transcript_path);
+                entry.insert(Conversation::load(&self.inner.folder, &stem).map_err(|_| TranscriptFailure::Unreadable)?)
+            }
+        })
+    }
+
     /// 收進對話紀錄新增的內容，回傳 `after` 之後最多 `limit` 筆事件;日誌關閉時 `Ok(None)`。
     fn read(&self, transcript_path: &str, agent: AgentKind, after: Option<u64>, limit: usize) -> Result<Option<Page>, TranscriptFailure> {
         let mut state = self.lock();
         let Some(journal_id) = state.journal_id.clone() else {
             return Ok(None);
         };
-        let conversation = match state.conversations.entry(transcript_path.to_owned()) {
-            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                let stem = conversation_file_stem(transcript_path);
-                entry.insert(Conversation::load(&self.inner.folder, &stem).map_err(|_| TranscriptFailure::Unreadable)?)
-            }
-        };
+        let conversation = self.conversation(&mut state, transcript_path)?;
         conversation.ingest(Path::new(transcript_path), agent)?;
         let last_seq = conversation.last_seq;
         let start_after = after.filter(|seq| *seq <= last_seq && (conversation.base_seq == 0 || *seq > conversation.base_seq));

@@ -60,6 +60,9 @@ extension HostServiceProtocol {
         case antigravityUsageStatus(AntigravityUsageStatus)
         case antigravityUsageInstall(AntigravityUsageInstall)
         case antigravityUsageRemove(AntigravityUsageRemove)
+        case claudeHooksStatus(ClaudeHooksStatus)
+        case claudeHooksInstall(ClaudeHooksInstall)
+        case claudeHooksRemove(ClaudeHooksRemove)
         case workspaceCreate(WorkspaceCreate)
         case workspaceRename(WorkspaceRename)
         case tabRename(TabRename)
@@ -135,6 +138,9 @@ extension HostServiceProtocol {
             case "antigravity_usage.status": self = .antigravityUsageStatus(try AntigravityUsageStatus(from: decoder))
             case "antigravity_usage.install": self = .antigravityUsageInstall(try AntigravityUsageInstall(from: decoder))
             case "antigravity_usage.remove": self = .antigravityUsageRemove(try AntigravityUsageRemove(from: decoder))
+            case "claude_hooks.status": self = .claudeHooksStatus(try ClaudeHooksStatus(from: decoder))
+            case "claude_hooks.install": self = .claudeHooksInstall(try ClaudeHooksInstall(from: decoder))
+            case "claude_hooks.remove": self = .claudeHooksRemove(try ClaudeHooksRemove(from: decoder))
             case "workspace.create": self = .workspaceCreate(try WorkspaceCreate(from: decoder))
             case "workspace.rename": self = .workspaceRename(try WorkspaceRename(from: decoder))
             case "tab.rename": self = .tabRename(try TabRename(from: decoder))
@@ -287,6 +293,15 @@ extension HostServiceProtocol {
             case .antigravityUsageRemove(let message):
                 try container.encode("antigravity_usage.remove", forKey: .type)
                 try message.encode(to: encoder)
+            case .claudeHooksStatus(let message):
+                try container.encode("claude_hooks.status", forKey: .type)
+                try message.encode(to: encoder)
+            case .claudeHooksInstall(let message):
+                try container.encode("claude_hooks.install", forKey: .type)
+                try message.encode(to: encoder)
+            case .claudeHooksRemove(let message):
+                try container.encode("claude_hooks.remove", forKey: .type)
+                try message.encode(to: encoder)
             case .workspaceCreate(let message):
                 try container.encode("workspace.create", forKey: .type)
                 try message.encode(to: encoder)
@@ -374,7 +389,7 @@ extension HostServiceProtocol {
         /// 寫入類訊息(schema 的 `x-write`);唯讀裝置送出時被拒絕。
         public var isWrite: Bool {
             switch self {
-            case .paneSendKeys, .paneSendText, .agentPrompt, .paneTerminalInput, .paneTerminalResize, .paneTerminalScroll, .pushInstall, .pushRemove, .pushUpdateMuted, .pushTest, .claudeUsageInstall, .claudeUsageRemove, .antigravityUsageInstall, .antigravityUsageRemove, .workspaceCreate, .workspaceRename, .tabRename, .tabCreate, .tabClose, .workspaceClose, .worktreeCreate, .agentStart, .fileUploadStart, .fileUploadChunk, .devicesRevoke, .hostServiceUpdate, .hostServiceSetAutoUpdate, .queueAdd, .queueRemove, .queueReorder, .journalSetRetention, .journalClear: return true
+            case .paneSendKeys, .paneSendText, .agentPrompt, .paneTerminalInput, .paneTerminalResize, .paneTerminalScroll, .pushInstall, .pushRemove, .pushUpdateMuted, .pushTest, .claudeUsageInstall, .claudeUsageRemove, .antigravityUsageInstall, .antigravityUsageRemove, .claudeHooksInstall, .claudeHooksRemove, .workspaceCreate, .workspaceRename, .tabRename, .tabCreate, .tabClose, .workspaceClose, .worktreeCreate, .agentStart, .fileUploadStart, .fileUploadChunk, .devicesRevoke, .hostServiceUpdate, .hostServiceSetAutoUpdate, .queueAdd, .queueRemove, .queueReorder, .journalSetRetention, .journalClear: return true
             default: return false
             }
         }
@@ -424,6 +439,9 @@ extension HostServiceProtocol {
         case antigravityUsageStatusResult(AntigravityUsageStatusResult)
         case antigravityUsageInstallResult(AntigravityUsageInstallResult)
         case antigravityUsageRemoveResult(AntigravityUsageRemoveResult)
+        case claudeHooksStatusResult(ClaudeHooksStatusResult)
+        case claudeHooksInstallResult(ClaudeHooksInstallResult)
+        case claudeHooksRemoveResult(ClaudeHooksRemoveResult)
         case workspaceCreateResult(WorkspaceCreateResult)
         case workspaceRenameResult(WorkspaceRenameResult)
         case tabRenameResult(TabRenameResult)
@@ -503,6 +521,9 @@ extension HostServiceProtocol {
             case "antigravity_usage.status.result": self = .antigravityUsageStatusResult(try AntigravityUsageStatusResult(from: decoder))
             case "antigravity_usage.install.result": self = .antigravityUsageInstallResult(try AntigravityUsageInstallResult(from: decoder))
             case "antigravity_usage.remove.result": self = .antigravityUsageRemoveResult(try AntigravityUsageRemoveResult(from: decoder))
+            case "claude_hooks.status.result": self = .claudeHooksStatusResult(try ClaudeHooksStatusResult(from: decoder))
+            case "claude_hooks.install.result": self = .claudeHooksInstallResult(try ClaudeHooksInstallResult(from: decoder))
+            case "claude_hooks.remove.result": self = .claudeHooksRemoveResult(try ClaudeHooksRemoveResult(from: decoder))
             case "workspace.create.result": self = .workspaceCreateResult(try WorkspaceCreateResult(from: decoder))
             case "workspace.rename.result": self = .workspaceRenameResult(try WorkspaceRenameResult(from: decoder))
             case "tab.rename.result": self = .tabRenameResult(try TabRenameResult(from: decoder))
@@ -660,6 +681,15 @@ extension HostServiceProtocol {
                 try message.encode(to: encoder)
             case .antigravityUsageRemoveResult(let message):
                 try container.encode("antigravity_usage.remove.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .claudeHooksStatusResult(let message):
+                try container.encode("claude_hooks.status.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .claudeHooksInstallResult(let message):
+                try container.encode("claude_hooks.install.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .claudeHooksRemoveResult(let message):
+                try container.encode("claude_hooks.remove.result", forKey: .type)
                 try message.encode(to: encoder)
             case .workspaceCreateResult(let message):
                 try container.encode("workspace.create.result", forKey: .type)
@@ -4208,6 +4238,132 @@ extension HostServiceProtocol {
             case wrapperActive = "wrapper_active"
             case antigravityFound = "antigravity_found"
             case supported
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// Claude Code hook 的安裝狀態(raychiutw/purrdr.host#128,0.56.0 起)。唯讀，唯讀裝置也可用。安裝紀錄壞了回 host_write_failed。
+    public struct ClaudeHooksStatus: Codable, Sendable, Equatable {
+        public var requestId: String
+
+        public init(requestId: String) {
+            self.requestId = requestId
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// Claude Code hook 的安裝狀態(claude_hooks.install／remove 的結果欄位相同)。
+    public struct ClaudeHooksStatusResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        /// ~/.claude/settings.json 裡有 Purrdr 的 hook 項目(主機服務執行檔的 claude-hook 子命令)。使用者自己刪掉項目後是 false。
+        public var hooksActive: Bool
+        /// Claude Code 的設定資料夾 ~/.claude 存在。
+        public var claudeFound: Bool
+        /// 設定被鎖、不能安裝時的說明(英文，給人看)：組織管理設定的 allowManagedHooksOnly 或 disableAllHooks、使用者設定的 disableAllHooks、settings.json 唯讀。沒被鎖時沒有這欄。
+        public var lockedReason: String?
+
+        public init(requestId: String, hooksActive: Bool, claudeFound: Bool, lockedReason: String? = nil) {
+            self.requestId = requestId
+            self.hooksActive = hooksActive
+            self.claudeFound = claudeFound
+            self.lockedReason = lockedReason
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case hooksActive = "hooks_active"
+            case claudeFound = "claude_found"
+            case lockedReason = "locked_reason"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 安裝 Claude Code hook(raychiutw/purrdr.host#128,0.56.0 起;需要使用者同意,app 先取得同意再送)。只在 ~/.claude/settings.json 的 hooks 加入 Purrdr 自己的項目(PreToolUse、PostToolUse、Stop 各一筆，指令是主機服務執行檔的 claude-hook 子命令，明寫 timeout),使用者的其他設定與 hook 一概不動;已裝好時不重複加。hook 只對 herdr Pane 內的 session 作用，出錯一律放手(結束碼 0、不輸出),Claude 照常運作;它把事件交給主機服務，主機服務立刻把該 session 的對話紀錄收進事件日誌(分批文字，內容以對話紀錄為準，不重複)。安裝前的內容記在 ~/.purrdr/claude-hooks/journal.json(格式同 app 的 HostWriteJournal,只存 installedDigest)。設定被鎖(組織管理設定的 allowManagedHooksOnly 或 disableAllHooks、使用者設定的 disableAllHooks、settings.json 唯讀)時不安裝，回結果帶 locked_reason、hooks_active 為 false。只在讀取之後設定檔沒被改過才寫入(否則回 host_write_failed)。設定檔不是合法 JSON 物件回 claude_settings_not_json;設定資料夾不存在回 claude_not_found。
+    public struct ClaudeHooksInstall: Codable, Sendable, Equatable {
+        public var requestId: String
+
+        public init(requestId: String) {
+            self.requestId = requestId
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 安裝完成(或被鎖而沒安裝)，帶安裝後的狀態(欄位同 claude_hooks.status.result)。
+    public struct ClaudeHooksInstallResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        /// ~/.claude/settings.json 裡有 Purrdr 的 hook 項目(主機服務執行檔的 claude-hook 子命令)。使用者自己刪掉項目後是 false。
+        public var hooksActive: Bool
+        /// Claude Code 的設定資料夾 ~/.claude 存在。
+        public var claudeFound: Bool
+        /// 設定被鎖、不能安裝時的說明(英文，給人看)：組織管理設定的 allowManagedHooksOnly 或 disableAllHooks、使用者設定的 disableAllHooks、settings.json 唯讀。沒被鎖時沒有這欄。
+        public var lockedReason: String?
+
+        public init(requestId: String, hooksActive: Bool, claudeFound: Bool, lockedReason: String? = nil) {
+            self.requestId = requestId
+            self.hooksActive = hooksActive
+            self.claudeFound = claudeFound
+            self.lockedReason = lockedReason
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case hooksActive = "hooks_active"
+            case claudeFound = "claude_found"
+            case lockedReason = "locked_reason"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 還原 Claude Code hook(raychiutw/purrdr.host#128,0.56.0 起;解除安裝主機服務時也會還原，這是主機首頁單獨關閉 hook 的做法)。設定檔仍是安裝寫入的內容 → 換回安裝前的 bytes(原本不存在就刪除);安裝後使用者又改過 → 只撤掉 Purrdr 自己的 hook 項目(使用者的一概保留);最後移除 ~/.purrdr/claude-hooks/。沒有安裝紀錄時什麼都不做。
+    public struct ClaudeHooksRemove: Codable, Sendable, Equatable {
+        public var requestId: String
+
+        public init(requestId: String) {
+            self.requestId = requestId
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 還原完成，帶還原後的狀態(欄位同 claude_hooks.status.result)。
+    public struct ClaudeHooksRemoveResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        /// ~/.claude/settings.json 裡有 Purrdr 的 hook 項目(主機服務執行檔的 claude-hook 子命令)。使用者自己刪掉項目後是 false。
+        public var hooksActive: Bool
+        /// Claude Code 的設定資料夾 ~/.claude 存在。
+        public var claudeFound: Bool
+        /// 設定被鎖、不能安裝時的說明(英文，給人看)：組織管理設定的 allowManagedHooksOnly 或 disableAllHooks、使用者設定的 disableAllHooks、settings.json 唯讀。沒被鎖時沒有這欄。
+        public var lockedReason: String?
+
+        public init(requestId: String, hooksActive: Bool, claudeFound: Bool, lockedReason: String? = nil) {
+            self.requestId = requestId
+            self.hooksActive = hooksActive
+            self.claudeFound = claudeFound
+            self.lockedReason = lockedReason
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case hooksActive = "hooks_active"
+            case claudeFound = "claude_found"
+            case lockedReason = "locked_reason"
         }
     }
 }

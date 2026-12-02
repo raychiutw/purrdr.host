@@ -1,0 +1,339 @@
+//! Claude hook 的安裝與還原(raychiutw/purrdr.host#128、ADR-0020):
+//! - `claude_hooks.install`／`remove`／`status`(協定)只增刪自己的項目，能完整還原;
+//! - 設定被鎖(組織管理設定、`disableAllHooks`、唯讀)就不裝並說明。
+//!
+//! 外部行為只看協定的回應與暫存家目錄裡的檔案(絕不碰真正的 `~/.claude`)。
+
+mod support;
+
+use std::path::PathBuf;
+
+use purrdr_host_service::transcript::TranscriptEnvironment;
+use serde_json::{Value, json};
+use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service_with_transcripts};
+use tempfile::TempDir;
+
+const SETTINGS: &str = ".claude/settings.json";
+const MANAGED_SETTINGS: &str = "managed/managed-settings.json";
+/// 安裝進 Claude 設定的每個 hook 指令都含這段。
+const OWN_MARKER: &str = "purrdr-host-service claude-hook";
+
+struct Harness {
+    _herdr: FakeHerdr,
+    home: TempDir,
+    service: TestHostService,
+}
+
+impl Harness {
+    /// 家目錄已有 `~/.claude/`(裝了 Claude Code)。
+    async fn start() -> Harness {
+        Harness::start_after(|write| write(".claude/.keep", "")).await
+    }
+
+    async fn start_after(prepare: impl FnOnce(&dyn Fn(&str, &str))) -> Harness {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().to_owned();
+        let write = |relative: &str, contents: &str| {
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        };
+        prepare(&write);
+        let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
+        let transcripts = TranscriptEnvironment {
+            home: Some(home.path().to_owned()),
+            claude_managed_settings: Some(home.path().join(MANAGED_SETTINGS)),
+            ..TranscriptEnvironment::default()
+        };
+        let service = start_service_with_transcripts(herdr.socket.clone(), transcripts).await;
+        Harness { _herdr: herdr, home, service }
+    }
+
+    async fn send(&self, message: Value) -> Value {
+        let mut client = TestClient::connect(&self.service).await;
+        client
+            .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.56.0"}))
+            .await;
+        client.request(message).await
+    }
+
+    async fn send_read_only(&self, message: Value) -> Value {
+        let device = self.service.pair_device("借出的 iPad", true);
+        let mut client = TestClient::connect_with_token(&self.service, Some(&device.device_token)).await;
+        client
+            .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.56.0"}))
+            .await;
+        client.request(message).await
+    }
+
+    async fn install(&self) -> Value {
+        self.send(json!({"type": "claude_hooks.install", "request_id": "i1"})).await
+    }
+
+    async fn remove(&self) -> Value {
+        self.send(json!({"type": "claude_hooks.remove", "request_id": "x1"})).await
+    }
+
+    async fn status(&self) -> Value {
+        self.send(json!({"type": "claude_hooks.status", "request_id": "s1"})).await
+    }
+
+    fn path(&self, relative: &str) -> PathBuf {
+        self.home.path().join(relative)
+    }
+
+    fn write(&self, relative: &str, contents: &str) {
+        let path = self.path(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, contents).unwrap();
+    }
+
+    fn read(&self, relative: &str) -> Option<String> {
+        std::fs::read_to_string(self.path(relative)).ok()
+    }
+
+    fn settings(&self) -> Value {
+        serde_json::from_str(&self.read(SETTINGS).expect("settings.json 存在")).unwrap()
+    }
+}
+
+fn state(kind: &str, request_id: &str, hooks_active: bool, claude_found: bool) -> Value {
+    json!({"type": kind, "request_id": request_id, "hooks_active": hooks_active, "claude_found": claude_found})
+}
+
+/// 使用者自己的 hook 群組。
+fn user_group(command: &str) -> Value {
+    json!({"matcher": "Bash", "hooks": [{"type": "command", "command": command}]})
+}
+
+/// 設定裡屬於 Purrdr 的 hook 指令:事件名稱對應(每個事件一個)。
+fn own_commands(settings: &Value) -> Vec<(String, Value)> {
+    let mut found = Vec::new();
+    for (event, groups) in settings["hooks"].as_object().into_iter().flatten() {
+        for group in groups.as_array().unwrap() {
+            for hook in group["hooks"].as_array().unwrap() {
+                if hook["command"].as_str().is_some_and(|command| command.contains(OWN_MARKER)) {
+                    found.push((event.clone(), hook.clone()));
+                }
+            }
+        }
+    }
+    found
+}
+
+#[tokio::test]
+async fn install_adds_only_its_own_entries_and_keeps_everything_else() {
+    let user_settings = json!({"model": "opus", "hooks": {"PreToolUse": [user_group("echo mine")], "Notification": [user_group("notify")]}});
+    let harness = Harness::start().await;
+    harness.write(SETTINGS, &serde_json::to_string_pretty(&user_settings).unwrap());
+
+    let reply = harness.install().await;
+
+    assert_eq!(reply, state("claude_hooks.install.result", "i1", true, true), "{reply}");
+    let settings = harness.settings();
+    assert_eq!(settings["model"], "opus");
+    assert_eq!(settings["hooks"]["Notification"], user_settings["hooks"]["Notification"]);
+    assert_eq!(
+        settings["hooks"]["PreToolUse"][0], user_settings["hooks"]["PreToolUse"][0],
+        "使用者的群組原封不動、排在前面"
+    );
+    let own = own_commands(&settings);
+    let events: Vec<&str> = own.iter().map(|(event, _)| event.as_str()).collect();
+    assert_eq!(events, ["PostToolUse", "PreToolUse", "Stop"], "每個事件各一筆，在使用者的項目之外");
+    for (event, hook) in own {
+        assert_eq!(hook["type"], "command", "{event}");
+        assert!(
+            hook["timeout"].as_u64().is_some_and(|timeout| timeout > 0),
+            "{event} 要明寫 timeout(不寫是 600 秒)"
+        );
+    }
+}
+
+#[tokio::test]
+async fn installing_twice_does_not_duplicate_entries() {
+    let harness = Harness::start().await;
+
+    harness.write(SETTINGS, "{\"theme\":\"dark\"}");
+    harness.install().await;
+    let once = harness.read(SETTINGS).unwrap();
+    let reply = harness.install().await;
+
+    assert_eq!(reply["hooks_active"], true);
+    assert_eq!(harness.read(SETTINGS).unwrap(), once);
+    assert_eq!(own_commands(&harness.settings()).len(), 3);
+    harness.remove().await;
+    assert_eq!(harness.read(SETTINGS).as_deref(), Some("{\"theme\":\"dark\"}"), "裝兩次也還原得回最初的內容");
+}
+
+#[tokio::test]
+async fn hooks_in_an_unexpected_shape_are_left_alone() {
+    let harness = Harness::start().await;
+    harness.write(SETTINGS, "{\"hooks\": [1, 2]}");
+
+    let reply = harness.install().await;
+
+    assert_eq!(reply["code"], "host_write_failed", "{reply}");
+    assert_eq!(harness.read(SETTINGS).as_deref(), Some("{\"hooks\": [1, 2]}"));
+}
+
+#[tokio::test]
+async fn install_creates_settings_when_missing_and_remove_deletes_it_again() {
+    let harness = Harness::start().await;
+
+    harness.install().await;
+    assert_eq!(own_commands(&harness.settings()).len(), 3);
+    let removed = harness.remove().await;
+
+    assert_eq!(removed, state("claude_hooks.remove.result", "x1", false, true), "{removed}");
+    assert!(harness.read(SETTINGS).is_none(), "原本沒有設定檔，還原後也沒有");
+    assert!(harness.path(".claude").is_dir());
+    assert!(!harness.path(".purrdr/claude-hooks").exists());
+}
+
+#[tokio::test]
+async fn remove_restores_the_original_bytes_when_the_file_is_untouched() {
+    // 刻意不是這支程式會寫出的格式(縮排、鍵順序、結尾沒有換行)。
+    let original = "{\n\t\"z\": 1,   \"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"echo mine\"}]}]},\n\"a\": [3,2]}";
+    let harness = Harness::start().await;
+    harness.write(SETTINGS, original);
+
+    harness.install().await;
+    assert_ne!(harness.read(SETTINGS).unwrap(), original);
+    let removed = harness.remove().await;
+
+    assert_eq!(removed["hooks_active"], false, "{removed}");
+    assert_eq!(harness.read(SETTINGS).as_deref(), Some(original));
+    assert!(!harness.path(".purrdr/claude-hooks").exists());
+}
+
+#[tokio::test]
+async fn remove_after_the_user_edited_settings_only_takes_out_its_own_entries() {
+    let harness = Harness::start().await;
+    harness.write(SETTINGS, &json!({"hooks": {"Stop": [user_group("echo mine")]}}).to_string());
+    harness.install().await;
+    let mut edited = harness.settings();
+    edited["theme"] = json!("dark");
+    edited["hooks"]["SessionStart"] = json!([user_group("welcome")]);
+    harness.write(SETTINGS, &edited.to_string());
+
+    let removed = harness.remove().await;
+
+    assert_eq!(removed["hooks_active"], false, "{removed}");
+    assert_eq!(
+        harness.settings(),
+        json!({"theme": "dark", "hooks": {"Stop": [user_group("echo mine")], "SessionStart": [user_group("welcome")]}})
+    );
+}
+
+#[tokio::test]
+async fn remove_without_an_install_journal_changes_nothing() {
+    let user_settings = json!({"hooks": {"Stop": [user_group("echo mine")]}}).to_string();
+    let harness = Harness::start().await;
+    harness.write(SETTINGS, &user_settings);
+
+    let removed = harness.remove().await;
+
+    assert_eq!(removed, state("claude_hooks.remove.result", "x1", false, true));
+    assert_eq!(harness.read(SETTINGS).as_deref(), Some(user_settings.as_str()));
+}
+
+#[tokio::test]
+async fn status_follows_the_settings_even_when_the_user_removed_the_entries() {
+    let harness = Harness::start().await;
+    assert_eq!(harness.status().await, state("claude_hooks.status.result", "s1", false, true));
+
+    harness.install().await;
+    assert_eq!(harness.status().await, state("claude_hooks.status.result", "s1", true, true));
+    harness.write(SETTINGS, "{}");
+
+    assert_eq!(harness.status().await, state("claude_hooks.status.result", "s1", false, true));
+}
+
+#[tokio::test]
+async fn managed_settings_that_allow_only_managed_hooks_block_the_install_with_a_reason() {
+    let harness = Harness::start().await;
+    harness.write(MANAGED_SETTINGS, &json!({"allowManagedHooksOnly": true}).to_string());
+    harness.write(SETTINGS, "{\"model\": \"opus\"}");
+
+    let reply = harness.install().await;
+    let status = harness.status().await;
+
+    assert_eq!(reply["type"], "claude_hooks.install.result", "{reply}");
+    assert_eq!(reply["hooks_active"], false);
+    assert!(
+        reply["locked_reason"].as_str().is_some_and(|reason| reason.contains("allowManagedHooksOnly")),
+        "{reply}"
+    );
+    assert_eq!(status["locked_reason"], reply["locked_reason"]);
+    assert_eq!(harness.read(SETTINGS).as_deref(), Some("{\"model\": \"opus\"}"));
+    assert!(!harness.path(".purrdr/claude-hooks").exists());
+}
+
+#[tokio::test]
+async fn disabled_hooks_in_managed_or_user_settings_block_the_install() {
+    let by_policy = Harness::start().await;
+    by_policy.write(MANAGED_SETTINGS, &json!({"disableAllHooks": true}).to_string());
+    let by_user = Harness::start().await;
+    by_user.write(SETTINGS, &json!({"disableAllHooks": true}).to_string());
+
+    let policy_reply = by_policy.install().await;
+    let user_reply = by_user.install().await;
+
+    for reply in [&policy_reply, &user_reply] {
+        assert_eq!(reply["hooks_active"], false, "{reply}");
+        assert!(
+            reply["locked_reason"].as_str().is_some_and(|reason| reason.contains("disableAllHooks")),
+            "{reply}"
+        );
+    }
+    assert!(by_policy.read(SETTINGS).is_none());
+    assert_eq!(by_user.read(SETTINGS).unwrap(), json!({"disableAllHooks": true}).to_string());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_read_only_settings_file_blocks_the_install_with_a_reason() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let harness = Harness::start().await;
+    harness.write(SETTINGS, "{}");
+    let mut permissions = std::fs::metadata(harness.path(SETTINGS)).unwrap().permissions();
+    permissions.set_mode(0o444);
+    std::fs::set_permissions(harness.path(SETTINGS), permissions).unwrap();
+
+    let reply = harness.install().await;
+
+    assert_eq!(reply["hooks_active"], false, "{reply}");
+    assert!(reply["locked_reason"].as_str().is_some_and(|reason| reason.contains("read-only")), "{reply}");
+    assert_eq!(harness.read(SETTINGS).as_deref(), Some("{}"));
+}
+
+#[tokio::test]
+async fn install_refuses_broken_or_missing_claude_settings_without_touching_files() {
+    let missing = Harness::start_after(|_| {}).await;
+    let broken = Harness::start().await;
+    broken.write(SETTINGS, "{not json");
+
+    let missing_reply = missing.install().await;
+    let broken_reply = broken.install().await;
+
+    assert_eq!(missing_reply["code"], "claude_not_found", "{missing_reply}");
+    assert_eq!(broken_reply["code"], "claude_settings_not_json", "{broken_reply}");
+    assert!(!missing.path(".claude").exists());
+    assert_eq!(broken.read(SETTINGS).as_deref(), Some("{not json"));
+    assert!(!broken.path(".purrdr/claude-hooks").exists());
+}
+
+#[tokio::test]
+async fn read_only_device_cannot_install_or_remove_but_can_read() {
+    let harness = Harness::start().await;
+
+    let install = harness.send_read_only(json!({"type": "claude_hooks.install", "request_id": "i2"})).await;
+    let remove = harness.send_read_only(json!({"type": "claude_hooks.remove", "request_id": "x2"})).await;
+    let status = harness.send_read_only(json!({"type": "claude_hooks.status", "request_id": "s2"})).await;
+
+    assert_eq!(install["code"], "read_only_device", "{install}");
+    assert_eq!(remove["code"], "read_only_device", "{remove}");
+    assert_eq!(status, state("claude_hooks.status.result", "s2", false, true));
+    assert!(harness.read(SETTINGS).is_none());
+}
