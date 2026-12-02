@@ -227,6 +227,18 @@ async fn a_finished_codex_round_queries_usage_and_notifies_without_any_app() {
         [json!("codex"), json!("codex")],
         "{sent:?}"
     );
+
+    // 5 分鐘內再做完幾輪:共用 app 的限制，不再起 codex。
+    for _ in 0..2 {
+        for status in ["working", "idle"] {
+            herdr.push_event(
+                json!({"event": "pane.agent_status_changed", "data": {"agent": "codex", "agent_status": status, "pane_id": "w1:pB", "workspace_id": "w1"}}),
+            );
+        }
+    }
+    backend.bodies_after_settling();
+    let launches = std::fs::read_to_string(fake.path().join("launches")).unwrap_or_default().lines().count();
+    assert_eq!(launches, 1);
 }
 
 // MARK: - 測試
