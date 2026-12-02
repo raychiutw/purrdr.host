@@ -14,7 +14,7 @@ use std::time::SystemTime;
 use purrdr_host_service::herdr_socket::{Platform, SocketEnvironment};
 use purrdr_host_service::install::{self, InstallCommand};
 use purrdr_host_service::management;
-use purrdr_host_service::{antigravity_hook, antigravity_statusline, host_bridge, ssh_pairing};
+use purrdr_host_service::{antigravity_statusline, host_bridge, ssh_pairing};
 
 /// 可用指令(用別名 `purrdr` 的寫法)。
 const HELP: &str = "\
@@ -37,7 +37,6 @@ Used by the Purrdr app over SSH (not typed by hand):
 
 Used by Antigravity (set up from the Purrdr app):
   purrdr-host-service antigravity-statusline                       save plan usage, then run your own status line
-  purrdr-host-service antigravity-hook                             note Antigravity tool events (never blocks a tool)
 
 pair, devices, revoke and bypass-permissions also take --state-dir <dir> (default ~/.purrdr/host-service).
 
@@ -63,7 +62,6 @@ const BLOCKING_TASK_GRACE: std::time::Duration = std::time::Duration::from_secs(
 enum Subcommand {
     Bridge,
     AntigravityStatusline,
-    AntigravityHook,
     SshPair,
     Help,
     /// 只打別名 `purrdr`:人在問怎麼用。
@@ -79,7 +77,6 @@ impl Subcommand {
         match arguments {
             [command, ..] if command == "bridge" => Subcommand::Bridge,
             [command, ..] if command == "antigravity-statusline" => Subcommand::AntigravityStatusline,
-            [command, ..] if command == "antigravity-hook" => Subcommand::AntigravityHook,
             [command, ..] if command == "ssh-pair" => Subcommand::SshPair,
             [command] if matches!(command.as_str(), "help" | "--help" | "-h") => Subcommand::Help,
             // 自動啟動以完整名稱不帶參數啟動服務。
@@ -98,7 +95,6 @@ fn main() -> ExitCode {
     match Subcommand::parse(&arguments, invoked_as_command_alias()) {
         Subcommand::Bridge => host_bridge::run(rest, Platform::current(), &SocketEnvironment::from_process()),
         Subcommand::AntigravityStatusline => antigravity_statusline::run_from_process(),
-        Subcommand::AntigravityHook => antigravity_hook::run_from_process(),
         Subcommand::SshPair => ssh_pairing::run(rest, Platform::current(), &SocketEnvironment::from_process()),
         Subcommand::Help => {
             print!("{HELP}");

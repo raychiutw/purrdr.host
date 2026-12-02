@@ -1320,10 +1320,6 @@ impl<S: HostSystem> Installer<S> {
         if let Err(failure) = crate::antigravity_usage::AntigravityUsage::new(Some(self.environment.home.clone())).restore() {
             warnings.push(format!("the Antigravity status line was not restored: {failure:?}"));
         }
-        // hook 指令指向即將刪除的執行檔，一併移除(raychiutw/purrdr.host#130)。
-        if let Err(failure) = crate::antigravity_hook::AntigravityHook::new(Some(self.environment.home.clone())).restore() {
-            warnings.push(format!("the Antigravity hook was not removed: {failure:?}"));
-        }
         self.remove_files(&layout, &record)?;
         Ok(Uninstalled { warnings })
     }

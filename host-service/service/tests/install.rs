@@ -837,26 +837,3 @@ fn uninstall_restores_the_antigravity_status_line_that_points_at_the_installed_e
     assert_eq!(std::fs::read_to_string(&settings).unwrap(), original);
     assert!(!host.home.0.join(".purrdr/antigravity-usage").exists());
 }
-
-#[cfg(unix)]
-#[test]
-fn uninstall_removes_the_antigravity_hook_but_keeps_the_users_own_hooks() {
-    let host = TestHost::new(InstallPlatform::Linux);
-    let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
-    installer.install(&host.options(PORT), |_| true).unwrap();
-    std::fs::create_dir_all(host.home.0.join(".gemini")).unwrap();
-    let users = serde_json::json!({"mine": {"Stop": []}});
-    let hooks = host.home.0.join(".gemini/config/hooks.json");
-    std::fs::create_dir_all(hooks.parent().unwrap()).unwrap();
-    std::fs::write(&hooks, users.to_string()).unwrap();
-    purrdr_host_service::antigravity_hook::AntigravityHook::new(Some(host.home.0.clone()))
-        .install()
-        .unwrap();
-
-    let uninstalled = installer.uninstall().unwrap();
-
-    assert!(uninstalled.warnings.is_empty(), "{:?}", uninstalled.warnings);
-    let remaining: serde_json::Value = serde_json::from_slice(&std::fs::read(&hooks).unwrap()).unwrap();
-    assert_eq!(remaining, users);
-    assert!(!host.home.0.join(".purrdr/antigravity-hook").exists());
-}
