@@ -6,6 +6,7 @@
 
 - 對話：停止 Agent 後的「[Request interrupted by user]」不再顯示成你打的字，改成「已中斷」系統註記;Claude 的 `No response requested.` 不再顯示，API 錯誤（例如用量上限）改成系統註記而不是 Agent 的回覆。
 - 推播帶到期時間：主機送出的每則推播都會註明有效期限(狀態通知 10 分鐘、用量與更新通知 1 小時)，後台補送太晚時不再送出過期的通知。連到還不認得這個欄位的舊後台時，自動改用舊格式，推播照常送達。
+- 用量通知改為順帶發出：不再定時查詢，改在 Agent 做完一輪時查一次用量（Claude、Codex 同一來源 5 分鐘最多一次；Antigravity 讀 status line 存下的用量），app 查用量時也一樣。跨過 80%、95% 才通知，app 沒開也會通知；數字回跳再上來不重送，Antigravity 各模型群組與週期各算一則，沒有重置時間不送。連到還不認得 Antigravity 的舊後台時，只略過 Antigravity，其他通知照常。
 
 ## 0.19.0
 

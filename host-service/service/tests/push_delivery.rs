@@ -26,6 +26,7 @@ fn pair(home: &Path, device: &str, endpoint: &str, key: &str) {
 fn usage_reading() -> Vec<Reading> {
     vec![Reading {
         agent: UsageAgent::Claude,
+        group: None,
         kind: PlanUsagePeriodKind::FiveHour,
         used_percentage: 81.0,
         resets_at: Some(1_000),

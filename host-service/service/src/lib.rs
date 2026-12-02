@@ -190,8 +190,6 @@ pub struct RunningHostService {
     observer: Option<tokio::task::JoinHandle<()>>,
     /// 主機心跳的常駐 task。
     host_heartbeat: Option<tokio::task::JoinHandle<()>>,
-    /// 方案用量推播的常駐 task(raychiutw/purrdr.host#98)。
-    usage_push: Option<tokio::task::JoinHandle<()>>,
     /// 定期套用事件日誌保存期限的 task(raychiutw/purrdr.host#138)。
     journal_maintenance: Option<tokio::task::JoinHandle<()>>,
     /// 直接送推播的 lease;停止時收回，外掛才會立刻接回。
@@ -238,9 +236,6 @@ impl Drop for RunningHostService {
         if let Some(host_heartbeat) = &self.host_heartbeat {
             host_heartbeat.abort();
         }
-        if let Some(usage_push) = &self.usage_push {
-            usage_push.abort();
-        }
         if let Some(journal_maintenance) = &self.journal_maintenance {
             journal_maintenance.abort();
         }
@@ -286,16 +281,19 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
             host_heartbeat::system_sleep_signals(),
         ))
     });
+    let plan_usage = plan_usage::PlanUsage::new(config.claude_cli, config.codex_cli.clone(), config.transcripts.home.clone());
     let observer = config.observer.map(|options| {
         let observer = agent_observer::AgentObserver::load(&config.state_directory);
-        let task = agent_observer::spawn(agent_state.clone(), observer.clone(), options, config.transcripts.home.clone(), direct);
+        let task = agent_observer::spawn(
+            agent_state.clone(),
+            observer.clone(),
+            options,
+            config.transcripts.home.clone(),
+            direct,
+            plan_usage.clone(),
+        );
         (observer, task)
     });
-    // 方案用量推播(raychiutw/purrdr.host#98):跟觀察者一起開關(測試關掉觀察者時不讀真的用量)，需要家目錄。
-    let usage_push = config
-        .observer
-        .and(config.transcripts.home.clone())
-        .map(|home| usage_push::spawn(home, config.codex_cli.clone(), usage_push::UsagePushOptions::default()));
     // 方案用量改走 API(raychiutw/purrdr.host#141):舊的 status line 包裝在啟動時還原，使用者改過的不動。
     if let Some(home) = config.transcripts.home.clone()
         && let Err(failure) = claude_usage::ClaudeUsage::new(Some(home)).restore().await
@@ -308,7 +306,6 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     {
         log.record(&format!("the old Antigravity status line wrapper was not taken over: {failure:?}"));
     }
-    let plan_usage = plan_usage::PlanUsage::new(config.claude_cli, config.codex_cli.clone(), config.transcripts.home.clone());
     let host_id = host_id::load_or_create(&config.state_directory)
         .inspect_err(|error| log.record(&format!("host ID was not saved: {error}")))
         .ok();
@@ -353,7 +350,6 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         accept_loop,
         upload_cleanup,
         observer: observer.map(|(_, task)| task),
-        usage_push,
         journal_maintenance,
         lease,
         plugin_updater,

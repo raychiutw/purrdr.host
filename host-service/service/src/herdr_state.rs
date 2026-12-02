@@ -102,12 +102,12 @@ impl HerdrState {
                         event = herdr_events.recv() => {
                             let Some(event) = event else { break };
                             // 訂閱裡除了 Agent 狀態只有 pane 新增／關閉;不比對事件名稱(herdr 有 `pane.x` 與 `pane_x` 兩種寫法)。
-                            let Some((pane_id, status)) = status_change(&event) else {
+                            let Some((pane_id, status, agent)) = status_change(&event) else {
                                 panes_changed = true;
                                 continue;
                             };
                             let previous = statuses.insert(pane_id.clone(), status.clone());
-                            if events.send(StateEvent::Changed { pane_id, previous, status }).is_err() {
+                            if events.send(StateEvent::Changed { pane_id, previous, status, agent }).is_err() {
                                 return;
                             }
                         }
@@ -173,6 +173,8 @@ pub(crate) enum StateEvent {
         pane_id: String,
         previous: Option<String>,
         status: String,
+        /// 事件帶的 herdr agent 名稱(如 `claude`);沒帶時 None。
+        agent: Option<String>,
     },
     /// herdr 結束訂閱或訂閱不上，退避後重連。
     Lost,
@@ -233,10 +235,14 @@ fn snapshot_panes(snapshot: &Value) -> BTreeSet<String> {
         .collect()
 }
 
-fn status_change(event: &Value) -> Option<(String, String)> {
+fn status_change(event: &Value) -> Option<(String, String, Option<String>)> {
     if event["event"] != "pane.agent_status_changed" {
         return None;
     }
     let data = &event["data"];
-    Some((data["pane_id"].as_str()?.to_owned(), data["agent_status"].as_str()?.to_owned()))
+    Some((
+        data["pane_id"].as_str()?.to_owned(),
+        data["agent_status"].as_str()?.to_owned(),
+        data["agent"].as_str().map(str::to_owned),
+    ))
 }

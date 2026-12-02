@@ -20,6 +20,7 @@ pub struct FakePushBackend {
     stopped: Arc<AtomicBool>,
     legacy: Arc<AtomicBool>,
     rejected: Received,
+    rejected_agents: Arc<Mutex<Vec<String>>>,
 }
 
 impl FakePushBackend {
@@ -31,11 +32,13 @@ impl FakePushBackend {
         let stopped = Arc::new(AtomicBool::new(false));
         let legacy = Arc::new(AtomicBool::new(false));
         let rejected: Received = Arc::default();
+        let rejected_agents: Arc<Mutex<Vec<String>>> = Arc::default();
         let thread_context = Context {
             received: received.clone(),
             status_by_key: status_by_key.clone(),
             legacy: legacy.clone(),
             rejected: rejected.clone(),
+            rejected_agents: rejected_agents.clone(),
         };
         let thread_stopped = stopped.clone();
         std::thread::spawn(move || {
@@ -55,12 +58,18 @@ impl FakePushBackend {
             stopped,
             legacy,
             rejected,
+            rejected_agents,
         }
     }
 
     /// 模擬舊後台:不認得 `expiresAt`(未知欄位)，帶它的請求回 400 `invalid_request`，不算收到。
     pub fn reject_expires_at(&self) {
         self.legacy.store(true, Ordering::SeqCst);
+    }
+
+    /// 模擬舊後台:不認得這個 Agent 代號(例如 `agy`),帶它的請求回 400 `invalid_request`，不算收到。
+    pub fn reject_agent(&self, agent: &str) {
+        self.rejected_agents.lock().unwrap().push(agent.to_owned());
     }
 
     /// 被舊後台模式擋下(400)的請求本文。
@@ -124,6 +133,7 @@ struct Context {
     status_by_key: StatusByKey,
     legacy: Arc<AtomicBool>,
     rejected: Received,
+    rejected_agents: Arc<Mutex<Vec<String>>>,
 }
 
 fn respond(mut stream: TcpStream, context: &Context) {
@@ -160,7 +170,10 @@ fn respond(mut stream: TcpStream, context: &Context) {
         let _ = stream.write_all(response_body.as_bytes());
         return;
     }
-    if context.legacy.load(Ordering::SeqCst) && json.get("expiresAt").is_some() {
+    let unknown_agent = json["agent"]
+        .as_str()
+        .is_some_and(|agent| context.rejected_agents.lock().unwrap().iter().any(|rejected| rejected == agent));
+    if unknown_agent || context.legacy.load(Ordering::SeqCst) && json.get("expiresAt").is_some() {
         let response_body = r#"{"error":{"code":"invalid_request","message":"Unknown field: expiresAt."}}"#;
         let head = format!(
             "HTTP/1.1 400 X
@@ -201,4 +214,37 @@ Connection: close
     );
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(response_body.as_bytes());
+}
+
+/// 在 `home` 寫一組推播配對(`~/.purrdr/push-<device>/pairing`)。
+pub fn pair_home(home: &std::path::Path, device: &str, endpoint: &str, key: &str) {
+    let directory = home.join(".purrdr").join(format!("push-{device}"));
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(
+        directory.join("pairing"),
+        format!(
+            "purrdr-push 1
+endpoint={endpoint}
+key={key}
+"
+        ),
+    )
+    .unwrap();
+}
+
+impl FakePushBackend {
+    /// 等到至少收到 `count` 則(最多 5 秒);回目前收到的本文(不含 `expiresAt`)。
+    pub fn wait_for_bodies(&self, count: usize) -> Vec<Value> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while self.bodies().len() < count && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        self.bodies()
+    }
+
+    /// 給還在送的推播一點時間落地之後，回收到的本文(用來斷言「沒有再送」)。
+    pub fn bodies_after_settling(&self) -> Vec<Value> {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        self.bodies()
+    }
 }

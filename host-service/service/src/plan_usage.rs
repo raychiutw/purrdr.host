@@ -6,10 +6,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::agent_kind::AgentKind;
+use crate::antigravity_usage::AntigravityUsage;
 use crate::claude_cli::{self, ClaudeCli};
 use crate::codex_usage::{self, CodexCli};
 use crate::connection::error;
 use crate::protocol::{ErrorCode, PlanUsagePeriod, ServerMessage, UsageClaudeResult, UsageCodexResult};
+use crate::update_push::pairings;
+use crate::usage_push::{Reading, UsageAgent, UsageNotifications, readings_from};
 
 /// 同一來源兩次自動查詢的最短間隔(不論上次成敗)。
 const MINIMUM_INTERVAL: Duration = Duration::from_secs(5 * 60);
@@ -138,6 +142,7 @@ pub(crate) struct PlanUsage {
     home: Option<PathBuf>,
     claude: Arc<UsageSource>,
     codex: Arc<UsageSource>,
+    notifications: UsageNotifications,
 }
 
 impl PlanUsage {
@@ -145,6 +150,7 @@ impl PlanUsage {
         PlanUsage {
             claude_cli,
             codex_cli,
+            notifications: UsageNotifications::new(home.clone()),
             home,
             claude: Arc::default(),
             codex: Arc::default(),
@@ -152,11 +158,62 @@ impl PlanUsage {
     }
 
     pub async fn claude(&self, refresh: bool) -> Result<ServedUsage, UsageFailure> {
-        self.claude.query(refresh, || claude_cli::read(&self.claude_cli, self.home.as_deref())).await
+        self.claude
+            .query(refresh, || async {
+                let reading = claude_cli::read(&self.claude_cli, self.home.as_deref()).await;
+                self.notify_after_query(UsageAgent::Claude, &reading);
+                reading
+            })
+            .await
     }
 
     pub async fn codex(&self, refresh: bool) -> Result<ServedUsage, UsageFailure> {
-        self.codex.query(refresh, || codex_usage::read(&self.codex_cli)).await
+        self.codex
+            .query(refresh, || async {
+                let reading = codex_usage::read(&self.codex_cli).await;
+                self.notify_after_query(UsageAgent::Codex, &reading);
+                reading
+            })
+            .await
+    }
+
+    /// 真的查完一輪(成功)才順帶發用量通知(#145):快取回答與失敗都不發。
+    fn notify_after_query<Failure>(&self, agent: UsageAgent, reading: &Result<UsageSnapshot, Failure>) {
+        if let Ok(snapshot) = reading {
+            self.notifications.send(readings_from(agent, &snapshot.periods));
+        }
+    }
+
+    /// Agent 做完一輪(ADR-0023):沒有推播配對就不查;Claude／Codex 走 app 同一條查詢(5 分鐘限制、同時只查一個),
+    /// Antigravity 讀 status line 存下的用量檔,查到就順帶通知。其他 Agent 沒有用量。
+    pub async fn after_round(&self, agent: AgentKind) {
+        let Some(home) = self.home.clone() else { return };
+        let paired = tokio::task::spawn_blocking(move || !pairings(&home.join(".purrdr")).is_empty())
+            .await
+            .unwrap_or(false);
+        if !paired {
+            return;
+        }
+        match agent {
+            AgentKind::Claude => {
+                let _ = self.claude(false).await;
+            }
+            AgentKind::Codex => {
+                let _ = self.codex(false).await;
+            }
+            AgentKind::Antigravity => {
+                let antigravity = AntigravityUsage::new(self.home.clone());
+                if let Ok(readings) = tokio::task::spawn_blocking(move || antigravity.notification_readings()).await {
+                    self.notify_antigravity(readings);
+                }
+            }
+            AgentKind::Grok | AgentKind::Pi | AgentKind::Omp => {}
+        }
+    }
+
+    /// 主機服務讀到 Antigravity 的用量檔時順帶發用量通知(#145)。
+    pub fn notify_antigravity(&self, readings: Vec<Reading>) {
+        self.notifications.send(readings);
     }
 }
 
