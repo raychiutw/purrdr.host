@@ -104,10 +104,6 @@ extension HostServiceProtocol {
         case queueAdd(QueueAdd)
         case queueRemove(QueueRemove)
         case queueReorder(QueueReorder)
-        case journalRead(JournalRead)
-        case journalStatus(JournalStatus)
-        case journalSetRetention(JournalSetRetention)
-        case journalClear(JournalClear)
 
         private enum TypeKey: String, CodingKey {
             case type
@@ -200,10 +196,6 @@ extension HostServiceProtocol {
             case "queue.add": self = .queueAdd(try QueueAdd(from: decoder))
             case "queue.remove": self = .queueRemove(try QueueRemove(from: decoder))
             case "queue.reorder": self = .queueReorder(try QueueReorder(from: decoder))
-            case "journal.read": self = .journalRead(try JournalRead(from: decoder))
-            case "journal.status": self = .journalStatus(try JournalStatus(from: decoder))
-            case "journal.set_retention": self = .journalSetRetention(try JournalSetRetention(from: decoder))
-            case "journal.clear": self = .journalClear(try JournalClear(from: decoder))
             default:
                 throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown message type \(type)")
             }
@@ -461,25 +453,13 @@ extension HostServiceProtocol {
             case .queueReorder(let message):
                 try container.encode("queue.reorder", forKey: .type)
                 try message.encode(to: encoder)
-            case .journalRead(let message):
-                try container.encode("journal.read", forKey: .type)
-                try message.encode(to: encoder)
-            case .journalStatus(let message):
-                try container.encode("journal.status", forKey: .type)
-                try message.encode(to: encoder)
-            case .journalSetRetention(let message):
-                try container.encode("journal.set_retention", forKey: .type)
-                try message.encode(to: encoder)
-            case .journalClear(let message):
-                try container.encode("journal.clear", forKey: .type)
-                try message.encode(to: encoder)
             }
         }
 
         /// 寫入類訊息(schema 的 `x-write`);唯讀裝置送出時被拒絕。
         public var isWrite: Bool {
             switch self {
-            case .paneSendKeys, .paneSendText, .agentPrompt, .paneTerminalInput, .paneTerminalResize, .paneTerminalScroll, .pushInstall, .pushRemove, .pushUpdateMuted, .pushTest, .claudeUsageInstall, .claudeUsageRemove, .antigravityUsageInstall, .antigravityUsageRemove, .claudeHooksInstall, .claudeHooksRemove, .themeReferenceInstall, .themeReferenceRemove, .codexLauncherInstall, .codexLauncherRemove, .permissionAnswer, .questionAnswer, .workspaceCreate, .workspaceRename, .tabRename, .tabCreate, .tabClose, .workspaceClose, .worktreeCreate, .agentStart, .fileUploadStart, .fileUploadChunk, .devicesRevoke, .hostServiceUpdate, .hostServiceSetAutoUpdate, .queueAdd, .queueRemove, .queueReorder, .journalSetRetention, .journalClear: return true
+            case .paneSendKeys, .paneSendText, .agentPrompt, .paneTerminalInput, .paneTerminalResize, .paneTerminalScroll, .pushInstall, .pushRemove, .pushUpdateMuted, .pushTest, .claudeUsageInstall, .claudeUsageRemove, .antigravityUsageInstall, .antigravityUsageRemove, .claudeHooksInstall, .claudeHooksRemove, .themeReferenceInstall, .themeReferenceRemove, .codexLauncherInstall, .codexLauncherRemove, .permissionAnswer, .questionAnswer, .workspaceCreate, .workspaceRename, .tabRename, .tabCreate, .tabClose, .workspaceClose, .worktreeCreate, .agentStart, .fileUploadStart, .fileUploadChunk, .devicesRevoke, .hostServiceUpdate, .hostServiceSetAutoUpdate, .queueAdd, .queueRemove, .queueReorder: return true
             default: return false
             }
         }
@@ -579,10 +559,6 @@ extension HostServiceProtocol {
         case queueRemoveResult(QueueRemoveResult)
         case queueReorderResult(QueueReorderResult)
         case queueChanged(QueueChanged)
-        case journalReadResult(JournalReadResult)
-        case journalStatusResult(JournalStatusResult)
-        case journalSetRetentionResult(JournalSetRetentionResult)
-        case journalClearResult(JournalClearResult)
 
         private enum TypeKey: String, CodingKey {
             case type
@@ -682,10 +658,6 @@ extension HostServiceProtocol {
             case "queue.remove.result": self = .queueRemoveResult(try QueueRemoveResult(from: decoder))
             case "queue.reorder.result": self = .queueReorderResult(try QueueReorderResult(from: decoder))
             case "queue.changed": self = .queueChanged(try QueueChanged(from: decoder))
-            case "journal.read.result": self = .journalReadResult(try JournalReadResult(from: decoder))
-            case "journal.status.result": self = .journalStatusResult(try JournalStatusResult(from: decoder))
-            case "journal.set_retention.result": self = .journalSetRetentionResult(try JournalSetRetentionResult(from: decoder))
-            case "journal.clear.result": self = .journalClearResult(try JournalClearResult(from: decoder))
             default:
                 throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown message type \(type)")
             }
@@ -964,18 +936,6 @@ extension HostServiceProtocol {
             case .queueChanged(let message):
                 try container.encode("queue.changed", forKey: .type)
                 try message.encode(to: encoder)
-            case .journalReadResult(let message):
-                try container.encode("journal.read.result", forKey: .type)
-                try message.encode(to: encoder)
-            case .journalStatusResult(let message):
-                try container.encode("journal.status.result", forKey: .type)
-                try message.encode(to: encoder)
-            case .journalSetRetentionResult(let message):
-                try container.encode("journal.set_retention.result", forKey: .type)
-                try message.encode(to: encoder)
-            case .journalClearResult(let message):
-                try container.encode("journal.clear.result", forKey: .type)
-                try message.encode(to: encoder)
             }
         }
     }
@@ -1017,12 +977,10 @@ extension HostServiceProtocol {
         public var homeDirectory: String?
         /// 主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。
         public var hostId: String?
-        /// 日誌 ID(0.56.0 起,raychiutw/purrdr.host#123):這台主機事件日誌的識別碼，日誌清空或重建就換新，序號只在同一個日誌 ID 之內有意義。日誌關閉或存不了時省略。
-        public var journalId: String?
-        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不讀不寫事件日誌)、目前有 codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)。舊版主機沒有這個欄位，等於沒有任何功能。
+        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、目前有 codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)。舊版主機沒有這個欄位，等於沒有任何功能。
         public var features: [String]?
 
-        public init(requestId: String, protocolVersion: Int, hostServiceVersion: String, herdr: HerdrServer, readOnly: Bool, homeDirectory: String? = nil, hostId: String? = nil, journalId: String? = nil, features: [String]? = nil) {
+        public init(requestId: String, protocolVersion: Int, hostServiceVersion: String, herdr: HerdrServer, readOnly: Bool, homeDirectory: String? = nil, hostId: String? = nil, features: [String]? = nil) {
             self.requestId = requestId
             self.protocolVersion = protocolVersion
             self.hostServiceVersion = hostServiceVersion
@@ -1030,7 +988,6 @@ extension HostServiceProtocol {
             self.readOnly = readOnly
             self.homeDirectory = homeDirectory
             self.hostId = hostId
-            self.journalId = journalId
             self.features = features
         }
 
@@ -1042,7 +999,6 @@ extension HostServiceProtocol {
             case readOnly = "read_only"
             case homeDirectory = "home_directory"
             case hostId = "host_id"
-            case journalId = "journal_id"
             case features
         }
     }
@@ -5076,7 +5032,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 安裝 Claude Code hook(raychiutw/purrdr.host#128,0.56.0 起;需要使用者同意,app 先取得同意再送)。只在 ~/.claude/settings.json 的 hooks 加入 Purrdr 自己的項目(PreToolUse、PostToolUse、Stop 各一筆，指令是主機服務執行檔的 claude-hook 子命令，明寫 timeout),使用者的其他設定與 hook 一概不動;已裝好時不重複加。hook 只對 herdr Pane 內的 session 作用，出錯一律放手(結束碼 0、不輸出),Claude 照常運作;它把事件交給主機服務，主機服務立刻把該 session 的對話紀錄收進事件日誌(分批文字，內容以對話紀錄為準，不重複)。安裝前的內容記在 ~/.purrdr/claude-hooks/journal.json(格式同 app 的 HostWriteJournal,只存 installedDigest)。設定被鎖(組織管理設定的 allowManagedHooksOnly 或 disableAllHooks、使用者設定的 disableAllHooks、settings.json 唯讀)時不安裝，回結果帶 locked_reason、hooks_active 為 false。只在讀取之後設定檔沒被改過才寫入(否則回 host_write_failed)。設定檔不是合法 JSON 物件回 claude_settings_not_json;設定資料夾不存在回 claude_not_found。
+    /// 安裝 Claude Code hook(raychiutw/purrdr.host#128,0.56.0 起;需要使用者同意,app 先取得同意再送)。只在 ~/.claude/settings.json 的 hooks 加入 Purrdr 自己的項目(PreToolUse、PostToolUse、Stop 各一筆，指令是主機服務執行檔的 claude-hook 子命令，明寫 timeout),使用者的其他設定與 hook 一概不動;已裝好時不重複加。hook 只對 herdr Pane 內的 session 作用，出錯一律放手(結束碼 0、不輸出),Claude 照常運作;它把事件交給主機服務，主機服務用來即時更新權限請求的狀態，不讀取對話紀錄。安裝前的內容記在 ~/.purrdr/claude-hooks/journal.json(格式同 app 的 HostWriteJournal,只存 installedDigest)。設定被鎖(組織管理設定的 allowManagedHooksOnly 或 disableAllHooks、使用者設定的 disableAllHooks、settings.json 唯讀)時不安裝，回結果帶 locked_reason、hooks_active 為 false。只在讀取之後設定檔沒被改過才寫入(否則回 host_write_failed)。設定檔不是合法 JSON 物件回 claude_settings_not_json;設定資料夾不存在回 claude_not_found。
     public struct ClaudeHooksInstall: Codable, Sendable, Equatable {
         public var requestId: String
 
@@ -6435,273 +6391,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 讀一段對話的事件日誌(0.56.0 起,raychiutw/purrdr.host#123、ADR-0019):主機服務先把對話紀錄新增的內容收進日誌，再回傳 position 之後的事件。path 必須是這條連線定位過的(同 transcript.window)。沒帶 position 時從頭讀。
-    public struct JournalRead: Codable, Sendable, Equatable {
-        public var requestId: String
-        public var path: String
-        public var position: JournalPosition?
-        /// 最多回幾筆事件，預設 500;還有更多時 more 是 true,app 帶最後一筆的序號接著讀。
-        public var limit: Int?
-
-        public init(requestId: String, path: String, position: JournalPosition? = nil, limit: Int? = nil) {
-            self.requestId = requestId
-            self.path = path
-            self.position = position
-            self.limit = limit
-        }
-
-        private enum CodingKeys: String, CodingKey {
-            case requestId = "request_id"
-            case path
-            case position
-            case limit
-        }
-    }
-}
-
-extension HostServiceProtocol {
-    /// app 對話副本的位置：上次收到的主機 ID、日誌 ID 與最後一筆序號。任一對不上(或序號比日誌還新)時，主機服務回 reset true 並從頭給。
-    public struct JournalPosition: Codable, Sendable, Equatable {
-        public var hostId: String
-        public var journalId: String
-        public var seq: Int
-
-        public init(hostId: String, journalId: String, seq: Int) {
-            self.hostId = hostId
-            self.journalId = journalId
-            self.seq = seq
-        }
-
-        private enum CodingKeys: String, CodingKey {
-            case hostId = "host_id"
-            case journalId = "journal_id"
-            case seq
-        }
-    }
-}
-
-extension HostServiceProtocol {
-    /// 事件日誌的一段。reset 是 true 時 app 要丟掉這段對話的副本，以這次回傳的事件重建(通常從序號 1 起;對話曾因保存期限或容量上限被刪掉時，從刪掉後的第一筆起)。
-    public struct JournalReadResult: Codable, Sendable, Equatable {
-        public var requestId: String
-        /// 同 welcome 的 host_id;存不了時省略。
-        public var hostId: String?
-        public var journalId: String
-        public var reset: Bool
-        public var events: [JournalEvent]
-        /// 這段對話日誌目前最後一筆的序號(0 表示還沒有事件)。
-        public var lastSeq: Int
-        /// 超過 limit,後面還有事件。
-        public var more: Bool
-
-        public init(requestId: String, hostId: String? = nil, journalId: String, reset: Bool, events: [JournalEvent], lastSeq: Int, more: Bool) {
-            self.requestId = requestId
-            self.hostId = hostId
-            self.journalId = journalId
-            self.reset = reset
-            self.events = events
-            self.lastSeq = lastSeq
-            self.more = more
-        }
-
-        private enum CodingKeys: String, CodingKey {
-            case requestId = "request_id"
-            case hostId = "host_id"
-            case journalId = "journal_id"
-            case reset
-            case events
-            case lastSeq = "last_seq"
-            case more
-        }
-    }
-}
-
-extension HostServiceProtocol {
-    /// 一筆事件。序號在同一個日誌 ID、同一段對話之內從 1 遞增。
-    public struct JournalEvent: Codable, Sendable, Equatable {
-        public var seq: Int
-        public var kind: JournalEventKind
-        /// 訊息的 JSON 文字，格式同 protocol/claude-transcript-cases.json 的 messageFormat。
-        public var message: String
-
-        public init(seq: Int, kind: JournalEventKind, message: String) {
-            self.seq = seq
-            self.kind = kind
-            self.message = message
-        }
-
-        private enum CodingKeys: String, CodingKey {
-            case seq
-            case kind
-            case message
-        }
-    }
-}
-
-extension HostServiceProtocol {
-    /// message:新的訊息;correction:先前送過同 id 的訊息，內容以對話紀錄為準改成這一版，app 以它取代舊的。
-    public enum JournalEventKind: String, Codable, Sendable, CaseIterable {
-        case message
-        case correction
-        /// 不認得的值(較新版本才有)。
-        case unrecognized
-
-        public init(from decoder: any Decoder) throws {
-            let value = try decoder.singleValueContainer().decode(String.self)
-            self = JournalEventKind(rawValue: value) ?? .unrecognized
-        }
-    }
-}
-
-extension HostServiceProtocol {
-    /// 事件日誌的保存期限、用量與容量上限(0.56.0 起,raychiutw/purrdr.host#138)。唯讀，唯讀裝置也可用。
-    public struct JournalStatus: Codable, Sendable, Equatable {
-        public var requestId: String
-
-        public init(requestId: String) {
-            self.requestId = requestId
-        }
-
-        private enum CodingKeys: String, CodingKey {
-            case requestId = "request_id"
-        }
-    }
-}
-
-extension HostServiceProtocol {
-    /// 事件日誌目前的狀態。
-    public struct JournalStatusResult: Codable, Sendable, Equatable {
-        public var requestId: String
-        public var journal: JournalState
-
-        public init(requestId: String, journal: JournalState) {
-            self.requestId = requestId
-            self.journal = journal
-        }
-
-        private enum CodingKeys: String, CodingKey {
-            case requestId = "request_id"
-            case journal
-        }
-    }
-}
-
-extension HostServiceProtocol {
-    /// 改事件日誌的保存期限(0.56.0 起,raychiutw/purrdr.host#138)。off 關閉日誌並刪掉內容;從 off 改回其他期限時是新的日誌(新的日誌 ID)。縮短期限時立刻刪掉超過期限的對話。
-    public struct JournalSetRetention: Codable, Sendable, Equatable {
-        public var requestId: String
-        public var retention: JournalRetention
-
-        public init(requestId: String, retention: JournalRetention) {
-            self.requestId = requestId
-            self.retention = retention
-        }
-
-        private enum CodingKeys: String, CodingKey {
-            case requestId = "request_id"
-            case retention
-        }
-    }
-}
-
-extension HostServiceProtocol {
-    /// 已改好，帶改完後的狀態。
-    public struct JournalSetRetentionResult: Codable, Sendable, Equatable {
-        public var requestId: String
-        public var journal: JournalState
-
-        public init(requestId: String, journal: JournalState) {
-            self.requestId = requestId
-            self.journal = journal
-        }
-
-        private enum CodingKeys: String, CodingKey {
-            case requestId = "request_id"
-            case journal
-        }
-    }
-}
-
-extension HostServiceProtocol {
-    /// 清除事件日誌的全部內容(0.56.0 起,raychiutw/purrdr.host#138);日誌 ID 換新，舊位置續讀時回 reset。日誌關閉時回 journal_disabled。
-    public struct JournalClear: Codable, Sendable, Equatable {
-        public var requestId: String
-
-        public init(requestId: String) {
-            self.requestId = requestId
-        }
-
-        private enum CodingKeys: String, CodingKey {
-            case requestId = "request_id"
-        }
-    }
-}
-
-extension HostServiceProtocol {
-    /// 已清除，帶清除後的狀態(新的日誌 ID)。
-    public struct JournalClearResult: Codable, Sendable, Equatable {
-        public var requestId: String
-        public var journal: JournalState
-
-        public init(requestId: String, journal: JournalState) {
-            self.requestId = requestId
-            self.journal = journal
-        }
-
-        private enum CodingKeys: String, CodingKey {
-            case requestId = "request_id"
-            case journal
-        }
-    }
-}
-
-extension HostServiceProtocol {
-    /// 事件日誌的保存期限、日誌 ID、用量與容量上限。超過期限(以對話最後一次寫入日誌的時間計)或總量超過容量上限時，從最久沒寫入的對話整段刪掉;之後再讀該對話，序號接著舊的往後，舊位置回 reset。
-    public struct JournalState: Codable, Sendable, Equatable {
-        public var retention: JournalRetention
-        /// 同 welcome 的 journal_id;關閉時省略。
-        public var journalId: String?
-        /// 日誌目前占用的 bytes(關閉時是 0)。
-        public var usedBytes: Int
-        /// 容量上限(預設 2 GiB)。
-        public var capacityBytes: Int
-
-        public init(retention: JournalRetention, journalId: String? = nil, usedBytes: Int, capacityBytes: Int) {
-            self.retention = retention
-            self.journalId = journalId
-            self.usedBytes = usedBytes
-            self.capacityBytes = capacityBytes
-        }
-
-        private enum CodingKeys: String, CodingKey {
-            case retention
-            case journalId = "journal_id"
-            case usedBytes = "used_bytes"
-            case capacityBytes = "capacity_bytes"
-        }
-    }
-}
-
-extension HostServiceProtocol {
-    /// 保存期限:days_7／days_30(預設)／days_90、forever 永久保存、off 關閉。
-    public enum JournalRetention: String, Codable, Sendable, CaseIterable {
-        case days7 = "days_7"
-        case days30 = "days_30"
-        case days90 = "days_90"
-        case forever
-        case off
-        /// 不認得的值(較新版本才有)。
-        case unrecognized
-
-        public init(from decoder: any Decoder) throws {
-            let value = try decoder.singleValueContainer().decode(String.self)
-            self = JournalRetention(rawValue: value) ?? .unrecognized
-        }
-    }
-}
-
-extension HostServiceProtocol {
-    /// 錯誤種類。WSS 收到 device_token_invalid／device_token_revoked 後，主機服務以 close code 4401 關閉連線;HTTPS 請求回 401。transcript_not_allowed:session 不是 herdr 目前回報的，或路徑不是這條連線定位過的(或其 session 資料夾 subagents/ 底下的 .jsonl);transcript_unsupported:這種 agent 的對話紀錄主機服務還讀不了;file_changed:file.read 時檔案已不是要求的版本;push_plugin_failed:herdr plugin list／install／uninstall 失敗(message 是 herdr 的輸出);push_not_paired:push.update_muted／push.test 時這支裝置在這台主機沒有推播配對(push.test 另含後台回 404／410);codex_not_found:usage.codex 找不到 codex 執行檔;codex_not_signed_in:Codex 沒以 ChatGPT 登入(或用 API key);codex_failed:codex app-server 回報失敗、沒有回應或回應看不懂(message 是原因);claude_not_found:claude_usage.install 時 Claude Code 的設定資料夾(~/.claude)不存在;claude_settings_not_json:Claude 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.12.0 起);claude_cli_not_found:usage.claude 找不到 claude 執行檔;claude_not_signed_in:Claude Code 沒以 claude.ai 方案登入(API key、第三方供應商時方案用量不適用);claude_usage_failed:claude 的 get_usage 失敗、沒有回應或回應看不懂(message 是原因);antigravity_not_found:antigravity_usage.install 時 Antigravity 的設定資料夾(~/.gemini/antigravity-cli)不存在(0.56.0 起);antigravity_settings_not_json:Antigravity 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.56.0 起);antigravity_unsupported:這個平台還不能安裝 Antigravity 的 status line 包裝(0.56.0 起，目前是 Windows);host_write_failed:claude_usage.*／antigravity_usage.* 的檔案無法安全修改(安裝紀錄壞了、設定檔不是一般檔案或讀不到、讀取之後被改過;message 是原因);push_send_failed:push.test 連不上後台或後台回其他狀態碼(message 是後台的錯誤碼，例如 subscription_required、rate_limited、apns_failed;沒有錯誤碼時是 http <狀態碼> 或連線錯誤);device_unknown:devices.revoke 的 device_id 不是這台主機配對過的裝置;upload_too_large:上傳的總大小或分塊超過 x-maximum-file-size／x-maximum-file-chunk;host_service_not_installed:主機服務不是安裝好的那份，不能從 app 管理;update_in_progress:已有另一個更新在進行;update_failed:取不到最新版本、改不了設定或啟動不了更新程序(message 是原因);pane_changed:送出前比對 expected_session／expected_screen 不符，沒有送出;cwd_not_allowed:git.status／git.diff 的 cwd 不是 herdr 目前回報的 Agent 工作目錄;not_git_repository:cwd 不在 git repo 的工作目錄裡;queue_full:這個 pane 的 Send When Done 佇列已有 20 則;queue_item_unknown:queue.remove／queue.reorder 的 item_id 不在佇列裡;request_interrupted:帶 idempotency_key 的請求在主機服務重啟前沒做完，結果不明，app 先看畫面再決定要不要用新的識別碼重送(0.56.0 起);agent_argument_not_allowed:agent.start 的 args 有清單外的旗標或不合格的值(見 x-agent-start-arguments-description;message 只指出第幾個參數);bypass_permissions_disabled:主機關閉了 Claude 的略過權限(purrdr bypass-permissions deny),要求 bypassPermissions 時不啟動;transcript_too_large:transcript.window 沒給 max_bytes 時，往前讀到 16 MiB 仍湊不滿 lines 行(超大對話檔，#108;改給 max_bytes 取得上限內的部分，或減少 lines);journal_disabled:事件日誌已關閉(0.56.0 起);agent_request_unknown:permission.answer 的 agent_request_id 不認得、已結束或是舊的(0.56.0 起);agent_request_terminal_only:題目只能在終端機回答(question.terminal_only 為 true)，裝置送 question.answer／permission.answer 時回它，請求仍在等(0.56.0 起);codex_launcher_exists:codex_launcher.install 時 ~/.local/bin/codex 已是使用者自己的檔案，沒有覆蓋(0.56.0 起);codex_launcher_unsupported:這個平台還不能安裝 Codex 啟動器(0.56.0 起，目前是 Windows);其他 transcript_* 對應行為規格 §4.7 的缺席、不可讀、有歧義、已壓縮。hello.app_version 比 0.56.0 舊或沒給的連線只收 0.55.x 認得的碼:claude_cli_not_found 送 claude_not_found;agent_argument_not_allowed、bypass_permissions_disabled 送 invalid_message;claude_not_signed_in、claude_usage_failed、antigravity_*、codex_launcher_*、request_interrupted、journal_disabled、agent_request_unknown 送 internal_error(message 不變);agent_request_terminal_only 送 invalid_message(message 不變)。
+    /// 錯誤種類。WSS 收到 device_token_invalid／device_token_revoked 後，主機服務以 close code 4401 關閉連線;HTTPS 請求回 401。transcript_not_allowed:session 不是 herdr 目前回報的，或路徑不是這條連線定位過的(或其 session 資料夾 subagents/ 底下的 .jsonl);transcript_unsupported:這種 agent 的對話紀錄主機服務還讀不了;file_changed:file.read 時檔案已不是要求的版本;push_plugin_failed:herdr plugin list／install／uninstall 失敗(message 是 herdr 的輸出);push_not_paired:push.update_muted／push.test 時這支裝置在這台主機沒有推播配對(push.test 另含後台回 404／410);codex_not_found:usage.codex 找不到 codex 執行檔;codex_not_signed_in:Codex 沒以 ChatGPT 登入(或用 API key);codex_failed:codex app-server 回報失敗、沒有回應或回應看不懂(message 是原因);claude_not_found:claude_usage.install 時 Claude Code 的設定資料夾(~/.claude)不存在;claude_settings_not_json:Claude 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.12.0 起);claude_cli_not_found:usage.claude 找不到 claude 執行檔;claude_not_signed_in:Claude Code 沒以 claude.ai 方案登入(API key、第三方供應商時方案用量不適用);claude_usage_failed:claude 的 get_usage 失敗、沒有回應或回應看不懂(message 是原因);antigravity_not_found:antigravity_usage.install 時 Antigravity 的設定資料夾(~/.gemini/antigravity-cli)不存在(0.56.0 起);antigravity_settings_not_json:Antigravity 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.56.0 起);antigravity_unsupported:這個平台還不能安裝 Antigravity 的 status line 包裝(0.56.0 起，目前是 Windows);host_write_failed:claude_usage.*／antigravity_usage.* 的檔案無法安全修改(安裝紀錄壞了、設定檔不是一般檔案或讀不到、讀取之後被改過;message 是原因);push_send_failed:push.test 連不上後台或後台回其他狀態碼(message 是後台的錯誤碼，例如 subscription_required、rate_limited、apns_failed;沒有錯誤碼時是 http <狀態碼> 或連線錯誤);device_unknown:devices.revoke 的 device_id 不是這台主機配對過的裝置;upload_too_large:上傳的總大小或分塊超過 x-maximum-file-size／x-maximum-file-chunk;host_service_not_installed:主機服務不是安裝好的那份，不能從 app 管理;update_in_progress:已有另一個更新在進行;update_failed:取不到最新版本、改不了設定或啟動不了更新程序(message 是原因);pane_changed:送出前比對 expected_session／expected_screen 不符，沒有送出;cwd_not_allowed:git.status／git.diff 的 cwd 不是 herdr 目前回報的 Agent 工作目錄;not_git_repository:cwd 不在 git repo 的工作目錄裡;queue_full:這個 pane 的 Send When Done 佇列已有 20 則;queue_item_unknown:queue.remove／queue.reorder 的 item_id 不在佇列裡;request_interrupted:帶 idempotency_key 的請求在主機服務重啟前沒做完，結果不明，app 先看畫面再決定要不要用新的識別碼重送(0.56.0 起);agent_argument_not_allowed:agent.start 的 args 有清單外的旗標或不合格的值(見 x-agent-start-arguments-description;message 只指出第幾個參數);bypass_permissions_disabled:主機關閉了 Claude 的略過權限(purrdr bypass-permissions deny),要求 bypassPermissions 時不啟動;transcript_too_large:transcript.window 沒給 max_bytes 時，往前讀到 16 MiB 仍湊不滿 lines 行(超大對話檔，#108;改給 max_bytes 取得上限內的部分，或減少 lines);agent_request_unknown:permission.answer 的 agent_request_id 不認得、已結束或是舊的(0.56.0 起);agent_request_terminal_only:題目只能在終端機回答(question.terminal_only 為 true)，裝置送 question.answer／permission.answer 時回它，請求仍在等(0.56.0 起);codex_launcher_exists:codex_launcher.install 時 ~/.local/bin/codex 已是使用者自己的檔案，沒有覆蓋(0.56.0 起);codex_launcher_unsupported:這個平台還不能安裝 Codex 啟動器(0.56.0 起，目前是 Windows);其他 transcript_* 對應行為規格 §4.7 的缺席、不可讀、有歧義、已壓縮。hello.app_version 比 0.56.0 舊或沒給的連線只收 0.55.x 認得的碼:claude_cli_not_found 送 claude_not_found;agent_argument_not_allowed、bypass_permissions_disabled 送 invalid_message;claude_not_signed_in、claude_usage_failed、antigravity_*、codex_launcher_*、request_interrupted、agent_request_unknown 送 internal_error(message 不變);agent_request_terminal_only 送 invalid_message(message 不變)。
     public enum ErrorCode: String, Codable, Sendable, CaseIterable {
         case invalidMessage = "invalid_message"
         case handshakeRequired = "handshake_required"
@@ -6753,7 +6443,6 @@ extension HostServiceProtocol {
         case agentArgumentNotAllowed = "agent_argument_not_allowed"
         case bypassPermissionsDisabled = "bypass_permissions_disabled"
         case requestInterrupted = "request_interrupted"
-        case journalDisabled = "journal_disabled"
         case agentRequestUnknown = "agent_request_unknown"
         case agentRequestTerminalOnly = "agent_request_terminal_only"
         case codexLauncherExists = "codex_launcher_exists"

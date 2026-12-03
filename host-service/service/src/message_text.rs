@@ -1,10 +1,10 @@
-//! 事件日誌寫入前的處理(raychiutw/purrdr.host#138):工具輸出只留摘錄、已知機密樣式換成 `[REDACTED]`。
+//! 對話訊息送出前的處理(raychiutw/purrdr.host#138、#161):工具輸出只留摘錄、已知機密樣式換成 `[REDACTED]`。
 
 use serde_json::Value;
 
 use crate::claude_transcript::TranscriptMessage;
 
-/// 日誌裡工具結果、`!` 指令輸出與檔案快照內容的上限(字)。
+/// 訊息裡工具結果、`!` 指令輸出與檔案快照內容的上限(字)。
 const TOOL_OUTPUT_LIMIT: usize = 4_000;
 const REDACTED: &str = "[REDACTED]";
 
@@ -35,8 +35,8 @@ const PRIVATE_KEY_BEGIN: &str = "-----BEGIN ";
 const PRIVATE_KEY_END: &str = "-----END ";
 const PEM_DASHES: &str = "-----";
 
-/// 訊息存進日誌的 JSON 文字。
-pub(crate) fn journal_text(message: &TranscriptMessage) -> String {
+/// 訊息送給 app 的 JSON 文字。
+pub(crate) fn message_text(message: &TranscriptMessage) -> String {
     let mut value = serde_json::to_value(message).expect("訊息可序列化");
     if let Some(parts) = value.get_mut("parts").and_then(Value::as_array_mut) {
         parts.iter_mut().for_each(trim_tool_output);

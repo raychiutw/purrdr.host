@@ -34,7 +34,6 @@ pub mod conversation;
 pub mod device_store;
 mod direct_push;
 mod directory_list;
-mod event_journal;
 mod git_changes;
 pub mod grok_transcript;
 pub mod herdr_cli;
@@ -51,9 +50,9 @@ pub mod host_path_mentions;
 mod host_policy;
 mod http;
 pub mod install;
-mod journal_privacy;
 pub mod legacy_app;
 pub mod management;
+mod message_text;
 pub mod model_catalog;
 mod pane_guard;
 mod pane_lock;
@@ -67,6 +66,7 @@ mod push_plugin;
 mod question_confirmation;
 mod question_request;
 mod request_stream;
+mod retired_journal;
 pub use push_plugin::{PluginUpdate, PluginUpdater};
 #[rustfmt::skip] // 由 codegen 產生。
 pub mod protocol;
@@ -210,8 +210,6 @@ pub struct RunningHostService {
     observer: Option<tokio::task::JoinHandle<()>>,
     /// 主機心跳的常駐 task。
     host_heartbeat: Option<tokio::task::JoinHandle<()>>,
-    /// 定期套用事件日誌保存期限的 task(raychiutw/purrdr.host#138)。
-    journal_maintenance: Option<tokio::task::JoinHandle<()>>,
     /// 直接送推播的 lease;停止時收回，外掛才會立刻接回。
     lease: Option<direct_push::Lease>,
     /// 與服務共用 serial 鎖的外掛更新器(自動更新排程用)。
@@ -255,9 +253,6 @@ impl Drop for RunningHostService {
         }
         if let Some(host_heartbeat) = &self.host_heartbeat {
             host_heartbeat.abort();
-        }
-        if let Some(journal_maintenance) = &self.journal_maintenance {
-            journal_maintenance.abort();
         }
         if let Some(lease) = &self.lease {
             lease.remove();
@@ -332,10 +327,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     let host_id = host_id::load_or_create(&config.state_directory)
         .inspect_err(|error| log.record(&format!("host ID was not saved: {error}")))
         .ok();
-    let journal = event_journal::EventJournal::open(&config.state_directory)
-        .inspect_err(|error| log.record(&format!("event journal was not opened: {error}")))
-        .ok();
-    let journal_maintenance = journal.clone().map(event_journal::spawn_maintenance);
+    retired_journal::delete(&config.state_directory, &log);
     let context = http::ServiceContext {
         herdr,
         agent_state,
@@ -358,7 +350,6 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         pane_locks: pane_lock::PaneLocks::default(),
         accepted_requests: accepted_requests::AcceptedRequests::load(&config.state_directory),
         host_id,
-        journal,
         hook_token: hook_events::load_or_create_token(&config.state_directory)
             .inspect_err(|error| log.record(&format!("hook token was not saved: {error}")))
             .ok(),
@@ -379,7 +370,6 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         accept_loop,
         upload_cleanup,
         observer: observer.map(|(_, task)| task),
-        journal_maintenance,
         lease,
         plugin_updater,
         host_heartbeat,

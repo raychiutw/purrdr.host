@@ -29,14 +29,11 @@ async fn handshake_exchanges_protocol_host_service_version_and_herdr_capabilitie
         .request(json!({"type": "hello", "request_id": "r1", "protocol_version": 1, "app_version": "1.4.0"}))
         .await;
     let host_id = welcome.as_object_mut().unwrap().remove("host_id");
-    let journal_id = welcome.as_object_mut().unwrap().remove("journal_id");
 
-    for random_id in [&host_id, &journal_id] {
-        assert!(
-            random_id.as_ref().and_then(|value| value.as_str()).is_some_and(|value| value.len() == 32),
-            "{random_id:?}"
-        );
-    }
+    assert!(
+        host_id.as_ref().and_then(|value| value.as_str()).is_some_and(|value| value.len() == 32),
+        "{host_id:?}"
+    );
     assert_eq!(
         welcome,
         json!({
