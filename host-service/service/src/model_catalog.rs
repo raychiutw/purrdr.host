@@ -1,6 +1,10 @@
 //! context 上限的模型目錄(raychiutw/purrdr.host#143):`protocol/model-catalog.json` 內嵌進執行檔，隨主機服務更新。
 
+use std::fs;
+use std::io::Read;
+use std::path::Path;
 use std::sync::OnceLock;
+use std::time::SystemTime;
 
 use serde::Deserialize;
 
@@ -44,6 +48,28 @@ pub fn limit(model: &str, tokens: i64) -> Option<i64> {
         (Some(window), None) => Some(window),
         _ => None,
     }
+}
+
+/// Claude Code 模型目錄快取的大小上限(同 app 的 `ModelCatalogCommand.maximumBytes`)。
+pub const CACHE_MAXIMUM_BYTES: u64 = 524_288;
+
+/// Claude Code 的模型目錄快取(raychiutw/purrdr.host#167;同 app 的 `ModelCatalogCommand`):
+/// `<設定資料夾>/cache/model-catalog/` 下最新的 `*-cc.json`,最多讀 `CACHE_MAXIMUM_BYTES`。沒有快取(或讀不到、是空的)回 `None`。
+/// `configuration_directory` 是 `CLAUDE_CONFIG_DIR` 或 `~/.claude`。
+pub fn read_claude_cache(configuration_directory: &Path) -> Option<String> {
+    let directory = configuration_directory.join("cache").join("model-catalog");
+    let newest = fs::read_dir(directory)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with("-cc.json"))
+        .filter_map(|entry| {
+            let metadata = entry.metadata().ok().filter(fs::Metadata::is_file)?;
+            Some((metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH), entry.path()))
+        })
+        .max()?;
+    let mut bytes = Vec::new();
+    fs::File::open(newest.1).ok()?.take(CACHE_MAXIMUM_BYTES).read_to_end(&mut bytes).ok()?;
+    (!bytes.is_empty()).then(|| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// `id` 是 `model` 的開頭，且後面接 `-`、`[` 或結束(`claude-opus-4` 不比對到 `claude-opus-45`)。

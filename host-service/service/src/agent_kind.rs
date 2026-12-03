@@ -16,6 +16,40 @@ pub enum AgentKind {
 }
 
 impl AgentKind {
+    /// 主機偵測列出的種類(順序同 app 新增聊天的選單)。
+    pub const ALL: [AgentKind; 6] = [
+        AgentKind::Claude,
+        AgentKind::Codex,
+        AgentKind::Grok,
+        AgentKind::Antigravity,
+        AgentKind::Pi,
+        AgentKind::Omp,
+    ];
+
+    /// herdr／協定用的 agent 名稱(`from_herdr` 的反向)。
+    pub fn herdr_name(self) -> &'static str {
+        match self {
+            AgentKind::Claude => "claude",
+            AgentKind::Codex => "codex",
+            AgentKind::Grok => "grok",
+            AgentKind::Antigravity => "agy",
+            AgentKind::Pi => "pi",
+            AgentKind::Omp => "omp",
+        }
+    }
+
+    /// 家目錄底下放這個 Agent 設定的資料夾(以 `/` 分隔的相對路徑，同 app 的 `HostAgentSettings.configurationFolder`);在就當作裝了。
+    pub fn configuration_folder(self) -> &'static str {
+        match self {
+            AgentKind::Claude => ".claude",
+            AgentKind::Codex => ".codex",
+            AgentKind::Grok => ".grok",
+            AgentKind::Antigravity => ".gemini/antigravity-cli",
+            AgentKind::Pi => ".pi",
+            AgentKind::Omp => ".omp",
+        }
+    }
+
     /// herdr 回報的 agent 名稱;不認得的回 `None`。
     pub fn from_herdr(agent: &str) -> Option<AgentKind> {
         match agent {
