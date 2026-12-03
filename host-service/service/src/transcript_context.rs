@@ -11,6 +11,7 @@ pub enum ContextDialect {
     Claude,
     Codex,
     Antigravity,
+    Pi,
 }
 
 impl ContextDialect {
@@ -27,6 +28,7 @@ impl ContextDialect {
             ContextDialect::Claude => claude(&object),
             ContextDialect::Codex => codex(&object),
             ContextDialect::Antigravity => antigravity(&object),
+            ContextDialect::Pi => pi(&object),
         }
     }
 }
@@ -67,6 +69,32 @@ fn antigravity(object: &Map<String, Value>) -> Option<TranscriptContext> {
     }
     let tokens = summed(object, &["input_tokens", "cache_read_tokens", "output_tokens"]).filter(|tokens| *tokens > 0)?;
     Some(with_catalog_limit(tokens, object.get("model").and_then(Value::as_str)))
+}
+
+/// Pi/OMP:`contextSnapshot.promptTokens`,否則 input + cacheRead + cacheWrite;中斷或出錯的輪次不算。
+fn pi(object: &Map<String, Value>) -> Option<TranscriptContext> {
+    if object.get("type").and_then(Value::as_str) != Some("message") {
+        return None;
+    }
+    let message = object.get("message")?.as_object()?;
+    if message.get("role").and_then(Value::as_str) != Some("assistant") {
+        return None;
+    }
+    let snapshot = message.get("contextSnapshot").or_else(|| object.get("contextSnapshot"));
+    let prompt_tokens = snapshot
+        .and_then(|snapshot| snapshot.get("promptTokens"))
+        .and_then(Value::as_i64)
+        .filter(|tokens| *tokens > 0);
+    let tokens = match prompt_tokens {
+        Some(tokens) => tokens,
+        None => {
+            if matches!(message.get("stopReason").and_then(Value::as_str), Some("aborted" | "error")) {
+                return None;
+            }
+            summed(message.get("usage")?.as_object()?, &["input", "cacheRead", "cacheWrite"]).filter(|tokens| *tokens > 0)?
+        }
+    };
+    Some(with_catalog_limit(tokens, message.get("model").and_then(Value::as_str)))
 }
 
 /// 欄位的和;一個數字都沒有時是 `None`(不是 0)。

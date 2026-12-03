@@ -268,6 +268,7 @@ const OUTBOUND_QUEUE_CAPACITY: usize = 256;
 const REQUEST_QUEUE_CAPACITY: usize = 64;
 
 /// 要送給 app 的訊息。
+#[allow(clippy::large_enum_variant)]
 enum Outbound {
     Message(ServerMessage),
     /// 送出 close frame 後不再送任何東西。
