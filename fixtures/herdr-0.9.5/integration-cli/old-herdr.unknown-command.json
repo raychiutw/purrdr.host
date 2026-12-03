@@ -1,0 +1,8 @@
+{
+  "args": [
+    "frobnicate"
+  ],
+  "code": 2,
+  "stdout": "",
+  "stderr": "unknown command: frobnicate\nrun 'herdr --help' for usage\n"
+}

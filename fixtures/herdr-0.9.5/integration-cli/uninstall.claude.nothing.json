@@ -1,0 +1,10 @@
+{
+  "args": [
+    "integration",
+    "uninstall",
+    "claude"
+  ],
+  "code": 0,
+  "stdout": "no claude hook found at {HOME}/.claude/hooks/herdr-agent-state.sh\nno herdr claude hook entries found in {HOME}/.claude/settings.json\n",
+  "stderr": ""
+}

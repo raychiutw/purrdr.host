@@ -1,0 +1,10 @@
+{
+  "args": [
+    "integration",
+    "install",
+    "claude"
+  ],
+  "code": 1,
+  "stdout": "",
+  "stderr": "claude directory not found at {HOME}/.claude. install claude code first\n"
+}

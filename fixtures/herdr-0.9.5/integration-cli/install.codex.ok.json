@@ -1,0 +1,10 @@
+{
+  "args": [
+    "integration",
+    "install",
+    "codex"
+  ],
+  "code": 0,
+  "stdout": "installed codex integration hook to {HOME}/.codex/herdr-agent-state.sh\nensured codex hooks at {HOME}/.codex/hooks.json\nensured codex config at {HOME}/.codex/config.toml\n",
+  "stderr": ""
+}

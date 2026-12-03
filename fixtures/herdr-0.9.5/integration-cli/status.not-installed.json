@@ -1,0 +1,9 @@
+{
+  "args": [
+    "integration",
+    "status"
+  ],
+  "code": 0,
+  "stdout": "pi: not installed ({HOME}/.pi/agent/extensions/herdr-agent-state.ts)\nomp: not installed ({HOME}/.omp/agent/extensions/herdr-omp-agent-state.ts)\nclaude: not installed ({HOME}/.claude/hooks/herdr-agent-state.sh)\ncodex: not installed ({HOME}/.codex/herdr-agent-state.sh)\ncopilot: not installed ({HOME}/.copilot/hooks/herdr-agent-state.sh)\ndevin: not installed ({XDG}/devin/herdr-agent-state.sh)\ndroid: not installed ({HOME}/.factory/hooks/herdr-agent-state.sh)\nkimi: not installed ({HOME}/.kimi-code/hooks/herdr-agent-state.sh)\nopencode: not installed ({HOME}/.config/opencode/plugins/herdr-agent-state.js)\nkilo: not installed ({HOME}/.config/kilo/plugin/herdr-agent-state.js)\nhermes: not installed ({HOME}/.hermes/plugins/herdr-agent-state/__init__.py)\nqodercli: not installed ({HOME}/.qoder/hooks/herdr-agent-state.sh)\nqwen: not installed ({HOME}/.qwen/hooks/herdr-agent-session.sh)\ncursor: not installed ({HOME}/.cursor/herdr-agent-state.sh)\nmastracode: not installed ({HOME}/.mastracode/hooks/herdr-agent-state.sh)\nantigravity-cli: not installed ({HOME}/.gemini/config/hooks/herdr-agent-state.sh)\ngrok: not installed ({HOME}/.grok/hooks/herdr-agent-state.sh)\nletta (experimental): not installed ({HOME}/.letta/hooks/herdr-agent-session.sh)\n",
+  "stderr": ""
+}

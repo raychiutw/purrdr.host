@@ -1,0 +1,10 @@
+{
+  "args": [
+    "integration",
+    "install",
+    "omp"
+  ],
+  "code": 0,
+  "stdout": "installed omp integration to {HOME}/.omp/agent/extensions/herdr-omp-agent-state.ts\n",
+  "stderr": ""
+}

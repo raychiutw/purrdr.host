@@ -38,6 +38,54 @@ cargo run -p protocol-codegen        # 改了 protocol/host-service.schema.json 
 - `ssh -tt`(配置 pty)時關閉連線會連帶結束遠端程序，但 DefaultShell 是 Git Bash 時遠端指令的參數會被吃掉，不當成標準做法。
 - 只結束自己啟動、指令列含自己標記的程序;不碰正式服務(預設埠 47820、`~/.purrdr/host-service/`)。
 
+## Agent 整合(herdr integration,raychiutw/purrdr.host#169)
+
+沒有裝 herdr 的 Agent 整合時 herdr 不會回報 `agent_session`，app 的聊天讀不到對話。主機服務以 `agent_integration.status`／`install`／`restore` 代使用者查詢、安裝、還原(對應 `herdr integration status|install|uninstall <target>`，不帶 `--session`，與 herdr 伺服器無關)。`install`／`restore` 標 x-write，唯讀裝置被拒;`status` 唯讀。agent 只接受 `claude`、`codex`、`grok`、`agy`、`pi`、`omp`(`agy` 對 herdr 的 `antigravity-cli`)，其他回 `invalid_message`，不會把 app 給的字串交給子行程。
+
+**實測(herdr 0.9.5，macOS，隔離的家目錄:`HOME`／`XDG_CONFIG_HOME` 指到暫存資料夾、`--session purrdr-test-169`，絕不碰真的 `~/.claude` 等)。** 以下是 app 同意畫面要照實列出的檔案變動，install 前先查該 Agent 的設定資料夾存在(不存在直接失敗、不建立):
+
+| Agent | install 新增／修改 | uninstall 後的殘留 |
+| --- | --- | --- |
+| claude | 新增 `~/.claude/hooks/herdr-agent-state.sh`(可執行);修改 `~/.claude/settings.json`(加一筆 `SessionStart` hook，使用者原有的鍵與 hook 保留) | 空的 `~/.claude/hooks/`;`settings.json` 留下 `"hooks":{}`(使用者原有的鍵保留) |
+| codex | 新增 `~/.codex/herdr-agent-state.sh`、`~/.codex/hooks.json`;修改 `~/.codex/config.toml`(加 `[features] hooks = true`) | `hooks.json`(內容 `{"hooks":{}}`);`config.toml` 的 `[features] hooks = true` 不移除(herdr 輸出「left codex config unchanged」) |
+| grok | 新增 `~/.grok/hooks/herdr-agent-state.sh`、`~/.grok/hooks/herdr.json` | 空的 `~/.grok/hooks/` |
+| agy | 新增 `~/.gemini/config/hooks/herdr-agent-state.sh`、`~/.gemini/config/hooks.json` | 空的 `hooks/`、`hooks.json` |
+| pi | 新增 `~/.pi/agent/extensions/herdr-agent-state.ts` | 無 |
+| omp | 新增 `~/.omp/agent/extensions/herdr-omp-agent-state.ts` | 無 |
+
+- 所有路徑在家目錄底下(Windows 也是);herdr 也有其他 Agent 的整合(copilot、devin、droid…)，Purrdr 目前只代裝上面六種。
+- 重複 install 不再改任何檔案(idempotent);只註冊 `SessionStart` 的 session hook。
+- herdr 的 `uninstall` **不分誰裝的都移除**(連沒有版本標記的使用者舊檔也會刪)，所以 Purrdr 自己的安裝紀錄 `~/.purrdr/agent-integration/journal.json`(`entries[{agent, before_state, before_version?}]`，裝之前的狀態)是還原的唯一依據:只還原 `before_state` 為 `not_installed` 的;原本就裝了(`current`／`outdated`，使用者自己裝的)不執行 uninstall，只清紀錄。
+- 對 agy，`agents.installed` 看的是 `~/.gemini/antigravity-cli`，herdr 整合則要 `~/.gemini/config` 存在，兩者不同:Agent 偵測有裝不代表整合能裝，要以 install 的 `agent_integration_agent_not_found` 為準。
+- 已經在跑的 Agent 不會補送 session，所以 install 成功回 `restart_required: true`。
+
+**`herdr integration status` 輸出格式**(一個整合一行，結束碼 0;每行 `<名稱>[ (標註)]: <狀態> (<路徑>)`):
+
+```
+claude: current (v11) (<家目錄>/.claude/hooks/herdr-agent-state.sh)
+claude: outdated (v3 < v11) (…)        # 已安裝但舊
+claude: outdated (legacy < v11) (…)    # 檔案沒有版本標記(舊版或使用者自己的檔案)
+omp: not installed (…)
+letta (experimental): not installed (…)
+```
+
+herdr 沒列出的 Agent 回 `unsupported`。`--outdated-only` 只在有過時的整合時印一行提示到 stderr，不是狀態資料，Purrdr 不用。
+
+**失敗輸出與錯誤碼對照**(實測文字，分類依這些字串;錄在 `fixtures/herdr-0.9.5/integration-cli/`):
+
+| 情境 | herdr 輸出(stderr，結束碼) | 錯誤碼 |
+| --- | --- | --- |
+| herdr 找不到 | 子行程啟動失敗(NotFound) | `agent_integration_herdr_not_found` |
+| herdr 太舊沒有 integration 指令 | `unknown command: …`(2) | `agent_integration_herdr_too_old` |
+| Agent 設定資料夾不存在 | `claude directory not found at …. install claude code first`(1) | `agent_integration_agent_not_found` |
+| herdr 沒有這個 Agent 的整合 | `unknown integration target: …`(2) | `agent_integration_unsupported` |
+| 權限不足 | `Permission denied (os error 13)`(1;不含路徑) | `agent_integration_permission_denied` |
+| 設定檔壞了等其他 | `failed to parse …/settings.json: key must be a string at line 1 column 2`(1) | `agent_integration_failed` |
+
+錯誤 message 是 herdr 輸出的安全摘要:去掉控制字元、家目錄換成 `~`、多行以 ` / ` 連接、最多 400 字元。安裝失敗不留半套安裝紀錄。
+
+**真機才能確認的缺口:** (1) 沒有舊版 herdr 可測，「太舊」是依「`unknown command`」這個文字判斷(`herdr frobnicate` 的輸出當近似);(2) Windows 的 herdr 輸出沒實測，status 的解析與家目錄相對路徑有以 Windows 格式字串(`C:\…`、CRLF、路徑含括號)的單元測試，權限不足另認 `Access is denied`;(3) 每個 Agent 實際的 hook 內容是否讓 herdr 開始回報 `agent_session` 需在真的 Agent 上確認，這裡只驗證檔案變動與狀態。
+
 ## 發行
 
 - 升 `host-service/service/Cargo.toml` 的 version(`Cargo.lock` 用 `cargo update -p purrdr-host-service --offline` 同步),並在 `host-service/CHANGELOG.md` 最上面加 `## <版本>` 一段給一般使用者看的更新說明(CI 會檢查)。

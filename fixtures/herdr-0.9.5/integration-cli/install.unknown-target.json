@@ -1,0 +1,10 @@
+{
+  "args": [
+    "integration",
+    "install",
+    "nosuch"
+  ],
+  "code": 2,
+  "stdout": "",
+  "stderr": "unknown integration target: nosuch\ncurrently supported: pi, omp, claude, codex, copilot, devin, droid, kimi, opencode, kilo, hermes, qodercli, qwen, letta, cursor, mastracode, antigravity-cli, grok\n"
+}

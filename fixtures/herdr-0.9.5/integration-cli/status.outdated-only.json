@@ -1,0 +1,10 @@
+{
+  "args": [
+    "integration",
+    "status",
+    "--outdated-only"
+  ],
+  "code": 0,
+  "stdout": "",
+  "stderr": "installed herdr integrations need updating; run herdr integration install claude.\n"
+}

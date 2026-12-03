@@ -1,0 +1,10 @@
+{
+  "args": [
+    "integration",
+    "uninstall",
+    "omp"
+  ],
+  "code": 0,
+  "stdout": "removed omp integration extension at {HOME}/.omp/agent/extensions/herdr-omp-agent-state.ts\n",
+  "stderr": ""
+}

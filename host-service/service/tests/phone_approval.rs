@@ -218,7 +218,8 @@ async fn welcome_declares_the_agent_requests_feature() {
             "herdr_theme",
             "codex_launcher",
             "workflow_parsed",
-            "conversation_channel"
+            "conversation_channel",
+            "agent_integration"
         ])
     );
 }
