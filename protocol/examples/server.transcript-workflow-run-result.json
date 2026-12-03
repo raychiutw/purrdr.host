@@ -1,0 +1,1 @@
+{"type":"transcript.workflow_run.result","request_id":"r8","kind":"journal","checksum":"0b4f2a1c9e8d7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a","run":{"is_running":true,"phases":[{"title":"Check","agents":[{"agent_id":"w1","label":"links","state":"completed","result_preview":"All 12 links work."},{"agent_id":"w2","label":"images","state":"running"}]}],"logs":[]}}

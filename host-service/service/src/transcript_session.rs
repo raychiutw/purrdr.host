@@ -13,12 +13,13 @@ use crate::protocol::{
     ErrorCode, ServerMessage, TranscriptContext, TranscriptDelegation, TranscriptDelegationResult, TranscriptFollow, TranscriptFollowResult,
     TranscriptLocateResult, TranscriptPreview, TranscriptPreviews, TranscriptPreviewsResult, TranscriptRecord, TranscriptStreamEnd, TranscriptSubagent,
     TranscriptSubagentResult, TranscriptUnfollow, TranscriptUnfollowResult, TranscriptUpdate, TranscriptWindow, TranscriptWindowResult, TranscriptWorkflow,
-    TranscriptWorkflowResult,
+    TranscriptWorkflowResult, TranscriptWorkflowRun, TranscriptWorkflowRunResult,
 };
 use crate::subscription_queue::{SubscriptionQueue, SubscriptionQueues};
 use crate::transcript::{self, AgentSessionInfo, LongLineScan, Record, Tail, TranscriptEnvironment, TranscriptFailure};
 use crate::transcript_context::ContextDialect;
 use crate::transcript_reads;
+use crate::workflow_run;
 
 /// 追蹤中的對話紀錄多久檢查一次(主機本機的檔案大小，不經 herdr)。
 const FOLLOW_INTERVAL: Duration = Duration::from_millis(250);
@@ -242,23 +243,62 @@ impl TranscriptSession {
 
     /// 讀 workflow 進度;路徑必須是這條連線可讀的。
     pub async fn workflow(&self, request: TranscriptWorkflow) -> ServerMessage {
-        if !self.is_readable(&request.path) {
-            return failure_message(request.request_id, TranscriptFailure::NotAllowed);
-        }
-        if !transcript_reads::is_safe_delegation_id(&request.run_id) {
-            return invalid(request.request_id, "run_id has unsafe characters");
-        }
-        let transcript = PathBuf::from(&request.path);
-        let (run_id, known_checksum) = (request.run_id, request.known_checksum);
-        match blocking(move || transcript_reads::workflow(&transcript, &run_id, known_checksum.as_deref())).await {
+        match self
+            .workflow_progress(&request.request_id, request.path, request.run_id, request.known_checksum)
+            .await
+        {
             Ok(progress) => ServerMessage::TranscriptWorkflowResult(TranscriptWorkflowResult {
                 request_id: request.request_id,
                 kind: progress.kind,
                 checksum: progress.checksum,
                 content: progress.content,
             }),
-            Err(failure) => failure_message(request.request_id, failure),
+            Err(reply) => *reply,
         }
+    }
+
+    /// 讀 workflow 進度並解析;認不得的內容不猜,回原文。
+    pub async fn workflow_run(&self, request: TranscriptWorkflowRun) -> ServerMessage {
+        match self
+            .workflow_progress(&request.request_id, request.path, request.run_id, request.known_checksum)
+            .await
+        {
+            Ok(progress) => {
+                let parsed = progress.content.as_deref().map(|content| workflow_run::parse(progress.kind, content));
+                let (run, content) = match (parsed, progress.content) {
+                    (Some(Some(run)), _) => (Some(run), None),
+                    (Some(None), raw) => (None, raw),
+                    (None, _) => (None, None),
+                };
+                ServerMessage::TranscriptWorkflowRunResult(TranscriptWorkflowRunResult {
+                    request_id: request.request_id,
+                    kind: progress.kind,
+                    checksum: progress.checksum,
+                    run,
+                    content,
+                })
+            }
+            Err(reply) => *reply,
+        }
+    }
+
+    async fn workflow_progress(
+        &self,
+        request_id: &str,
+        path: String,
+        run_id: String,
+        known_checksum: Option<String>,
+    ) -> Result<transcript_reads::WorkflowProgress, Box<ServerMessage>> {
+        if !self.is_readable(&path) {
+            return Err(Box::new(failure_message(request_id.to_owned(), TranscriptFailure::NotAllowed)));
+        }
+        if !transcript_reads::is_safe_delegation_id(&run_id) {
+            return Err(Box::new(invalid(request_id.to_owned(), "run_id has unsafe characters")));
+        }
+        let transcript = PathBuf::from(path);
+        blocking(move || transcript_reads::workflow(&transcript, &run_id, known_checksum.as_deref()))
+            .await
+            .map_err(|failure| Box::new(failure_message(request_id.to_owned(), failure)))
     }
 
     /// 父對話紀錄中指名委派的行;路徑必須是這條連線可讀的。

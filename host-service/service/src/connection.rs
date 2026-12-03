@@ -66,6 +66,7 @@ const FEATURE_AGENT_REQUESTS: &str = "agent_requests";
 const FEATURE_AGENT_QUESTIONS: &str = "agent_questions";
 const FEATURE_HERDR_THEME: &str = "herdr_theme";
 const FEATURE_CODEX_LAUNCHER: &str = "codex_launcher";
+const FEATURE_WORKFLOW_PARSED: &str = "workflow_parsed";
 
 /// 主機服務內部錯誤的 close code(RFC 6455)。
 const INTERNAL_ERROR_CLOSE_CODE: u16 = 1011;
@@ -550,6 +551,7 @@ fn is_ordered(message: &ClientMessage) -> bool {
             | ClientMessage::TranscriptPreviews(_)
             | ClientMessage::TranscriptSubagent(_)
             | ClientMessage::TranscriptWorkflow(_)
+            | ClientMessage::TranscriptWorkflowRun(_)
             | ClientMessage::TranscriptDelegation(_)
             | ClientMessage::JournalRead(_)
             | ClientMessage::EventsSubscribe(_)
@@ -601,6 +603,7 @@ fn requires_handshake(message: &ClientMessage) -> bool {
             | ClientMessage::TranscriptPreviews(_)
             | ClientMessage::TranscriptSubagent(_)
             | ClientMessage::TranscriptWorkflow(_)
+            | ClientMessage::TranscriptWorkflowRun(_)
             | ClientMessage::TranscriptDelegation(_)
             | ClientMessage::EventsUnsubscribe(_)
             | ClientMessage::PaneTerminalInput(_)
@@ -870,6 +873,7 @@ impl SharedHandlers {
             | ClientMessage::TranscriptPreviews(_)
             | ClientMessage::TranscriptSubagent(_)
             | ClientMessage::TranscriptWorkflow(_)
+            | ClientMessage::TranscriptWorkflowRun(_)
             | ClientMessage::TranscriptDelegation(_)
             | ClientMessage::JournalRead(_)
             | ClientMessage::EventsSubscribe(_)
@@ -913,6 +917,7 @@ impl ClientConnection {
             ClientMessage::TranscriptPreviews(request) => self.transcripts.previews(request).await,
             ClientMessage::TranscriptSubagent(request) => self.transcripts.subagent(request).await,
             ClientMessage::TranscriptWorkflow(request) => self.transcripts.workflow(request).await,
+            ClientMessage::TranscriptWorkflowRun(request) => self.transcripts.workflow_run(request).await,
             ClientMessage::TranscriptDelegation(request) => self.transcripts.delegation(request).await,
             ClientMessage::JournalRead(request) => {
                 let agent = self.transcripts.readable_agent(&request.path);
@@ -1820,6 +1825,7 @@ impl SharedHandlers {
                 FEATURE_AGENT_QUESTIONS.to_owned(),
                 FEATURE_HERDR_THEME.to_owned(),
                 FEATURE_CODEX_LAUNCHER.to_owned(),
+                FEATURE_WORKFLOW_PARSED.to_owned(),
             ]),
         })
     }

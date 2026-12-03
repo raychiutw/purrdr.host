@@ -90,6 +90,7 @@ pub mod update;
 pub mod update_push;
 pub mod uploads;
 pub mod usage_push;
+pub mod workflow_run;
 
 mod service_main;
 mod session_history;
