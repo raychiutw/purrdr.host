@@ -253,20 +253,68 @@ async fn a_broken_install_journal_is_reported_instead_of_guessing() {
     assert_eq!(installed["code"], "host_write_failed", "{installed}");
 }
 
+// MARK: - Windows:PowerShell profile
+
+#[cfg(windows)]
+const PROFILE_7: &str = "Documents/PowerShell/Microsoft.PowerShell_profile.ps1";
+#[cfg(windows)]
+const PROFILE_5: &str = "Documents/WindowsPowerShell/Microsoft.PowerShell_profile.ps1";
+
 #[cfg(windows)]
 #[tokio::test]
-async fn windows_is_reported_as_unsupported_without_writing_anything() {
+async fn windows_install_adds_a_marked_block_to_both_powershell_profiles_and_remove_restores_the_host() {
     let harness = Harness::start().await;
+    harness.write(PROFILE_7, "$env:MINE = '1'\r\n");
 
     let installed = harness.request("install").await;
     let status = harness.request("status").await;
 
-    assert_eq!(installed["code"], "codex_launcher_unsupported", "{installed}");
-    assert_eq!(
-        status,
-        json!({"type": "codex_launcher.status.result", "request_id": "r1", "installed": false, "supported": false})
-    );
-    assert!(!harness.path(".purrdr").exists());
+    assert_eq!(installed, result("install", true), "{installed}");
+    assert_eq!(status, result("status", true), "{status}");
+    for profile in [PROFILE_7, PROFILE_5] {
+        let text = std::fs::read_to_string(harness.path(profile)).unwrap();
+        assert!(text.contains("# >>> Purrdr Codex launcher >>>") && text.contains("function codex"), "{text}");
+    }
+    assert!(std::fs::read_to_string(harness.path(PROFILE_7)).unwrap().starts_with("$env:MINE = '1'\r\n"));
+    assert!(!harness.path(LAUNCHER).exists(), "Windows 不放 POSIX 啟動器");
+
+    let removed = harness.request("remove").await;
+
+    assert_eq!(removed, result("remove", false), "{removed}");
+    assert_eq!(std::fs::read_to_string(harness.path(PROFILE_7)).unwrap(), "$env:MINE = '1'\r\n");
+    assert!(!harness.path(PROFILE_5).exists() && !harness.path("Documents/WindowsPowerShell").exists());
+    assert!(!harness.path(".purrdr/codex-launcher").exists());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_install_twice_is_harmless_and_status_is_false_before_installing() {
+    let harness = Harness::start().await;
+    assert_eq!(harness.request("status").await, result("status", false));
+    assert!(!harness.path(".purrdr/codex-launcher").exists());
+    harness.request("install").await;
+    let first = std::fs::read(harness.path(PROFILE_7)).unwrap();
+
+    let second = harness.request("install").await;
+
+    assert_eq!(second, result("install", true));
+    assert_eq!(std::fs::read(harness.path(PROFILE_7)).unwrap(), first);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_status_turns_false_when_the_user_edits_the_block() {
+    let harness = Harness::start().await;
+    harness.request("install").await;
+    let edited = std::fs::read_to_string(harness.path(PROFILE_7)).unwrap().replace("Installed by Purrdr", "Edited");
+    harness.write(PROFILE_7, &edited);
+
+    let status = harness.request("status").await;
+    let removed = harness.request("remove").await;
+
+    assert_eq!(status, result("status", false), "{status}");
+    assert_eq!(removed, result("remove", false), "{removed}");
+    assert_eq!(std::fs::read_to_string(harness.path(PROFILE_7)).unwrap(), edited, "使用者改過的區塊保留");
 }
 
 // MARK: - 還原
@@ -340,7 +388,6 @@ async fn remove_without_an_install_changes_nothing() {
 
 // MARK: - 權限與宣告
 
-#[cfg(unix)]
 #[tokio::test]
 async fn read_only_device_cannot_install_or_remove_but_can_read_the_status() {
     let harness = Harness::start().await;
@@ -352,7 +399,7 @@ async fn read_only_device_cannot_install_or_remove_but_can_read_the_status() {
     assert_eq!(install["code"], "read_only_device", "{install}");
     assert_eq!(remove["code"], "read_only_device", "{remove}");
     assert_eq!(status, result("status", false));
-    assert!(!harness.path(".purrdr").exists() && !harness.path(".local").exists());
+    assert!(!harness.path(".purrdr/codex-launcher").exists() && !harness.path(".local").exists() && !harness.path("Documents").exists());
 }
 
 #[tokio::test]
@@ -469,5 +516,128 @@ mod launcher_script {
 
         assert_eq!(code, 127);
         assert!(lines.is_empty());
+    }
+}
+
+// MARK: - 啟動器本身的行為(PowerShell,Windows 上的 PowerShell 7 與 5.1)
+
+#[cfg(windows)]
+mod powershell_script {
+    use std::process::Command;
+
+    use super::*;
+
+    /// PATH 上放一個假的「真 codex」(`codex.ps1`),把收到的參數一行一個印出來。
+    struct Scene {
+        harness: Harness,
+        real_bin: PathBuf,
+    }
+
+    async fn scene() -> Scene {
+        let harness = Harness::start().await;
+        harness.request("install").await;
+        let real_bin = harness.path("real-bin");
+        std::fs::create_dir_all(&real_bin).unwrap();
+        std::fs::write(real_bin.join("codex.ps1"), "foreach ($argument in $args) { [Console]::Out.WriteLine($argument) }\r\n").unwrap();
+        Scene { harness, real_bin }
+    }
+
+    struct Outcome {
+        code: i32,
+        lines: Vec<String>,
+        errors: String,
+    }
+
+    impl Scene {
+        /// 以 `-NoProfile` 啟動 shell、dot-source 安裝寫入的 profile,再執行 `script`;shell 不存在就回 `None`(略過)。
+        fn run(&self, shell: &str, with_codex_on_path: bool, in_herdr_pane: bool, script: &str) -> Option<Outcome> {
+            let profile = self.harness.path(PROFILE_7);
+            let mut paths: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
+            paths.retain(|path| !path.join("codex.ps1").exists() && !path.join("codex.cmd").exists() && !path.join("codex.exe").exists());
+            if with_codex_on_path {
+                paths.insert(0, self.real_bin.clone());
+            }
+            let mut command = Command::new(shell);
+            command
+                .args(["-NoProfile", "-NonInteractive", "-Command"])
+                .arg(format!(". '{}'; {script}; exit $LASTEXITCODE", profile.display()))
+                .env("PATH", std::env::join_paths(paths).unwrap())
+                .env_remove("HERDR_ENV")
+                .env_remove("HERDR_PANE_ID")
+                .env_remove("HERDR_SOCKET_PATH");
+            if in_herdr_pane {
+                command.env("HERDR_ENV", "1").env("HERDR_PANE_ID", "p_1").env("HERDR_SOCKET_PATH", r"C:\tmp\a.sock");
+            }
+            let output = command.output().ok()?;
+            Some(Outcome {
+                code: output.status.code().unwrap(),
+                lines: String::from_utf8_lossy(&output.stdout).lines().map(str::to_owned).collect(),
+                errors: String::from_utf8_lossy(&output.stderr).into_owned(),
+            })
+        }
+    }
+
+    const SHELLS: [&str; 2] = ["pwsh", "powershell"];
+
+    #[tokio::test]
+    async fn outside_a_herdr_pane_the_function_does_not_exist_and_arguments_pass_through_unchanged() {
+        let scene = scene().await;
+        for shell in SHELLS {
+            let Some(outcome) = scene.run(shell, true, false, "codex --no-daemon --no-daemon resume 'a b'") else {
+                continue;
+            };
+            assert_eq!(outcome.lines, ["--no-daemon", "--no-daemon", "resume", "a b"], "{shell}: {}", outcome.errors);
+        }
+    }
+
+    #[tokio::test]
+    async fn inside_a_herdr_pane_the_pane_identity_goes_to_codex_as_toml_literal_overrides() {
+        let scene = scene().await;
+        for shell in SHELLS {
+            let Some(outcome) = scene.run(shell, true, true, "codex --no-daemon resume 'a b'") else {
+                continue;
+            };
+            assert_eq!(
+                outcome.lines,
+                [
+                    "-c",
+                    "shell_environment_policy.set.HERDR_ENV='1'",
+                    "-c",
+                    "shell_environment_policy.set.HERDR_PANE_ID='p_1'",
+                    "-c",
+                    r"shell_environment_policy.set.HERDR_SOCKET_PATH='C:\tmp\a.sock'",
+                    "--no-daemon",
+                    "resume",
+                    "a b"
+                ],
+                "{shell}: {}",
+                outcome.errors
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_doubled_no_daemon_is_collapsed_and_double_quotes_in_arguments_survive() {
+        let scene = scene().await;
+        for shell in SHELLS {
+            let Some(outcome) = scene.run(shell, true, true, r#"codex --no-daemon -c 'key="value"' --no-daemon"#) else {
+                continue;
+            };
+            let forwarded = &outcome.lines[6..];
+            assert_eq!(forwarded, ["--no-daemon", "-c", r#"key="value""#], "{shell}: {}", outcome.errors);
+        }
+    }
+
+    #[tokio::test]
+    async fn without_a_real_codex_on_the_path_it_says_so_and_exits_127() {
+        let scene = scene().await;
+        for shell in SHELLS {
+            let Some(outcome) = scene.run(shell, false, true, "codex --version") else {
+                continue;
+            };
+            assert_eq!(outcome.code, 127, "{shell}");
+            assert!(outcome.lines.is_empty(), "{shell}: {:?}", outcome.lines);
+            assert!(outcome.errors.contains("couldn't find Codex"), "{shell}: {}", outcome.errors);
+        }
     }
 }

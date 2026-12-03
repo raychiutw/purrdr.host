@@ -4,6 +4,8 @@
 
 ## 未發行
 
+- Windows 也能安裝 Codex 啟動器：在 app 裡一鍵安裝後，主機在 herdr 的終端機直接打 `codex`，herdr 就拿得到對話的 session id。做法是在 PowerShell 7 與 Windows PowerShell 5.1 的 profile（文件資料夾底下，OneDrive 重新導向也支援；不存在就建立）各加一段標記起來的 `codex` 函式，只在 herdr 的 Pane 裡才生效，不在 Pane 時完全不介入；重複的 `--no-daemon` 只留一個，其餘參數原樣交給真正的 codex，引號不會被吃掉，找不到 codex 時會說明。只增刪自己的區塊，你的其他內容不動；移除（含解除安裝主機服務）會拿掉區塊與自己建立的檔案和資料夾，你在安裝後改過的區塊會保留。涵蓋不到：以 `-NoProfile` 啟動的 PowerShell、cmd、Git Bash 的終端機；PowerShell 本身會吃掉命令列上單獨的 `--`。
+
 - 主機不再另存對話副本：聊天內容直接從 Agent 的對話紀錄讀取，舊版留在主機上的對話副本(含保存期限設定)會在主機服務更新後自動刪除，不再背景收錄任何對話。
 
 ## 0.21.0
