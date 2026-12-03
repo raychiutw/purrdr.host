@@ -257,7 +257,7 @@ impl Drop for RunningHostService {
             host_heartbeat.abort();
         }
         if let Some(lease) = &self.lease {
-            lease.remove();
+            lease.retire();
         }
     }
 }

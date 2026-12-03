@@ -14,6 +14,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::push_plugin::PushPlugin;
@@ -107,11 +108,13 @@ impl DirectDelivery {
     }
 }
 
-/// `~/.purrdr/host-service/push-sender`。
+/// `~/.purrdr/host-service/push-sender`。複本共用同一把鎖：寫入與刪除不交錯，收回後的寫入一律拒絕。
 #[derive(Debug, Clone)]
 pub(crate) struct Lease {
     path: PathBuf,
     socket: String,
+    /// true 代表主機服務已停止、lease 已收回。
+    retired: Arc<Mutex<bool>>,
 }
 
 impl Lease {
@@ -119,11 +122,16 @@ impl Lease {
         Lease {
             path: home.join(".purrdr").join(LEASE_FILE),
             socket: canonical_socket(socket_path),
+            retired: Arc::new(Mutex::new(false)),
         }
     }
 
     /// 先寫暫存檔再改名:外掛讀到的一定是完整的檔案。
     pub fn write(&self, now: SystemTime) -> std::io::Result<()> {
+        let retired = self.retired.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *retired {
+            return Err(std::io::Error::other("lease 已收回"));
+        }
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -137,6 +145,18 @@ impl Lease {
 
     /// 只刪自己寫的(socket 相同):不誤刪另一個主機服務(別的 herdr session)的 lease。
     pub fn remove(&self) {
+        let _retired = self.retired.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.remove_file_if_ours();
+    }
+
+    /// 主機服務停止時收回：等進行中的寫入完成後刪掉 lease,之後任何複本的寫入都拒絕。
+    pub fn retire(&self) {
+        let mut retired = self.retired.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *retired = true;
+        self.remove_file_if_ours();
+    }
+
+    fn remove_file_if_ours(&self) {
         let ours = std::fs::read_to_string(&self.path).is_ok_and(|text| text.lines().any(|line| line == format!("socket={}", self.socket)));
         if ours {
             let _ = std::fs::remove_file(&self.path);
@@ -158,4 +178,55 @@ fn canonical_socket(path: &str) -> String {
         .zip(path_buf.file_name())
         .map(|(directory, name)| directory.join(name).to_string_lossy().into_owned());
     canonical.unwrap_or_else(|| path.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lease_in(home: &Path) -> Lease {
+        Lease::new(home, "/tmp/herdr-test.sock")
+    }
+
+    #[test]
+    fn a_retired_lease_is_not_written_back_by_the_observer_copy() {
+        let home = tempfile::tempdir().unwrap();
+        let service_copy = lease_in(home.path());
+        let observer_copy = service_copy.clone();
+        observer_copy.write(SystemTime::now()).unwrap();
+
+        service_copy.retire();
+        let late_write = observer_copy.write(SystemTime::now());
+
+        assert!(late_write.is_err());
+        assert!(!service_copy.path.exists());
+    }
+
+    #[test]
+    fn retiring_while_the_observer_keeps_writing_leaves_no_lease() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let home = tempfile::tempdir().unwrap();
+        let service_copy = lease_in(home.path());
+        let observer_copy = service_copy.clone();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let writer = std::thread::spawn({
+            let stopped = stopped.clone();
+            move || {
+                while !stopped.load(Ordering::SeqCst) {
+                    let _ = observer_copy.write(SystemTime::now());
+                }
+            }
+        });
+        while !service_copy.path.exists() {
+            std::thread::yield_now();
+        }
+
+        service_copy.retire();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        stopped.store(true, Ordering::SeqCst);
+        writer.join().unwrap();
+
+        assert!(!service_copy.path.exists());
+    }
 }

@@ -539,6 +539,26 @@ async fn lease_is_removed_when_the_service_stops() {
     assert_eq!(harness.lease(), None);
 }
 
+async fn lease_stays_removed_when_the_service_stops_while_the_observer_refreshes() {
+    // 每 1 毫秒重新判斷一次，讓停止常落在觀察工作寫 lease 的途中;停止後再等一下，晚到的寫入也要擋住。
+    for attempt in 0..20 {
+        let mut harness = Harness::start_with(
+            None,
+            ObserverOptions {
+                screen_check_interval: Duration::from_millis(1),
+                ..options()
+            },
+        )
+        .await;
+        harness.wait_for_lease().await;
+
+        drop(harness.service.take());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        assert_eq!(harness.lease(), None, "第 {attempt} 次停止後 lease 仍在");
+    }
+}
+
 // MARK: - push.install 不裝外掛
 
 async fn install_does_not_install_the_plugin_when_the_host_service_sends_directly() {
@@ -807,6 +827,10 @@ fn tests() -> Vec<TestCase> {
         (
             "lease_is_removed_when_the_service_stops",
             || Box::pin(lease_is_removed_when_the_service_stops()),
+        ),
+        (
+            "lease_stays_removed_when_the_service_stops_while_the_observer_refreshes",
+            || Box::pin(lease_stays_removed_when_the_service_stops_while_the_observer_refreshes()),
         ),
         ("install_does_not_install_the_plugin_when_the_host_service_sends_directly", || {
             Box::pin(install_does_not_install_the_plugin_when_the_host_service_sends_directly())
