@@ -74,6 +74,8 @@ extension HostServiceProtocol {
         case youShouldKnowAddKnown(YouShouldKnowAddKnown)
         case youShouldKnowRemoveKnown(YouShouldKnowRemoveKnown)
         case youShouldKnowKnewIt(YouShouldKnowKnewIt)
+        case youShouldKnowDismiss(YouShouldKnowDismiss)
+        case youShouldKnowLearnMore(YouShouldKnowLearnMore)
         case youShouldKnowRestore(YouShouldKnowRestore)
         case agentsInstalled(AgentsInstalled)
         case modelCatalogRead(ModelCatalogRead)
@@ -176,6 +178,8 @@ extension HostServiceProtocol {
             case "you_should_know.add_known": self = .youShouldKnowAddKnown(try YouShouldKnowAddKnown(from: decoder))
             case "you_should_know.remove_known": self = .youShouldKnowRemoveKnown(try YouShouldKnowRemoveKnown(from: decoder))
             case "you_should_know.knew_it": self = .youShouldKnowKnewIt(try YouShouldKnowKnewIt(from: decoder))
+            case "you_should_know.dismiss": self = .youShouldKnowDismiss(try YouShouldKnowDismiss(from: decoder))
+            case "you_should_know.learn_more": self = .youShouldKnowLearnMore(try YouShouldKnowLearnMore(from: decoder))
             case "you_should_know.restore": self = .youShouldKnowRestore(try YouShouldKnowRestore(from: decoder))
             case "agents.installed": self = .agentsInstalled(try AgentsInstalled(from: decoder))
             case "model_catalog.read": self = .modelCatalogRead(try ModelCatalogRead(from: decoder))
@@ -383,6 +387,12 @@ extension HostServiceProtocol {
             case .youShouldKnowKnewIt(let message):
                 try container.encode("you_should_know.knew_it", forKey: .type)
                 try message.encode(to: encoder)
+            case .youShouldKnowDismiss(let message):
+                try container.encode("you_should_know.dismiss", forKey: .type)
+                try message.encode(to: encoder)
+            case .youShouldKnowLearnMore(let message):
+                try container.encode("you_should_know.learn_more", forKey: .type)
+                try message.encode(to: encoder)
             case .youShouldKnowRestore(let message):
                 try container.encode("you_should_know.restore", forKey: .type)
                 try message.encode(to: encoder)
@@ -509,7 +519,7 @@ extension HostServiceProtocol {
         /// 寫入類訊息(schema 的 `x-write`);唯讀裝置送出時被拒絕。
         public var isWrite: Bool {
             switch self {
-            case .paneSendKeys, .paneSendText, .agentPrompt, .paneTerminalInput, .paneTerminalResize, .paneTerminalScroll, .pushInstall, .pushRemove, .pushUpdateMuted, .pushTest, .claudeUsageInstall, .claudeUsageRemove, .antigravityUsageInstall, .antigravityUsageRemove, .claudeHooksInstall, .claudeHooksRemove, .youShouldKnowAddKnown, .youShouldKnowRemoveKnown, .youShouldKnowKnewIt, .youShouldKnowRestore, .agentIntegrationInstall, .agentIntegrationRestore, .themeReferenceInstall, .themeReferenceRemove, .codexLauncherInstall, .codexLauncherRemove, .permissionAnswer, .questionAnswer, .workspaceCreate, .workspaceRename, .tabRename, .tabCreate, .tabClose, .workspaceClose, .worktreeCreate, .agentStart, .fileUploadStart, .fileUploadChunk, .devicesRevoke, .hostServiceUpdate, .hostServiceSetAutoUpdate, .queueAdd, .queueRemove, .queueReorder: return true
+            case .paneSendKeys, .paneSendText, .agentPrompt, .paneTerminalInput, .paneTerminalResize, .paneTerminalScroll, .pushInstall, .pushRemove, .pushUpdateMuted, .pushTest, .claudeUsageInstall, .claudeUsageRemove, .antigravityUsageInstall, .antigravityUsageRemove, .claudeHooksInstall, .claudeHooksRemove, .youShouldKnowAddKnown, .youShouldKnowRemoveKnown, .youShouldKnowKnewIt, .youShouldKnowDismiss, .youShouldKnowLearnMore, .youShouldKnowRestore, .agentIntegrationInstall, .agentIntegrationRestore, .themeReferenceInstall, .themeReferenceRemove, .codexLauncherInstall, .codexLauncherRemove, .permissionAnswer, .questionAnswer, .workspaceCreate, .workspaceRename, .tabRename, .tabCreate, .tabClose, .workspaceClose, .worktreeCreate, .agentStart, .fileUploadStart, .fileUploadChunk, .devicesRevoke, .hostServiceUpdate, .hostServiceSetAutoUpdate, .queueAdd, .queueRemove, .queueReorder: return true
             default: return false
             }
         }
@@ -574,6 +584,8 @@ extension HostServiceProtocol {
         case youShouldKnowAddKnownResult(YouShouldKnowAddKnownResult)
         case youShouldKnowRemoveKnownResult(YouShouldKnowRemoveKnownResult)
         case youShouldKnowKnewItResult(YouShouldKnowKnewItResult)
+        case youShouldKnowDismissResult(YouShouldKnowDismissResult)
+        case youShouldKnowLearnMoreResult(YouShouldKnowLearnMoreResult)
         case youShouldKnowRestoreResult(YouShouldKnowRestoreResult)
         case agentsInstalledResult(AgentsInstalledResult)
         case modelCatalogReadResult(ModelCatalogReadResult)
@@ -683,6 +695,8 @@ extension HostServiceProtocol {
             case "you_should_know.add_known.result": self = .youShouldKnowAddKnownResult(try YouShouldKnowAddKnownResult(from: decoder))
             case "you_should_know.remove_known.result": self = .youShouldKnowRemoveKnownResult(try YouShouldKnowRemoveKnownResult(from: decoder))
             case "you_should_know.knew_it.result": self = .youShouldKnowKnewItResult(try YouShouldKnowKnewItResult(from: decoder))
+            case "you_should_know.dismiss.result": self = .youShouldKnowDismissResult(try YouShouldKnowDismissResult(from: decoder))
+            case "you_should_know.learn_more.result": self = .youShouldKnowLearnMoreResult(try YouShouldKnowLearnMoreResult(from: decoder))
             case "you_should_know.restore.result": self = .youShouldKnowRestoreResult(try YouShouldKnowRestoreResult(from: decoder))
             case "agents.installed.result": self = .agentsInstalledResult(try AgentsInstalledResult(from: decoder))
             case "model_catalog.read.result": self = .modelCatalogReadResult(try ModelCatalogReadResult(from: decoder))
@@ -900,6 +914,12 @@ extension HostServiceProtocol {
                 try message.encode(to: encoder)
             case .youShouldKnowKnewItResult(let message):
                 try container.encode("you_should_know.knew_it.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .youShouldKnowDismissResult(let message):
+                try container.encode("you_should_know.dismiss.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .youShouldKnowLearnMoreResult(let message):
+                try container.encode("you_should_know.learn_more.result", forKey: .type)
                 try message.encode(to: encoder)
             case .youShouldKnowRestoreResult(let message):
                 try container.encode("you_should_know.restore.result", forKey: .type)
@@ -4087,35 +4107,42 @@ extension HostServiceProtocol {
         public var requestId: String
         /// 主機上的絕對路徑(不可含 . 或 .. 段落)。
         public var path: String
+        /// true 時回應多帶 entries(檔案與資料夾，含大小與修改時間;raychiutw/purrdr.host#171);省略或 false 與舊版相同，不回 entries、不回任何檔案名稱。舊版主機忽略這個欄位，所以 app 以回應有沒有 entries 判斷主機支不支援。
+        public var includeFiles: Bool?
 
-        public init(requestId: String, path: String) {
+        public init(requestId: String, path: String, includeFiles: Bool? = nil) {
             self.requestId = requestId
             self.path = path
+            self.includeFiles = includeFiles
         }
 
         private enum CodingKeys: String, CodingKey {
             case requestId = "request_id"
             case path
+            case includeFiles = "include_files"
         }
     }
 }
 
 extension HostServiceProtocol {
-    /// 子資料夾名稱(0.12.0 起):含隱藏(點開頭)資料夾，不分大小寫排序;指向資料夾的 symlink 以解析後的目標判斷,目標在排除清單就不列。超過 1000 筆時只回前面的，truncated 為 true。
+    /// 子資料夾名稱(0.12.0 起):含隱藏(點開頭)資料夾，不分大小寫排序;指向資料夾的 symlink 以解析後的目標判斷,目標在排除清單就不列。超過 1000 筆時只回前面的，truncated 為 true。請求帶 include_files 時另有 entries(raychiutw/purrdr.host#171):資料夾與檔案混合、不分大小寫排序(同名時以原樣比大小寫)，上限同樣 1000 筆(超過時 truncated 為 true);排除清單(x-excluded-file-locations，含 .env、.git/config、憑證)與主機服務資料夾底下的項目一律不列(檔案也一樣，路徑以解析 symlink 後的目標再比對一次)。symlink 以解析後的目標判斷:指向檔案就當檔案(size、modified_at 取目標的)，指向資料夾就當資料夾，目標不存在、讀不了或在排除清單就不列;符號連結本身不另外標示。Windows 與 POSIX 規則相同(路徑分隔符號依主機;排除清單不分大小寫)。
     public struct DirectoryListResult: Codable, Sendable, Equatable {
         public var requestId: String
         /// 原樣回傳要求的 path(不解析 symlink)。
         public var path: String
         /// 子資料夾的名稱(不含路徑)。
         public var directories: [String]
-        /// 子資料夾多於上限，directories 只含排序後的前面一段。
+        /// 項目多於上限(或資料夾大到只掃了前面一段)，directories 與 entries 只含排序後的前面一段。
         public var truncated: Bool
+        /// 請求帶 include_files 才有:資料夾與檔案(directories 仍照舊只含資料夾，舊 app 不受影響)。
+        public var entries: [DirectoryEntry]?
 
-        public init(requestId: String, path: String, directories: [String], truncated: Bool) {
+        public init(requestId: String, path: String, directories: [String], truncated: Bool, entries: [DirectoryEntry]? = nil) {
             self.requestId = requestId
             self.path = path
             self.directories = directories
             self.truncated = truncated
+            self.entries = entries
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -4123,6 +4150,34 @@ extension HostServiceProtocol {
             case path
             case directories
             case truncated
+            case entries
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 資料夾裡的一個項目(raychiutw/purrdr.host#171)。
+    public struct DirectoryEntry: Codable, Sendable, Equatable {
+        /// 名稱(不含路徑)。
+        public var name: String
+        public var isDirectory: Bool
+        /// 檔案大小(bytes);資料夾省略。
+        public var size: Int?
+        /// 修改時間(epoch 毫秒);檔案系統讀不到時省略。
+        public var modifiedAt: Int?
+
+        public init(name: String, isDirectory: Bool, size: Int? = nil, modifiedAt: Int? = nil) {
+            self.name = name
+            self.isDirectory = isDirectory
+            self.size = size
+            self.modifiedAt = modifiedAt
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case name
+            case isDirectory = "is_directory"
+            case size
+            case modifiedAt = "modified_at"
         }
     }
 }
@@ -5413,6 +5468,114 @@ extension HostServiceProtocol {
 extension HostServiceProtocol {
     /// 「早就知道」完成。
     public struct YouShouldKnowKnewItResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        /// 目前 store 的版本，下次寫入的 expected_version。
+        public var version: String
+
+        public init(requestId: String, version: String) {
+            self.requestId = requestId
+            self.version = version
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case version
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 「略過」(raychiutw/purrdr.host#172;對應 app 的 YouShouldKnowAction.dismiss;需要使用者同意,app 先取得同意再送)。只把該 session 的 view 移除，不動 known 與計數器，其餘內容(未知的鍵、其他 session)原樣保留。offer 與 explained 的 view 都能略過。compare-and-swap:expected_version 不是目前的版本(或寫入前檔案被 plugin 改過)回可重試的 you_should_know_conflict;該 session 的註記已不是 kind／line／shown_at 所指那則回 you_should_know_note_changed;兩者都沒有寫入。安裝紀錄與還原同 you_should_know.add_known(view 的改動只在 plugin 沒改過 store 時隨位元組換回;不動 known，所以 added-known.json 不變)。沒有 store 回 you_should_know_not_found，line 去掉前後空白後為空回 invalid_message。
+    public struct YouShouldKnowDismiss: Codable, Sendable, Equatable {
+        public var requestId: String
+        /// 註記所屬的 Claude session 完整 id(store 的 sessions[].id)。
+        public var sessionId: String
+        /// 畫面上那則 view 的種類(offer 或 explained);列舉容許未知值，不符合該列現在的 view 就是 you_should_know_note_changed。
+        public var kind: String
+        /// 註記的句子(去掉前後空白後不可為空)，要與該列現在的 view 相同。
+        public var line: String
+        /// view 的 shownAt(epoch 毫秒);省略表示該 view 沒有 shownAt。
+        public var shownAt: Int?
+        /// app 讀到的 store 版本。
+        public var expectedVersion: String
+
+        public init(requestId: String, sessionId: String, kind: String, line: String, shownAt: Int? = nil, expectedVersion: String) {
+            self.requestId = requestId
+            self.sessionId = sessionId
+            self.kind = kind
+            self.line = line
+            self.shownAt = shownAt
+            self.expectedVersion = expectedVersion
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case sessionId = "session_id"
+            case kind
+            case line
+            case shownAt = "shown_at"
+            case expectedVersion = "expected_version"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 「略過」完成。
+    public struct YouShouldKnowDismissResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        /// 目前 store 的版本，下次寫入的 expected_version。
+        public var version: String
+
+        public init(requestId: String, version: String) {
+            self.requestId = requestId
+            self.version = version
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case version
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 「深入了解」(raychiutw/purrdr.host#172;對應 app 的 YouShouldKnowAction.learnMore;需要使用者同意,app 先取得同意再送)。只對帶說明的 offer 有效:該 session 的 view 換成 explained(kind explained、line 不變、text 取原 view 的 explanation、iteration 1、shownAt 為主機現在的 epoch 毫秒)，不動 known 與計數器。view 不是 offer、或 offer 沒有非空白的 explanation(plugin 要另開 agent 產生，主機做不到)都回 you_should_know_note_changed。compare-and-swap:expected_version 不是目前的版本(或寫入前檔案被 plugin 改過)回可重試的 you_should_know_conflict;該 session 的註記已不是 kind／line／shown_at 所指那則回 you_should_know_note_changed;兩者都沒有寫入。安裝紀錄與還原同 you_should_know.add_known(view 的改動只在 plugin 沒改過 store 時隨位元組換回;不動 known，所以 added-known.json 不變)。沒有 store 回 you_should_know_not_found，line 去掉前後空白後為空回 invalid_message。
+    public struct YouShouldKnowLearnMore: Codable, Sendable, Equatable {
+        public var requestId: String
+        /// 註記所屬的 Claude session 完整 id(store 的 sessions[].id)。
+        public var sessionId: String
+        /// 畫面上那則 view 的種類(offer 或 explained);列舉容許未知值，不符合該列現在的 view 就是 you_should_know_note_changed。
+        public var kind: String
+        /// 註記的句子(去掉前後空白後不可為空)，要與該列現在的 view 相同。
+        public var line: String
+        /// view 的 shownAt(epoch 毫秒);省略表示該 view 沒有 shownAt。
+        public var shownAt: Int?
+        /// app 讀到的 store 版本。
+        public var expectedVersion: String
+
+        public init(requestId: String, sessionId: String, kind: String, line: String, shownAt: Int? = nil, expectedVersion: String) {
+            self.requestId = requestId
+            self.sessionId = sessionId
+            self.kind = kind
+            self.line = line
+            self.shownAt = shownAt
+            self.expectedVersion = expectedVersion
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case sessionId = "session_id"
+            case kind
+            case line
+            case shownAt = "shown_at"
+            case expectedVersion = "expected_version"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 「深入了解」完成。
+    public struct YouShouldKnowLearnMoreResult: Codable, Sendable, Equatable {
         public var requestId: String
         /// 目前 store 的版本，下次寫入的 expected_version。
         public var version: String

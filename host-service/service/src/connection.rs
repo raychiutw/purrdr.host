@@ -36,13 +36,14 @@ use crate::pane_screen;
 use crate::pane_terminal::{self, PaneTerminal};
 use crate::plan_usage::{self, PlanUsage};
 use crate::protocol::{
-    Agent, AgentPrompt, AgentPromptResult, AgentSession, AgentStatus, AgentsListResult, ClientMessage, DevicesListResult, DevicesRevokeResult, DirectoryList,
-    DirectoryListResult, ErrorCode, ErrorMessage, EventsEnded, EventsSubscribe, EventsSubscribeResult, EventsUnsubscribeResult, FileRead, FileReadResult,
-    FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart, FileUploadStartResult, GitDiff, GitDiffResult, GitStatus,
-    GitStatusResult, HerdrServer, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult, PaneTerminalOpen,
-    PaneTerminalOpenResult, PermissionAnswer, PermissionAnswerResult, PushTestResult, QuestionActualAnswer, QuestionAnswer, QuestionAnswerResult,
-    QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted,
-    ServerMessage, SessionsList, SessionsListResult, SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
+    Agent, AgentPrompt, AgentPromptResult, AgentSession, AgentStatus, AgentsListResult, ClientMessage, DevicesListResult, DevicesRevokeResult, DirectoryEntry,
+    DirectoryList, DirectoryListResult, ErrorCode, ErrorMessage, EventsEnded, EventsSubscribe, EventsSubscribeResult, EventsUnsubscribeResult, FileRead,
+    FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart, FileUploadStartResult, GitDiff,
+    GitDiffResult, GitStatus, GitStatusResult, HerdrServer, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult,
+    PaneTerminalOpen, PaneTerminalOpenResult, PermissionAnswer, PermissionAnswerResult, PushTestResult, QuestionActualAnswer, QuestionAnswer,
+    QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder,
+    QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource,
+    TranscriptLocate, Welcome, Workspace,
 };
 use crate::protocol::{AgentRequestOutcome, Layout, LayoutPane, LayoutRect, LayoutSplit, Pane};
 use crate::push_plugin::{PushFailure, PushPlugin, PushState};
@@ -842,6 +843,8 @@ impl SharedHandlers {
             | ClientMessage::YouShouldKnowAddKnown(_)
             | ClientMessage::YouShouldKnowRemoveKnown(_)
             | ClientMessage::YouShouldKnowKnewIt(_)
+            | ClientMessage::YouShouldKnowDismiss(_)
+            | ClientMessage::YouShouldKnowLearnMore(_)
             | ClientMessage::YouShouldKnowRestore(_)) => {
                 crate::you_should_know::YouShouldKnow::new(self.transcript_environment.home.clone())
                     .handle(message)
@@ -1503,12 +1506,24 @@ impl SharedHandlers {
     async fn directory_list(&self, request: DirectoryList) -> ServerMessage {
         let path = request.path.clone();
         let state_directory = self.files.state_directory.clone();
-        match blocking(move || directory_list::list(&path, &state_directory)).await {
+        let include_files = request.include_files.unwrap_or(false);
+        match blocking(move || directory_list::list(&path, &state_directory, include_files)).await {
             Ok(listing) => ServerMessage::DirectoryListResult(DirectoryListResult {
                 request_id: request.request_id,
                 path: request.path,
                 directories: listing.directories,
                 truncated: listing.truncated,
+                entries: listing.entries.map(|entries| {
+                    entries
+                        .into_iter()
+                        .map(|entry| DirectoryEntry {
+                            name: entry.name,
+                            is_directory: entry.is_directory,
+                            size: entry.size.and_then(|size| i64::try_from(size).ok()),
+                            modified_at: entry.modified_at.and_then(|millis| i64::try_from(millis).ok()),
+                        })
+                        .collect()
+                }),
             }),
             Err(ListError::InvalidPath) => error(
                 Some(request.request_id),

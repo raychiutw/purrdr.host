@@ -245,3 +245,181 @@ async fn unreadable_folders_are_directory_unreadable() {
     }
     assert_eq!(reply["code"], "directory_unreadable", "{reply}");
 }
+
+// MARK: - 含檔案項目(include_files,raychiutw/purrdr.host#171)
+
+async fn list_with_files(client: &mut TestClient, path: &Path) -> Value {
+    client
+        .request(json!({"type": "directory.list", "request_id": "d2", "path": path.to_string_lossy(), "include_files": true}))
+        .await
+}
+
+fn entries(reply: &Value) -> Vec<Value> {
+    assert_eq!(reply["type"], "directory.list.result", "{reply}");
+    reply["entries"].as_array().unwrap_or_else(|| panic!("沒有 entries:{reply}")).clone()
+}
+
+fn entry_names(reply: &Value) -> Vec<String> {
+    entries(reply).iter().map(|entry| entry["name"].as_str().unwrap().to_owned()).collect()
+}
+
+fn entry<'a>(list: &'a [Value], name: &str) -> &'a Value {
+    list.iter()
+        .find(|entry| entry["name"] == name)
+        .unwrap_or_else(|| panic!("沒有 {name}:{list:?}"))
+}
+
+#[tokio::test]
+async fn without_the_flag_the_reply_has_no_entries_and_no_file_names() {
+    let fixture = Fixture::start().await;
+    let parent = fixture.folder("Projects");
+    fixture.folder("Projects/sub");
+    std::fs::write(parent.join("notes.txt"), "hello").unwrap();
+    let mut client = fixture.client().await;
+
+    let reply = list(&mut client, &parent).await;
+
+    assert_eq!(names(&reply), ["sub"]);
+    assert!(reply.get("entries").is_none(), "{reply}");
+    assert!(!reply.to_string().contains("notes.txt"), "{reply}");
+}
+
+#[tokio::test]
+async fn include_files_lists_files_and_folders_with_size_and_modified_time() {
+    let fixture = Fixture::start().await;
+    let parent = fixture.folder("Projects");
+    fixture.folder("Projects/Zeta folder");
+    fixture.folder("Projects/alpha");
+    std::fs::write(parent.join("readme 說明.md"), "twelve bytes").unwrap();
+    let dated = std::fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(parent.join("Beta.txt"))
+        .unwrap();
+    std::io::Write::write_all(&mut &dated, b"abc").unwrap();
+    dated
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_123_456))
+        .unwrap();
+    let mut client = fixture.client().await;
+
+    let reply = list_with_files(&mut client, &parent).await;
+
+    assert_eq!(
+        entry_names(&reply),
+        ["alpha", "Beta.txt", "readme 說明.md", "Zeta folder"],
+        "資料夾與檔案混合，不分大小寫排序"
+    );
+    let all = entries(&reply);
+    assert_eq!(entry(&all, "alpha")["is_directory"], true);
+    assert!(entry(&all, "alpha").get("size").is_none(), "資料夾不帶 size:{reply}");
+    assert_eq!(entry(&all, "Beta.txt")["is_directory"], false);
+    assert_eq!(entry(&all, "Beta.txt")["size"], 3);
+    assert_eq!(entry(&all, "Beta.txt")["modified_at"], 1_700_000_123_456_u64);
+    assert_eq!(entry(&all, "readme 說明.md")["size"], 12);
+    assert_eq!(names(&reply), ["alpha", "Zeta folder"], "directories 仍只含資料夾(舊 app 相容)");
+    assert_eq!(reply["path"], parent.to_string_lossy().as_ref());
+    assert_eq!(reply["truncated"], false);
+}
+
+#[tokio::test]
+async fn include_files_omits_sensitive_files_and_folders_even_in_a_listable_parent() {
+    let fixture = Fixture::start().await;
+    fixture.folder(".git");
+    fixture.folder(".aws");
+    fixture.folder("src");
+    std::fs::write(fixture.home.join(".git/config"), "[remote]").unwrap();
+    std::fs::write(fixture.home.join(".git/HEAD"), "ref").unwrap();
+    for secret in [".env", ".env.production", ".ENV.local", ".netrc", ".bash_history", ".claude.json"] {
+        std::fs::write(fixture.home.join(secret), "secret").unwrap();
+    }
+    std::fs::write(fixture.home.join("visible.txt"), "ok").unwrap();
+    std::fs::write(fixture.home.join("environment.md"), "ok").unwrap();
+    let mut client = fixture.client().await;
+
+    let home = list_with_files(&mut client, &fixture.home).await;
+    let git = list_with_files(&mut client, &fixture.home.join(".git")).await;
+
+    let listed = entry_names(&home);
+    for hidden in [".env", ".env.production", ".ENV.local", ".netrc", ".bash_history", ".claude.json", ".aws"] {
+        assert!(!listed.contains(&hidden.to_owned()), "{hidden} 不該列出:{listed:?}");
+    }
+    for shown in [".git", "src", "visible.txt", "environment.md"] {
+        assert!(listed.contains(&shown.to_owned()), "{shown} 應該列出:{listed:?}");
+    }
+    assert_eq!(entry_names(&git), ["HEAD"], ".git/config 不列出");
+    assert!(!home.to_string().contains("secret"), "{home}");
+}
+
+#[tokio::test]
+async fn include_files_still_refuses_excluded_folders_and_the_state_folder() {
+    let fixture = Fixture::start().await;
+    fixture.folder(".ssh");
+    std::fs::write(fixture.home.join(".ssh/id_ed25519"), "key").unwrap();
+    std::fs::write(fixture.state.join("running.json"), "{}").unwrap();
+    std::fs::write(fixture.home.join("keep.txt"), "x").unwrap();
+    let mut client = fixture.client().await;
+
+    let ssh = list_with_files(&mut client, &fixture.home.join(".ssh")).await;
+    let state = list_with_files(&mut client, &fixture.state).await;
+    let home = list_with_files(&mut client, &fixture.home).await;
+
+    assert_eq!(ssh["code"], "directory_not_allowed", "{ssh}");
+    assert_eq!(state["code"], "directory_not_allowed", "{state}");
+    assert_eq!(entry_names(&home), ["keep.txt"], "主機服務資料夾與 .ssh 不列出");
+}
+
+#[tokio::test]
+async fn include_files_is_available_to_read_only_devices() {
+    let fixture = Fixture::start().await;
+    std::fs::write(fixture.home.join("a.txt"), "x").unwrap();
+    let device = fixture.service.pair_device("借出的 iPad", true);
+    let mut client = TestClient::connect_with_token(&fixture.service, Some(&device.device_token)).await;
+    client.request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1})).await;
+
+    let reply = list_with_files(&mut client, &fixture.home).await;
+
+    assert_eq!(entry_names(&reply), ["a.txt"]);
+}
+
+#[tokio::test]
+async fn include_files_caps_the_number_of_entries_and_says_so() {
+    let fixture = Fixture::start().await;
+    let crowded = fixture.folder("crowded");
+    for number in 0..1001 {
+        std::fs::write(crowded.join(format!("f{number:04}")), "").unwrap();
+    }
+    let mut client = fixture.client().await;
+
+    let reply = list_with_files(&mut client, &crowded).await;
+
+    assert_eq!(entries(&reply).len(), 1000);
+    assert_eq!(reply["truncated"], true);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn include_files_resolves_symlinks_and_reports_the_target() {
+    let fixture = Fixture::start().await;
+    let links = fixture.folder("links");
+    let real = fixture.folder("real");
+    std::fs::write(real.join("data.bin"), "12345").unwrap();
+    fixture.folder(".ssh");
+    std::fs::write(fixture.home.join(".ssh/id_rsa"), "key").unwrap();
+    std::fs::write(fixture.home.join(".env"), "TOKEN=1").unwrap();
+    std::os::unix::fs::symlink(real.join("data.bin"), links.join("to-file")).unwrap();
+    std::os::unix::fs::symlink(&real, links.join("to-folder")).unwrap();
+    std::os::unix::fs::symlink(fixture.home.join(".ssh/id_rsa"), links.join("to-key")).unwrap();
+    std::os::unix::fs::symlink(fixture.home.join(".env"), links.join("to-env")).unwrap();
+    std::os::unix::fs::symlink(fixture.home.join("missing"), links.join("dangling")).unwrap();
+    let mut client = fixture.client().await;
+
+    let reply = list_with_files(&mut client, &links).await;
+
+    assert_eq!(entry_names(&reply), ["to-file", "to-folder"], "排除清單內的目標與失效的連結都不列");
+    let all = entries(&reply);
+    assert_eq!(entry(&all, "to-file")["is_directory"], false);
+    assert_eq!(entry(&all, "to-file")["size"], 5, "大小與時間取目標的");
+    assert_eq!(entry(&all, "to-folder")["is_directory"], true);
+    assert_eq!(names(&reply), ["to-folder"]);
+}

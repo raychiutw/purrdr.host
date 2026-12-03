@@ -4,6 +4,8 @@
 //!   (固定 `~/.claude`,不看 `CLAUDE_CONFIG_DIR`,同 app);
 //! - 寫入(加入／移除 `known` 句子)是 compare-and-swap:app 帶讀到的版本(store 位元組的 SHA-256),
 //!   不是目前的版本、或寫入前檔案被 plugin 改過就不寫，回可重試的 `you_should_know_conflict`;
+//! - 註記動作(#168 knew_it、#172 dismiss／learn_more)同一套 compare-and-swap 與安裝紀錄:
+//!   dismiss 只移除 view;learn_more 把帶說明的 offer 換成 explained;兩者都不動 `known`;
 //! - 安裝紀錄在 `~/.purrdr/you-should-know/`:`journal.json`(app 的 `HostWriteJournal`,記第一次寫入前的位元組)
 //!   與 `added-known.json`(Purrdr 加進 `known` 的句子，`[String]`);
 //! - 還原:store 仍是最後一次寫入的樣子 → 換回第一次寫入前的位元組;plugin 又改過 → 只拿掉 Purrdr 加的句子。
@@ -22,8 +24,8 @@ use crate::atomic_file::write_atomically;
 use crate::claude_usage::{FileState, Journal, hex_digest, home_relative_path, json_object, write_unless_changed};
 use crate::connection::error;
 use crate::protocol::{
-    ClientMessage, ErrorCode, ServerMessage, YouShouldKnowAddKnownResult, YouShouldKnowKnewItResult, YouShouldKnowReadResult, YouShouldKnowRemoveKnownResult,
-    YouShouldKnowRestoreResult,
+    ClientMessage, ErrorCode, ServerMessage, YouShouldKnowAddKnownResult, YouShouldKnowDismissResult, YouShouldKnowKnewItResult, YouShouldKnowLearnMoreResult,
+    YouShouldKnowReadResult, YouShouldKnowRemoveKnownResult, YouShouldKnowRestoreResult,
 };
 
 const STORE_DIRECTORY: &str = ".claude/plugins/store";
@@ -242,6 +244,50 @@ impl YouShouldKnow {
         self.commit(&store, &object, &added)
     }
 
+    /// 「略過」(`learn == false`,app 的 `YouShouldKnowAction.dismiss`):只移除該 session 的 view。
+    /// 「深入了解」(`learn == true`,`.learnMore`):帶說明的 offer 換成 explained view。兩者都不動 `known` 與計數器。
+    /// 該 session 的註記已不是指定那則(或不能深入了解)就不寫(`NoteChanged`)。回目前的版本。
+    fn change_view(&self, note: &Note, expected_version: &str, learn: bool) -> Result<String, Failure> {
+        let line = note.line.trim();
+        if line.is_empty() {
+            return Err(Failure::InvalidRequest("line must not be empty"));
+        }
+        if line.chars().count() > SENTENCE_LIMIT {
+            return Err(Failure::InvalidRequest("line is too long"));
+        }
+        let _serial = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let store = self.locate()?.ok_or(Failure::NotFound)?;
+        if store.version() != expected_version {
+            return Err(Failure::Conflict);
+        }
+        let mut object = json_object(&store.bytes).ok_or(Failure::InvalidStore)?;
+        let mut sessions = object.get("sessions").and_then(Value::as_array).cloned().unwrap_or_default();
+        let row = sessions
+            .iter_mut()
+            .find(|row| row.get("id").and_then(Value::as_str) == Some(note.session_id.as_str()))
+            .and_then(Value::as_object_mut)
+            .filter(|row| note.matches(row.get("view")))
+            .ok_or(Failure::NoteChanged)?;
+        if learn {
+            let view = row.get("view").and_then(Value::as_object).ok_or(Failure::NoteChanged)?;
+            let explanation = view
+                .get("explanation")
+                .and_then(Value::as_str)
+                .filter(|text| view.get("kind").and_then(Value::as_str) == Some("offer") && !text.trim().is_empty())
+                .ok_or(Failure::NoteChanged)?;
+            let shown_at = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_millis() as i64);
+            let explained = json!({"kind": "explained", "line": note.line, "text": explanation, "iteration": 1, "shownAt": shown_at});
+            row.insert("view".to_owned(), explained);
+        } else {
+            row.remove("view");
+        }
+        object.insert("sessions".to_owned(), Value::Array(sessions));
+        let added = self.read_added()?;
+        self.commit(&store, &object, &added)
+    }
+
     /// 寫安裝紀錄與 store(compare-and-swap)。失敗時這次才建的紀錄資料夾一併清掉。回寫入後的版本。
     fn commit(&self, store: &Store, object: &Map<String, Value>, added: &[String]) -> Result<String, Failure> {
         let contents = serde_json::to_vec(&Value::Object(object.clone())).map_err(|error| Failure::Internal(error.to_string()))?;
@@ -408,6 +454,36 @@ impl YouShouldKnow {
                 };
                 match self.knew_it(&note, &request.expected_version) {
                     Ok(version) => ServerMessage::YouShouldKnowKnewItResult(YouShouldKnowKnewItResult {
+                        request_id: request.request_id,
+                        version,
+                    }),
+                    Err(failure) => failure_reply(request.request_id, failure),
+                }
+            }
+            ClientMessage::YouShouldKnowDismiss(request) => {
+                let note = Note {
+                    session_id: request.session_id,
+                    kind: request.kind,
+                    line: request.line,
+                    shown_at: request.shown_at.map(|value| value as f64),
+                };
+                match self.change_view(&note, &request.expected_version, false) {
+                    Ok(version) => ServerMessage::YouShouldKnowDismissResult(YouShouldKnowDismissResult {
+                        request_id: request.request_id,
+                        version,
+                    }),
+                    Err(failure) => failure_reply(request.request_id, failure),
+                }
+            }
+            ClientMessage::YouShouldKnowLearnMore(request) => {
+                let note = Note {
+                    session_id: request.session_id,
+                    kind: request.kind,
+                    line: request.line,
+                    shown_at: request.shown_at.map(|value| value as f64),
+                };
+                match self.change_view(&note, &request.expected_version, true) {
+                    Ok(version) => ServerMessage::YouShouldKnowLearnMoreResult(YouShouldKnowLearnMoreResult {
                         request_id: request.request_id,
                         version,
                     }),

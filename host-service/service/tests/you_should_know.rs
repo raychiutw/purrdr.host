@@ -603,3 +603,221 @@ async fn restore_after_knew_it_keeps_a_line_that_was_already_known() {
 
     assert_eq!(harness.known(), vec!["Use tabs", "x"]);
 }
+
+// MARK: - 「略過」(dismiss)與「深入了解」(learn_more)(raychiutw/purrdr.host#172)
+
+impl Harness {
+    async fn note_action(&self, action: &str, session: &str, kind: &str, line: &str, shown_at: Option<u64>, expected_version: &str) -> Value {
+        let mut message = json!({"type": format!("you_should_know.{action}"), "request_id": "n1", "session_id": session, "kind": kind, "line": line, "expected_version": expected_version});
+        if let Some(shown_at) = shown_at {
+            message["shown_at"] = json!(shown_at);
+        }
+        self.send(message).await
+    }
+
+    async fn dismiss(&self, session: &str, line: &str, shown_at: Option<u64>, expected_version: &str) -> Value {
+        self.note_action("dismiss", session, "offer", line, shown_at, expected_version).await
+    }
+
+    async fn learn_more(&self, session: &str, line: &str, shown_at: Option<u64>, expected_version: &str) -> Value {
+        self.note_action("learn_more", session, "offer", line, shown_at, expected_version).await
+    }
+}
+
+fn now_millis() -> u64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_millis() as u64
+}
+
+#[tokio::test]
+async fn dismiss_only_removes_the_view_and_leaves_known_and_counters_alone() {
+    let harness = Harness::start().await;
+    harness.write(STORE, OFFER_STORE);
+
+    let reply = harness.dismiss("s1", "Use tabs", Some(1000), &harness.version().await).await;
+
+    assert_eq!(reply["type"], "you_should_know.dismiss.result", "{reply}");
+    assert_eq!(reply["version"], harness.version().await);
+    let store = harness.store_json();
+    assert!(store["sessions"][0].get("view").is_none(), "{store}");
+    assert_eq!(store["sessions"][0]["tag"], "Heads up");
+    assert_eq!(store["known"], json!(["舊的"]), "略過不加入 known");
+    assert_eq!(store["typedPastInARow"], 3, "略過不動計數器");
+    assert_eq!(store["looksToSkip"], 2);
+    assert_eq!(store["other"], 7);
+    assert_eq!(store["sessions"][1]["view"]["line"], "別人的", "別的 session 不動");
+    assert_eq!(
+        harness.read(".purrdr/you-should-know/added-known.json").unwrap(),
+        "[]",
+        "沒有句子被 Purrdr 加進 known"
+    );
+}
+
+#[tokio::test]
+async fn learn_more_swaps_the_offer_for_an_explained_view_and_leaves_known_and_counters_alone() {
+    let harness = Harness::start().await;
+    harness.write(STORE, OFFER_STORE);
+    let before = now_millis();
+
+    let reply = harness.learn_more("s1", "Use tabs", Some(1000), &harness.version().await).await;
+
+    assert_eq!(reply["type"], "you_should_know.learn_more.result", "{reply}");
+    assert_eq!(reply["version"], harness.version().await);
+    let after = now_millis();
+    let store = harness.store_json();
+    let view = &store["sessions"][0]["view"];
+    assert_eq!(view["kind"], "explained", "{store}");
+    assert_eq!(view["line"], "Use tabs");
+    assert_eq!(view["text"], "why", "explanation 成為 text");
+    assert_eq!(view["iteration"], 1);
+    assert!(view.get("explanation").is_none(), "{view}");
+    let shown_at = view["shownAt"].as_u64().expect("shownAt 是毫秒");
+    assert!((before..=after).contains(&shown_at), "shownAt 是現在:{shown_at} 不在 {before}..{after}");
+    assert_eq!(store["sessions"][0]["tag"], "Heads up");
+    assert_eq!(store["known"], json!(["舊的"]));
+    assert_eq!(store["typedPastInARow"], 3);
+    assert_eq!(store["looksToSkip"], 2);
+    assert_eq!(store["sessions"][1]["view"]["line"], "別人的");
+}
+
+#[tokio::test]
+async fn learn_more_needs_an_offer_that_carries_an_explanation() {
+    let harness = Harness::start().await;
+    let store = r#"{"sessions":[{"id":"none","view":{"kind":"offer","line":"A","shownAt":1}},{"id":"blank","view":{"kind":"offer","line":"B","explanation":"  \n","shownAt":2}},{"id":"done","view":{"kind":"explained","line":"C","text":"t","shownAt":3}}]}"#;
+    harness.write(STORE, store);
+    let version = harness.version().await;
+
+    let none = harness.learn_more("none", "A", Some(1), &version).await;
+    let blank = harness.learn_more("blank", "B", Some(2), &version).await;
+    let explained = harness.note_action("learn_more", "done", "explained", "C", Some(3), &version).await;
+
+    for reply in [none, blank, explained] {
+        assert_eq!(reply["code"], "you_should_know_note_changed", "{reply}");
+    }
+    assert_eq!(harness.read(STORE).unwrap(), store);
+    assert!(!harness.exists(".purrdr/you-should-know"));
+}
+
+#[tokio::test]
+async fn dismiss_works_on_an_explained_view_too() {
+    let harness = Harness::start().await;
+    harness.write(
+        STORE,
+        r#"{"sessions":[{"id":"s1","view":{"kind":"explained","line":"C","text":"t","shownAt":3}}]}"#,
+    );
+
+    let reply = harness.note_action("dismiss", "s1", "explained", "C", Some(3), &harness.version().await).await;
+
+    assert_eq!(reply["type"], "you_should_know.dismiss.result", "{reply}");
+    assert!(harness.store_json()["sessions"][0].get("view").is_none());
+}
+
+#[tokio::test]
+async fn dismiss_and_learn_more_against_a_stale_version_are_retryable_conflicts_and_write_nothing() {
+    let harness = Harness::start().await;
+    harness.write(STORE, OFFER_STORE);
+    let version = harness.version().await;
+    let changed = OFFER_STORE.replace("\"other\":7", "\"other\":8");
+    harness.write(STORE, &changed);
+
+    let dismiss = harness.dismiss("s1", "Use tabs", Some(1000), &version).await;
+    let learn_more = harness.learn_more("s1", "Use tabs", Some(1000), &version).await;
+
+    for reply in [dismiss, learn_more] {
+        assert_eq!(reply["code"], "you_should_know_conflict", "{reply}");
+    }
+    assert_eq!(harness.read(STORE).unwrap(), changed);
+    assert!(!harness.exists(".purrdr/you-should-know"));
+}
+
+#[tokio::test]
+async fn dismiss_and_learn_more_for_a_note_that_is_no_longer_the_one_shown_are_rejected_without_writing() {
+    let harness = Harness::start().await;
+    harness.write(STORE, OFFER_STORE);
+    let version = harness.version().await;
+
+    for action in ["dismiss", "learn_more"] {
+        let other_time = harness.note_action(action, "s1", "offer", "Use tabs", Some(999), &version).await;
+        let other_line = harness.note_action(action, "s1", "offer", "Use spaces", Some(1000), &version).await;
+        let other_session = harness.note_action(action, "nope", "offer", "Use tabs", Some(1000), &version).await;
+        let other_kind = harness.note_action(action, "s1", "explained", "Use tabs", Some(1000), &version).await;
+        for reply in [other_time, other_line, other_session, other_kind] {
+            assert_eq!(reply["code"], "you_should_know_note_changed", "{action}: {reply}");
+        }
+    }
+    assert_eq!(harness.read(STORE).unwrap(), OFFER_STORE);
+    assert!(!harness.exists(".purrdr/you-should-know"));
+}
+
+#[tokio::test]
+async fn dismiss_and_learn_more_without_a_store_say_not_found() {
+    let harness = Harness::start().await;
+
+    let dismiss = harness.dismiss("s1", "x", None, "v").await;
+    let learn_more = harness.learn_more("s1", "x", None, "v").await;
+
+    for reply in [dismiss, learn_more] {
+        assert_eq!(reply["code"], "you_should_know_not_found", "{reply}");
+    }
+}
+
+#[tokio::test]
+async fn dismiss_and_learn_more_with_a_blank_line_are_invalid_messages() {
+    let harness = Harness::start().await;
+    harness.write(STORE, OFFER_STORE);
+    let version = harness.version().await;
+
+    let dismiss = harness.dismiss("s1", "  ", Some(1000), &version).await;
+    let learn_more = harness.learn_more("s1", "", Some(1000), &version).await;
+
+    for reply in [dismiss, learn_more] {
+        assert_eq!(reply["code"], "invalid_message", "{reply}");
+    }
+    assert_eq!(harness.read(STORE).unwrap(), OFFER_STORE);
+}
+
+#[tokio::test]
+async fn read_only_devices_cannot_dismiss_or_learn_more() {
+    let harness = Harness::start().await;
+    harness.write(STORE, OFFER_STORE);
+    let version = harness.version().await;
+
+    for action in ["dismiss", "learn_more"] {
+        let reply = harness
+            .send_read_only(json!({"type": format!("you_should_know.{action}"), "request_id": "k", "session_id": "s1", "kind": "offer", "line": "Use tabs", "shown_at": 1000, "expected_version": version}))
+            .await;
+        assert_eq!(reply["code"], "read_only_device", "{action}: {reply}");
+    }
+    assert_eq!(harness.read(STORE).unwrap(), OFFER_STORE);
+}
+
+#[tokio::test]
+async fn restore_after_dismiss_or_learn_more_puts_back_the_original_bytes() {
+    for action in ["dismiss", "learn_more"] {
+        let harness = Harness::start().await;
+        harness.write(STORE, OFFER_STORE);
+        harness
+            .note_action(action, "s1", "offer", "Use tabs", Some(1000), &harness.version().await)
+            .await;
+        assert_ne!(harness.read(STORE).unwrap(), OFFER_STORE, "{action} 有寫入");
+
+        let reply = harness.restore().await;
+
+        assert_eq!(reply["restored"], true, "{action}: {reply}");
+        assert_eq!(harness.read(STORE).unwrap(), OFFER_STORE, "{action}");
+        assert!(!harness.exists(".purrdr/you-should-know"));
+    }
+}
+
+#[tokio::test]
+async fn restore_after_dismiss_and_a_plugin_change_leaves_the_plugins_store_alone() {
+    let harness = Harness::start().await;
+    harness.write(STORE, OFFER_STORE);
+    harness.dismiss("s1", "Use tabs", Some(1000), &harness.version().await).await;
+    let plugin_version = r#"{"known":["舊的","plugin 加的"],"sessions":[{"id":"s3"}]}"#;
+    harness.write(STORE, plugin_version);
+
+    harness.restore().await;
+
+    assert_eq!(harness.read(STORE).unwrap(), plugin_version, "略過沒有加過句子，plugin 改過的 store 不動");
+    assert!(!harness.exists(".purrdr/you-should-know"));
+}
