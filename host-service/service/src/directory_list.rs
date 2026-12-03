@@ -18,6 +18,8 @@ pub struct Entry {
     pub size: Option<u64>,
     /// 修改時間(epoch 毫秒);讀不到(或早於 epoch)時沒有。
     pub modified_at: Option<u64>,
+    /// 這個項目是 symlink(其餘欄位仍以解析後的目標為準)。
+    pub is_symlink: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -74,11 +76,8 @@ fn list_with_scan_limit(path: &str, state_directory: &Path, include_files: bool,
             let name = entry.file_name().into_string().ok()?;
             let child: PathBuf = resolved.join(&name);
             // symlink 以解析後的目標判斷(目標不存在就略過),目標與連結本身都要通過排除清單。
-            let target = if entry.file_type().ok()?.is_symlink() {
-                host_files::resolve(&child)?
-            } else {
-                child.clone()
-            };
+            let is_symlink = entry.file_type().ok()?.is_symlink();
+            let target = if is_symlink { host_files::resolve(&child)? } else { child.clone() };
             if forbidden(&child) || forbidden(&target) {
                 return None;
             }
@@ -89,6 +88,7 @@ fn list_with_scan_limit(path: &str, state_directory: &Path, include_files: bool,
                     is_directory: true,
                     size: None,
                     modified_at: modified_millis(&metadata),
+                    is_symlink,
                 });
             }
             // 只列一般檔案(不列 socket、FIFO、裝置)。
@@ -97,6 +97,7 @@ fn list_with_scan_limit(path: &str, state_directory: &Path, include_files: bool,
                 is_directory: false,
                 size: Some(metadata.len()),
                 modified_at: modified_millis(&metadata),
+                is_symlink,
             })
         })
         .collect();

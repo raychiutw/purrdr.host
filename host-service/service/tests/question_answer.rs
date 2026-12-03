@@ -284,7 +284,9 @@ async fn welcome_declares_the_question_feature_beside_agent_requests() {
             "codex_launcher",
             "workflow_parsed",
             "conversation_channel",
-            "agent_integration"
+            "agent_integration",
+            "directory_list_files",
+            "you_should_know_actions"
         ])
     );
 }

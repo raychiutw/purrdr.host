@@ -70,6 +70,8 @@ const FEATURE_CODEX_LAUNCHER: &str = "codex_launcher";
 const FEATURE_WORKFLOW_PARSED: &str = "workflow_parsed";
 const FEATURE_CONVERSATION_CHANNEL: &str = "conversation_channel";
 const FEATURE_AGENT_INTEGRATION: &str = "agent_integration";
+const FEATURE_DIRECTORY_LIST_FILES: &str = "directory_list_files";
+const FEATURE_YOU_SHOULD_KNOW_ACTIONS: &str = "you_should_know_actions";
 
 /// 主機服務內部錯誤的 close code(RFC 6455)。
 const INTERNAL_ERROR_CLOSE_CODE: u16 = 1011;
@@ -1521,6 +1523,7 @@ impl SharedHandlers {
                             is_directory: entry.is_directory,
                             size: entry.size.and_then(|size| i64::try_from(size).ok()),
                             modified_at: entry.modified_at.and_then(|millis| i64::try_from(millis).ok()),
+                            is_symlink: entry.is_symlink.then_some(true),
                         })
                         .collect()
                 }),
@@ -1873,6 +1876,8 @@ impl SharedHandlers {
                 FEATURE_WORKFLOW_PARSED.to_owned(),
                 FEATURE_CONVERSATION_CHANNEL.to_owned(),
                 FEATURE_AGENT_INTEGRATION.to_owned(),
+                FEATURE_DIRECTORY_LIST_FILES.to_owned(),
+                FEATURE_YOU_SHOULD_KNOW_ACTIONS.to_owned(),
             ]),
         })
     }

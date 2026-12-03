@@ -422,4 +422,21 @@ async fn include_files_resolves_symlinks_and_reports_the_target() {
     assert_eq!(entry(&all, "to-file")["size"], 5, "大小與時間取目標的");
     assert_eq!(entry(&all, "to-folder")["is_directory"], true);
     assert_eq!(names(&reply), ["to-folder"]);
+    assert_eq!(entry(&all, "to-file")["is_symlink"], true, "symlink 標示 is_symlink");
+    assert_eq!(entry(&all, "to-folder")["is_symlink"], true);
+}
+
+#[tokio::test]
+async fn regular_entries_omit_is_symlink() {
+    let fixture = Fixture::start().await;
+    let folder = fixture.folder("plain");
+    fixture.folder("plain/sub");
+    std::fs::write(folder.join("a.txt"), "x").unwrap();
+    let mut client = fixture.client().await;
+
+    let reply = list_with_files(&mut client, &folder).await;
+
+    let all = entries(&reply);
+    assert!(entry(&all, "a.txt").get("is_symlink").is_none(), "非 symlink 省略 is_symlink");
+    assert!(entry(&all, "sub").get("is_symlink").is_none());
 }
