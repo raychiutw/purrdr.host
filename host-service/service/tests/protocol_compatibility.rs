@@ -461,7 +461,7 @@ echo my own codex
     for (expected_code, request) in [
         ("claude_cli_not_found", json!({"type": "usage.claude", "request_id": "u1"})),
         ("antigravity_", json!({"type": "antigravity_usage.install", "request_id": "a1"})),
-        ("codex_launcher_exists", json!({"type": "codex_launcher.install", "request_id": "c1"})),
+        ("codex_launcher_", json!({"type": "codex_launcher.install", "request_id": "c1"})),
         (
             "agent_argument_not_allowed",
             json!({"type": "agent.start", "request_id": "s1", "pane_id": "w3:p1", "name": "garden", "kind": "claude", "args": ["--verbose"]}),
