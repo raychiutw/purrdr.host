@@ -1,0 +1,2 @@
+{"id":"purrdr:14","method":"pane.report_metadata","params":{"pane_id":"w9:p9","source":"purrdr:presence","tokens":{"phone":"on"},"ttl_ms":45000,"seq":1}}
+{"id":"purrdr:14","error":{"code":"pane_not_found","message":"pane w9:p9 not found"}}

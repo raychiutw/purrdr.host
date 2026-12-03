@@ -188,6 +188,12 @@ pub enum ClientMessage {
     FileUploadStart(FileUploadStart),
     #[serde(rename = "file.upload.chunk")]
     FileUploadChunk(FileUploadChunk),
+    #[serde(rename = "folder.upload.start")]
+    FolderUploadStart(FolderUploadStart),
+    #[serde(rename = "folder.upload.chunk")]
+    FolderUploadChunk(FolderUploadChunk),
+    #[serde(rename = "pane.report_presence")]
+    PaneReportPresence(PaneReportPresence),
     #[serde(rename = "devices.list")]
     DevicesList(DevicesList),
     #[serde(rename = "devices.revoke")]
@@ -219,7 +225,7 @@ pub enum ClientMessage {
 impl ClientMessage {
     /// 寫入類訊息(schema 的 `x-write`);唯讀裝置送出時被拒絕。
     pub fn is_write(&self) -> bool {
-        matches!(self, ClientMessage::PaneSendKeys(_) | ClientMessage::PaneSendText(_) | ClientMessage::AgentPrompt(_) | ClientMessage::PaneTerminalInput(_) | ClientMessage::PaneTerminalResize(_) | ClientMessage::PaneTerminalScroll(_) | ClientMessage::PushInstall(_) | ClientMessage::PushRemove(_) | ClientMessage::PushUpdateMuted(_) | ClientMessage::PushTest(_) | ClientMessage::ClaudeUsageInstall(_) | ClientMessage::ClaudeUsageRemove(_) | ClientMessage::AntigravityUsageInstall(_) | ClientMessage::AntigravityUsageRemove(_) | ClientMessage::ClaudeHooksInstall(_) | ClientMessage::ClaudeHooksRemove(_) | ClientMessage::YouShouldKnowAddKnown(_) | ClientMessage::YouShouldKnowRemoveKnown(_) | ClientMessage::YouShouldKnowKnewIt(_) | ClientMessage::YouShouldKnowDismiss(_) | ClientMessage::YouShouldKnowLearnMore(_) | ClientMessage::YouShouldKnowRestore(_) | ClientMessage::AgentIntegrationInstall(_) | ClientMessage::AgentIntegrationRestore(_) | ClientMessage::ThemeReferenceInstall(_) | ClientMessage::ThemeReferenceRemove(_) | ClientMessage::CodexLauncherInstall(_) | ClientMessage::CodexLauncherRemove(_) | ClientMessage::PermissionAnswer(_) | ClientMessage::QuestionAnswer(_) | ClientMessage::WorkspaceCreate(_) | ClientMessage::WorkspaceRename(_) | ClientMessage::TabRename(_) | ClientMessage::TabCreate(_) | ClientMessage::TabClose(_) | ClientMessage::WorkspaceClose(_) | ClientMessage::WorktreeCreate(_) | ClientMessage::AgentStart(_) | ClientMessage::FileUploadStart(_) | ClientMessage::FileUploadChunk(_) | ClientMessage::DevicesRevoke(_) | ClientMessage::HostServiceUpdate(_) | ClientMessage::HostServiceSetAutoUpdate(_) | ClientMessage::QueueAdd(_) | ClientMessage::QueueRemove(_) | ClientMessage::QueueReorder(_))
+        matches!(self, ClientMessage::PaneSendKeys(_) | ClientMessage::PaneSendText(_) | ClientMessage::AgentPrompt(_) | ClientMessage::PaneTerminalInput(_) | ClientMessage::PaneTerminalResize(_) | ClientMessage::PaneTerminalScroll(_) | ClientMessage::PushInstall(_) | ClientMessage::PushRemove(_) | ClientMessage::PushUpdateMuted(_) | ClientMessage::PushTest(_) | ClientMessage::ClaudeUsageInstall(_) | ClientMessage::ClaudeUsageRemove(_) | ClientMessage::AntigravityUsageInstall(_) | ClientMessage::AntigravityUsageRemove(_) | ClientMessage::ClaudeHooksInstall(_) | ClientMessage::ClaudeHooksRemove(_) | ClientMessage::YouShouldKnowAddKnown(_) | ClientMessage::YouShouldKnowRemoveKnown(_) | ClientMessage::YouShouldKnowKnewIt(_) | ClientMessage::YouShouldKnowDismiss(_) | ClientMessage::YouShouldKnowLearnMore(_) | ClientMessage::YouShouldKnowRestore(_) | ClientMessage::AgentIntegrationInstall(_) | ClientMessage::AgentIntegrationRestore(_) | ClientMessage::ThemeReferenceInstall(_) | ClientMessage::ThemeReferenceRemove(_) | ClientMessage::CodexLauncherInstall(_) | ClientMessage::CodexLauncherRemove(_) | ClientMessage::PermissionAnswer(_) | ClientMessage::QuestionAnswer(_) | ClientMessage::WorkspaceCreate(_) | ClientMessage::WorkspaceRename(_) | ClientMessage::TabRename(_) | ClientMessage::TabCreate(_) | ClientMessage::TabClose(_) | ClientMessage::WorkspaceClose(_) | ClientMessage::WorktreeCreate(_) | ClientMessage::AgentStart(_) | ClientMessage::FileUploadStart(_) | ClientMessage::FileUploadChunk(_) | ClientMessage::FolderUploadStart(_) | ClientMessage::FolderUploadChunk(_) | ClientMessage::DevicesRevoke(_) | ClientMessage::HostServiceUpdate(_) | ClientMessage::HostServiceSetAutoUpdate(_) | ClientMessage::QueueAdd(_) | ClientMessage::QueueRemove(_) | ClientMessage::QueueReorder(_))
     }
 }
 
@@ -401,6 +407,12 @@ pub enum ServerMessage {
     FileUploadStartResult(FileUploadStartResult),
     #[serde(rename = "file.upload.chunk.result")]
     FileUploadChunkResult(FileUploadChunkResult),
+    #[serde(rename = "folder.upload.start.result")]
+    FolderUploadStartResult(FolderUploadStartResult),
+    #[serde(rename = "folder.upload.chunk.result")]
+    FolderUploadChunkResult(FolderUploadChunkResult),
+    #[serde(rename = "pane.report_presence.result")]
+    PaneReportPresenceResult(PaneReportPresenceResult),
     #[serde(rename = "devices.list.result")]
     DevicesListResult(DevicesListResult),
     #[serde(rename = "devices.revoke.result")]
@@ -459,7 +471,7 @@ pub struct Welcome {
     /// 主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_id: Option<String>,
-    /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。舊版主機沒有這個欄位，等於沒有任何功能。
+    /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)。舊版主機沒有這個欄位，等於沒有任何功能。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub features: Option<Vec<String>>,
 }
@@ -3174,6 +3186,84 @@ pub struct FileUploadChunkResult {
     pub received: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+}
+
+/// 傳輸編碼。identity:原樣傳送(transfer_size 等於 size);gzip:傳的是 gzip,主機服務解壓後存檔。不認得的值 app 與主機服務都當作不支援。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FolderUploadEncoding {
+    #[serde(rename = "identity")]
+    Identity,
+    #[serde(rename = "gzip")]
+    Gzip,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// 上傳檔案到使用者選的任意資料夾(raychiutw/purrdr.host#174,welcome.features 有 folder_upload):開始一次分塊上傳。與 file.upload.* 不同:檔名是 app 給的、位置是 app 選的資料夾(不是上傳暫存資料夾),也不會被定期清理。存取規則(都在解析 symlink 之後判斷,任一條不過就拒絕、不寫任何東西):folder 必須是已存在的資料夾(不自動建立,否則 directory_not_found)、不能是系統目錄(POSIX:/、/etc、/usr、/bin、/sbin、/System、/Library、/var、/boot、/dev、/proc、/sys、/lib*、/run;Windows:磁碟機根目錄、Windows、Program Files、Program Files (x86)、ProgramData 等)、不能在 x-excluded-file-locations 排除清單或主機服務資料夾之內、不能是 .git/hooks、登入自動啟動位置(LaunchAgents、autostart、systemd、Start Menu),以上回 directory_not_allowed;name 不能含路徑分隔、..、控制字元、空字串或超過 200 bytes(Windows 另拒保留名稱與 : < > | ? * " 結尾的點或空白),回 invalid_message;name 是敏感檔名(排除清單的檔案如 .env,或 .bashrc、.zshrc、.profile、.gitconfig 這類登入時會被執行或影響工具行為的檔案)回 directory_not_allowed。size(解壓後)或 transfer_size(傳輸)超過 x-maximum-file-size 回 upload_too_large。同名檔案已存在時不覆蓋:自動改名成 name (1).ext、name (2).ext(沒有副檔名時 name (1)),完成時的 path 是實際寫入的路徑。檔案先寫成同資料夾的隱藏暫存檔,收滿後原子改名;失敗、作廢或連線結束時暫存檔刪掉。每條連線同時最多 8 個進行中的上傳(超過回 invalid_message)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderUploadStart {
+    /// 也是這次上傳的 upload_id。
+    pub request_id: String,
+    /// 目標資料夾的絕對路徑(沒有 . 或 .. 段落;Windows 只收磁碟機路徑)。
+    pub folder: String,
+    /// 檔名(不含路徑),原樣存;同名時改名。
+    pub name: String,
+    /// 檔案內容的 bytes(解壓後)。0 時仍要送一塊 offset 0、內容為空的 chunk。
+    pub size: i64,
+    /// 傳輸編碼;沒帶是 identity。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<FolderUploadEncoding>,
+    /// 傳輸的總 bytes(各塊解碼後加總);沒帶時等於 size。encoding 是 identity 時必須等於 size。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer_size: Option<i64>,
+}
+
+/// 上傳已開始(資料夾與檔名已通過檢查),之後以 upload_id 送分塊。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderUploadStartResult {
+    pub request_id: String,
+    pub upload_id: String,
+}
+
+/// 依序送一塊內容(解碼後最多 x-maximum-file-chunk bytes,超過回 upload_too_large)。offset 與 received 都以傳輸 bytes 計(gzip 時是壓縮後的)。offset 必須等於已收到的 bytes,超過 transfer_size 或 upload_id 不是這條連線開始的都回 invalid_message,失敗後這次上傳作廢。收滿 transfer_size 時:gzip 解壓(解壓後超過 size 就在超過的當下中止回 upload_too_large,不寫檔;比 size 少、gzip 損壞回 invalid_message),再次確認資料夾仍通過存取規則(開始之後被換成 symlink 到別處也會被擋,回 directory_not_allowed),然後存成正式檔。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderUploadChunk {
+    pub request_id: String,
+    pub upload_id: String,
+    pub offset: i64,
+    /// 標準 base64。
+    pub bytes: String,
+}
+
+/// 分塊已收到。收滿時帶 path(實際寫入的絕對路徑,已解析資料夾的 symlink)與 renamed(同名而改名時為 true,沒改名時省略)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderUploadChunkResult {
+    pub request_id: String,
+    pub upload_id: String,
+    /// 目前已收到的傳輸 bytes。
+    pub received: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed: Option<bool>,
+}
+
+/// 在場回報(raychiutw/purrdr.host#174,welcome.features 有 pane_presence):app 告知這個 pane 正被檢視,主機服務轉成 herdr 的 pane.report_metadata(source purrdr:presence、tokens phone=on 與選填的 model、ttl_ms 45000、seq 原樣),讓桌機 herdr 側欄顯示「手機正在看這個 Agent、用什麼模型」。純裝飾,唯讀裝置也可用(不是 x-write)。app 應每 20 秒左右回報一次;seq 必須單調遞增(以時鐘起算):herdr 對不大於上次的 seq 不報錯但直接忽略(0.9.5 實測)。pane_id 不合格(空、超過 128 字元、以 - 開頭或含 : _ - . 與英數以外的字元)或 seq 為負回 invalid_message;herdr 沒有這個方法回 herdr_capability_missing,pane 不存在等其他失敗回 herdr_error(herdr_code 帶 herdr 的碼,例如 pane_not_found),連不上 herdr 回 herdr_unavailable。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaneReportPresence {
+    pub request_id: String,
+    pub pane_id: String,
+    /// 顯示用的模型名稱;空字串或沒帶時省略 model token,超過 80 字元截短。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub seq: i64,
+}
+
+/// herdr 已接受在場回報(herdr 忽略過期的 seq 時也回這個,主機服務不另外判斷)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaneReportPresenceResult {
+    pub request_id: String,
 }
 
 /// 列出這台主機已配對的裝置(raychiutw/purrdr.host#19;不含已撤銷的)。唯讀，唯讀裝置也可用。

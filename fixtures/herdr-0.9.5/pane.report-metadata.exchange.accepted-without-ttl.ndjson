@@ -1,0 +1,2 @@
+{"id":"purrdr:17","method":"pane.report_metadata","params":{"pane_id":"w1:p1","source":"purrdr:presence","tokens":{"phone":"on"},"seq":2000}}
+{"id":"purrdr:17","result":{"type":"ok"}}

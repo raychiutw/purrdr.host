@@ -1,0 +1,2 @@
+{"id":"purrdr:18","method":"pane.report_metadata","params":{"pane_id":"w1:p1","source":"purrdr:presence","tokens":{},"ttl_ms":45000,"seq":3000}}
+{"id":"purrdr:18","error":{"code":"invalid_metadata_request","message":"missing metadata field to set or clear"}}

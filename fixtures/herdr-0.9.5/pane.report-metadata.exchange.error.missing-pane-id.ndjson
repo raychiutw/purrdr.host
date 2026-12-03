@@ -1,0 +1,2 @@
+{"id":"purrdr:15","method":"pane.report_metadata","params":{"source":"purrdr:presence","tokens":{"phone":"on"},"ttl_ms":45000,"seq":1}}
+{"id":"purrdr:15","error":{"code":"invalid_request","message":"invalid request: missing field `pane_id` at line 1 column 135"}}

@@ -284,7 +284,7 @@ fn to_base36(mut value: u128) -> String {
     String::from_utf8(digits).expect("base36 是 ASCII")
 }
 
-fn random_base36(length: usize) -> io::Result<String> {
+pub(crate) fn random_base36(length: usize) -> io::Result<String> {
     let mut bytes = vec![0u8; length];
     getrandom::fill(&mut bytes).map_err(|error| io::Error::other(error.to_string()))?;
     Ok(bytes.iter().map(|byte| BASE36_DIGITS[usize::from(*byte) % 36] as char).collect())

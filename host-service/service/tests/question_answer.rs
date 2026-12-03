@@ -286,7 +286,9 @@ async fn welcome_declares_the_question_feature_beside_agent_requests() {
             "conversation_channel",
             "agent_integration",
             "directory_list_files",
-            "you_should_know_actions"
+            "you_should_know_actions",
+            "folder_upload",
+            "pane_presence"
         ])
     );
 }
