@@ -24,6 +24,7 @@ use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
 use crate::claude_usage::ClaudeUsage;
 use crate::device_store::{Device, DeviceStore, RevokeFailure, TokenRejection};
 use crate::directory_list::{self, ListError};
+use crate::folder_upload::{FolderChunkOutcome, FolderUploadFailure, FolderUploadRequest, PendingFolderUpload};
 use crate::git_changes::{self, GitFailure};
 use crate::herdr_cli::HerdrCli;
 use crate::herdr_client::{HerdrClient, HerdrFailure, HerdrSubscription};
@@ -38,12 +39,12 @@ use crate::plan_usage::{self, PlanUsage};
 use crate::protocol::{
     Agent, AgentPrompt, AgentPromptResult, AgentSession, AgentStatus, AgentsListResult, ClientMessage, DevicesListResult, DevicesRevokeResult, DirectoryEntry,
     DirectoryList, DirectoryListResult, ErrorCode, ErrorMessage, EventsEnded, EventsSubscribe, EventsSubscribeResult, EventsUnsubscribeResult, FileRead,
-    FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart, FileUploadStartResult, GitDiff,
-    GitDiffResult, GitStatus, GitStatusResult, HerdrServer, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult,
-    PaneTerminalOpen, PaneTerminalOpenResult, PermissionAnswer, PermissionAnswerResult, PushTestResult, QuestionActualAnswer, QuestionAnswer,
-    QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder,
-    QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource,
-    TranscriptLocate, Welcome, Workspace,
+    FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart, FileUploadStartResult, FolderUploadChunk,
+    FolderUploadChunkResult, FolderUploadEncoding, FolderUploadStart, FolderUploadStartResult, GitDiff, GitDiffResult, GitStatus, GitStatusResult, HerdrServer,
+    PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult, PaneTerminalOpen, PaneTerminalOpenResult,
+    PermissionAnswer, PermissionAnswerResult, PushTestResult, QuestionActualAnswer, QuestionAnswer, QuestionAnswerResult, QuestionOutcome, QueueAdd,
+    QueueAddResult, QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted, ServerMessage, SessionsList,
+    SessionsListResult, SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
 };
 use crate::protocol::{AgentRequestOutcome, Layout, LayoutPane, LayoutRect, LayoutSplit, Pane};
 use crate::push_plugin::{PushFailure, PushPlugin, PushState};
@@ -72,6 +73,11 @@ const FEATURE_CONVERSATION_CHANNEL: &str = "conversation_channel";
 const FEATURE_AGENT_INTEGRATION: &str = "agent_integration";
 const FEATURE_DIRECTORY_LIST_FILES: &str = "directory_list_files";
 const FEATURE_YOU_SHOULD_KNOW_ACTIONS: &str = "you_should_know_actions";
+const FEATURE_FOLDER_UPLOAD: &str = "folder_upload";
+const FEATURE_PANE_PRESENCE: &str = "pane_presence";
+
+/// 一條連線同時進行的資料夾上傳上限(每個佔一個暫存檔)。
+const MAXIMUM_FOLDER_UPLOADS: usize = 8;
 
 /// 主機服務內部錯誤的 close code(RFC 6455)。
 const INTERNAL_ERROR_CLOSE_CODE: u16 = 1011;
@@ -150,6 +156,7 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         file_snapshot: None,
         uploads: context.uploads.clone(),
         pending_uploads: HashMap::new(),
+        pending_folder_uploads: HashMap::new(),
         queue_changes: context
             .observer
             .as_ref()
@@ -571,6 +578,8 @@ fn is_ordered(message: &ClientMessage) -> bool {
             | ClientMessage::FileRead(_)
             | ClientMessage::FileUploadStart(_)
             | ClientMessage::FileUploadChunk(_)
+            | ClientMessage::FolderUploadStart(_)
+            | ClientMessage::FolderUploadChunk(_)
     )
 }
 
@@ -626,6 +635,7 @@ fn requires_handshake(message: &ClientMessage) -> bool {
             | ClientMessage::PaneTerminalScroll(_)
             | ClientMessage::PaneTerminalClose(_)
             | ClientMessage::FileUploadChunk(_)
+            | ClientMessage::FolderUploadChunk(_)
             | ClientMessage::PushStatus(_)
             | ClientMessage::PushInstall(_)
             | ClientMessage::PushUpdateMuted(_)
@@ -726,6 +736,8 @@ struct ClientConnection {
     uploads: Option<UploadDirectory>,
     /// 進行中的上傳，以 upload_id(開始請求的 request_id)為 key;連線結束時一併刪掉暫存檔。
     pending_uploads: HashMap<String, PendingUpload>,
+    /// 進行中的資料夾上傳(#174),規則同 `pending_uploads`。
+    pending_folder_uploads: HashMap<String, PendingFolderUpload>,
     /// 把 queue.changed 轉給這條連線的 task。
     queue_changes: Option<JoinHandle<()>>,
     /// Agent 請求訂閱(權限請求)。
@@ -764,7 +776,7 @@ impl SharedHandlers {
         }
         if message.is_write() {
             // 只記操作種類與目標;串流輸入不記，允許的上傳分塊改在完成或失敗時記一筆 upload。
-            let allowed_upload_chunk = matches!(message, ClientMessage::FileUploadChunk(_)) && !device.read_only;
+            let allowed_upload_chunk = matches!(message, ClientMessage::FileUploadChunk(_) | ClientMessage::FolderUploadChunk(_)) && !device.read_only;
             if request_id.is_some() && !allowed_upload_chunk {
                 self.audit.record(
                     AuditEvent::Write {
@@ -803,6 +815,7 @@ impl SharedHandlers {
             ClientMessage::PaneSendKeys(request) => self.pane_send_keys(request).await,
             ClientMessage::PaneSendText(request) => self.pane_send_text(request).await,
             ClientMessage::PaneRead(request) => pane_screen::read(&self.herdr, request).await,
+            ClientMessage::PaneReportPresence(request) => crate::pane_presence::report(&self.herdr, request).await,
             ClientMessage::SessionsList(request) => self.sessions_list(request).await,
             ClientMessage::GitStatus(request) => self.git_status(request).await,
             ClientMessage::GitDiff(request) => self.git_diff(request).await,
@@ -922,7 +935,9 @@ impl SharedHandlers {
             | ClientMessage::FileStat(_)
             | ClientMessage::FileRead(_)
             | ClientMessage::FileUploadStart(_)
-            | ClientMessage::FileUploadChunk(_) => return None,
+            | ClientMessage::FileUploadChunk(_)
+            | ClientMessage::FolderUploadStart(_)
+            | ClientMessage::FolderUploadChunk(_) => return None,
         };
         Some(reply)
     }
@@ -974,6 +989,8 @@ impl ClientConnection {
             ClientMessage::FileRead(request) => self.file_read(request, device).await,
             ClientMessage::FileUploadStart(request) => self.upload_start(request, device).await,
             ClientMessage::FileUploadChunk(request) => self.upload_chunk(request, device).await,
+            ClientMessage::FolderUploadStart(request) => self.folder_upload_start(request, device).await,
+            ClientMessage::FolderUploadChunk(request) => self.folder_upload_chunk(request, device).await,
             _ => return None,
         };
         Some(reply)
@@ -1706,6 +1723,95 @@ impl ClientConnection {
         }
     }
 
+    /// 資料夾上傳(#174):檢查全部存取規則，通過才在目標資料夾建暫存檔。
+    async fn folder_upload_start(&mut self, request: FolderUploadStart, device: &Device) -> ServerMessage {
+        let (Ok(size), Ok(transfer_size)) = (u64::try_from(request.size), u64::try_from(request.transfer_size.unwrap_or(request.size))) else {
+            return error(
+                Some(request.request_id),
+                ErrorCode::InvalidMessage,
+                "size and transfer_size must not be negative",
+            );
+        };
+        if self.pending_folder_uploads.len() >= MAXIMUM_FOLDER_UPLOADS || self.pending_folder_uploads.contains_key(&request.request_id) {
+            return error(
+                Some(request.request_id),
+                ErrorCode::InvalidMessage,
+                "too many folder uploads in progress, or the request_id is already in use",
+            );
+        }
+        let state_directory = self.files.state_directory.clone();
+        let declaration = request.clone();
+        let started = blocking(move || {
+            PendingFolderUpload::begin(
+                &FolderUploadRequest {
+                    folder: &declaration.folder,
+                    name: &declaration.name,
+                    size,
+                    transfer_size,
+                    encoding: declaration.encoding.unwrap_or(FolderUploadEncoding::Identity),
+                },
+                &state_directory,
+            )
+        })
+        .await;
+        match started {
+            Ok(pending) => {
+                self.pending_folder_uploads.insert(request.request_id.clone(), pending);
+                ServerMessage::FolderUploadStartResult(FolderUploadStartResult {
+                    upload_id: request.request_id.clone(),
+                    request_id: request.request_id,
+                })
+            }
+            Err(failure) => {
+                self.audit_upload(device, Some(request.folder), size, failure.audit_result());
+                folder_upload_error(request.request_id, failure)
+            }
+        }
+    }
+
+    /// 依序寫入分塊;失敗時這次上傳作廢(drop 時刪掉暫存檔)。
+    async fn folder_upload_chunk(&mut self, request: FolderUploadChunk, device: &Device) -> ServerMessage {
+        let Some(mut pending) = self.pending_folder_uploads.remove(&request.upload_id) else {
+            return error(Some(request.request_id), ErrorCode::InvalidMessage, "unknown upload_id");
+        };
+        let Ok(bytes) = BASE64.decode(&request.bytes) else {
+            return error(Some(request.request_id), ErrorCode::InvalidMessage, "bytes is not base64");
+        };
+        let offset = u64::try_from(request.offset).unwrap_or(u64::MAX);
+        let (pending, outcome) = blocking(move || {
+            let outcome = pending.append(offset, &bytes);
+            (pending, outcome)
+        })
+        .await;
+        match outcome {
+            Ok(FolderChunkOutcome::Partial { received }) => {
+                self.pending_folder_uploads.insert(request.upload_id.clone(), pending);
+                ServerMessage::FolderUploadChunkResult(FolderUploadChunkResult {
+                    request_id: request.request_id,
+                    upload_id: request.upload_id,
+                    received: received as i64,
+                    path: None,
+                    renamed: None,
+                })
+            }
+            Ok(FolderChunkOutcome::Stored { received, path, renamed }) => {
+                let path = path.to_string_lossy().into_owned();
+                self.audit_upload(device, Some(path.clone()), pending.size(), "stored");
+                ServerMessage::FolderUploadChunkResult(FolderUploadChunkResult {
+                    request_id: request.request_id,
+                    upload_id: request.upload_id,
+                    received: received as i64,
+                    path: Some(path),
+                    renamed: renamed.then_some(true),
+                })
+            }
+            Err(failure) => {
+                self.audit_upload(device, None, pending.size(), failure.audit_result());
+                folder_upload_error(request.request_id, failure)
+            }
+        }
+    }
+
     /// 對話紀錄只能依 herdr 目前回報的 agent_session 定位(#59)。
     async fn transcript_locate(&mut self, request: TranscriptLocate) -> ServerMessage {
         let result = match self.agent_state.snapshot().await {
@@ -1878,6 +1984,8 @@ impl SharedHandlers {
                 FEATURE_AGENT_INTEGRATION.to_owned(),
                 FEATURE_DIRECTORY_LIST_FILES.to_owned(),
                 FEATURE_YOU_SHOULD_KNOW_ACTIONS.to_owned(),
+                FEATURE_FOLDER_UPLOAD.to_owned(),
+                FEATURE_PANE_PRESENCE.to_owned(),
             ]),
         })
     }
@@ -2284,6 +2392,16 @@ fn upload_error(request_id: String, failure: UploadFailure) -> ServerMessage {
         UploadFailure::TooLarge(message) => error(Some(request_id), ErrorCode::UploadTooLarge, &message),
         UploadFailure::Invalid(message) => error(Some(request_id), ErrorCode::InvalidMessage, message),
         UploadFailure::Storage(storage_error) => error(Some(request_id), ErrorCode::InternalError, &format!("cannot write the upload: {storage_error}")),
+    }
+}
+
+fn folder_upload_error(request_id: String, failure: FolderUploadFailure) -> ServerMessage {
+    match failure {
+        FolderUploadFailure::TooLarge(message) => error(Some(request_id), ErrorCode::UploadTooLarge, &message),
+        FolderUploadFailure::Invalid(message) => error(Some(request_id), ErrorCode::InvalidMessage, &message),
+        FolderUploadFailure::NotFound => error(Some(request_id), ErrorCode::DirectoryNotFound, "folder is not an existing folder on this host"),
+        FolderUploadFailure::NotAllowed(message) => error(Some(request_id), ErrorCode::DirectoryNotAllowed, message),
+        FolderUploadFailure::Storage(storage_error) => error(Some(request_id), ErrorCode::InternalError, &format!("cannot write the upload: {storage_error}")),
     }
 }
 

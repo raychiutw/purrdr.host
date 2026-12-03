@@ -1,0 +1,2 @@
+{"id":"purrdr:19","method":"pane.report_metadata","params":{"pane_id":"w1:p1","source":"purrdr:presence","tokens":{"phone":"on"},"ttl_ms":0,"seq":4000}}
+{"id":"purrdr:19","error":{"code":"invalid_metadata_ttl","message":"metadata ttl_ms must be at least 1"}}

@@ -28,19 +28,33 @@ pub fn is_excluded(path: &Path) -> bool {
             _ => None,
         })
         .collect();
-    EXCLUDED_FILE_LOCATIONS.iter().any(|location| {
-        let pattern: Vec<String> = location.split('/').map(folded).collect();
-        segments.windows(pattern.len()).any(|window| {
-            window.iter().zip(&pattern).all(|(actual, expected)| match expected.strip_suffix('*') {
-                Some(prefix) => actual.starts_with(prefix),
-                None => actual == expected,
-            })
+    is_excluded_segments(&segments)
+}
+
+/// 同 `is_excluded`,但看的是文字(`/` 與 `\` 都當分隔):資料夾上傳的存取規則是純字串判斷，Windows 路徑在任何平台都能測。
+pub(crate) fn is_excluded_text(path: &str) -> bool {
+    let segments: Vec<String> = path.split(['/', '\\']).filter(|segment| !segment.is_empty()).map(folded).collect();
+    is_excluded_segments(&segments)
+}
+
+/// `segments` 已折疊。
+fn is_excluded_segments(segments: &[String]) -> bool {
+    EXCLUDED_FILE_LOCATIONS.iter().any(|location| segments_contain(segments, location))
+}
+
+/// `segments`(已折疊)任何位置連續出現 `location`(以 `/` 分段、`*` 結尾比對開頭)。
+pub(crate) fn segments_contain(segments: &[String], location: &str) -> bool {
+    let pattern: Vec<String> = location.split('/').map(folded).collect();
+    segments.windows(pattern.len()).any(|window| {
+        window.iter().zip(&pattern).all(|(actual, expected)| match expected.strip_suffix('*') {
+            Some(prefix) => actual.starts_with(prefix),
+            None => actual == expected,
         })
     })
 }
 
 /// NFKC 後大寫再轉小寫:`ſ`→`s`、`ﬅ`→`st`、`ß`→`ss`、`K`→`k`,不分大小寫的檔案系統會把它們開到同一個名稱。
-fn folded(segment: &str) -> String {
+pub(crate) fn folded(segment: &str) -> String {
     segment.nfkc().collect::<String>().to_uppercase().to_lowercase()
 }
 

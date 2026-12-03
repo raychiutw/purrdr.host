@@ -1,0 +1,2 @@
+{"id":"purrdr:23","method":"pane.report_metadata","params":{"pane_id":"w1:p1","source":"purrdr:presence","tokens":{"phone":"on"},"ttl_ms":45000,"seq":-5}}
+{"id":"purrdr:23","error":{"code":"invalid_request","message":"invalid request: invalid value: integer `-5`, expected u64 at line 1 column 154"}}

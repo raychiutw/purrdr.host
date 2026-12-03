@@ -1,0 +1,2 @@
+{"id":"purrdr:22","method":"pane.report_nonexistent","params":{}}
+{"id":"purrdr:22","error":{"code":"invalid_request","message":"invalid request: unknown variant `pane.report_nonexistent`, expected one of `ping`, `server.stop`, `server.live_handoff`, `server.reload_config`, `server.ssh_agent.register`, `server.agent_manifests`, `server.reload_agent_manifests`, `notification.show`, `product_announcement.dismiss`, `release_notes.dismiss`, `command.invoke`, …(後面的清單略,實測回應很長)"}}
