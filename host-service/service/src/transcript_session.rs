@@ -10,7 +10,7 @@ use crate::agent_kind::AgentKind;
 use crate::connection::error;
 use crate::http::blocking;
 use crate::protocol::{
-    ErrorCode, ServerMessage, TranscriptContext, TranscriptDelegation, TranscriptDelegationResult, TranscriptFollow, TranscriptFollowResult,
+    ConversationAway, ConversationClose, ConversationOlder, ConversationOpen, ConversationPreviews, ConversationSubagent, ErrorCode, ServerMessage, TranscriptContext, TranscriptDelegation, TranscriptDelegationResult, TranscriptFollow, TranscriptFollowResult,
     TranscriptLocateResult, TranscriptPreview, TranscriptPreviews, TranscriptPreviewsResult, TranscriptRecord, TranscriptStreamEnd, TranscriptSubagent,
     TranscriptSubagentResult, TranscriptUnfollow, TranscriptUnfollowResult, TranscriptUpdate, TranscriptWindow, TranscriptWindowResult, TranscriptWorkflow,
     TranscriptWorkflowResult,
@@ -406,6 +406,32 @@ fn protocol_records(records: Vec<Record>) -> Vec<TranscriptRecord> {
             text: record.text,
         })
         .collect()
+}
+
+impl TranscriptSession {
+    pub async fn conversation_open(&mut self, request: ConversationOpen) -> ServerMessage {
+        invalid(request.request_id, "not implemented")
+    }
+
+    pub async fn conversation_older(&self, request: ConversationOlder) -> ServerMessage {
+        invalid(request.request_id, "not implemented")
+    }
+
+    pub fn conversation_close(&mut self, request: ConversationClose) -> ServerMessage {
+        invalid(request.request_id, "not implemented")
+    }
+
+    pub async fn conversation_previews(&self, request: ConversationPreviews) -> ServerMessage {
+        invalid(request.request_id, "not implemented")
+    }
+
+    pub async fn conversation_subagent(&self, request: ConversationSubagent) -> ServerMessage {
+        invalid(request.request_id, "not implemented")
+    }
+
+    pub async fn conversation_away(&self, request: ConversationAway) -> ServerMessage {
+        invalid(request.request_id, "not implemented")
+    }
 }
 
 fn invalid(request_id: String, message: &str) -> ServerMessage {

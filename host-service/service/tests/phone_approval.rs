@@ -212,7 +212,7 @@ async fn welcome_declares_the_agent_requests_feature() {
     assert_eq!(welcome["type"], "welcome");
     assert_eq!(
         welcome["features"],
-        json!(["agent_requests", "agent_questions", "herdr_theme", "codex_launcher"])
+        json!(["agent_requests", "agent_questions", "herdr_theme", "codex_launcher", "conversation_channel"])
     );
 }
 

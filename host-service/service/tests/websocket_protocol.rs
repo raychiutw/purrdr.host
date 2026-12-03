@@ -50,7 +50,7 @@ async fn handshake_exchanges_protocol_host_service_version_and_herdr_capabilitie
                 "capabilities": ["detached_server_daemon", "health_check", "live_handoff", "ssh_agent_registration", "surface_interest"]
             },
             "read_only": false,
-            "features": ["agent_requests", "agent_questions", "herdr_theme", "codex_launcher"]
+            "features": ["agent_requests", "agent_questions", "herdr_theme", "codex_launcher", "conversation_channel"]
         })
     );
     assert_eq!(herdr.methods(), ["ping"]);

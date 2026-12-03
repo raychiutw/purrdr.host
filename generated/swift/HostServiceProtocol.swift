@@ -32,6 +32,12 @@ extension HostServiceProtocol {
         case transcriptSubagent(TranscriptSubagent)
         case transcriptWorkflow(TranscriptWorkflow)
         case transcriptDelegation(TranscriptDelegation)
+        case conversationOpen(ConversationOpen)
+        case conversationOlder(ConversationOlder)
+        case conversationClose(ConversationClose)
+        case conversationPreviews(ConversationPreviews)
+        case conversationSubagent(ConversationSubagent)
+        case conversationAway(ConversationAway)
         case paneSendText(PaneSendText)
         case agentPrompt(AgentPrompt)
         case eventsSubscribe(EventsSubscribe)
@@ -121,6 +127,12 @@ extension HostServiceProtocol {
             case "transcript.subagent": self = .transcriptSubagent(try TranscriptSubagent(from: decoder))
             case "transcript.workflow": self = .transcriptWorkflow(try TranscriptWorkflow(from: decoder))
             case "transcript.delegation": self = .transcriptDelegation(try TranscriptDelegation(from: decoder))
+            case "conversation.open": self = .conversationOpen(try ConversationOpen(from: decoder))
+            case "conversation.older": self = .conversationOlder(try ConversationOlder(from: decoder))
+            case "conversation.close": self = .conversationClose(try ConversationClose(from: decoder))
+            case "conversation.previews": self = .conversationPreviews(try ConversationPreviews(from: decoder))
+            case "conversation.subagent": self = .conversationSubagent(try ConversationSubagent(from: decoder))
+            case "conversation.away": self = .conversationAway(try ConversationAway(from: decoder))
             case "pane.send_text": self = .paneSendText(try PaneSendText(from: decoder))
             case "agent.prompt": self = .agentPrompt(try AgentPrompt(from: decoder))
             case "events.subscribe": self = .eventsSubscribe(try EventsSubscribe(from: decoder))
@@ -230,6 +242,24 @@ extension HostServiceProtocol {
                 try message.encode(to: encoder)
             case .transcriptDelegation(let message):
                 try container.encode("transcript.delegation", forKey: .type)
+                try message.encode(to: encoder)
+            case .conversationOpen(let message):
+                try container.encode("conversation.open", forKey: .type)
+                try message.encode(to: encoder)
+            case .conversationOlder(let message):
+                try container.encode("conversation.older", forKey: .type)
+                try message.encode(to: encoder)
+            case .conversationClose(let message):
+                try container.encode("conversation.close", forKey: .type)
+                try message.encode(to: encoder)
+            case .conversationPreviews(let message):
+                try container.encode("conversation.previews", forKey: .type)
+                try message.encode(to: encoder)
+            case .conversationSubagent(let message):
+                try container.encode("conversation.subagent", forKey: .type)
+                try message.encode(to: encoder)
+            case .conversationAway(let message):
+                try container.encode("conversation.away", forKey: .type)
                 try message.encode(to: encoder)
             case .paneSendText(let message):
                 try container.encode("pane.send_text", forKey: .type)
@@ -466,6 +496,13 @@ extension HostServiceProtocol {
         case transcriptSubagentResult(TranscriptSubagentResult)
         case transcriptWorkflowResult(TranscriptWorkflowResult)
         case transcriptDelegationResult(TranscriptDelegationResult)
+        case conversationOpenResult(ConversationOpenResult)
+        case conversationUpdate(ConversationUpdate)
+        case conversationOlderResult(ConversationOlderResult)
+        case conversationCloseResult(ConversationCloseResult)
+        case conversationPreviewsResult(ConversationPreviewsResult)
+        case conversationSubagentResult(ConversationSubagentResult)
+        case conversationAwayResult(ConversationAwayResult)
         case paneSendTextResult(PaneSendTextResult)
         case agentPromptResult(AgentPromptResult)
         case eventsSubscribeResult(EventsSubscribeResult)
@@ -561,6 +598,13 @@ extension HostServiceProtocol {
             case "transcript.subagent.result": self = .transcriptSubagentResult(try TranscriptSubagentResult(from: decoder))
             case "transcript.workflow.result": self = .transcriptWorkflowResult(try TranscriptWorkflowResult(from: decoder))
             case "transcript.delegation.result": self = .transcriptDelegationResult(try TranscriptDelegationResult(from: decoder))
+            case "conversation.open.result": self = .conversationOpenResult(try ConversationOpenResult(from: decoder))
+            case "conversation.update": self = .conversationUpdate(try ConversationUpdate(from: decoder))
+            case "conversation.older.result": self = .conversationOlderResult(try ConversationOlderResult(from: decoder))
+            case "conversation.close.result": self = .conversationCloseResult(try ConversationCloseResult(from: decoder))
+            case "conversation.previews.result": self = .conversationPreviewsResult(try ConversationPreviewsResult(from: decoder))
+            case "conversation.subagent.result": self = .conversationSubagentResult(try ConversationSubagentResult(from: decoder))
+            case "conversation.away.result": self = .conversationAwayResult(try ConversationAwayResult(from: decoder))
             case "pane.send_text.result": self = .paneSendTextResult(try PaneSendTextResult(from: decoder))
             case "agent.prompt.result": self = .agentPromptResult(try AgentPromptResult(from: decoder))
             case "events.subscribe.result": self = .eventsSubscribeResult(try EventsSubscribeResult(from: decoder))
@@ -678,6 +722,27 @@ extension HostServiceProtocol {
                 try message.encode(to: encoder)
             case .transcriptDelegationResult(let message):
                 try container.encode("transcript.delegation.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .conversationOpenResult(let message):
+                try container.encode("conversation.open.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .conversationUpdate(let message):
+                try container.encode("conversation.update", forKey: .type)
+                try message.encode(to: encoder)
+            case .conversationOlderResult(let message):
+                try container.encode("conversation.older.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .conversationCloseResult(let message):
+                try container.encode("conversation.close.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .conversationPreviewsResult(let message):
+                try container.encode("conversation.previews.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .conversationSubagentResult(let message):
+                try container.encode("conversation.subagent.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .conversationAwayResult(let message):
+                try container.encode("conversation.away.result", forKey: .type)
                 try message.encode(to: encoder)
             case .paneSendTextResult(let message):
                 try container.encode("pane.send_text.result", forKey: .type)
@@ -944,7 +1009,7 @@ extension HostServiceProtocol {
         public var hostId: String?
         /// 日誌 ID(0.56.0 起,raychiutw/purrdr.host#123):這台主機事件日誌的識別碼，日誌清空或重建就換新，序號只在同一個日誌 ID 之內有意義。日誌關閉或存不了時省略。
         public var journalId: String?
-        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)。舊版主機沒有這個欄位，等於沒有任何功能。
+        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不讀不寫事件日誌)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)。舊版主機沒有這個欄位，等於沒有任何功能。
         public var features: [String]?
 
         public init(requestId: String, protocolVersion: Int, hostServiceVersion: String, herdr: HerdrServer, readOnly: Bool, homeDirectory: String? = nil, hostId: String? = nil, journalId: String? = nil, features: [String]? = nil) {
@@ -2155,6 +2220,431 @@ extension HostServiceProtocol {
             case requestId = "request_id"
             case checksum
             case records
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 開啟一段已解析的對話(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024;welcome.features 有 conversation_channel 才能用):主機服務直接讀對話紀錄、解析後回傳最近 limit 則訊息的快照(含 metadata、進度與游標),並開始追蹤,之後以 conversation.update 推送增量,直到 conversation.close、追蹤結束或連線關閉。path 必須是這條連線可讀的(定位過的對話紀錄,或其 subagents/ 底下的 .jsonl,同 transcript.window)。不讀也不寫事件日誌,日誌關閉時照常運作。stream_id 由 app 指定,同一條連線內不可重複(與 transcript.follow 共用)。
+    public struct ConversationOpen: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var streamId: String
+        public var path: String
+        /// 快照最多幾則訊息(以整行為單位,同一行解出的訊息不拆開,所以可能多幾則)。
+        public var limit: Int
+        /// 往前讀對話紀錄的 byte 上限,沒給時 4 MiB,最大 16 MiB;大檔不整份讀進記憶體,上限內湊不滿 limit 時回較少的訊息(older_cursor 仍可往前翻)。
+        public var maxBytes: Int?
+        /// 上次收到的 page.cursor(原樣帶回,不解讀)。游標仍有效時只回游標之後的增量(page.reset 為 false);紀錄被換掉或改名、游標對不上時重送快照(page.reset 為 true),不回錯誤。
+        public var cursor: String?
+
+        public init(requestId: String, streamId: String, path: String, limit: Int, maxBytes: Int? = nil, cursor: String? = nil) {
+            self.requestId = requestId
+            self.streamId = streamId
+            self.path = path
+            self.limit = limit
+            self.maxBytes = maxBytes
+            self.cursor = cursor
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case streamId = "stream_id"
+            case path
+            case limit
+            case maxBytes = "max_bytes"
+            case cursor
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 開啟結果。ended 有值時主機服務沒有開始追蹤(此時 page 是讀到的內容)。
+    public struct ConversationOpenResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var streamId: String
+        public var page: ConversationPage
+        public var ended: TranscriptStreamEnd?
+
+        public init(requestId: String, streamId: String, page: ConversationPage, ended: TranscriptStreamEnd? = nil) {
+            self.requestId = requestId
+            self.streamId = streamId
+            self.page = page
+            self.ended = ended
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case streamId = "stream_id"
+            case page
+            case ended
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 一批已解析的訊息與當下的狀態。reset 為 true 時 messages 取代裝置手上這段對話的全部內容(快照);為 false 時依 id 加入或取代(增量,同 id 的訊息以這一版為準)。messages 每項是訊息的 JSON 文字,格式同 protocol/claude-transcript-cases.json 的 messageFormat(工具輸出只留摘錄、已知機密樣式換成 [REDACTED])。metadata、progress 只在有值時出現;增量只在內容變了才帶(整份最新值),沒有就是沒變。Agent 沒有的欄位就缺席,不猜值。
+    public struct ConversationPage: Codable, Sendable, Equatable {
+        public var reset: Bool
+        public var messages: [String]
+        /// 目前追蹤到的位置(主機服務產生,原樣帶回,不解讀);open、update 與 reset 為 true 的頁都有。主機服務重啟後仍有效。
+        public var cursor: String?
+        /// 往前翻用的游標,交給 conversation.older。快照與 older 的回應才會帶;沒有表示已到對話最前面。增量不帶。
+        public var olderCursor: String?
+        public var metadata: ConversationMetadata?
+        public var progress: ConversationProgress?
+
+        public init(reset: Bool, messages: [String], cursor: String? = nil, olderCursor: String? = nil, metadata: ConversationMetadata? = nil, progress: ConversationProgress? = nil) {
+            self.reset = reset
+            self.messages = messages
+            self.cursor = cursor
+            self.olderCursor = olderCursor
+            self.metadata = metadata
+            self.progress = progress
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case reset
+            case messages
+            case cursor
+            case olderCursor = "older_cursor"
+            case metadata
+            case progress
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 對話目前的設定(最新值,由對話紀錄讀出)。model:Claude 取非 sidechain、非 <synthetic>、非 API 錯誤的 assistant 行與 /model 的輸出,Codex 取 turn_context,Pi/OMP 取 model_change 與 assistant,Antigravity 取 PLANNER_RESPONSE,Grok 取 _meta.modelId;effort:Claude 的行與 /effort 的輸出、Codex 的 turn_context、Pi/OMP 的 thinking_level_change;approval_policy 只有 Codex(turn_context.approval_policy)。
+    public struct ConversationMetadata: Codable, Sendable, Equatable {
+        public var model: String?
+        public var effort: String?
+        public var approvalPolicy: String?
+
+        public init(model: String? = nil, effort: String? = nil, approvalPolicy: String? = nil) {
+            self.model = model
+            self.effort = effort
+            self.approvalPolicy = approvalPolicy
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case model
+            case effort
+            case approvalPolicy = "approval_policy"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 對話的進度(最新值)。context 採主機服務口徑(ADR-0023,同 transcript.update.context,另加 Pi/OMP:contextSnapshot.promptTokens,沒有就 input + cacheRead + cacheWrite,中斷或出錯的輪次不算);Grok 沒有。todos 是最新一份整份清單(Claude 的 TodoWrite、Codex 的 update_plan)。
+    public struct ConversationProgress: Codable, Sendable, Equatable {
+        public var context: TranscriptContext?
+        public var todos: [ConversationTodo]?
+        /// Claude 的目前權限模式(對話紀錄最後一筆 permission-mode 行或使用者行的 permissionMode;default、manual 也算 normal,bypass 算 bypassPermissions;認不得的值略過)。
+        public var permissionMode: String?
+        /// 這段對話讀過的範圍內曾出現的權限模式(依首次出現的順序);app 看過 bypassPermissions 或 auto 才把它加進 Shift+Tab 輪替。範圍是這次讀的快照加上之前最多 4 MiB,與之後追蹤到的全部。
+        public var observedPermissionModes: [String]?
+
+        public init(context: TranscriptContext? = nil, todos: [ConversationTodo]? = nil, permissionMode: String? = nil, observedPermissionModes: [String]? = nil) {
+            self.context = context
+            self.todos = todos
+            self.permissionMode = permissionMode
+            self.observedPermissionModes = observedPermissionModes
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case context
+            case todos
+            case permissionMode = "permission_mode"
+            case observedPermissionModes = "observed_permission_modes"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    public struct ConversationTodo: Codable, Sendable, Equatable {
+        public var text: String
+        public var status: String
+
+        public init(text: String, status: String) {
+            self.text = text
+            self.status = status
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case text
+            case status
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 追蹤中的對話有了新內容,或追蹤結束(ended)。主機服務主動推送,沒有 request_id。page.reset 為 true 表示游標失效(紀錄被換成新的檔案或變小),這一頁是重送的快照。app 跟不上時主機服務暫停讀檔,之後從游標接著推送,內容不缺。
+    public struct ConversationUpdate: Codable, Sendable, Equatable {
+        public var streamId: String
+        public var page: ConversationPage
+        public var ended: TranscriptStreamEnd?
+
+        public init(streamId: String, page: ConversationPage, ended: TranscriptStreamEnd? = nil) {
+            self.streamId = streamId
+            self.page = page
+            self.ended = ended
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case streamId = "stream_id"
+            case page
+            case ended
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 往前翻一頁(0.56.0 起,raychiutw/purrdr.host#158;welcome.features 有 conversation_channel 才能用)。cursor 是之前回應的 page.older_cursor;對不上(紀錄被換掉)時回 reset 為 true 的最新快照,不回錯誤。
+    public struct ConversationOlder: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var path: String
+        public var cursor: String
+        public var limit: Int
+        /// 同 conversation.open。
+        public var maxBytes: Int?
+
+        public init(requestId: String, path: String, cursor: String, limit: Int, maxBytes: Int? = nil) {
+            self.requestId = requestId
+            self.path = path
+            self.cursor = cursor
+            self.limit = limit
+            self.maxBytes = maxBytes
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case path
+            case cursor
+            case limit
+            case maxBytes = "max_bytes"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 更早的一頁。reset 為 false:messages 是 cursor 之前的訊息(older_cursor 沒有表示到頂),metadata、progress 不帶;reset 為 true:同 conversation.open 的快照(帶 cursor)。
+    public struct ConversationOlderResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var page: ConversationPage
+
+        public init(requestId: String, page: ConversationPage) {
+            self.requestId = requestId
+            self.page = page
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case page
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 停止追蹤(對話關閉)。不認得的 stream_id 也回成功。
+    public struct ConversationClose: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var streamId: String
+
+        public init(requestId: String, streamId: String) {
+            self.requestId = requestId
+            self.streamId = streamId
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case streamId = "stream_id"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 已停止追蹤;之後不再推送這個 stream_id。
+    public struct ConversationCloseResult: Codable, Sendable, Equatable {
+        public var requestId: String
+
+        public init(requestId: String) {
+            self.requestId = requestId
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 列表預覽(0.56.0 起,raychiutw/purrdr.host#158;welcome.features 有 conversation_channel 才能用):一次讀多個對話的最新狀態。path 必須是這條連線可讀的,任一個不是就整個請求回 transcript_not_allowed。
+    public struct ConversationPreviews: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var entries: [TranscriptPreviewEntry]
+
+        public init(requestId: String, entries: [TranscriptPreviewEntry]) {
+            self.requestId = requestId
+            self.entries = entries
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case entries
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 每個讀得到的對話一項(讀不到的不在結果裡)。
+    public struct ConversationPreviewsResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var previews: [ConversationPreview]
+
+        public init(requestId: String, previews: [ConversationPreview]) {
+            self.requestId = requestId
+            self.previews = previews
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case previews
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 一個對話的預覽。change 同 transcript.previews:unchanged 沒有 text 與 progress;appended 只依附加的部分算,沒找到的欄位就缺席,app 沿用上次的;whole 依檔尾算。text:最後一則非 sidechain、非 system 訊息的文字(使用者訊息含 ! 指令與去掉圖片註記),去掉 **、__、反引號、行首的 # 與清單記號,空白壓成一格,最多 200 字(超過加 …)。date 與 is_from_user 是那則訊息的。
+    public struct ConversationPreview: Codable, Sendable, Equatable {
+        public var key: String
+        public var change: TranscriptPreviewChange
+        public var version: String
+        public var text: String?
+        /// UTC、精確到毫秒的 RFC 3339。
+        public var date: String?
+        public var isFromUser: Bool?
+        public var progress: ConversationProgress?
+
+        public init(key: String, change: TranscriptPreviewChange, version: String, text: String? = nil, date: String? = nil, isFromUser: Bool? = nil, progress: ConversationProgress? = nil) {
+            self.key = key
+            self.change = change
+            self.version = version
+            self.text = text
+            self.date = date
+            self.isFromUser = isFromUser
+            self.progress = progress
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case key
+            case change
+            case version
+            case text
+            case date
+            case isFromUser = "is_from_user"
+            case progress
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// subagent 的對話與狀態(0.56.0 起,raychiutw/purrdr.host#158;welcome.features 有 conversation_channel 才能用)。path 是父對話紀錄(必須是這條連線可讀的)。回 subagent 對話紀錄的路徑(之後用 conversation.open 開,與一般對話同一組通道)與父紀錄中提到這個委派的訊息(app 用它判斷 subagent 是否結束)。
+    public struct ConversationSubagent: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var path: String
+        public var callId: String
+        /// 沒給時同 call_id。
+        public var agentId: String?
+        /// 上次回的 checksum;相同時省略 messages。
+        public var knownChecksum: String?
+
+        public init(requestId: String, path: String, callId: String, agentId: String? = nil, knownChecksum: String? = nil) {
+            self.requestId = requestId
+            self.path = path
+            self.callId = callId
+            self.agentId = agentId
+            self.knownChecksum = knownChecksum
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case path
+            case callId = "call_id"
+            case agentId = "agent_id"
+            case knownChecksum = "known_checksum"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// subagent 對話紀錄還沒有時(尚未寫出 meta)沒有 subagent_path,委派訊息照回。
+    public struct ConversationSubagentResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var subagentPath: String?
+        /// 父紀錄中含 call_id 或 agent_id 的行(剝除圖片後)的 checksum。
+        public var checksum: String
+        /// 那些行解出的訊息(JSON 文字,同 ConversationPage.messages);checksum 等於 known_checksum 時省略。
+        public var messages: [String]?
+
+        public init(requestId: String, subagentPath: String? = nil, checksum: String, messages: [String]? = nil) {
+            self.requestId = requestId
+            self.subagentPath = subagentPath
+            self.checksum = checksum
+            self.messages = messages
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case subagentPath = "subagent_path"
+            case checksum
+            case messages
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 離開期間摘要(0.56.0 起,raychiutw/purrdr.host#158;welcome.features 有 conversation_channel 才能用):讀對話最後一小段(400 行、256 KiB),算 since 之後(含 until 以前)Agent 回覆了幾輪。一輪是從一則使用者訊息(或 since 之後第一則訊息)到下一則使用者文字訊息之前、Agent 至少回過一次文字的一段;工作時間是每一輪第一則到最後一則有時間的訊息之差,相加後四捨五入成分鐘。
+    public struct ConversationAway: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var path: String
+        /// 上次離開的時間(RFC 3339)。
+        public var since: String
+        /// 這次回來的時間(RFC 3339);沒給就不設上限。
+        public var until: String?
+
+        public init(requestId: String, path: String, since: String, until: String? = nil) {
+            self.requestId = requestId
+            self.path = path
+            self.since = since
+            self.until = until
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case path
+            case since
+            case until
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 離開期間的輪數與工作分鐘。沒有任何一輪(或讀不到時間)時 turns 是 0。
+    public struct ConversationAwayResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var turns: Int
+        public var workMinutes: Int
+
+        public init(requestId: String, turns: Int, workMinutes: Int) {
+            self.requestId = requestId
+            self.turns = turns
+            self.workMinutes = workMinutes
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case turns
+            case workMinutes = "work_minutes"
         }
     }
 }

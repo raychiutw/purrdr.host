@@ -66,6 +66,7 @@ const FEATURE_AGENT_REQUESTS: &str = "agent_requests";
 const FEATURE_AGENT_QUESTIONS: &str = "agent_questions";
 const FEATURE_HERDR_THEME: &str = "herdr_theme";
 const FEATURE_CODEX_LAUNCHER: &str = "codex_launcher";
+const FEATURE_CONVERSATION_CHANNEL: &str = "conversation_channel";
 
 /// 主機服務內部錯誤的 close code(RFC 6455)。
 const INTERNAL_ERROR_CLOSE_CODE: u16 = 1011;
@@ -551,6 +552,12 @@ fn is_ordered(message: &ClientMessage) -> bool {
             | ClientMessage::TranscriptSubagent(_)
             | ClientMessage::TranscriptWorkflow(_)
             | ClientMessage::TranscriptDelegation(_)
+            | ClientMessage::ConversationOpen(_)
+            | ClientMessage::ConversationOlder(_)
+            | ClientMessage::ConversationClose(_)
+            | ClientMessage::ConversationPreviews(_)
+            | ClientMessage::ConversationSubagent(_)
+            | ClientMessage::ConversationAway(_)
             | ClientMessage::JournalRead(_)
             | ClientMessage::EventsSubscribe(_)
             | ClientMessage::EventsUnsubscribe(_)
@@ -602,6 +609,12 @@ fn requires_handshake(message: &ClientMessage) -> bool {
             | ClientMessage::TranscriptSubagent(_)
             | ClientMessage::TranscriptWorkflow(_)
             | ClientMessage::TranscriptDelegation(_)
+            | ClientMessage::ConversationOpen(_)
+            | ClientMessage::ConversationOlder(_)
+            | ClientMessage::ConversationClose(_)
+            | ClientMessage::ConversationPreviews(_)
+            | ClientMessage::ConversationSubagent(_)
+            | ClientMessage::ConversationAway(_)
             | ClientMessage::EventsUnsubscribe(_)
             | ClientMessage::PaneTerminalInput(_)
             | ClientMessage::PaneTerminalResize(_)
@@ -871,6 +884,12 @@ impl SharedHandlers {
             | ClientMessage::TranscriptSubagent(_)
             | ClientMessage::TranscriptWorkflow(_)
             | ClientMessage::TranscriptDelegation(_)
+            | ClientMessage::ConversationOpen(_)
+            | ClientMessage::ConversationOlder(_)
+            | ClientMessage::ConversationClose(_)
+            | ClientMessage::ConversationPreviews(_)
+            | ClientMessage::ConversationSubagent(_)
+            | ClientMessage::ConversationAway(_)
             | ClientMessage::JournalRead(_)
             | ClientMessage::EventsSubscribe(_)
             | ClientMessage::EventsUnsubscribe(_)
@@ -914,6 +933,12 @@ impl ClientConnection {
             ClientMessage::TranscriptSubagent(request) => self.transcripts.subagent(request).await,
             ClientMessage::TranscriptWorkflow(request) => self.transcripts.workflow(request).await,
             ClientMessage::TranscriptDelegation(request) => self.transcripts.delegation(request).await,
+            ClientMessage::ConversationOpen(request) => self.transcripts.conversation_open(request).await,
+            ClientMessage::ConversationOlder(request) => self.transcripts.conversation_older(request).await,
+            ClientMessage::ConversationClose(request) => self.transcripts.conversation_close(request),
+            ClientMessage::ConversationPreviews(request) => self.transcripts.conversation_previews(request).await,
+            ClientMessage::ConversationSubagent(request) => self.transcripts.conversation_subagent(request).await,
+            ClientMessage::ConversationAway(request) => self.transcripts.conversation_away(request).await,
             ClientMessage::JournalRead(request) => {
                 let agent = self.transcripts.readable_agent(&request.path);
                 crate::event_journal::respond(self.journal.clone(), self.host_id.clone(), agent, request).await
@@ -1820,6 +1845,7 @@ impl SharedHandlers {
                 FEATURE_AGENT_QUESTIONS.to_owned(),
                 FEATURE_HERDR_THEME.to_owned(),
                 FEATURE_CODEX_LAUNCHER.to_owned(),
+                FEATURE_CONVERSATION_CHANNEL.to_owned(),
             ]),
         })
     }
