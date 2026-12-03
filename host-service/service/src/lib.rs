@@ -36,6 +36,7 @@ pub mod conversation;
 pub mod device_store;
 mod direct_push;
 mod directory_list;
+mod folder_directory;
 mod folder_upload;
 pub mod folder_upload_policy;
 mod follow;

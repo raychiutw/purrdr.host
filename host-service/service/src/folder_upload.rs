@@ -2,15 +2,19 @@
 //!
 //! 與 `uploads`(只寫系統暫存目錄、檔名由主機產生)不同:位置與檔名都由 app 決定，所以這裡是安全邊界。
 //! 順序:大小 → 資料夾是乾淨的絕對路徑 → 檔名 → 先比對請求的路徑、解析 symlink 後再比對一次(存取規則在
-//! `folder_upload_policy`)→ 在**解析後**的資料夾建隱藏暫存檔。收滿後再確認資料夾沒被換掉,gzip 解壓(超過宣告大小就中止)，
-//! 以 `hard_link`(不覆蓋)取得最終檔名、同名時改名 `name (1).ext`,最後刪暫存檔;失敗或連線結束時暫存檔一律刪除。
+//! `folder_upload_policy`)→ 開啟**解析後**的資料夾(`folder_directory`:不跟隨任何一層 symlink、必須是驗證過的那一個)，
+//! 以開到的 handle 實際所在的路徑再比對一次 → 在這個資料夾建隱藏暫存檔。之後的寫入全部落在這個 handle 指的資料夾
+//! (Unix 以 dirfd 相對操作;Windows 持有不允許刪除／改名的 handle),檢查之後資料夾才被換掉也寫不到別處。
+//! 收滿後再確認資料夾沒被換掉,gzip 解壓(超過宣告大小就中止)，以硬連結(不覆蓋)取得最終檔名、同名時改名 `name (1).ext`,
+//! 最後刪暫存檔;失敗或連線結束時暫存檔一律刪除。
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 use flate2::read::GzDecoder;
 
+use crate::folder_directory::{Directory, same_path};
 use crate::folder_upload_policy::{NameProblem, check_file_name, is_denied_folder};
 use crate::host_files;
 use crate::protocol::{FolderUploadEncoding, MAXIMUM_FILE_CHUNK, MAXIMUM_FILE_SIZE};
@@ -18,6 +22,9 @@ use crate::uploads::random_base36;
 
 /// 同一個名稱最多試幾個編號。
 const MAXIMUM_RENAME_ATTEMPTS: u32 = 10_000;
+
+/// 資料夾在檢查與開啟之間、或上傳途中被換掉。
+const FOLDER_CHANGED: &str = "the folder changed during the upload";
 
 /// 資料夾上傳失敗的原因。
 #[derive(Debug)]
@@ -68,16 +75,28 @@ pub(crate) struct FolderUploadRequest<'a> {
 /// 進行中的上傳;drop 時還沒存成正式檔就刪掉暫存檔。
 #[derive(Debug)]
 pub(crate) struct PendingFolderUpload {
-    /// 解析 symlink 之後的資料夾。
+    /// 解析 symlink 之後、驗證過的資料夾路徑。
     folder: PathBuf,
+    /// 開始時開啟的資料夾;所有寫入都落在它指的資料夾。
+    directory: Directory,
     name: String,
     size: u64,
     transfer_size: u64,
     encoding: FolderUploadEncoding,
     state_directory: PathBuf,
-    temporary: PathBuf,
+    /// 暫存檔在 `directory` 裡的檔名。
+    temporary: String,
     file: Option<File>,
     received: u64,
+}
+
+/// `begin` 的階段;測試在這些點模擬攻擊者搶在中間換掉資料夾。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BeginStage {
+    /// 存取規則都檢查過、還沒開啟資料夾。
+    Validated,
+    /// 已開啟資料夾、還沒以開啟的 handle 重新驗證。
+    Opened,
 }
 
 fn windows() -> bool {
@@ -96,9 +115,21 @@ fn name_failure(problem: NameProblem) -> FolderUploadFailure {
     }
 }
 
+fn temporary_name() -> Result<String, FolderUploadFailure> {
+    Ok(format!(".purrdr-upload.{}", random_base36(16).map_err(FolderUploadFailure::Storage)?))
+}
+
 impl PendingFolderUpload {
     /// 開始一次上傳:檢查全部規則，通過才在目標資料夾建暫存檔;沒通過什麼都不寫。
     pub fn begin(request: &FolderUploadRequest<'_>, state_directory: &Path) -> Result<PendingFolderUpload, FolderUploadFailure> {
+        Self::begin_observed(request, state_directory, |_| {})
+    }
+
+    fn begin_observed(
+        request: &FolderUploadRequest<'_>,
+        state_directory: &Path,
+        mut observe: impl FnMut(BeginStage),
+    ) -> Result<PendingFolderUpload, FolderUploadFailure> {
         if request.size > MAXIMUM_FILE_SIZE {
             return Err(FolderUploadFailure::TooLarge(format!("file is larger than {MAXIMUM_FILE_SIZE} bytes")));
         }
@@ -123,21 +154,34 @@ impl PendingFolderUpload {
         if is_forbidden(requested, &state) {
             return Err(FolderUploadFailure::NotAllowed("this folder is not allowed"));
         }
-        let folder = host_files::resolve(requested)
-            .filter(|resolved| resolved.is_dir())
+        let folder = host_files::resolve(requested).ok_or(FolderUploadFailure::NotFound)?;
+        let validated = std::fs::metadata(&folder)
+            .ok()
+            .filter(std::fs::Metadata::is_dir)
             .ok_or(FolderUploadFailure::NotFound)?;
         if is_forbidden(&folder, &state) {
             return Err(FolderUploadFailure::NotAllowed("this folder is not allowed"));
         }
         check_file_name(&folder.to_string_lossy(), request.name, windows()).map_err(name_failure)?;
-        let temporary = folder.join(format!(".purrdr-upload.{}", random_base36(16).map_err(FolderUploadFailure::Storage)?));
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .map_err(FolderUploadFailure::Storage)?;
+        observe(BeginStage::Validated);
+        // 解析與開啟之間資料夾(或上層)可能被換掉:開啟時不跟隨任何 symlink,且必須是剛才驗證的那一個。
+        let directory = Directory::open(&folder, &validated).map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => FolderUploadFailure::NotFound,
+            _ => FolderUploadFailure::NotAllowed(FOLDER_CHANGED),
+        })?;
+        observe(BeginStage::Opened);
+        // 以開到的 handle 實際所在的路徑再比對一次規則。
+        if !directory
+            .current_path()
+            .is_some_and(|actual| same_path(&actual, &folder) && !is_forbidden(&actual, &state))
+        {
+            return Err(FolderUploadFailure::NotAllowed(FOLDER_CHANGED));
+        }
+        let temporary = temporary_name()?;
+        let file = directory.create_new(&temporary).map_err(FolderUploadFailure::Storage)?;
         Ok(PendingFolderUpload {
             folder,
+            directory,
             name: request.name.to_owned(),
             size: request.size,
             transfer_size: request.transfer_size,
@@ -156,6 +200,11 @@ impl PendingFolderUpload {
 
     /// 依序寫入一塊;收滿傳輸大小時檢查、解壓並存成正式檔。
     pub fn append(&mut self, offset: u64, bytes: &[u8]) -> Result<FolderChunkOutcome, FolderUploadFailure> {
+        self.append_observed(offset, bytes, || {})
+    }
+
+    /// `after_check`:收滿後的檢查通過之後、寫出正式檔之前(測試模擬攻擊者搶在這時換掉資料夾)。
+    fn append_observed(&mut self, offset: u64, bytes: &[u8], after_check: impl FnOnce()) -> Result<FolderChunkOutcome, FolderUploadFailure> {
         if bytes.len() as u64 > MAXIMUM_FILE_CHUNK {
             return Err(FolderUploadFailure::TooLarge(format!("chunk is larger than {MAXIMUM_FILE_CHUNK} bytes")));
         }
@@ -174,7 +223,7 @@ impl PendingFolderUpload {
         let file = self.file.take().expect("剛寫入的暫存檔");
         file.sync_all().map_err(FolderUploadFailure::Storage)?;
         drop(file);
-        let (path, renamed) = self.store()?;
+        let (path, renamed) = self.store(after_check)?;
         Ok(FolderChunkOutcome::Stored {
             received: self.received,
             path,
@@ -182,50 +231,68 @@ impl PendingFolderUpload {
         })
     }
 
+    /// 開著的資料夾現在實際的路徑，仍通過規則才回。
+    fn allowed_current_folder(&self) -> Option<PathBuf> {
+        self.directory.current_path().filter(|actual| !is_forbidden(actual, &self.state_directory))
+    }
+
     /// 收滿之後:確認資料夾沒被換掉、解壓、取得最終檔名。任何失敗都刪掉暫存檔(含解壓產生的)。
-    fn store(&self) -> Result<(PathBuf, bool), FolderUploadFailure> {
-        // 開始之後資料夾(或它的上層)可能被換成 symlink:解析後的路徑必須還是自己，而且仍通過規則。
-        if host_files::resolve(&self.folder).as_deref() != Some(self.folder.as_path()) || is_forbidden(&self.folder, &self.state_directory) {
-            return Err(FolderUploadFailure::NotAllowed("the folder changed during the upload"));
+    fn store(&self, after_check: impl FnOnce()) -> Result<(PathBuf, bool), FolderUploadFailure> {
+        // 開始之後資料夾(或它的上層)可能被換成 symlink:解析後的路徑與開著的資料夾都必須還是自己，而且仍通過規則。
+        // 這只是提早回報;真正的保證是下面全部落在開著的資料夾，這之後才被換掉也寫不到別處。
+        let unchanged = host_files::resolve(&self.folder).as_deref() == Some(self.folder.as_path())
+            && self.allowed_current_folder().is_some_and(|actual| same_path(&actual, &self.folder));
+        if !unchanged {
+            let _ = self.directory.remove(&self.temporary);
+            return Err(FolderUploadFailure::NotAllowed(FOLDER_CHANGED));
         }
+        after_check();
         let content = match self.encoding {
             FolderUploadEncoding::Gzip => {
-                let inflated = self
-                    .folder
-                    .join(format!(".purrdr-upload.{}", random_base36(16).map_err(FolderUploadFailure::Storage)?));
+                let inflated = temporary_name()?;
                 let result = self.inflate(&inflated);
-                let _ = std::fs::remove_file(&self.temporary);
+                let _ = self.directory.remove(&self.temporary);
                 if let Err(failure) = result {
-                    let _ = std::fs::remove_file(&inflated);
+                    let _ = self.directory.remove(&inflated);
                     return Err(failure);
                 }
                 inflated
             }
             _ => self.temporary.clone(),
         };
-        let size = std::fs::metadata(&content).map_err(FolderUploadFailure::Storage)?.len();
+        let size = match self.directory.len_of(&content) {
+            Ok(size) => size,
+            Err(error) => {
+                let _ = self.directory.remove(&content);
+                return Err(FolderUploadFailure::Storage(error));
+            }
+        };
         if size != self.size {
-            let _ = std::fs::remove_file(&content);
+            let _ = self.directory.remove(&content);
             return Err(FolderUploadFailure::Invalid(format!("content is {size} bytes but size says {}", self.size)));
         }
-        match claim_name(&content, &self.folder, &self.name) {
-            Ok(claimed) => Ok(claimed),
+        let (name, renamed) = match claim_name(&self.directory, &content, &self.name) {
+            Ok(claimed) => claimed,
             Err(failure) => {
-                let _ = std::fs::remove_file(&content);
-                Err(failure)
+                let _ = self.directory.remove(&content);
+                return Err(failure);
+            }
+        };
+        // 回開著的資料夾現在實際的路徑。途中被整個搬進不允許的位置(能這樣做的人本來就寫得進那裡)就收回。
+        match self.allowed_current_folder() {
+            Some(folder) => Ok((folder.join(name), renamed)),
+            None => {
+                let _ = self.directory.remove(&name);
+                Err(FolderUploadFailure::NotAllowed(FOLDER_CHANGED))
             }
         }
     }
 
-    /// 把暫存檔的 gzip 解壓到 `destination`;超過宣告的大小就在超過的當下中止，不多寫一個 byte。
-    fn inflate(&self, destination: &Path) -> Result<(), FolderUploadFailure> {
-        let source = File::open(&self.temporary).map_err(FolderUploadFailure::Storage)?;
+    /// 把暫存檔的 gzip 解壓到 `destination`(同資料夾的檔名);超過宣告的大小就在超過的當下中止，不多寫一個 byte。
+    fn inflate(&self, destination: &str) -> Result<(), FolderUploadFailure> {
+        let source = self.directory.open_read(&self.temporary).map_err(FolderUploadFailure::Storage)?;
         let mut decoder = GzDecoder::new(BufReader::new(source));
-        let mut output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(destination)
-            .map_err(FolderUploadFailure::Storage)?;
+        let mut output = self.directory.create_new(destination).map_err(FolderUploadFailure::Storage)?;
         let mut buffer = [0u8; 64 * 1024];
         let mut total: u64 = 0;
         loop {
@@ -253,7 +320,7 @@ impl Drop for PendingFolderUpload {
         // 先關檔:Windows 不能刪開著的檔案。
         if let Some(file) = self.file.take() {
             drop(file);
-            let _ = std::fs::remove_file(&self.temporary);
+            let _ = self.directory.remove(&self.temporary);
         }
     }
 }
@@ -269,13 +336,13 @@ pub(crate) fn numbered_name(name: &str, number: u32) -> String {
     }
 }
 
-/// 把 `content` 變成 `folder` 裡的 `name`(同名時改名),不覆蓋任何既有的檔案或連結。回最後的路徑與是否改名。
+/// 把 `directory` 裡的 `content` 變成 `name`(同名時改名),不覆蓋任何既有的檔案或連結。回最後的檔名與是否改名。
 /// `content` 在成功時已被移走(或刪除),失敗時由呼叫端刪。
-fn claim_name(content: &Path, folder: &Path, name: &str) -> Result<(PathBuf, bool), FolderUploadFailure> {
+fn claim_name(directory: &Directory, content: &str, name: &str) -> Result<(String, bool), FolderUploadFailure> {
     for number in 0..MAXIMUM_RENAME_ATTEMPTS {
-        let path = folder.join(numbered_name(name, number));
-        match claim(content, &path) {
-            Ok(true) => return Ok((path, number > 0)),
+        let candidate = numbered_name(name, number);
+        match claim(directory, content, &candidate) {
+            Ok(true) => return Ok((candidate, number > 0)),
             Ok(false) => {}
             Err(error) => return Err(FolderUploadFailure::Storage(error)),
         }
@@ -283,28 +350,28 @@ fn claim_name(content: &Path, folder: &Path, name: &str) -> Result<(PathBuf, boo
     Err(FolderUploadFailure::Storage(io::Error::other("too many files with the same name")))
 }
 
-/// 原子地讓 `path` 成為 `content`,絕不覆蓋既有的東西(也不跟隨 symlink)。已有同名回 `Ok(false)`。
-/// 先用 `hard_link`(同一個 syscall 就是「不存在才建立」),檔案系統不支援時改成 `create_new` 佔位再改名。
-fn claim(content: &Path, path: &Path) -> io::Result<bool> {
-    match std::fs::hard_link(content, path) {
+/// 原子地讓 `name` 成為 `content`,絕不覆蓋既有的東西(也不跟隨 symlink)。已有同名回 `Ok(false)`。
+/// 先用硬連結(同一個 syscall 就是「不存在才建立」),檔案系統不支援時改成 `create_new` 佔位再改名。
+fn claim(directory: &Directory, content: &str, name: &str) -> io::Result<bool> {
+    match directory.link(content, name) {
         Ok(()) => {
-            let _ = std::fs::remove_file(content);
+            let _ = directory.remove(content);
             Ok(true)
         }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-        Err(_) => claim_with_placeholder(content, path),
+        Err(_) => claim_with_placeholder(directory, content, name),
     }
 }
 
 /// 不能硬連結時:`create_new` 佔住名字(已存在就失敗，不覆蓋、不跟隨 symlink),再把暫存檔改名過去。
-fn claim_with_placeholder(content: &Path, path: &Path) -> io::Result<bool> {
-    match OpenOptions::new().write(true).create_new(true).open(path) {
+fn claim_with_placeholder(directory: &Directory, content: &str, name: &str) -> io::Result<bool> {
+    match directory.create_new(name) {
         Ok(placeholder) => drop(placeholder),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
         Err(error) => return Err(error),
     }
-    if let Err(error) = std::fs::rename(content, path) {
-        let _ = std::fs::remove_file(path);
+    if let Err(error) = directory.rename(content, name) {
+        let _ = directory.remove(name);
         return Err(error);
     }
     Ok(true)
@@ -340,35 +407,326 @@ mod tests {
         assert!(matches!(failure, FolderUploadFailure::Invalid(message) if message.contains("encoding")));
     }
 
+    /// 暫存資料夾的真實路徑與開著的 handle。
+    fn opened_folder() -> (tempfile::TempDir, PathBuf, Directory) {
+        let root = tempfile::tempdir().unwrap();
+        let folder = host_files::resolve(root.path()).unwrap();
+        let directory = Directory::open(&folder, &std::fs::metadata(&folder).unwrap()).unwrap();
+        (root, folder, directory)
+    }
+
     #[test]
     fn the_placeholder_fallback_never_overwrites_and_moves_the_content() {
-        let folder = tempfile::tempdir().unwrap();
-        let content = folder.path().join("temp");
+        let (_root, folder, directory) = opened_folder();
+        let content = folder.join("temp");
         std::fs::write(&content, b"new").unwrap();
-        let taken = folder.path().join("a.txt");
+        let taken = folder.join("a.txt");
         std::fs::write(&taken, b"old").unwrap();
 
-        assert!(!claim_with_placeholder(&content, &taken).unwrap(), "同名已存在回 false");
+        assert!(!claim_with_placeholder(&directory, "temp", "a.txt").unwrap(), "同名已存在回 false");
         assert_eq!(std::fs::read(&taken).unwrap(), b"old");
         assert!(content.exists(), "沒搶到名字時暫存檔留給呼叫端處理");
 
-        let free = folder.path().join("b.txt");
-        assert!(claim_with_placeholder(&content, &free).unwrap());
-        assert_eq!(std::fs::read(&free).unwrap(), b"new");
+        assert!(claim_with_placeholder(&directory, "temp", "b.txt").unwrap());
+        assert_eq!(std::fs::read(folder.join("b.txt")).unwrap(), b"new");
         assert!(!content.exists());
     }
 
     #[test]
     fn claiming_a_name_with_hard_link_never_overwrites() {
-        let folder = tempfile::tempdir().unwrap();
-        let content = folder.path().join("temp");
+        let (_root, folder, directory) = opened_folder();
+        let content = folder.join("temp");
         std::fs::write(&content, b"new").unwrap();
-        let taken = folder.path().join("a.txt");
+        let taken = folder.join("a.txt");
         std::fs::write(&taken, b"old").unwrap();
 
-        assert!(!claim(&content, &taken).unwrap());
+        assert!(!claim(&directory, "temp", "a.txt").unwrap());
         assert_eq!(std::fs::read(&taken).unwrap(), b"old");
-        assert!(claim(&content, &folder.path().join("b.txt")).unwrap());
+        assert!(claim(&directory, "temp", "b.txt").unwrap());
         assert!(!content.exists(), "取得名字後暫存檔刪掉");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_folder_and_its_parent_cannot_be_renamed_or_removed_while_the_upload_holds_it() {
+        let root = tempfile::tempdir().unwrap();
+        let base = host_files::resolve(root.path()).unwrap();
+        let folder = base.join("parent").join("Documents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let state = base.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let folder_text = folder.to_string_lossy().into_owned();
+        let request = FolderUploadRequest {
+            folder: &folder_text,
+            name: "a.txt",
+            size: 5,
+            transfer_size: 5,
+            encoding: FolderUploadEncoding::Identity,
+        };
+        let mut upload = PendingFolderUpload::begin(&request, &state).unwrap();
+
+        assert!(
+            std::fs::rename(&folder, base.join("parent").join("moved")).is_err(),
+            "持有 handle 時資料夾不能改名"
+        );
+        assert!(std::fs::rename(base.join("parent"), base.join("parent-moved")).is_err(), "上層也不能改名");
+        assert!(std::fs::remove_dir_all(&folder).is_err(), "也不能刪");
+
+        let outcome = upload.append(0, b"hello").unwrap();
+        assert!(matches!(outcome, FolderChunkOutcome::Stored { .. }), "{outcome:?}");
+        assert_eq!(std::fs::read(folder.join("a.txt")).unwrap(), b"hello");
+        drop(upload);
+        std::fs::rename(&folder, base.join("parent").join("moved")).expect("上傳結束後放開 handle");
+    }
+}
+
+/// 攻擊者(同一台機器、能建 symlink)在檢查與寫入之間換掉資料夾:寫入只能落在當初驗證過的那個資料夾，或明確失敗。
+#[cfg(all(test, unix))]
+mod race_tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    struct Scene {
+        _root: tempfile::TempDir,
+        home: PathBuf,
+        state: PathBuf,
+    }
+
+    impl Scene {
+        fn new() -> Scene {
+            let root = match std::env::var_os("PURRDR_TEST_TMPDIR") {
+                Some(directory) => {
+                    std::fs::create_dir_all(&directory).unwrap();
+                    tempfile::tempdir_in(directory).unwrap()
+                }
+                None => tempfile::tempdir().unwrap(),
+            };
+            let home = std::fs::canonicalize(root.path()).unwrap().join("home");
+            let state = home.join("host-state");
+            std::fs::create_dir_all(&state).unwrap();
+            Scene { _root: root, home, state }
+        }
+
+        fn folder(&self, relative: &str) -> PathBuf {
+            let folder = self.home.join(relative);
+            std::fs::create_dir_all(&folder).unwrap();
+            folder
+        }
+
+        fn begin(&self, folder: &Path, size: u64, observe: impl FnMut(BeginStage)) -> Result<PendingFolderUpload, FolderUploadFailure> {
+            let folder = folder.to_string_lossy();
+            let request = FolderUploadRequest {
+                folder: &folder,
+                name: "a.txt",
+                size,
+                transfer_size: size,
+                encoding: FolderUploadEncoding::Identity,
+            };
+            PendingFolderUpload::begin_observed(&request, &self.state, observe)
+        }
+    }
+
+    fn names(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn only_temporary_files(folder: &Path) -> bool {
+        names(folder).iter().all(|name| name.starts_with(".purrdr-upload."))
+    }
+
+    #[test]
+    fn the_folder_swapped_for_a_symlink_after_the_last_check_still_receives_the_file() {
+        let scene = Scene::new();
+        let folder = scene.folder("Documents");
+        let moved = scene.home.join("Documents-moved");
+        let target = scene.folder(".ssh");
+        let mut upload = scene.begin(&folder, 10, |_| {}).unwrap();
+        upload.append(0, b"hello").unwrap();
+        assert!(only_temporary_files(&folder), "收滿前只有暫存檔:{:?}", names(&folder));
+
+        let outcome = upload.append_observed(5, b"world", || {
+            std::fs::rename(&folder, &moved).unwrap();
+            symlink(&target, &folder).unwrap();
+        });
+
+        assert!(names(&target).is_empty(), "絕不能寫進 symlink 指向的地方:{:?}", names(&target));
+        let outcome = outcome.expect("寫進當初驗證過的那個資料夾");
+        assert_eq!(std::fs::read(moved.join("a.txt")).unwrap(), b"helloworld");
+        assert_eq!(names(&moved), vec!["a.txt".to_owned()], "暫存檔刪掉");
+        assert_eq!(
+            outcome,
+            FolderChunkOutcome::Stored {
+                received: 10,
+                path: moved.join("a.txt"),
+                renamed: false
+            },
+            "回實際寫入的路徑"
+        );
+    }
+
+    #[test]
+    fn a_gzip_upload_is_inflated_into_the_verified_folder_even_after_a_swap() {
+        let scene = Scene::new();
+        let folder = scene.folder("Documents");
+        let moved = scene.home.join("Documents-moved");
+        let target = scene.folder(".ssh");
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(b"hello gzip").unwrap();
+        let compressed = encoder.finish().unwrap();
+        let folder_text = folder.to_string_lossy().into_owned();
+        let request = FolderUploadRequest {
+            folder: &folder_text,
+            name: "a.txt",
+            size: 10,
+            transfer_size: compressed.len() as u64,
+            encoding: FolderUploadEncoding::Gzip,
+        };
+        let mut upload = PendingFolderUpload::begin(&request, &scene.state).unwrap();
+
+        let outcome = upload.append_observed(0, &compressed, || {
+            std::fs::rename(&folder, &moved).unwrap();
+            symlink(&target, &folder).unwrap();
+        });
+
+        assert!(names(&target).is_empty(), "解壓的暫存檔也不能出現在 symlink 指向的地方:{:?}", names(&target));
+        outcome.expect("寫進當初驗證過的那個資料夾");
+        assert_eq!(std::fs::read(moved.join("a.txt")).unwrap(), b"hello gzip");
+        assert_eq!(names(&moved), vec!["a.txt".to_owned()], "兩個暫存檔都刪掉");
+    }
+
+    #[test]
+    fn a_conflicting_name_is_numbered_inside_the_verified_folder_after_a_swap() {
+        let scene = Scene::new();
+        let folder = scene.folder("Documents");
+        std::fs::write(folder.join("a.txt"), b"old").unwrap();
+        let moved = scene.home.join("Documents-moved");
+        let target = scene.folder("elsewhere");
+        let mut upload = scene.begin(&folder, 3, |_| {}).unwrap();
+
+        let outcome = upload.append_observed(0, b"new", || {
+            std::fs::rename(&folder, &moved).unwrap();
+            symlink(&target, &folder).unwrap();
+        });
+
+        assert!(names(&target).is_empty(), "{:?}", names(&target));
+        assert_eq!(
+            outcome.expect("改名寫進當初驗證過的那個資料夾"),
+            FolderChunkOutcome::Stored {
+                received: 3,
+                path: moved.join("a (1).txt"),
+                renamed: true
+            }
+        );
+        assert_eq!(std::fs::read(moved.join("a.txt")).unwrap(), b"old", "不覆蓋");
+        assert_eq!(std::fs::read(moved.join("a (1).txt")).unwrap(), b"new");
+        assert_eq!(names(&moved), vec!["a (1).txt".to_owned(), "a.txt".to_owned()]);
+    }
+
+    #[test]
+    fn a_folder_moved_into_a_denied_place_after_the_last_check_gets_its_file_taken_back() {
+        let scene = Scene::new();
+        let folder = scene.folder("Documents");
+        let inside_ssh = scene.folder(".ssh").join("Documents");
+        let mut upload = scene.begin(&folder, 5, |_| {}).unwrap();
+
+        let outcome = upload.append_observed(0, b"hello", || std::fs::rename(&folder, &inside_ssh).unwrap());
+
+        assert!(matches!(outcome, Err(FolderUploadFailure::NotAllowed(_))), "{outcome:?}");
+        assert!(names(&inside_ssh).is_empty(), "{:?}", names(&inside_ssh));
+    }
+
+    #[test]
+    fn a_parent_swapped_for_a_symlink_after_the_last_check_cannot_redirect_the_file() {
+        let scene = Scene::new();
+        let folder = scene.folder("projects/Documents");
+        let parent = scene.home.join("projects");
+        let moved = scene.home.join("projects-moved");
+        let decoy = scene.folder(".ssh/Documents");
+        let mut upload = scene.begin(&folder, 5, |_| {}).unwrap();
+
+        let outcome = upload.append_observed(0, b"hello", || {
+            std::fs::rename(&parent, &moved).unwrap();
+            symlink(scene.home.join(".ssh"), &parent).unwrap();
+        });
+
+        assert!(names(&decoy).is_empty(), "絕不能寫進 symlink 指向的地方:{:?}", names(&decoy));
+        outcome.expect("寫進當初驗證過的那個資料夾");
+        assert_eq!(std::fs::read(moved.join("Documents/a.txt")).unwrap(), b"hello");
+        assert_eq!(names(&moved.join("Documents")), vec!["a.txt".to_owned()]);
+    }
+
+    #[test]
+    fn a_folder_deleted_and_recreated_after_the_last_check_gets_nothing() {
+        let scene = Scene::new();
+        let folder = scene.folder("Documents");
+        let mut upload = scene.begin(&folder, 5, |_| {}).unwrap();
+
+        let outcome = upload.append_observed(0, b"hello", || {
+            std::fs::remove_dir_all(&folder).unwrap();
+            std::fs::create_dir(&folder).unwrap();
+        });
+
+        assert!(outcome.is_err(), "原本的資料夾已經不在:{outcome:?}");
+        assert!(names(&folder).is_empty(), "重建的資料夾不是當初驗證的那個:{:?}", names(&folder));
+    }
+
+    #[test]
+    fn the_folder_swapped_for_a_symlink_before_it_is_opened_is_refused() {
+        let scene = Scene::new();
+        let folder = scene.folder("Documents");
+        let moved = scene.home.join("Documents-moved");
+        let target = scene.folder(".ssh");
+
+        let result = scene.begin(&folder, 5, |stage| {
+            if stage == BeginStage::Validated {
+                std::fs::rename(&folder, &moved).unwrap();
+                symlink(&target, &folder).unwrap();
+            }
+        });
+
+        assert!(matches!(result, Err(FolderUploadFailure::NotAllowed(_))), "{result:?}");
+        assert!(names(&target).is_empty(), "{:?}", names(&target));
+        assert!(names(&moved).is_empty(), "{:?}", names(&moved));
+    }
+
+    #[test]
+    fn the_folder_replaced_by_another_one_before_it_is_opened_is_refused() {
+        let scene = Scene::new();
+        let folder = scene.folder("Documents");
+        let original = scene.home.join("Documents-original");
+
+        let result = scene.begin(&folder, 5, |stage| {
+            if stage == BeginStage::Validated {
+                std::fs::rename(&folder, &original).unwrap();
+                std::fs::create_dir(&folder).unwrap();
+            }
+        });
+
+        assert!(matches!(result, Err(FolderUploadFailure::NotAllowed(_))), "{result:?}");
+        assert!(names(&folder).is_empty(), "{:?}", names(&folder));
+        assert!(names(&original).is_empty(), "{:?}", names(&original));
+    }
+
+    #[test]
+    fn the_opened_folder_moved_into_a_denied_place_is_refused_by_its_real_path() {
+        let scene = Scene::new();
+        let folder = scene.folder("Documents");
+        let ssh = scene.folder(".ssh");
+        let inside_ssh = ssh.join("Documents");
+
+        let result = scene.begin(&folder, 5, |stage| {
+            if stage == BeginStage::Opened {
+                std::fs::rename(&folder, &inside_ssh).unwrap();
+            }
+        });
+
+        assert!(matches!(result, Err(FolderUploadFailure::NotAllowed(_))), "{result:?}");
+        assert!(names(&inside_ssh).is_empty(), "{:?}", names(&inside_ssh));
     }
 }

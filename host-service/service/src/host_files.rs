@@ -609,7 +609,7 @@ fn handle_is_at(file: &File, expected: &Path) -> bool {
 }
 
 /// Windows 的 `\\?\C:\…` 換成 `C:\…`;`\\?\UNC\…` 與其他裝置路徑回 `None`。其他平台原樣。
-fn without_verbatim_prefix(path: &Path) -> Option<PathBuf> {
+pub(crate) fn without_verbatim_prefix(path: &Path) -> Option<PathBuf> {
     if !cfg!(windows) {
         return Some(path.to_owned());
     }

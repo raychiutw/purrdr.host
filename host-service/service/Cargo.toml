@@ -41,6 +41,9 @@ zip = { version = "9.7.3", default-features = false, features = ["deflate-flate2
 [target.'cfg(unix)'.dependencies]
 # 主機取檔開檔的 O_NOFOLLOW、O_NONBLOCK。
 libc = "0.2.191"
+# 資料夾上傳以 dirfd 相對操作(openat／linkat／renameat／unlinkat,不需要 unsafe;raychiutw/purrdr.host#174)。
+# 已在相依樹內(gix-index 用同一版),不多引入任何 crate。
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
 
 [target.'cfg(windows)'.dependencies]
 # 背景啟動程式前把自己的標準 handle 設成不可繼承(raychiutw/purrdr.host#35);橋接路徑取 8.3 短路徑。

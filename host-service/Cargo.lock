@@ -1897,6 +1897,7 @@ dependencies = [
  "humantime",
  "libc",
  "qrcode",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
