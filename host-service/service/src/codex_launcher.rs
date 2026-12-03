@@ -1,0 +1,485 @@
+//! Codex 啟動器(raychiutw/purrdr.host#147、ADR-0023):`codex_launcher.status`／`install`／`remove`。
+//!
+//! Codex 的共用 app server 不在 herdr 的 pane 裡啟動，會失去 pane 身分。啟動器放在 `~/.local/bin/codex`,
+//! 在 herdr pane 裡執行時把 pane 身分交給 PATH 上真正的 codex。檔案與安裝紀錄(`~/.purrdr/codex-launcher/journal.json`)
+//! 與 app 的 `CodexLauncherHost`(purrdr.ios)相同，app 經 SSH 先前裝的由主機服務接手;不覆蓋使用者自己的 codex。
+
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use crate::atomic_file::{write_atomically, write_atomically_with_mode};
+use crate::claude_usage::{FileState, Journal, hex_digest, home_relative_path, single_entry_journal};
+use crate::connection::error;
+use crate::protocol::{ClientMessage, CodexLauncherInstallResult, CodexLauncherRemoveResult, CodexLauncherStatusResult, ErrorCode, ServerMessage};
+use crate::transcript::TranscriptEnvironment;
+
+/// 啟動器的位置(相對家目錄)，也是安裝紀錄裡的路徑。
+const LAUNCHER_KEY: &str = ".local/bin/codex";
+/// 安裝時視需要建立的上層資料夾(由淺到深)。
+const PARENT_DIRECTORIES: [&str; 2] = [".local", ".local/bin"];
+/// 功能資料夾(相對家目錄):放安裝紀錄。
+const FEATURE_DIRECTORY: &str = ".purrdr/codex-launcher";
+const JOURNAL_FILE: &str = "journal.json";
+
+/// 同一個行程裡一次只改一次啟動器。
+static SERIAL: Mutex<()> = Mutex::new(());
+
+/// 啟動器。找 PATH 上「不是自己」的 codex(跳過 `~/.local/bin` 與指向同一檔案的路徑),找不到就 exit 127;
+/// 重複的 `--no-daemon`(app 與 herdr 建議的 alias 同時帶)只留一個。
+const LAUNCHER_SCRIPT: &str = r##"#!/bin/sh
+# Purrdr 的 Codex 啟動器：由 Purrdr 安裝，在 Purrdr 移除「Codex 啟動器」就會還原。
+# 在 herdr 的 pane 裡執行時，把 pane 身分交給 Codex(共用 app server 才能回報 session),其餘參數原樣傳下去。
+self_dir="$HOME/.local/bin"
+real=
+old_ifs=$IFS
+IFS=:
+set -f
+for d in $PATH; do
+  case $d in
+    ''|"$self_dir"|"$self_dir/") continue ;;
+  esac
+  if [ -f "$d/codex" ] && [ -x "$d/codex" ] && ! [ "$d/codex" -ef "$self_dir/codex" ]; then
+    real="$d/codex"
+    break
+  fi
+done
+set +f
+IFS=$old_ifs
+if [ -z "$real" ]; then
+  echo "codex: Purrdr's Codex launcher couldn't find Codex on PATH." >&2
+  exit 127
+fi
+toml() {
+  printf '%s' "$1" | sed -e 's/[\\"]/\\&/g'
+}
+remaining=$#
+seen_no_daemon=
+while [ "$remaining" -gt 0 ]; do
+  argument=$1
+  shift
+  remaining=$((remaining - 1))
+  if [ "$argument" = "--" ]; then
+    set -- "$@" "--"
+    while [ "$remaining" -gt 0 ]; do
+      set -- "$@" "$1"
+      shift
+      remaining=$((remaining - 1))
+    done
+    break
+  fi
+  if [ "$argument" = "--no-daemon" ]; then
+    [ -n "$seen_no_daemon" ] && continue
+    seen_no_daemon=1
+  fi
+  set -- "$@" "$argument"
+done
+if [ -n "${HERDR_PANE_ID:-}" ]; then
+  if [ -n "${HERDR_SOCKET_PATH:-}" ]; then
+    set -- -c "shell_environment_policy.set.HERDR_SOCKET_PATH=\"$(toml "$HERDR_SOCKET_PATH")\"" "$@"
+  fi
+  set -- -c "shell_environment_policy.set.HERDR_PANE_ID=\"$(toml "$HERDR_PANE_ID")\"" "$@"
+  if [ -n "${HERDR_ENV:-}" ]; then
+    set -- -c "shell_environment_policy.set.HERDR_ENV=\"$(toml "$HERDR_ENV")\"" "$@"
+  fi
+fi
+exec "$real" "$@"
+"##;
+
+/// 啟動器檔案的寫法(測試用來模擬寫入失敗)。
+type LauncherWriter = dyn Fn(&Path, &[u8]) -> Result<(), CodexLauncherFailure>;
+
+/// Windows 的 pane 預設是 PowerShell，PATH 上的 codex 是 `.cmd`／`.exe`，POSIX sh 啟動器不會被找到，先不開放。
+fn platform_supported() -> bool {
+    !cfg!(windows)
+}
+
+#[derive(Debug)]
+pub(crate) enum CodexLauncherFailure {
+    /// `~/.local/bin/codex` 是使用者自己的檔案(或不是一般檔案)，不覆蓋。
+    Exists,
+    Unsupported,
+    WriteFailed(String),
+    Internal(String),
+}
+
+impl From<std::io::Error> for CodexLauncherFailure {
+    fn from(error: std::io::Error) -> Self {
+        CodexLauncherFailure::WriteFailed(error.to_string())
+    }
+}
+
+/// 啟動器目前的狀態。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CodexLauncherState {
+    pub installed: bool,
+    pub supported: bool,
+}
+
+/// 主機端的狀態(安裝紀錄與啟動器檔案)。
+struct Inspection {
+    journal: Option<Journal>,
+    launcher: FileState,
+}
+
+impl Inspection {
+    /// 啟動器是 Purrdr 裝的:有安裝紀錄，檔案內容也還是安裝寫入的。
+    fn owned(&self) -> bool {
+        match (&self.journal, &self.launcher) {
+            (Some(journal), FileState::File(current)) => journal
+                .entries
+                .iter()
+                .find(|entry| entry.path == LAUNCHER_KEY)
+                .is_some_and(|entry| entry.matches_installed(current)),
+            _ => false,
+        }
+    }
+}
+
+/// Codex 啟動器的主機端。
+#[derive(Debug, Clone)]
+pub(crate) struct CodexLauncher {
+    home: Option<PathBuf>,
+}
+
+impl CodexLauncher {
+    pub fn new(environment: &TranscriptEnvironment) -> Self {
+        CodexLauncher {
+            home: environment.home.clone(),
+        }
+    }
+
+    /// 只知道家目錄時(解除安裝主機服務)。
+    pub fn for_home(home: PathBuf) -> Self {
+        CodexLauncher { home: Some(home) }
+    }
+
+    fn home(&self) -> Result<&Path, CodexLauncherFailure> {
+        self.home
+            .as_deref()
+            .ok_or_else(|| CodexLauncherFailure::Internal("the home directory is unknown".to_owned()))
+    }
+
+    fn directory(&self) -> Result<PathBuf, CodexLauncherFailure> {
+        Ok(self.home()?.join(FEATURE_DIRECTORY))
+    }
+
+    fn launcher_path(&self) -> Result<PathBuf, CodexLauncherFailure> {
+        Ok(self.home()?.join(LAUNCHER_KEY))
+    }
+
+    fn journal_path(&self) -> Result<PathBuf, CodexLauncherFailure> {
+        Ok(self.directory()?.join(JOURNAL_FILE))
+    }
+
+    fn read_journal(&self) -> Result<Option<Journal>, CodexLauncherFailure> {
+        let unreadable = || CodexLauncherFailure::WriteFailed("the install journal is unreadable".to_owned());
+        match FileState::read(&self.journal_path()?) {
+            FileState::File(bytes) => serde_json::from_slice::<Journal>(&bytes)
+                .ok()
+                .filter(|journal| {
+                    journal
+                        .entries
+                        .iter()
+                        .all(|entry| entry.path == LAUNCHER_KEY && (entry.installed.is_some() || entry.installed_digest.is_some()))
+                })
+                .map(Some)
+                .ok_or_else(unreadable),
+            FileState::Unusable => Err(unreadable()),
+            FileState::Missing | FileState::MissingDirectory => Ok(None),
+        }
+    }
+
+    fn inspect(&self) -> Result<Inspection, CodexLauncherFailure> {
+        Ok(Inspection {
+            journal: self.read_journal()?,
+            launcher: FileState::read(&self.launcher_path()?),
+        })
+    }
+
+    fn state(&self) -> Result<CodexLauncherState, CodexLauncherFailure> {
+        Ok(CodexLauncherState {
+            installed: self.inspect()?.owned(),
+            supported: platform_supported(),
+        })
+    }
+
+    pub(crate) fn status(&self) -> Result<CodexLauncherState, CodexLauncherFailure> {
+        let _serial = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.state()
+    }
+
+    /// 安裝啟動器;自己裝過(含 app 先前裝的)就更新內容並沿用安裝紀錄，別人的檔案不動。
+    pub(crate) fn install(&self) -> Result<CodexLauncherState, CodexLauncherFailure> {
+        self.install_with(&write_launcher_file)
+    }
+
+    /// `install`,啟動器檔案的寫法由呼叫端給(測試用來模擬寫入失敗)。
+    fn install_with(&self, write_launcher: &LauncherWriter) -> Result<CodexLauncherState, CodexLauncherFailure> {
+        let _serial = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !platform_supported() {
+            return Err(CodexLauncherFailure::Unsupported);
+        }
+        let inspection = self.inspect()?;
+        let owned = inspection.owned();
+        match &inspection.launcher {
+            FileState::Missing | FileState::MissingDirectory => {}
+            FileState::File(_) if owned => {}
+            FileState::File(_) | FileState::Unusable => return Err(CodexLauncherFailure::Exists),
+        }
+        let contents = LAUNCHER_SCRIPT.as_bytes();
+        if owned && inspection.launcher.contents() == Some(contents) && self.journal_matches(&inspection, contents) {
+            return self.state();
+        }
+        let mut created: Vec<String> = inspection
+            .journal
+            .as_ref()
+            .and_then(|journal| journal.created_directories.clone())
+            .unwrap_or_default();
+        for directory in PARENT_DIRECTORIES {
+            let path = self.home()?.join(directory);
+            match fs::metadata(&path) {
+                Ok(metadata) if metadata.is_dir() => {}
+                Ok(_) => return Err(CodexLauncherFailure::WriteFailed(format!("{directory} is not a directory"))),
+                Err(failure) if failure.kind() == ErrorKind::NotFound => {
+                    if !created.iter().any(|name| name == directory) {
+                        created.push(directory.to_owned());
+                    }
+                }
+                Err(failure) => return Err(failure.into()),
+            }
+        }
+        let original = inspection
+            .journal
+            .as_ref()
+            .and_then(|journal| journal.entries.iter().find(|entry| entry.path == LAUNCHER_KEY))
+            .and_then(|entry| entry.original.as_deref());
+        let previous_journal = fs::read(self.journal_path()?).ok();
+        let previous_launcher = if owned { inspection.launcher.contents().map(<[u8]>::to_vec) } else { None };
+        let prior_directories = inspection
+            .journal
+            .as_ref()
+            .and_then(|journal| journal.created_directories.clone())
+            .unwrap_or_default();
+        let newly_created: Vec<String> = created.iter().filter(|name| !prior_directories.contains(name)).cloned().collect();
+        let written = self
+            .write_journal(original, contents, &created)
+            .and_then(|()| write_launcher(&self.launcher_path()?, contents));
+        if let Err(failure) = written {
+            self.roll_back(previous_launcher.as_deref(), previous_journal.as_deref(), &newly_created, contents);
+            return Err(failure);
+        }
+        self.state()
+    }
+
+    /// 安裝失敗:換回安裝前的啟動器與安裝紀錄;這次才建立的啟動器、資料夾與紀錄資料夾一併移除，不留下沒有紀錄的啟動器。
+    fn roll_back(&self, previous_launcher: Option<&[u8]>, previous_journal: Option<&[u8]>, newly_created: &[String], installed: &[u8]) {
+        let (Ok(launcher_path), Ok(journal_path), Ok(directory)) = (self.launcher_path(), self.journal_path(), self.directory()) else {
+            return;
+        };
+        match previous_launcher {
+            Some(previous) => {
+                let _ = write_launcher_file(&launcher_path, previous);
+            }
+            None => {
+                if fs::read(&launcher_path).is_ok_and(|current| current == installed) {
+                    let _ = fs::remove_file(&launcher_path);
+                }
+            }
+        }
+        for name in newly_created.iter().rev() {
+            if let Some(path) = self.relative_path(name) {
+                let _ = fs::remove_dir(path);
+            }
+        }
+        match previous_journal {
+            Some(previous) => {
+                let _ = write_atomically(&journal_path, previous);
+            }
+            None => {
+                let _ = fs::remove_dir_all(directory);
+            }
+        }
+    }
+
+    fn journal_matches(&self, inspection: &Inspection, contents: &[u8]) -> bool {
+        inspection
+            .journal
+            .as_ref()
+            .and_then(|journal| journal.entries.iter().find(|entry| entry.path == LAUNCHER_KEY))
+            .and_then(|entry| entry.installed_digest.as_deref())
+            .is_some_and(|digest| digest.eq_ignore_ascii_case(&hex_digest(contents)))
+    }
+
+    /// 寫安裝紀錄(app 的 `HostWriteJournal` 格式，只存 `installedDigest`)。
+    fn write_journal(&self, original: Option<&[u8]>, installed: &[u8], created: &[String]) -> Result<(), CodexLauncherFailure> {
+        Ok(write_atomically(
+            &self.journal_path()?,
+            single_entry_journal(LAUNCHER_KEY, original, installed, created).as_bytes(),
+        )?)
+    }
+
+    /// 還原:啟動器還是安裝寫入的樣子就換回安裝前(原本不存在就刪除);使用者後來換成自己的就保留。
+    /// 再移除安裝時建的空資料夾與 `~/.purrdr/codex-launcher/`。沒有安裝紀錄時什麼都不做。
+    pub fn restore(&self) -> Result<(), CodexLauncherFailure> {
+        let _serial = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let inspection = self.inspect()?;
+        let Some(journal) = &inspection.journal else {
+            return Ok(());
+        };
+        let path = self.launcher_path()?;
+        match &inspection.launcher {
+            FileState::File(current) => {
+                if let Some(entry) = journal
+                    .entries
+                    .iter()
+                    .find(|entry| entry.path == LAUNCHER_KEY)
+                    .filter(|entry| entry.matches_installed(current))
+                {
+                    match &entry.original {
+                        Some(original) => write_atomically(&path, original)?,
+                        None => fs::remove_file(&path)?,
+                    }
+                }
+            }
+            FileState::Missing | FileState::MissingDirectory => {}
+            FileState::Unusable => {
+                return Err(CodexLauncherFailure::WriteFailed(
+                    "the launcher is not a regular file or cannot be read".to_owned(),
+                ));
+            }
+        }
+        for directory in journal.created_directories.iter().flatten().rev() {
+            if let Some(path) = self.relative_path(directory) {
+                let _ = fs::remove_dir(path);
+            }
+        }
+        match fs::remove_dir_all(self.directory()?) {
+            Ok(()) => Ok(()),
+            Err(failure) if failure.kind() == ErrorKind::NotFound => Ok(()),
+            Err(failure) => Err(failure.into()),
+        }
+    }
+
+    /// 安裝紀錄裡的資料夾只接受家目錄底下的相對路徑。
+    fn relative_path(&self, text: &str) -> Option<PathBuf> {
+        home_relative_path(self.home.as_deref(), text)
+    }
+
+    /// 處理 `codex_launcher.*`。
+    pub(crate) fn handle(&self, message: ClientMessage) -> ServerMessage {
+        match message {
+            ClientMessage::CodexLauncherStatus(request) => reply(request.request_id, self.status(), |request_id, state| {
+                ServerMessage::CodexLauncherStatusResult(CodexLauncherStatusResult {
+                    request_id,
+                    installed: state.installed,
+                    supported: state.supported,
+                })
+            }),
+            ClientMessage::CodexLauncherInstall(request) => reply(request.request_id, self.install(), |request_id, state| {
+                ServerMessage::CodexLauncherInstallResult(CodexLauncherInstallResult {
+                    request_id,
+                    installed: state.installed,
+                    supported: state.supported,
+                })
+            }),
+            ClientMessage::CodexLauncherRemove(request) => reply(request.request_id, self.restore().and_then(|()| self.status()), |request_id, state| {
+                ServerMessage::CodexLauncherRemoveResult(CodexLauncherRemoveResult {
+                    request_id,
+                    installed: state.installed,
+                    supported: state.supported,
+                })
+            }),
+            _ => error(None, ErrorCode::InternalError, "not a Codex launcher request"),
+        }
+    }
+}
+
+fn write_launcher_file(path: &Path, contents: &[u8]) -> Result<(), CodexLauncherFailure> {
+    Ok(write_atomically_with_mode(path, contents, Some(0o755))?)
+}
+
+fn reply(
+    request_id: String,
+    outcome: Result<CodexLauncherState, CodexLauncherFailure>,
+    build: impl FnOnce(String, CodexLauncherState) -> ServerMessage,
+) -> ServerMessage {
+    match outcome {
+        Ok(state) => build(request_id, state),
+        Err(CodexLauncherFailure::Exists) => error(
+            Some(request_id),
+            ErrorCode::CodexLauncherExists,
+            "~/.local/bin/codex is not a Purrdr launcher, so it was left unchanged",
+        ),
+        Err(CodexLauncherFailure::Unsupported) => error(
+            Some(request_id),
+            ErrorCode::CodexLauncherUnsupported,
+            "the Codex launcher is not available on this platform yet",
+        ),
+        Err(CodexLauncherFailure::WriteFailed(message)) => error(Some(request_id), ErrorCode::HostWriteFailed, &message),
+        Err(CodexLauncherFailure::Internal(message)) => error(Some(request_id), ErrorCode::InternalError, &message),
+    }
+}
+
+// Windows 不支援安裝(回 Unsupported),回滾只在 Unix 有意義。
+#[cfg(all(test, unix))]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn failing_after_writing(path: &Path, contents: &[u8]) -> Result<(), CodexLauncherFailure> {
+        write_launcher_file(path, contents)?;
+        Err(CodexLauncherFailure::WriteFailed("simulated failure after the launcher was written".to_owned()))
+    }
+
+    #[test]
+    fn a_failed_install_leaves_no_launcher_directories_or_journal_behind() {
+        let home = tempfile::tempdir().unwrap();
+        let launcher = CodexLauncher::for_home(home.path().to_owned());
+
+        let failure = launcher.install_with(&failing_after_writing);
+
+        assert!(matches!(failure, Err(CodexLauncherFailure::WriteFailed(_))));
+        assert!(!home.path().join(LAUNCHER_KEY).exists(), "沒有紀錄的啟動器會被當成使用者的檔案");
+        assert!(!home.path().join(".local").exists());
+        assert!(!home.path().join(FEATURE_DIRECTORY).exists());
+        assert!(launcher.install().is_ok(), "失敗後重試要能成功，不是 Exists");
+    }
+
+    #[test]
+    fn a_failed_install_keeps_directories_that_were_already_there() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".local/bin")).unwrap();
+        let launcher = CodexLauncher::for_home(home.path().to_owned());
+
+        let _ = launcher.install_with(&failing_after_writing);
+
+        assert!(home.path().join(".local/bin").is_dir());
+        assert!(!home.path().join(LAUNCHER_KEY).exists());
+    }
+
+    #[test]
+    fn a_failed_takeover_update_keeps_the_previous_launcher_and_journal() {
+        let home = tempfile::tempdir().unwrap();
+        let launcher = CodexLauncher::for_home(home.path().to_owned());
+        launcher.install().unwrap();
+        let previous_launcher = std::fs::read(home.path().join(LAUNCHER_KEY)).unwrap();
+        let old_script = b"#!/bin/sh
+# old
+";
+        std::fs::write(home.path().join(LAUNCHER_KEY), old_script).unwrap();
+        let journal_path = home.path().join(FEATURE_DIRECTORY).join(JOURNAL_FILE);
+        let journal = json!({"version": 1, "entries": [{"path": LAUNCHER_KEY, "installedDigest": hex_digest(old_script)}], "createdDirectories": [".local", ".local/bin"]});
+        std::fs::write(&journal_path, journal.to_string()).unwrap();
+
+        let failure = launcher.install_with(&|_, _| Err(CodexLauncherFailure::WriteFailed("simulated".to_owned())));
+
+        assert!(failure.is_err());
+        assert_ne!(previous_launcher, old_script);
+        assert_eq!(std::fs::read(home.path().join(LAUNCHER_KEY)).unwrap(), old_script);
+        assert_eq!(std::fs::read_to_string(&journal_path).unwrap(), journal.to_string());
+        assert!(launcher.status().unwrap().installed, "仍是 Purrdr 裝的");
+    }
+}

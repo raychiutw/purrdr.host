@@ -1,0 +1,473 @@
+//! Codex 啟動器(raychiutw/purrdr.host#147、ADR-0023):
+//! `codex_launcher.status`／`install`／`remove` 管理 `~/.local/bin/codex`，安裝紀錄在 `~/.purrdr/codex-launcher/`。
+//!
+//! 外部行為只看協定的回應與暫存家目錄裡的檔案(絕不碰真正的 codex 或使用者設定)。
+
+#![cfg_attr(windows, allow(dead_code, unused_imports))]
+
+mod support;
+
+use std::path::PathBuf;
+
+use purrdr_host_service::transcript::TranscriptEnvironment;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service_with_transcripts};
+use tempfile::TempDir;
+
+const LAUNCHER: &str = ".local/bin/codex";
+const JOURNAL: &str = ".purrdr/codex-launcher/journal.json";
+
+struct Harness {
+    _herdr: FakeHerdr,
+    home: TempDir,
+    service: TestHostService,
+}
+
+impl Harness {
+    async fn start() -> Harness {
+        let home = tempfile::tempdir().unwrap();
+        let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
+        let transcripts = TranscriptEnvironment {
+            home: Some(home.path().to_owned()),
+            ..TranscriptEnvironment::default()
+        };
+        let service = start_service_with_transcripts(herdr.socket.clone(), transcripts).await;
+        Harness { _herdr: herdr, home, service }
+    }
+
+    async fn send(&self, message: Value) -> Value {
+        let mut client = TestClient::connect(&self.service).await;
+        client
+            .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.56.0"}))
+            .await;
+        client.request(message).await
+    }
+
+    async fn send_read_only(&self, message: Value) -> Value {
+        let device = self.service.pair_device("借出的 iPad", true);
+        let mut client = TestClient::connect_with_token(&self.service, Some(&device.device_token)).await;
+        client
+            .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.56.0"}))
+            .await;
+        client.request(message).await
+    }
+
+    async fn request(&self, action: &str) -> Value {
+        self.send(json!({"type": format!("codex_launcher.{action}"), "request_id": "r1"})).await
+    }
+
+    fn path(&self, relative: &str) -> PathBuf {
+        self.home.path().join(relative)
+    }
+
+    fn write(&self, relative: &str, contents: &str) {
+        let path = self.path(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, contents).unwrap();
+    }
+
+    fn journal(&self) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(self.path(JOURNAL)).unwrap()).unwrap()
+    }
+}
+
+fn result(action: &str, installed: bool) -> Value {
+    json!({"type": format!("codex_launcher.{action}.result"), "request_id": "r1", "installed": installed, "supported": true})
+}
+
+fn digest(contents: &str) -> String {
+    Sha256::digest(contents.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// app 經 SSH 先前裝的啟動器(內容不同於現在的版本)與它的安裝紀錄。
+const APP_LAUNCHER: &str = "#!/bin/sh\n# 舊版 app 裝的\nexec codex \"$@\"\n";
+
+fn write_app_install(harness: &Harness, original_launcher_dirs: &[&str]) {
+    harness.write(LAUNCHER, APP_LAUNCHER);
+    let journal = json!({
+        "version": 1,
+        "entries": [{"path": LAUNCHER, "installedDigest": digest(APP_LAUNCHER)}],
+        "createdDirectories": original_launcher_dirs,
+    });
+    harness.write(JOURNAL, &journal.to_string());
+}
+
+// MARK: - 安裝與狀態
+
+#[cfg(unix)]
+#[tokio::test]
+async fn install_writes_an_executable_launcher_and_an_app_compatible_journal() {
+    let harness = Harness::start().await;
+
+    let installed = harness.request("install").await;
+    let status = harness.request("status").await;
+
+    assert_eq!(installed, result("install", true), "{installed}");
+    assert_eq!(status, result("status", true), "{status}");
+    let launcher = std::fs::read_to_string(harness.path(LAUNCHER)).unwrap();
+    assert!(launcher.starts_with("#!/bin/sh\n") && launcher.contains("shell_environment_policy.set.HERDR_PANE_ID"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(harness.path(LAUNCHER)).unwrap().permissions().mode() & 0o111, 0o111);
+    }
+    let journal = harness.journal();
+    assert_eq!(journal["version"], 1);
+    assert_eq!(journal["entries"][0]["path"], LAUNCHER);
+    assert_eq!(journal["entries"][0]["installedDigest"], digest(&launcher));
+    assert!(journal["entries"][0].get("original").is_none(), "原本不存在就不記 original");
+    assert_eq!(journal["createdDirectories"], json!([".local", ".local/bin"]));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn installing_twice_is_harmless() {
+    let harness = Harness::start().await;
+    harness.request("install").await;
+    let first_launcher = std::fs::read(harness.path(LAUNCHER)).unwrap();
+    let first_journal = harness.journal();
+
+    let second = harness.request("install").await;
+
+    assert_eq!(second, result("install", true));
+    assert_eq!(std::fs::read(harness.path(LAUNCHER)).unwrap(), first_launcher);
+    assert_eq!(harness.journal(), first_journal);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn status_is_false_before_any_install() {
+    let harness = Harness::start().await;
+
+    assert_eq!(harness.request("status").await, result("status", false));
+    assert!(!harness.path(".purrdr").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn install_does_not_overwrite_a_codex_the_user_put_there() {
+    let harness = Harness::start().await;
+    harness.write(LAUNCHER, "#!/bin/sh\necho my own codex\n");
+
+    let installed = harness.request("install").await;
+
+    assert_eq!(installed["code"], "codex_launcher_exists", "{installed}");
+    assert_eq!(std::fs::read_to_string(harness.path(LAUNCHER)).unwrap(), "#!/bin/sh\necho my own codex\n");
+    assert!(!harness.path(".purrdr").exists());
+    assert_eq!(harness.request("status").await, result("status", false));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn install_does_not_overwrite_a_codex_the_user_swapped_in_after_installing() {
+    let harness = Harness::start().await;
+    harness.request("install").await;
+    harness.write(LAUNCHER, "#!/bin/sh\necho swapped\n");
+
+    let installed = harness.request("install").await;
+    let status = harness.request("status").await;
+
+    assert_eq!(installed["code"], "codex_launcher_exists", "{installed}");
+    assert_eq!(std::fs::read_to_string(harness.path(LAUNCHER)).unwrap(), "#!/bin/sh\necho swapped\n");
+    assert_eq!(status, result("status", false));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_launcher_the_app_installed_earlier_counts_as_installed_and_is_taken_over() {
+    let harness = Harness::start().await;
+    write_app_install(&harness, &[".local", ".local/bin"]);
+
+    let status = harness.request("status").await;
+    let installed = harness.request("install").await;
+
+    assert_eq!(status, result("status", true), "{status}");
+    assert_eq!(installed, result("install", true), "{installed}");
+    let launcher = std::fs::read_to_string(harness.path(LAUNCHER)).unwrap();
+    assert_ne!(launcher, APP_LAUNCHER, "換成主機服務自己的版本");
+    let journal = harness.journal();
+    assert_eq!(journal["entries"][0]["installedDigest"], digest(&launcher));
+    assert_eq!(journal["createdDirectories"], json!([".local", ".local/bin"]), "沿用 app 記下的資料夾");
+    assert_eq!(harness.request("install").await, result("install", true));
+}
+
+/// app 實際寫的新格式:`createdDirectories` 為空時省略這個欄位。
+#[cfg(unix)]
+#[tokio::test]
+async fn a_launcher_from_an_app_journal_without_created_directories_is_taken_over_and_restored() {
+    let harness = Harness::start().await;
+    harness.write(LAUNCHER, APP_LAUNCHER);
+    let journal = json!({"version": 1, "entries": [{"path": LAUNCHER, "installedDigest": digest(APP_LAUNCHER)}]});
+    harness.write(JOURNAL, &journal.to_string());
+
+    let status = harness.request("status").await;
+    let installed = harness.request("install").await;
+    let removed = harness.request("remove").await;
+
+    assert_eq!(status, result("status", true), "{status}");
+    assert_eq!(installed, result("install", true), "{installed}");
+    assert_eq!(removed, result("remove", false), "{removed}");
+    assert!(!harness.path(LAUNCHER).exists());
+    assert!(harness.path(".local/bin").is_dir(), "紀錄沒有建立的資料夾，就不移除");
+    assert!(!harness.path(".purrdr/codex-launcher").exists());
+}
+
+/// 舊版 app 的格式:帶完整的 `installed`(base64)而沒有 `installedDigest`。
+#[cfg(unix)]
+#[tokio::test]
+async fn a_launcher_from_a_legacy_app_journal_with_installed_contents_is_taken_over_and_restored() {
+    use base64::Engine;
+    let harness = Harness::start().await;
+    harness.write(LAUNCHER, APP_LAUNCHER);
+    let journal = json!({
+        "version": 1,
+        "entries": [{"path": LAUNCHER, "installed": base64::engine::general_purpose::STANDARD.encode(APP_LAUNCHER)}],
+        "createdDirectories": [".local", ".local/bin"],
+    });
+    harness.write(JOURNAL, &journal.to_string());
+
+    let status = harness.request("status").await;
+    let installed = harness.request("install").await;
+
+    assert_eq!(status, result("status", true), "{status}");
+    assert_eq!(installed, result("install", true), "{installed}");
+    let launcher = std::fs::read_to_string(harness.path(LAUNCHER)).unwrap();
+    let journal = harness.journal();
+    assert_eq!(journal["entries"][0]["installedDigest"], digest(&launcher));
+    assert_eq!(journal["createdDirectories"], json!([".local", ".local/bin"]));
+    assert_eq!(harness.request("remove").await, result("remove", false));
+    assert!(!harness.path(".local").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_broken_install_journal_is_reported_instead_of_guessing() {
+    let harness = Harness::start().await;
+    harness.write(JOURNAL, "{not json");
+
+    let status = harness.request("status").await;
+    let installed = harness.request("install").await;
+
+    assert_eq!(status["code"], "host_write_failed", "{status}");
+    assert_eq!(installed["code"], "host_write_failed", "{installed}");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_is_reported_as_unsupported_without_writing_anything() {
+    let harness = Harness::start().await;
+
+    let installed = harness.request("install").await;
+    let status = harness.request("status").await;
+
+    assert_eq!(installed["code"], "codex_launcher_unsupported", "{installed}");
+    assert_eq!(
+        status,
+        json!({"type": "codex_launcher.status.result", "request_id": "r1", "installed": false, "supported": false})
+    );
+    assert!(!harness.path(".purrdr").exists());
+}
+
+// MARK: - 還原
+
+#[cfg(unix)]
+#[tokio::test]
+async fn remove_restores_the_host_to_how_it_was() {
+    let harness = Harness::start().await;
+    harness.request("install").await;
+
+    let removed = harness.request("remove").await;
+
+    assert_eq!(removed, result("remove", false), "{removed}");
+    assert!(!harness.path(".local").exists(), "安裝時建的資料夾空了就移除");
+    assert!(!harness.path(".purrdr/codex-launcher").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn remove_keeps_directories_that_existed_before_or_got_other_files() {
+    let harness = Harness::start().await;
+    harness.write(".local/bin/other-tool", "tool");
+    harness.request("install").await;
+    assert_eq!(harness.journal()["createdDirectories"], json!([]), "資料夾原本就在，不是安裝建的");
+
+    harness.request("remove").await;
+
+    assert!(!harness.path(LAUNCHER).exists());
+    assert_eq!(std::fs::read_to_string(harness.path(".local/bin/other-tool")).unwrap(), "tool");
+    assert!(!harness.path(".purrdr/codex-launcher").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn remove_keeps_a_codex_the_user_swapped_in_after_installing() {
+    let harness = Harness::start().await;
+    harness.request("install").await;
+    harness.write(LAUNCHER, "#!/bin/sh\necho swapped\n");
+
+    let removed = harness.request("remove").await;
+
+    assert_eq!(removed, result("remove", false), "{removed}");
+    assert_eq!(std::fs::read_to_string(harness.path(LAUNCHER)).unwrap(), "#!/bin/sh\necho swapped\n");
+    assert!(!harness.path(".purrdr/codex-launcher").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn remove_restores_a_launcher_the_app_installed() {
+    let harness = Harness::start().await;
+    write_app_install(&harness, &[".local", ".local/bin"]);
+
+    let removed = harness.request("remove").await;
+
+    assert_eq!(removed, result("remove", false), "{removed}");
+    assert!(!harness.path(".local").exists());
+    assert!(!harness.path(".purrdr/codex-launcher").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn remove_without_an_install_changes_nothing() {
+    let harness = Harness::start().await;
+    harness.write(LAUNCHER, "#!/bin/sh\necho my own codex\n");
+
+    let removed = harness.request("remove").await;
+
+    assert_eq!(removed, result("remove", false));
+    assert_eq!(std::fs::read_to_string(harness.path(LAUNCHER)).unwrap(), "#!/bin/sh\necho my own codex\n");
+}
+
+// MARK: - 權限與宣告
+
+#[cfg(unix)]
+#[tokio::test]
+async fn read_only_device_cannot_install_or_remove_but_can_read_the_status() {
+    let harness = Harness::start().await;
+
+    let install = harness.send_read_only(json!({"type": "codex_launcher.install", "request_id": "r1"})).await;
+    let remove = harness.send_read_only(json!({"type": "codex_launcher.remove", "request_id": "r1"})).await;
+    let status = harness.send_read_only(json!({"type": "codex_launcher.status", "request_id": "r1"})).await;
+
+    assert_eq!(install["code"], "read_only_device", "{install}");
+    assert_eq!(remove["code"], "read_only_device", "{remove}");
+    assert_eq!(status, result("status", false));
+    assert!(!harness.path(".purrdr").exists() && !harness.path(".local").exists());
+}
+
+#[tokio::test]
+async fn welcome_announces_the_codex_launcher_feature() {
+    let harness = Harness::start().await;
+    let mut client = TestClient::connect(&harness.service).await;
+
+    let welcome = client
+        .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.56.0"}))
+        .await;
+
+    assert!(welcome["features"].as_array().unwrap().contains(&json!("codex_launcher")), "{welcome}");
+}
+
+// MARK: - 啟動器本身的行為(POSIX sh)
+
+#[cfg(unix)]
+mod launcher_script {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    use super::*;
+
+    /// 在 PATH 上放一個假的「真 codex」,把收到的參數一行一個印出來。
+    struct Scene {
+        harness: Harness,
+        real_bin: PathBuf,
+    }
+
+    async fn scene() -> Scene {
+        let harness = Harness::start().await;
+        harness.request("install").await;
+        let real_bin = harness.path("real-bin");
+        std::fs::create_dir_all(&real_bin).unwrap();
+        let real = real_bin.join("codex");
+        std::fs::write(&real, "#!/bin/sh\nfor argument in \"$@\"; do printf '%s\\n' \"$argument\"; done\n").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Scene { harness, real_bin }
+    }
+
+    impl Scene {
+        fn run(&self, environment: &[(&str, &str)], arguments: &[&str]) -> (i32, Vec<String>) {
+            let home = self.harness.home.path();
+            let path = format!("{}:{}:/usr/bin:/bin", home.join(".local/bin").display(), self.real_bin.display());
+            let mut command = Command::new(home.join(LAUNCHER));
+            command.env_clear().env("HOME", home).env("PATH", path).args(arguments);
+            for (name, value) in environment {
+                command.env(name, value);
+            }
+            let output = command.output().unwrap();
+            let lines = String::from_utf8_lossy(&output.stdout).lines().map(str::to_owned).collect();
+            (output.status.code().unwrap(), lines)
+        }
+    }
+
+    #[tokio::test]
+    async fn outside_a_herdr_pane_the_arguments_pass_through_unchanged() {
+        let scene = scene().await;
+
+        let (code, lines) = scene.run(&[], &["--no-daemon", "resume", "a b"]);
+
+        assert_eq!(code, 0);
+        assert_eq!(lines, ["--no-daemon", "resume", "a b"]);
+    }
+
+    #[tokio::test]
+    async fn inside_a_herdr_pane_the_pane_identity_goes_to_codex_as_config_overrides() {
+        let scene = scene().await;
+
+        let (_, lines) = scene.run(
+            &[("HERDR_ENV", "1"), ("HERDR_PANE_ID", "p_1"), ("HERDR_SOCKET_PATH", "/tmp/a\"b.sock")],
+            &["--no-daemon"],
+        );
+
+        assert_eq!(
+            lines,
+            [
+                "-c",
+                "shell_environment_policy.set.HERDR_ENV=\"1\"",
+                "-c",
+                "shell_environment_policy.set.HERDR_PANE_ID=\"p_1\"",
+                "-c",
+                "shell_environment_policy.set.HERDR_SOCKET_PATH=\"/tmp/a\\\"b.sock\"",
+                "--no-daemon"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_doubled_no_daemon_from_the_app_and_the_herdr_alias_is_collapsed() {
+        let scene = scene().await;
+
+        let (code, lines) = scene.run(&[], &["--no-daemon", "--no-daemon", "resume"]);
+
+        assert_eq!(code, 0);
+        assert_eq!(lines, ["--no-daemon", "resume"]);
+    }
+
+    #[tokio::test]
+    async fn no_daemon_after_the_double_dash_is_left_alone() {
+        let scene = scene().await;
+
+        let (_, lines) = scene.run(&[], &["--no-daemon", "--", "--no-daemon", "--no-daemon"]);
+
+        assert_eq!(lines, ["--no-daemon", "--", "--no-daemon", "--no-daemon"]);
+    }
+
+    #[tokio::test]
+    async fn without_a_real_codex_on_the_path_it_exits_127() {
+        let scene = scene().await;
+        std::fs::remove_file(scene.real_bin.join("codex")).unwrap();
+
+        let (code, lines) = scene.run(&[], &["--version"]);
+
+        assert_eq!(code, 127);
+        assert!(lines.is_empty());
+    }
+}

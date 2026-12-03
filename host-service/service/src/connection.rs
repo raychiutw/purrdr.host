@@ -65,6 +65,7 @@ pub const UNAUTHORIZED_CLOSE_CODE: u16 = 4401;
 const FEATURE_AGENT_REQUESTS: &str = "agent_requests";
 const FEATURE_AGENT_QUESTIONS: &str = "agent_questions";
 const FEATURE_HERDR_THEME: &str = "herdr_theme";
+const FEATURE_CODEX_LAUNCHER: &str = "codex_launcher";
 
 /// 主機服務內部錯誤的 close code(RFC 6455)。
 const INTERNAL_ERROR_CLOSE_CODE: u16 = 1011;
@@ -830,6 +831,9 @@ impl SharedHandlers {
             ClientMessage::HerdrThemeRead(request) => crate::herdr_theme::handle_read(&self.transcript_environment, request),
             message @ (ClientMessage::ThemeReferenceStatus(_) | ClientMessage::ThemeReferenceInstall(_) | ClientMessage::ThemeReferenceRemove(_)) => {
                 crate::herdr_theme::ThemeReference::new(&self.transcript_environment).handle(message)
+            }
+            message @ (ClientMessage::CodexLauncherStatus(_) | ClientMessage::CodexLauncherInstall(_) | ClientMessage::CodexLauncherRemove(_)) => {
+                crate::codex_launcher::CodexLauncher::new(&self.transcript_environment).handle(message)
             }
             ClientMessage::PushTest(request) => {
                 push_test_reply(request.request_id, self.push.send_test(&request.device_id, request.host_name.as_deref()).await)
@@ -1815,6 +1819,7 @@ impl SharedHandlers {
                 FEATURE_AGENT_REQUESTS.to_owned(),
                 FEATURE_AGENT_QUESTIONS.to_owned(),
                 FEATURE_HERDR_THEME.to_owned(),
+                FEATURE_CODEX_LAUNCHER.to_owned(),
             ]),
         })
     }

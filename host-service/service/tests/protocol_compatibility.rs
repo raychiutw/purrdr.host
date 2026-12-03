@@ -446,13 +446,22 @@ async fn error_paths_service() -> (FakeHerdr, tempfile::TempDir, TestHostService
 
 /// (預期錯誤碼的開頭, 回覆)。
 async fn new_error_code_replies(app_version: Option<&str>) -> Vec<(&'static str, Value)> {
-    let (_herdr, _home, service) = error_paths_service().await;
+    let (_herdr, home, service) = error_paths_service().await;
+    std::fs::create_dir_all(home.path().join(".local/bin")).unwrap();
+    std::fs::write(
+        home.path().join(".local/bin/codex"),
+        "#!/bin/sh
+echo my own codex
+",
+    )
+    .unwrap();
     let mut client = TestClient::connect(&service).await;
     client.request(hello_as(app_version)).await;
     let mut replies = Vec::new();
     for (expected_code, request) in [
         ("claude_cli_not_found", json!({"type": "usage.claude", "request_id": "u1"})),
         ("antigravity_", json!({"type": "antigravity_usage.install", "request_id": "a1"})),
+        ("codex_launcher_", json!({"type": "codex_launcher.install", "request_id": "c1"})),
         (
             "agent_argument_not_allowed",
             json!({"type": "agent.start", "request_id": "s1", "pane_id": "w3:p1", "name": "garden", "kind": "claude", "args": ["--verbose"]}),

@@ -3,6 +3,7 @@
 mod install_support;
 
 use install_support::{FQDN, FakeSystem, LAUNCH_AGENT_LABEL, RUN_VALUE, SYSTEMD_UNIT, TestHost, executable_names, occupy_https_port, snapshot};
+use sha2::Digest;
 use std::time::SystemTime;
 
 use purrdr_host_service::herdr_socket::{Platform, SocketEnvironment};
@@ -878,4 +879,25 @@ fn uninstall_removes_the_theme_reference_folder() {
 
     assert!(uninstalled.warnings.is_empty(), "{:?}", uninstalled.warnings);
     assert!(!host.home.0.join(".purrdr/theme").exists());
+}
+
+#[test]
+fn uninstall_removes_the_codex_launcher_it_installed() {
+    let host = TestHost::new(InstallPlatform::Linux);
+    let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
+    installer.install(&host.options(PORT), |_| true).unwrap();
+    let launcher = host.home.0.join(".local/bin/codex");
+    std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+    std::fs::write(&launcher, "#!/bin/sh\n").unwrap();
+    let digest: String = sha2::Sha256::digest(b"#!/bin/sh\n").iter().map(|byte| format!("{byte:02x}")).collect();
+    std::fs::create_dir_all(host.home.0.join(".purrdr/codex-launcher")).unwrap();
+    let journal =
+        serde_json::json!({"version": 1, "entries": [{"path": ".local/bin/codex", "installedDigest": digest}], "createdDirectories": [".local", ".local/bin"]});
+    std::fs::write(host.home.0.join(".purrdr/codex-launcher/journal.json"), journal.to_string()).unwrap();
+
+    let uninstalled = installer.uninstall().unwrap();
+
+    assert!(uninstalled.warnings.is_empty(), "{:?}", uninstalled.warnings);
+    assert!(!launcher.exists());
+    assert!(!host.home.0.join(".purrdr/codex-launcher").exists());
 }

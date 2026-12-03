@@ -21,7 +21,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Deserializer};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::atomic_file::write_atomically;
@@ -98,13 +98,31 @@ impl JournalEntry {
     pub(crate) fn matches_installed(&self, current: &[u8]) -> bool {
         match (&self.installed, &self.installed_digest) {
             (Some(installed), _) => installed == current,
-            (None, Some(digest)) => {
-                let actual: String = Sha256::digest(current).iter().map(|byte| format!("{byte:02x}")).collect();
-                actual.eq_ignore_ascii_case(digest)
-            }
+            (None, Some(digest)) => hex_digest(current).eq_ignore_ascii_case(digest),
             (None, None) => false,
         }
     }
+}
+
+/// 內容的 SHA-256(小寫 hex),安裝紀錄的 `installedDigest`。
+pub(crate) fn hex_digest(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// 家目錄底下、只由一般路徑段組成的相對路徑(不接受 `..` 與絕對路徑)。
+pub(crate) fn home_relative_path(home: Option<&Path>, text: &str) -> Option<PathBuf> {
+    let path = Path::new(text);
+    let safe = !text.is_empty() && path.components().all(|component| matches!(component, Component::Normal(_)));
+    safe.then(|| home.map(|home| home.join(path))).flatten()
+}
+
+/// 單一檔案的安裝紀錄(app 的 `HostWriteJournal` 格式，只存 `installedDigest`)。
+pub(crate) fn single_entry_journal(path: &str, original: Option<&[u8]>, installed: &[u8], created_directories: &[String]) -> String {
+    let mut entry = json!({"path": path, "installedDigest": hex_digest(installed)});
+    if let Some(original) = original {
+        entry["original"] = Value::String(STANDARD.encode(original));
+    }
+    json!({"version": 1, "entries": [entry], "createdDirectories": created_directories}).to_string()
 }
 
 fn optional_base64_bytes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Vec<u8>>, D::Error> {
@@ -354,9 +372,7 @@ impl ClaudeUsage {
 
     /// 家目錄底下、只由一般路徑段組成的相對路徑(不接受 `..` 與絕對路徑)。
     fn relative_path(&self, text: &str) -> Option<PathBuf> {
-        let path = Path::new(text);
-        let safe = !text.is_empty() && path.components().all(|component| matches!(component, Component::Normal(_)));
-        safe.then(|| self.home.as_ref().map(|home| home.join(path))).flatten()
+        home_relative_path(self.home.as_deref(), text)
     }
 
     /// 安裝紀錄裡的路徑換成要還原的檔案:只能是相對家目錄的 `.claude/settings.json`。

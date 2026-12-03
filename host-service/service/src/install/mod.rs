@@ -1329,6 +1329,10 @@ impl<S: HostSystem> Installer<S> {
         if let Err(failure) = crate::herdr_theme::ThemeReference::for_home(self.environment.home.clone()).restore() {
             warnings.push(format!("the theme reference was not removed: {failure:?}"));
         }
+        // Codex 啟動器(raychiutw/purrdr.host#147)。
+        if let Err(failure) = crate::codex_launcher::CodexLauncher::for_home(self.environment.home.clone()).restore() {
+            warnings.push(format!("the Codex launcher was not removed: {failure:?}"));
+        }
         self.remove_files(&layout, &record)?;
         Ok(Uninstalled { warnings })
     }

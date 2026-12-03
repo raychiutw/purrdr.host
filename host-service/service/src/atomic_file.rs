@@ -5,6 +5,11 @@ use std::path::Path;
 
 /// 以暫存檔寫好再換上(讀的一方不會讀到寫一半的檔);已存在的檔案沿用原本的權限,symlink 寫到它指向的檔案。
 pub(crate) fn write_atomically(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    write_atomically_with_mode(path, contents, None)
+}
+
+/// 同 `write_atomically`;給了 `mode`(Unix)就在換上之前設在暫存檔上，檔案一出現就是這個權限。
+pub(crate) fn write_atomically_with_mode(path: &Path, contents: &[u8], mode: Option<u32>) -> std::io::Result<()> {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     if let Some(directory) = target.parent() {
         fs::create_dir_all(directory)?;
@@ -20,6 +25,13 @@ pub(crate) fn write_atomically(path: &Path, contents: &[u8]) -> std::io::Result<
         if let Ok(existing) = fs::metadata(&target) {
             fs::set_permissions(&temporary, existing.permissions())?;
         }
+        #[cfg(unix)]
+        if let Some(mode) = mode {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&temporary, fs::Permissions::from_mode(mode))?;
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
         fs::rename(&temporary, &target)
     })();
     if written.is_err() {

@@ -7,18 +7,16 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::atomic_file::write_atomically;
 use crate::claude_usage::{
-    ClaudeUsageFailure, FileState, Journal, epoch_seconds, format_time, json_object, read_json_file, render_settings, write_unless_changed,
+    ClaudeUsageFailure, FileState, Journal, epoch_seconds, format_time, home_relative_path, json_object, read_json_file, render_settings, single_entry_journal,
+    write_unless_changed,
 };
 use crate::connection::error;
 use crate::protocol::{
@@ -99,10 +97,6 @@ fn status_line_command(settings: Option<&[u8]>) -> Option<String> {
     Some(status_line(settings)?.get("command")?.as_str()?.to_owned())
 }
 
-fn hex_digest(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 /// 包裝存下的用量。
 #[derive(Debug, Default)]
 struct StoredUsage {
@@ -160,12 +154,10 @@ impl AntigravityUsage {
 
     /// 寫安裝紀錄(app 的 `HostWriteJournal` 格式，只存 `installedDigest`)。
     fn write_journal(&self, original: Option<&[u8]>, installed: &[u8], created_directories: &[String]) -> Result<(), AntigravityUsageFailure> {
-        let mut entry = json!({"path": SETTINGS_KEY, "installedDigest": hex_digest(installed)});
-        if let Some(original) = original {
-            entry["original"] = json!(STANDARD.encode(original));
-        }
-        let journal = json!({"version": 1, "entries": [entry], "createdDirectories": created_directories});
-        Ok(write_atomically(&self.journal_path()?, journal.to_string().as_bytes())?)
+        Ok(write_atomically(
+            &self.journal_path()?,
+            single_entry_journal(SETTINGS_KEY, original, installed, created_directories).as_bytes(),
+        )?)
     }
 
     fn state(&self) -> Result<AntigravityUsageState, AntigravityUsageFailure> {
@@ -340,9 +332,7 @@ impl AntigravityUsage {
     }
 
     fn relative_path(&self, text: &str) -> Option<PathBuf> {
-        let path = Path::new(text);
-        let safe = !text.is_empty() && path.components().all(|component| matches!(component, Component::Normal(_)));
-        safe.then(|| self.home.as_ref().map(|home| home.join(path))).flatten()
+        home_relative_path(self.home.as_deref(), text)
     }
 
     /// 包裝存下的用量;重置時間已過的週期不回。
