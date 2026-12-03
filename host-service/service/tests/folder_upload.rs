@@ -19,6 +19,8 @@ use support::{FakeHerdr, FileServiceOptions, TestClient, TestHostService, record
 use tempfile::TempDir;
 
 struct Fixture {
+    // 只有 Unix 的 symlink 測試讀它;其他平台只是讓暫存資料夾活到測試結束。
+    #[cfg_attr(not(unix), allow(dead_code))]
     root: TempDir,
     home: PathBuf,
     state: PathBuf,
