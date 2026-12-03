@@ -655,3 +655,15 @@ async fn subagent_rejects_unsafe_ids() {
 
     assert_eq!(reply["code"], "invalid_message");
 }
+
+#[tokio::test]
+async fn messages_with_the_same_id_in_one_page_keep_the_first_position_and_the_last_content() {
+    let fixture = Fixture::claude().await;
+    fixture.claude_transcript(&(user_line("u1", "問") + &assistant_line("a1", "舊版") + &user_line("u2", "再問") + &assistant_line("a1", "新版")));
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+
+    let reply = client.request(open_request("r2", "c1", &path, 10)).await;
+
+    assert_eq!(ids_of(&reply["page"]), ["u1", "a1", "u2"]);
+    assert_eq!(messages_of(&reply["page"])[1]["parts"], json!([{"type": "text", "text": "新版"}]));
+}

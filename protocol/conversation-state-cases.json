@@ -67,6 +67,7 @@
         "{\"type\":\"permission-mode\",\"permissionMode\":\"default\",\"sessionId\":\"s\"}",
         "{\"type\":\"permission-mode\",\"permissionMode\":\"bypassPermissions\",\"sessionId\":\"s\"}",
         "{\"type\":\"permission-mode\",\"permissionMode\":\"未知的模式\",\"sessionId\":\"s\"}",
+        "{\"type\":\"permission-mode\",\"permissionMode\":\"default\",\"sessionId\":\"s\"}",
         "{\"type\":\"user\",\"uuid\":\"u1\",\"timestamp\":\"2026-12-03T01:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"hi\"},\"permissionMode\":\"plan\"}",
         "{\"type\":\"user\",\"uuid\":\"u2\",\"timestamp\":\"2026-12-03T01:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"side\"},\"permissionMode\":\"auto\",\"isSidechain\":true}"
       ],
