@@ -1,0 +1,10 @@
+{
+  "args": [
+    "integration",
+    "install",
+    "claude"
+  ],
+  "code": 0,
+  "stdout": "installed claude integration hook to {HOME}/.claude/hooks/herdr-agent-state.sh\nensured claude settings at {HOME}/.claude/settings.json\n",
+  "stderr": ""
+}

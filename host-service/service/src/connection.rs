@@ -68,6 +68,7 @@ const FEATURE_HERDR_THEME: &str = "herdr_theme";
 const FEATURE_CODEX_LAUNCHER: &str = "codex_launcher";
 const FEATURE_WORKFLOW_PARSED: &str = "workflow_parsed";
 const FEATURE_CONVERSATION_CHANNEL: &str = "conversation_channel";
+const FEATURE_AGENT_INTEGRATION: &str = "agent_integration";
 
 /// 主機服務內部錯誤的 close code(RFC 6455)。
 const INTERNAL_ERROR_CLOSE_CODE: u16 = 1011;
@@ -153,6 +154,7 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
     };
     let shared = SharedHandlers {
         herdr: context.herdr.clone(),
+        herdr_cli: context.herdr_cli.clone(),
         agent_state: context.agent_state.clone(),
         plan_usage: context.plan_usage.clone(),
         audit: context.audit.clone(),
@@ -663,6 +665,7 @@ async fn reject(channel: Channel, code: ErrorCode) {
 #[derive(Clone)]
 struct SharedHandlers {
     herdr: HerdrClient,
+    herdr_cli: HerdrCli,
     agent_state: HerdrState,
     /// 方案用量(整個主機服務共用節流與上次的值)。
     plan_usage: PlanUsage,
@@ -841,6 +844,11 @@ impl SharedHandlers {
             | ClientMessage::YouShouldKnowKnewIt(_)
             | ClientMessage::YouShouldKnowRestore(_)) => {
                 crate::you_should_know::YouShouldKnow::new(self.transcript_environment.home.clone())
+                    .handle(message)
+                    .await
+            }
+            message @ (ClientMessage::AgentIntegrationStatus(_) | ClientMessage::AgentIntegrationInstall(_) | ClientMessage::AgentIntegrationRestore(_)) => {
+                crate::agent_integration::AgentIntegration::new(self.herdr_cli.clone(), self.transcript_environment.home.clone())
                     .handle(message)
                     .await
             }
@@ -1849,6 +1857,7 @@ impl SharedHandlers {
                 FEATURE_CODEX_LAUNCHER.to_owned(),
                 FEATURE_WORKFLOW_PARSED.to_owned(),
                 FEATURE_CONVERSATION_CHANNEL.to_owned(),
+                FEATURE_AGENT_INTEGRATION.to_owned(),
             ]),
         })
     }

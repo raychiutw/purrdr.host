@@ -1,0 +1,10 @@
+{
+  "args": [
+    "integration",
+    "install",
+    "claude"
+  ],
+  "code": 1,
+  "stdout": "",
+  "stderr": "Permission denied (os error 13)\n"
+}

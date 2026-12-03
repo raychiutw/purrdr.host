@@ -1,0 +1,10 @@
+{
+  "args": [
+    "integration",
+    "status",
+    "bogus"
+  ],
+  "code": 2,
+  "stdout": "",
+  "stderr": "usage: herdr integration status [--outdated-only]\n"
+}

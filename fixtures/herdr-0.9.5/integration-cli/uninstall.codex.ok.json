@@ -1,0 +1,10 @@
+{
+  "args": [
+    "integration",
+    "uninstall",
+    "codex"
+  ],
+  "code": 0,
+  "stdout": "removed codex hook at {HOME}/.codex/herdr-agent-state.sh\nremoved herdr codex hook entries from {HOME}/.codex/hooks.json\nleft codex config unchanged at {HOME}/.codex/config.toml\n",
+  "stderr": ""
+}

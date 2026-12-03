@@ -1,0 +1,10 @@
+{
+  "args": [
+    "integration",
+    "uninstall",
+    "antigravity-cli"
+  ],
+  "code": 0,
+  "stdout": "removed antigravity-cli hook at {HOME}/.gemini/config/hooks/herdr-agent-state.sh\nremoved herdr antigravity-cli hook entries from {HOME}/.gemini/config/hooks.json\n",
+  "stderr": ""
+}

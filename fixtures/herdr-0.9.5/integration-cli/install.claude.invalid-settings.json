@@ -1,0 +1,10 @@
+{
+  "args": [
+    "integration",
+    "install",
+    "claude"
+  ],
+  "code": 1,
+  "stdout": "",
+  "stderr": "failed to parse {HOME}/.claude/settings.json: key must be a string at line 1 column 2\n"
+}

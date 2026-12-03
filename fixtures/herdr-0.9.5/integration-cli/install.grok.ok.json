@@ -1,0 +1,10 @@
+{
+  "args": [
+    "integration",
+    "install",
+    "grok"
+  ],
+  "code": 0,
+  "stdout": "installed grok integration hook to {HOME}/.grok/hooks/herdr-agent-state.sh\nregistered grok hook config at {HOME}/.grok/hooks/herdr.json\n",
+  "stderr": ""
+}

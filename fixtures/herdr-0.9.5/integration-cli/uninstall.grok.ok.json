@@ -1,0 +1,10 @@
+{
+  "args": [
+    "integration",
+    "uninstall",
+    "grok"
+  ],
+  "code": 0,
+  "stdout": "removed grok hook at {HOME}/.grok/hooks/herdr-agent-state.sh\nremoved grok hook config at {HOME}/.grok/hooks/herdr.json\n",
+  "stderr": ""
+}

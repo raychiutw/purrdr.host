@@ -36,7 +36,13 @@ pub fn legacy_error_code(code: ErrorCode) -> ErrorCode {
         | ErrorCode::YouShouldKnowInvalidStore
         | ErrorCode::YouShouldKnowConflict
         | ErrorCode::YouShouldKnowNotFound
-        | ErrorCode::YouShouldKnowNoteChanged => ErrorCode::InternalError,
+        | ErrorCode::YouShouldKnowNoteChanged
+        | ErrorCode::AgentIntegrationHerdrNotFound
+        | ErrorCode::AgentIntegrationHerdrTooOld
+        | ErrorCode::AgentIntegrationAgentNotFound
+        | ErrorCode::AgentIntegrationUnsupported
+        | ErrorCode::AgentIntegrationPermissionDenied
+        | ErrorCode::AgentIntegrationFailed => ErrorCode::InternalError,
         other => other,
     }
 }

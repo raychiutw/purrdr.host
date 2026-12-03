@@ -1,6 +1,7 @@
 //! 主機服務不提供任意指令執行、不呼叫 `herdr remote-api-bridge`(ADR-0010):直接連 herdr socket。
 //! 例外只有本機的安裝指令(#62)執行 tailscale、launchctl 等固定程式(`install/system.rs`),
 //! Pane 終端機(#61)以子行程執行 `herdr terminal session control|observe`(`pane_terminal.rs`),
+//! Agent 整合代裝(raychiutw/purrdr.host#169)執行 `herdr integration status|install|uninstall`(`agent_integration.rs`)、
 //! 以及推播外掛代裝(raychiutw/purrdr.ios#261)執行 `herdr plugin list|install|uninstall`(`push_plugin.rs`)、
 //! Codex 方案用量(raychiutw/purrdr.host#62)執行 `codex app-server`(`codex_usage.rs`)、
 //! Claude 方案用量(raychiutw/purrdr.host#141)執行 claude 的 stream-json 控制介面(`claude_cli.rs`)、
@@ -12,7 +13,8 @@ use std::path::{Path, PathBuf};
 
 const FORBIDDEN: [&str; 5] = ["remote-api-bridge", "std::process::Command", "tokio::process", "Command::new", "process::Stdio"];
 /// 可以執行子行程的檔案(相對 `src/`)。
-const PROCESS_ALLOWED: [&str; 7] = [
+const PROCESS_ALLOWED: [&str; 8] = [
+    "agent_integration.rs",
     "antigravity_statusline.rs",
     "claude_cli.rs",
     "codex_usage.rs",

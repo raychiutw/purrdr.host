@@ -1,0 +1,10 @@
+{
+  "args": [
+    "integration",
+    "install",
+    "antigravity-cli"
+  ],
+  "code": 0,
+  "stdout": "installed antigravity-cli integration hook to {HOME}/.gemini/config/hooks/herdr-agent-state.sh\nensured antigravity-cli hooks at {HOME}/.gemini/config/hooks.json\n",
+  "stderr": ""
+}

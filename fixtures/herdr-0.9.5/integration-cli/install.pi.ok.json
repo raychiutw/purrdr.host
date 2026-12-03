@@ -1,0 +1,10 @@
+{
+  "args": [
+    "integration",
+    "install",
+    "pi"
+  ],
+  "code": 0,
+  "stdout": "installed pi integration to {HOME}/.pi/agent/extensions/herdr-agent-state.ts\n",
+  "stderr": ""
+}

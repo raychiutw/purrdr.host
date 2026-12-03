@@ -75,6 +75,11 @@ harness = false
 name = "push_plugin"
 harness = false
 
+# 假的 herdr CLI(integration status／install／uninstall)是這支測試執行檔本身，所以不用 libtest。
+[[test]]
+name = "agent_integration"
+harness = false
+
 # 假的 herdr CLI(plugin list／install／uninstall)是這支測試執行檔本身，所以不用 libtest。
 [[test]]
 name = "direct_push"

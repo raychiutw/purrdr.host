@@ -1,0 +1,10 @@
+{
+  "args": [
+    "integration",
+    "uninstall",
+    "pi"
+  ],
+  "code": 0,
+  "stdout": "removed pi integration extension at {HOME}/.pi/agent/extensions/herdr-agent-state.ts\n",
+  "stderr": ""
+}

@@ -38,6 +38,14 @@ impl AgentKind {
         }
     }
 
+    /// herdr 整合指令(install／uninstall)的目標名稱;與 `herdr_name` 只有 antigravity 不同(agy 對 antigravity-cli)。
+    pub fn integration_target(self) -> &'static str {
+        match self {
+            AgentKind::Antigravity => "antigravity-cli",
+            other => other.herdr_name(),
+        }
+    }
+
     /// 家目錄底下放這個 Agent 設定的資料夾(以 `/` 分隔的相對路徑，同 app 的 `HostAgentSettings.configurationFolder`);在就當作裝了。
     pub fn configuration_folder(self) -> &'static str {
         match self {

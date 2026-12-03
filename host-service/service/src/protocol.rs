@@ -136,6 +136,12 @@ pub enum ClientMessage {
     AgentsInstalled(AgentsInstalled),
     #[serde(rename = "model_catalog.read")]
     ModelCatalogRead(ModelCatalogRead),
+    #[serde(rename = "agent_integration.status")]
+    AgentIntegrationStatus(AgentIntegrationStatus),
+    #[serde(rename = "agent_integration.install")]
+    AgentIntegrationInstall(AgentIntegrationInstall),
+    #[serde(rename = "agent_integration.restore")]
+    AgentIntegrationRestore(AgentIntegrationRestore),
     #[serde(rename = "herdr_theme.read")]
     HerdrThemeRead(HerdrThemeRead),
     #[serde(rename = "theme_reference.status")]
@@ -209,7 +215,7 @@ pub enum ClientMessage {
 impl ClientMessage {
     /// 寫入類訊息(schema 的 `x-write`);唯讀裝置送出時被拒絕。
     pub fn is_write(&self) -> bool {
-        matches!(self, ClientMessage::PaneSendKeys(_) | ClientMessage::PaneSendText(_) | ClientMessage::AgentPrompt(_) | ClientMessage::PaneTerminalInput(_) | ClientMessage::PaneTerminalResize(_) | ClientMessage::PaneTerminalScroll(_) | ClientMessage::PushInstall(_) | ClientMessage::PushRemove(_) | ClientMessage::PushUpdateMuted(_) | ClientMessage::PushTest(_) | ClientMessage::ClaudeUsageInstall(_) | ClientMessage::ClaudeUsageRemove(_) | ClientMessage::AntigravityUsageInstall(_) | ClientMessage::AntigravityUsageRemove(_) | ClientMessage::ClaudeHooksInstall(_) | ClientMessage::ClaudeHooksRemove(_) | ClientMessage::YouShouldKnowAddKnown(_) | ClientMessage::YouShouldKnowRemoveKnown(_) | ClientMessage::YouShouldKnowKnewIt(_) | ClientMessage::YouShouldKnowRestore(_) | ClientMessage::ThemeReferenceInstall(_) | ClientMessage::ThemeReferenceRemove(_) | ClientMessage::CodexLauncherInstall(_) | ClientMessage::CodexLauncherRemove(_) | ClientMessage::PermissionAnswer(_) | ClientMessage::QuestionAnswer(_) | ClientMessage::WorkspaceCreate(_) | ClientMessage::WorkspaceRename(_) | ClientMessage::TabRename(_) | ClientMessage::TabCreate(_) | ClientMessage::TabClose(_) | ClientMessage::WorkspaceClose(_) | ClientMessage::WorktreeCreate(_) | ClientMessage::AgentStart(_) | ClientMessage::FileUploadStart(_) | ClientMessage::FileUploadChunk(_) | ClientMessage::DevicesRevoke(_) | ClientMessage::HostServiceUpdate(_) | ClientMessage::HostServiceSetAutoUpdate(_) | ClientMessage::QueueAdd(_) | ClientMessage::QueueRemove(_) | ClientMessage::QueueReorder(_))
+        matches!(self, ClientMessage::PaneSendKeys(_) | ClientMessage::PaneSendText(_) | ClientMessage::AgentPrompt(_) | ClientMessage::PaneTerminalInput(_) | ClientMessage::PaneTerminalResize(_) | ClientMessage::PaneTerminalScroll(_) | ClientMessage::PushInstall(_) | ClientMessage::PushRemove(_) | ClientMessage::PushUpdateMuted(_) | ClientMessage::PushTest(_) | ClientMessage::ClaudeUsageInstall(_) | ClientMessage::ClaudeUsageRemove(_) | ClientMessage::AntigravityUsageInstall(_) | ClientMessage::AntigravityUsageRemove(_) | ClientMessage::ClaudeHooksInstall(_) | ClientMessage::ClaudeHooksRemove(_) | ClientMessage::YouShouldKnowAddKnown(_) | ClientMessage::YouShouldKnowRemoveKnown(_) | ClientMessage::YouShouldKnowKnewIt(_) | ClientMessage::YouShouldKnowRestore(_) | ClientMessage::AgentIntegrationInstall(_) | ClientMessage::AgentIntegrationRestore(_) | ClientMessage::ThemeReferenceInstall(_) | ClientMessage::ThemeReferenceRemove(_) | ClientMessage::CodexLauncherInstall(_) | ClientMessage::CodexLauncherRemove(_) | ClientMessage::PermissionAnswer(_) | ClientMessage::QuestionAnswer(_) | ClientMessage::WorkspaceCreate(_) | ClientMessage::WorkspaceRename(_) | ClientMessage::TabRename(_) | ClientMessage::TabCreate(_) | ClientMessage::TabClose(_) | ClientMessage::WorkspaceClose(_) | ClientMessage::WorktreeCreate(_) | ClientMessage::AgentStart(_) | ClientMessage::FileUploadStart(_) | ClientMessage::FileUploadChunk(_) | ClientMessage::DevicesRevoke(_) | ClientMessage::HostServiceUpdate(_) | ClientMessage::HostServiceSetAutoUpdate(_) | ClientMessage::QueueAdd(_) | ClientMessage::QueueRemove(_) | ClientMessage::QueueReorder(_))
     }
 }
 
@@ -333,6 +339,12 @@ pub enum ServerMessage {
     AgentsInstalledResult(AgentsInstalledResult),
     #[serde(rename = "model_catalog.read.result")]
     ModelCatalogReadResult(ModelCatalogReadResult),
+    #[serde(rename = "agent_integration.status.result")]
+    AgentIntegrationStatusResult(AgentIntegrationStatusResult),
+    #[serde(rename = "agent_integration.install.result")]
+    AgentIntegrationInstallResult(AgentIntegrationInstallResult),
+    #[serde(rename = "agent_integration.restore.result")]
+    AgentIntegrationRestoreResult(AgentIntegrationRestoreResult),
     #[serde(rename = "herdr_theme.read.result")]
     HerdrThemeReadResult(HerdrThemeReadResult),
     #[serde(rename = "theme_reference.status.result")]
@@ -439,7 +451,7 @@ pub struct Welcome {
     /// 主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_id: Option<String>,
-    /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)。舊版主機沒有這個欄位，等於沒有任何功能。
+    /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)。舊版主機沒有這個欄位，等於沒有任何功能。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub features: Option<Vec<String>>,
 }
@@ -2545,6 +2557,106 @@ pub struct ModelCatalogReadResult {
     pub claude_cache: Option<String>,
 }
 
+/// 各 Agent 的 herdr 整合狀態(raychiutw/purrdr.host#169;welcome.features 有 agent_integration 才能用)。對應 herdr integration status。沒有裝 herdr 的整合時 herdr 不會回報 agent_session,app 的聊天讀不到對話(畫面卡在「正在準備」),app 先查這個再決定要不要請使用者同意安裝。唯讀，唯讀裝置也可用，不改任何檔案。與 agents.installed 分開:那個是 Agent 本身裝了沒有，這個是 herdr 的整合裝了沒有。herdr 找不到回 agent_integration_herdr_not_found;herdr 太舊沒有 integration 指令回 agent_integration_herdr_too_old。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentIntegrationStatus {
+    pub request_id: String,
+}
+
+/// herdr 列出的每個整合的狀態。清單隨 herdr 版本增加，app 對不認得的 agent 忽略。herdr 沒有整合的 Agent(claude、codex、grok、agy、pi、omp 之中)以 state unsupported 列出。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentIntegrationStatusResult {
+    pub request_id: String,
+    pub integrations: Vec<AgentIntegration>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentIntegration {
+    /// Agent 名稱，與 agents.installed 同一套(claude、codex、grok、agy、pi、omp…;herdr 的 antigravity-cli 對應 agy);herdr 列出但 Purrdr 沒有對應名稱的用 herdr 的整合名稱。
+    pub agent: String,
+    pub state: AgentIntegrationState,
+    /// 已安裝的整合版本(herdr 的 vN);outdated 且是沒有版本標記的舊檔(herdr 的 legacy)、或沒安裝時省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<i64>,
+    /// 這版 herdr 帶的整合版本;current 時等於 version,not_installed 時省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_version: Option<i64>,
+    /// herdr 回報的整合檔路徑;在家目錄底下時是相對家目錄、以 / 分隔的路徑(Windows 也是)，否則原樣。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// 安裝紀錄顯示這個整合是 Purrdr 裝的(裝之前不存在);只有這種才能用 agent_integration.restore 還原。
+    pub installed_by_purrdr: bool,
+}
+
+/// current:已安裝且是最新版;outdated:已安裝但比這版 herdr 帶的舊(重裝即更新);not_installed:沒安裝;unsupported:這版 herdr 沒有這個 Agent 的整合。列舉容許未知值。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AgentIntegrationState {
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "outdated")]
+    Outdated,
+    #[serde(rename = "not_installed")]
+    NotInstalled,
+    #[serde(rename = "unsupported")]
+    Unsupported,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// 安裝某個 Agent 的 herdr 整合(raychiutw/purrdr.host#169;welcome.features 有 agent_integration 才能用;需要使用者同意,app 先取得同意再送)。對應 herdr integration install <agent>。agent 只接受 claude、codex、grok、agy、pi、omp(其他回 invalid_message)。herdr 會寫入該 Agent 設定資料夾底下的 hook 腳本，並在設定檔加入 SessionStart hook 項目(claude:~/.claude/hooks/herdr-agent-state.sh 與 ~/.claude/settings.json;codex:~/.codex/herdr-agent-state.sh、hooks.json、config.toml 的 [features] hooks = true;grok:~/.grok/hooks/;agy:~/.gemini/config/hooks/ 與 hooks.json;pi:~/.pi/agent/extensions/;omp:~/.omp/agent/extensions/;細節見 AGENTS.md)，使用者設定檔裡其他內容原樣保留。重複安裝不會再改檔案。安裝前先記下這個整合原本的狀態(~/.purrdr/agent-integration/journal.json):原本就裝了(使用者自己裝的或舊版)，agent_integration.restore 不會移除。成功回新的狀態與 restart_required true(已經在跑的 Agent 不會補送 session,要重開)。失敗回可分類的錯誤碼、沒有半套紀錄:agent_integration_herdr_not_found、agent_integration_herdr_too_old、agent_integration_agent_not_found(該 Agent 的設定資料夾不存在，先裝 Agent)、agent_integration_unsupported(herdr 沒有這個 Agent 的整合)、agent_integration_permission_denied、agent_integration_failed(message 是 herdr 輸出的安全摘要)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentIntegrationInstall {
+    pub request_id: String,
+    /// claude、codex、grok、agy、pi 或 omp。
+    pub agent: String,
+}
+
+/// 安裝完成。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentIntegrationInstallResult {
+    pub request_id: String,
+    /// 安裝後重新查到的狀態。
+    pub integration: AgentIntegration,
+    /// 永遠是 true:已經在跑的 Agent 不會補送 session，要重開才生效。
+    pub restart_required: bool,
+}
+
+/// 還原 Purrdr 裝的 herdr 整合(raychiutw/purrdr.host#169;welcome.features 有 agent_integration 才能用;需要使用者同意)。對應 herdr integration uninstall <agent>,但只還原安裝紀錄裡「裝之前不存在」的整合:沒有紀錄(不是 Purrdr 裝的)或紀錄顯示裝之前就已安裝(使用者自己裝的、舊版)時不動任何檔案，restored 為 false 並附 reason。herdr 移除整合時只拿掉它自己的 hook 項目，不動使用者其他設定(codex 的 [features] hooks = true 與空的 hooks 資料夾會留著)。還原後移除該 Agent 的安裝紀錄。錯誤碼同 agent_integration.install。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentIntegrationRestore {
+    pub request_id: String,
+    /// claude、codex、grok、agy、pi 或 omp。
+    pub agent: String,
+}
+
+/// 還原結果。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentIntegrationRestoreResult {
+    pub request_id: String,
+    /// true:Purrdr 裝的整合已移除;false:沒有動任何檔案，原因見 reason。
+    pub restored: bool,
+    /// restored 為 false 時才有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<AgentIntegrationRestoreSkipped>,
+    /// 還原後(或沒動時)重新查到的狀態。
+    pub integration: AgentIntegration,
+}
+
+/// not_installed_by_purrdr:安裝紀錄裡沒有這個 Agent(不是 Purrdr 裝的);user_installed:安裝紀錄顯示裝之前就已安裝，不移除(紀錄也一併清掉，之後不再當作 Purrdr 裝的);already_removed:紀錄顯示是 Purrdr 裝的，但整合已經不在了(使用者自己移除了)，沒有再執行 herdr，紀錄清掉。列舉容許未知值。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AgentIntegrationRestoreSkipped {
+    #[serde(rename = "not_installed_by_purrdr")]
+    NotInstalledByPurrdr,
+    #[serde(rename = "user_installed")]
+    UserInstalled,
+    #[serde(rename = "already_removed")]
+    AlreadyRemoved,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
 /// 讀 herdr 設定檔的主題(raychiutw/purrdr.host#155,0.56.0 起;welcome.features 有 herdr_theme 才能用)。唯讀，唯讀裝置也可用，主機服務絕不改 herdr 的設定。設定檔位置規則同快捷鍵安裝:HERDR_CONFIG_PATH、XDG_CONFIG_HOME/herdr、Windows 的 APPDATA 下的 herdr、macOS／Linux 的 ~/.config/herdr。設定檔不存在、沒有 [theme]、TOML 壞掉都是正常的回應(state),不是錯誤。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HerdrThemeRead {
@@ -3154,7 +3266,7 @@ pub struct ErrorMessage {
     pub supported_protocol_versions: Option<Vec<i64>>,
 }
 
-/// 錯誤種類。WSS 收到 device_token_invalid／device_token_revoked 後，主機服務以 close code 4401 關閉連線;HTTPS 請求回 401。transcript_not_allowed:session 不是 herdr 目前回報的，或路徑不是這條連線定位過的(或其 session 資料夾 subagents/ 底下的 .jsonl);transcript_unsupported:這種 agent 的對話紀錄主機服務還讀不了;file_changed:file.read 時檔案已不是要求的版本;push_plugin_failed:herdr plugin list／install／uninstall 失敗(message 是 herdr 的輸出);push_not_paired:push.update_muted／push.test 時這支裝置在這台主機沒有推播配對(push.test 另含後台回 404／410);codex_not_found:usage.codex 找不到 codex 執行檔;codex_not_signed_in:Codex 沒以 ChatGPT 登入(或用 API key);codex_failed:codex app-server 回報失敗、沒有回應或回應看不懂(message 是原因);claude_not_found:claude_usage.install 時 Claude Code 的設定資料夾(~/.claude)不存在;claude_settings_not_json:Claude 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.12.0 起);claude_cli_not_found:usage.claude 找不到 claude 執行檔;claude_not_signed_in:Claude Code 沒以 claude.ai 方案登入(API key、第三方供應商時方案用量不適用);claude_usage_failed:claude 的 get_usage 失敗、沒有回應或回應看不懂(message 是原因);antigravity_not_found:antigravity_usage.install 時 Antigravity 的設定資料夾(~/.gemini/antigravity-cli)不存在(0.56.0 起);antigravity_settings_not_json:Antigravity 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.56.0 起);antigravity_unsupported:舊版保留的碼，0.56.0 起 Windows 也能安裝 Antigravity 的 status line 包裝，不會再回;host_write_failed:claude_usage.*／antigravity_usage.* 的檔案無法安全修改(安裝紀錄壞了、設定檔不是一般檔案或讀不到、讀取之後被改過;message 是原因);push_send_failed:push.test 連不上後台或後台回其他狀態碼(message 是後台的錯誤碼，例如 subscription_required、rate_limited、apns_failed;沒有錯誤碼時是 http <狀態碼> 或連線錯誤);device_unknown:devices.revoke 的 device_id 不是這台主機配對過的裝置;upload_too_large:上傳的總大小或分塊超過 x-maximum-file-size／x-maximum-file-chunk;host_service_not_installed:主機服務不是安裝好的那份，不能從 app 管理;update_in_progress:已有另一個更新在進行;update_failed:取不到最新版本、改不了設定或啟動不了更新程序(message 是原因);pane_changed:送出前比對 expected_session／expected_screen 不符，沒有送出;cwd_not_allowed:git.status／git.diff 的 cwd 不是 herdr 目前回報的 Agent 工作目錄;not_git_repository:cwd 不在 git repo 的工作目錄裡;queue_full:這個 pane 的 Send When Done 佇列已有 20 則;queue_item_unknown:queue.remove／queue.reorder 的 item_id 不在佇列裡;request_interrupted:帶 idempotency_key 的請求在主機服務重啟前沒做完，結果不明，app 先看畫面再決定要不要用新的識別碼重送(0.56.0 起);agent_argument_not_allowed:agent.start 的 args 有清單外的旗標或不合格的值(見 x-agent-start-arguments-description;message 只指出第幾個參數);bypass_permissions_disabled:主機關閉了 Claude 的略過權限(purrdr bypass-permissions deny),要求 bypassPermissions 時不啟動;transcript_too_large:transcript.window 沒給 max_bytes 時，往前讀到 16 MiB 仍湊不滿 lines 行(超大對話檔，#108;改給 max_bytes 取得上限內的部分，或減少 lines);agent_request_unknown:permission.answer 的 agent_request_id 不認得、已結束或是舊的(0.56.0 起);agent_request_terminal_only:題目只能在終端機回答(question.terminal_only 為 true)，裝置送 question.answer／permission.answer 時回它，請求仍在等(0.56.0 起);codex_launcher_exists:codex_launcher.install 時 ~/.local/bin/codex 已是使用者自己的檔案(Windows:profile 裡已有標記區塊但不是 Purrdr 寫的)，沒有覆蓋(0.56.0 起);codex_launcher_unsupported:這個平台還不能安裝 Codex 啟動器(0.56.0 起，保留給還不支援的平台;macOS、Linux、Windows 目前都支援，不會回這個碼);you_should_know_invalid_store:You Should Know 的 store 不是 JSON 物件，沒有改動檔案;you_should_know_conflict:you_should_know.add_known／remove_known 的 expected_version 不是目前的版本，或寫入前 store 被 plugin 改過，沒有寫入，app 重讀、重套再送一次即可(可重試);you_should_know_not_found:you_should_know.add_known／remove_known／knew_it 時找不到 store;you_should_know_note_changed:you_should_know.knew_it 時該 session 的註記已不是 app 畫面上那則(plugin 換了新的或已處理)，沒有寫入，app 重讀即可(不必重送);其他 transcript_* 對應行為規格 §4.7 的缺席、不可讀、有歧義、已壓縮。hello.app_version 比 0.56.0 舊或沒給的連線只收 0.55.x 認得的碼:claude_cli_not_found 送 claude_not_found;agent_argument_not_allowed、bypass_permissions_disabled 送 invalid_message;claude_not_signed_in、claude_usage_failed、antigravity_*、codex_launcher_*、request_interrupted、agent_request_unknown、you_should_know_* 送 internal_error(message 不變);agent_request_terminal_only 送 invalid_message(message 不變)。
+/// 錯誤種類。WSS 收到 device_token_invalid／device_token_revoked 後，主機服務以 close code 4401 關閉連線;HTTPS 請求回 401。transcript_not_allowed:session 不是 herdr 目前回報的，或路徑不是這條連線定位過的(或其 session 資料夾 subagents/ 底下的 .jsonl);transcript_unsupported:這種 agent 的對話紀錄主機服務還讀不了;file_changed:file.read 時檔案已不是要求的版本;push_plugin_failed:herdr plugin list／install／uninstall 失敗(message 是 herdr 的輸出);push_not_paired:push.update_muted／push.test 時這支裝置在這台主機沒有推播配對(push.test 另含後台回 404／410);codex_not_found:usage.codex 找不到 codex 執行檔;codex_not_signed_in:Codex 沒以 ChatGPT 登入(或用 API key);codex_failed:codex app-server 回報失敗、沒有回應或回應看不懂(message 是原因);claude_not_found:claude_usage.install 時 Claude Code 的設定資料夾(~/.claude)不存在;claude_settings_not_json:Claude 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.12.0 起);claude_cli_not_found:usage.claude 找不到 claude 執行檔;claude_not_signed_in:Claude Code 沒以 claude.ai 方案登入(API key、第三方供應商時方案用量不適用);claude_usage_failed:claude 的 get_usage 失敗、沒有回應或回應看不懂(message 是原因);antigravity_not_found:antigravity_usage.install 時 Antigravity 的設定資料夾(~/.gemini/antigravity-cli)不存在(0.56.0 起);antigravity_settings_not_json:Antigravity 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.56.0 起);antigravity_unsupported:舊版保留的碼，0.56.0 起 Windows 也能安裝 Antigravity 的 status line 包裝，不會再回;host_write_failed:claude_usage.*／antigravity_usage.* 的檔案無法安全修改(安裝紀錄壞了、設定檔不是一般檔案或讀不到、讀取之後被改過;message 是原因);push_send_failed:push.test 連不上後台或後台回其他狀態碼(message 是後台的錯誤碼，例如 subscription_required、rate_limited、apns_failed;沒有錯誤碼時是 http <狀態碼> 或連線錯誤);device_unknown:devices.revoke 的 device_id 不是這台主機配對過的裝置;upload_too_large:上傳的總大小或分塊超過 x-maximum-file-size／x-maximum-file-chunk;host_service_not_installed:主機服務不是安裝好的那份，不能從 app 管理;update_in_progress:已有另一個更新在進行;update_failed:取不到最新版本、改不了設定或啟動不了更新程序(message 是原因);pane_changed:送出前比對 expected_session／expected_screen 不符，沒有送出;cwd_not_allowed:git.status／git.diff 的 cwd 不是 herdr 目前回報的 Agent 工作目錄;not_git_repository:cwd 不在 git repo 的工作目錄裡;queue_full:這個 pane 的 Send When Done 佇列已有 20 則;queue_item_unknown:queue.remove／queue.reorder 的 item_id 不在佇列裡;request_interrupted:帶 idempotency_key 的請求在主機服務重啟前沒做完，結果不明，app 先看畫面再決定要不要用新的識別碼重送(0.56.0 起);agent_argument_not_allowed:agent.start 的 args 有清單外的旗標或不合格的值(見 x-agent-start-arguments-description;message 只指出第幾個參數);bypass_permissions_disabled:主機關閉了 Claude 的略過權限(purrdr bypass-permissions deny),要求 bypassPermissions 時不啟動;transcript_too_large:transcript.window 沒給 max_bytes 時，往前讀到 16 MiB 仍湊不滿 lines 行(超大對話檔，#108;改給 max_bytes 取得上限內的部分，或減少 lines);agent_request_unknown:permission.answer 的 agent_request_id 不認得、已結束或是舊的(0.56.0 起);agent_request_terminal_only:題目只能在終端機回答(question.terminal_only 為 true)，裝置送 question.answer／permission.answer 時回它，請求仍在等(0.56.0 起);codex_launcher_exists:codex_launcher.install 時 ~/.local/bin/codex 已是使用者自己的檔案(Windows:profile 裡已有標記區塊但不是 Purrdr 寫的)，沒有覆蓋(0.56.0 起);codex_launcher_unsupported:這個平台還不能安裝 Codex 啟動器(0.56.0 起，保留給還不支援的平台;macOS、Linux、Windows 目前都支援，不會回這個碼);you_should_know_invalid_store:You Should Know 的 store 不是 JSON 物件，沒有改動檔案;you_should_know_conflict:you_should_know.add_known／remove_known 的 expected_version 不是目前的版本，或寫入前 store 被 plugin 改過，沒有寫入，app 重讀、重套再送一次即可(可重試);you_should_know_not_found:you_should_know.add_known／remove_known／knew_it 時找不到 store;you_should_know_note_changed:you_should_know.knew_it 時該 session 的註記已不是 app 畫面上那則(plugin 換了新的或已處理)，沒有寫入，app 重讀即可(不必重送);agent_integration_herdr_not_found:agent_integration.*(0.56.0 起，#169)時找不到 herdr 執行檔;agent_integration_herdr_too_old:herdr 沒有 integration 指令(版本太舊);agent_integration_agent_not_found:agent_integration.install 時該 Agent 的設定資料夾不存在;agent_integration_unsupported:這版 herdr 沒有這個 Agent 的整合;agent_integration_permission_denied:herdr 寫整合檔時權限不足;agent_integration_failed:其他 herdr integration 失敗(message 是輸出的安全摘要:去掉控制字元、家目錄換成 ~、最多 400 字元);其他 transcript_* 對應行為規格 §4.7 的缺席、不可讀、有歧義、已壓縮。hello.app_version 比 0.56.0 舊或沒給的連線只收 0.55.x 認得的碼:claude_cli_not_found 送 claude_not_found;agent_argument_not_allowed、bypass_permissions_disabled 送 invalid_message;claude_not_signed_in、claude_usage_failed、antigravity_*、codex_launcher_*、request_interrupted、agent_request_unknown、you_should_know_*、agent_integration_* 送 internal_error(message 不變);agent_request_terminal_only 送 invalid_message(message 不變)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ErrorCode {
     #[serde(rename = "invalid_message")]
@@ -3273,6 +3385,18 @@ pub enum ErrorCode {
     YouShouldKnowNotFound,
     #[serde(rename = "you_should_know_note_changed")]
     YouShouldKnowNoteChanged,
+    #[serde(rename = "agent_integration_herdr_not_found")]
+    AgentIntegrationHerdrNotFound,
+    #[serde(rename = "agent_integration_herdr_too_old")]
+    AgentIntegrationHerdrTooOld,
+    #[serde(rename = "agent_integration_agent_not_found")]
+    AgentIntegrationAgentNotFound,
+    #[serde(rename = "agent_integration_unsupported")]
+    AgentIntegrationUnsupported,
+    #[serde(rename = "agent_integration_permission_denied")]
+    AgentIntegrationPermissionDenied,
+    #[serde(rename = "agent_integration_failed")]
+    AgentIntegrationFailed,
     #[serde(rename = "internal_error")]
     InternalError,
     /// 不認得的值(較新版本才有);只用於解碼，不能送出。
