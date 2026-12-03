@@ -67,6 +67,7 @@ const FEATURE_AGENT_QUESTIONS: &str = "agent_questions";
 const FEATURE_HERDR_THEME: &str = "herdr_theme";
 const FEATURE_CODEX_LAUNCHER: &str = "codex_launcher";
 const FEATURE_WORKFLOW_PARSED: &str = "workflow_parsed";
+const FEATURE_CONVERSATION_CHANNEL: &str = "conversation_channel";
 
 /// 主機服務內部錯誤的 close code(RFC 6455)。
 const INTERNAL_ERROR_CLOSE_CODE: u16 = 1011;
@@ -268,6 +269,7 @@ const OUTBOUND_QUEUE_CAPACITY: usize = 256;
 const REQUEST_QUEUE_CAPACITY: usize = 64;
 
 /// 要送給 app 的訊息。
+#[allow(clippy::large_enum_variant)]
 enum Outbound {
     Message(ServerMessage),
     /// 送出 close frame 後不再送任何東西。
@@ -553,6 +555,12 @@ fn is_ordered(message: &ClientMessage) -> bool {
             | ClientMessage::TranscriptWorkflow(_)
             | ClientMessage::TranscriptWorkflowRun(_)
             | ClientMessage::TranscriptDelegation(_)
+            | ClientMessage::ConversationOpen(_)
+            | ClientMessage::ConversationOlder(_)
+            | ClientMessage::ConversationClose(_)
+            | ClientMessage::ConversationPreviews(_)
+            | ClientMessage::ConversationSubagent(_)
+            | ClientMessage::ConversationAway(_)
             | ClientMessage::JournalRead(_)
             | ClientMessage::EventsSubscribe(_)
             | ClientMessage::EventsUnsubscribe(_)
@@ -605,6 +613,12 @@ fn requires_handshake(message: &ClientMessage) -> bool {
             | ClientMessage::TranscriptWorkflow(_)
             | ClientMessage::TranscriptWorkflowRun(_)
             | ClientMessage::TranscriptDelegation(_)
+            | ClientMessage::ConversationOpen(_)
+            | ClientMessage::ConversationOlder(_)
+            | ClientMessage::ConversationClose(_)
+            | ClientMessage::ConversationPreviews(_)
+            | ClientMessage::ConversationSubagent(_)
+            | ClientMessage::ConversationAway(_)
             | ClientMessage::EventsUnsubscribe(_)
             | ClientMessage::PaneTerminalInput(_)
             | ClientMessage::PaneTerminalResize(_)
@@ -875,6 +889,12 @@ impl SharedHandlers {
             | ClientMessage::TranscriptWorkflow(_)
             | ClientMessage::TranscriptWorkflowRun(_)
             | ClientMessage::TranscriptDelegation(_)
+            | ClientMessage::ConversationOpen(_)
+            | ClientMessage::ConversationOlder(_)
+            | ClientMessage::ConversationClose(_)
+            | ClientMessage::ConversationPreviews(_)
+            | ClientMessage::ConversationSubagent(_)
+            | ClientMessage::ConversationAway(_)
             | ClientMessage::JournalRead(_)
             | ClientMessage::EventsSubscribe(_)
             | ClientMessage::EventsUnsubscribe(_)
@@ -919,6 +939,12 @@ impl ClientConnection {
             ClientMessage::TranscriptWorkflow(request) => self.transcripts.workflow(request).await,
             ClientMessage::TranscriptWorkflowRun(request) => self.transcripts.workflow_run(request).await,
             ClientMessage::TranscriptDelegation(request) => self.transcripts.delegation(request).await,
+            ClientMessage::ConversationOpen(request) => self.transcripts.conversation_open(request).await,
+            ClientMessage::ConversationOlder(request) => self.transcripts.conversation_older(request).await,
+            ClientMessage::ConversationClose(request) => self.transcripts.conversation_close(request),
+            ClientMessage::ConversationPreviews(request) => self.transcripts.conversation_previews(request).await,
+            ClientMessage::ConversationSubagent(request) => self.transcripts.conversation_subagent(request).await,
+            ClientMessage::ConversationAway(request) => self.transcripts.conversation_away(request).await,
             ClientMessage::JournalRead(request) => {
                 let agent = self.transcripts.readable_agent(&request.path);
                 crate::event_journal::respond(self.journal.clone(), self.host_id.clone(), agent, request).await
@@ -1826,6 +1852,7 @@ impl SharedHandlers {
                 FEATURE_HERDR_THEME.to_owned(),
                 FEATURE_CODEX_LAUNCHER.to_owned(),
                 FEATURE_WORKFLOW_PARSED.to_owned(),
+                FEATURE_CONVERSATION_CHANNEL.to_owned(),
             ]),
         })
     }

@@ -48,6 +48,18 @@ pub enum ClientMessage {
     TranscriptWorkflowRun(TranscriptWorkflowRun),
     #[serde(rename = "transcript.delegation")]
     TranscriptDelegation(TranscriptDelegation),
+    #[serde(rename = "conversation.open")]
+    ConversationOpen(ConversationOpen),
+    #[serde(rename = "conversation.older")]
+    ConversationOlder(ConversationOlder),
+    #[serde(rename = "conversation.close")]
+    ConversationClose(ConversationClose),
+    #[serde(rename = "conversation.previews")]
+    ConversationPreviews(ConversationPreviews),
+    #[serde(rename = "conversation.subagent")]
+    ConversationSubagent(ConversationSubagent),
+    #[serde(rename = "conversation.away")]
+    ConversationAway(ConversationAway),
     #[serde(rename = "pane.send_text")]
     PaneSendText(PaneSendText),
     #[serde(rename = "agent.prompt")]
@@ -225,6 +237,20 @@ pub enum ServerMessage {
     TranscriptWorkflowRunResult(TranscriptWorkflowRunResult),
     #[serde(rename = "transcript.delegation.result")]
     TranscriptDelegationResult(TranscriptDelegationResult),
+    #[serde(rename = "conversation.open.result")]
+    ConversationOpenResult(ConversationOpenResult),
+    #[serde(rename = "conversation.update")]
+    ConversationUpdate(ConversationUpdate),
+    #[serde(rename = "conversation.older.result")]
+    ConversationOlderResult(ConversationOlderResult),
+    #[serde(rename = "conversation.close.result")]
+    ConversationCloseResult(ConversationCloseResult),
+    #[serde(rename = "conversation.previews.result")]
+    ConversationPreviewsResult(ConversationPreviewsResult),
+    #[serde(rename = "conversation.subagent.result")]
+    ConversationSubagentResult(ConversationSubagentResult),
+    #[serde(rename = "conversation.away.result")]
+    ConversationAwayResult(ConversationAwayResult),
     #[serde(rename = "pane.send_text.result")]
     PaneSendTextResult(PaneSendTextResult),
     #[serde(rename = "agent.prompt.result")]
@@ -404,7 +430,7 @@ pub struct Welcome {
     /// 日誌 ID(0.56.0 起,raychiutw/purrdr.host#123):這台主機事件日誌的識別碼，日誌清空或重建就換新，序號只在同一個日誌 ID 之內有意義。日誌關閉或存不了時省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub journal_id: Option<String>,
-    /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)。舊版主機沒有這個欄位，等於沒有任何功能。
+    /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不讀不寫事件日誌)、目前有 codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)。舊版主機沒有這個欄位，等於沒有任何功能。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub features: Option<Vec<String>>,
 }
@@ -1056,6 +1082,200 @@ pub struct TranscriptDelegationResult {
     pub checksum: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub records: Option<Vec<TranscriptRecord>>,
+}
+
+/// 開啟一段已解析的對話(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024;welcome.features 有 conversation_channel 才能用):主機服務直接讀對話紀錄、解析後回傳最近 limit 則訊息的快照(含 metadata、進度與游標),並開始追蹤,之後以 conversation.update 推送增量,直到 conversation.close、追蹤結束或連線關閉。path 必須是這條連線可讀的(定位過的對話紀錄,或其 subagents/ 底下的 .jsonl,同 transcript.window)。不讀也不寫事件日誌,日誌關閉時照常運作。stream_id 由 app 指定,同一條連線內不可重複(與 transcript.follow 共用)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversationOpen {
+    pub request_id: String,
+    pub stream_id: String,
+    pub path: String,
+    /// 快照最多幾則訊息(以整行為單位,同一行解出的訊息不拆開,所以可能多幾則)。
+    pub limit: i64,
+    /// 往前讀對話紀錄的 byte 上限,沒給時 4 MiB,最大 16 MiB;大檔不整份讀進記憶體,上限內湊不滿 limit 時回較少的訊息(older_cursor 仍可往前翻)。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<i64>,
+    /// 上次收到的 page.cursor(原樣帶回,不解讀)。游標仍有效時只回游標之後的增量(page.reset 為 false);紀錄被換掉或改名、游標對不上時重送快照(page.reset 為 true),不回錯誤。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+/// 開啟結果。ended 有值時主機服務沒有開始追蹤(此時 page 是讀到的內容)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversationOpenResult {
+    pub request_id: String,
+    pub stream_id: String,
+    pub page: ConversationPage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<TranscriptStreamEnd>,
+}
+
+/// 一批已解析的訊息與當下的狀態。reset 為 true 時 messages 取代裝置手上這段對話的全部內容(快照);為 false 時依 id 加入或取代(增量,同 id 的訊息以這一版為準)。messages 每項是訊息的 JSON 文字,格式同 protocol/claude-transcript-cases.json 的 messageFormat(工具輸出只留摘錄、已知機密樣式換成 [REDACTED])。metadata、progress 只在有值時出現;增量只在內容變了才帶(整份最新值),沒有就是沒變。Agent 沒有的欄位就缺席,不猜值。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversationPage {
+    pub reset: bool,
+    pub messages: Vec<String>,
+    /// 目前追蹤到的位置(主機服務產生,原樣帶回,不解讀);open、update 與 reset 為 true 的頁都有。主機服務重啟後仍有效。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// 往前翻用的游標,交給 conversation.older。快照與 older 的回應才會帶;沒有表示已到對話最前面。增量不帶。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub older_cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<ConversationMetadata>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<ConversationProgress>,
+}
+
+/// 對話目前的設定(最新值,由對話紀錄讀出)。model:Claude 取非 sidechain、非 <synthetic>、非 API 錯誤的 assistant 行與 /model 的輸出,Codex 取 turn_context,Pi/OMP 取 model_change 與 assistant,Antigravity 取 PLANNER_RESPONSE,Grok 取 _meta.modelId;effort:Claude 的行與 /effort 的輸出、Codex 的 turn_context、Pi/OMP 的 thinking_level_change;approval_policy 只有 Codex(turn_context.approval_policy)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversationMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_policy: Option<String>,
+}
+
+/// 對話的進度(最新值)。context 採主機服務口徑(ADR-0023,同 transcript.update.context,另加 Pi/OMP:contextSnapshot.promptTokens,沒有就 input + cacheRead + cacheWrite,中斷或出錯的輪次不算);Grok 沒有。todos 是最新一份整份清單(Claude 的 TodoWrite、Codex 的 update_plan)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversationProgress {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<TranscriptContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub todos: Option<Vec<ConversationTodo>>,
+    /// Claude 的目前權限模式(對話紀錄最後一筆 permission-mode 行或使用者行的 permissionMode;default、manual 也算 normal,bypass 算 bypassPermissions;認不得的值略過)。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+    /// 這段對話讀過的範圍內曾出現的權限模式(依首次出現的順序);app 看過 bypassPermissions 或 auto 才把它加進 Shift+Tab 輪替。範圍是這次讀的快照加上之前最多 4 MiB,與之後追蹤到的全部。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_permission_modes: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversationTodo {
+    pub text: String,
+    pub status: String,
+}
+
+/// 追蹤中的對話有了新內容,或追蹤結束(ended)。主機服務主動推送,沒有 request_id。page.reset 為 true 表示游標失效(紀錄被換成新的檔案或變小),這一頁是重送的快照。app 跟不上時主機服務暫停讀檔,之後從游標接著推送,內容不缺。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversationUpdate {
+    pub stream_id: String,
+    pub page: ConversationPage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<TranscriptStreamEnd>,
+}
+
+/// 往前翻一頁(0.56.0 起,raychiutw/purrdr.host#158;welcome.features 有 conversation_channel 才能用)。cursor 是之前回應的 page.older_cursor;對不上(紀錄被換掉)時回 reset 為 true 的最新快照,不回錯誤。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversationOlder {
+    pub request_id: String,
+    pub path: String,
+    pub cursor: String,
+    pub limit: i64,
+    /// 同 conversation.open。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<i64>,
+}
+
+/// 更早的一頁。reset 為 false:messages 是 cursor 之前的訊息(older_cursor 沒有表示到頂),metadata、progress 不帶;reset 為 true:同 conversation.open 的快照(帶 cursor)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversationOlderResult {
+    pub request_id: String,
+    pub page: ConversationPage,
+}
+
+/// 停止追蹤(對話關閉)。不認得的 stream_id 也回成功。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversationClose {
+    pub request_id: String,
+    pub stream_id: String,
+}
+
+/// 已停止追蹤;之後不再推送這個 stream_id。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversationCloseResult {
+    pub request_id: String,
+}
+
+/// 列表預覽(0.56.0 起,raychiutw/purrdr.host#158;welcome.features 有 conversation_channel 才能用):一次讀多個對話的最新狀態。path 必須是這條連線可讀的,任一個不是就整個請求回 transcript_not_allowed。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversationPreviews {
+    pub request_id: String,
+    pub entries: Vec<TranscriptPreviewEntry>,
+}
+
+/// 每個讀得到的對話一項(讀不到的不在結果裡)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversationPreviewsResult {
+    pub request_id: String,
+    pub previews: Vec<ConversationPreview>,
+}
+
+/// 一個對話的預覽。change 同 transcript.previews:unchanged 沒有 text 與 progress;appended 只依附加的部分算,沒找到的欄位就缺席,app 沿用上次的;whole 依檔尾算。text:最後一則非 sidechain、非 system 訊息的文字(使用者訊息含 ! 指令與去掉圖片註記),去掉 **、__、反引號、行首的 # 與清單記號,空白壓成一格,最多 200 字(超過加 …)。date 與 is_from_user 是那則訊息的。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversationPreview {
+    pub key: String,
+    pub change: TranscriptPreviewChange,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// UTC、精確到毫秒的 RFC 3339。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_from_user: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<ConversationProgress>,
+}
+
+/// subagent 的對話與狀態(0.56.0 起,raychiutw/purrdr.host#158;welcome.features 有 conversation_channel 才能用)。path 是父對話紀錄(必須是這條連線可讀的)。回 subagent 對話紀錄的路徑(之後用 conversation.open 開,與一般對話同一組通道)與父紀錄中提到這個委派的訊息(app 用它判斷 subagent 是否結束)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversationSubagent {
+    pub request_id: String,
+    pub path: String,
+    pub call_id: String,
+    /// 沒給時同 call_id。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    /// 上次回的 checksum;相同時省略 messages。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_checksum: Option<String>,
+}
+
+/// subagent 對話紀錄還沒有時(尚未寫出 meta)沒有 subagent_path,委派訊息照回。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversationSubagentResult {
+    pub request_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_path: Option<String>,
+    /// 父紀錄中含 call_id 或 agent_id 的行(剝除圖片後)的 checksum。
+    pub checksum: String,
+    /// 那些行解出的訊息(JSON 文字,同 ConversationPage.messages);checksum 等於 known_checksum 時省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub messages: Option<Vec<String>>,
+}
+
+/// 離開期間摘要(0.56.0 起,raychiutw/purrdr.host#158;welcome.features 有 conversation_channel 才能用):讀對話最後一小段(400 行、256 KiB),算 since 之後(含 until 以前)Agent 回覆了幾輪。一輪是從一則使用者訊息(或 since 之後第一則訊息)到下一則使用者文字訊息之前、Agent 至少回過一次文字的一段;工作時間是每一輪第一則到最後一則有時間的訊息之差,相加後四捨五入成分鐘。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversationAway {
+    pub request_id: String,
+    pub path: String,
+    /// 上次離開的時間(RFC 3339)。
+    pub since: String,
+    /// 這次回來的時間(RFC 3339);沒給就不設上限。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+}
+
+/// 離開期間的輪數與工作分鐘。沒有任何一輪(或讀不到時間)時 turns 是 0。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversationAwayResult {
+    pub request_id: String,
+    pub turns: i64,
+    pub work_minutes: i64,
 }
 
 /// 對 Pane 送出文字(herdr pane.send_text),不補 Enter。

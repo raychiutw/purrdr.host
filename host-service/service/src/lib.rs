@@ -30,6 +30,7 @@ pub(crate) mod codex_launcher;
 pub mod codex_transcript;
 pub mod codex_usage;
 mod connection;
+pub mod conversation;
 pub mod device_store;
 mod direct_push;
 mod directory_list;

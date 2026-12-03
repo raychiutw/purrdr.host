@@ -46,7 +46,8 @@ impl AgentKind {
             AgentKind::Claude => Some(ContextDialect::Claude),
             AgentKind::Codex => Some(ContextDialect::Codex),
             AgentKind::Antigravity => Some(ContextDialect::Antigravity),
-            AgentKind::Grok | AgentKind::Pi | AgentKind::Omp => None,
+            AgentKind::Pi | AgentKind::Omp => Some(ContextDialect::Pi),
+            AgentKind::Grok => None,
         }
     }
 }
