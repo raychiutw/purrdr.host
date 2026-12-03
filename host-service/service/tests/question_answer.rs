@@ -277,7 +277,14 @@ async fn welcome_declares_the_question_feature_beside_agent_requests() {
 
     assert_eq!(
         welcome["features"],
-        json!(["agent_requests", "agent_questions", "herdr_theme", "codex_launcher", "conversation_channel"])
+        json!([
+            "agent_requests",
+            "agent_questions",
+            "herdr_theme",
+            "codex_launcher",
+            "workflow_parsed",
+            "conversation_channel"
+        ])
     );
 }
 

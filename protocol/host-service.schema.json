@@ -67,6 +67,7 @@
         { "$ref": "#/$defs/TranscriptPreviews" },
         { "$ref": "#/$defs/TranscriptSubagent" },
         { "$ref": "#/$defs/TranscriptWorkflow" },
+        { "$ref": "#/$defs/TranscriptWorkflowRun" },
         { "$ref": "#/$defs/TranscriptDelegation" },
         { "$ref": "#/$defs/ConversationOpen" },
         { "$ref": "#/$defs/ConversationOlder" },
@@ -159,6 +160,7 @@
         { "$ref": "#/$defs/TranscriptPreviewsResult" },
         { "$ref": "#/$defs/TranscriptSubagentResult" },
         { "$ref": "#/$defs/TranscriptWorkflowResult" },
+        { "$ref": "#/$defs/TranscriptWorkflowRunResult" },
         { "$ref": "#/$defs/TranscriptDelegationResult" },
         { "$ref": "#/$defs/ConversationOpenResult" },
         { "$ref": "#/$defs/ConversationUpdate" },
@@ -267,7 +269,7 @@
         "home_directory": { "type": "string", "description": "這台主機使用者家目錄的絕對路徑(0.12.0 起);主機找不到家目錄時省略。app 用它把 ~ 換成路徑、當作 directory.list 的起點;舊版主機沒有這個欄位。" },
         "host_id": { "type": "string", "pattern": "^[0-9a-f]{32}$", "description": "主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。" },
         "journal_id": { "type": "string", "pattern": "^[0-9a-f]{32}$", "description": "日誌 ID(0.56.0 起,raychiutw/purrdr.host#123):這台主機事件日誌的識別碼，日誌清空或重建就換新，序號只在同一個日誌 ID 之內有意義。日誌關閉或存不了時省略。" },
-        "features": { "type": "array", "items": { "type": "string" }, "description": "主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不讀不寫事件日誌)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)。舊版主機沒有這個欄位，等於沒有任何功能。" }
+        "features": { "type": "array", "items": { "type": "string" }, "description": "主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不讀不寫事件日誌)、目前有 codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)。舊版主機沒有這個欄位，等於沒有任何功能。" }
       },
       "required": ["type", "request_id", "protocol_version", "host_service_version", "herdr", "read_only"]
     },
@@ -807,6 +809,76 @@
       "description": "run:workflows/<run_id>.json;journal:subagents/workflows/<run_id>/journal.jsonl。",
       "type": "string",
       "enum": ["run", "journal"]
+    },
+    "TranscriptWorkflowRun": {
+      "description": "讀 workflow 進度並由主機解析(0.56.0 起,raychiutw/purrdr.host#162;welcome.features 有 workflow_parsed 才能用)。檔案來源與 transcript.workflow 相同(workflows/<run_id>.json 優先，否則 subagents/workflows/<run_id>/journal.jsonl),兩個都沒有回 transcript_absent。解析規則與 app 的 WorkflowRun.parse 相同,共用案例 protocol/workflow-cases.json。",
+      "type": "object",
+      "properties": {
+        "type": { "const": "transcript.workflow_run" },
+        "request_id": { "type": "string" },
+        "path": { "type": "string" },
+        "run_id": { "type": "string" },
+        "known_checksum": { "type": "string", "description": "上次回的 checksum;相同時 run 與 content 都不回(檔案沒變不重送)。" }
+      },
+      "required": ["type", "request_id", "path", "run_id"]
+    },
+    "TranscriptWorkflowRunResult": {
+      "description": "kind 是讀到哪個檔;checksum 是檔案內容的 checksum(與 transcript.workflow.result 相同算法)。解析得出來時帶 run;認不得(run 檔不是完整的 JSON 物件，或 journal 有內容卻沒有任何認得的行)時不猜，改帶 content(檔案原樣文字)讓 app 顯示原文;checksum 等於 known_checksum 時兩者都省略。",
+      "type": "object",
+      "properties": {
+        "type": { "const": "transcript.workflow_run.result" },
+        "request_id": { "type": "string" },
+        "kind": { "$ref": "#/$defs/TranscriptWorkflowKind" },
+        "checksum": { "type": "string" },
+        "run": { "$ref": "#/$defs/WorkflowRun" },
+        "content": { "type": "string" }
+      },
+      "required": ["type", "request_id", "kind", "checksum"]
+    },
+    "WorkflowRun": {
+      "description": "workflow 的進度(結束時寫的 run 檔，或執行中持續附加的 journal)。",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "summary": { "type": "string" },
+        "is_running": { "type": "boolean", "description": "run 檔狀態 running／pending／queued／started／沒有都算執行中;journal 一律執行中。" },
+        "phases": { "type": "array", "items": { "$ref": "#/$defs/WorkflowPhase" } },
+        "logs": { "type": "array", "items": { "type": "string" } },
+        "duration_ms": { "type": "integer" },
+        "agent_count": { "type": "integer" },
+        "total_tokens": { "type": "integer" }
+      },
+      "required": ["is_running", "phases", "logs"]
+    },
+    "WorkflowPhase": {
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "detail": { "type": "string" },
+        "agents": { "type": "array", "items": { "$ref": "#/$defs/WorkflowAgent" } }
+      },
+      "required": ["title", "agents"]
+    },
+    "WorkflowAgent": {
+      "type": "object",
+      "properties": {
+        "agent_id": { "type": "string" },
+        "label": { "type": "string" },
+        "model": { "type": "string" },
+        "state": { "$ref": "#/$defs/WorkflowAgentState" },
+        "duration_ms": { "type": "integer" },
+        "tokens": { "type": "integer" },
+        "tool_calls": { "type": "integer" },
+        "activity": { "type": "string", "description": "目前在做什麼(最後用的工具名稱與摘要)。" },
+        "result_preview": { "type": "string" },
+        "error": { "type": "string" }
+      },
+      "required": ["label", "state"]
+    },
+    "WorkflowAgentState": {
+      "description": "done／completed／cached 是 completed,error／failed／killed 是 failed,其他都是 running。",
+      "type": "string",
+      "enum": ["running", "completed", "failed"]
     },
     "TranscriptDelegation": {
       "description": "父對話紀錄中含 call_id 或 agent_id 的行(委派是否結束，raychiutw/purrdr.host#17)。path 必須是這條連線可讀的對話紀錄。",

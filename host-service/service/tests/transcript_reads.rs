@@ -318,6 +318,71 @@ async fn workflow_reports_absent_without_either_file_and_rejects_run_ids_that_co
     assert_eq!(traversal["code"], "invalid_message", "{traversal}");
 }
 
+fn workflow_run(request_id: &str, path: &Path, run_id: &str, known_checksum: Option<&Value>) -> Value {
+    let mut request = workflow(request_id, path, run_id, known_checksum);
+    request["type"] = json!("transcript.workflow_run");
+    request
+}
+
+#[tokio::test]
+async fn workflow_run_sends_the_parsed_progress_then_nothing_while_the_file_is_unchanged() {
+    let fixture = Fixture::start().await;
+    let transcript = fixture.claude_transcript("{}\n");
+    let journal =
+        "{\"type\":\"started\",\"agentId\":\"a1\",\"label\":\"links\",\"phase\":\"Check\"}\n{\"type\":\"result\",\"agentId\":\"a1\",\"result\":\"ok\"}\n";
+    fixture.session_file("subagents/workflows/run_1/journal.jsonl", journal);
+    let mut client = fixture.located_client().await;
+
+    let first = client.request(workflow_run("r2", &transcript, "run_1", None)).await;
+    let unchanged = client.request(workflow_run("r3", &transcript, "run_1", Some(&first["checksum"]))).await;
+    fixture.session_file("workflows/run_1.json", "{\"status\":\"completed\",\"workflowName\":\"demo\"}");
+    let from_run_file = client.request(workflow_run("r4", &transcript, "run_1", Some(&first["checksum"]))).await;
+
+    assert_eq!(first["type"], "transcript.workflow_run.result", "{first}");
+    assert_eq!(first["kind"], "journal");
+    assert_eq!(first.get("content"), None, "{first}");
+    assert_eq!(first["run"]["is_running"], true);
+    assert_eq!(first["run"]["phases"][0]["title"], "Check");
+    assert_eq!(first["run"]["phases"][0]["agents"][0]["state"], "completed");
+    assert_eq!(first["run"]["phases"][0]["agents"][0]["result_preview"], "ok");
+    assert_eq!(unchanged["checksum"], first["checksum"]);
+    assert_eq!(unchanged.get("run"), None, "{unchanged}");
+    assert_eq!(unchanged.get("content"), None, "{unchanged}");
+    assert_eq!(from_run_file["kind"], "run");
+    assert_eq!(from_run_file["run"]["name"], "demo");
+    assert_eq!(from_run_file["run"]["is_running"], false);
+}
+
+#[tokio::test]
+async fn workflow_run_returns_the_raw_text_instead_of_guessing_when_the_content_is_not_recognized() {
+    let fixture = Fixture::start().await;
+    let transcript = fixture.claude_transcript("{}\n");
+    fixture.session_file("workflows/run_1.json", "{\"status\":\"comp");
+    let mut client = fixture.located_client().await;
+
+    let reply = client.request(workflow_run("r2", &transcript, "run_1", None)).await;
+
+    assert_eq!(reply["kind"], "run", "{reply}");
+    assert_eq!(reply["content"], "{\"status\":\"comp");
+    assert_eq!(reply.get("run"), None, "{reply}");
+}
+
+#[tokio::test]
+async fn workflow_run_reports_absent_and_rejects_unsafe_run_ids_and_unlocated_paths() {
+    let fixture = Fixture::start().await;
+    let transcript = fixture.claude_transcript("{}\n");
+    let mut client = fixture.located_client().await;
+    let mut stranger = fixture.client().await;
+
+    let absent = client.request(workflow_run("r2", &transcript, "run_1", None)).await;
+    let traversal = client.request(workflow_run("r3", &transcript, "../../../secret", None)).await;
+    let not_allowed = stranger.request(workflow_run("r4", &transcript, "run_1", None)).await;
+
+    assert_eq!(absent["code"], "transcript_absent", "{absent}");
+    assert_eq!(traversal["code"], "invalid_message", "{traversal}");
+    assert_eq!(not_allowed["code"], "transcript_not_allowed", "{not_allowed}");
+}
+
 #[tokio::test]
 async fn delegation_returns_lines_naming_the_call_or_agent_with_raw_lengths_then_only_a_checksum_when_unchanged() {
     let fixture = Fixture::start().await;

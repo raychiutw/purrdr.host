@@ -66,6 +66,7 @@ const FEATURE_AGENT_REQUESTS: &str = "agent_requests";
 const FEATURE_AGENT_QUESTIONS: &str = "agent_questions";
 const FEATURE_HERDR_THEME: &str = "herdr_theme";
 const FEATURE_CODEX_LAUNCHER: &str = "codex_launcher";
+const FEATURE_WORKFLOW_PARSED: &str = "workflow_parsed";
 const FEATURE_CONVERSATION_CHANNEL: &str = "conversation_channel";
 
 /// 主機服務內部錯誤的 close code(RFC 6455)。
@@ -552,6 +553,7 @@ fn is_ordered(message: &ClientMessage) -> bool {
             | ClientMessage::TranscriptPreviews(_)
             | ClientMessage::TranscriptSubagent(_)
             | ClientMessage::TranscriptWorkflow(_)
+            | ClientMessage::TranscriptWorkflowRun(_)
             | ClientMessage::TranscriptDelegation(_)
             | ClientMessage::ConversationOpen(_)
             | ClientMessage::ConversationOlder(_)
@@ -609,6 +611,7 @@ fn requires_handshake(message: &ClientMessage) -> bool {
             | ClientMessage::TranscriptPreviews(_)
             | ClientMessage::TranscriptSubagent(_)
             | ClientMessage::TranscriptWorkflow(_)
+            | ClientMessage::TranscriptWorkflowRun(_)
             | ClientMessage::TranscriptDelegation(_)
             | ClientMessage::ConversationOpen(_)
             | ClientMessage::ConversationOlder(_)
@@ -884,6 +887,7 @@ impl SharedHandlers {
             | ClientMessage::TranscriptPreviews(_)
             | ClientMessage::TranscriptSubagent(_)
             | ClientMessage::TranscriptWorkflow(_)
+            | ClientMessage::TranscriptWorkflowRun(_)
             | ClientMessage::TranscriptDelegation(_)
             | ClientMessage::ConversationOpen(_)
             | ClientMessage::ConversationOlder(_)
@@ -933,6 +937,7 @@ impl ClientConnection {
             ClientMessage::TranscriptPreviews(request) => self.transcripts.previews(request).await,
             ClientMessage::TranscriptSubagent(request) => self.transcripts.subagent(request).await,
             ClientMessage::TranscriptWorkflow(request) => self.transcripts.workflow(request).await,
+            ClientMessage::TranscriptWorkflowRun(request) => self.transcripts.workflow_run(request).await,
             ClientMessage::TranscriptDelegation(request) => self.transcripts.delegation(request).await,
             ClientMessage::ConversationOpen(request) => self.transcripts.conversation_open(request).await,
             ClientMessage::ConversationOlder(request) => self.transcripts.conversation_older(request).await,
@@ -1846,6 +1851,7 @@ impl SharedHandlers {
                 FEATURE_AGENT_QUESTIONS.to_owned(),
                 FEATURE_HERDR_THEME.to_owned(),
                 FEATURE_CODEX_LAUNCHER.to_owned(),
+                FEATURE_WORKFLOW_PARSED.to_owned(),
                 FEATURE_CONVERSATION_CHANNEL.to_owned(),
             ]),
         })

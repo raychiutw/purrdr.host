@@ -31,6 +31,7 @@ extension HostServiceProtocol {
         case transcriptPreviews(TranscriptPreviews)
         case transcriptSubagent(TranscriptSubagent)
         case transcriptWorkflow(TranscriptWorkflow)
+        case transcriptWorkflowRun(TranscriptWorkflowRun)
         case transcriptDelegation(TranscriptDelegation)
         case conversationOpen(ConversationOpen)
         case conversationOlder(ConversationOlder)
@@ -126,6 +127,7 @@ extension HostServiceProtocol {
             case "transcript.previews": self = .transcriptPreviews(try TranscriptPreviews(from: decoder))
             case "transcript.subagent": self = .transcriptSubagent(try TranscriptSubagent(from: decoder))
             case "transcript.workflow": self = .transcriptWorkflow(try TranscriptWorkflow(from: decoder))
+            case "transcript.workflow_run": self = .transcriptWorkflowRun(try TranscriptWorkflowRun(from: decoder))
             case "transcript.delegation": self = .transcriptDelegation(try TranscriptDelegation(from: decoder))
             case "conversation.open": self = .conversationOpen(try ConversationOpen(from: decoder))
             case "conversation.older": self = .conversationOlder(try ConversationOlder(from: decoder))
@@ -239,6 +241,9 @@ extension HostServiceProtocol {
                 try message.encode(to: encoder)
             case .transcriptWorkflow(let message):
                 try container.encode("transcript.workflow", forKey: .type)
+                try message.encode(to: encoder)
+            case .transcriptWorkflowRun(let message):
+                try container.encode("transcript.workflow_run", forKey: .type)
                 try message.encode(to: encoder)
             case .transcriptDelegation(let message):
                 try container.encode("transcript.delegation", forKey: .type)
@@ -495,6 +500,7 @@ extension HostServiceProtocol {
         case transcriptPreviewsResult(TranscriptPreviewsResult)
         case transcriptSubagentResult(TranscriptSubagentResult)
         case transcriptWorkflowResult(TranscriptWorkflowResult)
+        case transcriptWorkflowRunResult(TranscriptWorkflowRunResult)
         case transcriptDelegationResult(TranscriptDelegationResult)
         case conversationOpenResult(ConversationOpenResult)
         case conversationUpdate(ConversationUpdate)
@@ -597,6 +603,7 @@ extension HostServiceProtocol {
             case "transcript.previews.result": self = .transcriptPreviewsResult(try TranscriptPreviewsResult(from: decoder))
             case "transcript.subagent.result": self = .transcriptSubagentResult(try TranscriptSubagentResult(from: decoder))
             case "transcript.workflow.result": self = .transcriptWorkflowResult(try TranscriptWorkflowResult(from: decoder))
+            case "transcript.workflow_run.result": self = .transcriptWorkflowRunResult(try TranscriptWorkflowRunResult(from: decoder))
             case "transcript.delegation.result": self = .transcriptDelegationResult(try TranscriptDelegationResult(from: decoder))
             case "conversation.open.result": self = .conversationOpenResult(try ConversationOpenResult(from: decoder))
             case "conversation.update": self = .conversationUpdate(try ConversationUpdate(from: decoder))
@@ -719,6 +726,9 @@ extension HostServiceProtocol {
                 try message.encode(to: encoder)
             case .transcriptWorkflowResult(let message):
                 try container.encode("transcript.workflow.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .transcriptWorkflowRunResult(let message):
+                try container.encode("transcript.workflow_run.result", forKey: .type)
                 try message.encode(to: encoder)
             case .transcriptDelegationResult(let message):
                 try container.encode("transcript.delegation.result", forKey: .type)
@@ -1009,7 +1019,7 @@ extension HostServiceProtocol {
         public var hostId: String?
         /// 日誌 ID(0.56.0 起,raychiutw/purrdr.host#123):這台主機事件日誌的識別碼，日誌清空或重建就換新，序號只在同一個日誌 ID 之內有意義。日誌關閉或存不了時省略。
         public var journalId: String?
-        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不讀不寫事件日誌)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)。舊版主機沒有這個欄位，等於沒有任何功能。
+        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不讀不寫事件日誌)、目前有 codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)。舊版主機沒有這個欄位，等於沒有任何功能。
         public var features: [String]?
 
         public init(requestId: String, protocolVersion: Int, hostServiceVersion: String, herdr: HerdrServer, readOnly: Bool, homeDirectory: String? = nil, hostId: String? = nil, journalId: String? = nil, features: [String]? = nil) {
@@ -2171,6 +2181,173 @@ extension HostServiceProtocol {
         public init(from decoder: any Decoder) throws {
             let value = try decoder.singleValueContainer().decode(String.self)
             self = TranscriptWorkflowKind(rawValue: value) ?? .unrecognized
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 讀 workflow 進度並由主機解析(0.56.0 起,raychiutw/purrdr.host#162;welcome.features 有 workflow_parsed 才能用)。檔案來源與 transcript.workflow 相同(workflows/<run_id>.json 優先，否則 subagents/workflows/<run_id>/journal.jsonl),兩個都沒有回 transcript_absent。解析規則與 app 的 WorkflowRun.parse 相同,共用案例 protocol/workflow-cases.json。
+    public struct TranscriptWorkflowRun: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var path: String
+        public var runId: String
+        /// 上次回的 checksum;相同時 run 與 content 都不回(檔案沒變不重送)。
+        public var knownChecksum: String?
+
+        public init(requestId: String, path: String, runId: String, knownChecksum: String? = nil) {
+            self.requestId = requestId
+            self.path = path
+            self.runId = runId
+            self.knownChecksum = knownChecksum
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case path
+            case runId = "run_id"
+            case knownChecksum = "known_checksum"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// kind 是讀到哪個檔;checksum 是檔案內容的 checksum(與 transcript.workflow.result 相同算法)。解析得出來時帶 run;認不得(run 檔不是完整的 JSON 物件，或 journal 有內容卻沒有任何認得的行)時不猜，改帶 content(檔案原樣文字)讓 app 顯示原文;checksum 等於 known_checksum 時兩者都省略。
+    public struct TranscriptWorkflowRunResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var kind: TranscriptWorkflowKind
+        public var checksum: String
+        public var run: WorkflowRun?
+        public var content: String?
+
+        public init(requestId: String, kind: TranscriptWorkflowKind, checksum: String, run: WorkflowRun? = nil, content: String? = nil) {
+            self.requestId = requestId
+            self.kind = kind
+            self.checksum = checksum
+            self.run = run
+            self.content = content
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case kind
+            case checksum
+            case run
+            case content
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// workflow 的進度(結束時寫的 run 檔，或執行中持續附加的 journal)。
+    public struct WorkflowRun: Codable, Sendable, Equatable {
+        public var name: String?
+        public var summary: String?
+        /// run 檔狀態 running／pending／queued／started／沒有都算執行中;journal 一律執行中。
+        public var isRunning: Bool
+        public var phases: [WorkflowPhase]
+        public var logs: [String]
+        public var durationMs: Int?
+        public var agentCount: Int?
+        public var totalTokens: Int?
+
+        public init(name: String? = nil, summary: String? = nil, isRunning: Bool, phases: [WorkflowPhase], logs: [String], durationMs: Int? = nil, agentCount: Int? = nil, totalTokens: Int? = nil) {
+            self.name = name
+            self.summary = summary
+            self.isRunning = isRunning
+            self.phases = phases
+            self.logs = logs
+            self.durationMs = durationMs
+            self.agentCount = agentCount
+            self.totalTokens = totalTokens
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case name
+            case summary
+            case isRunning = "is_running"
+            case phases
+            case logs
+            case durationMs = "duration_ms"
+            case agentCount = "agent_count"
+            case totalTokens = "total_tokens"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    public struct WorkflowPhase: Codable, Sendable, Equatable {
+        public var title: String
+        public var detail: String?
+        public var agents: [WorkflowAgent]
+
+        public init(title: String, detail: String? = nil, agents: [WorkflowAgent]) {
+            self.title = title
+            self.detail = detail
+            self.agents = agents
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case title
+            case detail
+            case agents
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    public struct WorkflowAgent: Codable, Sendable, Equatable {
+        public var agentId: String?
+        public var label: String
+        public var model: String?
+        public var state: WorkflowAgentState
+        public var durationMs: Int?
+        public var tokens: Int?
+        public var toolCalls: Int?
+        /// 目前在做什麼(最後用的工具名稱與摘要)。
+        public var activity: String?
+        public var resultPreview: String?
+        public var error: String?
+
+        public init(agentId: String? = nil, label: String, model: String? = nil, state: WorkflowAgentState, durationMs: Int? = nil, tokens: Int? = nil, toolCalls: Int? = nil, activity: String? = nil, resultPreview: String? = nil, error: String? = nil) {
+            self.agentId = agentId
+            self.label = label
+            self.model = model
+            self.state = state
+            self.durationMs = durationMs
+            self.tokens = tokens
+            self.toolCalls = toolCalls
+            self.activity = activity
+            self.resultPreview = resultPreview
+            self.error = error
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case agentId = "agent_id"
+            case label
+            case model
+            case state
+            case durationMs = "duration_ms"
+            case tokens
+            case toolCalls = "tool_calls"
+            case activity
+            case resultPreview = "result_preview"
+            case error
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// done／completed／cached 是 completed,error／failed／killed 是 failed,其他都是 running。
+    public enum WorkflowAgentState: String, Codable, Sendable, CaseIterable {
+        case running
+        case completed
+        case failed
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = WorkflowAgentState(rawValue: value) ?? .unrecognized
         }
     }
 }
