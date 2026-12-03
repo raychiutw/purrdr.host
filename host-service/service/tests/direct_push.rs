@@ -357,11 +357,20 @@ async fn a_pane_opened_later_is_observed_too() {
 
 /// 讀 snapshot 決定要訂閱哪些 pane 之後、訂閱生效之前開的 pane:訂閱後的 snapshot 多了它，要重新訂閱。
 async fn a_pane_opened_while_subscribing_is_observed_too() {
-    let harness = Harness::start(None).await;
+    // 不定時比對 pane:否則比對可能先拿走「只回一次」的舊 snapshot,讓剛訂上 w1:pC 的訂閱又被換掉，事件推到被換掉的那條。
+    let harness = Harness::start_with(
+        None,
+        ObserverOptions {
+            screen_check_interval: Duration::from_secs(3600),
+            ..options()
+        },
+    )
+    .await;
     harness.wait_for_lease().await;
     let (snapshot, _) = snapshot_with_pane_c();
-    harness.herdr.set_reply("session.snapshot", snapshot);
+    // 先排「只回一次」再換回應：回 w1:pC 的 snapshot 一定在舊的那份被拿走之後。
     harness.herdr.reply_once("session.snapshot", recorded("session.snapshot.ndjson"));
+    harness.herdr.set_reply("session.snapshot", snapshot);
 
     // herdr 結束訂閱 → 重連:第一份 snapshot 還沒有 w1:pC,訂閱之後的 snapshot 有。
     harness.herdr.end_subscriptions(None);

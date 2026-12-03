@@ -99,6 +99,8 @@ struct FakeHerdrState {
 struct Subscription {
     filters: Vec<(String, Option<String>)>,
     pushes: tokio::sync::mpsc::UnboundedSender<Push>,
+    /// herdr 已結束(`end_subscriptions`);連線可能還沒真的關，但不再算開著。
+    ended: bool,
 }
 
 impl Subscription {
@@ -212,22 +214,23 @@ impl FakeHerdr {
 
     /// herdr 結束每條訂閱：先送 `last_line`(例如 `events_lost`),再關閉連線。
     pub fn end_subscriptions(&self, last_line: Option<Value>) {
-        for subscription in self.shared.subscriptions.lock().unwrap().iter() {
+        for subscription in self.shared.subscriptions.lock().unwrap().iter_mut() {
             if let Some(line) = &last_line {
                 let _ = subscription.pushes.send(Push::Line(line.clone()));
             }
             let _ = subscription.pushes.send(Push::Close);
+            subscription.ended = true;
         }
     }
 
-    /// 還開著的訂閱連線數(主機服務關掉的不算)。
+    /// 還開著的訂閱連線數(主機服務關掉的、herdr 已結束的不算)。
     pub fn open_subscriptions(&self) -> usize {
         self.shared
             .subscriptions
             .lock()
             .unwrap()
             .iter()
-            .filter(|subscription| !subscription.pushes.is_closed())
+            .filter(|subscription| !subscription.ended && !subscription.pushes.is_closed())
             .count()
     }
 
@@ -283,7 +286,7 @@ async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(stream: S, shared: 
                     && reply.get("result").is_some()
                     && let Some(pushes) = pushes.take()
                 {
-                    shared.subscriptions.lock().unwrap().push(Subscription { filters, pushes });
+                    shared.subscriptions.lock().unwrap().push(Subscription { filters, pushes, ended: false });
                 }
             }
             Some(push) = pushed.recv() => match push {
