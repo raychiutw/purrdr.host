@@ -977,7 +977,7 @@ extension HostServiceProtocol {
         public var homeDirectory: String?
         /// 主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。
         public var hostId: String?
-        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、目前有 codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)。舊版主機沒有這個欄位，等於沒有任何功能。
+        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)。舊版主機沒有這個欄位，等於沒有任何功能。
         public var features: [String]?
 
         public init(requestId: String, protocolVersion: Int, hostServiceVersion: String, herdr: HerdrServer, readOnly: Bool, homeDirectory: String? = nil, hostId: String? = nil, features: [String]? = nil) {
@@ -2358,16 +2358,16 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 開啟一段已解析的對話(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024;welcome.features 有 conversation_channel 才能用):主機服務直接讀對話紀錄、解析後回傳最近 limit 則訊息的快照(含 metadata、進度與游標),並開始追蹤,之後以 conversation.update 推送增量,直到 conversation.close、追蹤結束或連線關閉。path 必須是這條連線可讀的(定位過的對話紀錄,或其 subagents/ 底下的 .jsonl,同 transcript.window)。不讀也不寫事件日誌,日誌關閉時照常運作。stream_id 由 app 指定,同一條連線內不可重複(與 transcript.follow 共用)。
+    /// 開啟一段已解析的對話(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024;welcome.features 有 conversation_channel 才能用):主機服務直接讀對話紀錄、解析後回傳最近 limit 則訊息的快照(含 metadata、進度與游標),並開始追蹤,之後以 conversation.update 推送增量,直到 conversation.close、追蹤結束或連線關閉。path 必須是這條連線可讀的(定位過的對話紀錄,或其 subagents/ 底下的 .jsonl,同 transcript.window)。stream_id 由 app 指定,同一條連線內不可重複(與 transcript.follow 共用)。
     public struct ConversationOpen: Codable, Sendable, Equatable {
         public var requestId: String
         public var streamId: String
         public var path: String
-        /// 快照最多幾則訊息(以整行為單位,同一行解出的訊息不拆開,所以可能多幾則)。
+        /// 快照最多幾則訊息(以整行為單位,同一行解出的訊息不拆開,所以可能多幾則);超過 1000 時夾到 1000。
         public var limit: Int
-        /// 往前讀對話紀錄的 byte 上限,沒給時 4 MiB,最大 16 MiB;大檔不整份讀進記憶體,上限內湊不滿 limit 時回較少的訊息(older_cursor 仍可往前翻)。
+        /// 往前讀對話紀錄的 byte 上限,沒給時 4 MiB,最大 8 MiB(超過時夾到 8 MiB);大檔不整份讀進記憶體,上限內湊不滿 limit 時回較少的訊息(older_cursor 仍可往前翻)。單行超過上限時那一行不成為訊息、直接略過,older_cursor 一定比傳入的游標更前面。
         public var maxBytes: Int?
-        /// 上次收到的 page.cursor(原樣帶回,不解讀)。游標仍有效時只回游標之後的增量(page.reset 為 false);紀錄被換掉或改名、游標對不上時重送快照(page.reset 為 true),不回錯誤。
+        /// 上次收到的 page.cursor(原樣帶回,不解讀)。游標仍有效時只回游標之後的增量(page.reset 為 false);紀錄被換掉、改名、fork 成另一份(游標綁定路徑與檔案內容)、游標對不上,或游標落後超過快照上限(max_bytes,最大 8 MiB)時重送有上限的快照(page.reset 為 true),不回錯誤。
         public var cursor: String?
 
         public init(requestId: String, streamId: String, path: String, limit: Int, maxBytes: Int? = nil, cursor: String? = nil) {
@@ -2537,8 +2537,9 @@ extension HostServiceProtocol {
         public var requestId: String
         public var path: String
         public var cursor: String
+        /// 同 conversation.open(超過 1000 夾到 1000)。
         public var limit: Int
-        /// 同 conversation.open。
+        /// 同 conversation.open(最大 8 MiB)。
         public var maxBytes: Int?
 
         public init(requestId: String, path: String, cursor: String, limit: Int, maxBytes: Int? = nil) {

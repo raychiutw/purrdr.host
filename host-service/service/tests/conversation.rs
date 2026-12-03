@@ -667,3 +667,225 @@ async fn messages_with_the_same_id_in_one_page_keep_the_first_position_and_the_l
     assert_eq!(ids_of(&reply["page"]), ["u1", "a1", "u2"]);
     assert_eq!(messages_of(&reply["page"])[1]["parts"], json!([{"type": "text", "text": "新版"}]));
 }
+
+// MARK: - 第三批 review:往前翻一定有進展、游標綁定檔案、追趕上限、串流種類、上限
+
+/// 一路往前翻到頂,回傳依時間排好的 id;每一頁游標都必須嚴格變小。
+async fn page_back_to_the_top(client: &mut TestClient, path: &str, opened: &Value, limit: u32, max_bytes: u64) -> Vec<String> {
+    let mut all_ids = ids_of(&opened["page"]);
+    let mut cursor = opened["page"]["older_cursor"].as_str().map(str::to_owned);
+    let mut steps = 0;
+    while let Some(current) = cursor {
+        let reply = client
+            .request(json!({"type": "conversation.older", "request_id": format!("o{steps}"), "path": path, "cursor": current, "limit": limit, "max_bytes": max_bytes}))
+            .await;
+        assert_eq!(reply["type"], "conversation.older.result", "{reply}");
+        assert_eq!(reply["page"]["reset"], false, "{reply}");
+        let next = reply["page"]["older_cursor"].as_str().map(str::to_owned);
+        assert_ne!(next.as_deref(), Some(current.as_str()), "往前翻不能回同一個游標");
+        let mut earlier = ids_of(&reply["page"]);
+        earlier.append(&mut all_ids);
+        all_ids = earlier;
+        cursor = next;
+        steps += 1;
+        assert!(steps < 30, "翻不完");
+    }
+    all_ids
+}
+
+#[tokio::test]
+async fn an_oversized_last_line_does_not_stall_paging_back() {
+    let fixture = Fixture::claude().await;
+    fixture.claude_transcript(&(many_turns(2) + &user_line("huge", &"字".repeat(5 << 20))));
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+
+    let opened = client.request(open_request("r2", "c1", &path, 10)).await;
+    let ids = page_back_to_the_top(&mut client, &path, &opened, 10, 4 << 20).await;
+
+    assert_eq!(ids, ["u0", "a0", "u1", "a1"], "超大行略過,其餘訊息都翻得到");
+}
+
+#[tokio::test]
+async fn an_oversized_last_line_is_skipped_and_new_lines_still_follow() {
+    let fixture = Fixture::claude().await;
+    let transcript = fixture.claude_transcript(&(user_line("u0", "前") + &user_line("huge", &"字".repeat(20_000))));
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+    let opened = client
+        .request(json!({"type": "conversation.open", "request_id": "r2", "stream_id": "c1", "path": path, "limit": 10, "max_bytes": 4096}))
+        .await;
+
+    append(&transcript, &assistant_line("a1", "後"));
+    let push = client.receive().await;
+
+    assert_eq!(ids_of(&opened["page"]), ["u0"], "超大行略過,再往前取到前一則");
+    assert_eq!(ids_of(&push["page"]), ["a1"]);
+}
+
+#[tokio::test]
+async fn an_oversized_middle_line_is_skipped_when_paging_back() {
+    let fixture = Fixture::claude().await;
+    fixture.claude_transcript(&(many_turns(2) + &user_line("huge", &"字".repeat(20_000)) + &user_line("u8", "後一") + &assistant_line("a8", "後二")));
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+
+    let opened = client
+        .request(json!({"type": "conversation.open", "request_id": "r2", "stream_id": "c1", "path": path, "limit": 10, "max_bytes": 4096}))
+        .await;
+    let ids = page_back_to_the_top(&mut client, &path, &opened, 10, 4096).await;
+
+    assert_eq!(ids, ["u0", "a0", "u1", "a1", "u8", "a8"]);
+}
+
+#[tokio::test]
+async fn a_cursor_from_an_empty_transcript_is_not_valid_for_another_file() {
+    let fixture = Fixture::claude().await;
+    let transcript = fixture.claude_transcript("");
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+    let opened = client.request(open_request("r2", "c1", &path, 10)).await;
+    let cursor = opened["page"]["cursor"].as_str().unwrap().to_owned();
+    client
+        .request(json!({"type": "conversation.close", "request_id": "r3", "stream_id": "c1"}))
+        .await;
+    let other = transcript.with_extension("").join("subagents").join("agent-other.jsonl");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::write(&other, user_line("o1", "別的檔") + &assistant_line("o2", "別的回覆")).unwrap();
+
+    let reply = client
+        .request(json!({"type": "conversation.open", "request_id": "r4", "stream_id": "c2", "path": other.to_string_lossy(), "limit": 10, "cursor": cursor}))
+        .await;
+
+    assert_eq!(reply["page"]["reset"], true, "{reply}");
+    assert_eq!(ids_of(&reply["page"]), ["o1", "o2"]);
+}
+
+#[tokio::test]
+async fn a_cursor_is_not_valid_for_a_forked_or_renamed_copy_with_the_same_content() {
+    let fixture = Fixture::claude().await;
+    let content = user_line("u1", "你好") + &assistant_line("a1", "哈囉");
+    let transcript = fixture.claude_transcript(&content);
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+    let opened = client.request(open_request("r2", "c1", &path, 10)).await;
+    let cursor = opened["page"]["cursor"].as_str().unwrap().to_owned();
+    client
+        .request(json!({"type": "conversation.close", "request_id": "r3", "stream_id": "c1"}))
+        .await;
+    let copy = transcript.with_extension("").join("subagents").join("agent-copy.jsonl");
+    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    std::fs::write(&copy, &content).unwrap();
+
+    let reply = client
+        .request(json!({"type": "conversation.open", "request_id": "r4", "stream_id": "c2", "path": copy.to_string_lossy(), "limit": 10, "cursor": cursor}))
+        .await;
+
+    assert_eq!(reply["page"]["reset"], true, "{reply}");
+    assert_eq!(ids_of(&reply["page"]), ["u1", "a1"]);
+}
+
+#[tokio::test]
+async fn a_cursor_stays_valid_across_appends_to_the_same_file() {
+    let fixture = Fixture::claude().await;
+    let transcript = fixture.claude_transcript(&user_line("u1", "你好"));
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+    client.request(open_request("r2", "c1", &path, 10)).await;
+    append(&transcript, &assistant_line("a1", "哈囉"));
+    let push = client.receive().await;
+    let live_cursor = push["page"]["cursor"].as_str().unwrap().to_owned();
+    client
+        .request(json!({"type": "conversation.close", "request_id": "r3", "stream_id": "c1"}))
+        .await;
+    append(&transcript, &user_line("u2", "又來"));
+
+    let reply = client
+        .request(json!({"type": "conversation.open", "request_id": "r4", "stream_id": "c2", "path": path, "limit": 10, "cursor": live_cursor}))
+        .await;
+
+    assert_eq!(reply["page"]["reset"], false, "{reply}");
+    assert_eq!(ids_of(&reply["page"]), ["u2"]);
+}
+
+#[tokio::test]
+async fn open_with_a_cursor_further_behind_than_the_snapshot_limit_resets_with_a_bounded_snapshot() {
+    let fixture = Fixture::claude().await;
+    let transcript = fixture.claude_transcript(&user_line("u0", "起點"));
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+    let first = client.request(open_request("r2", "c1", &path, 10)).await;
+    let cursor = first["page"]["cursor"].as_str().unwrap().to_owned();
+    client
+        .request(json!({"type": "conversation.close", "request_id": "r3", "stream_id": "c1"}))
+        .await;
+    append(&transcript, &many_turns(400));
+
+    let reply = client
+        .request(
+            json!({"type": "conversation.open", "request_id": "r4", "stream_id": "c2", "path": path, "limit": 100000, "max_bytes": 4096, "cursor": cursor}),
+        )
+        .await;
+
+    assert_eq!(reply["page"]["reset"], true, "{reply}");
+    let count = ids_of(&reply["page"]).len();
+    assert!(count > 0 && count < 100, "有上限的快照:{count}");
+    assert!(reply["page"]["older_cursor"].is_string());
+}
+
+#[tokio::test]
+async fn conversation_close_does_not_stop_a_transcript_follow_stream() {
+    let fixture = Fixture::claude().await;
+    let transcript = fixture.claude_transcript(&user_line("u1", "你好"));
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+    let size = std::fs::metadata(&transcript).unwrap().len();
+    client
+        .request(json!({"type": "transcript.follow", "request_id": "r2", "stream_id": "t1", "path": path, "from": size, "limit": 65536}))
+        .await;
+
+    let closed = client
+        .request(json!({"type": "conversation.close", "request_id": "r3", "stream_id": "t1"}))
+        .await;
+    append(&transcript, &assistant_line("a1", "還在追"));
+    let push = client.receive().await;
+
+    assert_eq!(closed["type"], "conversation.close.result");
+    assert_eq!(push["type"], "transcript.update", "{push}");
+}
+
+#[tokio::test]
+async fn transcript_unfollow_does_not_stop_a_conversation_stream() {
+    let fixture = Fixture::claude().await;
+    let transcript = fixture.claude_transcript(&user_line("u1", "你好"));
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+    client.request(open_request("r2", "c1", &path, 10)).await;
+
+    let unfollowed = client
+        .request(json!({"type": "transcript.unfollow", "request_id": "r3", "stream_id": "c1"}))
+        .await;
+    append(&transcript, &assistant_line("a1", "還在追"));
+    let push = client.receive().await;
+
+    assert_eq!(unfollowed["type"], "transcript.unfollow.result");
+    assert_eq!(push["type"], "conversation.update", "{push}");
+}
+
+#[tokio::test]
+async fn limit_is_clamped_to_a_maximum_number_of_messages() {
+    let fixture = Fixture::claude().await;
+    fixture.claude_transcript(&many_turns(700));
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+
+    let reply = client.request(open_request("r2", "c1", &path, 1_000_000)).await;
+
+    assert_eq!(ids_of(&reply["page"]).len(), 1000, "夾到上限");
+    assert!(reply["page"]["older_cursor"].is_string());
+}
+
+#[tokio::test]
+async fn max_bytes_is_clamped_so_one_read_never_takes_a_huge_range() {
+    let fixture = Fixture::claude().await;
+    let lines: String = (0..40).map(|index| user_line(&format!("u{index}"), &"字".repeat(170_000))).collect();
+    fixture.claude_transcript(&lines);
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+
+    let reply = client
+        .request(json!({"type": "conversation.open", "request_id": "r2", "stream_id": "c1", "path": path, "limit": 100, "max_bytes": 1u64 << 30}))
+        .await;
+
+    let count = ids_of(&reply["page"]).len();
+    assert!((1..=16).contains(&count), "單次讀取夾到 8 MiB:{count}");
+}

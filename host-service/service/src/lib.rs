@@ -34,6 +34,7 @@ pub mod conversation;
 pub mod device_store;
 mod direct_push;
 mod directory_list;
+mod follow;
 mod git_changes;
 pub mod grok_transcript;
 pub mod herdr_cli;

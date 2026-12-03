@@ -342,6 +342,33 @@ pub fn window(path: &Path, end: u64, lines: usize, max_bytes: Option<u64>) -> Re
     }
 }
 
+/// `end` 之前最後一行完整的行的 `[起點, 終點)`(終點在換行之後);之前沒有換行時回 `None`。逐塊往前找，記憶體不隨行長增加。
+pub(crate) fn last_line_range(path: &Path, end: u64) -> Result<Option<(u64, u64)>, TranscriptFailure> {
+    let mut file = File::open(path).map_err(|_| TranscriptFailure::Unreadable)?;
+    let mut line_end = None;
+    let mut block_end = end;
+    while block_end > 0 {
+        let block_start = block_end.saturating_sub(LONG_LINE_BLOCK_BYTES);
+        let block = read_range(&mut file, block_start, block_end)?;
+        let mut newlines = block
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, byte)| **byte == b'\n')
+            .map(|(index, _)| block_start + index as u64);
+        if line_end.is_none() {
+            line_end = newlines.next().map(|position| position + 1);
+        }
+        if let Some(end_of_line) = line_end
+            && let Some(previous) = newlines.find(|position| position + 1 < end_of_line)
+        {
+            return Ok(Some((previous + 1, end_of_line)));
+        }
+        block_end = block_start;
+    }
+    Ok(line_end.map(|end_of_line| (0, end_of_line)))
+}
+
 /// 游標之後的狀態(與 SSH 的分段接著讀相同的判斷，另外比對游標前的內容)。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Tail {
@@ -358,6 +385,12 @@ const ANCHOR_BYTES: u64 = 64;
 
 /// 找超過上限的單行結尾時，每次往後讀的區塊大小。
 const LONG_LINE_BLOCK_BYTES: u64 = 1 << 20;
+
+/// 檔案開頭的 `length` bytes(不足就是整個檔案)。
+pub(crate) fn head(path: &Path, length: u64) -> Result<Vec<u8>, TranscriptFailure> {
+    let mut file = File::open(path).map_err(|_| TranscriptFailure::Unreadable)?;
+    read_range(&mut file, 0, length)
+}
 
 /// 游標前最多 `ANCHOR_BYTES` 的內容(開始追蹤時取，之後由 `tail` 接續)。
 pub fn anchor(path: &Path, cursor: u64) -> Result<Vec<u8>, TranscriptFailure> {
