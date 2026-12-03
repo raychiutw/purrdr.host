@@ -1,8 +1,7 @@
 //! Claude hook 事件的入口(raychiutw/purrdr.host#128、ADR-0020):`POST /v1/hook`。
 //!
-//! hook(`claude_hook.rs`)以主機服務資料夾裡的 `hook-token` 認證，只有本人讀得到。收到事件就把該 session 的對話紀錄
-//! 收進事件日誌(分批文字，內容以對話紀錄為準，同一則訊息不會重複記),並依工具呼叫的開始、結束與一輪結束
-//! 通知 `agent_requests`(權限請求與提問靠它知道 TUI 是否先答)。
+//! hook(`claude_hook.rs`)以主機服務資料夾裡的 `hook-token` 認證，只有本人讀得到。收到事件只依工具呼叫的開始、結束與一輪結束
+//! 通知 `agent_requests`(權限請求與提問靠它知道 TUI 是否先答);不讀取也不保存對話紀錄(ADR-0024)。
 
 use std::io;
 use std::path::{Component, Path};
@@ -15,14 +14,13 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use subtle::ConstantTimeEq;
 
-use crate::agent_kind::AgentKind;
 use crate::agent_requests::Resolution;
 use crate::device_store::{create_private_directory, write_private_file};
-use crate::http::{ServiceContext, bearer_token, blocking, error_response};
+use crate::http::{ServiceContext, bearer_token, error_response};
 use crate::permission_request::PermissionHookRequest;
 use crate::protocol::ErrorCode;
 use crate::text_format::hex;
-use crate::transcript::{self, TranscriptFailure};
+use crate::transcript;
 
 /// hook 交事件的路徑(POST,`Authorization: Bearer <hook 權杖>`)。
 pub const HOOK_PATH: &str = "/v1/hook";
@@ -151,13 +149,6 @@ pub(crate) async fn hook(State(context): State<ServiceContext>, headers: HeaderM
     };
     if let Err(rejection) = authorize_transcript(&context, &event.transcript_path) {
         return *rejection;
-    }
-    if let Some(journal) = context.journal.clone() {
-        let path = event.transcript_path.clone();
-        match blocking(move || journal.ingest(&path, AgentKind::Claude)).await {
-            Ok(()) | Err(TranscriptFailure::Absent) => {}
-            Err(failure) => context.log.record(&format!("hook event: transcript was not ingested: {failure:?}")),
-        }
     }
     note_request_progress(&context, &event);
     StatusCode::NO_CONTENT.into_response()

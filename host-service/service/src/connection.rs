@@ -141,8 +141,6 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         subscriptions: HashMap::new(),
         accepted_subscription: None,
         files: context.files.clone(),
-        host_id: context.host_id.clone(),
-        journal: context.journal.clone(),
         file_cache: Arc::new(std::sync::Mutex::new(FileAccessCache::default())),
         file_pacing: RequestPacing::default(),
         file_snapshot: None,
@@ -162,7 +160,6 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         transcript_environment: context.transcripts.clone(),
         files: context.files.clone(),
         host_id: context.host_id.clone(),
-        journal: context.journal.clone(),
         push: context.push.clone(),
         service_management: context.service_management.clone(),
         devices: context.devices.clone(),
@@ -561,7 +558,6 @@ fn is_ordered(message: &ClientMessage) -> bool {
             | ClientMessage::ConversationPreviews(_)
             | ClientMessage::ConversationSubagent(_)
             | ClientMessage::ConversationAway(_)
-            | ClientMessage::JournalRead(_)
             | ClientMessage::EventsSubscribe(_)
             | ClientMessage::EventsUnsubscribe(_)
             | ClientMessage::AgentRequestsSubscribe(_)
@@ -676,7 +672,6 @@ struct SharedHandlers {
     transcript_environment: TranscriptEnvironment,
     files: FileAccessEnvironment,
     host_id: Option<String>,
-    journal: Option<crate::event_journal::EventJournal>,
     push: PushPlugin,
     service_management: Option<ServiceManagement>,
     devices: DeviceStore,
@@ -716,8 +711,6 @@ struct ClientConnection {
     /// herdr 剛接受、等訂閱結果送出後才開始轉送的訂閱。
     accepted_subscription: Option<(String, HerdrSubscription)>,
     files: FileAccessEnvironment,
-    host_id: Option<String>,
-    journal: Option<crate::event_journal::EventJournal>,
     /// 主機取檔：對話紀錄裡 Agent 寫出的路徑與版本快取(在 blocking 執行緒用)。
     file_cache: Arc<std::sync::Mutex<FileAccessCache>>,
     file_pacing: RequestPacing,
@@ -875,9 +868,6 @@ impl SharedHandlers {
                 remote_management::set_auto_update(self.service_management.clone(), request.request_id, request.enabled).await
             }
             ClientMessage::DevicesList(request) => self.devices_list(request.request_id, device).await,
-            ClientMessage::JournalStatus(request) => crate::event_journal::status(self.journal.clone(), request).await,
-            ClientMessage::JournalSetRetention(request) => crate::event_journal::set_retention(self.journal.clone(), request).await,
-            ClientMessage::JournalClear(request) => crate::event_journal::clear(self.journal.clone(), request).await,
             ClientMessage::DevicesRevoke(request) => self.devices_revoke(request.request_id, request.device_id, device).await,
             ClientMessage::Hello(_)
             | ClientMessage::TranscriptLocate(_)
@@ -895,7 +885,6 @@ impl SharedHandlers {
             | ClientMessage::ConversationPreviews(_)
             | ClientMessage::ConversationSubagent(_)
             | ClientMessage::ConversationAway(_)
-            | ClientMessage::JournalRead(_)
             | ClientMessage::EventsSubscribe(_)
             | ClientMessage::EventsUnsubscribe(_)
             | ClientMessage::AgentRequestsSubscribe(_)
@@ -945,10 +934,6 @@ impl ClientConnection {
             ClientMessage::ConversationPreviews(request) => self.transcripts.conversation_previews(request).await,
             ClientMessage::ConversationSubagent(request) => self.transcripts.conversation_subagent(request).await,
             ClientMessage::ConversationAway(request) => self.transcripts.conversation_away(request).await,
-            ClientMessage::JournalRead(request) => {
-                let agent = self.transcripts.readable_agent(&request.path);
-                crate::event_journal::respond(self.journal.clone(), self.host_id.clone(), agent, request).await
-            }
             ClientMessage::EventsSubscribe(request) => self.events_subscribe(request).await,
             ClientMessage::EventsUnsubscribe(request) => {
                 if let Some(forwarding) = self.subscriptions.remove(&request.stream_id) {
@@ -1845,7 +1830,6 @@ impl SharedHandlers {
             read_only,
             home_directory: self.files.home.as_ref().map(|home| home.to_string_lossy().into_owned()),
             host_id: self.host_id.clone(),
-            journal_id: self.journal.as_ref().and_then(|journal| journal.journal_id()),
             features: Some(vec![
                 FEATURE_AGENT_REQUESTS.to_owned(),
                 FEATURE_AGENT_QUESTIONS.to_owned(),

@@ -32,7 +32,6 @@ pub fn legacy_error_code(code: ErrorCode) -> ErrorCode {
         | ErrorCode::CodexLauncherExists
         | ErrorCode::CodexLauncherUnsupported
         | ErrorCode::RequestInterrupted
-        | ErrorCode::JournalDisabled
         | ErrorCode::AgentRequestUnknown => ErrorCode::InternalError,
         other => other,
     }

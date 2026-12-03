@@ -473,13 +473,6 @@ echo my own codex
     ] {
         replies.push((expected_code, client.request(request).await));
     }
-    client
-        .request(json!({"type": "journal.set_retention", "request_id": "j0", "retention": "off"}))
-        .await;
-    let journal_read = client
-        .request(json!({"type": "journal.read", "request_id": "j1", "path": "/nowhere/session.jsonl"}))
-        .await;
-    replies.push(("journal_disabled", journal_read));
     replies
 }
 

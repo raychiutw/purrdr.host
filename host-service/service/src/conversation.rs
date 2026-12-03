@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 use crate::agent_kind::AgentKind;
 use crate::claude_transcript::{self, Role, TranscriptMessage, TranscriptPart};
 use crate::http::blocking;
-use crate::journal_privacy;
+use crate::message_text;
 use crate::protocol::{
     ConversationMetadata, ConversationPage, ConversationPreview, ConversationProgress, ConversationTodo, ConversationUpdate, ServerMessage, TranscriptContext,
     TranscriptPreviewChange, TranscriptStreamEnd,
@@ -320,7 +320,7 @@ fn message_texts(parsed: &[(usize, TranscriptMessage)]) -> Vec<String> {
     let mut ids: Vec<&str> = Vec::new();
     let mut texts: Vec<String> = Vec::new();
     for (_, message) in parsed {
-        let text = journal_privacy::journal_text(message);
+        let text = message_text::message_text(message);
         match ids.iter().position(|id| *id == message.id) {
             Some(position) => texts[position] = text,
             None => {
