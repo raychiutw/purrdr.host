@@ -5285,7 +5285,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// Codex 啟動器 ~/.local/bin/codex 的安裝狀態(raychiutw/purrdr.host#147,0.56.0 起;welcome.features 有 codex_launcher 才能用)。唯讀，唯讀裝置也可用。安裝紀錄壞了回 host_write_failed。
+    /// Codex 啟動器的安裝狀態(raychiutw/purrdr.host#147、#165,0.56.0 起;Unix 是 ~/.local/bin/codex,Windows 是 PowerShell profile 裡的標記區塊;welcome.features 有 codex_launcher 才能用)。唯讀，唯讀裝置也可用。安裝紀錄壞了回 host_write_failed。
     public struct CodexLauncherStatus: Codable, Sendable, Equatable {
         public var requestId: String
 
@@ -5305,7 +5305,7 @@ extension HostServiceProtocol {
         public var requestId: String
         /// ~/.local/bin/codex 是 Purrdr 裝的(有安裝紀錄，內容也還是安裝寫入的);使用者自己放了別的 codex 時是 false。app 先前裝的也算。
         public var installed: Bool
-        /// 這個平台可以安裝;false 時 codex_launcher.install 回 codex_launcher_unsupported(目前 Windows 未實測，不開放)。
+        /// 這個平台可以安裝(macOS、Linux、Windows 都是 true);false 時 codex_launcher.install 回 codex_launcher_unsupported(目前沒有平台是 false)。
         public var supported: Bool
 
         public init(requestId: String, installed: Bool, supported: Bool) {
@@ -5323,7 +5323,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 安裝 Codex 啟動器(raychiutw/purrdr.host#147,0.56.0 起;需要使用者同意,app 先取得同意再送)。在 ~/.local/bin/codex 放一個 POSIX sh 啟動器:在 herdr 的 pane 裡執行時，把 pane 身分(HERDR_ENV、HERDR_PANE_ID、HERDR_SOCKET_PATH)以 -c shell_environment_policy.set.<名稱> 交給 PATH 上真正的 codex，其他參數原樣傳下去;重複的 --no-daemon 只留一個(app 與 herdr 建議的 alias 同時帶時不會讓 codex 啟動失敗)。~/.local/bin/codex 已有別的檔案(使用者自己的 codex)時不覆蓋，回 codex_launcher_exists。app 先前經 SSH 裝的啟動器(有安裝紀錄)直接接手、不重複安裝。安裝紀錄在 ~/.purrdr/codex-launcher/journal.json(與 app 相同格式，記下建立的資料夾)。已裝好時結果相同。寫入類:唯讀裝置回 read_only_device。
+    /// 安裝 Codex 啟動器(raychiutw/purrdr.host#147,0.56.0 起;需要使用者同意,app 先取得同意再送)。在 ~/.local/bin/codex 放一個 POSIX sh 啟動器:在 herdr 的 pane 裡執行時，把 pane 身分(HERDR_ENV、HERDR_PANE_ID、HERDR_SOCKET_PATH)以 -c shell_environment_policy.set.<名稱> 交給 PATH 上真正的 codex，其他參數原樣傳下去;重複的 --no-daemon 只留一個(app 與 herdr 建議的 alias 同時帶時不會讓 codex 啟動失敗)。~/.local/bin/codex 已有別的檔案(使用者自己的 codex)時不覆蓋，回 codex_launcher_exists。app 先前經 SSH 裝的啟動器(有安裝紀錄)直接接手、不重複安裝。安裝紀錄在 ~/.purrdr/codex-launcher/journal.json(與 app 相同格式，記下建立的資料夾)。已裝好時結果相同。Windows(0.56.0 起,raychiutw/purrdr.host#165)不放檔案，改在 PowerShell 7 與 Windows PowerShell 5.1 的 profile(文件資料夾底下的 PowerShell、WindowsPowerShell 資料夾,OneDrive 重新導向時跟著走;不存在就建立並記錄)各加一段以 # >>> Purrdr Codex launcher >>> 與 # <<< Purrdr Codex launcher <<< 包起來的 codex 函式，只在 HERDR_ENV 為 1(herdr 的 Pane)時才定義:注入 Pane 身分(以 TOML 單引號字面字串，引號與路徑不被吃掉)、重複的 --no-daemon 只留一個，其餘參數原樣交給真正的 codex，找不到時印出說明並以 127 結束。只增刪自己的區塊，使用者其他內容不動;profile 裡已有標記區塊但不是 Purrdr 寫的時回 codex_launcher_exists;UTF-16 編碼的 profile 不編輯(回 host_write_failed)。不涵蓋:以 -NoProfile 啟動的 PowerShell、cmd、Git Bash 的 Pane。PowerShell 會自己吃掉命令列上單獨的 --。寫入類:唯讀裝置回 read_only_device。
     public struct CodexLauncherInstall: Codable, Sendable, Equatable {
         public var requestId: String
 
@@ -5343,7 +5343,7 @@ extension HostServiceProtocol {
         public var requestId: String
         /// ~/.local/bin/codex 是 Purrdr 裝的(有安裝紀錄，內容也還是安裝寫入的);使用者自己放了別的 codex 時是 false。app 先前裝的也算。
         public var installed: Bool
-        /// 這個平台可以安裝;false 時 codex_launcher.install 回 codex_launcher_unsupported(目前 Windows 未實測，不開放)。
+        /// 這個平台可以安裝(macOS、Linux、Windows 都是 true);false 時 codex_launcher.install 回 codex_launcher_unsupported(目前沒有平台是 false)。
         public var supported: Bool
 
         public init(requestId: String, installed: Bool, supported: Bool) {
@@ -5361,7 +5361,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 移除 Codex 啟動器(raychiutw/purrdr.host#147,0.56.0 起;解除安裝主機服務時也會移除)。刪掉啟動器與安裝時建立的空資料夾，再刪 ~/.purrdr/codex-launcher/，主機與安裝前相同;使用者安裝後換成自己的 codex 時保留它，沒有安裝時什麼都不做。寫入類:唯讀裝置回 read_only_device。
+    /// 移除 Codex 啟動器(raychiutw/purrdr.host#147,0.56.0 起;解除安裝主機服務時也會移除)。刪掉啟動器與安裝時建立的空資料夾，再刪 ~/.purrdr/codex-launcher/，主機與安裝前相同;使用者安裝後換成自己的 codex 時保留它，沒有安裝時什麼都不做。Windows 拿掉 profile 裡自己的標記區塊(安裝時建立而空了的 profile 與空資料夾一併刪除)，使用者其他內容與安裝後改過的區塊保留。寫入類:唯讀裝置回 read_only_device。
     public struct CodexLauncherRemove: Codable, Sendable, Equatable {
         public var requestId: String
 
@@ -5381,7 +5381,7 @@ extension HostServiceProtocol {
         public var requestId: String
         /// ~/.local/bin/codex 是 Purrdr 裝的(有安裝紀錄，內容也還是安裝寫入的);使用者自己放了別的 codex 時是 false。app 先前裝的也算。
         public var installed: Bool
-        /// 這個平台可以安裝;false 時 codex_launcher.install 回 codex_launcher_unsupported(目前 Windows 未實測，不開放)。
+        /// 這個平台可以安裝(macOS、Linux、Windows 都是 true);false 時 codex_launcher.install 回 codex_launcher_unsupported(目前沒有平台是 false)。
         public var supported: Bool
 
         public init(requestId: String, installed: Bool, supported: Bool) {
@@ -6392,7 +6392,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 錯誤種類。WSS 收到 device_token_invalid／device_token_revoked 後，主機服務以 close code 4401 關閉連線;HTTPS 請求回 401。transcript_not_allowed:session 不是 herdr 目前回報的，或路徑不是這條連線定位過的(或其 session 資料夾 subagents/ 底下的 .jsonl);transcript_unsupported:這種 agent 的對話紀錄主機服務還讀不了;file_changed:file.read 時檔案已不是要求的版本;push_plugin_failed:herdr plugin list／install／uninstall 失敗(message 是 herdr 的輸出);push_not_paired:push.update_muted／push.test 時這支裝置在這台主機沒有推播配對(push.test 另含後台回 404／410);codex_not_found:usage.codex 找不到 codex 執行檔;codex_not_signed_in:Codex 沒以 ChatGPT 登入(或用 API key);codex_failed:codex app-server 回報失敗、沒有回應或回應看不懂(message 是原因);claude_not_found:claude_usage.install 時 Claude Code 的設定資料夾(~/.claude)不存在;claude_settings_not_json:Claude 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.12.0 起);claude_cli_not_found:usage.claude 找不到 claude 執行檔;claude_not_signed_in:Claude Code 沒以 claude.ai 方案登入(API key、第三方供應商時方案用量不適用);claude_usage_failed:claude 的 get_usage 失敗、沒有回應或回應看不懂(message 是原因);antigravity_not_found:antigravity_usage.install 時 Antigravity 的設定資料夾(~/.gemini/antigravity-cli)不存在(0.56.0 起);antigravity_settings_not_json:Antigravity 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.56.0 起);antigravity_unsupported:這個平台還不能安裝 Antigravity 的 status line 包裝(0.56.0 起，目前是 Windows);host_write_failed:claude_usage.*／antigravity_usage.* 的檔案無法安全修改(安裝紀錄壞了、設定檔不是一般檔案或讀不到、讀取之後被改過;message 是原因);push_send_failed:push.test 連不上後台或後台回其他狀態碼(message 是後台的錯誤碼，例如 subscription_required、rate_limited、apns_failed;沒有錯誤碼時是 http <狀態碼> 或連線錯誤);device_unknown:devices.revoke 的 device_id 不是這台主機配對過的裝置;upload_too_large:上傳的總大小或分塊超過 x-maximum-file-size／x-maximum-file-chunk;host_service_not_installed:主機服務不是安裝好的那份，不能從 app 管理;update_in_progress:已有另一個更新在進行;update_failed:取不到最新版本、改不了設定或啟動不了更新程序(message 是原因);pane_changed:送出前比對 expected_session／expected_screen 不符，沒有送出;cwd_not_allowed:git.status／git.diff 的 cwd 不是 herdr 目前回報的 Agent 工作目錄;not_git_repository:cwd 不在 git repo 的工作目錄裡;queue_full:這個 pane 的 Send When Done 佇列已有 20 則;queue_item_unknown:queue.remove／queue.reorder 的 item_id 不在佇列裡;request_interrupted:帶 idempotency_key 的請求在主機服務重啟前沒做完，結果不明，app 先看畫面再決定要不要用新的識別碼重送(0.56.0 起);agent_argument_not_allowed:agent.start 的 args 有清單外的旗標或不合格的值(見 x-agent-start-arguments-description;message 只指出第幾個參數);bypass_permissions_disabled:主機關閉了 Claude 的略過權限(purrdr bypass-permissions deny),要求 bypassPermissions 時不啟動;transcript_too_large:transcript.window 沒給 max_bytes 時，往前讀到 16 MiB 仍湊不滿 lines 行(超大對話檔，#108;改給 max_bytes 取得上限內的部分，或減少 lines);agent_request_unknown:permission.answer 的 agent_request_id 不認得、已結束或是舊的(0.56.0 起);agent_request_terminal_only:題目只能在終端機回答(question.terminal_only 為 true)，裝置送 question.answer／permission.answer 時回它，請求仍在等(0.56.0 起);codex_launcher_exists:codex_launcher.install 時 ~/.local/bin/codex 已是使用者自己的檔案，沒有覆蓋(0.56.0 起);codex_launcher_unsupported:這個平台還不能安裝 Codex 啟動器(0.56.0 起，目前是 Windows);其他 transcript_* 對應行為規格 §4.7 的缺席、不可讀、有歧義、已壓縮。hello.app_version 比 0.56.0 舊或沒給的連線只收 0.55.x 認得的碼:claude_cli_not_found 送 claude_not_found;agent_argument_not_allowed、bypass_permissions_disabled 送 invalid_message;claude_not_signed_in、claude_usage_failed、antigravity_*、codex_launcher_*、request_interrupted、agent_request_unknown 送 internal_error(message 不變);agent_request_terminal_only 送 invalid_message(message 不變)。
+    /// 錯誤種類。WSS 收到 device_token_invalid／device_token_revoked 後，主機服務以 close code 4401 關閉連線;HTTPS 請求回 401。transcript_not_allowed:session 不是 herdr 目前回報的，或路徑不是這條連線定位過的(或其 session 資料夾 subagents/ 底下的 .jsonl);transcript_unsupported:這種 agent 的對話紀錄主機服務還讀不了;file_changed:file.read 時檔案已不是要求的版本;push_plugin_failed:herdr plugin list／install／uninstall 失敗(message 是 herdr 的輸出);push_not_paired:push.update_muted／push.test 時這支裝置在這台主機沒有推播配對(push.test 另含後台回 404／410);codex_not_found:usage.codex 找不到 codex 執行檔;codex_not_signed_in:Codex 沒以 ChatGPT 登入(或用 API key);codex_failed:codex app-server 回報失敗、沒有回應或回應看不懂(message 是原因);claude_not_found:claude_usage.install 時 Claude Code 的設定資料夾(~/.claude)不存在;claude_settings_not_json:Claude 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.12.0 起);claude_cli_not_found:usage.claude 找不到 claude 執行檔;claude_not_signed_in:Claude Code 沒以 claude.ai 方案登入(API key、第三方供應商時方案用量不適用);claude_usage_failed:claude 的 get_usage 失敗、沒有回應或回應看不懂(message 是原因);antigravity_not_found:antigravity_usage.install 時 Antigravity 的設定資料夾(~/.gemini/antigravity-cli)不存在(0.56.0 起);antigravity_settings_not_json:Antigravity 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.56.0 起);antigravity_unsupported:這個平台還不能安裝 Antigravity 的 status line 包裝(0.56.0 起，目前是 Windows);host_write_failed:claude_usage.*／antigravity_usage.* 的檔案無法安全修改(安裝紀錄壞了、設定檔不是一般檔案或讀不到、讀取之後被改過;message 是原因);push_send_failed:push.test 連不上後台或後台回其他狀態碼(message 是後台的錯誤碼，例如 subscription_required、rate_limited、apns_failed;沒有錯誤碼時是 http <狀態碼> 或連線錯誤);device_unknown:devices.revoke 的 device_id 不是這台主機配對過的裝置;upload_too_large:上傳的總大小或分塊超過 x-maximum-file-size／x-maximum-file-chunk;host_service_not_installed:主機服務不是安裝好的那份，不能從 app 管理;update_in_progress:已有另一個更新在進行;update_failed:取不到最新版本、改不了設定或啟動不了更新程序(message 是原因);pane_changed:送出前比對 expected_session／expected_screen 不符，沒有送出;cwd_not_allowed:git.status／git.diff 的 cwd 不是 herdr 目前回報的 Agent 工作目錄;not_git_repository:cwd 不在 git repo 的工作目錄裡;queue_full:這個 pane 的 Send When Done 佇列已有 20 則;queue_item_unknown:queue.remove／queue.reorder 的 item_id 不在佇列裡;request_interrupted:帶 idempotency_key 的請求在主機服務重啟前沒做完，結果不明，app 先看畫面再決定要不要用新的識別碼重送(0.56.0 起);agent_argument_not_allowed:agent.start 的 args 有清單外的旗標或不合格的值(見 x-agent-start-arguments-description;message 只指出第幾個參數);bypass_permissions_disabled:主機關閉了 Claude 的略過權限(purrdr bypass-permissions deny),要求 bypassPermissions 時不啟動;transcript_too_large:transcript.window 沒給 max_bytes 時，往前讀到 16 MiB 仍湊不滿 lines 行(超大對話檔，#108;改給 max_bytes 取得上限內的部分，或減少 lines);agent_request_unknown:permission.answer 的 agent_request_id 不認得、已結束或是舊的(0.56.0 起);agent_request_terminal_only:題目只能在終端機回答(question.terminal_only 為 true)，裝置送 question.answer／permission.answer 時回它，請求仍在等(0.56.0 起);codex_launcher_exists:codex_launcher.install 時 ~/.local/bin/codex 已是使用者自己的檔案(Windows:profile 裡已有標記區塊但不是 Purrdr 寫的)，沒有覆蓋(0.56.0 起);codex_launcher_unsupported:這個平台還不能安裝 Codex 啟動器(0.56.0 起，保留給還不支援的平台;macOS、Linux、Windows 目前都支援，不會回這個碼);其他 transcript_* 對應行為規格 §4.7 的缺席、不可讀、有歧義、已壓縮。hello.app_version 比 0.56.0 舊或沒給的連線只收 0.55.x 認得的碼:claude_cli_not_found 送 claude_not_found;agent_argument_not_allowed、bypass_permissions_disabled 送 invalid_message;claude_not_signed_in、claude_usage_failed、antigravity_*、codex_launcher_*、request_interrupted、agent_request_unknown 送 internal_error(message 不變);agent_request_terminal_only 送 invalid_message(message 不變)。
     public enum ErrorCode: String, Codable, Sendable, CaseIterable {
         case invalidMessage = "invalid_message"
         case handshakeRequired = "handshake_required"
