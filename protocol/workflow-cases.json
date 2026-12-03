@@ -1,0 +1,548 @@
+{
+  "description": "workflow 進度解析成結構化內容(raychiutw/purrdr.host#162、raychiutw/purrdr.ios#752)。app 的 WorkflowRun.parse(run 檔與 journal)與主機服務(workflow_run.rs)跑同一組案例，一致後 app 才改讀主機解析的結果。source 是 run(workflows/<run_id>.json)或 journal(subagents/workflows/<run_id>/journal.jsonl);content 是檔案原樣文字;run 是期望的 WorkflowRun(欄位名同 host-service.schema.json,沒有值的欄位省略),null 表示認不得(主機不猜,回原文)。與 app 現行 Swift 的差異只有兩處:run 檔解析不出 JSON 物件時 Swift 回 nil(同這裡的 null);journal 有內容卻沒有任何 launched／started／result 行時 Swift 回空的執行中,這裡是 null(不猜)。",
+  "cases": [
+    {
+      "name": "run 檔:app 測試的 run.json(名稱、摘要、時長、tokens;agent 依 phase 分組)",
+      "source": "run",
+      "content": "{\n  \"runId\": \"wf_demo01\",\n  \"workflowName\": \"release-review\",\n  \"summary\": \"Checked the release notes, then reviewed their wording.\",\n  \"status\": \"completed\",\n  \"phases\": [\n    {\"title\": \"Check\", \"detail\": \"Open every link in the release notes\"},\n    {\"title\": \"Review\", \"detail\": \"Read the notes for tone and typos\"}\n  ],\n  \"logs\": [\"Started 3 agents\", \"All agents finished\"],\n  \"durationMs\": 125000,\n  \"agentCount\": 3,\n  \"totalTokens\": 48200,\n  \"workflowProgress\": [\n    {\"type\": \"workflow_phase\", \"index\": 0, \"title\": \"Check\"},\n    {\"type\": \"workflow_agent\", \"index\": 0, \"label\": \"links\", \"phaseIndex\": 0, \"phaseTitle\": \"Check\", \"agentId\": \"aw0000000000000001\", \"model\": \"claude-sonnet-5-5\", \"state\": \"done\", \"startedAt\": \"2026-11-16T09:10:00.000Z\", \"durationMs\": 40000, \"tokens\": 15100, \"toolCalls\": 9, \"lastToolName\": \"WebFetch\", \"lastToolSummary\": \"docs/release.md\", \"resultPreview\": \"All 12 links work.\"},\n    {\"type\": \"workflow_agent\", \"index\": 1, \"label\": \"images\", \"phaseIndex\": 0, \"phaseTitle\": \"Check\", \"agentId\": \"aw0000000000000002\", \"model\": \"claude-sonnet-5-5\", \"state\": \"error\", \"durationMs\": 12000, \"tokens\": 3100, \"toolCalls\": 2, \"error\": \"Image folder not found\"},\n    {\"type\": \"workflow_phase\", \"index\": 1, \"title\": \"Review\"},\n    {\"type\": \"workflow_agent\", \"index\": 2, \"label\": \"wording\", \"phaseIndex\": 1, \"phaseTitle\": \"Review\", \"agentId\": \"aw0000000000000003\", \"model\": \"claude-opus-5-5\", \"state\": \"completed\", \"durationMs\": 61000, \"tokens\": 30000, \"toolCalls\": 4, \"resultPreview\": \"Two sentences reworded.\"}\n  ]\n}\n",
+      "run": {
+        "is_running": false,
+        "phases": [
+          {
+            "title": "Check",
+            "agents": [
+              {
+                "label": "links",
+                "state": "completed",
+                "agent_id": "aw0000000000000001",
+                "model": "claude-sonnet-5-5",
+                "duration_ms": 40000,
+                "tokens": 15100,
+                "tool_calls": 9,
+                "activity": "WebFetch docs/release.md",
+                "result_preview": "All 12 links work."
+              },
+              {
+                "label": "images",
+                "state": "failed",
+                "agent_id": "aw0000000000000002",
+                "model": "claude-sonnet-5-5",
+                "duration_ms": 12000,
+                "tokens": 3100,
+                "tool_calls": 2,
+                "error": "Image folder not found"
+              }
+            ],
+            "detail": "Open every link in the release notes"
+          },
+          {
+            "title": "Review",
+            "agents": [
+              {
+                "label": "wording",
+                "state": "completed",
+                "agent_id": "aw0000000000000003",
+                "model": "claude-opus-5-5",
+                "duration_ms": 61000,
+                "tokens": 30000,
+                "tool_calls": 4,
+                "result_preview": "Two sentences reworded."
+              }
+            ],
+            "detail": "Read the notes for tone and typos"
+          }
+        ],
+        "logs": [
+          "Started 3 agents",
+          "All agents finished"
+        ],
+        "name": "release-review",
+        "summary": "Checked the release notes, then reviewed their wording.",
+        "duration_ms": 125000,
+        "agent_count": 3,
+        "total_tokens": 48200
+      }
+    },
+    {
+      "name": "run 檔狀態 \"running\" 算執行中",
+      "source": "run",
+      "content": "{\"status\":\"running\"}",
+      "run": {
+        "is_running": true,
+        "phases": [],
+        "logs": []
+      }
+    },
+    {
+      "name": "run 檔狀態 \"pending\" 算執行中",
+      "source": "run",
+      "content": "{\"status\":\"pending\"}",
+      "run": {
+        "is_running": true,
+        "phases": [],
+        "logs": []
+      }
+    },
+    {
+      "name": "run 檔狀態 \"queued\" 算執行中",
+      "source": "run",
+      "content": "{\"status\":\"queued\"}",
+      "run": {
+        "is_running": true,
+        "phases": [],
+        "logs": []
+      }
+    },
+    {
+      "name": "run 檔狀態 \"started\" 算執行中",
+      "source": "run",
+      "content": "{\"status\":\"started\"}",
+      "run": {
+        "is_running": true,
+        "phases": [],
+        "logs": []
+      }
+    },
+    {
+      "name": "run 檔狀態 null 算執行中",
+      "source": "run",
+      "content": "{\"status\":null}",
+      "run": {
+        "is_running": true,
+        "phases": [],
+        "logs": []
+      }
+    },
+    {
+      "name": "run 檔狀態 \"RUNNING\" 算執行中",
+      "source": "run",
+      "content": "{\"status\":\"RUNNING\"}",
+      "run": {
+        "is_running": true,
+        "phases": [],
+        "logs": []
+      }
+    },
+    {
+      "name": "run 檔沒有 status 欄位算執行中",
+      "source": "run",
+      "content": "{}",
+      "run": {
+        "is_running": true,
+        "phases": [],
+        "logs": []
+      }
+    },
+    {
+      "name": "run 檔 status 不是字串算執行中",
+      "source": "run",
+      "content": "{\"status\":5}",
+      "run": {
+        "is_running": true,
+        "phases": [],
+        "logs": []
+      }
+    },
+    {
+      "name": "run 檔狀態 \"completed\" 算結束",
+      "source": "run",
+      "content": "{\"status\":\"completed\"}",
+      "run": {
+        "is_running": false,
+        "phases": [],
+        "logs": []
+      }
+    },
+    {
+      "name": "run 檔狀態 \"COMPLETED\" 算結束",
+      "source": "run",
+      "content": "{\"status\":\"COMPLETED\"}",
+      "run": {
+        "is_running": false,
+        "phases": [],
+        "logs": []
+      }
+    },
+    {
+      "name": "run 檔狀態 \"failed\" 算結束",
+      "source": "run",
+      "content": "{\"status\":\"failed\"}",
+      "run": {
+        "is_running": false,
+        "phases": [],
+        "logs": []
+      }
+    },
+    {
+      "name": "run 檔狀態 \"cancelled\" 算結束",
+      "source": "run",
+      "content": "{\"status\":\"cancelled\"}",
+      "run": {
+        "is_running": false,
+        "phases": [],
+        "logs": []
+      }
+    },
+    {
+      "name": "run 檔寫一半:不是完整 JSON 就認不得",
+      "source": "run",
+      "content": "{\n  \"runId\": \"wf_demo01\",\n  \"workflowName\": \"release-review\",\n  \"summary\": \"Checked the release notes, then reviewed their wording.\",\n  \"status\": \"completed\",\n  \"phases\": [\n    {\"title\": \"Check\", \"detail\": \"Open every link in the release notes\"},\n    {\"title\": \"Review\", \"detail\": \"Read the notes for",
+      "run": null
+    },
+    {
+      "name": "run 檔是 JSON 陣列:認不得",
+      "source": "run",
+      "content": "[1,2]",
+      "run": null
+    },
+    {
+      "name": "run 檔空字串:認不得",
+      "source": "run",
+      "content": "",
+      "run": null
+    },
+    {
+      "name": "phases:沒有 title 用「Phase N」(N 從 1 起);detail 不是字串略過",
+      "source": "run",
+      "content": "{\"status\":\"done\",\"phases\":[{\"title\":\"A\",\"detail\":7},{},{\"title\":9}]}",
+      "run": {
+        "is_running": false,
+        "phases": [
+          {
+            "title": "A",
+            "agents": []
+          },
+          {
+            "title": "Phase 2",
+            "agents": []
+          },
+          {
+            "title": "Phase 3",
+            "agents": []
+          }
+        ],
+        "logs": []
+      }
+    },
+    {
+      "name": "phases 裡有非物件元素:整個 phases 當作沒有",
+      "source": "run",
+      "content": "{\"status\":\"done\",\"phases\":[{\"title\":\"A\"},3]}",
+      "run": {
+        "is_running": false,
+        "phases": [],
+        "logs": []
+      }
+    },
+    {
+      "name": "workflowProgress:已宣告的 index 不覆蓋、重複 index 略過、缺 title 用「Phase N」",
+      "source": "run",
+      "content": "{\"status\": \"done\", \"phases\": [{\"title\": \"First\"}], \"workflowProgress\": [{\"type\": \"workflow_phase\", \"index\": 0, \"title\": \"ignored-because-declared\"}, {\"type\": \"workflow_phase\", \"index\": 1, \"title\": \"Second\"}, {\"type\": \"workflow_phase\", \"index\": 1, \"title\": \"dup\"}, {\"type\": \"workflow_phase\", \"title\": \"no-index\"}, {\"type\": \"workflow_phase\", \"index\": 2}, {\"type\": \"other\", \"index\": 5}]}",
+      "run": {
+        "is_running": false,
+        "phases": [
+          {
+            "title": "First",
+            "agents": []
+          },
+          {
+            "title": "Second",
+            "agents": []
+          },
+          {
+            "title": "Phase 3",
+            "agents": []
+          }
+        ],
+        "logs": []
+      }
+    },
+    {
+      "name": "workflow_agent:缺 phaseIndex 算 0;沒宣告過的 phase 依 phaseTitle(或「Phase N」)新增",
+      "source": "run",
+      "content": "{\"status\": \"done\", \"workflowProgress\": [{\"type\": \"workflow_agent\", \"label\": \"a\", \"state\": \"done\"}, {\"type\": \"workflow_agent\", \"label\": \"b\", \"phaseIndex\": 4, \"phaseTitle\": \"Late\", \"state\": \"running\"}, {\"type\": \"workflow_agent\", \"label\": \"c\", \"phaseIndex\": 7, \"state\": \"x\"}, {\"type\": \"workflow_agent\", \"label\": \"d\", \"phaseIndex\": 4}]}",
+      "run": {
+        "is_running": false,
+        "phases": [
+          {
+            "title": "Phase 1",
+            "agents": [
+              {
+                "label": "a",
+                "state": "completed"
+              }
+            ]
+          },
+          {
+            "title": "Late",
+            "agents": [
+              {
+                "label": "b",
+                "state": "running"
+              },
+              {
+                "label": "d",
+                "state": "running"
+              }
+            ]
+          },
+          {
+            "title": "Phase 8",
+            "agents": [
+              {
+                "label": "c",
+                "state": "running"
+              }
+            ]
+          }
+        ],
+        "logs": []
+      }
+    },
+    {
+      "name": "agent 狀態:done／completed／cached 完成,error／failed／killed 失敗,其他(含缺、非字串)執行中",
+      "source": "run",
+      "content": "{\"status\": \"done\", \"phases\": [{\"title\": \"P\"}], \"workflowProgress\": [{\"type\": \"workflow_agent\", \"label\": \"done\", \"state\": \"done\"}, {\"type\": \"workflow_agent\", \"label\": \"Completed\", \"state\": \"Completed\"}, {\"type\": \"workflow_agent\", \"label\": \"cached\", \"state\": \"cached\"}, {\"type\": \"workflow_agent\", \"label\": \"error\", \"state\": \"error\"}, {\"type\": \"workflow_agent\", \"label\": \"FAILED\", \"state\": \"FAILED\"}, {\"type\": \"workflow_agent\", \"label\": \"killed\", \"state\": \"killed\"}, {\"type\": \"workflow_agent\", \"label\": \"running\", \"state\": \"running\"}, {\"type\": \"workflow_agent\", \"label\": \"weird\", \"state\": \"weird\"}, {\"type\": \"workflow_agent\", \"label\": \"none\"}, {\"type\": \"workflow_agent\", \"label\": \"num\", \"state\": 3}]}",
+      "run": {
+        "is_running": false,
+        "phases": [
+          {
+            "title": "P",
+            "agents": [
+              {
+                "label": "done",
+                "state": "completed"
+              },
+              {
+                "label": "Completed",
+                "state": "completed"
+              },
+              {
+                "label": "cached",
+                "state": "completed"
+              },
+              {
+                "label": "error",
+                "state": "failed"
+              },
+              {
+                "label": "FAILED",
+                "state": "failed"
+              },
+              {
+                "label": "killed",
+                "state": "failed"
+              },
+              {
+                "label": "running",
+                "state": "running"
+              },
+              {
+                "label": "weird",
+                "state": "running"
+              },
+              {
+                "label": "none",
+                "state": "running"
+              },
+              {
+                "label": "num",
+                "state": "running"
+              }
+            ]
+          }
+        ],
+        "logs": []
+      }
+    },
+    {
+      "name": "agent 欄位:label 預設「Agent」;數字取整數部分、字串不算數字;activity 是 lastToolName 與 lastToolSummary 以空格接起",
+      "source": "run",
+      "content": "{\"status\": \"done\", \"phases\": [{\"title\": \"P\"}], \"workflowProgress\": [{\"type\": \"workflow_agent\", \"phaseIndex\": 0, \"durationMs\": 12.7, \"tokens\": \"5\", \"toolCalls\": null, \"lastToolName\": \"Read\", \"model\": 1}, {\"type\": \"workflow_agent\", \"label\": \"tool-only\", \"phaseIndex\": 0, \"lastToolSummary\": \"x.md\"}, {\"type\": \"workflow_agent\", \"label\": \"ids\", \"phaseIndex\": 0, \"agentId\": 12, \"resultPreview\": 3, \"error\": false}]}",
+      "run": {
+        "is_running": false,
+        "phases": [
+          {
+            "title": "P",
+            "agents": [
+              {
+                "label": "Agent",
+                "state": "running",
+                "duration_ms": 12,
+                "activity": "Read"
+              },
+              {
+                "label": "tool-only",
+                "state": "running",
+                "activity": "x.md"
+              },
+              {
+                "label": "ids",
+                "state": "running"
+              }
+            ]
+          }
+        ],
+        "logs": []
+      }
+    },
+    {
+      "name": "頂層數字:durationMs、agentCount、totalTokens 取整數;字串不算",
+      "source": "run",
+      "content": "{\"status\":\"done\",\"durationMs\":1500.9,\"agentCount\":\"3\",\"totalTokens\":10,\"workflowName\":4,\"summary\":\"s\"}",
+      "run": {
+        "is_running": false,
+        "phases": [],
+        "logs": [],
+        "duration_ms": 1500,
+        "total_tokens": 10,
+        "summary": "s"
+      }
+    },
+    {
+      "name": "logs 有非字串元素:整個 logs 當作沒有",
+      "source": "run",
+      "content": "{\"status\":\"done\",\"logs\":[\"a\",2]}",
+      "run": {
+        "is_running": false,
+        "phases": [],
+        "logs": []
+      }
+    },
+    {
+      "name": "logs 都是字串:照順序保留",
+      "source": "run",
+      "content": "{\"status\":\"done\",\"logs\":[\"b\",\"a\"]}",
+      "run": {
+        "is_running": false,
+        "phases": [],
+        "logs": [
+          "b",
+          "a"
+        ]
+      }
+    },
+    {
+      "name": "journal:app 測試的 journal.jsonl(最後一行撕裂略過)",
+      "source": "journal",
+      "content": "{\"type\":\"launched\",\"runId\":\"wf_demo01\"}\n{\"type\":\"started\",\"agentId\":\"aw0000000000000001\",\"label\":\"links\",\"phase\":\"Check\"}\n{\"type\":\"started\",\"agentId\":\"aw0000000000000002\",\"label\":\"images\",\"phase\":\"Check\"}\n{\"type\":\"result\",\"agentId\":\"aw0000000000000001\",\"result\":\"All 12 links work.\"}\n{\"type\":\"started\",\"agentId\":\"aw0000000000000003\",\"label\":\"wording\",\"phase\":\"Review\"}\n{\"type\":\"result\",\"agentId\":\"aw0000000000000002\",\"error\":\"Image folder not found\"}\n{\"type\":\"started\",\"agentId\":\"aw00000000000\n",
+      "run": {
+        "is_running": true,
+        "phases": [
+          {
+            "title": "Check",
+            "agents": [
+              {
+                "label": "links",
+                "state": "completed",
+                "agent_id": "aw0000000000000001",
+                "result_preview": "All 12 links work."
+              },
+              {
+                "label": "images",
+                "state": "failed",
+                "agent_id": "aw0000000000000002",
+                "error": "Image folder not found"
+              }
+            ]
+          },
+          {
+            "title": "Review",
+            "agents": [
+              {
+                "label": "wording",
+                "state": "running",
+                "agent_id": "aw0000000000000003"
+              }
+            ]
+          }
+        ],
+        "logs": []
+      }
+    },
+    {
+      "name": "journal:started 重複略過、沒有對應 started 的 result 略過、phase 預設「Agents」、空 error 算完成、有 error 優先於 result",
+      "source": "journal",
+      "content": "{\"type\":\"started\",\"agentId\":\"a1\",\"label\":\"one\",\"phase\":\"P\"}\n{\"type\":\"started\",\"agentId\":\"a1\",\"label\":\"dup\",\"phase\":\"Other\"}\n{\"type\":\"result\",\"agentId\":\"ghost\",\"result\":\"x\"}\n{\"type\":\"started\",\"agentId\":\"a2\"}\n{\"type\":\"started\",\"agentId\":\"a3\",\"label\":\"three\",\"phase\":\"P\"}\n{\"type\":\"result\",\"agentId\":\"a3\",\"error\":\"\"}\n{\"type\":\"result\",\"agentId\":\"a2\",\"result\":7}\ngarbage\n{\"type\":\"started\",\"label\":\"no-agent-id\"}\n{\"type\":\"result\",\"agentId\":\"a1\",\"error\":\"boom\",\"result\":\"ignored\"}\n",
+      "run": {
+        "is_running": true,
+        "phases": [
+          {
+            "title": "P",
+            "agents": [
+              {
+                "label": "one",
+                "state": "failed",
+                "agent_id": "a1",
+                "error": "boom"
+              },
+              {
+                "label": "three",
+                "state": "completed",
+                "agent_id": "a3"
+              }
+            ]
+          },
+          {
+            "title": "Agents",
+            "agents": [
+              {
+                "label": "Agent",
+                "state": "completed",
+                "agent_id": "a2"
+              }
+            ]
+          }
+        ],
+        "logs": []
+      }
+    },
+    {
+      "name": "journal:只有 launched 行是還沒有 agent 的執行中",
+      "source": "journal",
+      "content": "{\"type\":\"launched\",\"runId\":\"wf_1\"}\n",
+      "run": {
+        "is_running": true,
+        "phases": [],
+        "logs": []
+      }
+    },
+    {
+      "name": "journal:空檔案是還沒有 agent 的執行中",
+      "source": "journal",
+      "content": "",
+      "run": {
+        "is_running": true,
+        "phases": [],
+        "logs": []
+      }
+    },
+    {
+      "name": "journal:有內容但沒有任何認得的行:認不得",
+      "source": "journal",
+      "content": "garbage\n{\"hello\":1}\n{\"type\":\"mystery\",\"agentId\":\"a\"}\n",
+      "run": null
+    },
+    {
+      "name": "journal:認得的行混在認不到的行裡照常解析",
+      "source": "journal",
+      "content": "garbage\n{\"type\":\"started\",\"agentId\":\"a\",\"label\":\"x\",\"phase\":\"P\"}\n",
+      "run": {
+        "is_running": true,
+        "phases": [
+          {
+            "title": "P",
+            "agents": [
+              {
+                "label": "x",
+                "state": "running",
+                "agent_id": "a"
+              }
+            ]
+          }
+        ],
+        "logs": []
+      }
+    }
+  ]
+}
