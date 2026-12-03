@@ -306,7 +306,9 @@ async fn windows_install_twice_is_harmless_and_status_is_false_before_installing
 async fn windows_status_turns_false_when_the_user_edits_the_block() {
     let harness = Harness::start().await;
     harness.request("install").await;
-    let edited = std::fs::read_to_string(harness.path(PROFILE_7)).unwrap().replace("Installed by Purrdr", "Edited");
+    let edited = std::fs::read_to_string(harness.path(PROFILE_7))
+        .unwrap()
+        .replace("Installed by Purrdr", "Edited");
     harness.write(PROFILE_7, &edited);
 
     let status = harness.request("status").await;
@@ -538,7 +540,11 @@ mod powershell_script {
         harness.request("install").await;
         let real_bin = harness.path("real-bin");
         std::fs::create_dir_all(&real_bin).unwrap();
-        std::fs::write(real_bin.join("codex.ps1"), "foreach ($argument in $args) { [Console]::Out.WriteLine($argument) }\r\n").unwrap();
+        std::fs::write(
+            real_bin.join("codex.ps1"),
+            "foreach ($argument in $args) { [Console]::Out.WriteLine($argument) }\r\n",
+        )
+        .unwrap();
         Scene { harness, real_bin }
     }
 
@@ -566,7 +572,10 @@ mod powershell_script {
                 .env_remove("HERDR_PANE_ID")
                 .env_remove("HERDR_SOCKET_PATH");
             if in_herdr_pane {
-                command.env("HERDR_ENV", "1").env("HERDR_PANE_ID", "p_1").env("HERDR_SOCKET_PATH", r"C:\tmp\a.sock");
+                command
+                    .env("HERDR_ENV", "1")
+                    .env("HERDR_PANE_ID", "p_1")
+                    .env("HERDR_SOCKET_PATH", r"C:\tmp\a.sock");
             }
             let output = command.output().ok()?;
             Some(Outcome {
