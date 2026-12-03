@@ -3,6 +3,7 @@
 //! Codex 的共用 app server 不在 herdr 的 pane 裡啟動，會失去 pane 身分。啟動器放在 `~/.local/bin/codex`,
 //! 在 herdr pane 裡執行時把 pane 身分交給 PATH 上真正的 codex。檔案與安裝紀錄(`~/.purrdr/codex-launcher/journal.json`)
 //! 與 app 的 `CodexLauncherHost`(purrdr.ios)相同，app 經 SSH 先前裝的由主機服務接手;不覆蓋使用者自己的 codex。
+//! Windows 改在 PowerShell profile 加一段 `codex` 函式(`codex_profile.rs`,raychiutw/purrdr.host#165)。
 
 use std::fs;
 use std::io::ErrorKind;
@@ -11,6 +12,7 @@ use std::sync::Mutex;
 
 use crate::atomic_file::{write_atomically, write_atomically_with_mode};
 use crate::claude_usage::{FileState, Journal, hex_digest, home_relative_path, single_entry_journal};
+use crate::codex_profile::{ProfileLauncher, known_documents_directory};
 use crate::connection::error;
 use crate::protocol::{ClientMessage, CodexLauncherInstallResult, CodexLauncherRemoveResult, CodexLauncherStatusResult, ErrorCode, ServerMessage};
 use crate::transcript::TranscriptEnvironment;
@@ -90,16 +92,23 @@ exec "$real" "$@"
 /// 啟動器檔案的寫法(測試用來模擬寫入失敗)。
 type LauncherWriter = dyn Fn(&Path, &[u8]) -> Result<(), CodexLauncherFailure>;
 
-/// Windows 的 pane 預設是 PowerShell，PATH 上的 codex 是 `.cmd`／`.exe`，POSIX sh 啟動器不會被找到，先不開放。
-fn platform_supported() -> bool {
-    !cfg!(windows)
+/// 啟動器的形式:Unix 是 `~/.local/bin/codex` 的 POSIX sh,Windows 是 PowerShell profile 裡的函式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Flavor {
+    Posix,
+    PowerShell,
+}
+
+impl Flavor {
+    fn for_platform() -> Flavor {
+        if cfg!(windows) { Flavor::PowerShell } else { Flavor::Posix }
+    }
 }
 
 #[derive(Debug)]
 pub(crate) enum CodexLauncherFailure {
-    /// `~/.local/bin/codex` 是使用者自己的檔案(或不是一般檔案)，不覆蓋。
+    /// 啟動器的位置(`~/.local/bin/codex`、profile 裡的標記區塊)已被不是 Purrdr 裝的東西占用，不覆蓋。
     Exists,
-    Unsupported,
     WriteFailed(String),
     Internal(String),
 }
@@ -141,18 +150,42 @@ impl Inspection {
 #[derive(Debug, Clone)]
 pub(crate) struct CodexLauncher {
     home: Option<PathBuf>,
+    flavor: Flavor,
+    /// Windows 的「文件」資料夾(Known Folder);在家目錄底下才採用。
+    documents: Option<PathBuf>,
 }
 
 impl CodexLauncher {
     pub fn new(environment: &TranscriptEnvironment) -> Self {
-        CodexLauncher {
-            home: environment.home.clone(),
-        }
+        CodexLauncher::with_flavor(environment.home.clone(), Flavor::for_platform())
     }
 
     /// 只知道家目錄時(解除安裝主機服務)。
     pub fn for_home(home: PathBuf) -> Self {
-        CodexLauncher { home: Some(home) }
+        CodexLauncher::with_flavor(Some(home), Flavor::for_platform())
+    }
+
+    fn with_flavor(home: Option<PathBuf>, flavor: Flavor) -> Self {
+        let documents = if flavor == Flavor::PowerShell {
+            known_documents_directory(home.as_deref())
+        } else {
+            None
+        };
+        CodexLauncher { home, flavor, documents }
+    }
+
+    /// 測試用:指定形式與「文件」資料夾(不去問系統)。
+    #[cfg(test)]
+    fn for_test(home: PathBuf, flavor: Flavor, documents: Option<PathBuf>) -> Self {
+        CodexLauncher {
+            home: Some(home),
+            flavor,
+            documents,
+        }
+    }
+
+    fn profile_launcher(&self) -> Result<ProfileLauncher, CodexLauncherFailure> {
+        Ok(ProfileLauncher::new(self.home()?.to_owned(), self.documents.clone()))
     }
 
     fn home(&self) -> Result<&Path, CodexLauncherFailure> {
@@ -199,10 +232,11 @@ impl CodexLauncher {
     }
 
     fn state(&self) -> Result<CodexLauncherState, CodexLauncherFailure> {
-        Ok(CodexLauncherState {
-            installed: self.inspect()?.owned(),
-            supported: platform_supported(),
-        })
+        let installed = match self.flavor {
+            Flavor::Posix => self.inspect()?.owned(),
+            Flavor::PowerShell => self.profile_launcher()?.installed()?,
+        };
+        Ok(CodexLauncherState { installed, supported: true })
     }
 
     pub(crate) fn status(&self) -> Result<CodexLauncherState, CodexLauncherFailure> {
@@ -218,8 +252,9 @@ impl CodexLauncher {
     /// `install`,啟動器檔案的寫法由呼叫端給(測試用來模擬寫入失敗)。
     fn install_with(&self, write_launcher: &LauncherWriter) -> Result<CodexLauncherState, CodexLauncherFailure> {
         let _serial = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !platform_supported() {
-            return Err(CodexLauncherFailure::Unsupported);
+        if self.flavor == Flavor::PowerShell {
+            self.profile_launcher()?.install(&write_profile_file)?;
+            return self.state();
         }
         let inspection = self.inspect()?;
         let owned = inspection.owned();
@@ -324,6 +359,9 @@ impl CodexLauncher {
     /// 再移除安裝時建的空資料夾與 `~/.purrdr/codex-launcher/`。沒有安裝紀錄時什麼都不做。
     pub fn restore(&self) -> Result<(), CodexLauncherFailure> {
         let _serial = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.flavor == Flavor::PowerShell {
+            return self.profile_launcher()?.restore();
+        }
         let inspection = self.inspect()?;
         let Some(journal) = &inspection.journal else {
             return Ok(());
@@ -396,6 +434,10 @@ impl CodexLauncher {
     }
 }
 
+fn write_profile_file(path: &Path, contents: &[u8]) -> Result<(), CodexLauncherFailure> {
+    Ok(write_atomically(path, contents)?)
+}
+
 fn write_launcher_file(path: &Path, contents: &[u8]) -> Result<(), CodexLauncherFailure> {
     Ok(write_atomically_with_mode(path, contents, Some(0o755))?)
 }
@@ -410,76 +452,135 @@ fn reply(
         Err(CodexLauncherFailure::Exists) => error(
             Some(request_id),
             ErrorCode::CodexLauncherExists,
-            "~/.local/bin/codex is not a Purrdr launcher, so it was left unchanged",
-        ),
-        Err(CodexLauncherFailure::Unsupported) => error(
-            Some(request_id),
-            ErrorCode::CodexLauncherUnsupported,
-            "the Codex launcher is not available on this platform yet",
+            "the Codex launcher location is not a Purrdr launcher, so it was left unchanged",
         ),
         Err(CodexLauncherFailure::WriteFailed(message)) => error(Some(request_id), ErrorCode::HostWriteFailed, &message),
         Err(CodexLauncherFailure::Internal(message)) => error(Some(request_id), ErrorCode::InternalError, &message),
     }
 }
 
-// Windows 不支援安裝(回 Unsupported),回滾只在 Unix 有意義。
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
-    use serde_json::json;
+    #[cfg(unix)]
+    mod posix {
+        use serde_json::json;
 
-    use super::*;
+        use super::super::*;
 
-    fn failing_after_writing(path: &Path, contents: &[u8]) -> Result<(), CodexLauncherFailure> {
-        write_launcher_file(path, contents)?;
-        Err(CodexLauncherFailure::WriteFailed("simulated failure after the launcher was written".to_owned()))
+        fn failing_after_writing(path: &Path, contents: &[u8]) -> Result<(), CodexLauncherFailure> {
+            write_launcher_file(path, contents)?;
+            Err(CodexLauncherFailure::WriteFailed("simulated failure after the launcher was written".to_owned()))
+        }
+
+        #[test]
+        fn a_failed_install_leaves_no_launcher_directories_or_journal_behind() {
+            let home = tempfile::tempdir().unwrap();
+            let launcher = CodexLauncher::for_home(home.path().to_owned());
+
+            let failure = launcher.install_with(&failing_after_writing);
+
+            assert!(matches!(failure, Err(CodexLauncherFailure::WriteFailed(_))));
+            assert!(!home.path().join(LAUNCHER_KEY).exists(), "沒有紀錄的啟動器會被當成使用者的檔案");
+            assert!(!home.path().join(".local").exists());
+            assert!(!home.path().join(FEATURE_DIRECTORY).exists());
+            assert!(launcher.install().is_ok(), "失敗後重試要能成功，不是 Exists");
+        }
+
+        #[test]
+        fn a_failed_install_keeps_directories_that_were_already_there() {
+            let home = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(home.path().join(".local/bin")).unwrap();
+            let launcher = CodexLauncher::for_home(home.path().to_owned());
+
+            let _ = launcher.install_with(&failing_after_writing);
+
+            assert!(home.path().join(".local/bin").is_dir());
+            assert!(!home.path().join(LAUNCHER_KEY).exists());
+        }
+
+        #[test]
+        fn a_failed_takeover_update_keeps_the_previous_launcher_and_journal() {
+            let home = tempfile::tempdir().unwrap();
+            let launcher = CodexLauncher::for_home(home.path().to_owned());
+            launcher.install().unwrap();
+            let previous_launcher = std::fs::read(home.path().join(LAUNCHER_KEY)).unwrap();
+            let old_script = b"#!/bin/sh
+    # old
+    ";
+            std::fs::write(home.path().join(LAUNCHER_KEY), old_script).unwrap();
+            let journal_path = home.path().join(FEATURE_DIRECTORY).join(JOURNAL_FILE);
+            let journal = json!({"version": 1, "entries": [{"path": LAUNCHER_KEY, "installedDigest": hex_digest(old_script)}], "createdDirectories": [".local", ".local/bin"]});
+            std::fs::write(&journal_path, journal.to_string()).unwrap();
+
+            let failure = launcher.install_with(&|_, _| Err(CodexLauncherFailure::WriteFailed("simulated".to_owned())));
+
+            assert!(failure.is_err());
+            assert_ne!(previous_launcher, old_script);
+            assert_eq!(std::fs::read(home.path().join(LAUNCHER_KEY)).unwrap(), old_script);
+            assert_eq!(std::fs::read_to_string(&journal_path).unwrap(), journal.to_string());
+            assert!(launcher.status().unwrap().installed, "仍是 Purrdr 裝的");
+        }
     }
 
-    #[test]
-    fn a_failed_install_leaves_no_launcher_directories_or_journal_behind() {
-        let home = tempfile::tempdir().unwrap();
-        let launcher = CodexLauncher::for_home(home.path().to_owned());
+    mod powershell {
+        use super::super::*;
 
-        let failure = launcher.install_with(&failing_after_writing);
+        const PROFILE: &str = "Documents/PowerShell/Microsoft.PowerShell_profile.ps1";
 
-        assert!(matches!(failure, Err(CodexLauncherFailure::WriteFailed(_))));
-        assert!(!home.path().join(LAUNCHER_KEY).exists(), "沒有紀錄的啟動器會被當成使用者的檔案");
-        assert!(!home.path().join(".local").exists());
-        assert!(!home.path().join(FEATURE_DIRECTORY).exists());
-        assert!(launcher.install().is_ok(), "失敗後重試要能成功，不是 Exists");
-    }
+        fn launcher(home: &Path) -> CodexLauncher {
+            CodexLauncher::for_test(home.to_owned(), Flavor::PowerShell, None)
+        }
 
-    #[test]
-    fn a_failed_install_keeps_directories_that_were_already_there() {
-        let home = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(home.path().join(".local/bin")).unwrap();
-        let launcher = CodexLauncher::for_home(home.path().to_owned());
+        #[test]
+        fn status_is_supported_and_not_installed_before_any_install() {
+            let home = tempfile::tempdir().unwrap();
 
-        let _ = launcher.install_with(&failing_after_writing);
+            let state = launcher(home.path()).status().unwrap();
 
-        assert!(home.path().join(".local/bin").is_dir());
-        assert!(!home.path().join(LAUNCHER_KEY).exists());
-    }
+            assert_eq!(
+                state,
+                CodexLauncherState {
+                    installed: false,
+                    supported: true
+                }
+            );
+            assert!(!home.path().join(".purrdr/codex-launcher").exists());
+        }
 
-    #[test]
-    fn a_failed_takeover_update_keeps_the_previous_launcher_and_journal() {
-        let home = tempfile::tempdir().unwrap();
-        let launcher = CodexLauncher::for_home(home.path().to_owned());
-        launcher.install().unwrap();
-        let previous_launcher = std::fs::read(home.path().join(LAUNCHER_KEY)).unwrap();
-        let old_script = b"#!/bin/sh
-# old
-";
-        std::fs::write(home.path().join(LAUNCHER_KEY), old_script).unwrap();
-        let journal_path = home.path().join(FEATURE_DIRECTORY).join(JOURNAL_FILE);
-        let journal = json!({"version": 1, "entries": [{"path": LAUNCHER_KEY, "installedDigest": hex_digest(old_script)}], "createdDirectories": [".local", ".local/bin"]});
-        std::fs::write(&journal_path, journal.to_string()).unwrap();
+        #[test]
+        fn install_then_remove_round_trips_through_the_handler_state() {
+            let home = tempfile::tempdir().unwrap();
+            let launcher = launcher(home.path());
 
-        let failure = launcher.install_with(&|_, _| Err(CodexLauncherFailure::WriteFailed("simulated".to_owned())));
+            let installed = launcher.install().unwrap();
+            let profile = std::fs::read_to_string(home.path().join(PROFILE)).unwrap();
+            launcher.restore().unwrap();
 
-        assert!(failure.is_err());
-        assert_ne!(previous_launcher, old_script);
-        assert_eq!(std::fs::read(home.path().join(LAUNCHER_KEY)).unwrap(), old_script);
-        assert_eq!(std::fs::read_to_string(&journal_path).unwrap(), journal.to_string());
-        assert!(launcher.status().unwrap().installed, "仍是 Purrdr 裝的");
+            assert_eq!(
+                installed,
+                CodexLauncherState {
+                    installed: true,
+                    supported: true
+                }
+            );
+            assert!(profile.contains("function codex"));
+            assert_eq!(
+                launcher.status().unwrap(),
+                CodexLauncherState {
+                    installed: false,
+                    supported: true
+                }
+            );
+            assert!(!home.path().join("Documents").exists() && !home.path().join(".purrdr/codex-launcher").exists());
+        }
+
+        #[test]
+        fn no_posix_launcher_is_written_for_the_powershell_flavor() {
+            let home = tempfile::tempdir().unwrap();
+
+            launcher(home.path()).install().unwrap();
+
+            assert!(!home.path().join(LAUNCHER_KEY).exists() && !home.path().join(".local").exists());
+        }
     }
 }

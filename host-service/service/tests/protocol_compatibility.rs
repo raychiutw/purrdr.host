@@ -447,6 +447,7 @@ async fn error_paths_service() -> (FakeHerdr, tempfile::TempDir, TestHostService
 /// (預期錯誤碼的開頭, 回覆)。
 async fn new_error_code_replies(app_version: Option<&str>) -> Vec<(&'static str, Value)> {
     let (_herdr, home, service) = error_paths_service().await;
+    // 讓 codex_launcher.install 撞上使用者自己的東西:Unix 是自己的 codex,Windows 是不是 Purrdr 寫的標記區塊。
     std::fs::create_dir_all(home.path().join(".local/bin")).unwrap();
     std::fs::write(
         home.path().join(".local/bin/codex"),
@@ -455,6 +456,15 @@ echo my own codex
 ",
     )
     .unwrap();
+    if cfg!(windows) {
+        let profile_directory = home.path().join("Documents/PowerShell");
+        std::fs::create_dir_all(&profile_directory).unwrap();
+        std::fs::write(
+            profile_directory.join("Microsoft.PowerShell_profile.ps1"),
+            "# >>> Purrdr Codex launcher >>>\r\nmine\r\n# <<< Purrdr Codex launcher <<<\r\n",
+        )
+        .unwrap();
+    }
     let mut client = TestClient::connect(&service).await;
     client.request(hello_as(app_version)).await;
     let mut replies = Vec::new();
@@ -473,13 +483,6 @@ echo my own codex
     ] {
         replies.push((expected_code, client.request(request).await));
     }
-    client
-        .request(json!({"type": "journal.set_retention", "request_id": "j0", "retention": "off"}))
-        .await;
-    let journal_read = client
-        .request(json!({"type": "journal.read", "request_id": "j1", "path": "/nowhere/session.jsonl"}))
-        .await;
-    replies.push(("journal_disabled", journal_read));
     replies
 }
 

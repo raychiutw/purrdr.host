@@ -2,36 +2,50 @@
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
 
 use tokio::task::JoinHandle;
 
 use crate::agent_kind::AgentKind;
 use crate::connection::error;
+use crate::conversation::{self, ConversationSource, SubagentRead};
+use crate::follow::{self, Check};
 use crate::http::blocking;
 use crate::protocol::{
-    ErrorCode, ServerMessage, TranscriptContext, TranscriptDelegation, TranscriptDelegationResult, TranscriptFollow, TranscriptFollowResult,
-    TranscriptLocateResult, TranscriptPreview, TranscriptPreviews, TranscriptPreviewsResult, TranscriptRecord, TranscriptStreamEnd, TranscriptSubagent,
-    TranscriptSubagentResult, TranscriptUnfollow, TranscriptUnfollowResult, TranscriptUpdate, TranscriptWindow, TranscriptWindowResult, TranscriptWorkflow,
-    TranscriptWorkflowResult,
+    ConversationAway, ConversationAwayResult, ConversationClose, ConversationCloseResult, ConversationOlder, ConversationOlderResult, ConversationOpen,
+    ConversationOpenResult, ConversationPreviews, ConversationPreviewsResult, ConversationSubagent, ConversationSubagentResult, ErrorCode, ServerMessage,
+    TranscriptContext, TranscriptDelegation, TranscriptDelegationResult, TranscriptFollow, TranscriptFollowResult, TranscriptLocateResult, TranscriptPreview,
+    TranscriptPreviewEntry, TranscriptPreviews, TranscriptPreviewsResult, TranscriptRecord, TranscriptStreamEnd, TranscriptSubagent, TranscriptSubagentResult,
+    TranscriptUnfollow, TranscriptUnfollowResult, TranscriptUpdate, TranscriptWindow, TranscriptWindowResult, TranscriptWorkflow, TranscriptWorkflowResult,
+    TranscriptWorkflowRun, TranscriptWorkflowRunResult,
 };
-use crate::subscription_queue::{SubscriptionQueue, SubscriptionQueues};
+use crate::subscription_queue::SubscriptionQueues;
 use crate::transcript::{self, AgentSessionInfo, LongLineScan, Record, Tail, TranscriptEnvironment, TranscriptFailure};
 use crate::transcript_context::ContextDialect;
 use crate::transcript_reads;
+use crate::workflow_run;
 
-/// 追蹤中的對話紀錄多久檢查一次(主機本機的檔案大小，不經 herdr)。
-const FOLLOW_INTERVAL: Duration = Duration::from_millis(250);
 /// 開始追蹤時往回找最後一則回覆的範圍。
 const CONTEXT_LOOKBACK_LINES: usize = 200;
 const CONTEXT_LOOKBACK_BYTES: u64 = 4 << 20;
+
+/// 串流屬於哪一組訊息:`transcript.unfollow` 與 `conversation.close` 只能停自己種類的串流。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StreamKind {
+    Transcript,
+    Conversation,
+}
+
+struct Stream {
+    kind: StreamKind,
+    task: JoinHandle<()>,
+}
 
 pub(crate) struct TranscriptSession {
     environment: TranscriptEnvironment,
     /// 定位過的路徑與它的 Agent 種類。
     located: HashMap<String, Option<AgentKind>>,
     /// 追蹤中的串流;連線結束(drop)時全部停止。
-    streams: HashMap<String, JoinHandle<()>>,
+    streams: HashMap<String, Stream>,
     /// 每條追蹤串流各自的待送佇列。
     subscription_queues: SubscriptionQueues,
 }
@@ -39,7 +53,7 @@ pub(crate) struct TranscriptSession {
 impl Drop for TranscriptSession {
     fn drop(&mut self) {
         for stream in self.streams.values() {
-            stream.abort();
+            stream.task.abort();
         }
     }
 }
@@ -82,13 +96,23 @@ impl TranscriptSession {
         };
         let update = StreamUpdate::from_tail(from, tail);
         if update.ended.is_none() {
-            let follow = Following {
+            let source = TranscriptSource {
+                path,
                 cursor: update.cursor,
                 anchor: update.anchor.clone(),
                 scan,
+                limit,
+                dialect,
+                stream_id: request.stream_id.clone(),
             };
-            let task = tokio::spawn(track(path, follow, limit, dialect, request.stream_id.clone(), self.subscription_queues.open()));
-            self.streams.insert(request.stream_id.clone(), task);
+            let task = tokio::spawn(follow::run(source, self.subscription_queues.open()));
+            self.streams.insert(
+                request.stream_id.clone(),
+                Stream {
+                    kind: StreamKind::Transcript,
+                    task,
+                },
+            );
         }
         ServerMessage::TranscriptFollowResult(TranscriptFollowResult {
             request_id: request.request_id,
@@ -103,12 +127,19 @@ impl TranscriptSession {
 
     /// 停止追蹤(不認得的串流也回成功)。
     pub fn unfollow(&mut self, request: TranscriptUnfollow) -> ServerMessage {
-        if let Some(stream) = self.streams.remove(&request.stream_id) {
-            stream.abort();
-        }
+        self.stop_stream(&request.stream_id, StreamKind::Transcript);
         ServerMessage::TranscriptUnfollowResult(TranscriptUnfollowResult {
             request_id: request.request_id,
         })
+    }
+
+    /// 停止這個種類的串流;別種的串流或不認得的 id 不動。
+    fn stop_stream(&mut self, stream_id: &str, kind: StreamKind) {
+        if self.streams.get(stream_id).is_some_and(|stream| stream.kind == kind)
+            && let Some(stream) = self.streams.remove(stream_id)
+        {
+            stream.task.abort();
+        }
     }
 
     /// 定位並取得大小;成功後這個路徑才可讀。
@@ -242,23 +273,62 @@ impl TranscriptSession {
 
     /// 讀 workflow 進度;路徑必須是這條連線可讀的。
     pub async fn workflow(&self, request: TranscriptWorkflow) -> ServerMessage {
-        if !self.is_readable(&request.path) {
-            return failure_message(request.request_id, TranscriptFailure::NotAllowed);
-        }
-        if !transcript_reads::is_safe_delegation_id(&request.run_id) {
-            return invalid(request.request_id, "run_id has unsafe characters");
-        }
-        let transcript = PathBuf::from(&request.path);
-        let (run_id, known_checksum) = (request.run_id, request.known_checksum);
-        match blocking(move || transcript_reads::workflow(&transcript, &run_id, known_checksum.as_deref())).await {
+        match self
+            .workflow_progress(&request.request_id, request.path, request.run_id, request.known_checksum)
+            .await
+        {
             Ok(progress) => ServerMessage::TranscriptWorkflowResult(TranscriptWorkflowResult {
                 request_id: request.request_id,
                 kind: progress.kind,
                 checksum: progress.checksum,
                 content: progress.content,
             }),
-            Err(failure) => failure_message(request.request_id, failure),
+            Err(reply) => *reply,
         }
+    }
+
+    /// 讀 workflow 進度並解析;認不得的內容不猜,回原文。
+    pub async fn workflow_run(&self, request: TranscriptWorkflowRun) -> ServerMessage {
+        match self
+            .workflow_progress(&request.request_id, request.path, request.run_id, request.known_checksum)
+            .await
+        {
+            Ok(progress) => {
+                let parsed = progress.content.as_deref().map(|content| workflow_run::parse(progress.kind, content));
+                let (run, content) = match (parsed, progress.content) {
+                    (Some(Some(run)), _) => (Some(run), None),
+                    (Some(None), raw) => (None, raw),
+                    (None, _) => (None, None),
+                };
+                ServerMessage::TranscriptWorkflowRunResult(TranscriptWorkflowRunResult {
+                    request_id: request.request_id,
+                    kind: progress.kind,
+                    checksum: progress.checksum,
+                    run,
+                    content,
+                })
+            }
+            Err(reply) => *reply,
+        }
+    }
+
+    async fn workflow_progress(
+        &self,
+        request_id: &str,
+        path: String,
+        run_id: String,
+        known_checksum: Option<String>,
+    ) -> Result<transcript_reads::WorkflowProgress, Box<ServerMessage>> {
+        if !self.is_readable(&path) {
+            return Err(Box::new(failure_message(request_id.to_owned(), TranscriptFailure::NotAllowed)));
+        }
+        if !transcript_reads::is_safe_delegation_id(&run_id) {
+            return Err(Box::new(invalid(request_id.to_owned(), "run_id has unsafe characters")));
+        }
+        let transcript = PathBuf::from(path);
+        blocking(move || transcript_reads::workflow(&transcript, &run_id, known_checksum.as_deref()))
+            .await
+            .map_err(|failure| Box::new(failure_message(request_id.to_owned(), failure)))
     }
 
     /// 父對話紀錄中指名委派的行;路徑必須是這條連線可讀的。
@@ -317,68 +387,56 @@ impl StreamUpdate {
         }
     }
 
-    fn from_failure(from: u64, failure: TranscriptFailure) -> Self {
-        let reason = match failure {
-            TranscriptFailure::Absent => TranscriptStreamEnd::Absent,
-            _ => TranscriptStreamEnd::Unreadable,
-        };
+    fn from_failure(from: u64, failure: &TranscriptFailure) -> Self {
         StreamUpdate {
             size: 0,
             records: Vec::new(),
             cursor: from,
             anchor: Vec::new(),
-            ended: Some(reason),
+            ended: Some(follow::end_reason(failure)),
         }
     }
 }
 
-/// 追蹤中的一條串流：游標、比對換檔用的游標前內容，與超長行的掃描進度。
-struct Following {
+/// `transcript.follow` 追蹤中的一條串流(跟讀核心 `follow::run` 的讀取端):游標、比對換檔用的游標前內容，與超長行的掃描進度。
+/// 定期檢查檔案，有新的完整行就推送(每次最多 `limit` bytes,落後很多時分段接著送);檔案變小、被換掉、讀不到時推送結束原因後停止。
+struct TranscriptSource {
+    path: PathBuf,
     cursor: u64,
     anchor: Vec<u8>,
     scan: LongLineScan,
+    limit: u64,
+    dialect: Option<ContextDialect>,
+    stream_id: String,
 }
 
-/// 定期檢查檔案，有新的完整行就推送(每次最多 `limit` bytes,落後很多時分段接著送);檔案變小、被換掉、讀不到時推送結束原因後停止。
-/// app 跟不上時等這條串流有空間才讀下一段：內容留在磁碟上，之後從游標接著讀，不缺也不佔記憶體。
-async fn track(path: PathBuf, mut follow: Following, limit: u64, dialect: Option<ContextDialect>, stream_id: String, queue: SubscriptionQueue) {
-    loop {
-        tokio::time::sleep(FOLLOW_INTERVAL).await;
-        let reading = path.clone();
-        let from = follow.cursor;
-        // 超長行還沒寫完時的掃描進度跟著送進去再拿回來，下一次從掃描到的位置接著找換行。
-        let (result, scan) = blocking(move || {
-            let mut scan = follow.scan;
-            let result = transcript::tail(&reading, from, limit, &follow.anchor, &mut scan);
-            (result.map(|tail| (tail, follow.anchor)), scan)
-        })
-        .await;
-        let (update, anchor) = match result {
-            Ok((tail, anchor)) => (StreamUpdate::from_tail(from, tail), anchor),
-            Err(failure) => (StreamUpdate::from_failure(from, failure), Vec::new()),
+impl follow::Source for TranscriptSource {
+    fn check(&mut self) -> Check {
+        let from = self.cursor;
+        let result = transcript::tail(&self.path, from, self.limit, &self.anchor, &mut self.scan);
+        let update = match result {
+            Ok(tail) => StreamUpdate::from_tail(from, tail),
+            Err(failure) => StreamUpdate::from_failure(from, &failure),
         };
         if update.ended.is_none() && update.records.is_empty() {
-            follow = Following { cursor: from, anchor, scan };
-            continue;
+            return Check::Quiet { caught_up: true };
         }
-        let ended = update.ended.is_some();
-        follow = Following {
-            cursor: update.cursor,
-            anchor: update.anchor,
-            scan,
-        };
-        let context = dialect.and_then(|dialect| latest_context(dialect, &update.records));
+        self.cursor = update.cursor;
+        self.anchor = update.anchor;
+        let context = self.dialect.and_then(|dialect| latest_context(dialect, &update.records));
+        let finished = update.ended.is_some();
         let message = ServerMessage::TranscriptUpdate(TranscriptUpdate {
-            stream_id: stream_id.clone(),
+            stream_id: self.stream_id.clone(),
             size: update.size as i64,
             start: from as i64,
             records: protocol_records(update.records),
             context,
             ended: update.ended,
         });
-        queue.send(&message).await;
-        if ended {
-            return;
+        if finished {
+            Check::Finished(message)
+        } else {
+            Check::Push { message, caught_up: true }
         }
     }
 }
@@ -406,6 +464,173 @@ fn protocol_records(records: Vec<Record>) -> Vec<TranscriptRecord> {
             text: record.text,
         })
         .collect()
+}
+
+impl TranscriptSession {
+    /// 這條連線可讀的路徑與它的 Agent;不行時回失敗訊息。
+    fn conversation_target(&self, request_id: &str, path: &str) -> Result<AgentKind, Box<ServerMessage>> {
+        if !self.is_readable(path) {
+            return Err(Box::new(failure_message(request_id.to_owned(), TranscriptFailure::NotAllowed)));
+        }
+        self.readable_agent(path)
+            .ok_or_else(|| Box::new(failure_message(request_id.to_owned(), TranscriptFailure::Unsupported)))
+    }
+
+    /// 開啟一段已解析的對話:回快照(或游標之後的增量)並開始追蹤。
+    pub async fn conversation_open(&mut self, request: ConversationOpen) -> ServerMessage {
+        let agent = match self.conversation_target(&request.request_id, &request.path) {
+            Ok(agent) => agent,
+            Err(message) => return *message,
+        };
+        if self.streams.contains_key(&request.stream_id) {
+            return invalid(request.request_id, "stream_id is already in use");
+        }
+        let (limit, max_bytes) = match conversation_limits(request.limit, request.max_bytes) {
+            Ok(limits) => limits,
+            Err(message) => return invalid(request.request_id, message),
+        };
+        let path = PathBuf::from(&request.path);
+        let reading = path.clone();
+        let cursor = request.cursor;
+        let opened = blocking(move || conversation::open(&reading, agent, limit, max_bytes, cursor.as_deref())).await;
+        let (page, stream) = match opened {
+            Ok(opened) => opened,
+            Err(failure) => return failure_message(request.request_id, failure),
+        };
+        let source = ConversationSource::new(path, agent, stream, limit, max_bytes, request.stream_id.clone());
+        let task = tokio::spawn(follow::run(source, self.subscription_queues.open()));
+        self.streams.insert(
+            request.stream_id.clone(),
+            Stream {
+                kind: StreamKind::Conversation,
+                task,
+            },
+        );
+        ServerMessage::ConversationOpenResult(ConversationOpenResult {
+            request_id: request.request_id,
+            stream_id: request.stream_id,
+            page,
+            ended: None,
+        })
+    }
+
+    /// 往前一頁。
+    pub async fn conversation_older(&self, request: ConversationOlder) -> ServerMessage {
+        let agent = match self.conversation_target(&request.request_id, &request.path) {
+            Ok(agent) => agent,
+            Err(message) => return *message,
+        };
+        let (limit, max_bytes) = match conversation_limits(request.limit, request.max_bytes) {
+            Ok(limits) => limits,
+            Err(message) => return invalid(request.request_id, message),
+        };
+        let path = PathBuf::from(&request.path);
+        let cursor = request.cursor;
+        match blocking(move || conversation::older(&path, agent, &cursor, limit, max_bytes)).await {
+            Ok(page) => ServerMessage::ConversationOlderResult(ConversationOlderResult {
+                request_id: request.request_id,
+                page,
+            }),
+            Err(failure) => failure_message(request.request_id, failure),
+        }
+    }
+
+    /// 停止追蹤(不認得的串流也回成功)。
+    pub fn conversation_close(&mut self, request: ConversationClose) -> ServerMessage {
+        self.stop_stream(&request.stream_id, StreamKind::Conversation);
+        ServerMessage::ConversationCloseResult(ConversationCloseResult {
+            request_id: request.request_id,
+        })
+    }
+
+    /// 列表預覽;每個路徑都必須是這條連線可讀的。讀不到的不在結果裡。
+    pub async fn conversation_previews(&self, request: ConversationPreviews) -> ServerMessage {
+        if request.entries.iter().any(|entry| !self.is_readable(&entry.path)) {
+            return failure_message(request.request_id, TranscriptFailure::NotAllowed);
+        }
+        let entries: Vec<(TranscriptPreviewEntry, Option<AgentKind>)> = request
+            .entries
+            .into_iter()
+            .map(|entry| {
+                let agent = self.readable_agent(&entry.path);
+                (entry, agent)
+            })
+            .collect();
+        let previews = blocking(move || {
+            entries
+                .into_iter()
+                .filter_map(|(entry, agent)| conversation::preview(Path::new(&entry.path), agent?, entry.key, entry.known_version.as_deref()).ok())
+                .collect()
+        })
+        .await;
+        ServerMessage::ConversationPreviewsResult(ConversationPreviewsResult {
+            request_id: request.request_id,
+            previews,
+        })
+    }
+
+    /// subagent 對話紀錄的路徑與父紀錄中提到這個委派的訊息。
+    pub async fn conversation_subagent(&self, request: ConversationSubagent) -> ServerMessage {
+        let agent = match self.conversation_target(&request.request_id, &request.path) {
+            Ok(agent) => agent,
+            Err(message) => return *message,
+        };
+        let agent_id = request.agent_id.unwrap_or_else(|| request.call_id.clone());
+        if ![&request.call_id, &agent_id].iter().all(|id| transcript_reads::is_safe_delegation_id(id)) {
+            return invalid(request.request_id, "call_id and agent_id must have only safe characters");
+        }
+        let parent = PathBuf::from(&request.path);
+        let (call_id, known_checksum) = (request.call_id, request.known_checksum);
+        match blocking(move || conversation::subagent(&parent, agent, &call_id, &agent_id, known_checksum.as_deref())).await {
+            Ok(SubagentRead {
+                subagent_path,
+                checksum,
+                messages,
+            }) => ServerMessage::ConversationSubagentResult(ConversationSubagentResult {
+                request_id: request.request_id,
+                subagent_path,
+                checksum,
+                messages,
+            }),
+            Err(failure) => failure_message(request.request_id, failure),
+        }
+    }
+
+    /// 離開期間的輪數與工作分鐘。
+    pub async fn conversation_away(&self, request: ConversationAway) -> ServerMessage {
+        let agent = match self.conversation_target(&request.request_id, &request.path) {
+            Ok(agent) => agent,
+            Err(message) => return *message,
+        };
+        let Some(since) = conversation::parse_time(&request.since) else {
+            return invalid(request.request_id, "since must be an RFC 3339 time");
+        };
+        let until = match request.until.as_deref().map(conversation::parse_time) {
+            None => None,
+            Some(Some(until)) => Some(until),
+            Some(None) => return invalid(request.request_id, "until must be an RFC 3339 time"),
+        };
+        let path = PathBuf::from(&request.path);
+        match blocking(move || conversation::away(&path, agent, since, until)).await {
+            Ok((turns, work_minutes)) => ServerMessage::ConversationAwayResult(ConversationAwayResult {
+                request_id: request.request_id,
+                turns,
+                work_minutes,
+            }),
+            Err(failure) => failure_message(request.request_id, failure),
+        }
+    }
+}
+
+/// `limit` 與 `max_bytes` 必須是正數。
+fn conversation_limits(limit: i64, max_bytes: Option<i64>) -> Result<(usize, Option<u64>), &'static str> {
+    let limit = usize::try_from(limit).ok().filter(|limit| *limit > 0).ok_or("limit must be positive")?;
+    let max_bytes = match max_bytes.map(u64::try_from) {
+        None => None,
+        Some(Ok(max_bytes)) if max_bytes > 0 => Some(max_bytes),
+        Some(_) => return Err("max_bytes must be positive"),
+    };
+    Ok((limit, max_bytes))
 }
 
 fn invalid(request_id: String, message: &str) -> ServerMessage {

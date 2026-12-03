@@ -1,7 +1,7 @@
 //! `purrdr-host-service claude-hook`:Claude 的 hook 指令(raychiutw/purrdr.host#128、ADR-0020)。
 //! 只對 herdr Pane 內的 session 作用，把事件交給主機服務;任何出錯都放手(結束碼 0、不輸出、不拖慢 Claude)。
 //!
-//! 外部行為只看子行程的結束碼與輸出，以及主機服務事件日誌的內容(家目錄是暫存資料夾，絕不碰真正的家目錄)。
+//! 外部行為只看子行程的結束碼與輸出，以及主機服務送給裝置的訊息(家目錄是暫存資料夾，絕不碰真正的家目錄)。
 
 mod support;
 
@@ -77,17 +77,6 @@ impl Fixture {
         })
         .to_string()
     }
-
-    fn journal_events(&self) -> usize {
-        let Ok(entries) = std::fs::read_dir(self.home.path().join(".purrdr/host-service/journal")) else {
-            return 0;
-        };
-        entries
-            .flatten()
-            .filter(|entry| entry.path().extension().is_some_and(|extension| extension == "jsonl"))
-            .map(|entry| std::fs::read_to_string(entry.path()).unwrap().lines().count())
-            .sum()
-    }
 }
 
 struct HookRun {
@@ -145,17 +134,6 @@ fn assert_silent_success(run: &HookRun) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn inside_a_herdr_pane_the_event_reaches_the_service_and_the_text_lands_in_the_journal() {
-    let fixture = Fixture::start().await;
-    fixture.write_transcript();
-
-    let run = run_hook(fixture.home.path(), Some("w1:p6"), fixture.hook_input()).await;
-
-    assert_silent_success(&run);
-    assert_eq!(fixture.journal_events(), 2);
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn outside_herdr_the_hook_does_nothing() {
     let fixture = Fixture::start().await;
     fixture.write_transcript();
@@ -167,7 +145,6 @@ async fn outside_herdr_the_hook_does_nothing() {
     assert_silent_success(&without_herdr);
     assert_silent_success(&empty_pane);
     assert_silent_success(&pane_without_marker);
-    assert_eq!(fixture.journal_events(), 0, "herdr 以外的 session 不作用");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -193,7 +170,6 @@ async fn a_rejected_event_does_not_make_the_hook_fail() {
     let run = run_hook(fixture.home.path(), Some("w1:p6"), fixture.hook_input()).await;
 
     assert_silent_success(&run);
-    assert_eq!(fixture.journal_events(), 0);
     drop(fixture.service);
 }
 

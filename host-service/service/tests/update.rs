@@ -894,7 +894,16 @@ fn only_one_update_runs_at_a_time() {
     assert!(message.contains("already in progress") && message.contains("Next:"), "{message}");
     assert_eq!(home_without_update_record(&installed.host), home_before);
     drop(_held);
-    assert!(matches!(updater.apply(), Ok(UpdateOutcome::Updated { .. })), "鎖放開後可以更新");
+    // Linux 上同程序別的測試正在啟動子程序時，子程序 exec 前會短暫帶著鎖檔的 fd,flock 跟著它，所以等鎖真的放開。
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let after_release = loop {
+        let outcome = updater.apply();
+        if !matches!(outcome, Err(UpdateError::InProgress)) || std::time::Instant::now() >= deadline {
+            break outcome;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(matches!(after_release, Ok(UpdateOutcome::Updated { .. })), "鎖放開後可以更新:{after_release:?}");
 }
 
 #[test]

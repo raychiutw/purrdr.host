@@ -30,8 +30,16 @@ pub(crate) const FEATURE_DIRECTORY: &str = ".purrdr/antigravity-usage";
 pub(crate) const SESSIONS_DIRECTORY: &str = ".purrdr/antigravity-usage/sessions";
 /// 安裝紀錄裡設定檔的路徑(相對家目錄，同 app)。
 const SETTINGS_KEY: &str = ".gemini/antigravity-cli/settings.json";
-/// 寫進 `statusLine.command` 的指令:安裝好的主機服務執行檔(agy 以 shell 執行,`~` 會展開)。
-pub(crate) const WRAPPER_COMMAND: &str = "~/.purrdr/host-service/bin/purrdr-host-service antigravity-statusline";
+/// macOS／Linux 寫進 `statusLine.command` 的指令:安裝好的主機服務執行檔(agy 以 shell 執行,`~` 會展開)。
+#[cfg_attr(windows, allow(dead_code))]
+const UNIX_WRAPPER_COMMAND: &str = "~/.purrdr/host-service/bin/purrdr-host-service antigravity-statusline";
+/// Windows 的指令(raychiutw/purrdr.host#164 實測):agy 用 cmd.exe 執行，不展開 `~`、引號會被跳脫成 `\"`，
+/// 所以用 `%USERPROFILE%` 且不含引號;`cd /d` 不加引號能容忍含空白的路徑，資料夾或執行檔不在時安靜結束(exit 0)。
+#[cfg_attr(not(windows), allow(dead_code))]
+const WINDOWS_WRAPPER_COMMAND: &str =
+    r"cd /d %USERPROFILE%\.purrdr\host-service\bin 2>nul && (if exist purrdr-host-service.exe purrdr-host-service.exe antigravity-statusline) || exit /b 0";
+/// 寫進 `statusLine.command` 的指令。
+pub(crate) const WRAPPER_COMMAND: &str = if cfg!(windows) { WINDOWS_WRAPPER_COMMAND } else { UNIX_WRAPPER_COMMAND };
 /// app 經 SSH 裝的舊包裝腳本。
 const OLD_WRAPPER_COMMAND: &str = "~/.purrdr/antigravity-usage/statusline.sh";
 /// 讀得懂的 bucket:Gemini 與第三方模型各 5 小時與每週。
@@ -45,11 +53,6 @@ pub(crate) const BUCKETS: [(&str, AntigravityModelGroup, PlanUsagePeriodKind); 4
 /// 同一個行程裡一次只改一次設定。
 static SERIAL: Mutex<()> = Mutex::new(());
 
-/// Windows 上 agy 如何執行 status line 指令還沒實測，先不開放安裝。
-fn platform_supported() -> bool {
-    !cfg!(windows)
-}
-
 /// 包裝目前的狀態。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AntigravityUsageState {
@@ -61,7 +64,6 @@ pub(crate) struct AntigravityUsageState {
 #[derive(Debug)]
 pub enum AntigravityUsageFailure {
     NotFound,
-    Unsupported,
     SettingsNotJson,
     WriteFailed(String),
     Internal(String),
@@ -84,9 +86,34 @@ impl From<std::io::Error> for AntigravityUsageFailure {
     }
 }
 
+/// cmd.exe 會拆開或展開的字元:家目錄含這些時 `%USERPROFILE%` 展開後指令會壞。
+#[cfg_attr(not(windows), allow(dead_code))]
+const CMD_SPECIAL_CHARACTERS: &[char] = &['&', '^', '|', '<', '>', '(', ')', '%', '!'];
+
+/// Windows 的指令:家目錄沒有 cmd 特殊字元就用 `%USERPROFILE%`，有就改用 8.3 短路徑;取不到短路徑回 `WriteFailed`。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_wrapper_command(home: &Path, short_path: &dyn Fn(&Path) -> Option<PathBuf>) -> Result<String, AntigravityUsageFailure> {
+    if !home.to_string_lossy().contains(CMD_SPECIAL_CHARACTERS) {
+        return Ok(WINDOWS_WRAPPER_COMMAND.to_owned());
+    }
+    let short_home = short_path(home)
+        .map(|path| path.to_string_lossy().into_owned())
+        .filter(|path| !path.contains(CMD_SPECIAL_CHARACTERS))
+        .ok_or_else(|| AntigravityUsageFailure::WriteFailed("the home folder name has characters cmd.exe cannot run and has no 8.3 short path".to_owned()))?;
+    Ok(WINDOWS_WRAPPER_COMMAND.replacen("%USERPROFILE%", &short_home, 1))
+}
+
+/// 是 `windows_wrapper_command` 寫出的指令(只有家目錄那段不同)。
+fn is_windows_wrapper(command: &str) -> bool {
+    let Some((head, tail)) = WINDOWS_WRAPPER_COMMAND.split_once("%USERPROFILE%") else {
+        return false;
+    };
+    command.len() > head.len() + tail.len() && command.starts_with(head) && command.ends_with(tail)
+}
+
 /// 是 Purrdr 的包裝(主機服務執行檔或 app 的舊腳本)。
 fn is_wrapper(command: Option<&str>) -> bool {
-    matches!(command, Some(WRAPPER_COMMAND | OLD_WRAPPER_COMMAND))
+    matches!(command, Some(WRAPPER_COMMAND | OLD_WRAPPER_COMMAND)) || command.is_some_and(is_windows_wrapper)
 }
 
 fn status_line(settings: Option<&[u8]>) -> Option<Map<String, Value>> {
@@ -120,6 +147,15 @@ impl AntigravityUsage {
         self.home
             .as_deref()
             .ok_or_else(|| AntigravityUsageFailure::Internal("the home directory is unknown".to_owned()))
+    }
+
+    /// 寫進 `statusLine.command` 的指令(Windows 依家目錄名稱決定寫法)。
+    fn wrapper_command(&self) -> Result<String, AntigravityUsageFailure> {
+        if cfg!(windows) {
+            windows_wrapper_command(self.home()?, &crate::install::system::windows_short_path)
+        } else {
+            Ok(WRAPPER_COMMAND.to_owned())
+        }
     }
 
     fn directory(&self) -> Result<PathBuf, AntigravityUsageFailure> {
@@ -166,7 +202,7 @@ impl AntigravityUsage {
         Ok(AntigravityUsageState {
             wrapper_active: is_wrapper(status_line_command(settings.contents()).as_deref()),
             antigravity_found: self.settings_path()?.parent().is_some_and(Path::is_dir),
-            supported: platform_supported(),
+            supported: true,
         })
     }
 
@@ -178,9 +214,6 @@ impl AntigravityUsage {
     /// 安裝包裝;已裝好時沿用安裝紀錄，舊腳本換成執行檔。
     pub(crate) fn install(&self) -> Result<AntigravityUsageState, AntigravityUsageFailure> {
         let _serial = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !platform_supported() {
-            return Err(AntigravityUsageFailure::Unsupported);
-        }
         let settings_path = self.settings_path()?;
         let settings = FileState::read(&settings_path);
         let object = match &settings {
@@ -212,7 +245,7 @@ impl AntigravityUsage {
             .and_then(|_| current_command.clone());
         let mut line = current_line.unwrap_or_default();
         line.insert("type".to_owned(), json!("command"));
-        line.insert("command".to_owned(), json!(WRAPPER_COMMAND));
+        line.insert("command".to_owned(), json!(self.wrapper_command()?));
         line.insert("enabled".to_owned(), json!(true));
         if original_command.is_none() {
             line.insert("stack_with_default".to_owned(), json!(true));
@@ -235,8 +268,9 @@ impl AntigravityUsage {
     /// 接手已裝好的包裝：舊腳本換成執行檔，安裝紀錄沿用原本的內容、更新安裝後的雜湊。
     fn adopt(&self, journal: &Journal, settings: &FileState, mut object: Map<String, Value>) -> Result<(), AntigravityUsageFailure> {
         let settings_path = self.settings_path()?;
+        let wrapper_command = self.wrapper_command()?;
         if let Some(Value::Object(line)) = object.get_mut("statusLine") {
-            line.insert("command".to_owned(), json!(WRAPPER_COMMAND));
+            line.insert("command".to_owned(), json!(wrapper_command));
         }
         let adopted = render_settings(&object);
         let entry = journal
@@ -245,7 +279,7 @@ impl AntigravityUsage {
             .find(|entry| entry.path == SETTINGS_KEY)
             .ok_or_else(|| AntigravityUsageFailure::WriteFailed("the install journal has no settings.json entry".to_owned()))?;
         let current = settings.contents().unwrap_or_default();
-        if status_line_command(Some(current)).as_deref() == Some(WRAPPER_COMMAND) {
+        if status_line_command(Some(current)).as_deref() == Some(wrapper_command.as_str()) {
             return Ok(());
         }
         // 使用者裝好後改過其他設定時，安裝紀錄只剩雜湊比對不出來，還原會改走 merge;沒改過就維持可逐 byte 還原。
@@ -261,9 +295,6 @@ impl AntigravityUsage {
     /// 主機服務啟動時接手 app 裝的舊腳本;沒有舊腳本時什麼都不做。
     pub(crate) fn take_over_old_wrapper(&self) -> Result<(), AntigravityUsageFailure> {
         let _serial = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !platform_supported() {
-            return Ok(());
-        }
         let settings = FileState::read(&self.settings_path()?);
         if status_line_command(settings.contents()).as_deref() != Some(OLD_WRAPPER_COMMAND) {
             return Ok(());
@@ -440,11 +471,6 @@ fn failure_reply(request_id: String, failure: AntigravityUsageFailure) -> Server
     let request_id = Some(request_id);
     match failure {
         AntigravityUsageFailure::NotFound => error(request_id, ErrorCode::AntigravityNotFound, "~/.gemini/antigravity-cli does not exist"),
-        AntigravityUsageFailure::Unsupported => error(
-            request_id,
-            ErrorCode::AntigravityUnsupported,
-            "the Antigravity status line wrapper is not available on this platform yet",
-        ),
         AntigravityUsageFailure::SettingsNotJson => error(
             request_id,
             ErrorCode::AntigravitySettingsNotJson,
@@ -526,3 +552,58 @@ fn model_fields(input: &Value) -> Option<Value> {
 
 /// session 檔超過這麼久沒更新就清掉。
 pub(crate) const SESSION_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_command_survives_cmd_exe_as_agy_runs_it() {
+        assert!(!WINDOWS_WRAPPER_COMMAND.contains('"'), "agy 會把引號跳脫成 \\\"，cmd.exe 看不懂");
+        assert!(!WINDOWS_WRAPPER_COMMAND.contains('~'), "cmd.exe 不展開 ~");
+        assert!(WINDOWS_WRAPPER_COMMAND.contains("%USERPROFILE%"));
+        assert!(WINDOWS_WRAPPER_COMMAND.contains("purrdr-host-service.exe antigravity-statusline"));
+        assert!(WINDOWS_WRAPPER_COMMAND.ends_with("|| exit /b 0"), "執行檔不在時要安靜結束");
+    }
+
+    fn no_short_path(_path: &Path) -> Option<PathBuf> {
+        None
+    }
+
+    #[test]
+    fn a_plain_home_keeps_the_userprofile_command() {
+        let command = windows_wrapper_command(Path::new(r"C:\Users\Ray Chiu"), &no_short_path).unwrap();
+
+        assert_eq!(command, WINDOWS_WRAPPER_COMMAND);
+    }
+
+    #[test]
+    fn a_home_with_cmd_special_characters_uses_its_short_path() {
+        for name in ["A&B", "A^B", "A|B", "A<B", "A>B", "A(B)", "A%B"] {
+            let home = PathBuf::from(format!(r"C:\Users\{name}"));
+            let command = windows_wrapper_command(&home, &|_| Some(PathBuf::from(r"C:\Users\AB1234~1"))).unwrap();
+
+            assert!(command.starts_with(r"cd /d C:\Users\AB1234~1\.purrdr\host-service\bin "), "{name}: {command}");
+            assert!(!command.contains("%USERPROFILE%") && !command.contains(name), "{name}: {command}");
+            assert!(command.ends_with("|| exit /b 0"));
+            assert!(is_wrapper(Some(&command)), "要認得自己寫的指令: {command}");
+        }
+    }
+
+    #[test]
+    fn a_special_home_without_a_usable_short_path_is_refused() {
+        let missing = windows_wrapper_command(Path::new(r"C:\Users\A&B"), &no_short_path);
+        let still_special = windows_wrapper_command(Path::new(r"C:\Users\A&B"), &|_| Some(PathBuf::from(r"C:\Users\A&B")));
+
+        assert!(matches!(missing, Err(AntigravityUsageFailure::WriteFailed(_))));
+        assert!(matches!(still_special, Err(AntigravityUsageFailure::WriteFailed(_))));
+    }
+
+    #[test]
+    fn other_commands_are_not_mistaken_for_the_wrapper() {
+        assert!(!is_wrapper(Some(r"cd /d C:\x 2>nul && other")));
+        assert!(!is_wrapper(Some(
+            r"cd /d C:\Users\x\.purrdr\host-service\bin 2>nul && (if exist evil.exe evil.exe) || exit /b 0"
+        )));
+    }
+}

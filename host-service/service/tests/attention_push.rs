@@ -125,10 +125,9 @@ async fn a_revoked_pairing_is_removed_and_others_still_get_the_push() {
     let herdr = herdr().await;
     let _service = start_service_with_observer(herdr.socket.clone(), None, Some(home.path().to_owned()), options()).await;
 
-    wait_for(&backend, |bodies| {
-        sent(bodies, PHONE_KEY, "stuck", "w1:pA") == 1 && sent(bodies, TABLET_KEY, "stuck", "w1:pA") >= 1
-    })
-    .await;
+    // pA、pB 哪個先卡住不一定;平板第一則就收到 410 被刪，之後不會再收到另一個 Pane 的推播。
+    let stuck_to = |bodies: &[Value], key: &str| sent(bodies, key, "stuck", "w1:pA") + sent(bodies, key, "stuck", "w1:pB");
+    wait_for(&backend, |bodies| stuck_to(bodies, PHONE_KEY) >= 1 && stuck_to(bodies, TABLET_KEY) >= 1).await;
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while home.path().join(".purrdr").join("push-tablet").exists() {

@@ -66,6 +66,8 @@ const FEATURE_AGENT_REQUESTS: &str = "agent_requests";
 const FEATURE_AGENT_QUESTIONS: &str = "agent_questions";
 const FEATURE_HERDR_THEME: &str = "herdr_theme";
 const FEATURE_CODEX_LAUNCHER: &str = "codex_launcher";
+const FEATURE_WORKFLOW_PARSED: &str = "workflow_parsed";
+const FEATURE_CONVERSATION_CHANNEL: &str = "conversation_channel";
 
 /// 主機服務內部錯誤的 close code(RFC 6455)。
 const INTERNAL_ERROR_CLOSE_CODE: u16 = 1011;
@@ -139,8 +141,6 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         subscriptions: HashMap::new(),
         accepted_subscription: None,
         files: context.files.clone(),
-        host_id: context.host_id.clone(),
-        journal: context.journal.clone(),
         file_cache: Arc::new(std::sync::Mutex::new(FileAccessCache::default())),
         file_pacing: RequestPacing::default(),
         file_snapshot: None,
@@ -160,7 +160,6 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         transcript_environment: context.transcripts.clone(),
         files: context.files.clone(),
         host_id: context.host_id.clone(),
-        journal: context.journal.clone(),
         push: context.push.clone(),
         service_management: context.service_management.clone(),
         devices: context.devices.clone(),
@@ -267,6 +266,7 @@ const OUTBOUND_QUEUE_CAPACITY: usize = 256;
 const REQUEST_QUEUE_CAPACITY: usize = 64;
 
 /// 要送給 app 的訊息。
+#[allow(clippy::large_enum_variant)]
 enum Outbound {
     Message(ServerMessage),
     /// 送出 close frame 後不再送任何東西。
@@ -550,8 +550,14 @@ fn is_ordered(message: &ClientMessage) -> bool {
             | ClientMessage::TranscriptPreviews(_)
             | ClientMessage::TranscriptSubagent(_)
             | ClientMessage::TranscriptWorkflow(_)
+            | ClientMessage::TranscriptWorkflowRun(_)
             | ClientMessage::TranscriptDelegation(_)
-            | ClientMessage::JournalRead(_)
+            | ClientMessage::ConversationOpen(_)
+            | ClientMessage::ConversationOlder(_)
+            | ClientMessage::ConversationClose(_)
+            | ClientMessage::ConversationPreviews(_)
+            | ClientMessage::ConversationSubagent(_)
+            | ClientMessage::ConversationAway(_)
             | ClientMessage::EventsSubscribe(_)
             | ClientMessage::EventsUnsubscribe(_)
             | ClientMessage::AgentRequestsSubscribe(_)
@@ -601,7 +607,14 @@ fn requires_handshake(message: &ClientMessage) -> bool {
             | ClientMessage::TranscriptPreviews(_)
             | ClientMessage::TranscriptSubagent(_)
             | ClientMessage::TranscriptWorkflow(_)
+            | ClientMessage::TranscriptWorkflowRun(_)
             | ClientMessage::TranscriptDelegation(_)
+            | ClientMessage::ConversationOpen(_)
+            | ClientMessage::ConversationOlder(_)
+            | ClientMessage::ConversationClose(_)
+            | ClientMessage::ConversationPreviews(_)
+            | ClientMessage::ConversationSubagent(_)
+            | ClientMessage::ConversationAway(_)
             | ClientMessage::EventsUnsubscribe(_)
             | ClientMessage::PaneTerminalInput(_)
             | ClientMessage::PaneTerminalResize(_)
@@ -659,7 +672,6 @@ struct SharedHandlers {
     transcript_environment: TranscriptEnvironment,
     files: FileAccessEnvironment,
     host_id: Option<String>,
-    journal: Option<crate::event_journal::EventJournal>,
     push: PushPlugin,
     service_management: Option<ServiceManagement>,
     devices: DeviceStore,
@@ -699,8 +711,6 @@ struct ClientConnection {
     /// herdr 剛接受、等訂閱結果送出後才開始轉送的訂閱。
     accepted_subscription: Option<(String, HerdrSubscription)>,
     files: FileAccessEnvironment,
-    host_id: Option<String>,
-    journal: Option<crate::event_journal::EventJournal>,
     /// 主機取檔：對話紀錄裡 Agent 寫出的路徑與版本快取(在 blocking 執行緒用)。
     file_cache: Arc<std::sync::Mutex<FileAccessCache>>,
     file_pacing: RequestPacing,
@@ -858,9 +868,6 @@ impl SharedHandlers {
                 remote_management::set_auto_update(self.service_management.clone(), request.request_id, request.enabled).await
             }
             ClientMessage::DevicesList(request) => self.devices_list(request.request_id, device).await,
-            ClientMessage::JournalStatus(request) => crate::event_journal::status(self.journal.clone(), request).await,
-            ClientMessage::JournalSetRetention(request) => crate::event_journal::set_retention(self.journal.clone(), request).await,
-            ClientMessage::JournalClear(request) => crate::event_journal::clear(self.journal.clone(), request).await,
             ClientMessage::DevicesRevoke(request) => self.devices_revoke(request.request_id, request.device_id, device).await,
             ClientMessage::Hello(_)
             | ClientMessage::TranscriptLocate(_)
@@ -870,8 +877,14 @@ impl SharedHandlers {
             | ClientMessage::TranscriptPreviews(_)
             | ClientMessage::TranscriptSubagent(_)
             | ClientMessage::TranscriptWorkflow(_)
+            | ClientMessage::TranscriptWorkflowRun(_)
             | ClientMessage::TranscriptDelegation(_)
-            | ClientMessage::JournalRead(_)
+            | ClientMessage::ConversationOpen(_)
+            | ClientMessage::ConversationOlder(_)
+            | ClientMessage::ConversationClose(_)
+            | ClientMessage::ConversationPreviews(_)
+            | ClientMessage::ConversationSubagent(_)
+            | ClientMessage::ConversationAway(_)
             | ClientMessage::EventsSubscribe(_)
             | ClientMessage::EventsUnsubscribe(_)
             | ClientMessage::AgentRequestsSubscribe(_)
@@ -913,11 +926,14 @@ impl ClientConnection {
             ClientMessage::TranscriptPreviews(request) => self.transcripts.previews(request).await,
             ClientMessage::TranscriptSubagent(request) => self.transcripts.subagent(request).await,
             ClientMessage::TranscriptWorkflow(request) => self.transcripts.workflow(request).await,
+            ClientMessage::TranscriptWorkflowRun(request) => self.transcripts.workflow_run(request).await,
             ClientMessage::TranscriptDelegation(request) => self.transcripts.delegation(request).await,
-            ClientMessage::JournalRead(request) => {
-                let agent = self.transcripts.readable_agent(&request.path);
-                crate::event_journal::respond(self.journal.clone(), self.host_id.clone(), agent, request).await
-            }
+            ClientMessage::ConversationOpen(request) => self.transcripts.conversation_open(request).await,
+            ClientMessage::ConversationOlder(request) => self.transcripts.conversation_older(request).await,
+            ClientMessage::ConversationClose(request) => self.transcripts.conversation_close(request),
+            ClientMessage::ConversationPreviews(request) => self.transcripts.conversation_previews(request).await,
+            ClientMessage::ConversationSubagent(request) => self.transcripts.conversation_subagent(request).await,
+            ClientMessage::ConversationAway(request) => self.transcripts.conversation_away(request).await,
             ClientMessage::EventsSubscribe(request) => self.events_subscribe(request).await,
             ClientMessage::EventsUnsubscribe(request) => {
                 if let Some(forwarding) = self.subscriptions.remove(&request.stream_id) {
@@ -1814,12 +1830,13 @@ impl SharedHandlers {
             read_only,
             home_directory: self.files.home.as_ref().map(|home| home.to_string_lossy().into_owned()),
             host_id: self.host_id.clone(),
-            journal_id: self.journal.as_ref().and_then(|journal| journal.journal_id()),
             features: Some(vec![
                 FEATURE_AGENT_REQUESTS.to_owned(),
                 FEATURE_AGENT_QUESTIONS.to_owned(),
                 FEATURE_HERDR_THEME.to_owned(),
                 FEATURE_CODEX_LAUNCHER.to_owned(),
+                FEATURE_WORKFLOW_PARSED.to_owned(),
+                FEATURE_CONVERSATION_CHANNEL.to_owned(),
             ]),
         })
     }

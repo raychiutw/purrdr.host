@@ -1,0 +1,350 @@
+{
+  "description": "核心聊天通道的 metadata、進度、列表預覽與離開摘要(raychiutw/purrdr.host#158、ADR-0024)。主機服務(conversation.rs)與 app 的 Swift 解析器跑同一組案例,全部一致後 app 才刪除自己的解析器。agent 是方言:claude、codex、grok、antigravity、pi-journal。lines 是對話紀錄的原始行,依序讀過。facts:metadata 與 progress 是讀完 lines 後的最新值(null 表示該物件缺席,不猜值);progress.observed_permission_modes 依首次出現的順序。preview:expected 是列表預覽的最後一句(text、date、is_from_user),null 表示沒有;text 去掉 **、__、反引號、行首的 # 與清單記號,空白壓成一格,最多 200 字(超過加 …)。away:turns 與 work_minutes 是 since 之後(含 until 以前)的離開摘要,沒有任何一輪時兩者為 0。",
+  "facts": [
+    {
+      "name": "Claude:最新的模型與 effort 取非 sidechain、非 synthetic、非 API 錯誤的 assistant 行",
+      "agent": "claude",
+      "lines": [
+        "{\"type\":\"assistant\",\"uuid\":\"a1\",\"timestamp\":\"2026-12-03T01:00:05.000Z\",\"isSidechain\":false,\"message\":{\"role\":\"assistant\",\"model\":\"claude-sonnet-4-6\",\"content\":[{\"type\":\"text\",\"text\":\"好\"}]},\"effort\":\"low\"}",
+        "{\"type\":\"assistant\",\"uuid\":\"a2\",\"timestamp\":\"2026-12-03T01:00:05.000Z\",\"isSidechain\":false,\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-4-6\",\"content\":[{\"type\":\"text\",\"text\":\"好\"}]},\"effort\":\"high\"}",
+        "{\"type\":\"assistant\",\"uuid\":\"a3\",\"timestamp\":\"2026-12-03T01:00:05.000Z\",\"isSidechain\":true,\"message\":{\"role\":\"assistant\",\"model\":\"claude-haiku-4-5\",\"content\":[{\"type\":\"text\",\"text\":\"好\"}]},\"effort\":\"max\"}",
+        "{\"type\":\"assistant\",\"uuid\":\"a4\",\"timestamp\":\"2026-12-03T01:00:05.000Z\",\"isSidechain\":false,\"message\":{\"role\":\"assistant\",\"model\":\"<synthetic>\",\"content\":[{\"type\":\"text\",\"text\":\"No response requested.\"}]}}",
+        "{\"type\":\"assistant\",\"uuid\":\"a5\",\"timestamp\":\"2026-12-03T01:00:05.000Z\",\"isSidechain\":false,\"message\":{\"role\":\"assistant\",\"model\":\"claude-haiku-4-5\",\"content\":[{\"type\":\"text\",\"text\":\"limit\"}]},\"isApiErrorMessage\":true}"
+      ],
+      "metadata": {
+        "model": "claude-opus-4-6",
+        "effort": "high"
+      },
+      "progress": null
+    },
+    {
+      "name": "Claude:context 是 input + cache 寫 + cache 讀 + output,上限查模型目錄",
+      "agent": "claude",
+      "lines": [
+        "{\"type\":\"assistant\",\"uuid\":\"a1\",\"timestamp\":\"2026-12-03T01:00:05.000Z\",\"isSidechain\":false,\"message\":{\"role\":\"assistant\",\"model\":\"claude-haiku-4-5-20251001\",\"content\":[{\"type\":\"text\",\"text\":\"好\"}],\"usage\":{\"input_tokens\":100,\"cache_creation_input_tokens\":20,\"cache_read_input_tokens\":300,\"output_tokens\":50}}}"
+      ],
+      "metadata": {
+        "model": "claude-haiku-4-5-20251001"
+      },
+      "progress": {
+        "context": {
+          "tokens": 470,
+          "limit": 200000
+        }
+      }
+    },
+    {
+      "name": "Claude:待辦取最新一份 TodoWrite 的整份清單",
+      "agent": "claude",
+      "lines": [
+        "{\"type\":\"assistant\",\"uuid\":\"a1\",\"timestamp\":\"2026-12-03T01:00:05.000Z\",\"isSidechain\":false,\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-4-6\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"TodoWrite\",\"input\":{\"todos\":[{\"content\":\"舊的\",\"status\":\"pending\"}]}}]}}",
+        "{\"type\":\"assistant\",\"uuid\":\"a2\",\"timestamp\":\"2026-12-03T01:00:05.000Z\",\"isSidechain\":false,\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-4-6\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t2\",\"name\":\"TodoWrite\",\"input\":{\"todos\":[{\"content\":\"整理標籤\",\"status\":\"completed\"},{\"content\":\"更新說明\",\"status\":\"in_progress\"},{\"content\":\"發行\",\"status\":\"pending\"},{\"content\":\"\",\"status\":\"pending\"}]}}]}}"
+      ],
+      "metadata": {
+        "model": "claude-opus-4-6"
+      },
+      "progress": {
+        "todos": [
+          {
+            "text": "整理標籤",
+            "status": "completed"
+          },
+          {
+            "text": "更新說明",
+            "status": "in_progress"
+          },
+          {
+            "text": "發行",
+            "status": "pending"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Claude:權限模式取最新值,曾出現的模式依首次出現的順序,認不得的略過",
+      "agent": "claude",
+      "lines": [
+        "{\"type\":\"permission-mode\",\"permissionMode\":\"default\",\"sessionId\":\"s\"}",
+        "{\"type\":\"permission-mode\",\"permissionMode\":\"bypassPermissions\",\"sessionId\":\"s\"}",
+        "{\"type\":\"permission-mode\",\"permissionMode\":\"未知的模式\",\"sessionId\":\"s\"}",
+        "{\"type\":\"permission-mode\",\"permissionMode\":\"default\",\"sessionId\":\"s\"}",
+        "{\"type\":\"user\",\"uuid\":\"u1\",\"timestamp\":\"2026-12-03T01:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"hi\"},\"permissionMode\":\"plan\"}",
+        "{\"type\":\"user\",\"uuid\":\"u2\",\"timestamp\":\"2026-12-03T01:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"side\"},\"permissionMode\":\"auto\",\"isSidechain\":true}"
+      ],
+      "metadata": null,
+      "progress": {
+        "permission_mode": "plan",
+        "observed_permission_modes": [
+          "normal",
+          "bypassPermissions",
+          "plan"
+        ]
+      }
+    },
+    {
+      "name": "Claude:/effort 與 /model 的輸出更新 effort 與模型",
+      "agent": "claude",
+      "lines": [
+        "{\"type\":\"assistant\",\"uuid\":\"a1\",\"timestamp\":\"2026-12-03T01:00:05.000Z\",\"isSidechain\":false,\"message\":{\"role\":\"assistant\",\"model\":\"claude-sonnet-4-6\",\"content\":[{\"type\":\"text\",\"text\":\"好\"}]},\"effort\":\"low\"}",
+        "{\"type\":\"user\",\"uuid\":\"u1\",\"timestamp\":\"2026-12-03T01:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"<local-command-stdout>Set effort level to high (saved as your default for new sessions)</local-command-stdout>\"}}",
+        "{\"type\":\"user\",\"uuid\":\"u2\",\"timestamp\":\"2026-12-03T01:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"<local-command-stdout>Set model to Opus 4.6 (claude-opus-4-6) for this session only</local-command-stdout>\"}}"
+      ],
+      "metadata": {
+        "model": "claude-opus-4-6",
+        "effort": "high"
+      },
+      "progress": null
+    },
+    {
+      "name": "Codex:turn_context 的模型、effort、核准政策,token_count 的 context 與上限",
+      "agent": "codex",
+      "lines": [
+        "{\"timestamp\":\"2026-12-03T01:00:00Z\",\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-5.5\",\"effort\":\"medium\",\"approval_policy\":\"on-request\"}}",
+        "{\"timestamp\":\"2026-12-03T01:00:01Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"last_token_usage\":{\"total_tokens\":5200},\"model_context_window\":272000}}}",
+        "{\"timestamp\":\"2026-12-03T01:00:02Z\",\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-5.5\",\"effort\":\"high\",\"approval_policy\":\"never\"}}"
+      ],
+      "metadata": {
+        "model": "gpt-5.5",
+        "effort": "high",
+        "approval_policy": "never"
+      },
+      "progress": {
+        "context": {
+          "tokens": 5200,
+          "limit": 272000
+        }
+      }
+    },
+    {
+      "name": "Codex:待辦取 update_plan 最新一份",
+      "agent": "codex",
+      "lines": [
+        "{\"timestamp\":\"2026-12-03T01:00:00Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"update_plan\",\"call_id\":\"c1\",\"arguments\":\"{\\\"plan\\\":[{\\\"step\\\":\\\"舊的\\\",\\\"status\\\":\\\"pending\\\"}]}\"}}",
+        "{\"timestamp\":\"2026-12-03T01:00:05Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"update_plan\",\"call_id\":\"c2\",\"arguments\":\"{\\\"plan\\\":[{\\\"step\\\":\\\"寫測試\\\",\\\"status\\\":\\\"completed\\\"},{\\\"step\\\":\\\"實作\\\",\\\"status\\\":\\\"in_progress\\\"}]}\"}}"
+      ],
+      "metadata": null,
+      "progress": {
+        "todos": [
+          {
+            "text": "寫測試",
+            "status": "completed"
+          },
+          {
+            "text": "實作",
+            "status": "in_progress"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Pi:模型取 model_change 與 assistant,effort 取 thinking_level_change,context 取 contextSnapshot",
+      "agent": "pi-journal",
+      "lines": [
+        "{\"type\":\"model_change\",\"id\":\"m1\",\"modelId\":\"anthropic/claude-opus-4-6\"}",
+        "{\"type\":\"thinking_level_change\",\"id\":\"t1\",\"thinkingLevel\":\"high\"}",
+        "{\"type\":\"message\",\"id\":\"e1\",\"message\":{\"role\":\"assistant\",\"model\":\"anthropic/claude-opus-4-6\",\"content\":[{\"type\":\"text\",\"text\":\"好\"}],\"contextSnapshot\":{\"promptTokens\":12000}}}"
+      ],
+      "metadata": {
+        "model": "anthropic/claude-opus-4-6",
+        "effort": "high"
+      },
+      "progress": {
+        "context": {
+          "tokens": 12000
+        }
+      }
+    },
+    {
+      "name": "Pi:沒有 contextSnapshot 時 context 是 input + cacheRead + cacheWrite,中斷的輪次不算",
+      "agent": "pi-journal",
+      "lines": [
+        "{\"type\":\"message\",\"id\":\"e1\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"好\"}],\"usage\":{\"input\":100,\"cacheRead\":20,\"cacheWrite\":5,\"output\":999}}}",
+        "{\"type\":\"message\",\"id\":\"e2\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"aborted\",\"content\":[{\"type\":\"text\",\"text\":\"停\"}],\"usage\":{\"input\":0,\"cacheRead\":0,\"cacheWrite\":0}}}"
+      ],
+      "metadata": null,
+      "progress": {
+        "context": {
+          "tokens": 125
+        }
+      }
+    },
+    {
+      "name": "Grok:模型取 _meta.modelId,沒有 context 與其他欄位",
+      "agent": "grok",
+      "lines": [
+        "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"_meta\":{\"modelId\":\"grok-code-fast-1\"},\"content\":{\"type\":\"text\",\"text\":\"好\"}}}}"
+      ],
+      "metadata": {
+        "model": "grok-code-fast-1"
+      },
+      "progress": null
+    },
+    {
+      "name": "Antigravity:模型與 context 取 PLANNER_RESPONSE",
+      "agent": "antigravity",
+      "lines": [
+        "{\"type\":\"PLANNER_RESPONSE\",\"model\":\"gemini-3-pro\",\"input_tokens\":1000,\"cache_read_tokens\":200,\"output_tokens\":30}"
+      ],
+      "metadata": {
+        "model": "gemini-3-pro"
+      },
+      "progress": {
+        "context": {
+          "tokens": 1230,
+          "limit": 1048576
+        }
+      }
+    },
+    {
+      "name": "沒有任何相關欄位時兩者都缺席(不猜值)",
+      "agent": "claude",
+      "lines": [
+        "{\"type\":\"user\",\"uuid\":\"u1\",\"timestamp\":\"2026-12-03T01:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"你好\"}}"
+      ],
+      "metadata": null,
+      "progress": null
+    }
+  ],
+  "preview": [
+    {
+      "name": "最後一則非 sidechain、非 system 的 assistant 文字,去 Markdown、壓縮空白",
+      "agent": "claude",
+      "lines": [
+        "{\"type\":\"user\",\"uuid\":\"u1\",\"timestamp\":\"2026-12-03T01:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"第一句\"}}",
+        "{\"type\":\"assistant\",\"uuid\":\"a1\",\"timestamp\":\"2026-12-03T01:00:05.000Z\",\"isSidechain\":false,\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-4-6\",\"content\":[{\"type\":\"text\",\"text\":\"## 標題\\n- **粗體** 與 `程式碼`\\n1. 第二項\\n\\n結尾\"}]}}",
+        "{\"type\":\"assistant\",\"uuid\":\"a2\",\"timestamp\":\"2026-12-03T01:00:09.000Z\",\"isSidechain\":true,\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-4-6\",\"content\":[{\"type\":\"text\",\"text\":\"子代理說的話\"}]}}"
+      ],
+      "expected": {
+        "text": "標題 粗體 與 程式碼 第二項 結尾",
+        "date": "2026-12-03T01:00:05.000Z",
+        "is_from_user": false
+      }
+    },
+    {
+      "name": "最後一則是使用者訊息時標 is_from_user",
+      "agent": "claude",
+      "lines": [
+        "{\"type\":\"assistant\",\"uuid\":\"a1\",\"timestamp\":\"2026-12-03T01:00:05.000Z\",\"isSidechain\":false,\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-4-6\",\"content\":[{\"type\":\"text\",\"text\":\"回覆\"}]}}",
+        "{\"type\":\"user\",\"uuid\":\"u1\",\"timestamp\":\"2026-12-03T01:00:10.000Z\",\"message\":{\"role\":\"user\",\"content\":\"再問一次\"}}"
+      ],
+      "expected": {
+        "text": "再問一次",
+        "date": "2026-12-03T01:00:10.000Z",
+        "is_from_user": true
+      }
+    },
+    {
+      "name": "純工具的訊息跳過,取更早有文字的",
+      "agent": "claude",
+      "lines": [
+        "{\"type\":\"assistant\",\"uuid\":\"a1\",\"timestamp\":\"2026-12-03T01:00:05.000Z\",\"isSidechain\":false,\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-4-6\",\"content\":[{\"type\":\"text\",\"text\":\"做完了\"}]}}",
+        "{\"type\":\"assistant\",\"uuid\":\"a2\",\"timestamp\":\"2026-12-03T01:00:06.000Z\",\"isSidechain\":false,\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-4-6\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}"
+      ],
+      "expected": {
+        "text": "做完了",
+        "date": "2026-12-03T01:00:05.000Z",
+        "is_from_user": false
+      }
+    },
+    {
+      "name": "超過 200 字截斷加 …",
+      "agent": "claude",
+      "lines": [
+        "{\"type\":\"assistant\",\"uuid\":\"a1\",\"timestamp\":\"2026-12-03T01:00:05.000Z\",\"isSidechain\":false,\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-4-6\",\"content\":[{\"type\":\"text\",\"text\":\"長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長\"}]}}"
+      ],
+      "expected": {
+        "text": "長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長長…",
+        "date": "2026-12-03T01:00:05.000Z",
+        "is_from_user": false
+      }
+    },
+    {
+      "name": "使用者訊息的圖片註記不進預覽",
+      "agent": "claude",
+      "lines": [
+        "{\"type\":\"user\",\"uuid\":\"u1\",\"timestamp\":\"2026-12-03T01:00:10.000Z\",\"message\":{\"role\":\"user\",\"content\":\"看這張\\n[Image: source: /tmp/purrdr-uploads/a.png]\\n[Image #1]\"}}"
+      ],
+      "expected": {
+        "text": "看這張",
+        "date": "2026-12-03T01:00:10.000Z",
+        "is_from_user": true
+      }
+    },
+    {
+      "name": "沒有可顯示的文字時沒有預覽",
+      "agent": "claude",
+      "lines": [
+        "{\"type\":\"permission-mode\",\"permissionMode\":\"plan\"}"
+      ],
+      "expected": null
+    },
+    {
+      "name": "Codex 的 assistant 文字",
+      "agent": "codex",
+      "lines": [
+        "{\"timestamp\":\"2026-12-03T01:00:00Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"你好\"}]}}",
+        "{\"timestamp\":\"2026-12-03T01:00:05Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"**完成**了\"}]}}"
+      ],
+      "expected": {
+        "text": "完成了",
+        "date": "2026-12-03T01:00:05.000Z",
+        "is_from_user": false
+      }
+    }
+  ],
+  "away": [
+    {
+      "name": "離開期間兩輪:每輪第一則到最後一則的時間差相加",
+      "agent": "claude",
+      "lines": [
+        "{\"type\":\"user\",\"uuid\":\"u0\",\"timestamp\":\"2026-12-03T00:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"離開前\"}}",
+        "{\"type\":\"assistant\",\"uuid\":\"a0\",\"timestamp\":\"2026-12-03T00:00:30.000Z\",\"isSidechain\":false,\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-4-6\",\"content\":[{\"type\":\"text\",\"text\":\"離開前的回覆\"}]}}",
+        "{\"type\":\"user\",\"uuid\":\"u1\",\"timestamp\":\"2026-12-03T01:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"第一題\"}}",
+        "{\"type\":\"assistant\",\"uuid\":\"a1\",\"timestamp\":\"2026-12-03T01:05:00.000Z\",\"isSidechain\":false,\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-4-6\",\"content\":[{\"type\":\"text\",\"text\":\"答一\"}]}}",
+        "{\"type\":\"user\",\"uuid\":\"u2\",\"timestamp\":\"2026-12-03T02:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"第二題\"}}",
+        "{\"type\":\"assistant\",\"uuid\":\"a2\",\"timestamp\":\"2026-12-03T02:10:00.000Z\",\"isSidechain\":false,\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-4-6\",\"content\":[{\"type\":\"text\",\"text\":\"答二\"}]}}"
+      ],
+      "since": "2026-12-03T00:30:00Z",
+      "until": null,
+      "turns": 2,
+      "work_minutes": 15
+    },
+    {
+      "name": "until 之後的訊息不算",
+      "agent": "claude",
+      "lines": [
+        "{\"type\":\"user\",\"uuid\":\"u1\",\"timestamp\":\"2026-12-03T01:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"第一題\"}}",
+        "{\"type\":\"assistant\",\"uuid\":\"a1\",\"timestamp\":\"2026-12-03T01:05:00.000Z\",\"isSidechain\":false,\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-4-6\",\"content\":[{\"type\":\"text\",\"text\":\"答一\"}]}}",
+        "{\"type\":\"user\",\"uuid\":\"u2\",\"timestamp\":\"2026-12-03T05:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"第二題\"}}",
+        "{\"type\":\"assistant\",\"uuid\":\"a2\",\"timestamp\":\"2026-12-03T05:10:00.000Z\",\"isSidechain\":false,\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-4-6\",\"content\":[{\"type\":\"text\",\"text\":\"答二\"}]}}"
+      ],
+      "since": "2026-12-03T00:30:00Z",
+      "until": "2026-12-03T02:00:00Z",
+      "turns": 1,
+      "work_minutes": 5
+    },
+    {
+      "name": "離開後沒有 Agent 的文字回覆時沒有輪數",
+      "agent": "claude",
+      "lines": [
+        "{\"type\":\"user\",\"uuid\":\"u1\",\"timestamp\":\"2026-12-03T01:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"第一題\"}}"
+      ],
+      "since": "2026-12-03T00:30:00Z",
+      "until": null,
+      "turns": 0,
+      "work_minutes": 0
+    },
+    {
+      "name": "sidechain 的回覆不算",
+      "agent": "claude",
+      "lines": [
+        "{\"type\":\"user\",\"uuid\":\"u1\",\"timestamp\":\"2026-12-03T01:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"第一題\"}}",
+        "{\"type\":\"assistant\",\"uuid\":\"a1\",\"timestamp\":\"2026-12-03T01:05:00.000Z\",\"isSidechain\":true,\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-4-6\",\"content\":[{\"type\":\"text\",\"text\":\"子代理\"}]}}"
+      ],
+      "since": "2026-12-03T00:30:00Z",
+      "until": null,
+      "turns": 0,
+      "work_minutes": 0
+    }
+  ]
+}

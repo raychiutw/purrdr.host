@@ -27,7 +27,7 @@ pub fn run_from_process() -> ExitCode {
         save(home, &input);
     }
     match home.and_then(|home| original_command(&home)) {
-        Some(command) => run_original(&command, &input),
+        Some(command) => run_original(&command, &input, working_directory(&input)),
         None => ExitCode::SUCCESS,
     }
 }
@@ -68,10 +68,20 @@ fn original_command(home: &Path) -> Option<String> {
     (!command.is_empty()).then(|| command.to_owned())
 }
 
+/// agy 回報的工作目錄(輸入的 `cwd`);Windows 的包裝指令先 `cd` 到執行檔資料夾，原本的 status line 要切回這裡。
+fn working_directory(input: &[u8]) -> Option<PathBuf> {
+    let parsed = serde_json::from_slice::<Value>(input).ok()?;
+    let directory = PathBuf::from(parsed.get("cwd")?.as_str()?);
+    directory.is_dir().then_some(directory)
+}
+
 /// 以 shell 執行原本的 status line(同 app 舊腳本的 `sh -c`),輸入結尾補一個換行。
-fn run_original(command: &str, input: &[u8]) -> ExitCode {
+fn run_original(command: &str, input: &[u8], working_directory: Option<PathBuf>) -> ExitCode {
     let mut shell = if cfg!(windows) { Command::new("cmd") } else { Command::new("sh") };
     shell.args(if cfg!(windows) { ["/C", command] } else { ["-c", command] });
+    if let Some(directory) = working_directory {
+        shell.current_dir(directory);
+    }
     let Ok(mut child) = shell.stdin(Stdio::piped()).stdout(Stdio::inherit()).stderr(Stdio::inherit()).spawn() else {
         return ExitCode::FAILURE;
     };

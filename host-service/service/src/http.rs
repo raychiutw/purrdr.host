@@ -62,8 +62,6 @@ pub(crate) struct ServiceContext {
     pub accepted_requests: crate::accepted_requests::AcceptedRequests,
     /// 主機 ID;存不了時 None,welcome 省略。
     pub host_id: Option<String>,
-    /// 事件日誌;關閉或開不了時 None,welcome 省略日誌 ID。
-    pub journal: Option<crate::event_journal::EventJournal>,
     /// Claude hook 的權杖(`hook-token`);存不了時 None，hook 事件一律回 503。
     pub hook_token: Option<String>,
     /// 等裝置回答的請求(Claude 的權限請求;之後的提問共用)。

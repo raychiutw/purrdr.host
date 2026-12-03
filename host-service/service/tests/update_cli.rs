@@ -2,7 +2,8 @@
 
 mod install_support;
 
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::{PoisonError, RwLock};
 
 use install_support::release::FakeReleaseServer;
 use install_support::{TempDirectory, snapshot};
@@ -16,17 +17,30 @@ fn host_service_executable() -> std::path::PathBuf {
     std::env::var_os("PURRDR_HOST_SERVICE_EXE").map_or_else(|| env!("CARGO_BIN_EXE_purrdr-host-service").into(), Into::into)
 }
 
+/// 複製執行檔時拿寫鎖、啟動子程序時拿讀鎖：子程序在 exec 前會帶著複製中的寫入 fd,
+/// 被複製的那份此時執行會失敗(Linux 的 ETXTBSY)。
+static COPYING_EXECUTABLE: RwLock<()> = RwLock::new(());
+
+fn spawn(command: &mut Command) -> Child {
+    let _no_copy_in_progress = COPYING_EXECUTABLE.read().unwrap_or_else(PoisonError::into_inner);
+    command.spawn().unwrap()
+}
+
 /// 以暫存家目錄、指向假 Release 伺服器執行主機服務的執行檔(stdin 是空的)。
 fn run(home: &TempDirectory, release_url: &str, arguments: &[&str]) -> Output {
-    Command::new(host_service_executable())
-        .args(arguments)
-        .env("HOME", &home.0)
-        .env("USERPROFILE", &home.0)
-        .env_remove("XDG_CONFIG_HOME")
-        .env("PURRDR_HOST_SERVICE_RELEASE_URL", release_url)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap()
+    spawn(
+        Command::new(host_service_executable())
+            .args(arguments)
+            .env("HOME", &home.0)
+            .env("USERPROFILE", &home.0)
+            .env_remove("XDG_CONFIG_HOME")
+            .env("PURRDR_HOST_SERVICE_RELEASE_URL", release_url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )
+    .wait_with_output()
+    .unwrap()
 }
 
 fn stdout(output: &Output) -> String {
@@ -43,7 +57,10 @@ fn installed_home() -> TempDirectory {
     let bin = home.0.join(".purrdr/host-service/bin");
     std::fs::create_dir_all(&bin).unwrap();
     let name = if cfg!(windows) { "purrdr-host-service.exe" } else { "purrdr-host-service" };
-    std::fs::copy(host_service_executable(), bin.join(name)).unwrap();
+    {
+        let _no_spawning = COPYING_EXECUTABLE.write().unwrap_or_else(PoisonError::into_inner);
+        std::fs::copy(host_service_executable(), bin.join(name)).unwrap();
+    }
     let record = r#"{"port":47999,"herdr_session":null,"https_port":443,"https_address":"https://studio.tail1234.ts.net","serve_configured":true,"created_directories":[]}"#;
     std::fs::write(home.0.join(".purrdr/host-service/install.json"), record).unwrap();
     home
@@ -224,14 +241,14 @@ fn auto_update_without_install_says_how_to_install() {
 #[test]
 fn running_service_tells_the_updater_its_version() {
     let state = TempDirectory::new("running-marker");
-    let mut service = Command::new(host_service_executable())
-        .args(["--port", "0", "--state-dir"])
-        .arg(&state.0)
-        .env("HERDR_SOCKET_PATH", "purrdr-running-marker-missing-socket")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut service = spawn(
+        Command::new(host_service_executable())
+            .args(["--port", "0", "--state-dir"])
+            .arg(&state.0)
+            .env("HERDR_SOCKET_PATH", "purrdr-running-marker-missing-socket")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
     let marker_file = state.0.join("running.json");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while !marker_file.is_file() && std::time::Instant::now() < deadline {

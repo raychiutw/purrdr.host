@@ -37,7 +37,7 @@ pub trait HostSystem {
 
 #[cfg(windows)]
 #[allow(unsafe_code)] // 只有這個函式:GetShortPathNameW。
-fn windows_short_path(path: &Path) -> Option<PathBuf> {
+pub(crate) fn windows_short_path(path: &Path) -> Option<PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
@@ -59,7 +59,7 @@ fn windows_short_path(path: &Path) -> Option<PathBuf> {
 }
 
 #[cfg(not(windows))]
-fn windows_short_path(_path: &Path) -> Option<PathBuf> {
+pub(crate) fn windows_short_path(_path: &Path) -> Option<PathBuf> {
     None
 }
 

@@ -2,6 +2,13 @@
 
 主機服務每個版本的更新內容。發行時 Release 頁面會帶上對應版本這一段;發新版前先在最上面加一段 `## <版本>`。
 
+## 未發行
+
+- Windows 也能安裝 Codex 啟動器：在 app 裡一鍵安裝後，主機在 herdr 的終端機直接打 `codex`，herdr 就拿得到對話的 session id。做法是在 PowerShell 的 profile 加一段只在 herdr 的 Pane 裡才生效的設定，其他地方完全不介入；移除（含解除安裝主機服務）會還原，你自己的內容不動。Windows PowerShell 5.1 只在你原本就有 profile 時才加。限制：以 `-NoProfile` 啟動的 PowerShell、cmd、Git Bash 的終端機不適用。
+- Windows 也能從 app 開啟 Antigravity 的方案用量:以 Antigravity 在 Windows 實際使用的 cmd.exe 寫法安裝，主機服務更新、移除中途不會讓 Antigravity 出錯，也能完整還原設定。
+- 主機服務停止或重啟時，偶爾會留下「由主機服務送推播」的標記，讓推播外掛最多約 2 分鐘不接手而漏送通知;現在停止時一定收回。
+- 主機不再另存對話副本：聊天內容直接從 Agent 的對話紀錄讀取，舊版留在主機上的對話副本(含保存期限設定)會在主機服務更新後自動刪除，不再背景收錄任何對話。
+
 ## 0.21.0
 
 - Codex 啟動器改由主機服務提供：不論用哪種方式連線，都能在 app 裡一鍵安裝與移除，讓 herdr 認得 Codex 的對話。不會動到你自己放的 Codex，之前用 app 裝的會直接接手，移除後主機恢復原狀，解除安裝主機服務時也會一併移除；唯讀裝置不能安裝，Windows 目前還不支援。
