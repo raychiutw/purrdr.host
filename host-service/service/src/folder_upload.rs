@@ -470,7 +470,9 @@ mod tests {
             "持有 handle 時資料夾不能改名"
         );
         assert!(std::fs::rename(base.join("parent"), base.join("parent-moved")).is_err(), "上層也不能改名");
-        assert!(std::fs::remove_dir_all(&folder).is_err(), "也不能刪");
+        // 不遞迴:`remove_dir_all` 會先刪掉資料夾裡的暫存檔(handle 只擋資料夾本身),把後面的寫入弄成 NotFound。
+        // 攻擊者刪掉暫存檔只會讓上傳失敗(fail safe),不會讓檔案落到別處。
+        assert!(std::fs::remove_dir(&folder).is_err(), "也不能刪");
 
         let outcome = upload.append(0, b"hello").unwrap();
         assert!(matches!(outcome, FolderChunkOutcome::Stored { .. }), "{outcome:?}");
