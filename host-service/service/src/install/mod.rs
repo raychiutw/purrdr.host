@@ -11,6 +11,7 @@ mod autostart;
 mod command;
 mod command_alias;
 mod herdr_shortcut;
+mod replace_executable;
 pub(crate) use herdr_shortcut::herdr_config_file;
 pub mod interactive;
 mod location;
@@ -1192,7 +1193,7 @@ impl<S: HostSystem> Installer<S> {
             let (source, destination) = (options.source_directory.join(name), layout.bin_directory().join(name));
             // 從安裝好的那份再執行 install 時，複製到自己會把檔案清空。
             if !same_file(&source, &destination) {
-                std::fs::copy(&source, &destination).map_err(InstallError::io)?;
+                copy_executable(&source, &destination).map_err(InstallError::io)?;
             }
         }
         write_json(
@@ -1446,6 +1447,18 @@ pub(crate) fn shell_quoted(path: &Path, platform: InstallPlatform) -> String {
         (false, _) => text,
         (true, InstallPlatform::Windows) => format!("& \"{text}\""),
         (true, _) => format!("\"{text}\""),
+    }
+}
+
+/// 複製執行檔;Windows 目的檔正在執行(例如 agy 的 status line)時改名後再複製。
+fn copy_executable(source: &Path, destination: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        replace_executable::copy_replacing(source, destination, &|from, to| std::fs::copy(from, to))
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::copy(source, destination).map(|_| ())
     }
 }
 
