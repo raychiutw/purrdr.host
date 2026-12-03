@@ -5,6 +5,8 @@ mod install_support;
 mod support;
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use install_support::push_backend::FakePushBackend;
@@ -419,35 +421,72 @@ async fn an_agent_that_finished_while_herdr_was_disconnected_still_gets_its_prom
     assert_eq!(prompts(&herdr)[0], json!({"target": "w1:pA", "text": "after reconnecting"}));
 }
 
+/// 收下推播請求但不回應的後台(drop 時才掛斷):記下請求到了沒、主機服務是否已放棄(逾時關掉連線)。
+struct UnansweredPushBackend {
+    endpoint: String,
+    received: Arc<AtomicBool>,
+    abandoned: Arc<AtomicBool>,
+    connections: Arc<std::sync::Mutex<Vec<std::net::TcpStream>>>,
+}
+
+impl UnansweredPushBackend {
+    fn start() -> UnansweredPushBackend {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/v1/push", listener.local_addr().unwrap());
+        let (received, abandoned) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let connections: Arc<std::sync::Mutex<Vec<std::net::TcpStream>>> = Arc::default();
+        let (thread_received, thread_abandoned, thread_connections) = (received.clone(), abandoned.clone(), connections.clone());
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                thread_connections.lock().unwrap().push(stream.try_clone().unwrap());
+                let (received, abandoned) = (thread_received.clone(), thread_abandoned.clone());
+                std::thread::spawn(move || {
+                    let mut buffer = [0u8; 4096];
+                    while let Ok(read) = std::io::Read::read(&mut stream, &mut buffer) {
+                        if read == 0 {
+                            break;
+                        }
+                        received.store(true, Ordering::SeqCst);
+                    }
+                    abandoned.store(true, Ordering::SeqCst);
+                });
+            }
+        });
+        UnansweredPushBackend {
+            endpoint,
+            received,
+            abandoned,
+            connections,
+        }
+    }
+}
+
+impl Drop for UnansweredPushBackend {
+    /// 掛斷，讓卡住的推播立刻結束(不必等逾時，測試才不會拖長)。
+    fn drop(&mut self) {
+        for connection in self.connections.lock().unwrap().iter() {
+            let _ = connection.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_slow_queue_paused_push_does_not_block_the_next_pane() {
-    // session.snapshot 每次要 1 秒:暫停推播要先抓 snapshot,若在事件迴圈裡等,下一個 pane 的送出會被拖慢。
-    let herdr = FakeHerdr::start_delayed(vec![
-        ("ping", recorded("ping.ndjson"), Duration::ZERO),
-        ("session.snapshot", recorded("session.snapshot.ndjson"), Duration::from_secs(1)),
-        ("events.subscribe", recorded("events.subscribe.started.ndjson"), Duration::ZERO),
-        ("agent.prompt", recorded("agent.prompt.ndjson"), Duration::ZERO),
-    ])
-    .await;
+    // queue_paused 推播卡在後台：推播若在事件迴圈裡等，pB 要等推播逾時、連線被放棄後才送得出去。
+    let herdr = herdr().await;
     let home = tempfile::TempDir::new().unwrap();
-    let backend = FakePushBackend::start();
-    pair(home.path(), "phone", &backend.endpoint(), PHONE_KEY, &[]);
+    let backend = UnansweredPushBackend::start();
+    pair(home.path(), "phone", &backend.endpoint, PHONE_KEY, &[]);
     let service = observing_with_home(&herdr, home.path()).await;
-    // 等啟動時的對帳(snapshot 各 1 秒)做完,免得干擾計時。
-    tokio::time::sleep(Duration::from_millis(4000)).await;
     let mut client = connect(&service).await;
     add(&mut client, "w1:pA", "for the old chat", "00000000-0000-0000-0000-0000000000ff").await;
     add(&mut client, "w1:pB", "marker", PB_SESSION).await;
 
-    let started = tokio::time::Instant::now();
     herdr.push_event(status("w1:pA", "idle"));
     herdr.push_event(status("w1:pB", "idle"));
     herdr.wait_until(|herdr| !prompts(herdr).is_empty()).await;
+    herdr.wait_until(|_| backend.received.load(Ordering::SeqCst)).await;
 
-    // pA 的 guard 1 秒 + pB 的 guard 1 秒 ≈ 2 秒;推播若卡在迴圈裡會再多 1 秒(下限 3 秒)。
-    assert!(
-        started.elapsed() < Duration::from_millis(2600),
-        "pB 被 queue_paused 推播拖慢:{:?}",
-        started.elapsed()
-    );
+    assert_eq!(prompts(&herdr)[0]["target"], "w1:pB");
+    assert!(!backend.abandoned.load(Ordering::SeqCst), "pB 等到 queue_paused 推播放棄後才送出");
 }
