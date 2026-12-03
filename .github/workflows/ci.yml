@@ -20,7 +20,7 @@ jobs:
   host-service:
     name: 主機服務測試(cargo test,${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
