@@ -30,8 +30,16 @@ pub(crate) const FEATURE_DIRECTORY: &str = ".purrdr/antigravity-usage";
 pub(crate) const SESSIONS_DIRECTORY: &str = ".purrdr/antigravity-usage/sessions";
 /// 安裝紀錄裡設定檔的路徑(相對家目錄，同 app)。
 const SETTINGS_KEY: &str = ".gemini/antigravity-cli/settings.json";
-/// 寫進 `statusLine.command` 的指令:安裝好的主機服務執行檔(agy 以 shell 執行,`~` 會展開)。
-pub(crate) const WRAPPER_COMMAND: &str = "~/.purrdr/host-service/bin/purrdr-host-service antigravity-statusline";
+/// macOS／Linux 寫進 `statusLine.command` 的指令:安裝好的主機服務執行檔(agy 以 shell 執行,`~` 會展開)。
+#[cfg_attr(windows, allow(dead_code))]
+const UNIX_WRAPPER_COMMAND: &str = "~/.purrdr/host-service/bin/purrdr-host-service antigravity-statusline";
+/// Windows 的指令(raychiutw/purrdr.host#164 實測):agy 用 cmd.exe 執行，不展開 `~`、引號會被跳脫成 `\"`，
+/// 所以用 `%USERPROFILE%` 且不含引號;`cd /d` 不加引號能容忍含空白的路徑，資料夾或執行檔不在時安靜結束(exit 0)。
+#[cfg_attr(not(windows), allow(dead_code))]
+const WINDOWS_WRAPPER_COMMAND: &str =
+    r"cd /d %USERPROFILE%\.purrdr\host-service\bin 2>nul && (if exist purrdr-host-service.exe purrdr-host-service.exe antigravity-statusline) || exit /b 0";
+/// 寫進 `statusLine.command` 的指令。
+pub(crate) const WRAPPER_COMMAND: &str = if cfg!(windows) { WINDOWS_WRAPPER_COMMAND } else { UNIX_WRAPPER_COMMAND };
 /// app 經 SSH 裝的舊包裝腳本。
 const OLD_WRAPPER_COMMAND: &str = "~/.purrdr/antigravity-usage/statusline.sh";
 /// 讀得懂的 bucket:Gemini 與第三方模型各 5 小時與每週。
@@ -45,11 +53,6 @@ pub(crate) const BUCKETS: [(&str, AntigravityModelGroup, PlanUsagePeriodKind); 4
 /// 同一個行程裡一次只改一次設定。
 static SERIAL: Mutex<()> = Mutex::new(());
 
-/// Windows 上 agy 如何執行 status line 指令還沒實測，先不開放安裝。
-fn platform_supported() -> bool {
-    !cfg!(windows)
-}
-
 /// 包裝目前的狀態。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AntigravityUsageState {
@@ -61,7 +64,6 @@ pub(crate) struct AntigravityUsageState {
 #[derive(Debug)]
 pub enum AntigravityUsageFailure {
     NotFound,
-    Unsupported,
     SettingsNotJson,
     WriteFailed(String),
     Internal(String),
@@ -166,7 +168,7 @@ impl AntigravityUsage {
         Ok(AntigravityUsageState {
             wrapper_active: is_wrapper(status_line_command(settings.contents()).as_deref()),
             antigravity_found: self.settings_path()?.parent().is_some_and(Path::is_dir),
-            supported: platform_supported(),
+            supported: true,
         })
     }
 
@@ -178,9 +180,6 @@ impl AntigravityUsage {
     /// 安裝包裝;已裝好時沿用安裝紀錄，舊腳本換成執行檔。
     pub(crate) fn install(&self) -> Result<AntigravityUsageState, AntigravityUsageFailure> {
         let _serial = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !platform_supported() {
-            return Err(AntigravityUsageFailure::Unsupported);
-        }
         let settings_path = self.settings_path()?;
         let settings = FileState::read(&settings_path);
         let object = match &settings {
@@ -261,9 +260,6 @@ impl AntigravityUsage {
     /// 主機服務啟動時接手 app 裝的舊腳本;沒有舊腳本時什麼都不做。
     pub(crate) fn take_over_old_wrapper(&self) -> Result<(), AntigravityUsageFailure> {
         let _serial = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !platform_supported() {
-            return Ok(());
-        }
         let settings = FileState::read(&self.settings_path()?);
         if status_line_command(settings.contents()).as_deref() != Some(OLD_WRAPPER_COMMAND) {
             return Ok(());
@@ -440,11 +436,6 @@ fn failure_reply(request_id: String, failure: AntigravityUsageFailure) -> Server
     let request_id = Some(request_id);
     match failure {
         AntigravityUsageFailure::NotFound => error(request_id, ErrorCode::AntigravityNotFound, "~/.gemini/antigravity-cli does not exist"),
-        AntigravityUsageFailure::Unsupported => error(
-            request_id,
-            ErrorCode::AntigravityUnsupported,
-            "the Antigravity status line wrapper is not available on this platform yet",
-        ),
         AntigravityUsageFailure::SettingsNotJson => error(
             request_id,
             ErrorCode::AntigravitySettingsNotJson,
@@ -526,3 +517,17 @@ fn model_fields(input: &Value) -> Option<Value> {
 
 /// session 檔超過這麼久沒更新就清掉。
 pub(crate) const SESSION_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_command_survives_cmd_exe_as_agy_runs_it() {
+        assert!(!WINDOWS_WRAPPER_COMMAND.contains('"'), "agy 會把引號跳脫成 \\\"，cmd.exe 看不懂");
+        assert!(!WINDOWS_WRAPPER_COMMAND.contains('~'), "cmd.exe 不展開 ~");
+        assert!(WINDOWS_WRAPPER_COMMAND.contains("%USERPROFILE%"));
+        assert!(WINDOWS_WRAPPER_COMMAND.contains("purrdr-host-service.exe antigravity-statusline"));
+        assert!(WINDOWS_WRAPPER_COMMAND.ends_with("|| exit /b 0"), "執行檔不在時要安靜結束");
+    }
+}
