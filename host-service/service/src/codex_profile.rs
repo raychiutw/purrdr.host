@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -105,11 +105,9 @@ pub(crate) struct ProfileLauncher {
 }
 
 impl ProfileLauncher {
-    /// `documents` 是「文件」資料夾(OneDrive 重新導向時不在 `~/Documents`);不在家目錄底下就退回 `~/Documents`。
+    /// `documents` 是「文件」資料夾(可能被重新導向到家目錄以外);問不到時用 `~/Documents`。
     pub(crate) fn new(home: PathBuf, documents: Option<PathBuf>) -> Self {
-        let documents = documents
-            .filter(|path| path.strip_prefix(&home).is_ok_and(|relative| !relative.as_os_str().is_empty()))
-            .unwrap_or_else(|| home.join("Documents"));
+        let documents = documents.unwrap_or_else(|| home.join("Documents"));
         ProfileLauncher { home, documents }
     }
 
@@ -117,19 +115,24 @@ impl ProfileLauncher {
         self.home.join(FEATURE_DIRECTORY).join(JOURNAL_FILE)
     }
 
-    /// 兩個 profile 的相對路徑(相對家目錄)。
+    /// 兩個 profile 的紀錄鍵(PowerShell 7 在前)。
     fn profile_keys(&self) -> Vec<String> {
-        let relative = self.documents.strip_prefix(&self.home).unwrap_or(Path::new("Documents"));
-        let base: Vec<String> = relative.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
         PROFILE_DIRECTORIES
             .iter()
-            .map(|directory| {
-                let mut parts = base.clone();
-                parts.push((*directory).to_owned());
-                parts.push(PROFILE_FILE.to_owned());
-                parts.join("/")
-            })
+            .map(|directory| self.key_for(&self.documents.join(directory).join(PROFILE_FILE)))
             .collect()
+    }
+
+    /// 紀錄裡的路徑寫法:在家目錄底下用相對路徑(`/` 分隔),否則用絕對路徑。
+    fn key_for(&self, path: &Path) -> String {
+        match path.strip_prefix(&self.home) {
+            Ok(relative) if !relative.as_os_str().is_empty() => relative
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/"),
+            _ => path.to_string_lossy().into_owned(),
+        }
     }
 
     fn read_journal(&self) -> Result<Option<ProfileJournal>, CodexLauncherFailure> {
@@ -137,8 +140,10 @@ impl ProfileLauncher {
         match FileState::read(&self.journal_path()) {
             FileState::File(bytes) => {
                 let journal = serde_json::from_slice::<ProfileJournal>(&bytes).map_err(|_| unreadable())?;
-                let safe = journal.entries.iter().all(|entry| self.relative(&entry.path).is_some())
-                    && journal.created_directories.iter().all(|directory| self.relative(directory).is_some());
+                let safe = journal.entries.iter().all(|entry| {
+                    self.relative(&entry.path)
+                        .is_some_and(|path| path.file_name().is_some_and(|name| name == PROFILE_FILE))
+                }) && journal.created_directories.iter().all(|directory| self.relative(directory).is_some());
                 if safe { Ok(Some(journal)) } else { Err(unreadable()) }
             }
             FileState::Unusable => Err(unreadable()),
@@ -146,8 +151,12 @@ impl ProfileLauncher {
         }
     }
 
+    /// 紀錄裡的路徑還原成實際路徑:家目錄底下的相對路徑，或不含 `.`／`..` 的絕對路徑。
     fn relative(&self, text: &str) -> Option<PathBuf> {
-        home_relative_path(Some(&self.home), text)
+        home_relative_path(Some(&self.home), text).or_else(|| {
+            let path = Path::new(text);
+            (path.is_absolute() && path.components().all(|part| !matches!(part, Component::ParentDir | Component::CurDir))).then(|| path.to_owned())
+        })
     }
 
     /// 安裝紀錄裡每個 profile 的區塊都還在、內容還是安裝時寫入的。
@@ -155,7 +164,8 @@ impl ProfileLauncher {
         let Some(journal) = self.read_journal()? else {
             return Ok(false);
         };
-        if journal.entries.is_empty() {
+        let keys = self.profile_keys();
+        if !journal.entries.iter().any(|entry| entry.path == keys[0]) {
             return Ok(false);
         }
         for entry in &journal.entries {
@@ -179,9 +189,14 @@ impl ProfileLauncher {
         let block = block_bytes();
         let wanted_digest = digest_of_block(&block);
         let keys = self.profile_keys();
+        if let Some(journal) = &journal {
+            for stale in journal.entries.iter().filter(|entry| !keys.contains(&entry.path)) {
+                self.restore_entry(stale)?;
+            }
+        }
 
         let mut plans: Vec<Plan> = Vec::new();
-        for key in &keys {
+        for (position, key) in keys.iter().enumerate() {
             let path = self
                 .relative(key)
                 .ok_or_else(|| CodexLauncherFailure::Internal("unsafe profile path".to_owned()))?;
@@ -228,6 +243,9 @@ impl ProfileLauncher {
                     }
                 }
                 FileState::Missing | FileState::MissingDirectory => {
+                    if position != 0 {
+                        continue;
+                    }
                     let entry = ProfileEntry {
                         path: key.clone(),
                         installed_digest: wanted_digest.clone(),
@@ -246,26 +264,24 @@ impl ProfileLauncher {
 
         let prior_directories: Vec<String> = journal.as_ref().map(|journal| journal.created_directories.clone()).unwrap_or_default();
         let mut created_directories = prior_directories.clone();
-        for key in &keys {
-            let mut prefix = String::new();
-            let parent_parts: Vec<&str> = key.split('/').collect();
-            for part in &parent_parts[..parent_parts.len() - 1] {
-                if !prefix.is_empty() {
-                    prefix.push('/');
-                }
-                prefix.push_str(part);
-                let path = self
-                    .relative(&prefix)
-                    .ok_or_else(|| CodexLauncherFailure::Internal("unsafe profile path".to_owned()))?;
-                match fs::metadata(&path) {
-                    Ok(metadata) if metadata.is_dir() => {}
-                    Ok(_) => return Err(CodexLauncherFailure::WriteFailed(format!("{prefix} is not a directory"))),
+        for plan in plans.iter().filter(|plan| plan.updated.is_some()) {
+            let mut missing: Vec<&Path> = Vec::new();
+            let mut current = plan.path.parent();
+            while let Some(directory) = current {
+                match fs::metadata(directory) {
+                    Ok(metadata) if metadata.is_dir() => break,
+                    Ok(_) => return Err(CodexLauncherFailure::WriteFailed(format!("{} is not a directory", directory.display()))),
                     Err(failure) if failure.kind() == ErrorKind::NotFound => {
-                        if !created_directories.contains(&prefix) {
-                            created_directories.push(prefix.clone());
-                        }
+                        missing.push(directory);
+                        current = directory.parent();
                     }
                     Err(failure) => return Err(failure.into()),
+                }
+            }
+            for directory in missing.into_iter().rev() {
+                let name = self.key_for(directory);
+                if !created_directories.contains(&name) {
+                    created_directories.push(name);
                 }
             }
         }
@@ -284,6 +300,9 @@ impl ProfileLauncher {
             write_atomically(&self.journal_path(), &journal_bytes)?;
             for (index, plan) in plans.iter().enumerate() {
                 if let Some(updated) = &plan.updated {
+                    if !plan.unchanged_since_read() {
+                        return Err(CodexLauncherFailure::WriteFailed(format!("{} changed since it was read", plan.entry.path)));
+                    }
                     write_profile(&plan.path, updated)?;
                     written_paths.push(index);
                 }
@@ -325,6 +344,44 @@ impl ProfileLauncher {
         }
     }
 
+    /// 還原一個 profile:區塊還是安裝寫入的樣子就拿掉(檔案是安裝時建的而且空了就刪掉);使用者改過區塊就保留。
+    fn restore_entry(&self, entry: &ProfileEntry) -> Result<(), CodexLauncherFailure> {
+        let Some(path) = self.relative(&entry.path) else {
+            return Ok(());
+        };
+        match FileState::read(&path) {
+            FileState::File(bytes) => {
+                let Some(range) = find_block(&bytes) else {
+                    return Ok(());
+                };
+                if !digest_of_block(&bytes[range.clone()]).eq_ignore_ascii_case(&entry.installed_digest) {
+                    return Ok(());
+                }
+                let mut before = bytes[..range.start].to_vec();
+                let after = &bytes[range.end..];
+                if entry.leading_newline && after.is_empty() {
+                    if before.ends_with(b"\r\n") {
+                        before.truncate(before.len() - 2);
+                    } else if before.ends_with(b"\n") {
+                        before.truncate(before.len() - 1);
+                    }
+                }
+                before.extend_from_slice(after);
+                if before.is_empty() && entry.created_file {
+                    fs::remove_file(&path)?;
+                } else {
+                    write_atomically(&path, &before)?;
+                }
+                Ok(())
+            }
+            FileState::Missing | FileState::MissingDirectory => Ok(()),
+            FileState::Unusable => Err(CodexLauncherFailure::WriteFailed(format!(
+                "{} is not a regular file or cannot be read",
+                entry.path
+            ))),
+        }
+    }
+
     /// 還原:區塊還是安裝寫入的樣子就拿掉(檔案是安裝時建的而且空了就刪掉);使用者改過區塊就保留。
     /// 再移除安裝時建的空資料夾與 `~/.purrdr/codex-launcher/`。沒有安裝紀錄時什麼都不做。
     pub(crate) fn restore(&self) -> Result<(), CodexLauncherFailure> {
@@ -332,41 +389,7 @@ impl ProfileLauncher {
             return Ok(());
         };
         for entry in &journal.entries {
-            let Some(path) = self.relative(&entry.path) else {
-                continue;
-            };
-            match FileState::read(&path) {
-                FileState::File(bytes) => {
-                    let Some(range) = find_block(&bytes) else {
-                        continue;
-                    };
-                    if !digest_of_block(&bytes[range.clone()]).eq_ignore_ascii_case(&entry.installed_digest) {
-                        continue;
-                    }
-                    let mut before = bytes[..range.start].to_vec();
-                    let after = &bytes[range.end..];
-                    if entry.leading_newline && after.is_empty() {
-                        if before.ends_with(b"\r\n") {
-                            before.truncate(before.len() - 2);
-                        } else if before.ends_with(b"\n") {
-                            before.truncate(before.len() - 1);
-                        }
-                    }
-                    before.extend_from_slice(after);
-                    if before.is_empty() && entry.created_file {
-                        fs::remove_file(&path)?;
-                    } else {
-                        write_atomically(&path, &before)?;
-                    }
-                }
-                FileState::Missing | FileState::MissingDirectory => {}
-                FileState::Unusable => {
-                    return Err(CodexLauncherFailure::WriteFailed(format!(
-                        "{} is not a regular file or cannot be read",
-                        entry.path
-                    )));
-                }
-            }
+            self.restore_entry(entry)?;
         }
         for directory in journal.created_directories.iter().rev() {
             if let Some(path) = self.relative(directory) {
@@ -392,6 +415,15 @@ struct Plan {
 }
 
 impl Plan {
+    /// 檔案現在還是讀取時的樣子(原本不存在的還是不存在)。
+    fn unchanged_since_read(&self) -> bool {
+        match (&self.original, FileState::read(&self.path)) {
+            (Some(original), FileState::File(current)) => *original == current,
+            (None, FileState::Missing | FileState::MissingDirectory) => true,
+            _ => false,
+        }
+    }
+
     fn keep(key: &str, path: &Path, previous: Option<ProfileEntry>, digest: String) -> Plan {
         let mut entry = previous.unwrap_or(ProfileEntry {
             path: key.to_owned(),
@@ -464,20 +496,39 @@ fn find_marker_line(bytes: &[u8], from: usize, marker: &[u8]) -> Option<usize> {
     None
 }
 
-/// 「文件」資料夾(Known Folder,含 OneDrive 重新導向);取不到就 `None`。
+/// 只在 `home` 就是這個使用者的 profile 資料夾時才採用系統的「文件」資料夾;
+/// 測試或指定其他家目錄時不去碰真正使用者的 profile。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn documents_for_home(home: &Path, profile: Option<PathBuf>, documents: Option<PathBuf>) -> Option<PathBuf> {
+    let normalize = |path: &Path| path.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_lowercase();
+    let is_own_profile = profile.is_some_and(|profile| normalize(&profile) == normalize(home));
+    if is_own_profile { documents } else { None }
+}
+
+/// 「文件」資料夾(Known Folder,含 OneDrive 重新導向或指到其他磁碟);`home` 不是使用者的 profile 資料夾或取不到就 `None`。
+#[cfg(windows)]
+pub(crate) fn known_documents_directory(home: Option<&Path>) -> Option<PathBuf> {
+    let home = home?;
+    documents_for_home(
+        home,
+        known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Profile),
+        known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Documents),
+    )
+}
+
 #[cfg(windows)]
 #[allow(unsafe_code)]
-pub(crate) fn known_documents_directory() -> Option<PathBuf> {
+fn known_folder(folder: &windows_sys::core::GUID) -> Option<PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
 
     use windows_sys::Win32::System::Com::CoTaskMemFree;
-    use windows_sys::Win32::UI::Shell::{FOLDERID_Documents, SHGetKnownFolderPath};
+    use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
 
     let mut raw: *mut u16 = std::ptr::null_mut();
     // SAFETY: `raw` 由 SHGetKnownFolderPath 配置、以 NUL 結尾,讀完以 CoTaskMemFree 釋放;失敗時同樣要釋放。
     unsafe {
-        let status = SHGetKnownFolderPath(&FOLDERID_Documents, 0, std::ptr::null_mut(), &mut raw);
+        let status = SHGetKnownFolderPath(folder, 0, std::ptr::null_mut(), &mut raw);
         if raw.is_null() {
             return None;
         }
@@ -496,7 +547,7 @@ pub(crate) fn known_documents_directory() -> Option<PathBuf> {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn known_documents_directory() -> Option<PathBuf> {
+pub(crate) fn known_documents_directory(_home: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
@@ -526,18 +577,21 @@ mod tests {
     }
 
     #[test]
-    fn install_creates_both_profiles_and_remove_deletes_everything_it_made() {
+    fn install_creates_only_the_powershell_7_profile_and_remove_deletes_everything_it_made() {
         let home = tempfile::tempdir().unwrap();
         let launcher = launcher(home.path());
 
         install(&launcher).unwrap();
 
         assert!(launcher.installed().unwrap());
-        for profile in [PROFILE_7, PROFILE_5] {
-            let text = read(home.path(), profile);
-            assert!(text.starts_with(BLOCK_BEGIN) && text.contains("shell_environment_policy.set"), "{text}");
-            assert!(text.contains("\r\n") && text.is_ascii());
-        }
+        let text = read(home.path(), PROFILE_7);
+        assert!(text.starts_with(BLOCK_BEGIN) && text.contains("shell_environment_policy.set"), "{text}");
+        assert!(text.contains("\r\n") && text.is_ascii());
+        assert!(
+            !home.path().join(PROFILE_5).exists(),
+            "5.1 的 profile 原本不存在就不建(預設 Restricted 會讓每次開 PowerShell 報錯)"
+        );
+        assert!(!home.path().join("Documents/WindowsPowerShell").exists());
         launcher.restore().unwrap();
         assert!(!launcher.installed().unwrap());
         assert!(!home.path().join("Documents").exists(), "安裝時建的資料夾空了就移除");
@@ -573,7 +627,7 @@ mod tests {
         launcher.restore().unwrap();
 
         assert_eq!(read(home.path(), PROFILE_7), "# mine before\r\n# mine after\r\n");
-        assert!(!home.path().join(PROFILE_5).exists(), "沒被動過的另一個 profile 空了就刪");
+        assert!(!home.path().join(PROFILE_5).exists());
     }
 
     #[test]
@@ -619,6 +673,7 @@ mod tests {
     #[test]
     fn an_lf_only_copy_of_the_block_still_counts_as_installed() {
         let home = tempfile::tempdir().unwrap();
+        write(home.path(), PROFILE_5, "# five\r\n");
         let launcher = launcher(home.path());
         install(&launcher).unwrap();
         for profile in [PROFILE_7, PROFILE_5] {
@@ -658,6 +713,7 @@ mod tests {
     fn a_failed_install_leaves_every_profile_directory_and_journal_as_before() {
         let home = tempfile::tempdir().unwrap();
         write(home.path(), PROFILE_7, "# mine\r\n");
+        write(home.path(), PROFILE_5, "# five\r\n");
         let launcher = launcher(home.path());
         let failing_second = std::cell::Cell::new(0);
 
@@ -671,7 +727,7 @@ mod tests {
 
         assert!(matches!(failure, Err(CodexLauncherFailure::WriteFailed(_))));
         assert_eq!(read(home.path(), PROFILE_7), "# mine\r\n");
-        assert!(!home.path().join("Documents/WindowsPowerShell").exists());
+        assert_eq!(read(home.path(), PROFILE_5), "# five\r\n");
         assert!(!home.path().join(".purrdr/codex-launcher").exists());
         assert!(!launcher.installed().unwrap());
         assert!(install(&launcher).is_ok(), "失敗後重試要能成功");
@@ -717,14 +773,106 @@ mod tests {
     }
 
     #[test]
-    fn a_documents_folder_outside_the_home_falls_back_to_documents_under_the_home() {
+    fn the_system_documents_folder_is_only_used_for_the_users_own_profile_folder() {
+        let documents = Some(PathBuf::from(r"D:\Docs"));
+
+        let own = documents_for_home(Path::new(r"C:\Users\Ray"), Some(PathBuf::from(r"C:\Users\Ray")), documents.clone());
+        let own_other_case = documents_for_home(Path::new(r"c:\users\ray\"), Some(PathBuf::from(r"C:\Users\Ray")), documents.clone());
+        let test_home = documents_for_home(Path::new(r"C:\Temp\home"), Some(PathBuf::from(r"C:\Users\Ray")), documents.clone());
+        let unknown_profile = documents_for_home(Path::new(r"C:\Users\Ray"), None, documents.clone());
+
+        assert_eq!(own, documents);
+        assert_eq!(own_other_case, documents);
+        assert_eq!(test_home, None, "測試用的家目錄不能寫到真正的 profile");
+        assert_eq!(unknown_profile, None);
+    }
+
+    #[test]
+    fn a_documents_folder_outside_the_home_is_used_as_is_and_restored() {
         let home = tempfile::tempdir().unwrap();
         let elsewhere = tempfile::tempdir().unwrap();
-        let launcher = ProfileLauncher::new(home.path().to_owned(), Some(elsewhere.path().to_owned()));
+        let documents = elsewhere.path().join("Docs");
+        let launcher = ProfileLauncher::new(home.path().to_owned(), Some(documents.clone()));
 
         install(&launcher).unwrap();
 
-        assert!(home.path().join(PROFILE_7).is_file());
-        assert!(fs::read_dir(elsewhere.path()).unwrap().next().is_none(), "家目錄以外的資料夾不碰");
+        assert!(documents.join("PowerShell/Microsoft.PowerShell_profile.ps1").is_file());
+        assert!(!home.path().join("Documents").exists(), "不能寫在 PowerShell 不讀的 ~/Documents");
+        assert!(launcher.installed().unwrap());
+        launcher.restore().unwrap();
+        assert!(!documents.exists());
+        assert!(!launcher.installed().unwrap());
+        assert!(!home.path().join(".purrdr/codex-launcher").exists());
+    }
+
+    #[test]
+    fn a_profile_path_that_moved_after_install_is_not_installed_and_the_old_block_is_still_removed() {
+        let home = tempfile::tempdir().unwrap();
+        install(&launcher(home.path())).unwrap();
+        let moved = ProfileLauncher::new(home.path().to_owned(), Some(home.path().join("OneDrive").join("Documents")));
+
+        assert!(!moved.installed().unwrap(), "紀錄裡的路徑不是現在的 profile 路徑");
+        moved.restore().unwrap();
+
+        assert!(!home.path().join(PROFILE_7).exists());
+        assert!(!home.path().join(".purrdr/codex-launcher").exists());
+    }
+
+    #[test]
+    fn installing_after_the_profile_path_moved_cleans_the_old_block() {
+        let home = tempfile::tempdir().unwrap();
+        install(&launcher(home.path())).unwrap();
+        let moved = ProfileLauncher::new(home.path().to_owned(), Some(home.path().join("OneDrive").join("Documents")));
+
+        install(&moved).unwrap();
+
+        assert!(moved.installed().unwrap());
+        assert!(!home.path().join(PROFILE_7).exists(), "舊路徑的區塊要清掉");
+        assert!(home.path().join("OneDrive/Documents/PowerShell/Microsoft.PowerShell_profile.ps1").is_file());
+    }
+
+    #[test]
+    fn a_profile_changed_between_reading_and_writing_is_not_overwritten() {
+        let home = tempfile::tempdir().unwrap();
+        write(
+            home.path(),
+            PROFILE_7,
+            "# seven
+",
+        );
+        write(
+            home.path(),
+            PROFILE_5,
+            "# five
+",
+        );
+        let launcher = launcher(home.path());
+        let seen_five = std::cell::Cell::new(false);
+
+        let failure = launcher.install(&|path, contents| {
+            if !seen_five.replace(true) {
+                fs::write(
+                    home.path().join(PROFILE_5),
+                    "# edited meanwhile
+",
+                )
+                .unwrap();
+            }
+            Ok(write_atomically(path, contents)?)
+        });
+
+        assert!(matches!(failure, Err(CodexLauncherFailure::WriteFailed(_))));
+        assert_eq!(
+            read(home.path(), PROFILE_5),
+            "# edited meanwhile
+"
+        );
+        assert_eq!(
+            read(home.path(), PROFILE_7),
+            "# seven
+",
+            "寫過的要換回原樣"
+        );
+        assert!(!home.path().join(".purrdr/codex-launcher").exists());
     }
 }

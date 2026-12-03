@@ -491,6 +491,25 @@ fn installing_again_updates_in_place_and_keeps_paired_devices() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn installing_again_replaces_an_executable_that_is_open_like_a_running_one() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let host = TestHost::new(InstallPlatform::Windows);
+    let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
+    installer.install(&host.options(PORT), |_| true).unwrap();
+    let name = executable_names(InstallPlatform::Windows)[0];
+    let installed = host.service_directory().join("bin").join(name);
+    // 只允許別人讀與改名(同執行中的 exe):不能寫入。
+    let _running = std::fs::OpenOptions::new().read(true).share_mode(0x1 | 0x4).open(&installed).unwrap();
+    std::fs::write(host.downloads.0.join(name), "binary v2").unwrap();
+
+    installer.install(&host.options(47_821), |_| true).unwrap();
+
+    assert_eq!(std::fs::read_to_string(&installed).unwrap(), "binary v2");
+}
+
 /// raychiutw/purrdr.host#51:bootout 是非同步的，舊 job 還沒卸載完就 bootstrap 會回 error 5，服務因此停住。
 /// 重新安裝要等 job 卸載完再登記。
 #[test]
@@ -881,6 +900,37 @@ fn uninstall_removes_the_theme_reference_folder() {
     assert!(!host.home.0.join(".purrdr/theme").exists());
 }
 
+#[cfg(windows)]
+#[test]
+fn uninstall_removes_the_codex_launcher_profile_block_it_installed() {
+    const PROFILE: &str = "Documents/PowerShell/Microsoft.PowerShell_profile.ps1";
+    let host = TestHost::new(InstallPlatform::Linux);
+    let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
+    installer.install(&host.options(PORT), |_| true).unwrap();
+    let block = "# >>> Purrdr Codex launcher >>>\r\n# test block\r\n# <<< Purrdr Codex launcher <<<\r\n";
+    let profile = host.home.0.join(PROFILE);
+    std::fs::create_dir_all(profile.parent().unwrap()).unwrap();
+    std::fs::write(&profile, block).unwrap();
+    let digest: String = sha2::Sha256::digest(block.replace('\r', "").as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    std::fs::create_dir_all(host.home.0.join(".purrdr/codex-launcher")).unwrap();
+    let journal = serde_json::json!({
+        "version": 1,
+        "entries": [{"path": PROFILE, "installedDigest": digest, "createdFile": true}],
+        "createdDirectories": ["Documents", "Documents/PowerShell"]
+    });
+    std::fs::write(host.home.0.join(".purrdr/codex-launcher/journal.json"), journal.to_string()).unwrap();
+
+    let uninstalled = installer.uninstall().unwrap();
+
+    assert!(uninstalled.warnings.is_empty(), "{:?}", uninstalled.warnings);
+    assert!(!profile.exists(), "自己建立的 profile 空了就刪掉");
+    assert!(!host.home.0.join(".purrdr/codex-launcher").exists());
+}
+
+#[cfg(unix)]
 #[test]
 fn uninstall_removes_the_codex_launcher_it_installed() {
     let host = TestHost::new(InstallPlatform::Linux);
