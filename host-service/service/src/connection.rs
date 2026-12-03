@@ -835,6 +835,18 @@ impl SharedHandlers {
                 }
                 antigravity.handle(message).await
             }
+            message @ (ClientMessage::YouShouldKnowRead(_)
+            | ClientMessage::YouShouldKnowAddKnown(_)
+            | ClientMessage::YouShouldKnowRemoveKnown(_)
+            | ClientMessage::YouShouldKnowKnewIt(_)
+            | ClientMessage::YouShouldKnowRestore(_)) => {
+                crate::you_should_know::YouShouldKnow::new(self.transcript_environment.home.clone())
+                    .handle(message)
+                    .await
+            }
+            message @ (ClientMessage::AgentsInstalled(_) | ClientMessage::ModelCatalogRead(_)) => {
+                crate::host_probe::HostProbe::new(&self.transcript_environment).handle(message)
+            }
             message @ (ClientMessage::ClaudeHooksStatus(_) | ClientMessage::ClaudeHooksInstall(_) | ClientMessage::ClaudeHooksRemove(_)) => {
                 crate::claude_hooks::ClaudeHooks::new(&self.transcript_environment).handle(message).await
             }

@@ -50,6 +50,7 @@ pub mod host_heartbeat;
 mod host_id;
 pub mod host_path_mentions;
 mod host_policy;
+mod host_probe;
 mod http;
 pub mod install;
 pub mod legacy_app;
@@ -94,6 +95,7 @@ pub mod update_push;
 pub mod uploads;
 pub mod usage_push;
 pub mod workflow_run;
+mod you_should_know;
 
 mod service_main;
 mod session_history;
