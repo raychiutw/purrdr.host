@@ -837,10 +837,9 @@ fn tests() -> Vec<TestCase> {
             "lease_is_removed_when_the_service_stops",
             || Box::pin(lease_is_removed_when_the_service_stops()),
         ),
-        (
-            "lease_stays_removed_when_the_service_stops_while_the_observer_refreshes",
-            || Box::pin(lease_stays_removed_when_the_service_stops_while_the_observer_refreshes()),
-        ),
+        ("lease_stays_removed_when_the_service_stops_while_the_observer_refreshes", || {
+            Box::pin(lease_stays_removed_when_the_service_stops_while_the_observer_refreshes())
+        }),
         ("install_does_not_install_the_plugin_when_the_host_service_sends_directly", || {
             Box::pin(install_does_not_install_the_plugin_when_the_host_service_sends_directly())
         }),
