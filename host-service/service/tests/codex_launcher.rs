@@ -265,6 +265,7 @@ const PROFILE_5: &str = "Documents/WindowsPowerShell/Microsoft.PowerShell_profil
 async fn windows_install_adds_a_marked_block_to_both_powershell_profiles_and_remove_restores_the_host() {
     let harness = Harness::start().await;
     harness.write(PROFILE_7, "$env:MINE = '1'\r\n");
+    harness.write(PROFILE_5, "$env:FIVE = '1'\r\n");
 
     let installed = harness.request("install").await;
     let status = harness.request("status").await;
@@ -282,7 +283,7 @@ async fn windows_install_adds_a_marked_block_to_both_powershell_profiles_and_rem
 
     assert_eq!(removed, result("remove", false), "{removed}");
     assert_eq!(std::fs::read_to_string(harness.path(PROFILE_7)).unwrap(), "$env:MINE = '1'\r\n");
-    assert!(!harness.path(PROFILE_5).exists() && !harness.path("Documents/WindowsPowerShell").exists());
+    assert_eq!(std::fs::read_to_string(harness.path(PROFILE_5)).unwrap(), "$env:FIVE = '1'\r\n");
     assert!(!harness.path(".purrdr/codex-launcher").exists());
 }
 

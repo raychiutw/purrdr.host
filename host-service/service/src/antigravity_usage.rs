@@ -86,9 +86,34 @@ impl From<std::io::Error> for AntigravityUsageFailure {
     }
 }
 
+/// cmd.exe 會拆開或展開的字元:家目錄含這些時 `%USERPROFILE%` 展開後指令會壞。
+#[cfg_attr(not(windows), allow(dead_code))]
+const CMD_SPECIAL_CHARACTERS: &[char] = &['&', '^', '|', '<', '>', '(', ')', '%', '!'];
+
+/// Windows 的指令:家目錄沒有 cmd 特殊字元就用 `%USERPROFILE%`，有就改用 8.3 短路徑;取不到短路徑回 `WriteFailed`。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_wrapper_command(home: &Path, short_path: &dyn Fn(&Path) -> Option<PathBuf>) -> Result<String, AntigravityUsageFailure> {
+    if !home.to_string_lossy().contains(CMD_SPECIAL_CHARACTERS) {
+        return Ok(WINDOWS_WRAPPER_COMMAND.to_owned());
+    }
+    let short_home = short_path(home)
+        .map(|path| path.to_string_lossy().into_owned())
+        .filter(|path| !path.contains(CMD_SPECIAL_CHARACTERS))
+        .ok_or_else(|| AntigravityUsageFailure::WriteFailed("the home folder name has characters cmd.exe cannot run and has no 8.3 short path".to_owned()))?;
+    Ok(WINDOWS_WRAPPER_COMMAND.replacen("%USERPROFILE%", &short_home, 1))
+}
+
+/// 是 `windows_wrapper_command` 寫出的指令(只有家目錄那段不同)。
+fn is_windows_wrapper(command: &str) -> bool {
+    let Some((head, tail)) = WINDOWS_WRAPPER_COMMAND.split_once("%USERPROFILE%") else {
+        return false;
+    };
+    command.len() > head.len() + tail.len() && command.starts_with(head) && command.ends_with(tail)
+}
+
 /// 是 Purrdr 的包裝(主機服務執行檔或 app 的舊腳本)。
 fn is_wrapper(command: Option<&str>) -> bool {
-    matches!(command, Some(WRAPPER_COMMAND | OLD_WRAPPER_COMMAND))
+    matches!(command, Some(WRAPPER_COMMAND | OLD_WRAPPER_COMMAND)) || command.is_some_and(is_windows_wrapper)
 }
 
 fn status_line(settings: Option<&[u8]>) -> Option<Map<String, Value>> {
@@ -122,6 +147,15 @@ impl AntigravityUsage {
         self.home
             .as_deref()
             .ok_or_else(|| AntigravityUsageFailure::Internal("the home directory is unknown".to_owned()))
+    }
+
+    /// 寫進 `statusLine.command` 的指令(Windows 依家目錄名稱決定寫法)。
+    fn wrapper_command(&self) -> Result<String, AntigravityUsageFailure> {
+        if cfg!(windows) {
+            windows_wrapper_command(self.home()?, &crate::install::system::windows_short_path)
+        } else {
+            Ok(WRAPPER_COMMAND.to_owned())
+        }
     }
 
     fn directory(&self) -> Result<PathBuf, AntigravityUsageFailure> {
@@ -211,7 +245,7 @@ impl AntigravityUsage {
             .and_then(|_| current_command.clone());
         let mut line = current_line.unwrap_or_default();
         line.insert("type".to_owned(), json!("command"));
-        line.insert("command".to_owned(), json!(WRAPPER_COMMAND));
+        line.insert("command".to_owned(), json!(self.wrapper_command()?));
         line.insert("enabled".to_owned(), json!(true));
         if original_command.is_none() {
             line.insert("stack_with_default".to_owned(), json!(true));
@@ -234,8 +268,9 @@ impl AntigravityUsage {
     /// 接手已裝好的包裝：舊腳本換成執行檔，安裝紀錄沿用原本的內容、更新安裝後的雜湊。
     fn adopt(&self, journal: &Journal, settings: &FileState, mut object: Map<String, Value>) -> Result<(), AntigravityUsageFailure> {
         let settings_path = self.settings_path()?;
+        let wrapper_command = self.wrapper_command()?;
         if let Some(Value::Object(line)) = object.get_mut("statusLine") {
-            line.insert("command".to_owned(), json!(WRAPPER_COMMAND));
+            line.insert("command".to_owned(), json!(wrapper_command));
         }
         let adopted = render_settings(&object);
         let entry = journal
@@ -244,7 +279,7 @@ impl AntigravityUsage {
             .find(|entry| entry.path == SETTINGS_KEY)
             .ok_or_else(|| AntigravityUsageFailure::WriteFailed("the install journal has no settings.json entry".to_owned()))?;
         let current = settings.contents().unwrap_or_default();
-        if status_line_command(Some(current)).as_deref() == Some(WRAPPER_COMMAND) {
+        if status_line_command(Some(current)).as_deref() == Some(wrapper_command.as_str()) {
             return Ok(());
         }
         // 使用者裝好後改過其他設定時，安裝紀錄只剩雜湊比對不出來，還原會改走 merge;沒改過就維持可逐 byte 還原。
@@ -529,5 +564,46 @@ mod tests {
         assert!(WINDOWS_WRAPPER_COMMAND.contains("%USERPROFILE%"));
         assert!(WINDOWS_WRAPPER_COMMAND.contains("purrdr-host-service.exe antigravity-statusline"));
         assert!(WINDOWS_WRAPPER_COMMAND.ends_with("|| exit /b 0"), "執行檔不在時要安靜結束");
+    }
+
+    fn no_short_path(_path: &Path) -> Option<PathBuf> {
+        None
+    }
+
+    #[test]
+    fn a_plain_home_keeps_the_userprofile_command() {
+        let command = windows_wrapper_command(Path::new(r"C:\Users\Ray Chiu"), &no_short_path).unwrap();
+
+        assert_eq!(command, WINDOWS_WRAPPER_COMMAND);
+    }
+
+    #[test]
+    fn a_home_with_cmd_special_characters_uses_its_short_path() {
+        for name in ["A&B", "A^B", "A|B", "A<B", "A>B", "A(B)", "A%B"] {
+            let home = PathBuf::from(format!(r"C:\Users\{name}"));
+            let command = windows_wrapper_command(&home, &|_| Some(PathBuf::from(r"C:\Users\AB1234~1"))).unwrap();
+
+            assert!(command.starts_with(r"cd /d C:\Users\AB1234~1\.purrdr\host-service\bin "), "{name}: {command}");
+            assert!(!command.contains("%USERPROFILE%") && !command.contains(name), "{name}: {command}");
+            assert!(command.ends_with("|| exit /b 0"));
+            assert!(is_wrapper(Some(&command)), "要認得自己寫的指令: {command}");
+        }
+    }
+
+    #[test]
+    fn a_special_home_without_a_usable_short_path_is_refused() {
+        let missing = windows_wrapper_command(Path::new(r"C:\Users\A&B"), &no_short_path);
+        let still_special = windows_wrapper_command(Path::new(r"C:\Users\A&B"), &|_| Some(PathBuf::from(r"C:\Users\A&B")));
+
+        assert!(matches!(missing, Err(AntigravityUsageFailure::WriteFailed(_))));
+        assert!(matches!(still_special, Err(AntigravityUsageFailure::WriteFailed(_))));
+    }
+
+    #[test]
+    fn other_commands_are_not_mistaken_for_the_wrapper() {
+        assert!(!is_wrapper(Some(r"cd /d C:\x 2>nul && other")));
+        assert!(!is_wrapper(Some(
+            r"cd /d C:\Users\x\.purrdr\host-service\bin 2>nul && (if exist evil.exe evil.exe) || exit /b 0"
+        )));
     }
 }

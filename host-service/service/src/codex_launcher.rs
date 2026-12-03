@@ -166,7 +166,11 @@ impl CodexLauncher {
     }
 
     fn with_flavor(home: Option<PathBuf>, flavor: Flavor) -> Self {
-        let documents = if flavor == Flavor::PowerShell { known_documents_directory() } else { None };
+        let documents = if flavor == Flavor::PowerShell {
+            known_documents_directory(home.as_deref())
+        } else {
+            None
+        };
         CodexLauncher { home, flavor, documents }
     }
 
