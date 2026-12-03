@@ -130,6 +130,10 @@ pub enum ClientMessage {
     YouShouldKnowRemoveKnown(YouShouldKnowRemoveKnown),
     #[serde(rename = "you_should_know.knew_it")]
     YouShouldKnowKnewIt(YouShouldKnowKnewIt),
+    #[serde(rename = "you_should_know.dismiss")]
+    YouShouldKnowDismiss(YouShouldKnowDismiss),
+    #[serde(rename = "you_should_know.learn_more")]
+    YouShouldKnowLearnMore(YouShouldKnowLearnMore),
     #[serde(rename = "you_should_know.restore")]
     YouShouldKnowRestore(YouShouldKnowRestore),
     #[serde(rename = "agents.installed")]
@@ -215,7 +219,7 @@ pub enum ClientMessage {
 impl ClientMessage {
     /// 寫入類訊息(schema 的 `x-write`);唯讀裝置送出時被拒絕。
     pub fn is_write(&self) -> bool {
-        matches!(self, ClientMessage::PaneSendKeys(_) | ClientMessage::PaneSendText(_) | ClientMessage::AgentPrompt(_) | ClientMessage::PaneTerminalInput(_) | ClientMessage::PaneTerminalResize(_) | ClientMessage::PaneTerminalScroll(_) | ClientMessage::PushInstall(_) | ClientMessage::PushRemove(_) | ClientMessage::PushUpdateMuted(_) | ClientMessage::PushTest(_) | ClientMessage::ClaudeUsageInstall(_) | ClientMessage::ClaudeUsageRemove(_) | ClientMessage::AntigravityUsageInstall(_) | ClientMessage::AntigravityUsageRemove(_) | ClientMessage::ClaudeHooksInstall(_) | ClientMessage::ClaudeHooksRemove(_) | ClientMessage::YouShouldKnowAddKnown(_) | ClientMessage::YouShouldKnowRemoveKnown(_) | ClientMessage::YouShouldKnowKnewIt(_) | ClientMessage::YouShouldKnowRestore(_) | ClientMessage::AgentIntegrationInstall(_) | ClientMessage::AgentIntegrationRestore(_) | ClientMessage::ThemeReferenceInstall(_) | ClientMessage::ThemeReferenceRemove(_) | ClientMessage::CodexLauncherInstall(_) | ClientMessage::CodexLauncherRemove(_) | ClientMessage::PermissionAnswer(_) | ClientMessage::QuestionAnswer(_) | ClientMessage::WorkspaceCreate(_) | ClientMessage::WorkspaceRename(_) | ClientMessage::TabRename(_) | ClientMessage::TabCreate(_) | ClientMessage::TabClose(_) | ClientMessage::WorkspaceClose(_) | ClientMessage::WorktreeCreate(_) | ClientMessage::AgentStart(_) | ClientMessage::FileUploadStart(_) | ClientMessage::FileUploadChunk(_) | ClientMessage::DevicesRevoke(_) | ClientMessage::HostServiceUpdate(_) | ClientMessage::HostServiceSetAutoUpdate(_) | ClientMessage::QueueAdd(_) | ClientMessage::QueueRemove(_) | ClientMessage::QueueReorder(_))
+        matches!(self, ClientMessage::PaneSendKeys(_) | ClientMessage::PaneSendText(_) | ClientMessage::AgentPrompt(_) | ClientMessage::PaneTerminalInput(_) | ClientMessage::PaneTerminalResize(_) | ClientMessage::PaneTerminalScroll(_) | ClientMessage::PushInstall(_) | ClientMessage::PushRemove(_) | ClientMessage::PushUpdateMuted(_) | ClientMessage::PushTest(_) | ClientMessage::ClaudeUsageInstall(_) | ClientMessage::ClaudeUsageRemove(_) | ClientMessage::AntigravityUsageInstall(_) | ClientMessage::AntigravityUsageRemove(_) | ClientMessage::ClaudeHooksInstall(_) | ClientMessage::ClaudeHooksRemove(_) | ClientMessage::YouShouldKnowAddKnown(_) | ClientMessage::YouShouldKnowRemoveKnown(_) | ClientMessage::YouShouldKnowKnewIt(_) | ClientMessage::YouShouldKnowDismiss(_) | ClientMessage::YouShouldKnowLearnMore(_) | ClientMessage::YouShouldKnowRestore(_) | ClientMessage::AgentIntegrationInstall(_) | ClientMessage::AgentIntegrationRestore(_) | ClientMessage::ThemeReferenceInstall(_) | ClientMessage::ThemeReferenceRemove(_) | ClientMessage::CodexLauncherInstall(_) | ClientMessage::CodexLauncherRemove(_) | ClientMessage::PermissionAnswer(_) | ClientMessage::QuestionAnswer(_) | ClientMessage::WorkspaceCreate(_) | ClientMessage::WorkspaceRename(_) | ClientMessage::TabRename(_) | ClientMessage::TabCreate(_) | ClientMessage::TabClose(_) | ClientMessage::WorkspaceClose(_) | ClientMessage::WorktreeCreate(_) | ClientMessage::AgentStart(_) | ClientMessage::FileUploadStart(_) | ClientMessage::FileUploadChunk(_) | ClientMessage::DevicesRevoke(_) | ClientMessage::HostServiceUpdate(_) | ClientMessage::HostServiceSetAutoUpdate(_) | ClientMessage::QueueAdd(_) | ClientMessage::QueueRemove(_) | ClientMessage::QueueReorder(_))
     }
 }
 
@@ -333,6 +337,10 @@ pub enum ServerMessage {
     YouShouldKnowRemoveKnownResult(YouShouldKnowRemoveKnownResult),
     #[serde(rename = "you_should_know.knew_it.result")]
     YouShouldKnowKnewItResult(YouShouldKnowKnewItResult),
+    #[serde(rename = "you_should_know.dismiss.result")]
+    YouShouldKnowDismissResult(YouShouldKnowDismissResult),
+    #[serde(rename = "you_should_know.learn_more.result")]
+    YouShouldKnowLearnMoreResult(YouShouldKnowLearnMoreResult),
     #[serde(rename = "you_should_know.restore.result")]
     YouShouldKnowRestoreResult(YouShouldKnowRestoreResult),
     #[serde(rename = "agents.installed.result")]
@@ -451,7 +459,7 @@ pub struct Welcome {
     /// 主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_id: Option<String>,
-    /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)。舊版主機沒有這個欄位，等於沒有任何功能。
+    /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。舊版主機沒有這個欄位，等於沒有任何功能。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub features: Option<Vec<String>>,
 }
@@ -1878,9 +1886,12 @@ pub struct DirectoryList {
     pub request_id: String,
     /// 主機上的絕對路徑(不可含 . 或 .. 段落)。
     pub path: String,
+    /// true 時回應多帶 entries(檔案與資料夾，含大小與修改時間;raychiutw/purrdr.host#171);省略或 false 與舊版相同，不回 entries、不回任何檔案名稱。舊版主機忽略這個欄位，所以 app 以回應有沒有 entries 判斷主機支不支援。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_files: Option<bool>,
 }
 
-/// 子資料夾名稱(0.12.0 起):含隱藏(點開頭)資料夾，不分大小寫排序;指向資料夾的 symlink 以解析後的目標判斷,目標在排除清單就不列。超過 1000 筆時只回前面的，truncated 為 true。
+/// 子資料夾名稱(0.12.0 起):含隱藏(點開頭)資料夾，不分大小寫排序;指向資料夾的 symlink 以解析後的目標判斷,目標在排除清單就不列。超過 1000 筆時只回前面的，truncated 為 true。請求帶 include_files 時另有 entries(raychiutw/purrdr.host#171):資料夾與檔案混合、不分大小寫排序(同名時以原樣比大小寫)，上限同樣 1000 筆(超過時 truncated 為 true);排除清單(x-excluded-file-locations，含 .env、.git/config、憑證)與主機服務資料夾底下的項目一律不列(檔案也一樣，路徑以解析 symlink 後的目標再比對一次)。symlink 以解析後的目標判斷:指向檔案就當檔案(size、modified_at 取目標的)，指向資料夾就當資料夾，目標不存在、讀不了或在排除清單就不列;符號連結本身不另外標示。Windows 與 POSIX 規則相同(路徑分隔符號依主機;排除清單不分大小寫)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DirectoryListResult {
     pub request_id: String,
@@ -1888,8 +1899,28 @@ pub struct DirectoryListResult {
     pub path: String,
     /// 子資料夾的名稱(不含路徑)。
     pub directories: Vec<String>,
-    /// 子資料夾多於上限，directories 只含排序後的前面一段。
+    /// 項目多於上限(或資料夾大到只掃了前面一段)，directories 與 entries 只含排序後的前面一段。
     pub truncated: bool,
+    /// 請求帶 include_files 才有:資料夾與檔案(directories 仍照舊只含資料夾，舊 app 不受影響)。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entries: Option<Vec<DirectoryEntry>>,
+}
+
+/// 資料夾裡的一個項目(raychiutw/purrdr.host#171)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DirectoryEntry {
+    /// 名稱(不含路徑)。
+    pub name: String,
+    pub is_directory: bool,
+    /// 檔案大小(bytes);資料夾省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<i64>,
+    /// 修改時間(epoch 毫秒);檔案系統讀不到時省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_at: Option<i64>,
+    /// 這個項目本身是 symlink 時為 true,否則省略;name、is_directory、size、modified_at 仍是解析後目標的值(symlink 目標不存在或在排除清單的項目不列)。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_symlink: Option<bool>,
 }
 
 /// Claude 的 slash 清單(raychiutw/purrdr.host#106):給 HTTPS 主機的 slash 選單,對應 app 的 SlashMenuSource(SSH 主機由 app 自己讀 ~/.claude)。主機服務只讀這台主機使用者家目錄的 .claude(不執行任何指令):使用者層的 skills 與 commands、已安裝且啟用的 plugin 的 skills 與 commands(依 plugin.json 宣告的路徑,沒宣告才用預設 skills/、commands/)。只取 frontmatter 的名稱、說明與參數提示,不回檔案內容。內建指令與專案層(cwd)不在這裡,由 app 處理。唯讀，唯讀裝置也可用。沒有家目錄或沒有 .claude 回空清單(不是錯誤)。
@@ -2500,6 +2531,56 @@ pub struct YouShouldKnowKnewIt {
 /// 「早就知道」完成。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct YouShouldKnowKnewItResult {
+    pub request_id: String,
+    /// 目前 store 的版本，下次寫入的 expected_version。
+    pub version: String,
+}
+
+/// 「略過」(raychiutw/purrdr.host#172;對應 app 的 YouShouldKnowAction.dismiss;需要使用者同意,app 先取得同意再送)。只把該 session 的 view 移除，不動 known 與計數器，其餘內容(未知的鍵、其他 session)原樣保留。offer 與 explained 的 view 都能略過。compare-and-swap:expected_version 不是目前的版本(或寫入前檔案被 plugin 改過)回可重試的 you_should_know_conflict;該 session 的註記已不是 kind／line／shown_at 所指那則回 you_should_know_note_changed;兩者都沒有寫入。安裝紀錄與還原同 you_should_know.add_known(view 的改動只在 plugin 沒改過 store 時隨位元組換回;不動 known，所以 added-known.json 不變)。沒有 store 回 you_should_know_not_found，line 去掉前後空白後為空回 invalid_message。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct YouShouldKnowDismiss {
+    pub request_id: String,
+    /// 註記所屬的 Claude session 完整 id(store 的 sessions[].id)。
+    pub session_id: String,
+    /// 畫面上那則 view 的種類(offer 或 explained);列舉容許未知值，不符合該列現在的 view 就是 you_should_know_note_changed。
+    pub kind: String,
+    /// 註記的句子(去掉前後空白後不可為空)，要與該列現在的 view 相同。
+    pub line: String,
+    /// view 的 shownAt(epoch 毫秒);省略表示該 view 沒有 shownAt。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown_at: Option<i64>,
+    /// app 讀到的 store 版本。
+    pub expected_version: String,
+}
+
+/// 「略過」完成。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct YouShouldKnowDismissResult {
+    pub request_id: String,
+    /// 目前 store 的版本，下次寫入的 expected_version。
+    pub version: String,
+}
+
+/// 「深入了解」(raychiutw/purrdr.host#172;對應 app 的 YouShouldKnowAction.learnMore;需要使用者同意,app 先取得同意再送)。只對帶說明的 offer 有效:該 session 的 view 換成 explained(kind explained、line 不變、text 取原 view 的 explanation、iteration 1、shownAt 為主機現在的 epoch 毫秒)，不動 known 與計數器。view 不是 offer、或 offer 沒有非空白的 explanation(plugin 要另開 agent 產生，主機做不到)都回 you_should_know_note_changed。compare-and-swap:expected_version 不是目前的版本(或寫入前檔案被 plugin 改過)回可重試的 you_should_know_conflict;該 session 的註記已不是 kind／line／shown_at 所指那則回 you_should_know_note_changed;兩者都沒有寫入。安裝紀錄與還原同 you_should_know.add_known(view 的改動只在 plugin 沒改過 store 時隨位元組換回;不動 known，所以 added-known.json 不變)。沒有 store 回 you_should_know_not_found，line 去掉前後空白後為空回 invalid_message。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct YouShouldKnowLearnMore {
+    pub request_id: String,
+    /// 註記所屬的 Claude session 完整 id(store 的 sessions[].id)。
+    pub session_id: String,
+    /// 畫面上那則 view 的種類(offer 或 explained);列舉容許未知值，不符合該列現在的 view 就是 you_should_know_note_changed。
+    pub kind: String,
+    /// 註記的句子(去掉前後空白後不可為空)，要與該列現在的 view 相同。
+    pub line: String,
+    /// view 的 shownAt(epoch 毫秒);省略表示該 view 沒有 shownAt。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown_at: Option<i64>,
+    /// app 讀到的 store 版本。
+    pub expected_version: String,
+}
+
+/// 「深入了解」完成。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct YouShouldKnowLearnMoreResult {
     pub request_id: String,
     /// 目前 store 的版本，下次寫入的 expected_version。
     pub version: String,

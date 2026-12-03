@@ -36,13 +36,14 @@ use crate::pane_screen;
 use crate::pane_terminal::{self, PaneTerminal};
 use crate::plan_usage::{self, PlanUsage};
 use crate::protocol::{
-    Agent, AgentPrompt, AgentPromptResult, AgentSession, AgentStatus, AgentsListResult, ClientMessage, DevicesListResult, DevicesRevokeResult, DirectoryList,
-    DirectoryListResult, ErrorCode, ErrorMessage, EventsEnded, EventsSubscribe, EventsSubscribeResult, EventsUnsubscribeResult, FileRead, FileReadResult,
-    FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart, FileUploadStartResult, GitDiff, GitDiffResult, GitStatus,
-    GitStatusResult, HerdrServer, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult, PaneTerminalOpen,
-    PaneTerminalOpenResult, PermissionAnswer, PermissionAnswerResult, PushTestResult, QuestionActualAnswer, QuestionAnswer, QuestionAnswerResult,
-    QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted,
-    ServerMessage, SessionsList, SessionsListResult, SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
+    Agent, AgentPrompt, AgentPromptResult, AgentSession, AgentStatus, AgentsListResult, ClientMessage, DevicesListResult, DevicesRevokeResult, DirectoryEntry,
+    DirectoryList, DirectoryListResult, ErrorCode, ErrorMessage, EventsEnded, EventsSubscribe, EventsSubscribeResult, EventsUnsubscribeResult, FileRead,
+    FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart, FileUploadStartResult, GitDiff,
+    GitDiffResult, GitStatus, GitStatusResult, HerdrServer, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult,
+    PaneTerminalOpen, PaneTerminalOpenResult, PermissionAnswer, PermissionAnswerResult, PushTestResult, QuestionActualAnswer, QuestionAnswer,
+    QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder,
+    QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource,
+    TranscriptLocate, Welcome, Workspace,
 };
 use crate::protocol::{AgentRequestOutcome, Layout, LayoutPane, LayoutRect, LayoutSplit, Pane};
 use crate::push_plugin::{PushFailure, PushPlugin, PushState};
@@ -69,6 +70,8 @@ const FEATURE_CODEX_LAUNCHER: &str = "codex_launcher";
 const FEATURE_WORKFLOW_PARSED: &str = "workflow_parsed";
 const FEATURE_CONVERSATION_CHANNEL: &str = "conversation_channel";
 const FEATURE_AGENT_INTEGRATION: &str = "agent_integration";
+const FEATURE_DIRECTORY_LIST_FILES: &str = "directory_list_files";
+const FEATURE_YOU_SHOULD_KNOW_ACTIONS: &str = "you_should_know_actions";
 
 /// 主機服務內部錯誤的 close code(RFC 6455)。
 const INTERNAL_ERROR_CLOSE_CODE: u16 = 1011;
@@ -842,6 +845,8 @@ impl SharedHandlers {
             | ClientMessage::YouShouldKnowAddKnown(_)
             | ClientMessage::YouShouldKnowRemoveKnown(_)
             | ClientMessage::YouShouldKnowKnewIt(_)
+            | ClientMessage::YouShouldKnowDismiss(_)
+            | ClientMessage::YouShouldKnowLearnMore(_)
             | ClientMessage::YouShouldKnowRestore(_)) => {
                 crate::you_should_know::YouShouldKnow::new(self.transcript_environment.home.clone())
                     .handle(message)
@@ -1503,12 +1508,25 @@ impl SharedHandlers {
     async fn directory_list(&self, request: DirectoryList) -> ServerMessage {
         let path = request.path.clone();
         let state_directory = self.files.state_directory.clone();
-        match blocking(move || directory_list::list(&path, &state_directory)).await {
+        let include_files = request.include_files.unwrap_or(false);
+        match blocking(move || directory_list::list(&path, &state_directory, include_files)).await {
             Ok(listing) => ServerMessage::DirectoryListResult(DirectoryListResult {
                 request_id: request.request_id,
                 path: request.path,
                 directories: listing.directories,
                 truncated: listing.truncated,
+                entries: listing.entries.map(|entries| {
+                    entries
+                        .into_iter()
+                        .map(|entry| DirectoryEntry {
+                            name: entry.name,
+                            is_directory: entry.is_directory,
+                            size: entry.size.and_then(|size| i64::try_from(size).ok()),
+                            modified_at: entry.modified_at.and_then(|millis| i64::try_from(millis).ok()),
+                            is_symlink: entry.is_symlink.then_some(true),
+                        })
+                        .collect()
+                }),
             }),
             Err(ListError::InvalidPath) => error(
                 Some(request.request_id),
@@ -1858,6 +1876,8 @@ impl SharedHandlers {
                 FEATURE_WORKFLOW_PARSED.to_owned(),
                 FEATURE_CONVERSATION_CHANNEL.to_owned(),
                 FEATURE_AGENT_INTEGRATION.to_owned(),
+                FEATURE_DIRECTORY_LIST_FILES.to_owned(),
+                FEATURE_YOU_SHOULD_KNOW_ACTIONS.to_owned(),
             ]),
         })
     }
