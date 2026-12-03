@@ -17,9 +17,12 @@ use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service_wi
 use tempfile::TempDir;
 
 const SETTINGS: &str = ".gemini/antigravity-cli/settings.json";
-// 安裝包裝只在 macOS／Linux(Windows 回 antigravity_unsupported)。
+// agy 在 Windows 以 cmd.exe 執行(不展開 ~、引號會被跳脫),指令見 agy-windows 實測(raychiutw/purrdr.host#164)。
 #[cfg(unix)]
 const WRAPPER_COMMAND: &str = "~/.purrdr/host-service/bin/purrdr-host-service antigravity-statusline";
+#[cfg(windows)]
+const WRAPPER_COMMAND: &str =
+    r"cd /d %USERPROFILE%\.purrdr\host-service\bin 2>nul && (if exist purrdr-host-service.exe purrdr-host-service.exe antigravity-statusline) || exit /b 0";
 #[cfg(unix)]
 const OLD_WRAPPER_COMMAND: &str = "~/.purrdr/antigravity-usage/statusline.sh";
 
@@ -156,6 +159,69 @@ fn wrapper_runs_the_original_status_line_with_the_same_input_and_exit_code() {
     assert!(home.path().join(".purrdr/antigravity-usage/usage.json").is_file(), "先存再交給原本的");
 }
 
+#[test]
+fn wrapper_runs_the_original_status_line_in_the_working_directory_agy_reports() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join(".purrdr/antigravity-usage")).unwrap();
+    std::fs::write(home.path().join(".purrdr/antigravity-usage/original-command"), "echo x> marker.txt").unwrap();
+    let mut input = status_line_input(now() + 500_000);
+    input["cwd"] = json!(project.path().to_str().unwrap());
+
+    run_wrapper(home.path(), &input.to_string());
+
+    assert!(project.path().join("marker.txt").is_file(), "原本的 status line 要在 agy 回報的 cwd 執行");
+}
+
+/// agy 在 Windows 以 cmd.exe 執行指令(raychiutw/purrdr.host#164 實測)：不展開 ~、引號被跳脫，所以用 %USERPROFILE% 且不含引號。
+#[cfg(windows)]
+mod windows_shell {
+    use super::*;
+
+    fn run_in_cmd(home: &Path, input: &str) -> WrapperRun {
+        use std::io::Write as _;
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", WRAPPER_COMMAND])
+            .env("USERPROFILE", home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        WrapperRun {
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            code: output.status.code(),
+        }
+    }
+
+    #[test]
+    fn the_installed_command_runs_the_installed_executable_under_cmd() {
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join(".purrdr/host-service/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::copy(env!("CARGO_BIN_EXE_purrdr-host-service"), bin.join("purrdr-host-service.exe")).unwrap();
+
+        let run = run_in_cmd(home.path(), &status_line_input(now() + 500_000).to_string());
+
+        assert_eq!(run.code, Some(0), "{}", run.stdout);
+        assert!(home.path().join(".purrdr/antigravity-usage/usage.json").is_file());
+    }
+
+    #[test]
+    fn the_installed_command_is_silent_when_the_executable_is_missing() {
+        let home = tempfile::tempdir().unwrap();
+
+        let without_directory = run_in_cmd(home.path(), "{}");
+        std::fs::create_dir_all(home.path().join(".purrdr/host-service/bin")).unwrap();
+        let without_executable = run_in_cmd(home.path(), "{}");
+
+        assert_eq!((without_directory.code, without_directory.stdout.as_str()), (Some(0), ""));
+        assert_eq!((without_executable.code, without_executable.stdout.as_str()), (Some(0), ""));
+    }
+}
+
 // MARK: - 協定
 
 struct Harness {
@@ -209,7 +275,6 @@ impl Harness {
         self.send(json!({"type": "antigravity_usage.install", "request_id": "i1"})).await
     }
 
-    #[cfg(unix)]
     async fn remove(&self) -> Value {
         self.send(json!({"type": "antigravity_usage.remove", "request_id": "x1"})).await
     }
@@ -232,14 +297,13 @@ impl Harness {
         std::fs::read_to_string(self.path(relative)).ok()
     }
 
-    #[cfg(unix)]
     fn settings(&self) -> Value {
         serde_json::from_str(&self.read(SETTINGS).expect("settings.json 存在")).unwrap()
     }
 }
 
 fn state(kind: &str, request_id: &str, wrapper_active: bool, antigravity_found: bool) -> Value {
-    json!({"type": kind, "request_id": request_id, "wrapper_active": wrapper_active, "antigravity_found": antigravity_found, "supported": !cfg!(windows)})
+    json!({"type": kind, "request_id": request_id, "wrapper_active": wrapper_active, "antigravity_found": antigravity_found, "supported": true})
 }
 
 /// app(Swift `JSONEncoder`)寫的舊安裝紀錄:`/` 跳脫成 `\/`。
@@ -325,7 +389,6 @@ async fn usage_without_antigravity_is_empty() {
     );
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn install_keeps_the_original_status_line_and_remove_restores_byte_identically() {
     let harness = Harness::start().await;
@@ -354,7 +417,6 @@ async fn install_keeps_the_original_status_line_and_remove_restores_byte_identic
     assert!(!harness.path(".purrdr/antigravity-usage").exists());
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn install_without_a_status_line_stacks_under_the_built_in_one_and_remove_deletes_the_new_file() {
     let harness = Harness::start().await;
@@ -370,7 +432,6 @@ async fn install_without_a_status_line_stacks_under_the_built_in_one_and_remove_
     assert!(harness.read(SETTINGS).is_none());
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn a_disabled_original_status_line_is_not_run() {
     let harness = Harness::start().await;
@@ -382,7 +443,6 @@ async fn a_disabled_original_status_line_is_not_run() {
     assert_eq!(harness.settings()["statusLine"]["enabled"], true);
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn remove_after_the_user_edited_settings_only_undoes_the_status_line() {
     let harness = Harness::start().await;
@@ -407,13 +467,8 @@ async fn install_refuses_broken_or_missing_settings_without_touching_files() {
     let missing_reply = missing.install().await;
     let broken_reply = broken.install().await;
 
-    if cfg!(windows) {
-        assert_eq!(missing_reply["code"], "antigravity_unsupported", "{missing_reply}");
-        assert_eq!(broken_reply["code"], "antigravity_unsupported", "{broken_reply}");
-    } else {
-        assert_eq!(missing_reply["code"], "antigravity_not_found", "{missing_reply}");
-        assert_eq!(broken_reply["code"], "antigravity_settings_not_json", "{broken_reply}");
-    }
+    assert_eq!(missing_reply["code"], "antigravity_not_found", "{missing_reply}");
+    assert_eq!(broken_reply["code"], "antigravity_settings_not_json", "{broken_reply}");
     assert!(!missing.path(".gemini").exists());
     assert_eq!(broken.read(SETTINGS).as_deref(), Some("{not json"));
     assert!(!broken.path(".purrdr/antigravity-usage").exists());
@@ -454,7 +509,6 @@ async fn session_context_includes_antigravity_sessions() {
     );
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn remove_keeps_a_status_line_the_user_replaced_after_installing() {
     let harness = Harness::start().await;
