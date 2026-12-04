@@ -2,7 +2,7 @@
 //!
 //! 依 app 的 `AuthorizedKeyInstaller`／`ReversibleHostWrite`(purrdr.ios,ADR-0002)同一套安裝紀錄與規則:
 //! - 使用者檔案 `~/.ssh/authorized_keys`:`~/.purrdr/authorized-key/journal.json`(app 的 `HostWriteJournal`)。仍是安裝寫入的樣子就
-//!   換回安裝前的內容(原本不存在就刪除);安裝後被改過就只拿掉公鑰那一整行。安裝時建的空資料夾與紀錄資料夾一併移除。
+//!   換回安裝前的內容(原本不存在就刪除);安裝後被改過就只拿掉安裝加的那一行公鑰(出現次數比安裝前多才拿,最多一行);寫入前比對檔案沒被別人改過。安裝時建的空資料夾與紀錄資料夾一併移除。
 //! - Windows 管理員帳號:OpenSSH 只讀 `%ProgramData%\ssh\administrators_authorized_keys`,安裝前後的內容記在
 //!   `~/.purrdr/authorized-key/administrators_authorized_keys.json`(`original` 缺少表示原本不存在,`installed` 必有,都是 base64)。
 //!   規則同上;寫入後權限收成 Administrators 與 SYSTEM(同 app 的 `icacls` 設定)。主機服務沒提權(或使用者已不是管理員)時
@@ -20,7 +20,7 @@ use std::sync::Mutex;
 
 use serde::Deserialize;
 
-use crate::atomic_file::{write_atomically, write_atomically_prepared};
+use crate::atomic_file::write_atomically_prepared;
 use crate::claude_usage::{FileState, Journal, optional_base64_bytes};
 use crate::connection::error;
 use crate::protocol::{
@@ -210,9 +210,9 @@ impl AuthorizedKeyRestore {
         let target = if entry.matches_installed(&current) {
             restore_target(entry.original.as_deref(), &current, key, &[b"\n", b"\r\n"])
         } else {
-            Some(removing_key(&current, key))
+            Some(removing_key(&current, entry.original.as_deref(), key))
         };
-        apply_target(&path, &current, target, &|path, contents| write_atomically(path, contents))
+        apply_target(&path, &current, target, &|_| Ok(()))
     }
 
     /// 管理員檔案:沒提權、讀寫不了就是 `Pending`(沒有改任何檔案)。
@@ -225,12 +225,9 @@ impl AuthorizedKeyRestore {
         let target = if record.installed.as_deref() == Some(current.as_slice()) {
             restore_target(record.original.as_deref(), &current, key, &[b"\r\n"])
         } else {
-            Some(removing_key(&current, key))
+            Some(removing_key(&current, record.original.as_deref(), key))
         };
-        let restrict_acl = self.restrict_acl;
-        match apply_target(path, &current, target, &|path, contents| {
-            write_atomically_prepared(path, contents, None, &restrict_acl)
-        }) {
+        match apply_target(path, &current, target, &self.restrict_acl) {
             Ok(changed) => AdministratorsStep::Done { changed },
             Err(_) => AdministratorsStep::Pending,
         }
@@ -260,11 +257,29 @@ impl AuthorizedKeyRestore {
 }
 
 /// 把檔案換成 `target`(`None` 是刪除);沒有變化時不寫。回傳有沒有改動。
-fn apply_target(path: &Path, current: &[u8], target: Option<Vec<u8>>, write: &dyn Fn(&Path, &[u8]) -> std::io::Result<()>) -> Result<bool, Failure> {
+///
+/// compare-and-swap:換上(或刪除)之前再讀一次,和 `current` 不同就是讀取之後別人改過,不寫、回錯,別人的修改不會被蓋掉。
+/// `prepare` 在換上之前對暫存檔做最後處理(管理員檔案的存取控制),比對排在它之後,窗口只剩比對到改名之間。
+fn apply_target(path: &Path, current: &[u8], target: Option<Vec<u8>>, prepare: &dyn Fn(&Path) -> std::io::Result<()>) -> Result<bool, Failure> {
+    let unchanged = || match FileState::read(path) {
+        FileState::File(now) if now == current => Ok(()),
+        _ => Err(std::io::Error::other(format!(
+            "{} changed since it was read",
+            path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+        ))),
+    };
     match target {
         Some(target) if target == current => Ok(false),
-        Some(target) => write(path, &target).map(|()| true).map_err(Failure::from),
-        None => fs::remove_file(path).map(|()| true).map_err(Failure::from),
+        Some(target) => write_atomically_prepared(path, &target, None, &|temporary| {
+            prepare(temporary)?;
+            unchanged()
+        })
+        .map(|()| true)
+        .map_err(Failure::from),
+        None => {
+            unchanged()?;
+            fs::remove_file(path).map(|()| true).map_err(Failure::from)
+        }
     }
 }
 
@@ -279,13 +294,20 @@ fn validated_key(public_key: &str) -> Result<&str, Failure> {
     Ok(key)
 }
 
-/// 拿掉整行(前後空白不計)等於 `key` 的行,其餘位元組原樣。以位元組切行:CRLF 的檔案才切得開,其他行的 `\r` 保留。
-fn removing_key(current: &[u8], key: &str) -> Vec<u8> {
-    let kept: Vec<&[u8]> = current
-        .split(|byte| *byte == b'\n')
-        .filter(|line| String::from_utf8_lossy(line).trim() != key)
-        .collect();
-    kept.join(&b'\n')
+/// 拿掉安裝加的那一行公鑰(整行前後空白不計等於 `key`),其餘位元組原樣。以位元組切行:CRLF 的檔案才切得開,其他行的 `\r` 保留。
+///
+/// 安裝只加了一行,所以最多拿掉一行(最後一個,app 附加在結尾);而且只在出現次數比安裝前(`original`)多時才拿,
+/// 安裝前就有的、使用者自己另外加的同一把不動。
+fn removing_key(current: &[u8], original: Option<&[u8]>, key: &str) -> Vec<u8> {
+    let is_key = |line: &[u8]| String::from_utf8_lossy(line).trim() == key;
+    let mut lines: Vec<&[u8]> = current.split(|byte| *byte == b'\n').collect();
+    let before = original.map_or(0, |original| original.split(|byte| *byte == b'\n').filter(|line| is_key(line)).count());
+    if lines.iter().filter(|line| is_key(line)).count() > before
+        && let Some(last) = lines.iter().rposition(|line| is_key(line))
+    {
+        lines.remove(last);
+    }
+    lines.join(&b'\n')
 }
 
 /// 沒有的檔案不算失敗。
@@ -312,7 +334,7 @@ fn restore_target(original: Option<&[u8]>, current: &[u8], key: &str, line_endin
     if line_endings.iter().any(|ending| app_appended(original, key, ending) == current) {
         original.map(<[u8]>::to_vec)
     } else {
-        Some(removing_key(current, key))
+        Some(removing_key(current, original, key))
     }
 }
 
@@ -386,9 +408,49 @@ mod tests {
     fn removing_key_drops_only_the_exact_line_and_keeps_every_other_byte() {
         let current = format!("a\r\n  {KEY}  \r\n{KEY} extra\r\nb");
 
-        assert_eq!(removing_key(current.as_bytes(), KEY), format!("a\r\n{KEY} extra\r\nb").into_bytes());
-        assert_eq!(removing_key(format!("{KEY}\n").as_bytes(), KEY), b"");
-        assert_eq!(removing_key(b"", KEY), b"");
+        assert_eq!(removing_key(current.as_bytes(), None, KEY), format!("a\r\n{KEY} extra\r\nb").into_bytes());
+        assert_eq!(removing_key(format!("{KEY}\n").as_bytes(), None, KEY), b"");
+        assert_eq!(removing_key(b"", None, KEY), b"");
+    }
+
+    #[test]
+    fn removing_key_only_drops_the_one_line_the_install_added() {
+        // 使用者後來又自己加了同一把:只拿掉一行(最後那行,app 附加在結尾)。
+        let twice = format!("{KEY}\nmine\n{KEY}\n");
+        assert_eq!(removing_key(twice.as_bytes(), None, KEY), format!("{KEY}\nmine\n").into_bytes());
+
+        // 安裝前就有這一把:出現次數沒有比安裝前多,一行都不拿。
+        let original = format!("a\n{KEY}\n");
+        let current = format!("a\n{KEY}\nb\n");
+        assert_eq!(removing_key(current.as_bytes(), Some(original.as_bytes()), KEY), current.into_bytes());
+
+        // 安裝前有一把、現在兩把:拿掉一行,留下安裝前那一把。
+        let current = format!("a\n{KEY}\nb\n{KEY}\n");
+        assert_eq!(
+            removing_key(current.as_bytes(), Some(original.as_bytes()), KEY),
+            format!("a\n{KEY}\nb\n").into_bytes()
+        );
+    }
+
+    #[test]
+    fn a_file_changed_after_it_was_read_is_not_overwritten() {
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path().join("programdata-ssh");
+        fs::create_dir_all(&directory).unwrap();
+        let administrators = directory.join("administrators_authorized_keys");
+        let installed = format!("old\r\n{KEY}\r\n");
+        fs::write(&administrators, &installed).unwrap();
+        write_record(home.path(), Some("old\r\n"), &installed);
+        let mut restore = restore_with(home.path(), &administrators);
+        // 在讀檔之後、換上之前,別的程式改了檔案。
+        restore.restrict_acl = |temporary| fs::write(temporary.with_file_name("administrators_authorized_keys"), "changed\r\n");
+
+        let outcome = restore.restore(KEY).unwrap();
+
+        assert!(outcome.administrators_pending);
+        assert_eq!(fs::read_to_string(&administrators).unwrap(), "changed\r\n", "別人的修改不能被蓋掉");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1, "暫存檔要清掉");
+        assert!(home.path().join(FEATURE_DIRECTORY).join(ADMINISTRATORS_RECORD_FILE).is_file());
     }
 
     #[test]
