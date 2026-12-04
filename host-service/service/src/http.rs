@@ -12,7 +12,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 
 use crate::Heartbeat;
-use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
+use crate::audit_log::{AuditEvent, AuditLog};
 use crate::connection;
 use crate::device_store::{Device, DeviceStore, PairingFailure, RevokeFailure, TokenRejection};
 use crate::herdr_cli::HerdrCli;
@@ -40,6 +40,8 @@ pub(crate) struct ServiceContext {
     pub herdr_cli: HerdrCli,
     /// 方案用量(整個主機服務共用節流與上次的值)。
     pub plan_usage: crate::plan_usage::PlanUsage,
+    /// slash.list 的 session 層對話紀錄解析快取(全主機共用)。
+    pub slash_transcripts: crate::slash_list::TranscriptCache,
     pub devices: DeviceStore,
     pub audit: AuditLog,
     /// 主機服務自己的 log(`logs/host-service.log`)。
@@ -191,26 +193,10 @@ async fn revoke_self(State(context): State<ServiceContext>, headers: HeaderMap) 
         Ok(device) => device,
         Err(code) => return token_error_response(code),
     };
-    let devices = context.devices.clone();
-    let device_id = device.device_id.clone();
-    match blocking(move || devices.revoke(&device_id, SystemTime::now())).await {
-        Ok(_) => {
-            let _ = context.revocations.send(device.device_id.clone());
-            context.audit.record(
-                AuditEvent::Revoked {
-                    device_id: device.device_id,
-                    by: RevokedBy::Device,
-                    by_device_id: None,
-                },
-                SystemTime::now(),
-            );
-            StatusCode::NO_CONTENT.into_response()
-        }
+    match connection::revoke_own_token(&context.devices, &context.revocations, &context.audit, &context.log, &device.device_id, || {}).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(RevokeFailure::UnknownDevice) => token_error_response(ErrorCode::DeviceTokenInvalid),
-        Err(RevokeFailure::Storage(error)) => {
-            context.log.record(&format!("cannot update device store: {error}"));
-            token_error_response(ErrorCode::InternalError)
-        }
+        Err(RevokeFailure::Storage(_)) => token_error_response(ErrorCode::InternalError),
     }
 }
 

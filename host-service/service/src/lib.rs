@@ -345,6 +345,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         push,
         herdr_cli: config.herdr_cli,
         plan_usage,
+        slash_transcripts: slash_list::TranscriptCache::default(),
         devices: DeviceStore::new(&config.state_directory),
         audit: AuditLog::new(&config.state_directory),
         log: log.clone(),

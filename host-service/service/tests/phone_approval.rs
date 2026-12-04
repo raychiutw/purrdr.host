@@ -225,7 +225,8 @@ async fn welcome_declares_the_agent_requests_feature() {
             "folder_upload",
             "pane_presence",
             "slash_list_context",
-            "authorized_key_restore"
+            "authorized_key_restore",
+            "device_revoke_self"
         ])
     );
 }
