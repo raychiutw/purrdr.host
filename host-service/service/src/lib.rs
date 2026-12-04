@@ -20,6 +20,7 @@ pub mod antigravity_usage;
 mod atomic_file;
 pub mod attention;
 pub mod audit_log;
+mod authorized_key;
 pub mod auto_update;
 pub mod claude_cli;
 pub mod claude_hook;

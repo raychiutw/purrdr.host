@@ -75,6 +75,7 @@ const FEATURE_DIRECTORY_LIST_FILES: &str = "directory_list_files";
 const FEATURE_YOU_SHOULD_KNOW_ACTIONS: &str = "you_should_know_actions";
 const FEATURE_FOLDER_UPLOAD: &str = "folder_upload";
 const FEATURE_PANE_PRESENCE: &str = "pane_presence";
+const FEATURE_AUTHORIZED_KEY_RESTORE: &str = "authorized_key_restore";
 
 /// 一條連線同時進行的資料夾上傳上限(每個佔一個暫存檔)。
 const MAXIMUM_FOLDER_UPLOADS: usize = 8;
@@ -883,6 +884,7 @@ impl SharedHandlers {
             message @ (ClientMessage::CodexLauncherStatus(_) | ClientMessage::CodexLauncherInstall(_) | ClientMessage::CodexLauncherRemove(_)) => {
                 crate::codex_launcher::CodexLauncher::new(&self.transcript_environment).handle(message)
             }
+            message @ ClientMessage::AuthorizedKeyRestore(_) => crate::authorized_key::AuthorizedKeyRestore::new(&self.transcript_environment).handle(message),
             ClientMessage::PushTest(request) => {
                 push_test_reply(request.request_id, self.push.send_test(&request.device_id, request.host_name.as_deref()).await)
             }
@@ -1986,6 +1988,7 @@ impl SharedHandlers {
                 FEATURE_YOU_SHOULD_KNOW_ACTIONS.to_owned(),
                 FEATURE_FOLDER_UPLOAD.to_owned(),
                 FEATURE_PANE_PRESENCE.to_owned(),
+                FEATURE_AUTHORIZED_KEY_RESTORE.to_owned(),
             ]),
         })
     }

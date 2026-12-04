@@ -125,6 +125,7 @@
         { "$ref": "#/$defs/CodexLauncherStatus" },
         { "$ref": "#/$defs/CodexLauncherInstall" },
         { "$ref": "#/$defs/CodexLauncherRemove" },
+        { "$ref": "#/$defs/AuthorizedKeyRestore" },
         { "$ref": "#/$defs/AgentRequestsSubscribe" },
         { "$ref": "#/$defs/AgentRequestsUnsubscribe" },
         { "$ref": "#/$defs/PermissionAnswer" },
@@ -230,6 +231,7 @@
         { "$ref": "#/$defs/CodexLauncherStatusResult" },
         { "$ref": "#/$defs/CodexLauncherInstallResult" },
         { "$ref": "#/$defs/CodexLauncherRemoveResult" },
+        { "$ref": "#/$defs/AuthorizedKeyRestoreResult" },
         { "$ref": "#/$defs/AgentRequestsSubscribeResult" },
         { "$ref": "#/$defs/AgentRequestsUnsubscribeResult" },
         { "$ref": "#/$defs/PermissionAnswerResult" },
@@ -290,7 +292,7 @@
         "read_only": { "type": "boolean", "description": "這支裝置配對成唯讀：寫入類操作會被拒絕(read_only_device),app 停用輸入。" },
         "home_directory": { "type": "string", "description": "這台主機使用者家目錄的絕對路徑(0.12.0 起);主機找不到家目錄時省略。app 用它把 ~ 換成路徑、當作 directory.list 的起點;舊版主機沒有這個欄位。" },
         "host_id": { "type": "string", "pattern": "^[0-9a-f]{32}$", "description": "主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。" },
-        "features": { "type": "array", "items": { "type": "string" }, "description": "主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)。舊版主機沒有這個欄位，等於沒有任何功能。" }
+        "features": { "type": "array", "items": { "type": "string" }, "description": "主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。舊版主機沒有這個欄位，等於沒有任何功能。" }
       },
       "required": ["type", "request_id", "protocol_version", "host_service_version", "herdr", "read_only"]
     },
@@ -2747,6 +2749,33 @@
         "supported": { "type": "boolean", "description": "這個平台可以安裝(macOS、Linux、Windows 都是 true);false 時 codex_launcher.install 回 codex_launcher_unsupported(目前沒有平台是 false)。" }
       },
       "required": ["type", "request_id", "installed", "supported"]
+    },
+    "AuthorizedKeyRestore": {
+      "description": "還原舊版 app 以密碼加進 authorized_keys 的公鑰(raychiutw/purrdr.host#177,welcome.features 有 authorized_key_restore;需要使用者同意,app 刪除主機時送)。依 app 留下的安裝紀錄(~/.purrdr/authorized-key/journal.json,Windows 管理員另有 journal 旁的 administrators_authorized_keys.json)還原:使用者檔案(~/.ssh/authorized_keys)仍是安裝寫入的樣子就換回安裝前的內容(原本不存在就刪除，安裝時建立而空了的 ~/.ssh 一併移除);安裝後使用者又改過就只拿掉 public_key 那一整行(前後空白不計，其餘公鑰與換行格式原樣保留，註解不同的行不算)。Windows 管理員帳號另處理 %ProgramData%\\ssh\\administrators_authorized_keys(有 administrators_authorized_keys.json 才處理):沒再改過就換回原狀，改過就只拿掉那一行，寫入後權限維持只給 Administrators 與 SYSTEM;主機服務沒有以管理員身分執行、寫不進去時回 host_write_failed(沒有改任何檔案)。只依安裝紀錄動手:沒有安裝紀錄不動任何檔案;安裝後使用者自己刪掉檔案不會重建。寫入以暫存檔原子換上並保留原權限。結束後移除 ~/.purrdr/authorized-key/。安裝紀錄壞了、記著 authorized_keys 以外的檔案或家目錄以外的資料夾回 host_write_failed，不動任何檔案;public_key 空白、少於演算法與 base64 兩欄、含換行或控制字元回 invalid_message。寫入類:唯讀裝置回 read_only_device。",
+      "type": "object",
+      "x-write": true,
+      "properties": {
+        "type": { "const": "authorized_key.restore" },
+        "request_id": { "type": "string" },
+        "public_key": { "type": "string", "description": "當初加進 authorized_keys 的那一行(OpenSSH 一行格式，含註解，與 app 安裝時寫入的完全相同)。" }
+      },
+      "required": ["type", "request_id", "public_key"]
+    },
+    "AuthorizedKeyRestoreResult": {
+      "description": "還原結果。restored 為 true 表示至少改動了一個檔案(換回安裝前的內容、刪除或拿掉那一行);false 時沒有改任何檔案，原因見 reason。有安裝紀錄時不論結果，紀錄都會清掉。",
+      "type": "object",
+      "properties": {
+        "type": { "const": "authorized_key.restore.result" },
+        "request_id": { "type": "string" },
+        "restored": { "type": "boolean" },
+        "reason": { "$ref": "#/$defs/AuthorizedKeyRestoreSkipped", "description": "restored 為 false 時才有。" }
+      },
+      "required": ["type", "request_id", "restored"]
+    },
+    "AuthorizedKeyRestoreSkipped": {
+      "description": "not_installed_by_purrdr:沒有安裝紀錄(不是 app 用密碼加的)，什麼都沒動;already_removed:有安裝紀錄，但檔案已經不在或裡面已經沒有那一行(使用者自己處理過了)，檔案沒動、紀錄清掉。列舉容許未知值。",
+      "type": "string",
+      "enum": ["not_installed_by_purrdr", "already_removed"]
     },
     "AgentRequestsSubscribe": {
       "description": "訂閱 Agent 的請求(0.56.0 起,raychiutw/purrdr.host#129;welcome.features 有 agent_requests 才能用):Agent 停下來等裝置回答的事，目前是 Claude 的權限請求(kind permission)。唯讀裝置也能訂閱(只能看，不能回答)。回結果帶目前還在等的請求，之後以 agent_request.opened／agent_request.closed 推送，直到 agent_requests.unsubscribe 或連線結束。請求不因壅塞遺失:訂閱的待送超量時這些推送照送。請求只存在記憶體，不進任何紀錄檔。",

@@ -6,6 +6,7 @@
 //! Codex 方案用量(raychiutw/purrdr.host#62)執行 `codex app-server`(`codex_usage.rs`)、
 //! Claude 方案用量(raychiutw/purrdr.host#141)執行 claude 的 stream-json 控制介面(`claude_cli.rs`)、
 //! Antigravity 的 status line 包裝(raychiutw/purrdr.host#142)以 `sh -c` 執行使用者自己設定的原本 status line(`antigravity_statusline.rs`)、
+//! authorized_keys 還原(raychiutw/purrdr.host#177)在 Windows 以固定的 `icacls.exe` 參數設定檔案 ACL(`authorized_key.rs`)、
 //! Windows 看門狗(raychiutw/purrdr.host#112)以自己的執行檔加固定旗標啟動子程序(`supervisor.rs`)。都是固定的指令，參數不來自 app。
 //! 主機橋接(raychiutw/purrdr.host#119)不執行子行程，只把 stdio 接到 127.0.0.1 的主機服務。
 
@@ -13,9 +14,10 @@ use std::path::{Path, PathBuf};
 
 const FORBIDDEN: [&str; 5] = ["remote-api-bridge", "std::process::Command", "tokio::process", "Command::new", "process::Stdio"];
 /// 可以執行子行程的檔案(相對 `src/`)。
-const PROCESS_ALLOWED: [&str; 8] = [
+const PROCESS_ALLOWED: [&str; 9] = [
     "agent_integration.rs",
     "antigravity_statusline.rs",
+    "authorized_key.rs",
     "claude_cli.rs",
     "codex_usage.rs",
     "install/system.rs",
