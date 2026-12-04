@@ -81,6 +81,8 @@ pub struct RequestedSettings {
     pub add_to_path: Option<Sourced<bool>>,
     /// `--tailscale`／`--no-tailscale`(`PURRDR_TAILSCALE`)。
     pub tailscale: Option<Sourced<bool>>,
+    /// `PURRDR_CHANNEL`(stable 或 beta)。
+    pub channel: Option<Sourced<crate::update::Channel>>,
 }
 
 /// 這次安裝最後採用的設定與各自的來源。
@@ -93,6 +95,8 @@ pub struct InstallSettings {
     pub add_to_path: Sourced<bool>,
     /// 設定 `tailscale serve`;關閉時只能經 SSH 連線。
     pub tailscale: Sourced<bool>,
+    /// 更新頻道。
+    pub channel: Sourced<crate::update::Channel>,
 }
 
 impl InstallSettings {
@@ -203,6 +207,9 @@ impl RequestedSettings {
             auto_update: decide(auto_update, "PURRDR_AUTO_UPDATE", "0 or 1", &environment, flag)?,
             add_to_path: decide(add_to_path, "PURRDR_ADD_TO_PATH", "0 or 1", &environment, flag)?,
             tailscale: decide(tailscale, "PURRDR_TAILSCALE", "0 or 1", &environment, flag)?,
+            channel: decide(&None::<crate::update::Channel>, "PURRDR_CHANNEL", "stable or beta", &environment, |text| {
+                text.parse().ok()
+            })?,
         })
     }
 }
@@ -224,6 +231,7 @@ pub struct PreviousSettings {
     pub auto_update: bool,
     pub add_to_path: bool,
     pub tailscale: bool,
+    pub channel: crate::update::Channel,
 }
 
 /// 明確指定的值優先，其次上次安裝的紀錄，最後預設值。
@@ -261,6 +269,11 @@ impl InstallSettings {
             auto_update: pick(requested.auto_update.as_ref(), previous.as_ref().map(|previous| previous.auto_update), true),
             add_to_path: pick(requested.add_to_path.as_ref(), previous.as_ref().map(|previous| previous.add_to_path), true),
             tailscale: pick(requested.tailscale.as_ref(), previous.as_ref().map(|previous| previous.tailscale), true),
+            channel: pick(
+                requested.channel.as_ref(),
+                previous.as_ref().map(|previous| previous.channel),
+                crate::update::Channel::Stable,
+            ),
         }
     }
 }

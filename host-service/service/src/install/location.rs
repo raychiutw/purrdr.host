@@ -253,6 +253,10 @@ impl<S: HostSystem> InstallLocation for InstalledService<S> {
         Ok(self.record()?.auto_update)
     }
 
+    fn channel(&mut self) -> Result<crate::update::Channel, UpdateError> {
+        Ok(self.record()?.channel)
+    }
+
     /// `update.json` 只留最後一次，`logs/update.log` 逐行累積;寫不進去不影響更新。
     fn record_result(&mut self, record: &UpdateRecord) {
         let checked_at = rfc3339(record.checked_at);

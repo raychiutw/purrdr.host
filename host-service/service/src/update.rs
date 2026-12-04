@@ -18,6 +18,7 @@ const TAG_PREFIX: &str = "host-service-v";
 /// 正式的 Release 來源。
 pub const GITHUB_RELEASES: &str = "https://github.com/raychiutw/purrdr.host";
 const GITHUB_LATEST_RELEASE: &str = "https://api.github.com/repos/raychiutw/purrdr.host/releases/latest";
+const GITHUB_RELEASE_LIST: &str = "https://api.github.com/repos/raychiutw/purrdr.host/releases?per_page=100";
 /// 換成 `<base>/releases/latest` 格式來源的環境變數(測試與實機驗證用)。
 pub const RELEASE_URL_VARIABLE: &str = "PURRDR_HOST_SERVICE_RELEASE_URL";
 /// 壓縮檔大小上限(防止下載無止境)。
@@ -35,12 +36,69 @@ pub fn system_clock() -> Clock {
     Arc::new(SystemTime::now)
 }
 
-/// 語意化版本(只接受 `主.次.修`)。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// 更新頻道(raychiutw/purrdr.host ADR-0001):stable 只收正式版，beta 也收 beta 版與比它新的正式版。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Channel {
+    #[default]
+    Stable,
+    Beta,
+}
+
+impl Channel {
+    pub fn name(self) -> &'static str {
+        match self {
+            Channel::Stable => "stable",
+            Channel::Beta => "beta",
+        }
+    }
+}
+
+impl std::str::FromStr for Channel {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "stable" => Ok(Channel::Stable),
+            "beta" => Ok(Channel::Beta),
+            _ => Err(format!("unknown channel: {text} (expected stable or beta)")),
+        }
+    }
+}
+
+impl std::fmt::Display for Channel {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.name())
+    }
+}
+
+/// 語意化版本:`主.次.修`，可帶 `-beta.N`(其他 prerelease 一律不認得，不會被當成更新)。
+/// 排序依 SemVer:`X.Y.Z-beta.N` 比同號的正式版舊，`beta.2` 比 `beta.11` 舊。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Version {
     major: u64,
     minor: u64,
     patch: u64,
+    /// `beta.N` 的 N;正式版是 `None`。
+    beta: Option<u64>,
+}
+
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let core = (self.major, self.minor, self.patch).cmp(&(other.major, other.minor, other.patch));
+        core.then_with(|| match (self.beta, other.beta) {
+            (None, None) => std::cmp::Ordering::Equal,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (Some(left), Some(right)) => left.cmp(&right),
+        })
+    }
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 impl Version {
@@ -54,6 +112,11 @@ impl Version {
         format!("{TAG_PREFIX}{self}")
     }
 
+    /// 是 beta 版(不是正式版)。
+    pub fn is_beta(&self) -> bool {
+        self.beta.is_some()
+    }
+
     /// 由 `purrdr-host-service --version` 的輸出取版本。
     pub fn from_version_output(output: &str) -> Option<Version> {
         output.trim().strip_prefix("purrdr-host-service ")?.parse().ok()
@@ -65,20 +128,23 @@ impl std::str::FromStr for Version {
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let invalid = || format!("invalid version: {text}");
-        let numbers: Vec<u64> = text
-            .split('.')
-            .map(|part| {
-                if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
-                    return Err(invalid());
-                }
-                part.parse().map_err(|_| invalid())
-            })
-            .collect::<Result<_, _>>()?;
+        let number = |part: &str| {
+            if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) || (part.len() > 1 && part.starts_with('0')) {
+                return Err(invalid());
+            }
+            part.parse::<u64>().map_err(|_| invalid())
+        };
+        let (core, beta) = match text.split_once('-') {
+            Some((core, prerelease)) => (core, Some(number(prerelease.strip_prefix("beta.").ok_or_else(invalid)?)?)),
+            None => (text, None),
+        };
+        let numbers: Vec<u64> = core.split('.').map(number).collect::<Result<_, _>>()?;
         match numbers.as_slice() {
             [major, minor, patch] => Ok(Version {
                 major: *major,
                 minor: *minor,
                 patch: *patch,
+                beta,
             }),
             _ => Err(invalid()),
         }
@@ -87,7 +153,11 @@ impl std::str::FromStr for Version {
 
 impl std::fmt::Display for Version {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{}.{}.{}", self.major, self.minor, self.patch)
+        write!(formatter, "{}.{}.{}", self.major, self.minor, self.patch)?;
+        match self.beta {
+            Some(beta) => write!(formatter, "-beta.{beta}"),
+            None => Ok(()),
+        }
     }
 }
 
@@ -209,6 +279,8 @@ pub struct UpdateCheck {
     /// 自動更新是否開啟;沒有安裝時 None。
     pub auto_update: Option<bool>,
     pub last_result: Option<UpdateRecord>,
+    /// 更新頻道(沒有安裝時是預設的 stable)。
+    pub channel: Channel,
 }
 
 impl UpdateCheck {
@@ -322,7 +394,7 @@ impl UpdateLock {
 
 /// Release 來源：最新版本與該版本的檔案。
 pub trait ReleaseSource {
-    fn latest_version(&mut self) -> Result<Version, UpdateError>;
+    fn latest_version(&mut self, channel: Channel) -> Result<Version, UpdateError>;
     fn download(&mut self, version: &Version, file_name: &str) -> Result<Vec<u8>, UpdateError>;
 }
 
@@ -342,6 +414,8 @@ pub trait InstallLocation {
     fn restart(&mut self, expected: &Version) -> Result<(), UpdateError>;
     /// 安裝紀錄的 `auto_update`。
     fn auto_update(&mut self) -> Result<bool, UpdateError>;
+    /// 安裝紀錄的更新頻道(舊紀錄沒有這欄，視為 stable)。
+    fn channel(&mut self) -> Result<Channel, UpdateError>;
     /// 記下這次檢查或更新的結果(狀態檔與紀錄檔)。
     fn record_result(&mut self, record: &UpdateRecord);
     fn last_result(&mut self) -> Option<UpdateRecord>;
@@ -366,6 +440,7 @@ pub trait InstallLocation {
 /// 以 HTTP 取 Release(正式是 GitHub)。
 pub struct HttpReleaseSource {
     latest_url: String,
+    list_url: String,
     download_url: String,
     agent: ureq::Agent,
 }
@@ -387,6 +462,7 @@ impl HttpReleaseSource {
     pub fn github() -> Self {
         HttpReleaseSource {
             latest_url: GITHUB_LATEST_RELEASE.to_owned(),
+            list_url: GITHUB_RELEASE_LIST.to_owned(),
             download_url: format!("{GITHUB_RELEASES}/releases/download"),
             agent: agent(),
         }
@@ -397,6 +473,7 @@ impl HttpReleaseSource {
         let base = base.trim_end_matches('/');
         HttpReleaseSource {
             latest_url: format!("{base}/releases/latest"),
+            list_url: format!("{base}/releases?per_page=100"),
             download_url: format!("{base}/releases/download"),
             agent: agent(),
         }
@@ -434,8 +511,28 @@ struct LatestRelease {
     tag_name: String,
 }
 
+#[derive(serde::Deserialize)]
+struct ListedRelease {
+    tag_name: String,
+    #[serde(default)]
+    draft: bool,
+}
+
 impl ReleaseSource for HttpReleaseSource {
-    fn latest_version(&mut self) -> Result<Version, UpdateError> {
+    /// stable 只看 `releases/latest`(GitHub 不會把 prerelease 當成 latest);beta 看全部公開的版本，取最大的
+    /// (beta 版或比它新的正式版)。不認得的 tag 與 draft 略過。
+    fn latest_version(&mut self, channel: Channel) -> Result<Version, UpdateError> {
+        if channel == Channel::Beta {
+            let body = self.get(&self.list_url, Some("application/json"))?;
+            let releases: Vec<ListedRelease> =
+                serde_json::from_slice(&body).map_err(|error| UpdateError::Network(format!("{}: unexpected response: {error}", self.list_url)))?;
+            return releases
+                .iter()
+                .filter(|release| !release.draft)
+                .filter_map(|release| Version::from_tag(&release.tag_name))
+                .max()
+                .ok_or_else(|| UpdateError::Network(format!("{}: no release found", self.list_url)));
+        }
         let body = self.get(&self.latest_url, Some("application/json"))?;
         let release: LatestRelease =
             serde_json::from_slice(&body).map_err(|error| UpdateError::Network(format!("{}: unexpected response: {error}", self.latest_url)))?;
@@ -459,8 +556,12 @@ impl<R: ReleaseSource> CachedReleaseSource<R> {
         CachedReleaseSource { source, cache_file, clock }
     }
 
-    fn fresh_cached_version(&self, now: SystemTime) -> Option<Version> {
+    fn fresh_cached_version(&self, now: SystemTime, channel: Channel) -> Option<Version> {
         let cached: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&self.cache_file).ok()?).ok()?;
+        // 舊的快取沒有頻道欄位，當作 stable;換了頻道就不能沿用。
+        if cached["channel"].as_str().unwrap_or("stable") != channel.name() {
+            return None;
+        }
         let checked_at = humantime::parse_rfc3339(cached["checked_at"].as_str()?).ok()?;
         let fresh = now.duration_since(checked_at).is_ok_and(|age| age < LATEST_VERSION_CACHE_DURATION);
         fresh.then(|| cached["version"].as_str()?.parse().ok()).flatten()
@@ -469,13 +570,13 @@ impl<R: ReleaseSource> CachedReleaseSource<R> {
 
 impl<R: ReleaseSource> ReleaseSource for CachedReleaseSource<R> {
     /// 只快取成功的結果;寫不進快取不影響查詢。
-    fn latest_version(&mut self) -> Result<Version, UpdateError> {
+    fn latest_version(&mut self, channel: Channel) -> Result<Version, UpdateError> {
         let now = (self.clock)();
-        if let Some(cached) = self.fresh_cached_version(now) {
+        if let Some(cached) = self.fresh_cached_version(now, channel) {
             return Ok(cached);
         }
-        let latest = self.source.latest_version()?;
-        let cached = serde_json::json!({"version": latest.to_string(), "checked_at": rfc3339(now)});
+        let latest = self.source.latest_version(channel)?;
+        let cached = serde_json::json!({"version": latest.to_string(), "checked_at": rfc3339(now), "channel": channel.name()});
         let _ = std::fs::write(&self.cache_file, cached.to_string());
         Ok(latest)
     }
@@ -499,11 +600,23 @@ pub fn release_asset_name(platform: InstallPlatform) -> String {
 pub struct Updater<R: ReleaseSource, L: InstallLocation> {
     source: R,
     location: L,
+    /// 這次只看這個頻道的最新版(`update --check --channel`),不改安裝紀錄。
+    channel_override: Option<Channel>,
 }
 
 impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
     pub fn new(source: R, location: L) -> Self {
-        Updater { source, location }
+        Updater {
+            source,
+            location,
+            channel_override: None,
+        }
+    }
+
+    /// 這次檢查與更新都以 `channel` 為準(沒給就照安裝紀錄)。
+    pub fn with_channel_override(mut self, channel: Option<Channel>) -> Self {
+        self.channel_override = channel;
+        self
     }
 
     /// 安裝位置(測試檢查假系統)。
@@ -524,15 +637,17 @@ impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
             Err(UpdateError::NotInstalled) => None,
             installed => Some(installed?),
         };
-        let (auto_update, last_result) = match installed {
-            Some(_) => (Some(self.location.auto_update()?), self.location.last_result()),
-            None => (None, None),
+        let (auto_update, last_result, channel) = match installed {
+            Some(_) => (Some(self.location.auto_update()?), self.location.last_result(), self.location.channel()?),
+            None => (None, None, Channel::Stable),
         };
+        let channel = self.channel_override.unwrap_or(channel);
         Ok(UpdateCheck {
             installed,
-            latest: self.source.latest_version(),
+            latest: self.source.latest_version(channel),
             auto_update,
             last_result,
+            channel,
         })
     }
 
@@ -612,7 +727,13 @@ impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
 
     /// 有更大的版本就下載、核對、替換、重啟;新版起不來就退回。結果記下來。
     pub fn apply(&mut self) -> Result<UpdateOutcome, UpdateError> {
-        let applied = self.apply_unrecorded();
+        self.apply_with(false)
+    }
+
+    /// 同 `apply`;`allow_downgrade` 時，頻道最新版與已安裝的不同就換成它(包含比較舊的)。
+    /// 只有使用者明確要求時才這樣做，自動更新與一般 `update` 永遠不降版。
+    pub fn apply_with(&mut self, allow_downgrade: bool) -> Result<UpdateOutcome, UpdateError> {
+        let applied = self.apply_unrecorded(allow_downgrade);
         self.location.release_launch();
         match &applied {
             Ok(UpdateOutcome::Updated { to, .. }) => self.location.notify(&UpdateEvent::Updated(*to)),
@@ -629,10 +750,10 @@ impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
         applied
     }
 
-    fn apply_unrecorded(&mut self) -> Result<UpdateOutcome, UpdateError> {
+    fn apply_unrecorded(&mut self, allow_downgrade: bool) -> Result<UpdateOutcome, UpdateError> {
         let check = self.check()?;
         let (installed, latest) = check.versions()?;
-        if !check.update_available() {
+        if !(check.update_available() || allow_downgrade && installed != latest) {
             return Ok(UpdateOutcome::UpToDate { installed, latest });
         }
         let _lock = self.location.lock()?;
