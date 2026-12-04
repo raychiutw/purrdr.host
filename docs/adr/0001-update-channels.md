@@ -1,0 +1,23 @@
+# 主機服務分 stable 與 beta 兩個更新頻道，由主機決定
+
+要在不影響正式使用者的情況下，讓主機服務搭配 TestFlight app 與 stage 後台試用新版。決定更新頻道是**每台主機自己的設定**(預設 stable);後台是哪一個則由 app 的環境決定(app 在 `push.install` 傳入 endpoint),主機服務照用，兩者互不綁定。
+
+## 決定
+
+- 版號:beta 是下一個正式版的 SemVer prerelease(目前正式版 0.21.0 時為 `0.22.0-beta.N`)。
+- 發行:合併進 `master` 且改到主機服務就自動發 beta(先建 draft、檔案上傳完才公開，標 prerelease、不標 Latest),只保留最近 20 個;正式版維持「升 `Cargo.toml` 版號才發」。`release/*` 發的版本不標 Latest。
+- 切回 stable **不自動降版**，等正式版追上;需要時以 `update --channel stable --allow-downgrade` 手動強制降版。
+- app 可在使用者確認後切換頻道(唯讀裝置不行);主機端指令也可以。
+- 壞掉的 beta:沿用起不來自動退回舊版，撤下該版、發下一個 beta 修正。
+
+## 考慮過但不採用
+
+- **依 app 版本自動切換頻道**:換手機或用正式版 app 連上就會悄悄改變主機。
+- **beta 主機服務固定連 stage 後台**:推播目的地本來就由 app 傳入;綁在主機上，切回 stable 的等待期間會卡在 stage。
+- **切回 stable 立刻降版**:設定與資料格式要能往回相容。
+- **分批推送、另一套簽章**:目前規模不需要。
+
+## Consequences
+
+- 現有版本比較只收 `主.次.修`、只查 `releases/latest`,要改成認得 prerelease 並依頻道查詢。**舊版主機服務看不到 beta**，加入前要先更新到支援頻道的版本。
+- 與 purrdr.ios 的 ADR-0022「切換前不升版號」:beta 發行不需要升正式版號，正式版仍照該 ADR。
