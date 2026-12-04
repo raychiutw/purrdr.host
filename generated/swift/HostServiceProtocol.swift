@@ -109,6 +109,7 @@ extension HostServiceProtocol {
         case paneReportPresence(PaneReportPresence)
         case devicesList(DevicesList)
         case devicesRevoke(DevicesRevoke)
+        case deviceRevokeSelf(DeviceRevokeSelf)
         case hostServiceStatus(HostServiceStatus)
         case hostServiceUpdate(HostServiceUpdate)
         case hostServiceSetAutoUpdate(HostServiceSetAutoUpdate)
@@ -217,6 +218,7 @@ extension HostServiceProtocol {
             case "pane.report_presence": self = .paneReportPresence(try PaneReportPresence(from: decoder))
             case "devices.list": self = .devicesList(try DevicesList(from: decoder))
             case "devices.revoke": self = .devicesRevoke(try DevicesRevoke(from: decoder))
+            case "device.revoke_self": self = .deviceRevokeSelf(try DeviceRevokeSelf(from: decoder))
             case "host_service.status": self = .hostServiceStatus(try HostServiceStatus(from: decoder))
             case "host_service.update": self = .hostServiceUpdate(try HostServiceUpdate(from: decoder))
             case "host_service.set_auto_update": self = .hostServiceSetAutoUpdate(try HostServiceSetAutoUpdate(from: decoder))
@@ -500,6 +502,9 @@ extension HostServiceProtocol {
             case .devicesRevoke(let message):
                 try container.encode("devices.revoke", forKey: .type)
                 try message.encode(to: encoder)
+            case .deviceRevokeSelf(let message):
+                try container.encode("device.revoke_self", forKey: .type)
+                try message.encode(to: encoder)
             case .hostServiceStatus(let message):
                 try container.encode("host_service.status", forKey: .type)
                 try message.encode(to: encoder)
@@ -642,6 +647,7 @@ extension HostServiceProtocol {
         case paneReportPresenceResult(PaneReportPresenceResult)
         case devicesListResult(DevicesListResult)
         case devicesRevokeResult(DevicesRevokeResult)
+        case deviceRevokeSelfResult(DeviceRevokeSelfResult)
         case hostServiceStatusResult(HostServiceStatusResult)
         case hostServiceUpdateResult(HostServiceUpdateResult)
         case hostServiceSetAutoUpdateResult(HostServiceSetAutoUpdateResult)
@@ -757,6 +763,7 @@ extension HostServiceProtocol {
             case "pane.report_presence.result": self = .paneReportPresenceResult(try PaneReportPresenceResult(from: decoder))
             case "devices.list.result": self = .devicesListResult(try DevicesListResult(from: decoder))
             case "devices.revoke.result": self = .devicesRevokeResult(try DevicesRevokeResult(from: decoder))
+            case "device.revoke_self.result": self = .deviceRevokeSelfResult(try DeviceRevokeSelfResult(from: decoder))
             case "host_service.status.result": self = .hostServiceStatusResult(try HostServiceStatusResult(from: decoder))
             case "host_service.update.result": self = .hostServiceUpdateResult(try HostServiceUpdateResult(from: decoder))
             case "host_service.set_auto_update.result": self = .hostServiceSetAutoUpdateResult(try HostServiceSetAutoUpdateResult(from: decoder))
@@ -1057,6 +1064,9 @@ extension HostServiceProtocol {
             case .devicesRevokeResult(let message):
                 try container.encode("devices.revoke.result", forKey: .type)
                 try message.encode(to: encoder)
+            case .deviceRevokeSelfResult(let message):
+                try container.encode("device.revoke_self.result", forKey: .type)
+                try message.encode(to: encoder)
             case .hostServiceStatusResult(let message):
                 try container.encode("host_service.status.result", forKey: .type)
                 try message.encode(to: encoder)
@@ -1137,7 +1147,7 @@ extension HostServiceProtocol {
         public var homeDirectory: String?
         /// 主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。
         public var hostId: String?
-        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。舊版主機沒有這個欄位，等於沒有任何功能。
+        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。舊版主機沒有這個欄位，等於沒有任何功能。
         public var features: [String]?
 
         public init(requestId: String, protocolVersion: Int, hostServiceVersion: String, herdr: HerdrServer, readOnly: Bool, homeDirectory: String? = nil, hostId: String? = nil, features: [String]? = nil) {
@@ -7127,7 +7137,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 撤銷一支已配對的裝置：之後它的每個 WSS 訊息都以 device_token_revoked 與 close code 4401 拒絕。已撤銷的再撤銷一次也成功;不認得的 device_id 回 device_unknown;不能撤銷發出請求的這支裝置(回 invalid_message,撤銷自己用 POST /v1/revoke)。
+    /// 撤銷一支已配對的裝置：之後它的每個 WSS 訊息都以 device_token_revoked 與 close code 4401 拒絕。已撤銷的再撤銷一次也成功;不認得的 device_id 回 device_unknown;不能撤銷發出請求的這支裝置(回 invalid_message,撤銷自己用 POST /v1/revoke 或 device.revoke_self)。
     public struct DevicesRevoke: Codable, Sendable, Equatable {
         public var requestId: String
         /// devices.list.result 裡的 device_id。
@@ -7148,6 +7158,39 @@ extension HostServiceProtocol {
 extension HostServiceProtocol {
     /// 已撤銷。
     public struct DevicesRevokeResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var deviceId: String
+
+        public init(requestId: String, deviceId: String) {
+            self.requestId = requestId
+            self.deviceId = deviceId
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case deviceId = "device_id"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 撤銷發出請求的這支裝置自己的權杖(raychiutw/purrdr.host#182,welcome.features 有 device_revoke_self;SSH 橋接沒有 HTTP 可用 POST /v1/revoke 時走這條)。行為與 POST /v1/revoke 一致:權杖撤銷、稽核紀錄 revoked(by device)、這支裝置其他開著的連線以 4401 關閉。先回 device.revoke_self.result,再以 close code 1000(reason device_revoked)關閉發出請求的這條連線。不是 x-write,唯讀裝置也可以撤銷自己。要先送 hello。
+    public struct DeviceRevokeSelf: Codable, Sendable, Equatable {
+        public var requestId: String
+
+        public init(requestId: String) {
+            self.requestId = requestId
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 已撤銷自己的權杖;之後這條連線以 close code 1000 關閉。
+    public struct DeviceRevokeSelfResult: Codable, Sendable, Equatable {
         public var requestId: String
         public var deviceId: String
 
