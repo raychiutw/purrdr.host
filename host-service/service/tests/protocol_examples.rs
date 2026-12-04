@@ -198,5 +198,6 @@ fn only_write_messages_are_marked_as_write() {
     assert!(decode("client.file-upload-chunk.json").is_write());
     assert!(decode("client.devices-revoke.json").is_write());
     assert!(!decode("client.devices-list.json").is_write());
+    assert!(!decode("client.device-revoke-self.json").is_write());
     assert!(!decode("client.slash-list.json").is_write());
 }
