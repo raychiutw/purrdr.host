@@ -2,7 +2,7 @@
 
 主機服務每個版本的更新內容。發行時 Release 頁面會帶上對應版本這一段;發新版前先在最上面加一段 `## <版本>`。
 
-## 未發行
+## 0.22.0
 
 - Windows 也能安裝 Codex 啟動器：在 app 裡一鍵安裝後，主機在 herdr 的終端機直接打 `codex`，herdr 就拿得到對話的 session id。做法是在 PowerShell 的 profile 加一段只在 herdr 的 Pane 裡才生效的設定，其他地方完全不介入；移除（含解除安裝主機服務）會還原，你自己的內容不動。Windows PowerShell 5.1 只在你原本就有 profile 時才加。限制：以 `-NoProfile` 啟動的 PowerShell、cmd、Git Bash 的終端機不適用。
 - Windows 也能從 app 開啟 Antigravity 的方案用量:以 Antigravity 在 Windows 實際使用的 cmd.exe 寫法安裝，主機服務更新、移除中途不會讓 Antigravity 出錯，也能完整還原設定。
