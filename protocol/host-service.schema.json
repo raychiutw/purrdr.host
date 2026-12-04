@@ -292,7 +292,7 @@
         "read_only": { "type": "boolean", "description": "這支裝置配對成唯讀：寫入類操作會被拒絕(read_only_device),app 停用輸入。" },
         "home_directory": { "type": "string", "description": "這台主機使用者家目錄的絕對路徑(0.12.0 起);主機找不到家目錄時省略。app 用它把 ~ 換成路徑、當作 directory.list 的起點;舊版主機沒有這個欄位。" },
         "host_id": { "type": "string", "pattern": "^[0-9a-f]{32}$", "description": "主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。" },
-        "features": { "type": "array", "items": { "type": "string" }, "description": "主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。舊版主機沒有這個欄位，等於沒有任何功能。" }
+        "features": { "type": "array", "items": { "type": "string" }, "description": "主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。舊版主機沒有這個欄位，等於沒有任何功能。" }
       },
       "required": ["type", "request_id", "protocol_version", "host_service_version", "herdr", "read_only"]
     },
@@ -1776,16 +1776,17 @@
       "required": ["name", "is_directory"]
     },
     "SlashList": {
-      "description": "Claude 的 slash 清單(raychiutw/purrdr.host#106):給 HTTPS 主機的 slash 選單,對應 app 的 SlashMenuSource(SSH 主機由 app 自己讀 ~/.claude)。主機服務只讀這台主機使用者家目錄的 .claude(不執行任何指令):使用者層的 skills 與 commands、已安裝且啟用的 plugin 的 skills 與 commands(依 plugin.json 宣告的路徑,沒宣告才用預設 skills/、commands/)。只取 frontmatter 的名稱、說明與參數提示,不回檔案內容。內建指令與專案層(cwd)不在這裡,由 app 處理。唯讀，唯讀裝置也可用。沒有家目錄或沒有 .claude 回空清單(不是錯誤)。",
+      "description": "Claude 的 slash 清單(raychiutw/purrdr.host#106):給 HTTPS 主機的 slash 選單,對應 app 的 SlashMenuSource(SSH 主機由 app 自己讀 ~/.claude)。主機服務只讀這台主機使用者家目錄的 .claude(不執行任何指令):使用者層的 skills 與 commands、已安裝且啟用的 plugin 的 skills 與 commands(依 plugin.json 宣告的路徑,沒宣告才用預設 skills/、commands/)。只取 frontmatter 的名稱、說明與參數提示,不回檔案內容。內建指令不在這裡,由 app 處理。帶 pane_id(welcome.features 有 slash_list_context,raychiutw/purrdr.host#176)時,主機服務從 herdr snapshot 找出這個 pane 的 agent,多列兩組:專案層(source project:agent 工作資料夾底下 .claude 的 skills、commands 與 settings.json／settings.local.json 的 enabledPlugins,以及 installed_plugins.json 中 projectPath 等於工作資料夾的 plugin 安裝;工作資料夾不往上找 git root;工作資料夾是家目錄的上層或根目錄時不掃專案層;專案的 .claude 就是使用者設定目錄時不重複掃)與 session 層(Claude agent 才有:對話紀錄中最後一次 isInitial 的 skill_listing 加上之後的增量,名稱帶 <plugin>: 的 source 是 plugin,其餘是 session,說明取自 listing 的內容;對話紀錄最多讀 512 MiB、單行超過 2 MiB 的略過,讀不完 truncated 為 true)。專案資料夾與對話紀錄都由主機服務從 snapshot 決定,app 不能指定路徑;解析 symlink 後必須在家目錄、Claude 設定目錄或專案資料夾之內,並維持排除清單與主機服務資料夾的限制。pane_id 對不到 herdr 回報的 agent(或 herdr 連不上)時不是錯誤,只回不帶 pane_id 的結果。唯讀，唯讀裝置也可用。沒有家目錄或沒有 .claude 回空清單(不是錯誤)。",
       "type": "object",
       "properties": {
         "type": { "const": "slash.list" },
-        "request_id": { "type": "string" }
+        "request_id": { "type": "string" },
+        "pane_id": { "type": "string", "description": "herdr 的 pane id(如 w1:p1);省略時行為與舊版完全相同(只有使用者層與 plugin)。" }
       },
       "required": ["type", "request_id"]
     },
     "SlashListResult": {
-      "description": "Claude 的 slash 清單。commands 先使用者層、後 plugin(依 plugin 名稱),各組內依名稱排序;同名只留使用者層。最多 2000 筆,更多或掃描量達上限時 truncated 為 true。settings.json 的 enabledPlugins 為 false 的 plugin 不列指令,名稱放在 disabled_plugins(依名稱排序)。",
+      "description": "Claude 的 slash 清單。commands 依序為專案層(source project,帶 pane_id 才有)、使用者層、plugin(依 plugin 名稱)、session 層(source session,帶 pane_id 才有),各組內依名稱排序;同名只留排序在前的,它的說明空白時用被擋掉的同名項補上。最多 2000 筆,更多或掃描量達上限時 truncated 為 true。settings.json 的 enabledPlugins 為 false 的 plugin 不列指令,名稱放在 disabled_plugins(依名稱排序)。",
       "type": "object",
       "properties": {
         "type": { "const": "slash.list.result" },
@@ -1803,7 +1804,7 @@
         "name": { "type": "string" },
         "argument_hint": { "type": "string", "description": "frontmatter 的 argument-hint;沒有時省略。" },
         "summary": { "type": "string", "description": "frontmatter 的 description(最多 500 字元);沒有時為空字串。" },
-        "source": { "type": "string", "enum": ["user", "plugin"], "description": "user:~/.claude/skills 或 commands;plugin:已啟用的 plugin。" },
+        "source": { "type": "string", "enum": ["user", "plugin", "project", "session"], "description": "user:~/.claude/skills 或 commands;plugin:已啟用的 plugin(也含 session 的 skill_listing 中帶 <plugin>: 的名稱);project:agent 工作資料夾的 .claude(帶 pane_id 才有);session:只出現在對話紀錄 skill_listing、主機上找不到出處的 skill(帶 pane_id 才有)。" },
         "plugin": { "type": "string", "description": "source 是 plugin 時的 plugin 名稱(取自 plugin.json,沒有時取安裝名稱)。" }
       },
       "required": ["name", "summary", "source"]

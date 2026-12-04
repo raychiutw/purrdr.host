@@ -17,6 +17,7 @@ use tokio::task::{JoinHandle, JoinSet};
 
 use crate::accepted_requests::{AcceptedRequests, Admission, MAXIMUM_KEY_LENGTH};
 use crate::agent_arguments;
+use crate::agent_kind::AgentKind;
 use crate::agent_observer::{AgentObserver, MAXIMUM_PROMPT_BYTES, MAXIMUM_QUEUED_PROMPTS, QueueFailure};
 use crate::agent_requests::{AgentRequests, AnswerFailure, Content};
 use crate::antigravity_usage::AntigravityUsage;
@@ -75,6 +76,7 @@ const FEATURE_DIRECTORY_LIST_FILES: &str = "directory_list_files";
 const FEATURE_YOU_SHOULD_KNOW_ACTIONS: &str = "you_should_know_actions";
 const FEATURE_FOLDER_UPLOAD: &str = "folder_upload";
 const FEATURE_PANE_PRESENCE: &str = "pane_presence";
+const FEATURE_SLASH_LIST_CONTEXT: &str = "slash_list_context";
 const FEATURE_AUTHORIZED_KEY_RESTORE: &str = "authorized_key_restore";
 
 /// 一條連線同時進行的資料夾上傳上限(每個佔一個暫存檔)。
@@ -1567,17 +1569,50 @@ impl SharedHandlers {
     }
 
     /// Claude 的 slash 清單:讀 `CLAUDE_CONFIG_DIR`(沒設就是家目錄 `files.home` 底下的 `.claude`),規則在 `slash_list`。
+    /// 帶 `pane_id` 時,專案資料夾與對話紀錄取自 herdr snapshot 的那個 agent(app 不能指定路徑)。
     async fn slash_list(&self, request: crate::protocol::SlashList) -> ServerMessage {
         let home = self.files.home.clone();
         let claude_config_dir = self.transcript_environment.claude_config_dir.clone();
         let state_directory = self.files.state_directory.clone();
-        let listing = blocking(move || crate::slash_list::list(home.as_deref(), claude_config_dir.as_deref(), &state_directory)).await;
+        let context = match &request.pane_id {
+            Some(pane_id) => self.slash_context(pane_id).await,
+            None => crate::slash_list::Context::default(),
+        };
+        let listing = blocking(move || crate::slash_list::list(home.as_deref(), claude_config_dir.as_deref(), &state_directory, &context)).await;
         ServerMessage::SlashListResult(crate::protocol::SlashListResult {
             request_id: request.request_id,
             commands: listing.commands,
             disabled_plugins: listing.disabled_plugins,
             truncated: listing.truncated,
         })
+    }
+
+    /// 這個 pane 的 agent 的專案資料夾與(Claude 才有的)對話紀錄;pane 不在 snapshot 或讀不到 snapshot 時什麼都沒有。
+    async fn slash_context(&self, pane_id: &str) -> crate::slash_list::Context {
+        let Ok(result) = self.agent_state.snapshot().await else {
+            return crate::slash_list::Context::default();
+        };
+        let snapshot = serde_json::from_value::<SnapshotResult>(result).unwrap_or_default().snapshot;
+        let Some(agent) = snapshot.agents.into_iter().find(|agent| agent.pane_id == pane_id) else {
+            return crate::slash_list::Context::default();
+        };
+        let cwd = agent.cwd.filter(|cwd| std::path::Path::new(cwd).is_absolute());
+        let transcript = match (&agent.agent, &agent.agent_session) {
+            (Some(name), Some(session)) if session.kind == "id" && AgentKind::from_herdr(name) == Some(AgentKind::Claude) => {
+                let info = AgentSessionInfo {
+                    agent: name.clone(),
+                    cwd: cwd.clone().unwrap_or_default(),
+                    kind: session.kind.clone(),
+                    value: session.value.clone(),
+                };
+                crate::transcript::locate(&self.transcript_environment, &info).ok()
+            }
+            _ => None,
+        };
+        crate::slash_list::Context {
+            project: cwd.map(PathBuf::from),
+            transcript,
+        }
     }
 }
 
@@ -1988,6 +2023,7 @@ impl SharedHandlers {
                 FEATURE_YOU_SHOULD_KNOW_ACTIONS.to_owned(),
                 FEATURE_FOLDER_UPLOAD.to_owned(),
                 FEATURE_PANE_PRESENCE.to_owned(),
+                FEATURE_SLASH_LIST_CONTEXT.to_owned(),
                 FEATURE_AUTHORIZED_KEY_RESTORE.to_owned(),
             ]),
         })

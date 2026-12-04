@@ -1,6 +1,8 @@
 //! Claude 的 slash 清單(raychiutw/purrdr.host#106):`slash.list` 讀家目錄(`files.home`)底下的 `.claude`,
 //! 規則比照 app 的 SSH 作法(`ClaudeSlashDiscovery`):使用者層的 skills／commands,加上已安裝且啟用的 plugin
 //! (`plugin.json` 宣告了 skills／commands 路徑就只用宣告的,沒宣告才用預設的 `skills/`、`commands/`)。
+//! 帶 `Context`(raychiutw/purrdr.host#176)時再加專案層(`<專案>/.claude` 的 skills、commands、settings、專案層 plugin)
+//! 與對話紀錄 `skill_listing` 的 session 層 skill;專案資料夾與對話紀錄都由主機服務從 herdr snapshot 決定。
 //!
 //! 只讀檔案、不執行任何指令。每個檔案先解析 symlink,實際位置必須在家目錄(或解析後的 `.claude`)之內、
 //! 不在排除清單、不在主機服務資料夾;plugin 宣告的路徑不可含 `..`。只讀 frontmatter 開頭的一小段，
@@ -8,7 +10,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::File;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -30,6 +32,10 @@ const MAXIMUM_JSON_BYTES: u64 = 1024 * 1024;
 const MAXIMUM_FRONTMATTER_BYTES: u64 = 16 * 1024;
 const MAXIMUM_SUMMARY_CHARS: usize = 500;
 const MAXIMUM_HINT_CHARS: usize = 200;
+/// 對話紀錄最多讀這麼多 bytes(`skill_listing` 的初始清單在檔案前段,之後的增量也很少)。
+const MAXIMUM_TRANSCRIPT_BYTES: u64 = 512 * 1024 * 1024;
+/// 對話紀錄的單行上限;更長的行(內嵌大圖等)直接略過,不讀進記憶體。
+const MAXIMUM_TRANSCRIPT_LINE_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Listing {
@@ -38,39 +44,78 @@ pub struct Listing {
     pub truncated: bool,
 }
 
-/// `home` 是主機服務的家目錄;`claude_config_dir` 是 `CLAUDE_CONFIG_DIR`(沒設就用 `<home>/.claude`,與對話紀錄的解析相同);
-/// `state_directory` 是主機服務資料夾(一律不讀)。沒有家目錄或沒有設定目錄回空清單。
-pub fn list(home: Option<&Path>, claude_config_dir: Option<&Path>, state_directory: &Path) -> Listing {
-    list_with_scan_limit(home, claude_config_dir, state_directory, MAXIMUM_SCANNED_ENTRIES)
+/// 一個 pane 的 agent 帶來的額外來源。兩個路徑都由主機服務自己從 herdr snapshot 決定,不採用 app 給的路徑。
+#[derive(Debug, Default, Clone)]
+pub struct Context {
+    /// agent 的工作資料夾(專案層)。
+    pub project: Option<PathBuf>,
+    /// Claude 對話紀錄(session 層)。
+    pub transcript: Option<PathBuf>,
 }
 
+/// `home` 是主機服務的家目錄;`claude_config_dir` 是 `CLAUDE_CONFIG_DIR`(沒設就用 `<home>/.claude`,與對話紀錄的解析相同);
+/// `state_directory` 是主機服務資料夾(一律不讀)。沒有家目錄或沒有設定目錄回空清單。
+pub fn list(home: Option<&Path>, claude_config_dir: Option<&Path>, state_directory: &Path, context: &Context) -> Listing {
+    scan(home, claude_config_dir, state_directory, context, MAXIMUM_SCANNED_ENTRIES)
+}
+
+#[cfg(test)]
 fn list_with_scan_limit(home: Option<&Path>, claude_config_dir: Option<&Path>, state_directory: &Path, scan_limit: usize) -> Listing {
+    scan(home, claude_config_dir, state_directory, &Context::default(), scan_limit)
+}
+
+fn scan(home: Option<&Path>, claude_config_dir: Option<&Path>, state_directory: &Path, context: &Context, scan_limit: usize) -> Listing {
     let Some(home) = home.and_then(host_files::resolve) else {
         return Listing::default();
     };
     let claude = claude_config_dir.map_or_else(|| home.join(".claude"), Path::to_owned);
-    let Some(claude) = host_files::resolve(&claude).filter(|resolved| resolved.is_dir()) else {
-        return Listing::default();
-    };
+    // 沒有使用者的 .claude 也要能列專案層與 session 層;掃不存在的資料夾什麼都不會找到。
+    let claude = host_files::resolve(&claude).filter(|resolved| resolved.is_dir()).unwrap_or(claude);
     let state = host_files::resolve(state_directory).unwrap_or_else(|| state_directory.to_owned());
+    let project = context.project.as_deref().and_then(|project| project_folder(project, &home));
+    // 專案的 .claude 就是使用者的 .claude(專案是家目錄)時不重複掃,免得把使用者層標成專案層。
+    let project_claude = project
+        .as_ref()
+        .map(|project| project.join(".claude"))
+        .filter(|folder| host_files::resolve(folder).is_some_and(|resolved| resolved != claude));
+    let mut roots = vec![home, claude.clone()];
+    roots.extend(project.clone());
     let mut scanner = Scanner {
-        roots: vec![home, claude.clone()],
+        roots,
         state,
         remaining: scan_limit,
         truncated: false,
         found: Vec::new(),
     };
 
+    if let Some(project_claude) = &project_claude {
+        scanner.skills(&project_claude.join("skills"), &Origin::Project);
+        scanner.commands(&project_claude.join("commands"), &Origin::Project);
+    }
     scanner.skills(&claude.join("skills"), &Origin::User);
     scanner.commands(&claude.join("commands"), &Origin::User);
-    let disabled_plugins = scanner.plugins(&claude);
+    let disabled_plugins = scanner.plugins(&claude, project_claude.as_deref(), context.project.as_deref());
+    if let Some(transcript) = &context.transcript {
+        scanner.session_skills(transcript, MAXIMUM_TRANSCRIPT_BYTES, MAXIMUM_TRANSCRIPT_LINE_BYTES);
+    }
     scanner.finish(disabled_plugins)
+}
+
+/// 解析後的專案資料夾;不是資料夾、是根目錄或是家目錄的上層(等於放行整個家目錄以上)時不用。
+fn project_folder(project: &Path, home: &Path) -> Option<PathBuf> {
+    let resolved = host_files::resolve(project).filter(|resolved| resolved.is_dir())?;
+    let has_name = resolved.components().any(|component| matches!(component, std::path::Component::Normal(_)));
+    let above_home = resolved != home && host_files::is_under_or_same(home, &resolved);
+    (has_name && !above_home).then_some(resolved)
 }
 
 #[derive(Clone)]
 enum Origin {
+    Project,
     User,
     Plugin(String),
+    /// 只出現在對話紀錄 `skill_listing`、主機上找不到出處的 skill。
+    Session,
 }
 
 struct Scanner {
@@ -225,10 +270,20 @@ impl Scanner {
         if meta.get("user-invocable").is_some_and(|value| value.eq_ignore_ascii_case("false")) {
             return;
         }
-        let (name, source, plugin) = match origin {
-            Origin::User => (local, "user", None),
-            Origin::Plugin(plugin) => (format!("{plugin}:{local}"), "plugin", Some(plugin.clone())),
+        let name = match origin {
+            Origin::Plugin(plugin) => format!("{plugin}:{local}"),
+            _ => local,
         };
+        self.push(
+            origin,
+            name,
+            meta.get("argument-hint").map(String::as_str),
+            meta.get("description").map_or("", String::as_str),
+        );
+    }
+
+    /// 名稱不合法的不列;說明與參數提示截斷到上限。
+    fn push(&mut self, origin: &Origin, name: String, argument_hint: Option<&str>, summary: &str) {
         if name.is_empty()
             || !name
                 .chars()
@@ -236,36 +291,67 @@ impl Scanner {
         {
             return;
         }
+        let (source, plugin) = match origin {
+            Origin::Project => ("project", None),
+            Origin::User => ("user", None),
+            Origin::Plugin(plugin) => ("plugin", Some(plugin.clone())),
+            Origin::Session => ("session", None),
+        };
         let limited = |text: &str, limit: usize| text.chars().take(limit).collect::<String>();
         self.found.push((
             origin.clone(),
             SlashCommandEntry {
                 name,
-                argument_hint: meta
-                    .get("argument-hint")
-                    .filter(|hint| !hint.is_empty())
-                    .map(|hint| limited(hint, MAXIMUM_HINT_CHARS)),
-                summary: limited(meta.get("description").map_or("", String::as_str), MAXIMUM_SUMMARY_CHARS),
+                argument_hint: argument_hint.filter(|hint| !hint.is_empty()).map(|hint| limited(hint, MAXIMUM_HINT_CHARS)),
+                summary: limited(summary, MAXIMUM_SUMMARY_CHARS),
                 source: source.to_owned(),
                 plugin,
             },
         ));
     }
 
+    /// 對話紀錄最後一次完整的 `skill_listing`(`isInitial`)加上之後的增量;名稱帶 `<plugin>:` 的歸到該 plugin,其他是 session 層。
+    fn session_skills(&mut self, transcript: &Path, byte_limit: u64, line_limit: usize) {
+        let Some(resolved) = self.allowed(transcript) else {
+            return;
+        };
+        let (attachments, cut_short) = read_skill_listings(&resolved, byte_limit, line_limit);
+        self.truncated |= cut_short;
+        let mut seen = HashSet::new();
+        for attachment in &attachments {
+            let summaries = listing_summaries(attachment.get("content").and_then(Value::as_str).unwrap_or_default());
+            let names = attachment
+                .get("names")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str);
+            for name in names.filter(|name| seen.insert((*name).to_owned())) {
+                let origin = match name.split_once(':') {
+                    Some((plugin, _)) => Origin::Plugin(plugin.to_owned()),
+                    None => Origin::Session,
+                };
+                self.push(&origin, name.to_owned(), None, summaries.get(name).map_or("", String::as_str));
+            }
+        }
+    }
+
     /// 已安裝且啟用的 plugin;回傳停用的 plugin 名稱。
-    fn plugins(&mut self, claude: &Path) -> Vec<String> {
+    fn plugins(&mut self, claude: &Path, project_claude: Option<&Path>, project: Option<&Path>) -> Vec<String> {
         let installed = self.read_json(&claude.join("plugins/installed_plugins.json"));
         let Some(plugins) = installed.as_ref().and_then(|document| document.get("plugins")).and_then(Value::as_object) else {
             return Vec::new();
         };
-        // settings.json 與 settings.local.json 的 enabledPlugins 合併,local 覆蓋同名的鍵。
+        // 使用者層、專案層的 settings.json 與 settings.local.json 的 enabledPlugins 依序合併,後者覆蓋同名的鍵。
         let mut enabled = serde_json::Map::new();
-        for file in ["settings.json", "settings.local.json"] {
-            if let Some(layer) = self
-                .read_json(&claude.join(file))
-                .and_then(|document| document.get("enabledPlugins").and_then(Value::as_object).cloned())
-            {
-                enabled.extend(layer);
+        for folder in std::iter::once(claude).chain(project_claude) {
+            for file in ["settings.json", "settings.local.json"] {
+                if let Some(layer) = self
+                    .read_json(&folder.join(file))
+                    .and_then(|document| document.get("enabledPlugins").and_then(Value::as_object).cloned())
+                {
+                    enabled.extend(layer.into_iter().filter(|(_, value)| value.is_boolean()));
+                }
             }
         }
         let mut keys: Vec<&String> = plugins.keys().collect();
@@ -282,15 +368,19 @@ impl Scanner {
                 disabled.insert(fallback);
                 continue;
             }
-            // 沒有 cwd,只認使用者層(沒有 projectPath)的那一筆。
+            // 專案層(projectPath 等於專案資料夾)的那一筆優先,否則用使用者層(沒有 projectPath)的。
             let entries: Vec<&Value> = match &plugins[key] {
                 Value::Array(many) => many.iter().collect(),
                 one @ Value::Object(_) => vec![one],
                 _ => Vec::new(),
             };
+            let for_project = |entry: &&&Value| {
+                project.is_some_and(|project| entry.get("projectPath").and_then(Value::as_str).is_some_and(|path| Path::new(path) == project))
+            };
             let Some(install) = entries
-                .into_iter()
-                .find(|entry| entry.get("projectPath").is_none())
+                .iter()
+                .find(for_project)
+                .or_else(|| entries.iter().find(|entry| entry.get("projectPath").is_none()))
                 .and_then(|entry| entry.get("installPath"))
                 .and_then(Value::as_str)
                 .filter(|path| host_files::is_plain_absolute(path))
@@ -335,18 +425,31 @@ impl Scanner {
 
     fn finish(self, disabled_plugins: Vec<String>) -> Listing {
         let Scanner { mut found, truncated, .. } = self;
-        // 使用者層在前;plugin 依名稱。同名只留排序在前的(使用者層優先)。
+        // 專案層、使用者層在前,接著 plugin(依名稱),最後 session 層。同名只留排序在前的,說明空白時用被擋掉的同名項補上。
         found.sort_by(|(left_origin, left), (right_origin, right)| {
             let rank = |origin: &Origin| match origin {
-                Origin::User => (0, String::new()),
-                Origin::Plugin(name) => (1, name.clone()),
+                Origin::Project => (0, String::new()),
+                Origin::User => (1, String::new()),
+                Origin::Plugin(name) => (2, name.clone()),
+                Origin::Session => (3, String::new()),
             };
             rank(left_origin).cmp(&rank(right_origin)).then_with(|| left.name.cmp(&right.name))
         });
+        let mut summaries: HashMap<String, String> = HashMap::new();
+        for (_, entry) in &found {
+            if !entry.summary.is_empty() {
+                summaries.entry(entry.name.clone()).or_insert_with(|| entry.summary.clone());
+            }
+        }
         let mut seen = HashSet::new();
         let mut commands: Vec<SlashCommandEntry> = found
             .into_iter()
-            .map(|(_, entry)| entry)
+            .map(|(_, mut entry)| {
+                if entry.summary.is_empty() {
+                    entry.summary = summaries.get(&entry.name).cloned().unwrap_or_default();
+                }
+                entry
+            })
             .filter(|entry| seen.insert(entry.name.clone()))
             .collect();
         let over_limit = commands.len() > MAXIMUM_COMMANDS;
@@ -357,6 +460,69 @@ impl Scanner {
             truncated: truncated || over_limit,
         }
     }
+}
+
+/// 對話紀錄中最後一次完整的 `skill_listing`(`isInitial`)與之後的增量(依出現順序)。
+/// 最多讀 `byte_limit` bytes,超過 `line_limit` 的行略過;讀不完回 `true`。
+fn read_skill_listings(path: &Path, byte_limit: u64, line_limit: usize) -> (Vec<Value>, bool) {
+    const MARKER: &[u8] = b"\"skill_listing\"";
+    let Ok(file) = File::open(path) else {
+        return (Vec::new(), false);
+    };
+    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        return (Vec::new(), false);
+    }
+    let mut reader = BufReader::new(file.take(byte_limit));
+    let mut attachments: Vec<Value> = Vec::new();
+    let mut line: Vec<u8> = Vec::new();
+    let mut skipping = false;
+    let mut consumed_total = 0_u64;
+    while let Ok(available) = reader.fill_buf() {
+        if available.is_empty() {
+            break;
+        }
+        let newline = available.iter().position(|byte| *byte == b'\n');
+        let content = &available[..newline.unwrap_or(available.len())];
+        if !skipping {
+            if line.len() + content.len() > line_limit {
+                skipping = true;
+                line.clear();
+            } else {
+                line.extend_from_slice(content);
+            }
+        }
+        let consumed = newline.map_or(available.len(), |index| index + 1);
+        reader.consume(consumed);
+        consumed_total += consumed as u64;
+        if newline.is_some() {
+            if !skipping && line.windows(MARKER.len()).any(|window| window == MARKER) {
+                let attachment = serde_json::from_slice::<Value>(&line)
+                    .ok()
+                    .and_then(|document| document.get("attachment").cloned())
+                    .filter(|attachment| attachment.get("type").and_then(Value::as_str) == Some("skill_listing"));
+                if let Some(attachment) = attachment {
+                    if attachment.get("isInitial").and_then(Value::as_bool) == Some(true) {
+                        attachments.clear();
+                    }
+                    attachments.push(attachment);
+                }
+            }
+            line.clear();
+            skipping = false;
+        }
+    }
+    let file_length = std::fs::metadata(path).map_or(0, |metadata| metadata.len());
+    (attachments, consumed_total >= byte_limit && file_length > byte_limit)
+}
+
+/// `- 名稱: 說明` 的清單(名稱後面第一個 `: ` 之前)。
+fn listing_summaries(content: &str) -> HashMap<String, String> {
+    content
+        .lines()
+        .filter_map(|line| line.strip_prefix("- "))
+        .filter_map(|line| line.split_once(": "))
+        .map(|(name, summary)| (name.to_owned(), summary.trim().to_owned()))
+        .collect()
 }
 
 /// plugin 內的相對路徑(`./skills/x`)→ 絕對路徑。含 `..`、反斜線或 `:` 的不接受。
@@ -534,6 +700,37 @@ mod tests {
         }
     }
 
+    fn listing_line(name: &str, initial: bool) -> String {
+        format!(r#"{{"attachment":{{"type":"skill_listing","names":["{name}"],"content":"- {name}: d","isInitial":{initial}}}}}"#)
+    }
+
+    #[test]
+    fn an_oversized_transcript_line_is_skipped_without_losing_the_lines_around_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("t.jsonl");
+        let huge = format!(r#"{{"type":"user","data":"{}","note":"skill_listing"}}"#, "x".repeat(10_000));
+        write(&path, &format!("{}\n{huge}\n{}\n", listing_line("before", true), listing_line("after", false)));
+
+        let (attachments, cut_short) = read_skill_listings(&path, u64::MAX, 1_000);
+
+        let names: Vec<&str> = attachments.iter().map(|attachment| attachment["names"][0].as_str().unwrap()).collect();
+        assert_eq!(names, ["before", "after"]);
+        assert!(!cut_short);
+    }
+
+    #[test]
+    fn reading_a_transcript_stops_at_the_byte_limit_and_reports_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("t.jsonl");
+        let first = listing_line("first", true);
+        write(&path, &format!("{first}\n{}\n", listing_line("second", true)));
+
+        let (attachments, cut_short) = read_skill_listings(&path, first.len() as u64 + 1, 100_000);
+
+        assert_eq!(attachments.len(), 1);
+        assert!(cut_short);
+    }
+
     #[test]
     fn frontmatter_block_scalars_fold_paragraphs() {
         let lines: Vec<String> = ">-\n  one\n  two\n\n  three".lines().map(str::to_owned).collect();
@@ -545,5 +742,22 @@ mod tests {
         );
 
         assert_eq!(parsed["description"], "one two\nthree");
+    }
+
+    #[test]
+    fn a_transcript_of_exactly_the_byte_limit_is_not_truncated() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("t.jsonl");
+        let line = format!(
+            "{}
+",
+            listing_line("a", true)
+        );
+        write(&path, &line);
+
+        let (attachments, cut_short) = read_skill_listings(&path, line.len() as u64, 100_000);
+
+        assert_eq!(attachments.len(), 1);
+        assert!(!cut_short);
     }
 }

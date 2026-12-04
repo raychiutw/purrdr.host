@@ -26,15 +26,34 @@ impl Fixture {
         Fixture::start_with_config(None).await
     }
 
+    /// herdr 回報一個 pane `w1:p1` 的 agent(種類為 `agent`):工作資料夾是 `base/project`,session 是 `session-1`。
+    async fn start_with_agent(agent: &str) -> Fixture {
+        Fixture::start_inner(None, Some(agent.to_owned())).await
+    }
+
     /// `config_dir` 是相對家目錄的設定目錄(等同環境變數 `CLAUDE_CONFIG_DIR`);用注入的 `TranscriptEnvironment`,不動全域環境變數。
     async fn start_with_config(config_dir: Option<&str>) -> Fixture {
+        Fixture::start_inner(config_dir, None).await
+    }
+
+    async fn start_with_agent_and_config(agent: &str, config_dir: &str) -> Fixture {
+        Fixture::start_inner(Some(config_dir), Some(agent.to_owned())).await
+    }
+
+    async fn start_inner(config_dir: Option<&str>, agent: Option<String>) -> Fixture {
         let root = tempfile::tempdir_in(support::test_files_directory()).unwrap();
         let canonical = std::fs::canonicalize(root.path()).unwrap().to_string_lossy().into_owned();
         let base = PathBuf::from(canonical.strip_prefix(r"\\?\").unwrap_or(&canonical));
         let home = base.join("home");
         let state = home.join("host-state");
         std::fs::create_dir_all(&state).unwrap();
-        let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
+        let mut replies = vec![("ping", recorded("ping.ndjson"))];
+        if let Some(agent) = agent {
+            let project = base.join("project");
+            std::fs::create_dir_all(&project).unwrap();
+            replies.push(("session.snapshot", snapshot_with_agent(&agent, &project)));
+        }
+        let herdr = FakeHerdr::start(replies).await;
         let service = start_file_service(
             herdr.socket.clone(),
             FileServiceOptions {
@@ -61,6 +80,26 @@ impl Fixture {
     /// 寫檔(相對家目錄),必要時建立資料夾。
     fn write(&self, relative: &str, contents: &str) {
         write_at(&self.home.join(relative), contents);
+    }
+
+    /// 寫檔(相對 `project` 資料夾,也就是 herdr 回報的工作資料夾)。
+    fn write_project(&self, relative: &str, contents: &str) {
+        write_at(&self.base.join("project").join(relative), contents);
+    }
+
+    /// 寫 session-1 的對話紀錄(在 Claude 設定目錄的 projects 底下)。
+    fn write_transcript(&self, lines: &[Value]) {
+        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        write_at(&self.home.join(&self.config).join("projects/some-folder/session-1.jsonl"), &text);
+    }
+
+    async fn slash_list_for(&self, pane_id: &str) -> Value {
+        let mut client = TestClient::connect(&self.service).await;
+        let welcome = client.request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1})).await;
+        assert_eq!(welcome["type"], "welcome");
+        let reply = client.request(json!({"type": "slash.list", "request_id": "s1", "pane_id": pane_id})).await;
+        assert_eq!(reply["type"], "slash.list.result", "{reply}");
+        reply
     }
 
     async fn slash_list(&self) -> Value {
@@ -362,4 +401,287 @@ async fn a_utf8_bom_before_the_frontmatter_is_ignored() {
 
     assert_eq!(names(&reply), ["bom", "bom-command"]);
     assert_eq!(command(&reply, "bom")["summary"], "with bom");
+}
+
+/// herdr 的 snapshot:一個 pane `w1:p1`,agent 種類與工作資料夾由參數決定,session 是 `session-1`。
+fn snapshot_with_agent(agent: &str, cwd: &Path) -> Value {
+    json!({"id": "", "result": {"type": "session_snapshot", "snapshot": {
+        "workspaces": [{"workspace_id": "w1", "label": "demo"}],
+        "agents": [{"pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "w1:t1", "agent": agent, "agent_status": "idle",
+                    "cwd": cwd.to_string_lossy(),
+                    "agent_session": {"source": "herdr:agent", "agent": agent, "kind": "id", "value": "session-1"}}]
+    }}})
+}
+
+fn skill_listing(names: &[&str], content: &str, initial: bool) -> Value {
+    json!({"type": "attachment", "attachment": {"type": "skill_listing", "content": content, "names": names, "isInitial": initial}})
+}
+
+fn sources(reply: &Value) -> Vec<(String, String)> {
+    reply["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|command| (command["name"].as_str().unwrap().to_owned(), command["source"].as_str().unwrap().to_owned()))
+        .collect()
+}
+
+fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+    expected.iter().map(|(name, source)| ((*name).to_owned(), (*source).to_owned())).collect()
+}
+
+#[tokio::test]
+async fn project_commands_and_skills_are_listed_with_the_project_source_and_win_over_user_ones() {
+    let fixture = Fixture::start_with_agent("claude").await;
+    fixture.write(".claude/commands/deploy.md", "---\ndescription: user deploy\n---\n");
+    fixture.write(".claude/commands/user-only.md", "---\ndescription: user\n---\n");
+    fixture.write_project(".claude/commands/deploy.md", "---\ndescription: project deploy\nargument-hint: <env>\n---\n");
+    fixture.write_project(".claude/commands/ops/restart.md", "---\ndescription: restart\n---\n");
+    fixture.write_project(".claude/skills/audit/SKILL.md", "---\nname: audit\ndescription: audit it\n---\nsecret body\n");
+
+    let reply = fixture.slash_list_for("w1:p1").await;
+
+    assert_eq!(
+        sources(&reply),
+        pairs(&[("audit", "project"), ("deploy", "project"), ("ops:restart", "project"), ("user-only", "user")])
+    );
+    assert_eq!(command(&reply, "deploy")["summary"], "project deploy");
+    assert_eq!(command(&reply, "deploy")["argument_hint"], "<env>");
+    assert!(!reply.to_string().contains("secret body"));
+}
+
+#[tokio::test]
+async fn without_a_pane_id_the_project_layer_is_not_read() {
+    let fixture = Fixture::start_with_agent("claude").await;
+    fixture.write_project(".claude/commands/deploy.md", "---\ndescription: project deploy\n---\n");
+
+    let reply = fixture.slash_list().await;
+
+    assert_eq!(reply["commands"], json!([]));
+}
+
+#[tokio::test]
+async fn an_unknown_pane_falls_back_to_the_user_layer_only() {
+    let fixture = Fixture::start_with_agent("claude").await;
+    fixture.write(".claude/commands/mine.md", "---\ndescription: mine\n---\n");
+    fixture.write_project(".claude/commands/deploy.md", "---\ndescription: project deploy\n---\n");
+
+    let reply = fixture.slash_list_for("w9:p9").await;
+
+    assert_eq!(names(&reply), ["mine"]);
+}
+
+#[tokio::test]
+async fn project_entries_that_escape_the_project_through_symlinks_are_not_listed() {
+    #[cfg(unix)]
+    {
+        let fixture = Fixture::start_with_agent("claude").await;
+        write_at(&fixture.base.join("elsewhere/leak.md"), "---\ndescription: leak\n---\n");
+        fixture.write_project(".claude/commands/own.md", "---\ndescription: own\n---\n");
+        std::os::unix::fs::symlink(fixture.base.join("elsewhere/leak.md"), fixture.base.join("project/.claude/commands/leak.md")).unwrap();
+
+        let reply = fixture.slash_list_for("w1:p1").await;
+
+        assert_eq!(names(&reply), ["own"]);
+    }
+}
+
+#[tokio::test]
+async fn session_skills_come_from_the_last_initial_skill_listing_and_later_increments() {
+    let fixture = Fixture::start_with_agent("claude").await;
+    fixture.write(".claude/commands/mine.md", "---\ndescription: from disk\n---\n");
+    fixture.write_transcript(&[
+        skill_listing(&["old-skill"], "- old-skill: stale", true),
+        json!({"type": "user", "message": {"content": "hello"}}),
+        skill_listing(
+            &["mine", "builtin-thing", "pe:review"],
+            "- mine: from listing\n- builtin-thing: Claude's own\n- pe:review: plugin review",
+            true,
+        ),
+        skill_listing(&["later", "bad name!"], "- later: added later\n- bad name!: nope", false),
+    ]);
+
+    let reply = fixture.slash_list_for("w1:p1").await;
+
+    assert_eq!(
+        sources(&reply),
+        pairs(&[("mine", "user"), ("pe:review", "plugin"), ("builtin-thing", "session"), ("later", "session")])
+    );
+    assert_eq!(command(&reply, "pe:review")["plugin"], "pe");
+    assert_eq!(command(&reply, "later")["summary"], "added later");
+    assert_eq!(command(&reply, "mine")["summary"], "from disk");
+}
+
+#[tokio::test]
+async fn a_session_listing_fills_an_empty_summary_of_a_same_named_disk_command() {
+    let fixture = Fixture::start_with_agent("claude").await;
+    fixture.write(".claude/commands/mine.md", "---\nargument-hint: <x>\n---\n");
+    fixture.write_transcript(&[skill_listing(&["mine"], "- mine: from listing", true)]);
+
+    let reply = fixture.slash_list_for("w1:p1").await;
+
+    assert_eq!(command(&reply, "mine")["summary"], "from listing");
+    assert_eq!(command(&reply, "mine")["source"], "user");
+}
+
+#[tokio::test]
+async fn a_missing_transcript_or_a_non_claude_agent_gives_no_session_entries() {
+    let missing = Fixture::start_with_agent("claude").await;
+    let reply = missing.slash_list_for("w1:p1").await;
+    assert_eq!(reply["commands"], json!([]));
+
+    let other = Fixture::start_with_agent("codex").await;
+    other.write_transcript(&[skill_listing(&["sneaky"], "- sneaky: no", true)]);
+    other.write_project(".claude/commands/deploy.md", "---\ndescription: project deploy\n---\n");
+    let reply = other.slash_list_for("w1:p1").await;
+    assert_eq!(names(&reply), ["deploy"]);
+}
+
+#[tokio::test]
+async fn project_settings_and_project_scoped_plugin_installs_apply_to_the_project() {
+    let fixture = Fixture::start_with_agent("claude").await;
+    let project = fixture.base.join("project");
+    let user_install = fixture.home.join("plugins/user-version");
+    let project_install = fixture.home.join("plugins/project-version");
+    let off_install = fixture.home.join("plugins/off");
+    write_at(
+        &fixture.home.join(".claude/plugins/installed_plugins.json"),
+        &json!({"version": 2, "plugins": {
+            "tool@market": [
+                {"scope": "user", "installPath": user_install.to_string_lossy()},
+                {"scope": "project", "projectPath": project.to_string_lossy(), "installPath": project_install.to_string_lossy()}
+            ],
+            "other@market": [{"scope": "project", "projectPath": "/somewhere/else", "installPath": off_install.to_string_lossy()}],
+            "off@market": [{"scope": "user", "installPath": off_install.to_string_lossy()}]
+        }})
+        .to_string(),
+    );
+    write_at(&user_install.join(".claude-plugin/plugin.json"), r#"{"name":"tool"}"#);
+    write_at(&user_install.join("commands/user-version.md"), "---\ndescription: user\n---\n");
+    write_at(&project_install.join(".claude-plugin/plugin.json"), r#"{"name":"tool"}"#);
+    write_at(&project_install.join("commands/project-version.md"), "---\ndescription: project\n---\n");
+    write_at(&off_install.join(".claude-plugin/plugin.json"), r#"{"name":"off"}"#);
+    write_at(&off_install.join("commands/x.md"), "---\ndescription: x\n---\n");
+    fixture.write_project(".claude/settings.local.json", r#"{"enabledPlugins":{"off@market":false}}"#);
+
+    let reply = fixture.slash_list_for("w1:p1").await;
+
+    assert_eq!(names(&reply), ["tool:project-version"]);
+    assert_eq!(reply["disabled_plugins"], json!(["off"]));
+}
+
+#[tokio::test]
+async fn a_project_that_is_the_home_folder_does_not_relabel_user_commands() {
+    let fixture = Fixture::start_with_agent("claude").await;
+    fixture.write(".claude/commands/mine.md", "---\ndescription: mine\n---\n");
+    fixture._herdr.set_reply("session.snapshot", snapshot_with_agent("claude", &fixture.home));
+
+    let reply = fixture.slash_list_for("w1:p1").await;
+
+    assert_eq!(command(&reply, "mine")["source"], "user");
+}
+
+#[tokio::test]
+async fn a_transcript_that_is_a_symlink_to_an_excluded_or_outside_file_is_not_read() {
+    #[cfg(unix)]
+    {
+        let fixture = Fixture::start_with_agent("claude").await;
+        let listing = format!(
+            "{}
+",
+            skill_listing(&["sneaky"], "- sneaky: no", true)
+        );
+        write_at(&fixture.home.join(".ssh/stolen.jsonl"), &listing);
+        write_at(&fixture.base.join("elsewhere/stolen.jsonl"), &listing);
+        for (index, target) in [fixture.home.join(".ssh/stolen.jsonl"), fixture.base.join("elsewhere/stolen.jsonl")]
+            .into_iter()
+            .enumerate()
+        {
+            let link = fixture.home.join(".claude/projects/some-folder/session-1.jsonl");
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(target, &link).unwrap();
+
+            let reply = fixture.slash_list_for("w1:p1").await;
+
+            assert_eq!(reply["commands"], json!([]), "{index}: {reply}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn with_a_claude_config_dir_a_project_that_is_the_home_folder_lists_its_dot_claude_as_the_project_layer() {
+    let fixture = Fixture::start_with_agent_and_config("claude", "custom-claude").await;
+    fixture.write(
+        "custom-claude/commands/mine.md",
+        "---
+description: mine
+---
+",
+    );
+    fixture.write(
+        ".claude/commands/dotfolder.md",
+        "---
+description: d
+---
+",
+    );
+    fixture._herdr.set_reply("session.snapshot", snapshot_with_agent("claude", &fixture.home));
+
+    let reply = fixture.slash_list_for("w1:p1").await;
+
+    assert_eq!(command(&reply, "mine")["source"], "user");
+    assert_eq!(command(&reply, "dotfolder")["source"], "project");
+}
+
+#[tokio::test]
+async fn non_boolean_enabled_plugins_values_from_a_higher_layer_do_not_re_enable_a_plugin() {
+    let fixture = Fixture::start_with_agent("claude").await;
+    let install = fixture.home.join("plugins/off");
+    write_at(
+        &fixture.home.join(".claude/plugins/installed_plugins.json"),
+        &json!({"version": 2, "plugins": {"off@market": [{"scope": "user", "installPath": install.to_string_lossy()}]}}).to_string(),
+    );
+    write_at(&install.join(".claude-plugin/plugin.json"), r#"{"name":"off"}"#);
+    write_at(
+        &install.join("commands/x.md"),
+        "---
+description: x
+---
+",
+    );
+    fixture.write(".claude/settings.json", r#"{"enabledPlugins":{"off@market":false}}"#);
+    fixture.write_project(".claude/settings.json", r#"{"enabledPlugins":{"off@market":"yes"}}"#);
+
+    let reply = fixture.slash_list_for("w1:p1").await;
+
+    assert_eq!(reply["commands"], json!([]));
+    assert_eq!(reply["disabled_plugins"], json!(["off"]));
+}
+
+#[tokio::test]
+async fn a_project_above_the_home_folder_or_at_the_root_is_not_scanned() {
+    let fixture = Fixture::start_with_agent("claude").await;
+    fixture.write(
+        ".claude/commands/mine.md",
+        "---
+description: mine
+---
+",
+    );
+    write_at(
+        &fixture.base.join(".claude/commands/above.md"),
+        "---
+description: above
+---
+",
+    );
+    let root = if cfg!(windows) { PathBuf::from(r"C:\") } else { PathBuf::from("/") };
+    for cwd in [fixture.base.clone(), root] {
+        fixture._herdr.set_reply("session.snapshot", snapshot_with_agent("claude", &cwd));
+
+        let reply = fixture.slash_list_for("w1:p1").await;
+
+        assert_eq!(sources(&reply), pairs(&[("mine", "user")]), "{}: {reply}", cwd.display());
+    }
 }
