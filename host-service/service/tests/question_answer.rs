@@ -289,7 +289,8 @@ async fn welcome_declares_the_question_feature_beside_agent_requests() {
             "you_should_know_actions",
             "folder_upload",
             "pane_presence",
-            "slash_list_context"
+            "slash_list_context",
+            "authorized_key_restore"
         ])
     );
 }

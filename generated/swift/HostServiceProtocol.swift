@@ -89,6 +89,7 @@ extension HostServiceProtocol {
         case codexLauncherStatus(CodexLauncherStatus)
         case codexLauncherInstall(CodexLauncherInstall)
         case codexLauncherRemove(CodexLauncherRemove)
+        case authorizedKeyRestore(AuthorizedKeyRestore)
         case agentRequestsSubscribe(AgentRequestsSubscribe)
         case agentRequestsUnsubscribe(AgentRequestsUnsubscribe)
         case permissionAnswer(PermissionAnswer)
@@ -196,6 +197,7 @@ extension HostServiceProtocol {
             case "codex_launcher.status": self = .codexLauncherStatus(try CodexLauncherStatus(from: decoder))
             case "codex_launcher.install": self = .codexLauncherInstall(try CodexLauncherInstall(from: decoder))
             case "codex_launcher.remove": self = .codexLauncherRemove(try CodexLauncherRemove(from: decoder))
+            case "authorized_key.restore": self = .authorizedKeyRestore(try AuthorizedKeyRestore(from: decoder))
             case "agent_requests.subscribe": self = .agentRequestsSubscribe(try AgentRequestsSubscribe(from: decoder))
             case "agent_requests.unsubscribe": self = .agentRequestsUnsubscribe(try AgentRequestsUnsubscribe(from: decoder))
             case "permission.answer": self = .permissionAnswer(try PermissionAnswer(from: decoder))
@@ -438,6 +440,9 @@ extension HostServiceProtocol {
             case .codexLauncherRemove(let message):
                 try container.encode("codex_launcher.remove", forKey: .type)
                 try message.encode(to: encoder)
+            case .authorizedKeyRestore(let message):
+                try container.encode("authorized_key.restore", forKey: .type)
+                try message.encode(to: encoder)
             case .agentRequestsSubscribe(let message):
                 try container.encode("agent_requests.subscribe", forKey: .type)
                 try message.encode(to: encoder)
@@ -534,7 +539,7 @@ extension HostServiceProtocol {
         /// 寫入類訊息(schema 的 `x-write`);唯讀裝置送出時被拒絕。
         public var isWrite: Bool {
             switch self {
-            case .paneSendKeys, .paneSendText, .agentPrompt, .paneTerminalInput, .paneTerminalResize, .paneTerminalScroll, .pushInstall, .pushRemove, .pushUpdateMuted, .pushTest, .claudeUsageInstall, .claudeUsageRemove, .antigravityUsageInstall, .antigravityUsageRemove, .claudeHooksInstall, .claudeHooksRemove, .youShouldKnowAddKnown, .youShouldKnowRemoveKnown, .youShouldKnowKnewIt, .youShouldKnowDismiss, .youShouldKnowLearnMore, .youShouldKnowRestore, .agentIntegrationInstall, .agentIntegrationRestore, .themeReferenceInstall, .themeReferenceRemove, .codexLauncherInstall, .codexLauncherRemove, .permissionAnswer, .questionAnswer, .workspaceCreate, .workspaceRename, .tabRename, .tabCreate, .tabClose, .workspaceClose, .worktreeCreate, .agentStart, .fileUploadStart, .fileUploadChunk, .folderUploadStart, .folderUploadChunk, .devicesRevoke, .hostServiceUpdate, .hostServiceSetAutoUpdate, .queueAdd, .queueRemove, .queueReorder: return true
+            case .paneSendKeys, .paneSendText, .agentPrompt, .paneTerminalInput, .paneTerminalResize, .paneTerminalScroll, .pushInstall, .pushRemove, .pushUpdateMuted, .pushTest, .claudeUsageInstall, .claudeUsageRemove, .antigravityUsageInstall, .antigravityUsageRemove, .claudeHooksInstall, .claudeHooksRemove, .youShouldKnowAddKnown, .youShouldKnowRemoveKnown, .youShouldKnowKnewIt, .youShouldKnowDismiss, .youShouldKnowLearnMore, .youShouldKnowRestore, .agentIntegrationInstall, .agentIntegrationRestore, .themeReferenceInstall, .themeReferenceRemove, .codexLauncherInstall, .codexLauncherRemove, .authorizedKeyRestore, .permissionAnswer, .questionAnswer, .workspaceCreate, .workspaceRename, .tabRename, .tabCreate, .tabClose, .workspaceClose, .worktreeCreate, .agentStart, .fileUploadStart, .fileUploadChunk, .folderUploadStart, .folderUploadChunk, .devicesRevoke, .hostServiceUpdate, .hostServiceSetAutoUpdate, .queueAdd, .queueRemove, .queueReorder: return true
             default: return false
             }
         }
@@ -614,6 +619,7 @@ extension HostServiceProtocol {
         case codexLauncherStatusResult(CodexLauncherStatusResult)
         case codexLauncherInstallResult(CodexLauncherInstallResult)
         case codexLauncherRemoveResult(CodexLauncherRemoveResult)
+        case authorizedKeyRestoreResult(AuthorizedKeyRestoreResult)
         case agentRequestsSubscribeResult(AgentRequestsSubscribeResult)
         case agentRequestsUnsubscribeResult(AgentRequestsUnsubscribeResult)
         case permissionAnswerResult(PermissionAnswerResult)
@@ -728,6 +734,7 @@ extension HostServiceProtocol {
             case "codex_launcher.status.result": self = .codexLauncherStatusResult(try CodexLauncherStatusResult(from: decoder))
             case "codex_launcher.install.result": self = .codexLauncherInstallResult(try CodexLauncherInstallResult(from: decoder))
             case "codex_launcher.remove.result": self = .codexLauncherRemoveResult(try CodexLauncherRemoveResult(from: decoder))
+            case "authorized_key.restore.result": self = .authorizedKeyRestoreResult(try AuthorizedKeyRestoreResult(from: decoder))
             case "agent_requests.subscribe.result": self = .agentRequestsSubscribeResult(try AgentRequestsSubscribeResult(from: decoder))
             case "agent_requests.unsubscribe.result": self = .agentRequestsUnsubscribeResult(try AgentRequestsUnsubscribeResult(from: decoder))
             case "permission.answer.result": self = .permissionAnswerResult(try PermissionAnswerResult(from: decoder))
@@ -981,6 +988,9 @@ extension HostServiceProtocol {
             case .codexLauncherRemoveResult(let message):
                 try container.encode("codex_launcher.remove.result", forKey: .type)
                 try message.encode(to: encoder)
+            case .authorizedKeyRestoreResult(let message):
+                try container.encode("authorized_key.restore.result", forKey: .type)
+                try message.encode(to: encoder)
             case .agentRequestsSubscribeResult(let message):
                 try container.encode("agent_requests.subscribe.result", forKey: .type)
                 try message.encode(to: encoder)
@@ -1127,7 +1137,7 @@ extension HostServiceProtocol {
         public var homeDirectory: String?
         /// 主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。
         public var hostId: String?
-        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)。舊版主機沒有這個欄位，等於沒有任何功能。
+        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。舊版主機沒有這個欄位，等於沒有任何功能。
         public var features: [String]?
 
         public init(requestId: String, protocolVersion: Int, hostServiceVersion: String, herdr: HerdrServer, readOnly: Bool, homeDirectory: String? = nil, hostId: String? = nil, features: [String]? = nil) {
@@ -6203,6 +6213,66 @@ extension HostServiceProtocol {
             case requestId = "request_id"
             case installed
             case supported
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 還原舊版 app 以密碼加進 authorized_keys 的公鑰(raychiutw/purrdr.host#177,welcome.features 有 authorized_key_restore;需要使用者同意,app 刪除主機時送)。依 app 留下的安裝紀錄(~/.purrdr/authorized-key/journal.json,Windows 管理員另有 journal 旁的 administrators_authorized_keys.json)還原:使用者檔案(~/.ssh/authorized_keys)仍是安裝寫入的樣子就換回安裝前的內容(原本不存在就刪除，安裝時建立而空了的 ~/.ssh 一併移除);安裝後使用者又改過就只拿掉 public_key 那一整行(前後空白不計，其餘公鑰與換行格式原樣保留，註解不同的行不算)。Windows 管理員帳號另處理 %ProgramData%\ssh\administrators_authorized_keys(有 administrators_authorized_keys.json 才處理):沒再改過就換回原狀，改過就只拿掉那一行，寫入後權限維持只給 Administrators 與 SYSTEM;主機服務沒有提權(Windows 以一般身分啟動的主機服務拿到未提權的權杖，讀不了這個檔案)、使用者已不在 Administrators 或寫不進去時，這一段不動檔案、保留 administrators_authorized_keys.json 等之後重試，且不擋使用者檔案的還原，結果以 administrators_pending 回報。紀錄在使用者可寫的 ~/.purrdr/，所以不整份信任:只有檔案正好是 app 的附加寫法(安裝前內容、結尾沒換行先補一個換行、公鑰、換行)時才換回安裝前內容(沒有安裝前內容就只在整個檔案正好是公鑰那一行時刪檔);其他情形一律只拿掉那一行。只依安裝紀錄動手:沒有安裝紀錄不動任何檔案;安裝後使用者自己刪掉檔案不會重建。寫入以暫存檔原子換上並保留原權限。使用者紀錄與管理員紀錄都處理完才移除 ~/.purrdr/authorized-key/。安裝紀錄壞了、記著 authorized_keys 以外的檔案或 .ssh 以外的建立資料夾回 host_write_failed，不動任何檔案;public_key 空白、少於演算法與 base64 兩欄、含換行或控制字元回 invalid_message。寫入類:唯讀裝置回 read_only_device。
+    public struct AuthorizedKeyRestore: Codable, Sendable, Equatable {
+        public var requestId: String
+        /// 當初加進 authorized_keys 的那一行(OpenSSH 一行格式，含註解，與 app 安裝時寫入的完全相同)。
+        public var publicKey: String
+
+        public init(requestId: String, publicKey: String) {
+            self.requestId = requestId
+            self.publicKey = publicKey
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case publicKey = "public_key"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 還原結果。restored 為 true 表示至少改動了一個檔案(換回安裝前的內容、刪除或拿掉那一行);false 時沒有改任何檔案，原因見 reason。使用者檔案的紀錄不論結果都會清掉;Windows 管理員檔案因沒提權等原因沒處理時 administrators_pending 為 true，那一份紀錄保留給之後重試(此時沒改任何檔案也不會有 reason)。
+    public struct AuthorizedKeyRestoreResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var restored: Bool
+        /// restored 為 false 時才有;administrators_pending 為 true 且沒改任何檔案時沒有。
+        public var reason: AuthorizedKeyRestoreSkipped?
+        /// true 表示 Windows 管理員檔案(administrators_authorized_keys)還沒處理(主機服務沒提權、使用者已不在 Administrators 或寫不進去)，它的紀錄保留，提權後再送一次 authorized_key.restore 即可重試。沒有這個欄位等於 false。
+        public var administratorsPending: Bool?
+
+        public init(requestId: String, restored: Bool, reason: AuthorizedKeyRestoreSkipped? = nil, administratorsPending: Bool? = nil) {
+            self.requestId = requestId
+            self.restored = restored
+            self.reason = reason
+            self.administratorsPending = administratorsPending
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case restored
+            case reason
+            case administratorsPending = "administrators_pending"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// not_installed_by_purrdr:沒有安裝紀錄(不是 app 用密碼加的)，什麼都沒動;already_removed:有安裝紀錄，但檔案已經不在或裡面已經沒有那一行(使用者自己處理過了)，檔案沒動、紀錄清掉。列舉容許未知值。
+    public enum AuthorizedKeyRestoreSkipped: String, Codable, Sendable, CaseIterable {
+        case notInstalledByPurrdr = "not_installed_by_purrdr"
+        case alreadyRemoved = "already_removed"
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = AuthorizedKeyRestoreSkipped(rawValue: value) ?? .unrecognized
         }
     }
 }

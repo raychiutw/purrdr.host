@@ -125,7 +125,7 @@ pub(crate) fn single_entry_journal(path: &str, original: Option<&[u8]>, installe
     json!({"version": 1, "entries": [entry], "createdDirectories": created_directories}).to_string()
 }
 
-fn optional_base64_bytes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Vec<u8>>, D::Error> {
+pub(crate) fn optional_base64_bytes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Vec<u8>>, D::Error> {
     Option::<String>::deserialize(deserializer)?
         .map(|text| STANDARD.decode(text).map_err(serde::de::Error::custom))
         .transpose()

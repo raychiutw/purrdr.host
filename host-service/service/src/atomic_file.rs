@@ -10,6 +10,16 @@ pub(crate) fn write_atomically(path: &Path, contents: &[u8]) -> std::io::Result<
 
 /// 同 `write_atomically`;給了 `mode`(Unix)就在換上之前設在暫存檔上，檔案一出現就是這個權限。
 pub(crate) fn write_atomically_with_mode(path: &Path, contents: &[u8], mode: Option<u32>) -> std::io::Result<()> {
+    write_atomically_prepared(path, contents, mode, &|_| Ok(()))
+}
+
+/// 同 `write_atomically_with_mode`;`prepare` 在換上之前對暫存檔做最後處理(例如設定 Windows 的存取控制)，失敗就不換上。
+pub(crate) fn write_atomically_prepared(
+    path: &Path,
+    contents: &[u8],
+    mode: Option<u32>,
+    prepare: &dyn Fn(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     if let Some(directory) = target.parent() {
         fs::create_dir_all(directory)?;
@@ -32,6 +42,7 @@ pub(crate) fn write_atomically_with_mode(path: &Path, contents: &[u8], mode: Opt
         }
         #[cfg(not(unix))]
         let _ = mode;
+        prepare(&temporary)?;
         fs::rename(&temporary, &target)
     })();
     if written.is_err() {
