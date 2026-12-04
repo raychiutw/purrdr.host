@@ -38,14 +38,15 @@ use crate::pane_screen;
 use crate::pane_terminal::{self, PaneTerminal};
 use crate::plan_usage::{self, PlanUsage};
 use crate::protocol::{
-    Agent, AgentPrompt, AgentPromptResult, AgentSession, AgentStatus, AgentsListResult, ClientMessage, DevicesListResult, DevicesRevokeResult, DirectoryEntry,
-    DirectoryList, DirectoryListResult, ErrorCode, ErrorMessage, EventsEnded, EventsSubscribe, EventsSubscribeResult, EventsUnsubscribeResult, FileRead,
-    FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart, FileUploadStartResult, FolderUploadChunk,
-    FolderUploadChunkResult, FolderUploadEncoding, FolderUploadStart, FolderUploadStartResult, GitDiff, GitDiffResult, GitStatus, GitStatusResult, HerdrServer,
-    PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult, PaneTerminalOpen, PaneTerminalOpenResult,
-    PermissionAnswer, PermissionAnswerResult, PushTestResult, QuestionActualAnswer, QuestionAnswer, QuestionAnswerResult, QuestionOutcome, QueueAdd,
-    QueueAddResult, QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted, ServerMessage, SessionsList,
-    SessionsListResult, SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
+    Agent, AgentPrompt, AgentPromptResult, AgentSession, AgentStatus, AgentsListResult, ClientMessage, DeviceRevokeSelfResult, DevicesListResult,
+    DevicesRevokeResult, DirectoryEntry, DirectoryList, DirectoryListResult, ErrorCode, ErrorMessage, EventsEnded, EventsSubscribe, EventsSubscribeResult,
+    EventsUnsubscribeResult, FileRead, FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart,
+    FileUploadStartResult, FolderUploadChunk, FolderUploadChunkResult, FolderUploadEncoding, FolderUploadStart, FolderUploadStartResult, GitDiff,
+    GitDiffResult, GitStatus, GitStatusResult, HerdrServer, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult,
+    PaneTerminalOpen, PaneTerminalOpenResult, PermissionAnswer, PermissionAnswerResult, PushTestResult, QuestionActualAnswer, QuestionAnswer,
+    QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder,
+    QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource,
+    TranscriptLocate, Welcome, Workspace,
 };
 use crate::protocol::{AgentRequestOutcome, Layout, LayoutPane, LayoutRect, LayoutSplit, Pane};
 use crate::push_plugin::{PushFailure, PushPlugin, PushState};
@@ -78,6 +79,10 @@ const FEATURE_FOLDER_UPLOAD: &str = "folder_upload";
 const FEATURE_PANE_PRESENCE: &str = "pane_presence";
 const FEATURE_SLASH_LIST_CONTEXT: &str = "slash_list_context";
 const FEATURE_AUTHORIZED_KEY_RESTORE: &str = "authorized_key_restore";
+const FEATURE_DEVICE_REVOKE_SELF: &str = "device_revoke_self";
+/// 裝置撤銷自己後，這條連線的正常關閉碼與原因。
+const SELF_REVOKED_CLOSE_CODE: u16 = 1000;
+const SELF_REVOKED_CLOSE_REASON: &str = "device_revoked";
 
 /// 一條連線同時進行的資料夾上傳上限(每個佔一個暫存檔)。
 const MAXIMUM_FOLDER_UPLOADS: usize = 8;
@@ -124,6 +129,8 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
     let (end_connection, connection_ending) = oneshot::channel();
     // hello 之前一律當舊 app。
     let legacy_app = Arc::new(AtomicBool::new(true));
+    // 這條連線自己送了 device.revoke_self:結果與 close 已排進送出佇列，不再以撤銷通知改送 4401。
+    let self_revoked = Arc::new(AtomicBool::new(false));
     let mut writer = tokio::spawn(write_outbound(
         outgoing,
         OutboundSources {
@@ -180,6 +187,7 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         service_management: context.service_management.clone(),
         devices: context.devices.clone(),
         revocations: context.revocations.clone(),
+        self_revoked: self_revoked.clone(),
         observer: context.observer.clone(),
         agent_requests: context.agent_requests.clone(),
         question_confirmation_wait: context.question_confirmation_wait,
@@ -223,6 +231,9 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
                 Ok(revoked_device_id) if revoked_device_id != device.device_id => {}
                 // 自己被撤銷，或通知落後而不知道漏了誰：以裝置檔為準。
                 Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {
+                    if self_revoked.load(Ordering::Acquire) {
+                        continue;
+                    }
                     if let Some(code) = token_rejection(&context, device_token.as_deref()).await {
                         break Some(code);
                     }
@@ -230,6 +241,9 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
                 Err(broadcast::error::RecvError::Closed) => {}
             },
             _ = token_checks.tick() => {
+                if self_revoked.load(Ordering::Acquire) {
+                    continue;
+                }
                 if let Some(code) = token_rejection(&context, device_token.as_deref()).await {
                     break Some(code);
                 }
@@ -699,6 +713,8 @@ struct SharedHandlers {
     devices: DeviceStore,
     /// 撤銷後通知被撤銷裝置的連線。
     revocations: broadcast::Sender<String>,
+    /// 這條連線已撤銷自己(device.revoke_self)。
+    self_revoked: Arc<AtomicBool>,
     /// Send When Done 佇列;觀察者沒啟動時 None。
     observer: Option<AgentObserver>,
     /// 等裝置回答的請求(權限請求)。
@@ -890,6 +906,10 @@ impl SharedHandlers {
                 crate::codex_launcher::CodexLauncher::new(&self.transcript_environment).handle(message)
             }
             message @ ClientMessage::AuthorizedKeyRestore(_) => crate::authorized_key::AuthorizedKeyRestore::new(&self.transcript_environment).handle(message),
+            ClientMessage::DeviceRevokeSelf(request) => {
+                self.device_revoke_self(request.request_id, device).await;
+                return None;
+            }
             ClientMessage::PushTest(request) => {
                 push_test_reply(request.request_id, self.push.send_test(&request.device_id, request.host_name.as_deref()).await)
             }
@@ -1035,13 +1055,51 @@ impl SharedHandlers {
         })
     }
 
+    /// 撤銷發出請求的裝置自己(同 `POST /v1/revoke`，唯讀裝置也可以):回結果後以 1000 關閉這條連線，同裝置其他連線以 4401 關閉。
+    async fn device_revoke_self(&self, request_id: String, device: &Device) {
+        let devices = self.devices.clone();
+        let device_id = device.device_id.clone();
+        let revoking_device_id = device_id.clone();
+        let reply = match blocking(move || devices.revoke(&revoking_device_id, SystemTime::now())).await {
+            Ok(_) => {
+                self.self_revoked.store(true, Ordering::Release);
+                let _ = self.revocations.send(device_id.clone());
+                self.audit.record(
+                    AuditEvent::Revoked {
+                        device_id: device_id.clone(),
+                        by: RevokedBy::Device,
+                        by_device_id: None,
+                    },
+                    SystemTime::now(),
+                );
+                self.send(ServerMessage::DeviceRevokeSelfResult(DeviceRevokeSelfResult { request_id, device_id }))
+                    .await;
+                let _ = self
+                    .outbound
+                    .send(Outbound::Close(OutboundFrame::Close {
+                        code: SELF_REVOKED_CLOSE_CODE,
+                        reason: SELF_REVOKED_CLOSE_REASON.to_owned(),
+                    }))
+                    .await;
+                return;
+            }
+            Err(RevokeFailure::UnknownDevice) => error(Some(request_id), ErrorCode::DeviceTokenInvalid, "missing or unknown device token"),
+            Err(RevokeFailure::Storage(storage_error)) => error(
+                Some(request_id),
+                ErrorCode::InternalError,
+                &format!("cannot update device store: {storage_error}"),
+            ),
+        };
+        self.send(reply).await;
+    }
+
     /// 撤銷指定裝置，並通知它開著的連線主動以 4401 關閉。
     async fn devices_revoke(&self, request_id: String, device_id: String, requester: &Device) -> ServerMessage {
         if device_id == requester.device_id {
             return error(
                 Some(request_id),
                 ErrorCode::InvalidMessage,
-                "a device cannot revoke itself over the WebSocket; use POST /v1/revoke",
+                "a device cannot revoke itself with devices.revoke; use device.revoke_self or POST /v1/revoke",
             );
         }
         let devices = self.devices.clone();
@@ -2029,6 +2087,7 @@ impl SharedHandlers {
                 FEATURE_PANE_PRESENCE.to_owned(),
                 FEATURE_SLASH_LIST_CONTEXT.to_owned(),
                 FEATURE_AUTHORIZED_KEY_RESTORE.to_owned(),
+                FEATURE_DEVICE_REVOKE_SELF.to_owned(),
             ]),
         })
     }
