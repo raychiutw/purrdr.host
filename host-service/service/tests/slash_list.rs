@@ -36,6 +36,10 @@ impl Fixture {
         Fixture::start_inner(config_dir, None).await
     }
 
+    async fn start_with_agent_and_config(agent: &str, config_dir: &str) -> Fixture {
+        Fixture::start_inner(Some(config_dir), Some(agent.to_owned())).await
+    }
+
     async fn start_inner(config_dir: Option<&str>, agent: Option<String>) -> Fixture {
         let root = tempfile::tempdir_in(support::test_files_directory()).unwrap();
         let canonical = std::fs::canonicalize(root.path()).unwrap().to_string_lossy().into_owned();
@@ -575,4 +579,109 @@ async fn a_project_that_is_the_home_folder_does_not_relabel_user_commands() {
     let reply = fixture.slash_list_for("w1:p1").await;
 
     assert_eq!(command(&reply, "mine")["source"], "user");
+}
+
+#[tokio::test]
+async fn a_transcript_that_is_a_symlink_to_an_excluded_or_outside_file_is_not_read() {
+    #[cfg(unix)]
+    {
+        let fixture = Fixture::start_with_agent("claude").await;
+        let listing = format!(
+            "{}
+",
+            skill_listing(&["sneaky"], "- sneaky: no", true)
+        );
+        write_at(&fixture.home.join(".ssh/stolen.jsonl"), &listing);
+        write_at(&fixture.base.join("elsewhere/stolen.jsonl"), &listing);
+        for (index, target) in [fixture.home.join(".ssh/stolen.jsonl"), fixture.base.join("elsewhere/stolen.jsonl")]
+            .into_iter()
+            .enumerate()
+        {
+            let link = fixture.home.join(".claude/projects/some-folder/session-1.jsonl");
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(target, &link).unwrap();
+
+            let reply = fixture.slash_list_for("w1:p1").await;
+
+            assert_eq!(reply["commands"], json!([]), "{index}: {reply}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn with_a_claude_config_dir_a_project_that_is_the_home_folder_lists_its_dot_claude_as_the_project_layer() {
+    let fixture = Fixture::start_with_agent_and_config("claude", "custom-claude").await;
+    fixture.write(
+        "custom-claude/commands/mine.md",
+        "---
+description: mine
+---
+",
+    );
+    fixture.write(
+        ".claude/commands/dotfolder.md",
+        "---
+description: d
+---
+",
+    );
+    fixture._herdr.set_reply("session.snapshot", snapshot_with_agent("claude", &fixture.home));
+
+    let reply = fixture.slash_list_for("w1:p1").await;
+
+    assert_eq!(command(&reply, "mine")["source"], "user");
+    assert_eq!(command(&reply, "dotfolder")["source"], "project");
+}
+
+#[tokio::test]
+async fn non_boolean_enabled_plugins_values_from_a_higher_layer_do_not_re_enable_a_plugin() {
+    let fixture = Fixture::start_with_agent("claude").await;
+    let install = fixture.home.join("plugins/off");
+    write_at(
+        &fixture.home.join(".claude/plugins/installed_plugins.json"),
+        &json!({"version": 2, "plugins": {"off@market": [{"scope": "user", "installPath": install.to_string_lossy()}]}}).to_string(),
+    );
+    write_at(&install.join(".claude-plugin/plugin.json"), r#"{"name":"off"}"#);
+    write_at(
+        &install.join("commands/x.md"),
+        "---
+description: x
+---
+",
+    );
+    fixture.write(".claude/settings.json", r#"{"enabledPlugins":{"off@market":false}}"#);
+    fixture.write_project(".claude/settings.json", r#"{"enabledPlugins":{"off@market":"yes"}}"#);
+
+    let reply = fixture.slash_list_for("w1:p1").await;
+
+    assert_eq!(reply["commands"], json!([]));
+    assert_eq!(reply["disabled_plugins"], json!(["off"]));
+}
+
+#[tokio::test]
+async fn a_project_above_the_home_folder_or_at_the_root_is_not_scanned() {
+    let fixture = Fixture::start_with_agent("claude").await;
+    fixture.write(
+        ".claude/commands/mine.md",
+        "---
+description: mine
+---
+",
+    );
+    write_at(
+        &fixture.base.join(".claude/commands/above.md"),
+        "---
+description: above
+---
+",
+    );
+    let root = if cfg!(windows) { PathBuf::from(r"C:\") } else { PathBuf::from("/") };
+    for cwd in [fixture.base.clone(), root] {
+        fixture._herdr.set_reply("session.snapshot", snapshot_with_agent("claude", &cwd));
+
+        let reply = fixture.slash_list_for("w1:p1").await;
+
+        assert_eq!(sources(&reply), pairs(&[("mine", "user")]), "{}: {reply}", cwd.display());
+    }
 }

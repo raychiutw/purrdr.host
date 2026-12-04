@@ -312,7 +312,7 @@ impl Scanner {
 
     /// 對話紀錄最後一次完整的 `skill_listing`(`isInitial`)加上之後的增量;名稱帶 `<plugin>:` 的歸到該 plugin,其他是 session 層。
     fn session_skills(&mut self, transcript: &Path, byte_limit: u64, line_limit: usize) {
-        let Some(resolved) = host_files::resolve(transcript) else {
+        let Some(resolved) = self.allowed(transcript) else {
             return;
         };
         let (attachments, cut_short) = read_skill_listings(&resolved, byte_limit, line_limit);
@@ -350,7 +350,7 @@ impl Scanner {
                     .read_json(&folder.join(file))
                     .and_then(|document| document.get("enabledPlugins").and_then(Value::as_object).cloned())
                 {
-                    enabled.extend(layer);
+                    enabled.extend(layer.into_iter().filter(|(_, value)| value.is_boolean()));
                 }
             }
         }
@@ -511,7 +511,8 @@ fn read_skill_listings(path: &Path, byte_limit: u64, line_limit: usize) -> (Vec<
             skipping = false;
         }
     }
-    (attachments, consumed_total >= byte_limit)
+    let file_length = std::fs::metadata(path).map_or(0, |metadata| metadata.len());
+    (attachments, consumed_total >= byte_limit && file_length > byte_limit)
 }
 
 /// `- 名稱: 說明` 的清單(名稱後面第一個 `: ` 之前)。
@@ -741,5 +742,22 @@ mod tests {
         );
 
         assert_eq!(parsed["description"], "one two\nthree");
+    }
+
+    #[test]
+    fn a_transcript_of_exactly_the_byte_limit_is_not_truncated() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("t.jsonl");
+        let line = format!(
+            "{}
+",
+            listing_line("a", true)
+        );
+        write(&path, &line);
+
+        let (attachments, cut_short) = read_skill_listings(&path, line.len() as u64, 100_000);
+
+        assert_eq!(attachments.len(), 1);
+        assert!(!cut_short);
     }
 }
