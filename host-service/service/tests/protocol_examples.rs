@@ -109,6 +109,23 @@ fn decoded_examples_carry_their_values() {
     assert_eq!(slash.commands[0].argument_hint.as_deref(), Some("<environment>"));
     assert_eq!(slash.disabled_plugins, ["frontend-design"]);
 
+    let with_pane: ClientMessage = serde_json::from_str(include_str!("../../../protocol/examples/client.slash-list-pane.json")).unwrap();
+    let ClientMessage::SlashList(with_pane) = with_pane else {
+        panic!("不是 slash.list")
+    };
+    assert_eq!(with_pane.pane_id.as_deref(), Some("w1:p1"));
+    let without_pane: ClientMessage = serde_json::from_str(include_str!("../../../protocol/examples/client.slash-list.json")).unwrap();
+    let ClientMessage::SlashList(without_pane) = without_pane else {
+        panic!("不是 slash.list")
+    };
+    assert_eq!(without_pane.pane_id, None);
+    let contextual: ServerMessage = serde_json::from_str(include_str!("../../../protocol/examples/server.slash-list-result-context.json")).unwrap();
+    let ServerMessage::SlashListResult(contextual) = contextual else {
+        panic!("不是 slash.list.result")
+    };
+    let sources: Vec<&str> = contextual.commands.iter().map(|command| command.source.as_str()).collect();
+    assert_eq!(sources, ["project", "user", "plugin", "session"]);
+
     let error: ServerMessage = serde_json::from_str(include_str!("../../../protocol/examples/server.error.invalid-message.json")).unwrap();
     let ServerMessage::ErrorMessage(error) = error else { panic!("不是 error") };
     assert_eq!(error.code, ErrorCode::InvalidMessage);
