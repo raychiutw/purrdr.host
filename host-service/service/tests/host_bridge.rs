@@ -97,6 +97,29 @@ async fn revoked_device_is_disconnected_and_the_bridge_exits() {
 }
 
 #[tokio::test]
+async fn a_device_that_revokes_itself_over_the_bridge_gets_the_result_a_normal_close_and_the_bridge_exits() {
+    let herdr = herdr().await;
+    let service = start_service(herdr.socket.clone()).await;
+    let issued = service.pair_device("要刪除主機的手機", false);
+    let mut client = TestClient::connect_through_bridge(&service, Some(&issued.device_token)).await;
+    client.request(hello("r1")).await;
+
+    let reply = client.request(json!({"type": "device.revoke_self", "request_id": "r2"})).await;
+    let close = client.closed().await;
+
+    assert_eq!(
+        reply,
+        json!({"type": "device.revoke_self.result", "request_id": "r2", "device_id": issued.device.device_id})
+    );
+    assert_eq!(close.map(|(code, _)| code), Some(1000));
+    assert!(service.store().authenticate(&issued.device_token).is_err(), "權杖已撤銷");
+    // 再讀一次讓 client 回 close;主機服務關掉 TCP 後橋接要自己結束。
+    client.read_for(Duration::from_millis(200)).await;
+    let mut bridge = client.bridge.take().unwrap();
+    assert_eq!(exit_code_within(&mut bridge, Duration::from_secs(3)).await, Some(0));
+}
+
+#[tokio::test]
 async fn bridge_exits_as_soon_as_the_app_closes_its_end() {
     let herdr = herdr().await;
     let service = start_service(herdr.socket.clone()).await;

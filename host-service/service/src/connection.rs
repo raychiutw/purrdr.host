@@ -179,6 +179,7 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         plan_usage: context.plan_usage.clone(),
         slash_transcripts: context.slash_transcripts.clone(),
         audit: context.audit.clone(),
+        log: context.log.clone(),
         outbound: outbound.clone(),
         transcript_environment: context.transcripts.clone(),
         files: context.files.clone(),
@@ -207,8 +208,10 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
     let handler = tokio::spawn(handle_requests(dispatcher, request_queue, context.clone(), device_token.clone()));
     // 逾時沒收到任何 frame(含 pong)就當作 app 已經不在。
     let mut idle_deadline = tokio::time::Instant::now() + heartbeat.timeout;
+    // 自己撤銷後等 app 回 close 的期限(app 持續送 frame 也不會重設)。
+    let mut self_revoked_deadline: Option<tokio::time::Instant> = None;
     let rejection_code = loop {
-        tokio::select! {
+        let needs_token_check = tokio::select! {
             frame = tokio::time::timeout_at(idle_deadline, incoming.next()) => {
                 let Ok(Some(frame)) = frame else {
                     break None;
@@ -226,27 +229,23 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
                     InboundFrame::Control => {}
                     InboundFrame::Close => break None,
                 }
+                false
             }
             revoked = revocations.recv() => match revoked {
-                Ok(revoked_device_id) if revoked_device_id != device.device_id => {}
+                Ok(revoked_device_id) if revoked_device_id != device.device_id => false,
                 // 自己被撤銷，或通知落後而不知道漏了誰：以裝置檔為準。
-                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {
-                    if self_revoked.load(Ordering::Acquire) {
-                        continue;
-                    }
-                    if let Some(code) = token_rejection(&context, device_token.as_deref()).await {
-                        break Some(code);
-                    }
-                }
-                Err(broadcast::error::RecvError::Closed) => {}
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => true,
+                Err(broadcast::error::RecvError::Closed) => false,
             },
-            _ = token_checks.tick() => {
-                if self_revoked.load(Ordering::Acquire) {
-                    continue;
-                }
-                if let Some(code) = token_rejection(&context, device_token.as_deref()).await {
-                    break Some(code);
-                }
+            _ = token_checks.tick() => true,
+            () = tokio::time::sleep_until(self_revoked_deadline.unwrap_or_else(tokio::time::Instant::now)), if self_revoked_deadline.is_some() => break None,
+        };
+        if needs_token_check {
+            if self_revoked.load(Ordering::Acquire) {
+                // result 與 close 已送出，只等 app 回 close。
+                self_revoked_deadline.get_or_insert_with(|| tokio::time::Instant::now() + CLOSE_HANDSHAKE_TIMEOUT);
+            } else if let Some(code) = token_rejection(&context, device_token.as_deref()).await {
+                break Some(code);
             }
         }
     };
@@ -263,6 +262,41 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         return;
     }
     wait_for_close(&mut incoming).await;
+}
+
+/// 撤銷裝置自己的權杖(WebSocket 的 `device.revoke_self` 與 `POST /v1/revoke` 共用):成功時先呼叫 `on_revoked`，
+/// 再通知它開著的連線並寫稽核;儲存失敗寫入服務 log。
+pub(crate) async fn revoke_own_token(
+    devices: &DeviceStore,
+    revocations: &broadcast::Sender<String>,
+    audit: &AuditLog,
+    log: &crate::service_log::ServiceLog,
+    device_id: &str,
+    on_revoked: impl FnOnce(),
+) -> Result<(), RevokeFailure> {
+    let devices = devices.clone();
+    let revoking_device_id = device_id.to_owned();
+    match blocking(move || devices.revoke(&revoking_device_id, SystemTime::now())).await {
+        Ok(_) => {
+            on_revoked();
+            let _ = revocations.send(device_id.to_owned());
+            audit.record(
+                AuditEvent::Revoked {
+                    device_id: device_id.to_owned(),
+                    by: RevokedBy::Device,
+                    by_device_id: None,
+                },
+                SystemTime::now(),
+            );
+            Ok(())
+        }
+        Err(failure) => {
+            if let RevokeFailure::Storage(storage_error) = &failure {
+                log.record(&format!("cannot update device store: {storage_error}"));
+            }
+            Err(failure)
+        }
+    }
 }
 
 /// 權杖已撤銷或無效時的錯誤種類;讀不到裝置檔不算(不因暫時的讀取錯誤斷線)。不記稽核：撤銷本身已記過。
@@ -703,6 +737,7 @@ struct SharedHandlers {
     /// slash.list 的對話紀錄解析快取(整個主機服務共用)。
     slash_transcripts: crate::slash_list::TranscriptCache,
     audit: AuditLog,
+    log: crate::service_log::ServiceLog,
     outbound: mpsc::Sender<Outbound>,
     /// 續接 session 時找對話紀錄的位置。
     transcript_environment: TranscriptEnvironment,
@@ -1057,23 +1092,17 @@ impl SharedHandlers {
 
     /// 撤銷發出請求的裝置自己(同 `POST /v1/revoke`，唯讀裝置也可以):回結果後以 1000 關閉這條連線，同裝置其他連線以 4401 關閉。
     async fn device_revoke_self(&self, request_id: String, device: &Device) {
-        let devices = self.devices.clone();
-        let device_id = device.device_id.clone();
-        let revoking_device_id = device_id.clone();
-        let reply = match blocking(move || devices.revoke(&revoking_device_id, SystemTime::now())).await {
-            Ok(_) => {
-                self.self_revoked.store(true, Ordering::Release);
-                let _ = self.revocations.send(device_id.clone());
-                self.audit.record(
-                    AuditEvent::Revoked {
-                        device_id: device_id.clone(),
-                        by: RevokedBy::Device,
-                        by_device_id: None,
-                    },
-                    SystemTime::now(),
-                );
-                self.send(ServerMessage::DeviceRevokeSelfResult(DeviceRevokeSelfResult { request_id, device_id }))
-                    .await;
+        let revoked = revoke_own_token(&self.devices, &self.revocations, &self.audit, &self.log, &device.device_id, || {
+            self.self_revoked.store(true, Ordering::Release);
+        })
+        .await;
+        let reply = match revoked {
+            Ok(()) => {
+                self.send(ServerMessage::DeviceRevokeSelfResult(DeviceRevokeSelfResult {
+                    request_id,
+                    device_id: device.device_id.clone(),
+                }))
+                .await;
                 let _ = self
                     .outbound
                     .send(Outbound::Close(OutboundFrame::Close {
