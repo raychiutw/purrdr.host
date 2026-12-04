@@ -40,6 +40,8 @@ pub(crate) struct ServiceContext {
     pub herdr_cli: HerdrCli,
     /// 方案用量(整個主機服務共用節流與上次的值)。
     pub plan_usage: crate::plan_usage::PlanUsage,
+    /// slash.list 的 session 層對話紀錄解析快取(全主機共用)。
+    pub slash_transcripts: crate::slash_list::TranscriptCache,
     pub devices: DeviceStore,
     pub audit: AuditLog,
     /// 主機服務自己的 log(`logs/host-service.log`)。
