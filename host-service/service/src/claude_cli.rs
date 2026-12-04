@@ -85,6 +85,8 @@ pub(crate) async fn read(cli: &ClaudeCli, home: Option<&Path>) -> Result<UsageSn
     }
     #[cfg(windows)]
     command.creation_flags(CREATE_NO_WINDOW);
+    #[cfg(unix)]
+    ensure_user(&mut command, std::env::var_os("USER"));
     let mut child = command.spawn().map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => failed(UsageFailure::NotFound, None),
         _ => failed(UsageFailure::Failed(format!("cannot start claude: {error}")), None),
@@ -117,6 +119,36 @@ pub(crate) async fn read(cli: &ClaudeCli, home: Option<&Path>) -> Result<UsageSn
         periods: periods(&usage["rate_limits"]),
         account,
     })
+}
+
+/// macOS 的 claude 靠 `USER` 找鑰匙圈裡的登入資料,精簡環境啟動主機服務時缺了它會被當成未登入(#191):
+/// 沒有(或是空的)就補目前帳號名稱,有的話照原樣繼承。
+#[cfg(unix)]
+pub fn ensure_user(command: &mut Command, inherited: Option<std::ffi::OsString>) {
+    if inherited.is_none_or(|user| user.is_empty())
+        && let Some(account) = account_name()
+    {
+        command.env("USER", account);
+    }
+}
+
+/// 目前有效使用者的帳號名稱(`getpwuid_r`);查不到是 `None`。
+#[cfg(unix)]
+#[allow(unsafe_code)] // 只有這個函式:呼叫 geteuid 與 getpwuid_r。
+fn account_name() -> Option<std::ffi::OsString> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut buffer = vec![0 as libc::c_char; 16 * 1024];
+    // SAFETY: passwd 是只含整數與指標的 C 結構,全零是合法值。
+    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut found: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: 三個指標都指向活著的本地變數,長度就是 buffer 的長度。
+    let status = unsafe { libc::getpwuid_r(libc::geteuid(), &mut entry, buffer.as_mut_ptr(), buffer.len(), &mut found) };
+    if status != 0 || found.is_null() || entry.pw_name.is_null() {
+        return None;
+    }
+    // SAFETY: 成功時 pw_name 指向 buffer 裡以 NUL 結尾的字串,buffer 還活著。
+    let name = unsafe { std::ffi::CStr::from_ptr(entry.pw_name) }.to_bytes().to_vec();
+    (!name.is_empty()).then(|| std::ffi::OsString::from_vec(name))
 }
 
 /// 送一個控制請求，讀到同一 `request_id` 的控制回應為止(其他輸出略過)。
