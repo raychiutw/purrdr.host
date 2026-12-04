@@ -2868,7 +2868,7 @@ pub struct CodexLauncherRemoveResult {
     pub supported: bool,
 }
 
-/// 還原舊版 app 以密碼加進 authorized_keys 的公鑰(raychiutw/purrdr.host#177,welcome.features 有 authorized_key_restore;需要使用者同意,app 刪除主機時送)。依 app 留下的安裝紀錄(~/.purrdr/authorized-key/journal.json,Windows 管理員另有 journal 旁的 administrators_authorized_keys.json)還原:使用者檔案(~/.ssh/authorized_keys)仍是安裝寫入的樣子就換回安裝前的內容(原本不存在就刪除，安裝時建立而空了的 ~/.ssh 一併移除);安裝後使用者又改過就只拿掉 public_key 那一整行(前後空白不計，其餘公鑰與換行格式原樣保留，註解不同的行不算)。Windows 管理員帳號另處理 %ProgramData%\ssh\administrators_authorized_keys(有 administrators_authorized_keys.json 才處理):沒再改過就換回原狀，改過就只拿掉那一行，寫入後權限維持只給 Administrators 與 SYSTEM;主機服務沒有以管理員身分執行、寫不進去時回 host_write_failed(沒有改任何檔案)。只依安裝紀錄動手:沒有安裝紀錄不動任何檔案;安裝後使用者自己刪掉檔案不會重建。寫入以暫存檔原子換上並保留原權限。結束後移除 ~/.purrdr/authorized-key/。安裝紀錄壞了、記著 authorized_keys 以外的檔案或家目錄以外的資料夾回 host_write_failed，不動任何檔案;public_key 空白、少於演算法與 base64 兩欄、含換行或控制字元回 invalid_message。寫入類:唯讀裝置回 read_only_device。
+/// 還原舊版 app 以密碼加進 authorized_keys 的公鑰(raychiutw/purrdr.host#177,welcome.features 有 authorized_key_restore;需要使用者同意,app 刪除主機時送)。依 app 留下的安裝紀錄(~/.purrdr/authorized-key/journal.json,Windows 管理員另有 journal 旁的 administrators_authorized_keys.json)還原:使用者檔案(~/.ssh/authorized_keys)仍是安裝寫入的樣子就換回安裝前的內容(原本不存在就刪除，安裝時建立而空了的 ~/.ssh 一併移除);安裝後使用者又改過就只拿掉 public_key 那一整行(前後空白不計，其餘公鑰與換行格式原樣保留，註解不同的行不算)。Windows 管理員帳號另處理 %ProgramData%\ssh\administrators_authorized_keys(有 administrators_authorized_keys.json 才處理):沒再改過就換回原狀，改過就只拿掉那一行，寫入後權限維持只給 Administrators 與 SYSTEM;主機服務沒有提權(Windows 以一般身分啟動的主機服務拿到未提權的權杖，讀不了這個檔案)、使用者已不在 Administrators 或寫不進去時，這一段不動檔案、保留 administrators_authorized_keys.json 等之後重試，且不擋使用者檔案的還原，結果以 administrators_pending 回報。紀錄在使用者可寫的 ~/.purrdr/，所以不整份信任:只有檔案正好是 app 的附加寫法(安裝前內容、結尾沒換行先補一個換行、公鑰、換行)時才換回安裝前內容(沒有安裝前內容就只在整個檔案正好是公鑰那一行時刪檔);其他情形一律只拿掉那一行。只依安裝紀錄動手:沒有安裝紀錄不動任何檔案;安裝後使用者自己刪掉檔案不會重建。寫入以暫存檔原子換上並保留原權限。使用者紀錄與管理員紀錄都處理完才移除 ~/.purrdr/authorized-key/。安裝紀錄壞了、記著 authorized_keys 以外的檔案或 .ssh 以外的建立資料夾回 host_write_failed，不動任何檔案;public_key 空白、少於演算法與 base64 兩欄、含換行或控制字元回 invalid_message。寫入類:唯讀裝置回 read_only_device。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AuthorizedKeyRestore {
     pub request_id: String,
@@ -2876,14 +2876,17 @@ pub struct AuthorizedKeyRestore {
     pub public_key: String,
 }
 
-/// 還原結果。restored 為 true 表示至少改動了一個檔案(換回安裝前的內容、刪除或拿掉那一行);false 時沒有改任何檔案，原因見 reason。有安裝紀錄時不論結果，紀錄都會清掉。
+/// 還原結果。restored 為 true 表示至少改動了一個檔案(換回安裝前的內容、刪除或拿掉那一行);false 時沒有改任何檔案，原因見 reason。使用者檔案的紀錄不論結果都會清掉;Windows 管理員檔案因沒提權等原因沒處理時 administrators_pending 為 true，那一份紀錄保留給之後重試(此時沒改任何檔案也不會有 reason)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AuthorizedKeyRestoreResult {
     pub request_id: String,
     pub restored: bool,
-    /// restored 為 false 時才有。
+    /// restored 為 false 時才有;administrators_pending 為 true 且沒改任何檔案時沒有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<AuthorizedKeyRestoreSkipped>,
+    /// true 表示 Windows 管理員檔案(administrators_authorized_keys)還沒處理(主機服務沒提權、使用者已不在 Administrators 或寫不進去)，它的紀錄保留，提權後再送一次 authorized_key.restore 即可重試。沒有這個欄位等於 false。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub administrators_pending: Option<bool>,
 }
 
 /// not_installed_by_purrdr:沒有安裝紀錄(不是 app 用密碼加的)，什麼都沒動;already_removed:有安裝紀錄，但檔案已經不在或裡面已經沒有那一行(使用者自己處理過了)，檔案沒動、紀錄清掉。列舉容許未知值。

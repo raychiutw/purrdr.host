@@ -218,6 +218,72 @@ async fn the_file_keeps_its_permissions() {
     assert_eq!(std::fs::metadata(harness.path(AUTHORIZED_KEYS)).unwrap().permissions().mode() & 0o777, 0o600);
 }
 
+#[tokio::test]
+async fn a_tampered_original_never_replaces_a_file_that_is_not_the_apps_append() {
+    let harness = Harness::start().await;
+    let installed = format!("{OTHER_KEY}\n{OUR_KEY}\n");
+    harness.write(AUTHORIZED_KEYS, &installed);
+    harness.write_journal(Some("evil\n"), &installed, &[]);
+
+    let outcome = harness.restore(OUR_KEY).await;
+
+    assert_eq!(outcome, restored(), "{outcome}");
+    assert_eq!(harness.read(AUTHORIZED_KEYS), format!("{OTHER_KEY}\n"));
+}
+
+#[tokio::test]
+async fn a_record_without_an_original_only_deletes_a_file_that_is_exactly_our_line() {
+    let harness = Harness::start().await;
+    let installed = format!("{OTHER_KEY}\n{OUR_KEY}\n");
+    harness.write(AUTHORIZED_KEYS, &installed);
+    harness.write_journal(None, &installed, &[]);
+
+    let outcome = harness.restore(OUR_KEY).await;
+
+    assert_eq!(outcome, restored(), "{outcome}");
+    assert_eq!(harness.read(AUTHORIZED_KEYS), format!("{OTHER_KEY}\n"), "別人的金鑰不能跟著檔案被刪");
+}
+
+#[tokio::test]
+async fn an_original_without_a_trailing_newline_is_restored_byte_for_byte() {
+    let harness = Harness::start().await;
+    let installed = format!("{OTHER_KEY}\n{OUR_KEY}\n");
+    harness.write(AUTHORIZED_KEYS, &installed);
+    harness.write_journal(Some(OTHER_KEY), &installed, &[]);
+
+    let outcome = harness.restore(OUR_KEY).await;
+
+    assert_eq!(outcome, restored(), "{outcome}");
+    assert_eq!(harness.read(AUTHORIZED_KEYS), OTHER_KEY);
+}
+
+#[tokio::test]
+async fn a_record_naming_a_folder_the_install_never_creates_is_rejected() {
+    let harness = Harness::start().await;
+    let installed = format!("{OUR_KEY}\n");
+    harness.write(AUTHORIZED_KEYS, &installed);
+    harness.write("keep/inside", "x");
+    harness.write_journal(None, &installed, &["keep"]);
+
+    let outcome = harness.restore(OUR_KEY).await;
+
+    assert_eq!(outcome["code"], "host_write_failed", "{outcome}");
+    assert_eq!(harness.read(AUTHORIZED_KEYS), installed);
+    assert_eq!(harness.read("keep/inside"), "x");
+}
+
+#[tokio::test]
+async fn a_record_without_entries_does_not_read_the_user_file() {
+    let harness = Harness::start().await;
+    std::fs::create_dir_all(harness.path(AUTHORIZED_KEYS)).unwrap();
+    harness.write(JOURNAL, &json!({"version": 1, "entries": []}).to_string());
+
+    let outcome = harness.restore(OUR_KEY).await;
+
+    assert_eq!(outcome, skipped("already_removed"), "{outcome}");
+    assert!(!harness.path(".purrdr/authorized-key").exists());
+}
+
 // MARK: - 不動檔案
 
 #[tokio::test]

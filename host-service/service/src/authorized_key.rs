@@ -5,7 +5,10 @@
 //!   換回安裝前的內容(原本不存在就刪除);安裝後被改過就只拿掉公鑰那一整行。安裝時建的空資料夾與紀錄資料夾一併移除。
 //! - Windows 管理員帳號:OpenSSH 只讀 `%ProgramData%\ssh\administrators_authorized_keys`,安裝前後的內容記在
 //!   `~/.purrdr/authorized-key/administrators_authorized_keys.json`(`original` 缺少表示原本不存在,`installed` 必有,都是 base64)。
-//!   規則同上;寫入後權限收成 Administrators 與 SYSTEM(同 app 的 `icacls` 設定)。
+//!   規則同上;寫入後權限收成 Administrators 與 SYSTEM(同 app 的 `icacls` 設定)。主機服務沒提權(或使用者已不是管理員)時
+//!   讀寫不了,這一段保留紀錄等之後重試,不擋使用者檔案的還原,結果以 `administrators_pending` 回報。
+//! - 紀錄在使用者可寫的 `~/.purrdr/`,不整份信任:只有檔案「正好是 app 的附加寫法」(`original` + 必要的換行 + 公鑰 + 換行)時才換回
+//!   `original`(沒有 `original` 就只在整個檔案正好是公鑰那一行時刪檔);其他情形一律只拿掉公鑰那一行。
 //!
 //! 只依安裝紀錄動手:沒有紀錄不動任何檔案;紀錄壞了在動任何檔案之前就回錯。
 
@@ -18,7 +21,7 @@ use std::sync::Mutex;
 use serde::Deserialize;
 
 use crate::atomic_file::{write_atomically, write_atomically_prepared};
-use crate::claude_usage::{FileState, Journal, home_relative_path, optional_base64_bytes};
+use crate::claude_usage::{FileState, Journal, optional_base64_bytes};
 use crate::connection::error;
 use crate::protocol::{
     AuthorizedKeyRestore as RestoreRequest, AuthorizedKeyRestoreResult, AuthorizedKeyRestoreSkipped, ClientMessage, ErrorCode, ServerMessage,
@@ -30,6 +33,8 @@ const AUTHORIZED_KEYS: &str = ".ssh/authorized_keys";
 const FEATURE_DIRECTORY: &str = ".purrdr/authorized-key";
 const JOURNAL_FILE: &str = "journal.json";
 const ADMINISTRATORS_RECORD_FILE: &str = "administrators_authorized_keys.json";
+/// 安裝會建立的上層資料夾只有這個(`ReversibleHostWrite` 的 `parentDirectories`)。
+const CREATED_DIRECTORY: &str = ".ssh";
 
 /// 同一個行程裡一次只還原一次。
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -57,11 +62,30 @@ struct AdministratorsRecord {
     installed: Option<Vec<u8>>,
 }
 
+/// 一次還原的結果。
+#[derive(Debug, PartialEq)]
+struct RestoreOutcome {
+    /// 有沒有改動任何檔案。
+    restored: bool,
+    /// 沒改動時的原因;管理員檔案等著提權而沒改動時沒有原因。
+    reason: Option<AuthorizedKeyRestoreSkipped>,
+    /// Windows 管理員檔案還沒處理(沒提權或寫不進去),紀錄保留。
+    administrators_pending: bool,
+}
+
+/// 管理員檔案這一步的結果。
+enum AdministratorsStep {
+    Done { changed: bool },
+    Pending,
+}
+
 /// `authorized_key.restore` 的主機端。
 pub(crate) struct AuthorizedKeyRestore {
     home: Option<PathBuf>,
     /// Windows 的 `%ProgramData%\ssh\administrators_authorized_keys`;其他平台沒有。
     administrators_file: Option<PathBuf>,
+    /// 管理員檔案換上之前,對暫存檔套用的權限設定(測試可替換)。
+    restrict_acl: fn(&Path) -> std::io::Result<()>,
 }
 
 impl AuthorizedKeyRestore {
@@ -76,6 +100,7 @@ impl AuthorizedKeyRestore {
         AuthorizedKeyRestore {
             home: environment.home.clone(),
             administrators_file,
+            restrict_acl: restrict_to_administrators,
         }
     }
 
@@ -89,7 +114,7 @@ impl AuthorizedKeyRestore {
         Ok(self.home()?.join(FEATURE_DIRECTORY))
     }
 
-    /// 讀安裝紀錄並驗證:只能記著 `authorized_keys`,資料夾只能是家目錄底下的相對路徑;沒有紀錄是 `None`。
+    /// 讀安裝紀錄並驗證:只能記著 `authorized_keys`,建立的資料夾只能是 `.ssh`;沒有紀錄是 `None`。
     fn read_journal(&self) -> Result<Option<Journal>, Failure> {
         let unreadable = || Failure::WriteFailed("the install journal is unreadable".to_owned());
         let path = self.feature_directory()?.join(JOURNAL_FILE);
@@ -103,12 +128,8 @@ impl AuthorizedKeyRestore {
             .entries
             .iter()
             .all(|entry| entry.path == AUTHORIZED_KEYS && (entry.installed.is_some() || entry.installed_digest.is_some()));
-        let directories_are_inside_home = journal
-            .created_directories
-            .iter()
-            .flatten()
-            .all(|directory| home_relative_path(self.home.as_deref(), directory).is_some());
-        if entries_are_ours && directories_are_inside_home {
+        let directories_are_ours = journal.created_directories.iter().flatten().all(|directory| directory == CREATED_DIRECTORY);
+        if entries_are_ours && directories_are_ours {
             Ok(Some(journal))
         } else {
             Err(unreadable())
@@ -132,53 +153,87 @@ impl AuthorizedKeyRestore {
         }
     }
 
-    /// 還原;沒改動任何檔案時回原因。
-    fn restore(&self, public_key: &str) -> Result<Option<AuthorizedKeyRestoreSkipped>, Failure> {
+    /// 還原。管理員檔案處理不了(沒提權)不擋使用者檔案,只保留它的紀錄。
+    fn restore(&self, public_key: &str) -> Result<RestoreOutcome, Failure> {
         let key = validated_key(public_key)?;
         self.home()?;
         let _serial = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let journal = self.read_journal()?;
         let administrators_record = self.read_administrators_record()?;
         if journal.is_none() && administrators_record.is_none() {
-            return Ok(Some(AuthorizedKeyRestoreSkipped::NotInstalledByPurrdr));
+            return Ok(RestoreOutcome {
+                restored: false,
+                reason: Some(AuthorizedKeyRestoreSkipped::NotInstalledByPurrdr),
+                administrators_pending: false,
+            });
         }
         let mut changed = false;
+        let mut administrators_pending = false;
         if let (Some(record), Some(path)) = (&administrators_record, &self.administrators_file) {
-            changed |= restore_administrators_file(path, record, key)?;
-        }
-        if let Some(journal) = &journal {
-            changed |= self.restore_user_file(journal, key)?;
-            for directory in journal.created_directories.iter().flatten().rev() {
-                if let Some(path) = home_relative_path(self.home.as_deref(), directory) {
-                    let _ = fs::remove_dir(path);
-                }
+            match self.restore_administrators_file(path, record, key) {
+                AdministratorsStep::Done {
+                    changed: administrators_changed,
+                } => changed |= administrators_changed,
+                AdministratorsStep::Pending => administrators_pending = true,
             }
         }
-        match fs::remove_dir_all(self.feature_directory()?) {
-            Ok(()) => {}
-            Err(failure) if failure.kind() == ErrorKind::NotFound => {}
-            Err(failure) => return Err(failure.into()),
+        let feature_directory = self.feature_directory()?;
+        if let Some(journal) = &journal {
+            changed |= self.restore_user_file(journal, key)?;
+            if journal.created_directories.iter().flatten().any(|directory| directory == CREATED_DIRECTORY) {
+                let _ = fs::remove_dir(self.home()?.join(CREATED_DIRECTORY));
+            }
+            remove_if_present(fs::remove_file(feature_directory.join(JOURNAL_FILE)))?;
         }
-        Ok((!changed).then_some(AuthorizedKeyRestoreSkipped::AlreadyRemoved))
+        if !administrators_pending {
+            remove_if_present(fs::remove_dir_all(&feature_directory))?;
+        }
+        let reason = (!changed && !administrators_pending).then_some(AuthorizedKeyRestoreSkipped::AlreadyRemoved);
+        Ok(RestoreOutcome {
+            restored: changed,
+            reason,
+            administrators_pending,
+        })
     }
 
-    /// 使用者檔案:回傳有沒有改動。檔案不存在(使用者自己刪了)不重建。
+    /// 使用者檔案:回傳有沒有改動。沒有紀錄的條目就不讀檔;檔案不存在(使用者自己刪了)不重建。
     fn restore_user_file(&self, journal: &Journal, key: &str) -> Result<bool, Failure> {
+        let Some(entry) = journal.entries.iter().find(|entry| entry.path == AUTHORIZED_KEYS) else {
+            return Ok(false);
+        };
         let path = self.home()?.join(AUTHORIZED_KEYS);
         let current = match FileState::read(&path) {
             FileState::File(current) => current,
             FileState::Missing | FileState::MissingDirectory => return Ok(false),
             FileState::Unusable => return Err(Failure::WriteFailed("authorized_keys is not a regular file or cannot be read".to_owned())),
         };
-        let Some(entry) = journal.entries.iter().find(|entry| entry.path == AUTHORIZED_KEYS) else {
-            return Ok(false);
-        };
         let target = if entry.matches_installed(&current) {
-            entry.original.clone()
+            restore_target(entry.original.as_deref(), &current, key, &[b"\n", b"\r\n"])
         } else {
             Some(removing_key(&current, key))
         };
         apply_target(&path, &current, target, &|path, contents| write_atomically(path, contents))
+    }
+
+    /// 管理員檔案:沒提權、讀寫不了就是 `Pending`(沒有改任何檔案)。
+    fn restore_administrators_file(&self, path: &Path, record: &AdministratorsRecord, key: &str) -> AdministratorsStep {
+        let current = match FileState::read(path) {
+            FileState::File(current) => current,
+            FileState::Missing | FileState::MissingDirectory => return AdministratorsStep::Done { changed: false },
+            FileState::Unusable => return AdministratorsStep::Pending,
+        };
+        let target = if record.installed.as_deref() == Some(current.as_slice()) {
+            restore_target(record.original.as_deref(), &current, key, &[b"\r\n"])
+        } else {
+            Some(removing_key(&current, key))
+        };
+        let restrict_acl = self.restrict_acl;
+        match apply_target(path, &current, target, &|path, contents| {
+            write_atomically_prepared(path, contents, None, &restrict_acl)
+        }) {
+            Ok(changed) => AdministratorsStep::Done { changed },
+            Err(_) => AdministratorsStep::Pending,
+        }
     }
 
     pub(crate) fn handle(&self, message: ClientMessage) -> ServerMessage {
@@ -191,10 +246,11 @@ impl AuthorizedKeyRestore {
     fn reply(&self, request: RestoreRequest) -> ServerMessage {
         let request_id = request.request_id;
         match self.restore(&request.public_key) {
-            Ok(reason) => ServerMessage::AuthorizedKeyRestoreResult(AuthorizedKeyRestoreResult {
+            Ok(outcome) => ServerMessage::AuthorizedKeyRestoreResult(AuthorizedKeyRestoreResult {
                 request_id,
-                restored: reason.is_none(),
-                reason,
+                restored: outcome.restored,
+                reason: outcome.reason,
+                administrators_pending: outcome.administrators_pending.then_some(true),
             }),
             Err(Failure::InvalidRequest(message)) => error(Some(request_id), ErrorCode::InvalidMessage, message),
             Err(Failure::WriteFailed(message)) => error(Some(request_id), ErrorCode::HostWriteFailed, &message),
@@ -232,33 +288,32 @@ fn removing_key(current: &[u8], key: &str) -> Vec<u8> {
     kept.join(&b'\n')
 }
 
-/// 管理員檔案:沒再改過就換回安裝前的內容,改過就只拿掉那一行;不存在不重建。回傳有沒有改動。
-fn restore_administrators_file(path: &Path, record: &AdministratorsRecord, key: &str) -> Result<bool, Failure> {
-    let current = match FileState::read(path) {
-        FileState::File(current) => current,
-        FileState::Missing | FileState::MissingDirectory => return Ok(false),
-        FileState::Unusable => {
-            return Err(Failure::WriteFailed(
-                "administrators_authorized_keys cannot be read; the host service must run as an administrator".to_owned(),
-            ));
-        }
-    };
-    let target = if record.installed.as_deref() == Some(current.as_slice()) {
-        record.original.clone()
-    } else {
-        Some(removing_key(&current, key))
-    };
-    apply_target(path, &current, target, &write_administrators_file).map_err(|failure| match failure {
-        Failure::WriteFailed(message) => Failure::WriteFailed(format!(
-            "administrators_authorized_keys cannot be changed ({message}); the host service must run as an administrator"
-        )),
-        other => other,
-    })
+/// 沒有的檔案不算失敗。
+fn remove_if_present(result: std::io::Result<()>) -> Result<(), Failure> {
+    match result {
+        Err(failure) if failure.kind() != ErrorKind::NotFound => Err(failure.into()),
+        _ => Ok(()),
+    }
 }
 
-/// 寫管理員檔案:暫存檔先收權限再換上,檔案一出現就只有 Administrators 與 SYSTEM 能存取。
-fn write_administrators_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    write_atomically_prepared(path, contents, None, &restrict_to_administrators)
+/// app 附加公鑰後的內容:`original`(沒有就是空)結尾沒換行先補一個,再接公鑰與換行。
+fn app_appended(original: Option<&[u8]>, key: &str, line_ending: &[u8]) -> Vec<u8> {
+    let mut contents = original.unwrap_or_default().to_vec();
+    if contents.last().is_some_and(|last| *last != b'\n') {
+        contents.extend_from_slice(line_ending);
+    }
+    contents.extend_from_slice(key.as_bytes());
+    contents.extend_from_slice(line_ending);
+    contents
+}
+
+/// 還原後的內容(`None` 是刪檔)。紀錄可能被改過,所以只有 `current` 正好是 app 的附加寫法才換回 `original`,否則只拿掉公鑰那一行。
+fn restore_target(original: Option<&[u8]>, current: &[u8], key: &str, line_endings: &[&[u8]]) -> Option<Vec<u8>> {
+    if line_endings.iter().any(|ending| app_appended(original, key, ending) == current) {
+        original.map(<[u8]>::to_vec)
+    } else {
+        Some(removing_key(current, key))
+    }
 }
 
 /// 與 app 相同的權限:移除繼承,只給 Administrators(`S-1-5-32-544`)與 SYSTEM(`S-1-5-18`)完整控制。其他平台沒有這種檔案。
@@ -266,7 +321,7 @@ fn restrict_to_administrators(path: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let output = std::process::Command::new("icacls.exe")
+        let output = std::process::Command::new(icacls_program(std::env::var_os("SystemRoot")))
             .args(icacls_arguments(path))
             .creation_flags(0x0800_0000)
             .output()?;
@@ -277,6 +332,13 @@ fn restrict_to_administrators(path: &Path) -> std::io::Result<()> {
     #[cfg(not(windows))]
     let _ = path;
     Ok(())
+}
+
+/// 系統資料夾裡的 `icacls.exe`,不從 PATH 或目前資料夾找(那裡使用者可寫)。
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn icacls_program(system_root: Option<OsString>) -> PathBuf {
+    let root = system_root.filter(|value| !value.is_empty()).unwrap_or_else(|| OsString::from("C:\\Windows"));
+    PathBuf::from(root).join("System32").join("icacls.exe")
 }
 
 /// `icacls <path> /inheritance:r /grant *S-1-5-32-544:F /grant *S-1-5-18:F`。
@@ -304,6 +366,7 @@ mod tests {
         AuthorizedKeyRestore {
             home: Some(home.to_owned()),
             administrators_file: Some(administrators_file.to_owned()),
+            restrict_acl: |_| Ok(()),
         }
     }
 
@@ -357,7 +420,7 @@ mod tests {
         fs::write(&administrators, &installed).unwrap();
         write_record(home.path(), Some("old\r\n"), &installed);
 
-        let outcome = restore_with(home.path(), &administrators).restore(KEY).unwrap();
+        let outcome = restore_with(home.path(), &administrators).restore(KEY).unwrap().reason;
 
         assert_eq!(outcome, None);
         assert_eq!(fs::read_to_string(&administrators).unwrap(), "old\r\n");
@@ -372,7 +435,7 @@ mod tests {
         fs::write(&administrators, &installed).unwrap();
         write_record(home.path(), None, &installed);
 
-        let outcome = restore_with(home.path(), &administrators).restore(KEY).unwrap();
+        let outcome = restore_with(home.path(), &administrators).restore(KEY).unwrap().reason;
 
         assert_eq!(outcome, None);
         assert!(!administrators.exists());
@@ -386,7 +449,7 @@ mod tests {
         fs::write(&administrators, format!("{installed}added later\r\n")).unwrap();
         write_record(home.path(), Some("old\r\n"), &installed);
 
-        let outcome = restore_with(home.path(), &administrators).restore(KEY).unwrap();
+        let outcome = restore_with(home.path(), &administrators).restore(KEY).unwrap().reason;
 
         assert_eq!(outcome, None);
         assert_eq!(fs::read_to_string(&administrators).unwrap(), "old\r\nadded later\r\n");
@@ -399,7 +462,7 @@ mod tests {
         fs::write(&administrators, "mine\r\n").unwrap();
         write_record(home.path(), Some("old\r\n"), &format!("old\r\n{KEY}\r\n"));
 
-        let outcome = restore_with(home.path(), &administrators).restore(KEY).unwrap();
+        let outcome = restore_with(home.path(), &administrators).restore(KEY).unwrap().reason;
 
         assert_eq!(outcome, Some(AuthorizedKeyRestoreSkipped::AlreadyRemoved));
         assert_eq!(fs::read_to_string(&administrators).unwrap(), "mine\r\n");
@@ -412,7 +475,7 @@ mod tests {
         let administrators = home.path().join("administrators_authorized_keys");
         write_record(home.path(), Some("old\r\n"), &format!("old\r\n{KEY}\r\n"));
 
-        let outcome = restore_with(home.path(), &administrators).restore(KEY).unwrap();
+        let outcome = restore_with(home.path(), &administrators).restore(KEY).unwrap().reason;
 
         assert_eq!(outcome, Some(AuthorizedKeyRestoreSkipped::AlreadyRemoved));
         assert!(!administrators.exists());
@@ -451,9 +514,159 @@ mod tests {
         let restore = AuthorizedKeyRestore {
             home: Some(home.path().to_owned()),
             administrators_file: None,
+            restrict_acl: |_| Ok(()),
         };
 
-        assert_eq!(restore.restore(KEY).unwrap(), Some(AuthorizedKeyRestoreSkipped::NotInstalledByPurrdr));
+        assert_eq!(restore.restore(KEY).unwrap().reason, Some(AuthorizedKeyRestoreSkipped::NotInstalledByPurrdr));
         assert!(home.path().join(FEATURE_DIRECTORY).exists());
+    }
+
+    #[test]
+    fn a_tampered_administrators_original_never_replaces_a_file_that_is_not_the_apps_append() {
+        let home = tempfile::tempdir().unwrap();
+        let administrators = home.path().join("administrators_authorized_keys");
+        let installed = format!("old\r\n{KEY}\r\n");
+        fs::write(&administrators, &installed).unwrap();
+        write_record(home.path(), Some("evil\r\n"), &installed);
+
+        let outcome = restore_with(home.path(), &administrators).restore(KEY).unwrap().reason;
+
+        assert_eq!(outcome, None);
+        assert_eq!(fs::read_to_string(&administrators).unwrap(), "old\r\n");
+    }
+
+    #[test]
+    fn a_record_without_an_original_only_deletes_an_administrators_file_that_is_exactly_our_line() {
+        let home = tempfile::tempdir().unwrap();
+        let administrators = home.path().join("administrators_authorized_keys");
+        let installed = format!("other\r\n{KEY}\r\n");
+        fs::write(&administrators, &installed).unwrap();
+        write_record(home.path(), None, &installed);
+
+        restore_with(home.path(), &administrators).restore(KEY).unwrap();
+
+        assert_eq!(fs::read_to_string(&administrators).unwrap(), "other\r\n");
+    }
+
+    #[test]
+    fn an_unreadable_administrators_file_does_not_block_the_user_file() {
+        let home = tempfile::tempdir().unwrap();
+        let administrators = home.path().join("administrators_authorized_keys");
+        fs::create_dir_all(&administrators).unwrap();
+        write_record(home.path(), None, &format!("{KEY}\r\n"));
+        let installed = format!("{KEY}\n");
+        fs::create_dir_all(home.path().join(".ssh")).unwrap();
+        fs::write(home.path().join(AUTHORIZED_KEYS), &installed).unwrap();
+        fs::write(
+            home.path().join(FEATURE_DIRECTORY).join(JOURNAL_FILE),
+            crate::claude_usage::single_entry_journal(AUTHORIZED_KEYS, None, installed.as_bytes(), &[]),
+        )
+        .unwrap();
+
+        let outcome = restore_with(home.path(), &administrators).restore(KEY).unwrap().reason;
+
+        assert_eq!(outcome, None);
+        assert!(!home.path().join(AUTHORIZED_KEYS).exists());
+    }
+
+    fn install_user_file(home: &Path) {
+        let installed = format!("{KEY}\n");
+        fs::create_dir_all(home.join(".ssh")).unwrap();
+        fs::write(home.join(AUTHORIZED_KEYS), &installed).unwrap();
+        fs::create_dir_all(home.join(FEATURE_DIRECTORY)).unwrap();
+        fs::write(
+            home.join(FEATURE_DIRECTORY).join(JOURNAL_FILE),
+            crate::claude_usage::single_entry_journal(AUTHORIZED_KEYS, None, installed.as_bytes(), &[]),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_pending_administrators_part_keeps_its_record_reports_it_and_can_be_retried() {
+        let home = tempfile::tempdir().unwrap();
+        let administrators = home.path().join("administrators_authorized_keys");
+        fs::create_dir_all(&administrators).unwrap();
+        write_record(home.path(), None, &format!("{KEY}\r\n"));
+        install_user_file(home.path());
+        let restore = restore_with(home.path(), &administrators);
+
+        let first = restore.restore(KEY).unwrap();
+
+        assert_eq!(
+            first,
+            RestoreOutcome {
+                restored: true,
+                reason: None,
+                administrators_pending: true
+            }
+        );
+        let feature = home.path().join(FEATURE_DIRECTORY);
+        assert!(feature.join(ADMINISTRATORS_RECORD_FILE).is_file(), "管理員的紀錄留著給重試");
+        assert!(!feature.join(JOURNAL_FILE).exists(), "使用者那一半已還原，紀錄清掉");
+
+        fs::remove_dir(&administrators).unwrap();
+        fs::write(&administrators, format!("{KEY}\r\n")).unwrap();
+        let retry = restore.restore(KEY).unwrap();
+
+        assert_eq!(
+            retry,
+            RestoreOutcome {
+                restored: true,
+                reason: None,
+                administrators_pending: false
+            }
+        );
+        assert!(!administrators.exists());
+        assert!(!feature.exists(), "兩份紀錄都清完才刪資料夾");
+    }
+
+    #[test]
+    fn nothing_changed_while_the_administrators_part_waits_has_no_reason() {
+        let home = tempfile::tempdir().unwrap();
+        let administrators = home.path().join("administrators_authorized_keys");
+        fs::create_dir_all(&administrators).unwrap();
+        write_record(home.path(), None, &format!("{KEY}\r\n"));
+
+        let outcome = restore_with(home.path(), &administrators).restore(KEY).unwrap();
+
+        assert_eq!(
+            outcome,
+            RestoreOutcome {
+                restored: false,
+                reason: None,
+                administrators_pending: true
+            }
+        );
+    }
+
+    #[test]
+    fn a_failed_acl_step_keeps_the_original_file_and_leaves_no_temporary_file() {
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path().join("programdata-ssh");
+        fs::create_dir_all(&directory).unwrap();
+        let administrators = directory.join("administrators_authorized_keys");
+        let installed = format!("old\r\n{KEY}\r\n");
+        fs::write(&administrators, &installed).unwrap();
+        write_record(home.path(), Some("old\r\n"), &installed);
+        let mut restore = restore_with(home.path(), &administrators);
+        restore.restrict_acl = |_| Err(std::io::Error::other("icacls failed"));
+
+        let outcome = restore.restore(KEY).unwrap();
+
+        assert!(outcome.administrators_pending);
+        assert!(!outcome.restored);
+        assert_eq!(fs::read_to_string(&administrators).unwrap(), installed);
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1, "暫存檔要清掉");
+        assert!(home.path().join(FEATURE_DIRECTORY).join(ADMINISTRATORS_RECORD_FILE).is_file());
+    }
+
+    #[test]
+    fn icacls_runs_from_the_system_folder() {
+        assert_eq!(
+            icacls_program(Some(OsString::from("D:\\Win"))),
+            PathBuf::from("D:\\Win").join("System32").join("icacls.exe")
+        );
+        assert_eq!(icacls_program(None), PathBuf::from("C:\\Windows").join("System32").join("icacls.exe"));
+        assert_eq!(icacls_program(Some(OsString::new())), icacls_program(None));
     }
 }
