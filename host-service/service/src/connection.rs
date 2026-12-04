@@ -170,6 +170,7 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         herdr_cli: context.herdr_cli.clone(),
         agent_state: context.agent_state.clone(),
         plan_usage: context.plan_usage.clone(),
+        slash_transcripts: context.slash_transcripts.clone(),
         audit: context.audit.clone(),
         outbound: outbound.clone(),
         transcript_environment: context.transcripts.clone(),
@@ -685,6 +686,8 @@ struct SharedHandlers {
     agent_state: HerdrState,
     /// 方案用量(整個主機服務共用節流與上次的值)。
     plan_usage: PlanUsage,
+    /// slash.list 的對話紀錄解析快取(整個主機服務共用)。
+    slash_transcripts: crate::slash_list::TranscriptCache,
     audit: AuditLog,
     outbound: mpsc::Sender<Outbound>,
     /// 續接 session 時找對話紀錄的位置。
@@ -1574,11 +1577,12 @@ impl SharedHandlers {
         let home = self.files.home.clone();
         let claude_config_dir = self.transcript_environment.claude_config_dir.clone();
         let state_directory = self.files.state_directory.clone();
+        let cache = self.slash_transcripts.clone();
         let context = match &request.pane_id {
             Some(pane_id) => self.slash_context(pane_id).await,
             None => crate::slash_list::Context::default(),
         };
-        let listing = blocking(move || crate::slash_list::list(home.as_deref(), claude_config_dir.as_deref(), &state_directory, &context)).await;
+        let listing = blocking(move || crate::slash_list::list(home.as_deref(), claude_config_dir.as_deref(), &state_directory, &context, &cache)).await;
         ServerMessage::SlashListResult(crate::protocol::SlashListResult {
             request_id: request.request_id,
             commands: listing.commands,
