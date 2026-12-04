@@ -2,10 +2,11 @@
 
 mod support;
 
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
+use purrdr_host_service::Heartbeat;
 use serde_json::{Value, json};
-use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service};
+use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service, start_service_with_heartbeat};
 
 fn hello(request_id: &str) -> Value {
     json!({"type": "hello", "request_id": request_id, "protocol_version": 1})
@@ -264,4 +265,30 @@ async fn welcome_announces_the_device_revoke_self_feature() {
     let welcome = client.request(hello("h1")).await;
 
     assert!(welcome["features"].as_array().unwrap().contains(&json!("device_revoke_self")), "{welcome}");
+}
+
+#[tokio::test]
+async fn a_self_revoked_connection_is_dropped_even_if_the_app_keeps_sending_frames() {
+    let herdr = herdr().await;
+    let heartbeat = Heartbeat {
+        interval: Duration::from_millis(200),
+        timeout: Duration::from_secs(60),
+    };
+    let service = start_service_with_heartbeat(herdr.socket.clone(), heartbeat).await;
+    let phone = service.pair_device("臨時配對的手機", false);
+    let mut client = connected(&service, &phone.device_token).await;
+    client.send(json!({"type": "device.revoke_self", "request_id": "r2"})).await;
+
+    // 只送 ping、不讀取：不回 close，也讓閒置計時不斷重設。
+    let started = tokio::time::Instant::now();
+    let mut dropped_after = None;
+    while started.elapsed() < Duration::from_secs(9) {
+        if !client.try_ping().await {
+            dropped_after = Some(started.elapsed());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    assert!(dropped_after.is_some_and(|elapsed| elapsed < Duration::from_secs(8)), "{dropped_after:?}");
 }

@@ -35,10 +35,19 @@ const MAXIMUM_JSON_BYTES: u64 = 1024 * 1024;
 const MAXIMUM_FRONTMATTER_BYTES: u64 = 16 * 1024;
 const MAXIMUM_SUMMARY_CHARS: usize = 500;
 const MAXIMUM_HINT_CHARS: usize = 200;
-/// 對話紀錄最多讀這麼多 bytes(`skill_listing` 的初始清單在檔案前段,之後的增量也很少)。
-const MAXIMUM_TRANSCRIPT_BYTES: u64 = 512 * 1024 * 1024;
-/// 對話紀錄的單行上限;更長的行(內嵌大圖等)直接略過,不讀進記憶體。
-const MAXIMUM_TRANSCRIPT_LINE_BYTES: usize = 2 * 1024 * 1024;
+/// 讀對話紀錄的上限。
+#[derive(Debug, Clone, Copy)]
+struct TranscriptLimits {
+    /// 最多讀這麼多 bytes(超過時只讀尾段)。
+    bytes: u64,
+    /// 單行上限;更長的行(內嵌大圖等)直接略過,不讀進記憶體。
+    line_bytes: usize,
+}
+
+const TRANSCRIPT_LIMITS: TranscriptLimits = TranscriptLimits {
+    bytes: 512 * 1024 * 1024,
+    line_bytes: 2 * 1024 * 1024,
+};
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Listing {
@@ -113,7 +122,7 @@ fn scan(
     scanner.commands(&claude.join("commands"), &Origin::User);
     let disabled_plugins = scanner.plugins(&claude, project_claude.as_deref(), context.project.as_deref());
     if let Some(transcript) = &context.transcript {
-        scanner.session_skills(transcript, cache, MAXIMUM_TRANSCRIPT_BYTES, MAXIMUM_TRANSCRIPT_LINE_BYTES);
+        scanner.session_skills(transcript, cache, TRANSCRIPT_LIMITS);
     }
     scanner.finish(disabled_plugins)
 }
@@ -328,11 +337,11 @@ impl Scanner {
     }
 
     /// 對話紀錄(經快取讀)最後一次完整的 `skill_listing`(`isInitial`)加上之後的增量;名稱帶 `<plugin>:` 的歸到該 plugin,其他是 session 層。
-    fn session_skills(&mut self, transcript: &Path, cache: &TranscriptCache, byte_limit: u64, line_limit: usize) {
+    fn session_skills(&mut self, transcript: &Path, cache: &TranscriptCache, limits: TranscriptLimits) {
         let Some(resolved) = self.allowed(transcript) else {
             return;
         };
-        let (attachments, cut_short) = cache.read(&resolved, byte_limit, line_limit);
+        let (attachments, cut_short) = cache.read(&resolved, limits);
         self.truncated |= cut_short;
         let mut seen = HashSet::new();
         for attachment in &attachments {
@@ -513,28 +522,36 @@ impl CachedTranscript {
 }
 
 impl TranscriptCache {
-    /// 對話紀錄中最後一次完整的 `skill_listing`(`isInitial`)與之後的增量(依出現順序);超過 `line_limit` 的行略過。
-    /// 檔案超過 `byte_limit` 時讀尾段,尾段裡找不到 `isInitial` 就回 `true`(可能缺了前面的)。
-    fn read(&self, path: &Path, byte_limit: u64, line_limit: usize) -> (Vec<Value>, bool) {
+    /// 對話紀錄中最後一次完整的 `skill_listing`(`isInitial`)與之後的增量(依出現順序);超過單行上限的行略過。
+    /// 檔案超過位元組上限時讀尾段,尾段裡找不到 `isInitial` 就回 `true`(可能缺了前面的);讀取中途失敗也回 `true`,且不寫入快取。
+    fn read(&self, path: &Path, limits: TranscriptLimits) -> (Vec<Value>, bool) {
         let Ok(mut file) = File::open(path) else {
             return (Vec::new(), false);
         };
         let Some(metadata) = file.metadata().ok().filter(std::fs::Metadata::is_file) else {
             return (Vec::new(), false);
         };
-        let (length, modified) = (metadata.len(), metadata.modified().ok());
+        self.read_from(path, &mut file, metadata.len(), metadata.modified().ok(), limits)
+    }
+
+    fn read_from<F: Read + Seek>(&self, path: &Path, file: &mut F, length: u64, modified: Option<SystemTime>, limits: TranscriptLimits) -> (Vec<Value>, bool) {
         let cached = self.entries.lock().ok().and_then(|mut entries| entries.remove(path));
-        let mut entry = match cached {
-            Some(entry) if entry.length == length && entry.modified == modified => entry,
-            Some(mut entry) if length > entry.length && length - entry.resume <= byte_limit && anchor_matches(&mut file, &entry) => {
-                self.parse(&mut file, entry.resume, length, line_limit, false, &mut entry);
+        let (mut entry, complete) = match cached {
+            Some(entry) if entry.length == length && entry.modified == modified => (entry, true),
+            Some(mut entry) if length > entry.length && length - entry.resume <= limits.bytes && anchor_matches(file, &entry) => {
+                let span = Span {
+                    start: entry.resume,
+                    end: length,
+                    skip_partial_first_line: false,
+                };
+                let complete = self.parse(file, span, limits.line_bytes, &mut entry);
                 entry.length = length;
                 entry.modified = modified;
-                entry
+                (entry, complete)
             }
             _ => {
-                let from_tail = length > byte_limit;
-                let start = if from_tail { length - byte_limit } else { 0 };
+                let from_tail = length > limits.bytes;
+                let start = if from_tail { length - limits.bytes } else { 0 };
                 let mut entry = CachedTranscript {
                     length,
                     modified,
@@ -544,12 +561,17 @@ impl TranscriptCache {
                     from_tail,
                     last_used: 0,
                 };
-                self.parse(&mut file, start, length, line_limit, from_tail, &mut entry);
-                entry
+                let span = Span {
+                    start,
+                    end: length,
+                    skip_partial_first_line: from_tail && !starts_at_line_boundary(file, start),
+                };
+                let complete = self.parse(file, span, limits.line_bytes, &mut entry);
+                (entry, complete)
             }
         };
-        let result = (entry.attachments.clone(), entry.from_tail && !entry.has_initial());
-        if let Ok(mut entries) = self.entries.lock() {
+        let result = (entry.attachments.clone(), !complete || (entry.from_tail && !entry.has_initial()));
+        if complete && let Ok(mut entries) = self.entries.lock() {
             entry.last_used = entries.values().map(|cached| cached.last_used).max().map_or(0, |latest| latest + 1);
             entries.insert(path.to_owned(), entry);
             if entries.len() > MAXIMUM_CACHED_TRANSCRIPTS
@@ -561,18 +583,32 @@ impl TranscriptCache {
         result
     }
 
-    /// 讀 `[start, end)`,把完整的行解析進 `entry`;`skip_partial_first_line` 為真時丟掉第一個換行之前的殘行(從檔案中間開始讀時)。
-    fn parse(&self, file: &mut File, start: u64, end: u64, line_limit: usize, skip_partial_first_line: bool, entry: &mut CachedTranscript) {
+    /// 讀 `span`,把完整的行解析進 `entry`;讀取失敗回 `false`(結果不完整,呼叫端不可快取)。
+    fn parse<F: Read + Seek>(&self, file: &mut F, span: Span, line_limit: usize, entry: &mut CachedTranscript) -> bool {
         const MARKER: &[u8] = b"\"skill_listing\"";
+        let Span {
+            start,
+            end,
+            skip_partial_first_line,
+        } = span;
         if file.seek(SeekFrom::Start(start)).is_err() {
-            return;
+            return false;
         }
-        let mut reader = BufReader::new(file.take(end - start));
+        let mut reader = BufReader::new(file.by_ref().take(end - start));
         let mut line: Vec<u8> = Vec::new();
         let mut skipping = skip_partial_first_line;
         let mut consumed_total = 0_u64;
         let mut resume = start;
-        while let Ok(available) = reader.fill_buf() {
+        let mut complete = true;
+        loop {
+            let available = match reader.fill_buf() {
+                Ok(available) => available,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    complete = false;
+                    break;
+                }
+            };
             if available.is_empty() {
                 break;
             }
@@ -611,6 +647,7 @@ impl TranscriptCache {
         self.bytes_read.fetch_add(consumed_total, Ordering::Relaxed);
         entry.resume = resume;
         entry.anchor = read_anchor(file, resume);
+        complete
     }
 
     #[cfg(test)]
@@ -619,7 +656,7 @@ impl TranscriptCache {
     }
 
     #[cfg(test)]
-    fn entries(&self) -> usize {
+    fn entry_count(&self) -> usize {
         self.entries.lock().map_or(0, |entries| entries.len())
     }
 }
@@ -628,7 +665,24 @@ fn is_initial_listing(attachment: &Value) -> bool {
     attachment.get("isInitial").and_then(Value::as_bool) == Some(true)
 }
 
-fn read_anchor(file: &mut File, resume: u64) -> Vec<u8> {
+/// 要讀的範圍 `[start, end)`。
+struct Span {
+    start: u64,
+    end: u64,
+    /// 丟掉第一個換行之前的殘行(從行中間開始讀時)。
+    skip_partial_first_line: bool,
+}
+
+/// `start` 在檔案開頭或剛好接在換行之後;讀不到前一個 byte 時視為不是(保守地丟第一行)。
+fn starts_at_line_boundary<F: Read + Seek>(file: &mut F, start: u64) -> bool {
+    if start == 0 {
+        return true;
+    }
+    let mut previous = [0_u8; 1];
+    file.seek(SeekFrom::Start(start - 1)).is_ok() && file.read_exact(&mut previous).is_ok() && previous[0] == b'\n'
+}
+
+fn read_anchor<F: Read + Seek>(file: &mut F, resume: u64) -> Vec<u8> {
     let length = resume.min(ANCHOR_BYTES);
     let mut anchor = vec![0_u8; length as usize];
     if file.seek(SeekFrom::Start(resume - length)).is_err() || file.read_exact(&mut anchor).is_err() {
@@ -637,7 +691,7 @@ fn read_anchor(file: &mut File, resume: u64) -> Vec<u8> {
     anchor
 }
 
-fn anchor_matches(file: &mut File, entry: &CachedTranscript) -> bool {
+fn anchor_matches<F: Read + Seek>(file: &mut F, entry: &CachedTranscript) -> bool {
     !entry.anchor.is_empty() && read_anchor(file, entry.resume) == entry.anchor
 }
 
@@ -837,11 +891,25 @@ mod tests {
         let huge = format!(r#"{{"type":"user","data":"{}","note":"skill_listing"}}"#, "x".repeat(10_000));
         write(&path, &format!("{}\n{huge}\n{}\n", listing_line("before", true), listing_line("after", false)));
 
-        let (attachments, cut_short) = TranscriptCache::default().read(&path, u64::MAX, 1_000);
+        let (attachments, cut_short) = TranscriptCache::default().read(
+            &path,
+            TranscriptLimits {
+                bytes: u64::MAX,
+                line_bytes: 1_000,
+            },
+        );
 
-        let names: Vec<&str> = attachments.iter().map(|attachment| attachment["names"][0].as_str().unwrap()).collect();
-        assert_eq!(names, ["before", "after"]);
+        assert_eq!(names(&attachments), ["before", "after"]);
         assert!(!cut_short);
+    }
+
+    const ROOMY: TranscriptLimits = TranscriptLimits {
+        bytes: u64::MAX,
+        line_bytes: 100_000,
+    };
+
+    fn tail_only(bytes: u64) -> TranscriptLimits {
+        TranscriptLimits { bytes, line_bytes: 100_000 }
     }
 
     fn names(attachments: &[Value]) -> Vec<&str> {
@@ -858,26 +926,10 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("t.jsonl");
         let filler = format!(r#"{{"type":"user","data":"{}"}}"#, "x".repeat(200));
-        let tail = format!(
-            "{}
-{}
-",
-            listing_line("late-initial", true),
-            listing_line("late-extra", false)
-        );
-        write(
-            &path,
-            &format!(
-                "{}
-{filler}
-{filler}
-{filler}
-{tail}",
-                listing_line("early-initial", true)
-            ),
-        );
+        let tail = format!("{}\n{}\n", listing_line("late-initial", true), listing_line("late-extra", false));
+        write(&path, &format!("{}\n{filler}\n{filler}\n{filler}\n{tail}", listing_line("early-initial", true)));
 
-        let (attachments, cut_short) = TranscriptCache::default().read(&path, tail.len() as u64 + 20, 100_000);
+        let (attachments, cut_short) = TranscriptCache::default().read(&path, tail_only(tail.len() as u64 + 20));
 
         assert_eq!(names(&attachments), ["late-initial", "late-extra"]);
         assert!(!cut_short);
@@ -888,39 +940,101 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("t.jsonl");
         let first = listing_line("first", true);
-        write(
-            &path,
-            &format!(
-                "{first}
-{}
-",
-                listing_line("second", false)
-            ),
-        );
+        write(&path, &format!("{first}\n{}\n", listing_line("second", false)));
 
-        let (attachments, cut_short) = TranscriptCache::default().read(&path, first.len() as u64 + 1, 100_000);
+        let (attachments, cut_short) = TranscriptCache::default().read(&path, tail_only(first.len() as u64 + 1));
 
         assert!(attachments.is_empty());
         assert!(cut_short);
     }
 
     #[test]
-    fn an_unchanged_transcript_is_not_read_again() {
+    fn a_tail_that_starts_right_after_a_newline_keeps_its_first_line() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("t.jsonl");
+        let filler = format!(r#"{{"type":"user","data":"{}"}}"#, "x".repeat(200));
+        let tail = format!(
+            "{}
+{}
+",
+            listing_line("tail-initial", true),
+            listing_line("tail-extra", false)
+        );
         write(
             &path,
             &format!(
-                "{}
-",
-                listing_line("a", true)
+                "{filler}
+{tail}"
             ),
         );
+
+        let (attachments, cut_short) = TranscriptCache::default().read(&path, tail_only(tail.len() as u64));
+
+        assert_eq!(names(&attachments), ["tail-initial", "tail-extra"]);
+        assert!(!cut_short);
+    }
+
+    /// 讀到 `healthy_bytes` 之後每次讀取都失敗的檔案。
+    struct FailsAfter {
+        inner: std::io::Cursor<Vec<u8>>,
+        healthy_bytes: u64,
+    }
+
+    impl Read for FailsAfter {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let remaining = self.healthy_bytes.saturating_sub(self.inner.position());
+            if remaining == 0 {
+                return Err(std::io::Error::other("disk gone"));
+            }
+            let allowed = buffer.len().min(remaining as usize);
+            self.inner.read(&mut buffer[..allowed])
+        }
+    }
+
+    impl Seek for FailsAfter {
+        fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
+            self.inner.seek(position)
+        }
+    }
+
+    #[test]
+    fn a_read_that_fails_midway_is_reported_cut_short_and_not_cached() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("t.jsonl");
+        let text = format!(
+            "{}
+{}
+",
+            listing_line("a", true),
+            listing_line("b", false)
+        );
+        write(&path, &text);
+        let cache = TranscriptCache::default();
+        let mut failing = FailsAfter {
+            inner: std::io::Cursor::new(text.clone().into_bytes()),
+            healthy_bytes: listing_line("a", true).len() as u64 + 1,
+        };
+
+        let (partial, cut_short) = cache.read_from(&path, &mut failing, text.len() as u64, None, ROOMY);
+
+        assert_eq!(names(&partial), ["a"]);
+        assert!(cut_short);
+        assert_eq!(cache.entry_count(), 0);
+        let (attachments, cut_short) = cache.read(&path, ROOMY);
+        assert_eq!(names(&attachments), ["a", "b"]);
+        assert!(!cut_short);
+    }
+
+    #[test]
+    fn an_unchanged_transcript_is_not_read_again() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("t.jsonl");
+        write(&path, &format!("{}\n", listing_line("a", true)));
         let cache = TranscriptCache::default();
 
-        let first = cache.read(&path, u64::MAX, 100_000);
+        let first = cache.read(&path, ROOMY);
         let bytes_after_first = cache.bytes_read();
-        let second = cache.read(&path, u64::MAX, 100_000);
+        let second = cache.read(&path, ROOMY);
 
         assert_eq!(first, second);
         assert!(bytes_after_first > 0);
@@ -931,22 +1045,14 @@ mod tests {
     fn appended_lines_are_read_from_where_the_last_read_stopped() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("t.jsonl");
-        let initial = format!(
-            "{}
-",
-            listing_line("a", true)
-        );
+        let initial = format!("{}\n", listing_line("a", true));
         write(&path, &initial);
         let cache = TranscriptCache::default();
-        cache.read(&path, u64::MAX, 100_000);
-        let extra = format!(
-            "{}
-",
-            listing_line("b", false)
-        );
+        cache.read(&path, ROOMY);
+        let extra = format!("{}\n", listing_line("b", false));
         append(&path, &extra);
 
-        let (attachments, cut_short) = cache.read(&path, u64::MAX, 100_000);
+        let (attachments, cut_short) = cache.read(&path, ROOMY);
 
         assert_eq!(names(&attachments), ["a", "b"]);
         assert!(!cut_short);
@@ -957,26 +1063,12 @@ mod tests {
     fn a_later_initial_listing_replaces_the_cached_ones() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("t.jsonl");
-        write(
-            &path,
-            &format!(
-                "{}
-",
-                listing_line("a", true)
-            ),
-        );
+        write(&path, &format!("{}\n", listing_line("a", true)));
         let cache = TranscriptCache::default();
-        cache.read(&path, u64::MAX, 100_000);
-        append(
-            &path,
-            &format!(
-                "{}
-",
-                listing_line("b", true)
-            ),
-        );
+        cache.read(&path, ROOMY);
+        append(&path, &format!("{}\n", listing_line("b", true)));
 
-        let (attachments, _) = cache.read(&path, u64::MAX, 100_000);
+        let (attachments, _) = cache.read(&path, ROOMY);
 
         assert_eq!(names(&attachments), ["b"]);
     }
@@ -986,27 +1078,12 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("t.jsonl");
         let second = listing_line("b", false);
-        write(
-            &path,
-            &format!(
-                "{}
-{}",
-                listing_line("a", true),
-                &second[..10]
-            ),
-        );
+        write(&path, &format!("{}\n{}", listing_line("a", true), &second[..10]));
         let cache = TranscriptCache::default();
-        assert_eq!(names(&cache.read(&path, u64::MAX, 100_000).0), ["a"]);
-        append(
-            &path,
-            &format!(
-                "{}
-",
-                &second[10..]
-            ),
-        );
+        assert_eq!(names(&cache.read(&path, ROOMY).0), ["a"]);
+        append(&path, &format!("{}\n", &second[10..]));
 
-        let (attachments, _) = cache.read(&path, u64::MAX, 100_000);
+        let (attachments, _) = cache.read(&path, ROOMY);
 
         assert_eq!(names(&attachments), ["a", "b"]);
     }
@@ -1015,42 +1092,23 @@ mod tests {
     fn a_shorter_or_replaced_transcript_is_read_from_scratch() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("t.jsonl");
-        write(
-            &path,
-            &format!(
-                "{}
-{}
-",
-                listing_line("old-a", true),
-                listing_line("old-b", false)
-            ),
-        );
+        write(&path, &format!("{}\n{}\n", listing_line("old-a", true), listing_line("old-b", false)));
         let cache = TranscriptCache::default();
-        cache.read(&path, u64::MAX, 100_000);
+        cache.read(&path, ROOMY);
+
+        write(&path, &format!("{}\n", listing_line("new", true)));
+        assert_eq!(names(&cache.read(&path, ROOMY).0), ["new"]);
 
         write(
             &path,
             &format!(
-                "{}
-",
-                listing_line("new", true)
-            ),
-        );
-        assert_eq!(names(&cache.read(&path, u64::MAX, 100_000).0), ["new"]);
-
-        write(
-            &path,
-            &format!(
-                "{}
-{}
-{}
-",
+                "{}\n{}\n{}\n",
                 listing_line("rep-a", true),
                 listing_line("rep-b", false),
                 listing_line("rep-c", false)
             ),
         );
-        assert_eq!(names(&cache.read(&path, u64::MAX, 100_000).0), ["rep-a", "rep-b", "rep-c"]);
+        assert_eq!(names(&cache.read(&path, ROOMY).0), ["rep-a", "rep-b", "rep-c"]);
     }
 
     #[test]
@@ -1059,19 +1117,12 @@ mod tests {
         let cache = TranscriptCache::default();
         for index in 0..40 {
             let path = folder.path().join(format!("t{index}.jsonl"));
-            write(
-                &path,
-                &format!(
-                    "{}
-",
-                    listing_line("a", true)
-                ),
-            );
-            cache.read(&path, u64::MAX, 100_000);
+            write(&path, &format!("{}\n", listing_line("a", true)));
+            cache.read(&path, ROOMY);
         }
 
-        assert!(cache.entries() > 0);
-        assert!(cache.entries() <= 16);
+        assert!(cache.entry_count() > 0);
+        assert!(cache.entry_count() <= MAXIMUM_CACHED_TRANSCRIPTS);
     }
 
     #[test]
@@ -1091,14 +1142,10 @@ mod tests {
     fn a_transcript_of_exactly_the_byte_limit_is_not_truncated() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("t.jsonl");
-        let line = format!(
-            "{}
-",
-            listing_line("a", true)
-        );
+        let line = format!("{}\n", listing_line("a", true));
         write(&path, &line);
 
-        let (attachments, cut_short) = TranscriptCache::default().read(&path, line.len() as u64, 100_000);
+        let (attachments, cut_short) = TranscriptCache::default().read(&path, tail_only(line.len() as u64));
 
         assert_eq!(attachments.len(), 1);
         assert!(!cut_short);

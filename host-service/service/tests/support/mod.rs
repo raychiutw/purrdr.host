@@ -437,6 +437,11 @@ impl TestClient {
         let _ = self.stream.send(Message::text(message.to_string())).await;
     }
 
+    /// 送一個 ping 而不讀取(不回應主機服務的任何 frame);主機服務已關閉連線時回 `false`。
+    pub async fn try_ping(&mut self) -> bool {
+        self.stream.send(Message::Ping(Vec::new().into())).await.is_ok()
+    }
+
     pub async fn send_text(&mut self, text: &str) {
         self.stream.send(Message::text(text.to_owned())).await.unwrap();
     }
