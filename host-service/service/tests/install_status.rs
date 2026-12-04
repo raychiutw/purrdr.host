@@ -26,7 +26,10 @@ async fn status_before_install_reports_nothing_installed() {
 
     assert!(!status.installed);
     assert!(!status.autostart_registered);
-    assert!(!status.listening);
+    // 沒有安裝紀錄就看預設埠;那個埠是這台機器的(開發機上正式的主機服務就在聽),所以只驗證回報與實際一致。
+    assert_eq!(status.port, purrdr_host_service::DEFAULT_PORT);
+    let occupied = std::net::TcpListener::bind(("127.0.0.1", status.port)).is_err();
+    assert_eq!(status.listening, occupied);
     assert_eq!(status.serve, ServeStatus::NotConfigured);
 }
 
