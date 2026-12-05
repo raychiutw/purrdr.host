@@ -53,6 +53,7 @@ pub mod host_bridge;
 pub mod host_files;
 pub mod host_heartbeat;
 mod host_id;
+mod host_identity;
 pub mod host_path_mentions;
 mod host_policy;
 mod host_probe;
@@ -337,6 +338,10 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     let host_id = host_id::load_or_create(&config.state_directory)
         .inspect_err(|error| log.record(&format!("host ID was not saved: {error}")))
         .ok();
+    let host_identity = host_identity::load_or_create(&config.state_directory)
+        .inspect_err(|error| log.record(&format!("host identity was not saved: {error}")))
+        .ok()
+        .map(std::sync::Arc::new);
     retired_journal::delete(&config.state_directory, &log);
     let context = http::ServiceContext {
         herdr,
@@ -361,6 +366,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         pane_locks: pane_lock::PaneLocks::default(),
         accepted_requests: accepted_requests::AcceptedRequests::load(&config.state_directory),
         host_id,
+        host_identity,
         hook_token: hook_events::load_or_create_token(&config.state_directory)
             .inspect_err(|error| log.record(&format!("hook token was not saved: {error}")))
             .ok(),
