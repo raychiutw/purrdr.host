@@ -5,6 +5,7 @@
 ## 0.22.0
 
 - Codex 手機核准與提問:Codex 要你核准指令、修改檔案或回答問題時,手機會收到核准卡或提問卡,可以直接回答;電腦上的 Codex 先答時手機的卡片自動收起。拒絕時可附理由,理由會以一則訊息送進同一輪對話。需要 Codex 0.157.0 以上且使用共用 daemon;網路存取與額外權限的核准仍請到電腦上處理,Windows 目前不支援。
+- Antigravity 手機核准(從 app 開啟，需要你同意):Antigravity 要執行指令時，可以在手機上「允許」或「拒絕」(可附理由)。只在 `~/.gemini/config/hooks.json` 加入 Purrdr 自己的項目，你與 herdr 的 hook 不動，關閉或解除安裝主機服務時還原。沒有裝置在看、等太久或主機服務停掉時不做決定，照 Antigravity 自己的方式處理。注意：開啟後只要手機 app 正在收請求，本來會自動執行的指令也會先問手機;等回答時電腦不會同時顯示提示，按 Esc 可中斷。
 - 更新頻道(預設 stable,行為不變):主機服務現在分 stable 與 beta 兩個頻道,可用 `update --channel beta` 或安裝時設定 `PURRDR_CHANNEL=beta` 選擇加入 beta;`update --channel stable` 切回正式版時不會自動降版,要立刻回去才加 `--allow-downgrade`。目前還沒有 beta 版可收,之後才會發行。
 - Windows 也能安裝 Codex 啟動器：在 app 裡一鍵安裝後，主機在 herdr 的終端機直接打 `codex`，herdr 就拿得到對話的 session id。做法是在 PowerShell 的 profile 加一段只在 herdr 的 Pane 裡才生效的設定，其他地方完全不介入；移除（含解除安裝主機服務）會還原，你自己的內容不動。Windows PowerShell 5.1 只在你原本就有 profile 時才加。限制：以 `-NoProfile` 啟動的 PowerShell、cmd、Git Bash 的終端機不適用。
 - Windows 也能從 app 開啟 Antigravity 的方案用量:以 Antigravity 在 Windows 實際使用的 cmd.exe 寫法安裝，主機服務更新、移除中途不會讓 Antigravity 出錯，也能完整還原設定。

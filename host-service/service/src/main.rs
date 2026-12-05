@@ -6,6 +6,7 @@
 //! `purrdr-host-service bridge [--port <埠>] [--state-dir <資料夾>]`:SSH 的主機橋接(見 `host_bridge`)。
 //! `purrdr-host-service ssh-pair [--state-dir <資料夾>]`:SSH 登入後換裝置權杖(見 `ssh_pairing`)。
 //! `purrdr-host-service antigravity-statusline`:Antigravity 的 status line 包裝(見 `antigravity_statusline`)。
+//! `purrdr-host-service antigravity-hook`:Antigravity 的 `PreToolUse` hook 指令(見 `antigravity_hook`)。
 //! `purrdr-host-service claude-hook`:Claude Code 的 hook 指令(見 `claude_hook`)。
 //! `purrdr-host-service help`:印出可用指令。安裝時在 `bin/` 放的別名 `purrdr` 不帶參數時也印這份(#53)。
 
@@ -15,7 +16,7 @@ use std::time::SystemTime;
 use purrdr_host_service::herdr_socket::{Platform, SocketEnvironment};
 use purrdr_host_service::install::{self, InstallCommand};
 use purrdr_host_service::management;
-use purrdr_host_service::{antigravity_statusline, claude_hook, host_bridge, ssh_pairing};
+use purrdr_host_service::{antigravity_hook, antigravity_statusline, claude_hook, host_bridge, ssh_pairing};
 
 /// 可用指令(用別名 `purrdr` 的寫法)。
 const HELP: &str = "\
@@ -38,6 +39,7 @@ Used by the Purrdr app over SSH (not typed by hand):
 
 Used by Antigravity (set up from the Purrdr app):
   purrdr-host-service antigravity-statusline                       save plan usage, then run your own status line
+  purrdr-host-service antigravity-hook                             ask the phone before a command runs (herdr panes only)
 
 Used by Claude Code (set up from the Purrdr app):
   purrdr-host-service claude-hook                                  pass hook events to the host service (herdr panes only)
@@ -66,6 +68,7 @@ const BLOCKING_TASK_GRACE: std::time::Duration = std::time::Duration::from_secs(
 enum Subcommand {
     Bridge,
     AntigravityStatusline,
+    AntigravityHook,
     ClaudeHook,
     SshPair,
     Help,
@@ -82,6 +85,7 @@ impl Subcommand {
         match arguments {
             [command, ..] if command == "bridge" => Subcommand::Bridge,
             [command, ..] if command == "antigravity-statusline" => Subcommand::AntigravityStatusline,
+            [command, ..] if command == "antigravity-hook" => Subcommand::AntigravityHook,
             [command, ..] if command == "claude-hook" => Subcommand::ClaudeHook,
             [command, ..] if command == "ssh-pair" => Subcommand::SshPair,
             [command] if matches!(command.as_str(), "help" | "--help" | "-h") => Subcommand::Help,
@@ -101,6 +105,7 @@ fn main() -> ExitCode {
     match Subcommand::parse(&arguments, invoked_as_command_alias()) {
         Subcommand::Bridge => host_bridge::run(rest, Platform::current(), &SocketEnvironment::from_process()),
         Subcommand::AntigravityStatusline => antigravity_statusline::run_from_process(),
+        Subcommand::AntigravityHook => antigravity_hook::run_from_process(),
         Subcommand::ClaudeHook => claude_hook::run_from_process(),
         Subcommand::SshPair => ssh_pairing::run(rest, Platform::current(), &SocketEnvironment::from_process()),
         Subcommand::Help => {

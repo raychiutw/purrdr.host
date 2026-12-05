@@ -97,6 +97,7 @@ const FEATURE_PUSH_PREVIEW: &str = "push_preview";
 const FEATURE_SHELL_INPUT_MODES: &str = "shell_input_modes";
 const FEATURE_CODEX_LIVE: &str = "codex_live";
 const FEATURE_CODEX_APPROVAL: &str = "codex_approval";
+const FEATURE_ANTIGRAVITY_APPROVAL: &str = "antigravity_approval";
 /// 裝置撤銷自己後，這條連線的正常關閉碼與原因。
 const SELF_REVOKED_CLOSE_CODE: u16 = 1000;
 const SELF_REVOKED_CLOSE_REASON: &str = "device_revoked";
@@ -1074,6 +1075,11 @@ impl SharedHandlers {
             }
             message @ (ClientMessage::ClaudeHooksStatus(_) | ClientMessage::ClaudeHooksInstall(_) | ClientMessage::ClaudeHooksRemove(_)) => {
                 crate::claude_hooks::ClaudeHooks::new(&self.transcript_environment).handle(message).await
+            }
+            message @ (ClientMessage::AntigravityHooksStatus(_) | ClientMessage::AntigravityHooksInstall(_) | ClientMessage::AntigravityHooksRemove(_)) => {
+                crate::antigravity_hooks::AntigravityHooks::new(self.transcript_environment.home.clone())
+                    .handle(message)
+                    .await
             }
             ClientMessage::HerdrThemeRead(request) => crate::herdr_theme::handle_read(&self.transcript_environment, request),
             message @ (ClientMessage::ThemeReferenceStatus(_) | ClientMessage::ThemeReferenceInstall(_) | ClientMessage::ThemeReferenceRemove(_)) => {
@@ -2536,6 +2542,7 @@ impl SharedHandlers {
             FEATURE_SHELL_INPUT_MODES.to_owned(),
             FEATURE_CODEX_LIVE.to_owned(),
             FEATURE_CODEX_APPROVAL.to_owned(),
+            FEATURE_ANTIGRAVITY_APPROVAL.to_owned(),
         ];
         // shell 活動由觀察者查(沒有觀察者就沒有結果)，沒有就不宣告。
         if self.observer.is_some() {

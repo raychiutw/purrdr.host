@@ -114,7 +114,7 @@ pub fn locate(environment: &TranscriptEnvironment, session: &AgentSessionInfo) -
         }
         (Some(AgentKind::Antigravity), "id") => {
             require_safe_id(&session.value)?;
-            let brain = home_relative(environment, &[".gemini", "antigravity-cli", "brain"]);
+            let brain = antigravity_brain(environment);
             Ok(joined(&brain, &[&session.value, ".system_generated", "logs", "transcript.jsonl"]))
         }
         // 只有 agy、Pi、OMP 的 integration 以路徑回報(行為規格 §4.0)。
@@ -875,6 +875,11 @@ fn home_relative(environment: &TranscriptEnvironment, components: &[&str]) -> Pa
 
 fn joined(base: &Path, components: &[&str]) -> PathBuf {
     components.iter().fold(base.to_owned(), |path, component| path.join(component))
+}
+
+/// `~/.gemini/antigravity-cli/brain`:agy 每個對話一個資料夾，對話紀錄在 `<id>/.system_generated/logs/` 底下。
+pub(crate) fn antigravity_brain(environment: &TranscriptEnvironment) -> PathBuf {
+    home_relative(environment, &[".gemini", "antigravity-cli", "brain"])
 }
 
 /// `${CLAUDE_CONFIG_DIR:-~/.claude}/projects`。
