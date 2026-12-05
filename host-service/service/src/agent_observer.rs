@@ -26,6 +26,7 @@ use crate::pane_screen;
 use crate::plan_usage::PlanUsage;
 use crate::protocol::{PaneQueue, QueueChanged, QueuePause, QueuedPrompt, ServerMessage};
 use crate::text_format::hex;
+use crate::transcript::{AgentSessionInfo, TranscriptEnvironment};
 use crate::update_push::HttpPushTransport;
 
 /// 每個 pane 最多排幾則。
@@ -250,6 +251,7 @@ fn new_item_id() -> Result<String, getrandom::Error> {
 /// `home` 是推播配對(`~/.purrdr/push-*`)所在的家目錄;None 時不推播。
 /// `direct` 不為 None 時，轉換成 blocked／done 也由主機服務直接推播(raychiutw/purrdr.host#48):
 /// 每個檢查週期(預設 30 秒)重新判斷能不能送(舊版外掛在就不送)並更新 lease,訂閱斷掉時收回 lease。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn(
     state: HerdrState,
     observer: AgentObserver,
@@ -258,6 +260,7 @@ pub(crate) fn spawn(
     direct: Option<DirectDelivery>,
     plan_usage: PlanUsage,
     antigravity_questions: AntigravityQuestions,
+    transcripts: TranscriptEnvironment,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         // 上次異常結束可能留下還新鮮的 lease;先收回，確定能送了才重新宣告。
@@ -315,8 +318,8 @@ pub(crate) fn spawn(
                                 && let Some(kind) = direct_status(&status)
                                 && let Some(home) = home.as_deref()
                             {
-                                let (state, home) = (state.clone(), home.to_owned());
-                                tokio::spawn(async move { push(&state, &home, &pane_id, kind, work_seconds).await });
+                                let (state, home, transcripts) = (state.clone(), home.to_owned(), transcripts.clone());
+                                tokio::spawn(async move { push(&state, &home, &pane_id, kind, work_seconds, Some(&transcripts)).await });
                             }
                         }
                         StateEvent::Lost => {
@@ -361,7 +364,7 @@ async fn reconcile(
                 && let Some(kind) = direct_status(status)
             {
                 let (state, home, pane_id) = (state.clone(), home.to_owned(), pane_id.clone());
-                tokio::spawn(async move { push(&state, &home, &pane_id, kind, None).await });
+                tokio::spawn(async move { push(&state, &home, &pane_id, kind, None, None).await });
             }
         }
     }
@@ -395,7 +398,7 @@ async fn check_attention(state: &HerdrState, attention: &mut AttentionDetector, 
     // 另開 task 送：後台慢的時候不擋住 Send When Done 的事件處理。
     for (pane_id, status) in alerts {
         let (state, home) = (state.clone(), home.to_owned());
-        tokio::spawn(async move { push(&state, &home, &pane_id, status, None).await });
+        tokio::spawn(async move { push(&state, &home, &pane_id, status, None, None).await });
     }
 }
 
@@ -422,12 +425,13 @@ async fn check_shell_panes(state: &HerdrState, sending: bool, home: Option<&Path
     };
     for command in finished {
         let (state, home) = (state.clone(), home.to_owned());
-        tokio::spawn(async move { push(&state, &home, &command.pane_id, "done", Some(command.busy_for.as_secs())).await });
+        tokio::spawn(async move { push(&state, &home, &command.pane_id, "done", Some(command.busy_for.as_secs()), None).await });
     }
 }
 
 /// 推播一則 Agent 狀態:workspace 名稱與 session(靜音比對)取自當下的 snapshot。
-async fn push(state: &HerdrState, home: &Path, pane_id: &str, status: &'static str, work_seconds: Option<u64>) {
+/// `transcripts` 不為 None 且狀態是 done／blocked 時，開了「帶內容」的裝置會多帶最後回覆的開頭(raychiutw/purrdr.host#215)。
+async fn push(state: &HerdrState, home: &Path, pane_id: &str, status: &'static str, work_seconds: Option<u64>, transcripts: Option<&TranscriptEnvironment>) {
     let Ok(snapshot) = state.snapshot().await else {
         return;
     };
@@ -436,8 +440,13 @@ async fn push(state: &HerdrState, home: &Path, pane_id: &str, status: &'static s
         return;
     };
     let tab = tab_name(&snapshot, pane_id);
+    let source = transcripts.and_then(|environment| agent_session_info(&snapshot, pane_id).map(|info| (environment.clone(), info)));
     let (home, pane_id) = (home.to_owned(), pane_id.to_owned());
     let _ = tokio::task::spawn_blocking(move || {
+        let mut preview_source = move || {
+            let (environment, info) = source.as_ref()?;
+            last_reply(environment, info)
+        };
         agent_push::send(
             &home,
             &mut HttpPushTransport::default(),
@@ -447,9 +456,32 @@ async fn push(state: &HerdrState, home: &Path, pane_id: &str, status: &'static s
             session.as_deref(),
             tab.as_deref(),
             work_seconds,
+            &mut preview_source,
         );
     })
     .await;
+}
+
+/// pane 的 Agent 定位對話紀錄用的資訊(沒有 Agent 或 session 時 None)。
+fn agent_session_info(snapshot: &Value, pane_id: &str) -> Option<AgentSessionInfo> {
+    let agent = snapshot["snapshot"]["agents"].as_array()?.iter().find(|entry| entry["pane_id"] == pane_id)?;
+    Some(AgentSessionInfo {
+        agent: agent["agent"].as_str()?.to_owned(),
+        cwd: agent["cwd"].as_str().unwrap_or_default().to_owned(),
+        kind: agent["agent_session"]["kind"].as_str()?.to_owned(),
+        value: agent["agent_session"]["value"].as_str()?.to_owned(),
+    })
+}
+
+/// Agent 對話紀錄裡最後一則訊息的文字;最後一則是使用者的(Agent 還沒回覆)或讀不到時 None。
+fn last_reply(environment: &TranscriptEnvironment, info: &AgentSessionInfo) -> Option<String> {
+    let kind = AgentKind::from_herdr(&info.agent)?;
+    let path = crate::transcript::locate(environment, info).ok()?;
+    let preview = crate::conversation::preview(&path, kind, String::new(), None).ok()?;
+    if preview.is_from_user != Some(false) {
+        return None;
+    }
+    preview.text
 }
 
 /// snapshot 裡的這個 pane:先找 Agent 的條目，沒有(純終端機 Pane)就找 panes 的條目(兩者都有 workspace_id、tab_id)。
@@ -542,7 +574,7 @@ async fn send_next(state: &HerdrState, observer: &AgentObserver, pane_id: &str, 
             {
                 // 推播要抓 snapshot 再等 HTTP,不能卡住事件迴圈:與其他推播一樣 spawn 出去。
                 let (state, home, pane_id) = (state.clone(), home.to_owned(), pane_id.to_owned());
-                tokio::spawn(async move { push(&state, &home, &pane_id, "queue_paused", None).await });
+                tokio::spawn(async move { push(&state, &home, &pane_id, "queue_paused", None, None).await });
             }
             return;
         }

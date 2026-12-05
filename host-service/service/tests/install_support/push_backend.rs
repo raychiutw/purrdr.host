@@ -21,6 +21,7 @@ pub struct FakePushBackend {
     legacy: Arc<AtomicBool>,
     rejected: Received,
     rejected_agents: Arc<Mutex<Vec<String>>>,
+    rejected_fields: Arc<Mutex<Vec<String>>>,
 }
 
 impl FakePushBackend {
@@ -33,12 +34,14 @@ impl FakePushBackend {
         let legacy = Arc::new(AtomicBool::new(false));
         let rejected: Received = Arc::default();
         let rejected_agents: Arc<Mutex<Vec<String>>> = Arc::default();
+        let rejected_fields: Arc<Mutex<Vec<String>>> = Arc::default();
         let thread_context = Context {
             received: received.clone(),
             status_by_key: status_by_key.clone(),
             legacy: legacy.clone(),
             rejected: rejected.clone(),
             rejected_agents: rejected_agents.clone(),
+            rejected_fields: rejected_fields.clone(),
         };
         let thread_stopped = stopped.clone();
         std::thread::spawn(move || {
@@ -59,7 +62,13 @@ impl FakePushBackend {
             legacy,
             rejected,
             rejected_agents,
+            rejected_fields,
         }
+    }
+
+    /// 模擬舊後台:不認得這個欄位(例如 `preview`),帶它的請求回 400 `invalid_request`，不算收到。
+    pub fn reject_field(&self, field: &str) {
+        self.rejected_fields.lock().unwrap().push(field.to_owned());
     }
 
     /// 模擬舊後台:不認得 `expiresAt`(未知欄位)，帶它的請求回 400 `invalid_request`，不算收到。
@@ -134,6 +143,7 @@ struct Context {
     legacy: Arc<AtomicBool>,
     rejected: Received,
     rejected_agents: Arc<Mutex<Vec<String>>>,
+    rejected_fields: Arc<Mutex<Vec<String>>>,
 }
 
 fn respond(mut stream: TcpStream, context: &Context) {
@@ -173,7 +183,8 @@ fn respond(mut stream: TcpStream, context: &Context) {
     let unknown_agent = json["agent"]
         .as_str()
         .is_some_and(|agent| context.rejected_agents.lock().unwrap().iter().any(|rejected| rejected == agent));
-    if unknown_agent || context.legacy.load(Ordering::SeqCst) && json.get("expiresAt").is_some() {
+    let unknown_field = context.rejected_fields.lock().unwrap().iter().any(|field| json.get(field.as_str()).is_some());
+    if unknown_agent || unknown_field || context.legacy.load(Ordering::SeqCst) && json.get("expiresAt").is_some() {
         let response_body = r#"{"error":{"code":"invalid_request","message":"Unknown field: expiresAt."}}"#;
         let head = format!(
             "HTTP/1.1 400 X

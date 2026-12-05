@@ -209,8 +209,10 @@ fn state(kind: &str, request_id: &str, plugin_installed: bool, paired: bool, oth
 /// KEY(32 bytes 的 hex)解碼後的 SHA-256,小寫 hex —— 與 purrdr.server 的 `pairingKeyHash` 同算法。
 const KEY_HASH: &str = "4773d12e2371bb935b9a0f5439b4a1c3ad3f2414b86980f8418d1cfabdfadfef";
 
+/// 已配對的 push.status 也帶 key_hash 與「帶內容」開關(預設關,#215)。
 fn with_key_hash(mut reply: Value) -> Value {
     reply["key_hash"] = json!(KEY_HASH);
+    reply["include_preview"] = json!(false);
     reply
 }
 

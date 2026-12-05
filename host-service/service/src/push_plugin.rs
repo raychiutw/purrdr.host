@@ -32,6 +32,8 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_ENDPOINT_LENGTH: usize = 2048;
 /// 測試通知的主機名稱上限(字數)。
 const MAX_HOST_NAME_LENGTH: usize = 64;
+/// 配對檔裡「帶內容」開啟的那一行(沒有這行就是關，#215)。
+const PREVIEW_LINE: &str = "preview=1";
 /// 後台：不認得這組配對(raychiutw/purrdr.server#19)。
 const PAIRING_NOT_FOUND: u16 = 404;
 
@@ -75,6 +77,8 @@ pub(crate) struct PushState {
     pub direct_push: bool,
     /// 配對密鑰的雜湊(#214;只有 `push.status` 會查，其他回覆用不到)。絕不放密鑰或路徑。
     pub key_hash: Option<String>,
+    /// 這支裝置有沒有開「帶內容」(#215;只有 `push.status` 與 `push.update_muted` 會查)。
+    pub include_preview: Option<bool>,
 }
 
 impl PushState {
@@ -86,6 +90,7 @@ impl PushState {
             other_devices: state.other_devices,
             direct_push: Some(state.direct_push),
             key_hash: state.key_hash,
+            include_preview: state.include_preview,
         })
     }
 
@@ -194,6 +199,7 @@ impl PushPlugin {
         let mut state = self.state(device_id).await?;
         if state.paired {
             state.key_hash = self.pairing_key_hash(device_id)?;
+            state.include_preview = Some(self.pairing_includes_preview(device_id)?);
         }
         Ok(state)
     }
@@ -207,10 +213,21 @@ impl PushPlugin {
             .and_then(|credentials| key_hash(&credentials.key)))
     }
 
+    /// 這支裝置有沒有開「帶內容」(#215)。
+    fn pairing_includes_preview(&self, device_id: &str) -> Result<bool, PushFailure> {
+        let file = self.purrdr_directory()?.join(format!("push-{device_id}")).join("pairing");
+        Ok(std::fs::read_to_string(file).is_ok_and(|contents| contents.lines().any(|line| line == PREVIEW_LINE)))
+    }
+
     /// 以這把 key 寫入(或覆寫)這支裝置的配對，外掛還沒安裝就安裝;安裝失敗時還原成寫入前的樣子。
     pub async fn pair(&self, device_id: &str, pairing: &PushPairing) -> Result<PushState, PushFailure> {
         validate_device_id(device_id)?;
-        let contents = pairing_file(&pairing.endpoint, &pairing.key, pairing.muted.clone().unwrap_or_default())?;
+        let contents = pairing_file(
+            &pairing.endpoint,
+            &pairing.key,
+            pairing.muted.clone().unwrap_or_default(),
+            pairing.include_preview.unwrap_or(false),
+        )?;
         let _serial = self.serial.lock().await;
         let purrdr = self.purrdr_directory()?;
         let device_directory = purrdr.join(format!("push-{device_id}"));
@@ -252,7 +269,8 @@ impl PushPlugin {
     }
 
     /// 只改寫配對檔的靜音清單(保留 key 與 endpoint),不呼叫 herdr。
-    pub async fn update_muted(&self, device_id: &str, muted: Vec<String>) -> Result<PushState, PushFailure> {
+    /// `include_preview` 有給才改「帶內容」開關，沒給(舊 app)保留配對檔原本的設定(#215)。
+    pub async fn update_muted(&self, device_id: &str, muted: Vec<String>, include_preview: Option<bool>) -> Result<PushState, PushFailure> {
         validate_device_id(device_id)?;
         validate_muted(&muted)?;
         let _serial = self.serial.lock().await;
@@ -266,13 +284,15 @@ impl PushPlugin {
         let Some(credentials) = PairingCredentials::parse(&current) else {
             return Err(PushFailure::NotPaired);
         };
-        write_private_file(&file, &pairing_file(&credentials.endpoint, &credentials.key, muted)?)?;
+        let include_preview = include_preview.unwrap_or_else(|| current.lines().any(|line| line == PREVIEW_LINE));
+        write_private_file(&file, &pairing_file(&credentials.endpoint, &credentials.key, muted, include_preview)?)?;
         Ok(PushState {
             plugin_installed: true,
             paired: true,
             other_devices: other_pairings(&purrdr, device_id),
             direct_push: false,
             key_hash: None,
+            include_preview: Some(include_preview),
         })
     }
 
@@ -325,6 +345,7 @@ impl PushPlugin {
             paired: purrdr.join(format!("push-{device_id}")).join("pairing").is_file(),
             other_devices: other_pairings(&purrdr, device_id),
             key_hash: None,
+            include_preview: None,
         })
     }
 
@@ -442,7 +463,7 @@ fn backend_error_code(reply: &str) -> Option<String> {
 }
 
 /// 配對檔(app 的 `PushPairingFile`):一行一個 `名稱=值`,外掛的 sh 與 PowerShell 不需要 JSON 解析器。
-fn pairing_file(endpoint: &str, key: &str, mut muted: Vec<String>) -> Result<String, PushFailure> {
+fn pairing_file(endpoint: &str, key: &str, mut muted: Vec<String>, include_preview: bool) -> Result<String, PushFailure> {
     let endpoint_is_valid = endpoint.starts_with("https://")
         && endpoint.len() <= MAX_ENDPOINT_LENGTH
         && !endpoint.chars().any(|character| character.is_whitespace() || character.is_control());
@@ -459,6 +480,10 @@ fn pairing_file(endpoint: &str, key: &str, mut muted: Vec<String>) -> Result<Str
     let mut contents = format!("purrdr-push 1\nendpoint={endpoint}\nkey={key}\n");
     for session in muted {
         contents.push_str(&format!("muted={session}\n"));
+    }
+    if include_preview {
+        contents.push_str(PREVIEW_LINE);
+        contents.push('\n');
     }
     Ok(contents)
 }
