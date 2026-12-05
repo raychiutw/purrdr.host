@@ -27,6 +27,7 @@ fn options() -> ObserverOptions {
         screen_check_interval: Duration::from_millis(20),
         stuck_after: Duration::from_millis(150),
         reminder_after: Duration::from_millis(150),
+        ..ObserverOptions::default()
     }
 }
 
