@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::herdr_client::{HerdrClient, HerdrFailure, HerdrSubscription};
+use crate::shell_activity::ShellActivity;
 
 /// herdr 讀全部狀態的方法名稱(錯誤回報也用它)。
 pub(crate) const SNAPSHOT_METHOD: &str = "session.snapshot";
@@ -26,6 +27,8 @@ pub(crate) struct HerdrState {
     herdr: HerdrClient,
     /// 進行中的 snapshot 讀取;後到的請求等同一份結果。
     reading: Arc<Mutex<Option<SharedRead>>>,
+    /// 純終端機 Pane 的工作中／閒置(raychiutw/purrdr.host#203);由 Agent 觀察者定期更新，`agents.list` 讀取。
+    shell_activity: ShellActivity,
 }
 
 impl HerdrState {
@@ -33,7 +36,12 @@ impl HerdrState {
         HerdrState {
             herdr,
             reading: Arc::new(Mutex::new(None)),
+            shell_activity: ShellActivity::default(),
         }
+    }
+
+    pub(crate) fn shell_activity(&self) -> &ShellActivity {
+        &self.shell_activity
     }
 
     /// 送其他 herdr 請求(讀畫面、送 prompt)用的 client。

@@ -79,6 +79,7 @@ mod question_confirmation;
 mod question_request;
 mod request_stream;
 mod retired_journal;
+mod shell_activity;
 mod terminal_model;
 pub use push_plugin::{PluginUpdate, PluginUpdater};
 #[rustfmt::skip] // 由 codegen 產生。
