@@ -18,6 +18,7 @@ use purrdr_host_service::codex_usage::CodexCli;
 use purrdr_host_service::device_store::{DeviceStore, IssuedDevice};
 use purrdr_host_service::herdr_cli::HerdrCli;
 use purrdr_host_service::herdr_socket::{HerdrSocket, Platform};
+use purrdr_host_service::login_shell::LoginShellOptions;
 use purrdr_host_service::protocol::TEMPORARY_FILE_LOCATIONS;
 use purrdr_host_service::remote_management::ServiceManagement;
 use purrdr_host_service::transcript::TranscriptEnvironment;
@@ -737,6 +738,7 @@ pub async fn start_question_service(
         UsageClis::none(),
         approval_wait,
         confirmation_wait,
+        LoginShellOptions::default(),
     )
     .await
 }
@@ -763,6 +765,26 @@ pub async fn start_antigravity_question_service(
         UsageClis::none(),
         purrdr_host_service::agent_requests::DEFAULT_WAIT,
         confirmation_wait,
+        LoginShellOptions::default(),
+    )
+    .await
+}
+
+/// 登入 Shell 的測試(#208):指定 Shell 程式(`/bin/sh` 加乾淨環境)與時鐘，其餘同 `start_service`。
+pub async fn start_service_with_login_shell(herdr_socket: HerdrSocket, login_shell: LoginShellOptions) -> TestHostService {
+    start_service_configured(
+        herdr_socket,
+        HerdrCli::search(None),
+        Heartbeat::default(),
+        TranscriptEnvironment::default(),
+        None,
+        None,
+        None,
+        None,
+        UsageClis::none(),
+        purrdr_host_service::agent_requests::DEFAULT_WAIT,
+        purrdr_host_service::agent_requests::DEFAULT_CONFIRMATION_WAIT,
+        login_shell,
     )
     .await
 }
@@ -792,6 +814,7 @@ async fn start_service_with_options(
         usage_clis,
         purrdr_host_service::agent_requests::DEFAULT_WAIT,
         purrdr_host_service::agent_requests::DEFAULT_CONFIRMATION_WAIT,
+        LoginShellOptions::default(),
     )
     .await
 }
@@ -809,6 +832,7 @@ async fn start_service_configured(
     usage_clis: UsageClis,
     approval_wait: Duration,
     confirmation_wait: Duration,
+    login_shell: LoginShellOptions,
 ) -> TestHostService {
     let state_root = tempfile::tempdir().unwrap();
     let state_path = state_directory.unwrap_or_else(|| state_root.path().to_owned());
@@ -826,6 +850,7 @@ async fn start_service_configured(
         claude_cli: usage_clis.claude,
         approval_wait,
         question_confirmation_wait: confirmation_wait,
+        login_shell,
     })
     .await
     .expect("啟動主機服務");
