@@ -32,6 +32,8 @@ use crate::update_push::HttpPushTransport;
 pub const MAXIMUM_QUEUED_PROMPTS: usize = 20;
 /// 每則最多幾 bytes(與 Pane 終端機單則輸入相同)。
 pub const MAXIMUM_PROMPT_BYTES: usize = 64 * 1024;
+/// 查 shell Pane 前景程序的預設間隔。
+pub const SHELL_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 /// 佇列檔名(狀態資料夾裡)。
 const QUEUE_FILE: &str = "send-queue.json";
 
@@ -48,6 +50,8 @@ pub struct ObserverOptions {
     pub stuck_after: Duration,
     /// 停在「需要你」多久再提醒。
     pub reminder_after: Duration,
+    /// 多久以 herdr `pane.process_info` 查一次 shell Pane 的前景程序(raychiutw/purrdr.host#203);沒有 shell Pane 時不查。
+    pub shell_check_interval: Duration,
 }
 
 impl Default for ObserverOptions {
@@ -58,6 +62,7 @@ impl Default for ObserverOptions {
             screen_check_interval: Duration::from_secs(30),
             stuck_after: STUCK_AFTER,
             reminder_after: REMINDER_AFTER,
+            shell_check_interval: SHELL_CHECK_INTERVAL,
         }
     }
 }
@@ -267,6 +272,8 @@ pub(crate) fn spawn(
         let mut attention = AttentionDetector::new(options.stuck_after, options.reminder_after);
         let mut sending = false;
         let mut subscribed = false;
+        // 第一次檢查在一個週期之後(不在剛訂閱時就查)。
+        let mut shell_checks = shell_check_interval(options.shell_check_interval);
         let mut checks = check_interval(options.screen_check_interval);
         loop {
             tokio::select! {
@@ -283,6 +290,7 @@ pub(crate) fn spawn(
                             };
                             subscribed = true;
                             checks = check_interval(options.screen_check_interval);
+                            shell_checks = shell_check_interval(options.shell_check_interval);
                         }
                         StateEvent::Changed { pane_id, previous, status, agent } => {
                             let now = Instant::now();
@@ -315,6 +323,7 @@ pub(crate) fn spawn(
                             // 沒有人在觀察，收回 lease 讓外掛接手。
                             subscribed = false;
                             sending = false;
+                            state.shell_activity().clear();
                             if let Some(direct) = &direct {
                                 direct.release();
                             }
@@ -326,6 +335,9 @@ pub(crate) fn spawn(
                         sending = direct.refresh().await;
                     }
                     check_attention(&state, &mut attention, home.as_deref()).await;
+                }
+                _ = shell_checks.tick(), if subscribed => {
+                    check_shell_panes(&state, sending, home.as_deref()).await;
                 }
             }
         }
@@ -387,6 +399,38 @@ async fn check_attention(state: &HerdrState, attention: &mut AttentionDetector, 
     }
 }
 
+/// 第一次檢查在一個週期之後的 interval。
+fn shell_check_interval(period: Duration) -> tokio::time::Interval {
+    let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    interval
+}
+
+/// 查一輪 shell Pane 的前景程序(raychiutw/purrdr.host#203);跑了一陣子的指令回到 shell 時沿用既有的 `done` 推播。
+/// 沒有 shell Pane 時只讀 snapshot，不問 `pane.process_info`。
+async fn check_shell_panes(state: &HerdrState, sending: bool, home: Option<&Path>) {
+    let Ok(snapshot) = state.snapshot().await else {
+        return;
+    };
+    // 整輪有時間上限:herdr 卡住時不長時間擋住事件處理。
+    let Ok(finished) = tokio::time::timeout(
+        Duration::from_secs(10),
+        state.shell_activity().check(state.client(), &snapshot, Instant::now()),
+    )
+    .await
+    else {
+        return;
+    };
+    // 與 Agent 的 done 一樣:只在主機服務負責送(沒有舊版外掛搶著送)時推。
+    let Some(home) = home.filter(|_| sending) else {
+        return;
+    };
+    for command in finished {
+        let (state, home) = (state.clone(), home.to_owned());
+        tokio::spawn(async move { push(&state, &home, &command.pane_id, "done", Some(command.busy_for.as_secs())).await });
+    }
+}
+
 /// 推播一則 Agent 狀態:workspace 名稱與 session(靜音比對)取自當下的 snapshot。
 async fn push(state: &HerdrState, home: &Path, pane_id: &str, status: &'static str, work_seconds: Option<u64>) {
     let Ok(snapshot) = state.snapshot().await else {
@@ -413,10 +457,17 @@ async fn push(state: &HerdrState, home: &Path, pane_id: &str, status: &'static s
     .await;
 }
 
+/// snapshot 裡的這個 pane:先找 Agent 的條目，沒有(純終端機 Pane)就找 panes 的條目(兩者都有 workspace_id、tab_id)。
+fn pane_entry<'a>(snapshot: &'a Value, pane_id: &str) -> Option<&'a Value> {
+    ["agents", "panes"]
+        .iter()
+        .find_map(|list| snapshot[list].as_array()?.iter().find(|entry| entry["pane_id"] == pane_id))
+}
+
 /// pane 所在 workspace 的名稱(沒有名稱時用 workspace id,同主機外掛)。
 fn workspace_label(snapshot: &Value, pane_id: &str) -> Option<String> {
     let snapshot = &snapshot["snapshot"];
-    let workspace_id = snapshot["agents"].as_array()?.iter().find(|agent| agent["pane_id"] == pane_id)?["workspace_id"].as_str()?;
+    let workspace_id = pane_entry(snapshot, pane_id)?["workspace_id"].as_str()?;
     let label = snapshot["workspaces"]
         .as_array()
         .into_iter()
@@ -432,7 +483,7 @@ fn workspace_label(snapshot: &Value, pane_id: &str) -> Option<String> {
 /// 規則順序(`notify.sh`、`notify.ps1` 相同):修頭尾空白 → 最多 100 個 UTF-16 單位 → 不切開代理對 → 截斷後再修尾端空白。
 fn tab_name(snapshot: &Value, pane_id: &str) -> Option<String> {
     let snapshot = &snapshot["snapshot"];
-    let agent = snapshot["agents"].as_array()?.iter().find(|agent| agent["pane_id"] == pane_id)?;
+    let agent = pane_entry(snapshot, pane_id)?;
     let label = snapshot["tabs"]
         .as_array()
         .into_iter()

@@ -48,7 +48,8 @@ use crate::protocol::{
     QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, SubscribedEvent, Tab,
     TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
 };
-use crate::protocol::{AgentRequestOutcome, Layout, LayoutPane, LayoutRect, LayoutSplit, Pane};
+use crate::protocol::{AgentRequestOutcome, Layout, LayoutPane, LayoutRect, LayoutSplit, Pane, ShellActivity as ShellActivityState};
+use crate::shell_activity::ShellActivity;
 use crate::push_plugin::{PushFailure, PushPlugin, PushState};
 use crate::question_confirmation::Confirmation;
 use crate::remote_management::{self, ServiceManagement};
@@ -85,6 +86,7 @@ const FEATURE_UPDATE_CHANNEL: &str = "update_channel";
 const FEATURE_DENY_REASON: &str = "deny_reason";
 const FEATURE_HOST_IDENTITY: &str = "host_identity";
 const FEATURE_TERMINAL_REPLAY: &str = "terminal_replay";
+const FEATURE_SHELL_ACTIVITY: &str = "shell_activity";
 /// 裝置撤銷自己後，這條連線的正常關閉碼與原因。
 const SELF_REVOKED_CLOSE_CODE: u16 = 1000;
 const SELF_REVOKED_CLOSE_REASON: &str = "device_revoked";
@@ -2196,6 +2198,10 @@ impl SharedHandlers {
             FEATURE_DENY_REASON.to_owned(),
             FEATURE_TERMINAL_REPLAY.to_owned(),
         ];
+        // shell 活動由觀察者查(沒有觀察者就沒有結果)，沒有就不宣告。
+        if self.observer.is_some() {
+            features.push(FEATURE_SHELL_ACTIVITY.to_owned());
+        }
         // 身分金鑰存不了時不宣告功能，app 不會期待公鑰。
         let host_identity = self.host_identity.as_ref().map(|identity| identity.public(challenge.as_deref()));
         if host_identity.is_some() {
@@ -2228,7 +2234,7 @@ impl SharedHandlers {
 
     async fn agents_list(&self, request_id: String) -> ServerMessage {
         match self.agent_state.snapshot().await {
-            Ok(result) => ServerMessage::AgentsListResult(agents_list_result(request_id, result)),
+            Ok(result) => ServerMessage::AgentsListResult(agents_list_result(request_id, result, self.agent_state.shell_activity())),
             Err(failure) => herdr_error(request_id, SNAPSHOT_METHOD, failure),
         }
     }
@@ -2399,7 +2405,7 @@ fn lenient_list<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(deseri
     Ok(items.into_iter().map(|item| serde_json::from_value(item).unwrap_or_default()).collect())
 }
 
-fn agents_list_result(request_id: String, result: Value) -> AgentsListResult {
+fn agents_list_result(request_id: String, result: Value, shell_activity: &ShellActivity) -> AgentsListResult {
     let snapshot = serde_json::from_value::<SnapshotResult>(result).unwrap_or_default().snapshot;
     let workspaces = snapshot
         .workspaces
@@ -2422,6 +2428,7 @@ fn agents_list_result(request_id: String, result: Value) -> AgentsListResult {
         .panes
         .into_iter()
         .map(|pane| Pane {
+            shell_activity: shell_activity_of(&pane, shell_activity),
             pane_id: pane.pane_id,
             terminal_id: pane.terminal_id,
             workspace_id: pane.workspace_id,
@@ -2488,6 +2495,14 @@ fn agents_list_result(request_id: String, result: Value) -> AgentsListResult {
         layouts: Some(layouts),
         agents,
     }
+}
+
+/// 沒有 Agent 的 Pane 才有 shell 活動(有 Agent 的看 agent_status)。
+fn shell_activity_of(pane: &HerdrPane, activity: &ShellActivity) -> Option<ShellActivityState> {
+    if pane.agent.is_some() {
+        return None;
+    }
+    activity.working(&pane.pane_id).map(|working| if working { ShellActivityState::Working } else { ShellActivityState::Idle })
 }
 
 pub(crate) fn herdr_error(request_id: String, method: &str, failure: HerdrFailure) -> ServerMessage {
