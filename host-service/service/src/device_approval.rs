@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use tokio::sync::broadcast;
@@ -78,7 +78,7 @@ pub(crate) struct OnlineGuard {
 
 impl Drop for OnlineGuard {
     fn drop(&mut self) {
-        let mut online = self.hub.online.lock().expect("未中毒");
+        let mut online = self.hub.online.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(count) = online.get_mut(&self.device_id) {
             *count -= 1;
             if *count == 0 {
@@ -105,7 +105,12 @@ impl ApprovalHub {
     }
 
     fn register_online(&self, device_id: &str) -> OnlineGuard {
-        *self.online.lock().expect("未中毒").entry(device_id.to_owned()).or_default() += 1;
+        *self
+            .online
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(device_id.to_owned())
+            .or_default() += 1;
         OnlineGuard {
             hub: self.clone(),
             device_id: device_id.to_owned(),
@@ -113,7 +118,7 @@ impl ApprovalHub {
     }
 
     fn is_online(&self, device_id: &str) -> bool {
-        self.online.lock().expect("未中毒").contains_key(device_id)
+        self.online.lock().unwrap_or_else(PoisonError::into_inner).contains_key(device_id)
     }
 
     /// 新的待核准裝置:廣播給在線的核准裝置，沒在線訂閱的改以推播通知。推播在 blocking 執行緒送，失敗不影響配對。
@@ -137,7 +142,7 @@ impl ApprovalHub {
         if offline_push_ids.is_empty() {
             return;
         }
-        let mut transport = self.push.0.lock().expect("未中毒");
+        let mut transport = self.push.0.lock().unwrap_or_else(PoisonError::into_inner);
         for pairing in pairings(&home.join(".purrdr")) {
             if !offline_push_ids.iter().any(|id| pairing.directory_name() == format!("push-{id}")) {
                 continue;

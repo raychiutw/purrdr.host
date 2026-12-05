@@ -351,9 +351,22 @@ impl DeviceStore {
     }
 
     /// 把過期的待核准裝置標成作廢(權杖立即失效);回傳這次才作廢的。順便清掉結束超過 24 小時的拒絕／作廢紀錄。
+    ///
+    /// 沒有東西要作廢或清掉時不取排他鎖、不寫檔(定時掃描與每次輪詢都會呼叫，不能每次都重寫並 fsync 裝置檔)。
     pub fn expire_pending(&self, now: SystemTime) -> io::Result<Vec<Device>> {
+        let now_seconds = unix_seconds(now);
+        let retention = ENDED_APPROVAL_RETENTION.as_secs();
+        let has_work = self.read()?.devices.iter().any(|stored| {
+            let pending_expired = stored.approval == Approval::Pending && stored.approval_expires_at.is_some_and(|expires_at| expires_at <= now_seconds);
+            let record_stale = stored
+                .approval_ended_at
+                .is_some_and(|ended_at| ended_at.saturating_add(retention) <= now_seconds);
+            pending_expired || record_stale
+        });
+        if !has_work {
+            return Ok(Vec::new());
+        }
         self.update(|state| {
-            let now_seconds = unix_seconds(now);
             let mut expired = Vec::new();
             for stored in &mut state.devices {
                 let Some(expires_at) = stored.approval_expires_at else { continue };
@@ -365,7 +378,6 @@ impl DeviceStore {
                     expired.push(stored.device());
                 }
             }
-            let retention = ENDED_APPROVAL_RETENTION.as_secs();
             state
                 .devices
                 .retain(|stored| stored.approval_ended_at.is_none_or(|ended_at| ended_at.saturating_add(retention) > now_seconds));

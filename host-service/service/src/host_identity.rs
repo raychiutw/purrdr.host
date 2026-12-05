@@ -4,7 +4,7 @@
 //! - Noise 靜態金鑰(X25519，Curve25519):之後 Relay Mode 的 Noise NK 響應端靜態金鑰，與 Rust `snow` 相容。
 //! - 簽章金鑰(Ed25519):對 app 給的挑戰簽章，簽章綁定 Noise 公鑰，證明「這把 Noise 公鑰是這台主機自己宣告的」。
 //!
-//! 私鑰只存在這個檔案(只有本人可讀)，不進 welcome、日誌或錯誤訊息。檔案壞了不重新產生(身分會悄悄換掉)，
+//! 私鑰只存在這個檔案(只有本人可讀)，不進 welcome、紀錄或錯誤訊息。檔案壞了不重新產生(身分會悄悄換掉)，
 //! 回傳錯誤，welcome 就省略身分。
 
 use std::io;
@@ -36,7 +36,7 @@ pub(crate) struct HostIdentity {
     signing: Ed25519KeyPair,
 }
 
-// 手寫 Debug:不讓私鑰有機會進日誌。
+// 手寫 Debug:不讓私鑰有機會進 log。
 impl std::fmt::Debug for HostIdentity {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.debug_struct("HostIdentity").finish_non_exhaustive()

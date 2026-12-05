@@ -78,6 +78,7 @@ mod push_delivery;
 mod push_plugin;
 mod question_confirmation;
 mod question_request;
+pub mod rate_limit;
 mod request_stream;
 mod retired_journal;
 mod shell_activity;
@@ -376,6 +377,8 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         devices,
         approvals,
         audit: audit.clone(),
+        rejection_throttle: http::new_rejection_throttle(),
+        pair_status_limiter: http::new_pair_status_limiter(),
         log: log.clone(),
         heartbeat: config.heartbeat,
         uploads,
@@ -403,7 +406,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     let router = http::router(context.clone());
     let accept_log = log;
     let accept_loop = tokio::spawn(async move {
-        if let Err(error) = axum::serve(listener, router).await {
+        if let Err(error) = axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await {
             accept_log.record(&format!("host service stopped: {error}"));
         }
     });

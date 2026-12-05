@@ -10,7 +10,9 @@ mod support;
 
 use std::time::{Duration, SystemTime};
 
-use purrdr_host_service::device_store::{APPROVAL_LIFETIME, AnswerFailure, MAX_FAILED_APPROVAL_CODE_ATTEMPTS, Approval, ApprovalDecision, DeviceStore, TokenRejection};
+use purrdr_host_service::device_store::{
+    APPROVAL_LIFETIME, AnswerFailure, Approval, ApprovalDecision, DeviceStore, MAX_FAILED_APPROVAL_CODE_ATTEMPTS, TokenRejection,
+};
 use serde_json::{Value, json};
 use support::{FakeHerdr, TestClient, TestHostService, http_request, recorded, start_service};
 use tempfile::TempDir;
@@ -410,7 +412,10 @@ async fn approver_sees_the_request_without_the_code_and_approves_by_typing_the_c
     assert_eq!(opened["type"], "device_approval.opened");
     assert_eq!(opened["stream_id"], "approvals-1");
     assert_eq!(opened["approval"]["device_name"], "新手機");
-    assert!(opened["approval"].get("verification_code").is_none(), "核准裝置不收驗證碼:碼只在新裝置畫面上，由使用者輸入");
+    assert!(
+        opened["approval"].get("verification_code").is_none(),
+        "核准裝置不收驗證碼:碼只在新裝置畫面上，由使用者輸入"
+    );
     assert!(!opened.to_string().contains(code), "事件裡任何地方都不含驗證碼");
     assert_eq!(opened["approval"]["read_only"], false);
     let approval_id = opened["approval"]["approval_id"].as_str().unwrap().to_owned();

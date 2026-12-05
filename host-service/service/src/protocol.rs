@@ -3796,7 +3796,7 @@ pub struct PairResponse {
     pub approval: Option<PairApproval>,
 }
 
-/// 這把裝置權杖的核准狀態(0.58.0 起,#205):PairResponse.approval,也是 GET /v1/pair/status(`Authorization: Bearer <裝置權杖>`)的回應本文。待核准(pending)的權杖只能呼叫 GET /v1/pair/status，其他請求(含 WSS、POST /v1/revoke)一律被拒;主機上沒有已核准裝置時(第一台裝置)直接是 approved。pending 超過 10 分鐘自動作廢(expired);denied／expired 的權杖立即失效，之後用它查狀態仍回 denied／expired(保留 24 小時)，其他請求回 device_token_revoked。權杖不認得或已撤銷的回 401。
+/// 這把裝置權杖的核准狀態(0.58.0 起,#205):PairResponse.approval,也是 GET /v1/pair/status(`Authorization: Bearer <裝置權杖>`)的回應本文。待核准(pending)的權杖只能呼叫 GET /v1/pair/status，其他請求(含 WSS、POST /v1/revoke)一律被拒;主機上沒有已核准裝置時(第一台裝置)直接是 approved。pending 超過 10 分鐘自動作廢(expired);denied／expired 的權杖立即失效，之後用它查狀態仍回 denied／expired(保留 24 小時)，其他請求回 device_token_revoked。權杖不認得或已撤銷的回 401。這是未驗證入口，主機服務依來源位址與全域限流:超過回 429(帶 Retry-After 秒數，本文是 ErrorMessage)，app 稍後再輪詢即可。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PairApproval {
     pub status: DeviceApprovalStatus,
