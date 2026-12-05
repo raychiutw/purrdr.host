@@ -297,6 +297,20 @@ async fn herdr_failing_to_list_plugins_is_reported() {
     assert_eq!(reply["message"], "herdr server is not running");
 }
 
+/// 待核准的新裝置要通知核准裝置(raychiutw/purrdr.host#205):主機服務記下「哪支已配對裝置用哪個推播裝置 id」,
+/// 不在線時才找得到它的推播配對。
+async fn install_and_remove_record_which_push_device_belongs_to_the_installing_device() {
+    let harness = Harness::start().await;
+    let mut client = harness.client().await;
+    let host_device = harness.service.store().authenticate(&harness.service.device_token).unwrap().device_id;
+
+    client.request(install("phone-a")).await;
+    assert_eq!(harness.service.store().push_device(&host_device).unwrap().as_deref(), Some("phone-a"));
+
+    client.request(remove("phone-a")).await;
+    assert_eq!(harness.service.store().push_device(&host_device).unwrap(), None);
+}
+
 async fn removing_one_device_keeps_the_plugin_for_the_others() {
     let harness = Harness::start().await;
     let mut client = harness.client().await;
@@ -712,6 +726,9 @@ fn tests() -> Vec<TestCase> {
         }),
         ("herdr_failing_to_list_plugins_is_reported", || {
             Box::pin(herdr_failing_to_list_plugins_is_reported())
+        }),
+        ("install_and_remove_record_which_push_device_belongs_to_the_installing_device", || {
+            Box::pin(install_and_remove_record_which_push_device_belongs_to_the_installing_device())
         }),
         ("removing_one_device_keeps_the_plugin_for_the_others", || {
             Box::pin(removing_one_device_keeps_the_plugin_for_the_others())

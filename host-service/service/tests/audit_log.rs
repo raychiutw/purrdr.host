@@ -68,6 +68,8 @@ async fn audit_log_records_pairing_connection_writes_and_revocation_without_cont
         of_device(&device_id),
         [
             json!({"event": "paired", "device_id": device_id, "device_name": "Ray 的 iPhone", "read_only": false}),
+            // 沒帶 device_approval 的(舊)app 略過待核准，稽核記下這件事(#205)。
+            json!({"event": "device_approval", "device_id": device_id, "device_name": "Ray 的 iPhone", "result": "legacy_app_approved"}),
             json!({"event": "connected", "device_id": device_id}),
             json!({"event": "write", "device_id": device_id, "operation": "pane.send_keys", "pane_id": "w1:p6", "allowed": true}),
             json!({"event": "revoked", "device_id": device_id, "by": "device"}),

@@ -35,6 +35,7 @@ pub mod codex_transcript;
 pub mod codex_usage;
 mod connection;
 pub mod conversation;
+pub mod device_approval;
 pub mod device_store;
 mod direct_push;
 mod directory_list;
@@ -149,6 +150,8 @@ pub struct HostServiceConfig {
     pub question_confirmation_wait: Duration,
     /// 登入 Shell(#208);正式執行用預設值，測試換掉程式與時鐘。
     pub login_shell: login_shell::LoginShellOptions,
+    /// 待核准的新裝置通知核准裝置的推播(#205);測試換成記錄用的 transport。
+    pub approval_push: device_approval::ApprovalPush,
 }
 
 /// 預設埠(127.0.0.1 上)。
@@ -212,6 +215,7 @@ impl HostServiceConfig {
             approval_wait: agent_requests::DEFAULT_WAIT,
             question_confirmation_wait: agent_requests::DEFAULT_CONFIRMATION_WAIT,
             login_shell: login_shell::LoginShellOptions::default(),
+            approval_push: device_approval::ApprovalPush::default(),
         })
     }
 }
@@ -233,6 +237,8 @@ pub struct RunningHostService {
     lease: Option<direct_push::Lease>,
     /// 與服務共用 serial 鎖的外掛更新器(自動更新排程用)。
     plugin_updater: PluginUpdater,
+    /// 待核准裝置作廢的定時掃描。
+    approval_sweeper: tokio::task::JoinHandle<()>,
     /// 連線共用的依賴(記憶體通道接進來時用)。
     context: http::ServiceContext,
 }
@@ -264,6 +270,7 @@ impl RunningHostService {
 impl Drop for RunningHostService {
     fn drop(&mut self) {
         self.accept_loop.abort();
+        self.approval_sweeper.abort();
         if let Some(upload_cleanup) = &self.upload_cleanup {
             upload_cleanup.abort();
         }
@@ -354,6 +361,9 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         .map(std::sync::Arc::new);
     retired_journal::delete(&config.state_directory, &log);
     let audit = AuditLog::new(&config.state_directory);
+    let devices = DeviceStore::new(&config.state_directory);
+    let approvals = device_approval::ApprovalHub::new(devices.clone(), audit.clone(), config.approval_push, config.transcripts.home.clone());
+    let approval_sweeper = approvals.spawn_sweeper();
     let login_shells = login_shell::LoginShells::start(config.login_shell, audit.clone(), config.transcripts.home.clone());
     let context = http::ServiceContext {
         herdr,
@@ -363,7 +373,8 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         herdr_cli: config.herdr_cli,
         plan_usage,
         slash_transcripts: slash_list::TranscriptCache::default(),
-        devices: DeviceStore::new(&config.state_directory),
+        devices,
+        approvals,
         audit: audit.clone(),
         log: log.clone(),
         heartbeat: config.heartbeat,
@@ -404,6 +415,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         lease,
         plugin_updater,
         host_heartbeat,
+        approval_sweeper,
         context,
     })
 }

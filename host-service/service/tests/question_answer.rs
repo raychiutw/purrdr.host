@@ -297,6 +297,7 @@ async fn welcome_declares_the_question_feature_beside_agent_requests() {
             "terminal_replay",
             "login_shell",
             "paged_tool_output",
+            "device_approval",
             "host_identity"
         ])
     );
