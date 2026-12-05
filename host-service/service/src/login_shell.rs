@@ -766,6 +766,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)] // 路徑 `/usr/...` 在 Windows 不是絕對路徑，Windows 另走 cmd.exe
     #[test]
     fn unix_prefers_the_shell_variable_as_a_login_shell() {
         let exists = |path: &Path| path == Path::new("/usr/local/bin/fish");
@@ -785,6 +786,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)] // 路徑 `/usr/...` 在 Windows 不是絕對路徑，Windows 另走 cmd.exe
     #[test]
     fn linux_without_a_shell_variable_uses_the_passwd_entry_of_the_current_user() {
         let exists = |path: &Path| path == Path::new("/usr/bin/zsh");
