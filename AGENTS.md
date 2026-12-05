@@ -89,6 +89,6 @@ herdr 沒列出的 Agent 回 `unsupported`。`--outdated-only` 只在有過時�
 ## 發行
 
 - 升 `host-service/service/Cargo.toml` 的 version(`Cargo.lock` 用 `cargo update -p purrdr-host-service --offline` 同步),並在 `host-service/CHANGELOG.md` 最上面加 `## <版本>` 一段給一般使用者看的更新說明(CI 會檢查)。
-- 合併進 `master` 且改到 `host-service/`(不含 md)但**沒升版號**時,Release workflow 自動發 `<下一個正式版>-beta.N` 的 prerelease(先 draft、檔案傳完才公開、不標 Latest),只留最近 20 個;「下一個正式版」是已發行最高正式版(或 Cargo 版號,取較大者)升次版號。版號與清理邏輯在 `scripts/host-service-beta.sh`,測試 `scripts/tests/host-service-beta-test.sh`。`release/*` 發的修正版不標 Latest、不發 beta(raychiutw/purrdr.host#189,`purrdr.host#ADR-0001`)。
+- 合併進 `master` 且改到 `host-service/`(不含 md)但**沒升版號**時,Release workflow 自動發 `<下一個正式版>-beta.N` 的 prerelease(先 draft、檔案傳完才公開、不標 Latest),只留最近 20 個;「下一個正式版」是已發行最高正式版(或 Cargo 版號,取較大者)升次版號。版號與清理邏輯在 `scripts/host-service-beta.sh`,測試 `scripts/tests/host-service-beta-test.sh`。`release/*` 不發 beta;正式版(含 `release/*` 的修正版)版本高於已發行的所有正式版才標 Latest(raychiutw/purrdr.host#189,`purrdr.host#ADR-0001`)。
 - 合併進 `master` 後 Release workflow 自動建置、簽章、公證並發行，Release 頁面的「本版更新」取自那一段。
 - README 只寫用途、主要功能與安裝;其餘細節放安裝說明網頁或這份文件。

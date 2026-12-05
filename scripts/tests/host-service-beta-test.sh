@@ -38,6 +38,14 @@ expect "清單沒有正式版時以 Cargo 版號為準" "0.23.0-beta.1" "$(next 
 expect "非主機服務的 tag 忽略" "0.23.0-beta.1" "$(next 0.22.0 host-service-v0.22.0 v9.9.9 other-v1.0.0)"
 expect "Cargo 版號本身已是 prerelease 要擋" "exit 1" "$(next 0.22.0-beta.1 host-service-v0.21.0)"
 
+# highest [tag...]:已發行的最高正式版(tag 清單從 stdin;beta 與其他 tag 不算)
+highest() { printf '%s\n' "$@" | sh scripts/host-service-beta.sh highest; }
+expect "最高正式版" "0.22.0" "$(highest host-service-v0.21.0 host-service-v0.22.0)"
+expect "最高正式版用數字比較(0.10.0 > 0.9.5)" "0.10.0" "$(highest host-service-v0.9.5 host-service-v0.10.0)"
+expect "beta 不算正式版" "0.22.0" "$(highest host-service-v0.22.0 host-service-v0.23.0-beta.4)"
+expect "非主機服務的 tag 忽略" "0.22.0" "$(highest host-service-v0.22.0 v9.9.9 other-v1.0.0)"
+expect "沒有正式版時是空的" "" "$(highest host-service-v0.23.0-beta.1 v1.0.0)"
+
 # prune <保留數> [tag...]:印出要刪的
 prune() {
   keep="$1"; shift

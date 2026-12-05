@@ -12,10 +12,11 @@ fail() {
   failures=$((failures + 1))
 }
 
-# expect_decision <說明> <預期輸出> <EVENT> <REF_NAME> <DRY_RUN> <目前版本> <合併前版本>
+# expect_decision <說明> <預期輸出> <EVENT> <REF_NAME> <DRY_RUN> <目前版本> <合併前版本> [已發行的最高正式版]
+# 最高正式版不給(空)代表還沒有任何正式版。
 expect_decision() {
   description="$1"; expected="$2"
-  actual="$(EVENT="$3" REF_NAME="$4" DRY_RUN="$5" sh "$decision" "$6" "$7" 2>/dev/null)" || actual="exit $?"
+  actual="$(EVENT="$3" REF_NAME="$4" DRY_RUN="$5" HIGHEST_STABLE="${8:-}" sh "$decision" "$6" "$7" 2>/dev/null)" || actual="exit $?"
   [ "$actual" = "$expected" ] || fail "$description:預期 [$expected],實際 [$actual]"
 }
 
@@ -26,12 +27,18 @@ beta="$(out true false beta false)"
 none="$(out false false none false)"
 dry_run="$(out true true stable false)"
 
-expect_decision "master 版本號有變就發正式版並標 Latest" "$stable_latest" push master false 0.56.0 0.55.0
-expect_decision "master 版本號沒變發 beta(不標 Latest)" "$beta" push master false 0.55.0 0.55.0
-expect_decision "release/* 版本號有變發正式版但不標 Latest" "$stable_not_latest" push release/0.55 false 0.55.3 0.55.2
+expect_decision "master 版本號有變就發正式版並標 Latest" "$stable_latest" push master false 0.56.0 0.55.0 0.55.0
+expect_decision "master 版本號沒變發 beta(不標 Latest)" "$beta" push master false 0.55.0 0.55.0 0.55.0
+expect_decision "release/* 修正版是目前最高的正式版就標 Latest" "$stable_latest" push release/0.55 false 0.55.3 0.55.2 0.55.2
+expect_decision "release/* 修正版比已發行的最高正式版舊就不標 Latest" "$stable_not_latest" push release/0.55 false 0.55.3 0.55.2 0.56.0
+expect_decision "release/* 修正版與最高正式版版本相同不標 Latest(不該發生,保守)" "$stable_not_latest" push release/0.55 false 0.55.3 0.55.2 0.55.3
+expect_decision "版本比較用數字(0.10.0 > 0.9.5)" "$stable_latest" push release/0.9 false 0.10.0 0.9.5 0.9.5
+expect_decision "版本比較用數字(0.9.6 < 0.10.0)" "$stable_not_latest" push release/0.9 false 0.9.6 0.9.5 0.10.0
+expect_decision "master 版本比最高正式版舊也不標 Latest" "$stable_not_latest" push master false 0.55.0 0.54.0 0.56.0
+expect_decision "還沒有任何正式版時標 Latest" "$stable_latest" push master false 0.1.0 0.0.9
 expect_decision "release/* 版本號沒變不發行(也不發 beta)" "$none" push release/0.55 false 0.55.2 0.55.2
-expect_decision "手動從 master 發正式版並標 Latest" "$stable_latest" workflow_dispatch master false 0.55.0 0.55.0
-expect_decision "手動從 release/* 發正式版不標 Latest" "$stable_not_latest" workflow_dispatch release/0.55 false 0.55.0 0.55.0
+expect_decision "手動從 master 發正式版並標 Latest" "$stable_latest" workflow_dispatch master false 0.56.0 0.56.0 0.55.0
+expect_decision "手動從 release/* 發舊版本線的正式版不標 Latest" "$stable_not_latest" workflow_dispatch release/0.55 false 0.55.0 0.55.0 0.56.0
 expect_decision "手動從其他分支正式發行要擋" "exit 1" workflow_dispatch feature/x false 0.55.0 0.55.0
 expect_decision "名稱只是含 release 的分支要擋" "exit 1" workflow_dispatch feat/release/x false 0.55.0 0.55.0
 expect_decision "試跑可從任何分支" "$dry_run" workflow_dispatch feature/x true 0.55.0 0.55.0

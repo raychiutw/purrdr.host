@@ -3,6 +3,7 @@
 #
 #   next <Cargo 版號>   算出下一個 beta 版號 `<下一個正式版>-beta.N`。已存在的 tag 名稱(一行一個)從 stdin 讀。
 #   prune <保留數>      從 stdin 的 tag 清單挑出要刪的舊 beta(保留版號最新的 <保留數> 個)。
+#   highest             印出 stdin 的 tag 清單裡「已發行的最高正式版」的版號(沒有就印空行);給 Release 判斷要不要標 Latest。
 #
 # 「下一個正式版」:取「已發行的最高正式版」與 Cargo 版號的較大者,升**次版號**、修訂歸零
 # (正式版 0.22.0 時 beta 為 0.23.0-beta.N,與 ADR 的例子一致)。
@@ -45,6 +46,9 @@ case "$command" in
       sort -n | tail -1)"
     echo "$base-beta.$(( ${last:-0} + 1 ))"
     ;;
+  highest)
+    stable_versions | sort -t. -k1,1n -k2,2n -k3,3n | tail -1
+    ;;
   prune)
     keep="${2:?用法:prune <保留數>}"
     case "$keep" in
@@ -60,7 +64,7 @@ case "$command" in
     fi
     ;;
   *)
-    echo "用法:$0 next <Cargo 版號> | prune <保留數>" >&2
+    echo "用法:$0 next <Cargo 版號> | prune <保留數> | highest" >&2
     exit 2
     ;;
 esac
