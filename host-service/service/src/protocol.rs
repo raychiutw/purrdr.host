@@ -208,6 +208,8 @@ pub enum ClientMessage {
     HostServiceUpdate(HostServiceUpdate),
     #[serde(rename = "host_service.set_auto_update")]
     HostServiceSetAutoUpdate(HostServiceSetAutoUpdate),
+    #[serde(rename = "host_service.set_channel")]
+    HostServiceSetChannel(HostServiceSetChannel),
     #[serde(rename = "pane.read")]
     PaneRead(PaneRead),
     #[serde(rename = "sessions.list")]
@@ -229,7 +231,7 @@ pub enum ClientMessage {
 impl ClientMessage {
     /// 寫入類訊息(schema 的 `x-write`);唯讀裝置送出時被拒絕。
     pub fn is_write(&self) -> bool {
-        matches!(self, ClientMessage::PaneSendKeys(_) | ClientMessage::PaneSendText(_) | ClientMessage::AgentPrompt(_) | ClientMessage::PaneTerminalInput(_) | ClientMessage::PaneTerminalResize(_) | ClientMessage::PaneTerminalScroll(_) | ClientMessage::PushInstall(_) | ClientMessage::PushRemove(_) | ClientMessage::PushUpdateMuted(_) | ClientMessage::PushTest(_) | ClientMessage::ClaudeUsageInstall(_) | ClientMessage::ClaudeUsageRemove(_) | ClientMessage::AntigravityUsageInstall(_) | ClientMessage::AntigravityUsageRemove(_) | ClientMessage::ClaudeHooksInstall(_) | ClientMessage::ClaudeHooksRemove(_) | ClientMessage::YouShouldKnowAddKnown(_) | ClientMessage::YouShouldKnowRemoveKnown(_) | ClientMessage::YouShouldKnowKnewIt(_) | ClientMessage::YouShouldKnowDismiss(_) | ClientMessage::YouShouldKnowLearnMore(_) | ClientMessage::YouShouldKnowRestore(_) | ClientMessage::AgentIntegrationInstall(_) | ClientMessage::AgentIntegrationRestore(_) | ClientMessage::ThemeReferenceInstall(_) | ClientMessage::ThemeReferenceRemove(_) | ClientMessage::CodexLauncherInstall(_) | ClientMessage::CodexLauncherRemove(_) | ClientMessage::AuthorizedKeyRestore(_) | ClientMessage::PermissionAnswer(_) | ClientMessage::QuestionAnswer(_) | ClientMessage::WorkspaceCreate(_) | ClientMessage::WorkspaceRename(_) | ClientMessage::TabRename(_) | ClientMessage::TabCreate(_) | ClientMessage::TabClose(_) | ClientMessage::WorkspaceClose(_) | ClientMessage::WorktreeCreate(_) | ClientMessage::AgentStart(_) | ClientMessage::FileUploadStart(_) | ClientMessage::FileUploadChunk(_) | ClientMessage::FolderUploadStart(_) | ClientMessage::FolderUploadChunk(_) | ClientMessage::DevicesRevoke(_) | ClientMessage::HostServiceUpdate(_) | ClientMessage::HostServiceSetAutoUpdate(_) | ClientMessage::QueueAdd(_) | ClientMessage::QueueRemove(_) | ClientMessage::QueueReorder(_))
+        matches!(self, ClientMessage::PaneSendKeys(_) | ClientMessage::PaneSendText(_) | ClientMessage::AgentPrompt(_) | ClientMessage::PaneTerminalInput(_) | ClientMessage::PaneTerminalResize(_) | ClientMessage::PaneTerminalScroll(_) | ClientMessage::PushInstall(_) | ClientMessage::PushRemove(_) | ClientMessage::PushUpdateMuted(_) | ClientMessage::PushTest(_) | ClientMessage::ClaudeUsageInstall(_) | ClientMessage::ClaudeUsageRemove(_) | ClientMessage::AntigravityUsageInstall(_) | ClientMessage::AntigravityUsageRemove(_) | ClientMessage::ClaudeHooksInstall(_) | ClientMessage::ClaudeHooksRemove(_) | ClientMessage::YouShouldKnowAddKnown(_) | ClientMessage::YouShouldKnowRemoveKnown(_) | ClientMessage::YouShouldKnowKnewIt(_) | ClientMessage::YouShouldKnowDismiss(_) | ClientMessage::YouShouldKnowLearnMore(_) | ClientMessage::YouShouldKnowRestore(_) | ClientMessage::AgentIntegrationInstall(_) | ClientMessage::AgentIntegrationRestore(_) | ClientMessage::ThemeReferenceInstall(_) | ClientMessage::ThemeReferenceRemove(_) | ClientMessage::CodexLauncherInstall(_) | ClientMessage::CodexLauncherRemove(_) | ClientMessage::AuthorizedKeyRestore(_) | ClientMessage::PermissionAnswer(_) | ClientMessage::QuestionAnswer(_) | ClientMessage::WorkspaceCreate(_) | ClientMessage::WorkspaceRename(_) | ClientMessage::TabRename(_) | ClientMessage::TabCreate(_) | ClientMessage::TabClose(_) | ClientMessage::WorkspaceClose(_) | ClientMessage::WorktreeCreate(_) | ClientMessage::AgentStart(_) | ClientMessage::FileUploadStart(_) | ClientMessage::FileUploadChunk(_) | ClientMessage::FolderUploadStart(_) | ClientMessage::FolderUploadChunk(_) | ClientMessage::DevicesRevoke(_) | ClientMessage::HostServiceUpdate(_) | ClientMessage::HostServiceSetAutoUpdate(_) | ClientMessage::HostServiceSetChannel(_) | ClientMessage::QueueAdd(_) | ClientMessage::QueueRemove(_) | ClientMessage::QueueReorder(_))
     }
 }
 
@@ -431,6 +433,8 @@ pub enum ServerMessage {
     HostServiceUpdateResult(HostServiceUpdateResult),
     #[serde(rename = "host_service.set_auto_update.result")]
     HostServiceSetAutoUpdateResult(HostServiceSetAutoUpdateResult),
+    #[serde(rename = "host_service.set_channel.result")]
+    HostServiceSetChannelResult(HostServiceSetChannelResult),
     #[serde(rename = "error")]
     ErrorMessage(ErrorMessage),
     #[serde(rename = "pane.read.result")]
@@ -479,7 +483,7 @@ pub struct Welcome {
     /// 主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_id: Option<String>,
-    /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。舊版主機沒有這個欄位，等於沒有任何功能。
+    /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。舊版主機沒有這個欄位，等於沒有任何功能。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub features: Option<Vec<String>>,
 }
@@ -3385,6 +3389,9 @@ pub struct HostServiceStatusResult {
     pub update_available: bool,
     /// 安裝紀錄的自動更新開關。
     pub auto_update: bool,
+    /// 0.23.0 起(welcome.features 有 update_channel):這台主機的更新頻道(安裝紀錄的設定，預設 stable);latest_version 與 update_available 依這個頻道算。舊版主機服務沒有這欄，等於 stable。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<HostServiceChannel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_update: Option<HostServiceUpdateRecord>,
     /// 上次更新後起不來、已換回舊版的版本;背景自動更新不再重試它，host_service.update 仍會再試。更新成功後清掉。
@@ -3448,6 +3455,32 @@ pub struct HostServiceSetAutoUpdate {
 pub struct HostServiceSetAutoUpdateResult {
     pub request_id: String,
     pub auto_update: bool,
+}
+
+/// 主機服務的更新頻道(raychiutw/purrdr.host ADR-0001):stable 只收正式版;beta 也收 beta 版與比它新的正式版。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HostServiceChannel {
+    #[serde(rename = "stable")]
+    Stable,
+    #[serde(rename = "beta")]
+    Beta,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// 切換這台主機的更新頻道(0.23.0 起,raychiutw/purrdr.host#190,welcome.features 有 update_channel;同主機上的 update --channel,寫安裝紀錄的 channel,沿用同一套驗證)。只改設定:不下載、不重啟、不降版 —— 切回 stable 時主機留在目前的 beta 版，等正式版追上才會再更新(強制降版只能在主機上以 update --channel stable --allow-downgrade 手動做)。app 應在使用者確認後才送。不認得的 channel 值回 invalid_message;不是安裝好的那份回 host_service_not_installed。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostServiceSetChannel {
+    pub request_id: String,
+    pub channel: HostServiceChannel,
+}
+
+/// 已改好，帶改完後的頻道。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostServiceSetChannelResult {
+    pub request_id: String,
+    pub channel: HostServiceChannel,
 }
 
 /// POST /v1/pair 的本文：以配對碼換裝置權杖。QR code 的內容是 purrdr://pair?address=<HTTPS 位址>&code=<配對碼>。

@@ -291,7 +291,8 @@ async fn welcome_declares_the_question_feature_beside_agent_requests() {
             "pane_presence",
             "slash_list_context",
             "authorized_key_restore",
-            "device_revoke_self"
+            "device_revoke_self",
+            "update_channel"
         ])
     );
 }
