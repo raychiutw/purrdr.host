@@ -60,6 +60,8 @@ pub enum ClientMessage {
     ConversationSubagent(ConversationSubagent),
     #[serde(rename = "conversation.away")]
     ConversationAway(ConversationAway),
+    #[serde(rename = "conversation.tool_output")]
+    ConversationToolOutput(ConversationToolOutput),
     #[serde(rename = "pane.send_text")]
     PaneSendText(PaneSendText),
     #[serde(rename = "agent.prompt")]
@@ -295,6 +297,8 @@ pub enum ServerMessage {
     ConversationSubagentResult(ConversationSubagentResult),
     #[serde(rename = "conversation.away.result")]
     ConversationAwayResult(ConversationAwayResult),
+    #[serde(rename = "conversation.tool_output.result")]
+    ConversationToolOutputResult(ConversationToolOutputResult),
     #[serde(rename = "pane.send_text.result")]
     PaneSendTextResult(PaneSendTextResult),
     #[serde(rename = "agent.prompt.result")]
@@ -532,7 +536,7 @@ pub struct Welcome {
     /// 主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_id: Option<String>,
-    /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。host_identity(0.58.0 起,raychiutw/purrdr.host#204:welcome.host_identity 帶主機身分公鑰,hello 的選填 challenge 換簽章)。login_shell(0.58.0 起,raychiutw/purrdr.host#208、ADR-0010:shell.open／attach／detach／input／resize／close／list,主機服務以 PTY 持有主機使用者的登入 Shell，app 只送按鍵 bytes，不能指定要執行的程式)。shell_activity(0.58.0 起,raychiutw/purrdr.host#203:agents.list 的 panes[].shell_activity 帶純終端機 Pane 的工作中／閒置,指令在前景跑完時沿用既有的完成推播)。舊版主機沒有這個欄位，等於沒有任何功能。
+    /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。host_identity(0.58.0 起,raychiutw/purrdr.host#204:welcome.host_identity 帶主機身分公鑰,hello 的選填 challenge 換簽章)。paged_tool_output(0.58.0 起,raychiutw/purrdr.host#200:截斷的工具結果帶 truncated 與 source,conversation.tool_output 以 source 分頁讀全文,單頁上限 1 MiB、照樣遮蔽機密)。login_shell(0.58.0 起,raychiutw/purrdr.host#208、ADR-0010:shell.open／attach／detach／input／resize／close／list,主機服務以 PTY 持有主機使用者的登入 Shell，app 只送按鍵 bytes，不能指定要執行的程式)。shell_activity(0.58.0 起,raychiutw/purrdr.host#203:agents.list 的 panes[].shell_activity 帶純終端機 Pane 的工作中／閒置,指令在前景跑完時沿用既有的完成推播)。舊版主機沒有這個欄位，等於沒有任何功能。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub features: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1403,7 +1407,7 @@ pub struct ConversationOpenResult {
     pub ended: Option<TranscriptStreamEnd>,
 }
 
-/// 一批已解析的訊息與當下的狀態。reset 為 true 時 messages 取代裝置手上這段對話的全部內容(快照;Claude 的快照只含目前分支,rewind 留在檔案裡的舊分支不送);為 false 時依 id 加入或取代(增量,同 id 的訊息以這一版為準)。messages 每項是訊息的 JSON 文字,格式同 protocol/claude-transcript-cases.json 的 messageFormat(工具輸出只留摘錄、已知機密樣式換成 [REDACTED])。metadata、progress 只在有值時出現;增量只在內容變了才帶(整份最新值),沒有就是沒變。Agent 沒有的欄位就缺席,不猜值。
+/// 一批已解析的訊息與當下的狀態。reset 為 true 時 messages 取代裝置手上這段對話的全部內容(快照;Claude 的快照只含目前分支,rewind 留在檔案裡的舊分支不送);為 false 時依 id 加入或取代(增量,同 id 的訊息以這一版為準)。messages 每項是訊息的 JSON 文字,格式同 protocol/claude-transcript-cases.json 的 messageFormat(工具輸出只留摘錄、已知機密樣式換成 [REDACTED];被截斷的 toolResult 片段多帶 truncated: true 與 source,用 conversation.tool_output 分頁讀全文,0.58.0 起)。metadata、progress 只在有值時出現;增量只在內容變了才帶(整份最新值),沒有就是沒變。Agent 沒有的欄位就缺席,不猜值。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConversationPage {
     pub reset: bool,
@@ -1570,6 +1574,36 @@ pub struct ConversationAwayResult {
     pub request_id: String,
     pub turns: i64,
     pub work_minutes: i64,
+}
+
+/// 分頁讀工具結果的全文(0.58.0 起,raychiutw/purrdr.host#200;welcome.features 有 paged_tool_output 才能用)。訊息裡被截斷的工具結果(toolResult 片段帶 truncated: true)同時帶 source(不透明的來源位置,app 不解析、不修改,原樣帶回);主機服務用它回到對話紀錄找回原文。path 是產生這則訊息的對話紀錄,必須是這條連線可讀的(同 conversation.open;conversation.subagent 回的訊息來自父紀錄,path 仍是那份父紀錄);不是回 transcript_not_allowed。source 只能指向 path 那個檔案裡的一行,不符(被竄改、不屬於這個 path、那一行已被改寫或不是工具結果)回 invalid_message,不會讀到別處的內容。全文先遮蔽機密(同 messages 的 [REDACTED] 規則)再依 UTF-8 bytes 分頁,所以機密被頁界切開也不會留下片段;offset 與 total_bytes 都是遮蔽後全文的 bytes,offset 必須是上一頁的 next_offset(或 0),落在字元中間或超過全文回 invalid_message。每頁最多 1 MiB(max_bytes 超過時夾到 1 MiB,小於 4 時夾到 4),頁界不切在字元中間。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversationToolOutput {
+    pub request_id: String,
+    pub path: String,
+    /// 訊息裡 toolResult 片段的 source,原樣帶回。
+    pub source: String,
+    /// 從遮蔽後全文的第幾個 byte 開始讀;沒給是 0。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<i64>,
+    /// 這一頁最多回幾 bytes;沒給或超過 1 MiB(1048576)時是 1 MiB。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<i64>,
+}
+
+/// 一頁工具結果全文(已遮蔽機密)。next_offset 沒有表示讀完了;app 把它當下一次的 offset 接著讀。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversationToolOutputResult {
+    pub request_id: String,
+    /// 這一頁的文字(UTF-8 不超過 1 MiB)。
+    pub text: String,
+    /// 這一頁從遮蔽後全文的第幾個 byte 開始(同請求的 offset)。
+    pub offset: i64,
+    /// 下一頁的起點;沒有表示已讀完。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<i64>,
+    /// 遮蔽後全文的 bytes。
+    pub total_bytes: i64,
 }
 
 /// 對 Pane 送出文字(herdr pane.send_text),不補 Enter。

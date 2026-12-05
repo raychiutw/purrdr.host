@@ -12,13 +12,14 @@ use crate::follow::{self, Check};
 use crate::http::blocking;
 use crate::protocol::{
     ConversationAway, ConversationAwayResult, ConversationClose, ConversationCloseResult, ConversationOlder, ConversationOlderResult, ConversationOpen,
-    ConversationOpenResult, ConversationPreviews, ConversationPreviewsResult, ConversationSubagent, ConversationSubagentResult, ErrorCode, ServerMessage,
-    TranscriptContext, TranscriptDelegation, TranscriptDelegationResult, TranscriptFollow, TranscriptFollowResult, TranscriptLocateResult, TranscriptPreview,
-    TranscriptPreviewEntry, TranscriptPreviews, TranscriptPreviewsResult, TranscriptRecord, TranscriptStreamEnd, TranscriptSubagent, TranscriptSubagentResult,
-    TranscriptUnfollow, TranscriptUnfollowResult, TranscriptUpdate, TranscriptWindow, TranscriptWindowResult, TranscriptWorkflow, TranscriptWorkflowResult,
-    TranscriptWorkflowRun, TranscriptWorkflowRunResult,
+    ConversationOpenResult, ConversationPreviews, ConversationPreviewsResult, ConversationSubagent, ConversationSubagentResult, ConversationToolOutput,
+    ConversationToolOutputResult, ErrorCode, ServerMessage, TranscriptContext, TranscriptDelegation, TranscriptDelegationResult, TranscriptFollow,
+    TranscriptFollowResult, TranscriptLocateResult, TranscriptPreview, TranscriptPreviewEntry, TranscriptPreviews, TranscriptPreviewsResult, TranscriptRecord,
+    TranscriptStreamEnd, TranscriptSubagent, TranscriptSubagentResult, TranscriptUnfollow, TranscriptUnfollowResult, TranscriptUpdate, TranscriptWindow,
+    TranscriptWindowResult, TranscriptWorkflow, TranscriptWorkflowResult, TranscriptWorkflowRun, TranscriptWorkflowRunResult,
 };
 use crate::subscription_queue::SubscriptionQueues;
+use crate::tool_output::{self, Failure};
 use crate::transcript::{self, AgentSessionInfo, LongLineScan, Record, Tail, TranscriptEnvironment, TranscriptFailure};
 use crate::transcript_context::ContextDialect;
 use crate::transcript_reads;
@@ -618,6 +619,37 @@ impl TranscriptSession {
                 work_minutes,
             }),
             Err(failure) => failure_message(request.request_id, failure),
+        }
+    }
+}
+
+impl TranscriptSession {
+    /// 分頁讀被截斷的工具結果全文(#200)。`path` 必須是這條連線可讀的對話紀錄;來源位置只能指向那個檔案裡的一行。
+    pub async fn conversation_tool_output(&self, request: ConversationToolOutput) -> ServerMessage {
+        let agent = match self.conversation_target(&request.request_id, &request.path) {
+            Ok(agent) => agent,
+            Err(message) => return *message,
+        };
+        let Ok(offset) = u64::try_from(request.offset.unwrap_or(0)) else {
+            return invalid(request.request_id, "offset must not be negative");
+        };
+        let max_bytes = match request.max_bytes.map(u64::try_from) {
+            None => tool_output::MAX_PAGE_BYTES,
+            Some(Ok(max_bytes)) if max_bytes > 0 => max_bytes,
+            Some(_) => return invalid(request.request_id, "max_bytes must be positive"),
+        };
+        let path = PathBuf::from(&request.path);
+        let source = request.source;
+        match blocking(move || tool_output::read_page(&path, agent, &source, offset, max_bytes)).await {
+            Ok(page) => ServerMessage::ConversationToolOutputResult(ConversationToolOutputResult {
+                request_id: request.request_id,
+                text: page.text,
+                offset: page.offset as i64,
+                next_offset: page.next_offset.map(|next| next as i64),
+                total_bytes: page.total_bytes as i64,
+            }),
+            Err(Failure::Transcript(failure)) => failure_message(request.request_id, failure),
+            Err(Failure::Invalid(message)) => invalid(request.request_id, message),
         }
     }
 }

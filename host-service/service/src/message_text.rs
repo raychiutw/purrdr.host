@@ -35,21 +35,37 @@ const PRIVATE_KEY_BEGIN: &str = "-----BEGIN ";
 const PRIVATE_KEY_END: &str = "-----END ";
 const PEM_DASHES: &str = "-----";
 
-/// 訊息送給 app 的 JSON 文字。
-pub(crate) fn message_text(message: &TranscriptMessage) -> String {
+/// 訊息送給 app 的 JSON 文字。`first_result_ordinal` 是這則訊息第一個工具結果在它那一行裡的序號,`source_of` 依序號給來源位置
+/// (截斷的工具結果才會帶 `truncated` 與 `source`,raychiutw/purrdr.host#200)。
+pub(crate) fn message_text(message: &TranscriptMessage, first_result_ordinal: usize, source_of: &dyn Fn(usize) -> Option<String>) -> String {
     let mut value = serde_json::to_value(message).expect("訊息可序列化");
     if let Some(parts) = value.get_mut("parts").and_then(Value::as_array_mut) {
-        parts.iter_mut().for_each(trim_tool_output);
+        let mut ordinal = first_result_ordinal;
+        for part in parts.iter_mut() {
+            if part["type"] == "toolResult" {
+                trim_tool_result(part, source_of(ordinal));
+                ordinal += 1;
+            } else {
+                trim_tool_output(part);
+            }
+        }
     }
     redact_strings(&mut value);
     serde_json::to_string(&value).expect("訊息可序列化")
 }
 
+/// 工具結果:先遮蔽全文再截摘錄(機密不會被摘錄的切點切成沒遮到的前綴);被截斷時帶 `truncated` 與來源位置。
+fn trim_tool_result(part: &mut Value, source: Option<String>) {
+    if trim_field(part, "text") {
+        part["truncated"] = Value::Bool(true);
+        if let Some(source) = source {
+            part["source"] = Value::String(source);
+        }
+    }
+}
+
 fn trim_tool_output(part: &mut Value) {
     match part["type"].as_str() {
-        Some("toolResult") => {
-            trim_field(part, "text");
-        }
         Some("shellOutput") => {
             let stdout_trimmed = trim_field(part, "stdout");
             let stderr_trimmed = trim_field(part, "stderr");
@@ -68,15 +84,22 @@ fn trim_tool_output(part: &mut Value) {
     }
 }
 
-/// 超過上限時截斷，回傳有沒有截。
+/// 先遮蔽、再在超過上限時截斷,回傳有沒有截。
 fn trim_field(object: &mut Value, key: &str) -> bool {
     let Some(Value::String(text)) = object.get_mut(key) else {
         return false;
     };
-    let trimmed = crate::transcript_json::truncated(text, TOOL_OUTPUT_LIMIT);
-    let changed = trimmed != *text;
+    let masked = redacted(text);
+    let source = masked.as_deref().unwrap_or(text);
+    let trimmed = crate::transcript_json::truncated(source, TOOL_OUTPUT_LIMIT);
+    let changed = trimmed != source;
     *text = trimmed;
     changed
+}
+
+/// 遮蔽機密樣式後的全文(沒有機密時原樣)。
+pub(crate) fn redact(text: &str) -> String {
+    redacted(text).unwrap_or_else(|| text.to_owned())
 }
 
 fn redact_strings(value: &mut Value) {

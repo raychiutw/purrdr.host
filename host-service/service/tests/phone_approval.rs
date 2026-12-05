@@ -239,6 +239,7 @@ async fn welcome_declares_the_agent_requests_feature() {
             "deny_reason",
             "terminal_replay",
             "login_shell",
+            "paged_tool_output",
             "host_identity"
         ])
     );

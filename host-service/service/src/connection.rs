@@ -90,6 +90,7 @@ const FEATURE_HOST_IDENTITY: &str = "host_identity";
 const FEATURE_TERMINAL_REPLAY: &str = "terminal_replay";
 const FEATURE_SHELL_ACTIVITY: &str = "shell_activity";
 const FEATURE_LOGIN_SHELL: &str = "login_shell";
+const FEATURE_PAGED_TOOL_OUTPUT: &str = "paged_tool_output";
 /// 裝置撤銷自己後，這條連線的正常關閉碼與原因。
 const SELF_REVOKED_CLOSE_CODE: u16 = 1000;
 const SELF_REVOKED_CLOSE_REASON: &str = "device_revoked";
@@ -639,6 +640,7 @@ fn is_ordered(message: &ClientMessage) -> bool {
             | ClientMessage::ConversationPreviews(_)
             | ClientMessage::ConversationSubagent(_)
             | ClientMessage::ConversationAway(_)
+            | ClientMessage::ConversationToolOutput(_)
             | ClientMessage::EventsSubscribe(_)
             | ClientMessage::EventsUnsubscribe(_)
             | ClientMessage::AgentRequestsSubscribe(_)
@@ -724,6 +726,7 @@ fn requires_handshake(message: &ClientMessage) -> bool {
             | ClientMessage::ConversationPreviews(_)
             | ClientMessage::ConversationSubagent(_)
             | ClientMessage::ConversationAway(_)
+            | ClientMessage::ConversationToolOutput(_)
             | ClientMessage::EventsUnsubscribe(_)
             | ClientMessage::PaneTerminalInput(_)
             | ClientMessage::PaneTerminalResize(_)
@@ -1074,6 +1077,7 @@ impl SharedHandlers {
             | ClientMessage::ConversationPreviews(_)
             | ClientMessage::ConversationSubagent(_)
             | ClientMessage::ConversationAway(_)
+            | ClientMessage::ConversationToolOutput(_)
             | ClientMessage::EventsSubscribe(_)
             | ClientMessage::EventsUnsubscribe(_)
             | ClientMessage::AgentRequestsSubscribe(_)
@@ -1133,6 +1137,7 @@ impl ClientConnection {
             ClientMessage::ConversationPreviews(request) => self.transcripts.conversation_previews(request).await,
             ClientMessage::ConversationSubagent(request) => self.transcripts.conversation_subagent(request).await,
             ClientMessage::ConversationAway(request) => self.transcripts.conversation_away(request).await,
+            ClientMessage::ConversationToolOutput(request) => self.transcripts.conversation_tool_output(request).await,
             ClientMessage::EventsSubscribe(request) => self.events_subscribe(request).await,
             ClientMessage::EventsUnsubscribe(request) => {
                 if let Some(forwarding) = self.subscriptions.remove(&request.stream_id) {
@@ -2428,6 +2433,7 @@ impl SharedHandlers {
             FEATURE_DENY_REASON.to_owned(),
             FEATURE_TERMINAL_REPLAY.to_owned(),
             FEATURE_LOGIN_SHELL.to_owned(),
+            FEATURE_PAGED_TOOL_OUTPUT.to_owned(),
         ];
         // shell 活動由觀察者查(沒有觀察者就沒有結果)，沒有就不宣告。
         if self.observer.is_some() {

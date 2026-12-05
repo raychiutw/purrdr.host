@@ -5,8 +5,8 @@
 
 use serde_json::{Map, Value};
 
-use crate::claude_transcript::{Role, TOOL_RESULT_LIMIT, TranscriptMessage, TranscriptPart, file_path, input_preview, is_blank, unrecognized};
-use crate::transcript_json::{date_from_unix_milliseconds, object_array, stable_id, string, truncated};
+use crate::claude_transcript::{Role, TranscriptMessage, TranscriptPart, file_path, input_preview, is_blank, tool_result_excerpt, unrecognized};
+use crate::transcript_json::{date_from_unix_milliseconds, object_array, stable_id, string};
 
 /// 解析一行。看不懂的行回空陣列。
 pub fn messages(line: &str) -> Vec<TranscriptMessage> {
@@ -98,7 +98,7 @@ pub fn messages(line: &str) -> Vec<TranscriptMessage> {
             }
             let result = TranscriptPart::ToolResult {
                 call_id: string(update, "toolCallId").map(str::to_owned),
-                text: truncated(&result_text(update.get("content")), TOOL_RESULT_LIMIT),
+                text: tool_result_excerpt(&result_text(update.get("content"))),
                 is_error: status == Some("failed"),
             };
             // 結果裡認不得的項目保留原文，接在結果後。
