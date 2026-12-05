@@ -1407,7 +1407,7 @@ pub struct ConversationOpenResult {
     pub ended: Option<TranscriptStreamEnd>,
 }
 
-/// 一批已解析的訊息與當下的狀態。reset 為 true 時 messages 取代裝置手上這段對話的全部內容(快照;Claude 的快照只含目前分支,rewind 留在檔案裡的舊分支不送);為 false 時依 id 加入或取代(增量,同 id 的訊息以這一版為準)。messages 每項是訊息的 JSON 文字,格式同 protocol/claude-transcript-cases.json 的 messageFormat(工具輸出只留摘錄、已知機密樣式換成 [REDACTED])。metadata、progress 只在有值時出現;增量只在內容變了才帶(整份最新值),沒有就是沒變。Agent 沒有的欄位就缺席,不猜值。
+/// 一批已解析的訊息與當下的狀態。reset 為 true 時 messages 取代裝置手上這段對話的全部內容(快照;Claude 的快照只含目前分支,rewind 留在檔案裡的舊分支不送);為 false 時依 id 加入或取代(增量,同 id 的訊息以這一版為準)。messages 每項是訊息的 JSON 文字,格式同 protocol/claude-transcript-cases.json 的 messageFormat(工具輸出只留摘錄、已知機密樣式換成 [REDACTED];被截斷的 toolResult 片段多帶 truncated: true 與 source,用 conversation.tool_output 分頁讀全文,0.58.0 起)。metadata、progress 只在有值時出現;增量只在內容變了才帶(整份最新值),沒有就是沒變。Agent 沒有的欄位就缺席,不猜值。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConversationPage {
     pub reset: bool,
