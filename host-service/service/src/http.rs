@@ -14,7 +14,7 @@ use axum::{Json, Router};
 use crate::Heartbeat;
 use crate::audit_log::{AuditEvent, AuditLog};
 use crate::connection;
-use crate::device_store::{Device, DeviceStore, PairingFailure, RevokeFailure, TokenRejection};
+use crate::device_store::{Approval, Device, DeviceStore, PairingFailure, RevokeFailure, TokenRejection};
 use crate::herdr_cli::HerdrCli;
 use crate::herdr_client::HerdrClient;
 use crate::protocol::{ErrorCode, PairRequest, PairResponse};
@@ -28,6 +28,9 @@ pub const PAIR_PATH: &str = "/v1/pair";
 
 /// 裝置撤銷自己的權杖(POST,`Authorization: Bearer`)。
 pub const REVOKE_PATH: &str = "/v1/revoke";
+
+/// 裝置查詢自己權杖的核准狀態(GET,`Authorization: Bearer`);待核准的權杖唯一能用的入口(#205)。
+pub const PAIR_STATUS_PATH: &str = "/v1/pair/status";
 
 const MAX_DEVICE_NAME_LENGTH: usize = 64;
 
@@ -43,6 +46,8 @@ pub(crate) struct ServiceContext {
     /// slash.list 的 session 層對話紀錄解析快取(全主機共用)。
     pub slash_transcripts: crate::slash_list::TranscriptCache,
     pub devices: DeviceStore,
+    /// 新裝置待核准的通知與回答(#205)。
+    pub approvals: crate::device_approval::ApprovalHub,
     pub audit: AuditLog,
     /// 主機服務自己的 log(`logs/host-service.log`)。
     pub log: crate::service_log::ServiceLog,
@@ -101,6 +106,10 @@ impl ServiceContext {
                 self.audit_rejection(ErrorCode::DeviceTokenRevoked, Some(device.device_id));
                 Err(ErrorCode::DeviceTokenRevoked)
             }
+            Err(TokenRejection::PendingApproval(device)) => {
+                self.audit_rejection(ErrorCode::DevicePendingApproval, Some(device.device_id));
+                Err(ErrorCode::DevicePendingApproval)
+            }
             Err(TokenRejection::Storage(error)) => {
                 self.log.record(&format!("cannot read device store: {error}"));
                 Err(ErrorCode::InternalError)
@@ -111,6 +120,7 @@ impl ServiceContext {
     fn audit_rejection(&self, code: ErrorCode, device_id: Option<String>) {
         let reason = match code {
             ErrorCode::DeviceTokenRevoked => "device_token_revoked",
+            ErrorCode::DevicePendingApproval => "device_pending_approval",
             _ => "device_token_invalid",
         };
         self.audit.record(AuditEvent::ConnectionRejected { reason, device_id }, SystemTime::now());
@@ -133,6 +143,7 @@ pub(crate) fn router(context: ServiceContext) -> Router {
     Router::new()
         .route(WEBSOCKET_PATH, get(websocket))
         .route(PAIR_PATH, post(pair))
+        .route(PAIR_STATUS_PATH, get(pair_status))
         .route(REVOKE_PATH, post(revoke_self))
         .route(crate::hook_events::HOOK_PATH, post(crate::hook_events::hook))
         .route(crate::hook_events::PERMISSION_PATH, post(crate::hook_events::permission))
@@ -146,7 +157,16 @@ async fn pair(State(context): State<ServiceContext>, body: Bytes) -> Response {
     };
     let device_name = sanitized_device_name(&request.device_name);
     let devices = context.devices.clone();
-    let redeemed = blocking(move || devices.redeem_pairing_code(&request.pairing_code, &device_name, SystemTime::now())).await;
+    // 認得待核准流程的 app 才帶 device_approval(#205);沒帶(0.56.x 以前的 app)走原本的流程:權杖立刻可用。
+    let with_approval = request.device_approval == Some(true);
+    let redeemed = blocking(move || {
+        if with_approval {
+            devices.redeem_pairing_code_for_approval(&request.pairing_code, &device_name, SystemTime::now())
+        } else {
+            devices.redeem_pairing_code(&request.pairing_code, &device_name, SystemTime::now())
+        }
+    })
+    .await;
     match redeemed {
         Ok(issued) => {
             context.audit.record(
@@ -157,10 +177,28 @@ async fn pair(State(context): State<ServiceContext>, body: Bytes) -> Response {
                 },
                 SystemTime::now(),
             );
+            let result = match (with_approval, issued.device.approval) {
+                (false, _) => "legacy_app_approved",
+                (true, Approval::Pending) => "pending",
+                (true, _) => "auto_approved_first_device",
+            };
+            context.audit.record(
+                AuditEvent::DeviceApproval {
+                    device_id: issued.device.device_id.clone(),
+                    device_name: issued.device.name.clone(),
+                    result,
+                    by_device_id: None,
+                },
+                SystemTime::now(),
+            );
+            if issued.device.approval == Approval::Pending {
+                context.approvals.opened(&issued.device).await;
+            }
             Json(PairResponse {
-                device_id: issued.device.device_id,
+                device_id: issued.device.device_id.clone(),
                 device_token: issued.device_token,
                 read_only: issued.device.read_only,
+                approval: with_approval.then(|| crate::device_approval::pair_approval(&issued.device)),
             })
             .into_response()
         }
@@ -193,6 +231,33 @@ async fn pair(State(context): State<ServiceContext>, body: Bytes) -> Response {
     }
 }
 
+/// 裝置查詢自己權杖的核准狀態:待核准、被拒絕、作廢的權杖都只能做這件事(#205)。撤銷的、不認得的回 401。
+async fn pair_status(State(context): State<ServiceContext>, headers: HeaderMap) -> Response {
+    let Some(device_token) = bearer_token(&headers) else {
+        context.audit_rejection(ErrorCode::DeviceTokenInvalid, None);
+        return token_error_response(ErrorCode::DeviceTokenInvalid);
+    };
+    let now = SystemTime::now();
+    // 先把過期的標成作廢(通知核准裝置、記稽核),再查。
+    context.approvals.sweep(now).await;
+    let devices = context.devices.clone();
+    match blocking(move || devices.approval_status(&device_token, now)).await {
+        Ok(device) => Json(crate::device_approval::pair_approval(&device)).into_response(),
+        Err(TokenRejection::Invalid) | Err(TokenRejection::PendingApproval(_)) => {
+            context.audit_rejection(ErrorCode::DeviceTokenInvalid, None);
+            token_error_response(ErrorCode::DeviceTokenInvalid)
+        }
+        Err(TokenRejection::Revoked(device)) => {
+            context.audit_rejection(ErrorCode::DeviceTokenRevoked, Some(device.device_id));
+            token_error_response(ErrorCode::DeviceTokenRevoked)
+        }
+        Err(TokenRejection::Storage(error)) => {
+            context.log.record(&format!("cannot read device store: {error}"));
+            token_error_response(ErrorCode::InternalError)
+        }
+    }
+}
+
 /// app 刪除主機時撤銷自己的權杖(唯讀裝置也可以)。
 async fn revoke_self(State(context): State<ServiceContext>, headers: HeaderMap) -> Response {
     let device = match context.authenticate(bearer_token(&headers).as_deref()).await {
@@ -210,6 +275,7 @@ fn token_error_response(code: ErrorCode) -> Response {
     match code {
         ErrorCode::DeviceTokenRevoked => error_response(StatusCode::UNAUTHORIZED, code, "device token was revoked"),
         ErrorCode::DeviceTokenInvalid => error_response(StatusCode::UNAUTHORIZED, code, "missing or unknown device token"),
+        ErrorCode::DevicePendingApproval => error_response(StatusCode::UNAUTHORIZED, code, "device token is waiting for approval"),
         _ => error_response(StatusCode::INTERNAL_SERVER_ERROR, code, "host service cannot read its device store"),
     }
 }

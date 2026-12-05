@@ -17,6 +17,7 @@ use futures_util::{SinkExt, StreamExt};
 use purrdr_host_service::agent_observer::ObserverOptions;
 use purrdr_host_service::claude_cli::ClaudeCli;
 use purrdr_host_service::codex_usage::CodexCli;
+use purrdr_host_service::device_approval::ApprovalPush;
 use purrdr_host_service::device_store::{DeviceStore, IssuedDevice};
 use purrdr_host_service::herdr_cli::HerdrCli;
 use purrdr_host_service::herdr_socket::{HerdrSocket, Platform};
@@ -741,6 +742,7 @@ pub async fn start_question_service(
         approval_wait,
         confirmation_wait,
         LoginShellOptions::default(),
+        ApprovalPush::default(),
     )
     .await
 }
@@ -768,6 +770,7 @@ pub async fn start_antigravity_question_service(
         purrdr_host_service::agent_requests::DEFAULT_WAIT,
         confirmation_wait,
         LoginShellOptions::default(),
+        ApprovalPush::default(),
     )
     .await
 }
@@ -787,6 +790,30 @@ pub async fn start_service_with_login_shell(herdr_socket: HerdrSocket, login_she
         purrdr_host_service::agent_requests::DEFAULT_WAIT,
         purrdr_host_service::agent_requests::DEFAULT_CONFIRMATION_WAIT,
         login_shell,
+        ApprovalPush::default(),
+    )
+    .await
+}
+
+/// 待核准通知的推播測試:家目錄(`~/.purrdr/push-*`)是暫存資料夾，推播送進記錄用的 transport。
+pub async fn start_service_with_approval_push(herdr_socket: HerdrSocket, home: PathBuf, push: ApprovalPush) -> TestHostService {
+    start_service_configured(
+        herdr_socket,
+        HerdrCli::search(None),
+        Heartbeat::default(),
+        TranscriptEnvironment {
+            home: Some(home),
+            ..TranscriptEnvironment::default()
+        },
+        None,
+        None,
+        None,
+        None,
+        UsageClis::none(),
+        purrdr_host_service::agent_requests::DEFAULT_WAIT,
+        purrdr_host_service::agent_requests::DEFAULT_CONFIRMATION_WAIT,
+        LoginShellOptions::default(),
+        push,
     )
     .await
 }
@@ -817,6 +844,7 @@ async fn start_service_with_options(
         purrdr_host_service::agent_requests::DEFAULT_WAIT,
         purrdr_host_service::agent_requests::DEFAULT_CONFIRMATION_WAIT,
         LoginShellOptions::default(),
+        ApprovalPush::default(),
     )
     .await
 }
@@ -835,6 +863,7 @@ async fn start_service_configured(
     approval_wait: Duration,
     confirmation_wait: Duration,
     login_shell: LoginShellOptions,
+    approval_push: ApprovalPush,
 ) -> TestHostService {
     let state_root = tempfile::tempdir().unwrap();
     let state_path = state_directory.unwrap_or_else(|| state_root.path().to_owned());
@@ -853,6 +882,7 @@ async fn start_service_configured(
         approval_wait,
         question_confirmation_wait: confirmation_wait,
         login_shell,
+        approval_push,
     })
     .await
     .expect("啟動主機服務");

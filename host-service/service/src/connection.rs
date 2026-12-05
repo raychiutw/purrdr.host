@@ -91,6 +91,7 @@ const FEATURE_TERMINAL_REPLAY: &str = "terminal_replay";
 const FEATURE_SHELL_ACTIVITY: &str = "shell_activity";
 const FEATURE_LOGIN_SHELL: &str = "login_shell";
 const FEATURE_PAGED_TOOL_OUTPUT: &str = "paged_tool_output";
+const FEATURE_DEVICE_APPROVAL: &str = "device_approval";
 /// 裝置撤銷自己後，這條連線的正常關閉碼與原因。
 const SELF_REVOKED_CLOSE_CODE: u16 = 1000;
 const SELF_REVOKED_CLOSE_REASON: &str = "device_revoked";
@@ -171,6 +172,7 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         outbound: outbound.clone(),
         transcripts: TranscriptSession::new(context.transcripts.clone(), subscription_queues.clone()),
         request_streams: RequestStreams::new(context.agent_requests.clone(), subscription_queues.clone()),
+        approval_streams: crate::device_approval::ApprovalStreams::new(context.approvals.clone(), subscription_queues.clone()),
         subscription_queues,
         subscriptions: HashMap::new(),
         accepted_subscription: None,
@@ -202,6 +204,7 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         push: context.push.clone(),
         service_management: context.service_management.clone(),
         devices: context.devices.clone(),
+        approvals: context.approvals.clone(),
         revocations: context.revocations.clone(),
         self_revoked: self_revoked.clone(),
         observer: context.observer.clone(),
@@ -320,6 +323,7 @@ async fn token_rejection(context: &ServiceContext, device_token: Option<&str>) -
     let device_token = device_token?.to_owned();
     match blocking(move || devices.authenticate(&device_token)).await {
         Err(TokenRejection::Revoked(_)) => Some(ErrorCode::DeviceTokenRevoked),
+        Err(TokenRejection::PendingApproval(_)) => Some(ErrorCode::DevicePendingApproval),
         Err(TokenRejection::Invalid) => Some(ErrorCode::DeviceTokenInvalid),
         Ok(_) | Err(TokenRejection::Storage(_)) => None,
     }
@@ -645,6 +649,7 @@ fn is_ordered(message: &ClientMessage) -> bool {
             | ClientMessage::EventsUnsubscribe(_)
             | ClientMessage::AgentRequestsSubscribe(_)
             | ClientMessage::AgentRequestsUnsubscribe(_)
+            | ClientMessage::DeviceApprovalsSubscribe(_)
             | ClientMessage::FileStat(_)
             | ClientMessage::FileRead(_)
             | ClientMessage::FileUploadStart(_)
@@ -754,6 +759,7 @@ fn rejection(code: ErrorCode) -> (ServerMessage, OutboundFrame) {
     let (close_code, reason, message) = match code {
         ErrorCode::DeviceTokenRevoked => (UNAUTHORIZED_CLOSE_CODE, "device_token_revoked", "device token was revoked"),
         ErrorCode::DeviceTokenInvalid => (UNAUTHORIZED_CLOSE_CODE, "device_token_invalid", "missing or unknown device token"),
+        ErrorCode::DevicePendingApproval => (UNAUTHORIZED_CLOSE_CODE, "device_pending_approval", "device token is waiting for approval"),
         _ => (INTERNAL_ERROR_CLOSE_CODE, "internal_error", "host service cannot read its device store"),
     };
     (
@@ -796,6 +802,8 @@ struct SharedHandlers {
     push: PushPlugin,
     service_management: Option<ServiceManagement>,
     devices: DeviceStore,
+    /// 新裝置待核准的通知與回答(#205)。
+    approvals: crate::device_approval::ApprovalHub,
     /// 撤銷後通知被撤銷裝置的連線。
     revocations: broadcast::Sender<String>,
     /// 這條連線已撤銷自己(device.revoke_self)。
@@ -886,6 +894,8 @@ struct ClientConnection {
     queue_changes: Option<JoinHandle<()>>,
     /// Agent 請求訂閱(權限請求)。
     request_streams: RequestStreams,
+    /// 新裝置待核准的訂閱(#205)。
+    approval_streams: crate::device_approval::ApprovalStreams,
 }
 
 impl Drop for ClientConnection {
@@ -966,6 +976,7 @@ impl SharedHandlers {
             ClientMessage::GitStatus(request) => self.git_status(request).await,
             ClientMessage::GitDiff(request) => self.git_diff(request).await,
             ClientMessage::PermissionAnswer(request) => self.permission_answer(request),
+            ClientMessage::DeviceApprovalAnswer(request) => self.approvals.answer(request, device).await,
             ClientMessage::QuestionAnswer(request) => self.question_answer(request).await,
             ClientMessage::QueueList(request) => self.queue_list(request),
             ClientMessage::QueueAdd(request) => self.queue_add(request),
@@ -977,13 +988,23 @@ impl SharedHandlers {
             ClientMessage::PushStatus(request) => push_reply(request.request_id, self.push.status(&request.device_id).await, PushState::status_result),
             ClientMessage::PushInstall(request) => {
                 let outcome = self.push.pair(&request.device_id, &request.pairing).await;
+                // 記下這支裝置的推播裝置 id:之後有新裝置待核准、它不在線時，用它找推播配對(#205)。
+                if outcome.is_ok() {
+                    self.remember_push_device(device, Some(request.device_id.clone())).await;
+                }
                 push_reply(request.request_id, outcome, PushState::paired_result)
             }
             ClientMessage::PushUpdateMuted(request) => {
                 let outcome = self.push.update_muted(&request.device_id, request.muted).await;
                 push_reply(request.request_id, outcome, PushState::muted_result)
             }
-            ClientMessage::PushRemove(request) => push_reply(request.request_id, self.push.unpair(&request.device_id).await, PushState::unpaired_result),
+            ClientMessage::PushRemove(request) => {
+                let outcome = self.push.unpair(&request.device_id).await;
+                if outcome.is_ok() {
+                    self.remember_push_device(device, None).await;
+                }
+                push_reply(request.request_id, outcome, PushState::unpaired_result)
+            }
             ClientMessage::UsageCodex(request) => plan_usage::codex_reply(request.request_id, self.plan_usage.codex(request.refresh == Some(true)).await),
             ClientMessage::UsageClaude(request) => plan_usage::claude_reply(request.request_id, self.plan_usage.claude(request.refresh == Some(true)).await),
             message @ (ClientMessage::UsageSessionContext(_)
@@ -1100,7 +1121,8 @@ impl SharedHandlers {
             | ClientMessage::FileUploadStart(_)
             | ClientMessage::FileUploadChunk(_)
             | ClientMessage::FolderUploadStart(_)
-            | ClientMessage::FolderUploadChunk(_) => return None,
+            | ClientMessage::FolderUploadChunk(_)
+            | ClientMessage::DeviceApprovalsSubscribe(_) => return None,
         };
         Some(reply)
     }
@@ -1117,6 +1139,7 @@ impl ClientConnection {
             self.start_forwarding(stream_id, subscription);
         }
         self.request_streams.start_accepted();
+        self.approval_streams.start_accepted();
     }
 
     /// 依序通道的訊息;其他訊息不會來這裡。
@@ -1149,6 +1172,7 @@ impl ClientConnection {
             }
             ClientMessage::AgentRequestsSubscribe(request) => self.request_streams.subscribe(request),
             ClientMessage::AgentRequestsUnsubscribe(request) => self.request_streams.unsubscribe(request),
+            ClientMessage::DeviceApprovalsSubscribe(request) => self.approval_streams.subscribe(request, device).await,
             ClientMessage::FileStat(request) => self.file_stat(request, device).await,
             ClientMessage::FileRead(request) => self.file_read(request, device).await,
             ClientMessage::FileUploadStart(request) => self.upload_start(request, device).await,
@@ -1162,6 +1186,15 @@ impl ClientConnection {
 }
 
 impl SharedHandlers {
+    /// 記下(或清掉)發出請求的裝置的推播裝置 id;存不了只寫服務 log。
+    async fn remember_push_device(&self, device: &Device, push_device_id: Option<String>) {
+        let devices = self.devices.clone();
+        let device_id = device.device_id.clone();
+        if let Err(error) = blocking(move || devices.set_push_device(&device_id, push_device_id.as_deref())).await {
+            self.log.record(&format!("cannot record the push device: {error}"));
+        }
+    }
+
     /// 已配對(未撤銷)的裝置，不含權杖。
     async fn devices_list(&self, request_id: String, requester: &Device) -> ServerMessage {
         let devices = self.devices.clone();
@@ -1177,7 +1210,7 @@ impl SharedHandlers {
         };
         let paired_devices = stored_devices
             .into_iter()
-            .filter(|stored| stored.revoked_at.is_none())
+            .filter(|stored| stored.revoked_at.is_none() && stored.approval == crate::device_store::Approval::Approved)
             .map(|stored| PairedDevice {
                 current: stored.device_id == requester.device_id,
                 device_id: stored.device_id,
@@ -2434,6 +2467,7 @@ impl SharedHandlers {
             FEATURE_TERMINAL_REPLAY.to_owned(),
             FEATURE_LOGIN_SHELL.to_owned(),
             FEATURE_PAGED_TOOL_OUTPUT.to_owned(),
+            FEATURE_DEVICE_APPROVAL.to_owned(),
         ];
         // shell 活動由觀察者查(沒有觀察者就沒有結果)，沒有就不宣告。
         if self.observer.is_some() {

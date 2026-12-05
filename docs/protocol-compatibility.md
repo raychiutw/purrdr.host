@@ -42,6 +42,16 @@
 - 功能名稱一旦發行就不能消失(0.56 的測試 `welcome_keeps_every_feature_the_frozen_app_checks_by_name` 檢查 0.22.0 列出的名稱)。
 - 舊版主機服務沒有 `features`，等於沒有任何功能。
 
+## 改變既有行為的新功能:用請求旗標，不用預設值
+
+有些新功能改的不是「多一種訊息」，而是**既有請求的結果**(例如新裝置待核准,ADR-0026:配對後的權杖先不能用)。舊 app 不認得新的結果，預設改變會讓它直接壞掉。規則:
+
+- 由 app 在**既有請求**上帶選填旗標(`PairRequest.device_approval`)表明它認得新流程;沒帶(舊 app)走原本的流程、回應與凍結的協定一致。
+- 回應的新資訊放在選填欄位(`PairResponse.approval`);新 app 對舊版主機服務:沒有這個欄位就當作沒有新流程。
+- 旗標只在請求之前就知道的情況才用;請求之後才知道的能力仍走 `welcome.features`。
+- 要有測試:凍結範例(`protocol/compat/<版本>/examples`)送進新主機服務，行為與回應形狀都與舊版相同(`host-service/service/tests/device_approval_compat.rs`)。
+- 代價要寫進 ADR:舊 app 走舊流程就繞得過新流程，這個降級路徑要有稽核可查，並規劃何時預設關掉。
+
 ## Swift 端 `.unrecognized` 慣例
 
 主機服務新增列舉值時，已發行的 app 若用封閉列舉會解碼失敗。因此 `protocol-codegen` 為每個字串列舉多產生一個 `unrecognized` 案例(Swift 端是 `case unrecognized`，Rust 端是 `Unrecognized`)，不認得的值解成它，整則訊息不因此失敗(spec #116);schema 本身不能用 `unrecognized` 這個值。從有這個案例的 app 起才能容忍新列舉值，更早的 app(0.56.0 前)是封閉列舉，所以 `host-service/service/src/legacy_app.rs` 依 hello 的 `app_version` 把新值換成舊 app 認得的。守門的測試是 `protocol_unknown_values` 與 codegen 的 `unknown_enum_values`。
