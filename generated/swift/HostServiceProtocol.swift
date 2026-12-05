@@ -2764,7 +2764,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 一批已解析的訊息與當下的狀態。reset 為 true 時 messages 取代裝置手上這段對話的全部內容(快照);為 false 時依 id 加入或取代(增量,同 id 的訊息以這一版為準)。messages 每項是訊息的 JSON 文字,格式同 protocol/claude-transcript-cases.json 的 messageFormat(工具輸出只留摘錄、已知機密樣式換成 [REDACTED])。metadata、progress 只在有值時出現;增量只在內容變了才帶(整份最新值),沒有就是沒變。Agent 沒有的欄位就缺席,不猜值。
+    /// 一批已解析的訊息與當下的狀態。reset 為 true 時 messages 取代裝置手上這段對話的全部內容(快照;Claude 的快照只含目前分支,rewind 留在檔案裡的舊分支不送);為 false 時依 id 加入或取代(增量,同 id 的訊息以這一版為準)。messages 每項是訊息的 JSON 文字,格式同 protocol/claude-transcript-cases.json 的 messageFormat(工具輸出只留摘錄、已知機密樣式換成 [REDACTED])。metadata、progress 只在有值時出現;增量只在內容變了才帶(整份最新值),沒有就是沒變。Agent 沒有的欄位就缺席,不猜值。
     public struct ConversationPage: Codable, Sendable, Equatable {
         public var reset: Bool
         public var messages: [String]
@@ -2860,7 +2860,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 追蹤中的對話有了新內容,或追蹤結束(ended)。主機服務主動推送,沒有 request_id。page.reset 為 true 表示游標失效(紀錄被換成新的檔案或變小),這一頁是重送的快照。app 跟不上時主機服務暫停讀檔,之後從游標接著推送,內容不缺。
+    /// 追蹤中的對話有了新內容,或追蹤結束(ended)。主機服務主動推送,沒有 request_id。page.reset 為 true 表示游標失效(紀錄被換成新的檔案或變小),或 Claude 的目前分支換了(使用者 rewind、編輯 prompt 或重新生成回覆,新行接回較早的訊息;0.58.0 起),這一頁是重送的快照,app 以它取代手上的整段對話。app 跟不上時主機服務暫停讀檔,之後從游標接著推送,內容不缺。
     public struct ConversationUpdate: Codable, Sendable, Equatable {
         public var streamId: String
         public var page: ConversationPage

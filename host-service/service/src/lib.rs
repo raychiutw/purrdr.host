@@ -22,6 +22,7 @@ pub mod attention;
 pub mod audit_log;
 mod authorized_key;
 pub mod auto_update;
+mod claude_branch;
 pub mod claude_cli;
 pub mod claude_hook;
 pub(crate) mod claude_hooks;
