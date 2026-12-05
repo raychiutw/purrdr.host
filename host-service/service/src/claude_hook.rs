@@ -1,4 +1,4 @@
-//! `purrdr-host-service claude-hook`:Claude Code 的 hook 指令(raychiutw/purrdr.host#128、ADR-0020)。
+//! `purrdr-host-service claude-hook`:Claude Code 的 hook 指令(raychiutw/purrdr.host#128、purrdr.ios#ADR-0020)。
 //!
 //! 只對 herdr Pane 內的 session 作用(`HERDR_ENV=1` 且有 `HERDR_PANE_ID`);把事件的必要欄位以
 //! `POST /v1/hook` 交給本機的主機服務(埠取自 `running.json`、權杖取自 `hook-token`)。任何出錯都放手：

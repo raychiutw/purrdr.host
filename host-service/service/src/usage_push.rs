@@ -1,4 +1,4 @@
-//! 方案用量推播(raychiutw/purrdr.host#98、#145,ADR-0016／0017／0023):Claude、Codex、Antigravity 的週期用量跨過 80%／95% 時，
+//! 方案用量推播(raychiutw/purrdr.host#98、#145,purrdr.server#ADR-0016／0017／0023):Claude、Codex、Antigravity 的週期用量跨過 80%／95% 時，
 //! 對每支配對的裝置送 `{"key","status":"usage","agent","threshold","resetsAt"[,"group"]}`(不帶 workspace、pane、tab;resetsAt 是 Unix 秒)。
 //!
 //! - 不定時查:Agent 做完一輪時(agent_observer),或 app 查用量時，Claude／Codex 在 `plan_usage` 真的查完(受 5 分鐘限制、同時只查一個)後順帶發出，

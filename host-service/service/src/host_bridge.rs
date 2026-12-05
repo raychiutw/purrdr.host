@@ -1,4 +1,4 @@
-//! 主機橋接(ADR-0018):app 以 SSH exec 執行 `purrdr-host-service bridge`,這裡把 stdin／stdout 接到 127.0.0.1 的主機服務。
+//! 主機橋接(purrdr.ios#ADR-0018):app 以 SSH exec 執行 `purrdr-host-service bridge`,這裡把 stdin／stdout 接到 127.0.0.1 的主機服務。
 //! 只搬位元組，上面照跑 WebSocket,授權與協定和 HTTPS 相同。任一側關閉就結束，不留殘留程序。
 
 use std::io::{self, Read, Write};

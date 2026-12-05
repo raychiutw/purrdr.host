@@ -1,4 +1,4 @@
-# Purrdr 主機外掛(ADR-0004):Agent 進入「需要你」或「完成」時，通知 Purrdr 後台推播到配對的 iPhone／iPad。
+# Purrdr 主機外掛(purrdr.ios#ADR-0004):Agent 進入「需要你」或「完成」時，通知 Purrdr 後台推播到配對的 iPhone／iPad。
 #
 # 由 Purrdr app 經 SSH 以 `herdr plugin install raychiutw/purrdr.host/host-plugin --yes` 安裝，
 # 配對資料在 ~/.purrdr/push-<裝置>/pairing(由 app 寫入、關閉推播時移除)。

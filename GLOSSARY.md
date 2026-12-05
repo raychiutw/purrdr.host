@@ -1,6 +1,6 @@
 # Purrdr 主機服務(purrdr.host)
 
-主機服務這一側的詞彙。每個 repo 各自定義自己用到的詞;其他詞彙目前還在 purrdr.ios 的 `GLOSSARY.md`,之後另行搬移。
+主機服務這一側的詞彙。每個 repo 各自定義自己用到的詞;app 與推播後台的詞彙見 purrdr.ios、purrdr.server 的 `GLOSSARY.md`。ADR 引用跨 repo 時寫 `purrdr.ios#ADR-編號`,本 repo 的 ADR 不加前綴。
 
 ## 發行與更新
 
@@ -19,3 +19,57 @@ _Avoid_: stage、測試環境、nightly
 **強制降版**:
 使用者明確要求把主機服務換成比現在舊的正式版;自動更新永遠不做這件事。
 _Avoid_: 回退(起不來時自動換回舊版才叫「退回舊版」)
+
+## 主機服務與連線
+
+**主機服務**(Host service):
+每台主機都要裝的 Purrdr 常駐程式(HTTPS 直接連,SSH 經主機橋接);只聽本機，直接連 herdr 的本機 socket,只提供 herdr 相關操作，不能執行任意指令。app 畫面稱「主機服務」(英文 Host Service),在主機首頁的「主機服務」區顯示版本、更新與已配對裝置。
+_Avoid_: Purrdr 連線助理(舊畫面名稱)、Daemon、Agent、Server、主機外掛(主機外掛是推播用的另一個元件)
+
+**主機橋接**(Host bridge):
+以 SSH 連線時，在主機上把 SSH 通道接到主機服務的那一段;接上之後與 HTTPS 連線方式沒有差別(purrdr.ios#ADR-0018)。
+_Avoid_: Relay、中繼、Tunnel、Proxy
+
+**主機 ID**(Host ID):
+主機服務給自己的固定識別碼，用來認出「同一台主機」，不論用哪種連線方式。不是憑證(purrdr.ios#ADR-0018)。app 合併時被併入主機的另一種連線方式記在 `alternateConnections`，只記錄、不做備援連線。
+_Avoid_: 主機身分(那是 SSH 的主機身分確認)、裝置權杖
+
+**HTTPS 埠**(HTTPS port):
+主機服務經 Tailscale Serve 對 tailnet 公開的埠，決定 app 連的 HTTPS 位址(443 時位址不帶埠號，其他埠要帶,例如 `https://my-mac.tailnet.ts.net:8443`)。每台主機一個，安裝時可指定;與主機服務在本機聽的埠是兩回事。
+_Avoid_: Serve 埠、本機埠、Port(單獨說 port 指 SSH 的埠)
+
+**標準安裝／自訂安裝**(Standard install／Custom install):
+安裝主機服務的兩種走法。標準安裝直接套用建議的設定(預設值，已安裝過時沿用上次的設定);自訂安裝由使用者逐項調整後才安裝。兩種安裝完成後的主機服務沒有差別。
+_Avoid_: 快速安裝／進階安裝、預設安裝
+
+## 配對與裝置
+
+**配對碼**(Pairing code):
+主機配對指令產生、隨 QR code 顯示的一次性短碼(例如 `K7QM-2XPA`),幾分鐘內有效、用過即作廢;app 用它換裝置權杖。
+_Avoid_: PIN、OTP、密碼
+
+**裝置權杖**(Device token):
+連線配對後，主機服務發給某支裝置的憑證;每台主機一組，存在該裝置的 Keychain,可撤銷、可設成唯讀，永不同步。
+_Avoid_: API key、Session token、Pairing token、APNs token(那是推播用的)
+
+**已配對裝置**(Paired device):
+和某台主機完成連線配對、持有那台主機裝置權杖的裝置;在 app 主機首頁「主機服務」區的「已配對裝置」展開列出(HTTPS 主機)，可撤銷別支裝置;這支裝置沒有撤銷與移除動作,移除主機只有首頁最底一個入口。
+_Avoid_: 已配對的裝置(畫面一律用「已配對裝置」)、通知裝置(那是推播配對的裝置)、Session、Client
+
+## Agent 與對話
+
+**對話紀錄**(Transcript):
+Agent 自己寫在主機上的對話檔，app 從這裡讀出對話內容。格式由各 agent 自訂，不是公開 API。
+_Avoid_: Log、History
+
+**事件日誌**(Event log):
+已廢止(ADR-0024 取代 ADR-0019)。曾規劃為主機服務保存的有序號對話事件;現在聊天直接讀對話紀錄，不另存副本。
+_Avoid_: 新程式碼與文件不再使用這個詞
+
+**Agent hook**(Agent hook):
+裝在 Agent 設定裡、在特定時刻通知主機服務的掛勾;只對 herdr Pane 內的 session 生效(purrdr.ios#ADR-0020)。
+_Avoid_: 主機外掛(那是 herdr 的 plugin)、Watcher
+
+**主機外掛**(Host plugin):
+裝在主機 herdr 上的 plugin,在 Agent 狀態改變時通知 Purrdr 後台。是推播的選用元件，聊天與終端機不需要它。
+_Avoid_: Watcher、Daemon、Agent(會跟 Agent 混淆)

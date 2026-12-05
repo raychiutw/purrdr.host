@@ -1,4 +1,4 @@
-//! Pane 終端機(ADR-0005、#61):以子行程執行 `herdr terminal session control`(唯讀裝置用 `observe`),
+//! Pane 終端機(purrdr.ios#ADR-0005、#61):以子行程執行 `herdr terminal session control`(唯讀裝置用 `observe`),
 //! 把 stdout 的 NDJSON 轉成協定訊息、把 app 的輸入寫進 stdin。這是主機服務唯一會執行的 herdr CLI(ADR-0010)。
 //!
 //! 實測行為見 `docs/research/terminal-session-control-macos.md`、`-windows.md`。

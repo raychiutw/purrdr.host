@@ -186,7 +186,7 @@ impl DeviceStore {
         .map_err(PairingFailure::Storage)?
     }
 
-    /// 不經配對碼直接發裝置權杖(SSH 登入已證明是主機使用者，ADR-0018)。
+    /// 不經配對碼直接發裝置權杖(SSH 登入已證明是主機使用者，purrdr.ios#ADR-0018)。
     pub fn issue_device(&self, device_name: &str, read_only: bool, now: SystemTime) -> io::Result<IssuedDevice> {
         let (device_id, device_token) = new_device_credentials()?;
         self.update(|state| add_device(state, device_id, device_token, device_name, read_only, unix_seconds(now)))

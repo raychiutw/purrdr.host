@@ -1,4 +1,4 @@
-//! You Should Know 註記的主機端(raychiutw/purrdr.host#167;對照 app 的 `YouShouldKnowHost`,行為規格 F17、ADR-0002)。
+//! You Should Know 註記的主機端(raychiutw/purrdr.host#167;對照 app 的 `YouShouldKnowHost`,行為規格 F17、purrdr.ios#ADR-0002)。
 //!
 //! - store:`~/.claude/plugins/store/cc-plugin-you-should-know_<marketplace>-<hash>.json` 裡最新的可讀檔
 //!   (固定 `~/.claude`,不看 `CLAUDE_CONFIG_DIR`,同 app);

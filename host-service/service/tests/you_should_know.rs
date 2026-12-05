@@ -1,4 +1,4 @@
-//! You Should Know 註記(raychiutw/purrdr.host#167,行為對照 app 的 `YouShouldKnowHost`、ADR-0002):
+//! You Should Know 註記(raychiutw/purrdr.host#167,行為對照 app 的 `YouShouldKnowHost`、purrdr.ios#ADR-0002):
 //! 讀最新的 plugin store、加入／移除 `known` 句子(compare-and-swap)、還原。
 //!
 //! 以真正的 WebSocket client 從協定這一端驗證，外部行為只看回應與暫存家目錄裡的檔案。

@@ -1,4 +1,4 @@
-//! 推播外掛代裝(raychiutw/purrdr.ios#261、ADR-0004):以本機使用者身分執行 `herdr plugin list|install|uninstall`,
+//! 推播外掛代裝(raychiutw/purrdr.ios#261、purrdr.ios#ADR-0004):以本機使用者身分執行 `herdr plugin list|install|uninstall`,
 //! 寫入或移除 `~/.purrdr/push-<裝置>/`。檔案位置與安裝紀錄和 app 的 SSH 路徑(`PushHost`)相同，兩條路徑可互相移除。
 
 use std::path::{Path, PathBuf};

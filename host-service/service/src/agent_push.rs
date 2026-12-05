@@ -1,4 +1,4 @@
-//! Agent 狀態類推播(raychiutw/purrdr.host#31,ADR-0004):可能卡住(`stuck`)、仍在等你(`reminder`)。
+//! Agent 狀態類推播(raychiutw/purrdr.host#31,purrdr.ios#ADR-0004):可能卡住(`stuck`)、仍在等你(`reminder`)。
 //!
 //! 形狀與主機外掛相同(後台 `POST /v1/push`):只帶密鑰、workspace 名稱、狀態、pane id 與選用的 `tab`(done 另可帶選用的 `workSeconds`:工作秒數,算不出就省略,raychiutw/purrdr.host#96),不帶對話內容與終端機標題;
 //! 密鑰只放在 HTTP 本文。靜音了這個聊天的裝置跳過，410 的處理在 `push_delivery`。

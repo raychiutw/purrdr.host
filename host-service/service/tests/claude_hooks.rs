@@ -1,4 +1,4 @@
-//! Claude hook 的安裝與還原(raychiutw/purrdr.host#128、ADR-0020):
+//! Claude hook 的安裝與還原(raychiutw/purrdr.host#128、purrdr.ios#ADR-0020):
 //! - `claude_hooks.install`／`remove`／`status`(協定)只增刪自己的項目，能完整還原;
 //! - 設定被鎖(組織管理設定、`disableAllHooks`、唯讀)就不裝並說明。
 //!

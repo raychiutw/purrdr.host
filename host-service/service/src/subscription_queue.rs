@@ -1,4 +1,4 @@
-//! 每個訂閱(事件串流、對話紀錄追蹤)自己的待送佇列(ADR-0018):1,000 則或 8 MiB 為界，送出段輪流取。
+//! 每個訂閱(事件串流、對話紀錄追蹤)自己的待送佇列(purrdr.ios#ADR-0018):1,000 則或 8 MiB 為界，送出段輪流取。
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};

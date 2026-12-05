@@ -1,4 +1,4 @@
-//! 主機心跳與睡眠回報(raychiutw/purrdr.host#99、ADR-0017)。
+//! 主機心跳與睡眠回報(raychiutw/purrdr.host#99、purrdr.server#ADR-0017)。
 //!
 //! 後台要在主機離線時通知使用者,需要知道主機服務還活著:主機服務每 5 分鐘對每組配對
 //! `POST <配對 endpoint 的 origin>/v1/heartbeat`,本文只有 `{"key","state":"online"|"sleeping"}`(密鑰只放本文);

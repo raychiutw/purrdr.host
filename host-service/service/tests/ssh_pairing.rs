@@ -1,4 +1,4 @@
-//! SSH 登入後自動換裝置權杖(raychiutw/purrdr.host#119,ADR-0018):app 以 SSH exec 執行
+//! SSH 登入後自動換裝置權杖(raychiutw/purrdr.host#119,purrdr.ios#ADR-0018):app 以 SSH exec 執行
 //! `purrdr-host-service ssh-pair`,stdin 送 `SshPairRequest`,stdout 收 `PairResponse`;不必掃 QR code。
 
 mod support;

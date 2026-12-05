@@ -1,4 +1,4 @@
-//! `purrdr-host-service claude-hook`:Claude 的 hook 指令(raychiutw/purrdr.host#128、ADR-0020)。
+//! `purrdr-host-service claude-hook`:Claude 的 hook 指令(raychiutw/purrdr.host#128、purrdr.ios#ADR-0020)。
 //! 只對 herdr Pane 內的 session 作用，把事件交給主機服務;任何出錯都放手(結束碼 0、不輸出、不拖慢 Claude)。
 //!
 //! 外部行為只看子行程的結束碼與輸出，以及主機服務送給裝置的訊息(家目錄是暫存資料夾，絕不碰真正的家目錄)。

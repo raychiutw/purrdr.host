@@ -1,4 +1,4 @@
-//! Agent 等裝置回答的請求(raychiutw/purrdr.host#129、ADR-0020):權限請求與之後的提問共用這一層。
+//! Agent 等裝置回答的請求(raychiutw/purrdr.host#129、purrdr.ios#ADR-0020):權限請求與之後的提問共用這一層。
 //!
 //! hook 行程(`PermissionRequest`)開一個請求後等 [`Waiting::wait`];裝置回答、TUI 先答、Agent 離開或逾時，
 //! 哪個先到哪個贏，每個請求只結束一次。請求識別碼是隨機值，只在這次等待之內有效，舊的一律被拒。

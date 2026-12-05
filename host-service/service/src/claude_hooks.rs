@@ -1,4 +1,4 @@
-//! Claude Code hook 的安裝與還原(raychiutw/purrdr.host#128、ADR-0020)。
+//! Claude Code hook 的安裝與還原(raychiutw/purrdr.host#128、purrdr.ios#ADR-0020)。
 //!
 //! 只在 `~/.claude/settings.json` 的 `hooks` 加入 Purrdr 自己的項目(指令是主機服務執行檔的 `claude-hook` 子命令，
 //! 見 `claude_hook.rs`),使用者的其他設定與 hook 一概不動。安裝前的內容記在 `~/.purrdr/claude-hooks/journal.json`

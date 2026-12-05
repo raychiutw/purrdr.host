@@ -20,4 +20,4 @@
 ## Consequences
 
 - 現有版本比較只收 `主.次.修`、只查 `releases/latest`,要改成認得 prerelease 並依頻道查詢。**舊版主機服務看不到 beta**，加入前要先更新到支援頻道的版本。
-- 與 purrdr.ios 的 ADR-0022「切換前不升版號」:beta 發行不需要升正式版號，正式版仍照該 ADR。
+- 與 purrdr.ios#ADR-0022「切換前不升版號」:beta 發行不需要升正式版號，正式版仍照該 ADR。
