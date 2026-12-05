@@ -59,7 +59,8 @@ async fn pair_prints_qr_code_address_and_a_code_the_running_service_accepts() {
         Some(json!({"pairing_code": code, "device_name": "Ray 的 iPhone"})),
     )
     .await;
-    assert_eq!((status, body["read_only"].as_bool()), (200, Some(false)));
+    // 這台主機已有核准裝置，沒帶 device_approval 的舊流程只發唯讀權杖(ADR-0026)。
+    assert_eq!((status, body["read_only"].as_bool()), (200, Some(true)));
 }
 
 #[tokio::test]

@@ -39,7 +39,7 @@ async fn pairing_code_is_exchanged_for_a_device_token_that_opens_websocket() {
     let (status, body) = pair(&service, &code).await;
 
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["read_only"], false);
+    assert_eq!(body["read_only"], true, "這台主機已有核准裝置，沒帶 device_approval 的舊流程只發唯讀權杖");
     let device_token = body["device_token"].as_str().unwrap();
     assert!(device_token.starts_with("purrdr_dt_"));
     assert_eq!(handshake(&service, device_token).await["type"], "welcome");

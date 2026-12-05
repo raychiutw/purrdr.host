@@ -16,20 +16,22 @@
   - 為什麼改成輸入:原本「兩邊顯示同一組、核准時原樣回帶」擋不住誤核准——主機把碼同時給核准裝置又等它原樣送回，使用者按「核准」就等於比對過了，碼沒有擋下冒名裝置。改成使用者輸入後，沒有看著新裝置的人不知道碼，才是真的第二道關卡(未發行的 0.23.0 協定語意修正，不違反只增不改;`protocol/compat/` 凍結檔不動)。
 - **10 分鐘作廢**:待核准有 `APPROVAL_LIFETIME`(10 分鐘)。是否過期一律以呼叫端給的時間和裝置檔裡的作廢時間比對(`authenticate_at`、`approval_status`、`answer_approval` 都收 `now`，測試可注入)，不靠背景工作:就算掃描沒跑，過期的權杖也立即失效。另有每 15 秒的掃描與裝置輪詢時順便掃，負責把作廢標進裝置檔、寫稽核、通知核准裝置。
 - **拒絕或作廢立即失效**:權杖的 `revoked_at` 設定，之後所有入口回 `device_token_revoked`;用它查狀態仍回 denied／expired(保留 24 小時，之後清掉)，讓 app 知道結果。
-- **稽核**:`device_approval` 事件記 pending、approved、denied、expired、auto_approved_first_device、legacy_app_approved、code_mismatch，核准／拒絕帶 `by_device_id`。
+- **稽核**:`device_approval` 事件記 pending、approved、denied、expired、auto_approved_first_device、legacy_app_approved(主機上還沒有核准裝置的第一台舊 app)、legacy_app_readonly(舊流程在已有核准裝置的主機上被降成唯讀)、code_mismatch，核准／拒絕帶 `by_device_id`。
 
 ## 0.56.x app 的相容
 
 0.56.x app 不認得「待核准」狀態:不會輪詢 `/v1/pair/status`、不會顯示驗證碼，拿到不能用的權杖只會看到連線被拒。所以:
 
-- 待核准只給明確帶 `device_approval: true` 的 app。**沒帶(0.56.x 以前)或帶 false 走原本的流程**:權杖立刻可用，回應與凍結的 `protocol/compat/0.56` 一致(沒有 `approval`)。稽核記 `legacy_app_approved`。
+- 待核准只給明確帶 `device_approval: true` 的 app。**沒帶(0.56.x 以前)或帶 false 走原本的流程**:權杖立刻可用，回應與凍結的 `protocol/compat/0.56` 一致(沒有 `approval`;`read_only` 是凍結 schema 既有的必填欄位，不新增欄位)。
+- **舊流程在已有核准裝置的主機上只發唯讀權杖**(`read_only: true`):能連線、能讀，不能寫、不能開 Shell、不能核准別人(寫入類訊息回 `read_only_device`，0.56.x app 本來就認得這個碼，唯讀由主機服務逐訊息強制，與 app 知不知道無關)。主機上還沒有任何核准裝置時(第一台)仍直接核准、權限照配對碼，不受影響。「是否已有核准裝置」與新增裝置在同一把檔案鎖內判斷(與待核准流程相同)。配對碼原本就是唯讀的，照舊唯讀。稽核:降成唯讀記 `legacy_app_readonly`，第一台記 `legacy_app_approved`，都不含權杖。
 - 協定只增不改:`PairRequest.device_approval`、`PairResponse.approval` 都是選填;新訊息種類(`device_approvals.*`、`device_approval.*`)只有帶 `welcome.features` 的 `device_approval` 才會被新 app 使用;新的錯誤碼與列舉值只出現在新 app 的流程裡，比 0.56.0 舊的 app 送出前由 `legacy_app.rs` 換成舊碼。
 - 新 app 對舊版主機服務:舊主機忽略 `device_approval`、回應沒有 `approval`，視為已核准(沒有待核准這件事)。
 - 升級前存的裝置檔沒有 `approval` 欄位，一律讀成已核准。
 
 ## 已知的缺口(風險，不是「已解決」)
 
-- **降級繞過**:攻擊者拿到配對碼後只要不帶 `device_approval`，就走舊流程拿到立即可用的權杖，待核准形同虛設。這是為了不弄壞 0.56.x app 付出的代價(它沒有任何辦法完成待核准)。稽核有 `legacy_app_approved` 可事後查。要補洞需要主機端開關「拒絕不認得待核准流程的 app 配對」(`purrdr` 指令，預設關)，另開票;等 0.56.x 淡出後可改預設開。
+- **降級繞過已收斂成唯讀**:攻擊者拿到配對碼後不帶 `device_approval`，走的是舊流程;在已有核准裝置的主機上只拿到唯讀權杖，能讀不能寫、不能開 Shell、不能核准別人，不再等於繞過待核准。殘留風險:唯讀仍能讀(Agent 輸出、畫面、裝置清單等)，所以配對碼本身仍要保密;稽核 `legacy_app_readonly` 可事後查。
+- **代價**:0.56.x app 在已有核准裝置的主機上新配對的第二台起的裝置只能讀;要寫入得升級 app(走待核准流程，核准後完整權限)，或在主機上用別的方式提升(例如重新配對成可寫的 SSH 配對、或日後的主機端提升指令，另開票)。第一台舊 app 與升級前已配對的裝置不受影響。要完全拒絕舊流程仍可另做主機端開關(`purrdr` 指令，預設關);等 0.56.x 淡出後可改預設開。
 - 只有唯讀裝置的主機:待核准沒有人能核准，10 分鐘後作廢(不會自動核准——否則等於沒有關卡)。用 `purrdr` 在主機上重新產生、或 SSH 配對(SSH 登入已證明是主機使用者)可解。
 - 驗證碼要使用者輸入，但若攻擊者能讓使用者把新裝置畫面上的碼念出來(釣魚式「請幫我核准」，碼就在攻擊者手上的畫面)，這道關卡仍擋不住。裝置名稱由待核准的裝置自己宣稱，只能當提示。
 - `/v1/pair/status` 有速率限制(依來源位址與全域兩層滑動視窗，超過回 429;經 SSH 橋接時來源都是本機，由全域那層把關)。權杖 256 位元，猜測不可行。未通過驗證的請求不會觸發掃描或寫裝置檔，被拒絕的稽核也有合併上限。
