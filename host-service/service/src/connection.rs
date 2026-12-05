@@ -80,6 +80,7 @@ const FEATURE_PANE_PRESENCE: &str = "pane_presence";
 const FEATURE_SLASH_LIST_CONTEXT: &str = "slash_list_context";
 const FEATURE_AUTHORIZED_KEY_RESTORE: &str = "authorized_key_restore";
 const FEATURE_DEVICE_REVOKE_SELF: &str = "device_revoke_self";
+const FEATURE_UPDATE_CHANNEL: &str = "update_channel";
 /// 裝置撤銷自己後，這條連線的正常關閉碼與原因。
 const SELF_REVOKED_CLOSE_CODE: u16 = 1000;
 const SELF_REVOKED_CLOSE_REASON: &str = "device_revoked";
@@ -966,6 +967,9 @@ impl SharedHandlers {
             }
             ClientMessage::HostServiceSetAutoUpdate(request) => {
                 remote_management::set_auto_update(self.service_management.clone(), request.request_id, request.enabled).await
+            }
+            ClientMessage::HostServiceSetChannel(request) => {
+                remote_management::set_channel(self.service_management.clone(), request.request_id, request.channel).await
             }
             ClientMessage::DevicesList(request) => self.devices_list(request.request_id, device).await,
             ClientMessage::DevicesRevoke(request) => self.devices_revoke(request.request_id, request.device_id, device).await,
@@ -2117,6 +2121,7 @@ impl SharedHandlers {
                 FEATURE_SLASH_LIST_CONTEXT.to_owned(),
                 FEATURE_AUTHORIZED_KEY_RESTORE.to_owned(),
                 FEATURE_DEVICE_REVOKE_SELF.to_owned(),
+                FEATURE_UPDATE_CHANNEL.to_owned(),
             ]),
         })
     }

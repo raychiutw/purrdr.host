@@ -9,11 +9,13 @@ use crate::http::blocking;
 use crate::install::system::{HostSystem, ProcessHostSystem};
 use crate::install::{HostEnvironment, InstallError, InstalledService, Installer, ServiceLayout};
 use crate::protocol::{
-    ErrorCode, HostServiceSetAutoUpdateResult, HostServiceStatusResult, HostServiceUpdateOutcome, HostServiceUpdateRecord, HostServiceUpdateResult,
-    ServerMessage,
+    ErrorCode, HostServiceChannel, HostServiceSetAutoUpdateResult, HostServiceSetChannelResult, HostServiceStatusResult, HostServiceUpdateOutcome,
+    HostServiceUpdateRecord, HostServiceUpdateResult, ServerMessage,
 };
 use crate::text_format::rfc3339;
-use crate::update::{CachedReleaseSource, Clock, HttpReleaseSource, UpdateCheck, UpdateError, UpdateLaunch, UpdateLauncher, Updater, Version, system_clock};
+use crate::update::{
+    CachedReleaseSource, Channel, Clock, HttpReleaseSource, UpdateCheck, UpdateError, UpdateLaunch, UpdateLauncher, Updater, Version, system_clock,
+};
 
 /// 狀態查詢快取「最新版本」的檔案(狀態資料夾裡)。
 const LATEST_VERSION_CACHE_FILE: &str = "latest-release.json";
@@ -32,6 +34,8 @@ pub trait HostServiceManagement: Send + Sync {
     fn update_now(&self) -> Result<UpdateLaunch, UpdateError>;
     /// 改安裝紀錄的 `auto_update`(同主機上的 `auto-update on|off`)。
     fn set_auto_update(&self, enabled: bool) -> Result<(), UpdateError>;
+    /// 改安裝紀錄的 `channel`(同主機上的 `update --channel`;只改設定，不下載、不降版)。
+    fn set_channel(&self, channel: Channel) -> Result<(), UpdateError>;
 }
 
 /// 連線共用的主機服務管理。
@@ -111,10 +115,20 @@ impl<S: HostSystem> HostServiceManagement for InstalledServiceManagement<S> {
     fn set_auto_update(&self, enabled: bool) -> Result<(), UpdateError> {
         Installer::new(self.environment.clone(), (self.system)())
             .set_auto_update(enabled)
-            .map_err(|error| match error {
-                InstallError::NotInstalled => UpdateError::NotInstalled,
-                other => UpdateError::Io(other.to_string().lines().next().unwrap_or_default().to_owned()),
-            })
+            .map_err(install_failure)
+    }
+
+    fn set_channel(&self, channel: Channel) -> Result<(), UpdateError> {
+        Installer::new(self.environment.clone(), (self.system)())
+            .set_channel(channel)
+            .map_err(install_failure)
+    }
+}
+
+fn install_failure(error: InstallError) -> UpdateError {
+    match error {
+        InstallError::NotInstalled => UpdateError::NotInstalled,
+        other => UpdateError::Io(other.to_string().lines().next().unwrap_or_default().to_owned()),
     }
 }
 
@@ -187,6 +201,35 @@ pub(crate) async fn set_auto_update(management: Option<ServiceManagement>, reque
     }
 }
 
+/// `host_service.set_channel`:不認得的頻道值解碼成 `Unrecognized`(serde other),由這裡回 invalid_message。
+pub(crate) async fn set_channel(management: Option<ServiceManagement>, request_id: String, channel: HostServiceChannel) -> ServerMessage {
+    let Some(channel) = channel_of(channel) else {
+        return error(Some(request_id), ErrorCode::InvalidMessage, "unrecognized update channel");
+    };
+    match run(management, move |management| management.set_channel(channel)).await {
+        Ok(()) => ServerMessage::HostServiceSetChannelResult(HostServiceSetChannelResult {
+            request_id,
+            channel: protocol_channel(channel),
+        }),
+        Err(update_error) => failure(request_id, update_error),
+    }
+}
+
+fn channel_of(channel: HostServiceChannel) -> Option<Channel> {
+    match channel {
+        HostServiceChannel::Stable => Some(Channel::Stable),
+        HostServiceChannel::Beta => Some(Channel::Beta),
+        HostServiceChannel::Unrecognized => None,
+    }
+}
+
+fn protocol_channel(channel: Channel) -> HostServiceChannel {
+    match channel {
+        Channel::Stable => HostServiceChannel::Stable,
+        Channel::Beta => HostServiceChannel::Beta,
+    }
+}
+
 fn update_result(request_id: String, launch: UpdateLaunch, agents_working: Option<bool>) -> ServerMessage {
     let (outcome, from, to) = match launch {
         UpdateLaunch::Started { from, to } => (HostServiceUpdateOutcome::Started, from, to),
@@ -218,6 +261,7 @@ fn status_result(request_id: String, state: HostServiceState, agents_working: bo
         latest_error,
         update_available,
         auto_update,
+        channel: Some(protocol_channel(check.channel)),
         last_update: check.last_result.map(|record| HostServiceUpdateRecord {
             checked_at: rfc3339(record.checked_at),
             result: record.result,

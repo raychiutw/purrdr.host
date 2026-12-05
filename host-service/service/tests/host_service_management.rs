@@ -170,6 +170,7 @@ async fn status_reports_installed_and_latest_versions_and_auto_update() {
             "latest_version": "0.5.1",
             "update_available": true,
             "auto_update": true,
+            "channel": "stable",
             "agents_working": false
         })
     );
@@ -513,4 +514,83 @@ async fn host_service_that_is_not_the_installed_copy_cannot_be_managed() {
             assert_eq!(reply["code"], "host_service_not_installed", "{request}: {reply}");
         }
     }
+}
+
+fn set_channel(request_id: &str, channel: &str) -> Value {
+    json!({"type": "host_service.set_channel", "request_id": request_id, "channel": channel})
+}
+
+#[tokio::test]
+async fn channel_can_be_switched_to_beta_and_back_and_the_status_follows() {
+    let managed = ManagedHost::start().await;
+    publish(&managed.server, INSTALLED, "");
+    let mut client = managed.client(false).await;
+
+    let to_beta = client.request(set_channel("c1", "beta")).await;
+    let status_on_beta = client.request(status("c2")).await;
+    let record_on_beta = managed.install_record();
+    let to_stable = client.request(set_channel("c3", "stable")).await;
+
+    assert_eq!(
+        to_beta,
+        json!({"type": "host_service.set_channel.result", "request_id": "c1", "channel": "beta"})
+    );
+    assert_eq!(status_on_beta["channel"], "beta", "{status_on_beta}");
+    assert_eq!(record_on_beta["channel"], "beta", "{record_on_beta}");
+    assert_eq!(to_stable["channel"], "stable", "{to_stable}");
+    assert_eq!(managed.install_record()["channel"], "stable");
+}
+
+#[tokio::test]
+async fn switching_back_to_stable_does_not_downgrade_the_host() {
+    let managed = ManagedHost::start().await;
+    publish(&managed.server, INSTALLED, "");
+    let mut client = managed.client(false).await;
+    client.request(set_channel("c1", "beta")).await;
+    let installed_before = installed_executable(&managed);
+
+    let reply = client.request(set_channel("c2", "stable")).await;
+
+    assert_eq!(reply["type"], "host_service.set_channel.result", "{reply}");
+    assert_eq!(installed_executable(&managed), installed_before);
+    assert_eq!(managed.helper.launches.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn read_only_device_cannot_switch_the_channel_and_the_attempt_is_audited() {
+    let managed = ManagedHost::start().await;
+    let mut client = managed.client(true).await;
+
+    let reply = client.request(set_channel("c4", "beta")).await;
+
+    assert_eq!(reply["code"], "read_only_device", "{reply}");
+    assert_eq!(managed.install_record()["channel"], "stable");
+    let audit = managed.service.audit_log();
+    assert!(
+        audit
+            .lines()
+            .any(|line| line.contains("host_service.set_channel") && line.contains("\"allowed\":false")),
+        "{audit}"
+    );
+}
+
+#[tokio::test]
+async fn unknown_channel_is_an_invalid_message_and_changes_nothing() {
+    let managed = ManagedHost::start().await;
+    let mut client = managed.client(false).await;
+
+    let reply = client.request(set_channel("c5", "nightly")).await;
+
+    assert_eq!(reply["code"], "invalid_message", "{reply}");
+    assert_eq!(managed.install_record()["channel"], "stable");
+}
+
+#[tokio::test]
+async fn welcome_announces_the_update_channel_feature() {
+    let managed = ManagedHost::start().await;
+    let mut client = TestClient::connect(&managed.service).await;
+
+    let welcome = client.request(json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
+
+    assert!(welcome["features"].as_array().unwrap().contains(&json!("update_channel")), "{welcome}");
 }
