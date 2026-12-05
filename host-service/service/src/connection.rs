@@ -1314,8 +1314,11 @@ impl SharedHandlers {
         }
         let devices = self.devices.clone();
         let target_device_id = device_id.clone();
-        match blocking(move || devices.revoke(&target_device_id, SystemTime::now())).await {
-            Ok(_) => {
+        match blocking(move || devices.revoke_reporting(&target_device_id, SystemTime::now())).await {
+            Ok((_, cancelled_pending)) => {
+                if cancelled_pending {
+                    self.approvals.cancelled(&device_id);
+                }
                 self.login_shells.close_all(&device_id, DEVICE_REVOKED);
                 let _ = self.revocations.send(device_id.clone());
                 self.audit.record(

@@ -505,16 +505,28 @@ impl DeviceStore {
         })
     }
 
-    /// 撤銷裝置;已撤銷的裝置保留紀錄，以便回報「已撤銷」而不是「不認得」。
+    /// 撤銷裝置;已撤銷的裝置保留紀錄，以便回報「已撤銷」而不是「不認得」。撤銷還在待核准的裝置視同拒絕(狀態改 `Denied`，不再回 pending)。
     pub fn revoke(&self, device_id: &str, now: SystemTime) -> Result<Device, RevokeFailure> {
+        self.revoke_reporting(device_id, now).map(|(device, _)| device)
+    }
+
+    /// 同 [`Self::revoke`],另回報這次是否把一筆待核准的請求作廢(呼叫端要通知其他核准裝置)。
+    pub fn revoke_reporting(&self, device_id: &str, now: SystemTime) -> Result<(Device, bool), RevokeFailure> {
         self.update(|state| {
             let stored = state
                 .devices
                 .iter_mut()
                 .find(|stored| stored.device_id == device_id)
                 .ok_or(RevokeFailure::UnknownDevice)?;
-            stored.revoked_at.get_or_insert(unix_seconds(now));
-            Ok(stored.device())
+            let now_seconds = unix_seconds(now);
+            let cancelled_pending = stored.approval == Approval::Pending && stored.revoked_at.is_none();
+            if cancelled_pending {
+                stored.approval = Approval::Denied;
+                stored.approval_ended_at = Some(now_seconds);
+                stored.verification_code = None;
+            }
+            stored.revoked_at.get_or_insert(now_seconds);
+            Ok((stored.device(), cancelled_pending))
         })
         .map_err(RevokeFailure::Storage)?
     }
