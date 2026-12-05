@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+#[cfg(unix)]
+pub mod codex_app_server;
 pub mod frozen_protocol;
 
 use std::collections::HashMap;
