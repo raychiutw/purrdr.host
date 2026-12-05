@@ -16,7 +16,8 @@ use tempfile::TempDir;
 
 const HOOKS: &str = ".gemini/config/hooks.json";
 /// 安裝的 hook 指令含這段。
-const OWN_MARKER: &str = "purrdr-host-service antigravity-hook";
+/// Windows 是 `purrdr-host-service.exe antigravity-hook`,所以拆成兩段比對。
+const OWN_MARKER: (&str, &str) = ("purrdr-host-service", " antigravity-hook");
 /// 安裝的具名 hook。
 const OWN_NAME: &str = "purrdr-phone-approval";
 /// herdr 的 Agent 整合裝的 hook(實測內容)。
@@ -124,7 +125,8 @@ async fn install_adds_one_named_pre_tool_use_hook_and_keeps_the_others() {
     assert_eq!(groups[0]["matcher"], "run_command", "只問指令，不問讀檔");
     let handler = &groups[0]["hooks"][0];
     assert_eq!(handler["type"], "command");
-    assert!(handler["command"].as_str().unwrap().contains(OWN_MARKER), "{handler}");
+    let command = handler["command"].as_str().unwrap();
+    assert!(command.contains(OWN_MARKER.0) && command.contains(OWN_MARKER.1), "{handler}");
     assert_eq!(handler["timeout"], 86_400, "與 Claude 的權限請求 hook 一樣等 24 小時");
 }
 
