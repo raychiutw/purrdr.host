@@ -183,7 +183,7 @@ impl ApprovalHub {
         })
     }
 
-    /// 核准的裝置回答(核准或拒絕):驗證碼不符不核准;結果立即生效、記稽核、通知其他核准裝置。呼叫前已確認 `answerer` 能核准。
+    /// 核准的裝置回答(核准或拒絕):驗證碼(使用者輸入新裝置畫面上的碼)不符不核准，錯太多次作廢;結果立即生效、記稽核、通知其他核准裝置。呼叫前已確認 `answerer` 能核准。
     pub async fn answer(&self, request: DeviceApprovalAnswer, answerer: &Device) -> ServerMessage {
         // 唯讀裝置在入口(x-write)就被拒，這裡再擋一次:授權不只靠上游的檢查。
         if answerer.read_only {
@@ -200,7 +200,7 @@ impl ApprovalHub {
                 return error(
                     Some(request.request_id),
                     ErrorCode::InvalidMessage,
-                    "approving needs the verification_code shown on both devices",
+                    "approving needs the verification_code shown on the new device",
                 );
             };
             ApprovalDecision::Approve { verification_code }
@@ -256,6 +256,26 @@ impl ApprovalHub {
                     "the verification code does not match",
                 )
             }
+            Err(AnswerFailure::AttemptsExceeded) => {
+                self.audit.record(
+                    AuditEvent::DeviceApproval {
+                        device_id: request.approval_id.clone(),
+                        device_name: String::new(),
+                        result: "code_attempts_exceeded",
+                        by_device_id: Some(answerer.device_id.clone()),
+                    },
+                    now,
+                );
+                let _ = self.changes.send(Change::Closed {
+                    approval_id: request.approval_id,
+                    outcome: DeviceApprovalStatus::Denied,
+                });
+                error(
+                    Some(request.request_id),
+                    ErrorCode::DeviceApprovalClosed,
+                    "too many wrong verification codes; this approval was cancelled",
+                )
+            }
             Err(AnswerFailure::Storage(_)) => error(
                 Some(request.request_id),
                 ErrorCode::InternalError,
@@ -271,7 +291,6 @@ pub(crate) fn request_of(device: &Device) -> DeviceApprovalRequest {
         approval_id: device.device_id.clone(),
         device_name: device.name.clone(),
         read_only: device.read_only,
-        verification_code: device.verification_code.clone().unwrap_or_default(),
         requested_at: rfc3339(device.paired_at),
         expires_at: device.approval_expires_at.map(rfc3339).unwrap_or_default(),
     }

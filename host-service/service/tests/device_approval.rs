@@ -10,7 +10,7 @@ mod support;
 
 use std::time::{Duration, SystemTime};
 
-use purrdr_host_service::device_store::{APPROVAL_LIFETIME, AnswerFailure, Approval, ApprovalDecision, DeviceStore, TokenRejection};
+use purrdr_host_service::device_store::{APPROVAL_LIFETIME, AnswerFailure, MAX_FAILED_APPROVAL_CODE_ATTEMPTS, Approval, ApprovalDecision, DeviceStore, TokenRejection};
 use serde_json::{Value, json};
 use support::{FakeHerdr, TestClient, TestHostService, http_request, recorded, start_service};
 use tempfile::TempDir;
@@ -108,6 +108,51 @@ fn approving_with_a_wrong_code_does_not_approve() {
 
     assert!(matches!(outcome, Err(AnswerFailure::CodeMismatch)));
     assert!(matches!(store.authenticate(&second.device_token), Err(TokenRejection::PendingApproval(_))));
+}
+
+#[test]
+fn wrong_codes_void_the_approval_after_the_attempt_limit_even_if_the_real_code_follows() {
+    let (_directory, store) = empty_store();
+    let now = SystemTime::now();
+    redeem(&store, "第一支手機", false, now);
+    let second = redeem(&store, "第二支手機", false, now);
+    let real = second.device.verification_code.clone().unwrap();
+    let wrong = if real == "000000" { "000001" } else { "000000" };
+
+    for _ in 1..MAX_FAILED_APPROVAL_CODE_ATTEMPTS {
+        assert!(matches!(
+            store.answer_approval(&second.device.device_id, &approve(wrong), now),
+            Err(AnswerFailure::CodeMismatch)
+        ));
+    }
+    assert!(matches!(
+        store.answer_approval(&second.device.device_id, &approve(wrong), now),
+        Err(AnswerFailure::AttemptsExceeded)
+    ));
+
+    assert!(matches!(
+        store.answer_approval(&second.device.device_id, &approve(&real), now),
+        Err(AnswerFailure::Closed)
+    ));
+    assert!(matches!(store.authenticate(&second.device_token), Err(TokenRejection::Revoked(_))));
+    assert_eq!(store.approval_status(&second.device_token, now).unwrap().approval, Approval::Denied);
+}
+
+#[test]
+fn a_few_wrong_codes_below_the_limit_still_allow_the_real_code() {
+    let (_directory, store) = empty_store();
+    let now = SystemTime::now();
+    redeem(&store, "第一支手機", false, now);
+    let second = redeem(&store, "第二支手機", false, now);
+    let real = second.device.verification_code.clone().unwrap();
+    let wrong = if real == "000000" { "000001" } else { "000000" };
+    for _ in 1..MAX_FAILED_APPROVAL_CODE_ATTEMPTS {
+        let _ = store.answer_approval(&second.device.device_id, &approve(wrong), now);
+    }
+
+    let approved = store.answer_approval(&second.device.device_id, &approve(&real), now).unwrap();
+
+    assert_eq!(approved.approval, Approval::Approved);
 }
 
 #[test]
@@ -351,7 +396,7 @@ fn answer(approval_id: &str, approve: bool, code: Option<&str>) -> Value {
 }
 
 #[tokio::test]
-async fn approver_sees_the_request_with_the_same_code_and_can_approve_it() {
+async fn approver_sees_the_request_without_the_code_and_approves_by_typing_the_code_from_the_new_device() {
     let (_herdr, service) = service().await;
     let (mut approver, subscribed) = subscribed_approver(&service, &service.device_token).await;
     assert_eq!(subscribed["type"], "device_approvals.subscribe.result");
@@ -365,7 +410,8 @@ async fn approver_sees_the_request_with_the_same_code_and_can_approve_it() {
     assert_eq!(opened["type"], "device_approval.opened");
     assert_eq!(opened["stream_id"], "approvals-1");
     assert_eq!(opened["approval"]["device_name"], "新手機");
-    assert_eq!(opened["approval"]["verification_code"], code, "兩邊顯示同一組驗證碼");
+    assert!(opened["approval"].get("verification_code").is_none(), "核准裝置不收驗證碼:碼只在新裝置畫面上，由使用者輸入");
+    assert!(!opened.to_string().contains(code), "事件裡任何地方都不含驗證碼");
     assert_eq!(opened["approval"]["read_only"], false);
     let approval_id = opened["approval"]["approval_id"].as_str().unwrap().to_owned();
 
@@ -391,7 +437,8 @@ async fn subscribing_late_lists_the_requests_still_waiting() {
 
     let pending = subscribed["pending"].as_array().unwrap();
     assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0]["verification_code"], paired["approval"]["verification_code"]);
+    assert!(pending[0].get("verification_code").is_none(), "訂閱結果不帶驗證碼");
+    assert!(!subscribed.to_string().contains(paired["approval"]["verification_code"].as_str().unwrap()));
 }
 
 #[tokio::test]
@@ -411,6 +458,35 @@ async fn approving_with_a_wrong_code_is_refused_and_the_request_keeps_waiting() 
     assert_eq!(missing["code"], "invalid_message");
     assert_eq!(status(&service, paired["device_token"].as_str().unwrap()).await.1["status"], "pending");
     assert!(service.audit_log().contains("code_mismatch"));
+}
+
+#[tokio::test]
+async fn too_many_wrong_codes_void_the_request_audit_it_and_tell_every_approver() {
+    let (_herdr, service) = service().await;
+    let (mut approver, _) = subscribed_approver(&service, &service.device_token).await;
+    let (_, paired) = pair_with_approval(&service, "冒名的手機").await;
+    let device_token = paired["device_token"].as_str().unwrap();
+    let opened = approver.receive().await;
+    let approval_id = opened["approval"]["approval_id"].as_str().unwrap();
+    let real = paired["approval"]["verification_code"].as_str().unwrap();
+    let wrong = if real == "000000" { "000001" } else { "000000" };
+
+    for _ in 1..MAX_FAILED_APPROVAL_CODE_ATTEMPTS {
+        assert_eq!(
+            approver.request(answer(approval_id, true, Some(wrong))).await["code"],
+            "device_approval_code_mismatch"
+        );
+    }
+    let last = approver.request(answer(approval_id, true, Some(wrong))).await;
+    let closed = approver.receive().await;
+    let after = approver.request(answer(approval_id, true, Some(real))).await;
+
+    assert_eq!(last["code"], "device_approval_closed");
+    assert_eq!(closed["type"], "device_approval.closed");
+    assert_eq!(closed["outcome"], "denied");
+    assert_eq!(after["code"], "device_approval_closed", "作廢後連對的碼也不行");
+    assert_eq!(status(&service, device_token).await.1["status"], "denied");
+    assert!(service.audit_log().contains("code_attempts_exceeded"));
 }
 
 #[tokio::test]

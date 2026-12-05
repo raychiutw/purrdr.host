@@ -516,7 +516,7 @@ pub struct Hello {
     /// app 版本(主.次.修訂開頭)。比 0.56.0 舊或沒給時，主機服務只送 0.55.x 認得的錯誤碼(見 ErrorCode);另用於診斷。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_version: Option<String>,
-    /// 身分挑戰(0.58.0 起,raychiutw/purrdr.host#204;welcome.features 有 host_identity 才送):app 每次連線產生的隨機值，小寫十六進位，16 到 64 位元組。有帶，welcome.host_identity 就帶主機對它的簽章;格式不合回 invalid_message。選填，舊 app 不送。
+    /// 身分挑戰(0.58.0 起,raychiutw/purrdr.host#204;app 可一律送，不認得的舊主機會忽略):app 每次連線產生的隨機值，小寫十六進位，16 到 64 位元組。有帶，welcome.host_identity 就帶主機對它的簽章;格式不合回 invalid_message。選填，舊 app 不送。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub challenge: Option<String>,
 }
@@ -548,7 +548,7 @@ pub struct Welcome {
     /// 主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_id: Option<String>,
-    /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。host_identity(0.58.0 起,raychiutw/purrdr.host#204:welcome.host_identity 帶主機身分公鑰,hello 的選填 challenge 換簽章)。paged_tool_output(0.58.0 起,raychiutw/purrdr.host#200:截斷的工具結果帶 truncated 與 source,conversation.tool_output 以 source 分頁讀全文,單頁上限 1 MiB、照樣遮蔽機密)。login_shell(0.58.0 起,raychiutw/purrdr.host#208、ADR-0010:shell.open／attach／detach／input／resize／close／list,主機服務以 PTY 持有主機使用者的登入 Shell，app 只送按鍵 bytes，不能指定要執行的程式)。shell_activity(0.58.0 起,raychiutw/purrdr.host#203:agents.list 的 panes[].shell_activity 帶純終端機 Pane 的工作中／閒置,指令在前景跑完時沿用既有的完成推播)。device_approval(0.58.0 起，raychiutw/purrdr.host#205、ADR-0026:新裝置待核准——帶 device_approval 配對的裝置權杖先是待核准，由已核准且非唯讀的裝置以 device_approvals.subscribe 收請求、device_approval.answer 核准或拒絕;驗證碼見 DeviceApprovalRequest)。舊版主機沒有這個欄位，等於沒有任何功能。
+    /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。host_identity(0.58.0 起,raychiutw/purrdr.host#204:welcome.host_identity 帶主機身分公鑰,hello 的選填 challenge 換簽章)。paged_tool_output(0.58.0 起,raychiutw/purrdr.host#200:截斷的工具結果帶 truncated 與 source,conversation.tool_output 以 source 分頁讀全文,單頁上限 1 MiB、照樣遮蔽機密)。login_shell(0.58.0 起,raychiutw/purrdr.host#208、ADR-0010:shell.open／attach／detach／input／resize／close／list,主機服務以 PTY 持有主機使用者的登入 Shell，app 只送按鍵 bytes，不能指定要執行的程式)。shell_activity(0.58.0 起,raychiutw/purrdr.host#203:agents.list 的 panes[].shell_activity 帶純終端機 Pane 的工作中／閒置,指令在前景跑完時沿用既有的完成推播)。device_approval(0.58.0 起，raychiutw/purrdr.host#205、ADR-0026:新裝置待核准——帶 device_approval 配對的裝置權杖先是待核准，由已核准且非唯讀的裝置以 device_approvals.subscribe 收請求、device_approval.answer 核准或拒絕;驗證碼只顯示在新裝置上，由核准的人輸入，見 DeviceApprovalAnswer)。舊版主機沒有這個欄位，等於沒有任何功能。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub features: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3800,7 +3800,7 @@ pub struct PairResponse {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PairApproval {
     pub status: DeviceApprovalStatus,
-    /// 只在 pending 時有:6 位數驗證碼，待核准的裝置顯示它，核准的裝置在 device_approval.opened 也顯示同一組，使用者比對相同才核准。
+    /// 只在 pending 時有:6 位數驗證碼，待核准的裝置顯示在畫面上。主機服務不把它送給核准裝置(device_approval.opened 與 device_approvals.subscribe.result 都沒有);使用者必須在核准裝置上輸入這一組，由 device_approval.answer 帶回主機核對。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification_code: Option<String>,
     /// 只在 pending 時有:作廢時間(RFC 3339 UTC,到秒)。
@@ -3824,7 +3824,7 @@ pub enum DeviceApprovalStatus {
     Unrecognized,
 }
 
-/// 一筆等核准的新裝置(0.58.0 起,#205)。驗證碼與待核准的裝置畫面上的相同;使用者必須確認兩邊一致才核准，不一致就拒絕。
+/// 一筆等核准的新裝置(0.58.0 起,#205)。不含驗證碼:驗證碼只顯示在待核准的新裝置畫面上，不送給核准裝置(不送，才擋得住使用者誤核准冒名裝置——核准的人必須看著新裝置、把畫面上的 6 位數輸入核准裝置)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeviceApprovalRequest {
     /// 這筆核准的識別碼(不是裝置權杖，不能拿來登入)。
@@ -3833,7 +3833,6 @@ pub struct DeviceApprovalRequest {
     pub device_name: String,
     /// 核准後這支裝置是否唯讀(由配對碼決定)。
     pub read_only: bool,
-    pub verification_code: String,
     pub requested_at: String,
     pub expires_at: String,
 }
@@ -3868,13 +3867,13 @@ pub struct DeviceApprovalClosed {
     pub outcome: DeviceApprovalStatus,
 }
 
-/// 核准或拒絕一筆待核准的新裝置(0.58.0 起,#205)。寫入類:唯讀裝置回 read_only_device(也記稽核 write)。核准(approve 為 true)必須帶 verification_code(畫面上顯示、與待核准裝置比對過的那一組)，不符回 device_approval_code_mismatch、不核准;拒絕不需要。approval_id 不認得、已結束或已作廢回 device_approval_closed。核准／拒絕立即生效，並記稽核紀錄 device_approval(誰核准的、結果)。
+/// 核准或拒絕一筆待核准的新裝置(0.58.0 起,#205)。寫入類:唯讀裝置回 read_only_device(也記稽核 write)。核准(approve 為 true)必須帶 verification_code:使用者在核准裝置上輸入的、新裝置畫面顯示的 6 位數(主機服務不把驗證碼送給核准裝置)，主機以定時比對核對，不符回 device_approval_code_mismatch、不核准、請求仍在等;同一筆累計猜錯 5 次，這筆作廢(視同被拒絕:推 device_approval.closed outcome denied、新裝置查到 denied、記稽核 code_attempts_exceeded)，之後再答回 device_approval_closed;拒絕不需要驗證碼。approval_id 不認得、已結束或已作廢回 device_approval_closed。核准／拒絕立即生效，並記稽核紀錄 device_approval(誰核准的、結果)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeviceApprovalAnswer {
     pub request_id: String,
     pub approval_id: String,
     pub approve: bool,
-    /// approve 為 true 時必帶。
+    /// approve 為 true 時必帶:使用者在核准裝置上輸入的、新裝置畫面顯示的 6 位數。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification_code: Option<String>,
 }
