@@ -50,6 +50,7 @@ pub fn run(arguments: &[String], platform: Platform, environment: &SocketEnviron
                 device_id: issued.device.device_id,
                 device_token: issued.device_token,
                 read_only,
+                approval: None,
             };
             println!("{}", serde_json::to_string(&response).expect("協定訊息可序列化"));
             ExitCode::SUCCESS

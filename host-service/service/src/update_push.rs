@@ -190,6 +190,11 @@ impl Pairing {
         }
     }
 
+    /// 裝置資料夾名稱(`push-<推播裝置 id>`)。
+    pub(crate) fn directory_name(&self) -> String {
+        self.device_name()
+    }
+
     fn device_name(&self) -> String {
         self.directory.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
     }
