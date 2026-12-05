@@ -19,16 +19,19 @@ expect_decision() {
   [ "$actual" = "$expected" ] || fail "$description:預期 [$expected],實際 [$actual]"
 }
 
-released="$(printf 'release=true\ndry_run=false')"
-not_released="$(printf 'release=false\ndry_run=false')"
-dry_run="$(printf 'release=true\ndry_run=true')"
+out() { printf 'release=%s\ndry_run=%s\nchannel=%s\nlatest=%s' "$1" "$2" "$3" "$4"; }
+stable_latest="$(out true false stable true)"
+stable_not_latest="$(out true false stable false)"
+beta="$(out true false beta false)"
+none="$(out false false none false)"
+dry_run="$(out true true stable false)"
 
-expect_decision "master 版本號有變就發行" "$released" push master false 0.56.0 0.55.0
-expect_decision "master 版本號沒變不發行" "$not_released" push master false 0.55.0 0.55.0
-expect_decision "release/* 版本號有變就發行" "$released" push release/0.55 false 0.55.3 0.55.2
-expect_decision "release/* 版本號沒變不發行" "$not_released" push release/0.55 false 0.55.2 0.55.2
-expect_decision "手動從 master 發行" "$released" workflow_dispatch master false 0.55.0 0.55.0
-expect_decision "手動從 release/* 發行" "$released" workflow_dispatch release/0.55 false 0.55.2 0.55.2
+expect_decision "master 版本號有變就發正式版並標 Latest" "$stable_latest" push master false 0.56.0 0.55.0
+expect_decision "master 版本號沒變發 beta(不標 Latest)" "$beta" push master false 0.55.0 0.55.0
+expect_decision "release/* 版本號有變發正式版但不標 Latest" "$stable_not_latest" push release/0.55 false 0.55.3 0.55.2
+expect_decision "release/* 版本號沒變不發行(也不發 beta)" "$none" push release/0.55 false 0.55.2 0.55.2
+expect_decision "手動從 master 發正式版並標 Latest" "$stable_latest" workflow_dispatch master false 0.55.0 0.55.0
+expect_decision "手動從 release/* 發正式版不標 Latest" "$stable_not_latest" workflow_dispatch release/0.55 false 0.55.0 0.55.0
 expect_decision "手動從其他分支正式發行要擋" "exit 1" workflow_dispatch feature/x false 0.55.0 0.55.0
 expect_decision "名稱只是含 release 的分支要擋" "exit 1" workflow_dispatch feat/release/x false 0.55.0 0.55.0
 expect_decision "試跑可從任何分支" "$dry_run" workflow_dispatch feature/x true 0.55.0 0.55.0
@@ -46,8 +49,8 @@ problems = []
 push = triggers["push"]
 if push.get("branches") != ["master", "release/*"]:
     problems.append(f"push.branches 應為 master 與 release/*:{push.get('branches')}")
-if push.get("paths") != ["host-service/service/Cargo.toml"]:
-    problems.append(f"push.paths 應只有 Cargo.toml:{push.get('paths')}")
+if push.get("paths") != ["host-service/**", "!host-service/**/*.md"]:
+    problems.append(f"push.paths 應為主機服務目錄(排除 md):{push.get('paths')}")
 dry_run_input = ((triggers["workflow_dispatch"] or {}).get("inputs") or {}).get("dry_run") or {}
 if dry_run_input.get("type") != "boolean" or dry_run_input.get("default") is not False:
     problems.append("workflow_dispatch 要有 dry_run 布林輸入，預設 false")
@@ -57,6 +60,18 @@ if "dry_run" not in str(jobs["notarize"].get("if", "")):
 uploads = [step for step in jobs["publish"]["steps"] if "gh release create" in step.get("run", "")]
 if len(uploads) != 1 or "dry_run != 'true'" not in str(uploads[0].get("if", "")):
     problems.append("gh release create 要單獨一步，且試跑時跳過")
+create = uploads[0]["run"] if uploads else ""
+if "--draft" not in create:
+    problems.append("Release 要先以 draft 建立")
+publish_steps = [step for step in jobs["publish"]["steps"] if "--draft=false" in step.get("run", "")]
+if len(publish_steps) != 1:
+    problems.append("檔案上傳完要有單獨一步把 draft 公開(--draft=false)")
+elif "prerelease" not in publish_steps[0]["run"] or "latest" not in publish_steps[0]["run"]:
+    problems.append("公開時要依頻道設定 prerelease 與 latest")
+if "set-version" not in str(jobs["build"]["steps"]):
+    problems.append("build 要先把 Cargo 版號改成 beta 版號，執行檔回報的版本才會與 tag 一致")
+if not any("prune" in step.get("run", "") for step in jobs["publish"]["steps"]):
+    problems.append("publish 要有清理舊 beta 的步驟")
 for problem in problems:
     print(f"FAIL: {problem}")
 sys.exit(1 if problems else 0)
