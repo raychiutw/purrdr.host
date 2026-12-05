@@ -78,6 +78,8 @@ pub enum ClientMessage {
     PaneTerminalScroll(PaneTerminalScroll),
     #[serde(rename = "pane.terminal.close")]
     PaneTerminalClose(PaneTerminalClose),
+    #[serde(rename = "pane.terminal.replay")]
+    PaneTerminalReplay(PaneTerminalReplay),
     #[serde(rename = "file.stat")]
     FileStat(FileStat),
     #[serde(rename = "file.read")]
@@ -297,6 +299,10 @@ pub enum ServerMessage {
     PaneTerminalFrame(PaneTerminalFrame),
     #[serde(rename = "pane.terminal.closed")]
     PaneTerminalClosed(PaneTerminalClosed),
+    #[serde(rename = "pane.terminal.replay.chunk")]
+    PaneTerminalReplayChunk(PaneTerminalReplayChunk),
+    #[serde(rename = "pane.terminal.replay.end")]
+    PaneTerminalReplayEnd(PaneTerminalReplayEnd),
     #[serde(rename = "file.stat.result")]
     FileStatResult(FileStatResult),
     #[serde(rename = "directory.list.result")]
@@ -483,7 +489,7 @@ pub struct Welcome {
     /// 主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_id: Option<String>,
-    /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。舊版主機沒有這個欄位，等於沒有任何功能。
+    /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。舊版主機沒有這個欄位，等於沒有任何功能。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub features: Option<Vec<String>>,
 }
@@ -793,6 +799,62 @@ pub enum TerminalScrollSource {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaneTerminalClose {
     pub stream_id: String,
+}
+
+/// 重播 Pane 終端機(0.58.0 起,raychiutw/purrdr.host#202;welcome.features 有 terminal_replay 才送):主機服務替每個開過終端機串流的 Pane 用 headless terminal model 吃 herdr 的畫面更新，保留捲出畫面的最近 10,000 行歷史(只存記憶體)。這個請求把歷史、目前畫面、游標與輸入模式重組成一段 ANSI bytes，以 64 KiB 為上限分塊(pane.terminal.replay.chunk,index 從 0 起連續)送出，最後送 pane.terminal.replay.end 當結束標記。app 把全部分塊依序餵進一個剛建立、格數等於分塊 width／height 的 terminal 即還原。target 要與開終端機串流時的 target 完全相同(pane id 與 terminal id 是各自的 model);沒有這個 target 的 model(從沒開過、或 herdr 已回報該終端機結束而釋放)回 invalid_message。唯讀，唯讀裝置也可用;不經 herdr，只讀主機記憶體。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaneTerminalReplay {
+    pub request_id: String,
+    /// 開終端機串流時的 target(pane id 或 terminal id)。
+    pub target: String,
+}
+
+/// 重播內容的一個分塊(0.58.0 起,#202):bytes 解碼後最多 64 KiB，所有分塊依 index 串起來才是完整的 ANSI 內容(分塊可能切在跳脫序列或多位元組字元中間，不能單獨解析)。以 pane.terminal.replay.end 結束。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaneTerminalReplayChunk {
+    /// 重播請求的 request_id。
+    pub request_id: String,
+    /// 從 0 起連續。
+    pub index: i64,
+    /// model 的欄數;餵 bytes 的 terminal 要先設成這個格數。
+    pub width: i64,
+    /// model 的列數。
+    pub height: i64,
+    /// ANSI bytes 的標準 base64。內容是捲出畫面的歷史行，接著畫面各列(每列結尾換行，最後一列除外)，再接輸入模式與游標位置;歷史與畫面都帶 SGR 顏色與樣式。
+    pub bytes: String,
+}
+
+/// 重播結束標記(0.58.0 起,#202):收到它才表示分塊齊了。游標與輸入模式也在這裡以結構化欄位回報(同樣已寫進分塊的 bytes)。herdr 的畫面更新只重畫 cell，不帶程式開的滑鼠與輸入模式;所以模式欄位只反映畫面更新裡實際出現的序列，通常是預設值。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaneTerminalReplayEnd {
+    pub request_id: String,
+    /// 這次送了幾個分塊(index 0 到 chunks - 1)。
+    pub chunks: i64,
+    pub width: i64,
+    pub height: i64,
+    /// 捲出畫面、包含在重播裡的歷史行數(上限 10,000，超過時丟棄最舊的)。
+    pub history_lines: i64,
+    /// 游標在畫面內的列，從 0 起。
+    pub cursor_row: i64,
+    /// 游標在畫面內的欄，從 0 起。
+    pub cursor_column: i64,
+    pub cursor_visible: bool,
+    /// true 時目前是 alternate screen(重播只含它的畫面，沒有歷史)。
+    pub alt_screen: bool,
+    /// none、click(1000)、drag(1002)或 motion(1003)。
+    pub mouse_mode: String,
+    /// default、utf8(1005)或 sgr(1006)。
+    pub mouse_encoding: String,
+    /// DECCKM(?1)。
+    pub application_cursor: bool,
+    /// DECKPAM(ESC =)。
+    pub application_keypad: bool,
+    /// ?2004。
+    pub bracketed_paste: bool,
+    /// ?1004。
+    pub focus_reporting: bool,
+    /// ?1007。
+    pub alternate_scroll: bool,
 }
 
 /// 定位對話紀錄(#59)。session 必須是 herdr snapshot 目前某個 Agent 的 agent_session;格式與 cwd 由主機服務從 snapshot 取得，app 不能指定路徑。

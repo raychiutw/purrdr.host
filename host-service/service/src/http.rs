@@ -58,6 +58,8 @@ pub(crate) struct ServiceContext {
     pub service_management: Option<crate::remote_management::ServiceManagement>,
     /// Send When Done 佇列;觀察者沒啟動時 None。
     pub observer: Option<crate::agent_observer::AgentObserver>,
+    /// Pane 終端機的 headless model(全主機共用，斷線重連後以 pane.terminal.replay 取回)。
+    pub terminal_models: crate::terminal_model::TerminalModels,
     /// 同一 Pane 的寫入排隊(全主機共用，跨連線也不交錯)。
     pub pane_locks: crate::pane_lock::PaneLocks,
     /// 帶 idempotency_key 的請求(全主機共用，重送常在另一條連線上)。
