@@ -140,14 +140,16 @@ async fn list(client: &mut TestClient) -> Vec<Value> {
 
 /// 輪詢到 `shell.list` 符合條件(閒置掃描在背景執行)。
 async fn list_until(client: &mut TestClient, condition: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+    let mut last = Vec::new();
     for _ in 0..200 {
         let shells = list(client).await;
         if condition(&shells) {
             return shells;
         }
+        last = shells;
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    panic!("等 shell.list 符合條件逾時");
+    panic!("等 shell.list 符合條件逾時,最後一次:{last:?}");
 }
 
 fn process_is_alive(pid: &str) -> bool {
@@ -314,7 +316,12 @@ async fn a_detached_shell_ends_after_24_idle_hours_but_an_attached_one_does_not(
     let harness = harness().await;
     let mut client = connect(&harness.service, &harness.service.device_token).await;
     let attached = open(&mut client, "r1").await;
+    // 閒置從「最後一次輸出」算起:先等兩個 shell 的開頭輸出(提示字元)都到了,時鐘才不會在它們之前推進。
+    input(&mut client, &attached, "echo ready-$((1+1))\n").await;
+    output_until(&mut client, &attached, "ready-2").await;
     let detached = open(&mut client, "r2").await;
+    input(&mut client, &detached, "echo ready-$((1+1))\n").await;
+    output_until(&mut client, &detached, "ready-2").await;
     client.send(json!({"type": "shell.detach", "shell_id": detached})).await;
     // detach 生效(閒置從這一刻算起)之後才推進時鐘。
     list_until(&mut client, |shells| {
@@ -340,11 +347,48 @@ async fn a_detached_shell_ends_after_24_idle_hours_but_an_attached_one_does_not(
     assert_eq!(list(&mut client).await.len(), 1);
 }
 
+/// 沒人 attach 但還在輸出的長指令不能被收:閒置要「沒人 attach 且 24 小時沒有輸出」,有輸出就重新計時。
+#[tokio::test]
+async fn a_detached_shell_that_keeps_producing_output_is_not_reaped_until_it_has_been_silent_for_24_hours() {
+    let harness = harness().await;
+    let mut client = connect(&harness.service, &harness.service.device_token).await;
+    let shell_id = open(&mut client, "r1").await;
+    // 約 5 秒的輸出(每 50ms 一行),之後就安靜。
+    input(
+        &mut client,
+        &shell_id,
+        "(i=0; while [ $i -lt 100 ]; do echo tick; i=$((i+1)); sleep 0.05; done) &\n",
+    )
+    .await;
+    output_until(&mut client, &shell_id, "tick").await;
+    client.send(json!({"type": "shell.detach", "shell_id": shell_id})).await;
+    list_until(&mut client, |shells| shells.iter().all(|shell| shell["attached"] == false)).await;
+
+    // 輸出期間時鐘走了 32 小時(每步 8 小時):從 detach 算已超過 24 小時,但每一步之間都有輸出,不能收。
+    for _ in 0..4 {
+        harness.clock.advance(Duration::from_secs(8 * 60 * 60));
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert_eq!(list(&mut client).await.len(), 1, "還在輸出的 shell 被收了");
+    }
+
+    // 輸出結束(等指令跑完)之後安靜滿 24 小時才收。
+    tokio::time::sleep(Duration::from_millis(5500)).await;
+    harness.clock.advance(Duration::from_secs(24 * 60 * 60 - 1));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(list(&mut client).await.len(), 1, "安靜只差一秒滿 24 小時");
+    harness.clock.advance(Duration::from_secs(2));
+    list_until(&mut client, |shells| shells.is_empty()).await;
+    assert_eq!(closed_reason(&harness.service, &shell_id).await, json!("idle"));
+}
+
 #[tokio::test]
 async fn the_idle_clock_starts_when_the_last_device_detaches() {
     let harness = harness().await;
     let mut client = connect(&harness.service, &harness.service.device_token).await;
     let shell_id = open(&mut client, "r1").await;
+    // 開頭輸出(提示字元)先到,時鐘才推進:輸出也會重新計閒置。
+    input(&mut client, &shell_id, "echo ready-$((1+1))\n").await;
+    output_until(&mut client, &shell_id, "ready-2").await;
 
     // attach 了 23 小時才 detach:閒置從 detach 才開始算。
     harness.clock.advance(Duration::from_secs(23 * 60 * 60));
@@ -411,6 +455,59 @@ async fn a_shell_that_exits_by_itself_reports_its_exit_code_and_is_released() {
     assert_eq!(closed["reason"], "exited");
     // 名額釋放。
     open(&mut client, "r2").await;
+}
+
+/// 結束 shell 要連它的後代程序一起結束:前景的長指令、背景工作、`nohup` 與 `disown` 的工作(它們不理 SIGHUP)都不能留下。
+#[tokio::test]
+async fn closing_a_shell_also_terminates_its_descendants_including_nohup_and_disowned_jobs() {
+    /// 測試失敗時也不留下 sleep 程序。
+    struct Cleanup(Vec<String>);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            for pid in &self.0 {
+                let _ = std::process::Command::new("kill")
+                    .args(["-9", pid])
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            }
+        }
+    }
+
+    let harness = harness().await;
+    let mut client = connect(&harness.service, &harness.service.device_token).await;
+    let shell_id = open(&mut client, "r1").await;
+    // 四種後代:背景工作、nohup 背景工作、disown 的背景工作、子 shell 裡的 sleep(獨特的秒數只是為了好辨認)。
+    input(&mut client, &shell_id, "sleep 7301 & echo bg=$! x$((1+1))\n").await;
+    let background = pid_after(&output_until(&mut client, &shell_id, " x2").await, "bg=");
+    input(&mut client, &shell_id, "nohup sleep 7302 >/dev/null 2>&1 & echo nh=$! x$((2+2))\n").await;
+    let nohup = pid_after(&output_until(&mut client, &shell_id, " x4").await, "nh=");
+    input(&mut client, &shell_id, "sleep 7303 & disown; echo dw=$! x$((3+3))\n").await;
+    let disowned = pid_after(&output_until(&mut client, &shell_id, " x6").await, "dw=");
+    input(&mut client, &shell_id, "(sleep 7304 & echo sub=$! x$((4+4))) \n").await;
+    let sub = pid_after(&output_until(&mut client, &shell_id, " x8").await, "sub=");
+    let descendants = vec![background, nohup, disowned, sub];
+    let labels = ["背景工作", "nohup", "disown", "子 shell"];
+    let _cleanup = Cleanup(descendants.clone());
+    for pid in &descendants {
+        assert!(process_is_alive(pid), "{pid} 應該在跑");
+    }
+
+    request(&mut client, json!({"type": "shell.close", "request_id": "c1", "shell_id": shell_id})).await;
+
+    for (pid, label) in descendants.iter().zip(labels) {
+        for _ in 0..200 {
+            if !process_is_alive(pid) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!process_is_alive(pid), "shell.close 之後後代程序({label}){pid} 還活著");
+    }
+}
+
+fn pid_after(output: &str, marker: &str) -> String {
+    let after = output.split(marker).last().unwrap();
+    after.chars().take_while(char::is_ascii_digit).collect()
 }
 
 #[tokio::test]
@@ -498,4 +595,146 @@ async fn input_from_a_connection_that_is_not_attached_is_ignored() {
 
     let replay = attach(&mut client, "r2", &shell_id).await;
     assert!(!replay.contains("ignored-2"), "沒有 attach 的連線不能寫輸入:{replay:?}");
+}
+
+// ---- 撤銷即結束該裝置的 Shell(review 發現;使用者決定) ----
+
+/// 為 `token` 的裝置開一個 shell,回傳 (連線, shell_id, pid)。
+async fn shell_with_pid(service: &TestHostService, token: &str) -> (TestClient, String, String) {
+    let mut client = connect(service, token).await;
+    let shell_id = open(&mut client, "r1").await;
+    input(&mut client, &shell_id, "echo pid=$$ x$((1+1))\n").await;
+    let pid = pid_from(&output_until(&mut client, &shell_id, " x2").await);
+    assert!(process_is_alive(&pid), "pid {pid}");
+    (client, shell_id, pid)
+}
+
+async fn wait_until_dead(pid: &str) {
+    for _ in 0..200 {
+        if !process_is_alive(pid) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("撤銷之後 shell 程序 {pid} 還活著");
+}
+
+/// 稽核裡這個 shell 的 closed 紀錄的原因(等它寫入)。
+async fn closed_reason(service: &TestHostService, shell_id: &str) -> Value {
+    for _ in 0..200 {
+        if let Some(line) = shell_audit(service)
+            .into_iter()
+            .find(|line| line["action"] == "closed" && line["shell_id"] == shell_id)
+        {
+            return line["reason"].clone();
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("稽核沒有 {shell_id} 的 closed 紀錄");
+}
+
+#[tokio::test]
+async fn device_revoke_self_ends_all_of_its_shells() {
+    let harness = harness().await;
+    let victim = harness.service.pair_device("要撤銷的手機", false);
+    let (mut client, shell_id, pid) = shell_with_pid(&harness.service, &victim.device_token).await;
+    let bystander = harness.service.pair_device("旁人的手機", false);
+    let (_bystander_client, _, bystander_pid) = shell_with_pid(&harness.service, &bystander.device_token).await;
+
+    let reply = request(&mut client, json!({"type": "device.revoke_self", "request_id": "rv"})).await;
+    assert_eq!(reply["type"], "device.revoke_self.result", "{reply}");
+
+    wait_until_dead(&pid).await;
+    assert_eq!(closed_reason(&harness.service, &shell_id).await, json!("device_revoked"));
+    assert!(process_is_alive(&bystander_pid), "別支裝置的 shell 不受影響");
+}
+
+#[tokio::test]
+async fn revoking_over_https_ends_all_of_its_shells() {
+    let harness = harness().await;
+    let victim = harness.service.pair_device("要撤銷的手機", false);
+    let (_client, shell_id, pid) = shell_with_pid(&harness.service, &victim.device_token).await;
+
+    let (status, _) = support::http_request(&harness.service, "POST", "/v1/revoke", Some(&victim.device_token), None).await;
+
+    assert_eq!(status, 204);
+    wait_until_dead(&pid).await;
+    assert_eq!(closed_reason(&harness.service, &shell_id).await, json!("device_revoked"));
+}
+
+#[tokio::test]
+async fn revoking_from_another_device_ends_all_of_its_shells() {
+    let harness = harness().await;
+    let victim = harness.service.pair_device("遺失的手機", false);
+    let (_client, shell_id, pid) = shell_with_pid(&harness.service, &victim.device_token).await;
+    let mut requester = connect(&harness.service, &harness.service.device_token).await;
+
+    let reply = request(
+        &mut requester,
+        json!({"type": "devices.revoke", "request_id": "rv", "device_id": victim.device.device_id}),
+    )
+    .await;
+    assert_eq!(reply["type"], "devices.revoke.result", "{reply}");
+
+    wait_until_dead(&pid).await;
+    assert_eq!(closed_reason(&harness.service, &shell_id).await, json!("device_revoked"));
+}
+
+/// 主機上的 `purrdr revoke` 是另一個程序、只改裝置檔;裝置沒有連線時也沒有連線層能發現,由主機服務自己定期核對。
+#[tokio::test]
+async fn revoking_from_the_host_command_line_ends_the_shells_of_a_disconnected_device() {
+    let harness = harness().await;
+    let victim = harness.service.pair_device("遺失的手機", false);
+    let (client, shell_id, pid) = shell_with_pid(&harness.service, &victim.device_token).await;
+    drop(client);
+
+    harness.service.store().revoke(&victim.device.device_id, std::time::SystemTime::now()).unwrap();
+
+    wait_until_dead(&pid).await;
+    assert_eq!(closed_reason(&harness.service, &shell_id).await, json!("device_revoked"));
+}
+
+/// 撤銷與下一個按鍵之間沒有空窗:裝置檔一改，連一個 byte 都進不了 PTY(不等連線層、不等定期核對)。
+#[tokio::test]
+async fn once_the_device_is_no_longer_authorized_not_a_single_byte_reaches_the_pty() {
+    use purrdr_host_service::audit_log::AuditLog;
+    use purrdr_host_service::login_shell::LoginShells;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let directory = tempfile::tempdir().unwrap();
+    let shells = LoginShells::start(
+        LoginShellOptions {
+            program: Some(clean_sh(directory.path())),
+            idle_timeout: Duration::from_secs(24 * 60 * 60),
+            // 定期核對不在這個測試的範圍:要證明的是每次輸入自己的核對。
+            sweep_interval: Duration::from_secs(3600),
+            clock: ManualShellClock::default().clock(),
+        },
+        AuditLog::new(directory.path()),
+        None,
+    );
+    let authorized = Arc::new(AtomicBool::new(true));
+    let check = authorized.clone();
+    shells.set_device_check(Arc::new(move |_| check.load(Ordering::SeqCst)));
+    let attachment = shells.open("device", 80, 24).unwrap();
+    let shell_id = attachment.shell_id.clone();
+    shells.input("device", &shell_id, b"touch before\n".to_vec()).unwrap();
+    for _ in 0..200 {
+        if directory.path().join("before").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(directory.path().join("before").exists(), "授權時輸入要通");
+
+    authorized.store(false, Ordering::SeqCst);
+
+    assert!(shells.input("device", &shell_id, b"touch after\n".to_vec()).is_err());
+    assert!(shells.attach("device", &shell_id, None).is_err());
+    assert!(shells.open("device", 80, 24).is_err());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!directory.path().join("after").exists(), "撤銷之後的輸入不能進 PTY");
+    assert!(shells.list("device").is_empty(), "核對失敗的同時結束它的 shell");
+    shells.shutdown();
 }

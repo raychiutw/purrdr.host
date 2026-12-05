@@ -32,7 +32,7 @@ use crate::herdr_client::{HerdrClient, HerdrFailure, HerdrSubscription};
 use crate::herdr_state::{HerdrState, SNAPSHOT_METHOD};
 use crate::host_files::{self, FileAccessCache, FileAccessEnvironment, FileAccessRules, FileSnapshot, Located, Purpose, RequestPacing};
 use crate::http::{ServiceContext, blocking};
-use crate::login_shell::{Attachment, LoginShells, NotFound, OpenFailure, ShellEvent};
+use crate::login_shell::{Attachment, DEVICE_REVOKED, LoginShells, NotFound, OpenFailure, ShellEvent};
 use crate::pane_guard::{self, GuardFailure};
 use crate::pane_lock::PaneLocks;
 use crate::pane_screen;
@@ -206,6 +206,7 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         devices: context.devices.clone(),
         approvals: context.approvals.clone(),
         revocations: context.revocations.clone(),
+        login_shells: context.login_shells.clone(),
         self_revoked: self_revoked.clone(),
         observer: context.observer.clone(),
         agent_requests: context.agent_requests.clone(),
@@ -223,7 +224,13 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
     let mut revocations = context.revocations.subscribe();
     // 主機上的 `purrdr revoke` 是另一個程序，收不到通知：每個心跳間隔重新驗證一次。
     let mut token_checks = tokio::time::interval_at(tokio::time::Instant::now() + heartbeat.interval, heartbeat.interval);
-    let handler = tokio::spawn(handle_requests(dispatcher, request_queue, context.clone(), device_token.clone()));
+    let handler = tokio::spawn(handle_requests(
+        dispatcher,
+        request_queue,
+        context.clone(),
+        device_token.clone(),
+        device.device_id.clone(),
+    ));
     // 逾時沒收到任何 frame(含 pong)就當作 app 已經不在。
     let mut idle_deadline = tokio::time::Instant::now() + heartbeat.timeout;
     // 自己撤銷後等 app 回 close 的期限(app 持續送 frame 也不會重設)。
@@ -269,6 +276,10 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
     };
     // 結束處理就放掉這條連線的 herdr 訂閱與對話紀錄追蹤，Pane 終端機的子行程一併收尾。
     handler.abort();
+    if rejection_code.is_some() {
+        // 權杖已撤銷、被拒或作廢:它開的 Shell 一併結束(不等定期核對)。
+        context.login_shells.close_all(&device.device_id, DEVICE_REVOKED);
+    }
     let Some(code) = rejection_code else {
         writer.abort();
         return;
@@ -287,6 +298,7 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
 pub(crate) async fn revoke_own_token(
     devices: &DeviceStore,
     revocations: &broadcast::Sender<String>,
+    login_shells: &LoginShells,
     audit: &AuditLog,
     log: &crate::service_log::ServiceLog,
     device_id: &str,
@@ -297,6 +309,7 @@ pub(crate) async fn revoke_own_token(
     match blocking(move || devices.revoke(&revoking_device_id, SystemTime::now())).await {
         Ok(_) => {
             on_revoked();
+            login_shells.close_all(device_id, DEVICE_REVOKED);
             let _ = revocations.send(device_id.to_owned());
             audit.record(
                 AuditEvent::Revoked {
@@ -414,11 +427,23 @@ async fn write_outbound(mut outgoing: Outgoing, sources: OutboundSources, ping_i
 }
 
 /// 依收到的順序分派請求;每個訊息都重新驗證權杖，被拒時送錯誤與 close frame 後停止。
-async fn handle_requests(mut dispatcher: Dispatcher, mut queue: mpsc::Receiver<String>, context: ServiceContext, device_token: Option<String>) {
+async fn handle_requests(
+    mut dispatcher: Dispatcher,
+    mut queue: mpsc::Receiver<String>,
+    context: ServiceContext,
+    device_token: Option<String>,
+    device_id: String,
+) {
     while let Some(text) = queue.recv().await {
         match context.authenticate(device_token.as_deref()).await {
             Ok(device) => dispatcher.dispatch(&text, &device).await,
             Err(code) => {
+                if matches!(
+                    code,
+                    ErrorCode::DeviceTokenRevoked | ErrorCode::DevicePendingApproval | ErrorCode::DeviceTokenInvalid
+                ) {
+                    context.login_shells.close_all(&device_id, DEVICE_REVOKED);
+                }
                 let (message, frame) = rejection(code);
                 let _ = dispatcher.shared.outbound.send(Outbound::Message(message)).await;
                 let _ = dispatcher.shared.outbound.send(Outbound::Close(frame)).await;
@@ -806,6 +831,8 @@ struct SharedHandlers {
     approvals: crate::device_approval::ApprovalHub,
     /// 撤銷後通知被撤銷裝置的連線。
     revocations: broadcast::Sender<String>,
+    /// 撤銷時一併結束該裝置的登入 Shell。
+    login_shells: LoginShells,
     /// 這條連線已撤銷自己(device.revoke_self)。
     self_revoked: Arc<AtomicBool>,
     /// Send When Done 佇列;觀察者沒啟動時 None。
@@ -1227,9 +1254,17 @@ impl SharedHandlers {
 
     /// 撤銷發出請求的裝置自己(同 `POST /v1/revoke`，唯讀裝置也可以):回結果後以 1000 關閉這條連線，同裝置其他連線以 4401 關閉。
     async fn device_revoke_self(&self, request_id: String, device: &Device) {
-        let revoked = revoke_own_token(&self.devices, &self.revocations, &self.audit, &self.log, &device.device_id, || {
-            self.self_revoked.store(true, Ordering::Release);
-        })
+        let revoked = revoke_own_token(
+            &self.devices,
+            &self.revocations,
+            &self.login_shells,
+            &self.audit,
+            &self.log,
+            &device.device_id,
+            || {
+                self.self_revoked.store(true, Ordering::Release);
+            },
+        )
         .await;
         let reply = match revoked {
             Ok(()) => {
@@ -1270,6 +1305,7 @@ impl SharedHandlers {
         let target_device_id = device_id.clone();
         match blocking(move || devices.revoke(&target_device_id, SystemTime::now())).await {
             Ok(_) => {
+                self.login_shells.close_all(&device_id, DEVICE_REVOKED);
                 let _ = self.revocations.send(device_id.clone());
                 self.audit.record(
                     AuditEvent::Revoked {
@@ -1461,6 +1497,7 @@ impl TerminalLane {
                     &format!("this device already has {} login shells", crate::login_shell::MAXIMUM_SHELLS_PER_DEVICE),
                 ));
             }
+            Err(OpenFailure::Revoked) => return Some(error(Some(request_id), ErrorCode::DeviceTokenRevoked, "device token was revoked")),
             Err(OpenFailure::Spawn(message)) => {
                 return Some(error(
                     Some(request_id),

@@ -74,6 +74,7 @@ mod pane_terminal;
 mod permission_request;
 pub mod pi_journal;
 mod plan_usage;
+mod process_tree;
 mod push_delivery;
 mod push_plugin;
 mod question_confirmation;
@@ -365,6 +366,16 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     let approvals = device_approval::ApprovalHub::new(devices.clone(), audit.clone(), config.approval_push, config.transcripts.home.clone());
     let approval_sweeper = approvals.spawn_sweeper();
     let login_shells = login_shell::LoginShells::start(config.login_shell, audit.clone(), config.transcripts.home.clone());
+    {
+        // 每次動到 Shell 與定期掃描都以裝置檔核對擁有者:已核准且未撤銷才算數;讀不到裝置檔不當成撤銷(同連線層)。
+        let devices = devices.clone();
+        login_shells.set_device_check(std::sync::Arc::new(move |device_id| match devices.devices() {
+            Ok(all) => all
+                .iter()
+                .any(|device| device.device_id == device_id && device.revoked_at.is_none() && device.approval == device_store::Approval::Approved),
+            Err(_) => true,
+        }));
+    }
     let context = http::ServiceContext {
         herdr,
         agent_state,
