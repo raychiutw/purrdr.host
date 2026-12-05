@@ -178,7 +178,12 @@ impl BranchTracker {
     pub fn extend(&mut self, line: &str) -> bool {
         let Some(line) = parse(line) else { return true };
         let mut parent = line.parent.clone();
-        while let Some(through) = parent.as_ref().and_then(|id| self.others.get(id)) {
+        // 壞掉的紀錄可能讓 parent 自己指自己或繞成環:走過的不再走(同 `top_of` 的環處理)。
+        let mut visited: HashSet<&str> = HashSet::new();
+        while let Some((id, through)) = parent.as_ref().and_then(|id| self.others.get_key_value(id)) {
+            if !visited.insert(id.as_str()) {
+                break;
+            }
             parent = through.clone();
         }
         let attached = match &parent {
@@ -207,5 +212,46 @@ impl BranchTracker {
             }
         }
         attached
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 在背景執行緒跑,逾時視為卡住(測試不能跟著卡死)。
+    fn finishes_within_three_seconds<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(work());
+        });
+        receiver.recv_timeout(std::time::Duration::from_secs(3)).ok()
+    }
+
+    const PROMPT: &str = r#"{"type":"user","uuid":"P","parentUuid":null,"message":{"role":"user","content":"hi"}}"#;
+
+    #[test]
+    fn a_self_parented_line_does_not_hang_the_incremental_tracker() {
+        let finished = finishes_within_three_seconds(|| {
+            let mut tracker = BranchTracker::default();
+            tracker.extend(PROMPT);
+            tracker.extend(r#"{"type":"system","uuid":"S","parentUuid":"S"}"#);
+            tracker.extend(r#"{"type":"assistant","uuid":"A","parentUuid":"S","message":{"role":"assistant","content":[]}}"#)
+        });
+
+        assert!(finished.is_some(), "extend 沒有結束:parentUuid 指向自己的行讓它無限迴圈");
+    }
+
+    #[test]
+    fn a_parent_cycle_among_other_lines_does_not_hang_either() {
+        let finished = finishes_within_three_seconds(|| {
+            let mut tracker = BranchTracker::default();
+            tracker.extend(PROMPT);
+            tracker.extend(r#"{"type":"system","uuid":"X","parentUuid":"Y"}"#);
+            tracker.extend(r#"{"type":"system","uuid":"Y","parentUuid":"X"}"#);
+            tracker.extend(r#"{"type":"assistant","uuid":"A","parentUuid":"X","message":{"role":"assistant","content":[]}}"#)
+        });
+
+        assert!(finished.is_some(), "extend 沒有結束:兩行互為 parent 的環");
     }
 }
