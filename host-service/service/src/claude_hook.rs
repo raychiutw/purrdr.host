@@ -19,7 +19,7 @@ use crate::running_service;
 use crate::state_directory::default_state_directory;
 
 /// 讀 stdin 的上限;Claude 的輸入含工具輸入，可能很大，超過就放手。
-const MAX_INPUT_BYTES: u64 = 4 << 20;
+pub(crate) const MAX_INPUT_BYTES: u64 = 4 << 20;
 /// 整個請求的逾時(主機服務在本機，正常是幾毫秒)。
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 /// 權限請求只限制連線時間;等回答的時間由 Claude 的 `timeout` 與主機服務決定。
@@ -69,6 +69,12 @@ fn forward(environment: &HookEnvironment, input: &[u8]) -> Option<String> {
     } else {
         (HOOK_PATH, payload(&parsed, pane_id)?)
     };
+    post(environment, path, &payload, waits_for_answer)
+}
+
+/// 以 hook 權杖把 `payload` 交給本機的主機服務。`waits_for_answer` 時只限制連線時間(等回答的時間由 Agent 的
+/// `timeout` 與主機服務決定)，回 200 時回傳本文(要印給 Agent 的決定);其他情況一律 `None`。
+pub(crate) fn post(environment: &HookEnvironment, path: &str, payload: &Value, waits_for_answer: bool) -> Option<String> {
     let state_directory = default_state_directory(environment.home.as_deref()?);
     let port = running_service::read(&state_directory)?.port;
     let token = read_token(&state_directory)?;

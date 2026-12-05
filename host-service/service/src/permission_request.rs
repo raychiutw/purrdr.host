@@ -62,10 +62,46 @@ fn deny_message(message: Option<&str>) -> &str {
     message.map(str::trim).filter(|message| !message.is_empty()).unwrap_or(DENIED_FROM_PHONE)
 }
 
-/// 回答變成 hook 的輸出(Claude 的 `hookSpecificOutput.decision`);回答不合格時回原因。
+/// Antigravity 的 `PreToolUse` hook 送來的工具呼叫(`POST /v1/hook/antigravity`,raychiutw/purrdr.host#207)。
+#[derive(Debug, Deserialize)]
+pub(crate) struct AntigravityHookRequest {
+    /// agy 的 `conversationId`。
+    pub session_id: String,
+    pub transcript_path: String,
+    /// herdr 的 `HERDR_PANE_ID`。
+    pub pane_id: String,
+    pub tool_name: String,
+    #[serde(default)]
+    pub tool_input: Value,
+}
+
+impl AntigravityHookRequest {
+    pub fn into_seed(self) -> Seed {
+        Seed {
+            kind: AgentRequestKind::Permission,
+            pane_id: self.pane_id,
+            session_id: self.session_id,
+            input_digest: input_digest(&self.tool_input),
+            permission: Some(PermissionContent {
+                tool_name: self.tool_name.clone(),
+                tool_input_json: self.tool_input.to_string(),
+                options: Vec::new(),
+            }),
+            question: None,
+            transcript_path: self.transcript_path,
+            tool_name: self.tool_name,
+            content: Content::AntigravityPermission,
+        }
+    }
+}
+
+/// 回答變成 hook 的輸出(Claude 的 `hookSpecificOutput.decision`、Antigravity 的 `decision`);回答不合格時回原因。
 pub(crate) fn decision_output(content: &Content, decision: PermissionDecision, option_index: Option<i64>, message: Option<&str>) -> Result<Value, String> {
     if matches!(content, Content::CodexApproval { .. }) {
         return crate::codex_requests::decision_output(decision, message);
+    }
+    if matches!(content, Content::AntigravityPermission) {
+        return antigravity_decision_output(decision, message);
     }
     let Content::Permission { suggestions } = content else {
         return Err("the request is not a permission request".to_owned());
@@ -84,4 +120,15 @@ pub(crate) fn decision_output(content: &Content, decision: PermissionDecision, o
         PermissionDecision::Unrecognized => return Err("decision is not recognized".to_owned()),
     };
     Ok(json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}}))
+}
+
+/// Antigravity 的 `PreToolUse` 輸出。允許用 `auto_approve`:agy 1.5.25 實測 `allow` 仍會跳 TUI 提示，
+/// `auto_approve` 才直接執行(組織政策或 agy 安全審查要求確認的，agy 照樣在 TUI 問)。拒絕的 `reason` 會交給模型。
+fn antigravity_decision_output(decision: PermissionDecision, message: Option<&str>) -> Result<Value, String> {
+    match decision {
+        PermissionDecision::AllowOnce => Ok(json!({"decision": "auto_approve"})),
+        PermissionDecision::Deny => Ok(json!({"decision": "deny", "reason": deny_message(message)})),
+        PermissionDecision::ClaudeOption => Err("Antigravity has no options; answer allow_once or deny".to_owned()),
+        PermissionDecision::Unrecognized => Err("decision is not recognized".to_owned()),
+    }
 }
