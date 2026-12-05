@@ -21,7 +21,9 @@ use crate::protocol::{AntigravityHooksInstallResult, AntigravityHooksRemoveResul
 /// 自己的具名 hook(`hooks.json` 的頂層鍵)。
 pub(crate) const OWN_NAME: &str = "purrdr-phone-approval";
 /// 指令裡認出自己的片段。
-const OWN_MARKER: &str = "purrdr-host-service antigravity-hook";
+/// 指令裡要有的兩段(Windows 是 `purrdr-host-service.exe antigravity-hook`,中間多一個 `.exe`)。
+const OWN_MARKER_PROGRAM: &str = "purrdr-host-service";
+const OWN_MARKER_SUBCOMMAND: &str = " antigravity-hook";
 /// 只問指令:agy 讀檔、列資料夾等工具不送到手機(hook 在等時 agy 不顯示 TUI 提示，全部都問會卡住每一步)。
 const MATCHER: &str = "run_command";
 /// 與 Claude 的 `PermissionRequest` hook 一致(`claude_hooks::HOOK_EVENTS`):24 小時;等回答的上限由主機服務先收尾。
@@ -326,14 +328,18 @@ fn own_hook(command: &str) -> Value {
 fn is_own_hook(hook: &Value) -> bool {
     hook.as_object().into_iter().flatten().any(|(_, groups)| {
         groups.as_array().into_iter().flatten().any(|group| {
-            group.get("hooks").and_then(Value::as_array).into_iter().flatten().any(|handler| {
-                handler
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .is_some_and(|command| command.contains(OWN_MARKER))
-            })
+            group
+                .get("hooks")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .any(|handler| handler.get("command").and_then(Value::as_str).is_some_and(is_own_command))
         })
     })
+}
+
+fn is_own_command(command: &str) -> bool {
+    command.contains(OWN_MARKER_PROGRAM) && command.contains(OWN_MARKER_SUBCOMMAND)
 }
 
 /// 自己的具名 hook 在，而且沒被 `enabled: false` 停用。
@@ -351,4 +357,29 @@ fn remove_own_hook_from(current: &[u8]) -> Result<Option<Vec<u8>>, AntigravityHo
     }
     object.remove(OWN_NAME);
     Ok(Some(render_settings(&object)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Windows 的指令是 `purrdr-host-service.exe antigravity-hook`:Purrdr 要認得自己寫的那一行(否則重裝被當成別人的 hook、狀態永遠是未啟用)。
+    #[test]
+    fn both_platform_commands_are_recognised_as_purrdrs_own() {
+        for command in [UNIX_COMMAND, WINDOWS_COMMAND] {
+            assert!(is_own_hook(&own_hook(command)), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_users_own_hook_is_not_taken_for_purrdrs() {
+        for command in [
+            "./mine.sh",
+            "echo antigravity-hook",
+            "other-tool antigravity-hook",
+            "purrdr-host-service status",
+        ] {
+            assert!(!is_own_hook(&own_hook(command)), "{command}");
+        }
+    }
 }
