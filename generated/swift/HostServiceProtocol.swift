@@ -649,6 +649,7 @@ extension HostServiceProtocol {
         case shellOpenResult(ShellOpenResult)
         case shellAttachResult(ShellAttachResult)
         case shellOutput(ShellOutput)
+        case shellInputModes(ShellInputModes)
         case shellDetached(ShellDetached)
         case shellClosed(ShellClosed)
         case shellCloseResult(ShellCloseResult)
@@ -780,6 +781,7 @@ extension HostServiceProtocol {
             case "shell.open.result": self = .shellOpenResult(try ShellOpenResult(from: decoder))
             case "shell.attach.result": self = .shellAttachResult(try ShellAttachResult(from: decoder))
             case "shell.output": self = .shellOutput(try ShellOutput(from: decoder))
+            case "shell.input_modes": self = .shellInputModes(try ShellInputModes(from: decoder))
             case "shell.detached": self = .shellDetached(try ShellDetached(from: decoder))
             case "shell.closed": self = .shellClosed(try ShellClosed(from: decoder))
             case "shell.close.result": self = .shellCloseResult(try ShellCloseResult(from: decoder))
@@ -979,6 +981,9 @@ extension HostServiceProtocol {
                 try message.encode(to: encoder)
             case .shellOutput(let message):
                 try container.encode("shell.output", forKey: .type)
+                try message.encode(to: encoder)
+            case .shellInputModes(let message):
+                try container.encode("shell.input_modes", forKey: .type)
                 try message.encode(to: encoder)
             case .shellDetached(let message):
                 try container.encode("shell.detached", forKey: .type)
@@ -1310,7 +1315,7 @@ extension HostServiceProtocol {
         public var homeDirectory: String?
         /// 主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。
         public var hostId: String?
-        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。host_identity(0.58.0 起,raychiutw/purrdr.host#204:welcome.host_identity 帶主機身分公鑰,hello 的選填 challenge 換簽章)。paged_tool_output(0.58.0 起,raychiutw/purrdr.host#200:截斷的工具結果帶 truncated 與 source,conversation.tool_output 以 source 分頁讀全文,單頁上限 1 MiB、照樣遮蔽機密)。login_shell(0.58.0 起,raychiutw/purrdr.host#208、ADR-0010:shell.open／attach／detach／input／resize／close／list,主機服務以 PTY 持有主機使用者的登入 Shell，app 只送按鍵 bytes，不能指定要執行的程式)。shell_activity(0.58.0 起,raychiutw/purrdr.host#203:agents.list 的 panes[].shell_activity 帶純終端機 Pane 的工作中／閒置,指令在前景跑完時沿用既有的完成推播)。device_approval(0.58.0 起，raychiutw/purrdr.host#205、ADR-0026:新裝置待核准——帶 device_approval 配對的裝置權杖先是待核准，由已核准且非唯讀的裝置以 device_approvals.subscribe 收請求、device_approval.answer 核准或拒絕;驗證碼只顯示在新裝置上，由核准的人輸入，見 DeviceApprovalAnswer)。push_status_key_hash(0.58.0 起，raychiutw/purrdr.host#214:push.status.result 在這支裝置已有推播配對時多回 key_hash，app 重裝後可據此先撤銷後台的舊配對)。push_preview(0.58.0 起，raychiutw/purrdr.host#215:push.install 的 pairing 與 push.update_muted 可帶 include_preview，開了才讓「完成」「需要你」的推播多帶最後回覆的開頭;push.status.result 回目前設定)。舊版主機沒有這個欄位，等於沒有任何功能。
+        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。host_identity(0.58.0 起,raychiutw/purrdr.host#204:welcome.host_identity 帶主機身分公鑰,hello 的選填 challenge 換簽章)。paged_tool_output(0.58.0 起,raychiutw/purrdr.host#200:截斷的工具結果帶 truncated 與 source,conversation.tool_output 以 source 分頁讀全文,單頁上限 1 MiB、照樣遮蔽機密)。login_shell(0.58.0 起,raychiutw/purrdr.host#208、ADR-0010:shell.open／attach／detach／input／resize／close／list,主機服務以 PTY 持有主機使用者的登入 Shell，app 只送按鍵 bytes，不能指定要執行的程式)。shell_activity(0.58.0 起,raychiutw/purrdr.host#203:agents.list 的 panes[].shell_activity 帶純終端機 Pane 的工作中／閒置,指令在前景跑完時沿用既有的完成推播)。device_approval(0.58.0 起，raychiutw/purrdr.host#205、ADR-0026:新裝置待核准——帶 device_approval 配對的裝置權杖先是待核准，由已核准且非唯讀的裝置以 device_approvals.subscribe 收請求、device_approval.answer 核准或拒絕;驗證碼只顯示在新裝置上，由核准的人輸入，見 DeviceApprovalAnswer)。push_status_key_hash(0.58.0 起，raychiutw/purrdr.host#214:push.status.result 在這支裝置已有推播配對時多回 key_hash，app 重裝後可據此先撤銷後台的舊配對)。push_preview(0.58.0 起，raychiutw/purrdr.host#215:push.install 的 pairing 與 push.update_muted 可帶 include_preview，開了才讓「完成」「需要你」的推播多帶最後回覆的開頭;push.status.result 回目前設定)。shell_input_modes(0.58.0 起，raychiutw/purrdr.host#209:登入 Shell 的輸入模式(DECCKM、Kitty 鍵盤協定等)變動時送 shell.input_modes，pane.terminal.replay.end 多帶 kitty_keyboard_flags;herdr Pane 拿不到程式設定的模式，不送)。舊版主機沒有這個欄位，等於沒有任何功能。
         public var features: [String]?
         public var hostIdentity: HostIdentity?
 
@@ -2076,8 +2081,10 @@ extension HostServiceProtocol {
         public var focusReporting: Bool
         /// ?1007。
         public var alternateScroll: Bool
+        /// Kitty 鍵盤協定目前的旗標(0.58.0 起,raychiutw/purrdr.host#209;0 是沒開，位元意義同 Kitty 的 progressive enhancement:1 disambiguate、2 event types、4 alternate keys、8 all keys as escape、16 associated text)。非 0 時分塊的 bytes 也以 CSI > 旗標 u 還原。Pane 終端機的 herdr 畫面不帶這個序列，一律 0。
+        public var kittyKeyboardFlags: Int?
 
-        public init(requestId: String, chunks: Int, width: Int, height: Int, historyLines: Int, cursorRow: Int, cursorColumn: Int, cursorVisible: Bool, altScreen: Bool, mouseMode: String, mouseEncoding: String, applicationCursor: Bool, applicationKeypad: Bool, bracketedPaste: Bool, focusReporting: Bool, alternateScroll: Bool) {
+        public init(requestId: String, chunks: Int, width: Int, height: Int, historyLines: Int, cursorRow: Int, cursorColumn: Int, cursorVisible: Bool, altScreen: Bool, mouseMode: String, mouseEncoding: String, applicationCursor: Bool, applicationKeypad: Bool, bracketedPaste: Bool, focusReporting: Bool, alternateScroll: Bool, kittyKeyboardFlags: Int? = nil) {
             self.requestId = requestId
             self.chunks = chunks
             self.width = width
@@ -2094,6 +2101,7 @@ extension HostServiceProtocol {
             self.bracketedPaste = bracketedPaste
             self.focusReporting = focusReporting
             self.alternateScroll = alternateScroll
+            self.kittyKeyboardFlags = kittyKeyboardFlags
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -2113,6 +2121,7 @@ extension HostServiceProtocol {
             case bracketedPaste = "bracketed_paste"
             case focusReporting = "focus_reporting"
             case alternateScroll = "alternate_scroll"
+            case kittyKeyboardFlags = "kitty_keyboard_flags"
         }
     }
 }
@@ -2269,6 +2278,57 @@ extension HostServiceProtocol {
         private enum CodingKeys: String, CodingKey {
             case shellId = "shell_id"
             case bytes
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 登入 Shell 的輸入模式變了(0.58.0 起,raychiutw/purrdr.host#209;welcome.features 有 shell_input_modes 才送):主機服務的 headless model 解析 PTY 輸出裡程式設定的模式，任何一項與上次不同時送出目前的全部模式(只有變動才送)。順序上排在造成變動的那則 shell.output 之後。attach 時的目前模式在 pane.terminal.replay.end。app 依這些模式決定方向鍵、Enter、Esc 等要送哪種 bytes(例如 application_cursor 時方向鍵送 ESC O A、kitty_keyboard_flags 非 0 時以 Kitty 鍵盤協定編碼)。只有登入 Shell 有:herdr Pane 的畫面更新不帶程式設定的模式(ADR-0025)。
+    public struct ShellInputModes: Codable, Sendable, Equatable {
+        public var shellId: String
+        /// DECCKM(?1)。
+        public var applicationCursor: Bool
+        /// DECKPAM(ESC =)。
+        public var applicationKeypad: Bool
+        /// Kitty 鍵盤協定目前的旗標(CSI > 旗標 u push、CSI < u pop、CSI = 旗標 ; 模式 u 設定);0 是沒開。主畫面與 alternate screen 各自一份，這裡是目前畫面的。
+        public var kittyKeyboardFlags: Int
+        /// ?2004。
+        public var bracketedPaste: Bool
+        /// none、click(1000)、drag(1002)或 motion(1003)。
+        public var mouseMode: String
+        /// default、utf8(1005)或 sgr(1006)。
+        public var mouseEncoding: String
+        /// ?1004。
+        public var focusReporting: Bool
+        /// ?1007(alternate screen 時滾輪送方向鍵)。
+        public var alternateScroll: Bool
+        /// 目前是 alternate screen(?1049 等);與 alternate_scroll 一起決定滾輪的行為。
+        public var altScreen: Bool
+
+        public init(shellId: String, applicationCursor: Bool, applicationKeypad: Bool, kittyKeyboardFlags: Int, bracketedPaste: Bool, mouseMode: String, mouseEncoding: String, focusReporting: Bool, alternateScroll: Bool, altScreen: Bool) {
+            self.shellId = shellId
+            self.applicationCursor = applicationCursor
+            self.applicationKeypad = applicationKeypad
+            self.kittyKeyboardFlags = kittyKeyboardFlags
+            self.bracketedPaste = bracketedPaste
+            self.mouseMode = mouseMode
+            self.mouseEncoding = mouseEncoding
+            self.focusReporting = focusReporting
+            self.alternateScroll = alternateScroll
+            self.altScreen = altScreen
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case shellId = "shell_id"
+            case applicationCursor = "application_cursor"
+            case applicationKeypad = "application_keypad"
+            case kittyKeyboardFlags = "kitty_keyboard_flags"
+            case bracketedPaste = "bracketed_paste"
+            case mouseMode = "mouse_mode"
+            case mouseEncoding = "mouse_encoding"
+            case focusReporting = "focus_reporting"
+            case alternateScroll = "alternate_scroll"
+            case altScreen = "alt_screen"
         }
     }
 }

@@ -71,7 +71,7 @@ async fn connect(service: &TestHostService, token: &str) -> TestClient {
 async fn reply(client: &mut TestClient) -> Value {
     loop {
         let message = client.receive().await;
-        if !matches!(message["type"].as_str(), Some("shell.output" | "shell.closed")) {
+        if !matches!(message["type"].as_str(), Some("shell.output" | "shell.closed" | "shell.input_modes")) {
             return message;
         }
     }
@@ -109,6 +109,11 @@ async fn output_until(client: &mut TestClient, shell_id: &str, needle: &str) -> 
 
 /// 送 `shell.attach`,收 attach.result、重播分塊與結束標記;回傳重播的文字。
 async fn attach(client: &mut TestClient, request_id: &str, shell_id: &str) -> String {
+    attach_with_end(client, request_id, shell_id).await.0
+}
+
+/// 同 [`attach`],另回傳 `pane.terminal.replay.end`。
+async fn attach_with_end(client: &mut TestClient, request_id: &str, shell_id: &str) -> (String, Value) {
     client
         .send(json!({"type": "shell.attach", "request_id": request_id, "shell_id": shell_id}))
         .await;
@@ -125,7 +130,7 @@ async fn attach(client: &mut TestClient, request_id: &str, shell_id: &str) -> St
             }
             "pane.terminal.replay.end" => {
                 assert_eq!(message["request_id"], request_id);
-                return String::from_utf8_lossy(&bytes).into_owned();
+                return (String::from_utf8_lossy(&bytes).into_owned(), message);
             }
             other => panic!("重播中收到 {other}:{message}"),
         }
@@ -595,6 +600,101 @@ async fn input_from_a_connection_that_is_not_attached_is_ignored() {
 
     let replay = attach(&mut client, "r2", &shell_id).await;
     assert!(!replay.contains("ignored-2"), "沒有 attach 的連線不能寫輸入:{replay:?}");
+}
+
+// ---- 輸入模式(raychiutw/purrdr.host#209) ----
+
+/// 收訊息直到這個 shell 的 `shell.input_modes`;回傳它。
+async fn next_input_modes(client: &mut TestClient, shell_id: &str) -> Value {
+    loop {
+        let message = client.receive().await;
+        if message["type"] == "shell.input_modes" && message["shell_id"] == shell_id {
+            return message;
+        }
+    }
+}
+
+#[tokio::test]
+async fn welcome_declares_the_shell_input_modes_feature() {
+    let harness = harness().await;
+    let mut client = TestClient::connect(&harness.service).await;
+
+    let welcome = client.request(hello("r1")).await;
+
+    assert!(welcome["features"].as_array().unwrap().contains(&json!("shell_input_modes")), "{welcome}");
+}
+
+#[tokio::test]
+async fn a_program_switching_decckm_and_kitty_keyboard_pushes_the_new_input_modes() {
+    let harness = harness().await;
+    let mut client = connect(&harness.service, &harness.service.device_token).await;
+    let shell_id = open(&mut client, "r1").await;
+
+    // 輸入的回顯是 `\033` 這幾個字元;只有 printf 的輸出才是真的控制序列。
+    input(&mut client, &shell_id, "printf '\\033[?1h\\033[>5u\\033[?2004h'\n").await;
+    let modes = next_input_modes(&mut client, &shell_id).await;
+    assert_eq!(
+        modes,
+        json!({
+            "type": "shell.input_modes", "shell_id": shell_id,
+            "application_cursor": true, "application_keypad": false, "kitty_keyboard_flags": 5,
+            "bracketed_paste": true, "mouse_mode": "none", "mouse_encoding": "default",
+            "focus_reporting": false, "alternate_scroll": true, "alt_screen": false,
+        })
+    );
+
+    // 程式還原模式(DECCKM 關、Kitty 旗標 pop):再推一次。
+    input(&mut client, &shell_id, "printf '\\033[?1l\\033[<u\\033[?2004l'\n").await;
+    let modes = next_input_modes(&mut client, &shell_id).await;
+    assert_eq!(
+        (modes["application_cursor"].clone(), modes["kitty_keyboard_flags"].clone()),
+        (json!(false), json!(0))
+    );
+    assert_eq!(modes["bracketed_paste"], false);
+}
+
+#[tokio::test]
+async fn output_that_does_not_change_any_mode_pushes_nothing() {
+    let harness = harness().await;
+    let mut client = connect(&harness.service, &harness.service.device_token).await;
+    let shell_id = open(&mut client, "r1").await;
+
+    input(&mut client, &shell_id, "printf '\\033[?1h'; echo set-$((1+1))\n").await;
+    next_input_modes(&mut client, &shell_id).await;
+    // 已經是 application cursor:再設一次與一般輸出都不推。
+    input(&mut client, &shell_id, "printf '\\033[?1h'; echo again-$((2+2))\n").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // 之後再送一個標記:模式事件與輸出在同一個臨界區送出，標記之前的事件一定已經到了。
+    input(&mut client, &shell_id, "echo end-$((3+3))\n").await;
+    let mut seen = Vec::new();
+    let mut text = String::new();
+    while !text.contains("end-6") {
+        let message = client.receive().await;
+        seen.push(message["type"].as_str().unwrap().to_owned());
+        if message["type"] == "shell.output" {
+            text.push_str(&String::from_utf8_lossy(&BASE64.decode(message["bytes"].as_str().unwrap()).unwrap()));
+        }
+    }
+    assert!(text.contains("again-4"), "{text:?}");
+    assert!(!seen.iter().any(|kind| kind == "shell.input_modes"), "模式沒變不推:{seen:?}");
+}
+
+#[tokio::test]
+async fn attach_replays_the_current_input_modes_including_kitty_keyboard_flags() {
+    let harness = harness().await;
+    let mut client = connect(&harness.service, &harness.service.device_token).await;
+    let shell_id = open(&mut client, "r1").await;
+    input(&mut client, &shell_id, "printf '\\033[?1h\\033[>3u'\n").await;
+    next_input_modes(&mut client, &shell_id).await;
+    client.send(json!({"type": "shell.detach", "shell_id": shell_id})).await;
+
+    let (replay, end) = attach_with_end(&mut client, "r2", &shell_id).await;
+
+    assert_eq!(end["application_cursor"], true, "{end}");
+    assert_eq!(end["kitty_keyboard_flags"], 3, "{end}");
+    let modes_tail = &replay[replay.rfind("\x1b[0m").unwrap()..];
+    assert!(modes_tail.contains("\x1b[?1h"), "{modes_tail:?}");
+    assert!(modes_tail.contains("\x1b[>3u"), "重播要以 push 還原 Kitty 鍵盤旗標:{modes_tail:?}");
 }
 
 // ---- 撤銷即結束該裝置的 Shell(review 發現;使用者決定) ----

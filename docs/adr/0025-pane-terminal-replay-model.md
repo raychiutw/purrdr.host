@@ -14,13 +14,17 @@ app 的終端機畫面在重連、換 Pane、被 iOS 切斷背景連線後是空
 - **記憶體預算**:每份 model 的歷史行數為 `min(10,000, 20 MiB ÷ (欄數 × cell 大小))`,建立與改格數時套用(變寬時丟最舊的行)。macOS arm64 上 cell 是 24 bytes:80 欄維持 10,000 行，500 欄約 1,747 行;16 份最多約 320 MiB。
 - **重播請求 `pane.terminal.replay`**(`welcome.features` 的 `terminal_replay`):不經 herdr，只讀主機記憶體，唯讀裝置也可用。主機服務把歷史行、畫面各列(帶 SGR 顏色與樣式)、輸入模式(滑鼠 click／drag／motion、utf8／SGR 編碼、focus、bracketed paste、application cursor／keypad、alternate scroll)與游標重組成一段 ANSI bytes，分成 **64 KiB** 一塊的 `pane.terminal.replay.chunk`,最後以 `pane.terminal.replay.end` 當結束標記;`end` 另以結構化欄位回報游標與模式。app 把分塊依序餵進格數等於 `width`／`height` 的新 terminal 即還原。沒有 model 的 target 回 `invalid_message`。
 - **協定只增不改**:新訊息種類，沒有新增 app 會送的 required 欄位(`protocol/compat/` 的凍結檔不動)。
+- **輸入模式的推送(2026-12-06,raychiutw/purrdr.host#209)只做登入 Shell**:登入 Shell 的 model 吃 PTY 原始輸出(#208)，程式設定的 DECCKM、application keypad、Kitty 鍵盤旗標(`CSI > 旗標 u` push、`CSI < u` pop、`CSI = … u`;alacritty 的 `kitty_keyboard` 打開)、bracketed paste、滑鼠、focus、alternate scroll 與 alternate screen 都解析得到。每次讀到輸出後與上次推過的比，**有變才**送 `shell.input_modes`(`welcome.features` 的 `shell_input_modes`)，排在造成變動的 `shell.output` 之後、在同一個臨界區;attach 時的目前模式在重播裡(`pane.terminal.replay.end` 多一個選填的 `kitty_keyboard_flags`，分塊 bytes 也以 `CSI > 旗標 u` 還原)。
+  - **herdr Pane 不做，因為拿不到**。實測(herdr 0.9.5，隔離的 `--session purrdr-test-209`):在 Pane 裡 `printf` 出 `ESC[?1h`、`ESC[>1u`、`ESC[?2004h`、`ESC[?1000h`、`ESC[?1006h`、`ESC =`、`ESC[?1049h`，以及執行 `vi`,`terminal session observe` 與 `control` 收到的 frame 裡唯一的 DEC 私有模式序列是 herdr 自己的 `?2026`(synchronized update)與 `?25`(游標顯示);alternate screen 也只是重畫 cell。stdout 除了 `terminal.frame` 只有 `terminal.closed`，`pane get`、`api snapshot` 與 `api schema --json` 也沒有任何輸入模式欄位。猜測(例如看前景程式名稱)不可靠，不做。
+  - 所以 Pane 終端機的重播模式欄位維持「通常是預設值」，`kitty_keyboard_flags` 一律 0。要支援需要 herdr 在協定裡提供 Pane 的模式(另案向 herdr 提)。
 
 ## 已知限制(以 herdr 0.9.5 的實測 frame 為準)
 
 - **herdr 的 frame 不是 PTY 輸出**:是 viewport 的 cell 差異，以游標定位重畫，**不含任何換行**,也不帶程式開的滑鼠與輸入模式。所以:
   - 歷史靠比對更新前後的畫面、偵測「整個畫面往上捲了 k 列」來補;重疊至少要有一列有字，免得清畫面被當成捲動。alternate screen 沒有歷史。
   - **兩個畫面更新之間捲過一整個畫面以上時，中間的行 herdr 沒送，歷史有缺口，無法補回**(herdr 會合併連發的更新，`cat` 大檔時最明顯)。要補需要別的來源(例如 `pane.read` 的 scrollback)，另案處理。
-  - 模式欄位只反映 frame 裡實際出現的序列，目前 herdr 不送，所以通常是預設值。
+  - 模式欄位只反映 frame 裡實際出現的序列，目前 herdr 不送，所以通常是預設值(#209 實測確認，見上)。
+- 登入 Shell 的 Kitty 鍵盤旗標，主畫面與 alternate screen 各有一個堆疊;重播只還原目前畫面堆疊的最上層，另一個畫面的與堆疊裡較深的項目不還原(程式 pop 時會回到 0 而非原本的值)。
 - ~~model 只在「有人開著終端機串流」時收到畫面~~(2026-12-05 起由常駐觀察者補上)。同一個 Pane 以 pane id 與 terminal id 開仍是兩份 model(terminal id 那份只在串流期間更新)。
 - 常駐觀察者的格數來自 snapshot,只在訂閱對帳與定時比對(Agent 觀察者的檢查週期，預設 30 秒)時更新:版面改了到下次比對之間，觀察者收到的是舊格數的裁切畫面。
 - 沒有 Agent 觀察者(例如測試或沒有家目錄的執行方式)時沒有常駐觀察者，行為與 2026-12-05 前相同。
