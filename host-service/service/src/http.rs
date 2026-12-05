@@ -187,6 +187,10 @@ pub(crate) fn router(context: ServiceContext) -> Router {
         .route(REVOKE_PATH, post(revoke_self))
         .route(crate::hook_events::HOOK_PATH, post(crate::hook_events::hook))
         .route(crate::hook_events::PERMISSION_PATH, post(crate::hook_events::permission))
+        .route(
+            crate::hook_events::ANTIGRAVITY_PERMISSION_PATH,
+            post(crate::hook_events::antigravity_permission),
+        )
         .with_state(context)
 }
 

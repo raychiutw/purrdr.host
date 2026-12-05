@@ -41,7 +41,7 @@ pub(crate) async fn confirm(receipt: Receipt, sent_answers: Option<Vec<(String, 
     let (questions, terminal_call_step) = match &receipt.content {
         Content::Question { questions, .. } => (questions, None),
         Content::TerminalQuestion { questions, call_step } => (questions, Some(*call_step)),
-        Content::Permission { .. } => return Confirmation::Unconfirmed,
+        Content::Permission { .. } | Content::AntigravityPermission => return Confirmation::Unconfirmed,
     };
     let question_texts: Vec<String> = questions.iter().map(|question| question.question.clone()).collect();
     let mut scanner = Scanner {

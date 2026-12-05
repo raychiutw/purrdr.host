@@ -17,7 +17,7 @@ use subtle::ConstantTimeEq;
 use crate::agent_requests::Resolution;
 use crate::device_store::{create_private_directory, write_private_file};
 use crate::http::{ServiceContext, bearer_token, error_response};
-use crate::permission_request::PermissionHookRequest;
+use crate::permission_request::{AntigravityHookRequest, PermissionHookRequest};
 use crate::protocol::ErrorCode;
 use crate::text_format::hex;
 use crate::transcript;
@@ -26,6 +26,9 @@ use crate::transcript;
 pub const HOOK_PATH: &str = "/v1/hook";
 /// `PermissionRequest` hook 交權限請求並等回答的路徑(長連線:回 200 帶 hook 輸出，或 204 什麼都不輸出)。
 pub const PERMISSION_PATH: &str = "/v1/hook/permission";
+
+/// Antigravity 的 `PreToolUse` hook(`antigravity_hook.rs`)交工具呼叫並等回答的路徑(長連線，回應同 [`PERMISSION_PATH`])。
+pub const ANTIGRAVITY_PERMISSION_PATH: &str = "/v1/hook/antigravity";
 
 const TOKEN_FILE: &str = "hook-token";
 const TOKEN_BYTES: usize = 32;
@@ -126,15 +129,18 @@ fn check_hook_token(expected: Option<&str>, presented: &str) -> Result<(), HookT
 
 /// 對話紀錄要在 Claude 專案資料夾裡;不合格時回要送的錯誤。
 fn authorize_transcript(context: &ServiceContext, transcript_path: &str) -> Result<(), Box<Response>> {
-    let projects = transcript::claude_projects(&context.transcripts);
-    if allowed_transcript(transcript_path, &projects) {
+    authorize_transcript_in(
+        transcript_path,
+        &transcript::claude_projects(&context.transcripts),
+        "transcript is not in the Claude projects folder",
+    )
+}
+
+fn authorize_transcript_in(transcript_path: &str, folder: &Path, message: &str) -> Result<(), Box<Response>> {
+    if allowed_transcript(transcript_path, folder) {
         return Ok(());
     }
-    Err(Box::new(error_response(
-        StatusCode::BAD_REQUEST,
-        ErrorCode::TranscriptNotAllowed,
-        "transcript is not in the Claude projects folder",
-    )))
+    Err(Box::new(error_response(StatusCode::BAD_REQUEST, ErrorCode::TranscriptNotAllowed, message)))
 }
 
 pub(crate) async fn hook(State(context): State<ServiceContext>, headers: HeaderMap, body: Bytes) -> Response {
@@ -186,6 +192,40 @@ pub(crate) async fn permission(State(context): State<ServiceContext>, headers: H
         Ok(waiting) => waiting,
         Err(failure) => {
             context.log.record(&format!("permission request was not opened: {failure}"));
+            return StatusCode::NO_CONTENT.into_response();
+        }
+    };
+    match waiting.wait(context.approval_wait).await {
+        Resolution::Answered(output) => ([(CONTENT_TYPE, "application/json")], output.to_string()).into_response(),
+        Resolution::Closed => StatusCode::NO_CONTENT.into_response(),
+    }
+}
+
+/// Antigravity 的 `PreToolUse` hook(raychiutw/purrdr.host#207):沒有裝置在收權限請求就立刻回 204(hook 不輸出，
+/// agy 照自己的規則決定);有就登記請求、等裝置回答。回答、Agent 離開(Esc 結束 hook 程序，連線斷掉)、最後一個裝置離開、
+/// 逾時，哪個先到哪個贏;沒有回答時回 204。hook 在等時 agy 不顯示 TUI 提示，所以不能讓沒人看的請求一直等。
+pub(crate) async fn antigravity_permission(State(context): State<ServiceContext>, headers: HeaderMap, body: Bytes) -> Response {
+    if let Err(rejection) = authorize(&context, &headers) {
+        return *rejection;
+    }
+    let Some(request) = (body.len() <= MAX_PERMISSION_BODY_BYTES)
+        .then(|| serde_json::from_slice::<AntigravityHookRequest>(&body).ok())
+        .flatten()
+    else {
+        return error_response(StatusCode::BAD_REQUEST, ErrorCode::InvalidMessage, "body must be an Antigravity tool call");
+    };
+    if let Err(rejection) = authorize_transcript_in(
+        &request.transcript_path,
+        &transcript::antigravity_brain(&context.transcripts),
+        "transcript is not in the Antigravity brain folder",
+    ) {
+        return *rejection;
+    }
+    let waiting = match context.agent_requests.open_when_listened(request.into_seed()) {
+        Ok(Some(waiting)) => waiting,
+        Ok(None) => return StatusCode::NO_CONTENT.into_response(),
+        Err(failure) => {
+            context.log.record(&format!("Antigravity tool call was not opened: {failure}"));
             return StatusCode::NO_CONTENT.into_response();
         }
     };

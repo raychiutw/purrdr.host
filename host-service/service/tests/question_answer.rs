@@ -300,6 +300,7 @@ async fn welcome_declares_the_question_feature_beside_agent_requests() {
             "device_approval",
             "push_status_key_hash",
             "push_preview",
+            "antigravity_approval",
             "host_identity"
         ])
     );

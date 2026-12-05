@@ -13,6 +13,8 @@ pub mod agent_observer;
 mod agent_push;
 pub mod agent_requests;
 mod antigravity_flow;
+pub mod antigravity_hook;
+pub(crate) mod antigravity_hooks;
 mod antigravity_question;
 pub mod antigravity_statusline;
 pub mod antigravity_transcript;

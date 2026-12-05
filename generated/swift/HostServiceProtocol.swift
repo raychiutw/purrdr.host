@@ -79,6 +79,9 @@ extension HostServiceProtocol {
         case claudeHooksStatus(ClaudeHooksStatus)
         case claudeHooksInstall(ClaudeHooksInstall)
         case claudeHooksRemove(ClaudeHooksRemove)
+        case antigravityHooksStatus(AntigravityHooksStatus)
+        case antigravityHooksInstall(AntigravityHooksInstall)
+        case antigravityHooksRemove(AntigravityHooksRemove)
         case youShouldKnowRead(YouShouldKnowRead)
         case youShouldKnowAddKnown(YouShouldKnowAddKnown)
         case youShouldKnowRemoveKnown(YouShouldKnowRemoveKnown)
@@ -200,6 +203,9 @@ extension HostServiceProtocol {
             case "claude_hooks.status": self = .claudeHooksStatus(try ClaudeHooksStatus(from: decoder))
             case "claude_hooks.install": self = .claudeHooksInstall(try ClaudeHooksInstall(from: decoder))
             case "claude_hooks.remove": self = .claudeHooksRemove(try ClaudeHooksRemove(from: decoder))
+            case "antigravity_hooks.status": self = .antigravityHooksStatus(try AntigravityHooksStatus(from: decoder))
+            case "antigravity_hooks.install": self = .antigravityHooksInstall(try AntigravityHooksInstall(from: decoder))
+            case "antigravity_hooks.remove": self = .antigravityHooksRemove(try AntigravityHooksRemove(from: decoder))
             case "you_should_know.read": self = .youShouldKnowRead(try YouShouldKnowRead(from: decoder))
             case "you_should_know.add_known": self = .youShouldKnowAddKnown(try YouShouldKnowAddKnown(from: decoder))
             case "you_should_know.remove_known": self = .youShouldKnowRemoveKnown(try YouShouldKnowRemoveKnown(from: decoder))
@@ -436,6 +442,15 @@ extension HostServiceProtocol {
             case .claudeHooksRemove(let message):
                 try container.encode("claude_hooks.remove", forKey: .type)
                 try message.encode(to: encoder)
+            case .antigravityHooksStatus(let message):
+                try container.encode("antigravity_hooks.status", forKey: .type)
+                try message.encode(to: encoder)
+            case .antigravityHooksInstall(let message):
+                try container.encode("antigravity_hooks.install", forKey: .type)
+                try message.encode(to: encoder)
+            case .antigravityHooksRemove(let message):
+                try container.encode("antigravity_hooks.remove", forKey: .type)
+                try message.encode(to: encoder)
             case .youShouldKnowRead(let message):
                 try container.encode("you_should_know.read", forKey: .type)
                 try message.encode(to: encoder)
@@ -604,7 +619,7 @@ extension HostServiceProtocol {
         /// 寫入類訊息(schema 的 `x-write`);唯讀裝置送出時被拒絕。
         public var isWrite: Bool {
             switch self {
-            case .paneSendKeys, .paneSendText, .agentPrompt, .paneTerminalInput, .paneTerminalResize, .paneTerminalScroll, .shellOpen, .shellAttach, .shellDetach, .shellInput, .shellResize, .shellClose, .pushInstall, .pushRemove, .pushUpdateMuted, .pushTest, .claudeUsageInstall, .claudeUsageRemove, .antigravityUsageInstall, .antigravityUsageRemove, .claudeHooksInstall, .claudeHooksRemove, .youShouldKnowAddKnown, .youShouldKnowRemoveKnown, .youShouldKnowKnewIt, .youShouldKnowDismiss, .youShouldKnowLearnMore, .youShouldKnowRestore, .agentIntegrationInstall, .agentIntegrationRestore, .themeReferenceInstall, .themeReferenceRemove, .codexLauncherInstall, .codexLauncherRemove, .authorizedKeyRestore, .permissionAnswer, .questionAnswer, .workspaceCreate, .workspaceRename, .tabRename, .tabCreate, .tabClose, .workspaceClose, .worktreeCreate, .agentStart, .fileUploadStart, .fileUploadChunk, .folderUploadStart, .folderUploadChunk, .devicesRevoke, .deviceApprovalAnswer, .hostServiceUpdate, .hostServiceSetAutoUpdate, .hostServiceSetChannel, .queueAdd, .queueRemove, .queueReorder: return true
+            case .paneSendKeys, .paneSendText, .agentPrompt, .paneTerminalInput, .paneTerminalResize, .paneTerminalScroll, .shellOpen, .shellAttach, .shellDetach, .shellInput, .shellResize, .shellClose, .pushInstall, .pushRemove, .pushUpdateMuted, .pushTest, .claudeUsageInstall, .claudeUsageRemove, .antigravityUsageInstall, .antigravityUsageRemove, .claudeHooksInstall, .claudeHooksRemove, .antigravityHooksInstall, .antigravityHooksRemove, .youShouldKnowAddKnown, .youShouldKnowRemoveKnown, .youShouldKnowKnewIt, .youShouldKnowDismiss, .youShouldKnowLearnMore, .youShouldKnowRestore, .agentIntegrationInstall, .agentIntegrationRestore, .themeReferenceInstall, .themeReferenceRemove, .codexLauncherInstall, .codexLauncherRemove, .authorizedKeyRestore, .permissionAnswer, .questionAnswer, .workspaceCreate, .workspaceRename, .tabRename, .tabCreate, .tabClose, .workspaceClose, .worktreeCreate, .agentStart, .fileUploadStart, .fileUploadChunk, .folderUploadStart, .folderUploadChunk, .devicesRevoke, .deviceApprovalAnswer, .hostServiceUpdate, .hostServiceSetAutoUpdate, .hostServiceSetChannel, .queueAdd, .queueRemove, .queueReorder: return true
             default: return false
             }
         }
@@ -675,6 +690,9 @@ extension HostServiceProtocol {
         case claudeHooksStatusResult(ClaudeHooksStatusResult)
         case claudeHooksInstallResult(ClaudeHooksInstallResult)
         case claudeHooksRemoveResult(ClaudeHooksRemoveResult)
+        case antigravityHooksStatusResult(AntigravityHooksStatusResult)
+        case antigravityHooksInstallResult(AntigravityHooksInstallResult)
+        case antigravityHooksRemoveResult(AntigravityHooksRemoveResult)
         case youShouldKnowReadResult(YouShouldKnowReadResult)
         case youShouldKnowAddKnownResult(YouShouldKnowAddKnownResult)
         case youShouldKnowRemoveKnownResult(YouShouldKnowRemoveKnownResult)
@@ -806,6 +824,9 @@ extension HostServiceProtocol {
             case "claude_hooks.status.result": self = .claudeHooksStatusResult(try ClaudeHooksStatusResult(from: decoder))
             case "claude_hooks.install.result": self = .claudeHooksInstallResult(try ClaudeHooksInstallResult(from: decoder))
             case "claude_hooks.remove.result": self = .claudeHooksRemoveResult(try ClaudeHooksRemoveResult(from: decoder))
+            case "antigravity_hooks.status.result": self = .antigravityHooksStatusResult(try AntigravityHooksStatusResult(from: decoder))
+            case "antigravity_hooks.install.result": self = .antigravityHooksInstallResult(try AntigravityHooksInstallResult(from: decoder))
+            case "antigravity_hooks.remove.result": self = .antigravityHooksRemoveResult(try AntigravityHooksRemoveResult(from: decoder))
             case "you_should_know.read.result": self = .youShouldKnowReadResult(try YouShouldKnowReadResult(from: decoder))
             case "you_should_know.add_known.result": self = .youShouldKnowAddKnownResult(try YouShouldKnowAddKnownResult(from: decoder))
             case "you_should_know.remove_known.result": self = .youShouldKnowRemoveKnownResult(try YouShouldKnowRemoveKnownResult(from: decoder))
@@ -1057,6 +1078,15 @@ extension HostServiceProtocol {
                 try message.encode(to: encoder)
             case .claudeHooksRemoveResult(let message):
                 try container.encode("claude_hooks.remove.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .antigravityHooksStatusResult(let message):
+                try container.encode("antigravity_hooks.status.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .antigravityHooksInstallResult(let message):
+                try container.encode("antigravity_hooks.install.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .antigravityHooksRemoveResult(let message):
+                try container.encode("antigravity_hooks.remove.result", forKey: .type)
                 try message.encode(to: encoder)
             case .youShouldKnowReadResult(let message):
                 try container.encode("you_should_know.read.result", forKey: .type)
@@ -1310,7 +1340,7 @@ extension HostServiceProtocol {
         public var homeDirectory: String?
         /// 主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。
         public var hostId: String?
-        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。host_identity(0.58.0 起,raychiutw/purrdr.host#204:welcome.host_identity 帶主機身分公鑰,hello 的選填 challenge 換簽章)。paged_tool_output(0.58.0 起,raychiutw/purrdr.host#200:截斷的工具結果帶 truncated 與 source,conversation.tool_output 以 source 分頁讀全文,單頁上限 1 MiB、照樣遮蔽機密)。login_shell(0.58.0 起,raychiutw/purrdr.host#208、ADR-0010:shell.open／attach／detach／input／resize／close／list,主機服務以 PTY 持有主機使用者的登入 Shell，app 只送按鍵 bytes，不能指定要執行的程式)。shell_activity(0.58.0 起,raychiutw/purrdr.host#203:agents.list 的 panes[].shell_activity 帶純終端機 Pane 的工作中／閒置,指令在前景跑完時沿用既有的完成推播)。device_approval(0.58.0 起，raychiutw/purrdr.host#205、ADR-0026:新裝置待核准——帶 device_approval 配對的裝置權杖先是待核准，由已核准且非唯讀的裝置以 device_approvals.subscribe 收請求、device_approval.answer 核准或拒絕;驗證碼只顯示在新裝置上，由核准的人輸入，見 DeviceApprovalAnswer)。push_status_key_hash(0.58.0 起，raychiutw/purrdr.host#214:push.status.result 在這支裝置已有推播配對時多回 key_hash，app 重裝後可據此先撤銷後台的舊配對)。push_preview(0.58.0 起，raychiutw/purrdr.host#215:push.install 的 pairing 與 push.update_muted 可帶 include_preview，開了才讓「完成」「需要你」的推播多帶最後回覆的開頭;push.status.result 回目前設定)。舊版主機沒有這個欄位，等於沒有任何功能。
+        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。host_identity(0.58.0 起,raychiutw/purrdr.host#204:welcome.host_identity 帶主機身分公鑰,hello 的選填 challenge 換簽章)。paged_tool_output(0.58.0 起,raychiutw/purrdr.host#200:截斷的工具結果帶 truncated 與 source,conversation.tool_output 以 source 分頁讀全文,單頁上限 1 MiB、照樣遮蔽機密)。login_shell(0.58.0 起,raychiutw/purrdr.host#208、ADR-0010:shell.open／attach／detach／input／resize／close／list,主機服務以 PTY 持有主機使用者的登入 Shell，app 只送按鍵 bytes，不能指定要執行的程式)。shell_activity(0.58.0 起,raychiutw/purrdr.host#203:agents.list 的 panes[].shell_activity 帶純終端機 Pane 的工作中／閒置,指令在前景跑完時沿用既有的完成推播)。device_approval(0.58.0 起，raychiutw/purrdr.host#205、ADR-0026:新裝置待核准——帶 device_approval 配對的裝置權杖先是待核准，由已核准且非唯讀的裝置以 device_approvals.subscribe 收請求、device_approval.answer 核准或拒絕;驗證碼只顯示在新裝置上，由核准的人輸入，見 DeviceApprovalAnswer)。push_status_key_hash(0.58.0 起，raychiutw/purrdr.host#214:push.status.result 在這支裝置已有推播配對時多回 key_hash，app 重裝後可據此先撤銷後台的舊配對)。push_preview(0.58.0 起，raychiutw/purrdr.host#215:push.install 的 pairing 與 push.update_muted 可帶 include_preview，開了才讓「完成」「需要你」的推播多帶最後回覆的開頭;push.status.result 回目前設定)。antigravity_approval(0.58.0 起，raychiutw/purrdr.host#207:antigravity_hooks.status／install／remove,Antigravity 的指令經 PreToolUse hook 送到裝置核准，以 permission.answer 的 allow_once／deny 回答)。舊版主機沒有這個欄位，等於沒有任何功能。
         public var features: [String]?
         public var hostIdentity: HostIdentity?
 
@@ -5999,6 +6029,132 @@ extension HostServiceProtocol {
             case requestId = "request_id"
             case hooksActive = "hooks_active"
             case claudeFound = "claude_found"
+            case lockedReason = "locked_reason"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// Antigravity 手機核准 hook 的安裝狀態(0.58.0 起，raychiutw/purrdr.host#207;welcome.features 有 antigravity_approval 才能用)。唯讀，唯讀裝置也可用。安裝紀錄壞了回 host_write_failed。
+    public struct AntigravityHooksStatus: Codable, Sendable, Equatable {
+        public var requestId: String
+
+        public init(requestId: String) {
+            self.requestId = requestId
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// Antigravity 手機核准 hook 的安裝狀態(antigravity_hooks.install／remove 的結果欄位相同)。
+    public struct AntigravityHooksStatusResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        /// ~/.gemini/config/hooks.json 裡有啟用的 Purrdr 具名 hook(purrdr-phone-approval，指令是主機服務執行檔的 antigravity-hook 子命令)。使用者刪掉或設 enabled: false 後是 false。
+        public var hooksActive: Bool
+        /// Antigravity 的 hook 設定資料夾 ~/.gemini/config 存在(agy 第一次執行時建立)。
+        public var antigravityFound: Bool
+        /// 不能安裝時的說明(英文，給人看)，目前只有 hooks.json 唯讀。沒被鎖時沒有這欄。
+        public var lockedReason: String?
+
+        public init(requestId: String, hooksActive: Bool, antigravityFound: Bool, lockedReason: String? = nil) {
+            self.requestId = requestId
+            self.hooksActive = hooksActive
+            self.antigravityFound = antigravityFound
+            self.lockedReason = lockedReason
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case hooksActive = "hooks_active"
+            case antigravityFound = "antigravity_found"
+            case lockedReason = "locked_reason"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 安裝 Antigravity 手機核准 hook(0.58.0 起，raychiutw/purrdr.host#207;welcome.features 有 antigravity_approval 才能用;需要使用者同意,app 先取得同意再送)。只在 ~/.gemini/config/hooks.json 加一個具名 hook purrdr-phone-approval:PreToolUse、matcher run_command，指令是主機服務執行檔的 antigravity-hook 子命令，timeout 86400 秒(與 Claude 的權限請求 hook 一致);herdr 與使用者的其他 hook 一概不動，已裝好時不重複加。hook 只對 herdr Pane 內的 session 作用:有裝置以 agent_requests.subscribe 收權限請求時，agy 每次要執行指令都先送到裝置(kind permission,tool_name run_command,tool_input_json 是 agy 的工具參數，例如 CommandLine;options 一律是空陣列)，以 permission.answer 回答:allow_once 讓 agy 直接執行，deny 擋下(message 是 agy 收到的拒絕理由),claude_option 回 invalid_message。沒有裝置在收、最後一個裝置離開、逾時、主機服務停掉時不做決定,agy 照自己的權限規則(需要時在 TUI 問)。注意:hook 在等時 agy 不顯示 TUI 核准提示(畫面是 Running command,Esc 可中斷);agy 本來會自動執行的指令也會送到裝置;agy 的安全審查或組織政策要求確認的指令，允許後 agy 仍會在 TUI 再問一次。安裝前的內容記在 ~/.purrdr/antigravity-hooks/journal.json(格式同 app 的 HostWriteJournal,只存 installedDigest)。已有同名但不是 Purrdr 的 hook 回 host_write_failed、不改檔。hooks.json 唯讀時不安裝，回結果帶 locked_reason、hooks_active 為 false。只在讀取之後設定檔沒被改過才寫入(否則回 host_write_failed)。hooks.json 不是合法 JSON 物件回 antigravity_settings_not_json;~/.gemini/config 不存在回 antigravity_not_found。
+    public struct AntigravityHooksInstall: Codable, Sendable, Equatable {
+        public var requestId: String
+
+        public init(requestId: String) {
+            self.requestId = requestId
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 安裝完成(或被鎖而沒安裝)，帶安裝後的狀態(欄位同 antigravity_hooks.status.result)。
+    public struct AntigravityHooksInstallResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        /// ~/.gemini/config/hooks.json 裡有啟用的 Purrdr 具名 hook(purrdr-phone-approval，指令是主機服務執行檔的 antigravity-hook 子命令)。使用者刪掉或設 enabled: false 後是 false。
+        public var hooksActive: Bool
+        /// Antigravity 的 hook 設定資料夾 ~/.gemini/config 存在(agy 第一次執行時建立)。
+        public var antigravityFound: Bool
+        /// 不能安裝時的說明(英文，給人看)，目前只有 hooks.json 唯讀。沒被鎖時沒有這欄。
+        public var lockedReason: String?
+
+        public init(requestId: String, hooksActive: Bool, antigravityFound: Bool, lockedReason: String? = nil) {
+            self.requestId = requestId
+            self.hooksActive = hooksActive
+            self.antigravityFound = antigravityFound
+            self.lockedReason = lockedReason
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case hooksActive = "hooks_active"
+            case antigravityFound = "antigravity_found"
+            case lockedReason = "locked_reason"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 還原 Antigravity 手機核准 hook(0.58.0 起，raychiutw/purrdr.host#207;解除安裝主機服務時也會還原)。hooks.json 仍是安裝寫入的內容 → 換回安裝前的 bytes(原本不存在就刪除);安裝後使用者又改過 → 只撤掉 Purrdr 的具名 hook(其他的一概保留);最後移除 ~/.purrdr/antigravity-hooks/。沒有安裝紀錄時什麼都不做。
+    public struct AntigravityHooksRemove: Codable, Sendable, Equatable {
+        public var requestId: String
+
+        public init(requestId: String) {
+            self.requestId = requestId
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 還原完成，帶還原後的狀態(欄位同 antigravity_hooks.status.result)。
+    public struct AntigravityHooksRemoveResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        /// ~/.gemini/config/hooks.json 裡有啟用的 Purrdr 具名 hook(purrdr-phone-approval，指令是主機服務執行檔的 antigravity-hook 子命令)。使用者刪掉或設 enabled: false 後是 false。
+        public var hooksActive: Bool
+        /// Antigravity 的 hook 設定資料夾 ~/.gemini/config 存在(agy 第一次執行時建立)。
+        public var antigravityFound: Bool
+        /// 不能安裝時的說明(英文，給人看)，目前只有 hooks.json 唯讀。沒被鎖時沒有這欄。
+        public var lockedReason: String?
+
+        public init(requestId: String, hooksActive: Bool, antigravityFound: Bool, lockedReason: String? = nil) {
+            self.requestId = requestId
+            self.hooksActive = hooksActive
+            self.antigravityFound = antigravityFound
+            self.lockedReason = lockedReason
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case hooksActive = "hooks_active"
+            case antigravityFound = "antigravity_found"
             case lockedReason = "locked_reason"
         }
     }
