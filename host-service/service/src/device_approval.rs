@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use tokio::sync::broadcast;
@@ -78,7 +78,7 @@ pub(crate) struct OnlineGuard {
 
 impl Drop for OnlineGuard {
     fn drop(&mut self) {
-        let mut online = self.hub.online.lock().expect("未中毒");
+        let mut online = self.hub.online.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(count) = online.get_mut(&self.device_id) {
             *count -= 1;
             if *count == 0 {
@@ -105,7 +105,12 @@ impl ApprovalHub {
     }
 
     fn register_online(&self, device_id: &str) -> OnlineGuard {
-        *self.online.lock().expect("未中毒").entry(device_id.to_owned()).or_default() += 1;
+        *self
+            .online
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(device_id.to_owned())
+            .or_default() += 1;
         OnlineGuard {
             hub: self.clone(),
             device_id: device_id.to_owned(),
@@ -113,7 +118,7 @@ impl ApprovalHub {
     }
 
     fn is_online(&self, device_id: &str) -> bool {
-        self.online.lock().expect("未中毒").contains_key(device_id)
+        self.online.lock().unwrap_or_else(PoisonError::into_inner).contains_key(device_id)
     }
 
     /// 新的待核准裝置:廣播給在線的核准裝置，沒在線訂閱的改以推播通知。推播在 blocking 執行緒送，失敗不影響配對。
@@ -137,7 +142,7 @@ impl ApprovalHub {
         if offline_push_ids.is_empty() {
             return;
         }
-        let mut transport = self.push.0.lock().expect("未中毒");
+        let mut transport = self.push.0.lock().unwrap_or_else(PoisonError::into_inner);
         for pairing in pairings(&home.join(".purrdr")) {
             if !offline_push_ids.iter().any(|id| pairing.directory_name() == format!("push-{id}")) {
                 continue;
@@ -183,7 +188,7 @@ impl ApprovalHub {
         })
     }
 
-    /// 核准的裝置回答(核准或拒絕):驗證碼不符不核准;結果立即生效、記稽核、通知其他核准裝置。呼叫前已確認 `answerer` 能核准。
+    /// 核准的裝置回答(核准或拒絕):驗證碼(使用者輸入新裝置畫面上的碼)不符不核准，錯太多次作廢;結果立即生效、記稽核、通知其他核准裝置。呼叫前已確認 `answerer` 能核准。
     pub async fn answer(&self, request: DeviceApprovalAnswer, answerer: &Device) -> ServerMessage {
         // 唯讀裝置在入口(x-write)就被拒，這裡再擋一次:授權不只靠上游的檢查。
         if answerer.read_only {
@@ -200,7 +205,7 @@ impl ApprovalHub {
                 return error(
                     Some(request.request_id),
                     ErrorCode::InvalidMessage,
-                    "approving needs the verification_code shown on both devices",
+                    "approving needs the verification_code shown on the new device",
                 );
             };
             ApprovalDecision::Approve { verification_code }
@@ -256,6 +261,26 @@ impl ApprovalHub {
                     "the verification code does not match",
                 )
             }
+            Err(AnswerFailure::AttemptsExceeded) => {
+                self.audit.record(
+                    AuditEvent::DeviceApproval {
+                        device_id: request.approval_id.clone(),
+                        device_name: String::new(),
+                        result: "code_attempts_exceeded",
+                        by_device_id: Some(answerer.device_id.clone()),
+                    },
+                    now,
+                );
+                let _ = self.changes.send(Change::Closed {
+                    approval_id: request.approval_id,
+                    outcome: DeviceApprovalStatus::Denied,
+                });
+                error(
+                    Some(request.request_id),
+                    ErrorCode::DeviceApprovalClosed,
+                    "too many wrong verification codes; this approval was cancelled",
+                )
+            }
             Err(AnswerFailure::Storage(_)) => error(
                 Some(request.request_id),
                 ErrorCode::InternalError,
@@ -271,7 +296,6 @@ pub(crate) fn request_of(device: &Device) -> DeviceApprovalRequest {
         approval_id: device.device_id.clone(),
         device_name: device.name.clone(),
         read_only: device.read_only,
-        verification_code: device.verification_code.clone().unwrap_or_default(),
         requested_at: rfc3339(device.paired_at),
         expires_at: device.approval_expires_at.map(rfc3339).unwrap_or_default(),
     }

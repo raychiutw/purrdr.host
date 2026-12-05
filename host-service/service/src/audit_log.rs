@@ -35,6 +35,10 @@ pub enum AuditEvent {
         reason: &'static str,
         device_id: Option<String>,
     },
+    /// 被拒絕的連線太多時，超過上限沒逐筆記的合併成一筆(上一個視窗內被略過的 `count` 筆 `ConnectionRejected`)。
+    ConnectionRejectionsSuppressed {
+        count: u32,
+    },
     Revoked {
         device_id: String,
         by: RevokedBy,

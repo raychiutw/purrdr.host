@@ -92,6 +92,7 @@ const FEATURE_SHELL_ACTIVITY: &str = "shell_activity";
 const FEATURE_LOGIN_SHELL: &str = "login_shell";
 const FEATURE_PAGED_TOOL_OUTPUT: &str = "paged_tool_output";
 const FEATURE_DEVICE_APPROVAL: &str = "device_approval";
+const FEATURE_PUSH_STATUS_KEY_HASH: &str = "push_status_key_hash";
 /// 裝置撤銷自己後，這條連線的正常關閉碼與原因。
 const SELF_REVOKED_CLOSE_CODE: u16 = 1000;
 const SELF_REVOKED_CLOSE_REASON: &str = "device_revoked";
@@ -2505,6 +2506,7 @@ impl SharedHandlers {
             FEATURE_LOGIN_SHELL.to_owned(),
             FEATURE_PAGED_TOOL_OUTPUT.to_owned(),
             FEATURE_DEVICE_APPROVAL.to_owned(),
+            FEATURE_PUSH_STATUS_KEY_HASH.to_owned(),
         ];
         // shell 活動由觀察者查(沒有觀察者就沒有結果)，沒有就不宣告。
         if self.observer.is_some() {

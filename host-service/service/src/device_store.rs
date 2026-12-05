@@ -25,6 +25,9 @@ const ENDED_APPROVAL_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
 /// 驗證碼位數。
 const VERIFICATION_CODE_DIGITS: usize = 6;
 
+/// 同一筆待核准的驗證碼累計猜錯這麼多次，這筆待核准就作廢(防暴力猜 6 位數)。
+pub const MAX_FAILED_APPROVAL_CODE_ATTEMPTS: u32 = 5;
+
 /// 連續猜錯這麼多次後，所有尚未使用的配對碼作廢。
 pub const MAX_FAILED_PAIRING_ATTEMPTS: u32 = 5;
 
@@ -104,7 +107,7 @@ pub enum TokenRejection {
 /// 核准的人對一筆待核准裝置的決定。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApprovalDecision {
-    /// 帶畫面上比對過的驗證碼。
+    /// 帶使用者在核准裝置上輸入的、新裝置畫面顯示的驗證碼(核准裝置本身不會收到驗證碼)。
     Approve {
         verification_code: String,
     },
@@ -118,6 +121,8 @@ pub enum AnswerFailure {
     Closed,
     /// 核准時的驗證碼不符;仍在等。
     CodeMismatch,
+    /// 驗證碼錯太多次([`MAX_FAILED_APPROVAL_CODE_ATTEMPTS`]),這筆待核准已作廢(視同被拒絕)。
+    AttemptsExceeded,
     Storage(io::Error),
 }
 
@@ -155,6 +160,9 @@ struct StoredDevice {
     verification_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     approval_expires_at: Option<u64>,
+    /// 待核准期間驗證碼累計猜錯的次數([`MAX_FAILED_APPROVAL_CODE_ATTEMPTS`] 次就作廢)。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    failed_code_attempts: u32,
     /// 這支裝置的推播裝置 id(它送 push.install 時記下);待核准通知用它找推播配對。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     push_device_id: Option<String>,
@@ -287,7 +295,7 @@ impl DeviceStore {
         self.redeem(code, device_name, now, true)
     }
 
-    /// 核准或拒絕待核准的裝置。核准要驗證碼相符(定時比對);拒絕立即讓權杖失效。已有結果、作廢或不認得一律 `Closed`。
+    /// 核准或拒絕待核准的裝置。核准要驗證碼相符(定時比對;累計猜錯 [`MAX_FAILED_APPROVAL_CODE_ATTEMPTS`] 次就作廢);拒絕立即讓權杖失效。已有結果、作廢或不認得一律 `Closed`。
     pub fn answer_approval(&self, device_id: &str, decision: &ApprovalDecision, now: SystemTime) -> Result<Device, AnswerFailure> {
         self.update(|state| {
             let now_seconds = unix_seconds(now);
@@ -306,7 +314,16 @@ impl DeviceStore {
                         .as_deref()
                         .is_some_and(|expected| constant_time_equal(expected, verification_code.trim()));
                     if !matches {
-                        return Err(AnswerFailure::CodeMismatch);
+                        stored.failed_code_attempts += 1;
+                        if stored.failed_code_attempts < MAX_FAILED_APPROVAL_CODE_ATTEMPTS {
+                            return Err(AnswerFailure::CodeMismatch);
+                        }
+                        // 猜太多次:這筆作廢，視同被拒絕(防暴力猜 6 位數;新裝置要重新配對)。
+                        stored.approval = Approval::Denied;
+                        stored.revoked_at = Some(now_seconds);
+                        stored.approval_ended_at = Some(now_seconds);
+                        stored.verification_code = None;
+                        return Err(AnswerFailure::AttemptsExceeded);
                     }
                     stored.approval = Approval::Approved;
                 }
@@ -334,9 +351,22 @@ impl DeviceStore {
     }
 
     /// 把過期的待核准裝置標成作廢(權杖立即失效);回傳這次才作廢的。順便清掉結束超過 24 小時的拒絕／作廢紀錄。
+    ///
+    /// 沒有東西要作廢或清掉時不取排他鎖、不寫檔(定時掃描與每次輪詢都會呼叫，不能每次都重寫並 fsync 裝置檔)。
     pub fn expire_pending(&self, now: SystemTime) -> io::Result<Vec<Device>> {
+        let now_seconds = unix_seconds(now);
+        let retention = ENDED_APPROVAL_RETENTION.as_secs();
+        let has_work = self.read()?.devices.iter().any(|stored| {
+            let pending_expired = stored.approval == Approval::Pending && stored.approval_expires_at.is_some_and(|expires_at| expires_at <= now_seconds);
+            let record_stale = stored
+                .approval_ended_at
+                .is_some_and(|ended_at| ended_at.saturating_add(retention) <= now_seconds);
+            pending_expired || record_stale
+        });
+        if !has_work {
+            return Ok(Vec::new());
+        }
         self.update(|state| {
-            let now_seconds = unix_seconds(now);
             let mut expired = Vec::new();
             for stored in &mut state.devices {
                 let Some(expires_at) = stored.approval_expires_at else { continue };
@@ -348,7 +378,6 @@ impl DeviceStore {
                     expired.push(stored.device());
                 }
             }
-            let retention = ENDED_APPROVAL_RETENTION.as_secs();
             state
                 .devices
                 .retain(|stored| stored.approval_ended_at.is_none_or(|ended_at| ended_at.saturating_add(retention) > now_seconds));
@@ -542,6 +571,7 @@ fn add_device(state: &mut StoredState, device_id: String, device_token: String, 
         approval: Approval::Approved,
         verification_code: None,
         approval_expires_at: None,
+        failed_code_attempts: 0,
         push_device_id: None,
         approval_ended_at: None,
     };
@@ -561,6 +591,10 @@ fn sha256_hex(text: &str) -> String {
 /// 雜湊比對不因比對到第幾個位元組而有時間差。
 fn constant_time_equal(left: &str, right: &str) -> bool {
     left.as_bytes().ct_eq(right.as_bytes()).into()
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 fn unix_seconds(time: SystemTime) -> u64 {
