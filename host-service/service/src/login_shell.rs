@@ -27,7 +27,7 @@ use tokio::task::JoinHandle;
 
 use crate::audit_log::{AuditEvent, AuditLog};
 use crate::process_tree::ProcessTree;
-use crate::terminal_model::{Replay, TerminalModel};
+use crate::terminal_model::{InputModes, Replay, TerminalModel};
 use crate::text_format::hex;
 
 /// 每支裝置同時開著的登入 Shell 上限。
@@ -240,11 +240,16 @@ pub struct ShellSummary {
     pub rows: usize,
 }
 
-/// Shell 的事件:輸出(PTY 原樣的 bytes)與結束。
+/// Shell 的事件:輸出(PTY 原樣的 bytes)、輸入模式變了(#209)與結束。
 #[derive(Debug, Clone)]
 pub enum ShellEvent {
     Output(Arc<[u8]>),
-    Closed { reason: &'static str, exit_code: Option<i64> },
+    /// 程式設定的輸入模式變了(DECCKM、Kitty 鍵盤旗標等);排在造成變動的那則輸出之後。
+    InputModes(InputModes),
+    Closed {
+        reason: &'static str,
+        exit_code: Option<i64>,
+    },
 }
 
 /// 一次 attach:之後的事件從 `events` 讀;`guard` 活著才算 attached(drop 時扣掉，沒人 attach 就開始算閒置)。
@@ -272,6 +277,8 @@ impl Drop for AttachGuard {
 
 struct State {
     model: TerminalModel,
+    /// 上次推給 app 的輸入模式(與 model 目前的比，變了才推)。
+    input_modes: InputModes,
     attached: usize,
     /// 最後一次變成沒人 attach 的時間(`attached` 為 0 時才有意義)。
     idle_since: Duration,
@@ -618,6 +625,7 @@ impl LoginShells {
     /// 回傳的接收端在啟動執行緒之前訂閱，開頭的輸出(提示字元)不會漏掉;一開始就算 attach 一次。
     fn spawn(&self, device_id: &str, columns: usize, rows: usize) -> std::io::Result<(Arc<Session>, broadcast::Receiver<ShellEvent>)> {
         let model = TerminalModel::clamped(columns, rows);
+        let input_modes = model.input_modes();
         let (columns, rows) = model.size();
         let pair = native_pty_system()
             .openpty(PtySize {
@@ -676,6 +684,7 @@ impl LoginShells {
             opened_at: SystemTime::now(),
             state: Mutex::new(State {
                 model,
+                input_modes,
                 attached: 1,
                 idle_since: self.inner.clock.now(),
                 last_output: self.inner.clock.now(),
@@ -713,6 +722,11 @@ impl LoginShells {
                         state.model.feed_raw(bytes);
                         state.last_output = clock.now();
                         let _ = reading.events.send(ShellEvent::Output(Arc::from(bytes)));
+                        let modes = state.model.input_modes();
+                        if modes != state.input_modes {
+                            state.input_modes = modes;
+                            let _ = reading.events.send(ShellEvent::InputModes(modes));
+                        }
                     }
                 }
             }
