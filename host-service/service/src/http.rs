@@ -313,7 +313,17 @@ async fn revoke_self(State(context): State<ServiceContext>, headers: HeaderMap) 
         Ok(device) => device,
         Err(code) => return token_error_response(code),
     };
-    match connection::revoke_own_token(&context.devices, &context.revocations, &context.audit, &context.log, &device.device_id, || {}).await {
+    match connection::revoke_own_token(
+        &context.devices,
+        &context.revocations,
+        &context.login_shells,
+        &context.audit,
+        &context.log,
+        &device.device_id,
+        || {},
+    )
+    .await
+    {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(RevokeFailure::UnknownDevice) => token_error_response(ErrorCode::DeviceTokenInvalid),
         Err(RevokeFailure::Storage(_)) => token_error_response(ErrorCode::InternalError),

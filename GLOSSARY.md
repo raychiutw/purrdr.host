@@ -79,7 +79,7 @@ Agent 自己寫在主機上的對話檔，app 從這裡讀出對話內容。格�
 _Avoid_: Log、History
 
 **來源位置**(Tool output source):
-訊息裡被截斷的工具結果帶的不透明字串(`toolResult.source`),app 不解析、原樣帶回 `conversation.tool_output`，主機服務用它回到對話紀錄找回原文(raychiutw/purrdr.host#200)。只能指向該對話紀錄檔內的一行與其中第幾個工具結果，驗證碼綁定路徑、位置、長度、序號與行內容，被竄改或對話紀錄已被改寫就失效。
+訊息裡被截斷的工具結果帶的不透明字串(`toolResult.source`),app 不解析、原樣帶回 `conversation.tool_output`，主機服務用它回到對話紀錄找回原文(raychiutw/purrdr.host#200)。只能指向該對話紀錄檔內的一行與其中第幾個工具結果，驗證碼是完整性檢查(沒有金鑰的雜湊，不是防偽，授權另在驗證 `path` 的呼叫端):前半綁定路徑、位置、長度、序號，讀檔之前先比對;後半再綁定行內容，欄位被改壞或對話紀錄已被改寫就失效。單行上限 8 MiB，單頁最小 4 KiB。
 _Avoid_: 路徑、檔案偏移(app 看不到也不該依賴這些)
 
 **事件日誌**(Event log):

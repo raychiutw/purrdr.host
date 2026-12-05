@@ -234,8 +234,13 @@ async fn max_bytes_above_one_mib_is_clamped_and_small_pages_never_split_a_charac
     assert_eq!(first["total_bytes"], long.len());
 
     let small = client.request(tool_output("p2", &path, &source, Some(0), Some(7))).await;
-    assert!(small["text"].as_str().unwrap().len() <= 7, "{small}");
-    assert!(!small["text"].as_str().unwrap().is_empty());
+    // 太小的 max_bytes 抬到最小頁 4 KiB(不讓幾個 bytes 的頁面放大 CPU);頁界落在多位元組字元中間時往前退到字元邊界。
+    let small_text = small["text"].as_str().unwrap();
+    assert!((4093..=4096).contains(&small_text.len()), "{}", small_text.len());
+    let next = small["next_offset"].as_u64().unwrap();
+    assert_eq!(next as usize, small_text.len());
+    let following = client.request(tool_output("p3", &path, &source, Some(next), Some(7))).await;
+    assert_eq!(following["type"], "conversation.tool_output.result", "下一頁從字元邊界開始:{following}");
 }
 
 #[tokio::test]

@@ -9,7 +9,8 @@
 //! - 每個 Shell 屬於開它的裝置:別的裝置查不到、attach 不了、輸入不了、關不了(一律當成不存在)。每支裝置最多
 //!   [`MAXIMUM_SHELLS_PER_DEVICE`] 個。授權(已核准、非唯讀)在連線層以 `x-write` 檢查，唯讀裝置開不了。
 //! - 稽核只記開啟與關閉(誰、哪個 Shell、原因)，不記任何輸入輸出。輸出只存在記憶體，不落地。
-//! - 沒有裝置 attach 且閒置 [`IDLE_TIMEOUT`] 後結束;手動關閉、Shell 自己結束、主機服務結束(或重啟)也結束。
+//! - 沒有裝置 attach **且** [`IDLE_TIMEOUT`] 沒有輸出後結束(有輸出就重新計時;attach 中的沒有絕對壽命上限);手動關閉、Shell 自己結束、
+//!   擁有者裝置被撤銷(`close_all`)、主機服務結束(或重啟)也結束。結束時連後代程序一起結束(`process_tree.rs`)。
 
 use std::collections::HashMap;
 use std::fmt;
@@ -25,6 +26,7 @@ use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
 use crate::audit_log::{AuditEvent, AuditLog};
+use crate::process_tree::ProcessTree;
 use crate::terminal_model::{Replay, TerminalModel};
 use crate::text_format::hex;
 
@@ -32,8 +34,8 @@ use crate::text_format::hex;
 pub const MAXIMUM_SHELLS_PER_DEVICE: usize = 3;
 /// 沒有裝置 attach 後閒置多久結束。
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
-/// 多久檢查一次閒置。
-const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+/// 多久掃描一次(核對擁有者有沒有被撤銷、檢查閒置);與連線層重新驗證權杖的心跳間隔同量級。
+const SWEEP_INTERVAL: Duration = Duration::from_secs(15);
 /// 每個 Shell 的輸出事件緩衝(則數);app 收得比這慢就被放開(shell.detached),重新 attach 以重播補回。
 const EVENT_BUFFER: usize = 1024;
 /// 等待寫進 PTY 的輸入則數上限;滿了(Shell 不讀輸入)就丟掉新的輸入，不卡住連線。
@@ -41,8 +43,12 @@ const INPUT_BUFFER: usize = 256;
 /// Shell 結束後等讀取執行緒把剩下的輸出讀完的時間(背景程序可能還握著 PTY，讀取不會結束)。
 const OUTPUT_DRAIN: Duration = Duration::from_millis(500);
 /// 關閉時先送終止訊號(Unix 是 SIGHUP);這麼久還沒結束再強制結束。
-#[cfg(unix)]
 const KILL_ESCALATION: Duration = Duration::from_secs(3);
+/// 主機服務結束時，送完終止訊號到強制結束之間的等待(同步等，所以要短)。
+const SHUTDOWN_GRACE: Duration = Duration::from_millis(300);
+
+/// 裝置被撤銷(或被拒、作廢)而結束 Shell 的原因(稽核與 `shell.closed` 都用它)。
+pub const DEVICE_REVOKED: &str = "device_revoked";
 
 /// 登入 Shell 的設定。正式執行用預設值;測試換掉程式(`/bin/sh` 加乾淨環境)與時鐘。
 #[derive(Debug, Clone)]
@@ -216,6 +222,8 @@ pub enum OpenFailure {
     LimitReached,
     /// 啟動不了(找不到 Shell、PTY 開不了)。
     Spawn(String),
+    /// 裝置已被撤銷(核對沒通過)。
+    Revoked,
 }
 
 /// 不存在、已結束或不是這支裝置開的(刻意不區分)。
@@ -267,6 +275,8 @@ struct State {
     attached: usize,
     /// 最後一次變成沒人 attach 的時間(`attached` 為 0 時才有意義)。
     idle_since: Duration,
+    /// 最後一次收到輸出的時間;有輸出就重新計閒置。
+    last_output: Duration,
     finished: bool,
 }
 
@@ -280,6 +290,8 @@ struct Session {
     master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     pid: Option<u32>,
+    /// PTY 從端的終端機名稱(`ttys005`、`pts/3`;`ps` 的 tty 欄位格式)。結束時用它找出還掛在這個終端機上的程序。
+    tty: Option<String>,
     /// 程序已被回收(之後不能再對 pid 送訊號)。
     exited: AtomicBool,
 }
@@ -296,7 +308,11 @@ struct Inner {
     audit: AuditLog,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     sweeper: Mutex<Option<JoinHandle<()>>>,
+    device_check: Mutex<Option<DeviceCheck>>,
 }
+
+/// 「這支裝置現在還是已核准、未撤銷」的核對(由主機服務以裝置檔實作)。
+pub type DeviceCheck = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// 全主機共用的登入 Shell 登錄處。
 #[derive(Clone)]
@@ -316,6 +332,7 @@ impl LoginShells {
                 audit,
                 sessions: Mutex::new(HashMap::new()),
                 sweeper: Mutex::new(None),
+                device_check: Mutex::new(None),
             }),
         };
         let sweeping = shells.clone();
@@ -330,8 +347,45 @@ impl LoginShells {
         shells
     }
 
+    /// 設定裝置核對(沒設定就不核對)。
+    pub fn set_device_check(&self, check: DeviceCheck) {
+        *lock(&self.inner.device_check) = Some(check);
+    }
+
+    /// 結束 `device_id` 開的所有 Shell(撤銷、被拒、作廢):終止程序、釋放、稽核寫 `reason`。回傳結束了幾個。
+    pub fn close_all(&self, device_id: &str, reason: &'static str) -> usize {
+        let owned: Vec<Arc<Session>> = lock(&self.inner.sessions)
+            .values()
+            .filter(|session| session.owner == device_id)
+            .cloned()
+            .collect();
+        let mut closed = 0;
+        for session in owned {
+            if self.finish(&session, reason, None) {
+                Self::terminate(&session);
+                closed += 1;
+            }
+        }
+        closed
+    }
+
+    /// 每次動到 PTY 之前核對裝置;沒通過就結束它所有的 Shell。撤銷與下一個動作之間因此沒有空窗。
+    fn authorized(&self, device_id: &str) -> bool {
+        let check = lock(&self.inner.device_check).clone();
+        match check {
+            Some(check) if !check(device_id) => {
+                self.close_all(device_id, DEVICE_REVOKED);
+                false
+            }
+            _ => true,
+        }
+    }
+
     /// 為 `device_id` 開一個登入 Shell,並由呼叫者(開它的連線)attach。
     pub fn open(&self, device_id: &str, columns: usize, rows: usize) -> Result<Attachment, OpenFailure> {
+        if !self.authorized(device_id) {
+            return Err(OpenFailure::Revoked);
+        }
         let mut sessions = lock(&self.inner.sessions);
         if sessions.values().filter(|session| session.owner == device_id).count() >= MAXIMUM_SHELLS_PER_DEVICE {
             return Err(OpenFailure::LimitReached);
@@ -354,6 +408,9 @@ impl LoginShells {
 
     /// 接上 `device_id` 開的 Shell:在同一個臨界區取得重播與訂閱，之後的輸出不漏不重。`size` 有給時先調整尺寸。
     pub fn attach(&self, device_id: &str, shell_id: &str, size: Option<(usize, usize)>) -> Result<(Replay, Attachment), NotFound> {
+        if !self.authorized(device_id) {
+            return Err(NotFound);
+        }
         let session = self.owned(device_id, shell_id)?;
         let mut state = lock(&session.state);
         if state.finished {
@@ -396,6 +453,9 @@ impl LoginShells {
 
     /// 把按鍵 bytes 寫進 PTY(原樣，不是指令字串)。Shell 不讀輸入、緩衝滿了時丟掉。
     pub fn input(&self, device_id: &str, shell_id: &str, bytes: Vec<u8>) -> Result<(), NotFound> {
+        if !self.authorized(device_id) {
+            return Err(NotFound);
+        }
         let session = self.owned(device_id, shell_id)?;
         let _ = session.input.try_send(bytes);
         Ok(())
@@ -403,6 +463,9 @@ impl LoginShells {
 
     /// 改 PTY 與 model 的格數。
     pub fn resize(&self, device_id: &str, shell_id: &str, columns: usize, rows: usize) -> Result<(), NotFound> {
+        if !self.authorized(device_id) {
+            return Err(NotFound);
+        }
         let session = self.owned(device_id, shell_id)?;
         let mut state = lock(&session.state);
         if state.finished {
@@ -427,21 +490,39 @@ impl LoginShells {
             sweeper.abort();
         }
         let sessions: Vec<Arc<Session>> = lock(&self.inner.sessions).values().cloned().collect();
+        // 主機服務程序可能緊接著就結束，背景執行緒的升級來不及跑:全部先送終止訊號，短暫等待後在這裡同步強制結束。
+        let mut trees = Vec::new();
         for session in sessions {
             if self.finish(&session, "shutdown", None) {
-                Self::terminate(&session);
+                let tree = Self::hang_up(&session);
+                trees.push((session, tree));
+            }
+        }
+        if !trees.is_empty() {
+            std::thread::sleep(SHUTDOWN_GRACE);
+            for (session, tree) in &trees {
+                Self::force_kill(session, tree);
             }
         }
     }
 
-    /// 沒有裝置 attach 且閒置滿 `idle_timeout` 的結束。
+    /// 定期掃描:(1) 擁有者已被撤銷的裝置(主機上的 `purrdr revoke` 是另一個程序，裝置沒連線時沒有連線層能發現)結束它所有的
+    /// Shell;(2) 沒有裝置 attach **且** 閒置滿 `idle_timeout` 的結束。閒置從「最後一次沒人 attach」與「最後一次有輸出」較晚的算起，
+    /// 所以沒人看但還在輸出的長指令不會被收。
     fn sweep(&self) {
+        let mut owners: Vec<String> = lock(&self.inner.sessions).values().map(|session| session.owner.clone()).collect();
+        owners.sort();
+        owners.dedup();
+        for owner in owners {
+            self.authorized(&owner);
+        }
         let now = self.inner.clock.now();
         let idle: Vec<Arc<Session>> = lock(&self.inner.sessions)
             .values()
             .filter(|session| {
                 let state = lock(&session.state);
-                !state.finished && state.attached == 0 && now.saturating_sub(state.idle_since) >= self.inner.idle_timeout
+                let quiet_since = state.idle_since.max(state.last_output);
+                !state.finished && state.attached == 0 && now.saturating_sub(quiet_since) >= self.inner.idle_timeout
             })
             .cloned()
             .collect();
@@ -484,7 +565,8 @@ impl LoginShells {
         let _ = lock(&session.master).resize(size);
     }
 
-    /// 標記結束(只有第一次有效):通知 attach 的連線、移出登錄處、寫稽核。回傳是不是這次標記的。
+    /// 標記結束(只有第一次有效):移出登錄處、寫稽核、**最後**才通知 attach 的連線。回傳是不是這次標記的。
+    /// 通知排在最後:收到 `shell.closed` 的 app(與測試)馬上去查名額或稽核時，兩者都已經是結束後的樣子。
     fn finish(&self, session: &Arc<Session>, reason: &'static str, exit_code: Option<i64>) -> bool {
         {
             let mut state = lock(&session.state);
@@ -492,7 +574,6 @@ impl LoginShells {
                 return false;
             }
             state.finished = true;
-            let _ = session.events.send(ShellEvent::Closed { reason, exit_code });
         }
         lock(&self.inner.sessions).remove(&session.id);
         self.inner.audit.record(
@@ -504,27 +585,33 @@ impl LoginShells {
             },
             SystemTime::now(),
         );
+        let _ = session.events.send(ShellEvent::Closed { reason, exit_code });
         true
     }
 
-    /// 終止程序:先送終止訊號(Unix SIGHUP、Windows TerminateProcess),Unix 上過了 [`KILL_ESCALATION`] 還沒結束再 SIGKILL。
+    /// 終止 Shell **與它所有的後代程序**:先送終止訊號(Unix 是對 Shell、它的行程群組與每個後代送 SIGHUP;Windows 是
+    /// TerminateProcess,見 [`ProcessTree`] 的說明),過了 [`KILL_ESCALATION`] 還在的再 SIGKILL。
+    /// 只殺 Shell 自己的話，前景的長指令、`nohup` 與 `disown` 的工作(不理 SIGHUP、已不歸 Shell 管)會留在主機上。
     fn terminate(session: &Arc<Session>) {
+        let tree = Self::hang_up(session);
+        let session = session.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(KILL_ESCALATION);
+            Self::force_kill(&session, &tree);
+        });
+    }
+
+    /// 記下程序樹,對 Shell 與後代送終止訊號。
+    fn hang_up(session: &Session) -> ProcessTree {
+        let tree = ProcessTree::snapshot(session.pid, session.tty.as_deref());
         let _ = lock(&session.killer).kill();
-        #[cfg(unix)]
-        if let Some(pid) = session.pid {
-            let session = session.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(KILL_ESCALATION);
-                // 程序被回收之後 pid 可能被別人用，所以只對還沒被回收的送。
-                if !session.exited.load(Ordering::SeqCst)
-                    && let Some(pid) = rustix::process::Pid::from_raw(pid as i32)
-                {
-                    let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
-                }
-            });
-        }
-        #[cfg(not(unix))]
-        let _ = session.pid;
+        tree.hang_up();
+        tree
+    }
+
+    /// 強制結束還在的。Shell 已被回收(`exited`)就不再對它的 pid 送(pid 可能已是別人的)。
+    fn force_kill(session: &Session, tree: &ProcessTree) {
+        tree.kill(!session.exited.load(Ordering::SeqCst));
     }
 
     /// 開 PTY、啟動 Shell,並啟動讀輸出、寫輸入與等結束的執行緒。
@@ -573,6 +660,7 @@ impl LoginShells {
         if let Some(directory) = &program.directory {
             command.cwd(directory);
         }
+        let tty = pair.master.tty_name().map(|name| name.to_string_lossy().trim_start_matches("/dev/").to_owned());
         let mut child = pair.slave.spawn_command(command).map_err(std::io::Error::other)?;
         // 主機服務這邊不能再握著 slave，否則 Shell 結束時讀不到 EOF。
         drop(pair.slave);
@@ -590,6 +678,7 @@ impl LoginShells {
                 model,
                 attached: 1,
                 idle_since: self.inner.clock.now(),
+                last_output: self.inner.clock.now(),
                 finished: false,
             }),
             events,
@@ -597,6 +686,7 @@ impl LoginShells {
             master: Mutex::new(pair.master),
             killer: Mutex::new(child.clone_killer()),
             pid: child.process_id(),
+            tty,
             exited: AtomicBool::new(false),
         });
 
@@ -609,6 +699,7 @@ impl LoginShells {
         });
         let (output_done, output_finished) = mpsc::channel::<()>();
         let reading = session.clone();
+        let clock = self.inner.clock.clone();
         std::thread::spawn(move || {
             let _output_done = output_done;
             let mut buffer = [0u8; 8192];
@@ -620,6 +711,7 @@ impl LoginShells {
                         // 模型更新與廣播在同一個臨界區:attach 的「重播加訂閱」才不會漏掉或重複。
                         let mut state = lock(&reading.state);
                         state.model.feed_raw(bytes);
+                        state.last_output = clock.now();
                         let _ = reading.events.send(ShellEvent::Output(Arc::from(bytes)));
                     }
                 }

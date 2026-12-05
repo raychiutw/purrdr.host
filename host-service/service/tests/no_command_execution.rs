@@ -10,6 +10,7 @@
 //! Windows 看門狗(raychiutw/purrdr.host#112)以自己的執行檔加固定旗標啟動子程序(`supervisor.rs`)。都是固定的指令，參數不來自 app。
 //! 登入 Shell(raychiutw/purrdr.host#208、ADR-0010)是主機服務唯一以 PTY(`portable-pty`)持有的子行程:執行**主機使用者自己的登入 Shell**
 //! (`login_shell.rs`),要執行什麼只由主機端決定;app 只能送按鍵 bytes，協定沒有任何程式、參數、環境、工作目錄欄位(見下面的守門測試)。
+//! 結束登入 Shell 時找出它的後代程序,執行固定參數的 `ps -axo pid=,ppid=,tty=,lstart=`(`process_tree.rs`,見下面的守門測試)。
 //! 主機橋接(raychiutw/purrdr.host#119)不執行子行程，只把 stdio 接到 127.0.0.1 的主機服務。
 
 use std::path::{Path, PathBuf};
@@ -27,7 +28,7 @@ const FORBIDDEN: [&str; 9] = [
     "openpty",
 ];
 /// 可以執行子行程的檔案(相對 `src/`)。
-const PROCESS_ALLOWED: [&str; 10] = [
+const PROCESS_ALLOWED: [&str; 11] = [
     "agent_integration.rs",
     "antigravity_statusline.rs",
     "authorized_key.rs",
@@ -36,6 +37,7 @@ const PROCESS_ALLOWED: [&str; 10] = [
     "install/system.rs",
     "login_shell.rs",
     "pane_terminal.rs",
+    "process_tree.rs",
     "push_plugin.rs",
     "supervisor.rs",
 ];
@@ -199,6 +201,18 @@ fn antigravity_install_takes_nothing_from_the_app_and_keeps_only_the_users_own_c
     assert!(source.contains(".and_then(|_| current_command.clone());"));
     assert!(source.contains("if let Some(command) = &original_command {"));
     assert!(source.contains(r#"write_atomically(&directory.join("original-command"), command.as_bytes())?;"#));
+}
+
+/// 結束 Shell 時找後代程序用的 `ps`:唯一的子行程、固定的程式與參數,沒有任何來自 app 或呼叫者的字串。
+#[test]
+fn process_tree_only_runs_the_fixed_ps_listing() {
+    let source = std::fs::read_to_string(source_directory().join("process_tree.rs")).unwrap();
+    let source = source.split("#[cfg(all(test, unix))]").next().unwrap();
+    assert_eq!(source.matches("Command::new(").count(), 1);
+    assert!(source.contains(r#"Command::new("ps")"#));
+    assert_eq!(source.matches(".args(").count(), 1);
+    assert!(source.contains(r#".args(["-axo", "pid=,ppid=,tty=,lstart="])"#));
+    assert!(source.contains("fn process_table() -> Vec<ProcessEntry>"), "沒有參數的函式:呼叫者給不了字串");
 }
 
 /// 登入 Shell 是 PTY 路徑唯一的出口:其他程式碼不能用 PTY(上面的 FORBIDDEN),這個檔案也不能用一般的子行程。

@@ -99,26 +99,30 @@ HTTPS 連線方式原本沒有登入 Shell(SSH 才有)。SSH 改成橋接到主�
 
 - app 對 Shell 能送的只有:開(格數)、attach／detach、**把按鍵 bytes 寫進 PTY**、改格數、關閉、列出自己的。協定的 `shell.*` 訊息沒有程式、參數、環境、工作目錄欄位(`tests/no_command_execution.rs` 的 `login_shell_messages_carry_no_program_arguments_environment_or_directory` 逐一釘死欄位)。
 - **裝置權杖等價於取得主機使用者的 shell。** 輸入 bytes 一進 PTY 就是使用者的 Shell 在執行，主機服務不解析、不過濾，也沒辦法「只允許某些指令」。安全完全建立在「誰拿得到權杖」上:
-  - 只有**已核准、非唯讀**的裝置能開(`shell.open` 等標 `x-write`,唯讀裝置回 `read_only_device`，稽核留下被拒的紀錄);權杖撤銷後連線立即被關(沿用逐訊息重驗權杖與撤銷通知)，但**撤銷不會結束這支裝置已經開著的 Shell**(見風險)。
+  - 只有**已核准、非唯讀**的裝置能開(`shell.open` 等標 `x-write`,唯讀裝置回 `read_only_device`，稽核留下被拒的紀錄);權杖撤銷後連線立即被關(沿用逐訊息重驗權杖與撤銷通知)，**並且立刻結束這支裝置所有的 Shell**(見生命週期)。
   - **每裝置隔離**:Shell 屬於開它的裝置;別的裝置 `list` 看不到，`attach`／`close` 一律回 `shell_not_found`(不區分「不存在」與「不是你的」),輸入只收「這條連線自己 attach 中」的 Shell。
   - 每支裝置同時最多 3 個。
 - 要執行的 Shell 由主機端解析(`login_shell.rs` 的 `ShellLookup`):Unix 是 `$SHELL -l`(`$SHELL` 不在或不是存在的絕對路徑時，Linux 取 passwd 裡該使用者的 Shell，macOS 取 `/bin/zsh`，最後 `/bin/sh`;launchd 與 systemd 起的服務常常沒有 `$SHELL`)。Windows 沒有登入 Shell 的概念:`$SHELL`(例如 Git Bash)→ PATH 上的 `pwsh.exe` → 內建 Windows PowerShell → `%ComSpec%`;PowerShell 以 `-NoLogo` 啟動、載入使用者自己的 profile。Windows 走 ConPTY(`portable-pty` 內部處理)。
 - 子行程繼承主機服務的環境再補 `TERM=xterm-256color`、`COLORTERM`、`SHELL`，並移除 `PURRDR_` 開頭的變數(主機服務自己的設定不帶進使用者的 Shell)。工作目錄是家目錄。
 
-**生命週期:** 由主機服務持有，app 斷線不結束;重連以 headless model 重播補輸出(ADR-0025 同一個 `TerminalModel`，餵 PTY 的原始輸出而不是 herdr 的畫面更新，捲出的最近 10,000 行，只存記憶體)。手動關閉、Shell 自己結束、**沒有裝置 attach 且閒置 24 小時**結束(閒置從最後一個 attach 放開起算，時鐘可注入);主機服務重啟或結束時全部結束(送終止訊號並關閉 PTY，Unix 上逾時未結束再 SIGKILL)。
+**生命週期:** 由主機服務持有，app 斷線不結束;重連以 headless model 重播補輸出(ADR-0025 同一個 `TerminalModel`，餵 PTY 的原始輸出而不是 herdr 的畫面更新，捲出的最近 10,000 行，只存記憶體)。手動關閉、Shell 自己結束、**沒有裝置 attach 且 24 小時沒有輸出**結束(閒置從「最後一個 attach 放開」與「最後一次輸出」較晚的算起，有輸出就重新計時，所以沒人看但還在跑的長指令不會被收;時鐘可注入);**裝置被撤銷時結束它所有的 Shell**;主機服務重啟或結束時全部結束。
+- **attach 中的 Shell 沒有絕對壽命上限**:只要還有裝置 attach 著就不會因時間被收(使用者開著連線就是仍在使用);要收掉靠手動關閉、Shell 自己結束、撤銷或主機服務重啟。這是刻意的,不是漏洞。
+- **撤銷即結束(`DEVICE_REVOKED`)**:`device.revoke_self`、`POST /v1/revoke`、`devices.revoke` 當下對該裝置 `close_all`(結束其所有 Shell、釋放 model、稽核 closed 原因 `device_revoked`);待核准被拒、作廢的裝置連線時同樣收尾。主機端 CLI `purrdr revoke` 是另一個程序、只改裝置檔，沒有通知可收，所以**每次** `shell.open`／`attach`／`input`／`resize` 在動到 PTY 之前都以裝置檔重新核對(已核准且未撤銷)，沒通過就結束該裝置的 Shell 並拒絕——撤銷後連一個 byte 都進不了 PTY;另外每 15 秒的掃描也核對所有擁有者，涵蓋已斷線的裝置。讀不到裝置檔不當成撤銷(同連線層)。
+- **結束時連後代一起結束**:Unix 上先記下 Shell 的後代與還掛在這個 PTY 上的程序(固定參數的 `ps`，見 `process_tree.rs`)，送 SIGHUP(Shell、它的行程群組與每個後代)，3 秒後仍在的 SIGKILL(pid 與啟動時間都沒變才送，不誤殺被重用的 pid);主機服務結束時同步等 300ms 再強制結束。`nohup`／`disown` 與前景長指令都在範圍內;自己 `setsid` 離開 PTY 的守護程序不在。**Windows 尚未做**:需要為每個 Shell 配 Job Object(`unsafe` 的 Win32 呼叫，工作空間禁用 unsafe，也沒有能在開發機驗證的安全封裝)，目前只結束 Shell 自己，後代可能留下。
 
-**稽核:** 只記開啟與關閉(誰、哪個 Shell、關閉原因 `closed`／`exited`／`idle`／`shutdown`)，**不記任何輸入輸出**;被拒的請求(唯讀裝置)照既有規則記一筆 write。
+**稽核:** 只記開啟與關閉(誰、哪個 Shell、關閉原因 `closed`／`exited`／`idle`／`shutdown`／`device_revoked`)，**不記任何輸入輸出**;被拒的請求(唯讀裝置)照既有規則記一筆 write。
 
 **守門(`no_command_execution`)的調整:**
 
-- `portable-pty` 的 `CommandBuilder`、`spawn_command`、`openpty` 不含 `Command::new`,原本的字串比對看不到它們，所以加進 FORBIDDEN;只有 `login_shell.rs` 在 `PROCESS_ALLOWED`。
+- `portable-pty` 的 `CommandBuilder`、`spawn_command`、`openpty` 不含 `Command::new`,原本的字串比對看不到它們，所以加進 FORBIDDEN;只有 `login_shell.rs` 在 `PROCESS_ALLOWED`(另有 `process_tree.rs` 執行固定參數的 `ps` 找後代程序，`process_tree_only_runs_the_fixed_ps_listing` 守門)。
 - 新增 `login_shell_only_runs_the_resolved_login_shell_in_a_pty`:`login_shell.rs` 只有一個 `CommandBuilder::new(&program.program)`、一個 `openpty`、一個 `spawn_command`，不用一般子行程，程式只來自主機端解析，`open`／`spawn` 的參數只有裝置與格數;`connection.rs` 碰不到 PTY 與 `ShellProgram`。
 - 其他所有檔案的「不執行子行程」守門照舊(mutation 驗證:在別的檔案加 `Command::new` 或 `CommandBuilder::new` 都會轉紅)。
 
 **已知風險與尚未處理:**
 
 - **權杖外洩 = 主機 Shell 外洩。** 裝置權杖存在 app 的 Keychain，主機只存雜湊;這個功能把權杖外洩的後果從「讀得到終端機畫面、能送按鍵給 Agent」放大成「以主機使用者身分任意執行」。唯讀權杖不受影響。
-- 撤銷權杖不會結束該裝置已開的 Shell(到閒置、手動關閉或主機服務重啟才結束);沒有權杖就 attach 不回去，但要立刻收掉得重啟主機服務。後續可在撤銷時順手結束該裝置的 Shell。
+- Windows 結束 Shell 時後代程序可能留下(見生命週期;Job Object 待評估)。
+- 子行程環境目前繼承主機服務的環境(只移除 `PURRDR_` 開頭);改成白名單的風險評估另議。
 - 沒有逐 Shell 的同意畫面(app 端的警語與確認屬 purrdr.ios#906)。
 - 輸出只存記憶體，但 Shell 裡的內容(包含不回顯以外的敏感輸出)會進 headless model 與重播;主機服務結束即消失。
 - 廣播緩衝 1,024 則(每則至多 8 KiB);app 收得太慢會被放開(`shell.detached`)，需重新 attach。
