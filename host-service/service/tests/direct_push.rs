@@ -76,6 +76,7 @@ fn options() -> ObserverOptions {
         // 不讓 stuck／reminder 的推播干擾這裡的計數。
         stuck_after: Duration::from_secs(3600),
         reminder_after: Duration::from_secs(3600),
+        ..ObserverOptions::default()
     }
 }
 

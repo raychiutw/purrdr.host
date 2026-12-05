@@ -201,7 +201,7 @@ fn only_approved_non_read_only_unrevoked_devices_can_approve() {
 
     let approvers: Vec<String> = store.approvers().unwrap().into_iter().map(|device| device.device_id).collect();
 
-    assert_eq!(approvers, [first.device.device_id.clone()]);
+    assert_eq!(approvers, std::slice::from_ref(&first.device.device_id));
     assert!(!approvers.contains(&pending.device.device_id));
     assert!(!approvers.contains(&read_only.device.device_id));
 }

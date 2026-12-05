@@ -296,6 +296,7 @@ async fn welcome_declares_the_question_feature_beside_agent_requests() {
             "deny_reason",
             "terminal_replay",
             "login_shell",
+            "device_approval",
             "host_identity"
         ])
     );

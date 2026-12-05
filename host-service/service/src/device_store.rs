@@ -95,9 +95,9 @@ pub enum PairingFailure {
 pub enum TokenRejection {
     /// 沒帶、格式不對或不認得。
     Invalid,
-    Revoked(Device),
+    Revoked(Box<Device>),
     /// 還在等核准:這把權杖只能查詢自己的核准狀態。
-    PendingApproval(Device),
+    PendingApproval(Box<Device>),
     Storage(io::Error),
 }
 
@@ -381,7 +381,7 @@ impl DeviceStore {
         });
         match stored {
             None => Err(TokenRejection::Invalid),
-            Some(stored) if stored.revoked_at.is_some() && stored.approval == Approval::Approved => Err(TokenRejection::Revoked(stored.device())),
+            Some(stored) if stored.revoked_at.is_some() && stored.approval == Approval::Approved => Err(TokenRejection::Revoked(Box::new(stored.device()))),
             Some(stored) => Ok(stored.device_at(Some(now))),
         }
     }
@@ -431,12 +431,12 @@ impl DeviceStore {
         };
         let device = stored.device_at(Some(now));
         if stored.revoked_at.is_some() {
-            return Err(TokenRejection::Revoked(device));
+            return Err(TokenRejection::Revoked(Box::new(device)));
         }
         match device.approval {
             // 待核准:什麼都不能做(只能查狀態);被拒絕、作廢:立即失效。
-            Approval::Pending => Err(TokenRejection::PendingApproval(device)),
-            Approval::Denied | Approval::Expired => Err(TokenRejection::Revoked(device)),
+            Approval::Pending => Err(TokenRejection::PendingApproval(Box::new(device))),
+            Approval::Denied | Approval::Expired => Err(TokenRejection::Revoked(Box::new(device))),
             Approval::Approved => Ok(device),
         }
     }
