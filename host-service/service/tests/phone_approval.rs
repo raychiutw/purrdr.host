@@ -188,7 +188,15 @@ async fn next_message_of_type(client: &mut TestClient, wanted: &str) -> Value {
 }
 
 async fn answer(client: &mut TestClient, agent_request_id: &str, decision: &str, option_index: Option<u64>) -> Value {
-    let mut message = json!({"type": "permission.answer", "request_id": "a1", "agent_request_id": agent_request_id, "decision": decision});
+    answer_with_message(client, agent_request_id, decision, option_index, None).await
+}
+
+async fn answer_with_message(client: &mut TestClient, agent_request_id: &str, decision: &str, option_index: Option<u64>, message: Option<&str>) -> Value {
+    let mut message_json = json!({"type": "permission.answer", "request_id": "a1", "agent_request_id": agent_request_id, "decision": decision});
+    if let Some(message) = message {
+        message_json["message"] = json!(message);
+    }
+    let mut message = message_json;
     if let Some(option_index) = option_index {
         message["option_index"] = json!(option_index);
     }
@@ -227,7 +235,8 @@ async fn welcome_declares_the_agent_requests_feature() {
             "slash_list_context",
             "authorized_key_restore",
             "device_revoke_self",
-            "update_channel"
+            "update_channel",
+            "deny_reason"
         ])
     );
 }
@@ -289,6 +298,46 @@ async fn deny_goes_back_to_the_hook_as_a_deny_decision() {
     assert_eq!(decision["behavior"], "deny");
     assert!(decision["message"].as_str().is_some_and(|message| !message.is_empty()));
     assert!(decision.get("interrupt").is_none(), "只拒絕這一次，不中斷整輪");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deny_with_a_message_uses_it_as_the_deny_message() {
+    let fixture = Fixture::start().await;
+    let (mut device, _) = fixture.subscribed_device().await;
+    let hook = fixture.permission_request(json!({"command": "ls"}), json!([])).await;
+    let opened = next_message_of_type(&mut device, "agent_request.opened").await;
+
+    let reply = answer_with_message(&mut device, opened["agent_request"]["agent_request_id"].as_str().unwrap(), "deny", None, Some("請改用 git mv,不要直接刪檔")).await;
+
+    assert_eq!(reply["type"], "permission.answer.result", "{reply}");
+    let decision = hook_decision(&hook.response().await.1);
+    assert_eq!(decision["behavior"], "deny");
+    assert_eq!(decision["message"], "請改用 git mv,不要直接刪檔");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deny_with_a_blank_message_keeps_the_default_text() {
+    let fixture = Fixture::start().await;
+    let (mut device, _) = fixture.subscribed_device().await;
+    let hook = fixture.permission_request(json!({"command": "ls"}), json!([])).await;
+    let opened = next_message_of_type(&mut device, "agent_request.opened").await;
+
+    answer_with_message(&mut device, opened["agent_request"]["agent_request_id"].as_str().unwrap(), "deny", None, Some("  \n ")).await;
+
+    assert_eq!(hook_decision(&hook.response().await.1)["message"], "Denied from Purrdr on the phone");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_on_allow_once_is_ignored() {
+    let fixture = Fixture::start().await;
+    let (mut device, _) = fixture.subscribed_device().await;
+    let hook = fixture.permission_request(json!({"command": "ls"}), json!([])).await;
+    let opened = next_message_of_type(&mut device, "agent_request.opened").await;
+
+    let reply = answer_with_message(&mut device, opened["agent_request"]["agent_request_id"].as_str().unwrap(), "allow_once", None, Some("不該出現")).await;
+
+    assert_eq!(reply["type"], "permission.answer.result", "{reply}");
+    assert_eq!(hook_decision(&hook.response().await.1), json!({"behavior": "allow"}));
 }
 
 #[tokio::test(flavor = "multi_thread")]

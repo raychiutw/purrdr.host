@@ -57,14 +57,19 @@ impl PermissionHookRequest {
     }
 }
 
+/// 拒絕訊息:裝置有帶理由就用它(去掉前後空白),沒帶或只有空白用預設文字。
+fn deny_message(message: Option<&str>) -> &str {
+    message.map(str::trim).filter(|message| !message.is_empty()).unwrap_or(DENIED_FROM_PHONE)
+}
+
 /// 回答變成 hook 的輸出(Claude 的 `hookSpecificOutput.decision`);回答不合格時回原因。
-pub(crate) fn decision_output(content: &Content, decision: PermissionDecision, option_index: Option<i64>) -> Result<Value, String> {
+pub(crate) fn decision_output(content: &Content, decision: PermissionDecision, option_index: Option<i64>, message: Option<&str>) -> Result<Value, String> {
     let Content::Permission { suggestions } = content else {
         return Err("the request is not a permission request".to_owned());
     };
     let decision = match decision {
         PermissionDecision::AllowOnce => json!({"behavior": "allow"}),
-        PermissionDecision::Deny => json!({"behavior": "deny", "message": DENIED_FROM_PHONE}),
+        PermissionDecision::Deny => json!({"behavior": "deny", "message": deny_message(message)}),
         PermissionDecision::ClaudeOption => {
             let index = option_index.ok_or("option_index is required for claude_option")?;
             let suggestion = usize::try_from(index)

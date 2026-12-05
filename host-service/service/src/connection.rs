@@ -81,6 +81,7 @@ const FEATURE_SLASH_LIST_CONTEXT: &str = "slash_list_context";
 const FEATURE_AUTHORIZED_KEY_RESTORE: &str = "authorized_key_restore";
 const FEATURE_DEVICE_REVOKE_SELF: &str = "device_revoke_self";
 const FEATURE_UPDATE_CHANNEL: &str = "update_channel";
+const FEATURE_DENY_REASON: &str = "deny_reason";
 /// 裝置撤銷自己後，這條連線的正常關閉碼與原因。
 const SELF_REVOKED_CLOSE_CODE: u16 = 1000;
 const SELF_REVOKED_CLOSE_REASON: &str = "device_revoked";
@@ -1995,7 +1996,7 @@ impl SharedHandlers {
     fn permission_answer(&self, request: PermissionAnswer) -> ServerMessage {
         let request_id = Some(request.request_id.clone());
         let answered = self.agent_requests.answer(&request.agent_request_id, |content| {
-            crate::permission_request::decision_output(content, request.decision, request.option_index)
+            crate::permission_request::decision_output(content, request.decision, request.option_index, request.message.as_deref())
         });
         match answered {
             Ok(_) => ServerMessage::PermissionAnswerResult(PermissionAnswerResult {
@@ -2122,6 +2123,7 @@ impl SharedHandlers {
                 FEATURE_AUTHORIZED_KEY_RESTORE.to_owned(),
                 FEATURE_DEVICE_REVOKE_SELF.to_owned(),
                 FEATURE_UPDATE_CHANNEL.to_owned(),
+                FEATURE_DENY_REASON.to_owned(),
             ]),
         })
     }
