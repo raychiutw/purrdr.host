@@ -47,8 +47,8 @@ use crate::protocol::{
     PaneTerminalOpen, PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk, PaneTerminalReplayEnd, PermissionAnswer, PermissionAnswerResult,
     PushTestResult, QuestionActualAnswer, QuestionAnswer, QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult,
     QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, ShellAttach,
-    ShellAttachResult, ShellCloseResult, ShellClosed, ShellDetached, ShellInfo, ShellListResult, ShellOpen, ShellOpenResult, ShellOutput, SubscribedEvent, Tab,
-    TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
+    ShellAttachResult, ShellCloseResult, ShellClosed, ShellDetached, ShellInfo, ShellInputModes, ShellListResult, ShellOpen, ShellOpenResult, ShellOutput,
+    SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
 };
 use crate::protocol::{AgentRequestOutcome, Layout, LayoutPane, LayoutRect, LayoutSplit, Pane, ShellActivity as ShellActivityState};
 use crate::push_plugin::{PushFailure, PushPlugin, PushState};
@@ -94,6 +94,7 @@ const FEATURE_PAGED_TOOL_OUTPUT: &str = "paged_tool_output";
 const FEATURE_DEVICE_APPROVAL: &str = "device_approval";
 const FEATURE_PUSH_STATUS_KEY_HASH: &str = "push_status_key_hash";
 const FEATURE_PUSH_PREVIEW: &str = "push_preview";
+const FEATURE_SHELL_INPUT_MODES: &str = "shell_input_modes";
 /// 裝置撤銷自己後，這條連線的正常關閉碼與原因。
 const SELF_REVOKED_CLOSE_CODE: u16 = 1000;
 const SELF_REVOKED_CLOSE_REASON: &str = "device_revoked";
@@ -1480,6 +1481,7 @@ impl TerminalLane {
             bracketed_paste: summary.bracketed_paste,
             focus_reporting: summary.focus_reporting,
             alternate_scroll: summary.alternate_scroll,
+            kitty_keyboard_flags: Some(i64::from(summary.kitty_keyboard_flags)),
         });
         let _ = self.outbound.send(Outbound::Message(end)).await;
     }
@@ -1554,6 +1556,21 @@ impl TerminalLane {
                         ServerMessage::ShellOutput(ShellOutput {
                             shell_id: id.clone(),
                             bytes: BASE64.encode(&bytes),
+                        }),
+                        false,
+                    ),
+                    Ok(ShellEvent::InputModes(modes)) => (
+                        ServerMessage::ShellInputModes(ShellInputModes {
+                            shell_id: id.clone(),
+                            application_cursor: modes.application_cursor,
+                            application_keypad: modes.application_keypad,
+                            kitty_keyboard_flags: i64::from(modes.kitty_keyboard_flags),
+                            bracketed_paste: modes.bracketed_paste,
+                            mouse_mode: modes.mouse_mode.to_owned(),
+                            mouse_encoding: modes.mouse_encoding.to_owned(),
+                            focus_reporting: modes.focus_reporting,
+                            alternate_scroll: modes.alternate_scroll,
+                            alt_screen: modes.alt_screen,
                         }),
                         false,
                     ),
@@ -2509,6 +2526,7 @@ impl SharedHandlers {
             FEATURE_DEVICE_APPROVAL.to_owned(),
             FEATURE_PUSH_STATUS_KEY_HASH.to_owned(),
             FEATURE_PUSH_PREVIEW.to_owned(),
+            FEATURE_SHELL_INPUT_MODES.to_owned(),
         ];
         // shell 活動由觀察者查(沒有觀察者就沒有結果)，沒有就不宣告。
         if self.observer.is_some() {

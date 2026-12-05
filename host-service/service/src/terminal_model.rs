@@ -55,6 +55,69 @@ pub struct ReplaySummary {
     pub bracketed_paste: bool,
     pub focus_reporting: bool,
     pub alternate_scroll: bool,
+    /// Kitty 鍵盤協定目前的旗標(#209);herdr 的畫面不帶這個序列，Pane 終端機一律 0。
+    pub kitty_keyboard_flags: u8,
+}
+
+/// 程式設定的輸入模式(#209):app 依它決定按鍵要送哪種 bytes。登入 Shell 有任何一項變了就推給 app。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InputModes {
+    pub application_cursor: bool,
+    pub application_keypad: bool,
+    /// Kitty 鍵盤協定(progressive enhancement)的旗標:1 disambiguate、2 event types、4 alternate keys、
+    /// 8 all keys as escape、16 associated text;0 是沒開。
+    pub kitty_keyboard_flags: u8,
+    pub bracketed_paste: bool,
+    pub mouse_mode: &'static str,
+    pub mouse_encoding: &'static str,
+    pub focus_reporting: bool,
+    pub alternate_scroll: bool,
+    pub alt_screen: bool,
+}
+
+impl InputModes {
+    fn of(mode: TermMode) -> InputModes {
+        InputModes {
+            application_cursor: mode.contains(TermMode::APP_CURSOR),
+            application_keypad: mode.contains(TermMode::APP_KEYPAD),
+            kitty_keyboard_flags: kitty_keyboard_flags(mode),
+            bracketed_paste: mode.contains(TermMode::BRACKETED_PASTE),
+            mouse_mode: if mode.contains(TermMode::MOUSE_MOTION) {
+                "motion"
+            } else if mode.contains(TermMode::MOUSE_DRAG) {
+                "drag"
+            } else if mode.contains(TermMode::MOUSE_REPORT_CLICK) {
+                "click"
+            } else {
+                "none"
+            },
+            mouse_encoding: if mode.contains(TermMode::SGR_MOUSE) {
+                "sgr"
+            } else if mode.contains(TermMode::UTF8_MOUSE) {
+                "utf8"
+            } else {
+                "default"
+            },
+            focus_reporting: mode.contains(TermMode::FOCUS_IN_OUT),
+            alternate_scroll: mode.contains(TermMode::ALTERNATE_SCROLL),
+            alt_screen: mode.contains(TermMode::ALT_SCREEN),
+        }
+    }
+}
+
+/// `TermMode` 裡的 Kitty 鍵盤旗標換回協定的位元值。
+fn kitty_keyboard_flags(mode: TermMode) -> u8 {
+    [
+        (TermMode::DISAMBIGUATE_ESC_CODES, 1),
+        (TermMode::REPORT_EVENT_TYPES, 2),
+        (TermMode::REPORT_ALTERNATE_KEYS, 4),
+        (TermMode::REPORT_ALL_KEYS_AS_ESC, 8),
+        (TermMode::REPORT_ASSOCIATED_TEXT, 16),
+    ]
+    .into_iter()
+    .filter(|(flag, _)| mode.contains(*flag))
+    .map(|(_, bit)| bit)
+    .sum()
 }
 
 struct Size {
@@ -200,8 +263,14 @@ impl TerminalModel {
         Replay { bytes, summary }
     }
 
+    /// 目前的輸入模式。
+    pub fn input_modes(&self) -> InputModes {
+        InputModes::of(*self.term.mode())
+    }
+
     fn summary(&self, history_lines: usize) -> ReplaySummary {
         let mode = *self.term.mode();
+        let modes = InputModes::of(mode);
         let cursor = self.term.grid().cursor.point;
         ReplaySummary {
             width: self.columns,
@@ -210,28 +279,15 @@ impl TerminalModel {
             cursor_row: cursor.line.0.max(0) as usize,
             cursor_column: cursor.column.0,
             cursor_visible: mode.contains(TermMode::SHOW_CURSOR),
-            alt_screen: mode.contains(TermMode::ALT_SCREEN),
-            mouse_mode: if mode.contains(TermMode::MOUSE_MOTION) {
-                "motion"
-            } else if mode.contains(TermMode::MOUSE_DRAG) {
-                "drag"
-            } else if mode.contains(TermMode::MOUSE_REPORT_CLICK) {
-                "click"
-            } else {
-                "none"
-            },
-            mouse_encoding: if mode.contains(TermMode::SGR_MOUSE) {
-                "sgr"
-            } else if mode.contains(TermMode::UTF8_MOUSE) {
-                "utf8"
-            } else {
-                "default"
-            },
-            application_cursor: mode.contains(TermMode::APP_CURSOR),
-            application_keypad: mode.contains(TermMode::APP_KEYPAD),
-            bracketed_paste: mode.contains(TermMode::BRACKETED_PASTE),
-            focus_reporting: mode.contains(TermMode::FOCUS_IN_OUT),
-            alternate_scroll: mode.contains(TermMode::ALTERNATE_SCROLL),
+            alt_screen: modes.alt_screen,
+            mouse_mode: modes.mouse_mode,
+            mouse_encoding: modes.mouse_encoding,
+            application_cursor: modes.application_cursor,
+            application_keypad: modes.application_keypad,
+            bracketed_paste: modes.bracketed_paste,
+            focus_reporting: modes.focus_reporting,
+            alternate_scroll: modes.alternate_scroll,
+            kitty_keyboard_flags: modes.kitty_keyboard_flags,
         }
     }
 }
@@ -239,6 +295,8 @@ impl TerminalModel {
 fn history_config(columns: usize) -> Config {
     Config {
         scrolling_history: history_limit(columns),
+        // 解析程式設定的 Kitty 鍵盤旗標(#209);沒開時 alacritty 會忽略 CSI > u 等序列。
+        kitty_keyboard: true,
         ..Config::default()
     }
 }
@@ -430,6 +488,11 @@ fn write_modes(bytes: &mut Vec<u8>, mode: TermMode) {
     decset(bytes, 2004, mode.contains(TermMode::BRACKETED_PASTE));
     if !mode.contains(TermMode::LINE_WRAP) {
         bytes.extend_from_slice(b"\x1b[?7l");
+    }
+    // Kitty 鍵盤旗標以 push 還原(alternate screen 已在開頭切過去，推進的是目前畫面的堆疊)。
+    let kitty = kitty_keyboard_flags(mode);
+    if kitty != 0 {
+        bytes.extend_from_slice(format!("\x1b[>{kitty}u").as_bytes());
     }
 }
 
@@ -709,6 +772,35 @@ mod tests {
         assert_eq!(models.feed_resident("p_1", 80, 24, false, &frame("diff")), ResidentFeed::NeedsFullFrame);
         assert_eq!(models.feed_resident("p_1", 80, 24, true, &frame("full")), ResidentFeed::Applied);
         assert_eq!(models.feed_resident("p_1", 80, 24, false, &frame("next")), ResidentFeed::Applied);
+    }
+
+    #[test]
+    fn kitty_keyboard_flags_follow_push_pop_and_the_alternate_screen() {
+        let mut model = TerminalModel::new(80, 24);
+        assert_eq!(model.input_modes().kitty_keyboard_flags, 0);
+        model.feed_raw(b"\x1b[>1u");
+        assert_eq!(model.input_modes().kitty_keyboard_flags, 1);
+        // alternate screen 有自己的堆疊:進去時是 0,push 後是 31,離開後回主畫面的 1。
+        model.feed_raw(b"\x1b[?1049h");
+        assert_eq!((model.input_modes().kitty_keyboard_flags, model.input_modes().alt_screen), (0, true));
+        model.feed_raw(b"\x1b[>31u");
+        assert_eq!(model.input_modes().kitty_keyboard_flags, 31);
+        model.feed_raw(b"\x1b[?1049l");
+        assert_eq!(model.input_modes().kitty_keyboard_flags, 1);
+        model.feed_raw(b"\x1b[<u");
+        assert_eq!(model.input_modes().kitty_keyboard_flags, 0);
+    }
+
+    #[test]
+    fn replay_restores_kitty_keyboard_flags_into_a_fresh_terminal() {
+        let mut model = TerminalModel::new(80, 24);
+        model.feed_raw(b"hi\x1b[?1h\x1b[>5u");
+        let replay = model.replay();
+        assert_eq!(replay.summary.kitty_keyboard_flags, 5);
+
+        let mut restored = TerminalModel::new(80, 24);
+        restored.feed_raw(&replay.bytes);
+        assert_eq!(restored.input_modes(), model.input_modes());
     }
 
     #[test]
