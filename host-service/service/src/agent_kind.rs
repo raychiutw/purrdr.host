@@ -82,6 +82,18 @@ impl AgentKind {
         }
     }
 
+    /// 依序解析多行(行序號, 訊息);Claude 會把 App 上傳圖片的來源註記併回 prompt。
+    pub fn parse_lines<'a>(self, lines: impl IntoIterator<Item = &'a str>) -> Vec<(usize, TranscriptMessage)> {
+        match self {
+            AgentKind::Claude => claude_transcript::parse_lines(lines),
+            _ => lines
+                .into_iter()
+                .enumerate()
+                .flat_map(|(index, line)| self.messages(line).into_iter().map(move |message| (index, message)))
+                .collect(),
+        }
+    }
+
     /// 能算 context 的種類。
     pub fn context_dialect(self) -> Option<ContextDialect> {
         match self {

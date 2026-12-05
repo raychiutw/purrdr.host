@@ -1,5 +1,5 @@
 {
-  "description": "Claude Code 對話紀錄(JSONL)逐行解析成訊息(raychiutw/purrdr.host#122、raychiutw/purrdr.ios#752)。app(PurrdrCore ClaudeTranscriptParser)與主機服務(claude_transcript.rs)跑同一組案例，全部一致後 app 才刪除自己的解析器。lines 是對話紀錄的原始行(逐行解析，結果依序接起來);messages 是期望的訊息。前幾個案例取自 app 的去識別化錄製檔(tests/PurrdrTestSupport/Fixtures/claude-code/),其餘以單行改動補足情境。only 列出適用的實作(app、host-service),沒有就是全部;只適用 host-service 的是主機服務新增、app 解析器沒有的行為(認不得的內容區塊保留原文，purrdr.ios#ADR-0018)。",
+  "description": "Claude Code 對話紀錄(JSONL)逐行解析成訊息(raychiutw/purrdr.host#122、raychiutw/purrdr.ios#752)。app(PurrdrCore ClaudeTranscriptParser)與主機服務(claude_transcript.rs)跑同一組案例，全部一致後 app 才刪除自己的解析器。lines 是對話紀錄的原始行(依序整批解析，結果依序接起來;App 上傳的圖是兩筆紀錄，isMeta 的 `[Image: source: 路徑]` 要併回同 promptId(沒有就以 parentUuid 串回)的前一則 prompt，放在圖片片段之前，purrdr.host#213);messages 是期望的訊息。前幾個案例取自 app 的去識別化錄製檔(tests/PurrdrTestSupport/Fixtures/claude-code/),其餘以單行改動補足情境。only 列出適用的實作(app、host-service),沒有就是全部;只適用 host-service 的是主機服務新增、app 解析器沒有的行為(認不得的內容區塊保留原文，purrdr.ios#ADR-0018)。",
   "messageFormat": "訊息:id(uuid,沒有時是 line- 加整行 UTF-8 的 FNV-1a 64 十六進位)、role(user／assistant／system)、date(UTC、毫秒的 RFC 3339,沒有或看不懂時省略)、isSidechain、parts。片段以 type 區分:text{text}、thinking{text}、toolCall{id?,name,input,path?}、toolResult{callId?,text,isError}、skill{name}、note{text}、interruption{kind:stopped|toolNotRun;只傳種類，app 依種類顯示在地化文字}、images{count}、delegation{kind,callId?,title?,detail?,agentType?,model?,isBackground}、taskNotification{taskId?,callId?,status,summary?,result?,tokens?,toolUses?,durationMs?}、handBack{from,report}、shellInput{command}、shellOutput{stdout,stderr,isTruncated}、agentFile{origin,path,snapshot?,byteCount?,mediaType?,pixelSize?}、unrecognized{raw}。沒有值的選用欄位省略。字數上限以字素計。",
   "cases": [
     {
@@ -2419,6 +2419,169 @@
             {
               "type": "note",
               "text": "You've hit your limit"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "App 上傳的圖(#213):human prompt 與緊接的 isMeta 來源註記(promptId 相同)併成一則訊息，路徑放進使用者文字",
+      "lines": [
+        "{\"parentUuid\":\"00000000-0000-4000-8000-0000000000f0\",\"isSidechain\":false,\"promptId\":\"00000000-0000-4000-b000-0000000000a1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image #1] 這張圖是什麼\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEElEQVR4nGNgqPiPHQ0tCQBiJF3BTx0fIwAAAABJRU5ErkJggg==\"}}]},\"uuid\":\"00000000-0000-4000-8000-000000000101\",\"timestamp\":\"2026-12-03T08:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000101\",\"isSidechain\":false,\"promptId\":\"00000000-0000-4000-b000-0000000000a1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/1.png]\"}]},\"isMeta\":true,\"uuid\":\"00000000-0000-4000-8000-000000000102\",\"timestamp\":\"2026-12-03T08:00:00.001Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}"
+      ],
+      "messages": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "role": "user",
+          "date": "2026-12-03T08:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "[Image #1] 這張圖是什麼"
+            },
+            {
+              "type": "text",
+              "text": "[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/1.png]"
+            },
+            {
+              "type": "images",
+              "count": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "App 上傳多張圖(#213):來源註記依 [Image #N] 的順序排列(每張一筆 isMeta,或一筆含多個區塊)",
+      "lines": [
+        "{\"parentUuid\":\"00000000-0000-4000-8000-0000000000f0\",\"isSidechain\":false,\"promptId\":\"00000000-0000-4000-b000-0000000000a2\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image #1] [Image #2] [Image #3] 比較這三張\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEElEQVR4nGNgqPiPHQ0tCQBiJF3BTx0fIwAAAABJRU5ErkJggg==\"}},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEElEQVR4nGNgqPiPHQ0tCQBiJF3BTx0fIwAAAABJRU5ErkJggg==\"}},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEElEQVR4nGNgqPiPHQ0tCQBiJF3BTx0fIwAAAABJRU5ErkJggg==\"}}]},\"uuid\":\"00000000-0000-4000-8000-000000000111\",\"timestamp\":\"2026-12-03T08:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000111\",\"isSidechain\":false,\"promptId\":\"00000000-0000-4000-b000-0000000000a2\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/1.png]\"}]},\"isMeta\":true,\"uuid\":\"00000000-0000-4000-8000-000000000112\",\"timestamp\":\"2026-12-03T08:00:00.001Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000112\",\"isSidechain\":false,\"promptId\":\"00000000-0000-4000-b000-0000000000a2\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/2.png]\"},{\"type\":\"text\",\"text\":\"[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/3.png]\"}]},\"isMeta\":true,\"uuid\":\"00000000-0000-4000-8000-000000000113\",\"timestamp\":\"2026-12-03T08:00:00.001Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}"
+      ],
+      "messages": [
+        {
+          "id": "00000000-0000-4000-8000-000000000111",
+          "role": "user",
+          "date": "2026-12-03T08:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "[Image #1] [Image #2] [Image #3] 比較這三張"
+            },
+            {
+              "type": "text",
+              "text": "[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/1.png]"
+            },
+            {
+              "type": "text",
+              "text": "[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/2.png]"
+            },
+            {
+              "type": "text",
+              "text": "[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/3.png]"
+            },
+            {
+              "type": "images",
+              "count": 3
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "App 上傳的圖(#213):沒有 promptId 時用 parentUuid 對回 prompt",
+      "lines": [
+        "{\"parentUuid\":\"00000000-0000-4000-8000-0000000000f0\",\"isSidechain\":false,\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image #1] 看這個\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEElEQVR4nGNgqPiPHQ0tCQBiJF3BTx0fIwAAAABJRU5ErkJggg==\"}}]},\"uuid\":\"00000000-0000-4000-8000-000000000121\",\"timestamp\":\"2026-12-03T08:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000121\",\"isSidechain\":false,\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/1.png]\"}]},\"isMeta\":true,\"uuid\":\"00000000-0000-4000-8000-000000000122\",\"timestamp\":\"2026-12-03T08:00:00.001Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}"
+      ],
+      "messages": [
+        {
+          "id": "00000000-0000-4000-8000-000000000121",
+          "role": "user",
+          "date": "2026-12-03T08:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "[Image #1] 看這個"
+            },
+            {
+              "type": "text",
+              "text": "[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/1.png]"
+            },
+            {
+              "type": "images",
+              "count": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "舊格式(#213):來源註記與圖片在同一筆，維持原樣",
+      "lines": [
+        "{\"type\":\"user\",\"uuid\":\"00000000-0000-4000-8000-000000000131\",\"timestamp\":\"2026-12-03T08:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image #1] 舊格式\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEElEQVR4nGNgqPiPHQ0tCQBiJF3BTx0fIwAAAABJRU5ErkJggg==\"}},{\"type\":\"text\",\"text\":\"[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/1.png]\"}]}}"
+      ],
+      "messages": [
+        {
+          "id": "00000000-0000-4000-8000-000000000131",
+          "role": "user",
+          "date": "2026-12-03T08:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "[Image #1] 舊格式"
+            },
+            {
+              "type": "text",
+              "text": "[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/1.png]"
+            },
+            {
+              "type": "images",
+              "count": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "來源註記對不到 prompt(#213):照舊丟掉，不多空泡泡;其他 isMeta(skill 說明、座標縮放註記)不受影響",
+      "lines": [
+        "{\"parentUuid\":\"00000000-0000-4000-8000-0000000000f0\",\"isSidechain\":false,\"promptId\":\"00000000-0000-4000-b000-0000000000a4\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image #1] 看圖\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEElEQVR4nGNgqPiPHQ0tCQBiJF3BTx0fIwAAAABJRU5ErkJggg==\"}}]},\"uuid\":\"00000000-0000-4000-8000-000000000141\",\"timestamp\":\"2026-12-03T08:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000141\",\"isSidechain\":false,\"promptId\":\"00000000-0000-4000-b000-0000000000a4\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Base directory for this skill: /Users/demo/.claude/skills/csv-check\\n\\n# CSV\"}]},\"isMeta\":true,\"uuid\":\"00000000-0000-4000-8000-000000000142\",\"timestamp\":\"2026-12-03T08:00:00.001Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000141\",\"isSidechain\":false,\"promptId\":\"00000000-0000-4000-b000-0000000000a4\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image: original 3000x2000, displayed at 2000x1333. Multiply coordinates by 1.50 to map to original image.]\"}]},\"isMeta\":true,\"uuid\":\"00000000-0000-4000-8000-000000000143\",\"timestamp\":\"2026-12-03T08:00:00.001Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000199\",\"isSidechain\":false,\"promptId\":\"00000000-0000-4000-b000-0000000000a9\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/9.png]\"}]},\"isMeta\":true,\"uuid\":\"00000000-0000-4000-8000-000000000144\",\"timestamp\":\"2026-12-03T08:00:00.001Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}"
+      ],
+      "messages": [
+        {
+          "id": "00000000-0000-4000-8000-000000000141",
+          "role": "user",
+          "date": "2026-12-03T08:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "[Image #1] 看圖"
+            },
+            {
+              "type": "images",
+              "count": 1
+            }
+          ]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000142",
+          "role": "system",
+          "date": "2026-12-03T08:00:00.001Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "skill",
+              "name": "csv-check"
             }
           ]
         }
