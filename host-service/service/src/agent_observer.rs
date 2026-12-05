@@ -413,12 +413,7 @@ async fn check_shell_panes(state: &HerdrState, sending: bool, home: Option<&Path
         return;
     };
     // 整輪有時間上限:herdr 卡住時不長時間擋住事件處理。
-    let Ok(finished) = tokio::time::timeout(
-        Duration::from_secs(10),
-        state.shell_activity().check(state.client(), &snapshot, Instant::now()),
-    )
-    .await
-    else {
+    let Ok(finished) = tokio::time::timeout(Duration::from_secs(10), state.shell_activity().check(state.client(), &snapshot, Instant::now())).await else {
         return;
     };
     // 與 Agent 的 done 一樣:只在主機服務負責送(沒有舊版外掛搶著送)時推。

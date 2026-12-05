@@ -90,7 +90,13 @@ impl ShellActivity {
             return Vec::new();
         }
         let start = inner.cursor % panes.len();
-        let chosen: Vec<String> = panes.iter().cycle().skip(start).take(panes.len().min(MAXIMUM_PANES_PER_CHECK)).cloned().collect();
+        let chosen: Vec<String> = panes
+            .iter()
+            .cycle()
+            .skip(start)
+            .take(panes.len().min(MAXIMUM_PANES_PER_CHECK))
+            .cloned()
+            .collect();
         inner.cursor = start + chosen.len();
         chosen
     }

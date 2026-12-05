@@ -47,7 +47,6 @@ pub mod herdr_cli;
 pub mod herdr_client;
 pub mod herdr_socket;
 mod herdr_state;
-mod shell_activity;
 pub(crate) mod herdr_theme;
 mod hook_events;
 pub mod host_bridge;
@@ -78,6 +77,7 @@ mod question_confirmation;
 mod question_request;
 mod request_stream;
 mod retired_journal;
+mod shell_activity;
 mod terminal_model;
 pub use push_plugin::{PluginUpdate, PluginUpdater};
 #[rustfmt::skip] // 由 codegen 產生。

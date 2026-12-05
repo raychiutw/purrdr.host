@@ -49,12 +49,12 @@ use crate::protocol::{
     TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
 };
 use crate::protocol::{AgentRequestOutcome, Layout, LayoutPane, LayoutRect, LayoutSplit, Pane, ShellActivity as ShellActivityState};
-use crate::shell_activity::ShellActivity;
 use crate::push_plugin::{PushFailure, PushPlugin, PushState};
 use crate::question_confirmation::Confirmation;
 use crate::remote_management::{self, ServiceManagement};
 use crate::request_stream::RequestStreams;
 use crate::session_history;
+use crate::shell_activity::ShellActivity;
 use crate::structure_operations;
 use crate::subscription_queue::{Offered, SubscriptionQueues};
 use crate::terminal_model::{CHUNK_BYTES, TerminalModels};
@@ -2502,7 +2502,9 @@ fn shell_activity_of(pane: &HerdrPane, activity: &ShellActivity) -> Option<Shell
     if pane.agent.is_some() {
         return None;
     }
-    activity.working(&pane.pane_id).map(|working| if working { ShellActivityState::Working } else { ShellActivityState::Idle })
+    activity
+        .working(&pane.pane_id)
+        .map(|working| if working { ShellActivityState::Working } else { ShellActivityState::Idle })
 }
 
 pub(crate) fn herdr_error(request_id: String, method: &str, failure: HerdrFailure) -> ServerMessage {

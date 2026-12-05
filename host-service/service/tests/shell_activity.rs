@@ -76,7 +76,11 @@ async fn wait_for_activity(client: &mut TestClient, wanted: Option<&str>) {
 }
 
 fn process_info_requests(herdr: &FakeHerdr) -> Vec<Value> {
-    herdr.requests().into_iter().filter(|request| request["method"] == "pane.process_info").collect()
+    herdr
+        .requests()
+        .into_iter()
+        .filter(|request| request["method"] == "pane.process_info")
+        .collect()
 }
 
 #[tokio::test]
@@ -96,7 +100,10 @@ async fn a_shell_pane_is_working_while_a_command_runs_and_idle_when_back_at_the_
         .iter()
         .map(|request| request["params"]["pane_id"].as_str().unwrap_or_default().to_owned())
         .collect();
-    assert!(asked.iter().all(|pane| ["w1:p1", "w1:p2", "w1:p3", "w1:p4"].contains(&pane.as_str())), "{asked:?}");
+    assert!(
+        asked.iter().all(|pane| ["w1:p1", "w1:p2", "w1:p3", "w1:p4"].contains(&pane.as_str())),
+        "{asked:?}"
+    );
 }
 
 #[tokio::test]
@@ -116,7 +123,11 @@ async fn panes_with_an_agent_are_not_queried_and_carry_no_shell_activity() {
     loop {
         let current = activities(&mut client).await;
         if current.iter().any(|(_, activity)| activity.is_some()) {
-            let working: Vec<&str> = current.iter().filter(|(_, activity)| activity.is_some()).map(|(pane, _)| pane.as_str()).collect();
+            let working: Vec<&str> = current
+                .iter()
+                .filter(|(_, activity)| activity.is_some())
+                .map(|(pane, _)| pane.as_str())
+                .collect();
             assert_eq!(working, vec!["w2:p1"], "{current:?}");
             break;
         }
@@ -132,7 +143,10 @@ async fn panes_with_an_agent_are_not_queried_and_carry_no_shell_activity() {
 async fn nothing_is_queried_while_there_is_no_shell_pane() {
     // 拿掉唯一的 shell Pane(w2:p1),只剩有 Agent 的 Pane。
     let mut snapshot = recorded("session.snapshot.ndjson");
-    snapshot["result"]["snapshot"]["panes"].as_array_mut().unwrap().retain(|pane| pane["pane_id"] != "w2:p1");
+    snapshot["result"]["snapshot"]["panes"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|pane| pane["pane_id"] != "w2:p1");
     let herdr = FakeHerdr::start(vec![
         ("ping", recorded("ping.ndjson")),
         ("session.snapshot", snapshot),
@@ -148,7 +162,11 @@ async fn nothing_is_queried_while_there_is_no_shell_pane() {
         .wait_until(|herdr| herdr.methods().iter().filter(|method| *method == "session.snapshot").count() >= 4)
         .await;
 
-    assert!(process_info_requests(&herdr).is_empty(), "沒有 shell Pane 不該查 pane.process_info:{:?}", herdr.methods());
+    assert!(
+        process_info_requests(&herdr).is_empty(),
+        "沒有 shell Pane 不該查 pane.process_info:{:?}",
+        herdr.methods()
+    );
 }
 
 #[tokio::test]
@@ -196,9 +214,9 @@ async fn welcome_announces_the_shell_activity_feature() {
 mod done_push {
     use super::*;
     use crate::install_support::push_backend::FakePushBackend;
+    use purrdr_host_service::herdr_cli::HerdrCli;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
-    use purrdr_host_service::herdr_cli::HerdrCli;
     use support::start_service_with_observer_and_cli;
     use tempfile::TempDir;
 
@@ -207,7 +225,11 @@ mod done_push {
     /// 沒裝外掛的假 herdr CLI:主機服務才會自己送推播。
     fn cli_without_plugin(directory: &Path) -> HerdrCli {
         let script = directory.join("fake-herdr");
-        std::fs::write(&script, "#!/bin/sh\necho '{\"id\":\"cli:plugin\",\"result\":{\"plugins\":[],\"type\":\"plugin_list\"}}'\n").unwrap();
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho '{\"id\":\"cli:plugin\",\"result\":{\"plugins\":[],\"type\":\"plugin_list\"}}'\n",
+        )
+        .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         HerdrCli::at_path(script, Vec::new())
     }
