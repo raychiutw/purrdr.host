@@ -237,6 +237,7 @@ async fn welcome_declares_the_agent_requests_feature() {
             "device_revoke_self",
             "update_channel",
             "deny_reason",
+            "terminal_replay",
             "host_identity"
         ])
     );

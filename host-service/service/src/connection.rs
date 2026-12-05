@@ -43,10 +43,10 @@ use crate::protocol::{
     EventsUnsubscribeResult, FileRead, FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart,
     FileUploadStartResult, FolderUploadChunk, FolderUploadChunkResult, FolderUploadEncoding, FolderUploadStart, FolderUploadStartResult, GitDiff,
     GitDiffResult, GitStatus, GitStatusResult, HerdrServer, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult,
-    PaneTerminalOpen, PaneTerminalOpenResult, PermissionAnswer, PermissionAnswerResult, PushTestResult, QuestionActualAnswer, QuestionAnswer,
-    QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder,
-    QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource,
-    TranscriptLocate, Welcome, Workspace,
+    PaneTerminalOpen, PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk, PaneTerminalReplayEnd, PermissionAnswer, PermissionAnswerResult,
+    PushTestResult, QuestionActualAnswer, QuestionAnswer, QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult,
+    QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, SubscribedEvent, Tab,
+    TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
 };
 use crate::protocol::{AgentRequestOutcome, Layout, LayoutPane, LayoutRect, LayoutSplit, Pane};
 use crate::push_plugin::{PushFailure, PushPlugin, PushState};
@@ -56,6 +56,7 @@ use crate::request_stream::RequestStreams;
 use crate::session_history;
 use crate::structure_operations;
 use crate::subscription_queue::{Offered, SubscriptionQueues};
+use crate::terminal_model::{CHUNK_BYTES, TerminalModels};
 use crate::text_format::rfc3339;
 use crate::transcript::{AgentSessionInfo, TranscriptEnvironment};
 use crate::transcript_session::TranscriptSession;
@@ -83,6 +84,7 @@ const FEATURE_DEVICE_REVOKE_SELF: &str = "device_revoke_self";
 const FEATURE_UPDATE_CHANNEL: &str = "update_channel";
 const FEATURE_DENY_REASON: &str = "deny_reason";
 const FEATURE_HOST_IDENTITY: &str = "host_identity";
+const FEATURE_TERMINAL_REPLAY: &str = "terminal_replay";
 /// 裝置撤銷自己後，這條連線的正常關閉碼與原因。
 const SELF_REVOKED_CLOSE_CODE: u16 = 1000;
 const SELF_REVOKED_CLOSE_REASON: &str = "device_revoked";
@@ -152,6 +154,7 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         outbound: outbound.clone(),
         terminals: HashMap::new(),
         terminal_frames,
+        models: context.terminal_models.clone(),
     };
     let ordered = ClientConnection {
         herdr: context.herdr.clone(),
@@ -651,6 +654,7 @@ fn is_terminal(message: &ClientMessage) -> bool {
             | ClientMessage::PaneTerminalResize(_)
             | ClientMessage::PaneTerminalScroll(_)
             | ClientMessage::PaneTerminalClose(_)
+            | ClientMessage::PaneTerminalReplay(_)
     )
 }
 
@@ -662,6 +666,10 @@ async fn run_ordered_lane(mut connection: ClientConnection, mut queue: mpsc::Rec
 
 async fn run_terminal_lane(mut lane: TerminalLane, mut queue: mpsc::Receiver<(ClientMessage, Device)>) {
     while let Some((message, device)) = queue.recv().await {
+        if let ClientMessage::PaneTerminalReplay(request) = message {
+            lane.replay(request).await;
+            continue;
+        }
         // 輸入與關閉沒有回應。
         if let Some(reply) = lane.reply(message, &device).await {
             let _ = lane.outbound.send(Outbound::Message(reply)).await;
@@ -776,6 +784,8 @@ struct TerminalLane {
     /// 以串流識別碼(開啟請求的 request_id)為 key。
     terminals: HashMap<String, PaneTerminal>,
     terminal_frames: mpsc::Sender<ServerMessage>,
+    /// Pane 的 headless model(全主機共用，#202)。
+    models: TerminalModels,
 }
 
 /// 一條 app 連線中要依序處理的狀態(不是 herdr 的 session)。drop 時結束這條連線的 herdr 訂閱。
@@ -1005,6 +1015,7 @@ impl SharedHandlers {
             | ClientMessage::PaneTerminalResize(_)
             | ClientMessage::PaneTerminalScroll(_)
             | ClientMessage::PaneTerminalClose(_)
+            | ClientMessage::PaneTerminalReplay(_)
             | ClientMessage::FileStat(_)
             | ClientMessage::FileRead(_)
             | ClientMessage::FileUploadStart(_)
@@ -1212,6 +1223,60 @@ impl TerminalLane {
         Some(reply)
     }
 
+    /// 重播(#202):歷史、畫面、游標與輸入模式分成 64 KiB 的塊依序送出，最後送結束標記。只讀主機記憶體，不經 herdr。
+    async fn replay(&self, request: PaneTerminalReplay) {
+        let request_id = request.request_id;
+        let replay = if pane_terminal::is_valid_target(&request.target) {
+            self.models.replay(&request.target)
+        } else {
+            None
+        };
+        let Some(replay) = replay else {
+            let message = error(
+                Some(request_id),
+                ErrorCode::InvalidMessage,
+                "no terminal model for this target: open the pane terminal first",
+            );
+            let _ = self.outbound.send(Outbound::Message(message)).await;
+            return;
+        };
+        let summary = replay.summary;
+        let (width, height) = (summary.width as i64, summary.height as i64);
+        let mut chunks = 0;
+        for (index, bytes) in replay.bytes.chunks(CHUNK_BYTES).enumerate() {
+            let chunk = ServerMessage::PaneTerminalReplayChunk(PaneTerminalReplayChunk {
+                request_id: request_id.clone(),
+                index: index as i64,
+                width,
+                height,
+                bytes: BASE64.encode(bytes),
+            });
+            if self.outbound.send(Outbound::Message(chunk)).await.is_err() {
+                return;
+            }
+            chunks += 1;
+        }
+        let end = ServerMessage::PaneTerminalReplayEnd(PaneTerminalReplayEnd {
+            request_id,
+            chunks,
+            width,
+            height,
+            history_lines: summary.history_lines as i64,
+            cursor_row: summary.cursor_row as i64,
+            cursor_column: summary.cursor_column as i64,
+            cursor_visible: summary.cursor_visible,
+            alt_screen: summary.alt_screen,
+            mouse_mode: summary.mouse_mode.to_owned(),
+            mouse_encoding: summary.mouse_encoding.to_owned(),
+            application_cursor: summary.application_cursor,
+            application_keypad: summary.application_keypad,
+            bracketed_paste: summary.bracketed_paste,
+            focus_reporting: summary.focus_reporting,
+            alternate_scroll: summary.alternate_scroll,
+        });
+        let _ = self.outbound.send(Outbound::Message(end)).await;
+    }
+
     /// 開著的 Pane 終端機;已關閉或不存在時略過那個訊息。
     fn terminal(&mut self, stream_id: &str) -> Option<&mut PaneTerminal> {
         self.terminals.get_mut(stream_id)
@@ -1227,7 +1292,7 @@ impl TerminalLane {
             return error(Some(request_id), ErrorCode::InvalidMessage, "stream is already open");
         }
         let observe = device.read_only;
-        let terminal = match PaneTerminal::spawn(&self.herdr_cli, &request, observe, self.terminal_frames.clone()) {
+        let terminal = match PaneTerminal::spawn(&self.herdr_cli, &request, observe, self.terminal_frames.clone(), self.models.clone()) {
             Ok(terminal) => terminal,
             Err(spawn_error) => return error(Some(request_id), ErrorCode::HerdrUnavailable, &format!("cannot run herdr: {spawn_error}")),
         };
@@ -2129,6 +2194,7 @@ impl SharedHandlers {
             FEATURE_DEVICE_REVOKE_SELF.to_owned(),
             FEATURE_UPDATE_CHANNEL.to_owned(),
             FEATURE_DENY_REASON.to_owned(),
+            FEATURE_TERMINAL_REPLAY.to_owned(),
         ];
         // 身分金鑰存不了時不宣告功能，app 不會期待公鑰。
         let host_identity = self.host_identity.as_ref().map(|identity| identity.public(challenge.as_deref()));

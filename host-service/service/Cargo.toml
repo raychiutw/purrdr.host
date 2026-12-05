@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+alacritty_terminal = { version = "0.26.0", default-features = false }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json"] }
 base64 = "0.22.1"
 # 主機取檔：開檔後以 handle 取得實際路徑(macOS F_GETPATH、Linux /proc/self/fd、Windows GetFinalPathNameByHandle)。
@@ -103,4 +104,9 @@ harness = false
 # 自己當「呼叫端」程序，所以不用 libtest。
 [[test]]
 name = "detached_stdio"
+harness = false
+
+# 假的 herdr CLI(依 target 產生畫面更新)是這支測試執行檔本身，所以不用 libtest。
+[[test]]
+name = "terminal_replay"
 harness = false

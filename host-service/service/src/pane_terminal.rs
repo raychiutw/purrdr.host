@@ -6,6 +6,7 @@
 use std::process::Stdio;
 use std::time::Duration;
 
+use base64::Engine;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -15,6 +16,7 @@ use tokio::time::Instant;
 
 use crate::herdr_cli::HerdrCli;
 use crate::protocol::{PaneTerminalClosed, PaneTerminalEnding, PaneTerminalFrame, PaneTerminalOpen, ServerMessage};
+use crate::terminal_model::TerminalModels;
 
 /// 格數上限(與 app 相同);herdr 會接受 5000 欄並回很大的 full frame。
 pub const MAX_COLUMNS: i64 = 500;
@@ -54,7 +56,13 @@ pub(crate) struct PaneTerminal {
 
 impl PaneTerminal {
     /// 開始執行 herdr(`observe` 時只能看);之後的畫面更新與結束以開啟請求的 request_id 為串流識別碼送進 `outgoing`。
-    pub fn spawn(herdr: &HerdrCli, request: &PaneTerminalOpen, observe: bool, outgoing: mpsc::Sender<ServerMessage>) -> std::io::Result<PaneTerminal> {
+    pub fn spawn(
+        herdr: &HerdrCli,
+        request: &PaneTerminalOpen,
+        observe: bool,
+        outgoing: mpsc::Sender<ServerMessage>,
+        models: TerminalModels,
+    ) -> std::io::Result<PaneTerminal> {
         let mut command = Command::new(herdr.program());
         command
             .args(herdr.leading_arguments())
@@ -70,7 +78,11 @@ impl PaneTerminal {
         let stdin = child.stdin.take();
         let (stop, stopped) = oneshot::channel();
         let grace = if observe { Duration::ZERO } else { RELEASE_GRACE };
-        tokio::spawn(relay(child, request.request_id.clone(), outgoing, stopped, grace));
+        let model = ModelFeed {
+            models,
+            target: request.target.clone(),
+        };
+        tokio::spawn(relay(child, request.request_id.clone(), outgoing, stopped, grace, model));
         Ok(PaneTerminal { stdin, _stop: stop })
     }
 
@@ -117,7 +129,7 @@ struct HerdrLine {
 }
 
 /// 讀 stdout 轉成協定訊息，直到 herdr 結束或被要求收尾。
-async fn relay(mut child: Child, stream_id: String, outgoing: mpsc::Sender<ServerMessage>, stopped: oneshot::Receiver<()>, grace: Duration) {
+async fn relay(mut child: Child, stream_id: String, outgoing: mpsc::Sender<ServerMessage>, stopped: oneshot::Receiver<()>, grace: Duration, model: ModelFeed) {
     let stderr = child.stderr.take().map(|stderr| tokio::spawn(read_stderr(stderr)));
     let Some(stdout) = child.stdout.take() else { return };
     let mut lines = BufReader::new(stdout).lines();
@@ -131,11 +143,19 @@ async fn relay(mut child: Child, stream_id: String, outgoing: mpsc::Sender<Serve
                 let Ok(herdr) = serde_json::from_str::<HerdrLine>(&line) else { continue };
                 let message = match herdr.kind.as_str() {
                     "terminal.frame" => match frame(&stream_id, herdr) {
-                        Some(frame) => ServerMessage::PaneTerminalFrame(frame),
+                        Some(frame) => {
+                            // 先進 model 再送給 app:app 收到畫面時，重播已經包含它。
+                            model.feed(&frame);
+                            ServerMessage::PaneTerminalFrame(frame)
+                        }
                         None => continue,
                     },
                     "terminal.closed" => {
-                        closed_reason = Some(herdr.reason.unwrap_or_default());
+                        let reason = herdr.reason.unwrap_or_default();
+                        if pane_exited(&reason) {
+                            model.release();
+                        }
+                        closed_reason = Some(reason);
                         break;
                     }
                     _ => continue,
@@ -175,6 +195,34 @@ async fn relay(mut child: Child, stream_id: String, outgoing: mpsc::Sender<Serve
     if tokio::time::timeout(RELEASE_GRACE, child.wait()).await.is_err() {
         let _ = child.kill().await;
     }
+}
+
+/// 一條串流餵給 Pane 的 headless model(#202)。
+struct ModelFeed {
+    models: TerminalModels,
+    target: String,
+}
+
+impl ModelFeed {
+    fn feed(&self, frame: &PaneTerminalFrame) {
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&frame.bytes) else {
+            return;
+        };
+        let (Ok(width), Ok(height)) = (usize::try_from(frame.width), usize::try_from(frame.height)) else {
+            return;
+        };
+        self.models.feed(&self.target, width, height, frame.full, &bytes);
+    }
+
+    fn release(&self) {
+        self.models.release(&self.target);
+    }
+}
+
+/// herdr 的 `terminal.closed` 原因是終端機結束(`terminal <id> exited`):Pane 已不在，model 不再有用。
+/// detached(自己或別的 client 離開)、被接管等原因 Pane 還活著，model 保留。
+fn pane_exited(reason: &str) -> bool {
+    reason.ends_with(" exited")
 }
 
 fn frame(stream_id: &str, herdr: HerdrLine) -> Option<PaneTerminalFrame> {
