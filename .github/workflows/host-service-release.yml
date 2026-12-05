@@ -9,6 +9,7 @@ name: 主機服務 Release
 #   beta:合併進 master、改到 host-service/ 但版本號沒變,就發 `<下一個正式版>-beta.N` 的 prerelease(不標 Latest),
 #     建置前把 Cargo.toml／Cargo.lock 的版號改成 beta 版號(scripts/host-service-set-version.sh),執行檔回報的版本才會與 tag 一致;
 #     發完只留最近 20 個 beta(scripts/host-service-beta.sh prune),絕不刪正式版。release/* 不發 beta。
+# 同時發行的處理:序列化在 publish job 的 concurrency(正式版與 beta 分群組,見該處註解)。
 # 一律先建 draft、檔案上傳完才公開。也可手動觸發(gh workflow run host-service-release.yml --ref master),但同一個版本的 Release 已存在時失敗(不覆蓋)。
 # 試跑:gh workflow run host-service-release.yml --ref <分支> -f dry_run=true,任何分支都可，建置、打包到上傳前一步，
 # 不簽章(不進 release environment)、不建 tag／Release。判斷邏輯在 scripts/host-service-release-decision.sh。
@@ -39,13 +40,9 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: host-service-release
-  cancel-in-progress: false
-
 jobs:
   version:
-    name: 確認主機服務版本號有變
+    name: 判斷發行頻道並算出版號(正式版／beta)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -74,9 +71,8 @@ jobs:
           echo "$decision" >> "$GITHUB_OUTPUT"
           version="$current"
           if [ "$(echo "$decision" | sed -n 's/^channel=//p')" = beta ]; then
-            # 已存在的 Release(含 draft 與 prerelease)的 tag,用來算下一個正式版與 beta 序號。
-            tags="$(gh release list --limit 1000 --json tagName --jq '.[].tagName')"
-            version="$(echo "$tags" | scripts/host-service-beta.sh next "$current")"
+            # 已公開的 Release(含 prerelease,不含 draft)的 tag,用來算下一個正式版與 beta 序號。
+            version="$(scripts/host-service-release-tags.sh | scripts/host-service-beta.sh next "$current")"
             echo "beta 版號:$version" >&2
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -267,6 +263,17 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+    # 序列化只放在 publish(建置與簽章可並行)。排隊中的 job 會被同群組後到的取消,所以群組要分開:
+    #   beta 共用一個群組(同時只發一個;排隊中的被較新的 beta 取代無妨,下一個 beta 會涵蓋它);
+    #   正式版依版本號分群組,不與 beta、也不與別的正式版互相取消,不會漏發;
+    #   試跑依 run id,各跑各的。
+    concurrency:
+      group: >-
+        host-service-release-${{
+          needs.version.outputs.dry_run == 'true' && format('dry-{0}', github.run_id) ||
+          needs.version.outputs.channel == 'beta' && 'beta' ||
+          format('stable-{0}', needs.version.outputs.version) }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
 
@@ -320,7 +327,7 @@ jobs:
           fi
           if [ "$CHANNEL" = beta ]; then
             # beta 不寫 CHANGELOG;說明只交代是什麼,安裝與更新不走 releases/latest。
-            printf 'Purrdr 主機服務 %s(beta 預覽版)。\n\n合併進 master 自動發行,尚未正式發行,commit %s。\n\n自行選擇加入 beta 頻道的主機才會收到:purrdr-host-service update --channel beta。一般使用者請用正式版。\n' \
+            printf 'Purrdr 主機服務 %s(beta 版)。\n\n合併進 master 自動發行,尚未正式發行,commit %s。\n\n自行選擇加入 beta 頻道的主機才會收到:purrdr-host-service update --channel beta。一般使用者請用正式版。\n' \
               "$VERSION" "$GITHUB_SHA" > "$RUNNER_TEMP/release-notes.md"
             cat "$RUNNER_TEMP/release-notes.md"
             ls -l dist
@@ -394,8 +401,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tags="$(gh release list --limit 1000 --json tagName --jq '.[].tagName')"
-          for tag in $(echo "$tags" | scripts/host-service-beta.sh prune 20); do
+          for tag in $(scripts/host-service-release-tags.sh | scripts/host-service-beta.sh prune 20); do
             if [ "$(gh release view "$tag" --json isPrerelease --jq .isPrerelease)" != true ]; then
               echo "::warning::$tag 不是 prerelease,略過不刪"
               continue
