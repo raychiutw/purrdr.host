@@ -57,6 +57,7 @@ pub struct FakeReleaseServer {
     stopped: Arc<AtomicBool>,
     requests: Arc<Mutex<Vec<String>>>,
     headers: Headers,
+    listing: Arc<Mutex<Vec<String>>>,
 }
 
 impl FakeReleaseServer {
@@ -84,6 +85,7 @@ impl FakeReleaseServer {
             stopped,
             requests,
             headers,
+            listing: Arc::default(),
         }
     }
 
@@ -110,6 +112,29 @@ impl FakeReleaseServer {
         self.put("releases/latest", format!(r#"{{"tag_name":"host-service-v{version}"}}"#).into_bytes());
         self.put(&format!("releases/download/host-service-v{version}/{}", asset_name(platform)), archive);
         self.put(&format!("releases/download/host-service-v{version}/SHA256SUMS"), checksums.into_bytes());
+    }
+
+    /// 發佈 `version`(可為 `0.22.0-beta.3`)並放進公開版本清單(`/releases`);prerelease 不動 `releases/latest`。
+    pub fn publish_listed(&self, platform: InstallPlatform, version: &str, prerelease: bool, executables: &[(&str, String)]) {
+        let latest_before = self.files.lock().unwrap().get("/releases/latest").cloned();
+        self.publish(platform, version, executables);
+        if prerelease {
+            match latest_before {
+                Some(body) => self.put("releases/latest", body),
+                None => {
+                    self.files.lock().unwrap().remove("/releases/latest");
+                }
+            }
+        }
+        self.list_raw(&format!(r#"{{"tag_name":"host-service-v{version}","draft":false,"prerelease":{prerelease}}}"#));
+    }
+
+    /// 在清單裡放一筆 draft 或不認得的 tag。
+    pub fn list_raw(&self, entry: &str) {
+        let mut entries = self.listing.lock().unwrap().clone();
+        entries.push(entry.to_owned());
+        *self.listing.lock().unwrap() = entries.clone();
+        self.put("releases", format!("[{}]", entries.join(",")).into_bytes());
     }
 
     /// 改寫某個檔案(例如讓 `SHA256SUMS` 不符)。
@@ -144,7 +169,14 @@ fn respond(mut stream: TcpStream, files: &Files, requests: &Mutex<Vec<String>>, 
         }
         received.push(header.trim_end().to_ascii_lowercase());
     }
-    let path = request_line.split_whitespace().nth(1).unwrap_or("/").to_owned();
+    let path = request_line
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("/")
+        .split('?')
+        .next()
+        .unwrap_or("/")
+        .to_owned();
     requests.lock().unwrap().push(path.clone());
     headers.lock().unwrap().push((path.clone(), received));
     let response = files.lock().unwrap().get(&path).cloned();

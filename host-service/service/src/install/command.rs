@@ -10,7 +10,7 @@ use super::settings::{InstallSettings, RequestedSettings, SettingsError, assume_
 use super::system::{CliHostSystem, ProcessHostSystem};
 use super::{HostEnvironment, InstallCommand, InstallError, InstallOptions, InstallQuestion, Installer, rerun_install_command, shell_quoted};
 use crate::herdr_socket::SocketEnvironment;
-use crate::update::{HttpReleaseSource, UpdateError, UpdateOutcome, Updater};
+use crate::update::{Channel, HttpReleaseSource, UpdateError, UpdateOutcome, Updater};
 
 /// 一行安裝腳本設定的環境變數：重跑安裝的指令(不含選項)。
 pub const INSTALL_COMMAND_VARIABLE: &str = "PURRDR_HOST_SERVICE_INSTALL_COMMAND";
@@ -23,8 +23,14 @@ pub async fn run_command(command: InstallCommand) -> ExitCode {
         Err(error) if json => return fail_install_json(&error, "purrdr-host-service install --json", None, ExitCode::FAILURE),
         Err(error) => return fail(&error),
     };
-    if let InstallCommand::Update { check_only, assume_yes } = command {
-        return run_update(environment, check_only, assume_yes);
+    if let InstallCommand::Update {
+        check_only,
+        assume_yes,
+        channel,
+        allow_downgrade,
+    } = command
+    {
+        return run_update(environment, check_only, assume_yes, channel, allow_downgrade);
     }
     if command == InstallCommand::Version {
         return run_version(environment);
@@ -151,6 +157,9 @@ fn run_version(environment: HostEnvironment) -> ExitCode {
         Err(UpdateError::Network(message)) => println!("latest: unknown ({message})"),
         Err(error) => println!("latest: unknown ({error})"),
     }
+    if check.installed.is_some() {
+        println!("channel: {}", check.channel);
+    }
     if let Some(auto_update) = check.auto_update {
         println!("auto update: {}", if auto_update { "on" } else { "off" });
         match &check.last_result {
@@ -178,8 +187,8 @@ fn run_auto_update(environment: HostEnvironment, enabled: bool) -> ExitCode {
     }
 }
 
-/// `update [--check] [--yes]`。
-fn run_update(environment: HostEnvironment, check_only: bool, assume_yes: bool) -> ExitCode {
+/// `update [--check] [--yes] [--channel stable|beta [--allow-downgrade]]`。
+fn run_update(environment: HostEnvironment, check_only: bool, assume_yes: bool, channel: Option<Channel>, allow_downgrade: bool) -> ExitCode {
     let update_command = format!("{} update", shell_quoted(&environment.current_executable, environment.platform));
     let mut rerun = update_command.clone();
     if check_only {
@@ -188,23 +197,45 @@ fn run_update(environment: HostEnvironment, check_only: bool, assume_yes: bool) 
     if assume_yes {
         rerun.push_str(" --yes");
     }
-    let mut updater = updater(environment);
+    if let Some(channel) = channel {
+        rerun.push_str(&format!(" --channel {channel}"));
+        if allow_downgrade {
+            rerun.push_str(" --allow-downgrade");
+        }
+        // 沒有 --check 才真的改頻道;--check 只看這個頻道的最新版。
+        if !check_only {
+            match Installer::new(environment.clone(), ProcessHostSystem).set_channel(channel) {
+                Ok(()) => println!("Update channel: {channel}."),
+                Err(InstallError::NotInstalled) => return fail_update(&UpdateError::NotInstalled, &rerun),
+                Err(error) => return fail(&error),
+            }
+        }
+    }
+    let mut updater = updater(environment).with_channel_override(channel);
     let (installed, latest) = match updater.check().and_then(|check| check.versions()) {
         Ok(versions) => versions,
         Err(error) => return fail_update(&error, &rerun),
     };
-    if latest <= installed {
+    let downgrade = allow_downgrade && latest < installed;
+    if latest <= installed && !downgrade {
         // `update` 也算一次檢查，經由套用記下結果;`--check` 不記。
         if !check_only && let Err(error) = updater.apply() {
             return fail_update(&error, &rerun);
         }
         println!("Up to date: {installed} (latest release {latest}).");
+        if latest < installed {
+            println!("{installed} is newer than the latest release of this channel, so it stays until a release catches up.");
+            println!("To go back now: {update_command} --channel stable --allow-downgrade");
+        }
         return ExitCode::SUCCESS;
     }
     if check_only {
-        println!("Update available: {installed} -> {latest}");
+        println!("Update available: {installed} -> {latest}{}", if downgrade { " (downgrade)" } else { "" });
         println!("To update, run: {update_command}");
         return ExitCode::SUCCESS;
+    }
+    if downgrade {
+        println!("This installs an OLDER version ({latest}) than the one you have ({installed}); settings made by the newer version may not be understood.");
     }
     println!("Update the host service from {installed} to {latest}? It restarts, so connected devices reconnect after a moment.");
     let prompt = "Update? [y/N] ";
@@ -219,7 +250,7 @@ fn run_update(environment: HostEnvironment, check_only: bool, assume_yes: bool) 
         eprintln!("Update cancelled; nothing was changed.");
         return ExitCode::FAILURE;
     }
-    match updater.apply() {
+    match updater.apply_with(allow_downgrade) {
         Ok(UpdateOutcome::Updated { from, to }) => {
             println!("Updated {from} -> {to}. Settings and paired devices were kept.");
             ExitCode::SUCCESS

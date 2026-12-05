@@ -265,3 +265,69 @@ fn running_service_tells_the_updater_its_version() {
     assert!(port > 0, "{marker}");
     assert!(marker["started_at_ms"].as_u64().unwrap() > 0, "{marker}");
 }
+
+fn record_channel(home: &TempDirectory) -> Option<String> {
+    let record: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(home.0.join(".purrdr/host-service/install.json")).unwrap()).unwrap();
+    record["channel"].as_str().map(str::to_owned)
+}
+
+fn beta_release() -> FakeReleaseServer {
+    let server = FakeReleaseServer::start();
+    let executables = [("purrdr-host-service", "unused".to_owned())];
+    server.publish_listed(InstallPlatform::current(), BUILT, false, &executables);
+    server.publish_listed(InstallPlatform::current(), &format!("{NEWER}-beta.1"), true, &executables);
+    server
+}
+
+#[test]
+fn version_and_status_show_the_channel_and_an_old_record_is_stable() {
+    let home = installed_home();
+    let server = release(BUILT);
+
+    let text = stdout(&run(&home, &server.url(), &["version"]));
+
+    assert!(text.contains("channel: stable\n"), "{text}");
+    assert_eq!(record_channel(&home), None, "舊紀錄沒有 channel 欄位，不會被讀取動作改寫");
+}
+
+#[test]
+fn update_check_with_a_channel_looks_at_it_without_changing_the_setting() {
+    let home = installed_home();
+    let server = beta_release();
+
+    let output = run(&home, &server.url(), &["update", "--check", "--channel", "beta"]);
+
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        stdout(&output).contains(&format!("Update available: {BUILT} -> {NEWER}-beta.1")),
+        "{}",
+        stdout(&output)
+    );
+    assert_eq!(record_channel(&home), None);
+}
+
+#[test]
+fn update_with_a_channel_saves_it_before_updating() {
+    let home = installed_home();
+    let server = beta_release();
+
+    let output = run(&home, &server.url(), &["update", "--channel", "beta", "--yes"]);
+
+    assert_eq!(record_channel(&home).as_deref(), Some("beta"), "{}\n{}", stdout(&output), stderr(&output));
+    assert!(stdout(&output).contains("Update channel: beta."), "{}", stdout(&output));
+    let shown = stdout(&run(&home, &server.url(), &["version"]));
+    assert!(shown.contains("channel: beta\n"), "{shown}");
+}
+
+#[test]
+fn staying_on_a_newer_version_after_switching_to_stable_points_to_the_downgrade_option() {
+    let home = installed_home();
+    let server = release("0.0.1");
+
+    let output = run(&home, &server.url(), &["update", "--channel", "stable"]);
+
+    assert!(output.status.success(), "{output:?}");
+    let text = stdout(&output);
+    assert!(text.contains("stays until a release catches up"), "{text}");
+    assert!(text.contains("--channel stable --allow-downgrade"), "{text}");
+}

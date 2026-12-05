@@ -1054,3 +1054,145 @@ fn linux_helper_needs_systemd_run_and_does_not_pass_the_release_source() {
     assert!(arguments.starts_with("--user --collect --quiet /bin/true update --yes"), "{arguments}");
     assert!(!arguments.contains("--setenv"), "{arguments}");
 }
+
+fn beta(platform: InstallPlatform, server: &FakeReleaseServer, version: &str, prerelease: bool) {
+    let executables: Vec<(&str, String)> = executable_names(platform)
+        .into_iter()
+        .map(|name| (name, fake_host_service(version, name)))
+        .collect();
+    server.publish_listed(platform, version, prerelease, &executables);
+}
+
+fn set_channel(installed: &InstalledHost, channel: &str) {
+    let file = installed.host.service_directory().join("install.json");
+    let mut record: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    record["channel"] = channel.into();
+    std::fs::write(file, record.to_string()).unwrap();
+}
+
+#[test]
+fn beta_versions_sort_like_semver() {
+    let ordered = ["0.22.0-beta.2", "0.22.0-beta.11", "0.22.0", "0.22.1-beta.1", "0.22.1"];
+    for pair in ordered.windows(2) {
+        assert!(version(pair[0]) < version(pair[1]), "{} < {}", pair[0], pair[1]);
+    }
+    assert!(version("0.21.0") < version("0.22.0-beta.1"), "下一個正式版的 beta 比現在的正式版新");
+    assert_eq!(version("0.22.0-beta.3").to_string(), "0.22.0-beta.3");
+    assert_eq!(Version::from_tag("host-service-v0.22.0-beta.3"), Some(version("0.22.0-beta.3")));
+    assert_eq!(version("0.22.0-beta.3").tag(), "host-service-v0.22.0-beta.3");
+    assert!(version("0.22.0-beta.3").is_beta() && !version("0.22.0").is_beta());
+    for invalid in [
+        "0.22.0-rc.1",
+        "0.22.0-beta",
+        "0.22.0-beta.",
+        "0.22.0-beta.01",
+        "0.22.0-beta.1.2",
+        "0.22.0-alpha.1",
+    ] {
+        assert!(invalid.parse::<Version>().is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn the_beta_channel_takes_the_newest_listed_version_but_stable_ignores_prereleases() {
+    use purrdr_host_service::update::{Channel, ReleaseSource};
+    let server = FakeReleaseServer::start();
+    let platform = InstallPlatform::Linux;
+    beta(platform, &server, "0.21.0", false);
+    beta(platform, &server, "0.22.0-beta.2", true);
+    beta(platform, &server, "0.22.0-beta.11", true);
+    server.list_raw(r#"{"tag_name":"host-service-v0.23.0-beta.1","draft":true,"prerelease":true}"#);
+    server.list_raw(r#"{"tag_name":"some-other-tag","draft":false,"prerelease":false}"#);
+    let mut source = HttpReleaseSource::at(&server.url());
+
+    assert_eq!(source.latest_version(Channel::Stable), Ok(version("0.21.0")));
+    assert_eq!(source.latest_version(Channel::Beta), Ok(version("0.22.0-beta.11")), "draft 與不認得的 tag 不算");
+
+    beta(platform, &server, "0.22.0", false);
+    assert_eq!(source.latest_version(Channel::Beta), Ok(version("0.22.0")), "比 beta 新的正式版也收");
+    assert_eq!(source.latest_version(Channel::Stable), Ok(version("0.22.0")));
+}
+
+#[test]
+fn a_beta_install_updates_to_the_newest_beta_and_a_stable_install_does_not() {
+    for channel in ["stable", "beta"] {
+        let platform = InstallPlatform::Linux;
+        let mut installed = InstalledHost::new(platform);
+        set_channel(&installed, channel);
+        let server = FakeReleaseServer::start();
+        beta(platform, &server, "0.5.0", false);
+        beta(platform, &server, "0.5.1-beta.2", true);
+        let mut updater = installed.updater(&server);
+
+        let outcome = updater.apply().unwrap();
+
+        match channel {
+            "beta" => assert_eq!(
+                outcome,
+                UpdateOutcome::Updated {
+                    from: version(INSTALLED),
+                    to: version("0.5.1-beta.2")
+                }
+            ),
+            _ => assert!(matches!(outcome, UpdateOutcome::UpToDate { .. }), "{outcome:?}"),
+        }
+    }
+}
+
+#[test]
+fn switching_back_to_stable_never_downgrades_by_itself() {
+    let platform = InstallPlatform::Linux;
+    let mut installed = InstalledHost::new(platform);
+    let server = FakeReleaseServer::start();
+    beta(platform, &server, "0.4.1", false);
+
+    let kept = installed.updater(&server).apply().unwrap();
+
+    assert!(matches!(kept, UpdateOutcome::UpToDate { .. }), "{kept:?}");
+    assert!(installed_is(&installed, "0.5.0"), "一般更新不降版");
+}
+
+#[test]
+fn an_explicit_downgrade_installs_the_older_stable_release() {
+    let platform = InstallPlatform::Linux;
+    let mut installed = InstalledHost::new(platform);
+    let server = FakeReleaseServer::start();
+    beta(platform, &server, "0.4.1", false);
+
+    let downgraded = installed.updater(&server).apply_with(true).unwrap();
+
+    assert_eq!(
+        downgraded,
+        UpdateOutcome::Updated {
+            from: version("0.5.0"),
+            to: version("0.4.1")
+        }
+    );
+    assert!(installed_is(&installed, "0.4.1"));
+}
+
+fn installed_is(installed: &InstalledHost, version: &str) -> bool {
+    executable_names(installed.host.platform)
+        .into_iter()
+        .all(|name| installed.installed_executable(name).starts_with(&format!("fake-host-service {version} ")))
+}
+
+#[test]
+fn the_cached_latest_version_is_per_channel() {
+    use purrdr_host_service::update::{CachedReleaseSource, Channel, ReleaseSource, system_clock};
+    let platform = InstallPlatform::Linux;
+    let server = FakeReleaseServer::start();
+    beta(platform, &server, "0.21.0", false);
+    beta(platform, &server, "0.22.0-beta.1", true);
+    let directory = tempfile::tempdir().unwrap();
+    let mut source = CachedReleaseSource::new(HttpReleaseSource::at(&server.url()), directory.path().join("latest.json"), system_clock());
+
+    assert_eq!(source.latest_version(Channel::Stable), Ok(version("0.21.0")));
+    assert_eq!(
+        source.latest_version(Channel::Beta),
+        Ok(version("0.22.0-beta.1")),
+        "stable 的快取不能拿來答 beta"
+    );
+    assert_eq!(source.latest_version(Channel::Beta), Ok(version("0.22.0-beta.1")));
+    assert_eq!(server.requests().iter().filter(|path| *path == "/releases").count(), 1, "beta 第二次用快取");
+}

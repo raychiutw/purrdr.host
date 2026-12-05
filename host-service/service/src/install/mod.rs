@@ -88,6 +88,8 @@ pub struct HostStatus {
     pub herdr: HerdrStatus,
     /// 安裝紀錄的 `auto_update`;沒有安裝時 None。
     pub auto_update: Option<bool>,
+    /// 安裝紀錄的更新頻道;沒有安裝時 None。
+    pub channel: Option<crate::update::Channel>,
     /// 主機服務的 log 資料夾(`host-service.log`、`update.log` 都在這裡)。
     pub log_directory: PathBuf,
     /// `running.json` 記載的程序已不存在(服務沒有正常關閉就消失了)時的上次執行。
@@ -103,6 +105,9 @@ impl std::fmt::Display for HostStatus {
         }
         if let Some(auto_update) = self.auto_update {
             writeln!(formatter, "  auto update: {}", settings::on_off(auto_update))?;
+        }
+        if let Some(channel) = self.channel {
+            writeln!(formatter, "  update channel: {channel}")?;
         }
         writeln!(formatter, "  logs: {}", self.log_directory.display())?;
         writeln!(formatter, "  listening on 127.0.0.1:{}: {}", self.port, yes_no(self.listening))?;
@@ -198,6 +203,10 @@ pub enum InstallCommand {
     Update {
         check_only: bool,
         assume_yes: bool,
+        /// `--channel stable|beta`:先改更新頻道再更新。
+        channel: Option<crate::update::Channel>,
+        /// `--allow-downgrade`:頻道最新版比已安裝的舊也換成它(只有使用者明確要求才降版)。
+        allow_downgrade: bool,
     },
     /// `version`:已安裝與最新的版本。
     Version,
@@ -230,15 +239,29 @@ impl InstallCommand {
     }
 
     fn parse_update(options: &[String]) -> Result<Self, String> {
-        let (mut check_only, mut assume_yes) = (false, false);
-        for option in options {
+        let (mut check_only, mut assume_yes, mut allow_downgrade, mut channel) = (false, false, false, None);
+        let mut remaining = options.iter();
+        while let Some(option) = remaining.next() {
             match option.as_str() {
                 "--check" => check_only = true,
                 "--yes" => assume_yes = true,
+                "--allow-downgrade" => allow_downgrade = true,
+                "--channel" => {
+                    let text = remaining.next().ok_or_else(|| "--channel needs a value (stable or beta)".to_owned())?;
+                    channel = Some(text.parse::<crate::update::Channel>()?);
+                }
                 other => return Err(format!("unknown argument: {other}")),
             }
         }
-        Ok(InstallCommand::Update { check_only, assume_yes })
+        if allow_downgrade && channel.is_none() {
+            return Err("--allow-downgrade needs --channel (for example: update --channel stable --allow-downgrade)".to_owned());
+        }
+        Ok(InstallCommand::Update {
+            check_only,
+            assume_yes,
+            channel,
+            allow_downgrade,
+        })
     }
 
     fn parse_install(options: &[String]) -> Result<Self, String> {
@@ -795,6 +818,9 @@ struct InstallRecord {
     /// 設定 `tailscale serve`(0.56.0 以前的紀錄沒有這欄，視為開啟)。
     #[serde(default = "enabled")]
     tailscale: bool,
+    /// 更新頻道(0.22.0 以前的紀錄沒有這欄，視為 stable)。
+    #[serde(default)]
+    channel: crate::update::Channel,
 }
 
 impl InstallRecord {
@@ -812,6 +838,7 @@ impl InstallRecord {
             auto_update: self.auto_update,
             add_to_path: self.add_to_path,
             tailscale: self.tailscale,
+            channel: self.channel,
         }
     }
 }
@@ -939,6 +966,7 @@ impl<S: HostSystem> Installer<S> {
             path: previous.as_ref().map(|record| record.path.clone()).unwrap_or_default(),
             herdr_shortcut: previous.as_ref().map(|record| record.herdr_shortcut.clone()).unwrap_or_default(),
             tailscale: settings.tailscale.value,
+            channel: settings.channel.value,
         };
         if previous.is_some() {
             // 先停掉執行中的舊版，執行檔才換得掉(Windows)。
@@ -1264,6 +1292,14 @@ impl<S: HostSystem> Installer<S> {
         write_json(&layout.record_file(), &record)
     }
 
+    /// `update --channel`:改安裝紀錄的更新頻道(不下載、不降版)。
+    pub fn set_channel(&mut self, channel: crate::update::Channel) -> Result<(), InstallError> {
+        let layout = self.layout();
+        let mut record = self.read_record(&layout)?.ok_or(InstallError::NotInstalled)?;
+        record.channel = channel;
+        write_json(&layout.record_file(), &record)
+    }
+
     /// 主機服務、自動啟動、`tailscale serve` 與 herdr 的狀態。
     pub async fn status(&mut self, socket_environment: &SocketEnvironment) -> HostStatus {
         let layout = self.layout();
@@ -1282,6 +1318,7 @@ impl<S: HostSystem> Installer<S> {
         let listening = is_listening(port).await;
         let autostart_registered = autostart::is_registered(&mut self.system, &layout);
         let auto_update_setting = record.as_ref().map(|record| record.auto_update);
+        let channel_setting = record.as_ref().map(|record| record.channel);
         HostStatus {
             installed: record.is_some(),
             autostart_registered,
@@ -1293,6 +1330,7 @@ impl<S: HostSystem> Installer<S> {
             serve,
             herdr: herdr_status(self.environment.platform, session.as_deref(), socket_environment).await,
             auto_update: auto_update_setting,
+            channel: channel_setting,
             log_directory: layout.directory().join("logs"),
             vanished_run: if listening {
                 None

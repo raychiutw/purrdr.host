@@ -55,21 +55,27 @@ fn install_subcommands_are_parsed() {
         InstallCommand::parse(&arguments("update")),
         Some(Ok(InstallCommand::Update {
             check_only: false,
-            assume_yes: false
+            assume_yes: false,
+            channel: None,
+            allow_downgrade: false,
         }))
     );
     assert_eq!(
         InstallCommand::parse(&arguments("update --check")),
         Some(Ok(InstallCommand::Update {
             check_only: true,
-            assume_yes: false
+            assume_yes: false,
+            channel: None,
+            allow_downgrade: false,
         }))
     );
     assert_eq!(
         InstallCommand::parse(&arguments("update --yes")),
         Some(Ok(InstallCommand::Update {
             check_only: false,
-            assume_yes: true
+            assume_yes: true,
+            channel: None,
+            allow_downgrade: false,
         }))
     );
     assert_eq!(InstallCommand::parse(&arguments("version")), Some(Ok(InstallCommand::Version)));
@@ -209,4 +215,30 @@ fn json_option_is_parsed_and_does_not_imply_yes() {
     };
     assert!(json);
     assert!(!assume_yes);
+}
+
+#[test]
+fn update_channel_options_parse_and_downgrade_needs_an_explicit_channel() {
+    use purrdr_host_service::update::Channel;
+    assert_eq!(
+        InstallCommand::parse(&arguments("update --channel beta")),
+        Some(Ok(InstallCommand::Update {
+            check_only: false,
+            assume_yes: false,
+            channel: Some(Channel::Beta),
+            allow_downgrade: false,
+        }))
+    );
+    assert_eq!(
+        InstallCommand::parse(&arguments("update --channel stable --allow-downgrade --yes")),
+        Some(Ok(InstallCommand::Update {
+            check_only: false,
+            assume_yes: true,
+            channel: Some(Channel::Stable),
+            allow_downgrade: true,
+        }))
+    );
+    for bad in ["update --channel", "update --channel nightly", "update --allow-downgrade"] {
+        assert!(matches!(InstallCommand::parse(&arguments(bad)), Some(Err(_))), "{bad}");
+    }
 }
