@@ -634,7 +634,8 @@ async fn legacy_pairing_is_audited_so_the_skipped_approval_is_visible() {
     )
     .await;
 
-    assert!(service.audit_log().contains("legacy_app_approved"));
+    // 這台主機已有核准裝置，舊流程只發唯讀權杖，稽核記 legacy_app_readonly。
+    assert!(service.audit_log().contains("legacy_app_readonly"));
 }
 
 // ---- 推播:核准裝置不在線時 ----

@@ -1,5 +1,6 @@
 //! 新裝置待核准(raychiutw/purrdr.host#205)與 0.56.x app 的相容:0.56.x app 不認得「待核准」狀態，
 //! 所以待核准只給明確帶 `device_approval: true` 的 app;沒帶的(0.56.x 以前)走原本的流程，配對完權杖立刻可用，回應形狀不變。
+//! 為免舊流程變成繞過待核准的後門:主機上已有核准裝置時，舊流程只發唯讀權杖(能連線、能讀;不能寫、不能核准別人)。
 //! 凍結的協定在 protocol/compat/0.56/(不改);規則見 docs/protocol-compatibility.md。
 
 mod support;
@@ -35,7 +36,7 @@ fn frozen_pair_request(pairing_code: &str) -> Value {
 }
 
 #[tokio::test]
-async fn a_0_56_app_pairing_gets_a_usable_token_at_once_even_when_other_devices_exist() {
+async fn a_0_56_app_pairing_gets_a_usable_read_only_token_when_other_devices_exist() {
     let (_herdr, service) = service().await;
     let frozen_response = FROZEN
         .examples("examples/http")
@@ -55,6 +56,7 @@ async fn a_0_56_app_pairing_gets_a_usable_token_at_once_even_when_other_devices_
         assert!(body.get(key).is_some(), "0.56 的 pair-response 有 {key}，新回應不能少");
     }
     assert!(body.get("approval").is_none(), "沒帶 device_approval 的 app 不會收到待核准的資訊");
+    assert_eq!(body["read_only"], true, "主機上已有核准裝置:舊流程只發唯讀權杖");
     // 權杖立刻可用(不是待核准):用 0.56.x 的 hello 握手拿得到 welcome。
     let mut client = TestClient::connect_with_token(&service, body["device_token"].as_str()).await;
     let welcome = client.request(FROZEN.example("client.hello.json")).await;
@@ -170,4 +172,98 @@ fn devices_saved_before_the_upgrade_have_no_approval_field_and_stay_approved() {
     let device = DeviceStore::new(directory.path()).authenticate(&token).expect("升級前的裝置仍可用");
 
     assert_eq!(device.name, "升級前配對的手機");
+}
+
+#[tokio::test]
+async fn a_0_56_app_read_only_token_reads_but_writes_are_refused_with_a_code_it_knows() {
+    let (_herdr, service) = service().await;
+    let (_, body) = http_request(&service, "POST", "/v1/pair", None, Some(frozen_pair_request(&service.pairing_code(false)))).await;
+    let mut client = TestClient::connect_with_token(&service, body["device_token"].as_str()).await;
+    client.request(FROZEN.example("client.hello.json")).await;
+
+    let list = client.request(json!({"type": "devices.list", "request_id": "r1"})).await;
+    let shell = client
+        .request(json!({"type": "shell.open", "request_id": "r2", "columns": 80, "rows": 24}))
+        .await;
+    let approving = client
+        .request(json!({"type": "device_approval.answer", "request_id": "r3", "approval_id": "x", "approve": true, "verification_code": "000000"}))
+        .await;
+    let permission = client
+        .request(json!({"type": "permission.answer", "request_id": "r4", "agent_request_id": "x", "decision": "allow_once"}))
+        .await;
+
+    assert_eq!(list["type"], "devices.list.result", "讀取類可用");
+    for (name, reply) in [
+        ("shell.open", &shell),
+        ("device_approval.answer", &approving),
+        ("permission.answer", &permission),
+    ] {
+        assert_eq!(reply["type"], "error", "{name}: {reply}");
+        assert_eq!(reply["code"], "read_only_device", "{name}: {reply}");
+    }
+    FROZEN.assert_app_can_decode(&shell, "error");
+}
+
+#[tokio::test]
+async fn a_0_56_app_read_only_pairing_is_audited_without_the_token() {
+    let (_herdr, service) = service().await;
+    let (_, body) = http_request(&service, "POST", "/v1/pair", None, Some(frozen_pair_request(&service.pairing_code(false)))).await;
+
+    let log = service.audit_log();
+
+    assert!(log.contains("legacy_app_readonly"), "{log}");
+    assert!(!log.contains("legacy_app_approved"));
+    assert!(!log.contains(body["device_token"].as_str().unwrap()), "稽核不記權杖");
+}
+
+#[tokio::test]
+async fn a_0_56_app_cannot_use_the_legacy_flow_to_approve_itself_past_pending() {
+    // 攻擊情境:拿到配對碼不帶 device_approval,不能得到可寫的權杖。
+    let (_herdr, service) = service().await;
+    let (_, body) = http_request(
+        &service,
+        "POST",
+        "/v1/pair",
+        None,
+        Some(json!({"pairing_code": service.pairing_code(false), "device_name": "攻擊者"})),
+    )
+    .await;
+    let mut client = TestClient::connect_with_token(&service, body["device_token"].as_str()).await;
+    client.request(FROZEN.example("client.hello.json")).await;
+
+    let shell = client
+        .request(json!({"type": "shell.open", "request_id": "r1", "columns": 80, "rows": 24}))
+        .await;
+
+    assert_eq!(shell["code"], "read_only_device");
+}
+
+#[test]
+fn a_0_56_apps_first_device_on_a_host_keeps_full_permissions_and_is_not_marked_downgraded() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = DeviceStore::new(directory.path());
+    let now = SystemTime::now();
+    let code = store.create_pairing_code(false, now).unwrap().code;
+
+    let first = store.redeem_pairing_code_legacy_app(&code, "舊 app 第一台", now).unwrap();
+    let second_code = store.create_pairing_code(false, now).unwrap().code;
+    let second = store.redeem_pairing_code_legacy_app(&second_code, "舊 app 第二台", now).unwrap();
+
+    assert!(!first.device.read_only && !first.downgraded_to_read_only, "第一台照舊直接核准、權限不變");
+    assert!(second.device.read_only && second.downgraded_to_read_only, "第二台起唯讀");
+    assert!(store.authenticate(&second.device_token).unwrap().read_only, "唯讀有存進裝置檔，重連也一樣");
+}
+
+#[test]
+fn a_pairing_code_issued_read_only_is_not_reported_as_downgraded() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = DeviceStore::new(directory.path());
+    let now = SystemTime::now();
+    let code = store.create_pairing_code(false, now).unwrap().code;
+    store.redeem_pairing_code_legacy_app(&code, "第一台", now).unwrap();
+    let read_only_code = store.create_pairing_code(true, now).unwrap().code;
+
+    let second = store.redeem_pairing_code_legacy_app(&read_only_code, "唯讀碼", now).unwrap();
+
+    assert!(second.device.read_only && !second.downgraded_to_read_only);
 }

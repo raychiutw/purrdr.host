@@ -82,6 +82,19 @@ pub struct PairingCode {
 pub struct IssuedDevice {
     pub device: Device,
     pub device_token: String,
+    /// 舊流程(沒帶 `device_approval`)配對時，主機上已有核准裝置，所以這支被降成唯讀(配對碼原本就唯讀的不算)。
+    pub downgraded_to_read_only: bool,
+}
+
+/// 兌換配對碼的流程。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Flow {
+    /// 直接核准、權限照配對碼(本機指令與測試用)。
+    Direct,
+    /// 舊 app 經 HTTP:已有核准裝置時降成唯讀。
+    LegacyApp,
+    /// 認得待核准的 app:已有核准裝置時先待核准。
+    Approval,
 }
 
 /// 配對失敗的原因。
@@ -240,10 +253,17 @@ impl DeviceStore {
 
     /// 以配對碼換裝置權杖。配對碼用過即作廢。這是原本的流程:權杖立刻可用(不認得待核准的舊 app 走這條)。
     pub fn redeem_pairing_code(&self, code: &str, device_name: &str, now: SystemTime) -> Result<IssuedDevice, PairingFailure> {
-        self.redeem(code, device_name, now, false)
+        self.redeem(code, device_name, now, Flow::Direct)
     }
 
-    fn redeem(&self, code: &str, device_name: &str, now: SystemTime, with_approval: bool) -> Result<IssuedDevice, PairingFailure> {
+    /// 不認得待核准流程的舊 app(沒帶 `device_approval`)經 HTTP 配對:主機上還沒有核准裝置時(第一台)照舊直接核准、權限不變;
+    /// 已有核准裝置時沒有人能替它核准，權杖仍立刻可用但**唯讀**(不能寫、不能開 Shell、不能核准別人)，免得這條路繞過待核准。
+    /// 是否已有核准裝置與新增裝置在同一把檔案鎖內判斷。
+    pub fn redeem_pairing_code_legacy_app(&self, code: &str, device_name: &str, now: SystemTime) -> Result<IssuedDevice, PairingFailure> {
+        self.redeem(code, device_name, now, Flow::LegacyApp)
+    }
+
+    fn redeem(&self, code: &str, device_name: &str, now: SystemTime, flow: Flow) -> Result<IssuedDevice, PairingFailure> {
         let normalized: String = code
             .chars()
             .filter(|character| !matches!(character, '-' | ' '))
@@ -277,7 +297,13 @@ impl DeviceStore {
                 .devices
                 .iter()
                 .any(|stored| stored.device_id != issued.device.device_id && stored.approval == Approval::Approved && stored.revoked_at.is_none());
-            if with_approval && has_approved_device {
+            if flow == Flow::LegacyApp && has_approved_device && !issued.device.read_only {
+                let stored = state.devices.last_mut().expect("剛加入");
+                stored.read_only = true;
+                issued.device = stored.device();
+                issued.downgraded_to_read_only = true;
+            }
+            if flow == Flow::Approval && has_approved_device {
                 let stored = state.devices.last_mut().expect("剛加入");
                 stored.approval = Approval::Pending;
                 stored.verification_code = Some(verification_code);
@@ -292,7 +318,7 @@ impl DeviceStore {
     /// 以配對碼換裝置權杖(#205 待核准流程):主機上沒有已核准裝置時直接核准(第一台裝置)，否則權杖先是待核准，
     /// 有 10 分鐘([`APPROVAL_LIFETIME`])等已核准的裝置核准。是否沒有已核准裝置，與新增裝置在同一把檔案鎖內判斷。
     pub fn redeem_pairing_code_for_approval(&self, code: &str, device_name: &str, now: SystemTime) -> Result<IssuedDevice, PairingFailure> {
-        self.redeem(code, device_name, now, true)
+        self.redeem(code, device_name, now, Flow::Approval)
     }
 
     /// 核准或拒絕待核准的裝置。核准要驗證碼相符(定時比對;累計猜錯 [`MAX_FAILED_APPROVAL_CODE_ATTEMPTS`] 次就作廢);拒絕立即讓權杖失效。已有結果、作廢或不認得一律 `Closed`。
@@ -577,7 +603,11 @@ fn add_device(state: &mut StoredState, device_id: String, device_token: String, 
     };
     let device = stored.device();
     state.devices.push(stored);
-    IssuedDevice { device, device_token }
+    IssuedDevice {
+        device,
+        device_token,
+        downgraded_to_read_only: false,
+    }
 }
 
 fn fill_random(buffer: &mut [u8]) -> io::Result<()> {

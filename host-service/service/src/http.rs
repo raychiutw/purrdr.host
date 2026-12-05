@@ -197,13 +197,13 @@ async fn pair(State(context): State<ServiceContext>, body: Bytes) -> Response {
     };
     let device_name = sanitized_device_name(&request.device_name);
     let devices = context.devices.clone();
-    // 認得待核准流程的 app 才帶 device_approval(#205);沒帶(0.56.x 以前的 app)走原本的流程:權杖立刻可用。
+    // 認得待核准流程的 app 才帶 device_approval(#205);沒帶(0.56.x 以前的 app)走原本的流程:權杖立刻可用，但主機上已有核准裝置時只發唯讀權杖(ADR-0026)。
     let with_approval = request.device_approval == Some(true);
     let redeemed = blocking(move || {
         if with_approval {
             devices.redeem_pairing_code_for_approval(&request.pairing_code, &device_name, SystemTime::now())
         } else {
-            devices.redeem_pairing_code(&request.pairing_code, &device_name, SystemTime::now())
+            devices.redeem_pairing_code_legacy_app(&request.pairing_code, &device_name, SystemTime::now())
         }
     })
     .await;
@@ -218,6 +218,7 @@ async fn pair(State(context): State<ServiceContext>, body: Bytes) -> Response {
                 SystemTime::now(),
             );
             let result = match (with_approval, issued.device.approval) {
+                (false, _) if issued.downgraded_to_read_only => "legacy_app_readonly",
                 (false, _) => "legacy_app_approved",
                 (true, Approval::Pending) => "pending",
                 (true, _) => "auto_approved_first_device",
