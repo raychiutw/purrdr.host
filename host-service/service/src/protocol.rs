@@ -291,6 +291,8 @@ pub enum ServerMessage {
     ConversationOpenResult(ConversationOpenResult),
     #[serde(rename = "conversation.update")]
     ConversationUpdate(ConversationUpdate),
+    #[serde(rename = "conversation.live")]
+    ConversationLive(ConversationLive),
     #[serde(rename = "conversation.older.result")]
     ConversationOlderResult(ConversationOlderResult),
     #[serde(rename = "conversation.close.result")]
@@ -550,7 +552,7 @@ pub struct Welcome {
     /// 主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_id: Option<String>,
-    /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。host_identity(0.58.0 起,raychiutw/purrdr.host#204:welcome.host_identity 帶主機身分公鑰,hello 的選填 challenge 換簽章)。paged_tool_output(0.58.0 起,raychiutw/purrdr.host#200:截斷的工具結果帶 truncated 與 source,conversation.tool_output 以 source 分頁讀全文,單頁上限 1 MiB、照樣遮蔽機密)。login_shell(0.58.0 起,raychiutw/purrdr.host#208、ADR-0010:shell.open／attach／detach／input／resize／close／list,主機服務以 PTY 持有主機使用者的登入 Shell，app 只送按鍵 bytes，不能指定要執行的程式)。shell_activity(0.58.0 起,raychiutw/purrdr.host#203:agents.list 的 panes[].shell_activity 帶純終端機 Pane 的工作中／閒置,指令在前景跑完時沿用既有的完成推播)。device_approval(0.58.0 起，raychiutw/purrdr.host#205、ADR-0026:新裝置待核准——帶 device_approval 配對的裝置權杖先是待核准，由已核准且非唯讀的裝置以 device_approvals.subscribe 收請求、device_approval.answer 核准或拒絕;驗證碼只顯示在新裝置上，由核准的人輸入，見 DeviceApprovalAnswer)。push_status_key_hash(0.58.0 起，raychiutw/purrdr.host#214:push.status.result 在這支裝置已有推播配對時多回 key_hash，app 重裝後可據此先撤銷後台的舊配對)。push_preview(0.58.0 起，raychiutw/purrdr.host#215:push.install 的 pairing 與 push.update_muted 可帶 include_preview，開了才讓「完成」「需要你」的推播多帶最後回覆的開頭;push.status.result 回目前設定)。shell_input_modes(0.58.0 起，raychiutw/purrdr.host#209:登入 Shell 的輸入模式(DECCKM、Kitty 鍵盤協定等)變動時送 shell.input_modes，pane.terminal.replay.end 多帶 kitty_keyboard_flags;herdr Pane 拿不到程式設定的模式，不送)。舊版主機沒有這個欄位，等於沒有任何功能。
+    /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。host_identity(0.58.0 起,raychiutw/purrdr.host#204:welcome.host_identity 帶主機身分公鑰,hello 的選填 challenge 換簽章)。paged_tool_output(0.58.0 起,raychiutw/purrdr.host#200:截斷的工具結果帶 truncated 與 source,conversation.tool_output 以 source 分頁讀全文,單頁上限 1 MiB、照樣遮蔽機密)。login_shell(0.58.0 起,raychiutw/purrdr.host#208、ADR-0010:shell.open／attach／detach／input／resize／close／list,主機服務以 PTY 持有主機使用者的登入 Shell，app 只送按鍵 bytes，不能指定要執行的程式)。shell_activity(0.58.0 起,raychiutw/purrdr.host#203:agents.list 的 panes[].shell_activity 帶純終端機 Pane 的工作中／閒置,指令在前景跑完時沿用既有的完成推播)。device_approval(0.58.0 起，raychiutw/purrdr.host#205、ADR-0026:新裝置待核准——帶 device_approval 配對的裝置權杖先是待核准，由已核准且非唯讀的裝置以 device_approvals.subscribe 收請求、device_approval.answer 核准或拒絕;驗證碼只顯示在新裝置上，由核准的人輸入，見 DeviceApprovalAnswer)。push_status_key_hash(0.58.0 起，raychiutw/purrdr.host#214:push.status.result 在這支裝置已有推播配對時多回 key_hash，app 重裝後可據此先撤銷後台的舊配對)。push_preview(0.58.0 起，raychiutw/purrdr.host#215:push.install 的 pairing 與 push.update_muted 可帶 include_preview，開了才讓「完成」「需要你」的推播多帶最後回覆的開頭;push.status.result 回目前設定)。shell_input_modes(0.58.0 起，raychiutw/purrdr.host#209:登入 Shell 的輸入模式(DECCKM、Kitty 鍵盤協定等)變動時送 shell.input_modes，pane.terminal.replay.end 多帶 kitty_keyboard_flags;herdr Pane 拿不到程式設定的模式，不送)。codex_live(0.58.0 起，raychiutw/purrdr.host#206:conversation.open 的 live 與 conversation.live,主機服務接上 Codex TUI 所用的共用 app-server daemon，推送正在生成的回覆與即時層狀態;不支援時回報原因，對話照常從對話紀錄讀)。舊版主機沒有這個欄位，等於沒有任何功能。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub features: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1436,6 +1438,9 @@ pub struct ConversationOpen {
     /// 上次收到的 page.cursor(原樣帶回,不解讀)。游標仍有效時只回游標之後的增量(page.reset 為 false);紀錄被換掉、改名、fork 成另一份(游標綁定路徑與檔案內容)、游標對不上,或游標落後超過快照上限(max_bytes,最大 8 MiB)時重送有上限的快照(page.reset 為 true),不回錯誤。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+    /// 要不要一併接上 Agent 的即時層(0.58.0 起,raychiutw/purrdr.host#206;welcome.features 有 codex_live 才能用,沒帶等於 false)。為 true 時主機服務另以 conversation.live 推送這段對話的即時狀態與正在生成的回覆(見 ConversationLive);目前只有 Codex 有即時層,其他 Agent 回一則 state 為 unavailable、reason 為 unsupported_agent 的 conversation.live。對話紀錄仍是正本,conversation.update 照常推送。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<bool>,
 }
 
 /// 開啟結果。ended 有值時主機服務沒有開始追蹤(此時 page 是讀到的內容)。
@@ -1504,6 +1509,66 @@ pub struct ConversationUpdate {
     pub page: ConversationPage,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<TranscriptStreamEnd>,
+}
+
+/// 對話的即時層(0.58.0 起,raychiutw/purrdr.host#206、purrdr.ios 的 A6 ADR;只推給以 live: true 開啟的對話,welcome.features 有 codex_live)。主機服務連到 Codex TUI 所用的共用 app-server daemon(`$CODEX_HOME/app-server-control/app-server-control.sock`),先以 thread/loaded/list 確認這段對話(rollout 第一行 session_meta 的 id)已由 daemon 載入,才以 thread/resume 加入;絕不自己啟動 codex app-server,也不讓 daemon 載入它沒在跑的 thread。即時層只是對話紀錄之上的一層:正在生成的回覆以 draft 推送,寫完的訊息仍以 conversation.update 從對話紀錄送來。每則只帶一件事:狀態改變(state、reason、codex_version)、一則回覆草稿(draft),或一輪結束(turn_completed)。state 為 unavailable 時 app 丟掉手上這段對話的所有草稿,以對話紀錄為準;主機服務會定期重試,接上後再送 state 為 live。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversationLive {
+    pub stream_id: String,
+    pub state: ConversationLiveState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<ConversationLiveReason>,
+    /// daemon 回報的 Codex 版本(取自 initialize 回應的 userAgent);state 為 live 或 reason 為 codex_too_old 時才帶。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<ConversationLiveDraft>,
+    /// 這一輪(turn id)結束了;app 丟掉這一輪的所有草稿,之後以對話紀錄為準。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_completed: Option<String>,
+}
+
+/// 即時層的狀態:live 已接上 daemon 並訂閱這段對話;unavailable 沒有即時層(原因見 reason),對話照常從對話紀錄讀。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ConversationLiveState {
+    #[serde(rename = "live")]
+    Live,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// 沒有即時層的原因(state 為 unavailable 時才帶)。daemon_not_found:找不到共用 daemon 的 control socket(daemon 沒在跑,或 Codex 太舊還沒有 daemon);codex_too_old:daemon 的版本低於 0.157.0;thread_not_in_daemon:daemon 在跑,但這段對話不在 daemon 裡(Codex TUI 以 --no-daemon 啟動,或已經結束);disconnected:原本接上的即時層斷了(daemon 重啟或結束);unsupported_agent:這個 Agent 沒有即時層;unsupported_platform:這個平台還不支援;failed:其他錯誤(讀不到對話的 thread id、daemon 回錯誤)。app 依原因顯示提示,例如「更新 Codex 可取得即時回覆」;認不得的值當成 failed。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ConversationLiveReason {
+    #[serde(rename = "daemon_not_found")]
+    DaemonNotFound,
+    #[serde(rename = "codex_too_old")]
+    CodexTooOld,
+    #[serde(rename = "thread_not_in_daemon")]
+    ThreadNotInDaemon,
+    #[serde(rename = "disconnected")]
+    Disconnected,
+    #[serde(rename = "unsupported_agent")]
+    UnsupportedAgent,
+    #[serde(rename = "unsupported_platform")]
+    UnsupportedPlatform,
+    #[serde(rename = "failed")]
+    Failed,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// 一則正在生成的 Agent 回覆。text 是到目前為止的全文(已遮蔽機密,同 messages 的 [REDACTED] 規則),app 以 item_id 取代手上的同一則草稿,不是附加。completed 為 true 表示這則回覆寫完了(text 是完整內容),之後對話紀錄會出現同一則訊息;app 在 turn_completed、state 為 unavailable,或對話紀錄送來新訊息時丟掉寫完的草稿。只送主機服務從頭看到的回覆:即時層接上時已經寫到一半的回覆不送,等它寫完後從對話紀錄出現。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversationLiveDraft {
+    pub turn_id: String,
+    pub item_id: String,
+    pub text: String,
+    pub completed: bool,
 }
 
 /// 往前翻一頁(0.56.0 起,raychiutw/purrdr.host#158;welcome.features 有 conversation_channel 才能用)。cursor 是之前回應的 page.older_cursor;對不上(紀錄被換掉)時回 reset 為 true 的最新快照,不回錯誤。

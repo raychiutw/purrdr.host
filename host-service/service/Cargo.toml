@@ -37,6 +37,8 @@ toml = "1.2.1"
 unicode-normalization = "0.1.26"
 # 對話紀錄解析的字數以字素計，與 app(Swift `String.count`)一致(raychiutw/purrdr.host#122)。
 unicode-segmentation = "1.12.0"
+# Codex 即時層(raychiutw/purrdr.host#206):以 WebSocket 連 Codex daemon 的 unix control socket(測試的假 daemon 本來就用它)。
+tokio-tungstenite.workspace = true
 x25519-dalek = { version = "3.0.0", default-features = false, features = ["static_secrets"] }
 # 更新：向 GitHub Release 取版本與下載(rustls、ring)。
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }

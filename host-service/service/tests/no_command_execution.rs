@@ -12,6 +12,8 @@
 //! (`login_shell.rs`),要執行什麼只由主機端決定;app 只能送按鍵 bytes，協定沒有任何程式、參數、環境、工作目錄欄位(見下面的守門測試)。
 //! 結束登入 Shell 時找出它的後代程序,執行固定參數的 `ps -axo pid=,ppid=,tty=,lstart=`(`process_tree.rs`,見下面的守門測試)。
 //! 常駐的 Pane terminal model(raychiutw/purrdr.host#202、ADR-0025)每個 pane 執行唯讀的 `herdr terminal session observe`(`resident_models.rs`,見下面的守門測試)。
+//! Codex 即時層(raychiutw/purrdr.host#206)不執行子行程(不在 PROCESS_ALLOWED,絕不自己開 `codex app-server`),
+//! 唯一的新連線是 Codex 自己開的共用 daemon control socket,只送握手、查已載入的 thread 與加入(見下面的守門測試)。
 //! 主機橋接(raychiutw/purrdr.host#119)不執行子行程，只把 stdio 接到 127.0.0.1 的主機服務。
 
 use std::path::{Path, PathBuf};
@@ -288,5 +290,40 @@ fn login_shell_messages_carry_no_program_arguments_environment_or_directory() {
         fields.sort();
         assert_eq!(fields, allowed, "{message} 只能有這些欄位");
         assert_eq!(definition["x-write"] == true, write, "{message} 的 x-write");
+    }
+}
+
+/// Codex 即時層(#206)只連 `$CODEX_HOME` 下 daemon 自己開的 control socket,不開 TCP、不啟動程式;
+/// 送給 daemon 的 JSON-RPC 只經 `request`／`notify`,method 只能是握手、查已載入的 thread 與加入(不送 turn、不回核准)。
+#[test]
+fn codex_live_only_joins_the_shared_daemon_read_only() {
+    let source = std::fs::read_to_string(source_directory().join("codex_live.rs")).unwrap();
+
+    assert_eq!(source.matches("::connect(").count(), 1, "只能有一個連線");
+    assert!(source.contains("tokio::net::UnixStream::connect(socket)"));
+    assert!(source.contains(r#"const CONTROL_SOCKET: [&str; 2] = ["app-server-control", "app-server-control.sock"];"#));
+    for pattern in ["TcpStream", "UdpSocket", "ureq", "connect_async", "app-server\""] {
+        assert!(!source.contains(pattern), "即時層不能有 {pattern}");
+    }
+    assert_eq!(
+        purrdr_host_service::codex_live::CLIENT_METHODS,
+        ["initialize", "initialized", "thread/loaded/list", "thread/resume"]
+    );
+    // 組 JSON-RPC 訊息的地方只有 request 與 notify 兩處,method 都來自參數。
+    assert_eq!(source.matches(r#""method": method"#).count(), 2);
+    assert_eq!(source.matches(r#""method":"#).count(), 2, "不能另外組帶 method 的訊息");
+    assert_eq!(source.matches(r#""result":"#).count(), 0, "不回 daemon 的請求(核准、提問)");
+    let calls: Vec<&str> = [".request(", ".notify("]
+        .iter()
+        .flat_map(|call| source.split(call).skip(1))
+        .map(|rest| rest.split([',', ')']).next().unwrap().trim())
+        .filter(|argument| !argument.starts_with("&mut self") && !argument.starts_with("&self"))
+        .collect();
+    assert!(!calls.is_empty());
+    for argument in calls {
+        assert!(
+            ["INITIALIZE", "INITIALIZED", "LOADED_THREADS", "RESUME"].contains(&argument),
+            "送給 daemon 的 method 只能是常數清單裡的:{argument}"
+        );
     }
 }
