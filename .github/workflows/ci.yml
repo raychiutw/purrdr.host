@@ -55,6 +55,11 @@ jobs:
         working-directory: .
         run: scripts/tests/host-service-release-test.sh
 
+      - name: beta 版號與清理測試
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: scripts/tests/host-service-beta-test.sh
+
       - name: 格式與 clippy
         if: runner.os == 'Linux'
         run: |
