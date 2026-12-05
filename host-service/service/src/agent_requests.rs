@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{broadcast, oneshot, watch};
 
 use crate::protocol::{AgentRequest, AgentRequestKind, AgentRequestOutcome, PermissionContent, QuestionContent};
 use crate::question_request::AskedQuestion;
@@ -54,6 +54,16 @@ pub(crate) enum Content {
     Question { questions: Vec<AskedQuestion>, input: Value },
     /// Antigravity 的提問(`ask_question`):沒有 hook，主機依題目送鍵;`call_step` 是對話紀錄裡提問那個 step 的序號。
     TerminalQuestion { questions: Vec<AskedQuestion>, call_step: i64 },
+    /// Codex 共用 daemon 的核准請求(raychiutw/purrdr.host#211):只有允許一次與拒絕。
+    /// `delivered`:拒絕理由是否送進 Codex(daemon 回應後才有值)。
+    CodexApproval { delivered: watch::Receiver<Option<bool>> },
+    /// Codex 的 `requestUserInput`:`ids` 與 `allow_other`(可否自訂文字)依題目順序;`call_id` 用來在 rollout 找結果。
+    CodexQuestion {
+        questions: Vec<AskedQuestion>,
+        ids: Vec<String>,
+        allow_other: Vec<bool>,
+        call_id: String,
+    },
 }
 
 /// 回答被接受後，要到哪裡確認結果(提問以對話紀錄為準)。
@@ -372,6 +382,10 @@ pub(crate) struct Waiting {
 }
 
 impl Waiting {
+    pub fn agent_request_id(&self) -> &str {
+        &self.agent_request_id
+    }
+
     /// 等到結果或 `limit`;逾時不放行，以 `timed_out` 結束。
     pub async fn wait(mut self, limit: Duration) -> Resolution {
         match tokio::time::timeout(limit, &mut self.resolution).await {

@@ -900,7 +900,31 @@ pub async fn start_codex_live_service(herdr_socket: HerdrSocket, transcripts: Tr
         ),
         LoginShellOptions::default(),
         ApprovalPush::default(),
-        CodexLiveOptions { retry },
+        CodexLiveOptions { retry, requests: false },
+    )
+    .await
+}
+
+/// Codex 核准與提問的測試(#211):常駐的 daemon 連線開著，重試間隔與回答確認上限縮短。
+pub async fn start_codex_requests_service(
+    herdr_socket: HerdrSocket,
+    transcripts: TranscriptEnvironment,
+    retry: Duration,
+    confirmation_wait: Duration,
+) -> TestHostService {
+    start_service_with_codex_live(
+        herdr_socket,
+        HerdrCli::search(None),
+        Heartbeat::default(),
+        transcripts,
+        (None, None),
+        None,
+        None,
+        UsageClis::none(),
+        (purrdr_host_service::agent_requests::DEFAULT_WAIT, confirmation_wait),
+        LoginShellOptions::default(),
+        ApprovalPush::default(),
+        CodexLiveOptions { retry, requests: true },
     )
     .await
 }

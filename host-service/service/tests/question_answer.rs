@@ -302,6 +302,7 @@ async fn welcome_declares_the_question_feature_beside_agent_requests() {
             "push_preview",
             "shell_input_modes",
             "codex_live",
+            "codex_approval",
             "host_identity"
         ])
     );

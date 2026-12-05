@@ -7,14 +7,15 @@
 //! - **不讓 daemon 載入它沒在跑的 thread**:`thread/resume` 對沒載入的 thread 會從 rollout 載入並成為另一個寫入者
 //!   (TUI 以 `--no-daemon` 跑時就是兩個寫入者)。所以先以 `thread/loaded/list` 確認 thread 已在 daemon 裡,不在就回報
 //!   `thread_not_in_daemon`。
-//! - **只讀**:送給 daemon 的只有 [`CLIENT_METHODS`] 這四種;daemon 廣播的核准與提問請求這裡不回(由 TUI 或之後的
-//!   Agent 請求處理,raychiutw/purrdr.host#211)。
+//! - **草稿只讀**:這個模組送給 daemon 的只有握手、查已載入的 thread 與加入,不回核准與提問;那些由
+//!   `codex_requests`(raychiutw/purrdr.host#211)另開一條連線處理,它多送的只有手機的回覆與拒絕理由(`turn/steer`)。
+//!   兩者合起來就是 [`CLIENT_METHODS`]。
 //! - 草稿文字先遮蔽機密(同對話訊息的 `[REDACTED]` 規則)才送出;每則草稿帶到目前為止的全文,所以機密被 delta 切開也不會漏出片段。
 
 // daemon 的傳輸是 unix socket;其他平台只回報 `unsupported_platform`,轉送草稿的部分只有測試用得到。
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -39,19 +40,26 @@ const INITIALIZE: &str = "initialize";
 const INITIALIZED: &str = "initialized";
 const LOADED_THREADS: &str = "thread/loaded/list";
 const RESUME: &str = "thread/resume";
-/// 送給 daemon 的所有 method(守門測試核對):只有握手、查已載入的 thread 與加入。
-pub const CLIENT_METHODS: [&str; 4] = [INITIALIZE, INITIALIZED, LOADED_THREADS, RESUME];
+/// 把手機的拒絕理由送進正在等核准的那一輪(只有 `codex_requests` 用)。
+pub(crate) const STEER: &str = "turn/steer";
+/// 送給 daemon 的所有 method(守門測試核對):握手、查已載入的 thread、加入,以及拒絕理由。
+pub const CLIENT_METHODS: [&str; 5] = [INITIALIZE, INITIALIZED, LOADED_THREADS, RESUME, STEER];
 
 /// 即時層的設定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CodexLiveOptions {
     /// 接不上或斷線後多久重試。
     pub retry: Duration,
+    /// 要不要常駐接上 daemon,把核准與提問轉成 Agent 請求(`codex_requests`,#211);只有只看草稿的測試會關掉。
+    pub requests: bool,
 }
 
 impl Default for CodexLiveOptions {
     fn default() -> Self {
-        CodexLiveOptions { retry: Duration::from_secs(5) }
+        CodexLiveOptions {
+            retry: Duration::from_secs(5),
+            requests: true,
+        }
     }
 }
 
@@ -92,7 +100,7 @@ pub(crate) async fn run(codex_home: PathBuf, rollout: PathBuf, stream_id: String
 }
 
 /// 一次接上的結果:沒有即時層的原因。
-struct Ended {
+pub(crate) struct Ended {
     reason: ConversationLiveReason,
     version: Option<String>,
 }
@@ -110,52 +118,69 @@ async fn attach(_socket: &Path, _thread_id: &str, _reporter: &mut Reporter) -> E
 
 #[cfg(unix)]
 async fn attach(socket: &Path, thread_id: &str, reporter: &mut Reporter) -> Ended {
+    match join(socket, thread_id).await {
+        Ok((mut daemon, version)) => {
+            reporter.status(ConversationLiveState::Live, None, version);
+            daemon.forward(thread_id, reporter).await;
+            Ended::because(ConversationLiveReason::Disconnected)
+        }
+        Err(ended) => ended,
+    }
+}
+
+/// 連上 daemon 並加入已由它載入的 thread;回傳連線與 daemon 的 Codex 版本。
+#[cfg(unix)]
+pub(crate) async fn join(socket: &Path, thread_id: &str) -> Result<(Daemon, Option<String>), Ended> {
     use ConversationLiveReason::{CodexTooOld, DaemonNotFound, Disconnected, Failed, ThreadNotInDaemon};
 
     let Ok(Ok(stream)) = tokio::time::timeout(REQUEST_TIMEOUT, tokio::net::UnixStream::connect(socket)).await else {
-        return Ended::because(DaemonNotFound);
+        return Err(Ended::because(DaemonNotFound));
     };
     let Ok(Ok((socket, _))) = tokio::time::timeout(REQUEST_TIMEOUT, tokio_tungstenite::client_async("ws://localhost/", stream)).await else {
-        return Ended::because(Failed);
+        return Err(Ended::because(Failed));
     };
-    let mut daemon = Daemon { socket, next_id: 1 };
+    let mut daemon = Daemon {
+        socket,
+        next_id: 1,
+        backlog: VecDeque::new(),
+    };
     let hello = json!({
         "clientInfo": {"name": "purrdr-host-service", "title": "Purrdr host service", "version": env!("CARGO_PKG_VERSION")},
         "capabilities": {"experimentalApi": true},
     });
     let Ok(initialized) = daemon.request(INITIALIZE, hello).await else {
-        return Ended::because(Failed);
+        return Err(Ended::because(Failed));
     };
     let version = initialized.get("userAgent").and_then(Value::as_str).and_then(version_of);
     if let Some((text, number)) = &version
         && *number < MINIMUM_VERSION
     {
-        return Ended {
+        return Err(Ended {
             reason: CodexTooOld,
             version: Some(text.clone()),
-        };
+        });
     }
     if daemon.notify(INITIALIZED).await.is_err() {
-        return Ended::because(Disconnected);
+        return Err(Ended::because(Disconnected));
     }
     match daemon.has_loaded(thread_id).await {
         Ok(true) => {}
-        Ok(false) => return Ended::because(ThreadNotInDaemon),
-        Err(()) => return Ended::because(Failed),
+        Ok(false) => return Err(Ended::because(ThreadNotInDaemon)),
+        Err(()) => return Err(Ended::because(Failed)),
     }
     // excludeTurns:只要加入,不要整段歷史(歷史從對話紀錄讀)。
     if daemon.request(RESUME, json!({"threadId": thread_id, "excludeTurns": true})).await.is_err() {
-        return Ended::because(Failed);
+        return Err(Ended::because(Failed));
     }
-    reporter.status(ConversationLiveState::Live, None, version.map(|(text, _)| text));
-    daemon.forward(thread_id, reporter).await;
-    Ended::because(Disconnected)
+    Ok((daemon, version.map(|(text, _)| text)))
 }
 
 #[cfg(unix)]
-struct Daemon {
+pub(crate) struct Daemon {
     socket: tokio_tungstenite::WebSocketStream<tokio::net::UnixStream>,
     next_id: u64,
+    /// 等回應時先收到的通知與 server 請求(例如加入時就在等的核准),之後由 `next` 先交出。
+    backlog: VecDeque<Value>,
 }
 
 #[cfg(unix)]
@@ -166,26 +191,47 @@ impl Daemon {
         self.socket.send(text).await.map_err(|_| ())
     }
 
+    /// 回覆 daemon 發起的請求(`id` 原樣帶回)。
+    pub(crate) async fn respond(&mut self, id: &Value, result: Value) -> Result<(), ()> {
+        self.send(json!({"jsonrpc": "2.0", "id": id, "result": result})).await
+    }
+
+    /// 送出請求不等回應;回傳請求 id,回應由 `next` 交出。
+    pub(crate) async fn start(&mut self, method: &str, params: Value) -> Result<u64, ()> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).await?;
+        Ok(id)
+    }
+
     async fn notify(&mut self, method: &str) -> Result<(), ()> {
         self.send(json!({"jsonrpc": "2.0", "method": method})).await
     }
 
-    /// 送出請求並等同 id 的回應;途中的通知略過。daemon 回錯誤、斷線或逾時都是 `Err`。
+    /// 送出請求並等同 id 的回應;途中的通知與 server 請求留在 `backlog`。daemon 回錯誤、斷線或逾時都是 `Err`。
     async fn request(&mut self, method: &str, params: Value) -> Result<Value, ()> {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).await?;
+        let id = self.start(method, params).await?;
         let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
         loop {
-            let message = tokio::time::timeout_at(deadline, self.next()).await.map_err(|_| ())?.ok_or(())?;
+            let message = tokio::time::timeout_at(deadline, self.read()).await.map_err(|_| ())?.ok_or(())?;
             if message.get("method").is_none() && message.get("id") == Some(&json!(id)) {
                 return message.get("result").cloned().ok_or(());
+            }
+            if message.get("method").is_some() {
+                self.backlog.push_back(message);
             }
         }
     }
 
-    /// 下一則 JSON 訊息;連線結束時 `None`。
-    async fn next(&mut self) -> Option<Value> {
+    /// 下一則 JSON 訊息(先交出等回應時收到的);連線結束時 `None`。可安全地在 `select!` 裡被取消。
+    pub(crate) async fn next(&mut self) -> Option<Value> {
+        match self.backlog.pop_front() {
+            Some(message) => Some(message),
+            None => self.read().await,
+        }
+    }
+
+    async fn read(&mut self) -> Option<Value> {
         use futures_util::StreamExt;
         loop {
             match self.socket.next().await? {

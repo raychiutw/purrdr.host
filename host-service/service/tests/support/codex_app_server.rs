@@ -99,6 +99,29 @@ impl FakeCodexAppServer {
         Self::start_with(socket_path, fixture, supplements, true, rewrite)
     }
 
+    /// 同 `start_at`,但把錄製裡的幾步改成由另一條連線扮演(`(行號, 連線名)`,行號從 1 起),並以手工寫的回應回答
+    /// 錄不到的請求(`(method, 回應)`)。只用在「錄到的是另一端回答,測試要主機服務回答」的情境,測試要寫明改了什麼。
+    pub fn start_reassigned(
+        socket_path: &Path,
+        fixture: &str,
+        supplements: &[Supplement],
+        reassigned: &[(usize, &str)],
+        handwritten: &[(&str, Value)],
+    ) -> Self {
+        let mut steps = read_steps(fixture);
+        for (line, client) in reassigned {
+            steps[line - 1].client = (*client).to_string();
+        }
+        let mut answers: HashMap<String, Value> = supplements
+            .iter()
+            .map(|supplement| (supplement.method.to_string(), recorded_answer(supplement)))
+            .collect();
+        for (method, answer) in handwritten {
+            answers.insert((*method).to_string(), answer.clone());
+        }
+        Self::serve(socket_path, steps, answers, true)
+    }
+
     fn start_with(socket_path: &Path, fixture: &str, supplements: &[Supplement], paced: bool, rewrite: fn(&mut Value)) -> Self {
         let mut steps = read_steps(fixture);
         for step in steps.iter_mut().filter(|step| step.server_to_client) {
@@ -108,7 +131,10 @@ impl FakeCodexAppServer {
             .iter()
             .map(|supplement| (supplement.method.to_string(), recorded_answer(supplement)))
             .collect();
+        Self::serve(socket_path, steps, answers, paced)
+    }
 
+    fn serve(socket_path: &Path, steps: Vec<Step>, answers: HashMap<String, Value>, paced: bool) -> Self {
         std::fs::create_dir_all(socket_path.parent().unwrap()).unwrap();
         let _ = std::fs::remove_file(socket_path);
         let listener = UnixListener::bind(socket_path).unwrap();

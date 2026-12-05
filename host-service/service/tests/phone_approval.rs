@@ -245,6 +245,7 @@ async fn welcome_declares_the_agent_requests_feature() {
             "push_preview",
             "shell_input_modes",
             "codex_live",
+            "codex_approval",
             "host_identity"
         ])
     );
