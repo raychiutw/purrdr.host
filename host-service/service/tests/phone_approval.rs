@@ -238,7 +238,8 @@ async fn welcome_declares_the_agent_requests_feature() {
             "update_channel",
             "deny_reason",
             "terminal_replay",
-            "login_shell"
+            "login_shell",
+            "host_identity"
         ])
     );
 }
