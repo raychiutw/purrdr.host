@@ -36,4 +36,8 @@
 
 - `agy acp`(Antigravity 1.5.21)本身**沒有** `--conversation` 旗標;`--conversation`／`-r`／`--resume` 是 `agy` 互動模式的旗標(「以 ID 續接先前的對話」)。
 - `agy acp` 的 `initialize` 回應宣告 `loadSession: true`,`sessionCapabilities` 含 `resume`、`load`、`list`、`close`,所以以 ACP 的 `session/load`／`session/resume` 帶 session id 接手既有對話,是協定上提供的路徑。
-- 沒驗證:ACP 的 session id 是否等於 `agy conversations` 的對話 ID、接手後歷史是否重播。這需要有真實 agy 對話與登入,本次錄製不碰使用者的 agy 資料,留給實作 agy 即時層時用真機確認。
+- **已實測(2026-12-05,使用者同意讀取 agy 資料,Antigravity 1.5.21):**
+  - ACP 的 `session/list` 回傳的 `sessionId` 與 `agy conversations list` 的對話 ID **相同**(例如 `2127a24b-d4b0-41bf-9423-613618b72895`、`e06bfc7d-d084-46fa-b35d-fa955eb81586` 兩邊都出現)。
+  - 對既有對話送 `session/load`(帶該對話的 `sessionId` 與它原本的 `cwd`)會**重播完整歷史**:以 `session/update` 通知依序送出 `user_message_chunk`、`tool_call`(含 `args` 與 `status`)、`agent_message_chunk`。載入後該對話的修改時間沒有變(唯讀)。
+  - 注意:`session/list` 的 `cwd` 對沒有紀錄 cwd 的對話,會回報成目前的工作目錄(曾見到一筆標題為既有對話、`cwd` 是呼叫當下的資料夾);`session/load` 要帶對話原本的 `cwd` 才符合。
+- 結論:`agy acp` 能以 ACP 的 `session/load` 接手 `agy` 的既有對話並讀到歷史;即時續接(`session/resume` 後送 `session/prompt`)沒有實測,因為那會產生新的模型呼叫與對話變動。
