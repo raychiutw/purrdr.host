@@ -382,6 +382,8 @@ pub(crate) struct Waiting {
 }
 
 impl Waiting {
+    /// 只有 Codex daemon 路徑(Unix)用到。
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub fn agent_request_id(&self) -> &str {
         &self.agent_request_id
     }
