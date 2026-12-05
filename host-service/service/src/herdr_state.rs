@@ -3,7 +3,7 @@
 //! 推播、Send When Done 佇列、取檔規則與連線請求共讀這裡。同時要 snapshot 的請求共用一次讀取;讀完不快取，
 //! 因為 herdr 不為每種變化(工作目錄、session)發事件。
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -78,6 +78,8 @@ impl HerdrState {
 
     async fn run_tracking(self, options: TrackOptions, events: mpsc::UnboundedSender<StateEvent>) {
         let mut statuses: HashMap<String, String> = HashMap::new();
+        // 上次回報的各 pane 格數。
+        let mut sizes = PaneSizes::new();
         let mut delay = options.reconnect_initial;
         // 上一輪是因 pane 增減而重新訂閱。
         let mut resubscribing = false;
@@ -91,7 +93,12 @@ impl HerdrState {
                     panes_changed = snapshot_panes(&snapshot) != subscribed_panes;
                     let current = snapshot_statuses(&snapshot);
                     let previous = std::mem::replace(&mut statuses, current.clone());
-                    Reconciliation { previous, current }
+                    sizes = pane_sizes(&snapshot);
+                    Reconciliation {
+                        previous,
+                        current,
+                        panes: sizes.clone(),
+                    }
                 });
                 if events
                     .send(StateEvent::Subscribed {
@@ -121,10 +128,16 @@ impl HerdrState {
                         }
                         _ = checks.tick() => {
                             // herdr 不一定為每個新 pane 發事件(例如新 workspace 的第一個 pane):定時比對一次。
-                            if let Ok(snapshot) = self.snapshot().await
-                                && snapshot_panes(&snapshot) != subscribed_panes
-                            {
-                                panes_changed = true;
+                            if let Ok(snapshot) = self.snapshot().await {
+                                if snapshot_panes(&snapshot) != subscribed_panes {
+                                    panes_changed = true;
+                                } else if pane_sizes(&snapshot) != sizes {
+                                    // pane 沒增減、只改了格數(調整版面):常駐觀察者要以新格數重開(raychiutw/purrdr.host#202)。
+                                    sizes = pane_sizes(&snapshot);
+                                    if events.send(StateEvent::PanesResized { panes: sizes.clone() }).is_err() {
+                                        return;
+                                    }
+                                }
                             }
                         }
                     }
@@ -184,15 +197,22 @@ pub(crate) enum StateEvent {
         /// 事件帶的 herdr agent 名稱(如 `claude`);沒帶時 None。
         agent: Option<String>,
     },
+    /// pane 沒增減，格數變了(定時比對 snapshot 時發現)。
+    PanesResized { panes: PaneSizes },
     /// herdr 結束訂閱或訂閱不上，退避後重連。
     Lost,
 }
+
+/// 各 pane 的格數(pane id → (欄, 列)),取自 snapshot 的版面。
+pub(crate) type PaneSizes = BTreeMap<String, (usize, usize)>;
 
 /// 對帳前後各 pane 的 Agent 狀態(pane id → `agent_status`)。
 #[derive(Debug)]
 pub(crate) struct Reconciliation {
     pub previous: HashMap<String, String>,
     pub current: HashMap<String, String>,
+    /// snapshot 裡所有 pane 與格數(常駐觀察者依此補起或收掉，raychiutw/purrdr.host#202)。
+    pub panes: PaneSizes,
 }
 
 /// 定時檢查用的 interval:落後時不連發，每次檢查之間一定會讓出執行緒給其他 task。
@@ -243,6 +263,43 @@ fn snapshot_panes(snapshot: &Value) -> BTreeSet<String> {
         .collect()
 }
 
+/// pane 沒出現在版面時的格數(herdr 的預設終端機寬度;列數取 `scroll.viewport_rows`)。
+const FALLBACK_COLUMNS: usize = 80;
+const FALLBACK_ROWS: usize = 24;
+
+/// snapshot 裡每個 pane 的格數:取 `layouts[].panes[].rect`(herdr 0.9.5 的實際 pane 大小);
+/// 版面沒有這個 pane 時欄數用 80、列數用 `scroll.viewport_rows`。
+pub(crate) fn pane_sizes(snapshot: &Value) -> PaneSizes {
+    let snapshot = &snapshot["snapshot"];
+    let rects: HashMap<&str, (usize, usize)> = snapshot["layouts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|layout| layout["panes"].as_array().into_iter().flatten())
+        .filter_map(|pane| {
+            let rect = &pane["rect"];
+            Some((pane["pane_id"].as_str()?, (as_size(&rect["width"])?, as_size(&rect["height"])?)))
+        })
+        .collect();
+    snapshot["panes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|pane| {
+            let pane_id = pane["pane_id"].as_str()?;
+            let size = rects
+                .get(pane_id)
+                .copied()
+                .unwrap_or_else(|| (FALLBACK_COLUMNS, as_size(&pane["scroll"]["viewport_rows"]).unwrap_or(FALLBACK_ROWS)));
+            Some((pane_id.to_owned(), size))
+        })
+        .collect()
+}
+
+fn as_size(value: &Value) -> Option<usize> {
+    value.as_u64().and_then(|value| usize::try_from(value).ok()).filter(|&value| value > 0)
+}
+
 fn status_change(event: &Value) -> Option<(String, String, Option<String>)> {
     if event["event"] != "pane.agent_status_changed" {
         return None;
@@ -253,4 +310,26 @@ fn status_change(event: &Value) -> Option<(String, String, Option<String>)> {
         data["agent_status"].as_str()?.to_owned(),
         data["agent"].as_str().map(str::to_owned),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pane_sizes_come_from_the_layout_rect_with_a_fallback() {
+        // herdr 0.9.5 實測的 snapshot 形狀:版面的 rect 是 pane 的實際格數。
+        let snapshot = json!({"snapshot": {
+            "layouts": [{"tab_id": "w1:t1", "panes": [{"pane_id": "w1:p1", "rect": {"x": 0, "y": 0, "width": 120, "height": 40}}]}],
+            "panes": [
+                {"pane_id": "w1:p1", "scroll": {"viewport_rows": 40}},
+                {"pane_id": "w1:p2", "scroll": {"viewport_rows": 32}},
+                {"pane_id": "w1:p3"},
+            ],
+        }});
+        assert_eq!(
+            pane_sizes(&snapshot),
+            PaneSizes::from([("w1:p1".to_owned(), (120, 40)), ("w1:p2".to_owned(), (80, 32)), ("w1:p3".to_owned(), (80, 24))])
+        );
+    }
 }

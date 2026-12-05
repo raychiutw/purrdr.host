@@ -82,6 +82,7 @@ mod question_confirmation;
 mod question_request;
 pub mod rate_limit;
 mod request_stream;
+mod resident_models;
 mod retired_journal;
 mod shell_activity;
 mod terminal_model;
@@ -329,6 +330,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     });
     let plan_usage = plan_usage::PlanUsage::new(config.claude_cli, config.codex_cli.clone(), config.transcripts.home.clone());
     let agent_requests = agent_requests::AgentRequests::default();
+    let terminal_models = terminal_model::TerminalModels::default();
     let observer = config.observer.map(|options| {
         let observer = agent_observer::AgentObserver::load(&config.state_directory);
         let antigravity_questions = antigravity_flow::AntigravityQuestions::new(agent_state.clone(), agent_requests.clone(), config.transcripts.clone());
@@ -341,6 +343,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
             plan_usage.clone(),
             antigravity_questions,
             config.transcripts.clone(),
+            resident_models::ResidentModels::new(config.herdr_cli.clone(), terminal_models.clone()),
         );
         (observer, task)
     });
@@ -403,7 +406,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         transcripts: config.transcripts,
         service_management: config.service_management,
         pane_locks: pane_lock::PaneLocks::default(),
-        terminal_models: terminal_model::TerminalModels::default(),
+        terminal_models,
         login_shells,
         accepted_requests: accepted_requests::AcceptedRequests::load(&config.state_directory),
         host_id,

@@ -1,7 +1,8 @@
 //! Pane 終端機的 headless terminal model(raychiutw/purrdr.host#202)。
 //!
-//! 主機服務替每個開過終端機串流的 Pane 用 `alacritty_terminal` 維護一份畫面，吃 herdr `terminal.frame` 的 ANSI bytes，
-//! 保留捲出畫面的最近 [`HISTORY_LINES`] 行(只存記憶體，不落地)。app 重連時以 `pane.terminal.replay` 取回:
+//! 主機服務替每個 Pane 用 `alacritty_terminal` 維護一份畫面(沒有人開終端機串流時由常駐觀察者餵入，見 `resident_models`),
+//! 吃 herdr `terminal.frame` 的 ANSI bytes，保留捲出畫面的最近 [`HISTORY_LINES`] 行(寬的 Pane 依 [`history_limit`] 縮小;
+//! 只存記憶體，不落地)。app 重連時以 `pane.terminal.replay` 取回:
 //! [`TerminalModels::replay`] 把歷史、畫面、游標與輸入模式重組成一段 ANSI bytes，呼叫端再依 [`CHUNK_BYTES`] 分塊送出。
 //!
 //! herdr 的畫面更新是「整個 viewport 以游標定位重畫」的 cell 差異，不含換行，也不帶程式開的滑鼠與輸入模式
@@ -10,7 +11,7 @@
 //! 兩個畫面更新之間捲過一整個畫面以上時，中間的行 herdr 根本沒送，歷史會有缺口(無法補回)。
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use alacritty_terminal::event::VoidListener;
@@ -22,12 +23,14 @@ use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor};
 
 use crate::pane_terminal::{MAX_COLUMNS, MAX_ROWS};
 
-/// 保留捲出畫面的行數上限，超過時丟棄最舊的。
+/// 保留捲出畫面的行數上限，超過時丟棄最舊的(寬的 Pane 另受 [`MODEL_BYTES`] 限制，見 [`history_limit`])。
 pub const HISTORY_LINES: usize = 10_000;
 /// 重播每個分塊的 bytes 上限。
 pub const CHUNK_BYTES: usize = 64 * 1024;
-/// 同時保留的 model 數量上限(各 Pane 最壞約 10,000 行 × 欄數個 cell);超過時丟棄最久沒收到畫面的。
-const MAX_MODELS: usize = 16;
+/// 同時保留的 model 數量上限;滿了拒絕新增，不淘汰既有的。
+pub const MAX_MODELS: usize = 16;
+/// 每個 model 歷史的記憶體預算(行數 × 欄數 × cell 大小):16 份最多約 320 MiB。
+const MODEL_BYTES: usize = 20 * 1024 * 1024;
 
 /// 一次重播:ANSI bytes 與結構化摘要。
 pub struct Replay {
@@ -83,12 +86,8 @@ pub struct TerminalModel {
 
 impl TerminalModel {
     pub fn new(columns: usize, lines: usize) -> TerminalModel {
-        let config = Config {
-            scrolling_history: HISTORY_LINES,
-            ..Config::default()
-        };
         TerminalModel {
-            term: Term::new(config, &Size { columns, lines }, VoidListener),
+            term: Term::new(history_config(columns), &Size { columns, lines }, VoidListener),
             parser: Processor::default(),
             columns,
             lines,
@@ -102,9 +101,7 @@ impl TerminalModel {
         }
         let resized = width != self.columns || height != self.lines;
         if resized {
-            self.term.resize(Size { columns: width, lines: height });
-            self.columns = width;
-            self.lines = height;
+            self.set_size(width, height);
         }
         // alternate screen 沒有歷史;改尺寸時 herdr 會重畫，前後不能比。
         let before = (!resized && !self.term.mode().contains(TermMode::ALT_SCREEN)).then(|| self.screen_rows());
@@ -143,10 +140,16 @@ impl TerminalModel {
         let columns = columns.clamp(MIN_COLUMNS, MAX_COLUMNS as usize);
         let lines = lines.clamp(1, MAX_ROWS as usize);
         if (columns, lines) != (self.columns, self.lines) {
-            self.term.resize(Size { columns, lines });
-            self.columns = columns;
-            self.lines = lines;
+            self.set_size(columns, lines);
         }
+    }
+
+    /// 改格數，歷史上限跟著欄數調整(變寬時丟掉超出預算的最舊行)。
+    fn set_size(&mut self, columns: usize, lines: usize) {
+        self.term.resize(Size { columns, lines });
+        self.term.set_options(history_config(columns));
+        self.columns = columns;
+        self.lines = lines;
     }
 
     fn screen_rows(&self) -> Vec<Row<Cell>> {
@@ -230,6 +233,13 @@ impl TerminalModel {
             focus_reporting: mode.contains(TermMode::FOCUS_IN_OUT),
             alternate_scroll: mode.contains(TermMode::ALTERNATE_SCROLL),
         }
+    }
+}
+
+fn history_config(columns: usize) -> Config {
+    Config {
+        scrolling_history: history_limit(columns),
+        ..Config::default()
     }
 }
 
@@ -423,9 +433,11 @@ fn write_modes(bytes: &mut Vec<u8>, mode: TermMode) {
     }
 }
 
-/// 全主機共用的 model 登錄處，以開終端機時的 target 為 key。
+/// 全主機共用的 model 登錄處，以 Pane id(或開終端機時的 terminal id)為 key。
 ///
-/// model 在第一則畫面更新到達時建立，跟著 Pane 活著(app 斷線也保留);herdr 回報終端機結束時釋放。
+/// model 有兩個來源(ADR-0025):常駐觀察者(`resident_models`,每個 Pane 一條唯讀 `observe`)在 Pane 出現時以
+/// [`ensure`](Self::ensure) 建立、以 [`feed_resident`](Self::feed_resident) 餵畫面;app 開的終端機串流以
+/// [`feed`](Self::feed) 餵畫面。同時最多 [`MAX_MODELS`] 份，滿了**拒絕新增、不淘汰**(淘汰會讓常駐 model 來回重建)。
 #[derive(Clone, Default)]
 pub struct TerminalModels {
     inner: Arc<Mutex<Models>>,
@@ -433,52 +445,276 @@ pub struct TerminalModels {
 
 #[derive(Default)]
 struct Models {
-    entries: HashMap<String, Entry>,
-    /// 單調遞增，標記哪個 model 最近收過畫面。
-    clock: u64,
+    entries: HashMap<String, TerminalModel>,
+    /// 各 target 開著的終端機串流數。
+    streams: HashMap<String, usize>,
+    /// 串流剛結束的 target:model 是串流的畫面，常駐觀察者的差異更新對不上，要等它的完整重繪。
+    resync: HashSet<String>,
 }
 
-struct Entry {
-    model: TerminalModel,
-    touched: u64,
+/// 常駐觀察者的一則畫面餵進 model 的結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResidentFeed {
+    /// 已套用。
+    Applied,
+    /// 有終端機串流開著，以串流的畫面為準，這則丟棄。
+    Streaming,
+    /// 串流剛結束或格數與 model 不同的差異更新:model 不是這條觀察者上一則畫面的狀態，要等完整重繪才能套用
+    /// (herdr 只在觀察者開始時送完整重繪，所以呼叫端要重開觀察者)。
+    NeedsFullFrame,
+    /// 沒有這個 target 的 model(已釋放或沒建起來)。
+    Missing,
+}
+
+/// 開著的終端機串流;drop 時結束，常駐觀察者的畫面恢復餵入。
+pub struct StreamGuard {
+    inner: Arc<Mutex<Models>>,
+    target: String,
+}
+
+impl Drop for StreamGuard {
+    fn drop(&mut self) {
+        let mut models = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = models.streams.get_mut(&self.target) {
+            *count -= 1;
+            if *count == 0 {
+                models.streams.remove(&self.target);
+                models.resync.insert(self.target.clone());
+            }
+        }
+    }
 }
 
 impl TerminalModels {
-    /// `target` 收到一則畫面更新;沒有 model 時以這則的格數建立。
-    pub fn feed(&self, target: &str, width: usize, height: usize, full: bool, bytes: &[u8]) {
+    /// 串流 `target` 收到一則畫面更新;沒有 model 時以這則的格數建立。已滿 [`MAX_MODELS`] 份時不建立、回 false。
+    pub fn feed(&self, target: &str, width: usize, height: usize, full: bool, bytes: &[u8]) -> bool {
         let mut models = self.lock();
-        models.clock += 1;
-        let touched = models.clock;
-        if !models.entries.contains_key(target) {
-            if models.entries.len() >= MAX_MODELS
-                && let Some(oldest) = models.entries.iter().min_by_key(|(_, entry)| entry.touched).map(|(target, _)| target.clone())
-            {
-                models.entries.remove(&oldest);
-            }
-            models.entries.insert(
-                target.to_owned(),
-                Entry {
-                    model: TerminalModel::new(width.clamp(MIN_COLUMNS, MAX_COLUMNS as usize), height.clamp(1, MAX_ROWS as usize)),
-                    touched,
-                },
-            );
+        if !models.create(target, width, height) {
+            return false;
         }
-        let entry = models.entries.get_mut(target).expect("剛建立或原本就有");
-        entry.touched = touched;
-        entry.model.apply_frame(width, height, full, bytes);
+        models
+            .entries
+            .get_mut(target)
+            .expect("剛建立或原本就有")
+            .apply_frame(width, height, full, bytes);
+        true
+    }
+
+    /// 確保 `target` 有 model(常駐觀察者在 Pane 出現時呼叫);已有的保留內容。已滿時不建立、回 false。
+    pub fn ensure(&self, target: &str, width: usize, height: usize) -> bool {
+        self.lock().create(target, width, height)
+    }
+
+    /// 常駐觀察者的一則畫面更新:串流開著時丟棄;格數不符的差異更新等完整重繪。不會建立 model。
+    pub fn feed_resident(&self, target: &str, width: usize, height: usize, full: bool, bytes: &[u8]) -> ResidentFeed {
+        let mut models = self.lock();
+        if models.streams.contains_key(target) {
+            return ResidentFeed::Streaming;
+        }
+        let Models { entries, resync, .. } = &mut *models;
+        let Some(model) = entries.get_mut(target) else {
+            return ResidentFeed::Missing;
+        };
+        if !full && (model.size() != (width, height) || resync.contains(target)) {
+            return ResidentFeed::NeedsFullFrame;
+        }
+        resync.remove(target);
+        model.apply_frame(width, height, full, bytes);
+        ResidentFeed::Applied
+    }
+
+    /// 開始一條 `target` 的終端機串流;回傳的 guard 活著的期間常駐觀察者的畫面不餵入。
+    pub fn attach_stream(&self, target: &str) -> StreamGuard {
+        *self.lock().streams.entry(target.to_owned()).or_default() += 1;
+        StreamGuard {
+            inner: self.inner.clone(),
+            target: target.to_owned(),
+        }
+    }
+
+    /// 目前保留的 model 數。
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.lock().entries.len()
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     /// 釋放 `target` 的 model(Pane 已關閉)。
     pub fn release(&self, target: &str) {
-        self.lock().entries.remove(target);
+        let mut models = self.lock();
+        models.entries.remove(target);
+        models.resync.remove(target);
     }
 
     /// 重組 `target` 的重播;沒有 model 時 None。
     pub fn replay(&self, target: &str) -> Option<Replay> {
-        self.lock().entries.get(target).map(|entry| entry.model.replay())
+        self.lock().entries.get(target).map(TerminalModel::replay)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Models> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Models {
+    /// 沒有 `target` 的 model 時以夾進範圍的格數建立;已滿時回 false。
+    fn create(&mut self, target: &str, width: usize, height: usize) -> bool {
+        if self.entries.contains_key(target) {
+            return true;
+        }
+        if self.entries.len() >= MAX_MODELS {
+            return false;
+        }
+        self.entries.insert(target.to_owned(), TerminalModel::clamped(width, height));
+        true
+    }
+}
+
+/// `columns` 欄時保留的歷史行數:最多 [`HISTORY_LINES`],且「行數 × 欄數 × cell 大小」不超過 [`MODEL_BYTES`]。
+pub fn history_limit(columns: usize) -> usize {
+    HISTORY_LINES.min(MODEL_BYTES / (columns.max(1) * std::mem::size_of::<Cell>()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(text: &str) -> Vec<u8> {
+        format!("\x1b[1;1H{text}").into_bytes()
+    }
+
+    fn filled(models: &TerminalModels, count: usize) {
+        for index in 0..count {
+            assert!(models.ensure(&format!("p_{index}"), 80, 24), "第 {index} 個應建得起來");
+        }
+    }
+
+    #[test]
+    fn resident_model_exists_before_any_frame_and_replays_empty() {
+        let models = TerminalModels::default();
+        assert!(models.ensure("p_1", 80, 24));
+        let replay = models.replay("p_1").expect("常駐 model 在第一則畫面前就存在");
+        assert_eq!(replay.summary.history_lines, 0);
+        assert_eq!((replay.summary.width, replay.summary.height), (80, 24));
+    }
+
+    #[test]
+    fn seventeenth_model_is_refused_and_existing_ones_are_kept() {
+        let models = TerminalModels::default();
+        filled(&models, 16);
+        assert!(!models.ensure("p_16", 80, 24), "超過 16 個拒絕新增");
+        assert!(!models.feed("p_16", 80, 24, true, &frame("x")), "串流也不能擠掉既有的");
+        assert_eq!(models.len(), 16);
+        assert!(models.replay("p_16").is_none());
+        assert!((0..16).all(|index| models.replay(&format!("p_{index}")).is_some()));
+    }
+
+    #[test]
+    fn releasing_a_model_frees_its_slot() {
+        let models = TerminalModels::default();
+        filled(&models, 16);
+        models.release("p_3");
+        assert_eq!(models.len(), 15);
+        assert!(models.replay("p_3").is_none());
+        assert!(models.ensure("p_new", 80, 24));
+        assert_eq!(models.len(), 16);
+    }
+
+    #[test]
+    fn ensure_is_idempotent_and_keeps_existing_content() {
+        let models = TerminalModels::default();
+        assert!(models.ensure("p_1", 80, 24));
+        models.feed("p_1", 80, 24, true, &frame("hello"));
+        assert!(models.ensure("p_1", 80, 24));
+        let text = String::from_utf8_lossy(&models.replay("p_1").unwrap().bytes).into_owned();
+        assert!(text.contains("hello"));
+        assert_eq!(models.len(), 1);
+    }
+
+    #[test]
+    fn history_is_capped_by_the_per_pane_memory_budget() {
+        // 500 欄時 10,000 行遠超過 20 MiB:歷史上限要依欄數縮小。
+        let limit = history_limit(500);
+        assert!(limit < HISTORY_LINES);
+        assert!(limit * 500 * std::mem::size_of::<Cell>() <= MODEL_BYTES);
+        let mut model = TerminalModel::new(500, 5);
+        for _ in 0..HISTORY_LINES {
+            model.feed_raw(b"x\r\n");
+        }
+        let history = model.replay().summary.history_lines;
+        assert_eq!(history, limit);
+    }
+
+    #[test]
+    fn narrow_panes_keep_the_full_ten_thousand_lines() {
+        assert_eq!(history_limit(80), HISTORY_LINES);
+        let mut model = TerminalModel::new(80, 5);
+        for _ in 0..HISTORY_LINES + 50 {
+            model.feed_raw(b"x\r\n");
+        }
+        assert_eq!(model.replay().summary.history_lines, HISTORY_LINES);
+    }
+
+    #[test]
+    fn resize_to_wider_shrinks_history_to_the_budget() {
+        let mut model = TerminalModel::new(80, 5);
+        for _ in 0..HISTORY_LINES + 10 {
+            model.feed_raw(b"x\r\n");
+        }
+        assert_eq!(model.replay().summary.history_lines, HISTORY_LINES);
+        model.apply_frame(500, 5, true, b"\x1b[1;1Hy");
+        let history = model.replay().summary.history_lines;
+        assert!(history < HISTORY_LINES && history <= history_limit(500), "變寬後歷史 {history} 行應縮到預算內");
+    }
+
+    #[test]
+    fn resident_feed_is_ignored_while_a_stream_is_attached() {
+        let models = TerminalModels::default();
+        assert!(models.ensure("p_1", 80, 24));
+        let guard = models.attach_stream("p_1");
+        let second = models.attach_stream("p_1");
+        assert_eq!(models.feed_resident("p_1", 80, 24, true, &frame("resident")), ResidentFeed::Streaming);
+        assert!(models.feed("p_1", 80, 24, true, &frame("stream")));
+        drop(guard);
+        assert_eq!(
+            models.feed_resident("p_1", 80, 24, true, &frame("resident")),
+            ResidentFeed::Streaming,
+            "還有一條串流開著"
+        );
+        drop(second);
+        assert_eq!(models.feed_resident("p_1", 80, 24, true, &frame("again")), ResidentFeed::Applied);
+        let text = String::from_utf8_lossy(&models.replay("p_1").unwrap().bytes).into_owned();
+        assert!(text.contains("again") && !text.contains("resident"));
+    }
+
+    #[test]
+    fn resident_diff_with_a_different_size_waits_for_a_full_frame() {
+        let models = TerminalModels::default();
+        models.feed("p_1", 100, 30, true, &frame("stream"));
+        assert_eq!(models.feed_resident("p_1", 80, 24, false, &frame("diff")), ResidentFeed::NeedsFullFrame);
+        assert_eq!(models.replay("p_1").unwrap().summary.width, 100);
+        assert_eq!(models.feed_resident("p_1", 80, 24, true, &frame("full")), ResidentFeed::Applied);
+        assert_eq!(models.replay("p_1").unwrap().summary.width, 80);
+    }
+
+    #[test]
+    fn resident_diff_after_a_stream_ends_waits_for_a_full_frame_even_at_the_same_size() {
+        let models = TerminalModels::default();
+        assert!(models.ensure("p_1", 80, 24));
+        drop(models.attach_stream("p_1"));
+        assert_eq!(models.feed_resident("p_1", 80, 24, false, &frame("diff")), ResidentFeed::NeedsFullFrame);
+        assert_eq!(models.feed_resident("p_1", 80, 24, true, &frame("full")), ResidentFeed::Applied);
+        assert_eq!(models.feed_resident("p_1", 80, 24, false, &frame("next")), ResidentFeed::Applied);
+    }
+
+    #[test]
+    fn resident_feed_never_creates_a_model() {
+        let models = TerminalModels::default();
+        assert_eq!(models.feed_resident("p_1", 80, 24, true, &frame("x")), ResidentFeed::Missing);
+        assert!(models.is_empty());
     }
 }

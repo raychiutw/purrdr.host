@@ -16,7 +16,7 @@ use tokio::time::Instant;
 
 use crate::herdr_cli::HerdrCli;
 use crate::protocol::{PaneTerminalClosed, PaneTerminalEnding, PaneTerminalFrame, PaneTerminalOpen, ServerMessage};
-use crate::terminal_model::TerminalModels;
+use crate::terminal_model::{StreamGuard, TerminalModels};
 
 /// 格數上限(與 app 相同);herdr 會接受 5000 欄並回很大的 full frame。
 pub const MAX_COLUMNS: i64 = 500;
@@ -79,6 +79,7 @@ impl PaneTerminal {
         let (stop, stopped) = oneshot::channel();
         let grace = if observe { Duration::ZERO } else { RELEASE_GRACE };
         let model = ModelFeed {
+            _stream: models.attach_stream(&request.target),
             models,
             target: request.target.clone(),
         };
@@ -115,17 +116,17 @@ impl PaneTerminal {
     }
 }
 
-/// herdr stdout 的一行(只取轉接需要的欄位)。
+/// herdr stdout 的一行(只取轉接需要的欄位;常駐觀察者也用)。
 #[derive(Deserialize)]
-struct HerdrLine {
+pub(crate) struct HerdrLine {
     #[serde(rename = "type")]
-    kind: String,
-    seq: Option<i64>,
-    width: Option<i64>,
-    height: Option<i64>,
-    full: Option<bool>,
-    bytes: Option<String>,
-    reason: Option<String>,
+    pub kind: String,
+    pub seq: Option<i64>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub full: Option<bool>,
+    pub bytes: Option<String>,
+    pub reason: Option<String>,
 }
 
 /// 讀 stdout 轉成協定訊息，直到 herdr 結束或被要求收尾。
@@ -197,10 +198,11 @@ async fn relay(mut child: Child, stream_id: String, outgoing: mpsc::Sender<Serve
     }
 }
 
-/// 一條串流餵給 Pane 的 headless model(#202)。
+/// 一條串流餵給 Pane 的 headless model(#202)。串流開著的期間常駐觀察者的畫面不餵入(`_stream` drop 時恢復)。
 struct ModelFeed {
     models: TerminalModels,
     target: String,
+    _stream: StreamGuard,
 }
 
 impl ModelFeed {
@@ -211,6 +213,7 @@ impl ModelFeed {
         let (Ok(width), Ok(height)) = (usize::try_from(frame.width), usize::try_from(frame.height)) else {
             return;
         };
+        // 已滿 16 份時不建立:這個 target 沒有重播(`invalid_message`),不擠掉別的 Pane。
         self.models.feed(&self.target, width, height, frame.full, &bytes);
     }
 
@@ -221,7 +224,7 @@ impl ModelFeed {
 
 /// herdr 的 `terminal.closed` 原因是終端機結束(`terminal <id> exited`):Pane 已不在，model 不再有用。
 /// detached(自己或別的 client 離開)、被接管等原因 Pane 還活著，model 保留。
-fn pane_exited(reason: &str) -> bool {
+pub(crate) fn pane_exited(reason: &str) -> bool {
     reason.ends_with(" exited")
 }
 
