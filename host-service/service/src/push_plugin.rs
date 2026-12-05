@@ -415,7 +415,10 @@ fn key_hash(key: &str) -> Option<String> {
     if !valid {
         return None;
     }
-    let bytes: Vec<u8> = (0..32).map(|index| u8::from_str_radix(&key[index * 2..index * 2 + 2], 16)).collect::<Result<_, _>>().ok()?;
+    let bytes: Vec<u8> = (0..32)
+        .map(|index| u8::from_str_radix(&key[index * 2..index * 2 + 2], 16))
+        .collect::<Result<_, _>>()
+        .ok()?;
     Some(crate::text_format::hex(&Sha256::digest(&bytes)))
 }
 
