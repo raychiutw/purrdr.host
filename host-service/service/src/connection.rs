@@ -95,6 +95,8 @@ const FEATURE_DEVICE_APPROVAL: &str = "device_approval";
 const FEATURE_PUSH_STATUS_KEY_HASH: &str = "push_status_key_hash";
 const FEATURE_PUSH_PREVIEW: &str = "push_preview";
 const FEATURE_SHELL_INPUT_MODES: &str = "shell_input_modes";
+const FEATURE_CODEX_LIVE: &str = "codex_live";
+const FEATURE_CODEX_APPROVAL: &str = "codex_approval";
 const FEATURE_ANTIGRAVITY_APPROVAL: &str = "antigravity_approval";
 /// 裝置撤銷自己後，這條連線的正常關閉碼與原因。
 const SELF_REVOKED_CLOSE_CODE: u16 = 1000;
@@ -174,7 +176,7 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         agent_state: context.agent_state.clone(),
         audit: context.audit.clone(),
         outbound: outbound.clone(),
-        transcripts: TranscriptSession::new(context.transcripts.clone(), subscription_queues.clone()),
+        transcripts: TranscriptSession::new(context.transcripts.clone(), context.codex_live, subscription_queues.clone()),
         request_streams: RequestStreams::new(context.agent_requests.clone(), subscription_queues.clone()),
         approval_streams: crate::device_approval::ApprovalStreams::new(context.approvals.clone(), subscription_queues.clone()),
         subscription_queues,
@@ -1006,7 +1008,7 @@ impl SharedHandlers {
             ClientMessage::SessionsList(request) => self.sessions_list(request).await,
             ClientMessage::GitStatus(request) => self.git_status(request).await,
             ClientMessage::GitDiff(request) => self.git_diff(request).await,
-            ClientMessage::PermissionAnswer(request) => self.permission_answer(request),
+            ClientMessage::PermissionAnswer(request) => self.permission_answer(request).await,
             ClientMessage::DeviceApprovalAnswer(request) => self.approvals.answer(request, device).await,
             ClientMessage::QuestionAnswer(request) => self.question_answer(request).await,
             ClientMessage::QueueList(request) => self.queue_list(request),
@@ -2396,13 +2398,14 @@ impl SharedHandlers {
     }
 
     /// 裝置回答權限請求:先答先贏;請求已結束、識別碼不認得或是舊的就拒絕。
-    fn permission_answer(&self, request: PermissionAnswer) -> ServerMessage {
+    async fn permission_answer(&self, request: PermissionAnswer) -> ServerMessage {
         let request_id = Some(request.request_id.clone());
         let answered = self.agent_requests.answer(&request.agent_request_id, |content| {
             crate::permission_request::decision_output(content, request.decision, request.option_index, request.message.as_deref())
         });
         match answered {
-            Ok(_) => ServerMessage::PermissionAnswerResult(PermissionAnswerResult {
+            Ok(receipt) => ServerMessage::PermissionAnswerResult(PermissionAnswerResult {
+                message_delivered: crate::codex_requests::reason_delivery(&receipt.content, request.decision, request.message.as_deref()).await,
                 request_id: request.request_id,
                 agent_request_id: request.agent_request_id,
             }),
@@ -2425,7 +2428,11 @@ impl SharedHandlers {
                 typing = Some((reply.plan, questions.clone()));
                 return Ok(Value::Null);
             }
-            let reply = crate::question_request::reply(content, &request)?;
+            let reply = if matches!(content, Content::CodexQuestion { .. }) {
+                crate::codex_requests::reply(content, &request)?
+            } else {
+                crate::question_request::reply(content, &request)?
+            };
             sent_answers = Some(reply.sent_answers).filter(|sent| !sent.is_empty());
             Ok(reply.output)
         });
@@ -2533,6 +2540,8 @@ impl SharedHandlers {
             FEATURE_PUSH_STATUS_KEY_HASH.to_owned(),
             FEATURE_PUSH_PREVIEW.to_owned(),
             FEATURE_SHELL_INPUT_MODES.to_owned(),
+            FEATURE_CODEX_LIVE.to_owned(),
+            FEATURE_CODEX_APPROVAL.to_owned(),
             FEATURE_ANTIGRAVITY_APPROVAL.to_owned(),
         ];
         // shell 活動由觀察者查(沒有觀察者就沒有結果)，沒有就不宣告。

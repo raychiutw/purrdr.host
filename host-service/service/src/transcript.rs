@@ -207,6 +207,12 @@ fn codex_session_meta(path: &Path) -> Option<Value> {
         .flatten()
 }
 
+/// rollout 對應的 Codex thread id(第一行 session_meta 的 `payload.id`;raychiutw/purrdr.host#206)。
+pub(crate) fn codex_thread_id(path: &Path) -> Option<String> {
+    let id = codex_session_meta(path)?.get("id")?.as_str()?.to_owned();
+    require_safe_id(&id).ok().map(|()| id)
+}
+
 /// `${GROK_HOME:-~/.grok}/sessions/<任一層>/<id>/updates.jsonl`(行為規格 §4.3;SSH 腳本是 `find sessions -mindepth 2 -maxdepth 2 -type d -name <id>`)。
 /// 資料夾不只一個回有歧義，沒有回缺席。
 pub(crate) fn locate_grok(environment: &TranscriptEnvironment, session_id: &str) -> Result<PathBuf, TranscriptFailure> {

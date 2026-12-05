@@ -244,6 +244,8 @@ async fn welcome_declares_the_agent_requests_feature() {
             "push_status_key_hash",
             "push_preview",
             "shell_input_modes",
+            "codex_live",
+            "codex_approval",
             "antigravity_approval",
             "host_identity"
         ])

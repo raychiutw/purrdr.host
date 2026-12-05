@@ -6,6 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use tokio::task::JoinHandle;
 
 use crate::agent_kind::AgentKind;
+use crate::codex_live::{self, CodexLiveOptions};
 use crate::connection::error;
 use crate::conversation::{self, ConversationSource, SubagentRead};
 use crate::follow::{self, Check};
@@ -39,10 +40,22 @@ enum StreamKind {
 struct Stream {
     kind: StreamKind,
     task: JoinHandle<()>,
+    /// 對話的即時層(`conversation.open` 帶 live;#206),跟著串流一起停。
+    live: Option<JoinHandle<()>>,
+}
+
+impl Stream {
+    fn stop(&self) {
+        self.task.abort();
+        if let Some(live) = &self.live {
+            live.abort();
+        }
+    }
 }
 
 pub(crate) struct TranscriptSession {
     environment: TranscriptEnvironment,
+    codex_live: CodexLiveOptions,
     /// 定位過的路徑與它的 Agent 種類。
     located: HashMap<String, Option<AgentKind>>,
     /// 追蹤中的串流;連線結束(drop)時全部停止。
@@ -54,15 +67,16 @@ pub(crate) struct TranscriptSession {
 impl Drop for TranscriptSession {
     fn drop(&mut self) {
         for stream in self.streams.values() {
-            stream.task.abort();
+            stream.stop();
         }
     }
 }
 
 impl TranscriptSession {
-    pub fn new(environment: TranscriptEnvironment, subscription_queues: SubscriptionQueues) -> Self {
+    pub fn new(environment: TranscriptEnvironment, codex_live: CodexLiveOptions, subscription_queues: SubscriptionQueues) -> Self {
         TranscriptSession {
             environment,
+            codex_live,
             located: HashMap::new(),
             streams: HashMap::new(),
             subscription_queues,
@@ -112,6 +126,7 @@ impl TranscriptSession {
                 Stream {
                     kind: StreamKind::Transcript,
                     task,
+                    live: None,
                 },
             );
         }
@@ -139,7 +154,7 @@ impl TranscriptSession {
         if self.streams.get(stream_id).is_some_and(|stream| stream.kind == kind)
             && let Some(stream) = self.streams.remove(stream_id)
         {
-            stream.task.abort();
+            stream.stop();
         }
     }
 
@@ -498,6 +513,16 @@ impl TranscriptSession {
             Ok(opened) => opened,
             Err(failure) => return failure_message(request.request_id, failure),
         };
+        let live = request.live.unwrap_or(false).then(|| {
+            let queue = self.subscription_queues.open();
+            let stream_id = request.stream_id.clone();
+            if agent == AgentKind::Codex {
+                let codex_home = transcript::codex_home(&self.environment);
+                tokio::spawn(codex_live::run(codex_home, path.clone(), stream_id, queue, self.codex_live))
+            } else {
+                tokio::spawn(codex_live::unsupported(stream_id, queue))
+            }
+        });
         let source = ConversationSource::new(path, agent, stream, limit, max_bytes, request.stream_id.clone());
         let task = tokio::spawn(follow::run(source, self.subscription_queues.open()));
         self.streams.insert(
@@ -505,6 +530,7 @@ impl TranscriptSession {
             Stream {
                 kind: StreamKind::Conversation,
                 task,
+                live,
             },
         );
         ServerMessage::ConversationOpenResult(ConversationOpenResult {

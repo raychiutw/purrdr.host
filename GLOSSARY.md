@@ -86,6 +86,14 @@ _Avoid_: 路徑、檔案偏移(app 看不到也不該依賴這些)
 已廢止(ADR-0024 取代 ADR-0019)。曾規劃為主機服務保存的有序號對話事件;現在聊天直接讀對話紀錄，不另存副本。
 _Avoid_: 新程式碼與文件不再使用這個詞
 
+**即時層**(Live layer):
+對話紀錄之上、只送「正在生成的回覆」草稿與即時狀態的一層(`conversation.live`,raychiutw/purrdr.host#206)。目前只有 Codex:主機服務當 Codex TUI 所用的**共用 daemon** 的另一個 client,只加入 daemon 已載入的 thread,絕不自己啟動 Agent 或 app-server。不保存任何東西;斷了就以對話紀錄為準重新同步。daemon 的核准與提問不屬於即時層:主機服務另以常駐連線把它們轉成 Agent 請求(raychiutw/purrdr.host#211),不必開著對話;daemon 的核准回覆沒有理由欄位,拒絕理由是另以 `turn/steer` 送進同一輪的使用者訊息。
+_Avoid_: 串流通道、事件日誌(已廢止)、主機啟動模式
+
+**共用 daemon**(Shared app-server daemon):
+Codex 0.157.0 起 TUI 預設連的同一使用者的 `codex app-server` 背景程序,control socket 在 `$CODEX_HOME/app-server-control/app-server-control.sock`;TUI 以 `--no-daemon` 啟動時不用它。由 Codex 自己啟動,主機服務只連、不啟動。
+_Avoid_: app server(單說時分不清是 daemon 還是 TUI 內建的)、Codex server
+
 **Agent hook**(Agent hook):
 裝在 Agent 設定裡、在特定時刻通知主機服務的掛勾;只對 herdr Pane 內的 session 生效(purrdr.ios#ADR-0020)。
 _Avoid_: 主機外掛(那是 herdr 的 plugin)、Watcher

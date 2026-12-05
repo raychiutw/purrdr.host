@@ -32,7 +32,9 @@ pub mod claude_transcript;
 mod claude_usage;
 mod cli_search;
 pub(crate) mod codex_launcher;
+pub mod codex_live;
 pub(crate) mod codex_profile;
+mod codex_requests;
 pub mod codex_transcript;
 pub mod codex_usage;
 mod connection;
@@ -158,6 +160,8 @@ pub struct HostServiceConfig {
     pub login_shell: login_shell::LoginShellOptions,
     /// 待核准的新裝置通知核准裝置的推播(#205);測試換成記錄用的 transport。
     pub approval_push: device_approval::ApprovalPush,
+    /// Codex 即時層(#206);測試縮短重試間隔。
+    pub codex_live: codex_live::CodexLiveOptions,
 }
 
 /// 預設埠(127.0.0.1 上)。
@@ -222,6 +226,7 @@ impl HostServiceConfig {
             question_confirmation_wait: agent_requests::DEFAULT_CONFIRMATION_WAIT,
             login_shell: login_shell::LoginShellOptions::default(),
             approval_push: device_approval::ApprovalPush::default(),
+            codex_live: codex_live::CodexLiveOptions::default(),
         })
     }
 }
@@ -239,6 +244,7 @@ pub struct RunningHostService {
     observer: Option<tokio::task::JoinHandle<()>>,
     /// 主機心跳的常駐 task。
     host_heartbeat: Option<tokio::task::JoinHandle<()>>,
+    codex_requests: Option<tokio::task::JoinHandle<()>>,
     /// 直接送推播的 lease;停止時收回，外掛才會立刻接回。
     lease: Option<direct_push::Lease>,
     /// 與服務共用 serial 鎖的外掛更新器(自動更新排程用)。
@@ -282,6 +288,9 @@ impl Drop for RunningHostService {
         }
         if let Some(observer) = &self.observer {
             observer.abort();
+        }
+        if let Some(codex_requests) = &self.codex_requests {
+            codex_requests.abort();
         }
         if let Some(host_heartbeat) = &self.host_heartbeat {
             host_heartbeat.abort();
@@ -406,6 +415,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
             state_directory: config.state_directory.clone(),
         },
         transcripts: config.transcripts,
+        codex_live: config.codex_live,
         service_management: config.service_management,
         pane_locks: pane_lock::PaneLocks::default(),
         terminal_models,
@@ -421,6 +431,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         question_confirmation_wait: config.question_confirmation_wait,
         revocations: tokio::sync::broadcast::channel(REVOCATION_CHANNEL_CAPACITY).0,
     };
+    let codex_requests = codex_requests::spawn(&context);
     let router = http::router(context.clone());
     let accept_log = log;
     let accept_loop = tokio::spawn(async move {
@@ -436,6 +447,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         lease,
         plugin_updater,
         host_heartbeat,
+        codex_requests,
         approval_sweeper,
         context,
     })

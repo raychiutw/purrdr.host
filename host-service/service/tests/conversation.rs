@@ -1032,9 +1032,10 @@ async fn max_bytes_is_clamped_so_one_read_never_takes_a_huge_range() {
     fixture.claude_transcript(&lines);
     let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
 
-    let reply = client
-        .request(json!({"type": "conversation.open", "request_id": "r2", "stream_id": "c1", "path": path, "limit": 100, "max_bytes": 1u64 << 30}))
-        .await;
+    let request = json!({"type": "conversation.open", "request_id": "r2", "stream_id": "c1", "path": path, "limit": 100, "max_bytes": 1u64 << 30});
+    client.send_text(&request.to_string()).await;
+    // 要讀、解析再送回約 8 MiB,慢的 CI 機器(debug build)超過預設的 10 秒。
+    let reply = client.receive_within(std::time::Duration::from_secs(60)).await;
 
     let count = ids_of(&reply["page"]).len();
     assert!((1..=16).contains(&count), "單次讀取夾到 8 MiB:{count}");

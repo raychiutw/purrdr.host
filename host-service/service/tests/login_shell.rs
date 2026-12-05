@@ -35,7 +35,7 @@ struct Harness {
     service: TestHostService,
     clock: ManualShellClock,
     _herdr: FakeHerdr,
-    _directory: tempfile::TempDir,
+    directory: tempfile::TempDir,
 }
 
 async fn harness() -> Harness {
@@ -56,7 +56,7 @@ async fn harness() -> Harness {
         service,
         clock,
         _herdr: herdr,
-        _directory: directory,
+        directory,
     }
 }
 
@@ -358,11 +358,15 @@ async fn a_detached_shell_that_keeps_producing_output_is_not_reaped_until_it_has
     let harness = harness().await;
     let mut client = connect(&harness.service, &harness.service.device_token).await;
     let shell_id = open(&mut client, "r1").await;
-    // 約 5 秒的輸出(每 50ms 一行),之後就安靜。
+    // 約 5 秒的輸出(每 50ms 一行),之後就安靜;跑完留一個標記檔(慢的 CI 機器上不能靠固定的 sleep 猜它跑完沒)。
+    let finished = harness.directory.path().join("ticks-finished");
     input(
         &mut client,
         &shell_id,
-        "(i=0; while [ $i -lt 100 ]; do echo tick; i=$((i+1)); sleep 0.05; done) &\n",
+        &format!(
+            "(i=0; while [ $i -lt 100 ]; do echo tick; i=$((i+1)); sleep 0.05; done; touch '{}') &\n",
+            finished.display()
+        ),
     )
     .await;
     output_until(&mut client, &shell_id, "tick").await;
@@ -377,7 +381,14 @@ async fn a_detached_shell_that_keeps_producing_output_is_not_reaped_until_it_has
     }
 
     // 輸出結束(等指令跑完)之後安靜滿 24 小時才收。
-    tokio::time::sleep(Duration::from_millis(5500)).await;
+    for _ in 0..1200 {
+        if finished.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(finished.exists(), "背景輸出 60 秒內沒跑完");
+    tokio::time::sleep(Duration::from_millis(500)).await;
     harness.clock.advance(Duration::from_secs(24 * 60 * 60 - 1));
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(list(&mut client).await.len(), 1, "安靜只差一秒滿 24 小時");

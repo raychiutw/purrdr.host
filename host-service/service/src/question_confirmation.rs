@@ -38,10 +38,15 @@ enum Found {
 
 /// 等對話紀錄出現這次提問的結果;`sent_answers` 是送出的各題答案(沒有答案的動作傳 `None`)。
 pub(crate) async fn confirm(receipt: Receipt, sent_answers: Option<Vec<(String, String)>>, wait: Duration) -> Confirmation {
+    if matches!(receipt.content, Content::CodexQuestion { .. }) {
+        return crate::codex_requests::confirm(receipt, sent_answers, wait).await;
+    }
     let (questions, terminal_call_step) = match &receipt.content {
         Content::Question { questions, .. } => (questions, None),
         Content::TerminalQuestion { questions, call_step } => (questions, Some(*call_step)),
-        Content::Permission { .. } | Content::AntigravityPermission => return Confirmation::Unconfirmed,
+        Content::Permission { .. } | Content::CodexApproval { .. } | Content::CodexQuestion { .. } | Content::AntigravityPermission => {
+            return Confirmation::Unconfirmed;
+        }
     };
     let question_texts: Vec<String> = questions.iter().map(|question| question.question.clone()).collect();
     let mut scanner = Scanner {

@@ -16,6 +16,7 @@ use std::time::{Duration, SystemTime};
 use futures_util::{SinkExt, StreamExt};
 use purrdr_host_service::agent_observer::ObserverOptions;
 use purrdr_host_service::claude_cli::ClaudeCli;
+use purrdr_host_service::codex_live::CodexLiveOptions;
 use purrdr_host_service::codex_usage::CodexCli;
 use purrdr_host_service::device_approval::ApprovalPush;
 use purrdr_host_service::device_store::{DeviceStore, IssuedDevice};
@@ -865,6 +866,84 @@ async fn start_service_configured(
     login_shell: LoginShellOptions,
     approval_push: ApprovalPush,
 ) -> TestHostService {
+    start_service_with_codex_live(
+        herdr_socket,
+        herdr_cli,
+        heartbeat,
+        transcripts,
+        (temporary_directory, state_directory),
+        service_management,
+        observer,
+        usage_clis,
+        (approval_wait, confirmation_wait),
+        login_shell,
+        approval_push,
+        CodexLiveOptions::default(),
+    )
+    .await
+}
+
+/// Codex 即時層的測試(#206):重試間隔縮短。
+pub async fn start_codex_live_service(herdr_socket: HerdrSocket, transcripts: TranscriptEnvironment, retry: Duration) -> TestHostService {
+    start_service_with_codex_live(
+        herdr_socket,
+        HerdrCli::search(None),
+        Heartbeat::default(),
+        transcripts,
+        (None, None),
+        None,
+        None,
+        UsageClis::none(),
+        (
+            purrdr_host_service::agent_requests::DEFAULT_WAIT,
+            purrdr_host_service::agent_requests::DEFAULT_CONFIRMATION_WAIT,
+        ),
+        LoginShellOptions::default(),
+        ApprovalPush::default(),
+        CodexLiveOptions { retry, requests: false },
+    )
+    .await
+}
+
+/// Codex 核准與提問的測試(#211):常駐的 daemon 連線開著，重試間隔與回答確認上限縮短。
+pub async fn start_codex_requests_service(
+    herdr_socket: HerdrSocket,
+    transcripts: TranscriptEnvironment,
+    retry: Duration,
+    confirmation_wait: Duration,
+) -> TestHostService {
+    start_service_with_codex_live(
+        herdr_socket,
+        HerdrCli::search(None),
+        Heartbeat::default(),
+        transcripts,
+        (None, None),
+        None,
+        None,
+        UsageClis::none(),
+        (purrdr_host_service::agent_requests::DEFAULT_WAIT, confirmation_wait),
+        LoginShellOptions::default(),
+        ApprovalPush::default(),
+        CodexLiveOptions { retry, requests: true },
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn start_service_with_codex_live(
+    herdr_socket: HerdrSocket,
+    herdr_cli: HerdrCli,
+    heartbeat: Heartbeat,
+    transcripts: TranscriptEnvironment,
+    (temporary_directory, state_directory): (Option<PathBuf>, Option<PathBuf>),
+    service_management: Option<ServiceManagement>,
+    observer: Option<ObserverOptions>,
+    usage_clis: UsageClis,
+    (approval_wait, confirmation_wait): (Duration, Duration),
+    login_shell: LoginShellOptions,
+    approval_push: ApprovalPush,
+    codex_live: CodexLiveOptions,
+) -> TestHostService {
     let state_root = tempfile::tempdir().unwrap();
     let state_path = state_directory.unwrap_or_else(|| state_root.path().to_owned());
     let service = purrdr_host_service::start(HostServiceConfig {
@@ -883,6 +962,7 @@ async fn start_service_configured(
         question_confirmation_wait: confirmation_wait,
         login_shell,
         approval_push,
+        codex_live,
     })
     .await
     .expect("啟動主機服務");
