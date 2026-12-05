@@ -113,6 +113,7 @@ extension HostServiceProtocol {
         case hostServiceStatus(HostServiceStatus)
         case hostServiceUpdate(HostServiceUpdate)
         case hostServiceSetAutoUpdate(HostServiceSetAutoUpdate)
+        case hostServiceSetChannel(HostServiceSetChannel)
         case paneRead(PaneRead)
         case sessionsList(SessionsList)
         case gitStatus(GitStatus)
@@ -222,6 +223,7 @@ extension HostServiceProtocol {
             case "host_service.status": self = .hostServiceStatus(try HostServiceStatus(from: decoder))
             case "host_service.update": self = .hostServiceUpdate(try HostServiceUpdate(from: decoder))
             case "host_service.set_auto_update": self = .hostServiceSetAutoUpdate(try HostServiceSetAutoUpdate(from: decoder))
+            case "host_service.set_channel": self = .hostServiceSetChannel(try HostServiceSetChannel(from: decoder))
             case "pane.read": self = .paneRead(try PaneRead(from: decoder))
             case "sessions.list": self = .sessionsList(try SessionsList(from: decoder))
             case "git.status": self = .gitStatus(try GitStatus(from: decoder))
@@ -514,6 +516,9 @@ extension HostServiceProtocol {
             case .hostServiceSetAutoUpdate(let message):
                 try container.encode("host_service.set_auto_update", forKey: .type)
                 try message.encode(to: encoder)
+            case .hostServiceSetChannel(let message):
+                try container.encode("host_service.set_channel", forKey: .type)
+                try message.encode(to: encoder)
             case .paneRead(let message):
                 try container.encode("pane.read", forKey: .type)
                 try message.encode(to: encoder)
@@ -544,7 +549,7 @@ extension HostServiceProtocol {
         /// 寫入類訊息(schema 的 `x-write`);唯讀裝置送出時被拒絕。
         public var isWrite: Bool {
             switch self {
-            case .paneSendKeys, .paneSendText, .agentPrompt, .paneTerminalInput, .paneTerminalResize, .paneTerminalScroll, .pushInstall, .pushRemove, .pushUpdateMuted, .pushTest, .claudeUsageInstall, .claudeUsageRemove, .antigravityUsageInstall, .antigravityUsageRemove, .claudeHooksInstall, .claudeHooksRemove, .youShouldKnowAddKnown, .youShouldKnowRemoveKnown, .youShouldKnowKnewIt, .youShouldKnowDismiss, .youShouldKnowLearnMore, .youShouldKnowRestore, .agentIntegrationInstall, .agentIntegrationRestore, .themeReferenceInstall, .themeReferenceRemove, .codexLauncherInstall, .codexLauncherRemove, .authorizedKeyRestore, .permissionAnswer, .questionAnswer, .workspaceCreate, .workspaceRename, .tabRename, .tabCreate, .tabClose, .workspaceClose, .worktreeCreate, .agentStart, .fileUploadStart, .fileUploadChunk, .folderUploadStart, .folderUploadChunk, .devicesRevoke, .hostServiceUpdate, .hostServiceSetAutoUpdate, .queueAdd, .queueRemove, .queueReorder: return true
+            case .paneSendKeys, .paneSendText, .agentPrompt, .paneTerminalInput, .paneTerminalResize, .paneTerminalScroll, .pushInstall, .pushRemove, .pushUpdateMuted, .pushTest, .claudeUsageInstall, .claudeUsageRemove, .antigravityUsageInstall, .antigravityUsageRemove, .claudeHooksInstall, .claudeHooksRemove, .youShouldKnowAddKnown, .youShouldKnowRemoveKnown, .youShouldKnowKnewIt, .youShouldKnowDismiss, .youShouldKnowLearnMore, .youShouldKnowRestore, .agentIntegrationInstall, .agentIntegrationRestore, .themeReferenceInstall, .themeReferenceRemove, .codexLauncherInstall, .codexLauncherRemove, .authorizedKeyRestore, .permissionAnswer, .questionAnswer, .workspaceCreate, .workspaceRename, .tabRename, .tabCreate, .tabClose, .workspaceClose, .worktreeCreate, .agentStart, .fileUploadStart, .fileUploadChunk, .folderUploadStart, .folderUploadChunk, .devicesRevoke, .hostServiceUpdate, .hostServiceSetAutoUpdate, .hostServiceSetChannel, .queueAdd, .queueRemove, .queueReorder: return true
             default: return false
             }
         }
@@ -651,6 +656,7 @@ extension HostServiceProtocol {
         case hostServiceStatusResult(HostServiceStatusResult)
         case hostServiceUpdateResult(HostServiceUpdateResult)
         case hostServiceSetAutoUpdateResult(HostServiceSetAutoUpdateResult)
+        case hostServiceSetChannelResult(HostServiceSetChannelResult)
         case errorMessage(ErrorMessage)
         case paneReadResult(PaneReadResult)
         case sessionsListResult(SessionsListResult)
@@ -767,6 +773,7 @@ extension HostServiceProtocol {
             case "host_service.status.result": self = .hostServiceStatusResult(try HostServiceStatusResult(from: decoder))
             case "host_service.update.result": self = .hostServiceUpdateResult(try HostServiceUpdateResult(from: decoder))
             case "host_service.set_auto_update.result": self = .hostServiceSetAutoUpdateResult(try HostServiceSetAutoUpdateResult(from: decoder))
+            case "host_service.set_channel.result": self = .hostServiceSetChannelResult(try HostServiceSetChannelResult(from: decoder))
             case "error": self = .errorMessage(try ErrorMessage(from: decoder))
             case "pane.read.result": self = .paneReadResult(try PaneReadResult(from: decoder))
             case "sessions.list.result": self = .sessionsListResult(try SessionsListResult(from: decoder))
@@ -1076,6 +1083,9 @@ extension HostServiceProtocol {
             case .hostServiceSetAutoUpdateResult(let message):
                 try container.encode("host_service.set_auto_update.result", forKey: .type)
                 try message.encode(to: encoder)
+            case .hostServiceSetChannelResult(let message):
+                try container.encode("host_service.set_channel.result", forKey: .type)
+                try message.encode(to: encoder)
             case .errorMessage(let message):
                 try container.encode("error", forKey: .type)
                 try message.encode(to: encoder)
@@ -1147,7 +1157,7 @@ extension HostServiceProtocol {
         public var homeDirectory: String?
         /// 主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。
         public var hostId: String?
-        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。舊版主機沒有這個欄位，等於沒有任何功能。
+        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。舊版主機沒有這個欄位，等於沒有任何功能。
         public var features: [String]?
 
         public init(requestId: String, protocolVersion: Int, hostServiceVersion: String, herdr: HerdrServer, readOnly: Bool, homeDirectory: String? = nil, hostId: String? = nil, features: [String]? = nil) {
@@ -7235,19 +7245,22 @@ extension HostServiceProtocol {
         public var updateAvailable: Bool
         /// 安裝紀錄的自動更新開關。
         public var autoUpdate: Bool
+        /// 0.23.0 起(welcome.features 有 update_channel):這台主機的更新頻道(安裝紀錄的設定，預設 stable);latest_version 與 update_available 依這個頻道算。舊版主機服務沒有這欄，等於 stable。
+        public var channel: HostServiceChannel?
         public var lastUpdate: HostServiceUpdateRecord?
         /// 上次更新後起不來、已換回舊版的版本;背景自動更新不再重試它，host_service.update 仍會再試。更新成功後清掉。
         public var rolledBack: String?
         /// 0.56.0 起：這台主機現在有沒有 working 的 Agent,app 送 host_service.update 前用來提醒使用者;herdr 連不上時為 false。舊版主機服務沒有這欄。
         public var agentsWorking: Bool?
 
-        public init(requestId: String, installedVersion: String, latestVersion: String? = nil, latestError: String? = nil, updateAvailable: Bool, autoUpdate: Bool, lastUpdate: HostServiceUpdateRecord? = nil, rolledBack: String? = nil, agentsWorking: Bool? = nil) {
+        public init(requestId: String, installedVersion: String, latestVersion: String? = nil, latestError: String? = nil, updateAvailable: Bool, autoUpdate: Bool, channel: HostServiceChannel? = nil, lastUpdate: HostServiceUpdateRecord? = nil, rolledBack: String? = nil, agentsWorking: Bool? = nil) {
             self.requestId = requestId
             self.installedVersion = installedVersion
             self.latestVersion = latestVersion
             self.latestError = latestError
             self.updateAvailable = updateAvailable
             self.autoUpdate = autoUpdate
+            self.channel = channel
             self.lastUpdate = lastUpdate
             self.rolledBack = rolledBack
             self.agentsWorking = agentsWorking
@@ -7260,6 +7273,7 @@ extension HostServiceProtocol {
             case latestError = "latest_error"
             case updateAvailable = "update_available"
             case autoUpdate = "auto_update"
+            case channel
             case lastUpdate = "last_update"
             case rolledBack = "rolled_back"
             case agentsWorking = "agents_working"
@@ -7379,6 +7393,57 @@ extension HostServiceProtocol {
         private enum CodingKeys: String, CodingKey {
             case requestId = "request_id"
             case autoUpdate = "auto_update"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 主機服務的更新頻道(raychiutw/purrdr.host ADR-0001):stable 只收正式版;beta 也收 beta 版與比它新的正式版。
+    public enum HostServiceChannel: String, Codable, Sendable, CaseIterable {
+        case stable
+        case beta
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = HostServiceChannel(rawValue: value) ?? .unrecognized
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 切換這台主機的更新頻道(0.23.0 起,raychiutw/purrdr.host#190,welcome.features 有 update_channel;同主機上的 update --channel,寫安裝紀錄的 channel,沿用同一套驗證)。只改設定:不下載、不重啟、不降版 —— 切回 stable 時主機留在目前的 beta 版，等正式版追上才會再更新(強制降版只能在主機上以 update --channel stable --allow-downgrade 手動做)。app 應在使用者確認後才送。不認得的 channel 值回 invalid_message;不是安裝好的那份回 host_service_not_installed。
+    public struct HostServiceSetChannel: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var channel: HostServiceChannel
+
+        public init(requestId: String, channel: HostServiceChannel) {
+            self.requestId = requestId
+            self.channel = channel
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case channel
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 已改好，帶改完後的頻道。
+    public struct HostServiceSetChannelResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var channel: HostServiceChannel
+
+        public init(requestId: String, channel: HostServiceChannel) {
+            self.requestId = requestId
+            self.channel = channel
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case channel
         }
     }
 }
