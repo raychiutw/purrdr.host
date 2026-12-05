@@ -17,6 +17,7 @@ use crate::protocol::{
     TranscriptPreviewChange, TranscriptStreamEnd,
 };
 use crate::text_format::hex;
+use crate::tool_output;
 use crate::transcript::{self, Chunk, LongLineScan, Record, Tail, TranscriptFailure};
 use crate::transcript_json::{normalized_date, string, truncated};
 use crate::transcript_reads;
@@ -334,12 +335,61 @@ fn parse_records(agent: AgentKind, records: &[Record]) -> Vec<(usize, Transcript
     agent.parse_lines(records.iter().map(|record| record.text.as_str()))
 }
 
+/// 與 `parse_records` 相同,但工具結果不截斷(送給 app 的摘錄由 `message_text` 遮蔽後再截,並帶來源位置;#200)。
+fn parse_records_full(agent: AgentKind, records: &[Record]) -> Vec<(usize, TranscriptMessage)> {
+    claude_transcript::with_full_tool_results(|| parse_records(agent, records))
+}
+
+/// 每一行在對話紀錄檔裡的位置,用來替截斷的工具結果發來源位置(#200)。
+pub(crate) struct LineSources<'a> {
+    path: &'a Path,
+    records: &'a [Record],
+    /// 每行的起點。
+    offsets: Vec<u64>,
+}
+
+impl<'a> LineSources<'a> {
+    /// `records` 是檔案裡從 `start` 起連續的行(每行後面一個換行)。
+    pub(crate) fn contiguous(path: &'a Path, start: u64, records: &'a [Record]) -> Self {
+        let mut next = start;
+        let offsets = records
+            .iter()
+            .map(|record| {
+                let offset = next;
+                next += record.length + 1;
+                offset
+            })
+            .collect();
+        LineSources { path, records, offsets }
+    }
+
+    /// 各行的起點已知(不一定連續,例如只取含某些 id 的行)。
+    pub(crate) fn at(path: &'a Path, records: &'a [Record], offsets: &[u64]) -> Self {
+        LineSources {
+            path,
+            records,
+            offsets: offsets.to_vec(),
+        }
+    }
+
+    fn source(&self, line: usize, ordinal: usize) -> Option<String> {
+        let record = self.records.get(line)?;
+        let offset = *self.offsets.get(line)?;
+        Some(tool_output::issue(self.path, offset, record.length, ordinal, &record.text))
+    }
+}
+
 /// 訊息的 JSON 文字;同 id 的留第一次出現的位置、最後一次的內容。
-fn message_texts(parsed: &[(usize, TranscriptMessage)]) -> Vec<String> {
+fn message_texts(parsed: &[(usize, TranscriptMessage)], sources: &LineSources) -> Vec<String> {
     let mut ids: Vec<&str> = Vec::new();
     let mut texts: Vec<String> = Vec::new();
-    for (_, message) in parsed {
-        let text = message_text::message_text(message);
+    // 每一行已經用掉幾個工具結果序號(同一行可解出多則訊息)。
+    let mut used: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    for (line, message) in parsed {
+        let first = *used.get(line).unwrap_or(&0);
+        let results = message.parts.iter().filter(|part| matches!(part, TranscriptPart::ToolResult { .. })).count();
+        used.insert(*line, first + results);
+        let text = message_text::message_text(message, first, &|ordinal| sources.source(*line, ordinal));
         match ids.iter().position(|id| *id == message.id) {
             Some(position) => texts[position] = text,
             None => {
@@ -405,7 +455,7 @@ fn read_window(path: &Path, agent: AgentKind, end: u64, limit: usize, max_bytes:
     let mut previous_start = None;
     let (chunk, parsed) = loop {
         let chunk = window_skipping_oversized_lines(path, end, lines, max_bytes)?;
-        let parsed = parse_records(agent, &chunk.records);
+        let parsed = parse_records_full(agent, &chunk.records);
         if parsed.len() >= limit || chunk.start == 0 || previous_start == Some(chunk.start) || lines > usize::MAX / 4 {
             break (chunk, parsed);
         }
@@ -416,7 +466,7 @@ fn read_window(path: &Path, agent: AgentKind, end: u64, limit: usize, max_bytes:
     let boundary = chunk.start + chunk.records[..first_kept_line].iter().map(|record| record.length + 1).sum::<u64>();
     let kept: Vec<(usize, TranscriptMessage)> = parsed.into_iter().filter(|(line, _)| *line >= first_kept_line).collect();
     Ok(Window {
-        messages: message_texts(&kept),
+        messages: message_texts(&kept, &LineSources::contiguous(path, chunk.start, &chunk.records)),
         boundary,
         chunk,
     })
@@ -627,7 +677,10 @@ pub(crate) fn advance(path: &Path, agent: AgentKind, stream: &mut StreamState) -
                 return Advance::Restart;
             }
             fold_facts(&mut stream.facts, agent, &chunk.records);
-            let messages = message_texts(&parse_records(agent, &chunk.records));
+            let messages = message_texts(
+                &parse_records_full(agent, &chunk.records),
+                &LineSources::contiguous(path, chunk.start, &chunk.records),
+            );
             stream.cursor = chunk.end;
             let head_length = HEAD_BYTES.min(stream.cursor);
             if (stream.head.len() as u64) < head_length {
@@ -881,7 +934,9 @@ pub(crate) fn subagent(
         Err(other) => return Err(other),
     };
     let lines = transcript_reads::delegation_lines(parent, &[call_id, agent_id], known_checksum)?;
-    let messages = lines.records.map(|records| message_texts(&parse_records(agent, &records)));
+    let messages = lines
+        .records
+        .map(|records| message_texts(&parse_records_full(agent, &records), &LineSources::at(parent, &records, &lines.offsets)));
     Ok(SubagentRead {
         subagent_path,
         checksum: lines.checksum,

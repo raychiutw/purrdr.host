@@ -245,18 +245,25 @@ pub fn workflow(transcript: &Path, run_id: &str, known_checksum: Option<&str>) -
 pub struct DelegationLines {
     pub checksum: String,
     pub records: Option<Vec<Record>>,
+    /// `records` 每行在檔案裡的起點(同順序)。
+    pub offsets: Vec<u64>,
 }
 
 /// 含任一個 id 的行(同 SSH 的 `grep -F -e <id> -e <id>`,含還沒寫完的最後一行)。
 pub fn delegation_lines(transcript: &Path, ids: &[&str], known_checksum: Option<&str>) -> Result<DelegationLines, TranscriptFailure> {
     use std::io::{BufRead, BufReader};
     let mut records = Vec::new();
+    let mut offsets = Vec::new();
     let mut hasher = Sha256::new();
+    let mut position = 0_u64;
     for line in BufReader::new(open(transcript)?).split(b'\n') {
         let line = line.map_err(|_| TranscriptFailure::Unreadable)?;
+        let line_start = position;
+        position += line.len() as u64 + 1;
         if !ids.iter().any(|id| contains(&line, id.as_bytes())) {
             continue;
         }
+        offsets.push(line_start);
         let stripped = strip_images(&line);
         hasher.update(&stripped);
         hasher.update(b"\n");
@@ -267,7 +274,7 @@ pub fn delegation_lines(transcript: &Path, ids: &[&str], known_checksum: Option<
     }
     let checksum = hex(&hasher.finalize());
     let records = (known_checksum != Some(checksum.as_str())).then_some(records);
-    Ok(DelegationLines { checksum, records })
+    Ok(DelegationLines { checksum, records, offsets })
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {

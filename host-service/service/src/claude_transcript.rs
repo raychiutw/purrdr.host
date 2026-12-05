@@ -14,6 +14,31 @@ use crate::transcript_json::{grapheme_count, grapheme_prefix, integer, normalize
 pub(crate) const INPUT_PREVIEW_LIMIT: usize = 2_000;
 /// 工具結果與認不得區塊原文的上限(字)。
 pub(crate) const TOOL_RESULT_LIMIT: usize = 4_000;
+thread_local! {
+    /// 這個執行緒解析時不截斷工具結果(給對話通道取全文與分頁讀取用,raychiutw/purrdr.host#200)。
+    static FULL_TOOL_RESULTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 工具結果預設只留前 `TOOL_RESULT_LIMIT` 字(共用案例的行為);`with_full_tool_results` 內不截斷。
+pub(crate) fn tool_result_excerpt(text: &str) -> String {
+    if FULL_TOOL_RESULTS.get() {
+        text.to_owned()
+    } else {
+        truncated(text, TOOL_RESULT_LIMIT)
+    }
+}
+
+/// 執行 `parse` 期間,這個執行緒的解析器不截斷工具結果(結束或 panic 都還原)。
+pub(crate) fn with_full_tool_results<T>(parse: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FULL_TOOL_RESULTS.set(self.0);
+        }
+    }
+    let _restore = Restore(FULL_TOOL_RESULTS.replace(true));
+    parse()
+}
 /// 本地指令輸出註記的上限(字)。
 const NOTE_LIMIT: usize = 600;
 /// `!` 指令每個輸出串流的上限(字)。
@@ -539,7 +564,7 @@ fn user_parts(object: &Map<String, Value>) -> Vec<TranscriptPart> {
             Some("image") => images += 1,
             Some("tool_result") => parts.push(TranscriptPart::ToolResult {
                 call_id: string(block, "tool_use_id").map(str::to_owned),
-                text: truncated(&tool_result_text(block.get("content")), TOOL_RESULT_LIMIT),
+                text: tool_result_excerpt(&tool_result_text(block.get("content"))),
                 is_error: block.get("is_error").and_then(Value::as_bool).unwrap_or(false),
             }),
             _ => parts.push(unrecognized(block)),

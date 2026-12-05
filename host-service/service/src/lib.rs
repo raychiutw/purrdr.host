@@ -80,6 +80,7 @@ mod question_request;
 mod request_stream;
 mod retired_journal;
 mod terminal_model;
+mod tool_output;
 pub use push_plugin::{PluginUpdate, PluginUpdater};
 #[rustfmt::skip] // 由 codegen 產生。
 pub mod protocol;

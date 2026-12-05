@@ -7,8 +7,8 @@
 use serde_json::{Map, Value};
 
 use crate::claude_transcript::{
-    AgentFileOrigin, AgentFileReference, INPUT_PREVIEW_LIMIT, Role, TOOL_RESULT_LIMIT, TranscriptMessage, TranscriptPart, file_path, input_preview,
-    is_absolute, unrecognized,
+    AgentFileOrigin, AgentFileReference, INPUT_PREVIEW_LIMIT, Role, TranscriptMessage, TranscriptPart, file_path, input_preview, is_absolute,
+    tool_result_excerpt, unrecognized,
 };
 use crate::transcript_json::{normalized_date, object_array, stable_id, string, truncated};
 
@@ -141,7 +141,7 @@ pub fn messages(line: &str) -> Vec<TranscriptMessage> {
                 false,
                 vec![TranscriptPart::ToolResult {
                     call_id: call_id(),
-                    text: truncated(&text, TOOL_RESULT_LIMIT),
+                    text: tool_result_excerpt(&text),
                     is_error: is_error(&text),
                 }],
             )
