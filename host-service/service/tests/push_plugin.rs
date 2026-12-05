@@ -206,6 +206,14 @@ fn state(kind: &str, request_id: &str, plugin_installed: bool, paired: bool, oth
     reply
 }
 
+/// KEY(32 bytes 的 hex)解碼後的 SHA-256,小寫 hex —— 與 purrdr.server 的 `pairingKeyHash` 同算法。
+const KEY_HASH: &str = "4773d12e2371bb935b9a0f5439b4a1c3ad3f2414b86980f8418d1cfabdfadfef";
+
+fn with_key_hash(mut reply: Value) -> Value {
+    reply["key_hash"] = json!(KEY_HASH);
+    reply
+}
+
 fn list_call(session: &str) -> String {
     format!("{session}plugin list --plugin purrdr.push --json")
 }
@@ -266,9 +274,48 @@ async fn second_device_only_adds_its_pairing() {
     let status_of_first = client.request(status("phone-a")).await;
 
     assert_eq!(reply, state("push.install.result", "i1", true, true, 1));
-    assert_eq!(status_of_first, state("push.status.result", "s1", true, true, 1));
+    assert_eq!(status_of_first, with_key_hash(state("push.status.result", "s1", true, true, 1)));
     assert!(harness.home_file(".purrdr/push-ipad-b/pairing").is_some());
     assert_eq!(harness.calls().iter().filter(|call| call.contains("install")).count(), installs_before);
+}
+
+async fn status_of_a_paired_device_reports_the_key_hash_but_never_the_key() {
+    let harness = Harness::start().await;
+    let mut client = harness.client().await;
+    client.request(install("phone-a")).await;
+
+    let reply = client.request(status("phone-a")).await;
+
+    assert_eq!(reply, with_key_hash(state("push.status.result", "s1", true, true, 0)));
+    let text = reply.to_string();
+    assert!(!text.contains(KEY), "{text}");
+    assert!(!text.contains(".purrdr") && !text.contains("pairing"), "{text}");
+    let audit = harness.service.audit_log();
+    assert!(!audit.contains(KEY), "{audit}");
+}
+
+async fn status_of_an_unpaired_device_omits_the_key_hash() {
+    let harness = Harness::start().await;
+    let mut client = harness.client().await;
+    client.request(install("phone-a")).await;
+
+    let reply = client.request(status("ipad-b")).await;
+
+    assert_eq!(reply["paired"], false, "{reply}");
+    assert!(reply.get("key_hash").is_none(), "{reply}");
+}
+
+async fn status_with_an_unreadable_pairing_omits_the_key_hash() {
+    let harness = Harness::start().await;
+    let mut client = harness.client().await;
+    client.request(install("phone-a")).await;
+    let file = harness.home.path().join(".purrdr/push-phone-a/pairing");
+    std::fs::write(&file, "purrdr-push 1\nendpoint=https://example.test\nkey=not-hex\n").unwrap();
+
+    let reply = client.request(status("phone-a")).await;
+
+    assert_eq!(reply["paired"], true, "{reply}");
+    assert!(reply.get("key_hash").is_none(), "{reply}");
 }
 
 async fn failed_plugin_install_leaves_the_home_as_before() {
@@ -721,6 +768,15 @@ fn tests() -> Vec<TestCase> {
             Box::pin(install_writes_the_pairing_and_installs_the_plugin_without_session())
         }),
         ("second_device_only_adds_its_pairing", || Box::pin(second_device_only_adds_its_pairing())),
+        ("status_of_a_paired_device_reports_the_key_hash_but_never_the_key", || {
+            Box::pin(status_of_a_paired_device_reports_the_key_hash_but_never_the_key())
+        }),
+        ("status_of_an_unpaired_device_omits_the_key_hash", || {
+            Box::pin(status_of_an_unpaired_device_omits_the_key_hash())
+        }),
+        ("status_with_an_unreadable_pairing_omits_the_key_hash", || {
+            Box::pin(status_with_an_unreadable_pairing_omits_the_key_hash())
+        }),
         ("failed_plugin_install_leaves_the_home_as_before", || {
             Box::pin(failed_plugin_install_leaves_the_home_as_before())
         }),
