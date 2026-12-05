@@ -1,0 +1,1 @@
+{"type":"events.ended","stream_id":"s1","code":"herdr_error","message":"the app fell behind; the host service dropped events it could not deliver","herdr_code":"events_lost"}

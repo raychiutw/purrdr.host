@@ -42,6 +42,14 @@ _Avoid_: Serve 埠、本機埠、Port(單獨說 port 指 SSH 的埠)
 安裝主機服務的兩種走法。標準安裝直接套用建議的設定(預設值，已安裝過時沿用上次的設定);自訂安裝由使用者逐項調整後才安裝。兩種安裝完成後的主機服務沒有差別。
 _Avoid_: 快速安裝／進階安裝、預設安裝
 
+**協定契約**(Protocol contract):
+主機服務與 app 之間訊息的相容規則：已發行的 app 認得的欄位、型別、列舉值與訊息種類只增不改。每個 app 版本線的協定凍結在 `protocol/compat/<版本>/`，由相容測試驗證。
+_Avoid_: API 版本、協定版本(那是 hello 的 `protocol_version` 欄位)
+
+**功能契約**(Feature contract):
+新訊息不靠改協定，而靠主機服務在 `welcome.features` 回報功能名稱:app 只在名稱出現時才用對應的新訊息;沒出現就隱藏功能並提示更新主機服務。
+_Avoid_: 能力協商、feature flag
+
 ## 配對與裝置
 
 **配對碼**(Pairing code):

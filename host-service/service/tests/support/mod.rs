@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod frozen_protocol;
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
