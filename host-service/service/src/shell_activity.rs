@@ -10,7 +10,7 @@
 //! (Pane 更多時輪流查)。
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -58,12 +58,17 @@ pub(crate) struct FinishedCommand {
 impl ShellActivity {
     /// Pane 目前是不是 working;沒查到(還沒查、查不到、不是 shell Pane)是 None。
     pub(crate) fn working(&self, pane_id: &str) -> Option<bool> {
-        self.inner.lock().unwrap().panes.get(pane_id).map(|activity| activity.working)
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .panes
+            .get(pane_id)
+            .map(|activity| activity.working)
     }
 
     /// 忘掉所有結果(herdr 連不上時，舊結果不再可信)。
     pub(crate) fn clear(&self) {
-        self.inner.lock().unwrap().panes.clear();
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner).panes.clear();
     }
 
     /// 依 `snapshot`(`session.snapshot` 的 `result`)對每個 shell Pane 查一次前景程序並更新結果;
@@ -84,7 +89,7 @@ impl ShellActivity {
 
     /// 忘掉已不是 shell Pane 的,並挑出這一輪要問的(依 id 排序後輪流，最多 `MAXIMUM_PANES_PER_CHECK` 個)。
     fn choose(&self, panes: &BTreeSet<String>) -> Vec<String> {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         inner.panes.retain(|pane_id, _| panes.contains(pane_id));
         if panes.is_empty() {
             return Vec::new();
@@ -103,7 +108,7 @@ impl ShellActivity {
 
     /// 記下一次查詢的結果(None 是看不出來:忘掉這個 Pane 的結果)。
     fn record(&self, pane_id: &str, working: Option<bool>, now: Instant) -> Option<FinishedCommand> {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(working) = working else {
             inner.panes.remove(pane_id);
             return None;

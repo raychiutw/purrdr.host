@@ -11,8 +11,9 @@
 
 - **待核准**:`POST /v1/pair` 帶 `device_approval: true` 且主機上已有已核准(未撤銷)的裝置時，發出的權杖先是待核准;沒有已核准裝置(第一台，或全數撤銷後)直接核准。「有沒有已核准裝置」與新增裝置在同一把裝置檔鎖內判斷，兩支裝置同時第一次配對時不會雙雙直接核准。
 - **待核准的權杖只能查自己的狀態**:`GET /v1/pair/status`。WebSocket、`POST /v1/revoke` 等其他入口一律拒絕(`device_pending_approval`／4401)。實作上 `DeviceStore::authenticate` 對待核准、被拒絕、作廢的權杖都回拒絕，只有 `approval_status` 查得到狀態，沒有任何其他程式路徑會把待核准當成已授權。
-- **誰能核准**:已核准、非唯讀、未撤銷的裝置，經 `device_approvals.subscribe` 收事件(唯讀裝置訂閱被拒)、以 `device_approval.answer` 核准或拒絕(`x-write`:唯讀裝置被拒並記 write 稽核;處理端再擋一次)。連線中且已訂閱的收 `device_approval.opened`／`closed`;沒有在線訂閱的核准裝置經推播通知(用它 `push.install` 時記下的推播裝置 id 找推播配對)。推播只叫人打開 app，不帶驗證碼。
-- **驗證碼**:待核准時主機服務以 CSPRNG 產生 6 位數驗證碼。待核准的裝置(`PairApproval.verification_code`)與核准的裝置(`DeviceApprovalRequest.verification_code`)各顯示同一組，使用者比對;**核准時 app 必須把畫面上的碼帶回(`verification_code`)，主機服務以定時比對核對**，不符回 `device_approval_code_mismatch`、不核准、仍在等。選擇「顯示並比對、核准時回帶」而不是「核准的人輸入碼」:使用者不必打字，同時仍擋下「畫面換了一筆、按到另一筆」的誤核准。拒絕不需要碼。驗證碼只在待核准期間存在，結束(核准、拒絕、作廢)即清掉，不寫進稽核紀錄。
+- **誰能核准**:已核准、非唯讀、未撤銷的裝置，經 `device_approvals.subscribe` 收事件(唯讀裝置訂閱被拒)、以 `device_approval.answer` 核准或拒絕(`x-write`:唯讀裝置被拒並記 write 稽核;處理端再擋一次)。連線中且已訂閱的收 `device_approval.opened`／`closed`;沒有在線訂閱的核准裝置經推播通知(用它 `push.install` 時記下的推播裝置 id 找推播配對)。推播只叫人打開 app，不帶驗證碼。核准裝置收到的 `DeviceApprovalRequest` 與訂閱結果都**不含驗證碼**。
+- **驗證碼**:待核准時主機服務以 CSPRNG 產生 6 位數驗證碼，**只顯示在待核准的新裝置畫面上**(`PairApproval.verification_code`)，**不送給核准的裝置**(`device_approval.opened`、`device_approvals.subscribe.result` 都沒有)。核准的人必須看著新裝置，把畫面上的 6 位數**輸入核准裝置**，app 以 `device_approval.answer` 的 `verification_code` 帶回，主機服務以定時比對核對:不符回 `device_approval_code_mismatch`、不核准、仍在等。同一筆累計猜錯 5 次(`MAX_FAILED_APPROVAL_CODE_ATTEMPTS`)就作廢(視同被拒絕:推 `device_approval.closed` outcome `denied`、新裝置查到 denied、記稽核 `code_attempts_exceeded`，之後再答回 `device_approval_closed`)，防暴力猜 6 位數;計次存在裝置檔，主機服務重啟不歸零。拒絕不需要碼。驗證碼只在待核准期間存在，結束(核准、拒絕、作廢)即清掉，不寫進稽核紀錄。
+  - 為什麼改成輸入:原本「兩邊顯示同一組、核准時原樣回帶」擋不住誤核准——主機把碼同時給核准裝置又等它原樣送回，使用者按「核准」就等於比對過了，碼沒有擋下冒名裝置。改成使用者輸入後，沒有看著新裝置的人不知道碼，才是真的第二道關卡(未發行的 0.23.0 協定語意修正，不違反只增不改;`protocol/compat/` 凍結檔不動)。
 - **10 分鐘作廢**:待核准有 `APPROVAL_LIFETIME`(10 分鐘)。是否過期一律以呼叫端給的時間和裝置檔裡的作廢時間比對(`authenticate_at`、`approval_status`、`answer_approval` 都收 `now`，測試可注入)，不靠背景工作:就算掃描沒跑，過期的權杖也立即失效。另有每 15 秒的掃描與裝置輪詢時順便掃，負責把作廢標進裝置檔、寫稽核、通知核准裝置。
 - **拒絕或作廢立即失效**:權杖的 `revoked_at` 設定，之後所有入口回 `device_token_revoked`;用它查狀態仍回 denied／expired(保留 24 小時，之後清掉)，讓 app 知道結果。
 - **稽核**:`device_approval` 事件記 pending、approved、denied、expired、auto_approved_first_device、legacy_app_approved、code_mismatch，核准／拒絕帶 `by_device_id`。
@@ -30,8 +31,8 @@
 
 - **降級繞過**:攻擊者拿到配對碼後只要不帶 `device_approval`，就走舊流程拿到立即可用的權杖，待核准形同虛設。這是為了不弄壞 0.56.x app 付出的代價(它沒有任何辦法完成待核准)。稽核有 `legacy_app_approved` 可事後查。要補洞需要主機端開關「拒絕不認得待核准流程的 app 配對」(`purrdr` 指令，預設關)，另開票;等 0.56.x 淡出後可改預設開。
 - 只有唯讀裝置的主機:待核准沒有人能核准，10 分鐘後作廢(不會自動核准——否則等於沒有關卡)。用 `purrdr` 在主機上重新產生、或 SSH 配對(SSH 登入已證明是主機使用者)可解。
-- 比對驗證碼是使用者的行為，主機服務只能核對「app 回帶的碼」;使用者若不比對直接核准，這道關卡擋不住(釣魚式「請幫我核准」)。裝置名稱由待核准的裝置自己宣稱，只能當提示。
-- `/v1/pair/status` 沒有速率限制(權杖 256 位元，猜測不可行;但仍是未驗證入口)。
+- 驗證碼要使用者輸入，但若攻擊者能讓使用者把新裝置畫面上的碼念出來(釣魚式「請幫我核准」，碼就在攻擊者手上的畫面)，這道關卡仍擋不住。裝置名稱由待核准的裝置自己宣稱，只能當提示。
+- `/v1/pair/status` 有速率限制(依來源位址與全域兩層滑動視窗，超過回 429;經 SSH 橋接時來源都是本機，由全域那層把關)。權杖 256 位元，猜測不可行。未通過驗證的請求不會觸發掃描或寫裝置檔，被拒絕的稽核也有合併上限。
 - 推播內容(`status: device_approval`、`device`)後台(purrdr.server)要認得;不認得的後台會回 400 而不送，核准裝置不在線時就收不到通知(連線中的事件不受影響)。
 - 已核准的裝置要重新 `push.install` 才會記下推播裝置 id;升級前就裝好推播的裝置在那之前離線時收不到待核准推播。
 
