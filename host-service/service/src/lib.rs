@@ -30,6 +30,7 @@ pub mod claude_transcript;
 mod claude_usage;
 mod cli_search;
 pub(crate) mod codex_launcher;
+pub mod codex_live;
 pub(crate) mod codex_profile;
 pub mod codex_transcript;
 pub mod codex_usage;
@@ -156,6 +157,8 @@ pub struct HostServiceConfig {
     pub login_shell: login_shell::LoginShellOptions,
     /// 待核准的新裝置通知核准裝置的推播(#205);測試換成記錄用的 transport。
     pub approval_push: device_approval::ApprovalPush,
+    /// Codex 即時層(#206);測試縮短重試間隔。
+    pub codex_live: codex_live::CodexLiveOptions,
 }
 
 /// 預設埠(127.0.0.1 上)。
@@ -220,6 +223,7 @@ impl HostServiceConfig {
             question_confirmation_wait: agent_requests::DEFAULT_CONFIRMATION_WAIT,
             login_shell: login_shell::LoginShellOptions::default(),
             approval_push: device_approval::ApprovalPush::default(),
+            codex_live: codex_live::CodexLiveOptions::default(),
         })
     }
 }
@@ -404,6 +408,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
             state_directory: config.state_directory.clone(),
         },
         transcripts: config.transcripts,
+        codex_live: config.codex_live,
         service_management: config.service_management,
         pane_locks: pane_lock::PaneLocks::default(),
         terminal_models,

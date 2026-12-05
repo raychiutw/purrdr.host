@@ -243,6 +243,7 @@ async fn welcome_declares_the_agent_requests_feature() {
             "device_approval",
             "push_status_key_hash",
             "push_preview",
+            "codex_live",
             "host_identity"
         ])
     );

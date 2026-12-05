@@ -12,6 +12,8 @@
 | `01-thread-resume-and-agent-message.ndjson` | `initialize`、`thread/start`、`turn/start`,`item/agentMessage/delta` 串流到 `turn/completed`;之後第二個 client 以 `thread/resume` 加入同一個執行緒(回應內含完整 turns) |
 | `02-approval-user-input-and-preempt.ndjson` | 兩個 client 都 `thread/resume` 同一個執行緒。(1) `item/commandExecution/requestApproval`(`echo hello`,`approvalPolicy: untrusted`)兩端都收到,A 回 `accept`,雙方收到 `serverRequest/resolved`;(2) Plan 模式下 `item/tool/requestUserInput`(isBlocking)兩端都收到,**B 搶先回答**,雙方收到 `serverRequest/resolved`,A 之後才送的遲到回覆沒有錯誤回應、也不影響後續事件 |
 
+| `03-loaded-thread-check-before-resume.ndjson` | 主機服務即時層(raychiutw/purrdr.host#206)的加入流程,**不送 prompt、沒有模型呼叫**。B1(主機服務的角色)`initialize` 後以 `thread/loaded/list` 查到 thread 不在 daemon 裡(空清單),關掉連線;A(TUI 的角色)`thread/start` 並以 `thread/inject_items` 寫一則助理訊息讓 rollout 落地;B2 重試時 `thread/loaded/list` 列出該 thread,`thread/resume`(`excludeTurns: true`)成功。錄製日期 2026-12-06,同版 daemon 以 `codex app-server daemon start` 在隔離的 `CODEX_HOME` 啟動(沒有登入檔) |
+
 每行一則 JSON:`{"t": 相對秒數, "client": "A"|"B", "dir": "c2s"|"s2c", "msg": <JSON-RPC 訊息>}`。`client` 是錄製時的連線名;`s2c` 同一則廣播會各有一行(每個 client 一行)。
 
 ## 真實錄製與手工構造
@@ -22,6 +24,13 @@
 - `item/tool/requestUserInput` 要在 `turn/start` 帶 `collaborationMode: {mode: "plan", settings: {model}}` 才會出現。
 - server 發起的請求(核准、提問)的 `id` 從 0 起算,每個連線共用同一個 id(同一則請求廣播給所有已 `thread/resume` 的 client)。
 - 另一端已回答後,`serverRequest/resolved`(`params.requestId`)廣播給所有 client;之後再送來的回覆被靜默忽略。
+- control socket 的位置是 `$CODEX_HOME/app-server-control/app-server-control.sock`(`codex app-server daemon version` 的 `socketPath`)。
+- 真的 `initialize` 回應 `userAgent` 是 `<clientInfo.name>/<Codex 版本> (<OS 版本>; <架構>) <終端機>/<版本> (…)`,版本在第一個 `/` 之後(提交的 fixture 已換成 `purrdr-fixture-recorder/0.174.0 (fixture)`)。
+- `thread/start` 之後還沒有任何 turn 時 rollout 不落地,這時 `thread/resume` 回錯誤 `no rollout found for thread id …`(主機服務本來就要先找到 rollout 才會加入)。
+- `thread/resume` 帶 `excludeTurns: true` 時不再送 `deprecationNotice`。
+- `rollout` 第一行 `session_meta` 的 `payload.id` 與 thread id 相同(主機服務以它把 Pane 對應到 thread)。
+
+`FakeCodexAppServer` 的補答:主機服務在 `thread/resume` 前一定先送 `thread/loaded/list`,01、02 錄製時沒有這一步;重播 01、02 時以 03 的 B2 錄到的回應補答(三份清洗後的 thread id 都是 `…0002`)。這是把兩份真實錄製組合起來,不是手寫的訊息;版本太舊的 daemon 錄不到,`codex_live.rs` 的測試把 03 的 `userAgent` 版本改成 0.156.0,測試裡寫明。
 
 ## 清洗(提交前)
 
