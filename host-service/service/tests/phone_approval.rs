@@ -307,7 +307,14 @@ async fn deny_with_a_message_uses_it_as_the_deny_message() {
     let hook = fixture.permission_request(json!({"command": "ls"}), json!([])).await;
     let opened = next_message_of_type(&mut device, "agent_request.opened").await;
 
-    let reply = answer_with_message(&mut device, opened["agent_request"]["agent_request_id"].as_str().unwrap(), "deny", None, Some("請改用 git mv,不要直接刪檔")).await;
+    let reply = answer_with_message(
+        &mut device,
+        opened["agent_request"]["agent_request_id"].as_str().unwrap(),
+        "deny",
+        None,
+        Some("請改用 git mv,不要直接刪檔"),
+    )
+    .await;
 
     assert_eq!(reply["type"], "permission.answer.result", "{reply}");
     let decision = hook_decision(&hook.response().await.1);
@@ -322,7 +329,14 @@ async fn deny_with_a_blank_message_keeps_the_default_text() {
     let hook = fixture.permission_request(json!({"command": "ls"}), json!([])).await;
     let opened = next_message_of_type(&mut device, "agent_request.opened").await;
 
-    answer_with_message(&mut device, opened["agent_request"]["agent_request_id"].as_str().unwrap(), "deny", None, Some("  \n ")).await;
+    answer_with_message(
+        &mut device,
+        opened["agent_request"]["agent_request_id"].as_str().unwrap(),
+        "deny",
+        None,
+        Some("  \n "),
+    )
+    .await;
 
     assert_eq!(hook_decision(&hook.response().await.1)["message"], "Denied from Purrdr on the phone");
 }
@@ -334,7 +348,14 @@ async fn a_message_on_allow_once_is_ignored() {
     let hook = fixture.permission_request(json!({"command": "ls"}), json!([])).await;
     let opened = next_message_of_type(&mut device, "agent_request.opened").await;
 
-    let reply = answer_with_message(&mut device, opened["agent_request"]["agent_request_id"].as_str().unwrap(), "allow_once", None, Some("不該出現")).await;
+    let reply = answer_with_message(
+        &mut device,
+        opened["agent_request"]["agent_request_id"].as_str().unwrap(),
+        "allow_once",
+        None,
+        Some("不該出現"),
+    )
+    .await;
 
     assert_eq!(reply["type"], "permission.answer.result", "{reply}");
     assert_eq!(hook_decision(&hook.response().await.1), json!({"behavior": "allow"}));
