@@ -299,6 +299,7 @@ async fn welcome_declares_the_question_feature_beside_agent_requests() {
             "paged_tool_output",
             "device_approval",
             "push_status_key_hash",
+            "push_preview",
             "host_identity"
         ])
     );

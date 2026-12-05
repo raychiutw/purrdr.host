@@ -75,6 +75,21 @@ fn an_optional_field_added_to_a_message_the_app_sends_is_compatible() {
     assert!(breaking_changes(&frozen, &added_optional).is_empty());
 }
 
+/// 推播「帶內容」(#215):0.56.x app 解得開帶 include_preview 的 push.status.result;
+/// 它送的 push.update_muted 沒有 include_preview,新主機服務解成「沒給」(保留原設定，不會關掉)。
+#[test]
+fn push_preview_fields_stay_compatible_with_the_frozen_app() {
+    let status =
+        support::frozen_protocol::read_json(support::frozen_protocol::protocol_directory().join("examples/server.push-status-result-include-preview.json"));
+    FROZEN.assert_app_can_decode(&status, "push.status.result 帶 include_preview");
+
+    let muted: purrdr_host_service::protocol::ClientMessage = serde_json::from_value(FROZEN.example("client.push-update-muted.json")).unwrap();
+    let purrdr_host_service::protocol::ClientMessage::PushUpdateMuted(request) = muted else {
+        panic!("不是 push.update_muted:{muted:?}");
+    };
+    assert_eq!(request.include_preview, None);
+}
+
 #[tokio::test]
 async fn service_answers_frozen_app_messages_in_a_shape_the_frozen_app_decodes() {
     let herdr = FakeHerdr::start(vec![

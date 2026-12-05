@@ -77,6 +77,7 @@ mod plan_usage;
 mod process_tree;
 mod push_delivery;
 mod push_plugin;
+mod push_preview;
 mod question_confirmation;
 mod question_request;
 pub mod rate_limit;
@@ -339,6 +340,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
             direct,
             plan_usage.clone(),
             antigravity_questions,
+            config.transcripts.clone(),
         );
         (observer, task)
     });

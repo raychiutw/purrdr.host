@@ -884,7 +884,7 @@ fn remove_image_numbers(line: &str) -> String {
     output
 }
 
-fn plain_text(text: &str) -> String {
+pub(crate) fn plain_text(text: &str) -> String {
     let cleaned = text.replace("**", "").replace("__", "").replace('`', "");
     let lines: Vec<&str> = cleaned.split('\n').map(markdown_leader_removed).collect();
     lines.join(" ").split_whitespace().collect::<Vec<_>>().join(" ")
