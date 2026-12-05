@@ -1,0 +1,1 @@
+{"type":"agent_integration.install.result","request_id":"r-ai-i1","integration":{"agent":"claude","state":"current","version":11,"latest_version":11,"path":".claude/hooks/herdr-agent-state.sh","installed_by_purrdr":true},"restart_required":true}
