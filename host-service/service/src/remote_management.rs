@@ -201,7 +201,7 @@ pub(crate) async fn set_auto_update(management: Option<ServiceManagement>, reque
     }
 }
 
-/// `host_service.set_channel`:不認得的頻道值在解碼時就以 invalid_message 擋下，這裡不會收到。
+/// `host_service.set_channel`:不認得的頻道值解碼成 `Unrecognized`(serde other),由這裡回 invalid_message。
 pub(crate) async fn set_channel(management: Option<ServiceManagement>, request_id: String, channel: HostServiceChannel) -> ServerMessage {
     let Some(channel) = channel_of(channel) else {
         return error(Some(request_id), ErrorCode::InvalidMessage, "unrecognized update channel");

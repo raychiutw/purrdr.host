@@ -72,6 +72,20 @@ if "set-version" not in str(jobs["build"]["steps"]):
     problems.append("build 要先把 Cargo 版號改成 beta 版號，執行檔回報的版本才會與 tag 一致")
 if not any("prune" in step.get("run", "") for step in jobs["publish"]["steps"]):
     problems.append("publish 要有清理舊 beta 的步驟")
+# 正式版的 run 不能被 beta 的 run 取消:不能有 workflow 層級的共用 concurrency(排隊中的 run 會被後到的取消),
+# 序列化改在 publish job,依頻道分群組,正式版的群組帶版本號。
+if "concurrency" in workflow:
+    problems.append("不要有 workflow 層級的 concurrency:共用群組時排隊中的正式版 run 會被後到的 beta 取消")
+concurrency = jobs["publish"].get("concurrency")
+if not isinstance(concurrency, dict):
+    problems.append("publish 要有 job 層級的 concurrency")
+else:
+    group = str(concurrency.get("group", ""))
+    if concurrency.get("cancel-in-progress") is not False:
+        problems.append("publish 的 concurrency 不可取消進行中的發行")
+    for needed in ("needs.version.outputs.channel", "needs.version.outputs.version", "github.run_id"):
+        if needed not in group:
+            problems.append(f"publish 的 concurrency 群組要依 {needed} 區分(正式版、beta、試跑不同群組):{group}")
 for problem in problems:
     print(f"FAIL: {problem}")
 sys.exit(1 if problems else 0)

@@ -86,6 +86,32 @@ expect "Cargo.toml 的相依版本不動" 'serde = { version = "1.0.0" }' "$(gre
 expect "Cargo.lock 只改主機服務那筆" "0.22.0 0.23.0-beta.4 0.22.0" "$(awk '/^version/ { gsub(/.*= "|"/, ""); printf "%s%s", sep, $0; sep = " " }' "$work/host-service/Cargo.lock")"
 (cd "$work" && sh "$set_version" not-a-version) >/dev/null 2>&1 && fail "非 SemVer 版號要擋"
 
+# release-tags:列出已發行 Release 的 tag,draft(失敗的 run 留下的)不算。以假的 gh 驗證(不連網)。
+tags_script="$root/scripts/host-service-release-tags.sh"
+fake="$(mktemp -d "${PURRDR_TEST_TMPDIR:-${TMPDIR:-/tmp}}/beta-fake-gh.XXXXXX")"
+trap 'rm -rf "$work" "$fake"' EXIT
+cat > "$fake/gh" <<'GH'
+#!/bin/sh
+# 假的 gh:只認 `release list --limit N --json tagName,isDraft`,印固定的 JSON。
+case "$*" in
+  *"release list"*"--json tagName,isDraft"*) ;;
+  *) echo "假 gh 不認得:$*" >&2; exit 1 ;;
+esac
+cat <<'JSON'
+[
+ {"tagName":"host-service-v0.22.0","isDraft":false},
+ {"tagName":"host-service-v0.23.0-beta.1","isDraft":false},
+ {"tagName":"host-service-v0.23.0-beta.2","isDraft":true},
+ {"tagName":"host-service-v0.23.0-beta.3","isDraft":true}
+]
+JSON
+GH
+chmod +x "$fake/gh"
+listed="$(PATH="$fake:$PATH" sh "$tags_script" 2>/dev/null | tr '\n' ' ')"
+expect "release-tags 排除 draft" "host-service-v0.22.0 host-service-v0.23.0-beta.1 " "$listed"
+expect "draft 不影響下一個 beta 序號" "0.23.0-beta.2" "$(PATH="$fake:$PATH" sh "$tags_script" 2>/dev/null | sh "$beta" next 0.22.0)"
+expect "draft 不佔 prune 的保留名額" "" "$(PATH="$fake:$PATH" sh "$tags_script" 2>/dev/null | sh "$beta" prune 1)"
+
 if [ "$failures" -ne 0 ]; then
   echo "$failures 項失敗"
   exit 1
