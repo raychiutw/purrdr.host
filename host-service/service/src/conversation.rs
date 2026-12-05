@@ -330,11 +330,7 @@ fn model_from_command_output(note: &str) -> Option<String> {
 
 /// 每行解出的訊息(行序號, 訊息)。
 fn parse_records(agent: AgentKind, records: &[Record]) -> Vec<(usize, TranscriptMessage)> {
-    records
-        .iter()
-        .enumerate()
-        .flat_map(|(index, record)| agent.messages(&record.text).into_iter().map(move |message| (index, message)))
-        .collect()
+    agent.parse_lines(records.iter().map(|record| record.text.as_str()))
 }
 
 /// 訊息的 JSON 文字;同 id 的留第一次出現的位置、最後一次的內容。
