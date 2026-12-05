@@ -1,7 +1,7 @@
 //! Pi 與 OMP 共用的 session journal 逐行解析成訊息(行為規格 §4.5,raychiutw/purrdr.host#137)。
 //!
 //! 規則與 app 的 `PiJournalParser` 相同，兩端共用 `protocol/agent-transcript-cases.json`。依檔案順序讀，不重建分支。
-//! 認不得的內容區塊保留原文(`Unrecognized`,只適用主機服務，ADR-0018)。
+//! 認不得的內容區塊保留原文(`Unrecognized`,只適用主機服務，purrdr.ios#ADR-0018)。
 
 use serde_json::{Map, Value};
 

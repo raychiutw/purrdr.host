@@ -1,4 +1,4 @@
-//! 主機心跳與睡眠回報(raychiutw/purrdr.host#99、ADR-0017):不連網路、不讓機器睡眠。
+//! 主機心跳與睡眠回報(raychiutw/purrdr.host#99、purrdr.server#ADR-0017):不連網路、不讓機器睡眠。
 //! 狀態機以明確的 `Instant` 驅動;排程以很短的真實時間跑，事件用 channel 等，不靠固定 sleep。
 
 use std::path::Path;

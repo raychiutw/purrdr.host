@@ -1574,7 +1574,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 開 Pane 終端機(ADR-0005):主機服務以子行程執行 herdr terminal session control;唯讀裝置改用 observe(只能看)。串流識別碼就是這個請求的 request_id。
+    /// 開 Pane 終端機(purrdr.ios#ADR-0005):主機服務以子行程執行 herdr terminal session control;唯讀裝置改用 observe(只能看)。串流識別碼就是這個請求的 request_id。
     public struct PaneTerminalOpen: Codable, Sendable, Equatable {
         public var requestId: String
         /// pane id 或 terminal id。

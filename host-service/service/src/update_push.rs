@@ -1,4 +1,4 @@
-//! 更新事件推播(raychiutw/purrdr.host#22、ADR-0004):對 `~/.purrdr/push-<裝置>/pairing` 的每支裝置送主機服務事件。
+//! 更新事件推播(raychiutw/purrdr.host#22、purrdr.ios#ADR-0004):對 `~/.purrdr/push-<裝置>/pairing` 的每支裝置送主機服務事件。
 //! 只帶密鑰、事件與版本;密鑰只放在 HTTP 本文。
 
 use std::path::{Path, PathBuf};

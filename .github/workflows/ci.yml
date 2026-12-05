@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # 主機服務(host-service/,raychiutw/purrdr.ios ADR-0010):三平台各跑一次，herdr socket 路徑解析與假 herdr socket
+  # 主機服務(host-service/,ADR-0010):三平台各跑一次，herdr socket 路徑解析與假 herdr socket
   # (macOS／Linux 是 Unix socket,Windows 是 named pipe)都要在該平台實跑。
   # 協定型別(Rust 與 generated/swift/)是否與 protocol/host-service.schema.json 同步，由 codegen 的測試把關。
   # 主機外掛(host-plugin/)的 notify.sh 測試在 macOS／Linux 實跑(plugin-tests)。

@@ -1,4 +1,4 @@
-//! 提問回答送出後，以 Claude 的對話紀錄確認結果(raychiutw/purrdr.host#151、ADR-0020):只有對話紀錄出現結果才算數。
+//! 提問回答送出後，以 Claude 的對話紀錄確認結果(raychiutw/purrdr.host#151、purrdr.ios#ADR-0020):只有對話紀錄出現結果才算數。
 //!
 //! 實測(raychiutw/purrdr.host#126)結果行約 0.3 秒內出現，所以輪詢到上限為止，等不到就回無法確認。
 //! 只讀開啟請求之後新增的內容，以 `tool_use_id` 找結果行;還沒拿到 `tool_use_id` 時改比對題目全文。

@@ -1,4 +1,4 @@
-//! Agent 的提問(Claude 的 `AskUserQuestion`,raychiutw/purrdr.host#151、ADR-0020 2026-12-02):
+//! Agent 的提問(Claude 的 `AskUserQuestion`,raychiutw/purrdr.host#151、purrdr.ios#ADR-0020 2026-12-02):
 //! 把 `PermissionRequest` hook 的輸入變成 `kind: question` 的請求，並把裝置的回答變成 hook 要輸出的決定。
 //!
 //! 送出前逐題檢查:Claude 會把缺答案、空字串當成使用者不答，所以不合格的回答在這裡就被拒。

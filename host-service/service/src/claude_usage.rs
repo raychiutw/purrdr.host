@@ -2,7 +2,7 @@
 //!
 //! 0.56.0 起方案用量走 API(`claude_cli.rs`),不再安裝包裝;已裝的(app 經 SSH 或舊主機服務)在主機服務啟動時與
 //! `claude_usage.install`／`remove` 還原。還原依 app 的 `ClaudePlanUsageHost`／`ReversibleHostWrite`
-//! (purrdr.ios,ADR-0002)同一套規則與檔案:
+//! (purrdr.ios#ADR-0002)同一套規則與檔案:
 //! - 包裝腳本與原本的指令放在 `~/.purrdr/claude-usage/`(`statusline.sh`／`statusline.ps1`、`original-command`);
 //! - `journal.json` 是 app 的 `HostWriteJournal`(`version`、`entries[{path, original, installed, installedDigest}]`、
 //!   `createdDirectories`;`original`／`installed` 是標準 base64,`path` 相對家目錄);

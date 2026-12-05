@@ -1,4 +1,4 @@
-//! 主機外掛腳本(`host-plugin/`,raychiutw/purrdr.ios ADR-0004):herdr 在 `pane.agent_status_changed` 時以新程序執行它。
+//! 主機外掛腳本(`host-plugin/`,purrdr.ios#ADR-0004):herdr 在 `pane.agent_status_changed` 時以新程序執行它。
 //!
 //! 在暫存家目錄真的執行 `host-plugin/notify.sh`,herdr 給的環境變數照 herdr 文件
 //! (`HERDR_PLUGIN_EVENT`、`HERDR_PLUGIN_EVENT_JSON`、`HERDR_PLUGIN_CONTEXT_JSON`、`HERDR_BIN_PATH`)手動帶入;

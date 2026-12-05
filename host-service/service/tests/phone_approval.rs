@@ -1,4 +1,4 @@
-//! 手機核准(raychiutw/purrdr.host#129、ADR-0020):Claude 的 PermissionRequest hook 等主機服務回答，
+//! 手機核准(raychiutw/purrdr.host#129、purrdr.ios#ADR-0020):Claude 的 PermissionRequest hook 等主機服務回答，
 //! 裝置經 `agent_requests.subscribe` 看到請求、以 `permission.answer` 回答，與 TUI 先答先贏。
 //!
 //! hook 以 HTTP 長連線等答案(測試直接扮演 hook 行程);回答、逾時、對方離開各是外部可見的行為。

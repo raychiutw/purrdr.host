@@ -1,6 +1,6 @@
 //! 還原舊版 app 以密碼加進 `authorized_keys` 的公鑰(raychiutw/purrdr.host#177):`authorized_key.restore`。
 //!
-//! 依 app 的 `AuthorizedKeyInstaller`／`ReversibleHostWrite`(purrdr.ios,ADR-0002)同一套安裝紀錄與規則:
+//! 依 app 的 `AuthorizedKeyInstaller`／`ReversibleHostWrite`(purrdr.ios#ADR-0002)同一套安裝紀錄與規則:
 //! - 使用者檔案 `~/.ssh/authorized_keys`:`~/.purrdr/authorized-key/journal.json`(app 的 `HostWriteJournal`)。仍是安裝寫入的樣子就
 //!   換回安裝前的內容(原本不存在就刪除);安裝後被改過就只拿掉安裝加的那一行公鑰(出現次數比安裝前多才拿,最多一行);寫入前比對檔案沒被別人改過。安裝時建的空資料夾與紀錄資料夾一併移除。
 //! - Windows 管理員帳號:OpenSSH 只讀 `%ProgramData%\ssh\administrators_authorized_keys`,安裝前後的內容記在

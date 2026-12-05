@@ -2,7 +2,7 @@
 //!
 //! 規則與 app 的 `CodexTranscriptParser` 相同，兩端共用 `protocol/agent-transcript-cases.json`。
 //! 只有 `response_item` 成為訊息;`event_msg` 是同一輪的重複，只取圖片生成結束的存檔路徑。
-//! 訊息中認不得的內容區塊保留原文(`Unrecognized`,只適用主機服務，ADR-0018)。
+//! 訊息中認不得的內容區塊保留原文(`Unrecognized`,只適用主機服務，purrdr.ios#ADR-0018)。
 
 use serde_json::{Map, Value};
 

@@ -1,7 +1,7 @@
 //! Grok 對話紀錄(ACP `session/update` 通知的 JSONL)逐行解析成訊息(行為規格 §4.3,raychiutw/purrdr.host#137)。
 //!
 //! 規則與 app 的 `GrokTranscriptParser` 相同，兩端共用 `protocol/agent-transcript-cases.json`。
-//! 認不得的內容保留原文(`Unrecognized`,只適用主機服務，ADR-0018)。
+//! 認不得的內容保留原文(`Unrecognized`,只適用主機服務，purrdr.ios#ADR-0018)。
 
 use serde_json::{Map, Value};
 

@@ -1,7 +1,7 @@
 //! Antigravity(`agy`)的 step JSONL 逐行解析成訊息(行為規格 §4.4,raychiutw/purrdr.host#137)。
 //!
 //! 規則與 app 的 `AntigravityTranscriptParser` 相同，兩端共用 `protocol/agent-transcript-cases.json`。
-//! 認不得的 step 種類保留原文(`Unrecognized`,只適用主機服務，ADR-0018)。
+//! 認不得的 step 種類保留原文(`Unrecognized`,只適用主機服務，purrdr.ios#ADR-0018)。
 
 use serde_json::{Map, Value};
 

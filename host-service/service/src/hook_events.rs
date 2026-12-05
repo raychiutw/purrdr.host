@@ -1,4 +1,4 @@
-//! Claude hook 事件的入口(raychiutw/purrdr.host#128、ADR-0020):`POST /v1/hook`。
+//! Claude hook 事件的入口(raychiutw/purrdr.host#128、purrdr.ios#ADR-0020):`POST /v1/hook`。
 //!
 //! hook(`claude_hook.rs`)以主機服務資料夾裡的 `hook-token` 認證，只有本人讀得到。收到事件只依工具呼叫的開始、結束與一輪結束
 //! 通知 `agent_requests`(權限請求與提問靠它知道 TUI 是否先答);不讀取也不保存對話紀錄(ADR-0024)。

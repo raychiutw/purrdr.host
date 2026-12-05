@@ -1,4 +1,4 @@
-//! Claude 的權限請求(`PermissionRequest` hook,raychiutw/purrdr.host#129、ADR-0020):
+//! Claude 的權限請求(`PermissionRequest` hook,raychiutw/purrdr.host#129、purrdr.ios#ADR-0020):
 //! 把 hook 輸入變成 [`AgentRequest`](agent_requests.rs)，並把裝置的回答變成 hook 要輸出的決定。
 //! 只提供「允許一次」「拒絕」與 Claude 自己的選項(`permission_suggestions`)。
 

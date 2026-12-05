@@ -1,4 +1,4 @@
-//! `purrdr-host-service ssh-pair [--state-dir <資料夾>]`:SSH 登入後換裝置權杖(ADR-0018),不必掃 QR code。
+//! `purrdr-host-service ssh-pair [--state-dir <資料夾>]`:SSH 登入後換裝置權杖(purrdr.ios#ADR-0018),不必掃 QR code。
 //! stdin 讀 `SshPairRequest`(裝置名稱不經 shell 引號),stdout 回 `PairResponse`;失敗時 stdout 是 `ErrorMessage`。
 
 use std::io::Read;

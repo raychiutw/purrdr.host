@@ -1,4 +1,4 @@
-//! 提問與回答(Claude,raychiutw/purrdr.host#151、ADR-0020 2026-12-02):`AskUserQuestion` 經 `PermissionRequest` hook 變成
+//! 提問與回答(Claude,raychiutw/purrdr.host#151、purrdr.ios#ADR-0020 2026-12-02):`AskUserQuestion` 經 `PermissionRequest` hook 變成
 //! `kind: question` 的請求，裝置以 `question.answer` 整組回答，結果以對話紀錄為準。
 //!
 //! 測試扮演 hook 行程(HTTP 長連線)與 Claude 寫的對話紀錄；herdr 是假的，家目錄是暫存資料夾。

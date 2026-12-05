@@ -9,7 +9,7 @@ use purrdr_host_service::transport::{MemoryPeer, OutboundFrame};
 use serde_json::{Value, json};
 use support::{FakeHerdr, recorded, start_service};
 
-/// 每個訂閱的待送上限(ADR-0018)。
+/// 每個訂閱的待送上限(purrdr.ios#ADR-0018)。
 const PENDING_MESSAGE_LIMIT: usize = 1_000;
 
 fn hello() -> Value {

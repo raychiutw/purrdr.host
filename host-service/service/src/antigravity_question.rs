@@ -1,4 +1,4 @@
-//! Antigravity 的提問(`ask_question`,raychiutw/purrdr.host#152、ADR-0020 2026-12-02):讀對話紀錄取題目、
+//! Antigravity 的提問(`ask_question`,raychiutw/purrdr.host#152、purrdr.ios#ADR-0020 2026-12-02):讀對話紀錄取題目、
 //! 比對畫面上的提問框、把回答變成兩段送鍵的計畫。實際送鍵與確認見 `antigravity_flow.rs`。
 //!
 //! 按鍵規則(Antigravity CLI 1.5.21,#126):單選按數字就選定並前進(最後一題直接送出);多選按數字切換勾選、Enter 送出這題;

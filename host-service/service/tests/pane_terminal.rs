@@ -1,4 +1,4 @@
-//! Pane 終端機(#61、ADR-0005):主機服務以子行程執行 `herdr terminal session control`／`observe`,
+//! Pane 終端機(#61、purrdr.ios#ADR-0005):主機服務以子行程執行 `herdr terminal session control`／`observe`,
 //! 轉接 NDJSON 畫面更新與輸入。以真正的 WebSocket client 從協定這一端驗證。
 //!
 //! 假的 herdr CLI 就是這支測試執行檔本身(`fake-herdr` 參數):回放 #4 spike 錄製的 stdout,

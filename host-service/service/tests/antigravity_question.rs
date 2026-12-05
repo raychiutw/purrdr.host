@@ -1,4 +1,4 @@
-//! Antigravity 的提問(raychiutw/purrdr.host#152、ADR-0020 2026-12-02):題目讀對話紀錄、回答由主機兩段送鍵並核對畫面，
+//! Antigravity 的提問(raychiutw/purrdr.host#152、purrdr.ios#ADR-0020 2026-12-02):題目讀對話紀錄、回答由主機兩段送鍵並核對畫面，
 //! 結果以對話紀錄為準。協定與 Claude 的提問(#151)相同，來源與送出方式不同。
 //!
 //! 畫面與對話紀錄的形狀是**手寫的**(Antigravity CLI 1.5.21，依 raychiutw/purrdr.host#126 留言描述)，不是真 TUI 錄製;
