@@ -7,6 +7,7 @@
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use crate::claude_branch;
 use crate::transcript_json::{grapheme_count, grapheme_prefix, integer, normalized_date, object_array, stable_id, string, truncated};
 
 /// 工具輸入預覽的上限(字)。
@@ -228,10 +229,18 @@ pub struct AgentFileHunk {
 /// 紀錄(`[Image: source: <路徑>]`,`promptId` 相同,沒有就以 `parentUuid` 串回 prompt)。
 /// 這裡把來源註記的路徑併回前一則帶圖的 prompt(放在圖片片段之前,與舊格式「註記與圖片同一筆」的順序一致),
 /// 對不到 prompt 的註記照舊丟掉。只在同一批行內合併:prompt 與註記被切在兩批時,註記不會補上。
+///
+/// 整批是快照時只留目前的分支(#201):rewind、編輯 prompt、重新生成留下的舊分支以 `parentUuid` 回溯判斷後丟掉(規則見 `claude_branch`),
+/// 行序號仍是原本的序號。
 pub fn parse_lines<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<(usize, TranscriptMessage)> {
+    let lines: Vec<&str> = lines.into_iter().collect();
+    let on_current_branch = claude_branch::current_branch_mask(&lines);
     let mut parsed: Vec<(usize, TranscriptMessage)> = Vec::new();
     let mut open: Option<OpenImagePrompt> = None;
     for (index, line) in lines.into_iter().enumerate() {
+        if !on_current_branch[index] {
+            continue;
+        }
         if line.contains("[Image: source: ")
             && let Some(note) = image_source_note(line)
         {

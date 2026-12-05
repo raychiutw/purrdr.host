@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::agent_kind::AgentKind;
+use crate::claude_branch::BranchTracker;
 use crate::claude_transcript::{self, Role, TranscriptMessage, TranscriptPart};
 use crate::follow::{self, Check};
 use crate::message_text;
@@ -435,10 +436,12 @@ pub(crate) struct StreamState {
     facts: ConversationFacts,
     sent_metadata: Option<ConversationMetadata>,
     sent_progress: Option<ConversationProgress>,
+    /// 目前分支的鏈尾(只有 Claude 有分支;#201)。新行接不上就是 rewind,重送快照。
+    branch: Option<BranchTracker>,
 }
 
 impl StreamState {
-    fn new(path: &Path, cursor: u64, head: Vec<u8>, anchor: Vec<u8>, facts: ConversationFacts) -> Self {
+    fn new(path: &Path, cursor: u64, head: Vec<u8>, anchor: Vec<u8>, facts: ConversationFacts, branch: Option<BranchTracker>) -> Self {
         StreamState {
             path: path.to_owned(),
             cursor,
@@ -448,6 +451,7 @@ impl StreamState {
             facts,
             sent_metadata: None,
             sent_progress: None,
+            branch,
         }
     }
 
@@ -474,13 +478,26 @@ impl StreamState {
 }
 
 /// metadata 與進度要看的前文:`from` 之前有限範圍的行。
-fn lookback(path: &Path, agent: AgentKind, from: u64, facts: &mut ConversationFacts) {
+/// 回傳讀到的前文(供建立分支追蹤用)。
+fn lookback(path: &Path, agent: AgentKind, from: u64, facts: &mut ConversationFacts) -> Vec<Record> {
     if from == 0 {
-        return;
+        return Vec::new();
     }
-    if let Ok(earlier) = transcript::window(path, from, LOOKBACK_LINES, Some(LOOKBACK_BYTES)) {
-        fold_facts(facts, agent, &earlier.records);
+    match transcript::window(path, from, LOOKBACK_LINES, Some(LOOKBACK_BYTES)) {
+        Ok(earlier) => {
+            fold_facts(facts, agent, &earlier.records);
+            earlier.records
+        }
+        Err(_) => Vec::new(),
     }
+}
+
+/// Claude 才有分支:以前文與快照的行建立鏈尾追蹤。
+fn branch_tracker(agent: AgentKind, records: &[&[Record]]) -> Option<BranchTracker> {
+    (agent == AgentKind::Claude).then(|| {
+        let lines: Vec<&str> = records.iter().flat_map(|part| part.iter().map(|record| record.text.as_str())).collect();
+        BranchTracker::seeded(&lines)
+    })
 }
 
 /// 位置 `offset` 的游標文字。
@@ -502,11 +519,12 @@ pub(crate) fn snapshot(path: &Path, agent: AgentKind, limit: usize, max_bytes: O
     let size = transcript::probe(path)?;
     let window = read_window(path, agent, size, limit, snapshot_max_bytes(max_bytes))?;
     let mut facts = ConversationFacts::default();
-    lookback(path, agent, window.chunk.start, &mut facts);
+    let earlier = lookback(path, agent, window.chunk.start, &mut facts);
     fold_facts(&mut facts, agent, &window.chunk.records);
+    let branch = branch_tracker(agent, &[&earlier, &window.chunk.records]);
     let (head, anchor) = identity_at(path, window.chunk.end)?;
     let older_cursor = older_cursor_of(path, window.boundary, u64::MAX)?;
-    let mut stream = StreamState::new(path, window.chunk.end, head, anchor, facts);
+    let mut stream = StreamState::new(path, window.chunk.end, head, anchor, facts, branch);
     let page = ConversationPage {
         reset: true,
         messages: window.messages,
@@ -546,8 +564,9 @@ fn resume(
     anchor: Vec<u8>,
 ) -> Result<(ConversationPage, StreamState), TranscriptFailure> {
     let mut facts = ConversationFacts::default();
-    lookback(path, agent, offset, &mut facts);
-    let mut stream = StreamState::new(path, offset, head, anchor, facts);
+    let earlier = lookback(path, agent, offset, &mut facts);
+    let branch = branch_tracker(agent, &[&earlier]);
+    let mut stream = StreamState::new(path, offset, head, anchor, facts, branch);
     match advance(path, agent, &mut stream) {
         Advance::Page(page) => Ok((page, stream)),
         Advance::Idle => {
@@ -588,7 +607,7 @@ pub(crate) fn older(path: &Path, agent: AgentKind, cursor: &str, limit: usize, m
 pub(crate) enum Advance {
     Idle,
     Page(ConversationPage),
-    /// 紀錄變小或被換掉:游標失效。
+    /// 紀錄變小或被換掉(游標失效),或 Claude 的目前分支換了(rewind):重送快照。
     Restart,
     Failed(TranscriptFailure),
 }
@@ -600,6 +619,12 @@ pub(crate) fn advance(path: &Path, agent: AgentKind, stream: &mut StreamState) -
             stream.anchor = anchor;
             if chunk.records.is_empty() {
                 return Advance::Idle;
+            }
+            if let Some(branch) = stream.branch.as_mut()
+                && chunk.records.iter().any(|record| !branch.extend(&record.text))
+            {
+                // 新行接回較早的行(rewind、編輯 prompt、重新生成):目前的鏈換了，重送快照。
+                return Advance::Restart;
             }
             fold_facts(&mut stream.facts, agent, &chunk.records);
             let messages = message_texts(&parse_records(agent, &chunk.records));
