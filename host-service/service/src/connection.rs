@@ -83,6 +83,7 @@ const FEATURE_AUTHORIZED_KEY_RESTORE: &str = "authorized_key_restore";
 const FEATURE_DEVICE_REVOKE_SELF: &str = "device_revoke_self";
 const FEATURE_UPDATE_CHANNEL: &str = "update_channel";
 const FEATURE_DENY_REASON: &str = "deny_reason";
+const FEATURE_HOST_IDENTITY: &str = "host_identity";
 const FEATURE_TERMINAL_REPLAY: &str = "terminal_replay";
 /// 裝置撤銷自己後，這條連線的正常關閉碼與原因。
 const SELF_REVOKED_CLOSE_CODE: u16 = 1000;
@@ -189,6 +190,7 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         transcript_environment: context.transcripts.clone(),
         files: context.files.clone(),
         host_id: context.host_id.clone(),
+        host_identity: context.host_identity.clone(),
         push: context.push.clone(),
         service_management: context.service_management.clone(),
         devices: context.devices.clone(),
@@ -473,7 +475,10 @@ impl Dispatcher {
             ClientMessage::Hello(hello) => {
                 let is_legacy = crate::legacy_app::is_legacy_app(hello.app_version.as_deref());
                 self.legacy_app.store(is_legacy, Ordering::Release);
-                let reply = self.shared.hello(hello.request_id, hello.protocol_version, device.read_only).await;
+                let reply = self
+                    .shared
+                    .hello(hello.request_id, hello.protocol_version, hello.challenge.as_deref(), device.read_only)
+                    .await;
                 self.handshaken |= matches!(reply, ServerMessage::Welcome(_));
                 self.shared.send(reply).await;
             }
@@ -753,6 +758,7 @@ struct SharedHandlers {
     transcript_environment: TranscriptEnvironment,
     files: FileAccessEnvironment,
     host_id: Option<String>,
+    host_identity: Option<Arc<crate::host_identity::HostIdentity>>,
     push: PushPlugin,
     service_management: Option<ServiceManagement>,
     devices: DeviceStore,
@@ -2132,7 +2138,7 @@ impl SharedHandlers {
         })
     }
 
-    async fn hello(&self, request_id: String, protocol_version: i64, read_only: bool) -> ServerMessage {
+    async fn hello(&self, request_id: String, protocol_version: i64, challenge: Option<&str>, read_only: bool) -> ServerMessage {
         if protocol_version != PROTOCOL_VERSION {
             let mut unsupported = error_message(
                 Some(request_id),
@@ -2142,6 +2148,17 @@ impl SharedHandlers {
             unsupported.supported_protocol_versions = Some(vec![PROTOCOL_VERSION]);
             return ServerMessage::ErrorMessage(unsupported);
         }
+        let challenge = match challenge.map(crate::host_identity::decode_challenge) {
+            Some(None) => {
+                return error(
+                    Some(request_id),
+                    ErrorCode::InvalidMessage,
+                    "challenge must be 16 to 64 bytes of lowercase hexadecimal",
+                );
+            }
+            Some(Some(bytes)) => Some(bytes),
+            None => None,
+        };
         let pong = match self.herdr.request("ping", json!({})).await {
             Ok(pong) => pong,
             Err(failure) => return herdr_error(request_id, "ping", failure),
@@ -2160,6 +2177,30 @@ impl SharedHandlers {
             })
             .unwrap_or_default();
         capabilities.sort();
+        let mut features = vec![
+            FEATURE_AGENT_REQUESTS.to_owned(),
+            FEATURE_AGENT_QUESTIONS.to_owned(),
+            FEATURE_HERDR_THEME.to_owned(),
+            FEATURE_CODEX_LAUNCHER.to_owned(),
+            FEATURE_WORKFLOW_PARSED.to_owned(),
+            FEATURE_CONVERSATION_CHANNEL.to_owned(),
+            FEATURE_AGENT_INTEGRATION.to_owned(),
+            FEATURE_DIRECTORY_LIST_FILES.to_owned(),
+            FEATURE_YOU_SHOULD_KNOW_ACTIONS.to_owned(),
+            FEATURE_FOLDER_UPLOAD.to_owned(),
+            FEATURE_PANE_PRESENCE.to_owned(),
+            FEATURE_SLASH_LIST_CONTEXT.to_owned(),
+            FEATURE_AUTHORIZED_KEY_RESTORE.to_owned(),
+            FEATURE_DEVICE_REVOKE_SELF.to_owned(),
+            FEATURE_UPDATE_CHANNEL.to_owned(),
+            FEATURE_DENY_REASON.to_owned(),
+            FEATURE_TERMINAL_REPLAY.to_owned(),
+        ];
+        // 身分金鑰存不了時不宣告功能，app 不會期待公鑰。
+        let host_identity = self.host_identity.as_ref().map(|identity| identity.public(challenge.as_deref()));
+        if host_identity.is_some() {
+            features.push(FEATURE_HOST_IDENTITY.to_owned());
+        }
         ServerMessage::Welcome(Welcome {
             request_id,
             protocol_version: PROTOCOL_VERSION,
@@ -2172,25 +2213,8 @@ impl SharedHandlers {
             read_only,
             home_directory: self.files.home.as_ref().map(|home| home.to_string_lossy().into_owned()),
             host_id: self.host_id.clone(),
-            features: Some(vec![
-                FEATURE_AGENT_REQUESTS.to_owned(),
-                FEATURE_AGENT_QUESTIONS.to_owned(),
-                FEATURE_HERDR_THEME.to_owned(),
-                FEATURE_CODEX_LAUNCHER.to_owned(),
-                FEATURE_WORKFLOW_PARSED.to_owned(),
-                FEATURE_CONVERSATION_CHANNEL.to_owned(),
-                FEATURE_AGENT_INTEGRATION.to_owned(),
-                FEATURE_DIRECTORY_LIST_FILES.to_owned(),
-                FEATURE_YOU_SHOULD_KNOW_ACTIONS.to_owned(),
-                FEATURE_FOLDER_UPLOAD.to_owned(),
-                FEATURE_PANE_PRESENCE.to_owned(),
-                FEATURE_SLASH_LIST_CONTEXT.to_owned(),
-                FEATURE_AUTHORIZED_KEY_RESTORE.to_owned(),
-                FEATURE_DEVICE_REVOKE_SELF.to_owned(),
-                FEATURE_UPDATE_CHANNEL.to_owned(),
-                FEATURE_DENY_REASON.to_owned(),
-                FEATURE_TERMINAL_REPLAY.to_owned(),
-            ]),
+            features: Some(features),
+            host_identity,
         })
     }
 

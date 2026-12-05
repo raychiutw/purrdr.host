@@ -1144,17 +1144,45 @@ extension HostServiceProtocol {
         public var protocolVersion: Int
         /// app 版本(主.次.修訂開頭)。比 0.56.0 舊或沒給時，主機服務只送 0.55.x 認得的錯誤碼(見 ErrorCode);另用於診斷。
         public var appVersion: String?
+        /// 身分挑戰(0.58.0 起,raychiutw/purrdr.host#204;welcome.features 有 host_identity 才送):app 每次連線產生的隨機值，小寫十六進位，16 到 64 位元組。有帶，welcome.host_identity 就帶主機對它的簽章;格式不合回 invalid_message。選填，舊 app 不送。
+        public var challenge: String?
 
-        public init(requestId: String, protocolVersion: Int, appVersion: String? = nil) {
+        public init(requestId: String, protocolVersion: Int, appVersion: String? = nil, challenge: String? = nil) {
             self.requestId = requestId
             self.protocolVersion = protocolVersion
             self.appVersion = appVersion
+            self.challenge = challenge
         }
 
         private enum CodingKeys: String, CodingKey {
             case requestId = "request_id"
             case protocolVersion = "protocol_version"
             case appVersion = "app_version"
+            case challenge
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 主機身分的公開部分(0.58.0 起,raychiutw/purrdr.host#204)。私鑰只存在主機服務資料夾，不會送出。
+    public struct HostIdentity: Codable, Sendable, Equatable {
+        /// Noise 靜態公鑰(X25519，32 位元組，小寫十六進位):Relay Mode 的 Noise NK 響應端靜態金鑰。
+        public var noisePublicKey: String
+        /// 簽章公鑰(Ed25519，32 位元組，小寫十六進位)。
+        public var signingPublicKey: String
+        /// 對挑戰的簽章(Ed25519，64 位元組，小寫十六進位):簽的訊息是 `purrdr-host-identity-v1` 加一個 NUL 位元組，再接挑戰位元組與 Noise 公鑰位元組。hello 沒帶 challenge 時省略。
+        public var challengeSignature: String?
+
+        public init(noisePublicKey: String, signingPublicKey: String, challengeSignature: String? = nil) {
+            self.noisePublicKey = noisePublicKey
+            self.signingPublicKey = signingPublicKey
+            self.challengeSignature = challengeSignature
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case noisePublicKey = "noise_public_key"
+            case signingPublicKey = "signing_public_key"
+            case challengeSignature = "challenge_signature"
         }
     }
 }
@@ -1172,10 +1200,11 @@ extension HostServiceProtocol {
         public var homeDirectory: String?
         /// 主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。
         public var hostId: String?
-        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。舊版主機沒有這個欄位，等於沒有任何功能。
+        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。host_identity(0.58.0 起,raychiutw/purrdr.host#204:welcome.host_identity 帶主機身分公鑰,hello 的選填 challenge 換簽章)。舊版主機沒有這個欄位，等於沒有任何功能。
         public var features: [String]?
+        public var hostIdentity: HostIdentity?
 
-        public init(requestId: String, protocolVersion: Int, hostServiceVersion: String, herdr: HerdrServer, readOnly: Bool, homeDirectory: String? = nil, hostId: String? = nil, features: [String]? = nil) {
+        public init(requestId: String, protocolVersion: Int, hostServiceVersion: String, herdr: HerdrServer, readOnly: Bool, homeDirectory: String? = nil, hostId: String? = nil, features: [String]? = nil, hostIdentity: HostIdentity? = nil) {
             self.requestId = requestId
             self.protocolVersion = protocolVersion
             self.hostServiceVersion = hostServiceVersion
@@ -1184,6 +1213,7 @@ extension HostServiceProtocol {
             self.homeDirectory = homeDirectory
             self.hostId = hostId
             self.features = features
+            self.hostIdentity = hostIdentity
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -1195,6 +1225,7 @@ extension HostServiceProtocol {
             case homeDirectory = "home_directory"
             case hostId = "host_id"
             case features
+            case hostIdentity = "host_identity"
         }
     }
 }

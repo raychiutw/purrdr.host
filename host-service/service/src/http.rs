@@ -66,6 +66,8 @@ pub(crate) struct ServiceContext {
     pub accepted_requests: crate::accepted_requests::AcceptedRequests,
     /// 主機 ID;存不了時 None,welcome 省略。
     pub host_id: Option<String>,
+    /// 主機身分金鑰(#204);存不了或檔案壞了時 None,welcome 省略身分與功能旗標。
+    pub host_identity: Option<std::sync::Arc<crate::host_identity::HostIdentity>>,
     /// Claude hook 的權杖(`hook-token`);存不了時 None，hook 事件一律回 503。
     pub hook_token: Option<String>,
     /// 等裝置回答的請求(Claude 的權限請求;之後的提問共用)。
