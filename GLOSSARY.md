@@ -87,7 +87,7 @@ _Avoid_: 路徑、檔案偏移(app 看不到也不該依賴這些)
 _Avoid_: 新程式碼與文件不再使用這個詞
 
 **即時層**(Live layer):
-對話紀錄之上、只送「正在生成的回覆」草稿與即時狀態的一層(`conversation.live`,raychiutw/purrdr.host#206)。目前只有 Codex:主機服務當 Codex TUI 所用的**共用 daemon** 的另一個 client,只加入 daemon 已載入的 thread,絕不自己啟動 Agent 或 app-server。不保存任何東西;斷了就以對話紀錄為準重新同步。
+對話紀錄之上、只送「正在生成的回覆」草稿與即時狀態的一層(`conversation.live`,raychiutw/purrdr.host#206)。目前只有 Codex:主機服務當 Codex TUI 所用的**共用 daemon** 的另一個 client,只加入 daemon 已載入的 thread,絕不自己啟動 Agent 或 app-server。不保存任何東西;斷了就以對話紀錄為準重新同步。daemon 的核准與提問不屬於即時層:主機服務另以常駐連線把它們轉成 Agent 請求(raychiutw/purrdr.host#211),不必開著對話;daemon 的核准回覆沒有理由欄位,拒絕理由是另以 `turn/steer` 送進同一輪的使用者訊息。
 _Avoid_: 串流通道、事件日誌(已廢止)、主機啟動模式
 
 **共用 daemon**(Shared app-server daemon):

@@ -294,7 +294,8 @@ fn login_shell_messages_carry_no_program_arguments_environment_or_directory() {
 }
 
 /// Codex 即時層(#206)只連 `$CODEX_HOME` 下 daemon 自己開的 control socket,不開 TCP、不啟動程式;
-/// 送給 daemon 的 JSON-RPC 只經 `request`／`notify`,method 只能是握手、查已載入的 thread 與加入(不送 turn、不回核准)。
+/// 送給 daemon 的 JSON-RPC 只經 `Daemon` 的 `request`／`start`／`notify`／`respond`。即時層本身只握手、查已載入的 thread
+/// 與加入;核准與提問(#211,`codex_requests.rs`)多的只有回覆手機的決定,以及把拒絕理由送進同一輪的 `turn/steer`。
 #[test]
 fn codex_live_only_joins_the_shared_daemon_read_only() {
     let source = std::fs::read_to_string(source_directory().join("codex_live.rs")).unwrap();
@@ -307,12 +308,12 @@ fn codex_live_only_joins_the_shared_daemon_read_only() {
     }
     assert_eq!(
         purrdr_host_service::codex_live::CLIENT_METHODS,
-        ["initialize", "initialized", "thread/loaded/list", "thread/resume"]
+        ["initialize", "initialized", "thread/loaded/list", "thread/resume", "turn/steer"]
     );
-    // 組 JSON-RPC 訊息的地方只有 request 與 notify 兩處,method 都來自參數。
+    // 組帶 method 的 JSON-RPC 訊息只有 start(request 用它)與 notify 兩處,method 都來自參數。
     assert_eq!(source.matches(r#""method": method"#).count(), 2);
     assert_eq!(source.matches(r#""method":"#).count(), 2, "不能另外組帶 method 的訊息");
-    assert_eq!(source.matches(r#""result":"#).count(), 0, "不回 daemon 的請求(核准、提問)");
+    assert_eq!(source.matches(r#""result":"#).count(), 1, "回覆 daemon 請求只有 respond 一處");
     let calls: Vec<&str> = [".request(", ".notify("]
         .iter()
         .flat_map(|call| source.split(call).skip(1))
@@ -326,4 +327,19 @@ fn codex_live_only_joins_the_shared_daemon_read_only() {
             "送給 daemon 的 method 只能是常數清單裡的:{argument}"
         );
     }
+    assert!(!source.contains(".respond(&"), "即時層不回 daemon 的請求");
+    assert!(!source.contains(".start(codex_live::"), "即時層不送加入以外的請求");
+
+    let requests = std::fs::read_to_string(source_directory().join("codex_requests.rs")).unwrap();
+    for pattern in ["connect(", "UnixStream", "TcpStream", ".request(", ".notify(", r#""method":"#, "app-server\""] {
+        assert!(!requests.contains(pattern), "codex_requests.rs 不能有 {pattern}");
+    }
+    assert_eq!(requests.matches("codex_live::join(").count(), 1, "只經加入規則連 daemon");
+    assert_eq!(requests.matches(".start(").count(), 1, "唯一主動送的請求是拒絕理由");
+    assert!(requests.contains(".start(codex_live::STEER, params)"));
+    assert_eq!(requests.matches(".respond(").count(), 1, "唯一的回覆是裝置的決定");
+    assert!(
+        requests.contains(r#"daemon.respond(&card.rpc_id, output["result"].clone())"#),
+        "回覆的內容只來自裝置回答"
+    );
 }

@@ -64,6 +64,9 @@ fn deny_message(message: Option<&str>) -> &str {
 
 /// 回答變成 hook 的輸出(Claude 的 `hookSpecificOutput.decision`);回答不合格時回原因。
 pub(crate) fn decision_output(content: &Content, decision: PermissionDecision, option_index: Option<i64>, message: Option<&str>) -> Result<Value, String> {
+    if matches!(content, Content::CodexApproval { .. }) {
+        return crate::codex_requests::decision_output(decision, message);
+    }
     let Content::Permission { suggestions } = content else {
         return Err("the request is not a permission request".to_owned());
     };
