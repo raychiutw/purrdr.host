@@ -25,6 +25,7 @@ use crate::pane_guard::{self, GuardFailure};
 use crate::pane_screen;
 use crate::plan_usage::PlanUsage;
 use crate::protocol::{PaneQueue, QueueChanged, QueuePause, QueuedPrompt, ServerMessage};
+use crate::resident_models::ResidentModels;
 use crate::text_format::hex;
 use crate::transcript::{AgentSessionInfo, TranscriptEnvironment};
 use crate::update_push::HttpPushTransport;
@@ -261,6 +262,7 @@ pub(crate) fn spawn(
     plan_usage: PlanUsage,
     antigravity_questions: AntigravityQuestions,
     transcripts: TranscriptEnvironment,
+    mut resident: ResidentModels,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         // 上次異常結束可能留下還新鮮的 lease;先收回，確定能送了才重新宣告。
@@ -285,6 +287,8 @@ pub(crate) fn spawn(
                     match event {
                         StateEvent::Subscribed { reconciliation, after_resubscribe } => {
                             if let Some(reconciliation) = reconciliation {
+                                // 每個 Pane 的常駐 terminal model(raychiutw/purrdr.host#202):補起新的、收掉關掉的。
+                                resident.reconcile(&reconciliation.panes);
                                 reconcile(&state, &observer, &mut attention, reconciliation, after_resubscribe, home.as_deref()).await;
                             }
                             sending = match &direct {
@@ -322,6 +326,7 @@ pub(crate) fn spawn(
                                 tokio::spawn(async move { push(&state, &home, &pane_id, kind, work_seconds, Some(&transcripts)).await });
                             }
                         }
+                        StateEvent::PanesResized { panes } => resident.reconcile(&panes),
                         StateEvent::Lost => {
                             // 沒有人在觀察，收回 lease 讓外掛接手。
                             subscribed = false;
@@ -356,7 +361,7 @@ async fn reconcile(
     after_resubscribe: bool,
     home: Option<&Path>,
 ) {
-    let Reconciliation { previous, current } = reconciliation;
+    let Reconciliation { previous, current, .. } = reconciliation;
     // 重新訂閱的空檔裡變成 blocked／done 的 pane:外掛看到 lease 會讓位，所以由主機服務補送。
     if after_resubscribe && let Some(home) = home {
         for (pane_id, status) in &current {
