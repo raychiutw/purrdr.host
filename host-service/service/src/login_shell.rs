@@ -668,7 +668,11 @@ impl LoginShells {
         if let Some(directory) = &program.directory {
             command.cwd(directory);
         }
+        // `tty_name` 只有 Unix 有(Windows ConPTY 沒有 tty 名稱，`process_tree.rs` 在 Windows 也不清後代)。
+        #[cfg(unix)]
         let tty = pair.master.tty_name().map(|name| name.to_string_lossy().trim_start_matches("/dev/").to_owned());
+        #[cfg(not(unix))]
+        let tty: Option<String> = None;
         let mut child = pair.slave.spawn_command(command).map_err(std::io::Error::other)?;
         // 主機服務這邊不能再握著 slave，否則 Shell 結束時讀不到 EOF。
         drop(pair.slave);
