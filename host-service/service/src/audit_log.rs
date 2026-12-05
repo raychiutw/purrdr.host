@@ -1,4 +1,4 @@
-//! 稽核紀錄 `audit.log`(JSON Lines):配對、連線、撤銷、寫入類操作與主機取檔。不記 prompt、按鍵、終端機與檔案內容。
+//! 稽核紀錄 `audit.log`(JSON Lines):配對、連線、撤銷、寫入類操作、主機取檔與登入 Shell 的開關。不記 prompt、按鍵、終端機與檔案內容。
 
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -70,6 +70,16 @@ pub enum AuditEvent {
         path: Option<String>,
         size: u64,
         result: &'static str,
+    },
+    /// 登入 Shell(raychiutw/purrdr.host#208):只記開啟與關閉(誰、哪個 Shell、關閉原因)，不記任何輸入輸出。
+    Shell {
+        device_id: String,
+        shell_id: String,
+        /// `opened` 或 `closed`。
+        action: &'static str,
+        /// `closed` 時的原因:`closed`(手動)、`exited`(Shell 自己結束)、`idle`、`shutdown`(主機服務結束)。
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<&'static str>,
     },
 }
 

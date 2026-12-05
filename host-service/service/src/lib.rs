@@ -60,6 +60,7 @@ mod host_probe;
 mod http;
 pub mod install;
 pub mod legacy_app;
+pub mod login_shell;
 pub mod management;
 mod message_text;
 pub mod model_catalog;
@@ -143,6 +144,8 @@ pub struct HostServiceConfig {
     pub approval_wait: Duration,
     /// 提問回答送出後等對話紀錄出現結果的上限;逾時回「無法確認」。
     pub question_confirmation_wait: Duration,
+    /// 登入 Shell(#208);正式執行用預設值，測試換掉程式與時鐘。
+    pub login_shell: login_shell::LoginShellOptions,
 }
 
 /// 預設埠(127.0.0.1 上)。
@@ -205,6 +208,7 @@ impl HostServiceConfig {
             claude_cli: claude_cli::ClaudeCli::search(),
             approval_wait: agent_requests::DEFAULT_WAIT,
             question_confirmation_wait: agent_requests::DEFAULT_CONFIRMATION_WAIT,
+            login_shell: login_shell::LoginShellOptions::default(),
         })
     }
 }
@@ -269,6 +273,8 @@ impl Drop for RunningHostService {
         if let Some(lease) = &self.lease {
             lease.retire();
         }
+        // 主機服務結束時登入 Shell 全部結束(#208)。
+        self.context.login_shells.shutdown();
     }
 }
 
@@ -344,6 +350,8 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         .ok()
         .map(std::sync::Arc::new);
     retired_journal::delete(&config.state_directory, &log);
+    let audit = AuditLog::new(&config.state_directory);
+    let login_shells = login_shell::LoginShells::start(config.login_shell, audit.clone(), config.transcripts.home.clone());
     let context = http::ServiceContext {
         herdr,
         agent_state,
@@ -353,7 +361,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         plan_usage,
         slash_transcripts: slash_list::TranscriptCache::default(),
         devices: DeviceStore::new(&config.state_directory),
-        audit: AuditLog::new(&config.state_directory),
+        audit: audit.clone(),
         log: log.clone(),
         heartbeat: config.heartbeat,
         uploads,
@@ -366,6 +374,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         service_management: config.service_management,
         pane_locks: pane_lock::PaneLocks::default(),
         terminal_models: terminal_model::TerminalModels::default(),
+        login_shells,
         accepted_requests: accepted_requests::AcceptedRequests::load(&config.state_directory),
         host_id,
         host_identity,

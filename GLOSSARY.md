@@ -81,3 +81,7 @@ _Avoid_: 主機外掛(那是 herdr 的 plugin)、Watcher
 **主機外掛**(Host plugin):
 裝在主機 herdr 上的 plugin,在 Agent 狀態改變時通知 Purrdr 後台。是推播的選用元件，聊天與終端機不需要它。
 _Avoid_: Watcher、Daemon、Agent(會跟 Agent 混淆)
+
+**登入 Shell**(Login shell):
+主機服務以 PTY 持有的主機使用者自己的 Shell(Unix 是 `$SHELL -l`),app 只 attach／detach 並送按鍵 bytes，不能指定要執行的程式(ADR-0010 2026-12-05 更新)。與 Pane 終端機不同:它不經 herdr，由主機服務持有，每支裝置最多 3 個、只有開它的裝置看得到。
+_Avoid_: 遠端指令執行(主機服務不執行 app 傳來的指令字串)、SSH session

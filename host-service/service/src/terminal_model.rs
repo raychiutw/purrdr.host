@@ -122,6 +122,33 @@ impl TerminalModel {
         }
     }
 
+    /// 目前的格數(欄、列)。
+    pub fn size(&self) -> (usize, usize) {
+        (self.columns, self.lines)
+    }
+
+    /// 格數夾進範圍內的新 model(登入 Shell,#208)。
+    pub fn clamped(columns: usize, lines: usize) -> TerminalModel {
+        TerminalModel::new(columns.clamp(MIN_COLUMNS, MAX_COLUMNS as usize), lines.clamp(1, MAX_ROWS as usize))
+    }
+
+    /// 吃 PTY 的原始輸出(登入 Shell,#208):換行自然把捲出畫面的行推進歷史，不需要比對畫面。
+    pub fn feed_raw(&mut self, bytes: &[u8]) {
+        self.parser.advance(&mut self.term, bytes);
+        self.parser.stop_sync(&mut self.term);
+    }
+
+    /// 改格數(登入 Shell 的 PTY 改尺寸時);超出範圍的夾進範圍內。
+    pub fn resize(&mut self, columns: usize, lines: usize) {
+        let columns = columns.clamp(MIN_COLUMNS, MAX_COLUMNS as usize);
+        let lines = lines.clamp(1, MAX_ROWS as usize);
+        if (columns, lines) != (self.columns, self.lines) {
+            self.term.resize(Size { columns, lines });
+            self.columns = columns;
+            self.lines = lines;
+        }
+    }
+
     fn screen_rows(&self) -> Vec<Row<Cell>> {
         (0..self.lines).map(|line| self.term.grid()[Line(line as i32)].clone()).collect()
     }

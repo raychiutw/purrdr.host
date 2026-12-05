@@ -7,6 +7,8 @@ publish.workspace = true
 
 [dependencies]
 alacritty_terminal = { version = "0.26.0", default-features = false }
+# 登入 Shell(#208):以 PTY 執行使用者的登入 Shell;Windows 走 ConPTY。MIT。
+portable-pty = "0.9.0"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json"] }
 base64 = "0.22.1"
 # 主機取檔：開檔後以 handle 取得實際路徑(macOS F_GETPATH、Linux /proc/self/fd、Windows GetFinalPathNameByHandle)。
@@ -46,8 +48,8 @@ zip = { version = "9.7.3", default-features = false, features = ["deflate-flate2
 # 主機取檔開檔的 O_NOFOLLOW、O_NONBLOCK。
 libc = "0.2.191"
 # 資料夾上傳以 dirfd 相對操作(openat／linkat／renameat／unlinkat,不需要 unsafe;raychiutw/purrdr.host#174)。
-# 已在相依樹內(gix-index 用同一版),不多引入任何 crate。
-rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
+# 已在相依樹內(gix-index 用同一版),不多引入任何 crate。process:登入 Shell 的 getuid 與關閉逾時後的 SIGKILL(#208，safe API)。
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
 # 背景啟動程式前把自己的標準 handle 設成不可繼承(raychiutw/purrdr.host#35);橋接路徑取 8.3 短路徑。

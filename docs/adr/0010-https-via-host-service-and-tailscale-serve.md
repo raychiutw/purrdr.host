@@ -7,7 +7,7 @@
 - 主機服務只綁定 127.0.0.1 的固定預設埠(可設定),不自己做 TLS;由 `tailscale serve` 把它公開成 `https://<主機>.<tailnet>.ts.net`,憑證是 Tailscale 代為申請的 Let's Encrypt 憑證，只在 tailnet 內可達。不經過 Purrdr 後台，也沒有其他 relay。app 用系統的公共 CA 信任，不做憑證 pinning。
 - 主機服務直接連 herdr 官方的本機 socket(NDJSON API),不呼叫 `herdr remote-api-bridge`。最低支援 herdr 0.9.5,可用功能以 herdr server `ping` 回報的能力為準。
 - Pane 終端機沿用 purrdr.ios#ADR-0005 的 `terminal session control`。它只有 CLI 形式(走 herdr 另一條 client socket,NDJSON API 沒有對應方法),所以主機服務以**子行程執行這支 CLI** 並轉接其 NDJSON;這是主機服務唯一會執行的 herdr CLI。唯讀裝置改執行同一組 CLI 的 `terminal session observe`(只能看、不接管 Pane、不改尺寸),讓唯讀在 herdr 這一層就成立，不只靠主機服務擋輸入。
-- 對手機只提供窄 API(Agent 列表與狀態、送 prompt 與按鍵、對話紀錄尾端追蹤、Pane 終端機),**不提供任意指令執行**。因此 HTTPS 連線方式不支援登入 Shell。
+- 對手機只提供窄 API(Agent 列表與狀態、送 prompt 與按鍵、對話紀錄尾端追蹤、Pane 終端機),**不提供任意指令執行**。~~因此 HTTPS 連線方式不支援登入 Shell。~~ 登入 Shell 改由主機服務持有，見文末「更新(2026-12-05):主機服務持有登入 Shell」;「不提供任意指令執行」仍然成立，意思是**主機服務不執行 app 傳來的指令字串**，不是主機服務不能有 Shell。
 - Agent 狀態用 `events.subscribe` 推送，連線與重連時用 `session.snapshot` 對帳。降級例外：herdr server 沒有事件訂閱能力(`herdr_capability_missing`)時，app 每 30 秒重讀 snapshot。沒有推送就無從得知狀態變化，30 秒的間隔讓主機與網路負擔維持在低水準;主機服務本身仍不輪詢。
 - 連線配對：主機顯示含 HTTPS 位址與短效一次性配對碼的 QR code,app 換得這台主機專屬的裝置權杖，存在 Keychain;主機只存權杖的雜湊。權杖可撤銷、可設成唯讀，主機服務留下不含 prompt 與終端機內容的稽核紀錄。Tailscale Serve 的身分標頭只識別使用者、不識別裝置，且同機程式可偽造，不能取代裝置權杖，最多當額外檢查。
 - 手機與主機服務之間：連線配對與撤銷走一般 HTTPS 請求，其餘全部走單一 WSS 連線，以請求識別碼與串流識別碼多工。
@@ -85,3 +85,43 @@ WebSocket 壓縮(permessage-deflate)不需改協定，只需換主機端的 WebS
 - 恢復前先確認對話存在;唯讀裝置拒絕;稽核紀錄記旗標名稱，不記內容。
 
 Codex 啟動器也搬進主機服務，SSH、HTTPS、Windows 一致;搬之前先以登入過的真 Codex 驗證它是否仍需要。
+
+## 更新(2026-12-05):主機服務持有登入 Shell(raychiutw/purrdr.host#208,父票 raychiutw/purrdr.ios#889)
+
+HTTPS 連線方式原本沒有登入 Shell(SSH 才有)。SSH 改成橋接到主機服務之後(purrdr.ios#ADR-0018)，app 要有一個不經 sshd、兩種連線方式都能用的終端機，所以主機服務現在可以**持有主機使用者的登入 Shell**。
+
+**原則的措辭修正。** 「主機服務不能執行任意指令」改成兩條:
+
+1. 主機服務不執行 **app 傳來的指令字串**、程式路徑、參數、環境變數或工作目錄(原本的意思，不變)。
+2. 主機服務唯一以 PTY 持有的子行程是**主機使用者自己的登入 Shell**，要執行什麼只由**主機端**決定。
+
+**安全邊界(app 能做什麼、不能做什麼):**
+
+- app 對 Shell 能送的只有:開(格數)、attach／detach、**把按鍵 bytes 寫進 PTY**、改格數、關閉、列出自己的。協定的 `shell.*` 訊息沒有程式、參數、環境、工作目錄欄位(`tests/no_command_execution.rs` 的 `login_shell_messages_carry_no_program_arguments_environment_or_directory` 逐一釘死欄位)。
+- **裝置權杖等價於取得主機使用者的 shell。** 輸入 bytes 一進 PTY 就是使用者的 Shell 在執行，主機服務不解析、不過濾，也沒辦法「只允許某些指令」。安全完全建立在「誰拿得到權杖」上:
+  - 只有**已核准、非唯讀**的裝置能開(`shell.open` 等標 `x-write`,唯讀裝置回 `read_only_device`，稽核留下被拒的紀錄);權杖撤銷後連線立即被關(沿用逐訊息重驗權杖與撤銷通知)，但**撤銷不會結束這支裝置已經開著的 Shell**(見風險)。
+  - **每裝置隔離**:Shell 屬於開它的裝置;別的裝置 `list` 看不到，`attach`／`close` 一律回 `shell_not_found`(不區分「不存在」與「不是你的」),輸入只收「這條連線自己 attach 中」的 Shell。
+  - 每支裝置同時最多 3 個。
+- 要執行的 Shell 由主機端解析(`login_shell.rs` 的 `ShellLookup`):Unix 是 `$SHELL -l`(`$SHELL` 不在或不是存在的絕對路徑時，Linux 取 passwd 裡該使用者的 Shell，macOS 取 `/bin/zsh`，最後 `/bin/sh`;launchd 與 systemd 起的服務常常沒有 `$SHELL`)。Windows 沒有登入 Shell 的概念:`$SHELL`(例如 Git Bash)→ PATH 上的 `pwsh.exe` → 內建 Windows PowerShell → `%ComSpec%`;PowerShell 以 `-NoLogo` 啟動、載入使用者自己的 profile。Windows 走 ConPTY(`portable-pty` 內部處理)。
+- 子行程繼承主機服務的環境再補 `TERM=xterm-256color`、`COLORTERM`、`SHELL`，並移除 `PURRDR_` 開頭的變數(主機服務自己的設定不帶進使用者的 Shell)。工作目錄是家目錄。
+
+**生命週期:** 由主機服務持有，app 斷線不結束;重連以 headless model 重播補輸出(ADR-0025 同一個 `TerminalModel`，餵 PTY 的原始輸出而不是 herdr 的畫面更新，捲出的最近 10,000 行，只存記憶體)。手動關閉、Shell 自己結束、**沒有裝置 attach 且閒置 24 小時**結束(閒置從最後一個 attach 放開起算，時鐘可注入);主機服務重啟或結束時全部結束(送終止訊號並關閉 PTY，Unix 上逾時未結束再 SIGKILL)。
+
+**稽核:** 只記開啟與關閉(誰、哪個 Shell、關閉原因 `closed`／`exited`／`idle`／`shutdown`)，**不記任何輸入輸出**;被拒的請求(唯讀裝置)照既有規則記一筆 write。
+
+**守門(`no_command_execution`)的調整:**
+
+- `portable-pty` 的 `CommandBuilder`、`spawn_command`、`openpty` 不含 `Command::new`,原本的字串比對看不到它們，所以加進 FORBIDDEN;只有 `login_shell.rs` 在 `PROCESS_ALLOWED`。
+- 新增 `login_shell_only_runs_the_resolved_login_shell_in_a_pty`:`login_shell.rs` 只有一個 `CommandBuilder::new(&program.program)`、一個 `openpty`、一個 `spawn_command`，不用一般子行程，程式只來自主機端解析，`open`／`spawn` 的參數只有裝置與格數;`connection.rs` 碰不到 PTY 與 `ShellProgram`。
+- 其他所有檔案的「不執行子行程」守門照舊(mutation 驗證:在別的檔案加 `Command::new` 或 `CommandBuilder::new` 都會轉紅)。
+
+**已知風險與尚未處理:**
+
+- **權杖外洩 = 主機 Shell 外洩。** 裝置權杖存在 app 的 Keychain，主機只存雜湊;這個功能把權杖外洩的後果從「讀得到終端機畫面、能送按鍵給 Agent」放大成「以主機使用者身分任意執行」。唯讀權杖不受影響。
+- 撤銷權杖不會結束該裝置已開的 Shell(到閒置、手動關閉或主機服務重啟才結束);沒有權杖就 attach 不回去，但要立刻收掉得重啟主機服務。後續可在撤銷時順手結束該裝置的 Shell。
+- 沒有逐 Shell 的同意畫面(app 端的警語與確認屬 purrdr.ios#906)。
+- 輸出只存記憶體，但 Shell 裡的內容(包含不回顯以外的敏感輸出)會進 headless model 與重播;主機服務結束即消失。
+- 廣播緩衝 1,024 則(每則至多 8 KiB);app 收得太慢會被放開(`shell.detached`)，需重新 attach。
+- Windows 的 ConPTY 只驗證了編譯(`cargo check`)，沒有在 Windows 實機跑過。
+
+**考慮過但不採用:** 讓 app 傳指令字串由主機服務 `exec`(這才是任意指令執行，沒有互動也無法重連);主機服務不持有、每次重連重開 Shell(歷史與背景工作都消失);過濾輸入 bytes(終端機輸入無法可靠解析，只是假的安全感)。

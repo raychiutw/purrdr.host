@@ -60,6 +60,8 @@ pub(crate) struct ServiceContext {
     pub observer: Option<crate::agent_observer::AgentObserver>,
     /// Pane 終端機的 headless model(全主機共用，斷線重連後以 pane.terminal.replay 取回)。
     pub terminal_models: crate::terminal_model::TerminalModels,
+    /// 登入 Shell(#208):全主機共用，由主機服務持有 PTY，斷線不結束。
+    pub login_shells: crate::login_shell::LoginShells,
     /// 同一 Pane 的寫入排隊(全主機共用，跨連線也不交錯)。
     pub pane_locks: crate::pane_lock::PaneLocks,
     /// 帶 idempotency_key 的請求(全主機共用，重送常在另一條連線上)。

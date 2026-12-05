@@ -295,6 +295,7 @@ async fn welcome_declares_the_question_feature_beside_agent_requests() {
             "update_channel",
             "deny_reason",
             "terminal_replay",
+            "login_shell",
             "host_identity"
         ])
     );
