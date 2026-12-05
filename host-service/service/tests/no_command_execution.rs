@@ -11,6 +11,7 @@
 //! 登入 Shell(raychiutw/purrdr.host#208、ADR-0010)是主機服務唯一以 PTY(`portable-pty`)持有的子行程:執行**主機使用者自己的登入 Shell**
 //! (`login_shell.rs`),要執行什麼只由主機端決定;app 只能送按鍵 bytes，協定沒有任何程式、參數、環境、工作目錄欄位(見下面的守門測試)。
 //! 結束登入 Shell 時找出它的後代程序,執行固定參數的 `ps -axo pid=,ppid=,tty=,lstart=`(`process_tree.rs`,見下面的守門測試)。
+//! 常駐的 Pane terminal model(raychiutw/purrdr.host#202、ADR-0025)每個 pane 執行唯讀的 `herdr terminal session observe`(`resident_models.rs`,見下面的守門測試)。
 //! 主機橋接(raychiutw/purrdr.host#119)不執行子行程，只把 stdio 接到 127.0.0.1 的主機服務。
 
 use std::path::{Path, PathBuf};
@@ -28,7 +29,7 @@ const FORBIDDEN: [&str; 9] = [
     "openpty",
 ];
 /// 可以執行子行程的檔案(相對 `src/`)。
-const PROCESS_ALLOWED: [&str; 11] = [
+const PROCESS_ALLOWED: [&str; 12] = [
     "agent_integration.rs",
     "antigravity_statusline.rs",
     "authorized_key.rs",
@@ -39,6 +40,7 @@ const PROCESS_ALLOWED: [&str; 11] = [
     "pane_terminal.rs",
     "process_tree.rs",
     "push_plugin.rs",
+    "resident_models.rs",
     "supervisor.rs",
 ];
 
@@ -89,6 +91,17 @@ fn pane_terminal_only_runs_herdr_terminal_session() {
     assert_eq!(source.matches("Command::new(").count(), 1, "只能有一個子行程");
     assert!(source.contains("Command::new(herdr.program())"));
     assert!(source.contains(r#"["terminal", "session", if observe { "observe" } else { "control" }"#));
+}
+
+#[test]
+fn resident_models_only_run_read_only_herdr_terminal_observe() {
+    let source = std::fs::read_to_string(source_directory().join("resident_models.rs")).unwrap();
+
+    assert_eq!(source.matches("Command::new(").count(), 1, "只能有一個子行程");
+    assert!(source.contains("Command::new(herdr.program())"));
+    assert!(source.contains(r#".args(["terminal", "session", "observe", pane_id])"#), "只能是唯讀的 observe");
+    assert!(!source.contains(r#""control""#), "常駐 model 不能開 control(會送輸入)");
+    assert!(source.contains(".stdin(Stdio::null())"), "observe 不接 stdin");
 }
 
 #[test]
