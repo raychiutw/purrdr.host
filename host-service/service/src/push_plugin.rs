@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
@@ -65,13 +66,15 @@ impl PluginUpdater {
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// 這台主機對某支裝置的推播狀態。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PushState {
     pub plugin_installed: bool,
     pub paired: bool,
     pub other_devices: i64,
     /// 主機服務會直接送 blocked／done(0.12.0 起);此時 `push.install` 不裝外掛。
     pub direct_push: bool,
+    /// 配對密鑰的雜湊(#214;只有 `push.status` 會查，其他回覆用不到)。絕不放密鑰或路徑。
+    pub key_hash: Option<String>,
 }
 
 impl PushState {
@@ -82,6 +85,7 @@ impl PushState {
             paired: state.paired,
             other_devices: state.other_devices,
             direct_push: Some(state.direct_push),
+            key_hash: state.key_hash,
         })
     }
 
@@ -187,7 +191,20 @@ impl PushPlugin {
     pub async fn status(&self, device_id: &str) -> Result<PushState, PushFailure> {
         validate_device_id(device_id)?;
         let _serial = self.serial.lock().await;
-        self.state(device_id).await
+        let mut state = self.state(device_id).await?;
+        if state.paired {
+            state.key_hash = self.pairing_key_hash(device_id)?;
+        }
+        Ok(state)
+    }
+
+    /// 這支裝置配對密鑰的雜湊(#214);配對檔讀不出合格的密鑰時 None。
+    fn pairing_key_hash(&self, device_id: &str) -> Result<Option<String>, PushFailure> {
+        let file = self.purrdr_directory()?.join(format!("push-{device_id}")).join("pairing");
+        Ok(std::fs::read_to_string(file)
+            .ok()
+            .and_then(|contents| PairingCredentials::parse(&contents))
+            .and_then(|credentials| key_hash(&credentials.key)))
     }
 
     /// 以這把 key 寫入(或覆寫)這支裝置的配對，外掛還沒安裝就安裝;安裝失敗時還原成寫入前的樣子。
@@ -255,6 +272,7 @@ impl PushPlugin {
             paired: true,
             other_devices: other_pairings(&purrdr, device_id),
             direct_push: false,
+            key_hash: None,
         })
     }
 
@@ -306,6 +324,7 @@ impl PushPlugin {
             direct_push: self.observer_running && presence.host_service_may_send(),
             paired: purrdr.join(format!("push-{device_id}")).join("pairing").is_file(),
             other_devices: other_pairings(&purrdr, device_id),
+            key_hash: None,
         })
     }
 
@@ -387,6 +406,20 @@ impl PairingCredentials {
             key: value("key=")?,
         })
     }
+}
+
+/// 配對密鑰(64 位小寫 hex = 32 bytes)的雜湊:那 32 bytes 的 SHA-256,小寫 hex。
+/// 與 purrdr.server 的 `pairingKeyHash`(寫進 push_pairings.key_hash 的算法)一致;格式不合時 None。
+fn key_hash(key: &str) -> Option<String> {
+    let valid = key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+    if !valid {
+        return None;
+    }
+    let bytes: Vec<u8> = (0..32)
+        .map(|index| u8::from_str_radix(&key[index * 2..index * 2 + 2], 16))
+        .collect::<Result<_, _>>()
+        .ok()?;
+    Some(crate::text_format::hex(&Sha256::digest(&bytes)))
 }
 
 /// 測試通知標題用的主機名稱：1–64 個字(同後台的上限)、不含控制字元。
