@@ -32,6 +32,7 @@ use crate::herdr_client::{HerdrClient, HerdrFailure, HerdrSubscription};
 use crate::herdr_state::{HerdrState, SNAPSHOT_METHOD};
 use crate::host_files::{self, FileAccessCache, FileAccessEnvironment, FileAccessRules, FileSnapshot, Located, Purpose, RequestPacing};
 use crate::http::{ServiceContext, blocking};
+use crate::login_shell::{Attachment, LoginShells, NotFound, OpenFailure, ShellEvent};
 use crate::pane_guard::{self, GuardFailure};
 use crate::pane_lock::PaneLocks;
 use crate::pane_screen;
@@ -45,7 +46,8 @@ use crate::protocol::{
     GitDiffResult, GitStatus, GitStatusResult, HerdrServer, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult,
     PaneTerminalOpen, PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk, PaneTerminalReplayEnd, PermissionAnswer, PermissionAnswerResult,
     PushTestResult, QuestionActualAnswer, QuestionAnswer, QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult,
-    QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, SubscribedEvent, Tab,
+    QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, ShellAttach,
+    ShellAttachResult, ShellCloseResult, ShellClosed, ShellDetached, ShellInfo, ShellListResult, ShellOpen, ShellOpenResult, ShellOutput, SubscribedEvent, Tab,
     TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
 };
 use crate::protocol::{AgentRequestOutcome, Layout, LayoutPane, LayoutRect, LayoutSplit, Pane, ShellActivity as ShellActivityState};
@@ -57,7 +59,7 @@ use crate::session_history;
 use crate::shell_activity::ShellActivity;
 use crate::structure_operations;
 use crate::subscription_queue::{Offered, SubscriptionQueues};
-use crate::terminal_model::{CHUNK_BYTES, TerminalModels};
+use crate::terminal_model::{CHUNK_BYTES, Replay, TerminalModels};
 use crate::text_format::rfc3339;
 use crate::transcript::{AgentSessionInfo, TranscriptEnvironment};
 use crate::transcript_session::TranscriptSession;
@@ -87,6 +89,7 @@ const FEATURE_DENY_REASON: &str = "deny_reason";
 const FEATURE_HOST_IDENTITY: &str = "host_identity";
 const FEATURE_TERMINAL_REPLAY: &str = "terminal_replay";
 const FEATURE_SHELL_ACTIVITY: &str = "shell_activity";
+const FEATURE_LOGIN_SHELL: &str = "login_shell";
 /// 裝置撤銷自己後，這條連線的正常關閉碼與原因。
 const SELF_REVOKED_CLOSE_CODE: u16 = 1000;
 const SELF_REVOKED_CLOSE_REASON: &str = "device_revoked";
@@ -157,6 +160,8 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         terminals: HashMap::new(),
         terminal_frames,
         models: context.terminal_models.clone(),
+        login_shells: context.login_shells.clone(),
+        attached_shells: AttachedShells::default(),
     };
     let ordered = ClientConnection {
         herdr: context.herdr.clone(),
@@ -657,6 +662,27 @@ fn is_terminal(message: &ClientMessage) -> bool {
             | ClientMessage::PaneTerminalScroll(_)
             | ClientMessage::PaneTerminalClose(_)
             | ClientMessage::PaneTerminalReplay(_)
+            | ClientMessage::ShellOpen(_)
+            | ClientMessage::ShellAttach(_)
+            | ClientMessage::ShellDetach(_)
+            | ClientMessage::ShellInput(_)
+            | ClientMessage::ShellResize(_)
+            | ClientMessage::ShellClose(_)
+            | ClientMessage::ShellList(_)
+    )
+}
+
+/// 登入 Shell 的訊息(#208)。
+fn is_shell(message: &ClientMessage) -> bool {
+    matches!(
+        message,
+        ClientMessage::ShellOpen(_)
+            | ClientMessage::ShellAttach(_)
+            | ClientMessage::ShellDetach(_)
+            | ClientMessage::ShellInput(_)
+            | ClientMessage::ShellResize(_)
+            | ClientMessage::ShellClose(_)
+            | ClientMessage::ShellList(_)
     )
 }
 
@@ -703,6 +729,9 @@ fn requires_handshake(message: &ClientMessage) -> bool {
             | ClientMessage::PaneTerminalResize(_)
             | ClientMessage::PaneTerminalScroll(_)
             | ClientMessage::PaneTerminalClose(_)
+            | ClientMessage::ShellDetach(_)
+            | ClientMessage::ShellInput(_)
+            | ClientMessage::ShellResize(_)
             | ClientMessage::FileUploadChunk(_)
             | ClientMessage::FolderUploadChunk(_)
             | ClientMessage::PushStatus(_)
@@ -788,6 +817,41 @@ struct TerminalLane {
     terminal_frames: mpsc::Sender<ServerMessage>,
     /// Pane 的 headless model(全主機共用，#202)。
     models: TerminalModels,
+    /// 登入 Shell(全主機共用;Shell 由主機服務持有，斷線不結束，#208)。
+    login_shells: LoginShells,
+    /// 這條連線 attach 中的登入 Shell;連線結束時全部 detach。
+    attached_shells: AttachedShells,
+}
+
+/// 這條連線 attach 中的登入 Shell(Shell 的 id → 轉送輸出的 task)。drop 時全部 detach，Shell 本身不受影響。
+#[derive(Default)]
+struct AttachedShells(HashMap<String, JoinHandle<()>>);
+
+impl AttachedShells {
+    fn insert(&mut self, shell_id: String, task: JoinHandle<()>) {
+        self.0.retain(|_, task| !task.is_finished());
+        if let Some(previous) = self.0.insert(shell_id, task) {
+            previous.abort();
+        }
+    }
+
+    fn remove(&mut self, shell_id: &str) {
+        if let Some(task) = self.0.remove(shell_id) {
+            task.abort();
+        }
+    }
+
+    fn is_attached(&self, shell_id: &str) -> bool {
+        self.0.get(shell_id).is_some_and(|task| !task.is_finished())
+    }
+}
+
+impl Drop for AttachedShells {
+    fn drop(&mut self) {
+        for task in self.0.values() {
+            task.abort();
+        }
+    }
 }
 
 /// 一條 app 連線中要依序處理的狀態(不是 herdr 的 session)。drop 時結束這條連線的 herdr 訂閱。
@@ -854,7 +918,9 @@ impl SharedHandlers {
         if message.is_write() {
             // 只記操作種類與目標;串流輸入不記，允許的上傳分塊改在完成或失敗時記一筆 upload。
             let allowed_upload_chunk = matches!(message, ClientMessage::FileUploadChunk(_) | ClientMessage::FolderUploadChunk(_)) && !device.read_only;
-            if request_id.is_some() && !allowed_upload_chunk {
+            // 登入 Shell 允許的請求不記 write:稽核只記 Shell 的開啟與關閉(login_shell.rs)，被拒的(唯讀裝置)照記。
+            let allowed_shell_request = is_shell(&message) && !device.read_only;
+            if request_id.is_some() && !allowed_upload_chunk && !allowed_shell_request {
                 self.audit.record(
                     AuditEvent::Write {
                         device_id: device.device_id.clone(),
@@ -1018,6 +1084,13 @@ impl SharedHandlers {
             | ClientMessage::PaneTerminalScroll(_)
             | ClientMessage::PaneTerminalClose(_)
             | ClientMessage::PaneTerminalReplay(_)
+            | ClientMessage::ShellOpen(_)
+            | ClientMessage::ShellAttach(_)
+            | ClientMessage::ShellDetach(_)
+            | ClientMessage::ShellInput(_)
+            | ClientMessage::ShellResize(_)
+            | ClientMessage::ShellClose(_)
+            | ClientMessage::ShellList(_)
             | ClientMessage::FileStat(_)
             | ClientMessage::FileRead(_)
             | ClientMessage::FileUploadStart(_)
@@ -1220,6 +1293,57 @@ impl TerminalLane {
                 self.terminals.remove(&close.stream_id);
                 return None;
             }
+            ClientMessage::ShellOpen(request) => return self.shell_open(request, device).await,
+            ClientMessage::ShellAttach(request) => return self.shell_attach(request, device).await,
+            ClientMessage::ShellDetach(detach) => {
+                self.attached_shells.remove(&detach.shell_id);
+                return None;
+            }
+            ClientMessage::ShellInput(input) => {
+                if input.bytes.len() > pane_terminal::MAX_INPUT_BASE64_LENGTH {
+                    return Some(error(None, ErrorCode::InvalidMessage, "shell input is larger than 64 KiB"));
+                }
+                let Ok(bytes) = BASE64.decode(&input.bytes) else {
+                    return Some(error(None, ErrorCode::InvalidMessage, "shell input is not base64"));
+                };
+                // 這條連線沒有 attach 的 shell 不收輸入。
+                if self.attached_shells.is_attached(&input.shell_id) {
+                    let _ = self.login_shells.input(&device.device_id, &input.shell_id, bytes);
+                }
+                return None;
+            }
+            ClientMessage::ShellResize(resize) => {
+                if !pane_terminal::is_valid_size(resize.columns, resize.rows) {
+                    return Some(error(None, ErrorCode::InvalidMessage, "terminal size is out of range"));
+                }
+                if self.attached_shells.is_attached(&resize.shell_id) {
+                    let _ = self
+                        .login_shells
+                        .resize(&device.device_id, &resize.shell_id, resize.columns as usize, resize.rows as usize);
+                }
+                return None;
+            }
+            ClientMessage::ShellClose(request) => match self.login_shells.close(&device.device_id, &request.shell_id) {
+                Ok(()) => ServerMessage::ShellCloseResult(ShellCloseResult {
+                    request_id: request.request_id,
+                }),
+                Err(NotFound) => shell_not_found(request.request_id),
+            },
+            ClientMessage::ShellList(request) => ServerMessage::ShellListResult(ShellListResult {
+                request_id: request.request_id,
+                shells: self
+                    .login_shells
+                    .list(&device.device_id)
+                    .into_iter()
+                    .map(|shell| ShellInfo {
+                        shell_id: shell.shell_id,
+                        opened_at: rfc3339(shell.opened_at),
+                        attached: shell.attached,
+                        columns: shell.columns as i64,
+                        rows: shell.rows as i64,
+                    })
+                    .collect(),
+            }),
             _ => return None,
         };
         Some(reply)
@@ -1242,6 +1366,11 @@ impl TerminalLane {
             let _ = self.outbound.send(Outbound::Message(message)).await;
             return;
         };
+        self.send_replay(request_id, replay).await;
+    }
+
+    /// 把重播分塊送出，最後送結束標記。
+    async fn send_replay(&self, request_id: String, replay: Replay) {
         let summary = replay.summary;
         let (width, height) = (summary.width as i64, summary.height as i64);
         let mut chunks = 0;
@@ -1277,6 +1406,103 @@ impl TerminalLane {
             alternate_scroll: summary.alternate_scroll,
         });
         let _ = self.outbound.send(Outbound::Message(end)).await;
+    }
+
+    /// 開登入 Shell(#208):由主機服務持有;這條連線就是第一個 attach 者。回應先送，輸出才開始轉送。
+    async fn shell_open(&mut self, request: ShellOpen, device: &Device) -> Option<ServerMessage> {
+        let request_id = request.request_id;
+        if !pane_terminal::is_valid_size(request.columns, request.rows) {
+            return Some(error(Some(request_id), ErrorCode::InvalidMessage, "terminal size is out of range"));
+        }
+        let attachment = match self.login_shells.open(&device.device_id, request.columns as usize, request.rows as usize) {
+            Ok(attachment) => attachment,
+            Err(OpenFailure::LimitReached) => {
+                return Some(error(
+                    Some(request_id),
+                    ErrorCode::ShellLimitReached,
+                    &format!("this device already has {} login shells", crate::login_shell::MAXIMUM_SHELLS_PER_DEVICE),
+                ));
+            }
+            Err(OpenFailure::Spawn(message)) => {
+                return Some(error(
+                    Some(request_id),
+                    ErrorCode::InternalError,
+                    &format!("cannot start the login shell: {message}"),
+                ));
+            }
+        };
+        let result = ServerMessage::ShellOpenResult(ShellOpenResult {
+            request_id,
+            shell_id: attachment.shell_id.clone(),
+        });
+        let _ = self.outbound.send(Outbound::Message(result)).await;
+        self.forward_shell(attachment);
+        None
+    }
+
+    /// 接上登入 Shell:attach.result、重播、之後的輸出依序送出，中間不漏不重。
+    async fn shell_attach(&mut self, request: ShellAttach, device: &Device) -> Option<ServerMessage> {
+        let request_id = request.request_id;
+        let size = match (request.columns, request.rows) {
+            (Some(columns), Some(rows)) if pane_terminal::is_valid_size(columns, rows) => Some((columns as usize, rows as usize)),
+            (None, None) => None,
+            _ => return Some(error(Some(request_id), ErrorCode::InvalidMessage, "give both columns and rows, within range")),
+        };
+        let (replay, attachment) = match self.login_shells.attach(&device.device_id, &request.shell_id, size) {
+            Ok(attached) => attached,
+            Err(NotFound) => return Some(shell_not_found(request_id)),
+        };
+        // 這條連線先前對同一個 shell 的 attach 換成這一次。
+        self.attached_shells.remove(&request.shell_id);
+        let result = ServerMessage::ShellAttachResult(ShellAttachResult {
+            request_id: request_id.clone(),
+            shell_id: request.shell_id,
+        });
+        let _ = self.outbound.send(Outbound::Message(result)).await;
+        self.send_replay(request_id, replay).await;
+        self.forward_shell(attachment);
+        None
+    }
+
+    /// 把 Shell 的事件轉成訊息送給這條連線;Shell 結束或 app 收得太慢時結束轉送(attach 隨 task 結束而放開)。
+    fn forward_shell(&mut self, attachment: Attachment) {
+        let Attachment { shell_id, mut events, guard } = attachment;
+        let outbound = self.outbound.clone();
+        let id = shell_id.clone();
+        let task = tokio::spawn(async move {
+            let _guard = guard;
+            loop {
+                let (message, last) = match events.recv().await {
+                    Ok(ShellEvent::Output(bytes)) => (
+                        ServerMessage::ShellOutput(ShellOutput {
+                            shell_id: id.clone(),
+                            bytes: BASE64.encode(&bytes),
+                        }),
+                        false,
+                    ),
+                    Ok(ShellEvent::Closed { reason, exit_code }) => (
+                        ServerMessage::ShellClosed(ShellClosed {
+                            shell_id: id.clone(),
+                            reason: reason.to_owned(),
+                            exit_code,
+                        }),
+                        true,
+                    ),
+                    Err(broadcast::error::RecvError::Lagged(_)) => (
+                        ServerMessage::ShellDetached(ShellDetached {
+                            shell_id: id.clone(),
+                            reason: "too_slow".to_owned(),
+                        }),
+                        true,
+                    ),
+                    Err(broadcast::error::RecvError::Closed) => return,
+                };
+                if outbound.send(Outbound::Message(message)).await.is_err() || last {
+                    return;
+                }
+            }
+        });
+        self.attached_shells.insert(shell_id, task);
     }
 
     /// 開著的 Pane 終端機;已關閉或不存在時略過那個訊息。
@@ -1319,6 +1545,10 @@ impl TerminalLane {
             read_only: observe,
         })
     }
+}
+
+fn shell_not_found(request_id: String) -> ServerMessage {
+    error(Some(request_id), ErrorCode::ShellNotFound, "no such login shell")
 }
 
 impl SharedHandlers {
@@ -2197,6 +2427,7 @@ impl SharedHandlers {
             FEATURE_UPDATE_CHANNEL.to_owned(),
             FEATURE_DENY_REASON.to_owned(),
             FEATURE_TERMINAL_REPLAY.to_owned(),
+            FEATURE_LOGIN_SHELL.to_owned(),
         ];
         // shell 活動由觀察者查(沒有觀察者就沒有結果)，沒有就不宣告。
         if self.observer.is_some() {
