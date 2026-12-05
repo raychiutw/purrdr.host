@@ -236,7 +236,8 @@ async fn welcome_declares_the_agent_requests_feature() {
             "authorized_key_restore",
             "device_revoke_self",
             "update_channel",
-            "deny_reason"
+            "deny_reason",
+            "terminal_replay"
         ])
     );
 }

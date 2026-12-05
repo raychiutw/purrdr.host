@@ -48,6 +48,7 @@ extension HostServiceProtocol {
         case paneTerminalResize(PaneTerminalResize)
         case paneTerminalScroll(PaneTerminalScroll)
         case paneTerminalClose(PaneTerminalClose)
+        case paneTerminalReplay(PaneTerminalReplay)
         case fileStat(FileStat)
         case fileRead(FileRead)
         case directoryList(DirectoryList)
@@ -158,6 +159,7 @@ extension HostServiceProtocol {
             case "pane.terminal.resize": self = .paneTerminalResize(try PaneTerminalResize(from: decoder))
             case "pane.terminal.scroll": self = .paneTerminalScroll(try PaneTerminalScroll(from: decoder))
             case "pane.terminal.close": self = .paneTerminalClose(try PaneTerminalClose(from: decoder))
+            case "pane.terminal.replay": self = .paneTerminalReplay(try PaneTerminalReplay(from: decoder))
             case "file.stat": self = .fileStat(try FileStat(from: decoder))
             case "file.read": self = .fileRead(try FileRead(from: decoder))
             case "directory.list": self = .directoryList(try DirectoryList(from: decoder))
@@ -320,6 +322,9 @@ extension HostServiceProtocol {
                 try message.encode(to: encoder)
             case .paneTerminalClose(let message):
                 try container.encode("pane.terminal.close", forKey: .type)
+                try message.encode(to: encoder)
+            case .paneTerminalReplay(let message):
+                try container.encode("pane.terminal.replay", forKey: .type)
                 try message.encode(to: encoder)
             case .fileStat(let message):
                 try container.encode("file.stat", forKey: .type)
@@ -588,6 +593,8 @@ extension HostServiceProtocol {
         case paneTerminalOpenResult(PaneTerminalOpenResult)
         case paneTerminalFrame(PaneTerminalFrame)
         case paneTerminalClosed(PaneTerminalClosed)
+        case paneTerminalReplayChunk(PaneTerminalReplayChunk)
+        case paneTerminalReplayEnd(PaneTerminalReplayEnd)
         case fileStatResult(FileStatResult)
         case directoryListResult(DirectoryListResult)
         case slashListResult(SlashListResult)
@@ -705,6 +712,8 @@ extension HostServiceProtocol {
             case "pane.terminal.open.result": self = .paneTerminalOpenResult(try PaneTerminalOpenResult(from: decoder))
             case "pane.terminal.frame": self = .paneTerminalFrame(try PaneTerminalFrame(from: decoder))
             case "pane.terminal.closed": self = .paneTerminalClosed(try PaneTerminalClosed(from: decoder))
+            case "pane.terminal.replay.chunk": self = .paneTerminalReplayChunk(try PaneTerminalReplayChunk(from: decoder))
+            case "pane.terminal.replay.end": self = .paneTerminalReplayEnd(try PaneTerminalReplayEnd(from: decoder))
             case "file.stat.result": self = .fileStatResult(try FileStatResult(from: decoder))
             case "directory.list.result": self = .directoryListResult(try DirectoryListResult(from: decoder))
             case "slash.list.result": self = .slashListResult(try SlashListResult(from: decoder))
@@ -878,6 +887,12 @@ extension HostServiceProtocol {
                 try message.encode(to: encoder)
             case .paneTerminalClosed(let message):
                 try container.encode("pane.terminal.closed", forKey: .type)
+                try message.encode(to: encoder)
+            case .paneTerminalReplayChunk(let message):
+                try container.encode("pane.terminal.replay.chunk", forKey: .type)
+                try message.encode(to: encoder)
+            case .paneTerminalReplayEnd(let message):
+                try container.encode("pane.terminal.replay.end", forKey: .type)
                 try message.encode(to: encoder)
             case .fileStatResult(let message):
                 try container.encode("file.stat.result", forKey: .type)
@@ -1157,7 +1172,7 @@ extension HostServiceProtocol {
         public var homeDirectory: String?
         /// 主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。
         public var hostId: String?
-        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。舊版主機沒有這個欄位，等於沒有任何功能。
+        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。舊版主機沒有這個欄位，等於沒有任何功能。
         public var features: [String]?
 
         public init(requestId: String, protocolVersion: Int, hostServiceVersion: String, herdr: HerdrServer, readOnly: Bool, homeDirectory: String? = nil, hostId: String? = nil, features: [String]? = nil) {
@@ -1815,6 +1830,129 @@ extension HostServiceProtocol {
 
         private enum CodingKeys: String, CodingKey {
             case streamId = "stream_id"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 重播 Pane 終端機(0.58.0 起,raychiutw/purrdr.host#202;welcome.features 有 terminal_replay 才送):主機服務替每個開過終端機串流的 Pane 用 headless terminal model 吃 herdr 的畫面更新，保留捲出畫面的最近 10,000 行歷史(只存記憶體)。這個請求把歷史、目前畫面、游標與輸入模式重組成一段 ANSI bytes，以 64 KiB 為上限分塊(pane.terminal.replay.chunk,index 從 0 起連續)送出，最後送 pane.terminal.replay.end 當結束標記。app 把全部分塊依序餵進一個剛建立、格數等於分塊 width／height 的 terminal 即還原。target 要與開終端機串流時的 target 完全相同(pane id 與 terminal id 是各自的 model);沒有這個 target 的 model(從沒開過、或 herdr 已回報該終端機結束而釋放)回 invalid_message。唯讀，唯讀裝置也可用;不經 herdr，只讀主機記憶體。
+    public struct PaneTerminalReplay: Codable, Sendable, Equatable {
+        public var requestId: String
+        /// 開終端機串流時的 target(pane id 或 terminal id)。
+        public var target: String
+
+        public init(requestId: String, target: String) {
+            self.requestId = requestId
+            self.target = target
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case target
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 重播內容的一個分塊(0.58.0 起,#202):bytes 解碼後最多 64 KiB，所有分塊依 index 串起來才是完整的 ANSI 內容(分塊可能切在跳脫序列或多位元組字元中間，不能單獨解析)。以 pane.terminal.replay.end 結束。
+    public struct PaneTerminalReplayChunk: Codable, Sendable, Equatable {
+        /// 重播請求的 request_id。
+        public var requestId: String
+        /// 從 0 起連續。
+        public var index: Int
+        /// model 的欄數;餵 bytes 的 terminal 要先設成這個格數。
+        public var width: Int
+        /// model 的列數。
+        public var height: Int
+        /// ANSI bytes 的標準 base64。內容是捲出畫面的歷史行，接著畫面各列(每列結尾換行，最後一列除外)，再接輸入模式與游標位置;歷史與畫面都帶 SGR 顏色與樣式。
+        public var bytes: String
+
+        public init(requestId: String, index: Int, width: Int, height: Int, bytes: String) {
+            self.requestId = requestId
+            self.index = index
+            self.width = width
+            self.height = height
+            self.bytes = bytes
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case index
+            case width
+            case height
+            case bytes
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 重播結束標記(0.58.0 起,#202):收到它才表示分塊齊了。游標與輸入模式也在這裡以結構化欄位回報(同樣已寫進分塊的 bytes)。herdr 的畫面更新只重畫 cell，不帶程式開的滑鼠與輸入模式;所以模式欄位只反映畫面更新裡實際出現的序列，通常是預設值。
+    public struct PaneTerminalReplayEnd: Codable, Sendable, Equatable {
+        public var requestId: String
+        /// 這次送了幾個分塊(index 0 到 chunks - 1)。
+        public var chunks: Int
+        public var width: Int
+        public var height: Int
+        /// 捲出畫面、包含在重播裡的歷史行數(上限 10,000，超過時丟棄最舊的)。
+        public var historyLines: Int
+        /// 游標在畫面內的列，從 0 起。
+        public var cursorRow: Int
+        /// 游標在畫面內的欄，從 0 起。
+        public var cursorColumn: Int
+        public var cursorVisible: Bool
+        /// true 時目前是 alternate screen(重播只含它的畫面，沒有歷史)。
+        public var altScreen: Bool
+        /// none、click(1000)、drag(1002)或 motion(1003)。
+        public var mouseMode: String
+        /// default、utf8(1005)或 sgr(1006)。
+        public var mouseEncoding: String
+        /// DECCKM(?1)。
+        public var applicationCursor: Bool
+        /// DECKPAM(ESC =)。
+        public var applicationKeypad: Bool
+        /// ?2004。
+        public var bracketedPaste: Bool
+        /// ?1004。
+        public var focusReporting: Bool
+        /// ?1007。
+        public var alternateScroll: Bool
+
+        public init(requestId: String, chunks: Int, width: Int, height: Int, historyLines: Int, cursorRow: Int, cursorColumn: Int, cursorVisible: Bool, altScreen: Bool, mouseMode: String, mouseEncoding: String, applicationCursor: Bool, applicationKeypad: Bool, bracketedPaste: Bool, focusReporting: Bool, alternateScroll: Bool) {
+            self.requestId = requestId
+            self.chunks = chunks
+            self.width = width
+            self.height = height
+            self.historyLines = historyLines
+            self.cursorRow = cursorRow
+            self.cursorColumn = cursorColumn
+            self.cursorVisible = cursorVisible
+            self.altScreen = altScreen
+            self.mouseMode = mouseMode
+            self.mouseEncoding = mouseEncoding
+            self.applicationCursor = applicationCursor
+            self.applicationKeypad = applicationKeypad
+            self.bracketedPaste = bracketedPaste
+            self.focusReporting = focusReporting
+            self.alternateScroll = alternateScroll
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case chunks
+            case width
+            case height
+            case historyLines = "history_lines"
+            case cursorRow = "cursor_row"
+            case cursorColumn = "cursor_column"
+            case cursorVisible = "cursor_visible"
+            case altScreen = "alt_screen"
+            case mouseMode = "mouse_mode"
+            case mouseEncoding = "mouse_encoding"
+            case applicationCursor = "application_cursor"
+            case applicationKeypad = "application_keypad"
+            case bracketedPaste = "bracketed_paste"
+            case focusReporting = "focus_reporting"
+            case alternateScroll = "alternate_scroll"
         }
     }
 }

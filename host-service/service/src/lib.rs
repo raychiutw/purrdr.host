@@ -76,6 +76,7 @@ mod question_confirmation;
 mod question_request;
 mod request_stream;
 mod retired_journal;
+mod terminal_model;
 pub use push_plugin::{PluginUpdate, PluginUpdater};
 #[rustfmt::skip] // 由 codegen 產生。
 pub mod protocol;
@@ -359,6 +360,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         transcripts: config.transcripts,
         service_management: config.service_management,
         pane_locks: pane_lock::PaneLocks::default(),
+        terminal_models: terminal_model::TerminalModels::default(),
         accepted_requests: accepted_requests::AcceptedRequests::load(&config.state_directory),
         host_id,
         hook_token: hook_events::load_or_create_token(&config.state_directory)
