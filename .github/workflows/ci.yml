@@ -60,6 +60,12 @@ jobs:
         working-directory: .
         run: scripts/tests/host-service-beta-test.sh
 
+      # 終端機延遲量測腳本(#198):統計、WebSocket framing 與 --dry-run,不起任何程序。
+      - name: 終端機延遲量測腳本測試
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: scripts/tests/terminal-latency-test.sh
+
       - name: 格式與 clippy
         if: runner.os == 'Linux'
         run: |

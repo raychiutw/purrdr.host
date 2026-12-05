@@ -110,6 +110,10 @@ _Avoid_: 遠端指令執行(主機服務不執行 app 傳來的指令字串)、S
 主機服務替一個 Pane 在記憶體裡維護的 headless 終端機畫面與歷史(ADR-0025),app 以 `pane.terminal.replay` 取回。整台主機最多 16 份，滿了拒絕新增、不淘汰;歷史最多 10,000 行，寬的 Pane 依每份約 20 MiB 的預算縮小。不落地。
 _Avoid_: scrollback 快取、終端機紀錄(不是落地的紀錄)
 
+**輸入模式**(Input modes):
+終端機裡的程式以控制序列設定、決定按鍵要編成哪種 bytes 的狀態:DECCKM(application cursor)、application keypad、Kitty 鍵盤協定旗標、bracketed paste、滑鼠回報等。主機服務只在**登入 Shell** 解析得到(PTY 原始輸出)，變動時以 `shell.input_modes` 推給 app;herdr Pane 的畫面更新不帶這些序列，拿不到(ADR-0025,raychiutw/purrdr.host#209)。
+_Avoid_: 鍵盤模式(會跟 app 的鍵盤 UI 混淆)、終端機設定(不是使用者設定)
+
 **常駐觀察者**(Resident observer):
 主機服務替每個 Pane 常駐的一條唯讀 `herdr terminal session observe`,沒有 app 開終端機串流時也把畫面餵進終端機 model(ADR-0025);有串流開著時它的畫面丟棄，以串流為準。隨 Agent 觀察者的 pane 訂閱補起、收掉。
 _Avoid_: Agent 觀察者(那是追 Agent 狀態的常駐 task)、watcher
