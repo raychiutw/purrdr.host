@@ -1,6 +1,6 @@
 //! 一條連上中繼服務的連線上的工作(raychiutw/purrdr.host#219):
 //! 收中繼服務的「app 連上／離開」通知，每個 app 連線各自一條位元組通道(`ByteChannel`)，交給握手層(`Handshake`，獨立的 task，互不影響)
-//! 升級成主機服務協定的通道，再跑同一套主機服務協定(`connection::serve`)。握手層(端對端加密)另案實作，目前只有不加密的直通 `Passthrough`(測試替身)。同時最多 `MAXIMUM_APPS` 個，資料以連線 id 區分。
+//! 升級成主機服務協定的通道，再跑同一套主機服務協定(`connection::serve`)。正式的握手層是 `handshake::handshake`(ADR-0027);這裡也留著不加密的直通 `passthrough`(只給測試)。同時最多 `MAXIMUM_APPS` 個，資料以連線 id 區分。
 //! 協定 ping 每 `PING_INTERVAL` 一次，連續 `MISSED_PONGS_LIMIT` 次沒回應就判定斷線。
 //!
 //! 中繼服務的線格式(purrdr.server 的 `relay/src/room.ts`):主機收到的 app 資料前面接 16 bytes 連線 id，送出時同樣用前綴指定對象;
@@ -18,6 +18,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, MissedTickBehavior};
 
+use super::handshake::{ERROR_DEVICE_LIMIT, ERROR_OVERLOADED, error_reply};
 use super::link::{BoxFuture, RelayLink, WireIn, WireOut};
 use crate::service_log::ServiceLog;
 use crate::transport::{Channel, ChannelClosed, InboundFrame, OutboundFrame};
@@ -30,11 +31,9 @@ pub const MISSED_PONGS_LIMIT: u32 = 2;
 /// 一條 app 連線從出現到完成握手與認證的上限。
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// 超過上限的連線收到的明文錯誤(握手層之前，所以不加密)。
-const ERROR_DEVICE_LIMIT_REPLY: &[u8] = br#"{\"error\":{\"code\":\"relay_device_limit\"}}"#;
 const CONNECTION_ID_BYTES: usize = 16;
 type ConnectionId = [u8; CONNECTION_ID_BYTES];
-/// 每條 app 連線待處理的密文數量;滿了就當成這條連線跟不上，丟掉它。
+/// 每條 app 連線待處理的密文數量;滿了就當成這條連線跟不上，丟掉它並明文告訴 app(`relay_overloaded`)。
 const INBOUND_QUEUE: usize = 64;
 const FRAME_QUEUE: usize = 32;
 const OUTBOUND_QUEUE: usize = 128;
@@ -70,15 +69,33 @@ struct Notice {
 
 struct App {
     inbound: mpsc::Sender<Vec<u8>>,
+    /// 同一個連線 id 先後可能各有一條處理 task;task 結束時用世代確認放掉的是自己那一條。
+    generation: u64,
+}
+
+/// 沒有被服務的連線(超過上限或跟不上),以及要回給它的明文錯誤碼與是否已回過。
+struct Refusal {
+    code: &'static str,
+    replied: bool,
+}
+
+/// `run` 結束(不論正常或被取消)就把連線中的 app 數歸零:移除配對時整個 `run` 會被直接丟掉,不會走到函式尾端。
+struct AppCountReset(Arc<AtomicUsize>);
+
+impl Drop for AppCountReset {
+    fn drop(&mut self) {
+        self.0.store(0, Ordering::Relaxed);
+    }
 }
 
 /// 跑到連線結束為止。
 pub async fn run(mut link: RelayLink, settings: &SessionSettings) -> SessionEnd {
+    let _reset = AppCountReset(settings.apps.clone());
     let (to_relay, mut from_apps) = mpsc::channel::<(ConnectionId, Vec<u8>)>(OUTBOUND_QUEUE);
-    let mut tasks: JoinSet<()> = JoinSet::new();
+    let mut tasks: JoinSet<(ConnectionId, u64)> = JoinSet::new();
     let mut apps: HashMap<ConnectionId, App> = HashMap::new();
-    // 超過上限被拒絕的連線(值:是否已經回過錯誤)。
-    let mut refused: HashMap<ConnectionId, bool> = HashMap::new();
+    let mut refused: HashMap<ConnectionId, Refusal> = HashMap::new();
+    let mut generation = 0u64;
     let mut ping = tokio::time::interval_at(Instant::now() + PING_INTERVAL, PING_INTERVAL);
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut awaiting_pong = false;
@@ -94,8 +111,15 @@ pub async fn run(mut link: RelayLink, settings: &SessionSettings) -> SessionEnd 
                         awaiting_pong = false;
                         missed_pongs = 0;
                     }
-                    WireIn::Text(text) => handle_notice(&text, &mut apps, &mut refused, &mut tasks, &to_relay, settings),
-                    WireIn::Binary(bytes) => handle_data(&bytes, &mut apps, &mut refused, &to_relay, settings).await,
+                    WireIn::Text(text) => handle_notice(&text, &mut apps, &mut refused, &mut tasks, &mut generation, &to_relay, settings),
+                    WireIn::Binary(bytes) => handle_data(&bytes, &mut apps, &mut refused, &to_relay, settings),
+                }
+                settings.apps.store(apps.len(), Ordering::Relaxed);
+            }
+            // 主機這邊已經服務完的連線(握手失敗、逾時、裝置被撤銷):名額馬上放掉,不用等中繼服務送 down。
+            Some(Ok((id, finished))) = tasks.join_next() => {
+                if apps.get(&id).is_some_and(|app| app.generation == finished) {
+                    apps.remove(&id);
                 }
                 settings.apps.store(apps.len(), Ordering::Relaxed);
             }
@@ -121,7 +145,6 @@ pub async fn run(mut link: RelayLink, settings: &SessionSettings) -> SessionEnd 
             }
         }
     };
-    settings.apps.store(0, Ordering::Relaxed);
     let _ = link.outgoing.try_send(WireOut::Close);
     // tasks 隨函式結束被 abort。
     end
@@ -141,8 +164,9 @@ fn parse_id(text: &str) -> Option<ConnectionId> {
 fn handle_notice(
     text: &str,
     apps: &mut HashMap<ConnectionId, App>,
-    refused: &mut HashMap<ConnectionId, bool>,
-    tasks: &mut JoinSet<()>,
+    refused: &mut HashMap<ConnectionId, Refusal>,
+    tasks: &mut JoinSet<(ConnectionId, u64)>,
+    generation: &mut u64,
     to_relay: &mpsc::Sender<(ConnectionId, Vec<u8>)>,
     settings: &SessionSettings,
 ) {
@@ -155,19 +179,24 @@ fn handle_notice(
             }
             if apps.len() >= MAXIMUM_APPS {
                 settings.log.record("relay app connection refused: device limit reached");
-                refused.insert(id, false);
+                refused.insert(
+                    id,
+                    Refusal {
+                        code: ERROR_DEVICE_LIMIT,
+                        replied: false,
+                    },
+                );
                 return;
             }
+            *generation += 1;
+            let this = *generation;
             let (inbound, inbound_queue) = mpsc::channel(INBOUND_QUEUE);
-            apps.insert(id, App { inbound });
-            tasks.spawn(app_connection(
-                id,
-                inbound_queue,
-                to_relay.clone(),
-                settings.handshake.clone(),
-                settings.accept.clone(),
-                settings.log.clone(),
-            ));
+            apps.insert(id, App { inbound, generation: this });
+            let (to_relay, handshake, accept, log) = (to_relay.clone(), settings.handshake.clone(), settings.accept.clone(), settings.log.clone());
+            tasks.spawn(async move {
+                app_connection(id, inbound_queue, to_relay, handshake, accept, log).await;
+                (id, this)
+            });
         }
         ("app", Some("down"), _) | ("dropped", _, Some("app_offline")) => {
             apps.remove(&id);
@@ -177,10 +206,10 @@ fn handle_notice(
     }
 }
 
-async fn handle_data(
+fn handle_data(
     bytes: &[u8],
     apps: &mut HashMap<ConnectionId, App>,
-    refused: &mut HashMap<ConnectionId, bool>,
+    refused: &mut HashMap<ConnectionId, Refusal>,
     to_relay: &mpsc::Sender<(ConnectionId, Vec<u8>)>,
     settings: &SessionSettings,
 ) {
@@ -189,15 +218,26 @@ async fn handle_data(
     };
     if let Some(app) = apps.get(id) {
         if app.inbound.try_send(payload.to_vec()).is_err() {
-            // 這條連線的處理跟不上或已經結束:丟掉它，不影響其他連線。
+            // 這條連線的處理跟不上或已經結束:丟掉它，不影響其他連線;明文告訴 app,它才知道要關掉重連。
             apps.remove(id);
             settings.log.record("relay app connection dropped: cannot keep up");
+            refused.insert(
+                *id,
+                Refusal {
+                    code: ERROR_OVERLOADED,
+                    replied: false,
+                },
+            );
+        } else {
+            return;
         }
-    } else if let Some(replied) = refused.get_mut(id)
-        && !*replied
+    }
+    // 沒有被服務的連線(超過上限、跟不上):每條回一次明文錯誤。用 try_send,送出佇列滿時不能卡住整條連線的主迴圈。
+    if let Some(refusal) = refused.get_mut(id)
+        && !refusal.replied
+        && to_relay.try_send((*id, error_reply(refusal.code, "connection is not served"))).is_ok()
     {
-        *replied = true;
-        let _ = to_relay.send((*id, ERROR_DEVICE_LIMIT_REPLY.to_vec())).await;
+        refusal.replied = true;
     }
 }
 

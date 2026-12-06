@@ -16,6 +16,8 @@ use crate::update_push::{HttpPushTransport, PushTransport};
 /// 後台沒給到期時間(或看不懂)時假設的憑證有效期(ADR-0019:2 分鐘)。
 const DEFAULT_TICKET_LIFETIME: Duration = Duration::from_secs(120);
 const LINK_QUEUE: usize = 128;
+/// 連中繼服務(TCP、TLS、HTTP upgrade)的上限。
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// 以 HTTP 向後台領憑證(重用推播的 HTTP transport:逾時 10 秒、不跟隨轉址)。
 pub struct HttpTicketSource;
@@ -45,7 +47,10 @@ pub fn parse_reply(status: u16, text: &str, now: SystemTime) -> Result<Ticket, T
         let lifetime = value["expiresAt"]
             .as_str()
             .and_then(|expires| humantime::parse_rfc3339(expires).ok())
-            .map_or(DEFAULT_TICKET_LIFETIME, |expires| expires.duration_since(now).unwrap_or(Duration::ZERO));
+            // 到期時間在「現在」之前只可能是主機時鐘比後台快(剛發的憑證不會已過期):當成預設有效期,不然會被當成剩 0 秒而連續重領。
+            .map_or(DEFAULT_TICKET_LIFETIME, |expires| {
+                expires.duration_since(now).unwrap_or(DEFAULT_TICKET_LIFETIME)
+            });
         return Ok(Ticket::new(token, lifetime));
     }
     Err(match crate::push_plugin::backend_error_code(text).as_deref() {
@@ -57,17 +62,35 @@ pub fn parse_reply(status: u16, text: &str, now: SystemTime) -> Result<Ticket, T
 }
 
 /// 以 WebSocket 連中繼服務(`Authorization: Bearer <憑證>`)。
-pub struct WebSocketConnector;
+pub struct WebSocketConnector {
+    timeout: Duration,
+}
+
+impl Default for WebSocketConnector {
+    fn default() -> Self {
+        WebSocketConnector::with_timeout(CONNECT_TIMEOUT)
+    }
+}
+
+impl WebSocketConnector {
+    pub fn with_timeout(timeout: Duration) -> Self {
+        WebSocketConnector { timeout }
+    }
+}
 
 impl RelayConnector for WebSocketConnector {
     fn connect<'a>(&'a self, pairing: &'a Pairing, ticket: &'a Ticket) -> BoxFuture<'a, Result<RelayLink, ConnectError>> {
         Box::pin(async move {
             let url = pairing.relay_endpoint.parse().map_err(|_| ConnectError::Network)?;
             let request = HttpRequestBuilder::new().header("Authorization", format!("Bearer {}", ticket.token()));
-            let socket = WebSocket::connect(url).with_request(request).await.map_err(|error| match error {
-                yawc::WebSocketError::InvalidStatusCode(status) => ConnectError::Rejected(status),
-                _ => ConnectError::Network,
-            })?;
+            // TCP、TLS、HTTP upgrade 任何一步卡住(黑洞或半開的端點)都要有上限,否則監督者一直停在 connecting、不退避也不重試。
+            let socket = tokio::time::timeout(self.timeout, WebSocket::connect(url).with_request(request))
+                .await
+                .map_err(|_| ConnectError::Network)?
+                .map_err(|error| match error {
+                    yawc::WebSocketError::InvalidStatusCode(status) => ConnectError::Rejected(status),
+                    _ => ConnectError::Network,
+                })?;
             let (mut sink, mut stream) = socket.split();
             let (incoming_tx, incoming) = mpsc::channel(LINK_QUEUE);
             let (outgoing, mut outgoing_rx) = mpsc::channel::<WireOut>(LINK_QUEUE);

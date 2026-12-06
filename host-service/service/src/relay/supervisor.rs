@@ -251,15 +251,19 @@ impl Supervisor {
         }
     }
 
-    /// 等到配對檔和 `current` 不同(新增、移除或換掉)。
+    /// 等到配對檔和 `current` 不同(新增、移除或換掉);或使用者明確要求重新配對(`pairing_changed`,內容沒變)而目前正在退避等待:
+    /// 例如營運者開通之後在 app 重新安裝同一份配對,不該還等 10 分鐘。連線正常或正在連的時候忽略,不把健康的連線斷開。
     async fn wait_for_change(&self, current: Option<&Pairing>) {
         loop {
-            tokio::select! {
-                () = self.control.shared.changed.notified() => {}
-                () = tokio::time::sleep(CONFIG_POLL) => {}
-            }
+            let requested = tokio::select! {
+                () = self.control.shared.changed.notified() => true,
+                () = tokio::time::sleep(CONFIG_POLL) => false,
+            };
             let latest = self.control.shared.store.load().ok().flatten();
             if latest.as_ref() != current {
+                return;
+            }
+            if requested && current.is_some() && self.control.status().state == RelayState::Waiting {
                 return;
             }
         }

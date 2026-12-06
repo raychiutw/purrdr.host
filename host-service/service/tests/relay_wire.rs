@@ -48,7 +48,7 @@ async fn connects_with_a_bearer_ticket_and_exchanges_frames() {
         (seen, binary.unwrap())
     });
 
-    let mut link = WebSocketConnector
+    let mut link = WebSocketConnector::default()
         .connect(&pairing(port), &Ticket::new("T-123", Duration::from_secs(120)))
         .await
         .unwrap();
@@ -81,7 +81,7 @@ async fn a_rejected_upgrade_reports_the_status_code() {
         .await;
     });
 
-    let error = WebSocketConnector
+    let error = WebSocketConnector::default()
         .connect(&pairing(port), &Ticket::new("T", Duration::from_secs(120)))
         .await
         .err()
@@ -95,10 +95,29 @@ async fn an_unreachable_relay_is_a_network_error() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     drop(listener);
-    let error = WebSocketConnector
+    let error = WebSocketConnector::default()
         .connect(&pairing(port), &Ticket::new("T", Duration::from_secs(120)))
         .await
         .err()
         .expect("連不上");
     assert_eq!(error, ConnectError::Network);
+}
+
+#[tokio::test]
+async fn a_relay_that_never_answers_the_upgrade_times_out_as_a_network_error() {
+    // 接受 TCP 但永遠不回 HTTP upgrade(黑洞或半開的端點)。
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let _silent = tokio::spawn(async move {
+        let (_stream, _) = listener.accept().await.unwrap();
+        std::future::pending::<()>().await;
+    });
+    let connector = WebSocketConnector::with_timeout(Duration::from_millis(300));
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(5),
+        connector.connect(&pairing(port), &Ticket::new("T", Duration::from_secs(120))),
+    )
+    .await
+    .expect("連線器自己要有逾時,不能一直卡著");
+    assert_eq!(outcome.err().expect("逾時"), ConnectError::Network);
 }

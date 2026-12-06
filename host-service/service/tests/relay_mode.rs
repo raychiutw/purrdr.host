@@ -274,7 +274,9 @@ async fn at_most_three_apps_at_once_and_the_fourth_is_refused() {
     app_says(&connection, APP_D, "d").await;
     let (id, reply) = app_hears(&connection).await;
     assert_eq!(id, APP_D);
-    assert!(reply.contains("relay_device_limit"), "{reply}");
+    let reply: serde_json::Value = serde_json::from_str(&reply).unwrap_or_else(|error| panic!("明文錯誤要是合法 JSON:{error}:{reply}"));
+    assert_eq!(reply["v"], 1);
+    assert_eq!(reply["error"]["code"], "relay_device_limit");
     assert_eq!(harness.tokens.lock().unwrap().len(), 3);
 
     // 有人離開後，新的可以進來。
@@ -410,6 +412,119 @@ async fn logs_and_audit_never_contain_tickets_keys_or_member_data() {
     assert!(!format!("{:?}", pairing()).contains(KEY));
 }
 
+/// 不讀任何訊息的 accept(握手之後就卡住):用來讓這條連線的待處理佇列塞滿。
+fn stuck_accept() -> Accept {
+    Arc::new(|_channel: Channel, _token: Option<String>| Box::pin(std::future::pending::<()>()))
+}
+
+/// 一收到就結束的 accept(例如裝置被撤銷後主機這邊結束連線)。
+fn finishing_accept(tokens: Arc<Mutex<Vec<String>>>) -> Accept {
+    Arc::new(move |_channel: Channel, token: Option<String>| {
+        tokens.lock().unwrap().push(token.unwrap_or_default());
+        Box::pin(async {})
+    })
+}
+
+fn start_with(accept: Accept) -> Harness {
+    let directory = tempfile::tempdir().unwrap();
+    PairingStore::new(directory.path()).save(&pairing()).unwrap();
+    let relay = FakeRelay::new();
+    let control = RelayControl::new(directory.path(), true);
+    let tokens = Arc::new(Mutex::new(Vec::new()));
+    let task = control.spawn(relay.backend(), session::passthrough(), accept, ServiceLog::under(directory.path()));
+    Harness {
+        relay,
+        control,
+        directory,
+        tokens,
+        _task: task,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn installing_the_same_pairing_again_retries_right_away_after_a_lasting_error() {
+    let harness = start(true);
+    harness.relay.script_ticket(Err(TicketError::NotEnabled));
+    settle().await;
+    assert_eq!(harness.control.status().state, RelayState::Waiting);
+    assert_eq!(harness.relay.ticket_requests(), 1);
+
+    // 營運者開通之後,使用者在 app 重新安裝同一份配對:協定說明是「重新配對」,不該還等 10 分鐘。
+    harness.control.pairing_changed();
+    settle().await;
+    assert_eq!(harness.relay.ticket_requests(), 2, "同一份配對再裝一次要馬上重試");
+    assert_eq!(harness.control.status().state, RelayState::Connected);
+}
+
+#[tokio::test(start_paused = true)]
+async fn installing_the_same_pairing_again_does_not_drop_a_healthy_connection() {
+    let harness = start(true);
+    let connection = harness.relay.wait_for_connection(1).await;
+    connection.app_up(APP_A).await;
+    settle().await;
+
+    harness.control.pairing_changed();
+    settle().await;
+    assert!(!connection.host_gone(), "連線正常時重裝同一份配對不能把 app 斷開");
+    assert_eq!(harness.relay.connect_attempts().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn removing_the_pairing_resets_the_connected_app_count() {
+    let harness = start(true);
+    let connection = harness.relay.wait_for_connection(1).await;
+    for id in [APP_A, APP_B] {
+        connection.app_up(id).await;
+    }
+    settle().await;
+    assert_eq!(harness.control.status().apps, 2);
+
+    PairingStore::new(harness.directory.path()).remove().unwrap();
+    harness.control.pairing_changed();
+    settle().await;
+    let status = harness.control.status();
+    assert_eq!((status.state, status.apps), (RelayState::NotConfigured, 0), "移除後不能還報著舊的 app 數");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_app_that_cannot_keep_up_is_told_instead_of_being_dropped_silently() {
+    let harness = start_with(stuck_accept());
+    let connection = harness.relay.wait_for_connection(1).await;
+    connection.app_up(APP_A).await;
+    app_says(&connection, APP_A, "token").await;
+    // accept 不讀訊息,待處理佇列會滿;滿了之後主機要明確告訴 app(明文錯誤),不是默默丟掉。
+    for index in 0..200 {
+        connection.app_sends(APP_A, format!("message-{index}").as_bytes()).await;
+    }
+    settle().await;
+    let (id, reply) = tokio::time::timeout(Duration::from_secs(5), app_hears(&connection))
+        .await
+        .expect("app 要收到明確的錯誤,不是什麼都沒有");
+    assert_eq!(id, APP_A);
+    let reply: serde_json::Value = serde_json::from_str(&reply).unwrap_or_else(|error| panic!("{error}:{reply}"));
+    assert_eq!(reply["error"]["code"], "relay_overloaded");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_the_host_has_finished_serving_frees_its_slot() {
+    let tokens = Arc::new(Mutex::new(Vec::new()));
+    let harness = start_with(finishing_accept(tokens.clone()));
+    let connection = harness.relay.wait_for_connection(1).await;
+    for id in [APP_A, APP_B, APP_C] {
+        connection.app_up(id).await;
+    }
+    for (id, token) in [(APP_A, "a"), (APP_B, "b"), (APP_C, "c")] {
+        app_says(&connection, id, token).await;
+    }
+    settle().await;
+    // 三條都已服務完畢(例如裝置被撤銷):名額與回報的 app 數都要放掉,不能等中繼服務送 down。
+    assert_eq!(harness.control.status().apps, 0);
+    connection.app_up(APP_D).await;
+    app_says(&connection, APP_D, "d").await;
+    settle().await;
+    assert_eq!(*tokens.lock().unwrap(), ["a", "b", "c", "d"], "第 4 個不該被當成超過上限");
+}
+
 fn walk(directory: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(directory).unwrap().flatten() {
@@ -443,4 +558,9 @@ fn backend_replies_map_to_the_documented_ticket_errors() {
     assert_eq!(ticket.token(), "TICKET-SECRET-z");
     assert!(ticket.lifetime() > Duration::from_secs(119) && ticket.lifetime() <= Duration::from_secs(120));
     assert_eq!(parse_reply(200, "{}", now).unwrap_err(), TicketError::Unavailable(Some(200)));
+
+    // 主機時鐘比後台快:剛發的憑證到期時間在「過去」。只是時鐘偏差,不能當成剩 0 秒(會立刻連續重領)。
+    let past = humantime::format_rfc3339_millis(now - Duration::from_secs(300)).to_string();
+    let skewed = parse_reply(200, &format!(r#"{{"ticket":"T","expiresAt":"{past}"}}"#), now).unwrap();
+    assert!(skewed.lifetime() >= MINIMUM_TICKET_LIFETIME, "{:?}", skewed.lifetime());
 }

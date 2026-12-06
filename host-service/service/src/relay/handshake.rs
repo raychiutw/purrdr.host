@@ -45,6 +45,8 @@ pub const ERROR_UNSUPPORTED_VERSION: &str = "relay_unsupported_version";
 pub const ERROR_UNSUPPORTED_SUITE: &str = "relay_unsupported_suite";
 pub const ERROR_HANDSHAKE_FAILED: &str = "relay_handshake_failed";
 pub const ERROR_DEVICE_LIMIT: &str = "relay_device_limit";
+/// 這條連線的待處理資料塞滿(主機處理不及),主機丟掉它;app 收到這個就該關掉 WebSocket 連線重連。
+pub const ERROR_OVERLOADED: &str = "relay_overloaded";
 
 /// 第一則明文的上限與 suites 列表的限制(防止被塞大量資料)。ML-KEM-768 公鑰 1184 bytes，base64 約 1580 字元。
 const MAXIMUM_HELLO_BYTES: usize = 8192;

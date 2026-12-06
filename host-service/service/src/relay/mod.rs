@@ -33,7 +33,7 @@ impl RelayBackend {
     pub fn real() -> Self {
         RelayBackend {
             tickets: std::sync::Arc::new(real::HttpTicketSource),
-            connector: std::sync::Arc::new(real::WebSocketConnector),
+            connector: std::sync::Arc::new(real::WebSocketConnector::default()),
         }
     }
 }

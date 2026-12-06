@@ -28,6 +28,7 @@
   ```
 
   app 端用**自己送出**的 suites 列表(不是中繼服務轉給主機的那份)。測試 `the_prologue_binds_every_field_without_ambiguity` 保證每個欄位都被綁、串接沒有歧義。
+- **握手之外的明文錯誤**:連線沒有被服務時(握手層之前或之外),主機回一則明文 `{"v":1,"error":{"code","message"}}`(與握手錯誤同一個格式),每條連線只回一次:`relay_device_limit`(已有 3 個 app,第 4 個被拒)、`relay_overloaded`(這條連線的待處理資料塞滿,主機處理不及而丟掉它)。app 收到任何一種都該**關掉 WebSocket 連線**:中繼服務才會送 `down`、釋放名額,`relay_overloaded` 之後要重連重新握手。
 - **降級規則**:支援後量子 suite 的 app 不得接受非後量子的握手。目前只有一個 suite(就是後量子),所以「沒有共同 suite」就是明確錯誤(`relay_unsupported_suite`,附主機支援的列表,讓 app 告訴使用者更新),**不退回**。不認得的版本回 `relay_unsupported_version`。日後加入非後量子 suite 時,app 必須把它排在後量子之後,且只在「使用者明確同意」時才送出;因為 suites 整份被綁進 prologue,中繼服務刪掉後量子 suite 只會讓握手失敗,不會讓主機選到較弱的。
 - **失敗的呈現**:ML-KEM 是隱式拒絕——密文或公鑰被改,解封裝不報錯、只得到不同的 secret,失敗出現在 Noise 層。主機一律回同一個通用碼 `relay_handshake_failed`,不洩漏是哪一步失敗。
 - **每條 app 連線獨立**:各自的 KEM 金鑰、PSK、Noise 狀態;一條失敗不影響其他條。每條握手有 30 秒期限。握手失敗時主機先把錯誤回覆送完再結束該連線(測試 `an_unknown_version_gets_an_explicit_error_and_no_session` 等會抓到回覆被吃掉的情況)。
