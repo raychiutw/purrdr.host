@@ -521,6 +521,47 @@ async fn closing_a_shell_also_terminates_its_descendants_including_nohup_and_dis
     }
 }
 
+/// Shell 自己結束(`exit`)時,握著 PTY 的背景工作與 `nohup` 工作也要一起清掉(#208):
+/// 它們不死,讀取執行緒拿不到 EOF,會一直握著 session(master fd 與終端機模型),反覆開關就累積洩漏。
+#[tokio::test]
+async fn a_shell_that_exits_by_itself_also_terminates_the_jobs_still_holding_its_terminal() {
+    struct Cleanup(Vec<String>);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            for pid in &self.0 {
+                let _ = std::process::Command::new("kill").args(["-9", pid]).stderr(std::process::Stdio::null()).status();
+            }
+        }
+    }
+
+    let harness = harness().await;
+    let mut client = connect(&harness.service, &harness.service.device_token).await;
+    let shell_id = open(&mut client, "r1").await;
+    input(&mut client, &shell_id, "sleep 7311 & echo bg=$! x$((1+1))\n").await;
+    let background = pid_after(&output_until(&mut client, &shell_id, " x2").await, "bg=");
+    input(&mut client, &shell_id, "nohup sleep 7312 >/dev/null 2>&1 & echo nh=$! x$((2+2))\n").await;
+    let nohup = pid_after(&output_until(&mut client, &shell_id, " x4").await, "nh=");
+    let jobs = vec![background, nohup];
+    let _cleanup = Cleanup(jobs.clone());
+    for pid in &jobs {
+        assert!(process_is_alive(pid), "{pid} 應該在跑");
+    }
+
+    // 主機服務定期(有活動才)記下 Shell 的後代;給它一個間隔,貼近真實操作(人不會在啟動背景工作的同一瞬間就 exit)。
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    input(&mut client, &shell_id, "exit 0\n").await;
+
+    for (pid, label) in jobs.iter().zip(["背景工作", "nohup"]) {
+        for _ in 0..200 {
+            if !process_is_alive(pid) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!process_is_alive(pid), "shell 自己結束之後,握著終端機的{label} {pid} 還活著");
+    }
+}
+
 fn pid_after(output: &str, marker: &str) -> String {
     let after = output.split(marker).last().unwrap();
     after.chars().take_while(char::is_ascii_digit).collect()

@@ -816,7 +816,7 @@
       "required": ["type", "shell_id", "reason"]
     },
     "ShellClosed": {
-      "description": "登入 Shell 結束,attach 它的連線都會收到，之後這個 shell_id 不再有訊息。reason:exited(Shell 自己結束，例如使用者輸入 exit)、closed(shell.close)、idle(沒有裝置 attach 且閒置 24 小時)。主機服務重啟時全部結束，但連線也已斷，收不到這則。",
+      "description": "登入 Shell 結束,attach 它的連線都會收到，之後這個 shell_id 不再有訊息。reason:exited(Shell 自己結束，例如使用者輸入 exit)、closed(shell.close)、idle(沒有裝置 attach 且閒置 24 小時)、device_revoked(擁有這個 Shell 的裝置被撤銷)、shutdown(主機服務結束或重啟;連線通常也已斷，不一定收得到這則)。Shell 結束時，還握著它終端機的背景工作與 nohup 工作一併結束。",
       "type": "object",
       "properties": {
         "type": { "const": "shell.closed" },
@@ -1445,7 +1445,7 @@
       "required": ["type", "request_id", "turns", "work_minutes"]
     },
     "ConversationToolOutput": {
-      "description": "分頁讀工具結果的全文(0.58.0 起,raychiutw/purrdr.host#200;welcome.features 有 paged_tool_output 才能用)。訊息裡被截斷的工具結果(toolResult 片段帶 truncated: true)同時帶 source(不透明的來源位置,app 不解析、不修改,原樣帶回);主機服務用它回到對話紀錄找回原文。path 是產生這則訊息的對話紀錄,必須是這條連線可讀的(同 conversation.open;conversation.subagent 回的訊息來自父紀錄,path 仍是那份父紀錄);不是回 transcript_not_allowed。source 只能指向 path 那個檔案裡的一行,不符(被竄改、不屬於這個 path、那一行已被改寫或不是工具結果)回 invalid_message,不會讀到別處的內容。全文先遮蔽機密(同 messages 的 [REDACTED] 規則)再依 UTF-8 bytes 分頁,所以機密被頁界切開也不會留下片段;offset 與 total_bytes 都是遮蔽後全文的 bytes,offset 必須是上一頁的 next_offset(或 0),落在字元中間或超過全文回 invalid_message。每頁最多 1 MiB(max_bytes 超過時夾到 1 MiB,小於 4 時夾到 4),頁界不切在字元中間。",
+      "description": "分頁讀工具結果的全文(0.58.0 起,raychiutw/purrdr.host#200;welcome.features 有 paged_tool_output 才能用)。訊息裡被截斷的工具結果(toolResult 片段帶 truncated: true)同時帶 source(不透明的來源位置,app 不解析、不修改,原樣帶回);主機服務用它回到對話紀錄找回原文。path 是產生這則訊息的對話紀錄,必須是這條連線可讀的(同 conversation.open;conversation.subagent 回的訊息來自父紀錄,path 仍是那份父紀錄);不是回 transcript_not_allowed。source 只能指向 path 那個檔案裡的一行,不符(被竄改、不屬於這個 path、那一行已被改寫或不是工具結果)回 invalid_message,不會讀到別處的內容。全文先遮蔽機密(同 messages 的 [REDACTED] 規則)再依 UTF-8 bytes 分頁,所以機密被頁界切開也不會留下片段;offset 與 total_bytes 都是遮蔽後全文的 bytes,offset 必須是上一頁的 next_offset(或 0),落在字元中間或超過全文回 invalid_message。每頁最多 1 MiB(max_bytes 超過時夾到 1 MiB,小於 4096 時夾到 4096),頁界不切在字元中間。",
       "type": "object",
       "properties": {
         "type": { "const": "conversation.tool_output" },

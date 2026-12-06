@@ -26,6 +26,37 @@ pub(crate) struct ProcessTree {
 }
 
 impl ProcessTree {
+    /// 還沒記到任何程序。
+    pub(crate) fn empty() -> ProcessTree {
+        ProcessTree {
+            #[cfg(unix)]
+            shell: None,
+            #[cfg(unix)]
+            descendants: Vec::new(),
+        }
+    }
+
+    /// 併入另一份快照的後代(同 pid 且同啟動時間的不重複)。Shell 還活著時定期記下,結束當下就不必再靠已經看不到的 tty 去找。
+    pub(crate) fn absorb(&mut self, other: ProcessTree) {
+        #[cfg(unix)]
+        for entry in other.descendants {
+            if !self.descendants.contains(&entry) {
+                self.descendants.push(entry);
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = other;
+    }
+
+    /// 去掉 Shell 自己:它已被回收,pid 可能已是別人的,不能再對它或它的行程群組送訊號。
+    pub(crate) fn without_shell(mut self) -> ProcessTree {
+        #[cfg(unix)]
+        {
+            self.shell = None;
+        }
+        self
+    }
+
     /// 記下 `pid` 的程序樹;`tty` 是它的 PTY 從端名稱(`ps` 的 tty 欄位格式)。
     pub(crate) fn snapshot(pid: Option<u32>, tty: Option<&str>) -> ProcessTree {
         #[cfg(unix)]
