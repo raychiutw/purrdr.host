@@ -1208,7 +1208,7 @@ impl ClientConnection {
                     request_id: request.request_id,
                 })
             }
-            ClientMessage::AgentRequestsSubscribe(request) => self.request_streams.subscribe(request),
+            ClientMessage::AgentRequestsSubscribe(request) => self.request_streams.subscribe(request, !device.read_only),
             ClientMessage::AgentRequestsUnsubscribe(request) => self.request_streams.unsubscribe(request),
             ClientMessage::DeviceApprovalsSubscribe(request) => self.approval_streams.subscribe(request, device).await,
             ClientMessage::FileStat(request) => self.file_stat(request, device).await,
