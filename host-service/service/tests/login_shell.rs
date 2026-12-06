@@ -529,7 +529,10 @@ async fn a_shell_that_exits_by_itself_also_terminates_the_jobs_still_holding_its
     impl Drop for Cleanup {
         fn drop(&mut self) {
             for pid in &self.0 {
-                let _ = std::process::Command::new("kill").args(["-9", pid]).stderr(std::process::Stdio::null()).status();
+                let _ = std::process::Command::new("kill")
+                    .args(["-9", pid])
+                    .stderr(std::process::Stdio::null())
+                    .status();
             }
         }
     }

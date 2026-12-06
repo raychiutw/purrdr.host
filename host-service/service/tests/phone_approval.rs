@@ -348,7 +348,10 @@ async fn a_deny_message_over_the_limit_is_rejected_and_the_request_keeps_waiting
     assert_eq!(rejected["code"], "invalid_message", "{rejected}");
     let at_limit = "字".repeat(2000);
     let accepted = answer_with_message(&mut device, &id, "deny", None, Some(&at_limit)).await;
-    assert_eq!(accepted["type"], "permission.answer.result", "剛好 2000 字元可以,被拒的那次沒有把請求結束:{accepted}");
+    assert_eq!(
+        accepted["type"], "permission.answer.result",
+        "剛好 2000 字元可以,被拒的那次沒有把請求結束:{accepted}"
+    );
     assert_eq!(hook_decision(&hook.response().await.1)["message"], at_limit);
 }
 

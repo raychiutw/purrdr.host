@@ -312,7 +312,10 @@ mod tests {
         resident.reconcile(&PaneSizes::new(), &HashSet::new());
 
         assert!(models.replay("w1:p01").is_none());
-        assert!(models.replay("term_1").is_none(), "Pane 關了，串流 detach 後留下的 model 也要釋放，不能佔著 16 個名額之一");
+        assert!(
+            models.replay("term_1").is_none(),
+            "Pane 關了，串流 detach 後留下的 model 也要釋放，不能佔著 16 個名額之一"
+        );
         assert_eq!(models.len(), 0);
     }
 
