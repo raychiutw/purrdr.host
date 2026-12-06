@@ -333,6 +333,48 @@ async fn deny_with_a_message_uses_it_as_the_deny_message() {
     assert_eq!(decision["message"], "請改用 git mv,不要直接刪檔");
 }
 
+/// 拒絕理由有長度上限 2000 字元(#211):超過回 invalid_message,請求還在等,可以改用短一點的理由再答。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deny_message_over_the_limit_is_rejected_and_the_request_keeps_waiting() {
+    let fixture = Fixture::start().await;
+    let (mut device, _) = fixture.subscribed_device().await;
+    let hook = fixture.permission_request(json!({"command": "ls"}), json!([])).await;
+    let opened = next_message_of_type(&mut device, "agent_request.opened").await;
+    let id = opened["agent_request"]["agent_request_id"].as_str().unwrap().to_owned();
+
+    let too_long = "字".repeat(2001);
+    let rejected = answer_with_message(&mut device, &id, "deny", None, Some(&too_long)).await;
+
+    assert_eq!(rejected["code"], "invalid_message", "{rejected}");
+    let at_limit = "字".repeat(2000);
+    let accepted = answer_with_message(&mut device, &id, "deny", None, Some(&at_limit)).await;
+    assert_eq!(accepted["type"], "permission.answer.result", "剛好 2000 字元可以,被拒的那次沒有把請求結束:{accepted}");
+    assert_eq!(hook_decision(&hook.response().await.1)["message"], at_limit);
+}
+
+/// 上限算的是去掉前後空白之後的字元數(不是 bytes),而且只有拒絕才看理由,其他回答忽略。
+#[tokio::test(flavor = "multi_thread")]
+async fn the_limit_counts_trimmed_characters_and_only_applies_to_deny() {
+    let fixture = Fixture::start().await;
+    let (mut device, _) = fixture.subscribed_device().await;
+    let hook = fixture.permission_request(json!({"command": "ls"}), json!([])).await;
+    let opened = next_message_of_type(&mut device, "agent_request.opened").await;
+    let id = opened["agent_request"]["agent_request_id"].as_str().unwrap().to_owned();
+
+    let padded = format!("  {}  ", "a".repeat(2000));
+    let ignored_on_allow = answer_with_message(&mut device, &id, "allow_once", None, Some(&"字".repeat(5000))).await;
+
+    assert_eq!(ignored_on_allow["type"], "permission.answer.result", "{ignored_on_allow}");
+    assert_eq!(hook_decision(&hook.response().await.1)["behavior"], "allow");
+
+    let second = fixture.permission_request(json!({"command": "pwd"}), json!([])).await;
+    let reopened = next_message_of_type(&mut device, "agent_request.opened").await;
+    let second_id = reopened["agent_request"]["agent_request_id"].as_str().unwrap().to_owned();
+    let accepted = answer_with_message(&mut device, &second_id, "deny", None, Some(&padded)).await;
+    assert_eq!(accepted["type"], "permission.answer.result", "前後空白不算:{accepted}");
+    assert_eq!(hook_decision(&second.response().await.1)["message"], "a".repeat(2000));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn deny_with_a_blank_message_keeps_the_default_text() {
     let fixture = Fixture::start().await;

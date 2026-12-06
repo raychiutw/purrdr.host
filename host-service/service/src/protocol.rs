@@ -3479,7 +3479,7 @@ pub struct PermissionAnswer {
     /// decision 是 claude_option 時必填。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub option_index: Option<i64>,
-    /// 拒絕理由(0.58.0 起,raychiutw/purrdr.host#199;welcome.features 有 deny_reason 才送):decision 是 deny 時，主機服務把它當 Agent 收到的拒絕訊息(Claude 的 hook decision.message);沒帶或只有空白就用預設文字。其他 decision 忽略。選填，舊 app 不送。Codex 的核准(0.58.0 起,raychiutw/purrdr.host#211)沒有理由欄位:主機服務回 daemon 拒絕,理由另以一則使用者訊息送進同一輪(turn/steer),會出現在對話裡;沒帶就不送任何文字,結果見 PermissionAnswerResult.message_delivered。
+    /// 拒絕理由(0.58.0 起,raychiutw/purrdr.host#199;welcome.features 有 deny_reason 才送):decision 是 deny 時，主機服務把它當 Agent 收到的拒絕訊息(Claude 的 hook decision.message);沒帶或只有空白就用預設文字。去掉前後空白後最多 2000 個字元,超過回 invalid_message(請求仍在等,可以改用短一點的理由再答);三種 Agent 同一個上限。其他 decision 忽略。選填，舊 app 不送。Codex 的核准(0.58.0 起,raychiutw/purrdr.host#211)沒有理由欄位:主機服務回 daemon 拒絕,理由另以一則使用者訊息送進同一輪(turn/steer),會出現在對話裡;沒帶就不送任何文字,結果見 PermissionAnswerResult.message_delivered。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }

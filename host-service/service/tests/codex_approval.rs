@@ -252,6 +252,22 @@ async fn a_reason_codex_rejects_is_reported_as_not_delivered_and_the_denial_stil
     assert!(sent.iter().any(|m| m["result"] == json!({"decision": "decline"})), "{sent:?}");
 }
 
+/// 拒絕理由超過 2000 字元(#211):回 invalid_message,不回 daemon、不送 `turn/steer`,卡片還在等。
+#[tokio::test]
+async fn a_reason_over_the_limit_is_rejected_without_answering_the_daemon() {
+    let fixture = Fixture::start().await;
+    let server = FakeCodexAppServer::start_at(&fixture.control_socket(), RECORDING, &[LOADED_THREAD_LIST]);
+    let mut phone = fixture.watch(None).await;
+    let _tui = fixture.tui_starts_a_turn().await;
+    let request = next_of(&mut phone, "agent_request.opened").await["agent_request"].clone();
+
+    let rejected = phone.request(answer(&request["agent_request_id"], "deny", Some(&"字".repeat(2001)))).await;
+
+    assert_eq!(rejected["code"], "invalid_message", "{rejected}");
+    let sent = host_messages(&server.received());
+    assert!(sent.iter().all(|m| m["method"] != "turn/steer" && m.get("result").is_none()), "{sent:?}");
+}
+
 #[tokio::test]
 async fn a_read_only_device_sees_the_card_but_cannot_answer() {
     let fixture = Fixture::start().await;

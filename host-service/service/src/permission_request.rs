@@ -57,6 +57,18 @@ impl PermissionHookRequest {
     }
 }
 
+/// 拒絕理由的長度上限(字元,去掉前後空白之後算;#211)。理由會原樣交給 Agent(Claude 的 hook decision.message、
+/// Antigravity 的 reason、Codex 的 `turn/steer` 使用者訊息),不設上限的話一個很長的理由就能塞滿 Agent 的上下文。
+pub(crate) const MAX_DENY_MESSAGE_CHARS: usize = 2000;
+
+/// 拒絕才看理由(其他回答忽略它);超過上限回原因,對裝置是 `invalid_message`,請求仍在等。三種 Agent 共用。
+fn check_deny_message(decision: PermissionDecision, message: Option<&str>) -> Result<(), String> {
+    if decision == PermissionDecision::Deny && message.is_some_and(|message| message.trim().chars().count() > MAX_DENY_MESSAGE_CHARS) {
+        return Err(format!("message is too long (at most {MAX_DENY_MESSAGE_CHARS} characters)"));
+    }
+    Ok(())
+}
+
 /// 拒絕訊息:裝置有帶理由就用它(去掉前後空白),沒帶或只有空白用預設文字。
 fn deny_message(message: Option<&str>) -> &str {
     message.map(str::trim).filter(|message| !message.is_empty()).unwrap_or(DENIED_FROM_PHONE)
@@ -97,6 +109,7 @@ impl AntigravityHookRequest {
 
 /// 回答變成 hook 的輸出(Claude 的 `hookSpecificOutput.decision`、Antigravity 的 `decision`);回答不合格時回原因。
 pub(crate) fn decision_output(content: &Content, decision: PermissionDecision, option_index: Option<i64>, message: Option<&str>) -> Result<Value, String> {
+    check_deny_message(decision, message)?;
     if matches!(content, Content::CodexApproval { .. }) {
         return crate::codex_requests::decision_output(decision, message);
     }
