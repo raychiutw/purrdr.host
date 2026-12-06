@@ -128,10 +128,10 @@ async fn attach(socket: &Path, thread_id: &str, reporter: &mut Reporter) -> Ende
     }
 }
 
-/// 連上 daemon 並加入已由它載入的 thread;回傳連線與 daemon 的 Codex 版本。
+/// 連上 daemon 並完成握手(不加入任何 thread);回傳連線與 daemon 的 Codex 版本。
 #[cfg(unix)]
-pub(crate) async fn join(socket: &Path, thread_id: &str) -> Result<(Daemon, Option<String>), Ended> {
-    use ConversationLiveReason::{CodexTooOld, DaemonNotFound, Disconnected, Failed, ThreadNotInDaemon};
+async fn connect(socket: &Path) -> Result<(Daemon, Option<String>), Ended> {
+    use ConversationLiveReason::{CodexTooOld, DaemonNotFound, Disconnected, Failed};
 
     let Ok(Ok(stream)) = tokio::time::timeout(REQUEST_TIMEOUT, tokio::net::UnixStream::connect(socket)).await else {
         return Err(Ended::because(DaemonNotFound));
@@ -163,6 +163,15 @@ pub(crate) async fn join(socket: &Path, thread_id: &str) -> Result<(Daemon, Opti
     if daemon.notify(INITIALIZED).await.is_err() {
         return Err(Ended::because(Disconnected));
     }
+    Ok((daemon, version.map(|(text, _)| text)))
+}
+
+/// 連上 daemon 並加入已由它載入的 thread;回傳連線與 daemon 的 Codex 版本。
+#[cfg(unix)]
+pub(crate) async fn join(socket: &Path, thread_id: &str) -> Result<(Daemon, Option<String>), Ended> {
+    use ConversationLiveReason::{Failed, ThreadNotInDaemon};
+
+    let (mut daemon, version) = connect(socket).await?;
     match daemon.has_loaded(thread_id).await {
         Ok(true) => {}
         Ok(false) => return Err(Ended::because(ThreadNotInDaemon)),
@@ -172,7 +181,20 @@ pub(crate) async fn join(socket: &Path, thread_id: &str) -> Result<(Daemon, Opti
     if daemon.request(RESUME, json!({"threadId": thread_id, "excludeTurns": true})).await.is_err() {
         return Err(Ended::because(Failed));
     }
-    Ok((daemon, version.map(|(text, _)| text)))
+    Ok((daemon, version))
+}
+
+/// daemon 目前已載入的所有 thread(Pane 標題對應用,ADR-0028);連不上或讀不到回 `None`。
+/// 只握手與列清單,不加入任何 thread,不讓 daemon 載入它沒在跑的 thread。
+#[cfg(unix)]
+pub(crate) async fn loaded_threads(socket: &Path) -> Option<Vec<String>> {
+    let (mut daemon, _) = connect(socket).await.ok()?;
+    daemon.loaded().await.ok()
+}
+
+#[cfg(not(unix))]
+pub(crate) async fn loaded_threads(_socket: &Path) -> Option<Vec<String>> {
+    None
 }
 
 #[cfg(unix)]
@@ -244,6 +266,26 @@ impl Daemon {
                 Ok(_) => {}
             }
         }
+    }
+
+    /// 已載入的所有 thread(翻完所有頁)。
+    async fn loaded(&mut self) -> Result<Vec<String>, ()> {
+        let mut threads = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..MAXIMUM_LOADED_PAGES {
+            let params = match &cursor {
+                Some(cursor) => json!({"cursor": cursor}),
+                None => json!({}),
+            };
+            let page = self.request(LOADED_THREADS, params).await?;
+            let data = page.get("data").and_then(Value::as_array).ok_or(())?;
+            threads.extend(data.iter().filter_map(Value::as_str).map(str::to_owned));
+            match page.get("nextCursor").and_then(Value::as_str) {
+                Some(next) => cursor = Some(next.to_owned()),
+                None => return Ok(threads),
+            }
+        }
+        Ok(threads)
     }
 
     /// 已載入的 thread 裡有沒有這一個(翻完所有頁)。
