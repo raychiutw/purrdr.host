@@ -629,7 +629,7 @@ impl LoginShells {
                 if activity != seen {
                     seen = activity;
                     let tree = ProcessTree::snapshot(session.pid, session.tty.as_deref());
-                    *lock(&session.known_tree) = tree;
+                    lock(&session.known_tree).replace_unless_empty(tree);
                 }
                 std::thread::sleep(TRACK_INTERVAL);
             }
@@ -644,7 +644,8 @@ impl LoginShells {
     fn terminate_leftovers(session: &Arc<Session>) {
         let mut tree = ProcessTree::empty();
         tree.absorb(std::mem::replace(&mut *lock(&session.known_tree), ProcessTree::empty()));
-        let tree = tree.without_shell();
+        // 記錄可能是一陣子前的:只對現在還在跑、啟動時間相同的後代送訊號,已結束或 pid 被重用的不碰。
+        let tree = tree.without_shell().still_running();
         tree.hang_up();
         std::thread::spawn(move || {
             std::thread::sleep(KILL_ESCALATION);

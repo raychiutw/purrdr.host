@@ -48,6 +48,34 @@ impl ProcessTree {
         let _ = other;
     }
 
+    /// 定期記下的新快照取代舊的;但新的是空的就不動。Shell 剛死、還沒被回收的空檔裡 `ps` 的 tty 已變 `??`、孤兒已被 init 接手,
+    /// 快照什麼都找不到,不能拿它蓋掉先前記到的後代。有內容的新快照照舊整份取代,記錄不會一直長大。
+    pub(crate) fn replace_unless_empty(&mut self, fresh: ProcessTree) {
+        #[cfg(unix)]
+        if !fresh.descendants.is_empty() {
+            *self = fresh;
+        }
+        #[cfg(not(unix))]
+        let _ = fresh;
+    }
+
+    /// 只留下現在還在跑、且啟動時間相同的後代:記錄可能是好一陣子前的,pid 可能已結束甚至被別的程序重用,不能對它們送訊號。
+    pub(crate) fn still_running(self) -> ProcessTree {
+        #[cfg(unix)]
+        {
+            self.retain_running_in(&process_table())
+        }
+        #[cfg(not(unix))]
+        self
+    }
+
+    #[cfg(unix)]
+    fn retain_running_in(mut self, table: &[ProcessEntry]) -> ProcessTree {
+        self.descendants
+            .retain(|(pid, started)| table.iter().any(|entry| entry.pid == *pid && entry.started == *started));
+        self
+    }
+
     /// 去掉 Shell 自己:它已被回收,pid 可能已是別人的,不能再對它或它的行程群組送訊號。
     pub(crate) fn without_shell(mut self) -> ProcessTree {
         #[cfg(unix)]
@@ -206,5 +234,37 @@ mod tests {
         let mut found: Vec<u32> = descendants_of(&table, 10).into_iter().map(|(pid, _)| pid).collect();
         found.sort_unstable();
         assert_eq!(found, vec![11, 12]);
+    }
+
+    fn tree_of(descendants: &[(u32, &str)]) -> ProcessTree {
+        ProcessTree {
+            shell: Some(1),
+            descendants: descendants.iter().map(|(pid, started)| (*pid, (*started).to_owned())).collect(),
+        }
+    }
+
+    #[test]
+    fn an_empty_snapshot_does_not_replace_a_known_tree_but_a_non_empty_one_does() {
+        // Shell 已死、還沒被回收的空檔裡 `ps` 看不到任何後代(tty 變 `??`、孤兒已被接手):不能拿這份空的蓋掉先前記到的。
+        let mut known = tree_of(&[(11, "a"), (12, "b")]);
+        known.replace_unless_empty(tree_of(&[]));
+        assert_eq!(known.descendants, vec![(11, "a".to_owned()), (12, "b".to_owned())]);
+
+        known.replace_unless_empty(tree_of(&[(13, "c")]));
+        assert_eq!(known.descendants, vec![(13, "c".to_owned())], "有內容的新快照照舊整份取代,記錄不會一直長大");
+    }
+
+    #[test]
+    fn only_descendants_still_running_with_the_same_start_time_are_kept() {
+        // 久沒更新的快照裡,pid 可能已結束、甚至被別的程序重用(啟動時間不同):不能對它們送訊號。
+        let entry = |pid, started: &str| ProcessEntry {
+            pid,
+            parent: 1,
+            tty: "??".into(),
+            started: started.to_owned(),
+        };
+        let table = [entry(11, "a"), entry(12, "reused")];
+        let kept = tree_of(&[(11, "a"), (12, "b"), (13, "c")]).retain_running_in(&table);
+        assert_eq!(kept.descendants, vec![(11, "a".to_owned())]);
     }
 }
