@@ -25,10 +25,6 @@ const SECOND_TITLE: &str = "01a24b69-d658-78d0-9db1-72dfa...";
 const UNRELATED: &str = "01a24b6b-2fa5-7aaa-8bbb-111122223333";
 
 /// 只回 `initialize` 與 `thread/loaded/list` 的 daemon;回傳收到的 method 清單。
-fn fake_daemon(socket: &Path, loaded: Vec<&'static str>) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
-    fake_daemon_with(socket, loaded, false)
-}
-
 /// `hung`:握手後不回任何請求(卡住的 daemon)。清單一頁一個,用 `nextCursor` 翻頁。
 fn fake_daemon_with(socket: &Path, loaded: Vec<&'static str>, hung: bool) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
     std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
