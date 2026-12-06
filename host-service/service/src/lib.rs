@@ -33,6 +33,7 @@ mod claude_usage;
 mod cli_search;
 pub(crate) mod codex_launcher;
 pub mod codex_live;
+mod codex_pane_title;
 pub(crate) mod codex_profile;
 mod codex_requests;
 pub mod codex_transcript;
