@@ -122,6 +122,10 @@ _Avoid_: 串流通道、事件日誌(已廢止)、主機啟動模式
 Codex 0.157.0 起 TUI 預設連的同一使用者的 `codex app-server` 背景程序,control socket 在 `$CODEX_HOME/app-server-control/app-server-control.sock`;TUI 以 `--no-daemon` 啟動時不用它。由 Codex 自己啟動,主機服務只連、不啟動。daemon 繼承的是「最先啟動它的那個 herdr Pane」的環境,連它的其他 Pane 的 session 會被 herdr 報成那個 Pane(認錯),所以 Codex 啟動器(raychiutw/purrdr.host#147、#165)在 Pane 裡固定加 `--no-daemon`;不連 daemon 時跑 session 的就是 TUI,Pane 身分本來就在,不需要以 `-c` 注入。
 _Avoid_: app server(單說時分不清是 daemon 還是 TUI 內建的)、Codex server
 
+**Pane 標題對應**(Pane title mapping):
+主機服務以 Codex 寫在 Pane 終端機標題裡的 thread ID 前綴,判斷「這個 Pane 是 daemon 裡哪一段 thread」;對不上或有歧義就是未綁定,不猜(raychiutw/purrdr.host#217,ADR-0028)。不採用 herdr 回報的 `agent_session`,因為共用 daemon 會讓它認錯。
+_Avoid_: Pane 綁定(與 herdr 的 `agent_session` 混淆)、thread 推測
+
 **Agent hook**(Agent hook):
 裝在 Agent 設定裡、在特定時刻通知主機服務的掛勾;只對 herdr Pane 內的 session 生效(purrdr.ios#ADR-0020)。
 _Avoid_: 主機外掛(那是 herdr 的 plugin)、Watcher
