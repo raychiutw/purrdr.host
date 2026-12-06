@@ -443,9 +443,17 @@ mod tests {
         let (transcript, line) = long_transcript(5_000);
         let source = issue(&transcript.path, 0, line.len() as u64, 0, &line);
         assert_eq!(read(&transcript, &source).unwrap().total_bytes, 5_000);
-        // 同樣長度、不同內容改寫(驗證碼綁行內容,所以對不上);檔案大小與修改時間也變了。
+        let modified_before = std::fs::metadata(&transcript.path).unwrap().modified().unwrap();
+        // 同樣長度、不同內容改寫(驗證碼綁行內容,所以對不上);大小不變,快取靠修改時間分辨。
         let rewritten = line.replace('a', "z");
         std::fs::write(&transcript.path, format!("{rewritten}\n{SECOND}\n")).unwrap();
+        // 明確拉開修改時間,不靠時鐘剛好走動:Windows 的檔案時間解析度粗,兩次寫入可能落在同一刻而被快取當成沒變。
+        std::fs::File::options()
+            .write(true)
+            .open(&transcript.path)
+            .unwrap()
+            .set_modified(modified_before + std::time::Duration::from_secs(2))
+            .unwrap();
         assert!(matches!(read(&transcript, &source), Err(Failure::Invalid(_))));
     }
 }
