@@ -909,6 +909,29 @@ pub async fn start_codex_live_service(herdr_socket: HerdrSocket, transcripts: Tr
     .await
 }
 
+/// Codex 即時層的常駐核准連線關掉的服務(Pane 標題對應只讀 daemon 的已載入清單,不需要核准連線)。
+pub async fn start_service_without_codex_requests(herdr_socket: HerdrSocket, transcripts: TranscriptEnvironment) -> TestHostService {
+    start_service_with_codex_live(
+        herdr_socket,
+        HerdrCli::search(None),
+        Heartbeat::default(),
+        transcripts,
+        (None, None),
+        None,
+        None,
+        UsageClis::none(),
+        (purrdr_host_service::agent_requests::DEFAULT_WAIT, Duration::from_millis(800)),
+        LoginShellOptions::default(),
+        ApprovalPush::default(),
+        CodexLiveOptions {
+            retry: Duration::from_millis(200),
+            requests: false,
+        },
+        purrdr_host_service::relay::RelayRuntime::default(),
+    )
+    .await
+}
+
 /// Codex 核准與提問的測試(#211):常駐的 daemon 連線開著，重試間隔與回答確認上限縮短。
 pub async fn start_codex_requests_service(
     herdr_socket: HerdrSocket,

@@ -4,8 +4,9 @@
 //! 因為 herdr 不為每種變化(工作目錄、session)發事件。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared};
@@ -13,11 +14,37 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use crate::codex_pane_title;
 use crate::herdr_client::{HerdrClient, HerdrFailure, HerdrSubscription};
 use crate::shell_activity::ShellActivity;
 
 /// herdr 讀全部狀態的方法名稱(錯誤回報也用它)。
 pub(crate) const SNAPSHOT_METHOD: &str = "session.snapshot";
+
+/// herdr 在共用 daemon 下會把別的 Pane 的 thread 報在這個 Pane 身上:標題帶 thread ID 的 Codex Pane 才問 daemon,
+/// 連不上、逾時或剛失敗過就維持 herdr 的值。
+struct CodexLookup {
+    socket: PathBuf,
+    failed_at: Arc<Mutex<Option<Instant>>>,
+}
+
+impl CodexLookup {
+    async fn correct(self, snapshot: &mut Value) {
+        if !codex_pane_title::needs_loaded_threads(snapshot) {
+            return;
+        }
+        if self.failed_at.lock().unwrap().is_some_and(|failed| failed.elapsed() < CODEX_RETRY_AFTER) {
+            return;
+        }
+        match tokio::time::timeout(CODEX_LOOKUP_TIMEOUT, crate::codex_live::loaded_threads(&self.socket)).await {
+            Ok(Some(loaded)) => {
+                *self.failed_at.lock().unwrap() = None;
+                codex_pane_title::correct(snapshot, &loaded);
+            }
+            _ => *self.failed_at.lock().unwrap() = Some(Instant::now()),
+        }
+    }
+}
 
 type SharedRead = Shared<BoxFuture<'static, Result<Arc<Value>, HerdrFailure>>>;
 
@@ -29,7 +56,16 @@ pub(crate) struct HerdrState {
     reading: Arc<Mutex<Option<SharedRead>>>,
     /// 純終端機 Pane 的工作中／閒置(raychiutw/purrdr.host#203);由 Agent 觀察者定期更新，`agents.list` 讀取。
     shell_activity: ShellActivity,
+    /// Codex 共用 daemon 的 control socket(Pane 標題對應,raychiutw/purrdr.host#228);沒有就不更正。
+    codex_control_socket: Option<PathBuf>,
+    /// 上次問 daemon 失敗或逾時的時間:`CODEX_RETRY_AFTER` 內不再問,避免卡住的 daemon 拖慢每一次快照。
+    codex_failed_at: Arc<Mutex<Option<Instant>>>,
 }
+
+/// 向 daemon 問已載入清單的整體上限(連線、握手與翻頁合計)。
+const CODEX_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
+/// 問 daemon 失敗或逾時之後,多久內不再問。
+const CODEX_RETRY_AFTER: Duration = Duration::from_secs(10);
 
 impl HerdrState {
     pub(crate) fn new(herdr: HerdrClient) -> Self {
@@ -37,7 +73,15 @@ impl HerdrState {
             herdr,
             reading: Arc::new(Mutex::new(None)),
             shell_activity: ShellActivity::default(),
+            codex_control_socket: None,
+            codex_failed_at: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// 以 Codex 共用 daemon 的已載入 thread 更正快照裡 Codex 的 `agent_session`(ADR-0028)。
+    pub(crate) fn with_codex_control_socket(mut self, socket: PathBuf) -> Self {
+        self.codex_control_socket = Some(socket);
+        self
     }
 
     pub(crate) fn shell_activity(&self) -> &ShellActivity {
@@ -55,18 +99,36 @@ impl HerdrState {
             let mut reading = self.reading.lock().unwrap();
             reading
                 .get_or_insert_with(|| {
-                    let herdr = self.herdr.clone();
-                    async move { herdr.request(SNAPSHOT_METHOD, json!({})).await.map(Arc::new) }.boxed().shared()
+                    // 更正放在共用的讀取裡:同時要 snapshot 的請求只問一次 daemon。
+                    let (herdr, codex) = (self.herdr.clone(), self.codex_lookup());
+                    async move {
+                        let mut snapshot = herdr.request(SNAPSHOT_METHOD, json!({})).await?;
+                        if let Some(codex) = codex {
+                            codex.correct(&mut snapshot).await;
+                        }
+                        Ok(Arc::new(snapshot))
+                    }
+                    .boxed()
+                    .shared()
                 })
                 .clone()
         };
         let result = read.clone().await;
         // 讀完就不再共用：之後的請求重新讀。
-        let mut reading = self.reading.lock().unwrap();
-        if reading.as_ref().is_some_and(|current| current.ptr_eq(&read)) {
-            *reading = None;
+        {
+            let mut reading = self.reading.lock().unwrap();
+            if reading.as_ref().is_some_and(|current| current.ptr_eq(&read)) {
+                *reading = None;
+            }
         }
         result.map(|snapshot| (*snapshot).clone())
+    }
+
+    fn codex_lookup(&self) -> Option<CodexLookup> {
+        Some(CodexLookup {
+            socket: self.codex_control_socket.clone()?,
+            failed_at: self.codex_failed_at.clone(),
+        })
     }
     /// 開始訂閱 herdr 的 Agent 狀態:逐一 pane 訂閱(pane 增減時重新訂閱、斷線退避重連),每次訂閱上後以 snapshot 對帳。
     /// 收到的一方 drop 時停止。
