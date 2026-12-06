@@ -587,6 +587,7 @@ mod launcher_script {
 
     // MARK: 依 Codex 標題設定決定連不連共用 daemon(#230、ADR-0028)
 
+    #[cfg(target_os = "macos")]
     const MARKER: &str = ".purrdr/codex-launcher/title-unverified";
     const TITLE_CONFIG: &str = "[tui]\nterminal_title = [\"spinner\", \"project\", \"thread-id\"]\n";
 
@@ -595,6 +596,7 @@ mod launcher_script {
             self.harness.write(relative, contents);
         }
 
+        #[cfg(target_os = "macos")]
         /// 假的 `herdr pane get`:印出一個 pane,標題取自 `FAKE_TITLE`;`FAKE_PANE_GONE=1` 時像 pane 不存在一樣失敗。
         fn install_fake_herdr(&self) {
             let path = self.real_bin.join("herdr");
@@ -606,6 +608,7 @@ mod launcher_script {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
 
+        #[cfg(target_os = "macos")]
         async fn wait_for_marker(&self, seconds: u64) -> bool {
             for _ in 0..seconds * 10 {
                 if self.harness.path(MARKER).exists() {
