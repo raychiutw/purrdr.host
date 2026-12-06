@@ -484,7 +484,11 @@ mod launcher_script {
         let real_bin = harness.path("real-bin");
         std::fs::create_dir_all(&real_bin).unwrap();
         let real = real_bin.join("codex");
-        std::fs::write(&real, "#!/bin/sh\nfor argument in \"$@\"; do printf '%s\\n' \"$argument\"; done\n").unwrap();
+        std::fs::write(
+            &real,
+            "#!/bin/sh\nfor argument in \"$@\"; do printf '%s\\n' \"$argument\"; done\nsleep \"${FAKE_CODEX_SLEEP:-0}\"\n",
+        )
+        .unwrap();
         std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
         Scene { harness, real_bin }
     }
@@ -579,6 +583,354 @@ mod launcher_script {
         let (_, lines) = scene.run(&[], &["--no-daemon", "--", "--no-daemon", "--no-daemon"]);
 
         assert_eq!(lines, ["--no-daemon", "--", "--no-daemon", "--no-daemon"]);
+    }
+
+    // MARK: 依 Codex 標題設定決定連不連共用 daemon(#230、ADR-0028)
+
+    #[cfg(target_os = "macos")]
+    const MARKER: &str = ".purrdr/codex-launcher/title-unverified";
+    const TITLE_CONFIG: &str = "[tui]\nterminal_title = [\"spinner\", \"project\", \"thread-id\"]\n";
+
+    impl Scene {
+        fn write_config(&self, relative: &str, contents: &str) {
+            self.harness.write(relative, contents);
+        }
+
+        #[cfg(target_os = "macos")]
+        /// 假的 `herdr pane get`:印出一個 pane,標題取自 `FAKE_TITLE`;`FAKE_PANE_GONE=1` 時像 pane 不存在一樣失敗。
+        fn install_fake_herdr(&self) {
+            let path = self.real_bin.join("herdr");
+            std::fs::write(
+                &path,
+                "#!/bin/sh\n[ \"${FAKE_PANE_GONE:-}\" = 1 ] && { echo '{\"error\":{\"code\":\"pane_not_found\"}}'; exit 1; }\nprintf '{\"id\":\"x\",\"result\":{\"pane\":{\"agent_session\":{\"id\":\"019e1111-2222-7333-8444-555566667777\"},\"pane_id\":\"p_1\",\"terminal_title\":\"%s\"},\"type\":\"pane_info\"}}\\n' \"${FAKE_TITLE:-}\"\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        #[cfg(target_os = "macos")]
+        async fn wait_for_marker(&self, seconds: u64) -> bool {
+            for _ in 0..seconds * 10 {
+                if self.harness.path(MARKER).exists() {
+                    return true;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            false
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn on_macos_a_thread_id_title_setting_keeps_the_pane_on_the_shared_daemon() {
+        let scene = scene().await;
+        scene.write_config(".codex/config.toml", TITLE_CONFIG);
+
+        let (code, lines) = scene.run(&PANE, &["resume", "a b"]);
+
+        assert_eq!(code, 0);
+        assert_eq!(lines, ["resume", "a b"], "已設定 thread-id 標題:不加 --no-daemon");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn on_macos_a_no_daemon_the_user_gave_is_still_kept_with_a_thread_id_title_setting() {
+        let scene = scene().await;
+        scene.write_config(".codex/config.toml", TITLE_CONFIG);
+
+        let (_, lines) = scene.run(&PANE, &["--no-daemon", "resume"]);
+
+        assert_eq!(lines, ["--no-daemon", "resume"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn on_macos_the_title_setting_is_read_from_codex_home_when_set() {
+        let scene = scene().await;
+        let codex_home = scene.harness.path("elsewhere");
+        scene.write_config("elsewhere/config.toml", TITLE_CONFIG);
+        scene.write_config(".codex/config.toml", "[tui]\nterminal_title = [\"project\"]\n");
+        let mut environment = PANE.to_vec();
+        environment.push(("CODEX_HOME", codex_home.to_str().unwrap()));
+
+        let (_, lines) = scene.run(&environment, &["resume"]);
+
+        assert_eq!(lines, ["resume"], "CODEX_HOME 底下有 thread-id");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn on_macos_codex_home_without_the_setting_wins_over_a_home_config_that_has_it() {
+        let scene = scene().await;
+        let codex_home = scene.harness.path("elsewhere");
+        scene.write_config("elsewhere/config.toml", "[tui]\nterminal_title = [\"project\"]\n");
+        scene.write_config(".codex/config.toml", TITLE_CONFIG);
+        let mut environment = PANE.to_vec();
+        environment.push(("CODEX_HOME", codex_home.to_str().unwrap()));
+
+        let (_, lines) = scene.run(&environment, &["resume"]);
+
+        assert_eq!(lines, ["--no-daemon", "resume"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn on_macos_a_multi_line_array_and_single_quotes_count() {
+        let scene = scene().await;
+        scene.write_config(
+            ".codex/config.toml",
+            "model = \"x\"\n[tui]\nterminal_title = [\n  \"project\",\n  'thread-id', # 我們加的\n]\n",
+        );
+
+        let (_, lines) = scene.run(&PANE, &["resume"]);
+
+        assert_eq!(lines, ["resume"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn on_macos_a_string_value_is_not_an_array_so_it_does_not_count() {
+        let scene = scene().await;
+        scene.write_config(".codex/config.toml", "[tui]\nterminal_title = \"thread-id\"\n");
+        let (_, plain) = scene.run(&PANE, &["resume"]);
+        scene.write_config(".codex/config.toml", "[tui]\nterminal_title = \"thread-id\"\n[features]\nhooks = [\"a\"]\n");
+        let (_, followed_by_table) = scene.run(&PANE, &["resume"]);
+        scene.write_config(".codex/config.toml", "[tui]\nterminal_title = \"thread-id\"\n[features]\nhooks = true\n");
+        let (_, followed_by_closing_bracket) = scene.run(&PANE, &["resume"]);
+
+        assert_eq!(plain, ["--no-daemon", "resume"]);
+        assert_eq!(followed_by_table, ["--no-daemon", "resume"], "字串值不能一路吃到下一個含 ] 的行");
+        assert_eq!(followed_by_closing_bracket, ["--no-daemon", "resume"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn on_macos_only_the_tui_table_counts() {
+        let scene = scene().await;
+        scene.write_config(
+            ".codex/config.toml",
+            "[other]\nterminal_title = [\"thread-id\"]\n[tui]\nnotifications = true\n[profiles.x]\nterminal_title = [\"thread-id\"]\n",
+        );
+
+        let (_, lines) = scene.run(&PANE, &["resume"]);
+
+        assert_eq!(lines, ["--no-daemon", "resume"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn on_macos_a_commented_out_or_unrelated_mention_does_not_count() {
+        let scene = scene().await;
+        scene.write_config(
+            ".codex/config.toml",
+            "[tui]\n# terminal_title = [\"thread-id\"]\nstatus_line = [\"thread-id\"]\nterminal_title = [\"project\"] # thread-id\n",
+        );
+
+        let (_, lines) = scene.run(&PANE, &["resume"]);
+
+        assert_eq!(lines, ["--no-daemon", "resume"]);
+    }
+
+    #[tokio::test]
+    async fn without_a_thread_id_title_setting_the_pane_keeps_no_daemon() {
+        let scene = scene().await;
+
+        let (_, without_config) = scene.run(&PANE, &["resume"]);
+        scene.write_config(".codex/config.toml", "[tui]\nterminal_title = [\"spinner\", \"project\"]\n");
+        let (_, without_item) = scene.run(&PANE, &["resume"]);
+
+        assert_eq!(without_config, ["--no-daemon", "resume"]);
+        assert_eq!(without_item, ["--no-daemon", "resume"]);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn off_macos_the_pane_always_keeps_no_daemon_even_with_a_thread_id_title_setting() {
+        let scene = scene().await;
+        scene.write_config(".codex/config.toml", TITLE_CONFIG);
+
+        let (_, lines) = scene.run(&PANE, &["resume"]);
+
+        assert_eq!(
+            lines,
+            ["--no-daemon", "resume"],
+            "Linux 沒實測、Windows 另有 PowerShell 啟動器:保守維持 --no-daemon"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn on_macos_a_marker_newer_than_the_config_brings_back_no_daemon() {
+        let scene = scene().await;
+        scene.write_config(".codex/config.toml", TITLE_CONFIG);
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        scene.harness.write(MARKER, "");
+
+        let (_, lines) = scene.run(&PANE, &["resume"]);
+
+        assert_eq!(lines, ["--no-daemon", "resume"], "上次標題沒生效:不再省略");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn on_macos_a_marker_older_than_the_config_is_ignored_because_the_setting_changed() {
+        let scene = scene().await;
+        scene.harness.write(MARKER, "");
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        scene.write_config(".codex/config.toml", TITLE_CONFIG);
+
+        let (_, lines) = scene.run(&PANE, &["resume"]);
+
+        assert_eq!(lines, ["resume"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn on_macos_a_marker_older_than_the_codex_binary_is_ignored_because_codex_was_upgraded() {
+        let scene = scene().await;
+        scene.write_config(".codex/config.toml", TITLE_CONFIG);
+        scene.harness.write(MARKER, "");
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let real = scene.real_bin.join("codex");
+        let contents = std::fs::read(&real).unwrap();
+        std::fs::write(&real, contents).unwrap();
+
+        let (_, lines) = scene.run(&PANE, &["resume"]);
+
+        assert_eq!(lines, ["resume"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    const WATCH: [(&str, &str); 4] = [
+        ("HERDR_ENV", "1"),
+        ("HERDR_PANE_ID", "p_1"),
+        ("PURRDR_CODEX_TITLE_WAIT", "2"),
+        ("FAKE_CODEX_SLEEP", "5"),
+    ];
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn on_macos_a_title_without_a_thread_id_marks_the_setting_as_not_working() {
+        let scene = scene().await;
+        scene.write_config(".codex/config.toml", TITLE_CONFIG);
+        scene.install_fake_herdr();
+        let mut environment = WATCH.to_vec();
+        environment.push(("FAKE_TITLE", "spinner project"));
+
+        let (_, lines) = scene.run(&environment, &["resume"]);
+
+        assert_eq!(lines, ["resume"]);
+        assert!(scene.wait_for_marker(6).await, "標題一直沒有 thread ID:要寫標記檔");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn on_macos_a_non_numeric_wait_falls_back_to_the_default_deadline() {
+        let scene = scene().await;
+        scene.write_config(".codex/config.toml", TITLE_CONFIG);
+        scene.install_fake_herdr();
+        let environment = [
+            ("HERDR_ENV", "1"),
+            ("HERDR_PANE_ID", "p_1"),
+            ("PURRDR_CODEX_TITLE_WAIT", "abc"),
+            ("FAKE_CODEX_SLEEP", "36"),
+            ("FAKE_TITLE", "spinner project"),
+        ];
+
+        scene.run(&environment, &["resume"]);
+
+        assert!(scene.wait_for_marker(2).await, "不是數字:退回預設 30 秒後仍要逾時寫標記");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn on_macos_a_title_with_a_thread_id_prefix_leaves_no_marker() {
+        let scene = scene().await;
+        scene.write_config(".codex/config.toml", TITLE_CONFIG);
+        scene.install_fake_herdr();
+        let mut environment = WATCH.to_vec();
+        environment.push(("FAKE_TITLE", "⠋ proj 019e5c1a-2b3c-7d4e-8f9a-1b2c3..."));
+
+        scene.run(&environment, &["resume"]);
+
+        assert!(!scene.wait_for_marker(4).await, "標題有 thread ID:不能留標記");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn on_macos_a_thread_id_only_in_another_field_does_not_count_as_a_title() {
+        let scene = scene().await;
+        scene.write_config(".codex/config.toml", TITLE_CONFIG);
+        scene.install_fake_herdr();
+        let mut environment = WATCH.to_vec();
+        environment.push(("FAKE_TITLE", ""));
+
+        scene.run(&environment, &["resume"]);
+
+        assert!(scene.wait_for_marker(6).await, "fake herdr 的 agent_session 帶完整 UUID,但標題沒有:仍算沒生效");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn on_macos_a_pane_that_is_gone_or_a_missing_herdr_leaves_no_marker() {
+        let scene = scene().await;
+        scene.write_config(".codex/config.toml", TITLE_CONFIG);
+        let mut environment = WATCH.to_vec();
+        scene.run(&environment, &["resume"]);
+        assert!(!scene.wait_for_marker(4).await, "找不到 herdr:無從驗證,不寫標記");
+
+        scene.install_fake_herdr();
+        environment.push(("FAKE_PANE_GONE", "1"));
+        scene.run(&environment, &["resume"]);
+        assert!(!scene.wait_for_marker(4).await, "pane 已不存在:不寫標記");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn on_macos_codex_exiting_before_the_deadline_leaves_no_marker() {
+        let scene = scene().await;
+        scene.write_config(".codex/config.toml", TITLE_CONFIG);
+        scene.install_fake_herdr();
+        let environment = [
+            ("HERDR_ENV", "1"),
+            ("HERDR_PANE_ID", "p_1"),
+            ("PURRDR_CODEX_TITLE_WAIT", "2"),
+            ("FAKE_TITLE", ""),
+        ];
+
+        scene.run(&environment, &["--version"]);
+
+        assert!(!scene.wait_for_marker(4).await, "Codex 很快就結束(標題已被還原成空):不寫標記");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn on_macos_a_no_daemon_launch_starts_no_watcher() {
+        let scene = scene().await;
+        scene.install_fake_herdr();
+        let mut environment = WATCH.to_vec();
+        environment.push(("FAKE_TITLE", ""));
+
+        scene.run(&environment, &["resume"]);
+
+        assert!(!scene.wait_for_marker(4).await, "沒有設定 thread-id(--no-daemon):沒有東西要驗證");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn on_macos_a_successful_launch_clears_an_old_marker() {
+        let scene = scene().await;
+        scene.harness.write(MARKER, "");
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        scene.write_config(".codex/config.toml", TITLE_CONFIG);
+        scene.install_fake_herdr();
+        let mut environment = WATCH.to_vec();
+        environment.push(("FAKE_TITLE", "019e5c1a-2b3c-7d4e-8f9a-1b2c3d4e5f60"));
+
+        scene.run(&environment, &["resume"]);
+        tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+
+        assert!(!scene.harness.path(MARKER).exists());
     }
 
     #[tokio::test]
