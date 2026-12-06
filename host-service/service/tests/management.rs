@@ -138,7 +138,7 @@ async fn devices_shows_pending_denied_revoked_and_active_states() {
     let (_herdr, service) = service().await;
     let store = service.store();
     let now = SystemTime::now();
-    let mut redeem = |name: &str| {
+    let redeem = |name: &str| {
         let code = store.create_pairing_code(false, now).unwrap().code;
         store.redeem_pairing_code_for_approval(&code, name, now).unwrap().device.device_id
     };
@@ -153,7 +153,13 @@ async fn devices_shows_pending_denied_revoked_and_active_states() {
 
     let output = run("devices", &service.state_path).unwrap();
 
-    let line_of = |device_id: &str| output.lines().find(|line| line.contains(device_id)).unwrap_or_else(|| panic!("{output}")).to_owned();
+    let line_of = |device_id: &str| {
+        output
+            .lines()
+            .find(|line| line.contains(device_id))
+            .unwrap_or_else(|| panic!("{output}"))
+            .to_owned()
+    };
     assert!(line_of(&waiting).contains("pending"), "{output}");
     assert!(line_of(&denied).contains("denied"), "{output}");
     assert!(line_of(&cancelled).contains("denied"), "{output}");
