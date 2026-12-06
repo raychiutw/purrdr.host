@@ -86,6 +86,32 @@ herdr 沒列出的 Agent 回 `unsupported`。`--outdated-only` 只在有過時�
 
 **真機才能確認的缺口:** (1) 沒有舊版 herdr 可測，「太舊」是依「`unknown command`」這個文字判斷(`herdr frobnicate` 的輸出當近似);(2) Windows 的 herdr 輸出沒實測，status 的解析與家目錄相對路徑有以 Windows 格式字串(`C:\…`、CRLF、路徑含括號)的單元測試，權限不足另認 `Access is denied`;(3) 每個 Agent 實際的 hook 內容是否讓 herdr 開始回報 `agent_session` 需在真的 Agent 上確認，這裡只驗證檔案變動與狀態。
 
+## Codex 標題帶 thread ID(`codex_pane_title`,raychiutw/purrdr.host#229,`purrdr.host#ADR-0028`)
+
+主機服務把 Codex 的 Pane 對到 thread 靠 Pane 標題裡的 thread ID,所以要 Codex 的 `config.toml` 讓標題帶 `thread-id`。主機服務以 `codex_pane_title.status`／`install`／`restore` 代使用者查詢、加入、還原(`install`／`restore` 標 x-write,唯讀裝置被拒;`status` 唯讀)。直接改 `${CODEX_HOME:-~/.codex}/config.toml`,**不用 `-c`**(帶 `-c` 的 Codex 不連 daemon)。實作在 `host-service/service/src/codex_title_setting.rs`(`codex_pane_title.rs` 是 #228 的 Pane→thread 比對邏輯,別混)。
+
+**實測(Codex 0.174.0,macOS,隔離的家目錄:`HOME`／`CODEX_HOME` 指到暫存資料夾,以 pty 讀 Codex 寫出的 OSC 標題,`--no-daemon`)。**
+
+| `config.toml` 的 `[tui] terminal_title` | Codex 寫出的標題 |
+| --- | --- |
+| 沒有這個鍵 | `proj-demo`,工作中前面多一個轉圈字元(與 `["spinner","project"]` 相同) |
+| `["project"]` | `proj-demo`(沒有轉圈) |
+| `["spinner","project"]` | 同「沒有這個鍵」 |
+| `["spinner","project","thread-id"]` | `proj-demo \| 01a24c81-9ffe-72b2-98cc-268c7...`(ID 前 29 字元加 `...`) |
+| `[]` | 沒有標題 |
+
+所以**沒有 `terminal_title` 鍵時預設是 `["spinner","project"]`**:只寫 `["thread-id"]` 會讓標題少掉使用者原本看到的專案名與轉圈,安裝時改寫 `["spinner","project","thread-id"]`。另外實測到 Codex 第一次啟動會自己改寫 `config.toml`(加 `[tui]` 與子表),所以主機服務只做最小的文字插入／刪除,不重寫整份檔案。
+
+- **安裝**會改(都在 Codex 設定資料夾底下;`CODEX_HOME` 有設就用它,沒設才是 `~/.codex`):
+  - 修改(或新增) `config.toml`:`[tui] terminal_title` 陣列最後加一項 `"thread-id"`;沒有這個鍵就在 `[tui]` 底下(沒有 `[tui]` 就在檔尾新增)寫入 `terminal_title = ["spinner", "project", "thread-id"]`。使用者其他的鍵、註解、順序、換行風格(LF／CRLF)原樣保留(以 `toml` 解析出的位置做文字插入;改完重新解析,與預期結構逐項比對,對不上就不寫)。
+  - 新增 `~/.purrdr/codex-pane-title/journal.json`(安裝紀錄)。
+  - Codex 設定資料夾不存在:失敗(`codex_pane_title_config_not_found`),不建立任何東西、不留紀錄。資料夾在但沒有 `config.toml` 則新建。
+- 重複安裝不再改檔(idempotent);設定裡已有 `thread-id`(使用者自己設的,或之前裝過)不改檔,沒紀錄時記成「使用者自己設的」。
+- **還原**只移除我們加的那一項(最後一個 `"thread-id"`),依安裝紀錄:加之前就有 `thread-id` 的只清紀錄、不動檔案(`user_configured`);沒有紀錄(`not_installed_by_purrdr`)或設定裡已經沒有(`already_removed`)也只清紀錄。原本沒有 `terminal_title` 鍵而由 Purrdr 寫入的,還原後留下 `["spinner", "project"]`(與沒有鍵時的預設標題相同,行為不變)。
+- 錯誤碼:`codex_pane_title_config_not_found`(資料夾不存在)、`codex_pane_title_config_unsafe`(不是合法 TOML,或 `tui` 不是表、`terminal_title` 不是字串陣列、改完比對不符;檔案原封不動)、`codex_pane_title_permission_denied`、`codex_pane_title_failed`;安裝紀錄壞了或寫不進去回 `host_write_failed`。訊息是安全摘要(去控制字元、家目錄換成 `~`、最多 400 字元)。舊版 app(< 0.56.0)收到 `codex_pane_title_*` 時降成 `internal_error`(message 不變)。失敗不留半套紀錄(先寫紀錄再改設定,改設定失敗就把紀錄還原成原樣)。
+- 已經在跑的 Codex 不會更新標題,install 成功回 `restart_required: true`。
+- **已知缺口:** `terminal_title` 放多個項目時,專案名很長是否把 thread ID 擠掉(標題長度上限)沒實測;Windows 沒實測(路徑與 CRLF 只以單元／整合測試涵蓋);啟動器依這份設定決定要不要省略 `--no-daemon` 是另一張票。
+
 ## 發行
 
 - 升 `host-service/service/Cargo.toml` 的 version(`Cargo.lock` 用 `cargo update -p purrdr-host-service --offline` 同步),並在 `host-service/CHANGELOG.md` 最上面加 `## <版本>` 一段給一般使用者看的更新說明(CI 會檢查)。

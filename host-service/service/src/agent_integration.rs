@@ -113,7 +113,7 @@ fn parse_status_line(line: &str) -> Option<StatusLine> {
 }
 
 /// 路徑在家目錄底下就換成相對家目錄、以 `/` 分隔的路徑(Windows 的 `\` 也換掉，磁碟機代號與大小寫不分);否則原樣。
-fn home_relative(path: &str, home: &Path) -> String {
+pub(crate) fn home_relative(path: &str, home: &Path) -> String {
     let normalize = |text: &str| text.replace('\\', "/");
     let home = normalize(&home.to_string_lossy());
     let home = home.trim_end_matches('/');
@@ -132,7 +132,7 @@ fn home_relative(path: &str, home: &Path) -> String {
 }
 
 /// 給 app 看的 herdr 輸出摘要:去掉控制字元、家目錄換成 `~`、各行以 ` / ` 連起來、最多 400 字元。
-fn summarize(text: &str, home: Option<&Path>) -> String {
+pub(crate) fn summarize(text: &str, home: Option<&Path>) -> String {
     let mut text = text.to_owned();
     if let Some(home) = home {
         let home = home.to_string_lossy();

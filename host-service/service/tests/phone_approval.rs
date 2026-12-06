@@ -228,6 +228,7 @@ async fn welcome_declares_the_agent_requests_feature() {
             "workflow_parsed",
             "conversation_channel",
             "agent_integration",
+            "codex_pane_title",
             "directory_list_files",
             "you_should_know_actions",
             "folder_upload",

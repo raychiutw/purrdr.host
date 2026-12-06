@@ -36,6 +36,7 @@ pub mod codex_live;
 mod codex_pane_title;
 pub(crate) mod codex_profile;
 mod codex_requests;
+mod codex_title_setting;
 pub mod codex_transcript;
 pub mod codex_usage;
 mod connection;
