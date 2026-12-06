@@ -8,7 +8,7 @@
 //! ([`ResidentModels::reconcile`]),定時比對發現格數變了時也對帳;不另外輪詢 herdr。
 //! 同時最多 [`MAX_MODELS`](crate::terminal_model::MAX_MODELS) 份 model:滿了的 Pane 沒有觀察者也沒有重播，有空位時下次對帳補上。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -74,12 +74,15 @@ impl ResidentModels {
 
     /// 依 snapshot 的 pane 對帳:消失的 Pane 收掉觀察者並釋放 model;新的 Pane 建空 model 並開觀察者;
     /// 格數變了或觀察者已結束的重開。model 已滿時新的 Pane 不建立(不淘汰既有的)。
-    pub(crate) fn reconcile(&mut self, panes: &PaneSizes) {
+    pub(crate) fn reconcile(&mut self, panes: &PaneSizes, targets: &HashSet<String>) {
         let gone: Vec<String> = self.observers.keys().filter(|pane_id| !panes.contains_key(*pane_id)).cloned().collect();
         for pane_id in gone {
             self.observers.remove(&pane_id);
             self.models.release(&pane_id);
         }
+        // 串流建的 model(terminal id、沒排上觀察者的 Pane)沒有觀察者可依,Pane 不在 snapshot 就釋放(#202)。
+        let live: HashSet<String> = panes.keys().chain(targets).cloned().collect();
+        self.models.release_missing(&live);
         for (pane_id, &size) in panes {
             if self
                 .observers
@@ -227,6 +230,14 @@ mod tests {
         }
     }
 
+    impl ResidentModels {
+        /// 只用 pane id 當存活的 target(不含 terminal id)對帳。
+        fn reconcile_panes(&mut self, panes: &PaneSizes) {
+            let live = panes.keys().cloned().collect();
+            self.reconcile(panes, &live);
+        }
+    }
+
     fn panes(ids: impl IntoIterator<Item = usize>) -> PaneSizes {
         ids.into_iter().map(|index| (format!("w1:p{index:02}"), (80, 24))).collect()
     }
@@ -245,7 +256,7 @@ mod tests {
         let models = TerminalModels::default();
         let launches = Launches::default();
         let mut resident = ResidentModels::with_launch(models.clone(), launches.launch(true));
-        resident.reconcile(&PaneSizes::from([("w1:p1".to_owned(), (120, 40)), ("w1:p2".to_owned(), (900, 300))]));
+        resident.reconcile_panes(&PaneSizes::from([("w1:p1".to_owned(), (120, 40)), ("w1:p2".to_owned(), (900, 300))]));
         let mut launched = launches.take();
         launched.sort();
         // 超過協定上限的格數夾進範圍內。
@@ -259,14 +270,14 @@ mod tests {
         let models = TerminalModels::default();
         let launches = Launches::default();
         let mut resident = ResidentModels::with_launch(models.clone(), launches.launch(true));
-        resident.reconcile(&panes(0..MAX_MODELS + 1));
+        resident.reconcile_panes(&panes(0..MAX_MODELS + 1));
         assert_eq!(models.len(), MAX_MODELS);
         assert_eq!(resident.observed(), MAX_MODELS);
         assert_eq!(launches.take().len(), MAX_MODELS);
         // 依 pane id 排序補，最後一個沒有空位。
         assert!(models.replay(&format!("w1:p{MAX_MODELS:02}")).is_none());
         // 再對帳一次也不淘汰既有的、不重開。
-        resident.reconcile(&panes(0..MAX_MODELS + 1));
+        resident.reconcile_panes(&panes(0..MAX_MODELS + 1));
         assert!(launches.take().is_empty());
         assert_eq!(models.len(), MAX_MODELS);
     }
@@ -276,11 +287,11 @@ mod tests {
         let models = TerminalModels::default();
         let launches = Launches::default();
         let mut resident = ResidentModels::with_launch(models.clone(), launches.launch(true));
-        resident.reconcile(&panes(0..MAX_MODELS + 1));
+        resident.reconcile_panes(&panes(0..MAX_MODELS + 1));
         launches.take();
         let mut remaining = panes(0..MAX_MODELS + 1);
         remaining.remove("w1:p03");
-        resident.reconcile(&remaining);
+        resident.reconcile_panes(&remaining);
         assert!(models.replay("w1:p03").is_none(), "關掉的 Pane 釋放 model");
         let waiting = format!("w1:p{MAX_MODELS:02}");
         assert!(models.replay(&waiting).is_some(), "空出的名額給沒排上的 Pane");
@@ -289,15 +300,49 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn closing_a_pane_leaves_stream_models_of_other_targets_alone() {
+    async fn closing_a_pane_releases_the_model_a_stream_made_for_its_terminal_id() {
         let models = TerminalModels::default();
         let launches = Launches::default();
         let mut resident = ResidentModels::with_launch(models.clone(), launches.launch(true));
         assert!(models.feed("term_1", 80, 24, true, b"x"));
-        resident.reconcile(&panes([1]));
-        resident.reconcile(&PaneSizes::new());
+        let live = HashSet::from(["w1:p01".to_owned(), "term_1".to_owned()]);
+        resident.reconcile(&panes([1]), &live);
+        assert!(models.replay("term_1").is_some(), "Pane 還在，它的 terminal id 開的串流 model 保留");
+
+        resident.reconcile(&PaneSizes::new(), &HashSet::new());
+
         assert!(models.replay("w1:p01").is_none());
-        assert!(models.replay("term_1").is_some(), "以 terminal id 開的串流 model 不是常駐觀察者建的");
+        assert!(models.replay("term_1").is_none(), "Pane 關了，串流 detach 後留下的 model 也要釋放，不能佔著 16 個名額之一");
+        assert_eq!(models.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_pane_without_a_resident_observer_does_not_leak_its_stream_model_when_it_closes() {
+        let models = TerminalModels::default();
+        let launches = Launches::default();
+        let mut resident = ResidentModels::with_launch(models.clone(), launches.launch(true));
+        // 這個 Pane 還沒被對帳看過(沒有常駐觀察者),只有串流為它建了 model。
+        assert!(models.feed("w1:p99", 80, 24, true, b"x"));
+        resident.reconcile(&panes([1]), &HashSet::from(["w1:p01".to_owned()]));
+
+        assert!(models.replay("w1:p99").is_none(), "不在 snapshot 裡、沒有串流開著的 model 要釋放");
+        assert!(models.replay("w1:p01").is_some());
+    }
+
+    #[tokio::test]
+    async fn a_model_with_a_stream_still_open_is_kept_until_the_stream_ends() {
+        let models = TerminalModels::default();
+        let launches = Launches::default();
+        let mut resident = ResidentModels::with_launch(models.clone(), launches.launch(true));
+        let guard = models.attach_stream("term_2");
+        assert!(models.feed("term_2", 80, 24, true, b"x"));
+
+        resident.reconcile(&PaneSizes::new(), &HashSet::new());
+        assert!(models.replay("term_2").is_some(), "串流還開著不釋放(新 Pane 可能還沒進 snapshot)");
+
+        drop(guard);
+        resident.reconcile(&PaneSizes::new(), &HashSet::new());
+        assert!(models.replay("term_2").is_none());
     }
 
     #[tokio::test]
@@ -305,20 +350,20 @@ mod tests {
         let models = TerminalModels::default();
         let launches = Launches::default();
         let mut resident = ResidentModels::with_launch(models.clone(), launches.launch(false));
-        resident.reconcile(&panes([1]));
+        resident.reconcile_panes(&panes([1]));
         assert_eq!(launches.take().len(), 1);
         for _ in 0..10 {
             tokio::task::yield_now().await;
         }
-        resident.reconcile(&panes([1]));
+        resident.reconcile_panes(&panes([1]));
         assert_eq!(launches.take(), [("w1:p01".to_owned(), 80, 24)], "已結束的觀察者重開");
 
         let mut resident = ResidentModels::with_launch(models.clone(), launches.launch(true));
-        resident.reconcile(&panes([2]));
+        resident.reconcile_panes(&panes([2]));
         launches.take();
-        resident.reconcile(&panes([2]));
+        resident.reconcile_panes(&panes([2]));
         assert!(launches.take().is_empty(), "格數沒變、還在跑的不重開");
-        resident.reconcile(&PaneSizes::from([("w1:p02".to_owned(), (100, 30))]));
+        resident.reconcile_panes(&PaneSizes::from([("w1:p02".to_owned(), (100, 30))]));
         assert_eq!(launches.take(), [("w1:p02".to_owned(), 100, 30)]);
     }
 

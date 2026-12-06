@@ -613,6 +613,16 @@ impl TerminalModels {
         models.resync.remove(target);
     }
 
+    /// 釋放所有不在 `live`(snapshot 裡的 pane id 與 terminal id)的 model,但還有終端機串流開著的先留著
+    /// (剛開的 Pane 可能還沒進 snapshot;串流結束後下一次對帳再收)。Pane 關閉時,用 terminal id 開的串流、
+    /// 排不上常駐觀察者的 Pane 的串流所建的 model 沒有別人會釋放,不收會一直佔著 [`MAX_MODELS`] 個名額之一(#202)。
+    pub fn release_missing(&self, live: &HashSet<String>) {
+        let mut models = self.lock();
+        let Models { entries, streams, resync } = &mut *models;
+        entries.retain(|target, _| live.contains(target) || streams.contains_key(target));
+        resync.retain(|target| entries.contains_key(target));
+    }
+
     /// 重組 `target` 的重播;沒有 model 時 None。
     pub fn replay(&self, target: &str) -> Option<Replay> {
         self.lock().entries.get(target).map(TerminalModel::replay)
