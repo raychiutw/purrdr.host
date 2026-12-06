@@ -177,6 +177,47 @@ async fn remove_after_the_user_edited_hooks_only_takes_out_its_own_hook() {
     assert_eq!(hooks["herdr"], edited["herdr"]);
 }
 
+/// 安裝 → 使用者新增自己的 hook X 並停用 Purrdr 的 hook → 重裝 → 移除:X 不能不見(#207)。
+/// 重裝沿用安裝前的內容當「最初的樣子」,移除時檔案與安裝內容相符就整檔寫回,X 會跟著被蓋掉。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_the_user_added_between_install_and_reinstall_survives_remove() {
+    let harness = Harness::start().await;
+    harness.write(HOOKS, HERDR_HOOK);
+    harness.install().await;
+    let mut edited = harness.hooks();
+    edited["lint"] = json!({"PostToolUse": [{"matcher": "*", "hooks": [{"command": "./lint.sh"}]}]});
+    edited[OWN_NAME]["enabled"] = json!(false);
+    harness.write(HOOKS, &edited.to_string());
+
+    let reinstalled = harness.install().await;
+    assert_eq!(reinstalled["hooks_active"], true, "{reinstalled}");
+    harness.remove().await;
+
+    let hooks = harness.hooks();
+    assert!(hooks.get(OWN_NAME).is_none(), "{hooks}");
+    assert_eq!(hooks["lint"], edited["lint"], "使用者新增的 hook 要留著");
+    let herdr: Value = serde_json::from_str(HERDR_HOOK).unwrap();
+    assert_eq!(hooks["herdr"], herdr["herdr"]);
+}
+
+/// 原本沒有 hooks.json,安裝後使用者新增 hook 並停用 Purrdr 的,重裝再移除:不能把檔案整個刪掉。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_added_after_installing_into_a_missing_hooks_json_survives_reinstall_and_remove() {
+    let harness = Harness::start().await;
+    harness.install().await;
+    let mut edited = harness.hooks();
+    edited["lint"] = json!({"PostToolUse": [{"matcher": "*", "hooks": [{"command": "./lint.sh"}]}]});
+    edited[OWN_NAME]["enabled"] = json!(false);
+    harness.write(HOOKS, &edited.to_string());
+
+    harness.install().await;
+    harness.remove().await;
+
+    let hooks = harness.hooks();
+    assert!(hooks.get(OWN_NAME).is_none(), "{hooks}");
+    assert_eq!(hooks["lint"], edited["lint"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn remove_without_an_install_journal_changes_nothing() {
     let harness = Harness::start().await;

@@ -192,18 +192,29 @@ impl AntigravityHooks {
             }
             None => {}
         }
+        let mut base_object = object.clone();
+        base_object.remove(OWN_NAME);
         let mut installed_object = object;
         installed_object.insert(OWN_NAME.to_owned(), own_hook(&self.command()?));
         let installed = render_settings(&installed_object);
 
         let directory = self.directory()?;
-        // 已有安裝紀錄(使用者停用後重裝)時沿用原本的內容，還原才回得到最初的樣子。
+        // 已有安裝紀錄(使用者停用後重裝):以當下的檔案去掉自己的 hook 當「最初的樣子」。
+        // 內容沒變(語意相同)就沿用記下的原始 bytes,還原得回一模一樣;使用者在這之間新增或改過別的 hook,
+        // 就改記現在的樣子,否則移除時整檔寫回舊內容,會把使用者新加的 hook 蓋掉(#207)。
         let original = match &journal {
-            Some(journal) => journal
-                .entries
-                .iter()
-                .find(|entry| entry.path == HOOKS_KEY)
-                .and_then(|entry| entry.original.clone()),
+            Some(journal) => {
+                let recorded = journal
+                    .entries
+                    .iter()
+                    .find(|entry| entry.path == HOOKS_KEY)
+                    .and_then(|entry| entry.original.clone());
+                match recorded {
+                    Some(bytes) if json_object(&bytes).as_ref() == Some(&base_object) => Some(bytes),
+                    None if base_object.is_empty() => None,
+                    _ => Some(render_settings(&base_object)),
+                }
+            }
             None => hooks.contents().map(<[u8]>::to_vec),
         };
         if journal.is_none() {
