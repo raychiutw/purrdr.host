@@ -151,6 +151,41 @@ async fn at_most_two_run_at_once_and_only_beyond_sixteen_queued_are_throttled() 
     assert_eq!((throttled, succeeded), (2, 18));
 }
 
+#[tokio::test]
+async fn attempts_that_give_up_while_queued_free_their_place_in_the_queue() {
+    // 排隊中的請求被取消(客戶端斷線、逾時,handler 的 future 被丟掉)不能讓排隊計數永遠偏高,否則累積滿 16 個之後所有人都被擋。
+    let clock = FakeClock::new();
+    let limiter = Arc::new(clock.limiter(AttemptLimiterConfig::default()));
+    let gate = Arc::new(Semaphore::new(0));
+    let spawn_attempt = |limiter: Arc<AttemptLimiter>, gate: Arc<Semaphore>| {
+        tokio::spawn(async move {
+            limiter
+                .run(async move {
+                    gate.acquire().await.unwrap().forget();
+                    true
+                })
+                .await
+        })
+    };
+
+    let holders: Vec<_> = (0..2).map(|_| spawn_attempt(limiter.clone(), gate.clone())).collect();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let waiters: Vec<_> = (0..16).map(|_| spawn_attempt(limiter.clone(), gate.clone())).collect();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    for waiter in &waiters {
+        waiter.abort();
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let late = spawn_attempt(limiter.clone(), gate.clone());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    gate.add_permits(3);
+    assert_eq!(late.await.unwrap(), Ok(true), "取消的排隊者已讓出位置,新的請求排得進去");
+    for holder in holders {
+        assert_eq!(holder.await.unwrap(), Ok(true));
+    }
+}
+
 #[test]
 fn event_throttle_records_up_to_the_limit_then_folds_the_rest_into_one_summary() {
     let throttle = EventThrottle::new(WINDOW, 3);

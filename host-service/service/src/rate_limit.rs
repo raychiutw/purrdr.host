@@ -99,8 +99,10 @@ impl AttemptLimiter {
                     }
                     *queued += 1;
                 }
+                // 排隊中被取消(客戶端斷線、逾時,handler 的 future 被丟掉)也要把位置還回去,所以用 guard。
+                let waiting = QueuedGuard(&self.queued);
                 let permit = self.slots.acquire().await;
-                *self.queued.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+                drop(waiting);
                 permit.map_err(|_| Throttled)?
             }
         };
@@ -216,5 +218,14 @@ impl EventThrottle {
             state.suppressed = state.suppressed.saturating_add(1);
             Admission::Suppress
         }
+    }
+}
+
+/// 離開排隊(拿到位置或被取消)時把排隊計數減一。
+struct QueuedGuard<'a>(&'a Mutex<usize>);
+
+impl Drop for QueuedGuard<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
     }
 }
