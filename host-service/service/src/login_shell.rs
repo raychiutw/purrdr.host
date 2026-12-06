@@ -654,8 +654,13 @@ impl LoginShells {
 
     /// 記下程序樹,對 Shell 與後代送終止訊號。
     fn hang_up(session: &Session) -> ProcessTree {
-        let tree = ProcessTree::snapshot(session.pid, session.tty.as_deref());
-        let _ = lock(&session.killer).kill();
+        // Shell 已被回收(`exited`)而 `finish` 還沒跑完的空檔(最多 OUTPUT_DRAIN)裡被關閉:它的 pid 可能已是別的程序,
+        // 不能再對它或它的行程群組送訊號(同 `force_kill`),只處理後代。
+        let shell_unreaped = !session.exited.load(Ordering::SeqCst);
+        let tree = ProcessTree::snapshot(session.pid.filter(|_| shell_unreaped), session.tty.as_deref());
+        if shell_unreaped {
+            let _ = lock(&session.killer).kill();
+        }
         tree.hang_up();
         tree
     }
