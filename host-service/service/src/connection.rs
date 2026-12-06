@@ -77,6 +77,7 @@ const FEATURE_CODEX_LAUNCHER: &str = "codex_launcher";
 const FEATURE_WORKFLOW_PARSED: &str = "workflow_parsed";
 const FEATURE_CONVERSATION_CHANNEL: &str = "conversation_channel";
 const FEATURE_AGENT_INTEGRATION: &str = "agent_integration";
+const FEATURE_CODEX_PANE_TITLE: &str = "codex_pane_title";
 const FEATURE_DIRECTORY_LIST_FILES: &str = "directory_list_files";
 const FEATURE_YOU_SHOULD_KNOW_ACTIONS: &str = "you_should_know_actions";
 const FEATURE_FOLDER_UPLOAD: &str = "folder_upload";
@@ -1079,6 +1080,9 @@ impl SharedHandlers {
                 crate::agent_integration::AgentIntegration::new(self.herdr_cli.clone(), self.transcript_environment.home.clone())
                     .handle(message)
                     .await
+            }
+            message @ (ClientMessage::CodexPaneTitleStatus(_) | ClientMessage::CodexPaneTitleInstall(_) | ClientMessage::CodexPaneTitleRestore(_)) => {
+                crate::codex_title_setting::CodexTitleSetting::new(&self.transcript_environment).handle(message)
             }
             message @ (ClientMessage::AgentsInstalled(_) | ClientMessage::ModelCatalogRead(_)) => {
                 crate::host_probe::HostProbe::new(&self.transcript_environment).handle(message)
@@ -2537,6 +2541,7 @@ impl SharedHandlers {
             FEATURE_WORKFLOW_PARSED.to_owned(),
             FEATURE_CONVERSATION_CHANNEL.to_owned(),
             FEATURE_AGENT_INTEGRATION.to_owned(),
+            FEATURE_CODEX_PANE_TITLE.to_owned(),
             FEATURE_DIRECTORY_LIST_FILES.to_owned(),
             FEATURE_YOU_SHOULD_KNOW_ACTIONS.to_owned(),
             FEATURE_FOLDER_UPLOAD.to_owned(),

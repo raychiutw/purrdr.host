@@ -49,7 +49,11 @@ pub fn legacy_error_code(code: ErrorCode) -> ErrorCode {
         | ErrorCode::AgentIntegrationAgentNotFound
         | ErrorCode::AgentIntegrationUnsupported
         | ErrorCode::AgentIntegrationPermissionDenied
-        | ErrorCode::AgentIntegrationFailed => ErrorCode::InternalError,
+        | ErrorCode::AgentIntegrationFailed
+        | ErrorCode::CodexPaneTitleConfigNotFound
+        | ErrorCode::CodexPaneTitleConfigUnsafe
+        | ErrorCode::CodexPaneTitlePermissionDenied
+        | ErrorCode::CodexPaneTitleFailed => ErrorCode::InternalError,
         other => other,
     }
 }
