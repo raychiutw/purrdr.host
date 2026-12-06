@@ -715,6 +715,11 @@ mod push {
         .unwrap();
     }
 
+    fn hostname() -> String {
+        let output = std::process::Command::new("hostname").output().expect("hostname 指令");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
     async fn start(home: &Path) -> (FakeHerdr, TestHostService, Recorder) {
         let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
         let recorder = Recorder::default();
@@ -747,7 +752,13 @@ mod push {
         let endpoints: Vec<&str> = sent.iter().map(|(endpoint, _)| endpoint.as_str()).collect();
         assert_eq!(endpoints, ["https://offline-phone.example.test/v1/push"]);
         let body = &sent[0].1;
-        assert_eq!(body["status"], "device_approval");
+        assert_eq!(body["event"], "device_approval", "根層以 event 分流(raychiutw/purrdr.host#234)");
+        assert!(body.get("status").is_none(), "不再送 status: device_approval");
+        let mut fields: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).collect();
+        fields.sort_unstable();
+        assert_eq!(fields, ["event", "expiresAt", "key"], "只帶 event 與配對身分,不帶新裝置名稱等其他欄位");
+        assert!(!body.to_string().contains("新手機"), "推播不帶新裝置名稱");
+        assert!(!body.to_string().contains(&hostname()), "推播不帶主機名稱");
         assert_eq!(body["key"], KEY);
         assert!(body["expiresAt"].is_u64(), "推播有期限,過了就不必提醒");
         assert!(

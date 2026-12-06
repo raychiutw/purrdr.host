@@ -134,11 +134,10 @@ impl ApprovalHub {
         let request = request_of(device);
         let _ = self.changes.send(Change::Opened(request));
         let hub = self.clone();
-        let device_name = device.name.clone();
-        let _ = blocking(move || hub.push_to_offline_approvers(&device_name)).await;
+        let _ = blocking(move || hub.push_to_offline_approvers()).await;
     }
 
-    fn push_to_offline_approvers(&self, device_name: &str) {
+    fn push_to_offline_approvers(&self) {
         let (Some(home), Ok(approvers)) = (self.home.as_ref(), self.devices.approvers()) else {
             return;
         };
@@ -155,8 +154,9 @@ impl ApprovalHub {
             if !offline_push_ids.iter().any(|id| pairing.directory_name() == format!("push-{id}")) {
                 continue;
             }
-            // 不帶驗證碼:推播只叫人打開 app，比對在 app 裡。
-            let body = serde_json::json!({"status": "device_approval", "device": device_name});
+            // 只帶根層 event(app 依它分流點擊);不帶驗證碼、新裝置名稱與主機名稱:推播只叫人打開 app，細節由訂閱取得
+            // (raychiutw/purrdr.host#234)。配對身分由 deliver 補的 key 表示。
+            let body = serde_json::json!({"event": "device_approval"});
             let _ = push_delivery::deliver(&mut *transport, &pairing, body, push_delivery::STATUS_TTL);
         }
     }
