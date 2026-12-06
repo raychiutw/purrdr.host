@@ -258,8 +258,13 @@ pub struct AgentFileHunk {
 /// 整批是快照時只留目前的分支(#201):rewind、編輯 prompt、重新生成留下的舊分支以 `parentUuid` 回溯判斷後丟掉(規則見 `claude_branch`),
 /// 行序號仍是原本的序號。
 pub fn parse_lines<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<(usize, TranscriptMessage)> {
+    parse_lines_from(lines, None)
+}
+
+/// 同 [`parse_lines`],往前翻的視窗帶上一頁算出的接點(`claude_branch::Anchor`),以它當目前的鏈的尾端。
+pub fn parse_lines_from<'a>(lines: impl IntoIterator<Item = &'a str>, anchor: Option<&claude_branch::Anchor>) -> Vec<(usize, TranscriptMessage)> {
     let lines: Vec<&str> = lines.into_iter().collect();
-    let on_current_branch = claude_branch::current_branch_mask(&lines);
+    let on_current_branch = claude_branch::current_branch_mask_from(&lines, anchor);
     let mut parsed: Vec<(usize, TranscriptMessage)> = Vec::new();
     let mut open: Option<OpenImagePrompt> = None;
     for (index, line) in lines.into_iter().enumerate() {

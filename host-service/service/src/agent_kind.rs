@@ -84,8 +84,17 @@ impl AgentKind {
 
     /// 依序解析多行(行序號, 訊息);Claude 會把 App 上傳圖片的來源註記併回 prompt。
     pub fn parse_lines<'a>(self, lines: impl IntoIterator<Item = &'a str>) -> Vec<(usize, TranscriptMessage)> {
+        self.parse_lines_from(lines, None)
+    }
+
+    /// 同 [`Self::parse_lines`],往前翻的視窗帶接點(只有 Claude 有分支,其他 Agent 忽略)。
+    pub fn parse_lines_from<'a>(
+        self,
+        lines: impl IntoIterator<Item = &'a str>,
+        anchor: Option<&crate::claude_branch::Anchor>,
+    ) -> Vec<(usize, TranscriptMessage)> {
         match self {
-            AgentKind::Claude => claude_transcript::parse_lines(lines),
+            AgentKind::Claude => claude_transcript::parse_lines_from(lines, anchor),
             _ => lines
                 .into_iter()
                 .enumerate()
