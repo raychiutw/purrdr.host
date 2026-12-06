@@ -46,6 +46,18 @@ _Avoid_: 推播配對密鑰(那是推播用的另一把)、API key、憑證(憑�
 後台發的 2 分鐘簽名憑證，只在連上中繼服務的那一刻驗證;主機服務領到後剩不到 20 秒就重領，每次重連重領。內容不進 log。
 _Avoid_: Token、權杖(裝置權杖是另一回事)
 
+**中繼握手**(Relay handshake):
+中繼模式下每條 app 連線各自做的端對端握手(raychiutw/purrdr.host#219、ADR-0027):先以明文協商 suite(中繼服務看得到、但改不了——改了握手必失敗),再以 ML-KEM-768 的 shared secret 當 `Noise_NKpsk0_25519_ChaChaPoly_SHA256` 的 PSK、主機身分金鑰當靜態金鑰完成 Noise 握手(混合式後量子,比純 X25519 多 1 個 RTT)。之後通道內才傳裝置權杖與主機服務協定。每條 app 連線獨立,一條失敗不影響其他條。
+_Avoid_: TLS、加密通道(太籠統)、配對(配對是裝置權杖的取得)
+
+**Suite**(Suite):
+中繼握手協商的密碼組合識別字,目前只有 `mlkem768-nkpsk0-x25519-chachapoly-sha256-v1`。id 與 Noise 協定名稱一一對應;日後新增是加新 id,不改舊 id 的意義。沒有共同 suite 是明確的錯誤,不退回較弱的組合。
+_Avoid_: Cipher、演算法
+
+**Prologue**(Prologue):
+中繼握手送進 Noise 的綁定資料:版本、app 送出的整份 suites 列表(原樣)、選定的 suite、app 的 ML-KEM 公鑰與主機的 ML-KEM 密文,以長度前綴編碼。兩端算出的位元組不同,Noise 握手就失敗——這是明文協商欄位被中繼服務竄改或降級時的唯一防線。
+_Avoid_: Header、AAD
+
 **主機 ID**(Host ID):
 主機服務給自己的固定識別碼，用來認出「同一台主機」，不論用哪種連線方式。不是憑證(purrdr.ios#ADR-0018)。app 合併時被併入主機的另一種連線方式記在 `alternateConnections`，只記錄、不做備援連線。
 _Avoid_: 主機身分(那是 SSH 的主機身分確認)、裝置權杖
