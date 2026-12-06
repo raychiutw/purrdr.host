@@ -93,7 +93,11 @@ if [ -n "$in_pane" ] && [ "$(uname -s 2>/dev/null)" = "Darwin" ]; then
   if [ -f "$config" ] && awk '
     { line = $0; sub(/[ \t]*#.*$/, "", line) }
     !collecting && line ~ /^[ \t]*\[/ { in_tui = (line ~ /^[ \t]*\[[ \t]*tui[ \t]*\][ \t]*$/); in_table = 1; next }
-    !collecting && ((in_tui && line ~ /^[ \t]*terminal_title[ \t]*=/) || (!in_table && line ~ /^[ \t]*tui[ \t]*\.[ \t]*terminal_title[ \t]*=/)) { collecting = 1; text = "" }
+    !collecting && ((in_tui && line ~ /^[ \t]*terminal_title[ \t]*=/) || (!in_table && line ~ /^[ \t]*tui[ \t]*\.[ \t]*terminal_title[ \t]*=/)) {
+      # 只有值以 [ 開頭(陣列)才開始收集;字串等其他型別不算
+      value = line; sub(/^[^=]*=[ \t]*/, "", value)
+      if (value ~ /^\[/) { collecting = 1; text = "" }
+    }
     collecting {
       text = text line
       if (line ~ /\]/) {
@@ -118,6 +122,9 @@ if [ -z "$seen_no_daemon" ] && [ -n "$in_pane" ]; then
     # 標題仍沒有可解析的 thread ID 就寫標記檔,下次啟動回到 --no-daemon。Codex 先結束、pane 不見或找不到 herdr 都不下結論。
     launcher_pid=$$
     wait_seconds=${PURRDR_CODEX_TITLE_WAIT:-30}
+    case $wait_seconds in
+      ''|*[!0-9]*) wait_seconds=30 ;;
+    esac
     (
       elapsed=0
       while :; do

@@ -686,6 +686,22 @@ mod launcher_script {
 
     #[cfg(target_os = "macos")]
     #[tokio::test]
+    async fn on_macos_a_string_value_is_not_an_array_so_it_does_not_count() {
+        let scene = scene().await;
+        scene.write_config(".codex/config.toml", "[tui]\nterminal_title = \"thread-id\"\n");
+        let (_, plain) = scene.run(&PANE, &["resume"]);
+        scene.write_config(".codex/config.toml", "[tui]\nterminal_title = \"thread-id\"\n[features]\nhooks = [\"a\"]\n");
+        let (_, followed_by_table) = scene.run(&PANE, &["resume"]);
+        scene.write_config(".codex/config.toml", "[tui]\nterminal_title = \"thread-id\"\n[features]\nhooks = true\n");
+        let (_, followed_by_closing_bracket) = scene.run(&PANE, &["resume"]);
+
+        assert_eq!(plain, ["--no-daemon", "resume"]);
+        assert_eq!(followed_by_table, ["--no-daemon", "resume"], "字串值不能一路吃到下一個含 ] 的行");
+        assert_eq!(followed_by_closing_bracket, ["--no-daemon", "resume"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
     async fn on_macos_only_the_tui_table_counts() {
         let scene = scene().await;
         scene.write_config(
@@ -802,6 +818,25 @@ mod launcher_script {
 
         assert_eq!(lines, ["resume"]);
         assert!(scene.wait_for_marker(6).await, "標題一直沒有 thread ID:要寫標記檔");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn on_macos_a_non_numeric_wait_falls_back_to_the_default_deadline() {
+        let scene = scene().await;
+        scene.write_config(".codex/config.toml", TITLE_CONFIG);
+        scene.install_fake_herdr();
+        let environment = [
+            ("HERDR_ENV", "1"),
+            ("HERDR_PANE_ID", "p_1"),
+            ("PURRDR_CODEX_TITLE_WAIT", "abc"),
+            ("FAKE_CODEX_SLEEP", "36"),
+            ("FAKE_TITLE", "spinner project"),
+        ];
+
+        scene.run(&environment, &["resume"]);
+
+        assert!(scene.wait_for_marker(2).await, "不是數字:退回預設 30 秒後仍要逾時寫標記");
     }
 
     #[cfg(target_os = "macos")]
