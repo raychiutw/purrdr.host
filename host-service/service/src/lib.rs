@@ -331,7 +331,8 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     };
     let socket_path = config.herdr_socket.path().to_owned();
     let herdr = HerdrClient::new(config.herdr_socket);
-    let agent_state = herdr_state::HerdrState::new(herdr.clone());
+    let agent_state =
+        herdr_state::HerdrState::new(herdr.clone()).with_codex_control_socket(codex_live::control_socket(&transcript::codex_home(&config.transcripts)));
     let push = push_plugin::PushPlugin::new(config.herdr_cli.clone(), config.transcripts.home.clone()).with_observer(config.observer.is_some());
     // 主機服務直接送 blocked／done 與維護 lease(raychiutw/purrdr.host#48):需要觀察者與家目錄。
     let plugin_updater = push.updater();

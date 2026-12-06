@@ -1,3 +1,5 @@
+use serde_json::{Value, json};
+
 use super::*;
 
 // 真 Codex 0.174.0 + herdr 0.9.5 實測(2026-12-06,ADR-0028):標題只剩 ID 前 29 字元加 `...`。
@@ -86,4 +88,81 @@ fn two_different_ids_in_one_title_are_unbound() {
 fn matching_ignores_letter_case_of_the_title() {
     let title = FIRST_TITLE.to_uppercase();
     assert_eq!(resolve(Some(&title), &loaded(&[FIRST])).as_deref(), Some(FIRST));
+}
+
+// MARK: - 更正快照
+
+fn snapshot(entries: &[(&str, &str, Option<&str>, Option<&str>)]) -> Value {
+    // (pane_id, agent, terminal_title, herdr 回報的 thread);agents 與 panes 兩處都有。
+    let list: Vec<Value> = entries
+        .iter()
+        .map(|(pane, agent, title, thread)| {
+            let mut entry = json!({"pane_id": pane, "agent": agent, "terminal_title": title});
+            if let Some(thread) = thread {
+                entry["agent_session"] = json!({"source": format!("herdr:{agent}"), "agent": agent, "kind": "id", "value": thread});
+            }
+            entry
+        })
+        .collect();
+    json!({"snapshot": {"agents": list.clone(), "panes": list}})
+}
+
+fn session_of(snapshot: &Value, key: &str, pane: &str) -> Option<String> {
+    snapshot["snapshot"][key].as_array()?.iter().find(|entry| entry["pane_id"] == pane)?["agent_session"]["value"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+#[test]
+fn herdr_reporting_one_panes_thread_for_another_is_corrected_from_the_titles() {
+    // 實測的錯誤:daemon 繼承 A 的環境,herdr 把 B 的 thread 報在 A 身上,B 沒有 session。
+    let mut shown = snapshot(&[
+        ("w1:p1", "codex", Some(FIRST_TITLE), Some(SECOND)),
+        ("w1:p2", "codex", Some(SECOND_TITLE), None),
+    ]);
+    correct(&mut shown, &loaded(&[FIRST, SECOND]));
+    for key in ["agents", "panes"] {
+        assert_eq!(session_of(&shown, key, "w1:p1").as_deref(), Some(FIRST), "{key}");
+        assert_eq!(session_of(&shown, key, "w1:p2").as_deref(), Some(SECOND), "{key}");
+    }
+}
+
+#[test]
+fn an_ambiguous_title_drops_the_session_instead_of_trusting_herdr() {
+    let twin = "01a24b69-760e-7863-93f4-0a548ffffff0";
+    let mut shown = snapshot(&[("w1:p1", "codex", Some(FIRST_TITLE), Some(SECOND))]);
+    correct(&mut shown, &loaded(&[FIRST, twin]));
+    for key in ["agents", "panes"] {
+        assert_eq!(session_of(&shown, key, "w1:p1"), None, "{key}");
+    }
+}
+
+#[test]
+fn a_pane_without_evidence_keeps_what_herdr_reported() {
+    // 以 `--no-daemon` 跑的 Pane:標題沒有 ID(或對不到 daemon),herdr 的值是對的,不能拿掉。
+    let mut shown = snapshot(&[
+        ("w1:p1", "codex", Some("codex"), Some(FIRST)),
+        ("w1:p2", "codex", None, Some(SECOND)),
+        ("w1:p3", "codex", Some(AFTER_NEW_TITLE), Some(AFTER_NEW)),
+    ]);
+    correct(&mut shown, &loaded(&[FIRST]));
+    for key in ["agents", "panes"] {
+        assert_eq!(session_of(&shown, key, "w1:p1").as_deref(), Some(FIRST), "{key}");
+        assert_eq!(session_of(&shown, key, "w1:p2").as_deref(), Some(SECOND), "{key}");
+        assert_eq!(session_of(&shown, key, "w1:p3").as_deref(), Some(AFTER_NEW), "{key}");
+    }
+}
+
+#[test]
+fn other_agents_are_never_touched() {
+    let mut shown = snapshot(&[("w1:p1", "claude", Some(FIRST_TITLE), Some("claude-session"))]);
+    correct(&mut shown, &loaded(&[FIRST]));
+    assert_eq!(session_of(&shown, "agents", "w1:p1").as_deref(), Some("claude-session"));
+}
+
+#[test]
+fn the_daemon_is_only_needed_when_a_codex_title_mentions_a_thread() {
+    assert!(needs_loaded_threads(&snapshot(&[("w1:p1", "codex", Some(FIRST_TITLE), None)])));
+    assert!(!needs_loaded_threads(&snapshot(&[("w1:p1", "codex", Some("codex"), Some(FIRST))])));
+    assert!(!needs_loaded_threads(&snapshot(&[("w1:p1", "claude", Some(FIRST_TITLE), None)])));
 }

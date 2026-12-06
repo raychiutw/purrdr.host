@@ -4,6 +4,7 @@
 //! 因為 herdr 不為每種變化(工作目錄、session)發事件。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use crate::codex_pane_title;
 use crate::herdr_client::{HerdrClient, HerdrFailure, HerdrSubscription};
 use crate::shell_activity::ShellActivity;
 
@@ -29,6 +31,8 @@ pub(crate) struct HerdrState {
     reading: Arc<Mutex<Option<SharedRead>>>,
     /// 純終端機 Pane 的工作中／閒置(raychiutw/purrdr.host#203);由 Agent 觀察者定期更新，`agents.list` 讀取。
     shell_activity: ShellActivity,
+    /// Codex 共用 daemon 的 control socket(Pane 標題對應,raychiutw/purrdr.host#228);沒有就不更正。
+    codex_control_socket: Option<PathBuf>,
 }
 
 impl HerdrState {
@@ -37,7 +41,14 @@ impl HerdrState {
             herdr,
             reading: Arc::new(Mutex::new(None)),
             shell_activity: ShellActivity::default(),
+            codex_control_socket: None,
         }
+    }
+
+    /// 以 Codex 共用 daemon 的已載入 thread 更正快照裡 Codex 的 `agent_session`(ADR-0028)。
+    pub(crate) fn with_codex_control_socket(mut self, socket: PathBuf) -> Self {
+        self.codex_control_socket = Some(socket);
+        self
     }
 
     pub(crate) fn shell_activity(&self) -> &ShellActivity {
@@ -62,11 +73,29 @@ impl HerdrState {
         };
         let result = read.clone().await;
         // 讀完就不再共用：之後的請求重新讀。
-        let mut reading = self.reading.lock().unwrap();
-        if reading.as_ref().is_some_and(|current| current.ptr_eq(&read)) {
-            *reading = None;
+        {
+            let mut reading = self.reading.lock().unwrap();
+            if reading.as_ref().is_some_and(|current| current.ptr_eq(&read)) {
+                *reading = None;
+            }
         }
-        result.map(|snapshot| (*snapshot).clone())
+        let mut snapshot = (*result?).clone();
+        self.correct_codex_sessions(&mut snapshot).await;
+        Ok(snapshot)
+    }
+
+    /// herdr 在共用 daemon 下會把別的 Pane 的 thread 報在這個 Pane 身上:標題帶 thread ID 的 Codex Pane 才問 daemon,
+    /// 連不上就維持 herdr 的值。
+    async fn correct_codex_sessions(&self, snapshot: &mut Value) {
+        let Some(socket) = &self.codex_control_socket else {
+            return;
+        };
+        if !codex_pane_title::needs_loaded_threads(snapshot) {
+            return;
+        }
+        if let Some(loaded) = crate::codex_live::loaded_threads(socket).await {
+            codex_pane_title::correct(snapshot, &loaded);
+        }
     }
     /// 開始訂閱 herdr 的 Agent 狀態:逐一 pane 訂閱(pane 增減時重新訂閱、斷線退避重連),每次訂閱上後以 snapshot 對帳。
     /// 收到的一方 drop 時停止。
