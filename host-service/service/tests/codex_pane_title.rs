@@ -26,6 +26,11 @@ const UNRELATED: &str = "01a24b6b-2fa5-7aaa-8bbb-111122223333";
 
 /// 只回 `initialize` 與 `thread/loaded/list` 的 daemon;回傳收到的 method 清單。
 fn fake_daemon(socket: &Path, loaded: Vec<&'static str>) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+    fake_daemon_with(socket, loaded, false)
+}
+
+/// `hung`:握手後不回任何請求(卡住的 daemon)。清單一頁一個,用 `nextCursor` 翻頁。
+fn fake_daemon_with(socket: &Path, loaded: Vec<&'static str>, hung: bool) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
     std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
     let listener = UnixListener::bind(socket).unwrap();
     let methods = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -41,9 +46,16 @@ fn fake_daemon(socket: &Path, loaded: Vec<&'static str>) -> std::sync::Arc<std::
                     let message: Value = serde_json::from_str(&text).unwrap();
                     let Some(method) = message["method"].as_str() else { continue };
                     seen.lock().unwrap().push(method.to_owned());
+                    if hung {
+                        continue;
+                    }
                     let result = match method {
                         "initialize" => json!({"userAgent": "fixture/0.174.0 (test)", "codexHome": "/tmp"}),
-                        "thread/loaded/list" => json!({"data": loaded, "nextCursor": null}),
+                        "thread/loaded/list" => {
+                            let at: usize = message["params"]["cursor"].as_str().and_then(|cursor| cursor.parse().ok()).unwrap_or(0);
+                            let next = (at + 1 < loaded.len()).then(|| (at + 1).to_string());
+                            json!({"data": loaded.get(at).into_iter().collect::<Vec<_>>(), "nextCursor": next})
+                        }
                         _ => continue,
                     };
                     let _ = socket
@@ -70,8 +82,12 @@ struct Setup {
 }
 
 async fn start(agents: Vec<Value>, loaded: Option<Vec<&'static str>>) -> Setup {
+    start_with(agents, loaded, false).await
+}
+
+async fn start_with(agents: Vec<Value>, loaded: Option<Vec<&'static str>>, hung: bool) -> Setup {
     let codex = tempfile::tempdir_in("/tmp").unwrap();
-    let daemon_methods = loaded.map(|loaded| fake_daemon(&codex.path().join("app-server-control/app-server-control.sock"), loaded));
+    let daemon_methods = loaded.map(|loaded| fake_daemon_with(&codex.path().join("app-server-control/app-server-control.sock"), loaded, hung));
     let snapshot = json!({"id": "", "result": {"type": "session_snapshot", "snapshot": {
         "workspaces": [{"workspace_id": "w1", "label": "demo"}], "agents": agents.clone(), "panes": agents}}});
     let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson")), ("session.snapshot", snapshot)]).await;
@@ -135,4 +151,29 @@ async fn without_a_daemon_herdrs_session_is_left_alone() {
     let setup = start(vec![codex("w1:p1", FIRST_TITLE, SECOND)], None).await;
     let reply = agents_list(&setup).await;
     assert_eq!(session_of(&reply, "agents", "w1:p1").as_deref(), Some(SECOND), "{reply}");
+}
+
+#[tokio::test]
+async fn a_loaded_list_spread_over_several_pages_is_read_completely() {
+    // 清單一頁一個:p2 的 thread 在第二頁。
+    let setup = start(
+        vec![codex("w1:p1", FIRST_TITLE, SECOND), codex("w1:p2", SECOND_TITLE, FIRST)],
+        Some(vec![FIRST, SECOND]),
+    )
+    .await;
+    let reply = agents_list(&setup).await;
+    assert_eq!(session_of(&reply, "panes", "w1:p2").as_deref(), Some(SECOND), "{reply}");
+}
+
+#[tokio::test]
+async fn a_hung_daemon_delays_the_snapshot_only_briefly_and_herdrs_value_is_kept() {
+    let setup = start_with(vec![codex("w1:p1", FIRST_TITLE, SECOND)], Some(vec![FIRST]), true).await;
+    let started = std::time::Instant::now();
+    let reply = agents_list(&setup).await;
+    assert!(started.elapsed() < Duration::from_secs(4), "快照被卡住的 daemon 拖了 {:?}", started.elapsed());
+    assert_eq!(session_of(&reply, "agents", "w1:p1").as_deref(), Some(SECOND), "{reply}");
+    // 剛逾時過的 daemon 不會讓下一次快照再等一輪。
+    let again = std::time::Instant::now();
+    agents_list(&setup).await;
+    assert!(again.elapsed() < Duration::from_secs(1), "第二次還在等 daemon:{:?}", again.elapsed());
 }

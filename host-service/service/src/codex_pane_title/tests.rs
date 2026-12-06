@@ -166,3 +166,25 @@ fn the_daemon_is_only_needed_when_a_codex_title_mentions_a_thread() {
     assert!(!needs_loaded_threads(&snapshot(&[("w1:p1", "codex", Some("codex"), Some(FIRST))])));
     assert!(!needs_loaded_threads(&snapshot(&[("w1:p1", "claude", Some(FIRST_TITLE), None)])));
 }
+
+#[test]
+fn two_panes_claiming_the_same_thread_are_both_unbound() {
+    // 一個 Pane 的標題還留著舊 ID(例如 `/new` 之後沒更新,或被抄走):兩個 Pane 不能同時顯示同一段對話。
+    let mut shown = snapshot(&[
+        ("w1:p1", "codex", Some(FIRST_TITLE), Some(SECOND)),
+        ("w1:p2", "codex", Some(FIRST_TITLE), Some(FIRST)),
+        ("w1:p3", "codex", Some(SECOND_TITLE), None),
+    ]);
+    correct(&mut shown, &loaded(&[FIRST, SECOND]));
+    for key in ["agents", "panes"] {
+        assert_eq!(session_of(&shown, key, "w1:p1"), None, "{key}");
+        assert_eq!(session_of(&shown, key, "w1:p2"), None, "{key}");
+        // 沒有爭議的 Pane 不受影響。
+        assert_eq!(session_of(&shown, key, "w1:p3").as_deref(), Some(SECOND), "{key}");
+    }
+}
+
+#[test]
+fn matching_does_not_depend_on_the_caller_lowercasing_the_title() {
+    assert_eq!(id_prefixes(&FIRST_TITLE.to_uppercase()), vec![FIRST_TITLE.trim_end_matches('.').to_owned()]);
+}

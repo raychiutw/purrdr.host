@@ -7,12 +7,14 @@
 
 Codex 0.157.0 起,TUI 預設連同一使用者的**共用 daemon**。SessionStart hook 由 daemon 執行,繼承的是最先啟動它的那個 Pane 的環境,herdr 因此把其他 Pane 的 session 報成那個 Pane(認錯)。Codex 的 hook 輸入、rollout `session_meta`、daemon 的 `Thread` 都沒有 client 或 Pane 資訊。上游已有 herdrdev/herdr#4649、openai/codex#48500 在追,維護者表態 herdr 無法可靠修,等 Codex。
 
-目前啟動器固定加 `--no-daemon`(ADR 之外的現行做法,見 GLOSSARY「共用 daemon」),所以 Purrdr 開的 Codex Pane 拿不到即時層(#206)與手機核准(#211)。使用者自己打 `codex` 的 Pane 沒有這個保護,現在就可能被認錯。
+目前啟動器預設加 `--no-daemon`(raychiutw/purrdr.host#147、#165,見 GLOSSARY「共用 daemon」),所以 Purrdr 開的 Codex Pane 拿不到即時層(#206)與手機核准(#211)。使用者自己打 `codex` 的 Pane 沒有這個保護,現在就可能被認錯。
 
 ## 決策
 
 - **對應依據只有一個:Pane 終端機標題裡的 thread ID 前綴。** Codex TUI 可把 thread ID 寫進自己 Pane 的標題(`config.toml` 的 `tui.terminal_title` 含 `thread-id`);標題是該 Pane 自己的 TUI 寫的,不會像環境變數被別的 Pane 繼承。主機服務讀 herdr 回報的 Pane `terminal_title`,與 daemon 的 `thread/loaded/list` 比對。**不用** cwd、啟動時間等推測(同資料夾多 Pane、`/new`、`resume` 時分不出來)。
-- **只有明確對到才覆蓋,有歧義才拿掉,沒有證據就不動。** 標題的 thread ID 前綴恰好對到 daemon 已載入的一個 thread:`agent_session` 改成它。標題有 ID 但對到多個 thread(或標題裡有多個不同的 ID):確定是連 daemon 的 Pane 卻分不出是哪一個,拿掉 `agent_session`(未綁定,寧可不對應也不認錯)。標題沒有 thread ID,或它對不到任何已載入的 thread:沒有證據,**維持 herdr 回報的值**,因為以 `--no-daemon` 跑的 Pane 由 TUI 自己跑 hook,herdr 的值是對的,拿掉會讓預設設定下所有 Codex 對話讀不到。代價:沒有加標題設定、又連 daemon 的 Pane 仍可能被 herdr 認錯(與現狀相同),要靠標題設定才會改善。
+- **只有明確對到才覆蓋,有歧義才拿掉,沒有證據就不動。** 標題的 thread ID 前綴恰好對到 daemon 已載入的一個 thread:`agent_session` 改成它。標題有 ID 但對到多個 thread(或標題裡有多個不同的 ID):確定是連 daemon 的 Pane 卻分不出是哪一個,拿掉 `agent_session`(未綁定,寧可不對應也不認錯)。標題的 ID 對不到任何已載入的 thread(例如 daemon 重啟後該 thread 被卸載)也算「沒有證據」,維持 herdr 的值:這與 `--no-daemon` 的 Pane 無法區分,取捨是寧可偶爾沿用 herdr 的錯值,也不讓預設設定下的 Codex 對話消失。標題沒有 thread ID,或它對不到任何已載入的 thread:沒有證據,**維持 herdr 回報的值**,因為以 `--no-daemon` 跑的 Pane 由 TUI 自己跑 hook,herdr 的值是對的,拿掉會讓預設設定下所有 Codex 對話讀不到。代價:沒有加標題設定、又連 daemon 的 Pane 仍可能被 herdr 認錯(與現狀相同),要靠標題設定才會改善。
+- **兩個 Pane 對到同一個 thread 時,兩邊都未綁定。** 其中一個的標題可能是舊的(`/new` 後尚未更新)或被抄走,不能讓兩個 Pane 同時顯示同一段對話。
+- **問 daemon 有上限、失敗後退避。** 整個查詢(連線、握手、翻頁)最多 2 秒;失敗或逾時後 10 秒內不再問,維持 herdr 的值,避免卡住的 daemon 拖慢每一次快照。查詢放在共用的快照讀取裡,同時要快照的請求只問一次。
 - **不快取。** 每次都讀 Pane 當下的標題;`/new`、`resume` 之後標題跟著變,對應也跟著變,不需要特別處理。daemon 裡沒有 Pane 的 thread(`/new` 留下的舊 thread、ephemeral thread)忽略,以 Pane 標題為準;比對用 `thread/loaded/list`,不用 `thread/list`(rollout 落地前是空的)。
 - **修正放在主機服務讀 herdr 快照的那一處。** 主機服務唯一請求 `session.snapshot` 的地方(`HerdrState`)在讀到快照後,若有 Codex Pane 的標題帶 thread ID,才向 daemon 要已載入清單並更正 `agents` 與 `panes` 的 `agent_session`;連不上 daemon 就維持 herdr 的值。核准、即時層、`transcript.locate` 與 app 看到的 Pane 因此一次都對,不等上游。
 - **標題設定要使用者同意。** 在 `config.toml` 的 `tui.terminal_title` 後面加 `thread-id`,流程比照 Agent 整合(`agent_integration`):先列出會改的檔案、取得同意才改、寫還原紀錄,還原只移除我們加的那一項,使用者原有設定保留。不用 `-c` 注入:帶 `-c` 的 Codex 不連 daemon(實測)。
@@ -26,7 +28,15 @@ Codex 0.157.0 起,TUI 預設連同一使用者的**共用 daemon**。SessionStar
 - `/new`:標題在 0.5 秒內變成新 thread 的 ID;舊 thread 仍留在 daemon。
 - `codex resume <id>`:標題是被 resume 的 ID。結束 Codex 後標題回到 `null`。
 - 剛啟動、未送訊息時標題就已含 ID。
-- 前綴唯一性:thread ID 是 UUIDv7,前 29 字元約含 46 位元隨機;連續建立 40 個 thread 無重複。同一毫秒內碰撞沒有實測,依格式分析視為可忽略,若真的對到多個 thread,依「寧可不對應」處理為未綁定。
+- 前綴唯一性:thread ID 是 UUIDv7,前 29 字元約含 46 位元隨機;連續建立 40 個 thread 無重複。46 位元是上限:部分 UUIDv7 實作把 `rand_a` 當同毫秒內的遞增計數器而非隨機值,同毫秒批次建立 thread 時前綴可能相撞;相撞時對到多個 thread,依規則處理為未綁定(安全,但批次啟動時會暫時失去即時層)。同一毫秒內碰撞沒有實測。
+
+## 威脅模型:標題不是安全邊界
+
+Pane 內任何程式(包含 Agent 跑的指令、`cat` 出來的檔案)都能用終端機跳脫序列改寫該 Pane 的標題,把自己對應到別的 thread。「標題不會像環境變數被別的 Pane 繼承」只防住繼承,防不住偽造。所以:
+
+- 這個對應修的是 herdr 的**誤認**(善意情境),不是對抗**惡意**程式的授權機制。偽造者本來就是同一個使用者、能操作同一台主機;手機核准仍由使用者本人按下。
+- 偽造造成的最壞結果是 app 把別的 Pane 的即時層與核准卡顯示在這個 Pane 底下(使用者看錯 Pane),而不是讓偽造者自己通過核准。核准卡仍帶 daemon 回報的指令內容與 `cwd`,使用者核准前看得到實際要執行什麼。
+- 因此 ADR 不把這個對應當成授權依據;若日後要把它用於授權,必須另加交叉驗證(例如比對 daemon thread 的 `cwd` 與 Pane 的 `cwd`)並另開 ADR。
 
 ## 已知缺口
 

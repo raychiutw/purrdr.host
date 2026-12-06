@@ -4,6 +4,8 @@
 //! 只有「標題明確對到一個已載入的 thread」才覆蓋 herdr 的 `agent_session`:沒有證據(標題沒有 ID、對不到)時不動,
 //! 因為以 `--no-daemon` 跑的 Pane,herdr 的值是對的,拿掉會讓預設設定下的所有 Codex 對話讀不到。
 
+use std::collections::{HashMap, HashSet};
+
 use serde_json::{Value, json};
 
 use crate::agent_kind::AgentKind;
@@ -28,7 +30,7 @@ pub(crate) fn resolution(title: Option<&str>, loaded: &[String]) -> Resolution {
     let Some(title) = title else {
         return Resolution::Unknown;
     };
-    let mut prefixes = id_prefixes(&title.to_ascii_lowercase());
+    let mut prefixes = id_prefixes(title);
     prefixes.sort();
     prefixes.dedup();
     let prefix = match prefixes.as_slice() {
@@ -55,7 +57,7 @@ pub(crate) fn resolve(title: Option<&str>, loaded: &[String]) -> Option<String> 
 
 /// 標題裡有沒有像 thread ID 的開頭:快照裡沒有任何 Codex Pane 有的話,不必問 daemon。
 pub(crate) fn mentions_thread(title: Option<&str>) -> bool {
-    title.is_some_and(|title| !id_prefixes(&title.to_ascii_lowercase()).is_empty())
+    title.is_some_and(|title| !id_prefixes(title).is_empty())
 }
 
 /// 這份快照需不需要 daemon 的已載入清單:有 Codex 的 Pane 或 Agent 標題裡帶 thread ID。
@@ -68,12 +70,27 @@ pub(crate) fn needs_loaded_threads(snapshot: &Value) -> bool {
 /// - 標題有 ID 但歧義:拿掉 `agent_session`(未綁定,寧可不對應也不認錯)。
 /// - 沒有證據:不動(以 `--no-daemon` 跑的 Pane 由 TUI 自己跑 hook,herdr 的值是對的)。
 pub(crate) fn correct(snapshot: &mut Value, loaded: &[String]) {
+    // 先看每個 Pane 對到哪個 thread;同一個 thread 被不只一個 Pane 宣稱(其中一個的標題是舊的或被抄走)時,
+    // 兩邊都視為歧義:不能讓兩個 Pane 同時顯示同一段對話。
+    let mut claims: HashMap<String, HashSet<String>> = HashMap::new();
+    for entry in codex_entries(snapshot) {
+        if let Resolution::Bound(thread) = resolution(entry["terminal_title"].as_str(), loaded) {
+            claims
+                .entry(thread)
+                .or_default()
+                .insert(entry["pane_id"].as_str().unwrap_or_default().to_owned());
+        }
+    }
     for key in ["agents", "panes"] {
         let Some(entries) = snapshot["snapshot"][key].as_array_mut() else {
             continue;
         };
         for entry in entries.iter_mut().filter(|entry| is_codex(entry)) {
-            match resolution(entry["terminal_title"].as_str(), loaded) {
+            let resolved = match resolution(entry["terminal_title"].as_str(), loaded) {
+                Resolution::Bound(thread) if claims.get(&thread).is_some_and(|panes| panes.len() > 1) => Resolution::Ambiguous,
+                other => other,
+            };
+            match resolved {
                 Resolution::Bound(thread) => {
                     entry["agent_session"] = json!({"source": SOURCE, "agent": entry["agent"], "kind": "id", "value": thread});
                 }
@@ -103,8 +120,9 @@ fn codex_entries(snapshot: &Value) -> impl Iterator<Item = &Value> {
         .filter(|entry| is_codex(entry))
 }
 
-/// 標題裡所有「像 thread ID 的開頭」:`8-4-4-4-` 之後接至少 5 個十六進位字元(到 12 個為止)。
+/// 標題裡所有「像 thread ID 的開頭」(小寫):`8-4-4-4-` 之後接至少 5 個十六進位字元(到 12 個為止)。
 fn id_prefixes(title: &str) -> Vec<String> {
+    let title = &title.to_ascii_lowercase();
     const GROUPS: [usize; 4] = [8, 4, 4, 4];
     let bytes = title.as_bytes();
     let mut found = Vec::new();
