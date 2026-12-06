@@ -163,8 +163,8 @@ pub struct HostServiceConfig {
     pub approval_push: device_approval::ApprovalPush,
     /// Codex 即時層(#206);測試縮短重試間隔。
     pub codex_live: codex_live::CodexLiveOptions,
-    /// 中繼模式(#219)的對外縫與握手層;None(正式版預設，端對端加密握手尚未接上)時不啟動中繼模式，也不宣告 `relay_mode`。
-    pub relay: Option<relay::RelayRuntime>,
+    /// 中繼模式(#219)的對外縫與握手層;測試換成假 relay。主機身分金鑰存不了時不啟動中繼模式，也不宣告 `relay_mode`。
+    pub relay: relay::RelayRuntime,
 }
 
 /// 預設埠(127.0.0.1 上)。
@@ -230,7 +230,7 @@ impl HostServiceConfig {
             login_shell: login_shell::LoginShellOptions::default(),
             approval_push: device_approval::ApprovalPush::default(),
             codex_live: codex_live::CodexLiveOptions::default(),
-            relay: None,
+            relay: relay::RelayRuntime::default(),
         })
     }
 }
@@ -402,7 +402,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
             Err(_) => true,
         }));
     }
-    let relay_control = relay::RelayControl::new(&config.state_directory, config.relay.is_some());
+    let relay_control = relay::RelayControl::new(&config.state_directory, host_identity.is_some());
     let context = http::ServiceContext {
         herdr,
         agent_state,
@@ -432,7 +432,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         login_shells,
         accepted_requests: accepted_requests::AcceptedRequests::load(&config.state_directory),
         host_id,
-        host_identity,
+        host_identity: host_identity.clone(),
         hook_token: hook_events::load_or_create_token(&config.state_directory)
             .inspect_err(|error| log.record(&format!("hook token was not saved: {error}")))
             .ok(),
@@ -442,13 +442,15 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         revocations: tokio::sync::broadcast::channel(REVOCATION_CHANNEL_CAPACITY).0,
         relay: relay_control,
     };
-    let relay_task = config.relay.map(|runtime| {
+    let relay_task = host_identity.as_ref().map(|identity| {
+        let runtime = config.relay;
+        let handshake = runtime.handshake.unwrap_or_else(|| relay::handshake::handshake(*identity.noise_secret()));
         let serving = context.clone();
         let accept: relay::session::Accept = std::sync::Arc::new(move |channel, token| {
             let serving = serving.clone();
             Box::pin(connection::serve(channel, serving, token))
         });
-        context.relay.spawn(runtime.backend, runtime.handshake, accept, log.clone())
+        context.relay.spawn(runtime.backend, handshake, accept, log.clone())
     });
     let codex_requests = codex_requests::spawn(&context);
     let router = http::router(context.clone());

@@ -22,12 +22,16 @@ getrandom = "0.4.3"
 gix = { version = "0.90.0", default-features = false, features = ["index", "excludes", "sha1"] }
 gix-imara-diff = { version = "0.3.3", features = ["unified_diff"] }
 humantime = "2.4.0"
+# 中繼通道的後量子握手(ADR-0027):ML-KEM-768(FIPS 203,RustCrypto,純 Rust)。hazmat 只為了用呼叫端給的 32 bytes 亂數做 Encaps(FIPS 203 的 Encaps_internal)，亂數由我們以 getrandom 產生，測試向量才能固定。
+ml-kem = { version = "0.3.4", features = ["hazmat"] }
 # 主機身分金鑰(raychiutw/purrdr.host#204):Ed25519 簽章用 ring(已在相依樹,rustls 的密碼後端);Noise NK 靜態金鑰用 X25519(Curve25519,與 snow 相容)。
 ring = "0.17.14"
 qrcode = { version = "0.14.1", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11.1"
+# 中繼通道的 Noise NKpsk0(ADR-0027):只開 ChaChaPoly、SHA256、Curve25519 與 getrandom，不開 hfs 與其他 cipher。Apache-2.0 OR MIT。
+snow = { version = "0.10.3", default-features = false, features = ["std", "use-chacha20poly1305", "use-sha2", "use-curve25519", "use-getrandom"] }
 subtle = "2.6.1"
 tar = "0.4.46"
 tokio = { workspace = true, features = ["process", "signal"] }

@@ -257,7 +257,8 @@ async fn app_connection(
     let established = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake(ByteChannel { incoming: inbound, outgoing })).await;
     let Ok(Some((channel, token))) = established else {
         log.record("relay app handshake did not complete");
-        forward.abort();
+        // 握手層已把 `outgoing` 丟掉:等佇列裡最後的錯誤回覆送完再結束，直接 abort 會讓 app 收不到失敗原因。
+        let _ = tokio::time::timeout(Duration::from_secs(5), forward).await;
         return;
     };
     log.record("relay app connected");

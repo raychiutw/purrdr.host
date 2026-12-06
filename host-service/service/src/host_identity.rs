@@ -32,6 +32,8 @@ struct SavedKeys {
 }
 
 pub(crate) struct HostIdentity {
+    /// Noise 靜態私鑰:只給中繼通道的 Noise NKpsk0 響應端用(ADR-0027)，絕不輸出。
+    noise_secret: [u8; SECRET_BYTES],
     noise_public: [u8; SECRET_BYTES],
     signing: Ed25519KeyPair,
 }
@@ -47,7 +49,16 @@ impl HostIdentity {
     fn from_secrets(noise_secret: [u8; SECRET_BYTES], signing_seed: [u8; SECRET_BYTES]) -> io::Result<Self> {
         let noise_public = PublicKey::from(&StaticSecret::from(noise_secret)).to_bytes();
         let signing = Ed25519KeyPair::from_seed_unchecked(&signing_seed).map_err(|_| io::Error::other("invalid signing seed"))?;
-        Ok(Self { noise_public, signing })
+        Ok(Self {
+            noise_secret,
+            noise_public,
+            signing,
+        })
+    }
+
+    /// Noise 響應端的靜態私鑰(中繼模式,ADR-0027)。
+    pub(crate) fn noise_secret(&self) -> &[u8; SECRET_BYTES] {
+        &self.noise_secret
     }
 
     /// 給 welcome 的公開部分;有挑戰就簽(訊息 = 前綴 ∥ 挑戰位元組 ∥ Noise 公鑰)。
