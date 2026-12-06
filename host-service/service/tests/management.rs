@@ -134,6 +134,39 @@ async fn devices_lists_name_access_last_connection_and_revocation() {
 }
 
 #[tokio::test]
+async fn devices_shows_pending_denied_revoked_and_active_states() {
+    let (_herdr, service) = service().await;
+    let store = service.store();
+    let now = SystemTime::now();
+    let redeem = |name: &str| {
+        let code = store.create_pairing_code(false, now).unwrap().code;
+        store.redeem_pairing_code_for_approval(&code, name, now).unwrap().device.device_id
+    };
+    let waiting = redeem("等核准的手機");
+    let denied = redeem("被拒絕的手機");
+    let cancelled = redeem("被撤銷前還在等的手機");
+    store
+        .answer_approval(&denied, &purrdr_host_service::device_store::ApprovalDecision::Deny, now)
+        .unwrap();
+    store.revoke(&cancelled, now).unwrap();
+    let approved = service.pair_device("已核准的手機", false);
+
+    let output = run("devices", &service.state_path).unwrap();
+
+    let line_of = |device_id: &str| {
+        output
+            .lines()
+            .find(|line| line.contains(device_id))
+            .unwrap_or_else(|| panic!("{output}"))
+            .to_owned()
+    };
+    assert!(line_of(&waiting).contains("pending"), "{output}");
+    assert!(line_of(&denied).contains("denied"), "{output}");
+    assert!(line_of(&cancelled).contains("denied"), "{output}");
+    assert!(line_of(&approved.device.device_id).contains("active"), "{output}");
+}
+
+#[tokio::test]
 async fn revoke_disconnects_the_device_and_is_audited() {
     let (_herdr, service) = service().await;
     let phone = service.pair_device("遺失的手機", false);

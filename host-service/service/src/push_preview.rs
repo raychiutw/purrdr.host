@@ -2,7 +2,9 @@
 //!
 //! 對話內容會經過 Purrdr 後台與 Apple 推播伺服器，所以偵測要保守:**寧可不帶也不能外送機密**。
 //! 摘要含任何疑似機密(已知 token 樣式、私鑰、`password=` 這類指派、冒號後接密碼、長的不透明字串、帶帳密的網址)就整則不帶，
-//! 退回固定文字。判斷看的是整段來源文字(不只截出來的開頭):被截斷點切開的機密不會漏。
+//! 退回固定文字。判斷看的是呼叫端給的來源文字(`conversation::preview` 已先截成 200 字;送出的只有其中前 60 字，
+//! 所以被 60 字截斷點切開的機密不會漏，200 字之外的內容根本不會進摘要)。
+//! 偵測前先正規化:移除零寬與控制字元、全形 ASCII 轉半形、冒號等號的變體當成 `:`／`=`,避免 `password＝x`、`pass\u{200B}word=x` 繞過。
 
 use crate::message_text;
 use crate::transcript_json::truncated;
@@ -79,8 +81,33 @@ fn without_links(text: &str) -> String {
     output
 }
 
-/// 保守的機密偵測:任何一條成立就回 true。
+/// 偵測前的正規化:丟掉零寬與控制字元(換行與 Tab 留著)、全形 ASCII 與全形空白轉半形、冒號與等號的變體轉 `:`／`=`。
+fn normalized(text: &str) -> String {
+    text.chars()
+        .filter(|character| !is_invisible(*character))
+        .map(|character| match character {
+            '\u{3000}' => ' ',
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32(character as u32 - 0xFEE0).unwrap_or(character),
+            '\u{FE55}' | '\u{A789}' | '\u{2236}' => ':',
+            '\u{FE66}' | '\u{A78A}' => '=',
+            other => other,
+        })
+        .collect()
+}
+
+/// 零寬、方向控制、BOM、軟連字號、其他控制字元(換行、Tab 除外)。
+fn is_invisible(character: char) -> bool {
+    matches!(character, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{00AD}' | '\u{180E}')
+        || (character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+}
+
+/// 保守的機密偵測:原文與正規化後的文字各跑一次,任何一條成立就回 true。
 fn looks_secret(text: &str) -> bool {
+    let flat = normalized(text);
+    looks_secret_raw(text) || (flat != text && looks_secret_raw(&flat))
+}
+
+fn looks_secret_raw(text: &str) -> bool {
     if message_text::redact(text) != text || text.contains("-----BEGIN") {
         return true;
     }
@@ -173,6 +200,27 @@ mod tests {
         ];
         for sample in samples {
             assert_eq!(summarize(sample), None, "不該外送:{sample}");
+        }
+    }
+
+    #[test]
+    fn disguised_assignments_are_still_caught() {
+        let samples = [
+            "password＝hunter2",
+            "PASSWORD：hunter2",
+            "pass\u{200B}word=x",
+            "pass\u{200D}word = x",
+            "to\u{FEFF}ken: abc",
+            "pass\u{2060}word=x",
+            "ｐａｓｓｗｏｒｄ=hunter2",
+            "password﹦hunter2",
+            "password﹕hunter2",
+            "secret\u{0007}=x",
+            "密\u{200B}碼:hunter2",
+            "Authorization\u{FF1A} Bearer abc",
+        ];
+        for sample in samples {
+            assert_eq!(summarize(sample), None, "不該外送:{sample:?}");
         }
     }
 

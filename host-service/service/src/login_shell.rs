@@ -44,6 +44,8 @@ const INPUT_BUFFER: usize = 256;
 const OUTPUT_DRAIN: Duration = Duration::from_millis(500);
 /// 關閉時先送終止訊號(Unix 是 SIGHUP);這麼久還沒結束再強制結束。
 const KILL_ESCALATION: Duration = Duration::from_secs(3);
+/// 記下後代程序的最短間隔(有輸入或輸出才記)。
+const TRACK_INTERVAL: Duration = Duration::from_millis(250);
 /// 主機服務結束時，送完終止訊號到強制結束之間的等待(同步等，所以要短)。
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(300);
 
@@ -301,6 +303,10 @@ struct Session {
     tty: Option<String>,
     /// 程序已被回收(之後不能再對 pid 送訊號)。
     exited: AtomicBool,
+    /// 輸入或輸出的次數;記錄程序樹的執行緒看它有沒有變動,閒置的 Shell 不用再查程序表。
+    activity: AtomicU64,
+    /// Shell 還活著時定期記下的後代程序。Shell 自己結束後它們的 tty 變成 `??`、親子關係也被 init 接手,事後再也找不到(#208)。
+    known_tree: Mutex<ProcessTree>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -464,6 +470,7 @@ impl LoginShells {
             return Err(NotFound);
         }
         let session = self.owned(device_id, shell_id)?;
+        session.activity.fetch_add(1, Ordering::Relaxed);
         let _ = session.input.try_send(bytes);
         Ok(())
     }
@@ -608,10 +615,53 @@ impl LoginShells {
         });
     }
 
+    /// Shell 還活著時,有輸入或輸出就(最多每 [`TRACK_INTERVAL`] 一次)重新記下它的後代程序,結束時才找得到握著 PTY 的背景工作。
+    /// 閒置的 Shell 不查程序表;Shell 剛啟動的工作若在一個間隔內就跟著 Shell 一起結束,可能來不及記到(已知限制,ADR-0010)。
+    fn track_descendants(session: &Arc<Session>) {
+        if !cfg!(unix) {
+            return;
+        }
+        let session = session.clone();
+        std::thread::spawn(move || {
+            let mut seen = u64::MAX;
+            while !session.exited.load(Ordering::SeqCst) {
+                let activity = session.activity.load(Ordering::Relaxed);
+                if activity != seen {
+                    seen = activity;
+                    let tree = ProcessTree::snapshot(session.pid, session.tty.as_deref());
+                    lock(&session.known_tree).replace_unless_empty(tree);
+                }
+                std::thread::sleep(TRACK_INTERVAL);
+            }
+            // Shell 結束後才收尾:一次還在進行中的快照(系統忙時 `ps` 可能比 Shell 的結束還慢)要先存進來,不能漏掉。
+            Self::terminate_leftovers(&session);
+        });
+    }
+
+    /// Shell 已結束(自行 `exit` 或被關閉):握著 PTY 的背景工作與 `nohup` 工作要一起清掉(#208),否則它們不死,
+    /// 讀取執行緒拿不到 EOF,會一直握著 session(master fd 與終端機模型)。對事先記下的後代程序送終止訊號,過了 [`KILL_ESCALATION`] 還在的再 SIGKILL。
+    /// Shell 的 pid 已被回收(可能已是別人的),所以程序樹不含它,也不對它的行程群組送訊號。
+    fn terminate_leftovers(session: &Arc<Session>) {
+        let mut tree = ProcessTree::empty();
+        tree.absorb(std::mem::replace(&mut *lock(&session.known_tree), ProcessTree::empty()));
+        // 記錄可能是一陣子前的:只對現在還在跑、啟動時間相同的後代送訊號,已結束或 pid 被重用的不碰。
+        let tree = tree.without_shell().still_running();
+        tree.hang_up();
+        std::thread::spawn(move || {
+            std::thread::sleep(KILL_ESCALATION);
+            tree.kill(false);
+        });
+    }
+
     /// 記下程序樹,對 Shell 與後代送終止訊號。
     fn hang_up(session: &Session) -> ProcessTree {
-        let tree = ProcessTree::snapshot(session.pid, session.tty.as_deref());
-        let _ = lock(&session.killer).kill();
+        // Shell 已被回收(`exited`)而 `finish` 還沒跑完的空檔(最多 OUTPUT_DRAIN)裡被關閉:它的 pid 可能已是別的程序,
+        // 不能再對它或它的行程群組送訊號(同 `force_kill`),只處理後代。
+        let shell_unreaped = !session.exited.load(Ordering::SeqCst);
+        let tree = ProcessTree::snapshot(session.pid.filter(|_| shell_unreaped), session.tty.as_deref());
+        if shell_unreaped {
+            let _ = lock(&session.killer).kill();
+        }
         tree.hang_up();
         tree
     }
@@ -701,7 +751,10 @@ impl LoginShells {
             pid: child.process_id(),
             tty,
             exited: AtomicBool::new(false),
+            activity: AtomicU64::new(0),
+            known_tree: Mutex::new(ProcessTree::empty()),
         });
+        Self::track_descendants(&session);
 
         std::thread::spawn(move || {
             for bytes in input_queue {
@@ -720,6 +773,7 @@ impl LoginShells {
                 match reader.read(&mut buffer) {
                     Ok(0) | Err(_) => break,
                     Ok(count) => {
+                        reading.activity.fetch_add(1, Ordering::Relaxed);
                         let bytes = &buffer[..count];
                         // 模型更新與廣播在同一個臨界區:attach 的「重播加訂閱」才不會漏掉或重複。
                         let mut state = lock(&reading.state);

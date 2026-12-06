@@ -1,12 +1,11 @@
 //! 主機服務的 HTTP 入口:WSS 升級、連線配對與裝置自行撤銷。
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use axum::body::Body;
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, State};
+use axum::extract::State;
 use axum::http::header::{AUTHORIZATION, RETRY_AFTER};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -20,7 +19,7 @@ use crate::device_store::{Approval, Device, DeviceStore, PairingFailure, RevokeF
 use crate::herdr_cli::HerdrCli;
 use crate::herdr_client::HerdrClient;
 use crate::protocol::{ErrorCode, PairRequest, PairResponse};
-use crate::rate_limit::{Admission, EventThrottle, SlidingWindowLimiter};
+use crate::rate_limit::{Admission, AttemptLimiter, AttemptLimiterConfig, EventThrottle};
 use crate::transcript::TranscriptEnvironment;
 
 /// app 連線的 WebSocket 路徑。
@@ -41,23 +40,13 @@ const MAX_DEVICE_NAME_LENGTH: usize = 64;
 const REJECTION_AUDIT_WINDOW: Duration = Duration::from_secs(60);
 const REJECTION_AUDIT_LIMIT: u32 = 20;
 
-/// `GET /v1/pair/status` 的限流:待核准的 app 約每幾秒輪詢一次;經 SSH 橋接時來源都是本機，所以另有全域上限。
-const PAIR_STATUS_WINDOW: Duration = Duration::from_secs(60);
-const PAIR_STATUS_PER_SOURCE: usize = 120;
-const PAIR_STATUS_GLOBAL: usize = 600;
-const PAIR_STATUS_MAX_SOURCES: usize = 1024;
-
 pub(crate) fn new_rejection_throttle() -> Arc<EventThrottle> {
     Arc::new(EventThrottle::new(REJECTION_AUDIT_WINDOW, REJECTION_AUDIT_LIMIT))
 }
 
-pub(crate) fn new_pair_status_limiter() -> Arc<SlidingWindowLimiter> {
-    Arc::new(SlidingWindowLimiter::new(
-        PAIR_STATUS_WINDOW,
-        PAIR_STATUS_PER_SOURCE,
-        PAIR_STATUS_GLOBAL,
-        PAIR_STATUS_MAX_SOURCES,
-    ))
+/// `GET /v1/pair/status` 的限流:比照 paseo,全域一個、只懲罰查不到的權杖(`purrdr#ADR-0026`)。
+pub(crate) fn new_pair_status_limiter() -> Arc<AttemptLimiter> {
+    Arc::new(AttemptLimiter::new(AttemptLimiterConfig::default()))
 }
 
 /// 每條連線共用的依賴。
@@ -78,7 +67,7 @@ pub(crate) struct ServiceContext {
     /// 被拒絕的連線／請求寫稽核的上限(全主機共用)。
     pub rejection_throttle: Arc<EventThrottle>,
     /// `GET /v1/pair/status`(未驗證入口)的速率限制。
-    pub pair_status_limiter: Arc<SlidingWindowLimiter>,
+    pub pair_status_limiter: Arc<AttemptLimiter>,
     /// 主機服務自己的 log(`logs/host-service.log`)。
     pub log: crate::service_log::ServiceLog,
     pub heartbeat: Heartbeat,
@@ -279,20 +268,30 @@ async fn pair(State(context): State<ServiceContext>, body: Bytes) -> Response {
 }
 
 /// 裝置查詢自己權杖的核准狀態:待核准、被拒絕、作廢的權杖都只能做這件事(#205)。撤銷的、不認得的回 401。
-async fn pair_status(State(context): State<ServiceContext>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
-    // 未驗證入口:先限流(依來源位址與全域)，再碰權杖與裝置檔。
-    if !context.pair_status_limiter.allow(peer.ip().to_canonical(), Instant::now()) {
-        let mut response = error_response(StatusCode::TOO_MANY_REQUESTS, ErrorCode::InternalError, "too many requests, retry later");
-        response.headers_mut().insert(RETRY_AFTER, HeaderValue::from_static("30"));
-        return response;
-    }
+async fn pair_status(State(context): State<ServiceContext>, headers: HeaderMap) -> Response {
     let Some(device_token) = bearer_token(&headers) else {
         context.audit_rejection(ErrorCode::DeviceTokenInvalid, None);
         return token_error_response(ErrorCode::DeviceTokenInvalid);
     };
     let now = SystemTime::now();
     let devices = context.devices.clone();
-    match blocking(move || devices.approval_status(&device_token, now)).await {
+    // 未驗證入口:查權杖交給全域限流器(比照 paseo,不分來源)。查不到的權杖算失敗(退避);查得到的(含已撤銷、待核准)與讀檔失敗不算失敗。
+    let mut lookup = None;
+    let admitted = context
+        .pair_status_limiter
+        .run(async {
+            let found = blocking(move || devices.approval_status(&device_token, now)).await;
+            let accepted = !matches!(found, Err(TokenRejection::Invalid));
+            lookup = Some(found);
+            accepted
+        })
+        .await;
+    let Some(lookup) = lookup.filter(|_| admitted.is_ok()) else {
+        let mut response = error_response(StatusCode::TOO_MANY_REQUESTS, ErrorCode::InternalError, "too many requests, retry later");
+        response.headers_mut().insert(RETRY_AFTER, HeaderValue::from_static("5"));
+        return response;
+    };
+    match lookup {
         Ok(device) => {
             // 權杖驗過了才把過期的標成作廢(通知核准裝置、記稽核);沒有過期的不寫檔。
             context.approvals.sweep(now).await;

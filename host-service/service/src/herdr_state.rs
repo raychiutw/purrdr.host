@@ -3,7 +3,7 @@
 //! 推播、Send When Done 佇列、取檔規則與連線請求共讀這裡。同時要 snapshot 的請求共用一次讀取;讀完不快取，
 //! 因為 herdr 不為每種變化(工作目錄、session)發事件。
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -98,6 +98,7 @@ impl HerdrState {
                         previous,
                         current,
                         panes: sizes.clone(),
+                        targets: pane_targets(&snapshot),
                     }
                 });
                 if events
@@ -134,7 +135,7 @@ impl HerdrState {
                                 } else if pane_sizes(&snapshot) != sizes {
                                     // pane 沒增減、只改了格數(調整版面):常駐觀察者要以新格數重開(raychiutw/purrdr.host#202)。
                                     sizes = pane_sizes(&snapshot);
-                                    if events.send(StateEvent::PanesResized { panes: sizes.clone() }).is_err() {
+                                    if events.send(StateEvent::PanesResized { panes: sizes.clone(), targets: pane_targets(&snapshot) }).is_err() {
                                         return;
                                     }
                                 }
@@ -198,7 +199,7 @@ pub(crate) enum StateEvent {
         agent: Option<String>,
     },
     /// pane 沒增減，格數變了(定時比對 snapshot 時發現)。
-    PanesResized { panes: PaneSizes },
+    PanesResized { panes: PaneSizes, targets: HashSet<String> },
     /// herdr 結束訂閱或訂閱不上，退避後重連。
     Lost,
 }
@@ -213,6 +214,8 @@ pub(crate) struct Reconciliation {
     pub current: HashMap<String, String>,
     /// snapshot 裡所有 pane 與格數(常駐觀察者依此補起或收掉，raychiutw/purrdr.host#202)。
     pub panes: PaneSizes,
+    /// snapshot 裡所有 pane 的 pane id 與 terminal id:app 開終端機串流可以用兩種 id,model 依這個決定還在不在。
+    pub targets: HashSet<String>,
 }
 
 /// 定時檢查用的 interval:落後時不連發，每次檢查之間一定會讓出執行緒給其他 task。
@@ -296,6 +299,18 @@ pub(crate) fn pane_sizes(snapshot: &Value) -> PaneSizes {
         .collect()
 }
 
+/// snapshot 裡所有 pane 的 pane id 與 terminal id(常駐 model 與串流 model 的 key 都是其中之一)。
+pub(crate) fn pane_targets(snapshot: &Value) -> HashSet<String> {
+    snapshot["snapshot"]["panes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|pane| [pane["pane_id"].as_str(), pane["terminal_id"].as_str()])
+        .flatten()
+        .map(str::to_owned)
+        .collect()
+}
+
 fn as_size(value: &Value) -> Option<usize> {
     value.as_u64().and_then(|value| usize::try_from(value).ok()).filter(|&value| value > 0)
 }
@@ -331,5 +346,19 @@ mod tests {
             pane_sizes(&snapshot),
             PaneSizes::from([("w1:p1".to_owned(), (120, 40)), ("w1:p2".to_owned(), (80, 32)), ("w1:p3".to_owned(), (80, 24))])
         );
+    }
+
+    #[test]
+    fn pane_targets_has_every_pane_id_and_terminal_id_in_the_snapshot() {
+        let snapshot = json!({"snapshot": {"panes": [
+            {"pane_id": "w1:p1", "terminal_id": "term_a"},
+            {"pane_id": "w1:p2"},
+            {"terminal_id": "term_orphan"},
+        ]}});
+        assert_eq!(
+            pane_targets(&snapshot),
+            HashSet::from(["w1:p1".to_owned(), "term_a".to_owned(), "w1:p2".to_owned(), "term_orphan".to_owned()])
+        );
+        assert!(pane_targets(&json!({})).is_empty());
     }
 }

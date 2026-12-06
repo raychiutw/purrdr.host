@@ -104,6 +104,14 @@ impl ApprovalHub {
         self.changes.subscribe()
     }
 
+    /// 待核准的請求被管理端撤銷(視同拒絕):通知其他核准裝置這筆已關閉。
+    pub fn cancelled(&self, approval_id: &str) {
+        let _ = self.changes.send(Change::Closed {
+            approval_id: approval_id.to_owned(),
+            outcome: DeviceApprovalStatus::Denied,
+        });
+    }
+
     fn register_online(&self, device_id: &str) -> OnlineGuard {
         *self
             .online

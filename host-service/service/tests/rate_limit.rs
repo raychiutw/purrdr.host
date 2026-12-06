@@ -1,91 +1,189 @@
 //! 未驗證入口的速率限制(`/v1/pair/status`)與被拒稽核的合併(raychiutw/purrdr.host#205 review)。
-//! 兩層:`SlidingWindowLimiter`／`EventThrottle` 的公開介面(時間注入)，與 HTTP 入口。
+//! `AttemptLimiter`(比照 paseo 的 password-attempt-limiter)／`EventThrottle` 的公開介面(時間注入)，與 HTTP 入口。
 
 mod support;
 
-use std::net::IpAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use purrdr_host_service::rate_limit::{Admission, EventThrottle, SlidingWindowLimiter};
+use purrdr_host_service::rate_limit::{Admission, AttemptLimiter, AttemptLimiterConfig, EventThrottle, Throttled};
 use serde_json::Value;
 use support::{FakeHerdr, http_request, recorded, start_service};
+use tokio::sync::Semaphore;
 
 const WINDOW: Duration = Duration::from_secs(60);
 
-fn address(last: u8) -> IpAddr {
-    IpAddr::from([10, 0, 0, last])
+/// 假時鐘與假 sleep(照 paseo 的測試):sleep 只記下時間並把時鐘撥快，測試不必真的等。
+#[derive(Clone)]
+struct FakeClock {
+    base: Instant,
+    elapsed: Arc<Mutex<Duration>>,
+    delays: Arc<Mutex<Vec<Duration>>>,
 }
 
-#[test]
-fn a_source_is_refused_after_its_own_limit_and_allowed_again_when_the_window_slides() {
-    let limiter = SlidingWindowLimiter::new(WINDOW, 3, 100, 16);
-    let start = Instant::now();
-
-    assert!(limiter.allow(address(1), start));
-    assert!(limiter.allow(address(1), start + Duration::from_secs(1)));
-    assert!(limiter.allow(address(1), start + Duration::from_secs(2)));
-    assert!(!limiter.allow(address(1), start + Duration::from_secs(3)));
-    assert!(limiter.allow(address(2), start + Duration::from_secs(3)), "別的來源不受影響");
-
-    // 第一個請求滑出視窗後，空出一個名額。
-    assert!(limiter.allow(address(1), start + WINDOW));
-    assert!(
-        !limiter.allow(address(1), start + WINDOW + Duration::from_millis(500)),
-        "又滿了(+1 秒與 +2 秒那兩筆還在視窗內)"
-    );
-}
-
-#[test]
-fn the_global_limit_holds_even_when_every_request_comes_from_a_new_source() {
-    let limiter = SlidingWindowLimiter::new(WINDOW, 10, 5, 16);
-    let start = Instant::now();
-
-    let allowed = (0..20u8).filter(|index| limiter.allow(address(*index), start)).count();
-
-    assert_eq!(allowed, 5);
-    assert!(limiter.allow(address(1), start + WINDOW), "視窗過了就恢復");
-}
-
-#[test]
-fn refused_requests_do_not_use_up_the_other_tier() {
-    let limiter = SlidingWindowLimiter::new(WINDOW, 1, 3, 16);
-    let start = Instant::now();
-
-    assert!(limiter.allow(address(1), start));
-    for _ in 0..10 {
-        assert!(!limiter.allow(address(1), start), "來源額度用完");
-    }
-    // 被來源層擋掉的不佔全域額度:另兩個來源還進得去。
-    assert!(limiter.allow(address(2), start));
-    assert!(limiter.allow(address(3), start));
-}
-
-#[test]
-fn tracked_sources_stay_bounded_under_many_distinct_sources() {
-    let limiter = SlidingWindowLimiter::new(WINDOW, 5, 1_000_000, 8);
-    let start = Instant::now();
-
-    for index in 0..=255u8 {
-        for second in 0..2u8 {
-            limiter.allow(IpAddr::from([172, 16, second, index]), start);
+impl FakeClock {
+    fn new() -> Self {
+        FakeClock {
+            base: Instant::now(),
+            elapsed: Arc::default(),
+            delays: Arc::default(),
         }
     }
 
-    // 上限 8 個來源，外加共用的「其他」桶。
-    assert!(limiter.tracked_sources() <= 8 + 1, "記著 {} 個來源", limiter.tracked_sources());
-}
-
-#[test]
-fn idle_sources_are_forgotten_once_their_window_passes() {
-    let limiter = SlidingWindowLimiter::new(WINDOW, 5, 1_000, 1_000);
-    let start = Instant::now();
-    for index in 0..50u8 {
-        limiter.allow(address(index), start);
+    fn advance(&self, duration: Duration) {
+        *self.elapsed.lock().unwrap() += duration;
     }
 
-    limiter.allow(address(200), start + WINDOW * 2);
+    fn delays_ms(&self) -> Vec<u64> {
+        self.delays.lock().unwrap().iter().map(|delay| delay.as_millis() as u64).collect()
+    }
 
-    assert_eq!(limiter.tracked_sources(), 1);
+    fn clear_delays(&self) {
+        self.delays.lock().unwrap().clear();
+    }
+
+    fn limiter(&self, config: AttemptLimiterConfig) -> AttemptLimiter {
+        let (clock, sleeper) = (self.clone(), self.clone());
+        AttemptLimiter::with_clock(
+            config,
+            move || clock.base + *clock.elapsed.lock().unwrap(),
+            move |delay| {
+                sleeper.delays.lock().unwrap().push(delay);
+                sleeper.advance(delay);
+                Box::pin(std::future::ready(()))
+            },
+        )
+    }
+}
+
+async fn fail(limiter: &AttemptLimiter) {
+    assert_eq!(limiter.run(async { false }).await, Ok(false));
+}
+
+#[tokio::test]
+async fn the_first_three_failures_are_free_then_backoff_doubles_up_to_five_seconds() {
+    let clock = FakeClock::new();
+    let limiter = clock.limiter(AttemptLimiterConfig::default());
+
+    for _ in 0..4 {
+        fail(&limiter).await;
+    }
+    assert!(clock.delays_ms().is_empty(), "前 4 次嘗試前都不用等");
+
+    for _ in 0..6 {
+        fail(&limiter).await;
+    }
+    assert_eq!(clock.delays_ms(), [500, 1000, 2000, 4000, 5000, 5000]);
+}
+
+#[tokio::test]
+async fn a_valid_attempt_waits_its_slot_then_resets_the_failure_streak() {
+    let clock = FakeClock::new();
+    let limiter = clock.limiter(AttemptLimiterConfig::default());
+    for _ in 0..5 {
+        fail(&limiter).await;
+    }
+    assert_eq!(clock.delays_ms(), [500]);
+
+    assert_eq!(limiter.run(async { true }).await, Ok(true));
+    assert_eq!(clock.delays_ms(), [500, 1000], "合法的嘗試照樣要等到自己的時段(比照 paseo)");
+
+    clock.clear_delays();
+    for _ in 0..4 {
+        fail(&limiter).await;
+    }
+    assert!(clock.delays_ms().is_empty(), "成功後計數歸零，又有 3 次免費");
+}
+
+#[tokio::test]
+async fn the_streak_resets_after_sixty_seconds_without_failures() {
+    let clock = FakeClock::new();
+    let limiter = clock.limiter(AttemptLimiterConfig::default());
+    for _ in 0..5 {
+        fail(&limiter).await;
+    }
+    clock.clear_delays();
+
+    clock.advance(Duration::from_secs(60));
+    fail(&limiter).await;
+
+    assert!(clock.delays_ms().is_empty());
+}
+
+#[tokio::test]
+async fn at_most_two_run_at_once_and_only_beyond_sixteen_queued_are_throttled() {
+    let clock = FakeClock::new();
+    let limiter = Arc::new(clock.limiter(AttemptLimiterConfig::default()));
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new(Semaphore::new(0));
+
+    let attempts: Vec<_> = (0..20)
+        .map(|_| {
+            let (limiter, active, peak, gate) = (limiter.clone(), active.clone(), peak.clone(), gate.clone());
+            tokio::spawn(async move {
+                limiter
+                    .run(async move {
+                        let now_active = active.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(now_active, Ordering::SeqCst);
+                        gate.acquire().await.unwrap().forget();
+                        active.fetch_sub(1, Ordering::SeqCst);
+                        true
+                    })
+                    .await
+            })
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    gate.add_permits(20);
+
+    let mut throttled = 0;
+    let mut succeeded = 0;
+    for attempt in attempts {
+        match attempt.await.unwrap() {
+            Err(Throttled) => throttled += 1,
+            Ok(true) => succeeded += 1,
+            Ok(false) => panic!("不該有失敗"),
+        }
+    }
+    assert_eq!(peak.load(Ordering::SeqCst), 2);
+    assert_eq!((throttled, succeeded), (2, 18));
+}
+
+#[tokio::test]
+async fn attempts_that_give_up_while_queued_free_their_place_in_the_queue() {
+    // 排隊中的請求被取消(客戶端斷線、逾時,handler 的 future 被丟掉)不能讓排隊計數永遠偏高,否則累積滿 16 個之後所有人都被擋。
+    let clock = FakeClock::new();
+    let limiter = Arc::new(clock.limiter(AttemptLimiterConfig::default()));
+    let gate = Arc::new(Semaphore::new(0));
+    let spawn_attempt = |limiter: Arc<AttemptLimiter>, gate: Arc<Semaphore>| {
+        tokio::spawn(async move {
+            limiter
+                .run(async move {
+                    gate.acquire().await.unwrap().forget();
+                    true
+                })
+                .await
+        })
+    };
+
+    let holders: Vec<_> = (0..2).map(|_| spawn_attempt(limiter.clone(), gate.clone())).collect();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let waiters: Vec<_> = (0..16).map(|_| spawn_attempt(limiter.clone(), gate.clone())).collect();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    for waiter in &waiters {
+        waiter.abort();
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let late = spawn_attempt(limiter.clone(), gate.clone());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    gate.add_permits(3);
+    assert_eq!(late.await.unwrap(), Ok(true), "取消的排隊者已讓出位置,新的請求排得進去");
+    for holder in holders {
+        assert_eq!(holder.await.unwrap(), Ok(true));
+    }
 }
 
 #[test]
@@ -113,27 +211,32 @@ async fn service() -> (FakeHerdr, support::TestHostService) {
 }
 
 #[tokio::test]
-async fn pair_status_answers_429_once_a_source_floods_it() {
+async fn valid_polls_are_never_refused_however_often_a_device_asks() {
     let (_herdr, service) = service().await;
-    let token = format!("purrdr_dt_{}", "0".repeat(64));
 
-    let mut statuses = Vec::new();
     for _ in 0..300 {
-        statuses.push(http_request(&service, "GET", "/v1/pair/status", Some(&token), None).await.0);
+        let (status, _) = http_request(&service, "GET", "/v1/pair/status", Some(&service.device_token), None).await;
+        assert_eq!(status, 200, "查得到的權杖不算失敗，不該被限流");
     }
-
-    let first_refused = statuses.iter().position(|status| *status == 429).expect("有被限流");
-    assert!(first_refused >= 30, "正常輪詢的量不能被擋(第 {first_refused} 個就 429)");
-    assert!(statuses[..first_refused].iter().all(|status| *status == 401));
-    assert!(statuses[first_refused..].iter().all(|status| *status == 429), "超過之後持續被擋");
 }
 
 #[tokio::test]
-async fn a_refused_flood_does_not_flood_the_audit_log() {
+async fn the_first_unknown_tokens_are_answered_at_once_with_401() {
     let (_herdr, service) = service().await;
     let token = format!("purrdr_dt_{}", "0".repeat(64));
 
-    for _ in 0..100 {
+    for _ in 0..3 {
+        let (status, _) = http_request(&service, "GET", "/v1/pair/status", Some(&token), None).await;
+        assert_eq!(status, 401, "前 3 次失敗免費，不延遲、不 429");
+    }
+}
+
+#[tokio::test]
+async fn rejected_unknown_tokens_are_audited() {
+    let (_herdr, service) = service().await;
+    let token = format!("purrdr_dt_{}", "0".repeat(64));
+
+    for _ in 0..3 {
         http_request(&service, "GET", "/v1/pair/status", Some(&token), None).await;
     }
 

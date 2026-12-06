@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::agent_kind::AgentKind;
-use crate::claude_branch::BranchTracker;
+use crate::claude_branch::{self, Anchor, BranchTracker};
 use crate::claude_transcript::{self, Role, TranscriptMessage, TranscriptPart};
 use crate::follow::{self, Check};
 use crate::message_text;
@@ -61,6 +61,8 @@ fn encode_cursor(path: &Path, offset: u64, head: &[u8], anchor: &[u8]) -> String
 }
 
 fn decode_cursor(text: &str) -> Option<(u64, String)> {
+    // `~` 之後是往前翻帶的分支接點(見 `claude_branch::Anchor`),不屬於位置與指紋。
+    let text = text.split_once('~').map_or(text, |(position, _)| position);
     let (offset, fingerprint) = text.split_once('.')?;
     let is_fingerprint = fingerprint.len() == FINGERPRINT_BYTES * 2 && fingerprint.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
     is_fingerprint.then_some((offset.parse().ok()?, fingerprint.to_owned()))
@@ -337,7 +339,12 @@ fn parse_records(agent: AgentKind, records: &[Record]) -> Vec<(usize, Transcript
 
 /// 與 `parse_records` 相同,但工具結果不截斷(送給 app 的摘錄由 `message_text` 遮蔽後再截,並帶來源位置;#200)。
 fn parse_records_full(agent: AgentKind, records: &[Record]) -> Vec<(usize, TranscriptMessage)> {
-    claude_transcript::with_full_tool_results(|| parse_records(agent, records))
+    parse_records_full_from(agent, records, None)
+}
+
+/// 同 `parse_records_full`,往前翻的視窗帶接點:目前的鏈接到這個視窗之前的哪裡(只有 Claude 有分支;#201)。
+fn parse_records_full_from(agent: AgentKind, records: &[Record], anchor: Option<&Anchor>) -> Vec<(usize, TranscriptMessage)> {
+    claude_transcript::with_full_tool_results(|| agent.parse_lines_from(records.iter().map(|record| record.text.as_str()), anchor))
 }
 
 /// 每一行在對話紀錄檔裡的位置,用來替截斷的工具結果發來源位置(#200)。
@@ -415,6 +422,8 @@ struct Window {
     messages: Vec<String>,
     /// 往前翻的位置(保留的第一行的起點)。
     boundary: u64,
+    /// 目前的鏈在 `boundary` 之前接上哪裡(只有 Claude 有分支):往前翻的游標帶著,下一頁才分得出舊分支(#201)。
+    older_anchor: Option<Anchor>,
 }
 
 /// `transcript::window`,但 `end` 之前最後的行都超過 `max_bytes`(讀不進範圍)時略過它們:超大行不成為訊息，往前翻才一定有進展。
@@ -449,13 +458,13 @@ fn window_skipping_oversized_lines(path: &Path, end: u64, lines: usize, max_byte
 }
 
 /// 以 `end` 為終點往前取最近 `limit` 則訊息。
-fn read_window(path: &Path, agent: AgentKind, end: u64, limit: usize, max_bytes: u64) -> Result<Window, TranscriptFailure> {
+fn read_window(path: &Path, agent: AgentKind, end: u64, limit: usize, max_bytes: u64, anchor: Option<&Anchor>) -> Result<Window, TranscriptFailure> {
     let limit = limit.clamp(1, MAX_PAGE_MESSAGES);
     let mut lines = limit.max(16);
     let mut previous_start = None;
     let (chunk, parsed) = loop {
         let chunk = window_skipping_oversized_lines(path, end, lines, max_bytes)?;
-        let parsed = parse_records_full(agent, &chunk.records);
+        let parsed = parse_records_full_from(agent, &chunk.records, anchor);
         if parsed.len() >= limit || chunk.start == 0 || previous_start == Some(chunk.start) || lines > usize::MAX / 4 {
             break (chunk, parsed);
         }
@@ -465,10 +474,17 @@ fn read_window(path: &Path, agent: AgentKind, end: u64, limit: usize, max_bytes:
     let first_kept_line = if parsed.len() > limit { parsed[parsed.len() - limit].0 } else { 0 };
     let boundary = chunk.start + chunk.records[..first_kept_line].iter().map(|record| record.length + 1).sum::<u64>();
     let kept: Vec<(usize, TranscriptMessage)> = parsed.into_iter().filter(|(line, _)| *line >= first_kept_line).collect();
+    let older_anchor = matches!(agent, AgentKind::Claude)
+        .then(|| {
+            let lines: Vec<&str> = chunk.records.iter().map(|record| record.text.as_str()).collect();
+            claude_branch::older_anchor(&lines, anchor, first_kept_line)
+        })
+        .flatten();
     Ok(Window {
         messages: message_texts(&kept, &LineSources::contiguous(path, chunk.start, &chunk.records)),
         boundary,
         chunk,
+        older_anchor,
     })
 }
 
@@ -551,29 +567,38 @@ fn branch_tracker(agent: AgentKind, records: &[&[Record]]) -> Option<BranchTrack
 }
 
 /// 位置 `offset` 的游標文字。
-fn cursor_at(path: &Path, offset: u64) -> Result<String, TranscriptFailure> {
+fn cursor_at(path: &Path, offset: u64, branch: Option<&Anchor>) -> Result<String, TranscriptFailure> {
     let (head, anchor) = identity_at(path, offset)?;
-    Ok(encode_cursor(path, offset, &head, &anchor))
+    let mut cursor = encode_cursor(path, offset, &head, &anchor);
+    if let Some(branch) = branch {
+        cursor.push_str(&claude_branch::anchor_text(branch));
+    }
+    Ok(cursor)
+}
+
+/// 游標帶的分支接點(沒有或格式不對 `None`)。
+fn cursor_branch(text: &str) -> Option<Anchor> {
+    text.find('~').and_then(|at| claude_branch::parse_anchor_text(&text[at..]))
 }
 
 /// 往前翻的游標:到頂(0)或沒有進展(不比 `before` 小)時沒有。
-fn older_cursor_of(path: &Path, boundary: u64, before: u64) -> Result<Option<String>, TranscriptFailure> {
+fn older_cursor_of(path: &Path, boundary: u64, before: u64, branch: Option<&Anchor>) -> Result<Option<String>, TranscriptFailure> {
     if boundary == 0 || boundary >= before {
         return Ok(None);
     }
-    cursor_at(path, boundary).map(Some)
+    cursor_at(path, boundary, branch).map(Some)
 }
 
 /// 快照:最近 `limit` 則訊息、metadata、進度、游標,並備好接著追蹤的狀態。
 pub(crate) fn snapshot(path: &Path, agent: AgentKind, limit: usize, max_bytes: Option<u64>) -> Result<(ConversationPage, StreamState), TranscriptFailure> {
     let size = transcript::probe(path)?;
-    let window = read_window(path, agent, size, limit, snapshot_max_bytes(max_bytes))?;
+    let window = read_window(path, agent, size, limit, snapshot_max_bytes(max_bytes), None)?;
     let mut facts = ConversationFacts::default();
     let earlier = lookback(path, agent, window.chunk.start, &mut facts);
     fold_facts(&mut facts, agent, &window.chunk.records);
     let branch = branch_tracker(agent, &[&earlier, &window.chunk.records]);
     let (head, anchor) = identity_at(path, window.chunk.end)?;
-    let older_cursor = older_cursor_of(path, window.boundary, u64::MAX)?;
+    let older_cursor = older_cursor_of(path, window.boundary, u64::MAX, window.older_anchor.as_ref())?;
     let mut stream = StreamState::new(path, window.chunk.end, head, anchor, facts, branch);
     let page = ConversationPage {
         reset: true,
@@ -640,12 +665,13 @@ pub(crate) fn older(path: &Path, agent: AgentKind, cursor: &str, limit: usize, m
     let Some((offset, _)) = decode_cursor(cursor).filter(|(offset, expected)| *offset > 0 && validated_cursor(path, *offset, expected).is_some()) else {
         return snapshot(path, agent, limit, max_bytes).map(|(page, _)| page);
     };
-    let window = read_window(path, agent, offset, limit, snapshot_max_bytes(max_bytes))?;
+    let branch = cursor_branch(cursor);
+    let window = read_window(path, agent, offset, limit, snapshot_max_bytes(max_bytes), branch.as_ref())?;
     Ok(ConversationPage {
         reset: false,
         messages: window.messages,
         cursor: None,
-        older_cursor: older_cursor_of(path, window.boundary, offset)?,
+        older_cursor: older_cursor_of(path, window.boundary, offset, window.older_anchor.as_ref())?,
         metadata: None,
         progress: None,
     })

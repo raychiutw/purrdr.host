@@ -261,6 +261,27 @@ async fn with_no_device_waiting_for_requests_the_hook_lets_antigravity_decide_at
     assert!(run.elapsed < Duration::from_secs(5), "等了 {:?}", run.elapsed);
 }
 
+/// 唯讀裝置回答不了權限請求(`permission.answer` 是 x-write):它訂閱了也不能算「有人在等」,
+/// 否則 Antigravity 的工具呼叫會被它擋住(等 24 小時,而且電腦上也不顯示提示)。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_only_device_that_subscribes_does_not_hold_up_tool_calls() {
+    let fixture = Fixture::start().await;
+    let read_only = fixture.service.pair_device("唯讀手機", true);
+    let mut device = TestClient::connect_with_token(&fixture.service, Some(&read_only.device_token)).await;
+    device
+        .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.58.0"}))
+        .await;
+    let reply = device
+        .request(json!({"type": "agent_requests.subscribe", "request_id": "s1", "stream_id": "requests-1"}))
+        .await;
+    assert_eq!(reply["type"], "agent_requests.subscribe.result", "唯讀裝置仍可看卡片:{reply}");
+
+    let run = run_hook(fixture.home.path(), Some("w1:p6"), fixture.input()).await;
+
+    assert_no_decision(&run);
+    assert!(run.elapsed < Duration::from_secs(5), "等了 {:?}", run.elapsed);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_that_only_wants_questions_does_not_hold_up_tool_calls() {
     let fixture = Fixture::start().await;

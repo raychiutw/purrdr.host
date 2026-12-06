@@ -1,73 +1,172 @@
-//! 未驗證入口的速率限制與稽核合併(#205 review)。時間由呼叫端給(`Instant`)，測試不必真的等。
+//! 未驗證入口的失敗限流(比照 paseo)與稽核合併(#205 review)。時間由呼叫端給(`Instant`)，測試不必真的等。
 
-use std::collections::{HashMap, VecDeque};
-use std::net::IpAddr;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-/// 依來源位址與全域兩層的滑動視窗限流;狀態有上限，不會被大量不同來源撐大。
-///
-/// 兩層都放行才算放行，也才各記一次:被某一層擋掉的請求不佔另一層的額度。
-/// 記著的來源數超過上限時，新來源共用一個「其他」桶(不另佔記憶體，也不會讓新來源直接被拒)。
-pub struct SlidingWindowLimiter {
-    window: Duration,
-    per_source: usize,
-    global: usize,
-    max_sources: usize,
-    state: Mutex<LimiterState>,
+use tokio::sync::Semaphore;
+
+/// 同時處理的上限(同 paseo `DEFAULT_MAX_CONCURRENT`)。
+const MAX_CONCURRENT: usize = 2;
+/// 排隊的上限,超過才回 [`Throttled`](同 paseo `DEFAULT_MAX_QUEUED`)。
+const MAX_QUEUED: usize = 16;
+
+/// [`AttemptLimiter`] 的參數;預設值與 paseo 的 `PasswordAttemptLimiter` 相同。
+#[derive(Debug, Clone, Copy)]
+pub struct AttemptLimiterConfig {
+    pub max_concurrent: usize,
+    pub max_queued: usize,
+    /// 連續失敗幾次內不延遲。
+    pub free_failures: u32,
+    pub base_backoff: Duration,
+    pub max_backoff: Duration,
+    /// 這麼久沒有失敗,計數歸零(沒有永久鎖定)。
+    pub reset_window: Duration,
 }
+
+impl Default for AttemptLimiterConfig {
+    fn default() -> Self {
+        AttemptLimiterConfig {
+            max_concurrent: MAX_CONCURRENT,
+            max_queued: MAX_QUEUED,
+            free_failures: 3,
+            base_backoff: Duration::from_millis(500),
+            max_backoff: Duration::from_secs(5),
+            reset_window: Duration::from_secs(60),
+        }
+    }
+}
+
+/// 排隊的人太多,這次嘗試被拒絕(HTTP 回 429)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Throttled;
+
+type Sleep = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 #[derive(Default)]
-struct LimiterState {
-    global: VecDeque<Instant>,
-    /// `None` 是「其他」桶。
-    sources: HashMap<Option<IpAddr>, VecDeque<Instant>>,
+struct Pacing {
+    consecutive_failures: u32,
+    last_failure_at: Option<Instant>,
+    next_slot_at: Option<Instant>,
 }
 
-impl SlidingWindowLimiter {
-    pub fn new(window: Duration, per_source: usize, global: usize, max_sources: usize) -> Self {
-        SlidingWindowLimiter {
-            window,
-            per_source,
-            global,
-            max_sources,
-            state: Mutex::default(),
+/// 未驗證入口的全域限流,逐行移植自 paseo 的 `PasswordAttemptLimiter`(`packages/server/src/server/auth/password-attempt-limiter.ts`)。
+///
+/// 主機只綁 loopback,經 Tailscale Serve 或 SSH 橋接進來的連線來源位址都一樣,看不到真正的來源,所以**不分來源**,
+/// 整個服務共用一個:同時最多 `max_concurrent` 個在處理、`max_queued` 個排隊,再多回 [`Throttled`];
+/// 失敗的嘗試(查不到的權杖)前幾次免費,之後每次失敗,下一次嘗試要多等一段**延遲**(倍增到上限),
+/// 一段時間沒失敗或成功一次就歸零。延遲不分合法與否:退避期間合法的嘗試也要等到自己的時段(最多 `max_backoff`)。
+pub struct AttemptLimiter {
+    config: AttemptLimiterConfig,
+    clock: Box<dyn Fn() -> Instant + Send + Sync>,
+    sleeper: Box<dyn Fn(Duration) -> Sleep + Send + Sync>,
+    slots: Semaphore,
+    queued: Mutex<usize>,
+    pacing: Mutex<Pacing>,
+}
+
+impl AttemptLimiter {
+    pub fn new(config: AttemptLimiterConfig) -> Self {
+        Self::with_clock(config, Instant::now, |delay| Box::pin(tokio::time::sleep(delay)))
+    }
+
+    /// 時間與 sleep 由呼叫端注入(測試不必真的等)。
+    pub fn with_clock(
+        config: AttemptLimiterConfig,
+        clock: impl Fn() -> Instant + Send + Sync + 'static,
+        sleeper: impl Fn(Duration) -> Sleep + Send + Sync + 'static,
+    ) -> Self {
+        AttemptLimiter {
+            slots: Semaphore::new(config.max_concurrent.max(1)),
+            config,
+            clock: Box::new(clock),
+            sleeper: Box::new(sleeper),
+            queued: Mutex::new(0),
+            pacing: Mutex::default(),
         }
     }
 
-    /// 這個來源這一刻能不能再發一個請求(能就記一次)。
-    pub fn allow(&self, source: IpAddr, now: Instant) -> bool {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let window = self.window;
-        forget_old(&mut state.global, now, window);
-        // 滑出視窗的來源整筆忘掉，記著的來源才不會只增不減。
-        state.sources.retain(|_, hits| {
-            forget_old(hits, now, window);
-            !hits.is_empty()
-        });
-        let key = if state.sources.contains_key(&Some(source)) || state.sources.len() < self.max_sources {
-            Some(source)
-        } else {
-            None
+    /// 跑一次嘗試:`verify` 回 `true` 是成功(計數歸零),`false` 是失敗(記一次)。排隊太多回 [`Throttled`]。
+    pub async fn run(&self, verify: impl Future<Output = bool>) -> Result<bool, Throttled> {
+        let _slot = match self.slots.try_acquire() {
+            Ok(permit) => permit,
+            Err(_) => {
+                {
+                    let mut queued = self.queued.lock().unwrap_or_else(PoisonError::into_inner);
+                    if *queued >= self.config.max_queued {
+                        return Err(Throttled);
+                    }
+                    *queued += 1;
+                }
+                // 排隊中被取消(客戶端斷線、逾時,handler 的 future 被丟掉)也要把位置還回去,所以用 guard。
+                let waiting = QueuedGuard(&self.queued);
+                let permit = self.slots.acquire().await;
+                drop(waiting);
+                permit.map_err(|_| Throttled)?
+            }
         };
-        let source_hits = state.sources.get(&key).map_or(0, VecDeque::len);
-        if state.global.len() >= self.global || source_hits >= self.per_source {
-            return false;
+        let wait = self.reserve_pacing_delay();
+        if !wait.is_zero() {
+            (self.sleeper)(wait).await;
         }
-        state.global.push_back(now);
-        state.sources.entry(key).or_default().push_back(now);
-        true
+        let ok = verify.await;
+        if ok {
+            *self.pacing.lock().unwrap_or_else(PoisonError::into_inner) = Pacing::default();
+        } else {
+            self.record_failure();
+        }
+        Ok(ok)
     }
 
-    /// 目前記著的來源數(測試用:確認有上限)。
-    pub fn tracked_sources(&self) -> usize {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).sources.len()
+    fn reserve_pacing_delay(&self) -> Duration {
+        let now = (self.clock)();
+        let mut pacing = self.pacing.lock().unwrap_or_else(PoisonError::into_inner);
+        if pacing.consecutive_failures > 0
+            && pacing
+                .last_failure_at
+                .is_some_and(|at| now.saturating_duration_since(at) >= self.config.reset_window)
+        {
+            *pacing = Pacing::default();
+            return Duration::ZERO;
+        }
+        let Some(next) = pacing.next_slot_at.filter(|next| *next > now) else {
+            return Duration::ZERO;
+        };
+        let wait = next - now;
+        // 退避中讓並發的嘗試錯開,一擁而上不能把通量加倍。
+        let spacing = self.backoff(pacing.consecutive_failures);
+        if !spacing.is_zero() {
+            pacing.next_slot_at = Some(next + spacing);
+        }
+        wait
     }
-}
 
-fn forget_old(hits: &mut VecDeque<Instant>, now: Instant, window: Duration) {
-    while hits.front().is_some_and(|hit| now.saturating_duration_since(*hit) >= window) {
-        hits.pop_front();
+    fn record_failure(&self) {
+        let now = (self.clock)();
+        let mut pacing = self.pacing.lock().unwrap_or_else(PoisonError::into_inner);
+        if pacing.consecutive_failures > 0
+            && pacing
+                .last_failure_at
+                .is_some_and(|at| now.saturating_duration_since(at) >= self.config.reset_window)
+        {
+            pacing.consecutive_failures = 0;
+        }
+        pacing.consecutive_failures = pacing.consecutive_failures.saturating_add(1);
+        pacing.last_failure_at = Some(now);
+        let backoff = self.backoff(pacing.consecutive_failures);
+        if !backoff.is_zero() {
+            let candidate = now + backoff;
+            pacing.next_slot_at = Some(pacing.next_slot_at.map_or(candidate, |next| next.max(candidate)));
+        }
+    }
+
+    fn backoff(&self, failures: u32) -> Duration {
+        if failures <= self.config.free_failures || self.config.base_backoff.is_zero() {
+            return Duration::ZERO;
+        }
+        let exponent = (failures - self.config.free_failures - 1).min(30);
+        self.config.base_backoff.saturating_mul(1u32 << exponent).min(self.config.max_backoff)
     }
 }
 
@@ -119,5 +218,14 @@ impl EventThrottle {
             state.suppressed = state.suppressed.saturating_add(1);
             Admission::Suppress
         }
+    }
+}
+
+/// 離開排隊(拿到位置或被取消)時把排隊計數減一。
+struct QueuedGuard<'a>(&'a Mutex<usize>);
+
+impl Drop for QueuedGuard<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
     }
 }

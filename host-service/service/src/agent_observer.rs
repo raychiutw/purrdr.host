@@ -288,7 +288,7 @@ pub(crate) fn spawn(
                         StateEvent::Subscribed { reconciliation, after_resubscribe } => {
                             if let Some(reconciliation) = reconciliation {
                                 // 每個 Pane 的常駐 terminal model(raychiutw/purrdr.host#202):補起新的、收掉關掉的。
-                                resident.reconcile(&reconciliation.panes);
+                                resident.reconcile(&reconciliation.panes, &reconciliation.targets);
                                 reconcile(&state, &observer, &mut attention, reconciliation, after_resubscribe, home.as_deref()).await;
                             }
                             sending = match &direct {
@@ -326,7 +326,7 @@ pub(crate) fn spawn(
                                 tokio::spawn(async move { push(&state, &home, &pane_id, kind, work_seconds, Some(&transcripts)).await });
                             }
                         }
-                        StateEvent::PanesResized { panes } => resident.reconcile(&panes),
+                        StateEvent::PanesResized { panes, targets } => resident.reconcile(&panes, &targets),
                         StateEvent::Lost => {
                             // 沒有人在觀察，收回 lease 讓外掛接手。
                             subscribed = false;

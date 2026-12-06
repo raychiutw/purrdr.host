@@ -75,25 +75,35 @@ fn is_tool_result_only(object: &serde_json::Map<String, Value>) -> bool {
     content.is_some_and(|blocks| !blocks.is_empty() && blocks.iter().all(|block| block.get("type").and_then(Value::as_str) == Some("tool_result")))
 }
 
-/// 每行是否屬於目前的鏈(含附屬行,見模組說明);長度與 `lines` 相同。
+/// 往前翻頁時,目前的鏈怎麼接到這一批行(視窗)之前:快照算出的鏈在視窗裡最早那一行的 `parentUuid`。
+/// 往前翻的視窗不含鏈尾,只用視窗自己的最後一行當鏈尾的話,rewind 前的舊分支剛好在視窗尾端就會被當成目前的鏈。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Anchor {
+    /// 鏈在更早的行接上這個 uuid。
+    Parent(String),
+    /// 鏈到這裡就是起點(根):更早的參與行都是舊分支。
+    End,
+}
+
+/// 一批行(快照)裡哪些行屬於目前的鏈;沒有分支資訊時全部保留。
 pub fn current_branch_mask(lines: &[&str]) -> Vec<bool> {
+    current_branch_mask_from(lines, None)
+}
+
+/// 同 [`current_branch_mask`],往前翻的視窗帶 `anchor`(上一頁算出的接點),以接點當鏈尾;接點不在這批行裡就看不出誰是目前的鏈,全部保留
+/// (同「接不上的片段保留不丟」)。
+pub fn current_branch_mask_from(lines: &[&str], anchor: Option<&Anchor>) -> Vec<bool> {
     let parsed: Vec<Option<Line>> = lines.iter().map(|line| parse(line)).collect();
     let parent_of: HashMap<&str, Option<&str>> = parsed.iter().flatten().map(|line| (line.uuid.as_str(), line.parent.as_deref())).collect();
-    let Some(leaf) = parsed.iter().flatten().rfind(|line| line.kind == Kind::Prompt) else {
-        return vec![true; lines.len()];
+    let leaf = match leaf_of(&parsed, &parent_of, anchor) {
+        Leaf::Uuid(uuid) => uuid,
+        Leaf::KeepAll => return vec![true; lines.len()],
+        Leaf::DropParticipants => return parsed.iter().map(Option::is_none).collect(),
     };
-
-    let mut chain: HashSet<&str> = HashSet::new();
-    let mut current = Some(leaf.uuid.as_str());
-    while let Some(uuid) = current {
-        if !chain.insert(uuid) {
-            break;
-        }
-        current = parent_of.get(uuid).copied().flatten();
-    }
+    let chain = chain_from(&parent_of, leaf);
 
     let mut tops: HashMap<&str, Top> = HashMap::new();
-    let leaf_top = top_of(&parent_of, &mut tops, leaf.uuid.as_str());
+    let leaf_top = top_of(&parent_of, &mut tops, leaf);
     let mut kept_sides: HashSet<&str> = HashSet::new();
     parsed
         .iter()
@@ -118,6 +128,80 @@ pub fn current_branch_mask(lines: &[&str]) -> Vec<bool> {
             attached
         })
         .collect()
+}
+
+/// 這一批行(以 `anchor` 當鏈尾,沒有就用最後一則 user／assistant)裡,第 `from_index` 行(含)之後第一個屬於目前的鏈的行,
+/// 它的 `parentUuid` 就是更早的視窗接上目前的鏈的位置。找不到時把進來的 `anchor` 原樣帶下去(沒有進來的接點才是 `None`)。
+pub fn older_anchor(lines: &[&str], anchor: Option<&Anchor>, from_index: usize) -> Option<Anchor> {
+    let parsed: Vec<Option<Line>> = lines.iter().map(|line| parse(line)).collect();
+    let parent_of: HashMap<&str, Option<&str>> = parsed.iter().flatten().map(|line| (line.uuid.as_str(), line.parent.as_deref())).collect();
+    // 這一頁算不出更精確的接點時,原樣把進來的接點帶給更早的頁:End 之前全是舊分支,
+    // 接點不在這頁或這頁沒有鏈上的行時,更早的頁仍要用同一個接點;掉成 None 會把舊分支當成目前的鏈。
+    let passed_on = || anchor.cloned();
+    let Leaf::Uuid(leaf) = leaf_of(&parsed, &parent_of, anchor) else {
+        return passed_on();
+    };
+    let chain = chain_from(&parent_of, leaf);
+    let Some(member) = parsed.iter().skip(from_index).flatten().find(|line| chain.contains(line.uuid.as_str())) else {
+        return passed_on();
+    };
+    Some(match &member.parent {
+        Some(parent) => Anchor::Parent(parent.clone()),
+        None => Anchor::End,
+    })
+}
+
+enum Leaf<'a> {
+    Uuid(&'a str),
+    KeepAll,
+    DropParticipants,
+}
+
+/// 目前的鏈的尾端:有接點就是接點;沒有就是最後一則 user／assistant。
+fn leaf_of<'a>(parsed: &'a [Option<Line>], parent_of: &HashMap<&'a str, Option<&'a str>>, anchor: Option<&Anchor>) -> Leaf<'a> {
+    match anchor {
+        Some(Anchor::End) => Leaf::DropParticipants,
+        Some(Anchor::Parent(uuid)) => parent_of.get_key_value(uuid.as_str()).map_or(Leaf::KeepAll, |(known, _)| Leaf::Uuid(known)),
+        None => parsed
+            .iter()
+            .flatten()
+            .rfind(|line| line.kind == Kind::Prompt)
+            .map_or(Leaf::KeepAll, |line| Leaf::Uuid(line.uuid.as_str())),
+    }
+}
+
+/// 從 `leaf` 沿 parent 回溯經過的 uuid(含 `leaf`;成環就停)。
+fn chain_from<'a>(parent_of: &HashMap<&'a str, Option<&'a str>>, leaf: &'a str) -> HashSet<&'a str> {
+    let mut chain: HashSet<&str> = HashSet::new();
+    let mut current = Some(leaf);
+    while let Some(uuid) = current {
+        if !chain.insert(uuid) {
+            break;
+        }
+        current = parent_of.get(uuid).copied().flatten();
+    }
+    chain
+}
+
+/// 往前翻游標帶的接點文字:`~` 後面是 uuid,只有 `~` 是鏈的起點。
+pub fn anchor_text(anchor: &Anchor) -> String {
+    match anchor {
+        Anchor::Parent(uuid) => format!("~{uuid}"),
+        Anchor::End => "~".to_owned(),
+    }
+}
+
+/// [`anchor_text`] 的反向;格式不對(游標是 app 帶回來的,不信任)回 `None` 當沒有接點。
+pub fn parse_anchor_text(text: &str) -> Option<Anchor> {
+    let uuid = text.strip_prefix('~')?;
+    if uuid.is_empty() {
+        return Some(Anchor::End);
+    }
+    let valid = uuid.len() <= 128
+        && uuid
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':' | b'.'));
+    valid.then(|| Anchor::Parent(uuid.to_owned()))
 }
 
 /// 一行沿 parent 回溯到的最上面:明確的根(parentUuid 是 null,且沒有 logicalParentUuid),或這批行裡找不到的 parent。
@@ -178,7 +262,12 @@ impl BranchTracker {
     pub fn extend(&mut self, line: &str) -> bool {
         let Some(line) = parse(line) else { return true };
         let mut parent = line.parent.clone();
-        while let Some(through) = parent.as_ref().and_then(|id| self.others.get(id)) {
+        // 壞掉的紀錄可能讓 parent 自己指自己或繞成環:走過的不再走(同 `top_of` 的環處理)。
+        let mut visited: HashSet<&str> = HashSet::new();
+        while let Some((id, through)) = parent.as_ref().and_then(|id| self.others.get_key_value(id)) {
+            if !visited.insert(id.as_str()) {
+                break;
+            }
             parent = through.clone();
         }
         let attached = match &parent {
@@ -207,5 +296,133 @@ impl BranchTracker {
             }
         }
         attached
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 在背景執行緒跑,逾時視為卡住(測試不能跟著卡死)。
+    fn finishes_within_three_seconds<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(work());
+        });
+        receiver.recv_timeout(std::time::Duration::from_secs(3)).ok()
+    }
+
+    const PROMPT: &str = r#"{"type":"user","uuid":"P","parentUuid":null,"message":{"role":"user","content":"hi"}}"#;
+
+    #[test]
+    fn a_self_parented_line_does_not_hang_the_incremental_tracker() {
+        let finished = finishes_within_three_seconds(|| {
+            let mut tracker = BranchTracker::default();
+            tracker.extend(PROMPT);
+            tracker.extend(r#"{"type":"system","uuid":"S","parentUuid":"S"}"#);
+            tracker.extend(r#"{"type":"assistant","uuid":"A","parentUuid":"S","message":{"role":"assistant","content":[]}}"#)
+        });
+
+        assert!(finished.is_some(), "extend 沒有結束:parentUuid 指向自己的行讓它無限迴圈");
+    }
+
+    #[test]
+    fn a_parent_cycle_among_other_lines_does_not_hang_either() {
+        let finished = finishes_within_three_seconds(|| {
+            let mut tracker = BranchTracker::default();
+            tracker.extend(PROMPT);
+            tracker.extend(r#"{"type":"system","uuid":"X","parentUuid":"Y"}"#);
+            tracker.extend(r#"{"type":"system","uuid":"Y","parentUuid":"X"}"#);
+            tracker.extend(r#"{"type":"assistant","uuid":"A","parentUuid":"X","message":{"role":"assistant","content":[]}}"#)
+        });
+
+        assert!(finished.is_some(), "extend 沒有結束:兩行互為 parent 的環");
+    }
+
+    fn line(kind: &str, uuid: &str, parent: Option<&str>) -> String {
+        let parent = parent.map_or("null".to_owned(), |parent| format!("\"{parent}\""));
+        format!(r#"{{"type":"{kind}","uuid":"{uuid}","parentUuid":{parent},"message":{{"role":"{kind}","content":"x"}}}}"#)
+    }
+
+    /// 往前翻的視窗:u1 → a1 → u2 → a2 是 rewind 前的舊分支,目前的鏈是 u1 → a1(之後從 a1 分出 u2b、a3,不在這個視窗裡)。
+    fn older_window() -> Vec<String> {
+        vec![
+            line("user", "u1", None),
+            line("assistant", "a1", Some("u1")),
+            line("user", "u2", Some("a1")),
+            line("assistant", "a2", Some("u2")),
+        ]
+    }
+
+    fn mask(lines: &[String], anchor: Option<&Anchor>) -> Vec<bool> {
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        current_branch_mask_from(&lines, anchor)
+    }
+
+    #[test]
+    fn without_an_anchor_the_last_line_of_a_window_is_taken_for_the_chain_tail() {
+        // 這就是 #201 的 bug 成因:沒有接點時,舊分支剛好在視窗尾端就被當成目前的鏈。
+        assert_eq!(mask(&older_window(), None), [true; 4]);
+    }
+
+    #[test]
+    fn an_anchor_makes_the_chain_end_where_the_later_window_attached() {
+        let anchor = Anchor::Parent("a1".to_owned());
+        assert_eq!(mask(&older_window(), Some(&anchor)), [true, true, false, false], "u2、a2 是舊分支");
+    }
+
+    #[test]
+    fn an_anchor_that_is_not_in_the_window_keeps_everything() {
+        let anchor = Anchor::Parent("somewhere-else".to_owned());
+        assert_eq!(mask(&older_window(), Some(&anchor)), [true; 4], "看不出誰是目前的鏈:保留,不丟");
+    }
+
+    #[test]
+    fn an_end_anchor_drops_every_participating_line_but_keeps_lines_without_branch_info() {
+        let mut lines = older_window();
+        lines.push(r#"{"type":"summary","summary":"no uuid"}"#.to_owned());
+        assert_eq!(mask(&lines, Some(&Anchor::End)), [false, false, false, false, true]);
+    }
+
+    #[test]
+    fn the_older_anchor_is_the_parent_of_the_first_chain_member_at_or_after_the_index() {
+        // 快照的視窗:舊分支 u2、a2 在前,目前的鏈 u1 → a1 → u2b → a3;往前翻從 u2b(索引 4)之前。
+        let mut lines = older_window();
+        lines.push(line("user", "u2b", Some("a1")));
+        lines.push(line("assistant", "a3", Some("u2b")));
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+
+        assert_eq!(
+            older_anchor(&refs, None, 4),
+            Some(Anchor::Parent("a1".to_owned())),
+            "u2b 的 parent 是 a1,不是舊分支的 a2"
+        );
+        assert_eq!(older_anchor(&refs, None, 0), Some(Anchor::End), "從頭找,第一個鏈上的行是根 u1");
+        assert_eq!(older_anchor(&refs, None, 99), None, "之後沒有鏈上的行");
+    }
+
+    #[test]
+    fn an_incoming_anchor_is_passed_on_when_this_window_cannot_refine_it() {
+        let lines = older_window();
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+
+        // End:更早的參與行都是舊分支,再往前翻也一樣;不能掉成沒有接點(會把舊分支當目前的鏈)。
+        assert_eq!(older_anchor(&refs, Some(&Anchor::End), 0), Some(Anchor::End));
+        // 接點不在這一頁裡:這頁全保留,更早的頁仍要用同一個接點。
+        let elsewhere = Anchor::Parent("somewhere-else".to_owned());
+        assert_eq!(older_anchor(&refs, Some(&elsewhere), 0), Some(elsewhere.clone()));
+        // 接點在這頁,但 from_index 之後沒有鏈上的行:同樣原樣帶下去。
+        let a1 = Anchor::Parent("a1".to_owned());
+        assert_eq!(older_anchor(&refs, Some(&a1), 99), Some(a1.clone()));
+    }
+
+    #[test]
+    fn the_anchor_text_round_trips_and_distrusts_anything_odd() {
+        for anchor in [Anchor::End, Anchor::Parent("0c1f-AB_9:x.y".to_owned())] {
+            assert_eq!(parse_anchor_text(&anchor_text(&anchor)), Some(anchor));
+        }
+        for odd in ["", "abc", "~has space", "~../x/y", &format!("~{}", "z".repeat(129))] {
+            assert_eq!(parse_anchor_text(odd), None, "{odd}");
+        }
     }
 }

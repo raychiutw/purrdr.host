@@ -711,6 +711,28 @@ async fn done_and_blocked_carry_the_preview_only_for_pairings_that_enabled_it() 
     }
 }
 
+async fn the_preview_text_is_never_written_to_the_logs_or_the_audit_trail() {
+    let harness = Harness::start(None).await;
+    write_pb_transcript(harness.home.path(), LONG_REPLY);
+    enable_preview(harness.home.path(), "phone", PHONE_KEY, &harness.backend.endpoint());
+    harness.wait_for_lease().await;
+
+    harness.event("w1:pB", "done");
+    wait(|| harness.sent(PHONE_KEY, "done", "w1:pB") == 1, "等不到 done").await;
+
+    let bodies = harness.backend.bodies();
+    assert!(
+        bodies.iter().any(|body| body["key"] == PHONE_KEY && body.get("preview").is_some()),
+        "要先確定真的帶了 preview:{bodies:?}"
+    );
+    let service = harness.service.as_ref().unwrap();
+    let (audit, stored) = (service.audit_log(), service.stored_files());
+    for fragment in ["食譜匯入已重構", "十二個邊界案例"] {
+        assert!(!audit.contains(fragment), "稽核不該含 preview:{audit}");
+        assert!(!stored.contains(fragment), "主機服務資料夾(含日誌)不該含 preview");
+    }
+}
+
 async fn stuck_and_reminder_never_carry_a_preview() {
     let harness = Harness::start_with(
         None,
@@ -739,6 +761,8 @@ async fn a_reply_with_a_secret_falls_back_to_the_fixed_text() {
         "已設定完成,password=hunter2 請記得換掉",
         "金鑰:ghp_abcdefghijklmnopqrstuvwxyz0123456789",
         "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----",
+        "全形等號 password＝hunter2 也要擋",
+        "零寬字元 pass\u{200B}word=hunter2 也要擋",
     ] {
         let harness = Harness::start(None).await;
         write_pb_transcript(harness.home.path(), reply);
@@ -1032,6 +1056,9 @@ fn tests() -> Vec<TestCase> {
             Box::pin(install_with_a_legacy_plugin_keeps_the_old_behaviour())
         }),
         ("without_the_switch_no_preview_is_sent", || Box::pin(without_the_switch_no_preview_is_sent())),
+        ("the_preview_text_is_never_written_to_the_logs_or_the_audit_trail", || {
+            Box::pin(the_preview_text_is_never_written_to_the_logs_or_the_audit_trail())
+        }),
         ("done_and_blocked_carry_the_preview_only_for_pairings_that_enabled_it", || {
             Box::pin(done_and_blocked_carry_the_preview_only_for_pairings_that_enabled_it())
         }),

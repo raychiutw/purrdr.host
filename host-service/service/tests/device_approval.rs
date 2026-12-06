@@ -177,6 +177,28 @@ fn denying_invalidates_the_token_immediately_but_status_still_says_denied() {
 }
 
 #[test]
+fn revoking_a_pending_device_counts_as_denying_it() {
+    let (_directory, store) = empty_store();
+    let now = SystemTime::now();
+    redeem(&store, "第一支手機", false, now);
+    let second = redeem(&store, "第二支手機", false, now);
+
+    let revoked = store.revoke(&second.device.device_id, now).unwrap();
+
+    assert_eq!(revoked.approval, Approval::Denied);
+    let status = store.approval_status(&second.device_token, now).unwrap();
+    assert_eq!(status.approval, Approval::Denied, "不能繼續回 pending");
+    assert!(status.verification_code.is_none());
+    assert!(matches!(store.authenticate(&second.device_token), Err(TokenRejection::Revoked(_))));
+    assert!(store.pending_approvals(now).unwrap().is_empty());
+    let code = second.device.verification_code.clone().unwrap();
+    assert!(matches!(
+        store.answer_approval(&second.device.device_id, &approve(&code), now),
+        Err(AnswerFailure::Closed)
+    ));
+}
+
+#[test]
 fn pending_expires_after_ten_minutes() {
     let (_directory, store) = empty_store();
     let now = SystemTime::now();
@@ -492,6 +514,26 @@ async fn too_many_wrong_codes_void_the_request_audit_it_and_tell_every_approver(
     assert_eq!(after["code"], "device_approval_closed", "作廢後連對的碼也不行");
     assert_eq!(status(&service, device_token).await.1["status"], "denied");
     assert!(service.audit_log().contains("code_attempts_exceeded"));
+}
+
+#[tokio::test]
+async fn revoking_a_pending_device_tells_every_approver_it_is_closed() {
+    let (_herdr, service) = service().await;
+    let (mut approver, _) = subscribed_approver(&service, &service.device_token).await;
+    let (_, paired) = pair_with_approval(&service, "要被撤銷的手機").await;
+    let device_token = paired["device_token"].as_str().unwrap();
+    let opened = approver.receive().await;
+    let approval_id = opened["approval"]["approval_id"].as_str().unwrap();
+
+    let result = approver
+        .request(json!({"type": "devices.revoke", "request_id": "rv1", "device_id": approval_id}))
+        .await;
+
+    assert_eq!(result["type"], "devices.revoke.result", "{result}");
+    let closed = approver.receive().await;
+    assert_eq!(closed["type"], "device_approval.closed", "{closed}");
+    assert_eq!(closed["outcome"], "denied");
+    assert_eq!(status(&service, device_token).await.1["status"], "denied");
 }
 
 #[tokio::test]

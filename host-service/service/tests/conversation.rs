@@ -365,6 +365,13 @@ fn user_child(uuid: &str, parent: &str, text: &str) -> String {
     line.to_string() + "\n"
 }
 
+/// 明確帶 `parentUuid: null` 的 user 紀錄(分支判斷裡的「根」;沒有這個欄位的行不參與判斷、一律保留)。
+fn user_root(uuid: &str, text: &str) -> String {
+    let mut line: Value = serde_json::from_str(&user_line(uuid, text)).unwrap();
+    line["parentUuid"] = Value::Null;
+    line.to_string() + "\n"
+}
+
 fn assistant_child(uuid: &str, parent: &str, text: &str) -> String {
     let mut line: Value = serde_json::from_str(&assistant_line(uuid, text)).unwrap();
     line["parentUuid"] = json!(parent);
@@ -404,6 +411,113 @@ async fn open_after_a_rewind_returns_only_the_current_branch() {
     let reply = client.request(open_request("r2", "c1", &path, 10)).await;
 
     assert_eq!(ids_of(&reply["page"]), ["u1", "a1", "u2b", "a3"], "{reply}");
+}
+
+/// 往前翻也只看目前的分支(#201):快照只取最後兩則(u2b、a3),往前翻那頁裡的 u2、a2 是 rewind 前的舊分支,
+/// 不能因為它們剛好是那一頁的最後兩行就被當成目前的鏈。
+#[tokio::test]
+async fn older_after_a_rewind_does_not_show_the_old_branch() {
+    let fixture = Fixture::claude().await;
+    fixture.claude_transcript(&rewound_transcript());
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+    let opened = client.request(open_request("r2", "c1", &path, 2)).await;
+    assert_eq!(ids_of(&opened["page"]), ["u2b", "a3"], "{opened}");
+    let cursor = opened["page"]["older_cursor"].as_str().expect("還有更早的訊息").to_owned();
+
+    let older = client
+        .request(json!({"type": "conversation.older", "request_id": "r3", "path": path, "cursor": cursor, "limit": 10}))
+        .await;
+
+    assert_eq!(ids_of(&older["page"]), ["u1", "a1"], "舊分支的 u2、a2 不能出現:{older}");
+}
+
+/// 一次翻一則:每一頁都接得上上一頁的目前分支,走到最前面時合起來正好是目前的鏈。
+#[tokio::test]
+async fn paging_older_one_message_at_a_time_after_a_rewind_walks_only_the_current_branch() {
+    let fixture = Fixture::claude().await;
+    fixture.claude_transcript(&rewound_transcript());
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+    let opened = client.request(open_request("r2", "c1", &path, 1)).await;
+    let mut seen = ids_of(&opened["page"]);
+    let mut cursor = opened["page"]["older_cursor"].as_str().map(str::to_owned);
+
+    let mut pages = 0;
+    while let Some(current) = cursor {
+        pages += 1;
+        assert!(pages < 10, "翻不完:{seen:?}");
+        let reply = client
+            .request(json!({"type": "conversation.older", "request_id": format!("o{pages}"), "path": path, "cursor": current, "limit": 1}))
+            .await;
+        let mut page_ids = ids_of(&reply["page"]);
+        page_ids.extend(seen);
+        seen = page_ids;
+        cursor = reply["page"]["older_cursor"].as_str().map(str::to_owned);
+    }
+
+    assert_eq!(seen, ["u1", "a1", "u2b", "a3"], "往前翻到最前面應該只有目前的鏈");
+}
+
+/// 回到第一則訊息重來(新的第一則 user 紀錄 parentUuid 是 null,與舊的第一則各自成為一個根):
+/// 往前翻到鏈的起點之後,更早的舊根那一串都是舊分支,不能再冒出來。
+#[tokio::test]
+async fn paging_older_stops_at_the_root_of_the_current_chain() {
+    let fixture = Fixture::claude().await;
+    fixture.claude_transcript(
+        &(user_root("u1", "舊的第一句")
+            + &assistant_child("a1", "u1", "舊的回覆")
+            + &user_root("u1b", "重來的第一句")
+            + &assistant_child("a1b", "u1b", "新的回覆")),
+    );
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+    let opened = client.request(open_request("r2", "c1", &path, 1)).await;
+    let mut seen = ids_of(&opened["page"]);
+    let mut cursor = opened["page"]["older_cursor"].as_str().map(str::to_owned);
+
+    let mut pages = 0;
+    while let Some(current) = cursor {
+        pages += 1;
+        assert!(pages < 10, "翻不完:{seen:?}");
+        let reply = client
+            .request(json!({"type": "conversation.older", "request_id": format!("o{pages}"), "path": path, "cursor": current, "limit": 1}))
+            .await;
+        let mut page_ids = ids_of(&reply["page"]);
+        page_ids.extend(seen);
+        seen = page_ids;
+        cursor = reply["page"]["older_cursor"].as_str().map(str::to_owned);
+    }
+
+    assert_eq!(seen, ["u1b", "a1b"], "舊的第一則那一串是舊分支");
+}
+
+/// 往前翻游標的分支接點是 app 帶回來的,不信任:格式不對就當沒有接點,不出錯、不 panic。
+#[tokio::test]
+async fn a_tampered_branch_anchor_in_the_older_cursor_is_ignored() {
+    let fixture = Fixture::claude().await;
+    fixture.claude_transcript(&rewound_transcript());
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+    let opened = client.request(open_request("r2", "c1", &path, 2)).await;
+    let cursor = opened["page"]["older_cursor"].as_str().expect("還有更早的訊息").to_owned();
+    let base = cursor.split('~').next().unwrap().to_owned();
+
+    for tampered in [
+        format!("{base}~has spaces"),
+        format!("{base}~{}", "x".repeat(500)),
+        format!("{base}~../../etc"),
+        format!("{base}~~~"),
+    ] {
+        let reply = client
+            .request(json!({"type": "conversation.older", "request_id": "t1", "path": path, "cursor": tampered, "limit": 10}))
+            .await;
+        assert_eq!(reply["type"], "conversation.older.result", "{tampered}:{reply}");
+    }
+    let unknown = client
+        .request(json!({"type": "conversation.older", "request_id": "t2", "path": path, "cursor": format!("{base}~no-such-uuid"), "limit": 10}))
+        .await;
+    assert_eq!(
+        ids_of(&unknown["page"]),
+        ["u1", "a1", "u2", "a2"],
+        "接點不在這頁裡:看不出誰是目前的鏈,全部保留(同接不上的片段):{unknown}"
+    );
 }
 
 #[tokio::test]

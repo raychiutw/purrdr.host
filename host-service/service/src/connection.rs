@@ -1208,7 +1208,7 @@ impl ClientConnection {
                     request_id: request.request_id,
                 })
             }
-            ClientMessage::AgentRequestsSubscribe(request) => self.request_streams.subscribe(request),
+            ClientMessage::AgentRequestsSubscribe(request) => self.request_streams.subscribe(request, !device.read_only),
             ClientMessage::AgentRequestsUnsubscribe(request) => self.request_streams.unsubscribe(request),
             ClientMessage::DeviceApprovalsSubscribe(request) => self.approval_streams.subscribe(request, device).await,
             ClientMessage::FileStat(request) => self.file_stat(request, device).await,
@@ -1314,8 +1314,11 @@ impl SharedHandlers {
         }
         let devices = self.devices.clone();
         let target_device_id = device_id.clone();
-        match blocking(move || devices.revoke(&target_device_id, SystemTime::now())).await {
-            Ok(_) => {
+        match blocking(move || devices.revoke_reporting(&target_device_id, SystemTime::now())).await {
+            Ok((_, cancelled_pending)) => {
+                if cancelled_pending {
+                    self.approvals.cancelled(&device_id);
+                }
                 self.login_shells.close_all(&device_id, DEVICE_REVOKED);
                 let _ = self.revocations.send(device_id.clone());
                 self.audit.record(

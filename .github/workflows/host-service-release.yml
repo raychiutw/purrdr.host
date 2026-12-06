@@ -389,12 +389,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
           CHANNEL: ${{ needs.version.outputs.channel }}
-          LATEST: ${{ needs.version.outputs.latest }}
         run: |
           set -euo pipefail
           prerelease=false; [ "$CHANNEL" = beta ] && prerelease=true
-          # --latest 與 --prerelease 都明確指定:beta 一律 --latest=false;正式版是否標 Latest 由 decision 的 latest 決定(要高於已發行的最高正式版)。
-          gh release edit "host-service-v$VERSION" --draft=false --prerelease="$prerelease" --latest="$LATEST"
+          # latest 在公開前重算,不用 version job 一開始算好的值:建置與簽章要跑很久,期間別的 run(例如 master 的 0.58.0 與
+          # release/0.57 的 0.57.1 同時跑)可能已經公開了更高的正式版;各自在 version job 算出 latest=true 的話,後公開的會搶走 Latest。
+          # 這裡以當下已發行的最高正式版(不含 draft)重算;beta 一律 false。重算到公開之間只剩幾秒的空窗。
+          latest=false
+          if [ "$CHANNEL" = stable ]; then
+            highest_stable="$(scripts/host-service-release-tags.sh | scripts/host-service-beta.sh highest)"
+            latest="$(scripts/host-service-latest.sh "$VERSION" "$highest_stable")"
+          fi
+          echo "latest=$latest(已發行的最高正式版:${highest_stable:-無})" >&2
+          # --latest 與 --prerelease 都明確指定:beta 一律 --latest=false。
+          gh release edit "host-service-v$VERSION" --draft=false --prerelease="$prerelease" --latest="$latest"
 
       # 只留最近 20 個 beta。清單只取 beta 格式的 tag(prune 保證不會列出正式版),刪之前再確認該 Release 確實是 prerelease。
       - name: 清理舊 beta
