@@ -3,7 +3,8 @@
 //!   `--wait` 印完後等使用者按 Enter 才結束(herdr 快捷鍵的 popup 在指令結束時就關掉，raychiutw/purrdr.host#47)
 //! - `devices`:列出裝置與最後連線時間
 //! - `revoke <裝置 ID>`:撤銷裝置
-//! - `relay set --key <64 位 hex> --ticket-endpoint <https 網址> --relay-endpoint <wss 網址>`／`relay remove`／`relay status`:中繼配對(#219，比照推播配對)
+//! - `relay set --key-stdin --ticket-endpoint <https 網址> --relay-endpoint <wss 網址>`／`relay remove`／`relay status`:中繼配對(#219，比照推播配對);
+//!   金鑰只從 stdin 收(命令列參數會出現在行程清單與 shell 歷史，#224)
 //! - `bypass-permissions allow|deny`:允許或關閉 app 以 Claude 的略過權限啟動 Agent(只能在主機上改，預設允許)
 //!
 //! 每個指令都接受 `--state-dir <資料夾>`(預設 `~/.purrdr/host-service`)。
@@ -20,7 +21,11 @@ use crate::device_store::{Approval, Device, DeviceStore, PAIRING_CODE_LIFETIME, 
 use crate::herdr_socket::{Platform, SocketEnvironment};
 use crate::state_directory::resolve_state_directory;
 
-const USAGE: &str = "usage: purrdr pair [--read-only] [--address <https address>] [--wait] | devices | revoke <device id> | relay set|remove|status | bypass-permissions allow|deny  [--state-dir <dir>]";
+/// 命令列上的金鑰一律拒絕(`--key <hex>`、`--key=<hex>` 都是);訊息不含那個值,它就是金鑰。
+const KEY_ARGUMENT_REFUSED: &str =
+    "--key is not accepted: a key on the command line shows in the process list and the shell history; use --key-stdin and give the key on stdin";
+
+const USAGE: &str = "usage: purrdr pair [--read-only] [--address <https address>] [--wait] | devices | revoke <device id> | relay set --key-stdin --ticket-endpoint <https url> --relay-endpoint <wss url>|remove|status | bypass-permissions allow|deny  [--state-dir <dir>]";
 
 #[derive(Default)]
 struct Options {
@@ -28,7 +33,8 @@ struct Options {
     address: Option<String>,
     read_only: bool,
     wait: bool,
-    relay_key: Option<String>,
+    /// `relay set --key-stdin`:金鑰從 stdin 讀(命令列參數會出現在行程清單與 shell 歷史)。
+    key_from_stdin: bool,
     ticket_endpoint: Option<String>,
     relay_endpoint: Option<String>,
     positionals: Vec<String>,
@@ -43,7 +49,10 @@ impl Options {
             match argument.as_str() {
                 "--state-dir" => options.state_directory = Some(PathBuf::from(value()?)),
                 "--address" => options.address = Some(value()?),
-                "--key" => options.relay_key = Some(value()?),
+                // 不收命令列上的金鑰,也不把後面那個值印出來(它就是金鑰)。
+                "--key" => return Err(KEY_ARGUMENT_REFUSED.to_owned()),
+                flag if flag.starts_with("--key=") => return Err(KEY_ARGUMENT_REFUSED.to_owned()),
+                "--key-stdin" => options.key_from_stdin = true,
                 "--ticket-endpoint" => options.ticket_endpoint = Some(value()?),
                 "--relay-endpoint" => options.relay_endpoint = Some(value()?),
                 "--read-only" => options.read_only = true,
@@ -63,6 +72,23 @@ pub fn waits_for_enter(arguments: &[String]) -> bool {
 
 /// 執行管理指令，回傳要印到 stdout 的內容;錯誤時回傳要印到 stderr 的訊息。
 pub fn run(arguments: &[String], platform: Platform, environment: &SocketEnvironment, now: SystemTime) -> Result<String, String> {
+    use std::io::IsTerminal;
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        // 手動在終端機打:沒有提示、貼上的金鑰還會被終端機回顯在畫面與捲動紀錄。不從終端機讀,請人用管線或檔案導入。
+        return run_with_input(arguments, platform, environment, now, &mut std::io::empty());
+    }
+    run_with_input(arguments, platform, environment, now, &mut stdin.lock())
+}
+
+/// 同 [`run`],stdin 由呼叫端給(`relay set --key-stdin` 從這裡讀金鑰;測試注入)。
+pub fn run_with_input(
+    arguments: &[String],
+    platform: Platform,
+    environment: &SocketEnvironment,
+    now: SystemTime,
+    input: &mut dyn std::io::BufRead,
+) -> Result<String, String> {
     let (command, rest) = arguments.split_first().ok_or(USAGE)?;
     let options = Options::parse(rest)?;
     let state_directory = options
@@ -70,6 +96,11 @@ pub fn run(arguments: &[String], platform: Platform, environment: &SocketEnviron
         .clone()
         .or_else(|| resolve_state_directory(platform, environment))
         .ok_or("cannot find the home directory; pass --state-dir")?;
+    // 只有 `relay set` 用的選項:別的指令收到就明確拒絕,不能默默忽略(例如 `relay remove --key-stdin` 其實沒讀金鑰)。
+    let is_relay_set = command == "relay" && options.positionals.first().is_some_and(|action| action == "set");
+    if !is_relay_set && (options.key_from_stdin || options.ticket_endpoint.is_some() || options.relay_endpoint.is_some()) {
+        return Err(USAGE.to_owned());
+    }
     let accepts_only = |allowed_positionals: usize, allows_pair_flags: bool| {
         if options.positionals.len() != allowed_positionals || (!allows_pair_flags && (options.read_only || options.wait || options.address.is_some())) {
             Err(USAGE.to_owned())
@@ -95,7 +126,7 @@ pub fn run(arguments: &[String], platform: Platform, environment: &SocketEnviron
             accepts_only(1, false)?;
             revoke(&state_directory, &options.positionals[0], now)
         }
-        "relay" => relay(&state_directory, &options, now),
+        "relay" => relay(&state_directory, &options, now, input),
         "bypass-permissions" => {
             accepts_only(1, false)?;
             bypass_permissions(&state_directory, &options.positionals[0])
@@ -187,18 +218,34 @@ fn devices(state_directory: &Path) -> Result<String, String> {
     Ok(output)
 }
 
-/// 中繼配對:`set`(金鑰只從參數收，輸出不回顯)、`remove`、`status`(只印雜湊與網址，不印金鑰)。
-fn relay(state_directory: &Path, options: &Options, now: SystemTime) -> Result<String, String> {
+/// 從 stdin 讀金鑰:第一行、去掉前後空白。空的或讀不到都回明確錯誤,錯誤訊息不含讀到的內容(它可能就是金鑰)。
+fn read_key(input: &mut dyn std::io::BufRead) -> Result<String, String> {
+    use std::io::{BufRead, BufReader, Read};
+    let mut line = String::new();
+    // 金鑰只有 64 個字元:最多讀 1 KiB,避免被餵一個沒完沒了的 stdin。
+    BufReader::new(input.take(1024))
+        .read_line(&mut line)
+        .map_err(|_| "cannot read the key from stdin".to_owned())?;
+    let key = line.trim_start_matches('\u{feff}').trim();
+    if key.is_empty() {
+        return Err("no key on stdin; pipe the 64-character hex key into `purrdr relay set --key-stdin`".to_owned());
+    }
+    Ok(key.to_owned())
+}
+
+/// 中繼配對:`set`(金鑰只從 stdin 收，輸出不回顯)、`remove`、`status`(只印雜湊與網址，不印金鑰)。
+fn relay(state_directory: &Path, options: &Options, now: SystemTime, input: &mut dyn std::io::BufRead) -> Result<String, String> {
     use crate::relay::{Pairing, PairingStore};
     let store = PairingStore::new(state_directory);
     let audit = AuditLog::new(state_directory);
     match options.positionals.first().map(String::as_str) {
         Some("set") if options.positionals.len() == 1 => {
-            let (Some(key), Some(ticket_endpoint), Some(relay_endpoint)) = (&options.relay_key, &options.ticket_endpoint, &options.relay_endpoint) else {
+            let (true, Some(ticket_endpoint), Some(relay_endpoint)) = (options.key_from_stdin, &options.ticket_endpoint, &options.relay_endpoint) else {
                 return Err(USAGE.to_owned());
             };
+            let key = read_key(input)?;
             let pairing = Pairing {
-                key: key.clone(),
+                key,
                 ticket_endpoint: ticket_endpoint.clone(),
                 relay_endpoint: relay_endpoint.clone(),
             };

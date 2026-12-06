@@ -39,7 +39,7 @@ purrdr.server 的獨立 Worker，只驗後台簽的憑證並轉送密文，不�
 _Avoid_: Relay server、伺服器(會跟推播後台混淆)
 
 **中繼配對金鑰**(Relay pairing key):
-主機上存的 64 位小寫 hex 金鑰(`relay-pairing.json`，只有本人可讀)，主機服務用它向後台領中繼憑證;後台只認它的 SHA-256 雜湊。設定與移除比照推播配對:app 以 `relay.install`／`relay.remove`(寫入類，唯讀裝置被拒)，主機上以 `purrdr relay set|remove|status`。不進 log、稽核與任何回覆(只回雜湊)。
+主機上存的 64 位小寫 hex 金鑰(`relay-pairing.json`，只有本人可讀)，主機服務用它向後台領中繼憑證;後台只認它的 SHA-256 雜湊。設定與移除比照推播配對:app 以 `relay.install`／`relay.remove`(寫入類，唯讀裝置被拒)，主機上以 `purrdr relay set --key-stdin …|remove|status`(金鑰只從 stdin 收，不收命令列參數:參數會出現在行程清單與 shell 歷史)。不進 log、稽核與任何回覆(只回雜湊)。
 _Avoid_: 推播配對密鑰(那是推播用的另一把)、API key、憑證(憑證是 2 分鐘的短效簽名，不是金鑰)
 
 **中繼憑證**(Relay ticket):

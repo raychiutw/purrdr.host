@@ -25,6 +25,8 @@ usage: purrdr <command>  (same as purrdr-host-service <command>)
   purrdr pair [--read-only] [--address <https address>] [--wait]   show a pairing QR code
   purrdr devices                                                   list paired devices
   purrdr revoke <device id>                                        remove a paired device
+  purrdr relay set --key-stdin --ticket-endpoint <https url> --relay-endpoint <wss url> | remove | status
+                                                                   set up Relay Mode (the key is read from stdin, never from an argument)
   purrdr bypass-permissions allow|deny                             allow or block starting Claude with bypassPermissions from the app
   purrdr install [options]                                         install or reinstall (see Install options)
   purrdr status                                                    show the service status
@@ -44,7 +46,7 @@ Used by Antigravity (set up from the Purrdr app):
 Used by Claude Code (set up from the Purrdr app):
   purrdr-host-service claude-hook                                  pass hook events to the host service (herdr panes only)
 
-pair, devices, revoke and bypass-permissions also take --state-dir <dir> (default ~/.purrdr/host-service).
+pair, devices, revoke, relay and bypass-permissions also take --state-dir <dir> (default ~/.purrdr/host-service).
 
 Install options (each can also be set with an environment variable; an option wins over the variable):
   --port <port>             local port                    PURRDR_PORT
@@ -92,7 +94,7 @@ impl Subcommand {
             // 自動啟動以完整名稱不帶參數啟動服務。
             [] if invoked_as_alias => Subcommand::AliasUsage,
             [flag] if matches!(flag.as_str(), "--version" | "-V") => Subcommand::Version,
-            [command, ..] if matches!(command.as_str(), "pair" | "devices" | "revoke" | "bypass-permissions") => Subcommand::Management,
+            [command, ..] if matches!(command.as_str(), "pair" | "devices" | "revoke" | "relay" | "bypass-permissions") => Subcommand::Management,
             _ => InstallCommand::parse(arguments).map_or(Subcommand::Service, Subcommand::Install),
         }
     }
