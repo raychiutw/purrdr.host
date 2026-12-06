@@ -127,3 +127,39 @@ fn the_usage_text_points_to_stdin_not_a_key_argument() {
     assert!(usage.contains("--key-stdin"), "{usage}");
     assert!(!usage.contains("--key <"), "{usage}");
 }
+
+#[test]
+fn the_equals_form_of_the_key_argument_is_refused_without_echoing_it_too() {
+    // `--key=<hex>` 不能掉進「unknown argument」把整個參數(含金鑰)印出來。
+    let directory = tempfile::tempdir().unwrap();
+    let error = run(&format!("relay set --key={KEY} {ENDPOINTS}"), directory.path()).unwrap_err();
+    assert!(error.contains("--key-stdin"), "{error}");
+    assert!(!error.contains(KEY), "{error}");
+    assert!(PairingStore::new(directory.path()).load().unwrap().is_none());
+}
+
+#[test]
+fn a_byte_order_mark_in_front_of_the_key_is_ignored() {
+    // Windows 的記事本或 Get-Content 存出來的檔案開頭可能有 BOM:不能讓人看到「不是 64 個 hex」卻看不出原因。
+    let directory = tempfile::tempdir().unwrap();
+    run_with_stdin(&format!("relay set --key-stdin {ENDPOINTS}"), directory.path(), &format!("\u{feff}{KEY}\r\n")).unwrap();
+    assert_eq!(PairingStore::new(directory.path()).load().unwrap().unwrap().key, KEY);
+}
+
+#[test]
+fn set_only_options_are_refused_where_they_would_be_silently_ignored() {
+    let directory = tempfile::tempdir().unwrap();
+    let set = format!("relay set --key-stdin {ENDPOINTS}");
+    run_with_stdin(&set, directory.path(), &format!("{KEY}\n")).unwrap();
+    for text in [
+        "relay remove --key-stdin",
+        "relay status --key-stdin",
+        "relay status --ticket-endpoint https://b.example/t",
+        "relay remove --relay-endpoint wss://r.example",
+        "pair --key-stdin",
+        "devices --ticket-endpoint https://b.example/t",
+    ] {
+        assert!(run(text, directory.path()).is_err(), "{text}");
+    }
+    assert!(PairingStore::new(directory.path()).load().unwrap().is_some(), "被拒絕的 remove 不能真的移除");
+}

@@ -3,7 +3,8 @@
 //!   `--wait` 印完後等使用者按 Enter 才結束(herdr 快捷鍵的 popup 在指令結束時就關掉，raychiutw/purrdr.host#47)
 //! - `devices`:列出裝置與最後連線時間
 //! - `revoke <裝置 ID>`:撤銷裝置
-//! - `relay set --key <64 位 hex> --ticket-endpoint <https 網址> --relay-endpoint <wss 網址>`／`relay remove`／`relay status`:中繼配對(#219，比照推播配對)
+//! - `relay set --key-stdin --ticket-endpoint <https 網址> --relay-endpoint <wss 網址>`／`relay remove`／`relay status`:中繼配對(#219，比照推播配對);
+//!   金鑰只從 stdin 收(命令列參數會出現在行程清單與 shell 歷史，#224)
 //! - `bypass-permissions allow|deny`:允許或關閉 app 以 Claude 的略過權限啟動 Agent(只能在主機上改，預設允許)
 //!
 //! 每個指令都接受 `--state-dir <資料夾>`(預設 `~/.purrdr/host-service`)。
@@ -19,6 +20,10 @@ use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
 use crate::device_store::{Approval, Device, DeviceStore, PAIRING_CODE_LIFETIME, RevokeFailure};
 use crate::herdr_socket::{Platform, SocketEnvironment};
 use crate::state_directory::resolve_state_directory;
+
+/// 命令列上的金鑰一律拒絕(`--key <hex>`、`--key=<hex>` 都是);訊息不含那個值,它就是金鑰。
+const KEY_ARGUMENT_REFUSED: &str =
+    "--key is not accepted: a key on the command line shows in the process list and the shell history; use --key-stdin and give the key on stdin";
 
 const USAGE: &str = "usage: purrdr pair [--read-only] [--address <https address>] [--wait] | devices | revoke <device id> | relay set --key-stdin --ticket-endpoint <https url> --relay-endpoint <wss url>|remove|status | bypass-permissions allow|deny  [--state-dir <dir>]";
 
@@ -45,7 +50,8 @@ impl Options {
                 "--state-dir" => options.state_directory = Some(PathBuf::from(value()?)),
                 "--address" => options.address = Some(value()?),
                 // 不收命令列上的金鑰,也不把後面那個值印出來(它就是金鑰)。
-                "--key" => return Err("--key is not accepted: a key on the command line shows in the process list and the shell history; use --key-stdin and give the key on stdin".to_owned()),
+                "--key" => return Err(KEY_ARGUMENT_REFUSED.to_owned()),
+                flag if flag.starts_with("--key=") => return Err(KEY_ARGUMENT_REFUSED.to_owned()),
                 "--key-stdin" => options.key_from_stdin = true,
                 "--ticket-endpoint" => options.ticket_endpoint = Some(value()?),
                 "--relay-endpoint" => options.relay_endpoint = Some(value()?),
@@ -66,7 +72,12 @@ pub fn waits_for_enter(arguments: &[String]) -> bool {
 
 /// 執行管理指令，回傳要印到 stdout 的內容;錯誤時回傳要印到 stderr 的訊息。
 pub fn run(arguments: &[String], platform: Platform, environment: &SocketEnvironment, now: SystemTime) -> Result<String, String> {
+    use std::io::IsTerminal;
     let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        // 手動在終端機打:沒有提示、貼上的金鑰還會被終端機回顯在畫面與捲動紀錄。不從終端機讀,請人用管線或檔案導入。
+        return run_with_input(arguments, platform, environment, now, &mut std::io::empty());
+    }
     run_with_input(arguments, platform, environment, now, &mut stdin.lock())
 }
 
@@ -85,6 +96,11 @@ pub fn run_with_input(
         .clone()
         .or_else(|| resolve_state_directory(platform, environment))
         .ok_or("cannot find the home directory; pass --state-dir")?;
+    // 只有 `relay set` 用的選項:別的指令收到就明確拒絕,不能默默忽略(例如 `relay remove --key-stdin` 其實沒讀金鑰)。
+    let is_relay_set = command == "relay" && options.positionals.first().is_some_and(|action| action == "set");
+    if !is_relay_set && (options.key_from_stdin || options.ticket_endpoint.is_some() || options.relay_endpoint.is_some()) {
+        return Err(USAGE.to_owned());
+    }
     let accepts_only = |allowed_positionals: usize, allows_pair_flags: bool| {
         if options.positionals.len() != allowed_positionals || (!allows_pair_flags && (options.read_only || options.wait || options.address.is_some())) {
             Err(USAGE.to_owned())
@@ -210,7 +226,7 @@ fn read_key(input: &mut dyn std::io::BufRead) -> Result<String, String> {
     BufReader::new(input.take(1024))
         .read_line(&mut line)
         .map_err(|_| "cannot read the key from stdin".to_owned())?;
-    let key = line.trim();
+    let key = line.trim_start_matches('\u{feff}').trim();
     if key.is_empty() {
         return Err("no key on stdin; pipe the 64-character hex key into `purrdr relay set --key-stdin`".to_owned());
     }
