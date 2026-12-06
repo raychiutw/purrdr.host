@@ -18,7 +18,8 @@ Codex 0.157.0 起,TUI 預設連同一使用者的**共用 daemon**。SessionStar
 - **不快取。** 每次都讀 Pane 當下的標題;`/new`、`resume` 之後標題跟著變,對應也跟著變,不需要特別處理。daemon 裡沒有 Pane 的 thread(`/new` 留下的舊 thread、ephemeral thread)忽略,以 Pane 標題為準;比對用 `thread/loaded/list`,不用 `thread/list`(rollout 落地前是空的)。
 - **修正放在主機服務讀 herdr 快照的那一處。** 主機服務唯一請求 `session.snapshot` 的地方(`HerdrState`)在讀到快照後,若有 Codex Pane 的標題帶 thread ID,才向 daemon 要已載入清單並更正 `agents` 與 `panes` 的 `agent_session`;連不上 daemon 就維持 herdr 的值。核准、即時層、`transcript.locate` 與 app 看到的 Pane 因此一次都對,不等上游。
 - **標題設定要使用者同意。** 在 `config.toml` 的 `tui.terminal_title` 後面加 `thread-id`,流程比照 Agent 整合(`agent_integration`):先列出會改的檔案、取得同意才改、寫還原紀錄,還原只移除我們加的那一項,使用者原有設定保留。不用 `-c` 注入:帶 `-c` 的 Codex 不連 daemon(實測)。
-- **啟動器依設定決定。** 啟動時檢查 `config.toml` 有 `thread-id` 標題才省略 `--no-daemon`、連 daemon;沒有就維持 `--no-daemon`(現狀)。macOS 先做,Windows 在有實測前保持 `--no-daemon`。
+- **啟動器依設定決定。** 啟動時檢查 `config.toml` 有 `thread-id` 標題才省略 `--no-daemon`、連 daemon;沒有就維持 `--no-daemon`(現狀)。只在 macOS 開放;Windows、Linux 在有實測前保持 `--no-daemon`(raychiutw/purrdr.host#230)。
+- **標題沒生效就退回。** 省略 `--no-daemon` 後,啟動器在背景最多看 30 秒 Pane 標題(`herdr pane get`):沒出現可解析的 thread ID(Codex 升版改格式、標題預算被前面的項目吃掉等)就寫標記檔,下次啟動回到 `--no-daemon`;標記比設定或 Codex 執行檔舊就忽略(改了設定、升了版會再試)。取捨:剛啟動時的選單或提示可能讓標題暫時沒有 ID 而誤判,方向是安全的(退回現狀)。
 
 ## 實測依據(隔離的家目錄與獨立 herdr session)
 
@@ -40,4 +41,4 @@ Pane 內任何程式(包含 Agent 跑的指令、`cat` 出來的檔案)都能用
 
 ## 已知缺口
 
-Windows 的標題行為、Codex 忙碌時標題是否被改寫、`terminal_title` 放多個項目時 29 字元預算是否改變,尚未實測。ADR 的啟動器行為先只在 macOS 開放。
+Windows 的標題行為、Codex 忙碌時標題是否被改寫、`terminal_title` 放多個項目時 29 字元預算是否改變,尚未實測。ADR 的啟動器行為先只在 macOS 開放(#230 已實作並以真 Codex 驗證:兩個 Pane、`/new`、`resume`)。

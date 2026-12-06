@@ -3,7 +3,7 @@
 //! herdr 靠 SessionStart hook 認 pane,hook 讀的是「跑這個 session 的程序」的環境變數。Codex 連共用 daemon 時,
 //! 跑 session 的是 daemon,它繼承的是「最先把它啟動的那個 pane」的環境，其他 pane 的 session 會被報成那個 pane(認錯);
 //! 不連 daemon(`--no-daemon`)時跑 session 的就是 TUI 本身,`HERDR_ENV`／`HERDR_PANE_ID`／`HERDR_SOCKET_PATH` 本來就在。
-//! 所以啟動器放在 `~/.local/bin/codex`,在 herdr pane 裡固定加 `--no-daemon`,不再用 `-c` 注入環境變數
+//! 所以啟動器放在 `~/.local/bin/codex`,在 herdr pane 裡預設加 `--no-daemon`(macOS 且標題已設定 `thread-id` 才省略,raychiutw/purrdr.host#230、ADR-0028),不再用 `-c` 注入環境變數
 //! (帶 `-c` 的 codex 本來就不連 daemon,注入是多餘的)。已安裝的舊版啟動器(有安裝紀錄、內容沒被改過)由 install 換成新版。檔案與安裝紀錄(`~/.purrdr/codex-launcher/journal.json`)
 //! 與 app 的 `CodexLauncherHost`(purrdr.ios)相同，app 經 SSH 先前裝的由主機服務接手;不覆蓋使用者自己的 codex。
 //! Windows 改在 PowerShell profile 加一段 `codex` 函式(`codex_profile.rs`,raychiutw/purrdr.host#165)。
@@ -36,7 +36,8 @@ static SERIAL: Mutex<()> = Mutex::new(());
 /// pane 外原樣交給真的 codex。
 const LAUNCHER_SCRIPT: &str = r##"#!/bin/sh
 # Purrdr 的 Codex 啟動器：由 Purrdr 安裝，在 Purrdr 移除「Codex 啟動器」就會還原。
-# 在 herdr 的 pane 裡執行時，固定加上 --no-daemon(不連共用 daemon,session 才會算在這個 pane);其餘參數原樣傳下去。
+# 在 herdr 的 pane 裡執行時，預設加上 --no-daemon(不連共用 daemon,session 才會算在這個 pane);
+# 只有 macOS 且 Codex 的標題已設定含 thread-id 才省略(ADR-0028);其餘參數原樣傳下去。
 self_dir="$HOME/.local/bin"
 real=
 old_ifs=$IFS
@@ -78,8 +79,62 @@ while [ "$remaining" -gt 0 ]; do
   fi
   set -- "$@" "$argument"
 done
-if [ -z "$seen_no_daemon" ] && { [ "${HERDR_ENV:-}" = "1" ] || [ -n "${HERDR_PANE_ID:-}" ]; }; then
-  set -- --no-daemon "$@"
+in_pane=
+if [ "${HERDR_ENV:-}" = "1" ] || [ -n "${HERDR_PANE_ID:-}" ]; then
+  in_pane=1
+fi
+# macOS 且 Codex 的標題已設定含 thread-id(ADR-0028)才連共用 daemon;其餘一律 --no-daemon。
+# 上次啟動後標題沒出現 thread ID 會留下標記檔,設定或 Codex 比標記新(使用者改了設定、升了版)才再試一次。
+state_directory="$HOME/.purrdr/codex-launcher"
+marker="$state_directory/title-unverified"
+share_daemon=
+if [ -n "$in_pane" ] && [ "$(uname -s 2>/dev/null)" = "Darwin" ]; then
+  config="${CODEX_HOME:-$HOME/.codex}/config.toml"
+  if [ -f "$config" ] && awk '
+    { line = $0; sub(/[ \t]*#.*$/, "", line) }
+    !collecting && line ~ /^[ \t]*\[/ { in_tui = (line ~ /^[ \t]*\[[ \t]*tui[ \t]*\][ \t]*$/); in_table = 1; next }
+    !collecting && ((in_tui && line ~ /^[ \t]*terminal_title[ \t]*=/) || (!in_table && line ~ /^[ \t]*tui[ \t]*\.[ \t]*terminal_title[ \t]*=/)) { collecting = 1; text = "" }
+    collecting {
+      text = text line
+      if (line ~ /\]/) {
+        gsub("\047", "\"", text)
+        if (text ~ /"thread-id"/) found = 1
+        collecting = 0
+      }
+    }
+    END { exit !found }
+  ' "$config" 2>/dev/null; then
+    share_daemon=1
+    if [ -e "$marker" ] && ! [ "$config" -nt "$marker" ] && ! [ "$real" -nt "$marker" ]; then
+      share_daemon=
+    fi
+  fi
+fi
+if [ -z "$seen_no_daemon" ] && [ -n "$in_pane" ]; then
+  if [ -z "$share_daemon" ]; then
+    set -- --no-daemon "$@"
+  else
+    # 連共用 daemon 的前提是標題帶 thread ID:啟動後在背景最多看 PURRDR_CODEX_TITLE_WAIT 秒(預設 30),
+    # 標題仍沒有可解析的 thread ID 就寫標記檔,下次啟動回到 --no-daemon。Codex 先結束、pane 不見或找不到 herdr 都不下結論。
+    launcher_pid=$$
+    wait_seconds=${PURRDR_CODEX_TITLE_WAIT:-30}
+    (
+      elapsed=0
+      while :; do
+        kill -0 "$launcher_pid" 2>/dev/null || exit 0
+        output=$(herdr pane get "$HERDR_PANE_ID" 2>/dev/null) || exit 0
+        title=$(printf '%s' "$output" | sed -n 's/.*"terminal_title":"\([^"]*\)".*/\1/p')
+        if printf '%s' "$title" | grep -Eq '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{5}'; then
+          rm -f "$marker"
+          exit 0
+        fi
+        [ "$elapsed" -ge "$wait_seconds" ] && break
+        sleep 1
+        elapsed=$((elapsed + 1))
+      done
+      mkdir -p "$state_directory" && : > "$marker"
+    ) >/dev/null 2>&1 </dev/null &
+  fi
 fi
 exec "$real" "$@"
 "##;
