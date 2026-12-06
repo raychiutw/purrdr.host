@@ -1,0 +1,166 @@
+//! 測試用的「app 端」握手(raychiutw/purrdr.host#219、ADR-0027):照規格獨立寫一份(不重用主機的實作)，
+//! 同時是 iOS 端對拍測試向量時的參考實作。
+
+#![allow(dead_code)]
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use ml_kem::ml_kem_768::{Ciphertext, DecapsulationKey};
+use ml_kem::{Decapsulate, KeyExport, Seed};
+use serde_json::Value;
+use snow::{Builder, TransportState};
+
+pub const SUITE: &str = "mlkem768-nkpsk0-x25519-chachapoly-sha256-v1";
+pub const NOISE_NAME: &str = "Noise_NKpsk0_25519_ChaChaPoly_SHA256";
+
+/// prologue 的編碼，照 ADR-0027:前綴、版本、suites 個數、每個 suite、選定 suite、kem 公鑰、kem 密文，數字 u32 大端，變長欄位前接 u32 大端長度。
+pub fn prologue(version: u32, offered: &[String], selected: &str, kem_public_key: &[u8], kem_ciphertext: &[u8]) -> Vec<u8> {
+    let mut bytes = b"purrdr-relay-prologue-v1\0".to_vec();
+    bytes.extend_from_slice(&version.to_be_bytes());
+    bytes.extend_from_slice(&(offered.len() as u32).to_be_bytes());
+    for suite in offered {
+        bytes.extend_from_slice(&(suite.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(suite.as_bytes());
+    }
+    for field in [selected.as_bytes(), kem_public_key, kem_ciphertext] {
+        bytes.extend_from_slice(&(field.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(field);
+    }
+    bytes
+}
+
+pub struct App {
+    dk: DecapsulationKey,
+    pub kem_public_key: Vec<u8>,
+}
+
+/// app 端握手進行中:送出的 suites、等主機回的 Noise 第二則。
+pub struct AppHandshake {
+    handshake: snow::HandshakeState,
+    pub prologue: Vec<u8>,
+    pub shared_secret: [u8; 32],
+    pub kem_ciphertext: Vec<u8>,
+    pub noise_message_1: Vec<u8>,
+}
+
+impl App {
+    pub fn from_seed(seed: [u8; 64]) -> Self {
+        let dk = DecapsulationKey::from_seed(Seed::try_from(&seed[..]).unwrap());
+        let kem_public_key = dk.encapsulation_key().to_bytes().as_slice().to_vec();
+        App { dk, kem_public_key }
+    }
+
+    /// 第一則明文(app → 主機)。
+    pub fn hello(&self, version: u64, suites: &[&str]) -> String {
+        format!(
+            r#"{{"v":{version},"suites":{},"kem_public_key":"{}"}}"#,
+            serde_json::to_string(suites).unwrap(),
+            BASE64.encode(&self.kem_public_key)
+        )
+    }
+
+    /// 收到主機的明文回覆後，解封裝、算 prologue 與 Noise 第一則。`offered` 是 app 自己送出的列表(不是中繼轉給主機的那份)。
+    pub fn answer(&self, offered: &[&str], reply: &str, host_public_key: &[u8; 32], ephemeral: Option<[u8; 32]>) -> Result<AppHandshake, String> {
+        let reply: Value = serde_json::from_str(reply).map_err(|error| error.to_string())?;
+        if let Some(code) = reply["error"]["code"].as_str() {
+            return Err(code.to_owned());
+        }
+        let selected = reply["suite"].as_str().ok_or("no suite")?;
+        if selected != SUITE {
+            return Err(format!("unexpected suite {selected}"));
+        }
+        let kem_ciphertext = BASE64
+            .decode(reply["kem_ciphertext"].as_str().ok_or("no ciphertext")?)
+            .map_err(|error| error.to_string())?;
+        // ML-KEM 隱式拒絕:密文被改動時不報錯，只得到另一把 secret，由 Noise 層失敗。
+        let shared = self
+            .dk
+            .decapsulate(&Ciphertext::try_from(kem_ciphertext.as_slice()).map_err(|_| "bad ciphertext length")?);
+        let mut shared_secret = [0u8; 32];
+        shared_secret.copy_from_slice(shared.as_ref());
+        let offered: Vec<String> = offered.iter().map(|suite| (*suite).to_owned()).collect();
+        let prologue = prologue(1, &offered, selected, &self.kem_public_key, &kem_ciphertext);
+        let mut builder = Builder::new(NOISE_NAME.parse().unwrap())
+            .remote_public_key(host_public_key)
+            .unwrap()
+            .psk(0, &shared_secret)
+            .unwrap()
+            .prologue(&prologue)
+            .unwrap();
+        if let Some(ephemeral) = &ephemeral {
+            builder = builder.fixed_ephemeral_key_for_testing_only(ephemeral);
+        }
+        let mut handshake = builder.build_initiator().unwrap();
+        let mut message = [0u8; 256];
+        let length = handshake.write_message(&[], &mut message).unwrap();
+        Ok(AppHandshake {
+            handshake,
+            prologue,
+            shared_secret,
+            kem_ciphertext,
+            noise_message_1: message[..length].to_vec(),
+        })
+    }
+}
+
+impl AppHandshake {
+    /// 收到主機的 Noise 第二則，進入傳輸模式。
+    pub fn finish(mut self, message_2: &[u8]) -> Result<(AppChannel, Vec<u8>), String> {
+        let mut payload = [0u8; 256];
+        self.handshake.read_message(message_2, &mut payload).map_err(|error| error.to_string())?;
+        let handshake_hash = self.handshake.get_handshake_hash().to_vec();
+        Ok((
+            AppChannel {
+                transport: self.handshake.into_transport_mode().unwrap(),
+            },
+            handshake_hash,
+        ))
+    }
+}
+
+pub struct AppChannel {
+    transport: TransportState,
+}
+
+impl AppChannel {
+    fn seal(&mut self, kind: u8, content: &[u8]) -> Vec<u8> {
+        let mut plaintext = vec![kind];
+        plaintext.extend_from_slice(content);
+        let mut ciphertext = vec![0u8; plaintext.len() + 16];
+        let length = self.transport.write_message(&plaintext, &mut ciphertext).unwrap();
+        ciphertext.truncate(length);
+        ciphertext
+    }
+
+    /// 加密通道裡的第一個訊息:裝置權杖(種類 5)。
+    pub fn auth(&mut self, token: &str) -> Vec<u8> {
+        self.seal(5, token.as_bytes())
+    }
+
+    /// 一則文字訊息(種類 1 = 最後一段;只給 65518 bytes 以內的)。
+    pub fn text(&mut self, text: &str) -> Vec<u8> {
+        self.seal(1, text.as_bytes())
+    }
+
+    /// 文字訊息切成多段(種類 0 = 還有後續，1 = 最後一段)。
+    pub fn text_in_parts(&mut self, text: &str, part_size: usize) -> Vec<Vec<u8>> {
+        let chunks: Vec<&[u8]> = text.as_bytes().chunks(part_size).collect();
+        let last = chunks.len() - 1;
+        chunks
+            .iter()
+            .enumerate()
+            .map(|(index, chunk)| self.seal(u8::from(index == last), chunk))
+            .collect()
+    }
+
+    pub fn ping(&mut self) -> Vec<u8> {
+        self.seal(2, &[])
+    }
+
+    /// 解主機送來的一則密文:(種類, 內容)。
+    pub fn open(&mut self, ciphertext: &[u8]) -> Result<(u8, Vec<u8>), String> {
+        let mut plaintext = vec![0u8; ciphertext.len()];
+        let length = self.transport.read_message(ciphertext, &mut plaintext).map_err(|error| error.to_string())?;
+        Ok((plaintext[0], plaintext[1..length].to_vec()))
+    }
+}

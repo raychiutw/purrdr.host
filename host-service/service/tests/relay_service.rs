@@ -48,7 +48,7 @@ async fn with_relay() -> (support::TestHostService, FakeRelay, FakeHerdr, TempDi
         directory.path().to_owned(),
         RelayRuntime {
             backend: relay.backend(),
-            handshake: session::passthrough(),
+            handshake: Some(session::passthrough()),
         },
     )
     .await;
@@ -186,12 +186,13 @@ async fn an_unknown_device_token_over_the_relay_is_rejected_like_on_a_websocket(
 }
 
 #[tokio::test]
-async fn without_relay_runtime_the_feature_is_not_advertised_and_nothing_connects() {
+async fn without_a_pairing_the_feature_is_advertised_but_the_service_stays_idle() {
     let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
     let service = start_service(herdr.socket.clone()).await;
     let mut peer = service.service.connect_in_memory(Some(service.device_token.clone()));
     let welcome = ask(&mut peer, json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
-    assert!(!welcome["features"].as_array().unwrap().contains(&json!("relay_mode")));
+    assert!(welcome["features"].as_array().unwrap().contains(&json!("relay_mode")));
+    // 預設的(真實)中繼設定、沒有中繼配對:不領憑證、不連線，狀態是未設定。
     let status = ask(&mut peer, json!({"type": "relay.status", "request_id": "s"})).await;
-    assert_eq!(status["state"], "disabled");
+    assert_eq!(status["state"], "not_configured");
 }

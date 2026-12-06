@@ -6,6 +6,7 @@
 pub mod codex_app_server;
 pub mod fake_relay;
 pub mod frozen_protocol;
+pub mod relay_app;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -880,7 +881,7 @@ async fn start_service_configured(
         login_shell,
         approval_push,
         CodexLiveOptions::default(),
-        None,
+        purrdr_host_service::relay::RelayRuntime::default(),
     )
     .await
 }
@@ -903,7 +904,7 @@ pub async fn start_codex_live_service(herdr_socket: HerdrSocket, transcripts: Tr
         LoginShellOptions::default(),
         ApprovalPush::default(),
         CodexLiveOptions { retry, requests: false },
-        None,
+        purrdr_host_service::relay::RelayRuntime::default(),
     )
     .await
 }
@@ -928,7 +929,7 @@ pub async fn start_codex_requests_service(
         LoginShellOptions::default(),
         ApprovalPush::default(),
         CodexLiveOptions { retry, requests: true },
-        None,
+        purrdr_host_service::relay::RelayRuntime::default(),
     )
     .await
 }
@@ -947,7 +948,7 @@ async fn start_service_with_codex_live(
     login_shell: LoginShellOptions,
     approval_push: ApprovalPush,
     codex_live: CodexLiveOptions,
-    relay: Option<purrdr_host_service::relay::RelayRuntime>,
+    relay: purrdr_host_service::relay::RelayRuntime,
 ) -> TestHostService {
     let state_root = tempfile::tempdir().unwrap();
     let state_path = state_directory.unwrap_or_else(|| state_root.path().to_owned());
@@ -1073,7 +1074,7 @@ pub async fn start_service_with_relay(herdr_socket: HerdrSocket, state_directory
         LoginShellOptions::default(),
         ApprovalPush::default(),
         CodexLiveOptions::default(),
-        Some(relay),
+        relay,
     )
     .await
 }

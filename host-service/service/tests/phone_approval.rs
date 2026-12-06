@@ -247,6 +247,7 @@ async fn welcome_declares_the_agent_requests_feature() {
             "codex_live",
             "codex_approval",
             "antigravity_approval",
+            "relay_mode",
             "host_identity"
         ])
     );
