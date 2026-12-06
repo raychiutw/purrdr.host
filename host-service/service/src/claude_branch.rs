@@ -131,15 +131,20 @@ pub fn current_branch_mask_from(lines: &[&str], anchor: Option<&Anchor>) -> Vec<
 }
 
 /// 這一批行(以 `anchor` 當鏈尾,沒有就用最後一則 user／assistant)裡,第 `from_index` 行(含)之後第一個屬於目前的鏈的行,
-/// 它的 `parentUuid` 就是更早的視窗接上目前的鏈的位置。找不到(沒有鏈、接點不在這批裡)時 `None`,往前翻就沒有接點可用。
+/// 它的 `parentUuid` 就是更早的視窗接上目前的鏈的位置。找不到時把進來的 `anchor` 原樣帶下去(沒有進來的接點才是 `None`)。
 pub fn older_anchor(lines: &[&str], anchor: Option<&Anchor>, from_index: usize) -> Option<Anchor> {
     let parsed: Vec<Option<Line>> = lines.iter().map(|line| parse(line)).collect();
     let parent_of: HashMap<&str, Option<&str>> = parsed.iter().flatten().map(|line| (line.uuid.as_str(), line.parent.as_deref())).collect();
+    // 這一頁算不出更精確的接點時,原樣把進來的接點帶給更早的頁:End 之前全是舊分支,
+    // 接點不在這頁或這頁沒有鏈上的行時,更早的頁仍要用同一個接點;掉成 None 會把舊分支當成目前的鏈。
+    let passed_on = || anchor.cloned();
     let Leaf::Uuid(leaf) = leaf_of(&parsed, &parent_of, anchor) else {
-        return None;
+        return passed_on();
     };
     let chain = chain_from(&parent_of, leaf);
-    let member = parsed.iter().skip(from_index).flatten().find(|line| chain.contains(line.uuid.as_str()))?;
+    let Some(member) = parsed.iter().skip(from_index).flatten().find(|line| chain.contains(line.uuid.as_str())) else {
+        return passed_on();
+    };
     Some(match &member.parent {
         Some(parent) => Anchor::Parent(parent.clone()),
         None => Anchor::End,
@@ -394,6 +399,21 @@ mod tests {
         );
         assert_eq!(older_anchor(&refs, None, 0), Some(Anchor::End), "從頭找,第一個鏈上的行是根 u1");
         assert_eq!(older_anchor(&refs, None, 99), None, "之後沒有鏈上的行");
+    }
+
+    #[test]
+    fn an_incoming_anchor_is_passed_on_when_this_window_cannot_refine_it() {
+        let lines = older_window();
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+
+        // End:更早的參與行都是舊分支,再往前翻也一樣;不能掉成沒有接點(會把舊分支當目前的鏈)。
+        assert_eq!(older_anchor(&refs, Some(&Anchor::End), 0), Some(Anchor::End));
+        // 接點不在這一頁裡:這頁全保留,更早的頁仍要用同一個接點。
+        let elsewhere = Anchor::Parent("somewhere-else".to_owned());
+        assert_eq!(older_anchor(&refs, Some(&elsewhere), 0), Some(elsewhere.clone()));
+        // 接點在這頁,但 from_index 之後沒有鏈上的行:同樣原樣帶下去。
+        let a1 = Anchor::Parent("a1".to_owned());
+        assert_eq!(older_anchor(&refs, Some(&a1), 99), Some(a1.clone()));
     }
 
     #[test]
