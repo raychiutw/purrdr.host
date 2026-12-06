@@ -1,0 +1,267 @@
+//! 一條連上中繼服務的連線上的工作(raychiutw/purrdr.host#219):
+//! 收中繼服務的「app 連上／離開」通知，每個 app 連線各自一條位元組通道(`ByteChannel`)，交給握手層(`Handshake`，獨立的 task，互不影響)
+//! 升級成主機服務協定的通道，再跑同一套主機服務協定(`connection::serve`)。握手層(端對端加密)另案實作，目前只有不加密的直通 `Passthrough`(測試替身)。同時最多 `MAXIMUM_APPS` 個，資料以連線 id 區分。
+//! 協定 ping 每 `PING_INTERVAL` 一次，連續 `MISSED_PONGS_LIMIT` 次沒回應就判定斷線。
+//!
+//! 中繼服務的線格式(purrdr.server 的 `relay/src/room.ts`):主機收到的 app 資料前面接 16 bytes 連線 id，送出時同樣用前綴指定對象;
+//! 通知是 JSON 文字訊息 `{"type":"app","state":"up"|"down","id":"<32 位小寫 hex>"}`、`{"type":"dropped","reason","id"?}`。
+//! 主機只送二進位資料(文字訊息會被中繼服務以 1003 關閉)。
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use futures_util::{sink, stream};
+use serde::Deserialize;
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
+use tokio::time::{Instant, MissedTickBehavior};
+
+use super::link::{BoxFuture, RelayLink, WireIn, WireOut};
+use crate::service_log::ServiceLog;
+use crate::transport::{Channel, ChannelClosed, InboundFrame, OutboundFrame};
+
+/// 同時最多服務幾個 app(與後台、中繼服務一致，ADR-0019)。
+pub const MAXIMUM_APPS: usize = 3;
+/// 協定 ping 的間隔與判定斷線的連續未回應次數(ADR-0018、ADR-0019)。
+pub const PING_INTERVAL: Duration = Duration::from_secs(20);
+pub const MISSED_PONGS_LIMIT: u32 = 2;
+/// 一條 app 連線從出現到完成握手與認證的上限。
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// 超過上限的連線收到的明文錯誤(握手層之前，所以不加密)。
+const ERROR_DEVICE_LIMIT_REPLY: &[u8] = br#"{\"error\":{\"code\":\"relay_device_limit\"}}"#;
+const CONNECTION_ID_BYTES: usize = 16;
+type ConnectionId = [u8; CONNECTION_ID_BYTES];
+/// 每條 app 連線待處理的密文數量;滿了就當成這條連線跟不上，丟掉它。
+const INBOUND_QUEUE: usize = 64;
+const FRAME_QUEUE: usize = 32;
+const OUTBOUND_QUEUE: usize = 128;
+
+/// 加密通道建好後交給誰處理(正式是 `connection::serve`;測試可換成別的)。第二個參數是 app 在加密通道裡送來的裝置權杖。
+pub type Accept = Arc<dyn Fn(Channel, Option<String>) -> BoxFuture<'static, ()> + Send + Sync>;
+
+pub struct SessionSettings {
+    pub handshake: Handshake,
+    pub accept: Accept,
+    pub log: ServiceLog,
+    /// 目前連線中的 app 數(給 `relay.status`)。
+    pub apps: Arc<AtomicUsize>,
+}
+
+/// 這條連線怎麼結束的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionEnd {
+    /// 連線斷了(帶中繼服務的 close code，沒有就是直接斷線)。
+    Closed(Option<u16>),
+    /// 連續沒回應協定 ping。
+    PingTimeout,
+}
+
+#[derive(Deserialize)]
+struct Notice {
+    #[serde(rename = "type")]
+    kind: String,
+    state: Option<String>,
+    reason: Option<String>,
+    id: Option<String>,
+}
+
+struct App {
+    inbound: mpsc::Sender<Vec<u8>>,
+}
+
+/// 跑到連線結束為止。
+pub async fn run(mut link: RelayLink, settings: &SessionSettings) -> SessionEnd {
+    let (to_relay, mut from_apps) = mpsc::channel::<(ConnectionId, Vec<u8>)>(OUTBOUND_QUEUE);
+    let mut tasks: JoinSet<()> = JoinSet::new();
+    let mut apps: HashMap<ConnectionId, App> = HashMap::new();
+    // 超過上限被拒絕的連線(值:是否已經回過錯誤)。
+    let mut refused: HashMap<ConnectionId, bool> = HashMap::new();
+    let mut ping = tokio::time::interval_at(Instant::now() + PING_INTERVAL, PING_INTERVAL);
+    ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut awaiting_pong = false;
+    let mut missed_pongs = 0u32;
+
+    let end = loop {
+        tokio::select! {
+            event = link.incoming.recv() => {
+                let Some(event) = event else { break SessionEnd::Closed(None) };
+                match event {
+                    WireIn::Close(code) => break SessionEnd::Closed(code),
+                    WireIn::Pong => {
+                        awaiting_pong = false;
+                        missed_pongs = 0;
+                    }
+                    WireIn::Text(text) => handle_notice(&text, &mut apps, &mut refused, &mut tasks, &to_relay, settings),
+                    WireIn::Binary(bytes) => handle_data(&bytes, &mut apps, &mut refused, &to_relay, settings).await,
+                }
+                settings.apps.store(apps.len(), Ordering::Relaxed);
+            }
+            Some((id, bytes)) = from_apps.recv() => {
+                let mut framed = Vec::with_capacity(CONNECTION_ID_BYTES + bytes.len());
+                framed.extend_from_slice(&id);
+                framed.extend_from_slice(&bytes);
+                if link.outgoing.send(WireOut::Binary(framed)).await.is_err() {
+                    break SessionEnd::Closed(None);
+                }
+            }
+            _ = ping.tick() => {
+                if awaiting_pong {
+                    missed_pongs += 1;
+                    if missed_pongs >= MISSED_PONGS_LIMIT {
+                        break SessionEnd::PingTimeout;
+                    }
+                }
+                awaiting_pong = true;
+                if link.outgoing.send(WireOut::Ping).await.is_err() {
+                    break SessionEnd::Closed(None);
+                }
+            }
+        }
+    };
+    settings.apps.store(0, Ordering::Relaxed);
+    let _ = link.outgoing.try_send(WireOut::Close);
+    // tasks 隨函式結束被 abort。
+    end
+}
+
+fn parse_id(text: &str) -> Option<ConnectionId> {
+    if text.len() != CONNECTION_ID_BYTES * 2 || !text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    let mut id = [0u8; CONNECTION_ID_BYTES];
+    for (index, slot) in id.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).ok()?;
+    }
+    Some(id)
+}
+
+fn handle_notice(
+    text: &str,
+    apps: &mut HashMap<ConnectionId, App>,
+    refused: &mut HashMap<ConnectionId, bool>,
+    tasks: &mut JoinSet<()>,
+    to_relay: &mpsc::Sender<(ConnectionId, Vec<u8>)>,
+    settings: &SessionSettings,
+) {
+    let Ok(notice) = serde_json::from_str::<Notice>(text) else { return };
+    let Some(id) = notice.id.as_deref().and_then(parse_id) else { return };
+    match (notice.kind.as_str(), notice.state.as_deref(), notice.reason.as_deref()) {
+        ("app", Some("up"), _) => {
+            if apps.contains_key(&id) {
+                return;
+            }
+            if apps.len() >= MAXIMUM_APPS {
+                settings.log.record("relay app connection refused: device limit reached");
+                refused.insert(id, false);
+                return;
+            }
+            let (inbound, inbound_queue) = mpsc::channel(INBOUND_QUEUE);
+            apps.insert(id, App { inbound });
+            tasks.spawn(app_connection(
+                id,
+                inbound_queue,
+                to_relay.clone(),
+                settings.handshake.clone(),
+                settings.accept.clone(),
+                settings.log.clone(),
+            ));
+        }
+        ("app", Some("down"), _) | ("dropped", _, Some("app_offline")) => {
+            apps.remove(&id);
+            refused.remove(&id);
+        }
+        _ => {}
+    }
+}
+
+async fn handle_data(
+    bytes: &[u8],
+    apps: &mut HashMap<ConnectionId, App>,
+    refused: &mut HashMap<ConnectionId, bool>,
+    to_relay: &mpsc::Sender<(ConnectionId, Vec<u8>)>,
+    settings: &SessionSettings,
+) {
+    let Some((id, payload)) = bytes.split_first_chunk::<CONNECTION_ID_BYTES>() else {
+        return;
+    };
+    if let Some(app) = apps.get(id) {
+        if app.inbound.try_send(payload.to_vec()).is_err() {
+            // 這條連線的處理跟不上或已經結束:丟掉它，不影響其他連線。
+            apps.remove(id);
+            settings.log.record("relay app connection dropped: cannot keep up");
+        }
+    } else if let Some(replied) = refused.get_mut(id)
+        && !*replied
+    {
+        *replied = true;
+        let _ = to_relay.send((*id, ERROR_DEVICE_LIMIT_REPLY.to_vec())).await;
+    }
+}
+
+/// 一條 app 連線上的位元組通道(已去掉連線 id 前綴):`incoming` 結束代表 app 離開。
+pub struct ByteChannel {
+    pub incoming: mpsc::Receiver<Vec<u8>>,
+    pub outgoing: mpsc::Sender<Vec<u8>>,
+}
+
+/// 握手層:把一條位元組通道升級成主機服務協定的通道與 app 送來的裝置權杖;握手失敗回 None(這條連線結束，不影響其他連線)。
+/// 之後換成 suite 協商加 Noise NK;`HANDSHAKE_TIMEOUT` 由呼叫端套用。
+pub type Handshake = Arc<dyn Fn(ByteChannel) -> BoxFuture<'static, Option<(Channel, Option<String>)>> + Send + Sync>;
+
+/// 不加密的直通(測試替身，**不可用於正式版**):第一則訊息是裝置權杖(UTF-8)，之後每則訊息就是一則 JSON 文字訊息。
+pub fn passthrough() -> Handshake {
+    Arc::new(|mut bytes: ByteChannel| {
+        Box::pin(async move {
+            let token = String::from_utf8(bytes.incoming.recv().await?).ok()?;
+            let ByteChannel { incoming, outgoing } = bytes;
+            let channel = Channel {
+                incoming: Box::pin(stream::unfold(incoming, |mut incoming| async move {
+                    let text = String::from_utf8(incoming.recv().await?).ok()?;
+                    Some((InboundFrame::Text(text), incoming))
+                })),
+                outgoing: Box::pin(sink::unfold(outgoing, |outgoing, frame: OutboundFrame| async move {
+                    match frame {
+                        OutboundFrame::Text(text) => outgoing.send(text.into_bytes()).await.map_err(|_| ChannelClosed)?,
+                        OutboundFrame::Ping => {}
+                        OutboundFrame::Close { .. } => return Err(ChannelClosed),
+                    }
+                    Ok::<_, ChannelClosed>(outgoing)
+                })),
+            };
+            Some((channel, Some(token)))
+        }) as BoxFuture<'static, _>
+    })
+}
+
+/// 一條 app 連線的全部生命週期:握手、跑主機服務協定。
+async fn app_connection(
+    id: ConnectionId,
+    inbound: mpsc::Receiver<Vec<u8>>,
+    to_relay: mpsc::Sender<(ConnectionId, Vec<u8>)>,
+    handshake: Handshake,
+    accept: Accept,
+    log: ServiceLog,
+) {
+    // 握手層的輸出轉成帶連線 id 的資料交給中繼服務。
+    let (outgoing, mut outgoing_queue) = mpsc::channel::<Vec<u8>>(FRAME_QUEUE);
+    let forward = tokio::spawn(async move {
+        while let Some(bytes) = outgoing_queue.recv().await {
+            if to_relay.send((id, bytes)).await.is_err() {
+                break;
+            }
+        }
+    });
+    let established = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake(ByteChannel { incoming: inbound, outgoing })).await;
+    let Ok(Some((channel, token))) = established else {
+        log.record("relay app handshake did not complete");
+        forward.abort();
+        return;
+    };
+    log.record("relay app connected");
+    accept(channel, token).await;
+    log.record("relay app disconnected");
+    forward.abort();
+}

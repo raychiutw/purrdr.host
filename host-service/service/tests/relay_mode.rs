@@ -1,0 +1,446 @@
+//! 中繼模式(raychiutw/purrdr.host#219):對行程內的假 relay 測領憑證、連線、多 app、退避、ping 與不連線的情況。
+//! 握手層(端對端加密)另案實作:這裡用不加密的直通當替身(第一則訊息是裝置權杖，之後每則是 JSON 文字)。
+//! 時間用 tokio 的暫停時鐘，不真的等。
+
+mod support;
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use purrdr_host_service::relay::session::{self, Accept};
+use purrdr_host_service::relay::supervisor::{BACKOFF_MAX, LASTING_RETRY, MINIMUM_TICKET_LIFETIME, STABLE_AFTER};
+use purrdr_host_service::relay::{ConnectError, Pairing, PairingStore, RelayControl, RelayState, Ticket, TicketError};
+use purrdr_host_service::service_log::ServiceLog;
+use purrdr_host_service::transport::{Channel, InboundFrame, OutboundFrame};
+use support::fake_relay::{FakeConnection, FakeRelay, settle};
+use tempfile::TempDir;
+use tokio::time::Instant;
+
+const KEY: &str = "ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12";
+
+fn pairing() -> Pairing {
+    Pairing {
+        key: KEY.to_owned(),
+        ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
+        relay_endpoint: "wss://relay.example".to_owned(),
+    }
+}
+
+/// 收到什麼就回 `echo:<原文>`;記下每條連線出示的裝置權杖。
+fn echo_accept(tokens: Arc<Mutex<Vec<String>>>) -> Accept {
+    Arc::new(move |mut channel: Channel, token: Option<String>| {
+        tokens.lock().unwrap().push(token.unwrap_or_default());
+        Box::pin(async move {
+            while let Some(frame) = channel.incoming.next().await {
+                if let InboundFrame::Text(text) = frame {
+                    let _ = channel.outgoing.send(OutboundFrame::Text(format!("echo:{text}"))).await;
+                }
+            }
+        })
+    })
+}
+
+struct Harness {
+    relay: FakeRelay,
+    control: RelayControl,
+    directory: TempDir,
+    tokens: Arc<Mutex<Vec<String>>>,
+    _task: tokio::task::JoinHandle<()>,
+}
+
+fn start(configured: bool) -> Harness {
+    let directory = tempfile::tempdir().unwrap();
+    if configured {
+        PairingStore::new(directory.path()).save(&pairing()).unwrap();
+    }
+    let relay = FakeRelay::new();
+    let control = RelayControl::new(directory.path(), true);
+    let tokens = Arc::new(Mutex::new(Vec::new()));
+    let task = control.spawn(
+        relay.backend(),
+        session::passthrough(),
+        echo_accept(tokens.clone()),
+        ServiceLog::under(directory.path()),
+    );
+    Harness {
+        relay,
+        control,
+        directory,
+        tokens,
+        _task: task,
+    }
+}
+
+/// 以 1 秒為單位推進虛擬時間，直到 `condition` 成立(最多 `limit`)。
+async fn advance_until(limit: Duration, mut condition: impl FnMut() -> bool) {
+    settle().await;
+    let mut elapsed = Duration::ZERO;
+    while !condition() {
+        assert!(elapsed < limit, "等了 {limit:?} 條件仍不成立");
+        tokio::time::advance(Duration::from_secs(1)).await;
+        elapsed += Duration::from_secs(1);
+        settle().await;
+    }
+}
+
+/// 推進虛擬時間;離目標還遠時用大步(省時間)，最後 30 秒以 1 秒為單位，所以邊界判斷精準。
+async fn advance(duration: Duration) {
+    settle().await;
+    let mut remaining = duration.as_secs();
+    while remaining > 0 {
+        let step = if remaining >= 60 { 10 } else { 1 };
+        tokio::time::advance(Duration::from_secs(step)).await;
+        remaining -= step;
+        settle().await;
+    }
+}
+
+const APP_A: [u8; 16] = [0xa; 16];
+const APP_B: [u8; 16] = [0xb; 16];
+const APP_C: [u8; 16] = [0xc; 16];
+const APP_D: [u8; 16] = [0xd; 16];
+
+async fn app_says(connection: &FakeConnection, id: [u8; 16], text: &str) {
+    connection.app_sends(id, text.as_bytes()).await;
+    settle().await;
+}
+
+async fn app_hears(connection: &FakeConnection) -> ([u8; 16], String) {
+    let (id, payload) = connection.app_receives().await;
+    (id, String::from_utf8(payload).unwrap())
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_pairing_means_no_outbound_connection_at_all() {
+    let harness = start(false);
+    advance(Duration::from_secs(3600)).await;
+
+    assert_eq!(harness.relay.ticket_requests(), 0, "沒有中繼配對不能向後台領憑證");
+    assert!(harness.relay.connect_attempts().is_empty(), "沒有中繼配對不能連中繼服務");
+    assert_eq!(harness.control.status().state, RelayState::NotConfigured);
+}
+
+#[tokio::test(start_paused = true)]
+async fn setting_the_pairing_later_connects_and_removing_it_disconnects() {
+    let harness = start(false);
+    advance(Duration::from_secs(30)).await;
+    assert_eq!(harness.relay.ticket_requests(), 0);
+
+    PairingStore::new(harness.directory.path()).save(&pairing()).unwrap();
+    harness.control.pairing_changed();
+    let connection = harness.relay.wait_for_connection(1).await;
+    settle().await;
+    assert_eq!(harness.control.status().state, RelayState::Connected);
+
+    PairingStore::new(harness.directory.path()).remove().unwrap();
+    harness.control.pairing_changed();
+    settle().await;
+    assert!(connection.host_gone(), "移除配對後要斷開中繼連線");
+    assert_eq!(harness.control.status().state, RelayState::NotConfigured);
+    let attempts = harness.relay.connect_attempts().len();
+    advance(Duration::from_secs(600)).await;
+    assert_eq!(harness.relay.connect_attempts().len(), attempts, "移除配對後不再重連");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_malformed_pairing_file_is_treated_as_no_pairing() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("relay-pairing.json"), b"{not json").unwrap();
+    let relay = FakeRelay::new();
+    let control = RelayControl::new(directory.path(), true);
+    let _task = control.spawn(
+        relay.backend(),
+        session::passthrough(),
+        echo_accept(Arc::default()),
+        ServiceLog::under(directory.path()),
+    );
+    advance(Duration::from_secs(60)).await;
+
+    assert_eq!(relay.ticket_requests(), 0);
+    assert_eq!(control.status().state, RelayState::NotConfigured);
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_ticket_error_code_is_reported_and_retried_slowly() {
+    for (error, code) in [
+        (TicketError::NotEnabled, "relay_not_enabled"),
+        (TicketError::QuotaExhausted, "relay_quota_exhausted"),
+        (TicketError::PairingInvalid, "relay_pairing_invalid"),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        PairingStore::new(directory.path()).save(&pairing()).unwrap();
+        let relay = FakeRelay::new();
+        relay.script_ticket(Err(error));
+        let control = RelayControl::new(directory.path(), true);
+        let _task = control.spawn(
+            relay.backend(),
+            session::passthrough(),
+            echo_accept(Arc::default()),
+            ServiceLog::under(directory.path()),
+        );
+        settle().await;
+
+        let status = control.status();
+        assert_eq!(status.state, RelayState::Waiting, "{code}");
+        assert_eq!(status.last_error, Some(code));
+        assert!(relay.connect_attempts().is_empty(), "{code}:沒領到憑證就不連");
+        // 這三種不會很快好:不用 30 秒的退避重打後台，改用長間隔。
+        advance(LASTING_RETRY - Duration::from_secs(1)).await;
+        assert_eq!(relay.ticket_requests(), 1, "{code}:長間隔內不重試");
+        advance(Duration::from_secs(2)).await;
+        assert_eq!(relay.ticket_requests(), 2, "{code}:長間隔後重試(並領到憑證、連上)");
+        assert_eq!(relay.connect_attempts().len(), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_ticket_about_to_expire_is_replaced_before_connecting() {
+    let directory = tempfile::tempdir().unwrap();
+    PairingStore::new(directory.path()).save(&pairing()).unwrap();
+    let relay = FakeRelay::new();
+    relay.script_ticket(Ok(Ticket::new("TICKET-SECRET-short", MINIMUM_TICKET_LIFETIME - Duration::from_secs(1))));
+    let control = RelayControl::new(directory.path(), true);
+    let _task = control.spawn(
+        relay.backend(),
+        session::passthrough(),
+        echo_accept(Arc::default()),
+        ServiceLog::under(directory.path()),
+    );
+    relay.wait_for_connection(1).await;
+
+    assert_eq!(relay.ticket_requests(), 2, "快到期的憑證要重領");
+    assert_eq!(relay.tokens_presented(), vec!["TICKET-SECRET-0".to_owned()], "連線用的是重領的新憑證");
+}
+
+#[tokio::test(start_paused = true)]
+async fn reconnecting_fetches_a_fresh_ticket_every_time() {
+    let harness = start(true);
+    let first = harness.relay.wait_for_connection(1).await;
+    first.close(None).await;
+    advance_until(Duration::from_secs(10), || harness.relay.connection_count() == 2).await;
+
+    assert_eq!(harness.relay.ticket_requests(), 2);
+    assert_eq!(
+        harness.relay.tokens_presented(),
+        vec!["TICKET-SECRET-0".to_owned(), "TICKET-SECRET-1".to_owned()],
+        "重連不能重用舊憑證"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_app_connection_is_served_independently_and_data_is_told_apart_by_id() {
+    let harness = start(true);
+    let connection = harness.relay.wait_for_connection(1).await;
+    connection.app_up(APP_A).await;
+    connection.app_up(APP_B).await;
+    settle().await;
+
+    app_says(&connection, APP_A, "token-a").await;
+    app_says(&connection, APP_B, "token-b").await;
+    app_says(&connection, APP_A, "from a").await;
+    app_says(&connection, APP_B, "from b").await;
+
+    let mut heard = vec![app_hears(&connection).await, app_hears(&connection).await];
+    heard.sort();
+    assert_eq!(heard, vec![(APP_A, "echo:from a".to_owned()), (APP_B, "echo:from b".to_owned())]);
+    let mut tokens = harness.tokens.lock().unwrap().clone();
+    tokens.sort();
+    assert_eq!(tokens, vec!["token-a".to_owned(), "token-b".to_owned()], "每條連線各自出示自己的權杖");
+    assert_eq!(harness.control.status().apps, 2);
+
+    // A 離開不影響 B。
+    connection.app_down(APP_A).await;
+    settle().await;
+    app_says(&connection, APP_B, "still here").await;
+    assert_eq!(app_hears(&connection).await, (APP_B, "echo:still here".to_owned()));
+    assert_eq!(harness.control.status().apps, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn at_most_three_apps_at_once_and_the_fourth_is_refused() {
+    let harness = start(true);
+    let connection = harness.relay.wait_for_connection(1).await;
+    for id in [APP_A, APP_B, APP_C, APP_D] {
+        connection.app_up(id).await;
+    }
+    settle().await;
+    assert_eq!(harness.control.status().apps, 3);
+
+    for (id, token) in [(APP_A, "a"), (APP_B, "b"), (APP_C, "c")] {
+        app_says(&connection, id, token).await;
+    }
+    // 第 4 個:收到明確的錯誤碼，沒有被服務。
+    app_says(&connection, APP_D, "d").await;
+    let (id, reply) = app_hears(&connection).await;
+    assert_eq!(id, APP_D);
+    assert!(reply.contains("relay_device_limit"), "{reply}");
+    assert_eq!(harness.tokens.lock().unwrap().len(), 3);
+
+    // 有人離開後，新的可以進來。
+    connection.app_down(APP_A).await;
+    connection.app_down(APP_D).await;
+    settle().await;
+    connection.app_up(APP_D).await;
+    settle().await;
+    app_says(&connection, APP_D, "d-again").await;
+    app_says(&connection, APP_D, "hello").await;
+    assert_eq!(app_hears(&connection).await, (APP_D, "echo:hello".to_owned()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn reconnect_backs_off_exponentially_up_to_thirty_seconds() {
+    let harness = start(true);
+    for _ in 0..8 {
+        harness.relay.script_connect(Err(ConnectError::Network));
+    }
+    advance_until(Duration::from_secs(600), || harness.relay.connect_attempts().len() >= 8).await;
+
+    let attempts = harness.relay.connect_attempts();
+    let gaps: Vec<u64> = attempts.windows(2).map(|pair| (pair[1] - pair[0]).as_secs()).collect();
+    assert_eq!(gaps, vec![1, 2, 4, 8, 16, 30, 30]);
+    assert_eq!(Duration::from_secs(*gaps.last().unwrap()), BACKOFF_MAX);
+    assert_eq!(harness.relay.ticket_requests(), 8, "每次重連都重領憑證");
+}
+
+#[tokio::test(start_paused = true)]
+async fn backoff_resets_after_a_stable_connection_but_not_after_a_short_one() {
+    let harness = start(true);
+    // 連線只撐 5 秒就被回收:退避不歸零，一次比一次久。
+    let mut closed_at = Vec::new();
+    for round in 1..=3 {
+        let connection = harness.relay.wait_for_connection(round).await;
+        settle().await;
+        advance(Duration::from_secs(5)).await;
+        closed_at.push(Instant::now());
+        connection.close(None).await;
+        advance_until(Duration::from_secs(60), || harness.relay.connection_count() == round + 1).await;
+    }
+    let attempts = harness.relay.connect_attempts();
+    let waits: Vec<u64> = (1..=3).map(|index| (attempts[index] - closed_at[index - 1]).as_secs()).collect();
+    assert_eq!(waits, vec![1, 2, 4], "短命的連線不能讓退避歸零");
+
+    // 這次撐過穩定時間:退避歸零，下一次重連只等 1 秒。
+    let connection = harness.relay.wait_for_connection(4).await;
+    advance(STABLE_AFTER + Duration::from_secs(1)).await;
+    let closed = Instant::now();
+    connection.close(None).await;
+    advance_until(Duration::from_secs(60), || harness.relay.connection_count() == 5).await;
+    assert_eq!((harness.relay.connect_attempts()[4] - closed).as_secs(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn quota_close_code_from_the_relay_means_a_long_wait_not_a_tight_loop() {
+    let harness = start(true);
+    let connection = harness.relay.wait_for_connection(1).await;
+    connection.close(Some(4429)).await;
+    settle().await;
+    assert_eq!(harness.control.status().last_error, Some("relay_quota_exhausted"));
+
+    advance(LASTING_RETRY - Duration::from_secs(5)).await;
+    assert_eq!(harness.relay.connect_attempts().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn protocol_ping_every_twenty_seconds_and_two_unanswered_pings_mean_disconnected() {
+    // 有回 pong:連線一直在，每 20 秒一個 ping。
+    let alive = start(true);
+    let connection = alive.relay.wait_for_connection(1).await;
+    advance(Duration::from_secs(19)).await;
+    assert_eq!(connection.pings(), 0);
+    advance(Duration::from_secs(2)).await;
+    assert_eq!(connection.pings(), 1);
+    advance(Duration::from_secs(200)).await;
+    assert_eq!(connection.pings(), 11, "19+2+200=221 秒內每 20 秒一個");
+    assert!(!connection.host_gone());
+    assert_eq!(alive.relay.connect_attempts().len(), 1);
+
+    // 都不回:第 3 個間隔(60 秒)判定斷線並重連。
+    let silent = {
+        let directory = tempfile::tempdir().unwrap();
+        PairingStore::new(directory.path()).save(&pairing()).unwrap();
+        let relay = FakeRelay::new();
+        relay.set_auto_pong(false);
+        let control = RelayControl::new(directory.path(), true);
+        let task = control.spawn(
+            relay.backend(),
+            session::passthrough(),
+            echo_accept(Arc::default()),
+            ServiceLog::under(directory.path()),
+        );
+        (relay, control, task, directory)
+    };
+    let (relay, control, _task, _directory) = silent;
+    let connection = relay.wait_for_connection(1).await;
+    advance(Duration::from_secs(59)).await;
+    assert!(!connection.host_gone(), "只漏一次 ping 不能斷線");
+    assert_eq!(connection.pings(), 2);
+    advance(Duration::from_secs(1)).await;
+    assert!(connection.host_gone(), "連續 2 次沒回應判定斷線");
+    assert_eq!(control.status().last_error, Some("relay_ping_timeout"));
+    advance_until(Duration::from_secs(10), || relay.connection_count() == 2).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn logs_and_audit_never_contain_tickets_keys_or_member_data() {
+    let harness = start(true);
+    harness.relay.script_ticket(Err(TicketError::PairingInvalid));
+    advance(Duration::from_secs(5)).await;
+    let connection = harness.relay.wait_for_connection(1).await;
+    connection.app_up(APP_A).await;
+    settle().await;
+    app_says(&connection, APP_A, "device-token-secret").await;
+    app_says(&connection, APP_A, "chat content").await;
+    connection.close(Some(1006)).await;
+    advance(Duration::from_secs(5)).await;
+
+    let mut text = String::new();
+    for entry in walk(harness.directory.path()) {
+        if entry.file_name().is_some_and(|name| name == "relay-pairing.json") {
+            continue;
+        }
+        text.push_str(&std::fs::read_to_string(&entry).unwrap_or_default());
+    }
+    assert!(text.contains("relay connected"), "log 有記連線狀態:{text}");
+    for secret in ["TICKET-SECRET", KEY, "device-token-secret", "chat content", "backend.example", "relay.example"] {
+        assert!(!text.contains(secret), "log 與稽核不能含 {secret}:{text}");
+    }
+    // Debug 輸出也不含憑證與金鑰。
+    assert!(!format!("{:?}", Ticket::new("TICKET-SECRET-x", Duration::from_secs(1))).contains("TICKET-SECRET"));
+    assert!(!format!("{:?}", pairing()).contains(KEY));
+}
+
+fn walk(directory: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(directory).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            files.extend(walk(&path));
+        } else {
+            files.push(path);
+        }
+    }
+    files
+}
+
+#[test]
+fn backend_replies_map_to_the_documented_ticket_errors() {
+    use purrdr_host_service::relay::real::parse_reply;
+    use std::time::SystemTime;
+    let now = SystemTime::now();
+    let error = |code: &str| format!(r#"{{"error":{{"code":"{code}","message":"x"}}}}"#);
+    assert_eq!(parse_reply(403, &error("relay_not_enabled"), now).unwrap_err(), TicketError::NotEnabled);
+    assert_eq!(parse_reply(429, &error("relay_quota_exhausted"), now).unwrap_err(), TicketError::QuotaExhausted);
+    assert_eq!(parse_reply(401, &error("relay_pairing_invalid"), now).unwrap_err(), TicketError::PairingInvalid);
+    assert_eq!(
+        parse_reply(503, &error("relay_unavailable"), now).unwrap_err(),
+        TicketError::Unavailable(Some(503))
+    );
+    assert_eq!(parse_reply(500, "<html>", now).unwrap_err(), TicketError::Unavailable(Some(500)));
+
+    let expires = humantime::format_rfc3339_millis(now + Duration::from_secs(120)).to_string();
+    let ticket = parse_reply(200, &format!(r#"{{"ticket":"TICKET-SECRET-z","expiresAt":"{expires}"}}"#), now).unwrap();
+    assert_eq!(ticket.token(), "TICKET-SECRET-z");
+    assert!(ticket.lifetime() > Duration::from_secs(119) && ticket.lifetime() <= Duration::from_secs(120));
+    assert_eq!(parse_reply(200, "{}", now).unwrap_err(), TicketError::Unavailable(Some(200)));
+}

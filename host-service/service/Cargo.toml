@@ -43,7 +43,8 @@ x25519-dalek = { version = "3.0.0", default-features = false, features = ["stati
 # 更新：向 GitHub Release 取版本與下載(rustls、ring)。
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 # app 的 WebSocket(axum 內建的不支援 permessage-deflate);zlib 讓 server_max_window_bits 協商正確。
-yawc = { version = "0.5.0", default-features = false, features = ["axum", "zlib"] }
+# tls／rustls-ring:中繼模式(#219)主機服務當 WebSocket client 連中繼服務的 wss://(rustls 與 ring 已在相依樹內)。
+yawc = { version = "0.5.0", default-features = false, features = ["axum", "zlib", "tls", "rustls-ring"] }
 zip = { version = "9.7.3", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(unix)'.dependencies]

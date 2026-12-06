@@ -431,7 +431,7 @@ impl PairingCredentials {
 
 /// 配對密鑰(64 位小寫 hex = 32 bytes)的雜湊:那 32 bytes 的 SHA-256,小寫 hex。
 /// 與 purrdr.server 的 `pairingKeyHash`(寫進 push_pairings.key_hash 的算法)一致;格式不合時 None。
-fn key_hash(key: &str) -> Option<String> {
+pub(crate) fn key_hash(key: &str) -> Option<String> {
     let valid = key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
     if !valid {
         return None;
@@ -455,7 +455,7 @@ fn validate_host_name(host_name: Option<&str>) -> Result<(), PushFailure> {
 }
 
 /// 後台錯誤本文 `{"error": {"code": …}}` 的錯誤碼;只收小寫英數與底線(不把任意內容轉給 app)。
-fn backend_error_code(reply: &str) -> Option<String> {
+pub(crate) fn backend_error_code(reply: &str) -> Option<String> {
     let value: Value = serde_json::from_str(reply).ok()?;
     let code = value["error"]["code"].as_str()?;
     let is_plain = !code.is_empty() && code.len() <= 64 && code.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');

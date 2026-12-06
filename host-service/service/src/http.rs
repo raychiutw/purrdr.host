@@ -106,6 +106,8 @@ pub(crate) struct ServiceContext {
     pub question_confirmation_wait: std::time::Duration,
     /// 這個程序裡撤銷的裝置 ID;連線收到自己的就主動關閉。
     pub revocations: tokio::sync::broadcast::Sender<String>,
+    /// 中繼模式(#219):查狀態、設定或移除配對後通知監督者。
+    pub relay: crate::relay::RelayControl,
 }
 
 impl ServiceContext {
