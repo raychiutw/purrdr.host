@@ -29,6 +29,13 @@ async fn handshake_exchanges_protocol_host_service_version_and_herdr_capabilitie
         .request(json!({"type": "hello", "request_id": "r1", "protocol_version": 1, "app_version": "1.4.0"}))
         .await;
     let host_id = welcome.as_object_mut().unwrap().remove("host_id");
+    assert!(
+        welcome
+            .as_object_mut()
+            .unwrap()
+            .remove("host_identity")
+            .is_some_and(|identity| identity["noise_public_key"].is_string())
+    );
 
     assert!(
         host_id.as_ref().and_then(|value| value.as_str()).is_some_and(|value| value.len() == 32),
@@ -47,7 +54,7 @@ async fn handshake_exchanges_protocol_host_service_version_and_herdr_capabilitie
                 "capabilities": ["detached_server_daemon", "health_check", "live_handoff", "ssh_agent_registration", "surface_interest"]
             },
             "read_only": false,
-            "features": ["agent_requests", "agent_questions", "herdr_theme", "codex_launcher", "workflow_parsed", "conversation_channel", "agent_integration", "directory_list_files", "you_should_know_actions", "folder_upload", "pane_presence", "slash_list_context", "authorized_key_restore", "device_revoke_self", "update_channel"]
+            "features": ["agent_requests", "agent_questions", "herdr_theme", "codex_launcher", "workflow_parsed", "conversation_channel", "agent_integration", "directory_list_files", "you_should_know_actions", "folder_upload", "pane_presence", "slash_list_context", "authorized_key_restore", "device_revoke_self", "update_channel", "deny_reason", "terminal_replay", "login_shell", "paged_tool_output", "device_approval", "push_status_key_hash", "push_preview", "shell_input_modes", "codex_live", "codex_approval", "antigravity_approval", "host_identity"]
         })
     );
     assert_eq!(herdr.methods(), ["ping"]);

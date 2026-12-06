@@ -292,7 +292,19 @@ async fn welcome_declares_the_question_feature_beside_agent_requests() {
             "slash_list_context",
             "authorized_key_restore",
             "device_revoke_self",
-            "update_channel"
+            "update_channel",
+            "deny_reason",
+            "terminal_replay",
+            "login_shell",
+            "paged_tool_output",
+            "device_approval",
+            "push_status_key_hash",
+            "push_preview",
+            "shell_input_modes",
+            "codex_live",
+            "codex_approval",
+            "antigravity_approval",
+            "host_identity"
         ])
     );
 }

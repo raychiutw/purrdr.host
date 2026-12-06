@@ -13,6 +13,8 @@ pub mod agent_observer;
 mod agent_push;
 pub mod agent_requests;
 mod antigravity_flow;
+pub mod antigravity_hook;
+pub(crate) mod antigravity_hooks;
 mod antigravity_question;
 pub mod antigravity_statusline;
 pub mod antigravity_transcript;
@@ -22,6 +24,7 @@ pub mod attention;
 pub mod audit_log;
 mod authorized_key;
 pub mod auto_update;
+mod claude_branch;
 pub mod claude_cli;
 pub mod claude_hook;
 pub(crate) mod claude_hooks;
@@ -29,11 +32,14 @@ pub mod claude_transcript;
 mod claude_usage;
 mod cli_search;
 pub(crate) mod codex_launcher;
+pub mod codex_live;
 pub(crate) mod codex_profile;
+mod codex_requests;
 pub mod codex_transcript;
 pub mod codex_usage;
 mod connection;
 pub mod conversation;
+pub mod device_approval;
 pub mod device_store;
 mod direct_push;
 mod directory_list;
@@ -53,12 +59,14 @@ pub mod host_bridge;
 pub mod host_files;
 pub mod host_heartbeat;
 mod host_id;
+mod host_identity;
 pub mod host_path_mentions;
 mod host_policy;
 mod host_probe;
 mod http;
 pub mod install;
 pub mod legacy_app;
+pub mod login_shell;
 pub mod management;
 mod message_text;
 pub mod model_catalog;
@@ -70,12 +78,19 @@ mod pane_terminal;
 mod permission_request;
 pub mod pi_journal;
 mod plan_usage;
+mod process_tree;
 mod push_delivery;
 mod push_plugin;
+mod push_preview;
 mod question_confirmation;
 mod question_request;
+pub mod rate_limit;
 mod request_stream;
+mod resident_models;
 mod retired_journal;
+mod shell_activity;
+mod terminal_model;
+mod tool_output;
 pub use push_plugin::{PluginUpdate, PluginUpdater};
 #[rustfmt::skip] // 由 codegen 產生。
 pub mod protocol;
@@ -141,6 +156,12 @@ pub struct HostServiceConfig {
     pub approval_wait: Duration,
     /// 提問回答送出後等對話紀錄出現結果的上限;逾時回「無法確認」。
     pub question_confirmation_wait: Duration,
+    /// 登入 Shell(#208);正式執行用預設值，測試換掉程式與時鐘。
+    pub login_shell: login_shell::LoginShellOptions,
+    /// 待核准的新裝置通知核准裝置的推播(#205);測試換成記錄用的 transport。
+    pub approval_push: device_approval::ApprovalPush,
+    /// Codex 即時層(#206);測試縮短重試間隔。
+    pub codex_live: codex_live::CodexLiveOptions,
 }
 
 /// 預設埠(127.0.0.1 上)。
@@ -203,6 +224,9 @@ impl HostServiceConfig {
             claude_cli: claude_cli::ClaudeCli::search(),
             approval_wait: agent_requests::DEFAULT_WAIT,
             question_confirmation_wait: agent_requests::DEFAULT_CONFIRMATION_WAIT,
+            login_shell: login_shell::LoginShellOptions::default(),
+            approval_push: device_approval::ApprovalPush::default(),
+            codex_live: codex_live::CodexLiveOptions::default(),
         })
     }
 }
@@ -220,10 +244,13 @@ pub struct RunningHostService {
     observer: Option<tokio::task::JoinHandle<()>>,
     /// 主機心跳的常駐 task。
     host_heartbeat: Option<tokio::task::JoinHandle<()>>,
+    codex_requests: Option<tokio::task::JoinHandle<()>>,
     /// 直接送推播的 lease;停止時收回，外掛才會立刻接回。
     lease: Option<direct_push::Lease>,
     /// 與服務共用 serial 鎖的外掛更新器(自動更新排程用)。
     plugin_updater: PluginUpdater,
+    /// 待核准裝置作廢的定時掃描。
+    approval_sweeper: tokio::task::JoinHandle<()>,
     /// 連線共用的依賴(記憶體通道接進來時用)。
     context: http::ServiceContext,
 }
@@ -255,11 +282,15 @@ impl RunningHostService {
 impl Drop for RunningHostService {
     fn drop(&mut self) {
         self.accept_loop.abort();
+        self.approval_sweeper.abort();
         if let Some(upload_cleanup) = &self.upload_cleanup {
             upload_cleanup.abort();
         }
         if let Some(observer) = &self.observer {
             observer.abort();
+        }
+        if let Some(codex_requests) = &self.codex_requests {
+            codex_requests.abort();
         }
         if let Some(host_heartbeat) = &self.host_heartbeat {
             host_heartbeat.abort();
@@ -267,6 +298,8 @@ impl Drop for RunningHostService {
         if let Some(lease) = &self.lease {
             lease.retire();
         }
+        // 主機服務結束時登入 Shell 全部結束(#208)。
+        self.context.login_shells.shutdown();
     }
 }
 
@@ -308,6 +341,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     });
     let plan_usage = plan_usage::PlanUsage::new(config.claude_cli, config.codex_cli.clone(), config.transcripts.home.clone());
     let agent_requests = agent_requests::AgentRequests::default();
+    let terminal_models = terminal_model::TerminalModels::default();
     let observer = config.observer.map(|options| {
         let observer = agent_observer::AgentObserver::load(&config.state_directory);
         let antigravity_questions = antigravity_flow::AntigravityQuestions::new(agent_state.clone(), agent_requests.clone(), config.transcripts.clone());
@@ -319,6 +353,8 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
             direct,
             plan_usage.clone(),
             antigravity_questions,
+            config.transcripts.clone(),
+            resident_models::ResidentModels::new(config.herdr_cli.clone(), terminal_models.clone()),
         );
         (observer, task)
     });
@@ -337,7 +373,26 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     let host_id = host_id::load_or_create(&config.state_directory)
         .inspect_err(|error| log.record(&format!("host ID was not saved: {error}")))
         .ok();
+    let host_identity = host_identity::load_or_create(&config.state_directory)
+        .inspect_err(|error| log.record(&format!("host identity was not saved: {error}")))
+        .ok()
+        .map(std::sync::Arc::new);
     retired_journal::delete(&config.state_directory, &log);
+    let audit = AuditLog::new(&config.state_directory);
+    let devices = DeviceStore::new(&config.state_directory);
+    let approvals = device_approval::ApprovalHub::new(devices.clone(), audit.clone(), config.approval_push, config.transcripts.home.clone());
+    let approval_sweeper = approvals.spawn_sweeper();
+    let login_shells = login_shell::LoginShells::start(config.login_shell, audit.clone(), config.transcripts.home.clone());
+    {
+        // 每次動到 Shell 與定期掃描都以裝置檔核對擁有者:已核准且未撤銷才算數;讀不到裝置檔不當成撤銷(同連線層)。
+        let devices = devices.clone();
+        login_shells.set_device_check(std::sync::Arc::new(move |device_id| match devices.devices() {
+            Ok(all) => all
+                .iter()
+                .any(|device| device.device_id == device_id && device.revoked_at.is_none() && device.approval == device_store::Approval::Approved),
+            Err(_) => true,
+        }));
+    }
     let context = http::ServiceContext {
         herdr,
         agent_state,
@@ -346,8 +401,11 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         herdr_cli: config.herdr_cli,
         plan_usage,
         slash_transcripts: slash_list::TranscriptCache::default(),
-        devices: DeviceStore::new(&config.state_directory),
-        audit: AuditLog::new(&config.state_directory),
+        devices,
+        approvals,
+        audit: audit.clone(),
+        rejection_throttle: http::new_rejection_throttle(),
+        pair_status_limiter: http::new_pair_status_limiter(),
         log: log.clone(),
         heartbeat: config.heartbeat,
         uploads,
@@ -357,10 +415,14 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
             state_directory: config.state_directory.clone(),
         },
         transcripts: config.transcripts,
+        codex_live: config.codex_live,
         service_management: config.service_management,
         pane_locks: pane_lock::PaneLocks::default(),
+        terminal_models,
+        login_shells,
         accepted_requests: accepted_requests::AcceptedRequests::load(&config.state_directory),
         host_id,
+        host_identity,
         hook_token: hook_events::load_or_create_token(&config.state_directory)
             .inspect_err(|error| log.record(&format!("hook token was not saved: {error}")))
             .ok(),
@@ -369,10 +431,11 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         question_confirmation_wait: config.question_confirmation_wait,
         revocations: tokio::sync::broadcast::channel(REVOCATION_CHANNEL_CAPACITY).0,
     };
+    let codex_requests = codex_requests::spawn(&context);
     let router = http::router(context.clone());
     let accept_log = log;
     let accept_loop = tokio::spawn(async move {
-        if let Err(error) = axum::serve(listener, router).await {
+        if let Err(error) = axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await {
             accept_log.record(&format!("host service stopped: {error}"));
         }
     });
@@ -384,6 +447,8 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         lease,
         plugin_updater,
         host_heartbeat,
+        codex_requests,
+        approval_sweeper,
         context,
     })
 }

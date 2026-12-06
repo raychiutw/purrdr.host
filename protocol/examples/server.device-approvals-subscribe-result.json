@@ -1,0 +1,1 @@
+{"type":"device_approvals.subscribe.result","request_id":"r60","stream_id":"approvals-1","pending":[{"approval_id":"9f2c41d07ab3e655","device_name":"Ray 的 iPad","read_only":false,"requested_at":"2026-12-05T09:30:00Z","expires_at":"2026-12-05T09:40:00Z"}]}

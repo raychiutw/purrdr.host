@@ -206,6 +206,16 @@ fn state(kind: &str, request_id: &str, plugin_installed: bool, paired: bool, oth
     reply
 }
 
+/// KEY(32 bytes 的 hex)解碼後的 SHA-256,小寫 hex —— 與 purrdr.server 的 `pairingKeyHash` 同算法。
+const KEY_HASH: &str = "4773d12e2371bb935b9a0f5439b4a1c3ad3f2414b86980f8418d1cfabdfadfef";
+
+/// 已配對的 push.status 也帶 key_hash 與「帶內容」開關(預設關,#215)。
+fn with_key_hash(mut reply: Value) -> Value {
+    reply["key_hash"] = json!(KEY_HASH);
+    reply["include_preview"] = json!(false);
+    reply
+}
+
 fn list_call(session: &str) -> String {
     format!("{session}plugin list --plugin purrdr.push --json")
 }
@@ -266,9 +276,48 @@ async fn second_device_only_adds_its_pairing() {
     let status_of_first = client.request(status("phone-a")).await;
 
     assert_eq!(reply, state("push.install.result", "i1", true, true, 1));
-    assert_eq!(status_of_first, state("push.status.result", "s1", true, true, 1));
+    assert_eq!(status_of_first, with_key_hash(state("push.status.result", "s1", true, true, 1)));
     assert!(harness.home_file(".purrdr/push-ipad-b/pairing").is_some());
     assert_eq!(harness.calls().iter().filter(|call| call.contains("install")).count(), installs_before);
+}
+
+async fn status_of_a_paired_device_reports_the_key_hash_but_never_the_key() {
+    let harness = Harness::start().await;
+    let mut client = harness.client().await;
+    client.request(install("phone-a")).await;
+
+    let reply = client.request(status("phone-a")).await;
+
+    assert_eq!(reply, with_key_hash(state("push.status.result", "s1", true, true, 0)));
+    let text = reply.to_string();
+    assert!(!text.contains(KEY), "{text}");
+    assert!(!text.contains(".purrdr") && !text.contains("pairing"), "{text}");
+    let audit = harness.service.audit_log();
+    assert!(!audit.contains(KEY), "{audit}");
+}
+
+async fn status_of_an_unpaired_device_omits_the_key_hash() {
+    let harness = Harness::start().await;
+    let mut client = harness.client().await;
+    client.request(install("phone-a")).await;
+
+    let reply = client.request(status("ipad-b")).await;
+
+    assert_eq!(reply["paired"], false, "{reply}");
+    assert!(reply.get("key_hash").is_none(), "{reply}");
+}
+
+async fn status_with_an_unreadable_pairing_omits_the_key_hash() {
+    let harness = Harness::start().await;
+    let mut client = harness.client().await;
+    client.request(install("phone-a")).await;
+    let file = harness.home.path().join(".purrdr/push-phone-a/pairing");
+    std::fs::write(&file, "purrdr-push 1\nendpoint=https://example.test\nkey=not-hex\n").unwrap();
+
+    let reply = client.request(status("phone-a")).await;
+
+    assert_eq!(reply["paired"], true, "{reply}");
+    assert!(reply.get("key_hash").is_none(), "{reply}");
 }
 
 async fn failed_plugin_install_leaves_the_home_as_before() {
@@ -295,6 +344,20 @@ async fn herdr_failing_to_list_plugins_is_reported() {
 
     assert_eq!(reply["code"], "push_plugin_failed");
     assert_eq!(reply["message"], "herdr server is not running");
+}
+
+/// 待核准的新裝置要通知核准裝置(raychiutw/purrdr.host#205):主機服務記下「哪支已配對裝置用哪個推播裝置 id」,
+/// 不在線時才找得到它的推播配對。
+async fn install_and_remove_record_which_push_device_belongs_to_the_installing_device() {
+    let harness = Harness::start().await;
+    let mut client = harness.client().await;
+    let host_device = harness.service.store().authenticate(&harness.service.device_token).unwrap().device_id;
+
+    client.request(install("phone-a")).await;
+    assert_eq!(harness.service.store().push_device(&host_device).unwrap().as_deref(), Some("phone-a"));
+
+    client.request(remove("phone-a")).await;
+    assert_eq!(harness.service.store().push_device(&host_device).unwrap(), None);
 }
 
 async fn removing_one_device_keeps_the_plugin_for_the_others() {
@@ -707,11 +770,23 @@ fn tests() -> Vec<TestCase> {
             Box::pin(install_writes_the_pairing_and_installs_the_plugin_without_session())
         }),
         ("second_device_only_adds_its_pairing", || Box::pin(second_device_only_adds_its_pairing())),
+        ("status_of_a_paired_device_reports_the_key_hash_but_never_the_key", || {
+            Box::pin(status_of_a_paired_device_reports_the_key_hash_but_never_the_key())
+        }),
+        ("status_of_an_unpaired_device_omits_the_key_hash", || {
+            Box::pin(status_of_an_unpaired_device_omits_the_key_hash())
+        }),
+        ("status_with_an_unreadable_pairing_omits_the_key_hash", || {
+            Box::pin(status_with_an_unreadable_pairing_omits_the_key_hash())
+        }),
         ("failed_plugin_install_leaves_the_home_as_before", || {
             Box::pin(failed_plugin_install_leaves_the_home_as_before())
         }),
         ("herdr_failing_to_list_plugins_is_reported", || {
             Box::pin(herdr_failing_to_list_plugins_is_reported())
+        }),
+        ("install_and_remove_record_which_push_device_belongs_to_the_installing_device", || {
+            Box::pin(install_and_remove_record_which_push_device_belongs_to_the_installing_device())
         }),
         ("removing_one_device_keeps_the_plugin_for_the_others", || {
             Box::pin(removing_one_device_keeps_the_plugin_for_the_others())

@@ -25,13 +25,17 @@ use crate::pane_guard::{self, GuardFailure};
 use crate::pane_screen;
 use crate::plan_usage::PlanUsage;
 use crate::protocol::{PaneQueue, QueueChanged, QueuePause, QueuedPrompt, ServerMessage};
+use crate::resident_models::ResidentModels;
 use crate::text_format::hex;
+use crate::transcript::{AgentSessionInfo, TranscriptEnvironment};
 use crate::update_push::HttpPushTransport;
 
 /// 每個 pane 最多排幾則。
 pub const MAXIMUM_QUEUED_PROMPTS: usize = 20;
 /// 每則最多幾 bytes(與 Pane 終端機單則輸入相同)。
 pub const MAXIMUM_PROMPT_BYTES: usize = 64 * 1024;
+/// 查 shell Pane 前景程序的預設間隔。
+pub const SHELL_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 /// 佇列檔名(狀態資料夾裡)。
 const QUEUE_FILE: &str = "send-queue.json";
 
@@ -48,6 +52,8 @@ pub struct ObserverOptions {
     pub stuck_after: Duration,
     /// 停在「需要你」多久再提醒。
     pub reminder_after: Duration,
+    /// 多久以 herdr `pane.process_info` 查一次 shell Pane 的前景程序(raychiutw/purrdr.host#203);沒有 shell Pane 時不查。
+    pub shell_check_interval: Duration,
 }
 
 impl Default for ObserverOptions {
@@ -58,6 +64,7 @@ impl Default for ObserverOptions {
             screen_check_interval: Duration::from_secs(30),
             stuck_after: STUCK_AFTER,
             reminder_after: REMINDER_AFTER,
+            shell_check_interval: SHELL_CHECK_INTERVAL,
         }
     }
 }
@@ -245,6 +252,7 @@ fn new_item_id() -> Result<String, getrandom::Error> {
 /// `home` 是推播配對(`~/.purrdr/push-*`)所在的家目錄;None 時不推播。
 /// `direct` 不為 None 時，轉換成 blocked／done 也由主機服務直接推播(raychiutw/purrdr.host#48):
 /// 每個檢查週期(預設 30 秒)重新判斷能不能送(舊版外掛在就不送)並更新 lease,訂閱斷掉時收回 lease。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn(
     state: HerdrState,
     observer: AgentObserver,
@@ -253,6 +261,8 @@ pub(crate) fn spawn(
     direct: Option<DirectDelivery>,
     plan_usage: PlanUsage,
     antigravity_questions: AntigravityQuestions,
+    transcripts: TranscriptEnvironment,
+    mut resident: ResidentModels,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         // 上次異常結束可能留下還新鮮的 lease;先收回，確定能送了才重新宣告。
@@ -267,6 +277,8 @@ pub(crate) fn spawn(
         let mut attention = AttentionDetector::new(options.stuck_after, options.reminder_after);
         let mut sending = false;
         let mut subscribed = false;
+        // 第一次檢查在一個週期之後(不在剛訂閱時就查)。
+        let mut shell_checks = shell_check_interval(options.shell_check_interval);
         let mut checks = check_interval(options.screen_check_interval);
         loop {
             tokio::select! {
@@ -275,6 +287,8 @@ pub(crate) fn spawn(
                     match event {
                         StateEvent::Subscribed { reconciliation, after_resubscribe } => {
                             if let Some(reconciliation) = reconciliation {
+                                // 每個 Pane 的常駐 terminal model(raychiutw/purrdr.host#202):補起新的、收掉關掉的。
+                                resident.reconcile(&reconciliation.panes, &reconciliation.targets);
                                 reconcile(&state, &observer, &mut attention, reconciliation, after_resubscribe, home.as_deref()).await;
                             }
                             sending = match &direct {
@@ -283,6 +297,7 @@ pub(crate) fn spawn(
                             };
                             subscribed = true;
                             checks = check_interval(options.screen_check_interval);
+                            shell_checks = shell_check_interval(options.shell_check_interval);
                         }
                         StateEvent::Changed { pane_id, previous, status, agent } => {
                             let now = Instant::now();
@@ -307,14 +322,16 @@ pub(crate) fn spawn(
                                 && let Some(kind) = direct_status(&status)
                                 && let Some(home) = home.as_deref()
                             {
-                                let (state, home) = (state.clone(), home.to_owned());
-                                tokio::spawn(async move { push(&state, &home, &pane_id, kind, work_seconds).await });
+                                let (state, home, transcripts) = (state.clone(), home.to_owned(), transcripts.clone());
+                                tokio::spawn(async move { push(&state, &home, &pane_id, kind, work_seconds, Some(&transcripts)).await });
                             }
                         }
+                        StateEvent::PanesResized { panes, targets } => resident.reconcile(&panes, &targets),
                         StateEvent::Lost => {
                             // 沒有人在觀察，收回 lease 讓外掛接手。
                             subscribed = false;
                             sending = false;
+                            state.shell_activity().clear();
                             if let Some(direct) = &direct {
                                 direct.release();
                             }
@@ -326,6 +343,9 @@ pub(crate) fn spawn(
                         sending = direct.refresh().await;
                     }
                     check_attention(&state, &mut attention, home.as_deref()).await;
+                }
+                _ = shell_checks.tick(), if subscribed => {
+                    check_shell_panes(&state, sending, home.as_deref()).await;
                 }
             }
         }
@@ -341,7 +361,7 @@ async fn reconcile(
     after_resubscribe: bool,
     home: Option<&Path>,
 ) {
-    let Reconciliation { previous, current } = reconciliation;
+    let Reconciliation { previous, current, .. } = reconciliation;
     // 重新訂閱的空檔裡變成 blocked／done 的 pane:外掛看到 lease 會讓位，所以由主機服務補送。
     if after_resubscribe && let Some(home) = home {
         for (pane_id, status) in &current {
@@ -349,7 +369,7 @@ async fn reconcile(
                 && let Some(kind) = direct_status(status)
             {
                 let (state, home, pane_id) = (state.clone(), home.to_owned(), pane_id.clone());
-                tokio::spawn(async move { push(&state, &home, &pane_id, kind, None).await });
+                tokio::spawn(async move { push(&state, &home, &pane_id, kind, None, None).await });
             }
         }
     }
@@ -383,12 +403,40 @@ async fn check_attention(state: &HerdrState, attention: &mut AttentionDetector, 
     // 另開 task 送：後台慢的時候不擋住 Send When Done 的事件處理。
     for (pane_id, status) in alerts {
         let (state, home) = (state.clone(), home.to_owned());
-        tokio::spawn(async move { push(&state, &home, &pane_id, status, None).await });
+        tokio::spawn(async move { push(&state, &home, &pane_id, status, None, None).await });
+    }
+}
+
+/// 第一次檢查在一個週期之後的 interval。
+fn shell_check_interval(period: Duration) -> tokio::time::Interval {
+    let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    interval
+}
+
+/// 查一輪 shell Pane 的前景程序(raychiutw/purrdr.host#203);跑了一陣子的指令回到 shell 時沿用既有的 `done` 推播。
+/// 沒有 shell Pane 時只讀 snapshot，不問 `pane.process_info`。
+async fn check_shell_panes(state: &HerdrState, sending: bool, home: Option<&Path>) {
+    let Ok(snapshot) = state.snapshot().await else {
+        return;
+    };
+    // 整輪有時間上限:herdr 卡住時不長時間擋住事件處理。
+    let Ok(finished) = tokio::time::timeout(Duration::from_secs(10), state.shell_activity().check(state.client(), &snapshot, Instant::now())).await else {
+        return;
+    };
+    // 與 Agent 的 done 一樣:只在主機服務負責送(沒有舊版外掛搶著送)時推。
+    let Some(home) = home.filter(|_| sending) else {
+        return;
+    };
+    for command in finished {
+        let (state, home) = (state.clone(), home.to_owned());
+        tokio::spawn(async move { push(&state, &home, &command.pane_id, "done", Some(command.busy_for.as_secs()), None).await });
     }
 }
 
 /// 推播一則 Agent 狀態:workspace 名稱與 session(靜音比對)取自當下的 snapshot。
-async fn push(state: &HerdrState, home: &Path, pane_id: &str, status: &'static str, work_seconds: Option<u64>) {
+/// `transcripts` 不為 None 且狀態是 done／blocked 時，開了「帶內容」的裝置會多帶最後回覆的開頭(raychiutw/purrdr.host#215)。
+async fn push(state: &HerdrState, home: &Path, pane_id: &str, status: &'static str, work_seconds: Option<u64>, transcripts: Option<&TranscriptEnvironment>) {
     let Ok(snapshot) = state.snapshot().await else {
         return;
     };
@@ -397,8 +445,13 @@ async fn push(state: &HerdrState, home: &Path, pane_id: &str, status: &'static s
         return;
     };
     let tab = tab_name(&snapshot, pane_id);
+    let source = transcripts.and_then(|environment| agent_session_info(&snapshot, pane_id).map(|info| (environment.clone(), info)));
     let (home, pane_id) = (home.to_owned(), pane_id.to_owned());
     let _ = tokio::task::spawn_blocking(move || {
+        let mut preview_source = move || {
+            let (environment, info) = source.as_ref()?;
+            last_reply(environment, info)
+        };
         agent_push::send(
             &home,
             &mut HttpPushTransport::default(),
@@ -408,15 +461,45 @@ async fn push(state: &HerdrState, home: &Path, pane_id: &str, status: &'static s
             session.as_deref(),
             tab.as_deref(),
             work_seconds,
+            &mut preview_source,
         );
     })
     .await;
 }
 
+/// pane 的 Agent 定位對話紀錄用的資訊(沒有 Agent 或 session 時 None)。
+fn agent_session_info(snapshot: &Value, pane_id: &str) -> Option<AgentSessionInfo> {
+    let agent = snapshot["snapshot"]["agents"].as_array()?.iter().find(|entry| entry["pane_id"] == pane_id)?;
+    Some(AgentSessionInfo {
+        agent: agent["agent"].as_str()?.to_owned(),
+        cwd: agent["cwd"].as_str().unwrap_or_default().to_owned(),
+        kind: agent["agent_session"]["kind"].as_str()?.to_owned(),
+        value: agent["agent_session"]["value"].as_str()?.to_owned(),
+    })
+}
+
+/// Agent 對話紀錄裡最後一則訊息的文字;最後一則是使用者的(Agent 還沒回覆)或讀不到時 None。
+fn last_reply(environment: &TranscriptEnvironment, info: &AgentSessionInfo) -> Option<String> {
+    let kind = AgentKind::from_herdr(&info.agent)?;
+    let path = crate::transcript::locate(environment, info).ok()?;
+    let preview = crate::conversation::preview(&path, kind, String::new(), None).ok()?;
+    if preview.is_from_user != Some(false) {
+        return None;
+    }
+    preview.text
+}
+
+/// snapshot 裡的這個 pane:先找 Agent 的條目，沒有(純終端機 Pane)就找 panes 的條目(兩者都有 workspace_id、tab_id)。
+fn pane_entry<'a>(snapshot: &'a Value, pane_id: &str) -> Option<&'a Value> {
+    ["agents", "panes"]
+        .iter()
+        .find_map(|list| snapshot[list].as_array()?.iter().find(|entry| entry["pane_id"] == pane_id))
+}
+
 /// pane 所在 workspace 的名稱(沒有名稱時用 workspace id,同主機外掛)。
 fn workspace_label(snapshot: &Value, pane_id: &str) -> Option<String> {
     let snapshot = &snapshot["snapshot"];
-    let workspace_id = snapshot["agents"].as_array()?.iter().find(|agent| agent["pane_id"] == pane_id)?["workspace_id"].as_str()?;
+    let workspace_id = pane_entry(snapshot, pane_id)?["workspace_id"].as_str()?;
     let label = snapshot["workspaces"]
         .as_array()
         .into_iter()
@@ -432,7 +515,7 @@ fn workspace_label(snapshot: &Value, pane_id: &str) -> Option<String> {
 /// 規則順序(`notify.sh`、`notify.ps1` 相同):修頭尾空白 → 最多 100 個 UTF-16 單位 → 不切開代理對 → 截斷後再修尾端空白。
 fn tab_name(snapshot: &Value, pane_id: &str) -> Option<String> {
     let snapshot = &snapshot["snapshot"];
-    let agent = snapshot["agents"].as_array()?.iter().find(|agent| agent["pane_id"] == pane_id)?;
+    let agent = pane_entry(snapshot, pane_id)?;
     let label = snapshot["tabs"]
         .as_array()
         .into_iter()
@@ -496,7 +579,7 @@ async fn send_next(state: &HerdrState, observer: &AgentObserver, pane_id: &str, 
             {
                 // 推播要抓 snapshot 再等 HTTP,不能卡住事件迴圈:與其他推播一樣 spawn 出去。
                 let (state, home, pane_id) = (state.clone(), home.to_owned(), pane_id.to_owned());
-                tokio::spawn(async move { push(&state, &home, &pane_id, "queue_paused", None).await });
+                tokio::spawn(async move { push(&state, &home, &pane_id, "queue_paused", None, None).await });
             }
             return;
         }

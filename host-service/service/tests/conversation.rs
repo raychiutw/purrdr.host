@@ -356,6 +356,270 @@ async fn a_vanished_transcript_ends_the_stream() {
     assert_eq!(push["ended"], "absent");
 }
 
+// MARK: - rewind 只顯示目前分支(#201)
+
+/// 帶 parentUuid 的 user 紀錄。
+fn user_child(uuid: &str, parent: &str, text: &str) -> String {
+    let mut line: Value = serde_json::from_str(&user_line(uuid, text)).unwrap();
+    line["parentUuid"] = json!(parent);
+    line.to_string() + "\n"
+}
+
+/// 明確帶 `parentUuid: null` 的 user 紀錄(分支判斷裡的「根」;沒有這個欄位的行不參與判斷、一律保留)。
+fn user_root(uuid: &str, text: &str) -> String {
+    let mut line: Value = serde_json::from_str(&user_line(uuid, text)).unwrap();
+    line["parentUuid"] = Value::Null;
+    line.to_string() + "\n"
+}
+
+fn assistant_child(uuid: &str, parent: &str, text: &str) -> String {
+    let mut line: Value = serde_json::from_str(&assistant_line(uuid, text)).unwrap();
+    line["parentUuid"] = json!(parent);
+    line.to_string() + "\n"
+}
+
+fn tool_use_child(uuid: &str, parent: &str, call: &str) -> String {
+    json!({"type": "assistant", "uuid": uuid, "parentUuid": parent,
+        "message": {"role": "assistant", "model": "claude-opus-4-6", "content": [{"type": "tool_use", "id": call, "name": "Bash", "input": {"command": "ls"}}]}})
+    .to_string()
+        + "\n"
+}
+
+fn tool_result_child(uuid: &str, parent: &str, call: &str) -> String {
+    json!({"type": "user", "uuid": uuid, "parentUuid": parent,
+        "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call, "content": "ok", "is_error": false}]}})
+    .to_string()
+        + "\n"
+}
+
+/// u1 → a1 → u2 → a2 之後，從 a1 分出 u2b → a3(rewind)。
+fn rewound_transcript() -> String {
+    user_line("u1", "第一句")
+        + &assistant_child("a1", "u1", "回覆一")
+        + &user_child("u2", "a1", "舊的第二句")
+        + &assistant_child("a2", "u2", "舊的回覆二")
+        + &user_child("u2b", "a1", "改過的第二句")
+        + &assistant_child("a3", "u2b", "新的回覆二")
+}
+
+#[tokio::test]
+async fn open_after_a_rewind_returns_only_the_current_branch() {
+    let fixture = Fixture::claude().await;
+    fixture.claude_transcript(&rewound_transcript());
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+
+    let reply = client.request(open_request("r2", "c1", &path, 10)).await;
+
+    assert_eq!(ids_of(&reply["page"]), ["u1", "a1", "u2b", "a3"], "{reply}");
+}
+
+/// 往前翻也只看目前的分支(#201):快照只取最後兩則(u2b、a3),往前翻那頁裡的 u2、a2 是 rewind 前的舊分支,
+/// 不能因為它們剛好是那一頁的最後兩行就被當成目前的鏈。
+#[tokio::test]
+async fn older_after_a_rewind_does_not_show_the_old_branch() {
+    let fixture = Fixture::claude().await;
+    fixture.claude_transcript(&rewound_transcript());
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+    let opened = client.request(open_request("r2", "c1", &path, 2)).await;
+    assert_eq!(ids_of(&opened["page"]), ["u2b", "a3"], "{opened}");
+    let cursor = opened["page"]["older_cursor"].as_str().expect("還有更早的訊息").to_owned();
+
+    let older = client
+        .request(json!({"type": "conversation.older", "request_id": "r3", "path": path, "cursor": cursor, "limit": 10}))
+        .await;
+
+    assert_eq!(ids_of(&older["page"]), ["u1", "a1"], "舊分支的 u2、a2 不能出現:{older}");
+}
+
+/// 一次翻一則:每一頁都接得上上一頁的目前分支,走到最前面時合起來正好是目前的鏈。
+#[tokio::test]
+async fn paging_older_one_message_at_a_time_after_a_rewind_walks_only_the_current_branch() {
+    let fixture = Fixture::claude().await;
+    fixture.claude_transcript(&rewound_transcript());
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+    let opened = client.request(open_request("r2", "c1", &path, 1)).await;
+    let mut seen = ids_of(&opened["page"]);
+    let mut cursor = opened["page"]["older_cursor"].as_str().map(str::to_owned);
+
+    let mut pages = 0;
+    while let Some(current) = cursor {
+        pages += 1;
+        assert!(pages < 10, "翻不完:{seen:?}");
+        let reply = client
+            .request(json!({"type": "conversation.older", "request_id": format!("o{pages}"), "path": path, "cursor": current, "limit": 1}))
+            .await;
+        let mut page_ids = ids_of(&reply["page"]);
+        page_ids.extend(seen);
+        seen = page_ids;
+        cursor = reply["page"]["older_cursor"].as_str().map(str::to_owned);
+    }
+
+    assert_eq!(seen, ["u1", "a1", "u2b", "a3"], "往前翻到最前面應該只有目前的鏈");
+}
+
+/// 回到第一則訊息重來(新的第一則 user 紀錄 parentUuid 是 null,與舊的第一則各自成為一個根):
+/// 往前翻到鏈的起點之後,更早的舊根那一串都是舊分支,不能再冒出來。
+#[tokio::test]
+async fn paging_older_stops_at_the_root_of_the_current_chain() {
+    let fixture = Fixture::claude().await;
+    fixture.claude_transcript(
+        &(user_root("u1", "舊的第一句")
+            + &assistant_child("a1", "u1", "舊的回覆")
+            + &user_root("u1b", "重來的第一句")
+            + &assistant_child("a1b", "u1b", "新的回覆")),
+    );
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+    let opened = client.request(open_request("r2", "c1", &path, 1)).await;
+    let mut seen = ids_of(&opened["page"]);
+    let mut cursor = opened["page"]["older_cursor"].as_str().map(str::to_owned);
+
+    let mut pages = 0;
+    while let Some(current) = cursor {
+        pages += 1;
+        assert!(pages < 10, "翻不完:{seen:?}");
+        let reply = client
+            .request(json!({"type": "conversation.older", "request_id": format!("o{pages}"), "path": path, "cursor": current, "limit": 1}))
+            .await;
+        let mut page_ids = ids_of(&reply["page"]);
+        page_ids.extend(seen);
+        seen = page_ids;
+        cursor = reply["page"]["older_cursor"].as_str().map(str::to_owned);
+    }
+
+    assert_eq!(seen, ["u1b", "a1b"], "舊的第一則那一串是舊分支");
+}
+
+/// 往前翻游標的分支接點是 app 帶回來的,不信任:格式不對就當沒有接點,不出錯、不 panic。
+#[tokio::test]
+async fn a_tampered_branch_anchor_in_the_older_cursor_is_ignored() {
+    let fixture = Fixture::claude().await;
+    fixture.claude_transcript(&rewound_transcript());
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+    let opened = client.request(open_request("r2", "c1", &path, 2)).await;
+    let cursor = opened["page"]["older_cursor"].as_str().expect("還有更早的訊息").to_owned();
+    let base = cursor.split('~').next().unwrap().to_owned();
+
+    for tampered in [
+        format!("{base}~has spaces"),
+        format!("{base}~{}", "x".repeat(500)),
+        format!("{base}~../../etc"),
+        format!("{base}~~~"),
+    ] {
+        let reply = client
+            .request(json!({"type": "conversation.older", "request_id": "t1", "path": path, "cursor": tampered, "limit": 10}))
+            .await;
+        assert_eq!(reply["type"], "conversation.older.result", "{tampered}:{reply}");
+    }
+    let unknown = client
+        .request(json!({"type": "conversation.older", "request_id": "t2", "path": path, "cursor": format!("{base}~no-such-uuid"), "limit": 10}))
+        .await;
+    assert_eq!(
+        ids_of(&unknown["page"]),
+        ["u1", "a1", "u2", "a2"],
+        "接點不在這頁裡:看不出誰是目前的鏈,全部保留(同接不上的片段):{unknown}"
+    );
+}
+
+#[tokio::test]
+async fn open_after_a_rewind_still_fills_the_limit_from_the_current_branch() {
+    let fixture = Fixture::claude().await;
+    fixture.claude_transcript(&rewound_transcript());
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+
+    let reply = client.request(open_request("r2", "c1", &path, 3)).await;
+
+    assert_eq!(ids_of(&reply["page"]), ["a1", "u2b", "a3"], "{reply}");
+}
+
+#[tokio::test]
+async fn a_rewind_while_following_pushes_a_reset_with_the_new_branch() {
+    let fixture = Fixture::claude().await;
+    let transcript = fixture.claude_transcript(&(user_line("u1", "第一句") + &assistant_child("a1", "u1", "回覆一") + &user_child("u2", "a1", "舊的第二句")));
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+    let first = client.request(open_request("r2", "c1", &path, 10)).await;
+    assert_eq!(ids_of(&first["page"]), ["u1", "a1", "u2"]);
+
+    append(&transcript, &user_child("u2b", "a1", "改過的第二句"));
+    let push = client.receive().await;
+
+    assert_eq!(push["type"], "conversation.update", "{push}");
+    assert_eq!(push["page"]["reset"], true, "rewind 要換掉整段對話:{push}");
+    assert_eq!(ids_of(&push["page"]), ["u1", "a1", "u2b"]);
+
+    append(&transcript, &assistant_child("a3", "u2b", "新的回覆"));
+    let next = client.receive().await;
+    assert_eq!(next["page"]["reset"], false, "reset 之後新分支上的新行是一般增量:{next}");
+    assert_eq!(ids_of(&next["page"]), ["a3"]);
+}
+
+#[tokio::test]
+async fn a_regenerated_reply_while_following_pushes_a_reset() {
+    let fixture = Fixture::claude().await;
+    let transcript = fixture.claude_transcript(&(user_line("u1", "問題") + &assistant_child("a1", "u1", "第一版")));
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+    client.request(open_request("r2", "c1", &path, 10)).await;
+
+    append(&transcript, &assistant_child("a1b", "u1", "重新生成"));
+    let push = client.receive().await;
+
+    assert_eq!(push["page"]["reset"], true, "{push}");
+    assert_eq!(ids_of(&push["page"]), ["u1", "a1b"]);
+}
+
+#[tokio::test]
+async fn a_linear_conversation_never_pushes_a_reset() {
+    let fixture = Fixture::claude().await;
+    let transcript = fixture.claude_transcript(&(user_line("u1", "你好") + &assistant_child("a1", "u1", "哈囉")));
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+    client.request(open_request("r2", "c1", &path, 10)).await;
+
+    append(&transcript, &user_child("u2", "a1", "再問"));
+    let push = client.receive().await;
+
+    assert_eq!(push["page"]["reset"], false, "{push}");
+    assert_eq!(ids_of(&push["page"]), ["u2"]);
+}
+
+#[tokio::test]
+async fn parallel_tool_results_are_siblings_not_a_rewind() {
+    let fixture = Fixture::claude().await;
+    let transcript =
+        fixture.claude_transcript(&(user_line("u1", "跑兩個指令") + &tool_use_child("t1", "u1", "call_a") + &tool_use_child("t2", "t1", "call_b")));
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+    client.request(open_request("r2", "c1", &path, 10)).await;
+
+    append(&transcript, &tool_result_child("r1", "t1", "call_a"));
+    let first = client.receive().await;
+    assert_eq!(first["page"]["reset"], false, "{first}");
+    append(&transcript, &tool_result_child("r2", "t2", "call_b"));
+    let second = client.receive().await;
+    assert_eq!(second["page"]["reset"], false, "{second}");
+    append(&transcript, &assistant_child("a1", "r2", "做完了"));
+    let third = client.receive().await;
+    assert_eq!(third["page"]["reset"], false, "{third}");
+    assert_eq!(ids_of(&third["page"]), ["a1"]);
+}
+
+#[tokio::test]
+async fn open_with_a_cursor_resends_a_snapshot_when_a_rewind_happened_meanwhile() {
+    let fixture = Fixture::claude().await;
+    let transcript = fixture.claude_transcript(&(user_line("u1", "第一句") + &assistant_child("a1", "u1", "回覆一") + &user_child("u2", "a1", "舊的第二句")));
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+    let first = client.request(open_request("r2", "c1", &path, 10)).await;
+    let cursor = first["page"]["cursor"].as_str().unwrap().to_owned();
+    client
+        .request(json!({"type": "conversation.close", "request_id": "r3", "stream_id": "c1"}))
+        .await;
+    append(&transcript, &user_child("u2b", "a1", "改過的第二句"));
+
+    let reply = client
+        .request(json!({"type": "conversation.open", "request_id": "r4", "stream_id": "c2", "path": path, "limit": 10, "cursor": cursor}))
+        .await;
+
+    assert_eq!(reply["page"]["reset"], true, "{reply}");
+    assert_eq!(ids_of(&reply["page"]), ["u1", "a1", "u2b"]);
+}
+
 // MARK: - 往前翻
 
 fn many_turns(count: usize) -> String {
@@ -882,9 +1146,10 @@ async fn max_bytes_is_clamped_so_one_read_never_takes_a_huge_range() {
     fixture.claude_transcript(&lines);
     let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
 
-    let reply = client
-        .request(json!({"type": "conversation.open", "request_id": "r2", "stream_id": "c1", "path": path, "limit": 100, "max_bytes": 1u64 << 30}))
-        .await;
+    let request = json!({"type": "conversation.open", "request_id": "r2", "stream_id": "c1", "path": path, "limit": 100, "max_bytes": 1u64 << 30});
+    client.send_text(&request.to_string()).await;
+    // 要讀、解析再送回約 8 MiB,慢的 CI 機器(debug build)超過預設的 10 秒。
+    let reply = client.receive_within(std::time::Duration::from_secs(60)).await;
 
     let count = ids_of(&reply["page"]).len();
     assert!((1..=16).contains(&count), "單次讀取夾到 8 MiB:{count}");

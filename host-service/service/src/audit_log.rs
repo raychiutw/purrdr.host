@@ -1,4 +1,4 @@
-//! 稽核紀錄 `audit.log`(JSON Lines):配對、連線、撤銷、寫入類操作與主機取檔。不記 prompt、按鍵、終端機與檔案內容。
+//! 稽核紀錄 `audit.log`(JSON Lines):配對、連線、撤銷、寫入類操作、主機取檔與登入 Shell 的開關。不記 prompt、按鍵、終端機與檔案內容。
 
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -35,6 +35,10 @@ pub enum AuditEvent {
         reason: &'static str,
         device_id: Option<String>,
     },
+    /// 被拒絕的連線太多時，超過上限沒逐筆記的合併成一筆(上一個視窗內被略過的 `count` 筆 `ConnectionRejected`)。
+    ConnectionRejectionsSuppressed {
+        count: u32,
+    },
     Revoked {
         device_id: String,
         by: RevokedBy,
@@ -70,6 +74,26 @@ pub enum AuditEvent {
         path: Option<String>,
         size: u64,
         result: &'static str,
+    },
+    /// 新裝置待核准的結果(raychiutw/purrdr.host#205)。`result`:`auto_approved_first_device`(主機上沒有已核准裝置)、
+    /// `legacy_app_approved`(不認得待核准流程的舊 app，權杖立刻可用)、`pending`、`approved`、`denied`、`expired`、
+    /// `code_mismatch`(核准時驗證碼不符，沒核准;此時 device_name 為空)。`by_device_id` 是核准或拒絕的裝置。
+    DeviceApproval {
+        device_id: String,
+        device_name: String,
+        result: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        by_device_id: Option<String>,
+    },
+    /// 登入 Shell(raychiutw/purrdr.host#208):只記開啟與關閉(誰、哪個 Shell、關閉原因)，不記任何輸入輸出。
+    Shell {
+        device_id: String,
+        shell_id: String,
+        /// `opened` 或 `closed`。
+        action: &'static str,
+        /// `closed` 時的原因:`closed`(手動)、`exited`(Shell 自己結束)、`idle`、`shutdown`(主機服務結束)。
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<&'static str>,
     },
 }
 

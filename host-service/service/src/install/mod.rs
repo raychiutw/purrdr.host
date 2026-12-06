@@ -1364,6 +1364,10 @@ impl<S: HostSystem> Installer<S> {
         if let Err(failure) = crate::claude_hooks::ClaudeHooks::for_home(self.environment.home.clone()).restore() {
             warnings.push(format!("the Claude hooks were not restored: {failure:?}"));
         }
+        // Antigravity 的手機核准 hook 也指向這個執行檔(raychiutw/purrdr.host#207)。
+        if let Err(failure) = crate::antigravity_hooks::AntigravityHooks::new(Some(self.environment.home.clone())).restore() {
+            warnings.push(format!("the Antigravity hook was not restored: {failure:?}"));
+        }
         // 主題參考檔(raychiutw/purrdr.host#155)。
         if let Err(failure) = crate::herdr_theme::ThemeReference::for_home(self.environment.home.clone()).restore() {
             warnings.push(format!("the theme reference was not removed: {failure:?}"));

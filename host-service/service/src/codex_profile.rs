@@ -22,10 +22,10 @@ const PROFILE_FILE: &str = "Microsoft.PowerShell_profile.ps1";
 const PROFILE_DIRECTORIES: [&str; 2] = ["PowerShell", "WindowsPowerShell"];
 
 /// 標記區塊(純 ASCII,5.1 讀 profile 不會因編碼出錯)。只在 herdr Pane 裡才定義 `codex` 函式。
-/// 找真正的 codex 時排除函式本身,`.cmd` 優先換成同資料夾的 `.ps1`;其餘參數原樣傳下去,只收掉重複的 `--no-daemon`。
+/// 找真正的 codex 時排除函式本身,`.cmd` 優先換成同資料夾的 `.ps1`;其餘參數原樣傳下去;確保有且只有一個 `--no-daemon`(`--` 之後不動)。
 const BLOCK: &str = r##"# >>> Purrdr Codex launcher >>>
 # Installed by Purrdr. Remove it with "Codex launcher" in the Purrdr app.
-# Inside a herdr pane, hand the pane identity to Codex so herdr can report its session.
+# Inside a herdr pane, always run Codex with --no-daemon so herdr attributes its session to this pane.
 if ($env:HERDR_ENV -eq '1') {
     function codex {
         $real = Get-Command codex -CommandType Application, ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -51,20 +51,11 @@ if ($env:HERDR_ENV -eq '1') {
             }
             $forwarded.Add($argument)
         }
+        if (-not $seenNoDaemon) { $forwarded.Insert(0, '--no-daemon') }
         if ($real.Extension -eq '.exe' -and -not (Get-Variable PSNativeCommandArgumentPassing -ErrorAction SilentlyContinue)) {
             $forwarded = @(foreach ($argument in $forwarded) { ([string]$argument) -replace '"', '\"' })
         }
-        $identity = @()
-        if ($env:HERDR_PANE_ID) {
-            foreach ($name in 'HERDR_ENV', 'HERDR_PANE_ID', 'HERDR_SOCKET_PATH') {
-                $value = [System.Environment]::GetEnvironmentVariable($name)
-                if ($value -and $value.IndexOf("'") -lt 0) {
-                    $identity += '-c'
-                    $identity += "shell_environment_policy.set.$name='$value'"
-                }
-            }
-        }
-        & $real.Source @identity @forwarded
+        & $real.Source @forwarded
     }
 }
 # <<< Purrdr Codex launcher <<<
@@ -585,7 +576,10 @@ mod tests {
 
         assert!(launcher.installed().unwrap());
         let text = read(home.path(), PROFILE_7);
-        assert!(text.starts_with(BLOCK_BEGIN) && text.contains("shell_environment_policy.set"), "{text}");
+        assert!(
+            text.starts_with(BLOCK_BEGIN) && text.contains("'--no-daemon'") && !text.contains("shell_environment_policy"),
+            "{text}"
+        );
         assert!(text.contains("\r\n") && text.is_ascii());
         assert!(
             !home.path().join(PROFILE_5).exists(),

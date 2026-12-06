@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{broadcast, oneshot, watch};
 
 use crate::protocol::{AgentRequest, AgentRequestKind, AgentRequestOutcome, PermissionContent, QuestionContent};
 use crate::question_request::AskedQuestion;
@@ -54,6 +54,19 @@ pub(crate) enum Content {
     Question { questions: Vec<AskedQuestion>, input: Value },
     /// Antigravity 的提問(`ask_question`):沒有 hook，主機依題目送鍵;`call_step` 是對話紀錄裡提問那個 step 的序號。
     TerminalQuestion { questions: Vec<AskedQuestion>, call_step: i64 },
+    /// Codex 共用 daemon 的核准請求(raychiutw/purrdr.host#211):只有允許一次與拒絕。
+    /// `delivered`:拒絕理由是否送進 Codex(daemon 回應後才有值)。
+    CodexApproval { delivered: watch::Receiver<Option<bool>> },
+    /// Codex 的 `requestUserInput`:`ids` 與 `allow_other`(可否自訂文字)依題目順序;`call_id` 用來在 rollout 找結果。
+    CodexQuestion {
+        questions: Vec<AskedQuestion>,
+        ids: Vec<String>,
+        allow_other: Vec<bool>,
+        call_id: String,
+    },
+    /// Antigravity 的工具呼叫(`PreToolUse` hook,raychiutw/purrdr.host#207):只有允許一次與拒絕。
+    /// hook 在等時 agy 不顯示 TUI 提示，所以只在有裝置收權限請求時才開，最後一個裝置離開就放手。
+    AntigravityPermission,
 }
 
 /// 回答被接受後，要到哪裡確認結果(提問以對話紀錄為準)。
@@ -118,6 +131,8 @@ struct ToolUse {
 struct State {
     open: Vec<Open>,
     tool_uses: VecDeque<ToolUse>,
+    /// 正在收權限請求的訂閱數(`PermissionListener` 的數目)。
+    permission_listeners: usize,
 }
 
 /// 全主機共用的請求登記。
@@ -139,7 +154,7 @@ impl Default for AgentRequests {
 impl AgentRequests {
     /// 開一個請求並通知訂閱者;回傳的 [`Waiting`] 被 drop(hook 行程被結束)就算 Agent 離開。
     pub fn open(&self, seed: Seed) -> io::Result<Waiting> {
-        let (agent_request_id, resolution) = self.register(seed)?;
+        let (agent_request_id, resolution) = self.register(seed, false)?.expect("不要求有人在收時一定會開");
         Ok(Waiting {
             requests: self.clone(),
             agent_request_id,
@@ -147,12 +162,28 @@ impl AgentRequests {
         })
     }
 
-    /// 開一個沒有 hook 在等的請求(Antigravity 的提問):結束由對話紀錄、pane 狀態或回答決定。回傳請求識別碼。
-    pub fn open_observed(&self, seed: Seed) -> io::Result<String> {
-        self.register(seed).map(|(agent_request_id, _)| agent_request_id)
+    /// 有裝置在收權限請求時才開(Antigravity 的 `PreToolUse`:沒人收就不讓 Agent 等);沒有時回 `None`。
+    /// 檢查與登記在同一把鎖裡，最後一個裝置剛好離開時不會留下沒人收的請求。
+    pub fn open_when_listened(&self, seed: Seed) -> io::Result<Option<Waiting>> {
+        Ok(self.register(seed, true)?.map(|(agent_request_id, resolution)| Waiting {
+            requests: self.clone(),
+            agent_request_id,
+            resolution,
+        }))
     }
 
-    fn register(&self, seed: Seed) -> io::Result<(String, oneshot::Receiver<Resolution>)> {
+    /// 這條訂閱開始收權限請求;回傳的守衛 drop(取消訂閱、連線結束)就不再算。
+    pub fn listen_for_permissions(&self) -> PermissionListener {
+        self.lock().permission_listeners += 1;
+        PermissionListener { requests: self.clone() }
+    }
+
+    /// 開一個沒有 hook 在等的請求(Antigravity 的提問):結束由對話紀錄、pane 狀態或回答決定。回傳請求識別碼。
+    pub fn open_observed(&self, seed: Seed) -> io::Result<String> {
+        self.register(seed, false).map(|registered| registered.expect("不要求有人在收時一定會開").0)
+    }
+
+    fn register(&self, seed: Seed, only_when_listened: bool) -> io::Result<Option<(String, oneshot::Receiver<Resolution>)>> {
         let mut random = [0u8; 16];
         getrandom::fill(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
         let agent_request_id = hex(&random);
@@ -170,6 +201,9 @@ impl AgentRequests {
         let transcript_offset = std::fs::metadata(&seed.transcript_path).map_or(0, |metadata| metadata.len());
         let (resolve, resolution) = oneshot::channel();
         let mut state = self.lock();
+        if only_when_listened && state.permission_listeners == 0 {
+            return Ok(None);
+        }
         let tool_use_id = state.take_tool_use(&seed.session_id, &seed.tool_name, &seed.input_digest);
         state.open.push(Open {
             request: request.clone(),
@@ -185,7 +219,7 @@ impl AgentRequests {
         });
         let _ = self.changes.send(Change::Opened(request));
         drop(state);
-        Ok((agent_request_id, resolution))
+        Ok(Some((agent_request_id, resolution)))
     }
 
     /// 裝置回答:`build` 依請求內容檢查並產生要交給 hook 的 JSON;成功就結束請求(先答先贏)。
@@ -364,6 +398,25 @@ impl State {
     }
 }
 
+/// 一條收權限請求的訂閱(見 [`AgentRequests::listen_for_permissions`])。最後一個離開時，Antigravity 的工具呼叫
+/// 不再有人回答，結束它們(`gone`),hook 放手讓 agy 自己決定(需要時在 TUI 問)。
+pub(crate) struct PermissionListener {
+    requests: AgentRequests,
+}
+
+impl Drop for PermissionListener {
+    fn drop(&mut self) {
+        let mut state = self.requests.lock();
+        state.permission_listeners = state.permission_listeners.saturating_sub(1);
+        let nobody_listens = state.permission_listeners == 0;
+        drop(state);
+        if nobody_listens {
+            self.requests
+                .close_where(|open| matches!(open.content, Content::AntigravityPermission), AgentRequestOutcome::Gone);
+        }
+    }
+}
+
 /// hook 行程等待中的請求。
 pub(crate) struct Waiting {
     requests: AgentRequests,
@@ -372,6 +425,12 @@ pub(crate) struct Waiting {
 }
 
 impl Waiting {
+    /// 只有 Codex daemon 路徑(Unix)用到。
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub fn agent_request_id(&self) -> &str {
+        &self.agent_request_id
+    }
+
     /// 等到結果或 `limit`;逾時不放行，以 `timed_out` 結束。
     pub async fn wait(mut self, limit: Duration) -> Resolution {
         match tokio::time::timeout(limit, &mut self.resolution).await {

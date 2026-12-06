@@ -32,6 +32,7 @@ use crate::herdr_client::{HerdrClient, HerdrFailure, HerdrSubscription};
 use crate::herdr_state::{HerdrState, SNAPSHOT_METHOD};
 use crate::host_files::{self, FileAccessCache, FileAccessEnvironment, FileAccessRules, FileSnapshot, Located, Purpose, RequestPacing};
 use crate::http::{ServiceContext, blocking};
+use crate::login_shell::{Attachment, DEVICE_REVOKED, LoginShells, NotFound, OpenFailure, ShellEvent};
 use crate::pane_guard::{self, GuardFailure};
 use crate::pane_lock::PaneLocks;
 use crate::pane_screen;
@@ -43,19 +44,22 @@ use crate::protocol::{
     EventsUnsubscribeResult, FileRead, FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart,
     FileUploadStartResult, FolderUploadChunk, FolderUploadChunkResult, FolderUploadEncoding, FolderUploadStart, FolderUploadStartResult, GitDiff,
     GitDiffResult, GitStatus, GitStatusResult, HerdrServer, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult,
-    PaneTerminalOpen, PaneTerminalOpenResult, PermissionAnswer, PermissionAnswerResult, PushTestResult, QuestionActualAnswer, QuestionAnswer,
-    QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder,
-    QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource,
-    TranscriptLocate, Welcome, Workspace,
+    PaneTerminalOpen, PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk, PaneTerminalReplayEnd, PermissionAnswer, PermissionAnswerResult,
+    PushTestResult, QuestionActualAnswer, QuestionAnswer, QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult,
+    QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, ShellAttach,
+    ShellAttachResult, ShellCloseResult, ShellClosed, ShellDetached, ShellInfo, ShellInputModes, ShellListResult, ShellOpen, ShellOpenResult, ShellOutput,
+    SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
 };
-use crate::protocol::{AgentRequestOutcome, Layout, LayoutPane, LayoutRect, LayoutSplit, Pane};
+use crate::protocol::{AgentRequestOutcome, Layout, LayoutPane, LayoutRect, LayoutSplit, Pane, ShellActivity as ShellActivityState};
 use crate::push_plugin::{PushFailure, PushPlugin, PushState};
 use crate::question_confirmation::Confirmation;
 use crate::remote_management::{self, ServiceManagement};
 use crate::request_stream::RequestStreams;
 use crate::session_history;
+use crate::shell_activity::ShellActivity;
 use crate::structure_operations;
 use crate::subscription_queue::{Offered, SubscriptionQueues};
+use crate::terminal_model::{CHUNK_BYTES, Replay, TerminalModels};
 use crate::text_format::rfc3339;
 use crate::transcript::{AgentSessionInfo, TranscriptEnvironment};
 use crate::transcript_session::TranscriptSession;
@@ -81,6 +85,19 @@ const FEATURE_SLASH_LIST_CONTEXT: &str = "slash_list_context";
 const FEATURE_AUTHORIZED_KEY_RESTORE: &str = "authorized_key_restore";
 const FEATURE_DEVICE_REVOKE_SELF: &str = "device_revoke_self";
 const FEATURE_UPDATE_CHANNEL: &str = "update_channel";
+const FEATURE_DENY_REASON: &str = "deny_reason";
+const FEATURE_HOST_IDENTITY: &str = "host_identity";
+const FEATURE_TERMINAL_REPLAY: &str = "terminal_replay";
+const FEATURE_SHELL_ACTIVITY: &str = "shell_activity";
+const FEATURE_LOGIN_SHELL: &str = "login_shell";
+const FEATURE_PAGED_TOOL_OUTPUT: &str = "paged_tool_output";
+const FEATURE_DEVICE_APPROVAL: &str = "device_approval";
+const FEATURE_PUSH_STATUS_KEY_HASH: &str = "push_status_key_hash";
+const FEATURE_PUSH_PREVIEW: &str = "push_preview";
+const FEATURE_SHELL_INPUT_MODES: &str = "shell_input_modes";
+const FEATURE_CODEX_LIVE: &str = "codex_live";
+const FEATURE_CODEX_APPROVAL: &str = "codex_approval";
+const FEATURE_ANTIGRAVITY_APPROVAL: &str = "antigravity_approval";
 /// 裝置撤銷自己後，這條連線的正常關閉碼與原因。
 const SELF_REVOKED_CLOSE_CODE: u16 = 1000;
 const SELF_REVOKED_CLOSE_REASON: &str = "device_revoked";
@@ -150,14 +167,18 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         outbound: outbound.clone(),
         terminals: HashMap::new(),
         terminal_frames,
+        models: context.terminal_models.clone(),
+        login_shells: context.login_shells.clone(),
+        attached_shells: AttachedShells::default(),
     };
     let ordered = ClientConnection {
         herdr: context.herdr.clone(),
         agent_state: context.agent_state.clone(),
         audit: context.audit.clone(),
         outbound: outbound.clone(),
-        transcripts: TranscriptSession::new(context.transcripts.clone(), subscription_queues.clone()),
+        transcripts: TranscriptSession::new(context.transcripts.clone(), context.codex_live, subscription_queues.clone()),
         request_streams: RequestStreams::new(context.agent_requests.clone(), subscription_queues.clone()),
+        approval_streams: crate::device_approval::ApprovalStreams::new(context.approvals.clone(), subscription_queues.clone()),
         subscription_queues,
         subscriptions: HashMap::new(),
         accepted_subscription: None,
@@ -185,10 +206,13 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         transcript_environment: context.transcripts.clone(),
         files: context.files.clone(),
         host_id: context.host_id.clone(),
+        host_identity: context.host_identity.clone(),
         push: context.push.clone(),
         service_management: context.service_management.clone(),
         devices: context.devices.clone(),
+        approvals: context.approvals.clone(),
         revocations: context.revocations.clone(),
+        login_shells: context.login_shells.clone(),
         self_revoked: self_revoked.clone(),
         observer: context.observer.clone(),
         agent_requests: context.agent_requests.clone(),
@@ -206,7 +230,13 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
     let mut revocations = context.revocations.subscribe();
     // 主機上的 `purrdr revoke` 是另一個程序，收不到通知：每個心跳間隔重新驗證一次。
     let mut token_checks = tokio::time::interval_at(tokio::time::Instant::now() + heartbeat.interval, heartbeat.interval);
-    let handler = tokio::spawn(handle_requests(dispatcher, request_queue, context.clone(), device_token.clone()));
+    let handler = tokio::spawn(handle_requests(
+        dispatcher,
+        request_queue,
+        context.clone(),
+        device_token.clone(),
+        device.device_id.clone(),
+    ));
     // 逾時沒收到任何 frame(含 pong)就當作 app 已經不在。
     let mut idle_deadline = tokio::time::Instant::now() + heartbeat.timeout;
     // 自己撤銷後等 app 回 close 的期限(app 持續送 frame 也不會重設)。
@@ -252,6 +282,10 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
     };
     // 結束處理就放掉這條連線的 herdr 訂閱與對話紀錄追蹤，Pane 終端機的子行程一併收尾。
     handler.abort();
+    if rejection_code.is_some() {
+        // 權杖已撤銷、被拒或作廢:它開的 Shell 一併結束(不等定期核對)。
+        context.login_shells.close_all(&device.device_id, DEVICE_REVOKED);
+    }
     let Some(code) = rejection_code else {
         writer.abort();
         return;
@@ -270,6 +304,7 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
 pub(crate) async fn revoke_own_token(
     devices: &DeviceStore,
     revocations: &broadcast::Sender<String>,
+    login_shells: &LoginShells,
     audit: &AuditLog,
     log: &crate::service_log::ServiceLog,
     device_id: &str,
@@ -280,6 +315,7 @@ pub(crate) async fn revoke_own_token(
     match blocking(move || devices.revoke(&revoking_device_id, SystemTime::now())).await {
         Ok(_) => {
             on_revoked();
+            login_shells.close_all(device_id, DEVICE_REVOKED);
             let _ = revocations.send(device_id.to_owned());
             audit.record(
                 AuditEvent::Revoked {
@@ -306,6 +342,7 @@ async fn token_rejection(context: &ServiceContext, device_token: Option<&str>) -
     let device_token = device_token?.to_owned();
     match blocking(move || devices.authenticate(&device_token)).await {
         Err(TokenRejection::Revoked(_)) => Some(ErrorCode::DeviceTokenRevoked),
+        Err(TokenRejection::PendingApproval(_)) => Some(ErrorCode::DevicePendingApproval),
         Err(TokenRejection::Invalid) => Some(ErrorCode::DeviceTokenInvalid),
         Ok(_) | Err(TokenRejection::Storage(_)) => None,
     }
@@ -396,11 +433,23 @@ async fn write_outbound(mut outgoing: Outgoing, sources: OutboundSources, ping_i
 }
 
 /// 依收到的順序分派請求;每個訊息都重新驗證權杖，被拒時送錯誤與 close frame 後停止。
-async fn handle_requests(mut dispatcher: Dispatcher, mut queue: mpsc::Receiver<String>, context: ServiceContext, device_token: Option<String>) {
+async fn handle_requests(
+    mut dispatcher: Dispatcher,
+    mut queue: mpsc::Receiver<String>,
+    context: ServiceContext,
+    device_token: Option<String>,
+    device_id: String,
+) {
     while let Some(text) = queue.recv().await {
         match context.authenticate(device_token.as_deref()).await {
             Ok(device) => dispatcher.dispatch(&text, &device).await,
             Err(code) => {
+                if matches!(
+                    code,
+                    ErrorCode::DeviceTokenRevoked | ErrorCode::DevicePendingApproval | ErrorCode::DeviceTokenInvalid
+                ) {
+                    context.login_shells.close_all(&device_id, DEVICE_REVOKED);
+                }
                 let (message, frame) = rejection(code);
                 let _ = dispatcher.shared.outbound.send(Outbound::Message(message)).await;
                 let _ = dispatcher.shared.outbound.send(Outbound::Close(frame)).await;
@@ -469,7 +518,10 @@ impl Dispatcher {
             ClientMessage::Hello(hello) => {
                 let is_legacy = crate::legacy_app::is_legacy_app(hello.app_version.as_deref());
                 self.legacy_app.store(is_legacy, Ordering::Release);
-                let reply = self.shared.hello(hello.request_id, hello.protocol_version, device.read_only).await;
+                let reply = self
+                    .shared
+                    .hello(hello.request_id, hello.protocol_version, hello.challenge.as_deref(), device.read_only)
+                    .await;
                 self.handshaken |= matches!(reply, ServerMessage::Welcome(_));
                 self.shared.send(reply).await;
             }
@@ -623,10 +675,12 @@ fn is_ordered(message: &ClientMessage) -> bool {
             | ClientMessage::ConversationPreviews(_)
             | ClientMessage::ConversationSubagent(_)
             | ClientMessage::ConversationAway(_)
+            | ClientMessage::ConversationToolOutput(_)
             | ClientMessage::EventsSubscribe(_)
             | ClientMessage::EventsUnsubscribe(_)
             | ClientMessage::AgentRequestsSubscribe(_)
             | ClientMessage::AgentRequestsUnsubscribe(_)
+            | ClientMessage::DeviceApprovalsSubscribe(_)
             | ClientMessage::FileStat(_)
             | ClientMessage::FileRead(_)
             | ClientMessage::FileUploadStart(_)
@@ -645,6 +699,28 @@ fn is_terminal(message: &ClientMessage) -> bool {
             | ClientMessage::PaneTerminalResize(_)
             | ClientMessage::PaneTerminalScroll(_)
             | ClientMessage::PaneTerminalClose(_)
+            | ClientMessage::PaneTerminalReplay(_)
+            | ClientMessage::ShellOpen(_)
+            | ClientMessage::ShellAttach(_)
+            | ClientMessage::ShellDetach(_)
+            | ClientMessage::ShellInput(_)
+            | ClientMessage::ShellResize(_)
+            | ClientMessage::ShellClose(_)
+            | ClientMessage::ShellList(_)
+    )
+}
+
+/// 登入 Shell 的訊息(#208)。
+fn is_shell(message: &ClientMessage) -> bool {
+    matches!(
+        message,
+        ClientMessage::ShellOpen(_)
+            | ClientMessage::ShellAttach(_)
+            | ClientMessage::ShellDetach(_)
+            | ClientMessage::ShellInput(_)
+            | ClientMessage::ShellResize(_)
+            | ClientMessage::ShellClose(_)
+            | ClientMessage::ShellList(_)
     )
 }
 
@@ -656,6 +732,10 @@ async fn run_ordered_lane(mut connection: ClientConnection, mut queue: mpsc::Rec
 
 async fn run_terminal_lane(mut lane: TerminalLane, mut queue: mpsc::Receiver<(ClientMessage, Device)>) {
     while let Some((message, device)) = queue.recv().await {
+        if let ClientMessage::PaneTerminalReplay(request) = message {
+            lane.replay(request).await;
+            continue;
+        }
         // 輸入與關閉沒有回應。
         if let Some(reply) = lane.reply(message, &device).await {
             let _ = lane.outbound.send(Outbound::Message(reply)).await;
@@ -682,11 +762,15 @@ fn requires_handshake(message: &ClientMessage) -> bool {
             | ClientMessage::ConversationPreviews(_)
             | ClientMessage::ConversationSubagent(_)
             | ClientMessage::ConversationAway(_)
+            | ClientMessage::ConversationToolOutput(_)
             | ClientMessage::EventsUnsubscribe(_)
             | ClientMessage::PaneTerminalInput(_)
             | ClientMessage::PaneTerminalResize(_)
             | ClientMessage::PaneTerminalScroll(_)
             | ClientMessage::PaneTerminalClose(_)
+            | ClientMessage::ShellDetach(_)
+            | ClientMessage::ShellInput(_)
+            | ClientMessage::ShellResize(_)
             | ClientMessage::FileUploadChunk(_)
             | ClientMessage::FolderUploadChunk(_)
             | ClientMessage::PushStatus(_)
@@ -706,6 +790,7 @@ fn rejection(code: ErrorCode) -> (ServerMessage, OutboundFrame) {
     let (close_code, reason, message) = match code {
         ErrorCode::DeviceTokenRevoked => (UNAUTHORIZED_CLOSE_CODE, "device_token_revoked", "device token was revoked"),
         ErrorCode::DeviceTokenInvalid => (UNAUTHORIZED_CLOSE_CODE, "device_token_invalid", "missing or unknown device token"),
+        ErrorCode::DevicePendingApproval => (UNAUTHORIZED_CLOSE_CODE, "device_pending_approval", "device token is waiting for approval"),
         _ => (INTERNAL_ERROR_CLOSE_CODE, "internal_error", "host service cannot read its device store"),
     };
     (
@@ -744,11 +829,16 @@ struct SharedHandlers {
     transcript_environment: TranscriptEnvironment,
     files: FileAccessEnvironment,
     host_id: Option<String>,
+    host_identity: Option<Arc<crate::host_identity::HostIdentity>>,
     push: PushPlugin,
     service_management: Option<ServiceManagement>,
     devices: DeviceStore,
+    /// 新裝置待核准的通知與回答(#205)。
+    approvals: crate::device_approval::ApprovalHub,
     /// 撤銷後通知被撤銷裝置的連線。
     revocations: broadcast::Sender<String>,
+    /// 撤銷時一併結束該裝置的登入 Shell。
+    login_shells: LoginShells,
     /// 這條連線已撤銷自己(device.revoke_self)。
     self_revoked: Arc<AtomicBool>,
     /// Send When Done 佇列;觀察者沒啟動時 None。
@@ -769,6 +859,43 @@ struct TerminalLane {
     /// 以串流識別碼(開啟請求的 request_id)為 key。
     terminals: HashMap<String, PaneTerminal>,
     terminal_frames: mpsc::Sender<ServerMessage>,
+    /// Pane 的 headless model(全主機共用，#202)。
+    models: TerminalModels,
+    /// 登入 Shell(全主機共用;Shell 由主機服務持有，斷線不結束，#208)。
+    login_shells: LoginShells,
+    /// 這條連線 attach 中的登入 Shell;連線結束時全部 detach。
+    attached_shells: AttachedShells,
+}
+
+/// 這條連線 attach 中的登入 Shell(Shell 的 id → 轉送輸出的 task)。drop 時全部 detach，Shell 本身不受影響。
+#[derive(Default)]
+struct AttachedShells(HashMap<String, JoinHandle<()>>);
+
+impl AttachedShells {
+    fn insert(&mut self, shell_id: String, task: JoinHandle<()>) {
+        self.0.retain(|_, task| !task.is_finished());
+        if let Some(previous) = self.0.insert(shell_id, task) {
+            previous.abort();
+        }
+    }
+
+    fn remove(&mut self, shell_id: &str) {
+        if let Some(task) = self.0.remove(shell_id) {
+            task.abort();
+        }
+    }
+
+    fn is_attached(&self, shell_id: &str) -> bool {
+        self.0.get(shell_id).is_some_and(|task| !task.is_finished())
+    }
+}
+
+impl Drop for AttachedShells {
+    fn drop(&mut self) {
+        for task in self.0.values() {
+            task.abort();
+        }
+    }
 }
 
 /// 一條 app 連線中要依序處理的狀態(不是 herdr 的 session)。drop 時結束這條連線的 herdr 訂閱。
@@ -800,6 +927,8 @@ struct ClientConnection {
     queue_changes: Option<JoinHandle<()>>,
     /// Agent 請求訂閱(權限請求)。
     request_streams: RequestStreams,
+    /// 新裝置待核准的訂閱(#205)。
+    approval_streams: crate::device_approval::ApprovalStreams,
 }
 
 impl Drop for ClientConnection {
@@ -835,7 +964,9 @@ impl SharedHandlers {
         if message.is_write() {
             // 只記操作種類與目標;串流輸入不記，允許的上傳分塊改在完成或失敗時記一筆 upload。
             let allowed_upload_chunk = matches!(message, ClientMessage::FileUploadChunk(_) | ClientMessage::FolderUploadChunk(_)) && !device.read_only;
-            if request_id.is_some() && !allowed_upload_chunk {
+            // 登入 Shell 允許的請求不記 write:稽核只記 Shell 的開啟與關閉(login_shell.rs)，被拒的(唯讀裝置)照記。
+            let allowed_shell_request = is_shell(&message) && !device.read_only;
+            if request_id.is_some() && !allowed_upload_chunk && !allowed_shell_request {
                 self.audit.record(
                     AuditEvent::Write {
                         device_id: device.device_id.clone(),
@@ -877,7 +1008,8 @@ impl SharedHandlers {
             ClientMessage::SessionsList(request) => self.sessions_list(request).await,
             ClientMessage::GitStatus(request) => self.git_status(request).await,
             ClientMessage::GitDiff(request) => self.git_diff(request).await,
-            ClientMessage::PermissionAnswer(request) => self.permission_answer(request),
+            ClientMessage::PermissionAnswer(request) => self.permission_answer(request).await,
+            ClientMessage::DeviceApprovalAnswer(request) => self.approvals.answer(request, device).await,
             ClientMessage::QuestionAnswer(request) => self.question_answer(request).await,
             ClientMessage::QueueList(request) => self.queue_list(request),
             ClientMessage::QueueAdd(request) => self.queue_add(request),
@@ -889,13 +1021,23 @@ impl SharedHandlers {
             ClientMessage::PushStatus(request) => push_reply(request.request_id, self.push.status(&request.device_id).await, PushState::status_result),
             ClientMessage::PushInstall(request) => {
                 let outcome = self.push.pair(&request.device_id, &request.pairing).await;
+                // 記下這支裝置的推播裝置 id:之後有新裝置待核准、它不在線時，用它找推播配對(#205)。
+                if outcome.is_ok() {
+                    self.remember_push_device(device, Some(request.device_id.clone())).await;
+                }
                 push_reply(request.request_id, outcome, PushState::paired_result)
             }
             ClientMessage::PushUpdateMuted(request) => {
-                let outcome = self.push.update_muted(&request.device_id, request.muted).await;
+                let outcome = self.push.update_muted(&request.device_id, request.muted, request.include_preview).await;
                 push_reply(request.request_id, outcome, PushState::muted_result)
             }
-            ClientMessage::PushRemove(request) => push_reply(request.request_id, self.push.unpair(&request.device_id).await, PushState::unpaired_result),
+            ClientMessage::PushRemove(request) => {
+                let outcome = self.push.unpair(&request.device_id).await;
+                if outcome.is_ok() {
+                    self.remember_push_device(device, None).await;
+                }
+                push_reply(request.request_id, outcome, PushState::unpaired_result)
+            }
             ClientMessage::UsageCodex(request) => plan_usage::codex_reply(request.request_id, self.plan_usage.codex(request.refresh == Some(true)).await),
             ClientMessage::UsageClaude(request) => plan_usage::claude_reply(request.request_id, self.plan_usage.claude(request.refresh == Some(true)).await),
             message @ (ClientMessage::UsageSessionContext(_)
@@ -933,6 +1075,11 @@ impl SharedHandlers {
             }
             message @ (ClientMessage::ClaudeHooksStatus(_) | ClientMessage::ClaudeHooksInstall(_) | ClientMessage::ClaudeHooksRemove(_)) => {
                 crate::claude_hooks::ClaudeHooks::new(&self.transcript_environment).handle(message).await
+            }
+            message @ (ClientMessage::AntigravityHooksStatus(_) | ClientMessage::AntigravityHooksInstall(_) | ClientMessage::AntigravityHooksRemove(_)) => {
+                crate::antigravity_hooks::AntigravityHooks::new(self.transcript_environment.home.clone())
+                    .handle(message)
+                    .await
             }
             ClientMessage::HerdrThemeRead(request) => crate::herdr_theme::handle_read(&self.transcript_environment, request),
             message @ (ClientMessage::ThemeReferenceStatus(_) | ClientMessage::ThemeReferenceInstall(_) | ClientMessage::ThemeReferenceRemove(_)) => {
@@ -989,6 +1136,7 @@ impl SharedHandlers {
             | ClientMessage::ConversationPreviews(_)
             | ClientMessage::ConversationSubagent(_)
             | ClientMessage::ConversationAway(_)
+            | ClientMessage::ConversationToolOutput(_)
             | ClientMessage::EventsSubscribe(_)
             | ClientMessage::EventsUnsubscribe(_)
             | ClientMessage::AgentRequestsSubscribe(_)
@@ -998,12 +1146,21 @@ impl SharedHandlers {
             | ClientMessage::PaneTerminalResize(_)
             | ClientMessage::PaneTerminalScroll(_)
             | ClientMessage::PaneTerminalClose(_)
+            | ClientMessage::PaneTerminalReplay(_)
+            | ClientMessage::ShellOpen(_)
+            | ClientMessage::ShellAttach(_)
+            | ClientMessage::ShellDetach(_)
+            | ClientMessage::ShellInput(_)
+            | ClientMessage::ShellResize(_)
+            | ClientMessage::ShellClose(_)
+            | ClientMessage::ShellList(_)
             | ClientMessage::FileStat(_)
             | ClientMessage::FileRead(_)
             | ClientMessage::FileUploadStart(_)
             | ClientMessage::FileUploadChunk(_)
             | ClientMessage::FolderUploadStart(_)
-            | ClientMessage::FolderUploadChunk(_) => return None,
+            | ClientMessage::FolderUploadChunk(_)
+            | ClientMessage::DeviceApprovalsSubscribe(_) => return None,
         };
         Some(reply)
     }
@@ -1020,6 +1177,7 @@ impl ClientConnection {
             self.start_forwarding(stream_id, subscription);
         }
         self.request_streams.start_accepted();
+        self.approval_streams.start_accepted();
     }
 
     /// 依序通道的訊息;其他訊息不會來這裡。
@@ -1040,6 +1198,7 @@ impl ClientConnection {
             ClientMessage::ConversationPreviews(request) => self.transcripts.conversation_previews(request).await,
             ClientMessage::ConversationSubagent(request) => self.transcripts.conversation_subagent(request).await,
             ClientMessage::ConversationAway(request) => self.transcripts.conversation_away(request).await,
+            ClientMessage::ConversationToolOutput(request) => self.transcripts.conversation_tool_output(request).await,
             ClientMessage::EventsSubscribe(request) => self.events_subscribe(request).await,
             ClientMessage::EventsUnsubscribe(request) => {
                 if let Some(forwarding) = self.subscriptions.remove(&request.stream_id) {
@@ -1049,8 +1208,9 @@ impl ClientConnection {
                     request_id: request.request_id,
                 })
             }
-            ClientMessage::AgentRequestsSubscribe(request) => self.request_streams.subscribe(request),
+            ClientMessage::AgentRequestsSubscribe(request) => self.request_streams.subscribe(request, !device.read_only),
             ClientMessage::AgentRequestsUnsubscribe(request) => self.request_streams.unsubscribe(request),
+            ClientMessage::DeviceApprovalsSubscribe(request) => self.approval_streams.subscribe(request, device).await,
             ClientMessage::FileStat(request) => self.file_stat(request, device).await,
             ClientMessage::FileRead(request) => self.file_read(request, device).await,
             ClientMessage::FileUploadStart(request) => self.upload_start(request, device).await,
@@ -1064,6 +1224,15 @@ impl ClientConnection {
 }
 
 impl SharedHandlers {
+    /// 記下(或清掉)發出請求的裝置的推播裝置 id;存不了只寫服務 log。
+    async fn remember_push_device(&self, device: &Device, push_device_id: Option<String>) {
+        let devices = self.devices.clone();
+        let device_id = device.device_id.clone();
+        if let Err(error) = blocking(move || devices.set_push_device(&device_id, push_device_id.as_deref())).await {
+            self.log.record(&format!("cannot record the push device: {error}"));
+        }
+    }
+
     /// 已配對(未撤銷)的裝置，不含權杖。
     async fn devices_list(&self, request_id: String, requester: &Device) -> ServerMessage {
         let devices = self.devices.clone();
@@ -1079,7 +1248,7 @@ impl SharedHandlers {
         };
         let paired_devices = stored_devices
             .into_iter()
-            .filter(|stored| stored.revoked_at.is_none())
+            .filter(|stored| stored.revoked_at.is_none() && stored.approval == crate::device_store::Approval::Approved)
             .map(|stored| PairedDevice {
                 current: stored.device_id == requester.device_id,
                 device_id: stored.device_id,
@@ -1096,9 +1265,17 @@ impl SharedHandlers {
 
     /// 撤銷發出請求的裝置自己(同 `POST /v1/revoke`，唯讀裝置也可以):回結果後以 1000 關閉這條連線，同裝置其他連線以 4401 關閉。
     async fn device_revoke_self(&self, request_id: String, device: &Device) {
-        let revoked = revoke_own_token(&self.devices, &self.revocations, &self.audit, &self.log, &device.device_id, || {
-            self.self_revoked.store(true, Ordering::Release);
-        })
+        let revoked = revoke_own_token(
+            &self.devices,
+            &self.revocations,
+            &self.login_shells,
+            &self.audit,
+            &self.log,
+            &device.device_id,
+            || {
+                self.self_revoked.store(true, Ordering::Release);
+            },
+        )
         .await;
         let reply = match revoked {
             Ok(()) => {
@@ -1137,8 +1314,12 @@ impl SharedHandlers {
         }
         let devices = self.devices.clone();
         let target_device_id = device_id.clone();
-        match blocking(move || devices.revoke(&target_device_id, SystemTime::now())).await {
-            Ok(_) => {
+        match blocking(move || devices.revoke_reporting(&target_device_id, SystemTime::now())).await {
+            Ok((_, cancelled_pending)) => {
+                if cancelled_pending {
+                    self.approvals.cancelled(&device_id);
+                }
+                self.login_shells.close_all(&device_id, DEVICE_REVOKED);
                 let _ = self.revocations.send(device_id.clone());
                 self.audit.record(
                     AuditEvent::Revoked {
@@ -1200,9 +1381,233 @@ impl TerminalLane {
                 self.terminals.remove(&close.stream_id);
                 return None;
             }
+            ClientMessage::ShellOpen(request) => return self.shell_open(request, device).await,
+            ClientMessage::ShellAttach(request) => return self.shell_attach(request, device).await,
+            ClientMessage::ShellDetach(detach) => {
+                self.attached_shells.remove(&detach.shell_id);
+                return None;
+            }
+            ClientMessage::ShellInput(input) => {
+                if input.bytes.len() > pane_terminal::MAX_INPUT_BASE64_LENGTH {
+                    return Some(error(None, ErrorCode::InvalidMessage, "shell input is larger than 64 KiB"));
+                }
+                let Ok(bytes) = BASE64.decode(&input.bytes) else {
+                    return Some(error(None, ErrorCode::InvalidMessage, "shell input is not base64"));
+                };
+                // 這條連線沒有 attach 的 shell 不收輸入。
+                if self.attached_shells.is_attached(&input.shell_id) {
+                    let _ = self.login_shells.input(&device.device_id, &input.shell_id, bytes);
+                }
+                return None;
+            }
+            ClientMessage::ShellResize(resize) => {
+                if !pane_terminal::is_valid_size(resize.columns, resize.rows) {
+                    return Some(error(None, ErrorCode::InvalidMessage, "terminal size is out of range"));
+                }
+                if self.attached_shells.is_attached(&resize.shell_id) {
+                    let _ = self
+                        .login_shells
+                        .resize(&device.device_id, &resize.shell_id, resize.columns as usize, resize.rows as usize);
+                }
+                return None;
+            }
+            ClientMessage::ShellClose(request) => match self.login_shells.close(&device.device_id, &request.shell_id) {
+                Ok(()) => ServerMessage::ShellCloseResult(ShellCloseResult {
+                    request_id: request.request_id,
+                }),
+                Err(NotFound) => shell_not_found(request.request_id),
+            },
+            ClientMessage::ShellList(request) => ServerMessage::ShellListResult(ShellListResult {
+                request_id: request.request_id,
+                shells: self
+                    .login_shells
+                    .list(&device.device_id)
+                    .into_iter()
+                    .map(|shell| ShellInfo {
+                        shell_id: shell.shell_id,
+                        opened_at: rfc3339(shell.opened_at),
+                        attached: shell.attached,
+                        columns: shell.columns as i64,
+                        rows: shell.rows as i64,
+                    })
+                    .collect(),
+            }),
             _ => return None,
         };
         Some(reply)
+    }
+
+    /// 重播(#202):歷史、畫面、游標與輸入模式分成 64 KiB 的塊依序送出，最後送結束標記。只讀主機記憶體，不經 herdr。
+    async fn replay(&self, request: PaneTerminalReplay) {
+        let request_id = request.request_id;
+        let replay = if pane_terminal::is_valid_target(&request.target) {
+            self.models.replay(&request.target)
+        } else {
+            None
+        };
+        let Some(replay) = replay else {
+            let message = error(
+                Some(request_id),
+                ErrorCode::InvalidMessage,
+                "no terminal model for this target: open the pane terminal first",
+            );
+            let _ = self.outbound.send(Outbound::Message(message)).await;
+            return;
+        };
+        self.send_replay(request_id, replay).await;
+    }
+
+    /// 把重播分塊送出，最後送結束標記。
+    async fn send_replay(&self, request_id: String, replay: Replay) {
+        let summary = replay.summary;
+        let (width, height) = (summary.width as i64, summary.height as i64);
+        let mut chunks = 0;
+        for (index, bytes) in replay.bytes.chunks(CHUNK_BYTES).enumerate() {
+            let chunk = ServerMessage::PaneTerminalReplayChunk(PaneTerminalReplayChunk {
+                request_id: request_id.clone(),
+                index: index as i64,
+                width,
+                height,
+                bytes: BASE64.encode(bytes),
+            });
+            if self.outbound.send(Outbound::Message(chunk)).await.is_err() {
+                return;
+            }
+            chunks += 1;
+        }
+        let end = ServerMessage::PaneTerminalReplayEnd(PaneTerminalReplayEnd {
+            request_id,
+            chunks,
+            width,
+            height,
+            history_lines: summary.history_lines as i64,
+            cursor_row: summary.cursor_row as i64,
+            cursor_column: summary.cursor_column as i64,
+            cursor_visible: summary.cursor_visible,
+            alt_screen: summary.alt_screen,
+            mouse_mode: summary.mouse_mode.to_owned(),
+            mouse_encoding: summary.mouse_encoding.to_owned(),
+            application_cursor: summary.application_cursor,
+            application_keypad: summary.application_keypad,
+            bracketed_paste: summary.bracketed_paste,
+            focus_reporting: summary.focus_reporting,
+            alternate_scroll: summary.alternate_scroll,
+            kitty_keyboard_flags: Some(i64::from(summary.kitty_keyboard_flags)),
+        });
+        let _ = self.outbound.send(Outbound::Message(end)).await;
+    }
+
+    /// 開登入 Shell(#208):由主機服務持有;這條連線就是第一個 attach 者。回應先送，輸出才開始轉送。
+    async fn shell_open(&mut self, request: ShellOpen, device: &Device) -> Option<ServerMessage> {
+        let request_id = request.request_id;
+        if !pane_terminal::is_valid_size(request.columns, request.rows) {
+            return Some(error(Some(request_id), ErrorCode::InvalidMessage, "terminal size is out of range"));
+        }
+        let attachment = match self.login_shells.open(&device.device_id, request.columns as usize, request.rows as usize) {
+            Ok(attachment) => attachment,
+            Err(OpenFailure::LimitReached) => {
+                return Some(error(
+                    Some(request_id),
+                    ErrorCode::ShellLimitReached,
+                    &format!("this device already has {} login shells", crate::login_shell::MAXIMUM_SHELLS_PER_DEVICE),
+                ));
+            }
+            Err(OpenFailure::Revoked) => return Some(error(Some(request_id), ErrorCode::DeviceTokenRevoked, "device token was revoked")),
+            Err(OpenFailure::Spawn(message)) => {
+                return Some(error(
+                    Some(request_id),
+                    ErrorCode::InternalError,
+                    &format!("cannot start the login shell: {message}"),
+                ));
+            }
+        };
+        let result = ServerMessage::ShellOpenResult(ShellOpenResult {
+            request_id,
+            shell_id: attachment.shell_id.clone(),
+        });
+        let _ = self.outbound.send(Outbound::Message(result)).await;
+        self.forward_shell(attachment);
+        None
+    }
+
+    /// 接上登入 Shell:attach.result、重播、之後的輸出依序送出，中間不漏不重。
+    async fn shell_attach(&mut self, request: ShellAttach, device: &Device) -> Option<ServerMessage> {
+        let request_id = request.request_id;
+        let size = match (request.columns, request.rows) {
+            (Some(columns), Some(rows)) if pane_terminal::is_valid_size(columns, rows) => Some((columns as usize, rows as usize)),
+            (None, None) => None,
+            _ => return Some(error(Some(request_id), ErrorCode::InvalidMessage, "give both columns and rows, within range")),
+        };
+        let (replay, attachment) = match self.login_shells.attach(&device.device_id, &request.shell_id, size) {
+            Ok(attached) => attached,
+            Err(NotFound) => return Some(shell_not_found(request_id)),
+        };
+        // 這條連線先前對同一個 shell 的 attach 換成這一次。
+        self.attached_shells.remove(&request.shell_id);
+        let result = ServerMessage::ShellAttachResult(ShellAttachResult {
+            request_id: request_id.clone(),
+            shell_id: request.shell_id,
+        });
+        let _ = self.outbound.send(Outbound::Message(result)).await;
+        self.send_replay(request_id, replay).await;
+        self.forward_shell(attachment);
+        None
+    }
+
+    /// 把 Shell 的事件轉成訊息送給這條連線;Shell 結束或 app 收得太慢時結束轉送(attach 隨 task 結束而放開)。
+    fn forward_shell(&mut self, attachment: Attachment) {
+        let Attachment { shell_id, mut events, guard } = attachment;
+        let outbound = self.outbound.clone();
+        let id = shell_id.clone();
+        let task = tokio::spawn(async move {
+            let _guard = guard;
+            loop {
+                let (message, last) = match events.recv().await {
+                    Ok(ShellEvent::Output(bytes)) => (
+                        ServerMessage::ShellOutput(ShellOutput {
+                            shell_id: id.clone(),
+                            bytes: BASE64.encode(&bytes),
+                        }),
+                        false,
+                    ),
+                    Ok(ShellEvent::InputModes(modes)) => (
+                        ServerMessage::ShellInputModes(ShellInputModes {
+                            shell_id: id.clone(),
+                            application_cursor: modes.application_cursor,
+                            application_keypad: modes.application_keypad,
+                            kitty_keyboard_flags: i64::from(modes.kitty_keyboard_flags),
+                            bracketed_paste: modes.bracketed_paste,
+                            mouse_mode: modes.mouse_mode.to_owned(),
+                            mouse_encoding: modes.mouse_encoding.to_owned(),
+                            focus_reporting: modes.focus_reporting,
+                            alternate_scroll: modes.alternate_scroll,
+                            alt_screen: modes.alt_screen,
+                        }),
+                        false,
+                    ),
+                    Ok(ShellEvent::Closed { reason, exit_code }) => (
+                        ServerMessage::ShellClosed(ShellClosed {
+                            shell_id: id.clone(),
+                            reason: reason.to_owned(),
+                            exit_code,
+                        }),
+                        true,
+                    ),
+                    Err(broadcast::error::RecvError::Lagged(_)) => (
+                        ServerMessage::ShellDetached(ShellDetached {
+                            shell_id: id.clone(),
+                            reason: "too_slow".to_owned(),
+                        }),
+                        true,
+                    ),
+                    Err(broadcast::error::RecvError::Closed) => return,
+                };
+                if outbound.send(Outbound::Message(message)).await.is_err() || last {
+                    return;
+                }
+            }
+        });
+        self.attached_shells.insert(shell_id, task);
     }
 
     /// 開著的 Pane 終端機;已關閉或不存在時略過那個訊息。
@@ -1220,7 +1625,7 @@ impl TerminalLane {
             return error(Some(request_id), ErrorCode::InvalidMessage, "stream is already open");
         }
         let observe = device.read_only;
-        let terminal = match PaneTerminal::spawn(&self.herdr_cli, &request, observe, self.terminal_frames.clone()) {
+        let terminal = match PaneTerminal::spawn(&self.herdr_cli, &request, observe, self.terminal_frames.clone(), self.models.clone()) {
             Ok(terminal) => terminal,
             Err(spawn_error) => return error(Some(request_id), ErrorCode::HerdrUnavailable, &format!("cannot run herdr: {spawn_error}")),
         };
@@ -1245,6 +1650,10 @@ impl TerminalLane {
             read_only: observe,
         })
     }
+}
+
+fn shell_not_found(request_id: String) -> ServerMessage {
+    error(Some(request_id), ErrorCode::ShellNotFound, "no such login shell")
 }
 
 impl SharedHandlers {
@@ -1992,13 +2401,14 @@ impl SharedHandlers {
     }
 
     /// 裝置回答權限請求:先答先贏;請求已結束、識別碼不認得或是舊的就拒絕。
-    fn permission_answer(&self, request: PermissionAnswer) -> ServerMessage {
+    async fn permission_answer(&self, request: PermissionAnswer) -> ServerMessage {
         let request_id = Some(request.request_id.clone());
         let answered = self.agent_requests.answer(&request.agent_request_id, |content| {
-            crate::permission_request::decision_output(content, request.decision, request.option_index)
+            crate::permission_request::decision_output(content, request.decision, request.option_index, request.message.as_deref())
         });
         match answered {
-            Ok(_) => ServerMessage::PermissionAnswerResult(PermissionAnswerResult {
+            Ok(receipt) => ServerMessage::PermissionAnswerResult(PermissionAnswerResult {
+                message_delivered: crate::codex_requests::reason_delivery(&receipt.content, request.decision, request.message.as_deref()).await,
                 request_id: request.request_id,
                 agent_request_id: request.agent_request_id,
             }),
@@ -2021,7 +2431,11 @@ impl SharedHandlers {
                 typing = Some((reply.plan, questions.clone()));
                 return Ok(Value::Null);
             }
-            let reply = crate::question_request::reply(content, &request)?;
+            let reply = if matches!(content, Content::CodexQuestion { .. }) {
+                crate::codex_requests::reply(content, &request)?
+            } else {
+                crate::question_request::reply(content, &request)?
+            };
             sent_answers = Some(reply.sent_answers).filter(|sent| !sent.is_empty());
             Ok(reply.output)
         });
@@ -2066,7 +2480,7 @@ impl SharedHandlers {
         })
     }
 
-    async fn hello(&self, request_id: String, protocol_version: i64, read_only: bool) -> ServerMessage {
+    async fn hello(&self, request_id: String, protocol_version: i64, challenge: Option<&str>, read_only: bool) -> ServerMessage {
         if protocol_version != PROTOCOL_VERSION {
             let mut unsupported = error_message(
                 Some(request_id),
@@ -2076,6 +2490,17 @@ impl SharedHandlers {
             unsupported.supported_protocol_versions = Some(vec![PROTOCOL_VERSION]);
             return ServerMessage::ErrorMessage(unsupported);
         }
+        let challenge = match challenge.map(crate::host_identity::decode_challenge) {
+            Some(None) => {
+                return error(
+                    Some(request_id),
+                    ErrorCode::InvalidMessage,
+                    "challenge must be 16 to 64 bytes of lowercase hexadecimal",
+                );
+            }
+            Some(Some(bytes)) => Some(bytes),
+            None => None,
+        };
         let pong = match self.herdr.request("ping", json!({})).await {
             Ok(pong) => pong,
             Err(failure) => return herdr_error(request_id, "ping", failure),
@@ -2094,6 +2519,43 @@ impl SharedHandlers {
             })
             .unwrap_or_default();
         capabilities.sort();
+        let mut features = vec![
+            FEATURE_AGENT_REQUESTS.to_owned(),
+            FEATURE_AGENT_QUESTIONS.to_owned(),
+            FEATURE_HERDR_THEME.to_owned(),
+            FEATURE_CODEX_LAUNCHER.to_owned(),
+            FEATURE_WORKFLOW_PARSED.to_owned(),
+            FEATURE_CONVERSATION_CHANNEL.to_owned(),
+            FEATURE_AGENT_INTEGRATION.to_owned(),
+            FEATURE_DIRECTORY_LIST_FILES.to_owned(),
+            FEATURE_YOU_SHOULD_KNOW_ACTIONS.to_owned(),
+            FEATURE_FOLDER_UPLOAD.to_owned(),
+            FEATURE_PANE_PRESENCE.to_owned(),
+            FEATURE_SLASH_LIST_CONTEXT.to_owned(),
+            FEATURE_AUTHORIZED_KEY_RESTORE.to_owned(),
+            FEATURE_DEVICE_REVOKE_SELF.to_owned(),
+            FEATURE_UPDATE_CHANNEL.to_owned(),
+            FEATURE_DENY_REASON.to_owned(),
+            FEATURE_TERMINAL_REPLAY.to_owned(),
+            FEATURE_LOGIN_SHELL.to_owned(),
+            FEATURE_PAGED_TOOL_OUTPUT.to_owned(),
+            FEATURE_DEVICE_APPROVAL.to_owned(),
+            FEATURE_PUSH_STATUS_KEY_HASH.to_owned(),
+            FEATURE_PUSH_PREVIEW.to_owned(),
+            FEATURE_SHELL_INPUT_MODES.to_owned(),
+            FEATURE_CODEX_LIVE.to_owned(),
+            FEATURE_CODEX_APPROVAL.to_owned(),
+            FEATURE_ANTIGRAVITY_APPROVAL.to_owned(),
+        ];
+        // shell 活動由觀察者查(沒有觀察者就沒有結果)，沒有就不宣告。
+        if self.observer.is_some() {
+            features.push(FEATURE_SHELL_ACTIVITY.to_owned());
+        }
+        // 身分金鑰存不了時不宣告功能，app 不會期待公鑰。
+        let host_identity = self.host_identity.as_ref().map(|identity| identity.public(challenge.as_deref()));
+        if host_identity.is_some() {
+            features.push(FEATURE_HOST_IDENTITY.to_owned());
+        }
         ServerMessage::Welcome(Welcome {
             request_id,
             protocol_version: PROTOCOL_VERSION,
@@ -2106,23 +2568,8 @@ impl SharedHandlers {
             read_only,
             home_directory: self.files.home.as_ref().map(|home| home.to_string_lossy().into_owned()),
             host_id: self.host_id.clone(),
-            features: Some(vec![
-                FEATURE_AGENT_REQUESTS.to_owned(),
-                FEATURE_AGENT_QUESTIONS.to_owned(),
-                FEATURE_HERDR_THEME.to_owned(),
-                FEATURE_CODEX_LAUNCHER.to_owned(),
-                FEATURE_WORKFLOW_PARSED.to_owned(),
-                FEATURE_CONVERSATION_CHANNEL.to_owned(),
-                FEATURE_AGENT_INTEGRATION.to_owned(),
-                FEATURE_DIRECTORY_LIST_FILES.to_owned(),
-                FEATURE_YOU_SHOULD_KNOW_ACTIONS.to_owned(),
-                FEATURE_FOLDER_UPLOAD.to_owned(),
-                FEATURE_PANE_PRESENCE.to_owned(),
-                FEATURE_SLASH_LIST_CONTEXT.to_owned(),
-                FEATURE_AUTHORIZED_KEY_RESTORE.to_owned(),
-                FEATURE_DEVICE_REVOKE_SELF.to_owned(),
-                FEATURE_UPDATE_CHANNEL.to_owned(),
-            ]),
+            features: Some(features),
+            host_identity,
         })
     }
 
@@ -2136,7 +2583,7 @@ impl SharedHandlers {
 
     async fn agents_list(&self, request_id: String) -> ServerMessage {
         match self.agent_state.snapshot().await {
-            Ok(result) => ServerMessage::AgentsListResult(agents_list_result(request_id, result)),
+            Ok(result) => ServerMessage::AgentsListResult(agents_list_result(request_id, result, self.agent_state.shell_activity())),
             Err(failure) => herdr_error(request_id, SNAPSHOT_METHOD, failure),
         }
     }
@@ -2307,7 +2754,7 @@ fn lenient_list<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(deseri
     Ok(items.into_iter().map(|item| serde_json::from_value(item).unwrap_or_default()).collect())
 }
 
-fn agents_list_result(request_id: String, result: Value) -> AgentsListResult {
+fn agents_list_result(request_id: String, result: Value, shell_activity: &ShellActivity) -> AgentsListResult {
     let snapshot = serde_json::from_value::<SnapshotResult>(result).unwrap_or_default().snapshot;
     let workspaces = snapshot
         .workspaces
@@ -2330,6 +2777,7 @@ fn agents_list_result(request_id: String, result: Value) -> AgentsListResult {
         .panes
         .into_iter()
         .map(|pane| Pane {
+            shell_activity: shell_activity_of(&pane, shell_activity),
             pane_id: pane.pane_id,
             terminal_id: pane.terminal_id,
             workspace_id: pane.workspace_id,
@@ -2396,6 +2844,16 @@ fn agents_list_result(request_id: String, result: Value) -> AgentsListResult {
         layouts: Some(layouts),
         agents,
     }
+}
+
+/// 沒有 Agent 的 Pane 才有 shell 活動(有 Agent 的看 agent_status)。
+fn shell_activity_of(pane: &HerdrPane, activity: &ShellActivity) -> Option<ShellActivityState> {
+    if pane.agent.is_some() {
+        return None;
+    }
+    activity
+        .working(&pane.pane_id)
+        .map(|working| if working { ShellActivityState::Working } else { ShellActivityState::Idle })
 }
 
 pub(crate) fn herdr_error(request_id: String, method: &str, failure: HerdrFailure) -> ServerMessage {

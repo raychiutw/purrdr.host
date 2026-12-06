@@ -15,7 +15,7 @@ use qrcode::QrCode;
 use qrcode::render::unicode::Dense1x2;
 
 use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
-use crate::device_store::{DeviceStore, PAIRING_CODE_LIFETIME, RevokeFailure};
+use crate::device_store::{Approval, Device, DeviceStore, PAIRING_CODE_LIFETIME, RevokeFailure};
 use crate::herdr_socket::{Platform, SocketEnvironment};
 use crate::state_directory::resolve_state_directory;
 
@@ -171,7 +171,7 @@ fn devices(state_directory: &Path) -> Result<String, String> {
             "{:<16}  {:<9}  {:<7}  {:<20}  {:<20}  {}",
             device.device_id,
             if device.read_only { "read-only" } else { "full" },
-            if device.revoked_at.is_some() { "revoked" } else { "active" },
+            device_status(&device),
             time(device.paired_at),
             device.last_connected_at.map(time).unwrap_or_else(|| "never".to_owned()),
             device.name
@@ -217,5 +217,16 @@ fn revoke(state_directory: &Path, device_id: &str, now: SystemTime) -> Result<St
         }
         Err(RevokeFailure::UnknownDevice) => Err(format!("no device with id {device_id}; run `purrdr devices`")),
         Err(RevokeFailure::Storage(error)) => Err(format!("cannot update devices in {}: {error}", state_directory.display())),
+    }
+}
+
+/// `devices` 的狀態欄:待核准、被拒絕、過期、已撤銷、使用中。
+fn device_status(device: &Device) -> &'static str {
+    match (device.approval, device.revoked_at.is_some()) {
+        (Approval::Pending, false) => "pending",
+        (Approval::Denied, _) => "denied",
+        (Approval::Expired, _) => "expired",
+        (_, true) => "revoked",
+        _ => "active",
     }
 }

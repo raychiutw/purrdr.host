@@ -8,21 +8,41 @@
 //! Antigravity 的 status line 包裝(raychiutw/purrdr.host#142)以 `sh -c` 執行使用者自己設定的原本 status line(`antigravity_statusline.rs`)、
 //! authorized_keys 還原(raychiutw/purrdr.host#177)在 Windows 以固定的 `icacls.exe` 參數設定檔案 ACL(`authorized_key.rs`)、
 //! Windows 看門狗(raychiutw/purrdr.host#112)以自己的執行檔加固定旗標啟動子程序(`supervisor.rs`)。都是固定的指令，參數不來自 app。
+//! 登入 Shell(raychiutw/purrdr.host#208、ADR-0010)是主機服務唯一以 PTY(`portable-pty`)持有的子行程:執行**主機使用者自己的登入 Shell**
+//! (`login_shell.rs`),要執行什麼只由主機端決定;app 只能送按鍵 bytes，協定沒有任何程式、參數、環境、工作目錄欄位(見下面的守門測試)。
+//! 結束登入 Shell 時找出它的後代程序,執行固定參數的 `ps -axo pid=,ppid=,tty=,lstart=`(`process_tree.rs`,見下面的守門測試)。
+//! 常駐的 Pane terminal model(raychiutw/purrdr.host#202、ADR-0025)每個 pane 執行唯讀的 `herdr terminal session observe`(`resident_models.rs`,見下面的守門測試)。
+//! Codex 即時層(raychiutw/purrdr.host#206)不執行子行程(不在 PROCESS_ALLOWED,絕不自己開 `codex app-server`),
+//! 唯一的新連線是 Codex 自己開的共用 daemon control socket,只送握手、查已載入的 thread 與加入(見下面的守門測試)。
 //! 主機橋接(raychiutw/purrdr.host#119)不執行子行程，只把 stdio 接到 127.0.0.1 的主機服務。
 
 use std::path::{Path, PathBuf};
 
-const FORBIDDEN: [&str; 5] = ["remote-api-bridge", "std::process::Command", "tokio::process", "Command::new", "process::Stdio"];
+/// `portable_pty` 系列(`CommandBuilder`、`spawn_command`、`openpty`)不含 `Command::new`，要另外列，否則 PTY 路徑繞得過守門。
+const FORBIDDEN: [&str; 9] = [
+    "remote-api-bridge",
+    "std::process::Command",
+    "tokio::process",
+    "Command::new",
+    "process::Stdio",
+    "portable_pty",
+    "CommandBuilder",
+    "spawn_command",
+    "openpty",
+];
 /// 可以執行子行程的檔案(相對 `src/`)。
-const PROCESS_ALLOWED: [&str; 9] = [
+const PROCESS_ALLOWED: [&str; 12] = [
     "agent_integration.rs",
     "antigravity_statusline.rs",
     "authorized_key.rs",
     "claude_cli.rs",
     "codex_usage.rs",
     "install/system.rs",
+    "login_shell.rs",
     "pane_terminal.rs",
+    "process_tree.rs",
     "push_plugin.rs",
+    "resident_models.rs",
     "supervisor.rs",
 ];
 
@@ -73,6 +93,17 @@ fn pane_terminal_only_runs_herdr_terminal_session() {
     assert_eq!(source.matches("Command::new(").count(), 1, "只能有一個子行程");
     assert!(source.contains("Command::new(herdr.program())"));
     assert!(source.contains(r#"["terminal", "session", if observe { "observe" } else { "control" }"#));
+}
+
+#[test]
+fn resident_models_only_run_read_only_herdr_terminal_observe() {
+    let source = std::fs::read_to_string(source_directory().join("resident_models.rs")).unwrap();
+
+    assert_eq!(source.matches("Command::new(").count(), 1, "只能有一個子行程");
+    assert!(source.contains("Command::new(herdr.program())"));
+    assert!(source.contains(r#".args(["terminal", "session", "observe", pane_id])"#), "只能是唯讀的 observe");
+    assert!(!source.contains(r#""control""#), "常駐 model 不能開 control(會送輸入)");
+    assert!(source.contains(".stdin(Stdio::null())"), "observe 不接 stdin");
 }
 
 #[test]
@@ -185,4 +216,130 @@ fn antigravity_install_takes_nothing_from_the_app_and_keeps_only_the_users_own_c
     assert!(source.contains(".and_then(|_| current_command.clone());"));
     assert!(source.contains("if let Some(command) = &original_command {"));
     assert!(source.contains(r#"write_atomically(&directory.join("original-command"), command.as_bytes())?;"#));
+}
+
+/// 結束 Shell 時找後代程序用的 `ps`:唯一的子行程、固定的程式與參數,沒有任何來自 app 或呼叫者的字串。
+#[test]
+fn process_tree_only_runs_the_fixed_ps_listing() {
+    let source = std::fs::read_to_string(source_directory().join("process_tree.rs")).unwrap();
+    let source = source.split("#[cfg(all(test, unix))]").next().unwrap();
+    assert_eq!(source.matches("Command::new(").count(), 1);
+    assert!(source.contains(r#"Command::new("ps")"#));
+    assert_eq!(source.matches(".args(").count(), 1);
+    assert!(source.contains(r#".args(["-axo", "pid=,ppid=,tty=,lstart="])"#));
+    assert!(source.contains("fn process_table() -> Vec<ProcessEntry>"), "沒有參數的函式:呼叫者給不了字串");
+}
+
+/// 登入 Shell 是 PTY 路徑唯一的出口:其他程式碼不能用 PTY(上面的 FORBIDDEN),這個檔案也不能用一般的子行程。
+#[test]
+fn login_shell_only_runs_the_resolved_login_shell_in_a_pty() {
+    let source = std::fs::read_to_string(source_directory().join("login_shell.rs")).unwrap();
+    // 只看實作，不看檔尾的單元測試。
+    let source = source.split("#[cfg(test)]").next().unwrap();
+
+    assert_eq!(source.matches("CommandBuilder::new(").count(), 1, "只能有一個子行程");
+    assert_eq!(source.matches("spawn_command(").count(), 1);
+    assert_eq!(source.matches("openpty(").count(), 1);
+    assert!(source.contains("CommandBuilder::new(&program.program)"));
+    assert_eq!(source.matches("command.args(").count(), 1, "參數只有 Shell 的登入旗標");
+    assert!(source.contains("command.args(&program.arguments)"));
+    for pattern in ["Command::new", "std::process", "tokio::process", "process::Stdio"] {
+        assert!(!source.contains(pattern), "login_shell.rs 不能用一般子行程:{pattern}");
+    }
+    // 程式只來自主機端設定或主機使用者環境的解析，不來自呼叫者的字串。
+    assert!(source.contains("let program = self.inner.program.clone().unwrap_or_else(|| {"));
+    assert!(source.contains("let (program, arguments) = resolve_from_process();"));
+    assert!(
+        source.contains("fn spawn(&self, device_id: &str, columns: usize, rows: usize)"),
+        "spawn 只收裝置與格數"
+    );
+    assert!(
+        source.contains("pub fn open(&self, device_id: &str, columns: usize, rows: usize)"),
+        "open 沒有程式或指令參數"
+    );
+    assert_eq!(
+        source.matches("command.env(").count(),
+        4,
+        "環境只有主機端設定的值與固定的 TERM、COLORTERM、SHELL"
+    );
+
+    let connection = std::fs::read_to_string(source_directory().join("connection.rs")).unwrap();
+    for pattern in ["portable_pty", "CommandBuilder", "spawn_command", "ShellProgram"] {
+        assert!(!connection.contains(pattern), "連線收到的訊息碰不到 PTY 與要執行的程式:{pattern}");
+    }
+}
+
+/// app 對登入 Shell 能送的只有按鍵 bytes 與格數:任何 shell.* 訊息都沒有程式、參數、環境、工作目錄欄位，而且都是寫入類操作(唯讀裝置被拒)。
+#[test]
+fn login_shell_messages_carry_no_program_arguments_environment_or_directory() {
+    let schema: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../protocol/host-service.schema.json")).unwrap()).unwrap();
+    let expected: [(&str, &[&str], bool); 7] = [
+        ("ShellOpen", &["columns", "request_id", "rows", "type"], true),
+        ("ShellAttach", &["columns", "request_id", "rows", "shell_id", "type"], true),
+        ("ShellDetach", &["shell_id", "type"], true),
+        ("ShellInput", &["bytes", "shell_id", "type"], true),
+        ("ShellResize", &["columns", "rows", "shell_id", "type"], true),
+        ("ShellClose", &["request_id", "shell_id", "type"], true),
+        // 只列自己開的 Shell，唯讀裝置沒有可列的，不必擋。
+        ("ShellList", &["request_id", "type"], false),
+    ];
+    for (message, allowed, write) in expected {
+        let definition = &schema["$defs"][message];
+        let mut fields: Vec<&String> = definition["properties"].as_object().unwrap().keys().collect();
+        fields.sort();
+        assert_eq!(fields, allowed, "{message} 只能有這些欄位");
+        assert_eq!(definition["x-write"] == true, write, "{message} 的 x-write");
+    }
+}
+
+/// Codex 即時層(#206)只連 `$CODEX_HOME` 下 daemon 自己開的 control socket,不開 TCP、不啟動程式;
+/// 送給 daemon 的 JSON-RPC 只經 `Daemon` 的 `request`／`start`／`notify`／`respond`。即時層本身只握手、查已載入的 thread
+/// 與加入;核准與提問(#211,`codex_requests.rs`)多的只有回覆手機的決定,以及把拒絕理由送進同一輪的 `turn/steer`。
+#[test]
+fn codex_live_only_joins_the_shared_daemon_read_only() {
+    let source = std::fs::read_to_string(source_directory().join("codex_live.rs")).unwrap();
+
+    assert_eq!(source.matches("::connect(").count(), 1, "只能有一個連線");
+    assert!(source.contains("tokio::net::UnixStream::connect(socket)"));
+    assert!(source.contains(r#"const CONTROL_SOCKET: [&str; 2] = ["app-server-control", "app-server-control.sock"];"#));
+    for pattern in ["TcpStream", "UdpSocket", "ureq", "connect_async", "app-server\""] {
+        assert!(!source.contains(pattern), "即時層不能有 {pattern}");
+    }
+    assert_eq!(
+        purrdr_host_service::codex_live::CLIENT_METHODS,
+        ["initialize", "initialized", "thread/loaded/list", "thread/resume", "turn/steer"]
+    );
+    // 組帶 method 的 JSON-RPC 訊息只有 start(request 用它)與 notify 兩處,method 都來自參數。
+    assert_eq!(source.matches(r#""method": method"#).count(), 2);
+    assert_eq!(source.matches(r#""method":"#).count(), 2, "不能另外組帶 method 的訊息");
+    assert_eq!(source.matches(r#""result":"#).count(), 1, "回覆 daemon 請求只有 respond 一處");
+    let calls: Vec<&str> = [".request(", ".notify("]
+        .iter()
+        .flat_map(|call| source.split(call).skip(1))
+        .map(|rest| rest.split([',', ')']).next().unwrap().trim())
+        .filter(|argument| !argument.starts_with("&mut self") && !argument.starts_with("&self"))
+        .collect();
+    assert!(!calls.is_empty());
+    for argument in calls {
+        assert!(
+            ["INITIALIZE", "INITIALIZED", "LOADED_THREADS", "RESUME"].contains(&argument),
+            "送給 daemon 的 method 只能是常數清單裡的:{argument}"
+        );
+    }
+    assert!(!source.contains(".respond(&"), "即時層不回 daemon 的請求");
+    assert!(!source.contains(".start(codex_live::"), "即時層不送加入以外的請求");
+
+    let requests = std::fs::read_to_string(source_directory().join("codex_requests.rs")).unwrap();
+    for pattern in ["connect(", "UnixStream", "TcpStream", ".request(", ".notify(", r#""method":"#, "app-server\""] {
+        assert!(!requests.contains(pattern), "codex_requests.rs 不能有 {pattern}");
+    }
+    assert_eq!(requests.matches("codex_live::join(").count(), 1, "只經加入規則連 daemon");
+    assert_eq!(requests.matches(".start(").count(), 1, "唯一主動送的請求是拒絕理由");
+    assert!(requests.contains(".start(codex_live::STEER, params)"));
+    assert_eq!(requests.matches(".respond(").count(), 1, "唯一的回覆是裝置的決定");
+    assert!(
+        requests.contains(r#"daemon.respond(&card.rpc_id, output["result"].clone())"#),
+        "回覆的內容只來自裝置回答"
+    );
 }

@@ -2,6 +2,10 @@
 
 #![allow(dead_code)]
 
+#[cfg(unix)]
+pub mod codex_app_server;
+pub mod frozen_protocol;
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -12,10 +16,13 @@ use std::time::{Duration, SystemTime};
 use futures_util::{SinkExt, StreamExt};
 use purrdr_host_service::agent_observer::ObserverOptions;
 use purrdr_host_service::claude_cli::ClaudeCli;
+use purrdr_host_service::codex_live::CodexLiveOptions;
 use purrdr_host_service::codex_usage::CodexCli;
+use purrdr_host_service::device_approval::ApprovalPush;
 use purrdr_host_service::device_store::{DeviceStore, IssuedDevice};
 use purrdr_host_service::herdr_cli::HerdrCli;
 use purrdr_host_service::herdr_socket::{HerdrSocket, Platform};
+use purrdr_host_service::login_shell::LoginShellOptions;
 use purrdr_host_service::protocol::TEMPORARY_FILE_LOCATIONS;
 use purrdr_host_service::remote_management::ServiceManagement;
 use purrdr_host_service::transcript::TranscriptEnvironment;
@@ -735,6 +742,8 @@ pub async fn start_question_service(
         UsageClis::none(),
         approval_wait,
         confirmation_wait,
+        LoginShellOptions::default(),
+        ApprovalPush::default(),
     )
     .await
 }
@@ -761,6 +770,51 @@ pub async fn start_antigravity_question_service(
         UsageClis::none(),
         purrdr_host_service::agent_requests::DEFAULT_WAIT,
         confirmation_wait,
+        LoginShellOptions::default(),
+        ApprovalPush::default(),
+    )
+    .await
+}
+
+/// 登入 Shell 的測試(#208):指定 Shell 程式(`/bin/sh` 加乾淨環境)與時鐘，其餘同 `start_service`。
+pub async fn start_service_with_login_shell(herdr_socket: HerdrSocket, login_shell: LoginShellOptions) -> TestHostService {
+    start_service_configured(
+        herdr_socket,
+        HerdrCli::search(None),
+        Heartbeat::default(),
+        TranscriptEnvironment::default(),
+        None,
+        None,
+        None,
+        None,
+        UsageClis::none(),
+        purrdr_host_service::agent_requests::DEFAULT_WAIT,
+        purrdr_host_service::agent_requests::DEFAULT_CONFIRMATION_WAIT,
+        login_shell,
+        ApprovalPush::default(),
+    )
+    .await
+}
+
+/// 待核准通知的推播測試:家目錄(`~/.purrdr/push-*`)是暫存資料夾，推播送進記錄用的 transport。
+pub async fn start_service_with_approval_push(herdr_socket: HerdrSocket, home: PathBuf, push: ApprovalPush) -> TestHostService {
+    start_service_configured(
+        herdr_socket,
+        HerdrCli::search(None),
+        Heartbeat::default(),
+        TranscriptEnvironment {
+            home: Some(home),
+            ..TranscriptEnvironment::default()
+        },
+        None,
+        None,
+        None,
+        None,
+        UsageClis::none(),
+        purrdr_host_service::agent_requests::DEFAULT_WAIT,
+        purrdr_host_service::agent_requests::DEFAULT_CONFIRMATION_WAIT,
+        LoginShellOptions::default(),
+        push,
     )
     .await
 }
@@ -790,6 +844,8 @@ async fn start_service_with_options(
         usage_clis,
         purrdr_host_service::agent_requests::DEFAULT_WAIT,
         purrdr_host_service::agent_requests::DEFAULT_CONFIRMATION_WAIT,
+        LoginShellOptions::default(),
+        ApprovalPush::default(),
     )
     .await
 }
@@ -807,6 +863,86 @@ async fn start_service_configured(
     usage_clis: UsageClis,
     approval_wait: Duration,
     confirmation_wait: Duration,
+    login_shell: LoginShellOptions,
+    approval_push: ApprovalPush,
+) -> TestHostService {
+    start_service_with_codex_live(
+        herdr_socket,
+        herdr_cli,
+        heartbeat,
+        transcripts,
+        (temporary_directory, state_directory),
+        service_management,
+        observer,
+        usage_clis,
+        (approval_wait, confirmation_wait),
+        login_shell,
+        approval_push,
+        CodexLiveOptions::default(),
+    )
+    .await
+}
+
+/// Codex 即時層的測試(#206):重試間隔縮短。
+pub async fn start_codex_live_service(herdr_socket: HerdrSocket, transcripts: TranscriptEnvironment, retry: Duration) -> TestHostService {
+    start_service_with_codex_live(
+        herdr_socket,
+        HerdrCli::search(None),
+        Heartbeat::default(),
+        transcripts,
+        (None, None),
+        None,
+        None,
+        UsageClis::none(),
+        (
+            purrdr_host_service::agent_requests::DEFAULT_WAIT,
+            purrdr_host_service::agent_requests::DEFAULT_CONFIRMATION_WAIT,
+        ),
+        LoginShellOptions::default(),
+        ApprovalPush::default(),
+        CodexLiveOptions { retry, requests: false },
+    )
+    .await
+}
+
+/// Codex 核准與提問的測試(#211):常駐的 daemon 連線開著，重試間隔與回答確認上限縮短。
+pub async fn start_codex_requests_service(
+    herdr_socket: HerdrSocket,
+    transcripts: TranscriptEnvironment,
+    retry: Duration,
+    confirmation_wait: Duration,
+) -> TestHostService {
+    start_service_with_codex_live(
+        herdr_socket,
+        HerdrCli::search(None),
+        Heartbeat::default(),
+        transcripts,
+        (None, None),
+        None,
+        None,
+        UsageClis::none(),
+        (purrdr_host_service::agent_requests::DEFAULT_WAIT, confirmation_wait),
+        LoginShellOptions::default(),
+        ApprovalPush::default(),
+        CodexLiveOptions { retry, requests: true },
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn start_service_with_codex_live(
+    herdr_socket: HerdrSocket,
+    herdr_cli: HerdrCli,
+    heartbeat: Heartbeat,
+    transcripts: TranscriptEnvironment,
+    (temporary_directory, state_directory): (Option<PathBuf>, Option<PathBuf>),
+    service_management: Option<ServiceManagement>,
+    observer: Option<ObserverOptions>,
+    usage_clis: UsageClis,
+    (approval_wait, confirmation_wait): (Duration, Duration),
+    login_shell: LoginShellOptions,
+    approval_push: ApprovalPush,
+    codex_live: CodexLiveOptions,
 ) -> TestHostService {
     let state_root = tempfile::tempdir().unwrap();
     let state_path = state_directory.unwrap_or_else(|| state_root.path().to_owned());
@@ -824,6 +960,9 @@ async fn start_service_configured(
         claude_cli: usage_clis.claude,
         approval_wait,
         question_confirmation_wait: confirmation_wait,
+        login_shell,
+        approval_push,
+        codex_live,
     })
     .await
     .expect("啟動主機服務");

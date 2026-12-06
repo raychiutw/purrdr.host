@@ -114,7 +114,7 @@ pub fn locate(environment: &TranscriptEnvironment, session: &AgentSessionInfo) -
         }
         (Some(AgentKind::Antigravity), "id") => {
             require_safe_id(&session.value)?;
-            let brain = home_relative(environment, &[".gemini", "antigravity-cli", "brain"]);
+            let brain = antigravity_brain(environment);
             Ok(joined(&brain, &[&session.value, ".system_generated", "logs", "transcript.jsonl"]))
         }
         // 只有 agy、Pi、OMP 的 integration 以路徑回報(行為規格 §4.0)。
@@ -205,6 +205,12 @@ fn codex_session_meta(path: &Path) -> Option<Value> {
     (object.get("type")?.as_str()? == "session_meta")
         .then(|| object.get("payload").cloned())
         .flatten()
+}
+
+/// rollout 對應的 Codex thread id(第一行 session_meta 的 `payload.id`;raychiutw/purrdr.host#206)。
+pub(crate) fn codex_thread_id(path: &Path) -> Option<String> {
+    let id = codex_session_meta(path)?.get("id")?.as_str()?.to_owned();
+    require_safe_id(&id).ok().map(|()| id)
 }
 
 /// `${GROK_HOME:-~/.grok}/sessions/<任一層>/<id>/updates.jsonl`(行為規格 §4.3;SSH 腳本是 `find sessions -mindepth 2 -maxdepth 2 -type d -name <id>`)。
@@ -869,6 +875,11 @@ fn home_relative(environment: &TranscriptEnvironment, components: &[&str]) -> Pa
 
 fn joined(base: &Path, components: &[&str]) -> PathBuf {
     components.iter().fold(base.to_owned(), |path, component| path.join(component))
+}
+
+/// `~/.gemini/antigravity-cli/brain`:agy 每個對話一個資料夾，對話紀錄在 `<id>/.system_generated/logs/` 底下。
+pub(crate) fn antigravity_brain(environment: &TranscriptEnvironment) -> PathBuf {
+    home_relative(environment, &[".gemini", "antigravity-cli", "brain"])
 }
 
 /// `${CLAUDE_CONFIG_DIR:-~/.claude}/projects`。

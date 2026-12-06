@@ -16,6 +16,18 @@ use crate::text_format::hex;
 /// 配對碼的有效時間。
 pub const PAIRING_CODE_LIFETIME: Duration = Duration::from_secs(5 * 60);
 
+/// 新裝置等核准的有效時間(#205):超過就作廢，權杖立即失效。
+pub const APPROVAL_LIFETIME: Duration = Duration::from_secs(10 * 60);
+
+/// 已作廢／被拒絕的裝置紀錄保留多久(之後清掉)。這段期間用它的權杖查狀態仍回拒絕／作廢。
+const ENDED_APPROVAL_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// 驗證碼位數。
+const VERIFICATION_CODE_DIGITS: usize = 6;
+
+/// 同一筆待核准的驗證碼累計猜錯這麼多次，這筆待核准就作廢(防暴力猜 6 位數)。
+pub const MAX_FAILED_APPROVAL_CODE_ATTEMPTS: u32 = 5;
+
 /// 連續猜錯這麼多次後，所有尚未使用的配對碼作廢。
 pub const MAX_FAILED_PAIRING_ATTEMPTS: u32 = 5;
 
@@ -23,6 +35,21 @@ pub const MAX_FAILED_PAIRING_ATTEMPTS: u32 = 5;
 const PAIRING_CODE_ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 const PAIRING_CODE_LENGTH: usize = 8;
 const DEVICE_TOKEN_PREFIX: &str = "purrdr_dt_";
+
+/// 裝置權杖的核准狀態(#205)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Approval {
+    /// 等已核准的裝置核准;權杖只能查詢自己的核准狀態。
+    Pending,
+    /// 已核准(舊版留下的裝置沒有這個欄位，一律視為已核准)。
+    #[default]
+    Approved,
+    /// 被拒絕;權杖立即失效。
+    Denied,
+    /// 超過 [`APPROVAL_LIFETIME`] 沒人核准;權杖立即失效。
+    Expired,
+}
 
 /// 已配對的裝置(不含權杖)。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +60,12 @@ pub struct Device {
     pub paired_at: SystemTime,
     pub last_connected_at: Option<SystemTime>,
     pub revoked_at: Option<SystemTime>,
+    /// 核准狀態;待核准超過期限時已讀成 `Expired`(依呼叫端給的時間，不依檔案裡的值)。
+    pub approval: Approval,
+    /// 待核准時的驗證碼(核准／拒絕／作廢後清掉)。
+    pub verification_code: Option<String>,
+    /// 待核准的作廢時間。
+    pub approval_expires_at: Option<SystemTime>,
 }
 
 /// 配對指令產生的配對碼;明文只在這裡出現一次。
@@ -49,6 +82,19 @@ pub struct PairingCode {
 pub struct IssuedDevice {
     pub device: Device,
     pub device_token: String,
+    /// 舊流程(沒帶 `device_approval`)配對時，主機上已有核准裝置，所以這支被降成唯讀(配對碼原本就唯讀的不算)。
+    pub downgraded_to_read_only: bool,
+}
+
+/// 兌換配對碼的流程。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Flow {
+    /// 直接核准、權限照配對碼(本機指令與測試用)。
+    Direct,
+    /// 舊 app 經 HTTP:已有核准裝置時降成唯讀。
+    LegacyApp,
+    /// 認得待核准的 app:已有核准裝置時先待核准。
+    Approval,
 }
 
 /// 配對失敗的原因。
@@ -65,7 +111,31 @@ pub enum PairingFailure {
 pub enum TokenRejection {
     /// 沒帶、格式不對或不認得。
     Invalid,
-    Revoked(Device),
+    Revoked(Box<Device>),
+    /// 還在等核准:這把權杖只能查詢自己的核准狀態。
+    PendingApproval(Box<Device>),
+    Storage(io::Error),
+}
+
+/// 核准的人對一筆待核准裝置的決定。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovalDecision {
+    /// 帶使用者在核准裝置上輸入的、新裝置畫面顯示的驗證碼(核准裝置本身不會收到驗證碼)。
+    Approve {
+        verification_code: String,
+    },
+    Deny,
+}
+
+/// 核准／拒絕失敗的原因。
+#[derive(Debug)]
+pub enum AnswerFailure {
+    /// 不認得、已核准／拒絕／作廢(刻意不區分)。
+    Closed,
+    /// 核准時的驗證碼不符;仍在等。
+    CodeMismatch,
+    /// 驗證碼錯太多次([`MAX_FAILED_APPROVAL_CODE_ATTEMPTS`]),這筆待核准已作廢(視同被拒絕)。
+    AttemptsExceeded,
     Storage(io::Error),
 }
 
@@ -97,6 +167,21 @@ struct StoredDevice {
     last_connected_at: Option<u64>,
     #[serde(default)]
     revoked_at: Option<u64>,
+    #[serde(default)]
+    approval: Approval,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    verification_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approval_expires_at: Option<u64>,
+    /// 待核准期間驗證碼累計猜錯的次數([`MAX_FAILED_APPROVAL_CODE_ATTEMPTS`] 次就作廢)。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    failed_code_attempts: u32,
+    /// 這支裝置的推播裝置 id(它送 push.install 時記下);待核准通知用它找推播配對。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    push_device_id: Option<String>,
+    /// 待核准裝置結束(拒絕、作廢)的時間，清理紀錄用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approval_ended_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -108,7 +193,21 @@ struct StoredPairingCode {
 
 impl StoredDevice {
     fn device(&self) -> Device {
+        self.device_at(None)
+    }
+
+    /// 帶 `now` 時，待核准且已過期限的讀成 `Expired`。
+    fn device_at(&self, now: Option<SystemTime>) -> Device {
+        let expires_at = self.approval_expires_at.map(from_unix_seconds);
+        let expired = self.approval == Approval::Pending && now.is_some_and(|now| expires_at.is_some_and(|expires_at| expires_at <= now));
         Device {
+            approval: if expired { Approval::Expired } else { self.approval },
+            verification_code: if self.approval == Approval::Pending && !expired {
+                self.verification_code.clone()
+            } else {
+                None
+            },
+            approval_expires_at: expires_at,
             device_id: self.device_id.clone(),
             name: self.name.clone(),
             read_only: self.read_only,
@@ -152,8 +251,19 @@ impl DeviceStore {
         })
     }
 
-    /// 以配對碼換裝置權杖。配對碼用過即作廢。
+    /// 以配對碼換裝置權杖。配對碼用過即作廢。這是原本的流程:權杖立刻可用(不認得待核准的舊 app 走這條)。
     pub fn redeem_pairing_code(&self, code: &str, device_name: &str, now: SystemTime) -> Result<IssuedDevice, PairingFailure> {
+        self.redeem(code, device_name, now, Flow::Direct)
+    }
+
+    /// 不認得待核准流程的舊 app(沒帶 `device_approval`)經 HTTP 配對:主機上還沒有核准裝置時(第一台)照舊直接核准、權限不變;
+    /// 已有核准裝置時沒有人能替它核准，權杖仍立刻可用但**唯讀**(不能寫、不能開 Shell、不能核准別人)，免得這條路繞過待核准。
+    /// 是否已有核准裝置與新增裝置在同一把檔案鎖內判斷。
+    pub fn redeem_pairing_code_legacy_app(&self, code: &str, device_name: &str, now: SystemTime) -> Result<IssuedDevice, PairingFailure> {
+        self.redeem(code, device_name, now, Flow::LegacyApp)
+    }
+
+    fn redeem(&self, code: &str, device_name: &str, now: SystemTime, flow: Flow) -> Result<IssuedDevice, PairingFailure> {
         let normalized: String = code
             .chars()
             .filter(|character| !matches!(character, '-' | ' '))
@@ -161,6 +271,7 @@ impl DeviceStore {
             .collect();
         let candidate = sha256_hex(&normalized);
         let (device_id, device_token) = new_device_credentials().map_err(PairingFailure::Storage)?;
+        let verification_code = new_verification_code().map_err(PairingFailure::Storage)?;
         let now_seconds = unix_seconds(now);
 
         self.update(|state| {
@@ -181,9 +292,172 @@ impl DeviceStore {
                 return Err(PairingFailure::Expired);
             }
             state.failed_pairing_attempts = 0;
-            Ok(add_device(state, device_id, device_token, device_name, pending.read_only, now_seconds))
+            let mut issued = add_device(state, device_id, device_token, device_name, pending.read_only, now_seconds);
+            let has_approved_device = state
+                .devices
+                .iter()
+                .any(|stored| stored.device_id != issued.device.device_id && stored.approval == Approval::Approved && stored.revoked_at.is_none());
+            if flow == Flow::LegacyApp && has_approved_device && !issued.device.read_only {
+                let stored = state.devices.last_mut().expect("剛加入");
+                stored.read_only = true;
+                issued.device = stored.device();
+                issued.downgraded_to_read_only = true;
+            }
+            if flow == Flow::Approval && has_approved_device {
+                let stored = state.devices.last_mut().expect("剛加入");
+                stored.approval = Approval::Pending;
+                stored.verification_code = Some(verification_code);
+                stored.approval_expires_at = Some(now_seconds + APPROVAL_LIFETIME.as_secs());
+                issued.device = stored.device();
+            }
+            Ok(issued)
         })
         .map_err(PairingFailure::Storage)?
+    }
+
+    /// 以配對碼換裝置權杖(#205 待核准流程):主機上沒有已核准裝置時直接核准(第一台裝置)，否則權杖先是待核准，
+    /// 有 10 分鐘([`APPROVAL_LIFETIME`])等已核准的裝置核准。是否沒有已核准裝置，與新增裝置在同一把檔案鎖內判斷。
+    pub fn redeem_pairing_code_for_approval(&self, code: &str, device_name: &str, now: SystemTime) -> Result<IssuedDevice, PairingFailure> {
+        self.redeem(code, device_name, now, Flow::Approval)
+    }
+
+    /// 核准或拒絕待核准的裝置。核准要驗證碼相符(定時比對;累計猜錯 [`MAX_FAILED_APPROVAL_CODE_ATTEMPTS`] 次就作廢);拒絕立即讓權杖失效。已有結果、作廢或不認得一律 `Closed`。
+    pub fn answer_approval(&self, device_id: &str, decision: &ApprovalDecision, now: SystemTime) -> Result<Device, AnswerFailure> {
+        self.update(|state| {
+            let now_seconds = unix_seconds(now);
+            let stored = state
+                .devices
+                .iter_mut()
+                .find(|stored| stored.device_id == device_id && stored.approval == Approval::Pending && stored.revoked_at.is_none())
+                .ok_or(AnswerFailure::Closed)?;
+            if stored.approval_expires_at.is_none_or(|expires_at| expires_at <= now_seconds) {
+                return Err(AnswerFailure::Closed);
+            }
+            match decision {
+                ApprovalDecision::Approve { verification_code } => {
+                    let matches = stored
+                        .verification_code
+                        .as_deref()
+                        .is_some_and(|expected| constant_time_equal(expected, verification_code.trim()));
+                    if !matches {
+                        stored.failed_code_attempts += 1;
+                        if stored.failed_code_attempts < MAX_FAILED_APPROVAL_CODE_ATTEMPTS {
+                            return Err(AnswerFailure::CodeMismatch);
+                        }
+                        // 猜太多次:這筆作廢，視同被拒絕(防暴力猜 6 位數;新裝置要重新配對)。
+                        stored.approval = Approval::Denied;
+                        stored.revoked_at = Some(now_seconds);
+                        stored.approval_ended_at = Some(now_seconds);
+                        stored.verification_code = None;
+                        return Err(AnswerFailure::AttemptsExceeded);
+                    }
+                    stored.approval = Approval::Approved;
+                }
+                ApprovalDecision::Deny => {
+                    stored.approval = Approval::Denied;
+                    stored.revoked_at = Some(now_seconds);
+                    stored.approval_ended_at = Some(now_seconds);
+                }
+            }
+            stored.verification_code = None;
+            Ok(stored.device())
+        })
+        .map_err(AnswerFailure::Storage)?
+    }
+
+    /// 待核准且還沒作廢的裝置，依配對先後。
+    pub fn pending_approvals(&self, now: SystemTime) -> io::Result<Vec<Device>> {
+        Ok(self
+            .read()?
+            .devices
+            .iter()
+            .map(|stored| stored.device_at(Some(now)))
+            .filter(|device| device.approval == Approval::Pending && device.revoked_at.is_none())
+            .collect())
+    }
+
+    /// 把過期的待核准裝置標成作廢(權杖立即失效);回傳這次才作廢的。順便清掉結束超過 24 小時的拒絕／作廢紀錄。
+    ///
+    /// 沒有東西要作廢或清掉時不取排他鎖、不寫檔(定時掃描與每次輪詢都會呼叫，不能每次都重寫並 fsync 裝置檔)。
+    pub fn expire_pending(&self, now: SystemTime) -> io::Result<Vec<Device>> {
+        let now_seconds = unix_seconds(now);
+        let retention = ENDED_APPROVAL_RETENTION.as_secs();
+        let has_work = self.read()?.devices.iter().any(|stored| {
+            let pending_expired = stored.approval == Approval::Pending && stored.approval_expires_at.is_some_and(|expires_at| expires_at <= now_seconds);
+            let record_stale = stored
+                .approval_ended_at
+                .is_some_and(|ended_at| ended_at.saturating_add(retention) <= now_seconds);
+            pending_expired || record_stale
+        });
+        if !has_work {
+            return Ok(Vec::new());
+        }
+        self.update(|state| {
+            let mut expired = Vec::new();
+            for stored in &mut state.devices {
+                let Some(expires_at) = stored.approval_expires_at else { continue };
+                if stored.approval == Approval::Pending && expires_at <= now_seconds {
+                    stored.approval = Approval::Expired;
+                    stored.revoked_at = Some(expires_at);
+                    stored.approval_ended_at = Some(expires_at);
+                    stored.verification_code = None;
+                    expired.push(stored.device());
+                }
+            }
+            state
+                .devices
+                .retain(|stored| stored.approval_ended_at.is_none_or(|ended_at| ended_at.saturating_add(retention) > now_seconds));
+            expired
+        })
+    }
+
+    /// 能核准別支裝置的裝置:已核准、非唯讀、未撤銷。
+    pub fn approvers(&self) -> io::Result<Vec<Device>> {
+        Ok(self
+            .read()?
+            .devices
+            .iter()
+            .filter(|stored| stored.approval == Approval::Approved && !stored.read_only && stored.revoked_at.is_none())
+            .map(StoredDevice::device)
+            .collect())
+    }
+
+    /// 權杖所屬裝置的核准狀態(待核准、被拒絕、作廢都查得到，過期以 `now` 判斷);已撤銷的(含被撤銷的已核准裝置)與不認得的回拒絕。
+    /// 這是待核准權杖唯一能用的查詢。
+    pub fn approval_status(&self, device_token: &str, now: SystemTime) -> Result<Device, TokenRejection> {
+        let candidate = sha256_hex(device_token);
+        let state = self.read().map_err(TokenRejection::Storage)?;
+        let stored = state.devices.iter().fold(None, |matched, stored| {
+            if constant_time_equal(&stored.token_sha256, &candidate) {
+                Some(stored)
+            } else {
+                matched
+            }
+        });
+        match stored {
+            None => Err(TokenRejection::Invalid),
+            Some(stored) if stored.revoked_at.is_some() && stored.approval == Approval::Approved => Err(TokenRejection::Revoked(Box::new(stored.device()))),
+            Some(stored) => Ok(stored.device_at(Some(now))),
+        }
+    }
+
+    /// 記下裝置的推播裝置 id(`push.install`)或清掉(`push.remove`)。
+    pub fn set_push_device(&self, device_id: &str, push_device_id: Option<&str>) -> io::Result<()> {
+        self.update(|state| {
+            if let Some(stored) = state.devices.iter_mut().find(|stored| stored.device_id == device_id) {
+                stored.push_device_id = push_device_id.map(str::to_owned);
+            }
+        })
+    }
+
+    /// 這支裝置的推播裝置 id。
+    pub fn push_device(&self, device_id: &str) -> io::Result<Option<String>> {
+        Ok(self
+            .read()?
+            .devices
+            .iter()
+            .find(|stored| stored.device_id == device_id)
+            .and_then(|stored| stored.push_device_id.clone()))
     }
 
     /// 不經配對碼直接發裝置權杖(SSH 登入已證明是主機使用者，purrdr.ios#ADR-0018)。
@@ -194,6 +468,11 @@ impl DeviceStore {
 
     /// 找出權杖所屬的裝置。
     pub fn authenticate(&self, device_token: &str) -> Result<Device, TokenRejection> {
+        self.authenticate_at(device_token, SystemTime::now())
+    }
+
+    /// 同 `authenticate`,時間由呼叫端給(測試待核准的期限)。
+    pub fn authenticate_at(&self, device_token: &str, now: SystemTime) -> Result<Device, TokenRejection> {
         let candidate = sha256_hex(device_token);
         let state = self.read().map_err(TokenRejection::Storage)?;
         let mut matched = None;
@@ -202,10 +481,18 @@ impl DeviceStore {
                 matched = Some(stored);
             }
         }
-        match matched {
-            None => Err(TokenRejection::Invalid),
-            Some(stored) if stored.revoked_at.is_some() => Err(TokenRejection::Revoked(stored.device())),
-            Some(stored) => Ok(stored.device()),
+        let Some(stored) = matched else {
+            return Err(TokenRejection::Invalid);
+        };
+        let device = stored.device_at(Some(now));
+        if stored.revoked_at.is_some() {
+            return Err(TokenRejection::Revoked(Box::new(device)));
+        }
+        match device.approval {
+            // 待核准:什麼都不能做(只能查狀態);被拒絕、作廢:立即失效。
+            Approval::Pending => Err(TokenRejection::PendingApproval(Box::new(device))),
+            Approval::Denied | Approval::Expired => Err(TokenRejection::Revoked(Box::new(device))),
+            Approval::Approved => Ok(device),
         }
     }
 
@@ -218,16 +505,28 @@ impl DeviceStore {
         })
     }
 
-    /// 撤銷裝置;已撤銷的裝置保留紀錄，以便回報「已撤銷」而不是「不認得」。
+    /// 撤銷裝置;已撤銷的裝置保留紀錄，以便回報「已撤銷」而不是「不認得」。撤銷還在待核准的裝置視同拒絕(狀態改 `Denied`，不再回 pending)。
     pub fn revoke(&self, device_id: &str, now: SystemTime) -> Result<Device, RevokeFailure> {
+        self.revoke_reporting(device_id, now).map(|(device, _)| device)
+    }
+
+    /// 同 [`Self::revoke`],另回報這次是否把一筆待核准的請求作廢(呼叫端要通知其他核准裝置)。
+    pub fn revoke_reporting(&self, device_id: &str, now: SystemTime) -> Result<(Device, bool), RevokeFailure> {
         self.update(|state| {
             let stored = state
                 .devices
                 .iter_mut()
                 .find(|stored| stored.device_id == device_id)
                 .ok_or(RevokeFailure::UnknownDevice)?;
-            stored.revoked_at.get_or_insert(unix_seconds(now));
-            Ok(stored.device())
+            let now_seconds = unix_seconds(now);
+            let cancelled_pending = stored.approval == Approval::Pending && stored.revoked_at.is_none();
+            if cancelled_pending {
+                stored.approval = Approval::Denied;
+                stored.approval_ended_at = Some(now_seconds);
+                stored.verification_code = None;
+            }
+            stored.revoked_at.get_or_insert(now_seconds);
+            Ok((stored.device(), cancelled_pending))
         })
         .map_err(RevokeFailure::Storage)?
     }
@@ -280,6 +579,14 @@ impl DeviceStore {
     }
 }
 
+/// 6 位數驗證碼(CSPRNG;取模的偏差約 1/4 億，不影響用途)。
+fn new_verification_code() -> io::Result<String> {
+    let mut bytes = [0u8; 8];
+    fill_random(&mut bytes)?;
+    let value = u64::from_le_bytes(bytes) % 10u64.pow(VERIFICATION_CODE_DIGITS as u32);
+    Ok(format!("{value:0width$}", width = VERIFICATION_CODE_DIGITS))
+}
+
 /// 新的裝置 ID 與裝置權杖明文。
 fn new_device_credentials() -> io::Result<(String, String)> {
     let mut device_token_bytes = [0u8; 32];
@@ -299,10 +606,20 @@ fn add_device(state: &mut StoredState, device_id: String, device_token: String, 
         paired_at: now_seconds,
         last_connected_at: None,
         revoked_at: None,
+        approval: Approval::Approved,
+        verification_code: None,
+        approval_expires_at: None,
+        failed_code_attempts: 0,
+        push_device_id: None,
+        approval_ended_at: None,
     };
     let device = stored.device();
     state.devices.push(stored);
-    IssuedDevice { device, device_token }
+    IssuedDevice {
+        device,
+        device_token,
+        downgraded_to_read_only: false,
+    }
 }
 
 fn fill_random(buffer: &mut [u8]) -> io::Result<()> {
@@ -316,6 +633,10 @@ fn sha256_hex(text: &str) -> String {
 /// 雜湊比對不因比對到第幾個位元組而有時間差。
 fn constant_time_equal(left: &str, right: &str) -> bool {
     left.as_bytes().ct_eq(right.as_bytes()).into()
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 fn unix_seconds(time: SystemTime) -> u64 {

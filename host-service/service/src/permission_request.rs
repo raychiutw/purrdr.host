@@ -57,14 +57,71 @@ impl PermissionHookRequest {
     }
 }
 
-/// 回答變成 hook 的輸出(Claude 的 `hookSpecificOutput.decision`);回答不合格時回原因。
-pub(crate) fn decision_output(content: &Content, decision: PermissionDecision, option_index: Option<i64>) -> Result<Value, String> {
+/// 拒絕理由的長度上限(字元,去掉前後空白之後算;#211)。理由會原樣交給 Agent(Claude 的 hook decision.message、
+/// Antigravity 的 reason、Codex 的 `turn/steer` 使用者訊息),不設上限的話一個很長的理由就能塞滿 Agent 的上下文。
+pub(crate) const MAX_DENY_MESSAGE_CHARS: usize = 2000;
+
+/// 拒絕才看理由(其他回答忽略它);超過上限回原因,對裝置是 `invalid_message`,請求仍在等。三種 Agent 共用。
+fn check_deny_message(decision: PermissionDecision, message: Option<&str>) -> Result<(), String> {
+    if decision == PermissionDecision::Deny && message.is_some_and(|message| message.trim().chars().count() > MAX_DENY_MESSAGE_CHARS) {
+        return Err(format!("message is too long (at most {MAX_DENY_MESSAGE_CHARS} characters)"));
+    }
+    Ok(())
+}
+
+/// 拒絕訊息:裝置有帶理由就用它(去掉前後空白),沒帶或只有空白用預設文字。
+fn deny_message(message: Option<&str>) -> &str {
+    message.map(str::trim).filter(|message| !message.is_empty()).unwrap_or(DENIED_FROM_PHONE)
+}
+
+/// Antigravity 的 `PreToolUse` hook 送來的工具呼叫(`POST /v1/hook/antigravity`,raychiutw/purrdr.host#207)。
+#[derive(Debug, Deserialize)]
+pub(crate) struct AntigravityHookRequest {
+    /// agy 的 `conversationId`。
+    pub session_id: String,
+    pub transcript_path: String,
+    /// herdr 的 `HERDR_PANE_ID`。
+    pub pane_id: String,
+    pub tool_name: String,
+    #[serde(default)]
+    pub tool_input: Value,
+}
+
+impl AntigravityHookRequest {
+    pub fn into_seed(self) -> Seed {
+        Seed {
+            kind: AgentRequestKind::Permission,
+            pane_id: self.pane_id,
+            session_id: self.session_id,
+            input_digest: input_digest(&self.tool_input),
+            permission: Some(PermissionContent {
+                tool_name: self.tool_name.clone(),
+                tool_input_json: self.tool_input.to_string(),
+                options: Vec::new(),
+            }),
+            question: None,
+            transcript_path: self.transcript_path,
+            tool_name: self.tool_name,
+            content: Content::AntigravityPermission,
+        }
+    }
+}
+
+/// 回答變成 hook 的輸出(Claude 的 `hookSpecificOutput.decision`、Antigravity 的 `decision`);回答不合格時回原因。
+pub(crate) fn decision_output(content: &Content, decision: PermissionDecision, option_index: Option<i64>, message: Option<&str>) -> Result<Value, String> {
+    check_deny_message(decision, message)?;
+    if matches!(content, Content::CodexApproval { .. }) {
+        return crate::codex_requests::decision_output(decision, message);
+    }
+    if matches!(content, Content::AntigravityPermission) {
+        return antigravity_decision_output(decision, message);
+    }
     let Content::Permission { suggestions } = content else {
         return Err("the request is not a permission request".to_owned());
     };
     let decision = match decision {
         PermissionDecision::AllowOnce => json!({"behavior": "allow"}),
-        PermissionDecision::Deny => json!({"behavior": "deny", "message": DENIED_FROM_PHONE}),
+        PermissionDecision::Deny => json!({"behavior": "deny", "message": deny_message(message)}),
         PermissionDecision::ClaudeOption => {
             let index = option_index.ok_or("option_index is required for claude_option")?;
             let suggestion = usize::try_from(index)
@@ -76,4 +133,15 @@ pub(crate) fn decision_output(content: &Content, decision: PermissionDecision, o
         PermissionDecision::Unrecognized => return Err("decision is not recognized".to_owned()),
     };
     Ok(json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}}))
+}
+
+/// Antigravity 的 `PreToolUse` 輸出。允許用 `auto_approve`:agy 1.5.25 實測 `allow` 仍會跳 TUI 提示，
+/// `auto_approve` 才直接執行(組織政策或 agy 安全審查要求確認的，agy 照樣在 TUI 問)。拒絕的 `reason` 會交給模型。
+fn antigravity_decision_output(decision: PermissionDecision, message: Option<&str>) -> Result<Value, String> {
+    match decision {
+        PermissionDecision::AllowOnce => Ok(json!({"decision": "auto_approve"})),
+        PermissionDecision::Deny => Ok(json!({"decision": "deny", "reason": deny_message(message)})),
+        PermissionDecision::ClaudeOption => Err("Antigravity has no options; answer allow_once or deny".to_owned()),
+        PermissionDecision::Unrecognized => Err("decision is not recognized".to_owned()),
+    }
 }

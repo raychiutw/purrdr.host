@@ -166,6 +166,8 @@ pub(crate) struct Pairing {
     pub(crate) key: String,
     /// 這支裝置靜音的聊天(Agent 的 session 值)。
     pub(crate) muted: Vec<String>,
+    /// 這支裝置開了「帶內容」(`preview=1`;預設關，raychiutw/purrdr.host#215):done／blocked 才帶最後回覆的開頭。
+    pub(crate) include_preview: bool,
 }
 
 impl Pairing {
@@ -180,6 +182,7 @@ impl Pairing {
             endpoint: credentials.endpoint,
             key: credentials.key,
             muted: contents.lines().filter_map(|line| line.strip_prefix("muted=")).map(str::to_owned).collect(),
+            include_preview: contents.lines().any(|line| line == "preview=1"),
         })
     }
 
@@ -188,6 +191,11 @@ impl Pairing {
         if Pairing::read(&self.directory).is_some_and(|current| current.key == self.key) {
             let _ = std::fs::remove_dir_all(&self.directory);
         }
+    }
+
+    /// 裝置資料夾名稱(`push-<推播裝置 id>`)。
+    pub(crate) fn directory_name(&self) -> String {
+        self.device_name()
     }
 
     fn device_name(&self) -> String {

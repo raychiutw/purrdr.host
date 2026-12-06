@@ -1,0 +1,21 @@
+{
+  "artifactDirectoryPath": "/Users/demo/.gemini/antigravity-cli/brain/36cc25dd-b452-42f1-b51a-53e64eda0406",
+  "conversationId": "36cc25dd-b452-42f1-b51a-53e64eda0406",
+  "cwd": "/Users/demo/garden",
+  "hookEventName": "PreToolUse",
+  "lastUserInput": "Run the shell command 'echo hello-probe'",
+  "modelName": "gemini-4-neon-high",
+  "rootConversationId": "36cc25dd-b452-42f1-b51a-53e64eda0406",
+  "stepIdx": 2,
+  "toolCall": {
+    "args": {
+      "CommandLine": "echo hello-probe",
+      "WaitMsBeforeAsync": 5000,
+      "toolSummary": "Echo hello-probe"
+    },
+    "id": "call_14717184426278697300",
+    "name": "run_command"
+  },
+  "transcriptPath": "/Users/demo/.gemini/antigravity-cli/brain/36cc25dd-b452-42f1-b51a-53e64eda0406/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": ["/Users/demo/garden"]
+}

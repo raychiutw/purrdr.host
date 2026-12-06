@@ -59,7 +59,8 @@ async fn pair_prints_qr_code_address_and_a_code_the_running_service_accepts() {
         Some(json!({"pairing_code": code, "device_name": "Ray 的 iPhone"})),
     )
     .await;
-    assert_eq!((status, body["read_only"].as_bool()), (200, Some(false)));
+    // 這台主機已有核准裝置，沒帶 device_approval 的舊流程只發唯讀權杖(ADR-0026)。
+    assert_eq!((status, body["read_only"].as_bool()), (200, Some(true)));
 }
 
 #[tokio::test]
@@ -130,6 +131,39 @@ async fn devices_lists_name_access_last_connection_and_revocation() {
     assert!(tablet_line.contains("read-only") && tablet_line.contains("never"), "{tablet_line}");
     assert!(lost_line.contains("revoked"), "{lost_line}");
     assert!(!phone_line.contains("revoked"), "{phone_line}");
+}
+
+#[tokio::test]
+async fn devices_shows_pending_denied_revoked_and_active_states() {
+    let (_herdr, service) = service().await;
+    let store = service.store();
+    let now = SystemTime::now();
+    let redeem = |name: &str| {
+        let code = store.create_pairing_code(false, now).unwrap().code;
+        store.redeem_pairing_code_for_approval(&code, name, now).unwrap().device.device_id
+    };
+    let waiting = redeem("等核准的手機");
+    let denied = redeem("被拒絕的手機");
+    let cancelled = redeem("被撤銷前還在等的手機");
+    store
+        .answer_approval(&denied, &purrdr_host_service::device_store::ApprovalDecision::Deny, now)
+        .unwrap();
+    store.revoke(&cancelled, now).unwrap();
+    let approved = service.pair_device("已核准的手機", false);
+
+    let output = run("devices", &service.state_path).unwrap();
+
+    let line_of = |device_id: &str| {
+        output
+            .lines()
+            .find(|line| line.contains(device_id))
+            .unwrap_or_else(|| panic!("{output}"))
+            .to_owned()
+    };
+    assert!(line_of(&waiting).contains("pending"), "{output}");
+    assert!(line_of(&denied).contains("denied"), "{output}");
+    assert!(line_of(&cancelled).contains("denied"), "{output}");
+    assert!(line_of(&approved.device.device_id).contains("active"), "{output}");
 }
 
 #[tokio::test]

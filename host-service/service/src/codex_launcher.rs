@@ -1,7 +1,10 @@
 //! Codex 啟動器(raychiutw/purrdr.host#147、ADR-0023):`codex_launcher.status`／`install`／`remove`。
 //!
-//! Codex 的共用 app server 不在 herdr 的 pane 裡啟動，會失去 pane 身分。啟動器放在 `~/.local/bin/codex`,
-//! 在 herdr pane 裡執行時把 pane 身分交給 PATH 上真正的 codex。檔案與安裝紀錄(`~/.purrdr/codex-launcher/journal.json`)
+//! herdr 靠 SessionStart hook 認 pane,hook 讀的是「跑這個 session 的程序」的環境變數。Codex 連共用 daemon 時,
+//! 跑 session 的是 daemon,它繼承的是「最先把它啟動的那個 pane」的環境，其他 pane 的 session 會被報成那個 pane(認錯);
+//! 不連 daemon(`--no-daemon`)時跑 session 的就是 TUI 本身,`HERDR_ENV`／`HERDR_PANE_ID`／`HERDR_SOCKET_PATH` 本來就在。
+//! 所以啟動器放在 `~/.local/bin/codex`,在 herdr pane 裡固定加 `--no-daemon`,不再用 `-c` 注入環境變數
+//! (帶 `-c` 的 codex 本來就不連 daemon,注入是多餘的)。已安裝的舊版啟動器(有安裝紀錄、內容沒被改過)由 install 換成新版。檔案與安裝紀錄(`~/.purrdr/codex-launcher/journal.json`)
 //! 與 app 的 `CodexLauncherHost`(purrdr.ios)相同，app 經 SSH 先前裝的由主機服務接手;不覆蓋使用者自己的 codex。
 //! Windows 改在 PowerShell profile 加一段 `codex` 函式(`codex_profile.rs`,raychiutw/purrdr.host#165)。
 
@@ -29,10 +32,11 @@ const JOURNAL_FILE: &str = "journal.json";
 static SERIAL: Mutex<()> = Mutex::new(());
 
 /// 啟動器。找 PATH 上「不是自己」的 codex(跳過 `~/.local/bin` 與指向同一檔案的路徑),找不到就 exit 127;
-/// 重複的 `--no-daemon`(app 與 herdr 建議的 alias 同時帶)只留一個。
+/// 在 herdr pane 裡(`HERDR_ENV=1` 或有 `HERDR_PANE_ID`)確保命令列有且只有一個 `--no-daemon`(`--` 之後不動),
+/// pane 外原樣交給真的 codex。
 const LAUNCHER_SCRIPT: &str = r##"#!/bin/sh
 # Purrdr 的 Codex 啟動器：由 Purrdr 安裝，在 Purrdr 移除「Codex 啟動器」就會還原。
-# 在 herdr 的 pane 裡執行時，把 pane 身分交給 Codex(共用 app server 才能回報 session),其餘參數原樣傳下去。
+# 在 herdr 的 pane 裡執行時，固定加上 --no-daemon(不連共用 daemon,session 才會算在這個 pane);其餘參數原樣傳下去。
 self_dir="$HOME/.local/bin"
 real=
 old_ifs=$IFS
@@ -53,9 +57,6 @@ if [ -z "$real" ]; then
   echo "codex: Purrdr's Codex launcher couldn't find Codex on PATH." >&2
   exit 127
 fi
-toml() {
-  printf '%s' "$1" | sed -e 's/[\\"]/\\&/g'
-}
 remaining=$#
 seen_no_daemon=
 while [ "$remaining" -gt 0 ]; do
@@ -77,14 +78,8 @@ while [ "$remaining" -gt 0 ]; do
   fi
   set -- "$@" "$argument"
 done
-if [ -n "${HERDR_PANE_ID:-}" ]; then
-  if [ -n "${HERDR_SOCKET_PATH:-}" ]; then
-    set -- -c "shell_environment_policy.set.HERDR_SOCKET_PATH=\"$(toml "$HERDR_SOCKET_PATH")\"" "$@"
-  fi
-  set -- -c "shell_environment_policy.set.HERDR_PANE_ID=\"$(toml "$HERDR_PANE_ID")\"" "$@"
-  if [ -n "${HERDR_ENV:-}" ]; then
-    set -- -c "shell_environment_policy.set.HERDR_ENV=\"$(toml "$HERDR_ENV")\"" "$@"
-  fi
+if [ -z "$seen_no_daemon" ] && { [ "${HERDR_ENV:-}" = "1" ] || [ -n "${HERDR_PANE_ID:-}" ]; }; then
+  set -- --no-daemon "$@"
 fi
 exec "$real" "$@"
 "##;

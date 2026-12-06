@@ -5,7 +5,7 @@ name: 主機服務 Release
 #
 # 兩種發行(更新頻道見 docs/adr/0001-update-channels.md):
 #   正式版(stable):合併進 master 或維護分支 release/*(修正版)且**主機服務版本號有變**(host-service/service/Cargo.toml 的 version)才發;
-#     master 的標為 Latest,release/* 的不標 Latest。
+#     版本高於已發行的所有正式版就標 Latest(不分 master 或 release/*;維護分支的修正版若是目前最新的正式版也標);舊版本線之後才發的修正版不標。
 #   beta:合併進 master、改到 host-service/ 但版本號沒變,就發 `<下一個正式版>-beta.N` 的 prerelease(不標 Latest),
 #     建置前把 Cargo.toml／Cargo.lock 的版號改成 beta 版號(scripts/host-service-set-version.sh),執行檔回報的版本才會與 tag 一致;
 #     發完只留最近 20 個 beta(scripts/host-service-beta.sh prune),絕不刪正式版。release/* 不發 beta。
@@ -67,7 +67,9 @@ jobs:
           current="$(scripts/host-service-version.sh HEAD)"
           # merge commit 的第一個 parent 是合併前的分支。
           previous="$(scripts/host-service-version.sh HEAD^1)"
-          decision="$(scripts/host-service-release-decision.sh "$current" "$previous")"
+          # 已發行(不含 draft)的最高正式版:決定這次的正式版要不要標 Latest(要比它高才標)。
+          highest_stable="$(scripts/host-service-release-tags.sh | scripts/host-service-beta.sh highest)"
+          decision="$(HIGHEST_STABLE="$highest_stable" scripts/host-service-release-decision.sh "$current" "$previous")"
           echo "$decision" >> "$GITHUB_OUTPUT"
           version="$current"
           if [ "$(echo "$decision" | sed -n 's/^channel=//p')" = beta ]; then
@@ -387,12 +389,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
           CHANNEL: ${{ needs.version.outputs.channel }}
-          LATEST: ${{ needs.version.outputs.latest }}
         run: |
           set -euo pipefail
           prerelease=false; [ "$CHANNEL" = beta ] && prerelease=true
-          # --latest 與 --prerelease 都明確指定:beta 與 release/* 一律 --latest=false。
-          gh release edit "host-service-v$VERSION" --draft=false --prerelease="$prerelease" --latest="$LATEST"
+          # latest 在公開前重算,不用 version job 一開始算好的值:建置與簽章要跑很久,期間別的 run(例如 master 的 0.58.0 與
+          # release/0.57 的 0.57.1 同時跑)可能已經公開了更高的正式版;各自在 version job 算出 latest=true 的話,後公開的會搶走 Latest。
+          # 這裡以當下已發行的最高正式版(不含 draft)重算;beta 一律 false。重算到公開之間只剩幾秒的空窗。
+          latest=false
+          if [ "$CHANNEL" = stable ]; then
+            highest_stable="$(scripts/host-service-release-tags.sh | scripts/host-service-beta.sh highest)"
+            latest="$(scripts/host-service-latest.sh "$VERSION" "$highest_stable")"
+          fi
+          echo "latest=$latest(已發行的最高正式版:${highest_stable:-無})" >&2
+          # --latest 與 --prerelease 都明確指定:beta 一律 --latest=false。
+          gh release edit "host-service-v$VERSION" --draft=false --prerelease="$prerelease" --latest="$latest"
 
       # 只留最近 20 個 beta。清單只取 beta 格式的 tag(prune 保證不會列出正式版),刪之前再確認該 Release 確實是 prerelease。
       - name: 清理舊 beta

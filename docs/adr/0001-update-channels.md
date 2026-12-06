@@ -5,7 +5,7 @@
 ## 決定
 
 - 版號:beta 是下一個正式版的 SemVer prerelease(目前正式版 0.21.0 時為 `0.22.0-beta.N`)。
-- 發行:合併進 `master` 且改到主機服務就自動發 beta(先建 draft、檔案上傳完才公開，標 prerelease、不標 Latest),只保留最近 20 個;正式版維持「升 `Cargo.toml` 版號才發」。`release/*` 發的版本不標 Latest。
+- 發行:合併進 `master` 且改到主機服務就自動發 beta(先建 draft、檔案上傳完才公開，標 prerelease、不標 Latest),只保留最近 20 個;正式版維持「升 `Cargo.toml` 版號才發」。正式版是否標 Latest 只看版本:**高於已發行的所有正式版才標**,不分 `master` 或 `release/*`(維護分支的修正版若是目前最新的正式版也標 Latest;舊版本線在新版之後才發的修正版不標,免得 `releases/latest` 指回舊版——stable 頻道與一行安裝腳本都只看它)。
 - 切回 stable **不自動降版**，等正式版追上;需要時以 `update --channel stable --allow-downgrade` 手動強制降版。
 - app 可在使用者確認後切換頻道(唯讀裝置不行);主機端指令也可以。
 - 壞掉的 beta:沿用起不來自動退回舊版，撤下該版、發下一個 beta 修正。

@@ -93,14 +93,21 @@ const CMD_SPECIAL_CHARACTERS: &[char] = &['&', '^', '|', '<', '>', '(', ')', '%'
 /// Windows 的指令:家目錄沒有 cmd 特殊字元就用 `%USERPROFILE%`，有就改用 8.3 短路徑;取不到短路徑回 `WriteFailed`。
 #[cfg_attr(not(windows), allow(dead_code))]
 fn windows_wrapper_command(home: &Path, short_path: &dyn Fn(&Path) -> Option<PathBuf>) -> Result<String, AntigravityUsageFailure> {
+    windows_command(WINDOWS_WRAPPER_COMMAND, home, short_path).map_err(AntigravityUsageFailure::WriteFailed)
+}
+
+/// 以 `%USERPROFILE%` 開頭的 cmd 指令(status line 包裝與手機核准 hook 共用):家目錄含 cmd 特殊字元時換成 8.3 短路徑;
+/// 取不到短路徑回原因。
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn windows_command(template: &str, home: &Path, short_path: &dyn Fn(&Path) -> Option<PathBuf>) -> Result<String, String> {
     if !home.to_string_lossy().contains(CMD_SPECIAL_CHARACTERS) {
-        return Ok(WINDOWS_WRAPPER_COMMAND.to_owned());
+        return Ok(template.to_owned());
     }
     let short_home = short_path(home)
         .map(|path| path.to_string_lossy().into_owned())
         .filter(|path| !path.contains(CMD_SPECIAL_CHARACTERS))
-        .ok_or_else(|| AntigravityUsageFailure::WriteFailed("the home folder name has characters cmd.exe cannot run and has no 8.3 short path".to_owned()))?;
-    Ok(WINDOWS_WRAPPER_COMMAND.replacen("%USERPROFILE%", &short_home, 1))
+        .ok_or_else(|| "the home folder name has characters cmd.exe cannot run and has no 8.3 short path".to_owned())?;
+    Ok(template.replacen("%USERPROFILE%", &short_home, 1))
 }
 
 /// 是 `windows_wrapper_command` 寫出的指令(只有家目錄那段不同)。

@@ -42,6 +42,14 @@ _Avoid_: Serve 埠、本機埠、Port(單獨說 port 指 SSH 的埠)
 安裝主機服務的兩種走法。標準安裝直接套用建議的設定(預設值，已安裝過時沿用上次的設定);自訂安裝由使用者逐項調整後才安裝。兩種安裝完成後的主機服務沒有差別。
 _Avoid_: 快速安裝／進階安裝、預設安裝
 
+**協定契約**(Protocol contract):
+主機服務與 app 之間訊息的相容規則：已發行的 app 認得的欄位、型別、列舉值與訊息種類只增不改。每個 app 版本線的協定凍結在 `protocol/compat/<版本>/`，由相容測試驗證。
+_Avoid_: API 版本、協定版本(那是 hello 的 `protocol_version` 欄位)
+
+**功能契約**(Feature contract):
+新訊息不靠改協定，而靠主機服務在 `welcome.features` 回報功能名稱:app 只在名稱出現時才用對應的新訊息;沒出現就隱藏功能並提示更新主機服務。
+_Avoid_: 能力協商、feature flag
+
 ## 配對與裝置
 
 **配對碼**(Pairing code):
@@ -52,8 +60,16 @@ _Avoid_: PIN、OTP、密碼
 連線配對後，主機服務發給某支裝置的憑證;每台主機一組，存在該裝置的 Keychain,可撤銷、可設成唯讀，永不同步。
 _Avoid_: API key、Session token、Pairing token、APNs token(那是推播用的)
 
+**待核准**(Pending approval):
+配對碼兌換後，裝置權杖在主機上已經有已核准的裝置時先不能用，要由一支已核准且非唯讀的裝置核准;主機上沒有已核准裝置時(第一台)直接核准。待核准的權杖只能查詢自己的核准狀態，其他請求一律被拒;10 分鐘沒核准就作廢，被拒絕或作廢的權杖立即失效。只給認得這個流程、明確帶 `device_approval` 的 app;0.56.x 以前的 app 沒帶，維持配對完權杖立刻可用，但主機上已有核准裝置時只發**唯讀**權杖(第一台仍完整權限;ADR-0026)。
+_Avoid_: 審核、授權碼、邀請
+
+**驗證碼**(Verification code):
+待核准時主機服務產生的 6 位數隨機碼，只顯示在待核准的新裝置畫面上，不送給核准的裝置;核准的人要看著新裝置，把畫面上的 6 位數輸入核准裝置，app 帶回，主機服務核對，錯 5 次這筆作廢。不是配對碼，也不是憑證。
+_Avoid_: PIN、OTP、配對碼
+
 **已配對裝置**(Paired device):
-和某台主機完成連線配對、持有那台主機裝置權杖的裝置;在 app 主機首頁「主機服務」區的「已配對裝置」展開列出(HTTPS 主機)，可撤銷別支裝置;這支裝置沒有撤銷與移除動作,移除主機只有首頁最底一個入口。
+和某台主機完成連線配對、持有那台主機已核准裝置權杖的裝置(待核准、被拒絕、作廢的不算);在 app 主機首頁「主機服務」區的「已配對裝置」展開列出(HTTPS 主機)，可撤銷別支裝置;這支裝置沒有撤銷與移除動作,移除主機只有首頁最底一個入口。
 _Avoid_: 已配對的裝置(畫面一律用「已配對裝置」)、通知裝置(那是推播配對的裝置)、Session、Client
 
 ## Agent 與對話
@@ -62,9 +78,21 @@ _Avoid_: 已配對的裝置(畫面一律用「已配對裝置」)、通知裝置
 Agent 自己寫在主機上的對話檔，app 從這裡讀出對話內容。格式由各 agent 自訂，不是公開 API。
 _Avoid_: Log、History
 
+**來源位置**(Tool output source):
+訊息裡被截斷的工具結果帶的不透明字串(`toolResult.source`),app 不解析、原樣帶回 `conversation.tool_output`，主機服務用它回到對話紀錄找回原文(raychiutw/purrdr.host#200)。只能指向該對話紀錄檔內的一行與其中第幾個工具結果，驗證碼是完整性檢查(沒有金鑰的雜湊，不是防偽，授權另在驗證 `path` 的呼叫端):前半綁定路徑、位置、長度、序號，讀檔之前先比對;後半再綁定行內容，欄位被改壞或對話紀錄已被改寫就失效。單行上限 8 MiB，單頁最小 4 KiB。
+_Avoid_: 路徑、檔案偏移(app 看不到也不該依賴這些)
+
 **事件日誌**(Event log):
 已廢止(ADR-0024 取代 ADR-0019)。曾規劃為主機服務保存的有序號對話事件;現在聊天直接讀對話紀錄，不另存副本。
 _Avoid_: 新程式碼與文件不再使用這個詞
+
+**即時層**(Live layer):
+對話紀錄之上、只送「正在生成的回覆」草稿與即時狀態的一層(`conversation.live`,raychiutw/purrdr.host#206)。目前只有 Codex:主機服務當 Codex TUI 所用的**共用 daemon** 的另一個 client,只加入 daemon 已載入的 thread,絕不自己啟動 Agent 或 app-server。不保存任何東西;斷了就以對話紀錄為準重新同步。daemon 的核准與提問不屬於即時層:主機服務另以常駐連線把它們轉成 Agent 請求(raychiutw/purrdr.host#211),不必開著對話;daemon 的核准回覆沒有理由欄位,拒絕理由是另以 `turn/steer` 送進同一輪的使用者訊息。
+_Avoid_: 串流通道、事件日誌(已廢止)、主機啟動模式
+
+**共用 daemon**(Shared app-server daemon):
+Codex 0.157.0 起 TUI 預設連的同一使用者的 `codex app-server` 背景程序,control socket 在 `$CODEX_HOME/app-server-control/app-server-control.sock`;TUI 以 `--no-daemon` 啟動時不用它。由 Codex 自己啟動,主機服務只連、不啟動。daemon 繼承的是「最先啟動它的那個 herdr Pane」的環境,連它的其他 Pane 的 session 會被 herdr 報成那個 Pane(認錯),所以 Codex 啟動器(raychiutw/purrdr.host#147、#165)在 Pane 裡固定加 `--no-daemon`;不連 daemon 時跑 session 的就是 TUI,Pane 身分本來就在,不需要以 `-c` 注入。
+_Avoid_: app server(單說時分不清是 daemon 還是 TUI 內建的)、Codex server
 
 **Agent hook**(Agent hook):
 裝在 Agent 設定裡、在特定時刻通知主機服務的掛勾;只對 herdr Pane 內的 session 生效(purrdr.ios#ADR-0020)。
@@ -73,3 +101,19 @@ _Avoid_: 主機外掛(那是 herdr 的 plugin)、Watcher
 **主機外掛**(Host plugin):
 裝在主機 herdr 上的 plugin,在 Agent 狀態改變時通知 Purrdr 後台。是推播的選用元件，聊天與終端機不需要它。
 _Avoid_: Watcher、Daemon、Agent(會跟 Agent 混淆)
+
+**登入 Shell**(Login shell):
+主機服務以 PTY 持有的主機使用者自己的 Shell(Unix 是 `$SHELL -l`),app 只 attach／detach 並送按鍵 bytes，不能指定要執行的程式(ADR-0010 2026-12-05 更新)。與 Pane 終端機不同:它不經 herdr，由主機服務持有，每支裝置最多 3 個、只有開它的裝置看得到。
+_Avoid_: 遠端指令執行(主機服務不執行 app 傳來的指令字串)、SSH session
+
+**終端機 model**(Terminal model):
+主機服務替一個 Pane 在記憶體裡維護的 headless 終端機畫面與歷史(ADR-0025),app 以 `pane.terminal.replay` 取回。整台主機最多 16 份，滿了拒絕新增、不淘汰;歷史最多 10,000 行，寬的 Pane 依每份約 20 MiB 的預算縮小。不落地。
+_Avoid_: scrollback 快取、終端機紀錄(不是落地的紀錄)
+
+**輸入模式**(Input modes):
+終端機裡的程式以控制序列設定、決定按鍵要編成哪種 bytes 的狀態:DECCKM(application cursor)、application keypad、Kitty 鍵盤協定旗標、bracketed paste、滑鼠回報等。主機服務只在**登入 Shell** 解析得到(PTY 原始輸出)，變動時以 `shell.input_modes` 推給 app;herdr Pane 的畫面更新不帶這些序列，拿不到(ADR-0025,raychiutw/purrdr.host#209)。
+_Avoid_: 鍵盤模式(會跟 app 的鍵盤 UI 混淆)、終端機設定(不是使用者設定)
+
+**常駐觀察者**(Resident observer):
+主機服務替每個 Pane 常駐的一條唯讀 `herdr terminal session observe`,沒有 app 開終端機串流時也把畫面餵進終端機 model(ADR-0025);有串流開著時它的畫面丟棄，以串流為準。隨 Agent 觀察者的 pane 訂閱補起、收掉。
+_Avoid_: Agent 觀察者(那是追 Agent 狀態的常駐 task)、watcher

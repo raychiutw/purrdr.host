@@ -1,6 +1,6 @@
 {
-  "description": "Claude Code 對話紀錄(JSONL)逐行解析成訊息(raychiutw/purrdr.host#122、raychiutw/purrdr.ios#752)。app(PurrdrCore ClaudeTranscriptParser)與主機服務(claude_transcript.rs)跑同一組案例，全部一致後 app 才刪除自己的解析器。lines 是對話紀錄的原始行(逐行解析，結果依序接起來);messages 是期望的訊息。前幾個案例取自 app 的去識別化錄製檔(tests/PurrdrTestSupport/Fixtures/claude-code/),其餘以單行改動補足情境。only 列出適用的實作(app、host-service),沒有就是全部;只適用 host-service 的是主機服務新增、app 解析器沒有的行為(認不得的內容區塊保留原文，purrdr.ios#ADR-0018)。",
-  "messageFormat": "訊息:id(uuid,沒有時是 line- 加整行 UTF-8 的 FNV-1a 64 十六進位)、role(user／assistant／system)、date(UTC、毫秒的 RFC 3339,沒有或看不懂時省略)、isSidechain、parts。片段以 type 區分:text{text}、thinking{text}、toolCall{id?,name,input,path?}、toolResult{callId?,text,isError}、skill{name}、note{text}、interruption{kind:stopped|toolNotRun;只傳種類，app 依種類顯示在地化文字}、images{count}、delegation{kind,callId?,title?,detail?,agentType?,model?,isBackground}、taskNotification{taskId?,callId?,status,summary?,result?,tokens?,toolUses?,durationMs?}、handBack{from,report}、shellInput{command}、shellOutput{stdout,stderr,isTruncated}、agentFile{origin,path,snapshot?,byteCount?,mediaType?,pixelSize?}、unrecognized{raw}。沒有值的選用欄位省略。字數上限以字素計。",
+  "description": "Claude Code 對話紀錄(JSONL)逐行解析成訊息(raychiutw/purrdr.host#122、raychiutw/purrdr.ios#752)。app(PurrdrCore ClaudeTranscriptParser)與主機服務(claude_transcript.rs)跑同一組案例，全部一致後 app 才刪除自己的解析器。lines 是對話紀錄的原始行(依序整批解析，結果依序接起來;App 上傳的圖是兩筆紀錄，isMeta 的 `[Image: source: 路徑]` 要併回同 promptId(沒有就以 parentUuid 串回)的前一則 prompt，放在圖片片段之前，purrdr.host#213);messages 是期望的訊息。前幾個案例取自 app 的去識別化錄製檔(tests/PurrdrTestSupport/Fixtures/claude-code/),其餘以單行改動補足情境。only 列出適用的實作(app、host-service),沒有就是全部;只適用 host-service 的是主機服務新增、app 解析器沒有的行為(認不得的內容區塊保留原文，purrdr.ios#ADR-0018)。rewind(#201):lines 是整個檔案(快照)，parentUuid 形成分支時只留「最後一個 user／assistant 紀錄(不含工具結果)沿 parentUuid(為 null 時看 logicalParentUuid)回溯」的目前分支與其工具結果;回到第一則訊息重來(新的第一則 parentUuid 為 null)時舊的那串也是舊分支;沒有 parentUuid 欄位的行不參與、照舊保留。增量遇到新行接不上鏈尾是主機服務的 reset(整合測試驗證，案例檔只測整批)",
+  "messageFormat": "訊息:id(uuid,沒有時是 line- 加整行 UTF-8 的 FNV-1a 64 十六進位)、role(user／assistant／system)、date(UTC、毫秒的 RFC 3339,沒有或看不懂時省略)、isSidechain、parts。片段以 type 區分:text{text}、thinking{text}、toolCall{id?,name,input,path?}、toolResult{callId?,text,isError,truncated?,source?;只有摘錄被截斷時才帶 truncated(true)與 source(不透明的來源位置,conversation.tool_output 用,app 不解析)}、skill{name}、note{text}、interruption{kind:stopped|toolNotRun;只傳種類，app 依種類顯示在地化文字}、images{count}、delegation{kind,callId?,title?,detail?,agentType?,model?,isBackground}、taskNotification{taskId?,callId?,status,summary?,result?,tokens?,toolUses?,durationMs?}、handBack{from,report}、shellInput{command}、shellOutput{stdout,stderr,isTruncated}、agentFile{origin,path,snapshot?,byteCount?,mediaType?,pixelSize?}、unrecognized{raw}。沒有值的選用欄位省略。字數上限以字素計。",
   "cases": [
     {
       "lines": [
@@ -2419,6 +2419,460 @@
             {
               "type": "note",
               "text": "You've hit your limit"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "App 上傳的圖(#213):human prompt 與緊接的 isMeta 來源註記(promptId 相同)併成一則訊息，路徑放進使用者文字",
+      "lines": [
+        "{\"parentUuid\":\"00000000-0000-4000-8000-0000000000f0\",\"isSidechain\":false,\"promptId\":\"00000000-0000-4000-b000-0000000000a1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image #1] 這張圖是什麼\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEElEQVR4nGNgqPiPHQ0tCQBiJF3BTx0fIwAAAABJRU5ErkJggg==\"}}]},\"uuid\":\"00000000-0000-4000-8000-000000000101\",\"timestamp\":\"2026-12-03T08:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000101\",\"isSidechain\":false,\"promptId\":\"00000000-0000-4000-b000-0000000000a1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/1.png]\"}]},\"isMeta\":true,\"uuid\":\"00000000-0000-4000-8000-000000000102\",\"timestamp\":\"2026-12-03T08:00:00.001Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}"
+      ],
+      "messages": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "role": "user",
+          "date": "2026-12-03T08:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "[Image #1] 這張圖是什麼"
+            },
+            {
+              "type": "text",
+              "text": "[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/1.png]"
+            },
+            {
+              "type": "images",
+              "count": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "App 上傳多張圖(#213):來源註記依 [Image #N] 的順序排列(每張一筆 isMeta,或一筆含多個區塊)",
+      "lines": [
+        "{\"parentUuid\":\"00000000-0000-4000-8000-0000000000f0\",\"isSidechain\":false,\"promptId\":\"00000000-0000-4000-b000-0000000000a2\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image #1] [Image #2] [Image #3] 比較這三張\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEElEQVR4nGNgqPiPHQ0tCQBiJF3BTx0fIwAAAABJRU5ErkJggg==\"}},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEElEQVR4nGNgqPiPHQ0tCQBiJF3BTx0fIwAAAABJRU5ErkJggg==\"}},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEElEQVR4nGNgqPiPHQ0tCQBiJF3BTx0fIwAAAABJRU5ErkJggg==\"}}]},\"uuid\":\"00000000-0000-4000-8000-000000000111\",\"timestamp\":\"2026-12-03T08:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000111\",\"isSidechain\":false,\"promptId\":\"00000000-0000-4000-b000-0000000000a2\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/1.png]\"}]},\"isMeta\":true,\"uuid\":\"00000000-0000-4000-8000-000000000112\",\"timestamp\":\"2026-12-03T08:00:00.001Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000112\",\"isSidechain\":false,\"promptId\":\"00000000-0000-4000-b000-0000000000a2\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/2.png]\"},{\"type\":\"text\",\"text\":\"[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/3.png]\"}]},\"isMeta\":true,\"uuid\":\"00000000-0000-4000-8000-000000000113\",\"timestamp\":\"2026-12-03T08:00:00.001Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}"
+      ],
+      "messages": [
+        {
+          "id": "00000000-0000-4000-8000-000000000111",
+          "role": "user",
+          "date": "2026-12-03T08:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "[Image #1] [Image #2] [Image #3] 比較這三張"
+            },
+            {
+              "type": "text",
+              "text": "[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/1.png]"
+            },
+            {
+              "type": "text",
+              "text": "[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/2.png]"
+            },
+            {
+              "type": "text",
+              "text": "[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/3.png]"
+            },
+            {
+              "type": "images",
+              "count": 3
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "App 上傳的圖(#213):沒有 promptId 時用 parentUuid 對回 prompt",
+      "lines": [
+        "{\"parentUuid\":\"00000000-0000-4000-8000-0000000000f0\",\"isSidechain\":false,\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image #1] 看這個\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEElEQVR4nGNgqPiPHQ0tCQBiJF3BTx0fIwAAAABJRU5ErkJggg==\"}}]},\"uuid\":\"00000000-0000-4000-8000-000000000121\",\"timestamp\":\"2026-12-03T08:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000121\",\"isSidechain\":false,\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/1.png]\"}]},\"isMeta\":true,\"uuid\":\"00000000-0000-4000-8000-000000000122\",\"timestamp\":\"2026-12-03T08:00:00.001Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}"
+      ],
+      "messages": [
+        {
+          "id": "00000000-0000-4000-8000-000000000121",
+          "role": "user",
+          "date": "2026-12-03T08:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "[Image #1] 看這個"
+            },
+            {
+              "type": "text",
+              "text": "[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/1.png]"
+            },
+            {
+              "type": "images",
+              "count": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "舊格式(#213):來源註記與圖片在同一筆，維持原樣",
+      "lines": [
+        "{\"type\":\"user\",\"uuid\":\"00000000-0000-4000-8000-000000000131\",\"timestamp\":\"2026-12-03T08:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image #1] 舊格式\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEElEQVR4nGNgqPiPHQ0tCQBiJF3BTx0fIwAAAABJRU5ErkJggg==\"}},{\"type\":\"text\",\"text\":\"[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/1.png]\"}]}}"
+      ],
+      "messages": [
+        {
+          "id": "00000000-0000-4000-8000-000000000131",
+          "role": "user",
+          "date": "2026-12-03T08:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "[Image #1] 舊格式"
+            },
+            {
+              "type": "text",
+              "text": "[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/1.png]"
+            },
+            {
+              "type": "images",
+              "count": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "來源註記對不到 prompt(#213):照舊丟掉，不多空泡泡;其他 isMeta(skill 說明、座標縮放註記)不受影響",
+      "lines": [
+        "{\"parentUuid\":\"00000000-0000-4000-8000-0000000000f0\",\"isSidechain\":false,\"promptId\":\"00000000-0000-4000-b000-0000000000a4\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image #1] 看圖\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEElEQVR4nGNgqPiPHQ0tCQBiJF3BTx0fIwAAAABJRU5ErkJggg==\"}}]},\"uuid\":\"00000000-0000-4000-8000-000000000141\",\"timestamp\":\"2026-12-03T08:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000141\",\"isSidechain\":false,\"promptId\":\"00000000-0000-4000-b000-0000000000a4\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Base directory for this skill: /Users/demo/.claude/skills/csv-check\\n\\n# CSV\"}]},\"isMeta\":true,\"uuid\":\"00000000-0000-4000-8000-000000000142\",\"timestamp\":\"2026-12-03T08:00:00.001Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000141\",\"isSidechain\":false,\"promptId\":\"00000000-0000-4000-b000-0000000000a4\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image: original 3000x2000, displayed at 2000x1333. Multiply coordinates by 1.50 to map to original image.]\"}]},\"isMeta\":true,\"uuid\":\"00000000-0000-4000-8000-000000000143\",\"timestamp\":\"2026-12-03T08:00:00.001Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000199\",\"isSidechain\":false,\"promptId\":\"00000000-0000-4000-b000-0000000000a9\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/9.png]\"}]},\"isMeta\":true,\"uuid\":\"00000000-0000-4000-8000-000000000144\",\"timestamp\":\"2026-12-03T08:00:00.001Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}"
+      ],
+      "messages": [
+        {
+          "id": "00000000-0000-4000-8000-000000000141",
+          "role": "user",
+          "date": "2026-12-03T08:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "[Image #1] 看圖"
+            },
+            {
+              "type": "images",
+              "count": 1
+            }
+          ]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000142",
+          "role": "system",
+          "date": "2026-12-03T08:00:00.001Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "skill",
+              "name": "csv-check"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "rewind(#201):改過的 prompt 兩條分支，只留目前(最後一行回溯 parentUuid)的那條",
+      "lines": [
+        "{\"parentUuid\":null,\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"00000000-0000-4000-8000-000000000769\",\"message\":{\"role\":\"user\",\"content\":\"第一句\"}}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000769\",\"isSidechain\":false,\"type\":\"assistant\",\"uuid\":\"00000000-0000-4000-8000-000000000770\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-sonnet-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"回覆一\"}]}}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000770\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"00000000-0000-4000-8000-000000000771\",\"message\":{\"role\":\"user\",\"content\":\"舊的第二句\"}}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000771\",\"isSidechain\":false,\"type\":\"assistant\",\"uuid\":\"00000000-0000-4000-8000-000000000772\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-sonnet-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"舊的回覆二\"}]}}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000770\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"00000000-0000-4000-8000-000000000773\",\"message\":{\"role\":\"user\",\"content\":\"改過的第二句\"}}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000773\",\"isSidechain\":false,\"type\":\"assistant\",\"uuid\":\"00000000-0000-4000-8000-000000000774\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-sonnet-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"新的回覆二\"}]}}"
+      ],
+      "messages": [
+        {
+          "id": "00000000-0000-4000-8000-000000000769",
+          "role": "user",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "第一句"
+            }
+          ]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000770",
+          "role": "assistant",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "回覆一"
+            }
+          ]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000773",
+          "role": "user",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "改過的第二句"
+            }
+          ]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000774",
+          "role": "assistant",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "新的回覆二"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "rewind(#201):重新生成，同一個 prompt 的兩個 assistant 回覆只留最後一個",
+      "lines": [
+        "{\"parentUuid\":null,\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"00000000-0000-4000-8000-000000000779\",\"message\":{\"role\":\"user\",\"content\":\"問題\"}}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000779\",\"isSidechain\":false,\"type\":\"assistant\",\"uuid\":\"00000000-0000-4000-8000-000000000780\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-sonnet-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"第一版回答\"}]}}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000779\",\"isSidechain\":false,\"type\":\"assistant\",\"uuid\":\"00000000-0000-4000-8000-000000000781\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-sonnet-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"重新生成的回答\"}]}}"
+      ],
+      "messages": [
+        {
+          "id": "00000000-0000-4000-8000-000000000779",
+          "role": "user",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "問題"
+            }
+          ]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000781",
+          "role": "assistant",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "重新生成的回答"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "rewind(#201):平行工具呼叫的結果是兄弟紀錄，不是分支，全部保留",
+      "lines": [
+        "{\"parentUuid\":null,\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"00000000-0000-4000-8000-000000000789\",\"message\":{\"role\":\"user\",\"content\":\"跑兩個指令\"}}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000789\",\"isSidechain\":false,\"type\":\"assistant\",\"uuid\":\"00000000-0000-4000-8000-000000000790\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-sonnet-5-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_a\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000790\",\"isSidechain\":false,\"type\":\"assistant\",\"uuid\":\"00000000-0000-4000-8000-000000000791\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-sonnet-5-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_b\",\"name\":\"Bash\",\"input\":{\"command\":\"pwd\"}}]}}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000790\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"00000000-0000-4000-8000-000000000792\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_a\",\"content\":\"a.txt\",\"is_error\":false}]}}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000791\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"00000000-0000-4000-8000-000000000793\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_b\",\"content\":\"/tmp\",\"is_error\":false}]}}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000793\",\"isSidechain\":false,\"type\":\"assistant\",\"uuid\":\"00000000-0000-4000-8000-000000000794\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-sonnet-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"做完了\"}]}}"
+      ],
+      "messages": [
+        {
+          "id": "00000000-0000-4000-8000-000000000789",
+          "role": "user",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "跑兩個指令"
+            }
+          ]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000790",
+          "role": "assistant",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "toolCall",
+              "id": "toolu_a",
+              "name": "Bash",
+              "input": "ls"
+            }
+          ]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000791",
+          "role": "assistant",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "toolCall",
+              "id": "toolu_b",
+              "name": "Bash",
+              "input": "pwd"
+            }
+          ]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000792",
+          "role": "user",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "toolResult",
+              "callId": "toolu_a",
+              "text": "a.txt",
+              "isError": false
+            }
+          ]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000793",
+          "role": "user",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "toolResult",
+              "callId": "toolu_b",
+              "text": "/tmp",
+              "isError": false
+            }
+          ]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000794",
+          "role": "assistant",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "做完了"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "rewind(#201):compact 邊界(parentUuid 為 null、logicalParentUuid 接回)不切斷鏈，邊界前的舊分支仍被丟掉",
+      "lines": [
+        "{\"parentUuid\":null,\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"00000000-0000-4000-8000-000000000799\",\"message\":{\"role\":\"user\",\"content\":\"第一句\"}}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000799\",\"isSidechain\":false,\"type\":\"assistant\",\"uuid\":\"00000000-0000-4000-8000-000000000800\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-sonnet-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"回覆一\"}]}}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000800\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"00000000-0000-4000-8000-000000000801\",\"message\":{\"role\":\"user\",\"content\":\"舊的第二句\"}}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000801\",\"isSidechain\":false,\"type\":\"assistant\",\"uuid\":\"00000000-0000-4000-8000-000000000802\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-sonnet-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"舊的回覆二\"}]}}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000800\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"00000000-0000-4000-8000-000000000803\",\"message\":{\"role\":\"user\",\"content\":\"改過的第二句\"}}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000803\",\"isSidechain\":false,\"type\":\"assistant\",\"uuid\":\"00000000-0000-4000-8000-000000000804\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-sonnet-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"新的回覆二\"}]}}",
+        "{\"parentUuid\":null,\"logicalParentUuid\":\"00000000-0000-4000-8000-000000000804\",\"isSidechain\":false,\"type\":\"system\",\"subtype\":\"compact_boundary\",\"uuid\":\"00000000-0000-4000-8000-000000000805\",\"content\":\"Conversation compacted\"}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000805\",\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"00000000-0000-4000-8000-000000000806\",\"message\":{\"role\":\"user\",\"content\":\"壓縮之後的一句\"}}"
+      ],
+      "messages": [
+        {
+          "id": "00000000-0000-4000-8000-000000000799",
+          "role": "user",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "第一句"
+            }
+          ]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000800",
+          "role": "assistant",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "回覆一"
+            }
+          ]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000803",
+          "role": "user",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "改過的第二句"
+            }
+          ]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000804",
+          "role": "assistant",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "新的回覆二"
+            }
+          ]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000806",
+          "role": "user",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "壓縮之後的一句"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "rewind(#201):回到第一則訊息重來(新的第一則 parentUuid 是 null)，舊的那串是舊分支;沒有 parentUuid 欄位的行格式不明，照舊保留",
+      "lines": [
+        "{\"parentUuid\":null,\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"00000000-0000-4000-8000-000000000809\",\"message\":{\"role\":\"user\",\"content\":\"一串\"}}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000809\",\"isSidechain\":false,\"type\":\"assistant\",\"uuid\":\"00000000-0000-4000-8000-000000000810\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-sonnet-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"一串的回覆\"}]}}",
+        "{\"parentUuid\":null,\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"00000000-0000-4000-8000-000000000811\",\"message\":{\"role\":\"user\",\"content\":\"另一串\"}}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000811\",\"isSidechain\":false,\"type\":\"assistant\",\"uuid\":\"00000000-0000-4000-8000-000000000812\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-sonnet-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"另一串的回覆\"}]}}",
+        "{\"isSidechain\":false,\"type\":\"user\",\"uuid\":\"00000000-0000-4000-8000-000000000813\",\"message\":{\"role\":\"user\",\"content\":\"沒有 parentUuid 欄位\"}}"
+      ],
+      "messages": [
+        {
+          "id": "00000000-0000-4000-8000-000000000811",
+          "role": "user",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "另一串"
+            }
+          ]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000812",
+          "role": "assistant",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "另一串的回覆"
+            }
+          ]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000813",
+          "role": "user",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "沒有 parentUuid 欄位"
             }
           ]
         }

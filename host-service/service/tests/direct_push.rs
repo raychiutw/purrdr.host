@@ -76,6 +76,7 @@ fn options() -> ObserverOptions {
         // 不讓 stuck／reminder 的推播干擾這裡的計數。
         stuck_after: Duration::from_secs(3600),
         reminder_after: Duration::from_secs(3600),
+        ..ObserverOptions::default()
     }
 }
 
@@ -645,6 +646,211 @@ async fn update_muted_reply_has_no_direct_push() {
     assert!(reply.get("direct_push").is_none(), "{reply}");
 }
 
+// MARK: - 帶最後回覆的開頭(raychiutw/purrdr.host#215)
+
+const PB_SESSION: &str = "00000000-0000-0000-0000-000000000003";
+
+/// w1:pB(recipe-box)的 Claude 對話紀錄:一則使用者訊息、一則 Agent 回覆。
+fn write_pb_transcript(home: &Path, reply: &str) {
+    let folder = home.join(".claude/projects/-Users-demo-Projects-recipe-box");
+    std::fs::create_dir_all(&folder).unwrap();
+    let user = json!({"type": "user", "uuid": "u1", "timestamp": "2026-12-03T01:00:00.000Z", "message": {"role": "user", "content": "整理食譜匯入"}});
+    let assistant = json!({"type": "assistant", "uuid": "a1", "timestamp": "2026-12-03T01:00:05.000Z",
+        "message": {"role": "assistant", "model": "claude-opus-4-6", "content": [{"type": "text", "text": reply}]}});
+    std::fs::write(folder.join(format!("{PB_SESSION}.jsonl")), format!("{user}\n{assistant}\n")).unwrap();
+}
+
+/// 把 phone 的配對改成開了「帶內容」。
+fn enable_preview(home: &Path, device: &str, key: &str, endpoint: &str) {
+    let directory = home.join(".purrdr").join(format!("push-{device}"));
+    std::fs::write(directory.join("pairing"), format!("purrdr-push 1\nendpoint={endpoint}\nkey={key}\npreview=1\n")).unwrap();
+}
+
+const LONG_REPLY: &str = "## 完成\n- **食譜匯入**已重構:拆成解析、驗證、寫入三段,並補了十二個邊界案例的測試,全部通過。";
+
+async fn without_the_switch_no_preview_is_sent() {
+    let harness = Harness::start(None).await;
+    write_pb_transcript(harness.home.path(), LONG_REPLY);
+    harness.wait_for_lease().await;
+
+    harness.event("w1:pB", "done");
+    wait(|| harness.sent(PHONE_KEY, "done", "w1:pB") == 1, "等不到 done").await;
+
+    let bodies = harness.backend.bodies();
+    assert!(bodies.iter().all(|body| body.get("preview").is_none()), "{bodies:?}");
+}
+
+async fn done_and_blocked_carry_the_preview_only_for_pairings_that_enabled_it() {
+    let harness = Harness::start(None).await;
+    write_pb_transcript(harness.home.path(), LONG_REPLY);
+    enable_preview(harness.home.path(), "phone", PHONE_KEY, &harness.backend.endpoint());
+    harness.wait_for_lease().await;
+
+    harness.event("w1:pB", "done");
+    wait(
+        || harness.sent(PHONE_KEY, "done", "w1:pB") == 1 && harness.sent(WATCH_KEY, "done", "w1:pB") == 1,
+        "等不到 done",
+    )
+    .await;
+    harness.event("w1:pB", "working");
+    harness.event("w1:pB", "blocked");
+    wait(
+        || harness.sent(PHONE_KEY, "blocked", "w1:pB") == 1 && harness.sent(WATCH_KEY, "blocked", "w1:pB") == 1,
+        "等不到 blocked",
+    )
+    .await;
+
+    let bodies = harness.backend.bodies();
+    let expected = "完成 食譜匯入已重構:拆成解析、驗證、寫入三段,並補了十二個邊界案例的測試,全部通過。";
+    for status in ["done", "blocked"] {
+        let phone = bodies.iter().find(|body| body["key"] == PHONE_KEY && body["status"] == status).unwrap();
+        assert_eq!(phone["preview"], json!(expected), "{bodies:?}");
+        // watch 沒開:同一則事件、同一份對話，各配對獨立。
+        let watch = bodies.iter().find(|body| body["key"] == WATCH_KEY && body["status"] == status).unwrap();
+        assert!(watch.get("preview").is_none(), "{bodies:?}");
+    }
+}
+
+async fn the_preview_text_is_never_written_to_the_logs_or_the_audit_trail() {
+    let harness = Harness::start(None).await;
+    write_pb_transcript(harness.home.path(), LONG_REPLY);
+    enable_preview(harness.home.path(), "phone", PHONE_KEY, &harness.backend.endpoint());
+    harness.wait_for_lease().await;
+
+    harness.event("w1:pB", "done");
+    wait(|| harness.sent(PHONE_KEY, "done", "w1:pB") == 1, "等不到 done").await;
+
+    let bodies = harness.backend.bodies();
+    assert!(
+        bodies.iter().any(|body| body["key"] == PHONE_KEY && body.get("preview").is_some()),
+        "要先確定真的帶了 preview:{bodies:?}"
+    );
+    let service = harness.service.as_ref().unwrap();
+    let (audit, stored) = (service.audit_log(), service.stored_files());
+    for fragment in ["食譜匯入已重構", "十二個邊界案例"] {
+        assert!(!audit.contains(fragment), "稽核不該含 preview:{audit}");
+        assert!(!stored.contains(fragment), "主機服務資料夾(含日誌)不該含 preview");
+    }
+}
+
+async fn stuck_and_reminder_never_carry_a_preview() {
+    let harness = Harness::start_with(
+        None,
+        ObserverOptions {
+            stuck_after: Duration::from_millis(100),
+            reminder_after: Duration::from_millis(100),
+            ..options()
+        },
+    )
+    .await;
+    write_pb_transcript(harness.home.path(), LONG_REPLY);
+    enable_preview(harness.home.path(), "phone", PHONE_KEY, &harness.backend.endpoint());
+    harness.wait_for_lease().await;
+
+    wait(|| harness.sent(PHONE_KEY, "stuck", "w1:pB") == 1, "等不到 stuck").await;
+    harness.event("w1:pB", "blocked");
+    wait(|| harness.sent(PHONE_KEY, "reminder", "w1:pB") == 1, "等不到 reminder").await;
+
+    for status in ["stuck", "reminder"] {
+        assert!(harness.bodies(status).iter().all(|body| body.get("preview").is_none()), "{status}");
+    }
+}
+
+async fn a_reply_with_a_secret_falls_back_to_the_fixed_text() {
+    for reply in [
+        "已設定完成,password=hunter2 請記得換掉",
+        "金鑰:ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----",
+        "全形等號 password＝hunter2 也要擋",
+        "零寬字元 pass\u{200B}word=hunter2 也要擋",
+    ] {
+        let harness = Harness::start(None).await;
+        write_pb_transcript(harness.home.path(), reply);
+        enable_preview(harness.home.path(), "phone", PHONE_KEY, &harness.backend.endpoint());
+        harness.wait_for_lease().await;
+
+        harness.event("w1:pB", "done");
+        wait(|| harness.sent(PHONE_KEY, "done", "w1:pB") == 1, "等不到 done").await;
+
+        let bodies = harness.backend.bodies();
+        assert!(bodies.iter().all(|body| body.get("preview").is_none()), "不該外送:{reply} {bodies:?}");
+        assert!(
+            !bodies
+                .iter()
+                .any(|body| body.to_string().contains("hunter2") || body.to_string().contains("ghp_")),
+            "{bodies:?}"
+        );
+    }
+}
+
+async fn without_a_readable_reply_no_preview_is_sent() {
+    let harness = Harness::start(None).await;
+    // 沒有對話紀錄。
+    enable_preview(harness.home.path(), "phone", PHONE_KEY, &harness.backend.endpoint());
+    harness.wait_for_lease().await;
+
+    harness.event("w1:pB", "done");
+    wait(|| harness.sent(PHONE_KEY, "done", "w1:pB") == 1, "等不到 done").await;
+
+    assert!(harness.backend.bodies().iter().all(|body| body.get("preview").is_none()));
+}
+
+async fn a_backend_that_rejects_preview_gets_the_plain_push_once() {
+    let harness = Harness::start(None).await;
+    write_pb_transcript(harness.home.path(), LONG_REPLY);
+    enable_preview(harness.home.path(), "phone", PHONE_KEY, &harness.backend.endpoint());
+    harness.backend.reject_field("preview");
+    harness.wait_for_lease().await;
+
+    harness.event("w1:pB", "done");
+    wait(|| harness.sent(PHONE_KEY, "done", "w1:pB") == 1, "等不到退回不帶 preview 的 done").await;
+
+    let bodies = harness.backend.bodies();
+    let phone: Vec<&Value> = bodies.iter().filter(|body| body["key"] == PHONE_KEY && body["status"] == "done").collect();
+    assert_eq!(phone.len(), 1, "{bodies:?}");
+    assert!(phone[0].get("preview").is_none(), "{bodies:?}");
+    assert!(harness.backend.rejected_bodies().iter().any(|body| body.get("preview").is_some()));
+}
+
+async fn update_muted_and_install_manage_the_preview_switch() {
+    let harness = Harness::start(None).await;
+    pair(harness.home.path(), "tablet", "https://push.example.com/v1/push", INSTALL_KEY, &[]);
+    let mut client = harness.client().await;
+    let status = |id: &str| json!({"type": "push.status", "request_id": id, "device_id": "tablet"});
+    let read = |text: String| text.lines().any(|line| line == "preview=1");
+    let file = || std::fs::read_to_string(harness.home.path().join(".purrdr/push-tablet/pairing")).unwrap();
+
+    // 預設關。
+    assert_eq!(client.request(status("s0")).await["include_preview"], json!(false));
+    // 開;靜音同步沒帶欄位時保留。
+    client
+        .request(json!({"type": "push.update_muted", "request_id": "m1", "device_id": "tablet", "muted": ["a"], "include_preview": true}))
+        .await;
+    assert!(read(file()));
+    client
+        .request(json!({"type": "push.update_muted", "request_id": "m2", "device_id": "tablet", "muted": ["b"]}))
+        .await;
+    assert!(read(file()) && file().contains("muted=b"), "{}", file());
+    assert_eq!(client.request(status("s1")).await["include_preview"], json!(true));
+    // 關。
+    client
+        .request(json!({"type": "push.update_muted", "request_id": "m3", "device_id": "tablet", "muted": [], "include_preview": false}))
+        .await;
+    assert!(!read(file()));
+    // push.install 重新配對:帶了就開、沒帶就是關。
+    let install = |id: &str, preview: Option<bool>| {
+        let mut pairing = json!({"endpoint": "https://push.example.com/v1/push", "key": INSTALL_KEY});
+        if let Some(preview) = preview {
+            pairing["include_preview"] = json!(preview);
+        }
+        json!({"type": "push.install", "request_id": id, "device_id": "tablet", "pairing": pairing})
+    };
+    client.request(install("i1", Some(true))).await;
+    assert!(read(file()));
+    client.request(install("i2", None)).await;
+    assert!(!read(file()));
+}
+
 // MARK: - 執行
 
 // MARK: - tab 欄位(raychiutw/purrdr.host#74)
@@ -848,6 +1054,28 @@ fn tests() -> Vec<TestCase> {
         }),
         ("install_with_a_legacy_plugin_keeps_the_old_behaviour", || {
             Box::pin(install_with_a_legacy_plugin_keeps_the_old_behaviour())
+        }),
+        ("without_the_switch_no_preview_is_sent", || Box::pin(without_the_switch_no_preview_is_sent())),
+        ("the_preview_text_is_never_written_to_the_logs_or_the_audit_trail", || {
+            Box::pin(the_preview_text_is_never_written_to_the_logs_or_the_audit_trail())
+        }),
+        ("done_and_blocked_carry_the_preview_only_for_pairings_that_enabled_it", || {
+            Box::pin(done_and_blocked_carry_the_preview_only_for_pairings_that_enabled_it())
+        }),
+        ("stuck_and_reminder_never_carry_a_preview", || {
+            Box::pin(stuck_and_reminder_never_carry_a_preview())
+        }),
+        ("a_reply_with_a_secret_falls_back_to_the_fixed_text", || {
+            Box::pin(a_reply_with_a_secret_falls_back_to_the_fixed_text())
+        }),
+        ("without_a_readable_reply_no_preview_is_sent", || {
+            Box::pin(without_a_readable_reply_no_preview_is_sent())
+        }),
+        ("a_backend_that_rejects_preview_gets_the_plain_push_once", || {
+            Box::pin(a_backend_that_rejects_preview_gets_the_plain_push_once())
+        }),
+        ("update_muted_and_install_manage_the_preview_switch", || {
+            Box::pin(update_muted_and_install_manage_the_preview_switch())
         }),
         ("update_muted_reply_has_no_direct_push", || Box::pin(update_muted_reply_has_no_direct_push())),
     ]

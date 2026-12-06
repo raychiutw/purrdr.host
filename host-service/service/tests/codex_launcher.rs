@@ -106,7 +106,7 @@ async fn install_writes_an_executable_launcher_and_an_app_compatible_journal() {
     assert_eq!(installed, result("install", true), "{installed}");
     assert_eq!(status, result("status", true), "{status}");
     let launcher = std::fs::read_to_string(harness.path(LAUNCHER)).unwrap();
-    assert!(launcher.starts_with("#!/bin/sh\n") && launcher.contains("shell_environment_policy.set.HERDR_PANE_ID"));
+    assert!(launcher.starts_with("#!/bin/sh\n") && launcher.contains("--no-daemon") && !launcher.contains("shell_environment_policy"));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -190,6 +190,52 @@ async fn a_launcher_the_app_installed_earlier_counts_as_installed_and_is_taken_o
     assert_eq!(journal["entries"][0]["installedDigest"], digest(&launcher));
     assert_eq!(journal["createdDirectories"], json!([".local", ".local/bin"]), "沿用 app 記下的資料夾");
     assert_eq!(harness.request("install").await, result("install", true));
+}
+
+/// 上一版主機服務裝的啟動器(注入 `-c shell_environment_policy.set.*`):有安裝紀錄、內容沒被改過，就換成新版。
+#[cfg(unix)]
+#[tokio::test]
+async fn a_launcher_this_service_installed_before_the_no_daemon_fix_is_upgraded_in_place() {
+    let harness = Harness::start().await;
+    const OLD: &str = "#!/bin/sh\n# 舊版\nset -- -c \"shell_environment_policy.set.HERDR_PANE_ID=\\\"$HERDR_PANE_ID\\\"\" \"$@\"\nexec codex \"$@\"\n";
+    harness.write(LAUNCHER, OLD);
+    harness.write(
+        JOURNAL,
+        &json!({"version": 1, "entries": [{"path": LAUNCHER, "installedDigest": digest(OLD)}], "createdDirectories": [".local", ".local/bin"]}).to_string(),
+    );
+
+    let status = harness.request("status").await;
+    let installed = harness.request("install").await;
+
+    assert_eq!(status, result("status", true), "{status}");
+    assert_eq!(installed, result("install", true), "{installed}");
+    let launcher = std::fs::read_to_string(harness.path(LAUNCHER)).unwrap();
+    assert!(!launcher.contains("shell_environment_policy") && launcher.contains("--no-daemon"));
+    assert_eq!(harness.journal()["entries"][0]["installedDigest"], digest(&launcher));
+}
+
+/// Windows:profile 裡 Purrdr 舊版的標記區塊(有安裝紀錄、沒被改過)換成新版，區塊外的內容不動。
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_an_old_marked_block_is_replaced_and_user_content_stays() {
+    let harness = Harness::start().await;
+    harness.request("install").await;
+    let profile = harness.path(PROFILE_7);
+    let current = std::fs::read_to_string(&profile).unwrap();
+    assert!(!current.contains("shell_environment_policy"));
+    // 與上一版區塊相同結構的舊內容
+    let old_block = "# >>> Purrdr Codex launcher >>>\n# old\n# <<< Purrdr Codex launcher <<<\n";
+    let old = format!("# mine\n{old_block}# tail\n");
+    std::fs::write(&profile, &old).unwrap();
+    let mut journal = harness.journal();
+    journal["entries"][0]["installedDigest"] = json!(digest(old_block));
+    harness.write(JOURNAL, &journal.to_string());
+
+    let installed = harness.request("install").await;
+
+    assert_eq!(installed, result("install", true), "{installed}");
+    let updated = std::fs::read_to_string(&profile).unwrap();
+    assert!(updated.starts_with("# mine\n") && updated.ends_with("# tail\n") && updated.contains("--no-daemon") && !updated.contains("# old"));
 }
 
 /// app 實際寫的新格式:`createdDirectories` 為空時省略這個欄位。
@@ -468,27 +514,52 @@ mod launcher_script {
         assert_eq!(lines, ["--no-daemon", "resume", "a b"]);
     }
 
+    const PANE: [(&str, &str); 3] = [("HERDR_ENV", "1"), ("HERDR_PANE_ID", "p_1"), ("HERDR_SOCKET_PATH", "/tmp/a\"b.sock")];
+
     #[tokio::test]
-    async fn inside_a_herdr_pane_the_pane_identity_goes_to_codex_as_config_overrides() {
+    async fn inside_a_herdr_pane_exactly_one_no_daemon_is_added_and_no_config_override() {
         let scene = scene().await;
 
-        let (_, lines) = scene.run(
-            &[("HERDR_ENV", "1"), ("HERDR_PANE_ID", "p_1"), ("HERDR_SOCKET_PATH", "/tmp/a\"b.sock")],
-            &["--no-daemon"],
-        );
+        let (code, lines) = scene.run(&PANE, &["resume", "a b"]);
 
-        assert_eq!(
-            lines,
-            [
-                "-c",
-                "shell_environment_policy.set.HERDR_ENV=\"1\"",
-                "-c",
-                "shell_environment_policy.set.HERDR_PANE_ID=\"p_1\"",
-                "-c",
-                "shell_environment_policy.set.HERDR_SOCKET_PATH=\"/tmp/a\\\"b.sock\"",
-                "--no-daemon"
-            ]
-        );
+        assert_eq!(code, 0);
+        assert_eq!(lines, ["--no-daemon", "resume", "a b"]);
+    }
+
+    #[tokio::test]
+    async fn inside_a_herdr_pane_a_no_daemon_the_user_already_gave_is_not_repeated() {
+        let scene = scene().await;
+
+        let (_, lines) = scene.run(&PANE, &["--no-daemon", "--no-daemon", "resume"]);
+
+        assert_eq!(lines, ["--no-daemon", "resume"]);
+    }
+
+    #[tokio::test]
+    async fn inside_a_herdr_pane_arguments_after_the_double_dash_are_left_alone() {
+        let scene = scene().await;
+
+        let (_, lines) = scene.run(&PANE, &["--", "--no-daemon", "x"]);
+
+        assert_eq!(lines, ["--no-daemon", "--", "--no-daemon", "x"]);
+    }
+
+    #[tokio::test]
+    async fn a_pane_id_alone_also_counts_as_inside_a_pane() {
+        let scene = scene().await;
+
+        let (_, lines) = scene.run(&[("HERDR_PANE_ID", "p_1")], &["resume"]);
+
+        assert_eq!(lines, ["--no-daemon", "resume"]);
+    }
+
+    #[tokio::test]
+    async fn outside_a_herdr_pane_no_no_daemon_is_added() {
+        let scene = scene().await;
+
+        let (_, lines) = scene.run(&[], &["resume", "--", "x"]);
+
+        assert_eq!(lines, ["resume", "--", "x"]);
     }
 
     #[tokio::test]
@@ -601,40 +672,24 @@ mod powershell_script {
     }
 
     #[tokio::test]
-    async fn inside_a_herdr_pane_the_pane_identity_goes_to_codex_as_toml_literal_overrides() {
+    async fn inside_a_herdr_pane_exactly_one_no_daemon_is_added_and_no_config_override() {
         let scene = scene().await;
         for shell in SHELLS {
-            let Some(outcome) = scene.run(shell, true, true, "codex --no-daemon resume 'a b'") else {
+            let Some(outcome) = scene.run(shell, true, true, "codex resume 'a b'") else {
                 continue;
             };
-            assert_eq!(
-                outcome.lines,
-                [
-                    "-c",
-                    "shell_environment_policy.set.HERDR_ENV='1'",
-                    "-c",
-                    "shell_environment_policy.set.HERDR_PANE_ID='p_1'",
-                    "-c",
-                    r"shell_environment_policy.set.HERDR_SOCKET_PATH='C:\tmp\a.sock'",
-                    "--no-daemon",
-                    "resume",
-                    "a b"
-                ],
-                "{shell}: {}",
-                outcome.errors
-            );
+            assert_eq!(outcome.lines, ["--no-daemon", "resume", "a b"], "{shell}: {}", outcome.errors);
         }
     }
 
     #[tokio::test]
-    async fn a_doubled_no_daemon_is_collapsed_and_double_quotes_in_arguments_survive() {
+    async fn inside_a_herdr_pane_a_doubled_no_daemon_is_collapsed_and_double_quotes_survive() {
         let scene = scene().await;
         for shell in SHELLS {
             let Some(outcome) = scene.run(shell, true, true, r#"codex --no-daemon -c 'key="value"' --no-daemon"#) else {
                 continue;
             };
-            let forwarded = &outcome.lines[6..];
-            assert_eq!(forwarded, ["--no-daemon", "-c", r#"key="value""#], "{shell}: {}", outcome.errors);
+            assert_eq!(outcome.lines, ["--no-daemon", "-c", r#"key="value""#], "{shell}: {}", outcome.errors);
         }
     }
 

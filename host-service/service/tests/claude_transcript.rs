@@ -10,11 +10,11 @@ fn cases() -> Vec<Value> {
 }
 
 fn parsed(case: &Value) -> Value {
-    let messages: Vec<_> = case["lines"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .flat_map(|line| claude_transcript::messages(line.as_str().unwrap()))
+    // 依序整批解析(#213):App 上傳的圖由兩筆紀錄組成，來源路徑要併回前一筆 prompt。
+    let lines = case["lines"].as_array().unwrap();
+    let messages: Vec<_> = claude_transcript::parse_lines(lines.iter().map(|line| line.as_str().unwrap()))
+        .into_iter()
+        .map(|(_, message)| message)
         .collect();
     serde_json::to_value(messages).unwrap()
 }

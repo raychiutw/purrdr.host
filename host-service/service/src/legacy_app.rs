@@ -23,7 +23,14 @@ fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
 pub fn legacy_error_code(code: ErrorCode) -> ErrorCode {
     match code {
         ErrorCode::ClaudeCliNotFound => ErrorCode::ClaudeNotFound,
-        ErrorCode::AgentArgumentNotAllowed | ErrorCode::BypassPermissionsDisabled | ErrorCode::AgentRequestTerminalOnly => ErrorCode::InvalidMessage,
+        ErrorCode::DevicePendingApproval => ErrorCode::DeviceTokenInvalid,
+        ErrorCode::DeviceApprovalClosed
+        | ErrorCode::DeviceApprovalCodeMismatch
+        | ErrorCode::AgentArgumentNotAllowed
+        | ErrorCode::BypassPermissionsDisabled
+        | ErrorCode::AgentRequestTerminalOnly
+        | ErrorCode::ShellLimitReached
+        | ErrorCode::ShellNotFound => ErrorCode::InvalidMessage,
         ErrorCode::ClaudeNotSignedIn
         | ErrorCode::ClaudeUsageFailed
         | ErrorCode::AntigravityNotFound

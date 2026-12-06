@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
-use crate::agent_requests::{AgentRequests, Change};
+use crate::agent_requests::{AgentRequests, Change, PermissionListener};
 use crate::connection::error;
 use crate::protocol::{
     AgentRequest, AgentRequestClosed, AgentRequestKind, AgentRequestOpened, AgentRequestsSubscribe, AgentRequestsSubscribeResult, AgentRequestsUnsubscribe,
@@ -18,10 +18,10 @@ use crate::subscription_queue::{SubscriptionQueue, SubscriptionQueues};
 pub(crate) struct RequestStreams {
     requests: AgentRequests,
     queues: SubscriptionQueues,
-    /// 串流識別碼 → 轉送的 task。
-    streams: HashMap<String, JoinHandle<()>>,
+    /// 串流識別碼 → 轉送的 task,收權限請求的另帶守衛(Antigravity 的 hook 只在有人收時等)。
+    streams: HashMap<String, (JoinHandle<()>, Option<PermissionListener>)>,
     /// 剛接受、等訂閱結果送出後才開始轉送的訂閱(結果不會晚於第一則推送)。
-    accepted: Option<(String, broadcast::Receiver<Change>, Vec<AgentRequestKind>)>,
+    accepted: Option<(String, broadcast::Receiver<Change>, Vec<AgentRequestKind>, bool)>,
 }
 
 impl RequestStreams {
@@ -35,7 +35,9 @@ impl RequestStreams {
     }
 
     /// 接受訂閱:結果帶目前在等的請求;先開始聽變化再取清單，兩者之間的變化不會漏。
-    pub fn subscribe(&mut self, request: AgentRequestsSubscribe) -> ServerMessage {
+    /// `can_answer` 是這支裝置能不能回答權限請求(唯讀裝置不能):不能回答的裝置仍收得到卡片,但不算「有人在等」,
+    /// 否則 Antigravity 的工具呼叫會被一個回答不了的裝置擋住。
+    pub fn subscribe(&mut self, request: AgentRequestsSubscribe, can_answer: bool) -> ServerMessage {
         if self.streams.contains_key(&request.stream_id) {
             return error(
                 Some(request.request_id),
@@ -46,7 +48,7 @@ impl RequestStreams {
         let kinds = wanted_kinds(request.kinds.as_deref());
         let changes = self.requests.subscribe();
         let pending = filtered(self.requests.pending(), &kinds);
-        self.accepted = Some((request.stream_id.clone(), changes, kinds));
+        self.accepted = Some((request.stream_id.clone(), changes, kinds, can_answer));
         ServerMessage::AgentRequestsSubscribeResult(AgentRequestsSubscribeResult {
             request_id: request.request_id,
             stream_id: request.stream_id,
@@ -56,15 +58,16 @@ impl RequestStreams {
 
     /// 訂閱結果送出後才呼叫:開始轉送。
     pub fn start_accepted(&mut self) {
-        let Some((stream_id, changes, kinds)) = self.accepted.take() else {
+        let Some((stream_id, changes, kinds, can_answer)) = self.accepted.take() else {
             return;
         };
+        let listener = (can_answer && kinds.contains(&AgentRequestKind::Permission)).then(|| self.requests.listen_for_permissions());
         let forwarding = tokio::spawn(forward(stream_id.clone(), changes, kinds, self.requests.clone(), self.queues.open()));
-        self.streams.insert(stream_id, forwarding);
+        self.streams.insert(stream_id, (forwarding, listener));
     }
 
     pub fn unsubscribe(&mut self, request: AgentRequestsUnsubscribe) -> ServerMessage {
-        if let Some(forwarding) = self.streams.remove(&request.stream_id) {
+        if let Some((forwarding, _listener)) = self.streams.remove(&request.stream_id) {
             forwarding.abort();
         }
         ServerMessage::AgentRequestsUnsubscribeResult(AgentRequestsUnsubscribeResult {
@@ -76,7 +79,7 @@ impl RequestStreams {
 
 impl Drop for RequestStreams {
     fn drop(&mut self) {
-        for forwarding in self.streams.values() {
+        for (forwarding, _listener) in self.streams.values() {
             forwarding.abort();
         }
     }
