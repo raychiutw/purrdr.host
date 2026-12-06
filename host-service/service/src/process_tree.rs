@@ -77,6 +77,7 @@ impl ProcessTree {
     }
 
     /// 去掉 Shell 自己:它已被回收,pid 可能已是別人的,不能再對它或它的行程群組送訊號。
+    #[cfg_attr(not(unix), allow(unused_mut))]
     pub(crate) fn without_shell(mut self) -> ProcessTree {
         #[cfg(unix)]
         {

@@ -721,7 +721,10 @@ async fn the_preview_text_is_never_written_to_the_logs_or_the_audit_trail() {
     wait(|| harness.sent(PHONE_KEY, "done", "w1:pB") == 1, "等不到 done").await;
 
     let bodies = harness.backend.bodies();
-    assert!(bodies.iter().any(|body| body["key"] == PHONE_KEY && body.get("preview").is_some()), "要先確定真的帶了 preview:{bodies:?}");
+    assert!(
+        bodies.iter().any(|body| body["key"] == PHONE_KEY && body.get("preview").is_some()),
+        "要先確定真的帶了 preview:{bodies:?}"
+    );
     let service = harness.service.as_ref().unwrap();
     let (audit, stored) = (service.audit_log(), service.stored_files());
     for fragment in ["食譜匯入已重構", "十二個邊界案例"] {
@@ -1053,10 +1056,9 @@ fn tests() -> Vec<TestCase> {
             Box::pin(install_with_a_legacy_plugin_keeps_the_old_behaviour())
         }),
         ("without_the_switch_no_preview_is_sent", || Box::pin(without_the_switch_no_preview_is_sent())),
-        (
-            "the_preview_text_is_never_written_to_the_logs_or_the_audit_trail",
-            || Box::pin(the_preview_text_is_never_written_to_the_logs_or_the_audit_trail()),
-        ),
+        ("the_preview_text_is_never_written_to_the_logs_or_the_audit_trail", || {
+            Box::pin(the_preview_text_is_never_written_to_the_logs_or_the_audit_trail())
+        }),
         ("done_and_blocked_carry_the_preview_only_for_pairings_that_enabled_it", || {
             Box::pin(done_and_blocked_carry_the_preview_only_for_pairings_that_enabled_it())
         }),
