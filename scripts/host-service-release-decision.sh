@@ -40,14 +40,7 @@ else
 fi
 latest=false
 if [ "$channel" = stable ] && [ "$dry_run" = false ]; then
-  highest="${HIGHEST_STABLE:-}"
-  if [ -z "$highest" ]; then
-    latest=true
-  else
-    # 數字比較(0.10.0 > 0.9.5);只有嚴格高於已發行的最高正式版才標。
-    top="$(printf '%s\n%s\n' "$highest" "$current" | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)"
-    [ "$top" = "$current" ] && [ "$current" != "$highest" ] && latest=true
-  fi
+  latest="$(sh "$(dirname "$0")/host-service-latest.sh" "$current" "${HIGHEST_STABLE:-}")"
 fi
 [ "$dry_run" = false ] || echo "試跑：只跑到上傳前一步" >&2
 

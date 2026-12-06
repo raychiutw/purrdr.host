@@ -44,6 +44,31 @@ expect_decision "名稱只是含 release 的分支要擋" "exit 1" workflow_disp
 expect_decision "試跑可從任何分支" "$dry_run" workflow_dispatch feature/x true 0.55.0 0.55.0
 expect_decision "從 release/* 試跑" "$dry_run" workflow_dispatch release/0.55 true 0.55.2 0.55.2
 
+# host-service-latest.sh:嚴格高於已發行的最高正式版才標 Latest(公開前重算與發行判斷共用)。
+latest_script="scripts/host-service-latest.sh"
+expect_latest() {
+  description="$1"; expected="$2"; shift 2
+  actual="$(sh "$latest_script" "$@" 2>/dev/null)" || actual="exit $?"
+  [ "$actual" = "$expected" ] || fail "$description:預期 [$expected],實際 [$actual]"
+}
+expect_latest "沒有已發行的正式版就標 Latest" true 0.58.0
+expect_latest "最高正式版參數是空字串也算沒有" true 0.58.0 ""
+expect_latest "高於最高正式版標 Latest" true 0.58.0 0.57.1
+expect_latest "低於最高正式版不標(同時發行時 release/0.57 的 0.57.1 在 0.58.0 之後才公開)" false 0.57.1 0.58.0
+expect_latest "與最高正式版相同不標" false 0.58.0 0.58.0
+expect_latest "版本比較用數字(0.10.0 > 0.9.5)" true 0.10.0 0.9.5
+expect_latest "版本比較用數字(0.9.6 < 0.10.0)" false 0.9.6 0.10.0
+
+# 公開 Release 時 latest 要在當下重算(同時發行的兩個 run 各自在 version job 算出 true,後公開的會搶走 Latest):
+# 不能直接用 version job 一開始算好的 latest 輸出,公開那一步要用已發行的最高正式版呼叫 host-service-latest.sh。
+if grep -q 'needs\.version\.outputs\.latest' "$workflow"; then
+  fail "workflow 不能把 version job 算好的 latest 直接拿去公開,要在公開前重算"
+fi
+publish_block="$(sed -n '/name: 公開 Release/,/name: 清理舊 beta/p' "$workflow")"
+printf '%s' "$publish_block" | grep -q 'host-service-release-tags.sh' || fail "公開前要重新取得已發行的 Release 清單"
+printf '%s' "$publish_block" | grep -q 'host-service-latest.sh' || fail "公開前要用 host-service-latest.sh 重算 latest"
+printf '%s' "$publish_block" | grep -q -- '--latest="\$latest"' || fail "gh release edit 要用重算後的 latest"
+
 # workflow 結構：觸發條件、試跑不上傳。
 python3 - "$workflow" <<'PY' || failures=$((failures + 1))
 import sys
