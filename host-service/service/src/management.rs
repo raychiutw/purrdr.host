@@ -3,6 +3,7 @@
 //!   `--wait` 印完後等使用者按 Enter 才結束(herdr 快捷鍵的 popup 在指令結束時就關掉，raychiutw/purrdr.host#47)
 //! - `devices`:列出裝置與最後連線時間
 //! - `revoke <裝置 ID>`:撤銷裝置
+//! - `relay set --key <64 位 hex> --ticket-endpoint <https 網址> --relay-endpoint <wss 網址>`／`relay remove`／`relay status`:中繼配對(#219，比照推播配對)
 //! - `bypass-permissions allow|deny`:允許或關閉 app 以 Claude 的略過權限啟動 Agent(只能在主機上改，預設允許)
 //!
 //! 每個指令都接受 `--state-dir <資料夾>`(預設 `~/.purrdr/host-service`)。
@@ -19,8 +20,7 @@ use crate::device_store::{Approval, Device, DeviceStore, PAIRING_CODE_LIFETIME, 
 use crate::herdr_socket::{Platform, SocketEnvironment};
 use crate::state_directory::resolve_state_directory;
 
-const USAGE: &str =
-    "usage: purrdr pair [--read-only] [--address <https address>] [--wait] | devices | revoke <device id> | bypass-permissions allow|deny  [--state-dir <dir>]";
+const USAGE: &str = "usage: purrdr pair [--read-only] [--address <https address>] [--wait] | devices | revoke <device id> | relay set|remove|status | bypass-permissions allow|deny  [--state-dir <dir>]";
 
 #[derive(Default)]
 struct Options {
@@ -28,6 +28,9 @@ struct Options {
     address: Option<String>,
     read_only: bool,
     wait: bool,
+    relay_key: Option<String>,
+    ticket_endpoint: Option<String>,
+    relay_endpoint: Option<String>,
     positionals: Vec<String>,
 }
 
@@ -40,6 +43,9 @@ impl Options {
             match argument.as_str() {
                 "--state-dir" => options.state_directory = Some(PathBuf::from(value()?)),
                 "--address" => options.address = Some(value()?),
+                "--key" => options.relay_key = Some(value()?),
+                "--ticket-endpoint" => options.ticket_endpoint = Some(value()?),
+                "--relay-endpoint" => options.relay_endpoint = Some(value()?),
                 "--read-only" => options.read_only = true,
                 "--wait" => options.wait = true,
                 flag if flag.starts_with("--") => return Err(format!("unknown argument: {flag}\n{USAGE}")),
@@ -89,6 +95,7 @@ pub fn run(arguments: &[String], platform: Platform, environment: &SocketEnviron
             accepts_only(1, false)?;
             revoke(&state_directory, &options.positionals[0], now)
         }
+        "relay" => relay(&state_directory, &options, now),
         "bypass-permissions" => {
             accepts_only(1, false)?;
             bypass_permissions(&state_directory, &options.positionals[0])
@@ -178,6 +185,65 @@ fn devices(state_directory: &Path) -> Result<String, String> {
         );
     }
     Ok(output)
+}
+
+/// 中繼配對:`set`(金鑰只從參數收，輸出不回顯)、`remove`、`status`(只印雜湊與網址，不印金鑰)。
+fn relay(state_directory: &Path, options: &Options, now: SystemTime) -> Result<String, String> {
+    use crate::relay::{Pairing, PairingStore};
+    let store = PairingStore::new(state_directory);
+    let audit = AuditLog::new(state_directory);
+    match options.positionals.first().map(String::as_str) {
+        Some("set") if options.positionals.len() == 1 => {
+            let (Some(key), Some(ticket_endpoint), Some(relay_endpoint)) = (&options.relay_key, &options.ticket_endpoint, &options.relay_endpoint) else {
+                return Err(USAGE.to_owned());
+            };
+            let pairing = Pairing {
+                key: key.clone(),
+                ticket_endpoint: ticket_endpoint.clone(),
+                relay_endpoint: relay_endpoint.clone(),
+            };
+            pairing.validate().map_err(str::to_owned)?;
+            store
+                .save(&pairing)
+                .map_err(|error| format!("cannot save the relay pairing in {}: {error}", state_directory.display()))?;
+            audit.record(
+                AuditEvent::RelayPairing {
+                    action: "set",
+                    by_device_id: None,
+                },
+                now,
+            );
+            Ok("Relay pairing saved. The running host service picks it up within 10 seconds.\n".to_owned())
+        }
+        Some("remove") if options.positionals.len() == 1 => {
+            let removed = store
+                .remove()
+                .map_err(|error| format!("cannot remove the relay pairing in {}: {error}", state_directory.display()))?;
+            if removed {
+                audit.record(
+                    AuditEvent::RelayPairing {
+                        action: "removed",
+                        by_device_id: None,
+                    },
+                    now,
+                );
+                Ok("Relay pairing removed. The running host service disconnects within 10 seconds.\n".to_owned())
+            } else {
+                Ok("No relay pairing is set.\n".to_owned())
+            }
+        }
+        Some("status") if options.positionals.len() == 1 => match store.load() {
+            Ok(Some(pairing)) => Ok(format!(
+                "Relay pairing set (key hash {}).\n  Ticket endpoint: {}\n  Relay endpoint:  {}\n",
+                pairing.key_hash().unwrap_or_default(),
+                pairing.ticket_endpoint,
+                pairing.relay_endpoint
+            )),
+            Ok(None) => Ok("No relay pairing is set; the host service makes no relay connection.\n".to_owned()),
+            Err(error) => Err(format!("cannot read the relay pairing in {}: {error}", state_directory.display())),
+        },
+        _ => Err(USAGE.to_owned()),
+    }
 }
 
 fn bypass_permissions(state_directory: &Path, setting: &str) -> Result<String, String> {

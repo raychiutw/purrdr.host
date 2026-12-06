@@ -85,6 +85,7 @@ mod push_preview;
 mod question_confirmation;
 mod question_request;
 pub mod rate_limit;
+pub mod relay;
 mod request_stream;
 mod resident_models;
 mod retired_journal;
@@ -162,6 +163,8 @@ pub struct HostServiceConfig {
     pub approval_push: device_approval::ApprovalPush,
     /// Codex 即時層(#206);測試縮短重試間隔。
     pub codex_live: codex_live::CodexLiveOptions,
+    /// 中繼模式(#219)的對外縫與握手層;測試換成假 relay。主機身分金鑰存不了時不啟動中繼模式，也不宣告 `relay_mode`。
+    pub relay: relay::RelayRuntime,
 }
 
 /// 預設埠(127.0.0.1 上)。
@@ -227,6 +230,7 @@ impl HostServiceConfig {
             login_shell: login_shell::LoginShellOptions::default(),
             approval_push: device_approval::ApprovalPush::default(),
             codex_live: codex_live::CodexLiveOptions::default(),
+            relay: relay::RelayRuntime::default(),
         })
     }
 }
@@ -251,6 +255,8 @@ pub struct RunningHostService {
     plugin_updater: PluginUpdater,
     /// 待核准裝置作廢的定時掃描。
     approval_sweeper: tokio::task::JoinHandle<()>,
+    /// 中繼模式的監督者(有設定 `relay` 才有)。
+    relay_task: Option<tokio::task::JoinHandle<()>>,
     /// 連線共用的依賴(記憶體通道接進來時用)。
     context: http::ServiceContext,
 }
@@ -283,6 +289,9 @@ impl Drop for RunningHostService {
     fn drop(&mut self) {
         self.accept_loop.abort();
         self.approval_sweeper.abort();
+        if let Some(relay_task) = &self.relay_task {
+            relay_task.abort();
+        }
         if let Some(upload_cleanup) = &self.upload_cleanup {
             upload_cleanup.abort();
         }
@@ -393,6 +402,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
             Err(_) => true,
         }));
     }
+    let relay_control = relay::RelayControl::new(&config.state_directory, host_identity.is_some());
     let context = http::ServiceContext {
         herdr,
         agent_state,
@@ -422,7 +432,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         login_shells,
         accepted_requests: accepted_requests::AcceptedRequests::load(&config.state_directory),
         host_id,
-        host_identity,
+        host_identity: host_identity.clone(),
         hook_token: hook_events::load_or_create_token(&config.state_directory)
             .inspect_err(|error| log.record(&format!("hook token was not saved: {error}")))
             .ok(),
@@ -430,7 +440,18 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         approval_wait: config.approval_wait,
         question_confirmation_wait: config.question_confirmation_wait,
         revocations: tokio::sync::broadcast::channel(REVOCATION_CHANNEL_CAPACITY).0,
+        relay: relay_control,
     };
+    let relay_task = host_identity.as_ref().map(|identity| {
+        let runtime = config.relay;
+        let handshake = runtime.handshake.unwrap_or_else(|| relay::handshake::handshake(*identity.noise_secret()));
+        let serving = context.clone();
+        let accept: relay::session::Accept = std::sync::Arc::new(move |channel, token| {
+            let serving = serving.clone();
+            Box::pin(connection::serve(channel, serving, token))
+        });
+        context.relay.spawn(runtime.backend, handshake, accept, log.clone())
+    });
     let codex_requests = codex_requests::spawn(&context);
     let router = http::router(context.clone());
     let accept_log = log;
@@ -449,6 +470,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         host_heartbeat,
         codex_requests,
         approval_sweeper,
+        relay_task,
         context,
     })
 }

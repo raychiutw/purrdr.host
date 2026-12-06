@@ -1,0 +1,327 @@
+//! 中繼模式的常駐監督者(raychiutw/purrdr.host#219):有中繼配對才向後台領憑證、連上中繼服務並服務 app;
+//! 斷線(平台回收、網路、ping 沒回應)以退避重連，每次重連重領憑證。沒有配對就完全不建立任何對外連線。
+//! 所有等待都用 tokio 的時鐘，測試以暫停的時鐘推進，不真的等。
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::sync::Notify;
+use tokio::time::Instant;
+
+use super::link::{ConnectError, RelayConnector, Ticket, TicketError, TicketSource};
+use super::pairing::{Pairing, PairingStore};
+use super::session::{Accept, Handshake, SessionEnd, SessionSettings};
+use crate::service_log::ServiceLog;
+
+/// 退避:第一次重連等 1 秒，之後每次加倍，上限 30 秒(ADR-0018:被回收的連線 1–8 秒內會重連得上)。
+pub const BACKOFF_START: Duration = Duration::from_secs(1);
+pub const BACKOFF_MAX: Duration = Duration::from_secs(30);
+/// 連線維持這麼久才算穩定，退避歸零。
+pub const STABLE_AFTER: Duration = Duration::from_secs(60);
+/// 營運者開通、額度、金鑰這類「重試也不會很快好」的錯誤，重試的間隔(不打擾後台)。
+pub const LASTING_RETRY: Duration = Duration::from_secs(10 * 60);
+/// 主機上的 `purrdr relay` 是另一個程序，每隔這麼久重讀一次配對檔。
+pub const CONFIG_POLL: Duration = Duration::from_secs(10);
+/// 領到的憑證剩不到這麼久就重領(連上之前就可能過期)。
+pub const MINIMUM_TICKET_LIFETIME: Duration = Duration::from_secs(20);
+const TICKET_ATTEMPTS: usize = 3;
+
+/// 退避計時器。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Backoff {
+    next: Duration,
+}
+
+impl Default for Backoff {
+    fn default() -> Self {
+        Backoff { next: BACKOFF_START }
+    }
+}
+
+impl Backoff {
+    /// 這次要等多久，並把下一次加倍(上限 `BACKOFF_MAX`)。
+    pub fn next_delay(&mut self) -> Duration {
+        let delay = self.next;
+        self.next = (self.next * 2).min(BACKOFF_MAX);
+        delay
+    }
+
+    pub fn reset(&mut self) {
+        *self = Backoff::default();
+    }
+}
+
+/// 對外的兩個縫:領憑證與連中繼服務。
+#[derive(Clone)]
+pub struct RelayBackend {
+    pub tickets: Arc<dyn TicketSource>,
+    pub connector: Arc<dyn RelayConnector>,
+}
+
+impl std::fmt::Debug for RelayBackend {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("RelayBackend").finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelayState {
+    /// 沒有中繼配對:不連。
+    NotConfigured,
+    /// 這個主機服務沒有啟用中繼模式(端對端加密握手還沒接上):設了配對也不連。
+    Disabled,
+    /// 領憑證或連線中。
+    Connecting,
+    /// 已連上中繼服務。
+    Connected,
+    /// 失敗，等退避時間後重試。
+    Waiting,
+}
+
+impl RelayState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RelayState::NotConfigured => "not_configured",
+            RelayState::Disabled => "disabled",
+            RelayState::Connecting => "connecting",
+            RelayState::Connected => "connected",
+            RelayState::Waiting => "waiting",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelayStatus {
+    pub state: RelayState,
+    /// 最近一次失敗的錯誤碼(固定字串，不含憑證或任何內容)。
+    pub last_error: Option<&'static str>,
+    /// 目前連線中的 app 數。
+    pub apps: usize,
+}
+
+struct Shared {
+    enabled: bool,
+    store: PairingStore,
+    changed: Notify,
+    status: Mutex<(RelayState, Option<&'static str>)>,
+    apps: Arc<AtomicUsize>,
+}
+
+/// 中繼模式的控制把手:查狀態、通知配對檔改了。
+#[derive(Clone)]
+pub struct RelayControl {
+    shared: Arc<Shared>,
+}
+
+impl std::fmt::Debug for RelayControl {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("RelayControl").finish_non_exhaustive()
+    }
+}
+
+impl RelayControl {
+    /// `enabled` 為 false(沒有啟用中繼模式)時狀態固定是 `Disabled`。
+    pub fn new(state_directory: &std::path::Path, enabled: bool) -> Self {
+        RelayControl {
+            shared: Arc::new(Shared {
+                enabled,
+                store: PairingStore::new(state_directory),
+                changed: Notify::new(),
+                status: Mutex::new((if enabled { RelayState::NotConfigured } else { RelayState::Disabled }, None)),
+                apps: Arc::new(AtomicUsize::new(0)),
+            }),
+        }
+    }
+
+    /// 這個主機服務有沒有啟用中繼模式。
+    pub fn enabled(&self) -> bool {
+        self.shared.enabled
+    }
+
+    pub fn store(&self) -> &PairingStore {
+        &self.shared.store
+    }
+
+    pub fn status(&self) -> RelayStatus {
+        let (state, last_error) = *self.shared.status.lock().expect("未中毒");
+        RelayStatus {
+            state,
+            last_error,
+            apps: self.shared.apps.load(Ordering::Relaxed),
+        }
+    }
+
+    /// 配對剛被設定或移除:叫監督者馬上重讀。
+    pub fn pairing_changed(&self) {
+        self.shared.changed.notify_one();
+    }
+
+    fn set(&self, state: RelayState, error: Option<&'static str>) {
+        *self.shared.status.lock().expect("未中毒") = (state, error);
+    }
+
+    /// 啟動監督者(常駐 task)。
+    pub fn spawn(&self, backend: RelayBackend, handshake: Handshake, accept: Accept, log: ServiceLog) -> tokio::task::JoinHandle<()> {
+        let supervisor = Supervisor {
+            control: self.clone(),
+            backend,
+            settings: SessionSettings {
+                handshake,
+                accept,
+                log: log.clone(),
+                apps: self.shared.apps.clone(),
+            },
+            log,
+        };
+        tokio::spawn(supervisor.run())
+    }
+}
+
+struct Supervisor {
+    control: RelayControl,
+    backend: RelayBackend,
+    settings: SessionSettings,
+    log: ServiceLog,
+}
+
+/// 一次連線嘗試的結果。
+struct Attempt {
+    /// 失敗的錯誤碼;沒有表示連上過、之後正常結束。
+    error: Option<&'static str>,
+    lasting: bool,
+    /// 連上之後維持了多久(沒連上是 None)。
+    connected_for: Option<Duration>,
+}
+
+impl Supervisor {
+    async fn run(self) {
+        let mut backoff = Backoff::default();
+        let mut warned_malformed = false;
+        loop {
+            let pairing = match self.control.shared.store.load() {
+                Ok(Some(pairing)) => pairing,
+                Ok(None) => {
+                    self.control.set(RelayState::NotConfigured, None);
+                    self.wait_for_change(None).await;
+                    continue;
+                }
+                Err(_) => {
+                    // 壞掉的配對檔當成沒有配對(不連);只記一次。
+                    if !std::mem::replace(&mut warned_malformed, true) {
+                        self.log.record("relay pairing file is malformed; relay mode is off");
+                    }
+                    self.control.set(RelayState::NotConfigured, None);
+                    self.wait_for_change(None).await;
+                    continue;
+                }
+            };
+            warned_malformed = false;
+            backoff.reset();
+            self.serve_pairing(&pairing, &mut backoff).await;
+        }
+    }
+
+    /// 這份配對在用的期間:連線、斷線、退避、重連;配對檔改了(移除或換成別份)就回傳。
+    async fn serve_pairing(&self, pairing: &Pairing, backoff: &mut Backoff) {
+        let mut last_logged_error: Option<&'static str> = None;
+        let work = async {
+            loop {
+                self.control.set(RelayState::Connecting, None);
+                let attempt = self.attempt(pairing).await;
+                if attempt.connected_for.is_some_and(|connected| connected >= STABLE_AFTER) {
+                    backoff.reset();
+                }
+                let delay = if attempt.lasting { LASTING_RETRY } else { backoff.next_delay() };
+                match attempt.error {
+                    Some(code) => {
+                        if last_logged_error.replace(code) != Some(code) {
+                            self.log.record(&format!("relay connection failed: {code}"));
+                        }
+                    }
+                    None => last_logged_error = None,
+                }
+                self.control.set(RelayState::Waiting, attempt.error);
+                tokio::time::sleep(delay).await;
+            }
+        };
+        tokio::select! {
+            () = work => {}
+            () = self.wait_for_change(Some(pairing)) => {}
+        }
+    }
+
+    /// 等到配對檔和 `current` 不同(新增、移除或換掉);或使用者明確要求重新配對(`pairing_changed`,內容沒變)而目前正在退避等待:
+    /// 例如營運者開通之後在 app 重新安裝同一份配對,不該還等 10 分鐘。連線正常或正在連的時候忽略,不把健康的連線斷開。
+    async fn wait_for_change(&self, current: Option<&Pairing>) {
+        loop {
+            let requested = tokio::select! {
+                () = self.control.shared.changed.notified() => true,
+                () = tokio::time::sleep(CONFIG_POLL) => false,
+            };
+            let latest = self.control.shared.store.load().ok().flatten();
+            if latest.as_ref() != current {
+                return;
+            }
+            if requested && current.is_some() && self.control.status().state == RelayState::Waiting {
+                return;
+            }
+        }
+    }
+
+    async fn attempt(&self, pairing: &Pairing) -> Attempt {
+        let ticket = match self.ticket(pairing).await {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                return Attempt {
+                    error: Some(error.code()),
+                    lasting: error.is_lasting(),
+                    connected_for: None,
+                };
+            }
+        };
+        let link = match self.backend.connector.connect(pairing, &ticket).await {
+            Ok(link) => link,
+            Err(error) => {
+                return Attempt {
+                    error: Some(error.code()),
+                    lasting: ConnectError::is_lasting(&error),
+                    connected_for: None,
+                };
+            }
+        };
+        self.control.set(RelayState::Connected, None);
+        self.log.record("relay connected");
+        let connected_at = Instant::now();
+        let end = super::session::run(link, &self.settings).await;
+        let connected_for = connected_at.elapsed();
+        let (error, lasting) = match end {
+            SessionEnd::PingTimeout => (Some("relay_ping_timeout"), false),
+            // 4429:中繼服務說今天的額度用完(連線中途)。
+            SessionEnd::Closed(Some(4429)) => (Some("relay_quota_exhausted"), true),
+            SessionEnd::Closed(_) => (None, false),
+        };
+        self.log.record(&match end {
+            SessionEnd::PingTimeout => "relay disconnected: ping timeout".to_owned(),
+            SessionEnd::Closed(Some(code)) => format!("relay disconnected: closed with code {code}"),
+            SessionEnd::Closed(None) => "relay disconnected".to_owned(),
+        });
+        Attempt {
+            error,
+            lasting,
+            connected_for: Some(connected_for),
+        }
+    }
+
+    /// 向後台領憑證;剩不到 `MINIMUM_TICKET_LIFETIME` 就重領(最多 `TICKET_ATTEMPTS` 次，之後用最後一張)。
+    async fn ticket(&self, pairing: &Pairing) -> Result<Ticket, TicketError> {
+        let mut ticket = self.backend.tickets.fetch(pairing).await?;
+        for _ in 1..TICKET_ATTEMPTS {
+            if ticket.lifetime() >= MINIMUM_TICKET_LIFETIME {
+                break;
+            }
+            ticket = self.backend.tickets.fetch(pairing).await?;
+        }
+        Ok(ticket)
+    }
+}

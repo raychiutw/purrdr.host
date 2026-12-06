@@ -38,11 +38,11 @@ pub(crate) const MEMORY_CHANNEL_CAPACITY: usize = 32;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChannelClosed;
 
-pub(crate) type Incoming = Pin<Box<dyn Stream<Item = InboundFrame> + Send>>;
-pub(crate) type Outgoing = Pin<Box<dyn Sink<OutboundFrame, Error = ChannelClosed> + Send>>;
+pub type Incoming = Pin<Box<dyn Stream<Item = InboundFrame> + Send>>;
+pub type Outgoing = Pin<Box<dyn Sink<OutboundFrame, Error = ChannelClosed> + Send>>;
 
 /// 一條連線的收送兩端;收端結束代表連線已斷。
-pub(crate) struct Channel {
+pub struct Channel {
     pub incoming: Incoming,
     pub outgoing: Outgoing,
 }

@@ -4,7 +4,9 @@
 
 #[cfg(unix)]
 pub mod codex_app_server;
+pub mod fake_relay;
 pub mod frozen_protocol;
+pub mod relay_app;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -879,6 +881,7 @@ async fn start_service_configured(
         login_shell,
         approval_push,
         CodexLiveOptions::default(),
+        purrdr_host_service::relay::RelayRuntime::default(),
     )
     .await
 }
@@ -901,6 +904,7 @@ pub async fn start_codex_live_service(herdr_socket: HerdrSocket, transcripts: Tr
         LoginShellOptions::default(),
         ApprovalPush::default(),
         CodexLiveOptions { retry, requests: false },
+        purrdr_host_service::relay::RelayRuntime::default(),
     )
     .await
 }
@@ -925,6 +929,7 @@ pub async fn start_codex_requests_service(
         LoginShellOptions::default(),
         ApprovalPush::default(),
         CodexLiveOptions { retry, requests: true },
+        purrdr_host_service::relay::RelayRuntime::default(),
     )
     .await
 }
@@ -943,6 +948,7 @@ async fn start_service_with_codex_live(
     login_shell: LoginShellOptions,
     approval_push: ApprovalPush,
     codex_live: CodexLiveOptions,
+    relay: purrdr_host_service::relay::RelayRuntime,
 ) -> TestHostService {
     let state_root = tempfile::tempdir().unwrap();
     let state_path = state_directory.unwrap_or_else(|| state_root.path().to_owned());
@@ -963,6 +969,7 @@ async fn start_service_with_codex_live(
         login_shell,
         approval_push,
         codex_live,
+        relay,
     })
     .await
     .expect("啟動主機服務");
@@ -1045,6 +1052,29 @@ pub async fn start_service_with_observer_and_cli(
         None,
         Some(observer),
         UsageClis::none(),
+    )
+    .await
+}
+
+/// 中繼模式的測試(#219):指定資料夾與中繼設定(假 relay、握手層)。
+pub async fn start_service_with_relay(herdr_socket: HerdrSocket, state_directory: PathBuf, relay: purrdr_host_service::relay::RelayRuntime) -> TestHostService {
+    start_service_with_codex_live(
+        herdr_socket,
+        HerdrCli::search(None),
+        Heartbeat::default(),
+        TranscriptEnvironment::default(),
+        (None, Some(state_directory)),
+        None,
+        None,
+        UsageClis::none(),
+        (
+            purrdr_host_service::agent_requests::DEFAULT_WAIT,
+            purrdr_host_service::agent_requests::DEFAULT_CONFIRMATION_WAIT,
+        ),
+        LoginShellOptions::default(),
+        ApprovalPush::default(),
+        CodexLiveOptions::default(),
+        relay,
     )
     .await
 }

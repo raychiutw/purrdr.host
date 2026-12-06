@@ -1,0 +1,198 @@
+//! 中繼模式接上真的主機服務(raychiutw/purrdr.host#219):app 協定的配對訊息、經中繼通道跑同一套主機服務協定。
+//! 假 relay 與不加密的直通握手替身(握手層另案實作)，真實時間(不暫停)。
+
+mod support;
+
+use std::time::{Duration, SystemTime};
+
+use purrdr_host_service::device_store::DeviceStore;
+use purrdr_host_service::relay::session;
+use purrdr_host_service::relay::{PairingStore, RelayRuntime};
+use purrdr_host_service::transport::{MemoryPeer, OutboundFrame};
+use serde_json::{Value, json};
+use support::fake_relay::{FakeConnection, FakeRelay};
+use support::{FakeHerdr, recorded, start_service, start_service_with_relay};
+use tempfile::TempDir;
+
+const KEY: &str = "cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34";
+const APP: [u8; 16] = [7; 16];
+
+async fn receive_json(peer: &mut MemoryPeer) -> Value {
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(10), peer.receive())
+            .await
+            .expect("等回應逾時")
+            .expect("連線關閉");
+        if let OutboundFrame::Text(text) = frame {
+            return serde_json::from_str(&text).unwrap();
+        }
+    }
+}
+
+async fn ask(peer: &mut MemoryPeer, message: Value) -> Value {
+    peer.send_text(message.to_string()).await.unwrap();
+    receive_json(peer).await
+}
+
+fn install_message(request_id: &str) -> Value {
+    json!({"type": "relay.install", "request_id": request_id, "pairing": {
+        "key": KEY, "ticket_endpoint": "https://backend.example/v1/relay/host-ticket", "relay_endpoint": "wss://relay.example"}})
+}
+
+async fn with_relay() -> (support::TestHostService, FakeRelay, FakeHerdr, TempDir) {
+    let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
+    let relay = FakeRelay::new();
+    let directory = tempfile::tempdir().unwrap();
+    let service = start_service_with_relay(
+        herdr.socket.clone(),
+        directory.path().to_owned(),
+        RelayRuntime {
+            backend: relay.backend(),
+            handshake: Some(session::passthrough()),
+        },
+    )
+    .await;
+    (service, relay, herdr, directory)
+}
+
+async fn hear(connection: &FakeConnection) -> Value {
+    let (id, payload) = tokio::time::timeout(Duration::from_secs(10), connection.app_receives())
+        .await
+        .expect("等中繼回應逾時");
+    assert_eq!(id, APP);
+    serde_json::from_slice(&payload).unwrap()
+}
+
+#[tokio::test]
+async fn pairing_messages_set_and_remove_the_relay_pairing_and_connect() {
+    let (service, relay, _herdr, directory) = with_relay().await;
+    let mut peer = service.service.connect_in_memory(Some(service.device_token.clone()));
+    let welcome = ask(&mut peer, json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
+    assert!(welcome["features"].as_array().unwrap().contains(&json!("relay_mode")));
+
+    let status = ask(&mut peer, json!({"type": "relay.status", "request_id": "s1"})).await;
+    assert_eq!((status["paired"].clone(), status["state"].clone()), (json!(false), json!("not_configured")));
+    assert!(status.get("key_hash").is_none());
+    assert_eq!(relay.ticket_requests(), 0, "沒設定就不連");
+
+    let installed = ask(&mut peer, install_message("i1")).await;
+    assert_eq!(installed["type"], "relay.install.result");
+    assert_eq!(installed["paired"], true);
+    let key_hash = installed["key_hash"].as_str().unwrap().to_owned();
+    assert_eq!(key_hash.len(), 64);
+    assert!(!installed.to_string().contains(KEY), "回覆不含金鑰");
+    tokio::time::timeout(Duration::from_secs(10), relay.wait_for_connection(1))
+        .await
+        .expect("設定後主機服務連上中繼服務");
+    assert!(PairingStore::new(directory.path()).load().unwrap().is_some());
+
+    let removed = ask(&mut peer, json!({"type": "relay.remove", "request_id": "r1"})).await;
+    assert_eq!((removed["paired"].clone(), removed["state"].clone()), (json!(false), json!("not_configured")));
+    assert!(PairingStore::new(directory.path()).load().unwrap().is_none());
+
+    let audit = std::fs::read_to_string(directory.path().join("logs/audit.log")).unwrap();
+    assert!(audit.contains(r#""event":"relay_pairing""#) && audit.contains(r#""action":"set""#) && audit.contains(r#""action":"removed""#));
+    assert!(!audit.contains(KEY) && !audit.contains("backend.example"), "稽核紀錄不含金鑰與網址");
+}
+
+#[tokio::test]
+async fn invalid_pairing_is_rejected_and_nothing_is_saved() {
+    let (service, relay, _herdr, directory) = with_relay().await;
+    let mut peer = service.service.connect_in_memory(Some(service.device_token.clone()));
+    ask(&mut peer, json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
+    for pairing in [
+        json!({"key": "short", "ticket_endpoint": "https://a.example/t", "relay_endpoint": "wss://r.example"}),
+        json!({"key": KEY, "ticket_endpoint": "http://a.example/t", "relay_endpoint": "wss://r.example"}),
+        json!({"key": KEY, "ticket_endpoint": "https://a.example/t", "relay_endpoint": "https://r.example"}),
+    ] {
+        let reply = ask(&mut peer, json!({"type": "relay.install", "request_id": "bad", "pairing": pairing})).await;
+        assert_eq!(reply["code"], "invalid_message", "{reply}");
+    }
+    assert!(PairingStore::new(directory.path()).load().unwrap().is_none());
+    assert_eq!(relay.ticket_requests(), 0);
+}
+
+#[tokio::test]
+async fn read_only_devices_can_read_the_status_but_not_write_the_pairing() {
+    let (service, _relay, _herdr, directory) = with_relay().await;
+    let store = DeviceStore::new(&service.state_path);
+    let code = store.create_pairing_code(true, SystemTime::now()).unwrap().code;
+    let token = store.redeem_pairing_code(&code, "唯讀", SystemTime::now()).unwrap().device_token;
+    let mut peer = service.service.connect_in_memory(Some(token));
+    ask(&mut peer, json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
+
+    assert_eq!(
+        ask(&mut peer, json!({"type": "relay.status", "request_id": "s"})).await["type"],
+        "relay.status.result"
+    );
+    assert_eq!(ask(&mut peer, install_message("i")).await["code"], "read_only_device");
+    assert_eq!(
+        ask(&mut peer, json!({"type": "relay.remove", "request_id": "r"})).await["code"],
+        "read_only_device"
+    );
+    assert!(PairingStore::new(directory.path()).load().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn the_same_host_service_protocol_runs_over_the_relay_channel() {
+    let (service, relay, _herdr, directory) = with_relay().await;
+    PairingStore::new(directory.path())
+        .save(&purrdr_host_service::relay::Pairing {
+            key: KEY.to_owned(),
+            ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
+            relay_endpoint: "wss://relay.example".to_owned(),
+        })
+        .unwrap();
+    let connection = tokio::time::timeout(Duration::from_secs(15), relay.wait_for_connection(1))
+        .await
+        .expect("啟動後讀到配對並連線");
+
+    // 經中繼通道的 app:先出示裝置權杖，再跑一般的 hello／relay.status。
+    connection.app_up(APP).await;
+    connection.app_sends(APP, service.device_token.as_bytes()).await;
+    connection
+        .app_sends(APP, json!({"type": "hello", "request_id": "h", "protocol_version": 1}).to_string().as_bytes())
+        .await;
+    let welcome = hear(&connection).await;
+    assert_eq!(welcome["type"], "welcome");
+    assert_eq!(welcome["host_service_version"], env!("CARGO_PKG_VERSION"));
+
+    connection
+        .app_sends(APP, json!({"type": "relay.status", "request_id": "s"}).to_string().as_bytes())
+        .await;
+    let status = hear(&connection).await;
+    assert_eq!(
+        (status["state"].clone(), status["apps"].clone(), status["paired"].clone()),
+        (json!("connected"), json!(1), json!(true))
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_device_token_over_the_relay_is_rejected_like_on_a_websocket() {
+    let (_service, relay, _herdr, directory) = with_relay().await;
+    PairingStore::new(directory.path())
+        .save(&purrdr_host_service::relay::Pairing {
+            key: KEY.to_owned(),
+            ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
+            relay_endpoint: "wss://relay.example".to_owned(),
+        })
+        .unwrap();
+    let connection = tokio::time::timeout(Duration::from_secs(15), relay.wait_for_connection(1)).await.unwrap();
+    connection.app_up(APP).await;
+    connection.app_sends(APP, b"not-a-token").await;
+
+    let rejection = hear(&connection).await;
+    assert_eq!(rejection["code"], "device_token_invalid");
+}
+
+#[tokio::test]
+async fn without_a_pairing_the_feature_is_advertised_but_the_service_stays_idle() {
+    let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
+    let service = start_service(herdr.socket.clone()).await;
+    let mut peer = service.service.connect_in_memory(Some(service.device_token.clone()));
+    let welcome = ask(&mut peer, json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
+    assert!(welcome["features"].as_array().unwrap().contains(&json!("relay_mode")));
+    // 預設的(真實)中繼設定、沒有中繼配對:不領憑證、不連線，狀態是未設定。
+    let status = ask(&mut peer, json!({"type": "relay.status", "request_id": "s"})).await;
+    assert_eq!(status["state"], "not_configured");
+}

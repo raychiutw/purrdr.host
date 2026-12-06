@@ -98,6 +98,7 @@ const FEATURE_SHELL_INPUT_MODES: &str = "shell_input_modes";
 const FEATURE_CODEX_LIVE: &str = "codex_live";
 const FEATURE_CODEX_APPROVAL: &str = "codex_approval";
 const FEATURE_ANTIGRAVITY_APPROVAL: &str = "antigravity_approval";
+const FEATURE_RELAY_MODE: &str = "relay_mode";
 /// 裝置撤銷自己後，這條連線的正常關閉碼與原因。
 const SELF_REVOKED_CLOSE_CODE: u16 = 1000;
 const SELF_REVOKED_CLOSE_REASON: &str = "device_revoked";
@@ -212,6 +213,7 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         devices: context.devices.clone(),
         approvals: context.approvals.clone(),
         revocations: context.revocations.clone(),
+        relay: context.relay.clone(),
         login_shells: context.login_shells.clone(),
         self_revoked: self_revoked.clone(),
         observer: context.observer.clone(),
@@ -778,6 +780,9 @@ fn requires_handshake(message: &ClientMessage) -> bool {
             | ClientMessage::PushUpdateMuted(_)
             | ClientMessage::PushRemove(_)
             | ClientMessage::PushTest(_)
+            | ClientMessage::RelayStatus(_)
+            | ClientMessage::RelayInstall(_)
+            | ClientMessage::RelayRemove(_)
     )
 }
 
@@ -815,6 +820,8 @@ async fn reject(channel: Channel, code: ErrorCode) {
 /// 不必依序處理的請求用的部分;每個請求一份 clone,彼此並行。
 #[derive(Clone)]
 struct SharedHandlers {
+    /// 中繼配對(#219)。
+    relay: crate::relay::RelayControl,
     herdr: HerdrClient,
     herdr_cli: HerdrCli,
     agent_state: HerdrState,
@@ -1018,6 +1025,9 @@ impl SharedHandlers {
             ClientMessage::AgentPrompt(request) => self.agent_prompt(request).await,
             ClientMessage::DirectoryList(request) => self.directory_list(request).await,
             ClientMessage::SlashList(request) => self.slash_list(request).await,
+            message @ (ClientMessage::RelayStatus(_) | ClientMessage::RelayInstall(_) | ClientMessage::RelayRemove(_)) => {
+                crate::relay::messages::handle(&self.relay, &self.audit, &self.log, message, device).await
+            }
             ClientMessage::PushStatus(request) => push_reply(request.request_id, self.push.status(&request.device_id).await, PushState::status_result),
             ClientMessage::PushInstall(request) => {
                 let outcome = self.push.pair(&request.device_id, &request.pairing).await;
@@ -2547,6 +2557,10 @@ impl SharedHandlers {
             FEATURE_CODEX_APPROVAL.to_owned(),
             FEATURE_ANTIGRAVITY_APPROVAL.to_owned(),
         ];
+        // 中繼模式只有主機服務啟用時才宣告(#219)。
+        if self.relay.enabled() {
+            features.push(FEATURE_RELAY_MODE.to_owned());
+        }
         // shell 活動由觀察者查(沒有觀察者就沒有結果)，沒有就不宣告。
         if self.observer.is_some() {
             features.push(FEATURE_SHELL_ACTIVITY.to_owned());

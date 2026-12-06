@@ -304,6 +304,7 @@ async fn welcome_declares_the_question_feature_beside_agent_requests() {
             "codex_live",
             "codex_approval",
             "antigravity_approval",
+            "relay_mode",
             "host_identity"
         ])
     );
