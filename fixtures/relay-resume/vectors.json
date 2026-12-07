@@ -1,0 +1,486 @@
+{
+  "ack_policy": [
+    {
+      "name": "one_second_after_the_last_ack_or_sixteen_messages",
+      "steps": [
+        {
+          "ack_due": false,
+          "check_at_ms": 5000
+        },
+        {
+          "arrive": 1
+        },
+        {
+          "ack_due": false,
+          "check_at_ms": 999
+        },
+        {
+          "ack_due": true,
+          "check_at_ms": 1000
+        },
+        {
+          "acked_at_ms": 1000
+        },
+        {
+          "ack_due": false,
+          "check_at_ms": 5000
+        },
+        {
+          "arrive": 2
+        },
+        {
+          "arrive": 3
+        },
+        {
+          "arrive": 4
+        },
+        {
+          "arrive": 5
+        },
+        {
+          "arrive": 6
+        },
+        {
+          "arrive": 7
+        },
+        {
+          "arrive": 8
+        },
+        {
+          "arrive": 9
+        },
+        {
+          "arrive": 10
+        },
+        {
+          "arrive": 11
+        },
+        {
+          "arrive": 12
+        },
+        {
+          "arrive": 13
+        },
+        {
+          "arrive": 14
+        },
+        {
+          "arrive": 15
+        },
+        {
+          "arrive": 16
+        },
+        {
+          "ack_due": false,
+          "check_at_ms": 1000
+        },
+        {
+          "arrive": 17
+        },
+        {
+          "ack_due": true,
+          "check_at_ms": 1000
+        }
+      ]
+    }
+  ],
+  "description": "中繼接回與序號補送的測試向量(purrdr.host#220、ADR-0029)。frames 與 framing 的位元組是傳輸模式明文框(Noise 加密之前):[種類 1 byte][內容]。",
+  "frames": [
+    {
+      "decodes_to": "resume_request",
+      "kind": 6,
+      "name": "resume_request",
+      "plaintext": "067b2276223a312c2273657373696f6e5f6964223a223030313132323333343435353636373738383939616162626363646465656666222c226c6173745f72656365697665645f736571223a377d"
+    },
+    {
+      "decodes_to": "resume_reply",
+      "kind": 7,
+      "name": "resume_reply_resumed",
+      "plaintext": "077b2276223a312c22726573756d6564223a747275652c226c6173745f72656365697665645f736571223a377d"
+    },
+    {
+      "decodes_to": "resume_reply",
+      "kind": 7,
+      "name": "resume_reply_new_session",
+      "plaintext": "077b2276223a312c22726573756d6564223a66616c73652c226c6173745f72656365697665645f736571223a307d"
+    },
+    {
+      "decodes_to": "sequenced_text",
+      "kind": 9,
+      "name": "sequenced_text",
+      "plaintext": "09000000000000010268656c6c6f"
+    },
+    {
+      "decodes_to": "sequenced_text",
+      "kind": 9,
+      "name": "sequenced_empty_text",
+      "plaintext": "090000000000000001"
+    },
+    {
+      "decodes_to": "ack",
+      "kind": 10,
+      "name": "ack",
+      "plaintext": "0a000000000000012c"
+    }
+  ],
+  "framing": {
+    "malformed": [
+      {
+        "name": "sequence_changes_in_the_middle_of_a_message",
+        "plaintexts": [
+          "08000000000000000161",
+          "09000000000000000262"
+        ],
+        "results": [
+          "waiting_for_more_parts",
+          "rejected"
+        ]
+      },
+      {
+        "name": "a_sequenced_part_after_a_plain_text_part",
+        "plaintexts": [
+          "0061",
+          "09000000000000000162"
+        ],
+        "results": [
+          "waiting_for_more_parts",
+          "rejected"
+        ]
+      },
+      {
+        "name": "a_sequenced_frame_without_the_sequence_number",
+        "plaintexts": [
+          "09010203"
+        ],
+        "results": [
+          "rejected"
+        ]
+      },
+      {
+        "name": "an_ack_with_the_wrong_length",
+        "plaintexts": [
+          "0a010203"
+        ],
+        "results": [
+          "rejected"
+        ]
+      },
+      {
+        "name": "a_resume_request_with_an_unknown_version",
+        "plaintexts": [
+          "067b2276223a322c2273657373696f6e5f6964223a223030313132323333343435353636373738383939616162626363646465656666222c226c6173745f72656365697665645f736571223a307d"
+        ],
+        "results": [
+          "resume_unsupported_version"
+        ]
+      },
+      {
+        "name": "a_resume_request_with_an_uppercase_session_id",
+        "plaintexts": [
+          "067b2276223a312c2273657373696f6e5f6964223a223030313132323333343435353636373738383939414142424343444445454646222c226c6173745f72656365697665645f736571223a307d"
+        ],
+        "results": [
+          "rejected"
+        ]
+      }
+    ],
+    "multi_part": {
+      "description": "超過一段(65510 bytes)的有序號文字:每一段都帶同一個序號,最後一段種類 9,其餘 8",
+      "parts": [
+        {
+          "content_bytes": 65510,
+          "kind": 8,
+          "seq": 9
+        },
+        {
+          "content_bytes": 10,
+          "kind": 9,
+          "seq": 9
+        }
+      ]
+    }
+  },
+  "receive": [
+    {
+      "arrivals": [
+        1,
+        2,
+        2,
+        1,
+        4,
+        3
+      ],
+      "expect": [
+        "deliver",
+        "deliver",
+        "duplicate",
+        "duplicate",
+        "gap",
+        "deliver"
+      ],
+      "last_received_after": 3,
+      "name": "in_order_duplicates_and_a_gap"
+    },
+    {
+      "arrivals": [
+        2
+      ],
+      "expect": [
+        "gap"
+      ],
+      "last_received_after": 0,
+      "name": "starts_at_one"
+    }
+  ],
+  "send_buffer": [
+    {
+      "expect": [
+        [
+          [
+            1,
+            "a"
+          ],
+          [
+            2,
+            "b"
+          ],
+          [
+            3,
+            "c"
+          ]
+        ],
+        [
+          [
+            2,
+            "b"
+          ],
+          [
+            3,
+            "c"
+          ]
+        ],
+        []
+      ],
+      "name": "replay_from_the_middle",
+      "now_seconds": 1,
+      "peer_last_received": [
+        0,
+        1,
+        3
+      ],
+      "pushes": [
+        {
+          "at_seconds": 0,
+          "text": "a"
+        },
+        {
+          "at_seconds": 0,
+          "text": "b"
+        },
+        {
+          "at_seconds": 0,
+          "text": "c"
+        }
+      ],
+      "settings": {
+        "bytes": 2097152,
+        "frames": 256,
+        "retention_seconds": 30
+      }
+    },
+    {
+      "expect": [
+        null,
+        [
+          [
+            2,
+            "b"
+          ],
+          [
+            3,
+            "c"
+          ]
+        ]
+      ],
+      "name": "the_frame_limit_drops_the_oldest",
+      "now_seconds": 1,
+      "peer_last_received": [
+        0,
+        1
+      ],
+      "pushes": [
+        {
+          "at_seconds": 0,
+          "text": "a"
+        },
+        {
+          "at_seconds": 0,
+          "text": "b"
+        },
+        {
+          "at_seconds": 0,
+          "text": "c"
+        }
+      ],
+      "settings": {
+        "bytes": 2097152,
+        "frames": 2,
+        "retention_seconds": 30
+      }
+    },
+    {
+      "expect": [
+        null,
+        [
+          [
+            2,
+            "bbbb"
+          ],
+          [
+            3,
+            "cccc"
+          ]
+        ]
+      ],
+      "name": "the_byte_limit_drops_the_oldest",
+      "now_seconds": 1,
+      "peer_last_received": [
+        0,
+        1
+      ],
+      "pushes": [
+        {
+          "at_seconds": 0,
+          "text": "aaaa"
+        },
+        {
+          "at_seconds": 0,
+          "text": "bbbb"
+        },
+        {
+          "at_seconds": 0,
+          "text": "cccc"
+        }
+      ],
+      "settings": {
+        "bytes": 10,
+        "frames": 256,
+        "retention_seconds": 30
+      }
+    },
+    {
+      "expect": [
+        null,
+        []
+      ],
+      "name": "a_message_larger_than_the_whole_buffer_is_not_kept",
+      "now_seconds": 1,
+      "peer_last_received": [
+        0,
+        1
+      ],
+      "pushes": [
+        {
+          "at_seconds": 0,
+          "text": "too long"
+        }
+      ],
+      "settings": {
+        "bytes": 4,
+        "frames": 256,
+        "retention_seconds": 30
+      }
+    },
+    {
+      "expect": [
+        null,
+        [
+          [
+            2,
+            "new"
+          ]
+        ]
+      ],
+      "name": "messages_older_than_the_retention_expire",
+      "now_seconds": 31,
+      "peer_last_received": [
+        0,
+        1
+      ],
+      "pushes": [
+        {
+          "at_seconds": 0,
+          "text": "old"
+        },
+        {
+          "at_seconds": 20,
+          "text": "new"
+        }
+      ],
+      "settings": {
+        "bytes": 2097152,
+        "frames": 256,
+        "retention_seconds": 30
+      }
+    },
+    {
+      "expect": [
+        null
+      ],
+      "name": "a_peer_claiming_more_than_was_ever_sent_cannot_be_resumed",
+      "now_seconds": 1,
+      "peer_last_received": [
+        2
+      ],
+      "pushes": [
+        {
+          "at_seconds": 0,
+          "text": "a"
+        }
+      ],
+      "settings": {
+        "bytes": 2097152,
+        "frames": 256,
+        "retention_seconds": 30
+      }
+    },
+    {
+      "ack_through": 2,
+      "expect": [
+        null,
+        [
+          [
+            3,
+            "c"
+          ]
+        ]
+      ],
+      "name": "acknowledged_messages_cannot_be_replayed_again",
+      "now_seconds": 1,
+      "peer_last_received": [
+        1,
+        2
+      ],
+      "pushes": [
+        {
+          "at_seconds": 0,
+          "text": "a"
+        },
+        {
+          "at_seconds": 0,
+          "text": "b"
+        },
+        {
+          "at_seconds": 0,
+          "text": "c"
+        }
+      ],
+      "settings": {
+        "bytes": 2097152,
+        "frames": 256,
+        "retention_seconds": 30
+      }
+    }
+  ],
+  "session_id": "00112233445566778899aabbccddeeff"
+}

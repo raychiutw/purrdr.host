@@ -11,7 +11,9 @@ use tokio::time::Instant;
 
 use super::link::{ConnectError, RelayConnector, Ticket, TicketError, TicketSource};
 use super::pairing::{Pairing, PairingStore};
+use super::resume::ReplaySettings;
 use super::session::{Accept, Handshake, SessionEnd, SessionSettings};
+use super::sessions::SessionRegistry;
 use crate::service_log::ServiceLog;
 
 /// 退避:第一次重連等 1 秒，之後每次加倍，上限 30 秒(ADR-0018:被回收的連線 1–8 秒內會重連得上)。
@@ -161,8 +163,24 @@ impl RelayControl {
         *self.shared.status.lock().expect("未中毒") = (state, error);
     }
 
-    /// 啟動監督者(常駐 task)。
+    /// 啟動監督者(常駐 task);重送緩衝的上限讀環境變數(`PURRDR_RELAY_REPLAY_BYTES`、`PURRDR_RELAY_REPLAY_SECONDS`)。
     pub fn spawn(&self, backend: RelayBackend, handshake: Handshake, accept: Accept, log: ServiceLog) -> tokio::task::JoinHandle<()> {
+        let (replay, ignored) = ReplaySettings::from_lookup(|name| std::env::var(name).ok());
+        for name in ignored {
+            log.record(&format!("{name} is not a valid value; using the default"));
+        }
+        self.spawn_with_replay(backend, handshake, accept, log, replay)
+    }
+
+    /// 同 `spawn`,但直接指定重送緩衝的上限(測試用)。
+    pub fn spawn_with_replay(
+        &self,
+        backend: RelayBackend,
+        handshake: Handshake,
+        accept: Accept,
+        log: ServiceLog,
+        replay: ReplaySettings,
+    ) -> tokio::task::JoinHandle<()> {
         let supervisor = Supervisor {
             control: self.clone(),
             backend,
@@ -170,6 +188,7 @@ impl RelayControl {
                 handshake,
                 accept,
                 log: log.clone(),
+                registry: SessionRegistry::new(replay, log.clone()),
                 apps: self.shared.apps.clone(),
             },
             log,
@@ -199,6 +218,8 @@ impl Supervisor {
         let mut backoff = Backoff::default();
         let mut warned_malformed = false;
         loop {
+            // 每一輪是一份新的配對狀態(沒有、壞掉、或剛換掉):保留中的 session 一律結束。
+            self.settings.registry.clear();
             let pairing = match self.control.shared.store.load() {
                 Ok(Some(pairing)) => pairing,
                 Ok(None) => {

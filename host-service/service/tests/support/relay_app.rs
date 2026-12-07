@@ -157,6 +157,47 @@ impl AppChannel {
         self.seal(2, &[])
     }
 
+    /// 種類 6:接回請求(ADR-0029),緊接在裝置權杖之後。照規格獨立組 JSON。
+    pub fn resume_request(&mut self, session_id: [u8; 16], last_received_seq: u64) -> Vec<u8> {
+        let hex: String = session_id.iter().map(|byte| format!("{byte:02x}")).collect();
+        self.seal(
+            6,
+            format!(r#"{{"v":1,"session_id":"{hex}","last_received_seq":{last_received_seq}}}"#).as_bytes(),
+        )
+    }
+
+    /// 種類 6,內容原樣(測試版本不認得、格式錯誤的請求)。
+    pub fn resume_request_raw(&mut self, json: &str) -> Vec<u8> {
+        self.seal(6, json.as_bytes())
+    }
+
+    /// 一則有序號文字(種類 9 = 最後一段;只給 65510 bytes 以內的)。
+    pub fn sequenced(&mut self, seq: u64, text: &str) -> Vec<u8> {
+        let mut content = seq.to_be_bytes().to_vec();
+        content.extend_from_slice(text.as_bytes());
+        self.seal(9, &content)
+    }
+
+    /// 有序號文字切成多段(種類 8 = 還有後續,9 = 最後一段),每段帶同一個序號。
+    pub fn sequenced_in_parts(&mut self, seq: u64, text: &str, part_size: usize) -> Vec<Vec<u8>> {
+        let chunks: Vec<&[u8]> = text.as_bytes().chunks(part_size).collect();
+        let last = chunks.len() - 1;
+        chunks
+            .iter()
+            .enumerate()
+            .map(|(index, chunk)| {
+                let mut content = seq.to_be_bytes().to_vec();
+                content.extend_from_slice(chunk);
+                self.seal(if index == last { 9 } else { 8 }, &content)
+            })
+            .collect()
+    }
+
+    /// 種類 10:累積 ack。
+    pub fn ack(&mut self, through: u64) -> Vec<u8> {
+        self.seal(10, &through.to_be_bytes())
+    }
+
     /// 解主機送來的一則密文:(種類, 內容)。
     pub fn open(&mut self, ciphertext: &[u8]) -> Result<(u8, Vec<u8>), String> {
         let mut plaintext = vec![0u8; ciphertext.len()];

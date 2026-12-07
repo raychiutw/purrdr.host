@@ -18,8 +18,10 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, MissedTickBehavior};
 
-use super::handshake::{ERROR_DEVICE_LIMIT, ERROR_OVERLOADED, error_reply};
+use super::handshake::{ERROR_DEVICE_LIMIT, ERROR_OVERLOADED, Frame, error_reply};
 use super::link::{BoxFuture, RelayLink, WireIn, WireOut};
+use super::resume::ResumeRequest;
+use super::sessions::SessionRegistry;
 use crate::service_log::ServiceLog;
 use crate::transport::{Channel, ChannelClosed, InboundFrame, OutboundFrame};
 
@@ -45,6 +47,8 @@ pub struct SessionSettings {
     pub handshake: Handshake,
     pub accept: Accept,
     pub log: ServiceLog,
+    /// 支援接回的 app 的邏輯連線(ADR-0029),由監督者持有、跨越多次中繼連線存活。
+    pub registry: SessionRegistry,
     /// 目前連線中的 app 數(給 `relay.status`)。
     pub apps: Arc<AtomicUsize>,
 }
@@ -192,9 +196,15 @@ fn handle_notice(
             let this = *generation;
             let (inbound, inbound_queue) = mpsc::channel(INBOUND_QUEUE);
             apps.insert(id, App { inbound, generation: this });
-            let (to_relay, handshake, accept, log) = (to_relay.clone(), settings.handshake.clone(), settings.accept.clone(), settings.log.clone());
+            let (to_relay, handshake, accept, log, registry) = (
+                to_relay.clone(),
+                settings.handshake.clone(),
+                settings.accept.clone(),
+                settings.log.clone(),
+                settings.registry.clone(),
+            );
             tasks.spawn(async move {
-                app_connection(id, inbound_queue, to_relay, handshake, accept, log).await;
+                app_connection(id, inbound_queue, to_relay, handshake, accept, log, registry).await;
                 (id, this)
             });
         }
@@ -247,9 +257,24 @@ pub struct ByteChannel {
     pub outgoing: mpsc::Sender<Vec<u8>>,
 }
 
+/// 握手完成後的一條 app 連線。
+pub enum Established {
+    /// 舊 app(沒有接回請求):加密通道與裝置權杖;斷線就結束,行為與接回功能之前相同。
+    Plain { channel: Channel, token: Option<String> },
+    /// 支援接回的 app(權杖之後送了種類 6,ADR-0029):加密通道的原始框,交給 session 層做序號、補送與接回。
+    Resumable { token: String, request: ResumeRequest, link: FrameLink },
+}
+
+/// 一條已握手的 Noise 通道上的原始框(已解密／待加密)。丟掉它,收與送的 task 一併結束。
+pub struct FrameLink {
+    pub incoming: mpsc::Receiver<Frame>,
+    pub outgoing: mpsc::Sender<Frame>,
+    pub(crate) pumps: JoinSet<()>,
+}
+
 /// 握手層:把一條位元組通道升級成主機服務協定的通道與 app 送來的裝置權杖;握手失敗回 None(這條連線結束，不影響其他連線)。
 /// 之後換成 suite 協商加 Noise NK;`HANDSHAKE_TIMEOUT` 由呼叫端套用。
-pub type Handshake = Arc<dyn Fn(ByteChannel) -> BoxFuture<'static, Option<(Channel, Option<String>)>> + Send + Sync>;
+pub type Handshake = Arc<dyn Fn(ByteChannel) -> BoxFuture<'static, Option<Established>> + Send + Sync>;
 
 /// 不加密的直通(測試替身，**不可用於正式版**):第一則訊息是裝置權杖(UTF-8)，之後每則訊息就是一則 JSON 文字訊息。
 pub fn passthrough() -> Handshake {
@@ -271,7 +296,7 @@ pub fn passthrough() -> Handshake {
                     Ok::<_, ChannelClosed>(outgoing)
                 })),
             };
-            Some((channel, Some(token)))
+            Some(Established::Plain { channel, token: Some(token) })
         }) as BoxFuture<'static, _>
     })
 }
@@ -284,6 +309,7 @@ async fn app_connection(
     handshake: Handshake,
     accept: Accept,
     log: ServiceLog,
+    registry: SessionRegistry,
 ) {
     // 握手層的輸出轉成帶連線 id 的資料交給中繼服務。
     let (outgoing, mut outgoing_queue) = mpsc::channel::<Vec<u8>>(FRAME_QUEUE);
@@ -295,14 +321,21 @@ async fn app_connection(
         }
     });
     let established = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake(ByteChannel { incoming: inbound, outgoing })).await;
-    let Ok(Some((channel, token))) = established else {
+    let Ok(Some(established)) = established else {
         log.record("relay app handshake did not complete");
         // 握手層已把 `outgoing` 丟掉:等佇列裡最後的錯誤回覆送完再結束，直接 abort 會讓 app 收不到失敗原因。
         let _ = tokio::time::timeout(Duration::from_secs(5), forward).await;
         return;
     };
     log.record("relay app connected");
-    accept(channel, token).await;
+    match established {
+        Established::Plain { channel, token } => accept(channel, token).await,
+        Established::Resumable { token, request, link } => {
+            // 這條連線的生命週期就是通道連著的期間:通道斷了(或被新連線取代)就結束,名額隨之放掉;邏輯連線(`serve`)留在登記表等接回。
+            let detached = registry.attach(token, request, link, accept).await;
+            let _ = detached.await;
+        }
+    }
     log.record("relay app disconnected");
     forward.abort();
 }
