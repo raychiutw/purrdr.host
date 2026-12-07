@@ -225,6 +225,19 @@ impl ClaudeHooks {
                 "settings.json hooks is not in the documented shape; not changed".to_owned(),
             ));
         }
+        // 設定裡已有自己的項目(舊版安裝補事件):`original` 沿用安裝紀錄的，不能拿已被 Purrdr 改過的檔案當原本。
+        let original = match (&journal, has_any_own_entry(&object)) {
+            (Some(journal), true) => {
+                let entry = journal
+                    .entries
+                    .iter()
+                    .find(|entry| entry.path == SETTINGS_KEY)
+                    .filter(|_| journal.entries.len() == 1)
+                    .ok_or_else(|| ClaudeHooksFailure::WriteFailed("the install journal does not describe Claude's settings.json".to_owned()))?;
+                entry.original.clone()
+            }
+            _ => settings.contents().map(<[u8]>::to_vec),
+        };
         let mut installed_object = object;
         add_own_entries(&mut installed_object);
         let installed = render_settings(&installed_object);
@@ -233,7 +246,7 @@ impl ClaudeHooks {
         let _ = fs::remove_dir_all(&directory);
         fs::create_dir_all(&directory)?;
         let written = self
-            .write_journal(settings.contents(), &installed)
+            .write_journal(original.as_deref(), &installed)
             .and_then(|()| write_unless_changed(&settings_path, &settings, &installed).map_err(ClaudeHooksFailure::from));
         if let Err(failure) = written {
             let _ = fs::remove_dir_all(&directory);

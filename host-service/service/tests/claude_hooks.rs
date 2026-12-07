@@ -8,8 +8,11 @@ mod support;
 
 use std::path::PathBuf;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use purrdr_host_service::transcript::TranscriptEnvironment;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service_with_transcripts};
 use tempfile::TempDir;
 
@@ -397,4 +400,54 @@ async fn reinstalling_over_a_legacy_hook_config_completes_the_events() {
 
     assert_eq!(installed["hooks_active"], true, "{installed}");
     assert_eq!(installed["missing_events"], json!([]), "{installed}");
+}
+
+/// 舊版主機服務留下的狀態:`original` 是使用者最初的內容，設定檔是它加上三個事件的 Purrdr 項目，安裝紀錄的 digest 對得上。
+fn write_legacy_install(harness: &Harness, original: &str) {
+    harness.write(SETTINGS, original);
+    let mut settings: Value = serde_json::from_str(original).unwrap();
+    let legacy: Value = serde_json::from_str(&legacy_settings()).unwrap();
+    let hooks = settings.as_object_mut().unwrap().entry("hooks").or_insert_with(|| json!({}));
+    hooks.as_object_mut().unwrap().extend(legacy["hooks"].as_object().unwrap().clone());
+    let installed = serde_json::to_string_pretty(&settings).unwrap();
+    harness.write(SETTINGS, &installed);
+    let digest: String = Sha256::digest(installed.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
+    let journal =
+        json!({"version": 1, "entries": [{"path": SETTINGS, "installedDigest": digest, "original": STANDARD.encode(original)}], "createdDirectories": []});
+    harness.write(".purrdr/claude-hooks/journal.json", &journal.to_string());
+}
+
+#[tokio::test]
+async fn remove_after_reinstalling_over_a_legacy_install_restores_what_the_user_had_before_purrdr() {
+    let original = "{\n  \"model\": \"opus\"\n}\n";
+    let harness = Harness::start().await;
+    write_legacy_install(&harness, original);
+    assert_eq!(harness.status().await["missing_events"], json!(["PermissionRequest"]));
+
+    let installed = harness.install().await;
+    assert_eq!(installed["missing_events"], json!([]), "{installed}");
+    let removed = harness.remove().await;
+
+    assert_eq!(removed["hooks_active"], false, "{removed}");
+    assert_eq!(
+        harness.read(SETTINGS).as_deref(),
+        Some(original),
+        "還原成裝 Purrdr 之前的內容，不是舊版 Purrdr 的設定"
+    );
+    assert!(own_commands(&harness.settings()).is_empty());
+}
+
+#[tokio::test]
+async fn install_refuses_legacy_entries_without_a_journal_and_works_after_remove() {
+    let harness = Harness::start().await;
+    harness.write(SETTINGS, &legacy_settings());
+
+    let refused = harness.install().await;
+    assert_eq!(refused["type"], "error", "{refused}");
+    assert_eq!(refused["code"], "host_write_failed", "{refused}");
+    assert_eq!(harness.read(SETTINGS).as_deref(), Some(legacy_settings().as_str()), "沒有安裝紀錄時不動設定檔");
+
+    harness.remove().await;
+    let installed = harness.install().await;
+    assert_eq!(installed["hooks_active"], true, "{installed}");
 }
