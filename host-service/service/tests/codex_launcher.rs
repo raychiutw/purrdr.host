@@ -1268,6 +1268,33 @@ mod powershell_script {
     }
 
     #[tokio::test]
+    async fn while_codex_waits_on_a_startup_menu_the_title_is_still_the_shells_and_the_deadline_does_not_run() {
+        // 「Update available」、信任 hooks、sandbox 設定選單等著選的時候,Pane 標題仍是 shell 自己的(#261 實測)。
+        let scene = scene().await;
+        scene.harness.write(".codex/config.toml", TITLE_CONFIG);
+        let mut environment = IN_PANE.to_vec();
+        environment.extend([
+            NOT_ELEVATED,
+            ("PURRDR_CODEX_TITLE_WAIT", "2"),
+            ("FAKE_CODEX_SLEEP", "8"),
+            ("FAKE_TITLE", "purrdr-test-shell-title"),
+        ]);
+        for shell in SHELLS {
+            let _ = std::fs::remove_file(scene.harness.path(MARKER));
+            let Some(outcome) = scene.run_in(
+                shell,
+                true,
+                &environment,
+                "$Host.UI.RawUI.WindowTitle = 'purrdr-test-shell-title'; codex resume",
+            ) else {
+                continue;
+            };
+            assert_eq!(outcome.lines, ["resume"], "{shell}: {}", outcome.errors);
+            assert!(!scene.marker_exists(), "{shell}:標題還是 shell 的(Codex 停在選單),不能逾時");
+        }
+    }
+
+    #[tokio::test]
     async fn codex_failing_before_any_thread_id_title_marks_the_setting_as_not_working() {
         // 只有單一執行檔(沒有完整套件)時,不帶 --no-daemon 的 Codex 會立刻以 1 結束(#261 實測)。
         let scene = scene().await;

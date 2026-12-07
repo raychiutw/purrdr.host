@@ -96,16 +96,19 @@ if ($env:HERDR_ENV -eq '1') {
         if ($shareDaemon) {
             # Watch the pane title in the background for up to PURRDR_CODEX_TITLE_WAIT seconds (default 30); without a
             # thread ID, write the marker so the next launch goes back to --no-daemon. A launch file tells the watcher
-            # Codex is still running; Codex ending or the pane or herdr going missing leaves no conclusion.
+            # Codex is still running; Codex ending or the pane or herdr going missing leaves no conclusion. While the
+            # title is still the shell's (Codex waits on a startup menu such as "Update available"), the clock stops.
             $wait = 30
             if ($env:PURRDR_CODEX_TITLE_WAIT -cmatch '^\d+$') { $wait = [int]$env:PURRDR_CODEX_TITLE_WAIT }
             $herdr = if ($env:HERDR_BIN_PATH) { $env:HERDR_BIN_PATH } else { 'herdr' }
             $null = New-Item -ItemType Directory -Force -Path $stateDirectory
             $launch = Join-Path $stateDirectory ('launch-' + [guid]::NewGuid().ToString('N'))
             [System.IO.File]::WriteAllText($launch, '')
-            $null = Start-Job -ArgumentList $herdr, $env:HERDR_PANE_ID, $launch, $marker, $wait -ScriptBlock {
-                param($herdr, $pane, $launch, $marker, $wait)
-                for ($elapsed = 0; ; $elapsed++) {
+            $shellTitle = try { [string]$Host.UI.RawUI.WindowTitle } catch { '' }
+            $null = Start-Job -ArgumentList $herdr, $env:HERDR_PANE_ID, $launch, $marker, $wait, $shellTitle -ScriptBlock {
+                param($herdr, $pane, $launch, $marker, $wait, $shellTitle)
+                $elapsed = 0
+                while ($true) {
                     if (-not (Test-Path -LiteralPath $launch)) { return }
                     $global:LASTEXITCODE = 0
                     try { $output = & $herdr pane get $pane 2>$null } catch { return }
@@ -116,7 +119,10 @@ if ($env:HERDR_ENV -eq '1') {
                         [System.IO.File]::WriteAllText("$launch.seen", '')
                         return
                     }
-                    if ($elapsed -ge $wait) { break }
+                    if (-not $shellTitle -or $title -cne $shellTitle) {
+                        if ($elapsed -ge $wait) { break }
+                        $elapsed++
+                    }
                     Start-Sleep -Seconds 1
                 }
                 if (Test-Path -LiteralPath $launch) { [System.IO.File]::WriteAllText($marker, '') }
