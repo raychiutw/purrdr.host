@@ -737,3 +737,36 @@ async fn a_duplicate_frame_needs_no_queue_slot_so_a_full_queue_does_not_detach_t
     let text = all_files_text(env.directory.path());
     assert!(!text.contains("relay app detached"), "重複的框不該讓 app 被斷開:{text}");
 }
+
+/// 特性測試(描述實際行為,ADR-0029「名額」與「半開連線占名額」):名額在中繼服務的 `app up` 那一刻就檢查,
+/// 此時還不知道這條連線是不是接回;已有 3 個連線時,接回請求也一樣被拒絕(明文 `relay_device_limit`),
+/// 舊連線的 `down` 到了之後再試就接得回,等待中的 session 沒有被動到。
+#[tokio::test(start_paused = true)]
+async fn a_resume_is_refused_at_app_up_when_three_connections_are_already_counted_and_works_after_a_down() {
+    let env = setup(ReplaySettings::default()).await;
+    let connection = env.relay.wait_for_connection(1).await;
+    let (mut app, _) = open_app(&env, &connection, A, TOKEN, S1, 0).await;
+    push(&env, "m1").await;
+    assert_eq!(next_message(&connection, A, &mut app).await, (1, "m1".to_owned()));
+    // A 的連線還算在名額裡(中繼服務還沒送 down):再加上 B、C 就滿 3 個。
+    let _b = open_app(&env, &connection, B, TOKEN, S2, 0).await;
+    let _c = open_app(&env, &connection, C, TOKEN, S3, 0).await;
+
+    // A 的重連(新的連線 id D)想接回 S1:名額已滿,在握手之前就被拒絕。
+    connection.app_up(D).await;
+    connection.app_sends(D, b"anything").await;
+    let refused: Value = serde_json::from_slice(&from_host(&connection, D).await).unwrap();
+    assert_eq!(refused["error"]["code"], "relay_device_limit", "{refused}");
+
+    // 舊連線的 down 到了,再試就接得回(S1 一直都在)。
+    connection.app_down(A).await;
+    settle().await;
+    connection.app_down(D).await;
+    settle().await;
+    let (mut app, answer) = open_app(&env, &connection, D, TOKEN, S1, 1).await;
+    assert_eq!(answer, reply(true, 0));
+    push(&env, "m2").await;
+    assert_eq!(next_message(&connection, D, &mut app).await, (2, "m2".to_owned()));
+    assert_eq!(env.started.load(Ordering::SeqCst), 3, "S1、S2、S3 各一個 serve,接回沒有多開");
+    assert_eq!(env.ended.load(Ordering::SeqCst), 0);
+}
