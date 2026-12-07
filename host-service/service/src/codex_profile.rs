@@ -22,10 +22,13 @@ const PROFILE_FILE: &str = "Microsoft.PowerShell_profile.ps1";
 const PROFILE_DIRECTORIES: [&str; 2] = ["PowerShell", "WindowsPowerShell"];
 
 /// 標記區塊(純 ASCII,5.1 讀 profile 不會因編碼出錯)。只在 herdr Pane 裡才定義 `codex` 函式。
-/// 找真正的 codex 時排除函式本身,`.cmd` 優先換成同資料夾的 `.ps1`;其餘參數原樣傳下去;確保有且只有一個 `--no-daemon`(`--` 之後不動)。
+/// 找真正的 codex 時排除函式本身,`.cmd` 優先換成同資料夾的 `.ps1`;其餘參數原樣傳下去。
+/// 預設確保有且只有一個 `--no-daemon`(`--` 之後不動);非提升權限且 Codex 的標題設定含 `thread-id` 時改連共用 daemon,
+/// 並在背景確認標題真的帶 thread ID,沒有就寫標記,下次回到 `--no-daemon`(raychiutw/purrdr.host#261、ADR-0028)。
 const BLOCK: &str = r##"# >>> Purrdr Codex launcher >>>
 # Installed by Purrdr. Remove it with "Codex launcher" in the Purrdr app.
-# Inside a herdr pane, always run Codex with --no-daemon so herdr attributes its session to this pane.
+# Inside a herdr pane, run Codex with --no-daemon so herdr attributes its session to this pane, unless
+# Codex's title shows the thread ID (Purrdr maps panes by title) and the terminal is not elevated.
 if ($env:HERDR_ENV -eq '1') {
     function codex {
         $real = Get-Command codex -CommandType Application, ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -51,11 +54,85 @@ if ($env:HERDR_ENV -eq '1') {
             }
             $forwarded.Add($argument)
         }
-        if (-not $seenNoDaemon) { $forwarded.Insert(0, '--no-daemon') }
+        $stateDirectory = Join-Path $env:USERPROFILE '.purrdr\codex-launcher'
+        $marker = Join-Path $stateDirectory 'title-unverified'
+        $shareDaemon = $false
+        if (-not $seenNoDaemon) {
+            # An elevated terminal cannot start the Windows daemon (Codex refuses), so it keeps --no-daemon.
+            $elevated = if ($env:PURRDR_CODEX_ELEVATED) { $env:PURRDR_CODEX_ELEVATED -eq '1' } else {
+                ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            }
+            $codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
+            $config = Join-Path $codexHome 'config.toml'
+            if (-not $elevated -and (Test-Path -LiteralPath $config -PathType Leaf)) {
+                # [tui] terminal_title (or a root tui.terminal_title) is an array with a "thread-id" item.
+                $inTui = $false; $inTable = $false; $collecting = $false; $text = ''
+                foreach ($raw in [System.IO.File]::ReadAllLines($config)) {
+                    $line = $raw -creplace '\s*#.*$', ''
+                    if (-not $collecting -and $line -cmatch '^\s*\[') { $inTui = $line -cmatch '^\s*\[\s*tui\s*\]\s*$'; $inTable = $true; continue }
+                    if (-not $collecting -and (($inTui -and $line -cmatch '^\s*terminal_title\s*=') -or (-not $inTable -and $line -cmatch '^\s*tui\s*\.\s*terminal_title\s*='))) {
+                        if (($line -creplace '^[^=]*=\s*', '') -cmatch '^\[') { $collecting = $true; $text = '' }
+                    }
+                    if ($collecting) {
+                        $text += $line
+                        if ($line -cmatch '\]') {
+                            if (($text -creplace "'", '"') -cmatch '"thread-id"') { $shareDaemon = $true }
+                            $collecting = $false
+                        }
+                    }
+                }
+                # The title did not show a thread ID last time; try again only after the setting or Codex changed.
+                if ($shareDaemon -and (Test-Path -LiteralPath $marker)) {
+                    $markedAt = (Get-Item -LiteralPath $marker).LastWriteTimeUtc
+                    if ((Get-Item -LiteralPath $config).LastWriteTimeUtc -le $markedAt -and (Get-Item -LiteralPath $real.Source).LastWriteTimeUtc -le $markedAt) { $shareDaemon = $false }
+                }
+            }
+            if (-not $shareDaemon) { $forwarded.Insert(0, '--no-daemon') }
+        }
         if ($real.Extension -eq '.exe' -and -not (Get-Variable PSNativeCommandArgumentPassing -ErrorAction SilentlyContinue)) {
             $forwarded = @(foreach ($argument in $forwarded) { ([string]$argument) -replace '"', '\"' })
         }
-        & $real.Source @forwarded
+        $launch = $null
+        if ($shareDaemon) {
+            # Watch the pane title in the background for up to PURRDR_CODEX_TITLE_WAIT seconds (default 30); without a
+            # thread ID, write the marker so the next launch goes back to --no-daemon. A launch file tells the watcher
+            # Codex is still running; Codex ending or the pane or herdr going missing leaves no conclusion.
+            $wait = 30
+            if ($env:PURRDR_CODEX_TITLE_WAIT -cmatch '^\d+$') { $wait = [int]$env:PURRDR_CODEX_TITLE_WAIT }
+            $herdr = if ($env:HERDR_BIN_PATH) { $env:HERDR_BIN_PATH } else { 'herdr' }
+            $null = New-Item -ItemType Directory -Force -Path $stateDirectory
+            $launch = Join-Path $stateDirectory ('launch-' + [guid]::NewGuid().ToString('N'))
+            [System.IO.File]::WriteAllText($launch, '')
+            $null = Start-Job -ArgumentList $herdr, $env:HERDR_PANE_ID, $launch, $marker, $wait -ScriptBlock {
+                param($herdr, $pane, $launch, $marker, $wait)
+                for ($elapsed = 0; ; $elapsed++) {
+                    if (-not (Test-Path -LiteralPath $launch)) { return }
+                    $global:LASTEXITCODE = 0
+                    try { $output = & $herdr pane get $pane 2>$null } catch { return }
+                    if ($LASTEXITCODE -ne 0 -or -not $output) { return }
+                    try { $title = [string](($output | Out-String | ConvertFrom-Json).result.pane.terminal_title) } catch { return }
+                    if ($title -cmatch '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{5}') {
+                        Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+                        [System.IO.File]::WriteAllText("$launch.seen", '')
+                        return
+                    }
+                    if ($elapsed -ge $wait) { break }
+                    Start-Sleep -Seconds 1
+                }
+                if (Test-Path -LiteralPath $launch) { [System.IO.File]::WriteAllText($marker, '') }
+            }
+        }
+        $global:LASTEXITCODE = 0
+        try {
+            & $real.Source @forwarded
+        }
+        finally {
+            if ($launch) {
+                # Codex failing before any thread ID title (for example a Codex without the daemon package) also goes back to --no-daemon.
+                if ($LASTEXITCODE -ne 0 -and -not (Test-Path -LiteralPath "$launch.seen")) { [System.IO.File]::WriteAllText($marker, '') }
+                Remove-Item -LiteralPath $launch, "$launch.seen" -Force -ErrorAction SilentlyContinue
+            }
+        }
     }
 }
 # <<< Purrdr Codex launcher <<<
