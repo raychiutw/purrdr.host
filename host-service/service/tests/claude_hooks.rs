@@ -97,8 +97,19 @@ impl Harness {
     }
 }
 
+/// 目前版本 hook 接的全部事件(`missing_events` 在完全沒裝時就是這份)。
+const ALL_EVENTS: [&str; 4] = ["PreToolUse", "PostToolUse", "Stop", "PermissionRequest"];
+
+/// 全裝或全沒裝的狀態;`missing_events` 裝好是空陣列，完全沒裝是全部事件。
 fn state(kind: &str, request_id: &str, hooks_active: bool, claude_found: bool) -> Value {
-    json!({"type": kind, "request_id": request_id, "hooks_active": hooks_active, "claude_found": claude_found})
+    let missing: &[&str] = if hooks_active { &[] } else { &ALL_EVENTS };
+    json!({"type": kind, "request_id": request_id, "hooks_active": hooks_active, "claude_found": claude_found, "missing_events": missing})
+}
+
+/// 舊版主機服務裝的設定:只有 PreToolUse／PostToolUse／Stop(沒有 PermissionRequest)。
+fn legacy_settings() -> String {
+    let own = || json!({"hooks": [{"type": "command", "command": "[ -x ~/.purrdr/host-service/bin/purrdr-host-service ] && ~/.purrdr/host-service/bin/purrdr-host-service claude-hook; exit 0", "timeout": 10}]});
+    json!({"hooks": {"PreToolUse": [own()], "PostToolUse": [own()], "Stop": [own()]}}).to_string()
 }
 
 /// 使用者自己的 hook 群組。
@@ -348,4 +359,42 @@ async fn read_only_device_cannot_install_or_remove_but_can_read() {
     assert_eq!(remove["code"], "read_only_device", "{remove}");
     assert_eq!(status, state("claude_hooks.status.result", "s2", false, true));
     assert!(harness.read(SETTINGS).is_none());
+}
+
+#[tokio::test]
+async fn status_reports_permission_request_missing_for_a_legacy_hook_config() {
+    let harness = Harness::start().await;
+    harness.write(SETTINGS, &legacy_settings());
+
+    let status = harness.status().await;
+
+    assert_eq!(status["hooks_active"], false, "{status}");
+    assert_eq!(status["missing_events"], json!(["PermissionRequest"]), "{status}");
+}
+
+#[tokio::test]
+async fn status_reports_no_missing_events_when_the_hook_is_current() {
+    let harness = Harness::start().await;
+    harness.install().await;
+
+    let status = harness.status().await;
+
+    assert_eq!(status["hooks_active"], true, "{status}");
+    assert_eq!(status["missing_events"], json!([]), "{status}");
+}
+
+#[tokio::test]
+async fn reinstalling_over_a_legacy_hook_config_completes_the_events() {
+    let harness = Harness::start().await;
+    harness.install().await;
+    // 舊版主機服務裝的:有安裝紀錄、設定裡沒有 PermissionRequest。
+    let mut settings = harness.settings();
+    settings["hooks"].as_object_mut().unwrap().remove("PermissionRequest");
+    harness.write(SETTINGS, &settings.to_string());
+    assert_eq!(harness.status().await["missing_events"], json!(["PermissionRequest"]));
+
+    let installed = harness.install().await;
+
+    assert_eq!(installed["hooks_active"], true, "{installed}");
+    assert_eq!(installed["missing_events"], json!([]), "{installed}");
 }

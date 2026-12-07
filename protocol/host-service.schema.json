@@ -2696,7 +2696,8 @@
         "request_id": { "type": "string" },
         "hooks_active": { "type": "boolean", "description": "~/.claude/settings.json 裡有 Purrdr 的 hook 項目(主機服務執行檔的 claude-hook 子命令)。使用者自己刪掉項目後是 false。" },
         "claude_found": { "type": "boolean", "description": "Claude Code 的設定資料夾 ~/.claude 存在。" },
-        "locked_reason": { "type": "string", "description": "設定被鎖、不能安裝時的說明(英文，給人看)：組織管理設定的 allowManagedHooksOnly 或 disableAllHooks、使用者設定的 disableAllHooks、settings.json 唯讀。沒被鎖時沒有這欄。" }
+        "locked_reason": { "type": "string", "description": "設定被鎖、不能安裝時的說明(英文，給人看)：組織管理設定的 allowManagedHooksOnly 或 disableAllHooks、使用者設定的 disableAllHooks、settings.json 唯讀。沒被鎖時沒有這欄。" },
+        "missing_events": { "type": "array", "items": { "type": "string" }, "description": "目前版本的 Purrdr hook 要接、但設定檔裡還沒有 Purrdr 項目的事件名稱(PreToolUse、PostToolUse、Stop、PermissionRequest)。空陣列表示已是最新;舊版主機服務裝的 hook 缺 PermissionRequest，會列出它，app 據此提示「需要更新」(重新 claude_hooks.install 補齊)。沒有這欄(舊版主機服務)視為未知，不要當成最新。" }
       },
       "required": ["type", "request_id", "hooks_active", "claude_found"]
     },
@@ -2718,7 +2719,8 @@
         "request_id": { "type": "string" },
         "hooks_active": { "type": "boolean", "description": "~/.claude/settings.json 裡有 Purrdr 的 hook 項目(主機服務執行檔的 claude-hook 子命令)。使用者自己刪掉項目後是 false。" },
         "claude_found": { "type": "boolean", "description": "Claude Code 的設定資料夾 ~/.claude 存在。" },
-        "locked_reason": { "type": "string", "description": "設定被鎖、不能安裝時的說明(英文，給人看)：組織管理設定的 allowManagedHooksOnly 或 disableAllHooks、使用者設定的 disableAllHooks、settings.json 唯讀。沒被鎖時沒有這欄。" }
+        "locked_reason": { "type": "string", "description": "設定被鎖、不能安裝時的說明(英文，給人看)：組織管理設定的 allowManagedHooksOnly 或 disableAllHooks、使用者設定的 disableAllHooks、settings.json 唯讀。沒被鎖時沒有這欄。" },
+        "missing_events": { "type": "array", "items": { "type": "string" }, "description": "目前版本的 Purrdr hook 要接、但設定檔裡還沒有 Purrdr 項目的事件名稱(PreToolUse、PostToolUse、Stop、PermissionRequest)。空陣列表示已是最新;舊版主機服務裝的 hook 缺 PermissionRequest，會列出它，app 據此提示「需要更新」(重新 claude_hooks.install 補齊)。沒有這欄(舊版主機服務)視為未知，不要當成最新。" }
       },
       "required": ["type", "request_id", "hooks_active", "claude_found"]
     },
@@ -2740,7 +2742,8 @@
         "request_id": { "type": "string" },
         "hooks_active": { "type": "boolean", "description": "~/.claude/settings.json 裡有 Purrdr 的 hook 項目(主機服務執行檔的 claude-hook 子命令)。使用者自己刪掉項目後是 false。" },
         "claude_found": { "type": "boolean", "description": "Claude Code 的設定資料夾 ~/.claude 存在。" },
-        "locked_reason": { "type": "string", "description": "設定被鎖、不能安裝時的說明(英文，給人看)：組織管理設定的 allowManagedHooksOnly 或 disableAllHooks、使用者設定的 disableAllHooks、settings.json 唯讀。沒被鎖時沒有這欄。" }
+        "locked_reason": { "type": "string", "description": "設定被鎖、不能安裝時的說明(英文，給人看)：組織管理設定的 allowManagedHooksOnly 或 disableAllHooks、使用者設定的 disableAllHooks、settings.json 唯讀。沒被鎖時沒有這欄。" },
+        "missing_events": { "type": "array", "items": { "type": "string" }, "description": "目前版本的 Purrdr hook 要接、但設定檔裡還沒有 Purrdr 項目的事件名稱(PreToolUse、PostToolUse、Stop、PermissionRequest)。空陣列表示已是最新;舊版主機服務裝的 hook 缺 PermissionRequest，會列出它，app 據此提示「需要更新」(重新 claude_hooks.install 補齊)。沒有這欄(舊版主機服務)視為未知，不要當成最新。" }
       },
       "required": ["type", "request_id", "hooks_active", "claude_found"]
     },

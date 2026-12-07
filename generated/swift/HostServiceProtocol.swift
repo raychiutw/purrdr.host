@@ -6330,12 +6330,15 @@ extension HostServiceProtocol {
         public var claudeFound: Bool
         /// 設定被鎖、不能安裝時的說明(英文，給人看)：組織管理設定的 allowManagedHooksOnly 或 disableAllHooks、使用者設定的 disableAllHooks、settings.json 唯讀。沒被鎖時沒有這欄。
         public var lockedReason: String?
+        /// 目前版本的 Purrdr hook 要接、但設定檔裡還沒有 Purrdr 項目的事件名稱(PreToolUse、PostToolUse、Stop、PermissionRequest)。空陣列表示已是最新;舊版主機服務裝的 hook 缺 PermissionRequest，會列出它，app 據此提示「需要更新」(重新 claude_hooks.install 補齊)。沒有這欄(舊版主機服務)視為未知，不要當成最新。
+        public var missingEvents: [String]?
 
-        public init(requestId: String, hooksActive: Bool, claudeFound: Bool, lockedReason: String? = nil) {
+        public init(requestId: String, hooksActive: Bool, claudeFound: Bool, lockedReason: String? = nil, missingEvents: [String]? = nil) {
             self.requestId = requestId
             self.hooksActive = hooksActive
             self.claudeFound = claudeFound
             self.lockedReason = lockedReason
+            self.missingEvents = missingEvents
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -6343,6 +6346,7 @@ extension HostServiceProtocol {
             case hooksActive = "hooks_active"
             case claudeFound = "claude_found"
             case lockedReason = "locked_reason"
+            case missingEvents = "missing_events"
         }
     }
 }
@@ -6372,12 +6376,15 @@ extension HostServiceProtocol {
         public var claudeFound: Bool
         /// 設定被鎖、不能安裝時的說明(英文，給人看)：組織管理設定的 allowManagedHooksOnly 或 disableAllHooks、使用者設定的 disableAllHooks、settings.json 唯讀。沒被鎖時沒有這欄。
         public var lockedReason: String?
+        /// 目前版本的 Purrdr hook 要接、但設定檔裡還沒有 Purrdr 項目的事件名稱(PreToolUse、PostToolUse、Stop、PermissionRequest)。空陣列表示已是最新;舊版主機服務裝的 hook 缺 PermissionRequest，會列出它，app 據此提示「需要更新」(重新 claude_hooks.install 補齊)。沒有這欄(舊版主機服務)視為未知，不要當成最新。
+        public var missingEvents: [String]?
 
-        public init(requestId: String, hooksActive: Bool, claudeFound: Bool, lockedReason: String? = nil) {
+        public init(requestId: String, hooksActive: Bool, claudeFound: Bool, lockedReason: String? = nil, missingEvents: [String]? = nil) {
             self.requestId = requestId
             self.hooksActive = hooksActive
             self.claudeFound = claudeFound
             self.lockedReason = lockedReason
+            self.missingEvents = missingEvents
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -6385,6 +6392,7 @@ extension HostServiceProtocol {
             case hooksActive = "hooks_active"
             case claudeFound = "claude_found"
             case lockedReason = "locked_reason"
+            case missingEvents = "missing_events"
         }
     }
 }
@@ -6414,12 +6422,15 @@ extension HostServiceProtocol {
         public var claudeFound: Bool
         /// 設定被鎖、不能安裝時的說明(英文，給人看)：組織管理設定的 allowManagedHooksOnly 或 disableAllHooks、使用者設定的 disableAllHooks、settings.json 唯讀。沒被鎖時沒有這欄。
         public var lockedReason: String?
+        /// 目前版本的 Purrdr hook 要接、但設定檔裡還沒有 Purrdr 項目的事件名稱(PreToolUse、PostToolUse、Stop、PermissionRequest)。空陣列表示已是最新;舊版主機服務裝的 hook 缺 PermissionRequest，會列出它，app 據此提示「需要更新」(重新 claude_hooks.install 補齊)。沒有這欄(舊版主機服務)視為未知，不要當成最新。
+        public var missingEvents: [String]?
 
-        public init(requestId: String, hooksActive: Bool, claudeFound: Bool, lockedReason: String? = nil) {
+        public init(requestId: String, hooksActive: Bool, claudeFound: Bool, lockedReason: String? = nil, missingEvents: [String]? = nil) {
             self.requestId = requestId
             self.hooksActive = hooksActive
             self.claudeFound = claudeFound
             self.lockedReason = lockedReason
+            self.missingEvents = missingEvents
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -6427,6 +6438,7 @@ extension HostServiceProtocol {
             case hooksActive = "hooks_active"
             case claudeFound = "claude_found"
             case lockedReason = "locked_reason"
+            case missingEvents = "missing_events"
         }
     }
 }
