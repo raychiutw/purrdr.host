@@ -652,6 +652,16 @@ async fn an_oversized_pairing_request_is_answered_with_invalid_message_not_a_sil
         (failed["status"].clone(), failed["reason"].clone()),
         (json!("failed"), json!("invalid_message"))
     );
+    // 壞格式的配對請求也是配對動作失敗(#257、#284):稽核記 pairing_failed,reason 是固定字串,不含請求內容。
+    let log = env.service.audit_log();
+    let reasons: Vec<Value> = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|event| event["event"] == "pairing_failed")
+        .map(|event| event["reason"].clone())
+        .collect();
+    assert_eq!(reasons, [json!("pairing_request_invalid_message")], "{log}");
+    assert!(!log.contains("xxxxxxxx"), "稽核不得含請求內容");
 }
 
 #[tokio::test]

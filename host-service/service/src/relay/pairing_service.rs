@@ -89,7 +89,21 @@ fn audit_failure(context: &ServiceContext, reason: &'static str) {
     context.audit.record(AuditEvent::PairingFailed { reason }, SystemTime::now());
 }
 
-pub(crate) async fn serve(context: ServiceContext, request: PairingRequest, mut link: FrameLink) {
+pub(crate) async fn serve(context: ServiceContext, request: Result<PairingRequest, FailureReason>, mut link: FrameLink) {
+    // 格式壞掉的請求:不碰限流與兌換(沒有碼可猜),但仍是配對動作失敗,寫稽核(reason 固定字串,不含請求內容)後回 failed。
+    let request = match request {
+        Ok(request) => request,
+        Err(reason) => {
+            audit_failure(
+                &context,
+                match reason {
+                    FailureReason::UnsupportedVersion => "pairing_request_unsupported_version",
+                    _ => "pairing_request_invalid_message",
+                },
+            );
+            return finish_pairing(link, failed(reason)).await;
+        }
+    };
     let enabled = context.relay.enabled();
     // 不啟用就不碰限流狀態;啟用時檢查與保留名額是同一個動作(並行連線不能各拿一次免費猜碼)。
     let (attempt, wait_ms) = if enabled {
