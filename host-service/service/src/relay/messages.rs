@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use super::pairing::Pairing;
+use super::pairing::{Pairing, RelayKey};
 use super::supervisor::RelayControl;
 use crate::audit_log::{AuditEvent, AuditLog};
 use crate::connection::error;
@@ -39,8 +39,12 @@ pub(crate) async fn handle(control: &RelayControl, audit: &AuditLog, log: &Servi
             })
         }
         ClientMessage::RelayInstall(request) => {
+            let key = match RelayKey::parse(&request.pairing.key) {
+                Ok(key) => key,
+                Err(reason) => return error(Some(request.request_id), ErrorCode::InvalidMessage, reason),
+            };
             let pairing = Pairing {
-                key: request.pairing.key,
+                key,
                 ticket_endpoint: request.pairing.ticket_endpoint,
                 relay_endpoint: request.pairing.relay_endpoint,
             };

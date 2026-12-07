@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use purrdr_host_service::relay::handshake::{Frame, FrameDecoder, encode};
+use purrdr_host_service::relay::frame::{Frame, FrameDecoder, encode};
 use purrdr_host_service::relay::resume::{Arrival, ReceiveState, ReplaySettings, ResumeRequest, SendBuffer, SessionId};
 use serde_json::{Value, json};
 use tokio::time::Instant;

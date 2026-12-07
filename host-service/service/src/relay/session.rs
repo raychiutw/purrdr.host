@@ -18,7 +18,8 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, MissedTickBehavior};
 
-use super::handshake::{ERROR_DEVICE_LIMIT, ERROR_OVERLOADED, Frame, error_reply};
+use super::frame::Frame;
+use super::handshake::{ERROR_DEVICE_LIMIT, ERROR_OVERLOADED, error_reply};
 use super::link::{BoxFuture, RelayLink, WireIn, WireOut};
 use super::pairing_wire::{FailureReason, PairingRequest, PairingStatus};
 use super::resume::ResumeRequest;

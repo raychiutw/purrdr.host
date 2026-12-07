@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::handshake::{KIND_PAIRING_REQUEST, KIND_PAIRING_STATUS};
+use super::frame::{KIND_PAIRING_REQUEST, KIND_PAIRING_STATUS};
 use crate::text_format::hex;
 
 pub const RELAY_KEY_HASH_PARAMETER: &str = "relay_key_hash";

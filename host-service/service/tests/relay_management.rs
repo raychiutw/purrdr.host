@@ -35,7 +35,7 @@ fn relay_set_status_and_remove() {
     let set = run_with_stdin(&format!("relay set --key-stdin {ENDPOINTS}"), directory.path(), &format!("{KEY}\n")).unwrap();
     assert!(!set.contains(KEY));
     let stored = PairingStore::new(directory.path()).load().unwrap().expect("存下配對");
-    assert_eq!(stored.key, KEY);
+    assert_eq!(stored.key.as_str(), KEY);
 
     let status = run("relay status", directory.path()).unwrap();
     assert!(status.contains("key hash") && status.contains("wss://relay.example"));
@@ -95,7 +95,7 @@ fn the_key_is_read_from_stdin_and_surrounding_whitespace_is_ignored() {
         format!("{KEY}\nignored second line\n"),
     ] {
         run_with_stdin(&format!("relay set --key-stdin {ENDPOINTS}"), directory.path(), &stdin).unwrap();
-        assert_eq!(PairingStore::new(directory.path()).load().unwrap().unwrap().key, KEY, "{stdin:?}");
+        assert_eq!(PairingStore::new(directory.path()).load().unwrap().unwrap().key.as_str(), KEY, "{stdin:?}");
         PairingStore::new(directory.path()).remove().unwrap();
     }
 }
@@ -143,7 +143,7 @@ fn a_byte_order_mark_in_front_of_the_key_is_ignored() {
     // Windows 的記事本或 Get-Content 存出來的檔案開頭可能有 BOM:不能讓人看到「不是 64 個 hex」卻看不出原因。
     let directory = tempfile::tempdir().unwrap();
     run_with_stdin(&format!("relay set --key-stdin {ENDPOINTS}"), directory.path(), &format!("\u{feff}{KEY}\r\n")).unwrap();
-    assert_eq!(PairingStore::new(directory.path()).load().unwrap().unwrap().key, KEY);
+    assert_eq!(PairingStore::new(directory.path()).load().unwrap().unwrap().key.as_str(), KEY);
 }
 
 #[test]

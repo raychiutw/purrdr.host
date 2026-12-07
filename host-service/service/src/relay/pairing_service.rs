@@ -11,7 +11,7 @@ use std::time::{Instant, SystemTime};
 use tokio::sync::broadcast::error::RecvError;
 
 use super::PairingClock;
-use super::handshake::Frame;
+use super::frame::Frame;
 use super::pairing_wire::{FailureReason, PairingRequest, PairingStatus, PairingThrottle};
 use super::session::{FrameLink, finish_pairing};
 use crate::audit_log::AuditEvent;
