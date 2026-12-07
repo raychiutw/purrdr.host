@@ -230,6 +230,9 @@ foreach ($directory in Get-ChildItem -LiteralPath $root -Directory -Filter 'push
     if (-not $asked) {
         $asked = $true
         $tabId = ''
+        # herdr 輸出 UTF-8;PowerShell 以主控台輸出編碼解碼外部程式的輸出(zh-TW 預設 CP950),先改成 UTF-8,查完還原(#267)。
+        $consoleEncoding = $null
+        try { $consoleEncoding = [Console]::OutputEncoding; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
         if ($pane) {
             try {
                 $info = & $herdr pane get $pane 2>$null | ConvertFrom-Json
@@ -243,6 +246,7 @@ foreach ($directory in Get-ChildItem -LiteralPath $root -Directory -Filter 'push
                 $tab = [string]((& $herdr tab get $tabId 2>$null | ConvertFrom-Json).result.tab.label)
             } catch {}
         }
+        if ($consoleEncoding) { try { [Console]::OutputEncoding = $consoleEncoding } catch {} }
         $tab = ([string]$tab).Trim()
         $agent = ([string]$agent).Trim()
         # 順序號(herdr 預設的 Tab 名稱)或空字串(含全空白)不是 Tab label。
