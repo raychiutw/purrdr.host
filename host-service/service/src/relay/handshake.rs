@@ -2,7 +2,9 @@
 //!
 //! 一條 app 連線的流程(全部經中繼服務轉送;中繼服務看得到的只有第 1、2 步的明文協商與之後的密文):
 //! 1. app → 主機(明文):`{"v":1,"suites":[…],"kem_public_key":"<base64>"}`(每次握手 app 產生臨時 ML-KEM-768 金鑰)。
-//! 2. 主機 → app(明文):`{"v":1,"suite":"…","kem_ciphertext":"<base64>"}`;不認得的版本、沒有共同的 suite 回帶錯誤碼的 JSON，不退回。
+//! 2. 主機 → app(明文):`{"v":1,"suite":"…","kem_ciphertext":"<base64>","host_public_key":"<64 位小寫 hex>"}`;
+//!    `host_public_key` 是主機 Noise 靜態公鑰(32 bytes):app 配對時只有 QR 的 SHA-256 指紋、沒有公鑰，Noise 第一則(`-> psk, e, es`)卻需要它;
+//!    app 要先驗 SHA-256(公鑰) 等於 QR 的 `host_fingerprint`，不符就在送出 Noise 第一則前中止(ADR-0030)。不認得的版本、沒有共同的 suite 回帶錯誤碼的 JSON，不退回。
 //! 3. 雙方以 ML-KEM 的 shared secret(32 bytes)當 `Noise_NKpsk0_25519_ChaChaPoly_SHA256` 的 PSK，靜態金鑰是主機身分金鑰;
 //!    prologue 綁定版本、整份 suites、選定的 suite、kem 公鑰與密文:中繼服務改動任何一項，Noise 握手必然失敗。
 //! 4. app → 主機 Noise 第一則(`-> psk, e, es`)、主機 → app 第二則(`<- e, ee`)後進入傳輸模式(+1 個 RTT)。
@@ -25,6 +27,7 @@ use snow::params::NoiseParams;
 use snow::{Builder, TransportState};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
+use x25519_dalek::{PublicKey, StaticSecret};
 
 use super::pairing_wire::{self, DecodeError, FailureReason, PairingRequest, PairingStatus};
 use super::resume::{self, RequestError, ResumeRequest};
@@ -155,8 +158,8 @@ pub struct Pending {
     ephemeral: Option<[u8; 32]>,
 }
 
-/// 處理 app 的第一則明文:成功回等待 Noise 的狀態與要回的明文。
-pub fn accept_hello(first_message: &[u8], randomness: &Randomness) -> Result<(Pending, Vec<u8>), Rejection> {
+/// 處理 app 的第一則明文(`host_public_key` 是主機 Noise 靜態公鑰，隨回覆交給 app 驗指紋;prologue 不含它):成功回等待 Noise 的狀態與要回的明文。
+pub fn accept_hello(first_message: &[u8], host_public_key: &[u8; 32], randomness: &Randomness) -> Result<(Pending, Vec<u8>), Rejection> {
     if first_message.len() > MAXIMUM_HELLO_BYTES {
         return Err(reject(ERROR_INVALID_HELLO, "hello is too large"));
     }
@@ -181,10 +184,11 @@ pub fn accept_hello(first_message: &[u8], randomness: &Randomness) -> Result<(Pe
     let (ciphertext, shared) = encapsulation_key.encapsulate_deterministic(&message);
     let mut psk = [0u8; 32];
     psk.copy_from_slice(shared.as_ref());
-    // 欄位順序固定(v、suite、kem_ciphertext):不靠 serde_json 的 map 排序，測試向量的明文不隨 feature 統一而變。
+    // 欄位順序固定(v、suite、kem_ciphertext、host_public_key):不靠 serde_json 的 map 排序，測試向量的明文不隨 feature 統一而變。
     let reply = format!(
-        r#"{{"v":{VERSION},"suite":"{suite}","kem_ciphertext":"{}"}}"#,
-        BASE64.encode(ciphertext.as_slice())
+        r#"{{"v":{VERSION},"suite":"{suite}","kem_ciphertext":"{}","host_public_key":"{}"}}"#,
+        BASE64.encode(ciphertext.as_slice()),
+        host_public_key.iter().map(|byte| format!("{byte:02x}")).collect::<String>()
     )
     .into_bytes();
     Ok((
@@ -499,7 +503,8 @@ enum First {
 async fn run(mut bytes: ByteChannel, static_secret: [u8; 32]) -> Option<Established> {
     let first = bytes.incoming.recv().await?;
     let randomness = Randomness::fresh().ok()?;
-    let (pending, reply) = match accept_hello(&first, &randomness) {
+    let host_public_key = PublicKey::from(&StaticSecret::from(static_secret)).to_bytes();
+    let (pending, reply) = match accept_hello(&first, &host_public_key, &randomness) {
         Ok(accepted) => accepted,
         Err(rejection) => {
             let _ = bytes.outgoing.send(rejection.reply).await;

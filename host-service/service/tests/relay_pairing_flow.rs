@@ -15,7 +15,7 @@ use purrdr_host_service::relay::{Pairing, PairingStore, RelayRuntime};
 use purrdr_host_service::transport::{MemoryPeer, OutboundFrame};
 use serde_json::{Value, json};
 use support::fake_relay::{FakeConnection, FakeRelay};
-use support::relay_app::{App, AppChannel};
+use support::relay_app::{App, AppChannel, fingerprint};
 use support::{FakeHerdr, TestHostService, recorded, start_service_with_relay};
 use tempfile::TempDir;
 use x25519_dalek::{PublicKey, StaticSecret};
@@ -84,7 +84,7 @@ async fn open_channel(env: &Env, id: [u8; 16], seed: u8) -> AppChannel {
     env.connection.app_up(id).await;
     env.connection.app_sends(id, app.hello(1, &[support::relay_app::SUITE]).as_bytes()).await;
     let reply = String::from_utf8(from_host(&env.connection, id).await).unwrap();
-    let handshake = app.answer(&[support::relay_app::SUITE], &reply, &host_public, None).unwrap();
+    let handshake = app.answer(&[support::relay_app::SUITE], &reply, &fingerprint(&host_public), None).unwrap();
     env.connection.app_sends(id, &handshake.noise_message_1).await;
     let message_2 = from_host(&env.connection, id).await;
     handshake.finish(&message_2).unwrap().0
