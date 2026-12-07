@@ -10,7 +10,8 @@
 - 經中繼配對的防護(raychiutw/purrdr.host#257、ADR-0030):主機上沒有已核准且未撤銷的裝置時,中繼配對一律回 `no_approved_device`(在兌換之前拒絕,不消耗配對碼,中繼路徑永遠不自動核准);主機沒啟用中繼時回 `pairing_unavailable`;加上中繼專屬的全域猜碼限流(前 3 次失敗免費,之後延遲 500 ms 倍增到上限 5 秒,60 秒沒有失敗歸零,不永久鎖定,回 `rate_limited` 並帶 `retry_after_ms`),並與 HTTP 配對共用「全域失敗 5 次清除待用配對碼」。每個結果都寫稽核(失敗、待核准、核准、拒絕、過期),不含配對碼、驗證碼或權杖。舊 app(種類 5 開頭)不受影響。
 - 中繼模式:領憑證時若後台回應帶有選用的 `relayUrl`(`wss://<網域>`),主機直接連該網址(不拼路徑);沒有這個欄位就照舊用 `relay-pairing.json` 的 `relay_endpoint`。`relayUrl` 格式不合時忽略並退回設定檔的網址,log 只記「已忽略」,不含憑證。設定檔格式不變(raychiutw/purrdr.host#258)。
 - 修正 Windows 上由主機服務發起的更新(自動更新或在 app 按「立即更新」)會讓主機停擺：更新程序在停掉舊服務時被一起結束，新版沒有啟動，手機連不到主機，要重開機或手動啟動才恢復。現在更新程序不再跟著舊服務結束。注意：從 0.18.0–0.23.0 **由主機服務自己**更新到這個版本時，舊版仍可能停在半途;建議在主機上執行 `purrdr update` 更新，若已經連不到，重開機或執行 `purrdr-host-service-background.exe --port 47820`(在 `~/.purrdr/host-service/bin/`)即可恢復。
-- Windows:主機服務現在也能連 Codex 共用 daemon,Codex 即時回覆、手機核准與提問，以及 Pane 對應到正確的 Codex 對話，在 Windows 上也能用。Codex daemon 要從非系統管理員的終端機啟動(Codex 的限制)。Purrdr 在 herdr Pane 裡開的 Codex 目前仍以 `--no-daemon` 啟動，所以只有自己用共用 daemon 開的 Codex 才有這些功能。
+- Windows:主機服務現在也能連 Codex 共用 daemon,Codex 即時回覆、手機核准與提問，以及 Pane 對應到正確的 Codex 對話，在 Windows 上也能用。Codex daemon 要從非系統管理員的終端機啟動(Codex 的限制)。
+- Windows:裝了 Purrdr 的 Codex 啟動器，而且 Codex 的標題設定含 thread ID 時，在 herdr Pane 裡開的 Codex 會改連共用 daemon,和 macOS 一樣拿到即時回覆與手機核准。系統管理員權限的終端機仍以 `--no-daemon` 啟動。標題沒有出現 thread ID,或 Codex 起不了 daemon 時，下次啟動會自動退回 `--no-daemon`;Codex 停在「Update available」等啟動選單時不會被誤判。
 
 ## 0.23.0
 

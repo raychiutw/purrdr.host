@@ -62,4 +62,11 @@ Codex 忙碌時標題是否被改寫、`terminal_title` 放多個項目時 29 �
 - 仍未驗證:herdr `agent_session` 在共用 daemon 下的錯認(Codex 的 SessionStart hook 要送出第一個 prompt 才觸發,測試未送 prompt)。
 - 主機服務在 Windows 連 daemon(2026-12-07,#242):以 WinSock 原生 AF_UNIX 連 control socket(包成 tokio 的 `TcpStream`),即時層、核准與 `thread/loaded/list` 共用。先前 Node 的 `net.connect` 回 EACCES,是因為 Node 在 Windows 把路徑當成 named pipe。
 - 觀察:Codex 啟動時的「Update available」選單與 Windows sandbox 設定選單會讓標題暫時為空,#230 的 30 秒標題檢查可能誤判成沒生效(結果只是退回 `--no-daemon`)。
-- 結論:Windows 啟動器仍維持一律帶 `--no-daemon`。主機服務已能查詢 daemon(#242),解除前還要先驗證 herdr `agent_session` 在共用 daemon 下的錯認(另票)。
+- 結論(更新於 2026-12-07,#261):Windows 的 PowerShell 啟動器在非提升權限、設定含 `thread-id` 時改連共用 daemon,退路與 macOS 相同，詳見 AGENTS.md「Codex 啟動器與共用 daemon」。
+
+**Windows 送出 prompt 後的錯認(2026-12-07 實測，非提升權限、隔離環境、herdr 的 Codex 整合 v10,#261):**
+
+- daemon 在 herdr 外啟動時，SessionStart hook 由 daemon 執行，讀不到 `HERDR_ENV`／`HERDR_PANE_ID`,所以**所有 Pane 都沒有 `agent_session`**。
+- daemon 由 Pane 1 的 TUI 自動啟動時(繼承 Pane 1 的環境),Pane 2 送出 prompt 後，Pane 2 的 thread 被報到 **Pane 1**;Pane 1 再送出 prompt,就被蓋回自己的 thread。**Pane 2 一直沒有 session**。
+- 兩種情況下，標題都一直帶著各自正確的 thread ID 前綴，主機服務的標題對應會更正錯的值，也會補上缺的值。
+- 啟動時的「信任 hooks」「Windows sandbox 設定」「Update available」選單等著選的時候，標題是 shell 自己的(`powershell.exe` 的路徑)。其中「Update available」每次啟動都會出現。PowerShell 啟動器在這段期間不計時，以免誤判。

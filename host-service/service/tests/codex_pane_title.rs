@@ -131,6 +131,19 @@ async fn the_app_sees_each_codex_pane_bound_to_its_own_thread_even_when_herdr_re
 }
 
 #[tokio::test]
+async fn a_codex_pane_herdr_reports_no_session_for_is_bound_from_its_title() {
+    // Windows 實測(#261):daemon 繼承 p1 的環境,所有 SessionStart hook 都以 p1 回報;p2 一直沒有 session。
+    let mut without_session = codex("w1:p2", SECOND_TITLE, FIRST);
+    without_session.as_object_mut().unwrap().remove("agent_session");
+    let setup = start(vec![codex("w1:p1", FIRST_TITLE, FIRST), without_session], Some(vec![FIRST, SECOND])).await;
+    let reply = agents_list(&setup).await;
+    for key in ["agents", "panes"] {
+        assert_eq!(session_of(&reply, key, "w1:p1").as_deref(), Some(FIRST), "{key}: {reply}");
+        assert_eq!(session_of(&reply, key, "w1:p2").as_deref(), Some(SECOND), "{key}: {reply}");
+    }
+}
+
+#[tokio::test]
 async fn panes_without_evidence_keep_herdrs_session_and_never_wake_the_daemon() {
     // 以 `--no-daemon` 跑的 Pane:標題沒有 thread ID,herdr 的值是對的;也不必去問 daemon。
     let setup = start(vec![codex("w1:p1", "codex", FIRST)], Some(vec![SECOND])).await;
