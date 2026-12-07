@@ -20,8 +20,7 @@ jobs:
   host-service:
     name: 主機服務測試(cargo test,${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # Windows 平常就要 22～29 分鐘,30 分鐘上限會在測試都通過時被取消(#265)。
-    timeout-minutes: 45
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -77,7 +76,9 @@ jobs:
         run: cargo test --workspace --locked
 
       # 主機橋接(raychiutw/purrdr.host#119):同一份協定測試改經 `purrdr-host-service bridge` 的 stdio 再跑一次。
+      # 用 --workspace 與上一步同樣的 feature 組合;只選 -p 時 serde_json 少了 codegen 開的 preserve_order,
+      # 主機服務整個重編，Windows／macOS 多 7～8 分鐘(#269)。
       - name: 協定測試走主機橋接
         env:
           PURRDR_TEST_TRANSPORT: bridge
-        run: cargo test --locked -p purrdr-host-service --tests
+        run: cargo test --workspace --locked --tests
