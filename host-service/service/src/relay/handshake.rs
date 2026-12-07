@@ -30,7 +30,7 @@ use tokio::task::JoinSet;
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use super::frame::{Frame, FrameDecoder, encode};
-use super::pairing_wire::{FailureReason, PairingRequest, PairingStatus};
+use super::pairing_wire::{FailureReason, PairingRequest};
 use super::session::{ByteChannel, Established, FRAME_QUEUE, FrameLink, Handshake};
 use crate::transport::{Channel, ChannelClosed, InboundFrame, OutboundFrame};
 
@@ -330,21 +330,8 @@ async fn run(mut bytes: ByteChannel, static_secret: [u8; 32]) -> Option<Establis
 
     let token = match first {
         First::Token(token) => token,
-        // 配對請求:壞的請求直接回 failed 後結束;好的交給配對處理端,這條連線只送種類 12。
-        First::Pairing(Err(reason)) => {
-            let _ = frames_out
-                .send(Frame::PairingStatus(PairingStatus::Failed { reason, retry_after_ms: None }))
-                .await;
-            let _ = frames_out
-                .send(Frame::Close {
-                    code: 1000,
-                    reason: String::new(),
-                })
-                .await;
-            let _ = pumps.join_next().await;
-            return None;
-        }
-        First::Pairing(Ok(request)) => {
+        // 配對請求:好壞都交給配對處理端(壞的由它寫稽核並回 failed);這條連線只送種類 12。
+        First::Pairing(request) => {
             let (frames_in, frame_queue) = mpsc::channel::<Frame>(FRAME_QUEUE);
             pumps.spawn(read_frames_pump(incoming, secure, frames_in, frames_out.clone()));
             return Some(Established::Pairing {
