@@ -564,3 +564,108 @@ fn backend_replies_map_to_the_documented_ticket_errors() {
     let skewed = parse_reply(200, &format!(r#"{{"ticket":"T","expiresAt":"{past}"}}"#), now).unwrap();
     assert!(skewed.lifetime() >= MINIMUM_TICKET_LIFETIME, "{:?}", skewed.lifetime());
 }
+
+fn ticket_reply(extra: &str) -> String {
+    format!(r#"{{"ticket":"TICKET-SECRET-u","expiresAt":"2099-01-01T00:00:00Z"{extra}}}"#)
+}
+
+fn configured_pairing() -> Pairing {
+    Pairing {
+        key: "0".repeat(64),
+        ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
+        relay_endpoint: "wss://configured.example".to_owned(),
+    }
+}
+
+#[test]
+fn backend_relay_url_overrides_the_configured_endpoint() {
+    use purrdr_host_service::relay::real::{parse_reply, relay_endpoint};
+    use std::time::SystemTime;
+    let now = SystemTime::now();
+    let ticket = parse_reply(200, &ticket_reply(r#","relayUrl":"wss://relay.example""#), now).unwrap();
+    assert_eq!(ticket.token(), "TICKET-SECRET-u", "ticket 照舊");
+    assert_eq!(ticket.relay_url(), Some("wss://relay.example"));
+    assert!(!ticket.relay_url_ignored());
+    assert_eq!(relay_endpoint(&configured_pairing(), &ticket), "wss://relay.example", "直接連,不拼路徑");
+}
+
+#[test]
+fn missing_relay_url_keeps_the_configured_endpoint() {
+    use purrdr_host_service::relay::real::{parse_reply, relay_endpoint};
+    use std::time::SystemTime;
+    let now = SystemTime::now();
+    let ticket = parse_reply(200, &ticket_reply(""), now).unwrap();
+    assert_eq!(ticket.relay_url(), None);
+    assert!(!ticket.relay_url_ignored());
+    assert_eq!(relay_endpoint(&configured_pairing(), &ticket), "wss://configured.example");
+}
+
+#[test]
+fn invalid_relay_url_is_ignored_and_flagged() {
+    use purrdr_host_service::relay::real::{parse_reply, relay_endpoint};
+    use std::time::SystemTime;
+    let now = SystemTime::now();
+    for bad in [
+        r#""""#,
+        r#""https://relay.example""#,
+        r#""ws://relay.example""#,
+        r#""wss://""#,
+        r#""wss://relay.example/path""#,
+        r#""wss://relay.example/""#,
+        r#""wss://relay.example?x=1""#,
+        r#""wss://relay.example#f""#,
+        r#""wss://user:pw@relay.example""#,
+        r#""wss://relay .example""#,
+        "42",
+        "null",
+        r#"["wss://relay.example"]"#,
+    ] {
+        let ticket = parse_reply(200, &ticket_reply(&format!(r#","relayUrl":{bad}"#)), now).unwrap();
+        assert_eq!(ticket.token(), "TICKET-SECRET-u", "{bad}: ticket 不受影響");
+        assert_eq!(ticket.relay_url(), None, "{bad}");
+        assert!(ticket.relay_url_ignored(), "{bad}");
+        assert_eq!(relay_endpoint(&configured_pairing(), &ticket), "wss://configured.example", "{bad}");
+        assert!(!format!("{ticket:?}").contains("TICKET-SECRET"));
+    }
+}
+
+#[test]
+fn relay_url_does_not_change_expires_at_handling() {
+    use purrdr_host_service::relay::real::parse_reply;
+    use std::time::SystemTime;
+    let now = SystemTime::now();
+    let expires = humantime::format_rfc3339_millis(now + Duration::from_secs(90)).to_string();
+    let body = format!(r#"{{"ticket":"T","expiresAt":"{expires}","relayUrl":"wss://relay.example"}}"#);
+    let ticket = parse_reply(200, &body, now).unwrap();
+    assert!(ticket.lifetime() > Duration::from_secs(89) && ticket.lifetime() <= Duration::from_secs(90));
+    assert_eq!(
+        parse_reply(200, r#"{"relayUrl":"wss://relay.example"}"#, now).unwrap_err(),
+        TicketError::Unavailable(Some(200))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn ignored_backend_relay_url_is_logged_without_the_ticket() {
+    let directory = tempfile::tempdir().unwrap();
+    PairingStore::new(directory.path()).save(&pairing()).unwrap();
+    let relay = FakeRelay::new();
+    relay.script_ticket(Ok(Ticket::new("TICKET-SECRET-bad-url", Duration::from_secs(120)).with_relay_url_ignored()));
+    let control = RelayControl::new(directory.path(), true);
+    let _task = control.spawn(
+        relay.backend(),
+        session::passthrough(),
+        echo_accept(Arc::default()),
+        ServiceLog::under(directory.path()),
+    );
+    relay.wait_for_connection(1).await;
+
+    let mut text = String::new();
+    for entry in walk(directory.path()) {
+        if entry.file_name().is_some_and(|name| name == "relay-pairing.json") {
+            continue;
+        }
+        text.push_str(&std::fs::read_to_string(&entry).unwrap_or_default());
+    }
+    assert!(text.contains("relay url from backend ignored"), "{text}");
+    assert!(!text.contains("TICKET-SECRET"), "{text}");
+}

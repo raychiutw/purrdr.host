@@ -301,6 +301,9 @@ impl Supervisor {
                 };
             }
         };
+        if ticket.relay_url_ignored() {
+            self.log.record("relay url from backend ignored: invalid format, using configured endpoint");
+        }
         let link = match self.backend.connector.connect(pairing, &ticket).await {
             Ok(link) => link,
             Err(error) => {
