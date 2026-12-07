@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::agent_kind::AgentKind;
-use crate::claude_branch::{self, Anchor, BranchTracker};
+use crate::claude_branch::{self, Anchor};
 use crate::claude_transcript::{self, Role, TranscriptMessage, TranscriptPart};
 use crate::follow::{self, Check};
 use crate::message_text;
@@ -20,6 +20,7 @@ use crate::text_format::hex;
 use crate::tool_output;
 use crate::transcript::{self, Chunk, LongLineScan, Record, Tail, TranscriptFailure};
 use crate::transcript_json::{normalized_date, string, truncated};
+use crate::transcript_reader::{Options, Span, Transcript};
 use crate::transcript_reads;
 
 /// 快照往前讀的預設與最大 byte 數(單次讀取的上限)。
@@ -334,17 +335,14 @@ fn model_from_command_output(note: &str) -> Option<String> {
 
 /// 每行解出的訊息(行序號, 訊息)。
 fn parse_records(agent: AgentKind, records: &[Record]) -> Vec<(usize, TranscriptMessage)> {
-    agent.parse_lines(records.iter().map(|record| record.text.as_str()))
+    let lines: Vec<&str> = records.iter().map(|record| record.text.as_str()).collect();
+    Transcript::new(agent, Options::default()).feed(Span::Window, &lines).messages
 }
 
 /// 與 `parse_records` 相同,但工具結果不截斷(送給 app 的摘錄由 `message_text` 遮蔽後再截,並帶來源位置;#200)。
 fn parse_records_full(agent: AgentKind, records: &[Record]) -> Vec<(usize, TranscriptMessage)> {
-    parse_records_full_from(agent, records, None)
-}
-
-/// 同 `parse_records_full`,往前翻的視窗帶接點:目前的鏈接到這個視窗之前的哪裡(只有 Claude 有分支;#201)。
-fn parse_records_full_from(agent: AgentKind, records: &[Record], anchor: Option<&Anchor>) -> Vec<(usize, TranscriptMessage)> {
-    claude_transcript::with_full_tool_results(|| agent.parse_lines_from(records.iter().map(|record| record.text.as_str()), anchor))
+    let lines: Vec<&str> = records.iter().map(|record| record.text.as_str()).collect();
+    Transcript::new(agent, Options::full()).feed(Span::Window, &lines).messages
 }
 
 /// 每一行在對話紀錄檔裡的位置,用來替截斷的工具結果發來源位置(#200)。
@@ -424,6 +422,8 @@ struct Window {
     boundary: u64,
     /// 目前的鏈在 `boundary` 之前接上哪裡(只有 Claude 有分支):往前翻的游標帶著,下一頁才分得出舊分支(#201)。
     older_anchor: Option<Anchor>,
+    /// 讀這個視窗的解析器;快照接著追蹤時交給 `StreamState`(帶著分支與圖片註記的狀態)。
+    transcript: Transcript,
 }
 
 /// `transcript::window`,但 `end` 之前最後的行都超過 `max_bytes`(讀不進範圍)時略過它們:超大行不成為訊息，往前翻才一定有進展。
@@ -462,11 +462,13 @@ fn read_window(path: &Path, agent: AgentKind, end: u64, limit: usize, max_bytes:
     let limit = limit.clamp(1, MAX_PAGE_MESSAGES);
     let mut lines = limit.max(16);
     let mut previous_start = None;
-    let (chunk, parsed) = loop {
+    let (chunk, parsed, transcript) = loop {
         let chunk = window_skipping_oversized_lines(path, end, lines, max_bytes)?;
-        let parsed = parse_records_full_from(agent, &chunk.records, anchor);
+        let mut transcript = Transcript::new(agent, Options::full().anchored(anchor));
+        let texts: Vec<&str> = chunk.records.iter().map(|record| record.text.as_str()).collect();
+        let parsed = transcript.feed(Span::Window, &texts).messages;
         if parsed.len() >= limit || chunk.start == 0 || previous_start == Some(chunk.start) || lines > usize::MAX / 4 {
-            break (chunk, parsed);
+            break (chunk, parsed, transcript);
         }
         previous_start = Some(chunk.start);
         lines = lines.saturating_mul(2);
@@ -474,17 +476,13 @@ fn read_window(path: &Path, agent: AgentKind, end: u64, limit: usize, max_bytes:
     let first_kept_line = if parsed.len() > limit { parsed[parsed.len() - limit].0 } else { 0 };
     let boundary = chunk.start + chunk.records[..first_kept_line].iter().map(|record| record.length + 1).sum::<u64>();
     let kept: Vec<(usize, TranscriptMessage)> = parsed.into_iter().filter(|(line, _)| *line >= first_kept_line).collect();
-    let older_anchor = matches!(agent, AgentKind::Claude)
-        .then(|| {
-            let lines: Vec<&str> = chunk.records.iter().map(|record| record.text.as_str()).collect();
-            claude_branch::older_anchor(&lines, anchor, first_kept_line)
-        })
-        .flatten();
+    let older_anchor = transcript.older_anchor(first_kept_line);
     Ok(Window {
         messages: message_texts(&kept, &LineSources::contiguous(path, chunk.start, &chunk.records)),
         boundary,
         chunk,
         older_anchor,
+        transcript,
     })
 }
 
@@ -502,12 +500,12 @@ pub(crate) struct StreamState {
     facts: ConversationFacts,
     sent_metadata: Option<ConversationMetadata>,
     sent_progress: Option<ConversationProgress>,
-    /// 目前分支的鏈尾(只有 Claude 有分支;#201)。新行接不上就是 rewind,重送快照。
-    branch: Option<BranchTracker>,
+    /// 分支與圖片註記的跨行狀態(#201、#213)。新行接不上鏈尾就是 rewind,重送快照。
+    transcript: Transcript,
 }
 
 impl StreamState {
-    fn new(path: &Path, cursor: u64, head: Vec<u8>, anchor: Vec<u8>, facts: ConversationFacts, branch: Option<BranchTracker>) -> Self {
+    fn new(path: &Path, cursor: u64, head: Vec<u8>, anchor: Vec<u8>, facts: ConversationFacts, transcript: Transcript) -> Self {
         StreamState {
             path: path.to_owned(),
             cursor,
@@ -517,7 +515,7 @@ impl StreamState {
             facts,
             sent_metadata: None,
             sent_progress: None,
-            branch,
+            transcript,
         }
     }
 
@@ -558,12 +556,12 @@ fn lookback(path: &Path, agent: AgentKind, from: u64, facts: &mut ConversationFa
     }
 }
 
-/// Claude 才有分支:以前文與快照的行建立鏈尾追蹤。
-fn branch_tracker(agent: AgentKind, records: &[&[Record]]) -> Option<BranchTracker> {
-    (agent == AgentKind::Claude).then(|| {
-        let lines: Vec<&str> = records.iter().flat_map(|part| part.iter().map(|record| record.text.as_str())).collect();
-        BranchTracker::seeded(&lines)
-    })
+/// 前文的行交給解析器,接著追蹤時用它建立分支追蹤。
+fn with_context(agent: AgentKind, records: &[Record]) -> Transcript {
+    let mut transcript = Transcript::new(agent, Options::full());
+    let lines: Vec<&str> = records.iter().map(|record| record.text.as_str()).collect();
+    transcript.feed(Span::Context, &lines);
+    transcript
 }
 
 /// 位置 `offset` 的游標文字。
@@ -596,10 +594,12 @@ pub(crate) fn snapshot(path: &Path, agent: AgentKind, limit: usize, max_bytes: O
     let mut facts = ConversationFacts::default();
     let earlier = lookback(path, agent, window.chunk.start, &mut facts);
     fold_facts(&mut facts, agent, &window.chunk.records);
-    let branch = branch_tracker(agent, &[&earlier, &window.chunk.records]);
+    let mut transcript = window.transcript;
+    let lines: Vec<&str> = earlier.iter().map(|record| record.text.as_str()).collect();
+    transcript.feed(Span::Context, &lines);
     let (head, anchor) = identity_at(path, window.chunk.end)?;
     let older_cursor = older_cursor_of(path, window.boundary, u64::MAX, window.older_anchor.as_ref())?;
-    let mut stream = StreamState::new(path, window.chunk.end, head, anchor, facts, branch);
+    let mut stream = StreamState::new(path, window.chunk.end, head, anchor, facts, transcript);
     let page = ConversationPage {
         reset: true,
         messages: window.messages,
@@ -640,8 +640,7 @@ fn resume(
 ) -> Result<(ConversationPage, StreamState), TranscriptFailure> {
     let mut facts = ConversationFacts::default();
     let earlier = lookback(path, agent, offset, &mut facts);
-    let branch = branch_tracker(agent, &[&earlier]);
-    let mut stream = StreamState::new(path, offset, head, anchor, facts, branch);
+    let mut stream = StreamState::new(path, offset, head, anchor, facts, with_context(agent, &earlier));
     match advance(path, agent, &mut stream) {
         Advance::Page(page) => Ok((page, stream)),
         Advance::Idle => {
@@ -696,17 +695,14 @@ pub(crate) fn advance(path: &Path, agent: AgentKind, stream: &mut StreamState) -
             if chunk.records.is_empty() {
                 return Advance::Idle;
             }
-            if let Some(branch) = stream.branch.as_mut()
-                && chunk.records.iter().any(|record| !branch.extend(&record.text))
-            {
+            let lines: Vec<&str> = chunk.records.iter().map(|record| record.text.as_str()).collect();
+            let feed = stream.transcript.feed(Span::Append, &lines);
+            if feed.restart {
                 // 新行接回較早的行(rewind、編輯 prompt、重新生成):目前的鏈換了，重送快照。
                 return Advance::Restart;
             }
             fold_facts(&mut stream.facts, agent, &chunk.records);
-            let messages = message_texts(
-                &parse_records_full(agent, &chunk.records),
-                &LineSources::contiguous(path, chunk.start, &chunk.records),
-            );
+            let messages = message_texts(&feed.messages, &LineSources::contiguous(path, chunk.start, &chunk.records));
             stream.cursor = chunk.end;
             let head_length = HEAD_BYTES.min(stream.cursor);
             if (stream.head.len() as u64) < head_length {
