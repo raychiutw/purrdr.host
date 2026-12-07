@@ -95,6 +95,7 @@ const FEATURE_PAGED_TOOL_OUTPUT: &str = "paged_tool_output";
 const FEATURE_DEVICE_APPROVAL: &str = "device_approval";
 const FEATURE_PUSH_STATUS_KEY_HASH: &str = "push_status_key_hash";
 const FEATURE_PUSH_PREVIEW: &str = "push_preview";
+const FEATURE_PUSH_SHELL_DONE: &str = "push_shell_done";
 const FEATURE_SHELL_INPUT_MODES: &str = "shell_input_modes";
 const FEATURE_CODEX_LIVE: &str = "codex_live";
 const FEATURE_CODEX_APPROVAL: &str = "codex_approval";
@@ -1039,7 +1040,10 @@ impl SharedHandlers {
                 push_reply(request.request_id, outcome, PushState::paired_result)
             }
             ClientMessage::PushUpdateMuted(request) => {
-                let outcome = self.push.update_muted(&request.device_id, request.muted, request.include_preview).await;
+                let outcome = self
+                    .push
+                    .update_muted(&request.device_id, request.muted, request.include_preview, request.notify_shell_done)
+                    .await;
                 push_reply(request.request_id, outcome, PushState::muted_result)
             }
             ClientMessage::PushRemove(request) => {
@@ -2557,6 +2561,7 @@ impl SharedHandlers {
             FEATURE_DEVICE_APPROVAL.to_owned(),
             FEATURE_PUSH_STATUS_KEY_HASH.to_owned(),
             FEATURE_PUSH_PREVIEW.to_owned(),
+            FEATURE_PUSH_SHELL_DONE.to_owned(),
             FEATURE_SHELL_INPUT_MODES.to_owned(),
             FEATURE_CODEX_LIVE.to_owned(),
             FEATURE_CODEX_APPROVAL.to_owned(),

@@ -159,7 +159,7 @@ _Avoid_: Watcher、Daemon、Agent(會跟 Agent 混淆)
 _Avoid_: 遠端指令執行(主機服務不執行 app 傳來的指令字串)、SSH session
 
 **Shell 活動**(Shell activity):
-純終端機 Pane(沒有 Agent)目前是 `idle`(回到 shell 提示字元)還是 `working`(有指令在前景執行)。主機服務定期問 herdr 前景程序群組判斷，結果只存記憶體;跑了一陣子的指令回到 shell 時沿用 Agent 的 `done` 推播(raychiutw/purrdr.host#203)。
+純終端機 Pane(沒有 Agent)目前是 `idle`(回到 shell 提示字元)還是 `working`(有指令在前景執行)。主機服務定期問 herdr 前景程序群組判斷，結果只存記憶體;跑了一陣子的指令回到 shell 時沿用 Agent 的 `done` 推播(raychiutw/purrdr.host#203)。靜音清單對 shell 完成推播無效(靜音比對 Agent 的 session，純 shell Pane 沒有),改由每支配對裝置的 `notify_shell_done` 開關控制(配對檔 `shell_done=off` 為關，預設開;`welcome.features` 的 `push_shell_done`;raychiutw/purrdr.host#246);關閉後 `shell_activity` 照常回報，約 10 秒的門檻固定。
 _Avoid_: 指令狀態、Agent 狀態(`agent_status` 對純終端機 Pane 固定是 `unknown`，兩者分開)
 
 **終端機 model**(Terminal model):
