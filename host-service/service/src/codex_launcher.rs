@@ -60,10 +60,19 @@ if [ -z "$real" ]; then
 fi
 remaining=$#
 seen_no_daemon=
+# 第一個不是旗標的參數(子命令):只有沒給(直接開 TUI)、resume、fork 才是互動式 TUI,exec、mcp-server、app-server、login 等不看標題。
+first_command=
+command_seen=
 while [ "$remaining" -gt 0 ]; do
   argument=$1
   shift
   remaining=$((remaining - 1))
+  if [ -z "$command_seen" ] && [ "$argument" != "--" ]; then
+    case $argument in
+      -*) ;;
+      *) command_seen=1; first_command=$argument ;;
+    esac
+  fi
   if [ "$argument" = "--" ]; then
     set -- "$@" "--"
     while [ "$remaining" -gt 0 ]; do
@@ -117,6 +126,9 @@ fi
 if [ -z "$seen_no_daemon" ] && [ -n "$in_pane" ]; then
   if [ -z "$share_daemon" ]; then
     set -- --no-daemon "$@"
+  elif [ -n "$first_command" ] && [ "$first_command" != "resume" ] && [ "$first_command" != "fork" ]; then
+    # 非互動的子命令:不會改 pane 標題,沒有東西可驗證。
+    :
   else
     # 連共用 daemon 的前提是標題帶 thread ID:啟動後在背景最多看 PURRDR_CODEX_TITLE_WAIT 秒(預設 30),
     # 標題仍沒有可解析的 thread ID 就寫標記檔,下次啟動回到 --no-daemon。Codex 先結束、pane 不見或找不到 herdr 都不下結論。
@@ -130,7 +142,9 @@ if [ -z "$seen_no_daemon" ] && [ -n "$in_pane" ]; then
       while :; do
         kill -0 "$launcher_pid" 2>/dev/null || exit 0
         output=$(herdr pane get "$HERDR_PANE_ID" 2>/dev/null) || exit 0
-        title=$(printf '%s' "$output" | sed -n 's/.*"terminal_title":"\([^"]*\)".*/\1/p')
+        # 輸出看不懂(沒有 terminal_title 欄位)就不下結論;冒號前後可能有空白(pretty-printed JSON)。
+        printf '%s' "$output" | grep -Eq '"terminal_title" *: *("|null)' || exit 0
+        title=$(printf '%s' "$output" | sed -n 's/.*"terminal_title" *: *"\([^"]*\)".*/\1/p')
         if printf '%s' "$title" | grep -Eq '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{5}'; then
           rm -f "$marker"
           exit 0

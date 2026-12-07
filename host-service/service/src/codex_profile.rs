@@ -44,9 +44,13 @@ if ($env:HERDR_ENV -eq '1') {
         $forwarded = New-Object System.Collections.Generic.List[object]
         $seenNoDaemon = $false
         $afterSeparator = $false
+        # The first argument that is not a flag is the subcommand: only none (the TUI), resume and fork show the pane title;
+        # exec, mcp-server, app-server, login and the rest never do, so they start no title watcher and write no marker.
+        $firstCommand = $null
         foreach ($argument in $args) {
             if (-not $afterSeparator) {
                 if ($argument -eq '--') { $afterSeparator = $true }
+                elseif ($null -eq $firstCommand -and -not ([string]$argument).StartsWith('-')) { $firstCommand = [string]$argument }
                 elseif ($argument -eq '--no-daemon') {
                     if ($seenNoDaemon) { continue }
                     $seenNoDaemon = $true
@@ -93,7 +97,8 @@ if ($env:HERDR_ENV -eq '1') {
             $forwarded = @(foreach ($argument in $forwarded) { ([string]$argument) -replace '"', '\"' })
         }
         $launch = $null
-        if ($shareDaemon) {
+        $interactive = $null -eq $firstCommand -or $firstCommand -ceq 'resume' -or $firstCommand -ceq 'fork'
+        if ($shareDaemon -and $interactive) {
             # Watch the pane title in the background for up to PURRDR_CODEX_TITLE_WAIT seconds (default 30); without a
             # thread ID, write the marker so the next launch goes back to --no-daemon. A launch file tells the watcher
             # Codex is still running; Codex ending or the pane or herdr going missing leaves no conclusion. While the
