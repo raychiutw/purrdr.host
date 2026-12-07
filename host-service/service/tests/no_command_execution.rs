@@ -303,7 +303,15 @@ fn codex_live_only_joins_the_shared_daemon_read_only() {
     let source = std::fs::read_to_string(source_directory().join("codex_live.rs")).unwrap();
 
     assert_eq!(source.matches("::connect(").count(), 1, "只能有一個連線");
-    assert!(source.contains("tokio::net::UnixStream::connect(socket)"));
+    assert!(source.contains("control_socket::connect(socket)"));
+    // 連線本身(#242):unix 是 unix socket,Windows 是 AF_UNIX(包成 TcpStream 只為了 tokio 的讀寫輪詢,不連 TCP)。
+    let transport = std::fs::read_to_string(source_directory().join("codex_live/control_socket.rs")).unwrap();
+    assert!(transport.contains("tokio::net::UnixStream::connect(path)"));
+    assert!(transport.contains("WSASocketW(") && transport.contains("AF_UNIX as i32"));
+    assert_eq!(transport.matches("WSASocketW(").count(), 1, "只能建立一個 AF_UNIX socket");
+    for pattern in ["TcpStream::connect", "AF_INET", "UdpSocket", "TcpListener"] {
+        assert!(!transport.contains(pattern), "control socket 不能有 {pattern}");
+    }
     assert!(source.contains(r#"const CONTROL_SOCKET: [&str; 2] = ["app-server-control", "app-server-control.sock"];"#));
     for pattern in ["TcpStream", "UdpSocket", "ureq", "connect_async", "app-server\""] {
         assert!(!source.contains(pattern), "即時層不能有 {pattern}");

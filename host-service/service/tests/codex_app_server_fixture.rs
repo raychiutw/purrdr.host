@@ -3,8 +3,6 @@
 //! 這支測試同時驗證兩件事:fixture(`fixtures/codex-0.174.0/`)含驗收要求的往來;
 //! 假 server 能依 fixture 重播,並接受 client 的回覆(含另一端搶先回答後的遲到回覆)。
 
-#![cfg(unix)]
-
 mod support;
 
 use std::time::Duration;
@@ -12,17 +10,17 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use support::codex_app_server::{FakeCodexAppServer, fixture_directory};
-use tokio::net::UnixStream;
+use support::control_socket::{self, Stream};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{WebSocketStream, client_async};
 
 struct Client {
-    socket: WebSocketStream<UnixStream>,
+    socket: WebSocketStream<Stream>,
 }
 
 impl Client {
     async fn connect(server: &FakeCodexAppServer) -> Self {
-        let stream = UnixStream::connect(server.socket_path()).await.unwrap();
+        let stream = control_socket::connect(server.socket_path()).await;
         let (socket, _) = client_async("ws://localhost/", stream).await.unwrap();
         Self { socket }
     }

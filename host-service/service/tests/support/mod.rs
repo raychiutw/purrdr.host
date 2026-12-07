@@ -2,8 +2,8 @@
 
 #![allow(dead_code)]
 
-#[cfg(unix)]
 pub mod codex_app_server;
+pub mod control_socket;
 pub mod fake_relay;
 pub mod frozen_protocol;
 pub mod relay_app;

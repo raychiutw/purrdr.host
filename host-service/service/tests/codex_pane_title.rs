@@ -3,8 +3,6 @@
 //! 切面:真正的 WebSocket client 連主機服務,herdr 是 `FakeHerdr`,daemon 是只回握手與已載入清單的小型假 server
 //! (標題對應只列清單,不加入任何 thread;錄製重播要求固定的連線順序,不適用)。
 
-#![cfg(unix)]
-
 mod support;
 
 use std::path::Path;
@@ -13,8 +11,8 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use purrdr_host_service::transcript::TranscriptEnvironment;
 use serde_json::{Value, json};
+use support::control_socket::{Listener, short_temp_dir};
 use support::{FakeHerdr, TestClient, recorded, start_service_without_codex_requests};
-use tokio::net::UnixListener;
 use tokio_tungstenite::tungstenite::Message;
 
 // 真 Codex 0.174.0 實測的格式:標題只剩 ID 前 29 字元加 `...`(ADR-0028)。
@@ -28,11 +26,11 @@ const UNRELATED: &str = "01a24b6b-2fa5-7aaa-8bbb-111122223333";
 /// `hung`:握手後不回任何請求(卡住的 daemon)。清單一頁一個,用 `nextCursor` 翻頁。
 fn fake_daemon_with(socket: &Path, loaded: Vec<&'static str>, hung: bool) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
     std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
-    let listener = UnixListener::bind(socket).unwrap();
+    let listener = Listener::bind(socket);
     let methods = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = methods.clone();
     tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
+        while let Ok(stream) = listener.accept().await {
             let (seen, loaded) = (seen.clone(), loaded.clone());
             tokio::spawn(async move {
                 let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await else {
@@ -82,7 +80,7 @@ async fn start(agents: Vec<Value>, loaded: Option<Vec<&'static str>>) -> Setup {
 }
 
 async fn start_with(agents: Vec<Value>, loaded: Option<Vec<&'static str>>, hung: bool) -> Setup {
-    let codex = tempfile::tempdir_in("/tmp").unwrap();
+    let codex = short_temp_dir();
     let daemon_methods = loaded.map(|loaded| fake_daemon_with(&codex.path().join("app-server-control/app-server-control.sock"), loaded, hung));
     let snapshot = json!({"id": "", "result": {"type": "session_snapshot", "snapshot": {
         "workspaces": [{"workspace_id": "w1", "label": "demo"}], "agents": agents.clone(), "panes": agents}}});

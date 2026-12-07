@@ -6,9 +6,6 @@
 //! (網路核准、`item/permissions`、MCP elicitation、不知道改了什麼的檔案變更)不開卡,留給電腦上的 TUI。
 //! 請求內容只在記憶體與連線上,不寫進任何紀錄檔。
 
-// daemon 的傳輸是 unix socket;其他平台不常駐連線。
-#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
-
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
@@ -160,13 +157,7 @@ struct Target {
     rollout: PathBuf,
 }
 
-#[cfg(not(unix))]
-pub(crate) fn spawn(_context: &ServiceContext) -> Option<JoinHandle<()>> {
-    None
-}
-
 /// 啟動常駐的監看;沒有開、或不知道 Codex 的家目錄時不啟動。
-#[cfg(unix)]
 pub(crate) fn spawn(context: &ServiceContext) -> Option<JoinHandle<()>> {
     let environment = context.transcripts.clone();
     if !context.codex_live.requests || (environment.home.is_none() && environment.codex_home.is_none()) {
@@ -257,7 +248,6 @@ struct Card {
 }
 
 /// 一條已加入 thread 的連線,直到斷線。離開時 `waiting` 隨之 drop,還開著的卡以 `gone` 撤下。
-#[cfg(unix)]
 async fn serve(mut daemon: codex_live::Daemon, target: &Target, requests: &AgentRequests, limit: Duration) {
     let mut cards: Vec<Card> = Vec::new();
     let mut waiting = JoinSet::new();
