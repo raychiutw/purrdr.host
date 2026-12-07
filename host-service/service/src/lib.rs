@@ -445,6 +445,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         question_confirmation_wait: config.question_confirmation_wait,
         revocations: tokio::sync::broadcast::channel(REVOCATION_CHANNEL_CAPACITY).0,
         relay: relay_control,
+        relay_pairing_guard: std::sync::Arc::new(relay::pairing_service::Guard::new(config.relay.pairing_clock.clone())),
     };
     let relay_task = host_identity.as_ref().map(|identity| {
         let runtime = config.relay;
