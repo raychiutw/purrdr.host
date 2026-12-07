@@ -151,7 +151,12 @@ fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: S
         .map_err(|error| format!("cannot save pairing code in {}: {error}", state_directory.display()))?;
     AuditLog::new(state_directory).record(AuditEvent::PairingCodeCreated { read_only }, now);
 
-    let invitation = format!("purrdr://pair?address={}&code={}", percent_encoded(&address), pairing_code.code);
+    let invitation = format!(
+        "purrdr://pair?address={}&code={}{}",
+        percent_encoded(&address),
+        pairing_code.code,
+        relay_invitation_fields(state_directory)
+    );
     let qr_code = QrCode::new(invitation.as_bytes()).map_err(|error| format!("cannot render QR code: {error}"))?;
     // 終端機多半是深色背景：反轉顏色，讓 QR code 以淺底深點呈現。
     let rendered = qr_code
@@ -173,6 +178,20 @@ fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: S
     );
     let _ = writeln!(output, "  Link:         {invitation}");
     Ok(output)
+}
+
+/// 主機已啟用中繼時,連結多帶的兩個選填欄位(中繼定位與主機 Noise 公鑰指紋,ADR-0030);沒啟用、配對檔或身分金鑰讀不出來都回空字串,
+/// 連結維持原樣(HTTPS／SSH 配對照常)。
+fn relay_invitation_fields(state_directory: &Path) -> String {
+    use crate::relay::PairingStore;
+    use crate::relay::pairing_wire::{host_fingerprint, invitation_suffix};
+    let Some(key_hash) = PairingStore::new(state_directory).load().ok().flatten().and_then(|pairing| pairing.key_hash()) else {
+        return String::new();
+    };
+    match crate::host_identity::load_or_create(state_directory) {
+        Ok(identity) => invitation_suffix(&key_hash, &host_fingerprint(identity.noise_public())),
+        Err(_) => String::new(),
+    }
 }
 
 /// 安裝流程寫在 `config.json` 的 `https_address`。
