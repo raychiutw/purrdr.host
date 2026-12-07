@@ -56,6 +56,11 @@ impl HostIdentity {
         })
     }
 
+    /// Noise 靜態公鑰(32 bytes);配對 QR 帶它的 SHA-256 指紋(ADR-0030)。
+    pub(crate) fn noise_public(&self) -> &[u8; SECRET_BYTES] {
+        &self.noise_public
+    }
+
     /// Noise 響應端的靜態私鑰(中繼模式,ADR-0027)。
     pub(crate) fn noise_secret(&self) -> &[u8; SECRET_BYTES] {
         &self.noise_secret
