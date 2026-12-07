@@ -5,7 +5,7 @@ mod support;
 
 use install_support::{FQDN, FakeSystem, TestHost, reserved_port};
 use purrdr_host_service::herdr_socket::SocketEnvironment;
-use purrdr_host_service::install::{HerdrStatus, InstallPlatform, Installer, ServeStatus};
+use purrdr_host_service::install::{HerdrStatus, HostStatus, InstallPlatform, Installer, ServeStatus};
 use support::{FakeHerdr, recorded};
 
 const PLATFORMS: [InstallPlatform; 3] = [InstallPlatform::MacOs, InstallPlatform::Linux, InstallPlatform::Windows];
@@ -17,20 +17,43 @@ fn socket_environment_at(path: &str) -> SocketEnvironment {
     }
 }
 
+/// 沒有人在聽的狀態:埠探測由測試注入(回 false),並確認探測的就是回報的埠。
+/// `reserved_port()` 是 bind 後立刻放掉的埠,別的程序可能在中間佔走,所以不能靠真實探測(#236)。
+async fn status_while_nobody_listens(installer: &mut Installer<FakeSystem>, socket: &SocketEnvironment) -> HostStatus {
+    let probed = std::sync::Mutex::new(Vec::new());
+    let status = installer
+        .status_with_probe(socket, |port| {
+            probed.lock().unwrap().push(port);
+            std::future::ready(false)
+        })
+        .await;
+    assert_eq!(*probed.lock().unwrap(), [status.port]);
+    status
+}
+
 #[tokio::test]
 async fn status_before_install_reports_nothing_installed() {
-    let host = TestHost::new(InstallPlatform::current());
-    let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
+    // 沒有安裝紀錄就看預設埠;那個埠是這台機器的(開發機上正式的主機服務就在聽)。
+    // 埠探測由測試注入,不依賴真實埠的狀態,所以不會因別的程序佔用或釋放而時有時無(#236)。
+    for listening in [false, true] {
+        let host = TestHost::new(InstallPlatform::current());
+        let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
+        let probed = std::sync::Mutex::new(Vec::new());
 
-    let status = installer.status(&socket_environment_at("purrdr-status-test-missing-socket")).await;
+        let status = installer
+            .status_with_probe(&socket_environment_at("purrdr-status-test-missing-socket"), |port| {
+                probed.lock().unwrap().push(port);
+                std::future::ready(listening)
+            })
+            .await;
 
-    assert!(!status.installed);
-    assert!(!status.autostart_registered);
-    // 沒有安裝紀錄就看預設埠;那個埠是這台機器的(開發機上正式的主機服務就在聽),所以只驗證回報與實際一致。
-    assert_eq!(status.port, purrdr_host_service::DEFAULT_PORT);
-    let occupied = std::net::TcpListener::bind(("127.0.0.1", status.port)).is_err();
-    assert_eq!(status.listening, occupied);
-    assert_eq!(status.serve, ServeStatus::NotConfigured);
+        assert!(!status.installed);
+        assert!(!status.autostart_registered);
+        assert_eq!(status.port, purrdr_host_service::DEFAULT_PORT);
+        assert_eq!(*probed.lock().unwrap(), [purrdr_host_service::DEFAULT_PORT]);
+        assert_eq!(status.listening, listening);
+        assert_eq!(status.serve, ServeStatus::NotConfigured);
+    }
 }
 
 #[tokio::test]
@@ -41,13 +64,14 @@ async fn status_after_install_reports_autostart_and_serve_on_every_platform() {
         let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
         installer.install(&host.options(port), |_| true).unwrap();
 
-        let status = installer.status(&socket_environment_at("purrdr-status-test-missing-socket")).await;
+        let status = status_while_nobody_listens(&mut installer, &socket_environment_at("purrdr-status-test-missing-socket")).await;
 
         assert!(status.installed, "{platform:?}");
         assert!(status.autostart_registered, "{platform:?}");
         assert_eq!(status.auto_update, Some(true), "{platform:?}");
         assert!(status.to_string().contains("  auto update: on\n"), "{status}");
         assert!(!status.listening, "{platform:?}");
+        assert_eq!(status.port, port, "{platform:?}");
         assert_eq!(status.https_address.as_deref(), Some(format!("https://{FQDN}").as_str()));
         assert_eq!(status.serve, ServeStatus::Configured(format!("http://127.0.0.1:{port}")), "{platform:?}");
         assert!(matches!(status.herdr, HerdrStatus::NotRunning(_)), "{platform:?}: {:?}", status.herdr);
@@ -61,7 +85,7 @@ async fn status_tells_where_the_logs_are_on_every_platform() {
         let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
         installer.install(&host.options(reserved_port()), |_| true).unwrap();
 
-        let status = installer.status(&socket_environment_at("purrdr-status-test-missing-socket")).await;
+        let status = status_while_nobody_listens(&mut installer, &socket_environment_at("purrdr-status-test-missing-socket")).await;
 
         let logs = host.service_directory().join("logs");
         assert!(status.to_string().contains(&format!("  logs: {}\n", logs.display())), "{platform:?}: {status}");
@@ -97,7 +121,7 @@ async fn status_flags_serve_pointing_somewhere_else() {
         .insert(format!("{FQDN}:443"), [("/".to_owned(), "http://127.0.0.1:3000".to_owned())].into());
     let mut installer = Installer::new(host.environment(), system);
 
-    let status = installer.status(&socket_environment_at("purrdr-status-test-missing-socket")).await;
+    let status = status_while_nobody_listens(&mut installer, &socket_environment_at("purrdr-status-test-missing-socket")).await;
 
     assert_eq!(status.serve, ServeStatus::Other("/ -> http://127.0.0.1:3000".into()));
 }
@@ -109,7 +133,7 @@ async fn status_reports_the_https_port_in_use() {
     let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
     installer.install(&host.options_on_https_port(port, 8443), |_| true).unwrap();
 
-    let status = installer.status(&socket_environment_at("purrdr-status-test-missing-socket")).await;
+    let status = status_while_nobody_listens(&mut installer, &socket_environment_at("purrdr-status-test-missing-socket")).await;
 
     assert_eq!(status.https_port, 8443);
     assert_eq!(status.serve, ServeStatus::Configured(format!("http://127.0.0.1:{port}")));
@@ -125,7 +149,7 @@ async fn status_reports_the_windows_watchdog_only_where_it_exists() {
         let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
         installer.install(&host.options(reserved_port()), |_| true).unwrap();
 
-        let status = installer.status(&socket_environment_at("purrdr-status-test-missing-socket")).await;
+        let status = status_while_nobody_listens(&mut installer, &socket_environment_at("purrdr-status-test-missing-socket")).await;
 
         // 只登記了、看門狗沒有真的在跑(沒有 watchdog.json):不能說有看門狗在監看。
         let report = status.to_string();
@@ -153,9 +177,9 @@ async fn status_follows_the_watchdog_state_file() {
     };
 
     write_watchdog(&host.service_directory(), &record(WatchdogState::Running)).unwrap();
-    let running = installer.status(&socket).await.to_string();
+    let running = status_while_nobody_listens(&mut installer, &socket).await.to_string();
     write_watchdog(&host.service_directory(), &record(WatchdogState::GaveUp)).unwrap();
-    let gave_up = installer.status(&socket).await.to_string();
+    let gave_up = status_while_nobody_listens(&mut installer, &socket).await.to_string();
 
     assert!(running.contains("  auto restart: watchdog running"), "{running}");
     assert!(gave_up.contains("  auto restart: watchdog gave up"), "{gave_up}");
