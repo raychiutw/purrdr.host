@@ -52,7 +52,7 @@ const FORWARD_FLUSH: Duration = Duration::from_secs(5);
 pub type Accept = Arc<dyn Fn(Channel, Option<String>) -> BoxFuture<'static, ()> + Send + Sync>;
 
 /// 配對請求(種類 11,ADR-0030)交給誰處理:拿到請求與這條連線(只准送種類 12)。正式是主機服務的配對處理;沒有就用 `refuse_pairing`。
-pub type PairAccept = Arc<dyn Fn(PairingRequest, FrameLink) -> BoxFuture<'static, ()> + Send + Sync>;
+pub type PairAccept = Arc<dyn Fn(Result<PairingRequest, FailureReason>, FrameLink) -> BoxFuture<'static, ()> + Send + Sync>;
 
 /// 沒有配對處理端時的預設:回 `failed`／`pairing_unavailable` 後結束這條連線。
 pub fn refuse_pairing() -> PairAccept {
@@ -327,8 +327,11 @@ pub struct ByteChannel {
 pub enum Established {
     /// 舊 app(沒有接回請求):加密通道與裝置權杖;斷線就結束,行為與接回功能之前相同。
     Plain { channel: Channel, token: Option<String> },
-    /// 配對請求(種類 11,ADR-0030):請求與受限的連線(只准送種類 12),交給配對處理端。
-    Pairing { request: PairingRequest, link: FrameLink },
+    /// 配對請求(種類 11,ADR-0030):請求(格式壞掉的帶失敗原因,由配對處理端寫稽核並回 failed)與受限的連線(只准送種類 12),交給配對處理端。
+    Pairing {
+        request: Result<PairingRequest, FailureReason>,
+        link: FrameLink,
+    },
     /// 支援接回的 app(權杖之後送了種類 6,ADR-0029):加密通道的原始框,交給 session 層做序號、補送與接回。
     Resumable { token: String, request: ResumeRequest, link: FrameLink },
 }
