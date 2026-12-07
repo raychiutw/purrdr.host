@@ -1418,13 +1418,36 @@ mod notify_ps1 {
 
         /// 同 `run_hook_with`,另外帶事件裡的 Agent 名稱;`HERDR_BIN_PATH` 指向假 herdr。
         fn run_hook_full(&self, status: &str, agent: Option<&str>, socket: Option<&str>) -> i32 {
+            let mut command = Command::new("powershell");
+            command
+                .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+                .arg(plugin_directory().join("notify.ps1"));
+            self.run_hook_command(command, status, agent, socket)
+        }
+
+        /// 在主控台輸出編碼為 `code_page`(非 UTF-8)的 PowerShell 裡執行 hook,與這台電腦的地區設定無關(#267)。
+        /// 以自己的隱藏主控台執行(`CREATE_NO_WINDOW`),改編碼不影響同時在跑的其他測試。
+        fn run_hook_in_console(&self, status: &str, code_page: u32) -> i32 {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let script = plugin_directory().join("notify.ps1");
+            let mut command = Command::new("powershell");
+            command
+                .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"])
+                .arg(format!(
+                    "[Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding({code_page}); & '{}'; exit $LASTEXITCODE",
+                    script.display()
+                ))
+                .creation_flags(CREATE_NO_WINDOW);
+            self.run_hook_command(command, status, Some("claude"), None)
+        }
+
+        fn run_hook_command(&self, mut command: Command, status: &str, agent: Option<&str>, socket: Option<&str>) -> i32 {
             let herdr = self.home.path().join("herdr.cmd");
             std::fs::write(&herdr, FAKE_HERDR).unwrap();
-            Command::new("powershell")
+            command
                 .env_remove("HERDR_SOCKET_PATH")
                 .envs(socket.map(|socket| ("HERDR_SOCKET_PATH", socket)))
-                .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
-                .arg(plugin_directory().join("notify.ps1"))
                 .env("USERPROFILE", self.home.path())
                 .env("HERDR_PLUGIN_EVENT", "pane.agent_status_changed")
                 .env("HERDR_PLUGIN_EVENT_JSON", event_with(status, agent))
@@ -1464,6 +1487,24 @@ mod notify_ps1 {
         assert_eq!(bodies.len(), 1);
         assert_eq!(bodies[0]["tab"], "後台 API");
         assert!(!bodies[0].to_string().contains("secret-plan"));
+    }
+
+    /// herdr 輸出 UTF-8;主控台是 CP437／CP950 等非 UTF-8 編碼時,中文 Tab label 仍要原樣送出(#267)
+    #[test]
+    fn a_chinese_tab_label_survives_a_console_that_is_not_utf8() {
+        for code_page in [437, 950] {
+            let backend = Backend::start(HashMap::new());
+            let host = Host::new();
+            host.pair("a1", &key_a(), &backend.endpoint);
+            write(&host, "herdr-pane-reply", PANE_REPLY);
+            write(&host, "herdr-tab-reply", &tab_reply("後台 API"));
+
+            assert_eq!(host.run_hook_in_console("blocked", code_page), 0, "code page {code_page}");
+
+            let bodies = backend.bodies();
+            assert_eq!(bodies.len(), 1, "code page {code_page}");
+            assert_eq!(bodies[0]["tab"], "後台 API", "code page {code_page}");
+        }
     }
 
     /// 沒有 Tab label(查不到、空字串、或 herdr 預設的順序號)用 Agent 名稱;事件沒帶 agent 時用 pane get 的 agent
