@@ -3,8 +3,6 @@
 //! daemon 是重播真實錄製的 `FakeCodexAppServer`(`fixtures/codex-0.174.0/`)。主機服務在錄製裡扮演 `B`(或 `B1`、`B2`),
 //! 測試扮演 Codex TUI(`A`)。
 
-#![cfg(unix)]
-
 mod support;
 
 use std::collections::VecDeque;
@@ -39,7 +37,7 @@ impl Fixture {
 
     async fn start_with_agent(agent: &str) -> Fixture {
         let home = tempfile::tempdir().unwrap();
-        let codex = tempfile::tempdir_in("/tmp").unwrap();
+        let codex = support::control_socket::short_temp_dir();
         let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson")), ("session.snapshot", snapshot(agent))]).await;
         let transcripts = TranscriptEnvironment {
             home: Some(home.path().to_owned()),

@@ -25,11 +25,12 @@ use std::time::Duration;
 use futures_util::stream::SplitStream;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
-use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
+
+use super::control_socket::{self, Listener, Stream};
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(10);
 /// 分段送出時,錄到的間隔超過這個值才停頓。
@@ -137,11 +138,11 @@ impl FakeCodexAppServer {
     fn serve(socket_path: &Path, steps: Vec<Step>, answers: HashMap<String, Value>, paced: bool) -> Self {
         std::fs::create_dir_all(socket_path.parent().unwrap()).unwrap();
         let _ = std::fs::remove_file(socket_path);
-        let listener = UnixListener::bind(socket_path).unwrap();
+        let listener = Listener::bind(socket_path);
         // 連線一律先收下並完成握手:測試端可以先連兩條再依序操作,不會卡在握手。
         let (connections_tx, connections_rx) = mpsc::unbounded_channel();
         let accept = tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
+            while let Ok(stream) = listener.accept().await {
                 if let Ok(socket) = tokio_tungstenite::accept_async(stream).await {
                     let _ = connections_tx.send(socket);
                 }
@@ -220,7 +221,7 @@ fn recorded_answer(supplement: &Supplement) -> Value {
         .clone()
 }
 
-type Socket = WebSocketStream<UnixStream>;
+type Socket = WebSocketStream<Stream>;
 
 /// 一條連線:讀走原本的串流;寫入丟進無上限佇列由另一個工作送出,
 /// 這樣測試端暫時不讀某條連線(socket 緩衝滿了)也不會卡住整個重播。
@@ -335,7 +336,7 @@ pub struct CodexClient {
 
 impl CodexClient {
     pub async fn connect(socket_path: &Path) -> Self {
-        let stream = UnixStream::connect(socket_path).await.unwrap();
+        let stream = control_socket::connect(socket_path).await;
         let (socket, _) = tokio_tungstenite::client_async("ws://localhost/", stream).await.unwrap();
         Self { socket }
     }

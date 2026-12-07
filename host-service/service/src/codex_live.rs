@@ -12,9 +12,6 @@
 //!   兩者合起來就是 [`CLIENT_METHODS`]。
 //! - 草稿文字先遮蔽機密(同對話訊息的 `[REDACTED]` 規則)才送出;每則草稿帶到目前為止的全文,所以機密被 delta 切開也不會漏出片段。
 
-// daemon 的傳輸是 unix socket;其他平台只回報 `unsupported_platform`,轉送草稿的部分只有測試用得到。
-#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
-
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -111,12 +108,6 @@ impl Ended {
     }
 }
 
-#[cfg(not(unix))]
-async fn attach(_socket: &Path, _thread_id: &str, _reporter: &mut Reporter) -> Ended {
-    Ended::because(ConversationLiveReason::UnsupportedPlatform)
-}
-
-#[cfg(unix)]
 async fn attach(socket: &Path, thread_id: &str, reporter: &mut Reporter) -> Ended {
     match join(socket, thread_id).await {
         Ok((mut daemon, version)) => {
@@ -129,11 +120,10 @@ async fn attach(socket: &Path, thread_id: &str, reporter: &mut Reporter) -> Ende
 }
 
 /// 連上 daemon 並完成握手(不加入任何 thread);回傳連線與 daemon 的 Codex 版本。
-#[cfg(unix)]
 async fn connect(socket: &Path) -> Result<(Daemon, Option<String>), Ended> {
     use ConversationLiveReason::{CodexTooOld, DaemonNotFound, Disconnected, Failed};
 
-    let Ok(Ok(stream)) = tokio::time::timeout(REQUEST_TIMEOUT, tokio::net::UnixStream::connect(socket)).await else {
+    let Ok(Ok(stream)) = tokio::time::timeout(REQUEST_TIMEOUT, control_socket::connect(socket)).await else {
         return Err(Ended::because(DaemonNotFound));
     };
     let Ok(Ok((socket, _))) = tokio::time::timeout(REQUEST_TIMEOUT, tokio_tungstenite::client_async("ws://localhost/", stream)).await else {
@@ -167,7 +157,6 @@ async fn connect(socket: &Path) -> Result<(Daemon, Option<String>), Ended> {
 }
 
 /// 連上 daemon 並加入已由它載入的 thread;回傳連線與 daemon 的 Codex 版本。
-#[cfg(unix)]
 pub(crate) async fn join(socket: &Path, thread_id: &str) -> Result<(Daemon, Option<String>), Ended> {
     use ConversationLiveReason::{Failed, ThreadNotInDaemon};
 
@@ -186,26 +175,18 @@ pub(crate) async fn join(socket: &Path, thread_id: &str) -> Result<(Daemon, Opti
 
 /// daemon 目前已載入的所有 thread(Pane 標題對應用,ADR-0028);連不上或讀不到回 `None`。
 /// 只握手與列清單,不加入任何 thread,不讓 daemon 載入它沒在跑的 thread。
-#[cfg(unix)]
 pub(crate) async fn loaded_threads(socket: &Path) -> Option<Vec<String>> {
     let (mut daemon, _) = connect(socket).await.ok()?;
     daemon.loaded().await.ok()
 }
 
-#[cfg(not(unix))]
-pub(crate) async fn loaded_threads(_socket: &Path) -> Option<Vec<String>> {
-    None
-}
-
-#[cfg(unix)]
 pub(crate) struct Daemon {
-    socket: tokio_tungstenite::WebSocketStream<tokio::net::UnixStream>,
+    socket: tokio_tungstenite::WebSocketStream<control_socket::ControlStream>,
     next_id: u64,
     /// 等回應時先收到的通知與 server 請求(例如加入時就在等的核准),之後由 `next` 先交出。
     backlog: VecDeque<Value>,
 }
 
-#[cfg(unix)]
 impl Daemon {
     async fn send(&mut self, message: Value) -> Result<(), ()> {
         use futures_util::SinkExt;
@@ -486,6 +467,8 @@ impl Reporter {
         self.queue.offer(&ServerMessage::ConversationLive(message), must_deliver);
     }
 }
+
+pub mod control_socket;
 
 #[cfg(test)]
 mod tests;
