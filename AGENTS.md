@@ -124,7 +124,7 @@ herdr 沒列出的 Agent 回 `unsupported`。`--outdated-only` 只在有過時�
 - **Windows 的差異:**
   - 標題檢查是 `Start-Job` 背景工作。Codex 還在跑由 `~/.purrdr/codex-launcher/launch-<guid>` 檔案表示，Codex 結束後由函式的 `finally` 刪掉。
   - Codex 以非 0 結束、而且沒看過帶 thread ID 的標題時，也寫標記，例如沒有 daemon 套件的 Codex,第二次啟動就會退回 `--no-daemon`。
-  - 標題仍等於啟動前 shell 的視窗標題時(Codex 停在「Update available」、信任 hooks、sandbox 設定等選單)不計時。實測選單期間 herdr 的 `terminal_title` 是 shell 的，與 `$Host.UI.RawUI.WindowTitle` 相同。
+  - 標題仍等於啟動前 shell 的視窗標題時(Codex 停在「Update available」、信任 hooks、sandbox 設定等選單)不計時。實測選單期間 herdr 的 `terminal_title` 是 shell 的，與 `$Host.UI.RawUI.WindowTitle` 相同。暫停有上限 `$pauseCap`(`$wait` 的 4 倍、至少 120 秒):標題一直等於 shell 標題超過上限(Codex 不改標題)就當作沒生效、照常寫標記,維持「最多等 `$wait` 秒」的退路。上限內的選單不誤判。行為只能在 Windows 驗證(macOS 無 PowerShell,單元測試只比對區塊文字)。
 - 取捨:`codex resume` 的選單、信任資料夾或升級提示可能讓標題在 30 秒內還沒有 thread ID,macOS 會誤判成沒生效而退回 `--no-daemon`(安全方向，只是少了即時層與核准，刪標記檔或改設定即可再試)。Windows 已用上面的 shell 標題判斷避開。
 - **實測(Codex 0.174.0 + herdr 0.9.5,macOS,隔離環境):** 設定含 `thread-id` 時 TUI 不帶 `--no-daemon` 且連上 daemon;同資料夾兩個 Pane 標題前綴不同且各自在 `thread/loaded/list`;`/new` 後標題換成新 thread;`resume` 後標題是被 resume 的 ID;以 `-c` 蓋掉標題(標題沒有 ID)會寫標記,下次啟動回到 `--no-daemon`。
 - **實測(codex-cli 0.173.0 + herdr 0.9.5,Windows 11 非提升權限，隔離環境,#261):** 兩個 Pane 的 Codex 命令列都沒有 `--no-daemon`,標題各帶自己的 thread ID 且都在 `thread/loaded/list`;`/new` 後標題換成新 thread;`codex resume <id>` 後標題是被 resume 的 ID;停在「Update available」選單 40 秒不寫標記，選掉後看到 ID;Codex 結束後 `launch-*` 都清掉。

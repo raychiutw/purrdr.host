@@ -144,9 +144,12 @@ if ($env:HERDR_ENV -eq '1') {
             $launch = Join-Path $stateDirectory ('launch-' + [guid]::NewGuid().ToString('N'))
             [System.IO.File]::WriteAllText($launch, '')
             $shellTitle = try { [string]$Host.UI.RawUI.WindowTitle } catch { '' }
-            $null = Start-Job -ArgumentList $herdr, $env:HERDR_PANE_ID, $launch, $marker, $wait, $shellTitle -ScriptBlock {
-                param($herdr, $pane, $launch, $marker, $wait, $shellTitle)
+            # The clock stops only for so long: a title that never leaves the shell's is capped (4x $wait, at least 120 s).
+            $pauseCap = [Math]::Max(120, 4 * $wait)
+            $null = Start-Job -ArgumentList $herdr, $env:HERDR_PANE_ID, $launch, $marker, $wait, $shellTitle, $pauseCap -ScriptBlock {
+                param($herdr, $pane, $launch, $marker, $wait, $shellTitle, $pauseCap)
                 $elapsed = 0
+                $paused = 0
                 while ($true) {
                     if (-not (Test-Path -LiteralPath $launch)) { return }
                     $global:LASTEXITCODE = 0
@@ -161,6 +164,9 @@ if ($env:HERDR_ENV -eq '1') {
                     if (-not $shellTitle -or $title -cne $shellTitle) {
                         if ($elapsed -ge $wait) { break }
                         $elapsed++
+                    } else {
+                        $paused++
+                        if ($paused -gt $pauseCap) { break }
                     }
                     Start-Sleep -Seconds 1
                 }
@@ -995,5 +1001,21 @@ mod tests {
             "寫過的要換回原樣"
         );
         assert!(!home.path().join(".purrdr/codex-launcher").exists());
+    }
+
+    #[test]
+    fn the_title_watcher_caps_the_time_the_title_may_stay_the_shell_title() {
+        let block = String::from_utf8(block_bytes()).unwrap().replace("\r\n", "\n");
+
+        // 上限以有名字的變數表達:$wait 的 4 倍、至少 120 秒。
+        assert!(block.contains("$pauseCap = [Math]::Max(120, 4 * $wait)"), "缺少暫停上限變數");
+        // 標題等於 shell 標題時累計暫停,超過上限就 break(落到寫標記)。
+        let shell_branch = block.split("$elapsed++").nth(1).unwrap_or("");
+        assert!(
+            shell_branch.contains("$paused++") && shell_branch.contains("if ($paused -gt $pauseCap) { break }"),
+            "標題等於 shell 標題的分支沒有累計並檢查上限"
+        );
+        // 既有行為:未到上限時仍不遞增 $elapsed(選單期間不誤判)。
+        assert!(shell_branch.find("$paused++").unwrap() < shell_branch.find("Start-Sleep").unwrap());
     }
 }
