@@ -1306,6 +1306,7 @@ impl<S: HostSystem> Installer<S> {
     }
 
     /// 同 `status`,但「埠有沒有人在聽」由呼叫端提供的探測決定(測試注入假探測,不依賴真實埠狀態)。
+    #[doc(hidden)]
     pub async fn status_with_probe<F, Fut>(&mut self, socket_environment: &SocketEnvironment, probe: F) -> HostStatus
     where
         F: FnOnce(u16) -> Fut,
