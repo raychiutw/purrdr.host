@@ -601,6 +601,28 @@ async fn the_app_leaving_while_pending_cancels_the_pending_device_so_nobody_can_
 }
 
 #[tokio::test]
+async fn the_host_relay_connection_dropping_while_pending_cancels_the_pending_device_too() {
+    let env = setup().await;
+    let mut approver = Approver::connect(&env.service).await;
+    let (_channel, verification_code, approval_id, _) = request_pairing(&env, &mut approver, NEW_APP, 1).await;
+
+    // 主機自己的中繼連線被回收(1006):處理待核准的 task 隨連線結束被中止,不能留下沒人持有權杖的待核准。
+    env.connection.close(Some(1006)).await;
+
+    let closed = approver.receive().await;
+    assert_eq!(closed["type"], "device_approval.closed", "{closed}");
+    assert_eq!(
+        (closed["approval_id"].clone(), closed["outcome"].clone()),
+        (json!(approval_id), json!("denied"))
+    );
+    let answered = approver.answer(&approval_id, true, Some(&verification_code)).await;
+    assert_eq!(answered["type"], "error", "{answered}");
+    let store = purrdr_host_service::device_store::DeviceStore::new(&env.service.state_path);
+    assert!(store.pending_approvals(std::time::SystemTime::now()).unwrap().is_empty());
+    assert!(env.service.audit_log().contains("\"cancelled\""), "稽核記下作廢:\n{}", env.service.audit_log());
+}
+
+#[tokio::test]
 async fn the_app_leaving_after_approval_does_not_void_the_approved_device() {
     let env = setup().await;
     let mut approver = Approver::connect(&env.service).await;

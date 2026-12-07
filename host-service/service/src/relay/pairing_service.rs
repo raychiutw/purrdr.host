@@ -121,14 +121,17 @@ pub(crate) async fn serve(context: ServiceContext, request: PairingRequest, mut 
         }
         Err(PairingFailure::Expired) => {
             audit_failure(&context, "pairing_code_expired");
+            drop(attempt);
             return finish_pairing(link, failed(FailureReason::InvalidPairingCode)).await;
         }
         Err(PairingFailure::NoApprovedDevice) => {
             audit_failure(&context, "no_approved_device");
+            drop(attempt);
             return finish_pairing(link, failed(FailureReason::NoApprovedDevice)).await;
         }
         Err(PairingFailure::Storage(_)) => {
             audit_failure(&context, "pairing_unavailable");
+            drop(attempt);
             return finish_pairing(link, failed(FailureReason::PairingUnavailable)).await;
         }
     };
@@ -136,6 +139,12 @@ pub(crate) async fn serve(context: ServiceContext, request: PairingRequest, mut 
     drop(attempt);
     let device = issued.device;
     let device_token = issued.device_token;
+    // 這個 task 可能被中止(主機自己的中繼連線被回收、配對被移除):中止時不會跑到後面的 abandoned,
+    // 所以以 Drop 兜底;要在送出待核准之前就建立,否則 app 已收到待核准、guard 還沒建立的空檔中止就漏了。只動仍待核准的;已核准／拒絕／過期的不受影響(abandoned 本來就只認待核准)。
+    let _orphan_guard = AbandonOnDrop {
+        approvals: context.approvals.clone(),
+        device_id: device.device_id.clone(),
+    };
     let now = SystemTime::now();
     context.audit.record(
         AuditEvent::Paired {
@@ -202,6 +211,24 @@ pub(crate) async fn serve(context: ServiceContext, request: PairingRequest, mut 
                 }
             },
         }
+    }
+}
+
+/// 離開待核准迴圈(不論正常結束、回錯誤或被中止)時,作廢仍待核准的裝置。
+struct AbandonOnDrop {
+    approvals: crate::device_approval::ApprovalHub,
+    device_id: String,
+}
+
+impl Drop for AbandonOnDrop {
+    fn drop(&mut self) {
+        // Drop 不能 await;沒有 runtime(關機中)就不做,啟動時的待核准清理會處理。
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let approvals = self.approvals.clone();
+        let device_id = std::mem::take(&mut self.device_id);
+        runtime.spawn(async move { approvals.abandoned(&device_id).await });
     }
 }
 
