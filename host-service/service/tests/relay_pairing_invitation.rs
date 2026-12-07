@@ -82,6 +82,12 @@ fn without_relay_the_output_is_byte_for_byte_what_it_was() {
 fn with_relay_the_link_and_qr_carry_the_key_hash_and_the_host_key_fingerprint() {
     let state = tempfile::tempdir().unwrap();
     enable_relay(state.path());
+    // 主機服務啟動時就會建好身分金鑰;`pair` 只讀它(固定的測試金鑰,不依賴 pair 順手建立)。
+    std::fs::write(
+        state.path().join("host-identity.json"),
+        format!(r#"{{"noise_secret":"{}","signing_seed":"{}"}}"#, "42".repeat(32), "17".repeat(32)),
+    )
+    .unwrap();
 
     let output = run_pair(state.path());
 
@@ -105,6 +111,19 @@ fn with_relay_the_link_and_qr_carry_the_key_hash_and_the_host_key_fingerprint() 
         .build();
     assert!(output.starts_with(&format!("{qr}\n")), "QR 沒有帶中繼欄位");
     assert!(!output.contains(KEY), "輸出不能含金鑰");
+}
+
+#[test]
+fn pair_never_creates_the_host_identity_and_says_so_when_the_relay_fields_are_left_out() {
+    let state = tempfile::tempdir().unwrap();
+    enable_relay(state.path());
+
+    let output = run_pair(state.path());
+
+    assert!(!state.path().join("host-identity.json").exists(), "`purrdr pair` 不能順手建立主機身分金鑰");
+    let link = link_of(&output);
+    assert!(!link.contains("relay_key_hash") && !link.contains("host_fingerprint"));
+    assert!(output.contains("Warning: relay"), "已設定中繼卻讀不到主機指紋,要讓使用者看得到:\n{output}");
 }
 
 #[test]

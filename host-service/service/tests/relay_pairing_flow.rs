@@ -417,7 +417,7 @@ async fn three_free_failures_then_rate_limited_with_doubling_delay_capped_and_re
         assert_eq!(bad_guess(&env, connection_id(index), index + 1).await["reason"], "invalid_pairing_code");
     }
     // 第 5 次:同一毫秒內再試,被限流,帶 retry_after_ms(第 4 次失敗後尚未滿 500 ms)。
-    // 被限流的請求不進兌換,所以不計入共用的全域 5 次清碼。
+    // 被限流的請求不進兌換。
     let limited = bad_guess(&env, connection_id(10), 14).await;
     assert_eq!(
         (limited["reason"].clone(), limited["retry_after_ms"].clone()),
@@ -557,4 +557,110 @@ async fn an_old_app_starting_with_kind_5_is_unaffected_by_the_pairing_throttle()
     let (kind, content) = again.open(&from_host(&env.connection, RECONNECTED_APP).await).unwrap();
     let welcome: Value = serde_json::from_slice(&content).unwrap();
     assert_eq!((kind, welcome["type"].clone()), (1, json!("welcome")), "{welcome}");
+}
+
+#[tokio::test]
+async fn the_app_leaving_while_pending_cancels_the_pending_device_so_nobody_can_approve_an_orphan() {
+    let env = setup().await;
+    let mut approver = Approver::connect(&env.service).await;
+    let (_channel, verification_code, approval_id, _) = request_pairing(&env, &mut approver, NEW_APP, 1).await;
+
+    env.connection.app_down(NEW_APP).await;
+
+    // 其他核准裝置上的卡片消失(device_approval.closed,視同拒絕)。
+    let closed = approver.receive().await;
+    assert_eq!(closed["type"], "device_approval.closed", "{closed}");
+    assert_eq!(
+        (closed["approval_id"].clone(), closed["outcome"].clone()),
+        (json!(approval_id), json!("denied"))
+    );
+    // 之後核准不了:沒有人持有這支權杖,不能留下孤兒的已核准裝置。
+    let answered = approver.answer(&approval_id, true, Some(&verification_code)).await;
+    assert_eq!(answered["type"], "error", "{answered}");
+    assert!(answered["message"].as_str().unwrap().contains("closed"), "{answered}");
+    let store = purrdr_host_service::device_store::DeviceStore::new(&env.service.state_path);
+    assert!(store.pending_approvals(std::time::SystemTime::now()).unwrap().is_empty());
+    assert!(
+        store
+            .devices()
+            .unwrap()
+            .iter()
+            .all(|device| device.device_id != approval_id || device.approval != purrdr_host_service::device_store::Approval::Approved)
+    );
+    assert!(env.service.audit_log().contains("\"cancelled\""), "稽核記下作廢:\n{}", env.service.audit_log());
+}
+
+#[tokio::test]
+async fn the_app_leaving_after_approval_does_not_void_the_approved_device() {
+    let env = setup().await;
+    let mut approver = Approver::connect(&env.service).await;
+    let (mut channel, verification_code, approval_id, _) = request_pairing(&env, &mut approver, NEW_APP, 1).await;
+    approver.answer(&approval_id, true, Some(&verification_code)).await;
+    let (_, approved) = final_status(&env, NEW_APP, &mut channel).await;
+    let token = approved["device_token"].as_str().unwrap().to_owned();
+    env.connection.app_down(NEW_APP).await;
+    support::fake_relay::settle().await;
+    let store = purrdr_host_service::device_store::DeviceStore::new(&env.service.state_path);
+    assert!(store.authenticate(&token).is_ok(), "已核准的裝置不受 app 離開影響");
+}
+
+#[tokio::test]
+async fn an_oversized_pairing_request_is_answered_with_invalid_message_not_a_silent_drop() {
+    let env = setup().await;
+    let mut channel = open_channel(&env, NEW_APP, 1).await;
+    let padding = "x".repeat(3000);
+    env.connection
+        .app_sends(
+            NEW_APP,
+            &channel.pairing_request_raw(&format!(r#"{{"v":1,"pairing_code":"{padding}","device_name":"x","device_approval":true}}"#)),
+        )
+        .await;
+    let (_, failed) = final_status(&env, NEW_APP, &mut channel).await;
+    assert_eq!(
+        (failed["status"].clone(), failed["reason"].clone()),
+        (json!("failed"), json!("invalid_message"))
+    );
+}
+
+#[tokio::test]
+async fn relay_wrong_guesses_never_feed_the_global_wipe_of_pending_codes() {
+    let now = Arc::new(AtomicU64::new(1_000_000));
+    let env = setup_with(Some(now.clone())).await;
+    let code = env.service.pairing_code(false);
+    // 遠多於 5 次的中繼猜錯(每次都等滿限流窗口,確保都進到兌換):QR 上的碼不能被作廢。
+    for index in 0..8 {
+        now.fetch_add(10_000, Ordering::SeqCst);
+        assert_eq!(bad_guess(&env, connection_id(index), index + 1).await["reason"], "invalid_pairing_code");
+    }
+    let store = purrdr_host_service::device_store::DeviceStore::new(&env.service.state_path);
+    assert!(
+        store.redeem_pairing_code(&code, "x", std::time::SystemTime::now()).is_ok(),
+        "中繼猜錯不清掉待用配對碼"
+    );
+}
+
+#[tokio::test]
+async fn http_wrong_guesses_still_wipe_pending_codes_after_five() {
+    let env = setup().await;
+    let code = env.service.pairing_code(false);
+    let store = purrdr_host_service::device_store::DeviceStore::new(&env.service.state_path);
+    for _ in 0..5 {
+        assert!(store.redeem_pairing_code("ZZZZ-ZZZZ", "x", std::time::SystemTime::now()).is_err());
+    }
+    assert!(
+        store.redeem_pairing_code(&code, "x", std::time::SystemTime::now()).is_err(),
+        "HTTP 路徑 5 次失敗仍清碼"
+    );
+}
+
+#[tokio::test]
+async fn a_correct_code_after_the_throttle_window_pairs_normally() {
+    let now = Arc::new(AtomicU64::new(1_000_000));
+    let env = setup_with(Some(now.clone())).await;
+    let mut approver = Approver::connect(&env.service).await;
+    for index in 0..4 {
+        bad_guess(&env, connection_id(index), index + 1).await;
+    }
+    now.fetch_add(500, Ordering::SeqCst);
+    request_pairing(&env, &mut approver, NEW_APP, 9).await;
 }

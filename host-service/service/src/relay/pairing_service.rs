@@ -44,19 +44,37 @@ impl Guard {
         }
     }
 
-    /// 還要等幾毫秒才能再試;0 表示可以。
-    fn wait_ms(&self) -> u64 {
+    /// 檢查並保留一次猜碼名額(在同一把鎖下,並行連線不會各拿一次免費猜碼);被限流回要等的毫秒。
+    /// 名額在 [`Attempt`] 放掉時歸還:呼叫 `failed()` 才計入失敗,其餘(含連線中途被丟掉)只歸還。
+    fn reserve(&self) -> Result<Attempt<'_>, u64> {
         let now = (self.clock)();
-        self.throttle.lock().expect("未中毒").wait_ms(now)
-    }
-
-    fn record_failure(&self) {
-        let now = (self.clock)();
-        self.throttle.lock().expect("未中毒").record_failure(now);
+        match self.throttle.lock().expect("未中毒").reserve(now) {
+            0 => Ok(Attempt { guard: self, failed: false }),
+            wait => Err(wait),
+        }
     }
 }
 
-/// 兌換之前的拒絕:沒啟用中繼、或被限流。
+/// 一次已保留的猜碼嘗試。
+struct Attempt<'a> {
+    guard: &'a Guard,
+    failed: bool,
+}
+
+impl Attempt<'_> {
+    fn failed(mut self) {
+        self.failed = true;
+    }
+}
+
+impl Drop for Attempt<'_> {
+    fn drop(&mut self) {
+        let now = (self.guard.clock)();
+        self.guard.throttle.lock().expect("未中毒").release(now, self.failed);
+    }
+}
+
+/// 兌換之前的拒絕:沒啟用中繼、或被限流(`wait_ms` 是 `Guard::reserve` 回的等待毫秒)。
 fn precheck(enabled: bool, wait_ms: u64) -> Option<PairingStatus> {
     if !enabled {
         return Some(failed(FailureReason::PairingUnavailable));
@@ -73,8 +91,15 @@ fn audit_failure(context: &ServiceContext, reason: &'static str) {
 
 pub(crate) async fn serve(context: ServiceContext, request: PairingRequest, mut link: FrameLink) {
     let enabled = context.relay.enabled();
-    // 不啟用就不碰限流狀態。
-    let wait_ms = if enabled { context.relay_pairing_guard.wait_ms() } else { 0 };
+    // 不啟用就不碰限流狀態;啟用時檢查與保留名額是同一個動作(並行連線不能各拿一次免費猜碼)。
+    let (attempt, wait_ms) = if enabled {
+        match context.relay_pairing_guard.reserve() {
+            Ok(attempt) => (Some(attempt), 0),
+            Err(wait) => (None, wait),
+        }
+    } else {
+        (None, 0)
+    };
     if let Some(refusal) = precheck(enabled, wait_ms) {
         audit_failure(&context, if enabled { "relay_rate_limited" } else { "relay_not_enabled" });
         return finish_pairing(link, refusal).await;
@@ -88,7 +113,9 @@ pub(crate) async fn serve(context: ServiceContext, request: PairingRequest, mut 
         Ok(issued) => issued,
         Err(PairingFailure::Invalid) => {
             // 只有猜錯(不認得的碼)計入限流;與 HTTP 共用的全域 5 次清碼在兌換裡。
-            context.relay_pairing_guard.record_failure();
+            if let Some(attempt) = attempt {
+                attempt.failed();
+            }
             audit_failure(&context, "pairing_code_invalid");
             return finish_pairing(link, failed(FailureReason::InvalidPairingCode)).await;
         }
@@ -105,6 +132,8 @@ pub(crate) async fn serve(context: ServiceContext, request: PairingRequest, mut 
             return finish_pairing(link, failed(FailureReason::PairingUnavailable)).await;
         }
     };
+    // 兌換成功(不是猜錯):歸還名額,不計失敗。
+    drop(attempt);
     let device = issued.device;
     let device_token = issued.device_token;
     let now = SystemTime::now();
@@ -128,6 +157,8 @@ pub(crate) async fn serve(context: ServiceContext, request: PairingRequest, mut 
         now,
     );
     let (Some(verification_code), Some(expires_at)) = (device.verification_code.clone(), device.approval_expires_at) else {
+        // 沒有驗證碼或期限:這筆待核准無法完成,不能留著讓人核准出沒人持有權杖的孤兒。
+        context.approvals.abandoned(&device.device_id).await;
         return finish_pairing(link, failed(FailureReason::PairingUnavailable)).await;
     };
     let pending = PairingStatus::Pending {
@@ -135,6 +166,7 @@ pub(crate) async fn serve(context: ServiceContext, request: PairingRequest, mut 
         expires_at: rfc3339(expires_at),
     };
     if link.outgoing.send(Frame::PairingStatus(pending)).await.is_err() {
+        context.approvals.abandoned(&device.device_id).await;
         return;
     }
     context.approvals.opened(&device).await;
@@ -147,7 +179,7 @@ pub(crate) async fn serve(context: ServiceContext, request: PairingRequest, mut 
                     Ok(_) => None,
                     // 廣播落後漏了訊息:改查裝置檔裡這筆現在的狀態。
                     Err(RecvError::Lagged(_)) => current_outcome(&context, &device_token).await,
-                    Err(RecvError::Closed) => return,
+                    Err(RecvError::Closed) => return context.approvals.abandoned(&device.device_id).await,
                 };
                 let status = match outcome {
                     Some(DeviceApprovalStatus::Approved) => PairingStatus::ApprovedWithToken { device_token },
@@ -158,12 +190,16 @@ pub(crate) async fn serve(context: ServiceContext, request: PairingRequest, mut 
                 return finish_pairing(link, status).await;
             }
             frame = link.incoming.recv() => match frame {
-                // app 離開:待核准照舊留著,到期作廢。
-                None | Some(Frame::Close { .. }) => return,
+                // app 離開:沒有人握著這支權杖了,作廢這筆待核准(只動仍待核准的;已核准的不受影響),核准裝置的卡片跟著關閉。
+                None | Some(Frame::Close { .. }) => return context.approvals.abandoned(&device.device_id).await,
                 // 協定 ping 已由收的 task 回 pong;這不算訊息。
                 Some(Frame::Ping | Frame::Pong) => {}
                 // 待核准期間其他訊息一律拒絕(ADR-0030):回 failed／invalid_message 後關閉。
-                Some(_) => return finish_pairing(link, failed(FailureReason::InvalidMessage)).await,
+                Some(_) => {
+                    // 拒絕後這條連線就關了,app 拿不到權杖:同樣作廢。
+                    context.approvals.abandoned(&device.device_id).await;
+                    return finish_pairing(link, failed(FailureReason::InvalidMessage)).await;
+                }
             },
         }
     }
@@ -172,7 +208,10 @@ pub(crate) async fn serve(context: ServiceContext, request: PairingRequest, mut 
 async fn current_outcome(context: &ServiceContext, device_token: &str) -> Option<DeviceApprovalStatus> {
     let devices = context.devices.clone();
     let token = device_token.to_owned();
-    let state = blocking(move || devices.approval_status(&token, SystemTime::now())).await.ok()?;
+    // 查不到(已撤銷、不認得、讀檔失敗)就當終態的拒絕:否則廣播漏了訊息之後會一直等不到結果。
+    let Ok(state) = blocking(move || devices.approval_status(&token, SystemTime::now())).await else {
+        return Some(DeviceApprovalStatus::Denied);
+    };
     match state.approval {
         Approval::Pending => None,
         Approval::Approved => Some(DeviceApprovalStatus::Approved),
@@ -201,5 +240,40 @@ mod tests {
             })
         );
         assert_eq!(precheck(true, 0), None);
+    }
+
+    fn guard_at(now: &std::sync::Arc<std::sync::atomic::AtomicU64>) -> Guard {
+        let now = now.clone();
+        Guard::new(Some(std::sync::Arc::new(move || now.load(std::sync::atomic::Ordering::SeqCst))))
+    }
+
+    #[test]
+    fn only_one_of_many_parallel_attempts_is_admitted_and_the_rest_are_refused_at_once() {
+        let now = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1_000_000));
+        let guard = guard_at(&now);
+        // 同一毫秒、第一次的結果還沒回來:其餘 7 條並行連線立刻被限流(不排隊),帶要等的毫秒。
+        let results: Vec<_> = (0..8).map(|_| guard.reserve()).collect();
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1, "並行連線合計只有一次猜碼");
+        assert!(results[1..].iter().all(|result| result.as_ref().err().is_some_and(|wait| *wait > 0)));
+        drop(results);
+        // 結果回來(沒猜錯)之後窗口放開。
+        assert!(guard.reserve().is_ok());
+    }
+
+    #[test]
+    fn a_finished_attempt_releases_its_reservation_and_a_failure_is_recorded_once() {
+        let now = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1_000_000));
+        let guard = guard_at(&now);
+        // 結果不是猜錯(例如兌換成功)就歸還名額,不留下失敗。
+        for _ in 0..10 {
+            drop(guard.reserve().expect("放行"));
+        }
+        // 4 次猜錯之後(第 4 次失敗才開始延遲):第 5 次要等。
+        for _ in 0..4 {
+            guard.reserve().expect("放行").failed();
+        }
+        assert_eq!(guard.reserve().err(), Some(500));
+        now.fetch_add(500, std::sync::atomic::Ordering::SeqCst);
+        assert!(guard.reserve().is_ok());
     }
 }

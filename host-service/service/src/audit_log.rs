@@ -76,7 +76,7 @@ pub enum AuditEvent {
         result: &'static str,
     },
     /// 新裝置待核准的結果(raychiutw/purrdr.host#205)。`result`:`auto_approved_first_device`(主機上沒有已核准裝置)、
-    /// `legacy_app_approved`(不認得待核准流程的舊 app，權杖立刻可用)、`pending`、`approved`、`denied`、`expired`、
+    /// `legacy_app_approved`(不認得待核准流程的舊 app，權杖立刻可用)、`pending`、`approved`、`denied`、`expired`、`cancelled`(中繼配對的 app 在核准前離開，待核准作廢)、
     /// `code_mismatch`(核准時驗證碼不符，沒核准;此時 device_name 為空)。`by_device_id` 是核准或拒絕的裝置。
     DeviceApproval {
         device_id: String,
