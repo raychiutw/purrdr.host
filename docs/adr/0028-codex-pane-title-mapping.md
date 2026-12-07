@@ -52,6 +52,7 @@ Codex 忙碌時標題是否被改寫、`terminal_title` 放多個項目時 29 �
   - daemon 在跑時不帶 `--no-daemon` 開 TUI:標題 `proj-a | <ID 前 29 字元>...`,且該 ID 在 daemon 的 `thread/loaded/list` 裡,即 TUI 有連到共用 daemon。
   - daemon 不在時開 `codex`:TUI 自動起 daemon(繼承 herdr Pane 的環境),TUI 結束後 daemon 仍在。
   - 兩個 Pane 的 ID 不同且都在 loaded 清單;`/new` 約 1 秒內標題更新;`resume` 標題為被 resume 的 ID(含 daemon 重啟後)。
-- 仍未驗證:herdr `agent_session` 在共用 daemon 下的錯認(Codex 的 SessionStart hook 要送出第一個 prompt 才觸發,測試未送 prompt);主機服務(Rust)在 Windows 連 daemon 的 AF_UNIX socket(`tokio::net::UnixStream` 在 Windows 不可用,`codex_live` 目前非 unix 為 stub;實測以 `codex app-server proxy --sock <路徑>` 的 stdio 才連得上,Node 的 `net.connect` 對該 socket 回 EACCES)。
+- 仍未驗證:herdr `agent_session` 在共用 daemon 下的錯認(Codex 的 SessionStart hook 要送出第一個 prompt 才觸發,測試未送 prompt)。
+- 主機服務在 Windows 連 daemon(2026-12-07,#242):以 WinSock 原生 AF_UNIX 連 control socket(包成 tokio 的 `TcpStream`),即時層、核准與 `thread/loaded/list` 共用。先前 Node 的 `net.connect` 回 EACCES,是因為 Node 在 Windows 把路徑當成 named pipe。
 - 觀察:Codex 啟動時的「Update available」選單與 Windows sandbox 設定選單會讓標題暫時為空,#230 的 30 秒標題檢查可能誤判成沒生效(結果只是退回 `--no-daemon`)。
-- 結論:Windows 啟動器維持一律帶 `--no-daemon`。要解除,先讓主機服務在 Windows 能查詢 daemon(AF_UNIX 或經 `codex app-server proxy`),否則 Pane 對應在 Windows 不會生效,只剩 herdr 原本(可能認錯)的值。
+- 結論:Windows 啟動器仍維持一律帶 `--no-daemon`。主機服務已能查詢 daemon(#242),解除前還要先驗證 herdr `agent_session` 在共用 daemon 下的錯認(另票)。

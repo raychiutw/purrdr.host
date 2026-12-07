@@ -3,8 +3,6 @@
 //! 切面:真正的 WebSocket client 連主機服務，daemon 是重播真實錄製的 `FakeCodexAppServer`
 //! (`fixtures/codex-0.174.0/02-…`)。主機服務在錄製裡是第二條連線(`B`),測試扮演 Codex TUI(`A`)。
 
-#![cfg(unix)]
-
 mod support;
 
 use std::path::PathBuf;
@@ -36,8 +34,7 @@ struct Fixture {
 impl Fixture {
     async fn start() -> Fixture {
         let home = tempfile::tempdir().unwrap();
-        // unix socket 路徑有長度上限，放在短的 /tmp 底下。
-        let codex = tempfile::tempdir_in("/tmp").unwrap();
+        let codex = support::control_socket::short_temp_dir();
         let snapshot = json!({"id": "", "result": {"type": "session_snapshot", "snapshot": {
             "workspaces": [{"workspace_id": "w1", "label": "demo"}],
             "agents": [{"pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "w1:t1", "agent": "codex", "agent_status": "blocked",
