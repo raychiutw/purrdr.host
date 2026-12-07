@@ -116,8 +116,8 @@ async fn no_pairing_means_no_outbound_connection_at_all() {
     let harness = start(false);
     advance(Duration::from_secs(3600)).await;
 
-    assert_eq!(harness.relay.ticket_requests(), 0, "沒有中繼配對不能向後台領憑證");
-    assert!(harness.relay.connect_attempts().is_empty(), "沒有中繼配對不能連中繼服務");
+    assert_eq!(harness.relay.ticket_requests(), 0, "沒有中繼配對金鑰不能向後台領憑證");
+    assert!(harness.relay.connect_attempts().is_empty(), "沒有中繼配對金鑰不能連中繼服務");
     assert_eq!(harness.control.status().state, RelayState::NotConfigured);
 }
 
