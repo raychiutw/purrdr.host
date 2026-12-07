@@ -63,7 +63,7 @@ _Avoid_: Header、AAD
 _Avoid_: 連線 id、裝置 ID
 
 **純中繼配對**(Relay-only pairing):
-全新裝置不經 HTTPS 或 SSH、只靠中繼完成配對:app 掃配對 QR(帶中繼定位與主機公鑰指紋),在握手前釘住指紋,握手後送加密的配對請求(種類 11),待核准期間在同一條連線收狀態(種類 12),核准規則沿用裝置核准。只限登入同一個會員的 app;主機上沒有已核准裝置時不自動核准(ADR-0030)。
+全新裝置不經 HTTPS 或 SSH、只靠中繼完成配對:app 掃配對 QR(帶中繼定位與主機公鑰指紋),在握手前釘住指紋(公鑰由協商第 2 步帶來,先驗指紋再送 Noise 第一則),握手後送加密的配對請求(種類 11),待核准期間在同一條連線收狀態(種類 12),核准規則沿用裝置核准。只限登入同一個會員的 app;主機上沒有已核准裝置時不自動核准(ADR-0030)。
 _Avoid_: 中繼登入、遠端配對
 
 **重送緩衝**(Replay buffer):
@@ -141,6 +141,10 @@ _Avoid_: app server(單說時分不清是 daemon 還是 TUI 內建的)、Codex s
 **Pane 標題對應**(Pane title mapping):
 主機服務以 Codex 寫在 Pane 終端機標題裡的 thread ID 前綴,判斷「這個 Pane 是 daemon 裡哪一段 thread」;對不上或有歧義就是未綁定,不猜(raychiutw/purrdr.host#217,ADR-0028)。不採用 herdr 回報的 `agent_session`,因為共用 daemon 會讓它認錯。
 _Avoid_: Pane 綁定(與 herdr 的 `agent_session` 混淆)、thread 推測
+
+**自訂答案**(Custom answer):
+使用者對提問(`agent_request` 的 question)在選項之外自行輸入的答案(`question.answer` 的 `text`)。題目的 `allow_other` 說明這題能不能自訂:`false` 表示不能,省略表示可以;只是給 app 的提示,不能自訂的題目收到自訂答案時主機服務仍然拒絕。
+_Avoid_: 其他(Other)、自由輸入
 
 **Agent hook**(Agent hook):
 裝在 Agent 設定裡、在特定時刻通知主機服務的掛勾;只對 herdr Pane 內的 session 生效(purrdr.ios#ADR-0020)。

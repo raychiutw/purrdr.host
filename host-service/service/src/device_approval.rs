@@ -112,6 +112,30 @@ impl ApprovalHub {
         });
     }
 
+    /// 待核准的裝置自己放棄(中繼配對的 app 在核准前離開,沒有人握著權杖):作廢、記稽核、通知核准裝置卡片關閉。
+    /// 只作廢仍待核准的;已核准或已結束的不動(沒作廢就不記稽核、不廣播)。
+    pub async fn abandoned(&self, device_id: &str) {
+        let devices = self.devices.clone();
+        let id = device_id.to_owned();
+        let now = SystemTime::now();
+        let Ok(Some(device)) = blocking(move || devices.cancel_pending(&id, now)).await else {
+            return;
+        };
+        self.audit.record(
+            AuditEvent::DeviceApproval {
+                device_id: device.device_id.clone(),
+                device_name: device.name.clone(),
+                result: "cancelled",
+                by_device_id: None,
+            },
+            now,
+        );
+        let _ = self.changes.send(Change::Closed {
+            approval_id: device.device_id,
+            outcome: DeviceApprovalStatus::Denied,
+        });
+    }
+
     fn register_online(&self, device_id: &str) -> OnlineGuard {
         *self
             .online

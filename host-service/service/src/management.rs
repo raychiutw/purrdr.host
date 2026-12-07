@@ -151,7 +151,13 @@ fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: S
         .map_err(|error| format!("cannot save pairing code in {}: {error}", state_directory.display()))?;
     AuditLog::new(state_directory).record(AuditEvent::PairingCodeCreated { read_only }, now);
 
-    let invitation = format!("purrdr://pair?address={}&code={}", percent_encoded(&address), pairing_code.code);
+    let (invitation_fields, warning) = relay_invitation_fields(state_directory);
+    let invitation = format!(
+        "purrdr://pair?address={}&code={}{}",
+        percent_encoded(&address),
+        pairing_code.code,
+        invitation_fields
+    );
     let qr_code = QrCode::new(invitation.as_bytes()).map_err(|error| format!("cannot render QR code: {error}"))?;
     // 終端機多半是深色背景：反轉顏色，讓 QR code 以淺底深點呈現。
     let rendered = qr_code
@@ -172,7 +178,37 @@ fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: S
         pairing_code.code
     );
     let _ = writeln!(output, "  Link:         {invitation}");
+    if let Some(warning) = warning {
+        let _ = writeln!(output, "{warning}");
+    }
     Ok(output)
+}
+
+/// 主機已啟用中繼時,連結多帶的兩個選填欄位(中繼定位與主機 Noise 公鑰指紋,ADR-0030);沒啟用或配對檔讀不出來回空字串,連結維持原樣(HTTPS／SSH 配對照常)。
+/// 身分金鑰只做唯讀載入,不會因為印配對連結而建立(身分由主機服務啟動時建立);已啟用中繼卻讀不到指紋時,欄位照樣省略,
+/// 但回一行警告讓使用者看得到(而不是悄悄少掉中繼配對)。
+fn relay_invitation_fields(state_directory: &Path) -> (String, Option<String>) {
+    use crate::relay::PairingStore;
+    use crate::relay::pairing_wire::{host_fingerprint, invitation_suffix};
+    let Some(key_hash) = PairingStore::new(state_directory).load().ok().flatten().and_then(|pairing| pairing.key_hash()) else {
+        return (String::new(), None);
+    };
+    match crate::host_identity::load(state_directory) {
+        Ok(Some(identity)) => (invitation_suffix(&key_hash, &host_fingerprint(identity.noise_public())), None),
+        Ok(None) => (
+            String::new(),
+            Some(
+                "Warning: relay is enabled but the host identity key does not exist yet (start the host service once); the link has no relay fields."
+                    .to_owned(),
+            ),
+        ),
+        Err(error) => (
+            String::new(),
+            Some(format!(
+                "Warning: relay is enabled but the host identity key cannot be read ({error}); the link has no relay fields."
+            )),
+        ),
+    }
 }
 
 /// 安裝流程寫在 `config.json` 的 `https_address`。

@@ -445,6 +445,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         question_confirmation_wait: config.question_confirmation_wait,
         revocations: tokio::sync::broadcast::channel(REVOCATION_CHANNEL_CAPACITY).0,
         relay: relay_control,
+        relay_pairing_guard: std::sync::Arc::new(relay::pairing_service::Guard::new(config.relay.pairing_clock.clone())),
     };
     let relay_task = host_identity.as_ref().map(|identity| {
         let runtime = config.relay;
@@ -454,7 +455,12 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
             let serving = serving.clone();
             Box::pin(connection::serve(channel, serving, token))
         });
-        context.relay.spawn(runtime.backend, handshake, accept, log.clone())
+        let pairing = context.clone();
+        let pair: relay::session::PairAccept = std::sync::Arc::new(move |request, link| {
+            let pairing = pairing.clone();
+            Box::pin(relay::pairing_service::serve(pairing, request, link))
+        });
+        context.relay.spawn_with_pairing(runtime.backend, handshake, accept, pair, log.clone())
     });
     let codex_requests = codex_requests::spawn(&context);
     let router = http::router(context.clone());

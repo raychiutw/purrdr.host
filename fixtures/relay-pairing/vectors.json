@@ -1,0 +1,345 @@
+{
+  "description": "純中繼配對的共用向量(purrdr.host#255、ADR-0030):QR／連結格式、加密訊息種類 11(配對請求)與 12(配對狀態)的明文位元組(Noise 加密之前)、配對碼猜測的限流時序。格式與欄位的說明見 README.md。",
+  "messages": {
+    "malformed": [
+      {
+        "decodes_as": "pairing_request",
+        "name": "request_in_a_status_frame",
+        "plaintext": "0c7b2276223a317d",
+        "result": "wrong_kind"
+      },
+      {
+        "decodes_as": "pairing_request",
+        "name": "request_with_an_unknown_version",
+        "plaintext": "0b7b2276223a322c2270616972696e675f636f6465223a224b37514d2d32585041222c226465766963655f6e616d65223a2278222c226465766963655f617070726f76616c223a747275657d",
+        "result": "unsupported_version"
+      },
+      {
+        "decodes_as": "pairing_request",
+        "name": "request_without_a_pairing_code",
+        "plaintext": "0b7b2276223a312c226465766963655f6e616d65223a2278222c226465766963655f617070726f76616c223a747275657d",
+        "result": "malformed"
+      },
+      {
+        "decodes_as": "pairing_request",
+        "name": "request_that_is_not_json",
+        "plaintext": "0b6e6f74206a736f6e",
+        "result": "malformed"
+      },
+      {
+        "decodes_as": "pairing_request",
+        "name": "request_with_no_bytes",
+        "plaintext": "",
+        "result": "malformed"
+      },
+      {
+        "decodes_as": "pairing_status",
+        "name": "status_in_a_request_frame",
+        "plaintext": "0b7b2276223a312c22737461747573223a22617070726f766564227d",
+        "result": "wrong_kind"
+      },
+      {
+        "decodes_as": "pairing_status",
+        "name": "status_with_an_unknown_version",
+        "plaintext": "0c7b2276223a322c22737461747573223a22617070726f766564227d",
+        "result": "unsupported_version"
+      },
+      {
+        "decodes_as": "pairing_status",
+        "name": "status_with_an_unknown_status",
+        "plaintext": "0c7b2276223a312c22737461747573223a226d61796265227d",
+        "result": "malformed"
+      },
+      {
+        "decodes_as": "pairing_status",
+        "name": "status_with_an_unknown_failure_reason",
+        "plaintext": "0c7b2276223a312c22737461747573223a226661696c6564222c22726561736f6e223a226772656d6c696e73227d",
+        "result": "malformed"
+      }
+    ],
+    "pairing_request": [
+      {
+        "json": "{\"v\":1,\"pairing_code\":\"K7QM-2XPA\",\"device_name\":\"Ray 的 iPhone\",\"device_approval\":true}",
+        "name": "request_with_device_approval",
+        "plaintext": "0b7b2276223a312c2270616972696e675f636f6465223a224b37514d2d32585041222c226465766963655f6e616d65223a2252617920e79a84206950686f6e65222c226465766963655f617070726f76616c223a747275657d"
+      },
+      {
+        "json": "{\"v\":1,\"pairing_code\":\"K7QM-2XPA\",\"device_name\":\"Ray 的 iPhone\",\"device_approval\":false}",
+        "name": "request_without_device_approval",
+        "plaintext": "0b7b2276223a312c2270616972696e675f636f6465223a224b37514d2d32585041222c226465766963655f6e616d65223a2252617920e79a84206950686f6e65222c226465766963655f617070726f76616c223a66616c73657d"
+      }
+    ],
+    "pairing_status": [
+      {
+        "json": "{\"v\":1,\"status\":\"pending\",\"verification_code\":\"123456\",\"expires_at\":\"2026-12-07T10:10:00Z\"}",
+        "name": "pending",
+        "plaintext": "0c7b2276223a312c22737461747573223a2270656e64696e67222c22766572696669636174696f6e5f636f6465223a22313233343536222c22657870697265735f6174223a22323032362d31322d30375431303a31303a30305a227d"
+      },
+      {
+        "json": "{\"v\":1,\"status\":\"approved\"}",
+        "name": "approved",
+        "plaintext": "0c7b2276223a312c22737461747573223a22617070726f766564227d"
+      },
+      {
+        "json": "{\"v\":1,\"status\":\"approved\",\"device_token\":\"purrdr_dt_0123456789abcdef\"}",
+        "name": "approved_with_device_token",
+        "plaintext": "0c7b2276223a312c22737461747573223a22617070726f766564222c226465766963655f746f6b656e223a227075727264725f64745f30313233343536373839616263646566227d"
+      },
+      {
+        "json": "{\"v\":1,\"status\":\"denied\"}",
+        "name": "denied",
+        "plaintext": "0c7b2276223a312c22737461747573223a2264656e696564227d"
+      },
+      {
+        "json": "{\"v\":1,\"status\":\"expired\"}",
+        "name": "expired",
+        "plaintext": "0c7b2276223a312c22737461747573223a2265787069726564227d"
+      },
+      {
+        "json": "{\"v\":1,\"status\":\"failed\",\"reason\":\"invalid_pairing_code\"}",
+        "name": "failed_invalid_pairing_code",
+        "plaintext": "0c7b2276223a312c22737461747573223a226661696c6564222c22726561736f6e223a22696e76616c69645f70616972696e675f636f6465227d"
+      },
+      {
+        "json": "{\"v\":1,\"status\":\"failed\",\"reason\":\"rate_limited\",\"retry_after_ms\":500}",
+        "name": "failed_rate_limited",
+        "plaintext": "0c7b2276223a312c22737461747573223a226661696c6564222c22726561736f6e223a22726174655f6c696d69746564222c2272657472795f61667465725f6d73223a3530307d"
+      },
+      {
+        "json": "{\"v\":1,\"status\":\"failed\",\"reason\":\"no_approved_device\"}",
+        "name": "failed_no_approved_device",
+        "plaintext": "0c7b2276223a312c22737461747573223a226661696c6564222c22726561736f6e223a226e6f5f617070726f7665645f646576696365227d"
+      },
+      {
+        "json": "{\"v\":1,\"status\":\"failed\",\"reason\":\"unsupported_version\"}",
+        "name": "failed_unsupported_version",
+        "plaintext": "0c7b2276223a312c22737461747573223a226661696c6564222c22726561736f6e223a22756e737570706f727465645f76657273696f6e227d"
+      },
+      {
+        "json": "{\"v\":1,\"status\":\"failed\",\"reason\":\"invalid_message\"}",
+        "name": "failed_invalid_message",
+        "plaintext": "0c7b2276223a312c22737461747573223a226661696c6564222c22726561736f6e223a22696e76616c69645f6d657373616765227d"
+      },
+      {
+        "json": "{\"v\":1,\"status\":\"failed\",\"reason\":\"pairing_unavailable\"}",
+        "name": "failed_pairing_unavailable",
+        "plaintext": "0c7b2276223a312c22737461747573223a226661696c6564222c22726561736f6e223a2270616972696e675f756e617661696c61626c65227d"
+      }
+    ],
+    "shape": "明文 = [種類 1 byte][UTF-8 JSON];JSON 一律帶 \"v\":1;解碼時忽略不認得的額外欄位,不認得的版本回 unsupported_version"
+  },
+  "qr": {
+    "inputs": {
+      "address": "https://studio.example-tailnet.ts.net",
+      "code": "K7QM-2XPA",
+      "host_fingerprint": "300c9c9603b92a4b39ed3958bf9240114804db4fd373012c0ca47432d63425ae",
+      "host_noise_public_key": "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+      "relay_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "relay_key_hash": "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd"
+    },
+    "links": {
+      "relay_disabled": "purrdr://pair?address=https%3A%2F%2Fstudio.example-tailnet.ts.net&code=K7QM-2XPA",
+      "relay_enabled": "purrdr://pair?address=https%3A%2F%2Fstudio.example-tailnet.ts.net&code=K7QM-2XPA&relay_key_hash=630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd&host_fingerprint=300c9c9603b92a4b39ed3958bf9240114804db4fd373012c0ca47432d63425ae"
+    },
+    "parameters": {
+      "host_fingerprint": "選填:主機 Noise 靜態公鑰(32 bytes 原始位元組)的 SHA-256,小寫 hex,64 字元",
+      "relay_key_hash": "選填:中繼配對金鑰(64 位小寫 hex = 32 bytes)的 SHA-256,小寫 hex,64 字元;與 relay.status 的 key_hash 同一個值",
+      "rule": "兩個欄位一起出現或一起省略;主機啟用中繼才帶;位於既有的 address、code 之後"
+    }
+  },
+  "rate_limit": {
+    "cases": [
+      {
+        "name": "three_free_failures_then_doubling_delay",
+        "steps": [
+          {
+            "check_at_ms": 0,
+            "wait_ms": 0
+          },
+          {
+            "fail_at_ms": 0
+          },
+          {
+            "check_at_ms": 0,
+            "wait_ms": 0
+          },
+          {
+            "fail_at_ms": 10
+          },
+          {
+            "check_at_ms": 10,
+            "wait_ms": 0
+          },
+          {
+            "fail_at_ms": 20
+          },
+          {
+            "check_at_ms": 20,
+            "wait_ms": 0
+          },
+          {
+            "fail_at_ms": 30
+          },
+          {
+            "check_at_ms": 30,
+            "wait_ms": 500
+          },
+          {
+            "check_at_ms": 529,
+            "wait_ms": 1
+          },
+          {
+            "check_at_ms": 530,
+            "wait_ms": 0
+          },
+          {
+            "fail_at_ms": 530
+          },
+          {
+            "check_at_ms": 530,
+            "wait_ms": 1000
+          },
+          {
+            "check_at_ms": 1529,
+            "wait_ms": 1
+          },
+          {
+            "check_at_ms": 1530,
+            "wait_ms": 0
+          },
+          {
+            "fail_at_ms": 1530
+          },
+          {
+            "check_at_ms": 1530,
+            "wait_ms": 2000
+          },
+          {
+            "fail_at_ms": 3530
+          },
+          {
+            "check_at_ms": 3530,
+            "wait_ms": 4000
+          },
+          {
+            "fail_at_ms": 7530
+          },
+          {
+            "check_at_ms": 7530,
+            "wait_ms": 5000
+          },
+          {
+            "fail_at_ms": 12530
+          },
+          {
+            "check_at_ms": 12530,
+            "wait_ms": 5000
+          }
+        ]
+      },
+      {
+        "name": "failing_while_waiting_still_counts",
+        "steps": [
+          {
+            "fail_at_ms": 0
+          },
+          {
+            "fail_at_ms": 0
+          },
+          {
+            "fail_at_ms": 0
+          },
+          {
+            "fail_at_ms": 0
+          },
+          {
+            "check_at_ms": 0,
+            "wait_ms": 500
+          },
+          {
+            "fail_at_ms": 100
+          },
+          {
+            "check_at_ms": 100,
+            "wait_ms": 1000
+          }
+        ]
+      },
+      {
+        "name": "resets_after_sixty_seconds_without_failure",
+        "steps": [
+          {
+            "fail_at_ms": 0
+          },
+          {
+            "fail_at_ms": 0
+          },
+          {
+            "fail_at_ms": 0
+          },
+          {
+            "fail_at_ms": 0
+          },
+          {
+            "fail_at_ms": 0
+          },
+          {
+            "fail_at_ms": 0
+          },
+          {
+            "fail_at_ms": 0
+          },
+          {
+            "fail_at_ms": 0
+          },
+          {
+            "check_at_ms": 0,
+            "wait_ms": 5000
+          },
+          {
+            "check_at_ms": 5000,
+            "wait_ms": 0
+          },
+          {
+            "fail_at_ms": 59999
+          },
+          {
+            "check_at_ms": 59999,
+            "wait_ms": 5000
+          },
+          {
+            "check_at_ms": 119999,
+            "wait_ms": 0
+          },
+          {
+            "fail_at_ms": 119999
+          },
+          {
+            "fail_at_ms": 119999
+          },
+          {
+            "fail_at_ms": 119999
+          },
+          {
+            "check_at_ms": 119999,
+            "wait_ms": 0
+          },
+          {
+            "fail_at_ms": 119999
+          },
+          {
+            "check_at_ms": 119999,
+            "wait_ms": 500
+          }
+        ]
+      }
+    ],
+    "constants": {
+      "free_failures": 3,
+      "initial_delay_ms": 500,
+      "max_delay_ms": 5000,
+      "reset_after_ms": 60000
+    },
+    "rule": "全域(不分來源):前 3 次失敗免費;第 4 次失敗起,最近一次失敗之後要等 500 ms,之後每多一次失敗倍增,上限 5000 ms;距離最近一次失敗滿 60000 ms 沒有再失敗,失敗次數歸零;不永久鎖定。wait_ms 是「此刻還要等多久才能再試」。"
+  }
+}

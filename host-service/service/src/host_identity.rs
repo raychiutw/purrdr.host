@@ -56,6 +56,11 @@ impl HostIdentity {
         })
     }
 
+    /// Noise 靜態公鑰(32 bytes);配對 QR 帶它的 SHA-256 指紋(ADR-0030)。
+    pub(crate) fn noise_public(&self) -> &[u8; SECRET_BYTES] {
+        &self.noise_public
+    }
+
     /// Noise 響應端的靜態私鑰(中繼模式,ADR-0027)。
     pub(crate) fn noise_secret(&self) -> &[u8; SECRET_BYTES] {
         &self.noise_secret
@@ -74,6 +79,15 @@ impl HostIdentity {
             signing_public_key: hex(self.signing.public_key().as_ref()),
             challenge_signature,
         }
+    }
+}
+
+/// 唯讀載入身分金鑰:沒有檔案回 `None`,**不會建立**(`purrdr pair` 這類只讀的指令用;身分由主機服務啟動時建立)。
+pub(crate) fn load(state_directory: &Path) -> io::Result<Option<HostIdentity>> {
+    match std::fs::read_to_string(state_directory.join(IDENTITY_FILE)) {
+        Ok(saved) => parse(&saved).map(Some),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
 }
 

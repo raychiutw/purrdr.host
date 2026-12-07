@@ -95,6 +95,7 @@ impl AntigravityQuestions {
                     })
                     .collect(),
                 multi_select: question.multi_select,
+                allow_other: None,
             })
             .collect();
         let call_step = pending.call_step;

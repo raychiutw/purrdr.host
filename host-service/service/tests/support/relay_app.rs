@@ -8,6 +8,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use ml_kem::ml_kem_768::{Ciphertext, DecapsulationKey};
 use ml_kem::{Decapsulate, KeyExport, Seed};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use snow::{Builder, TransportState};
 
 pub const SUITE: &str = "mlkem768-nkpsk0-x25519-chachapoly-sha256-v1";
@@ -27,6 +28,11 @@ pub fn prologue(version: u32, offered: &[String], selected: &str, kem_public_key
         bytes.extend_from_slice(field);
     }
     bytes
+}
+
+/// 主機 Noise 靜態公鑰(32 bytes 原始位元組)的 SHA-256,小寫 hex:QR 的 `host_fingerprint`(ADR-0030)。
+pub fn fingerprint(host_public_key: &[u8]) -> String {
+    Sha256::digest(host_public_key).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 pub struct App {
@@ -59,8 +65,31 @@ impl App {
         )
     }
 
-    /// 收到主機的明文回覆後，解封裝、算 prologue 與 Noise 第一則。`offered` 是 app 自己送出的列表(不是中繼轉給主機的那份)。
-    pub fn answer(&self, offered: &[&str], reply: &str, host_public_key: &[u8; 32], ephemeral: Option<[u8; 32]>) -> Result<AppHandshake, String> {
+    /// 收到主機的明文回覆後:主機靜態公鑰取自回覆的 `host_public_key`(app 只有 QR 的指紋,沒有公鑰),
+    /// 先驗 SHA-256(公鑰) 等於 QR 的 `host_fingerprint`,不符就在送出 Noise 第一則**之前**中止(ADR-0030);
+    /// 再解封裝、算 prologue 與 Noise 第一則。`offered` 是 app 自己送出的列表(不是中繼轉給主機的那份)。
+    pub fn answer(&self, offered: &[&str], reply: &str, qr_host_fingerprint: &str, ephemeral: Option<[u8; 32]>) -> Result<AppHandshake, String> {
+        let value: Value = serde_json::from_str(reply).map_err(|error| error.to_string())?;
+        if let Some(code) = value["error"]["code"].as_str() {
+            return Err(code.to_owned());
+        }
+        let key_hex = value["host_public_key"].as_str().ok_or("no host_public_key")?;
+        let is_lowercase_hex = key_hex.len() == 64 && key_hex.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+        if !is_lowercase_hex {
+            return Err("malformed host_public_key".to_owned());
+        }
+        let mut host_public_key = [0u8; 32];
+        for (index, byte) in host_public_key.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&key_hex[index * 2..index * 2 + 2], 16).unwrap();
+        }
+        if fingerprint(&host_public_key) != qr_host_fingerprint {
+            return Err("host_fingerprint_mismatch".to_owned());
+        }
+        self.answer_with_key(offered, reply, &host_public_key, ephemeral)
+    }
+
+    /// 與 `answer` 相同,但直接給定 Noise 的遠端靜態公鑰、不驗指紋(測試「app 釘錯公鑰時 Noise 本身也會失敗」)。
+    pub fn answer_with_key(&self, offered: &[&str], reply: &str, host_public_key: &[u8; 32], ephemeral: Option<[u8; 32]>) -> Result<AppHandshake, String> {
         let reply: Value = serde_json::from_str(reply).map_err(|error| error.to_string())?;
         if let Some(code) = reply["error"]["code"].as_str() {
             return Err(code.to_owned());
@@ -135,6 +164,39 @@ impl AppChannel {
     /// 加密通道裡的第一個訊息:裝置權杖(種類 5)。
     pub fn auth(&mut self, token: &str) -> Vec<u8> {
         self.seal(5, token.as_bytes())
+    }
+
+    /// 種類 11 的明文(Noise 加密之前):`[11][UTF-8 JSON]`,欄位順序照 fixtures/relay-pairing/README.md,獨立於主機實作。
+    pub fn pairing_request_plaintext(pairing_code: &str, device_name: &str, device_approval: bool) -> Vec<u8> {
+        let json = format!(
+            r#"{{"v":1,"pairing_code":{},"device_name":{},"device_approval":{device_approval}}}"#,
+            serde_json::to_string(pairing_code).unwrap(),
+            serde_json::to_string(device_name).unwrap(),
+        );
+        let mut plaintext = vec![11];
+        plaintext.extend_from_slice(json.as_bytes());
+        plaintext
+    }
+
+    /// 種類 11:配對請求,取代種類 5 的裝置權杖,是握手後的第一個加密訊息。
+    pub fn pairing_request(&mut self, pairing_code: &str, device_name: &str, device_approval: bool) -> Vec<u8> {
+        let plaintext = Self::pairing_request_plaintext(pairing_code, device_name, device_approval);
+        self.seal(plaintext[0], &plaintext[1..])
+    }
+
+    /// 種類 11,內容原樣(測試版本不認得、格式錯誤的請求)。
+    pub fn pairing_request_raw(&mut self, json: &str) -> Vec<u8> {
+        self.seal(11, json.as_bytes())
+    }
+
+    /// 解主機送來的一則配對狀態(種類 12):回 JSON 原文位元組與解析結果;種類不是 12 就失敗。
+    pub fn open_pairing_status(&mut self, ciphertext: &[u8]) -> Result<(Vec<u8>, Value), String> {
+        let (kind, content) = self.open(ciphertext)?;
+        if kind != 12 {
+            return Err(format!("expected kind 12, got {kind}"));
+        }
+        let value = serde_json::from_slice(&content).map_err(|error| error.to_string())?;
+        Ok((content, value))
     }
 
     /// 一則文字訊息(種類 1 = 最後一段;只給 65518 bytes 以內的)。

@@ -414,7 +414,9 @@ fn question_seed(params: &Value, target: &Target) -> Option<Seed> {
             })
             .collect::<Option<_>>()?;
         ids.push(entry["id"].as_str()?.to_owned());
-        allow_other.push(entry["isOther"].as_bool().unwrap_or(false));
+        // daemon 的 `isOther` 對應內部與協定的 `allow_other`(可否自訂答案),全 host 只有這一行用 daemon 的名稱。
+        let custom_allowed = entry["isOther"].as_bool().unwrap_or(false);
+        allow_other.push(custom_allowed);
         // 密碼之類的答案不經手機。
         secret |= entry["isSecret"].as_bool().unwrap_or(false);
         questions.push(AskedQuestion {
@@ -425,6 +427,8 @@ fn question_seed(params: &Value, target: &Target) -> Option<Seed> {
         shown.push(Question {
             question: text,
             header: entry["header"].as_str().map(str::to_owned),
+            // 只在「有選項又不能自訂」時才送 false;純文字題與可自訂的題目省略。
+            allow_other: (!custom_allowed && !options.is_empty()).then_some(false),
             options,
             multi_select: false,
         });
