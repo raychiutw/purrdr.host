@@ -953,7 +953,8 @@ mod powershell_script {
 
     use super::*;
 
-    /// PATH 上放一個假的「真 codex」(`codex.ps1`),把收到的參數一行一個印出來。
+    /// PATH 上放一個假的「真 codex」(`codex.ps1`),把收到的參數一行一個印出來;`FAKE_CODEX_SLEEP` 秒後以 `FAKE_CODEX_EXIT` 結束。
+    /// 也放一個假的 `herdr.ps1`:`pane get` 印出標題為 `FAKE_TITLE` 的 Pane;`FAKE_PANE_GONE=1` 時像 Pane 不存在一樣失敗。
     struct Scene {
         harness: Harness,
         real_bin: PathBuf,
@@ -966,7 +967,16 @@ mod powershell_script {
         std::fs::create_dir_all(&real_bin).unwrap();
         std::fs::write(
             real_bin.join("codex.ps1"),
-            "foreach ($argument in $args) { [Console]::Out.WriteLine($argument) }\r\n",
+            "foreach ($argument in $args) { [Console]::Out.WriteLine($argument) }\r\n\
+             if ($env:FAKE_CODEX_SLEEP) { Start-Sleep -Seconds ([int]$env:FAKE_CODEX_SLEEP) }\r\n\
+             if ($env:FAKE_CODEX_EXIT) { exit ([int]$env:FAKE_CODEX_EXIT) }\r\n",
+        )
+        .unwrap();
+        std::fs::write(
+            real_bin.join("herdr.ps1"),
+            "if ($env:FAKE_PANE_GONE -eq '1') { '{\"error\":{\"code\":\"pane_not_found\"}}'; exit 1 }\r\n\
+             $title = [string]$env:FAKE_TITLE\r\n\
+             @{ id = 'x'; result = @{ pane = @{ agent_session = @{ id = '019e1111-2222-7333-8444-555566667777' }; pane_id = 'p_1'; terminal_title = $title }; type = 'pane_info' } } | ConvertTo-Json -Depth 5 -Compress\r\n",
         )
         .unwrap();
         Scene { harness, real_bin }
@@ -978,9 +988,21 @@ mod powershell_script {
         errors: String,
     }
 
+    const IN_PANE: [(&str, &str); 3] = [("HERDR_ENV", "1"), ("HERDR_PANE_ID", "p_1"), ("HERDR_SOCKET_PATH", r"C:\tmp\a.sock")];
+    const NOT_ELEVATED: (&str, &str) = ("PURRDR_CODEX_ELEVATED", "0");
+    const MARKER: &str = ".purrdr/codex-launcher/title-unverified";
+    const TITLE_CONFIG: &str = "[tui]\nterminal_title = [\"spinner\", \"project\", \"thread-id\"]\n";
+    const TITLE_WITH_ID: &str = "proj | 019e5c1a-2b3c-7d4e-8f9a-1b2c3...";
+
     impl Scene {
-        /// 以 `-NoProfile` 啟動 shell、dot-source 安裝寫入的 profile,再執行 `script`;shell 不存在就回 `None`(略過)。
         fn run(&self, shell: &str, with_codex_on_path: bool, in_herdr_pane: bool, script: &str) -> Option<Outcome> {
+            let environment: &[(&str, &str)] = if in_herdr_pane { &IN_PANE } else { &[] };
+            self.run_in(shell, with_codex_on_path, environment, script)
+        }
+
+        /// 以 `-NoProfile` 啟動 shell、dot-source 安裝寫入的 profile,再執行 `script`;shell 不存在就回 `None`(略過)。
+        /// 家目錄指到測試的暫存資料夾,不讀這台電腦真的 Codex 設定。
+        fn run_in(&self, shell: &str, with_codex_on_path: bool, environment: &[(&str, &str)], script: &str) -> Option<Outcome> {
             let profile = self.harness.path(PROFILE_7);
             let mut paths: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
             paths.retain(|path| !path.join("codex.ps1").exists() && !path.join("codex.cmd").exists() && !path.join("codex.exe").exists());
@@ -992,14 +1014,21 @@ mod powershell_script {
                 .args(["-NoProfile", "-NonInteractive", "-Command"])
                 .arg(format!(". '{}'; {script}; exit $LASTEXITCODE", profile.display()))
                 .env("PATH", std::env::join_paths(paths).unwrap())
-                .env_remove("HERDR_ENV")
-                .env_remove("HERDR_PANE_ID")
-                .env_remove("HERDR_SOCKET_PATH");
-            if in_herdr_pane {
-                command
-                    .env("HERDR_ENV", "1")
-                    .env("HERDR_PANE_ID", "p_1")
-                    .env("HERDR_SOCKET_PATH", r"C:\tmp\a.sock");
+                .env("USERPROFILE", self.harness.path(""))
+                .env("HOME", self.harness.path(""));
+            for name in [
+                "HERDR_ENV",
+                "HERDR_PANE_ID",
+                "HERDR_SOCKET_PATH",
+                "HERDR_BIN_PATH",
+                "CODEX_HOME",
+                "PURRDR_CODEX_ELEVATED",
+                "PURRDR_CODEX_TITLE_WAIT",
+            ] {
+                command.env_remove(name);
+            }
+            for (name, value) in environment {
+                command.env(name, value);
             }
             let output = command.output().ok()?;
             Some(Outcome {
@@ -1007,6 +1036,33 @@ mod powershell_script {
                 lines: String::from_utf8_lossy(&output.stdout).lines().map(str::to_owned).collect(),
                 errors: String::from_utf8_lossy(&output.stderr).into_owned(),
             })
+        }
+
+        /// 在 Pane 裡、非提升權限,加上 `extra` 環境變數執行 `codex resume`。
+        fn launch(&self, shell: &str, extra: &[(&str, &str)]) -> Option<Outcome> {
+            let mut environment = IN_PANE.to_vec();
+            environment.push(NOT_ELEVATED);
+            environment.extend_from_slice(extra);
+            self.run_in(shell, true, &environment, "codex resume")
+        }
+
+        fn marker_exists(&self) -> bool {
+            self.harness.path(MARKER).exists()
+        }
+
+        /// 檔案的修改時間設成現在加 `offset_seconds`(可為負)。
+        fn touch(&self, relative: &str, offset_seconds: i64) {
+            let path = self.harness.path(relative);
+            if !path.exists() {
+                self.harness.write(relative, "");
+            }
+            let now = std::time::SystemTime::now();
+            let when = if offset_seconds >= 0 {
+                now + std::time::Duration::from_secs(offset_seconds as u64)
+            } else {
+                now - std::time::Duration::from_secs(offset_seconds.unsigned_abs())
+            };
+            std::fs::File::options().write(true).open(path).unwrap().set_modified(when).unwrap();
         }
     }
 
@@ -1055,6 +1111,194 @@ mod powershell_script {
             assert_eq!(outcome.code, 127, "{shell}");
             assert!(outcome.lines.is_empty(), "{shell}: {:?}", outcome.lines);
             assert!(outcome.errors.contains("couldn't find Codex"), "{shell}: {}", outcome.errors);
+        }
+    }
+
+    // MARK: 共用 daemon(raychiutw/purrdr.host#261、ADR-0028)
+
+    #[tokio::test]
+    async fn a_thread_id_title_setting_keeps_a_non_elevated_pane_on_the_shared_daemon() {
+        let scene = scene().await;
+        scene.harness.write(".codex/config.toml", TITLE_CONFIG);
+        for shell in SHELLS {
+            let Some(outcome) = scene.launch(shell, &[("FAKE_TITLE", TITLE_WITH_ID)]) else {
+                continue;
+            };
+            assert_eq!(outcome.lines, ["resume"], "{shell}: {}", outcome.errors);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_elevated_terminal_keeps_no_daemon_because_codex_cannot_start_the_daemon_there() {
+        let scene = scene().await;
+        scene.harness.write(".codex/config.toml", TITLE_CONFIG);
+        let environment = [IN_PANE[0], IN_PANE[1], IN_PANE[2], ("PURRDR_CODEX_ELEVATED", "1")];
+        for shell in SHELLS {
+            let Some(outcome) = scene.run_in(shell, true, &environment, "codex resume") else {
+                continue;
+            };
+            assert_eq!(outcome.lines, ["--no-daemon", "resume"], "{shell}: {}", outcome.errors);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_no_daemon_the_user_gave_is_kept_with_the_setting_and_starts_no_watcher() {
+        let scene = scene().await;
+        scene.harness.write(".codex/config.toml", TITLE_CONFIG);
+        let mut environment = IN_PANE.to_vec();
+        environment.extend([
+            NOT_ELEVATED,
+            ("PURRDR_CODEX_TITLE_WAIT", "1"),
+            ("FAKE_CODEX_SLEEP", "4"),
+            ("FAKE_TITLE", "proj"),
+        ]);
+        for shell in SHELLS {
+            let Some(outcome) = scene.run_in(shell, true, &environment, "codex --no-daemon resume") else {
+                continue;
+            };
+            assert_eq!(outcome.lines, ["--no-daemon", "resume"], "{shell}: {}", outcome.errors);
+            assert!(!scene.marker_exists(), "{shell}:沒連 daemon 就不檢查標題");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_setting_is_read_from_codex_home_and_a_utf8_bom_file_counts() {
+        let scene = scene().await;
+        scene
+            .harness
+            .write("codex-home/config.toml", &format!("\u{feff}# 標題\r\n{}", TITLE_CONFIG.replace('\n', "\r\n")));
+        let codex_home = scene.harness.path("codex-home");
+        for shell in SHELLS {
+            let Some(outcome) = scene.launch(shell, &[("CODEX_HOME", codex_home.to_str().unwrap()), ("FAKE_TITLE", TITLE_WITH_ID)]) else {
+                continue;
+            };
+            assert_eq!(outcome.lines, ["resume"], "{shell}: {}", outcome.errors);
+        }
+    }
+
+    #[tokio::test]
+    async fn codex_home_without_the_setting_wins_over_a_home_config_that_has_it() {
+        let scene = scene().await;
+        scene.harness.write(".codex/config.toml", TITLE_CONFIG);
+        scene.harness.write("codex-home/config.toml", "model = \"x\"\n");
+        let codex_home = scene.harness.path("codex-home");
+        for shell in SHELLS {
+            let Some(outcome) = scene.launch(shell, &[("CODEX_HOME", codex_home.to_str().unwrap())]) else {
+                continue;
+            };
+            assert_eq!(outcome.lines, ["--no-daemon", "resume"], "{shell}: {}", outcome.errors);
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_thread_id_item_in_the_tui_terminal_title_array_counts() {
+        let counted = [
+            "[tui]\nterminal_title = [\n  'project',\n  'thread-id', # 行尾註解\n]\n",
+            "tui.terminal_title = [\"thread-id\"]\n",
+        ];
+        let not_counted = [
+            "[tui]\nterminal_title = \"thread-id\"\n",
+            "[other]\nterminal_title = [\"thread-id\"]\n",
+            "[TUI]\nterminal_title = [\"thread-id\"]\n",
+            "[tui]\n# terminal_title = [\"thread-id\"]\nterminal_title = [\"project\"]\n",
+            "[tui]\nterminal_title = [\"project\"] # \"thread-id\"\n",
+            "[tui]\nterminal_title = [\"thread-id-like\"]\n",
+        ];
+        let scene = scene().await;
+        for shell in SHELLS {
+            for (configs, expected) in [(&counted[..], vec!["resume"]), (&not_counted[..], vec!["--no-daemon", "resume"])] {
+                for config in configs {
+                    scene.harness.write(".codex/config.toml", config);
+                    let Some(outcome) = scene.launch(shell, &[("FAKE_TITLE", TITLE_WITH_ID)]) else {
+                        continue;
+                    };
+                    assert_eq!(outcome.lines, expected, "{shell}: {config:?} {}", outcome.errors);
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_marker_newer_than_the_config_and_codex_brings_back_no_daemon() {
+        let scene = scene().await;
+        scene.harness.write(".codex/config.toml", TITLE_CONFIG);
+        scene.touch(".codex/config.toml", -60);
+        scene.touch("real-bin/codex.ps1", -60);
+        scene.touch(MARKER, 0);
+        for shell in SHELLS {
+            let Some(outcome) = scene.launch(shell, &[]) else {
+                continue;
+            };
+            assert_eq!(outcome.lines, ["--no-daemon", "resume"], "{shell}: {}", outcome.errors);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_marker_older_than_the_config_or_codex_is_ignored_and_cleared_once_the_title_works() {
+        let scene = scene().await;
+        for (shell, newer) in SHELLS.iter().flat_map(|shell| [(*shell, ".codex/config.toml"), (*shell, "real-bin/codex.ps1")]) {
+            scene.harness.write(".codex/config.toml", TITLE_CONFIG);
+            scene.touch(".codex/config.toml", -60);
+            scene.touch("real-bin/codex.ps1", -60);
+            scene.touch(MARKER, -30);
+            scene.touch(newer, 0);
+            let Some(outcome) = scene.launch(
+                shell,
+                &[("PURRDR_CODEX_TITLE_WAIT", "10"), ("FAKE_CODEX_SLEEP", "8"), ("FAKE_TITLE", TITLE_WITH_ID)],
+            ) else {
+                continue;
+            };
+            assert_eq!(outcome.lines, ["resume"], "{shell} {newer}: {}", outcome.errors);
+            assert!(!scene.marker_exists(), "{shell} {newer}:標題有 thread ID,舊標記要清掉");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_title_that_never_shows_a_thread_id_marks_the_setting_as_not_working() {
+        let scene = scene().await;
+        scene.harness.write(".codex/config.toml", TITLE_CONFIG);
+        for shell in SHELLS {
+            let _ = std::fs::remove_file(scene.harness.path(MARKER));
+            let Some(outcome) = scene.launch(shell, &[("PURRDR_CODEX_TITLE_WAIT", "2"), ("FAKE_CODEX_SLEEP", "10"), ("FAKE_TITLE", "proj")]) else {
+                continue;
+            };
+            assert_eq!(outcome.lines, ["resume"], "{shell}: {}", outcome.errors);
+            assert!(scene.marker_exists(), "{shell}:標題一直沒有 thread ID,要寫標記");
+        }
+    }
+
+    #[tokio::test]
+    async fn codex_failing_before_any_thread_id_title_marks_the_setting_as_not_working() {
+        // 只有單一執行檔(沒有完整套件)時,不帶 --no-daemon 的 Codex 會立刻以 1 結束(#261 實測)。
+        let scene = scene().await;
+        scene.harness.write(".codex/config.toml", TITLE_CONFIG);
+        for shell in SHELLS {
+            let _ = std::fs::remove_file(scene.harness.path(MARKER));
+            let Some(outcome) = scene.launch(shell, &[("FAKE_CODEX_EXIT", "1"), ("FAKE_TITLE", "")]) else {
+                continue;
+            };
+            assert_eq!(outcome.code, 1, "{shell}: {}", outcome.errors);
+            assert!(scene.marker_exists(), "{shell}:Codex 失敗且沒看過 thread ID,下次要回到 --no-daemon");
+        }
+    }
+
+    #[tokio::test]
+    async fn codex_ending_normally_before_the_deadline_or_a_missing_pane_leaves_no_marker() {
+        let scene = scene().await;
+        scene.harness.write(".codex/config.toml", TITLE_CONFIG);
+        let cases: [&[(&str, &str)]; 2] = [
+            &[("PURRDR_CODEX_TITLE_WAIT", "4"), ("FAKE_CODEX_SLEEP", "1"), ("FAKE_TITLE", "proj")],
+            &[("PURRDR_CODEX_TITLE_WAIT", "1"), ("FAKE_CODEX_SLEEP", "6"), ("FAKE_PANE_GONE", "1")],
+        ];
+        for shell in SHELLS {
+            for case in cases {
+                let Some(outcome) = scene.launch(shell, case) else {
+                    continue;
+                };
+                assert_eq!(outcome.lines, ["resume"], "{shell} {case:?}: {}", outcome.errors);
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                assert!(!scene.marker_exists(), "{shell} {case:?}:不能下結論");
+            }
         }
     }
 }
