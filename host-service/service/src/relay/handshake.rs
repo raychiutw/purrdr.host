@@ -534,7 +534,7 @@ async fn run(mut bytes: ByteChannel, static_secret: [u8; 32]) -> Option<Establis
     // Noise 的計數器要求密文的送出順序與加密順序一致。
     let (frames_out, outbound_queue) = mpsc::channel::<Frame>(FRAME_QUEUE);
     let mut pumps = JoinSet::new();
-    pumps.spawn(write_pump(outbound_queue, secure.clone(), outgoing));
+    let writer = pumps.spawn(write_pump(outbound_queue, secure.clone(), outgoing)).id();
 
     let token = match first {
         First::Token(token) => token,
@@ -561,6 +561,7 @@ async fn run(mut bytes: ByteChannel, static_secret: [u8; 32]) -> Option<Establis
                     incoming: frame_queue,
                     outgoing: frames_out,
                     pumps,
+                    writer: Some(writer),
                 },
             });
         }
@@ -593,6 +594,7 @@ async fn run(mut bytes: ByteChannel, static_secret: [u8; 32]) -> Option<Establis
                     incoming: frame_queue,
                     outgoing: frames_out,
                     pumps,
+                    writer: Some(writer),
                 },
             });
         }

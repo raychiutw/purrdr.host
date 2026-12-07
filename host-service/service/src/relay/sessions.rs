@@ -496,7 +496,16 @@ mod tests {
             // 寫的 task 一直不結束:session 收尾時會卡在等它送完 close。
             pumps.spawn(std::future::pending::<()>());
         }
-        (FrameLink { incoming, outgoing, pumps }, to_host, from_host)
+        (
+            FrameLink {
+                incoming,
+                outgoing,
+                pumps,
+                writer: None,
+            },
+            to_host,
+            from_host,
+        )
     }
 
     #[tokio::test(start_paused = true)]
