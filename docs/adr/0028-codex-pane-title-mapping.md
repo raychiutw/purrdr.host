@@ -41,4 +41,10 @@ Pane 內任何程式(包含 Agent 跑的指令、`cat` 出來的檔案)都能用
 
 ## 已知缺口
 
-Windows 的標題行為、Codex 忙碌時標題是否被改寫、`terminal_title` 放多個項目時 29 字元預算是否改變,尚未實測。ADR 的啟動器行為先只在 macOS 開放(#230 已實作並以真 Codex 驗證:兩個 Pane、`/new`、`resume`)。
+Codex 忙碌時標題是否被改寫、`terminal_title` 放多個項目時 29 字元預算是否改變,尚未實測。ADR 的啟動器行為先只在 macOS 開放(#230 已實作並以真 Codex 驗證:兩個 Pane、`/new`、`resume`)。
+
+**Windows(2026-12-06 實測,herdr 0.9.5、codex-cli 0.173.0、提升權限的 ssh 工作階段與 herdr Pane、隔離的 `HOME`/`CODEX_HOME`、假 API key):**
+
+- 已驗證:標題為 `專案 | <thread ID 前 29 字元>...`,與 macOS 一致;同資料夾兩個 Pane 的 ID 前綴不同;`/new` 後標題即時更新;專案名 75 字元時專案名被截短、thread ID 不被擠掉;中文加空格的資料夾名在 herdr 的 JSON 保留 Unicode。
+- 未驗證:TUI 連共用 daemon 時的標題與對應。Codex 拒絕在提升權限的終端機啟動 daemon(`start the Windows daemon from a non-elevated terminal; shared clients must not inherit administrator privileges`),不帶 `--no-daemon` 直接開 `codex` 時 Windows 沒有自動起 daemon。要驗證需在非提升權限的終端機測「daemon 在跑」與「daemon 不在」兩種情況。
+- 結論:Windows 啟動器維持一律帶 `--no-daemon`,待上述未驗證項目測過再評估解除。
