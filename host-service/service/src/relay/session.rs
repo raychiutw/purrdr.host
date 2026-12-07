@@ -38,7 +38,8 @@ const CONNECTION_ID_BYTES: usize = 16;
 type ConnectionId = [u8; CONNECTION_ID_BYTES];
 /// 每條 app 連線待處理的密文數量;滿了就當成這條連線跟不上，丟掉它並明文告訴 app(`relay_overloaded`)。
 const INBOUND_QUEUE: usize = 64;
-const FRAME_QUEUE: usize = 32;
+/// 握手層(`handshake`)的收送框佇列與每條 app 連線轉送給中繼服務的佇列共用的大小。
+pub(crate) const FRAME_QUEUE: usize = 32;
 const OUTBOUND_QUEUE: usize = 128;
 /// 送一則東西給中繼服務的寫端最多等多久;寫端卡住(佇列滿)超過這段就當成這條連線已死,
 /// 不能讓主迴圈卡在送出而餓死 ping／pong 與名額清理。

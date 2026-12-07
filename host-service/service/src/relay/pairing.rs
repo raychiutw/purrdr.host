@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 pub const PAIRING_FILE: &str = "relay-pairing.json";
 const MAX_ENDPOINT_LENGTH: usize = 2048;
 
-/// 一份中繼配對:後台發憑證的網址、中繼服務的網址與配對金鑰(64 位小寫 hex)。
+/// 一份中繼配對設定(程式內的 `Pairing`):中繼配對金鑰(64 位小寫 hex)加後台發憑證的網址、中繼服務的網址。
+/// 與「純中繼配對」(新裝置經中繼完成配對,ADR-0030)是兩回事。
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pairing {
     /// 配對金鑰;只用來向後台領憑證。

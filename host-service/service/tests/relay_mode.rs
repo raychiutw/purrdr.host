@@ -603,10 +603,9 @@ async fn dials(listener: &tokio::net::TcpListener, pairing: &Pairing, ticket: &T
         let mut first = [0u8; 1];
         stream.read_exact(&mut first).await.map(|_| first[0] == 0x16).unwrap_or(false)
     };
-    let (result, reached) = tokio::join!(
-        async { tokio::time::timeout(Duration::from_secs(5), attempt).await },
-        async { tokio::time::timeout(Duration::from_millis(1500), accepted).await.unwrap_or(false) },
-    );
+    let (result, reached) = tokio::join!(async { tokio::time::timeout(Duration::from_secs(5), attempt).await }, async {
+        tokio::time::timeout(Duration::from_millis(1500), accepted).await.unwrap_or(false)
+    },);
     assert!(result.is_ok_and(|result| result.is_err()), "沒有 TLS 伺服器:握手必然失敗");
     reached
 }
