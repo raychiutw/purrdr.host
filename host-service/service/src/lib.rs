@@ -454,7 +454,12 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
             let serving = serving.clone();
             Box::pin(connection::serve(channel, serving, token))
         });
-        context.relay.spawn(runtime.backend, handshake, accept, log.clone())
+        let pairing = context.clone();
+        let pair: relay::session::PairAccept = std::sync::Arc::new(move |request, link| {
+            let pairing = pairing.clone();
+            Box::pin(relay::pairing_service::serve(pairing, request, link))
+        });
+        context.relay.spawn_with_pairing(runtime.backend, handshake, accept, pair, log.clone())
     });
     let codex_requests = codex_requests::spawn(&context);
     let router = http::router(context.clone());
