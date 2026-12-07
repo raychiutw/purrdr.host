@@ -103,10 +103,17 @@ impl Harness {
 /// 目前版本 hook 接的全部事件(`missing_events` 在完全沒裝時就是這份)。
 const ALL_EVENTS: [&str; 4] = ["PreToolUse", "PostToolUse", "Stop", "PermissionRequest"];
 
-/// 全裝或全沒裝的狀態;`missing_events` 裝好是空陣列，完全沒裝是全部事件。
+/// 目前版本的 hook 版本(事件集合或指令內容改變時加一)。
+const HOOK_VERSION: u64 = 1;
+
+/// 全裝或全沒裝的狀態;`missing_events` 裝好是空陣列，完全沒裝是全部事件;裝好時回 `hook_version`。
 fn state(kind: &str, request_id: &str, hooks_active: bool, claude_found: bool) -> Value {
     let missing: &[&str] = if hooks_active { &[] } else { &ALL_EVENTS };
-    json!({"type": kind, "request_id": request_id, "hooks_active": hooks_active, "claude_found": claude_found, "missing_events": missing})
+    let mut state = json!({"type": kind, "request_id": request_id, "hooks_active": hooks_active, "claude_found": claude_found, "missing_events": missing});
+    if hooks_active {
+        state["hook_version"] = json!(HOOK_VERSION);
+    }
+    state
 }
 
 /// 舊版主機服務裝的設定:只有 PreToolUse／PostToolUse／Stop(沒有 PermissionRequest)。
@@ -498,4 +505,32 @@ async fn a_failed_reinstall_keeps_the_previous_journal() {
     );
     harness.remove().await;
     assert_eq!(harness.read(SETTINGS).as_deref(), Some(original), "之後還能照紀錄還原");
+}
+
+#[tokio::test]
+async fn status_reports_the_installed_hook_version_only_when_this_service_installed_it() {
+    let harness = Harness::start().await;
+    assert!(harness.status().await.get("hook_version").is_none(), "沒安裝:不回版本");
+
+    let installed = harness.install().await;
+    assert_eq!(installed["hook_version"], HOOK_VERSION, "{installed}");
+    let status = harness.status().await;
+    assert_eq!(status["hook_version"], HOOK_VERSION, "{status}");
+
+    harness.remove().await;
+    assert!(harness.status().await.get("hook_version").is_none(), "移除後不回版本");
+}
+
+#[tokio::test]
+async fn status_omits_the_hook_version_for_an_install_record_from_before_it_existed() {
+    let harness = Harness::start().await;
+    write_legacy_install(&harness, "{\n  \"model\": \"opus\"\n}\n");
+
+    let status = harness.status().await;
+
+    assert!(status.get("hook_version").is_none(), "舊紀錄沒有版本:視為未知,不是最新: {status}");
+    assert_eq!(status["missing_events"], json!(["PermissionRequest"]));
+    // 補齊事件的重新安裝之後,紀錄記下目前版本。
+    let installed = harness.install().await;
+    assert_eq!(installed["hook_version"], HOOK_VERSION, "{installed}");
 }

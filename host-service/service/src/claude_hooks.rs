@@ -32,6 +32,10 @@ const EXECUTABLE: &str = "~/.purrdr/host-service/bin/purrdr-host-service";
 /// (raychiutw/purrdr.host#126:Claude 照設定值砍 hook,2,700 秒實測仍有效);其餘只是通知。
 pub(crate) const HOOK_EVENTS: [(&str, u64); 4] = [("PreToolUse", 10), ("PostToolUse", 10), ("Stop", 10), ("PermissionRequest", 86_400)];
 
+/// 寫進設定的 hook 版本(`claude_hooks.status` 的 `hook_version`):事件集合或指令內容改變時加一,安裝時記進安裝紀錄。
+/// 1:PreToolUse／PostToolUse／Stop／PermissionRequest 四個事件。
+pub(crate) const HOOK_VERSION: u64 = 1;
+
 /// 同一個行程裡一次只改一次設定。
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -48,6 +52,8 @@ pub(crate) struct ClaudeHooksState {
     pub locked_reason: Option<String>,
     /// 目前版本要接、設定裡還沒有 Purrdr 項目的事件(照 `HOOK_EVENTS` 順序);空表示已是最新。
     pub missing_events: Vec<String>,
+    /// 安裝紀錄裡的 hook 版本;沒安裝、紀錄不見或是版本欄位出現之前裝的就是 None(未知)。
+    pub hook_version: Option<i64>,
 }
 
 #[derive(Debug)]
@@ -147,8 +153,16 @@ impl ClaudeHooks {
         if let Some(original) = original {
             entry["original"] = json!(STANDARD.encode(original));
         }
-        let journal = json!({"version": 1, "entries": [entry], "createdDirectories": []});
+        let journal = json!({"version": 1, "entries": [entry], "createdDirectories": [], "hookVersion": HOOK_VERSION});
         Ok(write_atomically(&self.journal_path()?, journal.to_string().as_bytes())?)
+    }
+
+    /// 安裝紀錄裡記的 hook 版本(沒有紀錄或舊紀錄沒有這欄時 None)。
+    fn recorded_hook_version(&self) -> Option<i64> {
+        let FileState::File(bytes) = FileState::read(&self.journal_path().ok()?) else {
+            return None;
+        };
+        serde_json::from_slice::<Value>(&bytes).ok()?.get("hookVersion")?.as_i64()
     }
 
     /// 設定被鎖的原因;沒被鎖時 `None`。
@@ -177,7 +191,9 @@ impl ClaudeHooks {
         self.read_journal()?;
         let settings_path = self.settings_path()?;
         let settings = FileState::read(&settings_path);
+        let has_own = settings.contents().and_then(json_object).is_some_and(|object| has_any_own_entry(&object));
         Ok(ClaudeHooksState {
+            hook_version: if has_own { self.recorded_hook_version() } else { None },
             hooks_active: settings.contents().and_then(json_object).is_some_and(|object| has_all_own_entries(&object)),
             claude_found: settings_path.parent().is_some_and(Path::is_dir),
             locked_reason: self.locked_reason(&settings_path, &settings),
@@ -328,39 +344,42 @@ impl ClaudeHooks {
             ClientMessage::ClaudeHooksStatus(request) => state_reply(
                 request.request_id,
                 self.status(),
-                |request_id, hooks_active, claude_found, locked_reason, missing_events| {
+                |request_id, hooks_active, claude_found, locked_reason, missing_events, hook_version| {
                     ServerMessage::ClaudeHooksStatusResult(ClaudeHooksStatusResult {
                         request_id,
                         hooks_active,
                         claude_found,
                         locked_reason,
                         missing_events: Some(missing_events),
+                        hook_version,
                     })
                 },
             ),
             ClientMessage::ClaudeHooksInstall(request) => state_reply(
                 request.request_id,
                 self.install(),
-                |request_id, hooks_active, claude_found, locked_reason, missing_events| {
+                |request_id, hooks_active, claude_found, locked_reason, missing_events, hook_version| {
                     ServerMessage::ClaudeHooksInstallResult(ClaudeHooksInstallResult {
                         request_id,
                         hooks_active,
                         claude_found,
                         locked_reason,
                         missing_events: Some(missing_events),
+                        hook_version,
                     })
                 },
             ),
             ClientMessage::ClaudeHooksRemove(request) => state_reply(
                 request.request_id,
                 self.restore().and_then(|()| self.status()),
-                |request_id, hooks_active, claude_found, locked_reason, missing_events| {
+                |request_id, hooks_active, claude_found, locked_reason, missing_events, hook_version| {
                     ServerMessage::ClaudeHooksRemoveResult(ClaudeHooksRemoveResult {
                         request_id,
                         hooks_active,
                         claude_found,
                         locked_reason,
                         missing_events: Some(missing_events),
+                        hook_version,
                     })
                 },
             ),
@@ -373,10 +392,17 @@ impl ClaudeHooks {
 fn state_reply(
     request_id: String,
     outcome: Result<ClaudeHooksState, ClaudeHooksFailure>,
-    build: impl FnOnce(String, bool, bool, Option<String>, Vec<String>) -> ServerMessage,
+    build: impl FnOnce(String, bool, bool, Option<String>, Vec<String>, Option<i64>) -> ServerMessage,
 ) -> ServerMessage {
     match outcome {
-        Ok(state) => build(request_id, state.hooks_active, state.claude_found, state.locked_reason, state.missing_events),
+        Ok(state) => build(
+            request_id,
+            state.hooks_active,
+            state.claude_found,
+            state.locked_reason,
+            state.missing_events,
+            state.hook_version,
+        ),
         Err(failure) => failure_reply(request_id, failure),
     }
 }

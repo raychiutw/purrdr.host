@@ -2700,7 +2700,8 @@
         "hooks_active": { "type": "boolean", "description": "~/.claude/settings.json 裡有 Purrdr 的 hook 項目(主機服務執行檔的 claude-hook 子命令)。使用者自己刪掉項目後是 false。" },
         "claude_found": { "type": "boolean", "description": "Claude Code 的設定資料夾 ~/.claude 存在。" },
         "locked_reason": { "type": "string", "description": "設定被鎖、不能安裝時的說明(英文，給人看)：組織管理設定的 allowManagedHooksOnly 或 disableAllHooks、使用者設定的 disableAllHooks、settings.json 唯讀。沒被鎖時沒有這欄。" },
-        "missing_events": { "type": "array", "items": { "type": "string" }, "description": "目前版本的 Purrdr hook 要接、但設定檔裡還沒有 Purrdr 項目的事件名稱(PreToolUse、PostToolUse、Stop、PermissionRequest)。空陣列表示已是最新;舊版主機服務裝的 hook 缺 PermissionRequest，會列出它，app 據此提示「需要更新」(重新 claude_hooks.install 補齊)。沒有這欄(舊版主機服務)視為未知，不要當成最新。只檢查每個事件有沒有 Purrdr 自己的項目，不比對 command 或 timeout 是否為最新;設定檔讀不到或不存在時回全部四個事件(意思是「沒裝」)。設定裡有 Purrdr 項目但安裝紀錄不見時，這欄仍會列出缺的事件，但 claude_hooks.install 會被拒絕(host_write_failed)，app 要顯示該錯誤並引導先 claude_hooks.remove 再 install。" }
+        "missing_events": { "type": "array", "items": { "type": "string" }, "description": "目前版本的 Purrdr hook 要接、但設定檔裡還沒有 Purrdr 項目的事件名稱(PreToolUse、PostToolUse、Stop、PermissionRequest)。空陣列表示已是最新;舊版主機服務裝的 hook 缺 PermissionRequest，會列出它，app 據此提示「需要更新」(重新 claude_hooks.install 補齊)。沒有這欄(舊版主機服務)視為未知，不要當成最新。只檢查每個事件有沒有 Purrdr 自己的項目，不比對 command 或 timeout 是否為最新;設定檔讀不到或不存在時回全部四個事件(意思是「沒裝」)。設定裡有 Purrdr 項目但安裝紀錄不見時，這欄仍會列出缺的事件，但 claude_hooks.install 會被拒絕(host_write_failed)，app 要顯示該錯誤並引導先 claude_hooks.remove 再 install。" },
+        "hook_version": { "type": "integer", "minimum": 1, "description": "安裝在設定裡的 Purrdr hook 的版本(主機服務內建的版本號，hook 的事件集合或指令內容改變時加一;目前是 1)，由主機服務安裝時記進安裝紀錄。app 可拿它與「目前版本」比較提示更新(補事件以外的變更也看得出來)。設定裡沒有 Purrdr 項目、安裝紀錄不見、或是這個欄位出現之前的主機服務裝的(紀錄沒有版本)時沒有這欄;沒有這欄視為未知，不要當成最新。" }
       },
       "required": ["type", "request_id", "hooks_active", "claude_found"]
     },
@@ -2723,7 +2724,8 @@
         "hooks_active": { "type": "boolean", "description": "~/.claude/settings.json 裡有 Purrdr 的 hook 項目(主機服務執行檔的 claude-hook 子命令)。使用者自己刪掉項目後是 false。" },
         "claude_found": { "type": "boolean", "description": "Claude Code 的設定資料夾 ~/.claude 存在。" },
         "locked_reason": { "type": "string", "description": "設定被鎖、不能安裝時的說明(英文，給人看)：組織管理設定的 allowManagedHooksOnly 或 disableAllHooks、使用者設定的 disableAllHooks、settings.json 唯讀。沒被鎖時沒有這欄。" },
-        "missing_events": { "type": "array", "items": { "type": "string" }, "description": "目前版本的 Purrdr hook 要接、但設定檔裡還沒有 Purrdr 項目的事件名稱(PreToolUse、PostToolUse、Stop、PermissionRequest)。空陣列表示已是最新;舊版主機服務裝的 hook 缺 PermissionRequest，會列出它，app 據此提示「需要更新」(重新 claude_hooks.install 補齊)。沒有這欄(舊版主機服務)視為未知，不要當成最新。只檢查每個事件有沒有 Purrdr 自己的項目，不比對 command 或 timeout 是否為最新;設定檔讀不到或不存在時回全部四個事件(意思是「沒裝」)。設定裡有 Purrdr 項目但安裝紀錄不見時，這欄仍會列出缺的事件，但 claude_hooks.install 會被拒絕(host_write_failed)，app 要顯示該錯誤並引導先 claude_hooks.remove 再 install。" }
+        "missing_events": { "type": "array", "items": { "type": "string" }, "description": "目前版本的 Purrdr hook 要接、但設定檔裡還沒有 Purrdr 項目的事件名稱(PreToolUse、PostToolUse、Stop、PermissionRequest)。空陣列表示已是最新;舊版主機服務裝的 hook 缺 PermissionRequest，會列出它，app 據此提示「需要更新」(重新 claude_hooks.install 補齊)。沒有這欄(舊版主機服務)視為未知，不要當成最新。只檢查每個事件有沒有 Purrdr 自己的項目，不比對 command 或 timeout 是否為最新;設定檔讀不到或不存在時回全部四個事件(意思是「沒裝」)。設定裡有 Purrdr 項目但安裝紀錄不見時，這欄仍會列出缺的事件，但 claude_hooks.install 會被拒絕(host_write_failed)，app 要顯示該錯誤並引導先 claude_hooks.remove 再 install。" },
+        "hook_version": { "type": "integer", "minimum": 1, "description": "安裝在設定裡的 Purrdr hook 的版本(主機服務內建的版本號，hook 的事件集合或指令內容改變時加一;目前是 1)，由主機服務安裝時記進安裝紀錄。app 可拿它與「目前版本」比較提示更新(補事件以外的變更也看得出來)。設定裡沒有 Purrdr 項目、安裝紀錄不見、或是這個欄位出現之前的主機服務裝的(紀錄沒有版本)時沒有這欄;沒有這欄視為未知，不要當成最新。" }
       },
       "required": ["type", "request_id", "hooks_active", "claude_found"]
     },
@@ -2746,7 +2748,8 @@
         "hooks_active": { "type": "boolean", "description": "~/.claude/settings.json 裡有 Purrdr 的 hook 項目(主機服務執行檔的 claude-hook 子命令)。使用者自己刪掉項目後是 false。" },
         "claude_found": { "type": "boolean", "description": "Claude Code 的設定資料夾 ~/.claude 存在。" },
         "locked_reason": { "type": "string", "description": "設定被鎖、不能安裝時的說明(英文，給人看)：組織管理設定的 allowManagedHooksOnly 或 disableAllHooks、使用者設定的 disableAllHooks、settings.json 唯讀。沒被鎖時沒有這欄。" },
-        "missing_events": { "type": "array", "items": { "type": "string" }, "description": "目前版本的 Purrdr hook 要接、但設定檔裡還沒有 Purrdr 項目的事件名稱(PreToolUse、PostToolUse、Stop、PermissionRequest)。空陣列表示已是最新;舊版主機服務裝的 hook 缺 PermissionRequest，會列出它，app 據此提示「需要更新」(重新 claude_hooks.install 補齊)。沒有這欄(舊版主機服務)視為未知，不要當成最新。只檢查每個事件有沒有 Purrdr 自己的項目，不比對 command 或 timeout 是否為最新;設定檔讀不到或不存在時回全部四個事件(意思是「沒裝」)。設定裡有 Purrdr 項目但安裝紀錄不見時，這欄仍會列出缺的事件，但 claude_hooks.install 會被拒絕(host_write_failed)，app 要顯示該錯誤並引導先 claude_hooks.remove 再 install。" }
+        "missing_events": { "type": "array", "items": { "type": "string" }, "description": "目前版本的 Purrdr hook 要接、但設定檔裡還沒有 Purrdr 項目的事件名稱(PreToolUse、PostToolUse、Stop、PermissionRequest)。空陣列表示已是最新;舊版主機服務裝的 hook 缺 PermissionRequest，會列出它，app 據此提示「需要更新」(重新 claude_hooks.install 補齊)。沒有這欄(舊版主機服務)視為未知，不要當成最新。只檢查每個事件有沒有 Purrdr 自己的項目，不比對 command 或 timeout 是否為最新;設定檔讀不到或不存在時回全部四個事件(意思是「沒裝」)。設定裡有 Purrdr 項目但安裝紀錄不見時，這欄仍會列出缺的事件，但 claude_hooks.install 會被拒絕(host_write_failed)，app 要顯示該錯誤並引導先 claude_hooks.remove 再 install。" },
+        "hook_version": { "type": "integer", "minimum": 1, "description": "安裝在設定裡的 Purrdr hook 的版本(主機服務內建的版本號，hook 的事件集合或指令內容改變時加一;目前是 1)，由主機服務安裝時記進安裝紀錄。app 可拿它與「目前版本」比較提示更新(補事件以外的變更也看得出來)。設定裡沒有 Purrdr 項目、安裝紀錄不見、或是這個欄位出現之前的主機服務裝的(紀錄沒有版本)時沒有這欄;沒有這欄視為未知，不要當成最新。" }
       },
       "required": ["type", "request_id", "hooks_active", "claude_found"]
     },
