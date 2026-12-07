@@ -596,3 +596,75 @@ async fn logs_never_contain_session_ids_or_message_content() {
         assert!(!text.contains(secret), "log 不能含 {secret}:{text}");
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_same_pairing_resent_while_waiting_keeps_the_sessions() {
+    let env = setup(ReplaySettings::default()).await;
+    let first = env.relay.wait_for_connection(1).await;
+    let (mut app, _) = open_app(&env, &first, A, TOKEN, S1, 0).await;
+    push(&env, "m1").await;
+    assert_eq!(next_message(&first, A, &mut app).await, (1, "m1".to_owned()));
+
+    // 連線斷了、主機在退避等待時,app 重送同一份配對(內容沒變):只是叫監督者馬上重連,不是換了配對。
+    first.close(Some(1006)).await;
+    settle().await;
+    push(&env, "m2").await;
+    env._control.pairing_changed();
+    advance(Duration::from_secs(3)).await;
+    let second = env.relay.wait_for_connection(2).await;
+
+    let (mut app, answer) = open_app(&env, &second, B, TOKEN, S1, 1).await;
+    assert_eq!(answer, reply(true, 0), "配對沒變:保留中的 session 要能接回");
+    assert_eq!(next_message(&second, B, &mut app).await, (2, "m2".to_owned()));
+    assert_eq!(env.ended.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_replaced_pairing_ends_the_waiting_sessions() {
+    let env = setup(ReplaySettings::default()).await;
+    let first = env.relay.wait_for_connection(1).await;
+    let (_app, _) = open_app(&env, &first, A, TOKEN, S1, 0).await;
+    first.close(Some(1006)).await;
+    settle().await;
+
+    PairingStore::new(env.directory.path())
+        .save(&Pairing {
+            key: "cd".repeat(32),
+            ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
+            relay_endpoint: "wss://relay.example".to_owned(),
+        })
+        .unwrap();
+    env._control.pairing_changed();
+    advance(Duration::from_secs(3)).await;
+    let second = env.relay.wait_for_connection(2).await;
+
+    let (_app, answer) = open_app(&env, &second, B, TOKEN, S1, 1).await;
+    assert_eq!(answer, reply(false, 0), "換了配對:舊的 session 不能接回");
+    assert_eq!(env.ended.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_transient_pairing_file_read_error_does_not_look_like_the_pairing_being_removed() {
+    let env = setup(ReplaySettings::default()).await;
+    let first = env.relay.wait_for_connection(1).await;
+    let (mut app, _) = open_app(&env, &first, A, TOKEN, S1, 0).await;
+    push(&env, "m1").await;
+    assert_eq!(next_message(&first, A, &mut app).await, (1, "m1".to_owned()));
+
+    // 配對檔暫時讀不出來(例如另一個程序正在改寫):輪詢讀到錯誤時,維持原本的連線與 session。
+    let path = env.directory.path().join("relay-pairing.json");
+    let good = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"{ not json").unwrap();
+    advance(Duration::from_secs(25)).await;
+    std::fs::write(&path, &good).unwrap();
+    advance(Duration::from_secs(12)).await;
+    assert_eq!(env.relay.connection_count(), 1, "沒有因為讀檔錯誤而重連");
+
+    first.close(Some(1006)).await;
+    settle().await;
+    advance(Duration::from_secs(3)).await;
+    let second = env.relay.wait_for_connection(2).await;
+    let (_app, answer) = open_app(&env, &second, B, TOKEN, S1, 1).await;
+    assert_eq!(answer, reply(true, 0), "session 還在");
+    assert_eq!(env.ended.load(Ordering::SeqCst), 0);
+}
