@@ -337,7 +337,7 @@ impl DeviceStore {
         self.redeem(code, device_name, now, Flow::Approval)
     }
 
-    /// 經中繼配對的兌換(ADR-0030):同 `redeem_pairing_code_for_approval`,但主機上沒有已核准裝置時回 `NoApprovedDevice`,不自動核准、不消耗配對碼。
+    /// 經純中繼配對的兌換(ADR-0030):同 `redeem_pairing_code_for_approval`,但主機上沒有已核准裝置時回 `NoApprovedDevice`,不自動核准、不消耗配對碼。
     pub fn redeem_pairing_code_for_relay(&self, code: &str, device_name: &str, now: SystemTime) -> Result<IssuedDevice, PairingFailure> {
         self.redeem(code, device_name, now, Flow::Relay)
     }

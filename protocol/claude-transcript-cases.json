@@ -1,5 +1,5 @@
 {
-  "description": "Claude Code 對話紀錄(JSONL)逐行解析成訊息(raychiutw/purrdr.host#122、raychiutw/purrdr.ios#752)。app(PurrdrCore ClaudeTranscriptParser)與主機服務(claude_transcript.rs)跑同一組案例，全部一致後 app 才刪除自己的解析器。lines 是對話紀錄的原始行(依序整批解析，結果依序接起來;App 上傳的圖是兩筆紀錄，isMeta 的 `[Image: source: 路徑]` 要併回同 promptId(沒有就以 parentUuid 串回)的前一則 prompt，放在圖片片段之前，purrdr.host#213);messages 是期望的訊息。前幾個案例取自 app 的去識別化錄製檔(tests/PurrdrTestSupport/Fixtures/claude-code/),其餘以單行改動補足情境。only 列出適用的實作(app、host-service),沒有就是全部;只適用 host-service 的是主機服務新增、app 解析器沒有的行為(認不得的內容區塊保留原文，purrdr.ios#ADR-0018)。rewind(#201):lines 是整個檔案(快照)，parentUuid 形成分支時只留「最後一個 user／assistant 紀錄(不含工具結果)沿 parentUuid(為 null 時看 logicalParentUuid)回溯」的目前分支與其工具結果;回到第一則訊息重來(新的第一則 parentUuid 為 null)時舊的那串也是舊分支;沒有 parentUuid 欄位的行不參與、照舊保留。增量遇到新行接不上鏈尾是主機服務的 reset(整合測試驗證，案例檔只測整批)",
+  "description": "Claude Code 對話紀錄(JSONL)逐行解析成訊息(raychiutw/purrdr.host#122、raychiutw/purrdr.ios#752)。app(PurrdrCore ClaudeTranscriptParser)與主機服務(claude_transcript.rs)跑同一組案例，全部一致後 app 才刪除自己的解析器。lines 是對話紀錄的原始行(依序整批解析，結果依序接起來;App 上傳的圖是兩筆紀錄，isMeta 的 `[Image: source: 路徑]` 要併回同 promptId(沒有就以 parentUuid 串回)的前一則 prompt，放在圖片片段之前，purrdr.host#213);messages 是期望的訊息。前幾個案例取自 app 的去識別化錄製檔(tests/PurrdrTestSupport/Fixtures/claude-code/),其餘以單行改動補足情境。only 列出適用的實作(app、host-service),沒有就是全部;只適用 host-service 的是主機服務新增、app 解析器沒有的行為(認不得的內容區塊保留原文，purrdr.ios#ADR-0018)。rewind(#201):lines 是整個檔案(快照)，parentUuid 形成分支時只留「最後一個 user／assistant 紀錄(不含工具結果)沿 parentUuid(為 null 時看 logicalParentUuid)回溯」的目前分支與其工具結果;回到第一則訊息重來(新的第一則 parentUuid 為 null)時舊的那串也是舊分支;沒有 parentUuid 欄位的行不參與、照舊保留。增量遇到新行接不上鏈尾是主機服務的 reset(整合測試驗證，案例檔只測整批) 帶 batches 的案例(purrdr.host#241):lines 依批次一批一批追加(主機服務逐批餵給 Transcript,帶圖的 prompt 先扣住,等 isMeta 來源註記或下一則訊息才放出;settle:true 時最後再放出還在等的 prompt),messages 與整批解析 lines 的結果相同(settle 案例也是);批次格式的案例由主機服務(transcript_reader 的測試)讀這個檔案跑,取自 #213 的去識別化錄製形狀(sdk-cli 2.1.330)改寫,不是新錄製。",
   "messageFormat": "訊息:id(uuid,沒有時是 line- 加整行 UTF-8 的 FNV-1a 64 十六進位)、role(user／assistant／system)、date(UTC、毫秒的 RFC 3339,沒有或看不懂時省略)、isSidechain、parts。片段以 type 區分:text{text}、thinking{text}、toolCall{id?,name,input,path?}、toolResult{callId?,text,isError,truncated?,source?;只有摘錄被截斷時才帶 truncated(true)與 source(不透明的來源位置,conversation.tool_output 用,app 不解析)}、skill{name}、note{text}、interruption{kind:stopped|toolNotRun;只傳種類，app 依種類顯示在地化文字}、images{count}、delegation{kind,callId?,title?,detail?,agentType?,model?,isBackground}、taskNotification{taskId?,callId?,status,summary?,result?,tokens?,toolUses?,durationMs?}、handBack{from,report}、shellInput{command}、shellOutput{stdout,stderr,isTruncated}、agentFile{origin,path,snapshot?,byteCount?,mediaType?,pixelSize?}、unrecognized{raw}。沒有值的選用欄位省略。字數上限以字素計。",
   "cases": [
     {
@@ -2873,6 +2873,118 @@
             {
               "type": "text",
               "text": "沒有 parentUuid 欄位"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "分批到達(#241):帶圖 prompt 先扣住,isMeta 來源註記在後一批才到,併成一則只送一次(batches:每批依序追加;只有主機服務逐批餵,app 照整批 lines 解析結果相同)",
+      "lines": [
+        "{\"parentUuid\":\"00000000-0000-4000-8000-0000000000f0\",\"isSidechain\":false,\"promptId\":\"00000000-0000-4000-b000-0000000000a1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image #1] 這張圖是什麼\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEElEQVR4nGNgqPiPHQ0tCQBiJF3BTx0fIwAAAABJRU5ErkJggg==\"}}]},\"uuid\":\"00000000-0000-4000-8000-000000000101\",\"timestamp\":\"2026-12-03T08:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000101\",\"isSidechain\":false,\"promptId\":\"00000000-0000-4000-b000-0000000000a1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/1.png]\"}]},\"isMeta\":true,\"uuid\":\"00000000-0000-4000-8000-000000000102\",\"timestamp\":\"2026-12-03T08:00:00.001Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}"
+      ],
+      "batches": [
+        [
+          "{\"parentUuid\":\"00000000-0000-4000-8000-0000000000f0\",\"isSidechain\":false,\"promptId\":\"00000000-0000-4000-b000-0000000000a1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image #1] 這張圖是什麼\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEElEQVR4nGNgqPiPHQ0tCQBiJF3BTx0fIwAAAABJRU5ErkJggg==\"}}]},\"uuid\":\"00000000-0000-4000-8000-000000000101\",\"timestamp\":\"2026-12-03T08:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}"
+        ],
+        [
+          "{\"parentUuid\":\"00000000-0000-4000-8000-000000000101\",\"isSidechain\":false,\"promptId\":\"00000000-0000-4000-b000-0000000000a1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/1.png]\"}]},\"isMeta\":true,\"uuid\":\"00000000-0000-4000-8000-000000000102\",\"timestamp\":\"2026-12-03T08:00:00.001Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}"
+        ]
+      ],
+      "messages": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "role": "user",
+          "date": "2026-12-03T08:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "[Image #1] 這張圖是什麼"
+            },
+            {
+              "type": "text",
+              "text": "[Image: source: /Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/1.png]"
+            },
+            {
+              "type": "images",
+              "count": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "分批到達(#241):沒有來源註記時,下一則 assistant 放出被扣住的 prompt,順序不變",
+      "lines": [
+        "{\"parentUuid\":\"00000000-0000-4000-8000-0000000000f0\",\"isSidechain\":false,\"promptId\":\"00000000-0000-4000-b000-0000000000a1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image #1] 這張圖是什麼\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEElEQVR4nGNgqPiPHQ0tCQBiJF3BTx0fIwAAAABJRU5ErkJggg==\"}}]},\"uuid\":\"00000000-0000-4000-8000-000000000101\",\"timestamp\":\"2026-12-03T08:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}",
+        "{\"parentUuid\":\"00000000-0000-4000-8000-000000000101\",\"isSidechain\":false,\"type\":\"assistant\",\"uuid\":\"00000000-0000-4000-8000-000000000103\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-sonnet-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"看不到這張圖\"}]},\"timestamp\":\"2026-12-03T08:00:01.000Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}"
+      ],
+      "batches": [
+        [
+          "{\"parentUuid\":\"00000000-0000-4000-8000-0000000000f0\",\"isSidechain\":false,\"promptId\":\"00000000-0000-4000-b000-0000000000a1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image #1] 這張圖是什麼\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEElEQVR4nGNgqPiPHQ0tCQBiJF3BTx0fIwAAAABJRU5ErkJggg==\"}}]},\"uuid\":\"00000000-0000-4000-8000-000000000101\",\"timestamp\":\"2026-12-03T08:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}"
+        ],
+        [
+          "{\"parentUuid\":\"00000000-0000-4000-8000-000000000101\",\"isSidechain\":false,\"type\":\"assistant\",\"uuid\":\"00000000-0000-4000-8000-000000000103\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-sonnet-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"看不到這張圖\"}]},\"timestamp\":\"2026-12-03T08:00:01.000Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}"
+        ]
+      ],
+      "messages": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "role": "user",
+          "date": "2026-12-03T08:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "[Image #1] 這張圖是什麼"
+            },
+            {
+              "type": "images",
+              "count": 1
+            }
+          ]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000103",
+          "role": "assistant",
+          "date": "2026-12-03T08:00:01.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "看不到這張圖"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "分批到達(#241):註記一直沒來,settle 放出被扣住的 prompt(settle:true)",
+      "lines": [
+        "{\"parentUuid\":\"00000000-0000-4000-8000-0000000000f0\",\"isSidechain\":false,\"promptId\":\"00000000-0000-4000-b000-0000000000a1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image #1] 這張圖是什麼\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEElEQVR4nGNgqPiPHQ0tCQBiJF3BTx0fIwAAAABJRU5ErkJggg==\"}}]},\"uuid\":\"00000000-0000-4000-8000-000000000101\",\"timestamp\":\"2026-12-03T08:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}"
+      ],
+      "batches": [
+        [
+          "{\"parentUuid\":\"00000000-0000-4000-8000-0000000000f0\",\"isSidechain\":false,\"promptId\":\"00000000-0000-4000-b000-0000000000a1\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"[Image #1] 這張圖是什麼\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEElEQVR4nGNgqPiPHQ0tCQBiJF3BTx0fIwAAAABJRU5ErkJggg==\"}}]},\"uuid\":\"00000000-0000-4000-8000-000000000101\",\"timestamp\":\"2026-12-03T08:00:00.000Z\",\"userType\":\"external\",\"entrypoint\":\"sdk-cli\",\"cwd\":\"/Users/demo/Projects/ledger\",\"sessionId\":\"0000c1a0-0000-4000-8000-000000000001\",\"version\":\"2.1.330\",\"gitBranch\":\"HEAD\"}"
+        ]
+      ],
+      "settle": true,
+      "messages": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "role": "user",
+          "date": "2026-12-03T08:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "[Image #1] 這張圖是什麼"
+            },
+            {
+              "type": "images",
+              "count": 1
             }
           ]
         }

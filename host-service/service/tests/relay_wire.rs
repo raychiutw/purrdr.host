@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use purrdr_host_service::relay::real::WebSocketConnector;
-use purrdr_host_service::relay::{ConnectError, Pairing, RelayConnector, Ticket, WireIn, WireOut};
+use purrdr_host_service::relay::{ConnectError, Pairing, RelayConnector, RelayKey, Ticket, WireIn, WireOut};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
@@ -16,7 +16,7 @@ use tokio_tungstenite::tungstenite::http::StatusCode;
 fn pairing(port: u16) -> Pairing {
     // 連線器本身不限 wss(格式檢查在 `validate`);測試連本機的 ws://。
     Pairing {
-        key: "0".repeat(64),
+        key: RelayKey::parse(&"0".repeat(64)).unwrap(),
         ticket_endpoint: "https://backend.example/t".to_owned(),
         relay_endpoint: format!("ws://127.0.0.1:{port}"),
     }

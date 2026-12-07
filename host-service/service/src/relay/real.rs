@@ -25,7 +25,7 @@ pub struct HttpTicketSource;
 impl TicketSource for HttpTicketSource {
     fn fetch<'a>(&'a self, pairing: &'a Pairing) -> BoxFuture<'a, Result<Ticket, TicketError>> {
         let endpoint = pairing.ticket_endpoint.clone();
-        let body = json!({ "key": pairing.key }).to_string();
+        let body = json!({ "key": pairing.key.as_str() }).to_string();
         Box::pin(async move {
             let reply = tokio::task::spawn_blocking(move || HttpPushTransport::default().post_json_with_reply(&endpoint, &body))
                 .await

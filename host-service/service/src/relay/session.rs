@@ -18,7 +18,8 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, MissedTickBehavior};
 
-use super::handshake::{ERROR_DEVICE_LIMIT, ERROR_OVERLOADED, Frame, error_reply};
+use super::frame::Frame;
+use super::handshake::{ERROR_DEVICE_LIMIT, ERROR_OVERLOADED, error_reply};
 use super::link::{BoxFuture, RelayLink, WireIn, WireOut};
 use super::pairing_wire::{FailureReason, PairingRequest, PairingStatus};
 use super::resume::ResumeRequest;
@@ -38,8 +39,14 @@ const CONNECTION_ID_BYTES: usize = 16;
 type ConnectionId = [u8; CONNECTION_ID_BYTES];
 /// 每條 app 連線待處理的密文數量;滿了就當成這條連線跟不上，丟掉它並明文告訴 app(`relay_overloaded`)。
 const INBOUND_QUEUE: usize = 64;
-const FRAME_QUEUE: usize = 32;
+/// 握手層(`handshake`)的收送框佇列與每條 app 連線轉送給中繼服務的佇列共用的大小。
+pub(crate) const FRAME_QUEUE: usize = 32;
 const OUTBOUND_QUEUE: usize = 128;
+/// 送一則東西給中繼服務的寫端最多等多久;寫端卡住(佇列滿)超過這段就當成這條連線已死,
+/// 不能讓主迴圈卡在送出而餓死 ping／pong 與名額清理。
+const RELAY_SEND_TIMEOUT: Duration = Duration::from_secs(10);
+/// app 連線結束後,等佇列裡最後的框送完的上限。
+const FORWARD_FLUSH: Duration = Duration::from_secs(5);
 
 /// 加密通道建好後交給誰處理(正式是 `connection::serve`;測試可換成別的)。第二個參數是 app 在加密通道裡送來的裝置權杖。
 pub type Accept = Arc<dyn Fn(Channel, Option<String>) -> BoxFuture<'static, ()> + Send + Sync>;
@@ -70,7 +77,21 @@ pub async fn finish_pairing(mut link: FrameLink, status: PairingStatus) {
             reason: String::new(),
         })
         .await;
-    let _ = link.pumps.join_next().await;
+    // 要等「寫」的 task 送完:讀的 task 可能先因 app 離開而結束,不能以先結束的那個為準。
+    let writer = link.writer;
+    let pumps = &mut link.pumps;
+    let _ = tokio::time::timeout(FORWARD_FLUSH, async {
+        while let Some(finished) = pumps.join_next_with_id().await {
+            let id = match &finished {
+                Ok((id, ())) => *id,
+                Err(error) => error.id(),
+            };
+            if writer.is_none_or(|writer| writer == id) {
+                break;
+            }
+        }
+    })
+    .await;
 }
 
 pub struct SessionSettings {
@@ -127,7 +148,9 @@ impl Drop for AppCountReset {
 pub async fn run(mut link: RelayLink, settings: &SessionSettings) -> SessionEnd {
     let _reset = AppCountReset(settings.apps.clone());
     let (to_relay, mut from_apps) = mpsc::channel::<(ConnectionId, Vec<u8>)>(OUTBOUND_QUEUE);
-    let mut tasks: JoinSet<(ConnectionId, u64)> = JoinSet::new();
+    let mut tasks: JoinSet<()> = JoinSet::new();
+    // task id → (連線 id, 世代):task 崩潰(JoinError)時也找得回是哪條連線,把名額放掉。
+    let mut owners: HashMap<tokio::task::Id, (ConnectionId, u64)> = HashMap::new();
     let mut apps: HashMap<ConnectionId, App> = HashMap::new();
     let mut refused: HashMap<ConnectionId, Refusal> = HashMap::new();
     let mut generation = 0u64;
@@ -146,14 +169,20 @@ pub async fn run(mut link: RelayLink, settings: &SessionSettings) -> SessionEnd 
                         awaiting_pong = false;
                         missed_pongs = 0;
                     }
-                    WireIn::Text(text) => handle_notice(&text, &mut apps, &mut refused, &mut tasks, &mut generation, &to_relay, settings),
+                    WireIn::Text(text) => handle_notice(&text, &mut apps, &mut refused, (&mut tasks, &mut owners), &mut generation, &to_relay, settings),
                     WireIn::Binary(bytes) => handle_data(&bytes, &mut apps, &mut refused, &to_relay, settings),
                 }
                 settings.apps.store(apps.len(), Ordering::Relaxed);
             }
             // 主機這邊已經服務完的連線(握手失敗、逾時、裝置被撤銷):名額馬上放掉,不用等中繼服務送 down。
-            Some(Ok((id, finished))) = tasks.join_next() => {
-                if apps.get(&id).is_some_and(|app| app.generation == finished) {
+            Some(joined) = tasks.join_next_with_id() => {
+                let task = match &joined {
+                    Ok((task, ())) => *task,
+                    Err(error) => error.id(),
+                };
+                if let Some((id, finished)) = owners.remove(&task)
+                    && apps.get(&id).is_some_and(|app| app.generation == finished)
+                {
                     apps.remove(&id);
                 }
                 settings.apps.store(apps.len(), Ordering::Relaxed);
@@ -162,7 +191,7 @@ pub async fn run(mut link: RelayLink, settings: &SessionSettings) -> SessionEnd 
                 let mut framed = Vec::with_capacity(CONNECTION_ID_BYTES + bytes.len());
                 framed.extend_from_slice(&id);
                 framed.extend_from_slice(&bytes);
-                if link.outgoing.send(WireOut::Binary(framed)).await.is_err() {
+                if !send_to_relay(&link.outgoing, WireOut::Binary(framed)).await {
                     break SessionEnd::Closed(None);
                 }
             }
@@ -174,7 +203,7 @@ pub async fn run(mut link: RelayLink, settings: &SessionSettings) -> SessionEnd 
                     }
                 }
                 awaiting_pong = true;
-                if link.outgoing.send(WireOut::Ping).await.is_err() {
+                if !send_to_relay(&link.outgoing, WireOut::Ping).await {
                     break SessionEnd::Closed(None);
                 }
             }
@@ -183,6 +212,11 @@ pub async fn run(mut link: RelayLink, settings: &SessionSettings) -> SessionEnd 
     let _ = link.outgoing.try_send(WireOut::Close);
     // tasks 隨函式結束被 abort。
     end
+}
+
+/// 送給中繼服務的寫端;寫端關了或卡住超過 `RELAY_SEND_TIMEOUT` 都回 false(這條連線視為已死)。
+async fn send_to_relay(outgoing: &mpsc::Sender<WireOut>, message: WireOut) -> bool {
+    matches!(tokio::time::timeout(RELAY_SEND_TIMEOUT, outgoing.send(message)).await, Ok(Ok(())))
 }
 
 fn parse_id(text: &str) -> Option<ConnectionId> {
@@ -200,7 +234,7 @@ fn handle_notice(
     text: &str,
     apps: &mut HashMap<ConnectionId, App>,
     refused: &mut HashMap<ConnectionId, Refusal>,
-    tasks: &mut JoinSet<(ConnectionId, u64)>,
+    (tasks, owners): (&mut JoinSet<()>, &mut HashMap<tokio::task::Id, (ConnectionId, u64)>),
     generation: &mut u64,
     to_relay: &mpsc::Sender<(ConnectionId, Vec<u8>)>,
     settings: &SessionSettings,
@@ -235,10 +269,10 @@ fn handle_notice(
                 settings.log.clone(),
                 settings.registry.clone(),
             );
-            tasks.spawn(async move {
+            let handle = tasks.spawn(async move {
                 app_connection(id, inbound_queue, to_relay, handshake, (accept, pair), log, registry).await;
-                (id, this)
             });
+            owners.insert(handle.id(), (id, this));
         }
         ("app", Some("down"), _) | ("dropped", _, Some("app_offline")) => {
             apps.remove(&id);
@@ -304,6 +338,8 @@ pub struct FrameLink {
     pub incoming: mpsc::Receiver<Frame>,
     pub outgoing: mpsc::Sender<Frame>,
     pub(crate) pumps: JoinSet<()>,
+    /// 寫的 task 的 id;`finish_pairing` 要等它送完。None 代表以最先結束的 task 為準(測試替身)。
+    pub(crate) writer: Option<tokio::task::Id>,
 }
 
 /// 握手層:把一條位元組通道升級成主機服務協定的通道與 app 送來的裝置權杖;握手失敗回 None(這條連線結束，不影響其他連線)。
@@ -358,7 +394,7 @@ async fn app_connection(
     let Ok(Some(established)) = established else {
         log.record("relay app handshake did not complete");
         // 握手層已把 `outgoing` 丟掉:等佇列裡最後的錯誤回覆送完再結束，直接 abort 會讓 app 收不到失敗原因。
-        let _ = tokio::time::timeout(Duration::from_secs(5), forward).await;
+        let _ = tokio::time::timeout(FORWARD_FLUSH, forward).await;
         return;
     };
     log.record("relay app connected");
@@ -372,5 +408,61 @@ async fn app_connection(
         }
     }
     log.record("relay app disconnected");
-    forward.abort();
+    // 處理端結束時佇列裡可能還有最後的框(最終配對狀態、close、錯誤回覆):丟掉送出端讓轉送 task 送完再結束,逾時才 abort。
+    // `accept`／`pair` 已經把通道丟掉,這裡的 `outgoing` 副本只在握手層的物件裡,隨它一起被丟掉。
+    let mut forward = forward;
+    if tokio::time::timeout(FORWARD_FLUSH, &mut forward).await.is_err() {
+        forward.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    /// 讀的 task 先結束(app 已離開)時,`finish_pairing` 仍要等寫的 task 把最終狀態與 close 送完。
+    #[tokio::test]
+    async fn finish_pairing_waits_for_the_writer_even_if_the_reader_ended_first() {
+        let (outgoing, mut queue) = mpsc::channel::<Frame>(8);
+        let (_to_host, incoming) = mpsc::channel::<Frame>(8);
+        let delivered = Arc::new(Mutex::new(Vec::new()));
+        let mut pumps = JoinSet::new();
+        let sink = delivered.clone();
+        let writer = pumps
+            .spawn(async move {
+                while let Some(frame) = queue.recv().await {
+                    // 模擬加密與送出要花一點時間。
+                    for _ in 0..5 {
+                        tokio::task::yield_now().await;
+                    }
+                    let closing = matches!(frame, Frame::Close { .. });
+                    sink.lock().unwrap().push(frame);
+                    if closing {
+                        return;
+                    }
+                }
+            })
+            .id();
+        // 讀的 task 馬上結束。
+        pumps.spawn(async {});
+        let link = FrameLink {
+            incoming,
+            outgoing,
+            pumps,
+            writer: Some(writer),
+        };
+        finish_pairing(
+            link,
+            PairingStatus::Failed {
+                reason: FailureReason::PairingUnavailable,
+                retry_after_ms: None,
+            },
+        )
+        .await;
+        let frames = delivered.lock().unwrap();
+        assert_eq!(frames.len(), 2, "狀態與 close 都要送出: {frames:?}");
+        assert!(matches!(frames[1], Frame::Close { .. }));
+    }
 }

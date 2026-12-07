@@ -33,11 +33,33 @@ struct Options {
     address: Option<String>,
     read_only: bool,
     wait: bool,
-    /// `relay set --key-stdin`:金鑰從 stdin 讀(命令列參數會出現在行程清單與 shell 歷史)。
+    /// 只有 `relay set` 用的選項。
+    relay_set: RelaySetOptions,
+    positionals: Vec<String>,
+}
+
+/// `relay set` 專用的選項(別的指令收到就拒絕,見 `run_with_input`)。
+#[derive(Default)]
+struct RelaySetOptions {
+    /// `--key-stdin`:金鑰從 stdin 讀(命令列參數會出現在行程清單與 shell 歷史)。
     key_from_stdin: bool,
     ticket_endpoint: Option<String>,
     relay_endpoint: Option<String>,
-    positionals: Vec<String>,
+}
+
+impl RelaySetOptions {
+    /// 一個 `relay set` 專用的選項都沒給。
+    fn is_unset(&self) -> bool {
+        !self.key_from_stdin && self.ticket_endpoint.is_none() && self.relay_endpoint.is_none()
+    }
+
+    /// `relay set` 需要的全部都給了才回兩個網址(金鑰要從 stdin 讀)。
+    fn complete(&self) -> Option<(&str, &str)> {
+        match (self.key_from_stdin, &self.ticket_endpoint, &self.relay_endpoint) {
+            (true, Some(ticket), Some(relay)) => Some((ticket, relay)),
+            _ => None,
+        }
+    }
 }
 
 impl Options {
@@ -52,9 +74,9 @@ impl Options {
                 // 不收命令列上的金鑰,也不把後面那個值印出來(它就是金鑰)。
                 "--key" => return Err(KEY_ARGUMENT_REFUSED.to_owned()),
                 flag if flag.starts_with("--key=") => return Err(KEY_ARGUMENT_REFUSED.to_owned()),
-                "--key-stdin" => options.key_from_stdin = true,
-                "--ticket-endpoint" => options.ticket_endpoint = Some(value()?),
-                "--relay-endpoint" => options.relay_endpoint = Some(value()?),
+                "--key-stdin" => options.relay_set.key_from_stdin = true,
+                "--ticket-endpoint" => options.relay_set.ticket_endpoint = Some(value()?),
+                "--relay-endpoint" => options.relay_set.relay_endpoint = Some(value()?),
                 "--read-only" => options.read_only = true,
                 "--wait" => options.wait = true,
                 flag if flag.starts_with("--") => return Err(format!("unknown argument: {flag}\n{USAGE}")),
@@ -98,7 +120,7 @@ pub fn run_with_input(
         .ok_or("cannot find the home directory; pass --state-dir")?;
     // 只有 `relay set` 用的選項:別的指令收到就明確拒絕,不能默默忽略(例如 `relay remove --key-stdin` 其實沒讀金鑰)。
     let is_relay_set = command == "relay" && options.positionals.first().is_some_and(|action| action == "set");
-    if !is_relay_set && (options.key_from_stdin || options.ticket_endpoint.is_some() || options.relay_endpoint.is_some()) {
+    if !is_relay_set && !options.relay_set.is_unset() {
         return Err(USAGE.to_owned());
     }
     let accepts_only = |allowed_positionals: usize, allows_pair_flags: bool| {
@@ -271,19 +293,20 @@ fn read_key(input: &mut dyn std::io::BufRead) -> Result<String, String> {
 
 /// 中繼配對:`set`(金鑰只從 stdin 收，輸出不回顯)、`remove`、`status`(只印雜湊與網址，不印金鑰)。
 fn relay(state_directory: &Path, options: &Options, now: SystemTime, input: &mut dyn std::io::BufRead) -> Result<String, String> {
+    use crate::relay::pairing::RelayKey;
     use crate::relay::{Pairing, PairingStore};
     let store = PairingStore::new(state_directory);
     let audit = AuditLog::new(state_directory);
     match options.positionals.first().map(String::as_str) {
         Some("set") if options.positionals.len() == 1 => {
-            let (true, Some(ticket_endpoint), Some(relay_endpoint)) = (options.key_from_stdin, &options.ticket_endpoint, &options.relay_endpoint) else {
+            let Some((ticket_endpoint, relay_endpoint)) = options.relay_set.complete() else {
                 return Err(USAGE.to_owned());
             };
-            let key = read_key(input)?;
+            let key = RelayKey::parse(&read_key(input)?).map_err(str::to_owned)?;
             let pairing = Pairing {
                 key,
-                ticket_endpoint: ticket_endpoint.clone(),
-                relay_endpoint: relay_endpoint.clone(),
+                ticket_endpoint: ticket_endpoint.to_owned(),
+                relay_endpoint: relay_endpoint.to_owned(),
             };
             pairing.validate().map_err(str::to_owned)?;
             store

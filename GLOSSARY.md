@@ -40,7 +40,8 @@ _Avoid_: Relay server、伺服器(會跟推播後台混淆)
 
 **中繼配對金鑰**(Relay pairing key):
 主機上存的 64 位小寫 hex 金鑰(`relay-pairing.json`，只有本人可讀)，主機服務用它向後台領中繼憑證;後台只認它的 SHA-256 雜湊。設定與移除比照推播配對:app 以 `relay.install`／`relay.remove`(寫入類，唯讀裝置被拒)，主機上以 `purrdr relay set --key-stdin …|remove|status`(金鑰只從 stdin 收，不收命令列參數:參數會出現在行程清單與 shell 歷史)。不進 log、稽核與任何回覆(只回雜湊)。
-_Avoid_: 推播配對密鑰(那是推播用的另一把)、API key、憑證(憑證是 2 分鐘的短效簽名，不是金鑰)
+程式內的 `Pairing` 是這把金鑰加後台與中繼服務兩個網址的設定,註解稱「中繼配對設定」。
+_Avoid_: 推播配對密鑰(那是推播用的另一把)、API key、憑證(憑證是 2 分鐘的短效簽名，不是金鑰)、單獨說「中繼配對」(會跟新裝置經中繼配對的純中繼配對混淆)
 
 **中繼憑證**(Relay ticket):
 後台發的 2 分鐘簽名憑證，只在連上中繼服務的那一刻驗證;主機服務領到後剩不到 20 秒就重領，每次重連重領。內容不進 log。
@@ -159,7 +160,7 @@ _Avoid_: Watcher、Daemon、Agent(會跟 Agent 混淆)
 _Avoid_: 遠端指令執行(主機服務不執行 app 傳來的指令字串)、SSH session
 
 **Shell 活動**(Shell activity):
-純終端機 Pane(沒有 Agent)目前是 `idle`(回到 shell 提示字元)還是 `working`(有指令在前景執行)。主機服務定期問 herdr 前景程序群組判斷，結果只存記憶體;跑了一陣子的指令回到 shell 時沿用 Agent 的 `done` 推播(raychiutw/purrdr.host#203)。
+純終端機 Pane(沒有 Agent)目前是 `idle`(回到 shell 提示字元)還是 `working`(有指令在前景執行)。主機服務定期問 herdr 前景程序群組判斷，結果只存記憶體;跑了一陣子的指令回到 shell 時沿用 Agent 的 `done` 推播(raychiutw/purrdr.host#203)。靜音清單對 shell 完成推播無效(靜音比對 Agent 的 session，純 shell Pane 沒有),改由每支配對裝置的 `notify_shell_done` 開關控制(配對檔 `shell_done=off` 為關，預設開;`welcome.features` 的 `push_shell_done`;raychiutw/purrdr.host#246);關閉後 `shell_activity` 照常回報，約 10 秒的門檻固定。
 _Avoid_: 指令狀態、Agent 狀態(`agent_status` 對純終端機 Pane 固定是 `unknown`，兩者分開)
 
 **終端機 model**(Terminal model):

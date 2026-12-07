@@ -1,0 +1,1 @@
+{"type":"push.install","request_id":"r36","device_id":"6f1c2a9e-iphone","pairing":{"endpoint":"https://purrdr.example.com/v1/push","key":"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff","notify_shell_done":false}}

@@ -1,12 +1,15 @@
 //! 中繼接回與序號補送的測試向量(raychiutw/purrdr.host#220、ADR-0029),寫進 `fixtures/relay-resume/vectors.json`,
 //! iOS 端用同一份檔案對拍。`frames` 是傳輸模式明文框(Noise 加密之前)的位元組;`send_buffer`、`receive`、`ack_policy` 是行為案例。
-//! 案例的預期值是手寫在這個檔案裡的(規格,不是從實作算出來的):測試同時驗證實作符合預期、且向量檔與這裡一致。
+//! 案例的預期值是手寫在這個檔案裡的(規格,不是從實作算出來的):`frames` 的位元組依 ADR-0029 的線格式(種類 1 byte 接內容;
+//! 6／7 的內容是 JSON 文字,8／9／10 的序號與 ack 是 8 bytes 大端)在下面逐一手寫,與 `encode()` 逐一比對,向量裡的 `plaintext` 是這份手寫位元組,
+//! 不是 `encode()` 的輸出;`send_buffer`、`receive`、`ack_policy` 的預期同樣手寫。實作產生的只有 `framing.multi_part` 的各段摘要(長文字依
+//! 每段上限切開,以手寫的切法驗證長度)。測試同時驗證實作符合預期、且向量檔與這裡一致。
 //! 重新產生:`PURRDR_REGENERATE_VECTORS=1 cargo test -p purrdr-host-service --test relay_resume_vectors`。
 
 use std::path::PathBuf;
 use std::time::Duration;
 
-use purrdr_host_service::relay::handshake::{Frame, FrameDecoder, encode};
+use purrdr_host_service::relay::frame::{Frame, FrameDecoder, encode};
 use purrdr_host_service::relay::resume::{Arrival, ReceiveState, ReplaySettings, ResumeRequest, SendBuffer, SessionId};
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -34,14 +37,20 @@ fn kind_name(frame: &Frame) -> &'static str {
     }
 }
 
-/// 一個框的位元組範例:`encode` 的結果與解回來的內容。
-fn frame_case(name: &str, frame: &Frame) -> Value {
+/// 一個框的位元組範例:`expected` 是依線格式**手寫**的明文,`encode` 的結果必須逐 byte 相同,解回來要得到同一個框。
+fn frame_case(name: &str, frame: &Frame, expected: &[u8]) -> Value {
     let plaintexts = encode(frame);
     assert_eq!(plaintexts.len(), 1, "{name} 應該只有一段");
+    assert_eq!(plaintexts[0], expected, "{name} 的位元組與手寫的線格式不同");
     let mut decoder = FrameDecoder::default();
-    let decoded = decoder.decode(&plaintexts[0]).expect("可解").expect("完整的框");
-    assert_eq!(&decoded, frame, "{name} 編碼後再解碼要得到同一個框");
-    json!({ "name": name, "kind": plaintexts[0][0], "plaintext": hex(&plaintexts[0]), "decodes_to": kind_name(frame) })
+    let decoded = decoder.decode(expected).expect("可解").expect("完整的框");
+    assert_eq!(&decoded, frame, "{name} 手寫的位元組解回來要得到同一個框");
+    json!({ "name": name, "kind": expected[0], "plaintext": hex(expected), "decodes_to": kind_name(frame) })
+}
+
+/// 手寫位元組用:種類加內容。
+fn spec(kind: u8, content: &[u8]) -> Vec<u8> {
+    [&[kind][..], content].concat()
 }
 
 fn frames() -> Value {
@@ -50,24 +59,37 @@ fn frames() -> Value {
         last_received_seq: 7,
     };
     json!([
-        frame_case("resume_request", &Frame::Resume(request)),
+        frame_case(
+            "resume_request",
+            &Frame::Resume(request),
+            &spec(6, br#"{"v":1,"session_id":"00112233445566778899aabbccddeeff","last_received_seq":7}"#)
+        ),
         frame_case(
             "resume_reply_resumed",
-            &Frame::ResumeReply(br#"{"v":1,"resumed":true,"last_received_seq":7}"#.to_vec())
+            &Frame::ResumeReply(br#"{"v":1,"resumed":true,"last_received_seq":7}"#.to_vec()),
+            &spec(7, br#"{"v":1,"resumed":true,"last_received_seq":7}"#)
         ),
         frame_case(
             "resume_reply_new_session",
-            &Frame::ResumeReply(br#"{"v":1,"resumed":false,"last_received_seq":0}"#.to_vec())
+            &Frame::ResumeReply(br#"{"v":1,"resumed":false,"last_received_seq":0}"#.to_vec()),
+            &spec(7, br#"{"v":1,"resumed":false,"last_received_seq":0}"#)
         ),
         frame_case(
             "sequenced_text",
             &Frame::Sequenced {
                 seq: 258,
                 text: "hello".to_owned()
-            }
+            },
+            // 序號 258 = 0x0102,8 bytes 大端,接 UTF-8 文字。
+            &spec(9, &[0, 0, 0, 0, 0, 0, 1, 2, b'h', b'e', b'l', b'l', b'o'])
         ),
-        frame_case("sequenced_empty_text", &Frame::Sequenced { seq: 1, text: String::new() }),
-        frame_case("ack", &Frame::Ack(300)),
+        frame_case(
+            "sequenced_empty_text",
+            &Frame::Sequenced { seq: 1, text: String::new() },
+            &spec(9, &[0, 0, 0, 0, 0, 0, 0, 1])
+        ),
+        // ack 300 = 0x012c。
+        frame_case("ack", &Frame::Ack(300), &spec(10, &[0, 0, 0, 0, 0, 0, 1, 0x2c])),
     ])
 }
 
@@ -91,6 +113,17 @@ fn framing_cases() -> Value {
         .iter()
         .map(|part| json!({ "kind": part[0], "seq": u64::from_be_bytes(part[1..9].try_into().unwrap()), "content_bytes": part.len() - 9 }))
         .collect();
+
+    // 手寫的切法(ADR-0029):每段內容上限 65510 bytes,第一段種類 8、最後一段種類 9,每段都帶序號 9。
+    let expected_parts = [(8u8, 65510usize), (9, 10)];
+    assert_eq!(
+        part_summary
+            .iter()
+            .map(|part| (part["kind"].as_u64().unwrap() as u8, part["content_bytes"].as_u64().unwrap() as usize))
+            .collect::<Vec<_>>(),
+        expected_parts
+    );
+    assert!(part_summary.iter().all(|part| part["seq"] == 9));
 
     let malformed = |name: &str, plaintexts: Vec<Vec<u8>>, expect: Vec<&str>| {
         let results: Vec<String> = decode_all(&plaintexts)

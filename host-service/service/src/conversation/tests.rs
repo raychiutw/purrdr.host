@@ -213,12 +213,12 @@ fn settling_releases_the_held_prompt_and_moves_the_sent_cursor_to_what_was_read(
     let path = folder.path().join("session.jsonl");
     let (_held, mut stream, _) = stream_after_first_line(&path);
 
-    let page = settle(&path, AgentKind::Claude, &mut stream).unwrap().expect("有被扣住的 prompt");
+    let page = settle(&path, &mut stream).unwrap().expect("有被扣住的 prompt");
 
     assert_eq!(page.messages.len(), 1);
     assert!(!page.messages[0].contains("[Image: source:"));
     assert_eq!(cursor_offset(&page), file_len(&path));
-    assert!(settle(&path, AgentKind::Claude, &mut stream).unwrap().is_none(), "放過就沒有第二次");
+    assert!(settle(&path, &mut stream).unwrap().is_none(), "放過就沒有第二次");
     assert!(matches!(advance(&path, AgentKind::Claude, &mut stream), Advance::Idle));
 }
 

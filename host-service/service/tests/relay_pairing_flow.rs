@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use purrdr_host_service::relay::handshake;
-use purrdr_host_service::relay::{Pairing, PairingStore, RelayRuntime};
+use purrdr_host_service::relay::{Pairing, PairingStore, RelayKey, RelayRuntime};
 use purrdr_host_service::transport::{MemoryPeer, OutboundFrame};
 use serde_json::{Value, json};
 use support::fake_relay::{FakeConnection, FakeRelay};
@@ -42,7 +42,7 @@ async fn setup_with(clock: Option<Arc<AtomicU64>>) -> Env {
     let directory = tempfile::tempdir().unwrap();
     PairingStore::new(directory.path())
         .save(&Pairing {
-            key: KEY.to_owned(),
+            key: RelayKey::parse(KEY).unwrap(),
             ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
             relay_endpoint: "wss://relay.example".to_owned(),
         })
@@ -531,9 +531,19 @@ async fn audit_covers_failure_pending_approved_denied_expired_without_any_secret
     final_status(&env, [9; 16], &mut channel).await;
 
     let log = env.service.audit_log();
-    for needed in ["pairing_failed", "\"pending\"", "\"approved\"", "\"denied\"", "\"expired\""] {
-        assert!(log.contains(needed), "稽核缺 {needed}:\n{log}");
-    }
+    // 逐行解析成稽核事件,依事件種類與各自的 result 欄位斷言(不用整份 log 的子字串,免得別的欄位剛好含這些字)。
+    let events: Vec<Value> = log.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
+    let approval_results = |name: &str| -> Vec<String> {
+        events
+            .iter()
+            .filter(|event| event["event"] == "device_approval" && event["device_name"] == name)
+            .map(|event| event["result"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    assert!(events.iter().any(|event| event["event"] == "pairing_failed"), "稽核缺 pairing_failed:\n{log}");
+    assert_eq!(approval_results("甲"), ["pending", "approved"], "{log}");
+    assert_eq!(approval_results("乙"), ["pending", "denied"], "{log}");
+    assert_eq!(approval_results("丙"), ["pending", "expired"], "{log}");
     for secret in secrets {
         assert!(!log.contains(&secret), "稽核不得含 {secret}");
     }

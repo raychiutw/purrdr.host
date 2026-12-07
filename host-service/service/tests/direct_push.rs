@@ -851,6 +851,81 @@ async fn update_muted_and_install_manage_the_preview_switch() {
     assert!(!read(file()));
 }
 
+/// 把某支裝置的配對檔補上「shell 指令完成推播關閉」一行(raychiutw/purrdr.host#246)。
+fn disable_shell_done(home: &Path, device: &str) {
+    let file = home.join(".purrdr").join(format!("push-{device}")).join("pairing");
+    let mut contents = std::fs::read_to_string(&file).unwrap();
+    contents.push_str("shell_done=off\n");
+    std::fs::write(file, contents).unwrap();
+}
+
+/// shell_done=off 只管純 shell Pane 的完成推播;Agent 的 done／blocked 仍照送(#246)。
+async fn agent_done_and_blocked_ignore_the_shell_done_switch() {
+    let harness = Harness::start(None).await;
+    disable_shell_done(harness.home.path(), "phone");
+    harness.wait_for_lease().await;
+
+    harness.event("w1:pB", "done");
+    wait(|| harness.sent(PHONE_KEY, "done", "w1:pB") == 1, "關了 shell_done 的裝置收不到 Agent 的 done").await;
+    harness.event("w1:pB", "working");
+    harness.event("w1:pB", "blocked");
+    wait(
+        || harness.sent(PHONE_KEY, "blocked", "w1:pB") == 1,
+        "關了 shell_done 的裝置收不到 Agent 的 blocked",
+    )
+    .await;
+}
+
+/// push.install／push.update_muted／push.status 對 notify_shell_done 的規則同 include_preview,但預設是開(#246)。
+async fn update_muted_and_install_manage_the_shell_done_switch() {
+    let harness = Harness::start(None).await;
+    pair(harness.home.path(), "tablet", "https://push.example.com/v1/push", INSTALL_KEY, &[]);
+    let mut client = harness.client().await;
+    let status = |id: &str| json!({"type": "push.status", "request_id": id, "device_id": "tablet"});
+    let off = |text: String| text.lines().any(|line| line == "shell_done=off");
+    let file = || std::fs::read_to_string(harness.home.path().join(".purrdr/push-tablet/pairing")).unwrap();
+    let muted = |id: &str, muted: Value, shell_done: Option<bool>| {
+        let mut message = json!({"type": "push.update_muted", "request_id": id, "device_id": "tablet", "muted": muted});
+        if let Some(shell_done) = shell_done {
+            message["notify_shell_done"] = json!(shell_done);
+        }
+        message
+    };
+
+    // 預設開(沒有 shell_done=off 這一行)。
+    assert_eq!(client.request(status("s0")).await["notify_shell_done"], json!(true));
+    // 關;之後改靜音(沒帶欄位,舊 app)保留,配對檔重寫也不洗掉。
+    client.request(muted("m1", json!(["a"]), Some(false))).await;
+    assert!(off(file()), "{}", file());
+    client.request(muted("m2", json!(["b"]), None)).await;
+    assert!(off(file()) && file().contains("muted=b"), "{}", file());
+    assert_eq!(client.request(status("s1")).await["notify_shell_done"], json!(false));
+    // 與「帶內容」互不影響。
+    client
+        .request(json!({"type": "push.update_muted", "request_id": "m3", "device_id": "tablet", "muted": [], "include_preview": true}))
+        .await;
+    assert!(off(file()) && file().contains("preview=1"), "{}", file());
+    // 重新打開。
+    client.request(muted("m4", json!([]), Some(true))).await;
+    assert!(!off(file()), "{}", file());
+    assert_eq!(client.request(status("s2")).await["notify_shell_done"], json!(true));
+    // push.install:帶 false 就關、沒帶就是開。
+    let install = |id: &str, shell_done: Option<bool>| {
+        let mut pairing = json!({"endpoint": "https://push.example.com/v1/push", "key": INSTALL_KEY});
+        if let Some(shell_done) = shell_done {
+            pairing["notify_shell_done"] = json!(shell_done);
+        }
+        json!({"type": "push.install", "request_id": id, "device_id": "tablet", "pairing": pairing})
+    };
+    client.request(install("i1", Some(false))).await;
+    assert!(off(file()), "{}", file());
+    client.request(install("i2", None)).await;
+    assert!(!off(file()), "{}", file());
+    // 沒有配對時 push.status 省略。
+    let unpaired = client.request(json!({"type": "push.status", "request_id": "s3", "device_id": "nobody"})).await;
+    assert!(unpaired.get("notify_shell_done").is_none(), "{unpaired}");
+}
+
 // MARK: - 執行
 
 // MARK: - tab 欄位(raychiutw/purrdr.host#74)
@@ -1078,6 +1153,12 @@ fn tests() -> Vec<TestCase> {
             Box::pin(update_muted_and_install_manage_the_preview_switch())
         }),
         ("update_muted_reply_has_no_direct_push", || Box::pin(update_muted_reply_has_no_direct_push())),
+        ("agent_done_and_blocked_ignore_the_shell_done_switch", || {
+            Box::pin(agent_done_and_blocked_ignore_the_shell_done_switch())
+        }),
+        ("update_muted_and_install_manage_the_shell_done_switch", || {
+            Box::pin(update_muted_and_install_manage_the_shell_done_switch())
+        }),
     ]
 }
 

@@ -11,7 +11,7 @@ use std::time::{Instant, SystemTime};
 use tokio::sync::broadcast::error::RecvError;
 
 use super::PairingClock;
-use super::handshake::Frame;
+use super::frame::Frame;
 use super::pairing_wire::{FailureReason, PairingRequest, PairingStatus, PairingThrottle};
 use super::session::{FrameLink, finish_pairing};
 use crate::audit_log::AuditEvent;
@@ -25,7 +25,7 @@ fn failed(reason: FailureReason) -> PairingStatus {
     PairingStatus::Failed { reason, retry_after_ms: None }
 }
 
-/// 中繼配對的全域猜碼限流:`PairingThrottle` 加可注入的時鐘(預設是開機後經過的真實毫秒)。
+/// 純中繼配對的全域猜碼限流:`PairingThrottle` 加可注入的時鐘(預設是開機後經過的真實毫秒)。
 pub struct Guard {
     throttle: Mutex<PairingThrottle>,
     clock: PairingClock,
