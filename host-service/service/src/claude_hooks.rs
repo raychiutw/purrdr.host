@@ -165,6 +165,22 @@ impl ClaudeHooks {
         serde_json::from_slice::<Value>(&bytes).ok()?.get("hookVersion")?.as_i64()
     }
 
+    /// 紀錄存在但沒有 `hookVersion` 時補上目前版本;已有(不論新舊)則不動。
+    fn backfill_hook_version(&self) -> Result<(), ClaudeHooksFailure> {
+        let path = self.journal_path()?;
+        let FileState::File(bytes) = FileState::read(&path) else {
+            return Ok(());
+        };
+        let Ok(mut journal) = serde_json::from_slice::<Value>(&bytes) else {
+            return Ok(());
+        };
+        let Some(object) = journal.as_object_mut().filter(|object| !object.contains_key("hookVersion")) else {
+            return Ok(());
+        };
+        object.insert("hookVersion".to_owned(), json!(HOOK_VERSION));
+        Ok(write_atomically(&path, journal.to_string().as_bytes())?)
+    }
+
     /// 設定被鎖的原因;沒被鎖時 `None`。
     fn locked_reason(&self, settings_path: &Path, settings: &FileState) -> Option<String> {
         if let Some(managed) = self.managed_settings.as_deref().and_then(read_object) {
@@ -229,6 +245,10 @@ impl ClaudeHooks {
             return self.state();
         }
         if has_all_own_entries(&object) {
+            // 事件齊全但紀錄缺 hookVersion(舊紀錄):只補寫版本,settings.json 與紀錄其餘欄位不動。
+            if journal.is_some() {
+                self.backfill_hook_version()?;
+            }
             return self.state();
         }
         if journal.is_none() && has_any_own_entry(&object) {
