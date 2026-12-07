@@ -497,7 +497,21 @@ async fn run(mut bytes: ByteChannel, static_secret: [u8; 32]) -> Option<Establis
 
     // 權杖之後看下一個框是不是接回請求(種類 6)。是:app 支援序號補送;不是(或逾時):舊 app,行為與以前完全相同。
     let mut initial = None;
-    let waited = tokio::time::timeout(RESUME_WAIT, next_frame(&mut incoming, &secure)).await;
+    // 等的期間收到 ping 先回 pong、pong 略過(整段仍受 `RESUME_WAIT` 限制):只有文字或 close 才表示舊 app。
+    let waited = tokio::time::timeout(RESUME_WAIT, async {
+        loop {
+            match next_frame(&mut incoming, &secure).await {
+                Some(Frame::Ping) => {
+                    if frames_out.send(Frame::Pong).await.is_err() {
+                        return None;
+                    }
+                }
+                Some(Frame::Pong) => {}
+                other => return other,
+            }
+        }
+    })
+    .await;
     match waited {
         Ok(Some(Frame::Resume(request))) => {
             let (frames_in, frame_queue) = mpsc::channel::<Frame>(FRAME_QUEUE);
@@ -519,7 +533,7 @@ async fn run(mut bytes: ByteChannel, static_secret: [u8; 32]) -> Option<Establis
             let _ = pumps.join_next().await;
             return None;
         }
-        Ok(Some(frame @ (Frame::Text(_) | Frame::Ping | Frame::Pong | Frame::Close { .. }))) => initial = Some(frame),
+        Ok(Some(frame @ (Frame::Text(_) | Frame::Close { .. }))) => initial = Some(frame),
         // 逾時:舊 app 還沒送任何東西。
         Err(_) => {}
         // 連線結束、密文錯誤,或不該出現的種類(重複的權杖、有序號的框、接回回覆)。

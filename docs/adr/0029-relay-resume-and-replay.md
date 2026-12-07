@@ -41,7 +41,10 @@
 
 - 主機多一種「通道已斷、等待接回」的狀態,要管期限與數量。
 - 等待期間 `serve` 的輸出佔記憶體,每條連線最多預設 2 MiB,最多 3 條等待中。
-- 主機最多等 `RESUME_WAIT` 才知道舊 app 不會送種類 6,不過舊 app 握手後本來就會馬上送第一則訊息,實際上不會等到逾時。
+- 主機最多等 `RESUME_WAIT` 才知道舊 app 不會送種類 6,不過舊 app 握手後本來就會馬上送第一則訊息,實際上不會等到逾時。等的期間收到 ping 先回 pong、pong 略過;只有文字或 close 才表示舊 app。
+- **半開連線占名額(已知限制,不在 #220 處理)**:3 個名額的檢查在中繼服務的 `app up` 通知那一刻,此時還不知道這條連線是不是接回。舊連線若還沒收到 `down`,同一個 app 的重連會被 `relay_device_limit` 拒絕;等舊的 `down` 到了就能接回(app 稍後重試)。中繼服務對同一個 host 連線依序送通知,實際上 `down` 通常先到。
+- **撤銷**:`connection::serve` 訂閱撤銷廣播(`revocations.subscribe()`),被撤銷的裝置的 `serve` 立刻結束,不論通道連著與否;session 隨 `serve` 結束(`from_serve` 回 None)。所以等待接回期間被撤銷的裝置不會再收到補送。
+- **處理端跟不上時不丟 session**:交給 `serve` 的收件佇列滿了,該則訊息視為沒收到(序號不前進、不算進 `last_received_seq`),通道改為「已斷、等待接回」,session 與 `serve` 都保留;app 接回後依回報的 `last_received_seq` 重送其餘的,不漏。只有 `serve` 自己已經結束時 session 才跟著結束。
 
 ## 測試向量
 

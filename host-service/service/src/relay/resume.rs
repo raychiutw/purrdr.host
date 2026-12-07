@@ -203,7 +203,7 @@ impl ReceiveState {
         self.unacknowledged > 0 && (self.unacknowledged >= ACK_EVERY_FRAMES || now.saturating_duration_since(self.last_ack_at) >= ACK_INTERVAL)
     }
 
-    /// 剛送出了帶 ack 的框(純 ack 或有序號的資料框都夾帶 ack)。
+    /// 剛送出了帶 ack 的框:純 ack(種類 10)或接回回覆裡的 `last_received_seq`。有序號的資料框(種類 8／9)不夾帶 ack,不算。
     pub fn acknowledged(&mut self, now: Instant) {
         self.unacknowledged = 0;
         self.last_ack_at = now;

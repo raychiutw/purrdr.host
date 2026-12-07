@@ -365,19 +365,32 @@ impl Session {
     fn handle_link_frame(&mut self, frame: Option<Frame>) -> bool {
         match frame {
             None => self.detach(),
-            Some(Frame::Sequenced { seq, text }) => match self.receive.arrive(seq) {
-                Arrival::Deliver => {
-                    if self.to_serve.try_send(InboundFrame::Text(text)).is_err() {
-                        self.log.record("relay session ended: cannot keep up");
+            Some(Frame::Sequenced { seq, text }) => {
+                // 先確定交給 `serve` 的佇列有位子才記成「收到」:佇列滿時這則視為沒收到,
+                // 接回時 `last_received_seq` 不含它,app 會重送,不會漏。
+                let permit = match self.to_serve.clone().try_reserve_owned() {
+                    Ok(permit) => permit,
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        self.log.record("relay app detached: host is busy");
+                        self.detach();
+                        return true;
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        self.log.record("relay session ended: serve finished");
                         return false;
                     }
+                };
+                match self.receive.arrive(seq) {
+                    Arrival::Deliver => {
+                        let _ = permit.send(InboundFrame::Text(text));
+                    }
+                    Arrival::Duplicate => {}
+                    Arrival::Gap => {
+                        self.log.record("relay app sequence gap");
+                        self.detach();
+                    }
                 }
-                Arrival::Duplicate => {}
-                Arrival::Gap => {
-                    self.log.record("relay app sequence gap");
-                    self.detach();
-                }
-            },
+            }
             Some(Frame::Ack(through)) => self.buffer.acknowledge(through),
             Some(Frame::Ping | Frame::Pong) => {
                 let _ = self.to_serve.try_send(InboundFrame::Control);
@@ -427,7 +440,17 @@ impl Session {
     }
 
     /// session 結束:通道還連著就送一個 close(app 才知道要重新連),並把自己從登記表拿掉。
-    async fn finish(self) {
+    async fn finish(mut self) {
+        // 不再收新的指令;佇列裡還沒處理的接回請求把通道還給呼叫端(讓它開新 session),不能默默丟掉。
+        self.commands.close();
+        while let Ok(command) = self.commands.try_recv() {
+            if let Command::Attach(request) = command {
+                let _ = request.reply.send(Err(Rejected {
+                    link: request.link,
+                    signal: request.signal,
+                }));
+            }
+        }
         if let Some(mut attachment) = self.link {
             let _ = attachment.link.outgoing.try_send(Frame::Close {
                 code: 1000,
@@ -444,5 +467,67 @@ impl Session {
         if inner.sessions.get(&self.key).is_some_and(|entry| entry.generation == self.generation) {
             inner.sessions.remove(&self.key);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use tokio::task::JoinSet;
+
+    use super::*;
+
+    /// 測試用的通道:回傳通道本身,以及對端的收送兩頭(要留著,通道才不會被當成斷線)。
+    fn link(hang_on_close: bool) -> (FrameLink, mpsc::Sender<Frame>, mpsc::Receiver<Frame>) {
+        let (to_host, incoming) = mpsc::channel(8);
+        let (outgoing, from_host) = mpsc::channel(8);
+        let mut pumps = JoinSet::new();
+        if hang_on_close {
+            // 寫的 task 一直不結束:session 收尾時會卡在等它送完 close。
+            pumps.spawn(std::future::pending::<()>());
+        }
+        (FrameLink { incoming, outgoing, pumps }, to_host, from_host)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_attach_that_arrives_while_the_session_is_finishing_is_handed_back_and_starts_a_new_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let registry = SessionRegistry::new(ReplaySettings::default(), ServiceLog::under(directory.path()));
+        let started = Arc::new(AtomicUsize::new(0));
+        let accept: Accept = {
+            let started = started.clone();
+            Arc::new(move |channel: Channel, _token: Option<String>| {
+                let first = started.fetch_add(1, Ordering::SeqCst) == 0;
+                Box::pin(async move {
+                    if first {
+                        // 第一個 serve 馬上結束,session 隨之進入收尾。
+                        drop(channel);
+                    } else {
+                        let _keep = channel;
+                        std::future::pending::<()>().await;
+                    }
+                })
+            })
+        };
+        let request = ResumeRequest {
+            session_id: SessionId::from_bytes([7; 16]),
+            last_received_seq: 0,
+        };
+        let (first_link, _first_in, _first_out) = link(true);
+        let _first_signal = registry.attach("token".to_owned(), request, first_link, accept.clone()).await;
+        // 讓 session 走到收尾(等寫的 task 送完 close,最多 `CLOSE_FLUSH`)。
+        tokio::time::sleep(Duration::from_millis(10)).await;
+
+        // 收尾期間又來一條同 session 的連線:不能被默默丟掉,要還給呼叫端開新 session。
+        let (second_link, _second_in, _second_out) = link(false);
+        let mut second_signal = registry.attach("token".to_owned(), request, second_link, accept).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+
+        assert_eq!(started.load(Ordering::SeqCst), 2, "第二條連線開了新 session");
+        assert!(
+            matches!(second_signal.try_recv(), Err(oneshot::error::TryRecvError::Empty)),
+            "第二條連線還連著,沒有被丟掉"
+        );
     }
 }

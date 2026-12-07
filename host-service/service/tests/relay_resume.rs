@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use support::fake_relay::{FakeConnection, FakeRelay, settle};
 use support::relay_app::{App, AppChannel, SUITE};
 use tempfile::TempDir;
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use x25519_dalek::{PublicKey, StaticSecret};
 
 const HOST_SECRET: [u8; 32] = [0x42; 32];
@@ -48,6 +48,11 @@ struct Env {
 }
 
 async fn setup(replay: ReplaySettings) -> Env {
+    setup_with(replay, None).await
+}
+
+/// `gate` 有值時,`serve` 先等 gate 放行才開始讀(模擬處理端卡住、不讀收件佇列)。
+async fn setup_with(replay: ReplaySettings, gate: Option<Arc<Semaphore>>) -> Env {
     let directory = tempfile::tempdir().unwrap();
     PairingStore::new(directory.path())
         .save(&Pairing {
@@ -68,7 +73,11 @@ async fn setup(replay: ReplaySettings) -> Env {
             started.fetch_add(1, Ordering::SeqCst);
             let mut push = first_push_receiver.lock().unwrap().take();
             let (seen, ended) = (seen.clone(), ended.clone());
+            let gate = gate.clone();
             Box::pin(async move {
+                if let Some(gate) = gate {
+                    gate.acquire().await.unwrap().forget();
+                }
                 loop {
                     tokio::select! {
                         frame = channel.incoming.next() => match frame {
@@ -130,6 +139,19 @@ async fn from_host(connection: &FakeConnection, id: [u8; 16]) -> Vec<u8> {
 
 /// 以 `session` 這個 session id 連上並握手、送權杖與接回請求;回加密通道與主機的接回回覆(種類 7 的 JSON)。
 async fn open_app(env: &Env, connection: &FakeConnection, id: [u8; 16], token: &str, session: [u8; 16], last_received: u64) -> (AppChannel, Value) {
+    open_app_with(env, connection, id, token, session, last_received, false).await
+}
+
+/// 同 `open_app`;`ping_before_resume` 為真時,在權杖與接回請求之間先送一個 ping,並確認主機回了 pong。
+async fn open_app_with(
+    env: &Env,
+    connection: &FakeConnection,
+    id: [u8; 16],
+    token: &str,
+    session: [u8; 16],
+    last_received: u64,
+    ping_before_resume: bool,
+) -> (AppChannel, Value) {
     let app = App::from_seed([id[0]; 64]);
     // 真的 app 每次連線是新的連線 id;測試重用 id 時先讓上一次離開。
     connection.app_down(id).await;
@@ -141,6 +163,11 @@ async fn open_app(env: &Env, connection: &FakeConnection, id: [u8; 16], token: &
     let message_2 = from_host(connection, id).await;
     let (mut channel, _) = handshake.finish(&message_2).unwrap();
     connection.app_sends(id, &channel.auth(token)).await;
+    if ping_before_resume {
+        connection.app_sends(id, &channel.ping()).await;
+        let (kind, _) = channel.open(&from_host(connection, id).await).unwrap();
+        assert_eq!(kind, 3, "主機對 ping 回 pong");
+    }
     connection.app_sends(id, &channel.resume_request(session, last_received)).await;
     let (kind, content) = channel.open(&from_host(connection, id).await).unwrap();
     assert_eq!(kind, 7, "接回回覆");
@@ -249,6 +276,45 @@ async fn after_a_reconnect_what_was_missed_is_replayed_with_the_original_sequenc
     app_says(&first, B, &mut app, 2, "later").await;
     assert_eq!(next_message(&first, B, &mut app).await, (6, "echo:later".to_owned()));
     assert_eq!(env.started.load(Ordering::SeqCst), 1, "整段期間只有同一個 serve");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_ping_between_the_token_and_the_resume_request_does_not_make_the_app_look_old() {
+    let env = setup(ReplaySettings::default()).await;
+    let connection = env.relay.wait_for_connection(1).await;
+    let (mut app, answer) = open_app_with(&env, &connection, A, TOKEN, S1, 0, true).await;
+    assert_eq!(answer, reply(false, 0), "仍然走接回協商");
+    app_says(&connection, A, &mut app, 1, "hi").await;
+    assert_eq!(next_message(&connection, A, &mut app).await, (1, "echo:hi".to_owned()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_host_that_cannot_keep_up_keeps_the_session_and_only_counts_what_it_took() {
+    let gate = Arc::new(Semaphore::new(0));
+    let env = setup_with(ReplaySettings::default(), Some(gate.clone())).await;
+    let connection = env.relay.wait_for_connection(1).await;
+    let (mut app, _) = open_app(&env, &connection, A, TOKEN, S1, 0).await;
+    // serve 卡住不讀:收件佇列(64 則)滿了之後,app 還繼續送。
+    for seq in 1..=100 {
+        app_says(&connection, A, &mut app, seq, &format!("m{seq}")).await;
+        // 一則一則送,讓主機這一側的收件層來得及消化,卡的只有交給 serve 的那個佇列。
+        settle().await;
+    }
+    assert_eq!(env.ended.load(Ordering::SeqCst), 0, "佇列滿不結束 session 與 serve");
+
+    gate.add_permits(1);
+    settle().await;
+    let (mut app, answer) = open_app(&env, &connection, B, TOKEN, S1, 0).await;
+    assert_eq!(answer, reply(true, 64), "只算主機實際收下的");
+    // app 把其餘的重送,一則都不漏。
+    for seq in 65..=100 {
+        app_says(&connection, B, &mut app, seq, &format!("m{seq}")).await;
+    }
+    settle().await;
+    let expected: Vec<String> = (1..=100).map(|seq| format!("m{seq}")).collect();
+    assert_eq!(*env.seen.lock().unwrap(), expected);
+    assert_eq!(env.started.load(Ordering::SeqCst), 1);
+    assert_eq!(env.ended.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test(start_paused = true)]
