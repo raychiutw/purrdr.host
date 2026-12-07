@@ -21,11 +21,44 @@ const PROFILE_FILE: &str = "Microsoft.PowerShell_profile.ps1";
 /// 兩種 PowerShell 在「文件」底下的 profile 資料夾。
 const PROFILE_DIRECTORIES: [&str; 2] = ["PowerShell", "WindowsPowerShell"];
 
+/// 不會改 pane 標題的非互動子命令;sh 與 PowerShell 兩份啟動器腳本都由這份清單組出。
+pub(crate) const NON_INTERACTIVE_SUBCOMMANDS: [&str; 29] = [
+    "exec",
+    "e",
+    "review",
+    "login",
+    "logout",
+    "mcp",
+    "mcp-server",
+    "plugin",
+    "app-server",
+    "remote-control",
+    "app",
+    "completion",
+    "update",
+    "doctor",
+    "sandbox",
+    "debug",
+    "apply",
+    "a",
+    "queue",
+    "archive",
+    "delete",
+    "migrate-rollouts",
+    "migrate-nfs-db",
+    "unarchive",
+    "cloud",
+    "exec-server",
+    "features",
+    "proxy",
+    "help",
+];
+
 /// 標記區塊(純 ASCII,5.1 讀 profile 不會因編碼出錯)。只在 herdr Pane 裡才定義 `codex` 函式。
 /// 找真正的 codex 時排除函式本身,`.cmd` 優先換成同資料夾的 `.ps1`;其餘參數原樣傳下去。
 /// 預設確保有且只有一個 `--no-daemon`(`--` 之後不動);非提升權限且 Codex 的標題設定含 `thread-id` 時改連共用 daemon,
 /// 並在背景確認標題真的帶 thread ID,沒有就寫標記,下次回到 `--no-daemon`(raychiutw/purrdr.host#261、ADR-0028)。
-const BLOCK: &str = r##"# >>> Purrdr Codex launcher >>>
+const BLOCK_TEMPLATE: &str = r##"# >>> Purrdr Codex launcher >>>
 # Installed by Purrdr. Remove it with "Codex launcher" in the Purrdr app.
 # Inside a herdr pane, run Codex with --no-daemon so herdr attributes its session to this pane, unless
 # Codex's title shows the thread ID (Purrdr maps panes by title) and the terminal is not elevated.
@@ -98,7 +131,7 @@ if ($env:HERDR_ENV -eq '1') {
             $forwarded = @(foreach ($argument in $forwarded) { ([string]$argument) -replace '"', '\"' })
         }
         $launch = $null
-        $interactive = -not ($firstCommand -cin @('exec','e','review','login','logout','mcp','mcp-server','plugin','app-server','remote-control','app','completion','update','doctor','sandbox','debug','apply','a','queue','archive','delete','migrate-rollouts','migrate-nfs-db','unarchive','cloud','exec-server','features','proxy','help'))
+        $interactive = -not ($firstCommand -cin @(@NON_INTERACTIVE_SUBCOMMANDS@))
         if ($shareDaemon -and $interactive) {
             # Watch the pane title in the background for up to PURRDR_CODEX_TITLE_WAIT seconds (default 30); without a
             # thread ID, write the marker so the next launch goes back to --no-daemon. A launch file tells the watcher
@@ -534,7 +567,12 @@ impl Plan {
 
 /// 寫進 profile 的區塊(CRLF 換行)。
 pub(crate) fn block_bytes() -> Vec<u8> {
-    BLOCK.replace("\r\n", "\n").replace('\n', "\r\n").into_bytes()
+    let list = NON_INTERACTIVE_SUBCOMMANDS.iter().map(|name| format!("'{name}'")).collect::<Vec<_>>().join(",");
+    BLOCK_TEMPLATE
+        .replace("@NON_INTERACTIVE_SUBCOMMANDS@", &list)
+        .replace("\r\n", "\n")
+        .replace('\n', "\r\n")
+        .into_bytes()
 }
 
 /// 區塊內容的雜湊,換行統一成 LF(編輯器改了換行格式不算被改過)。
