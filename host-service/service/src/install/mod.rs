@@ -1302,6 +1302,15 @@ impl<S: HostSystem> Installer<S> {
 
     /// 主機服務、自動啟動、`tailscale serve` 與 herdr 的狀態。
     pub async fn status(&mut self, socket_environment: &SocketEnvironment) -> HostStatus {
+        self.status_with_probe(socket_environment, is_listening).await
+    }
+
+    /// 同 `status`,但「埠有沒有人在聽」由呼叫端提供的探測決定(測試注入假探測,不依賴真實埠狀態)。
+    pub async fn status_with_probe<F, Fut>(&mut self, socket_environment: &SocketEnvironment, probe: F) -> HostStatus
+    where
+        F: FnOnce(u16) -> Fut,
+        Fut: std::future::Future<Output = bool>,
+    {
         let layout = self.layout();
         let record = self.read_record(&layout).ok().flatten();
         let port = record.as_ref().map_or(crate::DEFAULT_PORT, |record| record.port);
@@ -1315,7 +1324,7 @@ impl<S: HostSystem> Installer<S> {
                 Err(error) => ServeStatus::Unavailable(error.to_string()),
             };
         let session = record.as_ref().and_then(|record| record.herdr_session.clone());
-        let listening = is_listening(port).await;
+        let listening = probe(port).await;
         let autostart_registered = autostart::is_registered(&mut self.system, &layout);
         let auto_update_setting = record.as_ref().map(|record| record.auto_update);
         let channel_setting = record.as_ref().map(|record| record.channel);

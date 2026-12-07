@@ -19,18 +19,27 @@ fn socket_environment_at(path: &str) -> SocketEnvironment {
 
 #[tokio::test]
 async fn status_before_install_reports_nothing_installed() {
-    let host = TestHost::new(InstallPlatform::current());
-    let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
+    // 沒有安裝紀錄就看預設埠;那個埠是這台機器的(開發機上正式的主機服務就在聽)。
+    // 埠探測由測試注入,不依賴真實埠的狀態,所以不會因別的程序佔用或釋放而時有時無(#236)。
+    for listening in [false, true] {
+        let host = TestHost::new(InstallPlatform::current());
+        let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
+        let probed = std::sync::Mutex::new(Vec::new());
 
-    let status = installer.status(&socket_environment_at("purrdr-status-test-missing-socket")).await;
+        let status = installer
+            .status_with_probe(&socket_environment_at("purrdr-status-test-missing-socket"), |port| {
+                probed.lock().unwrap().push(port);
+                std::future::ready(listening)
+            })
+            .await;
 
-    assert!(!status.installed);
-    assert!(!status.autostart_registered);
-    // 沒有安裝紀錄就看預設埠;那個埠是這台機器的(開發機上正式的主機服務就在聽),所以只驗證回報與實際一致。
-    assert_eq!(status.port, purrdr_host_service::DEFAULT_PORT);
-    let occupied = std::net::TcpListener::bind(("127.0.0.1", status.port)).is_err();
-    assert_eq!(status.listening, occupied);
-    assert_eq!(status.serve, ServeStatus::NotConfigured);
+        assert!(!status.installed);
+        assert!(!status.autostart_registered);
+        assert_eq!(status.port, purrdr_host_service::DEFAULT_PORT);
+        assert_eq!(*probed.lock().unwrap(), [purrdr_host_service::DEFAULT_PORT]);
+        assert_eq!(status.listening, listening);
+        assert_eq!(status.serve, ServeStatus::NotConfigured);
+    }
 }
 
 #[tokio::test]
