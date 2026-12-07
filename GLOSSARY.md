@@ -58,6 +58,18 @@ _Avoid_: Cipher、演算法
 中繼握手送進 Noise 的綁定資料:版本、app 送出的整份 suites 列表(原樣)、選定的 suite、app 的 ML-KEM 公鑰與主機的 ML-KEM 密文,以長度前綴編碼。兩端算出的位元組不同,Noise 握手就失敗——這是明文協商欄位被中繼服務竄改或降級時的唯一防線。
 _Avoid_: Header、AAD
 
+**Session id**(Session id):
+中繼模式下 app 自己產生的隨機 128-bit 識別碼(32 位小寫 hex),握手後在種類 6 的接回請求裡帶給主機,讓主機把重連的 app 認成「同一個邏輯連線」(raychiutw/purrdr.host#220、ADR-0029)。只在加密通道裡傳、不進 log;還要裝置權杖相同才接得回。與連線 id(中繼服務給每條 WebSocket 的 16 bytes 識別)是兩回事:連線 id 每次重連都換。
+_Avoid_: 連線 id、裝置 ID
+
+**重送緩衝**(Replay buffer):
+主機為每條中繼 app 連線在記憶體保留的一小段已送出、尚未被 ack 的訊息(加密之前的明文框,不落地),app 接回時依它回報的最後序號補送,重送沿用原序號。預設每條連線 2 MiB 或 256 則、保留 30 秒,超過丟最舊的;補不回來就退回重新同步。
+_Avoid_: 事件日誌(已廢止的 ADR-0019)、訊息佇列
+
+**接回**(Resume):
+中繼連線斷掉後,app 以同一個 session id 與裝置權杖重連,主機把它接回原本保留的 `serve` 與訂閱,並補送漏掉的訊息(ADR-0029)。接不回時主機回 `resumed:false`,把它當成新 session,由 app 重新同步。
+_Avoid_: 重連(那是建立新的中繼連線，不一定接得回)、斷點續傳
+
 **主機 ID**(Host ID):
 主機服務給自己的固定識別碼，用來認出「同一台主機」，不論用哪種連線方式。不是憑證(purrdr.ios#ADR-0018)。app 合併時被併入主機的另一種連線方式記在 `alternateConnections`，只記錄、不做備援連線。
 _Avoid_: 主機身分(那是 SSH 的主機身分確認)、裝置權杖
@@ -137,6 +149,10 @@ _Avoid_: Watcher、Daemon、Agent(會跟 Agent 混淆)
 **登入 Shell**(Login shell):
 主機服務以 PTY 持有的主機使用者自己的 Shell(Unix 是 `$SHELL -l`),app 只 attach／detach 並送按鍵 bytes，不能指定要執行的程式(ADR-0010 2026-12-05 更新)。與 Pane 終端機不同:它不經 herdr，由主機服務持有，每支裝置最多 3 個、只有開它的裝置看得到。
 _Avoid_: 遠端指令執行(主機服務不執行 app 傳來的指令字串)、SSH session
+
+**Shell 活動**(Shell activity):
+純終端機 Pane(沒有 Agent)目前是 `idle`(回到 shell 提示字元)還是 `working`(有指令在前景執行)。主機服務定期問 herdr 前景程序群組判斷，結果只存記憶體;跑了一陣子的指令回到 shell 時沿用 Agent 的 `done` 推播(raychiutw/purrdr.host#203)。
+_Avoid_: 指令狀態、Agent 狀態(`agent_status` 對純終端機 Pane 固定是 `unknown`，兩者分開)
 
 **終端機 model**(Terminal model):
 主機服務替一個 Pane 在記憶體裡維護的 headless 終端機畫面與歷史(ADR-0025),app 以 `pane.terminal.replay` 取回。整台主機最多 16 份，滿了拒絕新增、不淘汰;歷史最多 10,000 行，寬的 Pane 依每份約 20 MiB 的預算縮小。不落地。

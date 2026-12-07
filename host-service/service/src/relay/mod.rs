@@ -7,7 +7,9 @@ pub mod link;
 pub(crate) mod messages;
 pub mod pairing;
 pub mod real;
+pub mod resume;
 pub mod session;
+pub mod sessions;
 pub mod supervisor;
 
 pub use link::{ConnectError, RelayConnector, RelayLink, Ticket, TicketError, TicketSource, WireIn, WireOut};

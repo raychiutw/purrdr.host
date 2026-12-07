@@ -119,3 +119,126 @@ fn resuming_from_a_cursor_whose_file_was_replaced_meanwhile_returns_a_reset_snap
     assert!(page.reset, "驗證之後換檔要回快照");
     assert_eq!(page.messages.len(), 2);
 }
+
+// MARK: - 帶圖的 prompt 等註記(#241)
+
+fn image_prompt_line(uuid: &str, parent: &str, prompt_id: &str) -> String {
+    json!({
+        "type": "user", "uuid": uuid, "parentUuid": parent, "promptId": prompt_id,
+        "message": {"role": "user", "content": [
+            {"type": "text", "text": "[Image #1] 這張圖是什麼"},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}},
+        ]},
+    })
+    .to_string()
+        + "\n"
+}
+
+fn image_note_line(uuid: &str, parent: &str, prompt_id: &str) -> String {
+    json!({
+        "type": "user", "uuid": uuid, "parentUuid": parent, "promptId": prompt_id, "isMeta": true,
+        "message": {"role": "user", "content": [{"type": "text", "text": "[Image: source: /cache/1.png]"}]},
+    })
+    .to_string()
+        + "\n"
+}
+
+fn linked_user_line(uuid: &str, text: &str) -> String {
+    json!({"type": "user", "uuid": uuid, "parentUuid": null, "message": {"role": "user", "content": text}}).to_string() + "\n"
+}
+
+fn append(path: &Path, text: &str) {
+    use std::io::Write;
+    std::fs::OpenOptions::new().append(true).open(path).unwrap().write_all(text.as_bytes()).unwrap();
+}
+
+fn file_len(path: &Path) -> u64 {
+    std::fs::metadata(path).unwrap().len()
+}
+
+/// 已經讀過第一行、游標停在它後面的串流(prompt 與註記接著才寫進檔案)。
+fn stream_after_first_line(path: &Path) -> (ConversationPage, StreamState, u64) {
+    std::fs::write(path, linked_user_line("u0", "之前的話")).unwrap();
+    let offset = file_len(path);
+    append(path, &image_prompt_line("p1", "u0", "pr1"));
+    let (head, anchor) = identity_at(path, offset).unwrap();
+    let (page, stream) = resume(path, AgentKind::Claude, 10, None, offset, head, anchor).unwrap();
+    (page, stream, offset)
+}
+
+fn cursor_offset(page: &ConversationPage) -> u64 {
+    decode_cursor(page.cursor.as_deref().unwrap()).unwrap().0
+}
+
+#[test]
+fn a_held_prompt_keeps_the_sent_cursor_before_it_and_is_delivered_merged_once_its_note_lands() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("session.jsonl");
+    let (held, mut stream, before_prompt) = stream_after_first_line(&path);
+
+    assert!(held.messages.is_empty(), "註記還沒到,prompt 不送");
+    assert_eq!(cursor_offset(&held), before_prompt, "送給 app 的游標不能越過被扣住的 prompt");
+
+    append(&path, &image_note_line("n1", "p1", "pr1"));
+    let Advance::Page(page) = advance(&path, AgentKind::Claude, &mut stream) else {
+        panic!("註記到了要送出合併後的 prompt");
+    };
+
+    assert_eq!(page.messages.len(), 1, "只送一則");
+    assert!(
+        page.messages[0].contains("[Image: source: /cache/1.png]"),
+        "路徑併進 prompt:{}",
+        page.messages[0]
+    );
+    assert_eq!(cursor_offset(&page), file_len(&path));
+}
+
+#[test]
+fn reopening_with_the_cursor_that_stopped_before_a_held_prompt_merges_it_with_the_note_that_came_later() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("session.jsonl");
+    let (held, _stream, _) = stream_after_first_line(&path);
+    append(&path, &image_note_line("n1", "p1", "pr1"));
+
+    let (page, _) = open(&path, AgentKind::Claude, 10, None, held.cursor.as_deref()).unwrap();
+
+    assert!(!page.reset);
+    assert_eq!(page.messages.len(), 1);
+    assert!(page.messages[0].contains("[Image: source: /cache/1.png]"));
+}
+
+#[test]
+fn settling_releases_the_held_prompt_and_moves_the_sent_cursor_to_what_was_read() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("session.jsonl");
+    let (_held, mut stream, _) = stream_after_first_line(&path);
+
+    let page = settle(&path, AgentKind::Claude, &mut stream).unwrap().expect("有被扣住的 prompt");
+
+    assert_eq!(page.messages.len(), 1);
+    assert!(!page.messages[0].contains("[Image: source:"));
+    assert_eq!(cursor_offset(&page), file_len(&path));
+    assert!(settle(&path, AgentKind::Claude, &mut stream).unwrap().is_none(), "放過就沒有第二次");
+    assert!(matches!(advance(&path, AgentKind::Claude, &mut stream), Advance::Idle));
+}
+
+#[test]
+fn the_follow_loop_settles_a_held_prompt_only_after_one_idle_tick() {
+    use crate::follow::Source;
+
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("session.jsonl");
+    let (_held, stream, _) = stream_after_first_line(&path);
+    let mut source = ConversationSource::new(path.clone(), AgentKind::Claude, stream, 10, None, "s1".to_owned());
+
+    let first = source.check();
+    let second = source.check();
+    let third = source.check();
+
+    assert!(matches!(first, Check::Quiet { caught_up: true }), "第一次 Idle 只是寬限");
+    let Check::Push { message, .. } = second else {
+        panic!("寬限一次之後放出 prompt");
+    };
+    assert!(format!("{message:?}").contains("這張圖是什麼"));
+    assert!(matches!(third, Check::Quiet { .. }));
+}

@@ -10,6 +10,7 @@
 
 use std::io;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -25,7 +26,8 @@ use snow::{Builder, TransportState};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
-use super::session::{ByteChannel, Handshake};
+use super::resume::{self, RequestError, ResumeRequest};
+use super::session::{ByteChannel, Established, FrameLink, Handshake};
 use crate::transport::{Channel, ChannelClosed, InboundFrame, OutboundFrame};
 
 /// 協商格式的版本。
@@ -60,6 +62,11 @@ const MAXIMUM_MESSAGE_BYTES: usize = 64 << 20;
 const MAXIMUM_AUTH_BYTES: usize = 1024;
 const PROLOGUE_PREFIX: &[u8] = b"purrdr-relay-prologue-v1\0";
 const FRAME_QUEUE: usize = 32;
+/// 接回請求(種類 6)的內容上限(JSON 約 100 bytes)。
+const MAXIMUM_RESUME_BYTES: usize = 256;
+/// 裝置權杖之後,主機最多等這麼久看下一個框是不是接回請求(ADR-0029);不是(或逾時)就當成舊 app。
+/// 舊 app 握手後本來就會馬上送第一則訊息,實際上不會等到逾時。
+pub const RESUME_WAIT: Duration = Duration::from_secs(2);
 
 /// 協商與握手用到的亂數(正式版每次都是新的;測試向量固定它們)。
 #[derive(Clone)]
@@ -223,7 +230,7 @@ impl Pending {
             reply[..length].to_vec(),
             SecureChannel {
                 transport,
-                partial: Vec::new(),
+                decoder: FrameDecoder::default(),
             },
         ))
     }
@@ -242,6 +249,19 @@ pub enum Frame {
     },
     /// app 連上後第一個加密訊息:裝置權杖(等同 WebSocket 的 `Authorization: Bearer`)。
     Auth(String),
+    /// 種類 6:app 的接回請求(ADR-0029),緊接在裝置權杖之後。
+    Resume(ResumeRequest),
+    /// 種類 6,但接回協定的版本不認得:要回 `relay_unsupported_version`。
+    ResumeUnsupported,
+    /// 種類 7:主機的接回回覆(內容是 JSON 原文,見 `resume::reply_json`)。
+    ResumeReply(Vec<u8>),
+    /// 種類 8／9:有序號的文字訊息(已重組);同一則訊息的每一段帶同一個序號。
+    Sequenced {
+        seq: u64,
+        text: String,
+    },
+    /// 種類 10:累積 ack,我連續收到第幾號。
+    Ack(u64),
 }
 
 const KIND_TEXT_PART: u8 = 0;
@@ -250,12 +270,27 @@ const KIND_PING: u8 = 2;
 const KIND_PONG: u8 = 3;
 const KIND_CLOSE: u8 = 4;
 const KIND_AUTH: u8 = 5;
+const KIND_RESUME: u8 = 6;
+const KIND_RESUME_REPLY: u8 = 7;
+const KIND_SEQ_PART: u8 = 8;
+const KIND_SEQ_END: u8 = 9;
+const KIND_ACK: u8 = 10;
+/// 有序號的文字框,內容前面接 8 bytes 大端序號。
+const SEQUENCE_BYTES: usize = 8;
 
 /// 完成握手的加密通道(每個方向各自的計數器在 snow 裡;訊息順序錯亂或遺失就解不開)。
 pub struct SecureChannel {
     transport: TransportState,
+    decoder: FrameDecoder,
+}
+
+/// 傳輸模式明文框(`[種類 1 byte][內容]`)的解碼與文字分段重組;與 Noise 加解密無關,測試向量與 iOS 端對拍就用它。
+#[derive(Debug, Default)]
+pub struct FrameDecoder {
     /// 還沒收到最後一段的文字訊息。
     partial: Vec<u8>,
+    /// 收到一半的是有序號的訊息時,它的序號(同一則訊息每一段序號相同)。
+    partial_seq: Option<u64>,
 }
 
 impl std::fmt::Debug for SecureChannel {
@@ -283,28 +318,7 @@ fn truncated(text: &str, limit: usize) -> &str {
 impl SecureChannel {
     /// 把一個訊息加密成一到多則密文(文字超過一段就切段)。
     pub fn seal(&mut self, frame: &Frame) -> Result<Vec<Vec<u8>>, HandshakeFailed> {
-        let plaintexts: Vec<Vec<u8>> = match frame {
-            Frame::Text(text) => {
-                let mut chunks: Vec<&[u8]> = text.as_bytes().chunks(MAXIMUM_FRAGMENT_BYTES).collect();
-                if chunks.is_empty() {
-                    chunks.push(&[]);
-                }
-                let last = chunks.len() - 1;
-                chunks
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, chunk)| tagged(if index == last { KIND_TEXT_END } else { KIND_TEXT_PART }, chunk))
-                    .collect()
-            }
-            Frame::Ping => vec![tagged(KIND_PING, &[])],
-            Frame::Pong => vec![tagged(KIND_PONG, &[])],
-            Frame::Close { code, reason } => {
-                let mut content = code.to_be_bytes().to_vec();
-                content.extend_from_slice(truncated(reason, 123).as_bytes());
-                vec![tagged(KIND_CLOSE, &content)]
-            }
-            Frame::Auth(token) => vec![tagged(KIND_AUTH, token.as_bytes())],
-        };
+        let plaintexts = encode(frame);
         plaintexts
             .iter()
             .map(|plaintext| {
@@ -320,10 +334,17 @@ impl SecureChannel {
     pub fn open(&mut self, ciphertext: &[u8]) -> Result<Option<Frame>, HandshakeFailed> {
         let mut plaintext = vec![0u8; ciphertext.len()];
         let length = self.transport.read_message(ciphertext, &mut plaintext).map_err(|_| HandshakeFailed)?;
-        let (kind, content) = plaintext[..length].split_first().ok_or(HandshakeFailed)?;
+        self.decoder.decode(&plaintext[..length])
+    }
+}
+
+impl FrameDecoder {
+    /// 解一則明文框;文字訊息還沒收完最後一段時回 None。
+    pub fn decode(&mut self, plaintext: &[u8]) -> Result<Option<Frame>, HandshakeFailed> {
+        let (kind, content) = plaintext.split_first().ok_or(HandshakeFailed)?;
         match *kind {
             KIND_TEXT_PART | KIND_TEXT_END => {
-                if self.partial.len() + content.len() > MAXIMUM_MESSAGE_BYTES {
+                if self.partial_seq.is_some() || self.partial.len() + content.len() > MAXIMUM_MESSAGE_BYTES {
                     return Err(HandshakeFailed);
                 }
                 self.partial.extend_from_slice(content);
@@ -343,8 +364,83 @@ impl SecureChannel {
                 }))
             }
             KIND_AUTH if content.len() <= MAXIMUM_AUTH_BYTES => Ok(Some(Frame::Auth(String::from_utf8(content.to_vec()).map_err(|_| HandshakeFailed)?))),
+            KIND_RESUME if content.len() <= MAXIMUM_RESUME_BYTES => match ResumeRequest::parse(content) {
+                Ok(request) => Ok(Some(Frame::Resume(request))),
+                Err(RequestError::UnsupportedVersion) => Ok(Some(Frame::ResumeUnsupported)),
+                Err(RequestError::Invalid) => Err(HandshakeFailed),
+            },
+            KIND_RESUME_REPLY if content.len() <= MAXIMUM_RESUME_BYTES => Ok(Some(Frame::ResumeReply(content.to_vec()))),
+            KIND_SEQ_PART | KIND_SEQ_END => {
+                let (seq, fragment) = content.split_first_chunk::<SEQUENCE_BYTES>().ok_or(HandshakeFailed)?;
+                let seq = u64::from_be_bytes(*seq);
+                // 一則訊息的每一段序號相同;收到一半又換序號、或和無序號的文字混在一起都是格式錯誤。
+                if self.partial_seq.is_some_and(|partial| partial != seq)
+                    || (self.partial_seq.is_none() && !self.partial.is_empty())
+                    || self.partial.len() + fragment.len() > MAXIMUM_MESSAGE_BYTES
+                {
+                    return Err(HandshakeFailed);
+                }
+                self.partial.extend_from_slice(fragment);
+                if *kind == KIND_SEQ_PART {
+                    self.partial_seq = Some(seq);
+                    return Ok(None);
+                }
+                self.partial_seq = None;
+                let text = String::from_utf8(std::mem::take(&mut self.partial)).map_err(|_| HandshakeFailed)?;
+                Ok(Some(Frame::Sequenced { seq, text }))
+            }
+            KIND_ACK => {
+                let through = content.try_into().map(u64::from_be_bytes).map_err(|_| HandshakeFailed)?;
+                Ok(Some(Frame::Ack(through)))
+            }
             _ => Err(HandshakeFailed),
         }
+    }
+}
+
+/// 把一個訊息編成一到多則傳輸模式明文框(文字超過一段就切段);加密之前的位元組。
+pub fn encode(frame: &Frame) -> Vec<Vec<u8>> {
+    match frame {
+        Frame::Text(text) => {
+            let mut chunks: Vec<&[u8]> = text.as_bytes().chunks(MAXIMUM_FRAGMENT_BYTES).collect();
+            if chunks.is_empty() {
+                chunks.push(&[]);
+            }
+            let last = chunks.len() - 1;
+            chunks
+                .into_iter()
+                .enumerate()
+                .map(|(index, chunk)| tagged(if index == last { KIND_TEXT_END } else { KIND_TEXT_PART }, chunk))
+                .collect()
+        }
+        Frame::Ping => vec![tagged(KIND_PING, &[])],
+        Frame::Pong => vec![tagged(KIND_PONG, &[])],
+        Frame::Close { code, reason } => {
+            let mut content = code.to_be_bytes().to_vec();
+            content.extend_from_slice(truncated(reason, 123).as_bytes());
+            vec![tagged(KIND_CLOSE, &content)]
+        }
+        Frame::Auth(token) => vec![tagged(KIND_AUTH, token.as_bytes())],
+        Frame::Resume(request) => vec![tagged(KIND_RESUME, &request.to_json())],
+        Frame::ResumeUnsupported => vec![tagged(KIND_RESUME_REPLY, &resume::unsupported_version_reply())],
+        Frame::ResumeReply(content) => vec![tagged(KIND_RESUME_REPLY, content)],
+        Frame::Sequenced { seq, text } => {
+            let mut chunks: Vec<&[u8]> = text.as_bytes().chunks(MAXIMUM_FRAGMENT_BYTES - SEQUENCE_BYTES).collect();
+            if chunks.is_empty() {
+                chunks.push(&[]);
+            }
+            let last = chunks.len() - 1;
+            chunks
+                .into_iter()
+                .enumerate()
+                .map(|(index, chunk)| {
+                    let mut content = seq.to_be_bytes().to_vec();
+                    content.extend_from_slice(chunk);
+                    tagged(if index == last { KIND_SEQ_END } else { KIND_SEQ_PART }, &content)
+                })
+                .collect()
+        }
+        Frame::Ack(through) => vec![tagged(KIND_ACK, &through.to_be_bytes())],
     }
 }
 
@@ -353,7 +449,20 @@ pub fn handshake(static_secret: [u8; 32]) -> Handshake {
     Arc::new(move |bytes: ByteChannel| Box::pin(run(bytes, static_secret)))
 }
 
-async fn run(mut bytes: ByteChannel, static_secret: [u8; 32]) -> Option<(Channel, Option<String>)> {
+/// 讀到下一個完整的訊息(文字分段會讀到收完);連線結束或密文錯誤回 None。
+async fn next_frame(incoming: &mut mpsc::Receiver<Vec<u8>>, secure: &Mutex<SecureChannel>) -> Option<Frame> {
+    loop {
+        let ciphertext = incoming.recv().await?;
+        let opened = secure.lock().expect("未中毒").open(&ciphertext);
+        match opened {
+            Ok(Some(frame)) => return Some(frame),
+            Ok(None) => {}
+            Err(_) => return None,
+        }
+    }
+}
+
+async fn run(mut bytes: ByteChannel, static_secret: [u8; 32]) -> Option<Established> {
     let first = bytes.incoming.recv().await?;
     let randomness = Randomness::fresh().ok()?;
     let (pending, reply) = match accept_hello(&first, &randomness) {
@@ -378,16 +487,61 @@ async fn run(mut bytes: ByteChannel, static_secret: [u8; 32]) -> Option<(Channel
             Some(_) => return None,
         }
     };
-    let ByteChannel { incoming, outgoing } = bytes;
+    let ByteChannel { mut incoming, outgoing } = bytes;
     let secure = Arc::new(Mutex::new(secure));
-    let (frames_in, frame_queue) = mpsc::channel::<InboundFrame>(FRAME_QUEUE);
     // 所有要加密送出的訊息(處理端的回覆與對 ping 的 pong)走同一個佇列、由同一個 task 依序加密並送出:
     // Noise 的計數器要求密文的送出順序與加密順序一致。
     let (frames_out, outbound_queue) = mpsc::channel::<Frame>(FRAME_QUEUE);
-    // 收與送各自一個 task:送出段塞住時，收的那邊仍能把訊息交給處理端，不會互相卡死。通道被丟掉時 task 一併結束。
     let mut pumps = JoinSet::new();
-    pumps.spawn(read_pump(incoming, secure.clone(), frames_in, frames_out.clone()));
-    pumps.spawn(write_pump(outbound_queue, secure, outgoing));
+    pumps.spawn(write_pump(outbound_queue, secure.clone(), outgoing));
+
+    // 權杖之後看下一個框是不是接回請求(種類 6)。是:app 支援序號補送;不是(或逾時):舊 app,行為與以前完全相同。
+    let mut initial = None;
+    // 等的期間收到 ping 先回 pong、pong 略過(整段仍受 `RESUME_WAIT` 限制):只有文字或 close 才表示舊 app。
+    let waited = tokio::time::timeout(RESUME_WAIT, async {
+        loop {
+            match next_frame(&mut incoming, &secure).await {
+                Some(Frame::Ping) => {
+                    if frames_out.send(Frame::Pong).await.is_err() {
+                        return None;
+                    }
+                }
+                Some(Frame::Pong) => {}
+                other => return other,
+            }
+        }
+    })
+    .await;
+    match waited {
+        Ok(Some(Frame::Resume(request))) => {
+            let (frames_in, frame_queue) = mpsc::channel::<Frame>(FRAME_QUEUE);
+            pumps.spawn(read_frames_pump(incoming, secure, frames_in, frames_out.clone()));
+            return Some(Established::Resumable {
+                token,
+                request,
+                link: FrameLink {
+                    incoming: frame_queue,
+                    outgoing: frames_out,
+                    pumps,
+                },
+            });
+        }
+        Ok(Some(Frame::ResumeUnsupported)) => {
+            // 明文以外的錯誤回覆:加密送出後結束這條連線。丟掉送出佇列讓寫的 task 把回覆送完再結束(直接結束會讓 app 收不到原因)。
+            let _ = frames_out.send(Frame::ResumeUnsupported).await;
+            drop(frames_out);
+            let _ = pumps.join_next().await;
+            return None;
+        }
+        Ok(Some(frame @ (Frame::Text(_) | Frame::Close { .. }))) => initial = Some(frame),
+        // 逾時:舊 app 還沒送任何東西。
+        Err(_) => {}
+        // 連線結束、密文錯誤,或不該出現的種類(重複的權杖、有序號的框、接回回覆)。
+        Ok(Some(_) | None) => return None,
+    }
+    let (frames_in, frame_queue) = mpsc::channel::<InboundFrame>(FRAME_QUEUE);
+    // 收與送各自一個 task:送出段塞住時，收的那邊仍能把訊息交給處理端，不會互相卡死。通道被丟掉時 task 一併結束。
+    pumps.spawn(read_pump(incoming, secure, frames_in, frames_out.clone(), initial));
     let channel = Channel {
         incoming: Box::pin(stream::unfold(frame_queue, |mut queue| async move {
             queue.recv().await.map(|frame| (frame, queue))
@@ -402,7 +556,22 @@ async fn run(mut bytes: ByteChannel, static_secret: [u8; 32]) -> Option<(Channel
             Ok::<_, ChannelClosed>((queue, pumps))
         })),
     };
-    Some((channel, Some(token)))
+    Some(Established::Plain { channel, token: Some(token) })
+}
+
+/// 舊 app(沒有接回請求)的讀:把收到的框轉成處理端看得到的 `InboundFrame`。回 false 表示這條連線該結束。
+async fn deliver(frame: Frame, frames_in: &mpsc::Sender<InboundFrame>, replies: &mpsc::Sender<Frame>) -> bool {
+    match frame {
+        Frame::Text(text) => frames_in.send(InboundFrame::Text(text)).await.is_ok(),
+        Frame::Ping => replies.send(Frame::Pong).await.is_ok() && frames_in.send(InboundFrame::Control).await.is_ok(),
+        Frame::Pong => frames_in.send(InboundFrame::Control).await.is_ok(),
+        Frame::Close { .. } => {
+            let _ = frames_in.send(InboundFrame::Close).await;
+            false
+        }
+        // 重複的認證、舊 app 不該送的接回與序號框:格式不對，這條連線結束。
+        Frame::Auth(_) | Frame::Resume(_) | Frame::ResumeUnsupported | Frame::ResumeReply(_) | Frame::Sequenced { .. } | Frame::Ack(_) => false,
+    }
 }
 
 async fn read_pump(
@@ -410,24 +579,50 @@ async fn read_pump(
     secure: Arc<Mutex<SecureChannel>>,
     frames_in: mpsc::Sender<InboundFrame>,
     replies: mpsc::Sender<Frame>,
+    initial: Option<Frame>,
 ) {
+    if let Some(frame) = initial
+        && !deliver(frame, &frames_in, &replies).await
+    {
+        return;
+    }
     while let Some(ciphertext) = incoming.recv().await {
         let opened = secure.lock().expect("未中毒").open(&ciphertext);
         let delivered = match opened {
-            Ok(Some(Frame::Text(text))) => frames_in.send(InboundFrame::Text(text)).await.is_ok(),
-            Ok(Some(Frame::Ping)) => replies.send(Frame::Pong).await.is_ok() && frames_in.send(InboundFrame::Control).await.is_ok(),
-            Ok(Some(Frame::Pong)) => frames_in.send(InboundFrame::Control).await.is_ok(),
-            Ok(Some(Frame::Close { .. })) => {
-                let _ = frames_in.send(InboundFrame::Close).await;
-                false
-            }
+            Ok(Some(frame)) => deliver(frame, &frames_in, &replies).await,
             // 沒收完的文字分段:等下一段。
             Ok(None) => true,
-            // 解不開、順序錯亂或格式不對:這條連線結束。重複的認證訊息也視為格式不對。
-            Ok(Some(Frame::Auth(_))) | Err(_) => false,
+            // 解不開、順序錯亂或格式不對:這條連線結束。
+            Err(_) => false,
         };
         if !delivered {
             break;
+        }
+    }
+}
+
+/// 支援接回的 app 的讀:收到的框原樣交給 session 層(Ping 先替它回 Pong 再交上去,讓 session 知道 app 還在)。
+async fn read_frames_pump(
+    mut incoming: mpsc::Receiver<Vec<u8>>,
+    secure: Arc<Mutex<SecureChannel>>,
+    frames_in: mpsc::Sender<Frame>,
+    replies: mpsc::Sender<Frame>,
+) {
+    while let Some(ciphertext) = incoming.recv().await {
+        let opened = secure.lock().expect("未中毒").open(&ciphertext);
+        match opened {
+            Ok(Some(frame)) => {
+                if frame == Frame::Ping && replies.send(Frame::Pong).await.is_err() {
+                    break;
+                }
+                let closing = matches!(frame, Frame::Close { .. });
+                if frames_in.send(frame).await.is_err() || closing {
+                    break;
+                }
+            }
+            Ok(None) => {}
+            // 解不開、順序錯亂或格式不對:結束(frames_in 被丟掉,session 層看到斷線)。
+            Err(_) => break,
         }
     }
 }

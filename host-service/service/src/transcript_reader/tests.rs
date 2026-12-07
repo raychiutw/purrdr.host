@@ -1,0 +1,178 @@
+//! `Transcript` 的單元測試:從公開介面(`feed`／`settle`)觀察圖片註記併回與分支重啟。
+
+use serde_json::json;
+
+use super::*;
+
+const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEElEQVR4nGNgqPiPHQ0tCQBiJF3BTx0fIwAAAABJRU5ErkJggg==";
+const NOTE_PATH: &str = "/cache/1.png";
+const NOTE_TEXT: &str = "[Image: source: /cache/1.png]";
+const PROMPT_TEXT: &str = "[Image #1] 這張圖是什麼";
+
+fn text_line(kind: &str, uuid: &str, parent: Option<&str>, text: &str) -> String {
+    let message = if kind == "assistant" {
+        json!({"role": "assistant", "content": [{"type": "text", "text": text}]})
+    } else {
+        json!({"role": "user", "content": text})
+    };
+    json!({"type": kind, "uuid": uuid, "parentUuid": parent, "message": message}).to_string()
+}
+
+fn image_prompt(uuid: &str, parent: Option<&str>, prompt_id: &str) -> String {
+    json!({
+        "type": "user", "uuid": uuid, "parentUuid": parent, "promptId": prompt_id,
+        "message": {"role": "user", "content": [
+            {"type": "text", "text": PROMPT_TEXT},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": PIXEL}},
+        ]},
+    })
+    .to_string()
+}
+
+fn image_note(uuid: &str, parent: &str, prompt_id: &str, path: &str) -> String {
+    json!({
+        "type": "user", "uuid": uuid, "parentUuid": parent, "promptId": prompt_id, "isMeta": true,
+        "message": {"role": "user", "content": [{"type": "text", "text": format!("[Image: source: {path}]")}]},
+    })
+    .to_string()
+}
+
+fn progress_line(uuid: &str, parent: &str) -> String {
+    json!({"type": "progress", "uuid": uuid, "parentUuid": parent}).to_string()
+}
+
+fn refs(lines: &[String]) -> Vec<&str> {
+    lines.iter().map(String::as_str).collect()
+}
+
+fn claude() -> Transcript {
+    Transcript::new(AgentKind::Claude, Options::default())
+}
+
+fn ids(feed: &Feed) -> Vec<&str> {
+    feed.messages.iter().map(|(_, message)| message.id.as_str()).collect()
+}
+
+fn texts(message: &TranscriptMessage) -> Vec<String> {
+    message
+        .parts
+        .iter()
+        .map(|part| match part {
+            TranscriptPart::Text { text } => text.clone(),
+            TranscriptPart::Images { count } => format!("images:{count}"),
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_note_in_the_same_batch_is_merged_before_the_images_part() {
+    let lines = [image_prompt("p1", None, "pr1"), image_note("n1", "p1", "pr1", NOTE_PATH)];
+    let mut transcript = claude();
+
+    let feed = transcript.feed(Span::Append, &refs(&lines));
+
+    assert_eq!(ids(&feed), ["p1"]);
+    assert_eq!(texts(&feed.messages[0].1), [PROMPT_TEXT, NOTE_TEXT, "images:1"]);
+    assert_eq!(feed.resume, Resume::End);
+}
+
+#[test]
+fn a_prompt_is_held_back_until_its_note_arrives_in_a_later_batch() {
+    let mut transcript = claude();
+    let first = [image_prompt("p1", None, "pr1")];
+    let second = [image_note("n1", "p1", "pr1", NOTE_PATH)];
+
+    let held = transcript.feed(Span::Append, &refs(&first));
+    let released = transcript.feed(Span::Append, &refs(&second));
+
+    assert!(held.messages.is_empty(), "note 還沒到,prompt 先不送");
+    assert_eq!(ids(&released), ["p1"], "只送一次,而且是合併後的那一則");
+    assert_eq!(texts(&released.messages[0].1), [PROMPT_TEXT, NOTE_TEXT, "images:1"]);
+    assert_eq!(released.resume, Resume::End);
+}
+
+#[test]
+fn the_resume_line_is_the_held_prompt_and_stays_put_while_it_is_still_held() {
+    let mut transcript = claude();
+    let first = [text_line("user", "u0", None, "之前的話"), image_prompt("p1", Some("u0"), "pr1")];
+    let quiet = [progress_line("g1", "p1")];
+
+    let held = transcript.feed(Span::Append, &refs(&first));
+    let still = transcript.feed(Span::Append, &refs(&quiet));
+
+    assert_eq!(ids(&held), ["u0"]);
+    assert_eq!(held.resume, Resume::Line(1), "重讀要從 prompt 那行開始");
+    assert!(still.messages.is_empty());
+    assert_eq!(still.resume, Resume::Unmoved, "prompt 在更早的批次:已送出的位置不能動");
+}
+
+#[test]
+fn the_next_user_or_assistant_line_releases_the_prompt_before_itself() {
+    let mut transcript = claude();
+    let first = [image_prompt("p1", None, "pr1")];
+    let second = [text_line("assistant", "a1", Some("p1"), "看不到圖")];
+
+    transcript.feed(Span::Append, &refs(&first));
+    let feed = transcript.feed(Span::Append, &refs(&second));
+
+    assert_eq!(ids(&feed), ["p1", "a1"], "順序維持");
+    assert_eq!(texts(&feed.messages[0].1), [PROMPT_TEXT, "images:1"]);
+    assert_eq!(feed.resume, Resume::End);
+}
+
+#[test]
+fn settle_releases_an_unmatched_prompt_and_a_later_note_is_dropped() {
+    let mut transcript = claude();
+    let first = [image_prompt("p1", None, "pr1")];
+    let late = [image_note("n1", "p1", "pr1", NOTE_PATH)];
+
+    transcript.feed(Span::Append, &refs(&first));
+    let settled = transcript.settle();
+    let after = transcript.feed(Span::Append, &refs(&late));
+
+    assert_eq!(settled.len(), 1);
+    assert_eq!(settled[0].1.id, "p1");
+    assert_eq!(texts(&settled[0].1), [PROMPT_TEXT, "images:1"]);
+    assert!(transcript.settle().is_empty(), "放出去的不再放第二次");
+    assert!(after.messages.is_empty(), "settle 之後才到的 note 照舊丟掉");
+}
+
+#[test]
+fn a_rewind_while_a_prompt_is_held_restarts() {
+    let mut transcript = claude();
+    let seed = [text_line("user", "u1", None, "第一句"), text_line("assistant", "a1", Some("u1"), "回覆")];
+    let held = [image_prompt("p1", Some("a1"), "pr1")];
+    let rewind = [text_line("user", "u2", Some("u1"), "改問別的")];
+
+    transcript.feed(Span::Window, &refs(&seed));
+    transcript.feed(Span::Append, &refs(&held));
+    let feed = transcript.feed(Span::Append, &refs(&rewind));
+
+    assert!(feed.restart);
+    assert!(feed.messages.is_empty());
+}
+
+#[test]
+fn a_window_never_holds_back_its_last_prompt() {
+    let lines = [image_prompt("p1", None, "pr1")];
+    let mut transcript = claude();
+
+    let feed = transcript.feed(Span::Window, &refs(&lines));
+
+    assert_eq!(ids(&feed), ["p1"]);
+    assert_eq!(feed.resume, Resume::End);
+}
+
+#[test]
+fn other_agents_are_parsed_line_by_line_without_holding_or_restarting() {
+    let line = json!({"type": "message", "message": {"role": "user", "content": "hi"}}).to_string();
+    let mut transcript = Transcript::new(AgentKind::Pi, Options::default());
+
+    let feed = transcript.feed(Span::Append, &[line.as_str()]);
+
+    assert_eq!(feed.messages.len(), 1);
+    assert!(!feed.restart);
+    assert_eq!(feed.resume, Resume::End);
+    assert!(transcript.settle().is_empty());
+}
