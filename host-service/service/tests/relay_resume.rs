@@ -668,3 +668,72 @@ async fn a_transient_pairing_file_read_error_does_not_look_like_the_pairing_bein
     assert_eq!(answer, reply(true, 0), "session 還在");
     assert_eq!(env.ended.load(Ordering::SeqCst), 0);
 }
+
+/// 重新同步的 log 行(只留原因碼那段,方便逐一比對)。
+fn resync_reasons(env: &Env) -> Vec<String> {
+    all_files_text(env.directory.path())
+        .lines()
+        .filter_map(|line| line.split_once("relay app resync required: ").map(|(_, reason)| reason.to_owned()))
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_resync_log_says_why_the_session_could_not_be_resumed() {
+    // 主機不認得這個 session。
+    let env = setup(ReplaySettings::default()).await;
+    let connection = env.relay.wait_for_connection(1).await;
+    open_app(&env, &connection, A, TOKEN, S1, 3).await;
+    assert_eq!(resync_reasons(&env), ["reason=unknown_session"]);
+
+    // 全新的 session(last_received 是 0)不是重新同步,不記。
+    open_app(&env, &connection, B, TOKEN, S2, 0).await;
+    assert_eq!(resync_reasons(&env), ["reason=unknown_session"]);
+
+    // 同一個 session id、別的裝置權杖。
+    open_app(&env, &connection, C, OTHER_TOKEN, S2, 1).await;
+    assert_eq!(resync_reasons(&env), ["reason=unknown_session", "reason=token_mismatch"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_resync_log_names_a_buffer_gap() {
+    let env = setup(ReplaySettings {
+        frames: 2,
+        ..ReplaySettings::default()
+    })
+    .await;
+    let connection = env.relay.wait_for_connection(1).await;
+    let (_app, _) = open_app(&env, &connection, A, TOKEN, S1, 0).await;
+    connection.app_down(A).await;
+    settle().await;
+    for number in 1..=4 {
+        push(&env, &format!("m{number}")).await;
+    }
+
+    open_app(&env, &connection, B, TOKEN, S1, 0).await;
+
+    assert_eq!(resync_reasons(&env), ["reason=buffer_gap"]);
+    let text = all_files_text(env.directory.path());
+    for secret in [TOKEN, "m1", "01010101010101010101010101010101"] {
+        assert!(!text.contains(secret), "log 不能含 {secret}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_duplicate_frame_needs_no_queue_slot_so_a_full_queue_does_not_detach_the_app() {
+    let gate = Arc::new(Semaphore::new(0));
+    let env = setup_with(ReplaySettings::default(), Some(gate)).await;
+    let connection = env.relay.wait_for_connection(1).await;
+    let (mut app, _) = open_app(&env, &connection, A, TOKEN, S1, 0).await;
+    // serve 卡住不讀:剛好把 64 格的收件佇列塞滿。
+    for seq in 1..=64 {
+        app_says(&connection, A, &mut app, seq, &format!("m{seq}")).await;
+        settle().await;
+    }
+
+    // 已經收過的序號又來一次(app 保守重送):會被丟掉,不需要佇列名額,不能因此當成主機忙而斷開。
+    app_says(&connection, A, &mut app, 3, "m3").await;
+    settle().await;
+
+    let text = all_files_text(env.directory.path());
+    assert!(!text.contains("relay app detached"), "重複的框不該讓 app 被斷開:{text}");
+}

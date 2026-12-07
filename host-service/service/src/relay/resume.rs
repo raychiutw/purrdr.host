@@ -186,6 +186,15 @@ impl ReceiveState {
         self.expected - 1
     }
 
+    /// 看這個序號到了會是什麼結果,但不記錄收到(要先確定交得出去才 `arrive`)。
+    pub fn classify(&self, seq: u64) -> Arrival {
+        match seq.cmp(&self.expected) {
+            std::cmp::Ordering::Equal => Arrival::Deliver,
+            std::cmp::Ordering::Less => Arrival::Duplicate,
+            std::cmp::Ordering::Greater => Arrival::Gap,
+        }
+    }
+
     pub fn arrive(&mut self, seq: u64) -> Arrival {
         match seq.cmp(&self.expected) {
             std::cmp::Ordering::Equal => {
