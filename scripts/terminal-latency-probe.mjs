@@ -406,8 +406,11 @@ function tlsProxy(argv) {
 
 // ---------- 測試用 ----------
 
-function stats() {
-  const values = readFileSync(0, 'utf8')
+async function stats() {
+  // 以串流讀 stdin:管線是非阻塞時,readFileSync(0) 遇到暫時沒資料會丟 EAGAIN(purrdr.host#245)。
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  const values = Buffer.concat(chunks).toString('utf8')
     .split(/\s+/)
     .filter(Boolean)
     .map(Number);
@@ -441,7 +444,7 @@ const [command, ...argv] = process.argv.slice(2);
 try {
   if (command === 'measure') await measure(argv);
   else if (command === 'tls-proxy') tlsProxy(argv);
-  else if (command === 'stats') stats();
+  else if (command === 'stats') await stats();
   else if (command === 'selftest') selftest();
   else {
     process.stderr.write('用法:terminal-latency-probe.mjs measure|tls-proxy|stats|selftest …(見檔案開頭說明)\n');
