@@ -31,7 +31,7 @@ use x25519_dalek::{PublicKey, StaticSecret};
 
 use super::pairing_wire::{self, DecodeError, FailureReason, PairingRequest, PairingStatus};
 use super::resume::{self, RequestError, ResumeRequest};
-use super::session::{ByteChannel, Established, FrameLink, Handshake};
+use super::session::{ByteChannel, Established, FRAME_QUEUE, FrameLink, Handshake};
 use crate::transport::{Channel, ChannelClosed, InboundFrame, OutboundFrame};
 
 /// 協商格式的版本。
@@ -65,7 +65,6 @@ const MAXIMUM_FRAGMENT_BYTES: usize = 65535 - 16 - 1;
 const MAXIMUM_MESSAGE_BYTES: usize = 64 << 20;
 const MAXIMUM_AUTH_BYTES: usize = 1024;
 const PROLOGUE_PREFIX: &[u8] = b"purrdr-relay-prologue-v1\0";
-const FRAME_QUEUE: usize = 32;
 /// 接回請求(種類 6)的內容上限(JSON 約 100 bytes)。
 const MAXIMUM_RESUME_BYTES: usize = 256;
 /// 裝置權杖之後,主機最多等這麼久看下一個框是不是接回請求(ADR-0029);不是(或逾時)就當成舊 app。
@@ -286,6 +285,10 @@ const KIND_RESUME_REPLY: u8 = 7;
 const KIND_SEQ_PART: u8 = 8;
 const KIND_SEQ_END: u8 = 9;
 const KIND_ACK: u8 = 10;
+/// 配對請求(app → 主機,ADR-0030),取代種類 5 的裝置權杖。內容的編解碼在 `pairing_wire`,種類編號與其他種類集中在這裡。
+pub(crate) const KIND_PAIRING_REQUEST: u8 = 11;
+/// 配對狀態(主機 → app)。
+pub(crate) const KIND_PAIRING_STATUS: u8 = 12;
 /// 配對請求(種類 11)的內容上限(JSON 約 100 bytes;裝置名稱另有長度限制)。
 const MAXIMUM_PAIRING_REQUEST_BYTES: usize = 2048;
 /// 有序號的文字框,內容前面接 8 bytes 大端序號。
@@ -407,15 +410,15 @@ impl FrameDecoder {
                 Ok(Some(Frame::Ack(through)))
             }
             // 太長的配對訊息不是握手失敗(不靜默斷線):交給上層回 failed/invalid_message。
-            pairing_wire::KIND_PAIRING_REQUEST | pairing_wire::KIND_PAIRING_STATUS if content.len() > MAXIMUM_PAIRING_REQUEST_BYTES => {
+            KIND_PAIRING_REQUEST | KIND_PAIRING_STATUS if content.len() > MAXIMUM_PAIRING_REQUEST_BYTES => {
                 Ok(Some(Frame::PairingRequestInvalid(FailureReason::InvalidMessage)))
             }
-            pairing_wire::KIND_PAIRING_REQUEST => Ok(Some(match pairing_wire::decode_request(plaintext) {
+            KIND_PAIRING_REQUEST => Ok(Some(match pairing_wire::decode_request(plaintext) {
                 Ok(request) => Frame::PairingRequest(request),
                 Err(DecodeError::UnsupportedVersion) => Frame::PairingRequestInvalid(FailureReason::UnsupportedVersion),
                 Err(_) => Frame::PairingRequestInvalid(FailureReason::InvalidMessage),
             })),
-            pairing_wire::KIND_PAIRING_STATUS => Ok(Some(match pairing_wire::decode_status(plaintext) {
+            KIND_PAIRING_STATUS => Ok(Some(match pairing_wire::decode_status(plaintext) {
                 Ok(status) => Frame::PairingStatus(status),
                 Err(_) => Frame::PairingRequestInvalid(FailureReason::InvalidMessage),
             })),
@@ -534,7 +537,7 @@ async fn run(mut bytes: ByteChannel, static_secret: [u8; 32]) -> Option<Establis
     // Noise 的計數器要求密文的送出順序與加密順序一致。
     let (frames_out, outbound_queue) = mpsc::channel::<Frame>(FRAME_QUEUE);
     let mut pumps = JoinSet::new();
-    pumps.spawn(write_pump(outbound_queue, secure.clone(), outgoing));
+    let writer = pumps.spawn(write_pump(outbound_queue, secure.clone(), outgoing)).id();
 
     let token = match first {
         First::Token(token) => token,
@@ -561,6 +564,7 @@ async fn run(mut bytes: ByteChannel, static_secret: [u8; 32]) -> Option<Establis
                     incoming: frame_queue,
                     outgoing: frames_out,
                     pumps,
+                    writer: Some(writer),
                 },
             });
         }
@@ -593,6 +597,7 @@ async fn run(mut bytes: ByteChannel, static_secret: [u8; 32]) -> Option<Establis
                     incoming: frame_queue,
                     outgoing: frames_out,
                     pumps,
+                    writer: Some(writer),
                 },
             });
         }

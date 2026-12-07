@@ -6344,13 +6344,16 @@ extension HostServiceProtocol {
         public var lockedReason: String?
         /// 目前版本的 Purrdr hook 要接、但設定檔裡還沒有 Purrdr 項目的事件名稱(PreToolUse、PostToolUse、Stop、PermissionRequest)。空陣列表示已是最新;舊版主機服務裝的 hook 缺 PermissionRequest，會列出它，app 據此提示「需要更新」(重新 claude_hooks.install 補齊)。沒有這欄(舊版主機服務)視為未知，不要當成最新。只檢查每個事件有沒有 Purrdr 自己的項目，不比對 command 或 timeout 是否為最新;設定檔讀不到或不存在時回全部四個事件(意思是「沒裝」)。設定裡有 Purrdr 項目但安裝紀錄不見時，這欄仍會列出缺的事件，但 claude_hooks.install 會被拒絕(host_write_failed)，app 要顯示該錯誤並引導先 claude_hooks.remove 再 install。
         public var missingEvents: [String]?
+        /// 安裝在設定裡的 Purrdr hook 的版本(主機服務內建的版本號，hook 的事件集合或指令內容改變時加一;目前是 1)，由主機服務安裝時記進安裝紀錄。app 可拿它與「目前版本」比較提示更新(補事件以外的變更也看得出來)。設定裡沒有 Purrdr 項目、安裝紀錄不見、或是這個欄位出現之前的主機服務裝的(紀錄沒有版本)時沒有這欄;沒有這欄視為未知，不要當成最新。
+        public var hookVersion: Int?
 
-        public init(requestId: String, hooksActive: Bool, claudeFound: Bool, lockedReason: String? = nil, missingEvents: [String]? = nil) {
+        public init(requestId: String, hooksActive: Bool, claudeFound: Bool, lockedReason: String? = nil, missingEvents: [String]? = nil, hookVersion: Int? = nil) {
             self.requestId = requestId
             self.hooksActive = hooksActive
             self.claudeFound = claudeFound
             self.lockedReason = lockedReason
             self.missingEvents = missingEvents
+            self.hookVersion = hookVersion
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -6359,6 +6362,7 @@ extension HostServiceProtocol {
             case claudeFound = "claude_found"
             case lockedReason = "locked_reason"
             case missingEvents = "missing_events"
+            case hookVersion = "hook_version"
         }
     }
 }
@@ -6390,13 +6394,16 @@ extension HostServiceProtocol {
         public var lockedReason: String?
         /// 目前版本的 Purrdr hook 要接、但設定檔裡還沒有 Purrdr 項目的事件名稱(PreToolUse、PostToolUse、Stop、PermissionRequest)。空陣列表示已是最新;舊版主機服務裝的 hook 缺 PermissionRequest，會列出它，app 據此提示「需要更新」(重新 claude_hooks.install 補齊)。沒有這欄(舊版主機服務)視為未知，不要當成最新。只檢查每個事件有沒有 Purrdr 自己的項目，不比對 command 或 timeout 是否為最新;設定檔讀不到或不存在時回全部四個事件(意思是「沒裝」)。設定裡有 Purrdr 項目但安裝紀錄不見時，這欄仍會列出缺的事件，但 claude_hooks.install 會被拒絕(host_write_failed)，app 要顯示該錯誤並引導先 claude_hooks.remove 再 install。
         public var missingEvents: [String]?
+        /// 安裝在設定裡的 Purrdr hook 的版本(主機服務內建的版本號，hook 的事件集合或指令內容改變時加一;目前是 1)，由主機服務安裝時記進安裝紀錄。app 可拿它與「目前版本」比較提示更新(補事件以外的變更也看得出來)。設定裡沒有 Purrdr 項目、安裝紀錄不見、或是這個欄位出現之前的主機服務裝的(紀錄沒有版本)時沒有這欄;沒有這欄視為未知，不要當成最新。
+        public var hookVersion: Int?
 
-        public init(requestId: String, hooksActive: Bool, claudeFound: Bool, lockedReason: String? = nil, missingEvents: [String]? = nil) {
+        public init(requestId: String, hooksActive: Bool, claudeFound: Bool, lockedReason: String? = nil, missingEvents: [String]? = nil, hookVersion: Int? = nil) {
             self.requestId = requestId
             self.hooksActive = hooksActive
             self.claudeFound = claudeFound
             self.lockedReason = lockedReason
             self.missingEvents = missingEvents
+            self.hookVersion = hookVersion
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -6405,6 +6412,7 @@ extension HostServiceProtocol {
             case claudeFound = "claude_found"
             case lockedReason = "locked_reason"
             case missingEvents = "missing_events"
+            case hookVersion = "hook_version"
         }
     }
 }
@@ -6436,13 +6444,16 @@ extension HostServiceProtocol {
         public var lockedReason: String?
         /// 目前版本的 Purrdr hook 要接、但設定檔裡還沒有 Purrdr 項目的事件名稱(PreToolUse、PostToolUse、Stop、PermissionRequest)。空陣列表示已是最新;舊版主機服務裝的 hook 缺 PermissionRequest，會列出它，app 據此提示「需要更新」(重新 claude_hooks.install 補齊)。沒有這欄(舊版主機服務)視為未知，不要當成最新。只檢查每個事件有沒有 Purrdr 自己的項目，不比對 command 或 timeout 是否為最新;設定檔讀不到或不存在時回全部四個事件(意思是「沒裝」)。設定裡有 Purrdr 項目但安裝紀錄不見時，這欄仍會列出缺的事件，但 claude_hooks.install 會被拒絕(host_write_failed)，app 要顯示該錯誤並引導先 claude_hooks.remove 再 install。
         public var missingEvents: [String]?
+        /// 安裝在設定裡的 Purrdr hook 的版本(主機服務內建的版本號，hook 的事件集合或指令內容改變時加一;目前是 1)，由主機服務安裝時記進安裝紀錄。app 可拿它與「目前版本」比較提示更新(補事件以外的變更也看得出來)。設定裡沒有 Purrdr 項目、安裝紀錄不見、或是這個欄位出現之前的主機服務裝的(紀錄沒有版本)時沒有這欄;沒有這欄視為未知，不要當成最新。
+        public var hookVersion: Int?
 
-        public init(requestId: String, hooksActive: Bool, claudeFound: Bool, lockedReason: String? = nil, missingEvents: [String]? = nil) {
+        public init(requestId: String, hooksActive: Bool, claudeFound: Bool, lockedReason: String? = nil, missingEvents: [String]? = nil, hookVersion: Int? = nil) {
             self.requestId = requestId
             self.hooksActive = hooksActive
             self.claudeFound = claudeFound
             self.lockedReason = lockedReason
             self.missingEvents = missingEvents
+            self.hookVersion = hookVersion
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -6451,6 +6462,7 @@ extension HostServiceProtocol {
             case claudeFound = "claude_found"
             case lockedReason = "locked_reason"
             case missingEvents = "missing_events"
+            case hookVersion = "hook_version"
         }
     }
 }

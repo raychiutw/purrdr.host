@@ -602,7 +602,7 @@ mod launcher_script {
             let path = self.real_bin.join("herdr");
             std::fs::write(
                 &path,
-                "#!/bin/sh\n[ \"${FAKE_PANE_GONE:-}\" = 1 ] && { echo '{\"error\":{\"code\":\"pane_not_found\"}}'; exit 1; }\nprintf '{\"id\":\"x\",\"result\":{\"pane\":{\"agent_session\":{\"id\":\"019e1111-2222-7333-8444-555566667777\"},\"pane_id\":\"p_1\",\"terminal_title\":\"%s\"},\"type\":\"pane_info\"}}\\n' \"${FAKE_TITLE:-}\"\n",
+                "#!/bin/sh\n[ \"${FAKE_PANE_GONE:-}\" = 1 ] && { echo '{\"error\":{\"code\":\"pane_not_found\"}}'; exit 1; }\n[ -n \"${FAKE_OUTPUT:-}\" ] && { printf '%s\\n' \"$FAKE_OUTPUT\"; exit 0; }\nprintf '{\"id\":\"x\",\"result\":{\"pane\":{\"agent_session\":{\"id\":\"019e1111-2222-7333-8444-555566667777\"},\"pane_id\":\"p_1\",\"terminal_title\":\"%s\"},\"type\":\"pane_info\"}}\\n' \"${FAKE_TITLE:-}\"\n",
             )
             .unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -868,6 +868,62 @@ mod launcher_script {
         scene.run(&environment, &["resume"]);
 
         assert!(scene.wait_for_marker(6).await, "fake herdr 的 agent_session 帶完整 UUID,但標題沒有:仍算沒生效");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn on_macos_only_the_interactive_entry_points_start_the_title_watcher() {
+        for (arguments, expects_marker) in [
+            (vec![], true),
+            (vec!["resume"], true),
+            (vec!["fork"], true),
+            (vec!["--search"], true),
+            (vec!["exec", "hi"], false),
+            (vec!["mcp-server"], false),
+            (vec!["app-server"], false),
+            (vec!["login"], false),
+        ] {
+            let scene = scene().await;
+            scene.write_config(".codex/config.toml", TITLE_CONFIG);
+            scene.install_fake_herdr();
+            let mut environment = WATCH.to_vec();
+            environment.push(("FAKE_TITLE", "spinner project"));
+
+            scene.run(&environment, &arguments);
+
+            assert_eq!(scene.wait_for_marker(5).await, expects_marker, "{arguments:?}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn on_macos_a_pretty_printed_title_with_a_thread_id_leaves_no_marker() {
+        let scene = scene().await;
+        scene.write_config(".codex/config.toml", TITLE_CONFIG);
+        scene.install_fake_herdr();
+        let mut environment = WATCH.to_vec();
+        environment.push((
+            "FAKE_OUTPUT",
+            r#"{"result":{"pane":{"terminal_title": "⠋ proj 019e5c1a-2b3c-7d4e-8f9a-1b2c3d4e5f60"}}}"#,
+        ));
+
+        scene.run(&environment, &["resume"]);
+
+        assert!(!scene.wait_for_marker(4).await, "冒號後有空白的 JSON 也要讀得到標題");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn on_macos_unparseable_pane_output_reaches_no_conclusion() {
+        let scene = scene().await;
+        scene.write_config(".codex/config.toml", TITLE_CONFIG);
+        scene.install_fake_herdr();
+        let mut environment = WATCH.to_vec();
+        environment.push(("FAKE_OUTPUT", "not json at all"));
+
+        scene.run(&environment, &["resume"]);
+
+        assert!(!scene.wait_for_marker(4).await, "看不懂的輸出:不下結論、不寫標記");
     }
 
     #[cfg(target_os = "macos")]
@@ -1264,6 +1320,28 @@ mod powershell_script {
             };
             assert_eq!(outcome.lines, ["resume"], "{shell}: {}", outcome.errors);
             assert!(scene.marker_exists(), "{shell}:標題一直沒有 thread ID,要寫標記");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_non_interactive_subcommand_starts_no_title_watcher_and_leaves_no_marker() {
+        let scene = scene().await;
+        scene.harness.write(".codex/config.toml", TITLE_CONFIG);
+        for shell in SHELLS {
+            let _ = std::fs::remove_file(scene.harness.path(MARKER));
+            let mut environment = IN_PANE.to_vec();
+            environment.extend([
+                NOT_ELEVATED,
+                ("PURRDR_CODEX_TITLE_WAIT", "2"),
+                ("FAKE_CODEX_SLEEP", "5"),
+                ("FAKE_CODEX_EXIT", "3"),
+                ("FAKE_TITLE", "proj"),
+            ]);
+            let Some(outcome) = scene.run_in(shell, true, &environment, "codex exec hi") else {
+                continue;
+            };
+            assert_eq!(outcome.lines, ["exec", "hi"], "{shell}: {}", outcome.errors);
+            assert!(!scene.marker_exists(), "{shell}:exec 不會改標題,不能寫標記(即使結束碼不是 0)");
         }
     }
 

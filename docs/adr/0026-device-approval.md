@@ -16,7 +16,7 @@
   - 為什麼改成輸入:原本「兩邊顯示同一組、核准時原樣回帶」擋不住誤核准——主機把碼同時給核准裝置又等它原樣送回，使用者按「核准」就等於比對過了，碼沒有擋下冒名裝置。改成使用者輸入後，沒有看著新裝置的人不知道碼，才是真的第二道關卡(未發行的 0.23.0 協定語意修正，不違反只增不改;`protocol/compat/` 凍結檔不動)。
 - **10 分鐘作廢**:待核准有 `APPROVAL_LIFETIME`(10 分鐘)。是否過期一律以呼叫端給的時間和裝置檔裡的作廢時間比對(`authenticate_at`、`approval_status`、`answer_approval` 都收 `now`，測試可注入)，不靠背景工作:就算掃描沒跑，過期的權杖也立即失效。另有每 15 秒的掃描與裝置輪詢時順便掃，負責把作廢標進裝置檔、寫稽核、通知核准裝置。
 - **拒絕或作廢立即失效**:權杖的 `revoked_at` 設定，之後所有入口回 `device_token_revoked`;用它查狀態仍回 denied／expired(保留 24 小時，之後清掉)，讓 app 知道結果。
-- **稽核**:`device_approval` 事件記 pending、approved、denied、expired、auto_approved_first_device、legacy_app_approved(主機上還沒有核准裝置的第一台舊 app)、legacy_app_readonly(舊流程在已有核准裝置的主機上被降成唯讀)、code_mismatch，核准／拒絕帶 `by_device_id`。
+- **稽核**:`device_approval` 事件記 pending、approved、denied、expired、auto_approved_first_device、legacy_app_approved(主機上還沒有核准裝置的第一台舊 app)、legacy_app_readonly(舊流程在已有核准裝置的主機上被降成唯讀)、code_mismatch、cancelled(純中繼配對的新裝置在核准前離開,待核准作廢,見 ADR-0030),核准／拒絕帶 `by_device_id`。
 
 ## 0.56.x app 的相容
 

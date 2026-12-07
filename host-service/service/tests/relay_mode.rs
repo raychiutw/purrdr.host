@@ -589,6 +589,49 @@ fn backend_relay_url_overrides_the_configured_endpoint() {
     assert_eq!(relay_endpoint(&configured_pairing(), &ticket), "wss://relay.example", "直接連,不拼路徑");
 }
 
+/// 真的 `WebSocketConnector` 撥號:本機 TCP 埠當「中繼服務」(wss 需要 TLS,這裡不做 TLS 伺服器,握手一定失敗;
+/// 重點只在「TCP 連線撥到哪個位址」)。回 true 表示那個埠收到了連線(而且第一個位元組是 TLS ClientHello 的 0x16)。
+async fn dials(listener: &tokio::net::TcpListener, pairing: &Pairing, ticket: &Ticket) -> bool {
+    use purrdr_host_service::relay::RelayConnector;
+    use purrdr_host_service::relay::real::WebSocketConnector;
+    use tokio::io::AsyncReadExt;
+
+    let connector = WebSocketConnector::with_timeout(Duration::from_secs(3));
+    let attempt = connector.connect(pairing, ticket);
+    let accepted = async {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut first = [0u8; 1];
+        stream.read_exact(&mut first).await.map(|_| first[0] == 0x16).unwrap_or(false)
+    };
+    let (result, reached) = tokio::join!(async { tokio::time::timeout(Duration::from_secs(5), attempt).await }, async {
+        tokio::time::timeout(Duration::from_millis(1500), accepted).await.unwrap_or(false)
+    },);
+    assert!(result.is_ok_and(|result| result.is_err()), "沒有 TLS 伺服器:握手必然失敗");
+    reached
+}
+
+#[tokio::test]
+async fn the_real_connector_dials_the_backends_relay_url_and_not_the_configured_endpoint() {
+    use purrdr_host_service::relay::real::parse_reply;
+    use std::time::SystemTime;
+
+    let backend_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let configured_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut pairing = configured_pairing();
+    pairing.relay_endpoint = format!("wss://127.0.0.1:{}", configured_listener.local_addr().unwrap().port());
+    let relay_url = format!("wss://127.0.0.1:{}", backend_listener.local_addr().unwrap().port());
+
+    let with_url = parse_reply(200, &ticket_reply(&format!(r#","relayUrl":"{relay_url}""#)), SystemTime::now()).unwrap();
+    assert!(dials(&backend_listener, &pairing, &with_url).await, "後台給了 relayUrl:撥到 relayUrl");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), configured_listener.accept()).await.is_err(),
+        "設定檔的網址不該被撥"
+    );
+
+    let without_url = parse_reply(200, &ticket_reply(""), SystemTime::now()).unwrap();
+    assert!(dials(&configured_listener, &pairing, &without_url).await, "沒有 relayUrl:撥設定檔的網址");
+}
+
 #[test]
 fn missing_relay_url_keeps_the_configured_endpoint() {
     use purrdr_host_service::relay::real::{parse_reply, relay_endpoint};

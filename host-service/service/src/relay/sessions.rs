@@ -110,8 +110,23 @@ impl SessionRegistry {
         let key: Key = (Sha256::digest(token.as_bytes()).into(), request.session_id);
         let (mut signal, detached) = oneshot::channel();
         let mut link = link;
-        let existing = self.inner.lock().expect("未中毒").sessions.get(&key).map(|entry| entry.commands.clone());
+        let (existing, token_mismatch) = {
+            let inner = self.inner.lock().expect("未中毒");
+            (
+                inner.sessions.get(&key).map(|entry| entry.commands.clone()),
+                inner
+                    .sessions
+                    .keys()
+                    .any(|(digest, session)| *session == request.session_id && *digest != key.0),
+            )
+        };
+        // 退回重新同步的原因碼(ADR-0029,只進 log,不含權杖與 session id):
+        // unknown_session 主機沒有這個 session(重啟過、過期、被擠掉);token_mismatch 同一個 session id 屬於別的裝置權杖;
+        // buffer_gap 重送緩衝已經不含 app 缺的部分;session_ended 接回的當下 session 剛好結束。
+        let mut reason = if token_mismatch { "token_mismatch" } else { "unknown_session" };
+        let mut known = false;
         if let Some(commands) = existing {
+            known = true;
             let (reply, answer) = oneshot::channel();
             let command = Command::Attach(Box::new(AttachRequest {
                 last_received: request.last_received_seq,
@@ -123,6 +138,7 @@ impl SessionRegistry {
                 Ok(()) => match answer.await {
                     Ok(Ok(())) => return detached,
                     Ok(Err(rejected)) => {
+                        reason = "buffer_gap";
                         link = rejected.link;
                         signal = rejected.signal;
                     }
@@ -130,14 +146,16 @@ impl SessionRegistry {
                     Err(_) => return detached,
                 },
                 Err(mpsc::error::SendError(Command::Attach(back))) => {
+                    reason = "session_ended";
                     link = back.link;
                     signal = back.signal;
                 }
                 Err(mpsc::error::SendError(Command::Expire)) => unreachable!("送出的是 Attach"),
             }
         }
-        if request.last_received_seq > 0 {
-            self.log.record("relay app resync required: session not resumable");
+        // 主機不認得、而且 app 也沒有收過東西(last_received 是 0)就只是全新的 session,不算重新同步。
+        if known || request.last_received_seq > 0 {
+            self.log.record(&format!("relay app resync required: reason={reason}"));
         }
         self.start(key, token, link, signal, accept);
         detached
@@ -366,7 +384,17 @@ impl Session {
         match frame {
             None => self.detach(),
             Some(Frame::Sequenced { seq, text }) => {
-                // 先確定交給 `serve` 的佇列有位子才記成「收到」:佇列滿時這則視為沒收到,
+                // 重複的框(序號已收過)會被丟掉,不需要佇列名額;缺口則一律斷開等接回。這兩種先處理,不能因為佇列滿而誤判成「主機忙」。
+                match self.receive.classify(seq) {
+                    Arrival::Duplicate => return true,
+                    Arrival::Gap => {
+                        self.log.record("relay app sequence gap");
+                        self.detach();
+                        return true;
+                    }
+                    Arrival::Deliver => {}
+                }
+                // 確定要交給 `serve` 才先確定佇列有位子,再記成「收到」:佇列滿時這則視為沒收到,
                 // 接回時 `last_received_seq` 不含它,app 會重送,不會漏。
                 let permit = match self.to_serve.clone().try_reserve_owned() {
                     Ok(permit) => permit,
@@ -380,16 +408,8 @@ impl Session {
                         return false;
                     }
                 };
-                match self.receive.arrive(seq) {
-                    Arrival::Deliver => {
-                        let _ = permit.send(InboundFrame::Text(text));
-                    }
-                    Arrival::Duplicate => {}
-                    Arrival::Gap => {
-                        self.log.record("relay app sequence gap");
-                        self.detach();
-                    }
-                }
+                let _ = self.receive.arrive(seq);
+                let _ = permit.send(InboundFrame::Text(text));
             }
             Some(Frame::Ack(through)) => self.buffer.acknowledge(through),
             Some(Frame::Ping | Frame::Pong) => {
@@ -496,7 +516,16 @@ mod tests {
             // 寫的 task 一直不結束:session 收尾時會卡在等它送完 close。
             pumps.spawn(std::future::pending::<()>());
         }
-        (FrameLink { incoming, outgoing, pumps }, to_host, from_host)
+        (
+            FrameLink {
+                incoming,
+                outgoing,
+                pumps,
+                writer: None,
+            },
+            to_host,
+            from_host,
+        )
     }
 
     #[tokio::test(start_paused = true)]

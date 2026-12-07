@@ -25,7 +25,7 @@ fn failed(reason: FailureReason) -> PairingStatus {
     PairingStatus::Failed { reason, retry_after_ms: None }
 }
 
-/// 中繼配對的全域猜碼限流:`PairingThrottle` 加可注入的時鐘(預設是開機後經過的真實毫秒)。
+/// 純中繼配對的全域猜碼限流:`PairingThrottle` 加可注入的時鐘(預設是開機後經過的真實毫秒)。
 pub struct Guard {
     throttle: Mutex<PairingThrottle>,
     clock: PairingClock,

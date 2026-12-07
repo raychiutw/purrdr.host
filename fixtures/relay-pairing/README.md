@@ -33,7 +33,7 @@ purrdr://pair?address=https%3A%2F%2Fstudio.example-tailnet.ts.net&code=K7QM-2XPA
 
 - `pairing_code`:配對碼,大小寫與連字號不拘(同 `POST /v1/pair`)。
 - `device_name`:顯示在主機裝置列表的名稱。
-- `device_approval`:必填的布林;true 表示 app 認得待核准流程。中繼路徑永遠不自動核准(ADR-0030)。
+- `device_approval`:必填的布林(缺欄位或型別不對解碼失敗,回 `invalid_message`);true 表示 app 認得待核准流程。**目前主機不依它分支**:不論 true 或 false,中繼路徑一律走待核准、永遠不自動核准(ADR-0030);欄位留著是為了格式契約與日後擴充,app 照實送 true 即可。
 - 這條連線上,配對請求取代種類 5 的裝置權杖。
 
 ### 種類 12:配對狀態(主機 → app)
