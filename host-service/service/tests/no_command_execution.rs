@@ -31,7 +31,7 @@ const FORBIDDEN: [&str; 9] = [
     "openpty",
 ];
 /// 可以執行子行程的檔案(相對 `src/`)。
-const PROCESS_ALLOWED: [&str; 12] = [
+const PROCESS_ALLOWED: [&str; 13] = [
     "agent_integration.rs",
     "antigravity_statusline.rs",
     "authorized_key.rs",
@@ -44,6 +44,8 @@ const PROCESS_ALLOWED: [&str; 12] = [
     "push_plugin.rs",
     "resident_models.rs",
     "supervisor.rs",
+    // 只在 Windows 測試編譯:重新執行測試執行檔扮演服務(#243)。
+    "supervisor_job_tests.rs",
 ];
 
 fn rust_files(directory: &Path, files: &mut Vec<PathBuf>) {
