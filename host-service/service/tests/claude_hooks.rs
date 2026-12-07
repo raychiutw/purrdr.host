@@ -451,3 +451,51 @@ async fn install_refuses_legacy_entries_without_a_journal_and_works_after_remove
     let installed = harness.install().await;
     assert_eq!(installed["hooks_active"], true, "{installed}");
 }
+
+#[tokio::test]
+async fn remove_after_reinstall_keeps_edits_the_user_made_between_the_first_install_and_the_reinstall() {
+    let original = "{\n  \"model\": \"opus\"\n}\n";
+    let harness = Harness::start().await;
+    write_legacy_install(&harness, original);
+    // 使用者在第一次安裝之後自己改了設定(加一個鍵與一組自己的 hook)。
+    let mut edited: Value = serde_json::from_str(&harness.read(SETTINGS).unwrap()).unwrap();
+    edited["theme"] = json!("dark");
+    edited["hooks"]["Stop"].as_array_mut().unwrap().push(user_group("echo mine"));
+    harness.write(SETTINGS, &serde_json::to_string_pretty(&edited).unwrap());
+
+    let installed = harness.install().await;
+    assert_eq!(installed["missing_events"], json!([]), "{installed}");
+    harness.remove().await;
+
+    let settings = harness.settings();
+    assert_eq!(settings["model"], "opus", "{settings}");
+    assert_eq!(settings["theme"], "dark", "還原不能蓋掉使用者之後的修改: {settings}");
+    assert_eq!(settings["hooks"]["Stop"], json!([user_group("echo mine")]), "{settings}");
+    assert!(own_commands(&settings).is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_reinstall_keeps_the_previous_journal() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let original = "{\n  \"model\": \"opus\"\n}\n";
+    let harness = Harness::start().await;
+    write_legacy_install(&harness, original);
+    let journal_before = harness.read(".purrdr/claude-hooks/journal.json").unwrap();
+    // 設定檔所在資料夾唯讀:寫設定一定失敗。
+    let directory = harness.path(".claude");
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let reply = harness.install().await;
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert_eq!(reply["type"], "error", "{reply}");
+    assert_eq!(
+        harness.read(".purrdr/claude-hooks/journal.json").as_deref(),
+        Some(journal_before.as_str()),
+        "設定寫入失敗時,唯一有效的安裝紀錄不能不見"
+    );
+    harness.remove().await;
+    assert_eq!(harness.read(SETTINGS).as_deref(), Some(original), "之後還能照紀錄還原");
+}

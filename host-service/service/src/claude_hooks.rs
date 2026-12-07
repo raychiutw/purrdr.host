@@ -225,7 +225,9 @@ impl ClaudeHooks {
                 "settings.json hooks is not in the documented shape; not changed".to_owned(),
             ));
         }
-        // 設定裡已有自己的項目(舊版安裝補事件):`original` 沿用安裝紀錄的，不能拿已被 Purrdr 改過的檔案當原本。
+        // 設定裡已有自己的項目(舊版安裝補事件):`original` 不能拿已被 Purrdr 改過的檔案,也不能照搬舊紀錄
+        // (使用者在第一次安裝之後的修改會在還原時被蓋掉)。取「目前的檔案拿掉 Purrdr 自己的項目」;
+        // 若它在內容上等於紀錄裡的 `original`,沿用紀錄的原始 bytes(保留使用者原本的排版)。
         let original = match (&journal, has_any_own_entry(&object)) {
             (Some(journal), true) => {
                 let entry = journal
@@ -234,7 +236,16 @@ impl ClaudeHooks {
                     .find(|entry| entry.path == SETTINGS_KEY)
                     .filter(|_| journal.entries.len() == 1)
                     .ok_or_else(|| ClaudeHooksFailure::WriteFailed("the install journal does not describe Claude's settings.json".to_owned()))?;
-                entry.original.clone()
+                let current = settings.contents().unwrap_or_default();
+                let stripped = remove_own_entries_from(current)?.unwrap_or_else(|| current.to_vec());
+                let stripped_object = json_object(&stripped);
+                let recorded_object = entry.original.as_deref().map(json_object);
+                match (&entry.original, recorded_object) {
+                    (Some(recorded), Some(recorded_object)) if recorded_object == stripped_object => Some(recorded.clone()),
+                    // 原本沒有設定檔,拿掉自己的項目後仍是空的:還原時一樣刪掉。
+                    (None, _) if stripped_object.as_ref().is_some_and(Map::is_empty) => None,
+                    _ => Some(stripped),
+                }
             }
             _ => settings.contents().map(<[u8]>::to_vec),
         };
@@ -242,14 +253,23 @@ impl ClaudeHooks {
         add_own_entries(&mut installed_object);
         let installed = render_settings(&installed_object);
 
+        // 先留下舊紀錄的 bytes:寫入失敗時換回去,不能讓唯一有效的紀錄不見(設定裡還有 Purrdr 的項目)。
         let directory = self.directory()?;
-        let _ = fs::remove_dir_all(&directory);
+        let journal_path = self.journal_path()?;
+        let previous_journal = fs::read(&journal_path).ok();
         fs::create_dir_all(&directory)?;
         let written = self
             .write_journal(original.as_deref(), &installed)
             .and_then(|()| write_unless_changed(&settings_path, &settings, &installed).map_err(ClaudeHooksFailure::from));
         if let Err(failure) = written {
-            let _ = fs::remove_dir_all(&directory);
+            match previous_journal {
+                Some(bytes) => {
+                    let _ = write_atomically(&journal_path, &bytes);
+                }
+                None => {
+                    let _ = fs::remove_dir_all(&directory);
+                }
+            }
             return Err(failure);
         }
         self.state()
