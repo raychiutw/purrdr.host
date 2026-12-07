@@ -7939,7 +7939,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 提問的內容(Claude 的 AskUserQuestion,來自 PermissionRequest hook;Antigravity 的提問;Codex 的 request_user_input,tool_name 為 request_user_input、multi_select 一律 false、不帶 preview,只有任一題 isSecret 時 terminal_only 才為 true,isOther 不轉進協定)。一次可以有多題，整組一起回答。只在連線上送給已認證的裝置，不寫進任何紀錄檔，也不放進推播。
+    /// 提問的內容(Claude 的 AskUserQuestion,來自 PermissionRequest hook;Antigravity 的提問;Codex 的 request_user_input,tool_name 為 request_user_input、multi_select 一律 false、不帶 preview,只有任一題 isSecret 時 terminal_only 才為 true;題目有選項且不能自訂答案時該題帶 allow_other:false)。一次可以有多題，整組一起回答。只在連線上送給已認證的裝置，不寫進任何紀錄檔，也不放進推播。
     public struct QuestionContent: Codable, Sendable, Equatable {
         /// 題目，依 Agent 給的順序;question.answer 的 answers 依同樣順序一題一個。
         public var questions: [Question]
@@ -7970,14 +7970,17 @@ extension HostServiceProtocol {
         /// 短標題;Agent 沒給時省略。
         public var header: String?
         public var options: [QuestionOption]
-        /// true 是多選;false 是單選。兩種都可以另外自訂文字。
+        /// true 是多選;false 是單選。
         public var multiSelect: Bool
+        /// false 表示這題不能自訂答案(Codex 的題目有選項、daemon 又不允許自訂,填了主機服務會回 invalid_message);省略代表可以自訂(Claude、Antigravity 一律省略)。只是給 app 的提示,主機服務收到自訂文字時照舊把關。
+        public var allowOther: Bool?
 
-        public init(question: String, header: String? = nil, options: [QuestionOption], multiSelect: Bool) {
+        public init(question: String, header: String? = nil, options: [QuestionOption], multiSelect: Bool, allowOther: Bool? = nil) {
             self.question = question
             self.header = header
             self.options = options
             self.multiSelect = multiSelect
+            self.allowOther = allowOther
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -7985,6 +7988,7 @@ extension HostServiceProtocol {
             case header
             case options
             case multiSelect = "multi_select"
+            case allowOther = "allow_other"
         }
     }
 }

@@ -80,3 +80,21 @@ fn secret_questions_are_terminal_only() {
     assert_eq!(question(false, true).question.unwrap().terminal_only, Some(true));
     assert_eq!(question(false, false).question.unwrap().terminal_only, None);
 }
+
+fn shown_allow_other(question: serde_json::Value) -> Option<bool> {
+    let params = json!({"itemId": "c1", "questions": [question]});
+    let seed = seeded(USER_INPUT, params, &HashMap::new()).unwrap();
+    seed.question.unwrap().questions[0].allow_other
+}
+
+#[test]
+fn a_question_with_options_and_no_custom_answer_tells_the_app() {
+    let options = json!([{"label": "A", "description": "a"}]);
+    let base = |is_other: serde_json::Value, options: serde_json::Value| json!({"id": "q", "header": "H", "question": "Which?", "isOther": is_other, "options": options});
+    assert_eq!(shown_allow_other(base(json!(false), options.clone())), Some(false));
+    assert_eq!(shown_allow_other(base(json!(true), options.clone())), None);
+    // 沒給 isOther 視同不能自訂。
+    assert_eq!(shown_allow_other(json!({"id": "q", "question": "Which?", "options": options})), Some(false));
+    // 純文字題(沒有選項)不送,即使 isOther 為 false。
+    assert_eq!(shown_allow_other(base(json!(false), json!([]))), None);
+}

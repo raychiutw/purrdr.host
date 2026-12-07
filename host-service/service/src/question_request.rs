@@ -97,6 +97,7 @@ fn parse_questions(tool_input: &Value) -> Option<(Vec<AskedQuestion>, Vec<Questi
             header: entry.get("header").and_then(Value::as_str).map(str::to_owned),
             options,
             multi_select,
+            allow_other: None,
         });
     }
     Some((questions, content_questions))
@@ -132,6 +133,7 @@ fn readable_questions(tool_input: &Value) -> Vec<Question> {
                 header: entry.get("header").and_then(Value::as_str).map(str::to_owned),
                 options,
                 multi_select: entry.get("multiSelect").and_then(Value::as_bool).unwrap_or(false),
+                allow_other: None,
             })
         })
         .collect()

@@ -142,6 +142,10 @@ _Avoid_: app server(單說時分不清是 daemon 還是 TUI 內建的)、Codex s
 主機服務以 Codex 寫在 Pane 終端機標題裡的 thread ID 前綴,判斷「這個 Pane 是 daemon 裡哪一段 thread」;對不上或有歧義就是未綁定,不猜(raychiutw/purrdr.host#217,ADR-0028)。不採用 herdr 回報的 `agent_session`,因為共用 daemon 會讓它認錯。
 _Avoid_: Pane 綁定(與 herdr 的 `agent_session` 混淆)、thread 推測
 
+**自訂答案**(Custom answer):
+使用者對提問(`agent_request` 的 question)在選項之外自行輸入的答案(`question.answer` 的 `text`)。題目的 `allow_other` 說明這題能不能自訂:`false` 表示不能,省略表示可以;只是給 app 的提示,不能自訂的題目收到自訂答案時主機服務仍然拒絕。
+_Avoid_: 其他(Other)、自由輸入
+
 **Agent hook**(Agent hook):
 裝在 Agent 設定裡、在特定時刻通知主機服務的掛勾;只對 herdr Pane 內的 session 生效(purrdr.ios#ADR-0020)。
 _Avoid_: 主機外掛(那是 herdr 的 plugin)、Watcher

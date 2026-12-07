@@ -3699,7 +3699,7 @@ pub struct PermissionAnswerResult {
     pub message_delivered: Option<bool>,
 }
 
-/// 提問的內容(Claude 的 AskUserQuestion,來自 PermissionRequest hook;Antigravity 的提問;Codex 的 request_user_input,tool_name 為 request_user_input、multi_select 一律 false、不帶 preview,只有任一題 isSecret 時 terminal_only 才為 true,isOther 不轉進協定)。一次可以有多題，整組一起回答。只在連線上送給已認證的裝置，不寫進任何紀錄檔，也不放進推播。
+/// 提問的內容(Claude 的 AskUserQuestion,來自 PermissionRequest hook;Antigravity 的提問;Codex 的 request_user_input,tool_name 為 request_user_input、multi_select 一律 false、不帶 preview,只有任一題 isSecret 時 terminal_only 才為 true;題目有選項且不能自訂答案時該題帶 allow_other:false)。一次可以有多題，整組一起回答。只在連線上送給已認證的裝置，不寫進任何紀錄檔，也不放進推播。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QuestionContent {
     /// 題目，依 Agent 給的順序;question.answer 的 answers 依同樣順序一題一個。
@@ -3721,8 +3721,11 @@ pub struct Question {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header: Option<String>,
     pub options: Vec<QuestionOption>,
-    /// true 是多選;false 是單選。兩種都可以另外自訂文字。
+    /// true 是多選;false 是單選。
     pub multi_select: bool,
+    /// false 表示這題不能自訂答案(Codex 的題目有選項、daemon 又不允許自訂,填了主機服務會回 invalid_message);省略代表可以自訂(Claude、Antigravity 一律省略)。只是給 app 的提示,主機服務收到自訂文字時照舊把關。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_other: Option<bool>,
 }
 
 /// 題目的一個選項。
