@@ -35,6 +35,8 @@ expect "沒有樣本" '{"count":0,"p50_ms":null,"p95_ms":null,"min_ms":null,"max
 expect "1..100 的 p50／p95" '"p50_ms":50,"p95_ms":95' "$(seq 1 100 | node "$probe" stats | sed 's/.*\("p50_ms":[^,]*,"p95_ms":[^,]*\).*/\1/')"
 # 1..12:p95 的名次是 ceil(11.4) = 12(不是四捨五入的 11)。
 expect "1..12 的 p50／p95 取上整名次" '"p50_ms":6,"p95_ms":12' "$(seq 1 12 | node "$probe" stats | sed 's/.*\("p50_ms":[^,]*,"p95_ms":[^,]*\).*/\1/')"
+# 寫入端慢慢給資料(管線暫時沒資料):stats 不可因 EAGAIN 讀不到(purrdr.host#245)。
+expect "分段慢速輸入的 p50／p95" '{"count":3,"p50_ms":2,"p95_ms":3,"min_ms":1,"max_ms":3,"mean_ms":2}' "$( (echo 1; sleep 0.3; echo 2; sleep 0.3; echo 3) | node "$probe" stats 2>&1)"
 expect "framing 與 ANSI 自我測試" "selftest ok" "$(node "$probe" selftest)"
 
 expect "不認得的子指令" "2" "$(node "$probe" frobnicate 2>/dev/null; echo $?)"
