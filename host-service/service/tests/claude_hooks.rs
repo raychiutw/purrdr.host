@@ -550,3 +550,24 @@ async fn status_omits_the_hook_version_for_an_install_record_from_before_it_exis
     let installed = harness.install().await;
     assert_eq!(installed["hook_version"], HOOK_VERSION, "{installed}");
 }
+
+#[tokio::test]
+async fn install_backfills_the_hook_version_when_the_events_are_complete_but_the_record_has_none() {
+    let harness = Harness::start().await;
+    harness.install().await;
+    let journal_path = ".purrdr/claude-hooks/journal.json";
+    let mut journal: Value = serde_json::from_str(&harness.read(journal_path).unwrap()).unwrap();
+    journal.as_object_mut().unwrap().remove("hookVersion");
+    harness.write(journal_path, &journal.to_string());
+    let settings_before = harness.read(SETTINGS);
+    assert!(harness.status().await.get("hook_version").is_none(), "前提:紀錄沒有版本");
+
+    let installed = harness.install().await;
+
+    assert_eq!(installed["hook_version"], HOOK_VERSION, "{installed}");
+    assert_eq!(harness.read(SETTINGS), settings_before, "settings.json 不變");
+    let mut after: Value = serde_json::from_str(&harness.read(journal_path).unwrap()).unwrap();
+    assert_eq!(after["hookVersion"], HOOK_VERSION);
+    after.as_object_mut().unwrap().remove("hookVersion");
+    assert_eq!(after, journal, "紀錄其餘欄位(含 original)不動");
+}
