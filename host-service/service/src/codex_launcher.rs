@@ -60,7 +60,8 @@ if [ -z "$real" ]; then
 fi
 remaining=$#
 seen_no_daemon=
-# 第一個不是旗標的參數(子命令):只有沒給(直接開 TUI)、resume、fork 才是互動式 TUI,exec、mcp-server、app-server、login 等不看標題。
+# 第一個不是旗標的參數:落在已知的非互動子命令清單(exec、review、mcp、login 等,取自 `codex --help`)就不看標題;
+# 其餘(沒給、resume、fork、旗標與旗標的值如 `--model x`、提示文字)都當互動式 TUI。
 first_command=
 command_seen=
 while [ "$remaining" -gt 0 ]; do
@@ -126,7 +127,10 @@ fi
 if [ -z "$seen_no_daemon" ] && [ -n "$in_pane" ]; then
   if [ -z "$share_daemon" ]; then
     set -- --no-daemon "$@"
-  elif [ -n "$first_command" ] && [ "$first_command" != "resume" ] && [ "$first_command" != "fork" ]; then
+  elif case $first_command in
+    exec|e|review|login|logout|mcp|mcp-server|plugin|app-server|remote-control|app|completion|update|doctor|sandbox|debug|apply|a|queue|archive|delete|migrate-rollouts|migrate-nfs-db|unarchive|cloud|exec-server|features|proxy|help) true ;;
+    *) false ;;
+  esac; then
     # 非互動的子命令:不會改 pane 標題,沒有東西可驗證。
     :
   else
