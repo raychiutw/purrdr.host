@@ -949,6 +949,7 @@ mod launcher_script {
 
 #[cfg(windows)]
 mod powershell_script {
+    use std::os::windows::process::CommandExt;
     use std::process::Command;
 
     use super::*;
@@ -1009,8 +1010,11 @@ mod powershell_script {
             if with_codex_on_path {
                 paths.insert(0, self.real_bin.clone());
             }
+            // 自己的隱藏主控台：平行測試的 Windows PowerShell 結束時會改回共用主控台的標題(#270)。
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             let mut command = Command::new(shell);
             command
+                .creation_flags(CREATE_NO_WINDOW)
                 .args(["-NoProfile", "-NonInteractive", "-Command"])
                 .arg(format!(". '{}'; {script}; exit $LASTEXITCODE", profile.display()))
                 .env("PATH", std::env::join_paths(paths).unwrap())
