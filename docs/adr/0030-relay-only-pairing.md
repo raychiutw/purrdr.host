@@ -1,7 +1,7 @@
 # ADR-0030:純中繼配對——全新裝置只靠中繼完成配對
 
 日期:2026-12-07
-狀態:已決定,尚未實作(上層 spec 為 raychiutw/purrdr.ios#891;握手見 ADR-0027,接回見 ADR-0029,裝置核准見 ADR-0026;後台見 purrdr.server 的 ADR-0018、ADR-0019)。
+狀態:已決定,主機端已實作(purrdr.host#255–#258;app 端見 purrdr.ios#1043)(上層 spec 為 raychiutw/purrdr.ios#891;握手見 ADR-0027,接回見 ADR-0029,裝置核准見 ADR-0026;後台見 purrdr.server 的 ADR-0018、ADR-0019)。
 
 ## 背景
 
