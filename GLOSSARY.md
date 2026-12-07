@@ -138,6 +138,10 @@ _Avoid_: Watcher、Daemon、Agent(會跟 Agent 混淆)
 主機服務以 PTY 持有的主機使用者自己的 Shell(Unix 是 `$SHELL -l`),app 只 attach／detach 並送按鍵 bytes，不能指定要執行的程式(ADR-0010 2026-12-05 更新)。與 Pane 終端機不同:它不經 herdr，由主機服務持有，每支裝置最多 3 個、只有開它的裝置看得到。
 _Avoid_: 遠端指令執行(主機服務不執行 app 傳來的指令字串)、SSH session
 
+**Shell 活動**(Shell activity):
+純終端機 Pane(沒有 Agent)目前是 `idle`(回到 shell 提示字元)還是 `working`(有指令在前景執行)。主機服務定期問 herdr 前景程序群組判斷，結果只存記憶體;跑了一陣子的指令回到 shell 時沿用 Agent 的 `done` 推播(raychiutw/purrdr.host#203)。
+_Avoid_: 指令狀態、Agent 狀態(`agent_status` 對純終端機 Pane 固定是 `unknown`，兩者分開)
+
 **終端機 model**(Terminal model):
 主機服務替一個 Pane 在記憶體裡維護的 headless 終端機畫面與歷史(ADR-0025),app 以 `pane.terminal.replay` 取回。整台主機最多 16 份，滿了拒絕新增、不淘汰;歷史最多 10,000 行，寬的 Pane 依每份約 20 MiB 的預算縮小。不落地。
 _Avoid_: scrollback 快取、終端機紀錄(不是落地的紀錄)
