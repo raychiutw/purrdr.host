@@ -4,7 +4,7 @@
 
 ## 決定
 
-- 版號:beta 是下一個正式版的 SemVer prerelease(目前正式版 0.21.0 時為 `0.22.0-beta.N`)。
+- 版號:beta 是下一個正式版的 SemVer prerelease(目前正式版 0.21.0 時為 `0.22.0-beta.N`),**`N` 取該次發行 run 的 `github.run_number`**(raychiutw/purrdr.host#273)。舊做法「已公開 tag 的最大序號加一」在建置前就算好版號,於是一個建置時間內先後合併的兩個 PR 會算出同一個版號,後者在發行時撞號失敗;`run_number` 每個 run 唯一、建置前就知道,重跑同一個 run 沿用同一個序號,不需要把版號計算序列化。保險:`N = max(run_number, 同基底已公開最大序號 + 1)`,只在 `run_number` 偏小時起作用,新 beta 不會排在舊的下面。序號只代表順序,**會跳號**(例如 14 → 66);清理與主機的版本比較都依數字大小,不受影響。發行時若同基底已有更高序號的 beta 公開(較新的 run 先發完),就跳過較舊的,不發也不算失敗(內容已被較新的 beta 包含,master 線性)。正式版的版號來自 `Cargo.toml`,不受影響:同版本已存在就失敗、不覆蓋。
 - 發行:合併進 `master` 且改到主機服務就自動發 beta(先建 draft、檔案上傳完才公開，標 prerelease、不標 Latest),只保留最近 20 個;正式版維持「升 `Cargo.toml` 版號才發」。正式版是否標 Latest 只看版本:**高於已發行的所有正式版才標**,不分 `master` 或 `release/*`(維護分支的修正版若是目前最新的正式版也標 Latest;舊版本線在新版之後才發的修正版不標,免得 `releases/latest` 指回舊版——stable 頻道與一行安裝腳本都只看它)。
 - 切回 stable **不自動降版**，等正式版追上;需要時以 `update --channel stable --allow-downgrade` 手動強制降版。
 - app 可在使用者確認後切換頻道(唯讀裝置不行);主機端指令也可以。
