@@ -46,6 +46,8 @@ pub(crate) struct ClaudeHooksState {
     pub hooks_active: bool,
     pub claude_found: bool,
     pub locked_reason: Option<String>,
+    /// 目前版本要接、設定裡還沒有 Purrdr 項目的事件(照 `HOOK_EVENTS` 順序);空表示已是最新。
+    pub missing_events: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -179,6 +181,10 @@ impl ClaudeHooks {
             hooks_active: settings.contents().and_then(json_object).is_some_and(|object| has_all_own_entries(&object)),
             claude_found: settings_path.parent().is_some_and(Path::is_dir),
             locked_reason: self.locked_reason(&settings_path, &settings),
+            missing_events: settings
+                .contents()
+                .and_then(json_object)
+                .map_or_else(all_events, |object| missing_events(&object)),
         })
     }
 
@@ -219,6 +225,19 @@ impl ClaudeHooks {
                 "settings.json hooks is not in the documented shape; not changed".to_owned(),
             ));
         }
+        // 設定裡已有自己的項目(舊版安裝補事件):`original` 沿用安裝紀錄的，不能拿已被 Purrdr 改過的檔案當原本。
+        let original = match (&journal, has_any_own_entry(&object)) {
+            (Some(journal), true) => {
+                let entry = journal
+                    .entries
+                    .iter()
+                    .find(|entry| entry.path == SETTINGS_KEY)
+                    .filter(|_| journal.entries.len() == 1)
+                    .ok_or_else(|| ClaudeHooksFailure::WriteFailed("the install journal does not describe Claude's settings.json".to_owned()))?;
+                entry.original.clone()
+            }
+            _ => settings.contents().map(<[u8]>::to_vec),
+        };
         let mut installed_object = object;
         add_own_entries(&mut installed_object);
         let installed = render_settings(&installed_object);
@@ -227,7 +246,7 @@ impl ClaudeHooks {
         let _ = fs::remove_dir_all(&directory);
         fs::create_dir_all(&directory)?;
         let written = self
-            .write_journal(settings.contents(), &installed)
+            .write_journal(original.as_deref(), &installed)
             .and_then(|()| write_unless_changed(&settings_path, &settings, &installed).map_err(ClaudeHooksFailure::from));
         if let Err(failure) = written {
             let _ = fs::remove_dir_all(&directory);
@@ -286,35 +305,42 @@ impl ClaudeHooks {
     /// 處理 `claude_hooks.*`。
     pub(crate) async fn handle(&self, message: ClientMessage) -> ServerMessage {
         match message {
-            ClientMessage::ClaudeHooksStatus(request) => {
-                state_reply(request.request_id, self.status(), |request_id, hooks_active, claude_found, locked_reason| {
+            ClientMessage::ClaudeHooksStatus(request) => state_reply(
+                request.request_id,
+                self.status(),
+                |request_id, hooks_active, claude_found, locked_reason, missing_events| {
                     ServerMessage::ClaudeHooksStatusResult(ClaudeHooksStatusResult {
                         request_id,
                         hooks_active,
                         claude_found,
                         locked_reason,
+                        missing_events: Some(missing_events),
                     })
-                })
-            }
-            ClientMessage::ClaudeHooksInstall(request) => {
-                state_reply(request.request_id, self.install(), |request_id, hooks_active, claude_found, locked_reason| {
+                },
+            ),
+            ClientMessage::ClaudeHooksInstall(request) => state_reply(
+                request.request_id,
+                self.install(),
+                |request_id, hooks_active, claude_found, locked_reason, missing_events| {
                     ServerMessage::ClaudeHooksInstallResult(ClaudeHooksInstallResult {
                         request_id,
                         hooks_active,
                         claude_found,
                         locked_reason,
+                        missing_events: Some(missing_events),
                     })
-                })
-            }
+                },
+            ),
             ClientMessage::ClaudeHooksRemove(request) => state_reply(
                 request.request_id,
                 self.restore().and_then(|()| self.status()),
-                |request_id, hooks_active, claude_found, locked_reason| {
+                |request_id, hooks_active, claude_found, locked_reason, missing_events| {
                     ServerMessage::ClaudeHooksRemoveResult(ClaudeHooksRemoveResult {
                         request_id,
                         hooks_active,
                         claude_found,
                         locked_reason,
+                        missing_events: Some(missing_events),
                     })
                 },
             ),
@@ -327,10 +353,10 @@ impl ClaudeHooks {
 fn state_reply(
     request_id: String,
     outcome: Result<ClaudeHooksState, ClaudeHooksFailure>,
-    build: impl FnOnce(String, bool, bool, Option<String>) -> ServerMessage,
+    build: impl FnOnce(String, bool, bool, Option<String>, Vec<String>) -> ServerMessage,
 ) -> ServerMessage {
     match outcome {
-        Ok(state) => build(request_id, state.hooks_active, state.claude_found, state.locked_reason),
+        Ok(state) => build(request_id, state.hooks_active, state.claude_found, state.locked_reason, state.missing_events),
         Err(failure) => failure_reply(request_id, failure),
     }
 }
@@ -373,6 +399,19 @@ fn group_hooks(group: &Value) -> &[Value] {
 
 fn has_all_own_entries(object: &Map<String, Value>) -> bool {
     HOOK_EVENTS.iter().all(|(event, _)| event_has_own_entry(object, event))
+}
+
+fn all_events() -> Vec<String> {
+    HOOK_EVENTS.iter().map(|(event, _)| (*event).to_owned()).collect()
+}
+
+/// 還沒有自己項目的事件;舊版主機服務裝的設定缺 `PermissionRequest`。
+fn missing_events(object: &Map<String, Value>) -> Vec<String> {
+    HOOK_EVENTS
+        .iter()
+        .filter(|(event, _)| !event_has_own_entry(object, event))
+        .map(|(event, _)| (*event).to_owned())
+        .collect()
 }
 
 fn has_any_own_entry(object: &Map<String, Value>) -> bool {
