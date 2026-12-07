@@ -108,6 +108,8 @@ pub(crate) struct ServiceContext {
     pub revocations: tokio::sync::broadcast::Sender<String>,
     /// 中繼模式(#219):查狀態、設定或移除配對後通知監督者。
     pub relay: crate::relay::RelayControl,
+    /// 中繼配對的全域猜碼限流(ADR-0030)。
+    pub relay_pairing_guard: std::sync::Arc<crate::relay::pairing_service::Guard>,
 }
 
 impl ServiceContext {
@@ -258,6 +260,8 @@ async fn pair(State(context): State<ServiceContext>, body: Bytes) -> Response {
             );
             error_response(StatusCode::UNAUTHORIZED, ErrorCode::PairingCodeExpired, "pairing code expired")
         }
+        // HTTP 路徑不走 `Flow::Relay`,不會有這個結果。
+        Err(PairingFailure::NoApprovedDevice) => error_response(StatusCode::UNAUTHORIZED, ErrorCode::PairingCodeInvalid, "unknown or used pairing code"),
         Err(PairingFailure::Storage(error)) => {
             context.log.record(&format!("cannot update device store: {error}"));
             error_response(

@@ -24,7 +24,12 @@ pub use supervisor::{RelayBackend, RelayControl, RelayState, RelayStatus};
 pub struct RelayRuntime {
     pub backend: RelayBackend,
     pub handshake: Option<session::Handshake>,
+    /// 中繼配對限流用的單調時鐘(毫秒);正式版不設(用開機後經過的真實時間),只給測試注入以驗證延遲遞增與歸零。
+    pub pairing_clock: Option<PairingClock>,
 }
+
+/// 單調時鐘,回傳毫秒。
+pub type PairingClock = std::sync::Arc<dyn Fn() -> u64 + Send + Sync>;
 
 impl std::fmt::Debug for RelayRuntime {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

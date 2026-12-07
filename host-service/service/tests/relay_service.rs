@@ -49,6 +49,7 @@ async fn with_relay() -> (support::TestHostService, FakeRelay, FakeHerdr, TempDi
         RelayRuntime {
             backend: relay.backend(),
             handshake: Some(session::passthrough()),
+            ..Default::default()
         },
     )
     .await;

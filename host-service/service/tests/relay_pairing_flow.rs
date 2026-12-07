@@ -1,11 +1,13 @@
 //! 經中繼配對的成功路徑(raychiutw/purrdr.host#256、ADR-0030):Noise 握手後第一個加密訊息是種類 11(配對請求),
 //! 主機兌換配對碼、走 ADR-0026 的待核准,這條連線之後只送種類 12(配對狀態),其他訊息一律拒絕;核准後 app 以種類 5 的新權杖重連。
 //! 主機端是真的主機服務(真的握手層、裝置檔、核准機制),app 端是 `support::relay_app` 照規格獨立寫的一份,中繼服務是假 relay。
-//! 測試環境事先有一台已核准裝置(`service.device_token`);「沒有已核准裝置就拒絕」與中繼專屬限流是 #257,不在這裡。
+//! 測試環境事先有一台已核准裝置(`service.device_token`);沒有已核准裝置就拒絕、限流與稽核(#257)也在這裡。
 
 mod support;
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use purrdr_host_service::relay::handshake;
@@ -31,6 +33,11 @@ struct Env {
 }
 
 async fn setup() -> Env {
+    setup_with(None).await
+}
+
+/// `clock` 注入限流用的時鐘(毫秒);None 用真實時間。
+async fn setup_with(clock: Option<Arc<AtomicU64>>) -> Env {
     let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
     let directory = tempfile::tempdir().unwrap();
     PairingStore::new(directory.path())
@@ -47,6 +54,7 @@ async fn setup() -> Env {
         RelayRuntime {
             backend: relay.backend(),
             handshake: Some(handshake::handshake(HOST_SECRET)),
+            pairing_clock: clock.map(|now| -> purrdr_host_service::relay::PairingClock { Arc::new(move || now.load(Ordering::SeqCst)) }),
         },
     )
     .await;
@@ -133,7 +141,11 @@ impl Approver {
 
     /// 等到這筆待核准出現,回它的 id。
     async fn opened(&mut self) -> String {
-        let event = self.receive().await;
+        let mut event = self.receive().await;
+        // 前一筆結案的通知可能還沒讀走。
+        while event["type"] == "device_approval.closed" {
+            event = self.receive().await;
+        }
         assert_eq!(event["type"], "device_approval.opened", "{event}");
         event["approval"]["approval_id"].as_str().unwrap().to_owned()
     }
@@ -358,4 +370,191 @@ async fn an_unknown_pairing_code_fails_with_invalid_pairing_code_and_a_bad_reque
         )
         .await;
     assert_eq!(final_status(&env, [9; 16], &mut channel).await.1["reason"], "unsupported_version");
+}
+
+/// 一次猜錯的配對請求:回最後一則狀態(之後主機關閉連線)。
+async fn bad_guess(env: &Env, id: [u8; 16], seed: u8) -> Value {
+    let mut channel = open_channel(env, id, seed).await;
+    env.connection.app_sends(id, &channel.pairing_request("ZZZZ-ZZZZ", "猜碼", true)).await;
+    final_status(env, id, &mut channel).await.1
+}
+
+fn connection_id(index: u8) -> [u8; 16] {
+    [100 + index; 16]
+}
+
+#[tokio::test]
+async fn no_approved_device_refuses_before_redeeming_and_the_code_stays_usable() {
+    let env = setup().await;
+    // 撤銷唯一已核准的裝置:主機上沒有已核准且未撤銷的裝置。
+    let store = purrdr_host_service::device_store::DeviceStore::new(&env.service.state_path);
+    let device_id = store.devices().unwrap()[0].device_id.clone();
+    store.revoke(&device_id, std::time::SystemTime::now()).unwrap();
+    let code = env.service.pairing_code(false);
+    let before = store.devices().unwrap().len();
+
+    let mut channel = open_channel(&env, NEW_APP, 1).await;
+    env.connection.app_sends(NEW_APP, &channel.pairing_request(&code, "新的 iPhone", true)).await;
+    let (bytes, failed) = final_status(&env, NEW_APP, &mut channel).await;
+    assert_eq!(
+        (failed["status"].clone(), failed["reason"].clone()),
+        (json!("failed"), json!("no_approved_device"))
+    );
+    assert_eq!(bytes, expected_bytes("pairing_status", "failed_no_approved_device")[1..]);
+    assert_eq!(store.devices().unwrap().len(), before, "拒絕發生在兌換之前:沒有新增裝置");
+    // 配對碼沒被消耗:仍可用 HTTP 路徑之外的兌換(這裡直接以 store 驗證它還在)。
+    assert!(store.redeem_pairing_code(&code, "x", std::time::SystemTime::now()).is_ok(), "配對碼沒被消耗");
+    assert!(!env.service.audit_log().contains(&code), "稽核不含配對碼");
+    assert!(env.service.audit_log().contains("no_approved_device"));
+}
+
+#[tokio::test]
+async fn three_free_failures_then_rate_limited_with_doubling_delay_capped_and_reset_after_a_minute() {
+    let now = Arc::new(AtomicU64::new(1_000_000));
+    let env = setup_with(Some(now.clone())).await;
+    // 前 3 次失敗免費(第 4 次嘗試也還放行,它失敗後才開始延遲)。
+    for index in 0..4 {
+        assert_eq!(bad_guess(&env, connection_id(index), index + 1).await["reason"], "invalid_pairing_code");
+    }
+    // 第 5 次:同一毫秒內再試,被限流,帶 retry_after_ms(第 4 次失敗後尚未滿 500 ms)。
+    // 被限流的請求不進兌換,所以不計入共用的全域 5 次清碼。
+    let limited = bad_guess(&env, connection_id(10), 14).await;
+    assert_eq!(
+        (limited["reason"].clone(), limited["retry_after_ms"].clone()),
+        (json!("rate_limited"), json!(500)),
+        "{limited}"
+    );
+    now.fetch_add(200, Ordering::SeqCst);
+    assert_eq!(bad_guess(&env, connection_id(4), 5).await["retry_after_ms"], 300);
+    // 等滿後再失敗一次(第 5 次失敗),等待倍增為 1000。
+    now.fetch_add(300, Ordering::SeqCst);
+    assert_eq!(bad_guess(&env, connection_id(5), 6).await["reason"], "invalid_pairing_code");
+    assert_eq!(bad_guess(&env, connection_id(6), 7).await["retry_after_ms"], 1000);
+    // 60 秒沒有失敗歸零:又有 3 次免費。
+    now.fetch_add(60_000, Ordering::SeqCst);
+    assert_eq!(bad_guess(&env, connection_id(7), 8).await["reason"], "invalid_pairing_code");
+}
+
+#[tokio::test]
+async fn rate_limited_requests_do_not_reach_redeem_so_a_correct_code_waits_instead_of_failing() {
+    let now = Arc::new(AtomicU64::new(1_000_000));
+    let env = setup_with(Some(now.clone())).await;
+    let mut approver = Approver::connect(&env.service).await;
+    for index in 0..4 {
+        bad_guess(&env, connection_id(index), index + 1).await;
+    }
+    let code = env.service.pairing_code(false);
+    let mut channel = open_channel(&env, NEW_APP, 9).await;
+    env.connection.app_sends(NEW_APP, &channel.pairing_request(&code, "新的 iPhone", true)).await;
+    assert_eq!(final_status(&env, NEW_APP, &mut channel).await.1["reason"], "rate_limited");
+    now.fetch_add(500, Ordering::SeqCst);
+    let mut channel = open_channel(&env, RECONNECTED_APP, 10).await;
+    env.connection
+        .app_sends(RECONNECTED_APP, &channel.pairing_request(&code, "新的 iPhone", true))
+        .await;
+    assert_eq!(
+        status(&env, RECONNECTED_APP, &mut channel).await.1["status"],
+        "pending",
+        "等滿之後同一組碼仍可用"
+    );
+    approver.opened().await;
+}
+
+#[tokio::test]
+async fn expired_code_fails_with_invalid_pairing_code_and_is_audited() {
+    let env = setup().await;
+    let code = env.service.pairing_code(false);
+    let path = env.service.state_path.join("devices.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for pending in state["pairing_codes"].as_array_mut().unwrap() {
+        pending["expires_at"] = json!(1);
+    }
+    std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    let mut channel = open_channel(&env, NEW_APP, 1).await;
+    env.connection.app_sends(NEW_APP, &channel.pairing_request(&code, "x", true)).await;
+    assert_eq!(final_status(&env, NEW_APP, &mut channel).await.1["reason"], "invalid_pairing_code");
+    assert!(env.service.audit_log().contains("pairing_failed"), "{}", env.service.audit_log());
+}
+
+#[tokio::test]
+async fn audit_covers_failure_pending_approved_denied_expired_without_any_secret() {
+    let env = setup().await;
+    let mut approver = Approver::connect(&env.service).await;
+    let mut secrets: Vec<String> = Vec::new();
+
+    // 失敗
+    bad_guess(&env, connection_id(0), 1).await;
+    // 核准
+    let code = env.service.pairing_code(false);
+    secrets.push(code.clone());
+    let mut channel = open_channel(&env, NEW_APP, 2).await;
+    env.connection.app_sends(NEW_APP, &channel.pairing_request(&code, "甲", true)).await;
+    let (_, pending) = status(&env, NEW_APP, &mut channel).await;
+    approver.opened().await;
+    let verification = pending["verification_code"].as_str().unwrap().to_owned();
+    secrets.push(verification.clone());
+    let approval_id = {
+        let store = purrdr_host_service::device_store::DeviceStore::new(&env.service.state_path);
+        store.pending_approvals(std::time::SystemTime::now()).unwrap()[0].device_id.clone()
+    };
+    approver.answer(&approval_id, true, Some(&verification)).await;
+    let (_, approved) = final_status(&env, NEW_APP, &mut channel).await;
+    secrets.push(approved["device_token"].as_str().unwrap().to_owned());
+    // 拒絕
+    let code = env.service.pairing_code(false);
+    secrets.push(code.clone());
+    let mut channel = open_channel(&env, RECONNECTED_APP, 3).await;
+    env.connection.app_sends(RECONNECTED_APP, &channel.pairing_request(&code, "乙", true)).await;
+    let (_, pending) = status(&env, RECONNECTED_APP, &mut channel).await;
+    secrets.push(pending["verification_code"].as_str().unwrap().to_owned());
+    let denied_id = approver.opened().await;
+    approver.answer(&denied_id, false, None).await;
+    final_status(&env, RECONNECTED_APP, &mut channel).await;
+    // 過期
+    let code = env.service.pairing_code(false);
+    secrets.push(code.clone());
+    let mut channel = open_channel(&env, [9; 16], 4).await;
+    env.connection.app_sends([9; 16], &channel.pairing_request(&code, "丙", true)).await;
+    let (_, pending) = status(&env, [9; 16], &mut channel).await;
+    let verification = pending["verification_code"].as_str().unwrap().to_owned();
+    secrets.push(verification.clone());
+    let expired_id = approver.opened().await;
+    let path = env.service.state_path.join("devices.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for device in state["devices"].as_array_mut().unwrap() {
+        if device["device_id"] == expired_id {
+            device["approval_expires_at"] = json!(1);
+        }
+    }
+    std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    approver.answer(&expired_id, true, Some(&verification)).await;
+    final_status(&env, [9; 16], &mut channel).await;
+
+    let log = env.service.audit_log();
+    for needed in ["pairing_failed", "\"pending\"", "\"approved\"", "\"denied\"", "\"expired\""] {
+        assert!(log.contains(needed), "稽核缺 {needed}:\n{log}");
+    }
+    for secret in secrets {
+        assert!(!log.contains(&secret), "稽核不得含 {secret}");
+    }
+}
+
+#[tokio::test]
+async fn an_old_app_starting_with_kind_5_is_unaffected_by_the_pairing_throttle() {
+    let now = Arc::new(AtomicU64::new(1_000_000));
+    let env = setup_with(Some(now)).await;
+    for index in 0..5 {
+        bad_guess(&env, connection_id(index), index + 1).await;
+    }
+    let mut again = open_channel(&env, RECONNECTED_APP, 20).await;
+    env.connection.app_sends(RECONNECTED_APP, &again.auth(&env.service.device_token)).await;
+    env.connection
+        .app_sends(
+            RECONNECTED_APP,
+            &again.text(&json!({"type": "hello", "request_id": "h", "protocol_version": 1}).to_string()),
+        )
+        .await;
+    let (kind, content) = again.open(&from_host(&env.connection, RECONNECTED_APP).await).unwrap();
+    let welcome: Value = serde_json::from_slice(&content).unwrap();
+    assert_eq!((kind, welcome["type"].clone()), (1, json!("welcome")), "{welcome}");
 }
