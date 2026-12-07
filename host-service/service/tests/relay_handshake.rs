@@ -14,7 +14,7 @@ use purrdr_host_service::service_log::ServiceLog;
 use purrdr_host_service::transport::{Channel, InboundFrame, OutboundFrame};
 use serde_json::Value;
 use support::fake_relay::{FakeConnection, FakeRelay};
-use support::relay_app::{App, AppChannel};
+use support::relay_app::{App, AppChannel, fingerprint};
 use tempfile::TempDir;
 use x25519_dalek::{PublicKey, StaticSecret};
 
@@ -99,7 +99,7 @@ async fn connect(env: &Env, id: [u8; 16], app: &App, offered: &[&str], meddling:
     }
     let reply = String::from_utf8(reply).unwrap();
     let reply = meddling.reply.as_ref().map_or_else(|| reply.clone(), |meddle| meddle(reply.clone()));
-    let handshake = app.answer(offered, &reply, &env_host_public(env), None)?;
+    let handshake = app.answer(offered, &reply, &fingerprint(&env_host_public(env)), None)?;
     env.connection.app_sends(id, &handshake.noise_message_1).await;
     let message_2 = from_host(&env.connection, id).await;
     if let Some(code) = error_code(&message_2) {
@@ -145,13 +145,107 @@ async fn the_handshake_costs_exactly_two_round_trips_before_the_first_encrypted_
     env.connection.app_up(A).await;
     env.connection.app_sends(A, app.hello(1, &[SUITE_MLKEM768_NKPSK0]).as_bytes()).await; // 第 1 個 RTT 的去
     let reply = String::from_utf8(from_host(&env.connection, A).await).unwrap(); // 第 1 個 RTT 的回
-    let handshake = app.answer(&[SUITE_MLKEM768_NKPSK0], &reply, &env.host_public, None).unwrap();
+    let handshake = app.answer(&[SUITE_MLKEM768_NKPSK0], &reply, &fingerprint(&env.host_public), None).unwrap();
     env.connection.app_sends(A, &handshake.noise_message_1).await; // 第 2 個 RTT 的去
     let message_2 = from_host(&env.connection, A).await; // 第 2 個 RTT 的回
     let (mut channel, _) = handshake.finish(&message_2).unwrap();
     // 主機在收到 Noise 第一則之前沒有多送任何東西，握手完成後也不會自己多送。
     env.connection.app_sends(A, &channel.auth(TOKEN)).await;
     assert_eq!(chat(&env, A, &mut channel, "hi").await, "echo:hi");
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// ADR-0030:app 只有 QR 的指紋,主機公鑰由協商第 2 步帶來,格式與 QR 欄位相同(64 位小寫 hex)。
+#[tokio::test]
+async fn step_two_carries_the_host_public_key_as_lowercase_hex() {
+    let env = setup().await;
+    let app = app(20);
+    env.connection.app_up(A).await;
+    env.connection.app_sends(A, app.hello(1, &[SUITE_MLKEM768_NKPSK0]).as_bytes()).await;
+    let reply: Value = serde_json::from_slice(&from_host(&env.connection, A).await).unwrap();
+    assert_eq!(reply["host_public_key"], hex(&env.host_public));
+    assert_eq!(reply["suite"], SUITE_MLKEM768_NKPSK0);
+    assert!(reply["kem_ciphertext"].is_string());
+}
+
+#[tokio::test]
+async fn the_app_takes_the_key_from_step_two_and_verifies_it_against_the_qr_fingerprint_before_noise_message_one() {
+    let env = setup().await;
+    let app = app(21);
+    env.connection.app_up(A).await;
+    env.connection.app_sends(A, app.hello(1, &[SUITE_MLKEM768_NKPSK0]).as_bytes()).await;
+    let reply = String::from_utf8(from_host(&env.connection, A).await).unwrap();
+    // app 手上只有 QR 的指紋(沒有公鑰)。
+    let handshake = app.answer(&[SUITE_MLKEM768_NKPSK0], &reply, &fingerprint(&env.host_public), None).unwrap();
+    env.connection.app_sends(A, &handshake.noise_message_1).await;
+    let (mut channel, _) = handshake.finish(&from_host(&env.connection, A).await).unwrap();
+    env.connection.app_sends(A, &channel.auth(TOKEN)).await;
+    assert_eq!(chat(&env, A, &mut channel, "hi").await, "echo:hi");
+}
+
+#[tokio::test]
+async fn a_fingerprint_mismatch_aborts_the_app_before_noise_message_one_so_the_host_never_sees_it() {
+    let env = setup().await;
+    let app = app(22);
+    env.connection.app_up(A).await;
+    env.connection.app_sends(A, app.hello(1, &[SUITE_MLKEM768_NKPSK0]).as_bytes()).await;
+    let reply = String::from_utf8(from_host(&env.connection, A).await).unwrap();
+    // QR 的指紋是別台主機的:app 中止,沒有 Noise 第一則可送。
+    let other = fingerprint(&[7u8; 32]);
+    let aborted = app.answer(&[SUITE_MLKEM768_NKPSK0], &reply, &other, None);
+    assert_eq!(aborted.err().as_deref(), Some("host_fingerprint_mismatch"));
+    // 主機沒收到任何東西(沒有 Noise 第一則)、也沒有回任何東西。
+    let silent = tokio::time::timeout(Duration::from_millis(300), env.connection.app_receives()).await;
+    assert!(silent.is_err());
+    assert!(env.tokens.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_relay_that_swaps_the_host_public_key_in_step_two_is_caught_by_the_fingerprint() {
+    let env = setup().await;
+    let swap: Box<dyn Fn(String) -> String> = Box::new(|reply| {
+        let mut value: Value = serde_json::from_str(&reply).unwrap();
+        value["host_public_key"] = Value::from(hex(&PublicKey::from(&StaticSecret::from([9u8; 32])).to_bytes()));
+        value.to_string()
+    });
+    let result = connect(
+        &env,
+        A,
+        &app(23),
+        &[SUITE_MLKEM768_NKPSK0],
+        Meddling {
+            reply: Some(swap),
+            ..Meddling::default()
+        },
+    )
+    .await;
+    assert_eq!(result.err().as_deref(), Some("host_fingerprint_mismatch"));
+    assert!(env.tokens.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_step_two_without_a_host_public_key_cannot_start_the_handshake() {
+    let env = setup().await;
+    let strip: Box<dyn Fn(String) -> String> = Box::new(|reply| {
+        let mut value: Value = serde_json::from_str(&reply).unwrap();
+        value.as_object_mut().unwrap().remove("host_public_key");
+        value.to_string()
+    });
+    let result = connect(
+        &env,
+        A,
+        &app(24),
+        &[SUITE_MLKEM768_NKPSK0],
+        Meddling {
+            reply: Some(strip),
+            ..Meddling::default()
+        },
+    )
+    .await;
+    assert_eq!(result.err().as_deref(), Some("no host_public_key"));
 }
 
 #[tokio::test]
@@ -308,7 +402,7 @@ async fn a_host_key_other_than_the_pinned_one_cannot_complete_the_handshake() {
     env.connection.app_sends(A, app.hello(1, &[SUITE_MLKEM768_NKPSK0]).as_bytes()).await;
     let reply = String::from_utf8(from_host(&env.connection, A).await).unwrap();
     // app 釘的是別台主機的公鑰(中繼服務想冒充或轉給別台)。
-    let handshake = app.answer(&[SUITE_MLKEM768_NKPSK0], &reply, &[7u8; 32], None).unwrap();
+    let handshake = app.answer_with_key(&[SUITE_MLKEM768_NKPSK0], &reply, &[7u8; 32], None).unwrap();
     env.connection.app_sends(A, &handshake.noise_message_1).await;
     assert_eq!(error_code(&from_host(&env.connection, A).await).as_deref(), Some("relay_handshake_failed"));
 }

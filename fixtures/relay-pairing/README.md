@@ -15,7 +15,7 @@ purrdr://pair?address=https%3A%2F%2Fstudio.example-tailnet.ts.net&code=K7QM-2XPA
 ```
 
 - `relay_key_hash`(選填):中繼配對金鑰(64 位小寫 hex,解碼成 32 bytes)的 SHA-256,小寫 hex,64 字元。與 `relay.status` 回的 `key_hash` 同一個值,也是後台 `relay_pairings.key_hash`;app 用它向後台領中繼憑證、找到主機的房間。
-- `host_fingerprint`(選填):主機 Noise 靜態公鑰(32 bytes 原始位元組,不是 hex 字串)的 SHA-256,小寫 hex,64 字元。app 在握手前釘住它,握手後主機送完整公鑰(`welcome.host_identity.noise_public_key`),app 核對指紋,不符一律擋下(ADR-0030、ADR-0027)。
+- `host_fingerprint`(選填):主機 Noise 靜態公鑰(32 bytes 原始位元組,不是 hex 字串)的 SHA-256,小寫 hex,64 字元。app 在握手前釘住它。**QR 沒有公鑰,公鑰取自協商第 2 步**(主機的明文回覆 `{"v":1,"suite":…,"kem_ciphertext":…,"host_public_key":"<64 位小寫 hex>"}`,見 `fixtures/relay-handshake/`):app 先驗 SHA-256(`host_public_key` 解成 32 bytes) 等於這個指紋,**在送出 Noise 第一則之前**;不符就中止、不送任何 Noise 訊息,也不可改用別處拿到的公鑰(ADR-0030、ADR-0027)。
 - 兩個欄位**一起出現或一起省略**;值都是 hex,不需要百分比編碼;接在既有的 `address`、`code` 之後。
 - 主機沒有啟用中繼(沒有中繼配對)時,連結與 QR 與加這兩個欄位之前**逐字相同**(`links.relay_disabled`)。主機若啟用了中繼但讀不出身分金鑰,也退回這個形式。
 - 舊 app 只取 `address` 與 `code`,忽略其他欄位,照常以 HTTPS／SSH 配對。新 app 沒看到這兩個欄位時不能走純中繼配對(手動輸入的短碼同理)。
@@ -63,6 +63,7 @@ purrdr://pair?address=https%3A%2F%2Fstudio.example-tailnet.ts.net&code=K7QM-2XPA
 
 ## 對拍方式(app 端)
 
+0. 握手(配對流程):app 手上只有 QR 的 `host_fingerprint`;握手向量的第 2 步 `host_reply` 帶 `host_public_key`,其 SHA-256 應等於 `inputs.host_fingerprint`,才可拿來當 Noise 的遠端靜態公鑰;`fingerprint_mismatch` 案例要中止、不產生 Noise 第一則(向量在 `fixtures/relay-handshake/vectors.json`)。
 1. QR:用 `inputs` 的金鑰、Noise 公鑰算出 `relay_key_hash`、`host_fingerprint`,應等於 `inputs` 的值;解析 `links.relay_enabled` 應取得兩個欄位,解析 `links.relay_disabled` 兩個欄位都沒有。
 2. 訊息:每個 `plaintext`(小寫 hex)解碼應得 `json` 描述的內容;同樣內容編碼應得同樣的位元組(欄位順序以向量為準)。`malformed` 每個案例的解碼結果要與 `result` 一致。
 3. 限流:依 `steps` 跑自己的實作,每個 `check_at_ms` 的結果要等於 `wait_ms`。
