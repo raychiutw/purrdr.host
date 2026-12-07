@@ -20,7 +20,8 @@ jobs:
   host-service:
     name: 主機服務測試(cargo test,${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # Windows 平常就要 22～29 分鐘,30 分鐘上限會在測試都通過時被取消(#265)。
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:

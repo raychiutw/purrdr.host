@@ -731,6 +731,19 @@ fi
         directory.join("herdr.sock").to_string_lossy().into_owned()
     }
 
+    /// 從建立到現在實際經過的秒數(多算 1 秒捨入):計時斷言的上限用它，不依賴 CI 機器的速度(#265)。
+    struct Stopwatch(u64);
+
+    impl Stopwatch {
+        fn start() -> Self {
+            Self(now())
+        }
+
+        fn elapsed(&self) -> u64 {
+            now() - self.0 + 1
+        }
+    }
+
     fn now() -> u64 {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
     }
@@ -933,6 +946,7 @@ fi
     /// working 之後 done:done 帶 workSeconds(整數、非負),並清掉開始時間
     #[test]
     fn done_after_working_carries_work_seconds_and_clears_the_start() {
+        let watch = Stopwatch::start();
         let host = Host::new();
         host.pair("a1", &key_a(), &[]);
 
@@ -940,13 +954,14 @@ fi
         host.run_status("done");
 
         let seconds = work_seconds_of(&host).expect("done 帶 workSeconds");
-        assert!(seconds.as_u64().is_some_and(|seconds| seconds <= 10), "{seconds}");
+        assert!(seconds.as_u64().is_some_and(|seconds| seconds <= watch.elapsed()), "{seconds}");
         assert!(!host.work_file().exists());
     }
 
     /// 開始時間在 120 秒前:workSeconds 約 120
     #[test]
     fn done_reports_elapsed_seconds_from_the_recorded_start() {
+        let watch = Stopwatch::start();
         let host = Host::new();
         host.pair("a1", &key_a(), &[]);
         host.started(120);
@@ -954,7 +969,7 @@ fi
         host.run_status("done");
 
         let seconds = work_seconds_of(&host).and_then(|seconds| seconds.as_u64()).expect("done 帶 workSeconds");
-        assert!((120..=130).contains(&seconds), "{seconds}");
+        assert!((120..=120 + watch.elapsed()).contains(&seconds), "{seconds}");
     }
 
     /// 算不出來一律省略欄位(不帶 0):done 先於 working、重啟後沒有開始時間、已經用掉、重複 working、時間倒退、檔案壞掉、太久以前
@@ -1008,6 +1023,7 @@ fi
     /// 太久以前的殘留開始時間(例如 pane 當掉沒收到 done)遇到新的 working 時直接換成新的，不誤判成重複
     #[test]
     fn a_stale_start_is_replaced_by_a_new_working_event() {
+        let watch = Stopwatch::start();
         let host = Host::new();
         host.pair("a1", &key_a(), &[]);
         host.write(".purrdr/plugin-state/work-w2_p1", &format!("working_since={}\n", now() - 3 * 86400));
@@ -1016,12 +1032,13 @@ fi
         host.run_status("done");
 
         let seconds = work_seconds_of(&host).and_then(|seconds| seconds.as_u64()).expect("done 帶 workSeconds");
-        assert!(seconds <= 10, "{seconds}");
+        assert!(seconds <= watch.elapsed(), "{seconds}");
     }
 
     /// 重複 working 寫下的 invalid 標記也要在 24 小時後過期(以檔案修改時間判斷),否則該 pane 之後每次 working 都重寫 invalid
     #[test]
     fn an_invalid_marker_expires_after_a_day() {
+        let watch = Stopwatch::start();
         let host = Host::new();
         host.pair("a1", &key_a(), &[]);
         host.write(".purrdr/plugin-state/work-w2_p1", "working_since=invalid\n");
@@ -1032,7 +1049,7 @@ fi
         host.run_status("done");
 
         let seconds = work_seconds_of(&host).and_then(|seconds| seconds.as_u64()).expect("done 帶 workSeconds");
-        assert!(seconds <= 10, "{seconds}");
+        assert!(seconds <= watch.elapsed(), "{seconds}");
     }
 
     /// invalid 標記還沒過期時,重複的 working 不重寫它(否則修改時間被刷新,永遠不會過期)
@@ -1057,6 +1074,7 @@ fi
     /// blocked 結束這一段工作(使用者介入):之後再 working 是新的一段，done 只算新的一段
     #[test]
     fn blocked_ends_the_work_segment() {
+        let watch = Stopwatch::start();
         let host = Host::new();
         host.pair("a1", &key_a(), &[]);
         host.started(3000);
@@ -1067,7 +1085,7 @@ fi
         host.run_status("done");
 
         let seconds = host.curl_calls().last().unwrap().body["workSeconds"].as_u64().expect("done 帶 workSeconds");
-        assert!(seconds <= 10, "{seconds}");
+        assert!(seconds <= watch.elapsed(), "{seconds}");
     }
 
     /// 不同 pane 各自記;pane id 形狀不對時不記也不帶
@@ -1579,6 +1597,19 @@ mod notify_ps1 {
         std::fs::write(directory.join("push-sender"), format!("purrdr-lease 1\nsocket={socket}\nupdated={updated}\n")).unwrap();
     }
 
+    /// 從建立到現在實際經過的秒數(多算 1 秒捨入):計時斷言的上限用它，不依賴 CI 機器的速度(#265)。
+    struct Stopwatch(u64);
+
+    impl Stopwatch {
+        fn start() -> Self {
+            Self(unix_now())
+        }
+
+        fn elapsed(&self) -> u64 {
+            unix_now() - self.0 + 1
+        }
+    }
+
     fn unix_now() -> u64 {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
     }
@@ -1729,6 +1760,7 @@ mod notify_ps1 {
     /// working 只記開始時間(不是 push-*),不呼叫後台;之後 done 帶 workSeconds 並清掉紀錄
     #[test]
     fn done_after_working_carries_work_seconds() {
+        let watch = Stopwatch::start();
         let backend = Backend::start(HashMap::new());
         let host = Host::new();
         host.pair("a1", &key_a(), &backend.endpoint);
@@ -1741,13 +1773,18 @@ mod notify_ps1 {
 
         let bodies = backend.bodies();
         assert_eq!(bodies.len(), 1);
-        assert!(bodies[0]["workSeconds"].as_u64().is_some_and(|seconds| seconds <= 10), "{}", bodies[0]);
+        assert!(
+            bodies[0]["workSeconds"].as_u64().is_some_and(|seconds| seconds <= watch.elapsed()),
+            "{}",
+            bodies[0]
+        );
         assert!(!work_file(&host).exists());
     }
 
     /// 開始時間在 120 秒前:workSeconds 約 120
     #[test]
     fn done_reports_elapsed_seconds_from_the_recorded_start() {
+        let watch = Stopwatch::start();
         let backend = Backend::start(HashMap::new());
         let host = Host::new();
         host.pair("a1", &key_a(), &backend.endpoint);
@@ -1756,7 +1793,7 @@ mod notify_ps1 {
         host.run_hook_with_status("done");
 
         let seconds = backend.bodies()[0]["workSeconds"].as_u64().expect("done 帶 workSeconds");
-        assert!((120..=135).contains(&seconds), "{seconds}");
+        assert!((120..=120 + watch.elapsed()).contains(&seconds), "{seconds}");
     }
 
     /// 算不出來一律省略:沒有開始時間、重複 working、時間倒退、壞掉的檔案;blocked 結束一段工作
@@ -1793,6 +1830,7 @@ mod notify_ps1 {
     /// 重複 working 寫下的 invalid 標記 24 小時後(以檔案修改時間)過期;未過期時不重寫、修改時間不變(與 notify_sh 同一組情境)
     #[test]
     fn an_invalid_marker_expires_after_a_day() {
+        let watch = Stopwatch::start();
         let backend = Backend::start(HashMap::new());
         let host = Host::new();
         host.pair("a1", &key_a(), &backend.endpoint);
@@ -1804,7 +1842,7 @@ mod notify_ps1 {
         host.run_hook_with_status("working");
         host.run_hook_with_status("done");
         let seconds = backend.bodies()[0]["workSeconds"].as_u64().expect("done 帶 workSeconds");
-        assert!(seconds <= 15, "{seconds}");
+        assert!(seconds <= watch.elapsed(), "{seconds}");
 
         let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
         std::fs::write(&path, "working_since=invalid\n").unwrap();
