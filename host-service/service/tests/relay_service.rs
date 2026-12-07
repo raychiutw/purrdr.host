@@ -193,7 +193,7 @@ async fn without_a_pairing_the_feature_is_advertised_but_the_service_stays_idle(
     let mut peer = service.service.connect_in_memory(Some(service.device_token.clone()));
     let welcome = ask(&mut peer, json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
     assert!(welcome["features"].as_array().unwrap().contains(&json!("relay_mode")));
-    // 預設的(真實)中繼設定、沒有中繼配對:不領憑證、不連線，狀態是未設定。
+    // 預設的(真實)中繼設定、沒有中繼配對金鑰:不領憑證、不連線，狀態是未設定。
     let status = ask(&mut peer, json!({"type": "relay.status", "request_id": "s"})).await;
     assert_eq!(status["state"], "not_configured");
 }

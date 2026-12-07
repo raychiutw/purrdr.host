@@ -1,4 +1,4 @@
-//! 經中繼配對的成功路徑(raychiutw/purrdr.host#256、ADR-0030):Noise 握手後第一個加密訊息是種類 11(配對請求),
+//! 經純中繼配對的成功路徑(raychiutw/purrdr.host#256、ADR-0030):Noise 握手後第一個加密訊息是種類 11(配對請求),
 //! 主機兌換配對碼、走 ADR-0026 的待核准,這條連線之後只送種類 12(配對狀態),其他訊息一律拒絕;核准後 app 以種類 5 的新權杖重連。
 //! 主機端是真的主機服務(真的握手層、裝置檔、核准機制),app 端是 `support::relay_app` 照規格獨立寫的一份,中繼服務是假 relay。
 //! 測試環境事先有一台已核准裝置(`service.device_token`);沒有已核准裝置就拒絕、限流與稽核(#257)也在這裡。
@@ -60,7 +60,7 @@ async fn setup_with(clock: Option<Arc<AtomicU64>>) -> Env {
     .await;
     let connection = tokio::time::timeout(Duration::from_secs(20), relay.wait_for_connection(1))
         .await
-        .expect("主機服務讀到中繼配對並連線");
+        .expect("主機服務讀到中繼配對金鑰並連線");
     Env {
         service,
         connection,

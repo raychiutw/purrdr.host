@@ -69,7 +69,7 @@ impl std::fmt::Debug for RelayBackend {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelayState {
-    /// 沒有中繼配對:不連。
+    /// 沒有中繼配對金鑰:不連。
     NotConfigured,
     /// 這個主機服務沒有啟用中繼模式(端對端加密握手還沒接上):設了配對也不連。
     Disabled,
