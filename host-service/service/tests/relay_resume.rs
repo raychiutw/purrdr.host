@@ -16,7 +16,7 @@ use purrdr_host_service::service_log::ServiceLog;
 use purrdr_host_service::transport::{Channel, InboundFrame, OutboundFrame};
 use serde_json::{Value, json};
 use support::fake_relay::{FakeConnection, FakeRelay, settle};
-use support::relay_app::{App, AppChannel, SUITE};
+use support::relay_app::{App, AppChannel, SUITE, fingerprint};
 use tempfile::TempDir;
 use tokio::sync::{Semaphore, mpsc};
 use x25519_dalek::{PublicKey, StaticSecret};
@@ -158,7 +158,7 @@ async fn open_app_with(
     connection.app_up(id).await;
     connection.app_sends(id, app.hello(1, &[SUITE]).as_bytes()).await;
     let reply = String::from_utf8(from_host(connection, id).await).unwrap();
-    let handshake = app.answer(&[SUITE], &reply, &env.host_public, None).expect("握手成功");
+    let handshake = app.answer(&[SUITE], &reply, &fingerprint(&env.host_public), None).expect("握手成功");
     connection.app_sends(id, &handshake.noise_message_1).await;
     let message_2 = from_host(connection, id).await;
     let (mut channel, _) = handshake.finish(&message_2).unwrap();
@@ -496,7 +496,7 @@ async fn a_resume_request_with_an_unknown_version_gets_an_explicit_error_and_no_
     connection.app_up(A).await;
     connection.app_sends(A, app.hello(1, &[SUITE]).as_bytes()).await;
     let host_reply = String::from_utf8(from_host(&connection, A).await).unwrap();
-    let handshake = app.answer(&[SUITE], &host_reply, &env.host_public, None).unwrap();
+    let handshake = app.answer(&[SUITE], &host_reply, &fingerprint(&env.host_public), None).unwrap();
     connection.app_sends(A, &handshake.noise_message_1).await;
     let (mut channel, _) = handshake.finish(&from_host(&connection, A).await).unwrap();
     connection.app_sends(A, &channel.auth(TOKEN)).await;

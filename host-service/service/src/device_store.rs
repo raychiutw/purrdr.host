@@ -95,6 +95,8 @@ enum Flow {
     LegacyApp,
     /// 認得待核准的 app:已有核准裝置時先待核准。
     Approval,
+    /// 經中繼(ADR-0030):沒有已核准裝置就拒絕(`NoApprovedDevice`),在兌換之前判斷,不消耗配對碼、不計猜錯;其餘同 `Approval`。
+    Relay,
 }
 
 /// 配對失敗的原因。
@@ -103,6 +105,8 @@ pub enum PairingFailure {
     /// 不存在、已用過，或連續猜錯後已作廢。
     Invalid,
     Expired,
+    /// 只有經中繼的兌換會有:主機上沒有已核准且未撤銷的裝置,中繼路徑永遠不自動核准。
+    NoApprovedDevice,
     Storage(io::Error),
 }
 
@@ -275,11 +279,23 @@ impl DeviceStore {
         let now_seconds = unix_seconds(now);
 
         self.update(|state| {
+            if flow == Flow::Relay
+                && !state
+                    .devices
+                    .iter()
+                    .any(|stored| stored.approval == Approval::Approved && stored.revoked_at.is_none())
+            {
+                return Err(PairingFailure::NoApprovedDevice);
+            }
             let matched = state
                 .pairing_codes
                 .iter()
                 .position(|pending| constant_time_equal(&pending.code_sha256, &candidate));
             let Some(index) = matched else {
+                // 中繼上猜錯不計入全域清碼(ADR-0030):只由中繼專屬的限流擋猜碼,同會員的人不能經中繼讓 QR 上的碼作廢。
+                if flow == Flow::Relay {
+                    return Err(PairingFailure::Invalid);
+                }
                 state.failed_pairing_attempts += 1;
                 if state.failed_pairing_attempts >= MAX_FAILED_PAIRING_ATTEMPTS {
                     state.pairing_codes.clear();
@@ -303,7 +319,7 @@ impl DeviceStore {
                 issued.device = stored.device();
                 issued.downgraded_to_read_only = true;
             }
-            if flow == Flow::Approval && has_approved_device {
+            if matches!(flow, Flow::Approval | Flow::Relay) && has_approved_device {
                 let stored = state.devices.last_mut().expect("剛加入");
                 stored.approval = Approval::Pending;
                 stored.verification_code = Some(verification_code);
@@ -319,6 +335,11 @@ impl DeviceStore {
     /// 有 10 分鐘([`APPROVAL_LIFETIME`])等已核准的裝置核准。是否沒有已核准裝置，與新增裝置在同一把檔案鎖內判斷。
     pub fn redeem_pairing_code_for_approval(&self, code: &str, device_name: &str, now: SystemTime) -> Result<IssuedDevice, PairingFailure> {
         self.redeem(code, device_name, now, Flow::Approval)
+    }
+
+    /// 經中繼配對的兌換(ADR-0030):同 `redeem_pairing_code_for_approval`,但主機上沒有已核准裝置時回 `NoApprovedDevice`,不自動核准、不消耗配對碼。
+    pub fn redeem_pairing_code_for_relay(&self, code: &str, device_name: &str, now: SystemTime) -> Result<IssuedDevice, PairingFailure> {
+        self.redeem(code, device_name, now, Flow::Relay)
     }
 
     /// 核准或拒絕待核准的裝置。核准要驗證碼相符(定時比對;累計猜錯 [`MAX_FAILED_APPROVAL_CODE_ATTEMPTS`] 次就作廢);拒絕立即讓權杖失效。已有結果、作廢或不認得一律 `Closed`。
@@ -529,6 +550,23 @@ impl DeviceStore {
             Ok((stored.device(), cancelled_pending))
         })
         .map_err(RevokeFailure::Storage)?
+    }
+
+    /// 只作廢「還在待核准」的裝置(視同拒絕,權杖立即失效);已核准、已結束或不認得的一律不動,回 `None`。
+    /// 與 [`Self::revoke`] 不同:後者對已核准的裝置也會撤銷,這個在檢查與寫入之間不會誤傷剛好被核准的裝置。
+    pub fn cancel_pending(&self, device_id: &str, now: SystemTime) -> io::Result<Option<Device>> {
+        self.update(|state| {
+            let now_seconds = unix_seconds(now);
+            let stored = state
+                .devices
+                .iter_mut()
+                .find(|stored| stored.device_id == device_id && stored.approval == Approval::Pending && stored.revoked_at.is_none())?;
+            stored.approval = Approval::Denied;
+            stored.revoked_at = Some(now_seconds);
+            stored.approval_ended_at = Some(now_seconds);
+            stored.verification_code = None;
+            Some(stored.device())
+        })
     }
 
     /// 所有裝置(含已撤銷),依配對先後。

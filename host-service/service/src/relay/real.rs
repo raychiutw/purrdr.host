@@ -51,7 +51,13 @@ pub fn parse_reply(status: u16, text: &str, now: SystemTime) -> Result<Ticket, T
             .map_or(DEFAULT_TICKET_LIFETIME, |expires| {
                 expires.duration_since(now).unwrap_or(DEFAULT_TICKET_LIFETIME)
             });
-        return Ok(Ticket::new(token, lifetime));
+        let ticket = Ticket::new(token, lifetime);
+        // `relayUrl` 選用(後台沒設或不合規格就省略);有給但不合格式則忽略,退回設定檔的網址。
+        return Ok(match value.get("relayUrl") {
+            None => ticket,
+            Some(Value::String(url)) if is_relay_url(url) => ticket.with_relay_url(url.as_str()),
+            Some(_) => ticket.with_relay_url_ignored(),
+        });
     }
     Err(match crate::push_plugin::backend_error_code(text).as_deref() {
         Some("relay_not_enabled") => TicketError::NotEnabled,
@@ -59,6 +65,32 @@ pub fn parse_reply(status: u16, text: &str, now: SystemTime) -> Result<Ticket, T
         Some("relay_pairing_invalid") => TicketError::PairingInvalid,
         _ => TicketError::Unavailable(Some(status)),
     })
+}
+
+/// 後台給的 `relayUrl` 格式:`wss://<網域>`(可帶埠號),不帶路徑、query、fragment、帳密或空白。
+fn is_relay_url(url: &str) -> bool {
+    let Some(authority) = url.strip_prefix("wss://") else { return false };
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    url.len() <= 2048
+        && host.split('.').all(is_dns_label)
+        && port.is_none_or(|port| port.len() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|port| port != 0))
+}
+
+/// DNS 標籤:1 到 63 個英數字或連字號,不以連字號開頭或結尾(空標籤即 `..`、開頭或結尾的 `.` 都不合法)。
+fn is_dns_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 63
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+/// 連線要用的中繼網址:後台給的 `relayUrl` 優先(直接連,不拼路徑),沒有就用設定檔的 `relay_endpoint`。
+pub fn relay_endpoint<'a>(pairing: &'a Pairing, ticket: &'a Ticket) -> &'a str {
+    ticket.relay_url().unwrap_or(&pairing.relay_endpoint)
 }
 
 /// 以 WebSocket 連中繼服務(`Authorization: Bearer <憑證>`)。
@@ -81,7 +113,7 @@ impl WebSocketConnector {
 impl RelayConnector for WebSocketConnector {
     fn connect<'a>(&'a self, pairing: &'a Pairing, ticket: &'a Ticket) -> BoxFuture<'a, Result<RelayLink, ConnectError>> {
         Box::pin(async move {
-            let url = pairing.relay_endpoint.parse().map_err(|_| ConnectError::Network)?;
+            let url = relay_endpoint(pairing, ticket).parse().map_err(|_| ConnectError::Network)?;
             let request = HttpRequestBuilder::new().header("Authorization", format!("Bearer {}", ticket.token()));
             // TCP、TLS、HTTP upgrade 任何一步卡住(黑洞或半開的端點)都要有上限,否則監督者一直停在 connecting、不退避也不重試。
             let socket = tokio::time::timeout(self.timeout, WebSocket::connect(url).with_request(request))

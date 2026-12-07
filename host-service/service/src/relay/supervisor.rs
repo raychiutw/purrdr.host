@@ -12,7 +12,7 @@ use tokio::time::Instant;
 use super::link::{ConnectError, RelayConnector, Ticket, TicketError, TicketSource};
 use super::pairing::{Pairing, PairingStore};
 use super::resume::ReplaySettings;
-use super::session::{Accept, Handshake, SessionEnd, SessionSettings};
+use super::session::{Accept, Handshake, PairAccept, SessionEnd, SessionSettings, refuse_pairing};
 use super::sessions::SessionRegistry;
 use crate::service_log::ServiceLog;
 
@@ -172,6 +172,22 @@ impl RelayControl {
         self.spawn_with_replay(backend, handshake, accept, log, replay)
     }
 
+    /// 同 `spawn`,另外處理經中繼的配對請求(種類 11,ADR-0030);`spawn` 沒有配對處理端,會回 `pairing_unavailable`。
+    pub fn spawn_with_pairing(
+        &self,
+        backend: RelayBackend,
+        handshake: Handshake,
+        accept: Accept,
+        pair: PairAccept,
+        log: ServiceLog,
+    ) -> tokio::task::JoinHandle<()> {
+        let (replay, ignored) = ReplaySettings::from_lookup(|name| std::env::var(name).ok());
+        for name in ignored {
+            log.record(&format!("{name} is not a valid value; using the default"));
+        }
+        self.start(backend, handshake, accept, pair, log, replay)
+    }
+
     /// 同 `spawn`,但直接指定重送緩衝的上限(測試用)。
     pub fn spawn_with_replay(
         &self,
@@ -181,12 +197,25 @@ impl RelayControl {
         log: ServiceLog,
         replay: ReplaySettings,
     ) -> tokio::task::JoinHandle<()> {
+        self.start(backend, handshake, accept, refuse_pairing(), log, replay)
+    }
+
+    fn start(
+        &self,
+        backend: RelayBackend,
+        handshake: Handshake,
+        accept: Accept,
+        pair: PairAccept,
+        log: ServiceLog,
+        replay: ReplaySettings,
+    ) -> tokio::task::JoinHandle<()> {
         let supervisor = Supervisor {
             control: self.clone(),
             backend,
             settings: SessionSettings {
                 handshake,
                 accept,
+                pair,
                 log: log.clone(),
                 registry: SessionRegistry::new(replay, log.clone()),
                 apps: self.shared.apps.clone(),
@@ -301,6 +330,9 @@ impl Supervisor {
                 };
             }
         };
+        if ticket.relay_url_ignored() {
+            self.log.record("relay url from backend ignored: invalid format, using configured endpoint");
+        }
         let link = match self.backend.connector.connect(pairing, &ticket).await {
             Ok(link) => link,
             Err(error) => {

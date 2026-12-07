@@ -13,7 +13,7 @@
 - **不 fork snow、不自寫 Noise、不用 snow 的 `hfs` feature**。
 - **協商格式**(明文 JSON,中繼服務看得到):
   1. app → 主機:`{"v":1,"suites":["<suite id>",…],"kem_public_key":"<base64>"}`。
-  2. 主機 → app:`{"v":1,"suite":"<選定>","kem_ciphertext":"<base64>"}`;失敗回 `{"v":1,"error":{"code","message"}}`,suite 不認得時多帶 `supported`。
+  2. 主機 → app:`{"v":1,"suite":"<選定>","kem_ciphertext":"<base64>","host_public_key":"<64 位小寫 hex>"}`(`host_public_key` 是主機 32 bytes 的 Noise 靜態公鑰,與 QR 的指紋同樣是 hex;新 app 純靠 QR 的指紋配對時沒有公鑰,Noise 第一則又需要它,所以由這裡取得,先驗 SHA-256(公鑰) 等於 QR 指紋再送 Noise 第一則,不符中止,見 ADR-0030;prologue 編碼不變;只增不改,舊 app 忽略此欄位);失敗回 `{"v":1,"error":{"code","message"}}`,suite 不認得時多帶 `supported`。
   3. app → 主機 Noise 第一則(`-> psk, e, es`);主機 → app 第二則(`<- e, ee`);進入傳輸模式。傳輸模式第一個加密訊息是裝置權杖(種類 5)。
 - **目前唯一的 suite**:`mlkem768-nkpsk0-x25519-chachapoly-sha256-v1` ↔ Noise 名稱 `Noise_NKpsk0_25519_ChaChaPoly_SHA256`。
 - **Prologue 編碼**(兩端必須算出一模一樣的位元組;數字 u32 大端,變長欄位前接 u32 大端長度):
