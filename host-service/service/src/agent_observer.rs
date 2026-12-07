@@ -323,7 +323,7 @@ pub(crate) fn spawn(
                                 && let Some(home) = home.as_deref()
                             {
                                 let (state, home, transcripts) = (state.clone(), home.to_owned(), transcripts.clone());
-                                tokio::spawn(async move { push(&state, &home, &pane_id, kind, work_seconds, Some(&transcripts)).await });
+                                tokio::spawn(async move { push(&state, &home, &pane_id, kind, work_seconds, false, Some(&transcripts)).await });
                             }
                         }
                         StateEvent::PanesResized { panes, targets } => resident.reconcile(&panes, &targets),
@@ -369,7 +369,7 @@ async fn reconcile(
                 && let Some(kind) = direct_status(status)
             {
                 let (state, home, pane_id) = (state.clone(), home.to_owned(), pane_id.clone());
-                tokio::spawn(async move { push(&state, &home, &pane_id, kind, None, None).await });
+                tokio::spawn(async move { push(&state, &home, &pane_id, kind, None, false, None).await });
             }
         }
     }
@@ -403,7 +403,7 @@ async fn check_attention(state: &HerdrState, attention: &mut AttentionDetector, 
     // 另開 task 送：後台慢的時候不擋住 Send When Done 的事件處理。
     for (pane_id, status) in alerts {
         let (state, home) = (state.clone(), home.to_owned());
-        tokio::spawn(async move { push(&state, &home, &pane_id, status, None, None).await });
+        tokio::spawn(async move { push(&state, &home, &pane_id, status, None, false, None).await });
     }
 }
 
@@ -430,13 +430,23 @@ async fn check_shell_panes(state: &HerdrState, sending: bool, home: Option<&Path
     };
     for command in finished {
         let (state, home) = (state.clone(), home.to_owned());
-        tokio::spawn(async move { push(&state, &home, &command.pane_id, "done", Some(command.busy_for.as_secs()), None).await });
+        tokio::spawn(async move { push(&state, &home, &command.pane_id, "done", Some(command.busy_for.as_secs()), true, None).await });
     }
 }
 
+/// `is_shell_completion` 只有 shell Pane 指令跑完的 done 為 true(#246,讓關了 shell_done 的裝置跳過)。
 /// 推播一則 Agent 狀態:workspace 名稱與 session(靜音比對)取自當下的 snapshot。
 /// `transcripts` 不為 None 且狀態是 done／blocked 時，開了「帶內容」的裝置會多帶最後回覆的開頭(raychiutw/purrdr.host#215)。
-async fn push(state: &HerdrState, home: &Path, pane_id: &str, status: &'static str, work_seconds: Option<u64>, transcripts: Option<&TranscriptEnvironment>) {
+#[allow(clippy::too_many_arguments)]
+async fn push(
+    state: &HerdrState,
+    home: &Path,
+    pane_id: &str,
+    status: &'static str,
+    work_seconds: Option<u64>,
+    is_shell_completion: bool,
+    transcripts: Option<&TranscriptEnvironment>,
+) {
     let Ok(snapshot) = state.snapshot().await else {
         return;
     };
@@ -461,6 +471,7 @@ async fn push(state: &HerdrState, home: &Path, pane_id: &str, status: &'static s
             session.as_deref(),
             tab.as_deref(),
             work_seconds,
+            is_shell_completion,
             &mut preview_source,
         );
     })
@@ -579,7 +590,7 @@ async fn send_next(state: &HerdrState, observer: &AgentObserver, pane_id: &str, 
             {
                 // 推播要抓 snapshot 再等 HTTP,不能卡住事件迴圈:與其他推播一樣 spawn 出去。
                 let (state, home, pane_id) = (state.clone(), home.to_owned(), pane_id.to_owned());
-                tokio::spawn(async move { push(&state, &home, &pane_id, "queue_paused", None, None).await });
+                tokio::spawn(async move { push(&state, &home, &pane_id, "queue_paused", None, false, None).await });
             }
             return;
         }

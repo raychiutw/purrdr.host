@@ -370,6 +370,32 @@ fi
         assert_eq!(host.keys(), [key_b()]);
     }
 
+    /// 配對檔多了不認得的行(shell_done=off、preview=1;raychiutw/purrdr.host#246)不影響外掛:照常通知、仍認得 muted=
+    #[test]
+    fn unknown_pairing_lines_are_harmless() {
+        let host = Host::new();
+        host.write(
+            ".purrdr/push-a1/pairing",
+            &format!(
+                "purrdr-push 1\nendpoint={ENDPOINT}\nkey={}\nmuted=session-weather\nshell_done=off\npreview=1\n",
+                key_a()
+            ),
+        );
+        host.pair("b2", &key_b(), &[]);
+        host.write(
+            ".purrdr/push-c3/pairing",
+            &format!("purrdr-push 1\nendpoint={ENDPOINT}\nkey={}\nshell_done=off\n", "c".repeat(64)),
+        );
+
+        assert_eq!(host.run_hook(&event("done", "w2:p1"), &default_context()), 0);
+
+        let mut keys = host.keys();
+        keys.sort();
+        let mut expected = vec![key_b(), "c".repeat(64)];
+        expected.sort();
+        assert_eq!(keys, expected, "muted= 仍生效,多出的行不擋通知");
+    }
+
     /// 完成時後台回 410 一樣刪掉那支裝置的配對
     #[test]
     fn done_revoked_pairing_is_removed() {

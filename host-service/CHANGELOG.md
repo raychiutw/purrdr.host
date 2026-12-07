@@ -4,6 +4,7 @@
 
 ## 未發行
 
+- shell 指令完成推播可由使用者單獨關閉(raychiutw/purrdr.host#246):`push.install` 的 `pairing` 與 `push.update_muted` 多一個選填的 `notify_shell_done`(預設開),`push.status.result` 回報目前值(沒有配對時省略),`welcome.features` 帶 `push_shell_done`;關閉的裝置收不到純 shell Pane 指令跑完的 `done` 推播,Agent 的 `done`／`blocked` 仍只由靜音清單管,`shell_activity` 照常回報。配對檔以 `shell_done=off` 一行記錄,沒有這行就是開,改靜音時不會被洗掉;沒帶欄位的舊 app 保留原值。純新增選填欄位,協定版本不變。
 - 中繼握手的明文協商第 2 步(主機 → app)多帶 `"host_public_key":"<64 位小寫 hex>"`(主機 32 bytes 的 Noise 靜態公鑰),讓只有 QR 指紋的全新裝置能開始 Noise 握手;app 須先驗 SHA-256(公鑰) 等於 QR 的 `host_fingerprint` 再送 Noise 第一則(ADR-0030、ADR-0027)。純新增欄位,prologue 與錯誤回覆不變,舊 app 忽略它。
 - 經中繼配對的修正(ADR-0030):app 在核准前離開時,待核准的裝置立即作廢、核准裝置上的卡片關閉(不再能核准出沒人持有權杖的裝置);猜碼限流改為同時只放行一次猜測,其餘並行請求立刻回 `rate_limited`;中繼上猜錯的配對碼不再計入「連續 5 次失敗清掉所有待用配對碼」(HTTP 路徑不變);過長的配對訊息回 `invalid_message`;`relayUrl` 的網域標籤與埠號檢查更嚴;`purrdr pair` 不再順手建立主機身分金鑰,已啟用中繼卻讀不到指紋時印出警告。
 - Codex 提問的題目若有選項又不能自訂答案,協定的 `Question` 帶選填的 `allow_other: false`,app 可據此不顯示「其他」輸入欄;省略代表可以自訂(Claude、Antigravity 不變)。純新增選填欄位,協定版本不變,舊 app 行為不變;收到不被允許的自訂文字時主機服務照舊回錯(raychiutw/purrdr.host#262)。
