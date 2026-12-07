@@ -81,6 +81,11 @@
         "plaintext": "0c7b2276223a312c22737461747573223a22617070726f766564227d"
       },
       {
+        "json": "{\"v\":1,\"status\":\"approved\",\"device_token\":\"purrdr_dt_0123456789abcdef\"}",
+        "name": "approved_with_device_token",
+        "plaintext": "0c7b2276223a312c22737461747573223a22617070726f766564222c226465766963655f746f6b656e223a227075727264725f64745f30313233343536373839616263646566227d"
+      },
+      {
         "json": "{\"v\":1,\"status\":\"denied\"}",
         "name": "denied",
         "plaintext": "0c7b2276223a312c22737461747573223a2264656e696564227d"

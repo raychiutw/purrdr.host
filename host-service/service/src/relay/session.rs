@@ -20,6 +20,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use super::handshake::{ERROR_DEVICE_LIMIT, ERROR_OVERLOADED, Frame, error_reply};
 use super::link::{BoxFuture, RelayLink, WireIn, WireOut};
+use super::pairing_wire::{FailureReason, PairingRequest, PairingStatus};
 use super::resume::ResumeRequest;
 use super::sessions::SessionRegistry;
 use crate::service_log::ServiceLog;
@@ -43,9 +44,39 @@ const OUTBOUND_QUEUE: usize = 128;
 /// 加密通道建好後交給誰處理(正式是 `connection::serve`;測試可換成別的)。第二個參數是 app 在加密通道裡送來的裝置權杖。
 pub type Accept = Arc<dyn Fn(Channel, Option<String>) -> BoxFuture<'static, ()> + Send + Sync>;
 
+/// 配對請求(種類 11,ADR-0030)交給誰處理:拿到請求與這條連線(只准送種類 12)。正式是主機服務的配對處理;沒有就用 `refuse_pairing`。
+pub type PairAccept = Arc<dyn Fn(PairingRequest, FrameLink) -> BoxFuture<'static, ()> + Send + Sync>;
+
+/// 沒有配對處理端時的預設:回 `failed`／`pairing_unavailable` 後結束這條連線。
+pub fn refuse_pairing() -> PairAccept {
+    Arc::new(|_, link| {
+        Box::pin(finish_pairing(
+            link,
+            PairingStatus::Failed {
+                reason: FailureReason::PairingUnavailable,
+                retry_after_ms: None,
+            },
+        ))
+    })
+}
+
+/// 送出最後一則配對狀態(種類 12)並關閉這條連線:等寫的 task 把它送完才結束,否則 app 收不到。
+pub async fn finish_pairing(mut link: FrameLink, status: PairingStatus) {
+    let _ = link.outgoing.send(Frame::PairingStatus(status)).await;
+    let _ = link
+        .outgoing
+        .send(Frame::Close {
+            code: 1000,
+            reason: String::new(),
+        })
+        .await;
+    let _ = link.pumps.join_next().await;
+}
+
 pub struct SessionSettings {
     pub handshake: Handshake,
     pub accept: Accept,
+    pub pair: PairAccept,
     pub log: ServiceLog,
     /// 支援接回的 app 的邏輯連線(ADR-0029),由監督者持有、跨越多次中繼連線存活。
     pub registry: SessionRegistry,
@@ -196,15 +227,16 @@ fn handle_notice(
             let this = *generation;
             let (inbound, inbound_queue) = mpsc::channel(INBOUND_QUEUE);
             apps.insert(id, App { inbound, generation: this });
-            let (to_relay, handshake, accept, log, registry) = (
+            let (to_relay, handshake, accept, pair, log, registry) = (
                 to_relay.clone(),
                 settings.handshake.clone(),
                 settings.accept.clone(),
+                settings.pair.clone(),
                 settings.log.clone(),
                 settings.registry.clone(),
             );
             tasks.spawn(async move {
-                app_connection(id, inbound_queue, to_relay, handshake, accept, log, registry).await;
+                app_connection(id, inbound_queue, to_relay, handshake, (accept, pair), log, registry).await;
                 (id, this)
             });
         }
@@ -261,6 +293,8 @@ pub struct ByteChannel {
 pub enum Established {
     /// 舊 app(沒有接回請求):加密通道與裝置權杖;斷線就結束,行為與接回功能之前相同。
     Plain { channel: Channel, token: Option<String> },
+    /// 配對請求(種類 11,ADR-0030):請求與受限的連線(只准送種類 12),交給配對處理端。
+    Pairing { request: PairingRequest, link: FrameLink },
     /// 支援接回的 app(權杖之後送了種類 6,ADR-0029):加密通道的原始框,交給 session 層做序號、補送與接回。
     Resumable { token: String, request: ResumeRequest, link: FrameLink },
 }
@@ -307,7 +341,7 @@ async fn app_connection(
     inbound: mpsc::Receiver<Vec<u8>>,
     to_relay: mpsc::Sender<(ConnectionId, Vec<u8>)>,
     handshake: Handshake,
-    accept: Accept,
+    (accept, pair): (Accept, PairAccept),
     log: ServiceLog,
     registry: SessionRegistry,
 ) {
@@ -330,6 +364,7 @@ async fn app_connection(
     log.record("relay app connected");
     match established {
         Established::Plain { channel, token } => accept(channel, token).await,
+        Established::Pairing { request, link } => pair(request, link).await,
         Established::Resumable { token, request, link } => {
             // 這條連線的生命週期就是通道連著的期間:通道斷了(或被新連線取代)就結束,名額隨之放掉;邏輯連線(`serve`)留在登記表等接回。
             let detached = registry.attach(token, request, link, accept).await;

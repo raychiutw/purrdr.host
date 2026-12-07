@@ -125,6 +125,11 @@ pub enum PairingStatus {
         expires_at: String,
     },
     Approved,
+    /// 已核准並附上新裝置權杖(`approved` 多帶 `device_token`,只增不改):app 沒有別的管道拿到權杖(明文只在發出時出現一次),
+    /// 所以主機在核准時經這條加密連線交給 app;app 之後以種類 5 重連。解碼端忽略不認得的欄位,舊實作仍把它讀成 `Approved`。
+    ApprovedWithToken {
+        device_token: String,
+    },
     Denied,
     Expired,
     /// 配對沒有進行;`retry_after_ms` 只有 `RateLimited` 會帶。
@@ -134,11 +139,13 @@ pub enum PairingStatus {
     },
 }
 
-/// 欄位順序固定:v、status、reason、verification_code、expires_at、retry_after_ms。
+/// 欄位順序固定:v、status、device_token、reason、verification_code、expires_at、retry_after_ms。
 #[derive(Serialize)]
 struct WireStatus<'a> {
     v: u64,
     status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    device_token: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -153,6 +160,7 @@ pub fn encode_status(status: &PairingStatus) -> Vec<u8> {
     let mut wire = WireStatus {
         v: VERSION,
         status: "",
+        device_token: None,
         reason: None,
         verification_code: None,
         expires_at: None,
@@ -165,6 +173,10 @@ pub fn encode_status(status: &PairingStatus) -> Vec<u8> {
             wire.expires_at = Some(expires_at);
         }
         PairingStatus::Approved => wire.status = "approved",
+        PairingStatus::ApprovedWithToken { device_token } => {
+            wire.status = "approved";
+            wire.device_token = Some(device_token);
+        }
         PairingStatus::Denied => wire.status = "denied",
         PairingStatus::Expired => wire.status = "expired",
         PairingStatus::Failed { reason, retry_after_ms } => {
@@ -186,7 +198,10 @@ pub fn decode_status(plaintext: &[u8]) -> Result<PairingStatus, DecodeError> {
             verification_code: text("verification_code").ok_or(DecodeError::Malformed)?,
             expires_at: text("expires_at").ok_or(DecodeError::Malformed)?,
         }),
-        Some("approved") => Ok(PairingStatus::Approved),
+        Some("approved") => Ok(match text("device_token") {
+            Some(device_token) => PairingStatus::ApprovedWithToken { device_token },
+            None => PairingStatus::Approved,
+        }),
         Some("denied") => Ok(PairingStatus::Denied),
         Some("expired") => Ok(PairingStatus::Expired),
         Some("failed") => {

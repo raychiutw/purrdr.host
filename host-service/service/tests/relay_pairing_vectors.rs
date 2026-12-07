@@ -145,6 +145,13 @@ fn messages() -> Value {
             r#"{"v":1,"status":"pending","verification_code":"123456","expires_at":"2026-12-07T10:10:00Z"}"#
         ),
         status_case("approved", &PairingStatus::Approved, r#"{"v":1,"status":"approved"}"#),
+        status_case(
+            "approved_with_device_token",
+            &PairingStatus::ApprovedWithToken {
+                device_token: "purrdr_dt_0123456789abcdef".to_owned(),
+            },
+            r#"{"v":1,"status":"approved","device_token":"purrdr_dt_0123456789abcdef"}"#,
+        ),
         status_case("denied", &PairingStatus::Denied, r#"{"v":1,"status":"denied"}"#),
         status_case("expired", &PairingStatus::Expired, r#"{"v":1,"status":"expired"}"#),
         status_case(

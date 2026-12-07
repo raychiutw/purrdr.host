@@ -41,7 +41,7 @@ purrdr://pair?address=https%3A%2F%2Fstudio.example-tailnet.ts.net&code=K7QM-2XPA
 | `status` | 其他欄位 | 意義 |
 | --- | --- | --- |
 | `pending` | `verification_code`(6 位數,只顯示在新裝置)、`expires_at`(RFC 3339 UTC,到秒) | 待核准,等已核准的裝置輸入驗證碼 |
-| `approved` | 無 | 已核准;app 以裝置權杖(種類 5)重新連線 |
+| `approved` | `device_token`(主機送出時一律帶;解碼時視為選填,沒有就是只知道核准) | 已核准,**新裝置權杖隨這則事件交給 app**(權杖明文只在發出時出現一次,app 沒有別的管道拿到);app 以它用種類 5 重新連線。主機送完最後一則狀態後送 close 結束這條連線 |
 | `denied` | 無 | 被拒絕 |
 | `expired` | 無 | 待核准逾時作廢 |
 | `failed` | `reason`;`reason` 為 `rate_limited` 時另帶 `retry_after_ms` | 配對沒有進行 |

@@ -137,6 +137,39 @@ impl AppChannel {
         self.seal(5, token.as_bytes())
     }
 
+    /// 種類 11 的明文(Noise 加密之前):`[11][UTF-8 JSON]`,欄位順序照 fixtures/relay-pairing/README.md,獨立於主機實作。
+    pub fn pairing_request_plaintext(pairing_code: &str, device_name: &str, device_approval: bool) -> Vec<u8> {
+        let json = format!(
+            r#"{{"v":1,"pairing_code":{},"device_name":{},"device_approval":{device_approval}}}"#,
+            serde_json::to_string(pairing_code).unwrap(),
+            serde_json::to_string(device_name).unwrap(),
+        );
+        let mut plaintext = vec![11];
+        plaintext.extend_from_slice(json.as_bytes());
+        plaintext
+    }
+
+    /// 種類 11:配對請求,取代種類 5 的裝置權杖,是握手後的第一個加密訊息。
+    pub fn pairing_request(&mut self, pairing_code: &str, device_name: &str, device_approval: bool) -> Vec<u8> {
+        let plaintext = Self::pairing_request_plaintext(pairing_code, device_name, device_approval);
+        self.seal(plaintext[0], &plaintext[1..])
+    }
+
+    /// 種類 11,內容原樣(測試版本不認得、格式錯誤的請求)。
+    pub fn pairing_request_raw(&mut self, json: &str) -> Vec<u8> {
+        self.seal(11, json.as_bytes())
+    }
+
+    /// 解主機送來的一則配對狀態(種類 12):回 JSON 原文位元組與解析結果;種類不是 12 就失敗。
+    pub fn open_pairing_status(&mut self, ciphertext: &[u8]) -> Result<(Vec<u8>, Value), String> {
+        let (kind, content) = self.open(ciphertext)?;
+        if kind != 12 {
+            return Err(format!("expected kind 12, got {kind}"));
+        }
+        let value = serde_json::from_slice(&content).map_err(|error| error.to_string())?;
+        Ok((content, value))
+    }
+
     /// 一則文字訊息(種類 1 = 最後一段;只給 65518 bytes 以內的)。
     pub fn text(&mut self, text: &str) -> Vec<u8> {
         self.seal(1, text.as_bytes())

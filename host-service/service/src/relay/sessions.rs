@@ -401,7 +401,16 @@ impl Session {
                 return false;
             }
             // 協商之後只該有有序號的框:其他一律是格式錯誤,這條通道結束(session 留著等接回)。
-            Some(Frame::Text(_) | Frame::Auth(_) | Frame::Resume(_) | Frame::ResumeUnsupported | Frame::ResumeReply(_)) => {
+            Some(
+                Frame::Text(_)
+                | Frame::Auth(_)
+                | Frame::Resume(_)
+                | Frame::ResumeUnsupported
+                | Frame::ResumeReply(_)
+                | Frame::PairingRequest(_)
+                | Frame::PairingRequestInvalid(_)
+                | Frame::PairingStatus(_),
+            ) => {
                 self.log.record("relay app sent an unexpected frame");
                 self.detach();
             }

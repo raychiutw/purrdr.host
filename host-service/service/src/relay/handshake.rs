@@ -26,6 +26,7 @@ use snow::{Builder, TransportState};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
+use super::pairing_wire::{self, DecodeError, FailureReason, PairingRequest, PairingStatus};
 use super::resume::{self, RequestError, ResumeRequest};
 use super::session::{ByteChannel, Established, FrameLink, Handshake};
 use crate::transport::{Channel, ChannelClosed, InboundFrame, OutboundFrame};
@@ -262,6 +263,12 @@ pub enum Frame {
     },
     /// 種類 10:累積 ack,我連續收到第幾號。
     Ack(u64),
+    /// 種類 11:app 的配對請求(ADR-0030),取代種類 5 的裝置權杖,是握手後的第一個加密訊息。
+    PairingRequest(PairingRequest),
+    /// 種類 11,但版本不認得或格式錯誤:要回 `failed` 的配對狀態(`unsupported_version`／`invalid_message`)。
+    PairingRequestInvalid(FailureReason),
+    /// 種類 12:主機的配對狀態。app 不該送;收到時照「配對狀態下的其他訊息」拒絕。
+    PairingStatus(PairingStatus),
 }
 
 const KIND_TEXT_PART: u8 = 0;
@@ -275,6 +282,8 @@ const KIND_RESUME_REPLY: u8 = 7;
 const KIND_SEQ_PART: u8 = 8;
 const KIND_SEQ_END: u8 = 9;
 const KIND_ACK: u8 = 10;
+/// 配對請求(種類 11)的內容上限(JSON 約 100 bytes;裝置名稱另有長度限制)。
+const MAXIMUM_PAIRING_REQUEST_BYTES: usize = 2048;
 /// 有序號的文字框,內容前面接 8 bytes 大端序號。
 const SEQUENCE_BYTES: usize = 8;
 
@@ -393,6 +402,15 @@ impl FrameDecoder {
                 let through = content.try_into().map(u64::from_be_bytes).map_err(|_| HandshakeFailed)?;
                 Ok(Some(Frame::Ack(through)))
             }
+            pairing_wire::KIND_PAIRING_REQUEST if content.len() <= MAXIMUM_PAIRING_REQUEST_BYTES => Ok(Some(match pairing_wire::decode_request(plaintext) {
+                Ok(request) => Frame::PairingRequest(request),
+                Err(DecodeError::UnsupportedVersion) => Frame::PairingRequestInvalid(FailureReason::UnsupportedVersion),
+                Err(_) => Frame::PairingRequestInvalid(FailureReason::InvalidMessage),
+            })),
+            pairing_wire::KIND_PAIRING_STATUS if content.len() <= MAXIMUM_PAIRING_REQUEST_BYTES => Ok(Some(match pairing_wire::decode_status(plaintext) {
+                Ok(status) => Frame::PairingStatus(status),
+                Err(_) => Frame::PairingRequestInvalid(FailureReason::InvalidMessage),
+            })),
             _ => Err(HandshakeFailed),
         }
     }
@@ -441,6 +459,12 @@ pub fn encode(frame: &Frame) -> Vec<Vec<u8>> {
                 .collect()
         }
         Frame::Ack(through) => vec![tagged(KIND_ACK, &through.to_be_bytes())],
+        Frame::PairingRequest(request) => vec![pairing_wire::encode_request(request)],
+        Frame::PairingRequestInvalid(reason) => vec![pairing_wire::encode_status(&PairingStatus::Failed {
+            reason: *reason,
+            retry_after_ms: None,
+        })],
+        Frame::PairingStatus(status) => vec![pairing_wire::encode_status(status)],
     }
 }
 
@@ -462,6 +486,12 @@ async fn next_frame(incoming: &mut mpsc::Receiver<Vec<u8>>, secure: &Mutex<Secur
     }
 }
 
+/// 握手後的第一個加密訊息。
+enum First {
+    Token(String),
+    Pairing(Result<PairingRequest, FailureReason>),
+}
+
 async fn run(mut bytes: ByteChannel, static_secret: [u8; 32]) -> Option<Established> {
     let first = bytes.incoming.recv().await?;
     let randomness = Randomness::fresh().ok()?;
@@ -479,10 +509,12 @@ async fn run(mut bytes: ByteChannel, static_secret: [u8; 32]) -> Option<Establis
         return None;
     };
     bytes.outgoing.send(reply).await.ok()?;
-    // 加密通道裡的第一個訊息必須是裝置權杖;一直沒送就由外層逾時結束。
-    let token = loop {
+    // 加密通道裡的第一個訊息必須是裝置權杖(種類 5),或配對請求(種類 11,ADR-0030);一直沒送就由外層逾時結束。
+    let first = loop {
         match secure.open(&bytes.incoming.recv().await?).ok()? {
-            Some(Frame::Auth(token)) => break token,
+            Some(Frame::Auth(token)) => break First::Token(token),
+            Some(Frame::PairingRequest(request)) => break First::Pairing(Ok(request)),
+            Some(Frame::PairingRequestInvalid(reason)) => break First::Pairing(Err(reason)),
             Some(Frame::Ping | Frame::Pong) | None => {}
             Some(_) => return None,
         }
@@ -495,6 +527,35 @@ async fn run(mut bytes: ByteChannel, static_secret: [u8; 32]) -> Option<Establis
     let mut pumps = JoinSet::new();
     pumps.spawn(write_pump(outbound_queue, secure.clone(), outgoing));
 
+    let token = match first {
+        First::Token(token) => token,
+        // 配對請求:壞的請求直接回 failed 後結束;好的交給配對處理端,這條連線只送種類 12。
+        First::Pairing(Err(reason)) => {
+            let _ = frames_out
+                .send(Frame::PairingStatus(PairingStatus::Failed { reason, retry_after_ms: None }))
+                .await;
+            let _ = frames_out
+                .send(Frame::Close {
+                    code: 1000,
+                    reason: String::new(),
+                })
+                .await;
+            let _ = pumps.join_next().await;
+            return None;
+        }
+        First::Pairing(Ok(request)) => {
+            let (frames_in, frame_queue) = mpsc::channel::<Frame>(FRAME_QUEUE);
+            pumps.spawn(read_frames_pump(incoming, secure, frames_in, frames_out.clone()));
+            return Some(Established::Pairing {
+                request,
+                link: FrameLink {
+                    incoming: frame_queue,
+                    outgoing: frames_out,
+                    pumps,
+                },
+            });
+        }
+    };
     // 權杖之後看下一個框是不是接回請求(種類 6)。是:app 支援序號補送;不是(或逾時):舊 app,行為與以前完全相同。
     let mut initial = None;
     // 等的期間收到 ping 先回 pong、pong 略過(整段仍受 `RESUME_WAIT` 限制):只有文字或 close 才表示舊 app。
@@ -570,7 +631,15 @@ async fn deliver(frame: Frame, frames_in: &mpsc::Sender<InboundFrame>, replies: 
             false
         }
         // 重複的認證、舊 app 不該送的接回與序號框:格式不對，這條連線結束。
-        Frame::Auth(_) | Frame::Resume(_) | Frame::ResumeUnsupported | Frame::ResumeReply(_) | Frame::Sequenced { .. } | Frame::Ack(_) => false,
+        Frame::Auth(_)
+        | Frame::Resume(_)
+        | Frame::ResumeUnsupported
+        | Frame::ResumeReply(_)
+        | Frame::Sequenced { .. }
+        | Frame::Ack(_)
+        | Frame::PairingRequest(_)
+        | Frame::PairingRequestInvalid(_)
+        | Frame::PairingStatus(_) => false,
     }
 }
 

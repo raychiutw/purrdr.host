@@ -6,6 +6,7 @@ pub mod handshake;
 pub mod link;
 pub(crate) mod messages;
 pub mod pairing;
+pub(crate) mod pairing_service;
 pub mod pairing_wire;
 pub mod real;
 pub mod resume;
