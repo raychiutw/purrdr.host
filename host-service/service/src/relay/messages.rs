@@ -1,4 +1,4 @@
-//! app 協定的中繼配對訊息:`relay.status`、`relay.install`、`relay.remove`(後兩者是寫入類，唯讀裝置在通用的檢查就被拒)。
+//! app 協定的中繼配對金鑰訊息:`relay.status`、`relay.install`、`relay.remove`(後兩者是寫入類，唯讀裝置在通用的檢查就被拒)。
 
 use std::time::SystemTime;
 
@@ -108,6 +108,6 @@ pub(crate) async fn handle(control: &RelayControl, audit: &AuditLog, log: &Servi
                 key_hash,
             })
         }
-        _ => unreachable!("只有中繼配對訊息會進來"),
+        _ => unreachable!("只有中繼配對金鑰訊息會進來"),
     }
 }
