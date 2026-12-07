@@ -17,6 +17,10 @@ pub struct Ticket {
     token: String,
     /// 收到時距離到期還有多久。
     lifetime: Duration,
+    /// 後台回的中繼網址(`relayUrl`,已驗證格式);沒有就用設定檔的 `relay_endpoint`。
+    relay_url: Option<String>,
+    /// 後台給了 `relayUrl` 但格式不合,已忽略(供監督者記一筆不含內容的 log)。
+    relay_url_ignored: bool,
 }
 
 // 手寫 Debug:憑證內容不能有機會進 log。
@@ -28,7 +32,32 @@ impl std::fmt::Debug for Ticket {
 
 impl Ticket {
     pub fn new(token: impl Into<String>, lifetime: Duration) -> Self {
-        Ticket { token: token.into(), lifetime }
+        Ticket {
+            token: token.into(),
+            lifetime,
+            relay_url: None,
+            relay_url_ignored: false,
+        }
+    }
+
+    /// 帶上後台指定的中繼網址(呼叫端要先驗證過格式)。
+    pub fn with_relay_url(mut self, relay_url: impl Into<String>) -> Self {
+        self.relay_url = Some(relay_url.into());
+        self
+    }
+
+    /// 標記後台給了不合格式的 `relayUrl`、已忽略。
+    pub fn with_relay_url_ignored(mut self) -> Self {
+        self.relay_url_ignored = true;
+        self
+    }
+
+    pub fn relay_url(&self) -> Option<&str> {
+        self.relay_url.as_deref()
+    }
+
+    pub fn relay_url_ignored(&self) -> bool {
+        self.relay_url_ignored
     }
 
     pub fn token(&self) -> &str {
