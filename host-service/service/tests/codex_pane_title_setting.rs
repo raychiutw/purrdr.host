@@ -300,6 +300,45 @@ async fn install_and_restore_keep_a_crlf_file_crlf() {
     }
 }
 
+/// Windows 記事本可能存成帶 BOM 的 UTF-8;真 Codex(0.173.0,Windows 實測)照常讀這種檔案(#240)。
+#[tokio::test]
+async fn a_utf8_bom_config_is_read_like_codex_does_and_keeps_its_bom() {
+    const BOM: &str = "\u{feff}";
+    let original = format!("{BOM}# 中文註解\r\n[tui]\r\nterminal_title = [\"project\"]\r\n");
+    let harness = Harness::start().await;
+    harness.write_config(&format!("{BOM}[tui]\nterminal_title = [\"project\", \"thread-id\"]\n"));
+    let enabled = harness.request("status").await;
+    harness.write_config(&original);
+
+    harness.request("install").await;
+    let installed = harness.config();
+    harness.request("restore").await;
+
+    assert_eq!(enabled["setting"]["state"], "enabled", "{enabled}");
+    assert_eq!(
+        installed,
+        format!("{BOM}# 中文註解\r\n[tui]\r\nterminal_title = [\"project\", \"thread-id\"]\r\n")
+    );
+    assert_eq!(harness.config(), original);
+}
+
+/// CP950(Big5)存的設定檔真 Codex 也讀不了(`configLoad`,Windows 實測);主機服務不猜編碼，原封不動(#240)。
+#[tokio::test]
+async fn a_cp950_config_is_unreadable_and_left_untouched() {
+    let big5: &[u8] = b"# \xa4\xa4\xa4\xe5\n[tui]\nterminal_title = [\"project\"]\n";
+    let harness = Harness::start().await;
+    harness.write_config("");
+    std::fs::write(harness.config_path(), big5).unwrap();
+
+    let status = harness.request("status").await;
+    let install = harness.request("install").await;
+
+    assert_eq!(status["setting"]["state"], "config_unreadable", "{status}");
+    assert_eq!(install["code"], "codex_pane_title_config_unsafe", "{install}");
+    assert_eq!(std::fs::read(harness.config_path()).unwrap(), big5);
+    assert!(harness.journal().is_none());
+}
+
 #[tokio::test]
 async fn install_creates_config_toml_when_only_the_codex_folder_exists() {
     let harness = Harness::start().await;
