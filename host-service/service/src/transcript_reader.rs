@@ -64,6 +64,20 @@ pub(crate) struct Feed {
     pub messages: Vec<(usize, TranscriptMessage)>,
     /// 新行接回較早的行(rewind、編輯 prompt、重新生成):目前的鏈換了,呼叫端要重送快照。
     pub restart: bool,
+    /// 呼叫端「已送出」的位置要停在哪(`Span::Append` 才有意義)。
+    pub resume: Resume,
+}
+
+/// 被扣住的 prompt 還沒送出,已送出的游標不能越過它。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Resume {
+    /// 沒有東西被扣住:游標可以到這批行的結尾。
+    #[default]
+    End,
+    /// 這批行裡第 N 行(被扣住的 prompt)是下次要重讀的起點。
+    Line(usize),
+    /// 被扣住的 prompt 在更早的批次:已送出的游標不動。
+    Unmoved,
 }
 
 pub(crate) struct Transcript {
@@ -73,6 +87,17 @@ pub(crate) struct Transcript {
     context: Vec<String>,
     window: Vec<String>,
     tracker: Option<BranchTracker>,
+    /// 還在等來源註記的 prompt。
+    open: Option<OpenImagePrompt>,
+    /// 帶圖的 prompt 先扣住(`Span::Append`):註記、下一則訊息或 `settle` 到了才放出(#241)。
+    held: Option<Held>,
+}
+
+/// 被扣住的 prompt。
+struct Held {
+    /// 在最近一次餵的批次裡的行序號;`None` 是更早的批次。
+    line: Option<usize>,
+    message: TranscriptMessage,
 }
 
 impl Transcript {
@@ -83,7 +108,14 @@ impl Transcript {
             context: Vec::new(),
             window: Vec::new(),
             tracker: None,
+            open: None,
+            held: None,
         }
+    }
+
+    /// 有 prompt 被扣住,還在等它的來源註記。
+    pub(crate) fn has_held(&self) -> bool {
+        self.held.is_some()
     }
 
     pub(crate) fn feed(&mut self, span: Span, lines: &[&str]) -> Feed {
@@ -102,6 +134,24 @@ impl Transcript {
         claude_branch::older_anchor(&lines, self.options.anchor.as_ref(), from_index)
     }
 
+    /// 放出還在等註記的 prompt(不再等了):呼叫端讀不到新行、確定註記不會來時呼叫。
+    pub(crate) fn settle(&mut self) -> Vec<(usize, TranscriptMessage)> {
+        let mut released = Vec::new();
+        self.release_held(&mut released);
+        self.open = None;
+        released
+    }
+
+    /// 把被扣住的 prompt 放進 `out`(註記之後不再補,除非同一批裡它還在 `out` 中)。
+    fn release_held(&mut self, out: &mut Vec<(usize, TranscriptMessage)>) {
+        if let Some(held) = self.held.take() {
+            if let Some(open) = self.open.as_mut() {
+                open.position = Some(out.len());
+            }
+            out.push((held.line.unwrap_or(0), held.message));
+        }
+    }
+
     fn feed_lines(&mut self, span: Span, lines: &[&str]) -> Feed {
         if self.agent != AgentKind::Claude {
             return match span {
@@ -113,6 +163,7 @@ impl Transcript {
                         .flat_map(|(index, line)| self.agent.messages(line).into_iter().map(move |message| (index, message)))
                         .collect(),
                     restart: false,
+                    resume: Resume::End,
                 },
             };
         }
@@ -125,8 +176,9 @@ impl Transcript {
                 self.window = lines.iter().map(|line| (*line).to_owned()).collect();
                 let mask = claude_branch::current_branch_mask_from(lines, self.options.anchor.as_ref());
                 Feed {
-                    messages: merge(lines, &mask),
+                    messages: self.merge(lines, &mask, false),
                     restart: false,
+                    resume: Resume::End,
                 }
             }
             Span::Append => {
@@ -140,56 +192,97 @@ impl Transcript {
                     return Feed {
                         messages: Vec::new(),
                         restart: true,
+                        resume: Resume::End,
                     };
                 }
                 let mask = claude_branch::current_branch_mask(lines);
+                let messages = self.merge(lines, &mask, true);
+                let resume = match &self.held {
+                    None => Resume::End,
+                    Some(Held { line: Some(line), .. }) => Resume::Line(*line),
+                    Some(Held { line: None, .. }) => Resume::Unmoved,
+                };
                 Feed {
-                    messages: merge(lines, &mask),
+                    messages,
                     restart: false,
+                    resume,
                 }
             }
         }
     }
 }
 
-/// 逐行解析並把圖片來源註記併回 prompt;`mask` 為 false 的行(舊分支)略過。
-fn merge(lines: &[&str], mask: &[bool]) -> Vec<(usize, TranscriptMessage)> {
-    let mut parsed: Vec<(usize, TranscriptMessage)> = Vec::new();
-    let mut open: Option<OpenImagePrompt> = None;
-    for (index, line) in lines.iter().enumerate() {
-        if !mask[index] {
-            continue;
+impl Transcript {
+    /// 逐行解析並把圖片來源註記併回 prompt;`mask` 為 false 的行(舊分支)略過。
+    /// `hold` 為真時帶圖的 prompt 先扣住,等註記或下一則訊息(見 `held`);快照與往前翻的視窗不扣。
+    fn merge(&mut self, lines: &[&str], mask: &[bool], hold: bool) -> Vec<(usize, TranscriptMessage)> {
+        let mut parsed: Vec<(usize, TranscriptMessage)> = Vec::new();
+        match self.held.as_mut() {
+            Some(held) => held.line = None,
+            // 已經放出的 prompt 在更早的批次裡,補不上註記了。
+            None => self.open = None,
         }
-        if line.contains("[Image: source: ")
-            && let Some(note) = image_source_note(line)
-        {
-            if let Some(prompt) = open.as_mut()
-                && prompt.accepts(&note)
-            {
-                prompt.absorbed_uuids.push(note.uuid);
-                splice_note(&mut parsed[prompt.position].1, note.paths);
+        for (index, line) in lines.iter().enumerate() {
+            if !mask[index] {
+                continue;
             }
-            continue;
-        }
-        let produced = claude_transcript::messages(line);
-        if line.contains("\"image\"") {
-            open = None;
-            if let Some(message) = produced.first()
-                && message.role == Role::User
-                && message.parts.iter().any(|part| matches!(part, TranscriptPart::Images { .. }))
-                && let Ok(Value::Object(object)) = serde_json::from_str::<Value>(line)
-                && object.get("isMeta") != Some(&Value::Bool(true))
+            if line.contains("[Image: source: ")
+                && let Some(note) = image_source_note(line)
             {
-                open = Some(OpenImagePrompt {
-                    position: parsed.len(),
-                    prompt_id: string(&object, "promptId").map(str::to_owned),
-                    absorbed_uuids: vec![message.id.clone()],
-                });
+                if let Some(prompt) = self.open.as_mut()
+                    && prompt.accepts(&note)
+                {
+                    prompt.absorbed_uuids.push(note.uuid);
+                    match prompt.position {
+                        Some(position) => splice_note(&mut parsed[position].1, note.paths),
+                        None => {
+                            if let Some(held) = self.held.as_mut() {
+                                splice_note(&mut held.message, note.paths);
+                            }
+                            self.release_held(&mut parsed);
+                        }
+                    }
+                }
+                continue;
             }
+            let produced = claude_transcript::messages(line);
+            if !produced.is_empty() || line.contains("\"image\"") {
+                self.release_held(&mut parsed);
+            }
+            let mut produced = produced;
+            if line.contains("\"image\"") {
+                self.open = None;
+                if let Some(message) = produced.first()
+                    && message.role == Role::User
+                    && message.parts.iter().any(|part| matches!(part, TranscriptPart::Images { .. }))
+                    && let Ok(Value::Object(object)) = serde_json::from_str::<Value>(line)
+                    && object.get("isMeta") != Some(&Value::Bool(true))
+                {
+                    let prompt_id = string(&object, "promptId").map(str::to_owned);
+                    let absorbed_uuids = vec![message.id.clone()];
+                    if hold {
+                        self.open = Some(OpenImagePrompt {
+                            position: None,
+                            prompt_id,
+                            absorbed_uuids,
+                        });
+                        self.held = Some(Held {
+                            line: Some(index),
+                            message: produced.remove(0),
+                        });
+                        continue;
+                    }
+                    self.open = Some(OpenImagePrompt {
+                        position: Some(parsed.len()),
+                        prompt_id,
+                        absorbed_uuids,
+                    });
+                }
+            }
+            parsed.extend(produced.into_iter().map(|message| (index, message)));
         }
-        parsed.extend(produced.into_iter().map(|message| (index, message)));
+        parsed
     }
-    parsed
 }
 
 /// 把來源註記的路徑放進 prompt(圖片片段之前)。
@@ -207,7 +300,8 @@ fn splice_note(message: &mut TranscriptMessage, paths: Vec<String>) {
 
 /// 還在等來源註記的 prompt。
 struct OpenImagePrompt {
-    position: usize,
+    /// 同一批已放出的訊息裡的位置(之後的註記補在這裡);`None` 是還被扣住。
+    position: Option<usize>,
     prompt_id: Option<String>,
     /// prompt 自己與已併入的註記的 uuid(沒有 promptId 時,下一筆註記以 parentUuid 接在其中之一後面)。
     absorbed_uuids: Vec<String>,
@@ -250,3 +344,6 @@ fn image_source_note(line: &str) -> Option<ImageSourceNote> {
         paths,
     })
 }
+
+#[cfg(test)]
+mod tests;

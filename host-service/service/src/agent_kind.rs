@@ -1,8 +1,8 @@
 //! 主機服務認得的 Agent 種類;herdr／協定的字串只在邊界轉一次。
 
 use crate::claude_transcript::{self, TranscriptMessage};
-use crate::transcript_reader::{Options, Span, Transcript};
 use crate::transcript_context::ContextDialect;
+use crate::transcript_reader::{Options, Span, Transcript};
 use crate::{antigravity_transcript, codex_transcript, grok_transcript, pi_journal};
 
 /// 主機服務讀得懂對話紀錄的 Agent。

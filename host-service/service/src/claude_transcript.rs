@@ -8,8 +8,8 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::agent_kind::AgentKind;
-use crate::transcript_reader::{Options, Span, Transcript};
 use crate::transcript_json::{grapheme_count, grapheme_prefix, integer, normalized_date, object_array, stable_id, string, truncated};
+use crate::transcript_reader::{Options, Span, Transcript};
 
 /// 工具輸入預覽的上限(字)。
 pub(crate) const INPUT_PREVIEW_LIMIT: usize = 2_000;

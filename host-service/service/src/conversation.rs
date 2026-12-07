@@ -20,7 +20,7 @@ use crate::text_format::hex;
 use crate::tool_output;
 use crate::transcript::{self, Chunk, LongLineScan, Record, Tail, TranscriptFailure};
 use crate::transcript_json::{normalized_date, string, truncated};
-use crate::transcript_reader::{Options, Span, Transcript};
+use crate::transcript_reader::{Options, Resume, Span, Transcript};
 use crate::transcript_reads;
 
 /// 快照往前讀的預設與最大 byte 數(單次讀取的上限)。
@@ -493,7 +493,10 @@ fn snapshot_max_bytes(max_bytes: Option<u64>) -> u64 {
 /// 追蹤中的一段對話:位置、檔案指紋用的檔頭與游標前內容、超長行掃描進度,與累積的狀態。
 pub(crate) struct StreamState {
     path: PathBuf,
+    /// 讀到哪(下次從這裡接著讀)。
     cursor: u64,
+    /// 已經送給 app 的位置:帶圖的 prompt 還在等註記時停在它前面,重連才讀得回來重新合併(#241)。
+    sent: u64,
     head: Vec<u8>,
     anchor: Vec<u8>,
     scan: LongLineScan,
@@ -509,6 +512,7 @@ impl StreamState {
         StreamState {
             path: path.to_owned(),
             cursor,
+            sent: cursor,
             head,
             anchor,
             scan: LongLineScan::default(),
@@ -519,8 +523,13 @@ impl StreamState {
         }
     }
 
-    fn live_cursor(&self) -> String {
-        encode_cursor(&self.path, self.cursor, &self.head, &self.anchor)
+    /// 送給 app 的游標。`sent` 落後於讀到的位置時,指紋要另外讀那個位置。
+    fn live_cursor(&self) -> Result<String, TranscriptFailure> {
+        if self.sent == self.cursor {
+            Ok(encode_cursor(&self.path, self.cursor, &self.head, &self.anchor))
+        } else {
+            cursor_at(&self.path, self.sent, None)
+        }
     }
 
     /// 狀態有變才回(整份最新值)。
@@ -603,7 +612,7 @@ pub(crate) fn snapshot(path: &Path, agent: AgentKind, limit: usize, max_bytes: O
     let page = ConversationPage {
         reset: true,
         messages: window.messages,
-        cursor: Some(stream.live_cursor()),
+        cursor: Some(stream.live_cursor()?),
         older_cursor,
         metadata: stream.changed_metadata(),
         progress: stream.changed_progress(),
@@ -647,7 +656,7 @@ fn resume(
             let page = ConversationPage {
                 reset: false,
                 messages: Vec::new(),
-                cursor: Some(stream.live_cursor()),
+                cursor: Some(stream.live_cursor()?),
                 older_cursor: None,
                 metadata: stream.changed_metadata(),
                 progress: stream.changed_progress(),
@@ -704,6 +713,11 @@ pub(crate) fn advance(path: &Path, agent: AgentKind, stream: &mut StreamState) -
             fold_facts(&mut stream.facts, agent, &chunk.records);
             let messages = message_texts(&feed.messages, &LineSources::contiguous(path, chunk.start, &chunk.records));
             stream.cursor = chunk.end;
+            stream.sent = match feed.resume {
+                Resume::End => chunk.end,
+                Resume::Line(line) => chunk.start + chunk.records[..line].iter().map(|record| record.length + 1).sum::<u64>(),
+                Resume::Unmoved => stream.sent,
+            };
             let head_length = HEAD_BYTES.min(stream.cursor);
             if (stream.head.len() as u64) < head_length {
                 match transcript::head(path, head_length) {
@@ -711,10 +725,14 @@ pub(crate) fn advance(path: &Path, agent: AgentKind, stream: &mut StreamState) -
                     Err(failure) => return Advance::Failed(failure),
                 }
             }
+            let cursor = match stream.live_cursor() {
+                Ok(cursor) => cursor,
+                Err(failure) => return Advance::Failed(failure),
+            };
             Advance::Page(ConversationPage {
                 reset: false,
                 messages,
-                cursor: Some(stream.live_cursor()),
+                cursor: Some(cursor),
                 older_cursor: None,
                 metadata: stream.changed_metadata(),
                 progress: stream.changed_progress(),
@@ -723,6 +741,23 @@ pub(crate) fn advance(path: &Path, agent: AgentKind, stream: &mut StreamState) -
         Ok(Tail::Shrank { .. } | Tail::Replaced { .. }) => Advance::Restart,
         Err(failure) => Advance::Failed(failure),
     }
+}
+
+/// 還在等圖片註記的 prompt 等不到了:放出去,已送出的游標也推到讀到的位置。
+pub(crate) fn settle(path: &Path, _agent: AgentKind, stream: &mut StreamState) -> Result<Option<ConversationPage>, TranscriptFailure> {
+    let released = stream.transcript.settle();
+    if released.is_empty() {
+        return Ok(None);
+    }
+    stream.sent = stream.cursor;
+    Ok(Some(ConversationPage {
+        reset: false,
+        messages: message_texts(&released, &LineSources::contiguous(path, 0, &[])),
+        cursor: Some(stream.live_cursor()?),
+        older_cursor: None,
+        metadata: stream.changed_metadata(),
+        progress: stream.changed_progress(),
+    }))
 }
 
 fn is_silent(page: &ConversationPage) -> bool {
@@ -756,6 +791,8 @@ pub(crate) struct ConversationSource {
     limit: usize,
     max_bytes: Option<u64>,
     stream_id: String,
+    /// 帶圖的 prompt 在等註記時,已經 Idle 過一次(寬限):再 Idle 就放出它(#241)。
+    grace: bool,
 }
 
 impl ConversationSource {
@@ -767,6 +804,7 @@ impl ConversationSource {
             limit,
             max_bytes,
             stream_id,
+            grace: false,
         }
     }
 
@@ -777,7 +815,25 @@ impl ConversationSource {
 
 impl follow::Source for ConversationSource {
     fn check(&mut self) -> Check {
-        match advance(&self.path, self.agent, &mut self.stream) {
+        let advanced = advance(&self.path, self.agent, &mut self.stream);
+        if !matches!(advanced, Advance::Idle) {
+            self.grace = false;
+        }
+        match advanced {
+            Advance::Idle if self.stream.transcript.has_held() => {
+                if !std::mem::replace(&mut self.grace, true) {
+                    return Check::Quiet { caught_up: true };
+                }
+                self.grace = false;
+                match settle(&self.path, self.agent, &mut self.stream) {
+                    Ok(Some(page)) => Check::Push {
+                        message: push(&self.stream_id, page, None),
+                        caught_up: true,
+                    },
+                    Ok(None) => Check::Quiet { caught_up: true },
+                    Err(failure) => self.ended(&failure),
+                }
+            }
             Advance::Idle => Check::Quiet { caught_up: true },
             Advance::Page(page) if is_silent(&page) => Check::Quiet { caught_up: false },
             Advance::Page(page) => Check::Push {
