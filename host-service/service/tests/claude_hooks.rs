@@ -522,6 +522,22 @@ async fn status_reports_the_installed_hook_version_only_when_this_service_instal
 }
 
 #[tokio::test]
+async fn status_reports_the_version_the_install_record_says_not_the_current_one() {
+    // 紀錄記的是舊版本(例如更新主機服務之後 hook 內容換了,但還沒重新安裝):status 照紀錄回,app 才看得出過時。
+    let harness = Harness::start().await;
+    harness.install().await;
+    let journal_path = ".purrdr/claude-hooks/journal.json";
+    let mut journal: Value = serde_json::from_str(&harness.read(journal_path).unwrap()).unwrap();
+    journal["hookVersion"] = json!(0);
+    harness.write(journal_path, &journal.to_string());
+
+    let status = harness.status().await;
+
+    assert_eq!(status["hook_version"], 0, "{status}");
+    assert_ne!(status["hook_version"], HOOK_VERSION);
+}
+
+#[tokio::test]
 async fn status_omits_the_hook_version_for_an_install_record_from_before_it_existed() {
     let harness = Harness::start().await;
     write_legacy_install(&harness, "{\n  \"model\": \"opus\"\n}\n");
