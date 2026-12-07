@@ -75,9 +75,17 @@ fn is_relay_url(url: &str) -> bool {
         None => (authority, None),
     };
     url.len() <= 2048
-        && !host.is_empty()
-        && host.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-')
-        && port.is_none_or(|port| !port.is_empty() && port.len() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit()))
+        && host.split('.').all(is_dns_label)
+        && port.is_none_or(|port| port.len() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|port| port != 0))
+}
+
+/// DNS 標籤:1 到 63 個英數字或連字號,不以連字號開頭或結尾(空標籤即 `..`、開頭或結尾的 `.` 都不合法)。
+fn is_dns_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 63
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
 /// 連線要用的中繼網址:後台給的 `relayUrl` 優先(直接連,不拼路徑),沒有就用設定檔的 `relay_endpoint`。

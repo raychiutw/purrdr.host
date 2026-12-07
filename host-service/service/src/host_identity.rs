@@ -82,6 +82,15 @@ impl HostIdentity {
     }
 }
 
+/// 唯讀載入身分金鑰:沒有檔案回 `None`,**不會建立**(`purrdr pair` 這類只讀的指令用;身分由主機服務啟動時建立)。
+pub(crate) fn load(state_directory: &Path) -> io::Result<Option<HostIdentity>> {
+    match std::fs::read_to_string(state_directory.join(IDENTITY_FILE)) {
+        Ok(saved) => parse(&saved).map(Some),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// 讀主機服務資料夾裡的身分金鑰;沒有檔案時產生並存成只有本人可讀的檔案。
 pub(crate) fn load_or_create(state_directory: &Path) -> io::Result<HostIdentity> {
     let path = state_directory.join(IDENTITY_FILE);

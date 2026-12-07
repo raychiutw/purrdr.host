@@ -402,12 +402,16 @@ impl FrameDecoder {
                 let through = content.try_into().map(u64::from_be_bytes).map_err(|_| HandshakeFailed)?;
                 Ok(Some(Frame::Ack(through)))
             }
-            pairing_wire::KIND_PAIRING_REQUEST if content.len() <= MAXIMUM_PAIRING_REQUEST_BYTES => Ok(Some(match pairing_wire::decode_request(plaintext) {
+            // 太長的配對訊息不是握手失敗(不靜默斷線):交給上層回 failed/invalid_message。
+            pairing_wire::KIND_PAIRING_REQUEST | pairing_wire::KIND_PAIRING_STATUS if content.len() > MAXIMUM_PAIRING_REQUEST_BYTES => {
+                Ok(Some(Frame::PairingRequestInvalid(FailureReason::InvalidMessage)))
+            }
+            pairing_wire::KIND_PAIRING_REQUEST => Ok(Some(match pairing_wire::decode_request(plaintext) {
                 Ok(request) => Frame::PairingRequest(request),
                 Err(DecodeError::UnsupportedVersion) => Frame::PairingRequestInvalid(FailureReason::UnsupportedVersion),
                 Err(_) => Frame::PairingRequestInvalid(FailureReason::InvalidMessage),
             })),
-            pairing_wire::KIND_PAIRING_STATUS if content.len() <= MAXIMUM_PAIRING_REQUEST_BYTES => Ok(Some(match pairing_wire::decode_status(plaintext) {
+            pairing_wire::KIND_PAIRING_STATUS => Ok(Some(match pairing_wire::decode_status(plaintext) {
                 Ok(status) => Frame::PairingStatus(status),
                 Err(_) => Frame::PairingRequestInvalid(FailureReason::InvalidMessage),
             })),

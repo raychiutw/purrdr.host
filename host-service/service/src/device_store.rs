@@ -292,6 +292,10 @@ impl DeviceStore {
                 .iter()
                 .position(|pending| constant_time_equal(&pending.code_sha256, &candidate));
             let Some(index) = matched else {
+                // 中繼上猜錯不計入全域清碼(ADR-0030):只由中繼專屬的限流擋猜碼,同會員的人不能經中繼讓 QR 上的碼作廢。
+                if flow == Flow::Relay {
+                    return Err(PairingFailure::Invalid);
+                }
                 state.failed_pairing_attempts += 1;
                 if state.failed_pairing_attempts >= MAX_FAILED_PAIRING_ATTEMPTS {
                     state.pairing_codes.clear();
@@ -546,6 +550,23 @@ impl DeviceStore {
             Ok((stored.device(), cancelled_pending))
         })
         .map_err(RevokeFailure::Storage)?
+    }
+
+    /// 只作廢「還在待核准」的裝置(視同拒絕,權杖立即失效);已核准、已結束或不認得的一律不動,回 `None`。
+    /// 與 [`Self::revoke`] 不同:後者對已核准的裝置也會撤銷,這個在檢查與寫入之間不會誤傷剛好被核准的裝置。
+    pub fn cancel_pending(&self, device_id: &str, now: SystemTime) -> io::Result<Option<Device>> {
+        self.update(|state| {
+            let now_seconds = unix_seconds(now);
+            let stored = state
+                .devices
+                .iter_mut()
+                .find(|stored| stored.device_id == device_id && stored.approval == Approval::Pending && stored.revoked_at.is_none())?;
+            stored.approval = Approval::Denied;
+            stored.revoked_at = Some(now_seconds);
+            stored.approval_ended_at = Some(now_seconds);
+            stored.verification_code = None;
+            Some(stored.device())
+        })
     }
 
     /// 所有裝置(含已撤銷),依配對先後。
