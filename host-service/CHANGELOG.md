@@ -4,15 +4,20 @@
 
 ## 未發行
 
-- shell 指令完成推播可由使用者單獨關閉(raychiutw/purrdr.host#246):`push.install` 的 `pairing` 與 `push.update_muted` 多一個選填的 `notify_shell_done`(預設開),`push.status.result` 回報目前值(沒有配對時省略),`welcome.features` 帶 `push_shell_done`;關閉的裝置收不到純 shell Pane 指令跑完的 `done` 推播,Agent 的 `done`／`blocked` 仍只由靜音清單管,`shell_activity` 照常回報。配對檔以 `shell_done=off` 一行記錄,沒有這行就是開,改靜音時不會被洗掉;沒帶欄位的舊 app 保留原值。純新增選填欄位,協定版本不變。
-- 中繼握手的明文協商第 2 步(主機 → app)多帶 `"host_public_key":"<64 位小寫 hex>"`(主機 32 bytes 的 Noise 靜態公鑰),讓只有 QR 指紋的全新裝置能開始 Noise 握手;app 須先驗 SHA-256(公鑰) 等於 QR 的 `host_fingerprint` 再送 Noise 第一則(ADR-0030、ADR-0027)。純新增欄位,prologue 與錯誤回覆不變,舊 app 忽略它。
-- 經中繼配對的修正(ADR-0030):app 在核准前離開時,待核准的裝置立即作廢、核准裝置上的卡片關閉(不再能核准出沒人持有權杖的裝置);猜碼限流改為同時只放行一次猜測,其餘並行請求立刻回 `rate_limited`;中繼上猜錯的配對碼不再計入「連續 5 次失敗清掉所有待用配對碼」(HTTP 路徑不變);過長的配對訊息回 `invalid_message`;`relayUrl` 的網域標籤與埠號檢查更嚴;`purrdr pair` 不再順手建立主機身分金鑰,已啟用中繼卻讀不到指紋時印出警告。
-- Codex 提問的題目若有選項又不能自訂答案,協定的 `Question` 帶選填的 `allow_other: false`,app 可據此不顯示「其他」輸入欄;省略代表可以自訂(Claude、Antigravity 不變)。純新增選填欄位,協定版本不變,舊 app 行為不變;收到不被允許的自訂文字時主機服務照舊回錯(raychiutw/purrdr.host#262)。
-- 經中繼配對的防護(raychiutw/purrdr.host#257、ADR-0030):主機上沒有已核准且未撤銷的裝置時,中繼配對一律回 `no_approved_device`(在兌換之前拒絕,不消耗配對碼,中繼路徑永遠不自動核准);主機沒啟用中繼時回 `pairing_unavailable`;加上中繼專屬的全域猜碼限流(前 3 次失敗免費,之後延遲 500 ms 倍增到上限 5 秒,60 秒沒有失敗歸零,不永久鎖定,回 `rate_limited` 並帶 `retry_after_ms`),並與 HTTP 配對共用「全域失敗 5 次清除待用配對碼」。每個結果都寫稽核(失敗、待核准、核准、拒絕、過期),不含配對碼、驗證碼或權杖。舊 app(種類 5 開頭)不受影響。
-- 中繼模式:領憑證時若後台回應帶有選用的 `relayUrl`(`wss://<網域>`),主機直接連該網址(不拼路徑);沒有這個欄位就照舊用 `relay-pairing.json` 的 `relay_endpoint`。`relayUrl` 格式不合時忽略並退回設定檔的網址,log 只記「已忽略」,不含憑證。設定檔格式不變(raychiutw/purrdr.host#258)。
+- 中繼模式:不必開對外網路、Tailscale 或 SSH,主機也能被手機連上。在 app 或主機上用 `purrdr relay set --key-stdin …` 設定中繼配對後,主機主動連上中繼服務,最多同時服務 3 支裝置;資料端對端加密,中繼服務只轉送密文、看不到內容。斷線會自動重連,沒設定就完全不對外連線。後台若指定了中繼服務的網址,主機會連那個網址。
+- 中繼斷線自動接回:網路短暫中斷後,app 會接回原本的對話與終端機畫面,斷線期間漏掉的內容會補送(預設保留 30 秒);接不回時 app 會自動重新同步,不會卡住。等待接回的連線最多保留 3 個。
+- 全新手機只靠中繼就能配對:掃主機的配對 QR 即可,不需要先能連到主機的網路位址;沿用新裝置核准流程(已核准的裝置輸入驗證碼放行)。主機上還沒有已核准的裝置時不能這樣配對(要先在主機上配第一台);猜配對碼有限流,新手機在核准前離開會讓待核准作廢、核准裝置上的卡片跟著收起。
+- 新裝置等待核准時,沒有開著 app 的已核准裝置也會收到推播,點開就能核准。
+- Codex 的 Pane 對應:設定 Codex 的終端機標題帶 thread ID 後,Purrdr 能把 herdr 的 Pane 對到正確的 Codex 對話(同一資料夾開多個 Pane 也不會混);app 可以一鍵檢查與設定這個標題。
+- Codex 啟動器改連共用 daemon(macOS 與 Windows):裝了 Purrdr 的 Codex 啟動器、且標題設定帶 thread ID 時,在 herdr Pane 裡開的 Codex 會連共用 daemon,取得即時回覆與手機核准;Windows 的系統管理員終端機仍以 `--no-daemon` 啟動。標題一直沒出現 thread ID,或 Codex 起不了 daemon 時,下次啟動會自動退回,改設定或升級 Codex 後會再試一次。只有直接開 `codex`、`codex resume`、`codex fork` 才會做這個檢查,`codex exec`、`mcp-server` 等不受影響。
+- Windows:主機服務現在也能連 Codex 共用 daemon,Codex 即時回覆、手機核准與提問,以及 Pane 對應到正確的 Codex 對話,在 Windows 上也能用。Codex daemon 要從非系統管理員的終端機啟動(Codex 的限制)。
+- Codex 提問如果只能從選項中選、不能自己打答案,app 會知道而不顯示「其他」輸入欄。
+- shell 指令跑完的完成推播可以每支裝置單獨關閉(預設開);關閉後 Agent 的完成與需要你的推播不受影響,Pane 上的工作中／閒置顯示也照常。
+- 帶圖片的訊息不再先出現一次沒有圖片來源路徑的版本:主機會稍等圖片來源記錄到了再一起送出,聊天裡只會看到一則完整的訊息。
+- Claude hook:舊版安裝的 hook 如果少了新事件,app 會提示需要更新,重新安裝只補缺的事件;現在重新安裝不會蓋掉你之後自己改的設定,移除時一樣只還原到你自己的內容;安裝中途失敗也不會弄丟還原用的紀錄。主機會回報目前裝的 hook 版本,app 可據此判斷是否需要更新。
+- 修正:中繼連線在對方不讀資料、或某條 app 連線的處理程序出錯時,不會再卡住整條中繼連線(ping、其他裝置與名額清理照常);配對完成的最後一則訊息也不會再因連線太快關閉而漏掉。主機暫時讀不到配對檔,或 app 重送同一份中繼配對時,不會再中斷等待接回的連線。
 - 修正 Windows 上由主機服務發起的更新(自動更新或在 app 按「立即更新」)會讓主機停擺：更新程序在停掉舊服務時被一起結束，新版沒有啟動，手機連不到主機，要重開機或手動啟動才恢復。現在更新程序不再跟著舊服務結束。注意：從 0.18.0–0.23.0 **由主機服務自己**更新到這個版本時，舊版仍可能停在半途;建議在主機上執行 `purrdr update` 更新，若已經連不到，重開機或執行 `purrdr-host-service-background.exe --port 47820`(在 `~/.purrdr/host-service/bin/`)即可恢復。
-- Windows:主機服務現在也能連 Codex 共用 daemon,Codex 即時回覆、手機核准與提問，以及 Pane 對應到正確的 Codex 對話，在 Windows 上也能用。Codex daemon 要從非系統管理員的終端機啟動(Codex 的限制)。
-- Windows:裝了 Purrdr 的 Codex 啟動器，而且 Codex 的標題設定含 thread ID 時，在 herdr Pane 裡開的 Codex 會改連共用 daemon,和 macOS 一樣拿到即時回覆與手機核准。系統管理員權限的終端機仍以 `--no-daemon` 啟動。標題沒有出現 thread ID,或 Codex 起不了 daemon 時，下次啟動會自動退回 `--no-daemon`;Codex 停在「Update available」等啟動選單時不會被誤判。
+- Beta 版:同時發行多個 beta 時版號不再撞號。
 
 ## 0.23.0
 
