@@ -878,10 +878,28 @@ mod launcher_script {
             (vec!["resume"], true),
             (vec!["fork"], true),
             (vec!["--search"], true),
+            // 帶值的旗標:值不是子命令,仍是互動式 TUI。
+            (vec!["--model", "gpt-5"], true),
+            (vec!["-c", "model=x", "--search"], true),
+            (vec!["--model", "gpt-5", "resume"], true),
+            (vec!["hello world"], true),
             (vec!["exec", "hi"], false),
+            (vec!["e", "hi"], false),
+            (vec!["review"], false),
+            (vec!["mcp", "list"], false),
             (vec!["mcp-server"], false),
             (vec!["app-server"], false),
+            (vec!["app"], false),
             (vec!["login"], false),
+            (vec!["logout"], false),
+            (vec!["proxy"], false),
+            (vec!["completion", "zsh"], false),
+            (vec!["apply"], false),
+            (vec!["a"], false),
+            (vec!["cloud"], false),
+            (vec!["debug"], false),
+            (vec!["features", "list"], false),
+            (vec!["sandbox"], false),
         ] {
             let scene = scene().await;
             scene.write_config(".codex/config.toml", TITLE_CONFIG);
@@ -1342,6 +1360,28 @@ mod powershell_script {
             };
             assert_eq!(outcome.lines, ["exec", "hi"], "{shell}: {}", outcome.errors);
             assert!(!scene.marker_exists(), "{shell}:exec 不會改標題,不能寫標記(即使結束碼不是 0)");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_interactive_launch_with_a_flag_value_is_still_watched() {
+        // `codex --model x`:旗標的值不是子命令,仍是互動式 TUI,標題沒有 thread ID 要寫標記。
+        let scene = scene().await;
+        scene.harness.write(".codex/config.toml", TITLE_CONFIG);
+        for shell in SHELLS {
+            let _ = std::fs::remove_file(scene.harness.path(MARKER));
+            let mut environment = IN_PANE.to_vec();
+            environment.extend([
+                NOT_ELEVATED,
+                ("PURRDR_CODEX_TITLE_WAIT", "2"),
+                ("FAKE_CODEX_SLEEP", "10"),
+                ("FAKE_TITLE", "proj"),
+            ]);
+            let Some(outcome) = scene.run_in(shell, true, &environment, "codex --model gpt-5") else {
+                continue;
+            };
+            assert_eq!(outcome.lines, ["--model", "gpt-5"], "{shell}: {}", outcome.errors);
+            assert!(scene.marker_exists(), "{shell}:帶值的旗標不是子命令,要看標題並在沒有 thread ID 時寫標記");
         }
     }
 

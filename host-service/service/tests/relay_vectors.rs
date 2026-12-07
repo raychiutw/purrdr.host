@@ -6,7 +6,8 @@ mod support;
 
 use std::path::PathBuf;
 
-use purrdr_host_service::relay::handshake::{self, Frame, Randomness, SUITE_MLKEM768_NKPSK0};
+use purrdr_host_service::relay::frame::Frame;
+use purrdr_host_service::relay::handshake::{self, Randomness, SUITE_MLKEM768_NKPSK0};
 use serde_json::{Value, json};
 use support::relay_app::{App, fingerprint};
 use x25519_dalek::{PublicKey, StaticSecret};

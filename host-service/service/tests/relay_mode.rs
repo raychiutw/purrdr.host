@@ -10,7 +10,7 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use purrdr_host_service::relay::session::{self, Accept};
 use purrdr_host_service::relay::supervisor::{BACKOFF_MAX, LASTING_RETRY, MINIMUM_TICKET_LIFETIME, STABLE_AFTER};
-use purrdr_host_service::relay::{ConnectError, Pairing, PairingStore, RelayControl, RelayState, Ticket, TicketError};
+use purrdr_host_service::relay::{ConnectError, Pairing, PairingStore, RelayControl, RelayKey, RelayState, Ticket, TicketError};
 use purrdr_host_service::service_log::ServiceLog;
 use purrdr_host_service::transport::{Channel, InboundFrame, OutboundFrame};
 use support::fake_relay::{FakeConnection, FakeRelay, settle};
@@ -21,7 +21,7 @@ const KEY: &str = "ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12a
 
 fn pairing() -> Pairing {
     Pairing {
-        key: KEY.to_owned(),
+        key: RelayKey::parse(KEY).unwrap(),
         ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
         relay_endpoint: "wss://relay.example".to_owned(),
     }
@@ -571,7 +571,7 @@ fn ticket_reply(extra: &str) -> String {
 
 fn configured_pairing() -> Pairing {
     Pairing {
-        key: "0".repeat(64),
+        key: RelayKey::parse(&"0".repeat(64)).unwrap(),
         ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
         relay_endpoint: "wss://configured.example".to_owned(),
     }

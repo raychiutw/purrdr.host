@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, MissedTickBehavior};
 
-use super::handshake::Frame;
+use super::frame::Frame;
 use super::resume::{self, Arrival, KEEPALIVE_INTERVAL, MAXIMUM_DETACHED, ReceiveState, ReplaySettings, ResumeRequest, SendBuffer, SessionId};
 use super::session::{Accept, FrameLink};
 use crate::service_log::ServiceLog;

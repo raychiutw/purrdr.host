@@ -44,8 +44,9 @@ if ($env:HERDR_ENV -eq '1') {
         $forwarded = New-Object System.Collections.Generic.List[object]
         $seenNoDaemon = $false
         $afterSeparator = $false
-        # The first argument that is not a flag is the subcommand: only none (the TUI), resume and fork show the pane title;
-        # exec, mcp-server, app-server, login and the rest never do, so they start no title watcher and write no marker.
+        # The first argument that is not a flag, when it is a known non-interactive subcommand (exec, review, mcp, login, ... from
+        # `codex --help`), never changes the pane title, so it starts no title watcher and writes no marker. Everything else
+        # (none, resume, fork, flags and their values such as `--model x`, a prompt) is treated as the interactive TUI.
         $firstCommand = $null
         foreach ($argument in $args) {
             if (-not $afterSeparator) {
@@ -97,7 +98,7 @@ if ($env:HERDR_ENV -eq '1') {
             $forwarded = @(foreach ($argument in $forwarded) { ([string]$argument) -replace '"', '\"' })
         }
         $launch = $null
-        $interactive = $null -eq $firstCommand -or $firstCommand -ceq 'resume' -or $firstCommand -ceq 'fork'
+        $interactive = -not ($firstCommand -cin @('exec','e','review','login','logout','mcp','mcp-server','plugin','app-server','remote-control','app','completion','update','doctor','sandbox','debug','apply','a','queue','archive','delete','migrate-rollouts','migrate-nfs-db','unarchive','cloud','exec-server','features','proxy','help'))
         if ($shareDaemon -and $interactive) {
             # Watch the pane title in the background for up to PURRDR_CODEX_TITLE_WAIT seconds (default 30); without a
             # thread ID, write the marker so the next launch goes back to --no-daemon. A launch file tells the watcher

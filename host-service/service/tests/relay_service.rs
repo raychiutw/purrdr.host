@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use purrdr_host_service::device_store::DeviceStore;
 use purrdr_host_service::relay::session;
-use purrdr_host_service::relay::{PairingStore, RelayRuntime};
+use purrdr_host_service::relay::{PairingStore, RelayKey, RelayRuntime};
 use purrdr_host_service::transport::{MemoryPeer, OutboundFrame};
 use serde_json::{Value, json};
 use support::fake_relay::{FakeConnection, FakeRelay};
@@ -139,7 +139,7 @@ async fn the_same_host_service_protocol_runs_over_the_relay_channel() {
     let (service, relay, _herdr, directory) = with_relay().await;
     PairingStore::new(directory.path())
         .save(&purrdr_host_service::relay::Pairing {
-            key: KEY.to_owned(),
+            key: RelayKey::parse(KEY).unwrap(),
             ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
             relay_endpoint: "wss://relay.example".to_owned(),
         })
@@ -173,7 +173,7 @@ async fn an_unknown_device_token_over_the_relay_is_rejected_like_on_a_websocket(
     let (_service, relay, _herdr, directory) = with_relay().await;
     PairingStore::new(directory.path())
         .save(&purrdr_host_service::relay::Pairing {
-            key: KEY.to_owned(),
+            key: RelayKey::parse(KEY).unwrap(),
             ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
             relay_endpoint: "wss://relay.example".to_owned(),
         })

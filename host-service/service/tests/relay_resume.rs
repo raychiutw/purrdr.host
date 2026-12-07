@@ -11,7 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use purrdr_host_service::relay::handshake;
 use purrdr_host_service::relay::resume::ReplaySettings;
 use purrdr_host_service::relay::session::Accept;
-use purrdr_host_service::relay::{Pairing, PairingStore, RelayControl};
+use purrdr_host_service::relay::{Pairing, PairingStore, RelayControl, RelayKey};
 use purrdr_host_service::service_log::ServiceLog;
 use purrdr_host_service::transport::{Channel, InboundFrame, OutboundFrame};
 use serde_json::{Value, json};
@@ -56,7 +56,7 @@ async fn setup_with(replay: ReplaySettings, gate: Option<Arc<Semaphore>>) -> Env
     let directory = tempfile::tempdir().unwrap();
     PairingStore::new(directory.path())
         .save(&Pairing {
-            key: "ab".repeat(32),
+            key: RelayKey::parse(&"ab".repeat(32)).unwrap(),
             ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
             relay_endpoint: "wss://relay.example".to_owned(),
         })
@@ -629,7 +629,7 @@ async fn a_replaced_pairing_ends_the_waiting_sessions() {
 
     PairingStore::new(env.directory.path())
         .save(&Pairing {
-            key: "cd".repeat(32),
+            key: RelayKey::parse(&"cd".repeat(32)).unwrap(),
             ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
             relay_endpoint: "wss://relay.example".to_owned(),
         })

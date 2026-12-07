@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use purrdr_host_service::herdr_socket::{Platform, SocketEnvironment};
 use purrdr_host_service::management;
-use purrdr_host_service::relay::{Pairing, PairingStore};
+use purrdr_host_service::relay::{Pairing, PairingStore, RelayKey};
 use qrcode::QrCode;
 use qrcode::render::unicode::Dense1x2;
 use sha2::{Digest, Sha256};
@@ -26,7 +26,7 @@ fn run_pair(state_directory: &Path) -> String {
 
 fn enable_relay(state_directory: &Path) {
     let pairing = Pairing {
-        key: KEY.to_owned(),
+        key: RelayKey::parse(KEY).unwrap(),
         ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
         relay_endpoint: "wss://relay.example/".to_owned(),
     };
