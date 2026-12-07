@@ -71,6 +71,7 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run || false }}
           GH_TOKEN: ${{ github.token }}
           RUN_NUMBER: ${{ github.run_number }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
           current="$(scripts/host-service-version.sh HEAD)"
@@ -83,8 +84,8 @@ jobs:
           version="$current"
           if [ "$(echo "$decision" | sed -n 's/^channel=//p')" = beta ]; then
             # 已公開的 Release(含 prerelease,不含 draft)的 tag,用來算下一個正式版;序號取 run_number(不會撞號),
-            # 已公開的同基底最大序號 + 1 更大時取後者。
-            version="$(scripts/host-service-release-tags.sh | scripts/host-service-beta.sh next "$current" "$RUN_NUMBER")"
+            # 已公開的同基底最大序號 + 1 更大時取後者(整個 run 重跑時不上調,交給 superseded 跳過)。
+            version="$(scripts/host-service-release-tags.sh | scripts/host-service-beta.sh next "$current" "$RUN_NUMBER" "$RUN_ATTEMPT")"
             echo "beta 版號:$version" >&2
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"

@@ -1,10 +1,12 @@
 #!/bin/sh
 # 主機服務 beta 發行的純邏輯(raychiutw/purrdr.host#189,docs/adr/0001-update-channels.md)。
 #
-#   next <Cargo 版號> [run_number]
+#   next <Cargo 版號> [run_number [run_attempt]]
 #                       算出下一個 beta 版號 `<下一個正式版>-beta.N`。已存在的 tag 名稱(一行一個)從 stdin 讀。
 #                       給 run_number(github.run_number)時 N = max(run_number, 同基底已公開最大序號 + 1):
 #                       每個 run 的 run_number 唯一,同時合併也不撞號(#273);後者只在 run_number 偏小時起作用。
+#                       run_attempt(github.run_attempt,缺省 1)>1 是整個 run 重跑:
+#                       不套「最大序號 + 1」的上調、直接用 run_number,讓 superseded 判定舊的已被取代而跳過(#277)。
 #                       不給時 N = 同基底已公開最大序號 + 1(舊行為)。序號只代表順序,可能跳號。
 #   superseded <版號>   <版號> 是 beta 時,stdin 的 tag 清單裡同基底已有「更高序號」的 beta 就印 true(發行端據此跳過較舊的),否則印 false。
 #   prune <保留數>      從 stdin 的 tag 清單挑出要刪的舊 beta(保留版號最新的 <保留數> 個)。
@@ -34,8 +36,15 @@ sorted_betas() {
 command="${1:-}"
 case "$command" in
   next)
-    cargo="${2:?用法:next <Cargo 版號> [run_number]}"
+    cargo="${2:?用法:next <Cargo 版號> [run_number [run_attempt]]}"
     run_number="${3:-}"
+    run_attempt="${4:-1}"
+    case "$run_attempt" in
+      0* | *[!0-9]*)
+        echo "run_attempt 要是正整數:$run_attempt" >&2
+        exit 1
+        ;;
+    esac
     case "$run_number" in
       '') ;;
       0* | *[!0-9]*)
@@ -58,7 +67,7 @@ case "$command" in
       sed -n "s/^${prefix}$(printf '%s' "$base" | sed 's/\./\\./g')-beta\.\([0-9][0-9]*\)\$/\1/p" |
       sort -n | tail -1)"
     n=$(( ${last:-0} + 1 ))
-    if [ -n "$run_number" ] && [ "$run_number" -gt "$n" ]; then
+    if [ -n "$run_number" ] && { [ "$run_number" -gt "$n" ] || [ "$run_attempt" -gt 1 ]; }; then
       n="$run_number"
     fi
     echo "$base-beta.$n"
@@ -93,7 +102,7 @@ case "$command" in
     fi
     ;;
   *)
-    echo "用法:$0 next <Cargo 版號> [run_number] | superseded <版號> | prune <保留數> | highest" >&2
+    echo "用法:$0 next <Cargo 版號> [run_number [run_attempt]] | superseded <版號> | prune <保留數> | highest" >&2
     exit 2
     ;;
 esac
