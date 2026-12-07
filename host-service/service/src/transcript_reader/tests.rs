@@ -176,3 +176,33 @@ fn other_agents_are_parsed_line_by_line_without_holding_or_restarting() {
     assert_eq!(feed.resume, Resume::End);
     assert!(transcript.settle().is_empty());
 }
+
+/// 共用案例(`protocol/claude-transcript-cases.json`)裡帶 `batches` 的:lines 依批次一批一批追加(`Span::Append`),
+/// 涵蓋 prompt 被扣住、註記在後一批才到(#241);`settle` 為真時最後再放出還在等的 prompt。
+#[test]
+fn the_shared_cases_with_batches_hold_back_and_merge_like_the_expected_messages() {
+    let file: serde_json::Value = serde_json::from_str(include_str!("../../../../protocol/claude-transcript-cases.json")).unwrap();
+    let cases: Vec<&serde_json::Value> = file["cases"].as_array().unwrap().iter().filter(|case| case.get("batches").is_some()).collect();
+    assert!(cases.len() >= 2, "共用案例要有分批到達的案例(#241)");
+    for case in cases {
+        let batches: Vec<Vec<&str>> = case["batches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|batch| batch.as_array().unwrap().iter().map(|line| line.as_str().unwrap()).collect())
+            .collect();
+        let flattened: Vec<&str> = batches.iter().flatten().copied().collect();
+        let lines: Vec<&str> = case["lines"].as_array().unwrap().iter().map(|line| line.as_str().unwrap()).collect();
+        assert_eq!(flattened, lines, "{}: batches 接起來要等於 lines", case["name"]);
+
+        let mut transcript = claude();
+        let mut messages = Vec::new();
+        for batch in &batches {
+            messages.extend(transcript.feed(Span::Append, batch).messages.into_iter().map(|(_, message)| message));
+        }
+        if case["settle"].as_bool().unwrap_or(false) {
+            messages.extend(transcript.settle().into_iter().map(|(_, message)| message));
+        }
+        assert_eq!(serde_json::to_value(messages).unwrap(), case["messages"], "{}", case["name"]);
+    }
+}
