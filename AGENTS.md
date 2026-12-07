@@ -112,12 +112,21 @@ herdr 沒列出的 Agent 回 `unsupported`。`--outdated-only` 只在有過時�
 - 已經在跑的 Codex 不會更新標題,install 成功回 `restart_required: true`。
 - **已知缺口:** `terminal_title` 放多個項目時,專案名很長是否把 thread ID 擠掉(標題長度上限)沒實測;Windows 沒實測(路徑與 CRLF 只以單元／整合測試涵蓋);啟動器依這份設定決定要不要省略 `--no-daemon` 見下一節。
 
-## Codex 啟動器與共用 daemon(raychiutw/purrdr.host#230,ADR-0028)
+## Codex 啟動器與共用 daemon(raychiutw/purrdr.host#230、#261,ADR-0028)
 
-- 啟動器(`~/.local/bin/codex`,POSIX sh)在 herdr Pane 裡預設加 `--no-daemon`。**只有 macOS** 且 `${CODEX_HOME:-~/.codex}/config.toml` 的 `[tui] terminal_title`(或根層的 `tui.terminal_title`)含 `thread-id` 才省略、連共用 daemon;Linux 沒實測、Windows(PowerShell 啟動器,`codex_profile.rs`)沒實測,一律維持 `--no-daemon`。使用者自己帶的 `--no-daemon` 照舊保留。
+- 啟動器在 herdr Pane 裡預設加 `--no-daemon`。`${CODEX_HOME:-~/.codex}/config.toml` 的 `[tui] terminal_title`(或根層的 `tui.terminal_title`)含 `thread-id` 時才省略、連共用 daemon,而且只在下面兩種情況:
+  - **macOS:** POSIX 啟動器(`~/.local/bin/codex`)。
+  - **Windows:** PowerShell 啟動器(`codex_profile.rs` 寫進 profile 的 `codex` 函式),而且要**非提升權限**,因為提升權限的終端機起不了 Windows daemon,Codex 會直接拒絕。測試以 `PURRDR_CODEX_ELEVATED=0/1` 指定。
+- **Linux 維持 `--no-daemon`:** 只有單一 `codex` 執行檔(沒有完整套件)時，不帶 `--no-daemon` 的 Codex 會立刻以 1 結束(`this CLI has no complete local package`,#261 實測)。POSIX 啟動器是 `exec`,看不到結束碼，沒辦法退回。
+- 使用者自己帶的 `--no-daemon` 照舊保留。
 - **設定沒生效的退路:** 省略 `--no-daemon` 時,啟動器在背景每秒以 `herdr pane get` 看這個 Pane 的 `terminal_title`,最多 `PURRDR_CODEX_TITLE_WAIT` 秒(預設 30);看到可解析的 thread ID(`8-4-4-4-` 加第五組前 5 個字元)就清掉標記並結束;逾時仍沒有就寫 `~/.purrdr/codex-launcher/title-unverified`,之後啟動回到 `--no-daemon`。標記比 `config.toml` 與 Codex 執行檔都新才生效,所以使用者改設定或升級 Codex 後會再試一次;移除啟動器時連同資料夾刪除。Codex 先結束、Pane 不見、找不到 `herdr` 都不下結論、不寫標記。
-- 取捨:`codex resume` 的選單、信任資料夾或升級提示可能讓標題在 30 秒內還沒有 thread ID,會誤判成沒生效而退回 `--no-daemon`(安全方向,只是少了即時層與核准,刪標記檔或改設定即可再試)。
+- **Windows 的差異:**
+  - 標題檢查是 `Start-Job` 背景工作。Codex 還在跑由 `~/.purrdr/codex-launcher/launch-<guid>` 檔案表示，Codex 結束後由函式的 `finally` 刪掉。
+  - Codex 以非 0 結束、而且沒看過帶 thread ID 的標題時，也寫標記，例如沒有 daemon 套件的 Codex,第二次啟動就會退回 `--no-daemon`。
+  - 標題仍等於啟動前 shell 的視窗標題時(Codex 停在「Update available」、信任 hooks、sandbox 設定等選單)不計時。實測選單期間 herdr 的 `terminal_title` 是 shell 的，與 `$Host.UI.RawUI.WindowTitle` 相同。
+- 取捨:`codex resume` 的選單、信任資料夾或升級提示可能讓標題在 30 秒內還沒有 thread ID,macOS 會誤判成沒生效而退回 `--no-daemon`(安全方向，只是少了即時層與核准，刪標記檔或改設定即可再試)。Windows 已用上面的 shell 標題判斷避開。
 - **實測(Codex 0.174.0 + herdr 0.9.5,macOS,隔離環境):** 設定含 `thread-id` 時 TUI 不帶 `--no-daemon` 且連上 daemon;同資料夾兩個 Pane 標題前綴不同且各自在 `thread/loaded/list`;`/new` 後標題換成新 thread;`resume` 後標題是被 resume 的 ID;以 `-c` 蓋掉標題(標題沒有 ID)會寫標記,下次啟動回到 `--no-daemon`。
+- **實測(codex-cli 0.173.0 + herdr 0.9.5,Windows 11 非提升權限，隔離環境,#261):** 兩個 Pane 的 Codex 命令列都沒有 `--no-daemon`,標題各帶自己的 thread ID 且都在 `thread/loaded/list`;`/new` 後標題換成新 thread;`codex resume <id>` 後標題是被 resume 的 ID;停在「Update available」選單 40 秒不寫標記，選掉後看到 ID;Codex 結束後 `launch-*` 都清掉。
 
 ## 發行
 
