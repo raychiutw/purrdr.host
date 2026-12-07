@@ -111,6 +111,7 @@ mod text_format;
 pub mod transcript;
 mod transcript_context;
 mod transcript_json;
+mod transcript_reader;
 pub mod transcript_reads;
 mod transcript_session;
 pub mod transport;

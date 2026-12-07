@@ -7,8 +7,9 @@
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::claude_branch;
+use crate::agent_kind::AgentKind;
 use crate::transcript_json::{grapheme_count, grapheme_prefix, integer, normalized_date, object_array, stable_id, string, truncated};
+use crate::transcript_reader::{Options, Span, Transcript};
 
 /// 工具輸入預覽的上限(字)。
 pub(crate) const INPUT_PREVIEW_LIMIT: usize = 2_000;
@@ -248,114 +249,10 @@ pub struct AgentFileHunk {
     pub lines: Vec<String>,
 }
 
-/// 依序解析多行,回傳(行序號, 訊息)。
-///
-/// App 上傳的圖,Claude Code 寫成兩筆:human prompt(`[Image #N]` 加圖片區塊),以及緊接著的 `isMeta`
-/// 紀錄(`[Image: source: <路徑>]`,`promptId` 相同,沒有就以 `parentUuid` 串回 prompt)。
-/// 這裡把來源註記的路徑併回前一則帶圖的 prompt(放在圖片片段之前,與舊格式「註記與圖片同一筆」的順序一致),
-/// 對不到 prompt 的註記照舊丟掉。只在同一批行內合併:prompt 與註記被切在兩批時,註記不會補上。
-///
-/// 整批是快照時只留目前的分支(#201):rewind、編輯 prompt、重新生成留下的舊分支以 `parentUuid` 回溯判斷後丟掉(規則見 `claude_branch`),
-/// 行序號仍是原本的序號。
+/// 依序解析多行,回傳(行序號, 訊息);整批當快照,只留目前的分支並把圖片來源註記併回 prompt(見 `transcript_reader`)。
 pub fn parse_lines<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<(usize, TranscriptMessage)> {
-    parse_lines_from(lines, None)
-}
-
-/// 同 [`parse_lines`],往前翻的視窗帶上一頁算出的接點(`claude_branch::Anchor`),以它當目前的鏈的尾端。
-pub fn parse_lines_from<'a>(lines: impl IntoIterator<Item = &'a str>, anchor: Option<&claude_branch::Anchor>) -> Vec<(usize, TranscriptMessage)> {
     let lines: Vec<&str> = lines.into_iter().collect();
-    let on_current_branch = claude_branch::current_branch_mask_from(&lines, anchor);
-    let mut parsed: Vec<(usize, TranscriptMessage)> = Vec::new();
-    let mut open: Option<OpenImagePrompt> = None;
-    for (index, line) in lines.into_iter().enumerate() {
-        if !on_current_branch[index] {
-            continue;
-        }
-        if line.contains("[Image: source: ")
-            && let Some(note) = image_source_note(line)
-        {
-            if let Some(prompt) = open.as_mut()
-                && prompt.accepts(&note)
-            {
-                prompt.absorbed_uuids.push(note.uuid);
-                let message = &mut parsed[prompt.position].1;
-                let at = message
-                    .parts
-                    .iter()
-                    .position(|part| matches!(part, TranscriptPart::Images { .. }))
-                    .unwrap_or(message.parts.len());
-                let notes = note.paths.into_iter().map(|path| TranscriptPart::Text {
-                    text: format!("[Image: source: {path}]"),
-                });
-                message.parts.splice(at..at, notes);
-            }
-            continue;
-        }
-        let produced = messages(line);
-        if line.contains("\"image\"") {
-            open = None;
-            if let Some(message) = produced.first()
-                && message.role == Role::User
-                && message.parts.iter().any(|part| matches!(part, TranscriptPart::Images { .. }))
-                && let Ok(Value::Object(object)) = serde_json::from_str::<Value>(line)
-                && object.get("isMeta") != Some(&Value::Bool(true))
-            {
-                open = Some(OpenImagePrompt {
-                    position: parsed.len(),
-                    prompt_id: string(&object, "promptId").map(str::to_owned),
-                    absorbed_uuids: vec![message.id.clone()],
-                });
-            }
-        }
-        parsed.extend(produced.into_iter().map(|message| (index, message)));
-    }
-    parsed
-}
-
-/// 還在等來源註記的 prompt。
-struct OpenImagePrompt {
-    position: usize,
-    prompt_id: Option<String>,
-    /// prompt 自己與已併入的註記的 uuid(沒有 promptId 時,下一筆註記以 parentUuid 接在其中之一後面)。
-    absorbed_uuids: Vec<String>,
-}
-
-impl OpenImagePrompt {
-    fn accepts(&self, note: &ImageSourceNote) -> bool {
-        match (&self.prompt_id, &note.prompt_id) {
-            (Some(own), Some(theirs)) => own == theirs,
-            (_, None) => note.parent_uuid.as_ref().is_some_and(|parent| self.absorbed_uuids.contains(parent)),
-            (None, Some(_)) => false,
-        }
-    }
-}
-
-/// `isMeta` 的 `[Image: source: <路徑>]` 紀錄。
-struct ImageSourceNote {
-    uuid: String,
-    prompt_id: Option<String>,
-    parent_uuid: Option<String>,
-    paths: Vec<String>,
-}
-
-fn image_source_note(line: &str) -> Option<ImageSourceNote> {
-    let Ok(Value::Object(object)) = serde_json::from_str::<Value>(line) else {
-        return None;
-    };
-    if string(&object, "type") != Some("user") || object.get("isMeta") != Some(&Value::Bool(true)) || object.contains_key("sourceToolUseID") {
-        return None;
-    }
-    let texts = texts(&object);
-    let paths: Vec<String> = texts.iter().map_while(|text| image_source(text)).collect();
-    if paths.is_empty() || paths.len() != texts.len() {
-        return None;
-    }
-    Some(ImageSourceNote {
-        uuid: string(&object, "uuid").unwrap_or_default().to_owned(),
-        prompt_id: string(&object, "promptId").filter(|id| !id.is_empty()).map(str::to_owned),
-        parent_uuid: string(&object, "parentUuid").map(str::to_owned),
-        paths,
-    })
+    Transcript::new(AgentKind::Claude, Options::default()).feed(Span::Window, &lines).messages
 }
 
 /// 解析一行。看不懂的行(通常是被截斷的尾行)回空陣列。
@@ -593,7 +490,7 @@ fn tool_result_text(content: Option<&Value>) -> String {
         .join("\n")
 }
 
-fn texts(object: &Map<String, Value>) -> Vec<&str> {
+pub(crate) fn texts(object: &Map<String, Value>) -> Vec<&str> {
     let content = object.get("message").and_then(Value::as_object).and_then(|message| message.get("content"));
     if let Some(Value::String(text)) = content {
         return vec![text];
@@ -1034,7 +931,7 @@ fn tool_result_files(value: Option<&Value>) -> Vec<AgentFileReference> {
 }
 
 /// `[Image: source: <絕對路徑>]` 的路徑。
-fn image_source(text: &str) -> Option<String> {
+pub(crate) fn image_source(text: &str) -> Option<String> {
     let path = text.trim().strip_prefix("[Image: source: ")?.strip_suffix(']')?;
     is_absolute(path).then(|| path.to_owned())
 }
