@@ -123,7 +123,7 @@ fn stderr_stdio() -> Option<Stdio> {
 
 /// 背景自動更新：以獨立程序執行 `<執行檔> update --yes`。服務重啟時會結束自己的程序，
 /// 所以更新程序要脫離它：Linux 放進另一個 systemd unit(同一個 cgroup 會一起被結束，所以 `systemd_run` 失敗就回報、不改用別的方式),
-/// macOS 另開 process group(launchd 只結束 job 的 group),Windows 是不同的執行檔名稱(重啟只結束背景執行檔)。
+/// macOS 另開 process group(launchd 只結束 job 的 group),Windows 是不同的執行檔名稱(重啟只結束背景執行檔)並脫離看門狗的 job。
 pub fn spawn_update_helper(executable: &Path, systemd_run: &str) -> std::io::Result<()> {
     let arguments = ["update", "--yes"];
     if cfg!(target_os = "linux") {
@@ -149,13 +149,10 @@ pub fn spawn_update_helper(executable: &Path, systemd_run: &str) -> std::io::Res
         command.process_group(0);
     }
     #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // 隱藏的 console 讓它執行的 taskkill 不會跳出視窗。
-        command.creation_flags(windows_flags::CREATE_NO_WINDOW | windows_flags::CREATE_NEW_PROCESS_GROUP);
-    }
-    #[cfg(windows)]
     standard_handles::stop_inheriting();
+    #[cfg(windows)]
+    let mut child = spawn_outside_job(&mut command)?;
+    #[cfg(not(windows))]
     let mut child = command.spawn()?;
     // 收掉結束的子程序(服務沒被重啟時)。
     std::thread::spawn(move || child.wait());
@@ -186,11 +183,25 @@ mod standard_handles {
     }
 }
 
+/// 脫離看門狗的 job 啟動，否則重啟時跟著舊服務被結束(#243);所在的 job 不允許脫離(舊版看門狗)就照舊啟動。
+#[cfg(windows)]
+fn spawn_outside_job(command: &mut Command) -> std::io::Result<std::process::Child> {
+    use std::os::windows::process::CommandExt;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    // 隱藏的 console 讓它執行的 taskkill 不會跳出視窗。
+    let flags = windows_flags::CREATE_NO_WINDOW | windows_flags::CREATE_NEW_PROCESS_GROUP;
+    match command.creation_flags(flags | windows_flags::CREATE_BREAKAWAY_FROM_JOB).spawn() {
+        Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED) => command.creation_flags(flags).spawn(),
+        spawned => spawned,
+    }
+}
+
 #[cfg(windows)]
 mod windows_flags {
     pub const DETACHED_PROCESS: u32 = 0x0000_0008;
     pub const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    pub const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 }
 
 impl HostSystem for ProcessHostSystem {

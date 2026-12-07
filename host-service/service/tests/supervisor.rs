@@ -1,7 +1,7 @@
 //! Windows 看門狗的重啟策略(#112):間隔、次數上限、停止標記。
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use purrdr_host_service::shutdown::ProcessTable;
@@ -164,15 +164,6 @@ fn clean_exit_after_a_signal_shutdown_is_treated_as_an_intentional_stop() {
     assert_eq!(supervise(&mut fake, &Policy::default()), Outcome::StopRequested);
     assert_eq!(fake.launches, 1);
     assert!(fake.sleeps.is_empty());
-}
-
-#[test]
-fn watchdog_ties_the_child_to_its_own_lifetime_with_a_job_object() {
-    // 只能在 Windows 驗證行為;這裡守住「有設 KILL_ON_JOB_CLOSE 並且 windows-sys 開了對應 feature」。
-    let source = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/supervisor.rs")).unwrap();
-    let manifest = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
-    assert!(source.contains("JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE"));
-    assert!(manifest.contains("Win32_System_JobObjects"));
 }
 
 #[test]

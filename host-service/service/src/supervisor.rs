@@ -165,7 +165,7 @@ mod job {
 
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
         JobObjectExtendedLimitInformation, SetInformationJobObject,
     };
 
@@ -174,7 +174,14 @@ mod job {
 
     impl ChildJob {
         pub fn new() -> Self {
-            Self(create().ok())
+            // BREAKAWAY_OK:服務 spawn 的更新程序要能脫離，否則重啟時跟著舊服務被結束(#243)。
+            Self(create(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK).ok())
+        }
+
+        /// 0.18.0 到 #243 之前的看門狗 job:不允許脫離。
+        #[cfg(test)]
+        pub fn without_breakaway() -> Self {
+            Self(create(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE).ok())
         }
 
         pub fn adopt(&self, child: &Child) -> io::Result<()> {
@@ -196,7 +203,7 @@ mod job {
         }
     }
 
-    fn create() -> io::Result<HANDLE> {
+    fn create(limit_flags: u32) -> io::Result<HANDLE> {
         // SAFETY: 建立匿名 job;結構以零初始化後只設 LimitFlags,大小與資訊類別對應;失敗時關掉 handle。
         unsafe {
             let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
@@ -204,7 +211,7 @@ mod job {
                 return Err(io::Error::last_os_error());
             }
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            info.BasicLimitInformation.LimitFlags = limit_flags;
             let configured = SetInformationJobObject(
                 job,
                 JobObjectExtendedLimitInformation,
@@ -410,3 +417,7 @@ fn report_supervision_disabled(reason: &str) {
     );
     let _ = log.append_line(&line);
 }
+
+#[cfg(all(test, windows))]
+#[path = "supervisor_job_tests.rs"]
+mod tests;
