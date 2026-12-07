@@ -46,5 +46,12 @@ Codex 忙碌時標題是否被改寫、`terminal_title` 放多個項目時 29 �
 **Windows(2026-12-06 實測,herdr 0.9.5、codex-cli 0.173.0、提升權限的 ssh 工作階段與 herdr Pane、隔離的 `HOME`/`CODEX_HOME`、假 API key):**
 
 - 已驗證:標題為 `專案 | <thread ID 前 29 字元>...`,與 macOS 一致;同資料夾兩個 Pane 的 ID 前綴不同;`/new` 後標題即時更新;專案名 75 字元時專案名被截短、thread ID 不被擠掉;中文加空格的資料夾名在 herdr 的 JSON 保留 Unicode。
-- 未驗證:TUI 連共用 daemon 時的標題與對應。Codex 拒絕在提升權限的終端機啟動 daemon(`start the Windows daemon from a non-elevated terminal; shared clients must not inherit administrator privileges`),不帶 `--no-daemon` 直接開 `codex` 時 Windows 沒有自動起 daemon。要驗證需在非提升權限的終端機測「daemon 在跑」與「daemon 不在」兩種情況。
-- 結論:Windows 啟動器維持一律帶 `--no-daemon`,待上述未驗證項目測過再評估解除。
+- 提升權限的終端機(ssh、系統管理員 PowerShell)不能起 daemon:Codex 回 `start the Windows daemon from a non-elevated terminal; shared clients must not inherit administrator privileges`。
+- **非提升權限補測(同日,排程工作 `/rl LIMITED`,已刪)**:
+  - daemon 能啟動,control socket 為 `%CODEX_HOME%\app-server-control\app-server-control.sock`(Windows AF_UNIX)。
+  - daemon 在跑時不帶 `--no-daemon` 開 TUI:標題 `proj-a | <ID 前 29 字元>...`,且該 ID 在 daemon 的 `thread/loaded/list` 裡,即 TUI 有連到共用 daemon。
+  - daemon 不在時開 `codex`:TUI 自動起 daemon(繼承 herdr Pane 的環境),TUI 結束後 daemon 仍在。
+  - 兩個 Pane 的 ID 不同且都在 loaded 清單;`/new` 約 1 秒內標題更新;`resume` 標題為被 resume 的 ID(含 daemon 重啟後)。
+- 仍未驗證:herdr `agent_session` 在共用 daemon 下的錯認(Codex 的 SessionStart hook 要送出第一個 prompt 才觸發,測試未送 prompt);主機服務(Rust)在 Windows 連 daemon 的 AF_UNIX socket(`tokio::net::UnixStream` 在 Windows 不可用,`codex_live` 目前非 unix 為 stub;實測以 `codex app-server proxy --sock <路徑>` 的 stdio 才連得上,Node 的 `net.connect` 對該 socket 回 EACCES)。
+- 觀察:Codex 啟動時的「Update available」選單與 Windows sandbox 設定選單會讓標題暫時為空,#230 的 30 秒標題檢查可能誤判成沒生效(結果只是退回 `--no-daemon`)。
+- 結論:Windows 啟動器維持一律帶 `--no-daemon`。要解除,先讓主機服務在 Windows 能查詢 daemon(AF_UNIX 或經 `codex app-server proxy`),否則 Pane 對應在 Windows 不會生效,只剩 herdr 原本(可能認錯)的值。
