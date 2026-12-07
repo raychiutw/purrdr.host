@@ -122,6 +122,15 @@ impl std::fmt::Debug for RelayControl {
     }
 }
 
+/// 讀環境變數得到重送緩衝的上限;無效的值記一行 log 並改用預設。`spawn` 與 `spawn_with_pairing` 共用。
+fn replay_settings_from_env(log: &ServiceLog) -> ReplaySettings {
+    let (replay, ignored) = ReplaySettings::from_lookup(|name| std::env::var(name).ok());
+    for name in ignored {
+        log.record(&format!("{name} is not a valid value; using the default"));
+    }
+    replay
+}
+
 impl RelayControl {
     /// `enabled` 為 false(沒有啟用中繼模式)時狀態固定是 `Disabled`。
     pub fn new(state_directory: &std::path::Path, enabled: bool) -> Self {
@@ -165,10 +174,7 @@ impl RelayControl {
 
     /// 啟動監督者(常駐 task);重送緩衝的上限讀環境變數(`PURRDR_RELAY_REPLAY_BYTES`、`PURRDR_RELAY_REPLAY_SECONDS`)。
     pub fn spawn(&self, backend: RelayBackend, handshake: Handshake, accept: Accept, log: ServiceLog) -> tokio::task::JoinHandle<()> {
-        let (replay, ignored) = ReplaySettings::from_lookup(|name| std::env::var(name).ok());
-        for name in ignored {
-            log.record(&format!("{name} is not a valid value; using the default"));
-        }
+        let replay = replay_settings_from_env(&log);
         self.spawn_with_replay(backend, handshake, accept, log, replay)
     }
 
@@ -181,10 +187,7 @@ impl RelayControl {
         pair: PairAccept,
         log: ServiceLog,
     ) -> tokio::task::JoinHandle<()> {
-        let (replay, ignored) = ReplaySettings::from_lookup(|name| std::env::var(name).ok());
-        for name in ignored {
-            log.record(&format!("{name} is not a valid value; using the default"));
-        }
+        let replay = replay_settings_from_env(&log);
         self.start(backend, handshake, accept, pair, log, replay)
     }
 
