@@ -1,8 +1,8 @@
-//! app 協定的中繼配對訊息:`relay.status`、`relay.install`、`relay.remove`(後兩者是寫入類，唯讀裝置在通用的檢查就被拒)。
+//! app 協定的中繼配對金鑰訊息:`relay.status`、`relay.install`、`relay.remove`(後兩者是寫入類，唯讀裝置在通用的檢查就被拒)。
 
 use std::time::SystemTime;
 
-use super::pairing::Pairing;
+use super::pairing::{Pairing, RelayKey};
 use super::supervisor::RelayControl;
 use crate::audit_log::{AuditEvent, AuditLog};
 use crate::connection::error;
@@ -39,8 +39,12 @@ pub(crate) async fn handle(control: &RelayControl, audit: &AuditLog, log: &Servi
             })
         }
         ClientMessage::RelayInstall(request) => {
+            let key = match RelayKey::parse(&request.pairing.key) {
+                Ok(key) => key,
+                Err(reason) => return error(Some(request.request_id), ErrorCode::InvalidMessage, reason),
+            };
             let pairing = Pairing {
-                key: request.pairing.key,
+                key,
                 ticket_endpoint: request.pairing.ticket_endpoint,
                 relay_endpoint: request.pairing.relay_endpoint,
             };
@@ -104,6 +108,6 @@ pub(crate) async fn handle(control: &RelayControl, audit: &AuditLog, log: &Servi
                 key_hash,
             })
         }
-        _ => unreachable!("只有中繼配對訊息會進來"),
+        _ => unreachable!("只有中繼配對金鑰訊息會進來"),
     }
 }

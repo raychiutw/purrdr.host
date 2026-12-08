@@ -168,6 +168,8 @@ pub(crate) struct Pairing {
     pub(crate) muted: Vec<String>,
     /// 這支裝置開了「帶內容」(`preview=1`;預設關，raychiutw/purrdr.host#215):done／blocked 才帶最後回覆的開頭。
     pub(crate) include_preview: bool,
+    /// 這支裝置收 shell 指令完成推播(預設開;`shell_done=off` 才關,raychiutw/purrdr.host#246)。只管純 shell Pane,不影響 Agent 的 done／blocked。
+    pub(crate) notify_shell_done: bool,
 }
 
 impl Pairing {
@@ -183,6 +185,7 @@ impl Pairing {
             key: credentials.key,
             muted: contents.lines().filter_map(|line| line.strip_prefix("muted=")).map(str::to_owned).collect(),
             include_preview: contents.lines().any(|line| line == "preview=1"),
+            notify_shell_done: !contents.lines().any(|line| line == "shell_done=off"),
         })
     }
 

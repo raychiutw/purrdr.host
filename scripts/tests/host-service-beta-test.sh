@@ -38,6 +38,71 @@ expect "清單沒有正式版時以 Cargo 版號為準" "0.23.0-beta.1" "$(next 
 expect "非主機服務的 tag 忽略" "0.23.0-beta.1" "$(next 0.22.0 host-service-v0.22.0 v9.9.9 other-v1.0.0)"
 expect "Cargo 版號本身已是 prerelease 要擋" "exit 1" "$(next 0.22.0-beta.1 host-service-v0.21.0)"
 
+# next <Cargo 版號> <run_number> [tag...]:beta 序號取 run_number(raychiutw/purrdr.host#273)
+next_run() {
+  version="$1"; run="$2"; shift 2
+  if [ "$#" -eq 0 ]; then
+    sh "$beta" next "$version" "$run" </dev/null 2>/dev/null || echo "exit $?"
+  else
+    printf '%s\n' "$@" | sh "$beta" next "$version" "$run" 2>/dev/null || echo "exit $?"
+  fi
+}
+# 同時合併:兩個 run 在對方公開前各自算版號,run_number 不同就不會撞號。
+a="$(next_run 0.23.0 65 host-service-v0.23.0 host-service-v0.24.0-beta.13)"
+b="$(next_run 0.23.0 66 host-service-v0.23.0 host-service-v0.24.0-beta.13)"
+expect "run_number 大於現有序號:取 run_number" "0.24.0-beta.65" "$a"
+expect "同基底另一個 run 取自己的 run_number" "0.24.0-beta.66" "$b"
+[ "$a" != "$b" ] || fail "同基底兩個 run 版號不可相同:$a"
+expect "沒有任何 beta 時取 run_number" "0.24.0-beta.7" "$(next_run 0.23.0 7 host-service-v0.23.0)"
+expect "run_number 小於現有最大序號:退回最大加一" "0.24.0-beta.101" "$(next_run 0.23.0 5 host-service-v0.23.0 host-service-v0.24.0-beta.100 host-service-v0.24.0-beta.40)"
+expect "run_number 等於現有最大序號:退回最大加一" "0.24.0-beta.51" "$(next_run 0.23.0 50 host-service-v0.23.0 host-service-v0.24.0-beta.50)"
+expect "舊 base 的 beta 不影響保險" "0.24.0-beta.3" "$(next_run 0.23.0 3 host-service-v0.23.0 host-service-v0.23.0-beta.99)"
+expect "正式版追上後 base 升次版號,序號仍取 run_number" "0.25.0-beta.70" "$(next_run 0.24.0 70 host-service-v0.24.0 host-service-v0.24.0-beta.66)"
+expect "跳號可接受(14 -> 66)" "0.24.0-beta.66" "$(next_run 0.23.0 66 host-service-v0.23.0 host-service-v0.24.0-beta.14)"
+expect "較高的正式版 tag 讓 base 再升一級" "0.25.0-beta.9" "$(next_run 0.23.0 9 host-service-v0.23.0 host-service-v0.24.0)"
+expect "run_number 不是正整數要擋" "exit 1" "$(next_run 0.23.0 abc host-service-v0.23.0)"
+expect "run_number 為 0 要擋" "exit 1" "$(next_run 0.23.0 0 host-service-v0.23.0)"
+
+# superseded <版號> [tag...]:同基底已有更高序號的 beta 公開了嗎(印 true／false)
+superseded() {
+  version="$1"; shift
+  if [ "$#" -eq 0 ]; then
+    sh "$beta" superseded "$version" </dev/null 2>/dev/null || echo "exit $?"
+  else
+    printf '%s\n' "$@" | sh "$beta" superseded "$version" 2>/dev/null || echo "exit $?"
+  fi
+}
+expect "有更高序號的 beta:跳過" "true" "$(superseded 0.24.0-beta.65 host-service-v0.24.0-beta.66)"
+expect "只有更低序號:不跳過" "false" "$(superseded 0.24.0-beta.66 host-service-v0.24.0-beta.65)"
+expect "序號相同:不算 superseded(由已存在檢查處理)" "false" "$(superseded 0.24.0-beta.66 host-service-v0.24.0-beta.66)"
+expect "序號用數字比較(100 > 99)" "true" "$(superseded 0.24.0-beta.99 host-service-v0.24.0-beta.100)"
+expect "別的 base 的高序號不算" "false" "$(superseded 0.24.0-beta.5 host-service-v0.23.0-beta.99 host-service-v0.25.0-beta.99)"
+expect "正式版 tag 忽略" "false" "$(superseded 0.24.0-beta.5 host-service-v0.24.0 host-service-v0.23.0)"
+expect "沒有任何 tag:不跳過" "false" "$(superseded 0.24.0-beta.5)"
+expect "非 beta 版號要擋" "exit 1" "$(superseded 0.24.0 host-service-v0.24.0-beta.1)"
+expect "亂寫版號要擋" "exit 1" "$(superseded nonsense)"
+
+# next <Cargo 版號> <run_number> <run_attempt> [tag...]:重跑(attempt>1)不上調序號(#277)
+next_attempt() {
+  version="$1"; run="$2"; attempt="$3"; shift 3
+  if [ "$#" -eq 0 ]; then
+    sh "$beta" next "$version" "$run" "$attempt" </dev/null 2>/dev/null || echo "exit $?"
+  else
+    printf '%s\n' "$@" | sh "$beta" next "$version" "$run" "$attempt" 2>/dev/null || echo "exit $?"
+  fi
+}
+
+tags277="host-service-v0.23.0 host-service-v0.24.0-beta.66"
+# shellcheck disable=SC2086
+expect "重跑且已有更高序號:版號等於 run_number" "0.24.0-beta.65" "$(next_attempt 0.23.0 65 2 $tags277)"
+# shellcheck disable=SC2086
+expect "重跑的舊版號會被 superseded 判為跳過" "true" "$(superseded 0.24.0-beta.65 $tags277)"
+# shellcheck disable=SC2086
+expect "首次執行(attempt=1)維持上調" "0.24.0-beta.67" "$(next_attempt 0.23.0 65 1 $tags277)"
+# shellcheck disable=SC2086
+expect "attempt 缺省維持上調" "0.24.0-beta.67" "$(next_run 0.23.0 65 $tags277)"
+expect "attempt 不是正整數要擋" "exit 1" "$(next_attempt 0.23.0 65 x host-service-v0.23.0)"
+
 # highest [tag...]:已發行的最高正式版(tag 清單從 stdin;beta 與其他 tag 不算)
 highest() { printf '%s\n' "$@" | sh scripts/host-service-beta.sh highest; }
 expect "最高正式版" "0.22.0" "$(highest host-service-v0.21.0 host-service-v0.22.0)"

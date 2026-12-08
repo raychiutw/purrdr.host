@@ -8,12 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use super::frame::{KIND_PAIRING_REQUEST, KIND_PAIRING_STATUS};
 use crate::text_format::hex;
 
-/// 配對請求(app → 主機),取代種類 5 的裝置權杖。
-pub const KIND_PAIRING_REQUEST: u8 = 11;
-/// 配對狀態(主機 → app)。
-pub const KIND_PAIRING_STATUS: u8 = 12;
 pub const RELAY_KEY_HASH_PARAMETER: &str = "relay_key_hash";
 pub const HOST_FINGERPRINT_PARAMETER: &str = "host_fingerprint";
 const VERSION: u64 = 1;
@@ -35,6 +32,7 @@ pub fn invitation_suffix(relay_key_hash: &str, host_fingerprint: &str) -> String
 pub struct PairingRequest {
     pub pairing_code: String,
     pub device_name: String,
+    /// 解碼時必填(格式契約):true 表示 app 認得待核准流程。目前主機**不依它分支**:純中繼配對永遠走待核准、不自動核准(ADR-0030)。
     pub device_approval: bool,
 }
 

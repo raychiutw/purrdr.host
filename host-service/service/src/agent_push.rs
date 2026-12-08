@@ -17,6 +17,7 @@ use crate::update_push::{PushTransport, pairings};
 const UNKNOWN_FIELD: u16 = 400;
 
 /// 對每支配對的裝置送一則;失敗不重試(每個狀態期間只送一次)。`tab` 是 Tab label 或 Agent 名稱,沒有就省略這個欄位。
+/// `is_shell_completion` 為 true 表示這是純 shell Pane 指令跑完的 done(agent_observer 的 shell 檢查送出),此時 `shell_done=off` 的裝置不送。
 /// `preview_source` 給 Agent 最後一則回覆的文字;只有第一支開了「帶內容」的裝置才會呼叫它(最多一次)。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn send(
@@ -28,12 +29,17 @@ pub(crate) fn send(
     session: Option<&str>,
     tab: Option<&str>,
     work_seconds: Option<u64>,
+    is_shell_completion: bool,
     preview_source: &mut dyn FnMut() -> Option<String>,
 ) {
     let carries_preview = matches!(status, "done" | "blocked");
     let mut summary: Option<Option<String>> = None;
     for pairing in pairings(&home.join(".purrdr")) {
         if session.is_some_and(|session| pairing.muted.iter().any(|muted| muted == session)) {
+            continue;
+        }
+        // 純 shell Pane 指令完成推播(#246):關了 shell_done 的裝置跳過;Agent 的 done／blocked 不看這個開關。
+        if is_shell_completion && !pairing.notify_shell_done {
             continue;
         }
         let mut body = serde_json::json!({"workspace": workspace, "status": status, "pane": pane_id});

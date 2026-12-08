@@ -1,4 +1,4 @@
-//! 經中繼配對的成功路徑(raychiutw/purrdr.host#256、ADR-0030):Noise 握手後第一個加密訊息是種類 11(配對請求),
+//! 經純中繼配對的成功路徑(raychiutw/purrdr.host#256、ADR-0030):Noise 握手後第一個加密訊息是種類 11(配對請求),
 //! 主機兌換配對碼、走 ADR-0026 的待核准,這條連線之後只送種類 12(配對狀態),其他訊息一律拒絕;核准後 app 以種類 5 的新權杖重連。
 //! 主機端是真的主機服務(真的握手層、裝置檔、核准機制),app 端是 `support::relay_app` 照規格獨立寫的一份,中繼服務是假 relay。
 //! 測試環境事先有一台已核准裝置(`service.device_token`);沒有已核准裝置就拒絕、限流與稽核(#257)也在這裡。
@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use purrdr_host_service::relay::handshake;
-use purrdr_host_service::relay::{Pairing, PairingStore, RelayRuntime};
+use purrdr_host_service::relay::{Pairing, PairingStore, RelayKey, RelayRuntime};
 use purrdr_host_service::transport::{MemoryPeer, OutboundFrame};
 use serde_json::{Value, json};
 use support::fake_relay::{FakeConnection, FakeRelay};
@@ -42,7 +42,7 @@ async fn setup_with(clock: Option<Arc<AtomicU64>>) -> Env {
     let directory = tempfile::tempdir().unwrap();
     PairingStore::new(directory.path())
         .save(&Pairing {
-            key: KEY.to_owned(),
+            key: RelayKey::parse(KEY).unwrap(),
             ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
             relay_endpoint: "wss://relay.example".to_owned(),
         })
@@ -60,7 +60,7 @@ async fn setup_with(clock: Option<Arc<AtomicU64>>) -> Env {
     .await;
     let connection = tokio::time::timeout(Duration::from_secs(20), relay.wait_for_connection(1))
         .await
-        .expect("主機服務讀到中繼配對並連線");
+        .expect("主機服務讀到中繼配對金鑰並連線");
     Env {
         service,
         connection,
@@ -531,9 +531,19 @@ async fn audit_covers_failure_pending_approved_denied_expired_without_any_secret
     final_status(&env, [9; 16], &mut channel).await;
 
     let log = env.service.audit_log();
-    for needed in ["pairing_failed", "\"pending\"", "\"approved\"", "\"denied\"", "\"expired\""] {
-        assert!(log.contains(needed), "稽核缺 {needed}:\n{log}");
-    }
+    // 逐行解析成稽核事件,依事件種類與各自的 result 欄位斷言(不用整份 log 的子字串,免得別的欄位剛好含這些字)。
+    let events: Vec<Value> = log.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
+    let approval_results = |name: &str| -> Vec<String> {
+        events
+            .iter()
+            .filter(|event| event["event"] == "device_approval" && event["device_name"] == name)
+            .map(|event| event["result"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    assert!(events.iter().any(|event| event["event"] == "pairing_failed"), "稽核缺 pairing_failed:\n{log}");
+    assert_eq!(approval_results("甲"), ["pending", "approved"], "{log}");
+    assert_eq!(approval_results("乙"), ["pending", "denied"], "{log}");
+    assert_eq!(approval_results("丙"), ["pending", "expired"], "{log}");
     for secret in secrets {
         assert!(!log.contains(&secret), "稽核不得含 {secret}");
     }
@@ -591,6 +601,28 @@ async fn the_app_leaving_while_pending_cancels_the_pending_device_so_nobody_can_
 }
 
 #[tokio::test]
+async fn the_host_relay_connection_dropping_while_pending_cancels_the_pending_device_too() {
+    let env = setup().await;
+    let mut approver = Approver::connect(&env.service).await;
+    let (_channel, verification_code, approval_id, _) = request_pairing(&env, &mut approver, NEW_APP, 1).await;
+
+    // 主機自己的中繼連線被回收(1006):處理待核准的 task 隨連線結束被中止,不能留下沒人持有權杖的待核准。
+    env.connection.close(Some(1006)).await;
+
+    let closed = approver.receive().await;
+    assert_eq!(closed["type"], "device_approval.closed", "{closed}");
+    assert_eq!(
+        (closed["approval_id"].clone(), closed["outcome"].clone()),
+        (json!(approval_id), json!("denied"))
+    );
+    let answered = approver.answer(&approval_id, true, Some(&verification_code)).await;
+    assert_eq!(answered["type"], "error", "{answered}");
+    let store = purrdr_host_service::device_store::DeviceStore::new(&env.service.state_path);
+    assert!(store.pending_approvals(std::time::SystemTime::now()).unwrap().is_empty());
+    assert!(env.service.audit_log().contains("\"cancelled\""), "稽核記下作廢:\n{}", env.service.audit_log());
+}
+
+#[tokio::test]
 async fn the_app_leaving_after_approval_does_not_void_the_approved_device() {
     let env = setup().await;
     let mut approver = Approver::connect(&env.service).await;
@@ -620,6 +652,36 @@ async fn an_oversized_pairing_request_is_answered_with_invalid_message_not_a_sil
         (failed["status"].clone(), failed["reason"].clone()),
         (json!("failed"), json!("invalid_message"))
     );
+    // 壞格式的配對請求也是配對動作失敗(#257、#284):稽核記 pairing_failed,reason 是固定字串,不含請求內容。
+    let log = env.service.audit_log();
+    let reasons: Vec<Value> = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|event| event["event"] == "pairing_failed")
+        .map(|event| event["reason"].clone())
+        .collect();
+    assert_eq!(reasons, [json!("pairing_request_invalid_message")], "{log}");
+    assert!(!log.contains("xxxxxxxx"), "稽核不得含請求內容");
+}
+
+#[tokio::test]
+async fn a_pairing_request_with_an_unsupported_version_is_answered_and_audited_with_a_fixed_reason() {
+    let env = setup().await;
+    let mut channel = open_channel(&env, NEW_APP, 1).await;
+    env.connection
+        .app_sends(
+            NEW_APP,
+            &channel.pairing_request_raw(r#"{"v":2,"pairing_code":"123456","device_name":"x","device_approval":true}"#),
+        )
+        .await;
+    let (_, failed) = final_status(&env, NEW_APP, &mut channel).await;
+    assert_eq!(
+        (failed["status"].clone(), failed["reason"].clone()),
+        (json!("failed"), json!("unsupported_version"))
+    );
+    let log = env.service.audit_log();
+    assert!(log.contains("pairing_request_unsupported_version"), "稽核缺固定 reason:\n{log}");
+    assert!(!log.contains("123456"), "稽核不得含請求內容:\n{log}");
 }
 
 #[tokio::test]

@@ -1,4 +1,4 @@
-//! 中繼模式的常駐監督者(raychiutw/purrdr.host#219):有中繼配對才向後台領憑證、連上中繼服務並服務 app;
+//! 中繼模式的常駐監督者(raychiutw/purrdr.host#219):有中繼配對設定(中繼配對金鑰)才向後台領憑證、連上中繼服務並服務 app;
 //! 斷線(平台回收、網路、ping 沒回應)以退避重連，每次重連重領憑證。沒有配對就完全不建立任何對外連線。
 //! 所有等待都用 tokio 的時鐘，測試以暫停的時鐘推進，不真的等。
 
@@ -69,7 +69,7 @@ impl std::fmt::Debug for RelayBackend {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelayState {
-    /// 沒有中繼配對:不連。
+    /// 沒有中繼配對金鑰:不連。
     NotConfigured,
     /// 這個主機服務沒有啟用中繼模式(端對端加密握手還沒接上):設了配對也不連。
     Disabled,
@@ -122,6 +122,15 @@ impl std::fmt::Debug for RelayControl {
     }
 }
 
+/// 讀環境變數得到重送緩衝的上限;無效的值記一行 log 並改用預設。`spawn` 與 `spawn_with_pairing` 共用。
+fn replay_settings_from_env(log: &ServiceLog) -> ReplaySettings {
+    let (replay, ignored) = ReplaySettings::from_lookup(|name| std::env::var(name).ok());
+    for name in ignored {
+        log.record(&format!("{name} is not a valid value; using the default"));
+    }
+    replay
+}
+
 impl RelayControl {
     /// `enabled` 為 false(沒有啟用中繼模式)時狀態固定是 `Disabled`。
     pub fn new(state_directory: &std::path::Path, enabled: bool) -> Self {
@@ -165,10 +174,7 @@ impl RelayControl {
 
     /// 啟動監督者(常駐 task);重送緩衝的上限讀環境變數(`PURRDR_RELAY_REPLAY_BYTES`、`PURRDR_RELAY_REPLAY_SECONDS`)。
     pub fn spawn(&self, backend: RelayBackend, handshake: Handshake, accept: Accept, log: ServiceLog) -> tokio::task::JoinHandle<()> {
-        let (replay, ignored) = ReplaySettings::from_lookup(|name| std::env::var(name).ok());
-        for name in ignored {
-            log.record(&format!("{name} is not a valid value; using the default"));
-        }
+        let replay = replay_settings_from_env(&log);
         self.spawn_with_replay(backend, handshake, accept, log, replay)
     }
 
@@ -181,10 +187,7 @@ impl RelayControl {
         pair: PairAccept,
         log: ServiceLog,
     ) -> tokio::task::JoinHandle<()> {
-        let (replay, ignored) = ReplaySettings::from_lookup(|name| std::env::var(name).ok());
-        for name in ignored {
-            log.record(&format!("{name} is not a valid value; using the default"));
-        }
+        let replay = replay_settings_from_env(&log);
         self.start(backend, handshake, accept, pair, log, replay)
     }
 
@@ -246,17 +249,22 @@ impl Supervisor {
     async fn run(self) {
         let mut backoff = Backoff::default();
         let mut warned_malformed = false;
+        // 上一輪服務的配對:只有配對被移除或換成別份(ADR-0029)才結束保留中的 session;
+        // 同內容的 `relay.install` 重送(例如營運者開通後重新安裝)只是叫我們馬上重連,session 要能接回。
+        let mut previous: Option<Pairing> = None;
         loop {
-            // 每一輪是一份新的配對狀態(沒有、壞掉、或剛換掉):保留中的 session 一律結束。
-            self.settings.registry.clear();
             let pairing = match self.control.shared.store.load() {
                 Ok(Some(pairing)) => pairing,
                 Ok(None) => {
+                    self.settings.registry.clear();
+                    previous = None;
                     self.control.set(RelayState::NotConfigured, None);
                     self.wait_for_change(None).await;
                     continue;
                 }
                 Err(_) => {
+                    self.settings.registry.clear();
+                    previous = None;
                     // 壞掉的配對檔當成沒有配對(不連);只記一次。
                     if !std::mem::replace(&mut warned_malformed, true) {
                         self.log.record("relay pairing file is malformed; relay mode is off");
@@ -267,6 +275,10 @@ impl Supervisor {
                 }
             };
             warned_malformed = false;
+            if previous.as_ref() != Some(&pairing) {
+                self.settings.registry.clear();
+            }
+            previous = Some(pairing.clone());
             backoff.reset();
             self.serve_pairing(&pairing, &mut backoff).await;
         }
@@ -309,9 +321,10 @@ impl Supervisor {
                 () = self.control.shared.changed.notified() => true,
                 () = tokio::time::sleep(CONFIG_POLL) => false,
             };
-            let latest = self.control.shared.store.load().ok().flatten();
-            if latest.as_ref() != current {
-                return;
+            // 讀檔暫時失敗(另一個程序正在改寫等)不能當成「配對被移除」:保留原本的判斷,只有讀到 None 或不同的內容才算變了。
+            match self.control.shared.store.load() {
+                Ok(latest) if latest.as_ref() != current => return,
+                Ok(_) | Err(_) => {}
             }
             if requested && current.is_some() && self.control.status().state == RelayState::Waiting {
                 return;

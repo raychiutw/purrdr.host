@@ -186,6 +186,15 @@ impl ReceiveState {
         self.expected - 1
     }
 
+    /// 看這個序號到了會是什麼結果,但不記錄收到(要先確定交得出去才 `arrive`)。
+    pub fn classify(&self, seq: u64) -> Arrival {
+        match seq.cmp(&self.expected) {
+            std::cmp::Ordering::Equal => Arrival::Deliver,
+            std::cmp::Ordering::Less => Arrival::Duplicate,
+            std::cmp::Ordering::Greater => Arrival::Gap,
+        }
+    }
+
     pub fn arrive(&mut self, seq: u64) -> Arrival {
         match seq.cmp(&self.expected) {
             std::cmp::Ordering::Equal => {
@@ -489,6 +498,7 @@ mod tests {
     #[test]
     fn the_session_id_never_appears_in_debug_output() {
         let id = SessionId::parse("00112233445566778899aabbccddeeff").unwrap();
-        assert!(!format!("{id:?}").contains("0011"));
+        // 精確比對:只斷言「不含 0011」會被 derive(Debug) 的十進位輸出(`[0, 17, ...]`)蒙混過去。
+        assert_eq!(format!("{id:?}"), "SessionId(..)");
     }
 }

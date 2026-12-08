@@ -20,7 +20,7 @@
 
 ## 重新產生與檢查
 
-向量檔由 `host-service/service/tests/relay_resume_vectors.rs` 產生並逐欄比對。案例的預期值是手寫在測試裡的規格,不是從實作算出來的:
+向量檔由 `host-service/service/tests/relay_resume_vectors.rs` 產生並逐欄比對。預期值是手寫在測試裡的規格,不是從實作算出來的:`frames` 的位元組依本文件與 ADR-0029 的線格式在測試裡手寫,與 `encode()` 逐 byte 比對(向量裡的 `plaintext` 是手寫位元組,不是 `encode()` 的輸出);`framing.malformed` 的位元組也是手寫;`send_buffer`、`receive`、`ack_policy` 的 `expect` 手寫。只有 `framing.multi_part` 的各段摘要是實作切出來的(測試另以手寫的每段上限驗證)。向量位元組沒有因此改變,對拍的 app 端不需要動作:
 
 ```sh
 cd host-service

@@ -289,6 +289,34 @@ mod done_push {
         assert!(bodies.iter().all(|body| body["key"] == PHONE_KEY && body["workspace"] == "demo"), "{bodies:?}");
     }
 
+    /// 關了 shell_done 的裝置收不到 shell 指令完成推播,其他裝置照收(raychiutw/purrdr.host#246)。
+    #[tokio::test]
+    async fn a_device_with_shell_done_off_gets_no_shell_completion_push_while_others_do() {
+        const WATCH_KEY: &str = "3333333333333333333333333333333333333333333333333333333333333333";
+        let (home, tools, backend) = (TempDir::new().unwrap(), TempDir::new().unwrap(), FakePushBackend::start());
+        let watch = home.path().join(".purrdr").join("push-watch");
+        std::fs::create_dir_all(&watch).unwrap();
+        std::fs::write(
+            watch.join("pairing"),
+            format!("purrdr-push 1\nendpoint={}\nkey={WATCH_KEY}\nshell_done=off\n", backend.endpoint()),
+        )
+        .unwrap();
+        let herdr = herdr_with_shell_panes(busy()).await;
+        let _service = start(&home, &tools, &backend, &herdr).await;
+
+        after_more_queries(&herdr, 4 * 6).await;
+        herdr.set_reply("pane.process_info", idle());
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while done_bodies(&backend).iter().filter(|body| body["key"] == PHONE_KEY).count() < 4 {
+            assert!(tokio::time::Instant::now() < deadline, "等不到 done 推播:{:?}", backend.bodies());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        after_more_queries(&herdr, 4 * 3).await;
+
+        let bodies = done_bodies(&backend);
+        assert!(bodies.iter().all(|body| body["key"] != WATCH_KEY), "關了的裝置不該收到:{bodies:?}");
+    }
+
     #[tokio::test]
     async fn a_brief_command_does_not_push() {
         let (home, tools, backend) = (TempDir::new().unwrap(), TempDir::new().unwrap(), FakePushBackend::start());

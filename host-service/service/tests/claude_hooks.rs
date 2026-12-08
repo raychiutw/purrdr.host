@@ -103,10 +103,17 @@ impl Harness {
 /// 目前版本 hook 接的全部事件(`missing_events` 在完全沒裝時就是這份)。
 const ALL_EVENTS: [&str; 4] = ["PreToolUse", "PostToolUse", "Stop", "PermissionRequest"];
 
-/// 全裝或全沒裝的狀態;`missing_events` 裝好是空陣列，完全沒裝是全部事件。
+/// 目前版本的 hook 版本(事件集合或指令內容改變時加一)。
+const HOOK_VERSION: u64 = 1;
+
+/// 全裝或全沒裝的狀態;`missing_events` 裝好是空陣列，完全沒裝是全部事件;裝好時回 `hook_version`。
 fn state(kind: &str, request_id: &str, hooks_active: bool, claude_found: bool) -> Value {
     let missing: &[&str] = if hooks_active { &[] } else { &ALL_EVENTS };
-    json!({"type": kind, "request_id": request_id, "hooks_active": hooks_active, "claude_found": claude_found, "missing_events": missing})
+    let mut state = json!({"type": kind, "request_id": request_id, "hooks_active": hooks_active, "claude_found": claude_found, "missing_events": missing});
+    if hooks_active {
+        state["hook_version"] = json!(HOOK_VERSION);
+    }
+    state
 }
 
 /// 舊版主機服務裝的設定:只有 PreToolUse／PostToolUse／Stop(沒有 PermissionRequest)。
@@ -450,4 +457,117 @@ async fn install_refuses_legacy_entries_without_a_journal_and_works_after_remove
     harness.remove().await;
     let installed = harness.install().await;
     assert_eq!(installed["hooks_active"], true, "{installed}");
+}
+
+#[tokio::test]
+async fn remove_after_reinstall_keeps_edits_the_user_made_between_the_first_install_and_the_reinstall() {
+    let original = "{\n  \"model\": \"opus\"\n}\n";
+    let harness = Harness::start().await;
+    write_legacy_install(&harness, original);
+    // 使用者在第一次安裝之後自己改了設定(加一個鍵與一組自己的 hook)。
+    let mut edited: Value = serde_json::from_str(&harness.read(SETTINGS).unwrap()).unwrap();
+    edited["theme"] = json!("dark");
+    edited["hooks"]["Stop"].as_array_mut().unwrap().push(user_group("echo mine"));
+    harness.write(SETTINGS, &serde_json::to_string_pretty(&edited).unwrap());
+
+    let installed = harness.install().await;
+    assert_eq!(installed["missing_events"], json!([]), "{installed}");
+    harness.remove().await;
+
+    let settings = harness.settings();
+    assert_eq!(settings["model"], "opus", "{settings}");
+    assert_eq!(settings["theme"], "dark", "還原不能蓋掉使用者之後的修改: {settings}");
+    assert_eq!(settings["hooks"]["Stop"], json!([user_group("echo mine")]), "{settings}");
+    assert!(own_commands(&settings).is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_reinstall_keeps_the_previous_journal() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let original = "{\n  \"model\": \"opus\"\n}\n";
+    let harness = Harness::start().await;
+    write_legacy_install(&harness, original);
+    let journal_before = harness.read(".purrdr/claude-hooks/journal.json").unwrap();
+    // 設定檔所在資料夾唯讀:寫設定一定失敗。
+    let directory = harness.path(".claude");
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let reply = harness.install().await;
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert_eq!(reply["type"], "error", "{reply}");
+    assert_eq!(
+        harness.read(".purrdr/claude-hooks/journal.json").as_deref(),
+        Some(journal_before.as_str()),
+        "設定寫入失敗時,唯一有效的安裝紀錄不能不見"
+    );
+    harness.remove().await;
+    assert_eq!(harness.read(SETTINGS).as_deref(), Some(original), "之後還能照紀錄還原");
+}
+
+#[tokio::test]
+async fn status_reports_the_installed_hook_version_only_when_this_service_installed_it() {
+    let harness = Harness::start().await;
+    assert!(harness.status().await.get("hook_version").is_none(), "沒安裝:不回版本");
+
+    let installed = harness.install().await;
+    assert_eq!(installed["hook_version"], HOOK_VERSION, "{installed}");
+    let status = harness.status().await;
+    assert_eq!(status["hook_version"], HOOK_VERSION, "{status}");
+
+    harness.remove().await;
+    assert!(harness.status().await.get("hook_version").is_none(), "移除後不回版本");
+}
+
+#[tokio::test]
+async fn status_reports_the_version_the_install_record_says_not_the_current_one() {
+    // 紀錄記的是舊版本(例如更新主機服務之後 hook 內容換了,但還沒重新安裝):status 照紀錄回,app 才看得出過時。
+    let harness = Harness::start().await;
+    harness.install().await;
+    let journal_path = ".purrdr/claude-hooks/journal.json";
+    let mut journal: Value = serde_json::from_str(&harness.read(journal_path).unwrap()).unwrap();
+    journal["hookVersion"] = json!(0);
+    harness.write(journal_path, &journal.to_string());
+
+    let status = harness.status().await;
+
+    assert_eq!(status["hook_version"], 0, "{status}");
+    assert_ne!(status["hook_version"], HOOK_VERSION);
+}
+
+#[tokio::test]
+async fn status_omits_the_hook_version_for_an_install_record_from_before_it_existed() {
+    let harness = Harness::start().await;
+    write_legacy_install(&harness, "{\n  \"model\": \"opus\"\n}\n");
+
+    let status = harness.status().await;
+
+    assert!(status.get("hook_version").is_none(), "舊紀錄沒有版本:視為未知,不是最新: {status}");
+    assert_eq!(status["missing_events"], json!(["PermissionRequest"]));
+    // 補齊事件的重新安裝之後,紀錄記下目前版本。
+    let installed = harness.install().await;
+    assert_eq!(installed["hook_version"], HOOK_VERSION, "{installed}");
+}
+
+#[tokio::test]
+async fn install_backfills_the_hook_version_when_the_events_are_complete_but_the_record_has_none() {
+    let harness = Harness::start().await;
+    harness.install().await;
+    let journal_path = ".purrdr/claude-hooks/journal.json";
+    let mut journal: Value = serde_json::from_str(&harness.read(journal_path).unwrap()).unwrap();
+    journal.as_object_mut().unwrap().remove("hookVersion");
+    harness.write(journal_path, &journal.to_string());
+    let settings_before = harness.read(SETTINGS);
+    assert!(harness.status().await.get("hook_version").is_none(), "前提:紀錄沒有版本");
+
+    let installed = harness.install().await;
+
+    assert_eq!(installed["hook_version"], HOOK_VERSION, "{installed}");
+    assert_eq!(harness.read(SETTINGS), settings_before, "settings.json 不變");
+    let mut after: Value = serde_json::from_str(&harness.read(journal_path).unwrap()).unwrap();
+    assert_eq!(after["hookVersion"], HOOK_VERSION);
+    after.as_object_mut().unwrap().remove("hookVersion");
+    assert_eq!(after, journal, "紀錄其餘欄位(含 original)不動");
 }

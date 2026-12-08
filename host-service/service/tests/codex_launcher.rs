@@ -602,7 +602,7 @@ mod launcher_script {
             let path = self.real_bin.join("herdr");
             std::fs::write(
                 &path,
-                "#!/bin/sh\n[ \"${FAKE_PANE_GONE:-}\" = 1 ] && { echo '{\"error\":{\"code\":\"pane_not_found\"}}'; exit 1; }\nprintf '{\"id\":\"x\",\"result\":{\"pane\":{\"agent_session\":{\"id\":\"019e1111-2222-7333-8444-555566667777\"},\"pane_id\":\"p_1\",\"terminal_title\":\"%s\"},\"type\":\"pane_info\"}}\\n' \"${FAKE_TITLE:-}\"\n",
+                "#!/bin/sh\n[ \"${FAKE_PANE_GONE:-}\" = 1 ] && { echo '{\"error\":{\"code\":\"pane_not_found\"}}'; exit 1; }\n[ -n \"${FAKE_OUTPUT:-}\" ] && { printf '%s\\n' \"$FAKE_OUTPUT\"; exit 0; }\nprintf '{\"id\":\"x\",\"result\":{\"pane\":{\"agent_session\":{\"id\":\"019e1111-2222-7333-8444-555566667777\"},\"pane_id\":\"p_1\",\"terminal_title\":\"%s\"},\"type\":\"pane_info\"}}\\n' \"${FAKE_TITLE:-}\"\n",
             )
             .unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -872,6 +872,80 @@ mod launcher_script {
 
     #[cfg(target_os = "macos")]
     #[tokio::test]
+    async fn on_macos_only_the_interactive_entry_points_start_the_title_watcher() {
+        for (arguments, expects_marker) in [
+            (vec![], true),
+            (vec!["resume"], true),
+            (vec!["fork"], true),
+            (vec!["--search"], true),
+            // 帶值的旗標:值不是子命令,仍是互動式 TUI。
+            (vec!["--model", "gpt-5"], true),
+            (vec!["-c", "model=x", "--search"], true),
+            (vec!["--model", "gpt-5", "resume"], true),
+            (vec!["hello world"], true),
+            (vec!["exec", "hi"], false),
+            (vec!["e", "hi"], false),
+            (vec!["review"], false),
+            (vec!["mcp", "list"], false),
+            (vec!["mcp-server"], false),
+            (vec!["app-server"], false),
+            (vec!["app"], false),
+            (vec!["login"], false),
+            (vec!["logout"], false),
+            (vec!["proxy"], false),
+            (vec!["completion", "zsh"], false),
+            (vec!["apply"], false),
+            (vec!["a"], false),
+            (vec!["cloud"], false),
+            (vec!["debug"], false),
+            (vec!["features", "list"], false),
+            (vec!["sandbox"], false),
+        ] {
+            let scene = scene().await;
+            scene.write_config(".codex/config.toml", TITLE_CONFIG);
+            scene.install_fake_herdr();
+            let mut environment = WATCH.to_vec();
+            environment.push(("FAKE_TITLE", "spinner project"));
+
+            scene.run(&environment, &arguments);
+
+            assert_eq!(scene.wait_for_marker(5).await, expects_marker, "{arguments:?}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn on_macos_a_pretty_printed_title_with_a_thread_id_leaves_no_marker() {
+        let scene = scene().await;
+        scene.write_config(".codex/config.toml", TITLE_CONFIG);
+        scene.install_fake_herdr();
+        let mut environment = WATCH.to_vec();
+        environment.push((
+            "FAKE_OUTPUT",
+            r#"{"result":{"pane":{"terminal_title": "⠋ proj 019e5c1a-2b3c-7d4e-8f9a-1b2c3d4e5f60"}}}"#,
+        ));
+
+        scene.run(&environment, &["resume"]);
+
+        assert!(!scene.wait_for_marker(4).await, "冒號後有空白的 JSON 也要讀得到標題");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn on_macos_unparseable_pane_output_reaches_no_conclusion() {
+        let scene = scene().await;
+        scene.write_config(".codex/config.toml", TITLE_CONFIG);
+        scene.install_fake_herdr();
+        let mut environment = WATCH.to_vec();
+        environment.push(("FAKE_OUTPUT", "not json at all"));
+
+        scene.run(&environment, &["resume"]);
+
+        assert!(!scene.wait_for_marker(4).await, "看不懂的輸出:不下結論、不寫標記");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
     async fn on_macos_a_pane_that_is_gone_or_a_missing_herdr_leaves_no_marker() {
         let scene = scene().await;
         scene.write_config(".codex/config.toml", TITLE_CONFIG);
@@ -1012,11 +1086,18 @@ mod powershell_script {
             }
             // 自己的隱藏主控台：平行測試的 Windows PowerShell 結束時會改回共用主控台的標題(#270)。
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            // 提升狀態不走環境變數(使用者設了不該關掉保護):以 ELEVATED 偽變數指定,改成 dot-source 後覆寫區塊的 Test-PurrdrElevated。
+            let mut elevation_override = String::new();
+            for (name, value) in environment {
+                if *name == "PURRDR_CODEX_ELEVATED" {
+                    elevation_override = format!("function Test-PurrdrElevated {{ {} }}; ", if *value == "1" { "$true" } else { "$false" });
+                }
+            }
             let mut command = Command::new(shell);
             command
                 .creation_flags(CREATE_NO_WINDOW)
                 .args(["-NoProfile", "-NonInteractive", "-Command"])
-                .arg(format!(". '{}'; {script}; exit $LASTEXITCODE", profile.display()))
+                .arg(format!(". '{}'; {elevation_override}{script}; exit $LASTEXITCODE", profile.display()))
                 .env("PATH", std::env::join_paths(paths).unwrap())
                 .env("USERPROFILE", self.harness.path(""))
                 .env("HOME", self.harness.path(""));
@@ -1026,12 +1107,11 @@ mod powershell_script {
                 "HERDR_SOCKET_PATH",
                 "HERDR_BIN_PATH",
                 "CODEX_HOME",
-                "PURRDR_CODEX_ELEVATED",
                 "PURRDR_CODEX_TITLE_WAIT",
             ] {
                 command.env_remove(name);
             }
-            for (name, value) in environment {
+            for (name, value) in environment.iter().filter(|(name, _)| *name != "PURRDR_CODEX_ELEVATED") {
                 command.env(name, value);
             }
             let output = command.output().ok()?;
@@ -1268,6 +1348,50 @@ mod powershell_script {
             };
             assert_eq!(outcome.lines, ["resume"], "{shell}: {}", outcome.errors);
             assert!(scene.marker_exists(), "{shell}:標題一直沒有 thread ID,要寫標記");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_non_interactive_subcommand_starts_no_title_watcher_and_leaves_no_marker() {
+        let scene = scene().await;
+        scene.harness.write(".codex/config.toml", TITLE_CONFIG);
+        for shell in SHELLS {
+            let _ = std::fs::remove_file(scene.harness.path(MARKER));
+            let mut environment = IN_PANE.to_vec();
+            environment.extend([
+                NOT_ELEVATED,
+                ("PURRDR_CODEX_TITLE_WAIT", "2"),
+                ("FAKE_CODEX_SLEEP", "5"),
+                ("FAKE_CODEX_EXIT", "3"),
+                ("FAKE_TITLE", "proj"),
+            ]);
+            let Some(outcome) = scene.run_in(shell, true, &environment, "codex exec hi") else {
+                continue;
+            };
+            assert_eq!(outcome.lines, ["exec", "hi"], "{shell}: {}", outcome.errors);
+            assert!(!scene.marker_exists(), "{shell}:exec 不會改標題,不能寫標記(即使結束碼不是 0)");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_interactive_launch_with_a_flag_value_is_still_watched() {
+        // `codex --model x`:旗標的值不是子命令,仍是互動式 TUI,標題沒有 thread ID 要寫標記。
+        let scene = scene().await;
+        scene.harness.write(".codex/config.toml", TITLE_CONFIG);
+        for shell in SHELLS {
+            let _ = std::fs::remove_file(scene.harness.path(MARKER));
+            let mut environment = IN_PANE.to_vec();
+            environment.extend([
+                NOT_ELEVATED,
+                ("PURRDR_CODEX_TITLE_WAIT", "2"),
+                ("FAKE_CODEX_SLEEP", "10"),
+                ("FAKE_TITLE", "proj"),
+            ]);
+            let Some(outcome) = scene.run_in(shell, true, &environment, "codex --model gpt-5") else {
+                continue;
+            };
+            assert_eq!(outcome.lines, ["--model", "gpt-5"], "{shell}: {}", outcome.errors);
+            assert!(scene.marker_exists(), "{shell}:帶值的旗標不是子命令,要看標題並在沒有 thread ID 時寫標記");
         }
     }
 

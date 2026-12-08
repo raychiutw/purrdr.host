@@ -15,7 +15,7 @@ use std::sync::Mutex;
 
 use crate::atomic_file::{write_atomically, write_atomically_with_mode};
 use crate::claude_usage::{FileState, Journal, hex_digest, home_relative_path, single_entry_journal};
-use crate::codex_profile::{ProfileLauncher, known_documents_directory};
+use crate::codex_profile::{NON_INTERACTIVE_SUBCOMMANDS, ProfileLauncher, known_documents_directory};
 use crate::connection::error;
 use crate::protocol::{ClientMessage, CodexLauncherInstallResult, CodexLauncherRemoveResult, CodexLauncherStatusResult, ErrorCode, ServerMessage};
 use crate::transcript::TranscriptEnvironment;
@@ -34,7 +34,7 @@ static SERIAL: Mutex<()> = Mutex::new(());
 /// 啟動器。找 PATH 上「不是自己」的 codex(跳過 `~/.local/bin` 與指向同一檔案的路徑),找不到就 exit 127;
 /// 在 herdr pane 裡(`HERDR_ENV=1` 或有 `HERDR_PANE_ID`)確保命令列有且只有一個 `--no-daemon`(`--` 之後不動),
 /// pane 外原樣交給真的 codex。
-const LAUNCHER_SCRIPT: &str = r##"#!/bin/sh
+const LAUNCHER_SCRIPT_TEMPLATE: &str = r##"#!/bin/sh
 # Purrdr 的 Codex 啟動器：由 Purrdr 安裝，在 Purrdr 移除「Codex 啟動器」就會還原。
 # 在 herdr 的 pane 裡執行時，預設加上 --no-daemon(不連共用 daemon,session 才會算在這個 pane);
 # 只有 macOS 且 Codex 的標題已設定含 thread-id 才省略(ADR-0028);其餘參數原樣傳下去。
@@ -60,10 +60,20 @@ if [ -z "$real" ]; then
 fi
 remaining=$#
 seen_no_daemon=
+# 第一個不是旗標的參數:落在已知的非互動子命令清單(exec、review、mcp、login 等,取自 `codex --help`)就不看標題;
+# 其餘(沒給、resume、fork、旗標與旗標的值如 `--model x`、提示文字)都當互動式 TUI。
+first_command=
+command_seen=
 while [ "$remaining" -gt 0 ]; do
   argument=$1
   shift
   remaining=$((remaining - 1))
+  if [ -z "$command_seen" ] && [ "$argument" != "--" ]; then
+    case $argument in
+      -*) ;;
+      *) command_seen=1; first_command=$argument ;;
+    esac
+  fi
   if [ "$argument" = "--" ]; then
     set -- "$@" "--"
     while [ "$remaining" -gt 0 ]; do
@@ -117,6 +127,12 @@ fi
 if [ -z "$seen_no_daemon" ] && [ -n "$in_pane" ]; then
   if [ -z "$share_daemon" ]; then
     set -- --no-daemon "$@"
+  elif case $first_command in
+    @NON_INTERACTIVE_SUBCOMMANDS@) true ;;
+    *) false ;;
+  esac; then
+    # 非互動的子命令:不會改 pane 標題,沒有東西可驗證。
+    :
   else
     # 連共用 daemon 的前提是標題帶 thread ID:啟動後在背景最多看 PURRDR_CODEX_TITLE_WAIT 秒(預設 30),
     # 標題仍沒有可解析的 thread ID 就寫標記檔,下次啟動回到 --no-daemon。Codex 先結束、pane 不見或找不到 herdr 都不下結論。
@@ -130,7 +146,9 @@ if [ -z "$seen_no_daemon" ] && [ -n "$in_pane" ]; then
       while :; do
         kill -0 "$launcher_pid" 2>/dev/null || exit 0
         output=$(herdr pane get "$HERDR_PANE_ID" 2>/dev/null) || exit 0
-        title=$(printf '%s' "$output" | sed -n 's/.*"terminal_title":"\([^"]*\)".*/\1/p')
+        # 輸出看不懂(沒有 terminal_title 欄位)就不下結論;冒號前後可能有空白(pretty-printed JSON)。
+        printf '%s' "$output" | grep -Eq '"terminal_title" *: *("|null)' || exit 0
+        title=$(printf '%s' "$output" | sed -n 's/.*"terminal_title" *: *"\([^"]*\)".*/\1/p')
         if printf '%s' "$title" | grep -Eq '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{5}'; then
           rm -f "$marker"
           exit 0
@@ -145,6 +163,11 @@ if [ -z "$seen_no_daemon" ] && [ -n "$in_pane" ]; then
 fi
 exec "$real" "$@"
 "##;
+
+/// 啟動器腳本:把非互動子命令清單(與 PowerShell 啟動器共用的單一來源)填進樣板。
+fn launcher_script() -> String {
+    LAUNCHER_SCRIPT_TEMPLATE.replace("@NON_INTERACTIVE_SUBCOMMANDS@", &NON_INTERACTIVE_SUBCOMMANDS.join("|"))
+}
 
 /// 啟動器檔案的寫法(測試用來模擬寫入失敗)。
 type LauncherWriter = dyn Fn(&Path, &[u8]) -> Result<(), CodexLauncherFailure>;
@@ -320,7 +343,8 @@ impl CodexLauncher {
             FileState::File(_) if owned => {}
             FileState::File(_) | FileState::Unusable => return Err(CodexLauncherFailure::Exists),
         }
-        let contents = LAUNCHER_SCRIPT.as_bytes();
+        let script = launcher_script();
+        let contents = script.as_bytes();
         if owned && inspection.launcher.contents() == Some(contents) && self.journal_matches(&inspection, contents) {
             return self.state();
         }
@@ -518,6 +542,49 @@ fn reply(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn both_launcher_scripts_share_the_same_non_interactive_subcommand_list() {
+        let expected = [
+            "exec",
+            "e",
+            "review",
+            "login",
+            "logout",
+            "mcp",
+            "mcp-server",
+            "plugin",
+            "app-server",
+            "remote-control",
+            "app",
+            "completion",
+            "update",
+            "doctor",
+            "sandbox",
+            "debug",
+            "apply",
+            "a",
+            "queue",
+            "archive",
+            "delete",
+            "migrate-rollouts",
+            "migrate-nfs-db",
+            "unarchive",
+            "cloud",
+            "exec-server",
+            "features",
+            "proxy",
+            "help",
+        ];
+        assert_eq!(crate::codex_profile::NON_INTERACTIVE_SUBCOMMANDS, expected);
+
+        let sh_pattern = format!("    {}) true ;;", expected.join("|"));
+        assert!(super::launcher_script().contains(&sh_pattern), "sh 腳本的清單與常數不一致");
+
+        let ps_list = format!("@({})", expected.iter().map(|name| format!("'{name}'")).collect::<Vec<_>>().join(","));
+        let block = String::from_utf8(crate::codex_profile::block_bytes()).unwrap();
+        assert!(block.contains(&ps_list), "PowerShell 腳本的清單與常數不一致");
+    }
+
     #[cfg(unix)]
     mod posix {
         use serde_json::json;

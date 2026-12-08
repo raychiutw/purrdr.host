@@ -1410,7 +1410,7 @@ extension HostServiceProtocol {
         public var homeDirectory: String?
         /// 主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。
         public var hostId: String?
-        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。host_identity(0.58.0 起,raychiutw/purrdr.host#204:welcome.host_identity 帶主機身分公鑰,hello 的選填 challenge 換簽章)。paged_tool_output(0.58.0 起,raychiutw/purrdr.host#200:截斷的工具結果帶 truncated 與 source,conversation.tool_output 以 source 分頁讀全文,單頁上限 1 MiB、照樣遮蔽機密)。login_shell(0.58.0 起,raychiutw/purrdr.host#208、ADR-0010:shell.open／attach／detach／input／resize／close／list,主機服務以 PTY 持有主機使用者的登入 Shell，app 只送按鍵 bytes，不能指定要執行的程式)。shell_activity(0.58.0 起,raychiutw/purrdr.host#203:agents.list 的 panes[].shell_activity 帶純終端機 Pane 的工作中／閒置,指令在前景跑完時沿用既有的完成推播)。device_approval(0.58.0 起，raychiutw/purrdr.host#205、ADR-0026:新裝置待核准——帶 device_approval 配對的裝置權杖先是待核准，由已核准且非唯讀的裝置以 device_approvals.subscribe 收請求、device_approval.answer 核准或拒絕;驗證碼只顯示在新裝置上，由核准的人輸入，見 DeviceApprovalAnswer)。push_status_key_hash(0.58.0 起，raychiutw/purrdr.host#214:push.status.result 在這支裝置已有推播配對時多回 key_hash，app 重裝後可據此先撤銷後台的舊配對)。push_preview(0.58.0 起，raychiutw/purrdr.host#215:push.install 的 pairing 與 push.update_muted 可帶 include_preview，開了才讓「完成」「需要你」的推播多帶最後回覆的開頭;push.status.result 回目前設定)。shell_input_modes(0.58.0 起，raychiutw/purrdr.host#209:登入 Shell 的輸入模式(DECCKM、Kitty 鍵盤協定等)變動時送 shell.input_modes，pane.terminal.replay.end 多帶 kitty_keyboard_flags;herdr Pane 拿不到程式設定的模式，不送)。codex_live(0.58.0 起，raychiutw/purrdr.host#206:conversation.open 的 live 與 conversation.live,主機服務接上 Codex TUI 所用的共用 app-server daemon，推送正在生成的回覆與即時層狀態;不支援時回報原因，對話照常從對話紀錄讀)。codex_approval(0.58.0 起,raychiutw/purrdr.host#211:Codex 共用 daemon 的核准與提問以 agent_requests 送到裝置;旗標只代表這個主機服務版本會處理，不保證請求會來——Codex 卡片只在 TUI 連到共用 daemon 時才出現，Windows 與 --no-daemon 不會產生，沒有卡片不是錯誤，Codex 照常在終端機詢問)。antigravity_approval(0.58.0 起，raychiutw/purrdr.host#207:antigravity_hooks.status／install／remove,Antigravity 的指令經 PreToolUse hook 送到裝置核准，以 permission.answer 的 allow_once／deny 回答)。relay_mode(0.58.0 起，raychiutw/purrdr.host#219:relay.status／install／remove 與經中繼服務連線;只有主機服務啟用中繼模式時才宣告)。codex_pane_title(raychiutw/purrdr.host#229、ADR-0028:codex_pane_title.status／install／restore，在 Codex 的 config.toml 標題設定加上 thread ID，主機服務才能把 Codex 的 Pane 對到正確的 thread)。舊版主機沒有這個欄位，等於沒有任何功能。
+        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。host_identity(0.58.0 起,raychiutw/purrdr.host#204:welcome.host_identity 帶主機身分公鑰,hello 的選填 challenge 換簽章)。paged_tool_output(0.58.0 起,raychiutw/purrdr.host#200:截斷的工具結果帶 truncated 與 source,conversation.tool_output 以 source 分頁讀全文,單頁上限 1 MiB、照樣遮蔽機密)。login_shell(0.58.0 起,raychiutw/purrdr.host#208、ADR-0010:shell.open／attach／detach／input／resize／close／list,主機服務以 PTY 持有主機使用者的登入 Shell，app 只送按鍵 bytes，不能指定要執行的程式)。shell_activity(0.58.0 起,raychiutw/purrdr.host#203:agents.list 的 panes[].shell_activity 帶純終端機 Pane 的工作中／閒置,指令在前景跑完時沿用既有的完成推播)。device_approval(0.58.0 起，raychiutw/purrdr.host#205、ADR-0026:新裝置待核准——帶 device_approval 配對的裝置權杖先是待核准，由已核准且非唯讀的裝置以 device_approvals.subscribe 收請求、device_approval.answer 核准或拒絕;驗證碼只顯示在新裝置上，由核准的人輸入，見 DeviceApprovalAnswer)。push_status_key_hash(0.58.0 起，raychiutw/purrdr.host#214:push.status.result 在這支裝置已有推播配對時多回 key_hash，app 重裝後可據此先撤銷後台的舊配對)。push_preview(0.58.0 起，raychiutw/purrdr.host#215:push.install 的 pairing 與 push.update_muted 可帶 include_preview，開了才讓「完成」「需要你」的推播多帶最後回覆的開頭;push.status.result 回目前設定)。shell_input_modes(0.58.0 起，raychiutw/purrdr.host#209:登入 Shell 的輸入模式(DECCKM、Kitty 鍵盤協定等)變動時送 shell.input_modes，pane.terminal.replay.end 多帶 kitty_keyboard_flags;herdr Pane 拿不到程式設定的模式，不送)。codex_live(0.58.0 起，raychiutw/purrdr.host#206:conversation.open 的 live 與 conversation.live,主機服務接上 Codex TUI 所用的共用 app-server daemon，推送正在生成的回覆與即時層狀態;不支援時回報原因，對話照常從對話紀錄讀)。codex_approval(0.58.0 起,raychiutw/purrdr.host#211:Codex 共用 daemon 的核准與提問以 agent_requests 送到裝置;旗標只代表這個主機服務版本會處理，不保證請求會來——Codex 卡片只在 TUI 連到共用 daemon 時才出現，--no-daemon 不會產生,Windows 只在非提升權限且標題設定含 thread-id 時連 daemon(ADR-0028)，沒有卡片不是錯誤，Codex 照常在終端機詢問)。antigravity_approval(0.58.0 起，raychiutw/purrdr.host#207:antigravity_hooks.status／install／remove,Antigravity 的指令經 PreToolUse hook 送到裝置核准，以 permission.answer 的 allow_once／deny 回答)。relay_mode(0.58.0 起，raychiutw/purrdr.host#219:relay.status／install／remove 與經中繼服務連線;只有主機服務啟用中繼模式時才宣告)。push_shell_done(raychiutw/purrdr.host#246:push.install 的 pairing 與 push.update_muted 可帶 notify_shell_done，關閉後這支裝置收不到純 shell Pane 指令跑完的完成推播，Agent 的 done／blocked 不受影響;push.status.result 回目前設定)。codex_pane_title(raychiutw/purrdr.host#229、ADR-0028:codex_pane_title.status／install／restore，在 Codex 的 config.toml 標題設定加上 thread ID，主機服務才能把 Codex 的 Pane 對到正確的 thread)。舊版主機沒有這個欄位，等於沒有任何功能。
         public var features: [String]?
         public var hostIdentity: HostIdentity?
 
@@ -5586,12 +5586,15 @@ extension HostServiceProtocol {
         public var muted: [String]?
         /// 0.58.0 起(選用,raychiutw/purrdr.host#215;welcome.features 有 push_preview 才用):這支裝置開了「帶內容」——「完成」「需要你」的推播多帶 Agent 最後一則回覆的開頭(約 60 字、單行、去 Markdown、過機密偵測;疑似機密就不帶)。對話內容會經過 Purrdr 後台與 Apple 推播伺服器，所以預設關;沒給等同 false。寫成配對檔的 preview=1 一行。
         public var includePreview: Bool?
+        /// 0.58.0 起(選用,raychiutw/purrdr.host#246;welcome.features 有 push_shell_done 才用):這支裝置要不要收「純 shell Pane 指令跑完」的完成推播。預設開(沒給等同 true);false 寫成配對檔的 shell_done=off 一行。只管 shell Pane 的完成推播(跑超過約 10 秒的指令回到 shell,固定門檻不可調);Agent 的 done／blocked 仍只由靜音清單管，shell Pane 沒有 Agent、靜音清單對它無效。關閉後 shell_activity 照常回報。
+        public var notifyShellDone: Bool?
 
-        public init(endpoint: String, key: String, muted: [String]? = nil, includePreview: Bool? = nil) {
+        public init(endpoint: String, key: String, muted: [String]? = nil, includePreview: Bool? = nil, notifyShellDone: Bool? = nil) {
             self.endpoint = endpoint
             self.key = key
             self.muted = muted
             self.includePreview = includePreview
+            self.notifyShellDone = notifyShellDone
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -5599,6 +5602,7 @@ extension HostServiceProtocol {
             case key
             case muted
             case includePreview = "include_preview"
+            case notifyShellDone = "notify_shell_done"
         }
     }
 }
@@ -5619,8 +5623,10 @@ extension HostServiceProtocol {
         public var keyHash: String?
         /// 0.58.0 起(選用,raychiutw/purrdr.host#215;welcome.features 有 push_preview 才用):這支裝置有沒有開「帶內容」(見 PushPairing.include_preview);沒有配對時省略。
         public var includePreview: Bool?
+        /// 0.58.0 起(選用,raychiutw/purrdr.host#246;welcome.features 有 push_shell_done 才用):這支裝置有沒有開 shell 指令完成推播(見 PushPairing.notify_shell_done);沒有配對時省略。
+        public var notifyShellDone: Bool?
 
-        public init(requestId: String, pluginInstalled: Bool, paired: Bool, otherDevices: Int, directPush: Bool? = nil, keyHash: String? = nil, includePreview: Bool? = nil) {
+        public init(requestId: String, pluginInstalled: Bool, paired: Bool, otherDevices: Int, directPush: Bool? = nil, keyHash: String? = nil, includePreview: Bool? = nil, notifyShellDone: Bool? = nil) {
             self.requestId = requestId
             self.pluginInstalled = pluginInstalled
             self.paired = paired
@@ -5628,6 +5634,7 @@ extension HostServiceProtocol {
             self.directPush = directPush
             self.keyHash = keyHash
             self.includePreview = includePreview
+            self.notifyShellDone = notifyShellDone
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -5638,6 +5645,7 @@ extension HostServiceProtocol {
             case directPush = "direct_push"
             case keyHash = "key_hash"
             case includePreview = "include_preview"
+            case notifyShellDone = "notify_shell_done"
         }
     }
 }
@@ -5708,12 +5716,15 @@ extension HostServiceProtocol {
         public var muted: [String]
         /// 0.58.0 起(選用,raychiutw/purrdr.host#215;welcome.features 有 push_preview 才用):同步「帶內容」開關(見 PushPairing.include_preview)。沒給(舊 app)就保留配對檔原本的設定，不會被靜音同步關掉或打開。
         public var includePreview: Bool?
+        /// 0.58.0 起(選用,raychiutw/purrdr.host#246;welcome.features 有 push_shell_done 才用):同步 shell 指令完成推播開關(見 PushPairing.notify_shell_done)。沒給(舊 app)就保留配對檔原本的設定，不會被靜音同步洗掉。
+        public var notifyShellDone: Bool?
 
-        public init(requestId: String, deviceId: String, muted: [String], includePreview: Bool? = nil) {
+        public init(requestId: String, deviceId: String, muted: [String], includePreview: Bool? = nil, notifyShellDone: Bool? = nil) {
             self.requestId = requestId
             self.deviceId = deviceId
             self.muted = muted
             self.includePreview = includePreview
+            self.notifyShellDone = notifyShellDone
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -5721,6 +5732,7 @@ extension HostServiceProtocol {
             case deviceId = "device_id"
             case muted
             case includePreview = "include_preview"
+            case notifyShellDone = "notify_shell_done"
         }
     }
 }
@@ -6332,13 +6344,16 @@ extension HostServiceProtocol {
         public var lockedReason: String?
         /// 目前版本的 Purrdr hook 要接、但設定檔裡還沒有 Purrdr 項目的事件名稱(PreToolUse、PostToolUse、Stop、PermissionRequest)。空陣列表示已是最新;舊版主機服務裝的 hook 缺 PermissionRequest，會列出它，app 據此提示「需要更新」(重新 claude_hooks.install 補齊)。沒有這欄(舊版主機服務)視為未知，不要當成最新。只檢查每個事件有沒有 Purrdr 自己的項目，不比對 command 或 timeout 是否為最新;設定檔讀不到或不存在時回全部四個事件(意思是「沒裝」)。設定裡有 Purrdr 項目但安裝紀錄不見時，這欄仍會列出缺的事件，但 claude_hooks.install 會被拒絕(host_write_failed)，app 要顯示該錯誤並引導先 claude_hooks.remove 再 install。
         public var missingEvents: [String]?
+        /// 安裝在設定裡的 Purrdr hook 的版本(主機服務內建的版本號，hook 的事件集合或指令內容改變時加一;目前是 1)，由主機服務安裝時記進安裝紀錄。app 可拿它與「目前版本」比較提示更新(補事件以外的變更也看得出來)。設定裡沒有 Purrdr 項目、安裝紀錄不見、或是這個欄位出現之前的主機服務裝的(紀錄沒有版本)時沒有這欄;沒有這欄視為未知，不要當成最新。
+        public var hookVersion: Int?
 
-        public init(requestId: String, hooksActive: Bool, claudeFound: Bool, lockedReason: String? = nil, missingEvents: [String]? = nil) {
+        public init(requestId: String, hooksActive: Bool, claudeFound: Bool, lockedReason: String? = nil, missingEvents: [String]? = nil, hookVersion: Int? = nil) {
             self.requestId = requestId
             self.hooksActive = hooksActive
             self.claudeFound = claudeFound
             self.lockedReason = lockedReason
             self.missingEvents = missingEvents
+            self.hookVersion = hookVersion
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -6347,6 +6362,7 @@ extension HostServiceProtocol {
             case claudeFound = "claude_found"
             case lockedReason = "locked_reason"
             case missingEvents = "missing_events"
+            case hookVersion = "hook_version"
         }
     }
 }
@@ -6378,13 +6394,16 @@ extension HostServiceProtocol {
         public var lockedReason: String?
         /// 目前版本的 Purrdr hook 要接、但設定檔裡還沒有 Purrdr 項目的事件名稱(PreToolUse、PostToolUse、Stop、PermissionRequest)。空陣列表示已是最新;舊版主機服務裝的 hook 缺 PermissionRequest，會列出它，app 據此提示「需要更新」(重新 claude_hooks.install 補齊)。沒有這欄(舊版主機服務)視為未知，不要當成最新。只檢查每個事件有沒有 Purrdr 自己的項目，不比對 command 或 timeout 是否為最新;設定檔讀不到或不存在時回全部四個事件(意思是「沒裝」)。設定裡有 Purrdr 項目但安裝紀錄不見時，這欄仍會列出缺的事件，但 claude_hooks.install 會被拒絕(host_write_failed)，app 要顯示該錯誤並引導先 claude_hooks.remove 再 install。
         public var missingEvents: [String]?
+        /// 安裝在設定裡的 Purrdr hook 的版本(主機服務內建的版本號，hook 的事件集合或指令內容改變時加一;目前是 1)，由主機服務安裝時記進安裝紀錄。app 可拿它與「目前版本」比較提示更新(補事件以外的變更也看得出來)。設定裡沒有 Purrdr 項目、安裝紀錄不見、或是這個欄位出現之前的主機服務裝的(紀錄沒有版本)時沒有這欄;沒有這欄視為未知，不要當成最新。
+        public var hookVersion: Int?
 
-        public init(requestId: String, hooksActive: Bool, claudeFound: Bool, lockedReason: String? = nil, missingEvents: [String]? = nil) {
+        public init(requestId: String, hooksActive: Bool, claudeFound: Bool, lockedReason: String? = nil, missingEvents: [String]? = nil, hookVersion: Int? = nil) {
             self.requestId = requestId
             self.hooksActive = hooksActive
             self.claudeFound = claudeFound
             self.lockedReason = lockedReason
             self.missingEvents = missingEvents
+            self.hookVersion = hookVersion
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -6393,6 +6412,7 @@ extension HostServiceProtocol {
             case claudeFound = "claude_found"
             case lockedReason = "locked_reason"
             case missingEvents = "missing_events"
+            case hookVersion = "hook_version"
         }
     }
 }
@@ -6424,13 +6444,16 @@ extension HostServiceProtocol {
         public var lockedReason: String?
         /// 目前版本的 Purrdr hook 要接、但設定檔裡還沒有 Purrdr 項目的事件名稱(PreToolUse、PostToolUse、Stop、PermissionRequest)。空陣列表示已是最新;舊版主機服務裝的 hook 缺 PermissionRequest，會列出它，app 據此提示「需要更新」(重新 claude_hooks.install 補齊)。沒有這欄(舊版主機服務)視為未知，不要當成最新。只檢查每個事件有沒有 Purrdr 自己的項目，不比對 command 或 timeout 是否為最新;設定檔讀不到或不存在時回全部四個事件(意思是「沒裝」)。設定裡有 Purrdr 項目但安裝紀錄不見時，這欄仍會列出缺的事件，但 claude_hooks.install 會被拒絕(host_write_failed)，app 要顯示該錯誤並引導先 claude_hooks.remove 再 install。
         public var missingEvents: [String]?
+        /// 安裝在設定裡的 Purrdr hook 的版本(主機服務內建的版本號，hook 的事件集合或指令內容改變時加一;目前是 1)，由主機服務安裝時記進安裝紀錄。app 可拿它與「目前版本」比較提示更新(補事件以外的變更也看得出來)。設定裡沒有 Purrdr 項目、安裝紀錄不見、或是這個欄位出現之前的主機服務裝的(紀錄沒有版本)時沒有這欄;沒有這欄視為未知，不要當成最新。
+        public var hookVersion: Int?
 
-        public init(requestId: String, hooksActive: Bool, claudeFound: Bool, lockedReason: String? = nil, missingEvents: [String]? = nil) {
+        public init(requestId: String, hooksActive: Bool, claudeFound: Bool, lockedReason: String? = nil, missingEvents: [String]? = nil, hookVersion: Int? = nil) {
             self.requestId = requestId
             self.hooksActive = hooksActive
             self.claudeFound = claudeFound
             self.lockedReason = lockedReason
             self.missingEvents = missingEvents
+            self.hookVersion = hookVersion
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -6439,6 +6462,7 @@ extension HostServiceProtocol {
             case claudeFound = "claude_found"
             case lockedReason = "locked_reason"
             case missingEvents = "missing_events"
+            case hookVersion = "hook_version"
         }
     }
 }
@@ -7560,7 +7584,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 安裝 Codex 啟動器(raychiutw/purrdr.host#147,0.56.0 起;需要使用者同意,app 先取得同意再送)。在 ~/.local/bin/codex 放一個 POSIX sh 啟動器:在 herdr 的 pane 裡執行時(HERDR_ENV 為 1 或有 HERDR_PANE_ID)，確保命令列有且只有一個 --no-daemon(使用者已帶就不重複，-- 之後的參數不動)再交給 PATH 上真正的 codex，其他參數原樣傳下去;pane 外原樣交給真的 codex、不加任何參數。固定不連共用 daemon 的原因:herdr 以 SessionStart hook 讀「跑這個 session 的程序」的環境變數認 pane，連 daemon 時跑 session 的是 daemon，繼承的是最先啟動它的那個 pane，其他 pane 的 session 會被報成那個 pane;不連 daemon 時就是 TUI 本身，pane 身分本來就在，不需要也不再以 -c 注入。0.58.0 起舊版(注入 -c shell_environment_policy.set.*)的啟動器與 profile 區塊，只要有安裝紀錄且內容沒被改過，install 會換成新版。~/.local/bin/codex 已有別的檔案(使用者自己的 codex)時不覆蓋，回 codex_launcher_exists。app 先前經 SSH 裝的啟動器(有安裝紀錄)直接接手、不重複安裝。安裝紀錄在 ~/.purrdr/codex-launcher/journal.json(與 app 相同格式，記下建立的資料夾)。已裝好時結果相同。Windows(0.56.0 起,raychiutw/purrdr.host#165)不放檔案，改在 PowerShell 7 與 Windows PowerShell 5.1 的 profile(文件資料夾底下的 PowerShell、WindowsPowerShell 資料夾,OneDrive 或其他磁碟的重新導向都跟著走;PowerShell 7 的不存在就建立並記錄，5.1 的只在原本就存在時才寫，因為它預設禁止執行指令碼，新建只會讓每次開啟都報錯)各加一段以 # >>> Purrdr Codex launcher >>> 與 # <<< Purrdr Codex launcher <<< 包起來的 codex 函式，只在 HERDR_ENV 為 1(herdr 的 Pane)時才定義:確保有且只有一個 --no-daemon(不注入 Pane 身分)，其餘參數原樣交給真正的 codex，找不到時印出說明並以 127 結束。只增刪自己的區塊，使用者其他內容不動;profile 裡已有標記區塊但不是 Purrdr 寫的時回 codex_launcher_exists;UTF-16 編碼的 profile、讀取後到寫入前被改過的 profile 不編輯(回 host_write_failed)。不涵蓋:以 -NoProfile 啟動的 PowerShell、cmd、Git Bash 的 Pane。PowerShell 會自己吃掉命令列上單獨的 --。寫入類:唯讀裝置回 read_only_device。
+    /// 安裝 Codex 啟動器(raychiutw/purrdr.host#147,0.56.0 起;需要使用者同意,app 先取得同意再送)。在 ~/.local/bin/codex 放一個 POSIX sh 啟動器:在 herdr 的 pane 裡執行時(HERDR_ENV 為 1 或有 HERDR_PANE_ID)，確保命令列有且只有一個 --no-daemon(使用者已帶就不重複，-- 之後的參數不動)再交給 PATH 上真正的 codex，其他參數原樣傳下去;pane 外原樣交給真的 codex、不加任何參數。預設不連共用 daemon(只有 macOS 與 Windows 非提升權限、且 config.toml 的標題含 thread-id 時才省略 --no-daemon,ADR-0028)的原因:herdr 以 SessionStart hook 讀「跑這個 session 的程序」的環境變數認 pane，連 daemon 時跑 session 的是 daemon，繼承的是最先啟動它的那個 pane，其他 pane 的 session 會被報成那個 pane;不連 daemon 時就是 TUI 本身，pane 身分本來就在，不需要也不再以 -c 注入。0.58.0 起舊版(注入 -c shell_environment_policy.set.*)的啟動器與 profile 區塊，只要有安裝紀錄且內容沒被改過，install 會換成新版。~/.local/bin/codex 已有別的檔案(使用者自己的 codex)時不覆蓋，回 codex_launcher_exists。app 先前經 SSH 裝的啟動器(有安裝紀錄)直接接手、不重複安裝。安裝紀錄在 ~/.purrdr/codex-launcher/journal.json(與 app 相同格式，記下建立的資料夾)。已裝好時結果相同。Windows(0.56.0 起,raychiutw/purrdr.host#165)不放檔案，改在 PowerShell 7 與 Windows PowerShell 5.1 的 profile(文件資料夾底下的 PowerShell、WindowsPowerShell 資料夾,OneDrive 或其他磁碟的重新導向都跟著走;PowerShell 7 的不存在就建立並記錄，5.1 的只在原本就存在時才寫，因為它預設禁止執行指令碼，新建只會讓每次開啟都報錯)各加一段以 # >>> Purrdr Codex launcher >>> 與 # <<< Purrdr Codex launcher <<< 包起來的 codex 函式，只在 HERDR_ENV 為 1(herdr 的 Pane)時才定義:確保有且只有一個 --no-daemon(不注入 Pane 身分)，其餘參數原樣交給真正的 codex，找不到時印出說明並以 127 結束。只增刪自己的區塊，使用者其他內容不動;profile 裡已有標記區塊但不是 Purrdr 寫的時回 codex_launcher_exists;UTF-16 編碼的 profile、讀取後到寫入前被改過的 profile 不編輯(回 host_write_failed)。不涵蓋:以 -NoProfile 啟動的 PowerShell、cmd、Git Bash 的 Pane。PowerShell 會自己吃掉命令列上單獨的 --。寫入類:唯讀裝置回 read_only_device。
     public struct CodexLauncherInstall: Codable, Sendable, Equatable {
         public var requestId: String
 
@@ -7696,7 +7720,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 訂閱 Agent 的請求(0.56.0 起,raychiutw/purrdr.host#129;welcome.features 有 agent_requests 才能用):Agent 停下來等裝置回答的事，目前是 Claude、Antigravity 與 Codex 的權限請求(kind permission)與提問(kind question,要在 kinds 要求)。Codex 的卡片只在 Codex TUI 連到共用 app-server daemon 時才出現;Windows 與 --no-daemon 不會有,此時 Codex 照常在終端機詢問。唯讀裝置也能訂閱(只能看，不能回答)。回結果帶目前還在等的請求，之後以 agent_request.opened／agent_request.closed 推送，直到 agent_requests.unsubscribe 或連線結束。請求不因壅塞遺失:訂閱的待送超量時這些推送照送。請求只存在記憶體，不進任何紀錄檔。
+    /// 訂閱 Agent 的請求(0.56.0 起,raychiutw/purrdr.host#129;welcome.features 有 agent_requests 才能用):Agent 停下來等裝置回答的事，目前是 Claude、Antigravity 與 Codex 的權限請求(kind permission)與提問(kind question,要在 kinds 要求)。Codex 的卡片只在 Codex TUI 連到共用 app-server daemon 時才出現;--no-daemon 不會有,Windows 只在非提升權限且標題設定含 thread-id 時連 daemon(ADR-0028),此時 Codex 照常在終端機詢問。唯讀裝置也能訂閱(只能看，不能回答)。回結果帶目前還在等的請求，之後以 agent_request.opened／agent_request.closed 推送，直到 agent_requests.unsubscribe 或連線結束。請求不因壅塞遺失:訂閱的待送超量時這些推送照送。請求只存在記憶體，不進任何紀錄檔。
     public struct AgentRequestsSubscribe: Codable, Sendable, Equatable {
         public var requestId: String
         /// 這條訂閱的識別碼，推送訊息帶回;同一條連線不能重複。

@@ -6,10 +6,18 @@ name: 主機服務 Release
 # 兩種發行(更新頻道見 docs/adr/0001-update-channels.md):
 #   正式版(stable):合併進 master 或維護分支 release/*(修正版)且**主機服務版本號有變**(host-service/service/Cargo.toml 的 version)才發;
 #     版本高於已發行的所有正式版就標 Latest(不分 master 或 release/*;維護分支的修正版若是目前最新的正式版也標);舊版本線之後才發的修正版不標。
-#   beta:合併進 master、改到 host-service/ 但版本號沒變,就發 `<下一個正式版>-beta.N` 的 prerelease(不標 Latest),
+#   beta:合併進 master、改到 host-service/ 但版本號沒變,就發 `<下一個正式版>-beta.N` 的 prerelease(不標 Latest);
+#     N 取該次 run 的 github.run_number(每個 run 唯一,同時合併也不撞號;重跑同一個 run 沿用同一個 N),
+#     若同基底已公開的最大序號 + 1 更大則取後者(保險,只在 run_number 偏小時起作用);序號只代表順序,會跳號(例如 14 → 66),
+#     清理與主機的版本比較都依數字大小,不受影響(scripts/host-service-beta.sh next),
 #     建置前把 Cargo.toml／Cargo.lock 的版號改成 beta 版號(scripts/host-service-set-version.sh),執行檔回報的版本才會與 tag 一致;
 #     發完只留最近 20 個 beta(scripts/host-service-beta.sh prune),絕不刪正式版。release/* 不發 beta。
-# 同時發行的處理:序列化在 publish job 的 concurrency(正式版與 beta 分群組,見該處註解)。
+# 同時發行的處理(raychiutw/purrdr.host#273):
+#   版號:beta 序號取 run_number,兩個 run 同時算版號也不會撞號;正式版的版號來自 Cargo.toml,撞號(同版本已存在)就失敗、不覆蓋。
+#   發行:序列化在 publish job 的 concurrency(正式版與 beta 分群組,見該處註解),一個接一個發。
+#   較舊的 beta:run_number 較小的 beta 若排到後面才發(先被較新的 run 搶先公開),publish 發現同基底已有更高序號的 beta 公開,
+#     就跳過不發(log 一行、job 算成功,不動既有 Release);較新的 beta 已包含它的內容(master 線性),不會漏帶。
+#     排隊中被同群組後到的 beta 取代也是同理。正式版不受影響:不跳過、不會被取消。
 # 一律先建 draft、檔案上傳完才公開。也可手動觸發(gh workflow run host-service-release.yml --ref master),但同一個版本的 Release 已存在時失敗(不覆蓋)。
 # 試跑:gh workflow run host-service-release.yml --ref <分支> -f dry_run=true,任何分支都可，建置、打包到上傳前一步，
 # 不簽章(不進 release environment)、不建 tag／Release。判斷邏輯在 scripts/host-service-release-decision.sh。
@@ -62,6 +70,8 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           DRY_RUN: ${{ inputs.dry_run || false }}
           GH_TOKEN: ${{ github.token }}
+          RUN_NUMBER: ${{ github.run_number }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
           current="$(scripts/host-service-version.sh HEAD)"
@@ -73,8 +83,9 @@ jobs:
           echo "$decision" >> "$GITHUB_OUTPUT"
           version="$current"
           if [ "$(echo "$decision" | sed -n 's/^channel=//p')" = beta ]; then
-            # 已公開的 Release(含 prerelease,不含 draft)的 tag,用來算下一個正式版與 beta 序號。
-            version="$(scripts/host-service-release-tags.sh | scripts/host-service-beta.sh next "$current")"
+            # 已公開的 Release(含 prerelease,不含 draft)的 tag,用來算下一個正式版;序號取 run_number(不會撞號),
+            # 已公開的同基底最大序號 + 1 更大時取後者(整個 run 重跑時不上調,交給 superseded 跳過)。
+            version="$(scripts/host-service-release-tags.sh | scripts/host-service-beta.sh next "$current" "$RUN_NUMBER" "$RUN_ATTEMPT")"
             echo "beta 版號:$version" >&2
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -279,33 +290,58 @@ jobs:
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
 
+      # beta:同基底已有更高序號的 beta 公開了(較新的 run 先發完)就跳過這個較舊的:後面的步驟都看 skip,
+      # job 算成功、不動任何既有 Release。此步在 concurrency 群組內執行,與較新的 beta 的發行不會交錯。
+      # 正式版不檢查(不跳過);試跑只提示、不跳過,好讓整條路徑走完。
+      - name: 檢查是否已有較新的 beta
+        id: superseded
+        if: needs.version.outputs.channel == 'beta'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          DRY_RUN: ${{ needs.version.outputs.dry_run }}
+        run: |
+          set -euo pipefail
+          superseded="$(scripts/host-service-release-tags.sh | scripts/host-service-beta.sh superseded "$VERSION")"
+          if [ "$superseded" = true ]; then
+            if [ "$DRY_RUN" = true ]; then
+              echo "::notice::試跑:同基底已有比 $VERSION 更高序號的 beta 公開,正式跑會跳過 $VERSION(內容已被較新的 beta 包含)"
+            else
+              echo "同基底已有比 $VERSION 更高序號的 beta 公開,跳過發行 $VERSION(內容已被較新的 beta 包含;不動既有 Release)"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.superseded.outputs.skip != 'true'
         with:
           pattern: host-service-*-linux-musl
           path: dist
           merge-multiple: true
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.superseded.outputs.skip != 'true'
         with:
           name: host-service-x86_64-pc-windows-msvc
           path: dist
 
       # 簽章(有 ASC key 時也公證)過的 macOS 壓縮檔(取代 build 產出的未簽章版)。
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.version.outputs.dry_run != 'true'
+        if: steps.superseded.outputs.skip != 'true' && needs.version.outputs.dry_run != 'true'
         with:
           name: host-service-macos-signed
           path: dist
 
       # 試跑不簽章，用 build 產出的未簽章版湊齊檔案。
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.version.outputs.dry_run == 'true'
+        if: steps.superseded.outputs.skip != 'true' && needs.version.outputs.dry_run == 'true'
         with:
           pattern: host-service-*-apple-darwin
           path: dist
           merge-multiple: true
 
       - name: 準備 Release 檔案與說明
+        if: steps.superseded.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
@@ -369,7 +405,7 @@ jobs:
 
       # 一律先建 draft(此時沒有 tag、使用者看不到),檔案都傳完才公開,不會有檔案不齊的 Release。
       - name: 建立 draft Release 並上傳檔案
-        if: needs.version.outputs.dry_run != 'true'
+        if: steps.superseded.outputs.skip != 'true' && needs.version.outputs.dry_run != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
@@ -384,7 +420,7 @@ jobs:
             --notes-file "$RUNNER_TEMP/release-notes.md"
 
       - name: 公開 Release
-        if: needs.version.outputs.dry_run != 'true'
+        if: steps.superseded.outputs.skip != 'true' && needs.version.outputs.dry_run != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
@@ -406,7 +442,7 @@ jobs:
 
       # 只留最近 20 個 beta。清單只取 beta 格式的 tag(prune 保證不會列出正式版),刪之前再確認該 Release 確實是 prerelease。
       - name: 清理舊 beta
-        if: needs.version.outputs.dry_run != 'true' && needs.version.outputs.channel == 'beta'
+        if: steps.superseded.outputs.skip != 'true' && needs.version.outputs.dry_run != 'true' && needs.version.outputs.channel == 'beta'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

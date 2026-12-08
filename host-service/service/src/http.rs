@@ -108,7 +108,7 @@ pub(crate) struct ServiceContext {
     pub revocations: tokio::sync::broadcast::Sender<String>,
     /// 中繼模式(#219):查狀態、設定或移除配對後通知監督者。
     pub relay: crate::relay::RelayControl,
-    /// 中繼配對的全域猜碼限流(ADR-0030)。
+    /// 純中繼配對的全域猜碼限流(ADR-0030)。
     pub relay_pairing_guard: std::sync::Arc<crate::relay::pairing_service::Guard>,
 }
 

@@ -34,6 +34,8 @@ const MAX_ENDPOINT_LENGTH: usize = 2048;
 const MAX_HOST_NAME_LENGTH: usize = 64;
 /// 配對檔裡「帶內容」開啟的那一行(沒有這行就是關，#215)。
 const PREVIEW_LINE: &str = "preview=1";
+/// 預設開的選擇退出行:沒有這一行就是開(raychiutw/purrdr.host#246)。
+const SHELL_DONE_OFF_LINE: &str = "shell_done=off";
 /// 後台：不認得這組配對(raychiutw/purrdr.server#19)。
 const PAIRING_NOT_FOUND: u16 = 404;
 
@@ -79,6 +81,8 @@ pub(crate) struct PushState {
     pub key_hash: Option<String>,
     /// 這支裝置有沒有開「帶內容」(#215;只有 `push.status` 與 `push.update_muted` 會查)。
     pub include_preview: Option<bool>,
+    /// 這支裝置有沒有開 shell 指令完成推播(#246;同 `include_preview`,只有 `push.status` 會查)。
+    pub notify_shell_done: Option<bool>,
 }
 
 impl PushState {
@@ -91,6 +95,7 @@ impl PushState {
             direct_push: Some(state.direct_push),
             key_hash: state.key_hash,
             include_preview: state.include_preview,
+            notify_shell_done: state.notify_shell_done,
         })
     }
 
@@ -200,6 +205,7 @@ impl PushPlugin {
         if state.paired {
             state.key_hash = self.pairing_key_hash(device_id)?;
             state.include_preview = Some(self.pairing_includes_preview(device_id)?);
+            state.notify_shell_done = Some(self.pairing_notifies_shell_done(device_id)?);
         }
         Ok(state)
     }
@@ -219,6 +225,12 @@ impl PushPlugin {
         Ok(std::fs::read_to_string(file).is_ok_and(|contents| contents.lines().any(|line| line == PREVIEW_LINE)))
     }
 
+    /// 這支裝置有沒有開 shell 指令完成推播(#246;沒有 `shell_done=off` 就是開)。
+    fn pairing_notifies_shell_done(&self, device_id: &str) -> Result<bool, PushFailure> {
+        let file = self.purrdr_directory()?.join(format!("push-{device_id}")).join("pairing");
+        Ok(!std::fs::read_to_string(file).is_ok_and(|contents| contents.lines().any(|line| line == SHELL_DONE_OFF_LINE)))
+    }
+
     /// 以這把 key 寫入(或覆寫)這支裝置的配對，外掛還沒安裝就安裝;安裝失敗時還原成寫入前的樣子。
     pub async fn pair(&self, device_id: &str, pairing: &PushPairing) -> Result<PushState, PushFailure> {
         validate_device_id(device_id)?;
@@ -227,6 +239,7 @@ impl PushPlugin {
             &pairing.key,
             pairing.muted.clone().unwrap_or_default(),
             pairing.include_preview.unwrap_or(false),
+            pairing.notify_shell_done.unwrap_or(true),
         )?;
         let _serial = self.serial.lock().await;
         let purrdr = self.purrdr_directory()?;
@@ -269,8 +282,14 @@ impl PushPlugin {
     }
 
     /// 只改寫配對檔的靜音清單(保留 key 與 endpoint),不呼叫 herdr。
-    /// `include_preview` 有給才改「帶內容」開關，沒給(舊 app)保留配對檔原本的設定(#215)。
-    pub async fn update_muted(&self, device_id: &str, muted: Vec<String>, include_preview: Option<bool>) -> Result<PushState, PushFailure> {
+    /// `include_preview`、`notify_shell_done` 有給才改對應開關，沒給(舊 app)保留配對檔原本的設定(#215、#246)。
+    pub async fn update_muted(
+        &self,
+        device_id: &str,
+        muted: Vec<String>,
+        include_preview: Option<bool>,
+        notify_shell_done: Option<bool>,
+    ) -> Result<PushState, PushFailure> {
         validate_device_id(device_id)?;
         validate_muted(&muted)?;
         let _serial = self.serial.lock().await;
@@ -285,7 +304,11 @@ impl PushPlugin {
             return Err(PushFailure::NotPaired);
         };
         let include_preview = include_preview.unwrap_or_else(|| current.lines().any(|line| line == PREVIEW_LINE));
-        write_private_file(&file, &pairing_file(&credentials.endpoint, &credentials.key, muted, include_preview)?)?;
+        let notify_shell_done = notify_shell_done.unwrap_or_else(|| !current.lines().any(|line| line == SHELL_DONE_OFF_LINE));
+        write_private_file(
+            &file,
+            &pairing_file(&credentials.endpoint, &credentials.key, muted, include_preview, notify_shell_done)?,
+        )?;
         Ok(PushState {
             plugin_installed: true,
             paired: true,
@@ -293,6 +316,7 @@ impl PushPlugin {
             direct_push: false,
             key_hash: None,
             include_preview: Some(include_preview),
+            notify_shell_done: Some(notify_shell_done),
         })
     }
 
@@ -346,6 +370,7 @@ impl PushPlugin {
             other_devices: other_pairings(&purrdr, device_id),
             key_hash: None,
             include_preview: None,
+            notify_shell_done: None,
         })
     }
 
@@ -463,7 +488,7 @@ pub(crate) fn backend_error_code(reply: &str) -> Option<String> {
 }
 
 /// 配對檔(app 的 `PushPairingFile`):一行一個 `名稱=值`,外掛的 sh 與 PowerShell 不需要 JSON 解析器。
-fn pairing_file(endpoint: &str, key: &str, mut muted: Vec<String>, include_preview: bool) -> Result<String, PushFailure> {
+fn pairing_file(endpoint: &str, key: &str, mut muted: Vec<String>, include_preview: bool, notify_shell_done: bool) -> Result<String, PushFailure> {
     let endpoint_is_valid = endpoint.starts_with("https://")
         && endpoint.len() <= MAX_ENDPOINT_LENGTH
         && !endpoint.chars().any(|character| character.is_whitespace() || character.is_control());
@@ -483,6 +508,10 @@ fn pairing_file(endpoint: &str, key: &str, mut muted: Vec<String>, include_previ
     }
     if include_preview {
         contents.push_str(PREVIEW_LINE);
+        contents.push('\n');
+    }
+    if !notify_shell_done {
+        contents.push_str(SHELL_DONE_OFF_LINE);
         contents.push('\n');
     }
     Ok(contents)

@@ -301,6 +301,7 @@ async fn welcome_declares_the_question_feature_beside_agent_requests() {
             "device_approval",
             "push_status_key_hash",
             "push_preview",
+            "push_shell_done",
             "shell_input_modes",
             "codex_live",
             "codex_approval",

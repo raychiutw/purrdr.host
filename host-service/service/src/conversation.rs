@@ -333,15 +333,20 @@ fn model_from_command_output(note: &str) -> Option<String> {
 
 // MARK: - 解析
 
+/// 一批紀錄的原始文字行(餵給 `Transcript` 用)。
+fn record_lines(records: &[Record]) -> Vec<&str> {
+    records.iter().map(|record| record.text.as_str()).collect()
+}
+
 /// 每行解出的訊息(行序號, 訊息)。
 fn parse_records(agent: AgentKind, records: &[Record]) -> Vec<(usize, TranscriptMessage)> {
-    let lines: Vec<&str> = records.iter().map(|record| record.text.as_str()).collect();
+    let lines = record_lines(records);
     Transcript::new(agent, Options::default()).feed(Span::Window, &lines).messages
 }
 
 /// 與 `parse_records` 相同,但工具結果不截斷(送給 app 的摘錄由 `message_text` 遮蔽後再截,並帶來源位置;#200)。
 fn parse_records_full(agent: AgentKind, records: &[Record]) -> Vec<(usize, TranscriptMessage)> {
-    let lines: Vec<&str> = records.iter().map(|record| record.text.as_str()).collect();
+    let lines = record_lines(records);
     Transcript::new(agent, Options::full()).feed(Span::Window, &lines).messages
 }
 
@@ -465,7 +470,7 @@ fn read_window(path: &Path, agent: AgentKind, end: u64, limit: usize, max_bytes:
     let (chunk, parsed, transcript) = loop {
         let chunk = window_skipping_oversized_lines(path, end, lines, max_bytes)?;
         let mut transcript = Transcript::new(agent, Options::full().anchored(anchor));
-        let texts: Vec<&str> = chunk.records.iter().map(|record| record.text.as_str()).collect();
+        let texts = record_lines(&chunk.records);
         let parsed = transcript.feed(Span::Window, &texts).messages;
         if parsed.len() >= limit || chunk.start == 0 || previous_start == Some(chunk.start) || lines > usize::MAX / 4 {
             break (chunk, parsed, transcript);
@@ -568,7 +573,7 @@ fn lookback(path: &Path, agent: AgentKind, from: u64, facts: &mut ConversationFa
 /// 前文的行交給解析器,接著追蹤時用它建立分支追蹤。
 fn with_context(agent: AgentKind, records: &[Record]) -> Transcript {
     let mut transcript = Transcript::new(agent, Options::full());
-    let lines: Vec<&str> = records.iter().map(|record| record.text.as_str()).collect();
+    let lines = record_lines(records);
     transcript.feed(Span::Context, &lines);
     transcript
 }
@@ -604,7 +609,7 @@ pub(crate) fn snapshot(path: &Path, agent: AgentKind, limit: usize, max_bytes: O
     let earlier = lookback(path, agent, window.chunk.start, &mut facts);
     fold_facts(&mut facts, agent, &window.chunk.records);
     let mut transcript = window.transcript;
-    let lines: Vec<&str> = earlier.iter().map(|record| record.text.as_str()).collect();
+    let lines = record_lines(&earlier);
     transcript.feed(Span::Context, &lines);
     let (head, anchor) = identity_at(path, window.chunk.end)?;
     let older_cursor = older_cursor_of(path, window.boundary, u64::MAX, window.older_anchor.as_ref())?;
@@ -704,7 +709,7 @@ pub(crate) fn advance(path: &Path, agent: AgentKind, stream: &mut StreamState) -
             if chunk.records.is_empty() {
                 return Advance::Idle;
             }
-            let lines: Vec<&str> = chunk.records.iter().map(|record| record.text.as_str()).collect();
+            let lines = record_lines(&chunk.records);
             let feed = stream.transcript.feed(Span::Append, &lines);
             if feed.restart {
                 // 新行接回較早的行(rewind、編輯 prompt、重新生成):目前的鏈換了，重送快照。
@@ -744,7 +749,7 @@ pub(crate) fn advance(path: &Path, agent: AgentKind, stream: &mut StreamState) -
 }
 
 /// 還在等圖片註記的 prompt 等不到了:放出去,已送出的游標也推到讀到的位置。
-pub(crate) fn settle(path: &Path, _agent: AgentKind, stream: &mut StreamState) -> Result<Option<ConversationPage>, TranscriptFailure> {
+pub(crate) fn settle(path: &Path, stream: &mut StreamState) -> Result<Option<ConversationPage>, TranscriptFailure> {
     let released = stream.transcript.settle();
     if released.is_empty() {
         return Ok(None);
@@ -825,7 +830,7 @@ impl follow::Source for ConversationSource {
                     return Check::Quiet { caught_up: true };
                 }
                 self.grace = false;
-                match settle(&self.path, self.agent, &mut self.stream) {
+                match settle(&self.path, &mut self.stream) {
                     Ok(Some(page)) => Check::Push {
                         message: push(&self.stream_id, page, None),
                         caught_up: true,

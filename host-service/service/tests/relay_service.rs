@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use purrdr_host_service::device_store::DeviceStore;
 use purrdr_host_service::relay::session;
-use purrdr_host_service::relay::{PairingStore, RelayRuntime};
+use purrdr_host_service::relay::{PairingStore, RelayKey, RelayRuntime};
 use purrdr_host_service::transport::{MemoryPeer, OutboundFrame};
 use serde_json::{Value, json};
 use support::fake_relay::{FakeConnection, FakeRelay};
@@ -139,7 +139,7 @@ async fn the_same_host_service_protocol_runs_over_the_relay_channel() {
     let (service, relay, _herdr, directory) = with_relay().await;
     PairingStore::new(directory.path())
         .save(&purrdr_host_service::relay::Pairing {
-            key: KEY.to_owned(),
+            key: RelayKey::parse(KEY).unwrap(),
             ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
             relay_endpoint: "wss://relay.example".to_owned(),
         })
@@ -173,7 +173,7 @@ async fn an_unknown_device_token_over_the_relay_is_rejected_like_on_a_websocket(
     let (_service, relay, _herdr, directory) = with_relay().await;
     PairingStore::new(directory.path())
         .save(&purrdr_host_service::relay::Pairing {
-            key: KEY.to_owned(),
+            key: RelayKey::parse(KEY).unwrap(),
             ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
             relay_endpoint: "wss://relay.example".to_owned(),
         })
@@ -193,7 +193,7 @@ async fn without_a_pairing_the_feature_is_advertised_but_the_service_stays_idle(
     let mut peer = service.service.connect_in_memory(Some(service.device_token.clone()));
     let welcome = ask(&mut peer, json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
     assert!(welcome["features"].as_array().unwrap().contains(&json!("relay_mode")));
-    // 預設的(真實)中繼設定、沒有中繼配對:不領憑證、不連線，狀態是未設定。
+    // 預設的(真實)中繼設定、沒有中繼配對金鑰:不領憑證、不連線，狀態是未設定。
     let status = ask(&mut peer, json!({"type": "relay.status", "request_id": "s"})).await;
     assert_eq!(status["state"], "not_configured");
 }

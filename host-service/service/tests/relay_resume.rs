@@ -11,7 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use purrdr_host_service::relay::handshake;
 use purrdr_host_service::relay::resume::ReplaySettings;
 use purrdr_host_service::relay::session::Accept;
-use purrdr_host_service::relay::{Pairing, PairingStore, RelayControl};
+use purrdr_host_service::relay::{Pairing, PairingStore, RelayControl, RelayKey};
 use purrdr_host_service::service_log::ServiceLog;
 use purrdr_host_service::transport::{Channel, InboundFrame, OutboundFrame};
 use serde_json::{Value, json};
@@ -56,7 +56,7 @@ async fn setup_with(replay: ReplaySettings, gate: Option<Arc<Semaphore>>) -> Env
     let directory = tempfile::tempdir().unwrap();
     PairingStore::new(directory.path())
         .save(&Pairing {
-            key: "ab".repeat(32),
+            key: RelayKey::parse(&"ab".repeat(32)).unwrap(),
             ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
             relay_endpoint: "wss://relay.example".to_owned(),
         })
@@ -595,4 +595,178 @@ async fn logs_never_contain_session_ids_or_message_content() {
     for secret in ["01010101010101010101010101010101", "chat content", "secret output", TOKEN] {
         assert!(!text.contains(secret), "log 不能含 {secret}:{text}");
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_same_pairing_resent_while_waiting_keeps_the_sessions() {
+    let env = setup(ReplaySettings::default()).await;
+    let first = env.relay.wait_for_connection(1).await;
+    let (mut app, _) = open_app(&env, &first, A, TOKEN, S1, 0).await;
+    push(&env, "m1").await;
+    assert_eq!(next_message(&first, A, &mut app).await, (1, "m1".to_owned()));
+
+    // 連線斷了、主機在退避等待時,app 重送同一份配對(內容沒變):只是叫監督者馬上重連,不是換了配對。
+    first.close(Some(1006)).await;
+    settle().await;
+    push(&env, "m2").await;
+    env._control.pairing_changed();
+    advance(Duration::from_secs(3)).await;
+    let second = env.relay.wait_for_connection(2).await;
+
+    let (mut app, answer) = open_app(&env, &second, B, TOKEN, S1, 1).await;
+    assert_eq!(answer, reply(true, 0), "配對沒變:保留中的 session 要能接回");
+    assert_eq!(next_message(&second, B, &mut app).await, (2, "m2".to_owned()));
+    assert_eq!(env.ended.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_replaced_pairing_ends_the_waiting_sessions() {
+    let env = setup(ReplaySettings::default()).await;
+    let first = env.relay.wait_for_connection(1).await;
+    let (_app, _) = open_app(&env, &first, A, TOKEN, S1, 0).await;
+    first.close(Some(1006)).await;
+    settle().await;
+
+    PairingStore::new(env.directory.path())
+        .save(&Pairing {
+            key: RelayKey::parse(&"cd".repeat(32)).unwrap(),
+            ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
+            relay_endpoint: "wss://relay.example".to_owned(),
+        })
+        .unwrap();
+    env._control.pairing_changed();
+    advance(Duration::from_secs(3)).await;
+    let second = env.relay.wait_for_connection(2).await;
+
+    let (_app, answer) = open_app(&env, &second, B, TOKEN, S1, 1).await;
+    assert_eq!(answer, reply(false, 0), "換了配對:舊的 session 不能接回");
+    assert_eq!(env.ended.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_transient_pairing_file_read_error_does_not_look_like_the_pairing_being_removed() {
+    let env = setup(ReplaySettings::default()).await;
+    let first = env.relay.wait_for_connection(1).await;
+    let (mut app, _) = open_app(&env, &first, A, TOKEN, S1, 0).await;
+    push(&env, "m1").await;
+    assert_eq!(next_message(&first, A, &mut app).await, (1, "m1".to_owned()));
+
+    // 配對檔暫時讀不出來(例如另一個程序正在改寫):輪詢讀到錯誤時,維持原本的連線與 session。
+    let path = env.directory.path().join("relay-pairing.json");
+    let good = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"{ not json").unwrap();
+    advance(Duration::from_secs(25)).await;
+    std::fs::write(&path, &good).unwrap();
+    advance(Duration::from_secs(12)).await;
+    assert_eq!(env.relay.connection_count(), 1, "沒有因為讀檔錯誤而重連");
+
+    first.close(Some(1006)).await;
+    settle().await;
+    advance(Duration::from_secs(3)).await;
+    let second = env.relay.wait_for_connection(2).await;
+    let (_app, answer) = open_app(&env, &second, B, TOKEN, S1, 1).await;
+    assert_eq!(answer, reply(true, 0), "session 還在");
+    assert_eq!(env.ended.load(Ordering::SeqCst), 0);
+}
+
+/// 重新同步的 log 行(只留原因碼那段,方便逐一比對)。
+fn resync_reasons(env: &Env) -> Vec<String> {
+    all_files_text(env.directory.path())
+        .lines()
+        .filter_map(|line| line.split_once("relay app resync required: ").map(|(_, reason)| reason.to_owned()))
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_resync_log_says_why_the_session_could_not_be_resumed() {
+    // 主機不認得這個 session。
+    let env = setup(ReplaySettings::default()).await;
+    let connection = env.relay.wait_for_connection(1).await;
+    open_app(&env, &connection, A, TOKEN, S1, 3).await;
+    assert_eq!(resync_reasons(&env), ["reason=unknown_session"]);
+
+    // 全新的 session(last_received 是 0)不是重新同步,不記。
+    open_app(&env, &connection, B, TOKEN, S2, 0).await;
+    assert_eq!(resync_reasons(&env), ["reason=unknown_session"]);
+
+    // 同一個 session id、別的裝置權杖。
+    open_app(&env, &connection, C, OTHER_TOKEN, S2, 1).await;
+    assert_eq!(resync_reasons(&env), ["reason=unknown_session", "reason=token_mismatch"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_resync_log_names_a_buffer_gap() {
+    let env = setup(ReplaySettings {
+        frames: 2,
+        ..ReplaySettings::default()
+    })
+    .await;
+    let connection = env.relay.wait_for_connection(1).await;
+    let (_app, _) = open_app(&env, &connection, A, TOKEN, S1, 0).await;
+    connection.app_down(A).await;
+    settle().await;
+    for number in 1..=4 {
+        push(&env, &format!("m{number}")).await;
+    }
+
+    open_app(&env, &connection, B, TOKEN, S1, 0).await;
+
+    assert_eq!(resync_reasons(&env), ["reason=buffer_gap"]);
+    let text = all_files_text(env.directory.path());
+    for secret in [TOKEN, "m1", "01010101010101010101010101010101"] {
+        assert!(!text.contains(secret), "log 不能含 {secret}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_duplicate_frame_needs_no_queue_slot_so_a_full_queue_does_not_detach_the_app() {
+    let gate = Arc::new(Semaphore::new(0));
+    let env = setup_with(ReplaySettings::default(), Some(gate)).await;
+    let connection = env.relay.wait_for_connection(1).await;
+    let (mut app, _) = open_app(&env, &connection, A, TOKEN, S1, 0).await;
+    // serve 卡住不讀:剛好把 64 格的收件佇列塞滿。
+    for seq in 1..=64 {
+        app_says(&connection, A, &mut app, seq, &format!("m{seq}")).await;
+        settle().await;
+    }
+
+    // 已經收過的序號又來一次(app 保守重送):會被丟掉,不需要佇列名額,不能因此當成主機忙而斷開。
+    app_says(&connection, A, &mut app, 3, "m3").await;
+    settle().await;
+
+    let text = all_files_text(env.directory.path());
+    assert!(!text.contains("relay app detached"), "重複的框不該讓 app 被斷開:{text}");
+}
+
+/// 特性測試(描述實際行為,ADR-0029「名額」與「半開連線占名額」):名額在中繼服務的 `app up` 那一刻就檢查,
+/// 此時還不知道這條連線是不是接回;已有 3 個連線時,接回請求也一樣被拒絕(明文 `relay_device_limit`),
+/// 舊連線的 `down` 到了之後再試就接得回,等待中的 session 沒有被動到。
+#[tokio::test(start_paused = true)]
+async fn a_resume_is_refused_at_app_up_when_three_connections_are_already_counted_and_works_after_a_down() {
+    let env = setup(ReplaySettings::default()).await;
+    let connection = env.relay.wait_for_connection(1).await;
+    let (mut app, _) = open_app(&env, &connection, A, TOKEN, S1, 0).await;
+    push(&env, "m1").await;
+    assert_eq!(next_message(&connection, A, &mut app).await, (1, "m1".to_owned()));
+    // A 的連線還算在名額裡(中繼服務還沒送 down):再加上 B、C 就滿 3 個。
+    let _b = open_app(&env, &connection, B, TOKEN, S2, 0).await;
+    let _c = open_app(&env, &connection, C, TOKEN, S3, 0).await;
+
+    // A 的重連(新的連線 id D)想接回 S1:名額已滿,在握手之前就被拒絕。
+    connection.app_up(D).await;
+    connection.app_sends(D, b"anything").await;
+    let refused: Value = serde_json::from_slice(&from_host(&connection, D).await).unwrap();
+    assert_eq!(refused["error"]["code"], "relay_device_limit", "{refused}");
+
+    // 舊連線的 down 到了,再試就接得回(S1 一直都在)。
+    connection.app_down(A).await;
+    settle().await;
+    connection.app_down(D).await;
+    settle().await;
+    let (mut app, answer) = open_app(&env, &connection, D, TOKEN, S1, 1).await;
+    assert_eq!(answer, reply(true, 0));
+    push(&env, "m2").await;
+    assert_eq!(next_message(&connection, D, &mut app).await, (2, "m2".to_owned()));
+    assert_eq!(env.started.load(Ordering::SeqCst), 3, "S1、S2、S3 各一個 serve,接回沒有多開");
+    assert_eq!(env.ended.load(Ordering::SeqCst), 0);
 }

@@ -40,11 +40,16 @@ _Avoid_: Relay server、伺服器(會跟推播後台混淆)
 
 **中繼配對金鑰**(Relay pairing key):
 主機上存的 64 位小寫 hex 金鑰(`relay-pairing.json`，只有本人可讀)，主機服務用它向後台領中繼憑證;後台只認它的 SHA-256 雜湊。設定與移除比照推播配對:app 以 `relay.install`／`relay.remove`(寫入類，唯讀裝置被拒)，主機上以 `purrdr relay set --key-stdin …|remove|status`(金鑰只從 stdin 收，不收命令列參數:參數會出現在行程清單與 shell 歷史)。不進 log、稽核與任何回覆(只回雜湊)。
-_Avoid_: 推播配對密鑰(那是推播用的另一把)、API key、憑證(憑證是 2 分鐘的短效簽名，不是金鑰)
+程式內的 `Pairing` 是這把金鑰加後台領憑證網址的設定,註解稱「中繼配對設定」;中繼服務的網址不存在主機上,由後台隨憑證下發。
+_Avoid_: 推播配對密鑰(那是推播用的另一把)、API key、憑證(憑證是 2 分鐘的短效簽名，不是金鑰)、單獨說「中繼配對」(會跟新裝置經中繼配對的純中繼配對混淆)
 
 **中繼憑證**(Relay ticket):
 後台發的 2 分鐘簽名憑證，只在連上中繼服務的那一刻驗證;主機服務領到後剩不到 20 秒就重領，每次重連重領。內容不進 log。
 _Avoid_: Token、權杖(裝置權杖是另一回事)
+
+**還沒開通**(Relay not provisioned):
+後台的回應沒有可用的中繼網址(`relayUrl` 缺席或格式不合),主機因此無處可連。與「網路不通」不同:前者是後台尚未設定,後者是連線失敗;主機兩者都以退避重試,但回報的狀態分開(ADR-0030)。
+_Avoid_: 未啟用(啟用是指設了中繼配對金鑰)、離線
 
 **中繼握手**(Relay handshake):
 中繼模式下每條 app 連線各自做的端對端握手(raychiutw/purrdr.host#219、ADR-0027):先以明文協商 suite(中繼服務看得到、但改不了——改了握手必失敗),再以 ML-KEM-768 的 shared secret 當 `Noise_NKpsk0_25519_ChaChaPoly_SHA256` 的 PSK、主機身分金鑰當靜態金鑰完成 Noise 握手(混合式後量子,比純 X25519 多 1 個 RTT)。之後通道內才傳裝置權杖與主機服務協定。每條 app 連線獨立,一條失敗不影響其他條。
@@ -159,7 +164,7 @@ _Avoid_: Watcher、Daemon、Agent(會跟 Agent 混淆)
 _Avoid_: 遠端指令執行(主機服務不執行 app 傳來的指令字串)、SSH session
 
 **Shell 活動**(Shell activity):
-純終端機 Pane(沒有 Agent)目前是 `idle`(回到 shell 提示字元)還是 `working`(有指令在前景執行)。主機服務定期問 herdr 前景程序群組判斷，結果只存記憶體;跑了一陣子的指令回到 shell 時沿用 Agent 的 `done` 推播(raychiutw/purrdr.host#203)。
+純終端機 Pane(沒有 Agent)目前是 `idle`(回到 shell 提示字元)還是 `working`(有指令在前景執行)。主機服務定期問 herdr 前景程序群組判斷，結果只存記憶體;跑了一陣子的指令回到 shell 時沿用 Agent 的 `done` 推播(raychiutw/purrdr.host#203)。靜音清單對 shell 完成推播無效(靜音比對 Agent 的 session，純 shell Pane 沒有),改由每支配對裝置的 `notify_shell_done` 開關控制(配對檔 `shell_done=off` 為關，預設開;`welcome.features` 的 `push_shell_done`;raychiutw/purrdr.host#246);關閉後 `shell_activity` 照常回報，約 10 秒的門檻固定。
 _Avoid_: 指令狀態、Agent 狀態(`agent_status` 對純終端機 Pane 固定是 `unknown`，兩者分開)
 
 **終端機 model**(Terminal model):

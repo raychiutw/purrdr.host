@@ -213,6 +213,7 @@ const KEY_HASH: &str = "4773d12e2371bb935b9a0f5439b4a1c3ad3f2414b86980f8418d1cfa
 fn with_key_hash(mut reply: Value) -> Value {
     reply["key_hash"] = json!(KEY_HASH);
     reply["include_preview"] = json!(false);
+    reply["notify_shell_done"] = json!(true);
     reply
 }
 

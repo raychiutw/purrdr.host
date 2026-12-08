@@ -11,7 +11,7 @@ use std::time::{Instant, SystemTime};
 use tokio::sync::broadcast::error::RecvError;
 
 use super::PairingClock;
-use super::handshake::Frame;
+use super::frame::Frame;
 use super::pairing_wire::{FailureReason, PairingRequest, PairingStatus, PairingThrottle};
 use super::session::{FrameLink, finish_pairing};
 use crate::audit_log::AuditEvent;
@@ -25,7 +25,7 @@ fn failed(reason: FailureReason) -> PairingStatus {
     PairingStatus::Failed { reason, retry_after_ms: None }
 }
 
-/// 中繼配對的全域猜碼限流:`PairingThrottle` 加可注入的時鐘(預設是開機後經過的真實毫秒)。
+/// 純中繼配對的全域猜碼限流:`PairingThrottle` 加可注入的時鐘(預設是開機後經過的真實毫秒)。
 pub struct Guard {
     throttle: Mutex<PairingThrottle>,
     clock: PairingClock,
@@ -89,7 +89,21 @@ fn audit_failure(context: &ServiceContext, reason: &'static str) {
     context.audit.record(AuditEvent::PairingFailed { reason }, SystemTime::now());
 }
 
-pub(crate) async fn serve(context: ServiceContext, request: PairingRequest, mut link: FrameLink) {
+pub(crate) async fn serve(context: ServiceContext, request: Result<PairingRequest, FailureReason>, mut link: FrameLink) {
+    // 格式壞掉的請求:不碰限流與兌換(沒有碼可猜),但仍是配對動作失敗,寫稽核(reason 固定字串,不含請求內容)後回 failed。
+    let request = match request {
+        Ok(request) => request,
+        Err(reason) => {
+            audit_failure(
+                &context,
+                match reason {
+                    FailureReason::UnsupportedVersion => "pairing_request_unsupported_version",
+                    _ => "pairing_request_invalid_message",
+                },
+            );
+            return finish_pairing(link, failed(reason)).await;
+        }
+    };
     let enabled = context.relay.enabled();
     // 不啟用就不碰限流狀態;啟用時檢查與保留名額是同一個動作(並行連線不能各拿一次免費猜碼)。
     let (attempt, wait_ms) = if enabled {
@@ -121,14 +135,17 @@ pub(crate) async fn serve(context: ServiceContext, request: PairingRequest, mut 
         }
         Err(PairingFailure::Expired) => {
             audit_failure(&context, "pairing_code_expired");
+            drop(attempt);
             return finish_pairing(link, failed(FailureReason::InvalidPairingCode)).await;
         }
         Err(PairingFailure::NoApprovedDevice) => {
             audit_failure(&context, "no_approved_device");
+            drop(attempt);
             return finish_pairing(link, failed(FailureReason::NoApprovedDevice)).await;
         }
         Err(PairingFailure::Storage(_)) => {
             audit_failure(&context, "pairing_unavailable");
+            drop(attempt);
             return finish_pairing(link, failed(FailureReason::PairingUnavailable)).await;
         }
     };
@@ -136,6 +153,12 @@ pub(crate) async fn serve(context: ServiceContext, request: PairingRequest, mut 
     drop(attempt);
     let device = issued.device;
     let device_token = issued.device_token;
+    // 這個 task 可能被中止(主機自己的中繼連線被回收、配對被移除):中止時不會跑到後面的 abandoned,
+    // 所以以 Drop 兜底;要在送出待核准之前就建立,否則 app 已收到待核准、guard 還沒建立的空檔中止就漏了。只動仍待核准的;已核准／拒絕／過期的不受影響(abandoned 本來就只認待核准)。
+    let _orphan_guard = AbandonOnDrop {
+        approvals: context.approvals.clone(),
+        device_id: device.device_id.clone(),
+    };
     let now = SystemTime::now();
     context.audit.record(
         AuditEvent::Paired {
@@ -202,6 +225,24 @@ pub(crate) async fn serve(context: ServiceContext, request: PairingRequest, mut 
                 }
             },
         }
+    }
+}
+
+/// 離開待核准迴圈(不論正常結束、回錯誤或被中止)時,作廢仍待核准的裝置。
+struct AbandonOnDrop {
+    approvals: crate::device_approval::ApprovalHub,
+    device_id: String,
+}
+
+impl Drop for AbandonOnDrop {
+    fn drop(&mut self) {
+        // Drop 不能 await;沒有 runtime(關機中)就不做,啟動時的待核准清理會處理。
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let approvals = self.approvals.clone();
+        let device_id = std::mem::take(&mut self.device_id);
+        runtime.spawn(async move { approvals.abandoned(&device_id).await });
     }
 }
 
