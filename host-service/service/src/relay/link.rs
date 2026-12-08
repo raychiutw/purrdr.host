@@ -157,5 +157,5 @@ pub struct RelayLink {
 
 /// 以憑證連上中繼服務。
 pub trait RelayConnector: Send + Sync {
-    fn connect<'a>(&'a self, pairing: &'a Pairing, ticket: &'a Ticket) -> BoxFuture<'a, Result<RelayLink, ConnectError>>;
+    fn connect<'a>(&'a self, ticket: &'a Ticket) -> BoxFuture<'a, Result<RelayLink, ConnectError>>;
 }

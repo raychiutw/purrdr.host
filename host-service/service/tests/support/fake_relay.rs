@@ -127,7 +127,7 @@ impl TicketSource for FakeRelay {
 }
 
 impl RelayConnector for FakeRelay {
-    fn connect<'a>(&'a self, _pairing: &'a Pairing, ticket: &'a Ticket) -> BoxFuture<'a, Result<RelayLink, ConnectError>> {
+    fn connect<'a>(&'a self, ticket: &'a Ticket) -> BoxFuture<'a, Result<RelayLink, ConnectError>> {
         Box::pin(async move {
             self.inner.connect_attempts.lock().unwrap().push(Instant::now());
             self.inner.tokens_presented.lock().unwrap().push(ticket.token().to_owned());

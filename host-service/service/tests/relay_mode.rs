@@ -568,13 +568,6 @@ fn ticket_reply(extra: &str) -> String {
     format!(r#"{{"ticket":"TICKET-SECRET-u","expiresAt":"2099-01-01T00:00:00Z"{extra}}}"#)
 }
 
-fn configured_pairing() -> Pairing {
-    Pairing {
-        key: RelayKey::parse(&"0".repeat(64)).unwrap(),
-        ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
-    }
-}
-
 /// 假後台依序回這些 `relayUrl`(用真的 `parse_reply` 解析後台回應);之後回「合格」。
 fn backend_replies(relay: &FakeRelay, urls: &[&str]) {
     use purrdr_host_service::relay::real::parse_reply;
@@ -619,6 +612,19 @@ async fn an_absent_relay_url_is_not_provisioned_even_when_the_pairing_file_has_a
     assert_eq!(status.last_error, Some("relay_not_provisioned"));
     assert!(harness.relay.connect_attempts().is_empty(), "不連任何網址");
 
+    // 缺席是正常的「還沒開通」:不寫稽核,log 不含網址、金鑰、憑證。
+    let text = all_text(harness.directory.path());
+    assert!(!text.contains("relay url from backend ignored"), "缺席不算不合格:{text}");
+    assert!(
+        walk(harness.directory.path())
+            .iter()
+            .all(|file| !file.ends_with("audit.log") || std::fs::read_to_string(file).unwrap_or_default().is_empty()),
+        "缺席不寫稽核"
+    );
+    for secret in ["TICKET-SECRET", KEY, "relay.example", "backend.example"] {
+        assert!(!text.contains(secret), "log 與稽核不含 {secret}:{text}");
+    }
+
     // 照一般退避重試(不是長間隔);後台之後開通就連上,不必重啟。
     backend_replies(&harness.relay, &[r#""wss://relay.backend.example""#]);
     advance(BACKOFF_MAX + Duration::from_secs(1)).await;
@@ -655,13 +661,13 @@ async fn an_invalid_relay_url_is_treated_like_an_absent_one_and_logged_without_c
 
 /// 真的 `WebSocketConnector` 撥號:本機 TCP 埠當「中繼服務」(wss 需要 TLS,這裡不做 TLS 伺服器,握手一定失敗;
 /// 重點只在「TCP 連線撥到哪個位址」)。回 true 表示那個埠收到了連線(而且第一個位元組是 TLS ClientHello 的 0x16)。
-async fn dials(listener: &tokio::net::TcpListener, pairing: &Pairing, ticket: &Ticket) -> bool {
+async fn dials(listener: &tokio::net::TcpListener, ticket: &Ticket) -> bool {
     use purrdr_host_service::relay::RelayConnector;
     use purrdr_host_service::relay::real::WebSocketConnector;
     use tokio::io::AsyncReadExt;
 
     let connector = WebSocketConnector::with_timeout(Duration::from_secs(3));
-    let attempt = connector.connect(pairing, ticket);
+    let attempt = connector.connect(ticket);
     let accepted = async {
         let (mut stream, _) = listener.accept().await.unwrap();
         let mut first = [0u8; 1];
@@ -680,12 +686,63 @@ async fn the_real_connector_dials_the_backends_relay_url() {
     use std::time::SystemTime;
 
     let backend_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let pairing = configured_pairing();
     let relay_url = format!("wss://127.0.0.1:{}", backend_listener.local_addr().unwrap().port());
 
     let with_url = parse_reply(200, &ticket_reply(&format!(r#","relayUrl":"{relay_url}""#)), SystemTime::now()).unwrap();
-    assert!(dials(&backend_listener, &pairing, &with_url).await, "後台給了 relayUrl:撥到 relayUrl");
+    assert!(dials(&backend_listener, &with_url).await, "後台給了 relayUrl:撥到 relayUrl");
 }
+#[test]
+fn valid_relay_url_is_kept_and_missing_relay_url_is_absent_but_not_flagged() {
+    use purrdr_host_service::relay::real::parse_reply;
+    use std::time::SystemTime;
+    let now = SystemTime::now();
+    let ticket = parse_reply(200, &ticket_reply(r#","relayUrl":"wss://relay.example""#), now).unwrap();
+    assert_eq!(ticket.token(), "TICKET-SECRET-u", "ticket 照舊");
+    assert_eq!(ticket.relay_url(), Some("wss://relay.example"));
+    assert!(!ticket.relay_url_ignored());
+    let ticket = parse_reply(200, &ticket_reply(""), now).unwrap();
+    assert_eq!(ticket.relay_url(), None);
+    assert!(!ticket.relay_url_ignored(), "缺席不算不合格");
+}
+
+#[test]
+fn invalid_relay_url_is_ignored_and_flagged() {
+    use purrdr_host_service::relay::real::parse_reply;
+    use std::time::SystemTime;
+    let now = SystemTime::now();
+    for bad in [
+        r#""""#,
+        r#""https://relay.example""#,
+        r#""ws://relay.example""#,
+        r#""wss://""#,
+        r#""wss://relay.example/path""#,
+        r#""wss://relay.example/""#,
+        r#""wss://relay.example?x=1""#,
+        r#""wss://relay.example#f""#,
+        r#""wss://user:pw@relay.example""#,
+        r#""wss://relay .example""#,
+        r#""wss://-relay.example""#,
+        r#""wss://relay-.example""#,
+        r#""wss://relay.-example.com""#,
+        r#""wss://relay..example""#,
+        r#""wss://.relay.example""#,
+        r#""wss://relay.example.""#,
+        r#""wss://relay.example:0""#,
+        r#""wss://relay.example:65536""#,
+        r#""wss://relay.example:99999""#,
+        r#""wss://relay.example:""#,
+        "42",
+        "null",
+        r#"["wss://relay.example"]"#,
+    ] {
+        let ticket = parse_reply(200, &ticket_reply(&format!(r#","relayUrl":{bad}"#)), now).unwrap();
+        assert_eq!(ticket.token(), "TICKET-SECRET-u", "{bad}: ticket 不受影響");
+        assert_eq!(ticket.relay_url(), None, "{bad}");
+        assert!(ticket.relay_url_ignored(), "{bad}");
+        assert!(!format!("{ticket:?}").contains("TICKET-SECRET"));
+    }
+}
+
 #[test]
 fn relay_url_does_not_change_expires_at_handling() {
     use purrdr_host_service::relay::real::parse_reply;

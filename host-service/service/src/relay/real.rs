@@ -106,8 +106,9 @@ impl WebSocketConnector {
 }
 
 impl RelayConnector for WebSocketConnector {
-    fn connect<'a>(&'a self, _pairing: &'a Pairing, ticket: &'a Ticket) -> BoxFuture<'a, Result<RelayLink, ConnectError>> {
+    fn connect<'a>(&'a self, ticket: &'a Ticket) -> BoxFuture<'a, Result<RelayLink, ConnectError>> {
         Box::pin(async move {
+            // 第二道防線:正常到不了,supervisor 已把缺席當還沒開通。
             // 只連後台下發的網址(直接連,不拼路徑);沒有就是還沒開通,不撥任何網址。
             let url = ticket.relay_url().ok_or(ConnectError::Network)?.parse().map_err(|_| ConnectError::Network)?;
             let request = HttpRequestBuilder::new().header("Authorization", format!("Bearer {}", ticket.token()));

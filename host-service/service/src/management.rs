@@ -53,7 +53,7 @@ impl RelaySetOptions {
     }
 
     /// `relay set` 需要的全部都給了才回憑證網址(金鑰要從 stdin 讀)。
-    fn complete(&self) -> Option<&str> {
+    fn ticket_endpoint_if_complete(&self) -> Option<&str> {
         match (self.key_from_stdin, &self.ticket_endpoint) {
             (true, Some(ticket)) => Some(ticket),
             _ => None,
@@ -297,7 +297,7 @@ fn relay(state_directory: &Path, options: &Options, now: SystemTime, input: &mut
     let audit = AuditLog::new(state_directory);
     match options.positionals.first().map(String::as_str) {
         Some("set") if options.positionals.len() == 1 => {
-            let Some(ticket_endpoint) = options.relay_set.complete() else {
+            let Some(ticket_endpoint) = options.relay_set.ticket_endpoint_if_complete() else {
                 return Err(USAGE.to_owned());
             };
             let key = RelayKey::parse(&read_key(input)?).map_err(str::to_owned)?;

@@ -354,7 +354,7 @@ impl Supervisor {
                 connected_for: None,
             };
         }
-        let link = match self.backend.connector.connect(pairing, &ticket).await {
+        let link = match self.backend.connector.connect(&ticket).await {
             Ok(link) => link,
             Err(error) => {
                 return Attempt {
