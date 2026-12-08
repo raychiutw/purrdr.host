@@ -148,7 +148,7 @@ fn encode_cursor(name: &str) -> String {
 
 /// 解碼 cursor 成排序鍵;不是自己發出的格式回 `None`(外層包成 `Err`)。
 fn decode_cursor(cursor: &str) -> Option<SortKey> {
-    if cursor.is_empty() || cursor.len() % 2 != 0 || !cursor.is_ascii() {
+    if cursor.is_empty() || !cursor.len().is_multiple_of(2) || !cursor.is_ascii() {
         return None;
     }
     let bytes: Option<Vec<u8>> = (0..cursor.len())
