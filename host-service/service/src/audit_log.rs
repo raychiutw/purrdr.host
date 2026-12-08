@@ -72,7 +72,7 @@ pub enum AuditEvent {
         action: &'static str,
         path: String,
     },
-    /// 主機檔案管理(raychiutw/purrdr.host#295、ADR-0031):哪支裝置、什麼動作(`download`、`delete`、`rename`、`mkdir`、`move`、`copy`、`text_write`、`upload`)、
+    /// 主機檔案管理(raychiutw/purrdr.host#295、ADR-0031):哪支裝置、什麼動作(`download`、`delete`、`delete_dry_run`、`rename`、`mkdir`、`move`、`copy`、`text_write`、`upload`)、
     /// 路徑(`destination_path` 是 move／copy／rename 的目的)、結果(`ok` 或 `files_*` 錯誤碼)與時間;**不記檔案內容**。批次動作每個項目一筆。
     FilesAction {
         device_id: String,
