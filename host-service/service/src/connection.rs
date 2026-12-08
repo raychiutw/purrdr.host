@@ -1059,11 +1059,17 @@ impl SharedHandlers {
                 blocking(move || files_api::roots(request.request_id, &state_directory, home.as_deref())).await
             }
             ClientMessage::FilesDownload(request) => self.files_download(request, device).await,
+            message @ (ClientMessage::FilesDelete(_) | ClientMessage::FilesRename(_) | ClientMessage::FilesMkdir(_)) => {
+                let (state_directory, home) = (self.files.state_directory.clone(), self.files.home.clone());
+                let (audit, device_id) = (self.audit.clone(), device.device_id.clone());
+                blocking(move || {
+                    let scope = crate::file_scope::FileScope::load(&state_directory, home.as_deref());
+                    crate::files_mutate::handle(message, &scope, &audit, &device_id)
+                })
+                .await
+            }
             // 其餘 files.*(#298–#302 逐一實作):在那之前回一致的「尚未實作」。
             ClientMessage::FilesList(crate::protocol::FilesList { request_id, .. })
-            | ClientMessage::FilesDelete(crate::protocol::FilesDelete { request_id, .. })
-            | ClientMessage::FilesRename(crate::protocol::FilesRename { request_id, .. })
-            | ClientMessage::FilesMkdir(crate::protocol::FilesMkdir { request_id, .. })
             | ClientMessage::FilesMove(crate::protocol::FilesMove { request_id, .. })
             | ClientMessage::FilesCopy(crate::protocol::FilesCopy { request_id, .. })
             | ClientMessage::FilesTextRead(crate::protocol::FilesTextRead { request_id, .. })
