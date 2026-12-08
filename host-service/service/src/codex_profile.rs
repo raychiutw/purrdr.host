@@ -63,6 +63,10 @@ const BLOCK_TEMPLATE: &str = r##"# >>> Purrdr Codex launcher >>>
 # Inside a herdr pane, run Codex with --no-daemon so herdr attributes its session to this pane, unless
 # Codex's title shows the thread ID (Purrdr maps panes by title) and the terminal is not elevated.
 if ($env:HERDR_ENV -eq '1') {
+    # Real elevation check; a failed check counts as elevated (keeps --no-daemon). Tests redefine this function, no setting turns it off.
+    function Test-PurrdrElevated {
+        try { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { $true }
+    }
     function codex {
         $real = Get-Command codex -CommandType Application, ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($real -and $real.Extension -eq '.cmd') {
@@ -97,9 +101,7 @@ if ($env:HERDR_ENV -eq '1') {
         $shareDaemon = $false
         if (-not $seenNoDaemon) {
             # An elevated terminal cannot start the Windows daemon (Codex refuses), so it keeps --no-daemon.
-            $elevated = if ($env:PURRDR_CODEX_ELEVATED) { $env:PURRDR_CODEX_ELEVATED -eq '1' } else {
-                ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-            }
+            $elevated = Test-PurrdrElevated
             $codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
             $config = Join-Path $codexHome 'config.toml'
             if (-not $elevated -and (Test-Path -LiteralPath $config -PathType Leaf)) {
@@ -1017,5 +1019,21 @@ mod tests {
         );
         // 既有行為:未到上限時仍不遞增 $elapsed(選單期間不誤判)。
         assert!(shell_branch.find("$paused++").unwrap() < shell_branch.find("Start-Sleep").unwrap());
+    }
+
+    #[test]
+    fn the_elevation_check_does_not_read_any_user_settable_environment_variable() {
+        let block = String::from_utf8(block_bytes()).unwrap();
+        assert!(!block.contains("PURRDR_CODEX_ELEVATED"), "使用者設環境變數不該關掉提升權限保護");
+        assert!(block.contains("function Test-PurrdrElevated"), "提升狀態由可被測試覆寫的函式判斷");
+        // 偵測失敗時視為提升權限(保守:維持 --no-daemon)
+        let helper = block
+            .split("function Test-PurrdrElevated")
+            .nth(1)
+            .unwrap()
+            .split("function codex")
+            .next()
+            .unwrap();
+        assert!(helper.contains("IsInRole") && helper.contains("catch { $true }"), "{helper}");
     }
 }

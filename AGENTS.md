@@ -116,7 +116,7 @@ herdr 沒列出的 Agent 回 `unsupported`。`--outdated-only` 只在有過時�
 
 - 啟動器在 herdr Pane 裡預設加 `--no-daemon`。`${CODEX_HOME:-~/.codex}/config.toml` 的 `[tui] terminal_title`(或根層的 `tui.terminal_title`)含 `thread-id` 時才省略、連共用 daemon,而且只在下面兩種情況:
   - **macOS:** POSIX 啟動器(`~/.local/bin/codex`)。
-  - **Windows:** PowerShell 啟動器(`codex_profile.rs` 寫進 profile 的 `codex` 函式),而且要**非提升權限**,因為提升權限的終端機起不了 Windows daemon,Codex 會直接拒絕。測試以 `PURRDR_CODEX_ELEVATED=0/1` 指定。
+  - **Windows:** PowerShell 啟動器(`codex_profile.rs` 寫進 profile 的 `codex` 函式),而且要**非提升權限**,因為提升權限的終端機起不了 Windows daemon,Codex 會直接拒絕。提升狀態由區塊內的 `Test-PurrdrElevated` 函式以真實的 `WindowsPrincipal` 偵測,偵測拋例外時視為提升權限(保守,維持 `--no-daemon`);沒有任何環境變數能關掉這個判斷。測試在 dot-source profile 後覆寫該函式來指定提升狀態(測試程式內的 `PURRDR_CODEX_ELEVATED=0/1` 只是轉成函式覆寫的記號,不會傳給 PowerShell)。
 - **Linux 維持 `--no-daemon`:** 只有單一 `codex` 執行檔(沒有完整套件)時，不帶 `--no-daemon` 的 Codex 會立刻以 1 結束(`this CLI has no complete local package`,#261 實測)。POSIX 啟動器是 `exec`,看不到結束碼，沒辦法退回。
 - 使用者自己帶的 `--no-daemon` 照舊保留。
 - **非互動子命令不做標題檢查:** `exec`、`review`、`login`、`mcp`、`app-server` 等(清單在 `codex_launcher.rs` 的 sh 腳本與 `codex_profile.rs` 的 PowerShell 腳本各一份,改一邊要改另一邊)不看標題、不寫標記。旗標帶值放在子命令前(例如 `codex -m o3 exec`)會被當成互動式啟動,30 秒後可能誤寫標記(安全方向:退回 `--no-daemon`)。
