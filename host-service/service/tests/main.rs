@@ -1,5 +1,4 @@
-//! 主機服務的整合測試合成一個執行檔：共用的 support 只編譯一次，也不必逐一連結上百個執行檔(#286)。
-//! 新的測試檔要在這裡加 `mod`;要自己一個執行檔的(harness = false、斷言行程共用狀態)另在 Cargo.toml 列 `[[test]]`。
+//! 主機服務的整合測試合成一個執行檔(#286):新的測試檔要在這裡加 `mod`,例外見 AGENTS.md。
 
 mod install_support;
 mod support;

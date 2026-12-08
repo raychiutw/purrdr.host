@@ -77,15 +77,15 @@ release-url-override = []
 [lints]
 workspace = true
 
-# 整合測試合成 tests/main.rs 一個執行檔(#286);harness = false 的測試在下面另列，新的測試檔不會自動成為執行檔。
+# 整合測試合成 tests/main.rs 一個執行檔;下面另列的是要自己一個執行檔的(#286,規則見 AGENTS.md)。
 [[test]]
 name = "main"
 
-# 斷言整個行程共用的讀取位元組計數(BYTES_READ),跟其他對話檔測試同一個行程會被灌大，所以自己一個執行檔。
+# 斷言行程共用的 BYTES_READ,與其他測試同行程會被灌大。
 [[test]]
 name = "transcript_large"
 
-# 更新鎖是 update.lock 的 flock;同行程其他測試 fork 子程序時可能短暫帶著鎖檔，放掉後立刻重拿會回 InProgress,所以自己一個執行檔。
+# 與其他測試同行程時，更新鎖偶發回 InProgress。
 [[test]]
 name = "update"
 
