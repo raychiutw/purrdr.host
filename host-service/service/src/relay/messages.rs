@@ -46,7 +46,6 @@ pub(crate) async fn handle(control: &RelayControl, audit: &AuditLog, log: &Servi
             let pairing = Pairing {
                 key,
                 ticket_endpoint: request.pairing.ticket_endpoint,
-                relay_endpoint: request.pairing.relay_endpoint,
             };
             if let Err(reason) = pairing.validate() {
                 return error(Some(request.request_id), ErrorCode::InvalidMessage, reason);

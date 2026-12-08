@@ -1,1 +1,1 @@
-{"type":"relay.install","request_id":"r91","pairing":{"key":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","ticket_endpoint":"https://api.example.com/v1/relay/host-ticket","relay_endpoint":"wss://relay.example.com"}}
+{"type":"relay.install","request_id":"r91","pairing":{"key":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","ticket_endpoint":"https://api.example.com/v1/relay/host-ticket"}}

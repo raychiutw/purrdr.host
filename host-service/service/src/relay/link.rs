@@ -17,7 +17,7 @@ pub struct Ticket {
     token: String,
     /// 收到時距離到期還有多久。
     lifetime: Duration,
-    /// 後台回的中繼網址(`relayUrl`,已驗證格式);沒有就用設定檔的 `relay_endpoint`。
+    /// 後台回的中繼網址(`relayUrl`,已驗證格式);沒有就是還沒開通。
     relay_url: Option<String>,
     /// 後台給了 `relayUrl` 但格式不合,已忽略(供監督者記一筆不含內容的 log)。
     relay_url_ignored: bool,
@@ -157,5 +157,5 @@ pub struct RelayLink {
 
 /// 以憑證連上中繼服務。
 pub trait RelayConnector: Send + Sync {
-    fn connect<'a>(&'a self, pairing: &'a Pairing, ticket: &'a Ticket) -> BoxFuture<'a, Result<RelayLink, ConnectError>>;
+    fn connect<'a>(&'a self, ticket: &'a Ticket) -> BoxFuture<'a, Result<RelayLink, ConnectError>>;
 }

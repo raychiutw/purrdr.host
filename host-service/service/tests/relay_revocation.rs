@@ -40,7 +40,6 @@ async fn setup() -> Env {
         .save(&Pairing {
             key: RelayKey::parse(KEY).unwrap(),
             ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
-            relay_endpoint: "wss://relay.example".to_owned(),
         })
         .unwrap();
     let relay = FakeRelay::new();

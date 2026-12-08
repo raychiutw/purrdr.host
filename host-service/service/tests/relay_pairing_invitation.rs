@@ -28,7 +28,6 @@ fn enable_relay(state_directory: &Path) {
     let pairing = Pairing {
         key: RelayKey::parse(KEY).unwrap(),
         ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
-        relay_endpoint: "wss://relay.example/".to_owned(),
     };
     PairingStore::new(state_directory).save(&pairing).unwrap();
 }

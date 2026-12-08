@@ -25,7 +25,7 @@ fn run_with_stdin(text: &str, state_directory: &Path, stdin: &str) -> Result<Str
     )
 }
 
-const ENDPOINTS: &str = "--ticket-endpoint https://backend.example/v1/relay/host-ticket --relay-endpoint wss://relay.example";
+const ENDPOINTS: &str = "--ticket-endpoint https://backend.example/v1/relay/host-ticket";
 
 #[test]
 fn relay_set_status_and_remove() {
@@ -38,7 +38,7 @@ fn relay_set_status_and_remove() {
     assert_eq!(stored.key.as_str(), KEY);
 
     let status = run("relay status", directory.path()).unwrap();
-    assert!(status.contains("key hash") && status.contains("wss://relay.example"));
+    assert!(status.contains("key hash") && status.contains("backend.example"));
     assert!(!status.contains(KEY), "status 不印金鑰:{status}");
 
     run("relay remove", directory.path()).unwrap();
@@ -50,13 +50,31 @@ fn relay_set_status_and_remove() {
     assert!(!audit.contains(KEY));
 }
 
+#[test]
+fn an_old_pairing_file_with_relay_endpoint_loads_and_is_not_rewritten() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("relay-pairing.json");
+    // 舊檔:帶已移除的 relay_endpoint(連值不合格也要略過),也包含新檔不帶該欄位的情況。
+    for old in [
+        format!(r#"{{"key":"{KEY}","ticket_endpoint":"https://backend.example/t","relay_endpoint":"wss://relay.example"}}"#),
+        format!(r#"{{"key":"{KEY}","ticket_endpoint":"https://backend.example/t","relay_endpoint":"https://old.example"}}"#),
+        format!(r#"{{"key":"{KEY}","ticket_endpoint":"https://backend.example/t"}}"#),
+    ] {
+        std::fs::write(&file, &old).unwrap();
+        let loaded = PairingStore::new(directory.path()).load().unwrap().expect("舊檔讀得到");
+        assert_eq!(loaded.key.as_str(), KEY);
+        assert_eq!(loaded.ticket_endpoint, "https://backend.example/t");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), old, "讀取不改寫舊檔");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn the_pairing_file_is_private() {
     use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir().unwrap();
     run_with_stdin(
-        "relay set --key-stdin --ticket-endpoint https://b.example/t --relay-endpoint wss://r.example",
+        "relay set --key-stdin --ticket-endpoint https://b.example/t",
         directory.path(),
         &format!("{KEY}\n"),
     )
@@ -68,13 +86,10 @@ fn the_pairing_file_is_private() {
 #[test]
 fn relay_set_rejects_invalid_values_and_missing_arguments() {
     let directory = tempfile::tempdir().unwrap();
-    let endpoints = "--ticket-endpoint https://b.example/t --relay-endpoint wss://r.example";
+    let endpoints = "--ticket-endpoint https://b.example/t";
     for (text, stdin) in [
         (format!("relay set --key-stdin {endpoints}"), "short\n".to_owned()),
-        (
-            "relay set --key-stdin --ticket-endpoint http://b.example/t --relay-endpoint wss://r.example".to_owned(),
-            format!("{KEY}\n"),
-        ),
+        ("relay set --key-stdin --ticket-endpoint http://b.example/t".to_owned(), format!("{KEY}\n")),
         ("relay set --key-stdin".to_owned(), format!("{KEY}\n")),
         (format!("relay set {endpoints}"), format!("{KEY}\n")),
         ("relay".to_owned(), String::new()),
@@ -155,7 +170,6 @@ fn set_only_options_are_refused_where_they_would_be_silently_ignored() {
         "relay remove --key-stdin",
         "relay status --key-stdin",
         "relay status --ticket-endpoint https://b.example/t",
-        "relay remove --relay-endpoint wss://r.example",
         "pair --key-stdin",
         "devices --ticket-endpoint https://b.example/t",
     ] {
