@@ -498,6 +498,7 @@ mod tests {
     #[test]
     fn the_session_id_never_appears_in_debug_output() {
         let id = SessionId::parse("00112233445566778899aabbccddeeff").unwrap();
-        assert!(!format!("{id:?}").contains("0011"));
+        // 精確比對:只斷言「不含 0011」會被 derive(Debug) 的十進位輸出(`[0, 17, ...]`)蒙混過去。
+        assert_eq!(format!("{id:?}"), "SessionId(..)");
     }
 }

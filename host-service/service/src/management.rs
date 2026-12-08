@@ -3,7 +3,7 @@
 //!   `--wait` 印完後等使用者按 Enter 才結束(herdr 快捷鍵的 popup 在指令結束時就關掉，raychiutw/purrdr.host#47)
 //! - `devices`:列出裝置與最後連線時間
 //! - `revoke <裝置 ID>`:撤銷裝置
-//! - `relay set --key-stdin --ticket-endpoint <https 網址> --relay-endpoint <wss 網址>`／`relay remove`／`relay status`:中繼配對(#219，比照推播配對);
+//! - `relay set --key-stdin --ticket-endpoint <https 網址> --relay-endpoint <wss 網址>`／`relay remove`／`relay status`:中繼配對金鑰(#219，比照推播配對);
 //!   金鑰只從 stdin 收(命令列參數會出現在行程清單與 shell 歷史，#224)
 //! - `bypass-permissions allow|deny`:允許或關閉 app 以 Claude 的略過權限啟動 Agent(只能在主機上改，預設允許)
 //!
@@ -208,7 +208,7 @@ fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: S
 
 /// 主機已啟用中繼時,連結多帶的兩個選填欄位(中繼定位與主機 Noise 公鑰指紋,ADR-0030);沒啟用或配對檔讀不出來回空字串,連結維持原樣(HTTPS／SSH 配對照常)。
 /// 身分金鑰只做唯讀載入,不會因為印配對連結而建立(身分由主機服務啟動時建立);已啟用中繼卻讀不到指紋時,欄位照樣省略,
-/// 但回一行警告讓使用者看得到(而不是悄悄少掉中繼配對)。
+/// 但回一行警告讓使用者看得到(而不是悄悄少掉純中繼配對)。
 fn relay_invitation_fields(state_directory: &Path) -> (String, Option<String>) {
     use crate::relay::PairingStore;
     use crate::relay::pairing_wire::{host_fingerprint, invitation_suffix};
@@ -291,7 +291,7 @@ fn read_key(input: &mut dyn std::io::BufRead) -> Result<String, String> {
     Ok(key.to_owned())
 }
 
-/// 中繼配對:`set`(金鑰只從 stdin 收，輸出不回顯)、`remove`、`status`(只印雜湊與網址，不印金鑰)。
+/// 中繼配對金鑰:`set`(金鑰只從 stdin 收，輸出不回顯)、`remove`、`status`(只印雜湊與網址，不印金鑰)。
 fn relay(state_directory: &Path, options: &Options, now: SystemTime, input: &mut dyn std::io::BufRead) -> Result<String, String> {
     use crate::relay::pairing::RelayKey;
     use crate::relay::{Pairing, PairingStore};

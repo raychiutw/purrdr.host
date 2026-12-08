@@ -1086,11 +1086,18 @@ mod powershell_script {
             }
             // 自己的隱藏主控台：平行測試的 Windows PowerShell 結束時會改回共用主控台的標題(#270)。
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            // 提升狀態不走環境變數(使用者設了不該關掉保護):以 ELEVATED 偽變數指定,改成 dot-source 後覆寫區塊的 Test-PurrdrElevated。
+            let mut elevation_override = String::new();
+            for (name, value) in environment {
+                if *name == "PURRDR_CODEX_ELEVATED" {
+                    elevation_override = format!("function Test-PurrdrElevated {{ {} }}; ", if *value == "1" { "$true" } else { "$false" });
+                }
+            }
             let mut command = Command::new(shell);
             command
                 .creation_flags(CREATE_NO_WINDOW)
                 .args(["-NoProfile", "-NonInteractive", "-Command"])
-                .arg(format!(". '{}'; {script}; exit $LASTEXITCODE", profile.display()))
+                .arg(format!(". '{}'; {elevation_override}{script}; exit $LASTEXITCODE", profile.display()))
                 .env("PATH", std::env::join_paths(paths).unwrap())
                 .env("USERPROFILE", self.harness.path(""))
                 .env("HOME", self.harness.path(""));
@@ -1100,12 +1107,11 @@ mod powershell_script {
                 "HERDR_SOCKET_PATH",
                 "HERDR_BIN_PATH",
                 "CODEX_HOME",
-                "PURRDR_CODEX_ELEVATED",
                 "PURRDR_CODEX_TITLE_WAIT",
             ] {
                 command.env_remove(name);
             }
-            for (name, value) in environment {
+            for (name, value) in environment.iter().filter(|(name, _)| *name != "PURRDR_CODEX_ELEVATED") {
                 command.env(name, value);
             }
             let output = command.output().ok()?;

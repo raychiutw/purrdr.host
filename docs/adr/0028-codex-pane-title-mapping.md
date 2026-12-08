@@ -41,7 +41,7 @@ Pane 內任何程式(包含 Agent 跑的指令、`cat` 出來的檔案)都能用
 
 ## 已知缺口
 
-Codex 忙碌時標題是否被改寫、`terminal_title` 放多個項目時 29 字元預算是否改變,尚未實測。ADR 的啟動器行為先只在 macOS 開放(#230 已實作並以真 Codex 驗證:兩個 Pane、`/new`、`resume`)。
+Codex 忙碌時標題是否被改寫、`terminal_title` 放多個項目時 29 字元預算是否改變,尚未實測。啟動器行為開放 macOS(#230)與 Windows 非提升權限的終端機(#261),都已以真 Codex 驗證(兩個 Pane、`/new`、`resume`);Linux 維持 `--no-daemon`。
 
 **Linux(2026-12-07 實測,WSL Ubuntu、codex-cli 0.173.0 完整套件、herdr 0.9.5、隔離的家目錄與 herdr session、假 API key,#240):**
 

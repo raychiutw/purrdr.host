@@ -1,4 +1,4 @@
-//! 主機上的 `purrdr relay` 指令(raychiutw/purrdr.host#219):設定、查看與移除中繼配對，輸出不含金鑰。
+//! 主機上的 `purrdr relay` 指令(raychiutw/purrdr.host#219):設定、查看與移除中繼配對金鑰，輸出不含金鑰。
 
 use std::path::Path;
 use std::time::SystemTime;

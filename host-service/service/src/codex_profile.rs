@@ -21,15 +21,52 @@ const PROFILE_FILE: &str = "Microsoft.PowerShell_profile.ps1";
 /// 兩種 PowerShell 在「文件」底下的 profile 資料夾。
 const PROFILE_DIRECTORIES: [&str; 2] = ["PowerShell", "WindowsPowerShell"];
 
+/// 不會改 pane 標題的非互動子命令;sh 與 PowerShell 兩份啟動器腳本都由這份清單組出。
+pub(crate) const NON_INTERACTIVE_SUBCOMMANDS: [&str; 29] = [
+    "exec",
+    "e",
+    "review",
+    "login",
+    "logout",
+    "mcp",
+    "mcp-server",
+    "plugin",
+    "app-server",
+    "remote-control",
+    "app",
+    "completion",
+    "update",
+    "doctor",
+    "sandbox",
+    "debug",
+    "apply",
+    "a",
+    "queue",
+    "archive",
+    "delete",
+    "migrate-rollouts",
+    "migrate-nfs-db",
+    "unarchive",
+    "cloud",
+    "exec-server",
+    "features",
+    "proxy",
+    "help",
+];
+
 /// 標記區塊(純 ASCII,5.1 讀 profile 不會因編碼出錯)。只在 herdr Pane 裡才定義 `codex` 函式。
 /// 找真正的 codex 時排除函式本身,`.cmd` 優先換成同資料夾的 `.ps1`;其餘參數原樣傳下去。
 /// 預設確保有且只有一個 `--no-daemon`(`--` 之後不動);非提升權限且 Codex 的標題設定含 `thread-id` 時改連共用 daemon,
 /// 並在背景確認標題真的帶 thread ID,沒有就寫標記,下次回到 `--no-daemon`(raychiutw/purrdr.host#261、ADR-0028)。
-const BLOCK: &str = r##"# >>> Purrdr Codex launcher >>>
+const BLOCK_TEMPLATE: &str = r##"# >>> Purrdr Codex launcher >>>
 # Installed by Purrdr. Remove it with "Codex launcher" in the Purrdr app.
 # Inside a herdr pane, run Codex with --no-daemon so herdr attributes its session to this pane, unless
 # Codex's title shows the thread ID (Purrdr maps panes by title) and the terminal is not elevated.
 if ($env:HERDR_ENV -eq '1') {
+    # Real elevation check; a failed check counts as elevated (keeps --no-daemon). Tests redefine this function, no setting turns it off.
+    function Test-PurrdrElevated {
+        try { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { $true }
+    }
     function codex {
         $real = Get-Command codex -CommandType Application, ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($real -and $real.Extension -eq '.cmd') {
@@ -64,9 +101,7 @@ if ($env:HERDR_ENV -eq '1') {
         $shareDaemon = $false
         if (-not $seenNoDaemon) {
             # An elevated terminal cannot start the Windows daemon (Codex refuses), so it keeps --no-daemon.
-            $elevated = if ($env:PURRDR_CODEX_ELEVATED) { $env:PURRDR_CODEX_ELEVATED -eq '1' } else {
-                ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-            }
+            $elevated = Test-PurrdrElevated
             $codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
             $config = Join-Path $codexHome 'config.toml'
             if (-not $elevated -and (Test-Path -LiteralPath $config -PathType Leaf)) {
@@ -98,7 +133,7 @@ if ($env:HERDR_ENV -eq '1') {
             $forwarded = @(foreach ($argument in $forwarded) { ([string]$argument) -replace '"', '\"' })
         }
         $launch = $null
-        $interactive = -not ($firstCommand -cin @('exec','e','review','login','logout','mcp','mcp-server','plugin','app-server','remote-control','app','completion','update','doctor','sandbox','debug','apply','a','queue','archive','delete','migrate-rollouts','migrate-nfs-db','unarchive','cloud','exec-server','features','proxy','help'))
+        $interactive = -not ($firstCommand -cin @(@NON_INTERACTIVE_SUBCOMMANDS@))
         if ($shareDaemon -and $interactive) {
             # Watch the pane title in the background for up to PURRDR_CODEX_TITLE_WAIT seconds (default 30); without a
             # thread ID, write the marker so the next launch goes back to --no-daemon. A launch file tells the watcher
@@ -111,9 +146,12 @@ if ($env:HERDR_ENV -eq '1') {
             $launch = Join-Path $stateDirectory ('launch-' + [guid]::NewGuid().ToString('N'))
             [System.IO.File]::WriteAllText($launch, '')
             $shellTitle = try { [string]$Host.UI.RawUI.WindowTitle } catch { '' }
-            $null = Start-Job -ArgumentList $herdr, $env:HERDR_PANE_ID, $launch, $marker, $wait, $shellTitle -ScriptBlock {
-                param($herdr, $pane, $launch, $marker, $wait, $shellTitle)
+            # The clock stops only for so long: a title that never leaves the shell's is capped (4x $wait, at least 120 s).
+            $pauseCap = [Math]::Max(120, 4 * $wait)
+            $null = Start-Job -ArgumentList $herdr, $env:HERDR_PANE_ID, $launch, $marker, $wait, $shellTitle, $pauseCap -ScriptBlock {
+                param($herdr, $pane, $launch, $marker, $wait, $shellTitle, $pauseCap)
                 $elapsed = 0
+                $paused = 0
                 while ($true) {
                     if (-not (Test-Path -LiteralPath $launch)) { return }
                     $global:LASTEXITCODE = 0
@@ -128,6 +166,9 @@ if ($env:HERDR_ENV -eq '1') {
                     if (-not $shellTitle -or $title -cne $shellTitle) {
                         if ($elapsed -ge $wait) { break }
                         $elapsed++
+                    } else {
+                        $paused++
+                        if ($paused -gt $pauseCap) { break }
                     }
                     Start-Sleep -Seconds 1
                 }
@@ -534,7 +575,12 @@ impl Plan {
 
 /// 寫進 profile 的區塊(CRLF 換行)。
 pub(crate) fn block_bytes() -> Vec<u8> {
-    BLOCK.replace("\r\n", "\n").replace('\n', "\r\n").into_bytes()
+    let list = NON_INTERACTIVE_SUBCOMMANDS.iter().map(|name| format!("'{name}'")).collect::<Vec<_>>().join(",");
+    BLOCK_TEMPLATE
+        .replace("@NON_INTERACTIVE_SUBCOMMANDS@", &list)
+        .replace("\r\n", "\n")
+        .replace('\n', "\r\n")
+        .into_bytes()
 }
 
 /// 區塊內容的雜湊,換行統一成 LF(編輯器改了換行格式不算被改過)。
@@ -957,5 +1003,37 @@ mod tests {
             "寫過的要換回原樣"
         );
         assert!(!home.path().join(".purrdr/codex-launcher").exists());
+    }
+
+    #[test]
+    fn the_title_watcher_caps_the_time_the_title_may_stay_the_shell_title() {
+        let block = String::from_utf8(block_bytes()).unwrap().replace("\r\n", "\n");
+
+        // 上限以有名字的變數表達:$wait 的 4 倍、至少 120 秒。
+        assert!(block.contains("$pauseCap = [Math]::Max(120, 4 * $wait)"), "缺少暫停上限變數");
+        // 標題等於 shell 標題時累計暫停,超過上限就 break(落到寫標記)。
+        let shell_branch = block.split("$elapsed++").nth(1).unwrap_or("");
+        assert!(
+            shell_branch.contains("$paused++") && shell_branch.contains("if ($paused -gt $pauseCap) { break }"),
+            "標題等於 shell 標題的分支沒有累計並檢查上限"
+        );
+        // 既有行為:未到上限時仍不遞增 $elapsed(選單期間不誤判)。
+        assert!(shell_branch.find("$paused++").unwrap() < shell_branch.find("Start-Sleep").unwrap());
+    }
+
+    #[test]
+    fn the_elevation_check_does_not_read_any_user_settable_environment_variable() {
+        let block = String::from_utf8(block_bytes()).unwrap();
+        assert!(!block.contains("PURRDR_CODEX_ELEVATED"), "使用者設環境變數不該關掉提升權限保護");
+        assert!(block.contains("function Test-PurrdrElevated"), "提升狀態由可被測試覆寫的函式判斷");
+        // 偵測失敗時視為提升權限(保守:維持 --no-daemon)
+        let helper = block
+            .split("function Test-PurrdrElevated")
+            .nth(1)
+            .unwrap()
+            .split("function codex")
+            .next()
+            .unwrap();
+        assert!(helper.contains("IsInRole") && helper.contains("catch { $true }"), "{helper}");
     }
 }

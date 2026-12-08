@@ -110,20 +110,21 @@ herdr 沒列出的 Agent 回 `unsupported`。`--outdated-only` 只在有過時�
 - **還原**只移除我們加的那一項(最後一個 `"thread-id"`),依安裝紀錄:加之前就有 `thread-id` 的只清紀錄、不動檔案(`user_configured`);沒有紀錄(`not_installed_by_purrdr`)或設定裡已經沒有(`already_removed`)也只清紀錄。原本沒有 `terminal_title` 鍵而由 Purrdr 寫入的,還原後留下 `["spinner", "project"]`(與沒有鍵時的預設標題相同,行為不變)。
 - 錯誤碼:`codex_pane_title_config_not_found`(資料夾不存在)、`codex_pane_title_config_unsafe`(不是合法 TOML,或 `tui` 不是表、`terminal_title` 不是字串陣列、改完比對不符;檔案原封不動)、`codex_pane_title_permission_denied`、`codex_pane_title_failed`;安裝紀錄壞了或寫不進去回 `host_write_failed`。訊息是安全摘要(去控制字元、家目錄換成 `~`、最多 400 字元)。舊版 app(< 0.56.0)收到 `codex_pane_title_*` 時降成 `internal_error`(message 不變)。失敗不留半套紀錄(先寫紀錄再改設定,改設定失敗就把紀錄還原成原樣)。
 - 已經在跑的 Codex 不會更新標題,install 成功回 `restart_required: true`。
-- **已知缺口:** `terminal_title` 放多個項目時,專案名很長是否把 thread ID 擠掉(標題長度上限)沒實測;Windows 沒實測(路徑與 CRLF 只以單元／整合測試涵蓋);啟動器依這份設定決定要不要省略 `--no-daemon` 見下一節。
+- **已知缺口:** `terminal_title` 放多個項目時,專案名很長是否把 thread ID 擠掉(標題長度上限)沒實測;Windows 的標題格式已以真 Codex 實測(ADR-0028),設定檔寫入的路徑與 CRLF 另以單元／整合測試涵蓋;啟動器依這份設定決定要不要省略 `--no-daemon` 見下一節。
 
 ## Codex 啟動器與共用 daemon(raychiutw/purrdr.host#230、#261,ADR-0028)
 
 - 啟動器在 herdr Pane 裡預設加 `--no-daemon`。`${CODEX_HOME:-~/.codex}/config.toml` 的 `[tui] terminal_title`(或根層的 `tui.terminal_title`)含 `thread-id` 時才省略、連共用 daemon,而且只在下面兩種情況:
   - **macOS:** POSIX 啟動器(`~/.local/bin/codex`)。
-  - **Windows:** PowerShell 啟動器(`codex_profile.rs` 寫進 profile 的 `codex` 函式),而且要**非提升權限**,因為提升權限的終端機起不了 Windows daemon,Codex 會直接拒絕。測試以 `PURRDR_CODEX_ELEVATED=0/1` 指定。
+  - **Windows:** PowerShell 啟動器(`codex_profile.rs` 寫進 profile 的 `codex` 函式),而且要**非提升權限**,因為提升權限的終端機起不了 Windows daemon,Codex 會直接拒絕。提升狀態由區塊內的 `Test-PurrdrElevated` 函式以真實的 `WindowsPrincipal` 偵測,偵測拋例外時視為提升權限(保守,維持 `--no-daemon`);沒有任何環境變數能關掉這個判斷。測試在 dot-source profile 後覆寫該函式來指定提升狀態(測試程式內的 `PURRDR_CODEX_ELEVATED=0/1` 只是轉成函式覆寫的記號,不會傳給 PowerShell)。
 - **Linux 維持 `--no-daemon`:** 只有單一 `codex` 執行檔(沒有完整套件)時，不帶 `--no-daemon` 的 Codex 會立刻以 1 結束(`this CLI has no complete local package`,#261 實測)。POSIX 啟動器是 `exec`,看不到結束碼，沒辦法退回。
 - 使用者自己帶的 `--no-daemon` 照舊保留。
+- **非互動子命令不做標題檢查:** `exec`、`review`、`login`、`mcp`、`app-server` 等(清單是 `codex_profile.rs` 的常數 `NON_INTERACTIVE_SUBCOMMANDS`,sh 與 PowerShell 兩份啟動器腳本都由它組出;`codex_launcher.rs` 的測試另以字面值守門,改清單要連測試的字面值一起改)不看標題、不寫標記。旗標帶值放在子命令前(例如 `codex -m o3 exec`)會被當成互動式啟動,30 秒後可能誤寫標記(安全方向:退回 `--no-daemon`)。
 - **設定沒生效的退路:** 省略 `--no-daemon` 時,啟動器在背景每秒以 `herdr pane get` 看這個 Pane 的 `terminal_title`,最多 `PURRDR_CODEX_TITLE_WAIT` 秒(預設 30);看到可解析的 thread ID(`8-4-4-4-` 加第五組前 5 個字元)就清掉標記並結束;逾時仍沒有就寫 `~/.purrdr/codex-launcher/title-unverified`,之後啟動回到 `--no-daemon`。標記比 `config.toml` 與 Codex 執行檔都新才生效,所以使用者改設定或升級 Codex 後會再試一次;移除啟動器時連同資料夾刪除。Codex 先結束、Pane 不見、找不到 `herdr` 都不下結論、不寫標記。
 - **Windows 的差異:**
   - 標題檢查是 `Start-Job` 背景工作。Codex 還在跑由 `~/.purrdr/codex-launcher/launch-<guid>` 檔案表示，Codex 結束後由函式的 `finally` 刪掉。
   - Codex 以非 0 結束、而且沒看過帶 thread ID 的標題時，也寫標記，例如沒有 daemon 套件的 Codex,第二次啟動就會退回 `--no-daemon`。
-  - 標題仍等於啟動前 shell 的視窗標題時(Codex 停在「Update available」、信任 hooks、sandbox 設定等選單)不計時。實測選單期間 herdr 的 `terminal_title` 是 shell 的，與 `$Host.UI.RawUI.WindowTitle` 相同。
+  - 標題仍等於啟動前 shell 的視窗標題時(Codex 停在「Update available」、信任 hooks、sandbox 設定等選單)不計時。實測選單期間 herdr 的 `terminal_title` 是 shell 的，與 `$Host.UI.RawUI.WindowTitle` 相同。暫停有上限 `$pauseCap`(`$wait` 的 4 倍、至少 120 秒):標題一直等於 shell 標題超過上限(Codex 不改標題)就當作沒生效、照常寫標記,維持「最多等 `$wait` 秒」的退路。上限內的選單不誤判。行為只能在 Windows 驗證(macOS 無 PowerShell,單元測試只比對區塊文字)。
 - 取捨:`codex resume` 的選單、信任資料夾或升級提示可能讓標題在 30 秒內還沒有 thread ID,macOS 會誤判成沒生效而退回 `--no-daemon`(安全方向，只是少了即時層與核准，刪標記檔或改設定即可再試)。Windows 已用上面的 shell 標題判斷避開。
 - **實測(Codex 0.174.0 + herdr 0.9.5,macOS,隔離環境):** 設定含 `thread-id` 時 TUI 不帶 `--no-daemon` 且連上 daemon;同資料夾兩個 Pane 標題前綴不同且各自在 `thread/loaded/list`;`/new` 後標題換成新 thread;`resume` 後標題是被 resume 的 ID;以 `-c` 蓋掉標題(標題沒有 ID)會寫標記,下次啟動回到 `--no-daemon`。
 - **實測(codex-cli 0.173.0 + herdr 0.9.5,Windows 11 非提升權限，隔離環境,#261):** 兩個 Pane 的 Codex 命令列都沒有 `--no-daemon`,標題各帶自己的 thread ID 且都在 `thread/loaded/list`;`/new` 後標題換成新 thread;`codex resume <id>` 後標題是被 resume 的 ID;停在「Update available」選單 40 秒不寫標記，選掉後看到 ID;Codex 結束後 `launch-*` 都清掉。

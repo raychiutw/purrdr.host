@@ -822,7 +822,7 @@ async fn reject(channel: Channel, code: ErrorCode) {
 /// 不必依序處理的請求用的部分;每個請求一份 clone,彼此並行。
 #[derive(Clone)]
 struct SharedHandlers {
-    /// 中繼配對(#219)。
+    /// 中繼配對金鑰(#219)。
     relay: crate::relay::RelayControl,
     herdr: HerdrClient,
     herdr_cli: HerdrCli,

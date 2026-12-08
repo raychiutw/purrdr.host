@@ -56,7 +56,7 @@ async fn setup() -> Env {
     .await;
     let connection = tokio::time::timeout(Duration::from_secs(20), relay.wait_for_connection(1))
         .await
-        .expect("主機服務讀到中繼配對並連線");
+        .expect("主機服務讀到中繼配對金鑰並連線");
     Env {
         service,
         herdr,
