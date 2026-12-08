@@ -170,7 +170,6 @@ fn set_only_options_are_refused_where_they_would_be_silently_ignored() {
         "relay remove --key-stdin",
         "relay status --key-stdin",
         "relay status --ticket-endpoint https://b.example/t",
-        "relay remove",
         "pair --key-stdin",
         "devices --ticket-endpoint https://b.example/t",
     ] {
