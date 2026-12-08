@@ -17,7 +17,7 @@ pub struct Ticket {
     token: String,
     /// 收到時距離到期還有多久。
     lifetime: Duration,
-    /// 後台回的中繼網址(`relayUrl`,已驗證格式);沒有就用設定檔的 `relay_endpoint`。
+    /// 後台回的中繼網址(`relayUrl`,已驗證格式);沒有就是還沒開通。
     relay_url: Option<String>,
     /// 後台給了 `relayUrl` 但格式不合,已忽略(供監督者記一筆不含內容的 log)。
     relay_url_ignored: bool,

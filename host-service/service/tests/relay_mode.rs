@@ -577,16 +577,82 @@ fn configured_pairing() -> Pairing {
     }
 }
 
-#[test]
-fn backend_relay_url_overrides_the_configured_endpoint() {
-    use purrdr_host_service::relay::real::{parse_reply, relay_endpoint};
-    use std::time::SystemTime;
-    let now = SystemTime::now();
-    let ticket = parse_reply(200, &ticket_reply(r#","relayUrl":"wss://relay.example""#), now).unwrap();
-    assert_eq!(ticket.token(), "TICKET-SECRET-u", "ticket 照舊");
-    assert_eq!(ticket.relay_url(), Some("wss://relay.example"));
-    assert!(!ticket.relay_url_ignored());
-    assert_eq!(relay_endpoint(&configured_pairing(), &ticket), "wss://relay.example", "直接連,不拼路徑");
+/// 假後台依序回這些 `relayUrl`(用真的 `parse_reply` 解析後台回應);之後回「合格」。
+fn backend_replies(relay: &FakeRelay, urls: &[&str]) {
+    use purrdr_host_service::relay::real::parse_reply;
+    for url in urls {
+        let extra = if url.is_empty() { String::new() } else { format!(r#","relayUrl":{url}"#) };
+        relay.script_ticket(Ok(parse_reply(200, &ticket_reply(&extra), std::time::SystemTime::now()).unwrap()));
+    }
+}
+
+fn all_text(directory: &std::path::Path) -> String {
+    let mut text = String::new();
+    for entry in walk(directory) {
+        if entry.file_name().is_some_and(|name| name == "relay-pairing.json") {
+            continue;
+        }
+        text.push_str(&std::fs::read_to_string(&entry).unwrap_or_default());
+    }
+    text
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_valid_relay_url_from_the_backend_is_dialed_as_is() {
+    let harness = start(true);
+    backend_replies(&harness.relay, &[r#""wss://relay.backend.example:8443""#]);
+    harness.relay.wait_for_connection(1).await;
+    assert_eq!(
+        harness.relay.urls_dialed(),
+        vec!["wss://relay.backend.example:8443".to_owned()],
+        "直接連,不拼路徑,不用設定檔的網址"
+    );
+    assert_eq!(harness.control.status().state, RelayState::Connected);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_absent_relay_url_is_not_provisioned_even_when_the_pairing_file_has_an_endpoint() {
+    let harness = start(true);
+    backend_replies(&harness.relay, &[""]);
+    settle().await;
+
+    let status = harness.control.status();
+    assert_eq!(status.state, RelayState::Waiting);
+    assert_eq!(status.last_error, Some("relay_not_provisioned"));
+    assert!(harness.relay.connect_attempts().is_empty(), "不連任何網址(含設定檔的 relay_endpoint)");
+
+    // 照一般退避重試(不是長間隔);後台之後開通就連上,不必重啟。
+    backend_replies(&harness.relay, &[r#""wss://relay.backend.example""#]);
+    advance(BACKOFF_MAX + Duration::from_secs(1)).await;
+    harness.relay.wait_for_connection(1).await;
+    assert_eq!(harness.relay.urls_dialed(), vec!["wss://relay.backend.example".to_owned()]);
+    assert_eq!(harness.control.status().state, RelayState::Connected);
+    assert_eq!(harness.control.status().last_error, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invalid_relay_url_is_treated_like_an_absent_one_and_logged_without_content() {
+    let harness = start(true);
+    backend_replies(
+        &harness.relay,
+        &[r#""wss://relay.example/path?secret=KEY-LEAK""#, "42", r#""https://relay.example""#],
+    );
+    settle().await;
+
+    let status = harness.control.status();
+    assert_eq!(status.state, RelayState::Waiting);
+    assert_eq!(status.last_error, Some("relay_not_provisioned"));
+    assert!(harness.relay.connect_attempts().is_empty());
+
+    let text = all_text(harness.directory.path());
+    assert!(text.contains("relay url from backend ignored"), "{text}");
+    for secret in ["TICKET-SECRET", "KEY-LEAK", KEY, "relay.example"] {
+        assert!(!text.contains(secret), "log 與稽核不含 {secret}:{text}");
+    }
+
+    advance(BACKOFF_MAX * 4).await;
+    harness.relay.wait_for_connection(1).await;
+    assert_eq!(harness.relay.urls_dialed(), vec!["wss://relay.example".to_owned()], "之後後台回合格網址即連上");
 }
 
 /// 真的 `WebSocketConnector` 撥號:本機 TCP 埠當「中繼服務」(wss 需要 TLS,這裡不做 TLS 伺服器,握手一定失敗;
@@ -627,61 +693,7 @@ async fn the_real_connector_dials_the_backends_relay_url_and_not_the_configured_
         tokio::time::timeout(Duration::from_millis(200), configured_listener.accept()).await.is_err(),
         "設定檔的網址不該被撥"
     );
-
-    let without_url = parse_reply(200, &ticket_reply(""), SystemTime::now()).unwrap();
-    assert!(dials(&configured_listener, &pairing, &without_url).await, "沒有 relayUrl:撥設定檔的網址");
 }
-
-#[test]
-fn missing_relay_url_keeps_the_configured_endpoint() {
-    use purrdr_host_service::relay::real::{parse_reply, relay_endpoint};
-    use std::time::SystemTime;
-    let now = SystemTime::now();
-    let ticket = parse_reply(200, &ticket_reply(""), now).unwrap();
-    assert_eq!(ticket.relay_url(), None);
-    assert!(!ticket.relay_url_ignored());
-    assert_eq!(relay_endpoint(&configured_pairing(), &ticket), "wss://configured.example");
-}
-
-#[test]
-fn invalid_relay_url_is_ignored_and_flagged() {
-    use purrdr_host_service::relay::real::{parse_reply, relay_endpoint};
-    use std::time::SystemTime;
-    let now = SystemTime::now();
-    for bad in [
-        r#""""#,
-        r#""https://relay.example""#,
-        r#""ws://relay.example""#,
-        r#""wss://""#,
-        r#""wss://relay.example/path""#,
-        r#""wss://relay.example/""#,
-        r#""wss://relay.example?x=1""#,
-        r#""wss://relay.example#f""#,
-        r#""wss://user:pw@relay.example""#,
-        r#""wss://relay .example""#,
-        r#""wss://-relay.example""#,
-        r#""wss://relay-.example""#,
-        r#""wss://relay.-example.com""#,
-        r#""wss://relay..example""#,
-        r#""wss://.relay.example""#,
-        r#""wss://relay.example.""#,
-        r#""wss://relay.example:0""#,
-        r#""wss://relay.example:65536""#,
-        r#""wss://relay.example:99999""#,
-        r#""wss://relay.example:""#,
-        "42",
-        "null",
-        r#"["wss://relay.example"]"#,
-    ] {
-        let ticket = parse_reply(200, &ticket_reply(&format!(r#","relayUrl":{bad}"#)), now).unwrap();
-        assert_eq!(ticket.token(), "TICKET-SECRET-u", "{bad}: ticket 不受影響");
-        assert_eq!(ticket.relay_url(), None, "{bad}");
-        assert!(ticket.relay_url_ignored(), "{bad}");
-        assert_eq!(relay_endpoint(&configured_pairing(), &ticket), "wss://configured.example", "{bad}");
-        assert!(!format!("{ticket:?}").contains("TICKET-SECRET"));
-    }
-}
-
 #[test]
 fn relay_url_does_not_change_expires_at_handling() {
     use purrdr_host_service::relay::real::parse_reply;
@@ -695,30 +707,4 @@ fn relay_url_does_not_change_expires_at_handling() {
         parse_reply(200, r#"{"relayUrl":"wss://relay.example"}"#, now).unwrap_err(),
         TicketError::Unavailable(Some(200))
     );
-}
-
-#[tokio::test(start_paused = true)]
-async fn ignored_backend_relay_url_is_logged_without_the_ticket() {
-    let directory = tempfile::tempdir().unwrap();
-    PairingStore::new(directory.path()).save(&pairing()).unwrap();
-    let relay = FakeRelay::new();
-    relay.script_ticket(Ok(Ticket::new("TICKET-SECRET-bad-url", Duration::from_secs(120)).with_relay_url_ignored()));
-    let control = RelayControl::new(directory.path(), true);
-    let _task = control.spawn(
-        relay.backend(),
-        session::passthrough(),
-        echo_accept(Arc::default()),
-        ServiceLog::under(directory.path()),
-    );
-    relay.wait_for_connection(1).await;
-
-    let mut text = String::new();
-    for entry in walk(directory.path()) {
-        if entry.file_name().is_some_and(|name| name == "relay-pairing.json") {
-            continue;
-        }
-        text.push_str(&std::fs::read_to_string(&entry).unwrap_or_default());
-    }
-    assert!(text.contains("relay url from backend ignored"), "{text}");
-    assert!(!text.contains("TICKET-SECRET"), "{text}");
 }

@@ -12,6 +12,8 @@ use purrdr_host_service::relay::{ConnectError, Pairing, RelayBackend, RelayConne
 use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 
+/// 預設發的憑證附的中繼網址(後台下發;主機沒有別的來源)。
+pub const DEFAULT_RELAY_URL: &str = "wss://relay.example";
 pub const TICKET_LIFETIME: Duration = Duration::from_secs(120);
 
 /// 連線 id(16 bytes)的十六進位字串。
@@ -31,6 +33,7 @@ struct Inner {
     connects: Mutex<VecDeque<Result<(), ConnectError>>>,
     connect_attempts: Mutex<Vec<Instant>>,
     tokens_presented: Mutex<Vec<String>>,
+    urls_dialed: Mutex<Vec<String>>,
     connections: Mutex<Vec<FakeConnection>>,
     arrived: Notify,
     auto_pong: AtomicBool,
@@ -46,6 +49,7 @@ impl FakeRelay {
                 connects: Mutex::default(),
                 connect_attempts: Mutex::default(),
                 tokens_presented: Mutex::default(),
+                urls_dialed: Mutex::default(),
                 connections: Mutex::default(),
                 arrived: Notify::new(),
                 auto_pong: AtomicBool::new(true),
@@ -88,6 +92,11 @@ impl FakeRelay {
         self.inner.tokens_presented.lock().unwrap().clone()
     }
 
+    /// 連線時撥的中繼網址(依序;只有網址,不含憑證)。
+    pub fn urls_dialed(&self) -> Vec<String> {
+        self.inner.urls_dialed.lock().unwrap().clone()
+    }
+
     /// 等到第 `count` 條連線出現(之後可用 `connection(count - 1)`);用暫停時鐘時虛擬時間會前進。
     pub async fn wait_for_connection(&self, count: usize) -> FakeConnection {
         loop {
@@ -112,7 +121,7 @@ impl TicketSource for FakeRelay {
                 return scripted;
             }
             let number = self.inner.issued.fetch_add(1, Ordering::SeqCst);
-            Ok(Ticket::new(format!("TICKET-SECRET-{number}"), TICKET_LIFETIME))
+            Ok(Ticket::new(format!("TICKET-SECRET-{number}"), TICKET_LIFETIME).with_relay_url(DEFAULT_RELAY_URL))
         })
     }
 }
@@ -122,6 +131,7 @@ impl RelayConnector for FakeRelay {
         Box::pin(async move {
             self.inner.connect_attempts.lock().unwrap().push(Instant::now());
             self.inner.tokens_presented.lock().unwrap().push(ticket.token().to_owned());
+            self.inner.urls_dialed.lock().unwrap().push(ticket.relay_url().unwrap_or_default().to_owned());
             if let Some(Err(error)) = self.inner.connects.lock().unwrap().pop_front() {
                 return Err(error);
             }
