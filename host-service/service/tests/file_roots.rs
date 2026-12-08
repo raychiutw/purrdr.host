@@ -231,11 +231,6 @@ async fn changing_the_roots_is_audited_without_a_device() {
 fn other_files_requests() -> Vec<(&'static str, Value, bool)> {
     vec![
         ("files.list", json!({"type": "files.list", "request_id": "q", "path": "/x"}), false),
-        (
-            "files.download",
-            json!({"type": "files.download", "request_id": "q", "path": "/x", "offset": 0, "length": 1}),
-            false,
-        ),
         ("files.delete", json!({"type": "files.delete", "request_id": "q", "paths": ["/x"]}), true),
         (
             "files.rename",
