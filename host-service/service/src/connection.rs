@@ -1031,9 +1031,12 @@ impl SharedHandlers {
                 let (state_directory, home) = (self.files.state_directory.clone(), self.files.home.clone());
                 blocking(move || files_api::roots(request.request_id, &state_directory, home.as_deref())).await
             }
-            // 其餘 files.*(#298–#302 逐一實作):在那之前回一致的「尚未實作」。
-            ClientMessage::FilesList(crate::protocol::FilesList { request_id, .. })
-            | ClientMessage::FilesDownload(crate::protocol::FilesDownload { request_id, .. })
+            ClientMessage::FilesList(request) => {
+                let (state_directory, home) = (self.files.state_directory.clone(), self.files.home.clone());
+                blocking(move || crate::files_list::list(&crate::file_scope::FileScope::load(&state_directory, home.as_deref()), request)).await
+            }
+            // 其餘 files.*(#299–#302 逐一實作):在那之前回一致的「尚未實作」。
+            ClientMessage::FilesDownload(crate::protocol::FilesDownload { request_id, .. })
             | ClientMessage::FilesDelete(crate::protocol::FilesDelete { request_id, .. })
             | ClientMessage::FilesRename(crate::protocol::FilesRename { request_id, .. })
             | ClientMessage::FilesMkdir(crate::protocol::FilesMkdir { request_id, .. })

@@ -48,6 +48,7 @@ mod directory_list;
 pub mod file_roots;
 pub mod file_scope;
 mod files_api;
+mod files_list;
 mod folder_directory;
 mod folder_upload;
 pub mod folder_upload_policy;
