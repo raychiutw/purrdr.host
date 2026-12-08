@@ -50,6 +50,7 @@ pub mod file_scope;
 mod files_api;
 mod files_download;
 mod files_mutate;
+mod files_text;
 pub mod files_transfer;
 mod folder_directory;
 mod folder_upload;
