@@ -18,6 +18,14 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo run -p protocol-codegen        # 改了 protocol/host-service.schema.json 後重新產生型別
 ```
 
+主機服務的整合測試合成 `host-service/service/tests/main.rs` 一個執行檔(#286),Windows CI 不必逐一連結上百個執行檔：
+
+- 新的測試檔要在 `main.rs` 加 `mod`,裡面以 `use crate::support;` 取用共用模組。漏加會被 `test_targets` 測試擋下。
+- 跑單一檔用 `cargo test -p purrdr-host-service --test main <檔名>::`。
+- 以下兩種仍是獨立執行檔，在 `Cargo.toml` 另列 `[[test]]`:
+  - 把測試執行檔本身當成假程式的(`harness = false`)。
+  - 斷言整個行程共用的狀態、會被同行程其他測試干擾的，例如 `transcript_large` 的 `BYTES_READ`、`update` 的 `update.lock`。
+
 ## 在真主機上跑暫時的主機服務
 
 實機測試時以 ssh 前景跑一份暫時的主機服務(raychiutw/purrdr.host#88):

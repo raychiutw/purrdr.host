@@ -1,7 +1,7 @@
 //! `agents.list` 回傳 panes 與 layouts(raychiutw/purrdr.host#103 範圍擴大):內容取自 herdr session.snapshot,
 //! 讓 app 組出和 SSH 路線相同的 HostSnapshot(含純終端機 pane 與 Tab 內版面)。
 
-mod support;
+use crate::support;
 
 use serde_json::{Value, json};
 use support::{FakeHerdr, TestClient, recorded, start_service};

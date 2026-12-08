@@ -2,7 +2,7 @@
 //! 以真的 PTY 執行 `/bin/sh`(乾淨環境，不讀任何使用者的設定檔)，從 `TestClient` 驗證。
 #![cfg(unix)]
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

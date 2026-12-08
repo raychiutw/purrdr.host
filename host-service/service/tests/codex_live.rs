@@ -3,7 +3,7 @@
 //! daemon 是重播真實錄製的 `FakeCodexAppServer`(`fixtures/codex-0.174.0/`)。主機服務在錄製裡扮演 `B`(或 `B1`、`B2`),
 //! 測試扮演 Codex TUI(`A`)。
 
-mod support;
+use crate::support;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};

@@ -4,6 +4,7 @@ version = "0.23.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+autotests = false
 
 [dependencies]
 alacritty_terminal = { version = "0.26.0", default-features = false }
@@ -75,6 +76,18 @@ release-url-override = []
 
 [lints]
 workspace = true
+
+# 整合測試合成 tests/main.rs 一個執行檔(#286);harness = false 的測試在下面另列，新的測試檔不會自動成為執行檔。
+[[test]]
+name = "main"
+
+# 斷言整個行程共用的讀取位元組計數(BYTES_READ),跟其他對話檔測試同一個行程會被灌大，所以自己一個執行檔。
+[[test]]
+name = "transcript_large"
+
+# 更新鎖是 update.lock 的 flock;同行程其他測試 fork 子程序時可能短暫帶著鎖檔，放掉後立刻重拿會回 InProgress,所以自己一個執行檔。
+[[test]]
+name = "update"
 
 # 假的 herdr CLI 是這支測試執行檔本身(帶 fake-herdr 參數),所以不用 libtest。
 [[test]]

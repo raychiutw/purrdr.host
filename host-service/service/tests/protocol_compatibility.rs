@@ -2,7 +2,7 @@
 //! 協定只增不改：新主機服務要讀得懂舊 app 送的訊息，送出的訊息舊 app 也要讀得懂。
 //! 0.56 以後的凍結見 protocol_compatibility_0_56.rs;共用的檢查在 support/frozen_protocol.rs。
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 use std::time::Duration;

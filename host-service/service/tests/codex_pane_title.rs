@@ -3,7 +3,7 @@
 //! 切面:真正的 WebSocket client 連主機服務,herdr 是 `FakeHerdr`,daemon 是只回握手與已載入清單的小型假 server
 //! (標題對應只列清單,不加入任何 thread;錄製重播要求固定的連線順序,不適用)。
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 use std::time::Duration;

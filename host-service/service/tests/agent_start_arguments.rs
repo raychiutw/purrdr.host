@@ -1,6 +1,6 @@
 //! agent.start 的 args(raychiutw/purrdr.host#148、ADR-0023):只收協定 schema 依 Agent 列出的旗標，值單獨檢查。
 
-mod support;
+use crate::support;
 
 use std::time::SystemTime;
 

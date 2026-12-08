@@ -1,6 +1,6 @@
 //! 略過 Tailscale 的安裝(raychiutw/purrdr.host#127):只走 SSH 的主機也裝得起來，解除安裝完整還原。
 
-mod install_support;
+use crate::install_support;
 
 use install_support::{FQDN, FakeSystem, ScriptedPrompter, TestHost, snapshot};
 

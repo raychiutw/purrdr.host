@@ -2,8 +2,8 @@
 //! 經 `~/.purrdr/push-<裝置>/pairing` 送後台 `status: stuck／reminder`(形狀同主機外掛，與 raychiutw/purrdr.server#15 契約一致)。
 //! 門檻注入短的時間;規則本身(10／15 分鐘、只送一次)由 tests/attention.rs 以明確時間點測。
 
-mod install_support;
-mod support;
+use crate::install_support;
+use crate::support;
 
 use std::path::Path;
 use std::time::Duration;

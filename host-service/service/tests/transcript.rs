@@ -1,7 +1,7 @@
 //! 對話紀錄(#59):主機服務依 herdr snapshot 的 agent_session 定位對話紀錄，讀視窗並追蹤尾端推給 app。
 //! 以真正的 WebSocket client 連上主機服務，背後是回放錄製 snapshot 的假 herdr 與暫存家目錄裡的對話紀錄。
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 

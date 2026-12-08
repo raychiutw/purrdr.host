@@ -1,7 +1,7 @@
 //! 純中繼配對的共用向量(raychiutw/purrdr.host#255、ADR-0030),寫進 `fixtures/relay-pairing/vectors.json`,iOS 端用同一份檔案對拍。
 //! 內容:QR／連結格式、加密訊息種類 11(配對請求)與 12(配對狀態)的明文位元組(Noise 加密之前)、配對碼猜測的限流時序。
 //! 案例的預期值是手寫在這個檔案裡的(規格,不是從實作算出來的):測試同時驗證實作符合預期、且向量檔與這裡一致。
-//! 重新產生:`PURRDR_REGENERATE_VECTORS=1 cargo test -p purrdr-host-service --test relay_pairing_vectors`。
+//! 重新產生:`PURRDR_REGENERATE_VECTORS=1 cargo test -p purrdr-host-service --test main relay_pairing_vectors::`。
 
 use std::path::PathBuf;
 

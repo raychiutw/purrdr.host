@@ -1,6 +1,6 @@
 //! 以指令別名 `purrdr` 執行(raychiutw/purrdr.host#53):只打 `purrdr` 印出可用指令，不在前景啟動服務。
 
-mod install_support;
+use crate::install_support;
 
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};

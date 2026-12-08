@@ -1,6 +1,6 @@
 //! 安裝設定的決定順序：命令列參數 > `PURRDR_*` 環境變數 > 上次安裝的紀錄 > 預設值(#81)。
 
-mod install_support;
+use crate::install_support;
 
 use install_support::{FQDN, FakeSystem, TestHost, occupy_https_port};
 

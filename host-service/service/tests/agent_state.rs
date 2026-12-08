@@ -1,7 +1,7 @@
 //! herdr 狀態只由一個 module 維持(raychiutw/purrdr.host#121):各處不再自行請求 snapshot,同時要狀態的請求共用一次讀取，
 //! 斷線重連後以 snapshot 對帳。
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

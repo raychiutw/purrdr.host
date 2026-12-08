@@ -2,7 +2,7 @@
 //! 只讀家目錄(`files.home`)底下的 `.claude`;以真正的 WebSocket client 連上主機服務，
 //! 測試資料放在暫存家目錄(不碰真正的 ~/.claude)。
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 

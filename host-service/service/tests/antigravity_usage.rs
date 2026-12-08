@@ -5,7 +5,7 @@
 //!
 //! 外部行為只看協定的回應、子命令的輸出與暫存家目錄裡的檔案(絕不碰真正的家目錄;本機沒有 agy,輸入是官方文件的範例格式)。
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

@@ -1,6 +1,6 @@
 //! WebSocket 壓縮(permessage-deflate,RFC 7692)與 frame 檢查：以原始 TCP 走握手並讀 frame,確認線上真的有壓縮。
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

@@ -1,6 +1,6 @@
 //! `update`、`update --check`、`version` 指令(raychiutw/purrdr.host#6):暫存家目錄加本機假 Release 伺服器，不改系統。
 
-mod install_support;
+use crate::install_support;
 
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::{PoisonError, RwLock};

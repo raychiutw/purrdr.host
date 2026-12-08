@@ -3,7 +3,7 @@
 //!
 //! 測試扮演 hook 行程(HTTP 長連線)與 Claude 寫的對話紀錄；herdr 是假的，家目錄是暫存資料夾。
 
-mod support;
+use crate::support;
 
 use std::io::Write;
 use std::path::PathBuf;

@@ -1,7 +1,7 @@
 //! 更新事件推播(raychiutw/purrdr.host#22):更新流程的結果經 `~/.purrdr/push-<裝置>/pairing` 送到後台。
 //! 假 Release 伺服器、假後台、暫存家目錄與假系統。
 
-mod install_support;
+use crate::install_support;
 
 use std::path::PathBuf;
 use std::time::Duration;

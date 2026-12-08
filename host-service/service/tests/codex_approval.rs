@@ -3,7 +3,7 @@
 //! 切面:真正的 WebSocket client 連主機服務，daemon 是重播真實錄製的 `FakeCodexAppServer`
 //! (`fixtures/codex-0.174.0/02-…`)。主機服務在錄製裡是第二條連線(`B`),測試扮演 Codex TUI(`A`)。
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 use std::time::Duration;

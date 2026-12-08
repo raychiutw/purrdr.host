@@ -4,7 +4,7 @@
 //!
 //! 外部行為只看協定的回應與暫存家目錄裡的檔案(絕不碰真正的 `~/.claude`)。
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 

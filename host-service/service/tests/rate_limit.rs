@@ -1,7 +1,7 @@
 //! 未驗證入口的速率限制(`/v1/pair/status`)與被拒稽核的合併(raychiutw/purrdr.host#205 review)。
 //! `AttemptLimiter`(比照 paseo 的 password-attempt-limiter)／`EventThrottle` 的公開介面(時間注入)，與 HTTP 入口。
 
-mod support;
+use crate::support;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

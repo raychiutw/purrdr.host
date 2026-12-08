@@ -1,6 +1,6 @@
 //! 主機服務只聽 127.0.0.1,不自己做 TLS(ADR-0010):對外的 HTTPS 由 `tailscale serve` 提供。
 
-mod support;
+use crate::support;
 
 use std::net::{IpAddr, Ipv4Addr, TcpStream, UdpSocket};
 

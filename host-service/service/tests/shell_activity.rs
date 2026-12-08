@@ -6,8 +6,7 @@
 //! 回應取自真的 herdr 0.9.5(`fixtures/herdr-0.9.5/pane.process_info.*.ndjson`):
 //! shell 是自己程序群組的組長，所以 `foreground_process_group_id == shell_pid` 是閒置，不相等是有指令在前景。
 
-mod install_support;
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

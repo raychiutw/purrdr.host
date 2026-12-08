@@ -1,7 +1,7 @@
 //! 每訂閱上限與超量續讀(raychiutw/purrdr.host#125):慢的 app 不讓主機記憶體無限成長，事後可以補齊。
 //! 從協定這一端驗證：記憶體通道的 app 端停止讀取，herdr 是假的。
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

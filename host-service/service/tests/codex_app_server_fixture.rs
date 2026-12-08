@@ -3,7 +3,7 @@
 //! 這支測試同時驗證兩件事:fixture(`fixtures/codex-0.174.0/`)含驗收要求的往來;
 //! 假 server 能依 fixture 重播,並接受 client 的回覆(含另一端搶先回答後的遲到回覆)。
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

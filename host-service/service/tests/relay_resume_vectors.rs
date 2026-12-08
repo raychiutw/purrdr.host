@@ -1,7 +1,7 @@
 //! 中繼接回與序號補送的測試向量(raychiutw/purrdr.host#220、ADR-0029),寫進 `fixtures/relay-resume/vectors.json`,
 //! iOS 端用同一份檔案對拍。`frames` 是傳輸模式明文框(Noise 加密之前)的位元組;`send_buffer`、`receive`、`ack_policy` 是行為案例。
 //! 案例的預期值是手寫在這個檔案裡的(規格,不是從實作算出來的):測試同時驗證實作符合預期、且向量檔與這裡一致。
-//! 重新產生:`PURRDR_REGENERATE_VECTORS=1 cargo test -p purrdr-host-service --test relay_resume_vectors`。
+//! 重新產生:`PURRDR_REGENERATE_VECTORS=1 cargo test -p purrdr-host-service --test main relay_resume_vectors::`。
 
 use std::path::PathBuf;
 use std::time::Duration;

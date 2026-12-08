@@ -1,6 +1,6 @@
 //! 安裝時在 `bin/` 放指令別名 `purrdr`,讓使用者打 `purrdr pair` 就好(raychiutw/purrdr.host#53)。
 
-mod install_support;
+use crate::install_support;
 
 use install_support::{FakeSystem, TestHost};
 

@@ -2,7 +2,7 @@
 //! 來源位置,app 以 `conversation.tool_output` 分頁讀全文,單頁上限 1 MiB,每頁照樣遮蔽機密。
 //! 以真正的 WebSocket client 連主機服務,背後是錄製 snapshot 的假 herdr 與暫存家目錄裡的對話紀錄。
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 

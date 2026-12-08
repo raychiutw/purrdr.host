@@ -1,6 +1,6 @@
 //! 執行檔的 install／uninstall／status 子命令(#62)。只跑不改系統的情境：家目錄是暫存資料夾。
 
-mod install_support;
+use crate::install_support;
 
 use std::process::{Command, Output};
 

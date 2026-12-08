@@ -1,7 +1,7 @@
 //! 送出確認(raychiutw/purrdr.host#107):herdr 的 `agent.prompt` 只回報 `written_to_pty` 時，主機服務照 SSH 的規則
 //! 等 agent 反應、必要時補一個 Enter,並用 `submit_confirmed`／`enter_sent` 回報結果。
 
-mod support;
+use crate::support;
 
 use serde_json::{Value, json};
 use support::{FakeHerdr, TestClient, recorded, start_service};

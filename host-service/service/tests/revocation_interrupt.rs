@@ -1,6 +1,6 @@
 //! 撤銷以通知中斷(raychiutw/purrdr.host#125):撤銷後不等那支裝置的下一則訊息，主動關閉它的連線、停止推送。
 
-mod support;
+use crate::support;
 
 use std::time::{Duration, SystemTime};
 

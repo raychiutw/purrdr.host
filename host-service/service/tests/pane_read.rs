@@ -1,6 +1,6 @@
 //! 讀 Pane 畫面(raychiutw/purrdr.host#28):轉送 herdr pane.read,回傳文字與畫面指紋，不解析語意。
 
-mod support;
+use crate::support;
 
 use serde_json::{Value, json};
 use support::{FakeHerdr, TestClient, recorded, start_service};

@@ -1,6 +1,6 @@
 //! 裝置權杖(spec #52、#56):WSS 必須帶有效權杖;無效或已撤銷時以明確錯誤碼與 close code 4401 關閉。
 
-mod support;
+use crate::support;
 
 use std::time::SystemTime;
 

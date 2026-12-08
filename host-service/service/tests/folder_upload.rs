@@ -2,7 +2,7 @@
 //! 這是安全邊界:每條拒絕規則(寫入類裝置、存取規則、系統與敏感位置、檔名、大小、symlink)各有一個測試。
 //! 以真正的 WebSocket client 連上主機服務，家目錄、暫存目錄與主機服務資料夾都是暫存資料夾。
 
-mod support;
+use crate::support;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};

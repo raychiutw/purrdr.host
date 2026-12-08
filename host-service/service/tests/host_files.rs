@@ -2,7 +2,7 @@
 //! Agent 自己寫出的暫存、上傳與附檔路徑;解析 symlink 後再比對，開檔後以 handle 核對，並寫不含內容的稽核紀錄。
 //! 以真正的 WebSocket client 連上主機服務。測試資料放在 cargo 的 target 暫存區(不在系統暫存目錄)。
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};

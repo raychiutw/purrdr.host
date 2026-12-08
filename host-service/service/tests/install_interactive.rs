@@ -1,6 +1,6 @@
 //! 互動安裝：安裝前摘要、選單與自訂(#83)。詢問介面用假回答，系統用假 tailscale。
 
-mod install_support;
+use crate::install_support;
 
 use install_support::{FQDN, FakeSystem, ScriptedPrompter, TestHost, occupy_https_port, snapshot};
 

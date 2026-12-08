@@ -1,6 +1,6 @@
 //! 安裝失敗與成功時給使用者看的訊息(raychiutw/purrdr.ios#218):發生什麼、為什麼、下一步的完整指令。
 
-mod install_support;
+use crate::install_support;
 
 use install_support::{FQDN, FakeSystem, TestHost};
 use purrdr_host_service::install::{InstallCommand, InstallError, InstallPlatform, Installer, rerun_install_command};

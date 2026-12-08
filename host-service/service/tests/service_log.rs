@@ -1,7 +1,7 @@
 //! 主機服務的 log(raychiutw/purrdr.host#42):服務自己寫進主機服務資料夾的 `logs/host-service.log`,
 //! 超過上限輪替成 `.1`。不依賴 launchd、systemd 或 Windows 轉接輸出。
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

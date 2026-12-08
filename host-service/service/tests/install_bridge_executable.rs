@@ -1,7 +1,7 @@
 //! 安裝記下主機橋接要執行的絕對路徑(raychiutw/purrdr.host#119):app 以 SSH exec 直接呼叫，不經 shell 引號，
 //! 所以路徑不能有空白;有空白時不給路徑並警告。
 
-mod install_support;
+use crate::install_support;
 
 use install_support::{FakeSystem, TempDirectory, TestHost, executable_names};
 

@@ -1,8 +1,8 @@
 //! 從 app 管理主機服務(raychiutw/purrdr.host#18):`host_service.status`／`host_service.update`／`host_service.set_auto_update`。
 //! 以真正的 WebSocket client 從協定這一端驗證，背後是假 Release 伺服器、暫存家目錄與假系統(同 `tests/update.rs`)。
 
-mod install_support;
-mod support;
+use crate::install_support;
+use crate::support;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};

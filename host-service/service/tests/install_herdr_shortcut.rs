@@ -1,7 +1,7 @@
 //! 安裝時在 herdr 的 config.toml 加一個快捷鍵，在 herdr 裡用 popup 顯示配對 QR code(raychiutw/purrdr.host#47);
 //! 解除安裝時移除，維持完整還原(ADR-0010)。
 
-mod install_support;
+use crate::install_support;
 
 use install_support::{FakeSystem, TestHost};
 

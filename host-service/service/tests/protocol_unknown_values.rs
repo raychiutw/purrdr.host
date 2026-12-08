@@ -1,6 +1,6 @@
 //! 協定的字串列舉遇到不認得的值時解成 `Unrecognized`,整則訊息不因此失敗(spec #116)。
 
-mod support;
+use crate::support;
 
 use purrdr_host_service::protocol::{AgentStatus, ClientMessage, ErrorCode, PaneReadSource, ServerMessage};
 use serde_json::json;

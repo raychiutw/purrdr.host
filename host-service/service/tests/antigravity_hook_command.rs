@@ -5,7 +5,7 @@
 //! 外部行為只看子行程的結束碼與輸出，以及主機服務送給裝置的訊息(家目錄是暫存資料夾，絕不碰真正的家目錄)。
 //! hook 輸入與輸出格式見 `fixtures/antigravity-1.5.25/hooks/README.md`(agy 1.5.25 實測)。
 
-mod support;
+use crate::support;
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};

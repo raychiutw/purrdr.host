@@ -1,7 +1,7 @@
 //! Codex 標題帶 thread ID 的設定(raychiutw/purrdr.host#229、ADR-0028):`codex_pane_title.status`／`install`／`restore`。
 //! 以真正的 WebSocket client 從協定這一端驗證，外部行為只看回應、隔離家目錄裡的 `config.toml` 與安裝紀錄。
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 

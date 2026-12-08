@@ -3,7 +3,7 @@
 //!
 //! 以真正的 WebSocket client 從協定這一端驗證，外部行為只看回應與暫存家目錄裡的檔案。
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};

@@ -1,7 +1,7 @@
 //! 推播送出的共同行為(raychiutw/purrdr.host#139):每則帶到期時間、舊後台不認得時照常送達、410 只刪被撤銷的那組。
 //! 以假後台(本機 HTTP)與暫存家目錄驗證;用量通知與更新事件走同一條送出路徑。
 
-mod install_support;
+use crate::install_support;
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
