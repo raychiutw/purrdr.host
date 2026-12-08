@@ -79,7 +79,10 @@ jobs:
       # 主機橋接(raychiutw/purrdr.host#119):同一份協定測試改經 `purrdr-host-service bridge` 的 stdio 再跑一次。
       # 用 --workspace 與上一步同樣的 feature 組合;只選 -p 時 serde_json 少了 codegen 開的 preserve_order,
       # 主機服務整個重編，Windows／macOS 多 7～8 分鐘(#269)。
+      # 只跑整合測試(--test '*'):PURRDR_TEST_TRANSPORT 只影響 support::TestClient,lib 單元測試與傳輸無關,
+      # 上一步已跑過。--test 的萬用字元不改 package 選擇;harness = false 的測試也是 [[test]] 目標,照樣會跑到
+      # (raychiutw/purrdr.host#306)。
       - name: 協定測試走主機橋接
         env:
           PURRDR_TEST_TRANSPORT: bridge
-        run: cargo test --workspace --locked --tests
+        run: cargo test --workspace --locked --test '*'
