@@ -1,7 +1,7 @@
 //! 中繼通道的接回與序號補送(raychiutw/purrdr.host#220、ADR-0029),端對端:主機端是真的握手層與 session 層,
 //! app 端是 `support::relay_app` 照規格獨立寫的一份,中間的中繼服務是行程內的假 relay。時間用 tokio 的暫停時鐘。
 
-mod support;
+use crate::support;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

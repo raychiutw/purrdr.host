@@ -1,6 +1,6 @@
 //! 新增聊天與 workspace／worktree 操作(raychiutw/purrdr.host#15):轉送 herdr 對應方法，參數不合格不送到 herdr。
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

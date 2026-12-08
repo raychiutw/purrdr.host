@@ -1,6 +1,6 @@
 //! 寫入類操作(協定 schema 標 x-write):對應到 herdr 的方法，唯讀裝置被拒絕且不會送到 herdr(spec #52、#56、#60)。
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

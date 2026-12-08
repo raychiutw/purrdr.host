@@ -1,7 +1,7 @@
 //! 唯讀 git 狀態與 diff(raychiutw/purrdr.host#33):cwd 必須是 herdr 回報的 Agent 工作目錄，以程序內函式庫讀取。
 //! 暫存 repo 也以函式庫(gix)建立，不執行 git 指令。
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 

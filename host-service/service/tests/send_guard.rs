@@ -1,7 +1,7 @@
 //! 送出前比對(raychiutw/purrdr.host#29):agent.prompt、pane.send_text、pane.send_keys 帶 expected_session／expected_screen 時，
 //! 先比對 herdr 目前的 session 與畫面，不符就不送並回 pane_changed;沒帶時照舊直接送。
 
-mod support;
+use crate::support;
 
 use serde_json::{Value, json};
 use support::{FakeHerdr, TestClient, recorded, start_service};

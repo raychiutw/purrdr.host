@@ -1,7 +1,7 @@
 //! 在場回報(raychiutw/purrdr.host#174):`pane.report_presence` 轉成 herdr 的 `pane.report_metadata`。
 //! 回應來自 herdr 0.9.5 實測(`fixtures/herdr-0.9.5/pane.report-metadata*.ndjson`),不依賴真 herdr。
 
-mod support;
+use crate::support;
 
 use serde_json::{Value, json};
 use support::{FakeHerdr, TestClient, recorded, start_service};

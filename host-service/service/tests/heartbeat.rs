@@ -1,6 +1,6 @@
 //! 心跳(#58):主機服務定期送 WebSocket ping;app 一段時間沒有任何回應(含 pong)就斷線，app 重連後對帳。
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

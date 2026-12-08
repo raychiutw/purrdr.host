@@ -1,7 +1,7 @@
 //! Claude hook 事件進主機服務(raychiutw/purrdr.host#128、purrdr.ios#ADR-0020、#161):
 //! hook 以 `POST /v1/hook` 交給主機服務;只收帶正確 hook 權杖、且對話紀錄在 Claude 專案資料夾裡的事件。
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 

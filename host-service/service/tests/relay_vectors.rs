@@ -1,8 +1,8 @@
 //! 中繼握手的測試向量(raychiutw/purrdr.host#219、ADR-0027):固定所有亂數，產生的每個位元組都寫進
 //! `fixtures/relay-handshake/vectors.json`，iOS 端用同一份檔案對拍。這個測試重算一次並與檔案逐欄比對;
-//! 規格或實作改了就會轉紅。重新產生:`PURRDR_REGENERATE_VECTORS=1 cargo test -p purrdr-host-service --test relay_vectors`。
+//! 規格或實作改了就會轉紅。重新產生:`PURRDR_REGENERATE_VECTORS=1 cargo test -p purrdr-host-service --test main relay_vectors::`。
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 

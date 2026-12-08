@@ -3,7 +3,7 @@
 //!
 //! 外部行為只看子行程的結束碼與輸出，以及主機服務送給裝置的訊息(家目錄是暫存資料夾，絕不碰真正的家目錄)。
 
-mod support;
+use crate::support;
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};

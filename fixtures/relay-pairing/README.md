@@ -75,9 +75,9 @@ purrdr://pair?address=https%3A%2F%2Fstudio.example-tailnet.ts.net&code=K7QM-2XPA
 ```sh
 cd host-service
 # 檢查(CI 與平常):檔案與實作不一致就失敗
-cargo test -p purrdr-host-service --test relay_pairing_vectors
+cargo test -p purrdr-host-service --test main relay_pairing_vectors::
 # 重新產生(規格或實作有意改動後)
-PURRDR_REGENERATE_VECTORS=1 cargo test -p purrdr-host-service --test relay_pairing_vectors
+PURRDR_REGENERATE_VECTORS=1 cargo test -p purrdr-host-service --test main relay_pairing_vectors::
 ```
 
 主機端的連結輸出(含「未啟用中繼時逐字不變」與舊 app 相容)由 `host-service/service/tests/relay_pairing_invitation.rs` 驗證。格式與限流的實作在 `host-service/service/src/relay/pairing_wire.rs`(只有格式與純計算,連線處理是後續的票)。

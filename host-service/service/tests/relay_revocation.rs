@@ -2,7 +2,7 @@
 //! 與 `relay_resume.rs` 不同,主機端是真的主機服務(真的 `connection::serve`、真的裝置檔與撤銷廣播),
 //! app 端是 `support::relay_app`,中間是假 relay、假 herdr。用真實時間(真的 serve 帶心跳計時器與檔案 I/O)。
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

@@ -25,9 +25,9 @@
 ```sh
 cd host-service
 # 檢查(CI 與平常):檔案與實作不一致就失敗
-cargo test -p purrdr-host-service --test relay_resume_vectors
+cargo test -p purrdr-host-service --test main relay_resume_vectors::
 # 重新產生(規格或實作有意改動後)
-PURRDR_REGENERATE_VECTORS=1 cargo test -p purrdr-host-service --test relay_resume_vectors
+PURRDR_REGENERATE_VECTORS=1 cargo test -p purrdr-host-service --test main relay_resume_vectors::
 ```
 
 app 端的參考實作(組框、握手)是 `host-service/service/tests/support/relay_app.rs`,照規格獨立寫,不共用主機的程式碼。

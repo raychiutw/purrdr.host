@@ -1,7 +1,7 @@
 //! 主機身分金鑰(raychiutw/purrdr.host#204):第一次啟動產生並存在主機服務資料夾，welcome 帶公鑰與對挑戰的簽章。
 //! Noise NK 的靜態金鑰(X25519)與簽章金鑰(Ed25519)分開;簽章綁定 Noise 公鑰。
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 

@@ -1,6 +1,6 @@
 //! Agent 事件串流(#58):主機服務以 herdr `events.subscribe` 推送變化，不輪詢 snapshot。
 
-mod support;
+use crate::support;
 
 use serde_json::{Value, json};
 use support::{FakeHerdr, TestClient, recorded, start_service};

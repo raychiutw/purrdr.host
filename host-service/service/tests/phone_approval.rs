@@ -4,7 +4,7 @@
 //! hook 以 HTTP 長連線等答案(測試直接扮演 hook 行程);回答、逾時、對方離開各是外部可見的行為。
 //! 家目錄是暫存資料夾，herdr 與 hook 輸入都是假的。
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 use std::time::Duration;

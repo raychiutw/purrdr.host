@@ -20,7 +20,8 @@ jobs:
   host-service:
     name: 主機服務測試(cargo test,${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # 最慢的 macOS 約 15 分鐘(#286)。
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:

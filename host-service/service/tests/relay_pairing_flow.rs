@@ -3,7 +3,7 @@
 //! 主機端是真的主機服務(真的握手層、裝置檔、核准機制),app 端是 `support::relay_app` 照規格獨立寫的一份,中繼服務是假 relay。
 //! 測試環境事先有一台已核准裝置(`service.device_token`);沒有已核准裝置就拒絕、限流與稽核(#257)也在這裡。
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 use std::sync::Arc;

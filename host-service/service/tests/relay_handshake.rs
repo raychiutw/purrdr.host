@@ -1,7 +1,7 @@
 //! 中繼通道的端對端握手(raychiutw/purrdr.host#219、ADR-0027):suite 協商、ML-KEM-768 加 Noise NKpsk0。
 //! 主機端是真的握手層，app 端是 `support::relay_app` 照規格獨立寫的一份;中間的「中繼服務」由測試擺弄(竄改、降級)。
 
-mod support;
+use crate::support;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

@@ -1,8 +1,8 @@
 //! Agent 觀察者與 Send When Done 佇列(raychiutw/purrdr.host#30):主機服務常駐訂閱 herdr 事件，
 //! Agent 從 working 變成 idle／done 時送出佇列第一則(經 expected_session 比對),app 沒連線也照樣運作。
 
-mod install_support;
-mod support;
+use crate::install_support;
+use crate::support;
 
 use std::path::PathBuf;
 use std::sync::Arc;

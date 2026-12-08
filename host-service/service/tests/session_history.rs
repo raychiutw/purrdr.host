@@ -1,7 +1,7 @@
 //! 續接歷史 session(raychiutw/purrdr.host#32):sessions.list 列出工作資料夾過去的 Claude／Codex session,
 //! agent.start 的 resume_session 轉成各 Agent 的續接參數，且只續接存在的 session。
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 use std::time::{Duration, SystemTime};

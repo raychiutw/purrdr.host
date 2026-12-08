@@ -2,8 +2,8 @@
 //! Claude／Codex 的順帶發出在各自的用量測試(`claude_plan_usage`、`codex_usage`)。
 //! 以假後台(本機 HTTP)、暫存家目錄與真的 WebSocket 驗證。
 
-mod install_support;
-mod support;
+use crate::install_support;
+use crate::support;
 
 use std::path::Path;
 use std::time::Duration;

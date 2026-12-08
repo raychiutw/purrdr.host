@@ -1,6 +1,6 @@
 //! 協定不經 WebSocket、由記憶體通道打進主機服務(raychiutw/purrdr.host#118)。
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

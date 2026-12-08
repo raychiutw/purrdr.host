@@ -1,7 +1,7 @@
 //! 稽核紀錄(spec #52、#56、#60、raychiutw/purrdr.host#43):記下配對、連線、撤銷與寫入類操作，不含按鍵、prompt、權杖與配對碼。
 //! 紀錄在主機服務資料夾的 `logs/audit.log`,超過上限輪替;舊版放在資料夾根層的 `audit.log` 會搬進 `logs/`。
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 use std::time::SystemTime;

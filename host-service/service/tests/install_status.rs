@@ -1,7 +1,7 @@
 //! 狀態檢查指令：回報主機服務、tailscale serve、herdr 的狀態(#62)。
 
-mod install_support;
-mod support;
+use crate::install_support;
+use crate::support;
 
 use install_support::{FQDN, FakeSystem, TestHost, reserved_port};
 use purrdr_host_service::herdr_socket::SocketEnvironment;

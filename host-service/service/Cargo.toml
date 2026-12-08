@@ -4,6 +4,7 @@ version = "0.23.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+autotests = false
 
 [dependencies]
 alacritty_terminal = { version = "0.26.0", default-features = false }
@@ -75,6 +76,18 @@ release-url-override = []
 
 [lints]
 workspace = true
+
+# 整合測試合成 tests/main.rs 一個執行檔;下面另列的是要自己一個執行檔的(#286,規則見 AGENTS.md)。
+[[test]]
+name = "main"
+
+# 斷言行程共用的 BYTES_READ,與其他測試同行程會被灌大。
+[[test]]
+name = "transcript_large"
+
+# 與其他測試同行程時，更新鎖偶發回 InProgress。
+[[test]]
+name = "update"
 
 # 假的 herdr CLI 是這支測試執行檔本身(帶 fake-herdr 參數),所以不用 libtest。
 [[test]]

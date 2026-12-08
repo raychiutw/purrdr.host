@@ -1,6 +1,6 @@
 //! 主機服務的安裝、自動啟動與解除安裝(#62、ADR-0010):暫存家目錄加上假系統，三平台流程都在每個 CI 平台跑。
 
-mod install_support;
+use crate::install_support;
 
 use install_support::{FQDN, FakeSystem, LAUNCH_AGENT_LABEL, RUN_VALUE, SYSTEMD_UNIT, TestHost, executable_names, occupy_https_port, snapshot};
 use sha2::Digest;

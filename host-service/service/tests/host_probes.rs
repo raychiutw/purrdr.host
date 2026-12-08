@@ -1,6 +1,6 @@
 //! Agent 偵測與模型目錄(raychiutw/purrdr.host#167;行為對照 app 的 `HostAgentSettings.configurationFolder`、`ModelCatalogCommand`)。
 
-mod support;
+use crate::support;
 
 use purrdr_host_service::transcript::TranscriptEnvironment;
 use serde_json::{Value, json};

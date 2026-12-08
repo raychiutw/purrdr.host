@@ -3,7 +3,7 @@
 //!
 //! 外部行為只看協定的回應與暫存家目錄裡的檔案。Windows 管理員檔案的流程見 `src/authorized_key.rs` 的單元測試。
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 

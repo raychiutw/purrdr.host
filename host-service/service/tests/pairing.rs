@@ -1,7 +1,7 @@
 //! 連線配對(spec #52、#56):app 以主機產生的一次性配對碼(POST /v1/pair)換得裝置權杖;
 //! app 刪除主機時以 POST /v1/revoke 撤銷自己的權杖。
 
-mod support;
+use crate::support;
 
 use std::time::{Duration, SystemTime};
 

@@ -5,7 +5,7 @@
 
 #![cfg_attr(windows, allow(dead_code, unused_imports))]
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 

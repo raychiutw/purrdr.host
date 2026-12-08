@@ -1,7 +1,7 @@
 //! 對話紀錄的列表預覽與 subagent／workflow／委派讀取(raychiutw/purrdr.host#17):只接受這條連線定位過的對話紀錄，
 //! 回傳格式比照 app 的 SSH 腳本。以真正的 WebSocket client 連主機服務，背後是錄製 snapshot 的假 herdr 與暫存家目錄。
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 

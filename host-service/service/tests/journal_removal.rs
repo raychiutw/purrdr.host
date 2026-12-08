@@ -1,7 +1,7 @@
 //! 事件日誌整個移除(raychiutw/purrdr.host#161、ADR-0024):協定不再有 `journal.*`，
 //! 主機服務啟動時刪掉舊版留下的日誌資料，hook 事件也不再收錄對話紀錄。
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 

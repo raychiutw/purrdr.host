@@ -1,7 +1,7 @@
 //! 主機服務的對外協定(spec #52 接縫 ②):以真正的 WebSocket client 連上主機服務，
 //! 背後是回放錄製 NDJSON 的假 herdr socket。
 
-mod support;
+use crate::support;
 
 use serde_json::{Value, json};
 use support::{FakeHerdr, TestClient, recorded, start_service, unique_socket};

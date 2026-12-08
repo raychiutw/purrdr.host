@@ -4,8 +4,7 @@
 //! 畫面與對話紀錄的形狀是**手寫的**(Antigravity CLI 1.5.21，依 raychiutw/purrdr.host#126 留言描述)，不是真 TUI 錄製;
 //! 提問框的版面(`Question n/m: 題目`、`> 1. [x] 選項` 的游標與勾選記號)需要在真 Antigravity 上驗證。
 
-mod install_support;
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

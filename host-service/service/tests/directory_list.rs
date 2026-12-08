@@ -2,7 +2,7 @@
 //! 只回子資料夾名稱;排除清單、主機服務資料夾與 symlink 目標都要擋。以真正的 WebSocket client 連上主機服務，
 //! 測試資料放在 cargo 的 target 暫存區(不碰真正的家目錄)。
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 

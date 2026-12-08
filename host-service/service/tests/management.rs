@@ -1,6 +1,6 @@
 //! 主機上的管理指令(spec #52、#56):`pair` 顯示 QR code 與配對碼、`devices` 列出裝置、`revoke` 撤銷裝置。
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 use std::time::SystemTime;

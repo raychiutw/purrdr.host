@@ -1,7 +1,7 @@
 //! 安裝時把主機服務加進使用者層級 PATH(raychiutw/purrdr.host#9):Windows 寫 `HKCU\Environment` 的 `Path`(假登錄),
 //! macOS／Linux 在 shell 設定檔加標記區塊(暫存家目錄)。
 
-mod install_support;
+use crate::install_support;
 
 use install_support::{FakeSystem, TestHost, snapshot};
 

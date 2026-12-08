@@ -2,7 +2,7 @@
 //! 握手層(端對端加密)另案實作:這裡用不加密的直通當替身(第一則訊息是裝置權杖，之後每則是 JSON 文字)。
 //! 時間用 tokio 的暫停時鐘，不真的等。
 
-mod support;
+use crate::support;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

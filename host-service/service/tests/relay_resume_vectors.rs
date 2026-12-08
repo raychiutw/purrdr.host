@@ -4,7 +4,7 @@
 //! 6／7 的內容是 JSON 文字,8／9／10 的序號與 ack 是 8 bytes 大端)在下面逐一手寫,與 `encode()` 逐一比對,向量裡的 `plaintext` 是這份手寫位元組,
 //! 不是 `encode()` 的輸出;`send_buffer`、`receive`、`ack_policy` 的預期同樣手寫。實作產生的只有 `framing.multi_part` 的各段摘要(長文字依
 //! 每段上限切開,以手寫的切法驗證長度)。測試同時驗證實作符合預期、且向量檔與這裡一致。
-//! 重新產生:`PURRDR_REGENERATE_VECTORS=1 cargo test -p purrdr-host-service --test relay_resume_vectors`。
+//! 重新產生:`PURRDR_REGENERATE_VECTORS=1 cargo test -p purrdr-host-service --test main relay_resume_vectors::`。
 
 use std::path::PathBuf;
 use std::time::Duration;

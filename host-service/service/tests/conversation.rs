@@ -1,7 +1,7 @@
 //! 核心聊天通道(raychiutw/purrdr.host#158、ADR-0024):主機服務直接讀對話紀錄，送已解析的訊息、metadata 與進度。
 //! 以真正的 WebSocket client 連上主機服務，背後是回放錄製 snapshot 的假 herdr 與暫存家目錄裡的對話紀錄。
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

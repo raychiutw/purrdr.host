@@ -1,6 +1,6 @@
 //! 請求並行(raychiutw/purrdr.host#124):herdr 慢時同連線其他請求不等。從協定這一端驗證，herdr 是假的。
 
-mod support;
+use crate::support;
 
 use std::time::{Duration, Instant};
 

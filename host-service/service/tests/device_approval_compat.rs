@@ -3,7 +3,7 @@
 //! 為免舊流程變成繞過待核准的後門:主機上已有核准裝置時，舊流程只發唯讀權杖(能連線、能讀;不能寫、不能核准別人)。
 //! 凍結的協定在 protocol/compat/0.56/(不改);規則見 docs/protocol-compatibility.md。
 
-mod support;
+use crate::support;
 
 use std::time::SystemTime;
 

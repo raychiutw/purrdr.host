@@ -1,6 +1,6 @@
 //! `agents.list` 回傳 Tab 名稱(raychiutw/purrdr.host#103):內容取自 herdr session.snapshot 的 `tabs`,與 SSH 路線看到的一致。
 
-mod support;
+use crate::support;
 
 use serde_json::{Value, json};
 use support::{FakeHerdr, TestClient, recorded, start_service};

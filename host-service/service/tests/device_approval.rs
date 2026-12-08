@@ -6,7 +6,7 @@
 //! 2. HTTP:`POST /v1/pair`(帶 `device_approval`)、`GET /v1/pair/status`,以及待核准權杖打其他入口一律被拒。
 //! 3. WebSocket:已核准且非唯讀的裝置訂閱與回答 `device_approval.*`,唯讀裝置不行;稽核紀錄。
 
-mod support;
+use crate::support;
 
 use std::time::{Duration, SystemTime};
 

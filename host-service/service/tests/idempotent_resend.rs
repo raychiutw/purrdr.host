@@ -1,6 +1,6 @@
 //! prompt 與啟動先回已收到，重送不重做(raychiutw/purrdr.host#133)。從協定這一端驗證，herdr 是假的。
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 use std::time::Duration;

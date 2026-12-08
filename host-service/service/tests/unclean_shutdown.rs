@@ -1,6 +1,6 @@
 //! 異常結束要留下證據(raychiutw/purrdr.host#109):未正常關閉的偵測、關閉原因紀錄、`purrdr status` 顯示。
 
-mod install_support;
+use crate::install_support;
 
 use std::collections::HashSet;
 use std::path::Path;

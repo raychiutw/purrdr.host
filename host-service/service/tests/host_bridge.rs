@@ -1,7 +1,7 @@
 //! 主機橋接(raychiutw/purrdr.host#119,purrdr.ios#ADR-0018):app 以 SSH exec 執行 `purrdr-host-service bridge`,
 //! stdin／stdout 接到 127.0.0.1 的主機服務，上面照跑同一份 WebSocket 協定。
 
-mod support;
+use crate::support;
 
 use std::time::{Duration, SystemTime};
 

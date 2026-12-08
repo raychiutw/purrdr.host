@@ -2,7 +2,7 @@
 //! `purrdr-uploads*` 資料夾。以真正的 WebSocket client 連上主機服務，家目錄與暫存目錄都是暫存資料夾，
 //! 外部行為只看回應、上傳資料夾的檔案與 `audit.log`。
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};

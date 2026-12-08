@@ -1,7 +1,7 @@
 //! context 用量(raychiutw/purrdr.host#143):追蹤對話紀錄時，主機服務從每則回覆的 token 數算出 context,
 //! 上限取自 Agent 回報的值或隨主機服務發行的模型目錄，不依賴 status line。
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 

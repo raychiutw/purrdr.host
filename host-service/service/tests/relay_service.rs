@@ -1,7 +1,7 @@
 //! 中繼模式接上真的主機服務(raychiutw/purrdr.host#219):app 協定的配對訊息、經中繼通道跑同一套主機服務協定。
 //! 假 relay 與不加密的直通握手替身(握手層另案實作)，真實時間(不暫停)。
 
-mod support;
+use crate::support;
 
 use std::time::{Duration, SystemTime};
 

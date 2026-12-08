@@ -1,6 +1,6 @@
 //! 主機 ID(raychiutw/purrdr.host#120):第一次啟動產生的隨機值，存在主機服務資料夾，app 用它認出同一台主機。
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 

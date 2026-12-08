@@ -1,6 +1,6 @@
 //! 沒辦法詢問時的安裝與 `--json`(raychiutw/purrdr.host#84)。詢問條件是純函式，安裝用假系統。
 
-mod install_support;
+use crate::install_support;
 
 use install_support::{FQDN, FakeSystem, TestHost, occupy_https_port, snapshot};
 

@@ -3,7 +3,7 @@
 //! 協定只增不改:新主機服務要讀得懂 0.56.x app 送的訊息,送出的訊息 0.56.x app 也要讀得懂。
 //! 規則與背景見 docs/protocol-compatibility.md;共用的檢查在 support/frozen_protocol.rs。
 
-mod support;
+use crate::support;
 
 use serde_json::{Value, json};
 use support::frozen_protocol::{Frozen, breaking_changes};

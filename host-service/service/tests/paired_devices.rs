@@ -1,6 +1,6 @@
 //! 從 app 列出與撤銷已配對裝置(raychiutw/purrdr.host#19):devices.list 唯讀、devices.revoke 是寫入類操作。
 
-mod support;
+use crate::support;
 
 use std::time::{Duration, SystemTime};
 
