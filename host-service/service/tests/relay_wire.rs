@@ -18,12 +18,10 @@ fn ticket(port: u16, token: &str) -> Ticket {
     Ticket::new(token, Duration::from_secs(120)).with_relay_url(format!("ws://127.0.0.1:{port}"))
 }
 
-fn pairing(port: u16) -> Pairing {
-    // 連線器本身不限 wss(格式檢查在 `validate`);測試連本機的 ws://。
+fn pairing() -> Pairing {
     Pairing {
         key: RelayKey::parse(&"0".repeat(64)).unwrap(),
         ticket_endpoint: "https://backend.example/t".to_owned(),
-        relay_endpoint: format!("ws://127.0.0.1:{port}"),
     }
 }
 
@@ -53,7 +51,7 @@ async fn connects_with_a_bearer_ticket_and_exchanges_frames() {
         (seen, binary.unwrap())
     });
 
-    let mut link = WebSocketConnector::default().connect(&pairing(port), &ticket(port, "T-123")).await.unwrap();
+    let mut link = WebSocketConnector::default().connect(&pairing(), &ticket(port, "T-123")).await.unwrap();
     assert!(matches!(link.incoming.recv().await, Some(WireIn::Text(text)) if text.contains("\"up\"")));
     link.outgoing.send(WireOut::Ping).await.unwrap();
     link.outgoing.send(WireOut::Binary(vec![9, 8, 7])).await.unwrap();
@@ -84,7 +82,7 @@ async fn a_rejected_upgrade_reports_the_status_code() {
     });
 
     let error = WebSocketConnector::default()
-        .connect(&pairing(port), &ticket(port, "T"))
+        .connect(&pairing(), &ticket(port, "T"))
         .await
         .err()
         .expect("被拒絕");
@@ -98,7 +96,7 @@ async fn an_unreachable_relay_is_a_network_error() {
     let port = listener.local_addr().unwrap().port();
     drop(listener);
     let error = WebSocketConnector::default()
-        .connect(&pairing(port), &ticket(port, "T"))
+        .connect(&pairing(), &ticket(port, "T"))
         .await
         .err()
         .expect("連不上");
@@ -115,7 +113,7 @@ async fn a_relay_that_never_answers_the_upgrade_times_out_as_a_network_error() {
         std::future::pending::<()>().await;
     });
     let connector = WebSocketConnector::with_timeout(Duration::from_millis(300));
-    let outcome = tokio::time::timeout(Duration::from_secs(5), connector.connect(&pairing(port), &ticket(port, "T")))
+    let outcome = tokio::time::timeout(Duration::from_secs(5), connector.connect(&pairing(), &ticket(port, "T")))
         .await
         .expect("連線器自己要有逾時,不能一直卡著");
     assert_eq!(outcome.err().expect("逾時"), ConnectError::Network);

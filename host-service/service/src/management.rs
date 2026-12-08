@@ -299,14 +299,13 @@ fn relay(state_directory: &Path, options: &Options, now: SystemTime, input: &mut
     let audit = AuditLog::new(state_directory);
     match options.positionals.first().map(String::as_str) {
         Some("set") if options.positionals.len() == 1 => {
-            let Some((ticket_endpoint, relay_endpoint)) = options.relay_set.complete() else {
+            let Some((ticket_endpoint, _relay_endpoint)) = options.relay_set.complete() else {
                 return Err(USAGE.to_owned());
             };
             let key = RelayKey::parse(&read_key(input)?).map_err(str::to_owned)?;
             let pairing = Pairing {
                 key,
                 ticket_endpoint: ticket_endpoint.to_owned(),
-                relay_endpoint: relay_endpoint.to_owned(),
             };
             pairing.validate().map_err(str::to_owned)?;
             store
@@ -340,10 +339,9 @@ fn relay(state_directory: &Path, options: &Options, now: SystemTime, input: &mut
         }
         Some("status") if options.positionals.len() == 1 => match store.load() {
             Ok(Some(pairing)) => Ok(format!(
-                "Relay pairing set (key hash {}).\n  Ticket endpoint: {}\n  Relay endpoint:  {}\n",
+                "Relay pairing set (key hash {}).\n  Ticket endpoint: {}\n",
                 pairing.key_hash().unwrap_or_default(),
-                pairing.ticket_endpoint,
-                pairing.relay_endpoint
+                pairing.ticket_endpoint
             )),
             Ok(None) => Ok("No relay pairing is set; the host service makes no relay connection.\n".to_owned()),
             Err(error) => Err(format!("cannot read the relay pairing in {}: {error}", state_directory.display())),

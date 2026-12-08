@@ -23,7 +23,6 @@ fn pairing() -> Pairing {
     Pairing {
         key: RelayKey::parse(KEY).unwrap(),
         ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
-        relay_endpoint: "wss://relay.example".to_owned(),
     }
 }
 
@@ -573,7 +572,6 @@ fn configured_pairing() -> Pairing {
     Pairing {
         key: RelayKey::parse(&"0".repeat(64)).unwrap(),
         ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
-        relay_endpoint: "wss://configured.example".to_owned(),
     }
 }
 
@@ -619,7 +617,7 @@ async fn an_absent_relay_url_is_not_provisioned_even_when_the_pairing_file_has_a
     let status = harness.control.status();
     assert_eq!(status.state, RelayState::Waiting);
     assert_eq!(status.last_error, Some("relay_not_provisioned"));
-    assert!(harness.relay.connect_attempts().is_empty(), "不連任何網址(含設定檔的 relay_endpoint)");
+    assert!(harness.relay.connect_attempts().is_empty(), "不連任何網址");
 
     // 照一般退避重試(不是長間隔);後台之後開通就連上,不必重啟。
     backend_replies(&harness.relay, &[r#""wss://relay.backend.example""#]);
@@ -677,22 +675,16 @@ async fn dials(listener: &tokio::net::TcpListener, pairing: &Pairing, ticket: &T
 }
 
 #[tokio::test]
-async fn the_real_connector_dials_the_backends_relay_url_and_not_the_configured_endpoint() {
+async fn the_real_connector_dials_the_backends_relay_url() {
     use purrdr_host_service::relay::real::parse_reply;
     use std::time::SystemTime;
 
     let backend_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let configured_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut pairing = configured_pairing();
-    pairing.relay_endpoint = format!("wss://127.0.0.1:{}", configured_listener.local_addr().unwrap().port());
+    let pairing = configured_pairing();
     let relay_url = format!("wss://127.0.0.1:{}", backend_listener.local_addr().unwrap().port());
 
     let with_url = parse_reply(200, &ticket_reply(&format!(r#","relayUrl":"{relay_url}""#)), SystemTime::now()).unwrap();
     assert!(dials(&backend_listener, &pairing, &with_url).await, "後台給了 relayUrl:撥到 relayUrl");
-    assert!(
-        tokio::time::timeout(Duration::from_millis(200), configured_listener.accept()).await.is_err(),
-        "設定檔的網址不該被撥"
-    );
 }
 #[test]
 fn relay_url_does_not_change_expires_at_handling() {

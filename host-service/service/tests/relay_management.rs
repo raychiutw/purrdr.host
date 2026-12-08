@@ -38,7 +38,7 @@ fn relay_set_status_and_remove() {
     assert_eq!(stored.key.as_str(), KEY);
 
     let status = run("relay status", directory.path()).unwrap();
-    assert!(status.contains("key hash") && status.contains("wss://relay.example"));
+    assert!(status.contains("key hash") && status.contains("backend.example"));
     assert!(!status.contains(KEY), "status 不印金鑰:{status}");
 
     run("relay remove", directory.path()).unwrap();
@@ -48,6 +48,24 @@ fn relay_set_status_and_remove() {
     let audit = std::fs::read_to_string(directory.path().join("logs/audit.log")).unwrap();
     assert!(audit.contains(r#""action":"set""#) && audit.contains(r#""action":"removed""#));
     assert!(!audit.contains(KEY));
+}
+
+#[test]
+fn an_old_pairing_file_with_relay_endpoint_loads_and_is_not_rewritten() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("relay-pairing.json");
+    // 舊檔:帶已移除的 relay_endpoint(連值不合格也要略過),也包含新檔不帶該欄位的情況。
+    for old in [
+        format!(r#"{{"key":"{KEY}","ticket_endpoint":"https://backend.example/t","relay_endpoint":"wss://relay.example"}}"#),
+        format!(r#"{{"key":"{KEY}","ticket_endpoint":"https://backend.example/t","relay_endpoint":"https://old.example"}}"#),
+        format!(r#"{{"key":"{KEY}","ticket_endpoint":"https://backend.example/t"}}"#),
+    ] {
+        std::fs::write(&file, &old).unwrap();
+        let loaded = PairingStore::new(directory.path()).load().unwrap().expect("舊檔讀得到");
+        assert_eq!(loaded.key.as_str(), KEY);
+        assert_eq!(loaded.ticket_endpoint, "https://backend.example/t");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), old, "讀取不改寫舊檔");
+    }
 }
 
 #[cfg(unix)]

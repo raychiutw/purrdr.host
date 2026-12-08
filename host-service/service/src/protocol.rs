@@ -2498,15 +2498,13 @@ pub struct RelayRemove {
     pub request_id: String,
 }
 
-/// 中繼配對:金鑰與兩個網址。不合格回 invalid_message。
+/// 中繼配對:金鑰與後台發憑證的網址。不合格回 invalid_message。中繼服務的網址只由後台下發;多餘的欄位靜默略過。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RelayPairing {
     /// 中繼配對金鑰(64 位小寫 hex);後台以它的雜湊註冊配對。只寫進主機上的檔案，不記進 log 與稽核紀錄。
     pub key: String,
     /// 後台 POST /v1/relay/host-ticket 的完整網址(https:// 開頭、不含空白與控制字元)。
     pub ticket_endpoint: String,
-    /// 中繼服務的 WebSocket 網址(wss:// 開頭、不含空白與控制字元)。
-    pub relay_endpoint: String,
 }
 
 /// 這台主機的中繼狀態。
