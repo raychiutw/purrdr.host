@@ -119,7 +119,7 @@ herdr 沒列出的 Agent 回 `unsupported`。`--outdated-only` 只在有過時�
   - **Windows:** PowerShell 啟動器(`codex_profile.rs` 寫進 profile 的 `codex` 函式),而且要**非提升權限**,因為提升權限的終端機起不了 Windows daemon,Codex 會直接拒絕。提升狀態由區塊內的 `Test-PurrdrElevated` 函式以真實的 `WindowsPrincipal` 偵測,偵測拋例外時視為提升權限(保守,維持 `--no-daemon`);沒有任何環境變數能關掉這個判斷。測試在 dot-source profile 後覆寫該函式來指定提升狀態(測試程式內的 `PURRDR_CODEX_ELEVATED=0/1` 只是轉成函式覆寫的記號,不會傳給 PowerShell)。
 - **Linux 維持 `--no-daemon`:** 只有單一 `codex` 執行檔(沒有完整套件)時，不帶 `--no-daemon` 的 Codex 會立刻以 1 結束(`this CLI has no complete local package`,#261 實測)。POSIX 啟動器是 `exec`,看不到結束碼，沒辦法退回。
 - 使用者自己帶的 `--no-daemon` 照舊保留。
-- **非互動子命令不做標題檢查:** `exec`、`review`、`login`、`mcp`、`app-server` 等(清單在 `codex_launcher.rs` 的 sh 腳本與 `codex_profile.rs` 的 PowerShell 腳本各一份,改一邊要改另一邊)不看標題、不寫標記。旗標帶值放在子命令前(例如 `codex -m o3 exec`)會被當成互動式啟動,30 秒後可能誤寫標記(安全方向:退回 `--no-daemon`)。
+- **非互動子命令不做標題檢查:** `exec`、`review`、`login`、`mcp`、`app-server` 等(清單是 `codex_profile.rs` 的常數 `NON_INTERACTIVE_SUBCOMMANDS`,sh 與 PowerShell 兩份啟動器腳本都由它組出;`codex_launcher.rs` 的測試另以字面值守門,改清單要連測試的字面值一起改)不看標題、不寫標記。旗標帶值放在子命令前(例如 `codex -m o3 exec`)會被當成互動式啟動,30 秒後可能誤寫標記(安全方向:退回 `--no-daemon`)。
 - **設定沒生效的退路:** 省略 `--no-daemon` 時,啟動器在背景每秒以 `herdr pane get` 看這個 Pane 的 `terminal_title`,最多 `PURRDR_CODEX_TITLE_WAIT` 秒(預設 30);看到可解析的 thread ID(`8-4-4-4-` 加第五組前 5 個字元)就清掉標記並結束;逾時仍沒有就寫 `~/.purrdr/codex-launcher/title-unverified`,之後啟動回到 `--no-daemon`。標記比 `config.toml` 與 Codex 執行檔都新才生效,所以使用者改設定或升級 Codex 後會再試一次;移除啟動器時連同資料夾刪除。Codex 先結束、Pane 不見、找不到 `herdr` 都不下結論、不寫標記。
 - **Windows 的差異:**
   - 標題檢查是 `Start-Job` 背景工作。Codex 還在跑由 `~/.purrdr/codex-launcher/launch-<guid>` 檔案表示，Codex 結束後由函式的 `finally` 刪掉。
