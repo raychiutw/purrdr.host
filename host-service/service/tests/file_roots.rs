@@ -231,11 +231,6 @@ async fn changing_the_roots_is_audited_without_a_device() {
 fn other_files_requests() -> Vec<(&'static str, Value, bool)> {
     vec![
         ("files.list", json!({"type": "files.list", "request_id": "q", "path": "/x"}), false),
-        (
-            "files.download",
-            json!({"type": "files.download", "request_id": "q", "path": "/x", "offset": 0, "length": 1}),
-            false,
-        ),
         ("files.delete", json!({"type": "files.delete", "request_id": "q", "paths": ["/x"]}), true),
         (
             "files.rename",
@@ -263,6 +258,9 @@ async fn files_messages_not_implemented_yet_answer_files_unsupported_without_clo
     let mut client = fixture.client().await;
 
     for (name, request, _) in other_files_requests() {
+        if matches!(name, "files.delete" | "files.rename" | "files.mkdir") {
+            continue; // #301 已實作,測試在 files_mutate.rs
+        }
         let reply = client.request(request).await;
         assert_eq!(reply["type"], "error", "{name}");
         assert_eq!(reply["code"], "files_unsupported", "{name}");

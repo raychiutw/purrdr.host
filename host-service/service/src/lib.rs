@@ -48,6 +48,8 @@ mod directory_list;
 pub mod file_roots;
 pub mod file_scope;
 mod files_api;
+mod files_download;
+mod files_mutate;
 mod files_text;
 mod folder_directory;
 mod folder_upload;
