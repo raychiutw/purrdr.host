@@ -55,7 +55,9 @@ impl Fixture {
 
     async fn client(&self) -> TestClient {
         let mut client = TestClient::connect(&self.service).await;
-        let welcome = client.request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1})).await;
+        let welcome = client
+            .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.58.0"}))
+            .await;
         assert_eq!(welcome["type"], "welcome");
         client
     }
@@ -63,7 +65,9 @@ impl Fixture {
     async fn read_only_client(&self) -> TestClient {
         let device = self.service.pair_device("借出的 iPad", true);
         let mut client = TestClient::connect_with_token(&self.service, Some(&device.device_token)).await;
-        client.request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1})).await;
+        client
+            .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.58.0"}))
+            .await;
         client
     }
 
@@ -290,7 +294,9 @@ async fn welcome_does_not_declare_file_management_until_every_files_message_work
     let fixture = Fixture::start().await;
     let mut client = TestClient::connect(&fixture.service).await;
 
-    let welcome = client.request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1})).await;
+    let welcome = client
+        .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.58.0"}))
+        .await;
 
     let features: Vec<&str> = welcome["features"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert!(!features.contains(&"file_management"), "{features:?}");
