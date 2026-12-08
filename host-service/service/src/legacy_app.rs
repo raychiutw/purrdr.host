@@ -53,7 +53,17 @@ pub fn legacy_error_code(code: ErrorCode) -> ErrorCode {
         | ErrorCode::CodexPaneTitleConfigNotFound
         | ErrorCode::CodexPaneTitleConfigUnsafe
         | ErrorCode::CodexPaneTitlePermissionDenied
-        | ErrorCode::CodexPaneTitleFailed => ErrorCode::InternalError,
+        | ErrorCode::CodexPaneTitleFailed
+        | ErrorCode::FilesOutOfScope
+        | ErrorCode::FilesNotFound
+        | ErrorCode::FilesAlreadyExists
+        | ErrorCode::FilesVersionMismatch
+        | ErrorCode::FilesTooLarge
+        | ErrorCode::FilesNotUtf8
+        | ErrorCode::FilesPermissionDenied
+        | ErrorCode::FilesNotFile
+        | ErrorCode::FilesNotDirectory
+        | ErrorCode::FilesUnsupported => ErrorCode::InternalError,
         other => other,
     }
 }

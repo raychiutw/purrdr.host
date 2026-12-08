@@ -582,7 +582,7 @@ fn read_regular_file(file: File, path: &Path, cache: &mut FileAccessCache, purpo
 }
 
 /// 最後一段不跟隨 symlink;不是一般檔案(FIFO、裝置)也不會卡在開檔。
-fn open_without_following(path: &Path) -> std::io::Result<File> {
+pub(crate) fn open_without_following(path: &Path) -> std::io::Result<File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -600,7 +600,7 @@ fn open_without_following(path: &Path) -> std::io::Result<File> {
 }
 
 /// handle 實際指向的路徑(macOS `F_GETPATH`、Linux `/proc/self/fd`、Windows `GetFinalPathNameByHandle`)就是 `expected`。
-fn handle_is_at(file: &File, expected: &Path) -> bool {
+pub(crate) fn handle_is_at(file: &File, expected: &Path) -> bool {
     use filepath::FilePath;
     file.path()
         .ok()
@@ -630,14 +630,19 @@ pub(crate) fn version_of(contents: &[u8]) -> String {
 
 /// 絕對路徑，沒有控制字元，也沒有 `.`／`..` 段落;Windows 只收磁碟機路徑(UNC 會送出 NTLM,ADS 讀到別的資料流)。
 pub(crate) fn is_plain_absolute(path: &str) -> bool {
-    let has_plain_segments = !path.chars().any(char::is_control) && !path.split(['/', '\\']).any(|segment| segment == "." || segment == "..");
+    is_absolute_form(path) && !path.split(['/', '\\']).any(|segment| segment == "." || segment == "..")
+}
+
+/// 絕對路徑、沒有控制字元(Windows 只收磁碟機路徑、不含資料流的冒號);`.`／`..` 段落不在這裡擋(`file_scope` 先正規化再比對)。
+pub(crate) fn is_absolute_form(path: &str) -> bool {
+    let is_clean = !path.chars().any(char::is_control);
     let is_absolute = if cfg!(windows) {
         let bytes = path.as_bytes();
         bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/') && !path[2..].contains(':')
     } else {
         path.starts_with('/')
     };
-    is_absolute && has_plain_segments
+    is_absolute && is_clean
 }
 
 /// `path` 在 `root` 之下(不含 `root` 本身);Windows 不分大小寫。

@@ -25,6 +25,7 @@ use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
 use crate::claude_usage::ClaudeUsage;
 use crate::device_store::{Device, DeviceStore, RevokeFailure, TokenRejection};
 use crate::directory_list::{self, ListError};
+use crate::files_api;
 use crate::folder_upload::{FolderChunkOutcome, FolderUploadFailure, FolderUploadRequest, PendingFolderUpload};
 use crate::git_changes::{self, GitFailure};
 use crate::herdr_cli::HerdrCli;
@@ -1026,6 +1027,20 @@ impl SharedHandlers {
             ClientMessage::QueueReorder(request) => self.queue_reorder(request),
             ClientMessage::AgentPrompt(request) => self.agent_prompt(request).await,
             ClientMessage::DirectoryList(request) => self.directory_list(request).await,
+            ClientMessage::FilesRoots(request) => {
+                let (state_directory, home) = (self.files.state_directory.clone(), self.files.home.clone());
+                blocking(move || files_api::roots(request.request_id, &state_directory, home.as_deref())).await
+            }
+            // 其餘 files.*(#298–#302 逐一實作):在那之前回一致的「尚未實作」。
+            ClientMessage::FilesList(crate::protocol::FilesList { request_id, .. })
+            | ClientMessage::FilesDownload(crate::protocol::FilesDownload { request_id, .. })
+            | ClientMessage::FilesDelete(crate::protocol::FilesDelete { request_id, .. })
+            | ClientMessage::FilesRename(crate::protocol::FilesRename { request_id, .. })
+            | ClientMessage::FilesMkdir(crate::protocol::FilesMkdir { request_id, .. })
+            | ClientMessage::FilesMove(crate::protocol::FilesMove { request_id, .. })
+            | ClientMessage::FilesCopy(crate::protocol::FilesCopy { request_id, .. })
+            | ClientMessage::FilesTextRead(crate::protocol::FilesTextRead { request_id, .. })
+            | ClientMessage::FilesTextWrite(crate::protocol::FilesTextWrite { request_id, .. }) => files_api::unsupported(request_id),
             ClientMessage::SlashList(request) => self.slash_list(request).await,
             message @ (ClientMessage::RelayStatus(_) | ClientMessage::RelayInstall(_) | ClientMessage::RelayRemove(_)) => {
                 crate::relay::messages::handle(&self.relay, &self.audit, &self.log, message, device).await
