@@ -268,6 +268,9 @@ async fn files_messages_not_implemented_yet_answer_files_unsupported_without_clo
     let mut client = fixture.client().await;
 
     for (name, request, _) in other_files_requests() {
+        if matches!(name, "files.delete" | "files.rename" | "files.mkdir") {
+            continue; // #301 已實作,測試在 files_mutate.rs
+        }
         let reply = client.request(request).await;
         assert_eq!(reply["type"], "error", "{name}");
         assert_eq!(reply["code"], "files_unsupported", "{name}");

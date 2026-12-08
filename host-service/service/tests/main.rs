@@ -39,6 +39,7 @@ mod directory_list;
 mod event_stream;
 mod file_roots;
 mod file_upload;
+mod files_mutate;
 mod folder_upload;
 mod git_changes;
 mod heartbeat;
