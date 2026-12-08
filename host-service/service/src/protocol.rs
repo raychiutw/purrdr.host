@@ -102,6 +102,26 @@ pub enum ClientMessage {
     FileRead(FileRead),
     #[serde(rename = "directory.list")]
     DirectoryList(DirectoryList),
+    #[serde(rename = "files.roots")]
+    FilesRoots(FilesRoots),
+    #[serde(rename = "files.list")]
+    FilesList(FilesList),
+    #[serde(rename = "files.download")]
+    FilesDownload(FilesDownload),
+    #[serde(rename = "files.delete")]
+    FilesDelete(FilesDelete),
+    #[serde(rename = "files.rename")]
+    FilesRename(FilesRename),
+    #[serde(rename = "files.mkdir")]
+    FilesMkdir(FilesMkdir),
+    #[serde(rename = "files.move")]
+    FilesMove(FilesMove),
+    #[serde(rename = "files.copy")]
+    FilesCopy(FilesCopy),
+    #[serde(rename = "files.text.read")]
+    FilesTextRead(FilesTextRead),
+    #[serde(rename = "files.text.write")]
+    FilesTextWrite(FilesTextWrite),
     #[serde(rename = "slash.list")]
     SlashList(SlashList),
     #[serde(rename = "push.status")]
@@ -271,7 +291,7 @@ pub enum ClientMessage {
 impl ClientMessage {
     /// 寫入類訊息(schema 的 `x-write`);唯讀裝置送出時被拒絕。
     pub fn is_write(&self) -> bool {
-        matches!(self, ClientMessage::PaneSendKeys(_) | ClientMessage::PaneSendText(_) | ClientMessage::AgentPrompt(_) | ClientMessage::PaneTerminalInput(_) | ClientMessage::PaneTerminalResize(_) | ClientMessage::PaneTerminalScroll(_) | ClientMessage::ShellOpen(_) | ClientMessage::ShellAttach(_) | ClientMessage::ShellDetach(_) | ClientMessage::ShellInput(_) | ClientMessage::ShellResize(_) | ClientMessage::ShellClose(_) | ClientMessage::PushInstall(_) | ClientMessage::PushRemove(_) | ClientMessage::RelayInstall(_) | ClientMessage::RelayRemove(_) | ClientMessage::PushUpdateMuted(_) | ClientMessage::PushTest(_) | ClientMessage::ClaudeUsageInstall(_) | ClientMessage::ClaudeUsageRemove(_) | ClientMessage::AntigravityUsageInstall(_) | ClientMessage::AntigravityUsageRemove(_) | ClientMessage::ClaudeHooksInstall(_) | ClientMessage::ClaudeHooksRemove(_) | ClientMessage::AntigravityHooksInstall(_) | ClientMessage::AntigravityHooksRemove(_) | ClientMessage::YouShouldKnowAddKnown(_) | ClientMessage::YouShouldKnowRemoveKnown(_) | ClientMessage::YouShouldKnowKnewIt(_) | ClientMessage::YouShouldKnowDismiss(_) | ClientMessage::YouShouldKnowLearnMore(_) | ClientMessage::YouShouldKnowRestore(_) | ClientMessage::AgentIntegrationInstall(_) | ClientMessage::AgentIntegrationRestore(_) | ClientMessage::CodexPaneTitleInstall(_) | ClientMessage::CodexPaneTitleRestore(_) | ClientMessage::ThemeReferenceInstall(_) | ClientMessage::ThemeReferenceRemove(_) | ClientMessage::CodexLauncherInstall(_) | ClientMessage::CodexLauncherRemove(_) | ClientMessage::AuthorizedKeyRestore(_) | ClientMessage::PermissionAnswer(_) | ClientMessage::QuestionAnswer(_) | ClientMessage::WorkspaceCreate(_) | ClientMessage::WorkspaceRename(_) | ClientMessage::TabRename(_) | ClientMessage::TabCreate(_) | ClientMessage::TabClose(_) | ClientMessage::WorkspaceClose(_) | ClientMessage::WorktreeCreate(_) | ClientMessage::AgentStart(_) | ClientMessage::FileUploadStart(_) | ClientMessage::FileUploadChunk(_) | ClientMessage::FolderUploadStart(_) | ClientMessage::FolderUploadChunk(_) | ClientMessage::DevicesRevoke(_) | ClientMessage::DeviceApprovalAnswer(_) | ClientMessage::HostServiceUpdate(_) | ClientMessage::HostServiceSetAutoUpdate(_) | ClientMessage::HostServiceSetChannel(_) | ClientMessage::QueueAdd(_) | ClientMessage::QueueRemove(_) | ClientMessage::QueueReorder(_))
+        matches!(self, ClientMessage::PaneSendKeys(_) | ClientMessage::PaneSendText(_) | ClientMessage::AgentPrompt(_) | ClientMessage::PaneTerminalInput(_) | ClientMessage::PaneTerminalResize(_) | ClientMessage::PaneTerminalScroll(_) | ClientMessage::ShellOpen(_) | ClientMessage::ShellAttach(_) | ClientMessage::ShellDetach(_) | ClientMessage::ShellInput(_) | ClientMessage::ShellResize(_) | ClientMessage::ShellClose(_) | ClientMessage::FilesDelete(_) | ClientMessage::FilesRename(_) | ClientMessage::FilesMkdir(_) | ClientMessage::FilesMove(_) | ClientMessage::FilesCopy(_) | ClientMessage::FilesTextWrite(_) | ClientMessage::PushInstall(_) | ClientMessage::PushRemove(_) | ClientMessage::RelayInstall(_) | ClientMessage::RelayRemove(_) | ClientMessage::PushUpdateMuted(_) | ClientMessage::PushTest(_) | ClientMessage::ClaudeUsageInstall(_) | ClientMessage::ClaudeUsageRemove(_) | ClientMessage::AntigravityUsageInstall(_) | ClientMessage::AntigravityUsageRemove(_) | ClientMessage::ClaudeHooksInstall(_) | ClientMessage::ClaudeHooksRemove(_) | ClientMessage::AntigravityHooksInstall(_) | ClientMessage::AntigravityHooksRemove(_) | ClientMessage::YouShouldKnowAddKnown(_) | ClientMessage::YouShouldKnowRemoveKnown(_) | ClientMessage::YouShouldKnowKnewIt(_) | ClientMessage::YouShouldKnowDismiss(_) | ClientMessage::YouShouldKnowLearnMore(_) | ClientMessage::YouShouldKnowRestore(_) | ClientMessage::AgentIntegrationInstall(_) | ClientMessage::AgentIntegrationRestore(_) | ClientMessage::CodexPaneTitleInstall(_) | ClientMessage::CodexPaneTitleRestore(_) | ClientMessage::ThemeReferenceInstall(_) | ClientMessage::ThemeReferenceRemove(_) | ClientMessage::CodexLauncherInstall(_) | ClientMessage::CodexLauncherRemove(_) | ClientMessage::AuthorizedKeyRestore(_) | ClientMessage::PermissionAnswer(_) | ClientMessage::QuestionAnswer(_) | ClientMessage::WorkspaceCreate(_) | ClientMessage::WorkspaceRename(_) | ClientMessage::TabRename(_) | ClientMessage::TabCreate(_) | ClientMessage::TabClose(_) | ClientMessage::WorkspaceClose(_) | ClientMessage::WorktreeCreate(_) | ClientMessage::AgentStart(_) | ClientMessage::FileUploadStart(_) | ClientMessage::FileUploadChunk(_) | ClientMessage::FolderUploadStart(_) | ClientMessage::FolderUploadChunk(_) | ClientMessage::DevicesRevoke(_) | ClientMessage::DeviceApprovalAnswer(_) | ClientMessage::HostServiceUpdate(_) | ClientMessage::HostServiceSetAutoUpdate(_) | ClientMessage::HostServiceSetChannel(_) | ClientMessage::QueueAdd(_) | ClientMessage::QueueRemove(_) | ClientMessage::QueueReorder(_))
     }
 }
 
@@ -365,6 +385,26 @@ pub enum ServerMessage {
     FileStatResult(FileStatResult),
     #[serde(rename = "directory.list.result")]
     DirectoryListResult(DirectoryListResult),
+    #[serde(rename = "files.roots.result")]
+    FilesRootsResult(FilesRootsResult),
+    #[serde(rename = "files.list.result")]
+    FilesListResult(FilesListResult),
+    #[serde(rename = "files.download.result")]
+    FilesDownloadResult(FilesDownloadResult),
+    #[serde(rename = "files.delete.result")]
+    FilesDeleteResult(FilesDeleteResult),
+    #[serde(rename = "files.rename.result")]
+    FilesRenameResult(FilesRenameResult),
+    #[serde(rename = "files.mkdir.result")]
+    FilesMkdirResult(FilesMkdirResult),
+    #[serde(rename = "files.move.result")]
+    FilesMoveResult(FilesMoveResult),
+    #[serde(rename = "files.copy.result")]
+    FilesCopyResult(FilesCopyResult),
+    #[serde(rename = "files.text.read.result")]
+    FilesTextReadResult(FilesTextReadResult),
+    #[serde(rename = "files.text.write.result")]
+    FilesTextWriteResult(FilesTextWriteResult),
     #[serde(rename = "slash.list.result")]
     SlashListResult(SlashListResult),
     #[serde(rename = "file.read.result")]
@@ -2363,6 +2403,229 @@ pub struct DirectoryEntry {
     pub is_symlink: Option<bool>,
 }
 
+/// 主機檔案管理(raychiutw/purrdr.host#295、ADR-0031)的第一個訊息:查這台主機目前允許的根目錄。唯讀，唯讀裝置也可用。允許的根目錄只能在主機上以 purrdr file-roots 指令增減，協定裡沒有任何能改根目錄的訊息。files.* 全部訊息只在 welcome.features 有 file_management 時才可用;沒有旗標的主機服務不認得，app 自行降級。files.* 與既有的 file.stat／file.read(主機取檔，只限 Agent 碰過的路徑)是兩種權限、兩套範圍。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilesRoots {
+    pub request_id: String,
+}
+
+/// 允許的根目錄清單(解析 symlink 後的實際路徑，依設定順序)與本主機的檔案管理上限。沒有設定檔時只有預設根目錄(使用者家目錄;Windows 為使用者資料夾，is_default 為 true);使用者在主機上把預設根目錄移除後清單可以是空的(此時所有 files.* 路徑都回 files_out_of_scope)。add_command_example 是一行可拷貝的設定指令範例(app 原樣顯示，路徑部分是佔位文字)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilesRootsResult {
+    pub request_id: String,
+    pub roots: Vec<FilesRoot>,
+    /// 例如 purrdr file-roots add /path/to/folder(Windows 為 purrdr file-roots add D:\)。
+    pub add_command_example: String,
+    pub limits: FilesLimits,
+}
+
+/// 一個允許的根目錄。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilesRoot {
+    /// 解析 symlink 後的絕對路徑。
+    pub path: String,
+    /// true 表示這是預設根目錄(使用者家目錄)，不是使用者另外加的。
+    pub is_default: bool,
+}
+
+/// 主機端的硬上限(app 的額度規則，例如直連 200 MiB、中繼 10／50 MiB，由 app 自己判斷)。單位 bytes 或筆數。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilesLimits {
+    /// files.list 單頁最多幾筆(請求的 limit 超過時以此為準)。
+    pub list_page_size: i64,
+    /// files.download 單次最多回多少 bytes(原始內容，不含 base64)。
+    pub download_chunk_bytes: i64,
+    /// files.text.read／files.text.write 的文字檔上限(1 MiB)。
+    pub text_maximum_bytes: i64,
+    /// 主機端單檔硬上限，超過的檔案 files.download 回 files_too_large。
+    pub file_maximum_bytes: i64,
+}
+
+/// 列出允許根目錄內一個資料夾的項目(名稱、類型、大小、修改時間，不含內容)。唯讀。path 必須是絕對路徑;.. 與 . 段落由主機先正規化，symlink(Windows 含 junction)解析後再比對根目錄，指到根目錄外回 files_out_of_scope。排除清單(x-excluded-file-locations 與主機服務資料夾)的項目直接不列;path 本身在排除清單或不存在都回 files_not_found(對外同碼)，path 不是資料夾回 files_not_directory。結果不分大小寫排序(同名以原樣比大小寫)，資料夾與檔案混合;以 cursor 分頁。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilesList {
+    pub request_id: String,
+    pub path: String,
+    /// 上一頁回的 next_cursor(不透明字串);省略表示第一頁。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// 單頁筆數;省略或超過 limits.list_page_size 時用上限。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i64>,
+}
+
+/// 一頁項目。next_cursor 省略表示沒有下一頁。項目沿用 DirectoryEntry(symlink 以解析後的目標判斷，目標在根目錄外或排除清單就不列)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilesListResult {
+    pub request_id: String,
+    /// 原樣回傳要求的 path。
+    pub path: String,
+    pub entries: Vec<DirectoryEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+/// 分塊下載允許根目錄內任意一般檔案(不限 Agent 碰過的)。唯讀。每次讀 offset 起最多 length bytes(不超過 limits.download_chunk_bytes)。version 是主機定義的不透明字串(由檔案大小與修改時間組成):第一塊(offset 0)不帶，主機在回應帶目前版本;之後每塊都帶，檔案在下載中途被改(版本不同)回 files_version_mismatch，app 重新下載。主機端不保留下載狀態(每塊獨立檢查範圍並開檔)，所以取消只要不再送下一塊。檔案超過 limits.file_maximum_bytes 回 files_too_large;path 是資料夾回 files_not_file。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilesDownload {
+    pub request_id: String,
+    pub path: String,
+    pub offset: i64,
+    pub length: i64,
+    /// 上一塊回報的版本;第一塊省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+
+/// 一塊內容。bytes 是標準 base64(超過檔尾時為空);size 與 version 是這一塊讀取當下檔案的大小與版本;offset 加上實際讀到的長度到達 size 時 end_of_file 為 true。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilesDownloadResult {
+    pub request_id: String,
+    pub path: String,
+    pub offset: i64,
+    pub bytes: String,
+    pub size: i64,
+    pub version: String,
+    pub end_of_file: bool,
+}
+
+/// 永久刪除(沒有垃圾桶)檔案或資料夾(遞迴)。寫入類。批次:paths 每一項各自處理，各自在 results 回報成功或失敗，某一項失敗不影響其他項。dry_run 為 true 時什麼都不刪，只在 results 回報每一項的 files(檔案數)與 directories(資料夾數，不含自己;檔案為 0)，給 app 刪除前請使用者確認;dry_run 仍是寫入類訊息(唯讀裝置被拒)。不能刪除允許根目錄本身(回 files_out_of_scope)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilesDelete {
+    pub request_id: String,
+    pub paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dry_run: Option<bool>,
+}
+
+/// 每一項各自的結果，順序同請求。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilesDeleteResult {
+    pub request_id: String,
+    pub results: Vec<FilesItemResult>,
+}
+
+/// 批次動作(files.delete、files.move、files.copy)一個項目的結果。ok 為 false 時 error_code 是失敗原因(穩定字串，files_* 之一)。destination_path 只有 move／copy 成功時有(實際落地的路徑)。files 與 directories 只有 files.delete 的 dry_run 有。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilesItemResult {
+    /// 原樣回傳請求的路徑。
+    pub path: String,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<ErrorCode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directories: Option<i64>,
+}
+
+/// 在原資料夾內重新命名檔案或資料夾。寫入類。new_name 只能是單一名稱(不含路徑分隔符號、不是 . 或 ..);同資料夾已有同名項目回 files_already_exists(不覆蓋)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilesRename {
+    pub request_id: String,
+    pub path: String,
+    pub new_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilesRenameResult {
+    pub request_id: String,
+    /// 原樣回傳請求的路徑。
+    pub path: String,
+    pub new_path: String,
+}
+
+/// 在允許根目錄內新增資料夾(path 是要新增的資料夾本身，上層資料夾必須已存在，不遞迴建立)。寫入類。已存在(任何類型)回 files_already_exists。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilesMkdir {
+    pub request_id: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilesMkdirResult {
+    pub request_id: String,
+    pub path: String,
+}
+
+/// 把 paths 各項移到 destination_directory(同一台主機、同在允許根目錄內，來源與目的可在不同根目錄)。寫入類。批次語意同 files.delete;目的地已有同名項目回 files_already_exists(不覆蓋、不合併);不能把資料夾移進它自己底下。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilesMove {
+    pub request_id: String,
+    pub paths: Vec<String>,
+    pub destination_directory: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilesMoveResult {
+    pub request_id: String,
+    pub results: Vec<FilesItemResult>,
+}
+
+/// 把 paths 各項複製到 destination_directory(資料夾遞迴複製);規則同 files.move。寫入類。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilesCopy {
+    pub request_id: String,
+    pub paths: Vec<String>,
+    pub destination_directory: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilesCopyResult {
+    pub request_id: String,
+    pub results: Vec<FilesItemResult>,
+}
+
+/// 讀 UTF-8 文字檔(limits.text_maximum_bytes，1 MiB 以內)。唯讀。超過上限回 files_too_large，不是合法 UTF-8 回 files_not_utf8(app 只能提供下載)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilesTextRead {
+    pub request_id: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilesTextReadResult {
+    pub request_id: String,
+    pub path: String,
+    pub text: String,
+    /// 讀取當下的版本，存檔時帶回 expected_version。
+    pub version: String,
+    pub size: i64,
+}
+
+/// 寫 UTF-8 文字檔(1 MiB 以內)，原子(寫同資料夾暫存檔再取代，寫到一半斷線不留半個檔)。寫入類。帶 expected_version:檔案目前版本相同才寫，不同就不寫、回 status version_mismatch 與目前版本(不是錯誤訊息，app 據此提示重新載入)。不帶 expected_version:新增檔案，已存在回 files_already_exists。檔案不存在而帶 expected_version 回 files_not_found。text 超過上限回 files_too_large。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilesTextWrite {
+    pub request_id: String,
+    pub path: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_version: Option<String>,
+}
+
+/// status written:已寫入，version 與 size 是新檔的;version_mismatch:沒寫，version 與 size 是目前檔案的。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilesTextWriteResult {
+    pub request_id: String,
+    pub path: String,
+    pub status: FilesTextWriteStatus,
+    pub version: String,
+    pub size: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FilesTextWriteStatus {
+    #[serde(rename = "written")]
+    Written,
+    #[serde(rename = "version_mismatch")]
+    VersionMismatch,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
 /// Claude 的 slash 清單(raychiutw/purrdr.host#106):給 HTTPS 主機的 slash 選單,對應 app 的 SlashMenuSource(SSH 主機由 app 自己讀 ~/.claude)。主機服務只讀這台主機使用者家目錄的 .claude(不執行任何指令):使用者層的 skills 與 commands、已安裝且啟用的 plugin 的 skills 與 commands(依 plugin.json 宣告的路徑,沒宣告才用預設 skills/、commands/)。只取 frontmatter 的名稱、說明與參數提示,不回檔案內容。內建指令不在這裡,由 app 處理。帶 pane_id(welcome.features 有 slash_list_context,raychiutw/purrdr.host#176)時,主機服務從 herdr snapshot 找出這個 pane 的 agent,多列兩組:專案層(source project:agent 工作資料夾底下 .claude 的 skills、commands 與 settings.json／settings.local.json 的 enabledPlugins,以及 installed_plugins.json 中 projectPath 等於工作資料夾的 plugin 安裝;工作資料夾不往上找 git root;工作資料夾是家目錄的上層或根目錄時不掃專案層;專案的 .claude 就是使用者設定目錄時不重複掃)與 session 層(Claude agent 才有:對話紀錄中最後一次 isInitial 的 skill_listing 加上之後的增量,名稱帶 <plugin>: 的 source 是 plugin,其餘是 session,說明取自 listing 的內容;對話紀錄超過 512 MiB 時讀最後 512 MiB(尾段)、單行超過 2 MiB 的略過,尾段裡找不到 isInitial 時 truncated 為 true)。專案資料夾與對話紀錄都由主機服務從 snapshot 決定,app 不能指定路徑;解析 symlink 後必須在家目錄、Claude 設定目錄或專案資料夾之內,並維持排除清單與主機服務資料夾的限制。pane_id 對不到 herdr 回報的 agent(或 herdr 連不上)時不是錯誤,只回不帶 pane_id 的結果。唯讀，唯讀裝置也可用。沒有家目錄或沒有 .claude 回空清單(不是錯誤)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SlashList {
@@ -4314,7 +4577,7 @@ pub struct ErrorMessage {
     pub supported_protocol_versions: Option<Vec<i64>>,
 }
 
-/// 錯誤種類。WSS 收到 device_token_invalid／device_token_revoked 後，主機服務以 close code 4401 關閉連線;HTTPS 請求回 401。transcript_not_allowed:session 不是 herdr 目前回報的，或路徑不是這條連線定位過的(或其 session 資料夾 subagents/ 底下的 .jsonl);transcript_unsupported:這種 agent 的對話紀錄主機服務還讀不了;file_changed:file.read 時檔案已不是要求的版本;push_plugin_failed:herdr plugin list／install／uninstall 失敗(message 是 herdr 的輸出);push_not_paired:push.update_muted／push.test 時這支裝置在這台主機沒有推播配對(push.test 另含後台回 404／410);codex_not_found:usage.codex 找不到 codex 執行檔;codex_not_signed_in:Codex 沒以 ChatGPT 登入(或用 API key);codex_failed:codex app-server 回報失敗、沒有回應或回應看不懂(message 是原因);claude_not_found:claude_usage.install 時 Claude Code 的設定資料夾(~/.claude)不存在;claude_settings_not_json:Claude 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.12.0 起);claude_cli_not_found:usage.claude 找不到 claude 執行檔;claude_not_signed_in:Claude Code 沒以 claude.ai 方案登入(API key、第三方供應商時方案用量不適用);claude_usage_failed:claude 的 get_usage 失敗、沒有回應或回應看不懂(message 是原因);antigravity_not_found:antigravity_usage.install 時 Antigravity 的設定資料夾(~/.gemini/antigravity-cli)不存在(0.56.0 起);antigravity_settings_not_json:Antigravity 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.56.0 起);antigravity_unsupported:舊版保留的碼，0.56.0 起 Windows 也能安裝 Antigravity 的 status line 包裝，不會再回;host_write_failed:claude_usage.*／antigravity_usage.* 的檔案無法安全修改(安裝紀錄壞了、設定檔不是一般檔案或讀不到、讀取之後被改過;message 是原因);push_send_failed:push.test 連不上後台或後台回其他狀態碼(message 是後台的錯誤碼，例如 subscription_required、rate_limited、apns_failed;沒有錯誤碼時是 http <狀態碼> 或連線錯誤);device_unknown:devices.revoke 的 device_id 不是這台主機配對過的裝置;upload_too_large:上傳的總大小或分塊超過 x-maximum-file-size／x-maximum-file-chunk;host_service_not_installed:主機服務不是安裝好的那份，不能從 app 管理;update_in_progress:已有另一個更新在進行;update_failed:取不到最新版本、改不了設定或啟動不了更新程序(message 是原因);pane_changed:送出前比對 expected_session／expected_screen 不符，沒有送出;cwd_not_allowed:git.status／git.diff 的 cwd 不是 herdr 目前回報的 Agent 工作目錄;not_git_repository:cwd 不在 git repo 的工作目錄裡;queue_full:這個 pane 的 Send When Done 佇列已有 20 則;queue_item_unknown:queue.remove／queue.reorder 的 item_id 不在佇列裡;request_interrupted:帶 idempotency_key 的請求在主機服務重啟前沒做完，結果不明，app 先看畫面再決定要不要用新的識別碼重送(0.56.0 起);agent_argument_not_allowed:agent.start 的 args 有清單外的旗標或不合格的值(見 x-agent-start-arguments-description;message 只指出第幾個參數);bypass_permissions_disabled:主機關閉了 Claude 的略過權限(purrdr bypass-permissions deny),要求 bypassPermissions 時不啟動;transcript_too_large:transcript.window 沒給 max_bytes 時，往前讀到 16 MiB 仍湊不滿 lines 行(超大對話檔，#108;改給 max_bytes 取得上限內的部分，或減少 lines);agent_request_unknown:permission.answer 的 agent_request_id 不認得、已結束或是舊的(0.56.0 起);agent_request_terminal_only:題目只能在終端機回答(question.terminal_only 為 true)，裝置送 question.answer／permission.answer 時回它，請求仍在等(0.56.0 起);codex_launcher_exists:codex_launcher.install 時 ~/.local/bin/codex 已是使用者自己的檔案(Windows:profile 裡已有標記區塊但不是 Purrdr 寫的)，沒有覆蓋(0.56.0 起);codex_launcher_unsupported:這個平台還不能安裝 Codex 啟動器(0.56.0 起，保留給還不支援的平台;macOS、Linux、Windows 目前都支援，不會回這個碼);you_should_know_invalid_store:You Should Know 的 store 不是 JSON 物件，沒有改動檔案;you_should_know_conflict:you_should_know.add_known／remove_known 的 expected_version 不是目前的版本，或寫入前 store 被 plugin 改過，沒有寫入，app 重讀、重套再送一次即可(可重試);you_should_know_not_found:you_should_know.add_known／remove_known／knew_it 時找不到 store;you_should_know_note_changed:you_should_know.knew_it 時該 session 的註記已不是 app 畫面上那則(plugin 換了新的或已處理)，沒有寫入，app 重讀即可(不必重送);agent_integration_herdr_not_found:agent_integration.*(0.56.0 起，#169)時找不到 herdr 執行檔;agent_integration_herdr_too_old:herdr 沒有 integration 指令(版本太舊);agent_integration_agent_not_found:agent_integration.install 時該 Agent 的設定資料夾不存在;agent_integration_unsupported:這版 herdr 沒有這個 Agent 的整合;agent_integration_permission_denied:herdr 寫整合檔時權限不足;agent_integration_failed:其他 herdr integration 失敗(message 是輸出的安全摘要:去掉控制字元、家目錄換成 ~、最多 400 字元);shell_limit_reached:shell.open 時這支裝置已有 3 個登入 Shell(0.58.0 起，#208);shell_not_found:shell.attach／shell.close 的 shell_id 不存在、已結束或不是這支裝置開的(刻意不區分，不讓別的裝置探測)；device_pending_approval:這把裝置權杖還在等已核准的裝置核准(0.58.0 起，#205;只有帶 device_approval 配對的 app 會拿到待核准的權杖，WSS 以 4401 關閉，只能用 GET /v1/pair/status 查狀態);device_approval_closed:device_approval.answer 的 approval_id 不認得、已核准／拒絕／作廢(刻意不區分);device_approval_code_mismatch:device_approval.answer 核准時帶的 verification_code 與這筆待核准的不符，沒有核准，仍在等；其他 transcript_* 對應行為規格 §4.7 的缺席、不可讀、有歧義、已壓縮。hello.app_version 比 0.56.0 舊或沒給的連線只收 0.55.x 認得的碼:claude_cli_not_found 送 claude_not_found;agent_argument_not_allowed、bypass_permissions_disabled 送 invalid_message;claude_not_signed_in、claude_usage_failed、antigravity_*、codex_launcher_*、request_interrupted、agent_request_unknown、you_should_know_*、agent_integration_*、codex_pane_title_* 送 internal_error(message 不變);agent_request_terminal_only 送 invalid_message(message 不變);shell_limit_reached、shell_not_found 送 invalid_message(message 不變);device_pending_approval 送 device_token_invalid;device_approval_closed、device_approval_code_mismatch 送 invalid_message(message 不變)。
+/// 錯誤種類。files_* 是主機檔案管理(files.*,#295、ADR-0031;welcome.features 有 file_management 才可用)的穩定錯誤碼，唯讀裝置的寫入類訊息仍回 read_only_device:files_out_of_scope:路徑(解析 .. 與 symlink／junction 後)不在任何允許的根目錄內，或要刪除／搬走根目錄本身;files_not_found:不存在，或在排除清單(對外刻意同碼，不洩漏排除項目存在);files_already_exists:rename、mkdir、move、copy、新增文字檔的目的地已有同名項目;files_version_mismatch:files.download 的 version 已不是檔案目前的版本(檔案在下載中途被改);files_too_large:超過 limits 的單檔或文字檔上限;files_not_utf8:files.text.read 的檔案不是合法 UTF-8;files_permission_denied:作業系統拒絕(沒有權限);files_not_file:要檔案但路徑是資料夾;files_not_directory:要資料夾但路徑不是;files_unsupported:主機服務認得這個訊息但這個版本還不能執行。批次項目(FilesItemResult)的 error_code 也用這些碼。WSS 收到 device_token_invalid／device_token_revoked 後，主機服務以 close code 4401 關閉連線;HTTPS 請求回 401。transcript_not_allowed:session 不是 herdr 目前回報的，或路徑不是這條連線定位過的(或其 session 資料夾 subagents/ 底下的 .jsonl);transcript_unsupported:這種 agent 的對話紀錄主機服務還讀不了;file_changed:file.read 時檔案已不是要求的版本;push_plugin_failed:herdr plugin list／install／uninstall 失敗(message 是 herdr 的輸出);push_not_paired:push.update_muted／push.test 時這支裝置在這台主機沒有推播配對(push.test 另含後台回 404／410);codex_not_found:usage.codex 找不到 codex 執行檔;codex_not_signed_in:Codex 沒以 ChatGPT 登入(或用 API key);codex_failed:codex app-server 回報失敗、沒有回應或回應看不懂(message 是原因);claude_not_found:claude_usage.install 時 Claude Code 的設定資料夾(~/.claude)不存在;claude_settings_not_json:Claude 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.12.0 起);claude_cli_not_found:usage.claude 找不到 claude 執行檔;claude_not_signed_in:Claude Code 沒以 claude.ai 方案登入(API key、第三方供應商時方案用量不適用);claude_usage_failed:claude 的 get_usage 失敗、沒有回應或回應看不懂(message 是原因);antigravity_not_found:antigravity_usage.install 時 Antigravity 的設定資料夾(~/.gemini/antigravity-cli)不存在(0.56.0 起);antigravity_settings_not_json:Antigravity 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.56.0 起);antigravity_unsupported:舊版保留的碼，0.56.0 起 Windows 也能安裝 Antigravity 的 status line 包裝，不會再回;host_write_failed:claude_usage.*／antigravity_usage.* 的檔案無法安全修改(安裝紀錄壞了、設定檔不是一般檔案或讀不到、讀取之後被改過;message 是原因);push_send_failed:push.test 連不上後台或後台回其他狀態碼(message 是後台的錯誤碼，例如 subscription_required、rate_limited、apns_failed;沒有錯誤碼時是 http <狀態碼> 或連線錯誤);device_unknown:devices.revoke 的 device_id 不是這台主機配對過的裝置;upload_too_large:上傳的總大小或分塊超過 x-maximum-file-size／x-maximum-file-chunk;host_service_not_installed:主機服務不是安裝好的那份，不能從 app 管理;update_in_progress:已有另一個更新在進行;update_failed:取不到最新版本、改不了設定或啟動不了更新程序(message 是原因);pane_changed:送出前比對 expected_session／expected_screen 不符，沒有送出;cwd_not_allowed:git.status／git.diff 的 cwd 不是 herdr 目前回報的 Agent 工作目錄;not_git_repository:cwd 不在 git repo 的工作目錄裡;queue_full:這個 pane 的 Send When Done 佇列已有 20 則;queue_item_unknown:queue.remove／queue.reorder 的 item_id 不在佇列裡;request_interrupted:帶 idempotency_key 的請求在主機服務重啟前沒做完，結果不明，app 先看畫面再決定要不要用新的識別碼重送(0.56.0 起);agent_argument_not_allowed:agent.start 的 args 有清單外的旗標或不合格的值(見 x-agent-start-arguments-description;message 只指出第幾個參數);bypass_permissions_disabled:主機關閉了 Claude 的略過權限(purrdr bypass-permissions deny),要求 bypassPermissions 時不啟動;transcript_too_large:transcript.window 沒給 max_bytes 時，往前讀到 16 MiB 仍湊不滿 lines 行(超大對話檔，#108;改給 max_bytes 取得上限內的部分，或減少 lines);agent_request_unknown:permission.answer 的 agent_request_id 不認得、已結束或是舊的(0.56.0 起);agent_request_terminal_only:題目只能在終端機回答(question.terminal_only 為 true)，裝置送 question.answer／permission.answer 時回它，請求仍在等(0.56.0 起);codex_launcher_exists:codex_launcher.install 時 ~/.local/bin/codex 已是使用者自己的檔案(Windows:profile 裡已有標記區塊但不是 Purrdr 寫的)，沒有覆蓋(0.56.0 起);codex_launcher_unsupported:這個平台還不能安裝 Codex 啟動器(0.56.0 起，保留給還不支援的平台;macOS、Linux、Windows 目前都支援，不會回這個碼);you_should_know_invalid_store:You Should Know 的 store 不是 JSON 物件，沒有改動檔案;you_should_know_conflict:you_should_know.add_known／remove_known 的 expected_version 不是目前的版本，或寫入前 store 被 plugin 改過，沒有寫入，app 重讀、重套再送一次即可(可重試);you_should_know_not_found:you_should_know.add_known／remove_known／knew_it 時找不到 store;you_should_know_note_changed:you_should_know.knew_it 時該 session 的註記已不是 app 畫面上那則(plugin 換了新的或已處理)，沒有寫入，app 重讀即可(不必重送);agent_integration_herdr_not_found:agent_integration.*(0.56.0 起，#169)時找不到 herdr 執行檔;agent_integration_herdr_too_old:herdr 沒有 integration 指令(版本太舊);agent_integration_agent_not_found:agent_integration.install 時該 Agent 的設定資料夾不存在;agent_integration_unsupported:這版 herdr 沒有這個 Agent 的整合;agent_integration_permission_denied:herdr 寫整合檔時權限不足;agent_integration_failed:其他 herdr integration 失敗(message 是輸出的安全摘要:去掉控制字元、家目錄換成 ~、最多 400 字元);shell_limit_reached:shell.open 時這支裝置已有 3 個登入 Shell(0.58.0 起，#208);shell_not_found:shell.attach／shell.close 的 shell_id 不存在、已結束或不是這支裝置開的(刻意不區分，不讓別的裝置探測)；device_pending_approval:這把裝置權杖還在等已核准的裝置核准(0.58.0 起，#205;只有帶 device_approval 配對的 app 會拿到待核准的權杖，WSS 以 4401 關閉，只能用 GET /v1/pair/status 查狀態);device_approval_closed:device_approval.answer 的 approval_id 不認得、已核准／拒絕／作廢(刻意不區分);device_approval_code_mismatch:device_approval.answer 核准時帶的 verification_code 與這筆待核准的不符，沒有核准，仍在等；其他 transcript_* 對應行為規格 §4.7 的缺席、不可讀、有歧義、已壓縮。hello.app_version 比 0.56.0 舊或沒給的連線只收 0.55.x 認得的碼:claude_cli_not_found 送 claude_not_found;agent_argument_not_allowed、bypass_permissions_disabled 送 invalid_message;claude_not_signed_in、claude_usage_failed、antigravity_*、codex_launcher_*、request_interrupted、agent_request_unknown、you_should_know_*、agent_integration_*、codex_pane_title_*、files_* 送 internal_error(message 不變);agent_request_terminal_only 送 invalid_message(message 不變);shell_limit_reached、shell_not_found 送 invalid_message(message 不變);device_pending_approval 送 device_token_invalid;device_approval_closed、device_approval_code_mismatch 送 invalid_message(message 不變)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ErrorCode {
     #[serde(rename = "invalid_message")]
@@ -4407,6 +4670,26 @@ pub enum ErrorCode {
     DirectoryNotAllowed,
     #[serde(rename = "directory_unreadable")]
     DirectoryUnreadable,
+    #[serde(rename = "files_out_of_scope")]
+    FilesOutOfScope,
+    #[serde(rename = "files_not_found")]
+    FilesNotFound,
+    #[serde(rename = "files_already_exists")]
+    FilesAlreadyExists,
+    #[serde(rename = "files_version_mismatch")]
+    FilesVersionMismatch,
+    #[serde(rename = "files_too_large")]
+    FilesTooLarge,
+    #[serde(rename = "files_not_utf8")]
+    FilesNotUtf8,
+    #[serde(rename = "files_permission_denied")]
+    FilesPermissionDenied,
+    #[serde(rename = "files_not_file")]
+    FilesNotFile,
+    #[serde(rename = "files_not_directory")]
+    FilesNotDirectory,
+    #[serde(rename = "files_unsupported")]
+    FilesUnsupported,
     #[serde(rename = "queue_full")]
     QueueFull,
     #[serde(rename = "queue_item_unknown")]

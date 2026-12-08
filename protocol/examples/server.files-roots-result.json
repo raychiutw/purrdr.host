@@ -1,0 +1,1 @@
+{"type":"files.roots.result","request_id":"r60","roots":[{"path":"/Users/demo","is_default":true},{"path":"/Volumes/Data","is_default":false}],"add_command_example":"purrdr file-roots add /path/to/folder","limits":{"list_page_size":500,"download_chunk_bytes":1048576,"text_maximum_bytes":1048576,"file_maximum_bytes":1073741824}}
