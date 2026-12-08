@@ -1038,9 +1038,11 @@ impl SharedHandlers {
             | ClientMessage::FilesRename(crate::protocol::FilesRename { request_id, .. })
             | ClientMessage::FilesMkdir(crate::protocol::FilesMkdir { request_id, .. })
             | ClientMessage::FilesMove(crate::protocol::FilesMove { request_id, .. })
-            | ClientMessage::FilesCopy(crate::protocol::FilesCopy { request_id, .. })
-            | ClientMessage::FilesTextRead(crate::protocol::FilesTextRead { request_id, .. })
-            | ClientMessage::FilesTextWrite(crate::protocol::FilesTextWrite { request_id, .. }) => files_api::unsupported(request_id),
+            | ClientMessage::FilesCopy(crate::protocol::FilesCopy { request_id, .. }) => files_api::unsupported(request_id),
+            ClientMessage::FilesTextRead(request) => crate::files_text::handle_read(request, &self.files.state_directory, self.files.home.as_deref()).await,
+            ClientMessage::FilesTextWrite(request) => {
+                crate::files_text::handle_write(request, &self.files.state_directory, self.files.home.as_deref(), &self.audit, &device.device_id).await
+            }
             ClientMessage::SlashList(request) => self.slash_list(request).await,
             message @ (ClientMessage::RelayStatus(_) | ClientMessage::RelayInstall(_) | ClientMessage::RelayRemove(_)) => {
                 crate::relay::messages::handle(&self.relay, &self.audit, &self.log, message, device).await
