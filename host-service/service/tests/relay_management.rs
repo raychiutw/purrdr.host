@@ -89,10 +89,7 @@ fn relay_set_rejects_invalid_values_and_missing_arguments() {
     let endpoints = "--ticket-endpoint https://b.example/t";
     for (text, stdin) in [
         (format!("relay set --key-stdin {endpoints}"), "short\n".to_owned()),
-        (
-            "relay set --key-stdin --ticket-endpoint http://b.example/t".to_owned(),
-            format!("{KEY}\n"),
-        ),
+        ("relay set --key-stdin --ticket-endpoint http://b.example/t".to_owned(), format!("{KEY}\n")),
         ("relay set --key-stdin".to_owned(), format!("{KEY}\n")),
         (format!("relay set {endpoints}"), format!("{KEY}\n")),
         ("relay".to_owned(), String::new()),
