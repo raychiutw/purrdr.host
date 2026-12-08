@@ -378,17 +378,26 @@ pub trait AgentActivity {
 
 /// 更新鎖;drop 時放開。
 pub struct UpdateLock {
-    _file: Option<std::fs::File>,
+    file: Option<std::fs::File>,
 }
 
 impl UpdateLock {
     /// 不鎖任何東西(測試替身用)。
     pub fn none() -> Self {
-        UpdateLock { _file: None }
+        UpdateLock { file: None }
     }
 
     pub(crate) fn holding(file: std::fs::File) -> Self {
-        UpdateLock { _file: Some(file) }
+        UpdateLock { file: Some(file) }
+    }
+}
+
+impl Drop for UpdateLock {
+    // 子程序 exec 前繼承的 fd 會延後 flock 放開，所以明確解鎖(#294)。
+    fn drop(&mut self) {
+        if let Some(file) = &self.file {
+            let _ = file.unlock();
+        }
     }
 }
 

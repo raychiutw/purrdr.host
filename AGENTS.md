@@ -24,7 +24,7 @@ cargo run -p protocol-codegen        # 改了 protocol/host-service.schema.json 
 - 跑單一檔用 `cargo test -p purrdr-host-service --test main <檔名>::`。
 - 以下兩種仍是獨立執行檔，在 `Cargo.toml` 另列 `[[test]]`:
   - 把測試執行檔本身當成假程式的(`harness = false`)。
-  - 斷言整個行程共用的狀態、會被同行程其他測試干擾的，例如 `transcript_large` 的 `BYTES_READ`、`update` 的 `update.lock`。
+  - 斷言整個行程共用的狀態、會被同行程其他測試干擾的，例如 `transcript_large` 的 `BYTES_READ`。
 
 ## 在真主機上跑暫時的主機服務
 
