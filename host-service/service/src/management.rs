@@ -3,7 +3,7 @@
 //!   `--wait` 印完後等使用者按 Enter 才結束(herdr 快捷鍵的 popup 在指令結束時就關掉，raychiutw/purrdr.host#47)
 //! - `devices`:列出裝置與最後連線時間
 //! - `revoke <裝置 ID>`:撤銷裝置
-//! - `relay set --key-stdin --ticket-endpoint <https 網址> --relay-endpoint <wss 網址>`／`relay remove`／`relay status`:中繼配對金鑰(#219，比照推播配對);
+//! - `relay set --key-stdin --ticket-endpoint <https 網址>`／`relay remove`／`relay status`:中繼配對金鑰(#219，比照推播配對);
 //!   金鑰只從 stdin 收(命令列參數會出現在行程清單與 shell 歷史，#224)
 //! - `bypass-permissions allow|deny`:允許或關閉 app 以 Claude 的略過權限啟動 Agent(只能在主機上改，預設允許)
 //!
@@ -25,7 +25,7 @@ use crate::state_directory::resolve_state_directory;
 const KEY_ARGUMENT_REFUSED: &str =
     "--key is not accepted: a key on the command line shows in the process list and the shell history; use --key-stdin and give the key on stdin";
 
-const USAGE: &str = "usage: purrdr pair [--read-only] [--address <https address>] [--wait] | devices | revoke <device id> | relay set --key-stdin --ticket-endpoint <https url> --relay-endpoint <wss url>|remove|status | bypass-permissions allow|deny  [--state-dir <dir>]";
+const USAGE: &str = "usage: purrdr pair [--read-only] [--address <https address>] [--wait] | devices | revoke <device id> | relay set --key-stdin --ticket-endpoint <https url>|remove|status | bypass-permissions allow|deny  [--state-dir <dir>]";
 
 #[derive(Default)]
 struct Options {
@@ -44,19 +44,18 @@ struct RelaySetOptions {
     /// `--key-stdin`:金鑰從 stdin 讀(命令列參數會出現在行程清單與 shell 歷史)。
     key_from_stdin: bool,
     ticket_endpoint: Option<String>,
-    relay_endpoint: Option<String>,
 }
 
 impl RelaySetOptions {
     /// 一個 `relay set` 專用的選項都沒給。
     fn is_unset(&self) -> bool {
-        !self.key_from_stdin && self.ticket_endpoint.is_none() && self.relay_endpoint.is_none()
+        !self.key_from_stdin && self.ticket_endpoint.is_none()
     }
 
-    /// `relay set` 需要的全部都給了才回兩個網址(金鑰要從 stdin 讀)。
-    fn complete(&self) -> Option<(&str, &str)> {
-        match (self.key_from_stdin, &self.ticket_endpoint, &self.relay_endpoint) {
-            (true, Some(ticket), Some(relay)) => Some((ticket, relay)),
+    /// `relay set` 需要的全部都給了才回憑證網址(金鑰要從 stdin 讀)。
+    fn complete(&self) -> Option<&str> {
+        match (self.key_from_stdin, &self.ticket_endpoint) {
+            (true, Some(ticket)) => Some(ticket),
             _ => None,
         }
     }
@@ -76,7 +75,6 @@ impl Options {
                 flag if flag.starts_with("--key=") => return Err(KEY_ARGUMENT_REFUSED.to_owned()),
                 "--key-stdin" => options.relay_set.key_from_stdin = true,
                 "--ticket-endpoint" => options.relay_set.ticket_endpoint = Some(value()?),
-                "--relay-endpoint" => options.relay_set.relay_endpoint = Some(value()?),
                 "--read-only" => options.read_only = true,
                 "--wait" => options.wait = true,
                 flag if flag.starts_with("--") => return Err(format!("unknown argument: {flag}\n{USAGE}")),
@@ -299,7 +297,7 @@ fn relay(state_directory: &Path, options: &Options, now: SystemTime, input: &mut
     let audit = AuditLog::new(state_directory);
     match options.positionals.first().map(String::as_str) {
         Some("set") if options.positionals.len() == 1 => {
-            let Some((ticket_endpoint, _relay_endpoint)) = options.relay_set.complete() else {
+            let Some(ticket_endpoint) = options.relay_set.complete() else {
                 return Err(USAGE.to_owned());
             };
             let key = RelayKey::parse(&read_key(input)?).map_err(str::to_owned)?;

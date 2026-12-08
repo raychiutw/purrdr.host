@@ -25,7 +25,7 @@ fn run_with_stdin(text: &str, state_directory: &Path, stdin: &str) -> Result<Str
     )
 }
 
-const ENDPOINTS: &str = "--ticket-endpoint https://backend.example/v1/relay/host-ticket --relay-endpoint wss://relay.example";
+const ENDPOINTS: &str = "--ticket-endpoint https://backend.example/v1/relay/host-ticket";
 
 #[test]
 fn relay_set_status_and_remove() {
@@ -74,7 +74,7 @@ fn the_pairing_file_is_private() {
     use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir().unwrap();
     run_with_stdin(
-        "relay set --key-stdin --ticket-endpoint https://b.example/t --relay-endpoint wss://r.example",
+        "relay set --key-stdin --ticket-endpoint https://b.example/t",
         directory.path(),
         &format!("{KEY}\n"),
     )
@@ -86,11 +86,11 @@ fn the_pairing_file_is_private() {
 #[test]
 fn relay_set_rejects_invalid_values_and_missing_arguments() {
     let directory = tempfile::tempdir().unwrap();
-    let endpoints = "--ticket-endpoint https://b.example/t --relay-endpoint wss://r.example";
+    let endpoints = "--ticket-endpoint https://b.example/t";
     for (text, stdin) in [
         (format!("relay set --key-stdin {endpoints}"), "short\n".to_owned()),
         (
-            "relay set --key-stdin --ticket-endpoint http://b.example/t --relay-endpoint wss://r.example".to_owned(),
+            "relay set --key-stdin --ticket-endpoint http://b.example/t".to_owned(),
             format!("{KEY}\n"),
         ),
         ("relay set --key-stdin".to_owned(), format!("{KEY}\n")),
@@ -173,7 +173,7 @@ fn set_only_options_are_refused_where_they_would_be_silently_ignored() {
         "relay remove --key-stdin",
         "relay status --key-stdin",
         "relay status --ticket-endpoint https://b.example/t",
-        "relay remove --relay-endpoint wss://r.example",
+        "relay remove",
         "pair --key-stdin",
         "devices --ticket-endpoint https://b.example/t",
     ] {

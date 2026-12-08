@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_purrdr-host-service");
 const KEY: &str = "ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12";
-const ENDPOINTS: [&str; 4] = ["--ticket-endpoint", "https://backend.example/t", "--relay-endpoint", "wss://relay.example"];
+const ENDPOINTS: [&str; 2] = ["--ticket-endpoint", "https://backend.example/t"];
 
 /// 跑完(或逾時就結束掉)後的輸出;逾時回 None(代表指令沒有結束,例如被當成啟動服務)。
 /// 家目錄與狀態資料夾都指到暫存資料夾:萬一誤啟動服務也不碰真的家目錄。
@@ -69,6 +69,20 @@ fn a_key_given_as_an_argument_is_refused_and_not_stored() {
     assert!(!output.status.success());
     let stderr = text(&output.stderr);
     assert!(stderr.contains("--key-stdin"), "{stderr}");
+    assert!(!stderr.contains(KEY) && !text(&output.stdout).contains(KEY));
+    assert!(!home.path().join("state/relay-pairing.json").exists());
+}
+
+#[test]
+fn the_removed_relay_endpoint_flag_fails_as_an_unknown_argument_and_stores_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let mut arguments = vec!["relay", "set", "--key-stdin"];
+    arguments.extend(ENDPOINTS);
+    arguments.extend(["--relay-endpoint", "wss://relay.example"]);
+    let output = run(&arguments, &format!("{KEY}\n"), home.path()).expect("被拒絕要立刻結束");
+    assert!(!output.status.success());
+    let stderr = text(&output.stderr);
+    assert!(stderr.contains("unknown argument: --relay-endpoint"), "{stderr}");
     assert!(!stderr.contains(KEY) && !text(&output.stdout).contains(KEY));
     assert!(!home.path().join("state/relay-pairing.json").exists());
 }
