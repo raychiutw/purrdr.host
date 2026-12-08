@@ -665,6 +665,26 @@ async fn an_oversized_pairing_request_is_answered_with_invalid_message_not_a_sil
 }
 
 #[tokio::test]
+async fn a_pairing_request_with_an_unsupported_version_is_answered_and_audited_with_a_fixed_reason() {
+    let env = setup().await;
+    let mut channel = open_channel(&env, NEW_APP, 1).await;
+    env.connection
+        .app_sends(
+            NEW_APP,
+            &channel.pairing_request_raw(r#"{"v":2,"pairing_code":"123456","device_name":"x","device_approval":true}"#),
+        )
+        .await;
+    let (_, failed) = final_status(&env, NEW_APP, &mut channel).await;
+    assert_eq!(
+        (failed["status"].clone(), failed["reason"].clone()),
+        (json!("failed"), json!("unsupported_version"))
+    );
+    let log = env.service.audit_log();
+    assert!(log.contains("pairing_request_unsupported_version"), "稽核缺固定 reason:\n{log}");
+    assert!(!log.contains("123456"), "稽核不得含請求內容:\n{log}");
+}
+
+#[tokio::test]
 async fn relay_wrong_guesses_never_feed_the_global_wipe_of_pending_codes() {
     let now = Arc::new(AtomicU64::new(1_000_000));
     let env = setup_with(Some(now.clone())).await;
