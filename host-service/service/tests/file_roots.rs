@@ -238,16 +238,7 @@ fn other_files_requests() -> Vec<(&'static str, Value, bool)> {
             true,
         ),
         ("files.mkdir", json!({"type": "files.mkdir", "request_id": "q", "path": "/x"}), true),
-        (
-            "files.move",
-            json!({"type": "files.move", "request_id": "q", "paths": ["/x"], "destination_directory": "/y"}),
-            true,
-        ),
-        (
-            "files.copy",
-            json!({"type": "files.copy", "request_id": "q", "paths": ["/x"], "destination_directory": "/y"}),
-            true,
-        ),
+        // files.move／files.copy 已在 #302 實作,測試在 files_transfer.rs。
         ("files.text.read", json!({"type": "files.text.read", "request_id": "q", "path": "/x"}), false),
         (
             "files.text.write",
