@@ -360,7 +360,11 @@ async fn a_dropped_connection_never_leaves_a_half_written_file() {
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 
     let after = std::fs::read(&path).unwrap();
-    assert!(after == b"original" || after == body.as_bytes(), "只能是舊內容或完整的新內容,實際長度 {}", after.len());
+    assert!(
+        after == b"original" || after == body.as_bytes(),
+        "只能是舊內容或完整的新內容,實際長度 {}",
+        after.len()
+    );
     assert!(temporaries(&fixture.home).is_empty());
 }
 

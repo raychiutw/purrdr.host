@@ -253,12 +253,7 @@ fn other_files_requests() -> Vec<(&'static str, Value, bool)> {
             json!({"type": "files.copy", "request_id": "q", "paths": ["/x"], "destination_directory": "/y"}),
             true,
         ),
-        ("files.text.read", json!({"type": "files.text.read", "request_id": "q", "path": "/x"}), false),
-        (
-            "files.text.write",
-            json!({"type": "files.text.write", "request_id": "q", "path": "/x", "text": "t"}),
-            true,
-        ),
+        // files.text.* 已由 #300 實作,測試在 files_text.rs。
     ]
 }
 

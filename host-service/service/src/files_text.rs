@@ -47,7 +47,9 @@ fn read_regular_file(scope: &FileScope, scoped: &ScopedPath) -> Result<Vec<u8>, 
         return Err((ErrorCode::FilesTooLarge, "file is larger than the text limit"));
     }
     let mut contents = Vec::new();
-    file.take(TEXT_MAXIMUM_BYTES + 1).read_to_end(&mut contents).map_err(|error| io_failure(&error))?;
+    file.take(TEXT_MAXIMUM_BYTES + 1)
+        .read_to_end(&mut contents)
+        .map_err(|error| io_failure(&error))?;
     if contents.len() as u64 > TEXT_MAXIMUM_BYTES {
         return Err((ErrorCode::FilesTooLarge, "file is larger than the text limit"));
     }
