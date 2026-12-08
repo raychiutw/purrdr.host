@@ -26,6 +26,7 @@ use crate::claude_usage::ClaudeUsage;
 use crate::device_store::{Device, DeviceStore, RevokeFailure, TokenRejection};
 use crate::directory_list::{self, ListError};
 use crate::files_api;
+use crate::files_transfer;
 use crate::folder_upload::{FolderChunkOutcome, FolderUploadFailure, FolderUploadRequest, PendingFolderUpload};
 use crate::git_changes::{self, GitFailure};
 use crate::herdr_cli::HerdrCli;
@@ -1058,6 +1059,26 @@ impl SharedHandlers {
                 let (state_directory, home) = (self.files.state_directory.clone(), self.files.home.clone());
                 blocking(move || files_api::roots(request.request_id, &state_directory, home.as_deref())).await
             }
+            ClientMessage::FilesMove(request) => {
+                self.files_transfer(
+                    files_transfer::Mode::Move,
+                    request.request_id,
+                    request.paths,
+                    request.destination_directory,
+                    device,
+                )
+                .await
+            }
+            ClientMessage::FilesCopy(request) => {
+                self.files_transfer(
+                    files_transfer::Mode::Copy,
+                    request.request_id,
+                    request.paths,
+                    request.destination_directory,
+                    device,
+                )
+                .await
+            }
             ClientMessage::FilesDownload(request) => self.files_download(request, device).await,
             message @ (ClientMessage::FilesDelete(_) | ClientMessage::FilesRename(_) | ClientMessage::FilesMkdir(_)) => {
                 let (state_directory, home) = (self.files.state_directory.clone(), self.files.home.clone());
@@ -1069,9 +1090,7 @@ impl SharedHandlers {
                 .await
             }
             // 其餘 files.*(#298–#302 逐一實作):在那之前回一致的「尚未實作」。
-            ClientMessage::FilesList(crate::protocol::FilesList { request_id, .. })
-            | ClientMessage::FilesMove(crate::protocol::FilesMove { request_id, .. })
-            | ClientMessage::FilesCopy(crate::protocol::FilesCopy { request_id, .. }) => files_api::unsupported(request_id),
+            ClientMessage::FilesList(crate::protocol::FilesList { request_id, .. }) => files_api::unsupported(request_id),
             ClientMessage::FilesTextRead(request) => crate::files_text::handle_read(request, &self.files.state_directory, self.files.home.as_deref()).await,
             ClientMessage::FilesTextWrite(request) => {
                 crate::files_text::handle_write(request, &self.files.state_directory, self.files.home.as_deref(), &self.audit, &device.device_id).await
@@ -1725,6 +1744,17 @@ fn shell_not_found(request_id: String) -> ServerMessage {
 }
 
 impl SharedHandlers {
+    /// `files.move`／`files.copy`(#302):邏輯與逐項稽核在 `files_transfer`。
+    async fn files_transfer(&self, mode: files_transfer::Mode, request_id: String, paths: Vec<String>, destination: String, device: &Device) -> ServerMessage {
+        let (state_directory, home) = (self.files.state_directory.clone(), self.files.home.clone());
+        let (audit, device_id) = (self.audit.clone(), device.device_id.clone());
+        blocking(move || {
+            let scope = crate::file_scope::FileScope::load(&state_directory, home.as_deref());
+            files_transfer::handle(mode, request_id, &paths, &destination, &scope, &audit, &device_id)
+        })
+        .await
+    }
+
     fn queue_list(&self, request: QueueList) -> ServerMessage {
         let Some(observer) = &self.observer else {
             return observer_missing(request.request_id);

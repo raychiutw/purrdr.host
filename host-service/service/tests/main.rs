@@ -42,6 +42,7 @@ mod file_upload;
 mod files_download;
 mod files_mutate;
 mod files_text;
+mod files_transfer;
 mod folder_upload;
 mod git_changes;
 mod heartbeat;
