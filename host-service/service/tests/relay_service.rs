@@ -233,6 +233,36 @@ async fn files_messages_over_the_relay_are_answered_like_on_a_websocket_and_the_
 }
 
 #[tokio::test]
+async fn a_relay_connection_is_recorded_as_relay_and_devices_list_reports_it() {
+    let (service, relay, _herdr, directory) = with_relay().await;
+    PairingStore::new(directory.path())
+        .save(&purrdr_host_service::relay::Pairing {
+            key: RelayKey::parse(KEY).unwrap(),
+            ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
+        })
+        .unwrap();
+    let connection = tokio::time::timeout(Duration::from_secs(15), relay.wait_for_connection(1)).await.unwrap();
+    connection.app_up(APP).await;
+    connection.app_sends(APP, service.device_token.as_bytes()).await;
+    connection
+        .app_sends(
+            APP,
+            json!({"type": "hello", "request_id": "h", "protocol_version": 1, "app_version": "0.58.0"})
+                .to_string()
+                .as_bytes(),
+        )
+        .await;
+    let _welcome = hear(&connection).await;
+    connection
+        .app_sends(APP, json!({"type": "devices.list", "request_id": "l"}).to_string().as_bytes())
+        .await;
+    let list = hear(&connection).await;
+    assert_eq!(list["devices"][0]["connected_transports"], json!(["relay"]), "{list}");
+    assert!(service.audit_log().contains(r#""event":"connected""#));
+    assert!(service.audit_log().contains(r#""transport":"relay""#), "{}", service.audit_log());
+}
+
+#[tokio::test]
 async fn an_unknown_device_token_over_the_relay_is_rejected_like_on_a_websocket() {
     let (_service, relay, _herdr, directory) = with_relay().await;
     PairingStore::new(directory.path())

@@ -144,8 +144,25 @@ const CLOSE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// 帶較新版本列舉值的訊息在解碼後就被拒絕，處理流程不會看到 `Unrecognized`。
 pub(crate) const UNRECOGNIZED_VALUE_REJECTED: &str = "帶不認得列舉值的訊息已在解碼後拒絕";
 
+/// drop 時寫一行日誌:`serve` 不論從哪個出口結束都會記到斷線。
+struct ConnectionLogLine {
+    log: crate::service_log::ServiceLog,
+    line: String,
+}
+
+impl Drop for ConnectionLogLine {
+    fn drop(&mut self) {
+        self.log.record(&self.line);
+    }
+}
+
 /// 驗證權杖後處理到連線關閉為止。每個訊息都重新驗證，撤銷立即生效。
-pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_token: Option<String>) {
+pub(crate) async fn serve(
+    channel: Channel,
+    context: ServiceContext,
+    device_token: Option<String>,
+    transport: crate::connection_transport::ConnectionTransport,
+) {
     let device = match context.authenticate(device_token.as_deref()).await {
         Ok(device) => device,
         Err(code) => return reject(channel, code).await,
@@ -158,9 +175,19 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
     context.audit.record(
         AuditEvent::Connected {
             device_id: device.device_id.clone(),
+            transport: transport.as_str(),
         },
         SystemTime::now(),
     );
+    // 連線期間登記在全主機共用的表裡(`devices.list` 回報),不論怎麼結束都由守衛登出並記一行斷線。
+    let _live = context.live_connections.register(&device.device_id, transport);
+    let _ended = ConnectionLogLine {
+        log: context.log.clone(),
+        line: format!("app disconnected transport={} device_id={}", transport.as_str(), device.device_id),
+    };
+    context
+        .log
+        .record(&format!("app connected transport={} device_id={}", transport.as_str(), device.device_id));
 
     // 讀取、處理、送出分開：處理請求(等 herdr)時仍持續收訊息、回 pong,事件與心跳也能隨時送出。
     let heartbeat = context.heartbeat;
@@ -239,6 +266,7 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         approvals: context.approvals.clone(),
         revocations: context.revocations.clone(),
         relay: context.relay.clone(),
+        live_connections: context.live_connections.clone(),
         login_shells: context.login_shells.clone(),
         self_revoked: self_revoked.clone(),
         observer: context.observer.clone(),
@@ -847,6 +875,8 @@ async fn reject(channel: Channel, code: ErrorCode) {
 struct SharedHandlers {
     /// 中繼配對金鑰(#219)。
     relay: crate::relay::RelayControl,
+    /// 目前連著的 app 連線(`devices.list` 的 `connected_transports`)。
+    live_connections: crate::connection_transport::LiveConnections,
     herdr: HerdrClient,
     herdr_cli: HerdrCli,
     agent_state: HerdrState,
@@ -1330,10 +1360,17 @@ impl SharedHandlers {
             .filter(|stored| stored.revoked_at.is_none() && stored.approval == crate::device_store::Approval::Approved)
             .map(|stored| PairedDevice {
                 current: stored.device_id == requester.device_id,
-                device_id: stored.device_id,
                 name: stored.name,
                 read_only: stored.read_only,
                 paired_at: rfc3339(stored.paired_at),
+                connected_transports: Some(
+                    self.live_connections
+                        .transports_of(&stored.device_id)
+                        .into_iter()
+                        .map(|transport| transport.as_str().to_owned())
+                        .collect(),
+                ),
+                device_id: stored.device_id,
             })
             .collect();
         ServerMessage::DevicesListResult(DevicesListResult {

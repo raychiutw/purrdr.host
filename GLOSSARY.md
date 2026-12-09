@@ -26,6 +26,10 @@ _Avoid_: 回退(起不來時自動換回舊版才叫「退回舊版」)
 每台主機都要裝的 Purrdr 常駐程式(HTTPS 直接連,SSH 經主機橋接);只聽本機，直接連 herdr 的本機 socket,只提供 herdr 相關操作，不能執行任意指令。app 畫面稱「主機服務」(英文 Host Service),在主機首頁的「主機服務」區顯示版本、更新與已配對裝置。
 _Avoid_: Purrdr 連線助理(舊畫面名稱)、Daemon、Agent、Server、主機外掛(主機外掛是推播用的另一個元件)
 
+**連線傳輸**(Connection transport):
+主機服務看得到的「這條 app 連線從哪個入口進來」,記在稽核紀錄的 `connected` 與日誌,`devices.list` 也回報裝置目前連著的傳輸(raychiutw/purrdr.host#318)。固定值:`https`(經 `tailscale serve` 的 HTTPS)、`ssh`(SSH 登入後經主機橋接)、`relay`(經中繼服務)。HTTPS 與 SSH 橋接在主機看來都是本機連線,靠橋接在第一個請求帶的權杖(`bridge-token`)區分,對不上一律算 `https`。與 app 畫面上的「連線方式」是兩個層次:連線方式是使用者在 app 選的(HTTPS／SSH／中繼),連線傳輸是主機實際收到的。
+_Avoid_: 連線方式(那是 app 端的選項)、通道
+
 **主機橋接**(Host bridge):
 以 SSH 連線時，在主機上把 SSH 通道接到主機服務的那一段;接上之後與 HTTPS 連線方式沒有差別(purrdr.ios#ADR-0018)。
 _Avoid_: Relay、中繼、Tunnel、Proxy

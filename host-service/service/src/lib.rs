@@ -40,6 +40,7 @@ mod codex_title_setting;
 pub mod codex_transcript;
 pub mod codex_usage;
 mod connection;
+pub mod connection_transport;
 pub mod conversation;
 pub mod device_approval;
 pub mod device_store;
@@ -286,7 +287,12 @@ impl RunningHostService {
     /// 以記憶體通道接上一條連線，協定與 WebSocket 相同。
     pub fn connect_in_memory(&self, device_token: Option<String>) -> transport::MemoryPeer {
         let (channel, peer) = transport::memory(transport::MEMORY_CHANNEL_CAPACITY);
-        tokio::spawn(connection::serve(channel, self.context.clone(), device_token));
+        tokio::spawn(connection::serve(
+            channel,
+            self.context.clone(),
+            device_token,
+            connection_transport::ConnectionTransport::Https,
+        ));
         peer
     }
 
@@ -448,6 +454,10 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         hook_token: hook_events::load_or_create_token(&config.state_directory)
             .inspect_err(|error| log.record(&format!("hook token was not saved: {error}")))
             .ok(),
+        bridge_token: connection_transport::load_or_create_bridge_token(&config.state_directory)
+            .inspect_err(|error| log.record(&format!("bridge token was not saved: {error}")))
+            .ok(),
+        live_connections: connection_transport::LiveConnections::default(),
         agent_requests,
         approval_wait: config.approval_wait,
         question_confirmation_wait: config.question_confirmation_wait,
@@ -461,7 +471,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         let serving = context.clone();
         let accept: relay::session::Accept = std::sync::Arc::new(move |channel, token| {
             let serving = serving.clone();
-            Box::pin(connection::serve(channel, serving, token))
+            Box::pin(connection::serve(channel, serving, token, connection_transport::ConnectionTransport::Relay))
         });
         let pairing = context.clone();
         let pair: relay::session::PairAccept = std::sync::Arc::new(move |request, link| {

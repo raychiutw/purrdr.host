@@ -389,6 +389,11 @@ pub struct TestClient {
 }
 
 impl TestClient {
+    /// 已升級好的 WebSocket(測試自己控制請求標頭時用)。
+    pub fn from_stream(stream: WebSocketStream<Box<dyn ByteStream>>) -> TestClient {
+        TestClient { stream, bridge: None }
+    }
+
     /// 帶這個主機服務預先配對好的(可寫入)裝置權杖。
     pub async fn connect(service: &TestHostService) -> TestClient {
         TestClient::connect_with_token(service, Some(&service.device_token)).await
@@ -406,7 +411,8 @@ impl TestClient {
     /// 經 `purrdr-host-service bridge --port <埠>` 連線，上面照跑 WebSocket。
     pub async fn connect_through_bridge(service: &TestHostService, device_token: Option<&str>) -> TestClient {
         let port = service.local_addr().port().to_string();
-        let (bridge, byte_stream) = spawn_bridge(&["--port", &port]);
+        let state = service.state_path.to_string_lossy().into_owned();
+        let (bridge, byte_stream) = spawn_bridge(&["--port", &port, "--state-dir", &state]);
         TestClient::handshake(service, device_token, byte_stream, Some(bridge)).await
     }
 

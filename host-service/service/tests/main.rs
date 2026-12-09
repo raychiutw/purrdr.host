@@ -31,6 +31,7 @@ mod codex_pane_title;
 mod codex_pane_title_setting;
 mod codex_rollout_cases;
 mod command_alias_cli;
+mod connection_transport;
 mod conversation;
 mod device_approval;
 mod device_approval_compat;

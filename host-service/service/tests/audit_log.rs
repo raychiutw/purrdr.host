@@ -70,7 +70,7 @@ async fn audit_log_records_pairing_connection_writes_and_revocation_without_cont
             json!({"event": "paired", "device_id": device_id, "device_name": "Ray 的 iPhone", "read_only": true}),
             // 沒帶 device_approval 的(舊)app 略過待核准;這台主機已有核准裝置，所以降成唯讀，稽核記下這件事(#205)，寫入被拒也留紀錄。
             json!({"event": "device_approval", "device_id": device_id, "device_name": "Ray 的 iPhone", "result": "legacy_app_readonly"}),
-            json!({"event": "connected", "device_id": device_id}),
+            json!({"event": "connected", "device_id": device_id, "transport": if support::connects_through_bridge() { "ssh" } else { "https" }}),
             json!({"event": "write", "device_id": device_id, "operation": "pane.send_keys", "pane_id": "w1:p6", "allowed": false}),
             json!({"event": "revoked", "device_id": device_id, "by": "device"}),
             json!({"event": "connection_rejected", "device_id": device_id, "reason": "device_token_revoked"}),
@@ -202,6 +202,7 @@ fn the_audit_log_is_rotated_to_dot_one_like_the_service_log() {
         audit.record(
             AuditEvent::Connected {
                 device_id: format!("device-{index:02}"),
+                transport: "https",
             },
             SystemTime::now(),
         );
