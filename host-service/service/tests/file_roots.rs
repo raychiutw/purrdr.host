@@ -230,7 +230,6 @@ async fn changing_the_roots_is_audited_without_a_device() {
 /// 其餘 `files.*` 的最小請求(欄位依 schema)。
 fn other_files_requests() -> Vec<(&'static str, Value, bool)> {
     vec![
-        ("files.list", json!({"type": "files.list", "request_id": "q", "path": "/x"}), false),
         ("files.delete", json!({"type": "files.delete", "request_id": "q", "paths": ["/x"]}), true),
         (
             "files.rename",

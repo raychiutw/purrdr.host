@@ -49,6 +49,7 @@ pub mod file_roots;
 pub mod file_scope;
 mod files_api;
 mod files_download;
+mod files_list;
 mod files_mutate;
 mod files_text;
 pub mod files_transfer;

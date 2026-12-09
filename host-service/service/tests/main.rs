@@ -40,6 +40,7 @@ mod event_stream;
 mod file_roots;
 mod file_upload;
 mod files_download;
+mod files_list;
 mod files_mutate;
 mod files_text;
 mod files_transfer;

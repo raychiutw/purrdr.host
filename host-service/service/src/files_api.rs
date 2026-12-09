@@ -43,6 +43,8 @@ pub fn roots(request_id: String, state_directory: &Path, home: Option<&Path>) ->
 }
 
 /// 還沒實作的 `files.*` 訊息:認得、但這個版本還不能執行。
+/// 目前 `files.*` 都已實作,保留給 #303(沒有 `file_management` 旗標時的一致回應)使用。
+#[allow(dead_code)]
 pub fn unsupported(request_id: String) -> ServerMessage {
     error(Some(request_id), ErrorCode::FilesUnsupported, "this files.* message is not available yet")
 }

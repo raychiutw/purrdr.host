@@ -1079,6 +1079,10 @@ impl SharedHandlers {
                 )
                 .await
             }
+            ClientMessage::FilesList(request) => {
+                let (state_directory, home) = (self.files.state_directory.clone(), self.files.home.clone());
+                blocking(move || crate::files_list::list(&crate::file_scope::FileScope::load(&state_directory, home.as_deref()), request)).await
+            }
             ClientMessage::FilesDownload(request) => self.files_download(request, device).await,
             message @ (ClientMessage::FilesDelete(_) | ClientMessage::FilesRename(_) | ClientMessage::FilesMkdir(_)) => {
                 let (state_directory, home) = (self.files.state_directory.clone(), self.files.home.clone());
@@ -1089,8 +1093,6 @@ impl SharedHandlers {
                 })
                 .await
             }
-            // 其餘 files.*(#298–#302 逐一實作):在那之前回一致的「尚未實作」。
-            ClientMessage::FilesList(crate::protocol::FilesList { request_id, .. }) => files_api::unsupported(request_id),
             ClientMessage::FilesTextRead(request) => crate::files_text::handle_read(request, &self.files.state_directory, self.files.home.as_deref()).await,
             ClientMessage::FilesTextWrite(request) => {
                 crate::files_text::handle_write(request, &self.files.state_directory, self.files.home.as_deref(), &self.audit, &device.device_id).await
