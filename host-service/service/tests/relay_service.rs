@@ -260,6 +260,12 @@ async fn a_relay_connection_is_recorded_as_relay_and_devices_list_reports_it() {
     assert_eq!(list["devices"][0]["connected_transports"], json!(["relay"]), "{list}");
     assert!(service.audit_log().contains(r#""event":"connected""#));
     assert!(service.audit_log().contains(r#""transport":"relay""#), "{}", service.audit_log());
+    let log = std::fs::read_to_string(service.state_path.join("logs").join("host-service.log")).unwrap_or_default();
+    assert!(
+        log.contains("app first request transport=relay device_id=") && log.contains(" type=hello "),
+        "{log}"
+    );
+    assert!(log.contains("app first response transport=relay device_id="), "{log}");
 }
 
 #[tokio::test]
