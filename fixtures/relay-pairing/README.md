@@ -51,6 +51,7 @@ purrdr://pair?address=https%3A%2F%2Fstudio.example-tailnet.ts.net&code=K7QM-2XPA
 - `invalid_pairing_code`:配對碼不對、過期或已用過。
 - `rate_limited`:猜測太頻繁,帶 `retry_after_ms`(還要等幾毫秒)。
 - `no_approved_device`:主機上沒有已核准的裝置,純中繼配對被拒,先在主機上用 `purrdr` 配對第一台。
+- `no_approver_available`:主機上有已核准裝置,但沒有能核准別人的(都是唯讀;已核准、非唯讀、未撤銷才算),純中繼配對在兌換前被拒,不消耗配對碼;要重新產生非唯讀的裝置或用 SSH 配對。舊 app 不認得這個值時當成配對失敗。
 - `unsupported_version`:請求的 `v` 主機不認得。
 - `invalid_message`:請求格式錯誤(缺欄位、型別不對、不是 JSON)或在配對狀態下送了別的訊息。
 - `pairing_unavailable`:主機端暫時無法處理(例如儲存失敗、房間名額已滿)。

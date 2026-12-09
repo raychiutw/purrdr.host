@@ -143,6 +143,11 @@ pub(crate) async fn serve(context: ServiceContext, request: Result<PairingReques
             drop(attempt);
             return finish_pairing(link, failed(FailureReason::NoApprovedDevice)).await;
         }
+        Err(PairingFailure::NoApproverAvailable) => {
+            audit_failure(&context, "no_approver_available");
+            drop(attempt);
+            return finish_pairing(link, failed(FailureReason::NoApproverAvailable)).await;
+        }
         Err(PairingFailure::Storage(_)) => {
             audit_failure(&context, "pairing_unavailable");
             drop(attempt);
@@ -168,7 +173,7 @@ pub(crate) async fn serve(context: ServiceContext, request: Result<PairingReques
         },
         now,
     );
-    // 中繼兌換在沒有已核准裝置時已回 NoApprovedDevice,走到這裡一定是待核准。
+    // 中繼兌換在沒有已核准／能核准的裝置時已回 NoApprovedDevice／NoApproverAvailable,走到這裡一定是待核准。
     debug_assert_eq!(device.approval, Approval::Pending);
     context.audit.record(
         AuditEvent::DeviceApproval {

@@ -9,6 +9,7 @@
 - 中繼網址改由後台下發:`purrdr relay set` 只需要 `--key-stdin` 與 `--ticket-endpoint`,不再需要(也不再接受)`--relay-endpoint`;還在帶這個旗標的舊腳本會因「未知參數」失敗、不會寫入任何設定,請把它拿掉。舊的設定檔與舊版 app 多帶的中繼網址欄位會被略過,不影響使用。後台還沒開通中繼網址時,主機不會連任何地方,`relay.status` 的 `last_error` 回報 `relay_not_provisioned`(與網路不通分開),並持續退避重試,後台一開通就自動連上、不必重啟。**上線順序:**purrdr.server 要先在 stage 與 production 填好 `RELAY_URL` 並部署,確認兩邊的回應都帶 `relayUrl`,才能發這個主機版本;否則原本靠設定檔連中繼的主機會在空窗期斷線。
 - 中繼斷線自動接回:網路短暫中斷後,app 會接回原本的對話與終端機畫面,斷線期間漏掉的內容會補送(預設保留 30 秒);接不回時 app 會自動重新同步,不會卡住。等待接回的連線最多保留 3 個。
 - 全新手機只靠中繼就能配對:掃主機的配對 QR 即可,不需要先能連到主機的網路位址;沿用新裝置核准流程(已核准的裝置輸入驗證碼放行)。主機上還沒有已核准的裝置時不能這樣配對(要先在主機上配第一台);猜配對碼有限流,新手機在核准前離開會讓待核准作廢、核准裝置上的卡片跟著收起。
+- 只靠中繼配對時,如果主機上雖有已核准的裝置、卻都是唯讀(沒有人能核准新裝置),會在配對前直接回 `no_approver_available` 拒絕,不消耗配對碼、不會留下待核准的裝置;原本會卡在待核准、10 分鐘後作廢,使用者不知道原因。請改用 SSH 配對或重新產生非唯讀的裝置。需要新版 app 才會顯示專屬提示,舊版 app 當成配對失敗。
 - 新裝置等待核准時,沒有開著 app 的已核准裝置也會收到推播,點開就能核准。
 - Codex 的 Pane 對應:設定 Codex 的終端機標題帶 thread ID 後,Purrdr 能把 herdr 的 Pane 對到正確的 Codex 對話(同一資料夾開多個 Pane 也不會混);app 可以一鍵檢查與設定這個標題。
 - Codex 啟動器改連共用 daemon(macOS 與 Windows):裝了 Purrdr 的 Codex 啟動器、且標題設定帶 thread ID 時,在 herdr Pane 裡開的 Codex 會連共用 daemon,取得即時回覆與手機核准;Windows 的系統管理員終端機仍以 `--no-daemon` 啟動。標題一直沒出現 thread ID,或 Codex 起不了 daemon 時,下次啟動會自動退回,改設定或升級 Codex 後會再試一次。只有直接開 `codex`、`codex resume`、`codex fork` 才會做這個檢查,`codex exec`、`mcp-server` 等不受影響。

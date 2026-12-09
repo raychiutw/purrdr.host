@@ -91,16 +91,19 @@ pub enum FailureReason {
     UnsupportedVersion,
     InvalidMessage,
     PairingUnavailable,
+    /// 有已核准裝置但都是唯讀(沒有人能核准);只增不改,舊 app 不認得時當成配對失敗。
+    NoApproverAvailable,
 }
 
 impl FailureReason {
-    const ALL: [FailureReason; 6] = [
+    const ALL: [FailureReason; 7] = [
         FailureReason::InvalidPairingCode,
         FailureReason::RateLimited,
         FailureReason::NoApprovedDevice,
         FailureReason::UnsupportedVersion,
         FailureReason::InvalidMessage,
         FailureReason::PairingUnavailable,
+        FailureReason::NoApproverAvailable,
     ];
 
     fn as_str(self) -> &'static str {
@@ -111,6 +114,7 @@ impl FailureReason {
             FailureReason::UnsupportedVersion => "unsupported_version",
             FailureReason::InvalidMessage => "invalid_message",
             FailureReason::PairingUnavailable => "pairing_unavailable",
+            FailureReason::NoApproverAvailable => "no_approver_available",
         }
     }
 }
