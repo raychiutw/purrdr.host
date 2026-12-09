@@ -85,10 +85,6 @@ name = "main"
 [[test]]
 name = "transcript_large"
 
-# 與其他測試同行程時，更新鎖偶發回 InProgress。
-[[test]]
-name = "update"
-
 # 假的 herdr CLI 是這支測試執行檔本身(帶 fake-herdr 參數),所以不用 libtest。
 [[test]]
 name = "pane_terminal"

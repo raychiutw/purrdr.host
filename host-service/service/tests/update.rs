@@ -1,8 +1,10 @@
 //! 主機服務的更新(raychiutw/purrdr.host#6、#7):假 Release 伺服器加暫存家目錄與假系統，三平台流程都在每個 CI 平台跑。
 
-mod install_support;
-mod support;
+use crate::install_support;
+use crate::support;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use install_support::release::{FakeReleaseServer, sha256_hex};
@@ -894,16 +896,43 @@ fn only_one_update_runs_at_a_time() {
     assert!(message.contains("already in progress") && message.contains("Next:"), "{message}");
     assert_eq!(home_without_update_record(&installed.host), home_before);
     drop(_held);
-    // Linux 上同程序別的測試正在啟動子程序時，子程序 exec 前會短暫帶著鎖檔的 fd,flock 跟著它，所以等鎖真的放開。
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    let after_release = loop {
-        let outcome = updater.apply();
-        if !matches!(outcome, Err(UpdateError::InProgress)) || std::time::Instant::now() >= deadline {
-            break outcome;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
+    let after_release = updater.apply();
     assert!(matches!(after_release, Ok(UpdateOutcome::Updated { .. })), "鎖放開後可以更新:{after_release:?}");
+}
+
+#[test]
+fn a_released_update_lock_can_be_taken_again_while_other_threads_start_processes() {
+    const PROCESS_STARTERS: usize = 4;
+    const LOCK_ATTEMPTS: usize = 500;
+    let installed = InstalledHost::new(InstallPlatform::Linux);
+    let mut location = installed.another_location();
+    let stop = Arc::new(AtomicBool::new(false));
+    let starters: Vec<_> = (0..PROCESS_STARTERS)
+        .map(|_| {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = short_lived_process().status();
+                }
+            })
+        })
+        .collect();
+
+    let still_held = (0..LOCK_ATTEMPTS).filter(|_| matches!(location.lock(), Err(UpdateError::InProgress))).count();
+
+    stop.store(true, Ordering::Relaxed);
+    starters.into_iter().for_each(|starter| starter.join().unwrap());
+    assert_eq!(still_held, 0, "放開的鎖要馬上拿得到");
+}
+
+fn short_lived_process() -> std::process::Command {
+    if cfg!(windows) {
+        let mut command = std::process::Command::new("cmd");
+        command.args(["/C", "exit"]);
+        command
+    } else {
+        std::process::Command::new("true")
+    }
 }
 
 #[test]

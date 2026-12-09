@@ -124,6 +124,7 @@ mod transcript;
 mod transcript_context;
 mod transcript_reads;
 mod unclean_shutdown;
+mod update;
 mod update_cli;
 mod update_push;
 mod usage_notify;
