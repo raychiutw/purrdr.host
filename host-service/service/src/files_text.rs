@@ -33,6 +33,11 @@ fn io_failure(error: &std::io::Error) -> Failure {
 
 /// 開啟已存在的一般檔案並讀完(上限 `TEXT_MAXIMUM_BYTES`,超過回 `FilesTooLarge`)。
 fn read_regular_file(scope: &FileScope, scoped: &ScopedPath) -> Result<Vec<u8>, Failure> {
+    // 先看類型再開檔:Windows 對資料夾 File::open 回 Access denied,不能靠開檔的錯誤分辨。
+    let before = std::fs::metadata(&scoped.resolved).map_err(|error| io_failure(&error))?;
+    if !before.is_file() {
+        return Err((ErrorCode::FilesNotFile, "path is not a regular file"));
+    }
     let file = scope.open_file(scoped).map_err(scope_failure)?;
     let metadata = file.metadata().map_err(|error| io_failure(&error))?;
     if !metadata.is_file() {

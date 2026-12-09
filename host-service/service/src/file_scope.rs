@@ -440,6 +440,12 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn dotdot_beyond_the_root_stops_at_the_root() {
+        assert_eq!(normalize("/a/b/../../../../.."), Some(PathBuf::from("/")));
+    }
+
     #[cfg(windows)]
     #[test]
     fn a_drive_root_normalizes_and_works_as_a_root() {
@@ -457,7 +463,8 @@ mod tests {
         assert!(scope.is_root(&drive_root));
         assert!(scope.resolve_existing(text(&real.join("f.txt"))).is_ok());
         assert_eq!(
-            scope.resolve(&format!("{}\\..\\..\\..\\..", text(&real))).map(|scoped| scoped.resolved),
+            // 暫存資料夾的深度因機器而異:`..` 多給一些,超過根目錄的部分停在根目錄。
+            scope.resolve(&format!("{}{}", text(&real), "\\..".repeat(32))).map(|scoped| scoped.resolved),
             Ok(drive_root)
         );
     }

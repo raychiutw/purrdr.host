@@ -719,7 +719,7 @@ async fn a_new_upload_is_refused_when_too_many_are_in_progress() {
 #[tokio::test]
 async fn a_folder_outside_the_allowed_roots_is_refused_even_before_any_files_message() {
     let fixture = Fixture::start().await;
-    let outside = fixture.root.path().canonicalize().unwrap().join("outside");
+    let outside = fixture.home.parent().unwrap().join("outside");
     std::fs::create_dir_all(&outside).unwrap();
     let mut client = fixture.client().await;
 
@@ -732,7 +732,7 @@ async fn a_folder_outside_the_allowed_roots_is_refused_even_before_any_files_mes
 #[tokio::test]
 async fn a_folder_added_with_file_roots_add_can_be_uploaded_to() {
     let fixture = Fixture::start().await;
-    let extra = fixture.root.path().canonicalize().unwrap().join("extra");
+    let extra = fixture.home.parent().unwrap().join("extra");
     std::fs::create_dir_all(&extra).unwrap();
     let home = fixture.home.to_string_lossy().into_owned();
     let environment = purrdr_host_service::herdr_socket::SocketEnvironment {
