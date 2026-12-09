@@ -1,0 +1,1 @@
+{"type":"files.delete.result","request_id":"r63","results":[{"path":"/Users/demo/Projects/old","ok":true,"files":12,"directories":3},{"path":"/Users/demo/Projects/tmp.txt","ok":false,"error_code":"files_not_found"}]}

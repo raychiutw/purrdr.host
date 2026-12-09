@@ -67,6 +67,23 @@ pub enum AuditEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         size: Option<u64>,
     },
+    /// 允許的根目錄被增減(主機上的 `purrdr file-roots`;`action` 是 `added` 或 `removed`):記路徑，沒有裝置(只能在主機上改)。
+    FileRoots {
+        action: &'static str,
+        path: String,
+    },
+    /// 主機檔案管理(raychiutw/purrdr.host#295、ADR-0031):哪支裝置、什麼動作(`download`、`delete`、`delete_dry_run`、`rename`、`mkdir`、`move`、`copy`、`text_write`、`upload`)、
+    /// 路徑(`destination_path` 是 move／copy／rename 的目的)、結果(`ok` 或 `files_*` 錯誤碼)與時間;**不記檔案內容**。批次動作每個項目一筆。
+    FilesAction {
+        device_id: String,
+        action: &'static str,
+        path: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        destination_path: Option<String>,
+        result: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        size: Option<u64>,
+    },
     /// 上傳(raychiutw/purrdr.host#16):存成的路徑、宣告的大小與結果(stored、too_large、invalid、failed),不記內容。
     Upload {
         device_id: String,

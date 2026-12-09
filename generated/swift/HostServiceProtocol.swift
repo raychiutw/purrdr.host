@@ -60,6 +60,16 @@ extension HostServiceProtocol {
         case fileStat(FileStat)
         case fileRead(FileRead)
         case directoryList(DirectoryList)
+        case filesRoots(FilesRoots)
+        case filesList(FilesList)
+        case filesDownload(FilesDownload)
+        case filesDelete(FilesDelete)
+        case filesRename(FilesRename)
+        case filesMkdir(FilesMkdir)
+        case filesMove(FilesMove)
+        case filesCopy(FilesCopy)
+        case filesTextRead(FilesTextRead)
+        case filesTextWrite(FilesTextWrite)
         case slashList(SlashList)
         case pushStatus(PushStatus)
         case pushInstall(PushInstall)
@@ -190,6 +200,16 @@ extension HostServiceProtocol {
             case "file.stat": self = .fileStat(try FileStat(from: decoder))
             case "file.read": self = .fileRead(try FileRead(from: decoder))
             case "directory.list": self = .directoryList(try DirectoryList(from: decoder))
+            case "files.roots": self = .filesRoots(try FilesRoots(from: decoder))
+            case "files.list": self = .filesList(try FilesList(from: decoder))
+            case "files.download": self = .filesDownload(try FilesDownload(from: decoder))
+            case "files.delete": self = .filesDelete(try FilesDelete(from: decoder))
+            case "files.rename": self = .filesRename(try FilesRename(from: decoder))
+            case "files.mkdir": self = .filesMkdir(try FilesMkdir(from: decoder))
+            case "files.move": self = .filesMove(try FilesMove(from: decoder))
+            case "files.copy": self = .filesCopy(try FilesCopy(from: decoder))
+            case "files.text.read": self = .filesTextRead(try FilesTextRead(from: decoder))
+            case "files.text.write": self = .filesTextWrite(try FilesTextWrite(from: decoder))
             case "slash.list": self = .slashList(try SlashList(from: decoder))
             case "push.status": self = .pushStatus(try PushStatus(from: decoder))
             case "push.install": self = .pushInstall(try PushInstall(from: decoder))
@@ -396,6 +416,36 @@ extension HostServiceProtocol {
                 try message.encode(to: encoder)
             case .directoryList(let message):
                 try container.encode("directory.list", forKey: .type)
+                try message.encode(to: encoder)
+            case .filesRoots(let message):
+                try container.encode("files.roots", forKey: .type)
+                try message.encode(to: encoder)
+            case .filesList(let message):
+                try container.encode("files.list", forKey: .type)
+                try message.encode(to: encoder)
+            case .filesDownload(let message):
+                try container.encode("files.download", forKey: .type)
+                try message.encode(to: encoder)
+            case .filesDelete(let message):
+                try container.encode("files.delete", forKey: .type)
+                try message.encode(to: encoder)
+            case .filesRename(let message):
+                try container.encode("files.rename", forKey: .type)
+                try message.encode(to: encoder)
+            case .filesMkdir(let message):
+                try container.encode("files.mkdir", forKey: .type)
+                try message.encode(to: encoder)
+            case .filesMove(let message):
+                try container.encode("files.move", forKey: .type)
+                try message.encode(to: encoder)
+            case .filesCopy(let message):
+                try container.encode("files.copy", forKey: .type)
+                try message.encode(to: encoder)
+            case .filesTextRead(let message):
+                try container.encode("files.text.read", forKey: .type)
+                try message.encode(to: encoder)
+            case .filesTextWrite(let message):
+                try container.encode("files.text.write", forKey: .type)
                 try message.encode(to: encoder)
             case .slashList(let message):
                 try container.encode("slash.list", forKey: .type)
@@ -649,7 +699,7 @@ extension HostServiceProtocol {
         /// 寫入類訊息(schema 的 `x-write`);唯讀裝置送出時被拒絕。
         public var isWrite: Bool {
             switch self {
-            case .paneSendKeys, .paneSendText, .agentPrompt, .paneTerminalInput, .paneTerminalResize, .paneTerminalScroll, .shellOpen, .shellAttach, .shellDetach, .shellInput, .shellResize, .shellClose, .pushInstall, .pushRemove, .relayInstall, .relayRemove, .pushUpdateMuted, .pushTest, .claudeUsageInstall, .claudeUsageRemove, .antigravityUsageInstall, .antigravityUsageRemove, .claudeHooksInstall, .claudeHooksRemove, .antigravityHooksInstall, .antigravityHooksRemove, .youShouldKnowAddKnown, .youShouldKnowRemoveKnown, .youShouldKnowKnewIt, .youShouldKnowDismiss, .youShouldKnowLearnMore, .youShouldKnowRestore, .agentIntegrationInstall, .agentIntegrationRestore, .codexPaneTitleInstall, .codexPaneTitleRestore, .themeReferenceInstall, .themeReferenceRemove, .codexLauncherInstall, .codexLauncherRemove, .authorizedKeyRestore, .permissionAnswer, .questionAnswer, .workspaceCreate, .workspaceRename, .tabRename, .tabCreate, .tabClose, .workspaceClose, .worktreeCreate, .agentStart, .fileUploadStart, .fileUploadChunk, .folderUploadStart, .folderUploadChunk, .devicesRevoke, .deviceApprovalAnswer, .hostServiceUpdate, .hostServiceSetAutoUpdate, .hostServiceSetChannel, .queueAdd, .queueRemove, .queueReorder: return true
+            case .paneSendKeys, .paneSendText, .agentPrompt, .paneTerminalInput, .paneTerminalResize, .paneTerminalScroll, .shellOpen, .shellAttach, .shellDetach, .shellInput, .shellResize, .shellClose, .filesDelete, .filesRename, .filesMkdir, .filesMove, .filesCopy, .filesTextWrite, .pushInstall, .pushRemove, .relayInstall, .relayRemove, .pushUpdateMuted, .pushTest, .claudeUsageInstall, .claudeUsageRemove, .antigravityUsageInstall, .antigravityUsageRemove, .claudeHooksInstall, .claudeHooksRemove, .antigravityHooksInstall, .antigravityHooksRemove, .youShouldKnowAddKnown, .youShouldKnowRemoveKnown, .youShouldKnowKnewIt, .youShouldKnowDismiss, .youShouldKnowLearnMore, .youShouldKnowRestore, .agentIntegrationInstall, .agentIntegrationRestore, .codexPaneTitleInstall, .codexPaneTitleRestore, .themeReferenceInstall, .themeReferenceRemove, .codexLauncherInstall, .codexLauncherRemove, .authorizedKeyRestore, .permissionAnswer, .questionAnswer, .workspaceCreate, .workspaceRename, .tabRename, .tabCreate, .tabClose, .workspaceClose, .worktreeCreate, .agentStart, .fileUploadStart, .fileUploadChunk, .folderUploadStart, .folderUploadChunk, .devicesRevoke, .deviceApprovalAnswer, .hostServiceUpdate, .hostServiceSetAutoUpdate, .hostServiceSetChannel, .queueAdd, .queueRemove, .queueReorder: return true
             default: return false
             }
         }
@@ -702,6 +752,16 @@ extension HostServiceProtocol {
         case shellListResult(ShellListResult)
         case fileStatResult(FileStatResult)
         case directoryListResult(DirectoryListResult)
+        case filesRootsResult(FilesRootsResult)
+        case filesListResult(FilesListResult)
+        case filesDownloadResult(FilesDownloadResult)
+        case filesDeleteResult(FilesDeleteResult)
+        case filesRenameResult(FilesRenameResult)
+        case filesMkdirResult(FilesMkdirResult)
+        case filesMoveResult(FilesMoveResult)
+        case filesCopyResult(FilesCopyResult)
+        case filesTextReadResult(FilesTextReadResult)
+        case filesTextWriteResult(FilesTextWriteResult)
         case slashListResult(SlashListResult)
         case fileReadResult(FileReadResult)
         case pushStatusResult(PushStatusResult)
@@ -844,6 +904,16 @@ extension HostServiceProtocol {
             case "shell.list.result": self = .shellListResult(try ShellListResult(from: decoder))
             case "file.stat.result": self = .fileStatResult(try FileStatResult(from: decoder))
             case "directory.list.result": self = .directoryListResult(try DirectoryListResult(from: decoder))
+            case "files.roots.result": self = .filesRootsResult(try FilesRootsResult(from: decoder))
+            case "files.list.result": self = .filesListResult(try FilesListResult(from: decoder))
+            case "files.download.result": self = .filesDownloadResult(try FilesDownloadResult(from: decoder))
+            case "files.delete.result": self = .filesDeleteResult(try FilesDeleteResult(from: decoder))
+            case "files.rename.result": self = .filesRenameResult(try FilesRenameResult(from: decoder))
+            case "files.mkdir.result": self = .filesMkdirResult(try FilesMkdirResult(from: decoder))
+            case "files.move.result": self = .filesMoveResult(try FilesMoveResult(from: decoder))
+            case "files.copy.result": self = .filesCopyResult(try FilesCopyResult(from: decoder))
+            case "files.text.read.result": self = .filesTextReadResult(try FilesTextReadResult(from: decoder))
+            case "files.text.write.result": self = .filesTextWriteResult(try FilesTextWriteResult(from: decoder))
             case "slash.list.result": self = .slashListResult(try SlashListResult(from: decoder))
             case "file.read.result": self = .fileReadResult(try FileReadResult(from: decoder))
             case "push.status.result": self = .pushStatusResult(try PushStatusResult(from: decoder))
@@ -1070,6 +1140,36 @@ extension HostServiceProtocol {
                 try message.encode(to: encoder)
             case .directoryListResult(let message):
                 try container.encode("directory.list.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .filesRootsResult(let message):
+                try container.encode("files.roots.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .filesListResult(let message):
+                try container.encode("files.list.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .filesDownloadResult(let message):
+                try container.encode("files.download.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .filesDeleteResult(let message):
+                try container.encode("files.delete.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .filesRenameResult(let message):
+                try container.encode("files.rename.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .filesMkdirResult(let message):
+                try container.encode("files.mkdir.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .filesMoveResult(let message):
+                try container.encode("files.move.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .filesCopyResult(let message):
+                try container.encode("files.copy.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .filesTextReadResult(let message):
+                try container.encode("files.text.read.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .filesTextWriteResult(let message):
+                try container.encode("files.text.write.result", forKey: .type)
                 try message.encode(to: encoder)
             case .slashListResult(let message):
                 try container.encode("slash.list.result", forKey: .type)
@@ -1410,7 +1510,7 @@ extension HostServiceProtocol {
         public var homeDirectory: String?
         /// 主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。
         public var hostId: String?
-        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。host_identity(0.58.0 起,raychiutw/purrdr.host#204:welcome.host_identity 帶主機身分公鑰,hello 的選填 challenge 換簽章)。paged_tool_output(0.58.0 起,raychiutw/purrdr.host#200:截斷的工具結果帶 truncated 與 source,conversation.tool_output 以 source 分頁讀全文,單頁上限 1 MiB、照樣遮蔽機密)。login_shell(0.58.0 起,raychiutw/purrdr.host#208、ADR-0010:shell.open／attach／detach／input／resize／close／list,主機服務以 PTY 持有主機使用者的登入 Shell，app 只送按鍵 bytes，不能指定要執行的程式)。shell_activity(0.58.0 起,raychiutw/purrdr.host#203:agents.list 的 panes[].shell_activity 帶純終端機 Pane 的工作中／閒置,指令在前景跑完時沿用既有的完成推播)。device_approval(0.58.0 起，raychiutw/purrdr.host#205、ADR-0026:新裝置待核准——帶 device_approval 配對的裝置權杖先是待核准，由已核准且非唯讀的裝置以 device_approvals.subscribe 收請求、device_approval.answer 核准或拒絕;驗證碼只顯示在新裝置上，由核准的人輸入，見 DeviceApprovalAnswer)。push_status_key_hash(0.58.0 起，raychiutw/purrdr.host#214:push.status.result 在這支裝置已有推播配對時多回 key_hash，app 重裝後可據此先撤銷後台的舊配對)。push_preview(0.58.0 起，raychiutw/purrdr.host#215:push.install 的 pairing 與 push.update_muted 可帶 include_preview，開了才讓「完成」「需要你」的推播多帶最後回覆的開頭;push.status.result 回目前設定)。shell_input_modes(0.58.0 起，raychiutw/purrdr.host#209:登入 Shell 的輸入模式(DECCKM、Kitty 鍵盤協定等)變動時送 shell.input_modes，pane.terminal.replay.end 多帶 kitty_keyboard_flags;herdr Pane 拿不到程式設定的模式，不送)。codex_live(0.58.0 起，raychiutw/purrdr.host#206:conversation.open 的 live 與 conversation.live,主機服務接上 Codex TUI 所用的共用 app-server daemon，推送正在生成的回覆與即時層狀態;不支援時回報原因，對話照常從對話紀錄讀)。codex_approval(0.58.0 起,raychiutw/purrdr.host#211:Codex 共用 daemon 的核准與提問以 agent_requests 送到裝置;旗標只代表這個主機服務版本會處理，不保證請求會來——Codex 卡片只在 TUI 連到共用 daemon 時才出現，--no-daemon 不會產生,Windows 只在非提升權限且標題設定含 thread-id 時連 daemon(ADR-0028)，沒有卡片不是錯誤，Codex 照常在終端機詢問)。antigravity_approval(0.58.0 起，raychiutw/purrdr.host#207:antigravity_hooks.status／install／remove,Antigravity 的指令經 PreToolUse hook 送到裝置核准，以 permission.answer 的 allow_once／deny 回答)。relay_mode(0.58.0 起，raychiutw/purrdr.host#219:relay.status／install／remove 與經中繼服務連線;只有主機服務啟用中繼模式時才宣告)。push_shell_done(raychiutw/purrdr.host#246:push.install 的 pairing 與 push.update_muted 可帶 notify_shell_done，關閉後這支裝置收不到純 shell Pane 指令跑完的完成推播，Agent 的 done／blocked 不受影響;push.status.result 回目前設定)。codex_pane_title(raychiutw/purrdr.host#229、ADR-0028:codex_pane_title.status／install／restore，在 Codex 的 config.toml 標題設定加上 thread ID，主機服務才能把 Codex 的 Pane 對到正確的 thread)。舊版主機沒有這個欄位，等於沒有任何功能。
+        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。host_identity(0.58.0 起,raychiutw/purrdr.host#204:welcome.host_identity 帶主機身分公鑰,hello 的選填 challenge 換簽章)。paged_tool_output(0.58.0 起,raychiutw/purrdr.host#200:截斷的工具結果帶 truncated 與 source,conversation.tool_output 以 source 分頁讀全文,單頁上限 1 MiB、照樣遮蔽機密)。login_shell(0.58.0 起,raychiutw/purrdr.host#208、ADR-0010:shell.open／attach／detach／input／resize／close／list,主機服務以 PTY 持有主機使用者的登入 Shell，app 只送按鍵 bytes，不能指定要執行的程式)。shell_activity(0.58.0 起,raychiutw/purrdr.host#203:agents.list 的 panes[].shell_activity 帶純終端機 Pane 的工作中／閒置,指令在前景跑完時沿用既有的完成推播)。device_approval(0.58.0 起，raychiutw/purrdr.host#205、ADR-0026:新裝置待核准——帶 device_approval 配對的裝置權杖先是待核准，由已核准且非唯讀的裝置以 device_approvals.subscribe 收請求、device_approval.answer 核准或拒絕;驗證碼只顯示在新裝置上，由核准的人輸入，見 DeviceApprovalAnswer)。push_status_key_hash(0.58.0 起，raychiutw/purrdr.host#214:push.status.result 在這支裝置已有推播配對時多回 key_hash，app 重裝後可據此先撤銷後台的舊配對)。push_preview(0.58.0 起，raychiutw/purrdr.host#215:push.install 的 pairing 與 push.update_muted 可帶 include_preview，開了才讓「完成」「需要你」的推播多帶最後回覆的開頭;push.status.result 回目前設定)。shell_input_modes(0.58.0 起，raychiutw/purrdr.host#209:登入 Shell 的輸入模式(DECCKM、Kitty 鍵盤協定等)變動時送 shell.input_modes，pane.terminal.replay.end 多帶 kitty_keyboard_flags;herdr Pane 拿不到程式設定的模式，不送)。codex_live(0.58.0 起，raychiutw/purrdr.host#206:conversation.open 的 live 與 conversation.live,主機服務接上 Codex TUI 所用的共用 app-server daemon，推送正在生成的回覆與即時層狀態;不支援時回報原因，對話照常從對話紀錄讀)。codex_approval(0.58.0 起,raychiutw/purrdr.host#211:Codex 共用 daemon 的核准與提問以 agent_requests 送到裝置;旗標只代表這個主機服務版本會處理，不保證請求會來——Codex 卡片只在 TUI 連到共用 daemon 時才出現，--no-daemon 不會產生,Windows 只在非提升權限且標題設定含 thread-id 時連 daemon(ADR-0028)，沒有卡片不是錯誤，Codex 照常在終端機詢問)。antigravity_approval(0.58.0 起，raychiutw/purrdr.host#207:antigravity_hooks.status／install／remove,Antigravity 的指令經 PreToolUse hook 送到裝置核准，以 permission.answer 的 allow_once／deny 回答)。relay_mode(0.58.0 起，raychiutw/purrdr.host#219:relay.status／install／remove 與經中繼服務連線;只有主機服務啟用中繼模式時才宣告)。push_shell_done(raychiutw/purrdr.host#246:push.install 的 pairing 與 push.update_muted 可帶 notify_shell_done，關閉後這支裝置收不到純 shell Pane 指令跑完的完成推播，Agent 的 done／blocked 不受影響;push.status.result 回目前設定)。codex_pane_title(raychiutw/purrdr.host#229、ADR-0028:codex_pane_title.status／install／restore，在 Codex 的 config.toml 標題設定加上 thread ID，主機服務才能把 Codex 的 Pane 對到正確的 thread)。file_management(0.58.0 起，raychiutw/purrdr.host#295、ADR-0031:files.roots／list／download／delete／rename／mkdir／move／copy／text.read／text.write 全部可用才宣告，主機服務一律宣告;沒有旗標的主機服務不認得 files.*，app 自行降級)。舊版主機沒有這個欄位，等於沒有任何功能。
         public var features: [String]?
         public var hostIdentity: HostIdentity?
 
@@ -5141,6 +5241,539 @@ extension HostServiceProtocol {
             case size
             case modifiedAt = "modified_at"
             case isSymlink = "is_symlink"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 主機檔案管理(raychiutw/purrdr.host#295、ADR-0031)的第一個訊息:查這台主機目前允許的根目錄。唯讀，唯讀裝置也可用。允許的根目錄只能在主機上以 purrdr file-roots 指令增減，協定裡沒有任何能改根目錄的訊息。files.* 全部訊息只在 welcome.features 有 file_management 時才可用;沒有旗標的主機服務不認得，app 自行降級。files.* 與既有的 file.stat／file.read(主機取檔，只限 Agent 碰過的路徑)是兩種權限、兩套範圍。
+    public struct FilesRoots: Codable, Sendable, Equatable {
+        public var requestId: String
+
+        public init(requestId: String) {
+            self.requestId = requestId
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 允許的根目錄清單(解析 symlink 後的實際路徑，依設定順序)與本主機的檔案管理上限。沒有設定檔時只有預設根目錄(使用者家目錄;Windows 為使用者資料夾，is_default 為 true);使用者在主機上把預設根目錄移除後清單可以是空的(此時所有 files.* 路徑都回 files_out_of_scope)。add_command_example 是一行可拷貝的設定指令範例(app 原樣顯示，路徑部分是佔位文字)。
+    public struct FilesRootsResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var roots: [FilesRoot]
+        /// 例如 purrdr file-roots add /path/to/folder(Windows 為 purrdr file-roots add D:\)。
+        public var addCommandExample: String
+        public var limits: FilesLimits
+
+        public init(requestId: String, roots: [FilesRoot], addCommandExample: String, limits: FilesLimits) {
+            self.requestId = requestId
+            self.roots = roots
+            self.addCommandExample = addCommandExample
+            self.limits = limits
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case roots
+            case addCommandExample = "add_command_example"
+            case limits
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 一個允許的根目錄。
+    public struct FilesRoot: Codable, Sendable, Equatable {
+        /// 解析 symlink 後的絕對路徑。
+        public var path: String
+        /// true 表示這是預設根目錄(使用者家目錄)，不是使用者另外加的。
+        public var isDefault: Bool
+
+        public init(path: String, isDefault: Bool) {
+            self.path = path
+            self.isDefault = isDefault
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case path
+            case isDefault = "is_default"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 主機端的硬上限(app 的額度規則，例如直連 200 MiB、中繼 10／50 MiB，由 app 自己判斷)。單位 bytes 或筆數。
+    public struct FilesLimits: Codable, Sendable, Equatable {
+        /// files.list 單頁最多幾筆(請求的 limit 超過時以此為準)。
+        public var listPageSize: Int
+        /// files.download 單次最多回多少 bytes(原始內容，不含 base64)。
+        public var downloadChunkBytes: Int
+        /// files.text.read／files.text.write 的文字檔上限(1 MiB)。
+        public var textMaximumBytes: Int
+        /// 主機端單檔硬上限，超過的檔案 files.download 回 files_too_large。
+        public var fileMaximumBytes: Int
+
+        public init(listPageSize: Int, downloadChunkBytes: Int, textMaximumBytes: Int, fileMaximumBytes: Int) {
+            self.listPageSize = listPageSize
+            self.downloadChunkBytes = downloadChunkBytes
+            self.textMaximumBytes = textMaximumBytes
+            self.fileMaximumBytes = fileMaximumBytes
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case listPageSize = "list_page_size"
+            case downloadChunkBytes = "download_chunk_bytes"
+            case textMaximumBytes = "text_maximum_bytes"
+            case fileMaximumBytes = "file_maximum_bytes"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 列出允許根目錄內一個資料夾的項目(名稱、類型、大小、修改時間，不含內容)。唯讀。path 必須是絕對路徑;.. 與 . 段落由主機先正規化，symlink(Windows 含 junction)解析後再比對根目錄，指到根目錄外回 files_out_of_scope。排除清單(x-excluded-file-locations 與主機服務資料夾)的項目直接不列;path 本身在排除清單或不存在都回 files_not_found(對外同碼)，path 不是資料夾回 files_not_directory。結果不分大小寫排序(同名以原樣比大小寫)，資料夾與檔案混合;以 cursor 分頁。
+    public struct FilesList: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var path: String
+        /// 上一頁回的 next_cursor(不透明字串);省略表示第一頁。
+        public var cursor: String?
+        /// 單頁筆數;省略或超過 limits.list_page_size 時用上限。
+        public var limit: Int?
+
+        public init(requestId: String, path: String, cursor: String? = nil, limit: Int? = nil) {
+            self.requestId = requestId
+            self.path = path
+            self.cursor = cursor
+            self.limit = limit
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case path
+            case cursor
+            case limit
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 一頁項目。next_cursor 省略表示沒有下一頁。項目沿用 DirectoryEntry(symlink 以解析後的目標判斷，目標在根目錄外或排除清單就不列)。
+    public struct FilesListResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        /// 原樣回傳要求的 path。
+        public var path: String
+        public var entries: [DirectoryEntry]
+        public var nextCursor: String?
+
+        public init(requestId: String, path: String, entries: [DirectoryEntry], nextCursor: String? = nil) {
+            self.requestId = requestId
+            self.path = path
+            self.entries = entries
+            self.nextCursor = nextCursor
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case path
+            case entries
+            case nextCursor = "next_cursor"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 分塊下載允許根目錄內任意一般檔案(不限 Agent 碰過的)。唯讀。每次讀 offset 起最多 length bytes(不超過 limits.download_chunk_bytes)。version 是主機定義的不透明字串(由檔案大小與修改時間組成):第一塊(offset 0)不帶，主機在回應帶目前版本;之後每塊都帶，檔案在下載中途被改(版本不同)回 files_version_mismatch，app 重新下載。主機端不保留下載狀態(每塊獨立檢查範圍並開檔)，所以取消只要不再送下一塊。檔案超過 limits.file_maximum_bytes 回 files_too_large;path 是資料夾回 files_not_file。
+    public struct FilesDownload: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var path: String
+        public var offset: Int
+        public var length: Int
+        /// 上一塊回報的版本;第一塊省略。
+        public var version: String?
+
+        public init(requestId: String, path: String, offset: Int, length: Int, version: String? = nil) {
+            self.requestId = requestId
+            self.path = path
+            self.offset = offset
+            self.length = length
+            self.version = version
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case path
+            case offset
+            case length
+            case version
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 一塊內容。bytes 是標準 base64(超過檔尾時為空);size 與 version 是這一塊讀取當下檔案的大小與版本;offset 加上實際讀到的長度到達 size 時 end_of_file 為 true。
+    public struct FilesDownloadResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var path: String
+        public var offset: Int
+        public var bytes: String
+        public var size: Int
+        public var version: String
+        public var endOfFile: Bool
+
+        public init(requestId: String, path: String, offset: Int, bytes: String, size: Int, version: String, endOfFile: Bool) {
+            self.requestId = requestId
+            self.path = path
+            self.offset = offset
+            self.bytes = bytes
+            self.size = size
+            self.version = version
+            self.endOfFile = endOfFile
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case path
+            case offset
+            case bytes
+            case size
+            case version
+            case endOfFile = "end_of_file"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 永久刪除(沒有垃圾桶)檔案或資料夾(遞迴)。寫入類。批次:paths 每一項各自處理，各自在 results 回報成功或失敗，某一項失敗不影響其他項。dry_run 為 true 時什麼都不刪，只在 results 回報每一項的 files(檔案數)與 directories(資料夾數，不含自己;檔案為 0)，給 app 刪除前請使用者確認;dry_run 仍是寫入類訊息(唯讀裝置被拒)。不能刪除允許根目錄本身(回 files_out_of_scope)。
+    public struct FilesDelete: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var paths: [String]
+        public var dryRun: Bool?
+
+        public init(requestId: String, paths: [String], dryRun: Bool? = nil) {
+            self.requestId = requestId
+            self.paths = paths
+            self.dryRun = dryRun
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case paths
+            case dryRun = "dry_run"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 每一項各自的結果，順序同請求。
+    public struct FilesDeleteResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var results: [FilesItemResult]
+
+        public init(requestId: String, results: [FilesItemResult]) {
+            self.requestId = requestId
+            self.results = results
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case results
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 批次動作(files.delete、files.move、files.copy)一個項目的結果。ok 為 false 時 error_code 是失敗原因(穩定字串，files_* 之一)。destination_path 只有 move／copy 成功時有(實際落地的路徑)。files 與 directories 只有 files.delete 的 dry_run 有。
+    public struct FilesItemResult: Codable, Sendable, Equatable {
+        /// 原樣回傳請求的路徑。
+        public var path: String
+        public var ok: Bool
+        public var errorCode: ErrorCode?
+        public var destinationPath: String?
+        public var files: Int?
+        public var directories: Int?
+
+        public init(path: String, ok: Bool, errorCode: ErrorCode? = nil, destinationPath: String? = nil, files: Int? = nil, directories: Int? = nil) {
+            self.path = path
+            self.ok = ok
+            self.errorCode = errorCode
+            self.destinationPath = destinationPath
+            self.files = files
+            self.directories = directories
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case path
+            case ok
+            case errorCode = "error_code"
+            case destinationPath = "destination_path"
+            case files
+            case directories
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 在原資料夾內重新命名檔案或資料夾。寫入類。new_name 只能是單一名稱(不含路徑分隔符號、不是 . 或 ..);同資料夾已有同名項目回 files_already_exists(不覆蓋)。
+    public struct FilesRename: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var path: String
+        public var newName: String
+
+        public init(requestId: String, path: String, newName: String) {
+            self.requestId = requestId
+            self.path = path
+            self.newName = newName
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case path
+            case newName = "new_name"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    public struct FilesRenameResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        /// 原樣回傳請求的路徑。
+        public var path: String
+        public var newPath: String
+
+        public init(requestId: String, path: String, newPath: String) {
+            self.requestId = requestId
+            self.path = path
+            self.newPath = newPath
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case path
+            case newPath = "new_path"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 在允許根目錄內新增資料夾(path 是要新增的資料夾本身，上層資料夾必須已存在，不遞迴建立)。寫入類。已存在(任何類型)回 files_already_exists。
+    public struct FilesMkdir: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var path: String
+
+        public init(requestId: String, path: String) {
+            self.requestId = requestId
+            self.path = path
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case path
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    public struct FilesMkdirResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var path: String
+
+        public init(requestId: String, path: String) {
+            self.requestId = requestId
+            self.path = path
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case path
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 把 paths 各項移到 destination_directory(同一台主機、同在允許根目錄內，來源與目的可在不同根目錄)。寫入類。批次語意同 files.delete;目的地已有同名項目回 files_already_exists(不覆蓋、不合併);不能把資料夾移進它自己底下。
+    public struct FilesMove: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var paths: [String]
+        public var destinationDirectory: String
+
+        public init(requestId: String, paths: [String], destinationDirectory: String) {
+            self.requestId = requestId
+            self.paths = paths
+            self.destinationDirectory = destinationDirectory
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case paths
+            case destinationDirectory = "destination_directory"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    public struct FilesMoveResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var results: [FilesItemResult]
+
+        public init(requestId: String, results: [FilesItemResult]) {
+            self.requestId = requestId
+            self.results = results
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case results
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 把 paths 各項複製到 destination_directory(資料夾遞迴複製);規則同 files.move。寫入類。
+    public struct FilesCopy: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var paths: [String]
+        public var destinationDirectory: String
+
+        public init(requestId: String, paths: [String], destinationDirectory: String) {
+            self.requestId = requestId
+            self.paths = paths
+            self.destinationDirectory = destinationDirectory
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case paths
+            case destinationDirectory = "destination_directory"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    public struct FilesCopyResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var results: [FilesItemResult]
+
+        public init(requestId: String, results: [FilesItemResult]) {
+            self.requestId = requestId
+            self.results = results
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case results
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 讀 UTF-8 文字檔(limits.text_maximum_bytes，1 MiB 以內)。唯讀。超過上限回 files_too_large，不是合法 UTF-8 回 files_not_utf8(app 只能提供下載)。
+    public struct FilesTextRead: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var path: String
+
+        public init(requestId: String, path: String) {
+            self.requestId = requestId
+            self.path = path
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case path
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    public struct FilesTextReadResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var path: String
+        public var text: String
+        /// 讀取當下的版本，存檔時帶回 expected_version。
+        public var version: String
+        public var size: Int
+
+        public init(requestId: String, path: String, text: String, version: String, size: Int) {
+            self.requestId = requestId
+            self.path = path
+            self.text = text
+            self.version = version
+            self.size = size
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case path
+            case text
+            case version
+            case size
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 寫 UTF-8 文字檔(1 MiB 以內)，原子(寫同資料夾暫存檔再取代，寫到一半斷線不留半個檔)。寫入類。帶 expected_version:檔案目前版本相同才寫，不同就不寫、回 status version_mismatch 與目前版本(不是錯誤訊息，app 據此提示重新載入)。不帶 expected_version:新增檔案，已存在回 files_already_exists。檔案不存在而帶 expected_version 回 files_not_found。text 超過上限回 files_too_large。
+    public struct FilesTextWrite: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var path: String
+        public var text: String
+        public var expectedVersion: String?
+
+        public init(requestId: String, path: String, text: String, expectedVersion: String? = nil) {
+            self.requestId = requestId
+            self.path = path
+            self.text = text
+            self.expectedVersion = expectedVersion
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case path
+            case text
+            case expectedVersion = "expected_version"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// status written:已寫入，version 與 size 是新檔的;version_mismatch:沒寫，version 與 size 是目前檔案的。
+    public struct FilesTextWriteResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        public var path: String
+        public var status: FilesTextWriteStatus
+        public var version: String
+        public var size: Int
+
+        public init(requestId: String, path: String, status: FilesTextWriteStatus, version: String, size: Int) {
+            self.requestId = requestId
+            self.path = path
+            self.status = status
+            self.version = version
+            self.size = size
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case path
+            case status
+            case version
+            case size
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    public enum FilesTextWriteStatus: String, Codable, Sendable, CaseIterable {
+        case written
+        case versionMismatch = "version_mismatch"
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = FilesTextWriteStatus(rawValue: value) ?? .unrecognized
         }
     }
 }
@@ -9173,7 +9806,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 錯誤種類。WSS 收到 device_token_invalid／device_token_revoked 後，主機服務以 close code 4401 關閉連線;HTTPS 請求回 401。transcript_not_allowed:session 不是 herdr 目前回報的，或路徑不是這條連線定位過的(或其 session 資料夾 subagents/ 底下的 .jsonl);transcript_unsupported:這種 agent 的對話紀錄主機服務還讀不了;file_changed:file.read 時檔案已不是要求的版本;push_plugin_failed:herdr plugin list／install／uninstall 失敗(message 是 herdr 的輸出);push_not_paired:push.update_muted／push.test 時這支裝置在這台主機沒有推播配對(push.test 另含後台回 404／410);codex_not_found:usage.codex 找不到 codex 執行檔;codex_not_signed_in:Codex 沒以 ChatGPT 登入(或用 API key);codex_failed:codex app-server 回報失敗、沒有回應或回應看不懂(message 是原因);claude_not_found:claude_usage.install 時 Claude Code 的設定資料夾(~/.claude)不存在;claude_settings_not_json:Claude 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.12.0 起);claude_cli_not_found:usage.claude 找不到 claude 執行檔;claude_not_signed_in:Claude Code 沒以 claude.ai 方案登入(API key、第三方供應商時方案用量不適用);claude_usage_failed:claude 的 get_usage 失敗、沒有回應或回應看不懂(message 是原因);antigravity_not_found:antigravity_usage.install 時 Antigravity 的設定資料夾(~/.gemini/antigravity-cli)不存在(0.56.0 起);antigravity_settings_not_json:Antigravity 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.56.0 起);antigravity_unsupported:舊版保留的碼，0.56.0 起 Windows 也能安裝 Antigravity 的 status line 包裝，不會再回;host_write_failed:claude_usage.*／antigravity_usage.* 的檔案無法安全修改(安裝紀錄壞了、設定檔不是一般檔案或讀不到、讀取之後被改過;message 是原因);push_send_failed:push.test 連不上後台或後台回其他狀態碼(message 是後台的錯誤碼，例如 subscription_required、rate_limited、apns_failed;沒有錯誤碼時是 http <狀態碼> 或連線錯誤);device_unknown:devices.revoke 的 device_id 不是這台主機配對過的裝置;upload_too_large:上傳的總大小或分塊超過 x-maximum-file-size／x-maximum-file-chunk;host_service_not_installed:主機服務不是安裝好的那份，不能從 app 管理;update_in_progress:已有另一個更新在進行;update_failed:取不到最新版本、改不了設定或啟動不了更新程序(message 是原因);pane_changed:送出前比對 expected_session／expected_screen 不符，沒有送出;cwd_not_allowed:git.status／git.diff 的 cwd 不是 herdr 目前回報的 Agent 工作目錄;not_git_repository:cwd 不在 git repo 的工作目錄裡;queue_full:這個 pane 的 Send When Done 佇列已有 20 則;queue_item_unknown:queue.remove／queue.reorder 的 item_id 不在佇列裡;request_interrupted:帶 idempotency_key 的請求在主機服務重啟前沒做完，結果不明，app 先看畫面再決定要不要用新的識別碼重送(0.56.0 起);agent_argument_not_allowed:agent.start 的 args 有清單外的旗標或不合格的值(見 x-agent-start-arguments-description;message 只指出第幾個參數);bypass_permissions_disabled:主機關閉了 Claude 的略過權限(purrdr bypass-permissions deny),要求 bypassPermissions 時不啟動;transcript_too_large:transcript.window 沒給 max_bytes 時，往前讀到 16 MiB 仍湊不滿 lines 行(超大對話檔，#108;改給 max_bytes 取得上限內的部分，或減少 lines);agent_request_unknown:permission.answer 的 agent_request_id 不認得、已結束或是舊的(0.56.0 起);agent_request_terminal_only:題目只能在終端機回答(question.terminal_only 為 true)，裝置送 question.answer／permission.answer 時回它，請求仍在等(0.56.0 起);codex_launcher_exists:codex_launcher.install 時 ~/.local/bin/codex 已是使用者自己的檔案(Windows:profile 裡已有標記區塊但不是 Purrdr 寫的)，沒有覆蓋(0.56.0 起);codex_launcher_unsupported:這個平台還不能安裝 Codex 啟動器(0.56.0 起，保留給還不支援的平台;macOS、Linux、Windows 目前都支援，不會回這個碼);you_should_know_invalid_store:You Should Know 的 store 不是 JSON 物件，沒有改動檔案;you_should_know_conflict:you_should_know.add_known／remove_known 的 expected_version 不是目前的版本，或寫入前 store 被 plugin 改過，沒有寫入，app 重讀、重套再送一次即可(可重試);you_should_know_not_found:you_should_know.add_known／remove_known／knew_it 時找不到 store;you_should_know_note_changed:you_should_know.knew_it 時該 session 的註記已不是 app 畫面上那則(plugin 換了新的或已處理)，沒有寫入，app 重讀即可(不必重送);agent_integration_herdr_not_found:agent_integration.*(0.56.0 起，#169)時找不到 herdr 執行檔;agent_integration_herdr_too_old:herdr 沒有 integration 指令(版本太舊);agent_integration_agent_not_found:agent_integration.install 時該 Agent 的設定資料夾不存在;agent_integration_unsupported:這版 herdr 沒有這個 Agent 的整合;agent_integration_permission_denied:herdr 寫整合檔時權限不足;agent_integration_failed:其他 herdr integration 失敗(message 是輸出的安全摘要:去掉控制字元、家目錄換成 ~、最多 400 字元);shell_limit_reached:shell.open 時這支裝置已有 3 個登入 Shell(0.58.0 起，#208);shell_not_found:shell.attach／shell.close 的 shell_id 不存在、已結束或不是這支裝置開的(刻意不區分，不讓別的裝置探測)；device_pending_approval:這把裝置權杖還在等已核准的裝置核准(0.58.0 起，#205;只有帶 device_approval 配對的 app 會拿到待核准的權杖，WSS 以 4401 關閉，只能用 GET /v1/pair/status 查狀態);device_approval_closed:device_approval.answer 的 approval_id 不認得、已核准／拒絕／作廢(刻意不區分);device_approval_code_mismatch:device_approval.answer 核准時帶的 verification_code 與這筆待核准的不符，沒有核准，仍在等；其他 transcript_* 對應行為規格 §4.7 的缺席、不可讀、有歧義、已壓縮。hello.app_version 比 0.56.0 舊或沒給的連線只收 0.55.x 認得的碼:claude_cli_not_found 送 claude_not_found;agent_argument_not_allowed、bypass_permissions_disabled 送 invalid_message;claude_not_signed_in、claude_usage_failed、antigravity_*、codex_launcher_*、request_interrupted、agent_request_unknown、you_should_know_*、agent_integration_*、codex_pane_title_* 送 internal_error(message 不變);agent_request_terminal_only 送 invalid_message(message 不變);shell_limit_reached、shell_not_found 送 invalid_message(message 不變);device_pending_approval 送 device_token_invalid;device_approval_closed、device_approval_code_mismatch 送 invalid_message(message 不變)。
+    /// 錯誤種類。files_* 是主機檔案管理(files.*,#295、ADR-0031;welcome.features 有 file_management 才可用)的穩定錯誤碼，唯讀裝置的寫入類訊息仍回 read_only_device:files_out_of_scope:路徑(解析 .. 與 symlink／junction 後)不在任何允許的根目錄內，或要刪除／搬走根目錄本身;files_not_found:不存在，或在排除清單(對外刻意同碼，不洩漏排除項目存在);files_already_exists:rename、mkdir、move、copy、新增文字檔的目的地已有同名項目;files_version_mismatch:files.download 的 version 已不是檔案目前的版本(檔案在下載中途被改);files_too_large:超過 limits 的單檔或文字檔上限;files_not_utf8:files.text.read 的檔案不是合法 UTF-8;files_permission_denied:作業系統拒絕(沒有權限);files_not_file:要檔案但路徑是資料夾;files_not_directory:要資料夾但路徑不是;files_unsupported:保留碼，主機服務目前不會回(files.* 全部可用，沒有關閉 files 功能的情境;沒有 file_management 旗標的主機服務根本不認得 files.*)。批次項目(FilesItemResult)的 error_code 也用這些碼。WSS 收到 device_token_invalid／device_token_revoked 後，主機服務以 close code 4401 關閉連線;HTTPS 請求回 401。transcript_not_allowed:session 不是 herdr 目前回報的，或路徑不是這條連線定位過的(或其 session 資料夾 subagents/ 底下的 .jsonl);transcript_unsupported:這種 agent 的對話紀錄主機服務還讀不了;file_changed:file.read 時檔案已不是要求的版本;push_plugin_failed:herdr plugin list／install／uninstall 失敗(message 是 herdr 的輸出);push_not_paired:push.update_muted／push.test 時這支裝置在這台主機沒有推播配對(push.test 另含後台回 404／410);codex_not_found:usage.codex 找不到 codex 執行檔;codex_not_signed_in:Codex 沒以 ChatGPT 登入(或用 API key);codex_failed:codex app-server 回報失敗、沒有回應或回應看不懂(message 是原因);claude_not_found:claude_usage.install 時 Claude Code 的設定資料夾(~/.claude)不存在;claude_settings_not_json:Claude 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.12.0 起);claude_cli_not_found:usage.claude 找不到 claude 執行檔;claude_not_signed_in:Claude Code 沒以 claude.ai 方案登入(API key、第三方供應商時方案用量不適用);claude_usage_failed:claude 的 get_usage 失敗、沒有回應或回應看不懂(message 是原因);antigravity_not_found:antigravity_usage.install 時 Antigravity 的設定資料夾(~/.gemini/antigravity-cli)不存在(0.56.0 起);antigravity_settings_not_json:Antigravity 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.56.0 起);antigravity_unsupported:舊版保留的碼，0.56.0 起 Windows 也能安裝 Antigravity 的 status line 包裝，不會再回;host_write_failed:claude_usage.*／antigravity_usage.* 的檔案無法安全修改(安裝紀錄壞了、設定檔不是一般檔案或讀不到、讀取之後被改過;message 是原因);push_send_failed:push.test 連不上後台或後台回其他狀態碼(message 是後台的錯誤碼，例如 subscription_required、rate_limited、apns_failed;沒有錯誤碼時是 http <狀態碼> 或連線錯誤);device_unknown:devices.revoke 的 device_id 不是這台主機配對過的裝置;upload_too_large:上傳的總大小或分塊超過 x-maximum-file-size／x-maximum-file-chunk;host_service_not_installed:主機服務不是安裝好的那份，不能從 app 管理;update_in_progress:已有另一個更新在進行;update_failed:取不到最新版本、改不了設定或啟動不了更新程序(message 是原因);pane_changed:送出前比對 expected_session／expected_screen 不符，沒有送出;cwd_not_allowed:git.status／git.diff 的 cwd 不是 herdr 目前回報的 Agent 工作目錄;not_git_repository:cwd 不在 git repo 的工作目錄裡;queue_full:這個 pane 的 Send When Done 佇列已有 20 則;queue_item_unknown:queue.remove／queue.reorder 的 item_id 不在佇列裡;request_interrupted:帶 idempotency_key 的請求在主機服務重啟前沒做完，結果不明，app 先看畫面再決定要不要用新的識別碼重送(0.56.0 起);agent_argument_not_allowed:agent.start 的 args 有清單外的旗標或不合格的值(見 x-agent-start-arguments-description;message 只指出第幾個參數);bypass_permissions_disabled:主機關閉了 Claude 的略過權限(purrdr bypass-permissions deny),要求 bypassPermissions 時不啟動;transcript_too_large:transcript.window 沒給 max_bytes 時，往前讀到 16 MiB 仍湊不滿 lines 行(超大對話檔，#108;改給 max_bytes 取得上限內的部分，或減少 lines);agent_request_unknown:permission.answer 的 agent_request_id 不認得、已結束或是舊的(0.56.0 起);agent_request_terminal_only:題目只能在終端機回答(question.terminal_only 為 true)，裝置送 question.answer／permission.answer 時回它，請求仍在等(0.56.0 起);codex_launcher_exists:codex_launcher.install 時 ~/.local/bin/codex 已是使用者自己的檔案(Windows:profile 裡已有標記區塊但不是 Purrdr 寫的)，沒有覆蓋(0.56.0 起);codex_launcher_unsupported:這個平台還不能安裝 Codex 啟動器(0.56.0 起，保留給還不支援的平台;macOS、Linux、Windows 目前都支援，不會回這個碼);you_should_know_invalid_store:You Should Know 的 store 不是 JSON 物件，沒有改動檔案;you_should_know_conflict:you_should_know.add_known／remove_known 的 expected_version 不是目前的版本，或寫入前 store 被 plugin 改過，沒有寫入，app 重讀、重套再送一次即可(可重試);you_should_know_not_found:you_should_know.add_known／remove_known／knew_it 時找不到 store;you_should_know_note_changed:you_should_know.knew_it 時該 session 的註記已不是 app 畫面上那則(plugin 換了新的或已處理)，沒有寫入，app 重讀即可(不必重送);agent_integration_herdr_not_found:agent_integration.*(0.56.0 起，#169)時找不到 herdr 執行檔;agent_integration_herdr_too_old:herdr 沒有 integration 指令(版本太舊);agent_integration_agent_not_found:agent_integration.install 時該 Agent 的設定資料夾不存在;agent_integration_unsupported:這版 herdr 沒有這個 Agent 的整合;agent_integration_permission_denied:herdr 寫整合檔時權限不足;agent_integration_failed:其他 herdr integration 失敗(message 是輸出的安全摘要:去掉控制字元、家目錄換成 ~、最多 400 字元);shell_limit_reached:shell.open 時這支裝置已有 3 個登入 Shell(0.58.0 起，#208);shell_not_found:shell.attach／shell.close 的 shell_id 不存在、已結束或不是這支裝置開的(刻意不區分，不讓別的裝置探測)；device_pending_approval:這把裝置權杖還在等已核准的裝置核准(0.58.0 起，#205;只有帶 device_approval 配對的 app 會拿到待核准的權杖，WSS 以 4401 關閉，只能用 GET /v1/pair/status 查狀態);device_approval_closed:device_approval.answer 的 approval_id 不認得、已核准／拒絕／作廢(刻意不區分);device_approval_code_mismatch:device_approval.answer 核准時帶的 verification_code 與這筆待核准的不符，沒有核准，仍在等；其他 transcript_* 對應行為規格 §4.7 的缺席、不可讀、有歧義、已壓縮。hello.app_version 比 0.56.0 舊或沒給的連線只收 0.55.x 認得的碼:claude_cli_not_found 送 claude_not_found;agent_argument_not_allowed、bypass_permissions_disabled 送 invalid_message;claude_not_signed_in、claude_usage_failed、antigravity_*、codex_launcher_*、request_interrupted、agent_request_unknown、you_should_know_*、agent_integration_*、codex_pane_title_*、files_* 送 internal_error(message 不變);agent_request_terminal_only 送 invalid_message(message 不變);shell_limit_reached、shell_not_found 送 invalid_message(message 不變);device_pending_approval 送 device_token_invalid;device_approval_closed、device_approval_code_mismatch 送 invalid_message(message 不變)。
     public enum ErrorCode: String, Codable, Sendable, CaseIterable {
         case invalidMessage = "invalid_message"
         case handshakeRequired = "handshake_required"
@@ -9220,6 +9853,16 @@ extension HostServiceProtocol {
         case directoryNotFound = "directory_not_found"
         case directoryNotAllowed = "directory_not_allowed"
         case directoryUnreadable = "directory_unreadable"
+        case filesOutOfScope = "files_out_of_scope"
+        case filesNotFound = "files_not_found"
+        case filesAlreadyExists = "files_already_exists"
+        case filesVersionMismatch = "files_version_mismatch"
+        case filesTooLarge = "files_too_large"
+        case filesNotUtf8 = "files_not_utf8"
+        case filesPermissionDenied = "files_permission_denied"
+        case filesNotFile = "files_not_file"
+        case filesNotDirectory = "files_not_directory"
+        case filesUnsupported = "files_unsupported"
         case queueFull = "queue_full"
         case queueItemUnknown = "queue_item_unknown"
         case agentArgumentNotAllowed = "agent_argument_not_allowed"

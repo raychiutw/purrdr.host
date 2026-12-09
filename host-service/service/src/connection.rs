@@ -25,6 +25,28 @@ use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
 use crate::claude_usage::ClaudeUsage;
 use crate::device_store::{Device, DeviceStore, RevokeFailure, TokenRejection};
 use crate::directory_list::{self, ListError};
+pub(crate) use crate::files_api::error;
+use crate::files_api::{self, error_message};
+
+/// `files.*` 的範圍所需的主機位置(狀態資料夾與家目錄);每個請求依它重新載入允許的根目錄。
+struct FilesLocation {
+    state_directory: PathBuf,
+    home: Option<PathBuf>,
+}
+
+impl FilesLocation {
+    fn of(files: &FileAccessEnvironment) -> Self {
+        FilesLocation {
+            state_directory: files.state_directory.clone(),
+            home: files.home.clone(),
+        }
+    }
+
+    fn load(&self) -> crate::file_scope::FileScope {
+        crate::file_scope::FileScope::load(&self.state_directory, self.home.as_deref())
+    }
+}
+use crate::files_transfer;
 use crate::folder_upload::{FolderChunkOutcome, FolderUploadFailure, FolderUploadRequest, PendingFolderUpload};
 use crate::git_changes::{self, GitFailure};
 use crate::herdr_cli::HerdrCli;
@@ -40,7 +62,7 @@ use crate::pane_terminal::{self, PaneTerminal};
 use crate::plan_usage::{self, PlanUsage};
 use crate::protocol::{
     Agent, AgentPrompt, AgentPromptResult, AgentSession, AgentStatus, AgentsListResult, ClientMessage, DeviceRevokeSelfResult, DevicesListResult,
-    DevicesRevokeResult, DirectoryEntry, DirectoryList, DirectoryListResult, ErrorCode, ErrorMessage, EventsEnded, EventsSubscribe, EventsSubscribeResult,
+    DevicesRevokeResult, DirectoryEntry, DirectoryList, DirectoryListResult, ErrorCode, EventsEnded, EventsSubscribe, EventsSubscribeResult,
     EventsUnsubscribeResult, FileRead, FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart,
     FileUploadStartResult, FolderUploadChunk, FolderUploadChunkResult, FolderUploadEncoding, FolderUploadStart, FolderUploadStartResult, GitDiff,
     GitDiffResult, GitStatus, GitStatusResult, HerdrServer, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult,
@@ -101,6 +123,7 @@ const FEATURE_CODEX_LIVE: &str = "codex_live";
 const FEATURE_CODEX_APPROVAL: &str = "codex_approval";
 const FEATURE_ANTIGRAVITY_APPROVAL: &str = "antigravity_approval";
 const FEATURE_RELAY_MODE: &str = "relay_mode";
+const FEATURE_FILE_MANAGEMENT: &str = "file_management";
 /// 裝置撤銷自己後，這條連線的正常關閉碼與原因。
 const SELF_REVOKED_CLOSE_CODE: u16 = 1000;
 const SELF_REVOKED_CLOSE_REASON: &str = "device_revoked";
@@ -1026,6 +1049,44 @@ impl SharedHandlers {
             ClientMessage::QueueReorder(request) => self.queue_reorder(request),
             ClientMessage::AgentPrompt(request) => self.agent_prompt(request).await,
             ClientMessage::DirectoryList(request) => self.directory_list(request).await,
+            ClientMessage::FilesRoots(request) => {
+                let FilesLocation { state_directory, home } = FilesLocation::of(&self.files);
+                blocking(move || files_api::roots(request.request_id, &state_directory, home.as_deref())).await
+            }
+            ClientMessage::FilesMove(request) => {
+                self.files_transfer(
+                    files_transfer::Mode::Move,
+                    request.request_id,
+                    request.paths,
+                    request.destination_directory,
+                    device,
+                )
+                .await
+            }
+            ClientMessage::FilesCopy(request) => {
+                self.files_transfer(
+                    files_transfer::Mode::Copy,
+                    request.request_id,
+                    request.paths,
+                    request.destination_directory,
+                    device,
+                )
+                .await
+            }
+            ClientMessage::FilesList(request) => {
+                let scope = FilesLocation::of(&self.files);
+                blocking(move || crate::files_list::list(&scope.load(), request)).await
+            }
+            ClientMessage::FilesDownload(request) => self.files_download(request, device).await,
+            message @ (ClientMessage::FilesDelete(_) | ClientMessage::FilesRename(_) | ClientMessage::FilesMkdir(_)) => {
+                let scope = FilesLocation::of(&self.files);
+                let (audit, device_id) = (self.audit.clone(), device.device_id.clone());
+                blocking(move || crate::files_mutate::handle(message, &scope.load(), &audit, &device_id)).await
+            }
+            ClientMessage::FilesTextRead(request) => crate::files_text::handle_read(request, &self.files.state_directory, self.files.home.as_deref()).await,
+            ClientMessage::FilesTextWrite(request) => {
+                crate::files_text::handle_write(request, &self.files.state_directory, self.files.home.as_deref(), &self.audit, &device.device_id).await
+            }
             ClientMessage::SlashList(request) => self.slash_list(request).await,
             message @ (ClientMessage::RelayStatus(_) | ClientMessage::RelayInstall(_) | ClientMessage::RelayRemove(_)) => {
                 crate::relay::messages::handle(&self.relay, &self.audit, &self.log, message, device).await
@@ -1675,6 +1736,13 @@ fn shell_not_found(request_id: String) -> ServerMessage {
 }
 
 impl SharedHandlers {
+    /// `files.move`／`files.copy`(#302):邏輯與逐項稽核在 `files_transfer`。
+    async fn files_transfer(&self, mode: files_transfer::Mode, request_id: String, paths: Vec<String>, destination: String, device: &Device) -> ServerMessage {
+        let scope = FilesLocation::of(&self.files);
+        let (audit, device_id) = (self.audit.clone(), device.device_id.clone());
+        blocking(move || files_transfer::handle(mode, request_id, &paths, &destination, &scope.load(), &audit, &device_id)).await
+    }
+
     fn queue_list(&self, request: QueueList) -> ServerMessage {
         let Some(observer) = &self.observer else {
             return observer_missing(request.request_id);
@@ -2046,6 +2114,31 @@ impl ClientConnection {
 }
 
 impl SharedHandlers {
+    /// `files.download`(#299):每塊獨立檢查範圍;第一塊與失敗記稽核(不含內容),中間的塊不記以免洗版。
+    async fn files_download(&self, request: crate::protocol::FilesDownload, device: &Device) -> ServerMessage {
+        let location = FilesLocation::of(&self.files);
+        let (path, offset, request_id) = (request.path.clone(), request.offset, request.request_id.clone());
+        let outcome = blocking(move || crate::files_download::read_chunk(&location.load(), &request)).await;
+        match outcome {
+            Ok(result) => {
+                if offset == 0 {
+                    self.audit_files(device, "download", path, "ok".to_owned(), Some(result.size as u64));
+                }
+                ServerMessage::FilesDownloadResult(result)
+            }
+            Err(failure) => {
+                self.audit_files(device, "download", path, files_api::code_name(failure.code), None);
+                error(Some(request_id), failure.code, failure.message)
+            }
+        }
+    }
+
+    fn audit_files(&self, device: &Device, action: &'static str, path: String, result: String, size: Option<u64>) {
+        files_api::record_action(&self.audit, &device.device_id, action, path, None, result, size);
+    }
+}
+
+impl SharedHandlers {
     /// 只回子資料夾名稱;排除與 symlink 規則在 `directory_list`。
     async fn directory_list(&self, request: DirectoryList) -> ServerMessage {
         let path = request.path.clone();
@@ -2229,6 +2322,10 @@ impl ClientConnection {
         }
     }
 
+    fn audit_files_upload(&self, device: &Device, path: String, size: u64, result: String) {
+        files_api::record_action(&self.audit, &device.device_id, "upload", path, None, result, Some(size));
+    }
+
     fn audit_upload(&self, device: &Device, path: Option<String>, size: u64, result: &'static str) {
         self.audit.record(
             AuditEvent::Upload {
@@ -2299,7 +2396,31 @@ impl ClientConnection {
             );
         }
         let state_directory = self.files.state_directory.clone();
-        let declaration = request.clone();
+        let mut declaration = request.clone();
+        // 目的資料夾一律必須在允許根目錄內(#299),之後用解析後的實際路徑;範圍外回 directory_not_allowed(舊 app 也認得)。
+        let home = self.files.home.clone();
+        let (state, requested) = (state_directory.clone(), request.folder.clone());
+        let scoped = blocking(move || {
+            if !host_files::is_plain_absolute(&requested) {
+                return Err((ErrorCode::InvalidMessage, "folder must be an absolute path without . or .. segments"));
+            }
+            match crate::file_scope::FileScope::load(&state, home.as_deref()).resolve_existing(&requested) {
+                Ok(scoped) => Ok(Some(scoped.resolved)),
+                Err(crate::file_scope::ScopeError::InvalidPath) => Err((ErrorCode::InvalidMessage, "folder must be an absolute path")),
+                // 不存在或排除清單:交給下面既有的規則回 directory_not_found／directory_not_allowed。
+                Err(crate::file_scope::ScopeError::NotFound) => Ok(None),
+                Err(_) => Err((ErrorCode::DirectoryNotAllowed, "folder is outside the allowed roots")),
+            }
+        })
+        .await;
+        match scoped {
+            Ok(Some(resolved)) => declaration.folder = resolved.to_string_lossy().into_owned(),
+            Ok(None) => {}
+            Err((code, message)) => {
+                self.audit_files_upload(device, request.folder, size, files_api::code_name(code));
+                return error(Some(request.request_id), code, message);
+            }
+        }
         let started = blocking(move || {
             PendingFolderUpload::begin(
                 &FolderUploadRequest {
@@ -2322,6 +2443,7 @@ impl ClientConnection {
                 })
             }
             Err(failure) => {
+                self.audit_files_upload(device, request.folder.clone(), size, failure.audit_result().to_owned());
                 self.audit_upload(device, Some(request.folder), size, failure.audit_result());
                 folder_upload_error(request.request_id, failure)
             }
@@ -2356,6 +2478,7 @@ impl ClientConnection {
             Ok(FolderChunkOutcome::Stored { received, path, renamed }) => {
                 let path = path.to_string_lossy().into_owned();
                 self.audit_upload(device, Some(path.clone()), pending.size(), "stored");
+                self.audit_files_upload(device, path.clone(), pending.size(), "ok".to_owned());
                 ServerMessage::FolderUploadChunkResult(FolderUploadChunkResult {
                     request_id: request.request_id,
                     upload_id: request.upload_id,
@@ -2365,6 +2488,7 @@ impl ClientConnection {
                 })
             }
             Err(failure) => {
+                self.audit_files_upload(device, pending.folder_display(), pending.size(), failure.audit_result().to_owned());
                 self.audit_upload(device, None, pending.size(), failure.audit_result());
                 folder_upload_error(request.request_id, failure)
             }
@@ -2566,6 +2690,8 @@ impl SharedHandlers {
             FEATURE_CODEX_LIVE.to_owned(),
             FEATURE_CODEX_APPROVAL.to_owned(),
             FEATURE_ANTIGRAVITY_APPROVAL.to_owned(),
+            // files.* 全部可用才宣告(#303);沒有任何情境會讓主機服務關掉整個 files 功能,所以無條件宣告。
+            FEATURE_FILE_MANAGEMENT.to_owned(),
         ];
         // 中繼模式只有主機服務啟用時才宣告(#219)。
         if self.relay.enabled() {
@@ -2967,16 +3093,6 @@ fn status_name(status: FileStatus) -> String {
         .unwrap_or_default()
 }
 
-fn error_message(request_id: Option<String>, code: ErrorCode, message: &str) -> ErrorMessage {
-    ErrorMessage {
-        request_id,
-        code,
-        message: message.to_owned(),
-        herdr_code: None,
-        supported_protocol_versions: None,
-    }
-}
-
 /// 推播外掛代裝的結果轉成回應或錯誤。
 fn push_reply(request_id: String, outcome: Result<PushState, PushFailure>, result: impl FnOnce(String, PushState) -> ServerMessage) -> ServerMessage {
     match outcome {
@@ -3021,8 +3137,4 @@ fn folder_upload_error(request_id: String, failure: FolderUploadFailure) -> Serv
         FolderUploadFailure::NotAllowed(message) => error(Some(request_id), ErrorCode::DirectoryNotAllowed, message),
         FolderUploadFailure::Storage(storage_error) => error(Some(request_id), ErrorCode::InternalError, &format!("cannot write the upload: {storage_error}")),
     }
-}
-
-pub(crate) fn error(request_id: Option<String>, code: ErrorCode, message: &str) -> ServerMessage {
-    ServerMessage::ErrorMessage(error_message(request_id, code, message))
 }
