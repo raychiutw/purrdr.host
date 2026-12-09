@@ -16,9 +16,10 @@ jobs:
   # 主機服務(host-service/,ADR-0010):三平台各跑一次，herdr socket 路徑解析與假 herdr socket
   # (macOS／Linux 是 Unix socket,Windows 是 named pipe)都要在該平台實跑。
   # 協定型別(Rust 與 generated/swift/)是否與 protocol/host-service.schema.json 同步，由 codegen 的測試把關。
+  # 每個平台有 direct 與 bridge 兩個 job(matrix.transport)。
   # 主機外掛(host-plugin/)的 notify.sh 測試在 macOS／Linux 實跑(plugin-tests)。
   host-service:
-    name: 主機服務測試(cargo test,${{ matrix.os }})
+    name: 主機服務測試(cargo test,${{ matrix.os }},${{ matrix.transport }})
     runs-on: ${{ matrix.os }}
     # 最慢的 macOS 約 15 分鐘(#286)。
     timeout-minutes: 25
@@ -26,6 +27,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-26, ubuntu-24.04, windows-2025]
+        # direct 直連;bridge 經 `purrdr-host-service bridge` 的 stdio 跑同一份協定測試(raychiutw/purrdr.host#119)。
+        # 兩種傳輸各自一個 job 平行跑(#307);與傳輸無關的檢查只在 direct 跑。
+        transport: [direct, bridge]
     defaults:
       run:
         working-directory: host-service
@@ -44,7 +48,7 @@ jobs:
 
       # Release 頁面的「本版更新」取自這份檔案，升版時要一起寫。
       - name: 版本說明
-        if: runner.os == 'Linux'
+        if: matrix.transport == 'direct' && runner.os == 'Linux'
         working-directory: .
         run: |
           version="$(scripts/host-service-version.sh)"
@@ -52,37 +56,40 @@ jobs:
 
       # 發行 workflow 的觸發條件與發不發行的判斷(含 release/* 與試跑)。
       - name: 發行流程測試
-        if: runner.os == 'Linux'
+        if: matrix.transport == 'direct' && runner.os == 'Linux'
         working-directory: .
         run: scripts/tests/host-service-release-test.sh
 
       - name: beta 版號與清理測試
-        if: runner.os == 'Linux'
+        if: matrix.transport == 'direct' && runner.os == 'Linux'
         working-directory: .
         run: scripts/tests/host-service-beta-test.sh
 
       # 終端機延遲量測腳本(#198):統計、WebSocket framing 與 --dry-run,不起任何程序。
       - name: 終端機延遲量測腳本測試
-        if: runner.os == 'Linux'
+        if: matrix.transport == 'direct' && runner.os == 'Linux'
         working-directory: .
         run: scripts/tests/terminal-latency-test.sh
 
       - name: 格式與 clippy
-        if: runner.os == 'Linux'
+        if: matrix.transport == 'direct' && runner.os == 'Linux'
         run: |
           cargo fmt --all --check
           cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: cargo test
+        if: matrix.transport == 'direct'
         run: cargo test --workspace --locked
 
-      # 主機橋接(raychiutw/purrdr.host#119):同一份協定測試改經 `purrdr-host-service bridge` 的 stdio 再跑一次。
+      # 主機橋接(raychiutw/purrdr.host#119):同一份協定測試改經 `purrdr-host-service bridge` 的 stdio 跑,
+      # 在自己的 job 與直連平行(#307);編譯各自重做(沒有共用 target)。
       # 用 --workspace 與上一步同樣的 feature 組合;只選 -p 時 serde_json 少了 codegen 開的 preserve_order,
       # 主機服務整個重編，Windows／macOS 多 7～8 分鐘(#269)。
       # 只跑整合測試(--test '*'):PURRDR_TEST_TRANSPORT 只影響 support::TestClient,lib 單元測試與傳輸無關,
-      # 上一步已跑過。--test 的萬用字元不改 package 選擇;harness = false 的測試也是 [[test]] 目標,照樣會跑到
+      # direct job 已跑過。--test 的萬用字元不改 package 選擇;harness = false 的測試也是 [[test]] 目標,照樣會跑到
       # (raychiutw/purrdr.host#306)。
       - name: 協定測試走主機橋接
+        if: matrix.transport == 'bridge'
         env:
           PURRDR_TEST_TRANSPORT: bridge
         run: cargo test --workspace --locked --test '*'
