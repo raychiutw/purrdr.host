@@ -197,7 +197,6 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         login_shells: context.login_shells.clone(),
         attached_shells: AttachedShells::default(),
     };
-    let files_context = Arc::new(AtomicBool::new(false));
     let ordered = ClientConnection {
         herdr: context.herdr.clone(),
         agent_state: context.agent_state.clone(),
@@ -216,7 +215,6 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         uploads: context.uploads.clone(),
         pending_uploads: HashMap::new(),
         pending_folder_uploads: HashMap::new(),
-        files_context: files_context.clone(),
         queue_changes: context
             .observer
             .as_ref()
@@ -233,7 +231,6 @@ pub(crate) async fn serve(channel: Channel, context: ServiceContext, device_toke
         outbound: outbound.clone(),
         transcript_environment: context.transcripts.clone(),
         files: context.files.clone(),
-        files_context,
         host_id: context.host_id.clone(),
         host_identity: context.host_identity.clone(),
         push: context.push.clone(),
@@ -543,9 +540,6 @@ impl Dispatcher {
             Ok(message) => message,
             Err(reply) => return self.shared.send(*reply).await,
         };
-        if is_files_message(&message) {
-            self.shared.files_context.store(true, Ordering::Release);
-        }
         match message {
             // 握手前其他請求都被拒，所以 hello 在這裡等完再收下一則。
             ClientMessage::Hello(hello) => {
@@ -723,143 +717,6 @@ fn is_ordered(message: &ClientMessage) -> bool {
     )
 }
 
-/// 主機檔案管理(files.*)的訊息。不用萬用分支:新增訊息時這裡會編譯失敗,逼著決定它算不算檔案管理。
-fn is_files_message(message: &ClientMessage) -> bool {
-    match message {
-        ClientMessage::FilesRoots(_)
-        | ClientMessage::FilesList(_)
-        | ClientMessage::FilesDownload(_)
-        | ClientMessage::FilesDelete(_)
-        | ClientMessage::FilesRename(_)
-        | ClientMessage::FilesMkdir(_)
-        | ClientMessage::FilesMove(_)
-        | ClientMessage::FilesCopy(_)
-        | ClientMessage::FilesTextRead(_)
-        | ClientMessage::FilesTextWrite(_) => true,
-        ClientMessage::Hello(_)
-        | ClientMessage::AgentsList(_)
-        | ClientMessage::PaneSendKeys(_)
-        | ClientMessage::TranscriptLocate(_)
-        | ClientMessage::TranscriptWindow(_)
-        | ClientMessage::TranscriptFollow(_)
-        | ClientMessage::TranscriptUnfollow(_)
-        | ClientMessage::TranscriptPreviews(_)
-        | ClientMessage::TranscriptSubagent(_)
-        | ClientMessage::TranscriptWorkflow(_)
-        | ClientMessage::TranscriptWorkflowRun(_)
-        | ClientMessage::TranscriptDelegation(_)
-        | ClientMessage::ConversationOpen(_)
-        | ClientMessage::ConversationOlder(_)
-        | ClientMessage::ConversationClose(_)
-        | ClientMessage::ConversationPreviews(_)
-        | ClientMessage::ConversationSubagent(_)
-        | ClientMessage::ConversationAway(_)
-        | ClientMessage::ConversationToolOutput(_)
-        | ClientMessage::PaneSendText(_)
-        | ClientMessage::AgentPrompt(_)
-        | ClientMessage::EventsSubscribe(_)
-        | ClientMessage::EventsUnsubscribe(_)
-        | ClientMessage::PaneTerminalOpen(_)
-        | ClientMessage::PaneTerminalInput(_)
-        | ClientMessage::PaneTerminalResize(_)
-        | ClientMessage::PaneTerminalScroll(_)
-        | ClientMessage::PaneTerminalClose(_)
-        | ClientMessage::PaneTerminalReplay(_)
-        | ClientMessage::ShellOpen(_)
-        | ClientMessage::ShellAttach(_)
-        | ClientMessage::ShellDetach(_)
-        | ClientMessage::ShellInput(_)
-        | ClientMessage::ShellResize(_)
-        | ClientMessage::ShellClose(_)
-        | ClientMessage::ShellList(_)
-        | ClientMessage::FileStat(_)
-        | ClientMessage::FileRead(_)
-        | ClientMessage::DirectoryList(_)
-        | ClientMessage::SlashList(_)
-        | ClientMessage::PushStatus(_)
-        | ClientMessage::PushInstall(_)
-        | ClientMessage::PushRemove(_)
-        | ClientMessage::RelayStatus(_)
-        | ClientMessage::RelayInstall(_)
-        | ClientMessage::RelayRemove(_)
-        | ClientMessage::PushUpdateMuted(_)
-        | ClientMessage::PushTest(_)
-        | ClientMessage::UsageCodex(_)
-        | ClientMessage::UsageClaude(_)
-        | ClientMessage::UsageSessionContext(_)
-        | ClientMessage::ClaudeUsageStatus(_)
-        | ClientMessage::ClaudeUsageInstall(_)
-        | ClientMessage::ClaudeUsageRemove(_)
-        | ClientMessage::UsageAntigravity(_)
-        | ClientMessage::AntigravityUsageStatus(_)
-        | ClientMessage::AntigravityUsageInstall(_)
-        | ClientMessage::AntigravityUsageRemove(_)
-        | ClientMessage::ClaudeHooksStatus(_)
-        | ClientMessage::ClaudeHooksInstall(_)
-        | ClientMessage::ClaudeHooksRemove(_)
-        | ClientMessage::AntigravityHooksStatus(_)
-        | ClientMessage::AntigravityHooksInstall(_)
-        | ClientMessage::AntigravityHooksRemove(_)
-        | ClientMessage::YouShouldKnowRead(_)
-        | ClientMessage::YouShouldKnowAddKnown(_)
-        | ClientMessage::YouShouldKnowRemoveKnown(_)
-        | ClientMessage::YouShouldKnowKnewIt(_)
-        | ClientMessage::YouShouldKnowDismiss(_)
-        | ClientMessage::YouShouldKnowLearnMore(_)
-        | ClientMessage::YouShouldKnowRestore(_)
-        | ClientMessage::AgentsInstalled(_)
-        | ClientMessage::ModelCatalogRead(_)
-        | ClientMessage::AgentIntegrationStatus(_)
-        | ClientMessage::AgentIntegrationInstall(_)
-        | ClientMessage::AgentIntegrationRestore(_)
-        | ClientMessage::CodexPaneTitleStatus(_)
-        | ClientMessage::CodexPaneTitleInstall(_)
-        | ClientMessage::CodexPaneTitleRestore(_)
-        | ClientMessage::HerdrThemeRead(_)
-        | ClientMessage::ThemeReferenceStatus(_)
-        | ClientMessage::ThemeReferenceInstall(_)
-        | ClientMessage::ThemeReferenceRemove(_)
-        | ClientMessage::CodexLauncherStatus(_)
-        | ClientMessage::CodexLauncherInstall(_)
-        | ClientMessage::CodexLauncherRemove(_)
-        | ClientMessage::AuthorizedKeyRestore(_)
-        | ClientMessage::AgentRequestsSubscribe(_)
-        | ClientMessage::AgentRequestsUnsubscribe(_)
-        | ClientMessage::PermissionAnswer(_)
-        | ClientMessage::QuestionAnswer(_)
-        | ClientMessage::WorkspaceCreate(_)
-        | ClientMessage::WorkspaceRename(_)
-        | ClientMessage::TabRename(_)
-        | ClientMessage::TabCreate(_)
-        | ClientMessage::TabClose(_)
-        | ClientMessage::WorkspaceClose(_)
-        | ClientMessage::WorktreeCreate(_)
-        | ClientMessage::AgentStart(_)
-        | ClientMessage::FileUploadStart(_)
-        | ClientMessage::FileUploadChunk(_)
-        | ClientMessage::FolderUploadStart(_)
-        | ClientMessage::FolderUploadChunk(_)
-        | ClientMessage::PaneReportPresence(_)
-        | ClientMessage::DevicesList(_)
-        | ClientMessage::DevicesRevoke(_)
-        | ClientMessage::DeviceRevokeSelf(_)
-        | ClientMessage::DeviceApprovalsSubscribe(_)
-        | ClientMessage::DeviceApprovalAnswer(_)
-        | ClientMessage::HostServiceStatus(_)
-        | ClientMessage::HostServiceUpdate(_)
-        | ClientMessage::HostServiceSetAutoUpdate(_)
-        | ClientMessage::HostServiceSetChannel(_)
-        | ClientMessage::PaneRead(_)
-        | ClientMessage::SessionsList(_)
-        | ClientMessage::GitStatus(_)
-        | ClientMessage::GitDiff(_)
-        | ClientMessage::QueueList(_)
-        | ClientMessage::QueueAdd(_)
-        | ClientMessage::QueueRemove(_)
-        | ClientMessage::QueueReorder(_) => false,
-    }
-}
-
 /// Pane 終端機的訊息：自己一條通道，不等 herdr 的請求。
 fn is_terminal(message: &ClientMessage) -> bool {
     matches!(
@@ -1003,8 +860,6 @@ struct SharedHandlers {
     /// 續接 session 時找對話紀錄的位置。
     transcript_environment: TranscriptEnvironment,
     files: FileAccessEnvironment,
-    /// 見 `ClientConnection::files_context`。
-    files_context: Arc<AtomicBool>,
     host_id: Option<String>,
     host_identity: Option<Arc<crate::host_identity::HostIdentity>>,
     push: PushPlugin,
@@ -1100,8 +955,6 @@ struct ClientConnection {
     pending_uploads: HashMap<String, PendingUpload>,
     /// 進行中的資料夾上傳(#174),規則同 `pending_uploads`。
     pending_folder_uploads: HashMap<String, PendingFolderUpload>,
-    /// 這條連線送過 files.*(主機檔案管理情境,#299):資料夾上傳的目的限允許根目錄。舊 app 不送 files.*,行為不變。
-    files_context: Arc<AtomicBool>,
     /// 把 queue.changed 轉給這條連線的 task。
     queue_changes: Option<JoinHandle<()>>,
     /// Agent 請求訂閱(權限請求)。
@@ -2544,37 +2397,28 @@ impl ClientConnection {
         }
         let state_directory = self.files.state_directory.clone();
         let mut declaration = request.clone();
-        // 主機檔案管理情境(#299):目的資料夾必須在允許根目錄內,之後一律用解析後的實際路徑。
-        let managed = self.files_context.load(Ordering::Acquire);
-        if managed {
-            let home = self.files.home.clone();
-            let (state, requested) = (state_directory.clone(), request.folder.clone());
-            let scoped = blocking(move || {
-                if !host_files::is_plain_absolute(&requested) {
-                    return Err(crate::files_download::DownloadFailure {
-                        code: ErrorCode::InvalidMessage,
-                        message: "folder must be an absolute path without . or .. segments",
-                    });
-                }
-                crate::file_scope::FileScope::load(&state, home.as_deref())
-                    .resolve_existing(&requested)
-                    .map_err(crate::files_download::scope_failure)
-            })
-            .await;
-            match scoped {
-                Ok(scoped) => declaration.folder = scoped.resolved.to_string_lossy().into_owned(),
-                Err(failure) => {
-                    self.audit_files_upload(
-                        device,
-                        request.folder,
-                        size,
-                        serde_json::to_value(failure.code)
-                            .ok()
-                            .and_then(|value| value.as_str().map(str::to_owned))
-                            .unwrap_or_default(),
-                    );
-                    return error(Some(request.request_id), failure.code, failure.message);
-                }
+        // 目的資料夾一律必須在允許根目錄內(#299),之後用解析後的實際路徑;範圍外回 directory_not_allowed(舊 app 也認得)。
+        let home = self.files.home.clone();
+        let (state, requested) = (state_directory.clone(), request.folder.clone());
+        let scoped = blocking(move || {
+            if !host_files::is_plain_absolute(&requested) {
+                return Err((ErrorCode::InvalidMessage, "folder must be an absolute path without . or .. segments"));
+            }
+            match crate::file_scope::FileScope::load(&state, home.as_deref()).resolve_existing(&requested) {
+                Ok(scoped) => Ok(Some(scoped.resolved)),
+                Err(crate::file_scope::ScopeError::InvalidPath) => Err((ErrorCode::InvalidMessage, "folder must be an absolute path")),
+                // 不存在或排除清單:交給下面既有的規則回 directory_not_found／directory_not_allowed。
+                Err(crate::file_scope::ScopeError::NotFound) => Ok(None),
+                Err(_) => Err((ErrorCode::DirectoryNotAllowed, "folder is outside the allowed roots")),
+            }
+        })
+        .await;
+        match scoped {
+            Ok(Some(resolved)) => declaration.folder = resolved.to_string_lossy().into_owned(),
+            Ok(None) => {}
+            Err((code, message)) => {
+                self.audit_files_upload(device, request.folder, size, files_api::code_name(code));
+                return error(Some(request.request_id), code, message);
             }
         }
         let started = blocking(move || {
@@ -2599,9 +2443,7 @@ impl ClientConnection {
                 })
             }
             Err(failure) => {
-                if managed {
-                    self.audit_files_upload(device, request.folder.clone(), size, failure.audit_result().to_owned());
-                }
+                self.audit_files_upload(device, request.folder.clone(), size, failure.audit_result().to_owned());
                 self.audit_upload(device, Some(request.folder), size, failure.audit_result());
                 folder_upload_error(request.request_id, failure)
             }
@@ -2636,9 +2478,7 @@ impl ClientConnection {
             Ok(FolderChunkOutcome::Stored { received, path, renamed }) => {
                 let path = path.to_string_lossy().into_owned();
                 self.audit_upload(device, Some(path.clone()), pending.size(), "stored");
-                if self.files_context.load(Ordering::Acquire) {
-                    self.audit_files_upload(device, path.clone(), pending.size(), "ok".to_owned());
-                }
+                self.audit_files_upload(device, path.clone(), pending.size(), "ok".to_owned());
                 ServerMessage::FolderUploadChunkResult(FolderUploadChunkResult {
                     request_id: request.request_id,
                     upload_id: request.upload_id,
@@ -2648,9 +2488,7 @@ impl ClientConnection {
                 })
             }
             Err(failure) => {
-                if self.files_context.load(Ordering::Acquire) {
-                    self.audit_files_upload(device, pending.folder_display(), pending.size(), failure.audit_result().to_owned());
-                }
+                self.audit_files_upload(device, pending.folder_display(), pending.size(), failure.audit_result().to_owned());
                 self.audit_upload(device, None, pending.size(), failure.audit_result());
                 folder_upload_error(request.request_id, failure)
             }

@@ -713,3 +713,48 @@ async fn a_new_upload_is_refused_when_too_many_are_in_progress() {
 
     assert_error(&last, "invalid_message");
 }
+
+// ---- 目的資料夾一律限制在允許根目錄內 ----
+
+#[tokio::test]
+async fn a_folder_outside_the_allowed_roots_is_refused_even_before_any_files_message() {
+    let fixture = Fixture::start().await;
+    let outside = fixture.root.path().canonicalize().unwrap().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let mut client = fixture.client().await;
+
+    let reply = client.request(start(&outside, "a.txt", 1)).await;
+
+    assert_error(&reply, "directory_not_allowed");
+    assert!(Fixture::names(&outside).is_empty());
+}
+
+#[tokio::test]
+async fn a_folder_added_with_file_roots_add_can_be_uploaded_to() {
+    let fixture = Fixture::start().await;
+    let extra = fixture.root.path().canonicalize().unwrap().join("extra");
+    std::fs::create_dir_all(&extra).unwrap();
+    let home = fixture.home.to_string_lossy().into_owned();
+    let environment = purrdr_host_service::herdr_socket::SocketEnvironment {
+        home: Some(home.clone()),
+        user_profile: Some(home),
+        ..purrdr_host_service::herdr_socket::SocketEnvironment::default()
+    };
+    let arguments: Vec<String> = ["file-roots", "add", &extra.to_string_lossy(), "--state-dir", &fixture.state.to_string_lossy()]
+        .iter()
+        .map(|argument| (*argument).to_owned())
+        .collect();
+    purrdr_host_service::management::run(
+        &arguments,
+        purrdr_host_service::herdr_socket::Platform::current(),
+        &environment,
+        std::time::SystemTime::now(),
+    )
+    .unwrap();
+    let mut client = fixture.client().await;
+
+    let reply = upload(&mut client, &extra, "a.txt", b"x").await;
+
+    assert_eq!(reply["type"], "folder.upload.chunk.result", "{reply}");
+    assert_eq!(std::fs::read(extra.join("a.txt")).unwrap(), b"x");
+}

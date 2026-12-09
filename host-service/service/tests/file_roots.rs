@@ -300,20 +300,19 @@ async fn legacy_host_file_replies(client: &mut TestClient, outside: &Path) -> Ve
 }
 
 #[tokio::test]
-async fn host_file_access_directory_list_and_folder_upload_are_unchanged_for_old_apps() {
+async fn host_file_access_and_directory_list_are_unchanged_for_old_apps_and_folder_upload_is_refused_outside_the_roots() {
     let fixture = Fixture::start().await;
     let outside = fixture.folder("elsewhere");
     std::fs::write(outside.join("a.txt"), "hello").unwrap();
     let mut baseline = fixture.client_with_app_version(Some("0.58.0")).await;
     let expected = legacy_host_file_replies(&mut baseline, &outside).await;
-    std::fs::remove_file(outside.join("up.txt")).unwrap();
+    assert!(!outside.join("up.txt").exists(), "資料夾上傳一律限制在允許根目錄內,範圍外不寫入");
 
     for version in [None, Some("0.55.9"), Some("0.55.0 (123)")] {
         let mut client = fixture.client_with_app_version(version).await;
         let replies = legacy_host_file_replies(&mut client, &outside).await;
         assert_eq!(replies, expected, "{version:?}");
-        assert_eq!(std::fs::read(outside.join("up.txt")).unwrap(), b"abc", "{version:?}");
-        std::fs::remove_file(outside.join("up.txt")).unwrap();
+        assert!(!outside.join("up.txt").exists(), "{version:?}");
     }
 }
 

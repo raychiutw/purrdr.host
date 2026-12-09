@@ -296,7 +296,7 @@ async fn in_file_management_an_upload_outside_the_roots_is_refused_and_writes_no
 
     let reply = client.request(upload_start(&fixture.outside, "a.txt", 3)).await;
 
-    assert_error(&reply, "files_out_of_scope");
+    assert_error(&reply, "directory_not_allowed");
     assert!(names(&fixture.outside).is_empty());
 }
 
@@ -370,14 +370,12 @@ async fn cancelling_an_upload_by_disconnecting_leaves_no_temporary_file() {
 }
 
 #[tokio::test]
-async fn without_files_messages_the_legacy_folder_upload_still_reaches_any_allowed_folder() {
+async fn without_files_messages_a_folder_upload_outside_the_roots_is_refused_too() {
     let fixture = Fixture::start().await;
     let mut client = fixture.client().await;
 
-    let started = client.request(upload_start(&fixture.outside, "a.txt", 3)).await;
-    let done = client.request(upload_chunk(0, b"abc")).await;
+    let reply = client.request(upload_start(&fixture.outside, "a.txt", 3)).await;
 
-    assert_eq!(started["type"], "folder.upload.start.result", "{started}");
-    assert_eq!(done["type"], "folder.upload.chunk.result");
-    assert_eq!(std::fs::read(fixture.outside.join("a.txt")).unwrap(), b"abc");
+    assert_error(&reply, "directory_not_allowed");
+    assert!(names(&fixture.outside).is_empty());
 }
