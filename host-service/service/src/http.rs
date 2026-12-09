@@ -96,6 +96,10 @@ pub(crate) struct ServiceContext {
     pub host_identity: Option<std::sync::Arc<crate::host_identity::HostIdentity>>,
     /// Claude hook 的權杖(`hook-token`);存不了時 None，hook 事件一律回 503。
     pub hook_token: Option<String>,
+    /// 橋接權杖(`bridge-token`,#318):本機連線帶對它才算 SSH 橋接;存不了時 None,一律算 HTTPS。
+    pub bridge_token: Option<String>,
+    /// 目前連著的 app 連線(依裝置),`devices.list` 回報用。
+    pub live_connections: crate::connection_transport::LiveConnections,
     /// 等裝置回答的請求(Claude 的權限請求;之後的提問共用)。
     pub agent_requests: crate::agent_requests::AgentRequests,
     /// 權限請求等裝置回答的上限。
@@ -381,12 +385,14 @@ fn websocket_options() -> yawc::Options {
 /// 先完成升級再驗證權杖，被拒絕時才能以 close code 告訴 app 原因。
 async fn websocket(State(context): State<ServiceContext>, headers: HeaderMap, upgrade: yawc::IncomingUpgrade) -> Response {
     let device_token = bearer_token(&headers);
+    let presented = headers.get(crate::connection_transport::BRIDGE_HEADER).and_then(|value| value.to_str().ok());
+    let transport = crate::connection_transport::ConnectionTransport::of_local_request(presented, context.bridge_token.as_deref());
     let Ok((response, upgraded)) = upgrade.upgrade(websocket_options()) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     tokio::spawn(async move {
         if let Ok(socket) = upgraded.await {
-            connection::serve(crate::transport::websocket(socket), context, device_token).await;
+            connection::serve(crate::transport::websocket(socket), context, device_token, transport).await;
         }
     });
     response.map(Body::new)

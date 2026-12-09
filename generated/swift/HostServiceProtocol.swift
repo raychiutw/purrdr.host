@@ -9190,13 +9190,16 @@ extension HostServiceProtocol {
         public var pairedAt: String
         /// 是發出這個請求的裝置。
         public var current: Bool
+        /// 這支裝置目前連著的傳輸(#318,只增不改):https(經 tailscale serve 的 HTTPS)、ssh(SSH 登入後經主機橋接)、relay(經中繼服務),去重、依字母排序;沒有連線時是空陣列。同一支裝置可以同時有多條連線、走不同傳輸。舊版主機沒有這個欄位,等於不知道。app 遇到不認得的值照原樣顯示或略過。
+        public var connectedTransports: [String]?
 
-        public init(deviceId: String, name: String, readOnly: Bool, pairedAt: String, current: Bool) {
+        public init(deviceId: String, name: String, readOnly: Bool, pairedAt: String, current: Bool, connectedTransports: [String]? = nil) {
             self.deviceId = deviceId
             self.name = name
             self.readOnly = readOnly
             self.pairedAt = pairedAt
             self.current = current
+            self.connectedTransports = connectedTransports
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -9205,6 +9208,7 @@ extension HostServiceProtocol {
             case readOnly = "read_only"
             case pairedAt = "paired_at"
             case current
+            case connectedTransports = "connected_transports"
         }
     }
 }

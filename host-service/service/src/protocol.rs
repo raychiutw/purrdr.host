@@ -4291,6 +4291,9 @@ pub struct PairedDevice {
     pub paired_at: String,
     /// 是發出這個請求的裝置。
     pub current: bool,
+    /// 這支裝置目前連著的傳輸(#318,只增不改):https(經 tailscale serve 的 HTTPS)、ssh(SSH 登入後經主機橋接)、relay(經中繼服務),去重、依字母排序;沒有連線時是空陣列。同一支裝置可以同時有多條連線、走不同傳輸。舊版主機沒有這個欄位,等於不知道。app 遇到不認得的值照原樣顯示或略過。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connected_transports: Option<Vec<String>>,
 }
 
 /// 撤銷一支已配對的裝置：之後它的每個 WSS 訊息都以 device_token_revoked 與 close code 4401 拒絕。已撤銷的再撤銷一次也成功;不認得的 device_id 回 device_unknown;不能撤銷發出請求的這支裝置(回 invalid_message,撤銷自己用 POST /v1/revoke 或 device.revoke_self)。

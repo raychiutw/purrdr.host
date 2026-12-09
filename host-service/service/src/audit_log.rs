@@ -30,6 +30,8 @@ pub enum AuditEvent {
     },
     Connected {
         device_id: String,
+        /// 這條連線的傳輸(#318):`https`、`ssh`(主機橋接)或 `relay`;之後新增傳輸時擴充。
+        transport: &'static str,
     },
     ConnectionRejected {
         reason: &'static str,

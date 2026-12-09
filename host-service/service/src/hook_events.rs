@@ -58,7 +58,12 @@ pub(crate) struct HookEvent {
 
 /// 讀主機服務資料夾裡的 hook 權杖;沒有時產生新的並存成只有本人可讀的檔案。
 pub(crate) fn load_or_create_token(state_directory: &Path) -> io::Result<String> {
-    let path = state_directory.join(TOKEN_FILE);
+    load_or_create_named_token(state_directory, TOKEN_FILE)
+}
+
+/// 同上,檔名由呼叫端決定(橋接權杖也用這個)。
+pub(crate) fn load_or_create_named_token(state_directory: &Path, file_name: &str) -> io::Result<String> {
+    let path = state_directory.join(file_name);
     match std::fs::read_to_string(&path) {
         Ok(saved) if !saved.trim().is_empty() => return Ok(saved.trim().to_owned()),
         Ok(_) => {}
@@ -69,7 +74,7 @@ pub(crate) fn load_or_create_token(state_directory: &Path) -> io::Result<String>
     getrandom::fill(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
     let token = hex(&random);
     create_private_directory(state_directory)?;
-    let temporary = state_directory.join(format!("{TOKEN_FILE}.tmp"));
+    let temporary = state_directory.join(format!("{file_name}.tmp"));
     write_private_file(&temporary, token.as_bytes())?;
     std::fs::rename(&temporary, &path)?;
     Ok(token)
