@@ -3,8 +3,9 @@
 //!   `--wait` 印完後等使用者按 Enter 才結束(herdr 快捷鍵的 popup 在指令結束時就關掉，raychiutw/purrdr.host#47)
 //! - `devices`:列出裝置與最後連線時間
 //! - `revoke <裝置 ID>`:撤銷裝置
-//! - `relay set --key-stdin --ticket-endpoint <https 網址> --relay-endpoint <wss 網址>`／`relay remove`／`relay status`:中繼配對金鑰(#219，比照推播配對);
+//! - `relay set --key-stdin --ticket-endpoint <https 網址>`／`relay remove`／`relay status`:中繼配對金鑰(#219，比照推播配對);
 //!   金鑰只從 stdin 收(命令列參數會出現在行程清單與 shell 歷史，#224)
+//! - `file-roots list|add <path>|remove <path>`:主機檔案管理允許的根目錄(只能在主機上改，預設家目錄;ADR-0031)
 //! - `bypass-permissions allow|deny`:允許或關閉 app 以 Claude 的略過權限啟動 Agent(只能在主機上改，預設允許)
 //!
 //! 每個指令都接受 `--state-dir <資料夾>`(預設 `~/.purrdr/host-service`)。
@@ -25,7 +26,7 @@ use crate::state_directory::resolve_state_directory;
 const KEY_ARGUMENT_REFUSED: &str =
     "--key is not accepted: a key on the command line shows in the process list and the shell history; use --key-stdin and give the key on stdin";
 
-const USAGE: &str = "usage: purrdr pair [--read-only] [--address <https address>] [--wait] | devices | revoke <device id> | relay set --key-stdin --ticket-endpoint <https url> --relay-endpoint <wss url>|remove|status | bypass-permissions allow|deny  [--state-dir <dir>]";
+const USAGE: &str = "usage: purrdr pair [--read-only] [--address <https address>] [--wait] | devices | revoke <device id> | relay set --key-stdin --ticket-endpoint <https url>|remove|status | bypass-permissions allow|deny | file-roots list|add <path>|remove <path>  [--state-dir <dir>]";
 
 #[derive(Default)]
 struct Options {
@@ -44,19 +45,18 @@ struct RelaySetOptions {
     /// `--key-stdin`:金鑰從 stdin 讀(命令列參數會出現在行程清單與 shell 歷史)。
     key_from_stdin: bool,
     ticket_endpoint: Option<String>,
-    relay_endpoint: Option<String>,
 }
 
 impl RelaySetOptions {
     /// 一個 `relay set` 專用的選項都沒給。
     fn is_unset(&self) -> bool {
-        !self.key_from_stdin && self.ticket_endpoint.is_none() && self.relay_endpoint.is_none()
+        !self.key_from_stdin && self.ticket_endpoint.is_none()
     }
 
-    /// `relay set` 需要的全部都給了才回兩個網址(金鑰要從 stdin 讀)。
-    fn complete(&self) -> Option<(&str, &str)> {
-        match (self.key_from_stdin, &self.ticket_endpoint, &self.relay_endpoint) {
-            (true, Some(ticket), Some(relay)) => Some((ticket, relay)),
+    /// `relay set` 需要的全部都給了才回憑證網址(金鑰要從 stdin 讀)。
+    fn ticket_endpoint_if_complete(&self) -> Option<&str> {
+        match (self.key_from_stdin, &self.ticket_endpoint) {
+            (true, Some(ticket)) => Some(ticket),
             _ => None,
         }
     }
@@ -76,7 +76,6 @@ impl Options {
                 flag if flag.starts_with("--key=") => return Err(KEY_ARGUMENT_REFUSED.to_owned()),
                 "--key-stdin" => options.relay_set.key_from_stdin = true,
                 "--ticket-endpoint" => options.relay_set.ticket_endpoint = Some(value()?),
-                "--relay-endpoint" => options.relay_set.relay_endpoint = Some(value()?),
                 "--read-only" => options.read_only = true,
                 "--wait" => options.wait = true,
                 flag if flag.starts_with("--") => return Err(format!("unknown argument: {flag}\n{USAGE}")),
@@ -149,6 +148,18 @@ pub fn run_with_input(
             revoke(&state_directory, &options.positionals[0], now)
         }
         "relay" => relay(&state_directory, &options, now, input),
+        "file-roots" => {
+            if options.read_only || options.wait || options.address.is_some() {
+                return Err(USAGE.to_owned());
+            }
+            let home = match platform {
+                Platform::Unix => environment.home.as_deref(),
+                Platform::Windows => environment.user_profile.as_deref(),
+            }
+            .filter(|home| !home.is_empty())
+            .map(Path::new);
+            file_roots_command(&state_directory, home, &options.positionals, now)
+        }
         "bypass-permissions" => {
             accepts_only(1, false)?;
             bypass_permissions(&state_directory, &options.positionals[0])
@@ -299,14 +310,13 @@ fn relay(state_directory: &Path, options: &Options, now: SystemTime, input: &mut
     let audit = AuditLog::new(state_directory);
     match options.positionals.first().map(String::as_str) {
         Some("set") if options.positionals.len() == 1 => {
-            let Some((ticket_endpoint, relay_endpoint)) = options.relay_set.complete() else {
+            let Some(ticket_endpoint) = options.relay_set.ticket_endpoint_if_complete() else {
                 return Err(USAGE.to_owned());
             };
             let key = RelayKey::parse(&read_key(input)?).map_err(str::to_owned)?;
             let pairing = Pairing {
                 key,
                 ticket_endpoint: ticket_endpoint.to_owned(),
-                relay_endpoint: relay_endpoint.to_owned(),
             };
             pairing.validate().map_err(str::to_owned)?;
             store
@@ -340,13 +350,54 @@ fn relay(state_directory: &Path, options: &Options, now: SystemTime, input: &mut
         }
         Some("status") if options.positionals.len() == 1 => match store.load() {
             Ok(Some(pairing)) => Ok(format!(
-                "Relay pairing set (key hash {}).\n  Ticket endpoint: {}\n  Relay endpoint:  {}\n",
+                "Relay pairing set (key hash {}).\n  Ticket endpoint: {}\n",
                 pairing.key_hash().unwrap_or_default(),
-                pairing.ticket_endpoint,
-                pairing.relay_endpoint
+                pairing.ticket_endpoint
             )),
             Ok(None) => Ok("No relay pairing is set; the host service makes no relay connection.\n".to_owned()),
             Err(error) => Err(format!("cannot read the relay pairing in {}: {error}", state_directory.display())),
+        },
+        _ => Err(USAGE.to_owned()),
+    }
+}
+
+fn file_roots_command(state_directory: &Path, home: Option<&Path>, positionals: &[String], now: SystemTime) -> Result<String, String> {
+    use crate::file_roots::{self, RootError};
+    let audit = |action: &'static str, path: &Path| {
+        AuditLog::new(state_directory).record(
+            AuditEvent::FileRoots {
+                action,
+                path: path.to_string_lossy().into_owned(),
+            },
+            now,
+        );
+    };
+    match positionals.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["list"] => {
+            let roots = file_roots::load(state_directory, home);
+            if roots.is_empty() {
+                return Ok("No allowed roots: the app cannot manage any file on this host. Add one with `purrdr file-roots add <path>`.\n".to_owned());
+            }
+            Ok(roots
+                .iter()
+                .map(|root| format!("{}{}\n", root.path.display(), if root.is_default { "  (default)" } else { "" }))
+                .collect())
+        }
+        ["add", path] => match file_roots::add(state_directory, home, path) {
+            Ok(added) => {
+                audit("added", &added);
+                Ok(format!("Allowed root added: {}\n", added.display()))
+            }
+            Err(error @ RootError::Storage(_)) => Err(error.to_string()),
+            Err(error) => Err(format!("{path}: {error}")),
+        },
+        ["remove", path] => match file_roots::remove(state_directory, home, path) {
+            Ok(removed) => {
+                audit("removed", &removed);
+                Ok(format!("Allowed root removed: {}\n", removed.display()))
+            }
+            Err(error @ RootError::Storage(_)) => Err(error.to_string()),
+            Err(error) => Err(format!("{path}: {error}")),
         },
         _ => Err(USAGE.to_owned()),
     }

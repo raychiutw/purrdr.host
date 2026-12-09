@@ -36,7 +36,7 @@ async fn ask(peer: &mut MemoryPeer, message: Value) -> Value {
 
 fn install_message(request_id: &str) -> Value {
     json!({"type": "relay.install", "request_id": request_id, "pairing": {
-        "key": KEY, "ticket_endpoint": "https://backend.example/v1/relay/host-ticket", "relay_endpoint": "wss://relay.example"}})
+        "key": KEY, "ticket_endpoint": "https://backend.example/v1/relay/host-ticket"}})
 }
 
 async fn with_relay() -> (support::TestHostService, FakeRelay, FakeHerdr, TempDir) {
@@ -97,14 +97,37 @@ async fn pairing_messages_set_and_remove_the_relay_pairing_and_connect() {
 }
 
 #[tokio::test]
+async fn install_succeeds_without_relay_endpoint_and_ignores_it_when_an_old_app_sends_it() {
+    let (service, _relay, _herdr, directory) = with_relay().await;
+    let mut peer = service.service.connect_in_memory(Some(service.device_token.clone()));
+    ask(&mut peer, json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
+    let endpoint = "https://backend.example/v1/relay/host-ticket";
+    // 新 app 不帶、舊 app 帶合格值、舊 app 帶不合格值:一律成功(欄位已移除,靜默略過)。
+    for (id, extra) in [
+        ("new", None),
+        ("old", Some("wss://relay.example")),
+        ("old-bad", Some("https://not-wss.example")),
+    ] {
+        let mut pairing = json!({"key": KEY, "ticket_endpoint": endpoint});
+        if let Some(relay_endpoint) = extra {
+            pairing["relay_endpoint"] = json!(relay_endpoint);
+        }
+        let reply = ask(&mut peer, json!({"type": "relay.install", "request_id": id, "pairing": pairing})).await;
+        assert_eq!(reply["type"], "relay.install.result", "{id}: {reply}");
+        assert_eq!(reply["paired"], true, "{id}: {reply}");
+    }
+    let saved = std::fs::read_to_string(directory.path().join("relay-pairing.json")).unwrap();
+    assert!(!saved.contains("relay_endpoint"), "存下的設定不含已移除的欄位:{saved}");
+}
+
+#[tokio::test]
 async fn invalid_pairing_is_rejected_and_nothing_is_saved() {
     let (service, relay, _herdr, directory) = with_relay().await;
     let mut peer = service.service.connect_in_memory(Some(service.device_token.clone()));
     ask(&mut peer, json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
     for pairing in [
-        json!({"key": "short", "ticket_endpoint": "https://a.example/t", "relay_endpoint": "wss://r.example"}),
-        json!({"key": KEY, "ticket_endpoint": "http://a.example/t", "relay_endpoint": "wss://r.example"}),
-        json!({"key": KEY, "ticket_endpoint": "https://a.example/t", "relay_endpoint": "https://r.example"}),
+        json!({"key": "short", "ticket_endpoint": "https://a.example/t"}),
+        json!({"key": KEY, "ticket_endpoint": "http://a.example/t"}),
     ] {
         let reply = ask(&mut peer, json!({"type": "relay.install", "request_id": "bad", "pairing": pairing})).await;
         assert_eq!(reply["code"], "invalid_message", "{reply}");
@@ -141,7 +164,6 @@ async fn the_same_host_service_protocol_runs_over_the_relay_channel() {
         .save(&purrdr_host_service::relay::Pairing {
             key: RelayKey::parse(KEY).unwrap(),
             ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
-            relay_endpoint: "wss://relay.example".to_owned(),
         })
         .unwrap();
     let connection = tokio::time::timeout(Duration::from_secs(15), relay.wait_for_connection(1))
@@ -169,13 +191,54 @@ async fn the_same_host_service_protocol_runs_over_the_relay_channel() {
 }
 
 #[tokio::test]
+async fn files_messages_over_the_relay_are_answered_like_on_a_websocket_and_the_flag_is_declared() {
+    let (service, relay, _herdr, directory) = with_relay().await;
+    PairingStore::new(directory.path())
+        .save(&purrdr_host_service::relay::Pairing {
+            key: RelayKey::parse(KEY).unwrap(),
+            ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
+        })
+        .unwrap();
+    let connection = tokio::time::timeout(Duration::from_secs(15), relay.wait_for_connection(1)).await.unwrap();
+    connection.app_up(APP).await;
+    connection.app_sends(APP, service.device_token.as_bytes()).await;
+    connection
+        .app_sends(
+            APP,
+            json!({"type": "hello", "request_id": "h", "protocol_version": 1, "app_version": "0.58.0"})
+                .to_string()
+                .as_bytes(),
+        )
+        .await;
+    let welcome = hear(&connection).await;
+    assert!(welcome["features"].as_array().unwrap().contains(&json!("file_management")));
+
+    connection
+        .app_sends(APP, json!({"type": "files.roots", "request_id": "f1"}).to_string().as_bytes())
+        .await;
+    assert_eq!(hear(&connection).await["type"], "files.roots.result");
+    // 相對路徑:與 WebSocket 一樣是 invalid_message,而且連線還在。
+    connection
+        .app_sends(
+            APP,
+            json!({"type": "files.list", "request_id": "f2", "path": "relative"}).to_string().as_bytes(),
+        )
+        .await;
+    let refused = hear(&connection).await;
+    assert_eq!((refused["type"].clone(), refused["code"].clone()), (json!("error"), json!("invalid_message")));
+    connection
+        .app_sends(APP, json!({"type": "files.roots", "request_id": "f3"}).to_string().as_bytes())
+        .await;
+    assert_eq!(hear(&connection).await["type"], "files.roots.result");
+}
+
+#[tokio::test]
 async fn an_unknown_device_token_over_the_relay_is_rejected_like_on_a_websocket() {
     let (_service, relay, _herdr, directory) = with_relay().await;
     PairingStore::new(directory.path())
         .save(&purrdr_host_service::relay::Pairing {
             key: RelayKey::parse(KEY).unwrap(),
             ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
-            relay_endpoint: "wss://relay.example".to_owned(),
         })
         .unwrap();
     let connection = tokio::time::timeout(Duration::from_secs(15), relay.wait_for_connection(1)).await.unwrap();

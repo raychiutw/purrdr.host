@@ -343,10 +343,18 @@ impl Supervisor {
                 };
             }
         };
-        if ticket.relay_url_ignored() {
-            self.log.record("relay url from backend ignored: invalid format, using configured endpoint");
+        // 中繼網址只由後台下發:缺席或格式不合就是「還沒開通」,不退回設定檔、不預設網址;照一般退避重試,不寫稽核。
+        if ticket.relay_url().is_none() {
+            if ticket.relay_url_ignored() {
+                self.log.record("relay url from backend ignored: invalid format");
+            }
+            return Attempt {
+                error: Some("relay_not_provisioned"),
+                lasting: false,
+                connected_for: None,
+            };
         }
-        let link = match self.backend.connector.connect(pairing, &ticket).await {
+        let link = match self.backend.connector.connect(&ticket).await {
             Ok(link) => link,
             Err(error) => {
                 return Attempt {

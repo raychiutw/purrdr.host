@@ -1,0 +1,1 @@
+{"type":"files.list.result","request_id":"r61","path":"/Users/demo/Projects","entries":[{"name":"garden-journal","is_directory":true,"modified_at":1765000000000},{"name":"notes.md","is_directory":false,"size":2048,"modified_at":1765000100000}],"next_cursor":"300"}

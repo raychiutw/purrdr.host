@@ -193,6 +193,11 @@ impl PendingFolderUpload {
         })
     }
 
+    /// 目標資料夾(稽核用)。
+    pub fn folder_display(&self) -> String {
+        self.folder.to_string_lossy().into_owned()
+    }
+
     /// 宣告的內容大小(稽核用)。
     pub fn size(&self) -> u64 {
         self.size

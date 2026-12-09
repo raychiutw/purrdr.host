@@ -58,7 +58,7 @@ impl<'de> Deserialize<'de> for RelayKey {
     }
 }
 
-/// 一份中繼配對設定(程式內的 `Pairing`):中繼配對金鑰(64 位小寫 hex)加後台發憑證的網址、中繼服務的網址。
+/// 一份中繼配對設定(程式內的 `Pairing`):中繼配對金鑰(64 位小寫 hex)加後台發憑證的網址;中繼服務的網址只由後台下發(`relayUrl`),不存在主機上。舊檔多出來的欄位讀取時靜默略過。
 /// 與「純中繼配對」(新裝置經中繼完成配對,ADR-0030)是兩回事。
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pairing {
@@ -66,8 +66,6 @@ pub struct Pairing {
     pub key: RelayKey,
     /// 後台 `POST /v1/relay/host-ticket` 的完整網址(https)。
     pub ticket_endpoint: String,
-    /// 中繼服務的 WebSocket 網址(wss)。
-    pub relay_endpoint: String,
 }
 
 // 手寫 Debug:金鑰不能有機會進 log。
@@ -82,9 +80,6 @@ impl Pairing {
     pub fn validate(&self) -> Result<(), &'static str> {
         if !is_url(&self.ticket_endpoint, "https://") {
             return Err("relay ticket endpoint must be an https URL");
-        }
-        if !is_url(&self.relay_endpoint, "wss://") {
-            return Err("relay endpoint must be a wss URL");
         }
         Ok(())
     }

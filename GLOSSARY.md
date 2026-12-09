@@ -31,7 +31,7 @@ _Avoid_: Purrdr 連線助理(舊畫面名稱)、Daemon、Agent、Server、主機
 _Avoid_: Relay、中繼、Tunnel、Proxy
 
 **中繼模式**(Relay mode):
-主機服務用中繼配對金鑰向後台領短效憑證、連上中繼服務，並在那條單一連線上同時服務最多 3 個 app(raychiutw/purrdr.host#219;後台與中繼服務的設計見 purrdr.server 的 ADR-0018、ADR-0019)。沒有中繼配對就完全不建立對外連線;斷線以退避自動重連(上限 30 秒)，每次重連重領憑證。通道上跑與 HTTPS／SSH 同一套主機服務協定。與主機橋接是兩回事。
+主機服務用中繼配對金鑰向後台領短效憑證、連上中繼服務，並在那條單一連線上同時服務最多 3 個 app(raychiutw/purrdr.host#219;後台與中繼服務的設計見 purrdr.server 的 ADR-0018、ADR-0019)。沒有設中繼配對金鑰就完全不建立對外連線;斷線以退避自動重連(上限 30 秒)，每次重連重領憑證。通道上跑與 HTTPS／SSH 同一套主機服務協定。與主機橋接是兩回事。
 _Avoid_: Relay(單獨使用)、轉發、代理
 
 **中繼服務**(Relay service):
@@ -98,6 +98,18 @@ _Avoid_: API 版本、協定版本(那是 hello 的 `protocol_version` 欄位)
 **功能契約**(Feature contract):
 新訊息不靠改協定，而靠主機服務在 `welcome.features` 回報功能名稱:app 只在名稱出現時才用對應的新訊息;沒出現就隱藏功能並提示更新主機服務。
 _Avoid_: 能力協商、feature flag
+
+**主機檔案管理**(Host file management):
+在手機上瀏覽、下載、上傳、刪除、重新命名、新增資料夾、移動、複製與編輯主機檔案(`files.*`,ADR-0031)。範圍是**允許的根目錄**(預設家目錄,只能在主機上以 `purrdr file-roots` 增減,手機不能改),排除清單項目不出現也不可讀寫;與**主機取檔**(`file.stat`／`file.read`,只限 Agent 碰過的路徑)是兩種權限、兩套範圍。詞彙以 purrdr.ios 的 GLOSSARY 為準。
+_Avoid_: 檔案同步、SFTP、遠端桌面、主機取檔(那是只限 Agent 碰過檔案的另一個能力)
+
+**允許的根目錄**(Allowed root):
+主機檔案管理能動的資料夾;所有 `files.*` 路徑解析 symlink 後都必須在其中一個之內。`files.roots` 唯讀回清單。
+_Avoid_: 白名單、掛載點、工作目錄(那是 Agent 的)
+
+**檔案版本**(File version):
+`files.*` 用來偵測檔案中途被改的不透明字串,有兩種、互不比對:**下載版本**是「大小-修改時間奈秒」,**文字檔版本**是文字內容的 SHA-256。app 只能把收到的版本原樣帶回同一種訊息(ADR-0031)。
+_Avoid_: ETag、revision、hash(兩種不都是雜湊)
 
 ## 配對與裝置
 
