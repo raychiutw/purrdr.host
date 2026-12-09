@@ -9,9 +9,9 @@ use std::collections::BinaryHeap;
 use std::fs::Metadata;
 use std::path::Path;
 
-use crate::connection::error;
-use crate::file_scope::{FileScope, ScopeError};
+use crate::file_scope::FileScope;
 use crate::files_api::LIST_PAGE_SIZE;
+use crate::files_api::{error, scope_code};
 use crate::protocol::{DirectoryEntry, ErrorCode, FilesList, FilesListResult, ServerMessage};
 
 /// 排序鍵:不分大小寫,同名以原樣比大小寫。
@@ -64,15 +64,6 @@ fn message_for(code: ErrorCode) -> &'static str {
         ErrorCode::FilesNotFound => "path not found",
         ErrorCode::FilesNotDirectory => "path is not a directory",
         _ => "permission denied",
-    }
-}
-
-fn scope_code(error: ScopeError) -> ErrorCode {
-    match error {
-        ScopeError::InvalidPath => ErrorCode::InvalidMessage,
-        ScopeError::OutOfScope => ErrorCode::FilesOutOfScope,
-        ScopeError::NotFound => ErrorCode::FilesNotFound,
-        ScopeError::PermissionDenied => ErrorCode::FilesPermissionDenied,
     }
 }
 

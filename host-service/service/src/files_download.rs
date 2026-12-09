@@ -10,7 +10,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
 use crate::file_scope::{FileScope, ScopeError};
-use crate::files_api::{DOWNLOAD_CHUNK_BYTES, FILE_MAXIMUM_BYTES};
+use crate::files_api::{DOWNLOAD_CHUNK_BYTES, FILE_MAXIMUM_BYTES, scope_code, scope_message};
 use crate::protocol::{ErrorCode, FilesDownload, FilesDownloadResult};
 
 /// 失敗:對外的錯誤碼與訊息。
@@ -24,14 +24,9 @@ fn failure(code: ErrorCode, message: &'static str) -> DownloadFailure {
     DownloadFailure { code, message }
 }
 
-/// 範圍檢查失敗對應的錯誤碼(`files.*` 共用的對照)。
+/// 範圍檢查失敗對應的錯誤碼與訊息(`files.*` 共用的對照在 `files_api`)。
 pub fn scope_failure(error: ScopeError) -> DownloadFailure {
-    match error {
-        ScopeError::InvalidPath => failure(ErrorCode::InvalidMessage, "path must be an absolute path"),
-        ScopeError::OutOfScope => failure(ErrorCode::FilesOutOfScope, "path is outside the allowed roots"),
-        ScopeError::NotFound => failure(ErrorCode::FilesNotFound, "path does not exist"),
-        ScopeError::PermissionDenied => failure(ErrorCode::FilesPermissionDenied, "permission denied"),
-    }
+    failure(scope_code(error), scope_message(error))
 }
 
 /// 檔案版本:不透明字串,由大小與修改時間(奈秒)組成。

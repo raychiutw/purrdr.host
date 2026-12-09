@@ -7,11 +7,10 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
-use crate::audit_log::{AuditEvent, AuditLog};
-use crate::connection::error;
-use crate::file_scope::{self, FileScope, ScopeError};
+use crate::audit_log::AuditLog;
+use crate::file_scope::{self, FileScope};
+use crate::files_api::{self, TreeCounts, code_name, error, io_code, scope_code};
 use crate::protocol::{
     ClientMessage, ErrorCode, FilesDelete, FilesDeleteResult, FilesItemResult, FilesMkdir, FilesMkdirResult, FilesRename, FilesRenameResult, ServerMessage,
 };
@@ -35,19 +34,14 @@ struct Context<'a> {
 
 impl Context<'_> {
     fn record(&self, action: &'static str, path: &str, destination_path: Option<String>, result: &Result<(), ErrorCode>) {
-        self.audit.record(
-            AuditEvent::FilesAction {
-                device_id: self.device_id.to_owned(),
-                action,
-                path: path.to_owned(),
-                destination_path,
-                result: match result {
-                    Ok(()) => "ok".to_owned(),
-                    Err(code) => code_name(*code),
-                },
-                size: None,
-            },
-            SystemTime::now(),
+        files_api::record_action(
+            self.audit,
+            self.device_id,
+            action,
+            path.to_owned(),
+            destination_path,
+            result.as_ref().map_or_else(|code| code_name(*code), |()| "ok".to_owned()),
+            None,
         );
     }
 
@@ -86,44 +80,25 @@ impl Context<'_> {
         })
     }
 
-    fn delete_one(&self, requested: &str, dry_run: bool) -> Result<Counts, ErrorCode> {
+    fn delete_one(&self, requested: &str, dry_run: bool) -> Result<TreeCounts, ErrorCode> {
         let entry = self.locate_entry(requested)?;
         if self.scope.is_root(&entry) {
             return Err(ErrorCode::FilesOutOfScope);
         }
-        let metadata = fs::symlink_metadata(&entry).map_err(io_code)?;
+        let metadata = fs::symlink_metadata(&entry).map_err(|error| io_code(&error))?;
         if !metadata.file_type().is_dir() {
             if !dry_run {
                 // Windows 的資料夾連結要用 remove_dir。
                 fs::remove_file(&entry)
                     .or_else(|first| fs::remove_dir(&entry).map_err(|_| first))
-                    .map_err(io_code)?;
+                    .map_err(|error| io_code(&error))?;
             }
-            return Ok(Counts { files: 1, directories: 0 });
+            return Ok(TreeCounts { files: 1, directories: 0 });
         }
-        let counts = self.scan(&entry)?;
+        let counts = files_api::scan_tree(self.scope, &entry, None)?;
         if !dry_run {
             // remove_dir_all 遇到 symlink 只刪連結,不跟進。
-            fs::remove_dir_all(&entry).map_err(io_code)?;
-        }
-        Ok(counts)
-    }
-
-    /// 遞迴數資料夾內容(不跟隨 symlink)。裡面有受保護的項目就整個拒絕,什麼都不刪。
-    fn scan(&self, directory: &Path) -> Result<Counts, ErrorCode> {
-        let mut counts = Counts { files: 0, directories: 0 };
-        for child in fs::read_dir(directory).map_err(io_code)? {
-            let child = child.map_err(io_code)?;
-            if self.scope.check_resolved(&child.path()).is_err() {
-                return Err(ErrorCode::FilesPermissionDenied);
-            }
-            if child.file_type().map_err(io_code)?.is_dir() {
-                let inner = self.scan(&child.path())?;
-                counts.files += inner.files;
-                counts.directories += inner.directories + 1;
-            } else {
-                counts.files += 1;
-            }
+            fs::remove_dir_all(&entry).map_err(|error| io_code(&error))?;
         }
         Ok(counts)
     }
@@ -150,11 +125,15 @@ impl Context<'_> {
         if self.scope.is_root(&entry) {
             return Err(ErrorCode::FilesOutOfScope);
         }
-        fs::symlink_metadata(&entry).map_err(io_code)?;
+        let metadata = fs::symlink_metadata(&entry).map_err(|error| io_code(&error))?;
         let destination = entry.parent().ok_or(ErrorCode::FilesOutOfScope)?.join(new_name);
         self.scope.check_resolved(&destination).map_err(scope_code)?;
+        if metadata.file_type().is_dir() {
+            // 子樹裡有受保護項目(含改名後會落在排除位置的)就整個拒絕,否則改名可繞過排除清單。
+            files_api::scan_tree(self.scope, &entry, Some(&destination))?;
+        }
         ensure_absent(&destination)?;
-        fs::rename(&entry, &destination).map_err(io_code)?;
+        fs::rename(&entry, &destination).map_err(|error| io_code(&error))?;
         Ok(destination.to_string_lossy().into_owned())
     }
 
@@ -177,7 +156,7 @@ impl Context<'_> {
             return Err(ErrorCode::FilesNotDirectory);
         }
         ensure_absent(&entry)?;
-        fs::create_dir(&entry).map_err(io_code)
+        fs::create_dir(&entry).map_err(|error| io_code(&error))
     }
 
     /// 請求的路徑對應的項目本身:上層資料夾解析 symlink 並過範圍檢查,最後一段名稱不跟隨(連結就是連結)。
@@ -192,45 +171,16 @@ impl Context<'_> {
     }
 }
 
-struct Counts {
-    files: i64,
-    directories: i64,
-}
-
 /// 目的地不能已有任何東西(含壞掉的 symlink)。
 fn ensure_absent(path: &Path) -> Result<(), ErrorCode> {
     match fs::symlink_metadata(path) {
         Ok(_) => Err(ErrorCode::FilesAlreadyExists),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(io_code(error)),
+        Err(error) => Err(io_code(&error)),
     }
 }
 
 /// 單一名稱:不空、不是 `.`／`..`、不含任一平台的路徑分隔符號與控制字元。
 fn is_plain_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\']) && !name.chars().any(char::is_control)
-}
-
-fn scope_code(error: ScopeError) -> ErrorCode {
-    match error {
-        ScopeError::InvalidPath => ErrorCode::InvalidMessage,
-        ScopeError::OutOfScope => ErrorCode::FilesOutOfScope,
-        ScopeError::NotFound => ErrorCode::FilesNotFound,
-        ScopeError::PermissionDenied => ErrorCode::FilesPermissionDenied,
-    }
-}
-
-fn io_code(error: std::io::Error) -> ErrorCode {
-    match error.kind() {
-        ErrorKind::NotFound => ErrorCode::FilesNotFound,
-        ErrorKind::PermissionDenied => ErrorCode::FilesPermissionDenied,
-        _ => ErrorCode::InternalError,
-    }
-}
-
-fn code_name(code: ErrorCode) -> String {
-    serde_json::to_value(code)
-        .ok()
-        .and_then(|value| value.as_str().map(str::to_owned))
-        .unwrap_or_else(|| "internal_error".to_owned())
 }

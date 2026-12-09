@@ -7,7 +7,7 @@ use std::path::Path;
 
 use crate::atomic_file;
 use crate::file_scope::{FileScope, ScopeError, ScopedPath};
-use crate::files_api::TEXT_MAXIMUM_BYTES;
+use crate::files_api::{self, TEXT_MAXIMUM_BYTES, code_name, error, scope_code, scope_message};
 use crate::host_files;
 use crate::protocol::{ErrorCode, FilesTextRead, FilesTextReadResult, FilesTextWrite, FilesTextWriteResult, FilesTextWriteStatus};
 
@@ -21,12 +21,7 @@ pub struct WriteOutcome {
 }
 
 fn scope_failure(error: ScopeError) -> Failure {
-    match error {
-        ScopeError::InvalidPath => (ErrorCode::InvalidMessage, "path must be an absolute path"),
-        ScopeError::OutOfScope => (ErrorCode::FilesOutOfScope, "path is outside the allowed roots"),
-        ScopeError::NotFound => (ErrorCode::FilesNotFound, "no such file"),
-        ScopeError::PermissionDenied => (ErrorCode::FilesPermissionDenied, "permission denied"),
-    }
+    (scope_code(error), scope_message(error))
 }
 
 fn io_failure(error: &std::io::Error) -> Failure {
@@ -131,21 +126,13 @@ fn write_inner(request: &FilesTextWrite, state_directory: &Path, home: Option<&P
     })
 }
 
-/// 稽核用的穩定錯誤碼字串。
-pub fn code_name(code: ErrorCode) -> String {
-    serde_json::to_value(code)
-        .ok()
-        .and_then(|value| value.as_str().map(str::to_owned))
-        .unwrap_or_else(|| "error".to_owned())
-}
-
 /// 連線層入口:`files.text.read`。
 pub(crate) async fn handle_read(request: FilesTextRead, state_directory: &Path, home: Option<&Path>) -> crate::protocol::ServerMessage {
     let request_id = request.request_id.clone();
     let (state_directory, home) = (state_directory.to_owned(), home.map(Path::to_owned));
     match crate::http::blocking(move || read(request, &state_directory, home.as_deref())).await {
         Ok(result) => crate::protocol::ServerMessage::FilesTextReadResult(result),
-        Err((code, message)) => crate::connection::error(Some(request_id), code, message),
+        Err((code, message)) => error(Some(request_id), code, message),
     }
 }
 
@@ -162,19 +149,9 @@ pub(crate) async fn handle_write(
     let path = request.path.clone();
     let request_id = request.request_id.clone();
     let outcome = crate::http::blocking(move || write(&request, &state_directory, home.as_deref())).await;
-    audit.record(
-        crate::audit_log::AuditEvent::FilesAction {
-            device_id: device_id.to_owned(),
-            action: "text_write",
-            path,
-            destination_path: None,
-            result: outcome.audit_result,
-            size: Some(outcome.audit_size),
-        },
-        std::time::SystemTime::now(),
-    );
+    files_api::record_action(audit, device_id, "text_write", path, None, outcome.audit_result, Some(outcome.audit_size));
     match outcome.result {
         Ok(result) => crate::protocol::ServerMessage::FilesTextWriteResult(result),
-        Err((code, message)) => crate::connection::error(Some(request_id), code, message),
+        Err((code, message)) => error(Some(request_id), code, message),
     }
 }

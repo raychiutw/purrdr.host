@@ -13,10 +13,10 @@
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::SystemTime;
 
-use crate::audit_log::{AuditEvent, AuditLog};
+use crate::audit_log::AuditLog;
 use crate::file_scope::{self, FileScope, ScopeError};
+use crate::files_api::{self, code_name, io_code, scope_code};
 use crate::host_files;
 use crate::protocol::{ErrorCode, FilesCopyResult, FilesItemResult, FilesMoveResult, ServerMessage};
 
@@ -58,16 +58,14 @@ pub fn handle(
 ) -> ServerMessage {
     let outcomes = transfer(scope, mode, paths, destination_directory);
     for outcome in &outcomes {
-        audit.record(
-            AuditEvent::FilesAction {
-                device_id: device_id.to_owned(),
-                action: mode.action(),
-                path: outcome.path.clone(),
-                destination_path: outcome.destination.as_ref().map(|path| path.to_string_lossy().into_owned()),
-                result: outcome.error.map_or_else(|| "ok".to_owned(), error_name),
-                size: None,
-            },
-            SystemTime::now(),
+        files_api::record_action(
+            audit,
+            device_id,
+            mode.action(),
+            outcome.path.clone(),
+            outcome.destination.as_ref().map(|path| path.to_string_lossy().into_owned()),
+            outcome.error.map_or_else(|| "ok".to_owned(), code_name),
+            None,
         );
     }
     let results = outcomes
@@ -89,13 +87,6 @@ pub fn handle(
         Mode::Move => ServerMessage::FilesMoveResult(FilesMoveResult { request_id, results }),
         Mode::Copy => ServerMessage::FilesCopyResult(FilesCopyResult { request_id, results }),
     }
-}
-
-fn error_name(code: ErrorCode) -> String {
-    serde_json::to_value(code)
-        .ok()
-        .and_then(|value| value.as_str().map(str::to_owned))
-        .unwrap_or_else(|| "internal_error".to_owned())
 }
 
 pub fn transfer(scope: &FileScope, mode: Mode, paths: &[String], destination_directory: &str) -> Vec<Outcome> {
@@ -123,25 +114,6 @@ pub fn transfer_with(scope: &FileScope, mode: Mode, paths: &[String], destinatio
             outcome
         })
         .collect()
-}
-
-fn scope_code(error: ScopeError) -> ErrorCode {
-    match error {
-        ScopeError::InvalidPath => ErrorCode::InvalidMessage,
-        ScopeError::OutOfScope => ErrorCode::FilesOutOfScope,
-        ScopeError::NotFound => ErrorCode::FilesNotFound,
-        ScopeError::PermissionDenied => ErrorCode::FilesPermissionDenied,
-    }
-}
-
-fn io_code(error: &io::Error) -> ErrorCode {
-    match error.kind() {
-        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => ErrorCode::FilesPermissionDenied,
-        ErrorKind::NotFound => ErrorCode::FilesNotFound,
-        ErrorKind::AlreadyExists => ErrorCode::FilesAlreadyExists,
-        ErrorKind::NotADirectory => ErrorCode::FilesNotDirectory,
-        _ => ErrorCode::InternalError,
-    }
 }
 
 fn resolve_destination(scope: &FileScope, requested: &str) -> Result<PathBuf, Failure> {
@@ -177,8 +149,14 @@ fn run(scope: &FileScope, mode: Mode, requested: &str, directory: &Path, rename:
     if metadata.is_dir() && host_files::is_under_or_same(directory, &source) {
         return Err(ErrorCode::FilesOutOfScope);
     }
+    // 目的本身不能落在排除位置(搬進 .config 的 gh 之類)。
+    scope.check_resolved(&target).map_err(scope_code)?;
     if exists(&target) {
         return Err(ErrorCode::FilesAlreadyExists);
+    }
+    if mode == Mode::Move && metadata.is_dir() {
+        // 搬移不略過任何東西:子樹有受保護項目(含搬完會落在排除位置的)就整個拒絕,否則搬移可繞過排除清單。
+        files_api::scan_tree(scope, &source, Some(&target))?;
     }
     match mode {
         Mode::Copy => copy_item(scope, &source, &target),

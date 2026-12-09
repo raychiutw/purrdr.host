@@ -492,3 +492,140 @@ async fn every_delete_rename_and_mkdir_is_audited_without_content() {
     let log = std::fs::read_to_string(fixture.state.join("logs").join("audit.log")).unwrap();
     assert!(!log.contains("SECRET-CONTENT"), "稽核不含檔案內容");
 }
+
+// ---- 改名不能繞過排除清單(排除項目的上層資料夾) ----
+
+/// 建出含受保護項目的資料夾,回傳(資料夾, 受保護檔案)。
+fn protected_tree(home: &Path, folder: &str, protected: &str) -> (PathBuf, PathBuf) {
+    let root = home.join(folder);
+    let file = root.join(protected);
+    write(&file, "SECRET");
+    write(&root.join("plain.txt"), "plain");
+    (root, file)
+}
+
+#[tokio::test]
+async fn rename_refuses_the_parent_of_a_protected_item_and_the_secret_stays_unreadable() {
+    for (folder, protected, new_name) in [
+        (".config", "gh/hosts.yml", "cfg"),
+        ("Library", "Keychains/login.keychain", "lib2"),
+        (".claude", ".credentials.json", "claude2"),
+    ] {
+        let fixture = Fixture::start().await;
+        let (root, file) = protected_tree(&fixture.home, folder, protected);
+        let mut client = fixture.client().await;
+
+        let reply = client
+            .request(json!({"type": "files.rename", "request_id": "n1", "path": text(&root), "new_name": new_name}))
+            .await;
+
+        assert_eq!(reply["type"], "error", "{folder}");
+        assert_eq!(reply["code"], "files_permission_denied", "{folder}");
+        assert!(file.exists(), "{folder}");
+        assert!(!fixture.home.join(new_name).exists(), "{folder}");
+        let renamed_secret = fixture.home.join(new_name).join(protected);
+        let read = client
+            .request(json!({"type": "files.text.read", "request_id": "r1", "path": text(&renamed_secret)}))
+            .await;
+        assert_eq!(read["type"], "error", "{folder}");
+    }
+}
+
+#[tokio::test]
+async fn rename_still_works_for_an_ordinary_folder_tree() {
+    let fixture = Fixture::start().await;
+    let folder = fixture.home.join("project");
+    write(&folder.join("src").join("a.rs"), "a");
+    let mut client = fixture.client().await;
+
+    let reply = client
+        .request(json!({"type": "files.rename", "request_id": "n1", "path": text(&folder), "new_name": "renamed"}))
+        .await;
+
+    assert_eq!(reply["type"], "files.rename.result");
+    assert!(fixture.home.join("renamed").join("src").join("a.rs").exists());
+}
+
+#[tokio::test]
+async fn rename_refuses_a_new_name_that_would_complete_a_protected_location() {
+    let fixture = Fixture::start().await;
+    let plant = fixture.home.join("plant");
+    write(&plant.join("a"), "a");
+    let mut client = fixture.client().await;
+
+    let reply = client
+        .request(json!({"type": "files.rename", "request_id": "n1", "path": text(&plant), "new_name": ".ssh"}))
+        .await;
+
+    assert_eq!(reply["type"], "error");
+    assert!(plant.join("a").exists());
+    assert!(!fixture.home.join(".ssh").exists());
+}
+
+#[tokio::test]
+async fn rename_refuses_when_a_descendant_would_land_on_a_protected_location() {
+    let fixture = Fixture::start().await;
+    let source = fixture.home.join(".local").join("tmp-share");
+    write(&source.join("keyrings").join("k"), "k");
+    let mut client = fixture.client().await;
+
+    let reply = client
+        .request(json!({"type": "files.rename", "request_id": "n1", "path": text(&source), "new_name": "share"}))
+        .await;
+
+    assert_eq!(reply["type"], "error");
+    assert!(source.join("keyrings").join("k").exists());
+    assert!(!fixture.home.join(".local").join("share").exists());
+}
+
+// ---- delete 與 symlink 指進排除區 ----
+
+#[cfg(unix)]
+#[tokio::test]
+async fn delete_of_a_symlink_into_a_protected_folder_removes_only_the_link() {
+    let fixture = Fixture::start().await;
+    let (secret_folder, secret) = protected_tree(&fixture.home, ".config", "gh/hosts.yml");
+    let link = fixture.home.join("shortcut");
+    std::os::unix::fs::symlink(secret_folder.join("gh"), &link).unwrap();
+    let mut client = fixture.client().await;
+
+    let reply = client
+        .request(json!({"type": "files.delete", "request_id": "d1", "paths": [text(&link)]}))
+        .await;
+
+    assert_eq!(reply["results"][0]["ok"], true);
+    assert!(secret.exists());
+    assert!(std::fs::symlink_metadata(&link).is_err());
+}
+
+// ---- 錯誤碼與 move/copy 一致 ----
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mkdir_rename_and_delete_in_a_read_only_folder_report_permission_denied() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::start().await;
+    let locked = fixture.home.join("locked");
+    write(&locked.join("a.txt"), "a");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let is_unrestricted = std::fs::File::create(locked.join("probe")).is_ok();
+    let mut client = fixture.client().await;
+
+    let rename = client
+        .request(json!({"type": "files.rename", "request_id": "n1", "path": text(&locked.join("a.txt")), "new_name": "b.txt"}))
+        .await;
+    let mkdir = client
+        .request(json!({"type": "files.mkdir", "request_id": "m1", "path": text(&locked.join("new"))}))
+        .await;
+    let delete = client
+        .request(json!({"type": "files.delete", "request_id": "d1", "paths": [text(&locked.join("a.txt"))]}))
+        .await;
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    if is_unrestricted {
+        return; // root 不受權限位元限制,無法重現。
+    }
+    assert_eq!(rename["code"], "files_permission_denied");
+    assert_eq!(mkdir["code"], "files_permission_denied");
+    assert_eq!(delete["results"][0]["error_code"], "files_permission_denied");
+}

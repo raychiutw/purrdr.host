@@ -480,3 +480,106 @@ async fn a_rename_failure_other_than_crossing_disks_is_reported_without_copying(
     assert_eq!(outcomes[0].error, Some(ErrorCode::FilesPermissionDenied));
     assert!(file.exists() && names(&destination).is_empty());
 }
+
+// ---- 搬移不能繞過排除清單 ----
+
+#[tokio::test]
+async fn move_refuses_the_parent_of_a_protected_item_and_leaves_it_untouched() {
+    for (folder, protected) in [
+        (".config", "gh/hosts.yml"),
+        ("Library", "Keychains/login.keychain"),
+        (".claude", ".credentials.json"),
+    ] {
+        let fixture = Fixture::start().await;
+        let source = fixture.folder(folder);
+        let secret = source.join(protected);
+        std::fs::create_dir_all(secret.parent().unwrap()).unwrap();
+        std::fs::write(&secret, "SECRET").unwrap();
+        std::fs::write(source.join("plain.txt"), "p").unwrap();
+        let destination = fixture.folder("elsewhere");
+        let mut client = fixture.client().await;
+
+        let reply = client.request(request("files.move", &[&source], &destination)).await;
+
+        assert_eq!(reply["results"][0]["ok"], false, "{folder}");
+        assert_eq!(reply["results"][0]["error_code"], "files_permission_denied", "{folder}");
+        assert!(secret.exists(), "{folder}");
+        assert!(source.join("plain.txt").exists(), "{folder}");
+        assert!(names(&destination).is_empty(), "{folder}");
+        let read = client
+            .request(json!({"type": "files.text.read", "request_id": "r", "path": text(&destination.join(folder).join(protected))}))
+            .await;
+        assert_eq!(read["type"], "error", "{folder}");
+    }
+}
+
+#[tokio::test]
+async fn move_still_works_for_an_ordinary_folder_tree() {
+    let fixture = Fixture::start().await;
+    let source = fixture.folder("project");
+    std::fs::create_dir_all(source.join("src")).unwrap();
+    std::fs::write(source.join("src/a.rs"), "a").unwrap();
+    let destination = fixture.folder("archive");
+    let mut client = fixture.client().await;
+
+    let reply = client.request(request("files.move", &[&source], &destination)).await;
+
+    assert_eq!(reply["results"][0]["ok"], true);
+    assert!(destination.join("project/src/a.rs").exists());
+}
+
+#[tokio::test]
+async fn move_and_copy_refuse_a_destination_that_completes_a_protected_location() {
+    let fixture = Fixture::start().await;
+    let source = fixture.folder("gh");
+    std::fs::write(source.join("a"), "a").unwrap();
+    let destination = fixture.folder(".config");
+    let mut client = fixture.client().await;
+
+    for kind in ["files.move", "files.copy"] {
+        let reply = client.request(request(kind, &[&source], &destination)).await;
+        assert_eq!(reply["results"][0]["ok"], false, "{kind}");
+        assert!(!destination.join("gh").exists(), "{kind}");
+    }
+    assert!(source.join("a").exists());
+}
+
+#[tokio::test]
+async fn move_refuses_when_a_descendant_would_land_on_a_protected_location() {
+    let fixture = Fixture::start().await;
+    let source = fixture.folder("share");
+    std::fs::create_dir_all(source.join("keyrings")).unwrap();
+    std::fs::write(source.join("keyrings/k"), "k").unwrap();
+    let destination = fixture.folder(".local");
+    let mut client = fixture.client().await;
+
+    let reply = client.request(request("files.move", &[&source], &destination)).await;
+
+    assert_eq!(reply["results"][0]["ok"], false);
+    assert!(source.join("keyrings/k").exists());
+    assert!(!destination.join("share").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn copy_skips_protected_children_and_refuses_a_link_into_the_protected_area() {
+    let fixture = Fixture::start().await;
+    let source = fixture.folder("project");
+    std::fs::write(source.join(".env"), "TOKEN=1").unwrap();
+    std::fs::write(source.join("a.txt"), "a").unwrap();
+    let destination = fixture.folder("archive");
+    let mut client = fixture.client().await;
+    let reply = client.request(request("files.copy", &[&source], &destination)).await;
+    assert_eq!(reply["results"][0]["ok"], true);
+    assert_eq!(names(&destination.join("project")), vec!["a.txt".to_owned()]);
+
+    let secret = fixture.folder(".config").join("gh");
+    std::fs::create_dir_all(&secret).unwrap();
+    std::fs::write(secret.join("hosts.yml"), "S").unwrap();
+    let linked = fixture.folder("linked");
+    std::os::unix::fs::symlink(&secret, linked.join("gh")).unwrap();
+    let destination2 = fixture.folder("archive2");
+    let reply = client.request(request("files.copy", &[&linked], &destination2)).await;
+    assert_eq!(reply["results"][0]["ok"], false);
+    assert!(names(&destination2).is_empty());
+}
