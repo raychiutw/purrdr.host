@@ -89,6 +89,14 @@ fn resolve(arguments: &[String], platform: Platform, environment: &SocketEnviron
 /// 第一個請求標頭的長度上限:超過還沒讀到結尾就原樣轉送,不標記。
 const FIRST_REQUEST_HEAD_LIMIT: usize = 16 * 1024;
 
+/// 第一批位元組還可能是 WebSocket 升級請求(`GET …`)就繼續等標頭收完;一看就不是(或已經太長)就立刻原樣轉送,
+/// 橋接對其他位元組維持單純的位元組管道,不能因為等一個永遠不會來的標頭結尾而卡住。
+fn keep_buffering_first_request(buffered: &[u8]) -> bool {
+    const START: &[u8] = b"GET ";
+    let compared = buffered.len().min(START.len());
+    buffered[..compared] == START[..compared] && buffered.len() < FIRST_REQUEST_HEAD_LIMIT
+}
+
 /// 在完整的 HTTP 請求標頭的請求行之後加 `X-Purrdr-Bridge`(主機服務據此認出 SSH 橋接);標頭還不完整回 None。
 fn with_bridge_header(buffered: &[u8], token: &str) -> Option<Vec<u8>> {
     let head_end = buffered.windows(4).position(|window| window == b"\r\n\r\n")?;
@@ -117,7 +125,7 @@ fn copy_app_to_service(reader: &mut impl Read, writer: &mut impl Write, token: O
                 buffered = marked;
                 break;
             }
-            if buffered.len() >= FIRST_REQUEST_HEAD_LIMIT {
+            if !keep_buffering_first_request(&buffered) {
                 break;
             }
         }
@@ -172,6 +180,17 @@ mod tests {
             String::from_utf8(marked).unwrap(),
             "GET /v1/ws HTTP/1.1\r\nx-purrdr-bridge: tok\r\nHost: x\r\nUpgrade: websocket\r\n\r\nrest"
         );
+    }
+
+    #[test]
+    fn only_something_that_may_be_a_get_request_is_held_back_until_its_head_is_complete() {
+        assert!(keep_buffering_first_request(b"G"));
+        assert!(keep_buffering_first_request(b"GET /v1/ws HTTP/1.1\r\nHo"));
+        assert!(!keep_buffering_first_request(b"\x16\x03\x01"), "不是 HTTP:立刻轉送");
+        assert!(!keep_buffering_first_request(b"POST / HTTP/1.1\r\n"));
+        assert!(!keep_buffering_first_request(&[0u8, 1, 2, 3]));
+        let long = [b"GET /".to_vec(), vec![b'a'; FIRST_REQUEST_HEAD_LIMIT]].concat();
+        assert!(!keep_buffering_first_request(&long), "標頭太長:原樣轉送");
     }
 
     #[test]

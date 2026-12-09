@@ -2410,7 +2410,7 @@ dependencies = [
 
 [[package]]
 name = "purrdr-host-service"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "alacritty_terminal",
  "axum",

@@ -2,7 +2,7 @@
 
 主機服務每個版本的更新內容。發行時 Release 頁面會帶上對應版本這一段;發新版前先在最上面加一段 `## <版本>`。
 
-## 未發行
+## 0.24.0
 
 - 主機日誌多記每條連線的第一個請求:收到的時間與訊息種類(只記種類與毫秒,不記內容、路徑或權杖)、第一個回應送出的時間,連線在這之前就結束也會記是卡在哪一步。「手機說連上後卡住」時,可以從日誌分辨是主機沒收到請求、收到了沒回應,還是連線上沒有人說話。三種連線方式(HTTPS、SSH、中繼)都有。行文字樣:`app first request transport=… device_id=… type=… after_connect_ms=… at=…`、`app first response … after_request_ms=… at=…`、`app closed before first request／response …`。
 - 日誌記下每條連線走哪個入口:稽核紀錄的「連上」事件多一個 `transport`(`https`、`ssh` 或 `relay`),主機日誌每條連線都記一行連上與斷開(含傳輸,不含任何權杖或內容),同一支手機同時走兩條路時看得出來。已配對裝置列表(`devices.list`)也會回報每支裝置目前連著的傳輸(需要新版 app 才會顯示)。SSH 橋接以主機服務資料夾裡一個只有本人可讀的 `bridge-token` 檔案標記,不需要設定。
