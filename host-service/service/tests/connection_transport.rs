@@ -107,3 +107,45 @@ async fn devices_list_reports_the_transports_currently_connected_and_forgets_the
     let log = service.stored_files();
     assert!(log.contains("app disconnected transport=ssh device_id="), "{log}");
 }
+
+fn service_log(service: &TestHostService) -> String {
+    std::fs::read_to_string(service.state_path.join("logs").join("host-service.log")).unwrap_or_default()
+}
+
+#[tokio::test]
+async fn the_first_request_and_first_response_are_logged_per_connection_with_the_transport_and_no_content() {
+    let (_herdr, service) = service().await;
+    let mut https = direct(&service, None).await;
+    https
+        .request(json!({"type": "hello", "request_id": "h", "protocol_version": 1, "note": "SECRETCONTENT"}))
+        .await;
+    https.request(json!({"type": "agents.list", "request_id": "a"})).await;
+    let mut ssh = bridged(&service).await;
+    hello(&mut ssh).await;
+
+    let log = service_log(&service);
+    for transport in ["https", "ssh"] {
+        assert_eq!(log.matches(&format!("app first request transport={transport} device_id=")).count(), 1, "{log}");
+        assert_eq!(log.matches(&format!("app first response transport={transport} device_id=")).count(), 1, "{log}");
+    }
+    assert!(log.contains(" type=hello after_connect_ms="), "{log}");
+    assert!(
+        !log.contains("agents.list") && !log.contains("SECRETCONTENT"),
+        "只記第一個請求的種類,不記內容:{log}"
+    );
+}
+
+#[tokio::test]
+async fn a_connection_that_says_nothing_is_logged_as_closed_before_the_first_request() {
+    let (_herdr, service) = service().await;
+    {
+        let _silent = direct(&service, None).await;
+    }
+    for _ in 0..50 {
+        if service_log(&service).contains("app closed before first request transport=https device_id=") {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("{}", service_log(&service));
+}

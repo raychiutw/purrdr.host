@@ -144,14 +144,16 @@ const CLOSE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// 帶較新版本列舉值的訊息在解碼後就被拒絕，處理流程不會看到 `Unrecognized`。
 pub(crate) const UNRECOGNIZED_VALUE_REJECTED: &str = "帶不認得列舉值的訊息已在解碼後拒絕";
 
-/// drop 時寫一行日誌:`serve` 不論從哪個出口結束都會記到斷線。
+/// drop 時寫日誌:`serve` 不論從哪個出口結束都會記到斷線,還沒送出第一個請求或回應的先記在哪一步結束(#321)。
 struct ConnectionLogLine {
     log: crate::service_log::ServiceLog,
     line: String,
+    first_request: crate::first_request_log::FirstRequestProbe,
 }
 
 impl Drop for ConnectionLogLine {
     fn drop(&mut self) {
+        self.first_request.closed();
         self.log.record(&self.line);
     }
 }
@@ -181,9 +183,11 @@ pub(crate) async fn serve(
     );
     // 連線期間登記在全主機共用的表裡(`devices.list` 回報),不論怎麼結束都由守衛登出並記一行斷線。
     let _live = context.live_connections.register(&device.device_id, transport);
+    let first_request = crate::first_request_log::FirstRequestProbe::new(context.log.clone(), transport.as_str(), &device.device_id);
     let _ended = ConnectionLogLine {
         log: context.log.clone(),
         line: format!("app disconnected transport={} device_id={}", transport.as_str(), device.device_id),
+        first_request: first_request.clone(),
     };
     context
         .log
@@ -210,6 +214,7 @@ pub(crate) async fn serve(
             subscriptions: subscription_queues.clone(),
             terminal_frames: terminal_frame_queue,
             legacy_app: legacy_app.clone(),
+            first_request: first_request.clone(),
         },
         heartbeat.interval,
     ));
@@ -305,6 +310,7 @@ pub(crate) async fn serve(
                 idle_deadline = tokio::time::Instant::now() + heartbeat.timeout;
                 match frame {
                     InboundFrame::Text(text) => {
+                        first_request.request_arrived(&text);
                         let _ = requests.send(text).await;
                     }
                     InboundFrame::Binary => {
@@ -442,6 +448,8 @@ struct OutboundSources {
     terminal_frames: mpsc::Receiver<ServerMessage>,
     /// app 比 0.56.0 舊：送出前換掉它不認得的錯誤碼。
     legacy_app: Arc<AtomicBool>,
+    /// 第一個回應送出時記時間(#321)。
+    first_request: crate::first_request_log::FirstRequestProbe,
 }
 
 /// 依序送出訊息，並每 `ping_interval` 送一次 ping。回應優先於訂閱推送，訂閱結果才不會晚於它的第一則事件。
@@ -452,6 +460,7 @@ async fn write_outbound(mut outgoing: Outgoing, sources: OutboundSources, ping_i
         subscriptions,
         mut terminal_frames,
         legacy_app,
+        first_request,
     } = sources;
     let encode = |message: ServerMessage| {
         if legacy_app.load(Ordering::Acquire) {
@@ -462,7 +471,7 @@ async fn write_outbound(mut outgoing: Outgoing, sources: OutboundSources, ping_i
     };
     let mut pings = tokio::time::interval_at(tokio::time::Instant::now() + ping_interval, ping_interval);
     loop {
-        let (frame, last) = tokio::select! {
+        let (frame, last, is_response) = tokio::select! {
             biased;
             code = &mut ending => {
                 if let Ok(code) = code {
@@ -473,16 +482,19 @@ async fn write_outbound(mut outgoing: Outgoing, sources: OutboundSources, ping_i
                 return;
             }
             item = queue.recv() => match item {
-                Some(Outbound::Message(message)) => (encode(message), false),
-                Some(Outbound::Close(frame)) => (frame, true),
+                Some(Outbound::Message(message)) => (encode(message), false, true),
+                Some(Outbound::Close(frame)) => (frame, true, false),
                 None => return,
             },
-            Some(frame) = terminal_frames.recv() => (encode(frame), false),
-            _ = pings.tick() => (OutboundFrame::Ping, false),
-            text = subscriptions.next() => (OutboundFrame::Text(text), false),
+            Some(frame) = terminal_frames.recv() => (encode(frame), false, false),
+            _ = pings.tick() => (OutboundFrame::Ping, false, false),
+            text = subscriptions.next() => (OutboundFrame::Text(text), false, false),
         };
         if outgoing.send(frame).await.is_err() || last {
             return;
+        }
+        if is_response {
+            first_request.response_sent();
         }
     }
 }
