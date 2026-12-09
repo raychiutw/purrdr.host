@@ -439,4 +439,44 @@ mod tests {
             Err(ScopeError::OutOfScope)
         );
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_root_normalizes_and_works_as_a_root() {
+        assert_eq!(normalize("C:\\"), Some(PathBuf::from("C:\\")));
+        assert_eq!(normalize("c:/a/../.."), Some(PathBuf::from("c:\\")));
+        assert_eq!(normalize("C:/Users/demo/../x"), Some(PathBuf::from("C:\\Users\\x")));
+
+        // 磁碟機根目錄當允許的根目錄:底下的暫存檔在範圍內,根目錄本身是根目錄。
+        let temporary = tempfile::tempdir().unwrap();
+        let real = host_files::resolve(temporary.path()).unwrap();
+        let drive_root = PathBuf::from(format!("{}\\", &text(&real)[..2]));
+        let scope = FileScope::new(vec![drive_root.clone()], &real.join("state"));
+        std::fs::write(real.join("f.txt"), "x").unwrap();
+
+        assert!(scope.is_root(&drive_root));
+        assert!(scope.resolve_existing(text(&real.join("f.txt"))).is_ok());
+        assert_eq!(
+            scope.resolve(&format!("{}\\..\\..\\..\\..", text(&real))).map(|scoped| scoped.resolved),
+            Ok(drive_root)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_root_is_matched_regardless_of_drive_letter_and_folder_case() {
+        let fixture = fixture();
+        std::fs::write(fixture.home.join("Notes.md"), "x").unwrap();
+        let lower = text(&fixture.home.join("Notes.md")).to_lowercase();
+
+        let scoped = fixture.scope.resolve_existing(&lower).unwrap();
+
+        assert!(fixture.scope.is_root(Path::new(&text(&fixture.home).to_uppercase())));
+        assert!(host_files::is_under_or_same(&scoped.resolved, &fixture.home));
+    }
 }
+
+// 需要執行 cmd(建 junction、查 8.3 短名)的 Windows 測試放另一個檔案:守門測試 no_command_execution 只允許列出的檔案執行子行程。
+#[cfg(all(test, windows))]
+#[path = "file_scope_windows_tests.rs"]
+mod windows_tests;

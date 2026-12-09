@@ -227,53 +227,33 @@ async fn changing_the_roots_is_audited_without_a_device() {
     assert_eq!(events[1]["action"], "removed");
 }
 
-/// 其餘 `files.*` 的最小請求(欄位依 schema)。
-fn other_files_requests() -> Vec<(&'static str, Value, bool)> {
+/// 唯讀裝置的寫入類 `files.*` 的最小請求(欄位依 schema);其餘 files.* 的行為各自在 files_*.rs。
+fn write_class_files_requests() -> Vec<(&'static str, Value)> {
     vec![
-        ("files.delete", json!({"type": "files.delete", "request_id": "q", "paths": ["/x"]}), true),
+        ("files.delete", json!({"type": "files.delete", "request_id": "q", "paths": ["/x"]})),
         (
             "files.rename",
             json!({"type": "files.rename", "request_id": "q", "path": "/x", "new_name": "y"}),
-            true,
         ),
-        ("files.mkdir", json!({"type": "files.mkdir", "request_id": "q", "path": "/x"}), true),
-        // files.move／files.copy 已在 #302 實作,測試在 files_transfer.rs。
-        // files.text.* 已由 #300 實作,測試在 files_text.rs。
+        ("files.mkdir", json!({"type": "files.mkdir", "request_id": "q", "path": "/x"})),
     ]
 }
 
 #[tokio::test]
-async fn files_messages_not_implemented_yet_answer_files_unsupported_without_closing_the_connection() {
+async fn a_read_only_device_is_refused_for_every_write_class_files_message_and_stays_connected() {
     let fixture = Fixture::start().await;
-    let mut client = fixture.client().await;
+    let mut client = fixture.read_only_client().await;
 
-    for (name, request, _) in other_files_requests() {
-        if matches!(name, "files.delete" | "files.rename" | "files.mkdir") {
-            continue; // #301 已實作,測試在 files_mutate.rs
-        }
+    for (name, request) in write_class_files_requests() {
         let reply = client.request(request).await;
-        assert_eq!(reply["type"], "error", "{name}");
-        assert_eq!(reply["code"], "files_unsupported", "{name}");
-        assert_eq!(reply["request_id"], "q", "{name}");
+        assert_eq!(reply["code"], "read_only_device", "{name}");
     }
     let still_alive = client.request(json!({"type": "files.roots", "request_id": "r9"})).await;
     assert_eq!(still_alive["type"], "files.roots.result");
 }
 
 #[tokio::test]
-async fn a_read_only_device_is_refused_for_every_write_class_files_message_and_nothing_else() {
-    let fixture = Fixture::start().await;
-    let mut client = fixture.read_only_client().await;
-
-    for (name, request, is_write) in other_files_requests() {
-        let reply = client.request(request).await;
-        let expected = if is_write { "read_only_device" } else { "files_unsupported" };
-        assert_eq!(reply["code"], expected, "{name}");
-    }
-}
-
-#[tokio::test]
-async fn welcome_does_not_declare_file_management_until_every_files_message_works() {
+async fn welcome_declares_file_management_because_every_files_message_works() {
     let fixture = Fixture::start().await;
     let mut client = TestClient::connect(&fixture.service).await;
 
@@ -282,7 +262,96 @@ async fn welcome_does_not_declare_file_management_until_every_files_message_work
         .await;
 
     let features: Vec<&str> = welcome["features"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-    assert!(!features.contains(&"file_management"), "{features:?}");
+    assert!(features.contains(&"file_management"), "{features:?}");
+}
+
+impl Fixture {
+    /// 指定 `app_version`(None 表示 hello 沒帶)的連線。
+    async fn client_with_app_version(&self, app_version: Option<&str>) -> TestClient {
+        let mut client = TestClient::connect(&self.service).await;
+        let mut hello = json!({"type": "hello", "request_id": "h1", "protocol_version": 1});
+        if let Some(version) = app_version {
+            hello["app_version"] = json!(version);
+        }
+        assert_eq!(client.request(hello).await["type"], "welcome");
+        client
+    }
+}
+
+/// 範圍外資料夾上的主機取檔／列資料夾／上傳:回應的型別、錯誤碼與訊息。
+async fn legacy_host_file_replies(client: &mut TestClient, outside: &Path) -> Vec<Value> {
+    use base64::Engine;
+    let target = text(&outside.join("a.txt"));
+    let mut replies = Vec::new();
+    for request in [
+        json!({"type": "file.stat", "request_id": "s1", "path": target}),
+        json!({"type": "file.read", "request_id": "s2", "path": target, "offset": 0, "length": 1}),
+        json!({"type": "directory.list", "request_id": "s3", "path": text(outside)}),
+        json!({"type": "folder.upload.start", "request_id": "u1", "folder": text(outside), "name": "up.txt", "size": 3}),
+        json!({"type": "folder.upload.chunk", "request_id": "c1", "upload_id": "u1", "offset": 0,
+               "bytes": base64::engine::general_purpose::STANDARD.encode(b"abc")}),
+    ] {
+        let mut reply = client.request(request).await;
+        // 每次上傳的 id 不影響比對。
+        reply.as_object_mut().unwrap().remove("upload_id");
+        replies.push(reply);
+    }
+    replies
+}
+
+#[tokio::test]
+async fn host_file_access_directory_list_and_folder_upload_are_unchanged_for_old_apps() {
+    let fixture = Fixture::start().await;
+    let outside = fixture.folder("elsewhere");
+    std::fs::write(outside.join("a.txt"), "hello").unwrap();
+    let mut baseline = fixture.client_with_app_version(Some("0.58.0")).await;
+    let expected = legacy_host_file_replies(&mut baseline, &outside).await;
+    std::fs::remove_file(outside.join("up.txt")).unwrap();
+
+    for version in [None, Some("0.55.9"), Some("0.55.0 (123)")] {
+        let mut client = fixture.client_with_app_version(version).await;
+        let replies = legacy_host_file_replies(&mut client, &outside).await;
+        assert_eq!(replies, expected, "{version:?}");
+        assert_eq!(std::fs::read(outside.join("up.txt")).unwrap(), b"abc", "{version:?}");
+        std::fs::remove_file(outside.join("up.txt")).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn an_old_app_that_sends_files_messages_gets_the_same_errors_with_the_legacy_code() {
+    let fixture = Fixture::start().await;
+    let outside = fixture.folder("elsewhere");
+    let request = json!({"type": "files.list", "request_id": "l1", "path": text(&outside)});
+    let mut current = fixture.client_with_app_version(Some("0.58.0")).await;
+    let mut old = fixture.client_with_app_version(Some("0.55.9")).await;
+
+    let new_reply = current.request(request.clone()).await;
+    let old_reply = old.request(request).await;
+
+    assert_eq!(new_reply["code"], "files_out_of_scope");
+    assert_eq!(old_reply["code"], "internal_error");
+    assert_eq!(old_reply["message"], new_reply["message"]);
+    // 沒有斷線。
+    assert_eq!(
+        old.request(json!({"type": "files.roots", "request_id": "r"})).await["type"],
+        "files.roots.result"
+    );
+}
+
+#[tokio::test]
+async fn every_files_message_gives_the_same_reply_on_each_connection() {
+    // WSS、HTTPS、SSH 橋接(PURRDR_TEST_TRANSPORT=bridge 時整份測試改經橋接)與中繼都走 connection::serve 同一條路徑;
+    // 這裡確認同一個主機服務上兩條獨立連線對同一個請求的回應逐欄相同(中繼另在 relay_service.rs)。
+    let fixture = Fixture::start().await;
+    let mut first = fixture.client().await;
+    let mut second = fixture.client().await;
+    let request = json!({"type": "files.list", "request_id": "l1", "path": text(&fixture.home)});
+
+    assert_eq!(first.request(request.clone()).await, second.request(request).await);
+    assert_eq!(
+        first.request(json!({"type": "files.roots", "request_id": "r"})).await,
+        second.request(json!({"type": "files.roots", "request_id": "r"})).await
+    );
 }
 
 #[test]
