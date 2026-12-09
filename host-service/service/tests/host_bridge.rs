@@ -202,7 +202,9 @@ async fn bridge_passes_every_byte_value_through_unchanged() {
         let (mut reader, mut writer) = connection.split();
         let _ = tokio::io::copy(&mut reader, &mut writer).await;
     });
-    let (_bridge, mut byte_stream) = spawn_bridge(&["--port", &port]);
+    // 不吃本機真實的主機服務資料夾(那裡有橋接權杖時才會走標記請求標頭的路徑)。
+    let state = tempfile::tempdir().unwrap();
+    let (_bridge, mut byte_stream) = spawn_bridge(&["--port", &port, "--state-dir", &state.path().to_string_lossy()]);
     let every_byte: Vec<u8> = (0..=255u8).chain(*b"\r\n\x1a\x00\r\r\n\n").collect();
 
     byte_stream.write_all(&every_byte).await.unwrap();
