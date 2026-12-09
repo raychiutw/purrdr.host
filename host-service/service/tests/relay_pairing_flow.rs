@@ -408,6 +408,34 @@ async fn no_approved_device_refuses_before_redeeming_and_the_code_stays_usable()
 }
 
 #[tokio::test]
+async fn only_read_only_approved_devices_refuses_with_no_approver_available_before_redeeming() {
+    let env = setup().await;
+    // 預先配對的可寫入裝置被撤銷,只剩一支唯讀的已核准裝置:有已核准裝置,但沒人能核准新裝置(#312)。
+    let store = purrdr_host_service::device_store::DeviceStore::new(&env.service.state_path);
+    let writable_id = store.devices().unwrap()[0].device_id.clone();
+    env.service.pair_device("唯讀的 iPad", true);
+    store.revoke(&writable_id, std::time::SystemTime::now()).unwrap();
+    let code = env.service.pairing_code(false);
+    let before = store.devices().unwrap().len();
+
+    let mut channel = open_channel(&env, NEW_APP, 1).await;
+    env.connection.app_sends(NEW_APP, &channel.pairing_request(&code, "新的 iPhone", true)).await;
+    let (bytes, failed) = final_status(&env, NEW_APP, &mut channel).await;
+    assert_eq!(
+        (failed["status"].clone(), failed["reason"].clone()),
+        (json!("failed"), json!("no_approver_available"))
+    );
+    assert_eq!(bytes, expected_bytes("pairing_status", "failed_no_approver_available")[1..]);
+    assert_eq!(store.devices().unwrap().len(), before, "拒絕發生在兌換之前:沒有新增待核准裝置");
+    assert!(store.pending_approvals(std::time::SystemTime::now()).unwrap().is_empty());
+    assert!(store.redeem_pairing_code(&code, "x", std::time::SystemTime::now()).is_ok(), "配對碼沒被消耗");
+    let audit = env.service.audit_log();
+    assert!(audit.contains("no_approver_available"));
+    assert!(!audit.contains(&code), "稽核不含配對碼");
+    assert!(!audit.contains("新的 iPhone"), "稽核不含裝置名稱");
+}
+
+#[tokio::test]
 async fn three_free_failures_then_rate_limited_with_doubling_delay_capped_and_reset_after_a_minute() {
     let now = Arc::new(AtomicU64::new(1_000_000));
     let env = setup_with(Some(now.clone())).await;

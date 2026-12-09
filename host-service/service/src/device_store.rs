@@ -95,7 +95,7 @@ enum Flow {
     LegacyApp,
     /// 認得待核准的 app:已有核准裝置時先待核准。
     Approval,
-    /// 經中繼(ADR-0030):沒有已核准裝置就拒絕(`NoApprovedDevice`),在兌換之前判斷,不消耗配對碼、不計猜錯;其餘同 `Approval`。
+    /// 經中繼(ADR-0030):沒有已核准裝置拒絕(`NoApprovedDevice`)、沒有能核准的裝置(都唯讀)拒絕(`NoApproverAvailable`),都在兌換之前判斷,不消耗配對碼、不計猜錯;其餘同 `Approval`。
     Relay,
 }
 
@@ -107,6 +107,8 @@ pub enum PairingFailure {
     Expired,
     /// 只有經中繼的兌換會有:主機上沒有已核准且未撤銷的裝置,中繼路徑永遠不自動核准。
     NoApprovedDevice,
+    /// 只有經中繼的兌換會有:有已核准裝置,但都是唯讀(沒有能核准新裝置的人);與 `NoApprovedDevice` 分開,使用者處置不同(ADR-0030、#312)。
+    NoApproverAvailable,
     Storage(io::Error),
 }
 
@@ -286,6 +288,15 @@ impl DeviceStore {
                     .any(|stored| stored.approval == Approval::Approved && stored.revoked_at.is_none())
             {
                 return Err(PairingFailure::NoApprovedDevice);
+            }
+            // 有已核准裝置但都是唯讀:沒人能核准,新裝置只會待核准到作廢。與上面同在檔案鎖內,先於比對配對碼,不消耗碼、不計猜錯。
+            if flow == Flow::Relay
+                && !state
+                    .devices
+                    .iter()
+                    .any(|stored| stored.approval == Approval::Approved && !stored.read_only && stored.revoked_at.is_none())
+            {
+                return Err(PairingFailure::NoApproverAvailable);
             }
             let matched = state
                 .pairing_codes

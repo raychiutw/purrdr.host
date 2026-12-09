@@ -143,6 +143,11 @@ pub(crate) async fn serve(context: ServiceContext, request: Result<PairingReques
             drop(attempt);
             return finish_pairing(link, failed(FailureReason::NoApprovedDevice)).await;
         }
+        Err(PairingFailure::NoApproverAvailable) => {
+            audit_failure(&context, "no_approver_available");
+            drop(attempt);
+            return finish_pairing(link, failed(FailureReason::NoApproverAvailable)).await;
+        }
         Err(PairingFailure::Storage(_)) => {
             audit_failure(&context, "pairing_unavailable");
             drop(attempt);
