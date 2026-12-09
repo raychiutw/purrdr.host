@@ -88,16 +88,18 @@ pub enum FailureReason {
     InvalidPairingCode,
     RateLimited,
     NoApprovedDevice,
+    NoApproverAvailable,
     UnsupportedVersion,
     InvalidMessage,
     PairingUnavailable,
 }
 
 impl FailureReason {
-    const ALL: [FailureReason; 6] = [
+    const ALL: [FailureReason; 7] = [
         FailureReason::InvalidPairingCode,
         FailureReason::RateLimited,
         FailureReason::NoApprovedDevice,
+        FailureReason::NoApproverAvailable,
         FailureReason::UnsupportedVersion,
         FailureReason::InvalidMessage,
         FailureReason::PairingUnavailable,
@@ -108,6 +110,7 @@ impl FailureReason {
             FailureReason::InvalidPairingCode => "invalid_pairing_code",
             FailureReason::RateLimited => "rate_limited",
             FailureReason::NoApprovedDevice => "no_approved_device",
+            FailureReason::NoApproverAvailable => "no_approver_available",
             FailureReason::UnsupportedVersion => "unsupported_version",
             FailureReason::InvalidMessage => "invalid_message",
             FailureReason::PairingUnavailable => "pairing_unavailable",

@@ -170,6 +170,11 @@ fn messages() -> Value {
             r#"{"v":1,"status":"failed","reason":"no_approved_device"}"#,
         ),
         status_case(
+            "failed_no_approver_available",
+            &failed(FailureReason::NoApproverAvailable, None),
+            r#"{"v":1,"status":"failed","reason":"no_approver_available"}"#,
+        ),
+        status_case(
             "failed_unsupported_version",
             &failed(FailureReason::UnsupportedVersion, None),
             r#"{"v":1,"status":"failed","reason":"unsupported_version"}"#,
