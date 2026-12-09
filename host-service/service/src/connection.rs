@@ -103,6 +103,7 @@ const FEATURE_CODEX_LIVE: &str = "codex_live";
 const FEATURE_CODEX_APPROVAL: &str = "codex_approval";
 const FEATURE_ANTIGRAVITY_APPROVAL: &str = "antigravity_approval";
 const FEATURE_RELAY_MODE: &str = "relay_mode";
+const FEATURE_FILE_MANAGEMENT: &str = "file_management";
 /// 裝置撤銷自己後，這條連線的正常關閉碼與原因。
 const SELF_REVOKED_CLOSE_CODE: u16 = 1000;
 const SELF_REVOKED_CLOSE_REASON: &str = "device_revoked";
@@ -2747,6 +2748,8 @@ impl SharedHandlers {
             FEATURE_CODEX_LIVE.to_owned(),
             FEATURE_CODEX_APPROVAL.to_owned(),
             FEATURE_ANTIGRAVITY_APPROVAL.to_owned(),
+            // files.* 全部可用才宣告(#303);沒有任何情境會讓主機服務關掉整個 files 功能,所以無條件宣告。
+            FEATURE_FILE_MANAGEMENT.to_owned(),
         ];
         // 中繼模式只有主機服務啟用時才宣告(#219)。
         if self.relay.enabled() {

@@ -1,12 +1,11 @@
-//! 主機檔案管理 `files.*` 的處理(raychiutw/purrdr.host#295、ADR-0031)。#297 只實作 `files.roots`;其餘訊息(schema 已定稿)
-//! 在後續票(#298–#302)各自接上,在那之前一律回 `files_unsupported`。所有路徑一律經 `file_scope::FileScope`,不自己碰檔案系統。
-//! `welcome.features` 的 `file_management` 旗標等 `files.*` 全部可用後(#303)才宣告。
+//! 主機檔案管理 `files.*` 的共用部分(raychiutw/purrdr.host#295、ADR-0031):`files.roots` 與上限。各訊息的處理在 `files_*.rs`。
+//! 所有路徑一律經 `file_scope::FileScope`,不自己碰檔案系統。`welcome.features` 的 `file_management` 旗標無條件宣告(#303)。
+//! 錯誤碼 `files_unsupported` 保留在協定裡(只增不改),目前沒有任何情境會回它。
 
 use std::path::Path;
 
-use crate::connection::error;
 use crate::file_roots;
-use crate::protocol::{ErrorCode, FilesLimits, FilesRoot, FilesRootsResult, ServerMessage};
+use crate::protocol::{FilesLimits, FilesRoot, FilesRootsResult, ServerMessage};
 
 /// `files.list` 單頁筆數上限。
 pub const LIST_PAGE_SIZE: u64 = 500;
@@ -40,11 +39,4 @@ pub fn roots(request_id: String, state_directory: &Path, home: Option<&Path>) ->
         add_command_example: file_roots::add_command_example().to_owned(),
         limits: limits(),
     })
-}
-
-/// 還沒實作的 `files.*` 訊息:認得、但這個版本還不能執行。
-/// 目前 `files.*` 都已實作,保留給 #303(沒有 `file_management` 旗標時的一致回應)使用。
-#[allow(dead_code)]
-pub fn unsupported(request_id: String) -> ServerMessage {
-    error(Some(request_id), ErrorCode::FilesUnsupported, "this files.* message is not available yet")
 }
