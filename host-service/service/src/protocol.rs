@@ -2479,26 +2479,26 @@ pub struct PushInstall {
     pub pairing: PushPairing,
 }
 
-/// 中繼模式(0.58.0 起,raychiutw/purrdr.host#219;welcome.features 有 relay_mode 才用):查這台主機的中繼配對與連線狀態。唯讀，唯讀裝置也可用。
+/// 中繼模式(0.58.0 起,raychiutw/purrdr.host#219;welcome.features 有 relay_mode 才用):查這台主機有沒有設中繼配對金鑰與連線狀態。唯讀，唯讀裝置也可用。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RelayStatus {
     pub request_id: String,
 }
 
-/// 設定中繼配對(比照 push.install:寫入類，唯讀裝置被拒絕;重送代表以這把金鑰重新配對)。主機服務存下金鑰與網址(只有本人可讀)，之後向後台領憑證並連上中繼服務。金鑰、網址不合格回 invalid_message。金鑰只寫進主機上的檔案，不記進 log 與稽核紀錄。
+/// 設定中繼配對金鑰(比照 push.install:寫入類，唯讀裝置被拒絕;重送代表以這把金鑰重新配對)。主機服務存下金鑰與網址(只有本人可讀)，之後向後台領憑證並連上中繼服務。金鑰、網址不合格回 invalid_message。金鑰只寫進主機上的檔案，不記進 log 與稽核紀錄。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RelayInstall {
     pub request_id: String,
     pub pairing: RelayPairing,
 }
 
-/// 移除中繼配對(寫入類，唯讀裝置被拒絕):刪掉主機上的金鑰並斷開中繼連線。原本就沒有配對也算成功。後台那一側的撤銷由 app 以 key_hash 向後台做。
+/// 移除中繼配對金鑰(寫入類，唯讀裝置被拒絕):刪掉主機上的金鑰並斷開中繼連線。原本就沒有設金鑰也算成功。後台那一側的撤銷由 app 以 key_hash 向後台做。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RelayRemove {
     pub request_id: String,
 }
 
-/// 中繼配對:金鑰與後台發憑證的網址。不合格回 invalid_message。中繼服務的網址只由後台下發;多餘的欄位靜默略過。
+/// 中繼配對設定:金鑰與後台發憑證的網址。不合格回 invalid_message。中繼服務的網址只由後台下發;多餘的欄位靜默略過。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RelayPairing {
     /// 中繼配對金鑰(64 位小寫 hex);後台以它的雜湊註冊配對。只寫進主機上的檔案，不記進 log 與稽核紀錄。
@@ -2511,7 +2511,7 @@ pub struct RelayPairing {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RelayStatusResult {
     pub request_id: String,
-    /// 這台主機設了中繼配對。
+    /// 這台主機設了中繼配對金鑰。
     pub paired: bool,
     /// 中繼模式的狀態(固定字串):not_configured(沒有配對，不連)、disabled(這個主機服務沒有啟用中繼模式，設了配對也不連)、connecting(領憑證或連線中)、connected(已連上中繼服務)、waiting(失敗，等退避後重試)。app 遇到不認得的值當成連不上。
     pub state: String,
@@ -2529,7 +2529,7 @@ pub struct RelayStatusResult {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RelayInstallResult {
     pub request_id: String,
-    /// 這台主機設了中繼配對。
+    /// 這台主機設了中繼配對金鑰。
     pub paired: bool,
     /// 中繼模式的狀態(固定字串):not_configured(沒有配對，不連)、disabled(這個主機服務沒有啟用中繼模式，設了配對也不連)、connecting(領憑證或連線中)、connected(已連上中繼服務)、waiting(失敗，等退避後重試)。app 遇到不認得的值當成連不上。
     pub state: String,
@@ -2547,7 +2547,7 @@ pub struct RelayInstallResult {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RelayRemoveResult {
     pub request_id: String,
-    /// 這台主機設了中繼配對。
+    /// 這台主機設了中繼配對金鑰。
     pub paired: bool,
     /// 中繼模式的狀態(固定字串):not_configured(沒有配對，不連)、disabled(這個主機服務沒有啟用中繼模式，設了配對也不連)、connecting(領憑證或連線中)、connected(已連上中繼服務)、waiting(失敗，等退避後重試)。app 遇到不認得的值當成連不上。
     pub state: String,

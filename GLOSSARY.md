@@ -31,7 +31,7 @@ _Avoid_: Purrdr 連線助理(舊畫面名稱)、Daemon、Agent、Server、主機
 _Avoid_: Relay、中繼、Tunnel、Proxy
 
 **中繼模式**(Relay mode):
-主機服務用中繼配對金鑰向後台領短效憑證、連上中繼服務，並在那條單一連線上同時服務最多 3 個 app(raychiutw/purrdr.host#219;後台與中繼服務的設計見 purrdr.server 的 ADR-0018、ADR-0019)。沒有中繼配對就完全不建立對外連線;斷線以退避自動重連(上限 30 秒)，每次重連重領憑證。通道上跑與 HTTPS／SSH 同一套主機服務協定。與主機橋接是兩回事。
+主機服務用中繼配對金鑰向後台領短效憑證、連上中繼服務，並在那條單一連線上同時服務最多 3 個 app(raychiutw/purrdr.host#219;後台與中繼服務的設計見 purrdr.server 的 ADR-0018、ADR-0019)。沒有設中繼配對金鑰就完全不建立對外連線;斷線以退避自動重連(上限 30 秒)，每次重連重領憑證。通道上跑與 HTTPS／SSH 同一套主機服務協定。與主機橋接是兩回事。
 _Avoid_: Relay(單獨使用)、轉發、代理
 
 **中繼服務**(Relay service):

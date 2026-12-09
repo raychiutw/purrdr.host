@@ -2239,7 +2239,7 @@
       "required": ["type", "request_id", "device_id", "pairing"]
     },
     "RelayStatus": {
-      "description": "中繼模式(0.58.0 起,raychiutw/purrdr.host#219;welcome.features 有 relay_mode 才用):查這台主機的中繼配對與連線狀態。唯讀，唯讀裝置也可用。",
+      "description": "中繼模式(0.58.0 起,raychiutw/purrdr.host#219;welcome.features 有 relay_mode 才用):查這台主機有沒有設中繼配對金鑰與連線狀態。唯讀，唯讀裝置也可用。",
       "type": "object",
       "properties": {
         "type": { "const": "relay.status" },
@@ -2248,7 +2248,7 @@
       "required": ["type", "request_id"]
     },
     "RelayInstall": {
-      "description": "設定中繼配對(比照 push.install:寫入類，唯讀裝置被拒絕;重送代表以這把金鑰重新配對)。主機服務存下金鑰與網址(只有本人可讀)，之後向後台領憑證並連上中繼服務。金鑰、網址不合格回 invalid_message。金鑰只寫進主機上的檔案，不記進 log 與稽核紀錄。",
+      "description": "設定中繼配對金鑰(比照 push.install:寫入類，唯讀裝置被拒絕;重送代表以這把金鑰重新配對)。主機服務存下金鑰與網址(只有本人可讀)，之後向後台領憑證並連上中繼服務。金鑰、網址不合格回 invalid_message。金鑰只寫進主機上的檔案，不記進 log 與稽核紀錄。",
       "type": "object",
       "x-write": true,
       "properties": {
@@ -2259,7 +2259,7 @@
       "required": ["type", "request_id", "pairing"]
     },
     "RelayRemove": {
-      "description": "移除中繼配對(寫入類，唯讀裝置被拒絕):刪掉主機上的金鑰並斷開中繼連線。原本就沒有配對也算成功。後台那一側的撤銷由 app 以 key_hash 向後台做。",
+      "description": "移除中繼配對金鑰(寫入類，唯讀裝置被拒絕):刪掉主機上的金鑰並斷開中繼連線。原本就沒有設金鑰也算成功。後台那一側的撤銷由 app 以 key_hash 向後台做。",
       "type": "object",
       "x-write": true,
       "properties": {
@@ -2269,7 +2269,7 @@
       "required": ["type", "request_id"]
     },
     "RelayPairing": {
-      "description": "中繼配對:金鑰與後台發憑證的網址。不合格回 invalid_message。中繼服務的網址只由後台下發;多餘的欄位靜默略過。",
+      "description": "中繼配對設定:金鑰與後台發憑證的網址。不合格回 invalid_message。中繼服務的網址只由後台下發;多餘的欄位靜默略過。",
       "type": "object",
       "properties": {
         "key": { "type": "string", "description": "中繼配對金鑰(64 位小寫 hex);後台以它的雜湊註冊配對。只寫進主機上的檔案，不記進 log 與稽核紀錄。" },
@@ -2283,7 +2283,7 @@
       "properties": {
         "type": { "const": "relay.status.result" },
         "request_id": { "type": "string" },
-        "paired": { "type": "boolean", "description": "這台主機設了中繼配對。" },
+        "paired": { "type": "boolean", "description": "這台主機設了中繼配對金鑰。" },
         "state": { "type": "string", "description": "中繼模式的狀態(固定字串):not_configured(沒有配對，不連)、disabled(這個主機服務沒有啟用中繼模式，設了配對也不連)、connecting(領憑證或連線中)、connected(已連上中繼服務)、waiting(失敗，等退避後重試)。app 遇到不認得的值當成連不上。" },
         "last_error": { "type": "string", "description": "最近一次失敗的錯誤碼(固定字串，不含憑證或任何內容):relay_not_enabled、relay_quota_exhausted、relay_pairing_invalid、relay_not_provisioned(後台沒有下發可用的中繼網址，即還沒開通;照退避重試)、relay_unavailable、relay_ping_timeout、invalid_relay_ticket、relay_rejected、relay_unreachable。沒有失敗時省略。" },
         "apps": { "type": "integer", "minimum": 0, "description": "目前經中繼服務連線中的 app 數(最多 3)。" },
@@ -2297,7 +2297,7 @@
       "properties": {
         "type": { "const": "relay.install.result" },
         "request_id": { "type": "string" },
-        "paired": { "type": "boolean", "description": "這台主機設了中繼配對。" },
+        "paired": { "type": "boolean", "description": "這台主機設了中繼配對金鑰。" },
         "state": { "type": "string", "description": "中繼模式的狀態(固定字串):not_configured(沒有配對，不連)、disabled(這個主機服務沒有啟用中繼模式，設了配對也不連)、connecting(領憑證或連線中)、connected(已連上中繼服務)、waiting(失敗，等退避後重試)。app 遇到不認得的值當成連不上。" },
         "last_error": { "type": "string", "description": "最近一次失敗的錯誤碼(固定字串，不含憑證或任何內容):relay_not_enabled、relay_quota_exhausted、relay_pairing_invalid、relay_not_provisioned(後台沒有下發可用的中繼網址，即還沒開通;照退避重試)、relay_unavailable、relay_ping_timeout、invalid_relay_ticket、relay_rejected、relay_unreachable。沒有失敗時省略。" },
         "apps": { "type": "integer", "minimum": 0, "description": "目前經中繼服務連線中的 app 數(最多 3)。" },
@@ -2311,7 +2311,7 @@
       "properties": {
         "type": { "const": "relay.remove.result" },
         "request_id": { "type": "string" },
-        "paired": { "type": "boolean", "description": "這台主機設了中繼配對。" },
+        "paired": { "type": "boolean", "description": "這台主機設了中繼配對金鑰。" },
         "state": { "type": "string", "description": "中繼模式的狀態(固定字串):not_configured(沒有配對，不連)、disabled(這個主機服務沒有啟用中繼模式，設了配對也不連)、connecting(領憑證或連線中)、connected(已連上中繼服務)、waiting(失敗，等退避後重試)。app 遇到不認得的值當成連不上。" },
         "last_error": { "type": "string", "description": "最近一次失敗的錯誤碼(固定字串，不含憑證或任何內容):relay_not_enabled、relay_quota_exhausted、relay_pairing_invalid、relay_not_provisioned(後台沒有下發可用的中繼網址，即還沒開通;照退避重試)、relay_unavailable、relay_ping_timeout、invalid_relay_ticket、relay_rejected、relay_unreachable。沒有失敗時省略。" },
         "apps": { "type": "integer", "minimum": 0, "description": "目前經中繼服務連線中的 app 數(最多 3)。" },
