@@ -22,7 +22,7 @@ use qrcode::render::unicode::Dense1x2;
 use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
 use crate::device_store::{
     AnswerFailure, Approval, ApprovalDecision, Device, DeviceStore, MAX_FAILED_APPROVAL_CODE_ATTEMPTS, NewPairingCode, PAIRING_CODE_LIFETIME, RevokeFailure,
-    new_app_key, new_terminal_session_id,
+    app_key_sha256, new_app_key, new_terminal_session_id,
 };
 use crate::herdr_socket::{Platform, SocketEnvironment};
 use crate::state_directory::resolve_state_directory;
@@ -74,23 +74,11 @@ pub fn waits_for_enter(arguments: &[String]) -> bool {
 pub fn run(arguments: &[String], platform: Platform, environment: &SocketEnvironment, now: SystemTime) -> Result<String, String> {
     use std::io::IsTerminal;
     let stdin = std::io::stdin();
+    // `relay set` 是接管畫面的指令(見 `is_screen_command`),貼上提示在那條路徑;這裡的指令都不讀 stdin,互動時給空輸入。
     if stdin.is_terminal() {
-        // 互動執行:`relay set` 提示貼上設定碼並關掉回顯(捲動紀錄不留設定碼);其他指令不讀 stdin。
-        if is_relay_set(arguments) {
-            eprint!("Paste the setup code from the app (it will not be shown), then press Enter: ");
-            let pasted = crate::terminal_input::read_hidden_line().map_err(|_| "cannot read the setup code from the terminal".to_owned());
-            eprintln!();
-            return run_with_input(arguments, platform, environment, now, &mut std::io::Cursor::new(pasted?.into_bytes()));
-        }
         return run_with_input(arguments, platform, environment, now, &mut std::io::empty());
     }
     run_with_input(arguments, platform, environment, now, &mut stdin.lock())
-}
-
-/// 指令是 `relay set`。
-fn is_relay_set(arguments: &[String]) -> bool {
-    let Some((command, rest)) = arguments.split_first() else { return false };
-    command == "relay" && Options::parse(rest).is_ok_and(|options| options.positionals.first().is_some_and(|action| action == "set"))
 }
 
 /// 同 [`run`],stdin 由呼叫端給(`relay set` 從這裡讀設定碼;測試注入)。
@@ -118,7 +106,7 @@ pub fn run_with_input(
     match command.as_str() {
         "pair" => {
             accepts_only(0, true)?;
-            let printed = pair(&state_directory, options.address, options.read_only, now, None)?;
+            let printed = pair(&state_directory, options.address, options.read_only, now, None)?.text;
             Ok(if options.wait {
                 format!("{printed}\nPress Enter to close.\n")
             } else {
@@ -197,8 +185,18 @@ fn relay_invite(state_directory: &Path) -> (Option<RelayInvite>, Option<String>)
     }
 }
 
+/// 等服務把配對用金鑰推到房間的上限與輪詢間隔(服務每秒對房間同步一次)。
+const PUBLISH_WAIT: Duration = Duration::from_secs(5);
+const PUBLISH_POLL: Duration = Duration::from_millis(100);
+
+/// `pair` 印出的畫面;`via_relay` 是連結帶了中繼欄位(手機可純中繼配對)。
+struct PairScreen {
+    text: String,
+    via_relay: bool,
+}
+
 /// `terminal_session` 有值時,配對碼屬於正在執行的終端機配對畫面:沒有已核准裝置也能經中繼配對,由這個終端機核准(ADR-0032)。
-fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: SystemTime, terminal_session: Option<&str>) -> Result<String, String> {
+fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: SystemTime, terminal_session: Option<&str>) -> Result<PairScreen, String> {
     use crate::relay::pairing_wire::invitation_suffix;
     let (relay, warning) = relay_invite(state_directory);
     let address = match address.or_else(|| saved_address(state_directory)) {
@@ -216,17 +214,25 @@ fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: S
         Some(_) => Some(new_app_key().map_err(|error| format!("cannot create a pairing key: {error}"))?),
         None => None,
     };
+    let pairing_app_key_sha256 = pairing_app_key.as_deref().and_then(app_key_sha256);
     let pairing_code = DeviceStore::new(state_directory)
         .create_pairing_code_with(
             &NewPairingCode {
                 read_only,
                 terminal_session: terminal_session.map(str::to_owned),
-                pairing_app_key_sha256: pairing_app_key.as_deref().and_then(crate::push_plugin::key_hash),
+                pairing_app_key_sha256: pairing_app_key_sha256.clone(),
             },
             now,
         )
         .map_err(|error| format!("cannot save pairing code in {}: {error}", state_directory.display()))?;
     AuditLog::new(state_directory).record(AuditEvent::PairingCodeCreated { read_only }, now);
+    // 服務連著中繼時,等配對用金鑰到房間才印 QR:手機一掃就連,金鑰沒到會被房間擋下。
+    let published = match &pairing_app_key_sha256 {
+        Some(key_hash) if crate::relay::published_keys::exists(state_directory) => {
+            crate::relay::published_keys::wait_for(state_directory, key_hash, PUBLISH_WAIT, PUBLISH_POLL)
+        }
+        _ => true,
+    };
 
     let invitation_fields = match (&relay, &pairing_app_key) {
         (Some(relay), Some(pairing_app_key)) => invitation_suffix(&relay.key_hash, &relay.fingerprint, &relay.relay_url, pairing_app_key),
@@ -265,13 +271,19 @@ fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: S
     if let Some(warning) = warning {
         let _ = writeln!(output, "{warning}");
     }
+    if !published {
+        let _ = writeln!(output, "The relay has not confirmed the pairing key yet; wait a few seconds before scanning.");
+    }
     if relay.is_some() && terminal_session.is_none() {
         let _ = writeln!(
             output,
             "To approve the first device from this terminal over the relay, run `purrdr pair --wait` instead."
         );
     }
-    Ok(output)
+    Ok(PairScreen {
+        text: output,
+        via_relay: relay.is_some(),
+    })
 }
 
 /// 安裝流程寫在 `config.json` 的 `https_address`。
@@ -288,6 +300,10 @@ fn percent_encoded(text: &str) -> String {
             _ => format!("%{byte:02X}"),
         })
         .collect()
+}
+
+fn cannot_update_devices(state_directory: &Path, error: &dyn std::fmt::Display) -> String {
+    format!("cannot update devices in {}: {error}", state_directory.display())
 }
 
 fn devices(state_directory: &Path) -> Result<String, String> {
@@ -469,7 +485,7 @@ fn revoke(state_directory: &Path, device_id: &str, now: SystemTime) -> Result<St
             ))
         }
         Err(RevokeFailure::UnknownDevice) => Err(format!("no device with id {device_id}; run `purrdr devices`")),
-        Err(RevokeFailure::Storage(error)) => Err(format!("cannot update devices in {}: {error}", state_directory.display())),
+        Err(RevokeFailure::Storage(error)) => Err(cannot_update_devices(state_directory, &error)),
     }
 }
 
@@ -531,7 +547,7 @@ pub fn run_screen(
     // 心跳要先於配對碼存在:碼一印出來手機就可能兌換,那時這個畫面必須已算在執行中。
     DeviceStore::new(&state_directory)
         .touch_terminal_session(&session, now)
-        .map_err(|error| format!("cannot update devices in {}: {error}", state_directory.display()))?;
+        .map_err(|error| cannot_update_devices(&state_directory, &error))?;
     let (address, read_only) = if after_relay_set {
         (None, false)
     } else {
@@ -549,10 +565,10 @@ pub fn run_screen(
         }
         Err(error) => return Err(error),
     };
-    emit(output, &printed);
+    emit(output, &printed.text);
     emit(
         output,
-        if printed.contains("&relay_url=") {
+        if printed.via_relay {
             "\nWhen the phone shows a 6-digit verification code, type it here to approve it. Press Enter to close.\n"
         } else {
             "\nPress Enter to close.\n"
@@ -563,15 +579,7 @@ pub fn run_screen(
     let audit = AuditLog::new(&state_directory);
     let ended_at = SystemTime::now();
     for device in store.end_terminal_session(&session, ended_at).unwrap_or_default() {
-        audit.record(
-            AuditEvent::DeviceApproval {
-                device_id: device.device_id,
-                device_name: device.name,
-                result: "cancelled",
-                by_device_id: None,
-            },
-            ended_at,
-        );
+        audit.record(AuditEvent::approval_cancelled(device.device_id, device.name), ended_at);
     }
     outcome
 }
@@ -611,7 +619,7 @@ fn terminal_approval_loop(
         let now = SystemTime::now();
         store
             .touch_terminal_session(session, now)
-            .map_err(|error| format!("cannot update devices in {}: {error}", state_directory.display()))?;
+            .map_err(|error| cannot_update_devices(state_directory, &error))?;
         let pending = store
             .terminal_pending(session, now)
             .map_err(|error| format!("cannot read devices in {}: {error}", state_directory.display()))?
@@ -645,50 +653,11 @@ fn terminal_approval_loop(
                     if line.is_empty() {
                         return Ok(());
                     }
-                    let decision = ApprovalDecision::Approve { verification_code: line };
-                    let answered = store.answer_approval(&device.device_id, &decision, SystemTime::now());
-                    let (result, message) = match answered {
-                        Ok(approved) => {
-                            prompted_for = None;
-                            (
-                                Some("approved"),
-                                format!("Approved \"{}\". It connects through the relay now.\n", approved.name),
-                            )
-                        }
-                        Err(AnswerFailure::CodeMismatch) => {
-                            wrong_codes += 1;
-                            (
-                                Some("code_mismatch"),
-                                format!(
-                                    "The code does not match ({wrong_codes} of {MAX_FAILED_APPROVAL_CODE_ATTEMPTS}). Type the code shown on the phone, or press Enter to close.\n"
-                                ),
-                            )
-                        }
-                        Err(AnswerFailure::AttemptsExceeded) => {
-                            prompted_for = None;
-                            (
-                                Some("code_attempts_exceeded"),
-                                "Too many wrong codes; the pairing was cancelled. Run `purrdr pair --wait` again.\n".to_owned(),
-                            )
-                        }
-                        Err(AnswerFailure::Closed) => {
-                            prompted_for = None;
-                            (None, "That pairing request has already ended.\n".to_owned())
-                        }
-                        Err(AnswerFailure::Storage(error)) => return Err(format!("cannot update devices in {}: {error}", state_directory.display())),
-                    };
-                    if let Some(result) = result {
-                        audit.record(
-                            AuditEvent::DeviceApproval {
-                                device_id: device.device_id.clone(),
-                                device_name: device.name.clone(),
-                                result,
-                                by_device_id: None,
-                            },
-                            SystemTime::now(),
-                        );
+                    let outcome = answer_with_typed_code(&store, &audit, state_directory, &device, line, &mut wrong_codes)?;
+                    if outcome.pairing_ended {
+                        prompted_for = None;
                     }
-                    emit(output, &message);
+                    emit(output, &outcome.message);
                     continue;
                 }
                 if input_ended {
@@ -716,4 +685,59 @@ fn terminal_approval_loop(
             Err(RecvTimeoutError::Disconnected) => input_ended = true,
         }
     }
+}
+
+/// 輸入一行驗證碼後的結果。
+struct TypedCodeOutcome {
+    message: String,
+    /// 這筆待核准已結束(核准、猜錯太多次或已關閉),不必再提示。
+    pairing_ended: bool,
+}
+
+/// 以輸入的驗證碼核准待核准的裝置並記稽核;`wrong_codes` 累計這筆待核准猜錯的次數。
+fn answer_with_typed_code(
+    store: &DeviceStore,
+    audit: &AuditLog,
+    state_directory: &Path,
+    device: &Device,
+    line: String,
+    wrong_codes: &mut u32,
+) -> Result<TypedCodeOutcome, String> {
+    let decision = ApprovalDecision::Approve { verification_code: line };
+    let (result, message, pairing_ended) = match store.answer_approval(&device.device_id, &decision, SystemTime::now()) {
+        Ok(approved) => (
+            Some("approved"),
+            format!("Approved \"{}\". It connects through the relay now.\n", approved.name),
+            true,
+        ),
+        Err(AnswerFailure::CodeMismatch) => {
+            *wrong_codes += 1;
+            (
+                Some("code_mismatch"),
+                format!(
+                    "The code does not match ({wrong_codes} of {MAX_FAILED_APPROVAL_CODE_ATTEMPTS}). Type the code shown on the phone, or press Enter to close.\n"
+                ),
+                false,
+            )
+        }
+        Err(AnswerFailure::AttemptsExceeded) => (
+            Some("code_attempts_exceeded"),
+            "Too many wrong codes; the pairing was cancelled. Run `purrdr pair --wait` again.\n".to_owned(),
+            true,
+        ),
+        Err(AnswerFailure::Closed) => (None, "That pairing request has already ended.\n".to_owned(), true),
+        Err(AnswerFailure::Storage(error)) => return Err(cannot_update_devices(state_directory, &error)),
+    };
+    if let Some(result) = result {
+        audit.record(
+            AuditEvent::DeviceApproval {
+                device_id: device.device_id.clone(),
+                device_name: device.name.clone(),
+                result,
+                by_device_id: None,
+            },
+            SystemTime::now(),
+        );
+    }
+    Ok(TypedCodeOutcome { message, pairing_ended })
 }

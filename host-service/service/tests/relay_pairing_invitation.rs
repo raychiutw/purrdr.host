@@ -153,3 +153,92 @@ fn unhex(text: &str) -> Vec<u8> {
         .map(|index| u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).unwrap())
         .collect()
 }
+
+fn write_identity(state_directory: &Path) {
+    std::fs::write(
+        state_directory.join("host-identity.json"),
+        format!(r#"{{"noise_secret":"{}","signing_seed":"{}"}}"#, "42".repeat(32), "17".repeat(32)),
+    )
+    .unwrap();
+}
+
+fn published_list(hashes: &[String]) -> String {
+    let keys: Vec<String> = hashes.iter().map(|hash| format!(r#"{{"hash":"{hash}","scope":"pairing"}}"#)).collect();
+    format!(r#"{{"type":"app_keys","v":1,"keys":[{}]}}"#, keys.join(","))
+}
+
+#[test]
+fn pair_waits_until_the_running_service_has_pushed_the_pairing_key_to_the_room() {
+    let state = tempfile::tempdir().unwrap();
+    enable_relay(state.path());
+    write_identity(state.path());
+    let published = state.path().join(purrdr_host_service::relay::published_keys::FILE);
+    std::fs::write(&published, published_list(&[])).unwrap();
+    let service = {
+        let directory = state.path().to_owned();
+        let published = published.clone();
+        std::thread::spawn(move || {
+            let store = purrdr_host_service::device_store::DeviceStore::new(&directory);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                let pairing_hashes: Vec<String> = store
+                    .app_keys(SystemTime::now())
+                    .unwrap()
+                    .into_iter()
+                    .filter(|entry| entry.scope == purrdr_host_service::device_store::AppKeyScope::Pairing)
+                    .map(|entry| entry.hash)
+                    .collect();
+                if !pairing_hashes.is_empty() {
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    std::fs::write(&published, published_list(&pairing_hashes)).unwrap();
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        })
+    };
+
+    let output = run_pair(state.path());
+    let pairing_app_key = link_of(&output).split("&pairing_app_key=").nth(1).unwrap().to_owned();
+    let seen_by_the_room = std::fs::read_to_string(&published).unwrap();
+
+    assert!(
+        seen_by_the_room.contains(&hex(&Sha256::digest(unhex(&pairing_app_key)))),
+        "QR 印出來時,配對用金鑰必須已經推到房間"
+    );
+    service.join().unwrap();
+}
+
+#[test]
+fn pair_does_not_wait_when_no_service_is_connected_to_the_relay() {
+    let state = tempfile::tempdir().unwrap();
+    enable_relay(state.path());
+    write_identity(state.path());
+
+    let started = std::time::Instant::now();
+    run_pair(state.path());
+
+    assert!(started.elapsed() < std::time::Duration::from_secs(2), "沒有連著中繼的服務不必等");
+}
+
+#[test]
+fn waiting_for_a_published_key_gives_up_after_the_timeout() {
+    use purrdr_host_service::relay::published_keys;
+    use std::time::Duration;
+    let state = tempfile::tempdir().unwrap();
+    std::fs::write(state.path().join(published_keys::FILE), published_list(&[])).unwrap();
+
+    assert!(!published_keys::wait_for(
+        state.path(),
+        "abc",
+        Duration::from_millis(100),
+        Duration::from_millis(10)
+    ));
+    std::fs::write(state.path().join(published_keys::FILE), published_list(&["abc".to_owned()])).unwrap();
+    assert!(published_keys::wait_for(
+        state.path(),
+        "abc",
+        Duration::from_millis(100),
+        Duration::from_millis(10)
+    ));
+}

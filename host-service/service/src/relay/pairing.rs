@@ -1,5 +1,5 @@
 //! 中繼配對設定(raychiutw/purrdr.host#219、#331):存在主機服務資料夾的 `relay-pairing.json`，只有本人可讀。
-//! 主機上以 `purrdr relay set` 貼上設定碼(ADR-0032);舊版 app 的 `relay.install`／`relay.remove` 仍可用(寫入類，唯讀裝置被拒)。
+//! 主機上以 `purrdr relay set` 貼上設定碼(ADR-0032);`relay.install`(要帶 `relay_url`)與 `relay.remove` 是寫入類，唯讀裝置被拒。
 //! 金鑰只存在這個檔案，不進 log、稽核或任何回覆(只回雜湊)。
 
 use std::io;

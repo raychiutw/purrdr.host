@@ -2534,7 +2534,7 @@
       "required": ["type", "request_id"]
     },
     "RelayAccess": {
-      "description": "改用中繼(welcome.features 有 relay_access 才用,raychiutw/purrdr.host#334、ADR-0032):已核准的裝置經 HTTPS／SSH 讀取自己的中繼資訊。只回給提出請求的裝置本身,唯讀裝置也可用(不改中繼設定,不標 x-write)。**每次讀取都會替這台裝置重新產生 app 金鑰**:取代舊的(主機只存雜湊)、立即更新房間的金鑰清單,舊金鑰立刻失效(正用舊金鑰經中繼連著的連線會被關閉);app 要存下回傳的新金鑰,不要輪詢。主機沒設中繼(或沒啟用中繼模式)時不換金鑰、也不回任何資訊。",
+      "description": "改用中繼(welcome.features 有 relay_access 才用,raychiutw/purrdr.host#334、ADR-0032):已核准的裝置經 HTTPS／SSH 讀取自己的中繼資訊。只回給提出請求的裝置本身,唯讀裝置也可用(不改中繼設定,不標 x-write)。**每次讀取都會替這台裝置重新產生 app 金鑰**:取代舊的(主機只存雜湊)、立即更新房間的金鑰清單,舊金鑰立刻失效(正用舊金鑰經中繼連著的連線會被關閉);app 要存下回傳的新金鑰,不要輪詢。主機沒設中繼(或沒啟用中繼模式)時不換金鑰、也不回任何資訊。**經中繼連線送來一律回 invalid_message(不換金鑰、不推清單),只接受 HTTPS 與 SSH 連線**:金鑰要在還能連到主機的另一條路上讀,不能靠中繼自己交換。",
       "type": "object",
       "properties": {
         "type": { "const": "relay.access" },
@@ -2543,7 +2543,7 @@
       "required": ["type", "request_id"]
     },
     "RelayInstall": {
-      "description": "只為相容舊版 app 保留(新版 app 改用主機上的設定碼 purrdr relay set，ADR-0032)。設定主機中繼金鑰與中繼服務網址(寫入類，唯讀裝置被拒絕;重送代表以這把金鑰重新配對)。主機服務存下金鑰與網址(只有本人可讀)，之後以金鑰直接連上中繼服務。金鑰、網址不合格回 invalid_message。金鑰只寫進主機上的檔案，不記進 log 與稽核紀錄。",
+      "description": "新版 app 不送(改用主機上的設定碼 purrdr relay set，ADR-0032)。舊版 app 的訊息沒有 relay_url，一律回 invalid_message 並提示改用設定碼，所以它無法再靠這個訊息設定中繼。帶 relay_url 時:設定主機中繼金鑰與中繼服務網址(寫入類，唯讀裝置被拒絕;重送代表以這把金鑰重新配對)。主機服務存下金鑰與網址(只有本人可讀)，之後以金鑰直接連上中繼服務。金鑰、網址不合格回 invalid_message。金鑰只寫進主機上的檔案，不記進 log 與稽核紀錄。",
       "type": "object",
       "x-write": true,
       "properties": {

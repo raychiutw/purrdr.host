@@ -1,10 +1,5 @@
-//! 中繼用量(raychiutw/purrdr.host#333):依 UTC 日期記下經中繼收到與送出的訊息數,存在狀態資料夾的 `relay-usage.json`,
-//! 跨重啟保留、只留最近 `RETAINED_DAYS` 天。只有數字,不含金鑰、網址、連線 id 或內容。
-//!
-//! 計數對應中繼服務(Cloudflare Workers)計費的「進入 Worker 的 WebSocket 訊息」:
-//! - 收到:中繼轉來的 app 資料框(每則在中繼那邊就是一則進入的訊息)。
-//! - 送出:主機送出的資料框與文字控制訊息(例如 app 金鑰清單)。
-//! - 不算:協定 ping／pong、關閉框(WebSocket 控制框),以及中繼自己發的通知(app 連上／離開、訊息被丟棄)。
+//! 中繼用量(raychiutw/purrdr.host#333):依 UTC 日期記下經中繼收到與送出的訊息數,存在 `relay-usage.json`,只留最近 `RETAINED_DAYS` 天。
+//! 計數定義見 schema 與 CHANGELOG。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

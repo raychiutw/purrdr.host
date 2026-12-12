@@ -461,3 +461,75 @@ async fn revoking_the_device_removes_the_key_it_read() {
         "撤銷後這把金鑰失效"
     );
 }
+
+#[tokio::test]
+async fn relay_access_over_the_relay_is_refused_and_no_key_is_issued() {
+    let (service, relay, _herdr, _directory) = with_relay().await;
+    let (_installer, connection) = connected_with_relay_installed(&service, &relay, &service.device_token).await;
+    connection.app_up(APP).await;
+    connection.app_sends(APP, service.device_token.as_bytes()).await;
+    connection
+        .app_sends(APP, json!({"type": "hello", "request_id": "h", "protocol_version": 1}).to_string().as_bytes())
+        .await;
+    assert_eq!(hear(&connection).await["type"], "welcome");
+    let hashes_before = device_hashes_in_latest_list(&connection);
+
+    connection
+        .app_sends(APP, json!({"type": "relay.access", "request_id": "a1"}).to_string().as_bytes())
+        .await;
+    let refused = hear(&connection).await;
+
+    assert_eq!(
+        (refused["type"].clone(), refused["code"].clone()),
+        (json!("error"), json!("invalid_message")),
+        "{refused}"
+    );
+    assert!(refused["message"].as_str().unwrap().contains("HTTPS or SSH"), "{refused}");
+    assert_eq!(device_hashes_in_latest_list(&connection), hashes_before, "不換金鑰、不推清單");
+    assert!(!service.stored_files().contains("app_key_sha256"));
+}
+
+#[tokio::test]
+async fn a_device_revoking_its_own_token_removes_its_key_from_the_room_at_once() {
+    let (service, relay, _herdr, _directory) = with_relay().await;
+    let other = service.pair_device("另一支 iPhone", false);
+    let (mut peer, connection) = connected_with_relay_installed(&service, &relay, &other.device_token).await;
+    let app_key = ask(&mut peer, json!({"type": "relay.access", "request_id": "a1"})).await["app_key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(device_hashes_in_latest_list(&connection).contains(&key_hash_of(&app_key)));
+
+    let revoked = ask(&mut peer, json!({"type": "device.revoke_self", "request_id": "r1"})).await;
+    assert_ne!(revoked["type"], "error", "{revoked}");
+
+    assert!(
+        !device_hashes_in_latest_list(&connection).contains(&key_hash_of(&app_key)),
+        "撤銷自己後金鑰立即從房間清單移除,不等輪詢"
+    );
+}
+
+#[tokio::test]
+async fn the_pushed_key_list_is_recorded_for_the_pair_command_and_cleared_when_the_relay_is_removed() {
+    use purrdr_host_service::relay::published_keys::FILE;
+    let (service, relay, _herdr, directory) = with_relay().await;
+    let (mut peer, connection) = connected_with_relay_installed(&service, &relay, &service.device_token).await;
+    let app_key = ask(&mut peer, json!({"type": "relay.access", "request_id": "a1"})).await["app_key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(device_hashes_in_latest_list(&connection).contains(&key_hash_of(&app_key)));
+
+    let recorded = std::fs::read_to_string(directory.path().join(FILE)).expect("推完清單就留下紀錄");
+    assert!(recorded.contains(&key_hash_of(&app_key)), "{recorded}");
+    assert!(!recorded.contains(&app_key), "只記雜湊");
+
+    ask(&mut peer, json!({"type": "relay.remove", "request_id": "r1"})).await;
+    for _ in 0..100 {
+        if !directory.path().join(FILE).exists() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("移除中繼後紀錄要清掉");
+}
