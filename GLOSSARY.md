@@ -39,7 +39,7 @@ _Avoid_: Relay、中繼、Tunnel、Proxy
 _Avoid_: Relay(單獨使用)、轉發、代理
 
 **中繼服務**(Relay service):
-purrdr.server 的獨立 Worker，只驗後台簽的憑證並轉送密文，不存會員資料、不暫存訊息。主機服務與 app 都連它;主機端對每條 app 連線以 16 bytes 的連線 id 區分資料。
+由 Purrdr 維護、每位會員一份的 Worker,部署在會員綁定的 Cloudflare 帳號(purrdr.server#ADR-0021),只驗後台簽的憑證並轉送密文，不存會員資料、不暫存訊息。主機服務與 app 都連它;主機端對每條 app 連線以 16 bytes 的連線 id 區分資料。
 _Avoid_: Relay server、伺服器(會跟推播後台混淆)
 
 **中繼配對金鑰**(Relay pairing key):
@@ -52,7 +52,7 @@ _Avoid_: 推播配對密鑰(那是推播用的另一把)、API key、憑證(憑�
 _Avoid_: Token、權杖(裝置權杖是另一回事)
 
 **還沒開通**(Relay not provisioned):
-後台的回應沒有可用的中繼網址(`relayUrl` 缺席或格式不合),主機因此無處可連。與「網路不通」不同:前者是後台尚未設定,後者是連線失敗;主機兩者都以退避重試,但回報的狀態分開(ADR-0030)。
+後台的回應沒有可用的中繼網址(`relayUrl` 缺席或格式不合),主機因此無處可連;會員還沒綁定 Cloudflare 帳號或已解綁時就是這樣。與「網路不通」不同:前者是後台尚未設定,後者是連線失敗;主機兩者都以退避重試,但回報的狀態分開(ADR-0030)。
 _Avoid_: 未啟用(啟用是指設了中繼配對金鑰)、離線
 
 **中繼握手**(Relay handshake):
