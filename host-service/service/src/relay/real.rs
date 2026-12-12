@@ -9,12 +9,14 @@ use tokio::sync::mpsc;
 use yawc::close::CloseCode;
 use yawc::{Frame, HttpRequestBuilder, OpCode, WebSocket};
 
-use super::link::{BoxFuture, ConnectError, RelayConnector, RelayLink, Ticket, TicketError, TicketSource, WireIn, WireOut};
+use super::link::{BoxFuture, ConnectError, RelayConnector, RelayLink, Ticket, TicketError, TicketSource, UpdateNotice, WireIn, WireOut};
 use super::pairing::Pairing;
 use crate::update_push::{HttpPushTransport, PushTransport};
 
 /// 後台沒給到期時間(或看不懂)時假設的憑證有效期(ADR-0019:2 分鐘)。
 const DEFAULT_TICKET_LIFETIME: Duration = Duration::from_secs(120);
+/// 最低中繼版本的長度上限:超過視為不可信的內容,不顯示。
+const MAX_MIN_RELAY_VERSION_LENGTH: usize = 64;
 const LINK_QUEUE: usize = 128;
 /// 連中繼服務(TCP、TLS、HTTP upgrade)的上限。
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -53,16 +55,27 @@ pub fn parse_reply(status: u16, text: &str, now: SystemTime) -> Result<Ticket, T
             });
         let ticket = Ticket::new(token, lifetime);
         // `relayUrl` 選用(後台沒設或不合規格就省略);有給但不合格式則忽略;兩者都視為還沒開通。
-        return Ok(match value.get("relayUrl") {
+        let ticket = match value.get("relayUrl") {
             None => ticket,
             Some(Value::String(url)) if is_relay_url(url) => ticket.with_relay_url(url.as_str()),
             Some(_) => ticket.with_relay_url_ignored(),
+        };
+        // 只認布林 true 且帶有效的最低版本;缺席、false、型別不對或沒有可用的版本都當成不需要更新。
+        let min_relay_version = value["minRelayVersion"]
+            .as_str()
+            .filter(|version| !version.is_empty() && version.len() <= MAX_MIN_RELAY_VERSION_LENGTH);
+        return Ok(match min_relay_version {
+            Some(version) if value.get("updateRequired") == Some(&Value::Bool(true)) => ticket.with_update_notice(UpdateNotice {
+                min_relay_version: version.to_owned(),
+            }),
+            _ => ticket,
         });
     }
     Err(match crate::push_plugin::backend_error_code(text).as_deref() {
         Some("relay_not_enabled") => TicketError::NotEnabled,
         Some("relay_quota_exhausted") => TicketError::QuotaExhausted,
         Some("relay_pairing_invalid") => TicketError::PairingInvalid,
+        Some("relay_not_bound") => TicketError::NotProvisioned,
         _ => TicketError::Unavailable(Some(status)),
     })
 }

@@ -6088,20 +6088,26 @@ extension HostServiceProtocol {
         public var paired: Bool
         /// 中繼模式的狀態(固定字串):not_configured(沒有配對，不連)、disabled(這個主機服務沒有啟用中繼模式，設了配對也不連)、connecting(領憑證或連線中)、connected(已連上中繼服務)、waiting(失敗，等退避後重試)。app 遇到不認得的值當成連不上。
         public var state: String
-        /// 最近一次失敗的錯誤碼(固定字串，不含憑證或任何內容):relay_not_enabled、relay_quota_exhausted、relay_pairing_invalid、relay_not_provisioned(後台沒有下發可用的中繼網址，即還沒開通;照退避重試)、relay_unavailable、relay_ping_timeout、invalid_relay_ticket、relay_rejected、relay_unreachable。沒有失敗時省略。
+        /// 最近一次失敗的錯誤碼(固定字串，不含憑證或任何內容):relay_not_enabled、relay_quota_exhausted、relay_pairing_invalid、relay_not_provisioned(後台沒有下發可用的中繼網址或會員沒綁定 Cloudflare 帳號，即還沒開通;照退避重試)、relay_unavailable、relay_ping_timeout、invalid_relay_ticket、relay_rejected、relay_unreachable。沒有失敗時省略。
         public var lastError: String?
         /// 目前經中繼服務連線中的 app 數(最多 3)。
         public var apps: Int
         /// 中繼配對金鑰的雜湊(32 bytes 的 SHA-256，小寫 hex，與後台 relay_pairings.key_hash 同算法);app 用它向後台撤銷。只有雜湊，不含金鑰或網址;沒有配對時省略。
         public var keyHash: String?
+        /// 後台標註這台主機的中繼版本太舊,需要更新(取自最近一次領到的憑證,raychiutw/purrdr.server#100);沒有標註、舊後台或沒有配對時省略(等於 false)。連線照常,app 可據此提示更新。
+        public var updateRequired: Bool?
+        /// 後台的最低中繼版本(語意化版本字串);只在 update_required 時帶,後台沒給時省略。
+        public var minRelayVersion: String?
 
-        public init(requestId: String, paired: Bool, state: String, lastError: String? = nil, apps: Int, keyHash: String? = nil) {
+        public init(requestId: String, paired: Bool, state: String, lastError: String? = nil, apps: Int, keyHash: String? = nil, updateRequired: Bool? = nil, minRelayVersion: String? = nil) {
             self.requestId = requestId
             self.paired = paired
             self.state = state
             self.lastError = lastError
             self.apps = apps
             self.keyHash = keyHash
+            self.updateRequired = updateRequired
+            self.minRelayVersion = minRelayVersion
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -6111,6 +6117,8 @@ extension HostServiceProtocol {
             case lastError = "last_error"
             case apps
             case keyHash = "key_hash"
+            case updateRequired = "update_required"
+            case minRelayVersion = "min_relay_version"
         }
     }
 }
@@ -6123,20 +6131,26 @@ extension HostServiceProtocol {
         public var paired: Bool
         /// 中繼模式的狀態(固定字串):not_configured(沒有配對，不連)、disabled(這個主機服務沒有啟用中繼模式，設了配對也不連)、connecting(領憑證或連線中)、connected(已連上中繼服務)、waiting(失敗，等退避後重試)。app 遇到不認得的值當成連不上。
         public var state: String
-        /// 最近一次失敗的錯誤碼(固定字串，不含憑證或任何內容):relay_not_enabled、relay_quota_exhausted、relay_pairing_invalid、relay_not_provisioned(後台沒有下發可用的中繼網址，即還沒開通;照退避重試)、relay_unavailable、relay_ping_timeout、invalid_relay_ticket、relay_rejected、relay_unreachable。沒有失敗時省略。
+        /// 最近一次失敗的錯誤碼(固定字串，不含憑證或任何內容):relay_not_enabled、relay_quota_exhausted、relay_pairing_invalid、relay_not_provisioned(後台沒有下發可用的中繼網址或會員沒綁定 Cloudflare 帳號，即還沒開通;照退避重試)、relay_unavailable、relay_ping_timeout、invalid_relay_ticket、relay_rejected、relay_unreachable。沒有失敗時省略。
         public var lastError: String?
         /// 目前經中繼服務連線中的 app 數(最多 3)。
         public var apps: Int
         /// 中繼配對金鑰的雜湊(32 bytes 的 SHA-256，小寫 hex，與後台 relay_pairings.key_hash 同算法);app 用它向後台撤銷。只有雜湊，不含金鑰或網址;沒有配對時省略。
         public var keyHash: String?
+        /// 後台標註這台主機的中繼版本太舊,需要更新(取自最近一次領到的憑證,raychiutw/purrdr.server#100);沒有標註、舊後台或沒有配對時省略(等於 false)。連線照常,app 可據此提示更新。
+        public var updateRequired: Bool?
+        /// 後台的最低中繼版本(語意化版本字串);只在 update_required 時帶,後台沒給時省略。
+        public var minRelayVersion: String?
 
-        public init(requestId: String, paired: Bool, state: String, lastError: String? = nil, apps: Int, keyHash: String? = nil) {
+        public init(requestId: String, paired: Bool, state: String, lastError: String? = nil, apps: Int, keyHash: String? = nil, updateRequired: Bool? = nil, minRelayVersion: String? = nil) {
             self.requestId = requestId
             self.paired = paired
             self.state = state
             self.lastError = lastError
             self.apps = apps
             self.keyHash = keyHash
+            self.updateRequired = updateRequired
+            self.minRelayVersion = minRelayVersion
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -6146,6 +6160,8 @@ extension HostServiceProtocol {
             case lastError = "last_error"
             case apps
             case keyHash = "key_hash"
+            case updateRequired = "update_required"
+            case minRelayVersion = "min_relay_version"
         }
     }
 }
@@ -6158,20 +6174,26 @@ extension HostServiceProtocol {
         public var paired: Bool
         /// 中繼模式的狀態(固定字串):not_configured(沒有配對，不連)、disabled(這個主機服務沒有啟用中繼模式，設了配對也不連)、connecting(領憑證或連線中)、connected(已連上中繼服務)、waiting(失敗，等退避後重試)。app 遇到不認得的值當成連不上。
         public var state: String
-        /// 最近一次失敗的錯誤碼(固定字串，不含憑證或任何內容):relay_not_enabled、relay_quota_exhausted、relay_pairing_invalid、relay_not_provisioned(後台沒有下發可用的中繼網址，即還沒開通;照退避重試)、relay_unavailable、relay_ping_timeout、invalid_relay_ticket、relay_rejected、relay_unreachable。沒有失敗時省略。
+        /// 最近一次失敗的錯誤碼(固定字串，不含憑證或任何內容):relay_not_enabled、relay_quota_exhausted、relay_pairing_invalid、relay_not_provisioned(後台沒有下發可用的中繼網址或會員沒綁定 Cloudflare 帳號，即還沒開通;照退避重試)、relay_unavailable、relay_ping_timeout、invalid_relay_ticket、relay_rejected、relay_unreachable。沒有失敗時省略。
         public var lastError: String?
         /// 目前經中繼服務連線中的 app 數(最多 3)。
         public var apps: Int
         /// 中繼配對金鑰的雜湊(32 bytes 的 SHA-256，小寫 hex，與後台 relay_pairings.key_hash 同算法);app 用它向後台撤銷。只有雜湊，不含金鑰或網址;沒有配對時省略。
         public var keyHash: String?
+        /// 後台標註這台主機的中繼版本太舊,需要更新(取自最近一次領到的憑證,raychiutw/purrdr.server#100);沒有標註、舊後台或沒有配對時省略(等於 false)。連線照常,app 可據此提示更新。
+        public var updateRequired: Bool?
+        /// 後台的最低中繼版本(語意化版本字串);只在 update_required 時帶,後台沒給時省略。
+        public var minRelayVersion: String?
 
-        public init(requestId: String, paired: Bool, state: String, lastError: String? = nil, apps: Int, keyHash: String? = nil) {
+        public init(requestId: String, paired: Bool, state: String, lastError: String? = nil, apps: Int, keyHash: String? = nil, updateRequired: Bool? = nil, minRelayVersion: String? = nil) {
             self.requestId = requestId
             self.paired = paired
             self.state = state
             self.lastError = lastError
             self.apps = apps
             self.keyHash = keyHash
+            self.updateRequired = updateRequired
+            self.minRelayVersion = minRelayVersion
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -6181,6 +6203,8 @@ extension HostServiceProtocol {
             case lastError = "last_error"
             case apps
             case keyHash = "key_hash"
+            case updateRequired = "update_required"
+            case minRelayVersion = "min_relay_version"
         }
     }
 }
