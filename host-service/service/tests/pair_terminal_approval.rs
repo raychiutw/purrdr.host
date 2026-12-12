@@ -260,6 +260,58 @@ fn a_pair_that_stopped_beating_no_longer_accepts_its_code() {
 }
 
 #[test]
+fn a_terminal_approval_that_nobody_answers_expires_after_ten_minutes() {
+    let state = tempfile::tempdir().unwrap();
+    let store = DeviceStore::new(state.path());
+    let start = SystemTime::now();
+    let code = store
+        .create_pairing_code_with(
+            &NewPairingCode {
+                read_only: false,
+                terminal_session: Some("screen".to_owned()),
+                pairing_app_key_sha256: None,
+            },
+            start,
+        )
+        .unwrap();
+    store.touch_terminal_session("screen", start).unwrap();
+    let issued = store.redeem_pairing_code_for_relay(&code.code, "手機", start).unwrap();
+
+    let before_deadline = start + Duration::from_secs(9 * 60);
+    assert_eq!(store.terminal_pending("screen", before_deadline).unwrap().len(), 1);
+    let after_deadline = start + Duration::from_secs(10 * 60 + 1);
+    assert!(store.terminal_pending("screen", after_deadline).unwrap().is_empty(), "逾時後終端機不再提示");
+    let expired = store.expire_pending(after_deadline).unwrap();
+    assert_eq!(expired.len(), 1);
+    assert_eq!(expired[0].device_id, issued.device.device_id);
+    assert!(matches!(
+        store.authenticate(&issued.device_token),
+        Err(purrdr_host_service::device_store::TokenRejection::Revoked(_))
+    ));
+}
+
+#[test]
+fn a_pairing_app_key_leaves_the_room_list_five_minutes_after_its_code() {
+    let state = tempfile::tempdir().unwrap();
+    let store = DeviceStore::new(state.path());
+    let start = SystemTime::now();
+    store
+        .create_pairing_code_with(
+            &NewPairingCode {
+                read_only: false,
+                terminal_session: None,
+                pairing_app_key_sha256: Some("ab".repeat(32)),
+            },
+            start,
+        )
+        .unwrap();
+
+    let hashes_at = |offset: Duration| -> Vec<String> { store.app_keys(start + offset).unwrap().into_iter().map(|entry| entry.hash).collect() };
+    assert!(hashes_at(Duration::from_secs(4 * 60 + 59)).contains(&"ab".repeat(32)));
+    assert!(!hashes_at(Duration::from_secs(5 * 60 + 1)).contains(&"ab".repeat(32)));
+}
+
+#[test]
 fn relay_set_continues_into_the_pair_screen_with_the_relay_fields_in_the_link() {
     let state = tempfile::tempdir().unwrap();
     std::fs::write(

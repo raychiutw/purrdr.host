@@ -121,15 +121,8 @@ impl ApprovalHub {
         let Ok(Some(device)) = blocking(move || devices.cancel_pending(&id, now)).await else {
             return;
         };
-        self.audit.record(
-            AuditEvent::DeviceApproval {
-                device_id: device.device_id.clone(),
-                device_name: device.name.clone(),
-                result: "cancelled",
-                by_device_id: None,
-            },
-            now,
-        );
+        self.audit
+            .record(AuditEvent::approval_cancelled(device.device_id.clone(), device.name.clone()), now);
         let _ = self.changes.send(Change::Closed {
             approval_id: device.device_id,
             outcome: DeviceApprovalStatus::Denied,
@@ -199,15 +192,8 @@ impl ApprovalHub {
         let devices = self.devices.clone();
         if let Ok(Ok(cancelled)) = tokio::task::spawn_blocking(move || devices.expire_dead_terminal_sessions(now)).await {
             for device in cancelled {
-                self.audit.record(
-                    AuditEvent::DeviceApproval {
-                        device_id: device.device_id.clone(),
-                        device_name: device.name.clone(),
-                        result: "cancelled",
-                        by_device_id: None,
-                    },
-                    now,
-                );
+                self.audit
+                    .record(AuditEvent::approval_cancelled(device.device_id.clone(), device.name.clone()), now);
                 let _ = self.changes.send(Change::Closed {
                     approval_id: device.device_id,
                     outcome: DeviceApprovalStatus::Denied,

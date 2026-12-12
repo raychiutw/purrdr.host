@@ -751,7 +751,7 @@ impl DeviceStore {
     /// 替已核准且未撤銷的裝置核發新的 app 金鑰,取代舊的;只存雜湊,明文只回這一次。不認得或不能用回 `None`。
     pub fn rotate_app_key(&self, device_id: &str) -> io::Result<Option<String>> {
         let app_key = new_app_key()?;
-        let Some(app_key_sha256) = crate::push_plugin::key_hash(&app_key) else {
+        let Some(app_key_sha256) = app_key_sha256(&app_key) else {
             return Err(io::Error::other("cannot hash the app key"));
         };
         self.update(|state| {
@@ -811,7 +811,7 @@ impl DeviceStore {
                     if let Some(legacy_key) = stored.app_key.take()
                         && stored.app_key_sha256.is_none()
                     {
-                        stored.app_key_sha256 = crate::push_plugin::key_hash(&legacy_key);
+                        stored.app_key_sha256 = app_key_sha256(&legacy_key);
                     }
                 }
                 Ok(state)
@@ -913,6 +913,19 @@ pub fn new_app_key() -> io::Result<String> {
 
 fn fill_random(buffer: &mut [u8]) -> io::Result<()> {
     getrandom::fill(buffer).map_err(|error| io::Error::other(error.to_string()))
+}
+
+/// app 金鑰(64 位小寫 hex = 32 bytes)的雜湊:那 32 bytes 的 SHA-256,小寫 hex,與中繼服務房間認金鑰的算法一致;格式不合回 `None`。
+pub fn app_key_sha256(key: &str) -> Option<String> {
+    let valid = key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+    if !valid {
+        return None;
+    }
+    let bytes: Vec<u8> = (0..32)
+        .map(|index| u8::from_str_radix(&key[index * 2..index * 2 + 2], 16))
+        .collect::<Result<_, _>>()
+        .ok()?;
+    Some(hex(&Sha256::digest(&bytes)))
 }
 
 fn sha256_hex(text: &str) -> String {

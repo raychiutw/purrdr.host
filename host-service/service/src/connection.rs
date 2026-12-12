@@ -272,6 +272,7 @@ pub(crate) async fn serve(
         approvals: context.approvals.clone(),
         revocations: context.revocations.clone(),
         relay: context.relay.clone(),
+        transport,
         live_connections: context.live_connections.clone(),
         login_shells: context.login_shells.clone(),
         self_revoked: self_revoked.clone(),
@@ -888,6 +889,8 @@ async fn reject(channel: Channel, code: ErrorCode) {
 struct SharedHandlers {
     /// 中繼配對金鑰(#219)。
     relay: crate::relay::RelayControl,
+    /// 這條連線的入口(`relay.access` 只給 HTTPS／SSH)。
+    transport: crate::connection_transport::ConnectionTransport,
     /// 目前連著的 app 連線(`devices.list` 的 `connected_transports`)。
     live_connections: crate::connection_transport::LiveConnections,
     herdr: HerdrClient,
@@ -1132,7 +1135,7 @@ impl SharedHandlers {
             }
             ClientMessage::SlashList(request) => self.slash_list(request).await,
             message @ (ClientMessage::RelayStatus(_) | ClientMessage::RelayInstall(_) | ClientMessage::RelayRemove(_) | ClientMessage::RelayAccess(_)) => {
-                crate::relay::messages::handle(&self.relay, &self.devices, &self.audit, &self.log, message, device).await
+                crate::relay::messages::handle(&self.relay, self.transport, &self.devices, &self.audit, &self.log, message, device).await
             }
             ClientMessage::PushStatus(request) => push_reply(request.request_id, self.push.status(&request.device_id).await, PushState::status_result),
             ClientMessage::PushInstall(request) => {
@@ -1408,6 +1411,8 @@ impl SharedHandlers {
         .await;
         let reply = match revoked {
             Ok(()) => {
+                // 撤銷的 app 金鑰立刻從房間清單移除(ADR-0032),先於回覆。
+                self.relay.publish_app_keys().await;
                 self.send(ServerMessage::DeviceRevokeSelfResult(DeviceRevokeSelfResult {
                     request_id,
                     device_id: device.device_id.clone(),

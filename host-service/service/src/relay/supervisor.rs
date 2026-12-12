@@ -110,6 +110,7 @@ pub struct RelayStatus {
 
 struct Shared {
     enabled: bool,
+    state_directory: std::path::PathBuf,
     store: PairingStore,
     devices: DeviceStore,
     /// 目前連線的送出端:推 app 金鑰清單、配對被移除或換掉時在連線放掉前送空清單並關閉。
@@ -151,9 +152,12 @@ impl RelayControl {
 
     /// 同 `new`,用量的 UTC 日期改看指定的時鐘(測試用)。
     pub fn with_clock(state_directory: &std::path::Path, enabled: bool, clock: Clock) -> Self {
+        // 上次執行留下的紀錄不代表現在連著。
+        super::published_keys::clear(state_directory);
         RelayControl {
             shared: Arc::new(Shared {
                 enabled,
+                state_directory: state_directory.to_owned(),
                 store: PairingStore::new(state_directory),
                 devices: DeviceStore::new(state_directory),
                 active: Mutex::new(None),
@@ -204,6 +208,7 @@ impl RelayControl {
         };
         if last.as_deref() != Some(message.as_str()) && outgoing.send(WireOut::Text(message.clone())).await.is_ok() {
             self.shared.usage.record_sent();
+            super::published_keys::record(&self.shared.state_directory, &message);
             *last = Some(message);
         }
     }
@@ -376,6 +381,7 @@ impl Supervisor {
     async fn leave_room(&self) {
         let mut last = self.control.shared.last_published.lock().await;
         *last = None;
+        super::published_keys::clear(&self.control.shared.state_directory);
         let outgoing = self.control.shared.active.lock().expect("未中毒").take();
         if let Some(outgoing) = outgoing {
             if outgoing.try_send(WireOut::Text(EMPTY_APP_KEYS.to_owned())).is_ok() {
@@ -428,6 +434,7 @@ impl Supervisor {
                 };
             }
             self.control.shared.usage.record_sent();
+            super::published_keys::record(&self.control.shared.state_directory, &message);
             *last = Some(message);
             *self.control.shared.active.lock().expect("未中毒") = Some(link.outgoing.clone());
         }
@@ -450,6 +457,7 @@ impl Supervisor {
         let connected_for = connected_at.elapsed();
         self.control.shared.active.lock().expect("未中毒").take();
         *self.control.shared.last_published.lock().await = None;
+        super::published_keys::clear(&self.control.shared.state_directory);
         let (error, lasting) = match end {
             SessionEnd::PingTimeout => (Some("relay_ping_timeout"), false),
             // 4429:中繼服務說今天的額度用完(連線中途)。

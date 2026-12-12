@@ -6,6 +6,7 @@ use super::pairing::{Pairing, RelayKey};
 use super::supervisor::RelayControl;
 use crate::audit_log::{AuditEvent, AuditLog};
 use crate::connection::error;
+use crate::connection_transport::ConnectionTransport;
 use crate::device_store::{Device, DeviceStore};
 use crate::http::blocking;
 use crate::protocol::{ClientMessage, ErrorCode, RelayAccessResult, RelayInstallResult, RelayRemoveResult, RelayStatusResult, ServerMessage};
@@ -25,6 +26,7 @@ fn snapshot(control: &RelayControl, pairing: Option<&Pairing>) -> (bool, String,
 
 pub(crate) async fn handle(
     control: &RelayControl,
+    transport: ConnectionTransport,
     devices: &DeviceStore,
     audit: &AuditLog,
     log: &ServiceLog,
@@ -34,6 +36,13 @@ pub(crate) async fn handle(
     let store = control.store().clone();
     match message {
         ClientMessage::RelayAccess(request) => {
+            if transport == ConnectionTransport::Relay {
+                return error(
+                    Some(request.request_id),
+                    ErrorCode::InvalidMessage,
+                    "relay.access is only available over HTTPS or SSH, not over the relay",
+                );
+            }
             let pairing = blocking(move || store.load()).await.ok().flatten().filter(|_| control.enabled());
             let Some(pairing) = pairing else {
                 return ServerMessage::RelayAccessResult(RelayAccessResult {

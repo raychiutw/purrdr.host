@@ -9,6 +9,7 @@ pub(crate) mod messages;
 pub mod pairing;
 pub(crate) mod pairing_service;
 pub mod pairing_wire;
+pub mod published_keys;
 pub mod real;
 pub mod resume;
 pub mod session;
