@@ -238,8 +238,9 @@ fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: S
         (Some(relay), Some(pairing_app_key)) => invitation_suffix(&relay.key_hash, &relay.fingerprint, &relay.relay_url, pairing_app_key),
         _ => String::new(),
     };
+    let (url_scheme, app_name) = pairing_app(state_directory);
     let invitation = format!(
-        "purrdr://pair?address={}&code={}{}",
+        "{url_scheme}://pair?address={}&code={}{}",
         percent_encoded(&address),
         pairing_code.code,
         invitation_fields
@@ -257,9 +258,9 @@ fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: S
     let mut output = String::new();
     let _ = writeln!(output, "{rendered}");
     if address.is_empty() {
-        let _ = writeln!(output, "Scan with Purrdr (Add host → Relay mode), or enter manually:");
+        let _ = writeln!(output, "Scan with {app_name} (Add host → Relay mode), or enter manually:");
     } else {
-        let _ = writeln!(output, "Scan with Purrdr (Add host → HTTPS), or enter manually:");
+        let _ = writeln!(output, "Scan with {app_name} (Add host → HTTPS), or enter manually:");
         let _ = writeln!(output, "  Address:      {address}");
     }
     let _ = writeln!(
@@ -284,6 +285,20 @@ fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: S
         text: output,
         via_relay: relay.is_some(),
     })
+}
+
+/// 配對連結開哪顆 App(raychiutw/purrdr.host#327,purrdr.ios ADR-0035):beta 更新頻道的主機搭 Purrdr Beta
+/// (`purrdr-beta://`),其餘是正式的 Purrdr(`purrdr://`)。頻道取自安裝紀錄 `install.json`(與狀態資料夾同一處);
+/// 沒有安裝紀錄、讀不出來或沒有 `channel` 欄位都當 stable,維持原連結。位址與配對碼的格式兩邊相同。
+fn pairing_app(state_directory: &Path) -> (&'static str, &'static str) {
+    let channel = std::fs::read_to_string(state_directory.join("install.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|record| record.get("channel").and_then(|channel| channel.as_str().map(str::to_owned)));
+    match channel.as_deref() {
+        Some("beta") => ("purrdr-beta", "Purrdr Beta"),
+        _ => ("purrdr", "Purrdr"),
+    }
 }
 
 /// 安裝流程寫在 `config.json` 的 `https_address`。
