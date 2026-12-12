@@ -77,6 +77,7 @@ extension HostServiceProtocol {
         case relayStatus(RelayStatus)
         case relayInstall(RelayInstall)
         case relayRemove(RelayRemove)
+        case relayAccess(RelayAccess)
         case pushUpdateMuted(PushUpdateMuted)
         case pushTest(PushTest)
         case usageCodex(UsageCodex)
@@ -217,6 +218,7 @@ extension HostServiceProtocol {
             case "relay.status": self = .relayStatus(try RelayStatus(from: decoder))
             case "relay.install": self = .relayInstall(try RelayInstall(from: decoder))
             case "relay.remove": self = .relayRemove(try RelayRemove(from: decoder))
+            case "relay.access": self = .relayAccess(try RelayAccess(from: decoder))
             case "push.update_muted": self = .pushUpdateMuted(try PushUpdateMuted(from: decoder))
             case "push.test": self = .pushTest(try PushTest(from: decoder))
             case "usage.codex": self = .usageCodex(try UsageCodex(from: decoder))
@@ -467,6 +469,9 @@ extension HostServiceProtocol {
                 try message.encode(to: encoder)
             case .relayRemove(let message):
                 try container.encode("relay.remove", forKey: .type)
+                try message.encode(to: encoder)
+            case .relayAccess(let message):
+                try container.encode("relay.access", forKey: .type)
                 try message.encode(to: encoder)
             case .pushUpdateMuted(let message):
                 try container.encode("push.update_muted", forKey: .type)
@@ -770,6 +775,7 @@ extension HostServiceProtocol {
         case relayStatusResult(RelayStatusResult)
         case relayInstallResult(RelayInstallResult)
         case relayRemoveResult(RelayRemoveResult)
+        case relayAccessResult(RelayAccessResult)
         case pushUpdateMutedResult(PushUpdateMutedResult)
         case pushTestResult(PushTestResult)
         case usageCodexResult(UsageCodexResult)
@@ -922,6 +928,7 @@ extension HostServiceProtocol {
             case "relay.status.result": self = .relayStatusResult(try RelayStatusResult(from: decoder))
             case "relay.install.result": self = .relayInstallResult(try RelayInstallResult(from: decoder))
             case "relay.remove.result": self = .relayRemoveResult(try RelayRemoveResult(from: decoder))
+            case "relay.access.result": self = .relayAccessResult(try RelayAccessResult(from: decoder))
             case "push.update_muted.result": self = .pushUpdateMutedResult(try PushUpdateMutedResult(from: decoder))
             case "push.test.result": self = .pushTestResult(try PushTestResult(from: decoder))
             case "usage.codex.result": self = .usageCodexResult(try UsageCodexResult(from: decoder))
@@ -1194,6 +1201,9 @@ extension HostServiceProtocol {
                 try message.encode(to: encoder)
             case .relayRemoveResult(let message):
                 try container.encode("relay.remove.result", forKey: .type)
+                try message.encode(to: encoder)
+            case .relayAccessResult(let message):
+                try container.encode("relay.access.result", forKey: .type)
                 try message.encode(to: encoder)
             case .pushUpdateMutedResult(let message):
                 try container.encode("push.update_muted.result", forKey: .type)
@@ -1510,7 +1520,7 @@ extension HostServiceProtocol {
         public var homeDirectory: String?
         /// 主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。
         public var hostId: String?
-        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。host_identity(0.58.0 起,raychiutw/purrdr.host#204:welcome.host_identity 帶主機身分公鑰,hello 的選填 challenge 換簽章)。paged_tool_output(0.58.0 起,raychiutw/purrdr.host#200:截斷的工具結果帶 truncated 與 source,conversation.tool_output 以 source 分頁讀全文,單頁上限 1 MiB、照樣遮蔽機密)。login_shell(0.58.0 起,raychiutw/purrdr.host#208、ADR-0010:shell.open／attach／detach／input／resize／close／list,主機服務以 PTY 持有主機使用者的登入 Shell，app 只送按鍵 bytes，不能指定要執行的程式)。shell_activity(0.58.0 起,raychiutw/purrdr.host#203:agents.list 的 panes[].shell_activity 帶純終端機 Pane 的工作中／閒置,指令在前景跑完時沿用既有的完成推播)。device_approval(0.58.0 起，raychiutw/purrdr.host#205、ADR-0026:新裝置待核准——帶 device_approval 配對的裝置權杖先是待核准，由已核准且非唯讀的裝置以 device_approvals.subscribe 收請求、device_approval.answer 核准或拒絕;驗證碼只顯示在新裝置上，由核准的人輸入，見 DeviceApprovalAnswer)。push_status_key_hash(0.58.0 起，raychiutw/purrdr.host#214:push.status.result 在這支裝置已有推播配對時多回 key_hash，app 重裝後可據此先撤銷後台的舊配對)。push_preview(0.58.0 起，raychiutw/purrdr.host#215:push.install 的 pairing 與 push.update_muted 可帶 include_preview，開了才讓「完成」「需要你」的推播多帶最後回覆的開頭;push.status.result 回目前設定)。shell_input_modes(0.58.0 起，raychiutw/purrdr.host#209:登入 Shell 的輸入模式(DECCKM、Kitty 鍵盤協定等)變動時送 shell.input_modes，pane.terminal.replay.end 多帶 kitty_keyboard_flags;herdr Pane 拿不到程式設定的模式，不送)。codex_live(0.58.0 起，raychiutw/purrdr.host#206:conversation.open 的 live 與 conversation.live,主機服務接上 Codex TUI 所用的共用 app-server daemon，推送正在生成的回覆與即時層狀態;不支援時回報原因，對話照常從對話紀錄讀)。codex_approval(0.58.0 起,raychiutw/purrdr.host#211:Codex 共用 daemon 的核准與提問以 agent_requests 送到裝置;旗標只代表這個主機服務版本會處理，不保證請求會來——Codex 卡片只在 TUI 連到共用 daemon 時才出現，--no-daemon 不會產生,Windows 只在非提升權限且標題設定含 thread-id 時連 daemon(ADR-0028)，沒有卡片不是錯誤，Codex 照常在終端機詢問)。antigravity_approval(0.58.0 起，raychiutw/purrdr.host#207:antigravity_hooks.status／install／remove,Antigravity 的指令經 PreToolUse hook 送到裝置核准，以 permission.answer 的 allow_once／deny 回答)。relay_mode(0.58.0 起，raychiutw/purrdr.host#219:relay.status／install／remove 與經中繼服務連線;只有主機服務啟用中繼模式時才宣告)。push_shell_done(raychiutw/purrdr.host#246:push.install 的 pairing 與 push.update_muted 可帶 notify_shell_done，關閉後這支裝置收不到純 shell Pane 指令跑完的完成推播，Agent 的 done／blocked 不受影響;push.status.result 回目前設定)。codex_pane_title(raychiutw/purrdr.host#229、ADR-0028:codex_pane_title.status／install／restore，在 Codex 的 config.toml 標題設定加上 thread ID，主機服務才能把 Codex 的 Pane 對到正確的 thread)。file_management(0.58.0 起，raychiutw/purrdr.host#295、ADR-0031:files.roots／list／download／delete／rename／mkdir／move／copy／text.read／text.write 全部可用才宣告，主機服務一律宣告;沒有旗標的主機服務不認得 files.*，app 自行降級)。舊版主機沒有這個欄位，等於沒有任何功能。
+        /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。host_identity(0.58.0 起,raychiutw/purrdr.host#204:welcome.host_identity 帶主機身分公鑰,hello 的選填 challenge 換簽章)。paged_tool_output(0.58.0 起,raychiutw/purrdr.host#200:截斷的工具結果帶 truncated 與 source,conversation.tool_output 以 source 分頁讀全文,單頁上限 1 MiB、照樣遮蔽機密)。login_shell(0.58.0 起,raychiutw/purrdr.host#208、ADR-0010:shell.open／attach／detach／input／resize／close／list,主機服務以 PTY 持有主機使用者的登入 Shell，app 只送按鍵 bytes，不能指定要執行的程式)。shell_activity(0.58.0 起,raychiutw/purrdr.host#203:agents.list 的 panes[].shell_activity 帶純終端機 Pane 的工作中／閒置,指令在前景跑完時沿用既有的完成推播)。device_approval(0.58.0 起，raychiutw/purrdr.host#205、ADR-0026:新裝置待核准——帶 device_approval 配對的裝置權杖先是待核准，由已核准且非唯讀的裝置以 device_approvals.subscribe 收請求、device_approval.answer 核准或拒絕;驗證碼只顯示在新裝置上，由核准的人輸入，見 DeviceApprovalAnswer)。push_status_key_hash(0.58.0 起，raychiutw/purrdr.host#214:push.status.result 在這支裝置已有推播配對時多回 key_hash，app 重裝後可據此先撤銷後台的舊配對)。push_preview(0.58.0 起，raychiutw/purrdr.host#215:push.install 的 pairing 與 push.update_muted 可帶 include_preview，開了才讓「完成」「需要你」的推播多帶最後回覆的開頭;push.status.result 回目前設定)。shell_input_modes(0.58.0 起，raychiutw/purrdr.host#209:登入 Shell 的輸入模式(DECCKM、Kitty 鍵盤協定等)變動時送 shell.input_modes，pane.terminal.replay.end 多帶 kitty_keyboard_flags;herdr Pane 拿不到程式設定的模式，不送)。codex_live(0.58.0 起，raychiutw/purrdr.host#206:conversation.open 的 live 與 conversation.live,主機服務接上 Codex TUI 所用的共用 app-server daemon，推送正在生成的回覆與即時層狀態;不支援時回報原因，對話照常從對話紀錄讀)。codex_approval(0.58.0 起,raychiutw/purrdr.host#211:Codex 共用 daemon 的核准與提問以 agent_requests 送到裝置;旗標只代表這個主機服務版本會處理，不保證請求會來——Codex 卡片只在 TUI 連到共用 daemon 時才出現，--no-daemon 不會產生,Windows 只在非提升權限且標題設定含 thread-id 時連 daemon(ADR-0028)，沒有卡片不是錯誤，Codex 照常在終端機詢問)。antigravity_approval(0.58.0 起，raychiutw/purrdr.host#207:antigravity_hooks.status／install／remove,Antigravity 的指令經 PreToolUse hook 送到裝置核准，以 permission.answer 的 allow_once／deny 回答)。relay_mode(0.58.0 起，raychiutw/purrdr.host#219:relay.status／install／remove 與經中繼服務連線;只有主機服務啟用中繼模式時才宣告)。relay_access(raychiutw/purrdr.host#334、ADR-0032:relay.access 讓已核准裝置讀自己的中繼資訊並換新 app 金鑰;與 relay_mode 同條件宣告)。push_shell_done(raychiutw/purrdr.host#246:push.install 的 pairing 與 push.update_muted 可帶 notify_shell_done，關閉後這支裝置收不到純 shell Pane 指令跑完的完成推播，Agent 的 done／blocked 不受影響;push.status.result 回目前設定)。codex_pane_title(raychiutw/purrdr.host#229、ADR-0028:codex_pane_title.status／install／restore，在 Codex 的 config.toml 標題設定加上 thread ID，主機服務才能把 Codex 的 Pane 對到正確的 thread)。file_management(0.58.0 起，raychiutw/purrdr.host#295、ADR-0031:files.roots／list／download／delete／rename／mkdir／move／copy／text.read／text.write 全部可用才宣告，主機服務一律宣告;沒有旗標的主機服務不認得 files.*，app 自行降級)。舊版主機沒有這個欄位，等於沒有任何功能。
         public var features: [String]?
         public var hostIdentity: HostIdentity?
 
@@ -6028,6 +6038,21 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
+    /// 改用中繼(welcome.features 有 relay_access 才用,raychiutw/purrdr.host#334、ADR-0032):已核准的裝置經 HTTPS／SSH 讀取自己的中繼資訊。只回給提出請求的裝置本身,唯讀裝置也可用(不改中繼設定,不標 x-write)。**每次讀取都會替這台裝置重新產生 app 金鑰**:取代舊的(主機只存雜湊)、立即更新房間的金鑰清單,舊金鑰立刻失效(正用舊金鑰經中繼連著的連線會被關閉);app 要存下回傳的新金鑰,不要輪詢。主機沒設中繼(或沒啟用中繼模式)時不換金鑰、也不回任何資訊。
+    public struct RelayAccess: Codable, Sendable, Equatable {
+        public var requestId: String
+
+        public init(requestId: String) {
+            self.requestId = requestId
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+        }
+    }
+}
+
+extension HostServiceProtocol {
     /// 只為相容舊版 app 保留(新版 app 改用主機上的設定碼 purrdr relay set，ADR-0032)。設定主機中繼金鑰與中繼服務網址(寫入類，唯讀裝置被拒絕;重送代表以這把金鑰重新配對)。主機服務存下金鑰與網址(只有本人可讀)，之後以金鑰直接連上中繼服務。金鑰、網址不合格回 invalid_message。金鑰只寫進主機上的檔案，不記進 log 與稽核紀錄。
     public struct RelayInstall: Codable, Sendable, Equatable {
         public var requestId: String
@@ -6135,6 +6160,37 @@ extension HostServiceProtocol {
             case usageDate = "usage_date"
             case messagesReceivedToday = "messages_received_today"
             case messagesSentToday = "messages_sent_today"
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 這台裝置的中繼資訊。paired 為 true 時帶 relay_url、room_id、app_key(app_key 是剛換的新金鑰,只回這一次,主機不存明文);主機沒設中繼時 paired 為 false,其餘欄位省略。
+    public struct RelayAccessResult: Codable, Sendable, Equatable {
+        public var requestId: String
+        /// 這台主機設了中繼配對金鑰且啟用中繼模式。
+        public var paired: Bool
+        /// 中繼服務網址(https://<網域>[:<埠>])。
+        public var relayUrl: String?
+        /// 房間 id(主機中繼金鑰的雜湊,同 relay.status 的 key_hash)。
+        public var roomId: String?
+        /// 這台裝置新的 app 金鑰(64 位小寫 hex);連 /v1/app 時放在 Purrdr-Relay-Key。舊金鑰已失效。
+        public var appKey: String?
+
+        public init(requestId: String, paired: Bool, relayUrl: String? = nil, roomId: String? = nil, appKey: String? = nil) {
+            self.requestId = requestId
+            self.paired = paired
+            self.relayUrl = relayUrl
+            self.roomId = roomId
+            self.appKey = appKey
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case requestId = "request_id"
+            case paired
+            case relayUrl = "relay_url"
+            case roomId = "room_id"
+            case appKey = "app_key"
         }
     }
 }

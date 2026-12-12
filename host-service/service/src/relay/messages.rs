@@ -6,9 +6,9 @@ use super::pairing::{Pairing, RelayKey};
 use super::supervisor::RelayControl;
 use crate::audit_log::{AuditEvent, AuditLog};
 use crate::connection::error;
-use crate::device_store::Device;
+use crate::device_store::{Device, DeviceStore};
 use crate::http::blocking;
-use crate::protocol::{ClientMessage, ErrorCode, RelayInstallResult, RelayRemoveResult, RelayStatusResult, ServerMessage};
+use crate::protocol::{ClientMessage, ErrorCode, RelayAccessResult, RelayInstallResult, RelayRemoveResult, RelayStatusResult, ServerMessage};
 use crate::service_log::ServiceLog;
 
 /// 目前的狀態(欄位同三種回覆);`key_hash` 讀不到配對時省略。
@@ -23,9 +23,53 @@ fn snapshot(control: &RelayControl, pairing: Option<&Pairing>) -> (bool, String,
     )
 }
 
-pub(crate) async fn handle(control: &RelayControl, audit: &AuditLog, log: &ServiceLog, message: ClientMessage, device: &Device) -> ServerMessage {
+pub(crate) async fn handle(
+    control: &RelayControl,
+    devices: &DeviceStore,
+    audit: &AuditLog,
+    log: &ServiceLog,
+    message: ClientMessage,
+    device: &Device,
+) -> ServerMessage {
     let store = control.store().clone();
     match message {
+        ClientMessage::RelayAccess(request) => {
+            let pairing = blocking(move || store.load()).await.ok().flatten().filter(|_| control.enabled());
+            let Some(pairing) = pairing else {
+                return ServerMessage::RelayAccessResult(RelayAccessResult {
+                    request_id: request.request_id,
+                    paired: false,
+                    relay_url: None,
+                    room_id: None,
+                    app_key: None,
+                });
+            };
+            let rotating_devices = devices.clone();
+            let device_id = device.device_id.clone();
+            let app_key = match blocking(move || rotating_devices.rotate_app_key(&device_id)).await {
+                Ok(Some(app_key)) => app_key,
+                Ok(None) => {
+                    return error(
+                        Some(request.request_id),
+                        ErrorCode::InvalidMessage,
+                        "this device cannot receive a relay app key",
+                    );
+                }
+                Err(failure) => {
+                    log.record(&format!("cannot issue a relay app key: {failure}"));
+                    return error(Some(request.request_id), ErrorCode::InternalError, "host service cannot issue a relay app key");
+                }
+            };
+            // 先讓房間認得新金鑰、換掉舊的,再回給裝置。
+            control.publish_app_keys().await;
+            ServerMessage::RelayAccessResult(RelayAccessResult {
+                request_id: request.request_id,
+                paired: true,
+                relay_url: Some(pairing.relay_url.clone()),
+                room_id: pairing.key_hash(),
+                app_key: Some(app_key),
+            })
+        }
         ClientMessage::RelayStatus(request) => {
             let pairing = blocking(move || store.load()).await.ok().flatten();
             let (paired, state, last_error, apps, key_hash) = snapshot(control, pairing.as_ref());

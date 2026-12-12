@@ -325,3 +325,139 @@ async fn without_a_pairing_the_feature_is_advertised_but_the_service_stays_idle(
     let status = ask(&mut peer, json!({"type": "relay.status", "request_id": "s"})).await;
     assert_eq!(status["state"], "not_configured");
 }
+
+fn key_hash_of(key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let bytes: Vec<u8> = (0..key.len() / 2)
+        .map(|index| u8::from_str_radix(&key[index * 2..index * 2 + 2], 16).unwrap())
+        .collect();
+    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// 主機最近一次推給房間的清單裡,`device` 用途的雜湊。
+fn device_hashes_in_latest_list(connection: &FakeConnection) -> Vec<String> {
+    let latest = connection
+        .texts()
+        .iter()
+        .rev()
+        .filter_map(|text| serde_json::from_str::<Value>(text).ok())
+        .find(|message| message["type"] == "app_keys");
+    latest
+        .map(|list| {
+            list["keys"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|key| key["scope"] == "device")
+                .map(|key| key["hash"].as_str().unwrap().to_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+async fn connected_with_relay_installed(service: &support::TestHostService, relay: &FakeRelay, token: &str) -> (MemoryPeer, FakeConnection) {
+    let mut peer = service.service.connect_in_memory(Some(token.to_owned()));
+    ask(&mut peer, json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
+    let mut installer = service.service.connect_in_memory(Some(service.device_token.clone()));
+    ask(&mut installer, json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
+    ask(&mut installer, install_message("i1")).await;
+    let connection = tokio::time::timeout(Duration::from_secs(10), relay.wait_for_connection(1))
+        .await
+        .expect("設定後主機服務連上中繼服務");
+    (peer, connection)
+}
+
+#[tokio::test]
+async fn relay_access_without_a_relay_pairing_returns_nothing_and_issues_no_key() {
+    let (service, _relay, _herdr, _directory) = with_relay().await;
+    let mut peer = service.service.connect_in_memory(Some(service.device_token.clone()));
+    ask(&mut peer, json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
+
+    let access = ask(&mut peer, json!({"type": "relay.access", "request_id": "a1"})).await;
+
+    assert_eq!(access["type"], "relay.access.result", "{access}");
+    assert_eq!(access["paired"], false);
+    for field in ["relay_url", "room_id", "app_key"] {
+        assert!(access.get(field).is_none(), "沒設中繼不回 {field}:{access}");
+    }
+    assert!(!service.stored_files().contains("app_key"), "沒設中繼不替裝置產生金鑰");
+}
+
+#[tokio::test]
+async fn an_approved_device_reads_its_relay_info_and_the_room_accepts_the_new_key() {
+    let (service, relay, _herdr, _directory) = with_relay().await;
+    let (mut peer, connection) = connected_with_relay_installed(&service, &relay, &service.device_token).await;
+
+    let access = ask(&mut peer, json!({"type": "relay.access", "request_id": "a1"})).await;
+
+    assert_eq!(access["type"], "relay.access.result", "{access}");
+    assert_eq!(access["paired"], true);
+    assert_eq!(access["relay_url"], "https://relay.example");
+    assert_eq!(access["room_id"], key_hash_of(KEY), "房間 id 是主機中繼金鑰的雜湊");
+    let app_key = access["app_key"].as_str().expect("回 app 金鑰").to_owned();
+    assert_eq!(app_key.len(), 64);
+    assert!(
+        device_hashes_in_latest_list(&connection).contains(&key_hash_of(&app_key)),
+        "房間清單已帶新金鑰的雜湊"
+    );
+    assert!(!service.stored_files().contains(&app_key), "主機只存雜湊,不存明文金鑰");
+    assert!(!service.audit_log().contains(&app_key));
+}
+
+#[tokio::test]
+async fn a_read_only_device_can_read_its_own_relay_info() {
+    let (service, relay, _herdr, _directory) = with_relay().await;
+    let read_only = service.pair_device("唯讀的 iPhone", true);
+    let (mut peer, connection) = connected_with_relay_installed(&service, &relay, &read_only.device_token).await;
+
+    let access = ask(&mut peer, json!({"type": "relay.access", "request_id": "a1"})).await;
+
+    let app_key = access["app_key"].as_str().expect("唯讀裝置也拿得到自己的金鑰").to_owned();
+    assert!(device_hashes_in_latest_list(&connection).contains(&key_hash_of(&app_key)));
+}
+
+#[tokio::test]
+async fn every_read_replaces_the_key_and_the_old_one_stops_working() {
+    let (service, relay, _herdr, _directory) = with_relay().await;
+    let (mut peer, connection) = connected_with_relay_installed(&service, &relay, &service.device_token).await;
+
+    let first = ask(&mut peer, json!({"type": "relay.access", "request_id": "a1"})).await["app_key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let second = ask(&mut peer, json!({"type": "relay.access", "request_id": "a2"})).await["app_key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    assert_ne!(first, second);
+    let listed = device_hashes_in_latest_list(&connection);
+    assert!(listed.contains(&key_hash_of(&second)));
+    assert!(!listed.contains(&key_hash_of(&first)), "舊金鑰立即從房間清單移除");
+}
+
+#[tokio::test]
+async fn revoking_the_device_removes_the_key_it_read() {
+    let (service, relay, _herdr, _directory) = with_relay().await;
+    let other = service.pair_device("另一支 iPhone", false);
+    let (mut peer, connection) = connected_with_relay_installed(&service, &relay, &other.device_token).await;
+    let app_key = ask(&mut peer, json!({"type": "relay.access", "request_id": "a1"})).await["app_key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(device_hashes_in_latest_list(&connection).contains(&key_hash_of(&app_key)));
+
+    let mut admin = service.service.connect_in_memory(Some(service.device_token.clone()));
+    ask(&mut admin, json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
+    let revoked = ask(
+        &mut admin,
+        json!({"type": "devices.revoke", "request_id": "r1", "device_id": other.device.device_id}),
+    )
+    .await;
+    assert_ne!(revoked["type"], "error", "{revoked}");
+
+    assert!(
+        !device_hashes_in_latest_list(&connection).contains(&key_hash_of(&app_key)),
+        "撤銷後這把金鑰失效"
+    );
+}

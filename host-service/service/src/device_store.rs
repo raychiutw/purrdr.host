@@ -237,8 +237,11 @@ struct StoredDevice {
     /// 待核准裝置的配對碼出自某個終端機配對畫面:那個畫面也能核准它,結束時一併作廢。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     terminal_session: Option<String>,
-    /// 核准時核發的 app 金鑰(64 位小寫 hex,ADR-0032);檔案只有本人可讀。
+    /// app 金鑰的雜湊(SHA-256,64 位小寫 hex,ADR-0032);明文只在核發當下回給裝置,主機不存。
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    app_key_sha256: Option<String>,
+    /// 舊版存的明文 app 金鑰:讀到時轉成雜湊,不再寫回。
+    #[serde(default, skip_serializing)]
     app_key: Option<String>,
 }
 
@@ -462,9 +465,6 @@ impl DeviceStore {
                         return Err(AnswerFailure::AttemptsExceeded);
                     }
                     stored.approval = Approval::Approved;
-                    if stored.app_key.is_none() {
-                        stored.app_key = Some(new_app_key().map_err(AnswerFailure::Storage)?);
-                    }
                 }
                 ApprovalDecision::Deny => {
                     stored.approval = Approval::Denied;
@@ -726,8 +726,7 @@ impl DeviceStore {
             .devices
             .iter()
             .filter(|stored| stored.approval == Approval::Approved && stored.revoked_at.is_none())
-            .filter_map(|stored| stored.app_key.as_deref())
-            .filter_map(crate::push_plugin::key_hash)
+            .filter_map(|stored| stored.app_key_sha256.clone())
             .map(|hash| AppKeyEntry {
                 hash,
                 scope: AppKeyScope::Device,
@@ -749,14 +748,20 @@ impl DeviceStore {
         Ok(devices.chain(pairing).collect())
     }
 
-    /// 這支裝置的 app 金鑰(核准時核發);沒核發過或不認得回 `None`。
-    pub fn app_key(&self, device_id: &str) -> io::Result<Option<String>> {
-        Ok(self
-            .read()?
-            .devices
-            .iter()
-            .find(|stored| stored.device_id == device_id)
-            .and_then(|stored| stored.app_key.clone()))
+    /// 替已核准且未撤銷的裝置核發新的 app 金鑰,取代舊的;只存雜湊,明文只回這一次。不認得或不能用回 `None`。
+    pub fn rotate_app_key(&self, device_id: &str) -> io::Result<Option<String>> {
+        let app_key = new_app_key()?;
+        let Some(app_key_sha256) = crate::push_plugin::key_hash(&app_key) else {
+            return Err(io::Error::other("cannot hash the app key"));
+        };
+        self.update(|state| {
+            let stored = state
+                .devices
+                .iter_mut()
+                .find(|stored| stored.device_id == device_id && stored.approval == Approval::Approved && stored.revoked_at.is_none())?;
+            stored.app_key_sha256 = Some(app_key_sha256);
+            Some(app_key)
+        })
     }
 
     /// 所有裝置(含已撤銷),依配對先後。
@@ -800,7 +805,17 @@ impl DeviceStore {
 
     fn load(&self) -> io::Result<StoredState> {
         match std::fs::read(self.state_path()) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
+            Ok(bytes) => {
+                let mut state: StoredState = serde_json::from_slice(&bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                for stored in &mut state.devices {
+                    if let Some(legacy_key) = stored.app_key.take()
+                        && stored.app_key_sha256.is_none()
+                    {
+                        stored.app_key_sha256 = crate::push_plugin::key_hash(&legacy_key);
+                    }
+                }
+                Ok(state)
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(StoredState::default()),
             Err(error) => Err(error),
         }
@@ -841,6 +856,7 @@ fn add_device(state: &mut StoredState, device_id: String, device_token: String, 
         push_device_id: None,
         approval_ended_at: None,
         terminal_session: None,
+        app_key_sha256: None,
         app_key: None,
     };
     let device = stored.device();
