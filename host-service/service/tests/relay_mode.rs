@@ -769,19 +769,32 @@ fn update_required_in_the_backend_reply_is_parsed_and_absent_means_current() {
     use purrdr_host_service::relay::real::parse_reply;
     let now = std::time::SystemTime::now();
     let flagged = parse_reply(200, &ticket_reply(r#","updateRequired":true,"minRelayVersion":"1.2.0""#), now).unwrap();
-    assert!(flagged.update_required());
-    assert_eq!(flagged.min_relay_version(), Some("1.2.0"));
+    assert_eq!(flagged.update_notice().map(|notice| notice.min_relay_version.as_str()), Some("1.2.0"));
 
     let legacy = parse_reply(200, &ticket_reply(""), now).unwrap();
-    assert!(!legacy.update_required());
-    assert_eq!(legacy.min_relay_version(), None);
+    assert_eq!(legacy.update_notice(), None);
 
     let explicit_false = parse_reply(200, &ticket_reply(r#","updateRequired":false"#), now).unwrap();
-    assert!(!explicit_false.update_required());
+    assert_eq!(explicit_false.update_notice(), None);
 
     let wrong_type = parse_reply(200, &ticket_reply(r#","updateRequired":"yes","minRelayVersion":7"#), now).unwrap();
-    assert!(!wrong_type.update_required());
-    assert_eq!(wrong_type.min_relay_version(), None);
+    assert_eq!(wrong_type.update_notice(), None);
+}
+
+#[test]
+fn update_notice_needs_a_usable_min_relay_version() {
+    use purrdr_host_service::relay::real::parse_reply;
+    let now = std::time::SystemTime::now();
+    let no_version = parse_reply(200, &ticket_reply(r#","updateRequired":true"#), now).unwrap();
+    assert_eq!(no_version.update_notice(), None);
+
+    let longest = "9".repeat(64);
+    let at_limit = parse_reply(200, &ticket_reply(&format!(r#","updateRequired":true,"minRelayVersion":"{longest}""#)), now).unwrap();
+    assert_eq!(at_limit.update_notice().map(|notice| notice.min_relay_version.clone()), Some(longest));
+
+    let too_long = "9".repeat(65);
+    let over_limit = parse_reply(200, &ticket_reply(&format!(r#","updateRequired":true,"minRelayVersion":"{too_long}""#)), now).unwrap();
+    assert_eq!(over_limit.update_notice(), None);
 }
 
 #[tokio::test(start_paused = true)]
@@ -792,8 +805,41 @@ async fn status_reports_update_required_once_the_backend_flags_it() {
 
     let status = harness.control.status();
     assert_eq!(status.state, RelayState::Connected, "憑證照發,連線不受影響");
-    assert!(status.update_required);
-    assert_eq!(status.min_relay_version.as_deref(), Some("1.2.0"));
+    assert_eq!(status.update.map(|notice| notice.min_relay_version), Some("1.2.0".to_owned()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn relay_not_bound_after_a_flagged_ticket_clears_the_update_notice() {
+    use purrdr_host_service::relay::real::parse_reply;
+    let harness = start(true);
+    script_reply(&harness.relay, r#","updateRequired":true,"minRelayVersion":"1.2.0""#);
+    let connection = harness.relay.wait_for_connection(1).await;
+    assert!(harness.control.status().update.is_some());
+
+    let body = r#"{"error":{"code":"relay_not_bound","message":"x"}}"#;
+    harness
+        .relay
+        .script_ticket(Err(parse_reply(409, body, std::time::SystemTime::now()).unwrap_err()));
+    connection.close(None).await;
+    advance_until(Duration::from_secs(60), || harness.control.status().last_error == Some("relay_not_provisioned")).await;
+
+    let status = harness.control.status();
+    assert_eq!(status.last_error, Some("relay_not_provisioned"));
+    assert_eq!(status.update, None, "解綁後只剩還沒開通,不留需要更新");
+}
+
+#[tokio::test(start_paused = true)]
+async fn removing_the_pairing_clears_the_update_notice() {
+    let harness = start(true);
+    script_reply(&harness.relay, r#","updateRequired":true,"minRelayVersion":"1.2.0""#);
+    harness.relay.wait_for_connection(1).await;
+    assert!(harness.control.status().update.is_some());
+
+    harness.control.store().remove().unwrap();
+    harness.control.pairing_changed();
+    advance_until(Duration::from_secs(60), || harness.control.status().state == RelayState::NotConfigured).await;
+
+    assert_eq!(harness.control.status().update, None);
 }
 
 #[tokio::test(start_paused = true)]
@@ -803,8 +849,7 @@ async fn status_without_the_flag_is_unchanged() {
     harness.relay.wait_for_connection(1).await;
 
     let status = harness.control.status();
-    assert!(!status.update_required);
-    assert_eq!(status.min_relay_version, None);
+    assert_eq!(status.update, None);
 }
 
 #[test]

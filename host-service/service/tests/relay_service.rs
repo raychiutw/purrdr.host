@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use purrdr_host_service::device_store::DeviceStore;
 use purrdr_host_service::relay::session;
-use purrdr_host_service::relay::{PairingStore, RelayKey, RelayRuntime};
+use purrdr_host_service::relay::{PairingStore, RelayKey, RelayRuntime, Ticket, UpdateNotice};
 use purrdr_host_service::transport::{MemoryPeer, OutboundFrame};
 use serde_json::{Value, json};
 use support::fake_relay::{FakeConnection, FakeRelay};
@@ -295,4 +295,38 @@ async fn without_a_pairing_the_feature_is_advertised_but_the_service_stays_idle(
     // 預設的(真實)中繼設定、沒有中繼配對金鑰:不領憑證、不連線，狀態是未設定。
     let status = ask(&mut peer, json!({"type": "relay.status", "request_id": "s"})).await;
     assert_eq!(status["state"], "not_configured");
+}
+
+fn flagged_ticket() -> Ticket {
+    Ticket::new("T", Duration::from_secs(120))
+        .with_relay_url("wss://relay.example")
+        .with_update_notice(UpdateNotice {
+            min_relay_version: "1.2.0".to_owned(),
+        })
+}
+
+#[tokio::test]
+async fn status_and_install_replies_carry_the_update_notice_and_a_new_pairing_drops_it() {
+    let (service, relay, _herdr, _directory) = with_relay().await;
+    let mut peer = service.service.connect_in_memory(Some(service.device_token.clone()));
+    ask(&mut peer, json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
+    relay.script_ticket(Ok(flagged_ticket()));
+    ask(&mut peer, install_message("i1")).await;
+    tokio::time::timeout(Duration::from_secs(10), relay.wait_for_connection(1))
+        .await
+        .expect("設定後主機服務連上中繼服務");
+
+    let status = ask(&mut peer, json!({"type": "relay.status", "request_id": "s1"})).await;
+    assert_eq!(status["update_required"], true);
+    assert_eq!(status["min_relay_version"], "1.2.0");
+    let reinstalled = ask(&mut peer, install_message("i2")).await;
+    assert_eq!(reinstalled["update_required"], true, "同一份配對重送,標示照舊");
+
+    let other_key = "ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56";
+    let other = json!({"type": "relay.install", "request_id": "i3", "pairing": {
+        "key": other_key, "ticket_endpoint": "https://backend.example/v1/relay/host-ticket"}});
+    let replaced = ask(&mut peer, other).await;
+    assert_eq!(replaced["type"], "relay.install.result");
+    assert!(replaced.get("update_required").is_none(), "換新配對不沿用舊標示:{replaced}");
+    assert!(replaced.get("min_relay_version").is_none());
 }

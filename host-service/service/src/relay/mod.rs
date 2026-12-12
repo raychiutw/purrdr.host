@@ -15,7 +15,7 @@ pub mod session;
 pub mod sessions;
 pub mod supervisor;
 
-pub use link::{ConnectError, RelayConnector, RelayLink, Ticket, TicketError, TicketSource, WireIn, WireOut};
+pub use link::{ConnectError, RelayConnector, RelayLink, Ticket, TicketError, TicketSource, UpdateNotice, WireIn, WireOut};
 pub use pairing::{Pairing, PairingStore, RelayKey};
 pub use supervisor::{RelayBackend, RelayControl, RelayState, RelayStatus};
 

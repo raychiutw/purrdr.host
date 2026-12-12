@@ -2778,7 +2778,7 @@ pub struct RelayStatusResult {
     pub paired: bool,
     /// 中繼模式的狀態(固定字串):not_configured(沒有配對，不連)、disabled(這個主機服務沒有啟用中繼模式，設了配對也不連)、connecting(領憑證或連線中)、connected(已連上中繼服務)、waiting(失敗，等退避後重試)。app 遇到不認得的值當成連不上。
     pub state: String,
-    /// 最近一次失敗的錯誤碼(固定字串，不含憑證或任何內容):relay_not_enabled、relay_quota_exhausted、relay_pairing_invalid、relay_not_provisioned(後台沒有下發可用的中繼網址，即還沒開通;照退避重試)、relay_unavailable、relay_ping_timeout、invalid_relay_ticket、relay_rejected、relay_unreachable。沒有失敗時省略。
+    /// 最近一次失敗的錯誤碼(固定字串，不含憑證或任何內容):relay_not_enabled、relay_quota_exhausted、relay_pairing_invalid、relay_not_provisioned(後台沒有下發可用的中繼網址或會員沒綁定 Cloudflare 帳號，即還沒開通;照退避重試)、relay_unavailable、relay_ping_timeout、invalid_relay_ticket、relay_rejected、relay_unreachable。沒有失敗時省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
     /// 目前經中繼服務連線中的 app 數(最多 3)。
@@ -2802,7 +2802,7 @@ pub struct RelayInstallResult {
     pub paired: bool,
     /// 中繼模式的狀態(固定字串):not_configured(沒有配對，不連)、disabled(這個主機服務沒有啟用中繼模式，設了配對也不連)、connecting(領憑證或連線中)、connected(已連上中繼服務)、waiting(失敗，等退避後重試)。app 遇到不認得的值當成連不上。
     pub state: String,
-    /// 最近一次失敗的錯誤碼(固定字串，不含憑證或任何內容):relay_not_enabled、relay_quota_exhausted、relay_pairing_invalid、relay_not_provisioned(後台沒有下發可用的中繼網址，即還沒開通;照退避重試)、relay_unavailable、relay_ping_timeout、invalid_relay_ticket、relay_rejected、relay_unreachable。沒有失敗時省略。
+    /// 最近一次失敗的錯誤碼(固定字串，不含憑證或任何內容):relay_not_enabled、relay_quota_exhausted、relay_pairing_invalid、relay_not_provisioned(後台沒有下發可用的中繼網址或會員沒綁定 Cloudflare 帳號，即還沒開通;照退避重試)、relay_unavailable、relay_ping_timeout、invalid_relay_ticket、relay_rejected、relay_unreachable。沒有失敗時省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
     /// 目前經中繼服務連線中的 app 數(最多 3)。
@@ -2826,7 +2826,7 @@ pub struct RelayRemoveResult {
     pub paired: bool,
     /// 中繼模式的狀態(固定字串):not_configured(沒有配對，不連)、disabled(這個主機服務沒有啟用中繼模式，設了配對也不連)、connecting(領憑證或連線中)、connected(已連上中繼服務)、waiting(失敗，等退避後重試)。app 遇到不認得的值當成連不上。
     pub state: String,
-    /// 最近一次失敗的錯誤碼(固定字串，不含憑證或任何內容):relay_not_enabled、relay_quota_exhausted、relay_pairing_invalid、relay_not_provisioned(後台沒有下發可用的中繼網址，即還沒開通;照退避重試)、relay_unavailable、relay_ping_timeout、invalid_relay_ticket、relay_rejected、relay_unreachable。沒有失敗時省略。
+    /// 最近一次失敗的錯誤碼(固定字串，不含憑證或任何內容):relay_not_enabled、relay_quota_exhausted、relay_pairing_invalid、relay_not_provisioned(後台沒有下發可用的中繼網址或會員沒綁定 Cloudflare 帳號，即還沒開通;照退避重試)、relay_unavailable、relay_ping_timeout、invalid_relay_ticket、relay_rejected、relay_unreachable。沒有失敗時省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
     /// 目前經中繼服務連線中的 app 數(最多 3)。

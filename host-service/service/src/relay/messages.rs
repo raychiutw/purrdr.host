@@ -25,8 +25,10 @@ fn snapshot(control: &RelayControl, pairing: Option<&Pairing>) -> (bool, String,
 
 /// 後台的「中繼需要更新」標註(欄位同三種回覆)。
 fn update_notice(control: &RelayControl) -> (Option<bool>, Option<String>) {
-    let status = control.status();
-    (status.update_required.then_some(true), status.min_relay_version)
+    match control.status().update {
+        Some(notice) => (Some(true), Some(notice.min_relay_version)),
+        None => (None, None),
+    }
 }
 
 pub(crate) async fn handle(control: &RelayControl, audit: &AuditLog, log: &ServiceLog, message: ClientMessage, device: &Device) -> ServerMessage {
@@ -60,6 +62,8 @@ pub(crate) async fn handle(control: &RelayControl, audit: &AuditLog, log: &Servi
                 return error(Some(request.request_id), ErrorCode::InvalidMessage, reason);
             }
             let to_save = pairing.clone();
+            let previous_store = store.clone();
+            let previous = blocking(move || previous_store.load()).await.ok().flatten();
             if let Err(failure) = blocking(move || store.save(&to_save)).await {
                 log.record(&format!("cannot save the relay pairing: {failure}"));
                 return error(Some(request.request_id), ErrorCode::InternalError, "host service cannot save the relay pairing");
@@ -71,6 +75,9 @@ pub(crate) async fn handle(control: &RelayControl, audit: &AuditLog, log: &Servi
                 },
                 SystemTime::now(),
             );
+            if previous.as_ref() != Some(&pairing) {
+                control.clear_update_notice();
+            }
             control.pairing_changed();
             let (paired, state, last_error, apps, key_hash) = snapshot(control, Some(&pairing));
             let (update_required, min_relay_version) = update_notice(control);

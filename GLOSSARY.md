@@ -52,8 +52,12 @@ _Avoid_: 推播配對密鑰(那是推播用的另一把)、API key、憑證(憑�
 _Avoid_: Token、權杖(裝置權杖是另一回事)
 
 **還沒開通**(Relay not provisioned):
-後台的回應沒有可用的中繼網址(`relayUrl` 缺席或格式不合),主機因此無處可連。與「網路不通」不同:前者是後台尚未設定,後者是連線失敗;主機兩者都以退避重試,但回報的狀態分開(ADR-0030)。
+後台的回應沒有可用的中繼網址(`relayUrl` 缺席或格式不合),或後台回 `relay_not_bound`(會員還沒綁定 Cloudflare 帳號或已解綁),主機因此無處可連。與「網路不通」不同:前者是後台尚未設定,後者是連線失敗;主機兩者都以退避重試,但回報的狀態分開(ADR-0030)。
 _Avoid_: 未啟用(啟用是指設了中繼配對金鑰)、離線
+
+**中繼需要更新**(Relay update required):
+後台判斷會員帳號裡的中繼服務版本低於最低中繼版本(`minRelayVersion`)。連線照常、只提醒更新;`relay.status` 以 `update_required` 與 `min_relay_version` 回報,還沒開通或沒有配對時不帶(purrdr.server#ADR-0021)。
+_Avoid_: 版本不符、連不上(連線不受影響)
 
 **中繼握手**(Relay handshake):
 中繼模式下每條 app 連線各自做的端對端握手(raychiutw/purrdr.host#219、ADR-0027):先以明文協商 suite(中繼服務看得到、但改不了——改了握手必失敗),再以 ML-KEM-768 的 shared secret 當 `Noise_NKpsk0_25519_ChaChaPoly_SHA256` 的 PSK、主機身分金鑰當靜態金鑰完成 Noise 握手(混合式後量子,比純 X25519 多 1 個 RTT)。之後通道內才傳裝置權杖與主機服務協定。每條 app 連線獨立,一條失敗不影響其他條。
