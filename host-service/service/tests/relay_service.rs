@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use purrdr_host_service::device_store::DeviceStore;
 use purrdr_host_service::relay::session;
-use purrdr_host_service::relay::{PairingStore, RelayKey, RelayRuntime, Ticket, UpdateNotice};
+use purrdr_host_service::relay::{PairingStore, RelayKey, RelayRuntime};
 use purrdr_host_service::transport::{MemoryPeer, OutboundFrame};
 use serde_json::{Value, json};
 use support::fake_relay::{FakeConnection, FakeRelay};
@@ -36,7 +36,7 @@ async fn ask(peer: &mut MemoryPeer, message: Value) -> Value {
 
 fn install_message(request_id: &str) -> Value {
     json!({"type": "relay.install", "request_id": request_id, "pairing": {
-        "key": KEY, "ticket_endpoint": "https://backend.example/v1/relay/host-ticket"}})
+        "key": KEY, "relay_url": "https://relay.example"}})
 }
 
 async fn with_relay() -> (support::TestHostService, FakeRelay, FakeHerdr, TempDir) {
@@ -74,7 +74,7 @@ async fn pairing_messages_set_and_remove_the_relay_pairing_and_connect() {
     let status = ask(&mut peer, json!({"type": "relay.status", "request_id": "s1"})).await;
     assert_eq!((status["paired"].clone(), status["state"].clone()), (json!(false), json!("not_configured")));
     assert!(status.get("key_hash").is_none());
-    assert_eq!(relay.ticket_requests(), 0, "沒設定就不連");
+    assert!(relay.connect_attempts().is_empty(), "沒設定就不連");
 
     let installed = ask(&mut peer, install_message("i1")).await;
     assert_eq!(installed["type"], "relay.install.result");
@@ -93,31 +93,35 @@ async fn pairing_messages_set_and_remove_the_relay_pairing_and_connect() {
 
     let audit = std::fs::read_to_string(directory.path().join("logs/audit.log")).unwrap();
     assert!(audit.contains(r#""event":"relay_pairing""#) && audit.contains(r#""action":"set""#) && audit.contains(r#""action":"removed""#));
-    assert!(!audit.contains(KEY) && !audit.contains("backend.example"), "稽核紀錄不含金鑰與網址");
+    assert!(!audit.contains(KEY) && !audit.contains("relay.example"), "稽核紀錄不含金鑰與網址");
 }
 
 #[tokio::test]
-async fn install_succeeds_without_relay_endpoint_and_ignores_it_when_an_old_app_sends_it() {
-    let (service, _relay, _herdr, directory) = with_relay().await;
+async fn an_old_app_install_without_a_relay_url_is_refused_and_nothing_is_saved() {
+    let (service, relay, _herdr, directory) = with_relay().await;
     let mut peer = service.service.connect_in_memory(Some(service.device_token.clone()));
     ask(&mut peer, json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
-    let endpoint = "https://backend.example/v1/relay/host-ticket";
-    // 新 app 不帶、舊 app 帶合格值、舊 app 帶不合格值:一律成功(欄位已移除,靜默略過)。
-    for (id, extra) in [
-        ("new", None),
-        ("old", Some("wss://relay.example")),
-        ("old-bad", Some("https://not-wss.example")),
-    ] {
-        let mut pairing = json!({"key": KEY, "ticket_endpoint": endpoint});
-        if let Some(relay_endpoint) = extra {
-            pairing["relay_endpoint"] = json!(relay_endpoint);
-        }
-        let reply = ask(&mut peer, json!({"type": "relay.install", "request_id": id, "pairing": pairing})).await;
-        assert_eq!(reply["type"], "relay.install.result", "{id}: {reply}");
-        assert_eq!(reply["paired"], true, "{id}: {reply}");
+    let old = json!({"key": KEY, "ticket_endpoint": "https://backend.example/v1/relay/host-ticket"});
+    let reply = ask(&mut peer, json!({"type": "relay.install", "request_id": "old", "pairing": old})).await;
+    assert_eq!(reply["code"], "invalid_message", "{reply}");
+    assert!(reply["message"].as_str().unwrap().contains("setup code"), "{reply}");
+    assert!(PairingStore::new(directory.path()).load().unwrap().is_none());
+    assert!(relay.connect_attempts().is_empty());
+}
+
+#[tokio::test]
+async fn status_never_reports_an_update_notice_any_more() {
+    let (service, relay, _herdr, _directory) = with_relay().await;
+    let mut peer = service.service.connect_in_memory(Some(service.device_token.clone()));
+    ask(&mut peer, json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
+    let installed = ask(&mut peer, install_message("i1")).await;
+    tokio::time::timeout(Duration::from_secs(10), relay.wait_for_connection(1))
+        .await
+        .expect("設定後主機服務連上中繼服務");
+    let status = ask(&mut peer, json!({"type": "relay.status", "request_id": "s1"})).await;
+    for reply in [installed, status] {
+        assert!(reply.get("update_required").is_none() && reply.get("min_relay_version").is_none(), "{reply}");
     }
-    let saved = std::fs::read_to_string(directory.path().join("relay-pairing.json")).unwrap();
-    assert!(!saved.contains("relay_endpoint"), "存下的設定不含已移除的欄位:{saved}");
 }
 
 #[tokio::test]
@@ -126,14 +130,15 @@ async fn invalid_pairing_is_rejected_and_nothing_is_saved() {
     let mut peer = service.service.connect_in_memory(Some(service.device_token.clone()));
     ask(&mut peer, json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
     for pairing in [
-        json!({"key": "short", "ticket_endpoint": "https://a.example/t"}),
-        json!({"key": KEY, "ticket_endpoint": "http://a.example/t"}),
+        json!({"key": "short", "relay_url": "https://a.example"}),
+        json!({"key": KEY, "relay_url": "http://a.example"}),
+        json!({"key": KEY, "relay_url": "https://a.example/path"}),
     ] {
         let reply = ask(&mut peer, json!({"type": "relay.install", "request_id": "bad", "pairing": pairing})).await;
         assert_eq!(reply["code"], "invalid_message", "{reply}");
     }
     assert!(PairingStore::new(directory.path()).load().unwrap().is_none());
-    assert_eq!(relay.ticket_requests(), 0);
+    assert!(relay.connect_attempts().is_empty());
 }
 
 #[tokio::test]
@@ -163,7 +168,7 @@ async fn the_same_host_service_protocol_runs_over_the_relay_channel() {
     PairingStore::new(directory.path())
         .save(&purrdr_host_service::relay::Pairing {
             key: RelayKey::parse(KEY).unwrap(),
-            ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
+            relay_url: "https://relay.example".to_owned(),
         })
         .unwrap();
     let connection = tokio::time::timeout(Duration::from_secs(15), relay.wait_for_connection(1))
@@ -196,7 +201,7 @@ async fn files_messages_over_the_relay_are_answered_like_on_a_websocket_and_the_
     PairingStore::new(directory.path())
         .save(&purrdr_host_service::relay::Pairing {
             key: RelayKey::parse(KEY).unwrap(),
-            ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
+            relay_url: "https://relay.example".to_owned(),
         })
         .unwrap();
     let connection = tokio::time::timeout(Duration::from_secs(15), relay.wait_for_connection(1)).await.unwrap();
@@ -238,7 +243,7 @@ async fn a_relay_connection_is_recorded_as_relay_and_devices_list_reports_it() {
     PairingStore::new(directory.path())
         .save(&purrdr_host_service::relay::Pairing {
             key: RelayKey::parse(KEY).unwrap(),
-            ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
+            relay_url: "https://relay.example".to_owned(),
         })
         .unwrap();
     let connection = tokio::time::timeout(Duration::from_secs(15), relay.wait_for_connection(1)).await.unwrap();
@@ -274,7 +279,7 @@ async fn an_unknown_device_token_over_the_relay_is_rejected_like_on_a_websocket(
     PairingStore::new(directory.path())
         .save(&purrdr_host_service::relay::Pairing {
             key: RelayKey::parse(KEY).unwrap(),
-            ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
+            relay_url: "https://relay.example".to_owned(),
         })
         .unwrap();
     let connection = tokio::time::timeout(Duration::from_secs(15), relay.wait_for_connection(1)).await.unwrap();
@@ -295,38 +300,4 @@ async fn without_a_pairing_the_feature_is_advertised_but_the_service_stays_idle(
     // 預設的(真實)中繼設定、沒有中繼配對金鑰:不領憑證、不連線，狀態是未設定。
     let status = ask(&mut peer, json!({"type": "relay.status", "request_id": "s"})).await;
     assert_eq!(status["state"], "not_configured");
-}
-
-fn flagged_ticket() -> Ticket {
-    Ticket::new("T", Duration::from_secs(120))
-        .with_relay_url("wss://relay.example")
-        .with_update_notice(UpdateNotice {
-            min_relay_version: "1.2.0".to_owned(),
-        })
-}
-
-#[tokio::test]
-async fn status_and_install_replies_carry_the_update_notice_and_a_new_pairing_drops_it() {
-    let (service, relay, _herdr, _directory) = with_relay().await;
-    let mut peer = service.service.connect_in_memory(Some(service.device_token.clone()));
-    ask(&mut peer, json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
-    relay.script_ticket(Ok(flagged_ticket()));
-    ask(&mut peer, install_message("i1")).await;
-    tokio::time::timeout(Duration::from_secs(10), relay.wait_for_connection(1))
-        .await
-        .expect("設定後主機服務連上中繼服務");
-
-    let status = ask(&mut peer, json!({"type": "relay.status", "request_id": "s1"})).await;
-    assert_eq!(status["update_required"], true);
-    assert_eq!(status["min_relay_version"], "1.2.0");
-    let reinstalled = ask(&mut peer, install_message("i2")).await;
-    assert_eq!(reinstalled["update_required"], true, "同一份配對重送,標示照舊");
-
-    let other_key = "ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56";
-    let other = json!({"type": "relay.install", "request_id": "i3", "pairing": {
-        "key": other_key, "ticket_endpoint": "https://backend.example/v1/relay/host-ticket"}});
-    let replaced = ask(&mut peer, other).await;
-    assert_eq!(replaced["type"], "relay.install.result");
-    assert!(replaced.get("update_required").is_none(), "換新配對不沿用舊標示:{replaced}");
-    assert!(replaced.get("min_relay_version").is_none());
 }

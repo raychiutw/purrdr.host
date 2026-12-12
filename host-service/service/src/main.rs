@@ -25,8 +25,8 @@ usage: purrdr <command>  (same as purrdr-host-service <command>)
   purrdr pair [--read-only] [--address <https address>] [--wait]   show a pairing QR code
   purrdr devices                                                   list paired devices
   purrdr revoke <device id>                                        remove a paired device
-  purrdr relay set --key-stdin --ticket-endpoint <https url> | remove | status
-                                                                   set up Relay Mode (the key is read from stdin, never from an argument)
+  purrdr relay set | remove | status
+                                                                   set up Relay Mode (paste the setup code from the app; it is never taken as an argument)
   purrdr file-roots list | add <path> | remove <path>              choose which folders the app may manage (default: your home folder)
   purrdr bypass-permissions allow|deny                             allow or block starting Claude with bypassPermissions from the app
   purrdr install [options]                                         install or reinstall (see Install options)

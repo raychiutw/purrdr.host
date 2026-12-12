@@ -57,7 +57,7 @@ async fn setup_with(replay: ReplaySettings, gate: Option<Arc<Semaphore>>) -> Env
     PairingStore::new(directory.path())
         .save(&Pairing {
             key: RelayKey::parse(&"ab".repeat(32)).unwrap(),
-            ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
+            relay_url: "https://relay.example".to_owned(),
         })
         .unwrap();
     let relay = FakeRelay::new();
@@ -629,7 +629,7 @@ async fn a_replaced_pairing_ends_the_waiting_sessions() {
     PairingStore::new(env.directory.path())
         .save(&Pairing {
             key: RelayKey::parse(&"cd".repeat(32)).unwrap(),
-            ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
+            relay_url: "https://relay.example".to_owned(),
         })
         .unwrap();
     env._control.pairing_changed();

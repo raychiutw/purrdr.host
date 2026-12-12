@@ -1,5 +1,5 @@
-//! 中繼配對金鑰的設定(raychiutw/purrdr.host#219):存在主機服務資料夾的 `relay-pairing.json`，只有本人可讀。
-//! 操作比照推播配對:app 以 `relay.install`／`relay.remove` 設定與移除(寫入類，唯讀裝置被拒)，主機上以 `purrdr relay` 指令。
+//! 中繼配對設定(raychiutw/purrdr.host#219、#331):存在主機服務資料夾的 `relay-pairing.json`，只有本人可讀。
+//! 主機上以 `purrdr relay set` 貼上設定碼(ADR-0032);舊版 app 的 `relay.install`／`relay.remove` 仍可用(寫入類，唯讀裝置被拒)。
 //! 金鑰只存在這個檔案，不進 log、稽核或任何回覆(只回雜湊)。
 
 use std::io;
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub const PAIRING_FILE: &str = "relay-pairing.json";
-const MAX_ENDPOINT_LENGTH: usize = 2048;
+const MAX_URL_LENGTH: usize = 2048;
 
 /// 中繼配對金鑰:64 位小寫 hex。建立時就驗證,所以拿到手的一定合格;JSON 與檔案格式仍是一般字串(serde transparent)。
 /// `Debug` 不印內容(金鑰不能有機會進 log);`Display` 印完整金鑰,只給要把金鑰交給後台的地方用。
@@ -58,14 +58,14 @@ impl<'de> Deserialize<'de> for RelayKey {
     }
 }
 
-/// 一份中繼配對設定(程式內的 `Pairing`):中繼配對金鑰(64 位小寫 hex)加後台發憑證的網址;中繼服務的網址只由後台下發(`relayUrl`),不存在主機上。舊檔多出來的欄位讀取時靜默略過。
+/// 一份中繼配對設定:主機中繼金鑰(64 位小寫 hex)與中繼服務網址(ADR-0032;由設定碼取得)。舊檔多出來的欄位讀取時靜默略過。
 /// 與「純中繼配對」(新裝置經中繼完成配對,ADR-0030)是兩回事。
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pairing {
-    /// 配對金鑰;只用來向後台領憑證。
+    /// 主機中繼金鑰;連線時的憑證,雜湊就是房間 id。
     pub key: RelayKey,
-    /// 後台 `POST /v1/relay/host-ticket` 的完整網址(https)。
-    pub ticket_endpoint: String,
+    /// 中繼服務網址:`https://<網域>[:<埠>]`,不帶路徑。
+    pub relay_url: String,
 }
 
 // 手寫 Debug:金鑰不能有機會進 log。
@@ -76,15 +76,15 @@ impl std::fmt::Debug for Pairing {
 }
 
 impl Pairing {
-    /// 格式檢查:兩個網址(金鑰的格式在 `RelayKey::parse`)要是 https／wss、不含空白與控制字元。回不合格的原因(不含內容)。
+    /// 格式檢查:網址要是合格的 `https://<網域>[:<埠>]`(金鑰的格式在 `RelayKey::parse`)。回不合格的原因(不含內容)。
     pub fn validate(&self) -> Result<(), &'static str> {
-        if !is_url(&self.ticket_endpoint, "https://") {
-            return Err("relay ticket endpoint must be an https URL");
+        if !is_relay_url(&self.relay_url) {
+            return Err("relay url must be https://<domain>[:<port>] without a path");
         }
         Ok(())
     }
 
-    /// 金鑰的雜湊(32 bytes 的 SHA-256，小寫 hex),與後台 `relay_pairings.key_hash` 同算法;app 用它對後台註冊與撤銷。
+    /// 金鑰的雜湊(32 bytes 的 SHA-256，小寫 hex),也是房間 id;app 與 QR 用它指到這台主機的房間。
     pub fn key_hash(&self) -> Option<String> {
         crate::push_plugin::key_hash(self.key.as_str())
     }
@@ -94,11 +94,25 @@ fn is_key(key: &str) -> bool {
     key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-fn is_url(url: &str, scheme: &str) -> bool {
-    url.len() > scheme.len()
-        && url.len() <= MAX_ENDPOINT_LENGTH
-        && url.starts_with(scheme)
-        && !url.chars().any(|character| character.is_whitespace() || character.is_control())
+/// 中繼服務網址格式:`https://<網域>`(可帶埠號),不帶路徑、query、fragment、帳密或空白。
+pub(crate) fn is_relay_url(url: &str) -> bool {
+    let Some(authority) = url.strip_prefix("https://") else { return false };
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    url.len() <= MAX_URL_LENGTH
+        && host.split('.').all(is_dns_label)
+        && port.is_none_or(|port| port.len() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|port| port != 0))
+}
+
+/// DNS 標籤:1 到 63 個英數字或連字號,不以連字號開頭或結尾。
+fn is_dns_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 63
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
 /// 資料夾裡的配對檔。
@@ -114,7 +128,7 @@ impl PairingStore {
         }
     }
 
-    /// 讀目前的配對;沒有檔案是 `Ok(None)`。檔案壞掉或內容不合格回 `Err`(呼叫端當成沒有配對、不連，並記 log)。
+    /// 讀目前的配對;沒有檔案或是舊格式(有 `ticket_endpoint`、沒有網址)是 `Ok(None)`。檔案壞掉或內容不合格回 `Err`(呼叫端當成沒有配對、不連，並記 log)。
     pub fn load(&self) -> io::Result<Option<Pairing>> {
         let text = match std::fs::read_to_string(&self.path) {
             Ok(text) => text,
@@ -122,9 +136,21 @@ impl PairingStore {
             Err(error) => return Err(error),
         };
         let invalid = || io::Error::other("relay pairing file is malformed");
-        let pairing: Pairing = serde_json::from_str(&text).map_err(|_| invalid())?;
+        let value: serde_json::Value = serde_json::from_str(&text).map_err(|_| invalid())?;
+        if is_legacy(&value) {
+            return Ok(None);
+        }
+        let pairing: Pairing = serde_json::from_value(value).map_err(|_| invalid())?;
         pairing.validate().map_err(|_| invalid())?;
         Ok(Some(pairing))
+    }
+
+    /// 檔案是舊格式(後台發憑證時代:有 `ticket_endpoint`、沒有 `relay_url`),要用設定碼重新設定。
+    pub fn is_legacy(&self) -> bool {
+        std::fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .is_some_and(|value| is_legacy(&value))
     }
 
     /// 寫入(覆寫)配對;只有本人可讀。
@@ -141,4 +167,8 @@ impl PairingStore {
             Err(error) => Err(error),
         }
     }
+}
+
+fn is_legacy(value: &serde_json::Value) -> bool {
+    value.get("relay_url").is_none() && value.get("ticket_endpoint").is_some()
 }

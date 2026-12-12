@@ -3,8 +3,8 @@
 //!   `--wait` 印完後等使用者按 Enter 才結束(herdr 快捷鍵的 popup 在指令結束時就關掉，raychiutw/purrdr.host#47)
 //! - `devices`:列出裝置與最後連線時間
 //! - `revoke <裝置 ID>`:撤銷裝置
-//! - `relay set --key-stdin --ticket-endpoint <https 網址>`／`relay remove`／`relay status`:中繼配對金鑰(#219，比照推播配對);
-//!   金鑰只從 stdin 收(命令列參數會出現在行程清單與 shell 歷史，#224)
+//! - `relay set`／`relay remove`／`relay status`:以 app 產生的設定碼啟用中繼(#331，ADR-0032);
+//!   設定碼只從 stdin 收(終端機互動時提示貼上、不回顯;命令列參數會出現在行程清單與 shell 歷史，#224)
 //! - `file-roots list|add <path>|remove <path>`:主機檔案管理允許的根目錄(只能在主機上改，預設家目錄;ADR-0031)
 //! - `bypass-permissions allow|deny`:允許或關閉 app 以 Claude 的略過權限啟動 Agent(只能在主機上改，預設允許)
 //!
@@ -22,11 +22,10 @@ use crate::device_store::{Approval, Device, DeviceStore, PAIRING_CODE_LIFETIME, 
 use crate::herdr_socket::{Platform, SocketEnvironment};
 use crate::state_directory::resolve_state_directory;
 
-/// 命令列上的金鑰一律拒絕(`--key <hex>`、`--key=<hex>` 都是);訊息不含那個值,它就是金鑰。
-const KEY_ARGUMENT_REFUSED: &str =
-    "--key is not accepted: a key on the command line shows in the process list and the shell history; use --key-stdin and give the key on stdin";
+/// 命令列上的金鑰、設定碼與已移除的舊參數一律拒絕;訊息不含那個值(它可能就是金鑰)。
+const SETUP_CODE_ARGUMENT_REFUSED: &str = "this option is not accepted: run `purrdr relay set` and paste the setup code from the app (a code or key on the command line shows in the process list and the shell history)";
 
-const USAGE: &str = "usage: purrdr pair [--read-only] [--address <https address>] [--wait] | devices | revoke <device id> | relay set --key-stdin --ticket-endpoint <https url>|remove|status | bypass-permissions allow|deny | file-roots list|add <path>|remove <path>  [--state-dir <dir>]";
+const USAGE: &str = "usage: purrdr pair [--read-only] [--address <https address>] [--wait] | devices | revoke <device id> | relay set|remove|status | bypass-permissions allow|deny | file-roots list|add <path>|remove <path>  [--state-dir <dir>]";
 
 #[derive(Default)]
 struct Options {
@@ -34,32 +33,7 @@ struct Options {
     address: Option<String>,
     read_only: bool,
     wait: bool,
-    /// 只有 `relay set` 用的選項。
-    relay_set: RelaySetOptions,
     positionals: Vec<String>,
-}
-
-/// `relay set` 專用的選項(別的指令收到就拒絕,見 `run_with_input`)。
-#[derive(Default)]
-struct RelaySetOptions {
-    /// `--key-stdin`:金鑰從 stdin 讀(命令列參數會出現在行程清單與 shell 歷史)。
-    key_from_stdin: bool,
-    ticket_endpoint: Option<String>,
-}
-
-impl RelaySetOptions {
-    /// 一個 `relay set` 專用的選項都沒給。
-    fn is_unset(&self) -> bool {
-        !self.key_from_stdin && self.ticket_endpoint.is_none()
-    }
-
-    /// `relay set` 需要的全部都給了才回憑證網址(金鑰要從 stdin 讀)。
-    fn ticket_endpoint_if_complete(&self) -> Option<&str> {
-        match (self.key_from_stdin, &self.ticket_endpoint) {
-            (true, Some(ticket)) => Some(ticket),
-            _ => None,
-        }
-    }
 }
 
 impl Options {
@@ -71,11 +45,11 @@ impl Options {
             match argument.as_str() {
                 "--state-dir" => options.state_directory = Some(PathBuf::from(value()?)),
                 "--address" => options.address = Some(value()?),
-                // 不收命令列上的金鑰,也不把後面那個值印出來(它就是金鑰)。
-                "--key" => return Err(KEY_ARGUMENT_REFUSED.to_owned()),
-                flag if flag.starts_with("--key=") => return Err(KEY_ARGUMENT_REFUSED.to_owned()),
-                "--key-stdin" => options.relay_set.key_from_stdin = true,
-                "--ticket-endpoint" => options.relay_set.ticket_endpoint = Some(value()?),
+                // 不收命令列上的金鑰,也不把後面那個值印出來;舊的 `--key-stdin`／`--ticket-endpoint` 一併明確拒絕。
+                "--key" | "--key-stdin" | "--ticket-endpoint" | "--setup-code" => return Err(SETUP_CODE_ARGUMENT_REFUSED.to_owned()),
+                flag if flag.starts_with("--key=") || flag.starts_with("--ticket-endpoint=") || flag.starts_with("--setup-code=") => {
+                    return Err(SETUP_CODE_ARGUMENT_REFUSED.to_owned());
+                }
                 "--read-only" => options.read_only = true,
                 "--wait" => options.wait = true,
                 flag if flag.starts_with("--") => return Err(format!("unknown argument: {flag}\n{USAGE}")),
@@ -96,13 +70,25 @@ pub fn run(arguments: &[String], platform: Platform, environment: &SocketEnviron
     use std::io::IsTerminal;
     let stdin = std::io::stdin();
     if stdin.is_terminal() {
-        // 手動在終端機打:沒有提示、貼上的金鑰還會被終端機回顯在畫面與捲動紀錄。不從終端機讀,請人用管線或檔案導入。
+        // 互動執行:`relay set` 提示貼上設定碼並關掉回顯(捲動紀錄不留設定碼);其他指令不讀 stdin。
+        if is_relay_set(arguments) {
+            eprint!("Paste the setup code from the app (it will not be shown), then press Enter: ");
+            let pasted = crate::terminal_input::read_hidden_line().map_err(|_| "cannot read the setup code from the terminal".to_owned());
+            eprintln!();
+            return run_with_input(arguments, platform, environment, now, &mut std::io::Cursor::new(pasted?.into_bytes()));
+        }
         return run_with_input(arguments, platform, environment, now, &mut std::io::empty());
     }
     run_with_input(arguments, platform, environment, now, &mut stdin.lock())
 }
 
-/// 同 [`run`],stdin 由呼叫端給(`relay set --key-stdin` 從這裡讀金鑰;測試注入)。
+/// 指令是 `relay set`。
+fn is_relay_set(arguments: &[String]) -> bool {
+    let Some((command, rest)) = arguments.split_first() else { return false };
+    command == "relay" && Options::parse(rest).is_ok_and(|options| options.positionals.first().is_some_and(|action| action == "set"))
+}
+
+/// 同 [`run`],stdin 由呼叫端給(`relay set` 從這裡讀設定碼;測試注入)。
 pub fn run_with_input(
     arguments: &[String],
     platform: Platform,
@@ -117,11 +103,6 @@ pub fn run_with_input(
         .clone()
         .or_else(|| resolve_state_directory(platform, environment))
         .ok_or("cannot find the home directory; pass --state-dir")?;
-    // 只有 `relay set` 用的選項:別的指令收到就明確拒絕,不能默默忽略(例如 `relay remove --key-stdin` 其實沒讀金鑰)。
-    let is_relay_set = command == "relay" && options.positionals.first().is_some_and(|action| action == "set");
-    if !is_relay_set && !options.relay_set.is_unset() {
-        return Err(USAGE.to_owned());
-    }
     let accepts_only = |allowed_positionals: usize, allows_pair_flags: bool| {
         if options.positionals.len() != allowed_positionals || (!allows_pair_flags && (options.read_only || options.wait || options.address.is_some())) {
             Err(USAGE.to_owned())
@@ -287,38 +268,29 @@ fn devices(state_directory: &Path) -> Result<String, String> {
     Ok(output)
 }
 
-/// 從 stdin 讀金鑰:第一行、去掉前後空白。空的或讀不到都回明確錯誤,錯誤訊息不含讀到的內容(它可能就是金鑰)。
-fn read_key(input: &mut dyn std::io::BufRead) -> Result<String, String> {
+/// 從 stdin 讀設定碼:第一行、去掉前後空白。空的或讀不到都回明確錯誤,錯誤訊息不含讀到的內容(它含金鑰)。
+fn read_setup_code(input: &mut dyn std::io::BufRead) -> Result<String, String> {
     use std::io::{BufRead, BufReader, Read};
     let mut line = String::new();
-    // 金鑰只有 64 個字元:最多讀 1 KiB,避免被餵一個沒完沒了的 stdin。
-    BufReader::new(input.take(1024))
+    // 設定碼約 120 個字元:最多讀 8 KiB,避免被餵一個沒完沒了的 stdin。
+    BufReader::new(input.take(8192))
         .read_line(&mut line)
-        .map_err(|_| "cannot read the key from stdin".to_owned())?;
-    let key = line.trim_start_matches('\u{feff}').trim();
-    if key.is_empty() {
-        return Err("no key on stdin; pipe the 64-character hex key into `purrdr relay set --key-stdin`".to_owned());
+        .map_err(|_| "cannot read the setup code from stdin".to_owned())?;
+    let code = line.trim_start_matches('\u{feff}').trim();
+    if code.is_empty() {
+        return Err("no setup code on stdin; run `purrdr relay set` and paste the setup code from the app".to_owned());
     }
-    Ok(key.to_owned())
+    Ok(code.to_owned())
 }
 
-/// 中繼配對金鑰:`set`(金鑰只從 stdin 收，輸出不回顯)、`remove`、`status`(只印雜湊與網址，不印金鑰)。
+/// 中繼:`set`(設定碼只從 stdin 收，輸出不回顯)、`remove`、`status`(只印雜湊與網址，不印金鑰)。
 fn relay(state_directory: &Path, options: &Options, now: SystemTime, input: &mut dyn std::io::BufRead) -> Result<String, String> {
-    use crate::relay::pairing::RelayKey;
-    use crate::relay::{Pairing, PairingStore};
+    use crate::relay::PairingStore;
     let store = PairingStore::new(state_directory);
     let audit = AuditLog::new(state_directory);
     match options.positionals.first().map(String::as_str) {
         Some("set") if options.positionals.len() == 1 => {
-            let Some(ticket_endpoint) = options.relay_set.ticket_endpoint_if_complete() else {
-                return Err(USAGE.to_owned());
-            };
-            let key = RelayKey::parse(&read_key(input)?).map_err(str::to_owned)?;
-            let pairing = Pairing {
-                key,
-                ticket_endpoint: ticket_endpoint.to_owned(),
-            };
-            pairing.validate().map_err(str::to_owned)?;
+            let pairing = crate::relay::setup_code::parse(&read_setup_code(input)?).map_err(|error| error.to_string())?;
             store
                 .save(&pairing)
                 .map_err(|error| format!("cannot save the relay pairing in {}: {error}", state_directory.display()))?;
@@ -329,8 +301,9 @@ fn relay(state_directory: &Path, options: &Options, now: SystemTime, input: &mut
                 },
                 now,
             );
-            Ok("Relay pairing saved. The running host service picks it up within 10 seconds.\n".to_owned())
+            Ok("Relay set up. The running host service connects within 10 seconds.\n".to_owned())
         }
+        Some("set") => Err(SETUP_CODE_ARGUMENT_REFUSED.to_owned()),
         Some("remove") if options.positionals.len() == 1 => {
             let removed = store
                 .remove()
@@ -350,10 +323,13 @@ fn relay(state_directory: &Path, options: &Options, now: SystemTime, input: &mut
         }
         Some("status") if options.positionals.len() == 1 => match store.load() {
             Ok(Some(pairing)) => Ok(format!(
-                "Relay pairing set (key hash {}).\n  Ticket endpoint: {}\n",
+                "Relay pairing set (key hash {}).\n  Relay service: {}\n",
                 pairing.key_hash().unwrap_or_default(),
-                pairing.ticket_endpoint
+                pairing.relay_url
             )),
+            Ok(None) if store.is_legacy() => {
+                Ok("The relay pairing is in an old format and is not used; run `purrdr relay set` and paste a new setup code from the app.\n".to_owned())
+            }
             Ok(None) => Ok("No relay pairing is set; the host service makes no relay connection.\n".to_owned()),
             Err(error) => Err(format!("cannot read the relay pairing in {}: {error}", state_directory.display())),
         },

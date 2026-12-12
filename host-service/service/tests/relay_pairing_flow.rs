@@ -43,7 +43,7 @@ async fn setup_with(clock: Option<Arc<AtomicU64>>) -> Env {
     PairingStore::new(directory.path())
         .save(&Pairing {
             key: RelayKey::parse(KEY).unwrap(),
-            ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
+            relay_url: "https://relay.example".to_owned(),
         })
         .unwrap();
     let relay = FakeRelay::new();

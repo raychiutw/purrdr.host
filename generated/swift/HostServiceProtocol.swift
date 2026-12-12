@@ -6028,7 +6028,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 設定中繼配對金鑰(比照 push.install:寫入類，唯讀裝置被拒絕;重送代表以這把金鑰重新配對)。主機服務存下金鑰與網址(只有本人可讀)，之後向後台領憑證並連上中繼服務。金鑰、網址不合格回 invalid_message。金鑰只寫進主機上的檔案，不記進 log 與稽核紀錄。
+    /// 只為相容舊版 app 保留(新版 app 改用主機上的設定碼 purrdr relay set，ADR-0032)。設定主機中繼金鑰與中繼服務網址(寫入類，唯讀裝置被拒絕;重送代表以這把金鑰重新配對)。主機服務存下金鑰與網址(只有本人可讀)，之後以金鑰直接連上中繼服務。金鑰、網址不合格回 invalid_message。金鑰只寫進主機上的檔案，不記進 log 與稽核紀錄。
     public struct RelayInstall: Codable, Sendable, Equatable {
         public var requestId: String
         public var pairing: RelayPairing
@@ -6046,7 +6046,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 移除中繼配對金鑰(寫入類，唯讀裝置被拒絕):刪掉主機上的金鑰並斷開中繼連線。原本就沒有設金鑰也算成功。後台那一側的撤銷由 app 以 key_hash 向後台做。
+    /// 移除中繼配對金鑰(寫入類，唯讀裝置被拒絕):刪掉主機上的金鑰、清空中繼服務的 app 金鑰清單並斷開中繼連線。原本就沒有設金鑰也算成功。
     public struct RelayRemove: Codable, Sendable, Equatable {
         public var requestId: String
 
@@ -6061,20 +6061,24 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 中繼配對設定:金鑰與後台發憑證的網址。不合格回 invalid_message。中繼服務的網址只由後台下發;多餘的欄位靜默略過。
+    /// 中繼配對設定:主機中繼金鑰與中繼服務網址(ADR-0032)。不合格回 invalid_message;沒有 relay_url(舊版 app 只送 ticket_endpoint)也回 invalid_message，請改用設定碼(主機上 purrdr relay set)。多餘的欄位靜默略過。
     public struct RelayPairing: Codable, Sendable, Equatable {
-        /// 中繼配對金鑰(64 位小寫 hex);後台以它的雜湊註冊配對。只寫進主機上的檔案，不記進 log 與稽核紀錄。
+        /// 主機中繼金鑰(64 位小寫 hex);只寫進主機上的檔案，不記進 log 與稽核紀錄。
         public var key: String
-        /// 後台 POST /v1/relay/host-ticket 的完整網址(https:// 開頭、不含空白與控制字元)。
-        public var ticketEndpoint: String
+        /// 中繼服務網址:https://<網域>[:<埠>]，不帶路徑、query、fragment、帳密與空白。
+        public var relayUrl: String?
+        /// 已不再使用(後台不再發中繼憑證);舊版 app 仍會送，主機忽略。
+        public var ticketEndpoint: String?
 
-        public init(key: String, ticketEndpoint: String) {
+        public init(key: String, relayUrl: String? = nil, ticketEndpoint: String? = nil) {
             self.key = key
+            self.relayUrl = relayUrl
             self.ticketEndpoint = ticketEndpoint
         }
 
         private enum CodingKeys: String, CodingKey {
             case key
+            case relayUrl = "relay_url"
             case ticketEndpoint = "ticket_endpoint"
         }
     }
@@ -6086,17 +6090,17 @@ extension HostServiceProtocol {
         public var requestId: String
         /// 這台主機設了中繼配對金鑰。
         public var paired: Bool
-        /// 中繼模式的狀態(固定字串):not_configured(沒有配對，不連)、disabled(這個主機服務沒有啟用中繼模式，設了配對也不連)、connecting(領憑證或連線中)、connected(已連上中繼服務)、waiting(失敗，等退避後重試)。app 遇到不認得的值當成連不上。
+        /// 中繼模式的狀態(固定字串):not_configured(沒有配對，不連)、disabled(這個主機服務沒有啟用中繼模式，設了配對也不連)、connecting(連線中)、connected(已連上中繼服務)、waiting(失敗，等退避後重試)。app 遇到不認得的值當成連不上。
         public var state: String
-        /// 最近一次失敗的錯誤碼(固定字串，不含憑證或任何內容):relay_not_enabled、relay_quota_exhausted、relay_pairing_invalid、relay_not_provisioned(後台沒有下發可用的中繼網址或會員沒綁定 Cloudflare 帳號，即還沒開通;照退避重試)、relay_unavailable、relay_ping_timeout、invalid_relay_ticket、relay_rejected、relay_unreachable。沒有失敗時省略。
+        /// 最近一次失敗的錯誤碼(固定字串，不含憑證或任何內容):relay_quota_exhausted、relay_unauthorized(中繼服務拒絕主機中繼金鑰)、relay_ping_timeout、relay_rejected、relay_unreachable;舊版主機服務另有 relay_not_enabled、relay_pairing_invalid、relay_not_provisioned、relay_unavailable、invalid_relay_ticket。沒有失敗時省略。
         public var lastError: String?
         /// 目前經中繼服務連線中的 app 數(最多 3)。
         public var apps: Int
-        /// 中繼配對金鑰的雜湊(32 bytes 的 SHA-256，小寫 hex，與後台 relay_pairings.key_hash 同算法);app 用它向後台撤銷。只有雜湊，不含金鑰或網址;沒有配對時省略。
+        /// 主機中繼金鑰的雜湊(32 bytes 的 SHA-256，小寫 hex),也是中繼服務上的房間 id。只有雜湊，不含金鑰或網址;沒有配對時省略。
         public var keyHash: String?
-        /// 後台標註這台主機的中繼版本太舊,需要更新(取自最近一次領到的憑證,raychiutw/purrdr.server#100);沒有標註、舊後台或沒有配對時省略(等於 false)。連線照常,app 可據此提示更新。
+        /// 已不再送出(後台不再參與中繼);舊版主機服務才會帶。
         public var updateRequired: Bool?
-        /// 後台的最低中繼版本(語意化版本字串);只在 update_required 時帶,後台沒給時省略。
+        /// 已不再送出(同 update_required)。
         public var minRelayVersion: String?
 
         public init(requestId: String, paired: Bool, state: String, lastError: String? = nil, apps: Int, keyHash: String? = nil, updateRequired: Bool? = nil, minRelayVersion: String? = nil) {
@@ -6129,17 +6133,17 @@ extension HostServiceProtocol {
         public var requestId: String
         /// 這台主機設了中繼配對金鑰。
         public var paired: Bool
-        /// 中繼模式的狀態(固定字串):not_configured(沒有配對，不連)、disabled(這個主機服務沒有啟用中繼模式，設了配對也不連)、connecting(領憑證或連線中)、connected(已連上中繼服務)、waiting(失敗，等退避後重試)。app 遇到不認得的值當成連不上。
+        /// 中繼模式的狀態(固定字串):not_configured(沒有配對，不連)、disabled(這個主機服務沒有啟用中繼模式，設了配對也不連)、connecting(連線中)、connected(已連上中繼服務)、waiting(失敗，等退避後重試)。app 遇到不認得的值當成連不上。
         public var state: String
-        /// 最近一次失敗的錯誤碼(固定字串，不含憑證或任何內容):relay_not_enabled、relay_quota_exhausted、relay_pairing_invalid、relay_not_provisioned(後台沒有下發可用的中繼網址或會員沒綁定 Cloudflare 帳號，即還沒開通;照退避重試)、relay_unavailable、relay_ping_timeout、invalid_relay_ticket、relay_rejected、relay_unreachable。沒有失敗時省略。
+        /// 最近一次失敗的錯誤碼(固定字串，不含憑證或任何內容):relay_quota_exhausted、relay_unauthorized(中繼服務拒絕主機中繼金鑰)、relay_ping_timeout、relay_rejected、relay_unreachable;舊版主機服務另有 relay_not_enabled、relay_pairing_invalid、relay_not_provisioned、relay_unavailable、invalid_relay_ticket。沒有失敗時省略。
         public var lastError: String?
         /// 目前經中繼服務連線中的 app 數(最多 3)。
         public var apps: Int
-        /// 中繼配對金鑰的雜湊(32 bytes 的 SHA-256，小寫 hex，與後台 relay_pairings.key_hash 同算法);app 用它向後台撤銷。只有雜湊，不含金鑰或網址;沒有配對時省略。
+        /// 主機中繼金鑰的雜湊(32 bytes 的 SHA-256，小寫 hex),也是中繼服務上的房間 id。只有雜湊，不含金鑰或網址;沒有配對時省略。
         public var keyHash: String?
-        /// 後台標註這台主機的中繼版本太舊,需要更新(取自最近一次領到的憑證,raychiutw/purrdr.server#100);沒有標註、舊後台或沒有配對時省略(等於 false)。連線照常,app 可據此提示更新。
+        /// 已不再送出(後台不再參與中繼);舊版主機服務才會帶。
         public var updateRequired: Bool?
-        /// 後台的最低中繼版本(語意化版本字串);只在 update_required 時帶,後台沒給時省略。
+        /// 已不再送出(同 update_required)。
         public var minRelayVersion: String?
 
         public init(requestId: String, paired: Bool, state: String, lastError: String? = nil, apps: Int, keyHash: String? = nil, updateRequired: Bool? = nil, minRelayVersion: String? = nil) {
@@ -6172,17 +6176,17 @@ extension HostServiceProtocol {
         public var requestId: String
         /// 這台主機設了中繼配對金鑰。
         public var paired: Bool
-        /// 中繼模式的狀態(固定字串):not_configured(沒有配對，不連)、disabled(這個主機服務沒有啟用中繼模式，設了配對也不連)、connecting(領憑證或連線中)、connected(已連上中繼服務)、waiting(失敗，等退避後重試)。app 遇到不認得的值當成連不上。
+        /// 中繼模式的狀態(固定字串):not_configured(沒有配對，不連)、disabled(這個主機服務沒有啟用中繼模式，設了配對也不連)、connecting(連線中)、connected(已連上中繼服務)、waiting(失敗，等退避後重試)。app 遇到不認得的值當成連不上。
         public var state: String
-        /// 最近一次失敗的錯誤碼(固定字串，不含憑證或任何內容):relay_not_enabled、relay_quota_exhausted、relay_pairing_invalid、relay_not_provisioned(後台沒有下發可用的中繼網址或會員沒綁定 Cloudflare 帳號，即還沒開通;照退避重試)、relay_unavailable、relay_ping_timeout、invalid_relay_ticket、relay_rejected、relay_unreachable。沒有失敗時省略。
+        /// 最近一次失敗的錯誤碼(固定字串，不含憑證或任何內容):relay_quota_exhausted、relay_unauthorized(中繼服務拒絕主機中繼金鑰)、relay_ping_timeout、relay_rejected、relay_unreachable;舊版主機服務另有 relay_not_enabled、relay_pairing_invalid、relay_not_provisioned、relay_unavailable、invalid_relay_ticket。沒有失敗時省略。
         public var lastError: String?
         /// 目前經中繼服務連線中的 app 數(最多 3)。
         public var apps: Int
-        /// 中繼配對金鑰的雜湊(32 bytes 的 SHA-256，小寫 hex，與後台 relay_pairings.key_hash 同算法);app 用它向後台撤銷。只有雜湊，不含金鑰或網址;沒有配對時省略。
+        /// 主機中繼金鑰的雜湊(32 bytes 的 SHA-256，小寫 hex),也是中繼服務上的房間 id。只有雜湊，不含金鑰或網址;沒有配對時省略。
         public var keyHash: String?
-        /// 後台標註這台主機的中繼版本太舊,需要更新(取自最近一次領到的憑證,raychiutw/purrdr.server#100);沒有標註、舊後台或沒有配對時省略(等於 false)。連線照常,app 可據此提示更新。
+        /// 已不再送出(後台不再參與中繼);舊版主機服務才會帶。
         public var updateRequired: Bool?
-        /// 後台的最低中繼版本(語意化版本字串);只在 update_required 時帶,後台沒給時省略。
+        /// 已不再送出(同 update_required)。
         public var minRelayVersion: String?
 
         public init(requestId: String, paired: Bool, state: String, lastError: String? = nil, apps: Int, keyHash: String? = nil, updateRequired: Bool? = nil, minRelayVersion: String? = nil) {
