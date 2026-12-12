@@ -2786,6 +2786,12 @@ pub struct RelayStatusResult {
     /// 中繼配對金鑰的雜湊(32 bytes 的 SHA-256，小寫 hex，與後台 relay_pairings.key_hash 同算法);app 用它向後台撤銷。只有雜湊，不含金鑰或網址;沒有配對時省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_hash: Option<String>,
+    /// 後台標註這台主機的中繼版本太舊,需要更新(取自最近一次領到的憑證,raychiutw/purrdr.server#100);沒有標註、舊後台或沒有配對時省略(等於 false)。連線照常,app 可據此提示更新。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_required: Option<bool>,
+    /// 後台的最低中繼版本(語意化版本字串);只在 update_required 時帶,後台沒給時省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_relay_version: Option<String>,
 }
 
 /// 設定完成，帶設定後的中繼狀態(欄位同 relay.status.result;剛設定時 state 通常是 connecting)。
@@ -2804,6 +2810,12 @@ pub struct RelayInstallResult {
     /// 中繼配對金鑰的雜湊(32 bytes 的 SHA-256，小寫 hex，與後台 relay_pairings.key_hash 同算法);app 用它向後台撤銷。只有雜湊，不含金鑰或網址;沒有配對時省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_hash: Option<String>,
+    /// 後台標註這台主機的中繼版本太舊,需要更新(取自最近一次領到的憑證,raychiutw/purrdr.server#100);沒有標註、舊後台或沒有配對時省略(等於 false)。連線照常,app 可據此提示更新。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_required: Option<bool>,
+    /// 後台的最低中繼版本(語意化版本字串);只在 update_required 時帶,後台沒給時省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_relay_version: Option<String>,
 }
 
 /// 移除完成，帶移除後的中繼狀態(欄位同 relay.status.result)。
@@ -2822,6 +2834,12 @@ pub struct RelayRemoveResult {
     /// 中繼配對金鑰的雜湊(32 bytes 的 SHA-256，小寫 hex，與後台 relay_pairings.key_hash 同算法);app 用它向後台撤銷。只有雜湊，不含金鑰或網址;沒有配對時省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_hash: Option<String>,
+    /// 後台標註這台主機的中繼版本太舊,需要更新(取自最近一次領到的憑證,raychiutw/purrdr.server#100);沒有標註、舊後台或沒有配對時省略(等於 false)。連線照常,app 可據此提示更新。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_required: Option<bool>,
+    /// 後台的最低中繼版本(語意化版本字串);只在 update_required 時帶,後台沒給時省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_relay_version: Option<String>,
 }
 
 /// 關閉這支裝置在這台主機的通知：只移除這支裝置的配對資料夾;沒有其他裝置的配對、且外掛是 Purrdr 裝的(~/.purrdr/push-plugin/ 的紀錄)才執行 herdr plugin uninstall purrdr.push。主機服務直接送時沒有安裝紀錄，也就不會執行 uninstall。使用者自己裝的外掛不動。外掛移除失敗回 push_plugin_failed(配對已移除)。

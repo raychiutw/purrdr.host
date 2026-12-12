@@ -757,3 +757,81 @@ fn relay_url_does_not_change_expires_at_handling() {
         TicketError::Unavailable(Some(200))
     );
 }
+
+fn script_reply(relay: &FakeRelay, extra: &str) {
+    use purrdr_host_service::relay::real::parse_reply;
+    let reply = ticket_reply(&format!(r#","relayUrl":"wss://relay.backend.example"{extra}"#));
+    relay.script_ticket(Ok(parse_reply(200, &reply, std::time::SystemTime::now()).unwrap()));
+}
+
+#[test]
+fn update_required_in_the_backend_reply_is_parsed_and_absent_means_current() {
+    use purrdr_host_service::relay::real::parse_reply;
+    let now = std::time::SystemTime::now();
+    let flagged = parse_reply(200, &ticket_reply(r#","updateRequired":true,"minRelayVersion":"1.2.0""#), now).unwrap();
+    assert!(flagged.update_required());
+    assert_eq!(flagged.min_relay_version(), Some("1.2.0"));
+
+    let legacy = parse_reply(200, &ticket_reply(""), now).unwrap();
+    assert!(!legacy.update_required());
+    assert_eq!(legacy.min_relay_version(), None);
+
+    let explicit_false = parse_reply(200, &ticket_reply(r#","updateRequired":false"#), now).unwrap();
+    assert!(!explicit_false.update_required());
+
+    let wrong_type = parse_reply(200, &ticket_reply(r#","updateRequired":"yes","minRelayVersion":7"#), now).unwrap();
+    assert!(!wrong_type.update_required());
+    assert_eq!(wrong_type.min_relay_version(), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn status_reports_update_required_once_the_backend_flags_it() {
+    let harness = start(true);
+    script_reply(&harness.relay, r#","updateRequired":true,"minRelayVersion":"1.2.0""#);
+    harness.relay.wait_for_connection(1).await;
+
+    let status = harness.control.status();
+    assert_eq!(status.state, RelayState::Connected, "憑證照發,連線不受影響");
+    assert!(status.update_required);
+    assert_eq!(status.min_relay_version.as_deref(), Some("1.2.0"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn status_without_the_flag_is_unchanged() {
+    let harness = start(true);
+    script_reply(&harness.relay, "");
+    harness.relay.wait_for_connection(1).await;
+
+    let status = harness.control.status();
+    assert!(!status.update_required);
+    assert_eq!(status.min_relay_version, None);
+}
+
+#[test]
+fn relay_not_bound_from_the_backend_means_not_provisioned() {
+    use purrdr_host_service::relay::real::parse_reply;
+    let body = r#"{"error":{"code":"relay_not_bound","message":"x"}}"#;
+    let error = parse_reply(409, body, std::time::SystemTime::now()).unwrap_err();
+    assert_eq!(error.code(), "relay_not_provisioned");
+    assert!(!error.is_lasting(), "照一般退避重試,不用長間隔");
+}
+
+#[tokio::test(start_paused = true)]
+async fn relay_not_bound_is_reported_like_a_missing_relay_url_and_retried() {
+    use purrdr_host_service::relay::real::parse_reply;
+    let harness = start(true);
+    let body = r#"{"error":{"code":"relay_not_bound","message":"x"}}"#;
+    harness
+        .relay
+        .script_ticket(Err(parse_reply(409, body, std::time::SystemTime::now()).unwrap_err()));
+    settle().await;
+
+    let status = harness.control.status();
+    assert_eq!(status.state, RelayState::Waiting);
+    assert_eq!(status.last_error, Some("relay_not_provisioned"));
+    assert!(harness.relay.connect_attempts().is_empty());
+
+    script_reply(&harness.relay, "");
+    harness.relay.wait_for_connection(1).await;
+    assert_eq!(harness.control.status().state, RelayState::Connected, "綁定後自動連上");
+}

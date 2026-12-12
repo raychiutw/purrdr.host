@@ -21,6 +21,10 @@ pub struct Ticket {
     relay_url: Option<String>,
     /// 後台給了 `relayUrl` 但格式不合,已忽略(供監督者記一筆不含內容的 log)。
     relay_url_ignored: bool,
+    /// 後台標註中繼版本太舊(`updateRequired`);沒有標註或舊後台都是 false。
+    update_required: bool,
+    /// 後台的最低中繼版本(`minRelayVersion`)。
+    min_relay_version: Option<String>,
 }
 
 // 手寫 Debug:憑證內容不能有機會進 log。
@@ -37,6 +41,8 @@ impl Ticket {
             lifetime,
             relay_url: None,
             relay_url_ignored: false,
+            update_required: false,
+            min_relay_version: None,
         }
     }
 
@@ -50,6 +56,21 @@ impl Ticket {
     pub fn with_relay_url_ignored(mut self) -> Self {
         self.relay_url_ignored = true;
         self
+    }
+
+    /// 帶上後台的「中繼需要更新」標註。
+    pub fn with_update_required(mut self, min_relay_version: Option<String>) -> Self {
+        self.update_required = true;
+        self.min_relay_version = min_relay_version;
+        self
+    }
+
+    pub fn update_required(&self) -> bool {
+        self.update_required
+    }
+
+    pub fn min_relay_version(&self) -> Option<&str> {
+        self.min_relay_version.as_deref()
     }
 
     pub fn relay_url(&self) -> Option<&str> {
@@ -78,6 +99,8 @@ pub enum TicketError {
     QuotaExhausted,
     /// `relay_pairing_invalid`:配對金鑰不認得或已撤銷。
     PairingInvalid,
+    /// `relay_not_bound`:會員還沒綁定 Cloudflare 帳號,等同還沒開通(ADR-0030)。
+    NotProvisioned,
     /// 連不上、逾時、5xx 或看不懂的回應(帶 HTTP 狀態碼,沒有就是連線錯誤)。
     Unavailable(Option<u16>),
 }
@@ -89,13 +112,14 @@ impl TicketError {
             TicketError::NotEnabled => "relay_not_enabled",
             TicketError::QuotaExhausted => "relay_quota_exhausted",
             TicketError::PairingInvalid => "relay_pairing_invalid",
+            TicketError::NotProvisioned => "relay_not_provisioned",
             TicketError::Unavailable(_) => "relay_unavailable",
         }
     }
 
     /// 重試也不會很快好的錯誤(營運者開通、額度、金鑰):用長間隔重試，不打擾後台。
     pub fn is_lasting(&self) -> bool {
-        !matches!(self, TicketError::Unavailable(_))
+        !matches!(self, TicketError::Unavailable(_) | TicketError::NotProvisioned)
     }
 }
 

@@ -53,16 +53,24 @@ pub fn parse_reply(status: u16, text: &str, now: SystemTime) -> Result<Ticket, T
             });
         let ticket = Ticket::new(token, lifetime);
         // `relayUrl` 選用(後台沒設或不合規格就省略);有給但不合格式則忽略;兩者都視為還沒開通。
-        return Ok(match value.get("relayUrl") {
+        let ticket = match value.get("relayUrl") {
             None => ticket,
             Some(Value::String(url)) if is_relay_url(url) => ticket.with_relay_url(url.as_str()),
             Some(_) => ticket.with_relay_url_ignored(),
+        };
+        // 只認布林 true;缺席、false 或型別不對都當成不需要更新。
+        return Ok(if value.get("updateRequired") == Some(&Value::Bool(true)) {
+            let min_relay_version = value["minRelayVersion"].as_str().filter(|version| !version.is_empty() && version.len() <= 64);
+            ticket.with_update_required(min_relay_version.map(str::to_owned))
+        } else {
+            ticket
         });
     }
     Err(match crate::push_plugin::backend_error_code(text).as_deref() {
         Some("relay_not_enabled") => TicketError::NotEnabled,
         Some("relay_quota_exhausted") => TicketError::QuotaExhausted,
         Some("relay_pairing_invalid") => TicketError::PairingInvalid,
+        Some("relay_not_bound") => TicketError::NotProvisioned,
         _ => TicketError::Unavailable(Some(status)),
     })
 }

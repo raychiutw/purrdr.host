@@ -100,6 +100,10 @@ pub struct RelayStatus {
     pub last_error: Option<&'static str>,
     /// 目前連線中的 app 數。
     pub apps: usize,
+    /// 後台說中繼版本太舊(最近一次領到的憑證);沒有標註或還沒領過是 false。
+    pub update_required: bool,
+    /// 後台的最低中繼版本;只在 `update_required` 時有值。
+    pub min_relay_version: Option<String>,
 }
 
 struct Shared {
@@ -107,6 +111,7 @@ struct Shared {
     store: PairingStore,
     changed: Notify,
     status: Mutex<(RelayState, Option<&'static str>)>,
+    update: Mutex<(bool, Option<String>)>,
     apps: Arc<AtomicUsize>,
 }
 
@@ -140,6 +145,7 @@ impl RelayControl {
                 store: PairingStore::new(state_directory),
                 changed: Notify::new(),
                 status: Mutex::new((if enabled { RelayState::NotConfigured } else { RelayState::Disabled }, None)),
+                update: Mutex::new((false, None)),
                 apps: Arc::new(AtomicUsize::new(0)),
             }),
         }
@@ -156,9 +162,12 @@ impl RelayControl {
 
     pub fn status(&self) -> RelayStatus {
         let (state, last_error) = *self.shared.status.lock().expect("未中毒");
+        let (update_required, min_relay_version) = self.shared.update.lock().expect("未中毒").clone();
         RelayStatus {
             state,
             last_error,
+            update_required,
+            min_relay_version,
             apps: self.shared.apps.load(Ordering::Relaxed),
         }
     }
@@ -170,6 +179,14 @@ impl RelayControl {
 
     fn set(&self, state: RelayState, error: Option<&'static str>) {
         *self.shared.status.lock().expect("未中毒") = (state, error);
+        if state == RelayState::NotConfigured {
+            self.set_update(false, None);
+        }
+    }
+
+    /// 記下最近一次憑證的「需要更新」標註;領憑證失敗時不動,保留上次所知。
+    fn set_update(&self, required: bool, min_relay_version: Option<String>) {
+        *self.shared.update.lock().expect("未中毒") = (required, min_relay_version);
     }
 
     /// 啟動監督者(常駐 task);重送緩衝的上限讀環境變數(`PURRDR_RELAY_REPLAY_BYTES`、`PURRDR_RELAY_REPLAY_SECONDS`)。
@@ -343,6 +360,7 @@ impl Supervisor {
                 };
             }
         };
+        self.control.set_update(ticket.update_required(), ticket.min_relay_version().map(str::to_owned));
         // 中繼網址只由後台下發:缺席或格式不合就是「還沒開通」,不退回設定檔、不預設網址;照一般退避重試,不寫稽核。
         if ticket.relay_url().is_none() {
             if ticket.relay_url_ignored() {

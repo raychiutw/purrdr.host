@@ -6094,14 +6094,20 @@ extension HostServiceProtocol {
         public var apps: Int
         /// 中繼配對金鑰的雜湊(32 bytes 的 SHA-256，小寫 hex，與後台 relay_pairings.key_hash 同算法);app 用它向後台撤銷。只有雜湊，不含金鑰或網址;沒有配對時省略。
         public var keyHash: String?
+        /// 後台標註這台主機的中繼版本太舊,需要更新(取自最近一次領到的憑證,raychiutw/purrdr.server#100);沒有標註、舊後台或沒有配對時省略(等於 false)。連線照常,app 可據此提示更新。
+        public var updateRequired: Bool?
+        /// 後台的最低中繼版本(語意化版本字串);只在 update_required 時帶,後台沒給時省略。
+        public var minRelayVersion: String?
 
-        public init(requestId: String, paired: Bool, state: String, lastError: String? = nil, apps: Int, keyHash: String? = nil) {
+        public init(requestId: String, paired: Bool, state: String, lastError: String? = nil, apps: Int, keyHash: String? = nil, updateRequired: Bool? = nil, minRelayVersion: String? = nil) {
             self.requestId = requestId
             self.paired = paired
             self.state = state
             self.lastError = lastError
             self.apps = apps
             self.keyHash = keyHash
+            self.updateRequired = updateRequired
+            self.minRelayVersion = minRelayVersion
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -6111,6 +6117,8 @@ extension HostServiceProtocol {
             case lastError = "last_error"
             case apps
             case keyHash = "key_hash"
+            case updateRequired = "update_required"
+            case minRelayVersion = "min_relay_version"
         }
     }
 }
@@ -6129,14 +6137,20 @@ extension HostServiceProtocol {
         public var apps: Int
         /// 中繼配對金鑰的雜湊(32 bytes 的 SHA-256，小寫 hex，與後台 relay_pairings.key_hash 同算法);app 用它向後台撤銷。只有雜湊，不含金鑰或網址;沒有配對時省略。
         public var keyHash: String?
+        /// 後台標註這台主機的中繼版本太舊,需要更新(取自最近一次領到的憑證,raychiutw/purrdr.server#100);沒有標註、舊後台或沒有配對時省略(等於 false)。連線照常,app 可據此提示更新。
+        public var updateRequired: Bool?
+        /// 後台的最低中繼版本(語意化版本字串);只在 update_required 時帶,後台沒給時省略。
+        public var minRelayVersion: String?
 
-        public init(requestId: String, paired: Bool, state: String, lastError: String? = nil, apps: Int, keyHash: String? = nil) {
+        public init(requestId: String, paired: Bool, state: String, lastError: String? = nil, apps: Int, keyHash: String? = nil, updateRequired: Bool? = nil, minRelayVersion: String? = nil) {
             self.requestId = requestId
             self.paired = paired
             self.state = state
             self.lastError = lastError
             self.apps = apps
             self.keyHash = keyHash
+            self.updateRequired = updateRequired
+            self.minRelayVersion = minRelayVersion
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -6146,6 +6160,8 @@ extension HostServiceProtocol {
             case lastError = "last_error"
             case apps
             case keyHash = "key_hash"
+            case updateRequired = "update_required"
+            case minRelayVersion = "min_relay_version"
         }
     }
 }
@@ -6164,14 +6180,20 @@ extension HostServiceProtocol {
         public var apps: Int
         /// 中繼配對金鑰的雜湊(32 bytes 的 SHA-256，小寫 hex，與後台 relay_pairings.key_hash 同算法);app 用它向後台撤銷。只有雜湊，不含金鑰或網址;沒有配對時省略。
         public var keyHash: String?
+        /// 後台標註這台主機的中繼版本太舊,需要更新(取自最近一次領到的憑證,raychiutw/purrdr.server#100);沒有標註、舊後台或沒有配對時省略(等於 false)。連線照常,app 可據此提示更新。
+        public var updateRequired: Bool?
+        /// 後台的最低中繼版本(語意化版本字串);只在 update_required 時帶,後台沒給時省略。
+        public var minRelayVersion: String?
 
-        public init(requestId: String, paired: Bool, state: String, lastError: String? = nil, apps: Int, keyHash: String? = nil) {
+        public init(requestId: String, paired: Bool, state: String, lastError: String? = nil, apps: Int, keyHash: String? = nil, updateRequired: Bool? = nil, minRelayVersion: String? = nil) {
             self.requestId = requestId
             self.paired = paired
             self.state = state
             self.lastError = lastError
             self.apps = apps
             self.keyHash = keyHash
+            self.updateRequired = updateRequired
+            self.minRelayVersion = minRelayVersion
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -6181,6 +6203,8 @@ extension HostServiceProtocol {
             case lastError = "last_error"
             case apps
             case keyHash = "key_hash"
+            case updateRequired = "update_required"
+            case minRelayVersion = "min_relay_version"
         }
     }
 }

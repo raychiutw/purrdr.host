@@ -23,12 +23,19 @@ fn snapshot(control: &RelayControl, pairing: Option<&Pairing>) -> (bool, String,
     )
 }
 
+/// 後台的「中繼需要更新」標註(欄位同三種回覆)。
+fn update_notice(control: &RelayControl) -> (Option<bool>, Option<String>) {
+    let status = control.status();
+    (status.update_required.then_some(true), status.min_relay_version)
+}
+
 pub(crate) async fn handle(control: &RelayControl, audit: &AuditLog, log: &ServiceLog, message: ClientMessage, device: &Device) -> ServerMessage {
     let store = control.store().clone();
     match message {
         ClientMessage::RelayStatus(request) => {
             let pairing = blocking(move || store.load()).await.ok().flatten();
             let (paired, state, last_error, apps, key_hash) = snapshot(control, pairing.as_ref());
+            let (update_required, min_relay_version) = update_notice(control);
             ServerMessage::RelayStatusResult(RelayStatusResult {
                 request_id: request.request_id,
                 paired,
@@ -36,6 +43,8 @@ pub(crate) async fn handle(control: &RelayControl, audit: &AuditLog, log: &Servi
                 last_error,
                 apps,
                 key_hash,
+                update_required,
+                min_relay_version,
             })
         }
         ClientMessage::RelayInstall(request) => {
@@ -64,6 +73,7 @@ pub(crate) async fn handle(control: &RelayControl, audit: &AuditLog, log: &Servi
             );
             control.pairing_changed();
             let (paired, state, last_error, apps, key_hash) = snapshot(control, Some(&pairing));
+            let (update_required, min_relay_version) = update_notice(control);
             ServerMessage::RelayInstallResult(RelayInstallResult {
                 request_id: request.request_id,
                 paired,
@@ -72,6 +82,8 @@ pub(crate) async fn handle(control: &RelayControl, audit: &AuditLog, log: &Servi
                 last_error,
                 apps,
                 key_hash,
+                update_required,
+                min_relay_version,
             })
         }
         ClientMessage::RelayRemove(request) => {
@@ -105,6 +117,8 @@ pub(crate) async fn handle(control: &RelayControl, audit: &AuditLog, log: &Servi
                 last_error: None,
                 apps,
                 key_hash,
+                update_required: None,
+                min_relay_version: None,
             })
         }
         _ => unreachable!("只有中繼配對金鑰訊息會進來"),
