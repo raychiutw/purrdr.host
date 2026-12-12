@@ -513,7 +513,8 @@ impl DeviceStore {
                 if stored.approval == Approval::Pending && expires_at <= now_seconds {
                     stored.approval = Approval::Expired;
                     stored.revoked_at = Some(expires_at);
-                    stored.approval_ended_at = Some(expires_at);
+                    // 保留期從作廢這一刻算:以期限算的話，睡過頭才掃到時會同一次就清掉，等結果的一方查不到而當成拒絕。
+                    stored.approval_ended_at = Some(now_seconds);
                     stored.verification_code = None;
                     expired.push(stored.device());
                 }

@@ -227,6 +227,19 @@ fn pending_expires_after_ten_minutes() {
 }
 
 #[test]
+fn a_pending_expired_long_after_its_deadline_still_reads_as_expired_right_after_the_sweep() {
+    let (_directory, store) = empty_store();
+    let now = SystemTime::now();
+    redeem(&store, "第一支手機", false, now);
+    let second = redeem(&store, "第二支手機", false, now);
+
+    // 主機睡過頭(超過紀錄保留的 24 小時)才掃到:作廢與清除不能在同一次,否則等結果的一方查不到而當成拒絕。
+    let late = now + 25 * 60 * MINUTE;
+    assert_eq!(store.expire_pending(late).unwrap().len(), 1);
+    assert_eq!(store.approval_status(&second.device_token, late).unwrap().approval, Approval::Expired);
+}
+
+#[test]
 fn expire_pending_reports_each_expired_device_once() {
     let (_directory, store) = empty_store();
     let now = SystemTime::now();
