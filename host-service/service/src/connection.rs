@@ -123,6 +123,7 @@ const FEATURE_CODEX_LIVE: &str = "codex_live";
 const FEATURE_CODEX_APPROVAL: &str = "codex_approval";
 const FEATURE_ANTIGRAVITY_APPROVAL: &str = "antigravity_approval";
 const FEATURE_RELAY_MODE: &str = "relay_mode";
+const FEATURE_RELAY_ACCESS: &str = "relay_access";
 const FEATURE_FILE_MANAGEMENT: &str = "file_management";
 /// 裝置撤銷自己後，這條連線的正常關閉碼與原因。
 const SELF_REVOKED_CLOSE_CODE: u16 = 1000;
@@ -1130,8 +1131,8 @@ impl SharedHandlers {
                 crate::files_text::handle_write(request, &self.files.state_directory, self.files.home.as_deref(), &self.audit, &device.device_id).await
             }
             ClientMessage::SlashList(request) => self.slash_list(request).await,
-            message @ (ClientMessage::RelayStatus(_) | ClientMessage::RelayInstall(_) | ClientMessage::RelayRemove(_)) => {
-                crate::relay::messages::handle(&self.relay, &self.audit, &self.log, message, device).await
+            message @ (ClientMessage::RelayStatus(_) | ClientMessage::RelayInstall(_) | ClientMessage::RelayRemove(_) | ClientMessage::RelayAccess(_)) => {
+                crate::relay::messages::handle(&self.relay, &self.devices, &self.audit, &self.log, message, device).await
             }
             ClientMessage::PushStatus(request) => push_reply(request.request_id, self.push.status(&request.device_id).await, PushState::status_result),
             ClientMessage::PushInstall(request) => {
@@ -2747,6 +2748,7 @@ impl SharedHandlers {
         // 中繼模式只有主機服務啟用時才宣告(#219)。
         if self.relay.enabled() {
             features.push(FEATURE_RELAY_MODE.to_owned());
+            features.push(FEATURE_RELAY_ACCESS.to_owned());
         }
         // shell 活動由觀察者查(沒有觀察者就沒有結果)，沒有就不宣告。
         if self.observer.is_some() {

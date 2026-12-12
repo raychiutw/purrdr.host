@@ -308,6 +308,7 @@ async fn welcome_declares_the_question_feature_beside_agent_requests() {
             "antigravity_approval",
             "file_management",
             "relay_mode",
+            "relay_access",
             "host_identity"
         ])
     );

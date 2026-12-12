@@ -145,22 +145,17 @@ fn the_first_device_is_approved_by_typing_the_verification_code_in_the_terminal(
 
     let device = store.devices().unwrap().remove(0);
     assert_eq!(device.approval, Approval::Approved);
-    let app_key = store.app_key(&device.device_id).unwrap().expect("核准時核發 app 金鑰");
-    assert_eq!(app_key.len(), 64);
     assert!(
         store
             .app_keys(SystemTime::now())
             .unwrap()
             .iter()
-            .any(|entry| entry.scope == AppKeyScope::Device && entry.hash == hex(&Sha256::digest(unhex(&app_key)))),
-        "房間清單帶這把 app 金鑰的雜湊"
+            .all(|entry| entry.scope != AppKeyScope::Device),
+        "app 金鑰在經配對連線送出核准事件時才核發(帶雜湊以外的明文只有那一次)"
     );
     let (result, output) = screen.close();
     assert!(result.is_ok(), "{result:?}");
-    assert!(
-        !output.contains(&app_key) && !output.contains(&verification_code),
-        "輸出不含金鑰與驗證碼:\n{output}"
-    );
+    assert!(!output.contains(&verification_code), "輸出不含驗證碼:\n{output}");
 }
 
 #[test]
@@ -178,7 +173,7 @@ fn five_wrong_codes_cancel_the_pairing() {
 
     let device = store.devices().unwrap().remove(0);
     assert_eq!(device.approval, Approval::Denied);
-    assert!(store.app_key(&device.device_id).unwrap().is_none(), "沒核准就沒有 app 金鑰");
+    assert!(store.app_keys(SystemTime::now()).unwrap().is_empty(), "沒核准就沒有 app 金鑰");
     let (_, output) = screen.close();
     assert!(output.contains("(4 of 5)"), "{output}");
 }

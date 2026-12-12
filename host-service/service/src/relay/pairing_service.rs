@@ -242,10 +242,10 @@ pub(crate) async fn serve(context: ServiceContext, request: Result<PairingReques
         let status = match outcome {
             Some(DeviceApprovalStatus::Approved) => {
                 // 先讓房間認得新的 app 金鑰,再送核准事件:app 收到後馬上用新金鑰重連(ADR-0032)。
-                context.relay.publish_app_keys().await;
                 let devices = context.devices.clone();
                 let device_id = device.device_id.clone();
-                let app_key = blocking(move || devices.app_key(&device_id)).await.ok().flatten();
+                let app_key = blocking(move || devices.rotate_app_key(&device_id)).await.ok().flatten();
+                context.relay.publish_app_keys().await;
                 PairingStatus::ApprovedWithToken { device_token, app_key }
             }
             Some(DeviceApprovalStatus::Denied) => PairingStatus::Denied,

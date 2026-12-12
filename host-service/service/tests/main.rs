@@ -12,6 +12,7 @@ mod antigravity_hook_command;
 mod antigravity_hooks;
 mod antigravity_question;
 mod antigravity_usage;
+mod app_key_hash;
 mod attention;
 mod attention_push;
 mod audit_log;
