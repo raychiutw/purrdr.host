@@ -16,7 +16,7 @@ use super::pairing_wire::{FailureReason, PairingRequest, PairingStatus, PairingT
 use super::session::{FrameLink, finish_pairing};
 use crate::audit_log::AuditEvent;
 use crate::device_approval::Change;
-use crate::device_store::{Approval, PairingFailure};
+use crate::device_store::{Approval, PairingFailure, TokenRejection};
 use crate::http::{ServiceContext, blocking, sanitized_device_name};
 use crate::protocol::DeviceApprovalStatus;
 use crate::text_format::rfc3339;
@@ -277,9 +277,11 @@ impl Drop for AbandonOnDrop {
 async fn current_outcome(context: &ServiceContext, device_token: &str) -> Option<DeviceApprovalStatus> {
     let devices = context.devices.clone();
     let token = device_token.to_owned();
-    // 查不到(已撤銷、不認得、讀檔失敗)就當終態的拒絕:否則廣播漏了訊息之後會一直等不到結果。
-    let Ok(state) = blocking(move || devices.approval_status(&token, SystemTime::now())).await else {
-        return Some(DeviceApprovalStatus::Denied);
+    // 讀檔失敗是暫時的,下次再查;查不到(已撤銷、不認得)才當終態的拒絕,否則廣播漏了訊息之後會一直等不到結果。
+    let state = match blocking(move || devices.approval_status(&token, SystemTime::now())).await {
+        Ok(state) => state,
+        Err(TokenRejection::Storage(_)) => return None,
+        Err(_) => return Some(DeviceApprovalStatus::Denied),
     };
     match state.approval {
         Approval::Pending => None,

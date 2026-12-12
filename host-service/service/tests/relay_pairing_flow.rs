@@ -290,6 +290,25 @@ async fn expiry_is_sent_as_an_expired_status() {
 }
 
 #[tokio::test]
+async fn a_momentarily_unreadable_device_file_does_not_end_the_pending_pairing_as_denied() {
+    let env = setup().await;
+    let mut approver = Approver::connect(&env.service).await;
+    let (mut channel, verification_code, approval_id, _) = request_pairing(&env, &mut approver, NEW_APP, 1).await;
+
+    // 裝置檔一時讀不到(例如有人寫到一半):待核准迴圈每 500 毫秒查一次,等過幾次查詢再還原。
+    let path = env.service.state_path.join("devices.json");
+    let intact = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"{").unwrap();
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    std::fs::write(&path, &intact).unwrap();
+
+    let answered = approver.answer(&approval_id, true, Some(&verification_code)).await;
+    assert_eq!(answered["outcome"], "approved", "{answered}");
+    let (_, approved) = final_status(&env, NEW_APP, &mut channel).await;
+    assert_eq!(approved["status"], "approved", "{approved}");
+}
+
+#[tokio::test]
 async fn any_other_message_while_pending_is_rejected_and_only_kind_12_comes_back() {
     let env = setup().await;
     let mut approver = Approver::connect(&env.service).await;
