@@ -4440,7 +4440,7 @@ pub struct HostServiceSetChannelResult {
     pub channel: HostServiceChannel,
 }
 
-/// POST /v1/pair 的本文：以配對碼換裝置權杖。QR code 的內容是 purrdr://pair?address=<HTTPS 位址>&code=<配對碼>(beta 更新頻道的主機改印 purrdr-beta://,開 Purrdr Beta,purrdr.host#327)。
+/// POST /v1/pair 的本文：以配對碼換裝置權杖。QR code 的內容是 purrdr://pair?address=<HTTPS 位址>&code=<配對碼>。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PairRequest {
     /// 大小寫與連字號不拘，例如 K7QM-2XPA。
