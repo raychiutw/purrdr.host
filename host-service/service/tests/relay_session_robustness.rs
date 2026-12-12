@@ -37,7 +37,7 @@ fn up_notice() -> WireIn {
 fn immediate_handshake() -> Handshake {
     Arc::new(|bytes: ByteChannel| {
         Box::pin(async move {
-            let ByteChannel { incoming, outgoing } = bytes;
+            let ByteChannel { incoming, outgoing, .. } = bytes;
             let channel = Channel {
                 incoming: Box::pin(stream::unfold(incoming, |mut incoming| async move {
                     let text = String::from_utf8(incoming.recv().await?).ok()?;

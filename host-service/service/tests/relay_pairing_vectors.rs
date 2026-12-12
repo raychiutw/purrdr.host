@@ -19,6 +19,11 @@ const RELAY_KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1
 const ADDRESS: &str = "https://studio.example-tailnet.ts.net";
 const ADDRESS_ENCODED: &str = "https%3A%2F%2Fstudio.example-tailnet.ts.net";
 const CODE: &str = "K7QM-2XPA";
+/// 範例中繼服務網址與配對用 app 金鑰(64 位小寫 hex)。
+const RELAY_URL: &str = "https://purrdr-relay.example.workers.dev";
+const RELAY_URL_ENCODED: &str = "https%3A%2F%2Fpurrdr-relay.example.workers.dev";
+const PAIRING_APP_KEY: &str = "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf202122232425262728292a2b2c2d2e2f";
+const APP_KEY: &str = "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf303132333435363738393a3b3c3d3e3f";
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -42,16 +47,22 @@ fn qr_cases() -> Value {
     let fingerprint = host_fingerprint(&noise_public_key());
     let key_hash = relay_key_hash();
     let base = format!("purrdr://pair?address={ADDRESS_ENCODED}&code={CODE}");
-    let with_relay = format!("{base}{}", invitation_suffix(&key_hash, &fingerprint));
+    let with_relay = format!("{base}{}", invitation_suffix(&key_hash, &fingerprint, RELAY_URL, PAIRING_APP_KEY));
     // 手寫的預期:指紋是 32 bytes 公鑰的 SHA-256;新欄位接在既有欄位後面。
     assert_eq!(fingerprint, hex(&Sha256::digest(noise_public_key())));
-    assert_eq!(with_relay, format!("{base}&relay_key_hash={key_hash}&host_fingerprint={fingerprint}"));
-    assert_eq!(invitation_suffix("", ""), "", "沒有中繼就不加任何欄位");
+    assert_eq!(
+        with_relay,
+        format!("{base}&relay_key_hash={key_hash}&host_fingerprint={fingerprint}&relay_url={RELAY_URL_ENCODED}&pairing_app_key={PAIRING_APP_KEY}")
+    );
+    assert_eq!(invitation_suffix("", "", "", ""), "", "沒有中繼就不加任何欄位");
+    assert_eq!(invitation_suffix(&key_hash, &fingerprint, RELAY_URL, ""), "", "四個欄位一起出現或一起省略");
     json!({
         "parameters": {
             "relay_key_hash": "選填:中繼配對金鑰(64 位小寫 hex = 32 bytes)的 SHA-256,小寫 hex,64 字元;與 relay.status 的 key_hash 同一個值",
             "host_fingerprint": "選填:主機 Noise 靜態公鑰(32 bytes 原始位元組)的 SHA-256,小寫 hex,64 字元",
-            "rule": "兩個欄位一起出現或一起省略;主機啟用中繼才帶;位於既有的 address、code 之後"
+            "relay_url": "選填:中繼服務網址(https://<網域>[:<埠>],百分比編碼);主機連線與 app 連線都用它",
+            "pairing_app_key": "選填:配對用 app 金鑰(64 位小寫 hex = 32 bytes),app 以它進房間只能送配對請求(種類 11)、收配對狀態(種類 12),跟配對碼一起 5 分鐘作廢;relay_key_hash 同時是房間 id",
+            "rule": "四個欄位一起出現或一起省略;主機啟用中繼才帶;位於既有的 address、code 之後;只增不改"
         },
         "inputs": {
             "address": ADDRESS,
@@ -60,6 +71,8 @@ fn qr_cases() -> Value {
             "relay_key_hash": key_hash,
             "host_noise_public_key": NOISE_PUBLIC_KEY,
             "host_fingerprint": fingerprint,
+            "relay_url": RELAY_URL,
+            "pairing_app_key": PAIRING_APP_KEY,
         },
         "links": {
             "relay_disabled": base,
@@ -149,8 +162,17 @@ fn messages() -> Value {
             "approved_with_device_token",
             &PairingStatus::ApprovedWithToken {
                 device_token: "purrdr_dt_0123456789abcdef".to_owned(),
+                app_key: None,
             },
             r#"{"v":1,"status":"approved","device_token":"purrdr_dt_0123456789abcdef"}"#,
+        ),
+        status_case(
+            "approved_with_device_token_and_app_key",
+            &PairingStatus::ApprovedWithToken {
+                device_token: "purrdr_dt_0123456789abcdef".to_owned(),
+                app_key: Some(APP_KEY.to_owned()),
+            },
+            &format!(r#"{{"v":1,"status":"approved","device_token":"purrdr_dt_0123456789abcdef","app_key":"{APP_KEY}"}}"#),
         ),
         status_case("denied", &PairingStatus::Denied, r#"{"v":1,"status":"denied"}"#),
         status_case("expired", &PairingStatus::Expired, r#"{"v":1,"status":"expired"}"#),

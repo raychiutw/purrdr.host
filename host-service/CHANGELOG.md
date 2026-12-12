@@ -8,6 +8,9 @@
 - 中繼不再向後台領憑證,也不再顯示「中繼需要更新」。舊版(後台發憑證時代)的中繼設定檔視為沒有設定,`purrdr relay status` 會提示用新的設定碼重新設定。舊版 app 的 `relay.install` 因沒有中繼服務網址會被拒絕並提示改用設定碼。**需與新版中繼服務、app 一起發佈**:新版主機連舊中繼服務、舊版主機連新中繼服務都連不上。
 - 主機自己記錄中繼用量,後台不再記錄:依 UTC 日期計算今天經中繼的訊息數,存在狀態資料夾的 `relay-usage.json`(只有數字、只留最近 7 天,重啟後保留)。「收到」是中繼轉來的 app 資料訊息;「送出」是主機送出的資料訊息與文字控制訊息(例如 app 金鑰清單,連上、移除配對時各送一則);協定 ping／pong 與中繼自己發的通知不算。這兩個數字對應中繼服務(Cloudflare Workers)計費的「進入 Worker 的 WebSocket 訊息」,可用來估算免費額度用了多少(UTC 午夜歸零)。`purrdr relay status` 會顯示今天的數字;`relay.status` 多回 `usage_date`、`messages_received_today`、`messages_sent_today`(舊版 app 忽略)。
 
+- 第一台裝置也能經中繼配對:`purrdr relay set` 成功後直接顯示配對 QR(與 `purrdr pair --wait` 同一個畫面),手機掃描後顯示 6 位數驗證碼,在這個終端機輸入核准(10 分鐘內有效、輸錯 5 次作廢);按 Enter 關閉畫面時它發的配對碼與還在等的核准一併作廢。主機上已有可核准的裝置時,終端機核准也可以用。沒有已核准裝置時,只有正在執行的 `purrdr pair --wait` 發的碼能經中繼配對。
+- 配對 QR 多帶中繼服務網址、配對用 app 金鑰(跟配對碼一起 5 分鐘作廢);只靠中繼連線的主機沒有 HTTPS 位址,`address` 留空。核准事件多帶這台裝置專屬的 app 金鑰,主機先把它加進房間的金鑰清單再送出核准;撤銷裝置時從清單移除,房間在 1 秒內更新(另一個行程撤銷也一樣)。配對用 app 金鑰的連線只能送配對請求,送裝置權杖會被拒絕。
+
 ## 0.24.0
 
 - 主機日誌多記每條連線的第一個請求:收到的時間與訊息種類(只記種類與毫秒,不記內容、路徑或權杖)、第一個回應送出的時間,連線在這之前就結束也會記是卡在哪一步。「手機說連上後卡住」時,可以從日誌分辨是主機沒收到請求、收到了沒回應,還是連線上沒有人說話。三種連線方式(HTTPS、SSH、中繼)都有。行文字樣:`app first request transport=… device_id=… type=… after_connect_ms=… at=…`、`app first response … after_request_ms=… at=…`、`app closed before first request／response …`。

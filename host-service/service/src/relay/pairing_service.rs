@@ -21,6 +21,9 @@ use crate::http::{ServiceContext, blocking, sanitized_device_name};
 use crate::protocol::DeviceApprovalStatus;
 use crate::text_format::rfc3339;
 
+/// 等待核准期間查裝置檔的間隔(終端機核准發生在另一個行程)。
+const OUTCOME_POLL: std::time::Duration = std::time::Duration::from_millis(500);
+
 fn failed(reason: FailureReason) -> PairingStatus {
     PairingStatus::Failed { reason, retry_after_ms: None }
 }
@@ -199,37 +202,57 @@ pub(crate) async fn serve(context: ServiceContext, request: Result<PairingReques
     }
     context.approvals.opened(&device).await;
 
+    let mut poll = tokio::time::interval(OUTCOME_POLL);
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        tokio::select! {
-            change = changes.recv() => {
-                let outcome = match change {
-                    Ok(Change::Closed { approval_id, outcome }) if approval_id == device.device_id => Some(outcome),
-                    Ok(_) => None,
-                    // 廣播落後漏了訊息:改查裝置檔裡這筆現在的狀態。
-                    Err(RecvError::Lagged(_)) => current_outcome(&context, &device_token).await,
-                    Err(RecvError::Closed) => return context.approvals.abandoned(&device.device_id).await,
-                };
-                let status = match outcome {
-                    Some(DeviceApprovalStatus::Approved) => PairingStatus::ApprovedWithToken { device_token },
-                    Some(DeviceApprovalStatus::Denied) => PairingStatus::Denied,
-                    Some(DeviceApprovalStatus::Expired) => PairingStatus::Expired,
-                    Some(DeviceApprovalStatus::Pending | DeviceApprovalStatus::Unrecognized) | None => continue,
-                };
-                return finish_pairing(link, status).await;
-            }
-            frame = link.incoming.recv() => match frame {
-                // app 離開:沒有人握著這支權杖了,作廢這筆待核准(只動仍待核准的;已核准的不受影響),核准裝置的卡片跟著關閉。
-                None | Some(Frame::Close { .. }) => return context.approvals.abandoned(&device.device_id).await,
-                // 協定 ping 已由收的 task 回 pong;這不算訊息。
-                Some(Frame::Ping | Frame::Pong) => {}
-                // 待核准期間其他訊息一律拒絕(ADR-0030):回 failed／invalid_message 後關閉。
-                Some(_) => {
-                    // 拒絕後這條連線就關了,app 拿不到權杖:同樣作廢。
-                    context.approvals.abandoned(&device.device_id).await;
-                    return finish_pairing(link, failed(FailureReason::InvalidMessage)).await;
-                }
+        let outcome = tokio::select! {
+            change = changes.recv() => match change {
+                Ok(Change::Closed { approval_id, outcome }) if approval_id == device.device_id => Some(outcome),
+                Ok(_) => None,
+                // 廣播落後漏了訊息:改查裝置檔裡這筆現在的狀態。
+                Err(RecvError::Lagged(_)) => current_outcome(&context, &device_token).await,
+                Err(RecvError::Closed) => return context.approvals.abandoned(&device.device_id).await,
             },
-        }
+            // 主機終端機(另一個行程)核准或作廢時沒有廣播,靠定時查裝置檔;期限到了的過期由定時掃描作廢並廣播(稽核記 expired),這裡不搶先。
+            _ = poll.tick() => {
+                let outcome = current_outcome(&context, &device_token)
+                    .await
+                    .filter(|outcome| *outcome != DeviceApprovalStatus::Expired);
+                if let Some(outcome) = outcome {
+                    context.approvals.closed_elsewhere(&device.device_id, outcome);
+                }
+                outcome
+            }
+            frame = link.incoming.recv() => {
+                match frame {
+                    // app 離開:沒有人握著這支權杖了,作廢這筆待核准(只動仍待核准的;已核准的不受影響),核准裝置的卡片跟著關閉。
+                    None | Some(Frame::Close { .. }) => return context.approvals.abandoned(&device.device_id).await,
+                    // 協定 ping 已由收的 task 回 pong;這不算訊息。
+                    Some(Frame::Ping | Frame::Pong) => {}
+                    // 待核准期間其他訊息一律拒絕(ADR-0030):回 failed／invalid_message 後關閉。
+                    Some(_) => {
+                        // 拒絕後這條連線就關了,app 拿不到權杖:同樣作廢。
+                        context.approvals.abandoned(&device.device_id).await;
+                        return finish_pairing(link, failed(FailureReason::InvalidMessage)).await;
+                    }
+                }
+                None
+            }
+        };
+        let status = match outcome {
+            Some(DeviceApprovalStatus::Approved) => {
+                // 先讓房間認得新的 app 金鑰,再送核准事件:app 收到後馬上用新金鑰重連(ADR-0032)。
+                context.relay.publish_app_keys().await;
+                let devices = context.devices.clone();
+                let device_id = device.device_id.clone();
+                let app_key = blocking(move || devices.app_key(&device_id)).await.ok().flatten();
+                PairingStatus::ApprovedWithToken { device_token, app_key }
+            }
+            Some(DeviceApprovalStatus::Denied) => PairingStatus::Denied,
+            Some(DeviceApprovalStatus::Expired) => PairingStatus::Expired,
+            Some(DeviceApprovalStatus::Pending | DeviceApprovalStatus::Unrecognized) | None => continue,
+        };
+        return finish_pairing(link, status).await;
     }
 }
 

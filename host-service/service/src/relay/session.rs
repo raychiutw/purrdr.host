@@ -4,8 +4,8 @@
 //! 協定 ping 每 `PING_INTERVAL` 一次，連續 `MISSED_PONGS_LIMIT` 次沒回應就判定斷線。
 //!
 //! 中繼服務的線格式(purrdr.server 的 `relay/src/room.ts`):主機收到的 app 資料前面接 16 bytes 連線 id，送出時同樣用前綴指定對象;
-//! 通知是 JSON 文字訊息 `{"type":"app","state":"up"|"down","id":"<32 位小寫 hex>"}`、`{"type":"dropped","reason","id"?}`。
-//! 主機只送二進位資料(文字訊息會被中繼服務以 1003 關閉)。
+//! 通知是 JSON 文字訊息 `{"type":"app","state":"up"|"down","id":"<32 位小寫 hex>","scope"?:"device"|"pairing"}`、`{"type":"dropped","reason","id"?}`。
+//! 主機送二進位資料;文字訊息只給中繼服務的控制訊息(`app_keys` 清單,ADR-0032)。
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -124,6 +124,8 @@ struct Notice {
     state: Option<String>,
     reason: Option<String>,
     id: Option<String>,
+    /// app 連上的通知帶的金鑰用途(ADR-0032):`pairing` 是配對用 app 金鑰;舊中繼服務沒帶就當 `device`。
+    scope: Option<String>,
 }
 
 struct App {
@@ -282,8 +284,9 @@ fn handle_notice(
                 settings.log.clone(),
                 settings.registry.clone(),
             );
+            let pairing_only = notice.scope.as_deref() == Some("pairing");
             let handle = tasks.spawn(async move {
-                app_connection(id, inbound_queue, to_relay, handshake, (accept, pair), log, registry).await;
+                app_connection(id, inbound_queue, to_relay, (handshake, pairing_only), (accept, pair), log, registry).await;
             });
             owners.insert(handle.id(), (id, this));
         }
@@ -334,6 +337,8 @@ fn handle_data(
 pub struct ByteChannel {
     pub incoming: mpsc::Receiver<Vec<u8>>,
     pub outgoing: mpsc::Sender<Vec<u8>>,
+    /// 這條連線用配對用 app 金鑰進房間:握手後只能送配對請求(種類 11),送裝置權杖等其他訊息回 `failed`／`invalid_message` 後結束(ADR-0032)。
+    pub pairing_only: bool,
 }
 
 /// 握手完成後的一條 app 連線。
@@ -367,7 +372,7 @@ pub fn passthrough() -> Handshake {
     Arc::new(|mut bytes: ByteChannel| {
         Box::pin(async move {
             let token = String::from_utf8(bytes.incoming.recv().await?).ok()?;
-            let ByteChannel { incoming, outgoing } = bytes;
+            let ByteChannel { incoming, outgoing, .. } = bytes;
             let channel = Channel {
                 incoming: Box::pin(stream::unfold(incoming, |mut incoming| async move {
                     let text = String::from_utf8(incoming.recv().await?).ok()?;
@@ -392,7 +397,7 @@ async fn app_connection(
     id: ConnectionId,
     inbound: mpsc::Receiver<Vec<u8>>,
     to_relay: mpsc::Sender<(ConnectionId, Vec<u8>)>,
-    handshake: Handshake,
+    (handshake, pairing_only): (Handshake, bool),
     (accept, pair): (Accept, PairAccept),
     log: ServiceLog,
     registry: SessionRegistry,
@@ -406,7 +411,15 @@ async fn app_connection(
             }
         }
     });
-    let established = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake(ByteChannel { incoming: inbound, outgoing })).await;
+    let established = tokio::time::timeout(
+        HANDSHAKE_TIMEOUT,
+        handshake(ByteChannel {
+            incoming: inbound,
+            outgoing,
+            pairing_only,
+        }),
+    )
+    .await;
     let Ok(Some(established)) = established else {
         log.record("relay app handshake did not complete");
         // 握手層已把 `outgoing` 丟掉:等佇列裡最後的錯誤回覆送完再結束，直接 abort 會讓 app 收不到失敗原因。

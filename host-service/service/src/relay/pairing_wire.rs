@@ -13,6 +13,8 @@ use crate::text_format::hex;
 
 pub const RELAY_KEY_HASH_PARAMETER: &str = "relay_key_hash";
 pub const HOST_FINGERPRINT_PARAMETER: &str = "host_fingerprint";
+pub const RELAY_URL_PARAMETER: &str = "relay_url";
+pub const PAIRING_APP_KEY_PARAMETER: &str = "pairing_app_key";
 const VERSION: u64 = 1;
 
 /// 主機 Noise 公鑰(32 bytes 原始位元組)的 SHA-256 指紋,小寫 hex。
@@ -20,12 +22,27 @@ pub fn host_fingerprint(noise_public_key: &[u8; 32]) -> String {
     hex(&Sha256::digest(noise_public_key))
 }
 
-/// 連結上要附加的中繼欄位(含開頭的 `&`,值都是 hex,不需要編碼);任一值為空就是空字串(沒有中繼)。
-pub fn invitation_suffix(relay_key_hash: &str, host_fingerprint: &str) -> String {
-    if relay_key_hash.is_empty() || host_fingerprint.is_empty() {
+/// 連結上要附加的中繼欄位(含開頭的 `&`;金鑰與指紋是 hex,網址百分比編碼);任一值為空就是空字串(沒有中繼)。
+pub fn invitation_suffix(relay_key_hash: &str, host_fingerprint: &str, relay_url: &str, pairing_app_key: &str) -> String {
+    if [relay_key_hash, host_fingerprint, relay_url, pairing_app_key]
+        .iter()
+        .any(|value| value.is_empty())
+    {
         return String::new();
     }
-    format!("&{RELAY_KEY_HASH_PARAMETER}={relay_key_hash}&{HOST_FINGERPRINT_PARAMETER}={host_fingerprint}")
+    format!(
+        "&{RELAY_KEY_HASH_PARAMETER}={relay_key_hash}&{HOST_FINGERPRINT_PARAMETER}={host_fingerprint}&{RELAY_URL_PARAMETER}={}&{PAIRING_APP_KEY_PARAMETER}={pairing_app_key}",
+        percent_encoded(relay_url)
+    )
+}
+
+fn percent_encoded(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (byte as char).to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +147,8 @@ pub enum PairingStatus {
     /// 所以主機在核准時經這條加密連線交給 app;app 之後以種類 5 重連。解碼端忽略不認得的欄位,舊實作仍把它讀成 `Approved`。
     ApprovedWithToken {
         device_token: String,
+        /// 這台裝置的長期 app 金鑰(ADR-0032,只增不改):之後以它經中繼連線;舊解碼端忽略,沒帶(舊主機)是 `None`。
+        app_key: Option<String>,
     },
     Denied,
     Expired,
@@ -140,13 +159,15 @@ pub enum PairingStatus {
     },
 }
 
-/// 欄位順序固定:v、status、device_token、reason、verification_code、expires_at、retry_after_ms。
+/// 欄位順序固定:v、status、device_token、app_key、reason、verification_code、expires_at、retry_after_ms。
 #[derive(Serialize)]
 struct WireStatus<'a> {
     v: u64,
     status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     device_token: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    app_key: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -162,6 +183,7 @@ pub fn encode_status(status: &PairingStatus) -> Vec<u8> {
         v: VERSION,
         status: "",
         device_token: None,
+        app_key: None,
         reason: None,
         verification_code: None,
         expires_at: None,
@@ -174,9 +196,10 @@ pub fn encode_status(status: &PairingStatus) -> Vec<u8> {
             wire.expires_at = Some(expires_at);
         }
         PairingStatus::Approved => wire.status = "approved",
-        PairingStatus::ApprovedWithToken { device_token } => {
+        PairingStatus::ApprovedWithToken { device_token, app_key } => {
             wire.status = "approved";
             wire.device_token = Some(device_token);
+            wire.app_key = app_key.as_deref();
         }
         PairingStatus::Denied => wire.status = "denied",
         PairingStatus::Expired => wire.status = "expired",
@@ -200,7 +223,10 @@ pub fn decode_status(plaintext: &[u8]) -> Result<PairingStatus, DecodeError> {
             expires_at: text("expires_at").ok_or(DecodeError::Malformed)?,
         }),
         Some("approved") => Ok(match text("device_token") {
-            Some(device_token) => PairingStatus::ApprovedWithToken { device_token },
+            Some(device_token) => PairingStatus::ApprovedWithToken {
+                device_token,
+                app_key: text("app_key"),
+            },
             None => PairingStatus::Approved,
         }),
         Some("denied") => Ok(PairingStatus::Denied),

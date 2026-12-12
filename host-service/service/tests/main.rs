@@ -82,6 +82,7 @@ mod management;
 mod memory_channel;
 mod no_command_execution;
 mod paged_tool_output;
+mod pair_terminal_approval;
 mod paired_devices;
 mod pairing;
 mod pane_presence;

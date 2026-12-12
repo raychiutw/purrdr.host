@@ -30,7 +30,7 @@ use tokio::task::JoinSet;
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use super::frame::{Frame, FrameDecoder, encode};
-use super::pairing_wire::{FailureReason, PairingRequest};
+use super::pairing_wire::{FailureReason, PairingRequest, PairingStatus};
 use super::session::{ByteChannel, Established, FRAME_QUEUE, FrameLink, Handshake};
 use crate::transport::{Channel, ChannelClosed, InboundFrame, OutboundFrame};
 
@@ -320,7 +320,11 @@ async fn run(mut bytes: ByteChannel, static_secret: [u8; 32]) -> Option<Establis
             Some(_) => return None,
         }
     };
-    let ByteChannel { mut incoming, outgoing } = bytes;
+    let ByteChannel {
+        mut incoming,
+        outgoing,
+        pairing_only,
+    } = bytes;
     let secure = Arc::new(Mutex::new(secure));
     // 所有要加密送出的訊息(處理端的回覆與對 ping 的 pong)走同一個佇列、由同一個 task 依序加密並送出:
     // Noise 的計數器要求密文的送出順序與加密順序一致。
@@ -329,6 +333,23 @@ async fn run(mut bytes: ByteChannel, static_secret: [u8; 32]) -> Option<Establis
     let writer = pumps.spawn(write_pump(outbound_queue, secure.clone(), outgoing)).id();
 
     let token = match first {
+        // 配對用 app 金鑰的連線不能當裝置連線用(ADR-0032):回 failed／invalid_message 後結束。
+        First::Token(_) if pairing_only => {
+            let refusal = PairingStatus::Failed {
+                reason: FailureReason::InvalidMessage,
+                retry_after_ms: None,
+            };
+            let _ = frames_out.send(Frame::PairingStatus(refusal)).await;
+            let _ = frames_out
+                .send(Frame::Close {
+                    code: 1000,
+                    reason: String::new(),
+                })
+                .await;
+            drop(frames_out);
+            let _ = pumps.join_next().await;
+            return None;
+        }
         First::Token(token) => token,
         // 配對請求:好壞都交給配對處理端(壞的由它寫稽核並回 failed);這條連線只送種類 12。
         First::Pairing(request) => {

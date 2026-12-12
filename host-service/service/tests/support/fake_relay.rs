@@ -158,6 +158,12 @@ impl FakeConnection {
         self.to_host.send(WireIn::Text(notice)).await.unwrap();
     }
 
+    /// app 連上,通知帶金鑰用途(`device` 或 `pairing`,ADR-0032)。
+    pub async fn app_up_with_scope(&self, id: [u8; 16], scope: &str) {
+        let notice = format!(r#"{{"type":"app","state":"up","id":"{}","scope":"{scope}"}}"#, id_hex(id));
+        self.to_host.send(WireIn::Text(notice)).await.unwrap();
+    }
+
     pub async fn app_down(&self, id: [u8; 16]) {
         let notice = format!(r#"{{"type":"app","state":"down","id":"{}"}}"#, id_hex(id));
         self.to_host.send(WireIn::Text(notice)).await.unwrap();

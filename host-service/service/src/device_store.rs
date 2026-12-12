@@ -31,6 +31,9 @@ pub const MAX_FAILED_APPROVAL_CODE_ATTEMPTS: u32 = 5;
 /// 連續猜錯這麼多次後，所有尚未使用的配對碼作廢。
 pub const MAX_FAILED_PAIRING_ATTEMPTS: u32 = 5;
 
+/// 終端機配對畫面(`purrdr pair --wait`)的心跳逾時:超過沒更新就當行程已不在,它發的碼與待核准作廢。
+pub const TERMINAL_SESSION_LIVENESS: Duration = Duration::from_secs(10);
+
 /// 配對碼字元：去掉容易看錯的 0、1、I、O。
 const PAIRING_CODE_ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 const PAIRING_CODE_LENGTH: usize = 8;
@@ -75,6 +78,41 @@ pub struct PairingCode {
     pub code: String,
     pub read_only: bool,
     pub expires_at: SystemTime,
+}
+
+/// 新配對碼的選項(`purrdr pair` 用)。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NewPairingCode {
+    pub read_only: bool,
+    /// 執行中的終端機配對畫面代號:這支碼可在沒有已核准裝置時經中繼配對,畫面結束時作廢。
+    pub terminal_session: Option<String>,
+    /// 配對用 app 金鑰的雜湊(ADR-0032):跟配對碼一起作廢,只放進房間清單。
+    pub pairing_app_key_sha256: Option<String>,
+}
+
+/// app 金鑰在房間清單裡的用途(ADR-0032)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppKeyScope {
+    /// 已核准裝置的長期金鑰。
+    Device,
+    /// 配對用,只能送配對請求。
+    Pairing,
+}
+
+impl AppKeyScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AppKeyScope::Device => "device",
+            AppKeyScope::Pairing => "pairing",
+        }
+    }
+}
+
+/// 房間 app 金鑰清單的一筆:金鑰雜湊(64 位小寫 hex)與用途。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppKeyEntry {
+    pub hash: String,
+    pub scope: AppKeyScope,
 }
 
 /// 配對成功發出的裝置權杖;明文只在這裡出現一次。
@@ -160,6 +198,14 @@ struct StoredState {
     pairing_codes: Vec<StoredPairingCode>,
     #[serde(default)]
     failed_pairing_attempts: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    terminal_sessions: Vec<StoredTerminalSession>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredTerminalSession {
+    id: String,
+    alive_at: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -188,6 +234,12 @@ struct StoredDevice {
     /// 待核准裝置結束(拒絕、作廢)的時間，清理紀錄用。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     approval_ended_at: Option<u64>,
+    /// 待核准裝置的配對碼出自某個終端機配對畫面:那個畫面也能核准它,結束時一併作廢。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    terminal_session: Option<String>,
+    /// 核准時核發的 app 金鑰(64 位小寫 hex,ADR-0032);檔案只有本人可讀。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    app_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -195,6 +247,10 @@ struct StoredPairingCode {
     code_sha256: String,
     read_only: bool,
     expires_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    terminal_session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pairing_app_key_sha256: Option<String>,
 }
 
 impl StoredDevice {
@@ -237,6 +293,17 @@ impl DeviceStore {
 
     /// 產生一次性配對碼，`now` 起 [`PAIRING_CODE_LIFETIME`] 內有效。
     pub fn create_pairing_code(&self, read_only: bool, now: SystemTime) -> io::Result<PairingCode> {
+        self.create_pairing_code_with(
+            &NewPairingCode {
+                read_only,
+                ..NewPairingCode::default()
+            },
+            now,
+        )
+    }
+
+    /// 同 [`Self::create_pairing_code`],另可帶終端機配對畫面代號與配對用 app 金鑰雜湊。
+    pub fn create_pairing_code_with(&self, options: &NewPairingCode, now: SystemTime) -> io::Result<PairingCode> {
         let mut random = [0u8; PAIRING_CODE_LENGTH];
         fill_random(&mut random)?;
         let characters: String = random.iter().map(|byte| PAIRING_CODE_ALPHABET[usize::from(byte % 32)] as char).collect();
@@ -246,13 +313,15 @@ impl DeviceStore {
             state.pairing_codes.retain(|pending| pending.expires_at > now_seconds);
             state.pairing_codes.push(StoredPairingCode {
                 code_sha256: sha256_hex(&characters),
-                read_only,
+                read_only: options.read_only,
                 expires_at: unix_seconds(expires_at),
+                terminal_session: options.terminal_session.clone(),
+                pairing_app_key_sha256: options.pairing_app_key_sha256.clone(),
             });
         })?;
         Ok(PairingCode {
             code: format!("{}-{}", &characters[..4], &characters[4..]),
-            read_only,
+            read_only: options.read_only,
             expires_at,
         })
     }
@@ -281,27 +350,33 @@ impl DeviceStore {
         let now_seconds = unix_seconds(now);
 
         self.update(|state| {
-            if flow == Flow::Relay
-                && !state
-                    .devices
-                    .iter()
-                    .any(|stored| stored.approval == Approval::Approved && stored.revoked_at.is_none())
-            {
-                return Err(PairingFailure::NoApprovedDevice);
-            }
-            // 有已核准裝置但都是唯讀:沒人能核准,新裝置只會待核准到作廢。與上面同在檔案鎖內,先於比對配對碼,不消耗碼、不計猜錯。
-            if flow == Flow::Relay
-                && !state
-                    .devices
-                    .iter()
-                    .any(|stored| stored.approval == Approval::Approved && !stored.read_only && stored.revoked_at.is_none())
-            {
-                return Err(PairingFailure::NoApproverAvailable);
-            }
             let matched = state
                 .pairing_codes
                 .iter()
                 .position(|pending| constant_time_equal(&pending.code_sha256, &candidate));
+            if flow == Flow::Relay {
+                // 正在執行的終端機配對畫面發的碼,等同能在主機上核准:沒有已核准裝置、或只有唯讀裝置時也能經中繼配對(ADR-0032)。
+                let terminal_approver = matched
+                    .and_then(|index| state.pairing_codes[index].terminal_session.as_deref())
+                    .is_some_and(|session| session_alive(state, session, now_seconds));
+                if !terminal_approver
+                    && !state
+                        .devices
+                        .iter()
+                        .any(|stored| stored.approval == Approval::Approved && stored.revoked_at.is_none())
+                {
+                    return Err(PairingFailure::NoApprovedDevice);
+                }
+                // 有已核准裝置但都是唯讀:沒人能核准,新裝置只會待核准到作廢。與上面同在檔案鎖內,先於比對配對碼,不消耗碼、不計猜錯。
+                if !terminal_approver
+                    && !state
+                        .devices
+                        .iter()
+                        .any(|stored| stored.approval == Approval::Approved && !stored.read_only && stored.revoked_at.is_none())
+                {
+                    return Err(PairingFailure::NoApproverAvailable);
+                }
+            }
             let Some(index) = matched else {
                 // 中繼上猜錯不計入全域清碼(ADR-0030):只由中繼專屬的限流擋猜碼,同會員的人不能經中繼讓 QR 上的碼作廢。
                 if flow == Flow::Relay {
@@ -330,11 +405,14 @@ impl DeviceStore {
                 issued.device = stored.device();
                 issued.downgraded_to_read_only = true;
             }
-            if matches!(flow, Flow::Approval | Flow::Relay) && has_approved_device {
+            let terminal_session = pending.terminal_session.clone().filter(|session| session_alive(state, session, now_seconds));
+            let needs_approval = has_approved_device || (flow == Flow::Relay && terminal_session.is_some());
+            if matches!(flow, Flow::Approval | Flow::Relay) && needs_approval {
                 let stored = state.devices.last_mut().expect("剛加入");
                 stored.approval = Approval::Pending;
                 stored.verification_code = Some(verification_code);
                 stored.approval_expires_at = Some(now_seconds + APPROVAL_LIFETIME.as_secs());
+                stored.terminal_session = terminal_session;
                 issued.device = stored.device();
             }
             Ok(issued)
@@ -384,6 +462,9 @@ impl DeviceStore {
                         return Err(AnswerFailure::AttemptsExceeded);
                     }
                     stored.approval = Approval::Approved;
+                    if stored.app_key.is_none() {
+                        stored.app_key = Some(new_app_key().map_err(AnswerFailure::Storage)?);
+                    }
                 }
                 ApprovalDecision::Deny => {
                     stored.approval = Approval::Denied;
@@ -392,6 +473,7 @@ impl DeviceStore {
                 }
             }
             stored.verification_code = None;
+            stored.terminal_session = None;
             Ok(stored.device())
         })
         .map_err(AnswerFailure::Storage)?
@@ -580,6 +662,103 @@ impl DeviceStore {
         })
     }
 
+    /// 更新終端機配對畫面的心跳(秒為單位,同一秒內不重寫檔案)。
+    pub fn touch_terminal_session(&self, session: &str, now: SystemTime) -> io::Result<()> {
+        let now_seconds = unix_seconds(now);
+        let fresh = self
+            .read()?
+            .terminal_sessions
+            .iter()
+            .any(|known| known.id == session && known.alive_at == now_seconds);
+        if fresh {
+            return Ok(());
+        }
+        self.update(|state| match state.terminal_sessions.iter_mut().find(|known| known.id == session) {
+            Some(known) => known.alive_at = now_seconds,
+            None => state.terminal_sessions.push(StoredTerminalSession {
+                id: session.to_owned(),
+                alive_at: now_seconds,
+            }),
+        })
+    }
+
+    /// 這個終端機配對畫面發的碼所兌換出來、還在等核准的裝置。
+    pub fn terminal_pending(&self, session: &str, now: SystemTime) -> io::Result<Vec<Device>> {
+        Ok(self
+            .read()?
+            .devices
+            .iter()
+            .filter(|stored| stored.terminal_session.as_deref() == Some(session))
+            .map(|stored| stored.device_at(Some(now)))
+            .filter(|device| device.approval == Approval::Pending && device.revoked_at.is_none())
+            .collect())
+    }
+
+    /// 終端機配對畫面結束:它發的碼與配對用 app 金鑰作廢,還在等核准的裝置視同拒絕(權杖立即失效);回傳被作廢的裝置。
+    pub fn end_terminal_session(&self, session: &str, now: SystemTime) -> io::Result<Vec<Device>> {
+        self.update(|state| end_terminal_sessions(state, &[session.to_owned()], unix_seconds(now)))
+    }
+
+    /// 心跳逾時的終端機配對畫面(行程當掉或被殺掉)一併作廢;回傳被作廢的待核准裝置。
+    pub fn expire_dead_terminal_sessions(&self, now: SystemTime) -> io::Result<Vec<Device>> {
+        let now_seconds = unix_seconds(now);
+        let state = self.read()?;
+        let has_dead = state.terminal_sessions.iter().any(|known| !is_alive(known, now_seconds));
+        if !has_dead {
+            return Ok(Vec::new());
+        }
+        self.update(|state| {
+            let dead: Vec<String> = state
+                .terminal_sessions
+                .iter()
+                .filter(|known| !is_alive(known, now_seconds))
+                .map(|known| known.id.clone())
+                .collect();
+            end_terminal_sessions(state, &dead, now_seconds)
+        })
+    }
+
+    /// 房間的 app 金鑰清單(ADR-0032):已核准且未撤銷、有金鑰的裝置,加上尚未過期的配對用 app 金鑰。
+    pub fn app_keys(&self, now: SystemTime) -> io::Result<Vec<AppKeyEntry>> {
+        let now_seconds = unix_seconds(now);
+        let state = self.read()?;
+        let devices = state
+            .devices
+            .iter()
+            .filter(|stored| stored.approval == Approval::Approved && stored.revoked_at.is_none())
+            .filter_map(|stored| stored.app_key.as_deref())
+            .filter_map(crate::push_plugin::key_hash)
+            .map(|hash| AppKeyEntry {
+                hash,
+                scope: AppKeyScope::Device,
+            });
+        let pairing = state
+            .pairing_codes
+            .iter()
+            .filter(|code| code.expires_at > now_seconds)
+            .filter(|code| {
+                code.terminal_session
+                    .as_deref()
+                    .is_none_or(|session| session_alive(&state, session, now_seconds))
+            })
+            .filter_map(|code| code.pairing_app_key_sha256.clone())
+            .map(|hash| AppKeyEntry {
+                hash,
+                scope: AppKeyScope::Pairing,
+            });
+        Ok(devices.chain(pairing).collect())
+    }
+
+    /// 這支裝置的 app 金鑰(核准時核發);沒核發過或不認得回 `None`。
+    pub fn app_key(&self, device_id: &str) -> io::Result<Option<String>> {
+        Ok(self
+            .read()?
+            .devices
+            .iter()
+            .find(|stored| stored.device_id == device_id)
+            .and_then(|stored| stored.app_key.clone()))
+    }
+
     /// 所有裝置(含已撤銷),依配對先後。
     pub fn devices(&self) -> io::Result<Vec<Device>> {
         Ok(self.read()?.devices.iter().map(StoredDevice::device).collect())
@@ -661,6 +840,8 @@ fn add_device(state: &mut StoredState, device_id: String, device_token: String, 
         failed_code_attempts: 0,
         push_device_id: None,
         approval_ended_at: None,
+        terminal_session: None,
+        app_key: None,
     };
     let device = stored.device();
     state.devices.push(stored);
@@ -669,6 +850,49 @@ fn add_device(state: &mut StoredState, device_id: String, device_token: String, 
         device_token,
         downgraded_to_read_only: false,
     }
+}
+
+fn is_alive(session: &StoredTerminalSession, now_seconds: u64) -> bool {
+    session.alive_at.saturating_add(TERMINAL_SESSION_LIVENESS.as_secs()) > now_seconds
+}
+
+fn session_alive(state: &StoredState, session: &str, now_seconds: u64) -> bool {
+    state.terminal_sessions.iter().any(|known| known.id == session && is_alive(known, now_seconds))
+}
+
+/// 作廢這些終端機配對畫面:碼、心跳紀錄移除,待核准裝置視同拒絕。
+fn end_terminal_sessions(state: &mut StoredState, sessions: &[String], now_seconds: u64) -> Vec<Device> {
+    state
+        .pairing_codes
+        .retain(|code| code.terminal_session.as_ref().is_none_or(|session| !sessions.contains(session)));
+    state.terminal_sessions.retain(|known| !sessions.contains(&known.id));
+    let mut cancelled = Vec::new();
+    for stored in &mut state.devices {
+        let owned = stored.terminal_session.as_ref().is_some_and(|session| sessions.contains(session));
+        if owned && stored.approval == Approval::Pending && stored.revoked_at.is_none() {
+            stored.approval = Approval::Denied;
+            stored.revoked_at = Some(now_seconds);
+            stored.approval_ended_at = Some(now_seconds);
+            stored.verification_code = None;
+            stored.terminal_session = None;
+            cancelled.push(stored.device());
+        }
+    }
+    cancelled
+}
+
+/// 終端機配對畫面的代號:8 bytes CSPRNG,16 位小寫 hex。
+pub fn new_terminal_session_id() -> io::Result<String> {
+    let mut bytes = [0u8; 8];
+    fill_random(&mut bytes)?;
+    Ok(hex(&bytes))
+}
+
+/// 新的 app 金鑰:32 bytes CSPRNG,64 位小寫 hex(ADR-0032)。
+pub fn new_app_key() -> io::Result<String> {
+    let mut bytes = [0u8; 32];
+    fill_random(&mut bytes)?;
+    Ok(hex(&bytes))
 }
 
 fn fill_random(buffer: &mut [u8]) -> io::Result<()> {

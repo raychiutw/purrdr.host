@@ -10,15 +10,20 @@
 //!
 //! 每個指令都接受 `--state-dir <資料夾>`(預設 `~/.purrdr/host-service`)。
 
+use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
+use std::time::{Duration, SystemTime};
 
 use qrcode::QrCode;
 use qrcode::render::unicode::Dense1x2;
 
 use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
-use crate::device_store::{Approval, Device, DeviceStore, PAIRING_CODE_LIFETIME, RevokeFailure};
+use crate::device_store::{
+    AnswerFailure, Approval, ApprovalDecision, Device, DeviceStore, MAX_FAILED_APPROVAL_CODE_ATTEMPTS, NewPairingCode, PAIRING_CODE_LIFETIME, RevokeFailure,
+    new_app_key, new_terminal_session_id,
+};
 use crate::herdr_socket::{Platform, SocketEnvironment};
 use crate::state_directory::resolve_state_directory;
 
@@ -113,7 +118,7 @@ pub fn run_with_input(
     match command.as_str() {
         "pair" => {
             accepts_only(0, true)?;
-            let printed = pair(&state_directory, options.address, options.read_only, now)?;
+            let printed = pair(&state_directory, options.address, options.read_only, now, None)?;
             Ok(if options.wait {
                 format!("{printed}\nPress Enter to close.\n")
             } else {
@@ -149,23 +154,84 @@ pub fn run_with_input(
     }
 }
 
-fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: SystemTime) -> Result<String, String> {
-    let address = match address {
-        Some(address) => address,
-        None => saved_address(state_directory).ok_or("no HTTPS address configured; pass --address https://<host>.<tailnet>.ts.net")?,
+/// 主機已啟用中繼時,配對連結多帶的欄位用到的資訊(ADR-0032)。
+struct RelayInvite {
+    key_hash: String,
+    fingerprint: String,
+    relay_url: String,
+}
+
+/// 主機已啟用中繼且身分金鑰讀得到時回 `RelayInvite`;讀不到身分金鑰回一行警告(連結不帶中繼欄位,而不是悄悄少掉純中繼配對)。
+/// 身分金鑰只做唯讀載入,不會因為印配對連結而建立(身分由主機服務啟動時建立)。
+fn relay_invite(state_directory: &Path) -> (Option<RelayInvite>, Option<String>) {
+    use crate::relay::PairingStore;
+    use crate::relay::pairing_wire::host_fingerprint;
+    let Some(pairing) = PairingStore::new(state_directory).load().ok().flatten() else {
+        return (None, None);
     };
-    let address = address.trim_end_matches('/').to_owned();
+    let Some(key_hash) = pairing.key_hash() else {
+        return (None, None);
+    };
+    match crate::host_identity::load(state_directory) {
+        Ok(Some(identity)) => (
+            Some(RelayInvite {
+                key_hash,
+                fingerprint: host_fingerprint(identity.noise_public()),
+                relay_url: pairing.relay_url,
+            }),
+            None,
+        ),
+        Ok(None) => (
+            None,
+            Some(
+                "Warning: relay is enabled but the host identity key does not exist yet (start the host service once); the link has no relay fields."
+                    .to_owned(),
+            ),
+        ),
+        Err(error) => (
+            None,
+            Some(format!(
+                "Warning: relay is enabled but the host identity key cannot be read ({error}); the link has no relay fields."
+            )),
+        ),
+    }
+}
+
+/// `terminal_session` 有值時,配對碼屬於正在執行的終端機配對畫面:沒有已核准裝置也能經中繼配對,由這個終端機核准(ADR-0032)。
+fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: SystemTime, terminal_session: Option<&str>) -> Result<String, String> {
+    use crate::relay::pairing_wire::invitation_suffix;
+    let (relay, warning) = relay_invite(state_directory);
+    let address = match address.or_else(|| saved_address(state_directory)) {
+        Some(address) => address.trim_end_matches('/').to_owned(),
+        // 只靠中繼連線的主機沒有 HTTPS 位址:`address` 留空,app 以中繼欄位配對。
+        None if relay.is_some() => String::new(),
+        None => return Err("no HTTPS address configured; pass --address https://<host>.<tailnet>.ts.net".to_owned()),
+    };
     let host = address.strip_prefix("https://").unwrap_or_default();
-    if host.is_empty() || host.contains(['/', ' ', '?', '#']) {
+    if !address.is_empty() && (host.is_empty() || host.contains(['/', ' ', '?', '#'])) {
         return Err(format!("address must look like https://<host>.<tailnet>.ts.net, got {address}"));
     }
 
+    let pairing_app_key = match &relay {
+        Some(_) => Some(new_app_key().map_err(|error| format!("cannot create a pairing key: {error}"))?),
+        None => None,
+    };
     let pairing_code = DeviceStore::new(state_directory)
-        .create_pairing_code(read_only, now)
+        .create_pairing_code_with(
+            &NewPairingCode {
+                read_only,
+                terminal_session: terminal_session.map(str::to_owned),
+                pairing_app_key_sha256: pairing_app_key.as_deref().and_then(crate::push_plugin::key_hash),
+            },
+            now,
+        )
         .map_err(|error| format!("cannot save pairing code in {}: {error}", state_directory.display()))?;
     AuditLog::new(state_directory).record(AuditEvent::PairingCodeCreated { read_only }, now);
 
-    let (invitation_fields, warning) = relay_invitation_fields(state_directory);
+    let invitation_fields = match (&relay, &pairing_app_key) {
+        (Some(relay), Some(pairing_app_key)) => invitation_suffix(&relay.key_hash, &relay.fingerprint, &relay.relay_url, pairing_app_key),
+        _ => String::new(),
+    };
     let invitation = format!(
         "purrdr://pair?address={}&code={}{}",
         percent_encoded(&address),
@@ -184,8 +250,12 @@ fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: S
     let minutes = PAIRING_CODE_LIFETIME.as_secs() / 60;
     let mut output = String::new();
     let _ = writeln!(output, "{rendered}");
-    let _ = writeln!(output, "Scan with Purrdr (Add host → HTTPS), or enter manually:");
-    let _ = writeln!(output, "  Address:      {address}");
+    if address.is_empty() {
+        let _ = writeln!(output, "Scan with Purrdr (Add host → Relay mode), or enter manually:");
+    } else {
+        let _ = writeln!(output, "Scan with Purrdr (Add host → HTTPS), or enter manually:");
+        let _ = writeln!(output, "  Address:      {address}");
+    }
     let _ = writeln!(
         output,
         "  Pairing code: {}  ({access}; single use, expires in {minutes} minutes)",
@@ -195,34 +265,13 @@ fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: S
     if let Some(warning) = warning {
         let _ = writeln!(output, "{warning}");
     }
-    Ok(output)
-}
-
-/// 主機已啟用中繼時,連結多帶的兩個選填欄位(中繼定位與主機 Noise 公鑰指紋,ADR-0030);沒啟用或配對檔讀不出來回空字串,連結維持原樣(HTTPS／SSH 配對照常)。
-/// 身分金鑰只做唯讀載入,不會因為印配對連結而建立(身分由主機服務啟動時建立);已啟用中繼卻讀不到指紋時,欄位照樣省略,
-/// 但回一行警告讓使用者看得到(而不是悄悄少掉純中繼配對)。
-fn relay_invitation_fields(state_directory: &Path) -> (String, Option<String>) {
-    use crate::relay::PairingStore;
-    use crate::relay::pairing_wire::{host_fingerprint, invitation_suffix};
-    let Some(key_hash) = PairingStore::new(state_directory).load().ok().flatten().and_then(|pairing| pairing.key_hash()) else {
-        return (String::new(), None);
-    };
-    match crate::host_identity::load(state_directory) {
-        Ok(Some(identity)) => (invitation_suffix(&key_hash, &host_fingerprint(identity.noise_public())), None),
-        Ok(None) => (
-            String::new(),
-            Some(
-                "Warning: relay is enabled but the host identity key does not exist yet (start the host service once); the link has no relay fields."
-                    .to_owned(),
-            ),
-        ),
-        Err(error) => (
-            String::new(),
-            Some(format!(
-                "Warning: relay is enabled but the host identity key cannot be read ({error}); the link has no relay fields."
-            )),
-        ),
+    if relay.is_some() && terminal_session.is_none() {
+        let _ = writeln!(
+            output,
+            "To approve the first device from this terminal over the relay, run `purrdr pair --wait` instead."
+        );
     }
+    Ok(output)
 }
 
 /// 安裝流程寫在 `config.json` 的 `https_address`。
@@ -270,10 +319,10 @@ fn devices(state_directory: &Path) -> Result<String, String> {
 
 /// 從 stdin 讀設定碼:第一行、去掉前後空白。空的或讀不到都回明確錯誤,錯誤訊息不含讀到的內容(它含金鑰)。
 fn read_setup_code(input: &mut dyn std::io::BufRead) -> Result<String, String> {
-    use std::io::{BufRead, BufReader, Read};
+    use std::io::{BufRead, Read};
     let mut line = String::new();
-    // 設定碼約 120 個字元:最多讀 8 KiB,避免被餵一個沒完沒了的 stdin。
-    BufReader::new(input.take(8192))
+    // 設定碼約 120 個字元:最多讀 8 KiB,避免被餵一個沒完沒了的 stdin;只讀到換行,後面的輸入留給配對畫面。
+    Read::take(&mut *input, 8192)
         .read_line(&mut line)
         .map_err(|_| "cannot read the setup code from stdin".to_owned())?;
     let code = line.trim_start_matches('\u{feff}').trim();
@@ -432,5 +481,239 @@ fn device_status(device: &Device) -> &'static str {
         (Approval::Expired, _) => "expired",
         (_, true) => "revoked",
         _ => "active",
+    }
+}
+
+/// 指令要接管終端機畫面(`pair --wait`,以及設定碼貼上後接著進入的配對畫面),由 [`run_screen`] 執行。
+pub fn is_screen_command(arguments: &[String]) -> bool {
+    let Some((command, rest)) = arguments.split_first() else { return false };
+    let Ok(options) = Options::parse(rest) else { return false };
+    match command.as_str() {
+        "pair" => options.wait,
+        "relay" => options.positionals.first().is_some_and(|action| action == "set"),
+        _ => false,
+    }
+}
+
+/// 一行輸出就立即送出(提示沒有換行也要讓人看得到)。
+fn emit(output: &mut dyn std::io::Write, text: &str) {
+    let _ = output.write_all(text.as_bytes());
+    let _ = output.flush();
+}
+
+/// 配對畫面(`pair --wait`;`relay set` 成功後接著進入同一個畫面):顯示 QR 與配對碼,手機經中繼配對時提示輸入手機顯示的 6 位數驗證碼核准
+/// (沒有已核准裝置也行,ADR-0032);按 Enter 或輸入結束時關閉,它發的碼與待核准一併作廢。`input` 的第一行在 `relay set` 時是設定碼。
+pub fn run_screen(
+    arguments: &[String],
+    platform: Platform,
+    environment: &SocketEnvironment,
+    mut input: Box<dyn std::io::BufRead + Send>,
+    output: &mut dyn std::io::Write,
+    poll_interval: Duration,
+) -> Result<(), String> {
+    let (command, rest) = arguments.split_first().ok_or(USAGE)?;
+    let options = Options::parse(rest)?;
+    let state_directory = options
+        .state_directory
+        .clone()
+        .or_else(|| resolve_state_directory(platform, environment))
+        .ok_or("cannot find the home directory; pass --state-dir")?;
+    let now = SystemTime::now();
+    let after_relay_set = match (command.as_str(), options.positionals.as_slice()) {
+        ("pair", []) if options.wait => false,
+        ("relay", [action]) if action == "set" => {
+            emit(output, &relay(&state_directory, &options, now, &mut *input)?);
+            true
+        }
+        _ => return Err(USAGE.to_owned()),
+    };
+    let session = new_terminal_session_id().map_err(|error| format!("cannot start the pairing screen: {error}"))?;
+    // 心跳要先於配對碼存在:碼一印出來手機就可能兌換,那時這個畫面必須已算在執行中。
+    DeviceStore::new(&state_directory)
+        .touch_terminal_session(&session, now)
+        .map_err(|error| format!("cannot update devices in {}: {error}", state_directory.display()))?;
+    let (address, read_only) = if after_relay_set {
+        (None, false)
+    } else {
+        (options.address.clone(), options.read_only)
+    };
+    let printed = match pair(&state_directory, address, read_only, now, Some(&session)) {
+        Ok(printed) => printed,
+        // 設定碼已經存好:畫面起不來不算 `relay set` 失敗。
+        Err(error) if after_relay_set => {
+            emit(
+                output,
+                &format!("Could not show the pairing screen: {error}\nRun `purrdr pair --wait` once the host service is running.\n"),
+            );
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
+    emit(output, &printed);
+    emit(
+        output,
+        if printed.contains("&relay_url=") {
+            "\nWhen the phone shows a 6-digit verification code, type it here to approve it. Press Enter to close.\n"
+        } else {
+            "\nPress Enter to close.\n"
+        },
+    );
+    let outcome = terminal_approval_loop(&state_directory, &session, input, output, poll_interval);
+    let store = DeviceStore::new(&state_directory);
+    let audit = AuditLog::new(&state_directory);
+    let ended_at = SystemTime::now();
+    for device in store.end_terminal_session(&session, ended_at).unwrap_or_default() {
+        audit.record(
+            AuditEvent::DeviceApproval {
+                device_id: device.device_id,
+                device_name: device.name,
+                result: "cancelled",
+                by_device_id: None,
+            },
+            ended_at,
+        );
+    }
+    outcome
+}
+
+/// 等手機經中繼配對、提示輸入驗證碼,直到使用者按 Enter(空行)或輸入結束。
+fn terminal_approval_loop(
+    state_directory: &Path,
+    session: &str,
+    input: Box<dyn std::io::BufRead + Send>,
+    output: &mut dyn std::io::Write,
+    poll_interval: Duration,
+) -> Result<(), String> {
+    let store = DeviceStore::new(state_directory);
+    let audit = AuditLog::new(state_directory);
+    let (typed, lines) = std::sync::mpsc::channel::<String>();
+    // 讀輸入的執行緒卡在 read_line 時沒辦法中止:畫面結束後行程隨即結束,不等它。
+    std::thread::spawn(move || {
+        let mut input = input;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match input.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if typed.send(line.trim().to_owned()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let mut queued: VecDeque<String> = VecDeque::new();
+    let mut input_ended = false;
+    let mut prompted_for: Option<String> = None;
+    let mut wrong_codes = 0u32;
+    loop {
+        let now = SystemTime::now();
+        store
+            .touch_terminal_session(session, now)
+            .map_err(|error| format!("cannot update devices in {}: {error}", state_directory.display()))?;
+        let pending = store
+            .terminal_pending(session, now)
+            .map_err(|error| format!("cannot read devices in {}: {error}", state_directory.display()))?
+            .into_iter()
+            .next();
+        loop {
+            match lines.try_recv() {
+                Ok(line) => queued.push_back(line),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    input_ended = true;
+                    break;
+                }
+            }
+        }
+        match pending {
+            Some(device) => {
+                if prompted_for.as_deref() != Some(device.device_id.as_str()) {
+                    prompted_for = Some(device.device_id.clone());
+                    wrong_codes = 0;
+                    emit(
+                        output,
+                        &format!(
+                            "\n\"{}\" wants to pair ({}). Type the 6-digit verification code shown on the phone, or press Enter to close.\n",
+                            device.name,
+                            if device.read_only { "read-only" } else { "full access" }
+                        ),
+                    );
+                }
+                if let Some(line) = queued.pop_front() {
+                    if line.is_empty() {
+                        return Ok(());
+                    }
+                    let decision = ApprovalDecision::Approve { verification_code: line };
+                    let answered = store.answer_approval(&device.device_id, &decision, SystemTime::now());
+                    let (result, message) = match answered {
+                        Ok(approved) => {
+                            prompted_for = None;
+                            (
+                                Some("approved"),
+                                format!("Approved \"{}\". It connects through the relay now.\n", approved.name),
+                            )
+                        }
+                        Err(AnswerFailure::CodeMismatch) => {
+                            wrong_codes += 1;
+                            (
+                                Some("code_mismatch"),
+                                format!(
+                                    "The code does not match ({wrong_codes} of {MAX_FAILED_APPROVAL_CODE_ATTEMPTS}). Type the code shown on the phone, or press Enter to close.\n"
+                                ),
+                            )
+                        }
+                        Err(AnswerFailure::AttemptsExceeded) => {
+                            prompted_for = None;
+                            (
+                                Some("code_attempts_exceeded"),
+                                "Too many wrong codes; the pairing was cancelled. Run `purrdr pair --wait` again.\n".to_owned(),
+                            )
+                        }
+                        Err(AnswerFailure::Closed) => {
+                            prompted_for = None;
+                            (None, "That pairing request has already ended.\n".to_owned())
+                        }
+                        Err(AnswerFailure::Storage(error)) => return Err(format!("cannot update devices in {}: {error}", state_directory.display())),
+                    };
+                    if let Some(result) = result {
+                        audit.record(
+                            AuditEvent::DeviceApproval {
+                                device_id: device.device_id.clone(),
+                                device_name: device.name.clone(),
+                                result,
+                                by_device_id: None,
+                            },
+                            SystemTime::now(),
+                        );
+                    }
+                    emit(output, &message);
+                    continue;
+                }
+                if input_ended {
+                    return Ok(());
+                }
+            }
+            None => {
+                if prompted_for.take().is_some() {
+                    emit(output, "The pairing request ended (the phone left or it timed out).\n");
+                }
+                if input_ended || queued.front().is_some_and(String::is_empty) {
+                    return Ok(());
+                }
+                // 沒有待核准時輸入的內容沒有對象:丟掉,免得之後的驗證碼被它擠後面。
+                queued.clear();
+            }
+        }
+        if input_ended {
+            std::thread::sleep(poll_interval);
+            continue;
+        }
+        match lines.recv_timeout(poll_interval) {
+            Ok(line) => queued.push_back(line),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => input_ended = true,
+        }
     }
 }
