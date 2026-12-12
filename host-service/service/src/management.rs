@@ -185,8 +185,9 @@ fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: S
     AuditLog::new(state_directory).record(AuditEvent::PairingCodeCreated { read_only }, now);
 
     let (invitation_fields, warning) = relay_invitation_fields(state_directory);
+    let (url_scheme, app_name) = pairing_app(state_directory);
     let invitation = format!(
-        "purrdr://pair?address={}&code={}{}",
+        "{url_scheme}://pair?address={}&code={}{}",
         percent_encoded(&address),
         pairing_code.code,
         invitation_fields
@@ -203,7 +204,7 @@ fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: S
     let minutes = PAIRING_CODE_LIFETIME.as_secs() / 60;
     let mut output = String::new();
     let _ = writeln!(output, "{rendered}");
-    let _ = writeln!(output, "Scan with Purrdr (Add host → HTTPS), or enter manually:");
+    let _ = writeln!(output, "Scan with {app_name} (Add host → HTTPS), or enter manually:");
     let _ = writeln!(output, "  Address:      {address}");
     let _ = writeln!(
         output,
@@ -215,6 +216,20 @@ fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: S
         let _ = writeln!(output, "{warning}");
     }
     Ok(output)
+}
+
+/// 配對連結開哪顆 App(raychiutw/purrdr.host#327,purrdr.ios ADR-0035):beta 更新頻道的主機搭 Purrdr Beta
+/// (`purrdr-beta://`),其餘是正式的 Purrdr(`purrdr://`)。頻道取自安裝紀錄 `install.json`(與狀態資料夾同一處);
+/// 沒有安裝紀錄、讀不出來或沒有 `channel` 欄位都當 stable,維持原連結。位址與配對碼的格式兩邊相同。
+fn pairing_app(state_directory: &Path) -> (&'static str, &'static str) {
+    let channel = std::fs::read_to_string(state_directory.join("install.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|record| record.get("channel").and_then(|channel| channel.as_str().map(str::to_owned)));
+    match channel.as_deref() {
+        Some("beta") => ("purrdr-beta", "Purrdr Beta"),
+        _ => ("purrdr", "Purrdr"),
+    }
 }
 
 /// 主機已啟用中繼時,連結多帶的兩個選填欄位(中繼定位與主機 Noise 公鑰指紋,ADR-0030);沒啟用或配對檔讀不出來回空字串,連結維持原樣(HTTPS／SSH 配對照常)。
