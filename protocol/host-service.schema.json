@@ -2574,7 +2574,10 @@
         "apps": { "type": "integer", "minimum": 0, "description": "目前經中繼服務連線中的 app 數(最多 3)。" },
         "key_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "主機中繼金鑰的雜湊(32 bytes 的 SHA-256，小寫 hex),也是中繼服務上的房間 id。只有雜湊，不含金鑰或網址;沒有配對時省略。" },
         "update_required": { "type": "boolean", "description": "已不再送出(後台不再參與中繼);舊版主機服務才會帶。" },
-        "min_relay_version": { "type": "string", "description": "已不再送出(同 update_required)。" }
+        "min_relay_version": { "type": "string", "description": "已不再送出(同 update_required)。" },
+        "usage_date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": "用量的日期(UTC,YYYY-MM-DD);今天的數字依這個日期歸零。沒有啟用中繼模式時省略。" },
+        "messages_received_today": { "type": "integer", "minimum": 0, "description": "今天(UTC)經中繼收到的訊息數:中繼轉來的 app 資料框,對應中繼服務(Cloudflare Workers)計費的進入 WebSocket 訊息;協定 ping／pong 與中繼自己發的通知不算。" },
+        "messages_sent_today": { "type": "integer", "minimum": 0, "description": "今天(UTC)主機送出的訊息數:資料框與文字控制訊息(例如 app 金鑰清單),同樣對應進入中繼服務的計費訊息;ping 與關閉框不算。" }
       },
       "required": ["type", "request_id", "paired", "state", "apps"]
     },

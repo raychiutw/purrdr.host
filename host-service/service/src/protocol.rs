@@ -2796,6 +2796,15 @@ pub struct RelayStatusResult {
     /// 已不再送出(同 update_required)。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_relay_version: Option<String>,
+    /// 用量的日期(UTC,YYYY-MM-DD);今天的數字依這個日期歸零。沒有啟用中繼模式時省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_date: Option<String>,
+    /// 今天(UTC)經中繼收到的訊息數:中繼轉來的 app 資料框,對應中繼服務(Cloudflare Workers)計費的進入 WebSocket 訊息;協定 ping／pong 與中繼自己發的通知不算。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub messages_received_today: Option<i64>,
+    /// 今天(UTC)主機送出的訊息數:資料框與文字控制訊息(例如 app 金鑰清單),同樣對應進入中繼服務的計費訊息;ping 與關閉框不算。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub messages_sent_today: Option<i64>,
 }
 
 /// 設定完成，帶設定後的中繼狀態(欄位同 relay.status.result;剛設定時 state 通常是 connecting)。

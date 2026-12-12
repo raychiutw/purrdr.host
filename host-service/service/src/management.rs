@@ -322,11 +322,16 @@ fn relay(state_directory: &Path, options: &Options, now: SystemTime, input: &mut
             }
         }
         Some("status") if options.positionals.len() == 1 => match store.load() {
-            Ok(Some(pairing)) => Ok(format!(
-                "Relay pairing set (key hash {}).\n  Relay service: {}\n",
-                pairing.key_hash().unwrap_or_default(),
-                pairing.relay_url
-            )),
+            Ok(Some(pairing)) => {
+                let (date, usage) = crate::relay::usage::read_day(state_directory, now);
+                Ok(format!(
+                    "Relay pairing set (key hash {}).\n  Relay service: {}\n  Today (UTC {date}): {} received, {} sent\n",
+                    pairing.key_hash().unwrap_or_default(),
+                    pairing.relay_url,
+                    usage.received,
+                    usage.sent
+                ))
+            }
             Ok(None) if store.is_legacy() => {
                 Ok("The relay pairing is in an old format and is not used; run `purrdr relay set` and paste a new setup code from the app.\n".to_owned())
             }

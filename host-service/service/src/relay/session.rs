@@ -24,6 +24,7 @@ use super::link::{BoxFuture, RelayLink, WireIn, WireOut};
 use super::pairing_wire::{FailureReason, PairingRequest, PairingStatus};
 use super::resume::ResumeRequest;
 use super::sessions::SessionRegistry;
+use super::usage::UsageMeter;
 use crate::service_log::ServiceLog;
 use crate::transport::{Channel, ChannelClosed, InboundFrame, OutboundFrame};
 
@@ -103,6 +104,8 @@ pub struct SessionSettings {
     pub registry: SessionRegistry,
     /// 目前連線中的 app 數(給 `relay.status`)。
     pub apps: Arc<AtomicUsize>,
+    /// 經中繼收送的訊息數。
+    pub usage: UsageMeter,
 }
 
 /// 這條連線怎麼結束的。
@@ -170,7 +173,10 @@ pub async fn run(mut link: RelayLink, settings: &SessionSettings) -> SessionEnd 
                         missed_pongs = 0;
                     }
                     WireIn::Text(text) => handle_notice(&text, &mut apps, &mut refused, (&mut tasks, &mut owners), &mut generation, &to_relay, settings),
-                    WireIn::Binary(bytes) => handle_data(&bytes, &mut apps, &mut refused, &to_relay, settings),
+                    WireIn::Binary(bytes) => {
+                        settings.usage.record_received();
+                        handle_data(&bytes, &mut apps, &mut refused, &to_relay, settings);
+                    }
                 }
                 settings.apps.store(apps.len(), Ordering::Relaxed);
             }
@@ -191,7 +197,7 @@ pub async fn run(mut link: RelayLink, settings: &SessionSettings) -> SessionEnd 
                 let mut framed = Vec::with_capacity(CONNECTION_ID_BYTES + bytes.len());
                 framed.extend_from_slice(&id);
                 framed.extend_from_slice(&bytes);
-                if !send_to_relay(&link.outgoing, WireOut::Binary(framed)).await {
+                if !send_to_relay(&link.outgoing, WireOut::Binary(framed), &settings.usage).await {
                     break SessionEnd::Closed(None);
                 }
             }
@@ -203,20 +209,27 @@ pub async fn run(mut link: RelayLink, settings: &SessionSettings) -> SessionEnd 
                     }
                 }
                 awaiting_pong = true;
-                if !send_to_relay(&link.outgoing, WireOut::Ping).await {
+                settings.usage.flush();
+                if !send_to_relay(&link.outgoing, WireOut::Ping, &settings.usage).await {
                     break SessionEnd::Closed(None);
                 }
             }
         }
     };
     let _ = link.outgoing.try_send(WireOut::Close);
+    settings.usage.flush();
     // tasks 隨函式結束被 abort。
     end
 }
 
-/// 送給中繼服務的寫端;寫端關了或卡住超過 `RELAY_SEND_TIMEOUT` 都回 false(這條連線視為已死)。
-async fn send_to_relay(outgoing: &mpsc::Sender<WireOut>, message: WireOut) -> bool {
-    matches!(tokio::time::timeout(RELAY_SEND_TIMEOUT, outgoing.send(message)).await, Ok(Ok(())))
+/// 送給中繼服務的寫端;寫端關了或卡住超過 `RELAY_SEND_TIMEOUT` 都回 false(這條連線視為已死)。資料與文字訊息送出才計入用量,ping 與關閉不算。
+async fn send_to_relay(outgoing: &mpsc::Sender<WireOut>, message: WireOut, usage: &UsageMeter) -> bool {
+    let billed = matches!(message, WireOut::Binary(_) | WireOut::Text(_));
+    let sent = matches!(tokio::time::timeout(RELAY_SEND_TIMEOUT, outgoing.send(message)).await, Ok(Ok(())));
+    if sent && billed {
+        usage.record_sent();
+    }
+    sent
 }
 
 fn parse_id(text: &str) -> Option<ConnectionId> {
