@@ -14,6 +14,7 @@ use super::pairing::{Pairing, PairingStore};
 use super::resume::ReplaySettings;
 use super::session::{Accept, Handshake, PairAccept, SessionEnd, SessionSettings, refuse_pairing};
 use super::sessions::SessionRegistry;
+use super::usage::{Clock, DayUsage, UsageMeter};
 use crate::device_store::{AppKeyEntry, DeviceStore};
 use crate::service_log::ServiceLog;
 
@@ -101,6 +102,10 @@ pub struct RelayStatus {
     pub last_error: Option<&'static str>,
     /// 目前連線中的 app 數。
     pub apps: usize,
+    /// 今天(UTC)經中繼收到與送出的訊息數。
+    pub usage: DayUsage,
+    /// `usage` 的日期(UTC,`YYYY-MM-DD`)。
+    pub usage_date: String,
 }
 
 struct Shared {
@@ -114,6 +119,7 @@ struct Shared {
     changed: Notify,
     status: Mutex<(RelayState, Option<&'static str>)>,
     apps: Arc<AtomicUsize>,
+    usage: UsageMeter,
 }
 
 /// 中繼模式的控制把手:查狀態、通知配對檔改了。
@@ -140,6 +146,11 @@ fn replay_settings_from_env(log: &ServiceLog) -> ReplaySettings {
 impl RelayControl {
     /// `enabled` 為 false(沒有啟用中繼模式)時狀態固定是 `Disabled`。
     pub fn new(state_directory: &std::path::Path, enabled: bool) -> Self {
+        Self::with_clock(state_directory, enabled, Arc::new(std::time::SystemTime::now))
+    }
+
+    /// 同 `new`,用量的 UTC 日期改看指定的時鐘(測試用)。
+    pub fn with_clock(state_directory: &std::path::Path, enabled: bool, clock: Clock) -> Self {
         RelayControl {
             shared: Arc::new(Shared {
                 enabled,
@@ -150,6 +161,7 @@ impl RelayControl {
                 changed: Notify::new(),
                 status: Mutex::new((if enabled { RelayState::NotConfigured } else { RelayState::Disabled }, None)),
                 apps: Arc::new(AtomicUsize::new(0)),
+                usage: UsageMeter::new(state_directory, clock),
             }),
         }
     }
@@ -165,10 +177,13 @@ impl RelayControl {
 
     pub fn status(&self) -> RelayStatus {
         let (state, last_error) = *self.shared.status.lock().expect("未中毒");
+        let (usage_date, usage) = self.shared.usage.today();
         RelayStatus {
             state,
             last_error,
             apps: self.shared.apps.load(Ordering::Relaxed),
+            usage,
+            usage_date,
         }
     }
 
@@ -184,17 +199,18 @@ impl RelayControl {
         let Some(outgoing) = self.shared.active.lock().expect("未中毒").clone() else {
             return;
         };
-        let Ok(message) = self.app_keys_message().await else {
+        let Ok(message) = self.app_keys_message() else {
             return;
         };
         if last.as_deref() != Some(message.as_str()) && outgoing.send(WireOut::Text(message.clone())).await.is_ok() {
+            self.shared.usage.record_sent();
             *last = Some(message);
         }
     }
 
-    async fn app_keys_message(&self) -> std::io::Result<String> {
-        let devices = self.shared.devices.clone();
-        let entries = crate::http::blocking(move || devices.app_keys(std::time::SystemTime::now())).await?;
+    /// 目前的清單訊息。小檔案的同步讀取,不走 `spawn_blocking`:連線一建立就要送第一則,測試的暫停時鐘也不能在讀檔期間空轉前進。
+    fn app_keys_message(&self) -> std::io::Result<String> {
+        let entries = self.shared.devices.app_keys(std::time::SystemTime::now())?;
         Ok(app_keys_message(&entries))
     }
 
@@ -252,6 +268,7 @@ impl RelayControl {
                 log: log.clone(),
                 registry: SessionRegistry::new(replay, log.clone()),
                 apps: self.shared.apps.clone(),
+                usage: self.shared.usage.clone(),
             },
             log,
         };
@@ -361,9 +378,12 @@ impl Supervisor {
         *last = None;
         let outgoing = self.control.shared.active.lock().expect("未中毒").take();
         if let Some(outgoing) = outgoing {
-            let _ = outgoing.try_send(WireOut::Text(EMPTY_APP_KEYS.to_owned()));
+            if outgoing.try_send(WireOut::Text(EMPTY_APP_KEYS.to_owned())).is_ok() {
+                self.control.shared.usage.record_sent();
+            }
             let _ = outgoing.try_send(WireOut::Close);
         }
+        self.control.shared.usage.flush();
     }
 
     /// 等到配對檔和 `current` 不同(新增、移除或換掉);或使用者明確要求重新配對(`pairing_changed`,內容沒變)而目前正在退避等待:
@@ -399,7 +419,7 @@ impl Supervisor {
         // 連上的第一則訊息:app 金鑰清單(在此之前進來的 app 依房間存的舊清單判斷)。讀不到裝置檔就送空清單,輪詢稍後補上。
         {
             let mut last = self.control.shared.last_published.lock().await;
-            let message = self.control.app_keys_message().await.unwrap_or_else(|_| EMPTY_APP_KEYS.to_owned());
+            let message = self.control.app_keys_message().unwrap_or_else(|_| EMPTY_APP_KEYS.to_owned());
             if link.outgoing.send(WireOut::Text(message.clone())).await.is_err() {
                 return Attempt {
                     error: Some(ConnectError::Network.code()),
@@ -407,6 +427,7 @@ impl Supervisor {
                     connected_for: None,
                 };
             }
+            self.control.shared.usage.record_sent();
             *last = Some(message);
             *self.control.shared.active.lock().expect("未中毒") = Some(link.outgoing.clone());
         }

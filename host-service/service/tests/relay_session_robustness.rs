@@ -25,6 +25,7 @@ fn settings(handshake: Handshake, accept: Accept, directory: &std::path::Path) -
         log: ServiceLog::under(directory),
         registry: SessionRegistry::new(ReplaySettings::default(), ServiceLog::under(directory)),
         apps: Arc::new(AtomicUsize::new(0)),
+        usage: purrdr_host_service::relay::usage::UsageMeter::new(directory, Arc::new(std::time::SystemTime::now)),
     }
 }
 

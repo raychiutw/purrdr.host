@@ -29,6 +29,7 @@ pub(crate) async fn handle(control: &RelayControl, audit: &AuditLog, log: &Servi
         ClientMessage::RelayStatus(request) => {
             let pairing = blocking(move || store.load()).await.ok().flatten();
             let (paired, state, last_error, apps, key_hash) = snapshot(control, pairing.as_ref());
+            let usage = control.enabled().then(|| control.status());
             ServerMessage::RelayStatusResult(RelayStatusResult {
                 request_id: request.request_id,
                 paired,
@@ -38,6 +39,9 @@ pub(crate) async fn handle(control: &RelayControl, audit: &AuditLog, log: &Servi
                 key_hash,
                 update_required: None,
                 min_relay_version: None,
+                usage_date: usage.as_ref().map(|status| status.usage_date.clone()),
+                messages_received_today: usage.as_ref().map(|status| i64::try_from(status.usage.received).unwrap_or(i64::MAX)),
+                messages_sent_today: usage.as_ref().map(|status| i64::try_from(status.usage.sent).unwrap_or(i64::MAX)),
             })
         }
         ClientMessage::RelayInstall(request) => {

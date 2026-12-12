@@ -108,6 +108,7 @@ mod relay_revocation;
 mod relay_service;
 mod relay_session_robustness;
 mod relay_set_cli;
+mod relay_usage;
 mod relay_vectors;
 mod relay_wire;
 mod request_concurrency;
