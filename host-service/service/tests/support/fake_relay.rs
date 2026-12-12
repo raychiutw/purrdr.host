@@ -1,20 +1,15 @@
-//! 行程內的假 relay(raychiutw/purrdr.host#219):同時模擬後台的領憑證 API 與中繼服務的 WebSocket
+//! 行程內的假 relay(raychiutw/purrdr.host#219、#331):模擬中繼服務的 WebSocket
 //! (線格式同 purrdr.server 的 `relay/src/room.ts`:主機收到的資料前接 16 bytes 連線 id、通知是 JSON 文字)。
 //! 不碰網路;時間由 tokio 的暫停時鐘決定。
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use purrdr_host_service::relay::link::BoxFuture;
-use purrdr_host_service::relay::{ConnectError, Pairing, RelayBackend, RelayConnector, RelayLink, Ticket, TicketError, TicketSource, WireIn, WireOut};
+use purrdr_host_service::relay::{ConnectError, Pairing, RelayBackend, RelayConnector, RelayLink, WireIn, WireOut};
 use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
-
-/// 預設發的憑證附的中繼網址(後台下發;主機沒有別的來源)。
-pub const DEFAULT_RELAY_URL: &str = "wss://relay.example";
-pub const TICKET_LIFETIME: Duration = Duration::from_secs(120);
 
 /// 連線 id(16 bytes)的十六進位字串。
 pub fn id_hex(id: [u8; 16]) -> String {
@@ -27,12 +22,9 @@ pub struct FakeRelay {
 }
 
 struct Inner {
-    tickets: Mutex<VecDeque<Result<Ticket, TicketError>>>,
-    ticket_requests: AtomicUsize,
-    issued: AtomicUsize,
     connects: Mutex<VecDeque<Result<(), ConnectError>>>,
     connect_attempts: Mutex<Vec<Instant>>,
-    tokens_presented: Mutex<Vec<String>>,
+    keys_presented: Mutex<Vec<String>>,
     urls_dialed: Mutex<Vec<String>>,
     connections: Mutex<Vec<FakeConnection>>,
     arrived: Notify,
@@ -43,12 +35,9 @@ impl FakeRelay {
     pub fn new() -> Self {
         FakeRelay {
             inner: Arc::new(Inner {
-                tickets: Mutex::default(),
-                ticket_requests: AtomicUsize::new(0),
-                issued: AtomicUsize::new(0),
                 connects: Mutex::default(),
                 connect_attempts: Mutex::default(),
-                tokens_presented: Mutex::default(),
+                keys_presented: Mutex::default(),
                 urls_dialed: Mutex::default(),
                 connections: Mutex::default(),
                 arrived: Notify::new(),
@@ -59,14 +48,8 @@ impl FakeRelay {
 
     pub fn backend(&self) -> RelayBackend {
         RelayBackend {
-            tickets: Arc::new(self.clone()),
             connector: Arc::new(self.clone()),
         }
-    }
-
-    /// 下一次領憑證回這個結果(先進先出;用完回到預設:發一張 2 分鐘的新憑證)。
-    pub fn script_ticket(&self, result: Result<Ticket, TicketError>) {
-        self.inner.tickets.lock().unwrap().push_back(result);
     }
 
     /// 下一次連線的結果(先進先出;用完回到預設:接受)。
@@ -79,20 +62,16 @@ impl FakeRelay {
         self.inner.auto_pong.store(enabled, Ordering::SeqCst);
     }
 
-    pub fn ticket_requests(&self) -> usize {
-        self.inner.ticket_requests.load(Ordering::SeqCst)
-    }
-
     pub fn connect_attempts(&self) -> Vec<Instant> {
         self.inner.connect_attempts.lock().unwrap().clone()
     }
 
-    /// 連線時出示過的憑證內容(依序)。
-    pub fn tokens_presented(&self) -> Vec<String> {
-        self.inner.tokens_presented.lock().unwrap().clone()
+    /// 連線時出示過的主機中繼金鑰(依序)。
+    pub fn keys_presented(&self) -> Vec<String> {
+        self.inner.keys_presented.lock().unwrap().clone()
     }
 
-    /// 連線時撥的中繼網址(依序;只有網址,不含憑證)。
+    /// 連線時撥的中繼服務網址(依序;只有網址,不含金鑰)。
     pub fn urls_dialed(&self) -> Vec<String> {
         self.inner.urls_dialed.lock().unwrap().clone()
     }
@@ -113,25 +92,12 @@ impl FakeRelay {
     }
 }
 
-impl TicketSource for FakeRelay {
-    fn fetch<'a>(&'a self, _pairing: &'a Pairing) -> BoxFuture<'a, Result<Ticket, TicketError>> {
-        Box::pin(async move {
-            self.inner.ticket_requests.fetch_add(1, Ordering::SeqCst);
-            if let Some(scripted) = self.inner.tickets.lock().unwrap().pop_front() {
-                return scripted;
-            }
-            let number = self.inner.issued.fetch_add(1, Ordering::SeqCst);
-            Ok(Ticket::new(format!("TICKET-SECRET-{number}"), TICKET_LIFETIME).with_relay_url(DEFAULT_RELAY_URL))
-        })
-    }
-}
-
 impl RelayConnector for FakeRelay {
-    fn connect<'a>(&'a self, ticket: &'a Ticket) -> BoxFuture<'a, Result<RelayLink, ConnectError>> {
+    fn connect<'a>(&'a self, pairing: &'a Pairing) -> BoxFuture<'a, Result<RelayLink, ConnectError>> {
         Box::pin(async move {
             self.inner.connect_attempts.lock().unwrap().push(Instant::now());
-            self.inner.tokens_presented.lock().unwrap().push(ticket.token().to_owned());
-            self.inner.urls_dialed.lock().unwrap().push(ticket.relay_url().unwrap_or_default().to_owned());
+            self.inner.keys_presented.lock().unwrap().push(pairing.key.as_str().to_owned());
+            self.inner.urls_dialed.lock().unwrap().push(pairing.relay_url.clone());
             if let Some(Err(error)) = self.inner.connects.lock().unwrap().pop_front() {
                 return Err(error);
             }
@@ -142,6 +108,7 @@ impl RelayConnector for FakeRelay {
                 to_host,
                 data: Arc::new(tokio::sync::Mutex::new(data)),
                 pings: Arc::new(AtomicUsize::new(0)),
+                texts: Arc::default(),
                 closed_by_host: Arc::new(AtomicBool::new(false)),
             };
             let pump = connection.clone();
@@ -159,6 +126,7 @@ impl RelayConnector for FakeRelay {
                         WireOut::Binary(bytes) => {
                             let _ = data_sender.send(bytes);
                         }
+                        WireOut::Text(text) => pump.texts.lock().unwrap().push(text),
                         WireOut::Close => {
                             pump.closed_by_host.store(true, Ordering::SeqCst);
                         }
@@ -180,6 +148,7 @@ pub struct FakeConnection {
     to_host: mpsc::Sender<WireIn>,
     data: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Vec<u8>>>>,
     pings: Arc<AtomicUsize>,
+    texts: Arc<Mutex<Vec<String>>>,
     closed_by_host: Arc<AtomicBool>,
 }
 
@@ -211,6 +180,11 @@ impl FakeConnection {
     /// 中繼服務關閉這條連線(帶 close code),或平台回收(None)。
     pub async fn close(&self, code: Option<u16>) {
         let _ = self.to_host.send(WireIn::Close(code)).await;
+    }
+
+    /// 主機送給中繼服務的控制訊息(文字,依序)。
+    pub fn texts(&self) -> Vec<String> {
+        self.texts.lock().unwrap().clone()
     }
 
     pub fn pings(&self) -> usize {

@@ -23,21 +23,12 @@ fn snapshot(control: &RelayControl, pairing: Option<&Pairing>) -> (bool, String,
     )
 }
 
-/// 後台的「中繼需要更新」標註(欄位同三種回覆)。
-fn update_notice(control: &RelayControl) -> (Option<bool>, Option<String>) {
-    match control.status().update {
-        Some(notice) => (Some(true), Some(notice.min_relay_version)),
-        None => (None, None),
-    }
-}
-
 pub(crate) async fn handle(control: &RelayControl, audit: &AuditLog, log: &ServiceLog, message: ClientMessage, device: &Device) -> ServerMessage {
     let store = control.store().clone();
     match message {
         ClientMessage::RelayStatus(request) => {
             let pairing = blocking(move || store.load()).await.ok().flatten();
             let (paired, state, last_error, apps, key_hash) = snapshot(control, pairing.as_ref());
-            let (update_required, min_relay_version) = update_notice(control);
             ServerMessage::RelayStatusResult(RelayStatusResult {
                 request_id: request.request_id,
                 paired,
@@ -45,8 +36,8 @@ pub(crate) async fn handle(control: &RelayControl, audit: &AuditLog, log: &Servi
                 last_error,
                 apps,
                 key_hash,
-                update_required,
-                min_relay_version,
+                update_required: None,
+                min_relay_version: None,
             })
         }
         ClientMessage::RelayInstall(request) => {
@@ -54,16 +45,19 @@ pub(crate) async fn handle(control: &RelayControl, audit: &AuditLog, log: &Servi
                 Ok(key) => key,
                 Err(reason) => return error(Some(request.request_id), ErrorCode::InvalidMessage, reason),
             };
-            let pairing = Pairing {
-                key,
-                ticket_endpoint: request.pairing.ticket_endpoint,
+            // 舊版 app 只送 ticket_endpoint、沒有中繼服務網址:無從連線,請它改用設定碼。
+            let Some(relay_url) = request.pairing.relay_url else {
+                return error(
+                    Some(request.request_id),
+                    ErrorCode::InvalidMessage,
+                    "relay_url is required; set up the relay with a setup code (`purrdr relay set` on the host)",
+                );
             };
+            let pairing = Pairing { key, relay_url };
             if let Err(reason) = pairing.validate() {
                 return error(Some(request.request_id), ErrorCode::InvalidMessage, reason);
             }
             let to_save = pairing.clone();
-            let previous_store = store.clone();
-            let previous = blocking(move || previous_store.load()).await.ok().flatten();
             if let Err(failure) = blocking(move || store.save(&to_save)).await {
                 log.record(&format!("cannot save the relay pairing: {failure}"));
                 return error(Some(request.request_id), ErrorCode::InternalError, "host service cannot save the relay pairing");
@@ -75,12 +69,8 @@ pub(crate) async fn handle(control: &RelayControl, audit: &AuditLog, log: &Servi
                 },
                 SystemTime::now(),
             );
-            if previous.as_ref() != Some(&pairing) {
-                control.clear_update_notice();
-            }
             control.pairing_changed();
             let (paired, state, last_error, apps, key_hash) = snapshot(control, Some(&pairing));
-            let (update_required, min_relay_version) = update_notice(control);
             ServerMessage::RelayInstallResult(RelayInstallResult {
                 request_id: request.request_id,
                 paired,
@@ -89,8 +79,8 @@ pub(crate) async fn handle(control: &RelayControl, audit: &AuditLog, log: &Servi
                 last_error,
                 apps,
                 key_hash,
-                update_required,
-                min_relay_version,
+                update_required: None,
+                min_relay_version: None,
             })
         }
         ClientMessage::RelayRemove(request) => {
