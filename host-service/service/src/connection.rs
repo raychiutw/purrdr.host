@@ -1449,6 +1449,8 @@ impl SharedHandlers {
                 }
                 self.login_shells.close_all(&device_id, DEVICE_REVOKED);
                 let _ = self.revocations.send(device_id.clone());
+                // 撤銷的 app 金鑰立刻從房間清單移除(ADR-0032)。
+                self.relay.publish_app_keys().await;
                 self.audit.record(
                     AuditEvent::Revoked {
                         device_id: device_id.clone(),

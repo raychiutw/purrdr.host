@@ -1,4 +1,4 @@
-//! `purrdr pair` 的配對連結與 QR(raychiutw/purrdr.host#255、ADR-0030):主機啟用中繼時多帶 `relay_key_hash` 與 `host_fingerprint` 兩個選填欄位;
+//! `purrdr pair` 的配對連結與 QR(raychiutw/purrdr.host#255、#332、ADR-0030、ADR-0032):主機啟用中繼時多帶 `relay_key_hash`、`host_fingerprint`、`relay_url`、`pairing_app_key` 四個選填欄位;
 //! 沒啟用時輸出與加這個功能之前逐字相同;舊 app 只取 address 與 code,照常配對。
 
 use std::path::Path;
@@ -98,8 +98,17 @@ fn with_relay_the_link_and_qr_carry_the_key_hash_and_the_host_key_fingerprint() 
     let secret: [u8; 32] = unhex(saved["noise_secret"].as_str().unwrap()).try_into().unwrap();
     let public = x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(secret));
     let fingerprint = hex(&Sha256::digest(public.as_bytes()));
-    let expected = format!("purrdr://pair?address={ADDRESS_ENCODED}&code={code}&relay_key_hash={key_hash}&host_fingerprint={fingerprint}");
+    // 配對用 app 金鑰每次隨機:取出來確認格式,雜湊進房間清單。
+    let pairing_app_key = link.split("&pairing_app_key=").nth(1).expect("連結帶配對用 app 金鑰").to_owned();
+    assert_eq!(pairing_app_key.len(), 64, "{link}");
+    let expected = format!(
+        "purrdr://pair?address={ADDRESS_ENCODED}&code={code}&relay_key_hash={key_hash}&host_fingerprint={fingerprint}&relay_url=https%3A%2F%2Frelay.example&pairing_app_key={pairing_app_key}"
+    );
     assert_eq!(link, expected);
+    let listed = purrdr_host_service::device_store::DeviceStore::new(state.path())
+        .app_keys(SystemTime::now())
+        .unwrap();
+    assert!(listed.iter().any(|entry| entry.hash == hex(&Sha256::digest(unhex(&pairing_app_key)))));
     // QR 的內容就是這條連結。
     let qr = QrCode::new(expected.as_bytes())
         .unwrap()
@@ -121,7 +130,7 @@ fn pair_never_creates_the_host_identity_and_says_so_when_the_relay_fields_are_le
 
     assert!(!state.path().join("host-identity.json").exists(), "`purrdr pair` 不能順手建立主機身分金鑰");
     let link = link_of(&output);
-    assert!(!link.contains("relay_key_hash") && !link.contains("host_fingerprint"));
+    assert!(!link.contains("relay_key_hash") && !link.contains("host_fingerprint") && !link.contains("pairing_app_key"));
     assert!(output.contains("Warning: relay"), "已設定中繼卻讀不到主機指紋,要讓使用者看得到:\n{output}");
 }
 

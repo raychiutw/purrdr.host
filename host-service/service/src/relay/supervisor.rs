@@ -14,6 +14,7 @@ use super::pairing::{Pairing, PairingStore};
 use super::resume::ReplaySettings;
 use super::session::{Accept, Handshake, PairAccept, SessionEnd, SessionSettings, refuse_pairing};
 use super::sessions::SessionRegistry;
+use crate::device_store::{AppKeyEntry, DeviceStore};
 use crate::service_log::ServiceLog;
 
 /// 退避:第一次重連等 1 秒，之後每次加倍，上限 30 秒(ADR-0018:被回收的連線 1–8 秒內會重連得上)。
@@ -25,8 +26,10 @@ pub const STABLE_AFTER: Duration = Duration::from_secs(60);
 pub const LASTING_RETRY: Duration = Duration::from_secs(10 * 60);
 /// 主機上的 `purrdr relay` 是另一個程序，每隔這麼久重讀一次配對檔。
 pub const CONFIG_POLL: Duration = Duration::from_secs(10);
-/// 連上後第一則訊息:app 金鑰清單(ADR-0032)。app 金鑰的核發在 #332,之前已核准的裝置都還沒有,所以送空清單。
+/// 房間 app 金鑰清單(ADR-0032)的清空訊息:移除配對時先送它再斷線。
 const EMPTY_APP_KEYS: &str = r#"{"type":"app_keys","v":1,"keys":[]}"#;
+/// 連線中每隔這麼久對照一次裝置檔,清單有變就推給房間(撤銷、配對用 app 金鑰過期等發生在另一個行程時靠它)。
+pub const APP_KEYS_POLL: Duration = Duration::from_secs(1);
 
 /// 退避計時器。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,6 +106,11 @@ pub struct RelayStatus {
 struct Shared {
     enabled: bool,
     store: PairingStore,
+    devices: DeviceStore,
+    /// 目前連線的送出端:推 app 金鑰清單、配對被移除或換掉時在連線放掉前送空清單並關閉。
+    active: Mutex<Option<mpsc::Sender<WireOut>>>,
+    /// 最近一次推給房間的清單訊息(連線中才有);同時是推送的序列化鎖,後來的清單不會被先到的蓋掉。
+    last_published: tokio::sync::Mutex<Option<String>>,
     changed: Notify,
     status: Mutex<(RelayState, Option<&'static str>)>,
     apps: Arc<AtomicUsize>,
@@ -136,6 +144,9 @@ impl RelayControl {
             shared: Arc::new(Shared {
                 enabled,
                 store: PairingStore::new(state_directory),
+                devices: DeviceStore::new(state_directory),
+                active: Mutex::new(None),
+                last_published: tokio::sync::Mutex::new(None),
                 changed: Notify::new(),
                 status: Mutex::new((if enabled { RelayState::NotConfigured } else { RelayState::Disabled }, None)),
                 apps: Arc::new(AtomicUsize::new(0)),
@@ -164,6 +175,27 @@ impl RelayControl {
     /// 配對剛被設定或移除:叫監督者馬上重讀。
     pub fn pairing_changed(&self) {
         self.shared.changed.notify_one();
+    }
+
+    /// 把目前的 app 金鑰清單推給房間(沒連著就什麼都不做,下次連上的第一則會送);與上次推的相同就略過。
+    /// 回傳時清單已排進送出佇列:之後送的資料(例如核准事件)一定排在它後面。
+    pub async fn publish_app_keys(&self) {
+        let mut last = self.shared.last_published.lock().await;
+        let Some(outgoing) = self.shared.active.lock().expect("未中毒").clone() else {
+            return;
+        };
+        let Ok(message) = self.app_keys_message().await else {
+            return;
+        };
+        if last.as_deref() != Some(message.as_str()) && outgoing.send(WireOut::Text(message.clone())).await.is_ok() {
+            *last = Some(message);
+        }
+    }
+
+    async fn app_keys_message(&self) -> std::io::Result<String> {
+        let devices = self.shared.devices.clone();
+        let entries = crate::http::blocking(move || devices.app_keys(std::time::SystemTime::now())).await?;
+        Ok(app_keys_message(&entries))
     }
 
     fn set(&self, state: RelayState, error: Option<&'static str>) {
@@ -222,7 +254,6 @@ impl RelayControl {
                 apps: self.shared.apps.clone(),
             },
             log,
-            active: Mutex::new(None),
         };
         tokio::spawn(supervisor.run())
     }
@@ -233,8 +264,6 @@ struct Supervisor {
     backend: RelayBackend,
     settings: SessionSettings,
     log: ServiceLog,
-    /// 目前連線的送出端:配對被移除或換掉時,在連線放掉前送空的 app 金鑰清單並關閉。
-    active: Mutex<Option<mpsc::Sender<WireOut>>>,
 }
 
 /// 一次連線嘗試的結果。
@@ -323,12 +352,14 @@ impl Supervisor {
             () = work => {}
             () = self.wait_for_change(Some(pairing)) => {}
         }
-        self.leave_room();
+        self.leave_room().await;
     }
 
     /// 配對被移除或換掉:通知中繼服務清空 app 金鑰清單,再關閉連線(沒有連著就什麼都不做)。
-    fn leave_room(&self) {
-        let outgoing = self.active.lock().expect("未中毒").take();
+    async fn leave_room(&self) {
+        let mut last = self.control.shared.last_published.lock().await;
+        *last = None;
+        let outgoing = self.control.shared.active.lock().expect("未中毒").take();
         if let Some(outgoing) = outgoing {
             let _ = outgoing.try_send(WireOut::Text(EMPTY_APP_KEYS.to_owned()));
             let _ = outgoing.try_send(WireOut::Close);
@@ -365,21 +396,39 @@ impl Supervisor {
                 };
             }
         };
-        // 連上的第一則訊息:app 金鑰清單(在此之前進來的 app 依房間存的舊清單判斷)。
-        if link.outgoing.send(WireOut::Text(EMPTY_APP_KEYS.to_owned())).await.is_err() {
-            return Attempt {
-                error: Some(ConnectError::Network.code()),
-                lasting: false,
-                connected_for: None,
-            };
+        // 連上的第一則訊息:app 金鑰清單(在此之前進來的 app 依房間存的舊清單判斷)。讀不到裝置檔就送空清單,輪詢稍後補上。
+        {
+            let mut last = self.control.shared.last_published.lock().await;
+            let message = self.control.app_keys_message().await.unwrap_or_else(|_| EMPTY_APP_KEYS.to_owned());
+            if link.outgoing.send(WireOut::Text(message.clone())).await.is_err() {
+                return Attempt {
+                    error: Some(ConnectError::Network.code()),
+                    lasting: false,
+                    connected_for: None,
+                };
+            }
+            *last = Some(message);
+            *self.control.shared.active.lock().expect("未中毒") = Some(link.outgoing.clone());
         }
-        *self.active.lock().expect("未中毒") = Some(link.outgoing.clone());
+        let _poller = AbortOnDrop(tokio::spawn({
+            let control = self.control.clone();
+            async move {
+                let mut ticks = tokio::time::interval(APP_KEYS_POLL);
+                ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                ticks.tick().await;
+                loop {
+                    ticks.tick().await;
+                    control.publish_app_keys().await;
+                }
+            }
+        }));
         self.control.set(RelayState::Connected, None);
         self.log.record("relay connected");
         let connected_at = Instant::now();
         let end = super::session::run(link, &self.settings).await;
         let connected_for = connected_at.elapsed();
-        self.active.lock().expect("未中毒").take();
+        self.control.shared.active.lock().expect("未中毒").take();
+        *self.control.shared.last_published.lock().await = None;
         let (error, lasting) = match end {
             SessionEnd::PingTimeout => (Some("relay_ping_timeout"), false),
             // 4429:中繼服務說今天的額度用完(連線中途)。
@@ -397,4 +446,43 @@ impl Supervisor {
             connected_for: Some(connected_for),
         }
     }
+}
+
+/// 離開作用範圍(含 future 被丟掉)就中止背景 task。
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+#[derive(serde::Serialize)]
+struct AppKeysMessage<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    v: u8,
+    keys: Vec<AppKeyJson<'a>>,
+}
+
+#[derive(serde::Serialize)]
+struct AppKeyJson<'a> {
+    hash: &'a str,
+    scope: &'static str,
+}
+
+/// 給房間的整份 app 金鑰清單(ADR-0032),文字訊息。
+fn app_keys_message(entries: &[AppKeyEntry]) -> String {
+    serde_json::to_string(&AppKeysMessage {
+        kind: "app_keys",
+        v: 1,
+        keys: entries
+            .iter()
+            .map(|entry| AppKeyJson {
+                hash: &entry.hash,
+                scope: entry.scope.as_str(),
+            })
+            .collect(),
+    })
+    .expect("可序列化")
 }
