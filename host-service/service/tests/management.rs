@@ -63,6 +63,52 @@ async fn pair_prints_qr_code_address_and_a_code_the_running_service_accepts() {
     assert_eq!((status, body["read_only"].as_bool()), (200, Some(true)));
 }
 
+/// 安裝紀錄(`install.json`)只寫測試要的欄位;沒寫的欄位 `pair` 不讀。
+fn write_install_record(state_directory: &Path, channel: Option<&str>) {
+    let record = match channel {
+        Some(channel) => json!({"channel": channel}),
+        None => json!({}),
+    };
+    std::fs::write(state_directory.join("install.json"), record.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn pair_on_the_beta_channel_prints_a_purrdr_beta_link() {
+    let (_herdr, service) = service().await;
+    write_install_record(&service.state_path, Some("beta"));
+
+    let output = run(&format!("pair --address {ADDRESS}"), &service.state_path).unwrap();
+
+    let code = printed_code(&output);
+    assert!(
+        output.contains(&format!("purrdr-beta://pair?address=https%3A%2F%2Fstudio.example-tailnet.ts.net&code={code}")),
+        "{output}"
+    );
+    assert!(!output.contains("purrdr://"), "beta 頻道不該再印正式連結:\n{output}");
+    assert!(output.contains("Purrdr Beta"), "{output}");
+}
+
+#[tokio::test]
+async fn pair_on_the_stable_channel_keeps_the_purrdr_link() {
+    let (_herdr, service) = service().await;
+    write_install_record(&service.state_path, Some("stable"));
+
+    let output = run(&format!("pair --address {ADDRESS}"), &service.state_path).unwrap();
+
+    assert!(output.contains("purrdr://pair?address="), "{output}");
+    assert!(!output.contains("purrdr-beta://"), "{output}");
+}
+
+#[tokio::test]
+async fn pair_with_an_unreadable_install_record_falls_back_to_the_purrdr_link() {
+    let (_herdr, service) = service().await;
+    std::fs::write(service.state_path.join("install.json"), "not json").unwrap();
+
+    let output = run(&format!("pair --address {ADDRESS}"), &service.state_path).unwrap();
+
+    assert!(output.contains("purrdr://pair?address="), "{output}");
+}
+
 #[tokio::test]
 async fn pair_read_only_issues_read_only_device() {
     let (_herdr, service) = service().await;
