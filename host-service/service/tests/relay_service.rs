@@ -125,6 +125,30 @@ async fn status_never_reports_an_update_notice_any_more() {
 }
 
 #[tokio::test]
+async fn status_reports_todays_usage_without_any_key() {
+    let (service, relay, _herdr, _directory) = with_relay().await;
+    let mut peer = service.service.connect_in_memory(Some(service.device_token.clone()));
+    ask(&mut peer, json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
+    ask(&mut peer, install_message("i1")).await;
+    let connection = tokio::time::timeout(Duration::from_secs(10), relay.wait_for_connection(1))
+        .await
+        .expect("設定後主機服務連上中繼服務");
+    connection.app_sends(APP, b"not-a-token").await;
+    let status = loop {
+        let status = ask(&mut peer, json!({"type": "relay.status", "request_id": "s1"})).await;
+        if status["messages_received_today"].as_i64().unwrap_or(0) >= 1 {
+            break status;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    // 連上後送出的 app 金鑰清單算一則送出。
+    assert!(status["messages_sent_today"].as_i64().unwrap() >= 1, "{status}");
+    let date = status["usage_date"].as_str().unwrap();
+    assert_eq!((date.len(), date.as_bytes()[4]), (10, b'-'), "{status}");
+    assert!(!status.to_string().contains(KEY), "{status}");
+}
+
+#[tokio::test]
 async fn invalid_pairing_is_rejected_and_nothing_is_saved() {
     let (service, relay, _herdr, directory) = with_relay().await;
     let mut peer = service.service.connect_in_memory(Some(service.device_token.clone()));

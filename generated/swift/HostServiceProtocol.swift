@@ -6102,8 +6102,14 @@ extension HostServiceProtocol {
         public var updateRequired: Bool?
         /// 已不再送出(同 update_required)。
         public var minRelayVersion: String?
+        /// 用量的日期(UTC,YYYY-MM-DD);今天的數字依這個日期歸零。沒有啟用中繼模式時省略。
+        public var usageDate: String?
+        /// 今天(UTC)經中繼收到的訊息數:中繼轉來的 app 資料框,對應中繼服務(Cloudflare Workers)計費的進入 WebSocket 訊息;協定 ping／pong 與中繼自己發的通知不算。
+        public var messagesReceivedToday: Int?
+        /// 今天(UTC)主機送出的訊息數:資料框與文字控制訊息(例如 app 金鑰清單),同樣對應進入中繼服務的計費訊息;ping 與關閉框不算。
+        public var messagesSentToday: Int?
 
-        public init(requestId: String, paired: Bool, state: String, lastError: String? = nil, apps: Int, keyHash: String? = nil, updateRequired: Bool? = nil, minRelayVersion: String? = nil) {
+        public init(requestId: String, paired: Bool, state: String, lastError: String? = nil, apps: Int, keyHash: String? = nil, updateRequired: Bool? = nil, minRelayVersion: String? = nil, usageDate: String? = nil, messagesReceivedToday: Int? = nil, messagesSentToday: Int? = nil) {
             self.requestId = requestId
             self.paired = paired
             self.state = state
@@ -6112,6 +6118,9 @@ extension HostServiceProtocol {
             self.keyHash = keyHash
             self.updateRequired = updateRequired
             self.minRelayVersion = minRelayVersion
+            self.usageDate = usageDate
+            self.messagesReceivedToday = messagesReceivedToday
+            self.messagesSentToday = messagesSentToday
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -6123,6 +6132,9 @@ extension HostServiceProtocol {
             case keyHash = "key_hash"
             case updateRequired = "update_required"
             case minRelayVersion = "min_relay_version"
+            case usageDate = "usage_date"
+            case messagesReceivedToday = "messages_received_today"
+            case messagesSentToday = "messages_sent_today"
         }
     }
 }

@@ -15,6 +15,7 @@ pub mod session;
 pub mod sessions;
 pub mod setup_code;
 pub mod supervisor;
+pub mod usage;
 
 pub use link::{ConnectError, RelayConnector, RelayLink, WireIn, WireOut};
 pub use pairing::{Pairing, PairingStore, RelayKey};
