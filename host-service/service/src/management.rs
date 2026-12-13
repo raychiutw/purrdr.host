@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
 use std::time::{Duration, SystemTime};
 
-use qrcode::QrCode;
 use qrcode::render::unicode::Dense1x2;
+use qrcode::{EcLevel, QrCode};
 
 use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
 use crate::device_store::{
@@ -245,7 +245,9 @@ fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: S
         pairing_code.code,
         invitation_fields
     );
-    let qr_code = QrCode::new(invitation.as_bytes()).map_err(|error| format!("cannot render QR code: {error}"))?;
+    // 糾錯等級用 L:帶中繼欄位的連結約 400 位元組,預設的 M 會印成 44 列、89 欄,比常見的終端機視窗還高,
+    // 頂端被切掉就掃不了;L 是 38 列、77 欄。螢幕對螢幕掃描沒有污損,不需要更高的糾錯。
+    let qr_code = QrCode::with_error_correction_level(invitation.as_bytes(), EcLevel::L).map_err(|error| format!("cannot render QR code: {error}"))?;
     // 終端機多半是深色背景：反轉顏色，讓 QR code 以淺底深點呈現。
     let rendered = qr_code
         .render::<Dense1x2>()
