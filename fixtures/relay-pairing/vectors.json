@@ -151,9 +151,11 @@
     },
     "links": {
       "relay_disabled": "purrdr://pair?address=https%3A%2F%2Fstudio.example-tailnet.ts.net&code=K7QM-2XPA",
-      "relay_enabled": "purrdr://pair?address=https%3A%2F%2Fstudio.example-tailnet.ts.net&code=K7QM-2XPA&relay_key_hash=630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd&host_fingerprint=300c9c9603b92a4b39ed3958bf9240114804db4fd373012c0ca47432d63425ae&relay_url=https%3A%2F%2Fpurrdr-relay.example.workers.dev&pairing_app_key=a0a1a2a3a4a5a6a7a8a9aaabacadaeaf202122232425262728292a2b2c2d2e2f"
+      "relay_enabled": "purrdr://pair?address=https%3A%2F%2Fstudio.example-tailnet.ts.net&code=K7QM-2XPA&relay_key_hash=630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd&host_fingerprint=300c9c9603b92a4b39ed3958bf9240114804db4fd373012c0ca47432d63425ae&relay_url=https%3A%2F%2Fpurrdr-relay.example.workers.dev&pairing_app_key=a0a1a2a3a4a5a6a7a8a9aaabacadaeaf202122232425262728292a2b2c2d2e2f",
+      "relay_enabled_compact": "purrdr://pair?address=https://studio.example-tailnet.ts.net&code=K7QM-2XPA&rk=Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0&hf=MAyclgO5Kks57TlYv5JAEUgE20_TcwEsDKR0MtY0Ja4&ru=purrdr-relay.example.workers.dev&ak=oKGio6SlpqeoqaqrrK2uryAhIiMkJSYnKCkqKywtLi8"
     },
     "parameters": {
+      "compact": "精簡格式(links.relay_enabled_compact,QR 較小,主機 0.26.0-beta.83 起送這個):rk=relay_key_hash、hf=host_fingerprint、ak=pairing_app_key 各是 32 bytes 的 base64url(無填充,43 字元,尾端位元必須是 0),ru=relay_url 省略 https://;address 的 : 與 / 不百分比編碼。app 兩種格式都收",
       "host_fingerprint": "選填:主機 Noise 靜態公鑰(32 bytes 原始位元組)的 SHA-256,小寫 hex,64 字元",
       "pairing_app_key": "選填:配對用 app 金鑰(64 位小寫 hex = 32 bytes),app 以它進房間只能送配對請求(種類 11)、收配對狀態(種類 12),跟配對碼一起 5 分鐘作廢;relay_key_hash 同時是房間 id",
       "relay_key_hash": "選填:中繼配對金鑰(64 位小寫 hex = 32 bytes)的 SHA-256,小寫 hex,64 字元;與 relay.status 的 key_hash 同一個值",

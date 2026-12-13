@@ -4,6 +4,8 @@
 //! 訊息明文是 `[種類 1 byte][UTF-8 JSON]`(Noise 加密之前),JSON 一律帶 `"v":1` 且排第一,比照 ADR-0029 的種類 6／7。
 //! 解碼忽略不認得的額外欄位(只增不改);版本不是 1 回 `UnsupportedVersion`。
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -34,6 +36,64 @@ pub fn invitation_suffix(relay_key_hash: &str, host_fingerprint: &str, relay_url
         "&{RELAY_KEY_HASH_PARAMETER}={relay_key_hash}&{HOST_FINGERPRINT_PARAMETER}={host_fingerprint}&{RELAY_URL_PARAMETER}={}&{PAIRING_APP_KEY_PARAMETER}={pairing_app_key}",
         percent_encoded(relay_url)
     )
+}
+
+/// 配對連結(QR 與「Link:」那行)。帶中繼欄位時用**精簡格式**:QR 的大小由連結長度決定,舊格式約 400 位元組(44 列 × 89 欄)
+/// 比常見的終端機視窗還高,頂端被切掉就掃不了。精簡格式約 260 位元組:
+/// `rk`、`hf`、`ak` 是 32 位元組的 base64url(無填充,43 字元,原本 64 位 hex),`ru` 是中繼服務網址省略 `https://`,
+/// `address` 的 `:` `/` 不百分比編碼(query 裡合法)。`address` 與 `code` 的名稱與位置不變,所以舊 app 照樣只取這兩個。
+/// 沒有中繼(或值不合規,退回舊格式)時與加這些欄位之前**逐字相同**。
+pub fn pair_link(url_scheme: &str, address: &str, code: &str, relay: Option<(&str, &str, &str, &str)>) -> String {
+    let Some((relay_key_hash, host_fingerprint, relay_url, pairing_app_key)) = relay else {
+        return format!("{url_scheme}://pair?address={}&code={code}", percent_encoded(address));
+    };
+    match compact_fields(relay_key_hash, host_fingerprint, relay_url, pairing_app_key) {
+        Some(fields) => format!("{url_scheme}://pair?address={}&code={code}{fields}", query_value(address)),
+        None => format!(
+            "{url_scheme}://pair?address={}&code={code}{}",
+            percent_encoded(address),
+            invitation_suffix(relay_key_hash, host_fingerprint, relay_url, pairing_app_key)
+        ),
+    }
+}
+
+fn compact_fields(relay_key_hash: &str, host_fingerprint: &str, relay_url: &str, pairing_app_key: &str) -> Option<String> {
+    let host = relay_url
+        .strip_prefix("https://")
+        .filter(|host| !host.is_empty() && !host.contains(['/', '?', '#', '&', ' ']))?;
+    Some(format!(
+        "&{RK}={}&{HF}={}&{RU}={host}&{AK}={}",
+        base64url_of_hex(relay_key_hash)?,
+        base64url_of_hex(host_fingerprint)?,
+        base64url_of_hex(pairing_app_key)?
+    ))
+}
+
+const RK: &str = "rk";
+const HF: &str = "hf";
+const RU: &str = "ru";
+const AK: &str = "ak";
+
+/// 64 位 hex(32 bytes)轉 base64url(無填充,43 字元);長度或字元不對回 `None`。
+fn base64url_of_hex(text: &str) -> Option<String> {
+    if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let bytes: Vec<u8> = (0..32)
+        .map(|index| u8::from_str_radix(&text[index * 2..index * 2 + 2], 16))
+        .collect::<Result<_, _>>()
+        .ok()?;
+    Some(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+/// query 的值:`:` `/` 保留(合法),其餘照 `percent_encoded`。
+fn query_value(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b':' | b'/' => (byte as char).to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
 }
 
 fn percent_encoded(text: &str) -> String {

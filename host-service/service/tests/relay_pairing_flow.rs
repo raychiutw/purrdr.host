@@ -840,14 +840,7 @@ fn start_terminal_pair(env: &Env) -> (crate::pair_terminal_approval::Screen, Str
         .find_map(|line| line.strip_prefix("  Link:         "))
         .expect("有印出連結")
         .to_owned();
-    let pairing_app_key = link
-        .split("&pairing_app_key=")
-        .nth(1)
-        .expect("主機啟用中繼:連結帶配對用 app 金鑰")
-        .split('&')
-        .next()
-        .unwrap()
-        .to_owned();
+    let pairing_app_key = crate::support::relay_app::pairing_app_key_of_link(&link);
     (screen, code, pairing_app_key)
 }
 
