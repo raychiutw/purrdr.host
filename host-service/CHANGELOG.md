@@ -12,6 +12,10 @@
 - 配對 QR 多帶中繼服務網址、配對用 app 金鑰(跟配對碼一起 5 分鐘作廢);只靠中繼連線的主機沒有 HTTPS 位址,`address` 留空。核准事件多帶這台裝置專屬的 app 金鑰,主機先把它加進房間的金鑰清單再送出核准;撤銷裝置時從清單移除:app 發起的撤銷(`devices.revoke`、`device.revoke_self`、`POST /v1/revoke`)立即更新房間,主機終端機的 `purrdr revoke` 最晚約 1 秒。QR 在服務確認配對用金鑰已推到房間後才印出(最多等約 5 秒),手機不會比金鑰先到。配對用 app 金鑰的連線只能送配對請求,送裝置權杖會被拒絕。
 - 已核准的裝置還連得上主機(HTTPS／SSH)時,可用新訊息 `relay.access` 讀到中繼服務網址、房間 id 與自己的 app 金鑰,直接改用中繼、不必重新配對(唯讀裝置也能用;主機沒設中繼時不回資訊;經中繼連線送來會被拒絕,只接受 HTTPS／SSH;需要新版 app,新增功能旗標 `relay_access`)。**每次讀取都會替這台裝置換一把新的 app 金鑰**,舊金鑰立即失效,所以只在需要時讀、不要輪詢。主機現在只存 app 金鑰的雜湊,不存明文;舊版存下的明文讀到時轉成雜湊、不再寫回。
 
+## 0.25.0
+
+- 更新頻道設為 beta 的主機,`purrdr pair` 印出的配對 QR 與連結改成開啟 Purrdr Beta(`purrdr-beta://`),提示文字也寫「Scan with Purrdr Beta」,不會誤開正式版;stable 頻道、或讀不到頻道紀錄的主機照舊開 Purrdr。
+
 ## 0.24.0
 
 - 主機日誌多記每條連線的第一個請求:收到的時間與訊息種類(只記種類與毫秒,不記內容、路徑或權杖)、第一個回應送出的時間,連線在這之前就結束也會記是卡在哪一步。「手機說連上後卡住」時,可以從日誌分辨是主機沒收到請求、收到了沒回應,還是連線上沒有人說話。三種連線方式(HTTPS、SSH、中繼)都有。行文字樣:`app first request transport=… device_id=… type=… after_connect_ms=… at=…`、`app first response … after_request_ms=… at=…`、`app closed before first request／response …`。
