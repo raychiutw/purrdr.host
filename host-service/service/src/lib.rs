@@ -117,6 +117,7 @@ pub mod state_directory;
 mod structure_operations;
 mod subscription_queue;
 pub mod supervisor;
+pub mod terminal_input;
 mod text_format;
 pub mod transcript;
 mod transcript_context;

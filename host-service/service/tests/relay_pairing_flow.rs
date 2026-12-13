@@ -43,7 +43,7 @@ async fn setup_with(clock: Option<Arc<AtomicU64>>) -> Env {
     PairingStore::new(directory.path())
         .save(&Pairing {
             key: RelayKey::parse(KEY).unwrap(),
-            ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
+            relay_url: "https://relay.example".to_owned(),
         })
         .unwrap();
     let relay = FakeRelay::new();
@@ -78,9 +78,17 @@ async fn from_host(connection: &FakeConnection, id: [u8; 16]) -> Vec<u8> {
 
 /// app 的握手(明文協商加 Noise),回加密通道;之後第一個加密訊息由呼叫端決定(種類 5 或 11)。
 async fn open_channel(env: &Env, id: [u8; 16], seed: u8) -> AppChannel {
+    open_channel_with_scope(env, id, seed, None).await
+}
+
+/// 同 `open_channel`,中繼服務的 app 連上通知帶金鑰用途(`pairing` 是配對用 app 金鑰)。
+async fn open_channel_with_scope(env: &Env, id: [u8; 16], seed: u8, scope: Option<&str>) -> AppChannel {
     let app = App::from_seed([seed; 64]);
     let host_public = PublicKey::from(&StaticSecret::from(HOST_SECRET)).to_bytes();
-    env.connection.app_up(id).await;
+    match scope {
+        Some(scope) => env.connection.app_up_with_scope(id, scope).await,
+        None => env.connection.app_up(id).await,
+    }
     env.connection.app_sends(id, app.hello(1, &[support::relay_app::SUITE]).as_bytes()).await;
     let reply = String::from_utf8(from_host(&env.connection, id).await).unwrap();
     let handshake = app.answer(&[support::relay_app::SUITE], &reply, &fingerprint(&host_public), None).unwrap();
@@ -279,6 +287,25 @@ async fn expiry_is_sent_as_an_expired_status() {
     let (bytes, expired) = final_status(&env, NEW_APP, &mut channel).await;
     assert_eq!(expired["status"], "expired");
     assert_eq!(bytes, expected_bytes("pairing_status", "expired")[1..]);
+}
+
+#[tokio::test]
+async fn a_momentarily_unreadable_device_file_does_not_end_the_pending_pairing_as_denied() {
+    let env = setup().await;
+    let mut approver = Approver::connect(&env.service).await;
+    let (mut channel, verification_code, approval_id, _) = request_pairing(&env, &mut approver, NEW_APP, 1).await;
+
+    // 裝置檔一時讀不到(例如有人寫到一半):待核准迴圈每 500 毫秒查一次,等過幾次查詢再還原。
+    let path = env.service.state_path.join("devices.json");
+    let intact = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"{").unwrap();
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    std::fs::write(&path, &intact).unwrap();
+
+    let answered = approver.answer(&approval_id, true, Some(&verification_code)).await;
+    assert_eq!(answered["outcome"], "approved", "{answered}");
+    let (_, approved) = final_status(&env, NEW_APP, &mut channel).await;
+    assert_eq!(approved["status"], "approved", "{approved}");
 }
 
 #[tokio::test]
@@ -752,4 +779,189 @@ async fn a_correct_code_after_the_throttle_window_pairs_normally() {
     }
     now.fetch_add(500, Ordering::SeqCst);
     request_pairing(&env, &mut approver, NEW_APP, 9).await;
+}
+
+// ---- 第一台裝置由主機終端機核准(raychiutw/purrdr.host#332、ADR-0032) ----
+
+/// 撤銷預先配對的裝置:主機上沒有任何已核准的裝置。
+fn revoke_everyone(env: &Env) {
+    let store = env.service.store();
+    for device in store.devices().unwrap() {
+        store.revoke(&device.device_id, std::time::SystemTime::now()).unwrap();
+    }
+}
+
+fn sha256_hex_of_key(key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let bytes: Vec<u8> = (0..key.len() / 2)
+        .map(|index| u8::from_str_radix(&key[index * 2..index * 2 + 2], 16).unwrap())
+        .collect();
+    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// 主機最近一次推給房間的 app 金鑰清單:(雜湊, 用途)。
+fn latest_app_keys(connection: &FakeConnection) -> Vec<(String, String)> {
+    let texts = connection.texts();
+    let Some(list) = texts
+        .iter()
+        .rev()
+        .filter_map(|text| serde_json::from_str::<Value>(text).ok())
+        .find(|message| message["type"] == "app_keys")
+    else {
+        return Vec::new();
+    };
+    list["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|key| (key["hash"].as_str().unwrap().to_owned(), key["scope"].as_str().unwrap().to_owned()))
+        .collect()
+}
+
+async fn wait_for_app_keys(connection: &FakeConnection, condition: impl Fn(&[(String, String)]) -> bool) -> Vec<(String, String)> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let keys = latest_app_keys(connection);
+        if condition(&keys) {
+            return keys;
+        }
+        assert!(std::time::Instant::now() < deadline, "房間清單沒有變成預期的內容:{keys:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// 主機終端機上的 `purrdr pair --wait`:回畫面、配對碼與配對用 app 金鑰(從連結取出)。
+fn start_terminal_pair(env: &Env) -> (crate::pair_terminal_approval::Screen, String, String) {
+    let screen = crate::pair_terminal_approval::Screen::start("pair --wait --address https://studio.example-tailnet.ts.net", &env.service.state_path);
+    let code = screen.pairing_code();
+    let output = screen.text();
+    let link = output
+        .lines()
+        .find_map(|line| line.strip_prefix("  Link:         "))
+        .expect("有印出連結")
+        .to_owned();
+    let pairing_app_key = link
+        .split("&pairing_app_key=")
+        .nth(1)
+        .expect("主機啟用中繼:連結帶配對用 app 金鑰")
+        .split('&')
+        .next()
+        .unwrap()
+        .to_owned();
+    (screen, code, pairing_app_key)
+}
+
+/// app 以配對用 app 金鑰進房間、送配對請求,收到待核准:回(加密通道, 驗證碼)。
+async fn request_pairing_with_pairing_key(env: &Env, code: &str) -> (AppChannel, String) {
+    let mut channel = open_channel_with_scope(env, NEW_APP, 1, Some("pairing")).await;
+    env.connection.app_sends(NEW_APP, &channel.pairing_request(code, "新的 iPhone", true)).await;
+    let (_, pending) = status(env, NEW_APP, &mut channel).await;
+    assert_eq!(pending["status"], "pending", "{pending}");
+    (channel, pending["verification_code"].as_str().unwrap().to_owned())
+}
+
+#[tokio::test]
+async fn the_first_device_pairs_over_the_relay_and_the_host_terminal_approves_it() {
+    let env = setup().await;
+    revoke_everyone(&env);
+    let (screen, code, pairing_app_key) = start_terminal_pair(&env);
+    let keys = wait_for_app_keys(&env.connection, |keys| keys.iter().any(|(_, scope)| scope == "pairing")).await;
+    assert!(
+        keys.contains(&(sha256_hex_of_key(&pairing_app_key), "pairing".to_owned())),
+        "房間清單帶配對用 app 金鑰的雜湊:{keys:?}"
+    );
+
+    let (mut channel, verification_code) = request_pairing_with_pairing_key(&env, &code).await;
+    screen.wait_for("verification code");
+    screen.type_line(&verification_code);
+
+    let (_, approved) = final_status(&env, NEW_APP, &mut channel).await;
+    assert_eq!(approved["status"], "approved", "{approved}");
+    let token = approved["device_token"].as_str().expect("核准事件帶新權杖").to_owned();
+    let app_key = approved["app_key"].as_str().expect("核准事件帶這台裝置的長期 app 金鑰").to_owned();
+    assert_eq!(app_key.len(), 64);
+    // 清單在核准事件送達之前就含新金鑰(app 收到後馬上用它重連)。
+    assert!(latest_app_keys(&env.connection).contains(&(sha256_hex_of_key(&app_key), "device".to_owned())));
+    let audit = env.service.audit_log();
+    assert!(
+        !audit.contains(&app_key) && !audit.contains(&pairing_app_key) && !audit.contains(&token),
+        "稽核不含金鑰與權杖"
+    );
+
+    // 之後以種類 5 的新權杖重連,跑主機服務協定。
+    let mut again = open_channel(&env, RECONNECTED_APP, 2).await;
+    env.connection.app_sends(RECONNECTED_APP, &again.auth(&token)).await;
+    env.connection
+        .app_sends(
+            RECONNECTED_APP,
+            &again.text(&json!({"type": "hello", "request_id": "h", "protocol_version": 1}).to_string()),
+        )
+        .await;
+    let (kind, content) = again.open(&from_host(&env.connection, RECONNECTED_APP).await).unwrap();
+    let welcome: Value = serde_json::from_slice(&content).unwrap();
+    assert_eq!((kind, welcome["type"].clone()), (1, json!("welcome")), "{welcome}");
+    let (result, _) = screen.close();
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[tokio::test]
+async fn closing_pair_while_the_device_is_pending_ends_the_pairing_and_removes_the_pairing_key() {
+    let env = setup().await;
+    revoke_everyone(&env);
+    let (screen, code, pairing_app_key) = start_terminal_pair(&env);
+    wait_for_app_keys(&env.connection, |keys| keys.iter().any(|(_, scope)| scope == "pairing")).await;
+    let (mut channel, _) = request_pairing_with_pairing_key(&env, &code).await;
+    screen.wait_for("verification code");
+
+    let (result, _) = screen.close();
+
+    assert!(result.is_ok(), "{result:?}");
+    let (_, denied) = final_status(&env, NEW_APP, &mut channel).await;
+    assert_eq!(denied["status"], "denied", "pair 結束:待核准作廢,app 收到 denied:{denied}");
+    let keys = wait_for_app_keys(&env.connection, |keys| {
+        keys.iter().all(|(hash, _)| *hash != sha256_hex_of_key(&pairing_app_key))
+    })
+    .await;
+    assert!(keys.is_empty(), "{keys:?}");
+}
+
+#[tokio::test]
+async fn revoking_a_device_removes_its_app_key_from_the_room_list() {
+    let env = setup().await;
+    revoke_everyone(&env);
+    let (screen, code, _) = start_terminal_pair(&env);
+    wait_for_app_keys(&env.connection, |keys| keys.iter().any(|(_, scope)| scope == "pairing")).await;
+    let (mut channel, verification_code) = request_pairing_with_pairing_key(&env, &code).await;
+    screen.wait_for("verification code");
+    screen.type_line(&verification_code);
+    let (_, approved) = final_status(&env, NEW_APP, &mut channel).await;
+    let app_key_hash = sha256_hex_of_key(approved["app_key"].as_str().unwrap());
+    assert!(latest_app_keys(&env.connection).iter().any(|(hash, _)| *hash == app_key_hash));
+
+    // 另一個行程(`purrdr revoke`)撤銷:房間清單隨後更新。
+    let store = env.service.store();
+    let device = store
+        .devices()
+        .unwrap()
+        .into_iter()
+        .find(|device| device.approval == purrdr_host_service::device_store::Approval::Approved && device.revoked_at.is_none())
+        .unwrap();
+    store.revoke(&device.device_id, std::time::SystemTime::now()).unwrap();
+
+    wait_for_app_keys(&env.connection, |keys| keys.iter().all(|(hash, _)| *hash != app_key_hash)).await;
+    let _ = screen.close();
+}
+
+#[tokio::test]
+async fn a_connection_with_the_pairing_key_cannot_authenticate_as_a_device() {
+    let env = setup().await;
+    let mut channel = open_channel_with_scope(&env, NEW_APP, 1, Some("pairing")).await;
+
+    env.connection.app_sends(NEW_APP, &channel.auth(&env.service.device_token)).await;
+
+    let (_, failed) = final_status(&env, NEW_APP, &mut channel).await;
+    assert_eq!(
+        (failed["status"].clone(), failed["reason"].clone()),
+        (json!("failed"), json!("invalid_message"))
+    );
 }

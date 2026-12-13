@@ -150,6 +150,18 @@ pub struct AuditLog {
     log: RotatingLog,
 }
 
+impl AuditEvent {
+    /// 待核准作廢(`cancelled`):配對畫面結束、純中繼配對的 app 先離開,或畫面行程當掉。
+    pub fn approval_cancelled(device_id: String, device_name: String) -> AuditEvent {
+        AuditEvent::DeviceApproval {
+            device_id,
+            device_name,
+            result: "cancelled",
+            by_device_id: None,
+        }
+    }
+}
+
 impl AuditLog {
     pub fn new(directory: impl Into<PathBuf>) -> Self {
         Self::with_maximum_bytes(directory, AUDIT_LOG_MAXIMUM_BYTES)

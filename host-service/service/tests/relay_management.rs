@@ -1,13 +1,28 @@
-//! 主機上的 `purrdr relay` 指令(raychiutw/purrdr.host#219):設定、查看與移除中繼配對金鑰，輸出不含金鑰。
+//! 主機上的 `purrdr relay` 指令(raychiutw/purrdr.host#219、#331):以設定碼設定、查看與移除中繼，輸出不含金鑰。
 
 use std::path::Path;
 use std::time::SystemTime;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use purrdr_host_service::herdr_socket::{Platform, SocketEnvironment};
 use purrdr_host_service::management;
 use purrdr_host_service::relay::PairingStore;
+use sha2::{Digest, Sha256};
 
 const KEY: &str = "ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56";
+const RELAY_URL: &str = "https://purrdr-relay.example.workers.dev";
+
+/// 依 ADR-0032 組設定碼:`purrdr-relay-v1:` + base64url(金鑰 ∥ 網址 ∥ SHA-256(金鑰 ∥ 網址)前 4 bytes)。
+fn setup_code(key_hex: &str, url: &str) -> String {
+    let mut signed: Vec<u8> = (0..32)
+        .map(|index| u8::from_str_radix(&key_hex[index * 2..index * 2 + 2], 16).unwrap())
+        .collect();
+    signed.extend_from_slice(url.as_bytes());
+    let checksum = Sha256::digest(&signed);
+    signed.extend_from_slice(&checksum[..4]);
+    format!("purrdr-relay-v1:{}", URL_SAFE_NO_PAD.encode(signed))
+}
 
 fn run(text: &str, state_directory: &Path) -> Result<String, String> {
     run_with_stdin(text, state_directory, "")
@@ -25,20 +40,23 @@ fn run_with_stdin(text: &str, state_directory: &Path, stdin: &str) -> Result<Str
     )
 }
 
-const ENDPOINTS: &str = "--ticket-endpoint https://backend.example/v1/relay/host-ticket";
+fn set(stdin: &str, state_directory: &Path) -> Result<String, String> {
+    run_with_stdin("relay set", state_directory, stdin)
+}
 
 #[test]
 fn relay_set_status_and_remove() {
     let directory = tempfile::tempdir().unwrap();
     assert!(run("relay status", directory.path()).unwrap().contains("No relay pairing"));
 
-    let set = run_with_stdin(&format!("relay set --key-stdin {ENDPOINTS}"), directory.path(), &format!("{KEY}\n")).unwrap();
-    assert!(!set.contains(KEY));
+    let output = set(&format!("{}\n", setup_code(KEY, RELAY_URL)), directory.path()).unwrap();
+    assert!(!output.contains(KEY));
     let stored = PairingStore::new(directory.path()).load().unwrap().expect("存下配對");
     assert_eq!(stored.key.as_str(), KEY);
+    assert_eq!(stored.relay_url, RELAY_URL);
 
     let status = run("relay status", directory.path()).unwrap();
-    assert!(status.contains("key hash") && status.contains("backend.example"));
+    assert!(status.contains("key hash") && status.contains(RELAY_URL));
     assert!(!status.contains(KEY), "status 不印金鑰:{status}");
 
     run("relay remove", directory.path()).unwrap();
@@ -47,25 +65,132 @@ fn relay_set_status_and_remove() {
 
     let audit = std::fs::read_to_string(directory.path().join("logs/audit.log")).unwrap();
     assert!(audit.contains(r#""action":"set""#) && audit.contains(r#""action":"removed""#));
-    assert!(!audit.contains(KEY));
+    assert!(!audit.contains(KEY) && !audit.contains(RELAY_URL));
 }
 
 #[test]
-fn an_old_pairing_file_with_relay_endpoint_loads_and_is_not_rewritten() {
+fn the_setup_code_tolerates_whitespace_padding_and_a_byte_order_mark() {
+    let directory = tempfile::tempdir().unwrap();
+    let code = setup_code(KEY, RELAY_URL);
+    for stdin in [
+        code.clone(),
+        format!("{code}\n"),
+        format!("  {code}\r\n"),
+        format!("\u{feff}{code}\r\n"),
+        format!("{code}\nignored second line\n"),
+        format!("{code}==\n"),
+    ] {
+        set(&stdin, directory.path()).unwrap_or_else(|error| panic!("{stdin:?}: {error}"));
+        let stored = PairingStore::new(directory.path()).load().unwrap().unwrap();
+        assert_eq!((stored.key.as_str(), stored.relay_url.as_str()), (KEY, RELAY_URL), "{stdin:?}");
+        PairingStore::new(directory.path()).remove().unwrap();
+    }
+}
+
+#[test]
+fn a_port_in_the_relay_url_is_kept() {
+    let directory = tempfile::tempdir().unwrap();
+    set(&setup_code(KEY, "https://relay.example:8443"), directory.path()).unwrap();
+    assert_eq!(
+        PairingStore::new(directory.path()).load().unwrap().unwrap().relay_url,
+        "https://relay.example:8443"
+    );
+}
+
+#[test]
+fn bad_setup_codes_are_refused_with_a_fixed_reason_and_nothing_is_stored() {
+    let directory = tempfile::tempdir().unwrap();
+    let valid = setup_code(KEY, RELAY_URL);
+    let payload = valid.strip_prefix("purrdr-relay-v1:").unwrap();
+    let flipped_checksum = {
+        let mut bytes = URL_SAFE_NO_PAD.decode(payload).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        format!("purrdr-relay-v1:{}", URL_SAFE_NO_PAD.encode(bytes))
+    };
+    let cases = [
+        ("", "no setup code"),
+        ("\n", "no setup code"),
+        (KEY, "not a Purrdr relay setup code"),
+        ("Purrdr-Relay-V1:AAAA", "not a Purrdr relay setup code"),
+        ("purrdr-relay-v2:AAAA", "newer"),
+        ("purrdr-relay-v10:AAAA", "newer"),
+        ("purrdr-relay-v1:@@@@", "damaged"),
+        ("purrdr-relay-v1:AAAA", "damaged"),
+        (&valid[..valid.len() - 8], "checksum"),
+        (&flipped_checksum, "checksum"),
+        (&setup_code(KEY, "http://relay.example"), "relay service address"),
+        (&setup_code(KEY, "https://relay.example/path"), "relay service address"),
+        (&setup_code(KEY, "https://user:pw@relay.example"), "relay service address"),
+        (&setup_code(KEY, "wss://relay.example"), "relay service address"),
+    ];
+    for (stdin, reason) in cases {
+        let error = set(stdin, directory.path()).unwrap_err();
+        assert!(error.contains(reason), "{stdin:?}: {error}");
+        assert!(
+            !error.contains(KEY) && !error.contains(payload) && !error.contains(RELAY_URL),
+            "訊息不含設定碼內容:{error}"
+        );
+        assert!(PairingStore::new(directory.path()).load().unwrap().is_none(), "{stdin:?}");
+    }
+    assert!(!directory.path().join("relay-pairing.json").exists());
+}
+
+#[test]
+fn the_old_options_and_a_code_argument_are_refused_without_storing_or_echoing_anything() {
+    let directory = tempfile::tempdir().unwrap();
+    let code = setup_code(KEY, RELAY_URL);
+    for text in [
+        "relay set --key-stdin --ticket-endpoint https://backend.example/t".to_owned(),
+        "relay set --key-stdin".to_owned(),
+        "relay set --ticket-endpoint https://backend.example/t".to_owned(),
+        format!("relay set --key {KEY}"),
+        format!("relay set --key={KEY}"),
+        format!("relay set --setup-code {code}"),
+        format!("relay set --setup-code={code}"),
+    ] {
+        let error = run_with_stdin(&text, directory.path(), &format!("{code}\n")).unwrap_err();
+        assert!(error.contains("setup code"), "要說明改用設定碼:{error}");
+        assert!(!error.contains(KEY) && !error.contains(&code) && !error.contains("backend.example"), "{error}");
+    }
+    let error = run_with_stdin(&format!("relay set {code}"), directory.path(), &format!("{code}\n")).unwrap_err();
+    assert!(error.contains("setup code") && !error.contains(&code), "{error}");
+    assert!(!directory.path().join("relay-pairing.json").exists(), "被拒絕就不能寫入");
+}
+
+#[test]
+fn the_usage_text_no_longer_mentions_the_old_options() {
+    let usage = run("relay", tempfile::tempdir().unwrap().path()).unwrap_err();
+    assert!(usage.contains("relay set|remove|status"), "{usage}");
+    assert!(!usage.contains("--key-stdin") && !usage.contains("--ticket-endpoint"), "{usage}");
+}
+
+#[test]
+fn an_old_format_file_is_ignored_and_status_asks_for_a_new_setup_code() {
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("relay-pairing.json");
-    // 舊檔:帶已移除的 relay_endpoint(連值不合格也要略過),也包含新檔不帶該欄位的情況。
-    for old in [
-        format!(r#"{{"key":"{KEY}","ticket_endpoint":"https://backend.example/t","relay_endpoint":"wss://relay.example"}}"#),
-        format!(r#"{{"key":"{KEY}","ticket_endpoint":"https://backend.example/t","relay_endpoint":"https://old.example"}}"#),
-        format!(r#"{{"key":"{KEY}","ticket_endpoint":"https://backend.example/t"}}"#),
-    ] {
-        std::fs::write(&file, &old).unwrap();
-        let loaded = PairingStore::new(directory.path()).load().unwrap().expect("舊檔讀得到");
-        assert_eq!(loaded.key.as_str(), KEY);
-        assert_eq!(loaded.ticket_endpoint, "https://backend.example/t");
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), old, "讀取不改寫舊檔");
-    }
+    let old = format!(r#"{{"key":"{KEY}","ticket_endpoint":"https://backend.example/t"}}"#);
+    std::fs::write(&file, &old).unwrap();
+
+    assert!(PairingStore::new(directory.path()).load().unwrap().is_none(), "舊格式視為沒有設定");
+    let status = run("relay status", directory.path()).unwrap();
+    assert!(status.contains("old format") && status.contains("relay set"), "{status}");
+    assert!(!status.contains(KEY) && !status.contains("backend.example"), "{status}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), old, "讀取不改寫舊檔");
+
+    set(&setup_code(KEY, RELAY_URL), directory.path()).unwrap();
+    assert_eq!(
+        PairingStore::new(directory.path()).load().unwrap().unwrap().relay_url,
+        RELAY_URL,
+        "設定碼設定後取代舊檔"
+    );
+}
+
+#[test]
+fn a_malformed_pairing_file_is_an_error_not_a_pairing() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("relay-pairing.json"), b"{not json").unwrap();
+    assert!(PairingStore::new(directory.path()).load().is_err());
+    assert!(run("relay status", directory.path()).is_err());
 }
 
 #[cfg(unix)]
@@ -73,105 +198,21 @@ fn an_old_pairing_file_with_relay_endpoint_loads_and_is_not_rewritten() {
 fn the_pairing_file_is_private() {
     use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir().unwrap();
-    run_with_stdin(
-        "relay set --key-stdin --ticket-endpoint https://b.example/t",
-        directory.path(),
-        &format!("{KEY}\n"),
-    )
-    .unwrap();
+    set(&setup_code(KEY, RELAY_URL), directory.path()).unwrap();
     let mode = std::fs::metadata(directory.path().join("relay-pairing.json")).unwrap().permissions().mode();
     assert_eq!(mode & 0o077, 0, "只有本人可讀:{mode:o}");
 }
 
 #[test]
-fn relay_set_rejects_invalid_values_and_missing_arguments() {
+fn set_only_options_are_refused_on_other_commands() {
     let directory = tempfile::tempdir().unwrap();
-    let endpoints = "--ticket-endpoint https://b.example/t";
-    for (text, stdin) in [
-        (format!("relay set --key-stdin {endpoints}"), "short\n".to_owned()),
-        ("relay set --key-stdin --ticket-endpoint http://b.example/t".to_owned(), format!("{KEY}\n")),
-        ("relay set --key-stdin".to_owned(), format!("{KEY}\n")),
-        (format!("relay set {endpoints}"), format!("{KEY}\n")),
-        ("relay".to_owned(), String::new()),
-        ("relay frobnicate".to_owned(), String::new()),
-    ] {
-        assert!(run_with_stdin(&text, directory.path(), &stdin).is_err(), "{text}");
-    }
-    assert!(PairingStore::new(directory.path()).load().unwrap().is_none());
-}
-
-#[test]
-fn the_key_is_read_from_stdin_and_surrounding_whitespace_is_ignored() {
-    let directory = tempfile::tempdir().unwrap();
-    for stdin in [
-        KEY.to_owned(),
-        format!("{KEY}\n"),
-        format!("  {KEY}\r\n"),
-        format!("{KEY}\nignored second line\n"),
-    ] {
-        run_with_stdin(&format!("relay set --key-stdin {ENDPOINTS}"), directory.path(), &stdin).unwrap();
-        assert_eq!(PairingStore::new(directory.path()).load().unwrap().unwrap().key.as_str(), KEY, "{stdin:?}");
-        PairingStore::new(directory.path()).remove().unwrap();
-    }
-}
-
-#[test]
-fn an_empty_stdin_or_a_bad_key_is_refused_without_echoing_what_was_given() {
-    let directory = tempfile::tempdir().unwrap();
-    let wrong = "not-a-valid-key-SECRET-VALUE";
-    for stdin in ["", "\n", wrong] {
-        let error = run_with_stdin(&format!("relay set --key-stdin {ENDPOINTS}"), directory.path(), stdin).unwrap_err();
-        assert!(!error.contains("SECRET-VALUE") && !error.contains(KEY), "{error}");
-    }
-    assert!(PairingStore::new(directory.path()).load().unwrap().is_none());
-}
-
-#[test]
-fn a_key_given_as_a_command_line_argument_is_refused_and_never_echoed() {
-    // 命令列參數會出現在行程清單與 shell 歷史:不收,而且錯誤訊息不能把那個值印出來。
-    let directory = tempfile::tempdir().unwrap();
-    let error = run(&format!("relay set --key {KEY} {ENDPOINTS}"), directory.path()).unwrap_err();
-    assert!(error.contains("--key-stdin"), "要告訴使用者改用什麼:{error}");
-    assert!(!error.contains(KEY), "{error}");
-    assert!(PairingStore::new(directory.path()).load().unwrap().is_none(), "被拒絕就不能寫入");
-}
-
-#[test]
-fn the_usage_text_points_to_stdin_not_a_key_argument() {
-    let usage = run("relay", tempfile::tempdir().unwrap().path()).unwrap_err();
-    assert!(usage.contains("--key-stdin"), "{usage}");
-    assert!(!usage.contains("--key <"), "{usage}");
-}
-
-#[test]
-fn the_equals_form_of_the_key_argument_is_refused_without_echoing_it_too() {
-    // `--key=<hex>` 不能掉進「unknown argument」把整個參數(含金鑰)印出來。
-    let directory = tempfile::tempdir().unwrap();
-    let error = run(&format!("relay set --key={KEY} {ENDPOINTS}"), directory.path()).unwrap_err();
-    assert!(error.contains("--key-stdin"), "{error}");
-    assert!(!error.contains(KEY), "{error}");
-    assert!(PairingStore::new(directory.path()).load().unwrap().is_none());
-}
-
-#[test]
-fn a_byte_order_mark_in_front_of_the_key_is_ignored() {
-    // Windows 的記事本或 Get-Content 存出來的檔案開頭可能有 BOM:不能讓人看到「不是 64 個 hex」卻看不出原因。
-    let directory = tempfile::tempdir().unwrap();
-    run_with_stdin(&format!("relay set --key-stdin {ENDPOINTS}"), directory.path(), &format!("\u{feff}{KEY}\r\n")).unwrap();
-    assert_eq!(PairingStore::new(directory.path()).load().unwrap().unwrap().key.as_str(), KEY);
-}
-
-#[test]
-fn set_only_options_are_refused_where_they_would_be_silently_ignored() {
-    let directory = tempfile::tempdir().unwrap();
-    let set = format!("relay set --key-stdin {ENDPOINTS}");
-    run_with_stdin(&set, directory.path(), &format!("{KEY}\n")).unwrap();
+    set(&setup_code(KEY, RELAY_URL), directory.path()).unwrap();
     for text in [
         "relay remove --key-stdin",
-        "relay status --key-stdin",
         "relay status --ticket-endpoint https://b.example/t",
         "pair --key-stdin",
-        "devices --ticket-endpoint https://b.example/t",
+        "relay frobnicate",
+        "relay",
     ] {
         assert!(run(text, directory.path()).is_err(), "{text}");
     }

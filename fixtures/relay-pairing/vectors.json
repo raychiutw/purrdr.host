@@ -86,6 +86,11 @@
         "plaintext": "0c7b2276223a312c22737461747573223a22617070726f766564222c226465766963655f746f6b656e223a227075727264725f64745f30313233343536373839616263646566227d"
       },
       {
+        "json": "{\"v\":1,\"status\":\"approved\",\"device_token\":\"purrdr_dt_0123456789abcdef\",\"app_key\":\"c0c1c2c3c4c5c6c7c8c9cacbcccdcecf303132333435363738393a3b3c3d3e3f\"}",
+        "name": "approved_with_device_token_and_app_key",
+        "plaintext": "0c7b2276223a312c22737461747573223a22617070726f766564222c226465766963655f746f6b656e223a227075727264725f64745f30313233343536373839616263646566222c226170705f6b6579223a2263306331633263336334633563366337633863396361636263636364636563663330333133323333333433353336333733383339336133623363336433653366227d"
+      },
+      {
         "json": "{\"v\":1,\"status\":\"denied\"}",
         "name": "denied",
         "plaintext": "0c7b2276223a312c22737461747573223a2264656e696564227d"
@@ -139,17 +144,21 @@
       "code": "K7QM-2XPA",
       "host_fingerprint": "300c9c9603b92a4b39ed3958bf9240114804db4fd373012c0ca47432d63425ae",
       "host_noise_public_key": "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+      "pairing_app_key": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf202122232425262728292a2b2c2d2e2f",
       "relay_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-      "relay_key_hash": "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd"
+      "relay_key_hash": "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd",
+      "relay_url": "https://purrdr-relay.example.workers.dev"
     },
     "links": {
       "relay_disabled": "purrdr://pair?address=https%3A%2F%2Fstudio.example-tailnet.ts.net&code=K7QM-2XPA",
-      "relay_enabled": "purrdr://pair?address=https%3A%2F%2Fstudio.example-tailnet.ts.net&code=K7QM-2XPA&relay_key_hash=630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd&host_fingerprint=300c9c9603b92a4b39ed3958bf9240114804db4fd373012c0ca47432d63425ae"
+      "relay_enabled": "purrdr://pair?address=https%3A%2F%2Fstudio.example-tailnet.ts.net&code=K7QM-2XPA&relay_key_hash=630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd&host_fingerprint=300c9c9603b92a4b39ed3958bf9240114804db4fd373012c0ca47432d63425ae&relay_url=https%3A%2F%2Fpurrdr-relay.example.workers.dev&pairing_app_key=a0a1a2a3a4a5a6a7a8a9aaabacadaeaf202122232425262728292a2b2c2d2e2f"
     },
     "parameters": {
       "host_fingerprint": "選填:主機 Noise 靜態公鑰(32 bytes 原始位元組)的 SHA-256,小寫 hex,64 字元",
+      "pairing_app_key": "選填:配對用 app 金鑰(64 位小寫 hex = 32 bytes),app 以它進房間只能送配對請求(種類 11)、收配對狀態(種類 12),跟配對碼一起 5 分鐘作廢;relay_key_hash 同時是房間 id",
       "relay_key_hash": "選填:中繼配對金鑰(64 位小寫 hex = 32 bytes)的 SHA-256,小寫 hex,64 字元;與 relay.status 的 key_hash 同一個值",
-      "rule": "兩個欄位一起出現或一起省略;主機啟用中繼才帶;位於既有的 address、code 之後"
+      "relay_url": "選填:中繼服務網址(https://<網域>[:<埠>],百分比編碼);主機連線與 app 連線都用它",
+      "rule": "四個欄位一起出現或一起省略;主機啟用中繼才帶;位於既有的 address、code 之後;只增不改"
     }
   },
   "rate_limit": {

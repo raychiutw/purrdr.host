@@ -25,8 +25,8 @@ usage: purrdr <command>  (same as purrdr-host-service <command>)
   purrdr pair [--read-only] [--address <https address>] [--wait]   show a pairing QR code
   purrdr devices                                                   list paired devices
   purrdr revoke <device id>                                        remove a paired device
-  purrdr relay set --key-stdin --ticket-endpoint <https url> | remove | status
-                                                                   set up Relay Mode (the key is read from stdin, never from an argument)
+  purrdr relay set | remove | status
+                                                                   set up Relay Mode (paste the setup code from the app; it is never taken as an argument)
   purrdr file-roots list | add <path> | remove <path>              choose which folders the app may manage (default: your home folder)
   purrdr bypass-permissions allow|deny                             allow or block starting Claude with bypassPermissions from the app
   purrdr install [options]                                         install or reinstall (see Install options)
@@ -142,7 +142,48 @@ fn invoked_as_command_alias() -> bool {
         .unwrap_or(false)
 }
 
+/// `pair --wait` 與 `relay set`:顯示配對畫面並等終端機核准(ADR-0032),輸入一行一行讀。
+fn run_screen(arguments: &[String]) -> ExitCode {
+    use std::io::{BufReader, IsTerminal, Read};
+    let stdin = std::io::stdin();
+    let is_relay_set = arguments.first().is_some_and(|command| command == "relay");
+    let input: Box<dyn std::io::BufRead + Send> = if is_relay_set && stdin.is_terminal() {
+        // 互動執行:提示貼上設定碼並關掉回顯(捲動紀錄不留設定碼),之後的輸入仍從終端機讀。
+        eprint!("Paste the setup code from the app (it will not be shown), then press Enter: ");
+        let pasted = purrdr_host_service::terminal_input::read_hidden_line();
+        eprintln!();
+        match pasted {
+            Ok(pasted) => Box::new(BufReader::new(std::io::Cursor::new(pasted.into_bytes()).chain(stdin))),
+            Err(_) => {
+                eprintln!("cannot read the setup code from the terminal");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        Box::new(BufReader::new(stdin))
+    };
+    let mut stdout = std::io::stdout();
+    match management::run_screen(
+        arguments,
+        Platform::current(),
+        &SocketEnvironment::from_process(),
+        input,
+        &mut stdout,
+        std::time::Duration::from_millis(500),
+    ) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("{message}");
+            wait_for_enter_if_asked(arguments);
+            ExitCode::from(2)
+        }
+    }
+}
+
 fn run_management(arguments: &[String]) -> ExitCode {
+    if management::is_screen_command(arguments) {
+        return run_screen(arguments);
+    }
     match management::run(arguments, Platform::current(), &SocketEnvironment::from_process(), SystemTime::now()) {
         Ok(output) => {
             print!("{output}");

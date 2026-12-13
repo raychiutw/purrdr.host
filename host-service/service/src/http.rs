@@ -341,7 +341,11 @@ async fn revoke_self(State(context): State<ServiceContext>, headers: HeaderMap) 
     )
     .await
     {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            // 撤銷的 app 金鑰立刻從房間清單移除(ADR-0032)。
+            context.relay.publish_app_keys().await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(RevokeFailure::UnknownDevice) => token_error_response(ErrorCode::DeviceTokenInvalid),
         Err(RevokeFailure::Storage(_)) => token_error_response(ErrorCode::InternalError),
     }

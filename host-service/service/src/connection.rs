@@ -123,6 +123,7 @@ const FEATURE_CODEX_LIVE: &str = "codex_live";
 const FEATURE_CODEX_APPROVAL: &str = "codex_approval";
 const FEATURE_ANTIGRAVITY_APPROVAL: &str = "antigravity_approval";
 const FEATURE_RELAY_MODE: &str = "relay_mode";
+const FEATURE_RELAY_ACCESS: &str = "relay_access";
 const FEATURE_FILE_MANAGEMENT: &str = "file_management";
 /// 裝置撤銷自己後，這條連線的正常關閉碼與原因。
 const SELF_REVOKED_CLOSE_CODE: u16 = 1000;
@@ -271,6 +272,7 @@ pub(crate) async fn serve(
         approvals: context.approvals.clone(),
         revocations: context.revocations.clone(),
         relay: context.relay.clone(),
+        transport,
         live_connections: context.live_connections.clone(),
         login_shells: context.login_shells.clone(),
         self_revoked: self_revoked.clone(),
@@ -887,6 +889,8 @@ async fn reject(channel: Channel, code: ErrorCode) {
 struct SharedHandlers {
     /// 中繼配對金鑰(#219)。
     relay: crate::relay::RelayControl,
+    /// 這條連線的入口(`relay.access` 只給 HTTPS／SSH)。
+    transport: crate::connection_transport::ConnectionTransport,
     /// 目前連著的 app 連線(`devices.list` 的 `connected_transports`)。
     live_connections: crate::connection_transport::LiveConnections,
     herdr: HerdrClient,
@@ -1130,8 +1134,8 @@ impl SharedHandlers {
                 crate::files_text::handle_write(request, &self.files.state_directory, self.files.home.as_deref(), &self.audit, &device.device_id).await
             }
             ClientMessage::SlashList(request) => self.slash_list(request).await,
-            message @ (ClientMessage::RelayStatus(_) | ClientMessage::RelayInstall(_) | ClientMessage::RelayRemove(_)) => {
-                crate::relay::messages::handle(&self.relay, &self.audit, &self.log, message, device).await
+            message @ (ClientMessage::RelayStatus(_) | ClientMessage::RelayInstall(_) | ClientMessage::RelayRemove(_) | ClientMessage::RelayAccess(_)) => {
+                crate::relay::messages::handle(&self.relay, self.transport, &self.devices, &self.audit, &self.log, message, device).await
             }
             ClientMessage::PushStatus(request) => push_reply(request.request_id, self.push.status(&request.device_id).await, PushState::status_result),
             ClientMessage::PushInstall(request) => {
@@ -1407,6 +1411,8 @@ impl SharedHandlers {
         .await;
         let reply = match revoked {
             Ok(()) => {
+                // 撤銷的 app 金鑰立刻從房間清單移除(ADR-0032),先於回覆。
+                self.relay.publish_app_keys().await;
                 self.send(ServerMessage::DeviceRevokeSelfResult(DeviceRevokeSelfResult {
                     request_id,
                     device_id: device.device_id.clone(),
@@ -1449,6 +1455,8 @@ impl SharedHandlers {
                 }
                 self.login_shells.close_all(&device_id, DEVICE_REVOKED);
                 let _ = self.revocations.send(device_id.clone());
+                // 撤銷的 app 金鑰立刻從房間清單移除(ADR-0032)。
+                self.relay.publish_app_keys().await;
                 self.audit.record(
                     AuditEvent::Revoked {
                         device_id: device_id.clone(),
@@ -2745,6 +2753,7 @@ impl SharedHandlers {
         // 中繼模式只有主機服務啟用時才宣告(#219)。
         if self.relay.enabled() {
             features.push(FEATURE_RELAY_MODE.to_owned());
+            features.push(FEATURE_RELAY_ACCESS.to_owned());
         }
         // shell 活動由觀察者查(沒有觀察者就沒有結果)，沒有就不宣告。
         if self.observer.is_some() {

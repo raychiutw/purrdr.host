@@ -1,4 +1,4 @@
-//! `purrdr pair` 的配對連結與 QR(raychiutw/purrdr.host#255、ADR-0030):主機啟用中繼時多帶 `relay_key_hash` 與 `host_fingerprint` 兩個選填欄位;
+//! `purrdr pair` 的配對連結與 QR(raychiutw/purrdr.host#255、#332、ADR-0030、ADR-0032):主機啟用中繼時多帶 `relay_key_hash`、`host_fingerprint`、`relay_url`、`pairing_app_key` 四個選填欄位;
 //! 沒啟用時輸出與加這個功能之前逐字相同;舊 app 只取 address 與 code,照常配對。
 
 use std::path::Path;
@@ -27,7 +27,7 @@ fn run_pair(state_directory: &Path) -> String {
 fn enable_relay(state_directory: &Path) {
     let pairing = Pairing {
         key: RelayKey::parse(KEY).unwrap(),
-        ticket_endpoint: "https://backend.example/v1/relay/host-ticket".to_owned(),
+        relay_url: "https://relay.example".to_owned(),
     };
     PairingStore::new(state_directory).save(&pairing).unwrap();
 }
@@ -98,8 +98,17 @@ fn with_relay_the_link_and_qr_carry_the_key_hash_and_the_host_key_fingerprint() 
     let secret: [u8; 32] = unhex(saved["noise_secret"].as_str().unwrap()).try_into().unwrap();
     let public = x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(secret));
     let fingerprint = hex(&Sha256::digest(public.as_bytes()));
-    let expected = format!("purrdr://pair?address={ADDRESS_ENCODED}&code={code}&relay_key_hash={key_hash}&host_fingerprint={fingerprint}");
+    // 配對用 app 金鑰每次隨機:取出來確認格式,雜湊進房間清單。
+    let pairing_app_key = link.split("&pairing_app_key=").nth(1).expect("連結帶配對用 app 金鑰").to_owned();
+    assert_eq!(pairing_app_key.len(), 64, "{link}");
+    let expected = format!(
+        "purrdr://pair?address={ADDRESS_ENCODED}&code={code}&relay_key_hash={key_hash}&host_fingerprint={fingerprint}&relay_url=https%3A%2F%2Frelay.example&pairing_app_key={pairing_app_key}"
+    );
     assert_eq!(link, expected);
+    let listed = purrdr_host_service::device_store::DeviceStore::new(state.path())
+        .app_keys(SystemTime::now())
+        .unwrap();
+    assert!(listed.iter().any(|entry| entry.hash == hex(&Sha256::digest(unhex(&pairing_app_key)))));
     // QR 的內容就是這條連結。
     let qr = QrCode::new(expected.as_bytes())
         .unwrap()
@@ -121,7 +130,7 @@ fn pair_never_creates_the_host_identity_and_says_so_when_the_relay_fields_are_le
 
     assert!(!state.path().join("host-identity.json").exists(), "`purrdr pair` 不能順手建立主機身分金鑰");
     let link = link_of(&output);
-    assert!(!link.contains("relay_key_hash") && !link.contains("host_fingerprint"));
+    assert!(!link.contains("relay_key_hash") && !link.contains("host_fingerprint") && !link.contains("pairing_app_key"));
     assert!(output.contains("Warning: relay"), "已設定中繼卻讀不到主機指紋,要讓使用者看得到:\n{output}");
 }
 
@@ -143,4 +152,93 @@ fn unhex(text: &str) -> Vec<u8> {
     (0..text.len() / 2)
         .map(|index| u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).unwrap())
         .collect()
+}
+
+fn write_identity(state_directory: &Path) {
+    std::fs::write(
+        state_directory.join("host-identity.json"),
+        format!(r#"{{"noise_secret":"{}","signing_seed":"{}"}}"#, "42".repeat(32), "17".repeat(32)),
+    )
+    .unwrap();
+}
+
+fn published_list(hashes: &[String]) -> String {
+    let keys: Vec<String> = hashes.iter().map(|hash| format!(r#"{{"hash":"{hash}","scope":"pairing"}}"#)).collect();
+    format!(r#"{{"type":"app_keys","v":1,"keys":[{}]}}"#, keys.join(","))
+}
+
+#[test]
+fn pair_waits_until_the_running_service_has_pushed_the_pairing_key_to_the_room() {
+    let state = tempfile::tempdir().unwrap();
+    enable_relay(state.path());
+    write_identity(state.path());
+    let published = state.path().join(purrdr_host_service::relay::published_keys::FILE);
+    std::fs::write(&published, published_list(&[])).unwrap();
+    let service = {
+        let directory = state.path().to_owned();
+        let published = published.clone();
+        std::thread::spawn(move || {
+            let store = purrdr_host_service::device_store::DeviceStore::new(&directory);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                let pairing_hashes: Vec<String> = store
+                    .app_keys(SystemTime::now())
+                    .unwrap()
+                    .into_iter()
+                    .filter(|entry| entry.scope == purrdr_host_service::device_store::AppKeyScope::Pairing)
+                    .map(|entry| entry.hash)
+                    .collect();
+                if !pairing_hashes.is_empty() {
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    std::fs::write(&published, published_list(&pairing_hashes)).unwrap();
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        })
+    };
+
+    let output = run_pair(state.path());
+    let pairing_app_key = link_of(&output).split("&pairing_app_key=").nth(1).unwrap().to_owned();
+    let seen_by_the_room = std::fs::read_to_string(&published).unwrap();
+
+    assert!(
+        seen_by_the_room.contains(&hex(&Sha256::digest(unhex(&pairing_app_key)))),
+        "QR 印出來時,配對用金鑰必須已經推到房間"
+    );
+    service.join().unwrap();
+}
+
+#[test]
+fn pair_does_not_wait_when_no_service_is_connected_to_the_relay() {
+    let state = tempfile::tempdir().unwrap();
+    enable_relay(state.path());
+    write_identity(state.path());
+
+    let started = std::time::Instant::now();
+    run_pair(state.path());
+
+    assert!(started.elapsed() < std::time::Duration::from_secs(2), "沒有連著中繼的服務不必等");
+}
+
+#[test]
+fn waiting_for_a_published_key_gives_up_after_the_timeout() {
+    use purrdr_host_service::relay::published_keys;
+    use std::time::Duration;
+    let state = tempfile::tempdir().unwrap();
+    std::fs::write(state.path().join(published_keys::FILE), published_list(&[])).unwrap();
+
+    assert!(!published_keys::wait_for(
+        state.path(),
+        "abc",
+        Duration::from_millis(100),
+        Duration::from_millis(10)
+    ));
+    std::fs::write(state.path().join(published_keys::FILE), published_list(&["abc".to_owned()])).unwrap();
+    assert!(published_keys::wait_for(
+        state.path(),
+        "abc",
+        Duration::from_millis(100),
+        Duration::from_millis(10)
+    ));
 }

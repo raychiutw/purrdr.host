@@ -121,18 +121,19 @@ impl ApprovalHub {
         let Ok(Some(device)) = blocking(move || devices.cancel_pending(&id, now)).await else {
             return;
         };
-        self.audit.record(
-            AuditEvent::DeviceApproval {
-                device_id: device.device_id.clone(),
-                device_name: device.name.clone(),
-                result: "cancelled",
-                by_device_id: None,
-            },
-            now,
-        );
+        self.audit
+            .record(AuditEvent::approval_cancelled(device.device_id.clone(), device.name.clone()), now);
         let _ = self.changes.send(Change::Closed {
             approval_id: device.device_id,
             outcome: DeviceApprovalStatus::Denied,
+        });
+    }
+
+    /// 待核准的結果是在另一個行程(主機終端機的 `purrdr pair`)決定的:通知其他核准裝置這筆已關閉。
+    pub fn closed_elsewhere(&self, approval_id: &str, outcome: DeviceApprovalStatus) {
+        let _ = self.changes.send(Change::Closed {
+            approval_id: approval_id.to_owned(),
+            outcome,
         });
     }
 
@@ -187,6 +188,18 @@ impl ApprovalHub {
 
     /// 掃描過期的待核准:標成作廢、記稽核、通知核准裝置。
     pub async fn sweep(&self, now: SystemTime) {
+        // 終端機配對畫面的行程當掉:它發的碼與待核准一併作廢(正常結束時它自己會作廢)。
+        let devices = self.devices.clone();
+        if let Ok(Ok(cancelled)) = tokio::task::spawn_blocking(move || devices.expire_dead_terminal_sessions(now)).await {
+            for device in cancelled {
+                self.audit
+                    .record(AuditEvent::approval_cancelled(device.device_id.clone(), device.name.clone()), now);
+                let _ = self.changes.send(Change::Closed {
+                    approval_id: device.device_id,
+                    outcome: DeviceApprovalStatus::Denied,
+                });
+            }
+        }
         let devices = self.devices.clone();
         let Ok(Ok(expired)) = tokio::task::spawn_blocking(move || devices.expire_pending(now)).await else {
             return;
