@@ -7,8 +7,8 @@ use std::time::SystemTime;
 use purrdr_host_service::herdr_socket::{Platform, SocketEnvironment};
 use purrdr_host_service::management;
 use purrdr_host_service::relay::{Pairing, PairingStore, RelayKey};
-use qrcode::QrCode;
 use qrcode::render::unicode::Dense1x2;
+use qrcode::{EcLevel, QrCode};
 use sha2::{Digest, Sha256};
 
 const ADDRESS: &str = "https://studio.example-tailnet.ts.net";
@@ -47,7 +47,7 @@ fn code_of(link: &str) -> String {
 /// 加這個功能之前的輸出,照原本的格式重組(連結與 QR 只由位址與配對碼決定)。
 fn legacy_output(code: &str) -> String {
     let invitation = format!("purrdr://pair?address={ADDRESS_ENCODED}&code={code}");
-    let rendered = QrCode::new(invitation.as_bytes())
+    let rendered = QrCode::with_error_correction_level(invitation.as_bytes(), EcLevel::L)
         .unwrap()
         .render::<Dense1x2>()
         .dark_color(Dense1x2::Light)
@@ -110,7 +110,7 @@ fn with_relay_the_link_and_qr_carry_the_key_hash_and_the_host_key_fingerprint() 
         .unwrap();
     assert!(listed.iter().any(|entry| entry.hash == hex(&Sha256::digest(unhex(&pairing_app_key)))));
     // QR 的內容就是這條連結。
-    let qr = QrCode::new(expected.as_bytes())
+    let qr = QrCode::with_error_correction_level(expected.as_bytes(), EcLevel::L)
         .unwrap()
         .render::<Dense1x2>()
         .dark_color(Dense1x2::Light)
@@ -119,6 +119,30 @@ fn with_relay_the_link_and_qr_carry_the_key_hash_and_the_host_key_fingerprint() 
         .build();
     assert!(output.starts_with(&format!("{qr}\n")), "QR 沒有帶中繼欄位");
     assert!(!output.contains(KEY), "輸出不能含金鑰");
+}
+
+/// 帶中繼欄位的連結約 400 位元組,用預設糾錯等級(M)印出來是 44 列、89 欄,比常見的終端機視窗還高,
+/// 頂端被切掉就掃不了。螢幕對螢幕掃描沒有污損,用糾錯等級 L(38 列、77 欄)。
+#[test]
+fn with_relay_the_qr_fits_in_a_typical_terminal_window() {
+    let state = tempfile::tempdir().unwrap();
+    enable_relay(state.path());
+    std::fs::write(
+        state.path().join("host-identity.json"),
+        format!(r#"{{"noise_secret":"{}","signing_seed":"{}"}}"#, "42".repeat(32), "17".repeat(32)),
+    )
+    .unwrap();
+
+    let output = run_pair(state.path());
+
+    let qr_lines = output
+        .lines()
+        .take_while(|line| !line.starts_with("Scan with"))
+        .filter(|line| !line.is_empty())
+        .count();
+    let qr_columns = output.lines().next().unwrap().chars().count();
+    assert!(qr_lines <= 40, "QR 有 {qr_lines} 列,終端機視窗放不下");
+    assert!(qr_columns <= 80, "QR 有 {qr_columns} 欄,80 欄的終端機放不下");
 }
 
 #[test]
