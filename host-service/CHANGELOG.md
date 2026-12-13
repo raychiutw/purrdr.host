@@ -2,6 +2,10 @@
 
 主機服務每個版本的更新內容。發行時 Release 頁面會帶上對應版本這一段;發新版前先在最上面加一段 `## <版本>`。
 
+## 0.25.0
+
+- 更新頻道設為 beta 的主機,`purrdr pair` 印出的配對 QR 與連結改成開啟 Purrdr Beta(`purrdr-beta://`),提示文字也寫「Scan with Purrdr Beta」,不會誤開正式版;stable 頻道、或讀不到頻道紀錄的主機照舊開 Purrdr。
+
 ## 0.24.0
 
 - 主機日誌多記每條連線的第一個請求:收到的時間與訊息種類(只記種類與毫秒,不記內容、路徑或權杖)、第一個回應送出的時間,連線在這之前就結束也會記是卡在哪一步。「手機說連上後卡住」時,可以從日誌分辨是主機沒收到請求、收到了沒回應,還是連線上沒有人說話。三種連線方式(HTTPS、SSH、中繼)都有。行文字樣:`app first request transport=… device_id=… type=… after_connect_ms=… at=…`、`app first response … after_request_ms=… at=…`、`app closed before first request／response …`。
