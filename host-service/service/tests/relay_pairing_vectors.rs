@@ -5,9 +5,11 @@
 
 use std::path::PathBuf;
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use purrdr_host_service::relay::pairing_wire::{
     DecodeError, FailureReason, PairingRequest, PairingStatus, PairingThrottle, decode_request, decode_status, encode_request, encode_status, host_fingerprint,
-    invitation_suffix,
+    invitation_suffix, pair_link,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -54,6 +56,31 @@ fn qr_cases() -> Value {
         with_relay,
         format!("{base}&relay_key_hash={key_hash}&host_fingerprint={fingerprint}&relay_url={RELAY_URL_ENCODED}&pairing_app_key={PAIRING_APP_KEY}")
     );
+    // 精簡格式(QR 變小):rk／hf／ak 是 32 bytes 的 base64url(無填充),ru 省略 https://,address 的 `:` `/` 不編碼。
+    let compact = pair_link("purrdr", ADDRESS, CODE, Some((&key_hash, &fingerprint, RELAY_URL, PAIRING_APP_KEY)));
+    assert_eq!(
+        compact,
+        format!(
+            "purrdr://pair?address={ADDRESS}&code={CODE}&rk={}&hf={}&ru=purrdr-relay.example.workers.dev&ak={}",
+            URL_SAFE_NO_PAD.encode(unhex(&key_hash)),
+            URL_SAFE_NO_PAD.encode(unhex(&fingerprint)),
+            URL_SAFE_NO_PAD.encode(unhex(PAIRING_APP_KEY))
+        )
+    );
+    assert_eq!(pair_link("purrdr", ADDRESS, CODE, None), base, "沒有中繼:與加欄位之前逐字相同");
+    assert_eq!(
+        pair_link(
+            "purrdr",
+            ADDRESS,
+            CODE,
+            Some((&key_hash, &fingerprint, "http://insecure.example", PAIRING_APP_KEY))
+        ),
+        format!(
+            "{base}{}",
+            invitation_suffix(&key_hash, &fingerprint, "http://insecure.example", PAIRING_APP_KEY)
+        ),
+        "中繼網址不是 https:退回舊格式"
+    );
     assert_eq!(invitation_suffix("", "", "", ""), "", "沒有中繼就不加任何欄位");
     assert_eq!(invitation_suffix(&key_hash, &fingerprint, RELAY_URL, ""), "", "四個欄位一起出現或一起省略");
     json!({
@@ -62,6 +89,7 @@ fn qr_cases() -> Value {
             "host_fingerprint": "選填:主機 Noise 靜態公鑰(32 bytes 原始位元組)的 SHA-256,小寫 hex,64 字元",
             "relay_url": "選填:中繼服務網址(https://<網域>[:<埠>],百分比編碼);主機連線與 app 連線都用它",
             "pairing_app_key": "選填:配對用 app 金鑰(64 位小寫 hex = 32 bytes),app 以它進房間只能送配對請求(種類 11)、收配對狀態(種類 12),跟配對碼一起 5 分鐘作廢;relay_key_hash 同時是房間 id",
+            "compact": "精簡格式(links.relay_enabled_compact,QR 較小,主機 0.26.0-beta.83 起送這個):rk=relay_key_hash、hf=host_fingerprint、ak=pairing_app_key 各是 32 bytes 的 base64url(無填充,43 字元,尾端位元必須是 0),ru=relay_url 省略 https://;address 的 : 與 / 不百分比編碼。app 兩種格式都收",
             "rule": "四個欄位一起出現或一起省略;主機啟用中繼才帶;位於既有的 address、code 之後;只增不改"
         },
         "inputs": {
@@ -77,6 +105,7 @@ fn qr_cases() -> Value {
         "links": {
             "relay_disabled": base,
             "relay_enabled": with_relay,
+            "relay_enabled_compact": compact,
         },
     })
 }

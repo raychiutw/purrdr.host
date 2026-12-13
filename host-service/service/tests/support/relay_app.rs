@@ -11,6 +11,18 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use snow::{Builder, TransportState};
 
+/// 配對連結(精簡格式)裡的配對用 app 金鑰 `ak`(base64url,43 字元)解成 64 位小寫 hex。
+pub fn pairing_app_key_of_link(link: &str) -> String {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let compact = link.split("&ak=").nth(1).expect("連結帶配對用 app 金鑰").split('&').next().unwrap();
+    URL_SAFE_NO_PAD
+        .decode(compact)
+        .expect("ak 是 base64url")
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 pub const SUITE: &str = "mlkem768-nkpsk0-x25519-chachapoly-sha256-v1";
 pub const NOISE_NAME: &str = "Noise_NKpsk0_25519_ChaChaPoly_SHA256";
 

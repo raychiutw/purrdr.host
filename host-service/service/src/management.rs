@@ -197,7 +197,6 @@ struct PairScreen {
 
 /// `terminal_session` 有值時,配對碼屬於正在執行的終端機配對畫面:沒有已核准裝置也能經中繼配對,由這個終端機核准(ADR-0032)。
 fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: SystemTime, terminal_session: Option<&str>) -> Result<PairScreen, String> {
-    use crate::relay::pairing_wire::invitation_suffix;
     let (relay, warning) = relay_invite(state_directory);
     let address = match address.or_else(|| saved_address(state_directory)) {
         Some(address) => address.trim_end_matches('/').to_owned(),
@@ -234,19 +233,17 @@ fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: S
         _ => true,
     };
 
-    let invitation_fields = match (&relay, &pairing_app_key) {
-        (Some(relay), Some(pairing_app_key)) => invitation_suffix(&relay.key_hash, &relay.fingerprint, &relay.relay_url, pairing_app_key),
-        _ => String::new(),
+    let relay_fields = match (&relay, &pairing_app_key) {
+        (Some(relay), Some(pairing_app_key)) => Some((
+            relay.key_hash.as_str(),
+            relay.fingerprint.as_str(),
+            relay.relay_url.as_str(),
+            pairing_app_key.as_str(),
+        )),
+        _ => None,
     };
     let (url_scheme, app_name) = pairing_app(state_directory);
-    let invitation = format!(
-        "{url_scheme}://pair?address={}&code={}{}",
-        percent_encoded(&address),
-        pairing_code.code,
-        invitation_fields
-    );
-    // 糾錯等級用 L:帶中繼欄位的連結約 400 位元組,預設的 M 會印成 44 列、89 欄,比常見的終端機視窗還高,
-    // 頂端被切掉就掃不了;L 是 38 列、77 欄。螢幕對螢幕掃描沒有污損,不需要更高的糾錯。
+    let invitation = crate::relay::pairing_wire::pair_link(url_scheme, &address, &pairing_code.code, relay_fields);
     let qr_code = QrCode::with_error_correction_level(invitation.as_bytes(), EcLevel::L).map_err(|error| format!("cannot render QR code: {error}"))?;
     // 終端機多半是深色背景：反轉顏色，讓 QR code 以淺底深點呈現。
     let rendered = qr_code
@@ -308,15 +305,6 @@ fn saved_address(state_directory: &Path) -> Option<String> {
     let text = std::fs::read_to_string(state_directory.join("config.json")).ok()?;
     let config: serde_json::Value = serde_json::from_str(&text).ok()?;
     config["https_address"].as_str().map(str::to_owned)
-}
-
-fn percent_encoded(text: &str) -> String {
-    text.bytes()
-        .map(|byte| match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (byte as char).to_string(),
-            _ => format!("%{byte:02X}"),
-        })
-        .collect()
 }
 
 fn cannot_update_devices(state_directory: &Path, error: &dyn std::fmt::Display) -> String {

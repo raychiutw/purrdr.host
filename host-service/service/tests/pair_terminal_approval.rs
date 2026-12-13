@@ -330,15 +330,8 @@ fn relay_set_continues_into_the_pair_screen_with_the_relay_fields_in_the_link() 
         .find_map(|line| line.strip_prefix("  Link:         "))
         .expect("有印出連結")
         .to_owned();
-    assert!(link.contains("&relay_url=https%3A%2F%2Frelay.example"), "{link}");
-    let pairing_app_key = link
-        .split("&pairing_app_key=")
-        .nth(1)
-        .expect("連結帶配對用 app 金鑰")
-        .split('&')
-        .next()
-        .unwrap()
-        .to_owned();
+    assert!(link.contains("&ru=relay.example&"), "{link}");
+    let pairing_app_key = crate::support::relay_app::pairing_app_key_of_link(&link);
     assert_eq!(pairing_app_key.len(), 64);
     assert!(!output.contains(RELAY_KEY), "輸出不含主機中繼金鑰");
     // 配對用 app 金鑰的雜湊進房間清單,5 分鐘作廢。

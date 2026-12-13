@@ -4,6 +4,8 @@
 use std::path::Path;
 use std::time::SystemTime;
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use purrdr_host_service::herdr_socket::{Platform, SocketEnvironment};
 use purrdr_host_service::management;
 use purrdr_host_service::relay::{Pairing, PairingStore, RelayKey};
@@ -20,14 +22,22 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn run_pair(state_directory: &Path) -> String {
-    let arguments = ["pair", "--address", ADDRESS, "--state-dir", &state_directory.to_string_lossy()].map(str::to_owned);
+    run_pair_at(state_directory, ADDRESS)
+}
+
+fn run_pair_at(state_directory: &Path, address: &str) -> String {
+    let arguments = ["pair", "--address", address, "--state-dir", &state_directory.to_string_lossy()].map(str::to_owned);
     management::run(&arguments, Platform::current(), &SocketEnvironment::default(), SystemTime::now()).unwrap()
 }
 
 fn enable_relay(state_directory: &Path) {
+    enable_relay_at(state_directory, "https://relay.example");
+}
+
+fn enable_relay_at(state_directory: &Path, relay_url: &str) {
     let pairing = Pairing {
         key: RelayKey::parse(KEY).unwrap(),
-        relay_url: "https://relay.example".to_owned(),
+        relay_url: relay_url.to_owned(),
     };
     PairingStore::new(state_directory).save(&pairing).unwrap();
 }
@@ -98,11 +108,16 @@ fn with_relay_the_link_and_qr_carry_the_key_hash_and_the_host_key_fingerprint() 
     let secret: [u8; 32] = unhex(saved["noise_secret"].as_str().unwrap()).try_into().unwrap();
     let public = x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(secret));
     let fingerprint = hex(&Sha256::digest(public.as_bytes()));
-    // 配對用 app 金鑰每次隨機:取出來確認格式,雜湊進房間清單。
-    let pairing_app_key = link.split("&pairing_app_key=").nth(1).expect("連結帶配對用 app 金鑰").to_owned();
+    // 配對用 app 金鑰每次隨機:取出來確認格式(base64url,43 字元,解成 32 bytes),雜湊進房間清單。
+    let compact_key = link.split("&ak=").nth(1).expect("連結帶配對用 app 金鑰").to_owned();
+    assert_eq!(compact_key.len(), 43, "{link}");
+    let pairing_app_key = hex(&URL_SAFE_NO_PAD.decode(&compact_key).unwrap());
     assert_eq!(pairing_app_key.len(), 64, "{link}");
+    // 精簡格式(QR 變小):欄位名縮短、金鑰與指紋用 base64url、中繼網址省略 https://、address 的 `:` `/` 不編碼。
     let expected = format!(
-        "purrdr://pair?address={ADDRESS_ENCODED}&code={code}&relay_key_hash={key_hash}&host_fingerprint={fingerprint}&relay_url=https%3A%2F%2Frelay.example&pairing_app_key={pairing_app_key}"
+        "purrdr://pair?address={ADDRESS}&code={code}&rk={}&hf={}&ru=relay.example&ak={compact_key}",
+        URL_SAFE_NO_PAD.encode(unhex(&key_hash)),
+        URL_SAFE_NO_PAD.encode(unhex(&fingerprint)),
     );
     assert_eq!(link, expected);
     let listed = purrdr_host_service::device_store::DeviceStore::new(state.path())
@@ -121,19 +136,19 @@ fn with_relay_the_link_and_qr_carry_the_key_hash_and_the_host_key_fingerprint() 
     assert!(!output.contains(KEY), "輸出不能含金鑰");
 }
 
-/// 帶中繼欄位的連結約 400 位元組,用預設糾錯等級(M)印出來是 44 列、89 欄,比常見的終端機視窗還高,
-/// 頂端被切掉就掃不了。螢幕對螢幕掃描沒有污損,用糾錯等級 L(38 列、77 欄)。
+/// 帶中繼欄位的 QR 要放得進常見的終端機視窗:舊格式連結約 400 位元組(version 16,44 列 × 89 欄)太大,頂端被切掉就掃不了。
+/// 精簡格式約 260 位元組、糾錯等級 L,是 version 10(33 列 × 65 欄)。用實際長度的位址與中繼網址量。
 #[test]
 fn with_relay_the_qr_fits_in_a_typical_terminal_window() {
     let state = tempfile::tempdir().unwrap();
-    enable_relay(state.path());
+    enable_relay_at(state.path(), "https://purrdr-relay.lean-lean.workers.dev");
     std::fs::write(
         state.path().join("host-identity.json"),
         format!(r#"{{"noise_secret":"{}","signing_seed":"{}"}}"#, "42".repeat(32), "17".repeat(32)),
     )
     .unwrap();
 
-    let output = run_pair(state.path());
+    let output = run_pair_at(state.path(), "https://ray-mac-mini.tail2750c0.ts.net:9443");
 
     let qr_lines = output
         .lines()
@@ -141,8 +156,8 @@ fn with_relay_the_qr_fits_in_a_typical_terminal_window() {
         .filter(|line| !line.is_empty())
         .count();
     let qr_columns = output.lines().next().unwrap().chars().count();
-    assert!(qr_lines <= 40, "QR 有 {qr_lines} 列,終端機視窗放不下");
-    assert!(qr_columns <= 80, "QR 有 {qr_columns} 欄,80 欄的終端機放不下");
+    assert!(qr_lines <= 34, "QR 有 {qr_lines} 列,終端機視窗放不下");
+    assert!(qr_columns <= 66, "QR 有 {qr_columns} 欄,終端機放不下");
 }
 
 #[test]
@@ -223,7 +238,7 @@ fn pair_waits_until_the_running_service_has_pushed_the_pairing_key_to_the_room()
     };
 
     let output = run_pair(state.path());
-    let pairing_app_key = link_of(&output).split("&pairing_app_key=").nth(1).unwrap().to_owned();
+    let pairing_app_key = crate::support::relay_app::pairing_app_key_of_link(&link_of(&output));
     let seen_by_the_room = std::fs::read_to_string(&published).unwrap();
 
     assert!(

@@ -14,6 +14,19 @@ purrdr://pair?address=<HTTPS 位址,百分比編碼>&code=<配對碼>[&relay_key
 purrdr://pair?address=https%3A%2F%2Fstudio.example-tailnet.ts.net&code=K7QM-2XPA&relay_key_hash=630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd&host_fingerprint=300c9c9603b92a4b39ed3958bf9240114804db4fd373012c0ca47432d63425ae
 ```
 
+### 精簡格式(QR 較小,主機 0.26.0-beta.83 起送這個)
+
+帶中繼欄位時連結約 400 位元組,QR 是 44 列 × 89 欄,比常見的終端機視窗還高。精簡格式約 260 位元組(33 列 × 65 欄,糾錯等級 L):
+
+```
+purrdr://pair?address=<HTTPS 位址,: 與 / 不編碼>&code=<配對碼>&rk=<base64url>&hf=<base64url>&ru=<中繼服務主機名稱[:埠]>&ak=<base64url>
+```
+
+- `rk`、`hf`、`ak` 分別是 `relay_key_hash`、`host_fingerprint`、`pairing_app_key` 的 32 bytes 原始位元組以 base64url(無填充,43 字元)編碼;43 字元的最後一個字元低 2 位必須是 0(不是唯一的編碼就不合規)。
+- `ru` 是 `relay_url` 省略 `https://`(中繼服務一律 https)。
+- 四個欄位一起出現或一起省略;`address` 與 `code` 的名稱與位置不變,舊 app 照樣只取這兩個。
+- app **兩種格式都收**(`links.relay_enabled` 是舊格式、`links.relay_enabled_compact` 是精簡格式);主機只送精簡格式。中繼網址不是 https 或欄位值不合規時主機退回舊格式。
+
 - `relay_key_hash`(選填):中繼配對金鑰(64 位小寫 hex,解碼成 32 bytes)的 SHA-256,小寫 hex,64 字元。與 `relay.status` 回的 `key_hash` 同一個值,也是後台 `relay_pairings.key_hash`;app 用它向後台領中繼憑證、找到主機的房間。
 - `host_fingerprint`(選填):主機 Noise 靜態公鑰(32 bytes 原始位元組,不是 hex 字串)的 SHA-256,小寫 hex,64 字元。app 在握手前釘住它。**QR 沒有公鑰,公鑰取自協商第 2 步**(主機的明文回覆 `{"v":1,"suite":…,"kem_ciphertext":…,"host_public_key":"<64 位小寫 hex>"}`,見 `fixtures/relay-handshake/`):app 先驗 SHA-256(`host_public_key` 解成 32 bytes) 等於這個指紋,**在送出 Noise 第一則之前**;不符就中止、不送任何 Noise 訊息,也不可改用別處拿到的公鑰(ADR-0030、ADR-0027)。
 - `relay_url`(選填,ADR-0032):中繼服務網址(`https://<網域>[:<埠>]`),百分比編碼;app 以它連 `/v1/app`。`relay_key_hash` 同時是房間 id。
