@@ -897,22 +897,96 @@ pub(crate) fn codex_home(environment: &TranscriptEnvironment) -> PathBuf {
 }
 
 /// `<設定目錄>/projects/<cwd 轉成的資料夾名>/<id>.jsonl`;不在時找其他專案資料夾的同名檔(worktree,§4.1)。
+/// session 被分叉後改回同資料夾裡仍在增長的分叉檔(#340)。
 pub(crate) fn locate_claude(environment: &TranscriptEnvironment, session_id: &str, cwd: &str) -> PathBuf {
     let projects = claude_projects(environment);
     let file_name = format!("{session_id}.jsonl");
     let expected = projects.join(claude_project_folder(cwd)).join(&file_name);
-    if expected.exists() {
-        return expected;
+    let located = if expected.exists() {
+        expected.clone()
+    } else {
+        let mut folders: Vec<PathBuf> = std::fs::read_dir(&projects)
+            .map(|entries| entries.filter_map(Result::ok).map(|entry| entry.path()).collect())
+            .unwrap_or_default();
+        folders.sort();
+        folders
+            .into_iter()
+            .map(|folder| folder.join(&file_name))
+            .find(|candidate| candidate.is_file())
+            .unwrap_or_else(|| expected.clone())
+    };
+    follow_claude_forks(&located, session_id)
+}
+
+/// 追分叉的深度上限，防 `forkedFrom` 成環。
+const MAX_FORK_DEPTH: usize = 16;
+/// 讀分叉檔開頭找 `forkedFrom` 的位元組數。
+const FORK_HEAD_BYTES: u64 = 64 * 1024;
+
+type ForkHeadKey = (PathBuf, std::time::SystemTime);
+
+/// 依 (檔案路徑, 修改時間) 快取分叉檔開頭的 `forkedFrom.sessionId`。
+fn fork_head_cache() -> &'static std::sync::Mutex<std::collections::HashMap<ForkHeadKey, Option<String>>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<ForkHeadKey, Option<String>>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// 檔案開頭第一個帶 `forkedFrom.sessionId` 的行的值;讀不到或解析不了回 `None`。
+fn forked_from_of(path: &Path, modified: std::time::SystemTime) -> Option<String> {
+    let key = (path.to_owned(), modified);
+    if let Some(cached) = fork_head_cache().lock().ok().and_then(|cache| cache.get(&key).cloned()) {
+        return cached;
     }
-    let mut folders: Vec<PathBuf> = std::fs::read_dir(&projects)
-        .map(|entries| entries.filter_map(Result::ok).map(|entry| entry.path()).collect())
-        .unwrap_or_default();
-    folders.sort();
-    folders
-        .into_iter()
-        .map(|folder| folder.join(&file_name))
-        .find(|candidate| candidate.is_file())
-        .unwrap_or(expected)
+    let mut head = Vec::new();
+    let read = File::open(path).and_then(|file| file.take(FORK_HEAD_BYTES).read_to_end(&mut head));
+    let parent = read.ok().and_then(|_| {
+        String::from_utf8_lossy(&head).lines().find_map(|line| {
+            let value: Value = serde_json::from_str(line).ok()?;
+            value.get("forkedFrom")?.get("sessionId")?.as_str().map(str::to_owned)
+        })
+    });
+    if let Ok(mut cache) = fork_head_cache().lock() {
+        cache.insert(key, parent.clone());
+    }
+    parent
+}
+
+/// 在 `located` 所在的專案資料夾找 `forkedFrom` 指向 `session_id`、且比目前檔新的最新分叉，一路追到底。
+fn follow_claude_forks(located: &Path, session_id: &str) -> PathBuf {
+    let Some(folder) = located.parent() else {
+        return located.to_owned();
+    };
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return located.to_owned();
+    };
+    let files: Vec<(String, PathBuf, std::time::SystemTime)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            let stem = path.file_name()?.to_str()?.strip_suffix(".jsonl")?.to_owned();
+            let metadata = entry.metadata().ok().filter(|metadata| metadata.is_file())?;
+            Some((stem, path, metadata.modified().ok()?))
+        })
+        .collect();
+    let mut current_id = session_id.to_owned();
+    let mut current_path = located.to_owned();
+    let mut current_modified = std::fs::metadata(located).and_then(|metadata| metadata.modified()).ok();
+    let mut visited = vec![current_id.clone()];
+    for _ in 0..MAX_FORK_DEPTH {
+        let newest_fork = files
+            .iter()
+            .filter(|(stem, _, modified)| !visited.contains(stem) && current_modified.is_none_or(|current| *modified > current))
+            .filter(|(_, path, modified)| forked_from_of(path, *modified).as_deref() == Some(current_id.as_str()))
+            .max_by_key(|(_, _, modified)| *modified);
+        let Some((stem, path, modified)) = newest_fork else {
+            break;
+        };
+        current_id = stem.clone();
+        current_path = path.clone();
+        current_modified = Some(*modified);
+        visited.push(current_id.clone());
+    }
+    current_path
 }
 
 /// Claude Code 2.1.280 起的資料夾名規則(R-I11):不是 `[A-Za-z0-9]` 的 UTF-16 code unit 換成 `-`;超過 200 字時取前
