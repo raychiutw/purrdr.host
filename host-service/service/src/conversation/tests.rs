@@ -242,3 +242,89 @@ fn the_follow_loop_settles_a_held_prompt_only_after_one_idle_tick() {
     assert!(format!("{message:?}").contains("這張圖是什麼"));
     assert!(matches!(third, Check::Quiet { .. }));
 }
+
+// MARK: - 分支追蹤穿過鏈尾之後的 system 行(#340)
+
+fn chain_line(kind: &str, uuid: &str, parent: Option<&str>, text: &str) -> String {
+    let content: Value = if kind == "assistant" {
+        json!([{"type": "text", "text": text}])
+    } else {
+        json!(text)
+    };
+    json!({"type": kind, "uuid": uuid, "parentUuid": parent, "message": {"role": kind, "content": content}}).to_string() + "\n"
+}
+
+fn system_line(subtype: &str, uuid: &str, parent: &str) -> String {
+    json!({"type": "system", "subtype": subtype, "uuid": uuid, "parentUuid": parent}).to_string() + "\n"
+}
+
+/// 鏈尾是 assistant,後面串著 turn_duration → away_summary。
+fn session_ending_in_system_lines() -> String {
+    chain_line("user", "u1", None, "第一句")
+        + &chain_line("assistant", "a1", Some("u1"), "第一個回覆")
+        + &system_line("turn_duration", "t1", "a1")
+        + &system_line("away_summary", "s1", "t1")
+}
+
+/// 頁裡每則訊息是否含對應的文字(依序一一對應)。
+fn carries_texts(page: &ConversationPage, texts: &[&str]) -> bool {
+    page.messages.len() == texts.len() && page.messages.iter().zip(texts).all(|(message, text)| message.contains(text))
+}
+
+#[test]
+fn a_prompt_after_trailing_system_lines_is_an_increment_not_a_rewind() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("session.jsonl");
+    std::fs::write(&path, session_ending_in_system_lines()).unwrap();
+    let (_, mut stream) = snapshot(&path, AgentKind::Claude, 10, None).unwrap();
+    append(
+        &path,
+        &(chain_line("user", "u2", Some("s1"), "接續的問題") + &chain_line("assistant", "a2", Some("u2"), "接續的回覆")),
+    );
+
+    let Advance::Page(page) = advance(&path, AgentKind::Claude, &mut stream) else {
+        panic!("接在 away_summary 後的 prompt 被誤判成 rewind");
+    };
+
+    assert!(!page.reset);
+    assert!(carries_texts(&page, &["接續的問題", "接續的回覆"]), "{:?}", page.messages);
+}
+
+#[test]
+fn resuming_from_a_cursor_after_trailing_system_lines_does_not_reset() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("session.jsonl");
+    std::fs::write(&path, session_ending_in_system_lines()).unwrap();
+    let offset = file_len(&path);
+    append(
+        &path,
+        &(chain_line("user", "u2", Some("s1"), "接續的問題") + &chain_line("assistant", "a2", Some("u2"), "接續的回覆")),
+    );
+    let (head, anchor) = identity_at(&path, offset).unwrap();
+
+    let (page, _) = resume(&path, AgentKind::Claude, 10, None, offset, head, anchor).unwrap();
+
+    assert!(!page.reset, "帶游標接續時被誤判成 rewind");
+    assert!(carries_texts(&page, &["接續的問題", "接續的回覆"]), "{:?}", page.messages);
+}
+
+#[test]
+fn a_prompt_attached_to_an_earlier_line_still_restarts_after_trailing_system_lines() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("session.jsonl");
+    std::fs::write(
+        &path,
+        session_ending_in_system_lines()
+            + &chain_line("user", "u2", Some("s1"), "第二句")
+            + &chain_line("assistant", "a2", Some("u2"), "第二個回覆")
+            + &system_line("turn_duration", "t2", "a2"),
+    )
+    .unwrap();
+    let (_, mut stream) = snapshot(&path, AgentKind::Claude, 10, None).unwrap();
+    append(&path, &chain_line("user", "u2b", Some("a1"), "改寫的第二句"));
+
+    assert!(
+        matches!(advance(&path, AgentKind::Claude, &mut stream), Advance::Restart),
+        "真正的 rewind 要重設"
+    );
+}
