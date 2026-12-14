@@ -248,14 +248,26 @@ pub struct BranchTracker {
 }
 
 impl BranchTracker {
-    /// 以快照看到的行建立:只重播目前的鏈。
+    /// 以快照看到的行建立:重播目前的鏈,以及串在鏈尾之後的其他行(system、attachment…)。
     pub fn seeded(lines: &[&str]) -> Self {
         let mask = current_branch_mask(lines);
         let mut tracker = BranchTracker::default();
-        for (line, _) in lines.iter().zip(mask).filter(|(_, keep)| *keep) {
-            tracker.extend(line);
+        for (line, keep) in lines.iter().zip(mask) {
+            if keep || tracker.is_other_hanging_off_the_tail(line) {
+                tracker.extend(line);
+            }
         }
         tracker
+    }
+
+    /// 是不是接在鏈尾(或鏈尾之後的附屬行、其他行)上的其他行:快照的遮罩會丟掉它,但之後的 prompt 可能接在它後面。
+    fn is_other_hanging_off_the_tail(&self, line: &str) -> bool {
+        let Some(line) = parse(line).filter(|line| line.kind == Kind::Other) else {
+            return false;
+        };
+        line.parent
+            .as_deref()
+            .is_some_and(|parent| self.anchors.contains(parent) || self.others.contains_key(parent))
     }
 
     /// 接收一行新紀錄;`false` 表示它沒有接在目前的鏈尾(rewind)。狀態照樣前進。
