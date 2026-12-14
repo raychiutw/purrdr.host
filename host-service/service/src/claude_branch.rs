@@ -253,15 +253,15 @@ impl BranchTracker {
         let mask = current_branch_mask(lines);
         let mut tracker = BranchTracker::default();
         for (line, keep) in lines.iter().zip(mask) {
-            if keep || tracker.is_other_hanging_off_the_tail(line) {
+            if keep || tracker.continues_tail(line) {
                 tracker.extend(line);
             }
         }
         tracker
     }
 
-    /// 是不是接在鏈尾(或鏈尾之後的附屬行、其他行)上的其他行:快照的遮罩會丟掉它,但之後的 prompt 可能接在它後面。
-    fn is_other_hanging_off_the_tail(&self, line: &str) -> bool {
+    /// 快照遮罩會丟掉、但之後的 prompt 可能接在後面的行(system、attachment…串在鏈尾之後)。
+    fn continues_tail(&self, line: &str) -> bool {
         let Some(line) = parse(line).filter(|line| line.kind == Kind::Other) else {
             return false;
         };
