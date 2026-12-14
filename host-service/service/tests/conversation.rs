@@ -1154,3 +1154,39 @@ async fn max_bytes_is_clamped_so_one_read_never_takes_a_huge_range() {
     let count = ids_of(&reply["page"]).len();
     assert!((1..=16).contains(&count), "單次讀取夾到 8 MiB:{count}");
 }
+
+// MARK: - 分叉定位(#340)
+
+#[tokio::test]
+async fn open_after_a_fork_reads_the_messages_written_after_the_fork() {
+    let fixture = Fixture::claude().await;
+    let original = fixture.claude_transcript(&(user_line("u1", "分叉前") + &assistant_line("a1", "回覆一")));
+    let fork_session = "00000000-0000-0000-0000-0000000000f1";
+    let forked_from = json!({"sessionId": CLAUDE_SESSION, "messageUuid": "a1"});
+    let fork_lines = format!("{}\n{}\n", json!({"type": "session-owner"}), json!({"type": "api-request-route"}))
+        + &(user_line("u1", "分叉前") + &assistant_line("a1", "回覆一") + &user_line("u2", "分叉後") + &assistant_line("a2", "回覆二"))
+            .lines()
+            .map(|line| {
+                let mut value: Value = serde_json::from_str(line).unwrap();
+                value["forkedFrom"] = forked_from.clone();
+                value.to_string() + "\n"
+            })
+            .collect::<String>();
+    let fork = fixture.write(&format!(".claude/projects/{CLAUDE_PROJECT_FOLDER}/{fork_session}.jsonl"), &fork_lines);
+    let set = |path: &Path, seconds: u64| {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+    };
+    set(&original, 1_000);
+    set(&fork, 2_000);
+    let (mut client, path) = fixture.locate(CLAUDE_SESSION).await;
+
+    let reply = client.request(open_request("r2", "c1", &path, 10)).await;
+
+    assert_eq!(path, fork.to_string_lossy());
+    assert_eq!(ids_of(&reply["page"]), ["u1", "a1", "u2", "a2"]);
+}

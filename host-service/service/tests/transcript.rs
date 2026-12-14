@@ -901,3 +901,109 @@ fn tail_strips_images_of_a_long_line_written_in_parts_like_the_whole_line() {
         }]
     );
 }
+
+// MARK: - 分叉定位(#340)
+
+const FORK_A: &str = "00000000-0000-0000-0000-0000000000a1";
+const FORK_B: &str = "00000000-0000-0000-0000-0000000000b2";
+const FORK_C: &str = "00000000-0000-0000-0000-0000000000c3";
+
+/// 真實分叉檔的開頭:兩行沒有 forkedFrom 的中繼資料,第 3 行起每行帶 forkedFrom。
+fn fork_content(parent_session: &str) -> String {
+    let forked_from = json!({"sessionId": parent_session, "messageUuid": "m1"});
+    format!(
+        "{}\n{}\n{}\n",
+        json!({"type": "session-owner"}),
+        json!({"type": "api-request-route"}),
+        json!({"type": "user", "uuid": "u1", "forkedFrom": forked_from})
+    )
+}
+
+fn set_modified_seconds(path: &Path, seconds_since_epoch: u64) {
+    let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds_since_epoch);
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(when).unwrap();
+}
+
+impl Fixture {
+    fn claude_session_file(&self, session: &str, content: &str, modified_seconds: u64) -> PathBuf {
+        let path = self.write(&format!(".claude/projects/{CLAUDE_PROJECT_FOLDER}/{session}.jsonl"), content);
+        set_modified_seconds(&path, modified_seconds);
+        path
+    }
+
+    async fn located_path(&self) -> Value {
+        self.client().await.request(locate("r1", "id", CLAUDE_SESSION)).await["path"].clone()
+    }
+}
+
+#[tokio::test]
+async fn locate_follows_a_newer_fork_of_the_reported_claude_session() {
+    let fixture = Fixture::recorded_snapshot().await;
+    fixture.claude_session_file(CLAUDE_SESSION, "{}\n", 1_000);
+    let fork = fixture.claude_session_file(FORK_A, &fork_content(CLAUDE_SESSION), 2_000);
+
+    assert_eq!(fixture.located_path().await, json!(path_text(&fork)));
+}
+
+#[tokio::test]
+async fn locate_follows_a_fork_of_a_fork_to_the_latest() {
+    let fixture = Fixture::recorded_snapshot().await;
+    fixture.claude_session_file(CLAUDE_SESSION, "{}\n", 1_000);
+    fixture.claude_session_file(FORK_A, &fork_content(CLAUDE_SESSION), 2_000);
+    let second_fork = fixture.claude_session_file(FORK_B, &fork_content(FORK_A), 3_000);
+
+    assert_eq!(fixture.located_path().await, json!(path_text(&second_fork)));
+}
+
+#[tokio::test]
+async fn locate_picks_the_most_recently_written_of_several_forks() {
+    let fixture = Fixture::recorded_snapshot().await;
+    fixture.claude_session_file(CLAUDE_SESSION, "{}\n", 1_000);
+    fixture.claude_session_file(FORK_A, &fork_content(CLAUDE_SESSION), 3_000);
+    let newest = fixture.claude_session_file(FORK_B, &fork_content(CLAUDE_SESSION), 4_000);
+    fixture.claude_session_file(FORK_C, &fork_content(CLAUDE_SESSION), 2_000);
+
+    assert_eq!(fixture.located_path().await, json!(path_text(&newest)));
+}
+
+#[tokio::test]
+async fn locate_keeps_the_original_when_it_is_newer_than_its_forks() {
+    let fixture = Fixture::recorded_snapshot().await;
+    let original = fixture.claude_session_file(CLAUDE_SESSION, "{}\n", 5_000);
+    fixture.claude_session_file(FORK_A, &fork_content(CLAUDE_SESSION), 2_000);
+
+    assert_eq!(fixture.located_path().await, json!(path_text(&original)));
+}
+
+#[tokio::test]
+async fn locate_uses_a_fork_when_the_reported_session_file_is_missing() {
+    let fixture = Fixture::recorded_snapshot().await;
+    let fork = fixture.claude_session_file(FORK_A, &fork_content(CLAUDE_SESSION), 2_000);
+
+    assert_eq!(fixture.located_path().await, json!(path_text(&fork)));
+}
+
+#[tokio::test]
+async fn locate_ignores_forks_in_other_project_folders_and_subagent_folders() {
+    let fixture = Fixture::recorded_snapshot().await;
+    let original = fixture.claude_session_file(CLAUDE_SESSION, "{}\n", 1_000);
+    let other_project = fixture.write(&format!(".claude/projects/-other-project/{FORK_A}.jsonl"), &fork_content(CLAUDE_SESSION));
+    set_modified_seconds(&other_project, 2_000);
+    let subagent = fixture.write(
+        &format!(".claude/projects/{CLAUDE_PROJECT_FOLDER}/{CLAUDE_SESSION}/subagents/{FORK_B}.jsonl"),
+        &fork_content(CLAUDE_SESSION),
+    );
+    set_modified_seconds(&subagent, 2_000);
+
+    assert_eq!(fixture.located_path().await, json!(path_text(&original)));
+}
+
+#[tokio::test]
+async fn locate_survives_forked_from_cycles_and_unreadable_fork_heads() {
+    let fixture = Fixture::recorded_snapshot().await;
+    fixture.claude_session_file(CLAUDE_SESSION, &fork_content(FORK_A), 1_000);
+    let cyclic_fork = fixture.claude_session_file(FORK_A, &fork_content(CLAUDE_SESSION), 2_000);
+    fixture.claude_session_file(FORK_B, "這不是 JSON\n\u{0}\u{1}\n", 3_000);
+
+    assert_eq!(fixture.located_path().await, json!(path_text(&cyclic_fork)));
+}
