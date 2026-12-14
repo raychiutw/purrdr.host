@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::agent_kind::AgentKind;
+use crate::claude_fork;
 use crate::herdr_socket::{Platform, SocketEnvironment};
 
 /// 找對話紀錄用到的位置;沒設定的變數用各 agent 的預設。
@@ -896,8 +897,8 @@ pub(crate) fn codex_home(environment: &TranscriptEnvironment) -> PathBuf {
     environment.codex_home.clone().unwrap_or_else(|| home_relative(environment, &[".codex"]))
 }
 
-/// `<設定目錄>/projects/<cwd 轉成的資料夾名>/<id>.jsonl`;不在時找其他專案資料夾的同名檔(worktree,§4.1)。
-pub(crate) fn locate_claude(environment: &TranscriptEnvironment, session_id: &str, cwd: &str) -> PathBuf {
+/// `<設定目錄>/projects/<cwd 轉成的資料夾名>/<id>.jsonl`;不在時找其他專案資料夾的同名檔(worktree,§4.1)。不追分叉。
+pub(crate) fn locate_claude_original(environment: &TranscriptEnvironment, session_id: &str, cwd: &str) -> PathBuf {
     let projects = claude_projects(environment);
     let file_name = format!("{session_id}.jsonl");
     let expected = projects.join(claude_project_folder(cwd)).join(&file_name);
@@ -913,6 +914,12 @@ pub(crate) fn locate_claude(environment: &TranscriptEnvironment, session_id: &st
         .map(|folder| folder.join(&file_name))
         .find(|candidate| candidate.is_file())
         .unwrap_or(expected)
+}
+
+/// 原檔的定位,再追到 session 被分叉後仍在增長的分叉檔(#340)。
+pub(crate) fn locate_claude(environment: &TranscriptEnvironment, session_id: &str, cwd: &str) -> PathBuf {
+    let original = locate_claude_original(environment, session_id, cwd);
+    claude_fork::follow_forks(&original, session_id)
 }
 
 /// Claude Code 2.1.280 起的資料夾名規則(R-I11):不是 `[A-Za-z0-9]` 的 UTF-16 code unit 換成 `-`;超過 200 字時取前

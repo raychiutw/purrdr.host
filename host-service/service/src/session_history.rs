@@ -37,7 +37,7 @@ pub(crate) fn list(environment: &TranscriptEnvironment, cwd: &str, kind: Resumab
 /// 這個 session 的對話紀錄是否存在(續接前確認;herdr 對不存在的 session 一樣回已啟動)。
 pub(crate) fn exists(environment: &TranscriptEnvironment, kind: ResumableAgentKind, id: &str) -> bool {
     match kind {
-        ResumableAgentKind::Claude => transcript::locate_claude(environment, id, "").is_file(),
+        ResumableAgentKind::Claude => transcript::locate_claude_original(environment, id, "").is_file(),
         ResumableAgentKind::Codex => matches!(transcript::locate_codex(environment, id, None), Ok(_) | Err(TranscriptFailure::Ambiguous)),
         ResumableAgentKind::Unrecognized => false,
     }
