@@ -240,6 +240,30 @@ async fn a_session_without_a_transcript_is_not_started() {
 }
 
 #[tokio::test]
+async fn a_session_whose_original_file_is_gone_is_not_resumed_through_its_fork() {
+    let home = claude_home();
+    let missing_original = "00000000-0000-0000-0000-00000000f0f0";
+    let projects = home.path().join(".claude").join("projects").join(claude_project_folder(&project_folder()));
+    let forked_from = json!({"sessionId": missing_original, "messageUuid": "m1"});
+    write(
+        &projects.join(format!("{NEWER}.jsonl")),
+        &[json!({"type": "user", "uuid": "u1", "forkedFrom": forked_from, "message": {"role": "user", "content": "fork"}})],
+        at(1_763_800_000),
+    );
+    let herdr = plain_herdr().await;
+    let (_service, mut client) = connected(&herdr, &home).await;
+
+    let reply = client
+        .request(json!({
+            "type": "agent.start", "request_id": "r2", "pane_id": "w9:p1", "name": "garden-missing", "kind": "claude",
+            "resume_session": missing_original,
+        }))
+        .await;
+
+    assert_eq!(reply["code"], "transcript_absent");
+}
+
+#[tokio::test]
 async fn unsafe_ids_and_other_agents_cannot_resume() {
     for (kind, session) in [
         ("claude", "../../etc/passwd"),
