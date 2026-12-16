@@ -1,0 +1,2066 @@
+{
+  "description": "agent.controls 的共用案例(raychiutw/purrdr.host#344、purrdr.ios#1401):輸入是主機取得的三種來源(對話紀錄的最新狀態 transcript、Antigravity 包裝存的 status line 檔 statusFile 原文、畫面文字 screen),輸出是 agent.controls.result 的控制欄位。優先序只在主機,app 不重算。Rust 測試(src/agent_controls/tests.rs)與 app 的共用案例測試讀同一份。",
+  "now": 1800000000,
+  "statusFileRetentionSeconds": 604800,
+  "cases": [
+    {
+      "name": "Claude:對話紀錄的模型、effort、權限模式",
+      "agent": "claude",
+      "transcript": {
+        "model": "claude-opus-5-5",
+        "effort": "medium",
+        "permission_mode": "plan",
+        "observed_permission_modes": [
+          "plan"
+        ]
+      },
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "claude-opus-5-5",
+          "source": "transcript"
+        },
+        "effort": {
+          "state": "known",
+          "value": "medium",
+          "source": "transcript"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "plan",
+          "source": "transcript"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Claude:effort 大小寫統一成小寫",
+      "agent": "claude",
+      "transcript": {
+        "model": "claude-opus-5-5",
+        "effort": "XHigh",
+        "permission_mode": "plan",
+        "observed_permission_modes": [
+          "plan"
+        ]
+      },
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "claude-opus-5-5",
+          "source": "transcript"
+        },
+        "effort": {
+          "state": "known",
+          "value": "xhigh",
+          "source": "transcript"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "plan",
+          "source": "transcript"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Claude:畫面有明確標示(accept edits on)時蓋過尚未更新的對話紀錄",
+      "agent": "claude",
+      "transcript": {
+        "model": "claude-opus-5-5",
+        "effort": "medium",
+        "permission_mode": "plan",
+        "observed_permission_modes": [
+          "plan"
+        ]
+      },
+      "screen": "╭──────────────╮\n│ > ▌          │\n╰──────────────╯\n  ⏵⏵ accept edits on (shift+tab to cycle)\n",
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "claude-opus-5-5",
+          "source": "transcript"
+        },
+        "effort": {
+          "state": "known",
+          "value": "medium",
+          "source": "transcript"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "acceptEdits",
+          "source": "screen"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Claude:畫面標示 ⏸ plan mode on (shift+tab to cycle)",
+      "agent": "claude",
+      "screen": "╭──────────────╮\n│ > ▌          │\n╰──────────────╯\n  ⏸ plan mode on (shift+tab to cycle)\n",
+      "expect": {
+        "model": {
+          "state": "unknown"
+        },
+        "effort": {
+          "state": "unknown"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "plan",
+          "source": "screen"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Claude:畫面標示 ⏸ manual mode on",
+      "agent": "claude",
+      "screen": "╭──────────────╮\n│ > ▌          │\n╰──────────────╯\n  ⏸ manual mode on\n",
+      "expect": {
+        "model": {
+          "state": "unknown"
+        },
+        "effort": {
+          "state": "unknown"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "normal",
+          "source": "screen"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Claude:畫面標示 ⏵⏵ don't ask on (shift+tab to cycle)",
+      "agent": "claude",
+      "screen": "╭──────────────╮\n│ > ▌          │\n╰──────────────╯\n  ⏵⏵ don't ask on (shift+tab to cycle)\n",
+      "expect": {
+        "model": {
+          "state": "unknown"
+        },
+        "effort": {
+          "state": "unknown"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "dontAsk",
+          "source": "screen"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Claude:畫面標示 ⏵⏵ don’t ask on (shift+tab to cycle)",
+      "agent": "claude",
+      "screen": "╭──────────────╮\n│ > ▌          │\n╰──────────────╯\n  ⏵⏵ don’t ask on (shift+tab to cycle)\n",
+      "expect": {
+        "model": {
+          "state": "unknown"
+        },
+        "effort": {
+          "state": "unknown"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "dontAsk",
+          "source": "screen"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Claude:畫面標示 ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents",
+      "agent": "claude",
+      "screen": "╭──────────────╮\n│ > ▌          │\n╰──────────────╯\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents\n",
+      "expect": {
+        "model": {
+          "state": "unknown"
+        },
+        "effort": {
+          "state": "unknown"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "bypassPermissions",
+          "source": "screen"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan",
+          "bypassPermissions"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Claude:畫面標示 ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt",
+      "agent": "claude",
+      "screen": "╭──────────────╮\n│ > ▌          │\n╰──────────────╯\n  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt\n",
+      "expect": {
+        "model": {
+          "state": "unknown"
+        },
+        "effort": {
+          "state": "unknown"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "auto",
+          "source": "screen"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan",
+          "auto"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Claude:畫面只能推測一般模式(? for shortcuts)時以對話紀錄為準",
+      "agent": "claude",
+      "transcript": {
+        "model": "claude-opus-5-5",
+        "effort": "medium",
+        "permission_mode": "plan",
+        "observed_permission_modes": [
+          "plan"
+        ]
+      },
+      "screen": "╭──────────────╮\n│ > ▌          │\n╰──────────────╯\n  ? for shortcuts\n",
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "claude-opus-5-5",
+          "source": "transcript"
+        },
+        "effort": {
+          "state": "known",
+          "value": "medium",
+          "source": "transcript"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "plan",
+          "source": "transcript"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Claude:對話紀錄沒有模式、畫面推測一般模式",
+      "agent": "claude",
+      "screen": "╭──────────────╮\n│ > ▌          │\n╰──────────────╯\n  ? for shortcuts\n",
+      "expect": {
+        "model": {
+          "state": "unknown"
+        },
+        "effort": {
+          "state": "unknown"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "normal",
+          "source": "screen"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Claude:自訂 status line 蓋掉標示,閒置輸入框推測一般模式",
+      "agent": "claude",
+      "screen": "⏺ All set.\n\n────────────────────────────────────────\n❯ \n────────────────────────────────────────\n  ledger · Opus 5.5 · ctx 12%\n",
+      "expect": {
+        "model": {
+          "state": "unknown"
+        },
+        "effort": {
+          "state": "unknown"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "normal",
+          "source": "screen"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Claude:自訂 status line 下有明確標示時以標示為準",
+      "agent": "claude",
+      "screen": "────────────────────────────────────────\n❯ \n────────────────────────────────────────\n  ledger ctx 12% · ⏸ plan mode on\n",
+      "expect": {
+        "model": {
+          "state": "unknown"
+        },
+        "effort": {
+          "state": "unknown"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "plan",
+          "source": "screen"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Claude:編號選項的對話框不是閒置輸入框,認不出就是 unknown",
+      "agent": "claude",
+      "screen": "────────────────────────────────────────\n ❯ 1. Yes\n   2. No\n────────────────────────────────────────\n",
+      "expect": {
+        "model": {
+          "state": "unknown"
+        },
+        "effort": {
+          "state": "unknown"
+        },
+        "permission_mode": {
+          "state": "unknown"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Claude:不是輸入畫面(終端機)認不出,沒有紀錄就是 unknown",
+      "agent": "claude",
+      "screen": "$ ls\nfile.txt\n",
+      "expect": {
+        "model": {
+          "state": "unknown"
+        },
+        "effort": {
+          "state": "unknown"
+        },
+        "permission_mode": {
+          "state": "unknown"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Claude:什麼來源都沒有,全部 unknown",
+      "agent": "claude",
+      "expect": {
+        "model": {
+          "state": "unknown"
+        },
+        "effort": {
+          "state": "unknown"
+        },
+        "permission_mode": {
+          "state": "unknown"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Claude:這段對話看過略過權限與自動才列入選項,依輪替順序",
+      "agent": "claude",
+      "transcript": {
+        "model": "claude-opus-5-5",
+        "effort": "medium",
+        "permission_mode": "normal",
+        "observed_permission_modes": [
+          "auto",
+          "bypassPermissions",
+          "normal"
+        ]
+      },
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "claude-opus-5-5",
+          "source": "transcript"
+        },
+        "effort": {
+          "state": "known",
+          "value": "medium",
+          "source": "transcript"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "normal",
+          "source": "transcript"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan",
+          "bypassPermissions",
+          "auto"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Claude:目前是 dontAsk 時照實回報目前值,但選項只列可切換的模式",
+      "agent": "claude",
+      "transcript": {
+        "model": "claude-opus-5-5",
+        "effort": "medium",
+        "permission_mode": "dontAsk",
+        "observed_permission_modes": [
+          "dontAsk"
+        ]
+      },
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "claude-opus-5-5",
+          "source": "transcript"
+        },
+        "effort": {
+          "state": "known",
+          "value": "medium",
+          "source": "transcript"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "dontAsk",
+          "source": "transcript"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Claude:目前是 dontAsk 時照實回報目前值,但選項只列可切換的模式",
+      "agent": "claude",
+      "transcript": {
+        "model": "claude-opus-5-5",
+        "effort": "medium",
+        "permission_mode": "plan",
+        "observed_permission_modes": [
+          "dontAsk",
+          "plan"
+        ]
+      },
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "claude-opus-5-5",
+          "source": "transcript"
+        },
+        "effort": {
+          "state": "known",
+          "value": "medium",
+          "source": "transcript"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "plan",
+          "source": "transcript"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Antigravity:status line 檔有模式、模型、effort,模型名去掉括號",
+      "agent": "agy",
+      "statusFile": {
+        "captured_at": 1799999940,
+        "session_id": "agy-1",
+        "status_line_input": {
+          "context_window": {
+            "used_percentage": 12.5,
+            "context_window_size": 1000000
+          },
+          "model": {
+            "id": "Gemini 4 Neon (Medium)",
+            "display_name": "Gemini 4 Neon (Medium)",
+            "effort": "medium"
+          },
+          "cycle_mode": "plan"
+        }
+      },
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "Gemini 4 Neon",
+          "display": "Gemini 4 Neon",
+          "source": "status_line"
+        },
+        "effort": {
+          "state": "known",
+          "value": "medium",
+          "source": "status_line"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "plan",
+          "source": "status_line"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan",
+          "auto"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Antigravity:status line 檔沒有 cycle_mode 代表 default 模式",
+      "agent": "agy",
+      "statusFile": {
+        "captured_at": 1799999940,
+        "session_id": "agy-1",
+        "status_line_input": {
+          "context_window": {
+            "used_percentage": 12.5,
+            "context_window_size": 1000000
+          },
+          "model": {
+            "id": "Gemini 4 Neon (Medium)",
+            "display_name": "Gemini 4 Neon (Medium)",
+            "effort": "medium"
+          }
+        }
+      },
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "Gemini 4 Neon",
+          "display": "Gemini 4 Neon",
+          "source": "status_line"
+        },
+        "effort": {
+          "state": "known",
+          "value": "medium",
+          "source": "status_line"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "normal",
+          "source": "status_line"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan",
+          "auto"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Antigravity:accept-edits、auto 的 cycle_mode",
+      "agent": "agy",
+      "statusFile": {
+        "captured_at": 1799999940,
+        "session_id": "agy-1",
+        "status_line_input": {
+          "context_window": {
+            "used_percentage": 12.5,
+            "context_window_size": 1000000
+          },
+          "model": {
+            "id": "Gemini 4 Neon (Medium)",
+            "display_name": "Gemini 4 Neon (Medium)",
+            "effort": "medium"
+          },
+          "cycle_mode": "accept-edits"
+        }
+      },
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "Gemini 4 Neon",
+          "display": "Gemini 4 Neon",
+          "source": "status_line"
+        },
+        "effort": {
+          "state": "known",
+          "value": "medium",
+          "source": "status_line"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "acceptEdits",
+          "source": "status_line"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan",
+          "auto"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Antigravity:effort 也認根層的 effort.level 與字串",
+      "agent": "agy",
+      "statusFile": {
+        "captured_at": 1799999940,
+        "session_id": "agy-1",
+        "status_line_input": {
+          "context_window": {
+            "used_percentage": 12.5,
+            "context_window_size": 1000000
+          },
+          "model": {
+            "id": "Gemini 4 Neon (Medium)",
+            "display_name": "Gemini 4 Neon (Medium)"
+          },
+          "cycle_mode": "auto",
+          "effort": {
+            "level": "high"
+          }
+        }
+      },
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "Gemini 4 Neon",
+          "display": "Gemini 4 Neon",
+          "source": "status_line"
+        },
+        "effort": {
+          "state": "known",
+          "value": "high",
+          "source": "status_line"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "auto",
+          "source": "status_line"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan",
+          "auto"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Antigravity:超過 7 天的 status line 檔不採用,改看畫面",
+      "agent": "agy",
+      "statusFile": {
+        "captured_at": 1799308800,
+        "session_id": "agy-1",
+        "status_line_input": {
+          "context_window": {
+            "used_percentage": 12.5,
+            "context_window_size": 1000000
+          },
+          "model": {
+            "id": "Gemini 4 Neon (Medium)",
+            "display_name": "Gemini 4 Neon (Medium)",
+            "effort": "medium"
+          },
+          "cycle_mode": "plan"
+        }
+      },
+      "screen": "> \n────────────────────\n? for shortcuts            auto · Gemini 4 Neon · medium\n",
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "Gemini 4 Neon",
+          "display": "Gemini 4 Neon",
+          "source": "status_line"
+        },
+        "effort": {
+          "state": "known",
+          "value": "medium",
+          "source": "status_line"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "auto",
+          "source": "status_line"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan",
+          "auto"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Antigravity:status line 檔優先於畫面",
+      "agent": "agy",
+      "statusFile": {
+        "captured_at": 1799999940,
+        "session_id": "agy-1",
+        "status_line_input": {
+          "context_window": {
+            "used_percentage": 12.5,
+            "context_window_size": 1000000
+          },
+          "model": {
+            "id": "Gemini 4 Neon (Medium)",
+            "display_name": "Gemini 4 Neon (Medium)",
+            "effort": "medium"
+          },
+          "cycle_mode": "plan"
+        }
+      },
+      "screen": "> \n────────────────────\n? for shortcuts            auto · Gemini 4 Flash · low\n",
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "Gemini 4 Neon",
+          "display": "Gemini 4 Neon",
+          "source": "status_line"
+        },
+        "effort": {
+          "state": "known",
+          "value": "medium",
+          "source": "status_line"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "plan",
+          "source": "status_line"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan",
+          "auto"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Antigravity:不認得的 cycle_mode 退回畫面的模式",
+      "agent": "agy",
+      "statusFile": {
+        "captured_at": 1799999940,
+        "session_id": "agy-1",
+        "status_line_input": {
+          "context_window": {
+            "used_percentage": 12.5,
+            "context_window_size": 1000000
+          },
+          "model": {
+            "id": "Gemini 4 Neon (Medium)",
+            "display_name": "Gemini 4 Neon (Medium)",
+            "effort": "medium"
+          },
+          "cycle_mode": "future-mode"
+        }
+      },
+      "screen": "> \n────────────────────\n? for shortcuts            auto · Gemini 4 Neon · medium\n",
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "Gemini 4 Neon",
+          "display": "Gemini 4 Neon",
+          "source": "status_line"
+        },
+        "effort": {
+          "state": "known",
+          "value": "medium",
+          "source": "status_line"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "auto",
+          "source": "status_line"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan",
+          "auto"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Antigravity:畫面狀態列 auto · Gemini 4 Neon · medium",
+      "agent": "agy",
+      "screen": "> \n────────────────────\n? for shortcuts            auto · Gemini 4 Neon · medium\n",
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "Gemini 4 Neon",
+          "display": "Gemini 4 Neon",
+          "source": "status_line"
+        },
+        "effort": {
+          "state": "known",
+          "value": "medium",
+          "source": "status_line"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "auto",
+          "source": "status_line"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan",
+          "auto"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Antigravity:畫面狀態列 plan · Gemini 4 Neon · medium",
+      "agent": "agy",
+      "screen": "> \n────────────────────\n? for shortcuts            plan · Gemini 4 Neon · medium\n",
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "Gemini 4 Neon",
+          "display": "Gemini 4 Neon",
+          "source": "status_line"
+        },
+        "effort": {
+          "state": "known",
+          "value": "medium",
+          "source": "status_line"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "plan",
+          "source": "status_line"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan",
+          "auto"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Antigravity:畫面狀態列 accept-edits · Gemini 4 Neon · medium",
+      "agent": "agy",
+      "screen": "> \n────────────────────\n? for shortcuts            accept-edits · Gemini 4 Neon · medium\n",
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "Gemini 4 Neon",
+          "display": "Gemini 4 Neon",
+          "source": "status_line"
+        },
+        "effort": {
+          "state": "known",
+          "value": "medium",
+          "source": "status_line"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "acceptEdits",
+          "source": "status_line"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan",
+          "auto"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Antigravity:畫面狀態列 Gemini 4 Neon · medium",
+      "agent": "agy",
+      "screen": "> \n────────────────────\n? for shortcuts            Gemini 4 Neon · medium\n",
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "Gemini 4 Neon",
+          "display": "Gemini 4 Neon",
+          "source": "status_line"
+        },
+        "effort": {
+          "state": "known",
+          "value": "medium",
+          "source": "status_line"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "normal",
+          "source": "status_line"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan",
+          "auto"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Antigravity:畫面狀態列 Gemini 4 Neon · medium",
+      "agent": "agy",
+      "screen": "> \n────────────────────\nesc to cancel            Gemini 4 Neon · medium\n",
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "Gemini 4 Neon",
+          "display": "Gemini 4 Neon",
+          "source": "status_line"
+        },
+        "effort": {
+          "state": "known",
+          "value": "medium",
+          "source": "status_line"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "normal",
+          "source": "status_line"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan",
+          "auto"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Antigravity:模型名含版本點與連字號,effort 認 xhigh",
+      "agent": "agy",
+      "screen": "> \n────────────────────\n? for shortcuts            plan · Gemini 3.5 Flash-Lite · xhigh\n",
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "Gemini 3.5 Flash-Lite",
+          "display": "Gemini 3.5 Flash-Lite",
+          "source": "status_line"
+        },
+        "effort": {
+          "state": "known",
+          "value": "xhigh",
+          "source": "status_line"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "plan",
+          "source": "status_line"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan",
+          "auto"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Antigravity:effort 不認得(fast)就整行不算,沒有紀錄時全部 unknown",
+      "agent": "agy",
+      "screen": "? for shortcuts            auto · Some Model · fast\n",
+      "expect": {
+        "model": {
+          "state": "unknown"
+        },
+        "effort": {
+          "state": "unknown"
+        },
+        "permission_mode": {
+          "state": "unknown"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan",
+          "auto"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Antigravity:只認畫面最底下一行,回覆文字裡的「a · b · medium」不算",
+      "agent": "agy",
+      "screen": "Result: auto · Gemini 4 Neon · low\nmore text\n",
+      "expect": {
+        "model": {
+          "state": "unknown"
+        },
+        "effort": {
+          "state": "unknown"
+        },
+        "permission_mode": {
+          "state": "unknown"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan",
+          "auto"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Antigravity:狀態列不在最後一行就不算",
+      "agent": "agy",
+      "screen": "? for shortcuts            plan · Gemini 4 Neon · high\nResult: auto · Gemini 4 Neon · low\n",
+      "expect": {
+        "model": {
+          "state": "unknown"
+        },
+        "effort": {
+          "state": "unknown"
+        },
+        "permission_mode": {
+          "state": "unknown"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan",
+          "auto"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Antigravity:畫面讀不到時模型退回對話紀錄,effort 與模式 unknown",
+      "agent": "agy",
+      "transcript": {
+        "model": "Gemini 4 Neon"
+      },
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "Gemini 4 Neon",
+          "source": "transcript"
+        },
+        "effort": {
+          "state": "unknown"
+        },
+        "permission_mode": {
+          "state": "unknown"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan",
+          "auto"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Antigravity:畫面最後一行取最後一個非空行",
+      "agent": "agy",
+      "screen": "? for shortcuts            plan · Gemini 4 Neon · high\n\n  \n",
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "Gemini 4 Neon",
+          "display": "Gemini 4 Neon",
+          "source": "status_line"
+        },
+        "effort": {
+          "state": "known",
+          "value": "high",
+          "source": "status_line"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "plan",
+          "source": "status_line"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan",
+          "auto"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Codex:模型、effort、核准政策來自對話紀錄,沒有權限模式",
+      "agent": "codex",
+      "transcript": {
+        "model": "gpt-5.5",
+        "effort": "high",
+        "approval_policy": "on-request"
+      },
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "gpt-5.5",
+          "source": "transcript"
+        },
+        "effort": {
+          "state": "known",
+          "value": "high",
+          "source": "transcript"
+        },
+        "permission_mode": {
+          "state": "unsupported"
+        },
+        "permission_mode_options": [],
+        "effort_options": [],
+        "approval_policy": "on-request"
+      }
+    },
+    {
+      "name": "Codex:對話紀錄還沒有內容(第一則訊息送出前)model 與 effort 是 unknown",
+      "agent": "codex",
+      "expect": {
+        "model": {
+          "state": "unknown"
+        },
+        "effort": {
+          "state": "unknown"
+        },
+        "permission_mode": {
+          "state": "unsupported"
+        },
+        "permission_mode_options": [],
+        "effort_options": []
+      }
+    },
+    {
+      "name": "Grok:有模型,沒有 effort 與權限模式",
+      "agent": "grok",
+      "transcript": {
+        "model": "grok-5",
+        "effort": "high"
+      },
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "grok-5",
+          "source": "transcript"
+        },
+        "effort": {
+          "state": "unsupported"
+        },
+        "permission_mode": {
+          "state": "unsupported"
+        },
+        "permission_mode_options": [],
+        "effort_options": []
+      }
+    },
+    {
+      "name": "Pi:有模型與 effort,沒有權限模式",
+      "agent": "pi",
+      "transcript": {
+        "model": "pi-large",
+        "effort": "low"
+      },
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "pi-large",
+          "source": "transcript"
+        },
+        "effort": {
+          "state": "known",
+          "value": "low",
+          "source": "transcript"
+        },
+        "permission_mode": {
+          "state": "unsupported"
+        },
+        "permission_mode_options": [],
+        "effort_options": []
+      }
+    },
+    {
+      "name": "Pane 上沒有認得的 Agent:全部 unsupported",
+      "agent": "none",
+      "transcript": {
+        "model": "ignored"
+      },
+      "expect": {
+        "model": {
+          "state": "unsupported"
+        },
+        "effort": {
+          "state": "unsupported"
+        },
+        "permission_mode": {
+          "state": "unsupported"
+        },
+        "permission_mode_options": [],
+        "effort_options": []
+      }
+    },
+    {
+      "name": "Claude:effort 可選項依目前模型照模型目錄(取最長的 id 前綴)",
+      "agent": "claude",
+      "transcript": {
+        "model": "claude-opus-5-5",
+        "effort": "low",
+        "permission_mode": "plan",
+        "observed_permission_modes": []
+      },
+      "modelCatalog": {
+        "catalog": {
+          "config": {
+            "models": [
+              {
+                "id": "claude-opus-5",
+                "name": "Opus",
+                "thinking": {
+                  "effort_options": [
+                    {
+                      "id": "low"
+                    },
+                    {
+                      "id": "Medium"
+                    },
+                    {
+                      "id": "high"
+                    },
+                    {
+                      "id": "xhigh"
+                    },
+                    {
+                      "id": "max"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "claude-opus-5-5",
+                "name": "Opus 5.5",
+                "thinking": {
+                  "effort_options": [
+                    {
+                      "id": "low"
+                    },
+                    {
+                      "id": "medium"
+                    },
+                    {
+                      "id": "high"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "claude-haiku-5-5",
+                "name": "Haiku"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "claude-opus-5-5",
+          "source": "transcript"
+        },
+        "effort": {
+          "state": "known",
+          "value": "low",
+          "source": "transcript"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "plan",
+          "source": "transcript"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "effort_options_source": "catalog"
+      }
+    },
+    {
+      "name": "Claude:目錄裡只有較短的前綴時用它,分級小寫",
+      "agent": "claude",
+      "transcript": {
+        "model": "claude-opus-5-1",
+        "effort": "low",
+        "permission_mode": "plan",
+        "observed_permission_modes": []
+      },
+      "modelCatalog": {
+        "catalog": {
+          "config": {
+            "models": [
+              {
+                "id": "claude-opus-5",
+                "name": "Opus",
+                "thinking": {
+                  "effort_options": [
+                    {
+                      "id": "low"
+                    },
+                    {
+                      "id": "Medium"
+                    },
+                    {
+                      "id": "high"
+                    },
+                    {
+                      "id": "xhigh"
+                    },
+                    {
+                      "id": "max"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "claude-opus-5-5",
+                "name": "Opus 5.5",
+                "thinking": {
+                  "effort_options": [
+                    {
+                      "id": "low"
+                    },
+                    {
+                      "id": "medium"
+                    },
+                    {
+                      "id": "high"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "claude-haiku-5-5",
+                "name": "Haiku"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "claude-opus-5-1",
+          "source": "transcript"
+        },
+        "effort": {
+          "state": "known",
+          "value": "low",
+          "source": "transcript"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "plan",
+          "source": "transcript"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "catalog"
+      }
+    },
+    {
+      "name": "Claude:模型不在目錄裡,給預設五級並標明是預設",
+      "agent": "claude",
+      "transcript": {
+        "model": "claude-future-9",
+        "effort": "low",
+        "permission_mode": "plan",
+        "observed_permission_modes": []
+      },
+      "modelCatalog": {
+        "catalog": {
+          "config": {
+            "models": [
+              {
+                "id": "claude-opus-5",
+                "name": "Opus",
+                "thinking": {
+                  "effort_options": [
+                    {
+                      "id": "low"
+                    },
+                    {
+                      "id": "Medium"
+                    },
+                    {
+                      "id": "high"
+                    },
+                    {
+                      "id": "xhigh"
+                    },
+                    {
+                      "id": "max"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "claude-opus-5-5",
+                "name": "Opus 5.5",
+                "thinking": {
+                  "effort_options": [
+                    {
+                      "id": "low"
+                    },
+                    {
+                      "id": "medium"
+                    },
+                    {
+                      "id": "high"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "claude-haiku-5-5",
+                "name": "Haiku"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "claude-future-9",
+          "source": "transcript"
+        },
+        "effort": {
+          "state": "known",
+          "value": "low",
+          "source": "transcript"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "plan",
+          "source": "transcript"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Claude:目錄裡的模型沒有 thinking 資料,給預設五級並標明是預設",
+      "agent": "claude",
+      "transcript": {
+        "model": "claude-haiku-5-5",
+        "effort": "low",
+        "permission_mode": "plan",
+        "observed_permission_modes": []
+      },
+      "modelCatalog": {
+        "catalog": {
+          "config": {
+            "models": [
+              {
+                "id": "claude-opus-5",
+                "name": "Opus",
+                "thinking": {
+                  "effort_options": [
+                    {
+                      "id": "low"
+                    },
+                    {
+                      "id": "Medium"
+                    },
+                    {
+                      "id": "high"
+                    },
+                    {
+                      "id": "xhigh"
+                    },
+                    {
+                      "id": "max"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "claude-opus-5-5",
+                "name": "Opus 5.5",
+                "thinking": {
+                  "effort_options": [
+                    {
+                      "id": "low"
+                    },
+                    {
+                      "id": "medium"
+                    },
+                    {
+                      "id": "high"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "claude-haiku-5-5",
+                "name": "Haiku"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "claude-haiku-5-5",
+          "source": "transcript"
+        },
+        "effort": {
+          "state": "known",
+          "value": "low",
+          "source": "transcript"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "plan",
+          "source": "transcript"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Claude:沒有模型目錄,給預設五級並標明是預設",
+      "agent": "claude",
+      "transcript": {
+        "model": "claude-opus-5-5",
+        "effort": "low",
+        "permission_mode": "plan",
+        "observed_permission_modes": []
+      },
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "claude-opus-5-5",
+          "source": "transcript"
+        },
+        "effort": {
+          "state": "known",
+          "value": "low",
+          "source": "transcript"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "plan",
+          "source": "transcript"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Antigravity:effort 可選項沒有模型目錄可查,給預設五級並標明是預設",
+      "agent": "agy",
+      "modelCatalog": {
+        "catalog": {
+          "config": {
+            "models": [
+              {
+                "id": "claude-opus-5",
+                "name": "Opus",
+                "thinking": {
+                  "effort_options": [
+                    {
+                      "id": "low"
+                    },
+                    {
+                      "id": "Medium"
+                    },
+                    {
+                      "id": "high"
+                    },
+                    {
+                      "id": "xhigh"
+                    },
+                    {
+                      "id": "max"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "claude-opus-5-5",
+                "name": "Opus 5.5",
+                "thinking": {
+                  "effort_options": [
+                    {
+                      "id": "low"
+                    },
+                    {
+                      "id": "medium"
+                    },
+                    {
+                      "id": "high"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "claude-haiku-5-5",
+                "name": "Haiku"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "model": {
+          "state": "unknown"
+        },
+        "effort": {
+          "state": "unknown"
+        },
+        "permission_mode": {
+          "state": "unknown"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan",
+          "auto"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Claude:畫面明確標示一般模式時蓋過對話紀錄的 plan(行為變更:app 以前以紀錄為準)",
+      "agent": "claude",
+      "transcript": {
+        "model": "claude-opus-5-5",
+        "effort": "low",
+        "permission_mode": "plan",
+        "observed_permission_modes": []
+      },
+      "screen": "  ⏵ manual mode on (shift+tab to cycle)\n",
+      "expect": {
+        "model": {
+          "state": "known",
+          "value": "claude-opus-5-5",
+          "source": "transcript"
+        },
+        "effort": {
+          "state": "known",
+          "value": "low",
+          "source": "transcript"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "normal",
+          "source": "screen"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    }
+  ]
+}

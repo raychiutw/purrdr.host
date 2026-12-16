@@ -14,13 +14,23 @@ pub(crate) enum Interpretation {
     QuestionResult,
     /// 委派(subagent／workflow)工具的結果。
     DelegationResult,
+    /// `agent.controls` 讀不出某項控制(`agent` 是固定的 Agent 種類名稱、`control` 是固定的控制名稱)。
+    AgentControl { agent: &'static str, control: &'static str },
 }
 
 impl Interpretation {
-    fn label(self) -> &'static str {
+    fn label(self) -> String {
         match self {
-            Self::QuestionResult => "question result",
-            Self::DelegationResult => "delegation result",
+            Self::QuestionResult => "question result".to_owned(),
+            Self::DelegationResult => "delegation result".to_owned(),
+            Self::AgentControl { control, .. } => format!("agent control {control}"),
+        }
+    }
+
+    fn agent(self) -> &'static str {
+        match self {
+            Self::AgentControl { agent, .. } => agent,
+            _ => "claude",
         }
     }
 }
@@ -46,7 +56,13 @@ impl Notes {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert((interpretation, version.to_owned()));
-        first_time.then(|| format!("conversation: unrecognized {} (agent=claude, version={version})", interpretation.label()))
+        first_time.then(|| {
+            format!(
+                "conversation: unrecognized {} (agent={}, version={version})",
+                interpretation.label(),
+                interpretation.agent()
+            )
+        })
     }
 }
 
@@ -97,5 +113,30 @@ mod tests {
             "過長的也是 unknown,已記過"
         );
         assert!(notes.message(Interpretation::QuestionResult, None).is_none());
+    }
+
+    #[test]
+    fn an_agent_control_is_noted_once_per_agent_control_and_version() {
+        let notes = Notes::default();
+        let model = Interpretation::AgentControl {
+            agent: "agy",
+            control: "model",
+        };
+        assert_eq!(
+            notes.message(model, Some("1.5.20")).as_deref(),
+            Some("conversation: unrecognized agent control model (agent=agy, version=1.5.20)")
+        );
+        assert_eq!(notes.message(model, Some("1.5.20")), None);
+        assert!(
+            notes
+                .message(
+                    Interpretation::AgentControl {
+                        agent: "claude",
+                        control: "model"
+                    },
+                    Some("1.5.20")
+                )
+                .is_some()
+        );
     }
 }
