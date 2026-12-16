@@ -4223,7 +4223,7 @@ pub struct QuestionAnswer {
     pub note: Option<String>,
 }
 
-/// 回答送出後對話紀錄顯示的結果。adopted:Agent 採用了這次回答(只有對話紀錄出現結果且與送出的相符才回);answered_elsewhere:結果與送出的不同(別人先答掉)，actual_answers 是實際答案;gone:題目已不在(Esc、被取消，結果沒有答案);unconfirmed:時限內沒看到結果，無法確認，請到終端機確認。。timed_out:只有畫面來源的請求(raychiutw/purrdr.host#346)才有，主機送鍵與確認的期限到了，沒有確認結果，請到終端機確認，不自動重送;adopted 在畫面來源是「重讀畫面看到選單已經離開」
+/// 回答送出後對話紀錄顯示的結果。adopted:Agent 採用了這次回答(只有對話紀錄出現結果且與送出的相符才回);answered_elsewhere:結果與送出的不同(別人先答掉)，actual_answers 是實際答案;gone:題目已不在(Esc、被取消，結果沒有答案);unconfirmed:時限內沒看到結果，無法確認，請到終端機確認。timed_out:只有畫面來源的請求(raychiutw/purrdr.host#346)才有，主機送鍵與確認的期限到了，沒有確認結果，請到終端機確認，不自動重送;adopted 在畫面來源是「重讀畫面看到選單已經離開」
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum QuestionOutcome {
     #[serde(rename = "adopted")]

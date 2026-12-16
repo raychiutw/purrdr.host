@@ -542,7 +542,11 @@ async fn a_changed_screen_refuses_the_answer_and_sends_nothing() {
     device
         .send(json!({"type": "permission.answer", "request_id": "a1", "agent_request_id": id, "decision": "allow_once"}))
         .await;
-    let reply = reply_to(&mut device, "a1").await;
+    // 送了鍵才會走到「確認選單離開」的等待;主機若守規矩,先回 pane_changed。兩者競速,走到 Confirm 就是送了鍵。
+    let reply = tokio::select! {
+        reply = reply_to(&mut device, "a1") => reply,
+        () = fixture.pacing.waiting(Pause::Confirm) => panic!("畫面已變卻送了鍵: {:?}", fixture.sent()),
+    };
 
     assert_eq!(reply["type"], "error", "{reply}");
     assert_eq!(reply["code"], "pane_changed");
