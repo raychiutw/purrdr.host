@@ -90,6 +90,7 @@ pub enum TranscriptFailure {
 }
 
 /// herdr 回報的一個 Agent 裡定位對話紀錄用到的部分。
+#[derive(Clone)]
 pub struct AgentSessionInfo {
     /// herdr 的 agent 名稱(claude、codex…)。
     pub agent: String,

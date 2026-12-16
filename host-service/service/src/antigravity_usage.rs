@@ -514,7 +514,7 @@ pub(crate) fn usage_record(input: &Value, captured_at: u64) -> Option<Value> {
         kept.insert(key.to_owned(), Value::Object(fields));
     }
     let mut status_line_input = json!({"quota": kept});
-    if let Some(model) = model_fields(input) {
+    if let Some(model) = model_fields(input, false) {
         status_line_input["model"] = model;
     }
     Some(json!({"captured_at": captured_at, "status_line_input": status_line_input}))
@@ -534,8 +534,18 @@ pub(crate) fn session_record(input: &Value, captured_at: u64) -> Option<(String,
         }
     }
     let mut status_line_input = json!({"context_window": kept_context});
-    if let Some(model) = model_fields(input) {
+    if let Some(model) = model_fields(input, true) {
         status_line_input["model"] = model;
+    }
+    // 權限模式與 effort(`agent.controls` 讀;#344):cycle_mode 只在非 default 模式才有,effort 在根層(物件或字串)。
+    if let Some(mode) = input.get("cycle_mode").filter(|value| value.is_string()) {
+        status_line_input["cycle_mode"] = mode.clone();
+    }
+    if let Some(effort) = input
+        .get("effort")
+        .filter(|value| value.is_string() || value.get("level").is_some_and(Value::is_string))
+    {
+        status_line_input["effort"] = effort.clone();
     }
     Some((
         session_id.to_owned(),
@@ -543,10 +553,17 @@ pub(crate) fn session_record(input: &Value, captured_at: u64) -> Option<(String,
     ))
 }
 
-fn model_fields(input: &Value) -> Option<Value> {
+/// `with_effort`:session 檔多留 effort(`agent.controls` 讀);用量檔不留。
+fn model_fields(input: &Value, with_effort: bool) -> Option<Value> {
     let model = input.get("model")?.as_object()?;
-    let kept: Map<String, Value> = ["id", "display_name"]
-        .into_iter()
+    let fields: &[&str] = if with_effort {
+        &["id", "display_name", "effort"]
+    } else {
+        &["id", "display_name"]
+    };
+    let kept: Map<String, Value> = fields
+        .iter()
+        .copied()
         .filter_map(|field| {
             model
                 .get(field)

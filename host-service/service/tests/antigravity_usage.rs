@@ -118,9 +118,25 @@ fn wrapper_saves_only_the_fields_it_uses() {
         session["status_line_input"],
         json!({
             "context_window": {"context_window_size": 1048576, "used_percentage": 14.24},
-            "model": {"id": "Gemini 4 Argon (Medium)", "display_name": "Gemini 4 Argon (Medium)"}
+            "model": {"id": "Gemini 4 Argon (Medium)", "display_name": "Gemini 4 Argon (Medium)", "effort": "medium"}
         })
     );
+}
+
+#[test]
+fn session_file_keeps_the_mode_and_effort_the_controls_read_needs() {
+    let home = tempfile::tempdir().unwrap();
+    let mut input = status_line_input(now() + 500_000);
+    input["cycle_mode"] = json!("plan");
+    input["effort"] = json!({"level": "high"});
+    input["transcript_path"] = json!("/Users/someone/secret.jsonl");
+    run_wrapper(home.path(), &input.to_string());
+
+    let session = read_json(home.path().join(".purrdr/antigravity-usage/sessions/0b5c2f7e-1d2a-4c47-9a3e-5f1f7d1a2b3c.json"));
+    let saved = &session["status_line_input"];
+    assert_eq!(saved["cycle_mode"], "plan");
+    assert_eq!(saved["effort"], json!({"level": "high"}));
+    assert_eq!(saved.get("transcript_path"), None, "用不到的欄位不存");
 }
 
 #[test]
