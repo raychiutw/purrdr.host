@@ -7,12 +7,8 @@
 //! - 會送按鍵的 Agent 只有驗證過的 Claude Code、Codex、Antigravity;其他種類的選項一律不能從裝置回答。
 //! - 共用案例 `protocol/screen-prompt-cases.json`(主機測試與 app 的共用案例測試讀同一份)。
 
-use std::collections::HashSet;
-use std::sync::{Mutex, OnceLock};
-
 use crate::agent_kind::AgentKind;
 use crate::protocol::{ScreenPromptContent, ScreenPromptDetails, ScreenPromptOption, ScreenPromptSemantic, ScreenPromptStatus};
-use crate::service_log::ServiceLog;
 
 /// 判讀結果加上主機送鍵與比對畫面要用的東西(不進協定)。
 #[derive(Debug, Clone, PartialEq)]
@@ -66,7 +62,11 @@ fn build(prompt: &Prompt, kind: Option<AgentKind>) -> Interpretation {
     let mut options = Vec::new();
     for (index, option) in prompt.options.iter().enumerate() {
         // 提問形狀的選單(多題、多選、自訂回答)只告知到終端機回答,不送任何按鍵:一個數字會讓 Claude 直接跳到下一題。
-        let option_keys = if verified && !question_shaped { option.answer_keys(digit_then_enter, prompt.kind) } else { None };
+        let option_keys = if verified && !question_shaped {
+            option.answer_keys(digit_then_enter, prompt.kind)
+        } else {
+            None
+        };
         let (semantic, persistent) = match semantics.get(index) {
             Some(Some((semantic, persistent))) => (*semantic, *persistent),
             _ => (ScreenPromptSemantic::Other, false),
@@ -131,7 +131,9 @@ fn classify(label: &str) -> Option<(ScreenPromptSemantic, bool)> {
     ]
     .iter()
     .any(|phrase| text.contains(phrase));
-    let starts_with_no = text.strip_prefix("no").is_some_and(|rest| !rest.chars().next().is_some_and(char::is_alphabetic));
+    let starts_with_no = text
+        .strip_prefix("no")
+        .is_some_and(|rest| !rest.chars().next().is_some_and(char::is_alphabetic));
     if starts_with_no || text.starts_with("deny") || text.starts_with("reject") {
         return Some((ScreenPromptSemantic::Deny, persistent));
     }
@@ -143,31 +145,10 @@ fn classify(label: &str) -> Option<(ScreenPromptSemantic, bool)> {
 
 // MARK: - 診斷
 
-static SINK: OnceLock<ServiceLog> = OnceLock::new();
-static SEEN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
-
-/// 啟動時接上服務 log(只接一次)。
-pub(crate) fn install_diagnostics(log: ServiceLog) {
-    let _ = SINK.set(log);
-}
-
-/// Agent 在等你但畫面判讀不出選單:同一種 Agent 只記一次,只有類別與 Agent 名稱,不含任何畫面內容。
-///
-/// 待 purrdr.host#352 合併後改用共用的判讀診斷模組(目前先放在這一個函式裡,不再寫第三份)。herdr 回報的狀態沒有 Agent 版本,
-/// 所以只記 Agent 名稱。
+/// Agent 在等你但畫面判讀不出選單:經共用的判讀診斷(同一種 Agent 只記一次,只有類別與 Agent 名稱,不含任何畫面內容)。
+/// herdr 回報的狀態沒有 Agent 版本,所以版本是 unknown。
 pub(crate) fn note_unknown(agent: &str) {
-    let agent = if agent.len() <= 32 && agent.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
-        agent
-    } else {
-        "other"
-    };
-    let first_time = {
-        let mut seen = SEEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        seen.get_or_insert_with(HashSet::new).insert(agent.to_owned())
-    };
-    if first_time && let Some(log) = SINK.get() {
-        log.record(&format!("screen: unrecognized prompt (agent={agent})"));
-    }
+    crate::interpretation_diagnostics::note_unknown_for(crate::interpretation_diagnostics::Interpretation::ScreenPrompt, agent, None);
 }
 
 // MARK: - 畫面判讀
@@ -639,7 +620,11 @@ fn parse_block(raw: &[String]) -> Details {
         return Details::default();
     }
     let mut title = Some(trimmed(&lines[0]).to_owned());
-    if title.as_deref().and_then(|title| title.chars().next()).is_some_and(|first| "←→☐☒☑✔✓□■●◯".contains(first)) {
+    if title
+        .as_deref()
+        .and_then(|title| title.chars().next())
+        .is_some_and(|first| "←→☐☒☑✔✓□■●◯".contains(first))
+    {
         title = None;
     }
     lines.remove(0);
@@ -658,7 +643,11 @@ fn parse_block(raw: &[String]) -> Details {
     if dashes.len() >= 2 {
         let (open, close) = (dashes[0], dashes[dashes.len() - 1]);
         content = lines[open + 1..close].to_vec();
-        note = lines[close + 1..].iter().filter(|line| !is_blank(line)).map(|line| trimmed(line).to_owned()).collect();
+        note = lines[close + 1..]
+            .iter()
+            .filter(|line| !is_blank(line))
+            .map(|line| trimmed(line).to_owned())
+            .collect();
     } else {
         for line in lines.iter().filter(|line| !is_blank(line) && !is_dashed(line)) {
             let text = trimmed(line);
@@ -815,7 +804,9 @@ fn trust_prompt_for(lines: &[String], variant: &TrustVariant) -> Option<Prompt> 
 
 fn is_absolute_path(path: &str) -> bool {
     let bytes = path.as_bytes();
-    path.starts_with('/') || path.starts_with("\\\\") || (bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/'))
+    path.starts_with('/')
+        || path.starts_with("\\\\")
+        || (bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/'))
 }
 
 fn is_trust_cursor(line: &str) -> bool {
@@ -825,7 +816,11 @@ fn is_trust_cursor(line: &str) -> bool {
 
 fn trust_label(line: &str) -> String {
     let text = trimmed(line);
-    let text = if is_trust_cursor(text) { &text[text.chars().next().map_or(0, char::len_utf8)..] } else { text };
+    let text = if is_trust_cursor(text) {
+        &text[text.chars().next().map_or(0, char::len_utf8)..]
+    } else {
+        text
+    };
     trimmed(text).to_owned()
 }
 
@@ -863,7 +858,12 @@ fn dedent(lines: &[String]) -> Vec<String> {
             }
         })
         .collect();
-    let indent = unbordered.iter().filter(|line| !is_blank(line)).map(|line| leading_spaces(line)).min().unwrap_or(0);
+    let indent = unbordered
+        .iter()
+        .filter(|line| !is_blank(line))
+        .map(|line| leading_spaces(line))
+        .min()
+        .unwrap_or(0);
     unbordered
         .iter()
         .map(|line| {

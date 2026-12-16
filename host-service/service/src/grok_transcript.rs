@@ -102,6 +102,7 @@ pub fn messages(line: &str) -> Vec<TranscriptMessage> {
                 is_error: status == Some("failed"),
                 answers: None,
                 outcome: None,
+                delegation: None,
             };
             // 結果裡認不得的項目保留原文，接在結果後。
             let unknown_items = object_array(update.get("content"))

@@ -79,8 +79,9 @@ impl Fixture {
     /// herdr 回報狀態變了:快照與事件都換成這個狀態。
     fn report(&self, status: &str) {
         self.herdr.set_reply("session.snapshot", snapshot("claude", status));
-        self.herdr
-            .push_event(json!({"event": "pane.agent_status_changed", "data": {"agent": "claude", "agent_status": status, "pane_id": PANE, "workspace_id": "w1"}}));
+        self.herdr.push_event(
+            json!({"event": "pane.agent_status_changed", "data": {"agent": "claude", "agent_status": status, "pane_id": PANE, "workspace_id": "w1"}}),
+        );
     }
 
     async fn device(&self, kinds: Value) -> TestClient {
@@ -165,7 +166,10 @@ async fn welcome_declares_the_screen_requests_feature() {
     let welcome = client
         .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.56.0"}))
         .await;
-    assert!(welcome["features"].as_array().unwrap().iter().any(|feature| feature == "screen_requests"), "{welcome}");
+    assert!(
+        welcome["features"].as_array().unwrap().iter().any(|feature| feature == "screen_requests"),
+        "{welcome}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -183,7 +187,12 @@ async fn a_blocked_pane_without_hook_opens_a_screen_request_with_semantic_option
     assert_eq!(screen["status"], "menu");
     assert_eq!(screen["question"], "Do you want to proceed?");
     assert_eq!(screen["details"]["title"], "Bash command");
-    let semantics: Vec<&str> = screen["options"].as_array().unwrap().iter().map(|option| option["semantic"].as_str().unwrap()).collect();
+    let semantics: Vec<&str> = screen["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|option| option["semantic"].as_str().unwrap())
+        .collect();
     assert_eq!(semantics, ["allow", "allow", "deny"]);
     assert_eq!(screen["options"][1]["persistent"], true);
 }

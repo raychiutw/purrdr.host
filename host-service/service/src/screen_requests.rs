@@ -124,7 +124,10 @@ impl ScreenRequests {
             let Ok(agent_request_id) = self.requests.open_screen(pane_id, &blocked.session, interpretation.content, content) else {
                 return;
             };
-            match self.watch(&agent_request_id, pane_id, &blocked.agent, interpretation.signature.as_deref()).await {
+            match self
+                .watch(&agent_request_id, pane_id, &blocked.agent, interpretation.signature.as_deref())
+                .await
+            {
                 Watched::Redetect => tokio::time::sleep(self.timings.settle).await,
                 Watched::Stop => return,
             }
@@ -167,7 +170,11 @@ impl ScreenRequests {
             tokio::time::sleep(self.timings.poll).await;
             if !self.requests.is_open(agent_request_id) {
                 // 回答送完、離開 blocked 或結構化請求出現:Pane 還在等就重新判讀。
-                return if self.blocked_agent(pane_id).await.is_some() { Watched::Redetect } else { Watched::Stop };
+                return if self.blocked_agent(pane_id).await.is_some() {
+                    Watched::Redetect
+                } else {
+                    Watched::Stop
+                };
             }
             let Some(text) = read_visible(&self.state, pane_id).await else { continue };
             let current = screen_prompt::signature_of(&text, agent);
@@ -178,7 +185,11 @@ impl ScreenRequests {
             };
             if changed {
                 // 主機正在送鍵回答時 close 不處理那個請求:等它做完。
-                let outcome = if signature.is_some() { AgentRequestOutcome::AnsweredOnTerminal } else { AgentRequestOutcome::Gone };
+                let outcome = if signature.is_some() {
+                    AgentRequestOutcome::AnsweredOnTerminal
+                } else {
+                    AgentRequestOutcome::Gone
+                };
                 self.requests.close(agent_request_id, outcome);
             }
         }

@@ -36,6 +36,7 @@ pub(crate) enum Resolution {
 
 /// 請求的變化(推給訂閱者)。
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)] // 請求本體含畫面判讀內容較大;Change 只經廣播短暫存在,不值得為此多一層 Box
 pub(crate) enum Change {
     Opened(AgentRequest),
     Closed {
@@ -323,7 +324,10 @@ impl AgentRequests {
 
     /// 結束這個 Pane 上畫面來源的請求。
     pub fn close_screen_requests(&self, pane_id: &str, outcome: AgentRequestOutcome) -> usize {
-        self.close_where(|open| open.request.pane_id == pane_id && matches!(open.content, Content::Screen { .. }), outcome)
+        self.close_where(
+            |open| open.request.pane_id == pane_id && matches!(open.content, Content::Screen { .. }),
+            outcome,
+        )
     }
 
     /// 這個請求若是畫面來源的,回它的 Pane(回答時鎖住 Pane 用);其他回 `None`。
