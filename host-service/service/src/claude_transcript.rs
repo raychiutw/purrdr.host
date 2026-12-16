@@ -8,6 +8,8 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::agent_kind::AgentKind;
+use crate::question_result;
+pub use crate::question_result::{QuestionAnswer, QuestionOutcome};
 use crate::transcript_json::{grapheme_count, grapheme_prefix, integer, normalized_date, object_array, stable_id, string, truncated};
 use crate::transcript_reader::{Options, Span, Transcript};
 
@@ -93,6 +95,11 @@ pub enum TranscriptPart {
         call_id: Option<String>,
         text: String,
         is_error: bool,
+        /// AskUserQuestion 的結構化答案(raychiutw/purrdr.host#342,`question_answers`):主機解析,app 不比對結果文字。
+        #[serde(skip_serializing_if = "Option::is_none")]
+        answers: Option<Vec<QuestionAnswer>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        outcome: Option<QuestionOutcome>,
     },
     Skill {
         name: String,
@@ -464,11 +471,18 @@ fn user_parts(object: &Map<String, Value>) -> Vec<TranscriptPart> {
         match string(block, "type") {
             Some("text") => parts.extend(user_text_parts(string(block, "text").unwrap_or_default())),
             Some("image") => images += 1,
-            Some("tool_result") => parts.push(TranscriptPart::ToolResult {
-                call_id: string(block, "tool_use_id").map(str::to_owned),
-                text: tool_result_excerpt(&tool_result_text(block.get("content"))),
-                is_error: block.get("is_error").and_then(Value::as_bool).unwrap_or(false),
-            }),
+            Some("tool_result") => {
+                let full = tool_result_text(block.get("content"));
+                let classified = question_result::classify(&full, object.get("toolUseResult"), string(object, "version"));
+                let is_error = block.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+                parts.push(TranscriptPart::ToolResult {
+                    call_id: string(block, "tool_use_id").map(str::to_owned),
+                    text: tool_result_excerpt(&full),
+                    is_error,
+                    answers: classified.answers,
+                    outcome: classified.outcome,
+                });
+            }
             _ => parts.push(unrecognized(block)),
         }
     }

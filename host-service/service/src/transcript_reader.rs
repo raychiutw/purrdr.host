@@ -8,11 +8,14 @@
 //!
 //! 純 in-process、不碰檔案;檔案讀取、游標與失敗分類留在 `conversation.rs`／`transcript.rs`。其他 Agent 沒有這兩種跨行狀態，逐行解析。
 
+use std::collections::HashSet;
+
 use serde_json::Value;
 
 use crate::agent_kind::AgentKind;
 use crate::claude_branch::{self, Anchor, BranchTracker};
 use crate::claude_transcript::{self, Role, TranscriptMessage, TranscriptPart, with_full_tool_results};
+use crate::question_result;
 use crate::transcript_json::string;
 
 /// 工具結果摘錄的方式。
@@ -91,6 +94,8 @@ pub(crate) struct Transcript {
     open: Option<OpenImagePrompt>,
     /// 帶圖的 prompt 先扣住(`Span::Append`):註記、下一則訊息或 `settle` 到了才放出(#241)。
     held: Option<Held>,
+    /// 已看過的 AskUserQuestion 工具呼叫 id:它的結果若是拒絕(措辭與其他工具相同)靠這個才認得出是提問。
+    question_calls: HashSet<String>,
 }
 
 /// 被扣住的 prompt。
@@ -110,6 +115,7 @@ impl Transcript {
             tracker: None,
             open: None,
             held: None,
+            question_calls: HashSet::new(),
         }
     }
 
@@ -213,6 +219,36 @@ impl Transcript {
 }
 
 impl Transcript {
+    /// 記下提問的工具呼叫;已知是提問的工具結果補上 `outcome`(拒絕、看不懂),交給 `question_result` 判斷。
+    fn annotate_questions(&mut self, line: &str, produced: &mut [TranscriptMessage]) {
+        const LIMIT: usize = 512;
+        for message in produced.iter_mut() {
+            for part in &mut message.parts {
+                match part {
+                    TranscriptPart::ToolCall { id: Some(id), name, .. } if name == question_result::TOOL_NAME => {
+                        if self.question_calls.len() >= LIMIT {
+                            self.question_calls.clear();
+                        }
+                        self.question_calls.insert(id.clone());
+                    }
+                    TranscriptPart::ToolResult {
+                        call_id: Some(call_id),
+                        text,
+                        is_error,
+                        outcome,
+                        ..
+                    } if outcome.is_none() && self.question_calls.contains(call_id.as_str()) => {
+                        let version = serde_json::from_str::<Value>(line)
+                            .ok()
+                            .and_then(|value| value.get("version").and_then(Value::as_str).map(str::to_owned));
+                        *outcome = Some(question_result::classify_known_call(text, *is_error, version.as_deref()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     /// 逐行解析並把圖片來源註記併回 prompt;`mask` 為 false 的行(舊分支)略過。
     /// `hold` 為真時帶圖的 prompt 先扣住,等註記或下一則訊息(見 `held`);快照與往前翻的視窗不扣。
     fn merge(&mut self, lines: &[&str], mask: &[bool], hold: bool) -> Vec<(usize, TranscriptMessage)> {
@@ -250,6 +286,7 @@ impl Transcript {
                 self.release_held(&mut parsed);
             }
             let mut produced = produced;
+            self.annotate_questions(line, &mut produced);
             if line.contains("\"image\"") {
                 self.open = None;
                 if let Some(message) = produced.first()
