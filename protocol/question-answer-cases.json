@@ -1,5 +1,5 @@
 {
-  "description": "AskUserQuestion 工具結果的結構化答案(raychiutw/purrdr.host#342、purrdr.ios spec #1401)。主機服務(question_result.rs)與 app 的共用案例:lines 是 Claude Code 對話紀錄的原始行(提問的工具呼叫加它的結果),expected 是最後一則訊息裡 toolResult 片段的 outcome(answered／declined／discuss／unknown;沒有就是不帶)與 answers(每題 question、selected〔所選選項,多選為多個〕、custom〔自訂文字,有才帶〕)。涵蓋新舊兩種結果措辭、引號跳脫、題目含「」與 (Recommended)、換行、多題、多選、自訂文字、拒絕、先討論與看不懂。選項與自訂文字的區分靠同一行 toolUseResult.questions 的選項標籤;沒有選項清單時多選只能依「, 」切開、全部當作所選。",
+  "description": "AskUserQuestion 工具結果的結構化答案(raychiutw/purrdr.host#342、purrdr.ios spec #1401)。主機服務(question_result.rs)與 app 的共用案例:lines 是 Claude Code 對話紀錄的原始行(提問的工具呼叫加它的結果),expected 是最後一則訊息裡 toolResult 片段的 outcome(answered／declined／discuss／unknown;沒有就是不帶)與 answers(每題 question、selected〔所選選項,多選為多個〕、custom〔自訂文字,有才帶〕)。涵蓋新舊兩種結果措辭、引號跳脫、題目含「」與 (Recommended)、換行、多題、多選、自訂文字、拒絕、先討論與看不懂。選項與自訂文字的區分靠同一行 toolUseResult.questions 的選項標籤;沒有選項清單時多選只能依「, 」切開、全部當作所選。 有同一行 toolUseResult.answers(題目 → 答案字串,Claude Code 2.1.348 起新舊措辭的行都帶)時一律以它為準、不看結果措辭;multiSelect 為 false 的答案不切逗號。沒有這個物件才退回文字解析。",
   "cases": [
     {
       "name": "舊措辭:單題單選",
@@ -290,6 +290,48 @@
         "{\"type\": \"user\", \"uuid\": \"u-cX\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"cX\", \"content\": \"The user doesn't want to proceed with this tool use. The tool use was rejected.\", \"is_error\": true}]}}"
       ],
       "expected": {}
+    },
+    {
+      "name": "結構化 toolUseResult.answers:文字措辭是未知的第三種也照樣解析(單選自訂加多選,annotations 忽略)",
+      "lines": [
+        "{\"type\": \"assistant\", \"uuid\": \"a-cS1\", \"timestamp\": \"2026-12-16T01:00:00.000Z\", \"isSidechain\": false, \"version\": \"2.1.348\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"cS1\", \"name\": \"AskUserQuestion\", \"input\": {\"questions\": [{\"question\": \"要先處理哪一塊?\", \"header\": \"H\", \"multiSelect\": false, \"options\": [{\"label\": \"甲區\", \"description\": \"d\"}, {\"label\": \"乙區\", \"description\": \"d\"}]}, {\"question\": \"要附上哪些資料?\", \"header\": \"H\", \"multiSelect\": true, \"options\": [{\"label\": \"表格\", \"description\": \"d\"}, {\"label\": \"圖表\", \"description\": \"d\"}, {\"label\": \"備註\", \"description\": \"d\"}]}]}}]}}",
+        "{\"type\": \"user\", \"uuid\": \"u-cS1\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.348\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"cS1\", \"content\": \"Done. Carry on with what they said.\"}]}, \"toolUseResult\": {\"questions\": [{\"question\": \"要先處理哪一塊?\", \"header\": \"H\", \"multiSelect\": false, \"options\": [{\"label\": \"甲區\", \"description\": \"d\"}, {\"label\": \"乙區\", \"description\": \"d\"}]}, {\"question\": \"要附上哪些資料?\", \"header\": \"H\", \"multiSelect\": true, \"options\": [{\"label\": \"表格\", \"description\": \"d\"}, {\"label\": \"圖表\", \"description\": \"d\"}, {\"label\": \"備註\", \"description\": \"d\"}]}], \"answers\": {\"要先處理哪一塊?\": \"丙區\", \"要附上哪些資料?\": \"表格, 備註\"}, \"annotations\": {\"要先處理哪一塊?\": {\"notes\": \"x\"}}}}"
+      ],
+      "expected": {
+        "outcome": "answered",
+        "answers": [
+          {
+            "question": "要先處理哪一塊?",
+            "selected": [],
+            "custom": "丙區"
+          },
+          {
+            "question": "要附上哪些資料?",
+            "selected": [
+              "表格",
+              "備註"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "結構化:單選的答案含逗號不被切開(multiSelect 為 false)",
+      "lines": [
+        "{\"type\": \"assistant\", \"uuid\": \"a-cS2\", \"timestamp\": \"2026-12-16T01:00:00.000Z\", \"isSidechain\": false, \"version\": \"2.1.348\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"cS2\", \"name\": \"AskUserQuestion\", \"input\": {\"questions\": [{\"question\": \"要用哪個,還是自己寫?\", \"header\": \"H\", \"multiSelect\": false, \"options\": [{\"label\": \"甲, 乙\", \"description\": \"d\"}, {\"label\": \"丙\", \"description\": \"d\"}]}]}}]}}",
+        "{\"type\": \"user\", \"uuid\": \"u-cS2\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.348\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"cS2\", \"content\": \"Whatever wording.\"}]}, \"toolUseResult\": {\"questions\": [{\"question\": \"要用哪個,還是自己寫?\", \"header\": \"H\", \"multiSelect\": false, \"options\": [{\"label\": \"甲, 乙\", \"description\": \"d\"}, {\"label\": \"丙\", \"description\": \"d\"}]}], \"answers\": {\"要用哪個,還是自己寫?\": \"甲, 乙\"}}}"
+      ],
+      "expected": {
+        "outcome": "answered",
+        "answers": [
+          {
+            "question": "要用哪個,還是自己寫?",
+            "selected": [
+              "甲, 乙"
+            ]
+          }
+        ]
+      }
     }
   ]
 }

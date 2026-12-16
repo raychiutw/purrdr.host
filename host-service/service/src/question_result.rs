@@ -54,12 +54,27 @@ const CONTINUE_SENTENCE: &str = ". You can now continue";
 /// 單獨看一則工具結果文字(沒有工具呼叫的脈絡):只認提問專屬的措辭(已回答、想先討論)。
 /// `structured` 是同一行的 `toolUseResult`(有 `questions` 選項與 `answers` 時用來分辨選項與自訂文字)。
 pub(crate) fn classify(text: &str, structured: Option<&Value>, version: Option<&str>) -> Classified {
+    // 有結構化的 toolUseResult.answers 就以它為準,完全不看措辭(Claude Code 2.1.348 起新舊措辭的行都帶)。
+    if let Some(structured) = structured
+        && let Some(pairs) = structured_pairs(structured)
+    {
+        let questions = structured_questions(structured);
+        return Classified {
+            outcome: Some(QuestionOutcome::Answered),
+            answers: Some(
+                pairs
+                    .into_iter()
+                    .map(|(question, answer)| build_answer(question, &answer, questions.as_deref()))
+                    .collect(),
+            ),
+        };
+    }
     let lowered = text.to_lowercase();
     if let Some(marker) = ANSWERED_MARKERS.iter().find_map(|marker| lowered.find(marker).map(|at| at + marker.len())) {
         // 小寫化不改變 ASCII 字元的位元組位置,但非 ASCII 字元可能變長度,所以用字元位置對回原文。
         let rest = rest_after(text, &lowered, marker);
         let questions = structured.and_then(structured_questions);
-        let pairs = parse_pairs(rest).or_else(|| structured.and_then(structured_pairs));
+        let pairs = parse_pairs(rest);
         return match pairs {
             Some(pairs) if !pairs.is_empty() => Classified {
                 outcome: Some(QuestionOutcome::Answered),
@@ -185,6 +200,8 @@ fn answer_ends_here(chars: &[char], after: usize) -> bool {
 struct StructuredQuestion {
     question: String,
     options: Vec<String>,
+    /// `multiSelect`;沒寫就不知道。
+    multi_select: Option<bool>,
 }
 
 /// 同一行的 `toolUseResult.questions`(題目與選項標籤),拿來分辨選項與自訂文字。形狀不符就當沒有。
@@ -205,40 +222,60 @@ fn structured_questions(value: &Value) -> Option<Vec<StructuredQuestion>> {
                         .collect()
                 })
                 .unwrap_or_default();
-            Some(StructuredQuestion { question, options })
+            let multi_select = item.get("multiSelect").and_then(Value::as_bool);
+            Some(StructuredQuestion {
+                question,
+                options,
+                multi_select,
+            })
         })
         .collect();
     (!parsed.is_empty()).then_some(parsed)
 }
 
-/// 結果文字解不開時,退而用 `toolUseResult.answers`(題目 → 答案)。
+/// `toolUseResult.answers`(完整題目 → 答案字串)。順序依 `questions`,沒對到的題目接在後面(依 key 排序)。
 fn structured_pairs(value: &Value) -> Option<Vec<(String, String)>> {
     let answers = value.get("answers")?.as_object()?;
-    let pairs: Vec<(String, String)> = answers
-        .iter()
-        .filter_map(|(question, answer)| Some((question.clone(), answer.as_str()?.to_owned())))
-        .collect();
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for question in structured_questions(value).unwrap_or_default() {
+        if let Some(answer) = answers.get(&question.question).and_then(Value::as_str) {
+            pairs.push((question.question, answer.to_owned()));
+        }
+    }
+    for (question, answer) in answers {
+        if let Some(answer) = answer.as_str()
+            && !pairs.iter().any(|(known, _)| known == question)
+        {
+            pairs.push((question.clone(), answer.to_owned()));
+        }
+    }
     (!pairs.is_empty()).then_some(pairs)
 }
 
 fn build_answer(question: String, answer: &str, questions: Option<&[StructuredQuestion]>) -> QuestionAnswer {
-    let options = questions
-        .and_then(|all| all.iter().find(|candidate| candidate.question == question))
-        .map(|found| found.options.as_slice());
-    let (selected, custom) = split_answer(answer, options);
+    let found = questions.and_then(|all| all.iter().find(|candidate| candidate.question == question));
+    let (selected, custom) = split_answer(answer, found.map(|found| found.options.as_slice()), found.and_then(|found| found.multi_select));
     QuestionAnswer { question, selected, custom }
 }
 
 /// 多選的答案以 `, ` 連接。有選項清單時貪婪比對選項標籤(標籤本身含逗號也行),比不到的是自訂文字;
+/// 單選(`multiSelect` 為 false)整段只有一個答案,不切逗號:是標籤就是所選,否則整段是自訂文字。
 /// 沒有選項清單時只能依 `, ` 切開,全部當作所選。
-fn split_answer(answer: &str, options: Option<&[String]>) -> (Vec<String>, Option<String>) {
+fn split_answer(answer: &str, options: Option<&[String]>, multi_select: Option<bool>) -> (Vec<String>, Option<String>) {
     if answer.is_empty() {
         return (Vec::new(), None);
     }
-    let tokens: Vec<&str> = answer.split(", ").collect();
     let Some(options) = options.filter(|options| !options.is_empty()) else {
-        return (tokens.into_iter().map(str::to_owned).collect(), None);
+        return (answer.split(", ").map(str::to_owned).collect(), None);
     };
+    if multi_select == Some(false) {
+        return if options.iter().any(|option| option == answer) {
+            (vec![answer.to_owned()], None)
+        } else {
+            (Vec::new(), Some(answer.to_owned()))
+        };
+    }
+    let tokens: Vec<&str> = answer.split(", ").collect();
     let mut selected = Vec::new();
     let mut leftovers: Vec<&str> = Vec::new();
     let mut at = 0;
