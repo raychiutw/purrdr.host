@@ -73,6 +73,7 @@ pub fn messages(line: &str) -> Vec<TranscriptMessage> {
                     call_id: Some(format!("agy-{}:0", index - 1)),
                     text: tool_result_excerpt(&text),
                     is_error: failed,
+                    delegation: None,
                 }],
             )
         }

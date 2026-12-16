@@ -26,6 +26,7 @@ mod authorized_key;
 pub mod auto_update;
 mod claude_branch;
 pub mod claude_cli;
+mod claude_delegation;
 mod claude_fork;
 pub mod claude_hook;
 pub(crate) mod claude_hooks;

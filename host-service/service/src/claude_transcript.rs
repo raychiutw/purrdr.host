@@ -93,6 +93,9 @@ pub enum TranscriptPart {
         call_id: Option<String>,
         text: String,
         is_error: bool,
+        /// 委派(subagent／workflow)的結構化結果(0.59.0 起,#343;welcome.features 有 delegation_info):只有 Claude Code 的委派結果會帶。
+        #[serde(skip_serializing_if = "Option::is_none")]
+        delegation: Option<crate::claude_delegation::DelegationResult>,
     },
     Skill {
         name: String,
@@ -464,11 +467,15 @@ fn user_parts(object: &Map<String, Value>) -> Vec<TranscriptPart> {
         match string(block, "type") {
             Some("text") => parts.extend(user_text_parts(string(block, "text").unwrap_or_default())),
             Some("image") => images += 1,
-            Some("tool_result") => parts.push(TranscriptPart::ToolResult {
-                call_id: string(block, "tool_use_id").map(str::to_owned),
-                text: tool_result_excerpt(&tool_result_text(block.get("content"))),
-                is_error: block.get("is_error").and_then(Value::as_bool).unwrap_or(false),
-            }),
+            Some("tool_result") => {
+                let full = tool_result_text(block.get("content"));
+                parts.push(TranscriptPart::ToolResult {
+                    call_id: string(block, "tool_use_id").map(str::to_owned),
+                    delegation: crate::claude_delegation::parse(&full, string(object, "version")),
+                    text: tool_result_excerpt(&full),
+                    is_error: block.get("is_error").and_then(Value::as_bool).unwrap_or(false),
+                });
+            }
             _ => parts.push(unrecognized(block)),
         }
     }
