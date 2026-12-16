@@ -1,0 +1,101 @@
+//! 「看不懂 Agent 輸出」的診斷(raychiutw/purrdr.ios#1401):主機判讀 Agent 的文字或畫面失敗時,
+//! 只記類別與 Agent 版本,不含任何內容;同一類別、同一 Agent 版本只記一次。
+//! 所有判讀(提問結果、委派結果…)都只經這一個入口,版本字串過白名單與長度限制。
+
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
+
+use crate::service_log::ServiceLog;
+
+/// 判讀的類別(記進 log 的固定字串)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Interpretation {
+    /// AskUserQuestion 的結果。
+    QuestionResult,
+    /// 委派(subagent／workflow)工具的結果。
+    DelegationResult,
+}
+
+impl Interpretation {
+    fn label(self) -> &'static str {
+        match self {
+            Self::QuestionResult => "question result",
+            Self::DelegationResult => "delegation result",
+        }
+    }
+}
+
+/// 版本字串只留短而單純的(白名單字元、最多 32 字),否則記成 `unknown`。
+fn sanitized(version: Option<&str>) -> &str {
+    version
+        .filter(|version| version.len() <= 32 && version.chars().all(|c| c.is_ascii_alphanumeric() || ".-_+".contains(c)))
+        .unwrap_or("unknown")
+}
+
+/// 記過哪些(類別, 版本);`message` 只在第一次回傳要記的那行。
+#[derive(Default)]
+pub(crate) struct Notes {
+    seen: Mutex<HashSet<(Interpretation, String)>>,
+}
+
+impl Notes {
+    pub(crate) fn message(&self, interpretation: Interpretation, version: Option<&str>) -> Option<String> {
+        let version = sanitized(version);
+        let first_time = self
+            .seen
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert((interpretation, version.to_owned()));
+        first_time.then(|| format!("conversation: unrecognized {} (agent=claude, version={version})", interpretation.label()))
+    }
+}
+
+static SINK: OnceLock<ServiceLog> = OnceLock::new();
+static NOTES: OnceLock<Notes> = OnceLock::new();
+
+/// 啟動時接上服務 log(只接一次)。
+pub(crate) fn install(log: ServiceLog) {
+    let _ = SINK.set(log);
+}
+
+/// 看不懂:同一類別、同一 Agent 版本只記一次。
+pub(crate) fn note_unknown(interpretation: Interpretation, version: Option<&str>) {
+    let notes = NOTES.get_or_init(Notes::default);
+    if let Some(message) = notes.message(interpretation, version)
+        && let Some(log) = SINK.get()
+    {
+        log.record(&message);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_category_and_version_is_noted_once() {
+        let notes = Notes::default();
+        let first = notes.message(Interpretation::DelegationResult, Some("2.1.340"));
+        assert_eq!(
+            first.as_deref(),
+            Some("conversation: unrecognized delegation result (agent=claude, version=2.1.340)")
+        );
+        assert_eq!(notes.message(Interpretation::DelegationResult, Some("2.1.340")), None);
+        // 別的版本、別的類別各記一次。
+        assert!(notes.message(Interpretation::DelegationResult, Some("2.1.341")).is_some());
+        assert!(notes.message(Interpretation::QuestionResult, Some("2.1.340")).is_some());
+    }
+
+    #[test]
+    fn odd_versions_collapse_into_unknown_and_carry_no_content() {
+        let notes = Notes::default();
+        let hostile = "x\nsecret=1";
+        let message = notes.message(Interpretation::QuestionResult, Some(hostile)).unwrap();
+        assert!(message.ends_with("version=unknown)"), "{message}");
+        assert!(
+            notes.message(Interpretation::QuestionResult, Some(&"9".repeat(33))).is_none(),
+            "過長的也是 unknown,已記過"
+        );
+        assert!(notes.message(Interpretation::QuestionResult, None).is_none());
+    }
+}

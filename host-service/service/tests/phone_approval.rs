@@ -241,6 +241,7 @@ async fn welcome_declares_the_agent_requests_feature() {
             "terminal_replay",
             "login_shell",
             "paged_tool_output",
+            "delegation_info",
             "device_approval",
             "push_status_key_hash",
             "push_preview",

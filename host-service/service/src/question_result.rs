@@ -7,13 +7,10 @@
 //!
 //! 看不懂時 `outcome` 是 `unknown`、不帶 `answers`,並記一筆診斷(只有類別與 Agent 版本,不含內容)。
 
-use std::collections::HashSet;
-use std::sync::{Mutex, OnceLock};
-
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::service_log::ServiceLog;
+use crate::interpretation_diagnostics::{Interpretation, note_unknown};
 
 /// 提問的工具名稱。
 pub(crate) const TOOL_NAME: &str = "AskUserQuestion";
@@ -74,7 +71,7 @@ pub(crate) fn classify(text: &str, structured: Option<&Value>, version: Option<&
         };
     }
     if marker.is_some() {
-        note_unknown(version);
+        note_unknown(Interpretation::QuestionResult, version);
         return Classified {
             outcome: Some(QuestionOutcome::Unknown),
             answers: None,
@@ -95,7 +92,7 @@ pub(crate) fn classify_known_call(text: &str, is_error: bool, version: Option<&s
     if is_error && (lowered.contains("doesn't want to proceed") || lowered.contains("tool use was rejected")) {
         return QuestionOutcome::Declined;
     }
-    note_unknown(version);
+    note_unknown(Interpretation::QuestionResult, version);
     QuestionOutcome::Unknown
 }
 
@@ -282,28 +279,4 @@ fn split_answer(answer: &str, options: Option<&[String]>, multi_select: Option<b
     }
     let custom = (!leftovers.is_empty()).then(|| leftovers.join(", "));
     (selected, custom)
-}
-
-// MARK: - 診斷
-
-static SINK: OnceLock<ServiceLog> = OnceLock::new();
-static SEEN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
-
-/// 啟動時接上服務 log(只接一次)。
-pub(crate) fn install_diagnostics(log: ServiceLog) {
-    let _ = SINK.set(log);
-}
-
-/// 看不懂提問結果:同一個 Agent 版本只記一次,只有類別與版本,不含任何內容。
-fn note_unknown(version: Option<&str>) {
-    let version = version
-        .filter(|version| version.len() <= 32 && version.chars().all(|c| c.is_ascii_alphanumeric() || ".-_+".contains(c)))
-        .unwrap_or("unknown");
-    let first_time = {
-        let mut seen = SEEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        seen.get_or_insert_with(HashSet::new).insert(version.to_owned())
-    };
-    if first_time && let Some(log) = SINK.get() {
-        log.record(&format!("conversation: unrecognized question result (agent=claude, version={version})"));
-    }
 }

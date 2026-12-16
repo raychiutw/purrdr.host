@@ -468,3 +468,43 @@ fn results_of_other_tools_are_never_read_as_question_answers() {
     let part = message["parts"].as_array().unwrap().iter().find(|part| part["type"] == "toolResult").unwrap();
     assert!(part.get("outcome").is_none() && part.get("answers").is_none(), "{part}");
 }
+
+const LAUNCHED: &str = "Async agent launched successfully.\nagentId: ab12cd34 (internal ID)\nThe agent is working in the background.";
+
+fn tool_result_part(page: &ConversationPage) -> Value {
+    let message = result_message(&[page]).expect("快照含結果");
+    message["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|part| part["type"] == "toolResult")
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn a_snapshot_starting_at_the_result_still_knows_the_call_was_a_delegation() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("session.jsonl");
+    let (content, _) = session_with_question("Agent", 40, LAUNCHED, json!({}));
+    std::fs::write(&path, content).unwrap();
+
+    // 呼叫在第 2 行、不在這一頁:要回頭查工具名。
+    let (page, _) = snapshot(&path, AgentKind::Claude, 1, None).unwrap();
+
+    let part = tool_result_part(&page);
+    assert_eq!(part["delegation"]["outcome"], "async_launched", "{part}");
+    assert_eq!(part["delegation"]["agentId"], "ab12cd34");
+}
+
+#[test]
+fn a_snapshot_starting_at_the_result_does_not_tag_another_tool_as_a_delegation() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("session.jsonl");
+    let (content, _) = session_with_question("Bash", 40, LAUNCHED, json!({}));
+    std::fs::write(&path, content).unwrap();
+
+    let (page, _) = snapshot(&path, AgentKind::Claude, 1, None).unwrap();
+
+    assert!(tool_result_part(&page).get("delegation").is_none());
+}
