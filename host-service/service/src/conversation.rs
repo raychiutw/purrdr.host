@@ -20,7 +20,7 @@ use crate::text_format::hex;
 use crate::tool_output;
 use crate::transcript::{self, Chunk, LongLineScan, Record, Tail, TranscriptFailure};
 use crate::transcript_json::{normalized_date, string, truncated};
-use crate::transcript_reader::{Options, Resume, Span, Transcript};
+use crate::transcript_reader::{CallLookup, Options, Resume, Span, Transcript};
 use crate::transcript_reads;
 
 /// 快照往前讀的預設與最大 byte 數(單次讀取的上限)。
@@ -469,7 +469,7 @@ fn read_window(path: &Path, agent: AgentKind, end: u64, limit: usize, max_bytes:
     let mut previous_start = None;
     let (chunk, parsed, transcript) = loop {
         let chunk = window_skipping_oversized_lines(path, end, lines, max_bytes)?;
-        let mut transcript = Transcript::new(agent, Options::full().anchored(anchor));
+        let mut transcript = Transcript::new(agent, Options::full().anchored(anchor).with_call_lookup(call_lookup(path)));
         let texts = record_lines(&chunk.records);
         let parsed = transcript.feed(Span::Window, &texts).messages;
         if parsed.len() >= limit || chunk.start == 0 || previous_start == Some(chunk.start) || lines > usize::MAX / 4 {
@@ -570,9 +570,15 @@ fn lookback(path: &Path, agent: AgentKind, from: u64, facts: &mut ConversationFa
     }
 }
 
+/// 依呼叫 id 回頭查對話紀錄裡那個工具呼叫的名稱(快照從結果開始、往前翻頁、增量時,呼叫不在手上)。
+fn call_lookup(path: &Path) -> CallLookup {
+    let path = path.to_path_buf();
+    CallLookup::new(move |call_id| transcript::tool_name_of_call(&path, call_id))
+}
+
 /// 前文的行交給解析器,接著追蹤時用它建立分支追蹤。
-fn with_context(agent: AgentKind, records: &[Record]) -> Transcript {
-    let mut transcript = Transcript::new(agent, Options::full());
+fn with_context(path: &Path, agent: AgentKind, records: &[Record]) -> Transcript {
+    let mut transcript = Transcript::new(agent, Options::full().with_call_lookup(call_lookup(path)));
     let lines = record_lines(records);
     transcript.feed(Span::Context, &lines);
     transcript
@@ -654,7 +660,7 @@ fn resume(
 ) -> Result<(ConversationPage, StreamState), TranscriptFailure> {
     let mut facts = ConversationFacts::default();
     let earlier = lookback(path, agent, offset, &mut facts);
-    let mut stream = StreamState::new(path, offset, head, anchor, facts, with_context(agent, &earlier));
+    let mut stream = StreamState::new(path, offset, head, anchor, facts, with_context(path, agent, &earlier));
     match advance(path, agent, &mut stream) {
         Advance::Page(page) => Ok((page, stream)),
         Advance::Idle => {

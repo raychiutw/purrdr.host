@@ -954,6 +954,41 @@ fn base36(mut value: u32) -> String {
     String::from_utf8(digits).expect("base36 是 ASCII")
 }
 
+/// 對話紀錄(Claude)裡呼叫 id 對應的工具名稱:整份檔案逐行找含這個 id 的 `tool_use` 行。
+/// 只有判讀提問結果、而呼叫不在手上時才查;找不到、讀不到或 id 不合法回 `None`。
+pub(crate) fn tool_name_of_call(path: &Path, call_id: &str) -> Option<String> {
+    use std::io::{BufRead, BufReader};
+    if call_id.is_empty() || call_id.len() > 128 || !call_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return None;
+    }
+    let needle = format!("\"id\":\"{call_id}\"");
+    let mut reader = BufReader::new(File::open(path).ok()?);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line).ok()? == 0 {
+            return None;
+        }
+        if !contains(&line, b"\"tool_use\"") || !contains(&line, needle.as_bytes()) {
+            continue;
+        }
+        let Ok(Value::Object(object)) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
+        let blocks = object.get("message")?.get("content").and_then(Value::as_array)?;
+        if let Some(name) = blocks.iter().find_map(|block| {
+            (block.get("type").and_then(Value::as_str) == Some("tool_use") && block.get("id").and_then(Value::as_str) == Some(call_id))
+                .then(|| block.get("name").and_then(Value::as_str).map(str::to_owned))?
+        }) {
+            return Some(name);
+        }
+    }
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|window| window == needle)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

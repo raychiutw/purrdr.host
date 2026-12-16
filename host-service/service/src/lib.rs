@@ -97,6 +97,7 @@ mod push_plugin;
 mod push_preview;
 mod question_confirmation;
 mod question_request;
+mod question_result;
 pub mod rate_limit;
 pub mod relay;
 mod request_stream;
@@ -337,6 +338,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", config.port)).await?;
     let local_addr = listener.local_addr()?;
     let log = service_log::ServiceLog::under(&config.state_directory);
+    question_result::install_diagnostics(log.clone());
     log.record(&format!("purrdr-host-service {} listening on http://{local_addr}", env!("CARGO_PKG_VERSION")));
     // 新資料夾在暫存目錄底下;舊的家目錄資料夾只清理。
     let uploads = config.temporary_directory.as_deref().map(uploads::UploadDirectory::under_temporary_directory);

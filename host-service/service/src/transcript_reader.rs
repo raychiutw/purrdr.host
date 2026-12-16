@@ -8,11 +8,15 @@
 //!
 //! 純 in-process、不碰檔案;檔案讀取、游標與失敗分類留在 `conversation.rs`／`transcript.rs`。其他 Agent 沒有這兩種跨行狀態，逐行解析。
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use serde_json::Value;
 
 use crate::agent_kind::AgentKind;
 use crate::claude_branch::{self, Anchor, BranchTracker};
 use crate::claude_transcript::{self, Role, TranscriptMessage, TranscriptPart, with_full_tool_results};
+use crate::question_result;
 use crate::transcript_json::string;
 
 /// 工具結果摘錄的方式。
@@ -25,9 +29,29 @@ pub(crate) enum Excerpt {
     Full,
 }
 
+type LookupFn = dyn Fn(&str) -> Option<String> + Send + Sync;
+
+/// 依工具呼叫 id 回頭查工具名(呼叫在這批行之前、不在手上時用)。
+#[derive(Clone)]
+pub(crate) struct CallLookup(Arc<LookupFn>);
+
+impl std::fmt::Debug for CallLookup {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("CallLookup")
+    }
+}
+
+impl CallLookup {
+    pub(crate) fn new(lookup: impl Fn(&str) -> Option<String> + Send + Sync + 'static) -> Self {
+        CallLookup(Arc::new(lookup))
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Options {
     pub excerpt: Excerpt,
+    /// 找不到這批行裡的呼叫時,回頭查整份對話紀錄(呼叫 id → 工具名)。
+    pub call_lookup: Option<CallLookup>,
     /// 往前翻的視窗帶上一頁算出的接點,以它當目前的鏈的尾端(`Span::Window` 用)。
     pub anchor: Option<Anchor>,
 }
@@ -36,8 +60,14 @@ impl Options {
     pub(crate) fn full() -> Self {
         Options {
             excerpt: Excerpt::Full,
+            call_lookup: None,
             anchor: None,
         }
+    }
+
+    pub(crate) fn with_call_lookup(mut self, lookup: CallLookup) -> Self {
+        self.call_lookup = Some(lookup);
+        self
     }
 
     pub(crate) fn anchored(mut self, anchor: Option<&Anchor>) -> Self {
@@ -91,6 +121,8 @@ pub(crate) struct Transcript {
     open: Option<OpenImagePrompt>,
     /// 帶圖的 prompt 先扣住(`Span::Append`):註記、下一則訊息或 `settle` 到了才放出(#241)。
     held: Option<Held>,
+    /// 已看過的工具呼叫:id → 工具名(找不到呼叫的記成空字串)。只有 AskUserQuestion 的結果才判讀成提問答案。
+    calls: HashMap<String, String>,
 }
 
 /// 被扣住的 prompt。
@@ -110,6 +142,7 @@ impl Transcript {
             tracker: None,
             open: None,
             held: None,
+            calls: HashMap::new(),
         }
     }
 
@@ -213,6 +246,69 @@ impl Transcript {
 }
 
 impl Transcript {
+    /// 記下工具呼叫的名稱;AskUserQuestion 的工具結果補上 `outcome` 與 `answers`(`question_result`)。
+    /// 呼叫不在這批行裡(快照從結果開始、往前翻頁、增量)時回頭查整份對話紀錄。其他工具的結果一律不碰。
+    fn annotate_questions(&mut self, line: &str, produced: &mut [TranscriptMessage]) {
+        const LIMIT: usize = 2048;
+        let mut parsed: Option<Option<Value>> = None;
+        for message in produced.iter_mut() {
+            for part in &mut message.parts {
+                match part {
+                    TranscriptPart::ToolCall { id: Some(id), name, .. } => {
+                        if self.calls.len() >= LIMIT {
+                            self.calls.clear();
+                        }
+                        self.calls.insert(id.clone(), name.clone());
+                    }
+                    TranscriptPart::ToolResult {
+                        call_id: Some(call_id),
+                        text,
+                        is_error,
+                        answers,
+                        outcome,
+                    } => {
+                        let tool = match self.calls.get(call_id.as_str()) {
+                            Some(tool) => tool.clone(),
+                            // 呼叫不在手上:只有看起來像提問結果的才花力氣回頭查整份紀錄。
+                            None if !may_be_question_result(line, text) => continue,
+                            None => {
+                                let found = self.call_lookup().and_then(|lookup| lookup(call_id)).unwrap_or_default();
+                                if self.calls.len() >= LIMIT {
+                                    self.calls.clear();
+                                }
+                                self.calls.insert(call_id.clone(), found.clone());
+                                found
+                            }
+                        };
+                        if tool != question_result::TOOL_NAME {
+                            continue;
+                        }
+                        let value = parsed.get_or_insert_with(|| serde_json::from_str::<Value>(line).ok());
+                        let (full, structured, version) = match value {
+                            Some(value) => (
+                                tool_result_block_text(value, call_id).unwrap_or_else(|| text.clone()),
+                                value.get("toolUseResult"),
+                                value.get("version").and_then(Value::as_str),
+                            ),
+                            None => (text.clone(), None, None),
+                        };
+                        let mut classified = question_result::classify(&full, structured, version);
+                        if classified.outcome.is_none() {
+                            classified.outcome = Some(question_result::classify_known_call(&full, *is_error, version));
+                        }
+                        *answers = classified.answers;
+                        *outcome = classified.outcome;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn call_lookup(&self) -> Option<&Arc<LookupFn>> {
+        self.options.call_lookup.as_ref().map(|lookup| &lookup.0)
+    }
+
     /// 逐行解析並把圖片來源註記併回 prompt;`mask` 為 false 的行(舊分支)略過。
     /// `hold` 為真時帶圖的 prompt 先扣住,等註記或下一則訊息(見 `held`);快照與往前翻的視窗不扣。
     fn merge(&mut self, lines: &[&str], mask: &[bool], hold: bool) -> Vec<(usize, TranscriptMessage)> {
@@ -250,6 +346,7 @@ impl Transcript {
                 self.release_held(&mut parsed);
             }
             let mut produced = produced;
+            self.annotate_questions(line, &mut produced);
             if line.contains("\"image\"") {
                 self.open = None;
                 if let Some(message) = produced.first()
@@ -347,3 +444,29 @@ fn image_source_note(line: &str) -> Option<ImageSourceNote> {
 
 #[cfg(test)]
 mod tests;
+
+/// 便宜的前篩:這則結果可能是提問的結果才去查呼叫(同一行有 `answers` 物件,或文字是提問結果的措辭)。
+fn may_be_question_result(line: &str, text: &str) -> bool {
+    if line.contains("\"answers\"") {
+        return true;
+    }
+    let lowered = text.to_lowercase();
+    [
+        "answered your questions:",
+        "your questions have been answered:",
+        "wants to clarify",
+        "doesn't want to proceed",
+        "tool use was rejected",
+    ]
+    .iter()
+    .any(|marker| lowered.contains(marker))
+}
+
+/// 這一行裡指定呼叫 id 的 tool_result 區塊的完整文字(不截斷)。
+fn tool_result_block_text(line: &Value, call_id: &str) -> Option<String> {
+    let content = line.get("message")?.get("content")?.as_array()?;
+    content
+        .iter()
+        .find(|block| block.get("type").and_then(Value::as_str) == Some("tool_result") && block.get("tool_use_id").and_then(Value::as_str) == Some(call_id))
+        .map(|block| claude_transcript::tool_result_text(block.get("content")))
+}

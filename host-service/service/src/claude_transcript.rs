@@ -8,6 +8,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::agent_kind::AgentKind;
+pub use crate::question_result::{QuestionAnswer, QuestionOutcome};
 use crate::transcript_json::{grapheme_count, grapheme_prefix, integer, normalized_date, object_array, stable_id, string, truncated};
 use crate::transcript_reader::{Options, Span, Transcript};
 
@@ -93,6 +94,11 @@ pub enum TranscriptPart {
         call_id: Option<String>,
         text: String,
         is_error: bool,
+        /// AskUserQuestion 的結構化答案(raychiutw/purrdr.host#342,`question_answers`):主機解析,app 不比對結果文字。
+        #[serde(skip_serializing_if = "Option::is_none")]
+        answers: Option<Vec<QuestionAnswer>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        outcome: Option<QuestionOutcome>,
     },
     Skill {
         name: String,
@@ -468,6 +474,9 @@ fn user_parts(object: &Map<String, Value>) -> Vec<TranscriptPart> {
                 call_id: string(block, "tool_use_id").map(str::to_owned),
                 text: tool_result_excerpt(&tool_result_text(block.get("content"))),
                 is_error: block.get("is_error").and_then(Value::as_bool).unwrap_or(false),
+                // 提問的結構化答案在 `Transcript` 確認這是 AskUserQuestion 的結果後才補(question_result)。
+                answers: None,
+                outcome: None,
             }),
             _ => parts.push(unrecognized(block)),
         }
@@ -479,7 +488,7 @@ fn user_parts(object: &Map<String, Value>) -> Vec<TranscriptPart> {
     parts
 }
 
-fn tool_result_text(content: Option<&Value>) -> String {
+pub(crate) fn tool_result_text(content: Option<&Value>) -> String {
     if let Some(Value::String(text)) = content {
         return text.clone();
     }
