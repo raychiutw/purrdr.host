@@ -103,6 +103,8 @@ pub mod relay;
 mod request_stream;
 mod resident_models;
 mod retired_journal;
+pub mod screen_prompt;
+pub mod screen_requests;
 mod shell_activity;
 mod terminal_model;
 mod tool_output;
@@ -339,6 +341,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     let local_addr = listener.local_addr()?;
     let log = service_log::ServiceLog::under(&config.state_directory);
     question_result::install_diagnostics(log.clone());
+    screen_prompt::install_diagnostics(log.clone());
     log.record(&format!("purrdr-host-service {} listening on http://{local_addr}", env!("CARGO_PKG_VERSION")));
     // 新資料夾在暫存目錄底下;舊的家目錄資料夾只清理。
     let uploads = config.temporary_directory.as_deref().map(uploads::UploadDirectory::under_temporary_directory);
@@ -377,6 +380,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     let observer = config.observer.map(|options| {
         let observer = agent_observer::AgentObserver::load(&config.state_directory);
         let antigravity_questions = antigravity_flow::AntigravityQuestions::new(agent_state.clone(), agent_requests.clone(), config.transcripts.clone());
+        let screen_requests = screen_requests::ScreenRequests::new(agent_state.clone(), agent_requests.clone(), options.screen_timings);
         let task = agent_observer::spawn(
             agent_state.clone(),
             observer.clone(),
@@ -385,6 +389,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
             direct,
             plan_usage.clone(),
             antigravity_questions,
+            screen_requests,
             config.transcripts.clone(),
             resident_models::ResidentModels::new(config.herdr_cli.clone(), terminal_models.clone()),
         );

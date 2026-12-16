@@ -1,0 +1,1 @@
+{"type":"agent_request.opened","stream_id":"requests-3","agent_request":{"agent_request_id":"fedcba9876543210fedcba9876543210","kind":"screen_prompt","pane_id":"w1:pC","session_id":"0b9e6f1c-2d4a-4c8e-9f00-5a1b2c3d4e5f","opened_at":1796169600,"source":"screen","screen":{"status":"unknown","options":[],"terminal_only":true}}}

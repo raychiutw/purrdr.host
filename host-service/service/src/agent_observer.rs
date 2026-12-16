@@ -18,6 +18,7 @@ use tokio::task::JoinHandle;
 use crate::agent_kind::AgentKind;
 use crate::agent_push;
 use crate::antigravity_flow::AntigravityQuestions;
+use crate::screen_requests::{ScreenRequests, ScreenTimings};
 use crate::attention::{Alert, AttentionDetector, REMINDER_AFTER, STUCK_AFTER};
 use crate::direct_push::DirectDelivery;
 use crate::herdr_state::{HerdrState, Reconciliation, StateEvent, TrackOptions, check_interval};
@@ -54,6 +55,8 @@ pub struct ObserverOptions {
     pub reminder_after: Duration,
     /// 多久以 herdr `pane.process_info` 查一次 shell Pane 的前景程序(raychiutw/purrdr.host#203);沒有 shell Pane 時不查。
     pub shell_check_interval: Duration,
+    /// 沒有 hook 時判讀畫面的時間設定(raychiutw/purrdr.host#346)。
+    pub screen_timings: ScreenTimings,
 }
 
 impl Default for ObserverOptions {
@@ -65,6 +68,7 @@ impl Default for ObserverOptions {
             stuck_after: STUCK_AFTER,
             reminder_after: REMINDER_AFTER,
             shell_check_interval: SHELL_CHECK_INTERVAL,
+            screen_timings: ScreenTimings::default(),
         }
     }
 }
@@ -261,6 +265,7 @@ pub(crate) fn spawn(
     direct: Option<DirectDelivery>,
     plan_usage: PlanUsage,
     antigravity_questions: AntigravityQuestions,
+    screen_requests: ScreenRequests,
     transcripts: TranscriptEnvironment,
     mut resident: ResidentModels,
 ) -> JoinHandle<()> {
@@ -287,6 +292,12 @@ pub(crate) fn spawn(
                     match event {
                         StateEvent::Subscribed { reconciliation, after_resubscribe } => {
                             if let Some(reconciliation) = reconciliation {
+                                // 訂閱前就在等的 Pane(主機服務重啟)也要判讀。
+                                for (pane_id, status) in &reconciliation.current {
+                                    if status == "blocked" {
+                                        screen_requests.status_changed(pane_id, status);
+                                    }
+                                }
                                 // 每個 Pane 的常駐 terminal model(raychiutw/purrdr.host#202):補起新的、收掉關掉的。
                                 resident.reconcile(&reconciliation.panes, &reconciliation.targets);
                                 reconcile(&state, &observer, &mut attention, reconciliation, after_resubscribe, home.as_deref()).await;
@@ -308,6 +319,8 @@ pub(crate) fn spawn(
                             if agent.as_deref().is_none_or(|name| AgentKind::from_herdr(name) == Some(AgentKind::Antigravity)) {
                                 antigravity_questions.status_changed(&pane_id, &status);
                             }
+                            // 沒有 hook 時由主機判讀畫面(raychiutw/purrdr.host#346);有 hook 的請求先到就不重複。
+                            screen_requests.status_changed(&pane_id, &status);
                             if previous.as_deref() == Some("working") && is_finished(&status) {
                                 send_next(&state, &observer, &pane_id, home.as_deref()).await;
                                 // 做完一輪才查用量(不定時查);另開 task,查詢慢不擋事件處理。

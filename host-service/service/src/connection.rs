@@ -67,7 +67,7 @@ use crate::protocol::{
     FileUploadStartResult, FolderUploadChunk, FolderUploadChunkResult, FolderUploadEncoding, FolderUploadStart, FolderUploadStartResult, GitDiff,
     GitDiffResult, GitStatus, GitStatusResult, HerdrServer, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult,
     PaneTerminalOpen, PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk, PaneTerminalReplayEnd, PermissionAnswer, PermissionAnswerResult,
-    PushTestResult, QuestionActualAnswer, QuestionAnswer, QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult,
+    PushTestResult, QuestionActualAnswer, QuestionAnswer, QuestionAnswerResult, ScreenPromptAnswer, ScreenPromptAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult,
     QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, ShellAttach,
     ShellAttachResult, ShellCloseResult, ShellClosed, ShellDetached, ShellInfo, ShellInputModes, ShellListResult, ShellOpen, ShellOpenResult, ShellOutput,
     SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
@@ -126,6 +126,7 @@ const FEATURE_RELAY_MODE: &str = "relay_mode";
 const FEATURE_RELAY_ACCESS: &str = "relay_access";
 const FEATURE_FILE_MANAGEMENT: &str = "file_management";
 const FEATURE_QUESTION_ANSWERS: &str = "question_answers";
+const FEATURE_SCREEN_REQUESTS: &str = "screen_requests";
 /// 裝置撤銷自己後，這條連線的正常關閉碼與原因。
 const SELF_REVOKED_CLOSE_CODE: u16 = 1000;
 const SELF_REVOKED_CLOSE_REASON: &str = "device_revoked";
@@ -615,6 +616,12 @@ impl Dispatcher {
                         .agent_requests
                         .terminal_pane(&request.agent_request_id)
                         .map(|pane_id| self.pane_locks.enqueue(&pane_id)),
+                    // 畫面來源的請求也由主機送鍵:整串期間鎖住這個 Pane。
+                    ClientMessage::ScreenPromptAnswer(request) => self
+                        .shared
+                        .agent_requests
+                        .screen_pane(&request.agent_request_id)
+                        .map(|pane_id| self.pane_locks.enqueue(&pane_id)),
                     other => written_pane(other).map(|pane_id| self.pane_locks.enqueue(pane_id)),
                 };
                 let shared = self.shared.clone();
@@ -1090,6 +1097,7 @@ impl SharedHandlers {
             ClientMessage::PermissionAnswer(request) => self.permission_answer(request).await,
             ClientMessage::DeviceApprovalAnswer(request) => self.approvals.answer(request, device).await,
             ClientMessage::QuestionAnswer(request) => self.question_answer(request).await,
+            ClientMessage::ScreenPromptAnswer(request) => self.screen_prompt_answer(request).await,
             ClientMessage::QueueList(request) => self.queue_list(request),
             ClientMessage::QueueAdd(request) => self.queue_add(request),
             ClientMessage::QueueRemove(request) => self.queue_remove(request),
@@ -2680,6 +2688,54 @@ impl SharedHandlers {
         })
     }
 
+    /// 裝置回答畫面來源的請求(#346):先核對畫面仍是請求當時的選單才送按鍵,不同就什麼都不送;先答先贏。
+    async fn screen_prompt_answer(&self, request: ScreenPromptAnswer) -> ServerMessage {
+        let request_id = Some(request.request_id.clone());
+        let Some(screen) = self.agent_requests.screen_snapshot(&request.agent_request_id) else {
+            return error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting");
+        };
+        let Some(signature) = screen.signature else {
+            return error(request_id, ErrorCode::AgentRequestTerminalOnly, TERMINAL_ONLY_MESSAGE);
+        };
+        let Some(slot) = usize::try_from(request.option_index).ok().and_then(|index| screen.keys.get(index)) else {
+            return error(request_id, ErrorCode::InvalidMessage, "option_index is out of range");
+        };
+        let Some(keys) = slot.clone() else {
+            return error(request_id, ErrorCode::AgentRequestTerminalOnly, TERMINAL_ONLY_MESSAGE);
+        };
+        match self.agent_requests.answer(&request.agent_request_id, |_| Ok(Value::Null)) {
+            Ok(_) => {}
+            Err(AnswerFailure::Unknown) => return error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
+            Err(AnswerFailure::TerminalOnly) => return error(request_id, ErrorCode::AgentRequestTerminalOnly, TERMINAL_ONLY_MESSAGE),
+            Err(AnswerFailure::Invalid(reason)) => return error(request_id, ErrorCode::InvalidMessage, &reason),
+        }
+        let Some(text) = crate::screen_requests::read_visible(&self.agent_state, &screen.pane_id).await else {
+            self.agent_requests.abort_answer(&request.agent_request_id);
+            return error(request_id, ErrorCode::HerdrError, "herdr pane.read returned no text");
+        };
+        if crate::screen_prompt::signature_of(&text, &screen.agent).as_deref() != Some(signature.as_str()) {
+            self.agent_requests.abort_answer(&request.agent_request_id);
+            return error(request_id, ErrorCode::PaneChanged, &format!("the screen of pane {} has changed", screen.pane_id));
+        }
+        match self
+            .herdr
+            .request("pane.send_keys", json!({"pane_id": screen.pane_id, "keys": keys}))
+            .await
+        {
+            Ok(_) => {
+                self.agent_requests.finish_answer(&request.agent_request_id, AgentRequestOutcome::Answered);
+                ServerMessage::ScreenPromptAnswerResult(ScreenPromptAnswerResult {
+                    request_id: request.request_id,
+                    agent_request_id: request.agent_request_id,
+                })
+            }
+            Err(failure) => {
+                self.agent_requests.abort_answer(&request.agent_request_id);
+                herdr_error(request.request_id, "pane.send_keys", failure)
+            }
+        }
+    }
+
     async fn hello(&self, request_id: String, protocol_version: i64, challenge: Option<&str>, read_only: bool) -> ServerMessage {
         if protocol_version != PROTOCOL_VERSION {
             let mut unsupported = error_message(
@@ -2752,6 +2808,8 @@ impl SharedHandlers {
             FEATURE_FILE_MANAGEMENT.to_owned(),
             // conversation.* 的 AskUserQuestion 工具結果帶結構化 answers 與 outcome(#342);主機一律解析,看不懂回 unknown。
             FEATURE_QUESTION_ANSWERS.to_owned(),
+            // 沒有 hook 時主機判讀畫面並送 screen_prompt 請求(#346);主機一律判讀,看不懂回 unknown。
+            FEATURE_SCREEN_REQUESTS.to_owned(),
         ];
         // 中繼模式只有主機服務啟用時才宣告(#219)。
         if self.relay.enabled() {
