@@ -16,6 +16,8 @@ pub(crate) enum Interpretation {
     DelegationResult,
     /// `agent.controls` 讀不出某項控制(`agent` 是固定的 Agent 種類名稱、`control` 是固定的控制名稱)。
     AgentControl { agent: &'static str, control: &'static str },
+    /// 沒有 hook 時,Pane 畫面上的選單判讀不出來(`agent` 是固定的 Agent 種類名稱,不認得的種類是 `other`)。
+    ScreenPrompt { agent: &'static str },
 }
 
 impl Interpretation {
@@ -24,12 +26,13 @@ impl Interpretation {
             Self::QuestionResult => "question result".to_owned(),
             Self::DelegationResult => "delegation result".to_owned(),
             Self::AgentControl { control, .. } => format!("agent control {control}"),
+            Self::ScreenPrompt { .. } => "screen prompt".to_owned(),
         }
     }
 
     fn agent(self) -> &'static str {
         match self {
-            Self::AgentControl { agent, .. } => agent,
+            Self::AgentControl { agent, .. } | Self::ScreenPrompt { agent } => agent,
             _ => "claude",
         }
     }

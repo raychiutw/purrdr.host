@@ -1081,7 +1081,7 @@ fn is_windows_drive_path(path: &str) -> bool {
 }
 
 /// 去掉 ANSI 跳脫序列:OSC(以 BEL 或 ST 結尾)、CSI、其他 `ESC` 序列。不動 `\r` 與換行。
-fn strip_ansi(text: &str) -> String {
+pub(crate) fn strip_ansi(text: &str) -> String {
     if !text.contains('\u{1b}') {
         return text.to_owned();
     }
