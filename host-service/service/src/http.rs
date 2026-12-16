@@ -102,6 +102,8 @@ pub(crate) struct ServiceContext {
     pub live_connections: crate::connection_transport::LiveConnections,
     /// 等裝置回答的請求(Claude 的權限請求;之後的提問共用)。
     pub agent_requests: crate::agent_requests::AgentRequests,
+    /// 畫面來源請求的發現、盯畫面與回答(raychiutw/purrdr.host#346)。
+    pub screen_requests: crate::screen_requests::ScreenRequests,
     /// 權限請求等裝置回答的上限。
     pub approval_wait: std::time::Duration,
     /// Codex 即時層(#206)。

@@ -95,6 +95,8 @@ pub struct ConversationFacts {
     todos: Option<Vec<ConversationTodo>>,
     permission_mode: Option<&'static str>,
     observed_permission_modes: Vec<&'static str>,
+    /// 對話紀錄記載的 Agent 版本(Claude 每一行的 `version`、Codex 的 `session_meta.payload.cli_version`);診斷與 `agent.controls` 用。
+    agent_version: Option<String>,
 }
 
 impl ConversationFacts {
@@ -105,6 +107,7 @@ impl ConversationFacts {
         if let Some(context) = agent.context_dialect().and_then(|dialect| dialect.latest([line])) {
             self.context = Some(context);
         }
+        self.record_agent_version(agent, &object);
         match agent {
             AgentKind::Claude => self.apply_claude(&object, line),
             AgentKind::Codex => self.apply_codex(&object),
@@ -138,6 +141,33 @@ impl ConversationFacts {
         let is_empty =
             progress.context.is_none() && progress.todos.is_none() && progress.permission_mode.is_none() && progress.observed_permission_modes.is_none();
         (!is_empty).then_some(progress)
+    }
+
+    /// Agent 版本:只認長得像版本的字串(英數、點、連字號、加號,最多 32 字元),不收任意文字。
+    fn record_agent_version(&mut self, agent: AgentKind, object: &Map<String, Value>) {
+        let version = match agent {
+            AgentKind::Claude => string(object, "version"),
+            AgentKind::Codex if string(object, "type") == Some("session_meta") => object
+                .get("payload")
+                .and_then(Value::as_object)
+                .and_then(|payload| string(payload, "cli_version")),
+            _ => None,
+        };
+        if let Some(version) = version.filter(|version| is_version(version)) {
+            self.agent_version = Some(version.to_owned());
+        }
+    }
+
+    pub(crate) fn agent_version(&self) -> Option<&str> {
+        self.agent_version.as_deref()
+    }
+
+    pub(crate) fn permission_mode(&self) -> Option<&'static str> {
+        self.permission_mode
+    }
+
+    pub(crate) fn observed_permission_modes(&self) -> &[&'static str] {
+        &self.observed_permission_modes
     }
 
     fn set_model(&mut self, model: Option<&str>) {
@@ -263,6 +293,12 @@ impl ConversationFacts {
             .and_then(Value::as_str);
         self.set_model(model);
     }
+}
+
+pub(crate) fn is_version(text: &str) -> bool {
+    (1..=32).contains(&text.len())
+        && text.bytes().next().is_some_and(|byte| byte.is_ascii_digit())
+        && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'+'))
 }
 
 fn is_effort(text: &str) -> bool {
@@ -629,6 +665,12 @@ pub(crate) fn snapshot(path: &Path, agent: AgentKind, limit: usize, max_bytes: O
         progress: stream.changed_progress(),
     };
     Ok((page, stream))
+}
+
+/// 對話目前的設定與進度(`agent.controls` 用):只讀尾端與往前的有限範圍,不回訊息。
+pub(crate) fn facts_of(path: &Path, agent: AgentKind) -> Result<ConversationFacts, TranscriptFailure> {
+    let (_, stream) = snapshot(path, agent, 1, None)?;
+    Ok(stream.facts)
 }
 
 /// 開啟:游標有效且落後不超過快照上限時只回之後的增量,否則快照。

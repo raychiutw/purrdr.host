@@ -1,124 +1,324 @@
 //! 沒有 hook 時,主機讀 Pane 畫面判讀「需要你」的選單(raychiutw/purrdr.host#346、purrdr.ios spec #1401、ADR-0024 延伸到終端機畫面)。
 //!
 //! 規則搬自 app 的 `BlockedPromptParser`(編號選單、資料夾信任、Codex 的 `@` 檔案選擇器)、`PermissionOptionKind.classify`
-//! (選項語意)與 `AnswerKeys`(回答按鍵)。判讀結果是協定的 [`ScreenPromptContent`],選項的語意由主機標好,app 不比對 Agent 文字。
+//! (選項語意)與 `AnswerKeys`(回答按鍵)。判讀結果與 hook 來源是同一個形狀:核准類的選單是 `permission` 請求,
+//! 提問形狀的選單是 `question` 請求(`source: screen`),選項的語意由主機標好,app 不比對 Agent 文字。
 //!
-//! - 判讀不出選單時是 `unknown`(不猜),並記一筆診斷:只有類別與 Agent 名稱,不含畫面內容。
-//! - 會送按鍵的 Agent 只有驗證過的 Claude Code、Codex、Antigravity;其他種類的選項一律不能從裝置回答。
-//! - 共用案例 `protocol/screen-prompt-cases.json`(主機測試與 app 的共用案例測試讀同一份)。
+//! - 每個選項自帶回答按鍵([`ScreenOption::keys`]),不能從裝置回答的是 `None`;能接文字的選項([`ScreenOption::accepts_text`])
+//!   選它之後再輸入文字(「Type something.」「No, and tell Claude…」)。
+//! - 判讀不出選單時是 `terminal_only` 的空提問(不猜),並記一筆診斷:只有類別與 Agent 名稱,不含畫面內容。
+//! - 會送按鍵的 Agent 以 [`AgentKind::screen_answers`] 為準(驗證過的 Claude Code、Codex、Antigravity);其他種類一律不能從裝置回答。
+//! - 共用案例 `protocol/screen-prompt-cases.json`(主機測試與 app 的共用案例測試讀同一份,期望值人工寫成)。
 
-use crate::agent_kind::AgentKind;
-use crate::protocol::{ScreenPromptContent, ScreenPromptDetails, ScreenPromptOption, ScreenPromptSemantic, ScreenPromptStatus};
+use serde_json::json;
 
-/// 判讀結果加上主機送鍵與比對畫面要用的東西(不進協定)。
-#[derive(Debug, Clone, PartialEq)]
-pub struct Interpretation {
-    /// 送給裝置的內容。
-    pub content: ScreenPromptContent,
-    /// 每個選項回答時要依序送的 `pane.send_keys` 按鍵;不能從裝置回答的是 `None`。與 `content.options` 同序。
-    pub keys: Vec<Option<Vec<String>>>,
-    /// 「同一個提示」的簽章(回答前重讀畫面比對用);`unknown` 沒有簽章。
-    pub signature: Option<String>,
+use crate::agent_kind::{AgentKind, ScreenAnswers};
+use crate::protocol::{PermissionContent, PermissionOption, PermissionOptionSemantic, Question, QuestionContent, QuestionOption};
+
+/// 畫面上的一個選項,加上主機送鍵時要用的東西(不進協定)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ScreenOption {
+    pub label: String,
+    pub semantic: PermissionOptionSemantic,
+    /// 會被記住(「不要再問」「這個 session 都允許」)。
+    pub persistent: bool,
+    /// 選它之後可以再輸入文字。
+    pub accepts_text: bool,
+    /// 回答這個選項依序送的 `pane.send_keys` 按鍵;`None` 是不能從裝置回答。
+    pub keys: Option<Vec<String>>,
+    row: Row,
 }
 
-/// 判讀畫面。`agent` 是 herdr 的 Agent 名稱。畫面上沒有任何選單時是 `unknown`。
-pub fn interpret(screen: &str, agent: &str) -> Interpretation {
-    let kind = AgentKind::from_herdr(agent);
-    match parse(screen, kind == Some(AgentKind::Codex)) {
-        Some(prompt) => build(&prompt, kind),
-        None => unknown(),
+/// 選項在畫面上屬於哪一種列。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Row {
+    Plain,
+    /// 勾選列(多選)。
+    Checkbox,
+    /// 自訂回答列(「Type something.」)。
+    TypeSomething,
+    /// 「Chat about this」。
+    Chat,
+}
+
+impl ScreenOption {
+    /// 選這個選項(不含文字)要送的按鍵:要接文字的選項不送結尾的 Enter(Codex 的數字只移動游標,Enter 留到文字之後)。
+    pub fn select_keys(&self) -> Option<Vec<String>> {
+        let mut keys = self.keys.clone()?;
+        if self.accepts_text && keys.last().is_some_and(|key| key == "enter") && keys.len() > 1 {
+            keys.pop();
+        }
+        Some(keys)
+    }
+
+    /// 提問(question 請求)的題目列得出來的選項:不含勾選、自訂回答與「Chat about this」。
+    fn asked(&self) -> bool {
+        self.row == Row::Plain
+    }
+}
+
+/// 畫面來源請求回答時要核對與送鍵的東西(隨請求存在記憶體,不進協定)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ScreenState {
+    /// herdr 回報的 Agent 種類;不認得是 `None`(送鍵前重讀畫面用同一種判讀)。
+    pub agent: Option<AgentKind>,
+    /// 判讀當時的簽章;判讀不出選單沒有簽章(不能回答)。
+    pub signature: Option<String>,
+    /// 全部選項,依畫面順序;`permission` 請求的 `options` 與它同序(`option_index` 就是位置)。
+    pub options: Vec<ScreenOption>,
+    /// 請求是 `permission`(核准類)還是 `question`:回答的訊息要對得上。
+    pub is_permission: bool,
+}
+
+impl ScreenState {
+    /// 回答 question 請求的某個選項(以 label 指定,只認題目列得出來的選項)。
+    pub fn asked_option(&self, label: &str) -> Option<&ScreenOption> {
+        self.options.iter().find(|option| option.asked() && option.label == label)
+    }
+
+    /// 可以接文字的選項(自訂回答)。
+    pub fn text_option(&self) -> Option<&ScreenOption> {
+        self.options.iter().find(|option| option.accepts_text)
+    }
+}
+
+/// 送給裝置的內容:與 hook 來源同一個形狀。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Content {
+    Permission(PermissionContent),
+    Question(QuestionContent),
+}
+
+/// 判讀結果。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Interpretation {
+    pub content: Content,
+    pub state: ScreenState,
+}
+
+impl Interpretation {
+    /// 畫面上沒有任何選單。
+    pub fn is_unknown(&self) -> bool {
+        self.state.signature.is_none()
+    }
+}
+
+/// 判讀畫面。畫面上沒有任何選單時是 `terminal_only` 的空提問。
+pub(crate) fn interpret(screen: &str, agent: Option<AgentKind>) -> Interpretation {
+    match parse(screen, agent == Some(AgentKind::Codex)) {
+        Some(prompt) => build(&prompt, agent),
+        None => unknown(agent),
     }
 }
 
 /// 畫面上有選單時的簽章(回答前比對用);沒有選單是 `None`。
-pub(crate) fn signature_of(screen: &str, agent: &str) -> Option<String> {
-    parse(screen, AgentKind::from_herdr(agent) == Some(AgentKind::Codex)).map(|prompt| prompt.signature())
+pub(crate) fn signature_of(screen: &str, agent: Option<AgentKind>) -> Option<String> {
+    parse(screen, agent == Some(AgentKind::Codex)).map(|prompt| prompt.signature())
 }
 
-fn unknown() -> Interpretation {
+fn unknown(agent: Option<AgentKind>) -> Interpretation {
     Interpretation {
-        content: ScreenPromptContent {
-            status: ScreenPromptStatus::Unknown,
-            question: None,
-            details: None,
-            details_offscreen: None,
-            multi_select: None,
-            options: Vec::new(),
+        content: Content::Question(QuestionContent {
+            questions: Vec::new(),
+            discuss_available: Some(false),
             terminal_only: Some(true),
+        }),
+        state: ScreenState {
+            agent,
+            signature: None,
+            options: Vec::new(),
+            is_permission: false,
         },
-        keys: Vec::new(),
-        signature: None,
+    }
+}
+
+/// 共用案例(`protocol/screen-prompt-cases.json`)比對用的描述:請求內容(協定形狀)加每個選項回答時送的按鍵。
+/// 只給測試用;期望值在案例檔裡人工寫成,不由這個函式產生。
+#[doc(hidden)]
+pub fn describe(screen: &str, agent: &str) -> serde_json::Value {
+    let interpretation = interpret(screen, AgentKind::from_herdr(agent));
+    let keys_of = |index: usize| json!(interpretation.state.options[index].keys);
+    match &interpretation.content {
+        Content::Permission(permission) => {
+            let options: Vec<_> = permission
+                .options
+                .iter()
+                .enumerate()
+                .map(|(index, option)| {
+                    let mut value = json!({"label": option.label, "semantic": option.semantic, "keys": keys_of(index)});
+                    if option.persistent == Some(true) {
+                        value["persistent"] = json!(true);
+                    }
+                    if option.accepts_text == Some(true) {
+                        value["accepts_text"] = json!(true);
+                    }
+                    value
+                })
+                .collect();
+            json!({
+                "kind": "permission",
+                "tool_name": permission.tool_name,
+                "input": serde_json::from_str::<serde_json::Value>(&permission.tool_input_json).unwrap_or_default(),
+                "options": options,
+            })
+        }
+        Content::Question(question) => {
+            let options: Vec<_> = interpretation
+                .state
+                .options
+                .iter()
+                .map(|option| {
+                    let mut value = json!({"label": option.label, "semantic": option.semantic, "keys": option.keys});
+                    if option.persistent {
+                        value["persistent"] = json!(true);
+                    }
+                    if option.accepts_text {
+                        value["accepts_text"] = json!(true);
+                    }
+                    value
+                })
+                .collect();
+            let first = question.questions.first();
+            let mut value = json!({
+                "kind": "question",
+                "question": first.map(|question| question.question.clone()),
+                "listed": first.map(|question| question.options.iter().map(|option| option.label.clone()).collect::<Vec<_>>()).unwrap_or_default(),
+                "allow_other": first.is_some_and(|question| question.allow_other == Some(true)),
+                "multi_select": first.is_some_and(|question| question.multi_select),
+                "terminal_only": question.terminal_only == Some(true),
+                "options": options,
+            });
+            if let Some(header) = first.and_then(|question| question.header.clone()) {
+                value["header"] = json!(header);
+            }
+            value
+        }
     }
 }
 
 // MARK: - 協定內容
 
-fn build(prompt: &Prompt, kind: Option<AgentKind>) -> Interpretation {
-    let digit_then_enter = kind == Some(AgentKind::Codex);
-    let verified = matches!(kind, Some(AgentKind::Claude | AgentKind::Codex | AgentKind::Antigravity));
+fn build(prompt: &Prompt, agent: Option<AgentKind>) -> Interpretation {
+    let answers = agent.and_then(AgentKind::screen_answers);
+    let multi_select = prompt.is_multi_select();
     let question_shaped = prompt.is_question_shaped();
     let semantics = if question_shaped { Vec::new() } else { classify_all(&prompt.options) };
-    let mut keys: Vec<Option<Vec<String>>> = Vec::new();
-    let mut options = Vec::new();
-    for (index, option) in prompt.options.iter().enumerate() {
-        // 提問形狀的選單(多題、多選、自訂回答)只告知到終端機回答,不送任何按鍵:一個數字會讓 Claude 直接跳到下一題。
-        let option_keys = if verified && !question_shaped {
-            option.answer_keys(digit_then_enter, prompt.kind)
-        } else {
-            None
-        };
-        let (semantic, persistent) = match semantics.get(index) {
-            Some(Some((semantic, persistent))) => (*semantic, *persistent),
-            _ => (ScreenPromptSemantic::Other, false),
-        };
-        options.push(ScreenPromptOption {
-            index: i64::try_from(index).unwrap_or(i64::MAX),
-            label: option.label.clone(),
-            semantic,
-            persistent: persistent.then_some(true),
-            number: option.number.map(i64::from),
-            checked: option.checked,
-            is_cursor: option.is_cursor,
-            answerable: option_keys.is_some(),
-        });
-        keys.push(option_keys);
-    }
-    let any_answerable = keys.iter().any(Option::is_some);
-    let details = prompt.details.as_ref().map(|details| ScreenPromptDetails {
-        title: details.title.clone(),
-        summary: details.summary.clone(),
-        content: details.content.clone(),
-        note: details.note.clone(),
-    });
+    let options: Vec<ScreenOption> = prompt
+        .options
+        .iter()
+        .enumerate()
+        .map(|(index, option)| {
+            let (semantic, persistent) = match semantics.get(index) {
+                Some(Some(classified)) => *classified,
+                _ => (PermissionOptionSemantic::Other, false),
+            };
+            ScreenOption {
+                label: option.label.clone(),
+                semantic,
+                persistent,
+                accepts_text: option.accepts_text(),
+                // 多選要勾選再送出,一個數字做不到:整個提示只能到終端機回答。
+                keys: if multi_select {
+                    None
+                } else {
+                    answers.and_then(|answers| option.answer_keys(answers, prompt.kind))
+                },
+                row: option.row(),
+            }
+        })
+        .collect();
+    let answerable = options.iter().any(|option| option.keys.is_some());
+    let has_allow = options.iter().any(|option| option.semantic == PermissionOptionSemantic::Allow);
+    let has_deny = options.iter().any(|option| option.semantic == PermissionOptionSemantic::Deny);
+    let is_permission = answerable && has_allow && has_deny;
+    let content = if is_permission {
+        Content::Permission(permission_content(prompt, &options))
+    } else {
+        Content::Question(question_content(prompt, &options, answerable, multi_select))
+    };
     Interpretation {
-        content: ScreenPromptContent {
-            status: match prompt.kind {
-                Kind::Menu => ScreenPromptStatus::Menu,
-                Kind::Trust => ScreenPromptStatus::Trust,
-                Kind::FilePicker => ScreenPromptStatus::FilePicker,
-            },
-            question: prompt.question.clone(),
-            details,
-            details_offscreen: prompt.details_offscreen.then_some(true),
-            multi_select: prompt.is_multi_select().then_some(true),
+        content,
+        state: ScreenState {
+            agent,
+            signature: Some(prompt.signature()),
             options,
-            terminal_only: (!any_answerable).then_some(true),
+            is_permission,
         },
-        keys,
-        signature: Some(prompt.signature()),
+    }
+}
+
+fn permission_content(prompt: &Prompt, options: &[ScreenOption]) -> PermissionContent {
+    let details = prompt.details.as_ref();
+    let mut input = serde_json::Map::new();
+    if let Some(question) = &prompt.question {
+        input.insert("question".to_owned(), json!(question));
+    }
+    if let Some(details) = details {
+        if let Some(summary) = &details.summary {
+            input.insert("summary".to_owned(), json!(summary));
+        }
+        if !details.content.is_empty() {
+            input.insert("content".to_owned(), json!(details.content));
+        }
+        if let Some(note) = &details.note {
+            input.insert("note".to_owned(), json!(note));
+        }
+    }
+    if prompt.details_offscreen {
+        input.insert("details_offscreen".to_owned(), json!(true));
+    }
+    PermissionContent {
+        tool_name: details.and_then(|details| details.title.clone()).unwrap_or_else(|| "Screen".to_owned()),
+        tool_input_json: serde_json::Value::Object(input).to_string(),
+        options: options
+            .iter()
+            .enumerate()
+            .map(|(index, option)| PermissionOption {
+                index: i64::try_from(index).unwrap_or(i64::MAX),
+                suggestion_json: "{}".to_owned(),
+                label: Some(option.label.clone()),
+                semantic: Some(option.semantic),
+                persistent: option.persistent.then_some(true),
+                accepts_text: option.accepts_text.then_some(true),
+            })
+            .collect(),
+    }
+}
+
+fn question_content(prompt: &Prompt, options: &[ScreenOption], answerable: bool, multi_select: bool) -> QuestionContent {
+    let listed: Vec<QuestionOption> = options
+        .iter()
+        // 不能回答的提示(終端機回答)照常列出所有選項,讓人看得到在問什麼。
+        .filter(|option| !answerable || option.asked())
+        .map(|option| QuestionOption {
+            label: option.label.clone(),
+            description: None,
+            preview: None,
+        })
+        .collect();
+    QuestionContent {
+        questions: vec![Question {
+            question: prompt.question.clone().unwrap_or_default(),
+            header: prompt.details.as_ref().and_then(|details| details.title.clone()),
+            options: listed,
+            multi_select,
+            allow_other: Some(options.iter().any(|option| option.accepts_text && option.keys.is_some())),
+        }],
+        discuss_available: Some(false),
+        terminal_only: (!answerable).then_some(true),
     }
 }
 
 /// 同意與拒絕的選項都有才算權限提示(例如問答的選項不分類):回每個選項的語意,不是權限提示時全是 `None`。
-fn classify_all(options: &[ParsedOption]) -> Vec<Option<(ScreenPromptSemantic, bool)>> {
-    let classified: Vec<Option<(ScreenPromptSemantic, bool)>> = options.iter().map(|option| classify(&option.label)).collect();
-    let has_allow = classified.iter().flatten().any(|(semantic, _)| *semantic == ScreenPromptSemantic::Allow);
-    let has_deny = classified.iter().flatten().any(|(semantic, _)| *semantic == ScreenPromptSemantic::Deny);
+fn classify_all(options: &[ParsedOption]) -> Vec<Option<(PermissionOptionSemantic, bool)>> {
+    let classified: Vec<Option<(PermissionOptionSemantic, bool)>> = options.iter().map(|option| classify(&option.label)).collect();
+    let has_allow = classified.iter().flatten().any(|(semantic, _)| *semantic == PermissionOptionSemantic::Allow);
+    let has_deny = classified.iter().flatten().any(|(semantic, _)| *semantic == PermissionOptionSemantic::Deny);
     if has_allow && has_deny { classified } else { Vec::new() }
 }
 
 /// 依選項文字分類(Claude、Codex、Antigravity 的權限提示共通的說法);不像權限選項回 `None`。第二個值是「會被記住」。
-fn classify(label: &str) -> Option<(ScreenPromptSemantic, bool)> {
+fn classify(label: &str) -> Option<(PermissionOptionSemantic, bool)> {
     let text = label.to_lowercase();
     let persistent = [
         "don't ask again",
@@ -135,10 +335,10 @@ fn classify(label: &str) -> Option<(ScreenPromptSemantic, bool)> {
         .strip_prefix("no")
         .is_some_and(|rest| !rest.chars().next().is_some_and(char::is_alphabetic));
     if starts_with_no || text.starts_with("deny") || text.starts_with("reject") {
-        return Some((ScreenPromptSemantic::Deny, persistent));
+        return Some((PermissionOptionSemantic::Deny, persistent));
     }
     if ["yes", "allow", "approve", "proceed"].iter().any(|prefix| text.starts_with(prefix)) {
-        return Some((ScreenPromptSemantic::Allow, persistent));
+        return Some((PermissionOptionSemantic::Allow, persistent));
     }
     None
 }
@@ -147,8 +347,13 @@ fn classify(label: &str) -> Option<(ScreenPromptSemantic, bool)> {
 
 /// Agent 在等你但畫面判讀不出選單:經共用的判讀診斷(同一種 Agent 只記一次,只有類別與 Agent 名稱,不含任何畫面內容)。
 /// herdr 回報的狀態沒有 Agent 版本,所以版本是 unknown。
-pub(crate) fn note_unknown(agent: &str) {
-    crate::interpretation_diagnostics::note_unknown_for(crate::interpretation_diagnostics::Interpretation::ScreenPrompt, agent, None);
+pub(crate) fn note_unknown(agent: Option<AgentKind>) {
+    crate::interpretation_diagnostics::note_unknown(
+        crate::interpretation_diagnostics::Interpretation::ScreenPrompt {
+            agent: agent.map_or("other", AgentKind::herdr_name),
+        },
+        None,
+    );
 }
 
 // MARK: - 畫面判讀
@@ -182,26 +387,38 @@ impl ParsedOption {
         self.checked.is_none() && self.keys.is_none() && self.label == TYPE_SOMETHING
     }
 
-    /// 提問選單才有的列(勾選、自訂回答、聊聊):不能用按鍵回答。
-    fn is_question_row(&self) -> bool {
-        self.checked.is_some() || self.is_type_something() || self.is_chat_about_this()
+    fn row(&self) -> Row {
+        if self.checked.is_some() {
+            Row::Checkbox
+        } else if self.is_type_something() {
+            Row::TypeSomething
+        } else if self.is_chat_about_this() {
+            Row::Chat
+        } else {
+            Row::Plain
+        }
     }
 
-    /// 回答這個選項要送的按鍵(Agent 已驗證時才呼叫)。
-    fn answer_keys(&self, digit_then_enter: bool, kind: Kind) -> Option<Vec<String>> {
+    /// 選它之後可以再輸入文字:自訂回答列,與拒絕時「告訴 Agent 該怎麼做」的那一項。
+    fn accepts_text(&self) -> bool {
+        self.row() == Row::TypeSomething || self.label.to_lowercase().contains("what to do differently")
+    }
+
+    /// 回答這個選項要送的按鍵(Agent 已驗證時才呼叫)。勾選列與「Chat about this」不能用按鍵回答。
+    fn answer_keys(&self, answers: ScreenAnswers, kind: Kind) -> Option<Vec<String>> {
         if kind == Kind::FilePicker {
             return Some(vec!["esc".to_owned()]);
         }
         if let Some(keys) = &self.keys {
             return Some(keys.clone());
         }
-        if self.is_question_row() {
+        if matches!(self.row(), Row::Checkbox | Row::Chat) {
             return None;
         }
         // 只有 1–9 能用一個按鍵輸入:「10」會先選 1,接著的「0」(與 Enter)又送出一個雜訊 turn。
         let number = self.number.filter(|number| (1..=9).contains(number))?;
         let mut keys = vec![number.to_string()];
-        if digit_then_enter {
+        if answers == ScreenAnswers::DigitThenEnter {
             keys.push("enter".to_owned());
         }
         Some(keys)

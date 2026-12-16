@@ -23,7 +23,7 @@ fn options() -> ObserverOptions {
         screen_check_interval: Duration::from_secs(3600),
         stuck_after: Duration::from_secs(3600),
         reminder_after: Duration::from_secs(3600),
-        screen_timings: Default::default(),
+        screen_pacing: Default::default(),
     }
 }
 

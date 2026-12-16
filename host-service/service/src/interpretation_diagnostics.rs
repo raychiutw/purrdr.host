@@ -14,16 +14,26 @@ pub(crate) enum Interpretation {
     QuestionResult,
     /// 委派(subagent／workflow)工具的結果。
     DelegationResult,
-    /// 沒有 hook 時,Pane 畫面上的選單(畫面來源的請求;herdr 沒有 Agent 版本,所以只有 Agent 名稱)。
-    ScreenPrompt,
+    /// `agent.controls` 讀不出某項控制(`agent` 是固定的 Agent 種類名稱、`control` 是固定的控制名稱)。
+    AgentControl { agent: &'static str, control: &'static str },
+    /// 沒有 hook 時,Pane 畫面上的選單判讀不出來(`agent` 是固定的 Agent 種類名稱,不認得的種類是 `other`)。
+    ScreenPrompt { agent: &'static str },
 }
 
 impl Interpretation {
-    fn label(self) -> &'static str {
+    fn label(self) -> String {
         match self {
-            Self::QuestionResult => "question result",
-            Self::DelegationResult => "delegation result",
-            Self::ScreenPrompt => "screen prompt",
+            Self::QuestionResult => "question result".to_owned(),
+            Self::DelegationResult => "delegation result".to_owned(),
+            Self::AgentControl { control, .. } => format!("agent control {control}"),
+            Self::ScreenPrompt { .. } => "screen prompt".to_owned(),
+        }
+    }
+
+    fn agent(self) -> &'static str {
+        match self {
+            Self::AgentControl { agent, .. } | Self::ScreenPrompt { agent } => agent,
+            _ => "claude",
         }
     }
 }
@@ -38,29 +48,24 @@ fn sanitized(version: Option<&str>) -> &str {
 /// 記過哪些(類別, 版本);`message` 只在第一次回傳要記的那行。
 #[derive(Default)]
 pub(crate) struct Notes {
-    seen: Mutex<HashSet<(Interpretation, String, String)>>,
+    seen: Mutex<HashSet<(Interpretation, String)>>,
 }
 
 impl Notes {
-    #[cfg(test)]
     pub(crate) fn message(&self, interpretation: Interpretation, version: Option<&str>) -> Option<String> {
-        self.message_for(interpretation, "claude", version)
-    }
-
-    /// 同 `message`,指定 Agent(畫面判讀不限 Claude);Agent 名稱同樣過白名單。
-    pub(crate) fn message_for(&self, interpretation: Interpretation, agent: &str, version: Option<&str>) -> Option<String> {
-        let agent = if agent.len() <= 32 && !agent.is_empty() && agent.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
-            agent
-        } else {
-            "other"
-        };
         let version = sanitized(version);
         let first_time = self
             .seen
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert((interpretation, agent.to_owned(), version.to_owned()));
-        first_time.then(|| format!("conversation: unrecognized {} (agent={agent}, version={version})", interpretation.label()))
+            .insert((interpretation, version.to_owned()));
+        first_time.then(|| {
+            format!(
+                "conversation: unrecognized {} (agent={}, version={version})",
+                interpretation.label(),
+                interpretation.agent()
+            )
+        })
     }
 }
 
@@ -74,13 +79,8 @@ pub(crate) fn install(log: ServiceLog) {
 
 /// 看不懂:同一類別、同一 Agent 版本只記一次。
 pub(crate) fn note_unknown(interpretation: Interpretation, version: Option<&str>) {
-    note_unknown_for(interpretation, "claude", version);
-}
-
-/// 同 `note_unknown`,指定 Agent。
-pub(crate) fn note_unknown_for(interpretation: Interpretation, agent: &str, version: Option<&str>) {
     let notes = NOTES.get_or_init(Notes::default);
-    if let Some(message) = notes.message_for(interpretation, agent, version)
+    if let Some(message) = notes.message(interpretation, version)
         && let Some(log) = SINK.get()
     {
         log.record(&message);
@@ -116,5 +116,30 @@ mod tests {
             "過長的也是 unknown,已記過"
         );
         assert!(notes.message(Interpretation::QuestionResult, None).is_none());
+    }
+
+    #[test]
+    fn an_agent_control_is_noted_once_per_agent_control_and_version() {
+        let notes = Notes::default();
+        let model = Interpretation::AgentControl {
+            agent: "agy",
+            control: "model",
+        };
+        assert_eq!(
+            notes.message(model, Some("1.5.20")).as_deref(),
+            Some("conversation: unrecognized agent control model (agent=agy, version=1.5.20)")
+        );
+        assert_eq!(notes.message(model, Some("1.5.20")), None);
+        assert!(
+            notes
+                .message(
+                    Interpretation::AgentControl {
+                        agent: "claude",
+                        control: "model"
+                    },
+                    Some("1.5.20")
+                )
+                .is_some()
+        );
     }
 }

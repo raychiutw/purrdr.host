@@ -27,6 +27,7 @@ use crate::device_store::{Device, DeviceStore, RevokeFailure, TokenRejection};
 use crate::directory_list::{self, ListError};
 pub(crate) use crate::files_api::error;
 use crate::files_api::{self, error_message};
+use crate::screen_requests::{AnswerError, Delivery};
 
 /// `files.*` 的範圍所需的主機位置(狀態資料夾與家目錄);每個請求依它重新載入允許的根目錄。
 struct FilesLocation {
@@ -66,12 +67,11 @@ use crate::protocol::{
     EventsUnsubscribeResult, FileRead, FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart,
     FileUploadStartResult, FolderUploadChunk, FolderUploadChunkResult, FolderUploadEncoding, FolderUploadStart, FolderUploadStartResult, GitDiff,
     GitDiffResult, GitStatus, GitStatusResult, HerdrServer, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult,
-    PaneTerminalOpen, PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk, PaneTerminalReplayEnd, PermissionAnswer, PermissionAnswerResult,
-    PushTestResult, QuestionActualAnswer, QuestionAnswer, QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult,
-    QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted, ScreenPromptAnswer, ScreenPromptAnswerResult, ServerMessage,
-    SessionsList, SessionsListResult, ShellAttach, ShellAttachResult, ShellCloseResult, ShellClosed, ShellDetached, ShellInfo, ShellInputModes,
-    ShellListResult, ShellOpen, ShellOpenResult, ShellOutput, SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome,
-    Workspace,
+    PaneTerminalOpen, PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk, PaneTerminalReplayEnd, PermissionAnswer, PermissionAnswerOutcome,
+    PermissionAnswerResult, PushTestResult, QuestionActualAnswer, QuestionAnswer, QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList,
+    QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult,
+    ShellAttach, ShellAttachResult, ShellCloseResult, ShellClosed, ShellDetached, ShellInfo, ShellInputModes, ShellListResult, ShellOpen, ShellOpenResult,
+    ShellOutput, SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
 };
 use crate::protocol::{AgentRequestOutcome, Layout, LayoutPane, LayoutRect, LayoutSplit, Pane, ShellActivity as ShellActivityState};
 use crate::push_plugin::{PushFailure, PushPlugin, PushState};
@@ -128,7 +128,19 @@ const FEATURE_RELAY_MODE: &str = "relay_mode";
 const FEATURE_RELAY_ACCESS: &str = "relay_access";
 const FEATURE_FILE_MANAGEMENT: &str = "file_management";
 const FEATURE_QUESTION_ANSWERS: &str = "question_answers";
+const FEATURE_AGENT_CONTROLS: &str = "agent_controls";
 const FEATURE_SCREEN_REQUESTS: &str = "screen_requests";
+/// 畫面來源回答失敗的對應錯誤。
+fn screen_answer_error(request_id: Option<String>, failure: AnswerError) -> ServerMessage {
+    match failure {
+        AnswerError::Rejected(AnswerFailure::Unknown) => error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
+        AnswerError::Rejected(AnswerFailure::TerminalOnly) => error(request_id, ErrorCode::AgentRequestTerminalOnly, TERMINAL_ONLY_MESSAGE),
+        AnswerError::Rejected(AnswerFailure::Invalid(reason)) => error(request_id, ErrorCode::InvalidMessage, &reason),
+        AnswerError::PaneChanged(reason) => error(request_id, ErrorCode::PaneChanged, &reason),
+        AnswerError::Herdr(reason) => error(request_id, ErrorCode::HerdrError, &reason),
+    }
+}
+
 /// 裝置撤銷自己後，這條連線的正常關閉碼與原因。
 const SELF_REVOKED_CLOSE_CODE: u16 = 1000;
 const SELF_REVOKED_CLOSE_REASON: &str = "device_revoked";
@@ -282,6 +294,7 @@ pub(crate) async fn serve(
         self_revoked: self_revoked.clone(),
         observer: context.observer.clone(),
         agent_requests: context.agent_requests.clone(),
+        screen_requests: context.screen_requests.clone(),
         question_confirmation_wait: context.question_confirmation_wait,
         heavy_reads: Arc::new(Semaphore::new(MAXIMUM_HEAVY_READS)),
     };
@@ -617,9 +630,10 @@ impl Dispatcher {
                         .shared
                         .agent_requests
                         .terminal_pane(&request.agent_request_id)
+                        .or_else(|| self.shared.agent_requests.screen_pane(&request.agent_request_id))
                         .map(|pane_id| self.pane_locks.enqueue(&pane_id)),
-                    // 畫面來源的請求也由主機送鍵:整串期間鎖住這個 Pane。
-                    ClientMessage::ScreenPromptAnswer(request) => self
+                    // 畫面來源的核准請求也由主機送鍵:同樣鎖住這個 Pane。
+                    ClientMessage::PermissionAnswer(request) => self
                         .shared
                         .agent_requests
                         .screen_pane(&request.agent_request_id)
@@ -722,6 +736,7 @@ fn is_heavy_read(message: &ClientMessage) -> bool {
             | ClientMessage::UsageClaude(_)
             | ClientMessage::UsageSessionContext(_)
             | ClientMessage::UsageCodex(_)
+            | ClientMessage::AgentControls(_)
     )
 }
 
@@ -933,6 +948,8 @@ struct SharedHandlers {
     observer: Option<AgentObserver>,
     /// 等裝置回答的請求(權限請求)。
     agent_requests: AgentRequests,
+    /// 畫面來源請求的回答(重讀畫面比對、送鍵、確認)。
+    screen_requests: crate::screen_requests::ScreenRequests,
     /// 提問回答送出後等對話紀錄結果的上限。
     question_confirmation_wait: Duration,
     /// 這條連線的重讀取名額。
@@ -1092,6 +1109,7 @@ impl SharedHandlers {
             ClientMessage::PaneSendKeys(request) => self.pane_send_keys(request).await,
             ClientMessage::PaneSendText(request) => self.pane_send_text(request).await,
             ClientMessage::PaneRead(request) => pane_screen::read(&self.herdr, request).await,
+            ClientMessage::AgentControls(request) => crate::agent_controls::handle(&self.herdr, &self.agent_state, &self.transcript_environment, request).await,
             ClientMessage::PaneReportPresence(request) => crate::pane_presence::report(&self.herdr, request).await,
             ClientMessage::SessionsList(request) => self.sessions_list(request).await,
             ClientMessage::GitStatus(request) => self.git_status(request).await,
@@ -1099,7 +1117,6 @@ impl SharedHandlers {
             ClientMessage::PermissionAnswer(request) => self.permission_answer(request).await,
             ClientMessage::DeviceApprovalAnswer(request) => self.approvals.answer(request, device).await,
             ClientMessage::QuestionAnswer(request) => self.question_answer(request).await,
-            ClientMessage::ScreenPromptAnswer(request) => self.screen_prompt_answer(request).await,
             ClientMessage::QueueList(request) => self.queue_list(request),
             ClientMessage::QueueAdd(request) => self.queue_add(request),
             ClientMessage::QueueRemove(request) => self.queue_remove(request),
@@ -2613,12 +2630,16 @@ impl SharedHandlers {
     /// 裝置回答權限請求:先答先贏;請求已結束、識別碼不認得或是舊的就拒絕。
     async fn permission_answer(&self, request: PermissionAnswer) -> ServerMessage {
         let request_id = Some(request.request_id.clone());
+        if self.agent_requests.screen_snapshot(&request.agent_request_id).is_some() {
+            return self.screen_permission_answer(request).await;
+        }
         let answered = self.agent_requests.answer(&request.agent_request_id, |content| {
             crate::permission_request::decision_output(content, request.decision, request.option_index, request.message.as_deref())
         });
         match answered {
             Ok(receipt) => ServerMessage::PermissionAnswerResult(PermissionAnswerResult {
                 message_delivered: crate::codex_requests::reason_delivery(&receipt.content, request.decision, request.message.as_deref()).await,
+                outcome: None,
                 request_id: request.request_id,
                 agent_request_id: request.agent_request_id,
             }),
@@ -2628,10 +2649,69 @@ impl SharedHandlers {
         }
     }
 
+    /// 回答畫面來源的核准請求(#346):依選項的語意選一項,主機重讀畫面比對後才送鍵,有期限。
+    async fn screen_permission_answer(&self, request: PermissionAnswer) -> ServerMessage {
+        let request_id = Some(request.request_id.clone());
+        let mut message_delivered = None;
+        let answered = self
+            .screen_requests
+            .answer(&request.agent_request_id, |state| {
+                if !state.is_permission {
+                    return Err(AnswerFailure::Invalid("the request is not a permission request".to_owned()));
+                }
+                let (plan, delivered) = crate::screen_answer::permission_plan(state, request.decision, request.option_index, request.message.as_deref())?;
+                message_delivered = delivered;
+                Ok(plan)
+            })
+            .await;
+        match answered {
+            Ok(delivery) => ServerMessage::PermissionAnswerResult(PermissionAnswerResult {
+                request_id: request.request_id,
+                agent_request_id: request.agent_request_id,
+                outcome: Some(match delivery {
+                    Delivery::Delivered => PermissionAnswerOutcome::Delivered,
+                    Delivery::TimedOut => PermissionAnswerOutcome::TimedOut,
+                }),
+                message_delivered,
+            }),
+            Err(failure) => screen_answer_error(request_id, failure),
+        }
+    }
+
+    /// 回答畫面來源的提問(#346):選項或自訂文字(或取消 = Esc),同樣重讀畫面比對後才送鍵,有期限。
+    async fn screen_question_answer(&self, request: QuestionAnswer) -> ServerMessage {
+        let request_id = Some(request.request_id.clone());
+        let answered = self
+            .screen_requests
+            .answer(&request.agent_request_id, |state| {
+                if state.is_permission {
+                    return Err(AnswerFailure::Invalid("the request is not a question".to_owned()));
+                }
+                crate::screen_answer::question_plan(state, &request)
+            })
+            .await;
+        match answered {
+            Ok(delivery) => ServerMessage::QuestionAnswerResult(QuestionAnswerResult {
+                request_id: request.request_id,
+                agent_request_id: request.agent_request_id,
+                outcome: match delivery {
+                    Delivery::Delivered => QuestionOutcome::Adopted,
+                    Delivery::TimedOut => QuestionOutcome::TimedOut,
+                },
+                actual_answers: None,
+                leftover_input: None,
+            }),
+            Err(failure) => screen_answer_error(request_id, failure),
+        }
+    }
+
     /// 裝置回答提問:Claude 先交給 hook，Antigravity 由主機兩段送鍵;再以對話紀錄確認結果(出現結果才算採用);
     /// 請求已結束、識別碼不認得或是舊的就拒絕。
     async fn question_answer(&self, request: QuestionAnswer) -> ServerMessage {
         let request_id = Some(request.request_id.clone());
+        if self.agent_requests.screen_snapshot(&request.agent_request_id).is_some() {
+            return self.screen_question_answer(request).await;
+        }
         let mut sent_answers = None;
         let mut typing = None;
         let answered = self.agent_requests.answer(&request.agent_request_id, |content| {
@@ -2688,54 +2768,6 @@ impl SharedHandlers {
             actual_answers,
             leftover_input: None,
         })
-    }
-
-    /// 裝置回答畫面來源的請求(#346):先核對畫面仍是請求當時的選單才送按鍵,不同就什麼都不送;先答先贏。
-    async fn screen_prompt_answer(&self, request: ScreenPromptAnswer) -> ServerMessage {
-        let request_id = Some(request.request_id.clone());
-        let Some(screen) = self.agent_requests.screen_snapshot(&request.agent_request_id) else {
-            return error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting");
-        };
-        let Some(signature) = screen.signature else {
-            return error(request_id, ErrorCode::AgentRequestTerminalOnly, TERMINAL_ONLY_MESSAGE);
-        };
-        let Some(slot) = usize::try_from(request.option_index).ok().and_then(|index| screen.keys.get(index)) else {
-            return error(request_id, ErrorCode::InvalidMessage, "option_index is out of range");
-        };
-        let Some(keys) = slot.clone() else {
-            return error(request_id, ErrorCode::AgentRequestTerminalOnly, TERMINAL_ONLY_MESSAGE);
-        };
-        match self.agent_requests.answer(&request.agent_request_id, |_| Ok(Value::Null)) {
-            Ok(_) => {}
-            Err(AnswerFailure::Unknown) => return error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
-            Err(AnswerFailure::TerminalOnly) => return error(request_id, ErrorCode::AgentRequestTerminalOnly, TERMINAL_ONLY_MESSAGE),
-            Err(AnswerFailure::Invalid(reason)) => return error(request_id, ErrorCode::InvalidMessage, &reason),
-        }
-        let Some(text) = crate::screen_requests::read_visible(&self.agent_state, &screen.pane_id).await else {
-            self.agent_requests.abort_answer(&request.agent_request_id);
-            return error(request_id, ErrorCode::HerdrError, "herdr pane.read returned no text");
-        };
-        if crate::screen_prompt::signature_of(&text, &screen.agent).as_deref() != Some(signature.as_str()) {
-            self.agent_requests.abort_answer(&request.agent_request_id);
-            return error(
-                request_id,
-                ErrorCode::PaneChanged,
-                &format!("the screen of pane {} has changed", screen.pane_id),
-            );
-        }
-        match self.herdr.request("pane.send_keys", json!({"pane_id": screen.pane_id, "keys": keys})).await {
-            Ok(_) => {
-                self.agent_requests.finish_answer(&request.agent_request_id, AgentRequestOutcome::Answered);
-                ServerMessage::ScreenPromptAnswerResult(ScreenPromptAnswerResult {
-                    request_id: request.request_id,
-                    agent_request_id: request.agent_request_id,
-                })
-            }
-            Err(failure) => {
-                self.agent_requests.abort_answer(&request.agent_request_id);
-                herdr_error(request.request_id, "pane.send_keys", failure)
-            }
-        }
     }
 
     async fn hello(&self, request_id: String, protocol_version: i64, challenge: Option<&str>, read_only: bool) -> ServerMessage {
@@ -2811,7 +2843,8 @@ impl SharedHandlers {
             FEATURE_FILE_MANAGEMENT.to_owned(),
             // conversation.* 的 AskUserQuestion 工具結果帶結構化 answers 與 outcome(#342);主機一律解析,看不懂回 unknown。
             FEATURE_QUESTION_ANSWERS.to_owned(),
-            // 沒有 hook 時主機判讀畫面並送 screen_prompt 請求(#346);主機一律判讀,看不懂回 unknown。
+            FEATURE_AGENT_CONTROLS.to_owned(),
+            // 沒有 hook 時主機判讀畫面並送畫面來源的 permission/question 請求(#346);主機一律判讀,看不懂回 unknown。
             FEATURE_SCREEN_REQUESTS.to_owned(),
         ];
         // 中繼模式只有主機服務啟用時才宣告(#219)。

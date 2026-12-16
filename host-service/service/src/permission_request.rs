@@ -35,6 +35,10 @@ impl PermissionHookRequest {
             .map(|(index, suggestion)| PermissionOption {
                 index: i64::try_from(index).unwrap_or(i64::MAX),
                 suggestion_json: suggestion.to_string(),
+                label: None,
+                semantic: None,
+                persistent: None,
+                accepts_text: None,
             })
             .collect();
         Seed {
@@ -62,7 +66,7 @@ impl PermissionHookRequest {
 pub(crate) const MAX_DENY_MESSAGE_CHARS: usize = 2000;
 
 /// 拒絕才看理由(其他回答忽略它);超過上限回原因,對裝置是 `invalid_message`,請求仍在等。三種 Agent 共用。
-fn check_deny_message(decision: PermissionDecision, message: Option<&str>) -> Result<(), String> {
+pub(crate) fn check_deny_message(decision: PermissionDecision, message: Option<&str>) -> Result<(), String> {
     if decision == PermissionDecision::Deny && message.is_some_and(|message| message.trim().chars().count() > MAX_DENY_MESSAGE_CHARS) {
         return Err(format!("message is too long (at most {MAX_DENY_MESSAGE_CHARS} characters)"));
     }

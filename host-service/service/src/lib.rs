@@ -7,6 +7,7 @@ use std::time::Duration;
 mod accepted_requests;
 pub mod agent_activity;
 mod agent_arguments;
+mod agent_controls;
 mod agent_integration;
 mod agent_kind;
 pub mod agent_observer;
@@ -105,6 +106,7 @@ pub mod relay;
 mod request_stream;
 mod resident_models;
 mod retired_journal;
+mod screen_answer;
 pub mod screen_prompt;
 pub mod screen_requests;
 mod shell_activity;
@@ -363,11 +365,12 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     let plugin_updater = push.updater();
     let direct = config
         .observer
+        .as_ref()
         .and(config.transcripts.home.as_deref())
         .map(|home| direct_push::DirectDelivery::new(push.clone(), home, &socket_path));
     let lease = direct.as_ref().map(direct_push::DirectDelivery::lease);
     // 主機心跳與睡眠回報(raychiutw/purrdr.host#99):同樣需要觀察者(正式執行)與家目錄。
-    let host_heartbeat = config.observer.and(config.transcripts.home.clone()).map(|home| {
+    let host_heartbeat = config.observer.as_ref().and(config.transcripts.home.clone()).map(|home| {
         tokio::spawn(host_heartbeat::run(
             home,
             update_push::HttpPushTransport::default(),
@@ -378,10 +381,14 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     let plan_usage = plan_usage::PlanUsage::new(config.claude_cli, config.codex_cli.clone(), config.transcripts.home.clone());
     let agent_requests = agent_requests::AgentRequests::default();
     let terminal_models = terminal_model::TerminalModels::default();
+    let screen_requests = screen_requests::ScreenRequests::new(
+        agent_state.clone(),
+        agent_requests.clone(),
+        config.observer.as_ref().map(|options| options.screen_pacing.clone()).unwrap_or_default(),
+    );
     let observer = config.observer.map(|options| {
         let observer = agent_observer::AgentObserver::load(&config.state_directory);
         let antigravity_questions = antigravity_flow::AntigravityQuestions::new(agent_state.clone(), agent_requests.clone(), config.transcripts.clone());
-        let screen_requests = screen_requests::ScreenRequests::new(agent_state.clone(), agent_requests.clone(), options.screen_timings);
         let task = agent_observer::spawn(
             agent_state.clone(),
             observer.clone(),
@@ -390,7 +397,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
             direct,
             plan_usage.clone(),
             antigravity_questions,
-            screen_requests,
+            screen_requests.clone(),
             config.transcripts.clone(),
             resident_models::ResidentModels::new(config.herdr_cli.clone(), terminal_models.clone()),
         );
@@ -470,6 +477,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
             .ok(),
         live_connections: connection_transport::LiveConnections::default(),
         agent_requests,
+        screen_requests,
         approval_wait: config.approval_wait,
         question_confirmation_wait: config.question_confirmation_wait,
         revocations: tokio::sync::broadcast::channel(REVOCATION_CHANNEL_CAPACITY).0,

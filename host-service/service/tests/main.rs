@@ -3,6 +3,7 @@
 mod install_support;
 mod support;
 
+mod agent_controls;
 mod agent_start_arguments;
 mod agent_state;
 mod agent_transcripts;
