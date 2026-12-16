@@ -11,8 +11,6 @@
 //!
 //! 純函式:不讀檔、不連 herdr、不讀時鐘;`resolve` 吃已經取得的輸入,共用案例在 `protocol/agent-controls-cases.json`。
 
-use std::collections::HashSet;
-use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -23,9 +21,9 @@ use crate::conversation;
 use crate::herdr_client::HerdrClient;
 use crate::herdr_state::{HerdrState, SNAPSHOT_METHOD};
 use crate::http::blocking;
+use crate::interpretation_diagnostics::{Interpretation, note_unknown};
 use crate::pane_terminal;
 use crate::protocol::{AgentControlValue, AgentControls, AgentControlsResult, ErrorCode, ServerMessage};
-use crate::service_log::ServiceLog;
 use crate::transcript::{self, AgentSessionInfo, TranscriptEnvironment};
 
 /// effort 由低到高(沒有模型目錄可查時的預設,Claude Code、Antigravity 共用)。
@@ -527,23 +525,6 @@ fn has_idle_input_box(screen: &str) -> bool {
 
 // MARK: - 讀取(連 herdr、讀檔)
 
-/// 診斷每種(Agent、版本、控制)組合只記一次,避免每次輪詢都寫一行。
-fn first_time(key: String) -> bool {
-    static SEEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    let mut seen = SEEN.get_or_init(Mutex::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    seen.len() < 256 && seen.insert(key)
-}
-
-/// 主機讀不出某項控制:只記類別(哪一項)與 Agent 種類、版本,不記畫面或對話內容。
-fn record_unknown(log: &ServiceLog, agent: &str, version: Option<&str>, controls: &[&'static str]) {
-    for control in controls {
-        let version = version.unwrap_or("unknown");
-        if first_time(format!("{agent}/{version}/{control}")) {
-            log.record(&format!("agent controls unreadable: agent={agent} version={version} control={control}"));
-        }
-    }
-}
-
 /// 畫面可見區的文字;讀不到(herdr 失敗)回 `None`,不讓整個請求失敗。
 async fn visible_screen(herdr: &HerdrClient, pane_id: &str) -> Option<String> {
     let result = herdr
@@ -558,13 +539,7 @@ fn now_seconds() -> u64 {
 }
 
 /// `agent.controls`:找出這個 Pane 的 Agent 與 session,取三種來源,依優先序合成。
-pub(crate) async fn handle(
-    herdr: &HerdrClient,
-    state: &HerdrState,
-    environment: &TranscriptEnvironment,
-    log: &ServiceLog,
-    request: AgentControls,
-) -> ServerMessage {
+pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment: &TranscriptEnvironment, request: AgentControls) -> ServerMessage {
     if !pane_terminal::is_valid_target(&request.pane_id) {
         return error(Some(request.request_id), ErrorCode::InvalidMessage, "invalid pane_id");
     }
@@ -650,8 +625,16 @@ pub(crate) async fn handle(
         model_catalog: model_catalog.as_deref(),
     });
     if let Some(kind) = kind {
-        // 診斷用固定的 Agent 種類名稱,不用 herdr 回報的原字串。
-        record_unknown(log, kind.herdr_name(), version.as_deref(), &controls.unknown_controls());
+        // 診斷用固定的 Agent 種類名稱,不用 herdr 回報的原字串;共用判讀診斷模組去重。
+        for control in controls.unknown_controls() {
+            note_unknown(
+                Interpretation::AgentControl {
+                    agent: kind.herdr_name(),
+                    control,
+                },
+                version.as_deref(),
+            );
+        }
     }
     ServerMessage::AgentControlsResult(AgentControlsResult {
         request_id: request.request_id,

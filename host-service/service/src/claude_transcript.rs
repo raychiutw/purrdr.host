@@ -99,6 +99,9 @@ pub enum TranscriptPart {
         answers: Option<Vec<QuestionAnswer>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         outcome: Option<QuestionOutcome>,
+        /// 委派(subagent／workflow)的結構化結果(#343,`delegation_info`):`Transcript` 依呼叫 id 確認這是委派工具的結果後才補(annotate)。
+        #[serde(skip_serializing_if = "Option::is_none")]
+        delegation: Option<crate::claude_delegation::DelegationResult>,
     },
     Skill {
         name: String,
@@ -477,6 +480,7 @@ fn user_parts(object: &Map<String, Value>) -> Vec<TranscriptPart> {
                 // 提問的結構化答案在 `Transcript` 確認這是 AskUserQuestion 的結果後才補(question_result)。
                 answers: None,
                 outcome: None,
+                delegation: None,
             }),
             _ => parts.push(unrecognized(block)),
         }

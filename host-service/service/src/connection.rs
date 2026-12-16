@@ -114,6 +114,7 @@ const FEATURE_TERMINAL_REPLAY: &str = "terminal_replay";
 const FEATURE_SHELL_ACTIVITY: &str = "shell_activity";
 const FEATURE_LOGIN_SHELL: &str = "login_shell";
 const FEATURE_PAGED_TOOL_OUTPUT: &str = "paged_tool_output";
+const FEATURE_DELEGATION_INFO: &str = "delegation_info";
 const FEATURE_DEVICE_APPROVAL: &str = "device_approval";
 const FEATURE_PUSH_STATUS_KEY_HASH: &str = "push_status_key_hash";
 const FEATURE_PUSH_PREVIEW: &str = "push_preview";
@@ -1085,9 +1086,7 @@ impl SharedHandlers {
             ClientMessage::PaneSendKeys(request) => self.pane_send_keys(request).await,
             ClientMessage::PaneSendText(request) => self.pane_send_text(request).await,
             ClientMessage::PaneRead(request) => pane_screen::read(&self.herdr, request).await,
-            ClientMessage::AgentControls(request) => {
-                crate::agent_controls::handle(&self.herdr, &self.agent_state, &self.transcript_environment, &self.log, request).await
-            }
+            ClientMessage::AgentControls(request) => crate::agent_controls::handle(&self.herdr, &self.agent_state, &self.transcript_environment, request).await,
             ClientMessage::PaneReportPresence(request) => crate::pane_presence::report(&self.herdr, request).await,
             ClientMessage::SessionsList(request) => self.sessions_list(request).await,
             ClientMessage::GitStatus(request) => self.git_status(request).await,
@@ -2745,6 +2744,7 @@ impl SharedHandlers {
             FEATURE_TERMINAL_REPLAY.to_owned(),
             FEATURE_LOGIN_SHELL.to_owned(),
             FEATURE_PAGED_TOOL_OUTPUT.to_owned(),
+            FEATURE_DELEGATION_INFO.to_owned(),
             FEATURE_DEVICE_APPROVAL.to_owned(),
             FEATURE_PUSH_STATUS_KEY_HASH.to_owned(),
             FEATURE_PUSH_PREVIEW.to_owned(),
