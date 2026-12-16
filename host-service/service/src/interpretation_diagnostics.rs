@@ -16,6 +16,8 @@ pub(crate) enum Interpretation {
     DelegationResult,
     /// `agent.controls` 讀不出某項控制(`agent` 是固定的 Agent 種類名稱、`control` 是固定的控制名稱)。
     AgentControl { agent: &'static str, control: &'static str },
+    /// `agent.controls.switch` 按了鍵卻確認不到結果(面板或畫面看不懂;`control` 是固定的控制名稱)。
+    AgentSwitch { agent: &'static str, control: &'static str },
 }
 
 impl Interpretation {
@@ -24,12 +26,13 @@ impl Interpretation {
             Self::QuestionResult => "question result".to_owned(),
             Self::DelegationResult => "delegation result".to_owned(),
             Self::AgentControl { control, .. } => format!("agent control {control}"),
+            Self::AgentSwitch { control, .. } => format!("agent switch {control}"),
         }
     }
 
     fn agent(self) -> &'static str {
         match self {
-            Self::AgentControl { agent, .. } => agent,
+            Self::AgentControl { agent, .. } | Self::AgentSwitch { agent, .. } => agent,
             _ => "claude",
         }
     }

@@ -23,7 +23,7 @@ use crate::herdr_state::{HerdrState, SNAPSHOT_METHOD};
 use crate::http::blocking;
 use crate::interpretation_diagnostics::{Interpretation, note_unknown};
 use crate::pane_terminal;
-use crate::protocol::{AgentControlValue, AgentControls, AgentControlsResult, ErrorCode, ServerMessage};
+use crate::protocol::{AgentControlValue, AgentControls, AgentControlsResult, AgentControlsState, ErrorCode, ServerMessage};
 use crate::transcript::{self, AgentSessionInfo, TranscriptEnvironment};
 
 /// effort 由低到高(沒有模型目錄可查時的預設,Claude Code、Antigravity 共用)。
@@ -526,7 +526,7 @@ fn has_idle_input_box(screen: &str) -> bool {
 // MARK: - 讀取(連 herdr、讀檔)
 
 /// 畫面可見區的文字;讀不到(herdr 失敗)回 `None`,不讓整個請求失敗。
-async fn visible_screen(herdr: &HerdrClient, pane_id: &str) -> Option<String> {
+pub(crate) async fn visible_screen(herdr: &HerdrClient, pane_id: &str) -> Option<String> {
     let result = herdr
         .request("pane.read", json!({"pane_id": pane_id, "source": "visible", "format": "text"}))
         .await
@@ -538,22 +538,93 @@ fn now_seconds() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs())
 }
 
-/// `agent.controls`:找出這個 Pane 的 Agent 與 session,取三種來源,依優先序合成。
-pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment: &TranscriptEnvironment, request: AgentControls) -> ServerMessage {
-    if !pane_terminal::is_valid_target(&request.pane_id) {
-        return error(Some(request.request_id), ErrorCode::InvalidMessage, "invalid pane_id");
+/// 這個 Agent 能不能由主機切換這一項:切換方式(Shift+Tab 輪替、`/model` 與 `/effort` 面板)只在這張表。
+/// 權限模式看設定表有沒有權限模式;模型與 effort 的面板只有 Claude Code 有真實錄製可依。
+pub(crate) fn can_switch(agent: AgentKind, control: SwitchControl) -> bool {
+    match control {
+        SwitchControl::PermissionMode => profile(agent).permission_modes != PermissionModes::None,
+        SwitchControl::Model | SwitchControl::Effort => agent == AgentKind::Claude,
+    }
+}
+
+/// 可切換的控制。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SwitchControl {
+    Model,
+    Effort,
+    PermissionMode,
+}
+
+impl SwitchControl {
+    pub(crate) fn wire(self) -> &'static str {
+        match self {
+            SwitchControl::Model => "model",
+            SwitchControl::Effort => "effort",
+            SwitchControl::PermissionMode => "permission_mode",
+        }
+    }
+
+    pub(crate) fn from_wire(text: &str) -> Option<Self> {
+        match text {
+            "model" => Some(SwitchControl::Model),
+            "effort" => Some(SwitchControl::Effort),
+            "permission_mode" => Some(SwitchControl::PermissionMode),
+            _ => None,
+        }
+    }
+}
+
+/// 讀取一個 Pane 的 Agent 控制所需的全部(讀取與切換共用,切換前後各讀一次)。
+pub(crate) struct Gathered {
+    pub kind: Option<AgentKind>,
+    /// herdr 回報的 agent 名稱。
+    pub name: String,
+    /// herdr 回報的 Agent 狀態(idle、working、blocked…)。
+    pub status: String,
+    pub version: Option<String>,
+    pub controls: Controls,
+}
+
+impl Gathered {
+    /// 寫成協定的狀態;讀取結果與切換結果共用這一個。
+    pub(crate) fn into_state(self) -> AgentControlsState {
+        AgentControlsState {
+            agent: self.kind.map(|_| self.name),
+            agent_version: self.version,
+            model: self.controls.model.into_protocol(),
+            effort: self.controls.effort.into_protocol(),
+            permission_mode: self.controls.permission_mode.into_protocol(),
+            approval_policy: self.controls.approval_policy,
+            permission_mode_options: self.controls.permission_mode_options.into_iter().map(str::to_owned).collect(),
+            effort_options: self.controls.effort_options,
+            effort_options_source: self.controls.effort_options_source.map(|source| source.wire().to_owned()),
+        }
+    }
+}
+
+/// 找出這個 Pane 的 Agent 與 session,取三種來源,依優先序合成;讀不到 Pane 時回要送出的錯誤。
+pub(crate) async fn gather(
+    herdr: &HerdrClient,
+    state: &HerdrState,
+    environment: &TranscriptEnvironment,
+    request_id: &str,
+    pane_id: &str,
+) -> Result<Gathered, Box<ServerMessage>> {
+    if !pane_terminal::is_valid_target(pane_id) {
+        return Err(Box::new(error(Some(request_id.to_owned()), ErrorCode::InvalidMessage, "invalid pane_id")));
     }
     let snapshot = match state.snapshot().await {
         Ok(snapshot) => snapshot,
-        Err(failure) => return herdr_error(request.request_id, SNAPSHOT_METHOD, failure),
+        Err(failure) => return Err(Box::new(herdr_error(request_id.to_owned(), SNAPSHOT_METHOD, failure))),
     };
     let Some(entry) = snapshot["snapshot"]["agents"]
         .as_array()
-        .and_then(|agents| agents.iter().find(|agent| agent["pane_id"] == request.pane_id.as_str()))
+        .and_then(|agents| agents.iter().find(|agent| agent["pane_id"] == pane_id))
     else {
-        return error(Some(request.request_id), ErrorCode::HerdrError, "pane has no agent");
+        return Err(Box::new(error(Some(request_id.to_owned()), ErrorCode::HerdrError, "pane has no agent")));
     };
     let name = entry["agent"].as_str().unwrap_or_default().to_owned();
+    let status = entry["agent_status"].as_str().unwrap_or_default().to_owned();
     let kind = AgentKind::from_herdr(&name);
     let session = entry["agent_session"]["value"].as_str().map(|value| AgentSessionInfo {
         agent: name.clone(),
@@ -600,7 +671,7 @@ pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment:
     };
 
     let screen = if matches!(kind, Some(AgentKind::Claude | AgentKind::Antigravity)) {
-        visible_screen(herdr, &request.pane_id).await
+        visible_screen(herdr, pane_id).await
     } else {
         None
     };
@@ -636,18 +707,36 @@ pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment:
             );
         }
     }
-    ServerMessage::AgentControlsResult(AgentControlsResult {
-        request_id: request.request_id,
-        agent: kind.map(|_| name),
-        agent_version: version,
-        model: controls.model.into_protocol(),
-        effort: controls.effort.into_protocol(),
-        permission_mode: controls.permission_mode.into_protocol(),
-        approval_policy: controls.approval_policy,
-        permission_mode_options: controls.permission_mode_options.into_iter().map(str::to_owned).collect(),
-        effort_options: controls.effort_options,
-        effort_options_source: controls.effort_options_source.map(|source| source.wire().to_owned()),
+    Ok(Gathered {
+        kind,
+        name,
+        status,
+        version,
+        controls,
     })
+}
+
+/// `agent.controls`。
+pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment: &TranscriptEnvironment, request: AgentControls) -> ServerMessage {
+    match gather(herdr, state, environment, &request.request_id, &request.pane_id).await {
+        Ok(gathered) => ServerMessage::AgentControlsResult(into_result(request.request_id, gathered.into_state())),
+        Err(message) => *message,
+    }
+}
+
+fn into_result(request_id: String, state: AgentControlsState) -> AgentControlsResult {
+    AgentControlsResult {
+        request_id,
+        agent: state.agent,
+        agent_version: state.agent_version,
+        model: state.model,
+        effort: state.effort,
+        permission_mode: state.permission_mode,
+        approval_policy: state.approval_policy,
+        permission_mode_options: state.permission_mode_options,
+        effort_options: state.effort_options,
+        effort_options_source: state.effort_options_source,
+    }
 }
 
 #[cfg(test)]
