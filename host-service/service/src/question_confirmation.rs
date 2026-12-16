@@ -44,7 +44,11 @@ pub(crate) async fn confirm(receipt: Receipt, sent_answers: Option<Vec<(String, 
     let (questions, terminal_call_step) = match &receipt.content {
         Content::Question { questions, .. } => (questions, None),
         Content::TerminalQuestion { questions, call_step } => (questions, Some(*call_step)),
-        Content::Permission { .. } | Content::CodexApproval { .. } | Content::CodexQuestion { .. } | Content::AntigravityPermission => {
+        Content::Permission { .. }
+        | Content::CodexApproval { .. }
+        | Content::CodexQuestion { .. }
+        | Content::AntigravityPermission
+        | Content::Screen { .. } => {
             return Confirmation::Unconfirmed;
         }
     };

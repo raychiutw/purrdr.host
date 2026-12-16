@@ -16,6 +16,15 @@ pub enum AgentKind {
     Omp,
 }
 
+/// 編號選項要送的按鍵(行為規格 §5.5)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenAnswers {
+    /// 數字本身就是回答:多一個 Enter 會回答下一題(Claude)或落進輸入框(Antigravity)。
+    DigitAlone,
+    /// 數字只移動游標,要再按 Enter(Codex)。
+    DigitThenEnter,
+}
+
 impl AgentKind {
     /// 主機偵測列出的種類(順序同 app 新增聊天的選單)。
     pub const ALL: [AgentKind; 6] = [
@@ -69,6 +78,16 @@ impl AgentKind {
             "pi" => Some(AgentKind::Pi),
             "omp" => Some(AgentKind::Omp),
             _ => None,
+        }
+    }
+
+    /// 回答畫面上的選單(沒有 hook 時,raychiutw/purrdr.host#346)要送的按鍵規則,同 app 的 `AnswerDialect`;
+    /// 沒有驗證過的種類是 `None`(不送可能選錯的按鍵,只能到終端機回答)。
+    pub fn screen_answers(self) -> Option<ScreenAnswers> {
+        match self {
+            AgentKind::Claude | AgentKind::Antigravity => Some(ScreenAnswers::DigitAlone),
+            AgentKind::Codex => Some(ScreenAnswers::DigitThenEnter),
+            AgentKind::Grok | AgentKind::Pi | AgentKind::Omp => None,
         }
     }
 

@@ -37,14 +37,11 @@
    "sent": []
   },
   {
-   "name": "Claude 權限模式:切到一般(畫面沒有標示、只能推測)",
+   "name": "Claude 權限模式:切到一般(從 plan 再按一次,回到沒有標示的畫面;沒有標示只能推測)",
    "agent": "claude",
    "status": "idle",
    "control": "permission_mode",
    "value": "normal",
-   "observedPermissionModes": [
-    "bypassPermissions"
-   ],
    "screens": [
     "@claude:plan",
     "@claude:normal"
@@ -79,7 +76,7 @@
    ]
   },
   {
-   "name": "Claude 權限模式:輪替一圈沒有目標就停(這段對話沒開那個模式)",
+   "name": "Claude 權限模式:曾看過 auto 所以可選,但現在的輪替裡沒有它,轉一圈回到起點就停(mode_not_in_cycle)",
    "agent": "claude",
    "status": "idle",
    "control": "permission_mode",
@@ -95,7 +92,7 @@
    ],
    "expect": {
     "outcome": "not_applied",
-    "reason": "not_reached"
+    "reason": "mode_not_in_cycle"
    },
    "sent": [
     "keys:shift+tab",
@@ -472,7 +469,47 @@
    ]
   },
   {
-   "name": "Claude 模型:已經是目標,取消面板、不改",
+   "name": "Claude 模型:面板上已是目標,取消面板後以「Kept model as」輸出確認,不只信面板的 ✔",
+   "agent": "claude",
+   "status": "idle",
+   "control": "model",
+   "value": "Opus 5.5",
+   "screens": [
+    "@file:claude-panel-model.txt",
+    "@output:Kept model as Opus 5.5"
+   ],
+   "expect": {
+    "outcome": "switched",
+    "verified": "Opus 5.5"
+   },
+   "sent": [
+    "text:/model",
+    "keys:enter",
+    "keys:esc"
+   ]
+  },
+  {
+   "name": "Claude 模型:面板上標示已是目標,但取消後確認到的是別的模型,不算切換成功",
+   "agent": "claude",
+   "status": "idle",
+   "control": "model",
+   "value": "Opus 5.5",
+   "screens": [
+    "@file:claude-panel-model.txt",
+    "@output:Kept model as Sonnet 5.5"
+   ],
+   "expect": {
+    "outcome": "not_applied",
+    "reason": "not_reached"
+   },
+   "sent": [
+    "text:/model",
+    "keys:enter",
+    "keys:esc"
+   ]
+  },
+  {
+   "name": "Claude 模型:面板上標示已是目標,但取消後沒有任何輸出可確認,不算切換成功",
    "agent": "claude",
    "status": "idle",
    "control": "model",
@@ -481,8 +518,8 @@
     "@file:claude-panel-model.txt"
    ],
    "expect": {
-    "outcome": "switched",
-    "verified": "Opus 5.5"
+    "outcome": "not_applied",
+    "reason": "screen_unreadable"
    },
    "sent": [
     "text:/model",

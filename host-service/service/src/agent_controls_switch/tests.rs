@@ -146,13 +146,18 @@ fn run(case: &Value) -> (Report, Vec<String>) {
         &mut pane,
         &Request {
             agent,
-            status: case["status"].as_str().unwrap(),
-            control: SwitchControl::from_wire(case["control"].as_str().unwrap()).unwrap(),
+            status: wire(&case["status"]),
+            control: wire(&case["control"]),
             value: case["value"].as_str().unwrap(),
             controls: &controls,
         },
     ));
     (report, pane.sent)
+}
+
+/// 案例檔裡手寫的 wire 值解成 codegen 的列舉;不認得的值會變成 `Unrecognized`,下面的斷言就會紅。
+fn wire<T: serde::de::DeserializeOwned>(value: &Value) -> T {
+    serde_json::from_value(value.clone()).unwrap()
 }
 
 fn futures_lite_block_on<T>(future: impl std::future::Future<Output = T>) -> T {
@@ -168,8 +173,8 @@ fn shared_cases_switch_as_expected() {
         let name = case["name"].as_str().unwrap();
         let (report, sent) = run(case);
         let expect = &case["expect"];
-        assert_eq!(report.outcome.wire(), expect["outcome"], "{name}");
-        assert_eq!(report.reason.map(Reason::wire), expect["reason"].as_str(), "{name}");
+        assert_eq!(report.outcome, wire::<AgentSwitchOutcome>(&expect["outcome"]), "{name}");
+        assert_eq!(report.reason, expect.get("reason").map(wire::<AgentSwitchReason>), "{name}");
         assert_eq!(report.verified.as_deref(), expect["verified"].as_str(), "{name}");
         let wanted: Vec<&str> = case["sent"].as_array().unwrap().iter().map(|sent| sent.as_str().unwrap()).collect();
         assert_eq!(sent, wanted, "{name}");
@@ -192,6 +197,7 @@ fn the_shared_cases_cover_every_outcome_and_reason() {
         r#""reason":"screen_unreadable""#,
         r#""reason":"panel_not_found""#,
         r#""reason":"not_reached""#,
+        r#""reason":"mode_not_in_cycle""#,
     ] {
         assert!(text.contains(needle), "共用案例沒有涵蓋 {needle}");
     }
@@ -243,8 +249,9 @@ fn model_keys_match_names_ids_and_dates() {
 
 #[test]
 fn needs_diagnostic_only_for_keys_sent_without_a_confirmed_result() {
-    assert!(Report::not_applied(Reason::NotReached).needs_diagnostic());
-    assert!(Report::not_applied(Reason::PanelNotFound).needs_diagnostic());
-    assert!(!Report::refused(Outcome::Unsupported, Reason::ValueNotOffered).needs_diagnostic());
+    assert!(Report::not_applied(AgentSwitchReason::NotReached).needs_diagnostic());
+    assert!(Report::not_applied(AgentSwitchReason::PanelNotFound).needs_diagnostic());
+    assert!(Report::not_applied(AgentSwitchReason::ModeNotInCycle).needs_diagnostic());
+    assert!(!Report::refused(AgentSwitchOutcome::Unsupported, AgentSwitchReason::ValueNotOffered).needs_diagnostic());
     assert!(!Report::switched("plan").needs_diagnostic());
 }

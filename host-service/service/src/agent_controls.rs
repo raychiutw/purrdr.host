@@ -23,7 +23,7 @@ use crate::herdr_state::{HerdrState, SNAPSHOT_METHOD};
 use crate::http::blocking;
 use crate::interpretation_diagnostics::{Interpretation, note_unknown};
 use crate::pane_terminal;
-use crate::protocol::{AgentControlValue, AgentControls, AgentControlsResult, AgentControlsState, ErrorCode, ServerMessage};
+use crate::protocol::{AgentControlValue, AgentControls, AgentControlsResult, AgentControlsState, AgentStatus, AgentSwitchControl, ErrorCode, ServerMessage};
 use crate::transcript::{self, AgentSessionInfo, TranscriptEnvironment};
 
 /// effort 由低到高(沒有模型目錄可查時的預設,Claude Code、Antigravity 共用)。
@@ -44,6 +44,12 @@ struct AgentControlProfile {
     effort_options: bool,
     permission_modes: PermissionModes,
     approval_policy: bool,
+    /// 能由主機切換模型(`/model` 面板;只有 Claude Code 有真實錄製可依)。
+    switchable_model: bool,
+    /// 能由主機切換 effort(`/effort` 面板;只有 Claude Code 有真實錄製可依)。
+    switchable_effort: bool,
+    /// 權限模式的輪替只在閒置時驗證過(Antigravity);Claude 工作中 Shift+Tab 也安全。
+    permission_switch_idle_only: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,16 +65,22 @@ fn profile(agent: AgentKind) -> AgentControlProfile {
         effort_options: false,
         permission_modes: PermissionModes::None,
         approval_policy: false,
+        switchable_model: false,
+        switchable_effort: false,
+        permission_switch_idle_only: false,
     };
     match agent {
         AgentKind::Claude => AgentControlProfile {
             effort_options: true,
             permission_modes: PermissionModes::Claude,
+            switchable_model: true,
+            switchable_effort: true,
             ..base
         },
         AgentKind::Antigravity => AgentControlProfile {
             effort_options: true,
             permission_modes: PermissionModes::Antigravity,
+            permission_switch_idle_only: true,
             ..base
         },
         AgentKind::Codex => AgentControlProfile { approval_policy: true, ..base },
@@ -538,39 +550,23 @@ fn now_seconds() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs())
 }
 
-/// 這個 Agent 能不能由主機切換這一項:切換方式(Shift+Tab 輪替、`/model` 與 `/effort` 面板)只在這張表。
-/// 權限模式看設定表有沒有權限模式;模型與 effort 的面板只有 Claude Code 有真實錄製可依。
-pub(crate) fn can_switch(agent: AgentKind, control: SwitchControl) -> bool {
+/// 這個 Agent 能不能由主機切換這一項:切換方式(Shift+Tab 輪替、`/model` 與 `/effort` 面板)的有無只在設定表。
+pub(crate) fn can_switch(agent: AgentKind, control: AgentSwitchControl) -> bool {
+    let profile = profile(agent);
     match control {
-        SwitchControl::PermissionMode => profile(agent).permission_modes != PermissionModes::None,
-        SwitchControl::Model | SwitchControl::Effort => agent == AgentKind::Claude,
+        AgentSwitchControl::PermissionMode => profile.permission_modes != PermissionModes::None,
+        AgentSwitchControl::Model => profile.switchable_model,
+        AgentSwitchControl::Effort => profile.switchable_effort,
+        AgentSwitchControl::Unrecognized => false,
     }
 }
 
-/// 可切換的控制。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SwitchControl {
-    Model,
-    Effort,
-    PermissionMode,
-}
-
-impl SwitchControl {
-    pub(crate) fn wire(self) -> &'static str {
-        match self {
-            SwitchControl::Model => "model",
-            SwitchControl::Effort => "effort",
-            SwitchControl::PermissionMode => "permission_mode",
-        }
-    }
-
-    pub(crate) fn from_wire(text: &str) -> Option<Self> {
-        match text {
-            "model" => Some(SwitchControl::Model),
-            "effort" => Some(SwitchControl::Effort),
-            "permission_mode" => Some(SwitchControl::PermissionMode),
-            _ => None,
-        }
+/// 切換這一項是否只能在 Agent 閒置時做(工作中 `/model`、`/effort` 會排進佇列;Antigravity 的輪替只驗證過閒置)。
+pub(crate) fn switch_needs_idle(agent: AgentKind, control: AgentSwitchControl) -> bool {
+    match control {
+        AgentSwitchControl::Model | AgentSwitchControl::Effort => true,
+        AgentSwitchControl::PermissionMode => profile(agent).permission_switch_idle_only,
+        AgentSwitchControl::Unrecognized => false,
     }
 }
 
@@ -579,8 +575,8 @@ pub(crate) struct Gathered {
     pub kind: Option<AgentKind>,
     /// herdr 回報的 agent 名稱。
     pub name: String,
-    /// herdr 回報的 Agent 狀態(idle、working、blocked…)。
-    pub status: String,
+    /// herdr 回報的 Agent 狀態。
+    pub status: AgentStatus,
     pub version: Option<String>,
     pub controls: Controls,
 }
@@ -624,7 +620,7 @@ pub(crate) async fn gather(
         return Err(Box::new(error(Some(request_id.to_owned()), ErrorCode::HerdrError, "pane has no agent")));
     };
     let name = entry["agent"].as_str().unwrap_or_default().to_owned();
-    let status = entry["agent_status"].as_str().unwrap_or_default().to_owned();
+    let status = serde_json::from_value(entry["agent_status"].clone()).unwrap_or(AgentStatus::Unknown);
     let kind = AgentKind::from_herdr(&name);
     let session = entry["agent_session"]["value"].as_str().map(|value| AgentSessionInfo {
         agent: name.clone(),
