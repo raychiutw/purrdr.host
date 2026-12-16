@@ -3952,12 +3952,14 @@ extension HostServiceProtocol {
         public var permissionMode: AgentControlValue
         /// Codex 的核准政策原文(例 on-request);只顯示。其他 Agent 沒有這欄。
         public var approvalPolicy: String?
-        /// 可用的權限模式(依輪替順序)。Claude:預設一般、接受編輯、Plan,這段對話看過略過權限或自動才加入,目前模式是 dontAsk 時附在最後;Antigravity:它輪替裡的四種。沒有權限模式的 Agent 是空陣列。
+        /// **可切換**的權限模式(依輪替順序),app 不必再過濾。Claude:預設一般、接受編輯、Plan,這段對話看過略過權限或自動、或目前就是它時才加入;只能從啟動參數進入的 dontAsk 不在輪替裡,不列(目前模式是 dontAsk 時 permission_mode.value 仍回報它);Antigravity:它輪替裡的四種。沒有權限模式的 Agent 是空陣列。
         public var permissionModeOptions: [String]
-        /// 可用的 effort(由低到高);沒有 effort 的 Agent 是空陣列。
+        /// 目前模型可用的 effort(由低到高);沒有 effort 可選項的 Agent 是空陣列。來源見 effort_options_source。
         public var effortOptions: [String]
+        /// effort_options 的來源:catalog = 主機上 Claude Code 的模型目錄確定這個模型支援的分級;default = 查不到(沒有目錄、模型不在目錄、模型未知,或 Agent 沒有目錄),給預設五級,app 不應當成確定。effort_options 為空時省略。
+        public var effortOptionsSource: String?
 
-        public init(requestId: String, agent: String? = nil, agentVersion: String? = nil, model: AgentControlValue, effort: AgentControlValue, permissionMode: AgentControlValue, approvalPolicy: String? = nil, permissionModeOptions: [String], effortOptions: [String]) {
+        public init(requestId: String, agent: String? = nil, agentVersion: String? = nil, model: AgentControlValue, effort: AgentControlValue, permissionMode: AgentControlValue, approvalPolicy: String? = nil, permissionModeOptions: [String], effortOptions: [String], effortOptionsSource: String? = nil) {
             self.requestId = requestId
             self.agent = agent
             self.agentVersion = agentVersion
@@ -3967,6 +3969,7 @@ extension HostServiceProtocol {
             self.approvalPolicy = approvalPolicy
             self.permissionModeOptions = permissionModeOptions
             self.effortOptions = effortOptions
+            self.effortOptionsSource = effortOptionsSource
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -3979,6 +3982,7 @@ extension HostServiceProtocol {
             case approvalPolicy = "approval_policy"
             case permissionModeOptions = "permission_mode_options"
             case effortOptions = "effort_options"
+            case effortOptionsSource = "effort_options_source"
         }
     }
 }

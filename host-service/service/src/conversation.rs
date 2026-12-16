@@ -295,7 +295,7 @@ impl ConversationFacts {
     }
 }
 
-fn is_version(text: &str) -> bool {
+pub(crate) fn is_version(text: &str) -> bool {
     (1..=32).contains(&text.len())
         && text.bytes().next().is_some_and(|byte| byte.is_ascii_digit())
         && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'+'))

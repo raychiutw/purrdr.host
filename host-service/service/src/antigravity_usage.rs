@@ -541,6 +541,9 @@ pub(crate) fn session_record(input: &Value, captured_at: u64) -> Option<(String,
     if let Some(mode) = input.get("cycle_mode").filter(|value| value.is_string()) {
         status_line_input["cycle_mode"] = mode.clone();
     }
+    if let Some(version) = input.get("version").filter(|value| value.is_string()) {
+        status_line_input["version"] = version.clone();
+    }
     if let Some(effort) = input
         .get("effort")
         .filter(|value| value.is_string() || value.get("level").is_some_and(Value::is_string))

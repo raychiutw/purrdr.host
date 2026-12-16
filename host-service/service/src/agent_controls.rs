@@ -28,14 +28,142 @@ use crate::protocol::{AgentControlValue, AgentControls, AgentControlsResult, Err
 use crate::service_log::ServiceLog;
 use crate::transcript::{self, AgentSessionInfo, TranscriptEnvironment};
 
-/// effort 由低到高(Claude Code、Antigravity 共用)。
-pub(crate) const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+/// effort 由低到高(沒有模型目錄可查時的預設,Claude Code、Antigravity 共用)。
+pub(crate) const DEFAULT_EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
-/// Shift+Tab 輪替與面板的順序;`dontAsk` 只在目前就是它時另外附上。
+/// Shift+Tab 輪替與面板的順序。只列**可切換**的模式:`dontAsk` 只能從啟動參數或設定進入,不在輪替裡,所以不列。
 const SWITCHABLE_ORDER: [&str; 5] = ["normal", "acceptEdits", "plan", "bypassPermissions", "auto"];
 const CLAUDE_DEFAULT_MODES: [&str; 3] = ["normal", "acceptEdits", "plan"];
 /// Antigravity 的輪替(auto → plan → default → accept-edits)能切到的四種,依面板順序。
 const ANTIGRAVITY_MODES: [&str; 4] = ["normal", "acceptEdits", "plan", "auto"];
+
+/// 一個 Agent 種類有哪些控制;三個控制的有無與選項規則只在這張表。
+#[derive(Debug, Clone, Copy)]
+struct AgentControlProfile {
+    /// 這個 Agent 有 effort(讀得到目前值)。
+    effort: bool,
+    /// 能列出 effort 可選項(Claude Code、Antigravity:有切換用的面板與固定的分級)。
+    effort_options: bool,
+    permission_modes: PermissionModes,
+    approval_policy: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PermissionModes {
+    None,
+    Claude,
+    Antigravity,
+}
+
+fn profile(agent: AgentKind) -> AgentControlProfile {
+    let base = AgentControlProfile {
+        effort: true,
+        effort_options: false,
+        permission_modes: PermissionModes::None,
+        approval_policy: false,
+    };
+    match agent {
+        AgentKind::Claude => AgentControlProfile {
+            effort_options: true,
+            permission_modes: PermissionModes::Claude,
+            ..base
+        },
+        AgentKind::Antigravity => AgentControlProfile {
+            effort_options: true,
+            permission_modes: PermissionModes::Antigravity,
+            ..base
+        },
+        AgentKind::Codex => AgentControlProfile { approval_policy: true, ..base },
+        AgentKind::Grok => AgentControlProfile { effort: false, ..base },
+        AgentKind::Pi | AgentKind::Omp => base,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ControlState {
+    Known,
+    Unknown,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ControlSource {
+    StatusLine,
+    Transcript,
+    Screen,
+}
+
+impl ControlSource {
+    fn wire(self) -> &'static str {
+        match self {
+            ControlSource::StatusLine => "status_line",
+            ControlSource::Transcript => "transcript",
+            ControlSource::Screen => "screen",
+        }
+    }
+}
+
+/// effort 可選項的來源:模型目錄確定的,或沒有目錄資料時的預設分級。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EffortOptionsSource {
+    Catalog,
+    Default,
+}
+
+impl EffortOptionsSource {
+    pub(crate) fn wire(self) -> &'static str {
+        match self {
+            EffortOptionsSource::Catalog => "catalog",
+            EffortOptionsSource::Default => "default",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ControlValue {
+    pub state: ControlState,
+    pub value: Option<String>,
+    pub display: Option<String>,
+    pub source: Option<ControlSource>,
+}
+
+impl ControlValue {
+    fn known(value: &str, display: Option<&str>, source: ControlSource) -> Self {
+        ControlValue {
+            state: ControlState::Known,
+            value: Some(value.to_owned()),
+            display: display.map(str::to_owned),
+            source: Some(source),
+        }
+    }
+
+    fn without_value(state: ControlState) -> Self {
+        ControlValue {
+            state,
+            value: None,
+            display: None,
+            source: None,
+        }
+    }
+
+    fn unknown() -> Self {
+        Self::without_value(ControlState::Unknown)
+    }
+
+    pub(crate) fn into_protocol(self) -> AgentControlValue {
+        AgentControlValue {
+            state: match self.state {
+                ControlState::Known => "known",
+                ControlState::Unknown => "unknown",
+                ControlState::Unsupported => "unsupported",
+            }
+            .to_owned(),
+            value: self.value,
+            display: self.display,
+            source: self.source.map(|source| source.wire().to_owned()),
+        }
+    }
+}
 
 /// 一個來源讀到的 status line 狀態(status line 檔或畫面狀態列)。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -44,6 +172,8 @@ pub(crate) struct StatusLine {
     /// 去掉括號 effort 標示的顯示名稱。
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// Agent 版本(只有 status line 檔有)。
+    pub version: Option<String>,
 }
 
 /// 對話紀錄讀出的狀態(`ConversationFacts` 的子集)。
@@ -61,16 +191,20 @@ pub(crate) struct Inputs<'a> {
     pub transcript: Option<&'a TranscriptFacts>,
     pub status_file: Option<&'a StatusLine>,
     pub screen: Option<&'a str>,
+    /// Claude Code 的模型目錄快取原文(`model_catalog::read_claude_cache`);沒有就用預設分級。
+    pub model_catalog: Option<&'a str>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Controls {
-    pub model: AgentControlValue,
-    pub effort: AgentControlValue,
-    pub permission_mode: AgentControlValue,
+    pub model: ControlValue,
+    pub effort: ControlValue,
+    pub permission_mode: ControlValue,
     pub approval_policy: Option<String>,
-    pub permission_mode_options: Vec<String>,
+    pub permission_mode_options: Vec<&'static str>,
     pub effort_options: Vec<String>,
+    /// 沒有 effort 可選項時沒有來源。
+    pub effort_options_source: Option<EffortOptionsSource>,
 }
 
 impl Controls {
@@ -78,148 +212,150 @@ impl Controls {
     pub(crate) fn unknown_controls(&self) -> Vec<&'static str> {
         [("model", &self.model), ("effort", &self.effort), ("permission_mode", &self.permission_mode)]
             .into_iter()
-            .filter(|(_, value)| value.state == "unknown")
+            .filter(|(_, value)| value.state == ControlState::Unknown)
             .map(|(name, _)| name)
             .collect()
     }
 }
 
-fn known(value: &str, display: Option<&str>, source: &str) -> AgentControlValue {
-    AgentControlValue {
-        state: "known".to_owned(),
-        value: Some(value.to_owned()),
-        display: display.map(str::to_owned),
-        source: Some(source.to_owned()),
-    }
-}
-
-fn without_value(state: &str) -> AgentControlValue {
-    AgentControlValue {
-        state: state.to_owned(),
-        value: None,
-        display: None,
-        source: None,
-    }
-}
-
-fn supports_effort(agent: AgentKind) -> bool {
-    !matches!(agent, AgentKind::Grok)
-}
-
-fn supports_permission_mode(agent: AgentKind) -> bool {
-    matches!(agent, AgentKind::Claude | AgentKind::Antigravity)
-}
-
 pub(crate) fn resolve(inputs: &Inputs) -> Controls {
     let Some(agent) = inputs.agent else {
+        let unsupported = || ControlValue::without_value(ControlState::Unsupported);
         return Controls {
-            model: without_value("unsupported"),
-            effort: without_value("unsupported"),
-            permission_mode: without_value("unsupported"),
+            model: unsupported(),
+            effort: unsupported(),
+            permission_mode: unsupported(),
             approval_policy: None,
             permission_mode_options: Vec::new(),
             effort_options: Vec::new(),
+            effort_options_source: None,
         };
     };
+    let profile = profile(agent);
     let transcript = inputs.transcript.cloned().unwrap_or_default();
-    let screen_line = (agent == AgentKind::Antigravity)
+    // 狀態列兩個來源(檔、畫面),先找到的先用;只有 Antigravity 有。
+    let screen_line = (profile.permission_modes == PermissionModes::Antigravity)
         .then(|| inputs.screen.and_then(parse_antigravity_status_line))
         .flatten();
-    let status_file = (agent == AgentKind::Antigravity).then_some(inputs.status_file).flatten();
+    let status_lines: Vec<&StatusLine> = if profile.permission_modes == PermissionModes::Antigravity {
+        [inputs.status_file, screen_line.as_ref()].into_iter().flatten().collect()
+    } else {
+        Vec::new()
+    };
 
-    let model = status_file
-        .and_then(|line| line.model.as_deref().map(|name| known(name, Some(name), "status_line")))
+    let model = status_lines
+        .iter()
+        .find_map(|line| line.model.as_deref())
+        .map(|name| ControlValue::known(name, Some(name), ControlSource::StatusLine))
         .or_else(|| {
-            screen_line
-                .as_ref()
-                .and_then(|line| line.model.as_deref().map(|name| known(name, Some(name), "status_line")))
+            transcript
+                .model
+                .as_deref()
+                .map(|name| ControlValue::known(name, None, ControlSource::Transcript))
         })
-        .or_else(|| transcript.model.as_deref().map(|name| known(name, None, "transcript")))
-        .unwrap_or_else(|| without_value("unknown"));
+        .unwrap_or_else(ControlValue::unknown);
 
-    let effort = if supports_effort(agent) {
-        status_file
-            .and_then(|line| line.effort.as_deref())
-            .map(|level| known(&level.to_ascii_lowercase(), None, "status_line"))
+    let effort = if profile.effort {
+        let lowered = |level: &str| level.to_ascii_lowercase();
+        status_lines
+            .iter()
+            .find_map(|line| line.effort.as_deref())
+            .map(|level| ControlValue::known(&lowered(level), None, ControlSource::StatusLine))
             .or_else(|| {
-                screen_line
-                    .as_ref()
-                    .and_then(|line| line.effort.as_deref())
-                    .map(|level| known(&level.to_ascii_lowercase(), None, "status_line"))
+                transcript
+                    .effort
+                    .as_deref()
+                    .map(|level| ControlValue::known(&lowered(level), None, ControlSource::Transcript))
             })
-            .or_else(|| transcript.effort.as_deref().map(|level| known(&level.to_ascii_lowercase(), None, "transcript")))
-            .unwrap_or_else(|| without_value("unknown"))
+            .unwrap_or_else(ControlValue::unknown)
     } else {
-        without_value("unsupported")
+        ControlValue::without_value(ControlState::Unsupported)
     };
 
-    let permission_mode = if supports_permission_mode(agent) {
-        resolve_permission_mode(agent, &transcript, status_file, screen_line.as_ref(), inputs.screen)
-    } else {
-        without_value("unsupported")
+    let permission_mode = match profile.permission_modes {
+        PermissionModes::None => ControlValue::without_value(ControlState::Unsupported),
+        PermissionModes::Antigravity => status_lines
+            .iter()
+            .find_map(|line| line.mode)
+            .map(|mode| ControlValue::known(mode, None, ControlSource::StatusLine))
+            .unwrap_or_else(ControlValue::unknown),
+        PermissionModes::Claude => claude_permission_mode(&transcript, inputs.screen),
     };
 
-    let permission_mode_options = permission_mode_options(agent, &transcript, permission_mode.value.as_deref());
+    let (effort_options, effort_options_source) = effort_options(agent, &profile, model.value.as_deref(), inputs.model_catalog);
     Controls {
+        permission_mode_options: permission_mode_options(profile.permission_modes, &transcript, permission_mode.value.as_deref()),
         model,
         effort,
         permission_mode,
-        approval_policy: (agent == AgentKind::Codex).then(|| transcript.approval_policy.clone()).flatten(),
-        permission_mode_options,
-        effort_options: if matches!(agent, AgentKind::Claude | AgentKind::Antigravity) {
-            EFFORT_LEVELS.iter().map(|level| (*level).to_owned()).collect()
-        } else {
-            Vec::new()
-        },
+        approval_policy: profile.approval_policy.then(|| transcript.approval_policy.clone()).flatten(),
+        effort_options,
+        effort_options_source,
     }
 }
 
-fn resolve_permission_mode(
-    agent: AgentKind,
-    transcript: &TranscriptFacts,
-    status_file: Option<&StatusLine>,
-    screen_line: Option<&StatusLine>,
-    screen: Option<&str>,
-) -> AgentControlValue {
-    if agent == AgentKind::Antigravity {
-        // 它的對話紀錄沒有權限模式。status line 檔沒有 cycle_mode 代表 default 模式。
-        if let Some(mode) = status_file.and_then(|line| line.mode) {
-            return known(mode, None, "status_line");
-        }
-        if let Some(mode) = screen_line.and_then(|line| line.mode) {
-            return known(mode, None, "status_line");
-        }
-        return without_value("unknown");
-    }
+/// Claude 的權限模式:畫面有**明確標示**時一律以畫面為準(畫面是目前狀態,紀錄可能還沒寫);
+/// 畫面只能推測一般模式時以對話紀錄為準;紀錄也沒有才用推測。
+fn claude_permission_mode(transcript: &TranscriptFacts, screen: Option<&str>) -> ControlValue {
     let from_screen = screen.and_then(parse_claude_permission_mode);
-    let from_transcript = transcript.permission_mode.as_deref();
-    match (from_screen, from_transcript) {
-        (Some(seen), _) if seen.explicit => known(seen.mode, None, "screen"),
-        (_, Some(mode)) => known(mode, None, "transcript"),
-        (Some(seen), None) => known(seen.mode, None, "screen"),
-        (None, None) => without_value("unknown"),
+    match (from_screen, transcript.permission_mode.as_deref()) {
+        (Some(seen), _) if seen.explicit => ControlValue::known(seen.mode, None, ControlSource::Screen),
+        (_, Some(mode)) => ControlValue::known(mode, None, ControlSource::Transcript),
+        (Some(seen), None) => ControlValue::known(seen.mode, None, ControlSource::Screen),
+        (None, None) => ControlValue::unknown(),
     }
 }
 
-fn permission_mode_options(agent: AgentKind, transcript: &TranscriptFacts, current: Option<&str>) -> Vec<String> {
-    match agent {
-        AgentKind::Antigravity => ANTIGRAVITY_MODES.iter().map(|mode| (*mode).to_owned()).collect(),
-        AgentKind::Claude => {
-            let mut modes: Vec<&str> = SWITCHABLE_ORDER
-                .iter()
-                .copied()
-                .filter(|mode| {
-                    CLAUDE_DEFAULT_MODES.contains(mode) || transcript.observed_permission_modes.iter().any(|seen| seen == mode) || current == Some(*mode)
-                })
-                .collect();
-            // 不詢問(dontAsk)不在輪替裡,只在目前就是它時附在最後顯示。
-            if current == Some("dontAsk") {
-                modes.push("dontAsk");
-            }
-            modes.into_iter().map(str::to_owned).collect()
-        }
-        _ => Vec::new(),
+fn permission_mode_options(modes: PermissionModes, transcript: &TranscriptFacts, current: Option<&str>) -> Vec<&'static str> {
+    match modes {
+        PermissionModes::None => Vec::new(),
+        PermissionModes::Antigravity => ANTIGRAVITY_MODES.to_vec(),
+        PermissionModes::Claude => SWITCHABLE_ORDER
+            .iter()
+            .copied()
+            .filter(|mode| {
+                CLAUDE_DEFAULT_MODES.contains(mode) || transcript.observed_permission_modes.iter().any(|seen| seen == mode) || current == Some(*mode)
+            })
+            .collect(),
     }
+}
+
+/// effort 可選項:Claude 的目前模型在模型目錄查得到就照目錄;查不到(沒有目錄、模型不在裡面、模型未知)
+/// 或不是 Claude(Antigravity 沒有目錄)時給預設五級並標明是預設。其他 Agent 不列。
+fn effort_options(agent: AgentKind, profile: &AgentControlProfile, model: Option<&str>, catalog: Option<&str>) -> (Vec<String>, Option<EffortOptionsSource>) {
+    if !profile.effort_options {
+        return (Vec::new(), None);
+    }
+    if agent == AgentKind::Claude
+        && let Some(levels) = model.zip(catalog).and_then(|(model, catalog)| catalog_effort_levels(catalog, model))
+    {
+        return (levels, Some(EffortOptionsSource::Catalog));
+    }
+    (
+        DEFAULT_EFFORT_LEVELS.iter().map(|level| (*level).to_owned()).collect(),
+        Some(EffortOptionsSource::Default),
+    )
+}
+
+/// 模型目錄快取(`catalog.config.models[]`)裡這個模型支援的 effort(小寫、依目錄順序)。
+/// 模型以 id 完全相同或 id 是模型的開頭(後面接 `-` 或 `[`)比對,取最長的;找不到或沒有 `thinking.effort_options` 陣列回 `None`。
+fn catalog_effort_levels(catalog: &str, model: &str) -> Option<Vec<String>> {
+    let root: Value = serde_json::from_str(catalog).ok()?;
+    let model = model.to_ascii_lowercase();
+    let entry = root["catalog"]["config"]["models"]
+        .as_array()?
+        .iter()
+        .filter(|entry| {
+            entry["id"].as_str().is_some_and(|id| {
+                let id = id.to_ascii_lowercase();
+                model
+                    .strip_prefix(&id)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('-') || rest.starts_with('['))
+            })
+        })
+        .max_by_key(|entry| entry["id"].as_str().map_or(0, str::len))?;
+    let options = entry["thinking"]["effort_options"].as_array()?;
+    Some(options.iter().filter_map(|option| option["id"].as_str()).map(str::to_ascii_lowercase).collect())
 }
 
 // MARK: - status line 檔
@@ -243,7 +379,7 @@ pub(crate) fn parse_status_file(file: &Value, now: u64, retention_seconds: u64) 
         .get("effort")
         .and_then(|effort| effort.get("level").and_then(Value::as_str).or_else(|| effort.as_str()))
         .or_else(|| model.and_then(|model| model.get("effort")).and_then(Value::as_str))
-        .filter(|effort| EFFORT_LEVELS.contains(&effort.to_ascii_lowercase().as_str()));
+        .filter(|effort| DEFAULT_EFFORT_LEVELS.contains(&effort.to_ascii_lowercase().as_str()));
     let mode = match input.get("cycle_mode") {
         Some(Value::String(text)) => antigravity_mode(text),
         // 沒有 cycle_mode(而且是 Antigravity 的檔,有 model 才算)= default 模式。
@@ -254,6 +390,11 @@ pub(crate) fn parse_status_file(file: &Value, now: u64, retention_seconds: u64) 
         return None;
     }
     Some(StatusLine {
+        version: input
+            .get("version")
+            .and_then(Value::as_str)
+            .filter(|version| conversation::is_version(version))
+            .map(str::to_owned),
         mode,
         model: name.map(display_model),
         effort: effort.map(str::to_ascii_lowercase),
@@ -292,7 +433,7 @@ pub(crate) fn parse_antigravity_status_line(screen: &str) -> Option<StatusLine> 
         return None;
     }
     let effort = segments[segments.len() - 1].to_ascii_lowercase();
-    if !EFFORT_LEVELS.contains(&effort.as_str()) {
+    if !DEFAULT_EFFORT_LEVELS.contains(&effort.as_str()) {
         return None;
     }
     let mode = if segments.len() == 3 {
@@ -304,6 +445,7 @@ pub(crate) fn parse_antigravity_status_line(screen: &str) -> Option<StatusLine> 
         mode,
         model: Some(segments[segments.len() - 2].to_owned()),
         effort: Some(effort),
+        version: None,
     })
 }
 
@@ -488,25 +630,40 @@ pub(crate) async fn handle(
         None
     };
 
+    // Antigravity 的版本在 status line 檔(沒有就是未知,不回報)。
+    let version = version.or_else(|| status_file.as_ref().and_then(|line| line.version.clone()));
+    let model_catalog = if kind == Some(AgentKind::Claude) {
+        let directory = environment
+            .claude_config_dir
+            .clone()
+            .or_else(|| environment.home.as_ref().map(|home| home.join(".claude")));
+        blocking(move || directory.and_then(|directory| crate::model_catalog::read_claude_cache(&directory))).await
+    } else {
+        None
+    };
+
     let controls = resolve(&Inputs {
         agent: kind,
         transcript: transcript.as_ref(),
         status_file: status_file.as_ref(),
         screen: screen.as_deref(),
+        model_catalog: model_catalog.as_deref(),
     });
-    if kind.is_some() {
-        record_unknown(log, &name, version.as_deref(), &controls.unknown_controls());
+    if let Some(kind) = kind {
+        // 診斷用固定的 Agent 種類名稱,不用 herdr 回報的原字串。
+        record_unknown(log, kind.herdr_name(), version.as_deref(), &controls.unknown_controls());
     }
     ServerMessage::AgentControlsResult(AgentControlsResult {
         request_id: request.request_id,
         agent: kind.map(|_| name),
         agent_version: version,
-        model: controls.model,
-        effort: controls.effort,
-        permission_mode: controls.permission_mode,
+        model: controls.model.into_protocol(),
+        effort: controls.effort.into_protocol(),
+        permission_mode: controls.permission_mode.into_protocol(),
         approval_policy: controls.approval_policy,
-        permission_mode_options: controls.permission_mode_options,
+        permission_mode_options: controls.permission_mode_options.into_iter().map(str::to_owned).collect(),
         effort_options: controls.effort_options,
+        effort_options_source: controls.effort_options_source.map(|source| source.wire().to_owned()),
     })
 }
 

@@ -99,6 +99,25 @@ async fn claude_values_come_from_the_transcript_and_an_explicit_screen_mode_wins
     assert_eq!(reply["permission_mode"], json!({"state": "known", "value": "acceptEdits", "source": "screen"}));
     assert_eq!(reply["permission_mode_options"], json!(["normal", "acceptEdits", "plan"]));
     assert_eq!(reply["effort_options"], json!(["low", "medium", "high", "xhigh", "max"]));
+    // 沒有模型目錄快取:預設五級並標明是預設。
+    assert_eq!(reply["effort_options_source"], "default");
+}
+
+#[tokio::test]
+async fn effort_options_follow_the_current_model_in_the_claude_model_catalog() {
+    let fixture = Fixture::start("? for shortcuts\n").await;
+    fixture.write(&format!(".claude/projects/{FOLDER}/{CLAUDE_SESSION}.jsonl"), &claude_transcript("plan"));
+    fixture.write(
+        ".claude/cache/model-catalog/1-cc.json",
+        &json!({"catalog": {"config": {"models": [
+            {"id": "claude-opus-5", "name": "Opus", "thinking": {"effort_options": [{"id": "low"}, {"id": "medium"}]}}]}}})
+        .to_string(),
+    );
+
+    let reply = fixture.controls("w1:p1").await;
+
+    assert_eq!(reply["effort_options"], json!(["low", "medium"]));
+    assert_eq!(reply["effort_options_source"], "catalog");
 }
 
 #[tokio::test]
@@ -144,6 +163,24 @@ async fn antigravity_reads_the_status_line_file_before_the_screen() {
     assert_eq!(reply["effort"], json!({"state": "known", "value": "medium", "source": "status_line"}));
     assert_eq!(reply["permission_mode"], json!({"state": "known", "value": "plan", "source": "status_line"}));
     assert_eq!(reply["permission_mode_options"], json!(["normal", "acceptEdits", "plan", "auto"]));
+    assert_eq!(reply["effort_options_source"], "default");
+    // status line 檔沒有 version 時 Antigravity 的版本是未知(不回報)。
+    assert_eq!(reply.get("agent_version"), None);
+}
+
+#[tokio::test]
+async fn antigravity_version_comes_from_the_status_line_file_when_it_has_one() {
+    let fixture = Fixture::start("$ \n").await;
+    fixture.write(
+        &format!(".purrdr/antigravity-usage/sessions/{AGY_SESSION}.json"),
+        &json!({"captured_at": now(), "session_id": AGY_SESSION, "status_line_input": {
+            "version": "1.5.20", "cycle_mode": "plan", "context_window": {"used_percentage": 3.0}}})
+        .to_string(),
+    );
+
+    let reply = fixture.controls("w1:p2").await;
+
+    assert_eq!(reply["agent_version"], "1.5.20");
 }
 
 #[tokio::test]

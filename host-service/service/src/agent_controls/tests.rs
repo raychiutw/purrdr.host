@@ -24,13 +24,17 @@ fn transcript_facts(value: &Value) -> TranscriptFacts {
 }
 
 fn as_json(controls: &Controls) -> Value {
+    let protocol = |value: &ControlValue| serde_json::to_value(value.clone().into_protocol()).unwrap();
     let mut value = json!({
-        "model": controls.model,
-        "effort": controls.effort,
-        "permission_mode": controls.permission_mode,
+        "model": protocol(&controls.model),
+        "effort": protocol(&controls.effort),
+        "permission_mode": protocol(&controls.permission_mode),
         "permission_mode_options": controls.permission_mode_options,
         "effort_options": controls.effort_options,
     });
+    if let Some(source) = controls.effort_options_source {
+        value["effort_options_source"] = json!(source.wire());
+    }
     if let Some(policy) = &controls.approval_policy {
         value["approval_policy"] = json!(policy);
     }
@@ -48,11 +52,13 @@ fn shared_cases_resolve_to_the_expected_controls() {
         let name = case["name"].as_str().unwrap();
         let transcript = case.get("transcript").map(transcript_facts);
         let status_file = case.get("statusFile").and_then(|file| parse_status_file(file, now, retention));
+        let model_catalog = case.get("modelCatalog").map(Value::to_string);
         let inputs = Inputs {
             agent: agent(case["agent"].as_str().unwrap()),
             transcript: transcript.as_ref(),
             status_file: status_file.as_ref(),
             screen: case.get("screen").and_then(Value::as_str),
+            model_catalog: model_catalog.as_deref(),
         };
         assert_eq!(as_json(&resolve(&inputs)), case["expect"], "{name}");
     }
@@ -84,6 +90,7 @@ fn unknown_controls_names_only_the_unreadable_ones() {
         }),
         status_file: None,
         screen: None,
+        model_catalog: None,
     });
     assert_eq!(controls.unknown_controls(), vec!["effort", "permission_mode"]);
 }
@@ -95,8 +102,9 @@ fn an_unsupported_control_is_never_reported_as_unknown() {
         transcript: None,
         status_file: None,
         screen: None,
+        model_catalog: None,
     });
-    assert_eq!(controls.permission_mode.state, "unsupported");
+    assert_eq!(controls.permission_mode.state, ControlState::Unsupported);
     assert_eq!(controls.unknown_controls(), vec!["model", "effort"]);
 }
 
