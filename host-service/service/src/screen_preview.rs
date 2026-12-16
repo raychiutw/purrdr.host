@@ -370,8 +370,7 @@ fn escape(text: &str) -> Option<(Option<&str>, &str)> {
         }
         ']' => {
             // OSC(例如 OSC 8 超連結):到 BEL 或 ST(`ESC \`)為止。
-            let mut characters = rest.char_indices().peekable();
-            while let Some((offset, character)) = characters.next() {
+            for (offset, character) in rest.char_indices() {
                 if character == '\u{07}' {
                     return Some((None, &rest[offset + 1..]));
                 }
