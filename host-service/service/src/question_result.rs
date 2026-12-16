@@ -51,14 +51,18 @@ pub(crate) struct Classified {
 const ANSWERED_MARKERS: [&str; 2] = ["answered your questions:", "your questions have been answered:"];
 const CONTINUE_SENTENCE: &str = ". You can now continue";
 
-/// 單獨看一則工具結果文字(沒有工具呼叫的脈絡):只認提問專屬的措辭(已回答、想先討論)。
-/// `structured` 是同一行的 `toolUseResult`(有 `questions` 選項與 `answers` 時用來分辨選項與自訂文字)。
+/// 判讀一則**已確認是 AskUserQuestion 的**工具結果(呼叫端依呼叫 id 找到工具名才呼叫,其他工具的結果不能進來)。
+/// `structured` 是同一行的 `toolUseResult`:有 `answers` 就以它為準、不看措辭;沒有才依文字判讀。
+/// 回 `Classified::default()` 表示文字也不是提問的措辭(呼叫端再決定是拒絕或看不懂)。
 pub(crate) fn classify(text: &str, structured: Option<&Value>, version: Option<&str>) -> Classified {
-    // 有結構化的 toolUseResult.answers 就以它為準,完全不看措辭(Claude Code 2.1.348 起新舊措辭的行都帶)。
-    if let Some(structured) = structured
-        && let Some(pairs) = structured_pairs(structured)
-    {
-        let questions = structured_questions(structured);
+    let lowered = text.to_lowercase();
+    let marker = ANSWERED_MARKERS.iter().find_map(|marker| lowered.find(marker).map(|at| at + marker.len()));
+    let pairs = structured.and_then(structured_pairs).or_else(|| {
+        // 小寫化可能改變非 ASCII 字元的長度,所以用字元位置對回原文。
+        marker.and_then(|end| parse_pairs(rest_after(text, &lowered, end)))
+    });
+    if let Some(pairs) = pairs {
+        let questions = structured.and_then(structured_questions);
         return Classified {
             outcome: Some(QuestionOutcome::Answered),
             answers: Some(
@@ -69,29 +73,11 @@ pub(crate) fn classify(text: &str, structured: Option<&Value>, version: Option<&
             ),
         };
     }
-    let lowered = text.to_lowercase();
-    if let Some(marker) = ANSWERED_MARKERS.iter().find_map(|marker| lowered.find(marker).map(|at| at + marker.len())) {
-        // 小寫化不改變 ASCII 字元的位元組位置,但非 ASCII 字元可能變長度,所以用字元位置對回原文。
-        let rest = rest_after(text, &lowered, marker);
-        let questions = structured.and_then(structured_questions);
-        let pairs = parse_pairs(rest);
-        return match pairs {
-            Some(pairs) if !pairs.is_empty() => Classified {
-                outcome: Some(QuestionOutcome::Answered),
-                answers: Some(
-                    pairs
-                        .into_iter()
-                        .map(|(question, answer)| build_answer(question, &answer, questions.as_deref()))
-                        .collect(),
-                ),
-            },
-            _ => {
-                note_unknown(version);
-                Classified {
-                    outcome: Some(QuestionOutcome::Unknown),
-                    answers: None,
-                }
-            }
+    if marker.is_some() {
+        note_unknown(version);
+        return Classified {
+            outcome: Some(QuestionOutcome::Unknown),
+            answers: None,
         };
     }
     if lowered.contains("wants to clarify") {
@@ -103,7 +89,7 @@ pub(crate) fn classify(text: &str, structured: Option<&Value>, version: Option<&
     Classified::default()
 }
 
-/// 已知這是 AskUserQuestion 的結果(由呼叫 id 對上)但 `classify` 沒認出來:拒絕就是 declined,其他看不懂。
+/// `classify` 沒認出來:拒絕就是 declined,其他看不懂。
 pub(crate) fn classify_known_call(text: &str, is_error: bool, version: Option<&str>) -> QuestionOutcome {
     let lowered = text.to_lowercase();
     if is_error && (lowered.contains("doesn't want to proceed") || lowered.contains("tool use was rejected")) {

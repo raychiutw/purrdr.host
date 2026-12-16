@@ -332,6 +332,30 @@
           }
         ]
       }
+    },
+    {
+      "name": "Read 的結果文字含提問結果那句話:不是提問,沒有 outcome",
+      "lines": [
+        "{\"type\": \"assistant\", \"uuid\": \"a-cR1\", \"timestamp\": \"2026-12-16T01:00:00.000Z\", \"isSidechain\": false, \"version\": \"2.1.348\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"cR1\", \"name\": \"Read\", \"input\": {\"file_path\": \"/tmp/notes.md\"}}]}}",
+        "{\"type\": \"user\", \"uuid\": \"u-cR1\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.348\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"cR1\", \"content\": \"備忘:Your questions have been answered: \\\"Q\\\"=\\\"A\\\". You can now continue with the user's answers in mind.\"}]}}"
+      ],
+      "expected": {}
+    },
+    {
+      "name": "別的工具的 toolUseResult 有 answers 物件:不是提問,沒有 outcome",
+      "lines": [
+        "{\"type\": \"assistant\", \"uuid\": \"a-cR2\", \"timestamp\": \"2026-12-16T01:00:00.000Z\", \"isSidechain\": false, \"version\": \"2.1.348\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"cR2\", \"name\": \"Bash\", \"input\": {\"command\": \"echo hi\"}}]}}",
+        "{\"type\": \"user\", \"uuid\": \"u-cR2\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.348\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"cR2\", \"content\": \"hi\"}]}, \"toolUseResult\": {\"stdout\": \"hi\", \"answers\": {\"甲\": \"乙\"}, \"questions\": [{\"question\": \"甲\", \"options\": [{\"label\": \"乙\"}]}]}}"
+      ],
+      "expected": {}
+    },
+    {
+      "name": "別的工具被拒絕:不是提問,沒有 outcome",
+      "lines": [
+        "{\"type\": \"assistant\", \"uuid\": \"a-cR3\", \"timestamp\": \"2026-12-16T01:00:00.000Z\", \"isSidechain\": false, \"version\": \"2.1.348\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"cR3\", \"name\": \"Edit\", \"input\": {\"file_path\": \"/tmp/a\"}}]}}",
+        "{\"type\": \"user\", \"uuid\": \"u-cR3\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.348\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"cR3\", \"content\": \"The user doesn't want to proceed with this tool use. The tool use was rejected.\", \"is_error\": true}]}}"
+      ],
+      "expected": {}
     }
   ]
 }
