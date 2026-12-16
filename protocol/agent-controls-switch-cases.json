@@ -1,0 +1,751 @@
+{
+ "description": "agent.controls.switch 的共用案例(raychiutw/purrdr.host#345、purrdr.ios#1401):每個案例是一次切換——Agent 種類與 herdr 狀態、要切的控制與目標值、主機「依序讀到的畫面」(screens,每讀一次換下一張,最後一張停住;沒有就是讀不到)、預期主機送出的按鍵(sent:`text:<文字>`、`keys:<鍵,鍵…>`,依序)與結果(outcome、reason、verified)。畫面寫法:一般字串是原文;`@file:<名稱>` 讀 protocol/agent-controls-switch-screens/ 的真實錄製畫面(可接 `|prepend:<行>` 在最上面加一行舊輸出);`@claude:<模式>` 是 Claude Code 輸入框加該模式的標示(normal 沒有標示);`@output:<文字>` 是 slash 指令輸出 `⎿  <文字>` 加閒置輸入框;`@effort-panel:<層級,…>|<目前>` 是只有那幾級的 /effort 面板。可選項依 agent.controls 同一套(observedPermissionModes 是這段對話看過的模式,Claude 的略過權限與自動要看過才可選)。Rust 測試(src/agent_controls_switch/tests.rs)與 app 的共用案例測試讀同一份。",
+ "cases": [
+  {
+   "name": "Claude 權限模式:一般 → Plan,按兩次 Shift+Tab 後畫面確認",
+   "agent": "claude",
+   "status": "idle",
+   "control": "permission_mode",
+   "value": "plan",
+   "screens": [
+    "@claude:normal",
+    "@claude:acceptEdits",
+    "@claude:plan"
+   ],
+   "expect": {
+    "outcome": "switched",
+    "verified": "plan"
+   },
+   "sent": [
+    "keys:shift+tab",
+    "keys:shift+tab"
+   ]
+  },
+  {
+   "name": "Claude 權限模式:已經是目標,一個鍵都不送",
+   "agent": "claude",
+   "status": "idle",
+   "control": "permission_mode",
+   "value": "plan",
+   "screens": [
+    "@claude:plan"
+   ],
+   "expect": {
+    "outcome": "switched",
+    "verified": "plan"
+   },
+   "sent": []
+  },
+  {
+   "name": "Claude 權限模式:切到一般(從 plan 再按一次,回到沒有標示的畫面;沒有標示只能推測)",
+   "agent": "claude",
+   "status": "idle",
+   "control": "permission_mode",
+   "value": "normal",
+   "screens": [
+    "@claude:plan",
+    "@claude:normal"
+   ],
+   "expect": {
+    "outcome": "switched",
+    "verified": "normal"
+   },
+   "sent": [
+    "keys:shift+tab"
+   ]
+  },
+  {
+   "name": "Claude 權限模式:看過略過權限才可選,輪替到它",
+   "agent": "claude",
+   "status": "idle",
+   "control": "permission_mode",
+   "value": "bypassPermissions",
+   "observedPermissionModes": [
+    "bypassPermissions"
+   ],
+   "screens": [
+    "@claude:plan",
+    "@claude:bypassPermissions"
+   ],
+   "expect": {
+    "outcome": "switched",
+    "verified": "bypassPermissions"
+   },
+   "sent": [
+    "keys:shift+tab"
+   ]
+  },
+  {
+   "name": "Claude 權限模式:曾看過 auto 所以可選,但現在的輪替裡沒有它,轉一圈回到起點就停(mode_not_in_cycle)",
+   "agent": "claude",
+   "status": "idle",
+   "control": "permission_mode",
+   "value": "auto",
+   "observedPermissionModes": [
+    "auto"
+   ],
+   "screens": [
+    "@claude:normal",
+    "@claude:acceptEdits",
+    "@claude:plan",
+    "@claude:normal"
+   ],
+   "expect": {
+    "outcome": "not_applied",
+    "reason": "mode_not_in_cycle"
+   },
+   "sent": [
+    "keys:shift+tab",
+    "keys:shift+tab",
+    "keys:shift+tab"
+   ]
+  },
+  {
+   "name": "Claude 權限模式:一開始讀不到畫面,什麼都不送",
+   "agent": "claude",
+   "status": "idle",
+   "control": "permission_mode",
+   "value": "plan",
+   "screens": [
+    "$ ls\n"
+   ],
+   "expect": {
+    "outcome": "not_applied",
+    "reason": "screen_unreadable"
+   },
+   "sent": []
+  },
+  {
+   "name": "Claude 權限模式:按了之後畫面讀不到",
+   "agent": "claude",
+   "status": "idle",
+   "control": "permission_mode",
+   "value": "plan",
+   "screens": [
+    "@claude:normal",
+    "$ ls\n"
+   ],
+   "expect": {
+    "outcome": "not_applied",
+    "reason": "screen_unreadable"
+   },
+   "sent": [
+    "keys:shift+tab"
+   ]
+  },
+  {
+   "name": "Claude 權限模式:工作中也能切(Shift+Tab 不會變成核准)",
+   "agent": "claude",
+   "status": "working",
+   "control": "permission_mode",
+   "value": "acceptEdits",
+   "screens": [
+    "@claude:normal",
+    "@claude:acceptEdits"
+   ],
+   "expect": {
+    "outcome": "switched",
+    "verified": "acceptEdits"
+   },
+   "sent": [
+    "keys:shift+tab"
+   ]
+  },
+  {
+   "name": "Antigravity 權限模式:default → plan,畫面還沒重畫時先再讀,不重複按",
+   "agent": "agy",
+   "status": "idle",
+   "control": "permission_mode",
+   "value": "plan",
+   "screens": [
+    "@file:agy-idle-default.txt",
+    "@file:agy-idle-default.txt",
+    "@file:agy-idle-accept-edits.txt",
+    "@file:agy-idle-plan.txt"
+   ],
+   "expect": {
+    "outcome": "switched",
+    "verified": "plan"
+   },
+   "sent": [
+    "keys:shift+tab",
+    "keys:shift+tab"
+   ]
+  },
+  {
+   "name": "Antigravity 權限模式:切到 auto",
+   "agent": "agy",
+   "status": "idle",
+   "control": "permission_mode",
+   "value": "auto",
+   "screens": [
+    "@file:agy-idle-plan.txt",
+    "@file:agy-idle-auto.txt"
+   ],
+   "expect": {
+    "outcome": "switched",
+    "verified": "auto"
+   },
+   "sent": [
+    "keys:shift+tab"
+   ]
+  },
+  {
+   "name": "Antigravity 權限模式:工作中不切(輪替只驗證過閒置)",
+   "agent": "agy",
+   "status": "working",
+   "control": "permission_mode",
+   "value": "plan",
+   "expect": {
+    "outcome": "busy",
+    "reason": "working"
+   },
+   "sent": []
+  },
+  {
+   "name": "Antigravity 權限模式:略過權限不在輪替裡",
+   "agent": "agy",
+   "status": "idle",
+   "control": "permission_mode",
+   "value": "bypassPermissions",
+   "expect": {
+    "outcome": "unsupported",
+    "reason": "value_not_offered"
+   },
+   "sent": []
+  },
+  {
+   "name": "等你回覆時不送(Shift+Tab 會變成核准)",
+   "agent": "claude",
+   "status": "blocked",
+   "control": "permission_mode",
+   "value": "plan",
+   "expect": {
+    "outcome": "busy",
+    "reason": "waiting_for_answer"
+   },
+   "sent": []
+  },
+  {
+   "name": "等你回覆時不開 /model 面板",
+   "agent": "claude",
+   "status": "blocked",
+   "control": "model",
+   "value": "Sonnet 5.5",
+   "expect": {
+    "outcome": "busy",
+    "reason": "waiting_for_answer"
+   },
+   "sent": []
+  },
+  {
+   "name": "工作中 /model 會排進佇列,不送",
+   "agent": "claude",
+   "status": "working",
+   "control": "model",
+   "value": "Sonnet 5.5",
+   "expect": {
+    "outcome": "busy",
+    "reason": "working"
+   },
+   "sent": []
+  },
+  {
+   "name": "工作中 /effort 會排進佇列,不送",
+   "agent": "claude",
+   "status": "working",
+   "control": "effort",
+   "value": "high",
+   "expect": {
+    "outcome": "busy",
+    "reason": "working"
+   },
+   "sent": []
+  },
+  {
+   "name": "Claude 權限模式:dontAsk 只能從啟動參數進入,不可切換",
+   "agent": "claude",
+   "status": "idle",
+   "control": "permission_mode",
+   "value": "dontAsk",
+   "expect": {
+    "outcome": "unsupported",
+    "reason": "value_not_offered"
+   },
+   "sent": []
+  },
+  {
+   "name": "Claude 權限模式:沒看過略過權限就不在可選項",
+   "agent": "claude",
+   "status": "idle",
+   "control": "permission_mode",
+   "value": "bypassPermissions",
+   "expect": {
+    "outcome": "unsupported",
+    "reason": "value_not_offered"
+   },
+   "sent": []
+  },
+  {
+   "name": "Claude effort:不在可選項(未知的值)",
+   "agent": "claude",
+   "status": "idle",
+   "control": "effort",
+   "value": "ultra",
+   "expect": {
+    "outcome": "unsupported",
+    "reason": "value_not_offered"
+   },
+   "sent": []
+  },
+  {
+   "name": "Claude 模型:空白名稱",
+   "agent": "claude",
+   "status": "idle",
+   "control": "model",
+   "value": "  ",
+   "expect": {
+    "outcome": "unsupported",
+    "reason": "value_not_offered"
+   },
+   "sent": []
+  },
+  {
+   "name": "Codex 沒有可驗證的切換方式",
+   "agent": "codex",
+   "status": "idle",
+   "control": "model",
+   "value": "gpt-5",
+   "expect": {
+    "outcome": "unsupported",
+    "reason": "agent_unsupported"
+   },
+   "sent": []
+  },
+  {
+   "name": "Codex 沒有權限模式",
+   "agent": "codex",
+   "status": "idle",
+   "control": "permission_mode",
+   "value": "plan",
+   "expect": {
+    "outcome": "unsupported",
+    "reason": "agent_unsupported"
+   },
+   "sent": []
+  },
+  {
+   "name": "Grok 沒有 effort",
+   "agent": "grok",
+   "status": "idle",
+   "control": "effort",
+   "value": "high",
+   "expect": {
+    "outcome": "unsupported",
+    "reason": "agent_unsupported"
+   },
+   "sent": []
+  },
+  {
+   "name": "Antigravity 的 effort 沒有切換方式",
+   "agent": "agy",
+   "status": "idle",
+   "control": "effort",
+   "value": "high",
+   "expect": {
+    "outcome": "unsupported",
+    "reason": "agent_unsupported"
+   },
+   "sent": []
+  },
+  {
+   "name": "Antigravity 的模型沒有切換方式",
+   "agent": "agy",
+   "status": "idle",
+   "control": "model",
+   "value": "Gemini 4 Argon",
+   "expect": {
+    "outcome": "unsupported",
+    "reason": "agent_unsupported"
+   },
+   "sent": []
+  },
+  {
+   "name": "不支援勝過忙碌:等你回覆時問 Codex 也是 unsupported",
+   "agent": "codex",
+   "status": "blocked",
+   "control": "model",
+   "value": "gpt-5",
+   "expect": {
+    "outcome": "unsupported",
+    "reason": "agent_unsupported"
+   },
+   "sent": []
+  },
+  {
+   "name": "Claude 模型:面板上移動到 Sonnet 5.5,按 s 只用在這個 session",
+   "agent": "claude",
+   "status": "idle",
+   "control": "model",
+   "value": "Sonnet 5.5",
+   "screens": [
+    "@file:claude-panel-model.txt",
+    "@output:Set model to Sonnet 5.5 for this session only"
+   ],
+   "expect": {
+    "outcome": "switched",
+    "verified": "Sonnet 5.5"
+   },
+   "sent": [
+    "text:/model",
+    "keys:enter",
+    "keys:down,down",
+    "keys:s"
+   ]
+  },
+  {
+   "name": "Claude 模型:用模型識別碼也認得(不分大小寫)",
+   "agent": "claude",
+   "status": "idle",
+   "control": "model",
+   "value": "claude-haiku-5-5",
+   "screens": [
+    "@file:claude-panel-model.txt",
+    "@output:Set model to Haiku 5.5 for this session only"
+   ],
+   "expect": {
+    "outcome": "switched",
+    "verified": "Haiku 5.5"
+   },
+   "sent": [
+    "text:/model",
+    "keys:enter",
+    "keys:down,down,down",
+    "keys:s"
+   ]
+  },
+  {
+   "name": "Claude 模型:往下一列",
+   "agent": "claude",
+   "status": "idle",
+   "control": "model",
+   "value": "Fable 5.2",
+   "screens": [
+    "@file:claude-panel-model.txt",
+    "@output:Set model to Fable 5.2 for this session only"
+   ],
+   "expect": {
+    "outcome": "switched",
+    "verified": "Fable 5.2"
+   },
+   "sent": [
+    "text:/model",
+    "keys:enter",
+    "keys:down",
+    "keys:s"
+   ]
+  },
+  {
+   "name": "Claude 模型:對話進行中換模型會再問「Switch model?」,答 Yes",
+   "agent": "claude",
+   "status": "idle",
+   "control": "model",
+   "value": "Haiku 5.5",
+   "screens": [
+    "@file:claude-panel-model.txt",
+    "@file:claude-panel-confirm.txt",
+    "@output:Set model to Haiku 5.5 for this session only"
+   ],
+   "expect": {
+    "outcome": "switched",
+    "verified": "Haiku 5.5"
+   },
+   "sent": [
+    "text:/model",
+    "keys:enter",
+    "keys:down,down,down",
+    "keys:s",
+    "keys:enter"
+   ]
+  },
+  {
+   "name": "Claude 模型:面板上已是目標,取消面板後以「Kept model as」輸出確認,不只信面板的 ✔",
+   "agent": "claude",
+   "status": "idle",
+   "control": "model",
+   "value": "Opus 5.5",
+   "screens": [
+    "@file:claude-panel-model.txt",
+    "@output:Kept model as Opus 5.5"
+   ],
+   "expect": {
+    "outcome": "switched",
+    "verified": "Opus 5.5"
+   },
+   "sent": [
+    "text:/model",
+    "keys:enter",
+    "keys:esc"
+   ]
+  },
+  {
+   "name": "Claude 模型:面板上標示已是目標,但取消後確認到的是別的模型,不算切換成功",
+   "agent": "claude",
+   "status": "idle",
+   "control": "model",
+   "value": "Opus 5.5",
+   "screens": [
+    "@file:claude-panel-model.txt",
+    "@output:Kept model as Sonnet 5.5"
+   ],
+   "expect": {
+    "outcome": "not_applied",
+    "reason": "not_reached"
+   },
+   "sent": [
+    "text:/model",
+    "keys:enter",
+    "keys:esc"
+   ]
+  },
+  {
+   "name": "Claude 模型:面板上標示已是目標,但取消後沒有任何輸出可確認,不算切換成功",
+   "agent": "claude",
+   "status": "idle",
+   "control": "model",
+   "value": "Opus 5.5",
+   "screens": [
+    "@file:claude-panel-model.txt"
+   ],
+   "expect": {
+    "outcome": "not_applied",
+    "reason": "screen_unreadable"
+   },
+   "sent": [
+    "text:/model",
+    "keys:enter",
+    "keys:esc"
+   ]
+  },
+  {
+   "name": "Claude 模型:面板上沒有這個模型,取消面板",
+   "agent": "claude",
+   "status": "idle",
+   "control": "model",
+   "value": "GPT 9",
+   "screens": [
+    "@file:claude-panel-model.txt"
+   ],
+   "expect": {
+    "outcome": "unsupported",
+    "reason": "value_not_offered"
+   },
+   "sent": [
+    "text:/model",
+    "keys:enter",
+    "keys:esc"
+   ]
+  },
+  {
+   "name": "Claude 模型:面板沒有出現,取消",
+   "agent": "claude",
+   "status": "idle",
+   "control": "model",
+   "value": "Sonnet 5.5",
+   "screens": [
+    "@file:claude-idle.txt"
+   ],
+   "expect": {
+    "outcome": "not_applied",
+    "reason": "panel_not_found"
+   },
+   "sent": [
+    "text:/model",
+    "keys:enter",
+    "keys:esc"
+   ]
+  },
+  {
+   "name": "Claude 模型:畫面確認的是別的模型",
+   "agent": "claude",
+   "status": "idle",
+   "control": "model",
+   "value": "Sonnet 5.5",
+   "screens": [
+    "@file:claude-panel-model.txt",
+    "@output:Set model to Haiku 5.5 for this session only"
+   ],
+   "expect": {
+    "outcome": "not_applied",
+    "reason": "not_reached"
+   },
+   "sent": [
+    "text:/model",
+    "keys:enter",
+    "keys:down,down",
+    "keys:s"
+   ]
+  },
+  {
+   "name": "Claude 模型:舊的輸出還在畫面上、沒有新輸出,不能當成這次的結果",
+   "agent": "claude",
+   "status": "idle",
+   "control": "model",
+   "value": "Sonnet 5.5",
+   "screens": [
+    "@file:claude-panel-model.txt|prepend:  ⎿  Set model to Sonnet 5.5 for this session only"
+   ],
+   "expect": {
+    "outcome": "not_applied",
+    "reason": "screen_unreadable"
+   },
+   "sent": [
+    "text:/model",
+    "keys:enter",
+    "keys:down,down",
+    "keys:s"
+   ]
+  },
+  {
+   "name": "Claude effort:滑桿由 medium 往右三格到 max,按 s",
+   "agent": "claude",
+   "status": "idle",
+   "control": "effort",
+   "value": "max",
+   "screens": [
+    "@file:claude-panel-effort.txt",
+    "@output:Set effort level to max (this session only)"
+   ],
+   "expect": {
+    "outcome": "switched",
+    "verified": "max"
+   },
+   "sent": [
+    "text:/effort",
+    "keys:enter",
+    "keys:right,right,right",
+    "keys:s"
+   ]
+  },
+  {
+   "name": "Claude effort:往左",
+   "agent": "claude",
+   "status": "idle",
+   "control": "effort",
+   "value": "low",
+   "screens": [
+    "@file:claude-panel-effort.txt",
+    "@output:Set effort level to low (this session only)"
+   ],
+   "expect": {
+    "outcome": "switched",
+    "verified": "low"
+   },
+   "sent": [
+    "text:/effort",
+    "keys:enter",
+    "keys:left",
+    "keys:s"
+   ]
+  },
+  {
+   "name": "Claude effort:已經是目標不移動,仍確認",
+   "agent": "claude",
+   "status": "idle",
+   "control": "effort",
+   "value": "MEDIUM",
+   "screens": [
+    "@file:claude-panel-effort.txt",
+    "@output:Set effort level to medium (this session only)"
+   ],
+   "expect": {
+    "outcome": "switched",
+    "verified": "medium"
+   },
+   "sent": [
+    "text:/effort",
+    "keys:enter",
+    "keys:s"
+   ]
+  },
+  {
+   "name": "Claude effort:面板的滑桿沒有這一級(目前模型不支援),取消面板",
+   "agent": "claude",
+   "status": "idle",
+   "control": "effort",
+   "value": "max",
+   "screens": [
+    "@effort-panel:low,medium,high|high"
+   ],
+   "expect": {
+    "outcome": "unsupported",
+    "reason": "value_not_offered"
+   },
+   "sent": [
+    "text:/effort",
+    "keys:enter",
+    "keys:esc"
+   ]
+  },
+  {
+   "name": "Claude effort:面板沒有出現,取消",
+   "agent": "claude",
+   "status": "idle",
+   "control": "effort",
+   "value": "high",
+   "screens": [
+    "@file:claude-idle.txt"
+   ],
+   "expect": {
+    "outcome": "not_applied",
+    "reason": "panel_not_found"
+   },
+   "sent": [
+    "text:/effort",
+    "keys:enter",
+    "keys:esc"
+   ]
+  },
+  {
+   "name": "Claude effort:畫面確認的是別一級",
+   "agent": "claude",
+   "status": "idle",
+   "control": "effort",
+   "value": "max",
+   "screens": [
+    "@file:claude-panel-effort.txt",
+    "@output:Set effort level to high (this session only)"
+   ],
+   "expect": {
+    "outcome": "not_applied",
+    "reason": "not_reached"
+   },
+   "sent": [
+    "text:/effort",
+    "keys:enter",
+    "keys:right,right,right",
+    "keys:s"
+   ]
+  },
+  {
+   "name": "Claude effort:按了之後畫面沒有輸出",
+   "agent": "claude",
+   "status": "idle",
+   "control": "effort",
+   "value": "max",
+   "screens": [
+    "@file:claude-panel-effort.txt"
+   ],
+   "expect": {
+    "outcome": "not_applied",
+    "reason": "screen_unreadable"
+   },
+   "sent": [
+    "text:/effort",
+    "keys:enter",
+    "keys:right,right,right",
+    "keys:s"
+   ]
+  }
+ ]
+}
