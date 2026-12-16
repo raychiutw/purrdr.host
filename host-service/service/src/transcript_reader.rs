@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use crate::agent_kind::AgentKind;
 use crate::claude_branch::{self, Anchor, BranchTracker};
+use crate::claude_delegation::{self, DelegationTool};
 use crate::claude_transcript::{self, Role, TranscriptMessage, TranscriptPart, with_full_tool_results};
 use crate::question_result;
 use crate::transcript_json::string;
@@ -266,11 +267,11 @@ impl Transcript {
                             if self.calls.len() >= LIMIT {
                                 self.calls.clear();
                             }
-                            let name = match call.kind {
-                                crate::claude_transcript::DelegationKind::Subagent => "Agent",
-                                crate::claude_transcript::DelegationKind::Workflow => "Workflow",
+                            let tool = match call.kind {
+                                crate::claude_transcript::DelegationKind::Subagent => DelegationTool::Agent,
+                                crate::claude_transcript::DelegationKind::Workflow => DelegationTool::Workflow,
                             };
-                            self.calls.insert(id.clone(), name.to_owned());
+                            self.calls.insert(id.clone(), tool.name().to_owned());
                         }
                     }
                     TranscriptPart::ToolResult {
@@ -283,8 +284,7 @@ impl Transcript {
                     } => {
                         let tool = match self.calls.get(call_id.as_str()) {
                             Some(tool) => tool.clone(),
-                            // 呼叫不在手上:只有看起來像提問結果的才花力氣回頭查整份紀錄。
-                            None if !may_be_question_result(line, text) && !may_be_delegation_result(line) => continue,
+                            // 呼叫不在手上:回頭查整份紀錄(查過的記在呼叫表,找不到也記)。
                             None => {
                                 let found = self.call_lookup().and_then(|lookup| lookup(call_id)).unwrap_or_default();
                                 if self.calls.len() >= LIMIT {
@@ -295,7 +295,8 @@ impl Transcript {
                             }
                         };
                         let is_question = tool == question_result::TOOL_NAME;
-                        if !is_question && !crate::claude_delegation::is_delegation_tool(&tool) {
+                        let delegation_tool = DelegationTool::from_name(&tool);
+                        if !is_question && delegation_tool.is_none() {
                             continue;
                         }
                         let value = parsed.get_or_insert_with(|| serde_json::from_str::<Value>(line).ok());
@@ -307,9 +308,8 @@ impl Transcript {
                             ),
                             None => (text.clone(), None, None),
                         };
-                        if !is_question {
-                            let found = crate::claude_delegation::parse(&full, version);
-                            *delegation = found.filter(|result| crate::claude_delegation::accepts(&tool, result));
+                        if let Some(delegation_tool) = delegation_tool {
+                            *delegation = Some(claude_delegation::interpret(delegation_tool, &full, version));
                             continue;
                         }
                         let mut classified = question_result::classify(&full, structured, version);
@@ -464,37 +464,6 @@ fn image_source_note(line: &str) -> Option<ImageSourceNote> {
 
 #[cfg(test)]
 mod tests;
-
-/// 便宜的前篩:這則結果可能是提問的結果才去查呼叫(同一行有 `answers` 物件,或文字是提問結果的措辭)。
-fn may_be_question_result(line: &str, text: &str) -> bool {
-    if line.contains("\"answers\"") {
-        return true;
-    }
-    let lowered = text.to_lowercase();
-    [
-        "answered your questions:",
-        "your questions have been answered:",
-        "wants to clarify",
-        "doesn't want to proceed",
-        "tool use was rejected",
-    ]
-    .iter()
-    .any(|marker| lowered.contains(marker))
-}
-
-/// 便宜的前篩:這則結果可能是委派工具的結果才去查呼叫(文字有委派結果的特徵)。
-fn may_be_delegation_result(line: &str) -> bool {
-    [
-        "Async agent launched",
-        "Workflow launched",
-        "agentId:",
-        "<usage>",
-        "The report follows:",
-        "resumedAgentId",
-    ]
-    .iter()
-    .any(|marker| line.contains(marker))
-}
 
 /// 這一行裡指定呼叫 id 的 tool_result 區塊的完整文字(不截斷)。
 fn tool_result_block_text(line: &Value, call_id: &str) -> Option<String> {

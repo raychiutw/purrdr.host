@@ -2,10 +2,12 @@
 //!
 //! 取代 app 端比對 `Async agent launched`、`agentId:`、`<usage>`、`The report follows:` 等文字:
 //! 主機解析 Claude Code 的工具結果文字,在 `toolResult` 片段多帶 `delegation`。
-//! 沒有呼叫的上下文(解析以單行為單位),所以只靠結果文字本身的特徵判斷;app 只對委派呼叫的結果讀它。
-//! 看不懂(有啟動的特徵卻抽不出 id)時回 `unknown` 並記診斷(只記類別與 Agent 版本,不記內容)。
+//! 只對委派工具(`DelegationTool`)的結果判讀,工具名由呼叫 id 對出(`transcript_reader`);
+//! 委派工具的結果一律帶 `delegation`,看不懂時 `outcome` 是 `unknown` 並記診斷(`interpretation_diagnostics`,只記類別與 Agent 版本)。
 
 use serde::Serialize;
+
+use crate::interpretation_diagnostics::{Interpretation, note_unknown};
 
 /// 委派結果的種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
@@ -121,22 +123,57 @@ fn report(text: &str) -> String {
 }
 
 /// 會產生委派結果的工具:啟動與結果(Agent／Task／Workflow)、讓背景 agent 繼續的 SendMessage。
-pub(crate) fn is_delegation_tool(name: &str) -> bool {
-    matches!(name, "Agent" | "Task" | "Workflow" | "SendMessage")
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DelegationTool {
+    Agent,
+    Task,
+    Workflow,
+    SendMessage,
 }
 
-/// 這個工具的結果可以帶哪些 outcome:SendMessage 只有 `resumed`,其餘不會有 `resumed`。
-pub(crate) fn accepts(tool: &str, result: &DelegationResult) -> bool {
-    (tool == "SendMessage") == (result.outcome == DelegationOutcome::Resumed)
+impl DelegationTool {
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "Agent" => Some(Self::Agent),
+            "Task" => Some(Self::Task),
+            "Workflow" => Some(Self::Workflow),
+            "SendMessage" => Some(Self::SendMessage),
+            _ => None,
+        }
+    }
+
+    /// 呼叫表記的工具名(Delegation 呼叫片段沒有原名,依種類記)。
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Agent => "Agent",
+            Self::Task => "Task",
+            Self::Workflow => "Workflow",
+            Self::SendMessage => "SendMessage",
+        }
+    }
+
+    /// 這個工具的結果只可能是 `resumed`(SendMessage),或只可能不是(其餘)。
+    fn only_resumes(self) -> bool {
+        self == Self::SendMessage
+    }
 }
 
-/// 診斷:只記類別與 Agent 版本,不記內容。
-pub fn unknown_diagnostic(agent_version: Option<&str>) -> String {
-    format!("delegation_unknown agent=claude version={}", agent_version.unwrap_or("-"))
-}
-
-/// 解析一則工具結果的完整文字;沒有委派特徵回 `None`。
-pub fn parse(text: &str, agent_version: Option<&str>) -> Option<DelegationResult> {
+/// 解析一則委派工具結果的完整文字;一律回結果,看不懂是 `unknown`(並記診斷)。
+pub(crate) fn interpret(tool: DelegationTool, text: &str, agent_version: Option<&str>) -> DelegationResult {
+    let unknown = || {
+        note_unknown(Interpretation::DelegationResult, agent_version);
+        DelegationResult::default()
+    };
+    if tool.only_resumes() {
+        return match json_id(text, "resumedAgentId") {
+            Some(resumed) => DelegationResult {
+                outcome: DelegationOutcome::Resumed,
+                resumed_agent_id: Some(resumed),
+                ..DelegationResult::default()
+            },
+            None => unknown(),
+        };
+    }
     let launched_async = text.starts_with("Async agent launched");
     let launched_workflow = text.starts_with("Workflow launched");
     if launched_async || launched_workflow {
@@ -153,41 +190,22 @@ pub fn parse(text: &str, agent_version: Option<&str>) -> Option<DelegationResult
             }
         }
         if result.outcome == DelegationOutcome::Unknown {
-            eprintln!("{}", unknown_diagnostic(agent_version));
+            note_unknown(Interpretation::DelegationResult, agent_version);
         }
-        return Some(result);
+        return result;
     }
-    if let Some(resumed) = json_id(text, "resumedAgentId") {
-        return Some(DelegationResult {
-            outcome: DelegationOutcome::Resumed,
-            resumed_agent_id: Some(resumed),
-            ..DelegationResult::default()
-        });
+    if text.trim().is_empty() {
+        return unknown();
     }
+    // 前景結果:報告與用量(沒有的欄位就缺席)。
     let usage = usage_block(text);
-    let agent_id = id_after(text, "agentId:", "");
-    let has_report = text.contains("The report follows:");
-    if usage.is_none() && agent_id.is_none() && !has_report {
-        return None;
-    }
-    Some(DelegationResult {
+    DelegationResult {
         outcome: DelegationOutcome::Completed,
-        agent_id,
+        agent_id: id_after(text, "agentId:", ""),
         tokens: usage.and_then(|block| usage_number(block, "subagent_tokens").or_else(|| usage_number(block, "total_tokens"))),
         tool_uses: usage.and_then(|block| usage_number(block, "tool_uses")),
         duration_ms: usage.and_then(|block| usage_number(block, "duration_ms")),
         report: Some(report(text)),
         ..DelegationResult::default()
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn diagnostic_names_only_category_and_version() {
-        assert_eq!(unknown_diagnostic(Some("2.1.340")), "delegation_unknown agent=claude version=2.1.340");
-        assert_eq!(unknown_diagnostic(None), "delegation_unknown agent=claude version=-");
     }
 }
