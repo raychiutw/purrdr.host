@@ -121,6 +121,8 @@ pub fn messages(line: &str) -> Vec<TranscriptMessage> {
                     call_id: call_id(),
                     text,
                     is_error: failed,
+                    answers: None,
+                    outcome: None,
                     delegation: None,
                 }],
             )
@@ -144,6 +146,8 @@ pub fn messages(line: &str) -> Vec<TranscriptMessage> {
                     call_id: call_id(),
                     text: tool_result_excerpt(&text),
                     is_error: is_error(&text),
+                    answers: None,
+                    outcome: None,
                     delegation: None,
                 }],
             )

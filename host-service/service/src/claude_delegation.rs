@@ -120,6 +120,16 @@ fn report(text: &str) -> String {
     lines.join("\n").trim().to_owned()
 }
 
+/// 會產生委派結果的工具:啟動與結果(Agent／Task／Workflow)、讓背景 agent 繼續的 SendMessage。
+pub(crate) fn is_delegation_tool(name: &str) -> bool {
+    matches!(name, "Agent" | "Task" | "Workflow" | "SendMessage")
+}
+
+/// 這個工具的結果可以帶哪些 outcome:SendMessage 只有 `resumed`,其餘不會有 `resumed`。
+pub(crate) fn accepts(tool: &str, result: &DelegationResult) -> bool {
+    (tool == "SendMessage") == (result.outcome == DelegationOutcome::Resumed)
+}
+
 /// 診斷:只記類別與 Agent 版本,不記內容。
 pub fn unknown_diagnostic(agent_version: Option<&str>) -> String {
     format!("delegation_unknown agent=claude version={}", agent_version.unwrap_or("-"))

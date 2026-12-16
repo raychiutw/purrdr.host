@@ -251,6 +251,7 @@ async fn welcome_declares_the_agent_requests_feature() {
             "codex_approval",
             "antigravity_approval",
             "file_management",
+            "question_answers",
             "relay_mode",
             "relay_access",
             "host_identity"

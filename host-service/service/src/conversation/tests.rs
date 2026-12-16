@@ -328,3 +328,183 @@ fn a_prompt_attached_to_an_earlier_line_still_restarts_after_trailing_system_lin
         "真正的 rewind 要重設"
     );
 }
+
+// MARK: - 提問的結構化答案(raychiutw/purrdr.host#342):呼叫與結果分在不同頁、不同批次
+
+fn call_line(uuid: &str, parent: &str, call_id: &str, tool: &str) -> String {
+    json!({"type": "assistant", "uuid": uuid, "parentUuid": parent, "version": "2.1.348", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": call_id, "name": tool, "input": {"questions": []}}]}})
+    .to_string()
+        + "\n"
+}
+
+fn result_line(uuid: &str, parent: &str, call_id: &str, text: &str, tool_use_result: Value) -> String {
+    json!({"type": "user", "uuid": uuid, "parentUuid": parent, "version": "2.1.348", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": call_id, "content": text}]}, "toolUseResult": tool_use_result})
+    .to_string()
+        + "\n"
+}
+
+/// 結構化答案(只有 toolUseResult.answers,文字是未知措辭)。
+fn answers_object() -> Value {
+    json!({"questions": [{"question": "選哪個?", "header": "H", "multiSelect": false, "options": [{"label": "甲", "description": "d"}, {"label": "乙", "description": "d"}]}], "answers": {"選哪個?": "乙"}})
+}
+
+/// 一個提問的呼叫,接著 `gap` 行閒聊,再接它的結果;回傳 (檔案內容, 結果的 uuid, 最後一行的 uuid)。
+fn session_with_question(tool: &str, gap: usize, text: &str, tool_use_result: Value) -> (String, String) {
+    let mut content = chain_line("user", "u0", None, "開始");
+    content += &call_line("c0", "u0", "toolu_q1", tool);
+    let mut parent = "c0".to_owned();
+    for index in 0..gap {
+        let uuid = format!("f{index}");
+        content += &chain_line(if index % 2 == 0 { "user" } else { "assistant" }, &uuid, Some(&parent), "閒聊");
+        parent = uuid;
+    }
+    content += &result_line("r0", &parent, "toolu_q1", text, tool_use_result);
+    (content, "r0".to_owned())
+}
+
+fn result_message(pages: &[&ConversationPage]) -> Option<Value> {
+    pages
+        .iter()
+        .flat_map(|page| &page.messages)
+        .map(|message| serde_json::from_str::<Value>(message).unwrap())
+        .find(|message| {
+            message["parts"]
+                .as_array()
+                .is_some_and(|parts| parts.iter().any(|part| part["type"] == "toolResult"))
+        })
+}
+
+#[test]
+fn a_snapshot_starting_at_the_result_still_knows_the_call_was_a_question() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("session.jsonl");
+    let (content, _) = session_with_question("AskUserQuestion", 40, "Done. Carry on.", answers_object());
+    std::fs::write(&path, content).unwrap();
+
+    // 視窗最少 16 行,呼叫在第 2 行、結果在最後一行:呼叫不在這一頁。
+    let (page, _) = snapshot(&path, AgentKind::Claude, 1, None).unwrap();
+
+    let message = result_message(&[&page]).expect("快照含結果");
+    let part = message["parts"].as_array().unwrap().iter().find(|part| part["type"] == "toolResult").unwrap();
+    assert_eq!(part["outcome"], "answered", "{part}");
+    assert_eq!(part["answers"], json!([{"question": "選哪個?", "selected": ["乙"]}]));
+}
+
+#[test]
+fn an_older_page_holding_the_result_still_knows_the_call_was_a_question() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("session.jsonl");
+    // 結果之前 40 行閒聊把呼叫擠到更早;結果之後再 40 行閒聊,讓結果落在往前翻的那一頁。
+    let (mut content, last) = session_with_question("AskUserQuestion", 40, "Done. Carry on.", answers_object());
+    let mut parent = last;
+    for index in 0..40 {
+        let uuid = format!("t{index}");
+        content += &chain_line(if index % 2 == 0 { "assistant" } else { "user" }, &uuid, Some(&parent), "尾巴");
+        parent = uuid;
+    }
+    std::fs::write(&path, content).unwrap();
+
+    let (first, _) = snapshot(&path, AgentKind::Claude, 1, None).unwrap();
+    assert!(result_message(&[&first]).is_none(), "結果不該在最新一頁");
+    let mut cursor = first.older_cursor.clone();
+    let mut found = None;
+    while let Some(next) = cursor {
+        let page = older(&path, AgentKind::Claude, &next, 1, None).unwrap();
+        found = result_message(&[&page]);
+        if found.is_some() {
+            break;
+        }
+        cursor = page.older_cursor.clone();
+    }
+    let message = found.expect("往前翻到含結果的那一頁");
+    let part = message["parts"].as_array().unwrap().iter().find(|part| part["type"] == "toolResult").unwrap();
+    assert_eq!(part["outcome"], "answered", "{part}");
+}
+
+#[test]
+fn an_increment_carrying_the_result_knows_the_call_from_an_earlier_page() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("session.jsonl");
+    // 快照時結果還沒寫;呼叫在快照視窗之外(前面有 40 行閒聊)。
+    let mut content = chain_line("user", "u0", None, "開始");
+    content += &call_line("c0", "u0", "toolu_q1", "AskUserQuestion");
+    let mut parent = "c0".to_owned();
+    for index in 0..40 {
+        let uuid = format!("f{index}");
+        content += &chain_line(if index % 2 == 0 { "user" } else { "assistant" }, &uuid, Some(&parent), "閒聊");
+        parent = uuid;
+    }
+    std::fs::write(&path, content).unwrap();
+    let (_, mut stream) = snapshot(&path, AgentKind::Claude, 1, None).unwrap();
+    append(&path, &result_line("r0", &parent, "toolu_q1", "Done. Carry on.", answers_object()));
+
+    let Advance::Page(page) = advance(&path, AgentKind::Claude, &mut stream) else {
+        panic!("應該有增量");
+    };
+
+    let message = result_message(&[&page]).expect("增量含結果");
+    let part = message["parts"].as_array().unwrap().iter().find(|part| part["type"] == "toolResult").unwrap();
+    assert_eq!(part["outcome"], "answered", "{part}");
+}
+
+#[test]
+fn results_of_other_tools_are_never_read_as_question_answers() {
+    // Read 的結果文字剛好含提問結果的那句話,同一行還有 answers 物件:都不是提問,不帶 outcome 與 answers。
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("session.jsonl");
+    let (content, _) = session_with_question(
+        "Read",
+        40,
+        "文件寫著:Your questions have been answered: \"Q\"=\"A\". You can now continue",
+        answers_object(),
+    );
+    std::fs::write(&path, content).unwrap();
+
+    let (page, _) = snapshot(&path, AgentKind::Claude, 1, None).unwrap();
+
+    let message = result_message(&[&page]).expect("快照含結果");
+    let part = message["parts"].as_array().unwrap().iter().find(|part| part["type"] == "toolResult").unwrap();
+    assert!(part.get("outcome").is_none() && part.get("answers").is_none(), "{part}");
+}
+
+const LAUNCHED: &str = "Async agent launched successfully.\nagentId: ab12cd34 (internal ID)\nThe agent is working in the background.";
+
+fn tool_result_part(page: &ConversationPage) -> Value {
+    let message = result_message(&[page]).expect("快照含結果");
+    message["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|part| part["type"] == "toolResult")
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn a_snapshot_starting_at_the_result_still_knows_the_call_was_a_delegation() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("session.jsonl");
+    let (content, _) = session_with_question("Agent", 40, LAUNCHED, json!({}));
+    std::fs::write(&path, content).unwrap();
+
+    // 呼叫在第 2 行、不在這一頁:要回頭查工具名。
+    let (page, _) = snapshot(&path, AgentKind::Claude, 1, None).unwrap();
+
+    let part = tool_result_part(&page);
+    assert_eq!(part["delegation"]["outcome"], "async_launched", "{part}");
+    assert_eq!(part["delegation"]["agentId"], "ab12cd34");
+}
+
+#[test]
+fn a_snapshot_starting_at_the_result_does_not_tag_another_tool_as_a_delegation() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("session.jsonl");
+    let (content, _) = session_with_question("Bash", 40, LAUNCHED, json!({}));
+    std::fs::write(&path, content).unwrap();
+
+    let (page, _) = snapshot(&path, AgentKind::Claude, 1, None).unwrap();
+
+    assert!(tool_result_part(&page).get("delegation").is_none());
+}
