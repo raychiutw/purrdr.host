@@ -25,7 +25,57 @@ pub enum ScreenAnswers {
     DigitThenEnter,
 }
 
+/// 即時預覽的 Agent 專屬規則(raychiutw/purrdr.host#347):其他 Agent 沒有就是空的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreviewRules {
+    /// 錨點前最後一個 `• ` 行以這些字開頭就是在跑工具、不是在寫散文(Codex:Ran、Running、Viewed Image、Explored、Searched)。
+    pub tool_turn_prefixes: &'static [&'static str],
+    /// 含這段字的行起到畫面結尾都是介面(Codex 的排隊輸入面板)。
+    pub queued_panel_marker: Option<&'static str>,
+    /// 含這段字的行是輸入框頁尾:從輸入框上緣起都是介面(Codex 的 `← for agents`)。
+    pub footer_marker: Option<&'static str>,
+}
+
+/// 畫面判讀(即時預覽、建議提示詞)的 Agent 差異;Agent 之間的不同只寫在 [`AgentKind::screen_read`] 這張表。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenReadProfile {
+    /// 讀得出建議提示詞(輸入列的 dim 文字,只有驗證過的 Claude Code)。
+    pub suggestion: bool,
+    pub preview: PreviewRules,
+}
+
+impl ScreenReadProfile {
+    /// 沒有專屬規則的 Agent(含主機不認得的種類)。
+    pub const GENERIC: ScreenReadProfile = ScreenReadProfile {
+        suggestion: false,
+        preview: PreviewRules {
+            tool_turn_prefixes: &[],
+            queued_panel_marker: None,
+            footer_marker: None,
+        },
+    };
+}
+
 impl AgentKind {
+    /// 畫面判讀的 Agent 差異表。
+    pub fn screen_read(self) -> ScreenReadProfile {
+        match self {
+            AgentKind::Claude => ScreenReadProfile {
+                suggestion: true,
+                ..ScreenReadProfile::GENERIC
+            },
+            AgentKind::Codex => ScreenReadProfile {
+                suggestion: false,
+                preview: PreviewRules {
+                    tool_turn_prefixes: &["Ran", "Running", "Viewed Image", "Explored", "Searched"],
+                    queued_panel_marker: Some("Queued follow-up inputs"),
+                    footer_marker: Some("← for agents"),
+                },
+            },
+            AgentKind::Grok | AgentKind::Antigravity | AgentKind::Pi | AgentKind::Omp => ScreenReadProfile::GENERIC,
+        }
+    }
+
     /// 主機偵測列出的種類(順序同 app 新增聊天的選單)。
     pub const ALL: [AgentKind; 6] = [
         AgentKind::Claude,

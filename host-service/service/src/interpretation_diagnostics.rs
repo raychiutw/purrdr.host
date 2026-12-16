@@ -20,6 +20,8 @@ pub(crate) enum Interpretation {
     AgentSwitch { agent: &'static str, control: &'static str },
     /// 沒有 hook 時,Pane 畫面上的選單判讀不出來(`agent` 是固定的 Agent 種類名稱,不認得的種類是 `other`)。
     ScreenPrompt { agent: &'static str },
+    /// `pane.screen_state` 讀不出畫面上的某一項(`agent` 是固定的 Agent 種類名稱、`item` 是固定的項目名稱)。
+    ScreenReading { agent: &'static str, item: &'static str },
 }
 
 impl Interpretation {
@@ -30,12 +32,13 @@ impl Interpretation {
             Self::AgentControl { control, .. } => format!("agent control {control}"),
             Self::AgentSwitch { control, .. } => format!("agent switch {control}"),
             Self::ScreenPrompt { .. } => "screen prompt".to_owned(),
+            Self::ScreenReading { item, .. } => format!("screen {item}"),
         }
     }
 
     fn agent(self) -> &'static str {
         match self {
-            Self::AgentControl { agent, .. } | Self::AgentSwitch { agent, .. } | Self::ScreenPrompt { agent } => agent,
+            Self::AgentControl { agent, .. } | Self::AgentSwitch { agent, .. } | Self::ScreenPrompt { agent } | Self::ScreenReading { agent, .. } => agent,
             _ => "claude",
         }
     }
@@ -144,5 +147,25 @@ mod tests {
                 )
                 .is_some()
         );
+    }
+
+    #[test]
+    fn a_screen_reading_is_noted_once_per_agent_item_and_version_without_content() {
+        let notes = Notes::default();
+        let suggestion = Interpretation::ScreenReading {
+            agent: "claude",
+            item: "suggestion",
+        };
+        assert_eq!(
+            notes.message(suggestion, Some("2.1.340")).as_deref(),
+            Some("conversation: unrecognized screen suggestion (agent=claude, version=2.1.340)")
+        );
+        assert_eq!(notes.message(suggestion, Some("2.1.340")), None);
+        assert!(notes.message(suggestion, Some("2.1.341")).is_some());
+        let other_item = Interpretation::ScreenReading {
+            agent: "claude",
+            item: "live preview",
+        };
+        assert!(notes.message(other_item, Some("2.1.340")).is_some());
     }
 }

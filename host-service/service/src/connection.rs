@@ -131,6 +131,7 @@ const FEATURE_QUESTION_ANSWERS: &str = "question_answers";
 const FEATURE_AGENT_CONTROLS: &str = "agent_controls";
 const FEATURE_AGENT_CONTROLS_SWITCH: &str = "agent_controls_switch";
 const FEATURE_SCREEN_REQUESTS: &str = "screen_requests";
+const FEATURE_PANE_SCREEN_STATE: &str = "pane_screen_state";
 /// 畫面來源回答失敗的對應錯誤。
 fn screen_answer_error(request_id: Option<String>, failure: AnswerError) -> ServerMessage {
     match failure {
@@ -738,6 +739,7 @@ fn is_heavy_read(message: &ClientMessage) -> bool {
             | ClientMessage::UsageSessionContext(_)
             | ClientMessage::UsageCodex(_)
             | ClientMessage::AgentControls(_)
+            | ClientMessage::PaneScreenState(_)
     )
 }
 
@@ -1111,6 +1113,9 @@ impl SharedHandlers {
             ClientMessage::PaneSendKeys(request) => self.pane_send_keys(request).await,
             ClientMessage::PaneSendText(request) => self.pane_send_text(request).await,
             ClientMessage::PaneRead(request) => pane_screen::read(&self.herdr, request).await,
+            ClientMessage::PaneScreenState(request) => {
+                crate::screen_preview::handle(&self.herdr, &self.agent_state, &self.transcript_environment, request).await
+            }
             ClientMessage::AgentControls(request) => crate::agent_controls::handle(&self.herdr, &self.agent_state, &self.transcript_environment, request).await,
             ClientMessage::AgentControlsSwitch(request) => {
                 crate::agent_controls_switch::handle(&self.herdr, &self.agent_state, &self.transcript_environment, request).await
@@ -2852,6 +2857,8 @@ impl SharedHandlers {
             FEATURE_AGENT_CONTROLS_SWITCH.to_owned(),
             // 沒有 hook 時主機判讀畫面並送畫面來源的 permission/question 請求(#346);主機一律判讀,看不懂回 unknown。
             FEATURE_SCREEN_REQUESTS.to_owned(),
+            // pane.screen_state:即時預覽與建議提示詞由主機判讀(#347);看不懂回 unknown,Agent 沒有的回 unsupported。
+            FEATURE_PANE_SCREEN_STATE.to_owned(),
         ];
         // 中繼模式只有主機服務啟用時才宣告(#219)。
         if self.relay.enabled() {

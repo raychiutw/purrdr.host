@@ -1,0 +1,644 @@
+{
+ "description": "即時預覽與建議提示詞的共用案例(raychiutw/purrdr.host#347、purrdr.ios spec #1401)。screen 是 pane.read 的可見畫面(format text 或 ansi),kind 是要判讀的項目,agent 是 herdr 的 Agent 名稱;expected 是主機回給裝置的結果:state 為 text(有 text)、none(沒有可顯示的)、unknown(看起來有內容但看不懂,主機記診斷)或 unsupported(這個 Agent 沒有這項)。期望值**人工**依 app 的 LivePreview／PromptSuggestion 規則、其測試斷言與真實錄製(Claude Code 2.1.326、herdr 0.9.5)寫成,不由實作產生;改判讀規則要先改這裡再改實作。basis 記每一案的依據。",
+ "cases": [
+  {
+   "name": "preview-claude-prose-above-spinner",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ Read 2 files\n\n⏺ The cache expiry is stored in seconds, but the settings screen\n  writes minutes, so every forecast looks stale after a minute.\n\n✻ Pondering… (12s · ↓ 1.2k tokens · esc to interrupt)\n\n────────────────────────────────────────────────────────────\n❯\n────────────────────────────────────────────────────────────\n  ⏵⏵ accept edits on (shift+tab to cycle)\n",
+   "expected": {
+    "state": "text",
+    "text": "The cache expiry is stored in seconds, but the settings screen writes minutes, so every forecast looks stale after a minute."
+   },
+   "basis": "LivePreviewTests(purrdr.ios).claudeProseAboveSpinner:從 spinner 錨點往上收散文、去前導 ⏺、換行併成一段"
+  },
+  {
+   "name": "preview-claude-crlf",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ Read 2 files\r\n\r\n⏺ The cache expiry is stored in seconds, but the settings screen\r\n  writes minutes, so every forecast looks stale after a minute.\r\n\r\n✻ Pondering… (12s · ↓ 1.2k tokens · esc to interrupt)\r\n\r\n────────────────────────────────────────────────────────────\r\n❯\r\n────────────────────────────────────────────────────────────\r\n  ⏵⏵ accept edits on (shift+tab to cycle)\r\n",
+   "expected": {
+    "state": "text",
+    "text": "The cache expiry is stored in seconds, but the settings screen writes minutes, so every forecast looks stale after a minute."
+   },
+   "basis": "同上,行尾 CRLF(herdr 實際回傳的行尾):\\r 先去掉"
+  },
+  {
+   "name": "preview-strips-escapes-and-borders",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "│ \u001b[1m⏺ [TODO] list is longer than the screen, so I'll page it.\u001b[0m │\n\u001b]0;title\u0007\n✶ Working… (esc to interrupt)\n",
+   "expected": {
+    "state": "text",
+    "text": "[TODO] list is longer than the screen, so I'll page it."
+   },
+   "basis": "LivePreviewTests(purrdr.ios).stripsEscapesAndBorders:CSI、OSC 先剝掉;框線只修剪兩端"
+  },
+  {
+   "name": "preview-tool-output-is-none",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ Bash(swift test)\n  ⎿  Building for debugging and running every test target now\n\n✻ Running… (esc to interrupt)\n❯\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "LivePreviewTests(purrdr.ios).toolOutputIsNotPreview:錨點之上是工具輸出(⎿)→ 不顯示"
+  },
+  {
+   "name": "preview-too-short-is-none",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ Looking now.\n\n✻ Pondering… (esc to interrupt)\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "LivePreviewTests(purrdr.ios).shortTextIsNotPreview:不到 20 字不顯示"
+  },
+  {
+   "name": "preview-codex-status-line-anchor",
+   "kind": "live_preview",
+   "agent": "codex",
+   "format": "text",
+   "screen": "• Updating the README so the install steps match the new script.\n\nctx: 41% used\nWorking (8s • esc to interrupt)\n›\n",
+   "expected": {
+    "state": "text",
+    "text": "Updating the README so the install steps match the new script."
+   },
+   "basis": "LivePreviewTests(purrdr.ios).statusLineAnchor:沒有 spinner 時以狀態行當錨點;chrome 行略過;Codex 的 • 前導去掉"
+  },
+  {
+   "name": "preview-codex-tool-turn-is-none",
+   "kind": "live_preview",
+   "agent": "codex",
+   "format": "text",
+   "screen": "• Ran swift build --product notes-cli --configuration release\n\nWorking (3s • esc to interrupt)\n›\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "LivePreviewTests(purrdr.ios).codexToolLineIsNotPreview:錨點前最後一個 • 行是 Ran 這類工具 → 不顯示"
+  },
+  {
+   "name": "preview-codex-explored-is-none",
+   "kind": "live_preview",
+   "agent": "codex",
+   "format": "text",
+   "screen": "• Explored the forecast cache module and its three call sites for expiry\n\nWorking (5s • esc to interrupt)\n›\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "LivePreview.isCodexToolTurn 的工具字首清單(Ran、Running、Viewed Image、Explored、Searched),以 Explored 手寫"
+  },
+  {
+   "name": "preview-stops-at-user-prompt",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "❯ please refactor the forecast cache to use minutes everywhere\n\n✻ Pondering… (esc to interrupt)\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "LivePreviewTests(purrdr.ios).stopsAtUserPrompt:往上遇到使用者 prompt 就停;只收到 prompt → 不顯示"
+  },
+  {
+   "name": "preview-update-notice-is-chrome",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "● 這兩張會併進這一批，跟 #203、#204、#205、#208、#210 一起，最後開一個 PR 到 master，CI 只跑一次。\n                                                                                                                ✔ Update installed · Restart to update\n────────────────────────────────────────────────────────────\n❯\n────────────────────────────────────────────────────────────\n  purrdr.ios | integration/batch-3\n  ⏵⏵ bypass permissions on · 2 shells · ⧉ 2 · ← 4 agents · ↓ to manage\n",
+   "expected": {
+    "state": "text",
+    "text": "這兩張會併進這一批，跟 #203、#204、#205、#208、#210 一起，最後開一個 PR 到 master，CI 只跑一次。"
+   },
+   "basis": "LivePreviewTests(purrdr.ios).updateNoticeIsChrome(#214):真實畫面(Windows 主機 Claude Code,2026-11-19),更新提示不算散文"
+  },
+  {
+   "name": "preview-prose-mentioning-shortcuts-is-kept",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ 測試卡住時按 Ctrl+C 結束，選單裡的 Esc to cancel 只會關掉選單;\n  README 也一起補上 Manual mode 的說明。\n\n✻ Pondering… (esc to interrupt)\n❯\n",
+   "expected": {
+    "state": "text",
+    "text": "測試卡住時按 Ctrl+C 結束，選單裡的 Esc to cancel 只會關掉選單; README 也一起補上 Manual mode 的說明。"
+   },
+   "basis": "LivePreviewTests(purrdr.ios).proseMentioningShortcutsIsKept(#214):散文提到快捷鍵不算介面列"
+  },
+  {
+   "name": "preview-chrome-shaped-lines-dropped",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The exporter now writes the header row before any data rows.\n  ⏸ Manual mode on (shift+tab to cycle)\n  Ctrl+T to show todos\n  ✗ Auto-update failed · Try claude doctor\n  ◐ medium · /effort\n\n✻ Pondering… (esc to interrupt)\n❯\n",
+   "expected": {
+    "state": "text",
+    "text": "The exporter now writes the header row before any data rows."
+   },
+   "basis": "LivePreviewTests(purrdr.ios).chromeShapedLinesAreDropped:以關鍵字開頭或 · 分隔的狀態列略過"
+  },
+  {
+   "name": "preview-empty-screen-is-none",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "LivePreviewTests(purrdr.ios).emptyScreen:空畫面"
+  },
+  {
+   "name": "preview-only-empty-input-is-none",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "\n\n❯ \n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "LivePreviewTests(purrdr.ios).emptyScreen:只有空輸入框"
+  },
+  {
+   "name": "preview-idle-recorded-screen",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ Done. The hourly forecast is cached for ten minutes:\n\n  1. Read the cache before calling the API.\n  2. Write the response with an expiry.\n\n────────────────────────────────────────────────────────────────────────────────\n❯\n────────────────────────────────────────────────────────────────────────────────\n  ? for shortcuts\n",
+   "expected": {
+    "state": "text",
+    "text": "1. Read the cache before calling the API. 2. Write the response with an expiry."
+   },
+   "basis": "真實錄製 pane.read.visible(herdr 0.9.5):沒有錨點、輸入框 ❯ 當錨點,往上收到空行為止;分隔線是 chrome(手推:LivePreviewTests(purrdr.ios).emptyScreen 註解「閒置畫面上方的舊回覆也照規則取」)"
+  },
+  {
+   "name": "preview-codex-queued-panel-dropped",
+   "kind": "live_preview",
+   "agent": "codex",
+   "format": "text",
+   "screen": "• Updating the README so the install steps match the new script.\n\nWorking (8s • esc to interrupt)\n\nQueued follow-up inputs\n  ↳ run the tests\n›\n",
+   "expected": {
+    "state": "text",
+    "text": "Updating the README so the install steps match the new script."
+   },
+   "basis": "LivePreview.dropBottomChrome:Codex「Queued follow-up inputs」面板到結尾都不要(依原始碼規則手寫)"
+  },
+  {
+   "name": "preview-codex-footer-dropped",
+   "kind": "live_preview",
+   "agent": "codex",
+   "format": "text",
+   "screen": "• The exporter now writes the header row before any data rows.\n\nWorking (3s • esc to interrupt)\n\n────────────────────────────────────────────────────────────\n›\n────────────────────────────────────────────────────────────\n  gpt-5 · ← for agents\n",
+   "expected": {
+    "state": "text",
+    "text": "The exporter now writes the header row before any data rows."
+   },
+   "basis": "LivePreview.dropBottomChrome:含「← for agents」的輸入框頁尾以下不要(依原始碼規則手寫)"
+  },
+  {
+   "name": "preview-collects-at-most-eight-lines",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The step number 01 is described right here.\n  The step number 02 is described right here.\n  The step number 03 is described right here.\n  The step number 04 is described right here.\n  The step number 05 is described right here.\n  The step number 06 is described right here.\n  The step number 07 is described right here.\n  The step number 08 is described right here.\n  The step number 09 is described right here.\n  The step number 10 is described right here.\n\n✻ Pondering… (esc to interrupt)\n❯\n",
+   "expected": {
+    "state": "text",
+    "text": "The step number 03 is described right here. The step number 04 is described right here. The step number 05 is described right here. The step number 06 is described right here. The step number 07 is described right here. The step number 08 is described right here. The step number 09 is described right here. The step number 10 is described right here."
+   },
+   "basis": "LivePreview.maximumLines = 8:只收錨點往上最近 8 行(第 3 到第 10 行)"
+  },
+  {
+   "name": "preview-claude-agents-pane-lines-are-chrome",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The CSV export change is merged and all of the tests pass now.\n\n✻ Pondering… (esc to interrupt)\n⏺ main\n◯ general-purpose  Running the full test suite   1h 31m 0s · ↓ 362.7k tokens\n❯\n",
+   "expected": {
+    "state": "text",
+    "text": "The CSV export change is merged and all of the tests pass now."
+   },
+   "basis": "LivePreview.isAgentsPaneLine:背景 agents 窗格的 ⏺ main 與 ◯ 列是介面,不算散文(spinner 錨點在窗格上方;窗格列在錨點之下不影響)"
+  },
+  {
+   "name": "preview-claude-bullet-ran-is-prose",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "• Ran the exporter tests and all of them pass now.\n\n✻ Pondering… (esc to interrupt)\n❯\n",
+   "expected": {
+    "state": "text",
+    "text": "Ran the exporter tests and all of them pass now."
+   },
+   "basis": "Agent 設定表:工具輪規則(Ran、Running…)只屬於 Codex;Claude 的 • 行照一般散文處理(散文的 • 前導去掉)"
+  },
+  {
+   "name": "preview-codex-bullet-ran-is-none",
+   "kind": "live_preview",
+   "agent": "codex",
+   "format": "text",
+   "screen": "• Ran the exporter tests and all of them pass now.\n\n✻ Pondering… (esc to interrupt)\n❯\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "同上畫面,Codex:錨點前最後一個 • 行以 Ran 開頭 → 在跑工具"
+  },
+  {
+   "name": "preview-unknown-agent-gets-generic-rules",
+   "kind": "live_preview",
+   "agent": "devin",
+   "format": "text",
+   "screen": "• Ran the exporter tests and all of them pass now.\n\nWorking (3s • esc to interrupt)\n›\n",
+   "expected": {
+    "state": "text",
+    "text": "Ran the exporter tests and all of them pass now."
+   },
+   "basis": "主機不認得的 Agent 只套通用規則(沒有 Codex 的工具輪規則)"
+  },
+  {
+   "name": "preview-codex-footer-rule-not-applied-to-claude",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The exporter now writes the header row before any data rows.\n\n✻ Pondering… (esc to interrupt)\n\n────────────────────────────────────────────────────────────\n❯\n────────────────────────────────────────────────────────────\n  gpt-5 · ← for agents\n",
+   "expected": {
+    "state": "text",
+    "text": "The exporter now writes the header row before any data rows."
+   },
+   "basis": "Agent 設定表:頁尾規則(← for agents)只屬於 Codex;Claude 沒有,頁尾行以介面關鍵字略過,錨點是 spinner,結果相同"
+  },
+  {
+   "name": "preview-no-anchor-is-unknown",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The exporter now writes the header row before any data rows.\n",
+   "expected": {
+    "state": "unknown"
+   },
+   "basis": "沒有 spinner、狀態行、輸入框:拿不準散文在哪裡結束 → unknown(不猜);app 對 unknown 不顯示"
+  },
+  {
+   "name": "preview-no-anchor-agy-prompt-is-unknown",
+   "kind": "live_preview",
+   "agent": "agy",
+   "format": "text",
+   "screen": "> fix the exporter\n\nThe exporter now writes the header row before any data rows.\n",
+   "expected": {
+    "state": "unknown"
+   },
+   "basis": "Antigravity 的輸入列是 > 不是 ❯／›,畫面沒有可認的錨點 → unknown"
+  },
+  {
+   "name": "preview-blank-lines-only-is-none",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "\n   \n\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "整個畫面沒有任何內容:是沒有,不是看不懂"
+  },
+  {
+   "name": "preview-already-in-last-reply-is-none",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ Read 2 files\n\n⏺ The cache expiry is stored in seconds, but the settings screen\n  writes minutes, so every forecast looks stale after a minute.\n\n✻ Pondering… (12s · ↓ 1.2k tokens · esc to interrupt)\n\n────────────────────────────────────────────────────────────\n❯\n────────────────────────────────────────────────────────────\n  ⏵⏵ accept edits on (shift+tab to cycle)\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "LivePreviewTests(purrdr.ios).isWritten 語意:預覽已是最後一則回覆的一部分(markdown 粗體記號、換行與空白不同)→ 不顯示",
+   "last_reply": "Here is the analysis.\n\nThe cache expiry is stored in seconds, but the settings screen writes **minutes**,\nso every forecast looks stale after a minute.\n"
+  },
+  {
+   "name": "preview-not-yet-in-last-reply-is-text",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ Read 2 files\n\n⏺ The cache expiry is stored in seconds, but the settings screen\n  writes minutes, so every forecast looks stale after a minute.\n\n✻ Pondering… (12s · ↓ 1.2k tokens · esc to interrupt)\n\n────────────────────────────────────────────────────────────\n❯\n────────────────────────────────────────────────────────────\n  ⏵⏵ accept edits on (shift+tab to cycle)\n",
+   "expected": {
+    "state": "text",
+    "text": "The cache expiry is stored in seconds, but the settings screen writes minutes, so every forecast looks stale after a minute."
+   },
+   "basis": "最後一則回覆是別的內容,預覽還沒寫進對話 → 照常顯示",
+   "last_reply": "Something else entirely about another topic."
+  },
+  {
+   "name": "preview-list-written-bullet-dash",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ 這次改了兩個地方：\n  - 匯出欄位順序改成日期、金額、備註\n  - 備註裡的換行改成空白\n\n✻ Pondering… (esc to interrupt)\n❯\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "LivePreviewTests(purrdr.ios).listIsWritten:畫面的 •／- 項目符號與原文的 -／* 視為相同",
+   "last_reply": "這次改了兩個地方：\n\n- 匯出欄位順序改成日期、金額、備註\n* 備註裡的換行改成空白\n"
+  },
+  {
+   "name": "preview-list-written-bullet-dot",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ 這次改了兩個地方：\n  • 匯出欄位順序改成日期、金額、備註\n  • 備註裡的換行改成空白\n\n✻ Pondering… (esc to interrupt)\n❯\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "LivePreviewTests(purrdr.ios).listIsWritten:畫面的 •／- 項目符號與原文的 -／* 視為相同",
+   "last_reply": "這次改了兩個地方：\n\n- 匯出欄位順序改成日期、金額、備註\n* 備註裡的換行改成空白\n"
+  },
+  {
+   "name": "preview-table-written",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ 欄位順序改好了：\n  ┌──────┬──────┐\n  │ 欄位 │ 型別 │\n  ├──────┼──────┤\n  │ 日期 │ Date │\n  │ 金額 │ Decimal │\n  └──────┴──────┘\n\n✻ Pondering… (esc to interrupt)\n❯\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "LivePreviewTests(purrdr.ios).tableIsWritten:畫面的框線與原文的 | 與 :-- 分隔列視為相同",
+   "last_reply": "欄位順序改好了：\n\n| 欄位 | 型別 |\n|:--|:--|\n| 日期 | Date |\n| 金額 | Decimal |\n"
+  },
+  {
+   "name": "preview-table-different-content-is-text",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ 欄位順序改好了：\n  ┌──────┬──────┐\n  │ 欄位 │ 型別 │\n  ├──────┼──────┤\n  │ 日期 │ Date │\n  │ 金額 │ Decimal │\n  └──────┴──────┘\n\n✻ Pondering… (esc to interrupt)\n❯\n",
+   "expected": {
+    "state": "text",
+    "text": "欄位順序改好了： ┬ 欄位 | 型別 ┼ 日期 | Date 金額 | Decimal ┴"
+   },
+   "basis": "LivePreviewTests(purrdr.ios).tableIsWritten:內容不同就不算已寫入;預覽文字依清理規則手推(框線列兩端修剪後剩 ┬ ┼ ┴,內部 │ 換成 |)",
+   "last_reply": "欄位順序改好了：\n\n| 欄位 | 型別 |\n|:--|:--|\n| 日期 | Date |\n| 備註 | String |\n"
+  },
+  {
+   "name": "preview-written-ignores-fullwidth-forms",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The summary uses half-width punctuation (like this), all through.\n\n✻ Pondering… (esc to interrupt)\n❯\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "LivePreview.comparable 做相容字元(NFKC)正規化:全形括號與半形視為相同",
+   "last_reply": "The summary uses half-width punctuation （like this）, all through."
+  },
+  {
+   "name": "suggestion-recorded",
+   "kind": "suggestion",
+   "agent": "claude",
+   "format": "ansi",
+   "screen": "\r\n\u001b[0m\u001b[38;2;215;119;87m ▐\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m▛███▛█   \u001b[0m\u001b[1mClaude Code \u001b[0m\u001b[38;2;153;153;153mv2.1.326\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m▝▜\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m█████\u001b[0m\u001b[38;2;215;119;87m█▀  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 · Claude Pro\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m ▝▝   ▝▝   \u001b[0m\u001b[38;2;153;153;153m/Users/demo/Projects/ledger\u001b[0m\r\n\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mRead calc.py and explain it in two sentences. Do not edit any files.\u001b[0m\u001b[48;2;55;55;55m                                                                                             \u001b[0m\r\n\r\n  \u001b[0m\u001b[38;2;153;153;153mRead \u001b[0m\u001b[1m\u001b[38;2;153;153;153m1\u001b[0m\u001b[38;2;153;153;153m file, ran \u001b[0m\u001b[1m\u001b[38;2;153;153;153m2\u001b[0m\u001b[38;2;153;153;153m shell commands \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0m\u001b[38;2;177;185;249mcalc.py \u001b[0mis a very small module with one function, \u001b[0m\u001b[38;2;177;185;249madd(a, b)\u001b[0m, which returns the sum of its two arguments using \u001b[0m\u001b[38;2;177;185;249m+\u001b[0m. It has no other logic, no error handling, and no\r\n  type hints, so it works for any pair of values that support \u001b[0m\u001b[38;2;177;185;249m+ \u001b[0m(numbers, strings, lists, and so on).\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Sautéed for 6s · done 10:39 PM\u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mWhat would be a good next function to add to calc.py? Just describe it in one sentence, do not edit.\u001b[0m\u001b[48;2;55;55;55m                                                             \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0mA good next function would be \u001b[0m\u001b[38;2;177;185;249msubtract(a, b)\u001b[0m, which returns \u001b[0m\u001b[38;2;177;185;249ma - b\u001b[0m, because it is the natural counterpart to \u001b[0m\u001b[38;2;177;185;249madd \u001b[0mand gives the module its first pair of inverse\r\n  operations.\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Brewed for 0s · done 10:40 PM\u001b[0m\r\n\r\n\r\n\r\n\r\n\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n❯ \u001b[0m\u001b[2madd subtract to calc.py\u001b[0m\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mledger | main\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 | medium | $0.009 | 5h \u001b[0m\u001b[38;5;2m12%\u001b[0m\u001b[38;2;153;153;153m 3h 49m | 7d \u001b[0m\u001b[38;5;1m88%\u001b[0m\u001b[38;2;153;153;153m 3d 8h | Context \u001b[0m\u001b[38;5;2m6%\u001b[0m\r\n  \u001b[0m\u001b[38;2;255;107;128m⏵⏵ bypass permissions on\u001b[0m\u001b[38;2;153;153;153m (shift+tab to cycle)\u001b[0m",
+   "expected": {
+    "state": "text",
+    "text": "add subtract to calc.py"
+   },
+   "basis": "PromptSuggestionTests(purrdr.ios).detectsSuggestion:真實錄製 2.1.326,輸入列 ❯+NBSP 之後的 dim 文字是建議"
+  },
+  {
+   "name": "suggestion-typed-input",
+   "kind": "suggestion",
+   "agent": "claude",
+   "format": "ansi",
+   "screen": "\r\n\u001b[0m\u001b[38;2;215;119;87m ▐\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m▛███▛█   \u001b[0m\u001b[1mClaude Code \u001b[0m\u001b[38;2;153;153;153mv2.1.326\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m▝▜\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m█████\u001b[0m\u001b[38;2;215;119;87m█▀  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 · Claude Pro\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m ▝▝   ▝▝   \u001b[0m\u001b[38;2;153;153;153m/Users/demo/Projects/ledger\u001b[0m\r\n\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mRead calc.py and explain it in two sentences. Do not edit any files.\u001b[0m\u001b[48;2;55;55;55m                                                                                             \u001b[0m\r\n\r\n  \u001b[0m\u001b[38;2;153;153;153mRead \u001b[0m\u001b[1m\u001b[38;2;153;153;153m1\u001b[0m\u001b[38;2;153;153;153m file, ran \u001b[0m\u001b[1m\u001b[38;2;153;153;153m2\u001b[0m\u001b[38;2;153;153;153m shell commands \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0m\u001b[38;2;177;185;249mcalc.py \u001b[0mis a very small module with one function, \u001b[0m\u001b[38;2;177;185;249madd(a, b)\u001b[0m, which returns the sum of its two arguments using \u001b[0m\u001b[38;2;177;185;249m+\u001b[0m. It has no other logic, no error handling, and no\r\n  type hints, so it works for any pair of values that support \u001b[0m\u001b[38;2;177;185;249m+ \u001b[0m(numbers, strings, lists, and so on).\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Sautéed for 6s · done 10:39 PM\u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mWhat would be a good next function to add to calc.py? Just describe it in one sentence, do not edit.\u001b[0m\u001b[48;2;55;55;55m                                                             \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0mA good next function would be \u001b[0m\u001b[38;2;177;185;249msubtract(a, b)\u001b[0m, which returns \u001b[0m\u001b[38;2;177;185;249ma - b\u001b[0m, because it is the natural counterpart to \u001b[0m\u001b[38;2;177;185;249madd \u001b[0mand gives the module its first pair of inverse\r\n  operations.\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Brewed for 0s · done 10:40 PM\u001b[0m\r\n\r\n\r\n\r\n\r\n\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n❯ hello there\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mledger | main\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 | medium | $0.009 | 5h \u001b[0m\u001b[38;5;2m12%\u001b[0m\u001b[38;2;153;153;153m 3h 49m | 7d \u001b[0m\u001b[38;5;1m88%\u001b[0m\u001b[38;2;153;153;153m 3d 8h | Context \u001b[0m\u001b[38;5;2m6%\u001b[0m\r\n  \u001b[0m\u001b[38;2;255;107;128m⏵⏵ bypass permissions on\u001b[0m\u001b[38;2;153;153;153m (shift+tab to cycle)\u001b[0m",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "PromptSuggestionTests(purrdr.ios).typedInputIsNotSuggestion:使用者打的字沒有 dim"
+  },
+  {
+   "name": "suggestion-empty-input",
+   "kind": "suggestion",
+   "agent": "claude",
+   "format": "ansi",
+   "screen": "\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mWhat would be a good next function to add to calc.py? Just describe it in one sentence, do not edit.\u001b[0m\u001b[48;2;55;55;55m                                                             \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0mA good next function would be \u001b[0m\u001b[38;2;177;185;249msubtract(a, b)\u001b[0m, which returns \u001b[0m\u001b[38;2;177;185;249ma - b\u001b[0m, because it is the natural counterpart to \u001b[0m\u001b[38;2;177;185;249madd \u001b[0mand gives the module its first pair of inverse\r\n  operations.\r\n  \r\n\u001b[0m\u001b[38;2;153;153;153m✻ Brewed for 0s · done 10:40 PM\u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mSay just the word OK.\u001b[0m\u001b[48;2;55;55;55m                                                                                                                                            \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0mOK\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Cogitated for 0s · done 10:41 PM\u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m⏺ Session was started with bypass permissions, so plan mode won't ask before most edits or commands. Start a new session without bypass permissions for \u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mprompts in plan mode.\u001b[0m\r\n  \r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mIn one sentence, what does README.md contain? Do not plan any changes.\u001b[0m\u001b[48;2;55;55;55m                                                                                           \u001b[0m\r\n\r\n  \u001b[0m\u001b[38;2;153;153;153mRead \u001b[0m\u001b[1m\u001b[38;2;153;153;153m1\u001b[0m\u001b[38;2;153;153;153m file \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺\u001b[0m README.md 只有一行標題 \u001b[0m\u001b[38;2;177;185;249m# Ledger\u001b[0m，沒有其他內容。\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻\u001b[0m \u001b[0m\u001b[38;2;153;153;153mCogitated for 4s · done 10:41 PM\u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n❯ \r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mledger | main\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mSonnet 5.5 | medium | $0.136 | 5h \u001b[0m\u001b[38;5;2m13%\u001b[0m\u001b[38;2;153;153;153m 3h 48m | 7d \u001b[0m\u001b[38;5;1m88%\u001b[0m\u001b[38;2;153;153;153m 3d 8h | Context \u001b[0m\u001b[38;5;2m6%\u001b[0m\r\n  \u001b[0m\u001b[38;2;72;150;140m⏸ plan mode on\u001b[0m\u001b[38;2;153;153;153m (shift+tab to cycle)\u001b[0m",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "PromptSuggestionTests(purrdr.ios).emptyInputHasNoSuggestion:輸入列空白;已送出的 prompt(❯+一般空白)不算"
+  },
+  {
+   "name": "suggestion-session-start-example",
+   "kind": "suggestion",
+   "agent": "claude",
+   "format": "ansi",
+   "screen": "\r\n\u001b[0m\u001b[38;2;215;119;87m ▐\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m▛███▛█   \u001b[0m\u001b[1mClaude Code \u001b[0m\u001b[38;2;153;153;153mv2.1.326\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m▝▜\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m█████\u001b[0m\u001b[38;2;215;119;87m█▀  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 · Claude Pro\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m ▝▝   ▝▝   \u001b[0m\u001b[38;2;153;153;153m/Users/demo/Projects/ledger\u001b[0m\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n                                        \u001b[0m\u001b[38;2;255;193;7mYou've used 88% of your weekly limit · resets Nov 21 at 7am (UTC) · Run /usage-credits to request more\u001b[0m\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n❯ \u001b[0m\u001b[2mTry \"create a util logging.py that…\"\u001b[0m\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mledger | main\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 | medium | $0.000 | 5h — | 7d — | Context —\u001b[0m\r\n  \u001b[0m\u001b[38;2;255;107;128m⏵⏵ bypass permissions on\u001b[0m\u001b[38;2;153;153;153m (shift+tab to cycle)\u001b[0m",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "PromptSuggestionTests(purrdr.ios).sessionStartExampleIsNotSuggestion:剛開 session 的 Try \"…\" 範例"
+  },
+  {
+   "name": "suggestion-session-start-example-truncated",
+   "kind": "suggestion",
+   "agent": "claude",
+   "format": "ansi",
+   "screen": "\r\n\u001b[0m\u001b[38;2;215;119;87m ▐\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m▛███▛█   \u001b[0m\u001b[1mClaude Code \u001b[0m\u001b[38;2;153;153;153mv2.1.326\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m▝▜\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m█████\u001b[0m\u001b[38;2;215;119;87m█▀  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 · Claude Pro\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m ▝▝   ▝▝   \u001b[0m\u001b[38;2;153;153;153m/Users/demo/Projects/ledger\u001b[0m\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n                                        \u001b[0m\u001b[38;2;255;193;7mYou've used 88% of your weekly limit · resets Nov 21 at 7am (UTC) · Run /usage-credits to request more\u001b[0m\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n❯ \u001b[0m\u001b[2mTry \"refactor <filepath>\"\u001b[0m\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mledger | main\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 | medium | $0.000 | 5h — | 7d — | Context —\u001b[0m\r\n  \u001b[0m\u001b[38;2;255;107;128m⏵⏵ bypass permissions on\u001b[0m\u001b[38;2;153;153;153m (shift+tab to cycle)\u001b[0m",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "PromptSuggestionTests(purrdr.ios).sessionStartExampleIsNotSuggestion:引號內以 … 截斷的長範例"
+  },
+  {
+   "name": "suggestion-bare-tag-typed",
+   "kind": "suggestion",
+   "agent": "claude",
+   "format": "ansi",
+   "screen": "\r\n\u001b[0m\u001b[38;2;215;119;87m ▐\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m▛███▛█   \u001b[0m\u001b[1mClaude Code \u001b[0m\u001b[38;2;153;153;153mv2.1.326\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m▝▜\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m█████\u001b[0m\u001b[38;2;215;119;87m█▀  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 · Claude Pro\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m ▝▝   ▝▝   \u001b[0m\u001b[38;2;153;153;153m/Users/demo/Projects/ledger\u001b[0m\r\n\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mRead calc.py and explain it in two sentences. Do not edit any files.\u001b[0m\u001b[48;2;55;55;55m                                                                                             \u001b[0m\r\n\r\n  \u001b[0m\u001b[38;2;153;153;153mRead \u001b[0m\u001b[1m\u001b[38;2;153;153;153m1\u001b[0m\u001b[38;2;153;153;153m file, ran \u001b[0m\u001b[1m\u001b[38;2;153;153;153m2\u001b[0m\u001b[38;2;153;153;153m shell commands \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0m\u001b[38;2;177;185;249mcalc.py \u001b[0mis a very small module with one function, \u001b[0m\u001b[38;2;177;185;249madd(a, b)\u001b[0m, which returns the sum of its two arguments using \u001b[0m\u001b[38;2;177;185;249m+\u001b[0m. It has no other logic, no error handling, and no\r\n  type hints, so it works for any pair of values that support \u001b[0m\u001b[38;2;177;185;249m+ \u001b[0m(numbers, strings, lists, and so on).\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Sautéed for 6s · done 10:39 PM\u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mWhat would be a good next function to add to calc.py? Just describe it in one sentence, do not edit.\u001b[0m\u001b[48;2;55;55;55m                                                             \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0mA good next function would be \u001b[0m\u001b[38;2;177;185;249msubtract(a, b)\u001b[0m, which returns \u001b[0m\u001b[38;2;177;185;249ma - b\u001b[0m, because it is the natural counterpart to \u001b[0m\u001b[38;2;177;185;249madd \u001b[0mand gives the module its first pair of inverse\r\n  operations.\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Brewed for 0s · done 10:40 PM\u001b[0m\r\n\r\n\r\n\r\n\r\n\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n❯ \u001b[0m\u001b[2m<signal type=\"empty\" />\u001b[0m\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mledger | main\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 | medium | $0.009 | 5h \u001b[0m\u001b[38;5;2m12%\u001b[0m\u001b[38;2;153;153;153m 3h 49m | 7d \u001b[0m\u001b[38;5;1m88%\u001b[0m\u001b[38;2;153;153;153m 3d 8h | Context \u001b[0m\u001b[38;5;2m6%\u001b[0m\r\n  \u001b[0m\u001b[38;2;255;107;128m⏵⏵ bypass permissions on\u001b[0m\u001b[38;2;153;153;153m (shift+tab to cycle)\u001b[0m",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "PromptSuggestionTests(purrdr.ios).bareTagIsNotSuggestion(2.1.326 之前的舊版輸出,CHANGELOG):整段只是自我結束的標籤"
+  },
+  {
+   "name": "suggestion-bare-tag-plain",
+   "kind": "suggestion",
+   "agent": "claude",
+   "format": "ansi",
+   "screen": "\r\n\u001b[0m\u001b[38;2;215;119;87m ▐\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m▛███▛█   \u001b[0m\u001b[1mClaude Code \u001b[0m\u001b[38;2;153;153;153mv2.1.326\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m▝▜\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m█████\u001b[0m\u001b[38;2;215;119;87m█▀  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 · Claude Pro\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m ▝▝   ▝▝   \u001b[0m\u001b[38;2;153;153;153m/Users/demo/Projects/ledger\u001b[0m\r\n\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mRead calc.py and explain it in two sentences. Do not edit any files.\u001b[0m\u001b[48;2;55;55;55m                                                                                             \u001b[0m\r\n\r\n  \u001b[0m\u001b[38;2;153;153;153mRead \u001b[0m\u001b[1m\u001b[38;2;153;153;153m1\u001b[0m\u001b[38;2;153;153;153m file, ran \u001b[0m\u001b[1m\u001b[38;2;153;153;153m2\u001b[0m\u001b[38;2;153;153;153m shell commands \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0m\u001b[38;2;177;185;249mcalc.py \u001b[0mis a very small module with one function, \u001b[0m\u001b[38;2;177;185;249madd(a, b)\u001b[0m, which returns the sum of its two arguments using \u001b[0m\u001b[38;2;177;185;249m+\u001b[0m. It has no other logic, no error handling, and no\r\n  type hints, so it works for any pair of values that support \u001b[0m\u001b[38;2;177;185;249m+ \u001b[0m(numbers, strings, lists, and so on).\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Sautéed for 6s · done 10:39 PM\u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mWhat would be a good next function to add to calc.py? Just describe it in one sentence, do not edit.\u001b[0m\u001b[48;2;55;55;55m                                                             \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0mA good next function would be \u001b[0m\u001b[38;2;177;185;249msubtract(a, b)\u001b[0m, which returns \u001b[0m\u001b[38;2;177;185;249ma - b\u001b[0m, because it is the natural counterpart to \u001b[0m\u001b[38;2;177;185;249madd \u001b[0mand gives the module its first pair of inverse\r\n  operations.\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Brewed for 0s · done 10:40 PM\u001b[0m\r\n\r\n\r\n\r\n\r\n\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n❯ \u001b[0m\u001b[2m<signal/>\u001b[0m\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mledger | main\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 | medium | $0.009 | 5h \u001b[0m\u001b[38;5;2m12%\u001b[0m\u001b[38;2;153;153;153m 3h 49m | 7d \u001b[0m\u001b[38;5;1m88%\u001b[0m\u001b[38;2;153;153;153m 3d 8h | Context \u001b[0m\u001b[38;5;2m6%\u001b[0m\r\n  \u001b[0m\u001b[38;2;255;107;128m⏵⏵ bypass permissions on\u001b[0m\u001b[38;2;153;153;153m (shift+tab to cycle)\u001b[0m",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "PromptSuggestionTests(purrdr.ios).bareTagIsNotSuggestion(2.1.326 之前的舊版輸出,CHANGELOG):整段只是自我結束的標籤"
+  },
+  {
+   "name": "suggestion-mentioning-tag-is-kept",
+   "kind": "suggestion",
+   "agent": "claude",
+   "format": "ansi",
+   "screen": "\r\n\u001b[0m\u001b[38;2;215;119;87m ▐\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m▛███▛█   \u001b[0m\u001b[1mClaude Code \u001b[0m\u001b[38;2;153;153;153mv2.1.326\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m▝▜\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m█████\u001b[0m\u001b[38;2;215;119;87m█▀  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 · Claude Pro\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m ▝▝   ▝▝   \u001b[0m\u001b[38;2;153;153;153m/Users/demo/Projects/ledger\u001b[0m\r\n\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mRead calc.py and explain it in two sentences. Do not edit any files.\u001b[0m\u001b[48;2;55;55;55m                                                                                             \u001b[0m\r\n\r\n  \u001b[0m\u001b[38;2;153;153;153mRead \u001b[0m\u001b[1m\u001b[38;2;153;153;153m1\u001b[0m\u001b[38;2;153;153;153m file, ran \u001b[0m\u001b[1m\u001b[38;2;153;153;153m2\u001b[0m\u001b[38;2;153;153;153m shell commands \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0m\u001b[38;2;177;185;249mcalc.py \u001b[0mis a very small module with one function, \u001b[0m\u001b[38;2;177;185;249madd(a, b)\u001b[0m, which returns the sum of its two arguments using \u001b[0m\u001b[38;2;177;185;249m+\u001b[0m. It has no other logic, no error handling, and no\r\n  type hints, so it works for any pair of values that support \u001b[0m\u001b[38;2;177;185;249m+ \u001b[0m(numbers, strings, lists, and so on).\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Sautéed for 6s · done 10:39 PM\u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mWhat would be a good next function to add to calc.py? Just describe it in one sentence, do not edit.\u001b[0m\u001b[48;2;55;55;55m                                                             \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0mA good next function would be \u001b[0m\u001b[38;2;177;185;249msubtract(a, b)\u001b[0m, which returns \u001b[0m\u001b[38;2;177;185;249ma - b\u001b[0m, because it is the natural counterpart to \u001b[0m\u001b[38;2;177;185;249madd \u001b[0mand gives the module its first pair of inverse\r\n  operations.\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Brewed for 0s · done 10:40 PM\u001b[0m\r\n\r\n\r\n\r\n\r\n\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n❯ \u001b[0m\u001b[2mexplain what <signal /> means\u001b[0m\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mledger | main\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 | medium | $0.009 | 5h \u001b[0m\u001b[38;5;2m12%\u001b[0m\u001b[38;2;153;153;153m 3h 49m | 7d \u001b[0m\u001b[38;5;1m88%\u001b[0m\u001b[38;2;153;153;153m 3d 8h | Context \u001b[0m\u001b[38;5;2m6%\u001b[0m\r\n  \u001b[0m\u001b[38;2;255;107;128m⏵⏵ bypass permissions on\u001b[0m\u001b[38;2;153;153;153m (shift+tab to cycle)\u001b[0m",
+   "expected": {
+    "state": "text",
+    "text": "explain what <signal /> means"
+   },
+   "basis": "PromptSuggestionTests(purrdr.ios).suggestionMentioningTagIsKept"
+  },
+  {
+   "name": "suggestion-wrapped-long",
+   "kind": "suggestion",
+   "agent": "claude",
+   "format": "ansi",
+   "screen": "\r\n\u001b[0m\u001b[38;2;215;119;87m ▐\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m▛███▛█   \u001b[0m\u001b[1mClaude Code \u001b[0m\u001b[38;2;153;153;153mv2.1.326\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m▝▜\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m█████\u001b[0m\u001b[38;2;215;119;87m█▀  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 · Claude Pro\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m ▝▝   ▝▝   \u001b[0m\u001b[38;2;153;153;153m/Users/demo/Projects/ledger\u001b[0m\r\n\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mRead calc.py and explain it in two sentences. Do not edit any files.\u001b[0m\u001b[48;2;55;55;55m                                                                                             \u001b[0m\r\n\r\n  \u001b[0m\u001b[38;2;153;153;153mRead \u001b[0m\u001b[1m\u001b[38;2;153;153;153m1\u001b[0m\u001b[38;2;153;153;153m file, ran \u001b[0m\u001b[1m\u001b[38;2;153;153;153m2\u001b[0m\u001b[38;2;153;153;153m shell commands \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0m\u001b[38;2;177;185;249mcalc.py \u001b[0mis a very small module with one function, \u001b[0m\u001b[38;2;177;185;249madd(a, b)\u001b[0m, which returns the sum of its two arguments using \u001b[0m\u001b[38;2;177;185;249m+\u001b[0m. It has no other logic, no error handling, and no\r\n  type hints, so it works for any pair of values that support \u001b[0m\u001b[38;2;177;185;249m+ \u001b[0m(numbers, strings, lists, and so on).\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Sautéed for 6s · done 10:39 PM\u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mWhat would be a good next function to add to calc.py? Just describe it in one sentence, do not edit.\u001b[0m\u001b[48;2;55;55;55m                                                             \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0mA good next function would be \u001b[0m\u001b[38;2;177;185;249msubtract(a, b)\u001b[0m, which returns \u001b[0m\u001b[38;2;177;185;249ma - b\u001b[0m, because it is the natural counterpart to \u001b[0m\u001b[38;2;177;185;249madd \u001b[0mand gives the module its first pair of inverse\r\n  operations.\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Brewed for 0s · done 10:40 PM\u001b[0m\r\n\r\n\r\n\r\n\r\n\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n❯ \u001b[0m\u001b[2madd subtract and multiply to calc.py, then write unit tests\u001b[0m\r\n  \u001b[0m\u001b[2mfor both functions in test_calc.py\u001b[0m\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mledger | main\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 | medium | $0.009 | 5h \u001b[0m\u001b[38;5;2m12%\u001b[0m\u001b[38;2;153;153;153m 3h 49m | 7d \u001b[0m\u001b[38;5;1m88%\u001b[0m\u001b[38;2;153;153;153m 3d 8h | Context \u001b[0m\u001b[38;5;2m6%\u001b[0m\r\n  \u001b[0m\u001b[38;2;255;107;128m⏵⏵ bypass permissions on\u001b[0m\u001b[38;2;153;153;153m (shift+tab to cycle)\u001b[0m",
+   "expected": {
+    "state": "text",
+    "text": "add subtract and multiply to calc.py, then write unit tests for both functions in test_calc.py"
+   },
+   "basis": "PromptSuggestionTests(purrdr.ios).wrappedSuggestionIsJoined:換行的長建議以一個空白接起來"
+  },
+  {
+   "name": "suggestion-continuation-typed",
+   "kind": "suggestion",
+   "agent": "claude",
+   "format": "ansi",
+   "screen": "\r\n\u001b[0m\u001b[38;2;215;119;87m ▐\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m▛███▛█   \u001b[0m\u001b[1mClaude Code \u001b[0m\u001b[38;2;153;153;153mv2.1.326\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m▝▜\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m█████\u001b[0m\u001b[38;2;215;119;87m█▀  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 · Claude Pro\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m ▝▝   ▝▝   \u001b[0m\u001b[38;2;153;153;153m/Users/demo/Projects/ledger\u001b[0m\r\n\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mRead calc.py and explain it in two sentences. Do not edit any files.\u001b[0m\u001b[48;2;55;55;55m                                                                                             \u001b[0m\r\n\r\n  \u001b[0m\u001b[38;2;153;153;153mRead \u001b[0m\u001b[1m\u001b[38;2;153;153;153m1\u001b[0m\u001b[38;2;153;153;153m file, ran \u001b[0m\u001b[1m\u001b[38;2;153;153;153m2\u001b[0m\u001b[38;2;153;153;153m shell commands \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0m\u001b[38;2;177;185;249mcalc.py \u001b[0mis a very small module with one function, \u001b[0m\u001b[38;2;177;185;249madd(a, b)\u001b[0m, which returns the sum of its two arguments using \u001b[0m\u001b[38;2;177;185;249m+\u001b[0m. It has no other logic, no error handling, and no\r\n  type hints, so it works for any pair of values that support \u001b[0m\u001b[38;2;177;185;249m+ \u001b[0m(numbers, strings, lists, and so on).\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Sautéed for 6s · done 10:39 PM\u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mWhat would be a good next function to add to calc.py? Just describe it in one sentence, do not edit.\u001b[0m\u001b[48;2;55;55;55m                                                             \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0mA good next function would be \u001b[0m\u001b[38;2;177;185;249msubtract(a, b)\u001b[0m, which returns \u001b[0m\u001b[38;2;177;185;249ma - b\u001b[0m, because it is the natural counterpart to \u001b[0m\u001b[38;2;177;185;249madd \u001b[0mand gives the module its first pair of inverse\r\n  operations.\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Brewed for 0s · done 10:40 PM\u001b[0m\r\n\r\n\r\n\r\n\r\n\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n❯ \u001b[0m\u001b[2madd subtract to calc.py\u001b[0m\r\n  typed by hand\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mledger | main\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 | medium | $0.009 | 5h \u001b[0m\u001b[38;5;2m12%\u001b[0m\u001b[38;2;153;153;153m 3h 49m | 7d \u001b[0m\u001b[38;5;1m88%\u001b[0m\u001b[38;2;153;153;153m 3d 8h | Context \u001b[0m\u001b[38;5;2m6%\u001b[0m\r\n  \u001b[0m\u001b[38;2;255;107;128m⏵⏵ bypass permissions on\u001b[0m\u001b[38;2;153;153;153m (shift+tab to cycle)\u001b[0m",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "PromptSuggestionTests(purrdr.ios).continuationWithTypedTextIsNotSuggestion:後續行有非 dim 的字"
+  },
+  {
+   "name": "suggestion-missing-bottom-separator",
+   "kind": "suggestion",
+   "agent": "claude",
+   "format": "ansi",
+   "screen": "\r\n\u001b[0m\u001b[38;2;215;119;87m ▐\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m▛███▛█   \u001b[0m\u001b[1mClaude Code \u001b[0m\u001b[38;2;153;153;153mv2.1.326\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m▝▜\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m█████\u001b[0m\u001b[38;2;215;119;87m█▀  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 · Claude Pro\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m ▝▝   ▝▝   \u001b[0m\u001b[38;2;153;153;153m/Users/demo/Projects/ledger\u001b[0m\r\n\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mRead calc.py and explain it in two sentences. Do not edit any files.\u001b[0m\u001b[48;2;55;55;55m                                                                                             \u001b[0m\r\n\r\n  \u001b[0m\u001b[38;2;153;153;153mRead \u001b[0m\u001b[1m\u001b[38;2;153;153;153m1\u001b[0m\u001b[38;2;153;153;153m file, ran \u001b[0m\u001b[1m\u001b[38;2;153;153;153m2\u001b[0m\u001b[38;2;153;153;153m shell commands \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0m\u001b[38;2;177;185;249mcalc.py \u001b[0mis a very small module with one function, \u001b[0m\u001b[38;2;177;185;249madd(a, b)\u001b[0m, which returns the sum of its two arguments using \u001b[0m\u001b[38;2;177;185;249m+\u001b[0m. It has no other logic, no error handling, and no\r\n  type hints, so it works for any pair of values that support \u001b[0m\u001b[38;2;177;185;249m+ \u001b[0m(numbers, strings, lists, and so on).\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Sautéed for 6s · done 10:39 PM\u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mWhat would be a good next function to add to calc.py? Just describe it in one sentence, do not edit.\u001b[0m\u001b[48;2;55;55;55m                                                             \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0mA good next function would be \u001b[0m\u001b[38;2;177;185;249msubtract(a, b)\u001b[0m, which returns \u001b[0m\u001b[38;2;177;185;249ma - b\u001b[0m, because it is the natural counterpart to \u001b[0m\u001b[38;2;177;185;249madd \u001b[0mand gives the module its first pair of inverse\r\n  operations.\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Brewed for 0s · done 10:40 PM\u001b[0m\r\n\r\n\r\n\r\n\r\n\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n❯ \u001b[0m\u001b[2madd subtract to calc.py\u001b[0m\r\n",
+   "expected": {
+    "state": "unknown"
+   },
+   "basis": "PromptSuggestionTests(purrdr.ios).missingBottomSeparatorHasNoSuggestion(app 不顯示);新協定把「找到輸入列卻讀不到下緣分隔線(畫面不完整)」標成 unknown 並記診斷"
+  },
+  {
+   "name": "suggestion-leading-escapes-1",
+   "kind": "suggestion",
+   "agent": "claude",
+   "format": "ansi",
+   "screen": "\r\n\u001b[0m\u001b[38;2;215;119;87m ▐\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m▛███▛█   \u001b[0m\u001b[1mClaude Code \u001b[0m\u001b[38;2;153;153;153mv2.1.326\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m▝▜\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m█████\u001b[0m\u001b[38;2;215;119;87m█▀  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 · Claude Pro\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m ▝▝   ▝▝   \u001b[0m\u001b[38;2;153;153;153m/Users/demo/Projects/ledger\u001b[0m\r\n\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mRead calc.py and explain it in two sentences. Do not edit any files.\u001b[0m\u001b[48;2;55;55;55m                                                                                             \u001b[0m\r\n\r\n  \u001b[0m\u001b[38;2;153;153;153mRead \u001b[0m\u001b[1m\u001b[38;2;153;153;153m1\u001b[0m\u001b[38;2;153;153;153m file, ran \u001b[0m\u001b[1m\u001b[38;2;153;153;153m2\u001b[0m\u001b[38;2;153;153;153m shell commands \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0m\u001b[38;2;177;185;249mcalc.py \u001b[0mis a very small module with one function, \u001b[0m\u001b[38;2;177;185;249madd(a, b)\u001b[0m, which returns the sum of its two arguments using \u001b[0m\u001b[38;2;177;185;249m+\u001b[0m. It has no other logic, no error handling, and no\r\n  type hints, so it works for any pair of values that support \u001b[0m\u001b[38;2;177;185;249m+ \u001b[0m(numbers, strings, lists, and so on).\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Sautéed for 6s · done 10:39 PM\u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mWhat would be a good next function to add to calc.py? Just describe it in one sentence, do not edit.\u001b[0m\u001b[48;2;55;55;55m                                                             \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0mA good next function would be \u001b[0m\u001b[38;2;177;185;249msubtract(a, b)\u001b[0m, which returns \u001b[0m\u001b[38;2;177;185;249ma - b\u001b[0m, because it is the natural counterpart to \u001b[0m\u001b[38;2;177;185;249madd \u001b[0mand gives the module its first pair of inverse\r\n  operations.\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Brewed for 0s · done 10:40 PM\u001b[0m\r\n\r\n\r\n\r\n\r\n\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n\u001b[0m❯ \u001b[0m\u001b[2madd subtract to calc.py\u001b[0m\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mledger | main\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 | medium | $0.009 | 5h \u001b[0m\u001b[38;5;2m12%\u001b[0m\u001b[38;2;153;153;153m 3h 49m | 7d \u001b[0m\u001b[38;5;1m88%\u001b[0m\u001b[38;2;153;153;153m 3d 8h | Context \u001b[0m\u001b[38;5;2m6%\u001b[0m\r\n  \u001b[0m\u001b[38;2;255;107;128m⏵⏵ bypass permissions on\u001b[0m\u001b[38;2;153;153;153m (shift+tab to cycle)\u001b[0m",
+   "expected": {
+    "state": "text",
+    "text": "add subtract to calc.py"
+   },
+   "basis": "PromptSuggestionTests(purrdr.ios).leadingEscapesBeforePrompt:❯ 前面的 SGR／游標序列"
+  },
+  {
+   "name": "suggestion-leading-escapes-2",
+   "kind": "suggestion",
+   "agent": "claude",
+   "format": "ansi",
+   "screen": "\r\n\u001b[0m\u001b[38;2;215;119;87m ▐\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m▛███▛█   \u001b[0m\u001b[1mClaude Code \u001b[0m\u001b[38;2;153;153;153mv2.1.326\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m▝▜\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m█████\u001b[0m\u001b[38;2;215;119;87m█▀  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 · Claude Pro\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m ▝▝   ▝▝   \u001b[0m\u001b[38;2;153;153;153m/Users/demo/Projects/ledger\u001b[0m\r\n\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mRead calc.py and explain it in two sentences. Do not edit any files.\u001b[0m\u001b[48;2;55;55;55m                                                                                             \u001b[0m\r\n\r\n  \u001b[0m\u001b[38;2;153;153;153mRead \u001b[0m\u001b[1m\u001b[38;2;153;153;153m1\u001b[0m\u001b[38;2;153;153;153m file, ran \u001b[0m\u001b[1m\u001b[38;2;153;153;153m2\u001b[0m\u001b[38;2;153;153;153m shell commands \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0m\u001b[38;2;177;185;249mcalc.py \u001b[0mis a very small module with one function, \u001b[0m\u001b[38;2;177;185;249madd(a, b)\u001b[0m, which returns the sum of its two arguments using \u001b[0m\u001b[38;2;177;185;249m+\u001b[0m. It has no other logic, no error handling, and no\r\n  type hints, so it works for any pair of values that support \u001b[0m\u001b[38;2;177;185;249m+ \u001b[0m(numbers, strings, lists, and so on).\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Sautéed for 6s · done 10:39 PM\u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mWhat would be a good next function to add to calc.py? Just describe it in one sentence, do not edit.\u001b[0m\u001b[48;2;55;55;55m                                                             \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0mA good next function would be \u001b[0m\u001b[38;2;177;185;249msubtract(a, b)\u001b[0m, which returns \u001b[0m\u001b[38;2;177;185;249ma - b\u001b[0m, because it is the natural counterpart to \u001b[0m\u001b[38;2;177;185;249madd \u001b[0mand gives the module its first pair of inverse\r\n  operations.\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Brewed for 0s · done 10:40 PM\u001b[0m\r\n\r\n\r\n\r\n\r\n\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n\u001b[0m\u001b[38;2;153;153;153m❯ \u001b[0m\u001b[2madd subtract to calc.py\u001b[0m\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mledger | main\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 | medium | $0.009 | 5h \u001b[0m\u001b[38;5;2m12%\u001b[0m\u001b[38;2;153;153;153m 3h 49m | 7d \u001b[0m\u001b[38;5;1m88%\u001b[0m\u001b[38;2;153;153;153m 3d 8h | Context \u001b[0m\u001b[38;5;2m6%\u001b[0m\r\n  \u001b[0m\u001b[38;2;255;107;128m⏵⏵ bypass permissions on\u001b[0m\u001b[38;2;153;153;153m (shift+tab to cycle)\u001b[0m",
+   "expected": {
+    "state": "text",
+    "text": "add subtract to calc.py"
+   },
+   "basis": "PromptSuggestionTests(purrdr.ios).leadingEscapesBeforePrompt:❯ 前面的 SGR／游標序列"
+  },
+  {
+   "name": "suggestion-leading-escapes-3",
+   "kind": "suggestion",
+   "agent": "claude",
+   "format": "ansi",
+   "screen": "\r\n\u001b[0m\u001b[38;2;215;119;87m ▐\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m▛███▛█   \u001b[0m\u001b[1mClaude Code \u001b[0m\u001b[38;2;153;153;153mv2.1.326\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m▝▜\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m█████\u001b[0m\u001b[38;2;215;119;87m█▀  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 · Claude Pro\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m ▝▝   ▝▝   \u001b[0m\u001b[38;2;153;153;153m/Users/demo/Projects/ledger\u001b[0m\r\n\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mRead calc.py and explain it in two sentences. Do not edit any files.\u001b[0m\u001b[48;2;55;55;55m                                                                                             \u001b[0m\r\n\r\n  \u001b[0m\u001b[38;2;153;153;153mRead \u001b[0m\u001b[1m\u001b[38;2;153;153;153m1\u001b[0m\u001b[38;2;153;153;153m file, ran \u001b[0m\u001b[1m\u001b[38;2;153;153;153m2\u001b[0m\u001b[38;2;153;153;153m shell commands \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0m\u001b[38;2;177;185;249mcalc.py \u001b[0mis a very small module with one function, \u001b[0m\u001b[38;2;177;185;249madd(a, b)\u001b[0m, which returns the sum of its two arguments using \u001b[0m\u001b[38;2;177;185;249m+\u001b[0m. It has no other logic, no error handling, and no\r\n  type hints, so it works for any pair of values that support \u001b[0m\u001b[38;2;177;185;249m+ \u001b[0m(numbers, strings, lists, and so on).\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Sautéed for 6s · done 10:39 PM\u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mWhat would be a good next function to add to calc.py? Just describe it in one sentence, do not edit.\u001b[0m\u001b[48;2;55;55;55m                                                             \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0mA good next function would be \u001b[0m\u001b[38;2;177;185;249msubtract(a, b)\u001b[0m, which returns \u001b[0m\u001b[38;2;177;185;249ma - b\u001b[0m, because it is the natural counterpart to \u001b[0m\u001b[38;2;177;185;249madd \u001b[0mand gives the module its first pair of inverse\r\n  operations.\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Brewed for 0s · done 10:40 PM\u001b[0m\r\n\r\n\r\n\r\n\r\n\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n\u001b[?25l\u001b[0m❯ \u001b[0m\u001b[2madd subtract to calc.py\u001b[0m\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mledger | main\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 | medium | $0.009 | 5h \u001b[0m\u001b[38;5;2m12%\u001b[0m\u001b[38;2;153;153;153m 3h 49m | 7d \u001b[0m\u001b[38;5;1m88%\u001b[0m\u001b[38;2;153;153;153m 3d 8h | Context \u001b[0m\u001b[38;5;2m6%\u001b[0m\r\n  \u001b[0m\u001b[38;2;255;107;128m⏵⏵ bypass permissions on\u001b[0m\u001b[38;2;153;153;153m (shift+tab to cycle)\u001b[0m",
+   "expected": {
+    "state": "text",
+    "text": "add subtract to calc.py"
+   },
+   "basis": "PromptSuggestionTests(purrdr.ios).leadingEscapesBeforePrompt:❯ 前面的 SGR／游標序列"
+  },
+  {
+   "name": "suggestion-colon-subparameters-1",
+   "kind": "suggestion",
+   "agent": "claude",
+   "format": "ansi",
+   "screen": "\r\n\u001b[0m\u001b[38;2;215;119;87m ▐\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m▛███▛█   \u001b[0m\u001b[1mClaude Code \u001b[0m\u001b[38;2;153;153;153mv2.1.326\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m▝▜\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m█████\u001b[0m\u001b[38;2;215;119;87m█▀  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 · Claude Pro\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m ▝▝   ▝▝   \u001b[0m\u001b[38;2;153;153;153m/Users/demo/Projects/ledger\u001b[0m\r\n\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mRead calc.py and explain it in two sentences. Do not edit any files.\u001b[0m\u001b[48;2;55;55;55m                                                                                             \u001b[0m\r\n\r\n  \u001b[0m\u001b[38;2;153;153;153mRead \u001b[0m\u001b[1m\u001b[38;2;153;153;153m1\u001b[0m\u001b[38;2;153;153;153m file, ran \u001b[0m\u001b[1m\u001b[38;2;153;153;153m2\u001b[0m\u001b[38;2;153;153;153m shell commands \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0m\u001b[38;2;177;185;249mcalc.py \u001b[0mis a very small module with one function, \u001b[0m\u001b[38;2;177;185;249madd(a, b)\u001b[0m, which returns the sum of its two arguments using \u001b[0m\u001b[38;2;177;185;249m+\u001b[0m. It has no other logic, no error handling, and no\r\n  type hints, so it works for any pair of values that support \u001b[0m\u001b[38;2;177;185;249m+ \u001b[0m(numbers, strings, lists, and so on).\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Sautéed for 6s · done 10:39 PM\u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mWhat would be a good next function to add to calc.py? Just describe it in one sentence, do not edit.\u001b[0m\u001b[48;2;55;55;55m                                                             \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0mA good next function would be \u001b[0m\u001b[38;2;177;185;249msubtract(a, b)\u001b[0m, which returns \u001b[0m\u001b[38;2;177;185;249ma - b\u001b[0m, because it is the natural counterpart to \u001b[0m\u001b[38;2;177;185;249madd \u001b[0mand gives the module its first pair of inverse\r\n  operations.\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Brewed for 0s · done 10:40 PM\u001b[0m\r\n\r\n\r\n\r\n\r\n\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n❯ \u001b[0m\u001b[2m\u001b[4:3madd subtract to calc.py\u001b[0m\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mledger | main\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 | medium | $0.009 | 5h \u001b[0m\u001b[38;5;2m12%\u001b[0m\u001b[38;2;153;153;153m 3h 49m | 7d \u001b[0m\u001b[38;5;1m88%\u001b[0m\u001b[38;2;153;153;153m 3d 8h | Context \u001b[0m\u001b[38;5;2m6%\u001b[0m\r\n  \u001b[0m\u001b[38;2;255;107;128m⏵⏵ bypass permissions on\u001b[0m\u001b[38;2;153;153;153m (shift+tab to cycle)\u001b[0m",
+   "expected": {
+    "state": "text",
+    "text": "add subtract to calc.py"
+   },
+   "basis": "PromptSuggestionTests(purrdr.ios).colonSubparametersKeepDim:冒號子參數不關掉 dim"
+  },
+  {
+   "name": "suggestion-colon-subparameters-2",
+   "kind": "suggestion",
+   "agent": "claude",
+   "format": "ansi",
+   "screen": "\r\n\u001b[0m\u001b[38;2;215;119;87m ▐\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m▛███▛█   \u001b[0m\u001b[1mClaude Code \u001b[0m\u001b[38;2;153;153;153mv2.1.326\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m▝▜\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m█████\u001b[0m\u001b[38;2;215;119;87m█▀  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 · Claude Pro\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m ▝▝   ▝▝   \u001b[0m\u001b[38;2;153;153;153m/Users/demo/Projects/ledger\u001b[0m\r\n\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mRead calc.py and explain it in two sentences. Do not edit any files.\u001b[0m\u001b[48;2;55;55;55m                                                                                             \u001b[0m\r\n\r\n  \u001b[0m\u001b[38;2;153;153;153mRead \u001b[0m\u001b[1m\u001b[38;2;153;153;153m1\u001b[0m\u001b[38;2;153;153;153m file, ran \u001b[0m\u001b[1m\u001b[38;2;153;153;153m2\u001b[0m\u001b[38;2;153;153;153m shell commands \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0m\u001b[38;2;177;185;249mcalc.py \u001b[0mis a very small module with one function, \u001b[0m\u001b[38;2;177;185;249madd(a, b)\u001b[0m, which returns the sum of its two arguments using \u001b[0m\u001b[38;2;177;185;249m+\u001b[0m. It has no other logic, no error handling, and no\r\n  type hints, so it works for any pair of values that support \u001b[0m\u001b[38;2;177;185;249m+ \u001b[0m(numbers, strings, lists, and so on).\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Sautéed for 6s · done 10:39 PM\u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mWhat would be a good next function to add to calc.py? Just describe it in one sentence, do not edit.\u001b[0m\u001b[48;2;55;55;55m                                                             \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0mA good next function would be \u001b[0m\u001b[38;2;177;185;249msubtract(a, b)\u001b[0m, which returns \u001b[0m\u001b[38;2;177;185;249ma - b\u001b[0m, because it is the natural counterpart to \u001b[0m\u001b[38;2;177;185;249madd \u001b[0mand gives the module its first pair of inverse\r\n  operations.\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Brewed for 0s · done 10:40 PM\u001b[0m\r\n\r\n\r\n\r\n\r\n\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n❯ \u001b[0m\u001b[2m\u001b[38:2::153:153:153madd subtract to calc.py\u001b[0m\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mledger | main\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 | medium | $0.009 | 5h \u001b[0m\u001b[38;5;2m12%\u001b[0m\u001b[38;2;153;153;153m 3h 49m | 7d \u001b[0m\u001b[38;5;1m88%\u001b[0m\u001b[38;2;153;153;153m 3d 8h | Context \u001b[0m\u001b[38;5;2m6%\u001b[0m\r\n  \u001b[0m\u001b[38;2;255;107;128m⏵⏵ bypass permissions on\u001b[0m\u001b[38;2;153;153;153m (shift+tab to cycle)\u001b[0m",
+   "expected": {
+    "state": "text",
+    "text": "add subtract to calc.py"
+   },
+   "basis": "PromptSuggestionTests(purrdr.ios).colonSubparametersKeepDim:冒號子參數不關掉 dim"
+  },
+  {
+   "name": "suggestion-colon-subparameters-3",
+   "kind": "suggestion",
+   "agent": "claude",
+   "format": "ansi",
+   "screen": "\r\n\u001b[0m\u001b[38;2;215;119;87m ▐\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m▛███▛█   \u001b[0m\u001b[1mClaude Code \u001b[0m\u001b[38;2;153;153;153mv2.1.326\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m▝▜\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m█████\u001b[0m\u001b[38;2;215;119;87m█▀  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 · Claude Pro\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m ▝▝   ▝▝   \u001b[0m\u001b[38;2;153;153;153m/Users/demo/Projects/ledger\u001b[0m\r\n\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mRead calc.py and explain it in two sentences. Do not edit any files.\u001b[0m\u001b[48;2;55;55;55m                                                                                             \u001b[0m\r\n\r\n  \u001b[0m\u001b[38;2;153;153;153mRead \u001b[0m\u001b[1m\u001b[38;2;153;153;153m1\u001b[0m\u001b[38;2;153;153;153m file, ran \u001b[0m\u001b[1m\u001b[38;2;153;153;153m2\u001b[0m\u001b[38;2;153;153;153m shell commands \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0m\u001b[38;2;177;185;249mcalc.py \u001b[0mis a very small module with one function, \u001b[0m\u001b[38;2;177;185;249madd(a, b)\u001b[0m, which returns the sum of its two arguments using \u001b[0m\u001b[38;2;177;185;249m+\u001b[0m. It has no other logic, no error handling, and no\r\n  type hints, so it works for any pair of values that support \u001b[0m\u001b[38;2;177;185;249m+ \u001b[0m(numbers, strings, lists, and so on).\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Sautéed for 6s · done 10:39 PM\u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mWhat would be a good next function to add to calc.py? Just describe it in one sentence, do not edit.\u001b[0m\u001b[48;2;55;55;55m                                                             \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0mA good next function would be \u001b[0m\u001b[38;2;177;185;249msubtract(a, b)\u001b[0m, which returns \u001b[0m\u001b[38;2;177;185;249ma - b\u001b[0m, because it is the natural counterpart to \u001b[0m\u001b[38;2;177;185;249madd \u001b[0mand gives the module its first pair of inverse\r\n  operations.\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Brewed for 0s · done 10:40 PM\u001b[0m\r\n\r\n\r\n\r\n\r\n\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n❯ \u001b[0m\u001b[2m\u001b[58:5:1madd subtract to calc.py\u001b[0m\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mledger | main\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 | medium | $0.009 | 5h \u001b[0m\u001b[38;5;2m12%\u001b[0m\u001b[38;2;153;153;153m 3h 49m | 7d \u001b[0m\u001b[38;5;1m88%\u001b[0m\u001b[38;2;153;153;153m 3d 8h | Context \u001b[0m\u001b[38;5;2m6%\u001b[0m\r\n  \u001b[0m\u001b[38;2;255;107;128m⏵⏵ bypass permissions on\u001b[0m\u001b[38;2;153;153;153m (shift+tab to cycle)\u001b[0m",
+   "expected": {
+    "state": "text",
+    "text": "add subtract to calc.py"
+   },
+   "basis": "PromptSuggestionTests(purrdr.ios).colonSubparametersKeepDim:冒號子參數不關掉 dim"
+  },
+  {
+   "name": "suggestion-semicolon-extended-color-keeps-dim",
+   "kind": "suggestion",
+   "agent": "claude",
+   "format": "ansi",
+   "screen": "\r\n\u001b[0m\u001b[38;2;215;119;87m ▐\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m▛███▛█   \u001b[0m\u001b[1mClaude Code \u001b[0m\u001b[38;2;153;153;153mv2.1.326\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m▝▜\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m█████\u001b[0m\u001b[38;2;215;119;87m█▀  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 · Claude Pro\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m ▝▝   ▝▝   \u001b[0m\u001b[38;2;153;153;153m/Users/demo/Projects/ledger\u001b[0m\r\n\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mRead calc.py and explain it in two sentences. Do not edit any files.\u001b[0m\u001b[48;2;55;55;55m                                                                                             \u001b[0m\r\n\r\n  \u001b[0m\u001b[38;2;153;153;153mRead \u001b[0m\u001b[1m\u001b[38;2;153;153;153m1\u001b[0m\u001b[38;2;153;153;153m file, ran \u001b[0m\u001b[1m\u001b[38;2;153;153;153m2\u001b[0m\u001b[38;2;153;153;153m shell commands \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0m\u001b[38;2;177;185;249mcalc.py \u001b[0mis a very small module with one function, \u001b[0m\u001b[38;2;177;185;249madd(a, b)\u001b[0m, which returns the sum of its two arguments using \u001b[0m\u001b[38;2;177;185;249m+\u001b[0m. It has no other logic, no error handling, and no\r\n  type hints, so it works for any pair of values that support \u001b[0m\u001b[38;2;177;185;249m+ \u001b[0m(numbers, strings, lists, and so on).\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Sautéed for 6s · done 10:39 PM\u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mWhat would be a good next function to add to calc.py? Just describe it in one sentence, do not edit.\u001b[0m\u001b[48;2;55;55;55m                                                             \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0mA good next function would be \u001b[0m\u001b[38;2;177;185;249msubtract(a, b)\u001b[0m, which returns \u001b[0m\u001b[38;2;177;185;249ma - b\u001b[0m, because it is the natural counterpart to \u001b[0m\u001b[38;2;177;185;249madd \u001b[0mand gives the module its first pair of inverse\r\n  operations.\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Brewed for 0s · done 10:40 PM\u001b[0m\r\n\r\n\r\n\r\n\r\n\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n❯ \u001b[0m\u001b[2m\u001b[38;5;240madd subtract to calc.py\u001b[0m\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mledger | main\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 | medium | $0.009 | 5h \u001b[0m\u001b[38;5;2m12%\u001b[0m\u001b[38;2;153;153;153m 3h 49m | 7d \u001b[0m\u001b[38;5;1m88%\u001b[0m\u001b[38;2;153;153;153m 3d 8h | Context \u001b[0m\u001b[38;5;2m6%\u001b[0m\r\n  \u001b[0m\u001b[38;2;255;107;128m⏵⏵ bypass permissions on\u001b[0m\u001b[38;2;153;153;153m (shift+tab to cycle)\u001b[0m",
+   "expected": {
+    "state": "text",
+    "text": "add subtract to calc.py"
+   },
+   "basis": "PromptSuggestion.applySGR:38;5;n 分號延伸色跳過後面的參數,不當成重設"
+  },
+  {
+   "name": "suggestion-unparsable-escape-in-continuation-line",
+   "kind": "suggestion",
+   "agent": "claude",
+   "format": "ansi",
+   "screen": "\r\n\u001b[0m\u001b[38;2;215;119;87m ▐\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m▛███▛█   \u001b[0m\u001b[1mClaude Code \u001b[0m\u001b[38;2;153;153;153mv2.1.326\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m▝▜\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m█████\u001b[0m\u001b[38;2;215;119;87m█▀  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 · Claude Pro\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m ▝▝   ▝▝   \u001b[0m\u001b[38;2;153;153;153m/Users/demo/Projects/ledger\u001b[0m\r\n\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mRead calc.py and explain it in two sentences. Do not edit any files.\u001b[0m\u001b[48;2;55;55;55m                                                                                             \u001b[0m\r\n\r\n  \u001b[0m\u001b[38;2;153;153;153mRead \u001b[0m\u001b[1m\u001b[38;2;153;153;153m1\u001b[0m\u001b[38;2;153;153;153m file, ran \u001b[0m\u001b[1m\u001b[38;2;153;153;153m2\u001b[0m\u001b[38;2;153;153;153m shell commands \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0m\u001b[38;2;177;185;249mcalc.py \u001b[0mis a very small module with one function, \u001b[0m\u001b[38;2;177;185;249madd(a, b)\u001b[0m, which returns the sum of its two arguments using \u001b[0m\u001b[38;2;177;185;249m+\u001b[0m. It has no other logic, no error handling, and no\r\n  type hints, so it works for any pair of values that support \u001b[0m\u001b[38;2;177;185;249m+ \u001b[0m(numbers, strings, lists, and so on).\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Sautéed for 6s · done 10:39 PM\u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mWhat would be a good next function to add to calc.py? Just describe it in one sentence, do not edit.\u001b[0m\u001b[48;2;55;55;55m                                                             \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0mA good next function would be \u001b[0m\u001b[38;2;177;185;249msubtract(a, b)\u001b[0m, which returns \u001b[0m\u001b[38;2;177;185;249ma - b\u001b[0m, because it is the natural counterpart to \u001b[0m\u001b[38;2;177;185;249madd \u001b[0mand gives the module its first pair of inverse\r\n  operations.\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Brewed for 0s · done 10:40 PM\u001b[0m\r\n\r\n\r\n\r\n\r\n\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n❯ \u001b[0m\u001b[2madd subtract to calc.py\u001b[0m\r\n  \u001b[0m\u001b[2mfor both functions in test_calc.py\u001b[\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mledger | main\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 | medium | $0.009 | 5h \u001b[0m\u001b[38;5;2m12%\u001b[0m\u001b[38;2;153;153;153m 3h 49m | 7d \u001b[0m\u001b[38;5;1m88%\u001b[0m\u001b[38;2;153;153;153m 3d 8h | Context \u001b[0m\u001b[38;5;2m6%\u001b[0m\r\n  \u001b[0m\u001b[38;2;255;107;128m⏵⏵ bypass permissions on\u001b[0m\u001b[38;2;153;153;153m (shift+tab to cycle)\u001b[0m",
+   "expected": {
+    "state": "unknown"
+   },
+   "basis": "PromptSuggestion.cells 認不得的(不完整)跳脫序列出現在輸入框的後續行 → app 不顯示;新協定標成 unknown 並記診斷(輸入列本身讀不懂時找不到輸入列,是 none)"
+  },
+  {
+   "name": "suggestion-no-input-box",
+   "kind": "suggestion",
+   "agent": "claude",
+   "format": "ansi",
+   "screen": "⏺ Bash(swift test)\n  ⎿  Building for debugging\n\n✻ Running… (esc to interrupt)\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "沒有 ❯+NBSP 的輸入列(工作中):不是建議,也不是看不懂"
+  },
+  {
+   "name": "suggestion-codex-is-unsupported",
+   "kind": "suggestion",
+   "agent": "codex",
+   "format": "ansi",
+   "screen": "\r\n\u001b[0m\u001b[38;2;215;119;87m ▐\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m▛███▛█   \u001b[0m\u001b[1mClaude Code \u001b[0m\u001b[38;2;153;153;153mv2.1.326\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m▝▜\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m█████\u001b[0m\u001b[38;2;215;119;87m█▀  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 · Claude Pro\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m ▝▝   ▝▝   \u001b[0m\u001b[38;2;153;153;153m/Users/demo/Projects/ledger\u001b[0m\r\n\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mRead calc.py and explain it in two sentences. Do not edit any files.\u001b[0m\u001b[48;2;55;55;55m                                                                                             \u001b[0m\r\n\r\n  \u001b[0m\u001b[38;2;153;153;153mRead \u001b[0m\u001b[1m\u001b[38;2;153;153;153m1\u001b[0m\u001b[38;2;153;153;153m file, ran \u001b[0m\u001b[1m\u001b[38;2;153;153;153m2\u001b[0m\u001b[38;2;153;153;153m shell commands \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0m\u001b[38;2;177;185;249mcalc.py \u001b[0mis a very small module with one function, \u001b[0m\u001b[38;2;177;185;249madd(a, b)\u001b[0m, which returns the sum of its two arguments using \u001b[0m\u001b[38;2;177;185;249m+\u001b[0m. It has no other logic, no error handling, and no\r\n  type hints, so it works for any pair of values that support \u001b[0m\u001b[38;2;177;185;249m+ \u001b[0m(numbers, strings, lists, and so on).\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Sautéed for 6s · done 10:39 PM\u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mWhat would be a good next function to add to calc.py? Just describe it in one sentence, do not edit.\u001b[0m\u001b[48;2;55;55;55m                                                             \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0mA good next function would be \u001b[0m\u001b[38;2;177;185;249msubtract(a, b)\u001b[0m, which returns \u001b[0m\u001b[38;2;177;185;249ma - b\u001b[0m, because it is the natural counterpart to \u001b[0m\u001b[38;2;177;185;249madd \u001b[0mand gives the module its first pair of inverse\r\n  operations.\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Brewed for 0s · done 10:40 PM\u001b[0m\r\n\r\n\r\n\r\n\r\n\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n❯ \u001b[0m\u001b[2madd subtract to calc.py\u001b[0m\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mledger | main\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 | medium | $0.009 | 5h \u001b[0m\u001b[38;5;2m12%\u001b[0m\u001b[38;2;153;153;153m 3h 49m | 7d \u001b[0m\u001b[38;5;1m88%\u001b[0m\u001b[38;2;153;153;153m 3d 8h | Context \u001b[0m\u001b[38;5;2m6%\u001b[0m\r\n  \u001b[0m\u001b[38;2;255;107;128m⏵⏵ bypass permissions on\u001b[0m\u001b[38;2;153;153;153m (shift+tab to cycle)\u001b[0m",
+   "expected": {
+    "state": "unsupported"
+   },
+   "basis": "ScreenDialect.readsPromptSuggestions:只有 Claude Code 的方言讀建議;其他 Agent 沒有這項"
+  },
+  {
+   "name": "suggestion-antigravity-is-unsupported",
+   "kind": "suggestion",
+   "agent": "agy",
+   "format": "ansi",
+   "screen": "\r\n\u001b[0m\u001b[38;2;215;119;87m ▐\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m▛███▛█   \u001b[0m\u001b[1mClaude Code \u001b[0m\u001b[38;2;153;153;153mv2.1.326\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m▝▜\u001b[0m\u001b[38;2;215;119;87m\u001b[48;2;0;0;0m█████\u001b[0m\u001b[38;2;215;119;87m█▀  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 · Claude Pro\u001b[0m\r\n\u001b[0m\u001b[38;2;215;119;87m ▝▝   ▝▝   \u001b[0m\u001b[38;2;153;153;153m/Users/demo/Projects/ledger\u001b[0m\r\n\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mRead calc.py and explain it in two sentences. Do not edit any files.\u001b[0m\u001b[48;2;55;55;55m                                                                                             \u001b[0m\r\n\r\n  \u001b[0m\u001b[38;2;153;153;153mRead \u001b[0m\u001b[1m\u001b[38;2;153;153;153m1\u001b[0m\u001b[38;2;153;153;153m file, ran \u001b[0m\u001b[1m\u001b[38;2;153;153;153m2\u001b[0m\u001b[38;2;153;153;153m shell commands \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0m\u001b[38;2;177;185;249mcalc.py \u001b[0mis a very small module with one function, \u001b[0m\u001b[38;2;177;185;249madd(a, b)\u001b[0m, which returns the sum of its two arguments using \u001b[0m\u001b[38;2;177;185;249m+\u001b[0m. It has no other logic, no error handling, and no\r\n  type hints, so it works for any pair of values that support \u001b[0m\u001b[38;2;177;185;249m+ \u001b[0m(numbers, strings, lists, and so on).\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Sautéed for 6s · done 10:39 PM\u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m\u001b[48;2;55;55;55m❯ \u001b[0m\u001b[38;2;255;255;255m\u001b[48;2;55;55;55mWhat would be a good next function to add to calc.py? Just describe it in one sentence, do not edit.\u001b[0m\u001b[48;2;55;55;55m                                                             \u001b[0m\r\n\r\n\u001b[0m\u001b[38;2;255;255;255m⏺ \u001b[0mA good next function would be \u001b[0m\u001b[38;2;177;185;249msubtract(a, b)\u001b[0m, which returns \u001b[0m\u001b[38;2;177;185;249ma - b\u001b[0m, because it is the natural counterpart to \u001b[0m\u001b[38;2;177;185;249madd \u001b[0mand gives the module its first pair of inverse\r\n  operations.\r\n\r\n\u001b[0m\u001b[38;2;153;153;153m✻ Brewed for 0s · done 10:40 PM\u001b[0m\r\n\r\n\r\n\r\n\r\n\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n❯ \u001b[0m\u001b[2madd subtract to calc.py\u001b[0m\r\n\u001b[0m\u001b[38;2;136;136;136m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mledger | main\u001b[0m\r\n  \u001b[0m\u001b[38;2;153;153;153mHaiku 5.5 | medium | $0.009 | 5h \u001b[0m\u001b[38;5;2m12%\u001b[0m\u001b[38;2;153;153;153m 3h 49m | 7d \u001b[0m\u001b[38;5;1m88%\u001b[0m\u001b[38;2;153;153;153m 3d 8h | Context \u001b[0m\u001b[38;5;2m6%\u001b[0m\r\n  \u001b[0m\u001b[38;2;255;107;128m⏵⏵ bypass permissions on\u001b[0m\u001b[38;2;153;153;153m (shift+tab to cycle)\u001b[0m",
+   "expected": {
+    "state": "unsupported"
+   },
+   "basis": "同上"
+  }
+ ]
+}
