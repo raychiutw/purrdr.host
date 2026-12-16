@@ -107,6 +107,7 @@ mod request_stream;
 mod resident_models;
 mod retired_journal;
 mod screen_answer;
+pub mod screen_preview;
 pub mod screen_prompt;
 pub mod screen_requests;
 mod shell_activity;

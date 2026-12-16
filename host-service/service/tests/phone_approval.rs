@@ -254,6 +254,7 @@ async fn welcome_declares_the_agent_requests_feature() {
             "question_answers",
             "agent_controls",
             "screen_requests",
+            "pane_screen_state",
             "relay_mode",
             "relay_access",
             "host_identity"

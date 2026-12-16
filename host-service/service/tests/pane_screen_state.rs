@@ -1,0 +1,170 @@
+//! `pane.screen_state`(raychiutw/purrdr.host#347):即時預覽與建議提示詞由主機判讀。
+//! 判讀規則的案例表在 protocol/screen-preview-cases.json(screen_preview_cases.rs 讀);這裡驗接線:
+//! 主機自己從 herdr 找 Agent、一次只讀一份畫面(要建議時讀含 ANSI 的)、看不懂時回 unknown 並在有對話紀錄時帶版本。
+
+use crate::support;
+
+use purrdr_host_service::transcript::TranscriptEnvironment;
+use serde_json::{Value, json};
+use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service_with_transcripts};
+use tempfile::TempDir;
+
+const CLAUDE_SESSION: &str = "00000000-0000-0000-0000-0000000000c1";
+const FOLDER: &str = "-Users-demo-Projects-demo";
+const BORDER: &str = "────────────────────────────────────────────────────────────";
+const PROSE: &str = "The exporter now writes the header row before any data rows.";
+
+struct Fixture {
+    home: TempDir,
+    herdr: FakeHerdr,
+    service: TestHostService,
+}
+
+fn snapshot() -> Value {
+    let agent = |pane: &str, agent: &str| {
+        json!({"pane_id": pane, "workspace_id": "w1", "tab_id": "w1:t1", "agent": agent, "agent_status": "working",
+               "cwd": "/Users/demo/Projects/demo",
+               "agent_session": {"source": format!("herdr:{agent}"), "agent": agent, "kind": "id", "value": CLAUDE_SESSION}})
+    };
+    json!({"id": "", "result": {"type": "session_snapshot", "snapshot": {
+        "workspaces": [{"workspace_id": "w1", "label": "demo"}],
+        "agents": [agent("w1:p1", "claude"), agent("w1:p2", "codex"),
+                   {"pane_id": "w1:p3", "workspace_id": "w1", "tab_id": "w1:t1", "agent": "devin", "agent_status": "working"}]
+    }}})
+}
+
+fn screen(text: &str) -> Value {
+    json!({"id": "", "result": {"type": "pane_read", "read": {"pane_id": "w1:p1", "source": "visible", "format": "text", "text": text, "truncated": false}}})
+}
+
+/// 工作中的 Claude 畫面:散文、spinner、輸入框(`dim` 為輸入列的建議,沒有就是空輸入框)。
+fn claude_screen(input: &str) -> String {
+    format!("⏺ {PROSE}\n\n✻ Pondering… (esc to interrupt)\n\n{BORDER}\n{input}\n{BORDER}\n  ? for shortcuts\n")
+}
+
+impl Fixture {
+    async fn start(screen_text: &str) -> Fixture {
+        let home = tempfile::tempdir().unwrap();
+        let herdr = FakeHerdr::start(vec![
+            ("ping", recorded("ping.ndjson")),
+            ("session.snapshot", snapshot()),
+            ("pane.read", screen(screen_text)),
+        ])
+        .await;
+        let service = start_service_with_transcripts(
+            herdr.socket.clone(),
+            TranscriptEnvironment {
+                home: Some(home.path().to_owned()),
+                ..TranscriptEnvironment::default()
+            },
+        )
+        .await;
+        Fixture { home, herdr, service }
+    }
+
+    async fn state(&self, pane: &str, want: Value) -> Value {
+        let mut client = TestClient::connect(&self.service).await;
+        client.request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1})).await;
+        client
+            .request(json!({"type": "pane.screen_state", "request_id": "r1", "pane_id": pane, "want": want}))
+            .await
+    }
+
+    fn pane_reads(&self) -> Vec<Value> {
+        self.herdr.requests().into_iter().filter(|request| request["method"] == "pane.read").collect()
+    }
+}
+
+#[tokio::test]
+async fn both_items_come_from_one_ansi_read_of_the_screen() {
+    let fixture = Fixture::start(&claude_screen("❯\u{00A0}\u{1b}[0m\u{1b}[2madd subtract to calc.py\u{1b}[0m")).await;
+
+    let reply = fixture.state("w1:p1", json!(["live_preview", "suggestion"])).await;
+
+    assert_eq!(reply["type"], "pane.screen_state.result", "{reply}");
+    assert_eq!(reply["agent"], "claude");
+    assert_eq!(reply["live_preview"], json!({"state": "text", "text": PROSE}));
+    assert_eq!(reply["suggestion"], json!({"state": "text", "text": "add subtract to calc.py"}));
+    let reads = fixture.pane_reads();
+    assert_eq!(reads.len(), 1, "兩項共用一次讀取:{reads:?}");
+    assert_eq!(reads[0]["params"]["format"], "ansi");
+    assert_eq!(reads[0]["params"]["strip_ansi"], false);
+    assert_eq!(reads[0]["params"]["source"], "visible");
+}
+
+#[tokio::test]
+async fn only_the_wanted_items_are_read_and_returned() {
+    let fixture = Fixture::start(&claude_screen("❯ ")).await;
+
+    let reply = fixture.state("w1:p1", json!(["live_preview"])).await;
+
+    assert_eq!(reply["live_preview"], json!({"state": "text", "text": PROSE}));
+    assert_eq!(reply.get("suggestion"), None);
+    let reads = fixture.pane_reads();
+    assert_eq!(reads.len(), 1);
+    assert_eq!(reads[0]["params"]["format"], "text", "只要預覽不用讀 ANSI");
+}
+
+#[tokio::test]
+async fn an_agent_without_suggestions_reports_unsupported_and_is_not_read_for_them() {
+    let fixture = Fixture::start("• Updating the README so the install steps match the new script.\n\nWorking (8s • esc to interrupt)\n›\n").await;
+
+    let reply = fixture.state("w1:p2", json!(["suggestion"])).await;
+
+    assert_eq!(reply["agent"], "codex");
+    assert_eq!(reply["suggestion"], json!({"state": "unsupported"}));
+    assert_eq!(reply.get("live_preview"), None);
+    assert!(fixture.pane_reads().is_empty(), "沒有東西要判讀時不讀畫面");
+}
+
+#[tokio::test]
+async fn an_unrecognized_item_is_rejected_and_an_agent_the_host_does_not_know_still_gets_a_preview() {
+    let fixture = Fixture::start("• Updating the README so the install steps match the new script.\n\nWorking (8s • esc to interrupt)\n›\n").await;
+
+    let rejected = fixture.state("w1:p3", json!(["live_preview", "something_newer"])).await;
+    assert_eq!(rejected["code"], "invalid_message", "{rejected}");
+    assert!(fixture.pane_reads().is_empty());
+
+    let reply = fixture.state("w1:p3", json!(["live_preview"])).await;
+    assert_eq!(reply["type"], "pane.screen_state.result", "{reply}");
+    assert_eq!(reply.get("agent"), None, "不認得的 Agent 沒有 agent 欄");
+    assert_eq!(
+        reply["live_preview"],
+        json!({"state": "text", "text": "Updating the README so the install steps match the new script."})
+    );
+    assert_eq!(reply.get("suggestion"), None);
+}
+
+#[tokio::test]
+async fn an_unreadable_suggestion_is_unknown_and_carries_the_agent_version() {
+    let fixture = Fixture::start(&claude_screen(
+        "❯\u{00A0}\u{1b}[0m\u{1b}[2madd subtract to calc.py\u{1b}[0m\n  \u{1b}[0m\u{1b}[2mfor both functions\u{1b}[",
+    ))
+    .await;
+    let path = [".claude", "projects", FOLDER, &format!("{CLAUDE_SESSION}.jsonl")]
+        .iter()
+        .fold(fixture.home.path().to_owned(), |path, part| path.join(part));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        json!({"type": "user", "uuid": "u1", "version": "2.1.334", "timestamp": "2026-12-03T01:00:00.000Z", "message": {"role": "user", "content": "hi"}})
+            .to_string()
+            + "\n",
+    )
+    .unwrap();
+
+    let reply = fixture.state("w1:p1", json!(["suggestion"])).await;
+
+    assert_eq!(reply["suggestion"], json!({"state": "unknown"}), "{reply}");
+    assert_eq!(reply["agent_version"], "2.1.334");
+}
+
+#[tokio::test]
+async fn an_invalid_pane_id_is_rejected_before_touching_herdr() {
+    let fixture = Fixture::start("").await;
+
+    let reply = fixture.state("../etc", json!(["live_preview"])).await;
+
+    assert_eq!(reply["code"], "invalid_message");
+    assert!(fixture.pane_reads().is_empty());
+}
