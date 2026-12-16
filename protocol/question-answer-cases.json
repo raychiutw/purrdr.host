@@ -1,0 +1,361 @@
+{
+  "description": "AskUserQuestion 工具結果的結構化答案(raychiutw/purrdr.host#342、purrdr.ios spec #1401)。主機服務(question_result.rs)與 app 的共用案例:lines 是 Claude Code 對話紀錄的原始行(提問的工具呼叫加它的結果),expected 是最後一則訊息裡 toolResult 片段的 outcome(answered／declined／discuss／unknown;沒有就是不帶)與 answers(每題 question、selected〔所選選項,多選為多個〕、custom〔自訂文字,有才帶〕)。涵蓋新舊兩種結果措辭、引號跳脫、題目含「」與 (Recommended)、換行、多題、多選、自訂文字、拒絕、先討論與看不懂。選項與自訂文字的區分靠同一行 toolUseResult.questions 的選項標籤;沒有選項清單時多選只能依「, 」切開、全部當作所選。 有同一行 toolUseResult.answers(題目 → 答案字串,Claude Code 2.1.348 起新舊措辭的行都帶)時一律以它為準、不看結果措辭;multiSelect 為 false 的答案不切逗號。沒有這個物件才退回文字解析。",
+  "cases": [
+    {
+      "name": "舊措辭:單題單選",
+      "lines": [
+        "{\"type\": \"assistant\", \"uuid\": \"a-c1\", \"timestamp\": \"2026-12-16T01:00:00.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"c1\", \"name\": \"AskUserQuestion\", \"input\": {\"questions\": [{\"question\": \"要用哪個格式?\", \"header\": \"H\", \"multiSelect\": false, \"options\": [{\"label\": \"CSV (Recommended)\", \"description\": \"d\"}, {\"label\": \"JSON\", \"description\": \"d\"}]}]}}]}}",
+        "{\"type\": \"user\", \"uuid\": \"u-c1\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"c1\", \"content\": \"User has answered your questions: \\\"要用哪個格式?\\\"=\\\"CSV (Recommended)\\\". You can now continue with the user's answers in mind.\"}]}}"
+      ],
+      "expected": {
+        "outcome": "answered",
+        "answers": [
+          {
+            "question": "要用哪個格式?",
+            "selected": [
+              "CSV (Recommended)"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "新措辭:單題單選",
+      "lines": [
+        "{\"type\": \"assistant\", \"uuid\": \"a-c1\", \"timestamp\": \"2026-12-16T01:00:00.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"c1\", \"name\": \"AskUserQuestion\", \"input\": {\"questions\": [{\"question\": \"要用哪個格式?\", \"header\": \"H\", \"multiSelect\": false, \"options\": [{\"label\": \"CSV (Recommended)\", \"description\": \"d\"}, {\"label\": \"JSON\", \"description\": \"d\"}]}]}}]}}",
+        "{\"type\": \"user\", \"uuid\": \"u-c1\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"c1\", \"content\": \"Your questions have been answered: \\\"要用哪個格式?\\\"=\\\"JSON\\\". You can now continue with the user's answers in mind.\"}]}}"
+      ],
+      "expected": {
+        "outcome": "answered",
+        "answers": [
+          {
+            "question": "要用哪個格式?",
+            "selected": [
+              "JSON"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "新措辭:多題",
+      "lines": [
+        "{\"type\": \"assistant\", \"uuid\": \"a-c2\", \"timestamp\": \"2026-12-16T01:00:00.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"c2\", \"name\": \"AskUserQuestion\", \"input\": {\"questions\": [{\"question\": \"格式?\", \"header\": \"H\", \"multiSelect\": false, \"options\": [{\"label\": \"CSV\", \"description\": \"d\"}, {\"label\": \"JSON\", \"description\": \"d\"}]}, {\"question\": \"要不要壓縮?\", \"header\": \"H\", \"multiSelect\": false, \"options\": [{\"label\": \"要\", \"description\": \"d\"}, {\"label\": \"不要\", \"description\": \"d\"}]}]}}]}}",
+        "{\"type\": \"user\", \"uuid\": \"u-c2\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"c2\", \"content\": \"Your questions have been answered: \\\"格式?\\\"=\\\"CSV\\\", \\\"要不要壓縮?\\\"=\\\"不要\\\". You can now continue with the user's answers in mind.\"}]}}"
+      ],
+      "expected": {
+        "outcome": "answered",
+        "answers": [
+          {
+            "question": "格式?",
+            "selected": [
+              "CSV"
+            ]
+          },
+          {
+            "question": "要不要壓縮?",
+            "selected": [
+              "不要"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "多選:逗號分隔",
+      "lines": [
+        "{\"type\": \"assistant\", \"uuid\": \"a-c3\", \"timestamp\": \"2026-12-16T01:00:00.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"c3\", \"name\": \"AskUserQuestion\", \"input\": {\"questions\": [{\"question\": \"要啟用哪些功能?\", \"header\": \"H\", \"multiSelect\": true, \"options\": [{\"label\": \"同步\", \"description\": \"d\"}, {\"label\": \"通知\", \"description\": \"d\"}, {\"label\": \"分享\", \"description\": \"d\"}]}]}}]}}",
+        "{\"type\": \"user\", \"uuid\": \"u-c3\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"c3\", \"content\": \"Your questions have been answered: \\\"要啟用哪些功能?\\\"=\\\"同步, 分享\\\". You can now continue with the user's answers in mind.\"}]}}"
+      ],
+      "expected": {
+        "outcome": "answered",
+        "answers": [
+          {
+            "question": "要啟用哪些功能?",
+            "selected": [
+              "同步",
+              "分享"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "多選:選項標籤本身含逗號(有選項清單時不被切開)",
+      "lines": [
+        "{\"type\": \"assistant\", \"uuid\": \"a-c4\", \"timestamp\": \"2026-12-16T01:00:00.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"c4\", \"name\": \"AskUserQuestion\", \"input\": {\"questions\": [{\"question\": \"要啟用哪些功能?\", \"header\": \"H\", \"multiSelect\": true, \"options\": [{\"label\": \"開, 關\", \"description\": \"d\"}, {\"label\": \"通知\", \"description\": \"d\"}]}]}}]}}",
+        "{\"type\": \"user\", \"uuid\": \"u-c4\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"c4\", \"content\": \"Your questions have been answered: \\\"要啟用哪些功能?\\\"=\\\"開, 關, 通知\\\". You can now continue with the user's answers in mind.\"}]}, \"toolUseResult\": {\"questions\": [{\"question\": \"要啟用哪些功能?\", \"header\": \"H\", \"multiSelect\": true, \"options\": [{\"label\": \"開, 關\", \"description\": \"d\"}, {\"label\": \"通知\", \"description\": \"d\"}]}], \"answers\": {\"要啟用哪些功能?\": \"開, 關, 通知\"}}}"
+      ],
+      "expected": {
+        "outcome": "answered",
+        "answers": [
+          {
+            "question": "要啟用哪些功能?",
+            "selected": [
+              "開, 關",
+              "通知"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "自訂文字:不在選項裡的答案是 custom",
+      "lines": [
+        "{\"type\": \"assistant\", \"uuid\": \"a-c5\", \"timestamp\": \"2026-12-16T01:00:00.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"c5\", \"name\": \"AskUserQuestion\", \"input\": {\"questions\": [{\"question\": \"叫什麼名字?\", \"header\": \"H\", \"multiSelect\": false, \"options\": [{\"label\": \"小明\", \"description\": \"d\"}, {\"label\": \"小華\", \"description\": \"d\"}]}]}}]}}",
+        "{\"type\": \"user\", \"uuid\": \"u-c5\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"c5\", \"content\": \"User has answered your questions: \\\"叫什麼名字?\\\"=\\\"阿美\\\". You can now continue with the user's answers in mind.\"}]}, \"toolUseResult\": {\"questions\": [{\"question\": \"叫什麼名字?\", \"header\": \"H\", \"multiSelect\": false, \"options\": [{\"label\": \"小明\", \"description\": \"d\"}, {\"label\": \"小華\", \"description\": \"d\"}]}], \"answers\": {\"叫什麼名字?\": \"阿美\"}}}"
+      ],
+      "expected": {
+        "outcome": "answered",
+        "answers": [
+          {
+            "question": "叫什麼名字?",
+            "selected": [],
+            "custom": "阿美"
+          }
+        ]
+      }
+    },
+    {
+      "name": "多選加自訂文字:選項與自訂並存",
+      "lines": [
+        "{\"type\": \"assistant\", \"uuid\": \"a-c6\", \"timestamp\": \"2026-12-16T01:00:00.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"c6\", \"name\": \"AskUserQuestion\", \"input\": {\"questions\": [{\"question\": \"要啟用哪些功能?\", \"header\": \"H\", \"multiSelect\": true, \"options\": [{\"label\": \"同步\", \"description\": \"d\"}, {\"label\": \"通知\", \"description\": \"d\"}, {\"label\": \"分享\", \"description\": \"d\"}]}]}}]}}",
+        "{\"type\": \"user\", \"uuid\": \"u-c6\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"c6\", \"content\": \"Your questions have been answered: \\\"要啟用哪些功能?\\\"=\\\"同步, 其他東西\\\". You can now continue with the user's answers in mind.\"}]}, \"toolUseResult\": {\"questions\": [{\"question\": \"要啟用哪些功能?\", \"header\": \"H\", \"multiSelect\": true, \"options\": [{\"label\": \"同步\", \"description\": \"d\"}, {\"label\": \"通知\", \"description\": \"d\"}, {\"label\": \"分享\", \"description\": \"d\"}]}], \"answers\": {\"要啟用哪些功能?\": \"同步, 其他東西\"}}}"
+      ],
+      "expected": {
+        "outcome": "answered",
+        "answers": [
+          {
+            "question": "要啟用哪些功能?",
+            "selected": [
+              "同步"
+            ],
+            "custom": "其他東西"
+          }
+        ]
+      }
+    },
+    {
+      "name": "題目含引號與「」:跳脫的引號",
+      "lines": [
+        "{\"type\": \"assistant\", \"uuid\": \"a-c7\", \"timestamp\": \"2026-12-16T01:00:00.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"c7\", \"name\": \"AskUserQuestion\", \"input\": {\"questions\": [{\"question\": \"「匯出」要用 \\\"UTF-8\\\" 嗎?\", \"header\": \"H\", \"multiSelect\": false, \"options\": [{\"label\": \"要\", \"description\": \"d\"}, {\"label\": \"不要\", \"description\": \"d\"}]}]}}]}}",
+        "{\"type\": \"user\", \"uuid\": \"u-c7\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"c7\", \"content\": \"Your questions have been answered: \\\"「匯出」要用 \\\\\\\"UTF-8\\\\\\\" 嗎?\\\"=\\\"要\\\". You can now continue with the user's answers in mind.\"}]}}"
+      ],
+      "expected": {
+        "outcome": "answered",
+        "answers": [
+          {
+            "question": "「匯出」要用 \"UTF-8\" 嗎?",
+            "selected": [
+              "要"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "題目含引號:沒有跳脫的裸引號也讀得回來",
+      "lines": [
+        "{\"type\": \"assistant\", \"uuid\": \"a-c8\", \"timestamp\": \"2026-12-16T01:00:00.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"c8\", \"name\": \"AskUserQuestion\", \"input\": {\"questions\": [{\"question\": \"「匯出」要用 \\\"UTF-8\\\" 嗎?\", \"header\": \"H\", \"multiSelect\": false, \"options\": [{\"label\": \"要\", \"description\": \"d\"}, {\"label\": \"不要\", \"description\": \"d\"}]}]}}]}}",
+        "{\"type\": \"user\", \"uuid\": \"u-c8\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"c8\", \"content\": \"User has answered your questions: \\\"「匯出」要用 \\\"UTF-8\\\" 嗎?\\\"=\\\"要\\\". You can now continue with the user's answers in mind.\"}]}}"
+      ],
+      "expected": {
+        "outcome": "answered",
+        "answers": [
+          {
+            "question": "「匯出」要用 \"UTF-8\" 嗎?",
+            "selected": [
+              "要"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "答案含引號與「」",
+      "lines": [
+        "{\"type\": \"assistant\", \"uuid\": \"a-c9\", \"timestamp\": \"2026-12-16T01:00:00.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"c9\", \"name\": \"AskUserQuestion\", \"input\": {\"questions\": [{\"question\": \"引用哪句?\", \"header\": \"H\", \"multiSelect\": false, \"options\": [{\"label\": \"他說「好」\", \"description\": \"d\"}, {\"label\": \"他說 \\\"好\\\"\", \"description\": \"d\"}]}]}}]}}",
+        "{\"type\": \"user\", \"uuid\": \"u-c9\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"c9\", \"content\": \"Your questions have been answered: \\\"引用哪句?\\\"=\\\"他說 \\\"好\\\"\\\". You can now continue with the user's answers in mind.\"}]}, \"toolUseResult\": {\"questions\": [{\"question\": \"引用哪句?\", \"header\": \"H\", \"multiSelect\": false, \"options\": [{\"label\": \"他說「好」\", \"description\": \"d\"}, {\"label\": \"他說 \\\"好\\\"\", \"description\": \"d\"}]}], \"answers\": {\"引用哪句?\": \"他說 \\\"好\\\"\"}}}"
+      ],
+      "expected": {
+        "outcome": "answered",
+        "answers": [
+          {
+            "question": "引用哪句?",
+            "selected": [
+              "他說 \"好\""
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "答案含換行",
+      "lines": [
+        "{\"type\": \"assistant\", \"uuid\": \"a-cA\", \"timestamp\": \"2026-12-16T01:00:00.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"cA\", \"name\": \"AskUserQuestion\", \"input\": {\"questions\": [{\"question\": \"說明一下?\", \"header\": \"H\", \"multiSelect\": false, \"options\": [{\"label\": \"略過\", \"description\": \"d\"}]}]}}]}}",
+        "{\"type\": \"user\", \"uuid\": \"u-cA\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"cA\", \"content\": \"Your questions have been answered: \\\"說明一下?\\\"=\\\"第一行\\n第二行\\\". You can now continue with the user's answers in mind.\"}]}}"
+      ],
+      "expected": {
+        "outcome": "answered",
+        "answers": [
+          {
+            "question": "說明一下?",
+            "selected": [
+              "第一行\n第二行"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "題目含 (Recommended) 字樣",
+      "lines": [
+        "{\"type\": \"assistant\", \"uuid\": \"a-cB\", \"timestamp\": \"2026-12-16T01:00:00.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"cB\", \"name\": \"AskUserQuestion\", \"input\": {\"questions\": [{\"question\": \"用 (Recommended) 嗎?\", \"header\": \"H\", \"multiSelect\": false, \"options\": [{\"label\": \"是 (Recommended)\", \"description\": \"d\"}, {\"label\": \"否\", \"description\": \"d\"}]}]}}]}}",
+        "{\"type\": \"user\", \"uuid\": \"u-cB\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"cB\", \"content\": \"User has answered your questions: \\\"用 (Recommended) 嗎?\\\"=\\\"是 (Recommended)\\\". You can now continue with the user's answers in mind.\"}]}}"
+      ],
+      "expected": {
+        "outcome": "answered",
+        "answers": [
+          {
+            "question": "用 (Recommended) 嗎?",
+            "selected": [
+              "是 (Recommended)"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "新措辭:大小寫不同也認得(Anthropic 偶爾改大小寫)",
+      "lines": [
+        "{\"type\": \"assistant\", \"uuid\": \"a-cC\", \"timestamp\": \"2026-12-16T01:00:00.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"cC\", \"name\": \"AskUserQuestion\", \"input\": {\"questions\": [{\"question\": \"要用哪個格式?\", \"header\": \"H\", \"multiSelect\": false, \"options\": [{\"label\": \"CSV (Recommended)\", \"description\": \"d\"}, {\"label\": \"JSON\", \"description\": \"d\"}]}]}}]}}",
+        "{\"type\": \"user\", \"uuid\": \"u-cC\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"cC\", \"content\": \"your questions have been answered: \\\"要用哪個格式?\\\"=\\\"JSON\\\". You can now continue with the user's answers in mind.\"}]}}"
+      ],
+      "expected": {
+        "outcome": "answered",
+        "answers": [
+          {
+            "question": "要用哪個格式?",
+            "selected": [
+              "JSON"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "使用者拒絕(不想繼續):declined",
+      "lines": [
+        "{\"type\": \"assistant\", \"uuid\": \"a-cD\", \"timestamp\": \"2026-12-16T01:00:00.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"cD\", \"name\": \"AskUserQuestion\", \"input\": {\"questions\": [{\"question\": \"要用哪個格式?\", \"header\": \"H\", \"multiSelect\": false, \"options\": [{\"label\": \"CSV (Recommended)\", \"description\": \"d\"}, {\"label\": \"JSON\", \"description\": \"d\"}]}]}}]}}",
+        "{\"type\": \"user\", \"uuid\": \"u-cD\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"cD\", \"content\": \"The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.\", \"is_error\": true}]}, \"toolUseResult\": \"User rejected tool use\"}"
+      ],
+      "expected": {
+        "outcome": "declined"
+      }
+    },
+    {
+      "name": "使用者想先討論:discuss",
+      "lines": [
+        "{\"type\": \"assistant\", \"uuid\": \"a-cE\", \"timestamp\": \"2026-12-16T01:00:00.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"cE\", \"name\": \"AskUserQuestion\", \"input\": {\"questions\": [{\"question\": \"要用哪個格式?\", \"header\": \"H\", \"multiSelect\": false, \"options\": [{\"label\": \"CSV (Recommended)\", \"description\": \"d\"}, {\"label\": \"JSON\", \"description\": \"d\"}]}]}}]}}",
+        "{\"type\": \"user\", \"uuid\": \"u-cE\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"cE\", \"content\": \"The user wants to clarify these questions.\\nThis means they may have additional information, context or questions for you.\\nTake their response into account and then reformulate the questions if appropriate.\", \"is_error\": true}]}}"
+      ],
+      "expected": {
+        "outcome": "discuss"
+      }
+    },
+    {
+      "name": "看不懂的新措辭:unknown(不猜)",
+      "lines": [
+        "{\"type\": \"assistant\", \"uuid\": \"a-cF\", \"timestamp\": \"2026-12-16T01:00:00.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"cF\", \"name\": \"AskUserQuestion\", \"input\": {\"questions\": [{\"question\": \"要用哪個格式?\", \"header\": \"H\", \"multiSelect\": false, \"options\": [{\"label\": \"CSV (Recommended)\", \"description\": \"d\"}, {\"label\": \"JSON\", \"description\": \"d\"}]}]}}]}}",
+        "{\"type\": \"user\", \"uuid\": \"u-cF\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"cF\", \"content\": \"All set! The user picked JSON.\"}]}}"
+      ],
+      "expected": {
+        "outcome": "unknown"
+      }
+    },
+    {
+      "name": "有已回答的標記但解不開:unknown",
+      "lines": [
+        "{\"type\": \"assistant\", \"uuid\": \"a-cG\", \"timestamp\": \"2026-12-16T01:00:00.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"cG\", \"name\": \"AskUserQuestion\", \"input\": {\"questions\": [{\"question\": \"要用哪個格式?\", \"header\": \"H\", \"multiSelect\": false, \"options\": [{\"label\": \"CSV (Recommended)\", \"description\": \"d\"}, {\"label\": \"JSON\", \"description\": \"d\"}]}]}}]}}",
+        "{\"type\": \"user\", \"uuid\": \"u-cG\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"cG\", \"content\": \"Your questions have been answered: (no pairs here)\"}]}}"
+      ],
+      "expected": {
+        "outcome": "unknown"
+      }
+    },
+    {
+      "name": "一般工具被拒絕不是提問:不帶 outcome",
+      "lines": [
+        "{\"type\": \"assistant\", \"uuid\": \"a-x\", \"timestamp\": \"2026-12-16T01:00:00.000Z\", \"isSidechain\": false, \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"cX\", \"name\": \"Bash\", \"input\": {\"command\": \"ls\"}}]}}",
+        "{\"type\": \"user\", \"uuid\": \"u-cX\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.325\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"cX\", \"content\": \"The user doesn't want to proceed with this tool use. The tool use was rejected.\", \"is_error\": true}]}}"
+      ],
+      "expected": {}
+    },
+    {
+      "name": "結構化 toolUseResult.answers:文字措辭是未知的第三種也照樣解析(單選自訂加多選,annotations 忽略)",
+      "lines": [
+        "{\"type\": \"assistant\", \"uuid\": \"a-cS1\", \"timestamp\": \"2026-12-16T01:00:00.000Z\", \"isSidechain\": false, \"version\": \"2.1.348\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"cS1\", \"name\": \"AskUserQuestion\", \"input\": {\"questions\": [{\"question\": \"要先處理哪一塊?\", \"header\": \"H\", \"multiSelect\": false, \"options\": [{\"label\": \"甲區\", \"description\": \"d\"}, {\"label\": \"乙區\", \"description\": \"d\"}]}, {\"question\": \"要附上哪些資料?\", \"header\": \"H\", \"multiSelect\": true, \"options\": [{\"label\": \"表格\", \"description\": \"d\"}, {\"label\": \"圖表\", \"description\": \"d\"}, {\"label\": \"備註\", \"description\": \"d\"}]}]}}]}}",
+        "{\"type\": \"user\", \"uuid\": \"u-cS1\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.348\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"cS1\", \"content\": \"Done. Carry on with what they said.\"}]}, \"toolUseResult\": {\"questions\": [{\"question\": \"要先處理哪一塊?\", \"header\": \"H\", \"multiSelect\": false, \"options\": [{\"label\": \"甲區\", \"description\": \"d\"}, {\"label\": \"乙區\", \"description\": \"d\"}]}, {\"question\": \"要附上哪些資料?\", \"header\": \"H\", \"multiSelect\": true, \"options\": [{\"label\": \"表格\", \"description\": \"d\"}, {\"label\": \"圖表\", \"description\": \"d\"}, {\"label\": \"備註\", \"description\": \"d\"}]}], \"answers\": {\"要先處理哪一塊?\": \"丙區\", \"要附上哪些資料?\": \"表格, 備註\"}, \"annotations\": {\"要先處理哪一塊?\": {\"notes\": \"x\"}}}}"
+      ],
+      "expected": {
+        "outcome": "answered",
+        "answers": [
+          {
+            "question": "要先處理哪一塊?",
+            "selected": [],
+            "custom": "丙區"
+          },
+          {
+            "question": "要附上哪些資料?",
+            "selected": [
+              "表格",
+              "備註"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "結構化:單選的答案含逗號不被切開(multiSelect 為 false)",
+      "lines": [
+        "{\"type\": \"assistant\", \"uuid\": \"a-cS2\", \"timestamp\": \"2026-12-16T01:00:00.000Z\", \"isSidechain\": false, \"version\": \"2.1.348\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"cS2\", \"name\": \"AskUserQuestion\", \"input\": {\"questions\": [{\"question\": \"要用哪個,還是自己寫?\", \"header\": \"H\", \"multiSelect\": false, \"options\": [{\"label\": \"甲, 乙\", \"description\": \"d\"}, {\"label\": \"丙\", \"description\": \"d\"}]}]}}]}}",
+        "{\"type\": \"user\", \"uuid\": \"u-cS2\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.348\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"cS2\", \"content\": \"Whatever wording.\"}]}, \"toolUseResult\": {\"questions\": [{\"question\": \"要用哪個,還是自己寫?\", \"header\": \"H\", \"multiSelect\": false, \"options\": [{\"label\": \"甲, 乙\", \"description\": \"d\"}, {\"label\": \"丙\", \"description\": \"d\"}]}], \"answers\": {\"要用哪個,還是自己寫?\": \"甲, 乙\"}}}"
+      ],
+      "expected": {
+        "outcome": "answered",
+        "answers": [
+          {
+            "question": "要用哪個,還是自己寫?",
+            "selected": [
+              "甲, 乙"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "Read 的結果文字含提問結果那句話:不是提問,沒有 outcome",
+      "lines": [
+        "{\"type\": \"assistant\", \"uuid\": \"a-cR1\", \"timestamp\": \"2026-12-16T01:00:00.000Z\", \"isSidechain\": false, \"version\": \"2.1.348\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"cR1\", \"name\": \"Read\", \"input\": {\"file_path\": \"/tmp/notes.md\"}}]}}",
+        "{\"type\": \"user\", \"uuid\": \"u-cR1\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.348\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"cR1\", \"content\": \"備忘:Your questions have been answered: \\\"Q\\\"=\\\"A\\\". You can now continue with the user's answers in mind.\"}]}}"
+      ],
+      "expected": {}
+    },
+    {
+      "name": "別的工具的 toolUseResult 有 answers 物件:不是提問,沒有 outcome",
+      "lines": [
+        "{\"type\": \"assistant\", \"uuid\": \"a-cR2\", \"timestamp\": \"2026-12-16T01:00:00.000Z\", \"isSidechain\": false, \"version\": \"2.1.348\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"cR2\", \"name\": \"Bash\", \"input\": {\"command\": \"echo hi\"}}]}}",
+        "{\"type\": \"user\", \"uuid\": \"u-cR2\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.348\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"cR2\", \"content\": \"hi\"}]}, \"toolUseResult\": {\"stdout\": \"hi\", \"answers\": {\"甲\": \"乙\"}, \"questions\": [{\"question\": \"甲\", \"options\": [{\"label\": \"乙\"}]}]}}"
+      ],
+      "expected": {}
+    },
+    {
+      "name": "別的工具被拒絕:不是提問,沒有 outcome",
+      "lines": [
+        "{\"type\": \"assistant\", \"uuid\": \"a-cR3\", \"timestamp\": \"2026-12-16T01:00:00.000Z\", \"isSidechain\": false, \"version\": \"2.1.348\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"cR3\", \"name\": \"Edit\", \"input\": {\"file_path\": \"/tmp/a\"}}]}}",
+        "{\"type\": \"user\", \"uuid\": \"u-cR3\", \"timestamp\": \"2026-12-16T01:00:05.000Z\", \"isSidechain\": false, \"version\": \"2.1.348\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"cR3\", \"content\": \"The user doesn't want to proceed with this tool use. The tool use was rejected.\", \"is_error\": true}]}}"
+      ],
+      "expected": {}
+    }
+  ]
+}

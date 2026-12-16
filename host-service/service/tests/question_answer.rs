@@ -307,6 +307,8 @@ async fn welcome_declares_the_question_feature_beside_agent_requests() {
             "codex_approval",
             "antigravity_approval",
             "file_management",
+            "question_answers",
+            "agent_controls",
             "relay_mode",
             "relay_access",
             "host_identity"

@@ -4,6 +4,7 @@
 
 ## 未發行
 
+- 對話裡的提問(AskUserQuestion)結果由主機解析成結構化答案:每題的題目、所選選項(多選為多個)與自訂文字,以及結果是已回答、不想繼續或想先討論;新舊兩種 Claude Code 結果措辭都認得(題目或答案含引號、「」、換行也行)。看不懂時明確回報無法判斷、並在服務 log 留一筆(只記類別與 Agent 版本,不記內容)。App 不用再比對結果文字,Claude Code 改措辭時只需更新主機服務。握手的功能清單多一項 `question_answers`;舊版 app 忽略新欄位。
 - 中繼改用設定碼啟用,不再經過後台、不需要會員:在 app 產生設定碼,到主機終端機執行 `purrdr relay set` 貼上(互動時提示貼上、不回顯;也可從 stdin 管線導入),主機就用設定碼裡的金鑰直接連上你的中繼服務,連上後會先送出目前的 app 金鑰清單。設定碼只從 stdin 讀,不收命令列參數;舊的 `--key-stdin`／`--ticket-endpoint` 會失敗並說明改用設定碼,不會寫入任何設定。`purrdr relay remove` 會先清空中繼服務上的 app 金鑰清單再斷開連線;`purrdr relay status` 不顯示金鑰。
 - 中繼不再向後台領憑證,也不再顯示「中繼需要更新」。舊版(後台發憑證時代)的中繼設定檔視為沒有設定,`purrdr relay status` 會提示用新的設定碼重新設定。舊版 app 的 `relay.install` 因沒有中繼服務網址會被拒絕並提示改用設定碼。**需與新版中繼服務、app 一起發佈**:新版主機連舊中繼服務、舊版主機連新中繼服務都連不上。
 - 主機自己記錄中繼用量,後台不再記錄:依 UTC 日期計算今天經中繼的訊息數,存在狀態資料夾的 `relay-usage.json`(只有數字、只留最近 7 天,重啟後保留)。「收到」是中繼轉來的 app 資料訊息;「送出」是主機送出的資料訊息與文字控制訊息(例如 app 金鑰清單,連上、移除配對時各送一則);協定 ping／pong 與中繼自己發的通知不算。這兩個數字對應中繼服務(Cloudflare Workers)計費的「進入 Worker 的 WebSocket 訊息」,可用來估算免費額度用了多少(UTC 午夜歸零)。`purrdr relay status` 會顯示今天的數字;`relay.status` 多回 `usage_date`、`messages_received_today`、`messages_sent_today`(舊版 app 忽略)。
