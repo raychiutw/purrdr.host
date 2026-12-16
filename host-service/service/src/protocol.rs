@@ -66,6 +66,8 @@ pub enum ClientMessage {
     AgentControls(AgentControls),
     #[serde(rename = "pane.screen_state")]
     PaneScreenState(PaneScreenState),
+    #[serde(rename = "agent.controls.switch")]
+    AgentControlsSwitch(AgentControlsSwitch),
     #[serde(rename = "pane.send_text")]
     PaneSendText(PaneSendText),
     #[serde(rename = "agent.prompt")]
@@ -297,7 +299,7 @@ pub enum ClientMessage {
 impl ClientMessage {
     /// 寫入類訊息(schema 的 `x-write`);唯讀裝置送出時被拒絕。
     pub fn is_write(&self) -> bool {
-        matches!(self, ClientMessage::PaneSendKeys(_) | ClientMessage::PaneSendText(_) | ClientMessage::AgentPrompt(_) | ClientMessage::PaneTerminalInput(_) | ClientMessage::PaneTerminalResize(_) | ClientMessage::PaneTerminalScroll(_) | ClientMessage::ShellOpen(_) | ClientMessage::ShellAttach(_) | ClientMessage::ShellDetach(_) | ClientMessage::ShellInput(_) | ClientMessage::ShellResize(_) | ClientMessage::ShellClose(_) | ClientMessage::FilesDelete(_) | ClientMessage::FilesRename(_) | ClientMessage::FilesMkdir(_) | ClientMessage::FilesMove(_) | ClientMessage::FilesCopy(_) | ClientMessage::FilesTextWrite(_) | ClientMessage::PushInstall(_) | ClientMessage::PushRemove(_) | ClientMessage::RelayInstall(_) | ClientMessage::RelayRemove(_) | ClientMessage::PushUpdateMuted(_) | ClientMessage::PushTest(_) | ClientMessage::ClaudeUsageInstall(_) | ClientMessage::ClaudeUsageRemove(_) | ClientMessage::AntigravityUsageInstall(_) | ClientMessage::AntigravityUsageRemove(_) | ClientMessage::ClaudeHooksInstall(_) | ClientMessage::ClaudeHooksRemove(_) | ClientMessage::AntigravityHooksInstall(_) | ClientMessage::AntigravityHooksRemove(_) | ClientMessage::YouShouldKnowAddKnown(_) | ClientMessage::YouShouldKnowRemoveKnown(_) | ClientMessage::YouShouldKnowKnewIt(_) | ClientMessage::YouShouldKnowDismiss(_) | ClientMessage::YouShouldKnowLearnMore(_) | ClientMessage::YouShouldKnowRestore(_) | ClientMessage::AgentIntegrationInstall(_) | ClientMessage::AgentIntegrationRestore(_) | ClientMessage::CodexPaneTitleInstall(_) | ClientMessage::CodexPaneTitleRestore(_) | ClientMessage::ThemeReferenceInstall(_) | ClientMessage::ThemeReferenceRemove(_) | ClientMessage::CodexLauncherInstall(_) | ClientMessage::CodexLauncherRemove(_) | ClientMessage::AuthorizedKeyRestore(_) | ClientMessage::PermissionAnswer(_) | ClientMessage::QuestionAnswer(_) | ClientMessage::WorkspaceCreate(_) | ClientMessage::WorkspaceRename(_) | ClientMessage::TabRename(_) | ClientMessage::TabCreate(_) | ClientMessage::TabClose(_) | ClientMessage::WorkspaceClose(_) | ClientMessage::WorktreeCreate(_) | ClientMessage::AgentStart(_) | ClientMessage::FileUploadStart(_) | ClientMessage::FileUploadChunk(_) | ClientMessage::FolderUploadStart(_) | ClientMessage::FolderUploadChunk(_) | ClientMessage::DevicesRevoke(_) | ClientMessage::DeviceApprovalAnswer(_) | ClientMessage::HostServiceUpdate(_) | ClientMessage::HostServiceSetAutoUpdate(_) | ClientMessage::HostServiceSetChannel(_) | ClientMessage::QueueAdd(_) | ClientMessage::QueueRemove(_) | ClientMessage::QueueReorder(_))
+        matches!(self, ClientMessage::PaneSendKeys(_) | ClientMessage::AgentControlsSwitch(_) | ClientMessage::PaneSendText(_) | ClientMessage::AgentPrompt(_) | ClientMessage::PaneTerminalInput(_) | ClientMessage::PaneTerminalResize(_) | ClientMessage::PaneTerminalScroll(_) | ClientMessage::ShellOpen(_) | ClientMessage::ShellAttach(_) | ClientMessage::ShellDetach(_) | ClientMessage::ShellInput(_) | ClientMessage::ShellResize(_) | ClientMessage::ShellClose(_) | ClientMessage::FilesDelete(_) | ClientMessage::FilesRename(_) | ClientMessage::FilesMkdir(_) | ClientMessage::FilesMove(_) | ClientMessage::FilesCopy(_) | ClientMessage::FilesTextWrite(_) | ClientMessage::PushInstall(_) | ClientMessage::PushRemove(_) | ClientMessage::RelayInstall(_) | ClientMessage::RelayRemove(_) | ClientMessage::PushUpdateMuted(_) | ClientMessage::PushTest(_) | ClientMessage::ClaudeUsageInstall(_) | ClientMessage::ClaudeUsageRemove(_) | ClientMessage::AntigravityUsageInstall(_) | ClientMessage::AntigravityUsageRemove(_) | ClientMessage::ClaudeHooksInstall(_) | ClientMessage::ClaudeHooksRemove(_) | ClientMessage::AntigravityHooksInstall(_) | ClientMessage::AntigravityHooksRemove(_) | ClientMessage::YouShouldKnowAddKnown(_) | ClientMessage::YouShouldKnowRemoveKnown(_) | ClientMessage::YouShouldKnowKnewIt(_) | ClientMessage::YouShouldKnowDismiss(_) | ClientMessage::YouShouldKnowLearnMore(_) | ClientMessage::YouShouldKnowRestore(_) | ClientMessage::AgentIntegrationInstall(_) | ClientMessage::AgentIntegrationRestore(_) | ClientMessage::CodexPaneTitleInstall(_) | ClientMessage::CodexPaneTitleRestore(_) | ClientMessage::ThemeReferenceInstall(_) | ClientMessage::ThemeReferenceRemove(_) | ClientMessage::CodexLauncherInstall(_) | ClientMessage::CodexLauncherRemove(_) | ClientMessage::AuthorizedKeyRestore(_) | ClientMessage::PermissionAnswer(_) | ClientMessage::QuestionAnswer(_) | ClientMessage::WorkspaceCreate(_) | ClientMessage::WorkspaceRename(_) | ClientMessage::TabRename(_) | ClientMessage::TabCreate(_) | ClientMessage::TabClose(_) | ClientMessage::WorkspaceClose(_) | ClientMessage::WorktreeCreate(_) | ClientMessage::AgentStart(_) | ClientMessage::FileUploadStart(_) | ClientMessage::FileUploadChunk(_) | ClientMessage::FolderUploadStart(_) | ClientMessage::FolderUploadChunk(_) | ClientMessage::DevicesRevoke(_) | ClientMessage::DeviceApprovalAnswer(_) | ClientMessage::HostServiceUpdate(_) | ClientMessage::HostServiceSetAutoUpdate(_) | ClientMessage::HostServiceSetChannel(_) | ClientMessage::QueueAdd(_) | ClientMessage::QueueRemove(_) | ClientMessage::QueueReorder(_))
     }
 }
 
@@ -353,6 +355,8 @@ pub enum ServerMessage {
     AgentControlsResult(AgentControlsResult),
     #[serde(rename = "pane.screen_state.result")]
     PaneScreenStateResult(PaneScreenStateResult),
+    #[serde(rename = "agent.controls.switch.result")]
+    AgentControlsSwitchResult(AgentControlsSwitchResult),
     #[serde(rename = "pane.send_text.result")]
     PaneSendTextResult(PaneSendTextResult),
     #[serde(rename = "agent.prompt.result")]
@@ -640,7 +644,7 @@ pub struct Welcome {
     /// 主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_id: Option<String>,
-    /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。host_identity(0.58.0 起,raychiutw/purrdr.host#204:welcome.host_identity 帶主機身分公鑰,hello 的選填 challenge 換簽章)。paged_tool_output(0.58.0 起,raychiutw/purrdr.host#200:截斷的工具結果帶 truncated 與 source,conversation.tool_output 以 source 分頁讀全文,單頁上限 1 MiB、照樣遮蔽機密)。login_shell(0.58.0 起,raychiutw/purrdr.host#208、ADR-0010:shell.open／attach／detach／input／resize／close／list,主機服務以 PTY 持有主機使用者的登入 Shell，app 只送按鍵 bytes，不能指定要執行的程式)。shell_activity(0.58.0 起,raychiutw/purrdr.host#203:agents.list 的 panes[].shell_activity 帶純終端機 Pane 的工作中／閒置,指令在前景跑完時沿用既有的完成推播)。device_approval(0.58.0 起，raychiutw/purrdr.host#205、ADR-0026:新裝置待核准——帶 device_approval 配對的裝置權杖先是待核准，由已核准且非唯讀的裝置以 device_approvals.subscribe 收請求、device_approval.answer 核准或拒絕;驗證碼只顯示在新裝置上，由核准的人輸入，見 DeviceApprovalAnswer)。push_status_key_hash(0.58.0 起，raychiutw/purrdr.host#214:push.status.result 在這支裝置已有推播配對時多回 key_hash，app 重裝後可據此先撤銷後台的舊配對)。push_preview(0.58.0 起，raychiutw/purrdr.host#215:push.install 的 pairing 與 push.update_muted 可帶 include_preview，開了才讓「完成」「需要你」的推播多帶最後回覆的開頭;push.status.result 回目前設定)。shell_input_modes(0.58.0 起，raychiutw/purrdr.host#209:登入 Shell 的輸入模式(DECCKM、Kitty 鍵盤協定等)變動時送 shell.input_modes，pane.terminal.replay.end 多帶 kitty_keyboard_flags;herdr Pane 拿不到程式設定的模式，不送)。codex_live(0.58.0 起，raychiutw/purrdr.host#206:conversation.open 的 live 與 conversation.live,主機服務接上 Codex TUI 所用的共用 app-server daemon，推送正在生成的回覆與即時層狀態;不支援時回報原因，對話照常從對話紀錄讀)。codex_approval(0.58.0 起,raychiutw/purrdr.host#211:Codex 共用 daemon 的核准與提問以 agent_requests 送到裝置;旗標只代表這個主機服務版本會處理，不保證請求會來——Codex 卡片只在 TUI 連到共用 daemon 時才出現，--no-daemon 不會產生,Windows 只在非提升權限且標題設定含 thread-id 時連 daemon(ADR-0028)，沒有卡片不是錯誤，Codex 照常在終端機詢問)。antigravity_approval(0.58.0 起，raychiutw/purrdr.host#207:antigravity_hooks.status／install／remove,Antigravity 的指令經 PreToolUse hook 送到裝置核准，以 permission.answer 的 allow_once／deny 回答)。relay_mode(0.58.0 起，raychiutw/purrdr.host#219:relay.status／install／remove 與經中繼服務連線;只有主機服務啟用中繼模式時才宣告)。relay_access(raychiutw/purrdr.host#334、ADR-0032:relay.access 讓已核准裝置讀自己的中繼資訊並換新 app 金鑰;與 relay_mode 同條件宣告)。push_shell_done(raychiutw/purrdr.host#246:push.install 的 pairing 與 push.update_muted 可帶 notify_shell_done，關閉後這支裝置收不到純 shell Pane 指令跑完的完成推播，Agent 的 done／blocked 不受影響;push.status.result 回目前設定)。codex_pane_title(raychiutw/purrdr.host#229、ADR-0028:codex_pane_title.status／install／restore，在 Codex 的 config.toml 標題設定加上 thread ID，主機服務才能把 Codex 的 Pane 對到正確的 thread)。file_management(0.58.0 起，raychiutw/purrdr.host#295、ADR-0031:files.roots／list／download／delete／rename／mkdir／move／copy／text.read／text.write 全部可用才宣告，主機服務一律宣告;沒有旗標的主機服務不認得 files.*，app 自行降級)。question_answers(raychiutw/purrdr.host#342、purrdr.ios spec #1401:conversation.* 訊息裡 AskUserQuestion 的 toolResult 片段多帶 outcome 與 answers,主機解析新舊兩種結果措辭,app 不比對結果文字;見 protocol/question-answer-cases.json)。delegation_info(raychiutw/purrdr.host#343、purrdr.ios#1401:conversation.* 訊息中委派工具(Agent／Task／Workflow、SendMessage)的 toolResult 片段一律多帶 delegation(其他工具不帶){outcome,agentId?,runId?,resumedAgentId?,tokens?,toolUses?,durationMs?,report?},依呼叫 id 對到工具名判斷,取代 app 比對 Async agent launched、agentId:、<usage>、The report follows: 等文字,格式見 protocol/claude-transcript-cases.json 的 messageFormat;看不懂回 outcome unknown)。舊版主機沒有這個欄位，等於沒有任何功能。、agent_controls(raychiutw/purrdr.host#344、purrdr.ios#1401:agent.controls 讀一個 Pane 的目前模型、effort、權限模式與可選項，來源優先序(status line、對話紀錄 metadata、畫面判讀)只在主機;看不懂回 state unknown 並記診斷，app 不讀畫面狀態列)、screen_requests(raychiutw/purrdr.host#346、purrdr.ios#1401:沒有 hook 的 Agent 等你回覆時，主機讀 Pane 畫面判讀選單，開 source 為 screen 的 permission 或 question 請求，同一個 agent_requests 形狀，以 permission.answer／question.answer 回答;主機重讀畫面比對後才送按鍵，送鍵與確認有期限，逾時回 timed_out;看不懂的畫面開 terminal_only 的 question 並記診斷)、pane_screen_state(raychiutw/purrdr.host#347、purrdr.ios#1401:pane.screen_state 由主機判讀 Pane 畫面上的即時預覽與 Claude Code 的建議提示詞，app 不讀畫面文字;看不懂回 state unknown 並記診斷，Agent 沒有這項回 unsupported，見 protocol/screen-preview-cases.json)。舊版主機沒有這個欄位，等於沒有任何功能。
+    /// 主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。host_identity(0.58.0 起,raychiutw/purrdr.host#204:welcome.host_identity 帶主機身分公鑰,hello 的選填 challenge 換簽章)。paged_tool_output(0.58.0 起,raychiutw/purrdr.host#200:截斷的工具結果帶 truncated 與 source,conversation.tool_output 以 source 分頁讀全文,單頁上限 1 MiB、照樣遮蔽機密)。login_shell(0.58.0 起,raychiutw/purrdr.host#208、ADR-0010:shell.open／attach／detach／input／resize／close／list,主機服務以 PTY 持有主機使用者的登入 Shell，app 只送按鍵 bytes，不能指定要執行的程式)。shell_activity(0.58.0 起,raychiutw/purrdr.host#203:agents.list 的 panes[].shell_activity 帶純終端機 Pane 的工作中／閒置,指令在前景跑完時沿用既有的完成推播)。device_approval(0.58.0 起，raychiutw/purrdr.host#205、ADR-0026:新裝置待核准——帶 device_approval 配對的裝置權杖先是待核准，由已核准且非唯讀的裝置以 device_approvals.subscribe 收請求、device_approval.answer 核准或拒絕;驗證碼只顯示在新裝置上，由核准的人輸入，見 DeviceApprovalAnswer)。push_status_key_hash(0.58.0 起，raychiutw/purrdr.host#214:push.status.result 在這支裝置已有推播配對時多回 key_hash，app 重裝後可據此先撤銷後台的舊配對)。push_preview(0.58.0 起，raychiutw/purrdr.host#215:push.install 的 pairing 與 push.update_muted 可帶 include_preview，開了才讓「完成」「需要你」的推播多帶最後回覆的開頭;push.status.result 回目前設定)。shell_input_modes(0.58.0 起，raychiutw/purrdr.host#209:登入 Shell 的輸入模式(DECCKM、Kitty 鍵盤協定等)變動時送 shell.input_modes，pane.terminal.replay.end 多帶 kitty_keyboard_flags;herdr Pane 拿不到程式設定的模式，不送)。codex_live(0.58.0 起，raychiutw/purrdr.host#206:conversation.open 的 live 與 conversation.live,主機服務接上 Codex TUI 所用的共用 app-server daemon，推送正在生成的回覆與即時層狀態;不支援時回報原因，對話照常從對話紀錄讀)。codex_approval(0.58.0 起,raychiutw/purrdr.host#211:Codex 共用 daemon 的核准與提問以 agent_requests 送到裝置;旗標只代表這個主機服務版本會處理，不保證請求會來——Codex 卡片只在 TUI 連到共用 daemon 時才出現，--no-daemon 不會產生,Windows 只在非提升權限且標題設定含 thread-id 時連 daemon(ADR-0028)，沒有卡片不是錯誤，Codex 照常在終端機詢問)。antigravity_approval(0.58.0 起，raychiutw/purrdr.host#207:antigravity_hooks.status／install／remove,Antigravity 的指令經 PreToolUse hook 送到裝置核准，以 permission.answer 的 allow_once／deny 回答)。relay_mode(0.58.0 起，raychiutw/purrdr.host#219:relay.status／install／remove 與經中繼服務連線;只有主機服務啟用中繼模式時才宣告)。relay_access(raychiutw/purrdr.host#334、ADR-0032:relay.access 讓已核准裝置讀自己的中繼資訊並換新 app 金鑰;與 relay_mode 同條件宣告)。push_shell_done(raychiutw/purrdr.host#246:push.install 的 pairing 與 push.update_muted 可帶 notify_shell_done，關閉後這支裝置收不到純 shell Pane 指令跑完的完成推播，Agent 的 done／blocked 不受影響;push.status.result 回目前設定)。codex_pane_title(raychiutw/purrdr.host#229、ADR-0028:codex_pane_title.status／install／restore，在 Codex 的 config.toml 標題設定加上 thread ID，主機服務才能把 Codex 的 Pane 對到正確的 thread)。file_management(0.58.0 起，raychiutw/purrdr.host#295、ADR-0031:files.roots／list／download／delete／rename／mkdir／move／copy／text.read／text.write 全部可用才宣告，主機服務一律宣告;沒有旗標的主機服務不認得 files.*，app 自行降級)。question_answers(raychiutw/purrdr.host#342、purrdr.ios spec #1401:conversation.* 訊息裡 AskUserQuestion 的 toolResult 片段多帶 outcome 與 answers,主機解析新舊兩種結果措辭,app 不比對結果文字;見 protocol/question-answer-cases.json)。delegation_info(raychiutw/purrdr.host#343、purrdr.ios#1401:conversation.* 訊息中委派工具(Agent／Task／Workflow、SendMessage)的 toolResult 片段一律多帶 delegation(其他工具不帶){outcome,agentId?,runId?,resumedAgentId?,tokens?,toolUses?,durationMs?,report?},依呼叫 id 對到工具名判斷,取代 app 比對 Async agent launched、agentId:、<usage>、The report follows: 等文字,格式見 protocol/claude-transcript-cases.json 的 messageFormat;看不懂回 outcome unknown)。舊版主機沒有這個欄位，等於沒有任何功能。、agent_controls(raychiutw/purrdr.host#344、purrdr.ios#1401:agent.controls 讀一個 Pane 的目前模型、effort、權限模式與可選項，來源優先序(status line、對話紀錄 metadata、畫面判讀)只在主機;看不懂回 state unknown 並記診斷，app 不讀畫面狀態列)、agent_controls_switch(raychiutw/purrdr.host#345、purrdr.ios#1401:agent.controls.switch 由主機切換模型、effort、權限模式,主機送按鍵並讀畫面確認,回報 switched／unsupported／busy／not_applied 與切換後的狀態;與 agent_controls 同時宣告)、screen_requests(raychiutw/purrdr.host#346、purrdr.ios#1401:沒有 hook 的 Agent 等你回覆時，主機讀 Pane 畫面判讀選單，開 source 為 screen 的 permission 或 question 請求，同一個 agent_requests 形狀，以 permission.answer／question.answer 回答;主機重讀畫面比對後才送按鍵，送鍵與確認有期限，逾時回 timed_out;看不懂的畫面開 terminal_only 的 question 並記診斷)、pane_screen_state(raychiutw/purrdr.host#347、purrdr.ios#1401:pane.screen_state 由主機判讀 Pane 畫面上的即時預覽與 Claude Code 的建議提示詞，app 不讀畫面文字;看不懂回 state unknown 並記診斷，Agent 沒有這項回 unsupported，見 protocol/screen-preview-cases.json)。舊版主機沒有這個欄位，等於沒有任何功能。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub features: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1802,6 +1806,104 @@ pub struct AgentControlsResult {
     pub effort_options_source: Option<String>,
 }
 
+/// 由主機切換一個 Pane 的 Agent 控制(raychiutw/purrdr.host#345、purrdr.ios#1401;welcome.features 有 agent_controls_switch 才能用):主機送按鍵或 slash 指令、讀畫面確認,回報實際結果,app 不必自己送 /model、/effort、Shift+Tab 再讀畫面驗證。切換依 agent.controls 同一張 Agent 設定表:permission_mode 的 value 必須在 permission_mode_options 裡(Claude Code、Antigravity,以 Shift+Tab 輪替到目標);effort 的 value 必須在 effort_options 裡(Claude Code,經 /effort 面板,只用於這個 session);model 的 value 是模型名稱(Claude Code 面板上的名稱,例 Sonnet 5.5,不分大小寫;模型識別碼 claude-sonnet-5-5 也認得),經 /model 面板選取,只用於這個 session。不能切換的(Agent 沒有這項控制或這個值不在可選項)直接回 unsupported、一個鍵都不送;唯一的例外是 model、effort 在面板上找不到該模型或該級時(value_not_offered):已送 /model 或 /effort 開面板,看過後按 Esc 取消、不改任何設定。effort 與 model 的確認鍵用 s(只用於這個 session),不用 Enter(Enter 會存成預設)。Agent 在等回覆(blocked)時不送(Shift+Tab 會變成核准),回 busy;工作中時 model、effort 與 Antigravity 的權限模式也回 busy。標 x-write,唯讀裝置被拒。同一個 Pane 的寫入依序處理。expected_session 同 pane.send_keys,不符回 pane_changed、什麼都沒送。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentControlsSwitch {
+    pub request_id: String,
+    pub pane_id: String,
+    pub control: AgentSwitchControl,
+    /// 目標值,格式同 agent.controls 回報的該控制(權限模式 normal／acceptEdits／plan／bypassPermissions／auto;effort 小寫;模型見上)。
+    pub value: String,
+    /// 同 pane.send_keys 的 expected_session。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_session: Option<String>,
+}
+
+/// 切換結果。outcome:switched = 已確認切到目標(主機切換後讀畫面或指令輸出看到目前值就是目標;「已經是目標」也要讀到確認才算);unsupported = 這個 Agent 不能切這一項或目標不在可選項,什麼都沒改(多半一個鍵都沒送;只有面板上找不到該模型或該級時,已送開面板的指令並以 Esc 取消);busy = Agent 現在不能切(等回覆或工作中),什麼都沒送;not_applied = 按鍵送了但沒確認生效(畫面讀不到、面板沒出現、輪替一圈沒到目標、沒有確認到結果),主機已取消面板、不留半開狀態,並記一筆診斷(只記 Agent 種類、版本與哪一項,不記內容)。controls 是切換後主機重讀的狀態,與 agent.controls.result 同一組欄位(AgentControlsState);已確認生效的那一項以畫面確認的值為準(對話紀錄要等下一輪才寫入)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentControlsSwitchResult {
+    pub request_id: String,
+    pub control: AgentSwitchControl,
+    pub requested: String,
+    pub outcome: AgentSwitchOutcome,
+    /// outcome 不是 switched 時才有。app 遇到未知的值照 outcome 處理。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<AgentSwitchReason>,
+    pub controls: AgentControlsState,
+}
+
+/// agent.controls.switch 可切換的控制。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AgentSwitchControl {
+    #[serde(rename = "model")]
+    Model,
+    #[serde(rename = "effort")]
+    Effort,
+    #[serde(rename = "permission_mode")]
+    PermissionMode,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// agent.controls.switch 的結果:switched、unsupported、busy、not_applied(見 AgentControlsSwitchResult)。app 遇到未知的值當 not_applied。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AgentSwitchOutcome {
+    #[serde(rename = "switched")]
+    Switched,
+    #[serde(rename = "unsupported")]
+    Unsupported,
+    #[serde(rename = "busy")]
+    Busy,
+    #[serde(rename = "not_applied")]
+    NotApplied,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// outcome 不是 switched 的原因:agent_unsupported = 這個 Agent 沒有這項控制或沒有切換方式;value_not_offered = 目標不在可選項(或 /model、/effort 面板上找不到那個模型、那一級);waiting_for_answer、working = busy 的原因;screen_unreadable = 讀不到畫面確認;panel_not_found = 面板沒有出現;not_reached = 按了鍵但沒生效(畫面確認的是別的值);mode_not_in_cycle = Shift+Tab 輪替一圈回到起點仍沒出現目標權限模式(這段對話現在的輪替沒有它)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AgentSwitchReason {
+    #[serde(rename = "agent_unsupported")]
+    AgentUnsupported,
+    #[serde(rename = "value_not_offered")]
+    ValueNotOffered,
+    #[serde(rename = "waiting_for_answer")]
+    WaitingForAnswer,
+    #[serde(rename = "working")]
+    Working,
+    #[serde(rename = "screen_unreadable")]
+    ScreenUnreadable,
+    #[serde(rename = "panel_not_found")]
+    PanelNotFound,
+    #[serde(rename = "not_reached")]
+    NotReached,
+    #[serde(rename = "mode_not_in_cycle")]
+    ModeNotInCycle,
+    /// 不認得的值(較新版本才有);只用於解碼，不能送出。
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+/// Pane 的 Agent 控制狀態:欄位與 agent.controls.result 完全相同(同一份程式產生),只是沒有 type 與 request_id,讓切換結果能內嵌。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentControlsState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_version: Option<String>,
+    pub model: AgentControlValue,
+    pub effort: AgentControlValue,
+    pub permission_mode: AgentControlValue,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_policy: Option<String>,
+    pub permission_mode_options: Vec<String>,
+    pub effort_options: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort_options_source: Option<String>,
+}
+
 /// 一個控制的目前值。state 為 known 時有 value;unknown 與 unsupported 沒有 value。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentControlValue {
@@ -1818,7 +1920,7 @@ pub struct AgentControlValue {
     pub source: Option<String>,
 }
 
-/// 讀一個 Pane 畫面上由主機判讀的項目(raychiutw/purrdr.host#347、purrdr.ios#1401,0.60.0 起;welcome.features 有 pane_screen_state 才能用):聊天裡 Agent 正在寫的即時預覽(已去掉狀態列、輸入框、排隊提示等介面)與 Claude Code 的建議提示詞。主機讀這個 Pane 的畫面(要建議時讀含 ANSI 的畫面,一次讀取給兩項共用)自己判讀,app 不讀畫面文字。want 列出要哪幾項,沒列的不判讀、不在結果裡;不認得的項目回 invalid_message(同其他請求裡的列舉)。唯讀，唯讀裝置也可用。pane_id 規則同 Pane 終端機;Pane 不在 herdr 回報的 Agent 裡時 agent 沒有,即時預覽照常判讀、建議是 unsupported。
+/// 讀一個 Pane 畫面上由主機判讀的項目(raychiutw/purrdr.host#347、purrdr.ios#1401,0.60.0 起;welcome.features 有 pane_screen_state 才能用):聊天裡 Agent 正在寫的即時預覽(已去掉狀態列、輸入框、排隊提示等介面)與 Claude Code 的建議提示詞。主機讀這個 Pane 的畫面(要建議時讀含 ANSI 的畫面,一次讀取給兩項共用)自己判讀,app 不讀畫面文字。want 列出要哪幾項,沒列的不判讀、不在結果裡;不認得的項目回 invalid_message(同其他請求裡的列舉)。唯讀，唯讀裝置也可用。pane_id 規則同 Pane 終端機;Pane 不在 herdr 回報的 Agent 裡時 agent 沒有,即時預覽只套通用規則、建議是 unsupported。即時預覽已是對話紀錄最後一則 Agent 回覆的一部分時是 none(去重由主機做);畫面有內容卻找不到錨點(spinner、狀態行、輸入框)時是 unknown。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaneScreenState {
     pub request_id: String,

@@ -135,6 +135,67 @@ async fn an_unrecognized_item_is_rejected_and_an_agent_the_host_does_not_know_st
     assert_eq!(reply.get("suggestion"), None);
 }
 
+impl Fixture {
+    /// 把 Claude 的對話紀錄寫進假家目錄:`replies` 依序是 Agent 的回覆文字(每則一行,時間遞增)。
+    fn write_transcript(&self, replies: &[&str]) {
+        let path = [".claude", "projects", FOLDER, &format!("{CLAUDE_SESSION}.jsonl")]
+            .iter()
+            .fold(self.home.path().to_owned(), |path, part| path.join(part));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut lines = vec![
+            json!({"type": "user", "uuid": "u0", "version": "2.1.334", "timestamp": "2026-12-03T01:00:00.000Z",
+                                    "message": {"role": "user", "content": "hi"}}),
+        ];
+        for (index, reply) in replies.iter().enumerate() {
+            lines.push(json!({"type": "assistant", "uuid": format!("a{index}"), "version": "2.1.334",
+                              "timestamp": format!("2026-12-03T01:00:{:02}.000Z", index + 1),
+                              "message": {"role": "assistant", "model": "claude-opus-5-5", "content": [{"type": "text", "text": reply}]}}));
+        }
+        std::fs::write(path, lines.iter().map(|line| line.to_string() + "\n").collect::<String>()).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_preview_already_in_the_last_agent_reply_is_none() {
+    let fixture = Fixture::start(&claude_screen("❯ ")).await;
+    fixture.write_transcript(&["An older reply.", &format!("Done.\n\n**{PROSE}**\n")]);
+
+    let reply = fixture.state("w1:p1", json!(["live_preview"])).await;
+
+    assert_eq!(reply["live_preview"], json!({"state": "none"}), "{reply}");
+}
+
+#[tokio::test]
+async fn only_the_last_agent_reply_counts_for_the_preview() {
+    let fixture = Fixture::start(&claude_screen("❯ ")).await;
+    // 預覽的文字在較早的回覆裡、最後一則是別的內容:預覽是新寫的,照常顯示。
+    fixture.write_transcript(&[&format!("{PROSE}\n"), "A newer reply about something else entirely."]);
+
+    let reply = fixture.state("w1:p1", json!(["live_preview"])).await;
+
+    assert_eq!(reply["live_preview"], json!({"state": "text", "text": PROSE}), "{reply}");
+}
+
+#[tokio::test]
+async fn a_pane_without_a_readable_transcript_still_gets_its_preview() {
+    let fixture = Fixture::start(&claude_screen("❯ ")).await;
+
+    let reply = fixture.state("w1:p1", json!(["live_preview"])).await;
+
+    assert_eq!(reply["live_preview"], json!({"state": "text", "text": PROSE}));
+}
+
+#[tokio::test]
+async fn an_anchorless_screen_is_an_unknown_preview_with_the_agent_version() {
+    let fixture = Fixture::start(&format!("⏺ {PROSE}\n")).await;
+    fixture.write_transcript(&["hello"]);
+
+    let reply = fixture.state("w1:p1", json!(["live_preview"])).await;
+
+    assert_eq!(reply["live_preview"], json!({"state": "unknown"}), "{reply}");
+    assert_eq!(reply["agent_version"], "2.1.334");
+}
+
 #[tokio::test]
 async fn an_unreadable_suggestion_is_unknown_and_carries_the_agent_version() {
     let fixture = Fixture::start(&claude_screen(

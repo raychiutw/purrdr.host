@@ -129,6 +129,7 @@ const FEATURE_RELAY_ACCESS: &str = "relay_access";
 const FEATURE_FILE_MANAGEMENT: &str = "file_management";
 const FEATURE_QUESTION_ANSWERS: &str = "question_answers";
 const FEATURE_AGENT_CONTROLS: &str = "agent_controls";
+const FEATURE_AGENT_CONTROLS_SWITCH: &str = "agent_controls_switch";
 const FEATURE_SCREEN_REQUESTS: &str = "screen_requests";
 const FEATURE_PANE_SCREEN_STATE: &str = "pane_screen_state";
 /// 畫面來源回答失敗的對應錯誤。
@@ -748,6 +749,7 @@ fn written_pane(message: &ClientMessage) -> Option<&str> {
         ClientMessage::PaneSendKeys(request) => Some(&request.pane_id),
         ClientMessage::PaneSendText(request) => Some(&request.pane_id),
         ClientMessage::AgentPrompt(request) => Some(&request.pane_id),
+        ClientMessage::AgentControlsSwitch(request) => Some(&request.pane_id),
         _ => None,
     }
 }
@@ -1115,6 +1117,9 @@ impl SharedHandlers {
                 crate::screen_preview::handle(&self.herdr, &self.agent_state, &self.transcript_environment, request).await
             }
             ClientMessage::AgentControls(request) => crate::agent_controls::handle(&self.herdr, &self.agent_state, &self.transcript_environment, request).await,
+            ClientMessage::AgentControlsSwitch(request) => {
+                crate::agent_controls_switch::handle(&self.herdr, &self.agent_state, &self.transcript_environment, request).await
+            }
             ClientMessage::PaneReportPresence(request) => crate::pane_presence::report(&self.herdr, request).await,
             ClientMessage::SessionsList(request) => self.sessions_list(request).await,
             ClientMessage::GitStatus(request) => self.git_status(request).await,
@@ -2849,6 +2854,7 @@ impl SharedHandlers {
             // conversation.* 的 AskUserQuestion 工具結果帶結構化 answers 與 outcome(#342);主機一律解析,看不懂回 unknown。
             FEATURE_QUESTION_ANSWERS.to_owned(),
             FEATURE_AGENT_CONTROLS.to_owned(),
+            FEATURE_AGENT_CONTROLS_SWITCH.to_owned(),
             // 沒有 hook 時主機判讀畫面並送畫面來源的 permission/question 請求(#346);主機一律判讀,看不懂回 unknown。
             FEATURE_SCREEN_REQUESTS.to_owned(),
             // pane.screen_state:即時預覽與建議提示詞由主機判讀(#347);看不懂回 unknown,Agent 沒有的回 unsupported。

@@ -223,6 +223,172 @@
    "basis": "LivePreview.isAgentsPaneLine:背景 agents 窗格的 ⏺ main 與 ◯ 列是介面,不算散文(spinner 錨點在窗格上方;窗格列在錨點之下不影響)"
   },
   {
+   "name": "preview-claude-bullet-ran-is-prose",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "• Ran the exporter tests and all of them pass now.\n\n✻ Pondering… (esc to interrupt)\n❯\n",
+   "expected": {
+    "state": "text",
+    "text": "Ran the exporter tests and all of them pass now."
+   },
+   "basis": "Agent 設定表:工具輪規則(Ran、Running…)只屬於 Codex;Claude 的 • 行照一般散文處理(散文的 • 前導去掉)"
+  },
+  {
+   "name": "preview-codex-bullet-ran-is-none",
+   "kind": "live_preview",
+   "agent": "codex",
+   "format": "text",
+   "screen": "• Ran the exporter tests and all of them pass now.\n\n✻ Pondering… (esc to interrupt)\n❯\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "同上畫面,Codex:錨點前最後一個 • 行以 Ran 開頭 → 在跑工具"
+  },
+  {
+   "name": "preview-unknown-agent-gets-generic-rules",
+   "kind": "live_preview",
+   "agent": "devin",
+   "format": "text",
+   "screen": "• Ran the exporter tests and all of them pass now.\n\nWorking (3s • esc to interrupt)\n›\n",
+   "expected": {
+    "state": "text",
+    "text": "Ran the exporter tests and all of them pass now."
+   },
+   "basis": "主機不認得的 Agent 只套通用規則(沒有 Codex 的工具輪規則)"
+  },
+  {
+   "name": "preview-codex-footer-rule-not-applied-to-claude",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The exporter now writes the header row before any data rows.\n\n✻ Pondering… (esc to interrupt)\n\n────────────────────────────────────────────────────────────\n❯\n────────────────────────────────────────────────────────────\n  gpt-5 · ← for agents\n",
+   "expected": {
+    "state": "text",
+    "text": "The exporter now writes the header row before any data rows."
+   },
+   "basis": "Agent 設定表:頁尾規則(← for agents)只屬於 Codex;Claude 沒有,頁尾行以介面關鍵字略過,錨點是 spinner,結果相同"
+  },
+  {
+   "name": "preview-no-anchor-is-unknown",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The exporter now writes the header row before any data rows.\n",
+   "expected": {
+    "state": "unknown"
+   },
+   "basis": "沒有 spinner、狀態行、輸入框:拿不準散文在哪裡結束 → unknown(不猜);app 對 unknown 不顯示"
+  },
+  {
+   "name": "preview-no-anchor-agy-prompt-is-unknown",
+   "kind": "live_preview",
+   "agent": "agy",
+   "format": "text",
+   "screen": "> fix the exporter\n\nThe exporter now writes the header row before any data rows.\n",
+   "expected": {
+    "state": "unknown"
+   },
+   "basis": "Antigravity 的輸入列是 > 不是 ❯／›,畫面沒有可認的錨點 → unknown"
+  },
+  {
+   "name": "preview-blank-lines-only-is-none",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "\n   \n\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "整個畫面沒有任何內容:是沒有,不是看不懂"
+  },
+  {
+   "name": "preview-already-in-last-reply-is-none",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ Read 2 files\n\n⏺ The cache expiry is stored in seconds, but the settings screen\n  writes minutes, so every forecast looks stale after a minute.\n\n✻ Pondering… (12s · ↓ 1.2k tokens · esc to interrupt)\n\n────────────────────────────────────────────────────────────\n❯\n────────────────────────────────────────────────────────────\n  ⏵⏵ accept edits on (shift+tab to cycle)\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "LivePreviewTests(purrdr.ios).isWritten 語意:預覽已是最後一則回覆的一部分(markdown 粗體記號、換行與空白不同)→ 不顯示",
+   "last_reply": "Here is the analysis.\n\nThe cache expiry is stored in seconds, but the settings screen writes **minutes**,\nso every forecast looks stale after a minute.\n"
+  },
+  {
+   "name": "preview-not-yet-in-last-reply-is-text",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ Read 2 files\n\n⏺ The cache expiry is stored in seconds, but the settings screen\n  writes minutes, so every forecast looks stale after a minute.\n\n✻ Pondering… (12s · ↓ 1.2k tokens · esc to interrupt)\n\n────────────────────────────────────────────────────────────\n❯\n────────────────────────────────────────────────────────────\n  ⏵⏵ accept edits on (shift+tab to cycle)\n",
+   "expected": {
+    "state": "text",
+    "text": "The cache expiry is stored in seconds, but the settings screen writes minutes, so every forecast looks stale after a minute."
+   },
+   "basis": "最後一則回覆是別的內容,預覽還沒寫進對話 → 照常顯示",
+   "last_reply": "Something else entirely about another topic."
+  },
+  {
+   "name": "preview-list-written-bullet-dash",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ 這次改了兩個地方：\n  - 匯出欄位順序改成日期、金額、備註\n  - 備註裡的換行改成空白\n\n✻ Pondering… (esc to interrupt)\n❯\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "LivePreviewTests(purrdr.ios).listIsWritten:畫面的 •／- 項目符號與原文的 -／* 視為相同",
+   "last_reply": "這次改了兩個地方：\n\n- 匯出欄位順序改成日期、金額、備註\n* 備註裡的換行改成空白\n"
+  },
+  {
+   "name": "preview-list-written-bullet-dot",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ 這次改了兩個地方：\n  • 匯出欄位順序改成日期、金額、備註\n  • 備註裡的換行改成空白\n\n✻ Pondering… (esc to interrupt)\n❯\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "LivePreviewTests(purrdr.ios).listIsWritten:畫面的 •／- 項目符號與原文的 -／* 視為相同",
+   "last_reply": "這次改了兩個地方：\n\n- 匯出欄位順序改成日期、金額、備註\n* 備註裡的換行改成空白\n"
+  },
+  {
+   "name": "preview-table-written",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ 欄位順序改好了：\n  ┌──────┬──────┐\n  │ 欄位 │ 型別 │\n  ├──────┼──────┤\n  │ 日期 │ Date │\n  │ 金額 │ Decimal │\n  └──────┴──────┘\n\n✻ Pondering… (esc to interrupt)\n❯\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "LivePreviewTests(purrdr.ios).tableIsWritten:畫面的框線與原文的 | 與 :-- 分隔列視為相同",
+   "last_reply": "欄位順序改好了：\n\n| 欄位 | 型別 |\n|:--|:--|\n| 日期 | Date |\n| 金額 | Decimal |\n"
+  },
+  {
+   "name": "preview-table-different-content-is-text",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ 欄位順序改好了：\n  ┌──────┬──────┐\n  │ 欄位 │ 型別 │\n  ├──────┼──────┤\n  │ 日期 │ Date │\n  │ 金額 │ Decimal │\n  └──────┴──────┘\n\n✻ Pondering… (esc to interrupt)\n❯\n",
+   "expected": {
+    "state": "text",
+    "text": "欄位順序改好了： ┬ 欄位 | 型別 ┼ 日期 | Date 金額 | Decimal ┴"
+   },
+   "basis": "LivePreviewTests(purrdr.ios).tableIsWritten:內容不同就不算已寫入;預覽文字依清理規則手推(框線列兩端修剪後剩 ┬ ┼ ┴,內部 │ 換成 |)",
+   "last_reply": "欄位順序改好了：\n\n| 欄位 | 型別 |\n|:--|:--|\n| 日期 | Date |\n| 備註 | String |\n"
+  },
+  {
+   "name": "preview-written-ignores-fullwidth-forms",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The summary uses half-width punctuation (like this), all through.\n\n✻ Pondering… (esc to interrupt)\n❯\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "LivePreview.comparable 做相容字元(NFKC)正規化:全形括號與半形視為相同",
+   "last_reply": "The summary uses half-width punctuation （like this）, all through."
+  },
+  {
    "name": "suggestion-recorded",
    "kind": "suggestion",
    "agent": "claude",

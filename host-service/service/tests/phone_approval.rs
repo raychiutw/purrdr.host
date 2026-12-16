@@ -253,6 +253,7 @@ async fn welcome_declares_the_agent_requests_feature() {
             "file_management",
             "question_answers",
             "agent_controls",
+            "agent_controls_switch",
             "screen_requests",
             "pane_screen_state",
             "relay_mode",

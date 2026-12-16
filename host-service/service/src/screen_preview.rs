@@ -3,8 +3,10 @@
 //! 規則搬自 app 的 `LivePreview`(從工作中的 Pane 畫面取 Agent 正在寫的散文)與 `PromptSuggestion`(Claude Code 輸入列裡
 //! 灰色的下一句),app 不再讀畫面文字:`pane.screen_state` 回已判讀的結果。
 //!
-//! - **即時預覽**:所有 Agent 共用同一套規則(拿不準就沒有:錯的預覽會被當成 Agent 的回答)。畫面沒有散文是 `none`。
-//! - **建議提示詞**:只有 Claude Code(其他 Agent 是 `unsupported`);要含 ANSI 的畫面(建議只能從 SGR 2 dim 認出來)。
+//! - **即時預覽**:通用規則加 Agent 專屬規則(寫在 [`AgentKind::screen_read`] 那張表,這裡不 match 種類)。錯的預覽會被當成
+//!   Agent 的回答,所以:畫面沒有散文、不足 20 字、預覽已是最後一則 Agent 回覆的一部分(去重,主機同時有畫面與對話紀錄)是 `none`;
+//!   畫面有內容卻找不到任何錨點(spinner、狀態行、輸入框),拿不準預覽從哪裡算起,是 `unknown` 並記診斷。
+//! - **建議提示詞**:表裡 `suggestion` 為真的 Agent(Claude Code)才讀,其他是 `unsupported`;要含 ANSI 的畫面(建議只能從 SGR 2 dim 認出來)。
 //!   畫面上有輸入列、但輸入框不完整(找不到下緣分隔線)或有認不得的跳脫序列時是 `unknown` 並記診斷(只有類別、Agent 與版本,
 //!   不含畫面內容);沒有輸入列、使用者打了字、剛開 session 的 `Try "…"` 範例都是 `none`。
 //! - 同一次請求最多讀一次畫面:要建議時讀 ANSI,即時預覽用去掉跳脫序列的同一份。
@@ -15,7 +17,9 @@ use std::collections::HashSet;
 
 use serde_json::{Value, json};
 
-use crate::agent_kind::AgentKind;
+use unicode_normalization::UnicodeNormalization;
+
+use crate::agent_kind::{AgentKind, PreviewRules, ScreenReadProfile};
 use crate::claude_transcript::strip_ansi;
 use crate::connection::{error, herdr_error};
 use crate::conversation;
@@ -50,17 +54,37 @@ fn text_or_none(text: Option<String>) -> ScreenReading {
 
 // MARK: - 即時預覽
 
-/// 從 working 的 Pane 可見畫面(純文字,含不含 ANSI 都行)取 Agent 正在寫的散文;沒有真正的散文時是 `none`。
-pub fn live_preview(screen: &str) -> ScreenReading {
-    text_or_none(extract_preview(screen))
+fn profile_of(agent: Option<AgentKind>) -> ScreenReadProfile {
+    agent.map_or(ScreenReadProfile::GENERIC, AgentKind::screen_read)
 }
 
-fn extract_preview(screen: &str) -> Option<String> {
+/// 從 working 的 Pane 可見畫面(純文字,含不含 ANSI 都行)取 Agent 正在寫的散文。
+/// `last_reply` 是對話紀錄裡最後一則 Agent 回覆的文字:預覽已是它的一部分時是 `none`(已經寫進對話了)。
+pub fn live_preview(rules: &PreviewRules, screen: &str, last_reply: Option<&str>) -> ScreenReading {
+    match extract_preview(rules, screen) {
+        Extraction::Text(text) if last_reply.is_some_and(|reply| is_written(&text, reply)) => reading(ScreenReadingState::None),
+        Extraction::Text(text) => text_or_none(Some(text)),
+        Extraction::None => reading(ScreenReadingState::None),
+        Extraction::Unknown => reading(ScreenReadingState::Unknown),
+    }
+}
+
+enum Extraction {
+    Text(String),
+    None,
+    Unknown,
+}
+
+fn extract_preview(rules: &PreviewRules, screen: &str) -> Extraction {
     let lines: Vec<String> = screen.split('\n').map(clean).collect();
-    let lines = drop_bottom_chrome(lines);
+    let lines = drop_bottom_chrome(rules, lines);
     let anchor = anchor_index(&lines);
-    if is_codex_tool_turn(&lines[..anchor]) {
-        return None;
+    if anchor == lines.len() && lines.iter().any(|line| !line.is_empty()) {
+        // 沒有 spinner、狀態行或輸入框:不知道散文在哪裡結束,不猜。
+        return Extraction::Unknown;
+    }
+    if is_codex_tool_turn(rules, &lines[..anchor]) {
+        return Extraction::None;
     }
 
     let mut collected: Vec<&str> = Vec::new();
@@ -82,7 +106,7 @@ fn extract_preview(screen: &str) -> Option<String> {
             break;
         }
         if line.starts_with('⎿') {
-            return None;
+            return Extraction::None;
         }
         if is_chrome(line) {
             continue;
@@ -90,7 +114,7 @@ fn extract_preview(screen: &str) -> Option<String> {
         collected.push(line);
     }
     if collected.is_empty() {
-        return None;
+        return Extraction::None;
     }
     collected.reverse();
     let mut text = collected.join(" ");
@@ -101,7 +125,26 @@ fn extract_preview(screen: &str) -> Option<String> {
             break;
         }
     }
-    (text.chars().count() >= MINIMUM_LENGTH).then_some(text)
+    if text.chars().count() >= MINIMUM_LENGTH {
+        Extraction::Text(text)
+    } else {
+        Extraction::None
+    }
+}
+
+/// 預覽是否已是 `reply` 的一部分。畫面會換行、全形標點可能變半形,清單符號與表格框線也和原文不同,
+/// 所以忽略空白、相容字元(NFKC)、markdown 記號、項目符號與框線比對。
+pub fn is_written(preview: &str, reply: &str) -> bool {
+    let needle = comparable(preview);
+    !needle.is_empty() && comparable(reply).contains(&needle)
+}
+
+fn comparable(text: &str) -> String {
+    text.nfkc().filter(|character| !is_ignored_in_comparison(*character)).collect()
+}
+
+fn is_ignored_in_comparison(character: char) -> bool {
+    character.is_whitespace() || "*_`#>~|-+:•◦▪‣".contains(character) || ('\u{2500}'..='\u{257F}').contains(&character)
 }
 
 const BORDERS: &str = "│┃|╭╮╰╯─┌┐└┘├┤ \t";
@@ -114,12 +157,16 @@ fn clean(raw: &str) -> String {
 }
 
 /// Codex 的「Queued follow-up inputs」面板到結尾、含「← for agents」的輸入框頁尾以下全部不要。
-fn drop_bottom_chrome(mut lines: Vec<String>) -> Vec<String> {
-    if let Some(queued) = lines.iter().position(|line| line.contains("Queued follow-up inputs")) {
+fn drop_bottom_chrome(rules: &PreviewRules, mut lines: Vec<String>) -> Vec<String> {
+    if let Some(marker) = rules.queued_panel_marker
+        && let Some(queued) = lines.iter().position(|line| line.contains(marker))
+    {
         lines.truncate(queued);
         return lines;
     }
-    if let Some(footer) = lines.iter().rposition(|line| line.contains("← for agents")) {
+    if let Some(marker) = rules.footer_marker
+        && let Some(footer) = lines.iter().rposition(|line| line.contains(marker))
+    {
         // 頁尾屬於輸入框:從輸入框上緣(往上最近的分隔線)起都不要。
         let top = lines[..footer].iter().rposition(|line| is_separator(line)).unwrap_or(footer);
         lines.truncate(top);
@@ -171,14 +218,12 @@ fn is_status_line(line: &str) -> bool {
 }
 
 /// Codex:錨點前最後一個 `• ` 行是工具(Ran、Running、Viewed Image、Explored、Searched)→ 這一輪在跑工具,不是在寫散文。
-fn is_codex_tool_turn(lines: &[String]) -> bool {
+fn is_codex_tool_turn(rules: &PreviewRules, lines: &[String]) -> bool {
     let Some(bullet) = lines.iter().rev().find(|line| line.starts_with("• ")) else {
         return false;
     };
     let body = &bullet["• ".len()..];
-    ["Ran", "Running", "Viewed Image", "Explored", "Searched"]
-        .iter()
-        .any(|tool| body.starts_with(tool))
+    rules.tool_turn_prefixes.iter().any(|tool| body.starts_with(tool))
 }
 
 /// 介面的符號標記,出現在哪裡都算。
@@ -263,7 +308,7 @@ struct Cell {
 ///   找不到下緣分隔線(畫面不完整)或輸入框裡有認不得的跳脫序列時是 `unknown`——寧可沒有,也不給半句。
 /// - session 剛開時輸入列的 dim 範例一律是 `Try "…"`,排除;2.1.326 之前可能出現的 `<signal type="empty" />` 裸標籤,排除。
 pub fn suggestion(agent: Option<AgentKind>, ansi_screen: &str) -> ScreenReading {
-    if agent != Some(AgentKind::Claude) {
+    if !profile_of(agent).suggestion {
         return reading(ScreenReadingState::Unsupported);
     }
     let lines: Vec<Option<Vec<Cell>>> = ansi_screen.replace('\r', "").split('\n').map(cells).collect();
@@ -431,19 +476,71 @@ fn item_name(item: ScreenStateItem) -> &'static str {
     }
 }
 
-/// 共用案例(`protocol/screen-preview-cases.json`)比對用:`kind` 是 `live_preview` 或 `suggestion`,`agent` 是 herdr 的 Agent 名稱;
-/// 回主機會送給裝置的判讀結果。`suggestion` 的畫面是含 ANSI 的原文。
-pub fn describe(kind: &str, agent: &str, screen: &str) -> Value {
-    let reading = match kind {
-        "live_preview" => live_preview(screen),
-        "suggestion" => suggestion(AgentKind::from_herdr(agent), screen),
-        other => panic!("unknown kind {other}"),
+/// 共用案例(`protocol/screen-preview-cases.json`)比對用:判讀 `item`(即時預覽或建議)並回主機會送給裝置的結果。
+/// 建議的畫面是含 ANSI 的原文;`last_reply` 是即時預覽去重用的最後一則 Agent 回覆。
+pub fn describe(item: ScreenStateItem, agent: Option<AgentKind>, screen: &str, last_reply: Option<&str>) -> Value {
+    let reading = match item {
+        ScreenStateItem::LivePreview => live_preview(&profile_of(agent).preview, screen, last_reply),
+        ScreenStateItem::Suggestion => suggestion(agent, screen),
+        ScreenStateItem::Unrecognized => panic!("unrecognized item"),
     };
     let mut value = json!({"state": reading.state});
     if let Some(text) = reading.text {
         value["text"] = json!(text);
     }
     value
+}
+
+/// 找預覽去重要比對的最後一則 Agent 回覆時,往回看幾則訊息。
+const REPLY_LOOKBACK_MESSAGES: usize = 20;
+
+/// 最後一則有文字的 Agent 回覆(非 sidechain)的文字,多段文字以換行接起來;`messages` 是對話頁的訊息(每則是 JSON 文字)。
+pub fn latest_reply_text(messages: &[String]) -> Option<String> {
+    messages.iter().rev().find_map(|message| {
+        let message: Value = serde_json::from_str(message).ok()?;
+        if message["role"] != "assistant" || message["isSidechain"].as_bool().unwrap_or(false) {
+            return None;
+        }
+        let texts: Vec<&str> = message["parts"]
+            .as_array()?
+            .iter()
+            .filter(|part| part["type"] == "text")
+            .filter_map(|part| part["text"].as_str())
+            .collect();
+        (!texts.is_empty()).then(|| texts.join("\n"))
+    })
+}
+
+/// 這個 Pane 的 Agent session(herdr 快照裡的 `agent_session`);沒有就是 `None`。
+fn session_of(entry: Option<&Value>) -> Option<AgentSessionInfo> {
+    let entry = entry?;
+    Some(AgentSessionInfo {
+        agent: entry["agent"].as_str()?.to_owned(),
+        cwd: entry["cwd"].as_str().unwrap_or_default().to_owned(),
+        kind: entry["agent_session"]["kind"].as_str().unwrap_or("id").to_owned(),
+        value: entry["agent_session"]["value"].as_str()?.to_owned(),
+    })
+}
+
+/// 對話紀錄裡最後一則 Agent 回覆的文字(預覽去重用);找不到對話紀錄或沒有回覆是 `None`。
+async fn last_reply(environment: &TranscriptEnvironment, session: AgentSessionInfo, kind: AgentKind) -> Option<String> {
+    let environment = environment.clone();
+    blocking(move || {
+        let path = transcript::locate(&environment, &session).ok()?;
+        let (page, _) = conversation::snapshot(&path, kind, REPLY_LOOKBACK_MESSAGES, None).ok()?;
+        latest_reply_text(&page.messages)
+    })
+    .await
+}
+
+/// 對話紀錄記載的 Agent 版本(只在要記診斷時才查);查不到是 `None`。
+async fn agent_version(environment: &TranscriptEnvironment, session: AgentSessionInfo, kind: AgentKind) -> Option<String> {
+    let environment = environment.clone();
+    blocking(move || {
+        let path = transcript::locate(&environment, &session).ok()?;
+        conversation::facts_of(&path, kind).ok()?.agent_version().map(str::to_owned)
+    })
+    .await
 }
 
 /// `pane.screen_state`:讀一次畫面,判讀要的項目。
@@ -459,11 +556,13 @@ pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment:
         .as_array()
         .and_then(|agents| agents.iter().find(|agent| agent["pane_id"] == request.pane_id.as_str()));
     let kind = entry.and_then(|entry| entry["agent"].as_str()).and_then(AgentKind::from_herdr);
+    let profile = profile_of(kind);
+    let session = session_of(entry);
 
     let wanted: HashSet<ScreenStateItem> = request.want.iter().copied().filter(|item| *item != ScreenStateItem::Unrecognized).collect();
     let wants_preview = wanted.contains(&ScreenStateItem::LivePreview);
     let wants_suggestion = wanted.contains(&ScreenStateItem::Suggestion);
-    let reads_suggestion = wants_suggestion && kind == Some(AgentKind::Claude);
+    let reads_suggestion = wants_suggestion && profile.suggestion;
 
     let mut result = PaneScreenStateResult {
         request_id: request.request_id.clone(),
@@ -489,41 +588,44 @@ pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment:
             Err(failure) => return herdr_error(request.request_id, "pane.read", failure),
         };
         if wants_preview {
-            result.live_preview = Some(live_preview(&screen));
+            let mut preview = live_preview(&profile.preview, &screen, None);
+            // 預覽已是最後一則 Agent 回覆的一部分(已寫進對話紀錄)就不再顯示。
+            if preview.state == ScreenReadingState::Text
+                && let (Some(session), Some(kind)) = (session.clone(), kind)
+                && let Some(reply) = last_reply(environment, session, kind).await
+            {
+                preview = live_preview(&profile.preview, &screen, Some(&reply));
+            }
+            result.live_preview = Some(preview);
         }
         if reads_suggestion {
             result.suggestion = Some(suggestion(kind, &screen));
         }
     }
 
-    if result.suggestion.as_ref().is_some_and(|reading| reading.state == ScreenReadingState::Unknown) {
-        let version = agent_version(environment, entry, kind).await;
-        note_unknown(
-            Interpretation::ScreenReading {
-                agent: kind.map_or("other", AgentKind::herdr_name),
-                item: item_name(ScreenStateItem::Suggestion),
-            },
-            version.as_deref(),
-        );
+    let unknown_items: Vec<ScreenStateItem> = [
+        (ScreenStateItem::LivePreview, &result.live_preview),
+        (ScreenStateItem::Suggestion, &result.suggestion),
+    ]
+    .into_iter()
+    .filter(|(_, reading)| reading.as_ref().is_some_and(|reading| reading.state == ScreenReadingState::Unknown))
+    .map(|(item, _)| item)
+    .collect();
+    if !unknown_items.is_empty() {
+        let version = match (session, kind) {
+            (Some(session), Some(kind)) => agent_version(environment, session, kind).await,
+            _ => None,
+        };
+        for item in unknown_items {
+            note_unknown(
+                Interpretation::ScreenReading {
+                    agent: kind.map_or("other", AgentKind::herdr_name),
+                    item: item_name(item),
+                },
+                version.as_deref(),
+            );
+        }
         result.agent_version = version;
     }
     ServerMessage::PaneScreenStateResult(result)
-}
-
-/// 對話紀錄記載的 Agent 版本(只在要記診斷時才查);查不到是 `None`。
-async fn agent_version(environment: &TranscriptEnvironment, entry: Option<&Value>, kind: Option<AgentKind>) -> Option<String> {
-    let entry = entry?;
-    let kind = kind?;
-    let session = AgentSessionInfo {
-        agent: entry["agent"].as_str()?.to_owned(),
-        cwd: entry["cwd"].as_str().unwrap_or_default().to_owned(),
-        kind: entry["agent_session"]["kind"].as_str().unwrap_or("id").to_owned(),
-        value: entry["agent_session"]["value"].as_str()?.to_owned(),
-    };
-    let environment = environment.clone();
-    blocking(move || {
-        let path = transcript::locate(&environment, &session).ok()?;
-        conversation::facts_of(&path, kind).ok()?.agent_version().map(str::to_owned)
-    })
-    .await
 }

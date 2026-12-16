@@ -310,6 +310,7 @@ async fn welcome_declares_the_question_feature_beside_agent_requests() {
             "file_management",
             "question_answers",
             "agent_controls",
+            "agent_controls_switch",
             "screen_requests",
             "pane_screen_state",
             "relay_mode",
