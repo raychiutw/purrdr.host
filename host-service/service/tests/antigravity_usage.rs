@@ -118,7 +118,8 @@ fn wrapper_saves_only_the_fields_it_uses() {
         session["status_line_input"],
         json!({
             "context_window": {"context_window_size": 1048576, "used_percentage": 14.24},
-            "model": {"id": "Gemini 4 Argon (Medium)", "display_name": "Gemini 4 Argon (Medium)", "effort": "medium"}
+            "model": {"id": "Gemini 4 Argon (Medium)", "display_name": "Gemini 4 Argon (Medium)", "effort": "medium"},
+            "version": "1.5.20"
         })
     );
 }
