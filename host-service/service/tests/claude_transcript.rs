@@ -16,7 +16,12 @@ fn parsed(case: &Value) -> Value {
         .into_iter()
         .map(|(_, message)| message)
         .collect();
-    serde_json::to_value(messages).unwrap()
+    wire(messages)
+}
+
+/// 主機送給 app 的訊息(`conversation.*` 的 JSON):含 `uploads`、`toolCall.displayName`、`modelDisplay`(#362)。
+fn wire(messages: Vec<claude_transcript::TranscriptMessage>) -> Value {
+    Value::Array(messages.iter().map(purrdr_host_service::with_display_fields).collect())
 }
 
 #[test]

@@ -81,7 +81,8 @@
               "id": "toolu_019WbtKnwK78iefsMZAHcfa3",
               "input": "swift test --filter CSVExportTests",
               "name": "Bash",
-              "type": "toolCall"
+              "type": "toolCall",
+              "displayName": "Bash"
             }
           ],
           "role": "assistant"
@@ -121,7 +122,8 @@
               "id": "toolu_01Bivcp9nVgGfZwSU8T8fKHy",
               "input": "rg -n 'columns' Sources/Ledger/CSVExport.swift",
               "name": "Bash",
-              "type": "toolCall"
+              "type": "toolCall",
+              "displayName": "Bash"
             }
           ],
           "role": "assistant"
@@ -211,7 +213,8 @@
               "id": "toolu_011ZZRh9k3sNuFbixJ8hA178",
               "input": "rg -n 'note' Sources/Ledger",
               "name": "Bash",
-              "type": "toolCall"
+              "type": "toolCall",
+              "displayName": "Bash"
             }
           ],
           "role": "assistant"
@@ -226,7 +229,8 @@
               "input": "/Users/demo/Projects/ledger/Sources/Ledger/CSVExport.swift",
               "name": "Edit",
               "path": "/Users/demo/Projects/ledger/Sources/Ledger/CSVExport.swift",
-              "type": "toolCall"
+              "type": "toolCall",
+              "displayName": "Edit"
             }
           ],
           "role": "assistant"
@@ -296,7 +300,8 @@
           "role": "assistant"
         }
       ],
-      "name": "錄製的 Claude Code 2.1.3xx 對話(session.jsonl,去識別化)"
+      "name": "錄製的 Claude Code 2.1.3xx 對話(session.jsonl,去識別化)",
+      "displayBasis": "toolCall.displayName 依 Conversation.displayName(ofTool:)(mcp__X__Y 顯示為「X Y」,其餘原樣);uploads 依 UploadedImages.extract(拿掉 [Image #N] 標記與來源註記、圖片區塊與路徑取較大者計張數),規則見 protocol/tool-display-name-cases.json 與 upload-list-cases.json"
     },
     {
       "lines": [
@@ -410,7 +415,8 @@
               "id": "toolu_demo_d03",
               "input": "content: Also compare their memory use on a 50 MB file.\nmessage: Also compare their memory use on a 50 MB file.\nrecipient: ad3e0000000000001\nrecipient_kind: agent\nsummary: Also check memory use\nto: ad3e0000000000001\ntype: message",
               "name": "SendMessage",
-              "type": "toolCall"
+              "type": "toolCall",
+              "displayName": "SendMessage"
             }
           ],
           "role": "assistant"
@@ -452,7 +458,8 @@
           "role": "system"
         }
       ],
-      "name": "錄製的委派:subagent、背景 agent、workflow、任務通知(delegation.jsonl)"
+      "name": "錄製的委派:subagent、背景 agent、workflow、任務通知(delegation.jsonl)",
+      "displayBasis": "toolCall.displayName 依 Conversation.displayName(ofTool:)(mcp__X__Y 顯示為「X Y」,其餘原樣);uploads 依 UploadedImages.extract(拿掉 [Image #N] 標記與來源註記、圖片區塊與路徑取較大者計張數),規則見 protocol/tool-display-name-cases.json 與 upload-list-cases.json"
     },
     {
       "lines": [
@@ -693,7 +700,8 @@
               "input": "C:\\Users\\demo\\Projects\\ledger\\notes.txt",
               "name": "Write",
               "path": "C:\\Users\\demo\\Projects\\ledger\\notes.txt",
-              "type": "toolCall"
+              "type": "toolCall",
+              "displayName": "Write"
             }
           ],
           "role": "assistant"
@@ -733,7 +741,8 @@
               "input": "C:\\Users\\demo\\Projects\\ledger\\notes.txt",
               "name": "Edit",
               "path": "C:\\Users\\demo\\Projects\\ledger\\notes.txt",
-              "type": "toolCall"
+              "type": "toolCall",
+              "displayName": "Edit"
             }
           ],
           "role": "assistant"
@@ -788,7 +797,8 @@
               "input": "C:\\Users\\demo\\Projects\\ledger\\orange.png",
               "name": "Read",
               "path": "C:\\Users\\demo\\Projects\\ledger\\orange.png",
-              "type": "toolCall"
+              "type": "toolCall",
+              "displayName": "Read"
             }
           ],
           "role": "assistant"
@@ -828,7 +838,8 @@
               "input": "C:\\Users\\demo\\Projects\\ledger\\teal.jpg",
               "name": "Read",
               "path": "C:\\Users\\demo\\Projects\\ledger\\teal.jpg",
-              "type": "toolCall"
+              "type": "toolCall",
+              "displayName": "Read"
             }
           ],
           "role": "assistant"
@@ -867,7 +878,8 @@
               "id": "toolu_demo_f05",
               "input": "",
               "name": "mcp__shot__take_screenshot",
-              "type": "toolCall"
+              "type": "toolCall",
+              "displayName": "shot take_screenshot"
             }
           ],
           "role": "assistant"
@@ -925,7 +937,8 @@
               "input": "C:\\Users\\demo\\Projects\\ledger\\notes.txt",
               "name": "Write",
               "path": "C:\\Users\\demo\\Projects\\ledger\\notes.txt",
-              "type": "toolCall"
+              "type": "toolCall",
+              "displayName": "Write"
             }
           ],
           "role": "assistant"
@@ -965,7 +978,8 @@
               "input": "C:\\Users\\demo\\Projects\\ledger\\wide.png",
               "name": "Read",
               "path": "C:\\Users\\demo\\Projects\\ledger\\wide.png",
-              "type": "toolCall"
+              "type": "toolCall",
+              "displayName": "Read"
             }
           ],
           "role": "assistant"
@@ -1008,7 +1022,8 @@
           "role": "assistant"
         }
       ],
-      "name": "錄製的寫檔、改檔、讀圖片、工具帶圖(agent-files.jsonl)"
+      "name": "錄製的寫檔、改檔、讀圖片、工具帶圖(agent-files.jsonl)",
+      "displayBasis": "toolCall.displayName 依 Conversation.displayName(ofTool:)(mcp__X__Y 顯示為「X Y」,其餘原樣);uploads 依 UploadedImages.extract(拿掉 [Image #N] 標記與來源註記、圖片區塊與路徑取較大者計張數),規則見 protocol/tool-display-name-cases.json 與 upload-list-cases.json"
     },
     {
       "lines": [
@@ -1138,7 +1153,8 @@
             {
               "input": "rg -n 'note' Sources/Ledger",
               "name": "Bash",
-              "type": "toolCall"
+              "type": "toolCall",
+              "displayName": "Bash"
             }
           ],
           "role": "assistant"
@@ -1157,7 +1173,8 @@
           "role": "user"
         }
       ],
-      "name": "沒有 id 的工具呼叫與結果"
+      "name": "沒有 id 的工具呼叫與結果",
+      "displayBasis": "toolCall.displayName 依 Conversation.displayName(ofTool:)(mcp__X__Y 顯示為「X Y」,其餘原樣);uploads 依 UploadedImages.extract(拿掉 [Image #N] 標記與來源註記、圖片區塊與路徑取較大者計張數),規則見 protocol/tool-display-name-cases.json 與 upload-list-cases.json"
     },
     {
       "lines": [
@@ -1634,49 +1651,57 @@
               "input": "/Users/demo/a.txt",
               "name": "Read",
               "path": "/Users/demo/a.txt",
-              "type": "toolCall"
+              "type": "toolCall",
+              "displayName": "Read"
             },
             {
               "id": "t-grep",
               "input": "/Users/demo",
               "name": "Grep",
               "path": "/Users/demo",
-              "type": "toolCall"
+              "type": "toolCall",
+              "displayName": "Grep"
             },
             {
               "id": "t-mcp",
               "input": "alpha: 3\nhalf: 1.5\nnested: {\"a\":[1,\"e\"],\"b\":\"c\\/d\"}\nnone: null\nzeta: z",
               "name": "mcp__x__y",
-              "type": "toolCall"
+              "type": "toolCall",
+              "displayName": "x y"
             },
             {
               "id": "t-long",
               "input": "https://example.com/pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp…",
               "name": "WebFetch",
-              "type": "toolCall"
+              "type": "toolCall",
+              "displayName": "WebFetch"
             },
             {
               "id": "t-empty",
               "input": "",
               "name": "Noop",
-              "type": "toolCall"
+              "type": "toolCall",
+              "displayName": "Noop"
             },
             {
               "id": "t-weird",
               "input": "",
               "name": "Weird",
-              "type": "toolCall"
+              "type": "toolCall",
+              "displayName": "Weird"
             },
             {
               "input": "ls",
               "name": "",
-              "type": "toolCall"
+              "type": "toolCall",
+              "displayName": ""
             }
           ],
           "role": "assistant"
         }
       ],
-      "name": "工具輸入預覽：常用欄位優先、其餘依鍵排序列出、2000 字截斷;路徑取自檔案欄位"
+      "name": "工具輸入預覽：常用欄位優先、其餘依鍵排序列出、2000 字截斷;路徑取自檔案欄位",
+      "displayBasis": "toolCall.displayName 依 Conversation.displayName(ofTool:)(mcp__X__Y 顯示為「X Y」,其餘原樣);uploads 依 UploadedImages.extract(拿掉 [Image #N] 標記與來源註記、圖片區塊與路徑取較大者計張數),規則見 protocol/tool-display-name-cases.json 與 upload-list-cases.json"
     },
     {
       "lines": [
@@ -1696,13 +1721,15 @@
               "id": "s2",
               "input": "skill: ",
               "name": "Skill",
-              "type": "toolCall"
+              "type": "toolCall",
+              "displayName": "Skill"
             }
           ],
           "role": "assistant"
         }
       ],
-      "name": "Skill 工具成為 skill;沒有名稱時是一般工具"
+      "name": "Skill 工具成為 skill;沒有名稱時是一般工具",
+      "displayBasis": "toolCall.displayName 依 Conversation.displayName(ofTool:)(mcp__X__Y 顯示為「X Y」,其餘原樣);uploads 依 UploadedImages.extract(拿掉 [Image #N] 標記與來源註記、圖片區塊與路徑取較大者計張數),規則見 protocol/tool-display-name-cases.json 與 upload-list-cases.json"
     },
     {
       "lines": [
@@ -1762,7 +1789,8 @@
           "role": "assistant"
         }
       ],
-      "name": "委派呼叫:Agent／Task 的欄位與背景旗標,Workflow 的 meta 與 scriptPath 名稱"
+      "name": "委派呼叫:Agent／Task 的欄位與背景旗標,Workflow 的 meta 與 scriptPath 名稱",
+      "displayBasis": "委派片段 modelDisplay 依 TranscriptMetadata.displayName(ofModel:):別名 haiku 不是 claude- 開頭,原樣;規則見 protocol/model-display-cases.json"
     },
     {
       "lines": [
@@ -1915,7 +1943,13 @@
               "type": "images"
             }
           ],
-          "role": "user"
+          "role": "user",
+          "uploads": {
+            "state": "found",
+            "text": "看圖",
+            "image_count": 2,
+            "items": []
+          }
         },
         {
           "date": "2026-11-22T05:01:00.123Z",
@@ -1944,7 +1978,8 @@
           "role": "user"
         }
       ],
-      "name": "使用者的圖片計數、工具結果(字串與區塊)、錯誤旗標、超過 4000 字才截斷"
+      "name": "使用者的圖片計數、工具結果(字串與區塊)、錯誤旗標、超過 4000 字才截斷",
+      "displayBasis": "toolCall.displayName 依 Conversation.displayName(ofTool:)(mcp__X__Y 顯示為「X Y」,其餘原樣);uploads 依 UploadedImages.extract(拿掉 [Image #N] 標記與來源註記、圖片區塊與路徑取較大者計張數),規則見 protocol/tool-display-name-cases.json 與 upload-list-cases.json"
     },
     {
       "lines": [
@@ -2178,9 +2213,16 @@
               "type": "images",
               "count": 1
             }
-          ]
+          ],
+          "uploads": {
+            "state": "found",
+            "text": "附檔",
+            "image_count": 1,
+            "items": []
+          }
         }
-      ]
+      ],
+      "displayBasis": "toolCall.displayName 依 Conversation.displayName(ofTool:)(mcp__X__Y 顯示為「X Y」,其餘原樣);uploads 依 UploadedImages.extract(拿掉 [Image #N] 標記與來源註記、圖片區塊與路徑取較大者計張數),規則見 protocol/tool-display-name-cases.json 與 upload-list-cases.json"
     },
     {
       "name": "改檔 patch 的字數上限：剛好用滿 20000 字完整保留，超出 1 字才截斷",
@@ -2466,9 +2508,21 @@
               "type": "images",
               "count": 1
             }
-          ]
+          ],
+          "uploads": {
+            "state": "found",
+            "text": "這張圖是什麼",
+            "image_count": 1,
+            "items": [
+              {
+                "kind": "image",
+                "path": "/Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/1.png"
+              }
+            ]
+          }
         }
-      ]
+      ],
+      "displayBasis": "toolCall.displayName 依 Conversation.displayName(ofTool:)(mcp__X__Y 顯示為「X Y」,其餘原樣);uploads 依 UploadedImages.extract(拿掉 [Image #N] 標記與來源註記、圖片區塊與路徑取較大者計張數),規則見 protocol/tool-display-name-cases.json 與 upload-list-cases.json"
     },
     {
       "name": "App 上傳多張圖(#213):來源註記依 [Image #N] 的順序排列(每張一筆 isMeta,或一筆含多個區塊)",
@@ -2504,9 +2558,29 @@
               "type": "images",
               "count": 3
             }
-          ]
+          ],
+          "uploads": {
+            "state": "found",
+            "text": "比較這三張",
+            "image_count": 3,
+            "items": [
+              {
+                "kind": "image",
+                "path": "/Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/1.png"
+              },
+              {
+                "kind": "image",
+                "path": "/Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/2.png"
+              },
+              {
+                "kind": "image",
+                "path": "/Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/3.png"
+              }
+            ]
+          }
         }
-      ]
+      ],
+      "displayBasis": "toolCall.displayName 依 Conversation.displayName(ofTool:)(mcp__X__Y 顯示為「X Y」,其餘原樣);uploads 依 UploadedImages.extract(拿掉 [Image #N] 標記與來源註記、圖片區塊與路徑取較大者計張數),規則見 protocol/tool-display-name-cases.json 與 upload-list-cases.json"
     },
     {
       "name": "App 上傳的圖(#213):沒有 promptId 時用 parentUuid 對回 prompt",
@@ -2533,9 +2607,21 @@
               "type": "images",
               "count": 1
             }
-          ]
+          ],
+          "uploads": {
+            "state": "found",
+            "text": "看這個",
+            "image_count": 1,
+            "items": [
+              {
+                "kind": "image",
+                "path": "/Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/1.png"
+              }
+            ]
+          }
         }
-      ]
+      ],
+      "displayBasis": "toolCall.displayName 依 Conversation.displayName(ofTool:)(mcp__X__Y 顯示為「X Y」,其餘原樣);uploads 依 UploadedImages.extract(拿掉 [Image #N] 標記與來源註記、圖片區塊與路徑取較大者計張數),規則見 protocol/tool-display-name-cases.json 與 upload-list-cases.json"
     },
     {
       "name": "舊格式(#213):來源註記與圖片在同一筆，維持原樣",
@@ -2561,9 +2647,21 @@
               "type": "images",
               "count": 1
             }
-          ]
+          ],
+          "uploads": {
+            "state": "found",
+            "text": "舊格式",
+            "image_count": 1,
+            "items": [
+              {
+                "kind": "image",
+                "path": "/Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/1.png"
+              }
+            ]
+          }
         }
-      ]
+      ],
+      "displayBasis": "toolCall.displayName 依 Conversation.displayName(ofTool:)(mcp__X__Y 顯示為「X Y」,其餘原樣);uploads 依 UploadedImages.extract(拿掉 [Image #N] 標記與來源註記、圖片區塊與路徑取較大者計張數),規則見 protocol/tool-display-name-cases.json 與 upload-list-cases.json"
     },
     {
       "name": "來源註記對不到 prompt(#213):照舊丟掉，不多空泡泡;其他 isMeta(skill 說明、座標縮放註記)不受影響",
@@ -2588,7 +2686,13 @@
               "type": "images",
               "count": 1
             }
-          ]
+          ],
+          "uploads": {
+            "state": "found",
+            "text": "看圖",
+            "image_count": 1,
+            "items": []
+          }
         },
         {
           "id": "00000000-0000-4000-8000-000000000142",
@@ -2602,7 +2706,8 @@
             }
           ]
         }
-      ]
+      ],
+      "displayBasis": "toolCall.displayName 依 Conversation.displayName(ofTool:)(mcp__X__Y 顯示為「X Y」,其餘原樣);uploads 依 UploadedImages.extract(拿掉 [Image #N] 標記與來源註記、圖片區塊與路徑取較大者計張數),規則見 protocol/tool-display-name-cases.json 與 upload-list-cases.json"
     },
     {
       "name": "rewind(#201):改過的 prompt 兩條分支，只留目前(最後一行回溯 parentUuid)的那條",
@@ -2724,7 +2829,8 @@
               "type": "toolCall",
               "id": "toolu_a",
               "name": "Bash",
-              "input": "ls"
+              "input": "ls",
+              "displayName": "Bash"
             }
           ]
         },
@@ -2737,7 +2843,8 @@
               "type": "toolCall",
               "id": "toolu_b",
               "name": "Bash",
-              "input": "pwd"
+              "input": "pwd",
+              "displayName": "Bash"
             }
           ]
         },
@@ -2778,7 +2885,8 @@
             }
           ]
         }
-      ]
+      ],
+      "displayBasis": "toolCall.displayName 依 Conversation.displayName(ofTool:)(mcp__X__Y 顯示為「X Y」,其餘原樣);uploads 依 UploadedImages.extract(拿掉 [Image #N] 標記與來源註記、圖片區塊與路徑取較大者計張數),規則見 protocol/tool-display-name-cases.json 與 upload-list-cases.json"
     },
     {
       "name": "rewind(#201):compact 邊界(parentUuid 為 null、logicalParentUuid 接回)不切斷鏈，邊界前的舊分支仍被丟掉",
@@ -2928,9 +3036,21 @@
               "type": "images",
               "count": 1
             }
-          ]
+          ],
+          "uploads": {
+            "state": "found",
+            "text": "這張圖是什麼",
+            "image_count": 1,
+            "items": [
+              {
+                "kind": "image",
+                "path": "/Users/demo/.claude/image-cache/0000c1a0-0000-4000-8000-000000000001/1.png"
+              }
+            ]
+          }
         }
-      ]
+      ],
+      "displayBasis": "toolCall.displayName 依 Conversation.displayName(ofTool:)(mcp__X__Y 顯示為「X Y」,其餘原樣);uploads 依 UploadedImages.extract(拿掉 [Image #N] 標記與來源註記、圖片區塊與路徑取較大者計張數),規則見 protocol/tool-display-name-cases.json 與 upload-list-cases.json"
     },
     {
       "name": "分批到達(#241):沒有來源註記時,下一則 assistant 放出被扣住的 prompt,順序不變",
@@ -2961,7 +3081,13 @@
               "type": "images",
               "count": 1
             }
-          ]
+          ],
+          "uploads": {
+            "state": "found",
+            "text": "這張圖是什麼",
+            "image_count": 1,
+            "items": []
+          }
         },
         {
           "id": "00000000-0000-4000-8000-000000000103",
@@ -2975,7 +3101,8 @@
             }
           ]
         }
-      ]
+      ],
+      "displayBasis": "toolCall.displayName 依 Conversation.displayName(ofTool:)(mcp__X__Y 顯示為「X Y」,其餘原樣);uploads 依 UploadedImages.extract(拿掉 [Image #N] 標記與來源註記、圖片區塊與路徑取較大者計張數),規則見 protocol/tool-display-name-cases.json 與 upload-list-cases.json"
     },
     {
       "name": "分批到達(#241):註記一直沒來,settle 放出被扣住的 prompt(settle:true)",
@@ -3003,9 +3130,16 @@
               "type": "images",
               "count": 1
             }
-          ]
+          ],
+          "uploads": {
+            "state": "found",
+            "text": "這張圖是什麼",
+            "image_count": 1,
+            "items": []
+          }
         }
-      ]
+      ],
+      "displayBasis": "toolCall.displayName 依 Conversation.displayName(ofTool:)(mcp__X__Y 顯示為「X Y」,其餘原樣);uploads 依 UploadedImages.extract(拿掉 [Image #N] 標記與來源註記、圖片區塊與路徑取較大者計張數),規則見 protocol/tool-display-name-cases.json 與 upload-list-cases.json"
     },
     {
       "name": "委派結果(#343):Workflow 啟動帶 run id",
@@ -3440,7 +3574,8 @@
               "type": "toolCall",
               "id": "toolu_dl_1",
               "name": "SendMessage",
-              "input": "message: m\nto: x"
+              "input": "message: m\nto: x",
+              "displayName": "SendMessage"
             }
           ]
         },
@@ -3462,7 +3597,8 @@
             }
           ]
         }
-      ]
+      ],
+      "displayBasis": "toolCall.displayName 依 Conversation.displayName(ofTool:)(mcp__X__Y 顯示為「X Y」,其餘原樣);uploads 依 UploadedImages.extract(拿掉 [Image #N] 標記與來源註記、圖片區塊與路徑取較大者計張數),規則見 protocol/tool-display-name-cases.json 與 upload-list-cases.json"
     },
     {
       "name": "委派結果(#343):失敗的前景 agent 仍帶 usage 與報告",
@@ -3533,7 +3669,8 @@
               "type": "toolCall",
               "id": "toolu_dl_1",
               "name": "SendMessage",
-              "input": "message: m\nto: x"
+              "input": "message: m\nto: x",
+              "displayName": "SendMessage"
             }
           ]
         },
@@ -3554,7 +3691,8 @@
             }
           ]
         }
-      ]
+      ],
+      "displayBasis": "toolCall.displayName 依 Conversation.displayName(ofTool:)(mcp__X__Y 顯示為「X Y」,其餘原樣);uploads 依 UploadedImages.extract(拿掉 [Image #N] 標記與來源註記、圖片區塊與路徑取較大者計張數),規則見 protocol/tool-display-name-cases.json 與 upload-list-cases.json"
     },
     {
       "name": "委派結果(#343):非委派工具(Bash)的結果含 Async agent launched 字樣不帶 delegation",
@@ -3576,7 +3714,8 @@
               "type": "toolCall",
               "id": "toolu_dl_1",
               "name": "Bash",
-              "input": "echo hi"
+              "input": "echo hi",
+              "displayName": "Bash"
             }
           ]
         },
@@ -3594,7 +3733,8 @@
             }
           ]
         }
-      ]
+      ],
+      "displayBasis": "toolCall.displayName 依 Conversation.displayName(ofTool:)(mcp__X__Y 顯示為「X Y」,其餘原樣);uploads 依 UploadedImages.extract(拿掉 [Image #N] 標記與來源註記、圖片區塊與路徑取較大者計張數),規則見 protocol/tool-display-name-cases.json 與 upload-list-cases.json"
     },
     {
       "name": "委派結果(#343):非委派工具(Read)的結果含 agentId: 與 usage 字樣不帶 delegation",
@@ -3617,7 +3757,8 @@
               "id": "toolu_dl_1",
               "name": "Read",
               "input": "/tmp/a.txt",
-              "path": "/tmp/a.txt"
+              "path": "/tmp/a.txt",
+              "displayName": "Read"
             }
           ]
         },
@@ -3635,7 +3776,8 @@
             }
           ]
         }
-      ]
+      ],
+      "displayBasis": "toolCall.displayName 依 Conversation.displayName(ofTool:)(mcp__X__Y 顯示為「X Y」,其餘原樣);uploads 依 UploadedImages.extract(拿掉 [Image #N] 標記與來源註記、圖片區塊與路徑取較大者計張數),規則見 protocol/tool-display-name-cases.json 與 upload-list-cases.json"
     },
     {
       "name": "委派結果(#343):非委派工具(Bash)的結果含 resumedAgentId 不帶 delegation",
@@ -3657,7 +3799,8 @@
               "type": "toolCall",
               "id": "toolu_dl_1",
               "name": "Bash",
-              "input": "echo hi"
+              "input": "echo hi",
+              "displayName": "Bash"
             }
           ]
         },
@@ -3675,7 +3818,8 @@
             }
           ]
         }
-      ]
+      ],
+      "displayBasis": "toolCall.displayName 依 Conversation.displayName(ofTool:)(mcp__X__Y 顯示為「X Y」,其餘原樣);uploads 依 UploadedImages.extract(拿掉 [Image #N] 標記與來源註記、圖片區塊與路徑取較大者計張數),規則見 protocol/tool-display-name-cases.json 與 upload-list-cases.json"
     },
     {
       "name": "委派結果(#343):非委派工具(Bash)的結果含 hand-back 字樣不帶 delegation",
@@ -3697,7 +3841,8 @@
               "type": "toolCall",
               "id": "toolu_dl_1",
               "name": "Bash",
-              "input": "echo hi"
+              "input": "echo hi",
+              "displayName": "Bash"
             }
           ]
         },
@@ -3712,6 +3857,261 @@
               "callId": "toolu_dl_1",
               "text": "The report follows:\n  x",
               "isError": false
+            }
+          ]
+        }
+      ],
+      "displayBasis": "toolCall.displayName 依 Conversation.displayName(ofTool:)(mcp__X__Y 顯示為「X Y」,其餘原樣);uploads 依 UploadedImages.extract(拿掉 [Image #N] 標記與來源註記、圖片區塊與路徑取較大者計張數),規則見 protocol/tool-display-name-cases.json 與 upload-list-cases.json"
+    },
+    {
+      "name": "工具顯示名稱(#362):mcp__ 工具顯示成「伺服器 工具」,其他名稱原樣",
+      "basis": "protocol/tool-display-name-cases.json 的規則(Conversation.displayName(ofTool:));mcp__github__create_issue → github create_issue、mcp__plugin_a__server__tool 三段全部接上、mcp__a____b 空段省略、單底線留著;Bash 與 Read 原樣",
+      "lines": [
+        "{\"type\":\"assistant\",\"uuid\":\"t362-mcp\",\"timestamp\":\"2026-12-17T01:00:00.000Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}},{\"type\":\"tool_use\",\"id\":\"t2\",\"name\":\"mcp__github__create_issue\",\"input\":{\"title\":\"x\"}},{\"type\":\"tool_use\",\"id\":\"t3\",\"name\":\"mcp__plugin_a__server__tool\",\"input\":{\"q\":\"1\"}},{\"type\":\"tool_use\",\"id\":\"t4\",\"name\":\"mcp__my_server__do_it\",\"input\":{\"q\":\"1\"}},{\"type\":\"tool_use\",\"id\":\"t5\",\"name\":\"mcp__a____b\",\"input\":{\"q\":\"1\"}}]}}"
+      ],
+      "messages": [
+        {
+          "id": "t362-mcp",
+          "role": "assistant",
+          "date": "2026-12-17T01:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "toolCall",
+              "id": "t1",
+              "name": "Bash",
+              "displayName": "Bash",
+              "input": "ls"
+            },
+            {
+              "type": "toolCall",
+              "id": "t2",
+              "name": "mcp__github__create_issue",
+              "displayName": "github create_issue",
+              "input": "title: x"
+            },
+            {
+              "type": "toolCall",
+              "id": "t3",
+              "name": "mcp__plugin_a__server__tool",
+              "displayName": "plugin_a server tool",
+              "input": "q: 1"
+            },
+            {
+              "type": "toolCall",
+              "id": "t4",
+              "name": "mcp__my_server__do_it",
+              "displayName": "my_server do_it",
+              "input": "q: 1"
+            },
+            {
+              "type": "toolCall",
+              "id": "t5",
+              "name": "mcp__a____b",
+              "displayName": "a b",
+              "input": "q: 1"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "上傳清單(#362):Codex 的路徑行,圖片與檔案依出現順序,資料夾外的路徑留在文字",
+      "basis": "upload-list-cases「image-and-file-in-appearance-order」「non-image-upload-files-become-file-items」:上傳資料夾底下的圖片行是 image、其他副檔名是 file,資料夾外的 /Users/me/other/secret.pdf 留在文字;image_count 只算圖片路徑",
+      "lines": [
+        "{\"type\":\"user\",\"uuid\":\"t362-up1\",\"timestamp\":\"2026-12-17T01:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"整理這些\\n\\n/var/folders/zz/demo/T/purrdr-uploads-501/report-1.pdf\\n/var/folders/zz/demo/T/purrdr-uploads-501/a-1.png\\n/Users/me/other/secret.pdf\"}}"
+      ],
+      "messages": [
+        {
+          "id": "t362-up1",
+          "role": "user",
+          "date": "2026-12-17T01:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "整理這些\n\n/var/folders/zz/demo/T/purrdr-uploads-501/report-1.pdf\n/var/folders/zz/demo/T/purrdr-uploads-501/a-1.png\n/Users/me/other/secret.pdf"
+            }
+          ],
+          "uploads": {
+            "state": "found",
+            "text": "整理這些\n\n/Users/me/other/secret.pdf",
+            "image_count": 1,
+            "items": [
+              {
+                "kind": "file",
+                "path": "/var/folders/zz/demo/T/purrdr-uploads-501/report-1.pdf"
+              },
+              {
+                "kind": "image",
+                "path": "/var/folders/zz/demo/T/purrdr-uploads-501/a-1.png"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "上傳清單(#362):Windows 上傳檔案(資料夾含空白)只有檔案時沒有文字、沒有圖片",
+      "basis": "upload-list-cases「windows-file-with-spaces」「file-only-prompt-has-empty-text」:Windows 磁碟機路徑允許空白,檔案是 file、image_count 0、只有路徑行時 text 是空字串",
+      "lines": [
+        "{\"type\":\"user\",\"uuid\":\"t362-up2\",\"timestamp\":\"2026-12-17T01:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"Data\\n\\nC:\\\\Users\\\\Demo User\\\\AppData\\\\Local\\\\Temp\\\\purrdr-uploads\\\\data-3.csv\"}}",
+        "{\"type\":\"user\",\"uuid\":\"t362-up3\",\"timestamp\":\"2026-12-17T01:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"C:\\\\Users\\\\Demo User\\\\AppData\\\\Local\\\\Temp\\\\purrdr-uploads\\\\data-4.csv\"}}"
+      ],
+      "messages": [
+        {
+          "id": "t362-up2",
+          "role": "user",
+          "date": "2026-12-17T01:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "Data\n\nC:\\Users\\Demo User\\AppData\\Local\\Temp\\purrdr-uploads\\data-3.csv"
+            }
+          ],
+          "uploads": {
+            "state": "found",
+            "text": "Data",
+            "image_count": 0,
+            "items": [
+              {
+                "kind": "file",
+                "path": "C:\\Users\\Demo User\\AppData\\Local\\Temp\\purrdr-uploads\\data-3.csv"
+              }
+            ]
+          }
+        },
+        {
+          "id": "t362-up3",
+          "role": "user",
+          "date": "2026-12-17T01:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "C:\\Users\\Demo User\\AppData\\Local\\Temp\\purrdr-uploads\\data-4.csv"
+            }
+          ],
+          "uploads": {
+            "state": "found",
+            "text": "",
+            "image_count": 0,
+            "items": [
+              {
+                "kind": "file",
+                "path": "C:\\Users\\Demo User\\AppData\\Local\\Temp\\purrdr-uploads\\data-4.csv"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "上傳清單(#362):看不懂的來源註記回 unknown,沒有上傳相關內容的訊息不帶 uploads",
+      "basis": "upload-list-cases「empty-source-note-is-unknown」「plain-text-has-no-reading」:[Image: source: ] 抽不出路徑是 unknown(只有 state,text 退回原文由 app 顯示);一般文字不帶 uploads",
+      "lines": [
+        "{\"type\":\"user\",\"uuid\":\"t362-up4\",\"timestamp\":\"2026-12-17T01:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Look\\n\\n[Image: source: ]\"},{\"type\":\"image\",\"source\":{}}]}}",
+        "{\"type\":\"user\",\"uuid\":\"t362-up5\",\"timestamp\":\"2026-12-17T01:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"只是一個問題\"}}"
+      ],
+      "messages": [
+        {
+          "id": "t362-up4",
+          "role": "user",
+          "date": "2026-12-17T01:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "Look\n\n[Image: source: ]"
+            },
+            {
+              "type": "images",
+              "count": 1
+            }
+          ],
+          "uploads": {
+            "state": "unknown"
+          }
+        },
+        {
+          "id": "t362-up5",
+          "role": "user",
+          "date": "2026-12-17T01:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "只是一個問題"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "委派模型顯示名稱(#362):claude- 模型排成「家族 版本」,別名與非 Claude 原樣(去 provider/ 前綴)",
+      "basis": "model-display-cases:claude-opus-4-1-20250805 → Opus 4.1(日期尾碼不算版本)、claude-3-5-sonnet-20241022 → Sonnet 3.5(舊式版本在前)、anthropic/claude-opus-5-5[1m] → Opus 5.5(去 provider/ 與 [..])、opus 別名原樣、openai/gpt-5 → gpt-5(非 Claude 只去 provider/ 前綴)",
+      "lines": [
+        "{\"type\":\"assistant\",\"uuid\":\"t362-dlg\",\"timestamp\":\"2026-12-17T01:00:00.000Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"d1\",\"name\":\"Agent\",\"input\":{\"description\":\"a\",\"model\":\"claude-opus-4-1-20250805\",\"prompt\":\"p\"}},{\"type\":\"tool_use\",\"id\":\"d2\",\"name\":\"Task\",\"input\":{\"description\":\"b\",\"model\":\"claude-3-5-sonnet-20241022\",\"prompt\":\"p\"}},{\"type\":\"tool_use\",\"id\":\"d3\",\"name\":\"Agent\",\"input\":{\"description\":\"c\",\"model\":\"anthropic/claude-opus-5-5[1m]\",\"prompt\":\"p\"}},{\"type\":\"tool_use\",\"id\":\"d4\",\"name\":\"Agent\",\"input\":{\"description\":\"d\",\"model\":\"opus\",\"prompt\":\"p\"}},{\"type\":\"tool_use\",\"id\":\"d5\",\"name\":\"Agent\",\"input\":{\"description\":\"e\",\"model\":\"openai/gpt-5\",\"prompt\":\"p\"}},{\"type\":\"tool_use\",\"id\":\"d6\",\"name\":\"Agent\",\"input\":{\"description\":\"f\",\"prompt\":\"p\"}}]}}"
+      ],
+      "messages": [
+        {
+          "id": "t362-dlg",
+          "role": "assistant",
+          "date": "2026-12-17T01:00:00.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "delegation",
+              "kind": "subagent",
+              "callId": "d1",
+              "title": "a",
+              "model": "claude-opus-4-1-20250805",
+              "modelDisplay": "Opus 4.1",
+              "isBackground": false
+            },
+            {
+              "type": "delegation",
+              "kind": "subagent",
+              "callId": "d2",
+              "title": "b",
+              "model": "claude-3-5-sonnet-20241022",
+              "modelDisplay": "Sonnet 3.5",
+              "isBackground": false
+            },
+            {
+              "type": "delegation",
+              "kind": "subagent",
+              "callId": "d3",
+              "title": "c",
+              "model": "anthropic/claude-opus-5-5[1m]",
+              "modelDisplay": "Opus 5.5",
+              "isBackground": false
+            },
+            {
+              "type": "delegation",
+              "kind": "subagent",
+              "callId": "d4",
+              "title": "d",
+              "model": "opus",
+              "modelDisplay": "opus",
+              "isBackground": false
+            },
+            {
+              "type": "delegation",
+              "kind": "subagent",
+              "callId": "d5",
+              "title": "e",
+              "model": "openai/gpt-5",
+              "modelDisplay": "gpt-5",
+              "isBackground": false
+            },
+            {
+              "type": "delegation",
+              "kind": "subagent",
+              "callId": "d6",
+              "title": "f",
+              "isBackground": false
             }
           ]
         }

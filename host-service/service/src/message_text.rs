@@ -38,7 +38,7 @@ const PEM_DASHES: &str = "-----";
 /// 訊息送給 app 的 JSON 文字。`first_result_ordinal` 是這則訊息第一個工具結果在它那一行裡的序號,`source_of` 依序號給來源位置
 /// (截斷的工具結果才會帶 `truncated` 與 `source`,raychiutw/purrdr.host#200)。
 pub(crate) fn message_text(message: &TranscriptMessage, first_result_ordinal: usize, source_of: &dyn Fn(usize) -> Option<String>) -> String {
-    let mut value = serde_json::to_value(message).expect("訊息可序列化");
+    let mut value = with_display_fields(message);
     if let Some(parts) = value.get_mut("parts").and_then(Value::as_array_mut) {
         let mut ordinal = first_result_ordinal;
         for part in parts.iter_mut() {
@@ -47,21 +47,30 @@ pub(crate) fn message_text(message: &TranscriptMessage, first_result_ordinal: us
                 ordinal += 1;
             } else {
                 trim_tool_output(part);
-                if part["type"] == "toolCall"
-                    && let Some(name) = part["name"].as_str()
-                {
-                    // 工具顯示名稱由主機排出(#349);app 不拆 mcp__ 前綴。
-                    part["displayName"] = Value::String(crate::tool_display::display_name(name));
-                }
             }
         }
     }
-    // 使用者訊息的上傳清單(圖片與檔案)由主機標出(#349);app 不比對 [Image #N] 與上傳路徑行。
+    redact_strings(&mut value);
+    serde_json::to_string(&value).expect("訊息可序列化")
+}
+
+/// 訊息的 JSON,多帶主機判讀的顯示欄位(#349、#362):`toolCall.displayName`(app 不拆 mcp__ 前綴)與使用者訊息的 `uploads`
+/// (app 不比對 [Image #N] 與上傳路徑行);委派片段的 `modelDisplay` 在解析時就帶。共用案例測試比對這一層。
+pub fn with_display_fields(message: &TranscriptMessage) -> Value {
+    let mut value = serde_json::to_value(message).expect("訊息可序列化");
+    if let Some(parts) = value.get_mut("parts").and_then(Value::as_array_mut) {
+        for part in parts.iter_mut() {
+            if part["type"] == "toolCall"
+                && let Some(name) = part["name"].as_str()
+            {
+                part["displayName"] = Value::String(crate::tool_display::display_name(name));
+            }
+        }
+    }
     if let Some(reading) = crate::upload_list::of_message(message) {
         value["uploads"] = serde_json::to_value(reading).expect("判讀可序列化");
     }
-    redact_strings(&mut value);
-    serde_json::to_string(&value).expect("訊息可序列化")
+    value
 }
 
 /// 工具結果:先遮蔽全文再截摘錄(機密不會被摘錄的切點切成沒遮到的前綴);被截斷時帶 `truncated` 與來源位置。
@@ -181,4 +190,34 @@ fn private_key_length(rest: &str) -> Option<usize> {
         })
         .unwrap_or(rest.len());
     Some(end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// 送給 app 的訊息文字(`message_text`)一定帶 `uploads`、`toolCall.displayName`、`modelDisplay`,
+    /// 不繞過 `with_display_fields`(#362)。
+    #[test]
+    fn the_wire_text_carries_the_display_fields() {
+        let lines = [
+            json!({"type": "user", "uuid": "u1", "message": {"role": "user", "content": [
+                {"type": "text", "text": "看圖\n\n/tmp/purrdr-uploads-501/a-1.png"}]}}),
+            json!({"type": "assistant", "uuid": "a1", "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "t1", "name": "mcp__github__create_issue", "input": {"title": "x"}},
+                {"type": "tool_use", "id": "d1", "name": "Agent", "input": {"description": "d", "model": "claude-opus-4-1-20250805", "prompt": "p"}}]}}),
+        ]
+        .map(|line| line.to_string());
+        let messages = crate::claude_transcript::parse_lines(lines.iter().map(String::as_str));
+        let wire: Vec<Value> = messages
+            .iter()
+            .map(|(_, message)| serde_json::from_str(&message_text(message, 0, &|_| None)).unwrap())
+            .collect();
+
+        assert_eq!(wire[0]["uploads"]["items"][0]["path"], "/tmp/purrdr-uploads-501/a-1.png");
+        assert_eq!(wire[0]["uploads"]["text"], "看圖");
+        assert_eq!(wire[1]["parts"][0]["displayName"], "github create_issue");
+        assert_eq!(wire[1]["parts"][1]["modelDisplay"], "Opus 4.1");
+    }
 }
