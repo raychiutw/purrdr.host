@@ -221,3 +221,56 @@ async fn an_invalid_pane_id_is_rejected_before_touching_herdr() {
 fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
 }
+
+fn claude_transcript_with_ultracode() -> String {
+    // 真實錄製(Claude Code 2.1.349,fixtures/claude-2.1.349/ultracode-effort-command.jsonl)的兩行,接在一般對話後面。
+    let recorded = include_str!("../../../fixtures/claude-2.1.349/ultracode-effort-command.jsonl");
+    let mut text = claude_transcript("plan");
+    for line in recorded.lines().filter(|line| line.contains("Ultracode on") || line.contains("<command-name>")) {
+        text += line;
+        text += "\n";
+    }
+    text
+}
+
+#[tokio::test]
+async fn claude_ultracode_comes_from_the_status_line_then_the_last_effort_command_output() {
+    let on_screen = include_str!("../../../protocol/agent-controls-switch-screens/claude-ultracode-on.txt");
+    let fixture = Fixture::start(on_screen).await;
+    fixture.write(&format!(".claude/projects/{FOLDER}/{CLAUDE_SESSION}.jsonl"), &claude_transcript("plan"));
+    let reply = fixture.controls("w1:p1").await;
+    assert_eq!(reply["ultracode"], json!({"state": "known", "value": "on", "source": "screen"}), "{reply}");
+
+    // 認不出狀態列(舊版畫面)時才讀對話紀錄:真實錄製的 /effort ultracode 輸出。
+    let fixture = Fixture::start("? for shortcuts\n").await;
+    fixture.write(
+        &format!(".claude/projects/{FOLDER}/{CLAUDE_SESSION}.jsonl"),
+        &claude_transcript_with_ultracode(),
+    );
+    let reply = fixture.controls("w1:p1").await;
+    assert_eq!(reply["ultracode"], json!({"state": "known", "value": "on", "source": "transcript"}), "{reply}");
+}
+
+#[tokio::test]
+async fn ultracode_is_unknown_for_claude_with_nothing_readable_and_unsupported_elsewhere() {
+    let fixture = Fixture::start("$ ls\n").await;
+    assert_eq!(fixture.controls("w1:p1").await["ultracode"], json!({"state": "unknown"}));
+    assert_eq!(fixture.controls("w1:p2").await["ultracode"], json!({"state": "unsupported"}));
+    assert_eq!(fixture.controls("w1:p3").await["ultracode"], json!({"state": "unsupported"}));
+}
+
+#[tokio::test]
+async fn the_last_ultracode_command_output_in_the_transcript_wins() {
+    let fixture = Fixture::start("? for shortcuts\n").await;
+    // 錄製 06 的輸出行:`/effort ultracode off` → `Ultracode off. Effort stays medium.`,接在錄製的 on 後面。
+    let off =
+        json!({"type": "user", "message": {"role": "user", "content": "<local-command-stdout>Ultracode off. Effort stays medium.</local-command-stdout>"}});
+    fixture.write(
+        &format!(".claude/projects/{FOLDER}/{CLAUDE_SESSION}.jsonl"),
+        &(claude_transcript_with_ultracode() + &off.to_string() + "\n"),
+    );
+
+    let reply = fixture.controls("w1:p1").await;
+
+    assert_eq!(reply["ultracode"], json!({"state": "known", "value": "off", "source": "transcript"}), "{reply}");
+}

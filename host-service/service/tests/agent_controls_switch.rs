@@ -238,3 +238,61 @@ async fn the_welcome_announces_agent_controls_switch() {
     let features = welcome["features"].as_array().unwrap();
     assert!(features.iter().any(|feature| feature == "agent_controls_switch"), "{welcome}");
 }
+
+#[tokio::test]
+async fn ultracode_is_switched_with_the_effort_command_and_confirmed_by_its_output_line() {
+    let idle = include_str!("../../../protocol/agent-controls-switch-screens/claude-idle.txt").to_owned();
+    let on = include_str!("../../../protocol/agent-controls-switch-screens/claude-ultracode-on.txt").to_owned();
+    // 讀畫面的順序:切換前的 agent.controls、切換前的基準、等輸出行、切換後的 agent.controls。
+    let fixture = Fixture::start("idle", "claude", vec![idle.clone(), idle, on.clone(), on]).await;
+
+    let reply = fixture.switch(request("ultracode", "on")).await;
+
+    assert_eq!(reply["type"], "agent.controls.switch.result", "{reply}");
+    assert_eq!(reply["control"], "ultracode");
+    assert_eq!(reply["outcome"], "switched", "{reply}");
+    assert_eq!(reply["controls"]["ultracode"], json!({"state": "known", "value": "on", "source": "screen"}));
+    assert_eq!(
+        fixture.sent(),
+        vec![
+            json!({"method": "pane.send_text", "params": {"pane_id": "w1:p1", "text": "/effort ultracode"}}),
+            json!({"method": "pane.send_keys", "params": {"pane_id": "w1:p1", "keys": ["enter"]}}),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn ultracode_off_sends_the_off_argument() {
+    let on = include_str!("../../../protocol/agent-controls-switch-screens/claude-ultracode-on.txt").to_owned();
+    let off = include_str!("../../../protocol/agent-controls-switch-screens/claude-ultracode-off.txt").to_owned();
+    let fixture = Fixture::start("idle", "claude", vec![on.clone(), on, off.clone(), off]).await;
+
+    let reply = fixture.switch(request("ultracode", "off")).await;
+
+    assert_eq!(reply["outcome"], "switched", "{reply}");
+    assert_eq!(reply["controls"]["ultracode"]["value"], "off");
+    assert_eq!(fixture.sent()[0]["params"]["text"], "/effort ultracode off");
+}
+
+#[tokio::test]
+async fn a_pane_of_another_agent_cannot_switch_ultracode() {
+    let fixture = Fixture::start("idle", "codex", vec![]).await;
+
+    let reply = fixture.switch(request("ultracode", "on")).await;
+
+    assert_eq!(reply["outcome"], "unsupported", "{reply}");
+    assert_eq!(reply["reason"], "agent_unsupported");
+    assert_eq!(reply["controls"]["ultracode"], json!({"state": "unsupported"}));
+    assert!(fixture.sent().is_empty());
+}
+
+#[tokio::test]
+async fn the_welcome_announces_agent_controls_ultracode() {
+    let fixture = Fixture::start("idle", "claude", vec![]).await;
+    let mut client = TestClient::connect(&fixture.service).await;
+
+    let welcome = client.request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1})).await;
+
+    let features = welcome["features"].as_array().unwrap();
+    assert!(features.iter().any(|feature| feature == "agent_controls_ultracode"), "{welcome}");
+}

@@ -111,6 +111,7 @@ pub(crate) fn precheck(request: &Request) -> Result<(), Report> {
         AgentSwitchControl::PermissionMode => request.controls.permission_mode_options.contains(&request.value),
         AgentSwitchControl::Effort => request.controls.effort_options.iter().any(|level| level == &request.value.to_ascii_lowercase()),
         AgentSwitchControl::Model => is_plausible_model(request.value),
+        AgentSwitchControl::Ultracode => matches!(request.value, "on" | "off"),
         AgentSwitchControl::Unrecognized => false,
     };
     if !offered {
@@ -140,6 +141,7 @@ pub(crate) async fn switch(pane: &mut impl Pane, request: &Request<'_>) -> Repor
         AgentSwitchControl::PermissionMode => switch_permission_mode(pane, request).await,
         AgentSwitchControl::Effort => switch_effort(pane, request.value.trim()).await,
         AgentSwitchControl::Model => switch_model(pane, request.value.trim()).await,
+        AgentSwitchControl::Ultracode => switch_ultracode(pane, request.value).await,
         AgentSwitchControl::Unrecognized => Report::refused(AgentSwitchOutcome::Unsupported, AgentSwitchReason::AgentUnsupported),
     }
 }
@@ -508,6 +510,42 @@ async fn switch_effort(pane: &mut impl Pane, target: &str) -> Report {
     }
 }
 
+/// 畫面上所有 `/effort ultracode` 的本地輸出(錄製 2.1.349),依畫面由上到下:
+/// `Ultracode on (this session only): …` → `on`、`Ultracode off. …` → `off`、
+/// 含 `ultracode is not available for this session`(措辭只依 Claude Code 執行檔字串,沒有錄製)→ `unavailable`。
+fn ultracode_outputs(screen: &str) -> Vec<String> {
+    strip_ansi(screen)
+        .lines()
+        .filter_map(|line| {
+            let text = line.trim().trim_start_matches('⎿').trim();
+            if text.starts_with("Ultracode on") {
+                Some("on".to_owned())
+            } else if text.starts_with("Ultracode off") {
+                Some("off".to_owned())
+            } else if text.to_ascii_lowercase().contains("ultracode is not available for this session") {
+                Some("unavailable".to_owned())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// 直接指令 `/effort ultracode`(關閉是 `/effort ultracode off`),讀輸出行確認;不開面板、不按 Tab。
+async fn switch_ultracode(pane: &mut impl Pane, target: &str) -> Report {
+    let baseline = pane.screen().await.map(|screen| ultracode_outputs(&screen)).unwrap_or_default();
+    let command = if target == "on" { "/effort ultracode" } else { "/effort ultracode off" };
+    if !send_command(pane, command).await {
+        return Report::not_applied(AgentSwitchReason::NotReached);
+    }
+    match wait_for(pane, |screen| new_last(ultracode_outputs(screen), &baseline)).await {
+        Some(result) if result == target => Report::switched(target),
+        Some(result) if result == "unavailable" => Report::refused(AgentSwitchOutcome::Unsupported, AgentSwitchReason::ValueNotOffered),
+        Some(_) => Report::not_applied(AgentSwitchReason::NotReached),
+        None => Report::not_applied(AgentSwitchReason::ScreenUnreadable),
+    }
+}
+
 /// 畫面回報的模型名稱是不是目標(比對鍵相同,或回報的名稱含目標鍵)。
 fn model_matches(reported: &str, wanted_key: &str) -> bool {
     let reported = model_key(reported);
@@ -638,6 +676,7 @@ fn confirmed(mut controls: Controls, control: AgentSwitchControl, verified: &str
     let value = match control {
         AgentSwitchControl::Model => &mut controls.model,
         AgentSwitchControl::Effort => &mut controls.effort,
+        AgentSwitchControl::Ultracode => &mut controls.ultracode,
         AgentSwitchControl::PermissionMode => &mut controls.permission_mode,
         AgentSwitchControl::Unrecognized => return controls,
     };
@@ -665,6 +704,7 @@ fn control_name(control: AgentSwitchControl) -> &'static str {
     match control {
         AgentSwitchControl::Model => "model",
         AgentSwitchControl::Effort => "effort",
+        AgentSwitchControl::Ultracode => "ultracode",
         AgentSwitchControl::PermissionMode => "permission_mode",
         AgentSwitchControl::Unrecognized => "other",
     }

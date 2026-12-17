@@ -51,6 +51,8 @@ struct AgentControlProfile {
     switchable_effort: bool,
     /// 權限模式的輪替只在閒置時驗證過(Antigravity);Claude 工作中 Shift+Tab 也安全。
     permission_switch_idle_only: bool,
+    /// 有 Ultracode 開關(Claude Code 的 `/effort ultracode`;錄製 2.1.349)。
+    ultracode: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +71,7 @@ fn profile(agent: AgentKind) -> AgentControlProfile {
         switchable_model: false,
         switchable_effort: false,
         permission_switch_idle_only: false,
+        ultracode: false,
     };
     match agent {
         AgentKind::Claude => AgentControlProfile {
@@ -76,6 +79,7 @@ fn profile(agent: AgentKind) -> AgentControlProfile {
             permission_modes: PermissionModes::Claude,
             switchable_model: true,
             switchable_effort: true,
+            ultracode: true,
             ..base
         },
         AgentKind::Antigravity => AgentControlProfile {
@@ -195,6 +199,8 @@ pub(crate) struct TranscriptFacts {
     pub approval_policy: Option<String>,
     pub permission_mode: Option<String>,
     pub observed_permission_modes: Vec<String>,
+    /// 最後一筆 `/effort ultracode` 指令輸出的結果(`on`／`off`)。
+    pub ultracode: Option<String>,
 }
 
 pub(crate) struct Inputs<'a> {
@@ -216,6 +222,8 @@ pub(crate) struct Controls {
     pub effort_options: Vec<String>,
     /// 沒有 effort 可選項時沒有來源。
     pub effort_options_source: Option<EffortOptionsSource>,
+    /// Ultracode 開關(`on`／`off`);只有 Claude Code 有。
+    pub ultracode: ControlValue,
 }
 
 impl Controls {
@@ -240,6 +248,7 @@ pub(crate) fn resolve(inputs: &Inputs) -> Controls {
             permission_mode_options: Vec::new(),
             effort_options: Vec::new(),
             effort_options_source: None,
+            ultracode: unsupported(),
         };
     };
     let profile = profile(agent);
@@ -302,6 +311,31 @@ pub(crate) fn resolve(inputs: &Inputs) -> Controls {
         approval_policy: profile.approval_policy.then(|| transcript.approval_policy.clone()).flatten(),
         effort_options,
         effort_options_source,
+        ultracode: ultracode(&profile, &transcript, inputs.screen),
+    }
+}
+
+/// Claude Code 閒置畫面的 effort 狀態列(錄製 2.1.349:`◐ medium · ultracode · /effort · …`,Ultracode 關閉時沒有 `ultracode` 段)。
+/// 以 ` · ` 分段:有一段正好是 `/effort`、第一段以 effort 層級結尾才算認得;認得時回有沒有 `ultracode` 段。
+/// 只看這一行:對話文字提到 ultracode 不算。
+fn parse_claude_ultracode_status_line(screen: &str) -> Option<bool> {
+    screen.lines().rev().find_map(|line| {
+        let segments: Vec<&str> = line.split(" · ").map(str::trim).collect();
+        let first = segments.first()?.split_whitespace().last()?.to_ascii_lowercase();
+        (segments.len() >= 2 && segments.contains(&"/effort") && DEFAULT_EFFORT_LEVELS.contains(&first.as_str())).then(|| segments.contains(&"ultracode"))
+    })
+}
+
+/// Ultracode:只有 Claude Code 有。畫面認得出狀態列時以畫面為準(畫面是目前狀態);
+/// 否則讀對話紀錄最後一筆 `/effort ultracode` 的輸出;都沒有是 unknown。面板與 status line JSON 都不是來源。
+fn ultracode(profile: &AgentControlProfile, transcript: &TranscriptFacts, screen: Option<&str>) -> ControlValue {
+    if !profile.ultracode {
+        return ControlValue::without_value(ControlState::Unsupported);
+    }
+    match (screen.and_then(parse_claude_ultracode_status_line), transcript.ultracode.as_deref()) {
+        (Some(enabled), _) => ControlValue::known(if enabled { "on" } else { "off" }, None, ControlSource::Screen),
+        (None, Some(value @ ("on" | "off"))) => ControlValue::known(value, None, ControlSource::Transcript),
+        _ => ControlValue::unknown(),
     }
 }
 
@@ -558,6 +592,7 @@ pub(crate) fn can_switch(agent: AgentKind, control: AgentSwitchControl) -> bool 
         AgentSwitchControl::PermissionMode => profile.permission_modes != PermissionModes::None,
         AgentSwitchControl::Model => profile.switchable_model,
         AgentSwitchControl::Effort => profile.switchable_effort,
+        AgentSwitchControl::Ultracode => profile.ultracode,
         AgentSwitchControl::Unrecognized => false,
     }
 }
@@ -565,7 +600,7 @@ pub(crate) fn can_switch(agent: AgentKind, control: AgentSwitchControl) -> bool 
 /// 切換這一項是否只能在 Agent 閒置時做(工作中 `/model`、`/effort` 會排進佇列;Antigravity 的輪替只驗證過閒置)。
 pub(crate) fn switch_needs_idle(agent: AgentKind, control: AgentSwitchControl) -> bool {
     match control {
-        AgentSwitchControl::Model | AgentSwitchControl::Effort => true,
+        AgentSwitchControl::Model | AgentSwitchControl::Effort | AgentSwitchControl::Ultracode => true,
         AgentSwitchControl::PermissionMode => profile(agent).permission_switch_idle_only,
         AgentSwitchControl::Unrecognized => false,
     }
@@ -595,6 +630,7 @@ impl Gathered {
             permission_mode_options: self.controls.permission_mode_options.into_iter().map(str::to_owned).collect(),
             effort_options: self.controls.effort_options,
             effort_options_source: self.controls.effort_options_source.map(|source| source.wire().to_owned()),
+            ultracode: Some(self.controls.ultracode.into_protocol()),
         }
     }
 }
@@ -649,6 +685,7 @@ pub(crate) async fn gather(
                         approval_policy: metadata.and_then(|metadata| metadata.approval_policy),
                         permission_mode: facts.permission_mode().map(str::to_owned),
                         observed_permission_modes: observed,
+                        ultracode: facts.ultracode().map(str::to_owned),
                     }),
                     version,
                 )
@@ -733,6 +770,7 @@ fn into_result(request_id: String, state: AgentControlsState) -> AgentControlsRe
         permission_mode_options: state.permission_mode_options,
         effort_options: state.effort_options,
         effort_options_source: state.effort_options_source,
+        ultracode: state.ultracode,
     }
 }
 

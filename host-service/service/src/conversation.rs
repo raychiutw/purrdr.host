@@ -95,6 +95,8 @@ pub struct ConversationFacts {
     todos: Option<Vec<ConversationTodo>>,
     permission_mode: Option<&'static str>,
     observed_permission_modes: Vec<&'static str>,
+    /// 最後一筆 `/effort ultracode` 指令輸出的結果(`on`／`off`;Claude Code)。
+    ultracode: Option<&'static str>,
     /// 對話紀錄記載的 Agent 版本(Claude 每一行的 `version`、Codex 的 `session_meta.payload.cli_version`);診斷與 `agent.controls` 用。
     agent_version: Option<String>,
 }
@@ -166,6 +168,10 @@ impl ConversationFacts {
         self.permission_mode
     }
 
+    pub(crate) fn ultracode(&self) -> Option<&'static str> {
+        self.ultracode
+    }
+
     pub(crate) fn observed_permission_modes(&self) -> &[&'static str] {
         &self.observed_permission_modes
     }
@@ -221,6 +227,9 @@ impl ConversationFacts {
                         if let TranscriptPart::Note { text } = part {
                             if let Some(effort) = effort_from_command_output(&text) {
                                 self.set_effort(&effort);
+                            }
+                            if let Some(ultracode) = ultracode_from_command_output(&text) {
+                                self.ultracode = Some(ultracode);
                             }
                             if let Some(model) = model_from_command_output(&text) {
                                 self.model = Some(model);
@@ -349,6 +358,19 @@ fn effort_from_command_output(note: &str) -> Option<String> {
     let rest = &note[note.find("Set effort level to ")? + "Set effort level to ".len()..];
     let effort: String = rest.chars().take_while(char::is_ascii_lowercase).take(16).collect();
     (!effort.is_empty()).then_some(effort)
+}
+
+/// `/effort ultracode` 的輸出(錄製 2.1.349):`Ultracode on (this session only): …`、`Ultracode off. …`;
+/// 「ultracode is not available for this session」不是狀態,不收。
+fn ultracode_from_command_output(note: &str) -> Option<&'static str> {
+    let text = note.trim_start();
+    if text.starts_with("Ultracode on") {
+        Some("on")
+    } else if text.starts_with("Ultracode off") {
+        Some("off")
+    } else {
+        None
+    }
 }
 
 /// `/model` 的輸出;X 帶括號的 `claude-…` id 時取 id。
