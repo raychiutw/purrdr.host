@@ -5,6 +5,7 @@
 ## 未發行
 
 - Claude Code 的 Ultracode 開關可以從手機看與切換:查詢 Agent 控制時多回報 Ultracode 是開或關(從 Claude Code 畫面的狀態列判斷,認不出來時看對話紀錄裡最後一次 `/effort ultracode` 的結果,都沒有就回報讀不到);切換時主機送 `/effort ultracode`(關閉是 `/effort ultracode off`)並確認輸出,這個對話不支援時會明確回報不支援。只有 Claude Code 有這項,新增功能旗標 `agent_controls_ultracode`。
+- 修正 Claude Code 2.1.349 之後從手機切換 effort 與模型可能失效、甚至把選擇存成預設的問題:面板底列的提示改成小寫後,舊版判讀認不得「只用在這個 session」的按鍵,會退回 Enter 存成預設。現在不分大小寫判讀,找不到只用在這個 session 的按鍵時一律取消面板並回報失敗,不會改動你的預設;切換後若 Claude Code 回報「已存成預設」也視為失敗留診斷。
 
 ## 0.26.0
 

@@ -353,23 +353,57 @@ fn todo(item: &Value, text_field: &str) -> Option<ConversationTodo> {
     })
 }
 
-/// `/effort` 的輸出「Set effort level to X」。
-fn effort_from_command_output(note: &str) -> Option<String> {
-    let rest = &note[note.find("Set effort level to ")? + "Set effort level to ".len()..];
-    let effort: String = rest.chars().take_while(char::is_ascii_lowercase).take(16).collect();
-    (!effort.is_empty()).then_some(effort)
+/// 斜線指令的本地輸出(對話紀錄的 `local-command-stdout` 與畫面上的 `⎿` 行共用這一份判讀,錄製 2.1.349)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CommandOutput {
+    /// `Set effort level to X (this session only)`／`(saved as your default for new sessions)`;`session_only` 為假代表存進了使用者設定。
+    Effort { level: String, session_only: bool },
+    /// `Ultracode on (this session only): …`、`Ultracode off. …`;`on`／`off`。
+    Ultracode(&'static str),
+    /// `ultracode is not available for this session`(措辭只依 Claude Code 執行檔字串,沒有錄製)。
+    UltracodeUnavailable,
 }
 
-/// `/effort ultracode` 的輸出(錄製 2.1.349):`Ultracode on (this session only): …`、`Ultracode off. …`;
-/// 「ultracode is not available for this session」不是狀態,不收。
-fn ultracode_from_command_output(note: &str) -> Option<&'static str> {
-    let text = note.trim_start();
+/// 判讀一行指令輸出(已去 `⎿` 與前後空白也可,這裡會再去一次);認不得回 `None`。
+pub(crate) fn parse_command_output(note: &str) -> Option<CommandOutput> {
+    const EFFORT: &str = "Set effort level to ";
+    let text = note.trim().trim_start_matches('⎿').trim();
+    if let Some(at) = text.find(EFFORT) {
+        let rest = &text[at + EFFORT.len()..];
+        let level: String = rest
+            .chars()
+            .take_while(char::is_ascii_alphabetic)
+            .take(16)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        return (!level.is_empty()).then(|| CommandOutput::Effort {
+            level,
+            session_only: !rest.contains("saved as your default"),
+        });
+    }
     if text.starts_with("Ultracode on") {
-        Some("on")
+        Some(CommandOutput::Ultracode("on"))
     } else if text.starts_with("Ultracode off") {
-        Some("off")
+        Some(CommandOutput::Ultracode("off"))
+    } else if text.to_ascii_lowercase().contains("ultracode is not available for this session") {
+        Some(CommandOutput::UltracodeUnavailable)
     } else {
         None
+    }
+}
+
+fn effort_from_command_output(note: &str) -> Option<String> {
+    match parse_command_output(note)? {
+        CommandOutput::Effort { level, .. } => Some(level),
+        _ => None,
+    }
+}
+
+/// 對話紀錄只收狀態(`on`／`off`);「not available」不是狀態。
+fn ultracode_from_command_output(note: &str) -> Option<&'static str> {
+    match parse_command_output(note)? {
+        CommandOutput::Ultracode(state) => Some(state),
+        _ => None,
     }
 }
 
