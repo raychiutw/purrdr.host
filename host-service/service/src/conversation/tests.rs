@@ -190,6 +190,13 @@ fn a_held_prompt_keeps_the_sent_cursor_before_it_and_is_delivered_merged_once_it
         "路徑併進 prompt:{}",
         page.messages[0]
     );
+    // 上傳圖片由主機標出(#349):拿掉 [Image #N] 的文字、張數與路徑,app 不比對標記。
+    let message: serde_json::Value = serde_json::from_str(&page.messages[0]).unwrap();
+    assert_eq!(
+        message["uploads"],
+        json!({"state": "found", "text": "這張圖是什麼", "image_count": 1, "items": [{"kind": "image", "path": "/cache/1.png"}]}),
+        "{message}"
+    );
     assert_eq!(cursor_offset(&page), file_len(&path));
 }
 
@@ -495,6 +502,63 @@ fn a_snapshot_starting_at_the_result_still_knows_the_call_was_a_delegation() {
     let part = tool_result_part(&page);
     assert_eq!(part["delegation"]["outcome"], "async_launched", "{part}");
     assert_eq!(part["delegation"]["agentId"], "ab12cd34");
+}
+
+fn first_part_of_type(page: &ConversationPage, kind: &str) -> Value {
+    page.messages
+        .iter()
+        .map(|message| serde_json::from_str::<Value>(message).unwrap())
+        .flat_map(|message| message["parts"].as_array().cloned().unwrap_or_default())
+        .find(|part| part["type"] == kind)
+        .unwrap_or_else(|| panic!("沒有 {kind} 片段"))
+}
+
+#[test]
+fn a_tool_call_carries_the_display_name_the_host_made() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("session.jsonl");
+    let (content, _) = session_with_question("mcp__github__create_issue", 0, "ok", json!({}));
+    std::fs::write(&path, content).unwrap();
+
+    let (page, _) = snapshot(&path, AgentKind::Claude, 10, None).unwrap();
+
+    let call = first_part_of_type(&page, "toolCall");
+    assert_eq!(call["name"], "mcp__github__create_issue", "原本的名稱不變:{call}");
+    assert_eq!(call["displayName"], "github create_issue", "{call}");
+}
+
+#[test]
+fn a_delegation_card_carries_the_model_display_name() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("session.jsonl");
+    let mut content = chain_line("user", "u0", None, "開始");
+    content += &json!({"type": "assistant", "uuid": "c0", "parentUuid": "u0", "version": "2.1.348", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "toolu_d1", "name": "Agent", "input": {"description": "查", "subagent_type": "Explore", "model": "claude-sonnet-4-20250514", "prompt": "x"}}]}})
+    .to_string();
+    content += "\n";
+    std::fs::write(&path, content).unwrap();
+
+    let (page, _) = snapshot(&path, AgentKind::Claude, 10, None).unwrap();
+
+    let card = first_part_of_type(&page, "delegation");
+    assert_eq!(card["model"], "claude-sonnet-4-20250514");
+    assert_eq!(card["modelDisplay"], "Sonnet 4", "{card}");
+}
+
+#[test]
+fn a_delegation_card_without_a_model_has_no_model_display() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("session.jsonl");
+    let mut content = chain_line("user", "u0", None, "開始");
+    content += &json!({"type": "assistant", "uuid": "c0", "parentUuid": "u0", "version": "2.1.348", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "toolu_d1", "name": "Agent", "input": {"description": "查", "prompt": "x"}}]}})
+    .to_string();
+    content += "\n";
+    std::fs::write(&path, content).unwrap();
+
+    let (page, _) = snapshot(&path, AgentKind::Claude, 10, None).unwrap();
+
+    assert!(first_part_of_type(&page, "delegation").get("modelDisplay").is_none());
 }
 
 #[test]

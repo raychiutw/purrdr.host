@@ -1,5 +1,5 @@
 {
-  "description": "agent.controls 的共用案例(raychiutw/purrdr.host#344、purrdr.ios#1401):輸入是主機取得的三種來源(對話紀錄的最新狀態 transcript、Antigravity 包裝存的 status line 檔 statusFile 原文、畫面文字 screen),輸出是 agent.controls.result 的控制欄位。優先序只在主機,app 不重算。Rust 測試(src/agent_controls/tests.rs)與 app 的共用案例測試讀同一份。",
+  "description": "agent.controls 的共用案例(raychiutw/purrdr.host#344、purrdr.ios#1401):輸入是主機取得的三種來源(對話紀錄的最新狀態 transcript、Antigravity 包裝存的 status line 檔 statusFile 原文、畫面文字 screen),輸出是 agent.controls.result 的控制欄位。優先序只在主機,app 不重算。Rust 測試(src/agent_controls/tests.rs)與 app 的共用案例測試讀同一份。 #349 起來源是對話紀錄的模型多帶 display(顯示名稱,規則見 protocol/model-display-cases.json:claude-opus-5-5 → Opus 5.5、claude-opus-5-1 → Opus 5.1、claude-haiku-5-5 → Haiku 5.5、claude-future-9 → Future 9、非 claude 的 gpt-5.5、Gemini 4 Neon 原樣),依 app TranscriptMetadata.displayName(ofModel:) 手寫。",
   "now": 1800000000,
   "statusFileRetentionSeconds": 604800,
   "cases": [
@@ -18,6 +18,7 @@
         "model": {
           "state": "known",
           "value": "claude-opus-5-5",
+          "display": "Opus 5.5",
           "source": "transcript"
         },
         "effort": {
@@ -60,6 +61,7 @@
         "model": {
           "state": "known",
           "value": "claude-opus-5-5",
+          "display": "Opus 5.5",
           "source": "transcript"
         },
         "effort": {
@@ -103,6 +105,7 @@
         "model": {
           "state": "known",
           "value": "claude-opus-5-5",
+          "display": "Opus 5.5",
           "source": "transcript"
         },
         "effort": {
@@ -334,6 +337,7 @@
         "model": {
           "state": "known",
           "value": "claude-opus-5-5",
+          "display": "Opus 5.5",
           "source": "transcript"
         },
         "effort": {
@@ -557,6 +561,7 @@
         "model": {
           "state": "known",
           "value": "claude-opus-5-5",
+          "display": "Opus 5.5",
           "source": "transcript"
         },
         "effort": {
@@ -601,6 +606,7 @@
         "model": {
           "state": "known",
           "value": "claude-opus-5-5",
+          "display": "Opus 5.5",
           "source": "transcript"
         },
         "effort": {
@@ -644,6 +650,7 @@
         "model": {
           "state": "known",
           "value": "claude-opus-5-5",
+          "display": "Opus 5.5",
           "source": "transcript"
         },
         "effort": {
@@ -1361,6 +1368,7 @@
         "model": {
           "state": "known",
           "value": "Gemini 4 Neon",
+          "display": "Gemini 4 Neon",
           "source": "transcript"
         },
         "effort": {
@@ -1434,6 +1442,7 @@
         "model": {
           "state": "known",
           "value": "gpt-5.5",
+          "display": "gpt-5.5",
           "source": "transcript"
         },
         "effort": {
@@ -1477,6 +1486,7 @@
         "model": {
           "state": "known",
           "value": "grok-5",
+          "display": "grok-5",
           "source": "transcript"
         },
         "effort": {
@@ -1500,6 +1510,7 @@
         "model": {
           "state": "known",
           "value": "pi-large",
+          "display": "pi-large",
           "source": "transcript"
         },
         "effort": {
@@ -1599,6 +1610,7 @@
         "model": {
           "state": "known",
           "value": "claude-opus-5-5",
+          "display": "Opus 5.5",
           "source": "transcript"
         },
         "effort": {
@@ -1689,6 +1701,7 @@
         "model": {
           "state": "known",
           "value": "claude-opus-5-1",
+          "display": "Opus 5.1",
           "source": "transcript"
         },
         "effort": {
@@ -1781,6 +1794,7 @@
         "model": {
           "state": "known",
           "value": "claude-future-9",
+          "display": "Future 9",
           "source": "transcript"
         },
         "effort": {
@@ -1873,6 +1887,7 @@
         "model": {
           "state": "known",
           "value": "claude-haiku-5-5",
+          "display": "Haiku 5.5",
           "source": "transcript"
         },
         "effort": {
@@ -1913,6 +1928,7 @@
         "model": {
           "state": "known",
           "value": "claude-opus-5-5",
+          "display": "Opus 5.5",
           "source": "transcript"
         },
         "effort": {
@@ -2035,6 +2051,7 @@
         "model": {
           "state": "known",
           "value": "claude-opus-5-5",
+          "display": "Opus 5.5",
           "source": "transcript"
         },
         "effort": {

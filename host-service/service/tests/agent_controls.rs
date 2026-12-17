@@ -94,7 +94,10 @@ async fn claude_values_come_from_the_transcript_and_an_explicit_screen_mode_wins
     assert_eq!(reply["type"], "agent.controls.result", "{reply}");
     assert_eq!(reply["agent"], "claude");
     assert_eq!(reply["agent_version"], "2.1.334");
-    assert_eq!(reply["model"], json!({"state": "known", "value": "claude-opus-5-5", "source": "transcript"}));
+    assert_eq!(
+        reply["model"],
+        json!({"state": "known", "value": "claude-opus-5-5", "display": "Opus 5.5", "source": "transcript"})
+    );
     assert_eq!(reply["effort"], json!({"state": "known", "value": "high", "source": "transcript"}));
     assert_eq!(reply["permission_mode"], json!({"state": "known", "value": "acceptEdits", "source": "screen"}));
     assert_eq!(reply["permission_mode_options"], json!(["normal", "acceptEdits", "plan"]));

@@ -6,8 +6,19 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::agent_requests::{Content, Seed};
+use crate::approval_preview;
 use crate::claude_hook::input_digest;
 use crate::protocol::{AgentRequestKind, PermissionContent, PermissionDecision, PermissionOption};
+
+/// 權限請求的內容:帶主機排好的核准預覽(#349)。
+pub(crate) fn permission_content(tool_name: &str, tool_input_json: String, options: Vec<PermissionOption>) -> PermissionContent {
+    PermissionContent {
+        tool_name: tool_name.to_owned(),
+        preview: Some(approval_preview::preview(tool_name, &tool_input_json)),
+        tool_input_json,
+        options,
+    }
+}
 
 /// 拒絕時回給 Claude 的說明。
 const DENIED_FROM_PHONE: &str = "Denied from Purrdr on the phone";
@@ -46,11 +57,7 @@ impl PermissionHookRequest {
             pane_id: self.pane_id,
             session_id: self.session_id,
             input_digest: input_digest(&self.tool_input),
-            permission: Some(PermissionContent {
-                tool_name: self.tool_name.clone(),
-                tool_input_json: self.tool_input.to_string(),
-                options,
-            }),
+            permission: Some(permission_content(&self.tool_name, self.tool_input.to_string(), options)),
             question: None,
             transcript_path: self.transcript_path,
             tool_name: self.tool_name,
@@ -98,11 +105,7 @@ impl AntigravityHookRequest {
             pane_id: self.pane_id,
             session_id: self.session_id,
             input_digest: input_digest(&self.tool_input),
-            permission: Some(PermissionContent {
-                tool_name: self.tool_name.clone(),
-                tool_input_json: self.tool_input.to_string(),
-                options: Vec::new(),
-            }),
+            permission: Some(permission_content(&self.tool_name, self.tool_input.to_string(), Vec::new())),
             question: None,
             transcript_path: self.transcript_path,
             tool_name: self.tool_name,

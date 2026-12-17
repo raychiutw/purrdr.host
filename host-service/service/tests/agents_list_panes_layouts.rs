@@ -44,8 +44,9 @@ async fn panes_across_workspaces_and_tabs_carry_herdr_fields() {
         json!([
             {"pane_id": "w1:p1", "terminal_id": "term_1", "workspace_id": "w1", "tab_id": "w1:t1", "focused": true, "cwd": "/Users/demo/a",
              "foreground_cwd": "/Users/demo/a", "agent": "claude", "terminal_title": "✳ 整理", "terminal_title_stripped": "整理",
+             "title_is_default": false, "session_title": "整理",
              "agent_status": "working", "agent_session": {"source": "herdr:claude", "agent": "claude", "kind": "id", "value": "s1"}},
-            {"pane_id": "w1:p2", "workspace_id": "w1", "tab_id": "w1:t2", "focused": false, "agent": "codex", "agent_status": "idle"},
+            {"pane_id": "w1:p2", "workspace_id": "w1", "tab_id": "w1:t2", "focused": false, "agent": "codex", "agent_status": "idle", "title_is_default": true},
             {"pane_id": "w2:p1", "workspace_id": "w2", "tab_id": "w2:t1", "focused": false, "agent_status": "unknown"}
         ])
     );
@@ -145,4 +146,36 @@ async fn a_snapshot_without_panes_or_layouts_gives_empty_lists() {
 
     assert_eq!(reply["panes"], json!([]));
     assert_eq!(reply["layouts"], json!([]));
+}
+
+#[tokio::test]
+async fn panes_and_agents_say_whether_their_title_is_a_name_the_user_chose() {
+    let reply = agents_list(snapshot_reply(json!({
+        "panes": [
+            {"pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "w1:t1", "agent": "claude", "agent_status": "idle", "terminal_title_stripped": "Claude Code"},
+            {"pane_id": "w1:p2", "workspace_id": "w1", "tab_id": "w1:t2", "agent": "codex", "agent_status": "idle", "terminal_title_stripped": "修正匯出 | ledger"},
+            {"pane_id": "w1:p3", "workspace_id": "w1", "tab_id": "w1:t3", "agent": "claude", "agent_status": "idle"},
+            {"pane_id": "w1:p4", "workspace_id": "w1", "tab_id": "w1:t4", "agent_status": "unknown", "terminal_title_stripped": "zsh"}
+        ],
+        "agents": [
+            {"pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "w1:t1", "agent": "claude", "agent_status": "idle", "terminal_title_stripped": "Claude Code"},
+            {"pane_id": "w1:p2", "workspace_id": "w1", "tab_id": "w1:t2", "agent": "codex", "agent_status": "idle", "terminal_title_stripped": "修正匯出 | ledger"},
+            {"pane_id": "w1:p5", "workspace_id": "w1", "tab_id": "w1:t5", "agent_status": "idle", "terminal_title_stripped": "整理標籤"}
+        ]
+    })))
+    .await;
+
+    let panes = reply["panes"].as_array().unwrap();
+    assert_eq!(panes[0]["title_is_default"], true);
+    assert!(panes[0].get("session_title").is_none());
+    assert_eq!(panes[1]["title_is_default"], false);
+    assert_eq!(panes[1]["session_title"], "修正匯出", "Codex 的名稱是「 | 資料夾」之前的部分");
+    assert_eq!(panes[2]["title_is_default"], true, "有 Agent 卻沒有標題:沒有使用者取的名字");
+    assert!(panes[3].get("title_is_default").is_none(), "純終端機 Pane 不是 Agent 的 session,不帶");
+
+    let agents = reply["agents"].as_array().unwrap();
+    assert_eq!(agents[0]["title_is_default"], true);
+    assert_eq!(agents[1]["session_title"], "修正匯出");
+    assert_eq!(agents[2]["title_is_default"], false, "不認得種類的 Agent 照整個標題取");
+    assert_eq!(agents[2]["session_title"], "整理標籤");
 }
