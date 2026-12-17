@@ -240,6 +240,26 @@ async fn pairing_over_the_relay_then_approval_then_reconnect_with_the_new_token(
 }
 
 #[tokio::test]
+async fn the_relay_pending_status_carries_the_approval_id_the_approver_sees_and_the_approved_one_does_not() {
+    let env = setup().await;
+    let mut approver = Approver::connect(&env.service).await;
+    let code = env.service.pairing_code(false);
+    let mut channel = open_channel(&env, NEW_APP, 1).await;
+    env.connection.app_sends(NEW_APP, &channel.pairing_request(&code, "新的 iPhone", true)).await;
+
+    let (_, pending) = status(&env, NEW_APP, &mut channel).await;
+    let approval_id = approver.opened().await;
+
+    assert_eq!(pending["status"], "pending");
+    assert_eq!(pending["approval_id"], approval_id.as_str(), "{pending}");
+    let verification_code = pending["verification_code"].as_str().unwrap().to_owned();
+    approver.answer(&approval_id, true, Some(&verification_code)).await;
+    let (_, approved) = final_status(&env, NEW_APP, &mut channel).await;
+    assert_eq!(approved["status"], "approved");
+    assert!(approved.get("approval_id").is_none(), "{approved}");
+}
+
+#[tokio::test]
 async fn the_pending_token_is_not_usable_before_approval_and_never_sent_before_it() {
     let env = setup().await;
     let mut approver = Approver::connect(&env.service).await;
@@ -360,16 +380,16 @@ async fn the_pairing_request_bytes_match_the_shared_vectors_and_the_host_accepts
         expected_bytes("pairing_request", "request_without_device_approval")
     );
 
-    // 主機的待核准狀態也依向量的形式:欄位順序 v、status、verification_code、expires_at。
+    // 主機的待核准狀態也依向量的形式:欄位順序 v、status、verification_code、expires_at、approval_id。
     let env = setup().await;
     let mut approver = Approver::connect(&env.service).await;
     let code = env.service.pairing_code(false);
     let mut channel = open_channel(&env, NEW_APP, 1).await;
     env.connection.app_sends(NEW_APP, &channel.pairing_request(&code, "Ray 的 iPhone", true)).await;
     let (bytes, pending) = status(&env, NEW_APP, &mut channel).await;
-    approver.opened().await;
+    let approval_id = approver.opened().await;
     let expected = format!(
-        r#"{{"v":1,"status":"pending","verification_code":"{}","expires_at":"{}"}}"#,
+        r#"{{"v":1,"status":"pending","verification_code":"{}","expires_at":"{}","approval_id":"{approval_id}"}}"#,
         pending["verification_code"].as_str().unwrap(),
         pending["expires_at"].as_str().unwrap()
     );

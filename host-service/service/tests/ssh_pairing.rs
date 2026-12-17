@@ -58,6 +58,25 @@ async fn ssh_pair_issues_a_device_token_the_bridge_accepts() {
 }
 
 #[tokio::test]
+async fn ssh_pair_on_a_host_with_an_approved_device_opens_no_approval_request() {
+    let herdr = herdr().await;
+    let service = start_service(herdr.socket.clone()).await;
+
+    let output = ssh_pair(&service.state_path, r#"{"device_name": "Ray 的 iPhone"}"#);
+
+    let issued = printed_json(&output);
+    assert!(issued.get("approval").is_none(), "SSH 換到的權杖立刻可用,沒有待核准:{issued}");
+    let mut approver = TestClient::connect_with_token(&service, Some(&service.device_token)).await;
+    approver
+        .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.58.0"}))
+        .await;
+    let subscribed = approver
+        .request(json!({"type": "device_approvals.subscribe", "request_id": "s1", "stream_id": "approvals-1"}))
+        .await;
+    assert_eq!(subscribed["pending"], json!([]), "{subscribed}");
+}
+
+#[tokio::test]
 async fn ssh_pair_can_issue_a_read_only_device() {
     let herdr = herdr().await;
     let service = start_service(herdr.socket.clone()).await;
