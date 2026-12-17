@@ -1,0 +1,764 @@
+{
+ "description": "背景 agents 窗格與狀態列警告的共用案例(raychiutw/purrdr.host#348、purrdr.ios spec #1401):與 app 共用 `protocol/screen-agents-status-cases.json`。screen 是 pane.read 的可見畫面(純文字),kind 是要判讀的項目(agents_pane、status_bar),agent 是 herdr 的 Agent 名稱(沒有 Agent 的 Pane 是 null);expected 是主機回給裝置的結果(AgentsPaneReading／StatusBarReading,不帶的欄位就是沒有)。期望值**人工**依 app 的 AgentsPane／ClaudeStatusBar 規則、其測試斷言與真實錄製(Claude Code、herdr 0.9.5)寫成,不由實作產生;改判讀規則要先改這裡再改實作。basis 記每一案的依據,標「主機新增」的是 app 舊規則沒有的邊界(新增的 unknown 與窗格截斷)。",
+ "cases": [
+  {
+   "name": "pane-recorded-five-rows-four-hidden",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "\n\n⏺ The CSV export change is merged. All 48 tests pass with no warnings, and the worktree is removed.\n\n  Next up: the import screen\n  - Parse the header row and map columns by name.\n  - Show a preview of the first ten rows before importing.\n  - Reject files larger than 5 MB with a clear message.\n  - Keep the existing export tests green.\n\n  Status\n  - Merged: export, settings, onboarding\n  - Waiting on tests: sync, widgets\n  - In progress: import, search, sharing, backups\n  - Unblocked, waiting for a slot: themes, reminders\n\n  Two questions are waiting for your answer.\n\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n❯ Merge the import branch\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n  ledger | main\n  Opus 5.5 | medium | 634.5k | hit 632.6k | $12.34 | 5h 73% 1h 19m | 7d 37% 5d 5h | Context 63%\n  ⏵⏵ bypass permissions on · 6 shells · ⧉ 2\n\n  ⏺ main\n  ◯ general-purpose  Rerunning the import UI tests                                                                                 19m 39s · ↓ 236.5k tokens\n  ◯ general-purpose  Running the full test suite                                                                                 1h 31m 0s · ↓ 362.7k tokens\n  ◯ general-purpose  Updating the export button test                                                                            1h 26m 35s · ↓ 308.1k tokens\n  ◯ general-purpose  Running ImportScreenUITests                                                                                    1h 9m 1s · ↓ 145.5k tokens\n  ◯ general-purpose  Removing a duplicate identifier in SettingsFooter.swift                                               1h 16m 23s · ↓ 290.0k tokens\n  ↓ 4 more\n",
+   "expected": {
+    "state": "found",
+    "rows": [
+     {
+      "state": "running",
+      "kind": "general-purpose",
+      "task": "Rerunning the import UI tests",
+      "elapsed_seconds": 1179,
+      "tokens": 236500
+     },
+     {
+      "state": "running",
+      "kind": "general-purpose",
+      "task": "Running the full test suite",
+      "elapsed_seconds": 5460,
+      "tokens": 362700
+     },
+     {
+      "state": "running",
+      "kind": "general-purpose",
+      "task": "Updating the export button test",
+      "elapsed_seconds": 5195,
+      "tokens": 308100
+     },
+     {
+      "state": "running",
+      "kind": "general-purpose",
+      "task": "Running ImportScreenUITests",
+      "elapsed_seconds": 4141,
+      "tokens": 145500
+     },
+     {
+      "state": "running",
+      "kind": "general-purpose",
+      "task": "Removing a duplicate identifier in SettingsFooter.swift",
+      "elapsed_seconds": 4583,
+      "tokens": 290000
+     }
+    ],
+    "hidden_count": 4
+   },
+   "basis": "AgentsPaneTests.parsesRecordedPane(purrdr.ios):作者 Mac 上 Claude Code 的真實 pane.read(2026-11-16 錄製);19m39s=1179、1h31m0s=5460、1h26m35s=5195、1h9m1s=4141、1h16m23s=4583;236.5k=236500;↓ 4 more 是折疊列數"
+  },
+  {
+   "name": "pane-recorded-crlf",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "\r\n\r\n⏺ The CSV export change is merged. All 48 tests pass with no warnings, and the worktree is removed.\r\n\r\n  Next up: the import screen\r\n  - Parse the header row and map columns by name.\r\n  - Show a preview of the first ten rows before importing.\r\n  - Reject files larger than 5 MB with a clear message.\r\n  - Keep the existing export tests green.\r\n\r\n  Status\r\n  - Merged: export, settings, onboarding\r\n  - Waiting on tests: sync, widgets\r\n  - In progress: import, search, sharing, backups\r\n  - Unblocked, waiting for a slot: themes, reminders\r\n\r\n  Two questions are waiting for your answer.\r\n\r\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\r\n❯ Merge the import branch\r\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\r\n  ledger | main\r\n  Opus 5.5 | medium | 634.5k | hit 632.6k | $12.34 | 5h 73% 1h 19m | 7d 37% 5d 5h | Context 63%\r\n  ⏵⏵ bypass permissions on · 6 shells · ⧉ 2\r\n\r\n  ⏺ main\r\n  ◯ general-purpose  Rerunning the import UI tests                                                                                 19m 39s · ↓ 236.5k tokens\r\n  ◯ general-purpose  Running the full test suite                                                                                 1h 31m 0s · ↓ 362.7k tokens\r\n  ◯ general-purpose  Updating the export button test                                                                            1h 26m 35s · ↓ 308.1k tokens\r\n  ◯ general-purpose  Running ImportScreenUITests                                                                                    1h 9m 1s · ↓ 145.5k tokens\r\n  ◯ general-purpose  Removing a duplicate identifier in SettingsFooter.swift                                               1h 16m 23s · ↓ 290.0k tokens\r\n  ↓ 4 more\r\n",
+   "expected": {
+    "state": "found",
+    "rows": [
+     {
+      "state": "running",
+      "kind": "general-purpose",
+      "task": "Rerunning the import UI tests",
+      "elapsed_seconds": 1179,
+      "tokens": 236500
+     },
+     {
+      "state": "running",
+      "kind": "general-purpose",
+      "task": "Running the full test suite",
+      "elapsed_seconds": 5460,
+      "tokens": 362700
+     },
+     {
+      "state": "running",
+      "kind": "general-purpose",
+      "task": "Updating the export button test",
+      "elapsed_seconds": 5195,
+      "tokens": 308100
+     },
+     {
+      "state": "running",
+      "kind": "general-purpose",
+      "task": "Running ImportScreenUITests",
+      "elapsed_seconds": 4141,
+      "tokens": 145500
+     },
+     {
+      "state": "running",
+      "kind": "general-purpose",
+      "task": "Removing a duplicate identifier in SettingsFooter.swift",
+      "elapsed_seconds": 4583,
+      "tokens": 290000
+     }
+    ],
+    "hidden_count": 4
+   },
+   "basis": "防禦性處理(沒有錄製依據):herdr 若回 CRLF,主機把 \\r 當空白修剪,結果同 pane-recorded;app 以 SwiftTerm 畫面文字不會有 \\r"
+  },
+  {
+   "name": "pane-markers-and-token-formats",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "  ⏺ main\n  ◯ Explore  Look around  12s · ↓ 980 tokens\n  ○ Explore  Look around  12s · ↓ 1,234 tokens\n  ⏺ Explore  Look around  12s · ↓ 156.7k tokens\n  ● Explore  Look around  12s · ↓ 1.2M tokens\n  ◉ Explore  Look around  12s · ↓ 1k tokens\n  ✓ Explore  Look around  12s · ↓ 1 tokens\n  ✔ Explore  Look around  12s · ↓ 2 tokens\n  ✗ Explore  Look around  12s · ↓ 3 tokens\n  ✘ Explore  Look around  12s · ↓ 4 tokens\n  × Explore  Look around  12s · ↓ 5 tokens",
+   "expected": {
+    "state": "found",
+    "rows": [
+     {
+      "state": "running",
+      "kind": "Explore",
+      "task": "Look around",
+      "elapsed_seconds": 12,
+      "tokens": 980
+     },
+     {
+      "state": "running",
+      "kind": "Explore",
+      "task": "Look around",
+      "elapsed_seconds": 12,
+      "tokens": 1234
+     },
+     {
+      "state": "completed",
+      "kind": "Explore",
+      "task": "Look around",
+      "elapsed_seconds": 12,
+      "tokens": 156700
+     },
+     {
+      "state": "completed",
+      "kind": "Explore",
+      "task": "Look around",
+      "elapsed_seconds": 12,
+      "tokens": 1200000
+     },
+     {
+      "state": "completed",
+      "kind": "Explore",
+      "task": "Look around",
+      "elapsed_seconds": 12,
+      "tokens": 1000
+     },
+     {
+      "state": "completed",
+      "kind": "Explore",
+      "task": "Look around",
+      "elapsed_seconds": 12,
+      "tokens": 1
+     },
+     {
+      "state": "completed",
+      "kind": "Explore",
+      "task": "Look around",
+      "elapsed_seconds": 12,
+      "tokens": 2
+     },
+     {
+      "state": "failed",
+      "kind": "Explore",
+      "task": "Look around",
+      "elapsed_seconds": 12,
+      "tokens": 3
+     },
+     {
+      "state": "failed",
+      "kind": "Explore",
+      "task": "Look around",
+      "elapsed_seconds": 12,
+      "tokens": 4
+     },
+     {
+      "state": "failed",
+      "kind": "Explore",
+      "task": "Look around",
+      "elapsed_seconds": 12,
+      "tokens": 5
+     }
+    ]
+   },
+   "basis": "AgentsPaneTests.markersAndTokenFormats(purrdr.ios):◯○ 執行中、⏺●◉✓✔ 完成、✗✘× 失敗;tokens 980、1,234、156.7k(=156700)、1.2M(=1200000)、1k"
+  },
+  {
+   "name": "pane-last-header-wins",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "  ⏺ main\n  ◯ Explore  old task  1s · ↓ 1 tokens\nreply text\n  ● main\n  ✔ Fork  new task  2s · ↓ 2 tokens",
+   "expected": {
+    "state": "found",
+    "rows": [
+     {
+      "state": "completed",
+      "kind": "Fork",
+      "task": "new task",
+      "elapsed_seconds": 2,
+      "tokens": 2
+     }
+    ]
+   },
+   "basis": "AgentsPaneTests.lastHeaderWins(purrdr.ios):有多個 main 標頭取最後一個,● main 也是標頭"
+  },
+  {
+   "name": "pane-no-header",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "no pane here\n❯ ",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "AgentsPaneTests.lastHeaderWins(purrdr.ios):沒有標頭就沒有窗格"
+  },
+  {
+   "name": "pane-empty-screen",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "沒有任何畫面內容時沒有窗格(邊界)"
+  },
+  {
+   "name": "pane-prose-starting-with-main-is-not-a-header",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "⏺ main branch is clean now\n❯ ",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "AgentsPane.parse(purrdr.ios):標頭須整行(去前後空白後)等於「⏺ main」或「● main」,散文以 main 開頭不算"
+  },
+  {
+   "name": "pane-header-without-rows",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "  ⏺ main\n\n",
+   "expected": {
+    "state": "found",
+    "rows": []
+   },
+   "basis": "AgentsPane.parse(purrdr.ios):有標頭、之後沒有列時回傳空的窗格(rows 空、hiddenCount 0)"
+  },
+  {
+   "name": "pane-only-more-line",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "  ⏺ main\n  ↓ 3 more\n",
+   "expected": {
+    "state": "found",
+    "rows": [],
+    "hidden_count": 3
+   },
+   "basis": "AgentsPane.parse(purrdr.ios):↓ N more 只改折疊列數"
+  },
+  {
+   "name": "pane-elapsed-formats",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "  ⏺ main\n  ◯ Explore  Seconds only  45s · ↓ 1 token\n  ◯ Explore  Minutes and seconds  3m 20s · ↓ 2 tokens\n  ◯ Explore  Hours and seconds  1h 2s · ↓ 3 tokens\n  ◯ Explore  Packed  2h0m5s · ↓ 4 tokens\n  ◯ Explore  Task with 5m  inside  7s · ↓ 5 tokens",
+   "expected": {
+    "state": "found",
+    "rows": [
+     {
+      "state": "running",
+      "kind": "Explore",
+      "task": "Seconds only",
+      "elapsed_seconds": 45,
+      "tokens": 1
+     },
+     {
+      "state": "running",
+      "kind": "Explore",
+      "task": "Minutes and seconds",
+      "elapsed_seconds": 200,
+      "tokens": 2
+     },
+     {
+      "state": "running",
+      "kind": "Explore",
+      "task": "Hours and seconds",
+      "elapsed_seconds": 3602,
+      "tokens": 3
+     },
+     {
+      "state": "running",
+      "kind": "Explore",
+      "task": "Packed",
+      "elapsed_seconds": 7205,
+      "tokens": 4
+     },
+     {
+      "state": "running",
+      "kind": "Explore",
+      "task": "Task with 5m  inside",
+      "elapsed_seconds": 7,
+      "tokens": 5
+     }
+    ]
+   },
+   "basis": "AgentsPane.rowLine/seconds(purrdr.ios):經過時間 (h)(m)s 任意組合、各單位後空白可有可無;tokens 單數 token 也算;任務中間可以有雙空白與 5m 字樣(正規式惰性比對,最後一組 `\\s{2,}` 接經過時間)"
+  },
+  {
+   "name": "pane-unparseable-token-number",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "  ⏺ main\n  ◯ Explore  Odd number  9s · ↓ 1.2.3 tokens",
+   "expected": {
+    "state": "found",
+    "rows": [
+     {
+      "state": "running",
+      "kind": "Explore",
+      "task": "Odd number",
+      "elapsed_seconds": 9
+     }
+    ]
+   },
+   "basis": "AgentsPane.tokens(purrdr.ios):數字看不懂回 nil,列仍保留"
+  },
+  {
+   "name": "pane-new-row-format-is-unknown",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "  ⏺ main\n  ◯ general-purpose · Rerunning the import UI tests · 19m 39s · 236.5k tokens",
+   "expected": {
+    "state": "unknown"
+   },
+   "basis": "主機新增:標頭之後有看不懂的列(欄位排列改版)時回報 unknown 並記診斷,不回半套清單(app 舊規則會靜默略過那一列)"
+  },
+  {
+   "name": "pane-one-odd-row-among-good-rows-is-unknown",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "  ⏺ main\n  ◯ Explore  Good row  5s · ↓ 1 tokens\n  ◯ Explore  Odd row without tokens  6s",
+   "expected": {
+    "state": "unknown"
+   },
+   "basis": "同上:部分列看不懂時整份不給,避免列數與 token 對不上"
+  },
+  {
+   "name": "pane-unknown-marker-is-unknown",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "  ⏺ main\n  ◆ Explore  New marker  5s · ↓ 1 tokens",
+   "expected": {
+    "state": "unknown"
+   },
+   "basis": "AgentsPane.state(ofMarker:)(purrdr.ios):認得的記號只有三組;新記號不能當成沒有這一列,回 unknown"
+  },
+  {
+   "name": "pane-codex-is-unsupported",
+   "kind": "agents_pane",
+   "agent": "codex",
+   "screen": "\n\n⏺ The CSV export change is merged. All 48 tests pass with no warnings, and the worktree is removed.\n\n  Next up: the import screen\n  - Parse the header row and map columns by name.\n  - Show a preview of the first ten rows before importing.\n  - Reject files larger than 5 MB with a clear message.\n  - Keep the existing export tests green.\n\n  Status\n  - Merged: export, settings, onboarding\n  - Waiting on tests: sync, widgets\n  - In progress: import, search, sharing, backups\n  - Unblocked, waiting for a slot: themes, reminders\n\n  Two questions are waiting for your answer.\n\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n❯ Merge the import branch\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n  ledger | main\n  Opus 5.5 | medium | 634.5k | hit 632.6k | $12.34 | 5h 73% 1h 19m | 7d 37% 5d 5h | Context 63%\n  ⏵⏵ bypass permissions on · 6 shells · ⧉ 2\n\n  ⏺ main\n  ◯ general-purpose  Rerunning the import UI tests                                                                                 19m 39s · ↓ 236.5k tokens\n  ◯ general-purpose  Running the full test suite                                                                                 1h 31m 0s · ↓ 362.7k tokens\n  ◯ general-purpose  Updating the export button test                                                                            1h 26m 35s · ↓ 308.1k tokens\n  ◯ general-purpose  Running ImportScreenUITests                                                                                    1h 9m 1s · ↓ 145.5k tokens\n  ◯ general-purpose  Removing a duplicate identifier in SettingsFooter.swift                                               1h 16m 23s · ↓ 290.0k tokens\n  ↓ 4 more\n",
+   "expected": {
+    "state": "unsupported"
+   },
+   "basis": "背景 agents 窗格是 Claude Code 的介面(行為規格 §4.8);其他 Agent 沒有這項"
+  },
+  {
+   "name": "pane-unrecognized-agent-is-unsupported",
+   "kind": "agents_pane",
+   "agent": "devin",
+   "screen": "\n\n⏺ The CSV export change is merged. All 48 tests pass with no warnings, and the worktree is removed.\n\n  Next up: the import screen\n  - Parse the header row and map columns by name.\n  - Show a preview of the first ten rows before importing.\n  - Reject files larger than 5 MB with a clear message.\n  - Keep the existing export tests green.\n\n  Status\n  - Merged: export, settings, onboarding\n  - Waiting on tests: sync, widgets\n  - In progress: import, search, sharing, backups\n  - Unblocked, waiting for a slot: themes, reminders\n\n  Two questions are waiting for your answer.\n\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n❯ Merge the import branch\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n  ledger | main\n  Opus 5.5 | medium | 634.5k | hit 632.6k | $12.34 | 5h 73% 1h 19m | 7d 37% 5d 5h | Context 63%\n  ⏵⏵ bypass permissions on · 6 shells · ⧉ 2\n\n  ⏺ main\n  ◯ general-purpose  Rerunning the import UI tests                                                                                 19m 39s · ↓ 236.5k tokens\n  ◯ general-purpose  Running the full test suite                                                                                 1h 31m 0s · ↓ 362.7k tokens\n  ◯ general-purpose  Updating the export button test                                                                            1h 26m 35s · ↓ 308.1k tokens\n  ◯ general-purpose  Running ImportScreenUITests                                                                                    1h 9m 1s · ↓ 145.5k tokens\n  ◯ general-purpose  Removing a duplicate identifier in SettingsFooter.swift                                               1h 16m 23s · ↓ 290.0k tokens\n  ↓ 4 more\n",
+   "expected": {
+    "state": "unsupported"
+   },
+   "basis": "主機不認得的 Agent 種類(GENERIC 設定)沒有這項"
+  },
+  {
+   "name": "bar-recorded-three-lines",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "⏺ Done. The hourly forecast is cached for ten minutes:\n\n  1. Read the cache before calling the API.\n  2. Write the response with an expiry.\n\n────────────────────────────────────────────────────────────────────────────────\n❯\n────────────────────────────────────────────────────────────────────────────────\n  Opus 4.7 · weather-app · main\n  5h 28% · 7d 12% · ctx 41% · $1.84\n  ⏵⏵ accept edits on (shift+tab to cycle)\n",
+   "expected": {
+    "state": "found",
+    "lines": [
+     "Opus 4.7 · weather-app · main",
+     "5h 28% · 7d 12% · ctx 41% · $1.84",
+     "⏵⏵ accept edits on (shift+tab to cycle)"
+    ],
+    "summary": "5h 28% · 7d 12% · ctx 41%"
+   },
+   "basis": "TerminalStatusBarTests.recognizesStatusLines／summaryKeepsUsageAndContext(purrdr.ios):逐行原樣保留(去前後空白),摘要只挑含百分比的片段"
+  },
+  {
+   "name": "bar-warning-line",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "⏺ Done. The hourly forecast is cached for ten minutes:\n\n  1. Read the cache before calling the API.\n  2. Write the response with an expiry.\n\n────────────────────────────────────────────────────────────────────────────────\n❯\n────────────────────────────────────────────────────────────────────────────────\n  Opus 4.7 · weather-app · main\n  5h 92% · 7d 61% · ctx 88% · $6.20\n  ⚠ Context almost full · run /compact\n  ⏵⏵ accept edits on (shift+tab to cycle)\n",
+   "expected": {
+    "state": "found",
+    "lines": [
+     "Opus 4.7 · weather-app · main",
+     "5h 92% · 7d 61% · ctx 88% · $6.20",
+     "⚠ Context almost full · run /compact",
+     "⏵⏵ accept edits on (shift+tab to cycle)"
+    ],
+    "summary": "5h 92% · 7d 61% · ctx 88%",
+    "warning": {
+     "kind": "warning",
+     "text": "⚠ Context almost full · run /compact"
+    }
+   },
+   "basis": "TerminalStatusBarTests.detectsWarning(purrdr.ios):含 ⚠ 的行是警告,摘要不含警告片段;警告種類 warning 與文字是主機新增的結構化欄位"
+  },
+  {
+   "name": "bar-nul-padded-cells",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "demo@purrdr ledger % statusbar\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\n─────────────────────────────────────────────────\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\n❯\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\n─────────────────────────────────────────────────\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\n  Opus 4.7 · ledger · main\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\n  5h 28% · 7d 12% · ctx 41% · $1.84\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000",
+   "expected": {
+    "state": "found",
+    "lines": [
+     "Opus 4.7 · ledger · main",
+     "5h 28% · 7d 12% · ctx 41% · $1.84"
+    ],
+    "summary": "5h 28% · 7d 12% · ctx 41%"
+   },
+   "basis": "TerminalStatusBarTests.toleratesNullPaddedCells(purrdr.ios)對 app 的 NUL 空格子;主機也容忍屬防禦性處理(herdr 的 pane.read 沒有錄到 NUL)"
+  },
+  {
+   "name": "bar-crlf",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "⏺ Done. The hourly forecast is cached for ten minutes:\r\n\r\n  1. Read the cache before calling the API.\r\n  2. Write the response with an expiry.\r\n\r\n────────────────────────────────────────────────────────────────────────────────\r\n❯\r\n────────────────────────────────────────────────────────────────────────────────\r\n  Opus 4.7 · weather-app · main\r\n  5h 28% · 7d 12% · ctx 41% · $1.84\r\n  ⏵⏵ accept edits on (shift+tab to cycle)\r\n",
+   "expected": {
+    "state": "found",
+    "lines": [
+     "Opus 4.7 · weather-app · main",
+     "5h 28% · 7d 12% · ctx 41% · $1.84",
+     "⏵⏵ accept edits on (shift+tab to cycle)"
+    ],
+    "summary": "5h 28% · 7d 12% · ctx 41%"
+   },
+   "basis": "防禦性處理(沒有錄製依據):同 bar-recorded-three-lines,CRLF 結果相同"
+  },
+  {
+   "name": "bar-only-shortcuts-hint-is-none",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "⏺ Done. The hourly forecast is cached for ten minutes:\n\n  1. Read the cache before calling the API.\n  2. Write the response with an expiry.\n\n────────────────────────────────────────────────────────────────────────────────\n❯\n────────────────────────────────────────────────────────────────────────────────\n  ? for shortcuts\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "TerminalStatusBarTests.shortcutsHintIsNotAStatusLine(purrdr.ios):只有 Claude 內建的「? for shortcuts」不是自訂狀態列"
+  },
+  {
+   "name": "bar-dialog-is-none",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "⏺ I'll run the forecast tests before changing the cache.\n\n────────────────────────────────────────────────────────────────────────────────\n Bash command\n\n   npm test -- --runInBand forecast\n   Run the forecast unit tests\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for npm test commands in /Users/demo/weather-app\n   3. No, and tell Claude what to do differently (esc)\n\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "TerminalStatusBarTests.dialogIsNotStatusBar(purrdr.ios):權限提示對話框(❯ 1. Yes)沒有輸入框"
+  },
+  {
+   "name": "bar-numbered-option-prompt-is-not-an-input",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "──────────\n❯ 1. Yes\n──────────\n  something below\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "ClaudeStatusBar.isPrompt(purrdr.ios):`❯` 後接「數字.」是編號選項不是輸入列"
+  },
+  {
+   "name": "bar-codex-screen-shape-is-none",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "• I need to run the test suite to confirm the cache change.\n\n  Would you like to run the following command?\n\n  Reason: Run the forecast tests\n\n  $ cargo test -p forecast\n\n› 1. Yes, proceed (y)\n  2. Yes, and don't ask again for this command (p)\n  3. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "TerminalStatusBarTests.otherAgentsHaveNoStatusBar(purrdr.ios):Codex 畫面沒有輸入框(真實錄製的 Codex 0.157–0.163 權限提示)"
+  },
+  {
+   "name": "bar-agy-screen-shape-is-none",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "\n      ▄▀▀▄        Antigravity CLI 1.5.14\n     ▀▀▀▀▀▀       demo@example.com (Google AI Pro)\n    ▀▀▀▀▀▀▀▀      Gemini 4 Neon (Medium)\n   ▄▀▀    ▀▀▄     /Users/demo/Projects/fixture-work\n  ▄▀▀      ▀▀▄\n\n\n ┃ Auto is now the default agent mode\n ┃ Press Shift+Tab to switch agent modes, or change Agent Mode in /config.\n ┃ esc to dismiss\n───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n>\n───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n? for shortcuts                                                                                                                              Gemini 4 Neon · medium\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "同上:Antigravity 輸入列是 `>`、不算(ClaudeStatusBar.isPrompt 只認 ❯;真實錄製 Antigravity CLI 1.5.14)"
+  },
+  {
+   "name": "bar-shell-and-empty-are-none",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "$ ls\nREADME.md\n$ ",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "TerminalStatusBarTests.otherAgentsHaveNoStatusBar(purrdr.ios):一般 shell 畫面"
+  },
+  {
+   "name": "bar-empty-screen-is-none",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "同上:空畫面"
+  },
+  {
+   "name": "bar-codex-agent-is-unsupported",
+   "kind": "status_bar",
+   "agent": "codex",
+   "screen": "⏺ Done. The hourly forecast is cached for ten minutes:\n\n  1. Read the cache before calling the API.\n  2. Write the response with an expiry.\n\n────────────────────────────────────────────────────────────────────────────────\n❯\n────────────────────────────────────────────────────────────────────────────────\n  Opus 4.7 · weather-app · main\n  5h 28% · 7d 12% · ctx 41% · $1.84\n  ⏵⏵ accept edits on (shift+tab to cycle)\n",
+   "expected": {
+    "state": "unsupported"
+   },
+   "basis": "狀態列摘要是 Claude Code 輸入框下方的自訂狀態列;其他 Agent 沒有這項(Antigravity 的模式列由 agent.controls 處理)"
+  },
+  {
+   "name": "bar-agy-agent-is-unsupported",
+   "kind": "status_bar",
+   "agent": "agy",
+   "screen": "\n      ▄▀▀▄        Antigravity CLI 1.5.14\n     ▀▀▀▀▀▀       demo@example.com (Google AI Pro)\n    ▀▀▀▀▀▀▀▀      Gemini 4 Neon (Medium)\n   ▄▀▀    ▀▀▄     /Users/demo/Projects/fixture-work\n  ▄▀▀      ▀▀▄\n\n\n ┃ Auto is now the default agent mode\n ┃ Press Shift+Tab to switch agent modes, or change Agent Mode in /config.\n ┃ esc to dismiss\n───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n>\n───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n? for shortcuts                                                                                                                              Gemini 4 Neon · medium\n",
+   "expected": {
+    "state": "unsupported"
+   },
+   "basis": "同上"
+  },
+  {
+   "name": "bar-unrecognized-agent-is-unsupported",
+   "kind": "status_bar",
+   "agent": null,
+   "screen": "⏺ Done. The hourly forecast is cached for ten minutes:\n\n  1. Read the cache before calling the API.\n  2. Write the response with an expiry.\n\n────────────────────────────────────────────────────────────────────────────────\n❯\n────────────────────────────────────────────────────────────────────────────────\n  Opus 4.7 · weather-app · main\n  5h 28% · 7d 12% · ctx 41% · $1.84\n  ⏵⏵ accept edits on (shift+tab to cycle)\n",
+   "expected": {
+    "state": "unsupported"
+   },
+   "basis": "沒有 Agent 的 Pane(GENERIC 設定)沒有這項"
+  },
+  {
+   "name": "bar-summary-falls-back-to-first-line",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "hi\n────────────────────────────────────────\n❯\n────────────────────────────────────────\n  Opus 4.7 · weather-app\n",
+   "expected": {
+    "state": "found",
+    "lines": [
+     "Opus 4.7 · weather-app"
+    ],
+    "summary": "Opus 4.7 · weather-app"
+   },
+   "basis": "TerminalStatusBarTests.summaryFallsBackToFirstLine(purrdr.ios)"
+  },
+  {
+   "name": "bar-typed-text-in-the-input-still-finds-the-bar",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────\n❯ fix the cache\n────────────────────────────────────────\n  ctx 12%\n",
+   "expected": {
+    "state": "found",
+    "lines": [
+     "ctx 12%"
+    ],
+    "summary": "ctx 12%"
+   },
+   "basis": "ClaudeStatusBar.isPrompt(purrdr.ios):輸入列只要以 ❯ 開頭(非編號選項)就算,使用者打字中也一樣"
+  },
+  {
+   "name": "bar-rule-length-boundary",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "─────────\n❯\n─────────\n  ctx 12%\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "ClaudeStatusBar.isRule(purrdr.ios):分隔線至少 10 個字元,9 個不算"
+  },
+  {
+   "name": "bar-rule-length-ten-and-heavy-rule",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "──────────\n❯\n━━━━━━━━━━\n  ctx 12%\n",
+   "expected": {
+    "state": "found",
+    "lines": [
+     "ctx 12%"
+    ],
+    "summary": "ctx 12%"
+   },
+   "basis": "ClaudeStatusBar.isRule(purrdr.ios):剛好 10 個、`─` 或 `━` 都算"
+  },
+  {
+   "name": "bar-limit-reached",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────\n❯\n────────────────────────────────────────\n  Opus 4.7 · weather-app\n  Weekly limit reached · resets Mon 09:00\n",
+   "expected": {
+    "state": "found",
+    "lines": [
+     "Opus 4.7 · weather-app",
+     "Weekly limit reached · resets Mon 09:00"
+    ],
+    "summary": "Opus 4.7 · weather-app",
+    "warning": {
+     "kind": "limit",
+     "text": "Weekly limit reached · resets Mon 09:00"
+    }
+   },
+   "basis": "ClaudeStatusBar.isWarning(purrdr.ios):「limit reached」是警告;主機把它分成種類 limit;沒有百分比片段時摘要退回第一行"
+  },
+  {
+   "name": "bar-limit-exceeded-and-warning-word",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────\n❯\n────────────────────────────────────────\n  Warning: usage limit exceeded\n  Warning: slow network\n",
+   "expected": {
+    "state": "found",
+    "lines": [
+     "Warning: usage limit exceeded",
+     "Warning: slow network"
+    ],
+    "summary": "Warning: usage limit exceeded",
+    "warning": {
+     "kind": "limit",
+     "text": "Warning: usage limit exceeded"
+    }
+   },
+   "basis": "ClaudeStatusBar.isWarning(purrdr.ios):warning、limit exceeded(不分大小寫)都是警告;多行警告取第一行,種類取該行(同一行有 limit exceeded 與 warning 時 limit 優先)"
+  },
+  {
+   "name": "bar-plain-warning-word",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────\n❯\n────────────────────────────────────────\n  ctx 40%\n  warning: stale cache\n",
+   "expected": {
+    "state": "found",
+    "lines": [
+     "ctx 40%",
+     "warning: stale cache"
+    ],
+    "summary": "ctx 40%",
+    "warning": {
+     "kind": "warning",
+     "text": "warning: stale cache"
+    }
+   },
+   "basis": "ClaudeStatusBar.isWarning(purrdr.ios):含 warning 字樣的行(小寫也算)"
+  },
+  {
+   "name": "bar-warning-segment-is-left-out-of-the-summary",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────\n❯\n────────────────────────────────────────\n  5h 100% limit reached · 7d 40%\n",
+   "expected": {
+    "state": "found",
+    "lines": [
+     "5h 100% limit reached · 7d 40%"
+    ],
+    "summary": "7d 40%",
+    "warning": {
+     "kind": "limit",
+     "text": "5h 100% limit reached · 7d 40%"
+    }
+   },
+   "basis": "ClaudeStatusBar.summary(purrdr.ios):含警告字樣的片段不進摘要(picked 排除 isWarning)"
+  },
+  {
+   "name": "bar-agents-pane-below-is-not-part-of-the-bar",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "\n\n⏺ The CSV export change is merged. All 48 tests pass with no warnings, and the worktree is removed.\n\n  Next up: the import screen\n  - Parse the header row and map columns by name.\n  - Show a preview of the first ten rows before importing.\n  - Reject files larger than 5 MB with a clear message.\n  - Keep the existing export tests green.\n\n  Status\n  - Merged: export, settings, onboarding\n  - Waiting on tests: sync, widgets\n  - In progress: import, search, sharing, backups\n  - Unblocked, waiting for a slot: themes, reminders\n\n  Two questions are waiting for your answer.\n\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n❯ Merge the import branch\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n  ledger | main\n  Opus 5.5 | medium | 634.5k | hit 632.6k | $12.34 | 5h 73% 1h 19m | 7d 37% 5d 5h | Context 63%\n  ⏵⏵ bypass permissions on · 6 shells · ⧉ 2\n\n  ⏺ main\n  ◯ general-purpose  Rerunning the import UI tests                                                                                 19m 39s · ↓ 236.5k tokens\n  ◯ general-purpose  Running the full test suite                                                                                 1h 31m 0s · ↓ 362.7k tokens\n  ◯ general-purpose  Updating the export button test                                                                            1h 26m 35s · ↓ 308.1k tokens\n  ◯ general-purpose  Running ImportScreenUITests                                                                                    1h 9m 1s · ↓ 145.5k tokens\n  ◯ general-purpose  Removing a duplicate identifier in SettingsFooter.swift                                               1h 16m 23s · ↓ 290.0k tokens\n  ↓ 4 more\n",
+   "expected": {
+    "state": "found",
+    "lines": [
+     "ledger | main",
+     "Opus 5.5 | medium | 634.5k | hit 632.6k | $12.34 | 5h 73% 1h 19m | 7d 37% 5d 5h | Context 63%",
+     "⏵⏵ bypass permissions on · 6 shells · ⧉ 2"
+    ],
+    "summary": "5h 73% 1h 19m · 7d 37% 5d 5h · Context 63%"
+   },
+   "basis": "主機新增(與 app 舊行為不同):真實錄製畫面(Claude Code 2026-11-16)在狀態列之下接背景 agents 窗格,app 舊規則會把窗格的標頭與每一列(含任務文字)都當成狀態列內容,任務文字有 warning 字樣就誤報;主機從窗格標頭起截掉。摘要依 ClaudeStatusBar.summary 規則(| 與 · 分段、含百分比的片段)"
+  },
+  {
+   "name": "bar-pane-task-with-warning-word-does-not-warn",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────\n❯\n────────────────────────────────────────\n  ctx 10%\n  ⏺ main\n  ◯ Explore  Fix the warning banner  5s · ↓ 1 tokens\n",
+   "expected": {
+    "state": "found",
+    "lines": [
+     "ctx 10%"
+    ],
+    "summary": "ctx 10%"
+   },
+   "basis": "同上:窗格列的任務文字不是警告"
+  },
+  {
+   "name": "bar-truncated-input-box-is-none",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "output above\n────────────────────────────────────────\n❯ half drawn",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "主機新增:畫面只有輸入框上緣與輸入列(截斷)時找不到完整輸入框,是正常狀態,回 none、不記診斷(狀態列只在完整輸入框下面)"
+  },
+  {
+   "name": "bar-multi-line-input-is-none",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────\n❯ first line of a long prompt\n  second line\n────────────────────────────────────────\n  ctx 30%\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "主機新增:輸入框內容超過一行時 app 舊規則只認單行輸入框(三行一組),當沒有;使用者多行輸入是正常狀態,主機同樣回 none、不記診斷"
+  },
+  {
+   "name": "pane-trailing-prompt-line-ends-the-pane",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "  ⏺ main\n  ◯ Explore  Good row  5s · ↓ 1 tokens\n\n  Press ↑ to select agents, Enter to view\n",
+   "expected": {
+    "state": "found",
+    "rows": [
+     {
+      "state": "running",
+      "kind": "Explore",
+      "task": "Good row",
+      "elapsed_seconds": 5,
+      "tokens": 1
+     }
+    ]
+   },
+   "basis": "主機新增(協調者審查 #358):列之後遇到不是列也不是 ↓ N more 的行(提示列),窗格在那裡結束,已讀到的列照給,不整份 unknown"
+  },
+  {
+   "name": "pane-trailing-permission-dialog-ends-the-pane",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "  ⏺ main\n  ◯ Explore  Good row  5s · ↓ 1 tokens\n  ↓ 2 more\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n",
+   "expected": {
+    "state": "found",
+    "rows": [
+     {
+      "state": "running",
+      "kind": "Explore",
+      "task": "Good row",
+      "elapsed_seconds": 5,
+      "tokens": 1
+     }
+    ],
+    "hidden_count": 2
+   },
+   "basis": "主機新增(協調者審查 #358):窗格下方有權限對話框(❯ 1. Yes 等),窗格在對話框前結束;折疊列數照給"
+  },
+  {
+   "name": "pane-junk-right-after-header-is-unknown",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "  ⏺ main\n  Something the host has never seen\n",
+   "expected": {
+    "state": "unknown"
+   },
+   "basis": "主機新增:標頭之後第一個非空行就不是列,是「應該是列卻看不懂」,回 unknown 並記診斷"
+  }
+ ]
+}

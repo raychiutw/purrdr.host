@@ -7,8 +7,10 @@ use std::time::Duration;
 mod accepted_requests;
 pub mod agent_activity;
 mod agent_arguments;
+mod agent_controls;
+mod agent_controls_switch;
 mod agent_integration;
-mod agent_kind;
+pub mod agent_kind;
 pub mod agent_observer;
 mod agent_push;
 pub mod agent_requests;
@@ -19,6 +21,7 @@ mod antigravity_question;
 pub mod antigravity_statusline;
 pub mod antigravity_transcript;
 pub mod antigravity_usage;
+pub mod approval_preview;
 mod atomic_file;
 pub mod attention;
 pub mod audit_log;
@@ -26,6 +29,7 @@ mod authorized_key;
 pub mod auto_update;
 mod claude_branch;
 pub mod claude_cli;
+mod claude_delegation;
 mod claude_fork;
 pub mod claude_hook;
 pub(crate) mod claude_hooks;
@@ -78,11 +82,14 @@ mod host_policy;
 mod host_probe;
 mod http;
 pub mod install;
+mod interpretation_diagnostics;
 pub mod legacy_app;
 pub mod login_shell;
 pub mod management;
-mod message_text;
+pub(crate) mod message_text;
+pub use message_text::with_display_fields;
 pub mod model_catalog;
+pub mod model_display;
 mod pane_guard;
 mod pane_lock;
 mod pane_presence;
@@ -97,14 +104,23 @@ mod push_plugin;
 mod push_preview;
 mod question_confirmation;
 mod question_request;
+mod question_result;
 pub mod rate_limit;
 pub mod relay;
 mod request_stream;
 mod resident_models;
 mod retired_journal;
+pub mod screen_agents;
+mod screen_answer;
+pub mod screen_preview;
+pub mod screen_prompt;
+pub mod screen_requests;
+pub mod session_title;
 mod shell_activity;
 mod terminal_model;
+pub mod tool_display;
 mod tool_output;
+pub mod upload_list;
 pub use push_plugin::{PluginUpdate, PluginUpdater};
 #[rustfmt::skip] // 由 codegen 產生。
 pub mod protocol;
@@ -118,6 +134,7 @@ pub mod state_directory;
 mod structure_operations;
 mod subscription_queue;
 pub mod supervisor;
+pub mod terminal_close;
 pub mod terminal_input;
 mod text_format;
 pub mod transcript;
@@ -337,6 +354,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", config.port)).await?;
     let local_addr = listener.local_addr()?;
     let log = service_log::ServiceLog::under(&config.state_directory);
+    interpretation_diagnostics::install(log.clone());
     log.record(&format!("purrdr-host-service {} listening on http://{local_addr}", env!("CARGO_PKG_VERSION")));
     // 新資料夾在暫存目錄底下;舊的家目錄資料夾只清理。
     let uploads = config.temporary_directory.as_deref().map(uploads::UploadDirectory::under_temporary_directory);
@@ -357,11 +375,12 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     let plugin_updater = push.updater();
     let direct = config
         .observer
+        .as_ref()
         .and(config.transcripts.home.as_deref())
         .map(|home| direct_push::DirectDelivery::new(push.clone(), home, &socket_path));
     let lease = direct.as_ref().map(direct_push::DirectDelivery::lease);
     // 主機心跳與睡眠回報(raychiutw/purrdr.host#99):同樣需要觀察者(正式執行)與家目錄。
-    let host_heartbeat = config.observer.and(config.transcripts.home.clone()).map(|home| {
+    let host_heartbeat = config.observer.as_ref().and(config.transcripts.home.clone()).map(|home| {
         tokio::spawn(host_heartbeat::run(
             home,
             update_push::HttpPushTransport::default(),
@@ -372,6 +391,11 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     let plan_usage = plan_usage::PlanUsage::new(config.claude_cli, config.codex_cli.clone(), config.transcripts.home.clone());
     let agent_requests = agent_requests::AgentRequests::default();
     let terminal_models = terminal_model::TerminalModels::default();
+    let screen_requests = screen_requests::ScreenRequests::new(
+        agent_state.clone(),
+        agent_requests.clone(),
+        config.observer.as_ref().map(|options| options.screen_pacing.clone()).unwrap_or_default(),
+    );
     let observer = config.observer.map(|options| {
         let observer = agent_observer::AgentObserver::load(&config.state_directory);
         let antigravity_questions = antigravity_flow::AntigravityQuestions::new(agent_state.clone(), agent_requests.clone(), config.transcripts.clone());
@@ -383,6 +407,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
             direct,
             plan_usage.clone(),
             antigravity_questions,
+            screen_requests.clone(),
             config.transcripts.clone(),
             resident_models::ResidentModels::new(config.herdr_cli.clone(), terminal_models.clone()),
         );
@@ -462,6 +487,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
             .ok(),
         live_connections: connection_transport::LiveConnections::default(),
         agent_requests,
+        screen_requests,
         approval_wait: config.approval_wait,
         question_confirmation_wait: config.question_confirmation_wait,
         revocations: tokio::sync::broadcast::channel(REVOCATION_CHANNEL_CAPACITY).0,

@@ -1,0 +1,163 @@
+{
+ "description": "Pane 終端機結束原因分類的共用案例(raychiutw/purrdr.host#350、purrdr.ios spec #1401 與 purrdr.ios#1412)。reason 是 herdr terminal.closed 的原文,expected 是主機放進 pane.terminal.closed 的 code。期望值**人工**依 app 現行規則(PaneTerminal.swift 的 TerminalCloseReason.init(herdr:),比對順序:detached → taken over → already attached → not found → exited)與真實錄製(herdr 0.9.5,macOS 與 Windows 的 session-control 錄製檔)寫成,不由實作產生;改分類規則要先改這裡再改實作。expected 為 unknown 的主機一律記診斷(只記類別,不含原文)。basis 記每一案的依據。 failed_cases 是 herdr 沒跑起來(ending 為 failed)時的分類:stderr 是 herdr 的 stderr(主機保留最後 4 KiB),exit_code 是行程結束碼,expected 是 code;規則是 app 現行 PaneTerminalModel 的判斷(stderr 含 command not found 就是 herdr 沒裝,其餘 app 直接秀 stderr 原文,主機改回 unknown 並記診斷)。",
+ "cases": [
+  {
+   "name": "detached",
+   "reason": "detached",
+   "expected": "detached",
+   "basis": "真實錄製 10-stdin-eof-release、Windows 01-handshake-echo-release:原文整句 detached;PaneTerminal.swift 的 TerminalCloseReason.init(herdr:)(purrdr.ios 整合分支)整句相等才算"
+  },
+  {
+   "name": "taken-over",
+   "reason": "terminal attach taken over",
+   "expected": "taken_over",
+   "basis": "真實錄製 06-takeover-A(macOS 與 Windows)的原文;整句相等"
+  },
+  {
+   "name": "already-attached-macos",
+   "reason": "terminal attach failed: terminal term_660523e11df7c5 already has an attached client; retry with --takeover",
+   "expected": "already_attached",
+   "basis": "真實錄製 06-takeover-B(macOS);含 already has an attached client 即是"
+  },
+  {
+   "name": "already-attached-windows",
+   "reason": "terminal attach failed: terminal term_0000000000d001 already has an attached client; retry with --takeover",
+   "expected": "already_attached",
+   "basis": "真實錄製 06-takeover-B(Windows),terminal id 格式不同"
+  },
+  {
+   "name": "not-found-control-macos",
+   "reason": "terminal session control failed: terminal target term_doesnotexist not found",
+   "expected": "not_found",
+   "basis": "真實錄製 13-not-found-control;結尾是 ' not found'"
+  },
+  {
+   "name": "not-found-control-windows",
+   "reason": "terminal session control failed: terminal target w9:p9 not found",
+   "expected": "not_found",
+   "basis": "真實錄製 Windows 13-not-found-control(pane id 目標)"
+  },
+  {
+   "name": "not-found-observe",
+   "reason": "terminal session observe failed: terminal target term_doesnotexist not found",
+   "expected": "not_found",
+   "basis": "真實錄製 13-not-found-observe(唯讀裝置的 observe 路徑)"
+  },
+  {
+   "name": "exited-macos",
+   "reason": "terminal term_660523e11df7c5 exited",
+   "expected": "exited",
+   "basis": "真實錄製 14-exited-control、14-exited-observer;開頭 'terminal '、結尾 ' exited'"
+  },
+  {
+   "name": "exited-windows",
+   "reason": "terminal term_0000000000d002 exited",
+   "expected": "exited",
+   "basis": "真實錄製 Windows 14-exited-control"
+  },
+  {
+   "name": "already-attached-wins-over-not-found",
+   "reason": "terminal attach failed: terminal x already has an attached client; target not found",
+   "expected": "already_attached",
+   "basis": "規則順序:app 先判 already attached 再判 not found(兩者同時成立時以前者為準)"
+  },
+  {
+   "name": "not-found-needs-leading-space",
+   "reason": "not found",
+   "expected": "unknown",
+   "basis": "app 的 hasSuffix(' not found') 要有前導空格;沒有就不認得"
+  },
+  {
+   "name": "exited-needs-terminal-prefix",
+   "reason": "pane exited",
+   "expected": "unknown",
+   "basis": "app 要 hasPrefix('terminal ') 且 hasSuffix(' exited');只有結尾不算"
+  },
+  {
+   "name": "exited-prefix-and-suffix-may-share-a-space",
+   "reason": "terminal exited",
+   "expected": "exited",
+   "basis": "app 的 hasPrefix('terminal ') 與 hasSuffix(' exited') 各自判斷,'terminal exited' 兩者都成立(共用中間的空格)所以是 exited;照 app 現行規則,Rust 的 starts_with 加 ends_with 行為相同"
+  },
+  {
+   "name": "detached-must-be-exact",
+   "reason": "detached by peer",
+   "expected": "unknown",
+   "basis": "app 對 detached 是整句相等;多出文字不認得"
+  },
+  {
+   "name": "detached-trailing-space",
+   "reason": "detached ",
+   "expected": "unknown",
+   "basis": "整句相等,尾端空白不放過"
+  },
+  {
+   "name": "case-sensitive",
+   "reason": "Detached",
+   "expected": "unknown",
+   "basis": "比對區分大小寫(app 原行為)"
+  },
+  {
+   "name": "shutdown",
+   "reason": "server is shutting down",
+   "expected": "unknown",
+   "basis": "app 現行把它歸 other(原文);herdr 未錄到更多原因,不猜,主機記診斷"
+  },
+  {
+   "name": "empty",
+   "reason": "",
+   "expected": "unknown",
+   "basis": "app 現行 other('');herdr 沒給原因也不猜"
+  },
+  {
+   "name": "taken-over-near-miss",
+   "reason": "terminal attach taken over by another client",
+   "expected": "unknown",
+   "basis": "taken over 是整句相等;近似句不猜"
+  }
+ ],
+ "failed_cases": [
+  {
+   "name": "posix-herdr-missing",
+   "exit_code": 127,
+   "stderr": "sh: herdr: command not found",
+   "expected": "herdr_not_installed",
+   "basis": "purrdr.ios PaneTerminalClientTests.herdrMissingFails 的 stderr(exit 127);PaneTerminalModel 以 command not found 判斷 herdr 沒裝"
+  },
+  {
+   "name": "windows-herdr-missing",
+   "exit_code": 127,
+   "stderr": "herdr: command not found",
+   "expected": "herdr_not_installed",
+   "basis": "purrdr.ios WindowsHostChannel 找不到 herdr 時寫到 stderr 並 exit 127 的字串"
+  },
+  {
+   "name": "missing-with-trailing-newline",
+   "exit_code": 127,
+   "stderr": "sh: herdr: command not found\n",
+   "expected": "herdr_not_installed",
+   "basis": "真實 stderr 以換行結尾;包含比對不受影響"
+  },
+  {
+   "name": "cannot-connect",
+   "exit_code": 3,
+   "stderr": "herdr: cannot connect to the herdr server",
+   "expected": "unknown",
+   "basis": "主機服務 pane_terminal 測試用的 herdr 連不上訊息;app 現行直接秀原文,不屬於已知分類,不猜"
+  },
+  {
+   "name": "empty-stderr",
+   "exit_code": 1,
+   "stderr": "",
+   "expected": "unknown",
+   "basis": "app 現行此時顯示一般的「無法開啟這個 Pane」,沒有可判斷的依據"
+  },
+  {
+   "name": "case-sensitive",
+   "exit_code": 127,
+   "stderr": "Command Not Found",
+   "expected": "unknown",
+   "basis": "app 的比對區分大小寫(contains(\"command not found\"))"
+  }
+ ]
+}

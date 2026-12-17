@@ -8,6 +8,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::agent_kind::AgentKind;
+pub use crate::question_result::{QuestionAnswer, QuestionOutcome};
 use crate::transcript_json::{grapheme_count, grapheme_prefix, integer, normalized_date, object_array, stable_id, string, truncated};
 use crate::transcript_reader::{Options, Span, Transcript};
 
@@ -93,6 +94,14 @@ pub enum TranscriptPart {
         call_id: Option<String>,
         text: String,
         is_error: bool,
+        /// AskUserQuestion 的結構化答案(raychiutw/purrdr.host#342,`question_answers`):主機解析,app 不比對結果文字。
+        #[serde(skip_serializing_if = "Option::is_none")]
+        answers: Option<Vec<QuestionAnswer>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        outcome: Option<QuestionOutcome>,
+        /// 委派(subagent／workflow)的結構化結果(#343,`delegation_info`):`Transcript` 依呼叫 id 確認這是委派工具的結果後才補(annotate)。
+        #[serde(skip_serializing_if = "Option::is_none")]
+        delegation: Option<crate::claude_delegation::DelegationResult>,
     },
     Skill {
         name: String,
@@ -153,6 +162,9 @@ pub struct DelegationCall {
     pub agent_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// `model` 的顯示名稱(主機排好,只在 `model_display::display_name` 產生;#349)。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_display: Option<String>,
     pub is_background: bool,
 }
 
@@ -468,6 +480,10 @@ fn user_parts(object: &Map<String, Value>) -> Vec<TranscriptPart> {
                 call_id: string(block, "tool_use_id").map(str::to_owned),
                 text: tool_result_excerpt(&tool_result_text(block.get("content"))),
                 is_error: block.get("is_error").and_then(Value::as_bool).unwrap_or(false),
+                // 提問的結構化答案在 `Transcript` 確認這是 AskUserQuestion 的結果後才補(question_result)。
+                answers: None,
+                outcome: None,
+                delegation: None,
             }),
             _ => parts.push(unrecognized(block)),
         }
@@ -479,7 +495,7 @@ fn user_parts(object: &Map<String, Value>) -> Vec<TranscriptPart> {
     parts
 }
 
-fn tool_result_text(content: Option<&Value>) -> String {
+pub(crate) fn tool_result_text(content: Option<&Value>) -> String {
     if let Some(Value::String(text)) = content {
         return text.clone();
     }
@@ -728,6 +744,7 @@ fn delegation_call(name: &str, call_id: Option<String>, input: &Map<String, Valu
                 detail: None,
                 agent_type: non_empty("subagent_type"),
                 model: non_empty("model"),
+                model_display: non_empty("model").map(|model| crate::model_display::display_name(&model)),
                 is_background,
             })
         }
@@ -742,6 +759,7 @@ fn delegation_call(name: &str, call_id: Option<String>, input: &Map<String, Valu
                 detail: meta_description,
                 agent_type: None,
                 model: None,
+                model_display: None,
                 is_background: true,
             })
         }
@@ -1068,7 +1086,7 @@ fn is_windows_drive_path(path: &str) -> bool {
 }
 
 /// 去掉 ANSI 跳脫序列:OSC(以 BEL 或 ST 結尾)、CSI、其他 `ESC` 序列。不動 `\r` 與換行。
-fn strip_ansi(text: &str) -> String {
+pub(crate) fn strip_ansi(text: &str) -> String {
     if !text.contains('\u{1b}') {
         return text.to_owned();
     }

@@ -6,8 +6,19 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::agent_requests::{Content, Seed};
+use crate::approval_preview;
 use crate::claude_hook::input_digest;
 use crate::protocol::{AgentRequestKind, PermissionContent, PermissionDecision, PermissionOption};
+
+/// 權限請求的內容:帶主機排好的核准預覽(#349)。
+pub(crate) fn permission_content(tool_name: &str, tool_input_json: String, options: Vec<PermissionOption>) -> PermissionContent {
+    PermissionContent {
+        tool_name: tool_name.to_owned(),
+        preview: Some(approval_preview::preview(tool_name, &tool_input_json)),
+        tool_input_json,
+        options,
+    }
+}
 
 /// 拒絕時回給 Claude 的說明。
 const DENIED_FROM_PHONE: &str = "Denied from Purrdr on the phone";
@@ -35,6 +46,10 @@ impl PermissionHookRequest {
             .map(|(index, suggestion)| PermissionOption {
                 index: i64::try_from(index).unwrap_or(i64::MAX),
                 suggestion_json: suggestion.to_string(),
+                label: None,
+                semantic: None,
+                persistent: None,
+                accepts_text: None,
             })
             .collect();
         Seed {
@@ -42,11 +57,7 @@ impl PermissionHookRequest {
             pane_id: self.pane_id,
             session_id: self.session_id,
             input_digest: input_digest(&self.tool_input),
-            permission: Some(PermissionContent {
-                tool_name: self.tool_name.clone(),
-                tool_input_json: self.tool_input.to_string(),
-                options,
-            }),
+            permission: Some(permission_content(&self.tool_name, self.tool_input.to_string(), options)),
             question: None,
             transcript_path: self.transcript_path,
             tool_name: self.tool_name,
@@ -62,7 +73,7 @@ impl PermissionHookRequest {
 pub(crate) const MAX_DENY_MESSAGE_CHARS: usize = 2000;
 
 /// 拒絕才看理由(其他回答忽略它);超過上限回原因,對裝置是 `invalid_message`,請求仍在等。三種 Agent 共用。
-fn check_deny_message(decision: PermissionDecision, message: Option<&str>) -> Result<(), String> {
+pub(crate) fn check_deny_message(decision: PermissionDecision, message: Option<&str>) -> Result<(), String> {
     if decision == PermissionDecision::Deny && message.is_some_and(|message| message.trim().chars().count() > MAX_DENY_MESSAGE_CHARS) {
         return Err(format!("message is too long (at most {MAX_DENY_MESSAGE_CHARS} characters)"));
     }
@@ -94,11 +105,7 @@ impl AntigravityHookRequest {
             pane_id: self.pane_id,
             session_id: self.session_id,
             input_digest: input_digest(&self.tool_input),
-            permission: Some(PermissionContent {
-                tool_name: self.tool_name.clone(),
-                tool_input_json: self.tool_input.to_string(),
-                options: Vec::new(),
-            }),
+            permission: Some(permission_content(&self.tool_name, self.tool_input.to_string(), Vec::new())),
             question: None,
             transcript_path: self.transcript_path,
             tool_name: self.tool_name,

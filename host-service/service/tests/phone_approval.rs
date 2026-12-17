@@ -241,6 +241,7 @@ async fn welcome_declares_the_agent_requests_feature() {
             "terminal_replay",
             "login_shell",
             "paged_tool_output",
+            "delegation_info",
             "device_approval",
             "push_status_key_hash",
             "push_preview",
@@ -250,6 +251,18 @@ async fn welcome_declares_the_agent_requests_feature() {
             "codex_approval",
             "antigravity_approval",
             "file_management",
+            "question_answers",
+            "agent_controls",
+            "agent_controls_switch",
+            "screen_requests",
+            "pane_screen_state",
+            "pane_screen_agents_status",
+            "uploads",
+            "tool_display_name",
+            "model_display",
+            "title_is_default",
+            "approval_preview",
+            "pane_terminal_close_codes",
             "relay_mode",
             "relay_access",
             "host_identity"
@@ -297,6 +310,21 @@ async fn a_permission_request_reaches_a_subscribed_device_and_allow_once_goes_ba
     let closed = next_message_of_type(&mut device, "agent_request.closed").await;
     assert_eq!(closed["agent_request_id"], request["agent_request_id"]);
     assert_eq!(closed["outcome"], "answered");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permission_request_carries_the_preview_the_host_formatted() {
+    let fixture = Fixture::start().await;
+    let (mut device, _) = fixture.subscribed_device().await;
+
+    let _hook = fixture.permission_request(json!({"command": COMMAND_SECRET}), json!([])).await;
+    let opened = next_message_of_type(&mut device, "agent_request.opened").await;
+
+    assert_eq!(
+        opened["agent_request"]["permission"]["preview"],
+        json!({"state": "found", "kind": "command", "text": COMMAND_SECRET}),
+        "{opened}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
