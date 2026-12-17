@@ -531,6 +531,62 @@ async fn a_plain_deny_on_a_text_option_selects_it_and_submits_an_empty_answer() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_claude_option_that_accepts_text_types_the_message_and_submits() {
+    let fixture = Fixture::start(CLAUDE_BASH).await;
+    let mut device = fixture.device().await;
+    fixture.block_and_detect().await;
+    let id = request_id(&next_of_type(&mut device, "agent_request.opened").await);
+    fixture.screens(&[CLAUDE_BASH, CLAUDE_BASH, CLAUDE_BASH, NOT_A_MENU]);
+
+    let reply = answer_permission(&fixture, &mut device, &id, json!({"decision": "claude_option", "option_index": 2, "message": "use pnpm instead"})).await;
+
+    assert_eq!(reply["outcome"], "delivered", "{reply}");
+    assert_eq!(reply["message_delivered"], true);
+    assert_eq!(
+        fixture.sent(),
+        vec![
+            ("pane.send_keys".to_owned(), json!(["3"])),
+            ("pane.send_text".to_owned(), json!("use pnpm instead")),
+            ("pane.send_keys".to_owned(), json!(["enter"])),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_option_that_does_not_accept_text_is_chosen_and_reports_the_message_undelivered() {
+    let fixture = Fixture::start(CLAUDE_BASH).await;
+    let mut device = fixture.device().await;
+    fixture.block_and_detect().await;
+    let id = request_id(&next_of_type(&mut device, "agent_request.opened").await);
+    fixture.screens(&[CLAUDE_BASH, NOT_A_MENU]);
+
+    let reply = answer_permission(&fixture, &mut device, &id, json!({"decision": "claude_option", "option_index": 0, "message": "ignored"})).await;
+
+    assert_eq!(reply["outcome"], "delivered", "{reply}");
+    assert_eq!(reply["message_delivered"], false);
+    assert_eq!(fixture.sent(), vec![("pane.send_keys".to_owned(), json!(["1"]))]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_option_message_over_the_limit_or_with_control_characters_is_refused() {
+    let fixture = Fixture::start(CLAUDE_BASH).await;
+    let mut device = fixture.device().await;
+    fixture.block_and_detect().await;
+    let id = request_id(&next_of_type(&mut device, "agent_request.opened").await);
+
+    let too_long = device
+        .request(json!({"type": "permission.answer", "request_id": "l1", "agent_request_id": id, "decision": "claude_option", "option_index": 2, "message": "x".repeat(2001)}))
+        .await;
+    assert_eq!(too_long["code"], "invalid_message", "{too_long}");
+    let newline = device
+        .request(json!({"type": "permission.answer", "request_id": "l2", "agent_request_id": id, "decision": "claude_option", "option_index": 2, "message": "one\ntwo"}))
+        .await;
+    assert_eq!(newline["code"], "invalid_message", "{newline}");
+
+    assert!(fixture.sent().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_changed_screen_refuses_the_answer_and_sends_nothing() {
     let fixture = Fixture::start(CLAUDE_BASH).await;
     let mut device = fixture.device().await;

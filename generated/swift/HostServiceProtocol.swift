@@ -9328,7 +9328,7 @@ extension HostServiceProtocol {
         public var decision: PermissionDecision
         /// decision 是 claude_option 時必填。
         public var optionIndex: Int?
-        /// 拒絕理由(0.58.0 起,raychiutw/purrdr.host#199;welcome.features 有 deny_reason 才送):decision 是 deny 時，主機服務把它當 Agent 收到的拒絕訊息(Claude 的 hook decision.message);沒帶或只有空白就用預設文字。去掉前後空白後最多 2000 個字元,超過回 invalid_message(請求仍在等,可以改用短一點的理由再答);三種 Agent 同一個上限。其他 decision 忽略。選填，舊 app 不送。Codex 的核准(0.58.0 起,raychiutw/purrdr.host#211)沒有理由欄位:主機服務回 daemon 拒絕,理由另以一則使用者訊息送進同一輪(turn/steer),會出現在對話裡;沒帶就不送任何文字,結果見 PermissionAnswerResult.message_delivered。
+        /// 拒絕理由(0.58.0 起,raychiutw/purrdr.host#199;welcome.features 有 deny_reason 才送):decision 是 deny 時，主機服務把它當 Agent 收到的拒絕訊息(Claude 的 hook decision.message);沒帶或只有空白就用預設文字。去掉前後空白後最多 2000 個字元,超過回 invalid_message(請求仍在等,可以改用短一點的理由再答);三種 Agent 同一個上限。其他 decision 忽略。選填，舊 app 不送。例外(raychiutw/purrdr.host#363):畫面來源的 claude_option 也使用 message(指向 accepts_text 的選項時輸入它,規則見 PermissionAnswerResult.message_delivered,同一個上限);hook 來源的 claude_option 仍不使用它。Codex 的核准(0.58.0 起,raychiutw/purrdr.host#211)沒有理由欄位:主機服務回 daemon 拒絕,理由另以一則使用者訊息送進同一輪(turn/steer),會出現在對話裡;沒帶就不送任何文字,結果見 PermissionAnswerResult.message_delivered。
         public var message: String?
 
         public init(requestId: String, agentRequestId: String, decision: PermissionDecision, optionIndex: Int? = nil, message: String? = nil) {
@@ -9356,7 +9356,7 @@ extension HostServiceProtocol {
         public var agentRequestId: String
         /// 只有畫面來源的請求才有(raychiutw/purrdr.host#346);hook 來源省略。
         public var outcome: PermissionAnswerOutcome?
-        /// 畫面來源的請求(raychiutw/purrdr.host#346):帶了理由、選到的拒絕選項又能輸入文字才是 true;選項不能輸入文字時理由沒送到，是 false，拒絕本身仍已送出。只有帶理由拒絕 Codex 的核准時才有(0.58.0 起,raychiutw/purrdr.host#211):true 表示 Codex 收下了理由;false 表示理由沒送到(那一輪已結束、daemon 拒收或斷線),拒絕本身仍已送出,app 應提示使用者。
+        /// 畫面來源的請求(raychiutw/purrdr.host#346):帶了理由、選到的拒絕選項又能輸入文字才是 true;選項不能輸入文字時理由沒送到，是 false，拒絕本身仍已送出。claude_option 帶 message 同理(raychiutw/purrdr.host#363):option_index 指向 accepts_text 的選項(含非拒絕的，例如「是，並告訴 Claude 要做什麼」)時選它、輸入 message 再按 Enter,true;指向不能輸入文字的選項時照樣選它、message 沒送到，是 false(不回 invalid_message);長度與控制字元的檢查同拒絕理由。只有帶理由拒絕 Codex 的核准時才有(0.58.0 起,raychiutw/purrdr.host#211):true 表示 Codex 收下了理由;false 表示理由沒送到(那一輪已結束、daemon 拒收或斷線),拒絕本身仍已送出,app 應提示使用者。
         public var messageDelivered: Bool?
 
         public init(requestId: String, agentRequestId: String, outcome: PermissionAnswerOutcome? = nil, messageDelivered: Bool? = nil) {
