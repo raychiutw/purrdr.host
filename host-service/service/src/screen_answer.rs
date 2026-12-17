@@ -36,7 +36,7 @@ fn plan_for(option: &ScreenOption, text: Option<String>) -> Result<Plan, AnswerF
     })
 }
 
-/// 回答權限請求:回送鍵計畫,與「理由有沒有送到」(帶了理由才有值:選到的拒絕選項能輸入文字才是 true)。
+/// 回答權限請求:回送鍵計畫,與「訊息有沒有送到」(帶了訊息才有值:選到的選項能輸入文字才是 true)。
 pub(crate) fn permission_plan(
     state: &ScreenState,
     decision: PermissionDecision,
@@ -74,8 +74,12 @@ pub(crate) fn permission_plan(
         PermissionDecision::Unrecognized => return Err(invalid("decision is not recognized")),
     };
     let option = chosen.ok_or_else(|| invalid("the screen has no option for this decision"))?;
-    // 理由只在拒絕時用;不能輸入文字的拒絕選項照樣拒絕,理由沒送到。
-    let reason = if decision == PermissionDecision::Deny { typed_text(message)? } else { None };
+    // 訊息只在拒絕與 claude_option 時用;選到的選項不能輸入文字就照樣選它,訊息沒送到(`message_delivered: false`)。
+    let reason = if matches!(decision, PermissionDecision::Deny | PermissionDecision::ClaudeOption) {
+        typed_text(message)?
+    } else {
+        None
+    };
     let delivered = reason.as_ref().map(|_| option.accepts_text);
     Ok((plan_for(option, reason)?, delivered))
 }

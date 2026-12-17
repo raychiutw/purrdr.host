@@ -42,6 +42,7 @@ const NOT_A_MENU: &str = "✻ Thinking about what to do next…\n\n> \n";
 struct Gates {
     released: HashMap<Pause, u32>,
     waiting: HashMap<Pause, u32>,
+    entered: HashMap<Pause, u32>,
     ended: u32,
 }
 
@@ -59,7 +60,10 @@ impl Pacing for GatedPacing {
     fn pause(&self, pause: Pause) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         let gates = self.0.clone();
         Box::pin(async move {
-            gates.send_modify(|state| *state.waiting.entry(pause).or_default() += 1);
+            gates.send_modify(|state| {
+                *state.waiting.entry(pause).or_default() += 1;
+                *state.entered.entry(pause).or_default() += 1;
+            });
             let mut changes = gates.subscribe();
             loop {
                 let mut taken = false;
@@ -101,6 +105,18 @@ impl GatedPacing {
             .await
             .unwrap_or_else(|_| panic!("流程沒有走到 {pause:?}"))
             .unwrap();
+    }
+
+    /// 流程已經第 `count` 次進入這一種等待(累計次數,不受放行與否影響,所以每一輪都是確定的同步點)。
+    async fn entered(&self, pause: Pause, count: u32) {
+        let mut changes = self.0.subscribe();
+        tokio::time::timeout(
+            FAILURE_GUARD,
+            changes.wait_for(|state| state.entered.get(&pause).copied().unwrap_or(0) >= count),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("流程沒有第 {count} 次進入 {pause:?}"))
+        .unwrap();
     }
 
     /// 判讀流程已經結束(開了請求並離開、或沒有請求要開)的次數至少是 `count`。
@@ -285,6 +301,29 @@ async fn answer_permission(fixture: &Fixture, client: &mut TestClient, id: &str,
     fixture.pacing.waiting(Pause::Confirm).await;
     fixture.pacing.release(Pause::Confirm, 1);
     reply_to(client, "a1").await
+}
+
+/// 送出權限回答並一輪一輪放行「確認選單離開」的等待,直到收到結果或錯誤回應。
+/// 畫面腳本跑完仍沒離開選單(實作不對)時,放行 `rounds` 輪後放行回答期限,回覆是 timed_out:
+/// 讓失敗成為對回覆內容的斷言,而不是等不到回應的逾時。
+async fn answer_permission_settled(fixture: &Fixture, client: &mut TestClient, id: &str, extra: Value, rounds: u32) -> Value {
+    let mut message = json!({"type": "permission.answer", "request_id": "a1", "agent_request_id": id});
+    message.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    client.send(message).await;
+    let mut seen = 0;
+    loop {
+        tokio::select! {
+            reply = reply_to(client, "a1") => return reply,
+            () = fixture.pacing.entered(Pause::Confirm, seen + 1) => {
+                seen += 1;
+                if seen > rounds {
+                    fixture.pacing.release(Pause::AnswerDeadline, 1);
+                } else {
+                    fixture.pacing.release(Pause::Confirm, 1);
+                }
+            }
+        }
+    }
 }
 
 async fn answer_question(fixture: &Fixture, client: &mut TestClient, id: &str, action: &str, answers: Value) -> Value {
@@ -528,6 +567,95 @@ async fn a_plain_deny_on_a_text_option_selects_it_and_submits_an_empty_answer() 
         fixture.sent(),
         vec![("pane.send_keys".to_owned(), json!(["3"])), ("pane.send_keys".to_owned(), json!(["enter"]))]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_option_that_accepts_text_types_the_message_and_submits() {
+    let fixture = Fixture::start(CLAUDE_BASH).await;
+    let mut device = fixture.device().await;
+    fixture.block_and_detect().await;
+    let id = request_id(&next_of_type(&mut device, "agent_request.opened").await);
+    fixture.screens(&[CLAUDE_BASH, CLAUDE_BASH, CLAUDE_BASH, NOT_A_MENU]);
+
+    let reply = answer_permission_settled(
+        &fixture,
+        &mut device,
+        &id,
+        json!({"decision": "claude_option", "option_index": 2, "message": "use pnpm instead"}),
+        4,
+    )
+    .await;
+
+    assert_eq!(reply["outcome"], "delivered", "{reply}");
+    assert_eq!(reply["message_delivered"], true);
+    assert_eq!(
+        fixture.sent(),
+        vec![
+            ("pane.send_keys".to_owned(), json!(["3"])),
+            ("pane.send_text".to_owned(), json!("use pnpm instead")),
+            ("pane.send_keys".to_owned(), json!(["enter"])),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_option_that_does_not_accept_text_is_chosen_and_reports_the_message_undelivered() {
+    let fixture = Fixture::start(CLAUDE_BASH).await;
+    let mut device = fixture.device().await;
+    fixture.block_and_detect().await;
+    let id = request_id(&next_of_type(&mut device, "agent_request.opened").await);
+    fixture.screens(&[CLAUDE_BASH, NOT_A_MENU]);
+
+    let reply = answer_permission_settled(
+        &fixture,
+        &mut device,
+        &id,
+        json!({"decision": "claude_option", "option_index": 0, "message": "ignored"}),
+        4,
+    )
+    .await;
+
+    assert_eq!(reply["outcome"], "delivered", "{reply}");
+    assert_eq!(reply["message_delivered"], false);
+    assert_eq!(fixture.sent(), vec![("pane.send_keys".to_owned(), json!(["1"]))]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_option_message_over_the_limit_or_with_control_characters_is_refused() {
+    let fixture = Fixture::start(CLAUDE_BASH).await;
+    let mut device = fixture.device().await;
+    fixture.block_and_detect().await;
+    let id = request_id(&next_of_type(&mut device, "agent_request.opened").await);
+
+    let too_long = answer_permission_settled(
+        &fixture,
+        &mut device,
+        &id,
+        json!({"decision": "claude_option", "option_index": 2, "message": "x".repeat(2001)}),
+        2,
+    )
+    .await;
+    assert_eq!(too_long["code"], "invalid_message", "{too_long}");
+    assert!(fixture.sent().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_option_message_with_control_characters_is_refused() {
+    let fixture = Fixture::start(CLAUDE_BASH).await;
+    let mut device = fixture.device().await;
+    fixture.block_and_detect().await;
+    let id = request_id(&next_of_type(&mut device, "agent_request.opened").await);
+
+    let newline = answer_permission_settled(
+        &fixture,
+        &mut device,
+        &id,
+        json!({"decision": "claude_option", "option_index": 2, "message": "one\ntwo"}),
+        2,
+    )
+    .await;
+    assert_eq!(newline["code"], "invalid_message", "{newline}");
+    assert!(fixture.sent().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
