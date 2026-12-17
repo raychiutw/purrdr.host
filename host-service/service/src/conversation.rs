@@ -367,6 +367,12 @@ pub(crate) enum CommandOutput {
     UltracodeUnavailable,
 }
 
+/// 指令輸出是否明說「只用在這個 session」(effort 是 `(this session only)`、模型是 `for this session only`)。
+/// **正向判斷**:認得這句才算;`saved as your default` 與任何未知措辭都不算,措辭一變寧可失敗也不誤判成功。
+fn reports_session_only(text: &str) -> bool {
+    text.contains("this session only")
+}
+
 /// 判讀一行指令輸出(已去 `⎿` 與前後空白也可,這裡會再去一次);認不得回 `None`。
 pub(crate) fn parse_command_output(note: &str) -> Option<CommandOutput> {
     const EFFORT: &str = "Set effort level to ";
@@ -381,7 +387,7 @@ pub(crate) fn parse_command_output(note: &str) -> Option<CommandOutput> {
             .to_ascii_lowercase();
         return (!level.is_empty()).then(|| CommandOutput::Effort {
             level,
-            session_only: !rest.contains("saved as your default"),
+            session_only: reports_session_only(rest),
         });
     }
     if let Some(rest) = text.strip_prefix("Set model to ").or_else(|| text.strip_prefix("Kept model as ")) {
@@ -394,7 +400,7 @@ pub(crate) fn parse_command_output(note: &str) -> Option<CommandOutput> {
         let kept = text.starts_with("Kept model as ");
         return (!name.is_empty()).then(|| CommandOutput::Model {
             name,
-            session_only: kept || rest.contains(" for this session only"),
+            session_only: kept || reports_session_only(rest),
         });
     }
     if text.starts_with("Ultracode on") {

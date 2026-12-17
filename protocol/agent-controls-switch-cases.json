@@ -1079,6 +1079,48 @@
     "keys:down,down",
     "keys:s"
    ]
+  },
+  {
+   "name": "Claude effort:確認行措辭未知(既不是 this session only 也不是 saved as your default),不算成功",
+   "agent": "claude",
+   "status": "idle",
+   "control": "effort",
+   "value": "high",
+   "screens": [
+    "@file:claude-panel-effort-2.1.352.txt",
+    "@output:Set effort level to high: Comprehensive implementation with extensive testing and documentation"
+   ],
+   "expect": {
+    "outcome": "not_applied",
+    "reason": "not_reached"
+   },
+   "sent": [
+    "text:/effort",
+    "keys:enter",
+    "keys:right",
+    "keys:s"
+   ]
+  },
+  {
+   "name": "Claude 模型:確認行措辭未知(既不是 for this session only 也不是 saved as),不算成功",
+   "agent": "claude",
+   "status": "idle",
+   "control": "model",
+   "value": "Sonnet 5.5",
+   "screens": [
+    "@file:claude-panel-model-2.1.352.txt",
+    "@output:Set model to Sonnet 5.5"
+   ],
+   "expect": {
+    "outcome": "not_applied",
+    "reason": "not_reached"
+   },
+   "sent": [
+    "text:/model",
+    "keys:enter",
+    "keys:down,down",
+    "keys:s"
+   ]
   }
  ]
 }
