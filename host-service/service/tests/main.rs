@@ -118,6 +118,7 @@ mod relay_vectors;
 mod relay_wire;
 mod request_concurrency;
 mod revocation_interrupt;
+mod screen_agents_cases;
 mod screen_preview_cases;
 mod screen_prompt_cases;
 mod screen_requests;

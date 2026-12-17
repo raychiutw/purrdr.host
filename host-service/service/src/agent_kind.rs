@@ -41,6 +41,10 @@ pub struct PreviewRules {
 pub struct ScreenReadProfile {
     /// 讀得出建議提示詞(輸入列的 dim 文字,只有驗證過的 Claude Code)。
     pub suggestion: bool,
+    /// 讀得出背景 agents 窗格(Claude Code 的介面,raychiutw/purrdr.host#348)。
+    pub agents_pane: bool,
+    /// 讀得出輸入框下方的自訂狀態列與警告(Claude Code,#348)。
+    pub status_bar: bool,
     pub preview: PreviewRules,
 }
 
@@ -48,6 +52,8 @@ impl ScreenReadProfile {
     /// 沒有專屬規則的 Agent(含主機不認得的種類)。
     pub const GENERIC: ScreenReadProfile = ScreenReadProfile {
         suggestion: false,
+        agents_pane: false,
+        status_bar: false,
         preview: PreviewRules {
             tool_turn_prefixes: &[],
             queued_panel_marker: None,
@@ -62,10 +68,14 @@ impl AgentKind {
         match self {
             AgentKind::Claude => ScreenReadProfile {
                 suggestion: true,
+                agents_pane: true,
+                status_bar: true,
                 ..ScreenReadProfile::GENERIC
             },
             AgentKind::Codex => ScreenReadProfile {
                 suggestion: false,
+                agents_pane: false,
+                status_bar: false,
                 preview: PreviewRules {
                     tool_turn_prefixes: &["Ran", "Running", "Viewed Image", "Explored", "Searched"],
                     queued_panel_marker: Some("Queued follow-up inputs"),

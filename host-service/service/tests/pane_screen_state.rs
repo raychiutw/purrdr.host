@@ -229,3 +229,74 @@ async fn an_invalid_pane_id_is_rejected_before_touching_herdr() {
     assert_eq!(reply["code"], "invalid_message");
     assert!(fixture.pane_reads().is_empty());
 }
+
+/// 輸入框、狀態列(含警告)與背景 agents 窗格的 Claude 畫面。
+fn claude_screen_with_pane() -> String {
+    format!(
+        "⏺ {PROSE}\n\n{BORDER}\n❯\n{BORDER}\n  Opus 4.7 · demo · main\n  5h 92% · 7d 61% · ctx 88%\n  ⚠ Context almost full\n\n  ⏺ main\n  ◯ general-purpose  Running the suite  1m 5s · ↓ 12.5k tokens\n  ↓ 2 more\n"
+    )
+}
+
+#[tokio::test]
+async fn agents_pane_and_status_bar_share_one_text_read() {
+    let fixture = Fixture::start(&claude_screen_with_pane()).await;
+
+    let reply = fixture.state("w1:p1", json!(["agents_pane", "status_bar"])).await;
+
+    assert_eq!(reply["type"], "pane.screen_state.result", "{reply}");
+    assert_eq!(
+        reply["agents_pane"],
+        json!({"state": "found", "rows": [{"state": "running", "kind": "general-purpose", "task": "Running the suite", "elapsed_seconds": 65, "tokens": 12500}], "hidden_count": 2})
+    );
+    assert_eq!(
+        reply["status_bar"],
+        json!({"state": "found", "lines": ["Opus 4.7 · demo · main", "5h 92% · 7d 61% · ctx 88%", "⚠ Context almost full"],
+               "summary": "5h 92% · 7d 61% · ctx 88%", "warning": {"kind": "warning", "text": "⚠ Context almost full"}})
+    );
+    assert_eq!(reply.get("live_preview"), None);
+    assert_eq!(reply.get("suggestion"), None);
+    let reads = fixture.pane_reads();
+    assert_eq!(reads.len(), 1, "兩項共用一次讀取:{reads:?}");
+    assert_eq!(reads[0]["params"]["format"], "text");
+}
+
+#[tokio::test]
+async fn an_agent_without_these_items_reports_unsupported_and_is_not_read() {
+    let fixture = Fixture::start(&claude_screen_with_pane()).await;
+
+    let reply = fixture.state("w1:p2", json!(["agents_pane", "status_bar"])).await;
+
+    assert_eq!(reply["agent"], "codex");
+    assert_eq!(reply["agents_pane"], json!({"state": "unsupported"}), "{reply}");
+    assert_eq!(reply["status_bar"], json!({"state": "unsupported"}), "{reply}");
+    assert!(fixture.pane_reads().is_empty(), "沒有東西要判讀時不讀畫面");
+}
+
+#[tokio::test]
+async fn an_unreadable_pane_is_unknown_and_carries_the_agent_version() {
+    let fixture = Fixture::start(&format!(
+        "{BORDER}\n❯\n{BORDER}\n  ctx 1%\n  ⏺ main\n  ◯ general-purpose · odd layout · 5s · 1 tokens\n"
+    ))
+    .await;
+    fixture.write_transcript(&["hello"]);
+
+    let reply = fixture.state("w1:p1", json!(["agents_pane", "status_bar"])).await;
+
+    assert_eq!(reply["agents_pane"], json!({"state": "unknown"}), "{reply}");
+    assert_eq!(reply["status_bar"]["state"], "found", "窗格看不懂不影響狀態列:{reply}");
+    assert_eq!(reply["agent_version"], "2.1.334");
+}
+
+#[tokio::test]
+async fn the_items_are_read_together_with_the_ansi_suggestion_read() {
+    let fixture = Fixture::start(&claude_screen_with_pane().replace("❯\n", "❯\u{00A0}\u{1b}[2mfix it\u{1b}[0m\n")).await;
+
+    let reply = fixture.state("w1:p1", json!(["suggestion", "agents_pane", "status_bar"])).await;
+
+    assert_eq!(reply["suggestion"], json!({"state": "text", "text": "fix it"}), "{reply}");
+    assert_eq!(reply["agents_pane"]["state"], "found");
+    assert_eq!(reply["status_bar"]["state"], "found");
+    let reads = fixture.pane_reads();
+    assert_eq!(reads.len(), 1, "三項共用一次(ANSI)讀取:{reads:?}");
+    assert_eq!(reads[0]["params"]["format"], "ansi");
+}

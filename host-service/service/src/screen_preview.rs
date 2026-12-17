@@ -28,7 +28,10 @@ use crate::herdr_state::{HerdrState, SNAPSHOT_METHOD};
 use crate::http::blocking;
 use crate::interpretation_diagnostics::{Interpretation, note_unknown};
 use crate::pane_terminal;
-use crate::protocol::{ErrorCode, PaneScreenState, PaneScreenStateResult, ScreenReading, ScreenReadingState, ScreenStateItem, ServerMessage};
+use crate::protocol::{
+    ErrorCode, PaneScreenState, PaneScreenStateResult, ScreenReading, ScreenReadingState, ScreenStateItem, ServerMessage, StructuredReadingState,
+};
+use crate::screen_agents;
 use crate::transcript::{self, AgentSessionInfo, TranscriptEnvironment};
 
 /// 預覽最少字數(錯的預覽比沒有更糟)。
@@ -54,7 +57,7 @@ fn text_or_none(text: Option<String>) -> ScreenReading {
 
 // MARK: - 即時預覽
 
-fn profile_of(agent: Option<AgentKind>) -> ScreenReadProfile {
+pub(crate) fn profile_of(agent: Option<AgentKind>) -> ScreenReadProfile {
     agent.map_or(ScreenReadProfile::GENERIC, AgentKind::screen_read)
 }
 
@@ -472,6 +475,8 @@ fn item_name(item: ScreenStateItem) -> &'static str {
     match item {
         ScreenStateItem::LivePreview => "live preview",
         ScreenStateItem::Suggestion => "suggestion",
+        ScreenStateItem::AgentsPane => "agents pane",
+        ScreenStateItem::StatusBar => "status bar",
         ScreenStateItem::Unrecognized => "unrecognized",
     }
 }
@@ -482,6 +487,10 @@ pub fn describe(item: ScreenStateItem, agent: Option<AgentKind>, screen: &str, l
     let reading = match item {
         ScreenStateItem::LivePreview => live_preview(&profile_of(agent).preview, screen, last_reply),
         ScreenStateItem::Suggestion => suggestion(agent, screen),
+        ScreenStateItem::AgentsPane if !profile_of(agent).agents_pane => return json!(screen_agents::unsupported_agents_pane()),
+        ScreenStateItem::AgentsPane => return json!(screen_agents::agents_pane(screen)),
+        ScreenStateItem::StatusBar if !profile_of(agent).status_bar => return json!(screen_agents::unsupported_status_bar()),
+        ScreenStateItem::StatusBar => return json!(screen_agents::status_bar(screen)),
         ScreenStateItem::Unrecognized => panic!("unrecognized item"),
     };
     let mut value = json!({"state": reading.state});
@@ -563,6 +572,8 @@ pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment:
     let wants_preview = wanted.contains(&ScreenStateItem::LivePreview);
     let wants_suggestion = wanted.contains(&ScreenStateItem::Suggestion);
     let reads_suggestion = wants_suggestion && profile.suggestion;
+    let wants_agents_pane = wanted.contains(&ScreenStateItem::AgentsPane);
+    let wants_status_bar = wanted.contains(&ScreenStateItem::StatusBar);
 
     let mut result = PaneScreenStateResult {
         request_id: request.request_id.clone(),
@@ -570,11 +581,22 @@ pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment:
         agent_version: None,
         live_preview: None,
         suggestion: None,
+        agents_pane: None,
+        status_bar: None,
     };
     if wants_suggestion && !reads_suggestion {
         result.suggestion = Some(reading(ScreenReadingState::Unsupported));
     }
-    if wants_preview || reads_suggestion {
+    // 這個 Agent 沒有的項目(依 profile)不讀畫面,直接回 unsupported;判讀函式只做解析。
+    let reads_agents_pane = wants_agents_pane && profile.agents_pane;
+    let reads_status_bar = wants_status_bar && profile.status_bar;
+    if wants_agents_pane && !reads_agents_pane {
+        result.agents_pane = Some(screen_agents::unsupported_agents_pane());
+    }
+    if wants_status_bar && !reads_status_bar {
+        result.status_bar = Some(screen_agents::unsupported_status_bar());
+    }
+    if wants_preview || reads_suggestion || reads_agents_pane || reads_status_bar {
         let params = if reads_suggestion {
             json!({"pane_id": request.pane_id, "source": "visible", "format": "ansi", "strip_ansi": false, "lines": SCREEN_LINES})
         } else {
@@ -601,14 +623,34 @@ pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment:
         if reads_suggestion {
             result.suggestion = Some(suggestion(kind, &screen));
         }
+        if reads_agents_pane {
+            result.agents_pane = Some(screen_agents::agents_pane(&screen));
+        }
+        if reads_status_bar {
+            result.status_bar = Some(screen_agents::status_bar(&screen));
+        }
     }
 
     let unknown_items: Vec<ScreenStateItem> = [
-        (ScreenStateItem::LivePreview, &result.live_preview),
-        (ScreenStateItem::Suggestion, &result.suggestion),
+        (
+            ScreenStateItem::LivePreview,
+            result.live_preview.as_ref().map(|reading| reading.state == ScreenReadingState::Unknown),
+        ),
+        (
+            ScreenStateItem::Suggestion,
+            result.suggestion.as_ref().map(|reading| reading.state == ScreenReadingState::Unknown),
+        ),
+        (
+            ScreenStateItem::AgentsPane,
+            result.agents_pane.as_ref().map(|reading| reading.state == StructuredReadingState::Unknown),
+        ),
+        (
+            ScreenStateItem::StatusBar,
+            result.status_bar.as_ref().map(|reading| reading.state == StructuredReadingState::Unknown),
+        ),
     ]
     .into_iter()
-    .filter(|(_, reading)| reading.as_ref().is_some_and(|reading| reading.state == ScreenReadingState::Unknown))
+    .filter(|(_, unknown)| *unknown == Some(true))
     .map(|(item, _)| item)
     .collect();
     if !unknown_items.is_empty() {
