@@ -22,6 +22,8 @@ pub(crate) enum Interpretation {
     ScreenPrompt { agent: &'static str },
     /// `pane.screen_state` 讀不出畫面上的某一項(`agent` 是固定的 Agent 種類名稱、`item` 是固定的項目名稱)。
     ScreenReading { agent: &'static str, item: &'static str },
+    /// herdr 的 `terminal.closed` 原因主機認不得(raychiutw/purrdr.host#350;只記類別,不含原文)。
+    TerminalClose,
 }
 
 impl Interpretation {
@@ -33,12 +35,14 @@ impl Interpretation {
             Self::AgentSwitch { control, .. } => format!("agent switch {control}"),
             Self::ScreenPrompt { .. } => "screen prompt".to_owned(),
             Self::ScreenReading { item, .. } => format!("screen {item}"),
+            Self::TerminalClose => "terminal close reason".to_owned(),
         }
     }
 
     fn agent(self) -> &'static str {
         match self {
             Self::AgentControl { agent, .. } | Self::AgentSwitch { agent, .. } | Self::ScreenPrompt { agent } | Self::ScreenReading { agent, .. } => agent,
+            Self::TerminalClose => "herdr",
             _ => "claude",
         }
     }
@@ -147,6 +151,16 @@ mod tests {
                 )
                 .is_some()
         );
+    }
+
+    #[test]
+    fn an_unknown_terminal_close_is_noted_once_without_the_reason_text() {
+        let notes = Notes::default();
+        assert_eq!(
+            notes.message(Interpretation::TerminalClose, None).as_deref(),
+            Some("conversation: unrecognized terminal close reason (agent=herdr, version=unknown)")
+        );
+        assert_eq!(notes.message(Interpretation::TerminalClose, None), None);
     }
 
     #[test]

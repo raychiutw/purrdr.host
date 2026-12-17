@@ -314,6 +314,7 @@ async fn welcome_declares_the_question_feature_beside_agent_requests() {
             "screen_requests",
             "pane_screen_state",
             "pane_screen_agents_status",
+            "pane_terminal_close_codes",
             "relay_mode",
             "relay_access",
             "host_identity"

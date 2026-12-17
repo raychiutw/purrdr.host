@@ -133,6 +133,7 @@ const FEATURE_AGENT_CONTROLS_SWITCH: &str = "agent_controls_switch";
 const FEATURE_SCREEN_REQUESTS: &str = "screen_requests";
 const FEATURE_PANE_SCREEN_STATE: &str = "pane_screen_state";
 const FEATURE_PANE_SCREEN_AGENTS_STATUS: &str = "pane_screen_agents_status";
+const FEATURE_PANE_TERMINAL_CLOSE_CODES: &str = "pane_terminal_close_codes";
 /// 畫面來源回答失敗的對應錯誤。
 fn screen_answer_error(request_id: Option<String>, failure: AnswerError) -> ServerMessage {
     match failure {
@@ -2862,6 +2863,8 @@ impl SharedHandlers {
             FEATURE_PANE_SCREEN_STATE.to_owned(),
             // pane.screen_state 的 agents_pane 與 status_bar 項目(#348);看不懂回 unknown,Agent 沒有的回 unsupported。
             FEATURE_PANE_SCREEN_AGENTS_STATUS.to_owned(),
+            // pane.terminal.closed 的 code(#350):結束原因由主機分類,認不得的是 unknown 並記診斷。
+            FEATURE_PANE_TERMINAL_CLOSE_CODES.to_owned(),
         ];
         // 中繼模式只有主機服務啟用時才宣告(#219)。
         if self.relay.enabled() {

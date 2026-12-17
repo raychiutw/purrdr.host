@@ -15,7 +15,9 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
 use crate::herdr_cli::HerdrCli;
-use crate::protocol::{PaneTerminalClosed, PaneTerminalEnding, PaneTerminalFrame, PaneTerminalOpen, ServerMessage};
+use crate::interpretation_diagnostics::{Interpretation, note_unknown};
+use crate::protocol::{PaneTerminalCloseCode, PaneTerminalClosed, PaneTerminalEnding, PaneTerminalFrame, PaneTerminalOpen, ServerMessage};
+use crate::terminal_close::classify;
 use crate::terminal_model::{StreamGuard, TerminalModels};
 
 /// 格數上限(與 app 相同);herdr 會接受 5000 欄並回很大的 full frame。
@@ -136,7 +138,7 @@ async fn relay(mut child: Child, stream_id: String, outgoing: mpsc::Sender<Serve
     let mut lines = BufReader::new(stdout).lines();
     let mut stopped = stopped;
     let mut stop_deadline: Option<Instant> = None;
-    let mut closed_reason: Option<String> = None;
+    let mut closed_reason: Option<(String, PaneTerminalCloseCode)> = None;
     loop {
         tokio::select! {
             line = lines.next_line() => {
@@ -153,10 +155,15 @@ async fn relay(mut child: Child, stream_id: String, outgoing: mpsc::Sender<Serve
                     },
                     "terminal.closed" => {
                         let reason = herdr.reason.unwrap_or_default();
-                        if pane_exited(&reason) {
+                        let code = classify(&reason);
+                        if code == PaneTerminalCloseCode::Unknown {
+                            // 只記類別(原文不進 log);herdr 版本主機服務沒有讀它,記 unknown。
+                            note_unknown(Interpretation::TerminalClose, None);
+                        }
+                        if code == PaneTerminalCloseCode::Exited {
                             model.release();
                         }
-                        closed_reason = Some(reason);
+                        closed_reason = Some((reason, code));
                         break;
                     }
                     _ => continue,
@@ -170,25 +177,25 @@ async fn relay(mut child: Child, stream_id: String, outgoing: mpsc::Sender<Serve
             _ = tokio::time::sleep_until(stop_deadline.unwrap_or_else(Instant::now)), if stop_deadline.is_some() => {
                 let _ = child.kill().await;
                 // observe 不會自己送 closed:由主機服務補上(app 已關閉時送不出去也沒關係)。
-                let _ = outgoing.try_send(closed(&stream_id, PaneTerminalEnding::Closed, Some("detached".into()), None, None));
+                let _ = outgoing.try_send(closed(&stream_id, PaneTerminalEnding::Closed, Some("detached".into()), Some(PaneTerminalCloseCode::Detached), None, None));
                 return;
             }
         }
     }
     let ending = match closed_reason {
-        Some(reason) => closed(&stream_id, PaneTerminalEnding::Closed, Some(reason), None, None),
+        Some((reason, code)) => closed(&stream_id, PaneTerminalEnding::Closed, Some(reason), Some(code), None, None),
         None => {
             // 沒有 terminal.closed 就結束:exit 0 是連線被切(超大輸入、herdr client 被殺);非 0 是 herdr 沒跑起來。
             let status = tokio::time::timeout(RELEASE_GRACE, child.wait()).await;
             let exit_code = status.ok().and_then(Result::ok).and_then(|status| status.code()).unwrap_or(0);
             if exit_code == 0 {
-                closed(&stream_id, PaneTerminalEnding::Disconnected, None, None, None)
+                closed(&stream_id, PaneTerminalEnding::Disconnected, None, None, None, None)
             } else {
                 let message = match stderr {
                     Some(task) => tokio::time::timeout(RELEASE_GRACE, task).await.ok().and_then(Result::ok).unwrap_or_default(),
                     None => String::new(),
                 };
-                closed(&stream_id, PaneTerminalEnding::Failed, None, Some(i64::from(exit_code)), Some(message))
+                closed(&stream_id, PaneTerminalEnding::Failed, None, None, Some(i64::from(exit_code)), Some(message))
             }
         }
     };
@@ -225,7 +232,7 @@ impl ModelFeed {
 /// herdr 的 `terminal.closed` 原因是終端機結束(`terminal <id> exited`):Pane 已不在，model 不再有用。
 /// detached(自己或別的 client 離開)、被接管等原因 Pane 還活著，model 保留。
 pub(crate) fn pane_exited(reason: &str) -> bool {
-    reason.ends_with(" exited")
+    classify(reason) == PaneTerminalCloseCode::Exited
 }
 
 fn frame(stream_id: &str, herdr: HerdrLine) -> Option<PaneTerminalFrame> {
@@ -239,11 +246,19 @@ fn frame(stream_id: &str, herdr: HerdrLine) -> Option<PaneTerminalFrame> {
     })
 }
 
-fn closed(stream_id: &str, ending: PaneTerminalEnding, reason: Option<String>, exit_code: Option<i64>, message: Option<String>) -> ServerMessage {
+fn closed(
+    stream_id: &str,
+    ending: PaneTerminalEnding,
+    reason: Option<String>,
+    code: Option<PaneTerminalCloseCode>,
+    exit_code: Option<i64>,
+    message: Option<String>,
+) -> ServerMessage {
     ServerMessage::PaneTerminalClosed(PaneTerminalClosed {
         stream_id: stream_id.to_owned(),
         ending,
         reason,
+        code,
         exit_code,
         message,
     })

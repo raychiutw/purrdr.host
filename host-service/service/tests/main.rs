@@ -131,6 +131,7 @@ mod slash_list;
 mod ssh_pairing;
 mod subscription_limits;
 mod supervisor;
+mod terminal_close_cases;
 mod test_targets;
 mod transcript;
 mod transcript_context;
