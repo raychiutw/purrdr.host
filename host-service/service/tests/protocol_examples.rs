@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use purrdr_host_service::protocol::{AgentStatus, ClientMessage, ErrorCode, PairRequest, PairResponse, ServerMessage, SshPairRequest};
+use purrdr_host_service::protocol::{AgentStatus, ClientMessage, ErrorCode, PairApproval, PairRequest, PairResponse, ServerMessage, SshPairRequest};
 use serde_json::Value;
 
 fn protocol_directory() -> PathBuf {
@@ -143,14 +143,17 @@ fn http_examples_round_trip_through_generated_types() {
         let original: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         let reencoded = match name.as_str() {
             "pair-request.json" => serde_json::to_value(serde_json::from_value::<PairRequest>(original.clone()).unwrap()).unwrap(),
-            "pair-response.json" => serde_json::to_value(serde_json::from_value::<PairResponse>(original.clone()).unwrap()).unwrap(),
+            response if response.starts_with("pair-response") => {
+                serde_json::to_value(serde_json::from_value::<PairResponse>(original.clone()).unwrap()).unwrap()
+            }
+            status if status.starts_with("pair-status") => serde_json::to_value(serde_json::from_value::<PairApproval>(original.clone()).unwrap()).unwrap(),
             error if error.starts_with("error.") => serde_json::to_value(serde_json::from_value::<ServerMessage>(original.clone()).unwrap()).unwrap(),
             other => panic!("不認得的範例 {other}"),
         };
         assert_eq!(reencoded, original, "{name} 編解碼後不同");
         count += 1;
     }
-    assert_eq!(count, 3);
+    assert_eq!(count, 6);
 }
 
 /// SSH 換裝置權杖時寫進 `ssh-pair` stdin 的本文(protocol/examples/ssh/);回應與 HTTPS 配對相同。

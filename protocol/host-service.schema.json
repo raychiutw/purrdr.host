@@ -4520,7 +4520,8 @@
       "properties": {
         "status": { "$ref": "#/$defs/DeviceApprovalStatus" },
         "verification_code": { "type": "string", "pattern": "^[0-9]{6}$", "description": "只在 pending 時有:6 位數驗證碼，待核准的裝置顯示在畫面上。主機服務不把它送給核准裝置(device_approval.opened 與 device_approvals.subscribe.result 都沒有);使用者必須在核准裝置上輸入這一組，由 device_approval.answer 帶回主機核對。" },
-        "expires_at": { "type": "string", "description": "只在 pending 時有:作廢時間(RFC 3339 UTC,到秒)。" }
+        "expires_at": { "type": "string", "description": "只在 pending 時有:作廢時間(RFC 3339 UTC,到秒)。" },
+        "approval_id": { "type": "string", "description": "只在 pending 時有(raychiutw/purrdr.host#369 起的選填):這筆待核准請求的識別碼，與核准裝置收到的 DeviceApprovalRequest.approval_id(device_approval.opened、device_approvals.subscribe.result)相同，也與純中繼配對狀態(種類 12)pending 的 approval_id 相同。由主機指派、只交給待核准的裝置本人，app 用它認出其他連線方式上收到的那筆核准請求是自己發起的。舊版主機服務不帶。" }
       },
       "required": ["status"]
     },

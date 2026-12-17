@@ -55,7 +55,7 @@ purrdr://pair?address=<HTTPS 位址,: 與 / 不編碼>&code=<配對碼>&rk=<base
 
 | `status` | 其他欄位 | 意義 |
 | --- | --- | --- |
-| `pending` | `verification_code`(6 位數,只顯示在新裝置)、`expires_at`(RFC 3339 UTC,到秒) | 待核准,等已核准的裝置輸入驗證碼 |
+| `pending` | `verification_code`(6 位數,只顯示在新裝置)、`expires_at`(RFC 3339 UTC,到秒)、`approval_id`(raychiutw/purrdr.host#369 起,主機送出時一律帶;解碼時視為選填,舊主機沒有) | 待核准,等已核准的裝置輸入驗證碼。`approval_id` 與核准裝置收到的 `device_approval.opened` 的 `approval.approval_id`、HTTPS `PairApproval.approval_id` 相同,app 用它認出其他連線方式上收到的那筆核准請求是自己發起的(向量 `pending_with_approval_id`;`pending` 是舊主機不帶的形式) |
 | `approved` | `device_token`(主機送出時一律帶;解碼時視為選填,沒有就是只知道核准)、`app_key`(選填,ADR-0032:這台裝置的長期 app 金鑰,64 位小寫 hex,主機先把它加進房間清單再送出;app 之後以它連 `/v1/app`) | 已核准,**新裝置權杖隨這則事件交給 app**(權杖明文只在發出時出現一次,app 沒有別的管道拿到);app 以它用種類 5 重新連線。主機送完最後一則狀態後送 close 結束這條連線 |
 | `denied` | 無 | 被拒絕 |
 | `expired` | 無 | 待核准逾時作廢 |

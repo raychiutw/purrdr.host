@@ -4977,6 +4977,9 @@ pub struct PairApproval {
     /// 只在 pending 時有:作廢時間(RFC 3339 UTC,到秒)。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
+    /// 只在 pending 時有(raychiutw/purrdr.host#369 起的選填):這筆待核准請求的識別碼，與核准裝置收到的 DeviceApprovalRequest.approval_id(device_approval.opened、device_approvals.subscribe.result)相同，也與純中繼配對狀態(種類 12)pending 的 approval_id 相同。由主機指派、只交給待核准的裝置本人，app 用它認出其他連線方式上收到的那筆核准請求是自己發起的。舊版主機服務不帶。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<String>,
 }
 
 /// 新裝置的核准狀態。device_approval.closed 與 device_approval.answer.result 只會是 approved、denied、expired。

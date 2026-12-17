@@ -469,6 +469,41 @@ async fn approver_sees_the_request_without_the_code_and_approves_by_typing_the_c
 }
 
 #[tokio::test]
+async fn pending_device_gets_the_same_approval_id_the_approver_sees_in_its_pair_response_and_status() {
+    let (_herdr, service) = service().await;
+    let (mut approver, _) = subscribed_approver(&service, &service.device_token).await;
+
+    let (_, paired) = pair_with_approval(&service, "新手機").await;
+    let opened = approver.receive().await;
+    let approval_id = opened["approval"]["approval_id"].as_str().unwrap().to_owned();
+    let device_token = paired["device_token"].as_str().unwrap();
+
+    assert_eq!(paired["approval"]["approval_id"], approval_id.as_str(), "{paired}");
+    let (_, polled) = status(&service, device_token).await;
+    assert_eq!(polled["approval_id"], approval_id.as_str(), "{polled}");
+
+    let code = paired["approval"]["verification_code"].as_str().unwrap();
+    approver.request(answer(&approval_id, true, Some(code))).await;
+    let (_, approved) = status(&service, device_token).await;
+    assert_eq!(approved["status"], "approved");
+    assert!(approved.get("approval_id").is_none(), "核准後不再帶 approval_id:{approved}");
+}
+
+#[tokio::test]
+async fn denied_status_does_not_carry_the_approval_id() {
+    let (_herdr, service) = service().await;
+    let (mut approver, _) = subscribed_approver(&service, &service.device_token).await;
+
+    let (_, paired) = pair_with_approval(&service, "新手機").await;
+    let approval_id = approver.receive().await["approval"]["approval_id"].as_str().unwrap().to_owned();
+    approver.request(answer(&approval_id, false, None)).await;
+
+    let (_, denied) = status(&service, paired["device_token"].as_str().unwrap()).await;
+    assert_eq!(denied["status"], "denied");
+    assert!(denied.get("approval_id").is_none(), "{denied}");
+}
+
+#[tokio::test]
 async fn subscribing_late_lists_the_requests_still_waiting() {
     let (_herdr, service) = service().await;
     let (_, paired) = pair_with_approval(&service, "先到的手機").await;

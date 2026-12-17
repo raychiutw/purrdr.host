@@ -10358,17 +10358,21 @@ extension HostServiceProtocol {
         public var verificationCode: String?
         /// 只在 pending 時有:作廢時間(RFC 3339 UTC,到秒)。
         public var expiresAt: String?
+        /// 只在 pending 時有(raychiutw/purrdr.host#369 起的選填):這筆待核准請求的識別碼，與核准裝置收到的 DeviceApprovalRequest.approval_id(device_approval.opened、device_approvals.subscribe.result)相同，也與純中繼配對狀態(種類 12)pending 的 approval_id 相同。由主機指派、只交給待核准的裝置本人，app 用它認出其他連線方式上收到的那筆核准請求是自己發起的。舊版主機服務不帶。
+        public var approvalId: String?
 
-        public init(status: DeviceApprovalStatus, verificationCode: String? = nil, expiresAt: String? = nil) {
+        public init(status: DeviceApprovalStatus, verificationCode: String? = nil, expiresAt: String? = nil, approvalId: String? = nil) {
             self.status = status
             self.verificationCode = verificationCode
             self.expiresAt = expiresAt
+            self.approvalId = approvalId
         }
 
         private enum CodingKeys: String, CodingKey {
             case status
             case verificationCode = "verification_code"
             case expiresAt = "expires_at"
+            case approvalId = "approval_id"
         }
     }
 }
