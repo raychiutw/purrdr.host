@@ -107,6 +107,7 @@ pub mod relay;
 mod request_stream;
 mod resident_models;
 mod retired_journal;
+pub mod screen_agents;
 mod screen_answer;
 pub mod screen_preview;
 pub mod screen_prompt;

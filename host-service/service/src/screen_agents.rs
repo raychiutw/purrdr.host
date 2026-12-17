@@ -1,0 +1,301 @@
+//! 背景 agents 窗格與狀態列警告由主機判讀(raychiutw/purrdr.host#348、purrdr.ios spec #1401、ADR-0024 延伸到終端機畫面)。
+//!
+//! 規則搬自 app 的 `AgentsPane`(行為規格 §4.8)與 `ClaudeStatusBar`(#931),app 不再讀畫面文字:`pane.screen_state` 的
+//! `agents_pane`、`status_bar` 項目回已判讀的結構。Agent 的差異只寫在 [`crate::agent_kind::AgentKind::screen_read`]
+//! 那張表(這裡的函式不 match 種類):表裡沒有這項的 Agent 一律是 `unsupported`。
+//!
+//! - **背景 agents 窗格**:最後一個 `⏺ main`(或 `● main`)標頭之後的列,`<記號> <種類>  <任務>  <經過時間> · ↓ <tokens> tokens`。
+//!   標頭之後有任何看不懂的行(欄位改版、新記號)整份是 `unknown`,不給半套清單(列數與 token 會對不上)。
+//! - **狀態列**:輸入框(上分隔線、`❯` 輸入列、下分隔線)下方、背景 agents 窗格標頭之前的各行;只有 Claude 內建的
+//!   `? for shortcuts` 不算。看得到輸入框上緣與輸入列卻湊不出完整輸入框(畫面不完整、輸入超過一行)是 `unknown`。
+//!   警告種類:`limit`(limit reached／exceeded)、`warning`(⚠ 或 warning 字樣)。
+//!
+//! 純函式不讀檔、不連 herdr;共用案例在 `protocol/screen-agents-status-cases.json`。
+
+use crate::agent_kind::AgentKind;
+use crate::claude_transcript::strip_ansi;
+use crate::protocol::{AgentsPaneReading, AgentsPaneRow, AgentsPaneRowState, StatusBarReading, StatusBarWarning, StatusBarWarningKind, StructuredReadingState};
+use crate::screen_preview::profile_of;
+
+/// 窗格列開頭的記號與狀態(畫面上的符號,對照 app 的 `AgentsPane.state(ofMarker:)`)。
+const ROW_MARKERS: [(&str, AgentsPaneRowState); 3] = [
+    ("◯○", AgentsPaneRowState::Running),
+    ("⏺●◉✓✔", AgentsPaneRowState::Completed),
+    ("✗✘×", AgentsPaneRowState::Failed),
+];
+
+/// 窗格標頭(整行)。
+const PANE_HEADERS: [&str; 2] = ["⏺ main", "● main"];
+
+/// 狀態列的警告字樣(小寫比對),依序第一個符合的決定種類;`⚠` 符號另算 warning。
+const WARNING_PHRASES: [(&str, StatusBarWarningKind); 3] = [
+    ("limit reached", StatusBarWarningKind::Limit),
+    ("limit exceeded", StatusBarWarningKind::Limit),
+    ("warning", StatusBarWarningKind::Warning),
+];
+const WARNING_SYMBOL: char = '⚠';
+
+/// 摘要分段的分隔字元。
+const SUMMARY_SEPARATORS: [char; 4] = ['·', '│', '|', '•'];
+
+/// Claude 內建的提示,不是自訂狀態列。
+const SHORTCUTS_HINT: &str = "? for shortcuts";
+
+fn agents_pane_reading(state: StructuredReadingState) -> AgentsPaneReading {
+    AgentsPaneReading {
+        state,
+        rows: None,
+        hidden_count: None,
+    }
+}
+
+fn status_bar_reading(state: StructuredReadingState) -> StatusBarReading {
+    StatusBarReading {
+        state,
+        lines: None,
+        summary: None,
+        warning: None,
+    }
+}
+
+/// 去跳脫序列與 `\r`,逐行去掉前後空白與 NUL(SwiftTerm 的空格子在畫面文字裡是 NUL,herdr 若回它也一樣)。
+fn clean_lines(screen: &str) -> Vec<String> {
+    strip_ansi(&screen.replace('\r', ""))
+        .split('\n')
+        .map(|line| line.trim_matches(|character: char| character.is_whitespace() || character == '\0').to_owned())
+        .collect()
+}
+
+fn is_pane_header(line: &str) -> bool {
+    PANE_HEADERS.contains(&line)
+}
+
+// MARK: - 背景 agents 窗格
+
+/// 判讀背景 agents 窗格。畫面是 `pane.read` 的可見畫面(含不含 ANSI 都行)。
+pub fn agents_pane(agent: Option<AgentKind>, screen: &str) -> AgentsPaneReading {
+    if !profile_of(agent).agents_pane {
+        return agents_pane_reading(StructuredReadingState::Unsupported);
+    }
+    let lines = clean_lines(screen);
+    let Some(header) = lines.iter().rposition(|line| is_pane_header(line)) else {
+        return agents_pane_reading(StructuredReadingState::None);
+    };
+    let mut rows = Vec::new();
+    let mut hidden_count = None;
+    for line in lines[header + 1..].iter().filter(|line| !line.is_empty()) {
+        if let Some(hidden) = hidden_rows(line) {
+            hidden_count = Some(hidden);
+        } else if let Some(row) = pane_row(line) {
+            rows.push(row);
+        } else {
+            return agents_pane_reading(StructuredReadingState::Unknown);
+        }
+    }
+    AgentsPaneReading {
+        state: StructuredReadingState::Found,
+        rows: Some(rows),
+        hidden_count,
+    }
+}
+
+/// `↓ N more`:折疊起來的列數。
+fn hidden_rows(line: &str) -> Option<i64> {
+    let rest = line.strip_prefix('↓')?.trim_start();
+    let digits_end = rest.find(|character: char| !character.is_ascii_digit()).unwrap_or(rest.len());
+    let (digits, after) = rest.split_at(digits_end);
+    let after_gap = after.trim_start();
+    // 數字與 more 之間至少一個空白。
+    (after_gap.len() < after.len() && after_gap == "more").then(|| digits.parse().ok()).flatten()
+}
+
+/// `<記號> <種類>  <任務>  <經過時間> · ↓ <tokens> tokens`。
+fn pane_row(line: &str) -> Option<AgentsPaneRow> {
+    let marker = line.chars().next()?;
+    let state = ROW_MARKERS.iter().find(|(markers, _)| markers.contains(marker)).map(|(_, state)| *state)?;
+    let after_marker = &line[marker.len_utf8()..];
+    let after_gap = after_marker.trim_start();
+    if after_gap.len() == after_marker.len() {
+        return None;
+    }
+    let kind_end = after_gap.find(char::is_whitespace)?;
+    let (kind, body) = after_gap.split_at(kind_end);
+    // 種類與任務之間至少兩個空白。
+    let task_and_elapsed = body.trim_start();
+    if body.len() - task_and_elapsed.len() < 2 {
+        return None;
+    }
+    let (before_dot, tokens_text) = split_tokens(task_and_elapsed)?;
+    let (task, elapsed_seconds) = split_task_and_elapsed(before_dot)?;
+    Some(AgentsPaneRow {
+        state,
+        kind: kind.to_owned(),
+        task: task.to_owned(),
+        elapsed_seconds,
+        tokens: parse_tokens(tokens_text),
+    })
+}
+
+/// 切掉結尾的 `· ↓ <數字> tokens`:回傳前面的部分與數字文字。
+fn split_tokens(text: &str) -> Option<(&str, &str)> {
+    let without_unit = text.strip_suffix("tokens").or_else(|| text.strip_suffix("token"))?.trim_end();
+    let number_start = without_unit
+        .rfind(|character: char| !(character.is_ascii_digit() || ".,kKmM".contains(character)))
+        .map_or(0, |index| index + without_unit[index..].chars().next().map_or(1, char::len_utf8));
+    let (before_number, number) = without_unit.split_at(number_start);
+    let before_arrow = before_number.trim_end().strip_suffix('↓')?.trim_end();
+    let before_dot = before_arrow.strip_suffix('·')?.trim_end();
+    is_token_number(number).then_some((before_dot, number))
+}
+
+/// `[\d.,]+[kKmM]?`。
+fn is_token_number(text: &str) -> bool {
+    let body = text.strip_suffix(['k', 'K', 'm', 'M']).unwrap_or(text);
+    !body.is_empty() && body.chars().all(|character| character.is_ascii_digit() || character == '.' || character == ',')
+}
+
+/// `980`、`1,234`、`156.7k`、`1.2M` → 整數;數字看不懂是 `None`。
+fn parse_tokens(text: &str) -> Option<i64> {
+    let lowered = text.to_lowercase().replace(',', "");
+    let (number, multiplier) = match lowered.strip_suffix('k') {
+        Some(number) => (number, 1_000.0),
+        None => match lowered.strip_suffix('m') {
+            Some(number) => (number, 1_000_000.0),
+            None => (lowered.as_str(), 1.0),
+        },
+    };
+    let value: f64 = number.parse().ok()?;
+    Some((value * multiplier).round() as i64)
+}
+
+/// 任務與經過時間:最後一組(至少兩個空白隔開)能整段讀成經過時間的,在它左邊的是任務;
+/// 從左往右找第一組,任務裡出現兩個空白或 `5m` 這種字樣時也對(同 app 的惰性比對)。
+fn split_task_and_elapsed(text: &str) -> Option<(&str, i64)> {
+    let mut search_from = 0;
+    while let Some(offset) = text[search_from..].find(char::is_whitespace) {
+        let run_start = search_from + offset;
+        let rest = &text[run_start..];
+        let after_run = rest.trim_start();
+        let run_end = text.len() - after_run.len();
+        search_from = run_end;
+        if run_end - run_start < 2 || run_start == 0 {
+            continue;
+        }
+        if let Some(seconds) = elapsed_seconds(after_run) {
+            return Some((&text[..run_start], seconds));
+        }
+    }
+    None
+}
+
+/// `(<n>h )?(<n>m )?<n>s` 整段 → 秒。
+fn elapsed_seconds(text: &str) -> Option<i64> {
+    let mut rest = text;
+    let mut total: i64 = 0;
+    for (unit, seconds) in [('h', 3600), ('m', 60)] {
+        if let Some((count, after)) = number_with_unit(rest, unit) {
+            total = total.saturating_add(count.saturating_mul(seconds));
+            rest = after.trim_start();
+        }
+    }
+    let (count, after) = number_with_unit(rest, 's')?;
+    after.is_empty().then(|| total.saturating_add(count))
+}
+
+fn number_with_unit(text: &str, unit: char) -> Option<(i64, &str)> {
+    let digits_end = text.find(|character: char| !character.is_ascii_digit()).unwrap_or(text.len());
+    let (digits, after) = text.split_at(digits_end);
+    let after = after.strip_prefix(unit)?;
+    Some((digits.parse().ok()?, after))
+}
+
+// MARK: - 狀態列
+
+/// 判讀輸入框下方的狀態列與警告。
+pub fn status_bar(agent: Option<AgentKind>, screen: &str) -> StatusBarReading {
+    if !profile_of(agent).status_bar {
+        return status_bar_reading(StructuredReadingState::Unsupported);
+    }
+    let rows = clean_lines(screen);
+    let Some(bottom_rule) = input_box_bottom_rule(&rows) else {
+        let state = if has_incomplete_input_box(&rows) {
+            StructuredReadingState::Unknown
+        } else {
+            StructuredReadingState::None
+        };
+        return status_bar_reading(state);
+    };
+    // 背景 agents 窗格接在狀態列下面(真實錄製):從標頭起不是狀態列。
+    let below = &rows[bottom_rule + 1..];
+    let below = below.iter().position(|line| is_pane_header(line)).map_or(below, |header| &below[..header]);
+    let lines: Vec<String> = below.iter().filter(|line| !line.is_empty()).cloned().collect();
+    if lines.iter().all(|line| line.to_lowercase() == SHORTCUTS_HINT) {
+        return status_bar_reading(StructuredReadingState::None);
+    }
+    StatusBarReading {
+        state: StructuredReadingState::Found,
+        summary: Some(summary(&lines)),
+        warning: lines
+            .iter()
+            .find_map(|line| warning_kind(line).map(|kind| StatusBarWarning { kind, text: line.clone() })),
+        lines: Some(lines),
+    }
+}
+
+/// 最後一個完整輸入框(分隔線、輸入列、分隔線)的下分隔線位置。
+fn input_box_bottom_rule(rows: &[String]) -> Option<usize> {
+    (2..rows.len())
+        .rev()
+        .find(|&index| is_rule(&rows[index]) && is_rule(&rows[index - 2]) && is_prompt(&rows[index - 1]))
+}
+
+/// 有「分隔線＋輸入列」卻湊不成完整輸入框:畫面不完整或輸入超過一行。
+fn has_incomplete_input_box(rows: &[String]) -> bool {
+    (1..rows.len()).any(|index| is_rule(&rows[index - 1]) && is_prompt(&rows[index]))
+}
+
+fn is_rule(line: &str) -> bool {
+    line.chars().count() >= 10 && line.chars().all(|character| character == '─' || character == '━')
+}
+
+/// 輸入列:`❯` 開頭;`❯ 1. Yes` 這種編號選項是對話框。
+fn is_prompt(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix('❯') else {
+        return false;
+    };
+    let rest = rest.trim();
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    !(digits > 0 && rest[digits..].starts_with('.'))
+}
+
+/// 這一行警告的種類;不是警告是 `None`。
+fn warning_kind(line: &str) -> Option<StatusBarWarningKind> {
+    let lowered = line.to_lowercase();
+    WARNING_PHRASES
+        .iter()
+        .find(|(phrase, _)| lowered.contains(phrase))
+        .map(|(_, kind)| *kind)
+        .or_else(|| line.contains(WARNING_SYMBOL).then_some(StatusBarWarningKind::Warning))
+}
+
+/// 收起時的一行:含百分比、不是警告的片段(用量與 Context),用 ` · ` 接起來;一個都沒有時是第一行。
+fn summary(lines: &[String]) -> String {
+    let picked: Vec<&str> = lines
+        .iter()
+        .flat_map(|line| line.split(SUMMARY_SEPARATORS))
+        .map(str::trim)
+        .filter(|segment| has_percentage(segment) && warning_kind(segment).is_none())
+        .collect();
+    if picked.is_empty() {
+        lines.first().cloned().unwrap_or_default()
+    } else {
+        picked.join(" · ")
+    }
+}
+
+/// `\d+\s*%`。
+fn has_percentage(text: &str) -> bool {
+    text.char_indices()
+        .filter(|(_, character)| *character == '%')
+        .any(|(index, _)| text[..index].trim_end().chars().next_back().is_some_and(|character| character.is_ascii_digit()))
+}

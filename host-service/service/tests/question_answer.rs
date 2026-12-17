@@ -313,6 +313,7 @@ async fn welcome_declares_the_question_feature_beside_agent_requests() {
             "agent_controls_switch",
             "screen_requests",
             "pane_screen_state",
+            "pane_screen_agents_status",
             "relay_mode",
             "relay_access",
             "host_identity"
