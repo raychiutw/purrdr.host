@@ -179,12 +179,22 @@ fn messages() -> Value {
     let pending = PairingStatus::Pending {
         verification_code: "123456".to_owned(),
         expires_at: "2026-12-07T10:10:00Z".to_owned(),
+        approval_id: None,
     };
     let statuses = json!([
         status_case(
             "pending",
             &pending,
             r#"{"v":1,"status":"pending","verification_code":"123456","expires_at":"2026-12-07T10:10:00Z"}"#
+        ),
+        status_case(
+            "pending_with_approval_id",
+            &PairingStatus::Pending {
+                verification_code: "123456".to_owned(),
+                expires_at: "2026-12-07T10:10:00Z".to_owned(),
+                approval_id: Some("9f2c41d07ab3e655".to_owned()),
+            },
+            r#"{"v":1,"status":"pending","verification_code":"123456","expires_at":"2026-12-07T10:10:00Z","approval_id":"9f2c41d07ab3e655"}"#
         ),
         status_case("approved", &PairingStatus::Approved, r#"{"v":1,"status":"approved"}"#),
         status_case(

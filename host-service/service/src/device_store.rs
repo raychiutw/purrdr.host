@@ -71,6 +71,12 @@ pub struct Device {
     pub approval_expires_at: Option<SystemTime>,
 }
 
+impl Device {
+    pub fn approval_id(&self) -> &str {
+        &self.device_id
+    }
+}
+
 /// 配對指令產生的配對碼;明文只在這裡出現一次。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairingCode {

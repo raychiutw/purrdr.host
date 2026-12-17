@@ -201,6 +201,7 @@ pub enum PairingStatus {
     Pending {
         verification_code: String,
         expires_at: String,
+        approval_id: Option<String>,
     },
     Approved,
     /// 已核准並附上新裝置權杖(`approved` 多帶 `device_token`,只增不改):app 沒有別的管道拿到權杖(明文只在發出時出現一次),
@@ -219,7 +220,7 @@ pub enum PairingStatus {
     },
 }
 
-/// 欄位順序固定:v、status、device_token、app_key、reason、verification_code、expires_at、retry_after_ms。
+/// 欄位順序固定:v、status、device_token、app_key、reason、verification_code、expires_at、approval_id、retry_after_ms。
 #[derive(Serialize)]
 struct WireStatus<'a> {
     v: u64,
@@ -235,6 +236,8 @@ struct WireStatus<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     expires_at: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    approval_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     retry_after_ms: Option<u64>,
 }
 
@@ -247,13 +250,19 @@ pub fn encode_status(status: &PairingStatus) -> Vec<u8> {
         reason: None,
         verification_code: None,
         expires_at: None,
+        approval_id: None,
         retry_after_ms: None,
     };
     match status {
-        PairingStatus::Pending { verification_code, expires_at } => {
+        PairingStatus::Pending {
+            verification_code,
+            expires_at,
+            approval_id,
+        } => {
             wire.status = "pending";
             wire.verification_code = Some(verification_code);
             wire.expires_at = Some(expires_at);
+            wire.approval_id = approval_id.as_deref();
         }
         PairingStatus::Approved => wire.status = "approved",
         PairingStatus::ApprovedWithToken { device_token, app_key } => {
@@ -281,6 +290,7 @@ pub fn decode_status(plaintext: &[u8]) -> Result<PairingStatus, DecodeError> {
         Some("pending") => Ok(PairingStatus::Pending {
             verification_code: text("verification_code").ok_or(DecodeError::Malformed)?,
             expires_at: text("expires_at").ok_or(DecodeError::Malformed)?,
+            approval_id: text("approval_id"),
         }),
         Some("approved") => Ok(match text("device_token") {
             Some(device_token) => PairingStatus::ApprovedWithToken {
