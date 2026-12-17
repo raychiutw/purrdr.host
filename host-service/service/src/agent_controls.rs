@@ -22,6 +22,7 @@ use crate::herdr_client::HerdrClient;
 use crate::herdr_state::{HerdrState, SNAPSHOT_METHOD};
 use crate::http::blocking;
 use crate::interpretation_diagnostics::{Interpretation, note_unknown};
+use crate::model_display;
 use crate::pane_terminal;
 use crate::protocol::{AgentControlValue, AgentControls, AgentControlsResult, AgentControlsState, AgentStatus, AgentSwitchControl, ErrorCode, ServerMessage};
 use crate::transcript::{self, AgentSessionInfo, TranscriptEnvironment};
@@ -256,12 +257,12 @@ pub(crate) fn resolve(inputs: &Inputs) -> Controls {
     let model = status_lines
         .iter()
         .find_map(|line| line.model.as_deref())
-        .map(|name| ControlValue::known(name, Some(name), ControlSource::StatusLine))
+        .map(|name| ControlValue::known(name, Some(&model_display::display_name(name)), ControlSource::StatusLine))
         .or_else(|| {
             transcript
                 .model
                 .as_deref()
-                .map(|name| ControlValue::known(name, None, ControlSource::Transcript))
+                .map(|name| ControlValue::known(name, Some(&model_display::display_name(name)), ControlSource::Transcript))
         })
         .unwrap_or_else(ControlValue::unknown);
 

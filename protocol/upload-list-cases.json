@@ -1,0 +1,600 @@
+{
+  "description": "使用者訊息裡上傳清單的共用案例(raychiutw/purrdr.host#349、purrdr.ios spec #1401)。role 與 parts 是 conversation.* 訊息的角色與片段(只用到 text、images);expected 是訊息多帶的 uploads(沒有上傳內容時 null,即不帶):state 為 found(text 是拿掉 [Image #N] 標記、上傳圖片與上傳檔案路徑行後、使用者打的字;image_count 是圖片張數,取圖片區塊數與圖片路徑數較大者;items 是依出現順序、不重複的上傳清單,每項 kind 為 image 或 file 加 path)或 unknown(看起來是 [Image: source: …] 註記卻抽不出路徑,主機記診斷,app 退回顯示原文)。期望值**人工**依 app 的 UploadedImages(extract、filePaths、removingFilePaths、isUploadFilePath)規則、UploadedImagesTests 斷言與真實錄製(Claude Code 的 [Image #N] 加 isMeta 來源註記、Codex 保留路徑行)寫成,不由實作產生;改判讀規則要先改這裡再改實作。basis 記每一案的依據。",
+  "cases": [
+    {
+      "name": "claude-marker-and-source-note",
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "Look at this\n\n[Image #1]"
+        },
+        {
+          "type": "text",
+          "text": "[Image: source: /Users/me/.purrdr/uploads/mh1-abc.jpg]"
+        },
+        {
+          "type": "images",
+          "count": 1
+        }
+      ],
+      "expected": {
+        "state": "found",
+        "text": "Look at this",
+        "image_count": 1,
+        "items": [
+          {
+            "kind": "image",
+            "path": "/Users/me/.purrdr/uploads/mh1-abc.jpg"
+          }
+        ]
+      },
+      "basis": "UploadedImagesTests.claudeForm:[Image #N] 拿掉,[Image: source: 路徑] 變成圖片,圖片區塊與來源註記不重複計算"
+    },
+    {
+      "name": "codex-path-lines-kept",
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "Compare these\n\n/home/me/.purrdr/uploads/a-1.jpg\n/home/me/.purrdr/uploads/b-2.png"
+        }
+      ],
+      "expected": {
+        "state": "found",
+        "text": "Compare these",
+        "image_count": 2,
+        "items": [
+          {
+            "kind": "image",
+            "path": "/home/me/.purrdr/uploads/a-1.jpg"
+          },
+          {
+            "kind": "image",
+            "path": "/home/me/.purrdr/uploads/b-2.png"
+          }
+        ]
+      },
+      "basis": "UploadedImagesTests.codexForm:Codex 保留原行,上傳資料夾下的圖片路徑行變成圖片"
+    },
+    {
+      "name": "windows-folder-with-spaces",
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "Data\n\nC:\\Users\\Demo User\\AppData\\Local\\Temp\\purrdr-uploads\\pic-3.jpg"
+        }
+      ],
+      "expected": {
+        "state": "found",
+        "text": "Data",
+        "image_count": 1,
+        "items": [
+          {
+            "kind": "image",
+            "path": "C:\\Users\\Demo User\\AppData\\Local\\Temp\\purrdr-uploads\\pic-3.jpg"
+          }
+        ]
+      },
+      "basis": "UploadedImagesTests.windowsAndNone + newAndLegacyFolders:Windows 使用者資料夾名稱可有空白,POSIX 路徑不接受空白"
+    },
+    {
+      "name": "new-and-legacy-upload-folders",
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "Compare\n\n/var/folders/zz/demo/T/purrdr-uploads-501/a-1.jpg\n/tmp/purrdr-uploads-1000/b-2.png\nC:\\Users\\Demo User\\AppData\\Local\\Temp\\purrdr-uploads\\c-3.jpg\n/Users/me/.purrdr/uploads/d-4.jpg"
+        }
+      ],
+      "expected": {
+        "state": "found",
+        "text": "Compare",
+        "image_count": 4,
+        "items": [
+          {
+            "kind": "image",
+            "path": "/var/folders/zz/demo/T/purrdr-uploads-501/a-1.jpg"
+          },
+          {
+            "kind": "image",
+            "path": "/tmp/purrdr-uploads-1000/b-2.png"
+          },
+          {
+            "kind": "image",
+            "path": "C:\\Users\\Demo User\\AppData\\Local\\Temp\\purrdr-uploads\\c-3.jpg"
+          },
+          {
+            "kind": "image",
+            "path": "/Users/me/.purrdr/uploads/d-4.jpg"
+          }
+        ]
+      },
+      "basis": "UploadedImagesTests.newAndLegacyFolders:暫存目錄底下的 purrdr-uploads(-uid)、Windows %TEMP% 與舊的 .purrdr/uploads 都認得"
+    },
+    {
+      "name": "lookalike-folders-stay-text",
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "/tmp/purrdr-uploads-abc/a-1.jpg\n/tmp/purrdr-uploads-501x/a-1.jpg\n/tmp/my-purrdr-uploads/a-1.jpg\n/tmp/my-purrdr-uploads/a-1.pdf"
+        }
+      ],
+      "expected": null,
+      "basis": "UploadedImagesTests.lookalikeFoldersStayText:名稱只是像的資料夾(圖片與非圖片副檔名都一樣)不是上傳;不帶 uploads"
+    },
+    {
+      "name": "paths-outside-upload-folder-or-mid-sentence-stay-text",
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "open /Users/me/.purrdr/uploads/a-1.jpg please\n/Users/me/Pictures/cat.jpg"
+        }
+      ],
+      "expected": null,
+      "basis": "UploadedImagesTests.otherPathsStayText:上傳資料夾外的路徑與句中的路徑是文字"
+    },
+    {
+      "name": "image-only-prompt",
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "/Users/me/.purrdr/uploads/a-1.jpg"
+        }
+      ],
+      "expected": {
+        "state": "found",
+        "text": "",
+        "image_count": 1,
+        "items": [
+          {
+            "kind": "image",
+            "path": "/Users/me/.purrdr/uploads/a-1.jpg"
+          }
+        ]
+      },
+      "basis": "UploadedImagesTests.imageOnly:只有圖片,文字是空的,仍是一則使用者訊息"
+    },
+    {
+      "name": "claude-new-format-paired-source-notes",
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "Compare\n\n[Image #1] [Image #2]"
+        },
+        {
+          "type": "text",
+          "text": "[Image: source: /var/folders/zz/demo/T/purrdr-uploads-501/a-1.png]"
+        },
+        {
+          "type": "text",
+          "text": "[Image: source: C:\\Users\\Demo User\\AppData\\Local\\Temp\\purrdr-uploads\\b-2.jpg]"
+        },
+        {
+          "type": "images",
+          "count": 2
+        }
+      ],
+      "expected": {
+        "state": "found",
+        "text": "Compare",
+        "image_count": 2,
+        "items": [
+          {
+            "kind": "image",
+            "path": "/var/folders/zz/demo/T/purrdr-uploads-501/a-1.png"
+          },
+          {
+            "kind": "image",
+            "path": "C:\\Users\\Demo User\\AppData\\Local\\Temp\\purrdr-uploads\\b-2.jpg"
+          }
+        ]
+      },
+      "basis": "UploadedImagesTests.pairedSourceNotes(#1077):主機把配對的 isMeta 來源註記併回 prompt,路徑在圖片計數之前"
+    },
+    {
+      "name": "path-line-and-source-note-count-once",
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "Hi\n\n/tmp/purrdr-uploads-501/a-1.png"
+        },
+        {
+          "type": "text",
+          "text": "[Image: source: /tmp/purrdr-uploads-501/a-1.png]"
+        },
+        {
+          "type": "images",
+          "count": 1
+        }
+      ],
+      "expected": {
+        "state": "found",
+        "text": "Hi",
+        "image_count": 1,
+        "items": [
+          {
+            "kind": "image",
+            "path": "/tmp/purrdr-uploads-501/a-1.png"
+          }
+        ]
+      },
+      "basis": "UploadedImagesTests.mixedAndPathless:同一路徑出現在路徑行與來源註記只算一次"
+    },
+    {
+      "name": "old-record-pathless",
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "Hi\n\n[Image #1]"
+        },
+        {
+          "type": "images",
+          "count": 1
+        }
+      ],
+      "expected": {
+        "state": "found",
+        "text": "Hi",
+        "image_count": 1,
+        "items": []
+      },
+      "basis": "UploadedImagesTests.mixedAndPathless:沒有來源的舊紀錄(只有圖片計數)沒有路徑但仍算張數"
+    },
+    {
+      "name": "image-blocks-without-text",
+      "role": "user",
+      "parts": [
+        {
+          "type": "images",
+          "count": 2
+        }
+      ],
+      "expected": {
+        "state": "found",
+        "text": "",
+        "image_count": 2,
+        "items": []
+      },
+      "basis": "TranscriptFeed 的 imageCount = max(圖片區塊, 路徑數);沒有文字的圖片 prompt(舊紀錄)"
+    },
+    {
+      "name": "marker-inside-a-sentence",
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "see [Image #1] here"
+        },
+        {
+          "type": "images",
+          "count": 1
+        }
+      ],
+      "expected": {
+        "state": "found",
+        "text": "see  here",
+        "image_count": 1,
+        "items": []
+      },
+      "basis": "UploadedImages.extract:行中的標記移除、行不空就保留(標記兩側的空白原樣留著)"
+    },
+    {
+      "name": "marker-only-line-is-dropped",
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "Hi\n[Image #1]\nthere"
+        },
+        {
+          "type": "images",
+          "count": 1
+        }
+      ],
+      "expected": {
+        "state": "found",
+        "text": "Hi\nthere",
+        "image_count": 1,
+        "items": []
+      },
+      "basis": "UploadedImages.extract:拿掉標記後整行是空白的行整行丟掉"
+    },
+    {
+      "name": "marker-without-image-block",
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "Hi [Image #1]"
+        }
+      ],
+      "expected": {
+        "state": "found",
+        "text": "Hi",
+        "image_count": 0,
+        "items": []
+      },
+      "basis": "UploadedImages.extract:只有標記、沒有圖片區塊也沒有路徑時張數是 0,標記仍移除"
+    },
+    {
+      "name": "same-path-twice-counts-once",
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "x\n\n/Users/me/.purrdr/uploads/a-1.jpg\n/Users/me/.purrdr/uploads/a-1.jpg"
+        }
+      ],
+      "expected": {
+        "state": "found",
+        "text": "x",
+        "image_count": 1,
+        "items": [
+          {
+            "kind": "image",
+            "path": "/Users/me/.purrdr/uploads/a-1.jpg"
+          }
+        ]
+      },
+      "basis": "UploadedImages.extract:路徑依出現順序、不重複"
+    },
+    {
+      "name": "source-note-with-relative-path",
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "[Image: source: shots/a.png]"
+        },
+        {
+          "type": "images",
+          "count": 1
+        }
+      ],
+      "expected": {
+        "state": "found",
+        "text": "",
+        "image_count": 1,
+        "items": [
+          {
+            "kind": "image",
+            "path": "shots/a.png"
+          }
+        ]
+      },
+      "basis": "UploadedImages.sourcePath:來源註記只要路徑非空就取(是否讀得到由取檔的存取規則決定,不在這裡判斷)"
+    },
+    {
+      "name": "plain-text-has-no-reading",
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "just a question"
+        }
+      ],
+      "expected": null,
+      "basis": "沒有任何圖片相關內容:不帶 uploads(正常狀態)"
+    },
+    {
+      "name": "typed-text-with-brackets-is-not-a-marker",
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "array[Image #x] and [Image] and [image #1]"
+        }
+      ],
+      "expected": null,
+      "basis": "UploadedImages.imageMarker:只有 [Image #數字] 算標記,其他括號文字原樣"
+    },
+    {
+      "name": "assistant-messages-are-not-read",
+      "role": "assistant",
+      "parts": [
+        {
+          "type": "text",
+          "text": "/Users/me/.purrdr/uploads/a-1.jpg"
+        },
+        {
+          "type": "images",
+          "count": 1
+        }
+      ],
+      "expected": null,
+      "basis": "UploadedImages 只用在使用者訊息(TranscriptFeed 的 userTexts);Agent 寫出的路徑是檔案卡片,不是使用者上傳"
+    },
+    {
+      "name": "empty-source-note-is-unknown",
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "Look\n\n[Image: source: ]"
+        },
+        {
+          "type": "images",
+          "count": 1
+        }
+      ],
+      "expected": {
+        "state": "unknown"
+      },
+      "basis": "看起來是來源註記(以 [Image: source:  開頭)卻抽不出路徑:app 現行規則是留在文字裡;主機回 unknown 並記診斷,app 退回顯示原文"
+    },
+    {
+      "name": "unterminated-source-note-is-unknown",
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "Look\n\n[Image: source: /Users/me/.purrdr/uploads/a-1.jpg"
+        }
+      ],
+      "expected": {
+        "state": "unknown"
+      },
+      "basis": "同上:沒有結尾的 ] 湊不成註記,主機看不懂"
+    },
+    {
+      "name": "non-image-upload-files-become-file-items",
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "Please read these\n\n/var/folders/zz/demo/T/purrdr-uploads-501/report-1.pdf\n/Users/me/.purrdr/uploads/notes-2.txt\n/Users/me/other/secret.pdf"
+        }
+      ],
+      "expected": {
+        "state": "found",
+        "text": "Please read these\n\n/Users/me/other/secret.pdf",
+        "image_count": 0,
+        "items": [
+          {
+            "kind": "file",
+            "path": "/var/folders/zz/demo/T/purrdr-uploads-501/report-1.pdf"
+          },
+          {
+            "kind": "file",
+            "path": "/Users/me/.purrdr/uploads/notes-2.txt"
+          }
+        ]
+      },
+      "basis": "UploadedImagesTests.userFilePaths:上傳資料夾底下的非圖片路徑行是檔案(#429),顯示文字拿掉路徑行、資料夾外的 /Users/me/other/secret.pdf 留在文字裡;圖片張數 0"
+    },
+    {
+      "name": "windows-file-with-spaces",
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "Data\n\nC:\\Users\\Demo User\\AppData\\Local\\Temp\\purrdr-uploads\\data-3.csv"
+        }
+      ],
+      "expected": {
+        "state": "found",
+        "text": "Data",
+        "image_count": 0,
+        "items": [
+          {
+            "kind": "file",
+            "path": "C:\\Users\\Demo User\\AppData\\Local\\Temp\\purrdr-uploads\\data-3.csv"
+          }
+        ]
+      },
+      "basis": "UploadedImagesTests.windowsAndNone:Windows 使用者資料夾名稱有空白的上傳檔案也認得"
+    },
+    {
+      "name": "image-and-file-in-appearance-order",
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "Both\n\n/Users/me/.purrdr/uploads/notes-2.txt\n/tmp/purrdr-uploads-501/a-1.png"
+        }
+      ],
+      "expected": {
+        "state": "found",
+        "text": "Both",
+        "image_count": 1,
+        "items": [
+          {
+            "kind": "file",
+            "path": "/Users/me/.purrdr/uploads/notes-2.txt"
+          },
+          {
+            "kind": "image",
+            "path": "/tmp/purrdr-uploads-501/a-1.png"
+          }
+        ]
+      },
+      "basis": "UploadedImages.extract 與 filePaths 同一份路徑規則(isUploadPath 與 isUploadFilePath 以副檔名分種類);app 兩個函式各自依出現順序,這裡合成一份清單依出現順序(新規則,無 app 對照)"
+    },
+    {
+      "name": "file-only-prompt-has-empty-text",
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "/var/folders/zz/demo/T/purrdr-uploads-501/report-1.pdf"
+        }
+      ],
+      "expected": {
+        "state": "found",
+        "text": "",
+        "image_count": 0,
+        "items": [
+          {
+            "kind": "file",
+            "path": "/var/folders/zz/demo/T/purrdr-uploads-501/report-1.pdf"
+          }
+        ]
+      },
+      "basis": "UploadedImages.removingFilePaths:只有檔案時文字拿掉路徑行後是空字串(與 image-only-prompt 對稱)"
+    },
+    {
+      "name": "same-file-twice-counts-once",
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "x\n\n/Users/me/.purrdr/uploads/notes-2.txt\n/Users/me/.purrdr/uploads/notes-2.txt"
+        }
+      ],
+      "expected": {
+        "state": "found",
+        "text": "x",
+        "image_count": 0,
+        "items": [
+          {
+            "kind": "file",
+            "path": "/Users/me/.purrdr/uploads/notes-2.txt"
+          }
+        ]
+      },
+      "basis": "UploadedImages.filePaths:`!paths.contains` 重複的路徑只列一次"
+    },
+    {
+      "name": "file-without-extension-in-upload-folder",
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "/tmp/purrdr-uploads-501/Makefile"
+        }
+      ],
+      "expected": {
+        "state": "found",
+        "text": "",
+        "image_count": 0,
+        "items": [
+          {
+            "kind": "file",
+            "path": "/tmp/purrdr-uploads-501/Makefile"
+          }
+        ]
+      },
+      "basis": "UploadedImages.isUploadFilePath:只要求檔名非空且不是圖片副檔名,沒有副檔名也是檔案"
+    },
+    {
+      "name": "file-path-mid-sentence-or-outside-stays-text",
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "see /Users/me/.purrdr/uploads/notes-2.txt now\n/tmp/other/a.pdf\n/tmp/purrdr-uploads-501/"
+        }
+      ],
+      "expected": null,
+      "basis": "UploadedImages.isUploadFilePath:要整行都是上傳資料夾底下的路徑;句中、資料夾外、只有資料夾(少於 3 層或沒有檔名)都留在文字"
+    }
+  ]
+}

@@ -1,5 +1,5 @@
 {
- "description": "核准預覽的共用案例(raychiutw/purrdr.host#349、purrdr.ios spec #1401)。tool_name 與 tool_input_json 是 permission 請求的內容(Claude、Antigravity、Codex);expected 是主機多帶的 preview:state 為 found(kind 是 command／path／url／paths／raw,text 是預覽,指令類請求可帶 working_directory)、none(工具沒有任何參數,不顯示預覽)或 unknown(套用修改 apply_patch 的欄位形狀看不懂,主機記診斷;kind 與 text 是退回一般規則排出的備援預覽,一般規則也排不出東西時沒有)。期望值**人工**依 app 的 ApprovalText 規則與 ApprovalTextTests 斷言寫成,不由實作產生;改規則要先改這裡再改實作。basis 記每一案的依據。",
+ "description": "核准預覽的共用案例(raychiutw/purrdr.host#349、purrdr.ios spec #1401)。tool_name 與 tool_input_json 是 permission 請求的內容(Claude、Antigravity、Codex);expected 是主機多帶的 preview:state 為 found(kind 是 command／path／url／paths／raw,text 是預覽,指令類請求可帶 working_directory)、none(工具沒有任何參數,不顯示預覽)或 unknown(套用修改 apply_patch 的欄位形狀看不懂,主機記診斷;kind 與 text 是退回一般規則排出的備援預覽,一般規則也排不出東西時沒有)。期望值**人工**依 app 的 ApprovalText 規則與 ApprovalTextTests 斷言寫成,不由實作產生;改規則要先改這裡再改實作。basis 記每一案的依據。 apply_patch 案例(Codex 的套用修改)的輸入形狀沒有真實錄製,依 app 現行規則與其測試手寫,basis 逐案標明;看不懂的形狀回 unknown 並記診斷,等有真實錄製再補案例。",
  "cases": [
   {
    "name": "command",
@@ -263,7 +263,7 @@
     "kind": "paths",
     "text": "/a/a.swift\n/a/b.swift"
    },
-   "basis": "ApprovalTextTests.applyPatchListsPaths:changes 是路徑為 key 的物件,路徑排序、每行一個"
+   "basis": "ApprovalTextTests.applyPatchListsPaths:changes 是路徑為 key 的物件,路徑排序、每行一個;注意:Codex apply_patch 的 tool_input 欄位沒有真實錄製(app 的測試與這個案例的輸入都是依描述手寫的形狀),所以這一案守的是 app 現行規則、不是真實資料"
   },
   {
    "name": "apply-patch-changes-array",
@@ -274,7 +274,7 @@
     "kind": "paths",
     "text": "/a/a.swift\n/a/b.swift"
    },
-   "basis": "ApprovalTextTests.applyPatchListsPaths:changes 是帶 path(file_path)的陣列,依出現順序"
+   "basis": "ApprovalTextTests.applyPatchListsPaths:changes 是帶 path(file_path)的陣列,依出現順序;注意:Codex apply_patch 的 tool_input 欄位沒有真實錄製(app 的測試與這個案例的輸入都是依描述手寫的形狀),所以這一案守的是 app 現行規則、不是真實資料"
   },
   {
    "name": "apply-patch-unrecognized-empty-changes",
@@ -431,7 +431,7 @@
    "expected": {
     "state": "unknown"
    },
-   "basis": "ApprovalText.preview:apply_patch 看不懂時退回 inputPreview;{} 的一般預覽是空的,所以 unknown 沒有 kind 與 text"
+   "basis": "ApprovalText.preview:apply_patch 看不懂時退回 inputPreview;{} 的一般預覽是空的,所以 unknown 沒有 kind 與 text;注意:Codex apply_patch 的 tool_input 欄位沒有真實錄製(app 的測試與這個案例的輸入都是依描述手寫的形狀),所以這一案守的是 app 現行規則、不是真實資料"
   }
  ]
 }

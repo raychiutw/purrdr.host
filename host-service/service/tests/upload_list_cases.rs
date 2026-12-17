@@ -1,20 +1,20 @@
-//! 使用者訊息上傳圖片的共用案例(raychiutw/purrdr.host#349、purrdr.ios spec #1401):與 app 共用
-//! `protocol/upload-image-cases.json`,同一則使用者訊息經主機判讀後的 `uploadedImages` 必須與期望值完全相同
+//! 使用者訊息上傳清單(圖片與檔案)的共用案例(raychiutw/purrdr.host#349、purrdr.ios spec #1401):與 app 共用
+//! `protocol/upload-list-cases.json`,同一則使用者訊息經主機判讀後的 `uploads` 必須與期望值完全相同
 //! (Claude 的 `[Image #N]` 加來源註記、Codex 保留的路徑行、新舊上傳資料夾、看不懂的 unknown)。
 //!
-//! 期望值是人工依 app 的 `UploadedImages` 規則與 `UploadedImagesTests` 寫成的,**不由實作產生**
+//! 期望值是人工依 app 的 `UploadedImages` 規則與 `UploadedImagesTests(圖片與檔案)` 寫成的,**不由實作產生**
 //! (沒有重新產生的測試);判讀規則改了要先改案例檔,看到紅燈才改實作。
 
-use purrdr_host_service::upload_images::describe;
+use purrdr_host_service::upload_list::describe;
 use serde_json::Value;
 
-const CASES: &str = include_str!("../../../protocol/upload-image-cases.json");
+const CASES: &str = include_str!("../../../protocol/upload-list-cases.json");
 
 #[test]
 fn every_shared_case_yields_the_expected_reading() {
     let file: Value = serde_json::from_str(CASES).unwrap();
     let cases = file["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 22, "案例數量變了:新增或刪除案例要同步這個數字");
+    assert_eq!(cases.len(), 28, "案例數量變了:新增或刪除案例要同步這個數字");
     let mut failures = Vec::new();
     for case in cases {
         let name = case["name"].as_str().unwrap();
@@ -49,7 +49,7 @@ fn unknown_never_carries_content_and_found_always_does() {
             continue;
         }
         let found = expected["state"] == "found";
-        for field in ["text", "count", "paths"] {
+        for field in ["text", "image_count", "items"] {
             assert_eq!(!expected[field].is_null(), found, "{}: found 與 {field} 要一致", case["name"]);
         }
     }

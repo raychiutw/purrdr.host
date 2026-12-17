@@ -51,9 +51,9 @@ pub struct ScreenReadProfile {
 /// session 標題從終端機標題取哪一段(raychiutw/purrdr.host#349,對照 app 的 `SessionDialect.TitleRule`)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TitleRule {
-    /// 整個終端機標題(Claude Code 與其他種類)。
-    Whole,
-    /// Codex:終端機標題是「名稱 | 資料夾」,名稱是最後一個「 | 」之前的部分;沒有「 | 」就沒有名稱。
+    /// herdr 的 session 標題,沒有才用整個終端機標題(Claude Code 與其他種類;app 的 `sessionTitle ?? terminalTitle`)。
+    SessionThenTerminal,
+    /// Codex:只看終端機標題,是「名稱 | 資料夾」,名稱是最後一個「 | 」之前的部分;沒有「 | 」就沒有名稱。
     BeforeFolderSuffix,
 }
 
@@ -99,11 +99,11 @@ impl AgentKind {
         }
     }
 
-    /// session 標題的取法;Agent 之間的不同只寫在這張表。不認得的種類(沒有 `AgentKind`)用 [`TitleRule::Whole`]。
+    /// session 標題的取法;Agent 之間的不同只寫在這張表。不認得的種類(沒有 `AgentKind`)用 [`TitleRule::SessionThenTerminal`]。
     pub fn title_rule(self) -> TitleRule {
         match self {
             AgentKind::Codex => TitleRule::BeforeFolderSuffix,
-            AgentKind::Claude | AgentKind::Grok | AgentKind::Antigravity | AgentKind::Pi | AgentKind::Omp => TitleRule::Whole,
+            AgentKind::Claude | AgentKind::Grok | AgentKind::Antigravity | AgentKind::Pi | AgentKind::Omp => TitleRule::SessionThenTerminal,
         }
     }
 

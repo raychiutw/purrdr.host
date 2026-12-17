@@ -88,6 +88,7 @@ pub mod login_shell;
 pub mod management;
 mod message_text;
 pub mod model_catalog;
+pub mod model_display;
 mod pane_guard;
 mod pane_lock;
 mod pane_presence;
@@ -116,8 +117,9 @@ pub mod screen_requests;
 pub mod session_title;
 mod shell_activity;
 mod terminal_model;
+pub mod tool_display;
 mod tool_output;
-pub mod upload_images;
+pub mod upload_list;
 pub use push_plugin::{PluginUpdate, PluginUpdater};
 #[rustfmt::skip] // 由 codegen 產生。
 pub mod protocol;

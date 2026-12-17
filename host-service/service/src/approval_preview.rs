@@ -33,8 +33,13 @@ const COMMON_FIELDS: [(&str, ApprovalPreviewKind); 5] = [
     ("url", ApprovalPreviewKind::Url),
 ];
 
-/// 兩種 Agent 的指令欄位(Claude 的 `command`、Antigravity 的 `CommandLine`)。
-const COMMAND_FIELDS: [&str; 2] = ["command", "CommandLine"];
+/// 指令欄位(Claude 的 `command`、Antigravity 的 `CommandLine`):常見欄位表裡種類是指令的那幾項,只有這一份。
+fn command_fields() -> impl Iterator<Item = &'static str> {
+    COMMON_FIELDS
+        .iter()
+        .filter(|(_, kind)| *kind == ApprovalPreviewKind::Command)
+        .map(|(field, _)| *field)
+}
 
 /// 工具輸入的核准預覽。
 pub fn preview(tool_name: &str, tool_input_json: &str) -> ApprovalPreview {
@@ -87,7 +92,8 @@ fn general(input: &str) -> ApprovalPreview {
         return nothing();
     }
     let working_directory = working_directory(&object);
-    if let (Some(first), Some(second)) = (non_empty(&object, COMMAND_FIELDS[0]), non_empty(&object, COMMAND_FIELDS[1]))
+    let mut commands = command_fields().filter_map(|field| non_empty(&object, field));
+    if let (Some(first), Some(second)) = (commands.next(), commands.next())
         && first != second
     {
         return found(ApprovalPreviewKind::Raw, input, working_directory);
@@ -102,7 +108,7 @@ fn general(input: &str) -> ApprovalPreview {
 
 /// 指令類請求的工作目錄:有非空的指令欄位才算。
 fn working_directory(object: &Map<String, Value>) -> Option<String> {
-    if COMMAND_FIELDS.iter().any(|field| non_empty(object, field).is_some()) {
+    if command_fields().any(|field| non_empty(object, field).is_some()) {
         non_empty(object, "cwd").map(str::to_owned)
     } else {
         None

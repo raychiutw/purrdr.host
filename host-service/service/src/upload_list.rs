@@ -1,17 +1,18 @@
-//! 使用者訊息裡的上傳圖片由主機標出(raychiutw/purrdr.host#349、purrdr.ios spec #1401、ADR-0024)。
+//! 使用者訊息裡的上傳清單(圖片與檔案)由主機標出(raychiutw/purrdr.host#349、purrdr.ios spec #1401、ADR-0024)。
 //!
-//! 規則搬自 app 的 `UploadedImages.extract`(行為規格 F6.5、F6.6、F7),app 不再比對 `[Image #N]`:
-//! 使用者訊息多帶 `uploadedImages`——拿掉圖片標記與路徑行後使用者打的字、張數、圖片路徑。
+//! 規則搬自 app 的 `UploadedImages`(`extract`、`filePaths`、`removingFilePaths`;行為規格 F6.5、F6.6、F7、#429),
+//! app 不再比對 `[Image #N]` 與上傳路徑行:使用者訊息多帶 `uploads`——拿掉標記與路徑行後使用者打的字、圖片張數、上傳清單。
 //!
 //! - Claude 把送出的路徑行換成 `[Image #N]`,另在 `isMeta` 紀錄記 `[Image: source: <路徑>]`(主機已併回 prompt);
 //!   Codex 保留原來的路徑行。兩種都認。
-//! - 圖片路徑行:一整行是上傳資料夾(暫存目錄底下的 `purrdr-uploads`、Unix 後接 `-<uid>`,或舊的家目錄 `.purrdr/uploads`)
-//!   底下、副檔名是圖片的絕對路徑。非圖片的上傳檔案(檔案卡片)與資料夾外的路徑、句中的路徑都留在文字裡。
-//! - 張數是圖片區塊數與路徑數的較大者(Claude 同一張圖有區塊也有來源註記,不重複計算)。
+//! - 上傳路徑行:一整行是上傳資料夾(暫存目錄底下的 `purrdr-uploads`、Unix 後接 `-<uid>`,或舊的家目錄 `.purrdr/uploads`)
+//!   底下的絕對路徑;副檔名是圖片的是 `image`,其餘是 `file`(檔案卡片,#429)。資料夾外的路徑、句中的路徑都留在文字裡。
+//! - `items` 依出現順序、不重複(同一個路徑只列一次);`image_count` 是圖片區塊數與圖片路徑數的較大者
+//!   (Claude 同一張圖有區塊也有來源註記,不重複計算)。
 //! - 看起來是 `[Image: source: …]` 註記卻抽不出路徑(空的、沒有結尾 `]`)是 `unknown`:主機記診斷(只記類別),
-//!   app 退回顯示原文。沒有任何圖片相關內容時不帶(正常狀態)。
+//!   app 退回顯示原文。沒有任何上傳相關內容時不帶(正常狀態)。
 //!
-//! 純函式;共用案例在 `protocol/upload-image-cases.json`。
+//! 純函式;共用案例在 `protocol/upload-list-cases.json`。
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -29,23 +30,38 @@ const UPLOAD_FOLDER: &str = crate::protocol::UPLOAD_FOLDER;
 const LEGACY_PARENT: &str = ".purrdr";
 const LEGACY_FOLDER: &str = "uploads";
 
-/// 訊息多帶的 `uploadedImages`。
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct UploadedImagesReading {
-    pub state: StructuredReadingState,
-    /// 拿掉圖片標記與路徑行後,使用者打的字(只有 found 才有)。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-    /// 張數(只有 found 才有)。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub count: Option<usize>,
-    /// 圖片路徑,依出現順序、不重複(只有 found 才有,可以是空的)。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub paths: Option<Vec<String>>,
+/// 上傳項目的種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UploadKind {
+    Image,
+    File,
 }
 
-/// 使用者訊息的判讀;其他角色、沒有圖片相關內容回 `None`。看不懂時順手記診斷。
-pub(crate) fn of_message(message: &TranscriptMessage) -> Option<UploadedImagesReading> {
+/// 一個上傳項目。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UploadItem {
+    pub kind: UploadKind,
+    pub path: String,
+}
+
+/// 訊息多帶的 `uploads`。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct UploadsReading {
+    pub state: StructuredReadingState,
+    /// 拿掉標記與上傳路徑行後,使用者打的字(只有 found 才有)。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// 圖片張數(只有 found 才有)。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_count: Option<usize>,
+    /// 上傳清單,依出現順序、不重複(只有 found 才有,可以是空的)。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub items: Option<Vec<UploadItem>>,
+}
+
+/// 使用者訊息的判讀;其他角色、沒有上傳相關內容回 `None`。看不懂時順手記診斷。
+pub(crate) fn of_message(message: &TranscriptMessage) -> Option<UploadsReading> {
     if message.role != Role::User {
         return None;
     }
@@ -61,24 +77,27 @@ pub(crate) fn of_message(message: &TranscriptMessage) -> Option<UploadedImagesRe
     let reading = read(&texts, image_blocks)?;
     if reading.state == StructuredReadingState::Unknown {
         // 訊息層沒有 Agent 版本;只記類別。
-        note_unknown(Interpretation::UploadedImages, None);
+        note_unknown(Interpretation::Uploads, None);
     }
     Some(reading)
 }
 
 /// `texts` 是使用者訊息的文字片段,`image_blocks` 是圖片區塊(`images` 片段)的總數。
-pub fn read(texts: &[&str], image_blocks: usize) -> Option<UploadedImagesReading> {
+pub fn read(texts: &[&str], image_blocks: usize) -> Option<UploadsReading> {
     let joined = texts.join("\n");
     let mut kept: Vec<String> = Vec::new();
-    let mut paths: Vec<String> = Vec::new();
+    let mut items: Vec<UploadItem> = Vec::new();
     let mut touched = image_blocks > 0;
     let mut unreadable = false;
     for line in joined.split('\n') {
         let trimmed = trim_horizontal(line);
-        if let Some(path) = source_path(trimmed).or_else(|| is_upload_image_path(trimmed).then_some(trimmed)) {
+        let upload = source_path(trimmed)
+            .map(|path| (UploadKind::Image, path))
+            .or_else(|| upload_kind(trimmed).map(|kind| (kind, trimmed)));
+        if let Some((kind, path)) = upload {
             touched = true;
-            if !paths.iter().any(|known| known == path) {
-                paths.push(path.to_owned());
+            if !items.iter().any(|item| item.path == path) {
+                items.push(UploadItem { kind, path: path.to_owned() });
             }
             continue;
         }
@@ -99,26 +118,27 @@ pub fn read(texts: &[&str], image_blocks: usize) -> Option<UploadedImagesReading
         kept.push(stripped);
     }
     if unreadable {
-        return Some(UploadedImagesReading {
+        return Some(UploadsReading {
             state: StructuredReadingState::Unknown,
             text: None,
-            count: None,
-            paths: None,
+            image_count: None,
+            items: None,
         });
     }
     if !touched {
         return None;
     }
-    Some(UploadedImagesReading {
+    let image_paths = items.iter().filter(|item| item.kind == UploadKind::Image).count();
+    Some(UploadsReading {
         state: StructuredReadingState::Found,
         text: Some(kept.join("\n").trim().to_owned()),
-        count: Some(image_blocks.max(paths.len())),
-        paths: Some(paths),
+        image_count: Some(image_blocks.max(image_paths)),
+        items: Some(items),
     })
 }
 
-/// 共用案例(`protocol/upload-image-cases.json`)比對用:`parts` 是訊息的片段(JSON,只用 `text` 與 `images`),
-/// 回主機會多帶的 `uploadedImages`(不帶時 `null`)。
+/// 共用案例(`protocol/upload-list-cases.json`)比對用:`parts` 是訊息的片段(JSON,只用 `text` 與 `images`),
+/// 回主機會多帶的 `uploads`(不帶時 `null`)。
 pub fn describe(role: &str, parts: &Value) -> Value {
     let mut texts: Vec<&str> = Vec::new();
     let mut image_blocks = 0;
@@ -187,21 +207,24 @@ fn is_windows_drive(path: &str) -> bool {
     )
 }
 
-/// 一整行是上傳資料夾底下的圖片絕對路徑。Windows 的使用者資料夾名稱可以有空白(POSIX 路徑不接受空白)。
-fn is_upload_image_path(line: &str) -> bool {
+/// 一整行是上傳資料夾底下的絕對路徑:副檔名是圖片的是 `image`,其餘(含沒有副檔名)是 `file`;不是上傳路徑回 `None`。
+/// Windows 的使用者資料夾名稱可以有空白(POSIX 路徑不接受空白)。
+fn upload_kind(line: &str) -> Option<UploadKind> {
     if !is_absolute(line) || !(is_windows_drive(line) || !line.contains(' ')) {
-        return false;
+        return None;
     }
     let parts = components(line);
-    let Some(name) = parts.last().filter(|_| parts.len() >= 3) else {
-        return false;
-    };
-    let extension = name.split('.').rfind(|piece| !piece.is_empty());
-    if !name.contains('.') || !extension.is_some_and(|extension| IMAGE_EXTENSIONS.contains(&extension.to_lowercase().as_str())) {
-        return false;
-    }
+    let name = parts.last().filter(|_| parts.len() >= 3)?;
     let parent = parts[parts.len() - 2];
-    is_upload_folder_name(parent) || (parts.len() >= 4 && parent == LEGACY_FOLDER && parts[parts.len() - 3] == LEGACY_PARENT)
+    if !(is_upload_folder_name(parent) || (parts.len() >= 4 && parent == LEGACY_FOLDER && parts[parts.len() - 3] == LEGACY_PARENT)) {
+        return None;
+    }
+    let extension = name.contains('.').then(|| name.rsplit('.').find(|piece| !piece.is_empty())).flatten();
+    if extension.is_some_and(|extension| IMAGE_EXTENSIONS.contains(&extension.to_lowercase().as_str())) {
+        Some(UploadKind::Image)
+    } else {
+        Some(UploadKind::File)
+    }
 }
 
 /// `purrdr-uploads` 或 `purrdr-uploads-<uid>`(uid 是一到多個 ASCII 數字)。

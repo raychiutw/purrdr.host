@@ -134,7 +134,9 @@ const FEATURE_AGENT_CONTROLS_SWITCH: &str = "agent_controls_switch";
 const FEATURE_SCREEN_REQUESTS: &str = "screen_requests";
 const FEATURE_PANE_SCREEN_STATE: &str = "pane_screen_state";
 const FEATURE_PANE_SCREEN_AGENTS_STATUS: &str = "pane_screen_agents_status";
-const FEATURE_UPLOADED_IMAGES: &str = "uploaded_images";
+const FEATURE_UPLOADS: &str = "uploads";
+const FEATURE_TOOL_DISPLAY_NAME: &str = "tool_display_name";
+const FEATURE_MODEL_DISPLAY: &str = "model_display";
 const FEATURE_TITLE_IS_DEFAULT: &str = "title_is_default";
 const FEATURE_APPROVAL_PREVIEW: &str = "approval_preview";
 /// 畫面來源回答失敗的對應錯誤。
@@ -2866,8 +2868,12 @@ impl SharedHandlers {
             FEATURE_PANE_SCREEN_STATE.to_owned(),
             // pane.screen_state 的 agents_pane 與 status_bar 項目(#348);看不懂回 unknown,Agent 沒有的回 unsupported。
             FEATURE_PANE_SCREEN_AGENTS_STATUS.to_owned(),
-            // conversation.* 的使用者訊息多帶 uploadedImages(#349);看不懂回 unknown。
-            FEATURE_UPLOADED_IMAGES.to_owned(),
+            // conversation.* 的使用者訊息多帶 uploads(圖片與檔案清單,#349);看不懂回 unknown。
+            FEATURE_UPLOADS.to_owned(),
+            // conversation.* 的 toolCall 片段多帶 displayName(#349)。
+            FEATURE_TOOL_DISPLAY_NAME.to_owned(),
+            // 有模型 id 的地方一律帶顯示名稱(#349)。
+            FEATURE_MODEL_DISPLAY.to_owned(),
             // agents.list 的 agents[] 與 panes[] 多帶 title_is_default 與 session_title(#349)。
             FEATURE_TITLE_IS_DEFAULT.to_owned(),
             // agent_requests 的 permission 多帶主機排好的 preview(#349)。
@@ -3112,7 +3118,7 @@ fn agents_list_result(request_id: String, result: Value, shell_activity: &ShellA
             let title = pane
                 .agent
                 .as_deref()
-                .map(|agent| session_title::interpret(AgentKind::from_herdr(agent), pane.terminal_title_stripped.as_deref()));
+                .map(|agent| session_title::interpret(AgentKind::from_herdr(agent), None, pane.terminal_title_stripped.as_deref()));
             Pane {
                 shell_activity: shell_activity_of(&pane, shell_activity),
                 pane_id: pane.pane_id,
@@ -3166,7 +3172,11 @@ fn agents_list_result(request_id: String, result: Value, shell_activity: &ShellA
         .agents
         .into_iter()
         .map(|agent| {
-            let title = session_title::interpret(agent.agent.as_deref().and_then(AgentKind::from_herdr), agent.terminal_title_stripped.as_deref());
+            let title = session_title::interpret(
+                agent.agent.as_deref().and_then(AgentKind::from_herdr),
+                None,
+                agent.terminal_title_stripped.as_deref(),
+            );
             Agent {
                 pane_id: agent.pane_id,
                 workspace_id: agent.workspace_id,
