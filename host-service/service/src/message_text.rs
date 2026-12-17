@@ -37,7 +37,7 @@ const PEM_DASHES: &str = "-----";
 
 /// 訊息送給 app 的 JSON 文字。`first_result_ordinal` 是這則訊息第一個工具結果在它那一行裡的序號,`source_of` 依序號給來源位置
 /// (截斷的工具結果才會帶 `truncated` 與 `source`,raychiutw/purrdr.host#200)。
-pub fn message_text(message: &TranscriptMessage, first_result_ordinal: usize, source_of: &dyn Fn(usize) -> Option<String>) -> String {
+pub(crate) fn message_text(message: &TranscriptMessage, first_result_ordinal: usize, source_of: &dyn Fn(usize) -> Option<String>) -> String {
     let mut value = with_display_fields(message);
     if let Some(parts) = value.get_mut("parts").and_then(Value::as_array_mut) {
         let mut ordinal = first_result_ordinal;
@@ -190,4 +190,34 @@ fn private_key_length(rest: &str) -> Option<usize> {
         })
         .unwrap_or(rest.len());
     Some(end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// 送給 app 的訊息文字(`message_text`)一定帶 `uploads`、`toolCall.displayName`、`modelDisplay`,
+    /// 不繞過 `with_display_fields`(#362)。
+    #[test]
+    fn the_wire_text_carries_the_display_fields() {
+        let lines = [
+            json!({"type": "user", "uuid": "u1", "message": {"role": "user", "content": [
+                {"type": "text", "text": "看圖\n\n/tmp/purrdr-uploads-501/a-1.png"}]}}),
+            json!({"type": "assistant", "uuid": "a1", "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "t1", "name": "mcp__github__create_issue", "input": {"title": "x"}},
+                {"type": "tool_use", "id": "d1", "name": "Agent", "input": {"description": "d", "model": "claude-opus-4-1-20250805", "prompt": "p"}}]}}),
+        ]
+        .map(|line| line.to_string());
+        let messages = crate::claude_transcript::parse_lines(lines.iter().map(String::as_str));
+        let wire: Vec<Value> = messages
+            .iter()
+            .map(|(_, message)| serde_json::from_str(&message_text(message, 0, &|_| None)).unwrap())
+            .collect();
+
+        assert_eq!(wire[0]["uploads"]["items"][0]["path"], "/tmp/purrdr-uploads-501/a-1.png");
+        assert_eq!(wire[0]["uploads"]["text"], "看圖");
+        assert_eq!(wire[1]["parts"][0]["displayName"], "github create_issue");
+        assert_eq!(wire[1]["parts"][1]["modelDisplay"], "Opus 4.1");
+    }
 }

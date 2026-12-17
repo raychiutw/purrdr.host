@@ -1789,7 +1789,8 @@
           "role": "assistant"
         }
       ],
-      "name": "委派呼叫:Agent／Task 的欄位與背景旗標,Workflow 的 meta 與 scriptPath 名稱"
+      "name": "委派呼叫:Agent／Task 的欄位與背景旗標,Workflow 的 meta 與 scriptPath 名稱",
+      "displayBasis": "委派片段 modelDisplay 依 TranscriptMetadata.displayName(ofModel:):別名 haiku 不是 claude- 開頭,原樣;規則見 protocol/model-display-cases.json"
     },
     {
       "lines": [
