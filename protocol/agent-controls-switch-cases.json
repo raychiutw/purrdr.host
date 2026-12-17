@@ -947,7 +947,7 @@
    "value": "high",
    "screens": [
     "@file:claude-panel-effort-2.1.352.txt",
-    "@output:Set effort level to high (this session only)"
+    "@output:Set effort level to high (this session only): Comprehensive implementation with extensive testing and documentation"
    ],
    "expect": {
     "outcome": "switched",
@@ -1058,7 +1058,27 @@
     "keys:right",
     "keys:s"
    ]
+  },
+  {
+   "name": "Claude 模型:確認行是 and saved as your default(錄製 2.1.352 的直接指令／Enter 輸出,代表存進了使用者預設),當成失敗",
+   "agent": "claude",
+   "status": "idle",
+   "control": "model",
+   "value": "Sonnet 5.5",
+   "screens": [
+    "@file:claude-panel-model-2.1.352.txt",
+    "@output:Set model to Sonnet 5.5 and saved as your default for new sessions"
+   ],
+   "expect": {
+    "outcome": "not_applied",
+    "reason": "not_reached"
+   },
+   "sent": [
+    "text:/model",
+    "keys:enter",
+    "keys:down,down",
+    "keys:s"
+   ]
   }
-
  ]
 }

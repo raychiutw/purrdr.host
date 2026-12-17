@@ -411,19 +411,14 @@ pub(crate) fn model_key(name: &str) -> String {
     words.join(" ")
 }
 
-/// 畫面上所有 `⎿  Set model to X …`／`Kept model as X`(`/model` 的本地輸出)的 X,依畫面由上到下。
-fn model_outputs(screen: &str) -> Vec<String> {
-    strip_ansi(screen)
-        .lines()
-        .filter_map(|line| {
-            let text = line.trim().trim_start_matches('⎿').trim();
-            let rest = text.strip_prefix("Set model to ").or_else(|| text.strip_prefix("Kept model as "))?;
-            let end = [" for this session only", " and saved as", " (saved"]
-                .iter()
-                .filter_map(|marker| rest.find(marker))
-                .min()
-                .unwrap_or(rest.len());
-            Some(rest[..end].trim().to_owned())
+/// 畫面上所有 `Set model to X …`／`Kept model as X`(`/model` 的本地輸出)的 (X, 是否 `for this session only`),依畫面由上到下;
+/// 判讀與對話紀錄共用 `parse_command_output`。
+fn model_outputs(screen: &str) -> Vec<(String, bool)> {
+    output_lines(screen)
+        .iter()
+        .filter_map(|line| match parse_command_output(line)? {
+            CommandOutput::Model { name, session_only } => Some((name, session_only)),
+            _ => None,
         })
         .collect()
 }
@@ -533,7 +528,7 @@ fn ultracode_outputs(screen: &str) -> Vec<String> {
         .filter_map(|line| match parse_command_output(line)? {
             CommandOutput::Ultracode(state) => Some(state.to_owned()),
             CommandOutput::UltracodeUnavailable => Some("unavailable".to_owned()),
-            CommandOutput::Effort { .. } => None,
+            CommandOutput::Effort { .. } | CommandOutput::Model { .. } => None,
         })
         .collect()
 }
@@ -587,7 +582,7 @@ async fn switch_model(pane: &mut impl Pane, target: &str) -> Report {
         // 已經是目標:取消面板(Claude 會寫 `Kept model as …`),再以同一套讀取確認目前值,不只信面板上的 ✔。
         cancel(pane).await;
         return match wait_for(pane, |screen| new_last(model_outputs(screen), &baseline)).await {
-            Some(name) if model_matches(&name, &wanted_key) => Report::switched(&label),
+            Some((name, true)) if model_matches(&name, &wanted_key) => Report::switched(&label),
             Some(_) => Report::not_applied(AgentSwitchReason::NotReached),
             None => Report::not_applied(AgentSwitchReason::ScreenUnreadable),
         };
@@ -620,20 +615,21 @@ async fn switch_model(pane: &mut impl Pane, target: &str) -> Report {
             .map(|_| Err(()))
     })
     .await;
-    let name = match outcome {
-        Some(Ok(name)) => name,
+    let (name, session_only) = match outcome {
+        Some(Ok(output)) => output,
         Some(Err(())) => {
             if !pane.send_keys(&["enter"]).await {
                 return Report::not_applied(AgentSwitchReason::NotReached);
             }
             match wait_for(pane, |screen| new_last(model_outputs(screen), &baseline)).await {
-                Some(name) => name,
+                Some(output) => output,
                 None => return Report::not_applied(AgentSwitchReason::ScreenUnreadable),
             }
         }
         None => return Report::not_applied(AgentSwitchReason::ScreenUnreadable),
     };
-    if model_matches(&name, &wanted_key) {
+    // 只有 `for this session only`(或沒寫入的 `Kept model as`)才算;`and saved as your default` 是存進了使用者設定,當成失敗留診斷。
+    if session_only && model_matches(&name, &wanted_key) {
         Report::switched(&label)
     } else {
         Report::not_applied(AgentSwitchReason::NotReached)

@@ -358,6 +358,9 @@ fn todo(item: &Value, text_field: &str) -> Option<ConversationTodo> {
 pub(crate) enum CommandOutput {
     /// `Set effort level to X (this session only)`／`(saved as your default for new sessions)`;`session_only` 為假代表存進了使用者設定。
     Effort { level: String, session_only: bool },
+    /// `Set model to X for this session only`／`Set model to X and saved as your default for new sessions`／`Kept model as X`;
+    /// `session_only` 為假代表存進了使用者設定(`Kept` 沒有寫入,算真)。
+    Model { name: String, session_only: bool },
     /// `Ultracode on (this session only): …`、`Ultracode off. …`;`on`／`off`。
     Ultracode(&'static str),
     /// `ultracode is not available for this session`(措辭只依 Claude Code 執行檔字串,沒有錄製)。
@@ -379,6 +382,19 @@ pub(crate) fn parse_command_output(note: &str) -> Option<CommandOutput> {
         return (!level.is_empty()).then(|| CommandOutput::Effort {
             level,
             session_only: !rest.contains("saved as your default"),
+        });
+    }
+    if let Some(rest) = text.strip_prefix("Set model to ").or_else(|| text.strip_prefix("Kept model as ")) {
+        let end = [" for this session only", " and saved as", " (saved"]
+            .iter()
+            .filter_map(|marker| rest.find(marker))
+            .min()
+            .unwrap_or(rest.len());
+        let name = rest[..end].trim().to_owned();
+        let kept = text.starts_with("Kept model as ");
+        return (!name.is_empty()).then(|| CommandOutput::Model {
+            name,
+            session_only: kept || rest.contains(" for this session only"),
         });
     }
     if text.starts_with("Ultracode on") {
@@ -409,8 +425,10 @@ fn ultracode_from_command_output(note: &str) -> Option<&'static str> {
 
 /// `/model` 的輸出;X 帶括號的 `claude-…` id 時取 id。
 fn model_from_command_output(note: &str) -> Option<String> {
-    let rest = note.strip_prefix("Set model to ").or_else(|| note.strip_prefix("Kept model as "))?;
-    let value = rest.split(" for this session only").next()?.split(" and saved as").next()?.trim();
+    let CommandOutput::Model { name: value, .. } = parse_command_output(note)? else {
+        return None;
+    };
+    let value = value.as_str();
     if let Some(start) = value.find("(claude-") {
         let id: String = value[start + 1..]
             .chars()
@@ -420,7 +438,7 @@ fn model_from_command_output(note: &str) -> Option<String> {
             return Some(id);
         }
     }
-    (!value.is_empty()).then(|| value.to_owned())
+    Some(value.to_owned())
 }
 
 // MARK: - 解析
