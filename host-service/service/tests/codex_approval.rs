@@ -157,6 +157,12 @@ async fn an_approval_becomes_a_permission_card_and_is_withdrawn_when_the_tui_ans
     let input: Value = serde_json::from_str(request["permission"]["tool_input_json"].as_str().unwrap()).unwrap();
     assert_eq!(input, json!({"command": "/bin/zsh -lc 'echo hello'", "cwd": "/tmp/codex-fixture-work"}));
     assert_eq!(request["permission"]["options"], json!([]));
+    // 核准預覽由主機排版(#349):指令與工作目錄。
+    assert_eq!(
+        request["permission"]["preview"],
+        json!({"state": "found", "kind": "command", "text": "/bin/zsh -lc 'echo hello'", "working_directory": "/tmp/codex-fixture-work"}),
+        "{request}"
+    );
 
     tui_approves(&mut tui).await;
     let closed = next_of(&mut phone, "agent_request.closed").await;

@@ -66,6 +66,10 @@ fn fake_herdr(arguments: &[String]) -> i32 {
     let subcommand = herdr_arguments.iter().position(|argument| argument == "terminal").unwrap();
     let mode = herdr_arguments[subcommand + 2].as_str();
     let target = herdr_arguments[subcommand + 3].as_str();
+    if target == "missing" {
+        eprintln!("sh: herdr: command not found");
+        return 127;
+    }
     if target == "fail" {
         eprintln!("herdr: cannot connect to the herdr server");
         return 3;
@@ -360,15 +364,13 @@ async fn every_recorded_close_reason_carries_its_code() {
     }
 }
 
-async fn endings_other_than_closed_carry_no_code() {
+async fn disconnects_carry_no_code() {
     let harness = Harness::start().await;
 
     let disconnected = closed_message(&harness, "t1", "11-oversize-input-disconnect").await;
-    let failed = closed_message(&harness, "t2", "fail").await;
 
     assert_eq!(disconnected["ending"], "disconnected");
-    assert_eq!(failed["ending"], "failed");
-    assert!(disconnected.get("code").is_none() && failed.get("code").is_none());
+    assert!(disconnected.get("code").is_none());
 }
 
 async fn output_ending_without_terminal_closed_is_a_disconnect() {
@@ -395,6 +397,17 @@ async fn herdr_that_fails_to_start_reports_exit_code_and_stderr() {
     assert_eq!(closed["ending"], "failed");
     assert_eq!(closed["exit_code"], 3);
     assert_eq!(closed["message"], "herdr: cannot connect to the herdr server");
+    assert_eq!(closed["code"], "unknown", "認不得的失敗原因不猜");
+}
+
+async fn herdr_missing_on_the_host_is_reported_as_not_installed() {
+    let harness = Harness::start().await;
+
+    let closed = closed_message(&harness, "t1", "missing").await;
+
+    assert_eq!(closed["ending"], "failed");
+    assert_eq!(closed["exit_code"], 127);
+    assert_eq!(closed["code"], "herdr_not_installed");
 }
 
 async fn missing_herdr_is_reported_as_unavailable() {
@@ -582,10 +595,10 @@ fn tests() -> Vec<TestCase> {
         ("every_recorded_close_reason_carries_its_code", || {
             Box::pin(every_recorded_close_reason_carries_its_code())
         }),
-        (
-            "endings_other_than_closed_carry_no_code",
-            || Box::pin(endings_other_than_closed_carry_no_code()),
-        ),
+        ("herdr_missing_on_the_host_is_reported_as_not_installed", || {
+            Box::pin(herdr_missing_on_the_host_is_reported_as_not_installed())
+        }),
+        ("disconnects_carry_no_code", || Box::pin(disconnects_carry_no_code())),
         ("output_ending_without_terminal_closed_is_a_disconnect", || {
             Box::pin(output_ending_without_terminal_closed_is_a_disconnect())
         }),

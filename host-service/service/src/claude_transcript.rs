@@ -162,6 +162,9 @@ pub struct DelegationCall {
     pub agent_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// `model` 的顯示名稱(主機排好,只在 `model_display::display_name` 產生;#349)。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_display: Option<String>,
     pub is_background: bool,
 }
 
@@ -741,6 +744,7 @@ fn delegation_call(name: &str, call_id: Option<String>, input: &Map<String, Valu
                 detail: None,
                 agent_type: non_empty("subagent_type"),
                 model: non_empty("model"),
+                model_display: non_empty("model").map(|model| crate::model_display::display_name(&model)),
                 is_background,
             })
         }
@@ -755,6 +759,7 @@ fn delegation_call(name: &str, call_id: Option<String>, input: &Map<String, Valu
                 detail: meta_description,
                 agent_type: None,
                 model: None,
+                model_display: None,
                 is_background: true,
             })
         }

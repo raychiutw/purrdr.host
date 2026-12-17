@@ -1,0 +1,65 @@
+{
+ "description": "工具步驟顯示名稱的共用案例(raychiutw/purrdr.host#349、purrdr.ios spec #1401):conversation.* 的 toolCall 片段多帶 displayName。規則照 app Conversation.displayName(ofTool:):名稱以 mcp__ 開頭就拿掉前綴、以 __ 切開(省略空段)、以空白相接;其他原樣。期望值人工寫成,不由實作產生;mcp__ 是 Claude Code 的 MCP 工具命名,目前沒有其他 Agent 的對照,所以規則只有一份(前綴是 tool_display 的常數)。",
+ "cases": [
+  {
+   "name": "plain-tool-name-unchanged",
+   "tool": "Bash",
+   "expected": "Bash",
+   "basis": "Conversation.displayName(ofTool:):沒有 mcp__ 前綴原樣"
+  },
+  {
+   "name": "mcp-server-and-tool",
+   "tool": "mcp__github__create_issue",
+   "expected": "github create_issue",
+   "basis": "Conversation.displayName(ofTool:):mcp__X__Y 顯示為「X Y」"
+  },
+  {
+   "name": "mcp-three-segments",
+   "tool": "mcp__plugin_a__server__tool",
+   "expected": "plugin_a server tool",
+   "basis": "Conversation.displayName(ofTool:):前綴之後以 __ 切開、以空白相接(超過兩段照樣全部接上)"
+  },
+  {
+   "name": "mcp-single-underscores-stay",
+   "tool": "mcp__my_server__do_it",
+   "expected": "my_server do_it",
+   "basis": "Conversation.displayName(ofTool:):只以雙底線切,單底線留著"
+  },
+  {
+   "name": "mcp-prefix-only",
+   "tool": "mcp__",
+   "expected": "",
+   "basis": "Conversation.displayName(ofTool:):前綴之後沒有內容是空字串(split 省略空段)"
+  },
+  {
+   "name": "mcp-empty-segments-omitted",
+   "tool": "mcp__a____b",
+   "expected": "a b",
+   "basis": "Swift split(separator:) 預設省略空段:連續的 __ 不產生空項"
+  },
+  {
+   "name": "prefix-must-be-at-start",
+   "tool": "my_mcp__x__y",
+   "expected": "my_mcp__x__y",
+   "basis": "Conversation.displayName(ofTool:):hasPrefix 只看開頭"
+  },
+  {
+   "name": "single-underscore-prefix-is-not-mcp",
+   "tool": "mcp_x_y",
+   "expected": "mcp_x_y",
+   "basis": "Conversation.displayName(ofTool:):前綴是兩個底線"
+  },
+  {
+   "name": "case-sensitive",
+   "tool": "MCP__x__y",
+   "expected": "MCP__x__y",
+   "basis": "Swift hasPrefix 區分大小寫"
+  },
+  {
+   "name": "empty-name",
+   "tool": "",
+   "expected": "",
+   "basis": "Conversation.displayName(ofTool:):空字串原樣"
+  }
+ ]
+}

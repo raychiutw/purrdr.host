@@ -1,0 +1,457 @@
+{
+ "description": "session 標題的共用案例(raychiutw/purrdr.host#349、purrdr.ios spec #1401)。agent 是 herdr 的 Agent 名稱(null 代表沒有種類),title 是去掉狀態符號的終端機標題;expected 是主機在 agents.list 的 Agent 與 Pane 多帶的 title_is_default 與 session_title(title_is_default 為 false 才有 session_title)。期望值**人工**依 app 的 SessionDialect.title 規則與 SessionDialectTests 斷言寫成,不由實作產生;改規則要先改這裡再改實作。basis 記每一案的依據。標題只有「是使用者取的名字」與「不是(預設標題、resume 指令、session id 片段、沒有標題)」兩種,沒有看不懂的狀態,所以沒有 unknown。 herdr_session_title(選填)是 herdr 提供的 session 標題;app 現行規則(AgentCatalog 預設設定檔)是 sessionTitle ?? terminalTitle,Codex 只取終端機標題「 | 」之前。herdr 目前的快照(錄製資料 session.snapshot)沒有 session 標題欄位,主機正式程式傳入的是沒有(None),優先序由這些案例守住。",
+ "cases": [
+  {
+   "name": "claude-user-title",
+   "agent": "claude",
+   "title": "整理標籤",
+   "expected": {
+    "title_is_default": false,
+    "session_title": "整理標籤"
+   },
+   "basis": "SessionDialectTests.defaultTitle:Claude 取終端機標題"
+  },
+  {
+   "name": "claude-title-trimmed",
+   "agent": "claude",
+   "title": "  修 bug  ",
+   "expected": {
+    "title_is_default": false,
+    "session_title": "修 bug"
+   },
+   "basis": "SessionDialectTests.defaultTitle:標題去前後空白"
+  },
+  {
+   "name": "unknown-agent-uses-terminal-title",
+   "agent": "unknown-agent",
+   "title": "x",
+   "expected": {
+    "title_is_default": false,
+    "session_title": "x"
+   },
+   "basis": "SessionDialectTests.defaultTitle:不認得的種類照終端機標題"
+  },
+  {
+   "name": "generic-agent-kind-without-profile",
+   "agent": "gemini",
+   "title": "fix flaky test",
+   "expected": {
+    "title_is_default": false,
+    "session_title": "fix flaky test"
+   },
+   "basis": "SessionDialect.generic:其他種類沒有專屬規則"
+  },
+  {
+   "name": "no-agent-kind",
+   "agent": "null",
+   "title": "fix flaky test",
+   "expected": {
+    "title_is_default": false,
+    "session_title": "fix flaky test"
+   },
+   "basis": "沒有種類(agent 缺席)同 generic"
+  },
+  {
+   "name": "claude-rejects-Claude-Code",
+   "agent": "claude",
+   "title": "Claude Code",
+   "expected": {
+    "title_is_default": true
+   },
+   "basis": "SessionDialectTests.rejectedTitles:預設終端機標題、resume 指令與像 session id 的字串都不是使用者取的名字"
+  },
+  {
+   "name": "claude-rejects-claude",
+   "agent": "claude",
+   "title": "claude",
+   "expected": {
+    "title_is_default": true
+   },
+   "basis": "SessionDialectTests.rejectedTitles:預設終端機標題、resume 指令與像 session id 的字串都不是使用者取的名字"
+  },
+  {
+   "name": "claude-rejects-claude-resume-abc",
+   "agent": "claude",
+   "title": "claude --resume abc",
+   "expected": {
+    "title_is_default": true
+   },
+   "basis": "SessionDialectTests.rejectedTitles:預設終端機標題、resume 指令與像 session id 的字串都不是使用者取的名字"
+  },
+  {
+   "name": "claude-rejects-x-continue",
+   "agent": "claude",
+   "title": "x --continue",
+   "expected": {
+    "title_is_default": true
+   },
+   "basis": "SessionDialectTests.rejectedTitles:預設終端機標題、resume 指令與像 session id 的字串都不是使用者取的名字"
+  },
+  {
+   "name": "claude-rejects-codex-resume-019a",
+   "agent": "claude",
+   "title": "codex resume 019a",
+   "expected": {
+    "title_is_default": true
+   },
+   "basis": "SessionDialectTests.rejectedTitles:預設終端機標題、resume 指令與像 session id 的字串都不是使用者取的名字"
+  },
+  {
+   "name": "claude-rejects-agy",
+   "agent": "claude",
+   "title": "agy",
+   "expected": {
+    "title_is_default": true
+   },
+   "basis": "SessionDialectTests.rejectedTitles:預設終端機標題、resume 指令與像 session id 的字串都不是使用者取的名字"
+  },
+  {
+   "name": "claude-rejects-deadbeef-1234-something",
+   "agent": "claude",
+   "title": "deadbeef-1234 something",
+   "expected": {
+    "title_is_default": true
+   },
+   "basis": "SessionDialectTests.rejectedTitles:預設終端機標題、resume 指令與像 session id 的字串都不是使用者取的名字"
+  },
+  {
+   "name": "claude-rejects-blank",
+   "agent": "claude",
+   "title": "   ",
+   "expected": {
+    "title_is_default": true
+   },
+   "basis": "SessionDialectTests.rejectedTitles:預設終端機標題、resume 指令與像 session id 的字串都不是使用者取的名字"
+  },
+  {
+   "name": "claude-empty-title",
+   "agent": "claude",
+   "title": "",
+   "expected": {
+    "title_is_default": true
+   },
+   "basis": "SessionDialect.title:空字串沒有標題"
+  },
+  {
+   "name": "codex-name-before-folder",
+   "agent": "codex",
+   "title": "修正匯出 | ledger",
+   "expected": {
+    "title_is_default": false,
+    "session_title": "修正匯出"
+   },
+   "basis": "SessionDialectTests.codexTitle:Codex 取終端機標題去掉結尾「 | 資料夾」"
+  },
+  {
+   "name": "codex-last-separator-wins",
+   "agent": "codex",
+   "title": "a | b | ledger",
+   "expected": {
+    "title_is_default": false,
+    "session_title": "a | b"
+   },
+   "basis": "SessionDialect.title:range(of: \" | \", options: .backwards) 取最後一個分隔"
+  },
+  {
+   "name": "codex-no-separator",
+   "agent": "codex",
+   "title": "沒有分隔",
+   "expected": {
+    "title_is_default": true
+   },
+   "basis": "SessionDialectTests.codexTitle:沒有「 | 」不算名稱"
+  },
+  {
+   "name": "codex-empty-before-separator",
+   "agent": "codex",
+   "title": " | ledger",
+   "expected": {
+    "title_is_default": true
+   },
+   "basis": "SessionDialect.title:分隔前是空的沒有名稱"
+  },
+  {
+   "name": "codex-default-name-before-folder",
+   "agent": "codex",
+   "title": "Codex | ledger",
+   "expected": {
+    "title_is_default": true
+   },
+   "basis": "SessionDialect.title:取出的名稱再過預設標題檢查"
+  },
+  {
+   "name": "codex-session-id-before-folder",
+   "agent": "codex",
+   "title": "019a2c4e-77f0 | ledger",
+   "expected": {
+    "title_is_default": true
+   },
+   "basis": "SessionDialect.title:取出的名稱像 session id"
+  },
+  {
+   "name": "codex-bare-title-is-not-a-name",
+   "agent": "codex",
+   "title": "fix tests",
+   "expected": {
+    "title_is_default": true
+   },
+   "basis": "SessionDialectTests.codexTitle:Codex 的名稱一定在「 | 」前,沒有分隔的標題一律不算"
+  },
+  {
+   "name": "claude-table-00",
+   "agent": "claude",
+   "title": "Claude Code",
+   "expected": {
+    "title_is_default": true
+   },
+   "basis": "SessionDialectTests.defaultTitleTable:預設標題與 session id 判斷(UUID 片段以字素比對:後面接組合記號的十六進位字元不算)"
+  },
+  {
+   "name": "claude-table-01",
+   "agent": "claude",
+   "title": "claude",
+   "expected": {
+    "title_is_default": true
+   },
+   "basis": "SessionDialectTests.defaultTitleTable:預設標題與 session id 判斷(UUID 片段以字素比對:後面接組合記號的十六進位字元不算)"
+  },
+  {
+   "name": "claude-table-02",
+   "agent": "claude",
+   "title": "  Codex ",
+   "expected": {
+    "title_is_default": true
+   },
+   "basis": "SessionDialectTests.defaultTitleTable:預設標題與 session id 判斷(UUID 片段以字素比對:後面接組合記號的十六進位字元不算)"
+  },
+  {
+   "name": "claude-table-03",
+   "agent": "claude",
+   "title": "claude --resume",
+   "expected": {
+    "title_is_default": true
+   },
+   "basis": "SessionDialectTests.defaultTitleTable:預設標題與 session id 判斷(UUID 片段以字素比對:後面接組合記號的十六進位字元不算)"
+  },
+  {
+   "name": "claude-table-04",
+   "agent": "claude",
+   "title": "codex resume abc",
+   "expected": {
+    "title_is_default": true
+   },
+   "basis": "SessionDialectTests.defaultTitleTable:預設標題與 session id 判斷(UUID 片段以字素比對:後面接組合記號的十六進位字元不算)"
+  },
+  {
+   "name": "claude-table-05",
+   "agent": "claude",
+   "title": "12345678-1234",
+   "expected": {
+    "title_is_default": true
+   },
+   "basis": "SessionDialectTests.defaultTitleTable:預設標題與 session id 判斷(UUID 片段以字素比對:後面接組合記號的十六進位字元不算)"
+  },
+  {
+   "name": "claude-table-06",
+   "agent": "claude",
+   "title": "AbCdEf12-ABCD-x",
+   "expected": {
+    "title_is_default": true
+   },
+   "basis": "SessionDialectTests.defaultTitleTable:預設標題與 session id 判斷(UUID 片段以字素比對:後面接組合記號的十六進位字元不算)"
+  },
+  {
+   "name": "claude-table-07",
+   "agent": "claude",
+   "title": "x12345678-abcdy",
+   "expected": {
+    "title_is_default": true
+   },
+   "basis": "SessionDialectTests.defaultTitleTable:預設標題與 session id 判斷(UUID 片段以字素比對:後面接組合記號的十六進位字元不算)"
+  },
+  {
+   "name": "claude-table-08",
+   "agent": "claude",
+   "title": "1234567-1234",
+   "expected": {
+    "title_is_default": false,
+    "session_title": "1234567-1234"
+   },
+   "basis": "SessionDialectTests.defaultTitleTable:預設標題與 session id 判斷(UUID 片段以字素比對:後面接組合記號的十六進位字元不算)"
+  },
+  {
+   "name": "claude-table-09",
+   "agent": "claude",
+   "title": "12345678-123",
+   "expected": {
+    "title_is_default": false,
+    "session_title": "12345678-123"
+   },
+   "basis": "SessionDialectTests.defaultTitleTable:預設標題與 session id 判斷(UUID 片段以字素比對:後面接組合記號的十六進位字元不算)"
+  },
+  {
+   "name": "claude-table-10",
+   "agent": "claude",
+   "title": "12345678–1234",
+   "expected": {
+    "title_is_default": false,
+    "session_title": "12345678–1234"
+   },
+   "basis": "SessionDialectTests.defaultTitleTable:預設標題與 session id 判斷(UUID 片段以字素比對:後面接組合記號的十六進位字元不算)"
+  },
+  {
+   "name": "claude-table-11",
+   "agent": "claude",
+   "title": "12345678 -1234",
+   "expected": {
+    "title_is_default": false,
+    "session_title": "12345678 -1234"
+   },
+   "basis": "SessionDialectTests.defaultTitleTable:預設標題與 session id 判斷(UUID 片段以字素比對:後面接組合記號的十六進位字元不算)"
+  },
+  {
+   "name": "claude-table-12",
+   "agent": "claude",
+   "title": "fix bug 12345678-12",
+   "expected": {
+    "title_is_default": false,
+    "session_title": "fix bug 12345678-12"
+   },
+   "basis": "SessionDialectTests.defaultTitleTable:預設標題與 session id 判斷(UUID 片段以字素比對:後面接組合記號的十六進位字元不算)"
+  },
+  {
+   "name": "claude-table-13",
+   "agent": "claude",
+   "title": "整理 deadbeef-cafe 的標籤",
+   "expected": {
+    "title_is_default": true
+   },
+   "basis": "SessionDialectTests.defaultTitleTable:預設標題與 session id 判斷(UUID 片段以字素比對:後面接組合記號的十六進位字元不算)"
+  },
+  {
+   "name": "claude-table-14",
+   "agent": "claude",
+   "title": "deadbeeg-cafe",
+   "expected": {
+    "title_is_default": false,
+    "session_title": "deadbeeg-cafe"
+   },
+   "basis": "SessionDialectTests.defaultTitleTable:預設標題與 session id 判斷(UUID 片段以字素比對:後面接組合記號的十六進位字元不算)"
+  },
+  {
+   "name": "claude-table-15",
+   "agent": "claude",
+   "title": "á2345678-1234",
+   "expected": {
+    "title_is_default": false,
+    "session_title": "á2345678-1234"
+   },
+   "basis": "SessionDialectTests.defaultTitleTable:預設標題與 session id 判斷(UUID 片段以字素比對:後面接組合記號的十六進位字元不算)"
+  },
+  {
+   "name": "claude-table-16",
+   "agent": "claude",
+   "title": "整理植物照片",
+   "expected": {
+    "title_is_default": false,
+    "session_title": "整理植物照片"
+   },
+   "basis": "SessionDialectTests.defaultTitleTable:預設標題與 session id 判斷(UUID 片段以字素比對:後面接組合記號的十六進位字元不算)"
+  },
+  {
+   "name": "claude-table-17",
+   "agent": "claude",
+   "title": "12345678-1234́",
+   "expected": {
+    "title_is_default": false,
+    "session_title": "12345678-1234́"
+   },
+   "basis": "SessionDialect.containsUUIDPrefix:以字素(Character)比對,4 位十六進位的最後一位後面接組合記號就不是十六進位字素"
+  },
+  {
+   "name": "claude-herdr-session-title-wins-over-terminal-title",
+   "agent": "claude",
+   "herdr_session_title": "整理標籤",
+   "title": "Claude Code",
+   "expected": {
+    "title_is_default": false,
+    "session_title": "整理標籤"
+   },
+   "basis": "SessionDialect.title:預設規則 sessionTitle ?? terminalTitle,有 herdr 的 session 標題就用它,終端機標題不看"
+  },
+  {
+   "name": "claude-herdr-session-title-trimmed",
+   "agent": "claude",
+   "herdr_session_title": "  修 bug  ",
+   "title": "",
+   "expected": {
+    "title_is_default": false,
+    "session_title": "修 bug"
+   },
+   "basis": "SessionDialect.title:候選去前後空白"
+  },
+  {
+   "name": "claude-default-session-title-does-not-fall-through",
+   "agent": "claude",
+   "herdr_session_title": "Claude Code",
+   "title": "整理標籤",
+   "expected": {
+    "title_is_default": true
+   },
+   "basis": "SessionDialect.title:`??` 只在 session 標題是 nil 時才取終端機標題,session 標題存在卻是預設名稱就是預設,不再看終端機標題"
+  },
+  {
+   "name": "claude-empty-session-title-does-not-fall-through",
+   "agent": "claude",
+   "herdr_session_title": "",
+   "title": "整理標籤",
+   "expected": {
+    "title_is_default": true
+   },
+   "basis": "SessionDialect.title:空字串不是 nil,`??` 不會取終端機標題;去空白後是空的沒有標題"
+  },
+  {
+   "name": "unknown-agent-uses-session-title-first",
+   "agent": "grok",
+   "herdr_session_title": "我的標題",
+   "title": "zsh",
+   "expected": {
+    "title_is_default": false,
+    "session_title": "我的標題"
+   },
+   "basis": "SessionDialect.title:預設規則(沒有特別規則的種類)同樣 sessionTitle ?? terminalTitle"
+  },
+  {
+   "name": "no-agent-kind-uses-session-title-first",
+   "agent": null,
+   "herdr_session_title": "我的標題",
+   "title": "zsh",
+   "expected": {
+    "title_is_default": false,
+    "session_title": "我的標題"
+   },
+   "basis": "AgentCatalog.profile(forHerdrName:) 不認得的名稱用預設設定檔,規則同預設"
+  },
+  {
+   "name": "codex-ignores-herdr-session-title",
+   "agent": "codex",
+   "herdr_session_title": "別人的標題",
+   "title": "整理標籤 | ledger",
+   "expected": {
+    "title_is_default": false,
+    "session_title": "整理標籤"
+   },
+   "basis": "SessionDialect.title:Codex 規則 terminalTitleBeforeFolderSuffix 只看終端機標題,不看 session 標題"
+  },
+  {
+   "name": "codex-session-title-alone-gives-no-name",
+   "agent": "codex",
+   "herdr_session_title": "別人的標題",
+   "title": "ledger",
+   "expected": {
+    "title_is_default": true
+   },
+   "basis": "SessionDialect.title:Codex 終端機標題沒有「 | 」就沒有名稱,不退回 session 標題"
+  }
+ ]
+}

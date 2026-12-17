@@ -17,7 +17,7 @@ use tokio::time::Instant;
 use crate::herdr_cli::HerdrCli;
 use crate::interpretation_diagnostics::{Interpretation, note_unknown};
 use crate::protocol::{PaneTerminalCloseCode, PaneTerminalClosed, PaneTerminalEnding, PaneTerminalFrame, PaneTerminalOpen, ServerMessage};
-use crate::terminal_close::classify;
+use crate::terminal_close::{classify, classify_failure};
 use crate::terminal_model::{StreamGuard, TerminalModels};
 
 /// 格數上限(與 app 相同);herdr 會接受 5000 欄並回很大的 full frame。
@@ -195,7 +195,18 @@ async fn relay(mut child: Child, stream_id: String, outgoing: mpsc::Sender<Serve
                     Some(task) => tokio::time::timeout(RELEASE_GRACE, task).await.ok().and_then(Result::ok).unwrap_or_default(),
                     None => String::new(),
                 };
-                closed(&stream_id, PaneTerminalEnding::Failed, None, None, Some(i64::from(exit_code)), Some(message))
+                let code = classify_failure(&message);
+                if code == PaneTerminalCloseCode::Unknown {
+                    note_unknown(Interpretation::TerminalClose, None);
+                }
+                closed(
+                    &stream_id,
+                    PaneTerminalEnding::Failed,
+                    None,
+                    Some(code),
+                    Some(i64::from(exit_code)),
+                    Some(message),
+                )
             }
         }
     };

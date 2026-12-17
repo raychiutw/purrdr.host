@@ -23,3 +23,12 @@ pub fn classify(reason: &str) -> PaneTerminalCloseCode {
         PaneTerminalCloseCode::Unknown
     }
 }
+
+/// 依 herdr 沒跑起來(`ending: failed`)時的 stderr 分類:找不到 herdr 是 `HerdrNotInstalled`,其餘 `Unknown`(呼叫端記診斷)。
+pub fn classify_failure(stderr: &str) -> PaneTerminalCloseCode {
+    if stderr.contains("command not found") {
+        PaneTerminalCloseCode::HerdrNotInstalled
+    } else {
+        PaneTerminalCloseCode::Unknown
+    }
+}

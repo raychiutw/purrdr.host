@@ -4,7 +4,7 @@
 //! 期望值是人工依 app 現行規則與真實錄製寫成的,**不由實作產生**;分類規則改了要先改案例檔,看到紅燈才改實作。
 
 use purrdr_host_service::protocol::PaneTerminalCloseCode;
-use purrdr_host_service::terminal_close::classify;
+use purrdr_host_service::terminal_close::{classify, classify_failure};
 use serde_json::{Value, json};
 
 const CASES: &str = include_str!("../../../protocol/terminal-close-cases.json");
@@ -22,6 +22,24 @@ fn every_shared_case_is_classified_as_expected() {
         let name = case["name"].as_str().unwrap();
         let expected = code_of(case["expected"].as_str().unwrap());
         let actual = classify(case["reason"].as_str().unwrap());
+        if actual != expected {
+            failures.push(format!("{name}: 實際 {actual:?},期望 {expected:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{} 個案例不符:\n{}", failures.len(), failures.join("\n"));
+}
+
+#[test]
+fn every_shared_failure_case_is_classified_as_expected() {
+    let file: Value = serde_json::from_str(CASES).unwrap();
+    let cases = file["failed_cases"].as_array().unwrap();
+    assert!(cases.iter().any(|case| case["expected"] == "herdr_not_installed") && cases.iter().any(|case| case["expected"] == "unknown"));
+    let mut failures = Vec::new();
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        assert!(case["basis"].as_str().is_some_and(|basis| !basis.is_empty()), "{name}: 要寫依據");
+        let expected = code_of(case["expected"].as_str().unwrap());
+        let actual = classify_failure(case["stderr"].as_str().unwrap());
         if actual != expected {
             failures.push(format!("{name}: 實際 {actual:?},期望 {expected:?}"));
         }
@@ -50,6 +68,7 @@ fn the_wire_names_are_stable() {
         (PaneTerminalCloseCode::AlreadyAttached, "already_attached"),
         (PaneTerminalCloseCode::NotFound, "not_found"),
         (PaneTerminalCloseCode::Exited, "exited"),
+        (PaneTerminalCloseCode::HerdrNotInstalled, "herdr_not_installed"),
         (PaneTerminalCloseCode::Unknown, "unknown"),
     ] {
         assert_eq!(serde_json::to_value(code).unwrap(), json!(name));

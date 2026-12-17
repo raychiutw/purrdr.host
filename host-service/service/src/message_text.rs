@@ -47,8 +47,18 @@ pub(crate) fn message_text(message: &TranscriptMessage, first_result_ordinal: us
                 ordinal += 1;
             } else {
                 trim_tool_output(part);
+                if part["type"] == "toolCall"
+                    && let Some(name) = part["name"].as_str()
+                {
+                    // 工具顯示名稱由主機排出(#349);app 不拆 mcp__ 前綴。
+                    part["displayName"] = Value::String(crate::tool_display::display_name(name));
+                }
             }
         }
+    }
+    // 使用者訊息的上傳清單(圖片與檔案)由主機標出(#349);app 不比對 [Image #N] 與上傳路徑行。
+    if let Some(reading) = crate::upload_list::of_message(message) {
+        value["uploads"] = serde_json::to_value(reading).expect("判讀可序列化");
     }
     redact_strings(&mut value);
     serde_json::to_string(&value).expect("訊息可序列化")

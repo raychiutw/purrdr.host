@@ -1,5 +1,5 @@
 {
- "description": "Pane 終端機結束原因分類的共用案例(raychiutw/purrdr.host#350、purrdr.ios spec #1401 與 purrdr.ios#1412)。reason 是 herdr terminal.closed 的原文,expected 是主機放進 pane.terminal.closed 的 code。期望值**人工**依 app 現行規則(PaneTerminal.swift 的 TerminalCloseReason.init(herdr:),比對順序:detached → taken over → already attached → not found → exited)與真實錄製(herdr 0.9.5,macOS 與 Windows 的 session-control 錄製檔)寫成,不由實作產生;改分類規則要先改這裡再改實作。expected 為 unknown 的主機一律記診斷(只記類別,不含原文)。basis 記每一案的依據。",
+ "description": "Pane 終端機結束原因分類的共用案例(raychiutw/purrdr.host#350、purrdr.ios spec #1401 與 purrdr.ios#1412)。reason 是 herdr terminal.closed 的原文,expected 是主機放進 pane.terminal.closed 的 code。期望值**人工**依 app 現行規則(PaneTerminal.swift 的 TerminalCloseReason.init(herdr:),比對順序:detached → taken over → already attached → not found → exited)與真實錄製(herdr 0.9.5,macOS 與 Windows 的 session-control 錄製檔)寫成,不由實作產生;改分類規則要先改這裡再改實作。expected 為 unknown 的主機一律記診斷(只記類別,不含原文)。basis 記每一案的依據。 failed_cases 是 herdr 沒跑起來(ending 為 failed)時的分類:stderr 是 herdr 的 stderr(主機保留最後 4 KiB),exit_code 是行程結束碼,expected 是 code;規則是 app 現行 PaneTerminalModel 的判斷(stderr 含 command not found 就是 herdr 沒裝,其餘 app 直接秀 stderr 原文,主機改回 unknown 並記診斷)。",
  "cases": [
   {
    "name": "detached",
@@ -114,6 +114,50 @@
    "reason": "terminal attach taken over by another client",
    "expected": "unknown",
    "basis": "taken over 是整句相等;近似句不猜"
+  }
+ ],
+ "failed_cases": [
+  {
+   "name": "posix-herdr-missing",
+   "exit_code": 127,
+   "stderr": "sh: herdr: command not found",
+   "expected": "herdr_not_installed",
+   "basis": "purrdr.ios PaneTerminalClientTests.herdrMissingFails 的 stderr(exit 127);PaneTerminalModel 以 command not found 判斷 herdr 沒裝"
+  },
+  {
+   "name": "windows-herdr-missing",
+   "exit_code": 127,
+   "stderr": "herdr: command not found",
+   "expected": "herdr_not_installed",
+   "basis": "purrdr.ios WindowsHostChannel 找不到 herdr 時寫到 stderr 並 exit 127 的字串"
+  },
+  {
+   "name": "missing-with-trailing-newline",
+   "exit_code": 127,
+   "stderr": "sh: herdr: command not found\n",
+   "expected": "herdr_not_installed",
+   "basis": "真實 stderr 以換行結尾;包含比對不受影響"
+  },
+  {
+   "name": "cannot-connect",
+   "exit_code": 3,
+   "stderr": "herdr: cannot connect to the herdr server",
+   "expected": "unknown",
+   "basis": "主機服務 pane_terminal 測試用的 herdr 連不上訊息;app 現行直接秀原文,不屬於已知分類,不猜"
+  },
+  {
+   "name": "empty-stderr",
+   "exit_code": 1,
+   "stderr": "",
+   "expected": "unknown",
+   "basis": "app 現行此時顯示一般的「無法開啟這個 Pane」,沒有可判斷的依據"
+  },
+  {
+   "name": "case-sensitive",
+   "exit_code": 127,
+   "stderr": "Command Not Found",
+   "expected": "unknown",
+   "basis": "app 的比對區分大小寫(contains(\"command not found\"))"
   }
  ]
 }
