@@ -37,8 +37,8 @@ const PEM_DASHES: &str = "-----";
 
 /// 訊息送給 app 的 JSON 文字。`first_result_ordinal` 是這則訊息第一個工具結果在它那一行裡的序號,`source_of` 依序號給來源位置
 /// (截斷的工具結果才會帶 `truncated` 與 `source`,raychiutw/purrdr.host#200)。
-pub(crate) fn message_text(message: &TranscriptMessage, first_result_ordinal: usize, source_of: &dyn Fn(usize) -> Option<String>) -> String {
-    let mut value = serde_json::to_value(message).expect("訊息可序列化");
+pub fn message_text(message: &TranscriptMessage, first_result_ordinal: usize, source_of: &dyn Fn(usize) -> Option<String>) -> String {
+    let mut value = with_display_fields(message);
     if let Some(parts) = value.get_mut("parts").and_then(Value::as_array_mut) {
         let mut ordinal = first_result_ordinal;
         for part in parts.iter_mut() {
@@ -47,21 +47,30 @@ pub(crate) fn message_text(message: &TranscriptMessage, first_result_ordinal: us
                 ordinal += 1;
             } else {
                 trim_tool_output(part);
-                if part["type"] == "toolCall"
-                    && let Some(name) = part["name"].as_str()
-                {
-                    // 工具顯示名稱由主機排出(#349);app 不拆 mcp__ 前綴。
-                    part["displayName"] = Value::String(crate::tool_display::display_name(name));
-                }
             }
         }
     }
-    // 使用者訊息的上傳清單(圖片與檔案)由主機標出(#349);app 不比對 [Image #N] 與上傳路徑行。
+    redact_strings(&mut value);
+    serde_json::to_string(&value).expect("訊息可序列化")
+}
+
+/// 訊息的 JSON,多帶主機判讀的顯示欄位(#349、#362):`toolCall.displayName`(app 不拆 mcp__ 前綴)與使用者訊息的 `uploads`
+/// (app 不比對 [Image #N] 與上傳路徑行);委派片段的 `modelDisplay` 在解析時就帶。共用案例測試比對這一層。
+pub fn with_display_fields(message: &TranscriptMessage) -> Value {
+    let mut value = serde_json::to_value(message).expect("訊息可序列化");
+    if let Some(parts) = value.get_mut("parts").and_then(Value::as_array_mut) {
+        for part in parts.iter_mut() {
+            if part["type"] == "toolCall"
+                && let Some(name) = part["name"].as_str()
+            {
+                part["displayName"] = Value::String(crate::tool_display::display_name(name));
+            }
+        }
+    }
     if let Some(reading) = crate::upload_list::of_message(message) {
         value["uploads"] = serde_json::to_value(reading).expect("判讀可序列化");
     }
-    redact_strings(&mut value);
-    serde_json::to_string(&value).expect("訊息可序列化")
+    value
 }
 
 /// 工具結果:先遮蔽全文再截摘錄(機密不會被摘錄的切點切成沒遮到的前綴);被截斷時帶 `truncated` 與來源位置。

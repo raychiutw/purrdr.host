@@ -86,7 +86,7 @@ mod interpretation_diagnostics;
 pub mod legacy_app;
 pub mod login_shell;
 pub mod management;
-mod message_text;
+pub mod message_text;
 pub mod model_catalog;
 pub mod model_display;
 mod pane_guard;

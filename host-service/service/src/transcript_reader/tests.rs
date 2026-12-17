@@ -203,7 +203,8 @@ fn the_shared_cases_with_batches_hold_back_and_merge_like_the_expected_messages(
         if case["settle"].as_bool().unwrap_or(false) {
             messages.extend(transcript.settle().into_iter().map(|(_, message)| message));
         }
-        assert_eq!(serde_json::to_value(messages).unwrap(), case["messages"], "{}", case["name"]);
+        let wire: Vec<serde_json::Value> = messages.iter().map(crate::message_text::with_display_fields).collect();
+        assert_eq!(serde_json::Value::Array(wire), case["messages"], "{}", case["name"]);
     }
 }
 
