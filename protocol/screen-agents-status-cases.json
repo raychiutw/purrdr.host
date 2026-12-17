@@ -95,7 +95,7 @@
     ],
     "hidden_count": 4
    },
-   "basis": "同上,herdr 回 CRLF 時結果相同(主機把 \\r 當空白修剪;app 以 SwiftTerm 畫面文字不會有 \\r,這是主機端新增的邊界)"
+   "basis": "防禦性處理(沒有錄製依據):herdr 若回 CRLF,主機把 \\r 當空白修剪,結果同 pane-recorded;app 以 SwiftTerm 畫面文字不會有 \\r"
   },
   {
    "name": "pane-markers-and-token-formats",
@@ -416,7 +416,7 @@
     ],
     "summary": "5h 28% · 7d 12% · ctx 41%"
    },
-   "basis": "TerminalStatusBarTests.toleratesNullPaddedCells(purrdr.ios):SwiftTerm 的空格子 NUL 不影響辨識也不留在內容裡(主機一併容忍,herdr 若回 NUL 也相同)"
+   "basis": "TerminalStatusBarTests.toleratesNullPaddedCells(purrdr.ios)對 app 的 NUL 空格子;主機也容忍屬防禦性處理(herdr 的 pane.read 沒有錄到 NUL)"
   },
   {
    "name": "bar-crlf",
@@ -432,7 +432,7 @@
     ],
     "summary": "5h 28% · 7d 12% · ctx 41%"
    },
-   "basis": "同 bar-recorded-three-lines,CRLF 結果相同(主機端新增的邊界)"
+   "basis": "防禦性處理(沒有錄製依據):同 bar-recorded-three-lines,CRLF 結果相同"
   },
   {
    "name": "bar-only-shortcuts-hint-is-none",
@@ -692,24 +692,73 @@
    "basis": "同上:窗格列的任務文字不是警告"
   },
   {
-   "name": "bar-truncated-input-box-is-unknown",
+   "name": "bar-truncated-input-box-is-none",
    "kind": "status_bar",
    "agent": "claude",
    "screen": "output above\n────────────────────────────────────────\n❯ half drawn",
    "expected": {
-    "state": "unknown"
+    "state": "none"
    },
-   "basis": "主機新增:看得到輸入框上緣與輸入列、但沒有下緣(畫面不完整)時,不能斷言沒有狀態列,回 unknown 並記診斷(同建議提示詞 #347 的規則)"
+   "basis": "主機新增:畫面只有輸入框上緣與輸入列(截斷)時找不到完整輸入框,是正常狀態,回 none、不記診斷(狀態列只在完整輸入框下面)"
   },
   {
-   "name": "bar-multi-line-input-is-unknown",
+   "name": "bar-multi-line-input-is-none",
    "kind": "status_bar",
    "agent": "claude",
    "screen": "────────────────────────────────────────\n❯ first line of a long prompt\n  second line\n────────────────────────────────────────\n  ctx 30%\n",
    "expected": {
+    "state": "none"
+   },
+   "basis": "主機新增:輸入框內容超過一行時 app 舊規則只認單行輸入框(三行一組),當沒有;使用者多行輸入是正常狀態,主機同樣回 none、不記診斷"
+  },
+  {
+   "name": "pane-trailing-prompt-line-ends-the-pane",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "  ⏺ main\n  ◯ Explore  Good row  5s · ↓ 1 tokens\n\n  Press ↑ to select agents, Enter to view\n",
+   "expected": {
+    "state": "found",
+    "rows": [
+     {
+      "state": "running",
+      "kind": "Explore",
+      "task": "Good row",
+      "elapsed_seconds": 5,
+      "tokens": 1
+     }
+    ]
+   },
+   "basis": "主機新增(協調者審查 #358):列之後遇到不是列也不是 ↓ N more 的行(提示列),窗格在那裡結束,已讀到的列照給,不整份 unknown"
+  },
+  {
+   "name": "pane-trailing-permission-dialog-ends-the-pane",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "  ⏺ main\n  ◯ Explore  Good row  5s · ↓ 1 tokens\n  ↓ 2 more\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n",
+   "expected": {
+    "state": "found",
+    "rows": [
+     {
+      "state": "running",
+      "kind": "Explore",
+      "task": "Good row",
+      "elapsed_seconds": 5,
+      "tokens": 1
+     }
+    ],
+    "hidden_count": 2
+   },
+   "basis": "主機新增(協調者審查 #358):窗格下方有權限對話框(❯ 1. Yes 等),窗格在對話框前結束;折疊列數照給"
+  },
+  {
+   "name": "pane-junk-right-after-header-is-unknown",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "  ⏺ main\n  Something the host has never seen\n",
+   "expected": {
     "state": "unknown"
    },
-   "basis": "主機新增:輸入框內容超過一行時 app 舊規則只認單行輸入框(三行一組),認不出就當沒有;主機明說 unknown,不聲稱沒有狀態列"
+   "basis": "主機新增:標頭之後第一個非空行就不是列,是「應該是列卻看不懂」,回 unknown 並記診斷"
   }
  ]
 }

@@ -24,7 +24,7 @@ fn item_of(name: &str, kind: &str) -> ScreenStateItem {
 fn every_shared_case_yields_the_expected_reading() {
     let file: Value = serde_json::from_str(CASES).unwrap();
     let cases = file["cases"].as_array().unwrap();
-    assert!(cases.len() >= 40, "案例太少:{}", cases.len());
+    assert_eq!(cases.len(), 45, "案例數量變了:新增或刪除案例要同步這個數字");
     let mut failures = Vec::new();
     for case in cases {
         let name = case["name"].as_str().unwrap();
@@ -44,6 +44,10 @@ fn the_case_file_covers_every_state_for_both_kinds() {
     let cases = file["cases"].as_array().unwrap();
     for kind in ["agents_pane", "status_bar"] {
         for state in ["found", "none", "unknown", "unsupported"] {
+            // 狀態列沒有 unknown:湊不出完整輸入框是正常狀態(none),不是 Agent 改版。
+            if kind == "status_bar" && state == "unknown" {
+                continue;
+            }
             assert!(
                 cases.iter().any(|case| case["kind"] == kind && case["expected"]["state"] == state),
                 "{kind} 沒有 {state} 案例"
@@ -66,4 +70,27 @@ fn the_case_file_covers_every_state_for_both_kinds() {
         cases.iter().all(|case| case["basis"].as_str().is_some_and(|basis| !basis.is_empty())),
         "每個案例都要寫依據"
     );
+}
+
+#[test]
+fn found_always_carries_its_content_and_other_states_never_do() {
+    let file: Value = serde_json::from_str(CASES).unwrap();
+    for case in file["cases"].as_array().unwrap() {
+        let expected = &case["expected"];
+        let content_fields: &[&str] = if case["kind"] == "agents_pane" {
+            &["rows", "hidden_count"]
+        } else {
+            &["lines", "summary", "warning"]
+        };
+        let required: &[&str] = if case["kind"] == "agents_pane" { &["rows"] } else { &["lines", "summary"] };
+        let found = expected["state"] == "found";
+        for field in required {
+            assert_eq!(!expected[field].is_null(), found, "{}: found 與 {field} 要一致", case["name"]);
+        }
+        if !found {
+            for field in content_fields {
+                assert!(expected[field].is_null(), "{}: 非 found 不帶 {field}", case["name"]);
+            }
+        }
+    }
 }

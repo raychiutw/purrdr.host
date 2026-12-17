@@ -487,8 +487,10 @@ pub fn describe(item: ScreenStateItem, agent: Option<AgentKind>, screen: &str, l
     let reading = match item {
         ScreenStateItem::LivePreview => live_preview(&profile_of(agent).preview, screen, last_reply),
         ScreenStateItem::Suggestion => suggestion(agent, screen),
-        ScreenStateItem::AgentsPane => return json!(screen_agents::agents_pane(agent, screen)),
-        ScreenStateItem::StatusBar => return json!(screen_agents::status_bar(agent, screen)),
+        ScreenStateItem::AgentsPane if !profile_of(agent).agents_pane => return json!(screen_agents::unsupported_agents_pane()),
+        ScreenStateItem::AgentsPane => return json!(screen_agents::agents_pane(screen)),
+        ScreenStateItem::StatusBar if !profile_of(agent).status_bar => return json!(screen_agents::unsupported_status_bar()),
+        ScreenStateItem::StatusBar => return json!(screen_agents::status_bar(screen)),
         ScreenStateItem::Unrecognized => panic!("unrecognized item"),
     };
     let mut value = json!({"state": reading.state});
@@ -585,14 +587,14 @@ pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment:
     if wants_suggestion && !reads_suggestion {
         result.suggestion = Some(reading(ScreenReadingState::Unsupported));
     }
-    // 這個 Agent 沒有的項目不讀畫面,直接回 unsupported(判讀函式也會回同樣的結果)。
+    // 這個 Agent 沒有的項目(依 profile)不讀畫面,直接回 unsupported;判讀函式只做解析。
     let reads_agents_pane = wants_agents_pane && profile.agents_pane;
     let reads_status_bar = wants_status_bar && profile.status_bar;
     if wants_agents_pane && !reads_agents_pane {
-        result.agents_pane = Some(screen_agents::agents_pane(kind, ""));
+        result.agents_pane = Some(screen_agents::unsupported_agents_pane());
     }
     if wants_status_bar && !reads_status_bar {
-        result.status_bar = Some(screen_agents::status_bar(kind, ""));
+        result.status_bar = Some(screen_agents::unsupported_status_bar());
     }
     if wants_preview || reads_suggestion || reads_agents_pane || reads_status_bar {
         let params = if reads_suggestion {
@@ -622,10 +624,10 @@ pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment:
             result.suggestion = Some(suggestion(kind, &screen));
         }
         if reads_agents_pane {
-            result.agents_pane = Some(screen_agents::agents_pane(kind, &screen));
+            result.agents_pane = Some(screen_agents::agents_pane(&screen));
         }
         if reads_status_bar {
-            result.status_bar = Some(screen_agents::status_bar(kind, &screen));
+            result.status_bar = Some(screen_agents::status_bar(&screen));
         }
     }
 

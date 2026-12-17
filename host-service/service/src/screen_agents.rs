@@ -5,17 +5,16 @@
 //! 那張表(這裡的函式不 match 種類):表裡沒有這項的 Agent 一律是 `unsupported`。
 //!
 //! - **背景 agents 窗格**:最後一個 `⏺ main`(或 `● main`)標頭之後的列,`<記號> <種類>  <任務>  <經過時間> · ↓ <tokens> tokens`。
-//!   標頭之後有任何看不懂的行(欄位改版、新記號)整份是 `unknown`,不給半套清單(列數與 token 會對不上)。
+//!   標頭之後第一個非空行不是列、或行首是認得的列記號卻湊不成一列(欄位改版),整份是 `unknown`,不給半套清單
+//!   (列數與 token 會對不上);列之後遇到不是列也不是 `↓ N more` 的行,窗格就在那裡結束。
 //! - **狀態列**:輸入框(上分隔線、`❯` 輸入列、下分隔線)下方、背景 agents 窗格標頭之前的各行;只有 Claude 內建的
-//!   `? for shortcuts` 不算。看得到輸入框上緣與輸入列卻湊不出完整輸入框(畫面不完整、輸入超過一行)是 `unknown`。
+//!   `? for shortcuts` 不算。湊不出完整輸入框(畫面截斷、輸入超過一行)是正常狀態,回 `none`、不記診斷。
 //!   警告種類:`limit`(limit reached／exceeded)、`warning`(⚠ 或 warning 字樣)。
 //!
 //! 純函式不讀檔、不連 herdr;共用案例在 `protocol/screen-agents-status-cases.json`。
 
-use crate::agent_kind::AgentKind;
 use crate::claude_transcript::strip_ansi;
 use crate::protocol::{AgentsPaneReading, AgentsPaneRow, AgentsPaneRowState, StatusBarReading, StatusBarWarning, StatusBarWarningKind, StructuredReadingState};
-use crate::screen_preview::profile_of;
 
 /// 窗格列開頭的記號與狀態(畫面上的符號,對照 app 的 `AgentsPane.state(ofMarker:)`)。
 const ROW_MARKERS: [(&str, AgentsPaneRowState); 3] = [
@@ -41,7 +40,9 @@ const SUMMARY_SEPARATORS: [char; 4] = ['·', '│', '|', '•'];
 /// Claude 內建的提示,不是自訂狀態列。
 const SHORTCUTS_HINT: &str = "? for shortcuts";
 
+/// 沒有內容的判讀(none、unknown、unsupported);found 一定走 [`found_agents_pane`],所以 found 必有 rows。
 fn agents_pane_reading(state: StructuredReadingState) -> AgentsPaneReading {
+    debug_assert!(state != StructuredReadingState::Found);
     AgentsPaneReading {
         state,
         rows: None,
@@ -49,13 +50,42 @@ fn agents_pane_reading(state: StructuredReadingState) -> AgentsPaneReading {
     }
 }
 
+/// 沒有內容的判讀;found 一定走 [`found_status_bar`],所以 found 必有 lines 與 summary。
 fn status_bar_reading(state: StructuredReadingState) -> StatusBarReading {
+    debug_assert!(state != StructuredReadingState::Found);
     StatusBarReading {
         state,
         lines: None,
         summary: None,
         warning: None,
     }
+}
+
+fn found_agents_pane(rows: Vec<AgentsPaneRow>, hidden_count: Option<i64>) -> AgentsPaneReading {
+    AgentsPaneReading {
+        state: StructuredReadingState::Found,
+        rows: Some(rows),
+        hidden_count,
+    }
+}
+
+fn found_status_bar(lines: Vec<String>, warning: Option<StatusBarWarning>) -> StatusBarReading {
+    StatusBarReading {
+        state: StructuredReadingState::Found,
+        summary: Some(summary(&lines)),
+        lines: Some(lines),
+        warning,
+    }
+}
+
+/// 這個 Agent 沒有背景 agents 窗格(由 `ScreenReadProfile` 決定,呼叫端判斷)。
+pub fn unsupported_agents_pane() -> AgentsPaneReading {
+    agents_pane_reading(StructuredReadingState::Unsupported)
+}
+
+/// 這個 Agent 沒有狀態列判讀(由 `ScreenReadProfile` 決定,呼叫端判斷)。
+pub fn unsupported_status_bar() -> StatusBarReading {
+    status_bar_reading(StructuredReadingState::Unsupported)
 }
 
 /// 去跳脫序列與 `\r`,逐行去掉前後空白與 NUL(SwiftTerm 的空格子在畫面文字裡是 NUL,herdr 若回它也一樣)。
@@ -72,11 +102,11 @@ fn is_pane_header(line: &str) -> bool {
 
 // MARK: - 背景 agents 窗格
 
-/// 判讀背景 agents 窗格。畫面是 `pane.read` 的可見畫面(含不含 ANSI 都行)。
-pub fn agents_pane(agent: Option<AgentKind>, screen: &str) -> AgentsPaneReading {
-    if !profile_of(agent).agents_pane {
-        return agents_pane_reading(StructuredReadingState::Unsupported);
-    }
+/// 判讀背景 agents 窗格(純解析,Agent 有沒有這項由呼叫端依 `ScreenReadProfile` 判斷)。畫面是 `pane.read` 的可見畫面(含不含 ANSI 都行)。
+///
+/// 標頭之後:列與 `↓ N more` 收進結果;遇到不是這兩者的行,窗格就在那裡結束(後面是別的畫面內容,例如權限對話框、提示列)。
+/// 只有「應該是列卻看不懂」才是 `unknown`:標頭後第一個非空行不是列,或行首是認得的列記號卻湊不成一列。
+pub fn agents_pane(screen: &str) -> AgentsPaneReading {
     let lines = clean_lines(screen);
     let Some(header) = lines.iter().rposition(|line| is_pane_header(line)) else {
         return agents_pane_reading(StructuredReadingState::None);
@@ -88,15 +118,20 @@ pub fn agents_pane(agent: Option<AgentKind>, screen: &str) -> AgentsPaneReading 
             hidden_count = Some(hidden);
         } else if let Some(row) = pane_row(line) {
             rows.push(row);
-        } else {
+        } else if rows.is_empty() && hidden_count.is_none() || looks_like_row(line) {
             return agents_pane_reading(StructuredReadingState::Unknown);
+        } else {
+            break;
         }
     }
-    AgentsPaneReading {
-        state: StructuredReadingState::Found,
-        rows: Some(rows),
-        hidden_count,
-    }
+    found_agents_pane(rows, hidden_count)
+}
+
+/// 行首是認得的列記號或 `↓`:是列(或折疊列)的樣子,湊不成就是看不懂。
+fn looks_like_row(line: &str) -> bool {
+    line.chars()
+        .next()
+        .is_some_and(|marker| marker == '↓' || ROW_MARKERS.iter().any(|(markers, _)| markers.contains(marker)))
 }
 
 /// `↓ N more`:折疊起來的列數。
@@ -211,19 +246,14 @@ fn number_with_unit(text: &str, unit: char) -> Option<(i64, &str)> {
 
 // MARK: - 狀態列
 
-/// 判讀輸入框下方的狀態列與警告。
-pub fn status_bar(agent: Option<AgentKind>, screen: &str) -> StatusBarReading {
-    if !profile_of(agent).status_bar {
-        return status_bar_reading(StructuredReadingState::Unsupported);
-    }
+/// 判讀輸入框下方的狀態列與警告(純解析,Agent 有沒有這項由呼叫端依 `ScreenReadProfile` 判斷)。
+///
+/// 找不到完整輸入框(畫面截斷、輸入超過一行)是正常狀態,回 `none`:狀態列本來就只在完整輸入框下面,
+/// 不是 Agent 改版,所以不記 unknown 診斷。
+pub fn status_bar(screen: &str) -> StatusBarReading {
     let rows = clean_lines(screen);
     let Some(bottom_rule) = input_box_bottom_rule(&rows) else {
-        let state = if has_incomplete_input_box(&rows) {
-            StructuredReadingState::Unknown
-        } else {
-            StructuredReadingState::None
-        };
-        return status_bar_reading(state);
+        return status_bar_reading(StructuredReadingState::None);
     };
     // 背景 agents 窗格接在狀態列下面(真實錄製):從標頭起不是狀態列。
     let below = &rows[bottom_rule + 1..];
@@ -232,14 +262,10 @@ pub fn status_bar(agent: Option<AgentKind>, screen: &str) -> StatusBarReading {
     if lines.iter().all(|line| line.to_lowercase() == SHORTCUTS_HINT) {
         return status_bar_reading(StructuredReadingState::None);
     }
-    StatusBarReading {
-        state: StructuredReadingState::Found,
-        summary: Some(summary(&lines)),
-        warning: lines
-            .iter()
-            .find_map(|line| warning_kind(line).map(|kind| StatusBarWarning { kind, text: line.clone() })),
-        lines: Some(lines),
-    }
+    let warning = lines
+        .iter()
+        .find_map(|line| warning_kind(line).map(|kind| StatusBarWarning { kind, text: line.clone() }));
+    found_status_bar(lines, warning)
 }
 
 /// 最後一個完整輸入框(分隔線、輸入列、分隔線)的下分隔線位置。
@@ -247,11 +273,6 @@ fn input_box_bottom_rule(rows: &[String]) -> Option<usize> {
     (2..rows.len())
         .rev()
         .find(|&index| is_rule(&rows[index]) && is_rule(&rows[index - 2]) && is_prompt(&rows[index - 1]))
-}
-
-/// 有「分隔線＋輸入列」卻湊不成完整輸入框:畫面不完整或輸入超過一行。
-fn has_incomplete_input_box(rows: &[String]) -> bool {
-    (1..rows.len()).any(|index| is_rule(&rows[index - 1]) && is_prompt(&rows[index]))
 }
 
 fn is_rule(line: &str) -> bool {
