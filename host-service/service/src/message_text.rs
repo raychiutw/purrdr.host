@@ -50,6 +50,10 @@ pub(crate) fn message_text(message: &TranscriptMessage, first_result_ordinal: us
             }
         }
     }
+    // 使用者訊息的上傳圖片由主機標出(#349);app 不比對 [Image #N]。
+    if let Some(reading) = crate::upload_images::of_message(message) {
+        value["uploadedImages"] = serde_json::to_value(reading).expect("判讀可序列化");
+    }
     redact_strings(&mut value);
     serde_json::to_string(&value).expect("訊息可序列化")
 }

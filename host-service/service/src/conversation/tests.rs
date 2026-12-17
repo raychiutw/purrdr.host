@@ -190,6 +190,13 @@ fn a_held_prompt_keeps_the_sent_cursor_before_it_and_is_delivered_merged_once_it
         "路徑併進 prompt:{}",
         page.messages[0]
     );
+    // 上傳圖片由主機標出(#349):拿掉 [Image #N] 的文字、張數與路徑,app 不比對標記。
+    let message: serde_json::Value = serde_json::from_str(&page.messages[0]).unwrap();
+    assert_eq!(
+        message["uploadedImages"],
+        json!({"state": "found", "text": "這張圖是什麼", "count": 1, "paths": ["/cache/1.png"]}),
+        "{message}"
+    );
     assert_eq!(cursor_offset(&page), file_len(&path));
 }
 

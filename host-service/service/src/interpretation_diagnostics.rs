@@ -22,6 +22,10 @@ pub(crate) enum Interpretation {
     ScreenPrompt { agent: &'static str },
     /// `pane.screen_state` 讀不出畫面上的某一項(`agent` 是固定的 Agent 種類名稱、`item` 是固定的項目名稱)。
     ScreenReading { agent: &'static str, item: &'static str },
+    /// 使用者訊息裡看起來是上傳圖片來源註記(`[Image: source: …]`)卻抽不出路徑(訊息層沒有 Agent 版本)。
+    UploadedImages,
+    /// 套用修改(`apply_patch`)請求的欄位形狀認不得,核准預覽退回一般規則(`agent` 是固定的 Agent 種類名稱)。
+    ApprovalPreview { agent: &'static str },
 }
 
 impl Interpretation {
@@ -33,12 +37,20 @@ impl Interpretation {
             Self::AgentSwitch { control, .. } => format!("agent switch {control}"),
             Self::ScreenPrompt { .. } => "screen prompt".to_owned(),
             Self::ScreenReading { item, .. } => format!("screen {item}"),
+            Self::UploadedImages => "uploaded images".to_owned(),
+            Self::ApprovalPreview { .. } => "approval preview".to_owned(),
         }
     }
 
     fn agent(self) -> &'static str {
         match self {
-            Self::AgentControl { agent, .. } | Self::AgentSwitch { agent, .. } | Self::ScreenPrompt { agent } | Self::ScreenReading { agent, .. } => agent,
+            Self::AgentControl { agent, .. }
+            | Self::AgentSwitch { agent, .. }
+            | Self::ScreenPrompt { agent }
+            | Self::ScreenReading { agent, .. }
+            | Self::ApprovalPreview { agent } => agent,
+            // 訊息層看不出是哪個 Agent。
+            Self::UploadedImages => "unknown",
             _ => "claude",
         }
     }
