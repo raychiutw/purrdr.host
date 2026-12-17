@@ -4018,8 +4018,10 @@ extension HostServiceProtocol {
         public var effortOptions: [String]
         /// effort_options 的來源:catalog = 主機上 Claude Code 的模型目錄確定這個模型支援的分級;default = 查不到(沒有目錄、模型不在目錄、模型未知,或 Agent 沒有目錄),給預設五級,app 不應當成確定。effort_options 為空時省略。
         public var effortOptionsSource: String?
+        /// Ultracode(Claude Code 的 /effort ultracode 開關,raychiutw/purrdr.host#360;welcome.features 有 agent_controls_ultracode 才有這欄)。value 是 on 或 off。只有 Claude Code 有:其他 Agent 是 unsupported;Claude Code 讀不出來是 unknown。來源依序:閒置畫面的狀態列(認得出狀態列時,沒有 ultracode 字樣就是 off)、本 session 最後一筆 /effort ultracode 的指令輸出。舊版主機服務沒有這欄,app 當不支援。
+        public var ultracode: AgentControlValue?
 
-        public init(requestId: String, agent: String? = nil, agentVersion: String? = nil, model: AgentControlValue, effort: AgentControlValue, permissionMode: AgentControlValue, approvalPolicy: String? = nil, permissionModeOptions: [String], effortOptions: [String], effortOptionsSource: String? = nil) {
+        public init(requestId: String, agent: String? = nil, agentVersion: String? = nil, model: AgentControlValue, effort: AgentControlValue, permissionMode: AgentControlValue, approvalPolicy: String? = nil, permissionModeOptions: [String], effortOptions: [String], effortOptionsSource: String? = nil, ultracode: AgentControlValue? = nil) {
             self.requestId = requestId
             self.agent = agent
             self.agentVersion = agentVersion
@@ -4030,6 +4032,7 @@ extension HostServiceProtocol {
             self.permissionModeOptions = permissionModeOptions
             self.effortOptions = effortOptions
             self.effortOptionsSource = effortOptionsSource
+            self.ultracode = ultracode
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -4043,6 +4046,7 @@ extension HostServiceProtocol {
             case permissionModeOptions = "permission_mode_options"
             case effortOptions = "effort_options"
             case effortOptionsSource = "effort_options_source"
+            case ultracode
         }
     }
 }
@@ -4108,11 +4112,12 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// agent.controls.switch 可切換的控制。
+    /// agent.controls.switch 可切換的控制。ultracode(raychiutw/purrdr.host#360,welcome.features 有 agent_controls_ultracode 才能用):value 是 on 或 off,主機送 /effort ultracode(off 時 /effort ultracode off)並讀指令的輸出行確認;只有 Claude Code,目前的 session 不支援時回 unsupported。
     public enum AgentSwitchControl: String, Codable, Sendable, CaseIterable {
         case model
         case effort
         case permissionMode = "permission_mode"
+        case ultracode
         /// 不認得的值(較新版本才有)。
         case unrecognized
 
@@ -4173,8 +4178,10 @@ extension HostServiceProtocol {
         public var permissionModeOptions: [String]
         public var effortOptions: [String]
         public var effortOptionsSource: String?
+        /// Ultracode(Claude Code 的 /effort ultracode 開關,raychiutw/purrdr.host#360;welcome.features 有 agent_controls_ultracode 才有這欄)。value 是 on 或 off。只有 Claude Code 有:其他 Agent 是 unsupported;Claude Code 讀不出來是 unknown。來源依序:閒置畫面的狀態列(認得出狀態列時,沒有 ultracode 字樣就是 off)、本 session 最後一筆 /effort ultracode 的指令輸出。舊版主機服務沒有這欄,app 當不支援。
+        public var ultracode: AgentControlValue?
 
-        public init(agent: String? = nil, agentVersion: String? = nil, model: AgentControlValue, effort: AgentControlValue, permissionMode: AgentControlValue, approvalPolicy: String? = nil, permissionModeOptions: [String], effortOptions: [String], effortOptionsSource: String? = nil) {
+        public init(agent: String? = nil, agentVersion: String? = nil, model: AgentControlValue, effort: AgentControlValue, permissionMode: AgentControlValue, approvalPolicy: String? = nil, permissionModeOptions: [String], effortOptions: [String], effortOptionsSource: String? = nil, ultracode: AgentControlValue? = nil) {
             self.agent = agent
             self.agentVersion = agentVersion
             self.model = model
@@ -4184,6 +4191,7 @@ extension HostServiceProtocol {
             self.permissionModeOptions = permissionModeOptions
             self.effortOptions = effortOptions
             self.effortOptionsSource = effortOptionsSource
+            self.ultracode = ultracode
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -4196,6 +4204,7 @@ extension HostServiceProtocol {
             case permissionModeOptions = "permission_mode_options"
             case effortOptions = "effort_options"
             case effortOptionsSource = "effort_options_source"
+            case ultracode
         }
     }
 }

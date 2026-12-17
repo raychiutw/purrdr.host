@@ -131,6 +131,8 @@ const FEATURE_FILE_MANAGEMENT: &str = "file_management";
 const FEATURE_QUESTION_ANSWERS: &str = "question_answers";
 const FEATURE_AGENT_CONTROLS: &str = "agent_controls";
 const FEATURE_AGENT_CONTROLS_SWITCH: &str = "agent_controls_switch";
+/// agent.controls 的 ultracode 欄位與 agent.controls.switch 的 ultracode 控制(#360);只有 Claude Code 有。
+const FEATURE_AGENT_CONTROLS_ULTRACODE: &str = "agent_controls_ultracode";
 const FEATURE_SCREEN_REQUESTS: &str = "screen_requests";
 const FEATURE_PANE_SCREEN_STATE: &str = "pane_screen_state";
 const FEATURE_PANE_SCREEN_AGENTS_STATUS: &str = "pane_screen_agents_status";
@@ -2863,6 +2865,7 @@ impl SharedHandlers {
             FEATURE_QUESTION_ANSWERS.to_owned(),
             FEATURE_AGENT_CONTROLS.to_owned(),
             FEATURE_AGENT_CONTROLS_SWITCH.to_owned(),
+            FEATURE_AGENT_CONTROLS_ULTRACODE.to_owned(),
             // 沒有 hook 時主機判讀畫面並送畫面來源的 permission/question 請求(#346);主機一律判讀,看不懂回 unknown。
             FEATURE_SCREEN_REQUESTS.to_owned(),
             // pane.screen_state:即時預覽與建議提示詞由主機判讀(#347);看不懂回 unknown,Agent 沒有的回 unsupported。

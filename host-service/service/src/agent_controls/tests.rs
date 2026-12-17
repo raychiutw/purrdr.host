@@ -15,6 +15,7 @@ fn transcript_facts(value: &Value) -> TranscriptFacts {
         effort: text("effort"),
         approval_policy: text("approval_policy"),
         permission_mode: text("permission_mode"),
+        ultracode: text("ultracode"),
         observed_permission_modes: value
             .get("observed_permission_modes")
             .and_then(Value::as_array)
@@ -61,6 +62,61 @@ fn shared_cases_resolve_to_the_expected_controls() {
             model_catalog: model_catalog.as_deref(),
         };
         assert_eq!(as_json(&resolve(&inputs)), case["expect"], "{name}");
+    }
+}
+
+const ULTRACODE_CASES: &str = include_str!("../../../../protocol/agent-controls-ultracode-cases.json");
+
+/// 共用案例的畫面寫法:`@file:<名稱>`(真實錄製,可接 `|prepend:<行>`)或原文。
+fn case_screen(spec: &str) -> String {
+    let Some(rest) = spec.strip_prefix("@file:") else {
+        return spec.to_owned();
+    };
+    let (name, prepend) = rest.split_once("|prepend:").map_or((rest, None), |(name, line)| (name, Some(line)));
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../protocol/agent-controls-switch-screens")
+        .join(name);
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|failure| panic!("讀不到畫面檔 {name}: {failure}"));
+    match prepend {
+        Some(line) => format!("{line}\n{text}"),
+        None => text,
+    }
+}
+
+#[test]
+fn ultracode_shared_cases_resolve_to_the_expected_control() {
+    let file: Value = serde_json::from_str(ULTRACODE_CASES).unwrap();
+    let cases = file["cases"].as_array().unwrap();
+    assert!(cases.len() >= 12, "共用案例太少:{}", cases.len());
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let transcript = case.get("transcript").map(transcript_facts);
+        let screen = case.get("screen").and_then(Value::as_str).map(case_screen);
+        let controls = resolve(&Inputs {
+            agent: agent(case["agent"].as_str().unwrap()),
+            transcript: transcript.as_ref(),
+            status_file: None,
+            screen: screen.as_deref(),
+            model_catalog: None,
+        });
+        let actual = serde_json::to_value(controls.ultracode.into_protocol()).unwrap();
+        assert_eq!(json!({"ultracode": actual}), case["expect"], "{name}");
+    }
+}
+
+#[test]
+fn the_ultracode_cases_cover_every_state_and_source() {
+    let text = serde_json::from_str::<Value>(ULTRACODE_CASES).unwrap()["cases"].to_string();
+    for needle in [
+        r#""state":"known""#,
+        r#""state":"unknown""#,
+        r#""state":"unsupported""#,
+        r#""source":"screen""#,
+        r#""source":"transcript""#,
+        r#""value":"on""#,
+        r#""value":"off""#,
+    ] {
+        assert!(text.contains(needle), "共用案例沒有涵蓋 {needle}");
     }
 }
 

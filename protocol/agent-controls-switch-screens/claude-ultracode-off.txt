@@ -1,0 +1,45 @@
+
+ ▐▛███▛█   Claude Code v2.1.349
+▝▜██████▀  Opus 5.5 with medium effort · Claude Team
+ ▝▝   ▝▝   /Users/demo/Projects/ledger
+
+
+❯ /effort
+  ⎿  Cancelled
+
+❯ /effort ultracode
+  ⎿  Ultracode on (this session only): dynamic workflows on every task. Effort stays medium.
+
+❯ /effort
+  ⎿  Cancelled
+
+❯ /effort ultracode off
+  ⎿  Ultracode off. Effort stays medium.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                         ◐ medium · /effort · ✔ Update installed · Restart to update
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  rec
+  ⏵⏵ bypass permissions on (shift+tab to cycle)

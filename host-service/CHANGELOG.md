@@ -2,6 +2,10 @@
 
 主機服務每個版本的更新內容。發行時 Release 頁面會帶上對應版本這一段;發新版前先在最上面加一段 `## <版本>`。
 
+## 未發行
+
+- Claude Code 的 Ultracode 開關可以從手機看與切換:查詢 Agent 控制時多回報 Ultracode 是開或關(從 Claude Code 畫面的狀態列判斷,認不出來時看對話紀錄裡最後一次 `/effort ultracode` 的結果,都沒有就回報讀不到);切換時主機送 `/effort ultracode`(關閉是 `/effort ultracode off`)並確認輸出,這個對話不支援時會明確回報不支援。只有 Claude Code 有這項,新增功能旗標 `agent_controls_ultracode`。
+
 ## 0.26.0
 
 - 對話裡的提問(AskUserQuestion)結果由主機解析成結構化答案:每題的題目、所選選項(多選為多個)與自訂文字,以及結果是已回答、不想繼續或想先討論;新舊兩種 Claude Code 結果措辭都認得(題目或答案含引號、「」、換行也行)。看不懂時明確回報無法判斷、並在服務 log 留一筆(只記類別與 Agent 版本,不記內容)。App 不用再比對結果文字,Claude Code 改措辭時只需更新主機服務。握手的功能清單多一項 `question_answers`;舊版 app 忽略新欄位。

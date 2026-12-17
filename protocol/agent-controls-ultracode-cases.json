@@ -1,0 +1,147 @@
+{
+ "description": "agent.controls 的 ultracode 欄位共用案例(raychiutw/purrdr.host#360、purrdr.ios#1401)。輸入:Agent 種類、畫面(寫法同 agent-controls-switch-cases.json:`@file:<名稱>` 讀 protocol/agent-controls-switch-screens/ 的真實錄製,可接 `|prepend:<行>`)、對話紀錄讀到的 ultracode(on／off,來源是最後一筆 /effort ultracode 指令的 local-command-stdout)。輸出:ultracode 控制。畫面來源是 Claude Code 2.1.349 的真實錄製(claude-ultracode-on.txt:`/effort ultracode` 之後,狀態列 `◐ medium · ultracode · /effort`;claude-ultracode-off.txt:`/effort ultracode off` 之後,狀態列沒有 ultracode);claude-idle.txt 是舊版畫面,沒有可認的狀態列。優先序:認得出狀態列的畫面 > 對話紀錄 > unknown。status line JSON 沒有 ultracode 欄位,不是來源;/effort 面板不是讀取來源。Rust 測試(src/agent_controls/tests.rs)與 app 的共用案例測試讀同一份。",
+ "cases": [
+  {
+   "name": "Claude:狀態列有 ultracode(錄製 2.1.349)=on",
+   "agent": "claude",
+   "screen": "@file:claude-ultracode-on.txt",
+   "expect": {
+    "ultracode": {
+     "state": "known",
+     "value": "on",
+     "source": "screen"
+    }
+   }
+  },
+  {
+   "name": "Claude:狀態列認得、沒有 ultracode 字樣(錄製 2.1.349)=off",
+   "agent": "claude",
+   "screen": "@file:claude-ultracode-off.txt",
+   "expect": {
+    "ultracode": {
+     "state": "known",
+     "value": "off",
+     "source": "screen"
+    }
+   }
+  },
+  {
+   "name": "Claude:畫面狀態列是目前狀態,蓋過已過時的對話紀錄(紀錄說 off、畫面 on)",
+   "agent": "claude",
+   "screen": "@file:claude-ultracode-on.txt",
+   "transcript": {
+    "ultracode": "off"
+   },
+   "expect": {
+    "ultracode": {
+     "state": "known",
+     "value": "on",
+     "source": "screen"
+    }
+   }
+  },
+  {
+   "name": "Claude:畫面狀態列沒有 ultracode,蓋過紀錄裡較早的 on",
+   "agent": "claude",
+   "screen": "@file:claude-ultracode-off.txt",
+   "transcript": {
+    "ultracode": "on"
+   },
+   "expect": {
+    "ultracode": {
+     "state": "known",
+     "value": "off",
+     "source": "screen"
+    }
+   }
+  },
+  {
+   "name": "Claude:認不出狀態列(舊版畫面)時用對話紀錄的 on",
+   "agent": "claude",
+   "screen": "@file:claude-idle.txt",
+   "transcript": {
+    "ultracode": "on"
+   },
+   "expect": {
+    "ultracode": {
+     "state": "known",
+     "value": "on",
+     "source": "transcript"
+    }
+   }
+  },
+  {
+   "name": "Claude:認不出狀態列時用對話紀錄的 off",
+   "agent": "claude",
+   "screen": "@file:claude-idle.txt",
+   "transcript": {
+    "ultracode": "off"
+   },
+   "expect": {
+    "ultracode": {
+     "state": "known",
+     "value": "off",
+     "source": "transcript"
+    }
+   }
+  },
+  {
+   "name": "Claude:沒有畫面也沒有紀錄是 unknown",
+   "agent": "claude",
+   "expect": {
+    "ultracode": {
+     "state": "unknown"
+    }
+   }
+  },
+  {
+   "name": "Claude:認不出狀態列又沒有紀錄是 unknown",
+   "agent": "claude",
+   "screen": "@file:claude-idle.txt",
+   "expect": {
+    "ultracode": {
+     "state": "unknown"
+    }
+   }
+  },
+  {
+   "name": "Claude:對話文字提到 ultracode 不是狀態列,不能當 on",
+   "agent": "claude",
+   "screen": "@file:claude-idle.txt|prepend:❯ ultracode · /effort · notes",
+   "expect": {
+    "ultracode": {
+     "state": "unknown"
+    }
+   }
+  },
+  {
+   "name": "Codex 沒有 Ultracode",
+   "agent": "codex",
+   "screen": "@file:claude-ultracode-on.txt",
+   "expect": {
+    "ultracode": {
+     "state": "unsupported"
+    }
+   }
+  },
+  {
+   "name": "Antigravity 沒有 Ultracode",
+   "agent": "agy",
+   "screen": "@file:claude-ultracode-on.txt",
+   "expect": {
+    "ultracode": {
+     "state": "unsupported"
+    }
+   }
+  },
+  {
+   "name": "認不得的 Agent 沒有 Ultracode",
+   "agent": "devin",
+   "expect": {
+    "ultracode": {
+     "state": "unsupported"
+    }
+   }
+  }
+ ]
+}

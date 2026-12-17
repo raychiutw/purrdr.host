@@ -746,6 +746,198 @@
     "keys:right,right,right",
     "keys:s"
    ]
+  },
+  {
+   "name": "Ultracode 開:送 /effort ultracode,讀到輸出行 Ultracode on 才算切到(錄製 2.1.349)",
+   "agent": "claude",
+   "status": "idle",
+   "control": "ultracode",
+   "value": "on",
+   "screens": [
+    "@file:claude-idle.txt",
+    "@file:claude-ultracode-on.txt"
+   ],
+   "expect": {
+    "outcome": "switched",
+    "verified": "on"
+   },
+   "sent": [
+    "text:/effort ultracode",
+    "keys:enter"
+   ]
+  },
+  {
+   "name": "Ultracode 關:送 /effort ultracode off,讀到 Ultracode off.(錄製 2.1.349;切換前的畫面還留著舊的 on 輸出,只認新出現的)",
+   "agent": "claude",
+   "status": "idle",
+   "control": "ultracode",
+   "value": "off",
+   "screens": [
+    "@file:claude-ultracode-on.txt",
+    "@file:claude-ultracode-off.txt"
+   ],
+   "expect": {
+    "outcome": "switched",
+    "verified": "off"
+   },
+   "sent": [
+    "text:/effort ultracode off",
+    "keys:enter"
+   ]
+  },
+  {
+   "name": "Ultracode 已經是 on 再開:輸出行再多一行 on 才確認(舊輸出不算)",
+   "agent": "claude",
+   "status": "idle",
+   "control": "ultracode",
+   "value": "on",
+   "screens": [
+    "@file:claude-ultracode-on.txt",
+    "@file:claude-ultracode-on.txt|prepend:  ⎿  Ultracode on (this session only): dynamic workflows on every task. Effort stays medium."
+   ],
+   "expect": {
+    "outcome": "switched",
+    "verified": "on"
+   },
+   "sent": [
+    "text:/effort ultracode",
+    "keys:enter"
+   ]
+  },
+  {
+   "name": "Ultracode:輸出行是 off 但要的是 on 算沒生效",
+   "agent": "claude",
+   "status": "idle",
+   "control": "ultracode",
+   "value": "on",
+   "screens": [
+    "@file:claude-idle.txt",
+    "@file:claude-ultracode-off.txt"
+   ],
+   "expect": {
+    "outcome": "not_applied",
+    "reason": "not_reached"
+   },
+   "sent": [
+    "text:/effort ultracode",
+    "keys:enter"
+   ]
+  },
+  {
+   "name": "Ultracode:一直沒讀到輸出行回 not_applied(screen_unreadable)",
+   "agent": "claude",
+   "status": "idle",
+   "control": "ultracode",
+   "value": "on",
+   "screens": [
+    "@file:claude-idle.txt"
+   ],
+   "expect": {
+    "outcome": "not_applied",
+    "reason": "screen_unreadable"
+   },
+   "sent": [
+    "text:/effort ultracode",
+    "keys:enter"
+   ]
+  },
+  {
+   "name": "Ultracode:這個 session 不支援(輸出含 ultracode is not available for this session,措辭只依 Claude Code 執行檔字串,沒有真實錄製)回 unsupported",
+   "agent": "claude",
+   "status": "idle",
+   "control": "ultracode",
+   "value": "on",
+   "screens": [
+    "@file:claude-idle.txt",
+    "@output:Ultracode is not available for this session"
+   ],
+   "expect": {
+    "outcome": "unsupported",
+    "reason": "value_not_offered"
+   },
+   "sent": [
+    "text:/effort ultracode",
+    "keys:enter"
+   ]
+  },
+  {
+   "name": "Ultracode:目標不是 on 或 off 不送",
+   "agent": "claude",
+   "status": "idle",
+   "control": "ultracode",
+   "value": "max",
+   "expect": {
+    "outcome": "unsupported",
+    "reason": "value_not_offered"
+   },
+   "sent": []
+  },
+  {
+   "name": "Ultracode:工作中 /effort 會排進佇列,不送",
+   "agent": "claude",
+   "status": "working",
+   "control": "ultracode",
+   "value": "on",
+   "expect": {
+    "outcome": "busy",
+    "reason": "working"
+   },
+   "sent": []
+  },
+  {
+   "name": "Ultracode:等你回覆時不送",
+   "agent": "claude",
+   "status": "blocked",
+   "control": "ultracode",
+   "value": "on",
+   "expect": {
+    "outcome": "busy",
+    "reason": "waiting_for_answer"
+   },
+   "sent": []
+  },
+  {
+   "name": "Ultracode:Codex 沒有這項",
+   "agent": "codex",
+   "status": "idle",
+   "control": "ultracode",
+   "value": "on",
+   "expect": {
+    "outcome": "unsupported",
+    "reason": "agent_unsupported"
+   },
+   "sent": []
+  },
+  {
+   "name": "Ultracode:Antigravity 沒有這項",
+   "agent": "agy",
+   "status": "idle",
+   "control": "ultracode",
+   "value": "on",
+   "expect": {
+    "outcome": "unsupported",
+    "reason": "agent_unsupported"
+   },
+   "sent": []
+  },
+  {
+   "name": "Ultracode:畫面上只有切換前就在的舊 on 輸出,沒有新的輸出行不能算切到",
+   "agent": "claude",
+   "status": "idle",
+   "control": "ultracode",
+   "value": "on",
+   "screens": [
+    "@file:claude-ultracode-on.txt",
+    "@file:claude-ultracode-on.txt"
+   ],
+   "expect": {
+    "outcome": "not_applied",
+    "reason": "screen_unreadable"
+   },
+   "sent": [
+    "text:/effort ultracode",
+    "keys:enter"
+   ]
   }
  ]
 }

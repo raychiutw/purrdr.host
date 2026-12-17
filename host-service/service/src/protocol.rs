@@ -1841,6 +1841,9 @@ pub struct AgentControlsResult {
     /// effort_options 的來源:catalog = 主機上 Claude Code 的模型目錄確定這個模型支援的分級;default = 查不到(沒有目錄、模型不在目錄、模型未知,或 Agent 沒有目錄),給預設五級,app 不應當成確定。effort_options 為空時省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort_options_source: Option<String>,
+    /// Ultracode(Claude Code 的 /effort ultracode 開關,raychiutw/purrdr.host#360;welcome.features 有 agent_controls_ultracode 才有這欄)。value 是 on 或 off。只有 Claude Code 有:其他 Agent 是 unsupported;Claude Code 讀不出來是 unknown。來源依序:閒置畫面的狀態列(認得出狀態列時,沒有 ultracode 字樣就是 off)、本 session 最後一筆 /effort ultracode 的指令輸出。舊版主機服務沒有這欄,app 當不支援。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ultracode: Option<AgentControlValue>,
 }
 
 /// 由主機切換一個 Pane 的 Agent 控制(raychiutw/purrdr.host#345、purrdr.ios#1401;welcome.features 有 agent_controls_switch 才能用):主機送按鍵或 slash 指令、讀畫面確認,回報實際結果,app 不必自己送 /model、/effort、Shift+Tab 再讀畫面驗證。切換依 agent.controls 同一張 Agent 設定表:permission_mode 的 value 必須在 permission_mode_options 裡(Claude Code、Antigravity,以 Shift+Tab 輪替到目標);effort 的 value 必須在 effort_options 裡(Claude Code,經 /effort 面板,只用於這個 session);model 的 value 是模型名稱(Claude Code 面板上的名稱,例 Sonnet 5.5,不分大小寫;模型識別碼 claude-sonnet-5-5 也認得),經 /model 面板選取,只用於這個 session。不能切換的(Agent 沒有這項控制或這個值不在可選項)直接回 unsupported、一個鍵都不送;唯一的例外是 model、effort 在面板上找不到該模型或該級時(value_not_offered):已送 /model 或 /effort 開面板,看過後按 Esc 取消、不改任何設定。effort 與 model 的確認鍵用 s(只用於這個 session),不用 Enter(Enter 會存成預設)。Agent 在等回覆(blocked)時不送(Shift+Tab 會變成核准),回 busy;工作中時 model、effort 與 Antigravity 的權限模式也回 busy。標 x-write,唯讀裝置被拒。同一個 Pane 的寫入依序處理。expected_session 同 pane.send_keys,不符回 pane_changed、什麼都沒送。
@@ -1869,7 +1872,7 @@ pub struct AgentControlsSwitchResult {
     pub controls: AgentControlsState,
 }
 
-/// agent.controls.switch 可切換的控制。
+/// agent.controls.switch 可切換的控制。ultracode(raychiutw/purrdr.host#360,welcome.features 有 agent_controls_ultracode 才能用):value 是 on 或 off,主機送 /effort ultracode(off 時 /effort ultracode off)並讀指令的輸出行確認;只有 Claude Code,目前的 session 不支援時回 unsupported。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AgentSwitchControl {
     #[serde(rename = "model")]
@@ -1878,6 +1881,8 @@ pub enum AgentSwitchControl {
     Effort,
     #[serde(rename = "permission_mode")]
     PermissionMode,
+    #[serde(rename = "ultracode")]
+    Ultracode,
     /// 不認得的值(較新版本才有);只用於解碼，不能送出。
     #[serde(other, skip_serializing)]
     Unrecognized,
@@ -1939,6 +1944,9 @@ pub struct AgentControlsState {
     pub effort_options: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort_options_source: Option<String>,
+    /// Ultracode(Claude Code 的 /effort ultracode 開關,raychiutw/purrdr.host#360;welcome.features 有 agent_controls_ultracode 才有這欄)。value 是 on 或 off。只有 Claude Code 有:其他 Agent 是 unsupported;Claude Code 讀不出來是 unknown。來源依序:閒置畫面的狀態列(認得出狀態列時,沒有 ultracode 字樣就是 off)、本 session 最後一筆 /effort ultracode 的指令輸出。舊版主機服務沒有這欄,app 當不支援。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ultracode: Option<AgentControlValue>,
 }
 
 /// 一個控制的目前值。state 為 known 時有 value;unknown 與 unsupported 沒有 value。

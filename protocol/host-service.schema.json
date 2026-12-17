@@ -1518,7 +1518,8 @@
         "approval_policy": { "type": "string", "description": "Codex 的核准政策原文(例 on-request);只顯示。其他 Agent 沒有這欄。" },
         "permission_mode_options": { "type": "array", "items": { "type": "string", "enum": ["normal", "acceptEdits", "plan", "bypassPermissions", "auto"] }, "description": "**可切換**的權限模式(依輪替順序),app 不必再過濾。Claude:預設一般、接受編輯、Plan,這段對話看過略過權限或自動、或目前就是它時才加入;只能從啟動參數進入的 dontAsk 不在輪替裡,不列(目前模式是 dontAsk 時 permission_mode.value 仍回報它);Antigravity:它輪替裡的四種。沒有權限模式的 Agent 是空陣列。" },
         "effort_options": { "type": "array", "items": { "type": "string" }, "description": "目前模型可用的 effort(由低到高);沒有 effort 可選項的 Agent 是空陣列。來源見 effort_options_source。" },
-        "effort_options_source": { "type": "string", "enum": ["catalog", "default"], "description": "effort_options 的來源:catalog = 主機上 Claude Code 的模型目錄確定這個模型支援的分級;default = 查不到(沒有目錄、模型不在目錄、模型未知,或 Agent 沒有目錄),給預設五級,app 不應當成確定。effort_options 為空時省略。" }
+        "effort_options_source": { "type": "string", "enum": ["catalog", "default"], "description": "effort_options 的來源:catalog = 主機上 Claude Code 的模型目錄確定這個模型支援的分級;default = 查不到(沒有目錄、模型不在目錄、模型未知,或 Agent 沒有目錄),給預設五級,app 不應當成確定。effort_options 為空時省略。" },
+        "ultracode": { "$ref": "#/$defs/AgentControlValue", "description": "Ultracode(Claude Code 的 /effort ultracode 開關,raychiutw/purrdr.host#360;welcome.features 有 agent_controls_ultracode 才有這欄)。value 是 on 或 off。只有 Claude Code 有:其他 Agent 是 unsupported;Claude Code 讀不出來是 unknown。來源依序:閒置畫面的狀態列(認得出狀態列時,沒有 ultracode 字樣就是 off)、本 session 最後一筆 /effort ultracode 的指令輸出。舊版主機服務沒有這欄,app 當不支援。" }
       },
       "required": ["type", "request_id", "model", "effort", "permission_mode", "permission_mode_options", "effort_options"]
     },
@@ -1551,9 +1552,9 @@
       "required": ["type", "request_id", "control", "requested", "outcome", "controls"]
     },
     "AgentSwitchControl": {
-      "description": "agent.controls.switch 可切換的控制。",
+      "description": "agent.controls.switch 可切換的控制。ultracode(raychiutw/purrdr.host#360,welcome.features 有 agent_controls_ultracode 才能用):value 是 on 或 off,主機送 /effort ultracode(off 時 /effort ultracode off)並讀指令的輸出行確認;只有 Claude Code,目前的 session 不支援時回 unsupported。",
       "type": "string",
-      "enum": ["model", "effort", "permission_mode"]
+      "enum": ["model", "effort", "permission_mode", "ultracode"]
     },
     "AgentSwitchOutcome": {
       "description": "agent.controls.switch 的結果:switched、unsupported、busy、not_applied(見 AgentControlsSwitchResult)。app 遇到未知的值當 not_applied。",
@@ -1577,7 +1578,8 @@
         "approval_policy": { "type": "string" },
         "permission_mode_options": { "type": "array", "items": { "type": "string", "enum": ["normal", "acceptEdits", "plan", "bypassPermissions", "auto"] } },
         "effort_options": { "type": "array", "items": { "type": "string" } },
-        "effort_options_source": { "type": "string", "enum": ["catalog", "default"] }
+        "effort_options_source": { "type": "string", "enum": ["catalog", "default"] },
+        "ultracode": { "$ref": "#/$defs/AgentControlValue", "description": "Ultracode(Claude Code 的 /effort ultracode 開關,raychiutw/purrdr.host#360;welcome.features 有 agent_controls_ultracode 才有這欄)。value 是 on 或 off。只有 Claude Code 有:其他 Agent 是 unsupported;Claude Code 讀不出來是 unknown。來源依序:閒置畫面的狀態列(認得出狀態列時,沒有 ultracode 字樣就是 off)、本 session 最後一筆 /effort ultracode 的指令輸出。舊版主機服務沒有這欄,app 當不支援。" }
       },
       "required": ["model", "effort", "permission_mode", "permission_mode_options", "effort_options"]
     },
