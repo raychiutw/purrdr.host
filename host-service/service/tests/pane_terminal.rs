@@ -576,13 +576,16 @@ fn tests() -> Vec<TestCase> {
             Box::pin(page_key_scroll_reaches_herdr_as_page_key())
         }),
         ("takeover_is_passed_to_herdr", || Box::pin(takeover_is_passed_to_herdr())),
-        ("herdr_close_reason_is_relayed_with_its_code", || Box::pin(herdr_close_reason_is_relayed_with_its_code())),
+        ("herdr_close_reason_is_relayed_with_its_code", || {
+            Box::pin(herdr_close_reason_is_relayed_with_its_code())
+        }),
         ("every_recorded_close_reason_carries_its_code", || {
             Box::pin(every_recorded_close_reason_carries_its_code())
         }),
-        ("endings_other_than_closed_carry_no_code", || {
-            Box::pin(endings_other_than_closed_carry_no_code())
-        }),
+        (
+            "endings_other_than_closed_carry_no_code",
+            || Box::pin(endings_other_than_closed_carry_no_code()),
+        ),
         ("output_ending_without_terminal_closed_is_a_disconnect", || {
             Box::pin(output_ending_without_terminal_closed_is_a_disconnect())
         }),
