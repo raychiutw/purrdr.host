@@ -538,7 +538,13 @@ async fn a_claude_option_that_accepts_text_types_the_message_and_submits() {
     let id = request_id(&next_of_type(&mut device, "agent_request.opened").await);
     fixture.screens(&[CLAUDE_BASH, CLAUDE_BASH, CLAUDE_BASH, NOT_A_MENU]);
 
-    let reply = answer_permission(&fixture, &mut device, &id, json!({"decision": "claude_option", "option_index": 2, "message": "use pnpm instead"})).await;
+    let reply = answer_permission(
+        &fixture,
+        &mut device,
+        &id,
+        json!({"decision": "claude_option", "option_index": 2, "message": "use pnpm instead"}),
+    )
+    .await;
 
     assert_eq!(reply["outcome"], "delivered", "{reply}");
     assert_eq!(reply["message_delivered"], true);
@@ -560,7 +566,13 @@ async fn a_claude_option_that_does_not_accept_text_is_chosen_and_reports_the_mes
     let id = request_id(&next_of_type(&mut device, "agent_request.opened").await);
     fixture.screens(&[CLAUDE_BASH, NOT_A_MENU]);
 
-    let reply = answer_permission(&fixture, &mut device, &id, json!({"decision": "claude_option", "option_index": 0, "message": "ignored"})).await;
+    let reply = answer_permission(
+        &fixture,
+        &mut device,
+        &id,
+        json!({"decision": "claude_option", "option_index": 0, "message": "ignored"}),
+    )
+    .await;
 
     assert_eq!(reply["outcome"], "delivered", "{reply}");
     assert_eq!(reply["message_delivered"], false);

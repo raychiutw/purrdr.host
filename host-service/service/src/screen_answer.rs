@@ -75,7 +75,11 @@ pub(crate) fn permission_plan(
     };
     let option = chosen.ok_or_else(|| invalid("the screen has no option for this decision"))?;
     // 訊息只在拒絕與 claude_option 時用;選到的選項不能輸入文字就照樣選它,訊息沒送到(`message_delivered: false`)。
-    let reason = if matches!(decision, PermissionDecision::Deny | PermissionDecision::ClaudeOption) { typed_text(message)? } else { None };
+    let reason = if matches!(decision, PermissionDecision::Deny | PermissionDecision::ClaudeOption) {
+        typed_text(message)?
+    } else {
+        None
+    };
     let delivered = reason.as_ref().map(|_| option.accepts_text);
     Ok((plan_for(option, reason)?, delivered))
 }
