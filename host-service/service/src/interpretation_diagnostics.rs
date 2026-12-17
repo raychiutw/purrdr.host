@@ -26,6 +26,8 @@ pub(crate) enum Interpretation {
     Uploads,
     /// 套用修改(`apply_patch`)請求的欄位形狀認不得,核准預覽退回一般規則(`agent` 是固定的 Agent 種類名稱)。
     ApprovalPreview { agent: &'static str },
+    /// herdr 的 `terminal.closed` 原因主機認不得(raychiutw/purrdr.host#350;只記類別,不含原文)。
+    TerminalClose,
 }
 
 impl Interpretation {
@@ -39,6 +41,7 @@ impl Interpretation {
             Self::ScreenReading { item, .. } => format!("screen {item}"),
             Self::Uploads => "uploaded images".to_owned(),
             Self::ApprovalPreview { .. } => "approval preview".to_owned(),
+            Self::TerminalClose => "terminal close reason".to_owned(),
         }
     }
 
@@ -51,6 +54,7 @@ impl Interpretation {
             | Self::ApprovalPreview { agent } => agent,
             // 訊息層看不出是哪個 Agent。
             Self::Uploads => "unknown",
+            Self::TerminalClose => "herdr",
             _ => "claude",
         }
     }
@@ -159,6 +163,16 @@ mod tests {
                 )
                 .is_some()
         );
+    }
+
+    #[test]
+    fn an_unknown_terminal_close_is_noted_once_without_the_reason_text() {
+        let notes = Notes::default();
+        assert_eq!(
+            notes.message(Interpretation::TerminalClose, None).as_deref(),
+            Some("conversation: unrecognized terminal close reason (agent=herdr, version=unknown)")
+        );
+        assert_eq!(notes.message(Interpretation::TerminalClose, None), None);
     }
 
     #[test]

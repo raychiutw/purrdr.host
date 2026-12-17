@@ -139,6 +139,7 @@ const FEATURE_TOOL_DISPLAY_NAME: &str = "tool_display_name";
 const FEATURE_MODEL_DISPLAY: &str = "model_display";
 const FEATURE_TITLE_IS_DEFAULT: &str = "title_is_default";
 const FEATURE_APPROVAL_PREVIEW: &str = "approval_preview";
+const FEATURE_PANE_TERMINAL_CLOSE_CODES: &str = "pane_terminal_close_codes";
 /// 畫面來源回答失敗的對應錯誤。
 fn screen_answer_error(request_id: Option<String>, failure: AnswerError) -> ServerMessage {
     match failure {
@@ -2878,6 +2879,8 @@ impl SharedHandlers {
             FEATURE_TITLE_IS_DEFAULT.to_owned(),
             // agent_requests 的 permission 多帶主機排好的 preview(#349)。
             FEATURE_APPROVAL_PREVIEW.to_owned(),
+            // pane.terminal.closed 的 code(#350):結束原因由主機分類,認不得的是 unknown 並記診斷。
+            FEATURE_PANE_TERMINAL_CLOSE_CODES.to_owned(),
         ];
         // 中繼模式只有主機服務啟用時才宣告(#219)。
         if self.relay.enabled() {
