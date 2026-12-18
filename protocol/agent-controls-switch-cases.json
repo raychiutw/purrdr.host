@@ -938,6 +938,189 @@
     "text:/effort ultracode",
     "keys:enter"
    ]
+  },
+  {
+   "name": "Claude effort(2.1.352 面板,提示列全小寫):▲ 在 medium,往右一格到 high,按 s",
+   "agent": "claude",
+   "status": "idle",
+   "control": "effort",
+   "value": "high",
+   "screens": [
+    "@file:claude-panel-effort-2.1.352.txt",
+    "@output:Set effort level to high (this session only): Comprehensive implementation with extensive testing and documentation"
+   ],
+   "expect": {
+    "outcome": "switched",
+    "verified": "high"
+   },
+   "sent": [
+    "text:/effort",
+    "keys:enter",
+    "keys:right",
+    "keys:s"
+   ]
+  },
+  {
+   "name": "Claude 模型(2.1.352 面板,提示列全小寫):往下兩列到 Sonnet 5.5,按 s",
+   "agent": "claude",
+   "status": "idle",
+   "control": "model",
+   "value": "Sonnet 5.5",
+   "screens": [
+    "@file:claude-panel-model-2.1.352.txt",
+    "@output:Set model to Sonnet 5.5 for this session only"
+   ],
+   "expect": {
+    "outcome": "switched",
+    "verified": "Sonnet 5.5"
+   },
+   "sent": [
+    "text:/model",
+    "keys:enter",
+    "keys:down,down",
+    "keys:s"
+   ]
+  },
+  {
+   "name": "Claude effort:面板提示列沒有 s(只用在這個 session),不退回 Enter,取消面板",
+   "agent": "claude",
+   "status": "idle",
+   "control": "effort",
+   "value": "high",
+   "screens": [
+    "@without-s:claude-panel-effort-2.1.352.txt"
+   ],
+   "expect": {
+    "outcome": "not_applied",
+    "reason": "screen_unreadable"
+   },
+   "sent": [
+    "text:/effort",
+    "keys:enter",
+    "keys:esc"
+   ]
+  },
+  {
+   "name": "Claude effort:舊版大寫提示列沒有 s,同樣取消面板",
+   "agent": "claude",
+   "status": "idle",
+   "control": "effort",
+   "value": "high",
+   "screens": [
+    "@without-s:claude-panel-effort.txt"
+   ],
+   "expect": {
+    "outcome": "not_applied",
+    "reason": "screen_unreadable"
+   },
+   "sent": [
+    "text:/effort",
+    "keys:enter",
+    "keys:esc"
+   ]
+  },
+  {
+   "name": "Claude 模型:面板提示列沒有 s,不退回 Enter,取消面板",
+   "agent": "claude",
+   "status": "idle",
+   "control": "model",
+   "value": "Sonnet 5.5",
+   "screens": [
+    "@without-s:claude-panel-model-2.1.352.txt"
+   ],
+   "expect": {
+    "outcome": "not_applied",
+    "reason": "screen_unreadable"
+   },
+   "sent": [
+    "text:/model",
+    "keys:enter",
+    "keys:esc"
+   ]
+  },
+  {
+   "name": "Claude effort:確認行是 saved as your default(錄製 2.1.349 的直接指令輸出,代表存進了使用者預設),當成失敗",
+   "agent": "claude",
+   "status": "idle",
+   "control": "effort",
+   "value": "high",
+   "screens": [
+    "@file:claude-panel-effort-2.1.352.txt",
+    "@output:Set effort level to high (saved as your default for new sessions): Comprehensive implementation with extensive testing and documentation"
+   ],
+   "expect": {
+    "outcome": "not_applied",
+    "reason": "not_reached"
+   },
+   "sent": [
+    "text:/effort",
+    "keys:enter",
+    "keys:right",
+    "keys:s"
+   ]
+  },
+  {
+   "name": "Claude 模型:確認行是 and saved as your default(錄製 2.1.352 的直接指令／Enter 輸出,代表存進了使用者預設),當成失敗",
+   "agent": "claude",
+   "status": "idle",
+   "control": "model",
+   "value": "Sonnet 5.5",
+   "screens": [
+    "@file:claude-panel-model-2.1.352.txt",
+    "@output:Set model to Sonnet 5.5 and saved as your default for new sessions"
+   ],
+   "expect": {
+    "outcome": "not_applied",
+    "reason": "not_reached"
+   },
+   "sent": [
+    "text:/model",
+    "keys:enter",
+    "keys:down,down",
+    "keys:s"
+   ]
+  },
+  {
+   "name": "Claude effort:確認行措辭未知(既不是 this session only 也不是 saved as your default),不算成功",
+   "agent": "claude",
+   "status": "idle",
+   "control": "effort",
+   "value": "high",
+   "screens": [
+    "@file:claude-panel-effort-2.1.352.txt",
+    "@output:Set effort level to high: Comprehensive implementation with extensive testing and documentation"
+   ],
+   "expect": {
+    "outcome": "not_applied",
+    "reason": "not_reached"
+   },
+   "sent": [
+    "text:/effort",
+    "keys:enter",
+    "keys:right",
+    "keys:s"
+   ]
+  },
+  {
+   "name": "Claude 模型:確認行措辭未知(既不是 for this session only 也不是 saved as),不算成功",
+   "agent": "claude",
+   "status": "idle",
+   "control": "model",
+   "value": "Sonnet 5.5",
+   "screens": [
+    "@file:claude-panel-model-2.1.352.txt",
+    "@output:Set model to Sonnet 5.5"
+   ],
+   "expect": {
+    "outcome": "not_applied",
+    "reason": "not_reached"
+   },
+   "sent": [
+    "text:/model",
+    "keys:enter",
+    "keys:down,down",
+    "keys:s"
+   ]
   }
  ]
 }

@@ -40,6 +40,13 @@ fn screen(spec: &str) -> String {
             format!("╭──────────────╮\n│ > ▌          │\n╰──────────────╯\n{marker}\n")
         }
         "output" => format!("❯ /command\n  ⎿  {argument}\n\n{}", file("claude-idle.txt")),
+        // 把提示列的「s … this session only」段拿掉(模擬找不到只用在這個 session 的鍵)。
+        "without-s" => {
+            let text = file(argument);
+            let stripped = text.replace("s to use this session only · ", "").replace("s for this session only · ", "");
+            assert_ne!(stripped, text, "{argument} 沒有可拿掉的 s 段");
+            stripped
+        }
         "effort-panel" => {
             let (levels, current) = argument.split_once('|').unwrap();
             effort_panel(&levels.split(',').collect::<Vec<_>>(), current)

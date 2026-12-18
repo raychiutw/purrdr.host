@@ -24,6 +24,7 @@ use serde_json::json;
 use crate::agent_controls::{self, ControlSource, ControlState, ControlValue, Controls, Inputs, can_switch, resolve, switch_needs_idle};
 use crate::agent_kind::AgentKind;
 use crate::connection::{error, guard_error, herdr_error};
+use crate::conversation::{CommandOutput, parse_command_output};
 use crate::herdr_client::{HerdrClient, HerdrFailure};
 use crate::herdr_state::HerdrState;
 use crate::interpretation_diagnostics::{Interpretation, note_unknown};
@@ -247,9 +248,11 @@ pub(crate) fn parse_panel(screen: &str) -> Option<Panel> {
     let top = lines.iter().rposition(|line| is_top_rule(line))?;
     let body = &lines[top + 1..];
     let hint = body.iter().rposition(|line| {
+        // 提示列的大小寫隨版本變(2.1.349 是 `Esc to cancel`,2.1.352 起全小寫),不分大小寫比對。
+        let lowered = line.to_ascii_lowercase();
         ["cancel", "close", "exit", "go back"]
             .iter()
-            .any(|word| line.contains(&format!("Esc to {word}")))
+            .any(|word| lowered.contains(&format!("esc to {word}")))
     });
     let content = hint.map_or(body, |hint| &body[..hint]);
     let options = parse_options(content);
@@ -376,11 +379,11 @@ fn action_keys(line: &str) -> Vec<String> {
             if !(rest.starts_with("to ") || rest.starts_with("for ")) {
                 return None;
             }
-            match key {
-                "Enter" | "Return" => Some("enter".to_owned()),
-                "Esc" => Some("esc".to_owned()),
-                "Tab" => Some("tab".to_owned()),
-                "Space" => Some("space".to_owned()),
+            match key.to_ascii_lowercase().as_str() {
+                "enter" | "return" => Some("enter".to_owned()),
+                "esc" => Some("esc".to_owned()),
+                "tab" => Some("tab".to_owned()),
+                "space" => Some("space".to_owned()),
                 _ => {
                     let mut characters = key.chars();
                     let letter = characters.next()?;
@@ -408,37 +411,39 @@ pub(crate) fn model_key(name: &str) -> String {
     words.join(" ")
 }
 
-/// 畫面上所有 `⎿  Set model to X …`／`Kept model as X`(`/model` 的本地輸出)的 X,依畫面由上到下。
-fn model_outputs(screen: &str) -> Vec<String> {
-    strip_ansi(screen)
-        .lines()
-        .filter_map(|line| {
-            let text = line.trim().trim_start_matches('⎿').trim();
-            let rest = text.strip_prefix("Set model to ").or_else(|| text.strip_prefix("Kept model as "))?;
-            let end = [" for this session only", " and saved as", " (saved"]
-                .iter()
-                .filter_map(|marker| rest.find(marker))
-                .min()
-                .unwrap_or(rest.len());
-            Some(rest[..end].trim().to_owned())
+/// 畫面上所有 `Set model to X …`／`Kept model as X`(`/model` 的本地輸出)的 (X, 是否 `for this session only`),依畫面由上到下;
+/// 判讀與對話紀錄共用 `parse_command_output`。
+fn model_outputs(screen: &str) -> Vec<(String, bool)> {
+    output_lines(screen)
+        .iter()
+        .filter_map(|line| match parse_command_output(line)? {
+            CommandOutput::Model { name, session_only } => Some((name, session_only)),
+            _ => None,
         })
         .collect()
 }
 
-/// 畫面上所有 `Set effort level to X`(`/effort` 的本地輸出)的 X(小寫),依畫面由上到下。
-fn effort_outputs(screen: &str) -> Vec<String> {
+/// 畫面上所有指令本地輸出行(去 ANSI、去 `⎿` 前綴、去前後空白),依畫面由上到下。
+fn output_lines(screen: &str) -> Vec<String> {
     strip_ansi(screen)
         .lines()
-        .filter_map(|line| {
-            let rest = &line[line.find("Set effort level to ")? + "Set effort level to ".len()..];
-            let level: String = rest.chars().take_while(char::is_ascii_alphabetic).collect::<String>().to_ascii_lowercase();
-            (!level.is_empty()).then_some(level)
+        .map(|line| line.trim().trim_start_matches('⎿').trim().to_owned())
+        .collect()
+}
+
+/// 畫面上所有 `Set effort level to X (…)` 的 (X(小寫), 是否 `this session only`);判讀與對話紀錄共用 `parse_command_output`。
+fn effort_outputs(screen: &str) -> Vec<(String, bool)> {
+    output_lines(screen)
+        .iter()
+        .filter_map(|line| match parse_command_output(line)? {
+            CommandOutput::Effort { level, session_only } => Some((level, session_only)),
+            _ => None,
         })
         .collect()
 }
 
 /// 指令輸出的清單與切換前不同,才算這次的新輸出(舊的輸出還留在畫面上時不能當成這次的結果)。
-fn new_last(outputs: Vec<String>, baseline: &[String]) -> Option<String> {
+fn new_last<T: Clone + PartialEq>(outputs: Vec<T>, baseline: &[T]) -> Option<T> {
     if outputs.as_slice() == baseline { None } else { outputs.last().cloned() }
 }
 
@@ -464,9 +469,10 @@ async fn send_command(pane: &mut impl Pane, command: &str) -> bool {
     pane.send_text(command).await && pane.send_keys(&["enter"]).await
 }
 
-/// 面板的確認鍵:優先 `s`(只用在這個 session),沒有才 Enter。
-fn confirm_key(panel: &Panel) -> &'static str {
-    if panel.action_keys.iter().any(|key| key == "s") { "s" } else { "enter" }
+/// 面板的確認鍵:只有 `s`(只用在這個 session)。**沒有 `s` 不退回 Enter**:Enter 會把選擇存成使用者的新 session 預設,
+/// 主機切換不能偷偷改使用者的預設,找不到就取消面板、回報失敗(#373)。
+fn confirm_key(panel: &Panel) -> Option<&'static str> {
+    panel.action_keys.iter().any(|key| key == "s").then_some("s")
 }
 
 async fn switch_effort(pane: &mut impl Pane, target: &str) -> Report {
@@ -493,6 +499,10 @@ async fn switch_effort(pane: &mut impl Pane, target: &str) -> Report {
         cancel(pane).await;
         return Report::refused(AgentSwitchOutcome::Unsupported, AgentSwitchReason::ValueNotOffered);
     };
+    let Some(confirm) = confirm_key(&panel) else {
+        cancel(pane).await;
+        return Report::not_applied(AgentSwitchReason::ScreenUnreadable);
+    };
     if wanted != current {
         let keys = vec![if wanted < current { "left" } else { "right" }; wanted.abs_diff(current)];
         if !pane.send_keys(&keys).await {
@@ -500,33 +510,25 @@ async fn switch_effort(pane: &mut impl Pane, target: &str) -> Report {
             return Report::not_applied(AgentSwitchReason::NotReached);
         }
     }
-    if !pane.send_keys(&[confirm_key(&panel)]).await {
+    if !pane.send_keys(&[confirm]).await {
         return Report::not_applied(AgentSwitchReason::NotReached);
     }
     match wait_for(pane, |screen| new_last(effort_outputs(screen), &baseline)).await {
-        Some(level) if level == target => Report::switched(&target),
+        // 只有 `(this session only)` 才算;`(saved as your default …)` 代表存進了使用者設定(副作用),當成失敗留診斷。
+        Some((level, true)) if level == target => Report::switched(&target),
         Some(_) => Report::not_applied(AgentSwitchReason::NotReached),
         None => Report::not_applied(AgentSwitchReason::ScreenUnreadable),
     }
 }
 
-/// 畫面上所有 `/effort ultracode` 的本地輸出(錄製 2.1.349),依畫面由上到下:
-/// `Ultracode on (this session only): …` → `on`、`Ultracode off. …` → `off`、
-/// 含 `ultracode is not available for this session`(措辭只依 Claude Code 執行檔字串,沒有錄製)→ `unavailable`。
+/// 畫面上所有 `/effort ultracode` 的本地輸出(錄製 2.1.349),依畫面由上到下:`on`、`off`、`unavailable`。
 fn ultracode_outputs(screen: &str) -> Vec<String> {
-    strip_ansi(screen)
-        .lines()
-        .filter_map(|line| {
-            let text = line.trim().trim_start_matches('⎿').trim();
-            if text.starts_with("Ultracode on") {
-                Some("on".to_owned())
-            } else if text.starts_with("Ultracode off") {
-                Some("off".to_owned())
-            } else if text.to_ascii_lowercase().contains("ultracode is not available for this session") {
-                Some("unavailable".to_owned())
-            } else {
-                None
-            }
+    output_lines(screen)
+        .iter()
+        .filter_map(|line| match parse_command_output(line)? {
+            CommandOutput::Ultracode(state) => Some(state.to_owned()),
+            CommandOutput::UltracodeUnavailable => Some("unavailable".to_owned()),
+            CommandOutput::Effort { .. } | CommandOutput::Model { .. } => None,
         })
         .collect()
 }
@@ -580,12 +582,16 @@ async fn switch_model(pane: &mut impl Pane, target: &str) -> Report {
         // 已經是目標:取消面板(Claude 會寫 `Kept model as …`),再以同一套讀取確認目前值,不只信面板上的 ✔。
         cancel(pane).await;
         return match wait_for(pane, |screen| new_last(model_outputs(screen), &baseline)).await {
-            Some(name) if model_matches(&name, &wanted_key) => Report::switched(&label),
+            Some((name, true)) if model_matches(&name, &wanted_key) => Report::switched(&label),
             Some(_) => Report::not_applied(AgentSwitchReason::NotReached),
             None => Report::not_applied(AgentSwitchReason::ScreenUnreadable),
         };
     }
     let Some(cursor) = panel.options.iter().position(|option| option.is_cursor) else {
+        cancel(pane).await;
+        return Report::not_applied(AgentSwitchReason::ScreenUnreadable);
+    };
+    let Some(confirm) = confirm_key(&panel) else {
         cancel(pane).await;
         return Report::not_applied(AgentSwitchReason::ScreenUnreadable);
     };
@@ -596,7 +602,7 @@ async fn switch_model(pane: &mut impl Pane, target: &str) -> Report {
             return Report::not_applied(AgentSwitchReason::NotReached);
         }
     }
-    if !pane.send_keys(&[confirm_key(&panel)]).await {
+    if !pane.send_keys(&[confirm]).await {
         return Report::not_applied(AgentSwitchReason::NotReached);
     }
     // 對話進行中換模型時 Claude 會再問一次「Switch model?」(游標預設在「Yes, switch」)。
@@ -609,20 +615,21 @@ async fn switch_model(pane: &mut impl Pane, target: &str) -> Report {
             .map(|_| Err(()))
     })
     .await;
-    let name = match outcome {
-        Some(Ok(name)) => name,
+    let (name, session_only) = match outcome {
+        Some(Ok(output)) => output,
         Some(Err(())) => {
             if !pane.send_keys(&["enter"]).await {
                 return Report::not_applied(AgentSwitchReason::NotReached);
             }
             match wait_for(pane, |screen| new_last(model_outputs(screen), &baseline)).await {
-                Some(name) => name,
+                Some(output) => output,
                 None => return Report::not_applied(AgentSwitchReason::ScreenUnreadable),
             }
         }
         None => return Report::not_applied(AgentSwitchReason::ScreenUnreadable),
     };
-    if model_matches(&name, &wanted_key) {
+    // 只有 `for this session only`(或沒寫入的 `Kept model as`)才算;`and saved as your default` 是存進了使用者設定,當成失敗留診斷。
+    if session_only && model_matches(&name, &wanted_key) {
         Report::switched(&label)
     } else {
         Report::not_applied(AgentSwitchReason::NotReached)
