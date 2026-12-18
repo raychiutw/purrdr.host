@@ -54,7 +54,7 @@ async fn handshake_exchanges_protocol_host_service_version_and_herdr_capabilitie
                 "capabilities": ["detached_server_daemon", "health_check", "live_handoff", "ssh_agent_registration", "surface_interest"]
             },
             "read_only": false,
-            "features": ["agent_requests", "agent_questions", "herdr_theme", "codex_launcher", "workflow_parsed", "conversation_channel", "agent_integration", "codex_pane_title", "directory_list_files", "you_should_know_actions", "folder_upload", "pane_presence", "slash_list_context", "authorized_key_restore", "device_revoke_self", "update_channel", "deny_reason", "terminal_replay", "login_shell", "paged_tool_output", "device_approval", "push_status_key_hash", "push_preview", "push_shell_done", "shell_input_modes", "codex_live", "codex_approval", "antigravity_approval", "file_management", "relay_mode", "relay_access", "host_identity"]
+            "features": ["agent_requests", "agent_questions", "herdr_theme", "codex_launcher", "workflow_parsed", "conversation_channel", "agent_integration", "codex_pane_title", "directory_list_files", "you_should_know_actions", "folder_upload", "pane_presence", "slash_list_context", "authorized_key_restore", "device_revoke_self", "update_channel", "deny_reason", "terminal_replay", "login_shell", "paged_tool_output", "delegation_info", "device_approval", "push_status_key_hash", "push_preview", "push_shell_done", "shell_input_modes", "codex_live", "codex_approval", "antigravity_approval", "file_management", "question_answers", "agent_controls", "agent_controls_switch", "agent_controls_ultracode", "screen_requests", "pane_screen_state", "pane_screen_agents_status", "uploads", "tool_display_name", "model_display", "title_is_default", "approval_preview", "pane_terminal_close_codes", "relay_mode", "relay_access", "host_identity"]
         })
     );
     assert_eq!(herdr.methods(), ["ping"]);
@@ -84,6 +84,8 @@ async fn agents_list_returns_agents_from_herdr_session_snapshot() {
             "agent": "claude",
             "status": "idle",
             "title": "整理植物照片的標籤",
+            "title_is_default": false,
+            "session_title": "整理植物照片的標籤",
             "cwd": "/Users/demo/Projects/garden-journal",
             "session": {"source": "herdr:claude", "agent": "claude", "kind": "id", "value": "00000000-0000-0000-0000-000000000001"}
         })

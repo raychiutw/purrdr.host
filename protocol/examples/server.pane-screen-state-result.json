@@ -1,0 +1,1 @@
+{"type":"pane.screen_state.result","request_id":"r91","agent":"claude","live_preview":{"state":"text","text":"The cache expiry is stored in seconds, but the settings screen writes minutes, so every forecast looks stale after a minute."},"suggestion":{"state":"none"}}

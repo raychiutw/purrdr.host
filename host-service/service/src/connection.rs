@@ -27,6 +27,7 @@ use crate::device_store::{Device, DeviceStore, RevokeFailure, TokenRejection};
 use crate::directory_list::{self, ListError};
 pub(crate) use crate::files_api::error;
 use crate::files_api::{self, error_message};
+use crate::screen_requests::{AnswerError, Delivery};
 
 /// `files.*` 的範圍所需的主機位置(狀態資料夾與家目錄);每個請求依它重新載入允許的根目錄。
 struct FilesLocation {
@@ -66,11 +67,11 @@ use crate::protocol::{
     EventsUnsubscribeResult, FileRead, FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart,
     FileUploadStartResult, FolderUploadChunk, FolderUploadChunkResult, FolderUploadEncoding, FolderUploadStart, FolderUploadStartResult, GitDiff,
     GitDiffResult, GitStatus, GitStatusResult, HerdrServer, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult,
-    PaneTerminalOpen, PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk, PaneTerminalReplayEnd, PermissionAnswer, PermissionAnswerResult,
-    PushTestResult, QuestionActualAnswer, QuestionAnswer, QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult,
-    QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, ShellAttach,
-    ShellAttachResult, ShellCloseResult, ShellClosed, ShellDetached, ShellInfo, ShellInputModes, ShellListResult, ShellOpen, ShellOpenResult, ShellOutput,
-    SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
+    PaneTerminalOpen, PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk, PaneTerminalReplayEnd, PermissionAnswer, PermissionAnswerOutcome,
+    PermissionAnswerResult, PushTestResult, QuestionActualAnswer, QuestionAnswer, QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList,
+    QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult,
+    ShellAttach, ShellAttachResult, ShellCloseResult, ShellClosed, ShellDetached, ShellInfo, ShellInputModes, ShellListResult, ShellOpen, ShellOpenResult,
+    ShellOutput, SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
 };
 use crate::protocol::{AgentRequestOutcome, Layout, LayoutPane, LayoutRect, LayoutSplit, Pane, ShellActivity as ShellActivityState};
 use crate::push_plugin::{PushFailure, PushPlugin, PushState};
@@ -78,6 +79,7 @@ use crate::question_confirmation::Confirmation;
 use crate::remote_management::{self, ServiceManagement};
 use crate::request_stream::RequestStreams;
 use crate::session_history;
+use crate::session_title;
 use crate::shell_activity::ShellActivity;
 use crate::structure_operations;
 use crate::subscription_queue::{Offered, SubscriptionQueues};
@@ -114,6 +116,7 @@ const FEATURE_TERMINAL_REPLAY: &str = "terminal_replay";
 const FEATURE_SHELL_ACTIVITY: &str = "shell_activity";
 const FEATURE_LOGIN_SHELL: &str = "login_shell";
 const FEATURE_PAGED_TOOL_OUTPUT: &str = "paged_tool_output";
+const FEATURE_DELEGATION_INFO: &str = "delegation_info";
 const FEATURE_DEVICE_APPROVAL: &str = "device_approval";
 const FEATURE_PUSH_STATUS_KEY_HASH: &str = "push_status_key_hash";
 const FEATURE_PUSH_PREVIEW: &str = "push_preview";
@@ -125,6 +128,31 @@ const FEATURE_ANTIGRAVITY_APPROVAL: &str = "antigravity_approval";
 const FEATURE_RELAY_MODE: &str = "relay_mode";
 const FEATURE_RELAY_ACCESS: &str = "relay_access";
 const FEATURE_FILE_MANAGEMENT: &str = "file_management";
+const FEATURE_QUESTION_ANSWERS: &str = "question_answers";
+const FEATURE_AGENT_CONTROLS: &str = "agent_controls";
+const FEATURE_AGENT_CONTROLS_SWITCH: &str = "agent_controls_switch";
+/// agent.controls 的 ultracode 欄位與 agent.controls.switch 的 ultracode 控制(#360);只有 Claude Code 有。
+const FEATURE_AGENT_CONTROLS_ULTRACODE: &str = "agent_controls_ultracode";
+const FEATURE_SCREEN_REQUESTS: &str = "screen_requests";
+const FEATURE_PANE_SCREEN_STATE: &str = "pane_screen_state";
+const FEATURE_PANE_SCREEN_AGENTS_STATUS: &str = "pane_screen_agents_status";
+const FEATURE_UPLOADS: &str = "uploads";
+const FEATURE_TOOL_DISPLAY_NAME: &str = "tool_display_name";
+const FEATURE_MODEL_DISPLAY: &str = "model_display";
+const FEATURE_TITLE_IS_DEFAULT: &str = "title_is_default";
+const FEATURE_APPROVAL_PREVIEW: &str = "approval_preview";
+const FEATURE_PANE_TERMINAL_CLOSE_CODES: &str = "pane_terminal_close_codes";
+/// 畫面來源回答失敗的對應錯誤。
+fn screen_answer_error(request_id: Option<String>, failure: AnswerError) -> ServerMessage {
+    match failure {
+        AnswerError::Rejected(AnswerFailure::Unknown) => error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
+        AnswerError::Rejected(AnswerFailure::TerminalOnly) => error(request_id, ErrorCode::AgentRequestTerminalOnly, TERMINAL_ONLY_MESSAGE),
+        AnswerError::Rejected(AnswerFailure::Invalid(reason)) => error(request_id, ErrorCode::InvalidMessage, &reason),
+        AnswerError::PaneChanged(reason) => error(request_id, ErrorCode::PaneChanged, &reason),
+        AnswerError::Herdr(reason) => error(request_id, ErrorCode::HerdrError, &reason),
+    }
+}
+
 /// 裝置撤銷自己後，這條連線的正常關閉碼與原因。
 const SELF_REVOKED_CLOSE_CODE: u16 = 1000;
 const SELF_REVOKED_CLOSE_REASON: &str = "device_revoked";
@@ -278,6 +306,7 @@ pub(crate) async fn serve(
         self_revoked: self_revoked.clone(),
         observer: context.observer.clone(),
         agent_requests: context.agent_requests.clone(),
+        screen_requests: context.screen_requests.clone(),
         question_confirmation_wait: context.question_confirmation_wait,
         heavy_reads: Arc::new(Semaphore::new(MAXIMUM_HEAVY_READS)),
     };
@@ -613,6 +642,13 @@ impl Dispatcher {
                         .shared
                         .agent_requests
                         .terminal_pane(&request.agent_request_id)
+                        .or_else(|| self.shared.agent_requests.screen_pane(&request.agent_request_id))
+                        .map(|pane_id| self.pane_locks.enqueue(&pane_id)),
+                    // 畫面來源的核准請求也由主機送鍵:同樣鎖住這個 Pane。
+                    ClientMessage::PermissionAnswer(request) => self
+                        .shared
+                        .agent_requests
+                        .screen_pane(&request.agent_request_id)
                         .map(|pane_id| self.pane_locks.enqueue(&pane_id)),
                     other => written_pane(other).map(|pane_id| self.pane_locks.enqueue(pane_id)),
                 };
@@ -712,6 +748,8 @@ fn is_heavy_read(message: &ClientMessage) -> bool {
             | ClientMessage::UsageClaude(_)
             | ClientMessage::UsageSessionContext(_)
             | ClientMessage::UsageCodex(_)
+            | ClientMessage::AgentControls(_)
+            | ClientMessage::PaneScreenState(_)
     )
 }
 
@@ -721,6 +759,7 @@ fn written_pane(message: &ClientMessage) -> Option<&str> {
         ClientMessage::PaneSendKeys(request) => Some(&request.pane_id),
         ClientMessage::PaneSendText(request) => Some(&request.pane_id),
         ClientMessage::AgentPrompt(request) => Some(&request.pane_id),
+        ClientMessage::AgentControlsSwitch(request) => Some(&request.pane_id),
         _ => None,
     }
 }
@@ -923,6 +962,8 @@ struct SharedHandlers {
     observer: Option<AgentObserver>,
     /// 等裝置回答的請求(權限請求)。
     agent_requests: AgentRequests,
+    /// 畫面來源請求的回答(重讀畫面比對、送鍵、確認)。
+    screen_requests: crate::screen_requests::ScreenRequests,
     /// 提問回答送出後等對話紀錄結果的上限。
     question_confirmation_wait: Duration,
     /// 這條連線的重讀取名額。
@@ -1082,6 +1123,13 @@ impl SharedHandlers {
             ClientMessage::PaneSendKeys(request) => self.pane_send_keys(request).await,
             ClientMessage::PaneSendText(request) => self.pane_send_text(request).await,
             ClientMessage::PaneRead(request) => pane_screen::read(&self.herdr, request).await,
+            ClientMessage::PaneScreenState(request) => {
+                crate::screen_preview::handle(&self.herdr, &self.agent_state, &self.transcript_environment, request).await
+            }
+            ClientMessage::AgentControls(request) => crate::agent_controls::handle(&self.herdr, &self.agent_state, &self.transcript_environment, request).await,
+            ClientMessage::AgentControlsSwitch(request) => {
+                crate::agent_controls_switch::handle(&self.herdr, &self.agent_state, &self.transcript_environment, request).await
+            }
             ClientMessage::PaneReportPresence(request) => crate::pane_presence::report(&self.herdr, request).await,
             ClientMessage::SessionsList(request) => self.sessions_list(request).await,
             ClientMessage::GitStatus(request) => self.git_status(request).await,
@@ -2602,12 +2650,16 @@ impl SharedHandlers {
     /// 裝置回答權限請求:先答先贏;請求已結束、識別碼不認得或是舊的就拒絕。
     async fn permission_answer(&self, request: PermissionAnswer) -> ServerMessage {
         let request_id = Some(request.request_id.clone());
+        if self.agent_requests.screen_snapshot(&request.agent_request_id).is_some() {
+            return self.screen_permission_answer(request).await;
+        }
         let answered = self.agent_requests.answer(&request.agent_request_id, |content| {
             crate::permission_request::decision_output(content, request.decision, request.option_index, request.message.as_deref())
         });
         match answered {
             Ok(receipt) => ServerMessage::PermissionAnswerResult(PermissionAnswerResult {
                 message_delivered: crate::codex_requests::reason_delivery(&receipt.content, request.decision, request.message.as_deref()).await,
+                outcome: None,
                 request_id: request.request_id,
                 agent_request_id: request.agent_request_id,
             }),
@@ -2617,10 +2669,69 @@ impl SharedHandlers {
         }
     }
 
+    /// 回答畫面來源的核准請求(#346):依選項的語意選一項,主機重讀畫面比對後才送鍵,有期限。
+    async fn screen_permission_answer(&self, request: PermissionAnswer) -> ServerMessage {
+        let request_id = Some(request.request_id.clone());
+        let mut message_delivered = None;
+        let answered = self
+            .screen_requests
+            .answer(&request.agent_request_id, |state| {
+                if !state.is_permission {
+                    return Err(AnswerFailure::Invalid("the request is not a permission request".to_owned()));
+                }
+                let (plan, delivered) = crate::screen_answer::permission_plan(state, request.decision, request.option_index, request.message.as_deref())?;
+                message_delivered = delivered;
+                Ok(plan)
+            })
+            .await;
+        match answered {
+            Ok(delivery) => ServerMessage::PermissionAnswerResult(PermissionAnswerResult {
+                request_id: request.request_id,
+                agent_request_id: request.agent_request_id,
+                outcome: Some(match delivery {
+                    Delivery::Delivered => PermissionAnswerOutcome::Delivered,
+                    Delivery::TimedOut => PermissionAnswerOutcome::TimedOut,
+                }),
+                message_delivered,
+            }),
+            Err(failure) => screen_answer_error(request_id, failure),
+        }
+    }
+
+    /// 回答畫面來源的提問(#346):選項或自訂文字(或取消 = Esc),同樣重讀畫面比對後才送鍵,有期限。
+    async fn screen_question_answer(&self, request: QuestionAnswer) -> ServerMessage {
+        let request_id = Some(request.request_id.clone());
+        let answered = self
+            .screen_requests
+            .answer(&request.agent_request_id, |state| {
+                if state.is_permission {
+                    return Err(AnswerFailure::Invalid("the request is not a question".to_owned()));
+                }
+                crate::screen_answer::question_plan(state, &request)
+            })
+            .await;
+        match answered {
+            Ok(delivery) => ServerMessage::QuestionAnswerResult(QuestionAnswerResult {
+                request_id: request.request_id,
+                agent_request_id: request.agent_request_id,
+                outcome: match delivery {
+                    Delivery::Delivered => QuestionOutcome::Adopted,
+                    Delivery::TimedOut => QuestionOutcome::TimedOut,
+                },
+                actual_answers: None,
+                leftover_input: None,
+            }),
+            Err(failure) => screen_answer_error(request_id, failure),
+        }
+    }
+
     /// 裝置回答提問:Claude 先交給 hook，Antigravity 由主機兩段送鍵;再以對話紀錄確認結果(出現結果才算採用);
     /// 請求已結束、識別碼不認得或是舊的就拒絕。
     async fn question_answer(&self, request: QuestionAnswer) -> ServerMessage {
         let request_id = Some(request.request_id.clone());
+        if self.agent_requests.screen_snapshot(&request.agent_request_id).is_some() {
+            return self.screen_question_answer(request).await;
+        }
         let mut sent_answers = None;
         let mut typing = None;
         let answered = self.agent_requests.answer(&request.agent_request_id, |content| {
@@ -2739,6 +2850,7 @@ impl SharedHandlers {
             FEATURE_TERMINAL_REPLAY.to_owned(),
             FEATURE_LOGIN_SHELL.to_owned(),
             FEATURE_PAGED_TOOL_OUTPUT.to_owned(),
+            FEATURE_DELEGATION_INFO.to_owned(),
             FEATURE_DEVICE_APPROVAL.to_owned(),
             FEATURE_PUSH_STATUS_KEY_HASH.to_owned(),
             FEATURE_PUSH_PREVIEW.to_owned(),
@@ -2749,6 +2861,29 @@ impl SharedHandlers {
             FEATURE_ANTIGRAVITY_APPROVAL.to_owned(),
             // files.* 全部可用才宣告(#303);沒有任何情境會讓主機服務關掉整個 files 功能,所以無條件宣告。
             FEATURE_FILE_MANAGEMENT.to_owned(),
+            // conversation.* 的 AskUserQuestion 工具結果帶結構化 answers 與 outcome(#342);主機一律解析,看不懂回 unknown。
+            FEATURE_QUESTION_ANSWERS.to_owned(),
+            FEATURE_AGENT_CONTROLS.to_owned(),
+            FEATURE_AGENT_CONTROLS_SWITCH.to_owned(),
+            FEATURE_AGENT_CONTROLS_ULTRACODE.to_owned(),
+            // 沒有 hook 時主機判讀畫面並送畫面來源的 permission/question 請求(#346);主機一律判讀,看不懂回 unknown。
+            FEATURE_SCREEN_REQUESTS.to_owned(),
+            // pane.screen_state:即時預覽與建議提示詞由主機判讀(#347);看不懂回 unknown,Agent 沒有的回 unsupported。
+            FEATURE_PANE_SCREEN_STATE.to_owned(),
+            // pane.screen_state 的 agents_pane 與 status_bar 項目(#348);看不懂回 unknown,Agent 沒有的回 unsupported。
+            FEATURE_PANE_SCREEN_AGENTS_STATUS.to_owned(),
+            // conversation.* 的使用者訊息多帶 uploads(圖片與檔案清單,#349);看不懂回 unknown。
+            FEATURE_UPLOADS.to_owned(),
+            // conversation.* 的 toolCall 片段多帶 displayName(#349)。
+            FEATURE_TOOL_DISPLAY_NAME.to_owned(),
+            // 有模型 id 的地方一律帶顯示名稱(#349)。
+            FEATURE_MODEL_DISPLAY.to_owned(),
+            // agents.list 的 agents[] 與 panes[] 多帶 title_is_default 與 session_title(#349)。
+            FEATURE_TITLE_IS_DEFAULT.to_owned(),
+            // agent_requests 的 permission 多帶主機排好的 preview(#349)。
+            FEATURE_APPROVAL_PREVIEW.to_owned(),
+            // pane.terminal.closed 的 code(#350):結束原因由主機分類,認不得的是 unknown 並記診斷。
+            FEATURE_PANE_TERMINAL_CLOSE_CODES.to_owned(),
         ];
         // 中繼模式只有主機服務啟用時才宣告(#219)。
         if self.relay.enabled() {
@@ -2984,20 +3119,29 @@ fn agents_list_result(request_id: String, result: Value, shell_activity: &ShellA
     let panes = snapshot
         .panes
         .into_iter()
-        .map(|pane| Pane {
-            shell_activity: shell_activity_of(&pane, shell_activity),
-            pane_id: pane.pane_id,
-            terminal_id: pane.terminal_id,
-            workspace_id: pane.workspace_id,
-            tab_id: pane.tab_id,
-            focused: pane.focused,
-            cwd: pane.cwd,
-            foreground_cwd: pane.foreground_cwd,
-            agent: pane.agent,
-            agent_status: pane.agent_status.unwrap_or(AgentStatus::Unknown),
-            terminal_title: pane.terminal_title,
-            terminal_title_stripped: pane.terminal_title_stripped,
-            agent_session: pane.agent_session,
+        .map(|pane| {
+            // 只有有 Agent 的 Pane 才有 session 標題(純終端機 Pane 的標題是 shell 的)。
+            let title = pane
+                .agent
+                .as_deref()
+                .map(|agent| session_title::interpret(AgentKind::from_herdr(agent), None, pane.terminal_title_stripped.as_deref()));
+            Pane {
+                shell_activity: shell_activity_of(&pane, shell_activity),
+                pane_id: pane.pane_id,
+                terminal_id: pane.terminal_id,
+                workspace_id: pane.workspace_id,
+                tab_id: pane.tab_id,
+                focused: pane.focused,
+                cwd: pane.cwd,
+                foreground_cwd: pane.foreground_cwd,
+                agent: pane.agent,
+                agent_status: pane.agent_status.unwrap_or(AgentStatus::Unknown),
+                terminal_title: pane.terminal_title,
+                title_is_default: title.as_ref().map(|title| title.title_is_default),
+                session_title: title.and_then(|title| title.session_title),
+                terminal_title_stripped: pane.terminal_title_stripped,
+                agent_session: pane.agent_session,
+            }
         })
         .collect();
     let layouts = snapshot
@@ -3033,15 +3177,24 @@ fn agents_list_result(request_id: String, result: Value, shell_activity: &ShellA
     let agents = snapshot
         .agents
         .into_iter()
-        .map(|agent| Agent {
-            pane_id: agent.pane_id,
-            workspace_id: agent.workspace_id,
-            tab_id: agent.tab_id,
-            agent: agent.agent,
-            status: agent.agent_status.unwrap_or(AgentStatus::Unknown),
-            title: agent.terminal_title_stripped,
-            cwd: agent.cwd,
-            session: agent.agent_session,
+        .map(|agent| {
+            let title = session_title::interpret(
+                agent.agent.as_deref().and_then(AgentKind::from_herdr),
+                None,
+                agent.terminal_title_stripped.as_deref(),
+            );
+            Agent {
+                pane_id: agent.pane_id,
+                workspace_id: agent.workspace_id,
+                tab_id: agent.tab_id,
+                agent: agent.agent,
+                status: agent.agent_status.unwrap_or(AgentStatus::Unknown),
+                title: agent.terminal_title_stripped,
+                title_is_default: Some(title.title_is_default),
+                session_title: title.session_title,
+                cwd: agent.cwd,
+                session: agent.agent_session,
+            }
         })
         .collect();
     AgentsListResult {

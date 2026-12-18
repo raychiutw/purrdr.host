@@ -203,6 +203,26 @@ fn the_shared_cases_with_batches_hold_back_and_merge_like_the_expected_messages(
         if case["settle"].as_bool().unwrap_or(false) {
             messages.extend(transcript.settle().into_iter().map(|(_, message)| message));
         }
-        assert_eq!(serde_json::to_value(messages).unwrap(), case["messages"], "{}", case["name"]);
+        let wire: Vec<serde_json::Value> = messages.iter().map(crate::message_text::with_display_fields).collect();
+        assert_eq!(serde_json::Value::Array(wire), case["messages"], "{}", case["name"]);
     }
+}
+
+#[test]
+fn declined_question_is_recognized_when_call_and_result_arrive_in_different_batches() {
+    // 提問的呼叫在快照裡、拒絕結果在之後的增量裡:呼叫 id 要跨批次記得(raychiutw/purrdr.host#342)。
+    let call = json!({"type": "assistant", "uuid": "a1", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "q1", "name": "AskUserQuestion", "input": {"questions": []}}]}})
+    .to_string();
+    let rejection = json!({"type": "user", "uuid": "u1", "parentUuid": "a1", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "q1", "is_error": true, "content": "The user doesn't want to proceed with this tool use."}]}})
+    .to_string();
+    let mut transcript = Transcript::new(AgentKind::Claude, Options::default());
+    transcript.feed(Span::Window, &[call.as_str()]);
+    let feed = transcript.feed(Span::Append, &[rejection.as_str()]);
+    let outcome = feed.messages.iter().flat_map(|(_, message)| &message.parts).find_map(|part| match part {
+        TranscriptPart::ToolResult { outcome, .. } => *outcome,
+        _ => None,
+    });
+    assert_eq!(outcome, Some(question_result::QuestionOutcome::Declined));
 }

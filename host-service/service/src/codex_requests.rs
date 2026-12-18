@@ -20,9 +20,7 @@ use crate::agent_requests::{AgentRequests, Content, Receipt, Resolution, Seed};
 use crate::claude_hook::input_digest;
 use crate::codex_live;
 use crate::http::ServiceContext;
-use crate::protocol::{
-    AgentRequestKind, AgentRequestOutcome, PermissionContent, PermissionDecision, Question, QuestionAction, QuestionAnswer, QuestionContent, QuestionOption,
-};
+use crate::protocol::{AgentRequestKind, AgentRequestOutcome, PermissionDecision, Question, QuestionAction, QuestionAnswer, QuestionContent, QuestionOption};
 use crate::question_confirmation::Confirmation;
 use crate::question_request::{AskedQuestion, Reply, complete_answers};
 use crate::transcript::{self, AgentSessionInfo};
@@ -377,11 +375,7 @@ fn seed(method: &str, params: &Value, target: &Target, file_changes: &HashMap<St
         session_id: target.session_id.clone(),
         tool_name: tool_name.to_owned(),
         input_digest: input_digest(&tool_input),
-        permission: Some(PermissionContent {
-            tool_name: tool_name.to_owned(),
-            tool_input_json: tool_input.to_string(),
-            options: Vec::new(),
-        }),
+        permission: Some(crate::permission_request::permission_content(tool_name, tool_input.to_string(), Vec::new())),
         question: None,
         transcript_path: target.rollout.to_string_lossy().into_owned(),
         content: Content::CodexApproval { delivered },

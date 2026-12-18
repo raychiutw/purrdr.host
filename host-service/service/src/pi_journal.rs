@@ -48,6 +48,9 @@ pub fn messages(line: &str) -> Vec<TranscriptMessage> {
                         call_id: string(body, "toolCallId").map(str::to_owned),
                         text: tool_result_excerpt(&texts(body.get("content")).join("\n")),
                         is_error: body.get("isError").and_then(Value::as_bool).unwrap_or(false),
+                        answers: None,
+                        outcome: None,
+                        delegation: None,
                     };
                     (Role::User, std::iter::once(result).chain(unknown_blocks(body.get("content"))).collect())
                 }

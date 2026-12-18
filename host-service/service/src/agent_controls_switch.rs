@@ -1,0 +1,791 @@
+//! `agent.controls.switch`(raychiutw/purrdr.host#345、purrdr.ios#1401):由主機切換一個 Pane 的模型、effort、權限模式。
+//!
+//! 取代 app 自己送 `/model`、`/effort`、Shift+Tab 再讀畫面驗證。三件事都沿用 `agent.controls` 同一套:
+//! - 能不能切、可選項:`agent_controls::can_switch` 與 `resolve` 回報的 `permission_mode_options`、`effort_options`;
+//! - 切換後的確認:用 `resolve` 讀畫面(權限模式),或讀指令的輸出行(`Set model to …`、`Set effort level to …`);
+//! - 看不懂就回 `not_applied` 並記判讀診斷(只記 Agent 種類、版本與哪一項,不記內容)。
+//!
+//! 順序與驗證規則(從 app 的 `AgentControlSwitcher` 搬來):
+//! - 權限模式:Shift+Tab 輪替到目標,每次按完等 0.3 秒再讀畫面,最多 6 次;輪替一圈回到看過的模式就停(`mode_not_in_cycle`)。
+//! - 模型:送 `/model`、在面板上移動游標、按 `s`(只用在這個 session;永不送數字)、必要時答「Switch model?」確認。
+//! - effort:送 `/effort`、在滑桿上移動、按 `s`。
+//!   確認鍵刻意用 `s`(只用於這個 session),與 app 原本按 Enter(存成預設)不同:由手機切換不該悄悄改掉主機上的預設。
+//!
+//! `switched` 一律代表已確認:權限模式讀畫面標示,模型與 effort 讀指令的輸出行(含「已經是目標」的 `Kept model as …`),
+//! 讀不到確認回 `not_applied`。「不能切」的拒絕不送鍵;唯一例外是面板上找不到該模型或該級時,已送開面板指令並按 Esc 取消。
+//!
+//! 不碰 herdr:實際送鍵與讀畫面經 [`Pane`],案例表在 `protocol/agent-controls-switch-cases.json`。
+
+use std::collections::HashSet;
+use std::time::Duration;
+
+use serde_json::json;
+
+use crate::agent_controls::{self, ControlSource, ControlState, ControlValue, Controls, Inputs, can_switch, resolve, switch_needs_idle};
+use crate::agent_kind::AgentKind;
+use crate::connection::{error, guard_error, herdr_error};
+use crate::conversation::{CommandOutput, parse_command_output};
+use crate::herdr_client::{HerdrClient, HerdrFailure};
+use crate::herdr_state::HerdrState;
+use crate::interpretation_diagnostics::{Interpretation, note_unknown};
+use crate::pane_guard;
+use crate::protocol::{
+    AgentControlsSwitch, AgentControlsSwitchResult, AgentStatus, AgentSwitchControl, AgentSwitchOutcome, AgentSwitchReason, ErrorCode, ServerMessage,
+};
+use crate::transcript::TranscriptEnvironment;
+
+/// 切換後最多送幾次 Shift+Tab(輪替最長 5 格,多留 1 次容錯)。
+const MAXIMUM_SWITCH_ATTEMPTS: usize = 6;
+/// Antigravity 的畫面可能還沒重畫:讀到的模式沒變時最多再讀幾次才再按。
+const STALE_REREADS: usize = 2;
+/// 等面板、確認訊息出現時最多讀幾次(每次之間 `pause`)。
+const WAIT_ATTEMPTS: usize = 8;
+/// 模型名稱的長度上限(畫面上的名稱都短;更長的一定不是模型)。
+const MAXIMUM_MODEL_LENGTH: usize = 80;
+
+/// 切換的結果。`verified` 是畫面確認的值(只有 `Switched` 有),結果的狀態以它為準(對話紀錄要等下一輪才寫入)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Report {
+    pub outcome: AgentSwitchOutcome,
+    pub reason: Option<AgentSwitchReason>,
+    pub verified: Option<String>,
+}
+
+impl Report {
+    fn switched(value: &str) -> Self {
+        Report {
+            outcome: AgentSwitchOutcome::Switched,
+            reason: None,
+            verified: Some(value.to_owned()),
+        }
+    }
+
+    fn refused(outcome: AgentSwitchOutcome, reason: AgentSwitchReason) -> Self {
+        Report {
+            outcome,
+            reason: Some(reason),
+            verified: None,
+        }
+    }
+
+    fn not_applied(reason: AgentSwitchReason) -> Self {
+        Self::refused(AgentSwitchOutcome::NotApplied, reason)
+    }
+
+    /// 按了鍵卻沒確認到結果:要記判讀診斷(固定類別,不含內容)。
+    pub(crate) fn needs_diagnostic(&self) -> bool {
+        self.outcome == AgentSwitchOutcome::NotApplied
+            && matches!(
+                self.reason,
+                Some(
+                    AgentSwitchReason::ScreenUnreadable | AgentSwitchReason::PanelNotFound | AgentSwitchReason::NotReached | AgentSwitchReason::ModeNotInCycle
+                )
+            )
+    }
+}
+
+/// 切換用到的 Pane:讀畫面、送字、送鍵、等一下。送鍵失敗時實作自己記住原因(真的 herdr 錯誤),這裡只看成敗。
+pub(crate) trait Pane {
+    async fn screen(&mut self) -> Option<String>;
+    async fn send_text(&mut self, text: &str) -> bool;
+    async fn send_keys(&mut self, keys: &[&str]) -> bool;
+    async fn pause(&mut self);
+}
+
+/// 一次切換的輸入。
+pub(crate) struct Request<'a> {
+    pub agent: AgentKind,
+    /// herdr 回報的 Agent 狀態。
+    pub status: AgentStatus,
+    pub control: AgentSwitchControl,
+    pub value: &'a str,
+    /// 切換前讀到的控制(可選項在這裡,與 `agent.controls` 同一份)。
+    pub controls: &'a Controls,
+}
+
+/// 不必碰 Pane 就能決定的拒絕:Agent 沒有這項、目標不在可選項、Agent 現在不能切。
+pub(crate) fn precheck(request: &Request) -> Result<(), Report> {
+    if !can_switch(request.agent, request.control) {
+        return Err(Report::refused(AgentSwitchOutcome::Unsupported, AgentSwitchReason::AgentUnsupported));
+    }
+    let offered = match request.control {
+        AgentSwitchControl::PermissionMode => request.controls.permission_mode_options.contains(&request.value),
+        AgentSwitchControl::Effort => request.controls.effort_options.iter().any(|level| level == &request.value.to_ascii_lowercase()),
+        AgentSwitchControl::Model => is_plausible_model(request.value),
+        AgentSwitchControl::Ultracode => matches!(request.value, "on" | "off"),
+        AgentSwitchControl::Unrecognized => false,
+    };
+    if !offered {
+        return Err(Report::refused(AgentSwitchOutcome::Unsupported, AgentSwitchReason::ValueNotOffered));
+    }
+    // 等你回覆時 Shift+Tab 變成「核准」、面板也不會出現;工作中能不能切看設定表(`switch_needs_idle`)。
+    if request.status == AgentStatus::Blocked {
+        return Err(Report::refused(AgentSwitchOutcome::Busy, AgentSwitchReason::WaitingForAnswer));
+    }
+    if request.status == AgentStatus::Working && switch_needs_idle(request.agent, request.control) {
+        return Err(Report::refused(AgentSwitchOutcome::Busy, AgentSwitchReason::Working));
+    }
+    Ok(())
+}
+
+fn is_plausible_model(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty() && trimmed.chars().count() <= MAXIMUM_MODEL_LENGTH && !trimmed.chars().any(char::is_control)
+}
+
+/// 做一次切換。
+pub(crate) async fn switch(pane: &mut impl Pane, request: &Request<'_>) -> Report {
+    if let Err(report) = precheck(request) {
+        return report;
+    }
+    match request.control {
+        AgentSwitchControl::PermissionMode => switch_permission_mode(pane, request).await,
+        AgentSwitchControl::Effort => switch_effort(pane, request.value.trim()).await,
+        AgentSwitchControl::Model => switch_model(pane, request.value.trim()).await,
+        AgentSwitchControl::Ultracode => switch_ultracode(pane, request.value).await,
+        AgentSwitchControl::Unrecognized => Report::refused(AgentSwitchOutcome::Unsupported, AgentSwitchReason::AgentUnsupported),
+    }
+}
+
+// MARK: - 權限模式
+
+/// 只看畫面讀目前的權限模式(同 `agent.controls` 的 `resolve`,不帶對話紀錄:紀錄要等下一輪才寫入)。
+fn screen_permission_mode(agent: AgentKind, screen: &str) -> Option<String> {
+    resolve(&Inputs {
+        agent: Some(agent),
+        transcript: None,
+        status_file: None,
+        screen: Some(screen),
+        model_catalog: None,
+    })
+    .permission_mode
+    .value
+}
+
+async fn switch_permission_mode(pane: &mut impl Pane, request: &Request<'_>) -> Report {
+    let target = request.value;
+    let read = |screen: Option<String>| screen.and_then(|screen| screen_permission_mode(request.agent, &screen));
+    let Some(mut current) = read(pane.screen().await) else {
+        return Report::not_applied(AgentSwitchReason::ScreenUnreadable);
+    };
+    let mut visited: HashSet<String> = HashSet::from([current.clone()]);
+    let mut attempts = 0;
+    let mut readable = true;
+    // 畫面看到模式變動過 = 按鍵有效、只是輪替裡沒有目標;從沒變過 = 按了沒生效。
+    let mut moved = false;
+    while current != target && attempts < MAXIMUM_SWITCH_ATTEMPTS {
+        if !pane.send_keys(&["shift+tab"]).await {
+            return Report::not_applied(AgentSwitchReason::NotReached);
+        }
+        attempts += 1;
+        pane.pause().await;
+        let Some(mut seen) = read(pane.screen().await) else {
+            readable = false;
+            break;
+        };
+        // Antigravity 的畫面可能還沒重畫(讀到的模式沒變):先再讀幾次,不要重複按而跳過目標。
+        let mut rereads = 0;
+        while request.agent == AgentKind::Antigravity && seen == current && rereads < STALE_REREADS {
+            rereads += 1;
+            pane.pause().await;
+            match read(pane.screen().await) {
+                Some(again) => seen = again,
+                None => break,
+            }
+        }
+        moved |= seen != current;
+        let wrapped = seen != current && !visited.insert(seen.clone());
+        current = seen;
+        if wrapped && current != target {
+            // 輪替繞了一圈回到看過的模式:目前的輪替裡沒有目標(與「按了沒生效」分開回報)。
+            return Report::not_applied(AgentSwitchReason::ModeNotInCycle);
+        }
+    }
+    if current == target {
+        Report::switched(target)
+    } else if readable {
+        Report::not_applied(if moved {
+            AgentSwitchReason::ModeNotInCycle
+        } else {
+            AgentSwitchReason::NotReached
+        })
+    } else {
+        Report::not_applied(AgentSwitchReason::ScreenUnreadable)
+    }
+}
+
+// MARK: - 模型與 effort(Claude Code 的面板)
+
+/// Claude Code 的 slash 面板(從畫面解析;`/model` 的選項、`/effort` 的滑桿、「Switch model?」確認)。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Panel {
+    pub options: Vec<PanelOption>,
+    /// 滑桿的層級名稱(小寫)與目前位置。
+    pub slider: Option<(Vec<String>, Option<usize>)>,
+    /// 提示行上的動作鍵(herdr 鍵名,例 `enter`、`s`、`esc`)。
+    pub action_keys: Vec<String>,
+    /// 畫面有「Switch model?」。
+    pub is_switch_confirmation: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PanelOption {
+    pub label: String,
+    pub is_current: bool,
+    pub is_cursor: bool,
+}
+
+fn is_top_rule(line: &str) -> bool {
+    line.trim().chars().take_while(|character| *character == '▔').count() >= 8
+}
+
+/// 頂端 8 個以上 `▔` 的分隔之後的面板;沒有提示行時要有選項且沒有輸入框分隔(「Switch model?」確認)。認不出回 `None`。
+pub(crate) fn parse_panel(screen: &str) -> Option<Panel> {
+    let lines: Vec<String> = strip_ansi(screen)
+        .split('\n')
+        .map(|line| line.replace('\r', "").replace('\t', "    ").trim_end().to_owned())
+        .collect();
+    let top = lines.iter().rposition(|line| is_top_rule(line))?;
+    let body = &lines[top + 1..];
+    let hint = body.iter().rposition(|line| {
+        // 提示列的大小寫隨版本變(2.1.349 是 `Esc to cancel`,2.1.352 起全小寫),不分大小寫比對。
+        let lowered = line.to_ascii_lowercase();
+        ["cancel", "close", "exit", "go back"]
+            .iter()
+            .any(|word| lowered.contains(&format!("esc to {word}")))
+    });
+    let content = hint.map_or(body, |hint| &body[..hint]);
+    let options = parse_options(content);
+    if hint.is_none() && (options.is_empty() || body.iter().any(|line| line.contains("────────"))) {
+        return None;
+    }
+    let mut panel = Panel {
+        options,
+        is_switch_confirmation: body.iter().any(|line| line.contains("Switch model?")),
+        ..Panel::default()
+    };
+    if let Some(index) = content.iter().position(|line| line.contains('▲') && line.contains('─'))
+        && let Some(levels) = content.get(index + 1)
+    {
+        panel.slider = Some(parse_slider(&content[index], levels));
+    }
+    panel.action_keys = hint.map(|hint| action_keys(&body[hint])).unwrap_or_default();
+    Some(panel)
+}
+
+fn strip_ansi(text: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character == '\u{1b}' {
+            if characters.peek() == Some(&'[') {
+                characters.next();
+                for next in characters.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+        } else {
+            result.push(character);
+        }
+    }
+    result
+}
+
+/// `[❯›↑↓] NN. 標籤  細節`;`✔`、`(current)` 標示目前值。
+fn parse_options(lines: &[String]) -> Vec<PanelOption> {
+    let mut options = Vec::new();
+    for line in lines {
+        let mut rest = line.trim_start();
+        let mut is_cursor = false;
+        if let Some(first) = rest.chars().next()
+            && "❯›↑↓".contains(first)
+        {
+            is_cursor = first == '❯' || first == '›';
+            rest = rest[first.len_utf8()..].trim_start();
+        }
+        let digits = rest.chars().take_while(char::is_ascii_digit).count();
+        if digits == 0 || digits > 2 || !rest[digits..].starts_with('.') {
+            continue;
+        }
+        let after = rest[digits + 1..].trim();
+        if after.is_empty() {
+            continue;
+        }
+        let mut text = after.to_owned();
+        let mut is_current = false;
+        for marker in ["✔", "(current)"] {
+            if text.contains(marker) {
+                is_current = true;
+                text = text.replace(marker, "");
+            }
+        }
+        let label = text.split("  ").next().unwrap_or_default().trim().to_owned();
+        if label.is_empty() {
+            continue;
+        }
+        options.push(PanelOption { label, is_current, is_cursor });
+    }
+    options
+}
+
+/// `▲` 的欄位對到下一行的哪個層級名(落在名稱範圍內,否則取中心最近的);層級只取 `─` 軌道範圍內開始的字。
+fn parse_slider(marker: &str, levels_line: &str) -> (Vec<String>, Option<usize>) {
+    let marker: Vec<char> = marker.chars().collect();
+    let column = marker.iter().position(|character| *character == '▲');
+    let track = column.map(|column| {
+        let mut start = column;
+        while start > 0 && marker[start - 1] == '─' {
+            start -= 1;
+        }
+        let mut end = column + 1;
+        while end < marker.len() && marker[end] == '─' {
+            end += 1;
+        }
+        start..end
+    });
+    let characters: Vec<char> = levels_line.chars().chain([' ']).collect();
+    let mut levels: Vec<(String, usize, usize)> = Vec::new();
+    let mut start: Option<usize> = None;
+    for (index, character) in characters.iter().enumerate() {
+        if *character == ' ' {
+            if let Some(begin) = start.take() {
+                levels.push((characters[begin..index].iter().collect::<String>().to_ascii_lowercase(), begin, index));
+            }
+        } else if start.is_none() {
+            start = Some(index);
+        }
+    }
+    if let Some(track) = &track {
+        levels.retain(|level| track.contains(&level.1));
+    }
+    let current = column.and_then(|column| {
+        levels
+            .iter()
+            .position(|level| level.1 <= column && column < level.2)
+            .or_else(|| (0..levels.len()).min_by_key(|&index| (levels[index].1 + levels[index].2).abs_diff(2 * column)))
+    });
+    (levels.into_iter().map(|level| level.0).collect(), current)
+}
+
+/// 提示行(` · ` 分段,每段 `<Key> to|for <文字>`)上的按鍵;數字鍵永不收(數字會直接選定並存成預設)。
+fn action_keys(line: &str) -> Vec<String> {
+    line.split(" · ")
+        .filter_map(|part| {
+            let segment = part.trim();
+            let (key, rest) = segment.split_once(' ')?;
+            let rest = rest.trim_start();
+            if !(rest.starts_with("to ") || rest.starts_with("for ")) {
+                return None;
+            }
+            match key.to_ascii_lowercase().as_str() {
+                "enter" | "return" => Some("enter".to_owned()),
+                "esc" => Some("esc".to_owned()),
+                "tab" => Some("tab".to_owned()),
+                "space" => Some("space".to_owned()),
+                _ => {
+                    let mut characters = key.chars();
+                    let letter = characters.next()?;
+                    (characters.next().is_none() && letter.is_alphabetic()).then(|| letter.to_ascii_lowercase().to_string())
+                }
+            }
+        })
+        .collect()
+}
+
+/// 模型名稱的比對鍵:小寫、去 `[…]` 尾碼、去開頭的 `claude`、去尾端日期、非英數收成單一空白。
+/// `claude-sonnet-5-5`、`Sonnet 5.5`、`sonnet 5.5` 都是 `sonnet 5 5`。
+pub(crate) fn model_key(name: &str) -> String {
+    let lowered = name.to_lowercase();
+    let without_suffix = lowered.split('[').next().unwrap_or_default();
+    let words: Vec<&str> = without_suffix
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let words = words.strip_prefix(&["claude"]).unwrap_or(&words);
+    let words = match words.last() {
+        Some(last) if last.len() == 8 && last.chars().all(|character| character.is_ascii_digit()) => &words[..words.len() - 1],
+        _ => words,
+    };
+    words.join(" ")
+}
+
+/// 畫面上所有 `Set model to X …`／`Kept model as X`(`/model` 的本地輸出)的 (X, 是否 `for this session only`),依畫面由上到下;
+/// 判讀與對話紀錄共用 `parse_command_output`。
+fn model_outputs(screen: &str) -> Vec<(String, bool)> {
+    output_lines(screen)
+        .iter()
+        .filter_map(|line| match parse_command_output(line)? {
+            CommandOutput::Model { name, session_only } => Some((name, session_only)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 畫面上所有指令本地輸出行(去 ANSI、去 `⎿` 前綴、去前後空白),依畫面由上到下。
+fn output_lines(screen: &str) -> Vec<String> {
+    strip_ansi(screen)
+        .lines()
+        .map(|line| line.trim().trim_start_matches('⎿').trim().to_owned())
+        .collect()
+}
+
+/// 畫面上所有 `Set effort level to X (…)` 的 (X(小寫), 是否 `this session only`);判讀與對話紀錄共用 `parse_command_output`。
+fn effort_outputs(screen: &str) -> Vec<(String, bool)> {
+    output_lines(screen)
+        .iter()
+        .filter_map(|line| match parse_command_output(line)? {
+            CommandOutput::Effort { level, session_only } => Some((level, session_only)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 指令輸出的清單與切換前不同,才算這次的新輸出(舊的輸出還留在畫面上時不能當成這次的結果)。
+fn new_last<T: Clone + PartialEq>(outputs: Vec<T>, baseline: &[T]) -> Option<T> {
+    if outputs.as_slice() == baseline { None } else { outputs.last().cloned() }
+}
+
+/// 反覆讀畫面直到 `found` 認得(最多 `WAIT_ATTEMPTS` 次,之間 `pause`);沒讀到畫面或認不得回 `None`。
+async fn wait_for<T>(pane: &mut impl Pane, found: impl Fn(&str) -> Option<T>) -> Option<T> {
+    for attempt in 0..WAIT_ATTEMPTS {
+        if attempt > 0 {
+            pane.pause().await;
+        }
+        if let Some(value) = pane.screen().await.as_deref().and_then(&found) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+async fn cancel(pane: &mut impl Pane) {
+    pane.send_keys(&["esc"]).await;
+}
+
+/// 送 slash 指令(不加回音:先送字再送 Enter)。
+async fn send_command(pane: &mut impl Pane, command: &str) -> bool {
+    pane.send_text(command).await && pane.send_keys(&["enter"]).await
+}
+
+/// 面板的確認鍵:只有 `s`(只用在這個 session)。**沒有 `s` 不退回 Enter**:Enter 會把選擇存成使用者的新 session 預設,
+/// 主機切換不能偷偷改使用者的預設,找不到就取消面板、回報失敗(#373)。
+fn confirm_key(panel: &Panel) -> Option<&'static str> {
+    panel.action_keys.iter().any(|key| key == "s").then_some("s")
+}
+
+async fn switch_effort(pane: &mut impl Pane, target: &str) -> Report {
+    let target = target.to_ascii_lowercase();
+    if !send_command(pane, "/effort").await {
+        return Report::not_applied(AgentSwitchReason::NotReached);
+    }
+    let Some((panel, baseline)) = wait_for(pane, |screen| {
+        parse_panel(screen)
+            .filter(|panel| panel.slider.is_some())
+            .map(|panel| (panel, effort_outputs(screen)))
+    })
+    .await
+    else {
+        cancel(pane).await;
+        return Report::not_applied(AgentSwitchReason::PanelNotFound);
+    };
+    let Some((levels, Some(current))) = panel.slider.clone() else {
+        cancel(pane).await;
+        return Report::not_applied(AgentSwitchReason::ScreenUnreadable);
+    };
+    let Some(wanted) = levels.iter().position(|level| level == &target) else {
+        // 面板上沒有這一級(目前模型不支援):已送 /effort 開了面板,按 Esc 取消,設定沒有改。
+        cancel(pane).await;
+        return Report::refused(AgentSwitchOutcome::Unsupported, AgentSwitchReason::ValueNotOffered);
+    };
+    let Some(confirm) = confirm_key(&panel) else {
+        cancel(pane).await;
+        return Report::not_applied(AgentSwitchReason::ScreenUnreadable);
+    };
+    if wanted != current {
+        let keys = vec![if wanted < current { "left" } else { "right" }; wanted.abs_diff(current)];
+        if !pane.send_keys(&keys).await {
+            cancel(pane).await;
+            return Report::not_applied(AgentSwitchReason::NotReached);
+        }
+    }
+    if !pane.send_keys(&[confirm]).await {
+        return Report::not_applied(AgentSwitchReason::NotReached);
+    }
+    match wait_for(pane, |screen| new_last(effort_outputs(screen), &baseline)).await {
+        // 只有 `(this session only)` 才算;`(saved as your default …)` 代表存進了使用者設定(副作用),當成失敗留診斷。
+        Some((level, true)) if level == target => Report::switched(&target),
+        Some(_) => Report::not_applied(AgentSwitchReason::NotReached),
+        None => Report::not_applied(AgentSwitchReason::ScreenUnreadable),
+    }
+}
+
+/// 畫面上所有 `/effort ultracode` 的本地輸出(錄製 2.1.349),依畫面由上到下:`on`、`off`、`unavailable`。
+fn ultracode_outputs(screen: &str) -> Vec<String> {
+    output_lines(screen)
+        .iter()
+        .filter_map(|line| match parse_command_output(line)? {
+            CommandOutput::Ultracode(state) => Some(state.to_owned()),
+            CommandOutput::UltracodeUnavailable => Some("unavailable".to_owned()),
+            CommandOutput::Effort { .. } | CommandOutput::Model { .. } => None,
+        })
+        .collect()
+}
+
+/// 直接指令 `/effort ultracode`(關閉是 `/effort ultracode off`),讀輸出行確認;不開面板、不按 Tab。
+async fn switch_ultracode(pane: &mut impl Pane, target: &str) -> Report {
+    let baseline = pane.screen().await.map(|screen| ultracode_outputs(&screen)).unwrap_or_default();
+    let command = if target == "on" { "/effort ultracode" } else { "/effort ultracode off" };
+    if !send_command(pane, command).await {
+        return Report::not_applied(AgentSwitchReason::NotReached);
+    }
+    match wait_for(pane, |screen| new_last(ultracode_outputs(screen), &baseline)).await {
+        Some(result) if result == target => Report::switched(target),
+        Some(result) if result == "unavailable" => Report::refused(AgentSwitchOutcome::Unsupported, AgentSwitchReason::ValueNotOffered),
+        Some(_) => Report::not_applied(AgentSwitchReason::NotReached),
+        None => Report::not_applied(AgentSwitchReason::ScreenUnreadable),
+    }
+}
+
+/// 畫面回報的模型名稱是不是目標(比對鍵相同,或回報的名稱含目標鍵)。
+fn model_matches(reported: &str, wanted_key: &str) -> bool {
+    let reported = model_key(reported);
+    reported == wanted_key || reported.contains(wanted_key)
+}
+
+async fn switch_model(pane: &mut impl Pane, target: &str) -> Report {
+    let wanted_key = model_key(target);
+    if wanted_key.is_empty() {
+        return Report::refused(AgentSwitchOutcome::Unsupported, AgentSwitchReason::ValueNotOffered);
+    }
+    if !send_command(pane, "/model").await {
+        return Report::not_applied(AgentSwitchReason::NotReached);
+    }
+    let Some((panel, baseline)) = wait_for(pane, |screen| {
+        parse_panel(screen)
+            .filter(|panel| !panel.options.is_empty() && !panel.is_switch_confirmation)
+            .map(|panel| (panel, model_outputs(screen)))
+    })
+    .await
+    else {
+        cancel(pane).await;
+        return Report::not_applied(AgentSwitchReason::PanelNotFound);
+    };
+    let Some(wanted) = panel.options.iter().position(|option| model_key(&option.label) == wanted_key) else {
+        // 面板上沒有這個模型:已送 /model 開了面板,按 Esc 取消,設定沒有改。
+        cancel(pane).await;
+        return Report::refused(AgentSwitchOutcome::Unsupported, AgentSwitchReason::ValueNotOffered);
+    };
+    let label = panel.options[wanted].label.clone();
+    if panel.options[wanted].is_current {
+        // 已經是目標:取消面板(Claude 會寫 `Kept model as …`),再以同一套讀取確認目前值,不只信面板上的 ✔。
+        cancel(pane).await;
+        return match wait_for(pane, |screen| new_last(model_outputs(screen), &baseline)).await {
+            Some((name, true)) if model_matches(&name, &wanted_key) => Report::switched(&label),
+            Some(_) => Report::not_applied(AgentSwitchReason::NotReached),
+            None => Report::not_applied(AgentSwitchReason::ScreenUnreadable),
+        };
+    }
+    let Some(cursor) = panel.options.iter().position(|option| option.is_cursor) else {
+        cancel(pane).await;
+        return Report::not_applied(AgentSwitchReason::ScreenUnreadable);
+    };
+    let Some(confirm) = confirm_key(&panel) else {
+        cancel(pane).await;
+        return Report::not_applied(AgentSwitchReason::ScreenUnreadable);
+    };
+    if wanted != cursor {
+        let keys = vec![if wanted < cursor { "up" } else { "down" }; wanted.abs_diff(cursor)];
+        if !pane.send_keys(&keys).await {
+            cancel(pane).await;
+            return Report::not_applied(AgentSwitchReason::NotReached);
+        }
+    }
+    if !pane.send_keys(&[confirm]).await {
+        return Report::not_applied(AgentSwitchReason::NotReached);
+    }
+    // 對話進行中換模型時 Claude 會再問一次「Switch model?」(游標預設在「Yes, switch」)。
+    let outcome = wait_for(pane, |screen| {
+        if let Some(name) = new_last(model_outputs(screen), &baseline) {
+            return Some(Ok(name));
+        }
+        parse_panel(screen)
+            .filter(|panel| panel.is_switch_confirmation && panel.options.first().is_some_and(|option| option.label.starts_with("Yes")))
+            .map(|_| Err(()))
+    })
+    .await;
+    let (name, session_only) = match outcome {
+        Some(Ok(output)) => output,
+        Some(Err(())) => {
+            if !pane.send_keys(&["enter"]).await {
+                return Report::not_applied(AgentSwitchReason::NotReached);
+            }
+            match wait_for(pane, |screen| new_last(model_outputs(screen), &baseline)).await {
+                Some(output) => output,
+                None => return Report::not_applied(AgentSwitchReason::ScreenUnreadable),
+            }
+        }
+        None => return Report::not_applied(AgentSwitchReason::ScreenUnreadable),
+    };
+    // 只有 `for this session only`(或沒寫入的 `Kept model as`)才算;`and saved as your default` 是存進了使用者設定,當成失敗留診斷。
+    if session_only && model_matches(&name, &wanted_key) {
+        Report::switched(&label)
+    } else {
+        Report::not_applied(AgentSwitchReason::NotReached)
+    }
+}
+
+// MARK: - 接 herdr
+
+/// 按完鍵等畫面重畫的時間。
+const REDRAW_PAUSE: Duration = Duration::from_millis(300);
+
+/// 真的 Pane:經 herdr 讀畫面、送字、送鍵。送出失敗的 herdr 錯誤留著,由 `handle` 回給 app。
+struct LivePane<'a> {
+    herdr: &'a HerdrClient,
+    pane_id: &'a str,
+    failure: Option<(&'static str, HerdrFailure)>,
+}
+
+impl LivePane<'_> {
+    async fn send(&mut self, method: &'static str, params: serde_json::Value) -> bool {
+        match self.herdr.request(method, params).await {
+            Ok(_) => true,
+            Err(failure) => {
+                self.failure.get_or_insert((method, failure));
+                false
+            }
+        }
+    }
+}
+
+impl Pane for LivePane<'_> {
+    async fn screen(&mut self) -> Option<String> {
+        agent_controls::visible_screen(self.herdr, self.pane_id).await
+    }
+
+    async fn send_text(&mut self, text: &str) -> bool {
+        self.send("pane.send_text", json!({"pane_id": self.pane_id, "text": text})).await
+    }
+
+    async fn send_keys(&mut self, keys: &[&str]) -> bool {
+        self.send("pane.send_keys", json!({"pane_id": self.pane_id, "keys": keys})).await
+    }
+
+    async fn pause(&mut self) {
+        tokio::time::sleep(REDRAW_PAUSE).await;
+    }
+}
+
+/// 切換後的狀態:重讀的結果,已確認生效的那一項以畫面確認的值為準(對話紀錄要等下一輪才寫入)。
+fn confirmed(mut controls: Controls, control: AgentSwitchControl, verified: &str) -> Controls {
+    let value = match control {
+        AgentSwitchControl::Model => &mut controls.model,
+        AgentSwitchControl::Effort => &mut controls.effort,
+        AgentSwitchControl::Ultracode => &mut controls.ultracode,
+        AgentSwitchControl::PermissionMode => &mut controls.permission_mode,
+        AgentSwitchControl::Unrecognized => return controls,
+    };
+    // 模型的 value 保持主機一向回報的形式(模型識別碼);畫面確認的是面板名稱,放 display。
+    *value = if control == AgentSwitchControl::Model {
+        ControlValue {
+            state: ControlState::Known,
+            value: value.value.clone().or_else(|| Some(verified.to_owned())),
+            display: Some(verified.to_owned()),
+            source: Some(ControlSource::Screen),
+        }
+    } else {
+        ControlValue {
+            state: ControlState::Known,
+            value: Some(verified.to_owned()),
+            display: None,
+            source: Some(ControlSource::Screen),
+        }
+    };
+    controls
+}
+
+/// 診斷用的固定控制名稱(不含內容)。
+fn control_name(control: AgentSwitchControl) -> &'static str {
+    match control {
+        AgentSwitchControl::Model => "model",
+        AgentSwitchControl::Effort => "effort",
+        AgentSwitchControl::Ultracode => "ultracode",
+        AgentSwitchControl::PermissionMode => "permission_mode",
+        AgentSwitchControl::Unrecognized => "other",
+    }
+}
+
+/// `agent.controls.switch`。
+pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment: &TranscriptEnvironment, request: AgentControlsSwitch) -> ServerMessage {
+    let control = request.control;
+    if control == AgentSwitchControl::Unrecognized {
+        return error(Some(request.request_id), ErrorCode::InvalidMessage, "unknown control");
+    }
+    if let Err(failure) = pane_guard::check(state, &request.pane_id, request.expected_session.as_deref(), None).await {
+        return guard_error(request.request_id, failure);
+    }
+    let before = match agent_controls::gather(herdr, state, environment, &request.request_id, &request.pane_id).await {
+        Ok(gathered) => gathered,
+        Err(message) => return *message,
+    };
+    let report = match before.kind {
+        None => Report::refused(AgentSwitchOutcome::Unsupported, AgentSwitchReason::AgentUnsupported),
+        Some(agent) => {
+            let mut pane = LivePane {
+                herdr,
+                pane_id: &request.pane_id,
+                failure: None,
+            };
+            let report = switch(
+                &mut pane,
+                &Request {
+                    agent,
+                    status: before.status,
+                    control,
+                    value: &request.value,
+                    controls: &before.controls,
+                },
+            )
+            .await;
+            if let Some((method, failure)) = pane.failure {
+                return herdr_error(request.request_id, method, failure);
+            }
+            if report.needs_diagnostic() {
+                note_unknown(
+                    Interpretation::AgentSwitch {
+                        agent: agent.herdr_name(),
+                        control: control_name(control),
+                    },
+                    before.version.as_deref(),
+                );
+            }
+            report
+        }
+    };
+    // 沒送任何鍵時狀態就是切換前讀到的;送過鍵的重讀一次。
+    let after = if matches!(report.outcome, AgentSwitchOutcome::Unsupported | AgentSwitchOutcome::Busy) {
+        before
+    } else {
+        match agent_controls::gather(herdr, state, environment, &request.request_id, &request.pane_id).await {
+            Ok(gathered) => gathered,
+            Err(message) => return *message,
+        }
+    };
+    let mut after = after;
+    if let Some(verified) = &report.verified {
+        after.controls = confirmed(after.controls, control, verified);
+    }
+    ServerMessage::AgentControlsSwitchResult(AgentControlsSwitchResult {
+        request_id: request.request_id,
+        control,
+        requested: request.value,
+        outcome: report.outcome,
+        reason: report.reason,
+        controls: after.into_state(),
+    })
+}
+
+#[cfg(test)]
+mod tests;

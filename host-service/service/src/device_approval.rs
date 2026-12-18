@@ -124,7 +124,7 @@ impl ApprovalHub {
         self.audit
             .record(AuditEvent::approval_cancelled(device.device_id.clone(), device.name.clone()), now);
         let _ = self.changes.send(Change::Closed {
-            approval_id: device.device_id,
+            approval_id: device.approval_id().to_owned(),
             outcome: DeviceApprovalStatus::Denied,
         });
     }
@@ -195,7 +195,7 @@ impl ApprovalHub {
                 self.audit
                     .record(AuditEvent::approval_cancelled(device.device_id.clone(), device.name.clone()), now);
                 let _ = self.changes.send(Change::Closed {
-                    approval_id: device.device_id,
+                    approval_id: device.approval_id().to_owned(),
                     outcome: DeviceApprovalStatus::Denied,
                 });
             }
@@ -215,7 +215,7 @@ impl ApprovalHub {
                 now,
             );
             let _ = self.changes.send(Change::Closed {
-                approval_id: device.device_id,
+                approval_id: device.approval_id().to_owned(),
                 outcome: DeviceApprovalStatus::Expired,
             });
         }
@@ -338,7 +338,7 @@ impl ApprovalHub {
 /// 協定的待核准請求。
 pub(crate) fn request_of(device: &Device) -> DeviceApprovalRequest {
     DeviceApprovalRequest {
-        approval_id: device.device_id.clone(),
+        approval_id: device.approval_id().to_owned(),
         device_name: device.name.clone(),
         read_only: device.read_only,
         requested_at: rfc3339(device.paired_at),
@@ -458,5 +458,6 @@ pub(crate) fn pair_approval(device: &Device) -> crate::protocol::PairApproval {
         expires_at: (device.approval == Approval::Pending)
             .then(|| device.approval_expires_at.map(rfc3339))
             .flatten(),
+        approval_id: (device.approval == Approval::Pending).then(|| device.approval_id().to_owned()),
     }
 }

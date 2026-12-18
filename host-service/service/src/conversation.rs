@@ -20,7 +20,7 @@ use crate::text_format::hex;
 use crate::tool_output;
 use crate::transcript::{self, Chunk, LongLineScan, Record, Tail, TranscriptFailure};
 use crate::transcript_json::{normalized_date, string, truncated};
-use crate::transcript_reader::{Options, Resume, Span, Transcript};
+use crate::transcript_reader::{CallLookup, Options, Resume, Span, Transcript};
 use crate::transcript_reads;
 
 /// 快照往前讀的預設與最大 byte 數(單次讀取的上限)。
@@ -95,6 +95,10 @@ pub struct ConversationFacts {
     todos: Option<Vec<ConversationTodo>>,
     permission_mode: Option<&'static str>,
     observed_permission_modes: Vec<&'static str>,
+    /// 最後一筆 `/effort ultracode` 指令輸出的結果(`on`／`off`;Claude Code)。
+    ultracode: Option<&'static str>,
+    /// 對話紀錄記載的 Agent 版本(Claude 每一行的 `version`、Codex 的 `session_meta.payload.cli_version`);診斷與 `agent.controls` 用。
+    agent_version: Option<String>,
 }
 
 impl ConversationFacts {
@@ -105,6 +109,7 @@ impl ConversationFacts {
         if let Some(context) = agent.context_dialect().and_then(|dialect| dialect.latest([line])) {
             self.context = Some(context);
         }
+        self.record_agent_version(agent, &object);
         match agent {
             AgentKind::Claude => self.apply_claude(&object, line),
             AgentKind::Codex => self.apply_codex(&object),
@@ -138,6 +143,37 @@ impl ConversationFacts {
         let is_empty =
             progress.context.is_none() && progress.todos.is_none() && progress.permission_mode.is_none() && progress.observed_permission_modes.is_none();
         (!is_empty).then_some(progress)
+    }
+
+    /// Agent 版本:只認長得像版本的字串(英數、點、連字號、加號,最多 32 字元),不收任意文字。
+    fn record_agent_version(&mut self, agent: AgentKind, object: &Map<String, Value>) {
+        let version = match agent {
+            AgentKind::Claude => string(object, "version"),
+            AgentKind::Codex if string(object, "type") == Some("session_meta") => object
+                .get("payload")
+                .and_then(Value::as_object)
+                .and_then(|payload| string(payload, "cli_version")),
+            _ => None,
+        };
+        if let Some(version) = version.filter(|version| is_version(version)) {
+            self.agent_version = Some(version.to_owned());
+        }
+    }
+
+    pub(crate) fn agent_version(&self) -> Option<&str> {
+        self.agent_version.as_deref()
+    }
+
+    pub(crate) fn permission_mode(&self) -> Option<&'static str> {
+        self.permission_mode
+    }
+
+    pub(crate) fn ultracode(&self) -> Option<&'static str> {
+        self.ultracode
+    }
+
+    pub(crate) fn observed_permission_modes(&self) -> &[&'static str] {
+        &self.observed_permission_modes
     }
 
     fn set_model(&mut self, model: Option<&str>) {
@@ -191,6 +227,9 @@ impl ConversationFacts {
                         if let TranscriptPart::Note { text } = part {
                             if let Some(effort) = effort_from_command_output(&text) {
                                 self.set_effort(&effort);
+                            }
+                            if let Some(ultracode) = ultracode_from_command_output(&text) {
+                                self.ultracode = Some(ultracode);
                             }
                             if let Some(model) = model_from_command_output(&text) {
                                 self.model = Some(model);
@@ -265,6 +304,12 @@ impl ConversationFacts {
     }
 }
 
+pub(crate) fn is_version(text: &str) -> bool {
+    (1..=32).contains(&text.len())
+        && text.bytes().next().is_some_and(|byte| byte.is_ascii_digit())
+        && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'+'))
+}
+
 fn is_effort(text: &str) -> bool {
     (1..=16).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_lowercase())
 }
@@ -308,17 +353,88 @@ fn todo(item: &Value, text_field: &str) -> Option<ConversationTodo> {
     })
 }
 
-/// `/effort` 的輸出「Set effort level to X」。
+/// 斜線指令的本地輸出(對話紀錄的 `local-command-stdout` 與畫面上的 `⎿` 行共用這一份判讀,錄製 2.1.349)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CommandOutput {
+    /// `Set effort level to X (this session only)`／`(saved as your default for new sessions)`;`session_only` 為假代表存進了使用者設定。
+    Effort { level: String, session_only: bool },
+    /// `Set model to X for this session only`／`Set model to X and saved as your default for new sessions`／`Kept model as X`;
+    /// `session_only` 為假代表存進了使用者設定(`Kept` 沒有寫入,算真)。
+    Model { name: String, session_only: bool },
+    /// `Ultracode on (this session only): …`、`Ultracode off. …`;`on`／`off`。
+    Ultracode(&'static str),
+    /// `ultracode is not available for this session`(措辭只依 Claude Code 執行檔字串,沒有錄製)。
+    UltracodeUnavailable,
+}
+
+/// 指令輸出是否明說「只用在這個 session」(effort 是 `(this session only)`、模型是 `for this session only`)。
+/// **正向判斷**:認得這句才算;`saved as your default` 與任何未知措辭都不算,措辭一變寧可失敗也不誤判成功。
+fn reports_session_only(text: &str) -> bool {
+    text.contains("this session only")
+}
+
+/// 判讀一行指令輸出(已去 `⎿` 與前後空白也可,這裡會再去一次);認不得回 `None`。
+pub(crate) fn parse_command_output(note: &str) -> Option<CommandOutput> {
+    const EFFORT: &str = "Set effort level to ";
+    let text = note.trim().trim_start_matches('⎿').trim();
+    if let Some(at) = text.find(EFFORT) {
+        let rest = &text[at + EFFORT.len()..];
+        let level: String = rest
+            .chars()
+            .take_while(char::is_ascii_alphabetic)
+            .take(16)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        return (!level.is_empty()).then(|| CommandOutput::Effort {
+            level,
+            session_only: reports_session_only(rest),
+        });
+    }
+    if let Some(rest) = text.strip_prefix("Set model to ").or_else(|| text.strip_prefix("Kept model as ")) {
+        let end = [" for this session only", " and saved as", " (saved"]
+            .iter()
+            .filter_map(|marker| rest.find(marker))
+            .min()
+            .unwrap_or(rest.len());
+        let name = rest[..end].trim().to_owned();
+        let kept = text.starts_with("Kept model as ");
+        return (!name.is_empty()).then(|| CommandOutput::Model {
+            name,
+            session_only: kept || reports_session_only(rest),
+        });
+    }
+    if text.starts_with("Ultracode on") {
+        Some(CommandOutput::Ultracode("on"))
+    } else if text.starts_with("Ultracode off") {
+        Some(CommandOutput::Ultracode("off"))
+    } else if text.to_ascii_lowercase().contains("ultracode is not available for this session") {
+        Some(CommandOutput::UltracodeUnavailable)
+    } else {
+        None
+    }
+}
+
 fn effort_from_command_output(note: &str) -> Option<String> {
-    let rest = &note[note.find("Set effort level to ")? + "Set effort level to ".len()..];
-    let effort: String = rest.chars().take_while(char::is_ascii_lowercase).take(16).collect();
-    (!effort.is_empty()).then_some(effort)
+    match parse_command_output(note)? {
+        CommandOutput::Effort { level, .. } => Some(level),
+        _ => None,
+    }
+}
+
+/// 對話紀錄只收狀態(`on`／`off`);「not available」不是狀態。
+fn ultracode_from_command_output(note: &str) -> Option<&'static str> {
+    match parse_command_output(note)? {
+        CommandOutput::Ultracode(state) => Some(state),
+        _ => None,
+    }
 }
 
 /// `/model` 的輸出;X 帶括號的 `claude-…` id 時取 id。
 fn model_from_command_output(note: &str) -> Option<String> {
-    let rest = note.strip_prefix("Set model to ").or_else(|| note.strip_prefix("Kept model as "))?;
-    let value = rest.split(" for this session only").next()?.split(" and saved as").next()?.trim();
+    let CommandOutput::Model { name: value, .. } = parse_command_output(note)? else {
+        return None;
+    };
+    let value = value.as_str();
     if let Some(start) = value.find("(claude-") {
         let id: String = value[start + 1..]
             .chars()
@@ -328,7 +444,7 @@ fn model_from_command_output(note: &str) -> Option<String> {
             return Some(id);
         }
     }
-    (!value.is_empty()).then(|| value.to_owned())
+    Some(value.to_owned())
 }
 
 // MARK: - 解析
@@ -469,7 +585,7 @@ fn read_window(path: &Path, agent: AgentKind, end: u64, limit: usize, max_bytes:
     let mut previous_start = None;
     let (chunk, parsed, transcript) = loop {
         let chunk = window_skipping_oversized_lines(path, end, lines, max_bytes)?;
-        let mut transcript = Transcript::new(agent, Options::full().anchored(anchor));
+        let mut transcript = Transcript::new(agent, Options::full().anchored(anchor).with_call_lookup(call_lookup(path)));
         let texts = record_lines(&chunk.records);
         let parsed = transcript.feed(Span::Window, &texts).messages;
         if parsed.len() >= limit || chunk.start == 0 || previous_start == Some(chunk.start) || lines > usize::MAX / 4 {
@@ -570,9 +686,15 @@ fn lookback(path: &Path, agent: AgentKind, from: u64, facts: &mut ConversationFa
     }
 }
 
+/// 依呼叫 id 回頭查對話紀錄裡那個工具呼叫的名稱(快照從結果開始、往前翻頁、增量時,呼叫不在手上)。
+fn call_lookup(path: &Path) -> CallLookup {
+    let path = path.to_path_buf();
+    CallLookup::new(move |call_id| transcript::tool_name_of_call(&path, call_id))
+}
+
 /// 前文的行交給解析器,接著追蹤時用它建立分支追蹤。
-fn with_context(agent: AgentKind, records: &[Record]) -> Transcript {
-    let mut transcript = Transcript::new(agent, Options::full());
+fn with_context(path: &Path, agent: AgentKind, records: &[Record]) -> Transcript {
+    let mut transcript = Transcript::new(agent, Options::full().with_call_lookup(call_lookup(path)));
     let lines = record_lines(records);
     transcript.feed(Span::Context, &lines);
     transcript
@@ -625,6 +747,12 @@ pub(crate) fn snapshot(path: &Path, agent: AgentKind, limit: usize, max_bytes: O
     Ok((page, stream))
 }
 
+/// 對話目前的設定與進度(`agent.controls` 用):只讀尾端與往前的有限範圍,不回訊息。
+pub(crate) fn facts_of(path: &Path, agent: AgentKind) -> Result<ConversationFacts, TranscriptFailure> {
+    let (_, stream) = snapshot(path, agent, 1, None)?;
+    Ok(stream.facts)
+}
+
 /// 開啟:游標有效且落後不超過快照上限時只回之後的增量,否則快照。
 pub(crate) fn open(
     path: &Path,
@@ -654,7 +782,7 @@ fn resume(
 ) -> Result<(ConversationPage, StreamState), TranscriptFailure> {
     let mut facts = ConversationFacts::default();
     let earlier = lookback(path, agent, offset, &mut facts);
-    let mut stream = StreamState::new(path, offset, head, anchor, facts, with_context(agent, &earlier));
+    let mut stream = StreamState::new(path, offset, head, anchor, facts, with_context(path, agent, &earlier));
     match advance(path, agent, &mut stream) {
         Advance::Page(page) => Ok((page, stream)),
         Advance::Idle => {

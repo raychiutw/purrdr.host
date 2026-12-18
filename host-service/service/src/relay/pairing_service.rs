@@ -195,6 +195,7 @@ pub(crate) async fn serve(context: ServiceContext, request: Result<PairingReques
     let pending = PairingStatus::Pending {
         verification_code,
         expires_at: rfc3339(expires_at),
+        approval_id: Some(device.approval_id().to_owned()),
     };
     if link.outgoing.send(Frame::PairingStatus(pending)).await.is_err() {
         context.approvals.abandoned(&device.device_id).await;
@@ -207,7 +208,7 @@ pub(crate) async fn serve(context: ServiceContext, request: Result<PairingReques
     loop {
         let outcome = tokio::select! {
             change = changes.recv() => match change {
-                Ok(Change::Closed { approval_id, outcome }) if approval_id == device.device_id => Some(outcome),
+                Ok(Change::Closed { approval_id, outcome }) if approval_id == device.approval_id() => Some(outcome),
                 Ok(_) => None,
                 // 廣播落後漏了訊息:改查裝置檔裡這筆現在的狀態。
                 Err(RecvError::Lagged(_)) => current_outcome(&context, &device_token).await,

@@ -1,0 +1,101 @@
+{
+ "description": "模型顯示名稱的共用案例(raychiutw/purrdr.host#349、purrdr.ios spec #1401):有模型 id 的地方(agent.controls 的 model.display〔來源是對話紀錄時〕、委派片段的 modelDisplay)主機一律帶顯示名稱,只在 model_display::display_name 一個函式產生。規則照 app TranscriptMetadata.displayName(ofModel:):去掉 provider/ 前綴與 [..] 尾碼;claude- 開頭排成「家族 版本」(Opus 4.1、Sonnet 3.5);認不得的原樣。主機的模型目錄(model-catalog.json 與 Claude Code 的快取)沒有顯示名稱欄位(只有 id、context 視窗與 effort),所以沒有「依目錄查名稱」這一層,查不到一律用這條規則。期望值人工寫成,不由實作產生。",
+ "cases": [
+  {
+   "name": "opus-5-5",
+   "model": "claude-opus-5-5",
+   "expected": "Opus 5.5",
+   "basis": "ConversationItemsFromFixtureTests:displayName(ofModel:) claude-opus-5-5 → Opus 5.5"
+  },
+  {
+   "name": "opus-4-1-dated",
+   "model": "claude-opus-4-1-20250805",
+   "expected": "Opus 4.1",
+   "basis": "ConversationItemsFromFixtureTests:日期尾碼(超過兩位)不算版本"
+  },
+  {
+   "name": "sonnet-4-dated",
+   "model": "claude-sonnet-4-20250514",
+   "expected": "Sonnet 4",
+   "basis": "ConversationItemsFromFixtureTests:claude-sonnet-4-20250514 → Sonnet 4"
+  },
+  {
+   "name": "legacy-3-5-sonnet",
+   "model": "claude-3-5-sonnet-20241022",
+   "expected": "Sonnet 3.5",
+   "basis": "ConversationItemsFromFixtureTests:舊式版本在前 → Sonnet 3.5"
+  },
+  {
+   "name": "provider-prefix-and-bracket",
+   "model": "anthropic/claude-opus-5-5[1m]",
+   "expected": "Opus 5.5",
+   "basis": "ConversationItemsFromFixtureTests:去掉 provider/ 與 [1m] 尾碼"
+  },
+  {
+   "name": "non-claude-unchanged",
+   "model": "gpt-5-codex",
+   "expected": "gpt-5-codex",
+   "basis": "ConversationItemsFromFixtureTests:非 Claude id 原樣"
+  },
+  {
+   "name": "non-claude-provider-prefix-stripped",
+   "model": "openai/gpt-5",
+   "expected": "gpt-5",
+   "basis": "TranscriptMetadata.displayName(ofModel:) 原始碼:非 Claude id 只去掉 provider/ 前綴"
+  },
+  {
+   "name": "non-claude-bracket-kept",
+   "model": "gemini-4-neon[x]",
+   "expected": "gemini-4-neon[x]",
+   "basis": "TranscriptMetadata.displayName(ofModel:) 原始碼:非 Claude id 回傳 unprefixed(只去 provider/,不去 [..])"
+  },
+  {
+   "name": "alias-without-version",
+   "model": "opus",
+   "expected": "opus",
+   "basis": "TranscriptMetadata.displayName(ofModel:) 原始碼:不是 claude- 開頭原樣(委派的 model 參數常是別名)"
+  },
+  {
+   "name": "claude-family-without-version",
+   "model": "claude-haiku",
+   "expected": "Haiku",
+   "basis": "TranscriptMetadata.displayName(ofModel:) 原始碼:沒有版本只有家族名稱"
+  },
+  {
+   "name": "claude-only-prefix",
+   "model": "claude-",
+   "expected": "claude-",
+   "basis": "TranscriptMetadata.displayName(ofModel:) 原始碼:tokens 少於 2 回 unprefixed"
+  },
+  {
+   "name": "claude-non-letter-family",
+   "model": "claude-opus5-4",
+   "expected": "claude-opus5-4",
+   "basis": "TranscriptMetadata.displayName(ofModel:) 原始碼:家族名稱不是全字母回傳原字串"
+  },
+  {
+   "name": "claude-version-only-no-family",
+   "model": "claude-3-5",
+   "expected": "claude-3-5",
+   "basis": "TranscriptMetadata.displayName(ofModel:) 原始碼:版本之後沒有家族名稱回傳原字串"
+  },
+  {
+   "name": "claude-three-digit-token-not-version",
+   "model": "claude-opus-123",
+   "expected": "Opus",
+   "basis": "TranscriptMetadata.displayName(ofModel:) 原始碼:超過兩位的數字不算版本"
+  },
+  {
+   "name": "claude-4-8-fable",
+   "model": "claude-fable-5",
+   "expected": "Fable 5",
+   "basis": "ContextWindowCatalog 的真實 id claude-fable-5;規則同 opus"
+  },
+  {
+   "name": "empty",
+   "model": "",
+   "expected": "",
+   "basis": "TranscriptMetadata.displayName(ofModel:) 原始碼:空字串原樣"
+  }
+ ]
+}

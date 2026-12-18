@@ -12,8 +12,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 use tokio::sync::{broadcast, oneshot, watch};
 
-use crate::protocol::{AgentRequest, AgentRequestKind, AgentRequestOutcome, PermissionContent, QuestionContent};
+use crate::protocol::{AgentRequest, AgentRequestKind, AgentRequestOutcome, AgentRequestSource, PermissionContent, QuestionContent};
 use crate::question_request::AskedQuestion;
+use crate::screen_prompt::{self, ScreenState};
 use crate::text_format::hex;
 
 /// 等裝置回答的上限:比 hook 的 `timeout`(24 小時)早兩分鐘結束，逾時由主機服務這邊收尾。
@@ -36,6 +37,7 @@ pub(crate) enum Resolution {
 
 /// 請求的變化(推給訂閱者)。
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)] // 請求本體含畫面判讀內容較大;Change 只經廣播短暫存在,不值得為此多一層 Box
 pub(crate) enum Change {
     Opened(AgentRequest),
     Closed {
@@ -67,6 +69,8 @@ pub(crate) enum Content {
     /// Antigravity 的工具呼叫(`PreToolUse` hook,raychiutw/purrdr.host#207):只有允許一次與拒絕。
     /// hook 在等時 agy 不顯示 TUI 提示，所以只在有裝置收權限請求時才開，最後一個裝置離開就放手。
     AntigravityPermission,
+    /// 沒有 hook 時主機讀畫面判讀出來的選單(raychiutw/purrdr.host#346):回答由主機送按鍵,送鍵前先核對畫面仍是同一個選單。
+    Screen(ScreenState),
 }
 
 /// 回答被接受後，要到哪裡確認結果(提問以對話紀錄為準)。
@@ -90,6 +94,12 @@ pub(crate) enum AnswerFailure {
     TerminalOnly,
     /// 回答本身不合格(請求仍在等)。
     Invalid(String),
+}
+
+fn now_seconds() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| i64::try_from(elapsed.as_secs()).unwrap_or(0))
 }
 
 /// 開一個請求要的資料。
@@ -192,11 +202,10 @@ impl AgentRequests {
             kind: seed.kind,
             pane_id: seed.pane_id,
             session_id: seed.session_id.clone(),
-            opened_at: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |elapsed| i64::try_from(elapsed.as_secs()).unwrap_or(0)),
+            opened_at: now_seconds(),
             permission: seed.permission,
             question: seed.question,
+            source: None,
         };
         let transcript_offset = std::fs::metadata(&seed.transcript_path).map_or(0, |metadata| metadata.len());
         let (resolve, resolution) = oneshot::channel();
@@ -217,9 +226,97 @@ impl AgentRequests {
             answering: false,
             resolve,
         });
+        let pane_id = request.pane_id.clone();
         let _ = self.changes.send(Change::Opened(request));
         drop(state);
+        // 有結構化來源(hook、daemon)的請求出現了:同一個 Pane 畫面來源的請求是重複的,收掉(hook 比畫面判讀晚到時)。
+        self.close_screen_requests(&pane_id, AgentRequestOutcome::Gone);
         Ok(Some((agent_request_id, resolution)))
+    }
+
+    /// 開一個畫面來源的請求(raychiutw/purrdr.host#346):沒有 hook 在等,結束由畫面、Pane 狀態或回答決定。回傳請求識別碼。
+    /// 形狀與 hook 來源相同(核准類是 permission、提問類是 question),只多 `source: screen`。
+    pub fn open_screen(&self, pane_id: &str, session_id: &str, interpretation: screen_prompt::Interpretation) -> io::Result<String> {
+        let mut random = [0u8; 16];
+        getrandom::fill(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
+        let agent_request_id = hex(&random);
+        let (kind, permission, question) = match interpretation.content {
+            screen_prompt::Content::Permission(permission) => (AgentRequestKind::Permission, Some(permission), None),
+            screen_prompt::Content::Question(question) => (AgentRequestKind::Question, None, Some(question)),
+        };
+        let request = AgentRequest {
+            agent_request_id: agent_request_id.clone(),
+            kind,
+            pane_id: pane_id.to_owned(),
+            session_id: session_id.to_owned(),
+            opened_at: now_seconds(),
+            permission,
+            question,
+            source: Some(AgentRequestSource::Screen),
+        };
+        let (resolve, _) = oneshot::channel();
+        let mut state = self.lock();
+        state.open.push(Open {
+            request: request.clone(),
+            content: Content::Screen(interpretation.state),
+            session_id: session_id.to_owned(),
+            tool_name: String::new(),
+            input_digest: String::new(),
+            tool_use_id: None,
+            transcript_path: String::new(),
+            transcript_offset: 0,
+            answering: false,
+            resolve,
+        });
+        let _ = self.changes.send(Change::Opened(request));
+        Ok(agent_request_id)
+    }
+
+    /// 畫面來源請求回答前要核對的東西(不改變請求);不是畫面來源或已結束回 `None`。
+    pub fn screen_snapshot(&self, agent_request_id: &str) -> Option<ScreenState> {
+        let state = self.lock();
+        let open = state.open.iter().find(|open| open.request.agent_request_id == agent_request_id)?;
+        match &open.content {
+            Content::Screen(screen) => Some(screen.clone()),
+            _ => None,
+        }
+    }
+
+    /// 回答被擋下(畫面變了等):放開「正在回答」,請求照舊在等,由畫面監看收掉。
+    pub fn abort_answer(&self, agent_request_id: &str) {
+        if let Some(open) = self.lock().open.iter_mut().find(|open| open.request.agent_request_id == agent_request_id) {
+            open.answering = false;
+        }
+    }
+
+    /// 這個 Pane 有結構化來源(hook、daemon、Antigravity 的提問)的請求在等:不需要畫面判讀。
+    pub fn has_structured_request(&self, pane_id: &str) -> bool {
+        self.lock()
+            .open
+            .iter()
+            .any(|open| open.request.pane_id == pane_id && !matches!(open.content, Content::Screen(_)))
+    }
+
+    /// 這個 Pane 有畫面來源的請求在等。
+    pub fn has_screen_request(&self, pane_id: &str) -> bool {
+        self.lock()
+            .open
+            .iter()
+            .any(|open| open.request.pane_id == pane_id && matches!(open.content, Content::Screen(_)))
+    }
+
+    /// 結束這個 Pane 上畫面來源的請求。
+    pub fn close_screen_requests(&self, pane_id: &str, outcome: AgentRequestOutcome) -> usize {
+        self.close_where(|open| open.request.pane_id == pane_id && matches!(open.content, Content::Screen(_)), outcome)
+    }
+
+    /// 這個請求若是畫面來源的,回它的 Pane(回答時鎖住 Pane 用);其他回 `None`。
+    pub fn screen_pane(&self, agent_request_id: &str) -> Option<String> {
+        self.lock()
+            .open
+            .iter()
+            .find(|open| open.request.agent_request_id == agent_request_id && matches!(open.content, Content::Screen(_)))
+            .map(|open| open.request.pane_id.clone())
     }
 
     /// 裝置回答:`build` 依請求內容檢查並產生要交給 hook 的 JSON;成功就結束請求(先答先贏)。
@@ -238,7 +335,7 @@ impl AgentRequests {
             return Err(AnswerFailure::TerminalOnly);
         }
         let output = build(&target.content).map_err(AnswerFailure::Invalid)?;
-        if matches!(target.content, Content::TerminalQuestion { .. }) {
+        if matches!(target.content, Content::TerminalQuestion { .. } | Content::Screen(_)) {
             // 主機還要送鍵:先佔住，送完(或停手)才由 `finish_answer` 結束，其他裝置才看得到真實結果。
             let target = &mut state.open[index];
             target.answering = true;

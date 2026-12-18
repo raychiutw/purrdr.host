@@ -66,6 +66,10 @@ fn fake_herdr(arguments: &[String]) -> i32 {
     let subcommand = herdr_arguments.iter().position(|argument| argument == "terminal").unwrap();
     let mode = herdr_arguments[subcommand + 2].as_str();
     let target = herdr_arguments[subcommand + 3].as_str();
+    if target == "missing" {
+        eprintln!("sh: herdr: command not found");
+        return 127;
+    }
     if target == "fail" {
         eprintln!("herdr: cannot connect to the herdr server");
         return 3;
@@ -241,7 +245,7 @@ async fn recorded_frames_are_relayed_unchanged_and_input_reaches_herdr() {
     assert_eq!(frames, relayed_frames("01-handshake-echo-release", "t1"));
     assert_eq!(
         closed,
-        json!({"type": "pane.terminal.closed", "stream_id": "t1", "ending": "closed", "reason": "detached"})
+        json!({"type": "pane.terminal.closed", "stream_id": "t1", "ending": "closed", "reason": "detached", "code": "detached"})
     );
     assert_eq!(
         harness.herdr_cli.arguments(),
@@ -311,7 +315,7 @@ async fn takeover_is_passed_to_herdr() {
     );
 }
 
-async fn herdr_close_reason_is_relayed_verbatim() {
+async fn herdr_close_reason_is_relayed_with_its_code() {
     let harness = Harness::start().await;
     let mut client = harness.client().await;
 
@@ -323,8 +327,50 @@ async fn herdr_close_reason_is_relayed_verbatim() {
         json!({
             "type": "pane.terminal.closed", "stream_id": "t1", "ending": "closed",
             "reason": "terminal session control failed: terminal target term_doesnotexist not found",
+            "code": "not_found",
         })
     );
+}
+
+/// 開起 `target`(錄製或合成的 herdr 輸出),收到 `pane.terminal.closed` 為止。
+async fn closed_message(harness: &Harness, request_id: &str, target: &str) -> Value {
+    let mut client = harness.client().await;
+    client.request(open(request_id, target)).await;
+    loop {
+        let message = client.receive().await;
+        if message["type"] == "pane.terminal.closed" {
+            return message;
+        }
+    }
+}
+
+async fn every_recorded_close_reason_carries_its_code() {
+    let harness = Harness::start().await;
+
+    // 錄製:被接管、被拒(別的 client 在操作)、程式結束;合成:認不得的原因(原文保留在 reason,code 是 unknown)。
+    for (index, (fixture, code)) in [
+        ("06-takeover-A", "taken_over"),
+        ("06-takeover-B", "already_attached"),
+        ("14-exited-control", "exited"),
+        ("synthetic-unknown-reason", "unknown"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let closed = closed_message(&harness, &format!("t{index}"), fixture).await;
+        assert_eq!(closed["ending"], "closed", "{fixture}");
+        assert_eq!(closed["code"], code, "{fixture}");
+        assert!(closed["reason"].is_string(), "{fixture}:原文照舊保留給舊版 app");
+    }
+}
+
+async fn disconnects_carry_no_code() {
+    let harness = Harness::start().await;
+
+    let disconnected = closed_message(&harness, "t1", "11-oversize-input-disconnect").await;
+
+    assert_eq!(disconnected["ending"], "disconnected");
+    assert!(disconnected.get("code").is_none());
 }
 
 async fn output_ending_without_terminal_closed_is_a_disconnect() {
@@ -351,6 +397,17 @@ async fn herdr_that_fails_to_start_reports_exit_code_and_stderr() {
     assert_eq!(closed["ending"], "failed");
     assert_eq!(closed["exit_code"], 3);
     assert_eq!(closed["message"], "herdr: cannot connect to the herdr server");
+    assert_eq!(closed["code"], "unknown", "認不得的失敗原因不猜");
+}
+
+async fn herdr_missing_on_the_host_is_reported_as_not_installed() {
+    let harness = Harness::start().await;
+
+    let closed = closed_message(&harness, "t1", "missing").await;
+
+    assert_eq!(closed["ending"], "failed");
+    assert_eq!(closed["exit_code"], 127);
+    assert_eq!(closed["code"], "herdr_not_installed");
 }
 
 async fn missing_herdr_is_reported_as_unavailable() {
@@ -400,7 +457,7 @@ async fn read_only_device_observes_and_cannot_type() {
     assert_eq!(rejected["code"], "read_only_device");
     assert_eq!(
         closed,
-        json!({"type": "pane.terminal.closed", "stream_id": "t1", "ending": "closed", "reason": "detached"})
+        json!({"type": "pane.terminal.closed", "stream_id": "t1", "ending": "closed", "reason": "detached", "code": "detached"})
     );
     assert_eq!(
         harness.herdr_cli.arguments(),
@@ -532,7 +589,16 @@ fn tests() -> Vec<TestCase> {
             Box::pin(page_key_scroll_reaches_herdr_as_page_key())
         }),
         ("takeover_is_passed_to_herdr", || Box::pin(takeover_is_passed_to_herdr())),
-        ("herdr_close_reason_is_relayed_verbatim", || Box::pin(herdr_close_reason_is_relayed_verbatim())),
+        ("herdr_close_reason_is_relayed_with_its_code", || {
+            Box::pin(herdr_close_reason_is_relayed_with_its_code())
+        }),
+        ("every_recorded_close_reason_carries_its_code", || {
+            Box::pin(every_recorded_close_reason_carries_its_code())
+        }),
+        ("herdr_missing_on_the_host_is_reported_as_not_installed", || {
+            Box::pin(herdr_missing_on_the_host_is_reported_as_not_installed())
+        }),
+        ("disconnects_carry_no_code", || Box::pin(disconnects_carry_no_code())),
         ("output_ending_without_terminal_closed_is_a_disconnect", || {
             Box::pin(output_ending_without_terminal_closed_is_a_disconnect())
         }),
