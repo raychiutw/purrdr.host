@@ -2,6 +2,10 @@
 
 主機服務每個版本的更新內容。發行時 Release 頁面會帶上對應版本這一段;發新版前先在最上面加一段 `## <版本>`。
 
+## 0.28.0
+
+- 用 Antigravity 1.6.1 重新驗證提問:題目與選項照舊從對話紀錄讀到;結果多出的「耗時」標頭行不再顯示在對話裡(只去掉結果開頭標頭區塊內的那一行,工具輸出本身的內容不動)。Codex 0.178 的提問改為非同步(送出後立刻回已接受、答案以使用者訊息回來),對話解析不受影響。
+
 ## 0.27.0
 
 - 輸入框的 `/` 選單可以依 Agent 列出該 Agent 自己的 skill(新版 app 在 `slash.list` 請求帶 `per_agent: true` 才啟用,舊版 app 沒帶,Codex、Antigravity 的 Pane 仍照舊回 Claude 的清單):Antigravity(agy)的 Pane 列出使用者層(`~/.agents/skills`、`~/.gemini/config/skills`)與工作資料夾(`.agents/skills`、`.agent/skills`)的 skill,標了 `disable-slash-command` 的不列;Codex 的 Pane 列出 `~/.codex/skills`(含內建)、`~/.agents/skills` 與工作資料夾的 `.agents/skills`,因為 Codex 的 `/` 選單沒有 skill、skill 要用 `$` 叫出,所以每個項目多帶 `prefix: "$"`。只讀 frontmatter 的名稱與說明,路徑限制與排除清單照舊;沒有 skill 回空清單、讀不到的資料夾略過。回應多一個 `agent` 欄位說明這份是哪個 Agent 的,握手的功能清單多一項 `slash_list_agents`;Claude Code 與沒帶 `pane_id` 的行為不變。已知限制:plugin 的 skill 還沒有真實錄製驗證(啟用判斷與命名前綴未知),先不列,錄製後再加;Codex 的 presets(可重複使用的提示詞)格式未知、先不列。
