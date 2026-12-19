@@ -379,6 +379,8 @@ struct ParsedOption {
 
 const CHAT_ABOUT_THIS: &str = "Chat about this";
 const TYPE_SOMETHING: &str = "Type something.";
+/// Antigravity 提問的自行輸入列:按它的數字進入輸入框(有編號、有按鍵),與 Claude 的「Type something.」同一種列。
+const WRITE_IN: &str = "Write-in...";
 
 impl ParsedOption {
     fn is_chat_about_this(&self) -> bool {
@@ -389,10 +391,14 @@ impl ParsedOption {
         self.checked.is_none() && self.keys.is_none() && self.label == TYPE_SOMETHING
     }
 
+    fn is_write_in(&self) -> bool {
+        self.checked.is_none() && self.label == WRITE_IN
+    }
+
     fn row(&self) -> Row {
         if self.checked.is_some() {
             Row::Checkbox
-        } else if self.is_type_something() {
+        } else if self.is_type_something() || self.is_write_in() {
             Row::TypeSomething
         } else if self.is_chat_about_this() {
             Row::Chat
@@ -781,9 +787,22 @@ fn question_lines(first: usize, lines: &[String]) -> Option<(String, usize)> {
 /// 題目一行的文字:Claude Code 的 AskUserQuestion 在題目前加左邊線「│ 」,不是題目內容。
 fn question_text(line: &str) -> String {
     let text = trimmed(line);
-    match text.strip_prefix('│') {
-        Some(rest) => trimmed(rest).to_owned(),
-        None => text.to_owned(),
+    let text = match text.strip_prefix('│') {
+        Some(rest) => trimmed(rest),
+        None => text,
+    };
+    without_question_counter(text).to_owned()
+}
+
+/// Antigravity 的題目前有「Question 1/1: 」計數前綴,不是題目內容。
+fn without_question_counter(text: &str) -> &str {
+    let Some(rest) = text.strip_prefix("Question ") else {
+        return text;
+    };
+    let digits = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit());
+    match rest.split_once(": ") {
+        Some((counter, question)) if counter.split_once('/').is_some_and(|(n, m)| digits(n) && digits(m)) => trimmed(question),
+        _ => text,
     }
 }
 

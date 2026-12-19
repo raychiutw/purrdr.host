@@ -417,6 +417,31 @@ async fn antigravity_waits_for_its_own_question_flow_before_reading_the_screen()
     assert!(fixture.reads() > before, "寬限結束後才讀畫面");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_request_closes_as_answered_on_terminal_when_the_screen_stops_asking() {
+    // 判讀不出的提問(terminal_only 空提問)開著;使用者在終端機答掉後畫面不再是提問、但 Pane 狀態還沒離開 blocked。
+    let fixture = Fixture::start_agent(NOT_A_MENU, "agy").await;
+    let mut device = fixture.device().await;
+    fixture.report("blocked");
+    fixture.pacing.waiting(Pause::Settle).await;
+    fixture.pacing.release(Pause::Settle, 1);
+    fixture.pacing.waiting(Pause::AntigravityGrace).await;
+    fixture.pacing.release(Pause::AntigravityGrace, 1);
+    fixture.pacing.release(Pause::Redetect, 2);
+    let opened = next_of_type(&mut device, "agent_request.opened").await;
+    assert_eq!(opened["agent_request"]["question"]["terminal_only"], true);
+
+    // 畫面換成沒有任何提問(答完了),盯畫面跑一輪。
+    fixture.herdr.set_reply("pane.read", pane_read("> \n  auto · Gemini 4 Neon · medium\n"));
+    fixture.pacing.waiting(Pause::Watch).await;
+    fixture.pacing.release(Pause::Watch, 1);
+    fixture.pacing.entered(Pause::Watch, 2).await; // 這一輪判斷完了(已回到下一輪的等待)
+    // 之後 herdr 才回報離開 blocked:若請求早就收了,第一個 closed 的原因是 answered_on_terminal。
+    fixture.report("working");
+    let closed = next_of_type(&mut device, "agent_request.closed").await;
+    assert_eq!(closed["outcome"], "answered_on_terminal", "{closed}");
+}
+
 // MARK: - 去重
 
 #[tokio::test(flavor = "multi_thread")]
