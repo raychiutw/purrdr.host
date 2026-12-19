@@ -26,6 +26,8 @@ struct Recorder {
     failing: Mutex<HashSet<(String, &'static str)>>,
     /// 還原失敗的 Agent。
     failing_restore: Mutex<HashSet<String>>,
+    /// 設了就讓還原停在這裡,直到測試 `notify_one()`(模擬 herdr 卡住)。
+    restore_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
 }
 
 impl Recorder {
@@ -79,6 +81,10 @@ impl AgentSetupExecutor for Recorder {
     fn restore(&self, agent: AgentKind) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
             self.calls.lock().unwrap().push(format!("restore {}", agent.herdr_name()));
+            let gate = self.restore_gate.lock().unwrap().clone();
+            if let Some(gate) = gate {
+                gate.notified().await;
+            }
             if self.failing_restore.lock().unwrap().contains(agent.herdr_name()) {
                 return Err("restore failed".to_owned());
             }
@@ -235,6 +241,56 @@ async fn revoking_the_last_enabled_device_restores_and_revoking_another_does_not
         .device_id;
     let reply = c.request(json!({"type": "devices.revoke", "request_id": "r2", "device_id": a_id})).await;
     assert_eq!(reply["type"], "devices.revoke.result");
+    // 對帳在背景做;任何請求開頭都會對帳,所以讀一次狀態後結果是確定的。
+    status(&mut c).await;
+    assert_eq!(harness.recorder.calls(), ["install claude", "restore claude"]);
+}
+
+#[tokio::test]
+async fn revoking_over_http_also_drops_the_device() {
+    let harness = Harness::start().await;
+    let (token_b, _) = harness.second_device("iPad");
+    let mut a = harness.client(&harness.service.device_token).await;
+    let mut b = harness.client(&token_b).await;
+    enable(&mut a, "claude").await;
+    enable(&mut b, "claude").await;
+
+    // POST /v1/revoke:b 撤銷自己,a 還在用。
+    let (code, _) = support::http_request(&harness.service, "POST", "/v1/revoke", Some(&token_b), None).await;
+    assert_eq!(code, 204);
+    assert_eq!(agent(&status(&mut a).await, "claude")["device_count"], 1);
+    assert_eq!(harness.recorder.calls(), ["install claude"]);
+
+    // a 也經 HTTP 撤銷:它是最後一支,還原。
+    let mut c = harness.client(&harness.second_device("Mac").0).await;
+    let (code, _) = support::http_request(&harness.service, "POST", "/v1/revoke", Some(&harness.service.device_token), None).await;
+    assert_eq!(code, 204);
+    status(&mut c).await;
+    assert_eq!(harness.recorder.calls(), ["install claude", "restore claude"]);
+}
+
+#[tokio::test]
+async fn the_revoke_reply_does_not_wait_for_a_stuck_restore() {
+    let harness = Harness::start().await;
+    let (token_b, id_b) = harness.second_device("iPad");
+    let mut a = harness.client(&harness.service.device_token).await;
+    let mut b = harness.client(&token_b).await;
+    enable(&mut b, "claude").await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *harness.recorder.restore_gate.lock().unwrap() = Some(gate.clone());
+
+    // b 是唯一啟用的裝置;a 撤銷 b 會觸發還原,還原卡在 gate。撤銷結果仍然先回來(卡住會逾時失敗,不是掛住)。
+    let reply = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        a.request(json!({"type": "devices.revoke", "request_id": "r", "device_id": id_b})),
+    )
+    .await
+    .expect("撤銷回覆不該被還原擋住");
+    assert_eq!(reply["type"], "devices.revoke.result");
+
+    // 放行後,還原只做一次。
+    gate.notify_one();
+    status(&mut a).await;
     assert_eq!(harness.recorder.calls(), ["install claude", "restore claude"]);
 }
 
@@ -375,6 +431,48 @@ async fn registering_on_upgrade_is_the_same_as_enabling_each_agent() {
     assert_eq!(agent(&reply, "claude")["enabled"], true);
     assert_eq!(agent(&reply, "codex")["enabled"], true);
     assert_eq!(agent(&reply, "grok")["enabled"], false);
+}
+
+#[tokio::test]
+async fn registering_a_list_gives_the_same_result_as_enabling_one_by_one_and_resending_changes_nothing() {
+    let one_by_one = Harness::start().await;
+    let mut a = one_by_one.client(&one_by_one.service.device_token).await;
+    enable(&mut a, "claude").await;
+    let expected = enable(&mut a, "codex").await;
+
+    let registered = Harness::start().await;
+    let mut b = registered.client(&registered.service.device_token).await;
+    let register = json!({"type": "agent_activation.register", "request_id": "r", "agents": ["claude", "codex"]});
+    let first = b.request(register.clone()).await;
+    let resent = b.request(register).await;
+
+    assert_eq!(registered.recorder.calls(), one_by_one.recorder.calls());
+    assert_eq!(first["agents"], {
+        let mut agents = expected["agents"].clone();
+        for entry in agents.as_array_mut().unwrap() {
+            // 一次登記兩種:restart_required 與逐一啟用時各自的回覆一樣都只在新裝好時為 true。
+            entry["restart_required"] = first["agents"].as_array().unwrap().iter().find(|e| e["agent"] == entry["agent"]).unwrap()["restart_required"].clone();
+        }
+        agents
+    });
+    // 重送同一份:不重裝、不重記。
+    assert_eq!(registered.recorder.calls(), ["install claude", "install codex"]);
+    assert_eq!(agent(&resent, "claude")["device_count"], 1);
+    assert_eq!(agent(&resent, "codex")["device_count"], 1);
+    assert_eq!(agent(&resent, "claude")["restart_required"], false);
+}
+
+#[tokio::test]
+async fn the_unknown_agent_message_lists_every_agent_the_host_knows() {
+    let harness = Harness::start().await;
+    let mut a = harness.client(&harness.service.device_token).await;
+
+    let reply = enable(&mut a, "gemini").await;
+
+    let message = reply["message"].as_str().unwrap();
+    for kind in AgentKind::ALL {
+        assert!(message.contains(kind.herdr_name()), "{message}");
+    }
 }
 
 #[tokio::test]

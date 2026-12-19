@@ -1,7 +1,7 @@
 # ADR-0033:啟用 Agent 由主機記錄啟用裝置,最後一支停用才還原
 
 日期:2026-12-19
-狀態:已決定,Claude Code 端到端已實作(purrdr.host#378);Codex、Antigravity 的項目由 #379、#380 接進同一張表(上層 spec 為 raychiutw/purrdr.host#377;app 端見 raychiutw/purrdr.ios#1483,詞彙「啟用 Agent」在 purrdr.ios 的 GLOSSARY)。
+狀態:已決定,Claude Code 端到端已實作(purrdr.host#378);Codex、Antigravity 的項目由 #379 接進同一張表(上層 spec 為 raychiutw/purrdr.host#377;app 端見 raychiutw/purrdr.ios#1483,詞彙「啟用 Agent」在 purrdr.ios 的 GLOSSARY)。
 
 ## 背景
 
@@ -12,9 +12,9 @@
 - **主機記錄「哪些裝置啟用了哪些 Agent」**,app 只送「這支裝置啟用／停用某種 Agent」(`agent_activation.enable`／`disable`,寫入類;`register` 是升級時一次登記;`status` 唯讀)。由主機決定要不要動主機上的設定。
 - **第一支裝置啟用時**把該 Agent 需要的設定全部裝好;中間的啟用與停用只改紀錄;**最後一支停用(或被撤銷)才全部還原**。還原沿用各項既有的安裝紀錄,只還原 Purrdr 加的部分,使用者自己裝的不動。
 - **只算已配對、已核准、未撤銷的裝置,不看當下有沒有連線**:一支手機放著沒開,它的啟用仍被算進去,不會因為離線就被當作沒人用。
-- **撤銷一律經「與裝置清單對帳」**:`device.revoke_self`、`POST /v1/revoke`、`devices.revoke` 撤銷後對帳;主機上的 `purrdr revoke`(另一個程序,收不到通知)在下一次任何 `agent_activation.*` 請求開頭對帳。不在「已配對、已核准、未撤銷」清單裡的裝置視同被撤銷,它若是最後一支就在那時還原。讀不到裝置檔時不對帳(不把暫時的讀取錯誤當成全部被撤銷)。
+- **撤銷一律經「與裝置清單對帳」**:`device.revoke_self`、`POST /v1/revoke`、`devices.revoke` 撤銷後對帳;主機上的 `purrdr revoke`(另一個程序,收不到通知)在下一次任何 `agent_activation.*` 請求開頭對帳。不在「已配對、已核准、未撤銷」清單裡的裝置視同被撤銷,它若是最後一支就在那時還原。撤銷路徑先回撤銷結果、對帳在背景做,herdr 安裝或還原卡住不會拖慢撤銷回覆;對帳失敗只記主機服務 log(不含使用者資料),下次請求再試。讀不到裝置檔時不對帳(不把暫時的讀取錯誤當成全部被撤銷)。
 - **舊版 app 的裝置不算**:舊版 app 不登記,所以它在主機上開的設定(例如 hook)不計數;第一支新版裝置啟用時,已裝好的項目視為完成、不重寫(沿用該項既有的「已裝好就略過」),之後最後一支停用時才會一併還原。
-- **單項失敗不影響其他項**,失敗項在回覆裡帶原因碼,啟用紀錄照樣保留;已啟用但某項沒裝好時再送一次啟用就是「再試一次」,只補沒裝好的(設定都好時重複啟用不重裝)。還原失敗的 Agent 記在「待還原」,下一次對帳再試。
+- **單項失敗不影響其他項**,失敗項在回覆裡帶原因碼,啟用紀錄照樣保留;已啟用但某項沒裝好時再送一次啟用就是「再試一次」,只補沒裝好的(設定都好時重複啟用不重裝)。還原失敗的 Agent 記在「待還原」,**任何** `agent_activation.*` 請求(含唯讀的 `status`)開頭都會對帳並重試待還原清單。
 - **狀態機是純值**(`agent_activation`):輸入事件(啟用、停用、對帳、還原結果),輸出決策(安裝、還原);持久化在狀態資料夾的 `agent-activations.json`(原子寫入,壞了回 `host_write_failed`、不覆寫)。實際安裝與還原由執行器(`agent_setup::AgentSetupExecutor`)呼叫既有模組,測試換成記錄呼叫的替身。所有操作在同一把鎖底下,兩支裝置交錯操作時只裝一次、只撤一次。
 - **舊訊息保留**:`agent_integration.*`、`claude_hooks.*`、`antigravity_hooks.*`、`antigravity_usage.*`、`codex_pane_title.*`、`codex_launcher.*` 不動,給舊版 app;`welcome.features` 的 `agent_activation` 宣告新訊息,沒宣告的舊主機服務 app 不送。
 

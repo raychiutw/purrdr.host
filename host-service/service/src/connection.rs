@@ -1470,7 +1470,7 @@ impl SharedHandlers {
                 // 撤銷的 app 金鑰立刻從房間清單移除(ADR-0032),先於回覆。
                 self.relay.publish_app_keys().await;
                 // 撤銷的裝置不再算啟用中的裝置;它是最後一支就還原(#378)。
-                self.agent_setup.reconcile(&self.devices).await;
+                self.agent_setup.reconcile_in_background(&self.devices);
                 self.send(ServerMessage::DeviceRevokeSelfResult(DeviceRevokeSelfResult {
                     request_id,
                     device_id: device.device_id.clone(),
@@ -1517,7 +1517,7 @@ impl SharedHandlers {
                 self.relay.publish_app_keys().await;
                 // 待核准的請求從沒啟用過 Agent,不必對帳(也不拖慢結果,核准端先收到結果再收到 closed)。
                 if !cancelled_pending {
-                    self.agent_setup.reconcile(&self.devices).await;
+                    self.agent_setup.reconcile_in_background(&self.devices);
                 }
                 self.audit.record(
                     AuditEvent::Revoked {

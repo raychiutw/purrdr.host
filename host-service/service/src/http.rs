@@ -347,7 +347,7 @@ async fn revoke_self(State(context): State<ServiceContext>, headers: HeaderMap) 
     {
         Ok(()) => {
             // 撤銷的裝置不再算啟用中的裝置;它是最後一支就還原(#378)。
-            context.agent_setup.reconcile(&context.devices).await;
+            context.agent_setup.reconcile_in_background(&context.devices);
             // 撤銷的 app 金鑰立刻從房間清單移除(ADR-0032)。
             context.relay.publish_app_keys().await;
             StatusCode::NO_CONTENT.into_response()

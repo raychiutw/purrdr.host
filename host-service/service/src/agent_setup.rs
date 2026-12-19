@@ -132,21 +132,22 @@ impl SystemAgentSetup {
         ItemReport::failed(item, failure.code, self.summary(&failure.message))
     }
 
-    async fn integration_report(&self, agent: AgentKind) -> ItemReport {
-        match self.integration().views().await {
-            Ok(views) => {
-                let state = views.iter().find(|view| view.agent == agent.herdr_name()).map(|view| view.state);
-                match state {
-                    Some(AgentIntegrationState::Current | AgentIntegrationState::Outdated) => {
-                        ItemReport::new(SetupItem::AgentIntegration, AgentActivationItemState::Installed)
-                    }
-                    Some(AgentIntegrationState::Unsupported) => ItemReport::new(SetupItem::AgentIntegration, AgentActivationItemState::NotApplicable),
-                    _ => ItemReport::new(SetupItem::AgentIntegration, AgentActivationItemState::NotInstalled),
-                }
-            }
+    /// 整合那項的狀態:herdr 的整合清單裡這種 Agent 的那一行(讀不到清單帶原因)。
+    fn integration_item(&self, agent: AgentKind, views: &Result<Vec<crate::protocol::AgentIntegration>, SetupFailure>) -> ItemReport {
+        let item = SetupItem::AgentIntegration;
+        match views {
             // 讀不到(herdr 找不到、太舊):不知道裝了沒有,帶原因讓 app 顯示。
-            Err(failure) => self.failure_report(SetupItem::AgentIntegration, &failure),
+            Err(failure) => self.failure_report(item, failure),
+            Ok(views) => match views.iter().find(|view| view.agent == agent.herdr_name()).map(|view| view.state) {
+                Some(AgentIntegrationState::Current | AgentIntegrationState::Outdated) => ItemReport::new(item, AgentActivationItemState::Installed),
+                Some(AgentIntegrationState::Unsupported) => ItemReport::new(item, AgentActivationItemState::NotApplicable),
+                _ => ItemReport::new(item, AgentActivationItemState::NotInstalled),
+            },
         }
+    }
+
+    async fn integration_report(&self, agent: AgentKind) -> ItemReport {
+        self.integration_item(agent, &self.integration().views().await)
     }
 
     fn hook_report(&self) -> ItemReport {
@@ -190,16 +191,9 @@ impl AgentSetupExecutor for SystemAgentSetup {
             for agent in agents {
                 let mut reports = Vec::new();
                 for item in items_for(agent) {
-                    reports.push(match (item, &integration) {
-                        (SetupItem::AgentIntegration, Err(failure)) => self.failure_report(*item, failure),
-                        (SetupItem::AgentIntegration, Ok(views)) => match views.iter().find(|view| view.agent == agent.herdr_name()).map(|view| view.state) {
-                            Some(AgentIntegrationState::Current | AgentIntegrationState::Outdated) => {
-                                ItemReport::new(*item, AgentActivationItemState::Installed)
-                            }
-                            Some(AgentIntegrationState::Unsupported) => ItemReport::new(*item, AgentActivationItemState::NotApplicable),
-                            _ => ItemReport::new(*item, AgentActivationItemState::NotInstalled),
-                        },
-                        (SetupItem::ClaudeHook, _) => self.hook_report(),
+                    reports.push(match item {
+                        SetupItem::AgentIntegration => self.integration_item(agent, &integration),
+                        SetupItem::ClaudeHook => self.hook_report(),
                     });
                 }
                 all.push((agent, reports));
@@ -270,6 +264,7 @@ pub(crate) struct AgentSetup {
     executor: Arc<dyn AgentSetupExecutor>,
     /// 所有操作排隊:同一時間只有一個在讀登記、決定、安裝或還原。
     lock: Arc<tokio::sync::Mutex<()>>,
+    log: crate::service_log::ServiceLog,
 }
 
 /// 一次操作中某種 Agent 的安裝結果(失敗的項目蓋過之後讀到的現況,app 才看得到原因)。
@@ -285,8 +280,22 @@ enum Rejection {
     Store(String),
 }
 
+impl Rejection {
+    fn describe(&self) -> String {
+        match self {
+            Rejection::InvalidAgent => "unknown agent".to_owned(),
+            Rejection::Store(message) => message.clone(),
+        }
+    }
+}
+
 fn parse_agent(name: &str) -> Result<AgentKind, Rejection> {
     AgentKind::ALL.into_iter().find(|kind| kind.herdr_name() == name).ok_or(Rejection::InvalidAgent)
+}
+
+fn invalid_agent_message() -> String {
+    let names: Vec<&str> = AgentKind::ALL.iter().map(|kind| kind.herdr_name()).collect();
+    format!("agent must be one of {}", names.join(", "))
 }
 
 fn needs_repair(reports: &[ItemReport]) -> bool {
@@ -296,11 +305,12 @@ fn needs_repair(reports: &[ItemReport]) -> bool {
 }
 
 impl AgentSetup {
-    pub fn new(state_directory: &Path, executor: Arc<dyn AgentSetupExecutor>) -> Self {
+    pub fn new(state_directory: &Path, executor: Arc<dyn AgentSetupExecutor>, log: crate::service_log::ServiceLog) -> Self {
         AgentSetup {
             store: ActivationStore::new(state_directory),
             executor,
             lock: Arc::new(tokio::sync::Mutex::new(())),
+            log,
         }
     }
 
@@ -417,12 +427,22 @@ impl AgentSetup {
             .collect()
     }
 
-    /// 裝置被撤銷後呼叫:與裝置清單對帳,最後一支啟用的裝置不在了就還原。
+    /// 裝置被撤銷後呼叫:與裝置清單對帳,最後一支啟用的裝置不在了就還原。失敗只記 log(不含使用者資料),下次請求再試。
     pub async fn reconcile(&self, devices: &DeviceStore) {
         let _serial = self.lock.lock().await;
-        if let Ok(mut activations) = self.store.load() {
-            let _ = self.reconcile_locked(&mut activations, devices).await;
+        let result = match self.store.load() {
+            Ok(mut activations) => self.reconcile_locked(&mut activations, devices).await,
+            Err(failure) => Err(Rejection::Store(failure.0)),
+        };
+        if let Err(rejection) = result {
+            self.log.record(&format!("agent activation reconcile failed: {}", rejection.describe()));
         }
+    }
+
+    /// 撤銷的回覆先送出,對帳放到背景做:herdr 安裝或還原卡住不會拖慢撤銷回覆。
+    pub fn reconcile_in_background(&self, devices: &DeviceStore) {
+        let (setup, devices) = (self.clone(), devices.clone());
+        tokio::spawn(async move { setup.reconcile(&devices).await });
     }
 
     /// 一次操作:對帳、依序做每個啟用或停用、回所有 Agent 的最新狀態。
@@ -475,11 +495,7 @@ impl AgentSetup {
         };
         match self.run(device, devices, &operations).await {
             Ok(agents) => build(request_id, agents),
-            Err(Rejection::InvalidAgent) => error(
-                Some(request_id),
-                ErrorCode::InvalidMessage,
-                "agent must be one of claude, codex, grok, agy, pi, omp",
-            ),
+            Err(Rejection::InvalidAgent) => error(Some(request_id), ErrorCode::InvalidMessage, &invalid_agent_message()),
             Err(Rejection::Store(message)) => error(Some(request_id), ErrorCode::HostWriteFailed, &message),
         }
     }

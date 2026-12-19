@@ -459,6 +459,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         config
             .agent_setup
             .unwrap_or_else(|| std::sync::Arc::new(agent_setup::SystemAgentSetup::new(config.herdr_cli.clone(), config.transcripts.clone()))),
+        log.clone(),
     );
     let context = http::ServiceContext {
         agent_setup,
