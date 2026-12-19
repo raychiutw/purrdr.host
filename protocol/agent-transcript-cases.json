@@ -3594,6 +3594,114 @@
           ]
         }
       ]
+    },
+    {
+      "name": "Codex:錄製的 0.178.0 非同步提問(request_user_input_async 立刻回 accepted、答案以問題回覆的使用者訊息回來;task_started／task_complete 不顯示)",
+      "agent": "codex",
+      "lines": [
+        "{\"timestamp\": \"2026-12-19T14:45:56.857Z\", \"ordinal\": 25, \"type\": \"event_msg\", \"payload\": {\"type\": \"task_started\", \"turn_attribution\": {\"turn_id\": \"00000000-0000-4000-8000-000000000005\", \"turn_trigger\": \"user\", \"parent_turn_id\": null, \"initiating_agent_path\": null, \"root_turn_id\": \"00000000-0000-4000-8000-000000000005\"}, \"turn_id\": \"00000000-0000-4000-8000-000000000005\", \"root_turn_id\": \"00000000-0000-4000-8000-000000000005\", \"started_at\": 1797691556, \"model_context_window\": 258400, \"collaboration_mode_kind\": \"plan\"}}",
+        "{\"timestamp\": \"2026-12-19T14:45:56.995Z\", \"ordinal\": 29, \"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"id\": \"msg_00000000-0000-4000-8000-000000000006\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"Use the request_user_input tool exactly once to ask me one single-select question: \\\"Which pet do you prefer?\\\" with options \\\"Cat\\\", \\\"Dog\\\", \\\"Fish\\\". Do nothing else; after I answer, reply with my answer.\"}]}}",
+        "{\"timestamp\": \"2026-12-19T14:45:58.414Z\", \"ordinal\": 31, \"type\": \"response_item\", \"payload\": {\"type\": \"function_call\", \"status\": \"completed\", \"id\": \"fc_0d841c139a97a951016b2698a5daec87d19b5a7a7527acf182\", \"name\": \"request_user_input_async\", \"arguments\": \"{\\\"questions\\\":[{\\\"title\\\":\\\"Which pet do you prefer?\\\",\\\"options\\\":[\\\"Cat\\\",\\\"Dog\\\",\\\"Fish\\\"]}]}\", \"call_id\": \"call_bf8abc60f2cb4d6da80d7c7d54a48d30\"}}",
+        "{\"timestamp\": \"2026-12-19T14:45:58.461Z\", \"ordinal\": 34, \"type\": \"response_item\", \"payload\": {\"type\": \"function_call_output\", \"id\": \"fco_00000000-0000-4000-8000-000000000007\", \"call_id\": \"call_bf8abc60f2cb4d6da80d7c7d54a48d30\", \"output\": \"{\\\"accepted\\\":true}\"}}",
+        "{\"timestamp\": \"2026-12-19T14:46:00.044Z\", \"ordinal\": 38, \"type\": \"response_item\", \"payload\": {\"type\": \"function_call\", \"status\": \"completed\", \"id\": \"fc_0d841c139a97a951016b2698a7bd8087d1955695a65d667649\", \"name\": \"sleep\", \"namespace\": \"clock\", \"arguments\": \"{\\\"duration_ms\\\":43200000}\", \"call_id\": \"call_51d2f200db1b4c3ca9136a849fff1a17\"}}",
+        "{\"timestamp\": \"2026-12-19T14:46:34.869Z\", \"ordinal\": 41, \"type\": \"response_item\", \"payload\": {\"type\": \"function_call_output\", \"id\": \"fco_00000000-0000-4000-8000-000000000008\", \"call_id\": \"call_51d2f200db1b4c3ca9136a849fff1a17\", \"output\": \"Wall time: 34.7568 seconds\\nSleep interrupted by new input.\"}}",
+        "{\"timestamp\": \"2026-12-19T14:46:34.893Z\", \"ordinal\": 43, \"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"id\": \"msg_00000000-0000-4000-8000-000000000009\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"<send_user_message_question_reply>\\n[{\\\"answer\\\":\\\"Dog\\\",\\\"question\\\":\\\"Which pet do you prefer?\\\",\\\"questionItemId\\\":\\\"[\\\\\\\"request_user_input_async\\\\\\\",\\\\\\\"call_bf8abc60f2cb4d6da80d7c7d54a48d30\\\\\\\",0]\\\"}]\\n</send_user_message_question_reply>\"}]}}",
+        "{\"timestamp\": \"2026-12-19T14:46:36.131Z\", \"ordinal\": 46, \"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"status\": \"completed\", \"id\": \"msg_0d841c139a97a951016b2698cbf23887d1a693ad9c66b1485e\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Dog\", \"annotations\": [], \"logprobs\": []}], \"phase\": \"final_answer\"}}"
+      ],
+      "messages": [
+        {
+          "id": "codex:2026-12-19T14:45:56.995Z:cef69c423a9b423e",
+          "role": "user",
+          "date": "2026-12-19T14:45:56.995Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "Use the request_user_input tool exactly once to ask me one single-select question: \"Which pet do you prefer?\" with options \"Cat\", \"Dog\", \"Fish\". Do nothing else; after I answer, reply with my answer."
+            }
+          ]
+        },
+        {
+          "id": "codex:2026-12-19T14:45:58.414Z:a69d966dba70e2cc",
+          "role": "assistant",
+          "date": "2026-12-19T14:45:58.414Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "toolCall",
+              "id": "call_bf8abc60f2cb4d6da80d7c7d54a48d30",
+              "name": "request_user_input_async",
+              "input": "questions: [{\"options\":[\"Cat\",\"Dog\",\"Fish\"],\"title\":\"Which pet do you prefer?\"}]"
+            }
+          ]
+        },
+        {
+          "id": "codex:2026-12-19T14:45:58.461Z:ba3c78b257fb3d2a",
+          "role": "user",
+          "date": "2026-12-19T14:45:58.461Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "toolResult",
+              "callId": "call_bf8abc60f2cb4d6da80d7c7d54a48d30",
+              "text": "{\"accepted\":true}",
+              "isError": false
+            }
+          ]
+        },
+        {
+          "id": "codex:2026-12-19T14:46:00.044Z:ba50d6b4822ff272",
+          "role": "assistant",
+          "date": "2026-12-19T14:46:00.044Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "toolCall",
+              "id": "call_51d2f200db1b4c3ca9136a849fff1a17",
+              "name": "sleep",
+              "input": "duration_ms: 43200000"
+            }
+          ]
+        },
+        {
+          "id": "codex:2026-12-19T14:46:34.869Z:4c77e487ba38c30",
+          "role": "user",
+          "date": "2026-12-19T14:46:34.869Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "toolResult",
+              "callId": "call_51d2f200db1b4c3ca9136a849fff1a17",
+              "text": "Wall time: 34.7568 seconds\nSleep interrupted by new input.",
+              "isError": false
+            }
+          ]
+        },
+        {
+          "id": "codex:2026-12-19T14:46:34.893Z:ad075cda4b100475",
+          "role": "user",
+          "date": "2026-12-19T14:46:34.893Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "[{\"answer\":\"Dog\",\"question\":\"Which pet do you prefer?\",\"questionItemId\":\"[\\\"request_user_input_async\\\",\\\"call_bf8abc60f2cb4d6da80d7c7d54a48d30\\\",0]\"}]"
+            }
+          ]
+        },
+        {
+          "id": "codex:2026-12-19T14:46:36.131Z:c4ae9401f36d15ba",
+          "role": "assistant",
+          "date": "2026-12-19T14:46:36.131Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "Dog"
+            }
+          ]
+        }
+      ]
     }
   ]
 }
