@@ -129,12 +129,12 @@ fn arguments(call: &Map<String, Value>) -> Map<String, Value> {
         .collect()
 }
 
-/// 去掉開頭的 `Created At: …`／`Completed At: …` 行,CRLF 換成 LF,再修剪。
+/// 去掉開頭的 `Created At: …`／`Completed At: …`／`Duration: …`(1.6.1 起才有)行,CRLF 換成 LF,再修剪。
 fn output(content: &str) -> String {
     let normalized = content.replace("\r\n", "\n");
     let lines: Vec<&str> = normalized
         .split('\n')
-        .skip_while(|line| line.starts_with("Created At: ") || line.starts_with("Completed At: "))
+        .skip_while(|line| line.starts_with("Created At: ") || line.starts_with("Completed At: ") || line.starts_with("Duration: "))
         .collect();
     lines.join("\n").trim().to_owned()
 }
