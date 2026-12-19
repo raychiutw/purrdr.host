@@ -531,6 +531,19 @@ impl CodexTitleSetting {
         Ok((true, None, self.reread(&journal)?))
     }
 
+    /// 啟用 Agent 用:設定檔現況(讀不到、壞掉算被鎖住)與安裝、還原;原因碼與訊息一併給。
+    pub(crate) fn activation_status(&self) -> Result<CodexPaneTitleSetting, (&'static str, String)> {
+        self.status().map_err(|failure| failure.code_and_message())
+    }
+
+    pub(crate) fn activation_install(&self) -> Result<CodexPaneTitleSetting, (&'static str, String)> {
+        self.install().map_err(|failure| failure.code_and_message())
+    }
+
+    pub(crate) fn activation_restore(&self) -> Result<(), (&'static str, String)> {
+        self.restore().map(|_| ()).map_err(|failure| failure.code_and_message())
+    }
+
     pub fn handle(&self, message: ClientMessage) -> ServerMessage {
         match message {
             ClientMessage::CodexPaneTitleStatus(request) => match self.status() {
@@ -558,6 +571,20 @@ impl CodexTitleSetting {
                 Err(failure) => failure_reply(request.request_id, failure),
             },
             _ => error(None, ErrorCode::InternalError, "not a Codex pane title request"),
+        }
+    }
+}
+
+impl Failure {
+    /// 啟用 Agent 用:原因碼與訊息。
+    fn code_and_message(&self) -> (&'static str, String) {
+        match self {
+            Failure::ConfigNotFound(message) => ("codex_pane_title_config_not_found", message.clone()),
+            Failure::Unsafe(message) => ("codex_pane_title_config_unsafe", message.clone()),
+            Failure::PermissionDenied(message) => ("codex_pane_title_permission_denied", message.clone()),
+            Failure::Failed(message) => ("codex_pane_title_failed", message.clone()),
+            Failure::JournalFailed(message) => ("host_write_failed", message.clone()),
+            Failure::Internal(message) => ("internal_error", message.clone()),
         }
     }
 }

@@ -546,3 +546,220 @@ async fn a_hook_installed_by_the_old_app_counts_as_done_and_is_not_rewritten() {
     let restored = std::fs::read_to_string(home.path().join(".claude/settings.json")).unwrap_or_default();
     assert!(!restored.contains("purrdr-host-service claude-hook"));
 }
+
+// MARK: - 各種 Agent 的安裝清單(#379)
+
+#[test]
+fn every_agent_has_its_own_install_list() {
+    let expected: [(AgentKind, &[&str]); 6] = [
+        (AgentKind::Claude, &["agent_integration", "claude_hook"]),
+        (AgentKind::Codex, &["agent_integration", "codex_pane_title"]),
+        (AgentKind::Antigravity, &["agent_integration", "antigravity_approval", "antigravity_usage"]),
+        (AgentKind::Grok, &["agent_integration"]),
+        (AgentKind::Pi, &["agent_integration"]),
+        (AgentKind::Omp, &["agent_integration"]),
+    ];
+    // 表要涵蓋主機認得的每一種 Agent。
+    assert_eq!(expected.len(), AgentKind::ALL.len());
+    for (agent, names) in expected {
+        let actual: Vec<&str> = items_for(agent).iter().map(|item| item.name()).collect();
+        assert_eq!(actual, names, "{}", agent.herdr_name());
+    }
+}
+
+/// 用真的安裝模組、暫存家目錄的主機服務(herdr 指到不存在的程式:整合那項會失敗並回原因,不碰真的 herdr)。
+struct RealSetup {
+    home: tempfile::TempDir,
+    _herdr: FakeHerdr,
+    _service: TestHostService,
+    client: TestClient,
+}
+
+impl RealSetup {
+    async fn start() -> RealSetup {
+        let home = tempfile::tempdir().unwrap();
+        let transcripts = TranscriptEnvironment {
+            home: Some(home.path().to_owned()),
+            codex_home: Some(home.path().join(".codex")),
+            claude_managed_settings: Some(home.path().join("managed/managed-settings.json")),
+            ..TranscriptEnvironment::default()
+        };
+        let executor = Arc::new(SystemAgentSetup::new(
+            HerdrCli::at_path("/nonexistent/herdr".into(), Vec::new()),
+            transcripts.clone(),
+        ));
+        let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
+        let service = start_service_with_agent_setup_and_transcripts(herdr.socket.clone(), transcripts, executor).await;
+        let mut client = TestClient::connect(&service).await;
+        client
+            .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.61.0"}))
+            .await;
+        RealSetup {
+            home,
+            _herdr: herdr,
+            _service: service,
+            client,
+        }
+    }
+
+    fn path(&self, relative: &str) -> std::path::PathBuf {
+        self.home.path().join(relative)
+    }
+}
+
+fn item<'a>(reply: &'a Value, agent_name: &str, name: &str) -> &'a Value {
+    agent(reply, agent_name)["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["item"] == name)
+        .unwrap_or_else(|| panic!("沒有 {name}:{reply}"))
+}
+
+#[tokio::test]
+async fn enabling_codex_adds_the_title_setting_without_asking_and_disabling_takes_only_that_out() {
+    let mut setup = RealSetup::start().await;
+    std::fs::create_dir_all(setup.path(".codex")).unwrap();
+    std::fs::write(setup.path(".codex/config.toml"), "model = \"gpt-5\"\n").unwrap();
+
+    let reply = enable(&mut setup.client, "codex").await;
+
+    assert_eq!(item(&reply, "codex", "codex_pane_title")["state"], "installed");
+    assert_eq!(reply["agents"].as_array().unwrap().len(), AgentKind::ALL.len());
+    assert!(std::fs::read_to_string(setup.path(".codex/config.toml")).unwrap().contains("thread-id"));
+    assert_eq!(agent(&reply, "codex")["restart_required"], true);
+
+    disable(&mut setup.client, "codex").await;
+
+    let restored = std::fs::read_to_string(setup.path(".codex/config.toml")).unwrap();
+    assert!(!restored.contains("thread-id"), "{restored}");
+    assert!(restored.contains("model = \"gpt-5\""));
+}
+
+#[tokio::test]
+async fn a_title_setting_the_user_set_themselves_is_left_alone_on_disable() {
+    let mut setup = RealSetup::start().await;
+    std::fs::create_dir_all(setup.path(".codex")).unwrap();
+    let mine = "[tui]\nterminal_title = [\"project\", \"thread-id\"]\n";
+    std::fs::write(setup.path(".codex/config.toml"), mine).unwrap();
+
+    let reply = enable(&mut setup.client, "codex").await;
+    assert_eq!(item(&reply, "codex", "codex_pane_title")["state"], "installed");
+    disable(&mut setup.client, "codex").await;
+
+    assert_eq!(std::fs::read_to_string(setup.path(".codex/config.toml")).unwrap(), mine);
+}
+
+#[tokio::test]
+async fn a_locked_codex_config_is_reported_for_that_item_and_the_activation_stays() {
+    let mut setup = RealSetup::start().await;
+    std::fs::create_dir_all(setup.path(".codex")).unwrap();
+    let broken = "this is = = not toml";
+    std::fs::write(setup.path(".codex/config.toml"), broken).unwrap();
+
+    let reply = enable(&mut setup.client, "codex").await;
+
+    let title = item(&reply, "codex", "codex_pane_title");
+    assert_eq!((title["state"].as_str(), title["reason"].as_str()), (Some("locked"), Some("settings_locked")));
+    // 其他項照常處理(這裡整合因 herdr 不存在失敗,但沒有被這一項拖累)、啟用紀錄保留。
+    assert_eq!(item(&reply, "codex", "agent_integration")["reason"], "agent_integration_herdr_not_found");
+    assert_eq!(agent(&reply, "codex")["enabled"], true);
+    assert_eq!(std::fs::read_to_string(setup.path(".codex/config.toml")).unwrap(), broken);
+}
+
+#[tokio::test]
+async fn enabling_antigravity_installs_hook_and_usage_and_disabling_keeps_the_users_own_hooks() {
+    let mut setup = RealSetup::start().await;
+    std::fs::create_dir_all(setup.path(".gemini/config")).unwrap();
+    std::fs::create_dir_all(setup.path(".gemini/antigravity-cli")).unwrap();
+    let mine = json!({"my-hook": {"PreToolUse": [{"matcher": "x", "hooks": [{"type": "command", "command": "echo hi"}]}]}});
+    std::fs::write(setup.path(".gemini/config/hooks.json"), mine.to_string()).unwrap();
+
+    let reply = enable(&mut setup.client, "agy").await;
+
+    assert_eq!(item(&reply, "agy", "antigravity_approval")["state"], "installed");
+    assert_eq!(item(&reply, "agy", "antigravity_usage")["state"], "installed");
+    let hooks: Value = serde_json::from_slice(&std::fs::read(setup.path(".gemini/config/hooks.json")).unwrap()).unwrap();
+    assert!(hooks.get("purrdr-phone-approval").is_some() && hooks.get("my-hook").is_some());
+    assert!(std::fs::read_to_string(setup.path(".gemini/antigravity-cli/settings.json")).unwrap().contains("statusLine"));
+
+    disable(&mut setup.client, "agy").await;
+
+    let hooks: Value = serde_json::from_slice(&std::fs::read(setup.path(".gemini/config/hooks.json")).unwrap()).unwrap();
+    assert_eq!(hooks, mine);
+    let settings = std::fs::read_to_string(setup.path(".gemini/antigravity-cli/settings.json")).unwrap_or_default();
+    assert!(!settings.contains("statusLine"), "{settings}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_locked_antigravity_hook_does_not_stop_the_usage_item() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut setup = RealSetup::start().await;
+    std::fs::create_dir_all(setup.path(".gemini/config")).unwrap();
+    std::fs::create_dir_all(setup.path(".gemini/antigravity-cli")).unwrap();
+    let hooks_path = setup.path(".gemini/config/hooks.json");
+    std::fs::write(&hooks_path, "{}").unwrap();
+    std::fs::set_permissions(&hooks_path, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+    let reply = enable(&mut setup.client, "agy").await;
+
+    let hook = item(&reply, "agy", "antigravity_approval");
+    assert_eq!((hook["state"].as_str(), hook["reason"].as_str()), (Some("locked"), Some("settings_locked")));
+    assert_eq!(item(&reply, "agy", "antigravity_usage")["state"], "installed");
+    assert_eq!(std::fs::read_to_string(&hooks_path).unwrap(), "{}");
+}
+
+#[tokio::test]
+async fn a_missing_antigravity_folder_is_a_failed_item_with_its_reason() {
+    let mut setup = RealSetup::start().await;
+
+    let reply = enable(&mut setup.client, "agy").await;
+
+    assert_eq!(item(&reply, "agy", "antigravity_approval")["reason"], "antigravity_not_found");
+    assert_eq!(item(&reply, "agy", "antigravity_usage")["reason"], "antigravity_not_found");
+    assert_eq!(agent(&reply, "agy")["enabled"], true);
+}
+
+#[tokio::test]
+async fn other_agents_install_only_the_integration() {
+    let mut setup = RealSetup::start().await;
+
+    let reply = enable(&mut setup.client, "grok").await;
+
+    let items = agent(&reply, "grok")["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["item"], "agent_integration");
+}
+
+// MARK: - 主機服務啟動時補還原(#389 複審)
+
+#[tokio::test]
+async fn a_restore_that_failed_before_a_restart_is_finished_when_the_service_starts() {
+    let state_root = tempfile::tempdir().unwrap();
+    let state = state_root.path().to_owned();
+    let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
+    let first = support::start_service_in_state_directory_with_agent_setup(herdr.socket.clone(), state.clone(), Arc::new(Recorder::default())).await;
+    let token = first.device_token.clone();
+    let mut a = TestClient::connect_with_token(&first, Some(&token)).await;
+    a.request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.61.0"}))
+        .await;
+    enable(&mut a, "claude").await;
+    drop(a);
+    // 最後一支裝置在沒人連線時被撤銷(主機上的 `purrdr revoke` 直接改裝置檔),背景還原沒做完就重啟了。
+    let device_id = first.store().devices().unwrap().into_iter().find(|device| device.name == "測試裝置").unwrap().device_id;
+    first.store().revoke(&device_id, SystemTime::now()).unwrap();
+    drop(first);
+
+    let recorder = Arc::new(Recorder::default());
+    let _restarted = support::start_service_in_state_directory_with_agent_setup(herdr.socket.clone(), state, recorder.clone()).await;
+
+    // 還原在背景做、不擋啟動;沒有任何裝置連進來也會補上。
+    for _ in 0..3000 {
+        if !recorder.calls().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(recorder.calls(), ["restore claude"]);
+}

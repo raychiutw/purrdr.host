@@ -1,7 +1,7 @@
 # ADR-0033:啟用 Agent 由主機記錄啟用裝置,最後一支停用才還原
 
 日期:2026-12-19
-狀態:已決定,Claude Code 端到端已實作(purrdr.host#378);Codex、Antigravity 的項目由 #379 接進同一張表(上層 spec 為 raychiutw/purrdr.host#377;app 端見 raychiutw/purrdr.ios#1483,詞彙「啟用 Agent」在 purrdr.ios 的 GLOSSARY)。
+狀態:已決定,Claude Code 端到端已實作(purrdr.host#378);Codex、Antigravity 與其他種類的項目已由 #379 接進同一張表(上層 spec 為 raychiutw/purrdr.host#377;app 端見 raychiutw/purrdr.ios#1483,詞彙「啟用 Agent」在 purrdr.ios 的 GLOSSARY)。
 
 ## 背景
 

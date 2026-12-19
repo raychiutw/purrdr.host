@@ -4038,10 +4038,10 @@ pub struct AgentActivation {
 /// 啟用 Agent 要裝的一項設定。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentActivationItem {
-    /// 項目:agent_integration(herdr 的 Agent 整合)、claude_hook(Claude Code hook)。之後的版本可能增加(codex_pane_title、antigravity_approval、antigravity_usage),app 對不認得的項目忽略。
+    /// 項目:agent_integration(herdr 的 Agent 整合)、claude_hook(Claude Code hook)、codex_pane_title(Codex 標題帶 thread ID,ADR-0028)、antigravity_approval(Antigravity 手機核准 hook)、antigravity_usage(Antigravity 用量讀取)。之後的版本可能增加,app 對不認得的項目忽略。
     pub item: String,
     pub state: AgentActivationItemState,
-    /// state 是 failed 或 locked 時的原因碼:agent_integration_herdr_not_found、agent_integration_herdr_too_old、agent_integration_agent_not_found(該 Agent 的設定資料夾不存在)、agent_integration_unsupported、agent_integration_permission_denied、agent_integration_failed、claude_not_found、claude_settings_not_json、host_write_failed、internal_error;locked 時是 settings_locked。
+    /// state 是 failed 或 locked 時的原因碼:agent_integration_herdr_not_found、agent_integration_herdr_too_old、agent_integration_agent_not_found(該 Agent 的設定資料夾不存在)、agent_integration_unsupported、agent_integration_permission_denied、agent_integration_failed、claude_not_found、claude_settings_not_json、host_write_failed、internal_error;codex_pane_title_config_not_found、codex_pane_title_config_unsafe、codex_pane_title_permission_denied、codex_pane_title_failed、antigravity_not_found、antigravity_settings_not_json;locked 時是 settings_locked(Claude Code 的 hook 被停用、Codex 的 config.toml 讀不懂或無法安全修改、Antigravity 的 hooks.json 唯讀)。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// 原因的安全摘要(英文,給人看;已去控制字元、家目錄換成 ~、最多 400 字元)。

@@ -70,3 +70,11 @@ Codex 忙碌時標題是否被改寫、`terminal_title` 放多個項目時 29 �
 - daemon 由 Pane 1 的 TUI 自動啟動時(繼承 Pane 1 的環境),Pane 2 送出 prompt 後，Pane 2 的 thread 被報到 **Pane 1**;Pane 1 再送出 prompt,就被蓋回自己的 thread。**Pane 2 一直沒有 session**。
 - 兩種情況下，標題都一直帶著各自正確的 thread ID 前綴，主機服務的標題對應會更正錯的值，也會補上缺的值。
 - 啟動時的「信任 hooks」「Windows sandbox 設定」「Update available」選單等著選的時候，標題是 shell 自己的(`powershell.exe` 的路徑)。其中「Update available」每次啟動都會出現。PowerShell 啟動器在這段期間不計時，以免誤判。
+
+## 更新(2026-12-19,#379、ADR-0033):標題設定改由「啟用 Codex」一併開啟
+
+先前「標題設定要使用者同意、app 逐項詢問」的做法已被取代:手機啟用 Codex 時,主機服務依啟用登記(ADR-0033)把 Agent 整合與 Codex 標題設定(`codex_pane_title`)一起裝好,**不另詢問**;最後一支啟用的裝置停用或被撤銷時才還原。
+
+- 安裝與還原仍沿用本 ADR 的規則與安裝紀錄:只加、只移除 Purrdr 加的那一項 `thread-id`;使用者自己設的不動;還原只動 Purrdr 加的部分。
+- 單項失敗不影響其他項:`config.toml` 不是合法 TOML、`terminal_title` 的形狀無法安全修改時,該項回報 `locked`(原因碼 `settings_locked`),不寫檔;權限或寫入失敗回報 `failed` 與原因碼(`codex_pane_title_permission_denied`、`codex_pane_title_failed`…)。啟用紀錄照留。
+- 舊的 `codex_pane_title.*` 訊息保留給舊版 app(協定只增不改)。

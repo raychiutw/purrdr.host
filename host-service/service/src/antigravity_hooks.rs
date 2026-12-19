@@ -76,6 +76,18 @@ impl From<std::io::Error> for AntigravityHooksFailure {
     }
 }
 
+impl AntigravityHooksFailure {
+    /// 啟用 Agent 用:原因碼與訊息。
+    pub(crate) fn code_and_message(&self) -> (&'static str, String) {
+        match self {
+            AntigravityHooksFailure::NotFound => ("antigravity_not_found", "~/.gemini/config does not exist".to_owned()),
+            AntigravityHooksFailure::HooksNotJson => ("antigravity_settings_not_json", "Antigravity hooks.json is not a valid JSON object".to_owned()),
+            AntigravityHooksFailure::WriteFailed(message) => ("host_write_failed", message.clone()),
+            AntigravityHooksFailure::Internal(message) => ("internal_error", message.clone()),
+        }
+    }
+}
+
 /// Antigravity hook 安裝的主機端。
 #[derive(Debug, Clone)]
 pub(crate) struct AntigravityHooks {
