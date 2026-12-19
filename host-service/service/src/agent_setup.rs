@@ -456,7 +456,7 @@ impl AgentSetup {
     /// 處理 `agent_activation.*`。
     pub async fn handle(&self, message: ClientMessage, device: &Device, devices: &DeviceStore) -> ServerMessage {
         let _serial = self.lock.lock().await;
-        let (request_id, operations, build): (String, Vec<Op>, fn(String, Vec<AgentActivation>) -> ServerMessage) = match message {
+        let (request_id, operations, build): (String, Vec<Op>, BuildReply) = match message {
             ClientMessage::AgentActivationStatus(request) => (request.request_id, Vec::new(), |request_id, agents| {
                 ServerMessage::AgentActivationStatusResult(AgentActivationStatusResult { request_id, agents })
             }),
@@ -484,6 +484,9 @@ impl AgentSetup {
         }
     }
 }
+
+/// 把一次操作的結果包成對應的回覆訊息。
+type BuildReply = fn(String, Vec<AgentActivation>) -> ServerMessage;
 
 enum Op {
     Enable(String),
