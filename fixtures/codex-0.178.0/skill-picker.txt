@@ -1,0 +1,72 @@
+# Codex 0.178.0 在 乾淨的臨時資料夾(有專案層 .agents/skills 探針 skill)輸入 $ 後的選單(顯示名稱取自 agents/openai.yaml,插入的是 $<skill 名稱>)。
+# Skill 是 skill、App 是連接的應用程式(不是資料夾裡的 skill)。skill 以 $ 觸發、不在 / 選單。
+# 使用者與專案的 skill 已換成假值(原始是私人 skill),[App] 是 Codex 連接的應用程式。
+Sample Skill 01                [Skill] Sample skill description.
+Sample Skill 02                [Skill] Sample skill description.
+Sample Skill 03                [Skill] Sample skill description.
+Sample Skill 04                [Skill] Sample skill description.
+Sample Skill 05                [Skill] Sample skill description.
+Codex Document Control        [App] Discover and control connected document sessions from Codex.
+Sample Skill 06                [Skill] Sample skill description.
+Sample Skill 07                [Skill] Sample skill description.
+Sample Skill 08                [Skill] Sample skill description.
+Sample Skill 09                [Skill] Sample skill description.
+Sample Skill 10                [Skill] Sample skill description.
+Sample Skill 11                [Skill] Sample skill description.
+Sample Skill 12                [Skill] Sample skill description.
+Sample Skill 13                [Skill] Sample skill description.
+Sample Skill 14                [Skill] Sample skill description.
+Sample Skill 15                [Skill] Sample skill description.
+Sample Skill 16                [Skill] Sample skill description.
+Sample Skill 17                [Skill] Sample skill description.
+Sample Skill 18                [Skill] Sample skill description.
+Sample Skill 19                [Skill] Sample skill description.
+Sample Skill 20                [Skill] Sample skill description.
+Sample Skill 21                [Skill] Sample skill description.
+Sample Skill 22                [Skill] Sample skill description.
+Sample Skill 23                [Skill] Sample skill description.
+Sample Skill 24                [Skill] Sample skill description.
+Sample Skill 25                [Skill] Sample skill description.
+Sample Skill 26                [Skill] Sample skill description.
+Sample Skill 27                [Skill] Sample skill description.
+Pets                          [App] Create and manage animated pets for Work mode.
+Plugin Management             [App] Manage plugins in ChatGPT.
+Sample Skill 28                [Skill] Sample skill description.
+Sample Skill 29                [Skill] Sample skill description.
+Sample Skill 30                [Skill] Sample skill description.
+Sample Skill 31                [Skill] Sample skill description.
+Sample Skill 32                [Skill] Sample skill description.
+Sample Skill 33                [Skill] Sample skill description.
+Sample Skill 34                [Skill] Sample skill description.
+Safety Settings               [App] Read Parental Controls and Trusted Contact settings and approve parental-control …
+Sample Skill 35                [Skill] Sample skill description.
+Sample Skill 36                [Skill] Sample skill description.
+Sample Skill 37                [Skill] Sample skill description.
+Sample Skill 38                [Skill] Sample skill description.
+Sample Skill 39                [Skill] Sample skill description.
+Sample Skill 40                [Skill] Sample skill description.
+Sample Skill 41                [Skill] Sample skill description.
+Sample Skill 42                [Skill] Sample skill description.
+Sample Skill 43                [Skill] Sample skill description.
+Sample Skill 44                [Skill] Sample skill description.
+Sample Skill 45                [Skill] Sample skill description.
+Sample Skill 46                [Skill] Sample skill description.
+Sample Skill 47                [Skill] Sample skill description.
+Sample Skill 48                [Skill] Sample skill description.
+Sample Skill 49                [Skill] Sample skill description.
+Sample Skill 50                [Skill] Sample skill description.
+Sample Skill 51                [Skill] Sample skill description.
+Sample Skill 52                [Skill] Sample skill description.
+Sample Skill 53                [Skill] Sample skill description.
+Sample Skill 54                [Skill] Sample skill description.
+Sample Skill 55                [Skill] Sample skill description.
+Sample Skill 56                [Skill] Sample skill description.
+Sample Skill 57                [Skill] Sample skill description.
+Sample Skill 58                [Skill] Sample skill description.
+Sample Skill 59                [Skill] Sample skill description.
+Sample Skill 60                [Skill] Sample skill description.
+Sample Skill 61                [Skill] Sample skill description.
+Sample Skill 62                [Skill] Sample skill description.
+Sample Skill 63                [Skill] Sample skill description.
+Sample Skill 64                [Skill] Sample skill description.
+Sample Skill 65                [Skill] Sample skill description.

@@ -109,6 +109,7 @@ const FEATURE_YOU_SHOULD_KNOW_ACTIONS: &str = "you_should_know_actions";
 const FEATURE_FOLDER_UPLOAD: &str = "folder_upload";
 const FEATURE_PANE_PRESENCE: &str = "pane_presence";
 const FEATURE_SLASH_LIST_CONTEXT: &str = "slash_list_context";
+const FEATURE_SLASH_LIST_AGENTS: &str = "slash_list_agents";
 const FEATURE_AUTHORIZED_KEY_RESTORE: &str = "authorized_key_restore";
 const FEATURE_DEVICE_REVOKE_SELF: &str = "device_revoke_self";
 const FEATURE_UPDATE_CHANNEL: &str = "update_channel";
@@ -2306,18 +2307,39 @@ impl SharedHandlers {
     async fn slash_list(&self, request: crate::protocol::SlashList) -> ServerMessage {
         let home = self.files.home.clone();
         let claude_config_dir = self.transcript_environment.claude_config_dir.clone();
+        let codex_home = self.transcript_environment.codex_home.clone();
         let state_directory = self.files.state_directory.clone();
         let cache = self.slash_transcripts.clone();
+        // 只有新版 app(帶 per_agent)才依 Pane 的 Agent 回自己的清單;舊版 app 不認得 prefix,一律照舊回 Claude 的清單。
+        let per_agent = request.per_agent == Some(true);
         let context = match &request.pane_id {
-            Some(pane_id) => self.slash_context(pane_id).await,
+            Some(pane_id) => {
+                let mut context = self.slash_context(pane_id).await;
+                if !per_agent {
+                    context.agent = crate::slash_list::Agent::Claude;
+                }
+                context
+            }
             None => crate::slash_list::Context::default(),
         };
-        let listing = blocking(move || crate::slash_list::list(home.as_deref(), claude_config_dir.as_deref(), &state_directory, &context, &cache)).await;
+        let agent = context.agent;
+        let listing = blocking(move || {
+            crate::slash_list::list(
+                home.as_deref(),
+                claude_config_dir.as_deref(),
+                codex_home.as_deref(),
+                &state_directory,
+                &context,
+                &cache,
+            )
+        })
+        .await;
         ServerMessage::SlashListResult(crate::protocol::SlashListResult {
             request_id: request.request_id,
             commands: listing.commands,
             disabled_plugins: listing.disabled_plugins,
             truncated: listing.truncated,
+            agent: per_agent.then(|| agent.wire_name().to_owned()),
         })
     }
 
@@ -2331,6 +2353,11 @@ impl SharedHandlers {
             return crate::slash_list::Context::default();
         };
         let cwd = agent.cwd.filter(|cwd| std::path::Path::new(cwd).is_absolute());
+        let kind = match agent.agent.as_deref().and_then(AgentKind::from_herdr) {
+            Some(AgentKind::Codex) => crate::slash_list::Agent::Codex,
+            Some(AgentKind::Antigravity) => crate::slash_list::Agent::Antigravity,
+            _ => crate::slash_list::Agent::Claude,
+        };
         let transcript = match (&agent.agent, &agent.agent_session) {
             (Some(name), Some(session)) if session.kind == "id" && AgentKind::from_herdr(name) == Some(AgentKind::Claude) => {
                 let info = AgentSessionInfo {
@@ -2344,6 +2371,7 @@ impl SharedHandlers {
             _ => None,
         };
         crate::slash_list::Context {
+            agent: kind,
             project: cwd.map(PathBuf::from),
             transcript,
         }
@@ -2858,6 +2886,7 @@ impl SharedHandlers {
             FEATURE_FOLDER_UPLOAD.to_owned(),
             FEATURE_PANE_PRESENCE.to_owned(),
             FEATURE_SLASH_LIST_CONTEXT.to_owned(),
+            FEATURE_SLASH_LIST_AGENTS.to_owned(),
             FEATURE_AUTHORIZED_KEY_RESTORE.to_owned(),
             FEATURE_DEVICE_REVOKE_SELF.to_owned(),
             FEATURE_UPDATE_CHANNEL.to_owned(),

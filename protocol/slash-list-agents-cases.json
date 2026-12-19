@@ -1,0 +1,430 @@
+{
+ "description": "slash.list 依 Agent 列出 Codex 與 Antigravity 的 skill(raychiutw/purrdr.host#385、purrdr.ios#1509)的共用案例。agent 是 herdr 的 Agent 名稱;files 是相對家目錄、project_files 是相對 Pane 工作資料夾的檔案內容;symlinks 是相對家目錄的 連結位置 → 目標。expected 依序是回應的 commands(只比對有寫的欄位,沒寫 prefix 就是省略),expected_disabled_plugins 缺省是空。期望值**人工**依錄製寫成,不由實作產生:fixtures/antigravity-1.6.1/slash-menu.txt 是 agy 1.6.1 的 / 選單全頁(使用者 skill 來自 ~/.agents/skills 與 ~/.gemini/config/skills,專案層只認 .agents/skills 與 .agent/skills,是以探針 skill 在乾淨資料夾實測;disable-slash-command 的不列);fixtures/codex-0.178.0/slash-menu.txt 是 Codex 0.178.0 的 / 選單全頁(只有內建指令與 presets,沒有 skill),fixtures/codex-0.178.0/skill-picker.txt 是輸入 $ 的 skill 選單(skill 以 $ 觸發;來源:~/.agents/skills、~/.codex/skills 含 .system、專案 .agents/skills、plugin)。plugin 的 skill 尚無真實錄製(啟用判斷與 <plugin>: 前綴都未驗證),先不列,錄製後再加案例;Codex presets 的檔案格式未錄到,不列。錄製檔裡的使用者 skill 名稱已換成假值。",
+ "cases": [
+  {
+   "name": "agy:使用者層 ~/.agents/skills 與 ~/.gemini/config/skills 合併、同名只留一個",
+   "agent": "agy",
+   "expected_agent": "antigravity",
+   "files": {
+    ".agents/skills/alpha/SKILL.md": "---\nname: alpha\ndescription: A skill\n---\nbody\n",
+    ".gemini/config/skills/beta/SKILL.md": "---\nname: beta\ndescription: B skill\n---\nbody\n",
+    ".gemini/config/skills/alpha/SKILL.md": "---\nname: alpha\ndescription: duplicate\n---\nbody\n"
+   },
+   "expected": [
+    {
+     "name": "alpha",
+     "source": "user",
+     "summary": "A skill"
+    },
+    {
+     "name": "beta",
+     "source": "user",
+     "summary": "B skill"
+    }
+   ]
+  },
+  {
+   "name": "agy:名稱取 frontmatter、沒有時用資料夾名;disable-slash-command 為 true 的不列",
+   "agent": "agy",
+   "expected_agent": "antigravity",
+   "files": {
+    ".agents/skills/folder-name/SKILL.md": "---\ndescription: no name\n---\nbody\n",
+    ".agents/skills/dir/SKILL.md": "---\nname: real-name\ndescription: named\n---\nbody\n",
+    ".agents/skills/hidden/SKILL.md": "---\nname: hidden\ndescription: hidden\ndisable-slash-command: true\n---\nbody\n",
+    ".agents/skills/model-only/SKILL.md": "---\nname: model-only\ndescription: still listed\ndisable-model-invocation: true\n---\nbody\n"
+   },
+   "expected": [
+    {
+     "name": "folder-name",
+     "source": "user",
+     "summary": "no name"
+    },
+    {
+     "name": "model-only",
+     "source": "user",
+     "summary": "still listed"
+    },
+    {
+     "name": "real-name",
+     "source": "user",
+     "summary": "named"
+    }
+   ]
+  },
+  {
+   "name": "agy:工作資料夾只讀 .agents/skills 與 .agent/skills(錄製:.gemini/skills、.claude/skills、.agents/workflows、.gemini/commands 都不在選單)",
+   "agent": "agy",
+   "expected_agent": "antigravity",
+   "project_files": {
+    ".agents/skills/p1/SKILL.md": "---\nname: p1\ndescription: project one\n---\nbody\n",
+    ".agent/skills/p2/SKILL.md": "---\nname: p2\ndescription: project two\n---\nbody\n",
+    ".gemini/skills/no1/SKILL.md": "---\nname: no1\ndescription: x\n---\nbody\n",
+    ".claude/skills/no2/SKILL.md": "---\nname: no2\ndescription: x\n---\nbody\n",
+    ".agents/workflows/no3.md": "---\ndescription: x\n---\n",
+    ".gemini/commands/no4.toml": "description=\"x\"\nprompt=\"x\"\n"
+   },
+   "expected": [
+    {
+     "name": "p1",
+     "source": "project",
+     "summary": "project one"
+    },
+    {
+     "name": "p2",
+     "source": "project",
+     "summary": "project two"
+    }
+   ]
+  },
+  {
+   "name": "agy:專案層與使用者層同名時專案層在前、只留一個",
+   "agent": "agy",
+   "expected_agent": "antigravity",
+   "files": {
+    ".agents/skills/same/SKILL.md": "---\nname: same\ndescription: user\n---\nbody\n"
+   },
+   "project_files": {
+    ".agents/skills/same/SKILL.md": "---\nname: same\ndescription: project\n---\nbody\n"
+   },
+   "expected": [
+    {
+     "name": "same",
+     "source": "project",
+     "summary": "project"
+    }
+   ]
+  },
+  {
+   "name": "agy:不讀 Claude 的 ~/.claude",
+   "agent": "agy",
+   "expected_agent": "antigravity",
+   "files": {
+    ".claude/skills/claude-only/SKILL.md": "---\nname: claude-only\ndescription: x\n---\nbody\n",
+    ".claude/commands/cmd.md": "---\ndescription: x\n---\n"
+   },
+   "expected": []
+  },
+  {
+   "name": "agy:沒有任何 skill 是空清單不是錯誤",
+   "agent": "agy",
+   "expected_agent": "antigravity",
+   "files": {},
+   "expected": []
+  },
+  {
+   "name": "agy:使用者層 symlink 指到家目錄內的 skill 資料夾會列出(~/.gemini/config/skills 就是連到 ~/.agents/skills)",
+   "agent": "agy",
+   "expected_agent": "antigravity",
+   "files": {
+    ".agents/skills/linked/SKILL.md": "---\nname: linked\ndescription: via symlink\n---\nbody\n"
+   },
+   "symlinks": {
+    ".gemini/config/skills/linked": ".agents/skills/linked"
+   },
+   "expected": [
+    {
+     "name": "linked",
+     "source": "user",
+     "summary": "via symlink"
+    }
+   ]
+  },
+  {
+   "name": "codex:skill 以 $ 觸發;~/.codex/skills(含 .system)與 ~/.agents/skills",
+   "agent": "codex",
+   "expected_agent": "codex",
+   "files": {
+    ".codex/skills/mine/SKILL.md": "---\nname: mine\ndescription: codex user\n---\nbody\n",
+    ".codex/skills/.system/imagegen/SKILL.md": "---\nname: imagegen\ndescription: bundled\n---\nbody\n",
+    ".agents/skills/shared/SKILL.md": "---\nname: shared\ndescription: agents user\n---\nbody\n"
+   },
+   "expected": [
+    {
+     "name": "imagegen",
+     "source": "user",
+     "prefix": "$",
+     "summary": "bundled"
+    },
+    {
+     "name": "mine",
+     "source": "user",
+     "prefix": "$",
+     "summary": "codex user"
+    },
+    {
+     "name": "shared",
+     "source": "user",
+     "prefix": "$",
+     "summary": "agents user"
+    }
+   ]
+  },
+  {
+   "name": "codex:工作資料夾的 .agents/skills 是專案層(錄製:Skills 清單含專案層探針 skill)",
+   "agent": "codex",
+   "expected_agent": "codex",
+   "files": {
+    ".agents/skills/x/SKILL.md": "---\nname: x\ndescription: user x\n---\nbody\n"
+   },
+   "project_files": {
+    ".agents/skills/p/SKILL.md": "---\nname: p\ndescription: project p\n---\nbody\n",
+    ".codex/skills/no/SKILL.md": "---\nname: no\ndescription: not read\n---\nbody\n"
+   },
+   "expected": [
+    {
+     "name": "p",
+     "source": "project",
+     "prefix": "$",
+     "summary": "project p"
+    },
+    {
+     "name": "x",
+     "source": "user",
+     "prefix": "$",
+     "summary": "user x"
+    }
+   ]
+  },
+  {
+   "name": "codex:不讀 ~/.claude 與 ~/.gemini",
+   "agent": "codex",
+   "expected_agent": "codex",
+   "files": {
+    ".claude/skills/a/SKILL.md": "---\nname: a\ndescription: x\n---\nbody\n",
+    ".gemini/config/skills/b/SKILL.md": "---\nname: b\ndescription: x\n---\nbody\n"
+   },
+   "expected": []
+  },
+  {
+   "name": "codex:沒有任何 skill 是空清單不是錯誤",
+   "agent": "codex",
+   "expected_agent": "codex",
+   "files": {},
+   "expected": []
+  },
+  {
+   "name": "codex:~/.codex/skills 與 .system 各有同名 skill 只列一次(.system 不重複掃)",
+   "agent": "codex",
+   "expected_agent": "codex",
+   "files": {
+    ".codex/skills/dup/SKILL.md": "---\nname: dup\ndescription: user copy\n---\nbody\n",
+    ".codex/skills/.system/dup/SKILL.md": "---\nname: dup\ndescription: bundled copy\n---\nbody\n"
+   },
+   "expected": [
+    {
+     "name": "dup",
+     "source": "user",
+     "prefix": "$",
+     "summary": "user copy"
+    }
+   ]
+  }
+ ],
+ "antigravity_recorded_user_skills": [
+  {
+   "name": "sample-skill-01",
+   "description": "Sample skill 01 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-02",
+   "description": "Sample skill 02 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-03",
+   "description": "Sample skill 03 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-04",
+   "description": "Sample skill 04 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-05",
+   "description": "Sample skill 05 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-06",
+   "description": "Sample skill 06 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-07",
+   "description": "Sample skill 07 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-08",
+   "description": "Sample skill 08 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-09",
+   "description": "Sample skill 09 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-10",
+   "description": "Sample skill 10 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-11",
+   "description": "Sample skill 11 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-12",
+   "description": "Sample skill 12 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-13",
+   "description": "Sample skill 13 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-14",
+   "description": "Sample skill 14 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-15",
+   "description": "Sample skill 15 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-16",
+   "description": "Sample skill 16 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-17",
+   "description": "Sample skill 17 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-18",
+   "description": "Sample skill 18 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-19",
+   "description": "Sample skill 19 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-20",
+   "description": "Sample skill 20 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-21",
+   "description": "Sample skill 21 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-22",
+   "description": "Sample skill 22 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-23",
+   "description": "Sample skill 23 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-24",
+   "description": "Sample skill 24 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-25",
+   "description": "Sample skill 25 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-26",
+   "description": "Sample skill 26 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-27",
+   "description": "Sample skill 27 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-28",
+   "description": "Sample skill 28 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-29",
+   "description": "Sample skill 29 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-30",
+   "description": "Sample skill 30 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-31",
+   "description": "Sample skill 31 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-32",
+   "description": "Sample skill 32 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-33",
+   "description": "Sample skill 33 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-34",
+   "description": "Sample skill 34 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-35",
+   "description": "Sample skill 35 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-36",
+   "description": "Sample skill 36 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-37",
+   "description": "Sample skill 37 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-38",
+   "description": "Sample skill 38 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-39",
+   "description": "Sample skill 39 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-40",
+   "description": "Sample skill 40 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-41",
+   "description": "Sample skill 41 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-42",
+   "description": "Sample skill 42 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-43",
+   "description": "Sample skill 43 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-44",
+   "description": "Sample skill 44 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-45",
+   "description": "Sample skill 45 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-46",
+   "description": "Sample skill 46 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-47",
+   "description": "Sample skill 47 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-48",
+   "description": "Sample skill 48 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-49",
+   "description": "Sample skill 49 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-50",
+   "description": "Sample skill 50 for the recorded menu."
+  },
+  {
+   "name": "sample-skill-51",
+   "description": "Sample skill 51 for the recorded menu."
+  }
+ ],
+ "antigravity_recorded_note": "agy 1.6.1 / 選單中屬於使用者 skill 的項目數與位置(名稱與說明已換成假值,原始是使用者私人 skill)。測試把每一項寫成 ~/.agents/skills 的 SKILL.md,主機回的清單名稱與說明必須與之一致、都是 user 來源。"
+}
