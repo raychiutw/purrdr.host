@@ -8579,10 +8579,10 @@ extension HostServiceProtocol {
 extension HostServiceProtocol {
     /// 啟用 Agent 要裝的一項設定。
     public struct AgentActivationItem: Codable, Sendable, Equatable {
-        /// 項目:agent_integration(herdr 的 Agent 整合)、claude_hook(Claude Code hook)。之後的版本可能增加(codex_pane_title、antigravity_approval、antigravity_usage),app 對不認得的項目忽略。
+        /// 項目:agent_integration(herdr 的 Agent 整合)、claude_hook(Claude Code hook)、codex_pane_title(Codex 標題帶 thread ID,ADR-0028)、antigravity_approval(Antigravity 手機核准 hook)、antigravity_usage(Antigravity 用量讀取)。之後的版本可能增加,app 對不認得的項目忽略。
         public var item: String
         public var state: AgentActivationItemState
-        /// state 是 failed 或 locked 時的原因碼:agent_integration_herdr_not_found、agent_integration_herdr_too_old、agent_integration_agent_not_found(該 Agent 的設定資料夾不存在)、agent_integration_unsupported、agent_integration_permission_denied、agent_integration_failed、claude_not_found、claude_settings_not_json、host_write_failed、internal_error;locked 時是 settings_locked。
+        /// state 是 failed 或 locked 時的原因碼,以項目名稱開頭、看得出是哪一項。分類規則:使用者自己的設定檔讀不懂、無法安全修改或唯讀(Purrdr 不寫、重試沒用)一律是 locked;找不到、權限或寫入錯誤、內部錯誤是 failed(可再試一次)。locked:claude_settings_locked(Claude Code 的 hook 被停用或組織設定鎖住)、claude_settings_not_json、codex_pane_title_config_unsafe(config.toml 不是合法 TOML 或形狀無法安全修改)、codex_pane_title_settings_locked(config.toml 唯讀)、antigravity_approval_settings_not_json、antigravity_approval_settings_locked(hooks.json 唯讀)、antigravity_usage_settings_not_json、antigravity_usage_settings_locked(settings.json 唯讀)。failed:agent_integration_herdr_not_found、agent_integration_herdr_too_old、agent_integration_agent_not_found(該 Agent 的設定資料夾不存在)、agent_integration_unsupported、agent_integration_permission_denied、agent_integration_failed、claude_not_found、claude_write_failed、claude_internal_error、codex_pane_title_config_not_found、codex_pane_title_permission_denied、codex_pane_title_failed、codex_pane_title_journal_failed、codex_pane_title_internal_error、antigravity_approval_not_found、antigravity_approval_write_failed、antigravity_approval_internal_error、antigravity_usage_not_found、antigravity_usage_write_failed、antigravity_usage_internal_error。
         public var reason: String?
         /// 原因的安全摘要(英文,給人看;已去控制字元、家目錄換成 ~、最多 400 字元)。
         public var message: String?

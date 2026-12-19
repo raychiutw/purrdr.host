@@ -546,3 +546,337 @@ async fn a_hook_installed_by_the_old_app_counts_as_done_and_is_not_rewritten() {
     let restored = std::fs::read_to_string(home.path().join(".claude/settings.json")).unwrap_or_default();
     assert!(!restored.contains("purrdr-host-service claude-hook"));
 }
+
+// MARK: - 各種 Agent 的安裝清單(#379)
+
+#[test]
+fn every_agent_has_its_own_install_list() {
+    let expected: [(AgentKind, &[&str]); 6] = [
+        (AgentKind::Claude, &["agent_integration", "claude_hook"]),
+        (AgentKind::Codex, &["agent_integration", "codex_pane_title"]),
+        (AgentKind::Antigravity, &["agent_integration", "antigravity_approval", "antigravity_usage"]),
+        (AgentKind::Grok, &["agent_integration"]),
+        (AgentKind::Pi, &["agent_integration"]),
+        (AgentKind::Omp, &["agent_integration"]),
+    ];
+    // 表要涵蓋主機認得的每一種 Agent。
+    assert_eq!(expected.len(), AgentKind::ALL.len());
+    for (agent, names) in expected {
+        let actual: Vec<&str> = items_for(agent).iter().map(|item| item.name()).collect();
+        assert_eq!(actual, names, "{}", agent.herdr_name());
+    }
+}
+
+/// 用真的安裝模組、暫存家目錄的主機服務(herdr 指到不存在的程式:整合那項會失敗並回原因,不碰真的 herdr)。
+struct RealSetup {
+    home: tempfile::TempDir,
+    _herdr: FakeHerdr,
+    _service: TestHostService,
+    client: TestClient,
+}
+
+impl RealSetup {
+    async fn start() -> RealSetup {
+        let home = tempfile::tempdir().unwrap();
+        let transcripts = TranscriptEnvironment {
+            home: Some(home.path().to_owned()),
+            codex_home: Some(home.path().join(".codex")),
+            claude_managed_settings: Some(home.path().join("managed/managed-settings.json")),
+            ..TranscriptEnvironment::default()
+        };
+        let executor = Arc::new(SystemAgentSetup::new(
+            HerdrCli::at_path("/nonexistent/herdr".into(), Vec::new()),
+            transcripts.clone(),
+        ));
+        let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
+        let service = start_service_with_agent_setup_and_transcripts(herdr.socket.clone(), transcripts, executor).await;
+        let mut client = TestClient::connect(&service).await;
+        client
+            .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.61.0"}))
+            .await;
+        RealSetup {
+            home,
+            _herdr: herdr,
+            _service: service,
+            client,
+        }
+    }
+
+    fn path(&self, relative: &str) -> std::path::PathBuf {
+        self.home.path().join(relative)
+    }
+}
+
+fn item<'a>(reply: &'a Value, agent_name: &str, name: &str) -> &'a Value {
+    agent(reply, agent_name)["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["item"] == name)
+        .unwrap_or_else(|| panic!("沒有 {name}:{reply}"))
+}
+
+#[tokio::test]
+async fn enabling_codex_adds_the_title_setting_without_asking_and_disabling_takes_only_that_out() {
+    let mut setup = RealSetup::start().await;
+    std::fs::create_dir_all(setup.path(".codex")).unwrap();
+    std::fs::write(setup.path(".codex/config.toml"), "model = \"gpt-5\"\n").unwrap();
+
+    let reply = enable(&mut setup.client, "codex").await;
+
+    assert_eq!(item(&reply, "codex", "codex_pane_title")["state"], "installed");
+    assert_eq!(reply["agents"].as_array().unwrap().len(), AgentKind::ALL.len());
+    assert!(std::fs::read_to_string(setup.path(".codex/config.toml")).unwrap().contains("thread-id"));
+    assert_eq!(agent(&reply, "codex")["restart_required"], true);
+
+    disable(&mut setup.client, "codex").await;
+
+    let restored = std::fs::read_to_string(setup.path(".codex/config.toml")).unwrap();
+    assert!(!restored.contains("thread-id"), "{restored}");
+    assert!(restored.contains("model = \"gpt-5\""));
+}
+
+#[tokio::test]
+async fn a_title_setting_the_user_set_themselves_is_left_alone_on_disable() {
+    let mut setup = RealSetup::start().await;
+    std::fs::create_dir_all(setup.path(".codex")).unwrap();
+    let mine = "[tui]\nterminal_title = [\"project\", \"thread-id\"]\n";
+    std::fs::write(setup.path(".codex/config.toml"), mine).unwrap();
+
+    let reply = enable(&mut setup.client, "codex").await;
+    assert_eq!(item(&reply, "codex", "codex_pane_title")["state"], "installed");
+    disable(&mut setup.client, "codex").await;
+
+    assert_eq!(std::fs::read_to_string(setup.path(".codex/config.toml")).unwrap(), mine);
+}
+
+#[tokio::test]
+async fn a_locked_codex_config_is_reported_for_that_item_and_the_activation_stays() {
+    let mut setup = RealSetup::start().await;
+    std::fs::create_dir_all(setup.path(".codex")).unwrap();
+    let broken = "this is = = not toml";
+    std::fs::write(setup.path(".codex/config.toml"), broken).unwrap();
+
+    let reply = enable(&mut setup.client, "codex").await;
+
+    let title = item(&reply, "codex", "codex_pane_title");
+    assert_eq!(
+        (title["state"].as_str(), title["reason"].as_str()),
+        (Some("locked"), Some("codex_pane_title_config_unsafe"))
+    );
+    // 其他項照常處理(這裡整合因 herdr 不存在失敗,但沒有被這一項拖累)、啟用紀錄保留。
+    assert_eq!(item(&reply, "codex", "agent_integration")["reason"], "agent_integration_herdr_not_found");
+    assert_eq!(agent(&reply, "codex")["enabled"], true);
+    assert_eq!(std::fs::read_to_string(setup.path(".codex/config.toml")).unwrap(), broken);
+}
+
+#[tokio::test]
+async fn enabling_antigravity_installs_hook_and_usage_and_disabling_keeps_the_users_own_hooks() {
+    let mut setup = RealSetup::start().await;
+    std::fs::create_dir_all(setup.path(".gemini/config")).unwrap();
+    std::fs::create_dir_all(setup.path(".gemini/antigravity-cli")).unwrap();
+    let mine = json!({"my-hook": {"PreToolUse": [{"matcher": "x", "hooks": [{"type": "command", "command": "echo hi"}]}]}});
+    std::fs::write(setup.path(".gemini/config/hooks.json"), mine.to_string()).unwrap();
+
+    let reply = enable(&mut setup.client, "agy").await;
+
+    assert_eq!(item(&reply, "agy", "antigravity_approval")["state"], "installed");
+    assert_eq!(item(&reply, "agy", "antigravity_usage")["state"], "installed");
+    let hooks: Value = serde_json::from_slice(&std::fs::read(setup.path(".gemini/config/hooks.json")).unwrap()).unwrap();
+    assert!(hooks.get("purrdr-phone-approval").is_some() && hooks.get("my-hook").is_some());
+    assert!(
+        std::fs::read_to_string(setup.path(".gemini/antigravity-cli/settings.json"))
+            .unwrap()
+            .contains("statusLine")
+    );
+
+    disable(&mut setup.client, "agy").await;
+
+    let hooks: Value = serde_json::from_slice(&std::fs::read(setup.path(".gemini/config/hooks.json")).unwrap()).unwrap();
+    assert_eq!(hooks, mine);
+    let settings = std::fs::read_to_string(setup.path(".gemini/antigravity-cli/settings.json")).unwrap_or_default();
+    assert!(!settings.contains("statusLine"), "{settings}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_locked_antigravity_hook_does_not_stop_the_usage_item() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut setup = RealSetup::start().await;
+    std::fs::create_dir_all(setup.path(".gemini/config")).unwrap();
+    std::fs::create_dir_all(setup.path(".gemini/antigravity-cli")).unwrap();
+    let hooks_path = setup.path(".gemini/config/hooks.json");
+    std::fs::write(&hooks_path, "{}").unwrap();
+    std::fs::set_permissions(&hooks_path, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+    let reply = enable(&mut setup.client, "agy").await;
+
+    let hook = item(&reply, "agy", "antigravity_approval");
+    assert_eq!(
+        (hook["state"].as_str(), hook["reason"].as_str()),
+        (Some("locked"), Some("antigravity_approval_settings_locked"))
+    );
+    assert_eq!(item(&reply, "agy", "antigravity_usage")["state"], "installed");
+    assert_eq!(std::fs::read_to_string(&hooks_path).unwrap(), "{}");
+}
+
+#[tokio::test]
+async fn a_missing_antigravity_folder_is_a_failed_item_with_its_reason() {
+    let mut setup = RealSetup::start().await;
+
+    let reply = enable(&mut setup.client, "agy").await;
+
+    assert_eq!(item(&reply, "agy", "antigravity_approval")["reason"], "antigravity_approval_not_found");
+    assert_eq!(item(&reply, "agy", "antigravity_usage")["reason"], "antigravity_usage_not_found");
+    assert_eq!(agent(&reply, "agy")["enabled"], true);
+}
+
+#[tokio::test]
+async fn other_agents_install_only_the_integration() {
+    let mut setup = RealSetup::start().await;
+
+    let reply = enable(&mut setup.client, "grok").await;
+
+    let items = agent(&reply, "grok")["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["item"], "agent_integration");
+}
+
+// MARK: - 主機服務啟動時補還原(#389 複審)
+
+#[tokio::test]
+async fn a_restore_that_failed_before_a_restart_is_finished_when_the_service_starts() {
+    let state_root = tempfile::tempdir().unwrap();
+    let state = state_root.path().to_owned();
+    let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
+    let first = support::start_service_in_state_directory_with_agent_setup(herdr.socket.clone(), state.clone(), Arc::new(Recorder::default())).await;
+    let token = first.device_token.clone();
+    let mut a = TestClient::connect_with_token(&first, Some(&token)).await;
+    a.request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.61.0"}))
+        .await;
+    enable(&mut a, "claude").await;
+    drop(a);
+    // 最後一支裝置在沒人連線時被撤銷(主機上的 `purrdr revoke` 直接改裝置檔),背景還原沒做完就重啟了。
+    let device_id = first
+        .store()
+        .devices()
+        .unwrap()
+        .into_iter()
+        .find(|device| device.name == "測試裝置")
+        .unwrap()
+        .device_id;
+    first.store().revoke(&device_id, SystemTime::now()).unwrap();
+    drop(first);
+
+    let recorder = Arc::new(Recorder::default());
+    let _restarted = support::start_service_in_state_directory_with_agent_setup(herdr.socket.clone(), state, recorder.clone()).await;
+
+    // 還原在背景做、不擋啟動;沒有任何裝置連進來也會補上。
+    for _ in 0..3000 {
+        if !recorder.calls().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(recorder.calls(), ["restore claude"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_read_only_codex_config_is_locked_and_not_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut setup = RealSetup::start().await;
+    std::fs::create_dir_all(setup.path(".codex")).unwrap();
+    let config = setup.path(".codex/config.toml");
+    std::fs::write(&config, "model = \"gpt-5\"\n").unwrap();
+    std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+    let reply = enable(&mut setup.client, "codex").await;
+
+    let title = item(&reply, "codex", "codex_pane_title");
+    assert_eq!(
+        (title["state"].as_str(), title["reason"].as_str()),
+        (Some("locked"), Some("codex_pane_title_settings_locked"))
+    );
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), "model = \"gpt-5\"\n");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_read_only_antigravity_settings_file_locks_only_the_usage_item() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut setup = RealSetup::start().await;
+    std::fs::create_dir_all(setup.path(".gemini/config")).unwrap();
+    std::fs::create_dir_all(setup.path(".gemini/antigravity-cli")).unwrap();
+    let settings = setup.path(".gemini/antigravity-cli/settings.json");
+    std::fs::write(&settings, "{}").unwrap();
+    std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+    let reply = enable(&mut setup.client, "agy").await;
+
+    let usage = item(&reply, "agy", "antigravity_usage");
+    assert_eq!(
+        (usage["state"].as_str(), usage["reason"].as_str()),
+        (Some("locked"), Some("antigravity_usage_settings_locked"))
+    );
+    assert_eq!(item(&reply, "agy", "antigravity_approval")["state"], "installed");
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), "{}");
+}
+
+#[tokio::test]
+async fn files_that_are_not_json_lock_the_item_that_would_have_written_them() {
+    let mut setup = RealSetup::start().await;
+    std::fs::create_dir_all(setup.path(".gemini/config")).unwrap();
+    std::fs::create_dir_all(setup.path(".gemini/antigravity-cli")).unwrap();
+    std::fs::write(setup.path(".gemini/config/hooks.json"), "not json").unwrap();
+    std::fs::write(setup.path(".gemini/antigravity-cli/settings.json"), "[1,").unwrap();
+
+    let reply = enable(&mut setup.client, "agy").await;
+
+    let approval = item(&reply, "agy", "antigravity_approval");
+    assert_eq!(
+        (approval["state"].as_str(), approval["reason"].as_str()),
+        (Some("locked"), Some("antigravity_approval_settings_not_json"))
+    );
+    let usage = item(&reply, "agy", "antigravity_usage");
+    assert_eq!(
+        (usage["state"].as_str(), usage["reason"].as_str()),
+        (Some("locked"), Some("antigravity_usage_settings_not_json"))
+    );
+    assert_eq!(std::fs::read_to_string(setup.path(".gemini/config/hooks.json")).unwrap(), "not json");
+}
+
+// MARK: - Antigravity 用量包裝的還原只動 Purrdr 加的部分
+
+#[tokio::test]
+async fn disabling_antigravity_removes_only_the_status_line_purrdr_added() {
+    let mut setup = RealSetup::start().await;
+    std::fs::create_dir_all(setup.path(".gemini/config")).unwrap();
+    std::fs::create_dir_all(setup.path(".gemini/antigravity-cli")).unwrap();
+    let settings = setup.path(".gemini/antigravity-cli/settings.json");
+    enable(&mut setup.client, "agy").await;
+    // 使用者在安裝後把 status line 換成自己的(Purrdr 的包裝不在了)。
+    let mine = json!({"statusLine": {"type": "command", "command": "echo mine", "enabled": true}, "theme": "dark"});
+    std::fs::write(&settings, mine.to_string()).unwrap();
+
+    disable(&mut setup.client, "agy").await;
+
+    let after: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+    assert_eq!(after["statusLine"]["command"], "echo mine", "使用者自己的 statusLine 不能被刪");
+    assert_eq!(after["theme"], "dark");
+}
+
+#[tokio::test]
+async fn disabling_antigravity_without_an_install_journal_leaves_the_settings_alone() {
+    let mut setup = RealSetup::start().await;
+    std::fs::create_dir_all(setup.path(".gemini/antigravity-cli")).unwrap();
+    let settings = setup.path(".gemini/antigravity-cli/settings.json");
+    enable(&mut setup.client, "agy").await;
+    let installed = std::fs::read_to_string(&settings).unwrap();
+    // 安裝紀錄不見了:Purrdr 不知道哪些是自己加的,就什麼都不動。
+    std::fs::remove_dir_all(setup.path(".purrdr/antigravity-usage")).unwrap();
+
+    disable(&mut setup.client, "agy").await;
+
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), installed);
+}

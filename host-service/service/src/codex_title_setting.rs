@@ -531,6 +531,24 @@ impl CodexTitleSetting {
         Ok((true, None, self.reread(&journal)?))
     }
 
+    /// 啟用 Agent 用:設定檔現況。
+    pub(crate) fn activation_status(&self) -> Result<CodexPaneTitleSetting, crate::agent_setup::ItemFailure> {
+        self.status().map_err(|failure| failure.item_failure())
+    }
+
+    pub(crate) fn activation_install(&self) -> Result<CodexPaneTitleSetting, crate::agent_setup::ItemFailure> {
+        self.install().map_err(|failure| failure.item_failure())
+    }
+
+    pub(crate) fn activation_restore(&self) -> Result<(), crate::agent_setup::ItemFailure> {
+        self.restore().map(|_| ()).map_err(|failure| failure.item_failure())
+    }
+
+    /// config.toml 存在且是唯讀(使用者鎖住):Purrdr 不寫。
+    pub(crate) fn config_is_readonly(&self) -> bool {
+        std::fs::metadata(self.config_path()).is_ok_and(|metadata| metadata.permissions().readonly())
+    }
+
     pub fn handle(&self, message: ClientMessage) -> ServerMessage {
         match message {
             ClientMessage::CodexPaneTitleStatus(request) => match self.status() {
@@ -562,6 +580,21 @@ impl CodexTitleSetting {
     }
 }
 
+impl Failure {
+    /// 啟用 Agent 用的分類:設定檔讀不懂或無法安全修改是 `Locked`,其餘 `Failed`。
+    fn item_failure(&self) -> crate::agent_setup::ItemFailure {
+        use crate::agent_setup::ItemFailure;
+        match self {
+            Failure::ConfigNotFound(message) => ItemFailure::failed("codex_pane_title_config_not_found", message.clone()),
+            Failure::Unsafe(message) => ItemFailure::locked("codex_pane_title_config_unsafe", message.clone()),
+            Failure::PermissionDenied(message) => ItemFailure::failed("codex_pane_title_permission_denied", message.clone()),
+            Failure::Failed(message) => ItemFailure::failed("codex_pane_title_failed", message.clone()),
+            Failure::JournalFailed(message) => ItemFailure::failed("codex_pane_title_journal_failed", message.clone()),
+            Failure::Internal(message) => ItemFailure::failed("codex_pane_title_internal_error", message.clone()),
+        }
+    }
+}
+
 fn failure_reply(request_id: String, failure: Failure) -> ServerMessage {
     let request_id = Some(request_id);
     match failure {
@@ -571,5 +604,31 @@ fn failure_reply(request_id: String, failure: Failure) -> ServerMessage {
         Failure::Failed(message) => error(request_id, ErrorCode::CodexPaneTitleFailed, &message),
         Failure::JournalFailed(message) => error(request_id, ErrorCode::HostWriteFailed, &message),
         Failure::Internal(message) => error(request_id, ErrorCode::InternalError, &message),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn item_failures_are_classified_in_one_place() {
+        use crate::agent_setup::ItemFailure::{Failed, Locked};
+        let table = [
+            (Failure::ConfigNotFound("x".into()), ("failed", "codex_pane_title_config_not_found")),
+            (Failure::Unsafe("x".into()), ("locked", "codex_pane_title_config_unsafe")),
+            (Failure::PermissionDenied("x".into()), ("failed", "codex_pane_title_permission_denied")),
+            (Failure::Failed("x".into()), ("failed", "codex_pane_title_failed")),
+            (Failure::JournalFailed("x".into()), ("failed", "codex_pane_title_journal_failed")),
+            (Failure::Internal("x".into()), ("failed", "codex_pane_title_internal_error")),
+        ];
+        for (failure, expected) in table {
+            let actual = failure.item_failure();
+            let (kind, reason) = match &actual {
+                Locked { reason, .. } => ("locked", *reason),
+                Failed { reason, .. } => ("failed", *reason),
+            };
+            assert_eq!((kind, reason), expected, "{failure:?}");
+        }
     }
 }

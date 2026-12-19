@@ -1,7 +1,7 @@
 # ADR-0033:啟用 Agent 由主機記錄啟用裝置,最後一支停用才還原
 
 日期:2026-12-19
-狀態:已決定,Claude Code 端到端已實作(purrdr.host#378);Codex、Antigravity 的項目由 #379 接進同一張表(上層 spec 為 raychiutw/purrdr.host#377;app 端見 raychiutw/purrdr.ios#1483,詞彙「啟用 Agent」在 purrdr.ios 的 GLOSSARY)。
+狀態:已決定,Claude Code 端到端已實作(purrdr.host#378);Codex、Antigravity 與其他種類的項目已由 #379 接進同一張表(上層 spec 為 raychiutw/purrdr.host#377;app 端見 raychiutw/purrdr.ios#1483,詞彙「啟用 Agent」在 purrdr.ios 的 GLOSSARY)。
 
 ## 背景
 
@@ -27,3 +27,12 @@
 ## 對 ADR-0028 的影響
 
 Codex 標題設定改由「啟用 Codex」一併開啟、不另詢問(#379 實作);原「標題設定要使用者同意」那段由該票更新。
+
+## 單項的 locked／failed 分類(#379)
+
+各項安裝錯誤先轉成同一個型別(`ItemFailure`),分類只在各模組的轉換那一處決定,呼叫端不比對原因碼:
+
+- **locked**:使用者自己的設定擋住——設定檔讀不懂、無法安全修改、唯讀或被停用。Purrdr 不寫、重試也沒用,app 提示使用者自己處理。
+- **failed**:找不到、權限或寫入錯誤、內部錯誤,可再試一次(再送一次啟用只補沒裝好的)。
+
+原因碼以項目名稱開頭(例如 `codex_pane_title_config_unsafe`、`antigravity_usage_write_failed`),看得出是哪一項;完整清單在 schema 的 `AgentActivationItem.reason`。

@@ -15,14 +15,17 @@ use std::sync::Arc;
 use crate::agent_activation::{Action, ActivationStore, Activations, Decision, Event};
 use crate::agent_integration::{AgentIntegration, SetupFailure, summarize};
 use crate::agent_kind::AgentKind;
+use crate::antigravity_hooks::AntigravityHooks;
+use crate::antigravity_usage::AntigravityUsage;
 use crate::claude_hooks::ClaudeHooks;
+use crate::codex_title_setting::CodexTitleSetting;
 use crate::connection::error;
 use crate::device_store::{Approval, Device, DeviceStore};
 use crate::herdr_cli::HerdrCli;
 use crate::http::blocking;
 use crate::protocol::{
     AgentActivation, AgentActivationDisableResult, AgentActivationEnableResult, AgentActivationItem, AgentActivationItemState, AgentActivationRegisterResult,
-    AgentActivationStatusResult, AgentIntegrationState, ClientMessage, ErrorCode, ServerMessage,
+    AgentActivationStatusResult, AgentIntegrationState, ClientMessage, CodexPaneTitleState, ErrorCode, ServerMessage,
 };
 use crate::transcript::TranscriptEnvironment;
 
@@ -35,6 +38,12 @@ pub enum SetupItem {
     AgentIntegration,
     /// Claude Code hook。
     ClaudeHook,
+    /// Codex 標題帶 thread ID(ADR-0028;啟用 Codex 一併開啟、不另詢問)。
+    CodexPaneTitle,
+    /// Antigravity 手機核准 hook。
+    AntigravityApproval,
+    /// Antigravity 用量讀取(status line 包裝)。
+    AntigravityUsage,
 }
 
 impl SetupItem {
@@ -42,15 +51,65 @@ impl SetupItem {
         match self {
             SetupItem::AgentIntegration => "agent_integration",
             SetupItem::ClaudeHook => "claude_hook",
+            SetupItem::CodexPaneTitle => "codex_pane_title",
+            SetupItem::AntigravityApproval => "antigravity_approval",
+            SetupItem::AntigravityUsage => "antigravity_usage",
         }
     }
 }
 
-/// 每種 Agent 啟用時要裝的項目(順序即安裝順序)。Codex 標題設定與 Antigravity 的項目由後續票加進這張表。
+/// 每種 Agent 啟用時要裝的項目(順序即安裝順序,還原倒著做)。其他 herdr 支援整合的種類只裝 Agent 整合。
 pub fn items_for(agent: AgentKind) -> &'static [SetupItem] {
     match agent {
         AgentKind::Claude => &[SetupItem::AgentIntegration, SetupItem::ClaudeHook],
-        _ => &[SetupItem::AgentIntegration],
+        AgentKind::Codex => &[SetupItem::AgentIntegration, SetupItem::CodexPaneTitle],
+        AgentKind::Antigravity => &[SetupItem::AgentIntegration, SetupItem::AntigravityApproval, SetupItem::AntigravityUsage],
+        AgentKind::Grok | AgentKind::Pi | AgentKind::Omp => &[SetupItem::AgentIntegration],
+    }
+}
+
+/// 單項安裝失敗的分類(**分類只在各模組的 `item_failure()` 一處決定**,呼叫端不比對原因碼):
+/// - `Locked`:使用者自己的設定擋住(設定檔讀不懂、無法安全修改、唯讀或被停用),Purrdr 不寫、重試也沒用,要使用者自己處理;
+/// - `Failed`:其他失敗(找不到、權限或寫入錯誤、內部錯誤),可再試一次。
+///
+/// 原因碼以項目名稱開頭,看得出是哪一項。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ItemFailure {
+    Locked { reason: &'static str, message: String },
+    Failed { reason: &'static str, message: String },
+}
+
+impl ItemFailure {
+    pub(crate) fn locked(reason: &'static str, message: impl Into<String>) -> Self {
+        ItemFailure::Locked {
+            reason,
+            message: message.into(),
+        }
+    }
+
+    pub(crate) fn failed(reason: &'static str, message: impl Into<String>) -> Self {
+        ItemFailure::Failed {
+            reason,
+            message: message.into(),
+        }
+    }
+
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            ItemFailure::Locked { message, .. } | ItemFailure::Failed { message, .. } => message,
+        }
+    }
+
+    fn into_report(self, item: SetupItem, summary: impl Fn(&str) -> String) -> ItemReport {
+        match self {
+            ItemFailure::Locked { reason, message } => ItemReport {
+                item,
+                state: AgentActivationItemState::Locked,
+                reason: Some(reason.to_owned()),
+                message: Some(summary(&message)),
+            },
+            ItemFailure::Failed { reason, message } => ItemReport::failed(item, reason, summary(&message)),
+        }
     }
 }
 
@@ -150,33 +209,142 @@ impl SystemAgentSetup {
         self.integration_item(agent, &self.integration().views().await)
     }
 
+    /// 失敗(含被鎖住)轉成這一項的回報;分類由各模組的 `item_failure()` 決定。
+    fn report_of(&self, item: SetupItem, failure: ItemFailure) -> ItemReport {
+        failure.into_report(item, |text| self.summary(text))
+    }
+
     fn hook_report(&self) -> ItemReport {
+        let item = SetupItem::ClaudeHook;
         match self.hooks().status() {
             Ok(state) => {
                 if let Some(reason) = state.locked_reason {
-                    ItemReport {
-                        item: SetupItem::ClaudeHook,
-                        state: AgentActivationItemState::Locked,
-                        reason: Some("settings_locked".to_owned()),
-                        message: Some(self.summary(&reason)),
-                    }
+                    self.report_of(item, ItemFailure::locked("claude_settings_locked", reason))
                 } else if state.hooks_active && state.missing_events.is_empty() {
-                    ItemReport::new(SetupItem::ClaudeHook, AgentActivationItemState::Installed)
+                    ItemReport::new(item, AgentActivationItemState::Installed)
                 } else {
-                    ItemReport::new(SetupItem::ClaudeHook, AgentActivationItemState::NotInstalled)
+                    ItemReport::new(item, AgentActivationItemState::NotInstalled)
                 }
             }
-            Err(failure) => {
-                let (code, message) = failure.code_and_message();
-                ItemReport::failed(SetupItem::ClaudeHook, code, self.summary(&message))
+            Err(failure) => self.report_of(item, failure.item_failure()),
+        }
+    }
+
+    fn codex_title(&self) -> CodexTitleSetting {
+        CodexTitleSetting::new(&self.environment)
+    }
+
+    fn codex_title_report(&self) -> ItemReport {
+        let item = SetupItem::CodexPaneTitle;
+        let title = self.codex_title();
+        match title.activation_status() {
+            Ok(setting) => match setting.state {
+                CodexPaneTitleState::Enabled => ItemReport::new(item, AgentActivationItemState::Installed),
+                // config.toml 讀不懂或無法安全修改:使用者自己的設定擋住,不寫。
+                CodexPaneTitleState::ConfigUnreadable => self.report_of(
+                    item,
+                    ItemFailure::locked("codex_pane_title_config_unsafe", "Codex config.toml cannot be read or changed safely"),
+                ),
+                _ if title.config_is_readonly() => {
+                    self.report_of(item, ItemFailure::locked("codex_pane_title_settings_locked", "Codex config.toml is read-only"))
+                }
+                CodexPaneTitleState::NotEnabled | CodexPaneTitleState::CodexNotFound | CodexPaneTitleState::Unrecognized => {
+                    ItemReport::new(item, AgentActivationItemState::NotInstalled)
+                }
+            },
+            Err(failure) => self.report_of(item, failure),
+        }
+    }
+
+    fn antigravity_approval_report(&self) -> ItemReport {
+        let item = SetupItem::AntigravityApproval;
+        match AntigravityHooks::new(self.environment.home.clone()).status() {
+            Ok(state) => {
+                if let Some(reason) = state.locked_reason {
+                    self.report_of(item, ItemFailure::locked("antigravity_approval_settings_locked", reason))
+                } else if state.hooks_active {
+                    ItemReport::new(item, AgentActivationItemState::Installed)
+                } else {
+                    ItemReport::new(item, AgentActivationItemState::NotInstalled)
+                }
             }
+            Err(failure) => self.report_of(item, failure.item_failure()),
+        }
+    }
+
+    fn antigravity_usage_report(&self) -> ItemReport {
+        let item = SetupItem::AntigravityUsage;
+        let usage = AntigravityUsage::new(self.environment.home.clone());
+        match usage.status() {
+            Ok(state) if state.wrapper_active => ItemReport::new(item, AgentActivationItemState::Installed),
+            Ok(_) => match usage.locked_reason() {
+                Some(reason) => self.report_of(item, ItemFailure::locked("antigravity_usage_settings_locked", reason)),
+                None => ItemReport::new(item, AgentActivationItemState::NotInstalled),
+            },
+            Err(failure) => self.report_of(item, failure.item_failure()),
+        }
+    }
+
+    /// 不是整合的項目現況(整合要問 herdr,另外處理)。
+    fn local_report(&self, item: SetupItem) -> ItemReport {
+        match item {
+            SetupItem::ClaudeHook => self.hook_report(),
+            SetupItem::CodexPaneTitle => self.codex_title_report(),
+            SetupItem::AntigravityApproval => self.antigravity_approval_report(),
+            SetupItem::AntigravityUsage => self.antigravity_usage_report(),
+            SetupItem::AgentIntegration => unreachable!("integration state comes from herdr"),
         }
     }
 
     async fn report(&self, agent: AgentKind, item: SetupItem) -> ItemReport {
         match item {
             SetupItem::AgentIntegration => self.integration_report(agent).await,
-            SetupItem::ClaudeHook => self.hook_report(),
+            other => self.local_report(other),
+        }
+    }
+
+    /// 安裝這一項(已確認需要裝);回安裝後的狀態。
+    async fn install_item(&self, agent: AgentKind, item: SetupItem) -> ItemReport {
+        match item {
+            SetupItem::AgentIntegration => match self.integration().install_for(agent.herdr_name()).await {
+                Ok(_) => ItemReport::new(item, AgentActivationItemState::Installed),
+                Err(failure) => self.failure_report(item, &failure),
+            },
+            SetupItem::ClaudeHook => match self.hooks().install() {
+                Ok(_) => self.hook_report(),
+                Err(failure) => self.report_of(item, failure.item_failure()),
+            },
+            SetupItem::CodexPaneTitle => match self.codex_title().activation_install() {
+                Ok(_) => ItemReport::new(item, AgentActivationItemState::Installed),
+                Err(failure) => self.report_of(item, failure),
+            },
+            SetupItem::AntigravityApproval => match AntigravityHooks::new(self.environment.home.clone()).install() {
+                Ok(_) => self.antigravity_approval_report(),
+                Err(failure) => self.report_of(item, failure.item_failure()),
+            },
+            SetupItem::AntigravityUsage => match AntigravityUsage::new(self.environment.home.clone()).install() {
+                Ok(_) => self.antigravity_usage_report(),
+                Err(failure) => self.report_of(item, failure.item_failure()),
+            },
+        }
+    }
+
+    /// 還原這一項 Purrdr 加的部分(各模組依自己的安裝紀錄,沒有紀錄就不動);失敗回摘要。
+    async fn restore_item(&self, agent: AgentKind, item: SetupItem) -> Result<(), String> {
+        match item {
+            SetupItem::AgentIntegration => self
+                .integration()
+                .restore_for(agent.herdr_name())
+                .await
+                .map_err(|failure| self.summary(&failure.message)),
+            SetupItem::ClaudeHook => self.hooks().restore().map_err(|failure| self.summary(failure.item_failure().message())),
+            SetupItem::CodexPaneTitle => self.codex_title().activation_restore().map_err(|failure| self.summary(failure.message())),
+            SetupItem::AntigravityApproval => AntigravityHooks::new(self.environment.home.clone())
+                .restore()
+                .map_err(|failure| self.summary(failure.item_failure().message())),
+            SetupItem::AntigravityUsage => AntigravityUsage::new(self.environment.home.clone())
+                .restore()
+                .map_err(|failure| self.summary(failure.item_failure().message())),
         }
     }
 }
@@ -193,7 +361,7 @@ impl AgentSetupExecutor for SystemAgentSetup {
                 for item in items_for(agent) {
                     reports.push(match item {
                         SetupItem::AgentIntegration => self.integration_item(agent, &integration),
-                        SetupItem::ClaudeHook => self.hook_report(),
+                        other => self.local_report(*other),
                     });
                 }
                 all.push((agent, reports));
@@ -215,19 +383,7 @@ impl AgentSetupExecutor for SystemAgentSetup {
                     reports.push(current);
                     continue;
                 }
-                reports.push(match item {
-                    SetupItem::AgentIntegration => match self.integration().install_for(agent.herdr_name()).await {
-                        Ok(_) => ItemReport::new(*item, AgentActivationItemState::Installed),
-                        Err(failure) => self.failure_report(*item, &failure),
-                    },
-                    SetupItem::ClaudeHook => match self.hooks().install() {
-                        Ok(_) => self.hook_report(),
-                        Err(failure) => {
-                            let (code, message) = failure.code_and_message();
-                            ItemReport::failed(*item, code, self.summary(&message))
-                        }
-                    },
-                });
+                reports.push(self.install_item(agent, *item).await);
             }
             reports
         })
@@ -237,17 +393,8 @@ impl AgentSetupExecutor for SystemAgentSetup {
         Box::pin(async move {
             let mut failures = Vec::new();
             for item in items_for(agent).iter().rev() {
-                match item {
-                    SetupItem::ClaudeHook => {
-                        if let Err(failure) = self.hooks().restore() {
-                            failures.push(self.summary(&failure.code_and_message().1));
-                        }
-                    }
-                    SetupItem::AgentIntegration => {
-                        if let Err(failure) = self.integration().restore_for(agent.herdr_name()).await {
-                            failures.push(self.summary(&failure.message));
-                        }
-                    }
+                if let Err(message) = self.restore_item(agent, *item).await {
+                    failures.push(message);
                 }
             }
             if failures.is_empty() { Ok(()) } else { Err(failures.join(" / ")) }
@@ -267,7 +414,7 @@ pub(crate) struct AgentSetup {
     log: crate::service_log::ServiceLog,
 }
 
-/// 一次操作中某種 Agent 的安裝結果(失敗的項目蓋過之後讀到的現況,app 才看得到原因)。
+/// 一次操作中某種 Agent 的安裝結果(失敗或被鎖住的項目蓋過之後讀到的現況,app 才看得到原因)。
 #[derive(Default)]
 struct InstallOutcome {
     reports: Vec<ItemReport>,
@@ -410,7 +557,11 @@ impl AgentSetup {
                 let name = kind.herdr_name();
                 let outcome = outcomes.get(name);
                 if let Some(outcome) = outcome {
-                    for failed in outcome.reports.iter().filter(|report| report.state == AgentActivationItemState::Failed) {
+                    for failed in outcome
+                        .reports
+                        .iter()
+                        .filter(|report| matches!(report.state, AgentActivationItemState::Failed | AgentActivationItemState::Locked))
+                    {
                         if let Some(slot) = reports.iter_mut().find(|report| report.item == failed.item) {
                             *slot = failed.clone();
                         }

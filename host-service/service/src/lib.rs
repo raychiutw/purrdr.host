@@ -461,6 +461,8 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
             .unwrap_or_else(|| std::sync::Arc::new(agent_setup::SystemAgentSetup::new(config.herdr_cli.clone(), config.transcripts.clone()))),
         log.clone(),
     );
+    // 最後一支啟用的裝置在沒人連線時被撤銷、背景還原又沒做完就重啟時,重啟後補還原(不等裝置連進來)。
+    agent_setup.reconcile_in_background(&devices);
     let context = http::ServiceContext {
         agent_setup,
         herdr,
