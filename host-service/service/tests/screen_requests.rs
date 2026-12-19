@@ -505,7 +505,10 @@ async fn a_recorded_antigravity_question_with_long_history_closes_when_answered_
 const CODEX_FIXTURES: &str = include_str!("../../../fixtures/codex-0.178.0/codex-b-two-questions-write-in.txt");
 
 fn codex_recorded(label: &str) -> String {
-    let section = CODEX_FIXTURES.split("===== SCREEN: ").find(|s| s.starts_with(&format!("{label} ====="))).unwrap();
+    let section = CODEX_FIXTURES
+        .split("===== SCREEN: ")
+        .find(|s| s.starts_with(&format!("{label} =====")))
+        .unwrap();
     section.split_once('\n').unwrap().1.split("===== END =====").next().unwrap().to_owned()
 }
 
