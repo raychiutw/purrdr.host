@@ -10,6 +10,8 @@ use crate::claude_transcript::{
     AgentFileOrigin, AgentFileReference, INPUT_PREVIEW_LIMIT, Role, TranscriptMessage, TranscriptPart, file_path, input_preview, is_absolute,
     tool_result_excerpt, unrecognized,
 };
+use crate::interpretation_diagnostics::{Interpretation, note_unknown};
+use crate::question_result::{QuestionAnswer, QuestionOutcome};
 use crate::transcript_json::{normalized_date, object_array, stable_id, string, truncated};
 
 /// 解析一行。看不懂的行回空陣列。
@@ -48,7 +50,10 @@ pub fn messages(line: &str) -> Vec<TranscriptMessage> {
                 return Vec::new();
             }
             match string(payload, "role") {
-                Some("user") => message(Role::User, false, user_parts(payload.get("content"))),
+                Some("user") => match question_reply_parts(payload.get("content")) {
+                    Some(parts) => message(Role::User, false, parts),
+                    None => message(Role::User, false, user_parts(payload.get("content"))),
+                },
                 Some("assistant") => message(Role::Assistant, false, assistant_parts(payload.get("content"))),
                 _ => Vec::new(),
             }
@@ -227,6 +232,87 @@ fn is_text_kind(kind: Option<&str>) -> bool {
     matches!(kind, Some("input_text" | "output_text" | "text" | "summary_text"))
 }
 
+const REPLY_OPEN: &str = "<send_user_message_question_reply>";
+const REPLY_CLOSE: &str = "</send_user_message_question_reply>";
+/// 非同步提問的工具名稱(Codex 0.178)。
+pub(crate) const ASYNC_QUESTION_TOOL: &str = "request_user_input_async";
+
+/// Codex 0.178 非同步提問的回覆(raychiutw/purrdr.host#395):整則訊息是 `<send_user_message_question_reply>` 包的 JSON 陣列
+/// (`[{answer, question, questionItemId}]`),排成與 AskUserQuestion 結果同形狀的 `ToolResult`(`question_answers`),
+/// 不當成使用者說的話。`questionItemId` 是 JSON 字串 `["request_user_input_async","<call id>",<題號>]`,同一個呼叫的答案併成一個片段。
+/// 這裡只認答案文字,分不出選項或自行輸入(`selected`);`Transcript` 看得到提問呼叫時再依選項改成 `custom`。
+/// 內文不是以 `[` 開頭的(舊格式的純文字回覆)回 `None`,照一般使用者文字;以 `[` 開頭卻看不懂的回 `unknown` 並記診斷。
+fn question_reply_parts(content: Option<&Value>) -> Option<Vec<TranscriptPart>> {
+    let all = texts(content);
+    let [raw] = all.as_slice() else {
+        return None;
+    };
+    let candidate = raw.trim();
+    let body = candidate.strip_prefix(REPLY_OPEN)?.strip_suffix(REPLY_CLOSE)?.trim();
+    if !body.starts_with('[') {
+        return None;
+    }
+    let unknown = || {
+        note_unknown(Interpretation::QuestionResult, None);
+        vec![TranscriptPart::ToolResult {
+            call_id: None,
+            text: String::new(),
+            is_error: false,
+            answers: None,
+            outcome: Some(QuestionOutcome::Unknown),
+            delegation: None,
+        }]
+    };
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(body) else {
+        return Some(unknown());
+    };
+    let mut groups: Vec<(Option<String>, Vec<QuestionAnswer>)> = Vec::new();
+    for item in &items {
+        let Some(object) = item.as_object() else {
+            return Some(unknown());
+        };
+        let (Some(answer), Some(question)) = (string(object, "answer"), string(object, "question")) else {
+            return Some(unknown());
+        };
+        let call_id = string(object, "questionItemId").and_then(question_item_call_id);
+        let entry = QuestionAnswer {
+            question: question.to_owned(),
+            selected: vec![answer.to_owned()],
+            custom: None,
+        };
+        match groups.iter_mut().find(|(id, _)| *id == call_id) {
+            Some((_, answers)) => answers.push(entry),
+            None => groups.push((call_id, vec![entry])),
+        }
+    }
+    if groups.is_empty() {
+        return Some(unknown());
+    }
+    Some(
+        groups
+            .into_iter()
+            .map(|(call_id, answers)| TranscriptPart::ToolResult {
+                call_id,
+                text: answers.iter().map(|answer| answer.selected.join(", ")).collect::<Vec<_>>().join("\n"),
+                is_error: false,
+                answers: Some(answers),
+                outcome: Some(QuestionOutcome::Answered),
+                delegation: None,
+            })
+            .collect(),
+    )
+}
+
+/// `["request_user_input_async","<call id>",0]` 的 call id。
+fn question_item_call_id(item_id: &str) -> Option<String> {
+    let Ok(Value::Array(parts)) = serde_json::from_str::<Value>(item_id) else {
+        return None;
+    };
+    (parts.first().and_then(Value::as_str) == Some(ASYNC_QUESTION_TOOL))
+        .then(|| parts.get(1).and_then(Value::as_str).map(str::to_owned))
+        .flatten()
+}
+
 /// 使用者訊息：文字合成一段，接著認不得的區塊(保留原文),圖片數最後。
 fn user_parts(content: Option<&Value>) -> Vec<TranscriptPart> {
     let blocks = object_array(content);
@@ -257,8 +343,6 @@ fn user_text(raw: &str) -> Option<String> {
     }
     let mut text = remove_blocks(trimmed, "<permissions instructions>", "</permissions instructions>");
     text = remove_image_references(&text);
-    const REPLY_OPEN: &str = "<send_user_message_question_reply>";
-    const REPLY_CLOSE: &str = "</send_user_message_question_reply>";
     let candidate = text.trim();
     if candidate.len() >= REPLY_OPEN.len() + REPLY_CLOSE.len() && candidate.starts_with(REPLY_OPEN) && candidate.ends_with(REPLY_CLOSE) {
         text = candidate[REPLY_OPEN.len()..candidate.len() - REPLY_CLOSE.len()].to_owned();

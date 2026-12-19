@@ -3596,7 +3596,7 @@
       ]
     },
     {
-      "name": "Codex:錄製的 0.178.0 非同步提問(request_user_input_async 立刻回 accepted、答案以問題回覆的使用者訊息回來;task_started／task_complete 不顯示)",
+      "name": "Codex:錄製的 0.178.0 非同步提問(request_user_input_async 立刻回 accepted、答案以問題回覆的使用者訊息回來、主機排成結構化的 toolResult〔#395〕;task_started／task_complete 不顯示)",
       "agent": "codex",
       "lines": [
         "{\"timestamp\": \"2026-12-19T14:45:56.857Z\", \"ordinal\": 25, \"type\": \"event_msg\", \"payload\": {\"type\": \"task_started\", \"turn_attribution\": {\"turn_id\": \"00000000-0000-4000-8000-000000000005\", \"turn_trigger\": \"user\", \"parent_turn_id\": null, \"initiating_agent_path\": null, \"root_turn_id\": \"00000000-0000-4000-8000-000000000005\"}, \"turn_id\": \"00000000-0000-4000-8000-000000000005\", \"root_turn_id\": \"00000000-0000-4000-8000-000000000005\", \"started_at\": 1797691556, \"model_context_window\": 258400, \"collaboration_mode_kind\": \"plan\"}}",
@@ -3684,8 +3684,19 @@
           "isSidechain": false,
           "parts": [
             {
-              "type": "text",
-              "text": "[{\"answer\":\"Dog\",\"question\":\"Which pet do you prefer?\",\"questionItemId\":\"[\\\"request_user_input_async\\\",\\\"call_fixture0002\\\",0]\"}]"
+              "type": "toolResult",
+              "callId": "call_fixture0002",
+              "text": "Dog",
+              "isError": false,
+              "answers": [
+                {
+                  "question": "Which pet do you prefer?",
+                  "selected": [
+                    "Dog"
+                  ]
+                }
+              ],
+              "outcome": "answered"
             }
           ]
         },

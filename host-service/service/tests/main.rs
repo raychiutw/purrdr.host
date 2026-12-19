@@ -9,6 +9,7 @@ mod agent_controls_switch;
 mod agent_start_arguments;
 mod agent_state;
 mod agent_transcripts;
+mod codex_question_reply_cases;
 mod agents_list_panes_layouts;
 mod agents_list_tabs;
 mod antigravity_hook_command;

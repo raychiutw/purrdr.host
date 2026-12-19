@@ -17,6 +17,7 @@ use crate::agent_kind::AgentKind;
 use crate::claude_branch::{self, Anchor, BranchTracker};
 use crate::claude_delegation::{self, DelegationTool};
 use crate::claude_transcript::{self, Role, TranscriptMessage, TranscriptPart, with_full_tool_results};
+use crate::codex_transcript;
 use crate::question_result;
 use crate::transcript_json::string;
 
@@ -124,6 +125,8 @@ pub(crate) struct Transcript {
     held: Option<Held>,
     /// 已看過的工具呼叫:id → 工具名(找不到呼叫的記成空字串)。只有 AskUserQuestion 的結果才判讀成提問答案。
     calls: HashMap<String, String>,
+    /// Codex 非同步提問呼叫的題目與選項:call id → [(題目, 選項)](#395)。
+    codex_questions: HashMap<String, Vec<(String, Vec<String>)>>,
 }
 
 /// 被扣住的 prompt。
@@ -144,6 +147,7 @@ impl Transcript {
             open: None,
             held: None,
             calls: HashMap::new(),
+            codex_questions: HashMap::new(),
         }
     }
 
@@ -205,15 +209,21 @@ impl Transcript {
         if self.agent != AgentKind::Claude {
             return match span {
                 Span::Context => Feed::default(),
-                Span::Window | Span::Append => Feed {
-                    messages: lines
-                        .iter()
-                        .enumerate()
-                        .flat_map(|(index, line)| self.agent.messages(line).into_iter().map(move |message| (index, message)))
-                        .collect(),
-                    restart: false,
-                    resume: Resume::End,
-                },
+                Span::Window | Span::Append => {
+                    let mut messages = Vec::new();
+                    for (index, line) in lines.iter().enumerate() {
+                        let mut produced = self.agent.messages(line);
+                        if self.agent == AgentKind::Codex {
+                            self.annotate_codex_questions(line, &mut produced);
+                        }
+                        messages.extend(produced.into_iter().map(|message| (index, message)));
+                    }
+                    Feed {
+                        messages,
+                        restart: false,
+                        resume: Resume::End,
+                    }
+                }
             };
         }
         match span {
@@ -332,6 +342,74 @@ impl Transcript {
                         *outcome = classified.outcome;
                     }
                     _ => {}
+                }
+            }
+        }
+    }
+
+    /// Codex 非同步提問(#395):記下提問呼叫的題目與選項;回覆裡的答案不是該題任何選項時,是自行輸入(`custom`)。
+    /// 看不到呼叫(視窗從回覆開始)時維持「所選」。
+    fn annotate_codex_questions(&mut self, line: &str, produced: &mut [TranscriptMessage]) {
+        const LIMIT: usize = 512;
+        if line.contains(codex_transcript::ASYNC_QUESTION_TOOL)
+            && line.contains("\"function_call\"")
+            && let Ok(Value::Object(object)) = serde_json::from_str::<Value>(line)
+            && let Some(payload) = object.get("payload").and_then(Value::as_object)
+            && string(payload, "name") == Some(codex_transcript::ASYNC_QUESTION_TOOL)
+            && let Some(call_id) = string(payload, "call_id")
+        {
+            let arguments = match payload.get("arguments") {
+                Some(Value::String(text)) => serde_json::from_str::<Value>(text).ok(),
+                other => other.cloned(),
+            };
+            let questions: Vec<(String, Vec<String>)> = arguments
+                .as_ref()
+                .and_then(|value| value.get("questions"))
+                .and_then(Value::as_array)
+                .map(|questions| {
+                    questions
+                        .iter()
+                        .filter_map(|question| {
+                            let title = question.get("title").and_then(Value::as_str)?;
+                            let options = question
+                                .get("options")
+                                .and_then(Value::as_array)
+                                .map(|options| options.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                                .unwrap_or_default();
+                            Some((title.to_owned(), options))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if self.codex_questions.len() >= LIMIT {
+                self.codex_questions.clear();
+            }
+            self.codex_questions.insert(call_id.to_owned(), questions);
+            return;
+        }
+        for message in produced.iter_mut() {
+            for part in &mut message.parts {
+                let TranscriptPart::ToolResult {
+                    call_id: Some(call_id),
+                    answers: Some(answers),
+                    outcome: Some(question_result::QuestionOutcome::Answered),
+                    ..
+                } = part
+                else {
+                    continue;
+                };
+                let Some(questions) = self.codex_questions.get(call_id.as_str()) else {
+                    continue;
+                };
+                for answer in answers.iter_mut() {
+                    let Some((_, options)) = questions.iter().find(|(title, _)| *title == answer.question) else {
+                        continue;
+                    };
+                    if let [chosen] = answer.selected.as_slice()
+                        && !options.contains(chosen)
+                    {
+                        answer.custom = answer.selected.pop();
+                    }
                 }
             }
         }
