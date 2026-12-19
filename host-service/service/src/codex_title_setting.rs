@@ -38,7 +38,7 @@ const ENABLED: &str = "enabled";
 static SERIAL: Mutex<()> = Mutex::new(());
 
 #[derive(Debug)]
-enum Failure {
+pub(crate) enum Failure {
     ConfigNotFound(String),
     Unsafe(String),
     PermissionDenied(String),
@@ -441,7 +441,7 @@ impl CodexTitleSetting {
         }
     }
 
-    fn status(&self) -> Result<CodexPaneTitleSetting, Failure> {
+    pub(crate) fn status(&self) -> Result<CodexPaneTitleSetting, Failure> {
         // 唯讀:紀錄壞了不擋查詢，當作沒有紀錄。
         let journal = self.read_journal().unwrap_or_default();
         let reading = self.read_config().or_else(|failure| match failure {
@@ -451,7 +451,7 @@ impl CodexTitleSetting {
         Ok(self.view(&reading, &journal))
     }
 
-    fn install(&self) -> Result<CodexPaneTitleSetting, Failure> {
+    pub(crate) fn install(&self) -> Result<CodexPaneTitleSetting, Failure> {
         self.journal_path()?;
         let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let original = self.read_journal()?;
@@ -503,7 +503,7 @@ impl CodexTitleSetting {
         Ok(self.view(&self.read_config()?, journal))
     }
 
-    fn restore(&self) -> Result<(bool, Option<CodexPaneTitleRestoreSkipped>, CodexPaneTitleSetting), Failure> {
+    pub(crate) fn restore(&self) -> Result<(bool, Option<CodexPaneTitleRestoreSkipped>, CodexPaneTitleSetting), Failure> {
         self.journal_path()?;
         let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut journal = self.read_journal()?;
@@ -529,19 +529,6 @@ impl CodexTitleSetting {
         journal.entries.retain(|entry| entry.agent != AGENT);
         self.write_journal(&journal)?;
         Ok((true, None, self.reread(&journal)?))
-    }
-
-    /// 啟用 Agent 用:設定檔現況。
-    pub(crate) fn activation_status(&self) -> Result<CodexPaneTitleSetting, crate::agent_setup::ItemFailure> {
-        self.status().map_err(|failure| failure.item_failure())
-    }
-
-    pub(crate) fn activation_install(&self) -> Result<CodexPaneTitleSetting, crate::agent_setup::ItemFailure> {
-        self.install().map_err(|failure| failure.item_failure())
-    }
-
-    pub(crate) fn activation_restore(&self) -> Result<(), crate::agent_setup::ItemFailure> {
-        self.restore().map(|_| ()).map_err(|failure| failure.item_failure())
     }
 
     /// config.toml 存在且是唯讀(使用者鎖住):Purrdr 不寫。
@@ -582,15 +569,15 @@ impl CodexTitleSetting {
 
 impl Failure {
     /// 啟用 Agent 用的分類:設定檔讀不懂或無法安全修改是 `Locked`,其餘 `Failed`。
-    fn item_failure(&self) -> crate::agent_setup::ItemFailure {
-        use crate::agent_setup::ItemFailure;
+    pub(crate) fn item_failure(&self) -> crate::agent_setup::ItemFailure {
+        use crate::agent_setup::{ItemFailure, SetupItem::CodexPaneTitle as ITEM};
         match self {
-            Failure::ConfigNotFound(message) => ItemFailure::failed("codex_pane_title_config_not_found", message.clone()),
-            Failure::Unsafe(message) => ItemFailure::locked("codex_pane_title_config_unsafe", message.clone()),
-            Failure::PermissionDenied(message) => ItemFailure::failed("codex_pane_title_permission_denied", message.clone()),
-            Failure::Failed(message) => ItemFailure::failed("codex_pane_title_failed", message.clone()),
-            Failure::JournalFailed(message) => ItemFailure::failed("codex_pane_title_journal_failed", message.clone()),
-            Failure::Internal(message) => ItemFailure::failed("codex_pane_title_internal_error", message.clone()),
+            Failure::ConfigNotFound(message) => ItemFailure::failed(ITEM, "config_not_found", message.clone()),
+            Failure::Unsafe(message) => ItemFailure::locked(ITEM, "config_unsafe", message.clone()),
+            Failure::PermissionDenied(message) => ItemFailure::failed(ITEM, "permission_denied", message.clone()),
+            Failure::Failed(message) => ItemFailure::failed(ITEM, "failed", message.clone()),
+            Failure::JournalFailed(message) => ItemFailure::failed(ITEM, "journal_failed", message.clone()),
+            Failure::Internal(message) => ItemFailure::failed(ITEM, "internal_error", message.clone()),
         }
     }
 }
@@ -613,22 +600,19 @@ mod tests {
 
     #[test]
     fn item_failures_are_classified_in_one_place() {
-        use crate::agent_setup::ItemFailure::{Failed, Locked};
-        let table = [
-            (Failure::ConfigNotFound("x".into()), ("failed", "codex_pane_title_config_not_found")),
-            (Failure::Unsafe("x".into()), ("locked", "codex_pane_title_config_unsafe")),
-            (Failure::PermissionDenied("x".into()), ("failed", "codex_pane_title_permission_denied")),
-            (Failure::Failed("x".into()), ("failed", "codex_pane_title_failed")),
-            (Failure::JournalFailed("x".into()), ("failed", "codex_pane_title_journal_failed")),
-            (Failure::Internal("x".into()), ("failed", "codex_pane_title_internal_error")),
-        ];
-        for (failure, expected) in table {
-            let actual = failure.item_failure();
-            let (kind, reason) = match &actual {
-                Locked { reason, .. } => ("locked", *reason),
-                Failed { reason, .. } => ("failed", *reason),
-            };
-            assert_eq!((kind, reason), expected, "{failure:?}");
-        }
+        use crate::agent_setup::FailureKind::{Failed, Locked};
+        use crate::agent_setup::{SetupItem, tests_support::assert_classified};
+        assert_classified(
+            SetupItem::CodexPaneTitle,
+            vec![
+                (Failure::ConfigNotFound("x".into()), Failed, "codex_pane_title_config_not_found"),
+                (Failure::Unsafe("x".into()), Locked, "codex_pane_title_config_unsafe"),
+                (Failure::PermissionDenied("x".into()), Failed, "codex_pane_title_permission_denied"),
+                (Failure::Failed("x".into()), Failed, "codex_pane_title_failed"),
+                (Failure::JournalFailed("x".into()), Failed, "codex_pane_title_journal_failed"),
+                (Failure::Internal("x".into()), Failed, "codex_pane_title_internal_error"),
+            ],
+            Failure::item_failure,
+        );
     }
 }

@@ -831,7 +831,10 @@ mod launcher_script {
         let body = &script[start..];
         let function = &body[..body.find("\n}\n").expect("函式要有結尾") + 3];
         let mut command = Command::new("/bin/sh");
-        command.arg("-c").arg(format!("{function}\ntitle_wait_seconds")).env_remove("PURRDR_CODEX_TITLE_WAIT");
+        command
+            .arg("-c")
+            .arg(format!("{function}\ntitle_wait_seconds"))
+            .env_remove("PURRDR_CODEX_TITLE_WAIT");
         if let Some(wait) = wait {
             command.env("PURRDR_CODEX_TITLE_WAIT", wait);
         }

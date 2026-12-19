@@ -47,7 +47,8 @@ impl AgentSetupExecutor for Recorder {
                     let reports = items_for(agent)
                         .iter()
                         .map(|item| {
-                            let state = if installed.contains(&(agent.herdr_name().to_owned(), item.name())) {
+                            let key = (agent.herdr_name().to_owned(), item.name());
+                            let state = if installed.contains(&key) {
                                 AgentActivationItemState::Installed
                             } else {
                                 AgentActivationItemState::NotInstalled
@@ -68,6 +69,7 @@ impl AgentSetupExecutor for Recorder {
                 .iter()
                 .map(|item| {
                     let key = (agent.herdr_name().to_owned(), item.name());
+
                     if self.failing.lock().unwrap().contains(&key) {
                         return ItemReport::failed(*item, "agent_integration_failed", "herdr failed".to_owned());
                     }
@@ -799,6 +801,26 @@ async fn a_read_only_codex_config_is_locked_and_not_written() {
         (Some("locked"), Some("codex_pane_title_settings_locked"))
     );
     assert_eq!(std::fs::read_to_string(&config).unwrap(), "model = \"gpt-5\"\n");
+}
+
+/// 鎖住的狀態是現讀的:使用者解除鎖定(這裡是把唯讀的設定檔改回可寫)後再按一次啟用,被鎖住的項目就補裝回來。
+#[cfg(unix)]
+#[tokio::test]
+async fn a_locked_item_is_installed_when_the_user_enables_again_after_unlocking() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut setup = RealSetup::start().await;
+    std::fs::create_dir_all(setup.path(".codex")).unwrap();
+    let config = setup.path(".codex/config.toml");
+    std::fs::write(&config, "model = \"gpt-5\"\n").unwrap();
+    std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let locked = enable(&mut setup.client, "codex").await;
+    assert_eq!(item(&locked, "codex", "codex_pane_title")["state"], "locked");
+
+    std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let enabled_again = enable(&mut setup.client, "codex").await;
+
+    assert_eq!(item(&enabled_again, "codex", "codex_pane_title")["state"], "installed");
+    assert!(std::fs::read_to_string(&config).unwrap().contains("thread-id"));
 }
 
 #[cfg(unix)]

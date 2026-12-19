@@ -72,14 +72,12 @@ pub enum AntigravityUsageFailure {
 impl AntigravityUsageFailure {
     /// 啟用 Agent 用的分類:`settings.json` 讀不懂是 `Locked`,其餘 `Failed`。
     pub(crate) fn item_failure(&self) -> crate::agent_setup::ItemFailure {
-        use crate::agent_setup::ItemFailure;
+        use crate::agent_setup::{ItemFailure, SetupItem::AntigravityUsage as ITEM};
         match self {
-            AntigravityUsageFailure::NotFound => ItemFailure::failed("antigravity_usage_not_found", "~/.gemini/antigravity-cli does not exist"),
-            AntigravityUsageFailure::SettingsNotJson => {
-                ItemFailure::locked("antigravity_usage_settings_not_json", "Antigravity settings.json is not a valid JSON object")
-            }
-            AntigravityUsageFailure::WriteFailed(message) => ItemFailure::failed("antigravity_usage_write_failed", message.clone()),
-            AntigravityUsageFailure::Internal(message) => ItemFailure::failed("antigravity_usage_internal_error", message.clone()),
+            AntigravityUsageFailure::NotFound => ItemFailure::failed(ITEM, "not_found", "~/.gemini/antigravity-cli does not exist"),
+            AntigravityUsageFailure::SettingsNotJson => ItemFailure::locked(ITEM, "settings_not_json", "Antigravity settings.json is not a valid JSON object"),
+            AntigravityUsageFailure::WriteFailed(message) => ItemFailure::failed(ITEM, "write_failed", message.clone()),
+            AntigravityUsageFailure::Internal(message) => ItemFailure::failed(ITEM, "internal_error", message.clone()),
         }
     }
 }
@@ -659,20 +657,17 @@ mod tests {
 
     #[test]
     fn item_failures_are_classified_in_one_place() {
-        use crate::agent_setup::ItemFailure::{Failed, Locked};
-        let table = [
-            (AntigravityUsageFailure::NotFound, ("failed", "antigravity_usage_not_found")),
-            (AntigravityUsageFailure::SettingsNotJson, ("locked", "antigravity_usage_settings_not_json")),
-            (AntigravityUsageFailure::WriteFailed("x".into()), ("failed", "antigravity_usage_write_failed")),
-            (AntigravityUsageFailure::Internal("x".into()), ("failed", "antigravity_usage_internal_error")),
-        ];
-        for (failure, expected) in table {
-            let actual = failure.item_failure();
-            let (kind, reason) = match &actual {
-                Locked { reason, .. } => ("locked", *reason),
-                Failed { reason, .. } => ("failed", *reason),
-            };
-            assert_eq!((kind, reason), expected, "{failure:?}");
-        }
+        use crate::agent_setup::FailureKind::{Failed, Locked};
+        use crate::agent_setup::{SetupItem, tests_support::assert_classified};
+        assert_classified(
+            SetupItem::AntigravityUsage,
+            vec![
+                (AntigravityUsageFailure::NotFound, Failed, "antigravity_usage_not_found"),
+                (AntigravityUsageFailure::SettingsNotJson, Locked, "antigravity_usage_settings_not_json"),
+                (AntigravityUsageFailure::WriteFailed("x".into()), Failed, "antigravity_usage_write_failed"),
+                (AntigravityUsageFailure::Internal("x".into()), Failed, "antigravity_usage_internal_error"),
+            ],
+            AntigravityUsageFailure::item_failure,
+        );
     }
 }

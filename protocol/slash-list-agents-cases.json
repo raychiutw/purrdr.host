@@ -1,5 +1,5 @@
 {
- "description": "slash.list 依 Agent 列出 Codex 與 Antigravity 的 skill(raychiutw/purrdr.host#385、purrdr.ios#1509)的共用案例。agent 是 herdr 的 Agent 名稱;files 是相對家目錄、project_files 是相對 Pane 工作資料夾的檔案內容;symlinks 是相對家目錄的 連結位置 → 目標。expected 依序是回應的 commands(只比對有寫的欄位,沒寫 prefix 就是省略),expected_disabled_plugins 缺省是空。期望值**人工**依錄製寫成,不由實作產生:fixtures/antigravity-1.6.1/slash-menu.txt 是 agy 1.6.1 的 / 選單全頁(使用者 skill 來自 ~/.agents/skills 與 ~/.gemini/config/skills,專案層只認 .agents/skills 與 .agent/skills,是以探針 skill 在乾淨資料夾實測;disable-slash-command 的不列);fixtures/codex-0.178.0/slash-menu.txt 是 Codex 0.178.0 的 / 選單全頁(只有內建指令與 presets,沒有 skill),fixtures/codex-0.178.0/skill-picker.txt 是輸入 $ 的 skill 選單(skill 以 $ 觸發;來源:~/.agents/skills、~/.codex/skills 含 .system、專案 .agents/skills、plugin)。plugin 的 skill 尚無真實錄製(啟用判斷與 <plugin>: 前綴都未驗證),先不列,錄製後再加案例;Codex presets 的檔案格式未錄到,不列。錄製檔裡的使用者 skill 名稱已換成假值。",
+ "description": "slash.list 依 Agent 列出 Codex 與 Antigravity 的 skill(raychiutw/purrdr.host#385、purrdr.ios#1509)的共用案例。agent 是 herdr 的 Agent 名稱;files 是相對家目錄、project_files 是相對 Pane 工作資料夾的檔案內容;symlinks 是相對家目錄的 連結位置 → 目標。expected 依序是回應的 commands(只比對有寫的欄位,沒寫 prefix 就是省略),expected_disabled_plugins 缺省是空。期望值**人工**依錄製寫成,不由實作產生:fixtures/antigravity-1.6.1/slash-menu.txt 是 agy 1.6.1 的 / 選單全頁(使用者 skill 來自 ~/.agents/skills 與 ~/.gemini/config/skills,專案層只認 .agents/skills 與 .agent/skills,是以探針 skill 在乾淨資料夾實測;disable-slash-command 的不列);fixtures/codex-0.178.0/slash-menu.txt 是 Codex 0.178.0 的 / 選單全頁(只有內建指令與 presets,沒有 skill),fixtures/codex-0.178.0/skill-picker.txt 是輸入 $ 的 skill 選單(skill 以 $ 觸發;來源:~/.agents/skills、~/.codex/skills 含 .system、專案 .agents/skills、plugin)。Codex plugin 的 skill 已錄製;案例的檔案結構照真實安裝的 ~/.codex/plugins/cache/openai-curated-remote/{visualize,work-pets,plugin-management}(唯讀檢視:.codex-plugin/plugin.json 有 name、version、skills: \"./skills/\",skill 在 skills/<名稱>/SKILL.md,description 在 frontmatter 以雙引號包起;plugin.json 只留與列出有關的欄位,description 換假值)(fixtures/codex-0.178.0/plugin-skill-picker.txt):來源是 ~/.codex/plugins/cache/<marketplace>/<plugin>/<最高版本>/skills,選單插入 $<plugin>:<skill>,config.toml 沒有項目就視為啟用(config.toml 的 enabled = false 停用寫法沒有真實錄製)。Antigravity 的 plugin 沒有錄到(這台主機沒有安裝使用者 plugin,內建 swarm 是內建指令),不列;Codex presets 的檔案格式未錄到,不列。錄製檔裡的使用者 skill 名稱已換成假值。",
  "cases": [
   {
    "name": "agy:使用者層 ~/.agents/skills 與 ~/.gemini/config/skills 合併、同名只留一個",
@@ -216,6 +216,79 @@
      "source": "user",
      "prefix": "$",
      "summary": "user copy"
+    }
+   ]
+  },
+  {
+   "name": "codex:plugin 的 skill 名稱是 <plugin>:<skill>、以 $ 觸發(錄製:plugin-skill-picker.txt 插入 $visualize:visualize、$plugin-management:plugin-management)",
+   "agent": "codex",
+   "expected_agent": "codex",
+   "files": {
+    ".codex/plugins/cache/openai-curated-remote/visualize/1.1.1/.codex-plugin/plugin.json": "{\"name\":\"visualize\",\"version\":\"1.1.1\",\"skills\":\"./skills/\"}",
+    ".codex/plugins/cache/openai-curated-remote/visualize/1.1.1/skills/visualize/SKILL.md": "---\nname: visualize\ndescription: Create visualizations\n---\nbody\n",
+    ".codex/plugins/cache/openai-curated-remote/plugin-management/0.1.2-proactive.1/.codex-plugin/plugin.json": "{\"name\":\"plugin-management\",\"version\":\"0.1.2-proactive.1\",\"skills\":\"./skills/\"}",
+    ".codex/plugins/cache/openai-curated-remote/plugin-management/0.1.2-proactive.1/skills/plugin-management/SKILL.md": "---\nname: plugin-management\ndescription: Read this skill first\n---\nbody\n"
+   },
+   "expected": [
+    {
+     "name": "plugin-management:plugin-management",
+     "source": "plugin",
+     "plugin": "plugin-management",
+     "prefix": "$",
+     "summary": "Read this skill first"
+    },
+    {
+     "name": "visualize:visualize",
+     "source": "plugin",
+     "plugin": "visualize",
+     "prefix": "$",
+     "summary": "Create visualizations"
+    }
+   ]
+  },
+  {
+   "name": "codex:plugin 有多個版本只讀最高版本;一個 plugin 的多個 skill 都列(錄製的 work-pets 有 create-pet、pets、update-pet)",
+   "agent": "codex",
+   "expected_agent": "codex",
+   "files": {
+    ".codex/plugins/cache/openai-curated-remote/work-pets/0.1.9/skills/pets/SKILL.md": "---\nname: pets\ndescription: old version\n---\nbody\n",
+    ".codex/plugins/cache/openai-curated-remote/work-pets/0.1.10/.codex-plugin/plugin.json": "{\"name\":\"work-pets\",\"version\":\"0.1.10\",\"skills\":\"./skills/\"}",
+    ".codex/plugins/cache/openai-curated-remote/work-pets/0.1.10/skills/pets/SKILL.md": "---\nname: pets\ndescription: \"List, inspect, select, download, or delete animated pets in ChatGPT Work mode.\"\n---\nbody\n",
+    ".codex/plugins/cache/openai-curated-remote/work-pets/0.1.10/skills/create-pet/SKILL.md": "---\nname: create-pet\ndescription: Create a pet\n---\nbody\n"
+   },
+   "expected": [
+    {
+     "name": "work-pets:create-pet",
+     "source": "plugin",
+     "plugin": "work-pets",
+     "prefix": "$",
+     "summary": "Create a pet"
+    },
+    {
+     "name": "work-pets:pets",
+     "source": "plugin",
+     "plugin": "work-pets",
+     "prefix": "$",
+     "summary": "List, inspect, select, download, or delete animated pets in ChatGPT Work mode."
+    }
+   ]
+  },
+  {
+   "name": "codex:config.toml 的 [plugins.\"<plugin>@<marketplace>\"] enabled = false 不列,沒有項目或 enabled = true 的照列(停用寫法沒有真實錄製)",
+   "agent": "codex",
+   "expected_agent": "codex",
+   "files": {
+    ".codex/config.toml": "[plugins.\"visualize@openai-curated-remote\"]\nenabled = false\n\n[plugins.\"work-pets@openai-curated-remote\"]\nenabled = true\n",
+    ".codex/plugins/cache/openai-curated-remote/visualize/1.1.1/skills/visualize/SKILL.md": "---\nname: visualize\ndescription: Create visualizations\n---\nbody\n",
+    ".codex/plugins/cache/openai-curated-remote/work-pets/0.1.10/skills/pets/SKILL.md": "---\nname: pets\ndescription: List pets\n---\nbody\n"
+   },
+   "expected": [
+    {
+     "name": "work-pets:pets",
+     "source": "plugin",
+     "plugin": "work-pets",
+     "prefix": "$",
+     "summary": "List pets"
     }
    ]
   }
