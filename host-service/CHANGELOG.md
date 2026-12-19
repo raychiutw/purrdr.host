@@ -2,6 +2,10 @@
 
 主機服務每個版本的更新內容。發行時 Release 頁面會帶上對應版本這一段;發新版前先在最上面加一段 `## <版本>`。
 
+## 0.28.0
+
+- Codex 0.178 的提問回答框(`request_user_input_async`,在畫面上按 Shift+左 打開)可以判讀:多題時頂端的「1 of 2」題號不再混進題目,最後一列「Other」視為自行輸入(選它的數字後直接打字),打字時請求不會被誤判成已在終端機答掉;在終端機答完、回答框消失時請求以已在終端機回答結束。回答框還沒打開(只有「Queued follow-up inputs」摘要)時照舊判讀不出、請到終端機回答。
+
 ## 0.27.0
 
 - 輸入框的 `/` 選單可以依 Agent 列出該 Agent 自己的 skill(新版 app 在 `slash.list` 請求帶 `per_agent: true` 才啟用,舊版 app 沒帶,Codex、Antigravity 的 Pane 仍照舊回 Claude 的清單):Antigravity(agy)的 Pane 列出使用者層(`~/.agents/skills`、`~/.gemini/config/skills`)與工作資料夾(`.agents/skills`、`.agent/skills`)的 skill,標了 `disable-slash-command` 的不列;Codex 的 Pane 列出 `~/.codex/skills`(含內建)、`~/.agents/skills` 與工作資料夾的 `.agents/skills`,因為 Codex 的 `/` 選單沒有 skill、skill 要用 `$` 叫出,所以每個項目多帶 `prefix: "$"`。只讀 frontmatter 的名稱與說明,路徑限制與排除清單照舊;沒有 skill 回空清單、讀不到的資料夾略過。回應多一個 `agent` 欄位說明這份是哪個 Agent 的,握手的功能清單多一項 `slash_list_agents`;Claude Code 與沒帶 `pane_id` 的行為不變。已知限制:plugin 的 skill 還沒有真實錄製驗證(啟用判斷與命名前綴未知),先不列,錄製後再加;Codex 的 presets(可重複使用的提示詞)格式未知、先不列。
@@ -15,7 +19,6 @@
 - 對話紀錄的顯示欄位由主機排好:使用者訊息的上傳清單(打的字、圖片張數、依序的圖片與檔案路徑)、工具步驟與模型的顯示名稱、Agent 列表的「是否為預設標題」與工作階段標題,以及核准請求的預覽(種類、指令或路徑、工作目錄),App 不再比對 `[Image #N]`、標題字串或自己排版工具輸入。握手的功能清單多 `uploads`、`tool_display_name`、`model_display`、`title_is_default`、`approval_preview`;舊版 app 忽略新欄位。
 - Pane 終端機的錯誤改回報固定的錯誤碼(例如已有其他裝置接上、終端機已結束),App 不用再比對 herdr 的錯誤字串。握手的功能清單多一項 `pane_terminal_close_codes`;舊版 app 看到不認得的碼照一般錯誤處理。
 - 新裝置等待核准時,自己也會拿到那筆請求的識別 `approval_id`(HTTPS 配對的核准狀態與中繼配對的待核准狀態,只在等待核准時出現,值與核准裝置收到的完全相同),同一支手機從別組連線方式收到自己剛發出的核准請求時就能認出並略過,驗證碼不會被自己的核准提示蓋掉。識別由主機指派、請求者不能自選;沒有新功能旗標,舊版 app 忽略新欄位。
-- Codex 0.178 的提問回答框(`request_user_input_async`,在畫面上按 Shift+左 打開)可以判讀:多題時頂端的「1 of 2」題號不再混進題目,最後一列「Other」視為自行輸入(選它的數字後直接打字),打字時請求不會被誤判成已在終端機答掉;在終端機答完、回答框消失時請求以已在終端機回答結束。回答框還沒打開(只有「Queued follow-up inputs」摘要)時照舊判讀不出、請到終端機回答。
 
 ## 0.26.0
 
