@@ -34,6 +34,7 @@ mod codex_launcher;
 mod codex_live;
 mod codex_pane_title;
 mod codex_pane_title_setting;
+mod codex_question_reply_cases;
 mod codex_rollout_cases;
 mod command_alias_cli;
 mod connection_transport;
