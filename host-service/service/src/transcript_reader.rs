@@ -8,7 +8,7 @@
 //!
 //! 純 in-process、不碰檔案;檔案讀取、游標與失敗分類留在 `conversation.rs`／`transcript.rs`。其他 Agent 沒有這兩種跨行狀態，逐行解析。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -18,6 +18,7 @@ use crate::claude_branch::{self, Anchor, BranchTracker};
 use crate::claude_delegation::{self, DelegationTool};
 use crate::claude_transcript::{self, Role, TranscriptMessage, TranscriptPart, with_full_tool_results};
 use crate::codex_transcript;
+use crate::interpretation_diagnostics::{Interpretation, note_unknown};
 use crate::question_result;
 use crate::transcript_json::string;
 
@@ -127,6 +128,8 @@ pub(crate) struct Transcript {
     calls: HashMap<String, String>,
     /// Codex 非同步提問呼叫的題目與選項:call id → [(題目, 選項)](#395)。
     codex_questions: HashMap<String, Vec<(String, Vec<String>)>>,
+    /// `codex_questions` 的加入順序(最舊的在前,滿了先淘汰)。
+    codex_question_order: VecDeque<String>,
 }
 
 /// 被扣住的 prompt。
@@ -148,6 +151,7 @@ impl Transcript {
             held: None,
             calls: HashMap::new(),
             codex_questions: HashMap::new(),
+            codex_question_order: VecDeque::new(),
         }
     }
 
@@ -347,52 +351,72 @@ impl Transcript {
         }
     }
 
-    /// Codex 非同步提問(#395):記下提問呼叫的題目與選項;回覆裡的答案不是該題任何選項時,是自行輸入(`custom`)。
-    /// 看不到呼叫(視窗從回覆開始)時維持「所選」。
+    /// Codex 非同步提問(#395),每一行依序做三件事:記下提問呼叫的題目與選項、濾掉提問呼叫的 accepted、把自行輸入標成 `custom`。
     fn annotate_codex_questions(&mut self, line: &str, produced: &mut Vec<TranscriptMessage>) {
-        const LIMIT: usize = 512;
-        if line.contains(codex_transcript::ASYNC_QUESTION_TOOL)
-            && line.contains("\"function_call\"")
-            && let Ok(Value::Object(object)) = serde_json::from_str::<Value>(line)
-            && let Some(payload) = object.get("payload").and_then(Value::as_object)
-            && string(payload, "name") == Some(codex_transcript::ASYNC_QUESTION_TOOL)
-            && let Some(call_id) = string(payload, "call_id")
-        {
-            let arguments = match payload.get("arguments") {
-                Some(Value::String(text)) => serde_json::from_str::<Value>(text).ok(),
-                other => other.cloned(),
-            };
-            let questions: Vec<(String, Vec<String>)> = arguments
-                .as_ref()
-                .and_then(|value| value.get("questions"))
-                .and_then(Value::as_array)
-                .map(|questions| {
-                    questions
-                        .iter()
-                        .filter_map(|question| {
-                            let title = question.get("title").and_then(Value::as_str)?;
-                            let options = question
-                                .get("options")
-                                .and_then(Value::as_array)
-                                .map(|options| options.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-                                .unwrap_or_default();
-                            Some((title.to_owned(), options))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            if self.codex_questions.len() >= LIMIT {
-                self.codex_questions.clear();
-            }
-            self.codex_questions.insert(call_id.to_owned(), questions);
+        if self.record_codex_question_call(line) {
             return;
         }
-        // 立即回的 `{"accepted":true}` 沒有任何資訊:不送成 toolResult,呼叫在答案回來前維持進行中,
-        // 答案以回覆那則結構化的 toolResult 當唯一結果(呼叫不在視窗裡時回頭查整份紀錄的工具名)。
+        self.drop_async_question_acks(produced);
+        self.mark_custom_answers(produced);
+    }
+
+    /// 這一行是 `request_user_input_async` 的呼叫就記下它的題目與選項(最多 512 個,滿了淘汰最舊的並記診斷),回 `true`。
+    fn record_codex_question_call(&mut self, line: &str) -> bool {
+        const LIMIT: usize = 512;
+        if !(line.contains(codex_transcript::ASYNC_QUESTION_TOOL) && line.contains("\"function_call\"")) {
+            return false;
+        }
+        let Ok(Value::Object(object)) = serde_json::from_str::<Value>(line) else {
+            return false;
+        };
+        let Some(payload) = object.get("payload").and_then(Value::as_object) else {
+            return false;
+        };
+        let (Some(codex_transcript::ASYNC_QUESTION_TOOL), Some(call_id)) = (string(payload, "name"), string(payload, "call_id")) else {
+            return false;
+        };
+        let arguments = match payload.get("arguments") {
+            Some(Value::String(text)) => serde_json::from_str::<Value>(text).ok(),
+            other => other.cloned(),
+        };
+        let questions: Vec<(String, Vec<String>)> = arguments
+            .as_ref()
+            .and_then(|value| value.get("questions"))
+            .and_then(Value::as_array)
+            .map(|questions| {
+                questions
+                    .iter()
+                    .filter_map(|question| {
+                        let title = question.get("title").and_then(Value::as_str)?;
+                        let options = question
+                            .get("options")
+                            .and_then(Value::as_array)
+                            .map(|options| options.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                            .unwrap_or_default();
+                        Some((title.to_owned(), options))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if self.codex_questions.insert(call_id.to_owned(), questions).is_none() {
+            self.codex_question_order.push_back(call_id.to_owned());
+        }
+        while self.codex_questions.len() > LIMIT {
+            if let Some(oldest) = self.codex_question_order.pop_front() {
+                self.codex_questions.remove(&oldest);
+                note_unknown(Interpretation::CodexQuestionOptionsEvicted, None);
+            }
+        }
+        true
+    }
+
+    /// 提問呼叫的結果還沒帶答案的(立即回的 accepted)一律不送:呼叫在答案回來前維持進行中。
+    /// 呼叫名稱查不到時,輸出恰好是 accepted 的已在 `codex_transcript` 就丟掉,所以降級時「一個呼叫一個結果」仍成立。
+    fn drop_async_question_acks(&mut self, produced: &mut Vec<TranscriptMessage>) {
         for message in produced.iter_mut() {
             let mut kept = Vec::with_capacity(message.parts.len());
             for part in std::mem::take(&mut message.parts) {
-                let is_accepted_ack = match &part {
+                let is_ack = match &part {
                     TranscriptPart::ToolResult {
                         call_id: Some(call_id),
                         answers: None,
@@ -401,13 +425,17 @@ impl Transcript {
                     } => self.is_async_question_call(call_id),
                     _ => false,
                 };
-                if !is_accepted_ack {
+                if !is_ack {
                     kept.push(part);
                 }
             }
             message.parts = kept;
         }
         produced.retain(|message| !message.parts.is_empty());
+    }
+
+    /// 答案不是該題任何選項時是自行輸入(`custom`)。看不到呼叫(視窗從回覆開始、Span::Context 不餵、選項被淘汰)時維持「所選」。
+    fn mark_custom_answers(&self, produced: &mut [TranscriptMessage]) {
         for message in produced.iter_mut() {
             for part in &mut message.parts {
                 let TranscriptPart::ToolResult {

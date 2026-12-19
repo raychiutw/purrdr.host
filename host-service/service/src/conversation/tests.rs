@@ -721,3 +721,30 @@ fn a_codex_increment_with_the_ack_and_no_call_in_hand_keeps_the_call_pending() {
     };
     assert_eq!(tool_results(&page).len(), 1);
 }
+
+#[test]
+fn a_codex_older_page_holding_the_reply_has_exactly_one_result_for_the_question() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("rollout.jsonl");
+    // 呼叫在最前面,接著閒聊、accepted、回覆,最後再 40 行閒聊,讓回覆落在往前翻的頁。
+    let mut content = codex_question_session(40) + &accepted_line() + &reply_line();
+    for index in 0..40 {
+        content += &codex_line(json!({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": format!("尾巴 {index}")}]}));
+    }
+    std::fs::write(&path, content).unwrap();
+
+    let (first, _) = snapshot(&path, AgentKind::Codex, 1, None).unwrap();
+    let mut results = tool_results(&first);
+    let mut cursor = first.older_cursor.clone();
+    while let Some(next) = cursor {
+        let page = older(&path, AgentKind::Codex, &next, 1, None).unwrap();
+        results.extend(tool_results(&page));
+        cursor = page.older_cursor.clone();
+    }
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert_eq!(
+        results[0]["answers"],
+        json!([{"question": "Pick?", "selected": ["B"]}]),
+        "往前翻的頁看不到呼叫時維持所選"
+    );
+}

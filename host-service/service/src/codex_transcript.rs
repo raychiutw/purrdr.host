@@ -144,6 +144,9 @@ pub fn messages(line: &str) -> Vec<TranscriptMessage> {
         }
         (Some("response_item"), "function_call_output" | "custom_tool_call_output") => {
             let text = output_text(payload.get("output"));
+            if is_accepted_ack(&text) {
+                return Vec::new();
+            }
             message(
                 Role::User,
                 false,
@@ -237,44 +240,27 @@ const REPLY_CLOSE: &str = "</send_user_message_question_reply>";
 /// 非同步提問的工具名稱(Codex 0.178)。
 pub(crate) const ASYNC_QUESTION_TOOL: &str = "request_user_input_async";
 
-/// Codex 0.178 非同步提問的回覆(raychiutw/purrdr.host#395):整則訊息是 `<send_user_message_question_reply>` 包的 JSON 陣列
-/// (`[{answer, question, questionItemId}]`),排成與 AskUserQuestion 結果同形狀的 `ToolResult`(`question_answers`),
+/// Codex 0.178 非同步提問的回覆(raychiutw/purrdr.host#395):整則訊息(所有文字區塊接起來)被 `<send_user_message_question_reply>` 包住,
+/// 內文是 JSON 陣列(`[{answer, question, questionItemId}]`),排成與 AskUserQuestion 結果同形狀的 `ToolResult`(`question_answers`),
 /// 不當成使用者說的話。`questionItemId` 是 JSON 字串 `["request_user_input_async","<call id>",<題號>]`,同一個呼叫的答案併成一個片段。
 /// 這裡只認答案文字,分不出選項或自行輸入(`selected`);`Transcript` 看得到提問呼叫時再依選項改成 `custom`。
-/// 內文不是以 `[` 開頭的(舊格式的純文字回覆)回 `None`,照一般使用者文字;以 `[` 開頭卻看不懂的回 `unknown` 並記診斷。
+/// 判斷看包裝標籤,不看內文開頭:內文是物件陣列、或壞掉卻含 `questionItemId` 的才是回覆(看不懂回 `unknown` 並記診斷,
+/// 認得出呼叫就帶 `callId`);其他(舊格式的純文字回覆、`[draft]` 這類使用者文字)回 `None`,照一般使用者文字。
 fn question_reply_parts(content: Option<&Value>) -> Option<Vec<TranscriptPart>> {
-    let all = texts(content);
-    let [raw] = all.as_slice() else {
-        return None;
+    let joined = texts(content).join("\n");
+    let body = joined.trim().strip_prefix(REPLY_OPEN)?.strip_suffix(REPLY_CLOSE)?.trim();
+    let items = match serde_json::from_str::<Value>(body) {
+        Ok(Value::Array(items)) if !items.is_empty() && items.iter().all(Value::is_object) => items,
+        _ if body.contains("questionItemId") => return Some(vec![unknown_reply(None)]),
+        _ => return None,
     };
-    let candidate = raw.trim();
-    let body = candidate.strip_prefix(REPLY_OPEN)?.strip_suffix(REPLY_CLOSE)?.trim();
-    if !body.starts_with('[') {
-        return None;
-    }
-    let unknown = || {
-        note_unknown(Interpretation::QuestionResult, None);
-        vec![TranscriptPart::ToolResult {
-            call_id: None,
-            text: String::new(),
-            is_error: false,
-            answers: None,
-            outcome: Some(QuestionOutcome::Unknown),
-            delegation: None,
-        }]
-    };
-    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(body) else {
-        return Some(unknown());
-    };
+    let call_of = |item: &Value| item.get("questionItemId").and_then(Value::as_str).and_then(question_item_call_id);
     let mut groups: Vec<(Option<String>, Vec<QuestionAnswer>)> = Vec::new();
     for item in &items {
-        let Some(object) = item.as_object() else {
-            return Some(unknown());
+        let (Some(answer), Some(question)) = (item.get("answer").and_then(Value::as_str), item.get("question").and_then(Value::as_str)) else {
+            return Some(vec![unknown_reply(items.iter().find_map(call_of))]);
         };
-        let (Some(answer), Some(question)) = (string(object, "answer"), string(object, "question")) else {
-            return Some(unknown());
-        };
-        let call_id = string(object, "questionItemId").and_then(question_item_call_id);
+        let call_id = call_of(item);
         let entry = QuestionAnswer {
             question: question.to_owned(),
             selected: vec![answer.to_owned()],
@@ -284,9 +270,6 @@ fn question_reply_parts(content: Option<&Value>) -> Option<Vec<TranscriptPart>> 
             Some((_, answers)) => answers.push(entry),
             None => groups.push((call_id, vec![entry])),
         }
-    }
-    if groups.is_empty() {
-        return Some(unknown());
     }
     Some(
         groups
@@ -301,6 +284,24 @@ fn question_reply_parts(content: Option<&Value>) -> Option<Vec<TranscriptPart>> 
             })
             .collect(),
     )
+}
+
+/// 看不懂的回覆:`unknown`、不帶 answers,記診斷(只記類別)。
+fn unknown_reply(call_id: Option<String>) -> TranscriptPart {
+    note_unknown(Interpretation::QuestionResult, None);
+    TranscriptPart::ToolResult {
+        call_id,
+        text: String::new(),
+        is_error: false,
+        answers: None,
+        outcome: Some(QuestionOutcome::Unknown),
+        delegation: None,
+    }
+}
+
+/// 提問工具立刻回的 `{"accepted":true}`:沒有任何資訊,不送成 toolResult(一個呼叫只有一個結果,答案回來才是唯一結果)。
+fn is_accepted_ack(output: &str) -> bool {
+    serde_json::from_str::<Value>(output.trim()).is_ok_and(|value| value == serde_json::json!({"accepted": true}))
 }
 
 /// `["request_user_input_async","<call id>",0]` 的 call id。
