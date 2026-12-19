@@ -120,7 +120,7 @@ pub(crate) struct Transcript {
     tracker: Option<BranchTracker>,
     /// 還在等來源註記的 prompt。
     open: Option<OpenImagePrompt>,
-    /// 帶圖的 prompt 先扣住(`Span::Append`):註記、下一則訊息或 `settle` 到了才放出(#241)。
+    /// 帶圖的 prompt 先扣住(`Span::Window` 與 `Span::Append`):註記、下一則訊息或 `settle` 到了才放出(#241)。
     held: Option<Held>,
     /// 已看過的工具呼叫:id → 工具名(找不到呼叫的記成空字串)。只有 AskUserQuestion 的結果才判讀成提問答案。
     calls: HashMap<String, String>,
@@ -168,6 +168,21 @@ impl Transcript {
         claude_branch::older_anchor(&lines, self.options.anchor.as_ref(), from_index)
     }
 
+    fn resume(&self) -> Resume {
+        match &self.held {
+            None => Resume::End,
+            Some(Held { line: Some(line), .. }) => Resume::Line(*line),
+            Some(Held { line: None, .. }) => Resume::Unmoved,
+        }
+    }
+
+    /// 整批當完整內容解析(沒有後續增量):尾端還在等註記的 prompt 也放出來。
+    pub(crate) fn feed_complete(&mut self, lines: &[&str]) -> Vec<(usize, TranscriptMessage)> {
+        let mut messages = self.feed(Span::Window, lines).messages;
+        messages.extend(self.settle());
+        messages
+    }
+
     /// 放出還在等註記的 prompt(不再等了):呼叫端讀不到新行、確定註記不會來時呼叫。
     pub(crate) fn settle(&mut self) -> Vec<(usize, TranscriptMessage)> {
         let mut released = Vec::new();
@@ -209,10 +224,12 @@ impl Transcript {
             Span::Window => {
                 self.window = lines.iter().map(|line| (*line).to_owned()).collect();
                 let mask = claude_branch::current_branch_mask_from(lines, self.options.anchor.as_ref());
+                // 帶圖的 prompt 在視窗尾端時一樣扣住:註記可能還沒寫進檔案(#388)。
+                let messages = self.merge(lines, &mask, true);
                 Feed {
-                    messages: self.merge(lines, &mask, false),
+                    messages,
                     restart: false,
-                    resume: Resume::End,
+                    resume: self.resume(),
                 }
             }
             Span::Append => {
@@ -231,15 +248,10 @@ impl Transcript {
                 }
                 let mask = claude_branch::current_branch_mask(lines);
                 let messages = self.merge(lines, &mask, true);
-                let resume = match &self.held {
-                    None => Resume::End,
-                    Some(Held { line: Some(line), .. }) => Resume::Line(*line),
-                    Some(Held { line: None, .. }) => Resume::Unmoved,
-                };
                 Feed {
                     messages,
                     restart: false,
-                    resume,
+                    resume: self.resume(),
                 }
             }
         }
@@ -330,7 +342,7 @@ impl Transcript {
     }
 
     /// 逐行解析並把圖片來源註記併回 prompt;`mask` 為 false 的行(舊分支)略過。
-    /// `hold` 為真時帶圖的 prompt 先扣住,等註記或下一則訊息(見 `held`);快照與往前翻的視窗不扣。
+    /// `hold` 為真時帶圖的 prompt 先扣住,等註記或下一則訊息(見 `held`)。
     fn merge(&mut self, lines: &[&str], mask: &[bool], hold: bool) -> Vec<(usize, TranscriptMessage)> {
         let mut parsed: Vec<(usize, TranscriptMessage)> = Vec::new();
         match self.held.as_mut() {
