@@ -74,14 +74,10 @@ impl AntigravityUsageFailure {
     pub(crate) fn item_failure(&self) -> crate::agent_setup::ItemFailure {
         use crate::agent_setup::{ItemFailure, SetupItem::AntigravityUsage as ITEM};
         match self {
-            AntigravityUsageFailure::NotFound => ItemFailure::failed(ITEM, "antigravity_usage_not_found", "~/.gemini/antigravity-cli does not exist"),
-            AntigravityUsageFailure::SettingsNotJson => ItemFailure::locked(
-                ITEM,
-                "antigravity_usage_settings_not_json",
-                "Antigravity settings.json is not a valid JSON object",
-            ),
-            AntigravityUsageFailure::WriteFailed(message) => ItemFailure::failed(ITEM, "antigravity_usage_write_failed", message.clone()),
-            AntigravityUsageFailure::Internal(message) => ItemFailure::failed(ITEM, "antigravity_usage_internal_error", message.clone()),
+            AntigravityUsageFailure::NotFound => ItemFailure::failed(ITEM, "not_found", "~/.gemini/antigravity-cli does not exist"),
+            AntigravityUsageFailure::SettingsNotJson => ItemFailure::locked(ITEM, "settings_not_json", "Antigravity settings.json is not a valid JSON object"),
+            AntigravityUsageFailure::WriteFailed(message) => ItemFailure::failed(ITEM, "write_failed", message.clone()),
+            AntigravityUsageFailure::Internal(message) => ItemFailure::failed(ITEM, "internal_error", message.clone()),
         }
     }
 }

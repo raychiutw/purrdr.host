@@ -81,14 +81,10 @@ impl AntigravityHooksFailure {
     pub(crate) fn item_failure(&self) -> crate::agent_setup::ItemFailure {
         use crate::agent_setup::{ItemFailure, SetupItem::AntigravityApproval as ITEM};
         match self {
-            AntigravityHooksFailure::NotFound => ItemFailure::failed(ITEM, "antigravity_approval_not_found", "~/.gemini/config does not exist"),
-            AntigravityHooksFailure::HooksNotJson => ItemFailure::locked(
-                ITEM,
-                "antigravity_approval_settings_not_json",
-                "Antigravity hooks.json is not a valid JSON object",
-            ),
-            AntigravityHooksFailure::WriteFailed(message) => ItemFailure::failed(ITEM, "antigravity_approval_write_failed", message.clone()),
-            AntigravityHooksFailure::Internal(message) => ItemFailure::failed(ITEM, "antigravity_approval_internal_error", message.clone()),
+            AntigravityHooksFailure::NotFound => ItemFailure::failed(ITEM, "not_found", "~/.gemini/config does not exist"),
+            AntigravityHooksFailure::HooksNotJson => ItemFailure::locked(ITEM, "settings_not_json", "Antigravity hooks.json is not a valid JSON object"),
+            AntigravityHooksFailure::WriteFailed(message) => ItemFailure::failed(ITEM, "write_failed", message.clone()),
+            AntigravityHooksFailure::Internal(message) => ItemFailure::failed(ITEM, "internal_error", message.clone()),
         }
     }
 }

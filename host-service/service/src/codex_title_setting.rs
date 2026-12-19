@@ -572,12 +572,12 @@ impl Failure {
     pub(crate) fn item_failure(&self) -> crate::agent_setup::ItemFailure {
         use crate::agent_setup::{ItemFailure, SetupItem::CodexPaneTitle as ITEM};
         match self {
-            Failure::ConfigNotFound(message) => ItemFailure::failed(ITEM, "codex_pane_title_config_not_found", message.clone()),
-            Failure::Unsafe(message) => ItemFailure::locked(ITEM, "codex_pane_title_config_unsafe", message.clone()),
-            Failure::PermissionDenied(message) => ItemFailure::failed(ITEM, "codex_pane_title_permission_denied", message.clone()),
-            Failure::Failed(message) => ItemFailure::failed(ITEM, "codex_pane_title_failed", message.clone()),
-            Failure::JournalFailed(message) => ItemFailure::failed(ITEM, "codex_pane_title_journal_failed", message.clone()),
-            Failure::Internal(message) => ItemFailure::failed(ITEM, "codex_pane_title_internal_error", message.clone()),
+            Failure::ConfigNotFound(message) => ItemFailure::failed(ITEM, "config_not_found", message.clone()),
+            Failure::Unsafe(message) => ItemFailure::locked(ITEM, "config_unsafe", message.clone()),
+            Failure::PermissionDenied(message) => ItemFailure::failed(ITEM, "permission_denied", message.clone()),
+            Failure::Failed(message) => ItemFailure::failed(ITEM, "failed", message.clone()),
+            Failure::JournalFailed(message) => ItemFailure::failed(ITEM, "journal_failed", message.clone()),
+            Failure::Internal(message) => ItemFailure::failed(ITEM, "internal_error", message.clone()),
         }
     }
 }

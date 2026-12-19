@@ -86,10 +86,10 @@ impl ClaudeHooksFailure {
     pub(crate) fn item_failure(&self) -> crate::agent_setup::ItemFailure {
         use crate::agent_setup::{ItemFailure, SetupItem::ClaudeHook as ITEM};
         match self {
-            ClaudeHooksFailure::NotFound => ItemFailure::failed(ITEM, "claude_not_found", "~/.claude does not exist"),
-            ClaudeHooksFailure::SettingsNotJson => ItemFailure::locked(ITEM, "claude_settings_not_json", "Claude settings.json is not a valid JSON object"),
-            ClaudeHooksFailure::WriteFailed(message) => ItemFailure::failed(ITEM, "claude_write_failed", message.clone()),
-            ClaudeHooksFailure::Internal(message) => ItemFailure::failed(ITEM, "claude_internal_error", message.clone()),
+            ClaudeHooksFailure::NotFound => ItemFailure::failed(ITEM, "not_found", "~/.claude does not exist"),
+            ClaudeHooksFailure::SettingsNotJson => ItemFailure::locked(ITEM, "settings_not_json", "Claude settings.json is not a valid JSON object"),
+            ClaudeHooksFailure::WriteFailed(message) => ItemFailure::failed(ITEM, "write_failed", message.clone()),
+            ClaudeHooksFailure::Internal(message) => ItemFailure::failed(ITEM, "internal_error", message.clone()),
         }
     }
 }

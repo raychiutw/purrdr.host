@@ -53,15 +53,15 @@ impl Failure {
     pub(crate) fn item_failure(&self) -> ItemFailure {
         use SetupItem::AgentIntegration as ITEM;
         match self {
-            Failure::InvalidRequest(message) => ItemFailure::failed(ITEM, "agent_integration_internal_error", *message),
-            Failure::HerdrNotFound(message) => ItemFailure::failed(ITEM, "agent_integration_herdr_not_found", message.clone()),
-            Failure::HerdrTooOld(message) => ItemFailure::failed(ITEM, "agent_integration_herdr_too_old", message.clone()),
-            Failure::AgentNotFound(message) => ItemFailure::failed(ITEM, "agent_integration_agent_not_found", message.clone()),
-            Failure::Unsupported(message) => ItemFailure::failed(ITEM, "agent_integration_unsupported", message.clone()),
-            Failure::PermissionDenied(message) => ItemFailure::failed(ITEM, "agent_integration_permission_denied", message.clone()),
-            Failure::Failed(message) => ItemFailure::failed(ITEM, "agent_integration_failed", message.clone()),
-            Failure::JournalFailed(message) => ItemFailure::failed(ITEM, "agent_integration_journal_failed", message.clone()),
-            Failure::Internal(message) => ItemFailure::failed(ITEM, "agent_integration_internal_error", message.clone()),
+            Failure::InvalidRequest(message) => ItemFailure::failed(ITEM, "internal_error", *message),
+            Failure::HerdrNotFound(message) => ItemFailure::failed(ITEM, "herdr_not_found", message.clone()),
+            Failure::HerdrTooOld(message) => ItemFailure::failed(ITEM, "herdr_too_old", message.clone()),
+            Failure::AgentNotFound(message) => ItemFailure::failed(ITEM, "agent_not_found", message.clone()),
+            Failure::Unsupported(message) => ItemFailure::failed(ITEM, "unsupported", message.clone()),
+            Failure::PermissionDenied(message) => ItemFailure::failed(ITEM, "permission_denied", message.clone()),
+            Failure::Failed(message) => ItemFailure::failed(ITEM, "failed", message.clone()),
+            Failure::JournalFailed(message) => ItemFailure::failed(ITEM, "journal_failed", message.clone()),
+            Failure::Internal(message) => ItemFailure::failed(ITEM, "internal_error", message.clone()),
         }
     }
 }

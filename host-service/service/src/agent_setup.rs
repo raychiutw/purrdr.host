@@ -58,7 +58,7 @@ impl SetupItem {
     }
 
     /// 這一項所有原因碼的前綴(ADR-0033:看得出是哪一項)。`ClaudeHook` 沿用 `claude_`,
-    /// 與 `claude_hooks.*` 的錯誤碼(`claude_not_found` 等)同一組。前綴由 [`ItemFailure`] 的建構與測試強制。
+    /// 與 `claude_hooks.*` 的錯誤碼(`claude_not_found` 等)同一組。前綴只由 [`ItemFailure`] 的建構組出。
     pub const fn reason_prefix(self) -> &'static str {
         match self {
             SetupItem::AgentIntegration => "agent_integration_",
@@ -90,32 +90,36 @@ pub(crate) enum FailureKind {
 }
 
 /// 單項安裝失敗(**分類只在各模組的 `item_failure()` 一處決定**,呼叫端不比對原因碼)。
-/// 建構時帶著是哪一項,原因碼必須以該項的 [`SetupItem::reason_prefix`] 開頭(各模組的表格測試用
-/// [`tests_support::assert_classified`] 逐一核對)。
+/// 建構時帶著是哪一項與原因碼的**後綴**,完整原因碼固定是 [`SetupItem::reason_prefix`] 加後綴:
+/// 前綴只在這裡組出,各模組的 `item_failure()` 是 exhaustive match,新增失敗變體時編譯期就必須給後綴與分類。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ItemFailure {
     item: SetupItem,
     kind: FailureKind,
-    reason: &'static str,
+    reason: String,
     message: String,
 }
 
 impl ItemFailure {
-    pub(crate) fn locked(item: SetupItem, reason: &'static str, message: impl Into<String>) -> Self {
-        Self::new(item, FailureKind::Locked, reason, message.into())
+    pub(crate) fn locked(item: SetupItem, suffix: &'static str, message: impl Into<String>) -> Self {
+        Self::new(item, FailureKind::Locked, suffix, message.into())
     }
 
-    pub(crate) fn failed(item: SetupItem, reason: &'static str, message: impl Into<String>) -> Self {
-        Self::new(item, FailureKind::Failed, reason, message.into())
+    pub(crate) fn failed(item: SetupItem, suffix: &'static str, message: impl Into<String>) -> Self {
+        Self::new(item, FailureKind::Failed, suffix, message.into())
     }
 
-    fn new(item: SetupItem, kind: FailureKind, reason: &'static str, message: String) -> Self {
-        debug_assert!(reason.starts_with(item.reason_prefix()), "{reason} must start with {}", item.reason_prefix());
-        ItemFailure { item, kind, reason, message }
+    fn new(item: SetupItem, kind: FailureKind, suffix: &'static str, message: String) -> Self {
+        ItemFailure {
+            item,
+            kind,
+            reason: format!("{}{suffix}", item.reason_prefix()),
+            message,
+        }
     }
 
-    pub(crate) fn kind_and_reason(&self) -> (FailureKind, &'static str) {
-        (self.kind, self.reason)
+    pub(crate) fn kind_and_reason(&self) -> (FailureKind, &str) {
+        (self.kind, &self.reason)
     }
 
     pub(crate) fn message(&self) -> &str {
@@ -286,7 +290,7 @@ impl SystemAgentSetup {
         match self.hooks().status() {
             Ok(state) => {
                 if let Some(reason) = state.locked_reason {
-                    self.report_of(ItemFailure::locked(item, "claude_settings_locked", reason))
+                    self.report_of(ItemFailure::locked(item, "settings_locked", reason))
                 } else if state.hooks_active && state.missing_events.is_empty() {
                     ItemReport::new(item, AgentActivationItemState::Installed)
                 } else {
@@ -308,14 +312,10 @@ impl SystemAgentSetup {
             Ok(setting) => match setting.state {
                 CodexPaneTitleState::Enabled => ItemReport::new(item, AgentActivationItemState::Installed),
                 // config.toml 讀不懂或無法安全修改:使用者自己的設定擋住,不寫。
-                CodexPaneTitleState::ConfigUnreadable => self.report_of(ItemFailure::locked(
-                    item,
-                    "codex_pane_title_config_unsafe",
-                    "Codex config.toml cannot be read or changed safely",
-                )),
-                _ if title.config_is_readonly() => {
-                    self.report_of(ItemFailure::locked(item, "codex_pane_title_settings_locked", "Codex config.toml is read-only"))
+                CodexPaneTitleState::ConfigUnreadable => {
+                    self.report_of(ItemFailure::locked(item, "config_unsafe", "Codex config.toml cannot be read or changed safely"))
                 }
+                _ if title.config_is_readonly() => self.report_of(ItemFailure::locked(item, "settings_locked", "Codex config.toml is read-only")),
                 CodexPaneTitleState::NotEnabled | CodexPaneTitleState::CodexNotFound | CodexPaneTitleState::Unrecognized => {
                     ItemReport::new(item, AgentActivationItemState::NotInstalled)
                 }
@@ -329,7 +329,7 @@ impl SystemAgentSetup {
         match AntigravityHooks::new(self.environment.home.clone()).status() {
             Ok(state) => {
                 if let Some(reason) = state.locked_reason {
-                    self.report_of(ItemFailure::locked(item, "antigravity_approval_settings_locked", reason))
+                    self.report_of(ItemFailure::locked(item, "settings_locked", reason))
                 } else if state.hooks_active {
                     ItemReport::new(item, AgentActivationItemState::Installed)
                 } else {
@@ -346,7 +346,7 @@ impl SystemAgentSetup {
         match usage.status() {
             Ok(state) if state.wrapper_active => ItemReport::new(item, AgentActivationItemState::Installed),
             Ok(_) => match usage.locked_reason() {
-                Some(reason) => self.report_of(ItemFailure::locked(item, "antigravity_usage_settings_locked", reason)),
+                Some(reason) => self.report_of(ItemFailure::locked(item, "settings_locked", reason)),
                 None => ItemReport::new(item, AgentActivationItemState::NotInstalled),
             },
             Err(failure) => self.report_of(failure.item_failure()),
