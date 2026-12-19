@@ -5,17 +5,17 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 mod accepted_requests;
-pub mod agent_activity;
 mod agent_activation;
+pub mod agent_activity;
 mod agent_arguments;
 mod agent_controls;
 mod agent_controls_switch;
 mod agent_integration;
-pub mod agent_setup;
 pub mod agent_kind;
 pub mod agent_observer;
 mod agent_push;
 pub mod agent_requests;
+pub mod agent_setup;
 mod antigravity_flow;
 pub mod antigravity_hook;
 pub(crate) mod antigravity_hooks;
@@ -456,9 +456,9 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     let relay_control = relay::RelayControl::new(&config.state_directory, host_identity.is_some());
     let agent_setup = agent_setup::AgentSetup::new(
         &config.state_directory,
-        config.agent_setup.unwrap_or_else(|| {
-            std::sync::Arc::new(agent_setup::SystemAgentSetup::new(config.herdr_cli.clone(), config.transcripts.clone()))
-        }),
+        config
+            .agent_setup
+            .unwrap_or_else(|| std::sync::Arc::new(agent_setup::SystemAgentSetup::new(config.herdr_cli.clone(), config.transcripts.clone()))),
     );
     let context = http::ServiceContext {
         agent_setup,

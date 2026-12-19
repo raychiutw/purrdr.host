@@ -137,7 +137,9 @@ impl SystemAgentSetup {
             Ok(views) => {
                 let state = views.iter().find(|view| view.agent == agent.herdr_name()).map(|view| view.state);
                 match state {
-                    Some(AgentIntegrationState::Current | AgentIntegrationState::Outdated) => ItemReport::new(SetupItem::AgentIntegration, AgentActivationItemState::Installed),
+                    Some(AgentIntegrationState::Current | AgentIntegrationState::Outdated) => {
+                        ItemReport::new(SetupItem::AgentIntegration, AgentActivationItemState::Installed)
+                    }
                     Some(AgentIntegrationState::Unsupported) => ItemReport::new(SetupItem::AgentIntegration, AgentActivationItemState::NotApplicable),
                     _ => ItemReport::new(SetupItem::AgentIntegration, AgentActivationItemState::NotInstalled),
                 }
@@ -191,7 +193,9 @@ impl AgentSetupExecutor for SystemAgentSetup {
                     reports.push(match (item, &integration) {
                         (SetupItem::AgentIntegration, Err(failure)) => self.failure_report(*item, failure),
                         (SetupItem::AgentIntegration, Ok(views)) => match views.iter().find(|view| view.agent == agent.herdr_name()).map(|view| view.state) {
-                            Some(AgentIntegrationState::Current | AgentIntegrationState::Outdated) => ItemReport::new(*item, AgentActivationItemState::Installed),
+                            Some(AgentIntegrationState::Current | AgentIntegrationState::Outdated) => {
+                                ItemReport::new(*item, AgentActivationItemState::Installed)
+                            }
                             Some(AgentIntegrationState::Unsupported) => ItemReport::new(*item, AgentActivationItemState::NotApplicable),
                             _ => ItemReport::new(*item, AgentActivationItemState::NotInstalled),
                         },
@@ -366,14 +370,15 @@ impl AgentSetup {
         Ok(())
     }
 
-    async fn enable(&self, activations: &mut Activations, device_id: &str, agent: &str, outcomes: &mut HashMap<String, InstallOutcome>) -> Result<(), Rejection> {
+    async fn enable(
+        &self,
+        activations: &mut Activations,
+        device_id: &str,
+        agent: &str,
+        outcomes: &mut HashMap<String, InstallOutcome>,
+    ) -> Result<(), Rejection> {
         let kind = parse_agent(agent)?;
-        let incomplete = self
-            .executor
-            .states(&[kind])
-            .await
-            .iter()
-            .any(|(_, reports)| needs_repair(reports));
+        let incomplete = self.executor.states(&[kind]).await.iter().any(|(_, reports)| needs_repair(reports));
         let decisions = activations.apply(Event::Enable {
             device: device_id,
             agent,
@@ -461,14 +466,20 @@ impl AgentSetup {
             ClientMessage::AgentActivationDisable(request) => (request.request_id, vec![Op::Disable(request.agent)], |request_id, agents| {
                 ServerMessage::AgentActivationDisableResult(AgentActivationDisableResult { request_id, agents })
             }),
-            ClientMessage::AgentActivationRegister(request) => (request.request_id, request.agents.into_iter().map(Op::Enable).collect(), |request_id, agents| {
-                ServerMessage::AgentActivationRegisterResult(AgentActivationRegisterResult { request_id, agents })
-            }),
+            ClientMessage::AgentActivationRegister(request) => (
+                request.request_id,
+                request.agents.into_iter().map(Op::Enable).collect(),
+                |request_id, agents| ServerMessage::AgentActivationRegisterResult(AgentActivationRegisterResult { request_id, agents }),
+            ),
             _ => return error(None, ErrorCode::InternalError, "not an agent activation request"),
         };
         match self.run(device, devices, &operations).await {
             Ok(agents) => build(request_id, agents),
-            Err(Rejection::InvalidAgent) => error(Some(request_id), ErrorCode::InvalidMessage, "agent must be one of claude, codex, grok, agy, pi, omp"),
+            Err(Rejection::InvalidAgent) => error(
+                Some(request_id),
+                ErrorCode::InvalidMessage,
+                "agent must be one of claude, codex, grok, agy, pi, omp",
+            ),
             Err(Rejection::Store(message)) => error(Some(request_id), ErrorCode::HostWriteFailed, &message),
         }
     }

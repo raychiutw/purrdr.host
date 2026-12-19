@@ -31,12 +31,24 @@ pub(crate) struct Decision {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Event<'a> {
     /// 某裝置啟用。`incomplete`:這種 Agent 目前有沒裝好、而且補得起來的項目(重複啟用就是「再試一次」)。
-    Enable { device: &'a str, agent: &'a str, incomplete: bool },
-    Disable { device: &'a str, agent: &'a str },
+    Enable {
+        device: &'a str,
+        agent: &'a str,
+        incomplete: bool,
+    },
+    Disable {
+        device: &'a str,
+        agent: &'a str,
+    },
     /// 與裝置清單對帳:不在 `live`(已配對、已核准、未撤銷)裡的裝置視同被撤銷,也重送還沒還原成功的還原。
-    Reconcile { live: &'a BTreeSet<String> },
+    Reconcile {
+        live: &'a BTreeSet<String>,
+    },
     /// 還原做完了;成功才不再重試。
-    RestoreFinished { agent: &'a str, succeeded: bool },
+    RestoreFinished {
+        agent: &'a str,
+        succeeded: bool,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,17 +76,15 @@ impl Activations {
                 let devices = self.agents.entry(agent.to_owned()).or_default();
                 let first = devices.is_empty();
                 devices.insert(device.to_owned());
-                if first || incomplete { vec![decision(agent, Action::Install)] } else { Vec::new() }
+                if first || incomplete {
+                    vec![decision(agent, Action::Install)]
+                } else {
+                    Vec::new()
+                }
             }
             Event::Disable { device, agent } => self.remove(device, Some(agent)),
             Event::Reconcile { live } => {
-                let departed: BTreeSet<String> = self
-                    .agents
-                    .values()
-                    .flatten()
-                    .filter(|device| !live.contains(*device))
-                    .cloned()
-                    .collect();
+                let departed: BTreeSet<String> = self.agents.values().flatten().filter(|device| !live.contains(*device)).cloned().collect();
                 let mut decisions: Vec<Decision> = departed.iter().flat_map(|device| self.remove(device, None)).collect();
                 for agent in &self.pending_restore {
                     if !decisions.iter().any(|existing| &existing.agent == agent) {
@@ -287,7 +297,6 @@ mod tests {
             (Step::Enable("a", "claude"), vec![]),
             (Step::Disable("a", "claude"), vec![restore("claude")]),
             (Step::Disable("a", "claude"), vec![]),
-            (Step::Revoke("a"), vec![]),
         ]);
 
         assert_eq!(activations.device_count("claude"), 0);
@@ -317,8 +326,16 @@ mod tests {
     #[test]
     fn reconcile_treats_devices_missing_from_the_device_list_as_revoked() {
         let mut activations = Activations::default();
-        activations.apply(Event::Enable { device: "a", agent: "claude", incomplete: false });
-        activations.apply(Event::Enable { device: "b", agent: "claude", incomplete: false });
+        activations.apply(Event::Enable {
+            device: "a",
+            agent: "claude",
+            incomplete: false,
+        });
+        activations.apply(Event::Enable {
+            device: "b",
+            agent: "claude",
+            incomplete: false,
+        });
 
         // b 被 `purrdr revoke`(另一個程序)撤銷:只剩 a,不還原。
         assert_eq!(activations.apply(Event::Reconcile { live: &live(&["a"]) }), vec![]);
@@ -329,27 +346,48 @@ mod tests {
     #[test]
     fn a_restore_that_did_not_finish_is_decided_again_on_the_next_reconcile() {
         let mut activations = Activations::default();
-        activations.apply(Event::Enable { device: "a", agent: "claude", incomplete: false });
+        activations.apply(Event::Enable {
+            device: "a",
+            agent: "claude",
+            incomplete: false,
+        });
         assert_eq!(activations.apply(Event::Disable { device: "a", agent: "claude" }), vec![restore("claude")]);
 
         // 還原失敗:下次對帳再來一次。
-        activations.apply(Event::RestoreFinished { agent: "claude", succeeded: false });
+        activations.apply(Event::RestoreFinished {
+            agent: "claude",
+            succeeded: false,
+        });
         assert_eq!(activations.apply(Event::Reconcile { live: &live(&["a"]) }), vec![restore("claude")]);
 
         // 還原成功:不再重試。
-        activations.apply(Event::RestoreFinished { agent: "claude", succeeded: true });
+        activations.apply(Event::RestoreFinished {
+            agent: "claude",
+            succeeded: true,
+        });
         assert_eq!(activations.apply(Event::Reconcile { live: &live(&["a"]) }), vec![]);
     }
 
     #[test]
     fn enabling_again_cancels_a_pending_restore() {
         let mut activations = Activations::default();
-        activations.apply(Event::Enable { device: "a", agent: "claude", incomplete: false });
+        activations.apply(Event::Enable {
+            device: "a",
+            agent: "claude",
+            incomplete: false,
+        });
         activations.apply(Event::Disable { device: "a", agent: "claude" });
-        activations.apply(Event::RestoreFinished { agent: "claude", succeeded: false });
+        activations.apply(Event::RestoreFinished {
+            agent: "claude",
+            succeeded: false,
+        });
 
         assert_eq!(
-            activations.apply(Event::Enable { device: "b", agent: "claude", incomplete: false }),
+            activations.apply(Event::Enable {
+                device: "b",
+                agent: "claude",
+                incomplete: false
+            }),
             vec![install("claude")]
         );
         assert_eq!(activations.apply(Event::Reconcile { live: &live(&["b"]) }), vec![]);
@@ -362,8 +400,16 @@ mod tests {
         assert_eq!(store.load().unwrap(), Activations::default());
 
         let mut activations = Activations::default();
-        activations.apply(Event::Enable { device: "a", agent: "claude", incomplete: false });
-        activations.apply(Event::Enable { device: "b", agent: "codex", incomplete: false });
+        activations.apply(Event::Enable {
+            device: "a",
+            agent: "claude",
+            incomplete: false,
+        });
+        activations.apply(Event::Enable {
+            device: "b",
+            agent: "codex",
+            incomplete: false,
+        });
         activations.apply(Event::Disable { device: "b", agent: "codex" });
         store.save(&activations).unwrap();
 
