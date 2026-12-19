@@ -138,6 +138,24 @@ impl Fixture {
         });
     }
 
+    /// 等假 herdr 收到第 `count` 批送鍵(閘門擋住時，請求已記下、回應還沒回)。
+    async fn wait_for_send(&self, count: usize) {
+        let herdr_requests = self.herdr_handle();
+        self.herdr.wait_until(|_| herdr_requests.send_count() >= count).await;
+    }
+
+    /// 對 `pane_id` 回報狀態並等到主機服務處理完它:事件依序處理，所以後面再送一個
+    /// 「別的 Antigravity pane 變 blocked」(會去讀一次 session.snapshot 找提問)，等到那次讀取出現，前一個事件就必定處理完了。
+    async fn report_and_settle(&self, status: &str) {
+        let snapshots = || self.herdr.methods().iter().filter(|method| *method == "session.snapshot").count();
+        let before = snapshots();
+        self.report(status);
+        self.herdr.push_event(
+            json!({"event": "pane.agent_status_changed", "data": {"agent": "agy", "agent_status": "blocked", "pane_id": "w9:p9", "workspace_id": "w9"}}),
+        );
+        self.herdr.wait_until(|_| snapshots() > before).await;
+    }
+
     fn herdr_handle(&self) -> SendCounter {
         SendCounter {
             socket: self.herdr.requests_source(),
@@ -589,18 +607,21 @@ async fn a_fully_typed_answer_closes_the_request_as_answered_only_after_the_keys
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_pane_leaving_blocked_while_keys_are_typed_does_not_close_the_request_as_gone() {
-    let fixture = Fixture::start_with(Duration::from_secs(10), Duration::from_millis(150)).await;
+    let fixture = Fixture::start().await;
     let mut device = fixture.device().await;
     let mut observer = fixture.device().await;
     let id = fixture.asked(&mut device, &one_drink()).await;
     fixture.herdr.script_screens(vec![drink_box(1, 1, 1), drink_box(1, 1, 1)]);
     fixture.write_result_after(1, result_step(16, "A1: Tea"));
+    // 送鍵卡在假 herdr:鍵已送出、回應還沒回，pane 在這時離開 blocked。
+    let typing = fixture.herdr.hold_next("pane.send_keys");
     device
         .send(json!({"type": "question.answer", "request_id": "q1", "agent_request_id": id, "action": "answer", "answers": [{"selected": ["Tea"]}]}))
         .await;
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    fixture.wait_for_send(1).await;
 
-    fixture.report("idle");
+    fixture.report_and_settle("idle").await;
+    typing.release();
 
     let closed = next_message_of_type(&mut observer, "agent_request.closed").await;
     assert_eq!(closed["outcome"], "answered", "送鍵期間離開 blocked 要等送完才結束，結果才是真的:{closed}");
@@ -608,16 +629,17 @@ async fn the_pane_leaving_blocked_while_keys_are_typed_does_not_close_the_reques
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_answer_while_the_keys_are_still_being_typed_is_rejected() {
-    let fixture = Fixture::start_with(Duration::from_secs(10), Duration::from_millis(150)).await;
+    let fixture = Fixture::start().await;
     let mut first = fixture.device().await;
     let mut second = fixture.device().await;
     let id = fixture.asked(&mut first, &one_drink()).await;
     fixture.herdr.script_screens(vec![drink_box(1, 1, 1), drink_box(1, 1, 1)]);
     fixture.write_result_after(1, result_step(16, "A1: Tea"));
+    let typing = fixture.herdr.hold_next("pane.send_keys");
     first
         .send(json!({"type": "question.answer", "request_id": "q1", "agent_request_id": id, "action": "answer", "answers": [{"selected": ["Tea"]}]}))
         .await;
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    fixture.wait_for_send(1).await;
 
     let late = reply_to(
         &mut second,
@@ -627,6 +649,7 @@ async fn a_second_answer_while_the_keys_are_still_being_typed_is_rejected() {
     .await;
 
     assert_eq!(late["type"], "error", "{late}");
+    typing.release();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -755,7 +778,7 @@ async fn an_answer_with_a_missing_question_or_text_for_a_nine_option_question_is
 
 #[tokio::test(flavor = "multi_thread")]
 async fn other_writes_to_the_pane_wait_until_the_whole_answer_is_done() {
-    let fixture = Fixture::start_with(Duration::from_secs(10), Duration::from_millis(120)).await;
+    let fixture = Fixture::start().await;
     let mut device = fixture.device().await;
     let id = fixture.asked(&mut device, &fruit_and_drink()).await;
     fixture.herdr.script_screens(vec![
@@ -771,16 +794,25 @@ async fn other_writes_to_the_pane_wait_until_the_whole_answer_is_done() {
         .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.56.0"}))
         .await;
 
+    let typing = fixture.herdr.hold_next("pane.send_keys");
     device
         .send(
             json!({"type": "question.answer", "request_id": "q1", "agent_request_id": id, "action": "answer",
             "answers": [{"selected": ["Apple", "Cherry"]}, {"selected": ["Coffee"]}]}),
         )
         .await;
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    let intruder = other
-        .request(json!({"type": "pane.send_keys", "request_id": "x1", "pane_id": PANE, "keys": ["x"]}))
+    fixture.wait_for_send(1).await;
+    // 第一批送鍵卡住時，別的裝置也要寫同一個 pane:它得排在整串之後。
+    other
+        .send(json!({"type": "pane.send_keys", "request_id": "x1", "pane_id": PANE, "keys": ["x"]}))
         .await;
+    typing.release();
+    let intruder = loop {
+        let message = other.receive_within(Duration::from_secs(20)).await;
+        if message["request_id"] == "x1" {
+            break message;
+        }
+    };
     assert_eq!(intruder["type"], "pane.send_keys.result", "{intruder}");
 
     let calls = fixture.send_calls();
