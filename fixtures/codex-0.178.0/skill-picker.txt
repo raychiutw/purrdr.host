@@ -1,0 +1,71 @@
+# Codex 0.178.0 在 /tmp/rec385(有專案層 .agents/skills 三個探針 skill)輸入 $ 後的選單(顯示名稱取自 agents/openai.yaml,插入的是 $<skill 名稱>)。
+# Skill 是 skill、App 是連接的應用程式(不是資料夾裡的 skill)。skill 以 $ 觸發、不在 / 選單。
+Ask Matt                      [Skill] Find the right skill or workflow
+Batch Grill Me                [Skill] Sharpen a plan a round of questions at a time
+Claude Handoff                [Skill] Hand off to a background agent
+Code Review                   [Skill] Review a diff on standards and spec
+Codebase Design               [Skill] Vocabulary for deep-module design
+Codex Document Control        [App] Discover and control connected document sessions from Codex.
+Create pet                    [Skill] Create and preview a new ChatGPT Work mode pet
+Design an Interface           [Skill] Explore alternative module interfaces
+Diagnosing Bugs               [Skill] Diagnose hard bugs and regressions
+Domain Modeling               [Skill] Build and sharpen a domain model
+EA                            [Skill] Your executive assistant: hand it anything, it remembers what it learns, and yo…
+Edit Article                  [Skill] Restructure and tighten a draft
+Git Guardrails for Claude...  [Skill] Block dangerous git commands
+Grill Me                      [Skill] Sharpen a plan through interview
+Grill with Docs               [Skill] Grill a design and write its docs
+Grilling                      [Skill] Stress-test thinking a round of questions at a time
+Handoff                       [Skill] Compact a conversation into a handoff
+Image Gen                     [Skill] Generate or edit images for websites, games, and more
+Implement                     [Skill] Build work from a spec or tickets
+Implement Spec                [Skill] Implement the result of /to-spec and /to-tickets in code.
+Improve Codebase Architec...  [Skill] Find and grill architecture improvements
+Loop Me                       [Skill] Spec the workflows you want to build
+Migrate to Shoehorn           [Skill] Replace test assertions with shoehorn
+Obsidian Vault                [Skill] Manage linked notes in Obsidian
+OpenAI Docs                   [Skill] Codex and ChatGPT Work Q&A, plus first-time API setup
+PR                            [Skill] Write a PR body that's fast to review
+Perfect Docs                  [Skill] The target state for a docs site
+Pets                          [Skill] List, choose, and manage ChatGPT Work mode pets
+Pets                          [App] Create and manage animated pets for Work mode.
+Plugin Management             [App] Manage plugins in ChatGPT.
+Prototype                     [Skill] Prototype to answer a design question
+QA                            [Skill] Conversational QA that files issues
+Request Refactor Plan         [Skill] Plan a safe incremental refactor
+Research                      [Skill] Research from high-trust sources
+Resolving Merge Conflicts     [Skill] Resolve merge and rebase conflicts
+Retro                         [Skill] Conduct a retrospective on a coding session.
+Review Agent                  [Skill] Find actionable bugs in code changes
+Safety Settings               [App] Read Parental Controls and Trusted Contact settings and approve parental-control …
+Scaffold Exercises            [Skill] Scaffold lint-ready course exercises
+Setup Matt Pocock Skills      [Skill] Configure a repo for the skills
+Setup Pre-Commit              [Skill] Add pre-commit quality checks
+Setup TS Deep Modules         [Skill] Enforce deep TypeScript modules
+Skill Creator                 [Skill] Create or update a skill
+Skill Installer               [Skill] Install curated skills from openai/skills or other repos
+TDD                           [Skill] Test-driven red-green-refactor
+Teach                         [Skill] Learn a concept in a guided workspace
+To Questionnaire              [Skill] Front-load questions into a doc for someone to answer
+To Spec                       [Skill] Turn a conversation into a spec
+To Tickets                    [Skill] Split a plan into tracer-bullet tickets
+Triage                        [Skill] Move issues through triage roles
+Ubiquitous Language           [Skill] Build a shared domain glossary
+Update pet                    [Skill] Inspect or update a custom ChatGPT Work mode pet
+Visualize                     [Skill] Turn ideas and data into interactive visuals
+Wait What                     [Skill] Re-pitch that: simpler, with the context I'm missing
+Wayfinder                     [Skill] Map a large effort as decision tickets
+Wizard                        [Skill] Generate an interactive setup wizard
+Writing Beats                 [Skill] Assemble raw material into beats
+Writing Fragments             [Skill] Mine raw writing fragments
+Writing Great Skills          [Skill] Principles for predictable skills
+Writing Shape                 [Skill] Shape raw material into an article
+Writing for Agents            [Skill] Write documents agents consume
+create-statusline             [Skill] Build and enable a custom MCP statusline for the Codex CLI. Use when someone wa…
+find-skills                   [Skill] Helps users discover and install agent skills when they ask questions like "how…
+plugin-management (plugin...  [Skill] Read this skill before using the plugin management tools. It explains how to us…
+skill-creator-advanced        [Skill] Skill 建立、評估、benchmark 與打包迭代流程
+software-factory              [Skill] Shared language for designing a software factory: the tasks it runs and the ser…
+zzfolder                      [Skill] noname
+zzhidden                      [Skill] hidden
+zzxagentsxskills              [Skill] probe .agents/skills

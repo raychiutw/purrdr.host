@@ -56,9 +56,31 @@ pub struct Listing {
     pub truncated: bool,
 }
 
+/// `slash.list` 依哪個 Agent 的規則列出;Claude 以外只列 skill(內建指令由 app 處理)。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Agent {
+    #[default]
+    Claude,
+    Codex,
+    Antigravity,
+}
+
+impl Agent {
+    /// 協定 `agent` 欄位的值。
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            Agent::Claude => "claude_code",
+            Agent::Codex => "codex",
+            Agent::Antigravity => "antigravity",
+        }
+    }
+}
+
 /// 一個 pane 的 agent 帶來的額外來源。兩個路徑都由主機服務自己從 herdr snapshot 決定,不採用 app 給的路徑。
 #[derive(Debug, Default, Clone)]
 pub struct Context {
+    /// 這個 Pane 是哪個 Agent(raychiutw/purrdr.host#385);不是 Codex、Antigravity 的一律照 Claude 的規則。
+    pub agent: Agent,
     /// agent 的工作資料夾(專案層)。
     pub project: Option<PathBuf>,
     /// Claude 對話紀錄(session 層)。
@@ -67,8 +89,18 @@ pub struct Context {
 
 /// `home` 是主機服務的家目錄;`claude_config_dir` 是 `CLAUDE_CONFIG_DIR`(沒設就用 `<home>/.claude`,與對話紀錄的解析相同);
 /// `state_directory` 是主機服務資料夾(一律不讀)。沒有家目錄或沒有設定目錄回空清單。
-pub fn list(home: Option<&Path>, claude_config_dir: Option<&Path>, state_directory: &Path, context: &Context, cache: &TranscriptCache) -> Listing {
-    scan(home, claude_config_dir, state_directory, context, cache, MAXIMUM_SCANNED_ENTRIES)
+pub fn list(
+    home: Option<&Path>,
+    claude_config_dir: Option<&Path>,
+    codex_home: Option<&Path>,
+    state_directory: &Path,
+    context: &Context,
+    cache: &TranscriptCache,
+) -> Listing {
+    match context.agent {
+        Agent::Claude => scan(home, claude_config_dir, state_directory, context, cache, MAXIMUM_SCANNED_ENTRIES),
+        agent => scan_agent(agent, home, codex_home, state_directory, context, MAXIMUM_SCANNED_ENTRIES),
+    }
 }
 
 #[cfg(test)]
@@ -112,6 +144,9 @@ fn scan(
         remaining: scan_limit,
         truncated: false,
         found: Vec::new(),
+        hidden_key: "user-invocable",
+        hidden_when: "false",
+        prefix: None,
     };
 
     if let Some(project_claude) = &project_claude {
@@ -125,6 +160,159 @@ fn scan(
         scanner.session_skills(transcript, cache, TRANSCRIPT_LIMITS);
     }
     scanner.finish(disabled_plugins)
+}
+
+/// Codex 與 Antigravity 的 skill 清單(raychiutw/purrdr.host#385)。規則依錄製(fixtures 的 slash-menu、skill-picker 與
+/// `protocol/slash-list-agents-cases.json`):
+/// - Antigravity(agy 1.6.1):使用者層 `~/.agents/skills`、`~/.gemini/config/skills`;專案層(工作資料夾)只有 `.agents/skills` 與 `.agent/skills`;
+///   plugin 在 `~/.gemini/config/plugins/<名稱>/`(`plugin.json`),`config.json` 的 `plugins.<名稱>.enabled` 為 false 就不列;
+///   frontmatter `disable-slash-command: true` 的不列。
+/// - Codex(0.178.0):`/` 選單沒有 skill,skill 以 `$` 觸發(項目 `prefix` 是 `$`);來源是 `~/.codex/skills`(含 `.system`)、`~/.agents/skills`、
+///   工作資料夾的 `.agents/skills` 與 `~/.codex/plugins/cache/<marketplace>/<plugin>/<最高版本>/` 的 skills;`config.toml` 的
+///   `[plugins."<名稱>@<marketplace>"] enabled = false` 不列。
+///
+/// 沒有資料夾回空清單;讀不到的略過。
+fn scan_agent(agent: Agent, home: Option<&Path>, codex_home: Option<&Path>, state_directory: &Path, context: &Context, scan_limit: usize) -> Listing {
+    let Some(home) = home.and_then(host_files::resolve) else {
+        return Listing::default();
+    };
+    let state = host_files::resolve(state_directory).unwrap_or_else(|| state_directory.to_owned());
+    let project = context.project.as_deref().and_then(|project| project_folder(project, &home));
+    let codex_home = codex_home.map_or_else(|| home.join(".codex"), Path::to_owned);
+    let mut roots = vec![home.clone()];
+    roots.extend(host_files::resolve(&codex_home));
+    roots.extend(project.clone());
+    let mut scanner = Scanner {
+        roots,
+        state,
+        remaining: scan_limit,
+        truncated: false,
+        found: Vec::new(),
+        hidden_key: if agent == Agent::Antigravity { "disable-slash-command" } else { "" },
+        hidden_when: "true",
+        prefix: (agent == Agent::Codex).then_some("$"),
+    };
+    // 專案資料夾若就是家目錄,它的 .agents/skills 與使用者層是同一個資料夾,不重複標成專案層。
+    let project = project.filter(|project| *project != home);
+    let mut disabled = BTreeSet::new();
+    match agent {
+        Agent::Antigravity => {
+            for folder in [".agents/skills", ".agent/skills"] {
+                if let Some(project) = &project {
+                    scanner.skills(&project.join(folder), &Origin::Project);
+                }
+            }
+            scanner.skills(&home.join(".agents/skills"), &Origin::User);
+            let config = home.join(".gemini/config");
+            scanner.skills(&config.join("skills"), &Origin::User);
+            scanner.antigravity_plugins(&config, &mut disabled);
+        }
+        Agent::Codex => {
+            if let Some(project) = &project {
+                scanner.skills(&project.join(".agents/skills"), &Origin::Project);
+            }
+            scanner.skills(&codex_home.join("skills"), &Origin::User);
+            scanner.skills(&codex_home.join("skills/.system"), &Origin::User);
+            scanner.skills(&home.join(".agents/skills"), &Origin::User);
+            scanner.codex_plugins(&codex_home, &mut disabled);
+        }
+        Agent::Claude => {}
+    }
+    scanner.finish(disabled.into_iter().collect())
+}
+
+impl Scanner {
+    /// `~/.gemini/config/plugins/<名稱>/`:`plugin.json` 的 name(沒有時用資料夾名);`config.json` 的 `plugins.<名稱>.enabled` 是 false 就停用。
+    fn antigravity_plugins(&mut self, config: &Path, disabled: &mut BTreeSet<String>) {
+        let enabled = self
+            .read_json(&config.join("config.json"))
+            .and_then(|document| document.get("plugins").cloned());
+        let Some(plugins) = self.allowed(&config.join("plugins")).filter(|resolved| resolved.is_dir()) else {
+            return;
+        };
+        let mut folders = self.child_names(&plugins);
+        folders.truncate(MAXIMUM_PLUGINS);
+        for folder in folders {
+            let install = config.join("plugins").join(&folder);
+            if !self.allowed(&install).is_some_and(|resolved| resolved.is_dir()) {
+                continue;
+            }
+            let name = self
+                .read_json(&install.join("plugin.json"))
+                .and_then(|manifest| manifest.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()).map(str::to_owned))
+                .unwrap_or_else(|| folder.clone());
+            let switched_off = |key: &str| {
+                enabled
+                    .as_ref()
+                    .and_then(|plugins| plugins.get(key))
+                    .and_then(|plugin| plugin.get("enabled"))
+                    .and_then(Value::as_bool)
+                    == Some(false)
+            };
+            if switched_off(&name) || switched_off(&folder) {
+                disabled.insert(name);
+                continue;
+            }
+            self.plugin_with(&install, folder, "plugin.json", false);
+        }
+    }
+
+    /// `<codex_home>/plugins/cache/<marketplace>/<plugin>/<版本>/`,每個 plugin 取版本最高的一份。
+    fn codex_plugins(&mut self, codex_home: &Path, disabled: &mut BTreeSet<String>) {
+        let cache = codex_home.join("plugins/cache");
+        let switched_off: HashSet<String> = self
+            .read_text(&codex_home.join("config.toml"))
+            .and_then(|text| text.parse::<toml::Table>().ok())
+            .and_then(|document| document.get("plugins").and_then(toml::Value::as_table).cloned())
+            .map(|plugins| {
+                plugins
+                    .into_iter()
+                    .filter(|(_, plugin)| plugin.get("enabled").and_then(toml::Value::as_bool) == Some(false))
+                    .map(|(key, _)| key)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let Some(resolved) = self.allowed(&cache).filter(|resolved| resolved.is_dir()) else {
+            return;
+        };
+        let mut seen = 0;
+        for market in self.child_names(&resolved) {
+            let market_folder = cache.join(&market);
+            let Some(market_resolved) = self.allowed(&market_folder).filter(|resolved| resolved.is_dir()) else {
+                continue;
+            };
+            for plugin_name in self.child_names(&market_resolved) {
+                seen += 1;
+                if seen > MAXIMUM_PLUGINS {
+                    self.truncated = true;
+                    return;
+                }
+                let plugin_folder = market_folder.join(&plugin_name);
+                let Some(plugin_resolved) = self.allowed(&plugin_folder).filter(|resolved| resolved.is_dir()) else {
+                    continue;
+                };
+                if switched_off.contains(&format!("{plugin_name}@{market}")) {
+                    disabled.insert(plugin_name);
+                    continue;
+                }
+                let mut versions = self.child_names(&plugin_resolved);
+                versions.retain(|version| plugin_resolved.join(version).is_dir());
+                versions.sort_by(|left, right| version_order(left).cmp(&version_order(right)).then_with(|| left.cmp(right)));
+                if let Some(latest) = versions.last() {
+                    self.plugin_with(&plugin_folder.join(latest), plugin_name, ".codex-plugin/plugin.json", false);
+                }
+            }
+        }
+    }
+}
+
+/// `0.10.0` 比 `0.9.0` 新:依數字段比較(非數字段當 0,同分再比原字串)。
+fn version_order(version: &str) -> Vec<u64> {
+    version
+        .split(|character: char| !character.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .map(|part| part.parse().unwrap_or(0))
+        .collect()
 }
 
 /// 解析後的專案資料夾;不是資料夾、是根目錄或是家目錄的上層(等於放行整個家目錄以上)時不用。
@@ -151,6 +339,11 @@ struct Scanner {
     remaining: usize,
     truncated: bool,
     found: Vec<(Origin, SlashCommandEntry)>,
+    /// frontmatter 這個鍵的值等於 `hidden_when`(不分大小寫)的項目不列:Claude 是 `user-invocable: false`,agy 是 `disable-slash-command: true`。
+    hidden_key: &'static str,
+    hidden_when: &'static str,
+    /// 項目的觸發字元;`None` 是 `/`(協定省略)。
+    prefix: Option<&'static str>,
 }
 
 impl Scanner {
@@ -171,7 +364,7 @@ impl Scanner {
         true
     }
 
-    fn read_json(&self, path: &Path) -> Option<Value> {
+    fn read_text(&self, path: &Path) -> Option<String> {
         let resolved = self.allowed(path)?;
         let file = File::open(&resolved).ok()?;
         let metadata = file.metadata().ok()?;
@@ -180,7 +373,11 @@ impl Scanner {
         }
         let mut text = String::new();
         file.take(MAXIMUM_JSON_BYTES).read_to_string(&mut text).ok()?;
-        serde_json::from_str(&text).ok()
+        Some(text)
+    }
+
+    fn read_json(&self, path: &Path) -> Option<Value> {
+        serde_json::from_str(&self.read_text(path)?).ok()
     }
 
     /// 檔案開頭的 frontmatter(不含 `---`),每行一個元素。不是一般檔案、不在允許範圍或沒有 frontmatter 回 `None`。
@@ -293,7 +490,7 @@ impl Scanner {
     }
 
     fn add(&mut self, origin: &Origin, local: String, meta: &HashMap<String, String>) {
-        if meta.get("user-invocable").is_some_and(|value| value.eq_ignore_ascii_case("false")) {
+        if meta.get(self.hidden_key).is_some_and(|value| value.eq_ignore_ascii_case(self.hidden_when)) {
             return;
         }
         let name = match origin {
@@ -332,6 +529,7 @@ impl Scanner {
                 summary: limited(summary, MAXIMUM_SUMMARY_CHARS),
                 source: source.to_owned(),
                 plugin,
+                prefix: self.prefix.map(str::to_owned),
             },
         ));
     }
@@ -420,7 +618,12 @@ impl Scanner {
     }
 
     fn plugin(&mut self, install: &Path, fallback: String) {
-        let manifest = self.read_json(&install.join(".claude-plugin/plugin.json"));
+        self.plugin_with(install, fallback, ".claude-plugin/plugin.json", true);
+    }
+
+    /// `manifest_path` 是 plugin 資料夾底下的 manifest;`with_commands` 為 false 時只讀 skills(Codex、Antigravity 沒有指令資料夾)。
+    fn plugin_with(&mut self, install: &Path, fallback: String, manifest_path: &str, with_commands: bool) {
+        let manifest = self.read_json(&install.join(manifest_path));
         let name = manifest
             .as_ref()
             .and_then(|document| document.get("name"))
@@ -444,8 +647,10 @@ impl Scanner {
         for path in declared("skills", "skills") {
             self.skills(&path, &origin);
         }
-        for path in declared("commands", "commands") {
-            self.commands(&path, &origin);
+        if with_commands {
+            for path in declared("commands", "commands") {
+                self.commands(&path, &origin);
+            }
         }
     }
 
