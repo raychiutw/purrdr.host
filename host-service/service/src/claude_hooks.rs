@@ -81,6 +81,18 @@ impl From<std::io::Error> for ClaudeHooksFailure {
     }
 }
 
+impl ClaudeHooksFailure {
+    /// 啟用 Agent 用:原因碼與訊息。
+    pub(crate) fn code_and_message(&self) -> (&'static str, String) {
+        match self {
+            ClaudeHooksFailure::NotFound => ("claude_not_found", "~/.claude does not exist".to_owned()),
+            ClaudeHooksFailure::SettingsNotJson => ("claude_settings_not_json", "Claude settings.json is not a valid JSON object".to_owned()),
+            ClaudeHooksFailure::WriteFailed(message) => ("host_write_failed", message.clone()),
+            ClaudeHooksFailure::Internal(message) => ("internal_error", message.clone()),
+        }
+    }
+}
+
 /// Claude hook 安裝的主機端。
 #[derive(Debug, Clone)]
 pub(crate) struct ClaudeHooks {

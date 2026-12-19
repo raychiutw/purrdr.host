@@ -101,6 +101,8 @@ const FEATURE_CODEX_LAUNCHER: &str = "codex_launcher";
 const FEATURE_WORKFLOW_PARSED: &str = "workflow_parsed";
 const FEATURE_CONVERSATION_CHANNEL: &str = "conversation_channel";
 const FEATURE_AGENT_INTEGRATION: &str = "agent_integration";
+/// agent_activation.*:啟用 Agent 由主機記錄啟用裝置(#378)。
+const FEATURE_AGENT_ACTIVATION: &str = "agent_activation";
 const FEATURE_CODEX_PANE_TITLE: &str = "codex_pane_title";
 const FEATURE_DIRECTORY_LIST_FILES: &str = "directory_list_files";
 const FEATURE_YOU_SHOULD_KNOW_ACTIONS: &str = "you_should_know_actions";
@@ -301,6 +303,7 @@ pub(crate) async fn serve(
         approvals: context.approvals.clone(),
         revocations: context.revocations.clone(),
         relay: context.relay.clone(),
+        agent_setup: context.agent_setup.clone(),
         transport,
         live_connections: context.live_connections.clone(),
         login_shells: context.login_shells.clone(),
@@ -929,6 +932,7 @@ async fn reject(channel: Channel, code: ErrorCode) {
 struct SharedHandlers {
     /// 中繼配對金鑰(#219)。
     relay: crate::relay::RelayControl,
+    agent_setup: crate::agent_setup::AgentSetup,
     /// 這條連線的入口(`relay.access` 只給 HTTPS／SSH)。
     transport: crate::connection_transport::ConnectionTransport,
     /// 目前連著的 app 連線(`devices.list` 的 `connected_transports`)。
@@ -1241,6 +1245,10 @@ impl SharedHandlers {
                     .handle(message)
                     .await
             }
+            message @ (ClientMessage::AgentActivationStatus(_)
+            | ClientMessage::AgentActivationEnable(_)
+            | ClientMessage::AgentActivationDisable(_)
+            | ClientMessage::AgentActivationRegister(_)) => self.agent_setup.handle(message, device, &self.devices).await,
             message @ (ClientMessage::CodexPaneTitleStatus(_) | ClientMessage::CodexPaneTitleInstall(_) | ClientMessage::CodexPaneTitleRestore(_)) => {
                 crate::codex_title_setting::CodexTitleSetting::new(&self.transcript_environment).handle(message)
             }
@@ -1462,6 +1470,8 @@ impl SharedHandlers {
             Ok(()) => {
                 // 撤銷的 app 金鑰立刻從房間清單移除(ADR-0032),先於回覆。
                 self.relay.publish_app_keys().await;
+                // 撤銷的裝置不再算啟用中的裝置;它是最後一支就還原(#378)。
+                self.agent_setup.reconcile_in_background(&self.devices);
                 self.send(ServerMessage::DeviceRevokeSelfResult(DeviceRevokeSelfResult {
                     request_id,
                     device_id: device.device_id.clone(),
@@ -1506,6 +1516,10 @@ impl SharedHandlers {
                 let _ = self.revocations.send(device_id.clone());
                 // 撤銷的 app 金鑰立刻從房間清單移除(ADR-0032)。
                 self.relay.publish_app_keys().await;
+                // 待核准的請求從沒啟用過 Agent,不必對帳(也不拖慢結果,核准端先收到結果再收到 closed)。
+                if !cancelled_pending {
+                    self.agent_setup.reconcile_in_background(&self.devices);
+                }
                 self.audit.record(
                     AuditEvent::Revoked {
                         device_id: device_id.clone(),
@@ -2296,8 +2310,16 @@ impl SharedHandlers {
         let codex_home = self.transcript_environment.codex_home.clone();
         let state_directory = self.files.state_directory.clone();
         let cache = self.slash_transcripts.clone();
+        // 只有新版 app(帶 per_agent)才依 Pane 的 Agent 回自己的清單;舊版 app 不認得 prefix,一律照舊回 Claude 的清單。
+        let per_agent = request.per_agent == Some(true);
         let context = match &request.pane_id {
-            Some(pane_id) => self.slash_context(pane_id).await,
+            Some(pane_id) => {
+                let mut context = self.slash_context(pane_id).await;
+                if !per_agent {
+                    context.agent = crate::slash_list::Agent::Claude;
+                }
+                context
+            }
             None => crate::slash_list::Context::default(),
         };
         let agent = context.agent;
@@ -2317,7 +2339,7 @@ impl SharedHandlers {
             commands: listing.commands,
             disabled_plugins: listing.disabled_plugins,
             truncated: listing.truncated,
-            agent: Some(agent.wire_name().to_owned()),
+            agent: per_agent.then(|| agent.wire_name().to_owned()),
         })
     }
 
@@ -2857,6 +2879,7 @@ impl SharedHandlers {
             FEATURE_WORKFLOW_PARSED.to_owned(),
             FEATURE_CONVERSATION_CHANNEL.to_owned(),
             FEATURE_AGENT_INTEGRATION.to_owned(),
+            FEATURE_AGENT_ACTIVATION.to_owned(),
             FEATURE_CODEX_PANE_TITLE.to_owned(),
             FEATURE_DIRECTORY_LIST_FILES.to_owned(),
             FEATURE_YOU_SHOULD_KNOW_ACTIONS.to_owned(),

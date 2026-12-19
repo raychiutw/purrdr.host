@@ -94,6 +94,10 @@ herdr 沒列出的 Agent 回 `unsupported`。`--outdated-only` 只在有過時�
 
 **真機才能確認的缺口:** (1) 沒有舊版 herdr 可測，「太舊」是依「`unknown command`」這個文字判斷(`herdr frobnicate` 的輸出當近似);(2) Windows 的 herdr 輸出沒實測，status 的解析與家目錄相對路徑有以 Windows 格式字串(`C:\…`、CRLF、路徑含括號)的單元測試，權限不足另認 `Access is denied`;(3) 每個 Agent 實際的 hook 內容是否讓 herdr 開始回報 `agent_session` 需在真的 Agent 上確認，這裡只驗證檔案變動與狀態。
 
+## 啟用 Agent(`agent_activation`,raychiutw/purrdr.host#378、spec #377,ADR-0033)
+
+app 只送「這支裝置啟用／停用某種 Agent」,主機記錄啟用裝置(`agent_activation.enable`／`disable`／`register`,寫入類;`status` 唯讀;`welcome.features` 有 `agent_activation`)。第一支啟用才裝該 Agent 需要的設定,最後一支停用或被撤銷才還原,只算已配對、已核准、未撤銷的裝置(不看連線)。實作:`agent_activation.rs` 是純值狀態機與持久化(`<state-dir>/agent-activations.json`),`agent_setup.rs` 是執行器縫(`AgentSetupExecutor`;`items_for` 是每種 Agent 的項目表,目前 Claude Code 是 Agent 整合加 hook、其他種類只有整合)與訊息處理。撤銷後以 `AgentSetup::reconcile` 對帳(三條撤銷路徑都呼叫;主機上 `purrdr revoke` 在下一次請求對帳)。測試 `tests/agent_activation.rs` 用記錄呼叫的替身(`start_service_with_agent_setup`),不碰真的設定。
+
 ## Codex 標題帶 thread ID(`codex_pane_title`,raychiutw/purrdr.host#229,`purrdr.host#ADR-0028`)
 
 主機服務把 Codex 的 Pane 對到 thread 靠 Pane 標題裡的 thread ID,所以要 Codex 的 `config.toml` 讓標題帶 `thread-id`。主機服務以 `codex_pane_title.status`／`install`／`restore` 代使用者查詢、加入、還原(`install`／`restore` 標 x-write,唯讀裝置被拒;`status` 唯讀)。直接改 `${CODEX_HOME:-~/.codex}/config.toml`,**不用 `-c`**(帶 `-c` 的 Codex 不連 daemon)。實作在 `host-service/service/src/codex_title_setting.rs`(`codex_pane_title.rs` 是 #228 的 Pane→thread 比對邏輯,別混)。

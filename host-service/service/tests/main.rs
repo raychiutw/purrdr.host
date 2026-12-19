@@ -3,6 +3,7 @@
 mod install_support;
 mod support;
 
+mod agent_activation;
 mod agent_controls;
 mod agent_controls_switch;
 mod agent_start_arguments;

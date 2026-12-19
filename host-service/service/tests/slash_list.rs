@@ -102,6 +102,18 @@ impl Fixture {
         reply
     }
 
+    /// 新版 app 的請求:帶 `per_agent: true`,依 Pane 的 Agent 回自己的清單。
+    async fn slash_list_per_agent_for(&self, pane_id: &str) -> Value {
+        let mut client = TestClient::connect(&self.service).await;
+        let welcome = client.request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1})).await;
+        assert_eq!(welcome["type"], "welcome");
+        let reply = client
+            .request(json!({"type": "slash.list", "request_id": "s1", "pane_id": pane_id, "per_agent": true}))
+            .await;
+        assert_eq!(reply["type"], "slash.list.result", "{reply}");
+        reply
+    }
+
     async fn slash_list(&self) -> Value {
         let mut client = TestClient::connect(&self.service).await;
         let welcome = client.request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1})).await;
@@ -722,12 +734,12 @@ fn entry_matches(actual: &Value, expected: &Value) -> bool {
 async fn every_shared_agent_case_lists_exactly_the_expected_entries() {
     let file: Value = serde_json::from_str(AGENT_CASES).unwrap();
     let cases = file["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 14, "案例數量變了:新增或刪除案例要同步這個數字");
+    assert_eq!(cases.len(), 12, "案例數量變了:新增或刪除案例要同步這個數字");
     let mut failures = Vec::new();
     for case in cases {
         let fixture = Fixture::start_with_agent(case["agent"].as_str().unwrap()).await;
         materialize(&fixture, case);
-        let reply = fixture.slash_list_for("w1:p1").await;
+        let reply = fixture.slash_list_per_agent_for("w1:p1").await;
         let expected = case["expected"].as_array().unwrap();
         let actual = reply["commands"].as_array().unwrap();
         let disabled = case.get("expected_disabled_plugins").cloned().unwrap_or(json!([]));
@@ -760,7 +772,7 @@ async fn the_recorded_antigravity_user_skills_are_all_listed_with_their_summarie
             &format!("---\nname: {name}\ndescription: \"{description}\"\n---\nbody\n"),
         );
     }
-    let reply = fixture.slash_list_for("w1:p1").await;
+    let reply = fixture.slash_list_per_agent_for("w1:p1").await;
     let mut expected: Vec<(String, String)> = recorded
         .iter()
         .map(|skill| {
@@ -796,7 +808,7 @@ async fn claude_replies_are_unchanged_and_say_claude_code() {
     fixture.write(".claude/commands/mine.md", "---\ndescription: mine\n---\n");
     fixture.write(".agents/skills/not-for-claude/SKILL.md", "---\nname: not-for-claude\ndescription: x\n---\n");
 
-    let reply = fixture.slash_list_for("w1:p1").await;
+    let reply = fixture.slash_list_per_agent_for("w1:p1").await;
 
     assert_eq!(names(&reply), ["mine"]);
     assert_eq!(reply["agent"], "claude_code");
@@ -804,12 +816,43 @@ async fn claude_replies_are_unchanged_and_say_claude_code() {
 }
 
 #[tokio::test]
-async fn a_pane_of_another_agent_kind_gets_an_empty_list_not_claudes() {
+async fn a_pane_of_another_agent_kind_still_gets_claudes_list() {
     let fixture = Fixture::start_with_agent("pi").await;
     fixture.write(".claude/commands/mine.md", "---\ndescription: mine\n---\n");
 
-    let reply = fixture.slash_list_for("w1:p1").await;
+    let reply = fixture.slash_list_per_agent_for("w1:p1").await;
 
     assert_eq!(names(&reply), ["mine"], "舊行為:不是 Codex／Antigravity 的 Pane 照舊回 Claude 的清單");
     assert_eq!(reply["agent"], "claude_code");
+}
+
+/// 舊版 app 不認得 prefix 與依 Agent 分的清單:沒帶 `per_agent` 時,Codex、Antigravity 的 Pane 照舊回 Claude 的清單,
+/// 不帶 `agent`、不帶 `prefix`(帶了 `/名稱` 點了也沒用)。
+#[tokio::test]
+async fn without_per_agent_a_codex_or_antigravity_pane_still_gets_claudes_list() {
+    for agent in ["codex", "agy"] {
+        let fixture = Fixture::start_with_agent(agent).await;
+        fixture.write(".claude/commands/mine.md", "---\ndescription: mine\n---\n");
+        fixture.write(".agents/skills/agent-skill/SKILL.md", "---\nname: agent-skill\ndescription: x\n---\n");
+        fixture.write(".codex/skills/codex-skill/SKILL.md", "---\nname: codex-skill\ndescription: x\n---\n");
+
+        let reply = fixture.slash_list_for("w1:p1").await;
+
+        assert_eq!(names(&reply), ["mine"], "{agent}");
+        assert!(reply.get("agent").is_none(), "{agent}: {reply}");
+        assert!(reply["commands"][0].get("prefix").is_none(), "{agent}");
+    }
+}
+
+#[tokio::test]
+async fn per_agent_false_behaves_like_the_old_request() {
+    let fixture = Fixture::start_with_agent("codex").await;
+    fixture.write(".claude/commands/mine.md", "---\ndescription: mine\n---\n");
+    let mut client = TestClient::connect(&fixture.service).await;
+    client.request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1})).await;
+    let reply = client
+        .request(json!({"type": "slash.list", "request_id": "s1", "pane_id": "w1:p1", "per_agent": false}))
+        .await;
+    assert_eq!(names(&reply), ["mine"]);
+    assert!(reply.get("agent").is_none());
 }

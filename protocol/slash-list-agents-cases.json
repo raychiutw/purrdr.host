@@ -1,5 +1,5 @@
 {
- "description": "slash.list 依 Agent 列出 Codex 與 Antigravity 的 skill(raychiutw/purrdr.host#385、purrdr.ios#1509)的共用案例。agent 是 herdr 的 Agent 名稱;files 是相對家目錄、project_files 是相對 Pane 工作資料夾的檔案內容;symlinks 是相對家目錄的 連結位置 → 目標。expected 依序是回應的 commands(只比對有寫的欄位,沒寫 prefix 就是省略),expected_disabled_plugins 缺省是空。期望值**人工**依錄製寫成,不由實作產生:fixtures/antigravity-1.6.1/slash-menu.txt 是 agy 1.6.1 的 / 選單全頁(使用者 skill 來自 ~/.agents/skills 與 ~/.gemini/config/skills,專案層只認 .agents/skills 與 .agent/skills,是以探針 skill 在乾淨資料夾實測;disable-slash-command 的不列);fixtures/codex-0.178.0/slash-menu.txt 是 Codex 0.178.0 的 / 選單全頁(只有內建指令與 presets,沒有 skill),fixtures/codex-0.178.0/skill-picker.txt 是輸入 $ 的 skill 選單(skill 以 $ 觸發;來源:~/.agents/skills、~/.codex/skills 含 .system、專案 .agents/skills、plugin)。未驗證:plugin 的啟用判斷(agy 讀 ~/.gemini/config/config.json 的 plugins.<名稱>.enabled,沒寫就是啟用;Codex 讀 config.toml 的 [plugins.\"<名稱>@<marketplace>\"] enabled)與 plugin skill 的 <plugin>: 前綴,尚未有真實錄製;Codex presets 的檔案格式未錄到,不列。",
+ "description": "slash.list 依 Agent 列出 Codex 與 Antigravity 的 skill(raychiutw/purrdr.host#385、purrdr.ios#1509)的共用案例。agent 是 herdr 的 Agent 名稱;files 是相對家目錄、project_files 是相對 Pane 工作資料夾的檔案內容;symlinks 是相對家目錄的 連結位置 → 目標。expected 依序是回應的 commands(只比對有寫的欄位,沒寫 prefix 就是省略),expected_disabled_plugins 缺省是空。期望值**人工**依錄製寫成,不由實作產生:fixtures/antigravity-1.6.1/slash-menu.txt 是 agy 1.6.1 的 / 選單全頁(使用者 skill 來自 ~/.agents/skills 與 ~/.gemini/config/skills,專案層只認 .agents/skills 與 .agent/skills,是以探針 skill 在乾淨資料夾實測;disable-slash-command 的不列);fixtures/codex-0.178.0/slash-menu.txt 是 Codex 0.178.0 的 / 選單全頁(只有內建指令與 presets,沒有 skill),fixtures/codex-0.178.0/skill-picker.txt 是輸入 $ 的 skill 選單(skill 以 $ 觸發;來源:~/.agents/skills、~/.codex/skills 含 .system、專案 .agents/skills、plugin)。plugin 的 skill 尚無真實錄製(啟用判斷與 <plugin>: 前綴都未驗證),先不列,錄製後再加案例;Codex presets 的檔案格式未錄到,不列。錄製檔裡的使用者 skill 名稱已換成假值。",
  "cases": [
   {
    "name": "agy:使用者層 ~/.agents/skills 與 ~/.gemini/config/skills 合併、同名只留一個",
@@ -105,29 +105,6 @@
    "expected": []
   },
   {
-   "name": "agy:plugin 的 skills 以 <plugin>: 開頭,config.json 把 plugin 關掉就不列並放進 disabled_plugins",
-   "agent": "agy",
-   "expected_agent": "antigravity",
-   "files": {
-    ".gemini/config/plugins/pack/plugin.json": "{\"name\":\"pack\"}",
-    ".gemini/config/plugins/pack/skills/one/SKILL.md": "---\nname: one\ndescription: in pack\n---\nbody\n",
-    ".gemini/config/plugins/off/plugin.json": "{\"name\":\"off\"}",
-    ".gemini/config/plugins/off/skills/two/SKILL.md": "---\nname: two\ndescription: in off\n---\nbody\n",
-    ".gemini/config/config.json": "{\"plugins\":{\"off\":{\"enabled\":false},\"pack\":{\"enabled\":true}}}"
-   },
-   "expected": [
-    {
-     "name": "pack:one",
-     "source": "plugin",
-     "plugin": "pack",
-     "summary": "in pack"
-    }
-   ],
-   "expected_disabled_plugins": [
-    "off"
-   ]
-  },
-  {
    "name": "agy:沒有任何 skill 是空清單不是錯誤",
    "agent": "agy",
    "expected_agent": "antigravity",
@@ -219,252 +196,235 @@
    "expected": []
   },
   {
-   "name": "codex:plugin 快取取版本最高的那一份,skill 名稱 <plugin>:<skill>",
-   "agent": "codex",
-   "expected_agent": "codex",
-   "files": {
-    ".codex/plugins/cache/market/plug/0.9.0/.codex-plugin/plugin.json": "{\"name\":\"plug\",\"skills\":\"./skills/\"}",
-    ".codex/plugins/cache/market/plug/0.9.0/skills/old/SKILL.md": "---\nname: old\ndescription: old version\n---\nbody\n",
-    ".codex/plugins/cache/market/plug/0.10.0/.codex-plugin/plugin.json": "{\"name\":\"plug\",\"skills\":\"./skills/\"}",
-    ".codex/plugins/cache/market/plug/0.10.0/skills/new/SKILL.md": "---\nname: new\ndescription: new version\n---\nbody\n"
-   },
-   "expected": [
-    {
-     "name": "plug:new",
-     "source": "plugin",
-     "plugin": "plug",
-     "prefix": "$",
-     "summary": "new version"
-    }
-   ]
-  },
-  {
-   "name": "codex:config.toml 把 plugin 關掉就不列並放進 disabled_plugins",
-   "agent": "codex",
-   "expected_agent": "codex",
-   "files": {
-    ".codex/plugins/cache/market/off/1.0.0/.codex-plugin/plugin.json": "{\"name\":\"off\"}",
-    ".codex/plugins/cache/market/off/1.0.0/skills/s/SKILL.md": "---\nname: s\ndescription: x\n---\nbody\n",
-    ".codex/config.toml": "model = \"x\"\n\n[plugins.\"off@market\"]\nenabled = false\n"
-   },
-   "expected": [],
-   "expected_disabled_plugins": [
-    "off"
-   ]
-  },
-  {
    "name": "codex:沒有任何 skill 是空清單不是錯誤",
    "agent": "codex",
    "expected_agent": "codex",
    "files": {},
    "expected": []
+  },
+  {
+   "name": "codex:~/.codex/skills 與 .system 各有同名 skill 只列一次(.system 不重複掃)",
+   "agent": "codex",
+   "expected_agent": "codex",
+   "files": {
+    ".codex/skills/dup/SKILL.md": "---\nname: dup\ndescription: user copy\n---\nbody\n",
+    ".codex/skills/.system/dup/SKILL.md": "---\nname: dup\ndescription: bundled copy\n---\nbody\n"
+   },
+   "expected": [
+    {
+     "name": "dup",
+     "source": "user",
+     "prefix": "$",
+     "summary": "user copy"
+    }
+   ]
   }
  ],
  "antigravity_recorded_user_skills": [
   {
-   "name": "grill-me",
-   "description": "Interview me to align on a plan."
+   "name": "sample-skill-01",
+   "description": "Sample skill 01 for the recorded menu."
   },
   {
-   "name": "ask-matt",
-   "description": "Ask which skill or flow fits your situation. A router over the skills in this repo."
+   "name": "sample-skill-02",
+   "description": "Sample skill 02 for the recorded menu."
   },
   {
-   "name": "batch-grill-me",
-   "description": "A relentless interview that asks every frontier question at once, round by round."
+   "name": "sample-skill-03",
+   "description": "Sample skill 03 for the recorded menu."
   },
   {
-   "name": "claude-handoff",
-   "description": "Hand the current conversation off to a fresh background agent that picks up the wor..."
+   "name": "sample-skill-04",
+   "description": "Sample skill 04 for the recorded menu."
   },
   {
-   "name": "code-review",
-   "description": "Review the changes since a fixed point (commit, branch, tag, or merge-base) along t..."
+   "name": "sample-skill-05",
+   "description": "Sample skill 05 for the recorded menu."
   },
   {
-   "name": "codebase-design",
-   "description": "Shared vocabulary for designing deep modules. Use when the user wants to design or ..."
+   "name": "sample-skill-06",
+   "description": "Sample skill 06 for the recorded menu."
   },
   {
-   "name": "design-an-interface",
-   "description": "Generate multiple radically different interface designs for a module using parallel..."
+   "name": "sample-skill-07",
+   "description": "Sample skill 07 for the recorded menu."
   },
   {
-   "name": "diagnosing-bugs",
-   "description": "Diagnosis loop for hard bugs and performance regressions. Use when the user says \"d..."
+   "name": "sample-skill-08",
+   "description": "Sample skill 08 for the recorded menu."
   },
   {
-   "name": "domain-modeling",
-   "description": "Build and sharpen a project's domain model. Use when discussing codebase terminolog..."
+   "name": "sample-skill-09",
+   "description": "Sample skill 09 for the recorded menu."
   },
   {
-   "name": "ea",
-   "description": "Your executive assistant: hand it anything, it remembers what it learns, and you ne..."
+   "name": "sample-skill-10",
+   "description": "Sample skill 10 for the recorded menu."
   },
   {
-   "name": "edit-article",
-   "description": "Edit and improve articles by restructuring sections, improving clarity, and tighten..."
+   "name": "sample-skill-11",
+   "description": "Sample skill 11 for the recorded menu."
   },
   {
-   "name": "find-skills",
-   "description": "Helps users discover and install agent skills when they ask questions like \"how do ..."
+   "name": "sample-skill-12",
+   "description": "Sample skill 12 for the recorded menu."
   },
   {
-   "name": "git-guardrails-claude-code",
-   "description": "Set up Claude Code hooks to block dangerous git commands (push, reset --hard, clean..."
+   "name": "sample-skill-13",
+   "description": "Sample skill 13 for the recorded menu."
   },
   {
-   "name": "grill-with-docs",
-   "description": "A relentless interview to sharpen a plan or design, which also creates docs (ADR's ..."
+   "name": "sample-skill-14",
+   "description": "Sample skill 14 for the recorded menu."
   },
   {
-   "name": "grilling",
-   "description": "Grill the user relentlessly about a plan, decision, or idea. Use when the user want..."
+   "name": "sample-skill-15",
+   "description": "Sample skill 15 for the recorded menu."
   },
   {
-   "name": "handoff",
-   "description": "Compact the current conversation into a handoff document for another agent to pick up."
+   "name": "sample-skill-16",
+   "description": "Sample skill 16 for the recorded menu."
   },
   {
-   "name": "implement",
-   "description": "Implement a piece of work based on a spec or set of tickets."
+   "name": "sample-skill-17",
+   "description": "Sample skill 17 for the recorded menu."
   },
   {
-   "name": "implement-spec",
-   "description": "Implement the result of /to-spec and /to-tickets in code."
+   "name": "sample-skill-18",
+   "description": "Sample skill 18 for the recorded menu."
   },
   {
-   "name": "improve-codebase-architecture",
-   "description": "Scan a codebase for deepening opportunities, present them as a visual HTML report, ..."
+   "name": "sample-skill-19",
+   "description": "Sample skill 19 for the recorded menu."
   },
   {
-   "name": "loop-me",
-   "description": "Grill me about specs for the workflows I want to build, within this workspace."
+   "name": "sample-skill-20",
+   "description": "Sample skill 20 for the recorded menu."
   },
   {
-   "name": "migrate-to-shoehorn",
-   "description": "Migrate test files from `as` type assertions to @total-typescript/shoehorn. Use whe..."
+   "name": "sample-skill-21",
+   "description": "Sample skill 21 for the recorded menu."
   },
   {
-   "name": "obsidian-vault",
-   "description": "Search, create, and manage notes in the Obsidian vault with wikilinks and index not..."
+   "name": "sample-skill-22",
+   "description": "Sample skill 22 for the recorded menu."
   },
   {
-   "name": "perfect-docs",
-   "description": "The target state for a library's documentation site: quick starts, Learn, Guides an..."
+   "name": "sample-skill-23",
+   "description": "Sample skill 23 for the recorded menu."
   },
   {
-   "name": "pr",
-   "description": "Use when writing a PR body."
+   "name": "sample-skill-24",
+   "description": "Sample skill 24 for the recorded menu."
   },
   {
-   "name": "prototype",
-   "description": "Build a throwaway prototype to answer a design question. Use when the user wants to..."
+   "name": "sample-skill-25",
+   "description": "Sample skill 25 for the recorded menu."
   },
   {
-   "name": "qa",
-   "description": "Interactive QA session where user reports bugs or issues conversationally, and the ..."
+   "name": "sample-skill-26",
+   "description": "Sample skill 26 for the recorded menu."
   },
   {
-   "name": "request-refactor-plan",
-   "description": "Create a detailed refactor plan with tiny commits via user interview, then file it ..."
+   "name": "sample-skill-27",
+   "description": "Sample skill 27 for the recorded menu."
   },
   {
-   "name": "research",
-   "description": "Investigate a question against high-trust primary sources and capture the findings ..."
+   "name": "sample-skill-28",
+   "description": "Sample skill 28 for the recorded menu."
   },
   {
-   "name": "resolving-merge-conflicts",
-   "description": "Use when you need to resolve an in-progress git merge/rebase conflict."
+   "name": "sample-skill-29",
+   "description": "Sample skill 29 for the recorded menu."
   },
   {
-   "name": "retro",
-   "description": "Conduct a retrospective on a coding session."
+   "name": "sample-skill-30",
+   "description": "Sample skill 30 for the recorded menu."
   },
   {
-   "name": "scaffold-exercises",
-   "description": "Create exercise directory structures with sections, problems, solutions, and explai..."
+   "name": "sample-skill-31",
+   "description": "Sample skill 31 for the recorded menu."
   },
   {
-   "name": "setup-matt-pocock-skills",
-   "description": "Configure this repo for the engineering skills: set up its issue tracker, triage la..."
+   "name": "sample-skill-32",
+   "description": "Sample skill 32 for the recorded menu."
   },
   {
-   "name": "setup-pre-commit",
-   "description": "Set up Husky pre-commit hooks with lint-staged (Prettier), type checking, and tests..."
+   "name": "sample-skill-33",
+   "description": "Sample skill 33 for the recorded menu."
   },
   {
-   "name": "setup-ts-deep-modules",
-   "description": "Wire dependency-cruiser into a TypeScript repo so each package is a deep module, wi..."
+   "name": "sample-skill-34",
+   "description": "Sample skill 34 for the recorded menu."
   },
   {
-   "name": "skill-creator-advanced",
-   "description": "在使用者要建立、改版或檢核 skill 時使用。常見觸發像「skill review」「提高 skill 觸..."
+   "name": "sample-skill-35",
+   "description": "Sample skill 35 for the recorded menu."
   },
   {
-   "name": "software-factory",
-   "description": "Shared language for designing a software factory: the tasks it runs and the service..."
+   "name": "sample-skill-36",
+   "description": "Sample skill 36 for the recorded menu."
   },
   {
-   "name": "tdd",
-   "description": "Test-driven development. Use when the user wants to build features or fix bugs test..."
+   "name": "sample-skill-37",
+   "description": "Sample skill 37 for the recorded menu."
   },
   {
-   "name": "teach",
-   "description": "Teach the user a new skill or concept, within this workspace."
+   "name": "sample-skill-38",
+   "description": "Sample skill 38 for the recorded menu."
   },
   {
-   "name": "to-questionnaire",
-   "description": "Turn a decision you can't fully answer into a questionnaire for someone else to fil..."
+   "name": "sample-skill-39",
+   "description": "Sample skill 39 for the recorded menu."
   },
   {
-   "name": "to-spec",
-   "description": "Turn the current conversation into a spec and publish it to the project issue track..."
+   "name": "sample-skill-40",
+   "description": "Sample skill 40 for the recorded menu."
   },
   {
-   "name": "to-tickets",
-   "description": "Break a plan, spec, or the current conversation into a set of tracer-bullet tickets..."
+   "name": "sample-skill-41",
+   "description": "Sample skill 41 for the recorded menu."
   },
   {
-   "name": "triage",
-   "description": "Move issues and external PRs through a state machine of triage roles, categorise, v..."
+   "name": "sample-skill-42",
+   "description": "Sample skill 42 for the recorded menu."
   },
   {
-   "name": "ubiquitous-language",
-   "description": "Extract a DDD-style ubiquitous language glossary from the current conversation, fla..."
+   "name": "sample-skill-43",
+   "description": "Sample skill 43 for the recorded menu."
   },
   {
-   "name": "wait-what",
-   "description": "Stop. That last message did not land: re-pitch it."
+   "name": "sample-skill-44",
+   "description": "Sample skill 44 for the recorded menu."
   },
   {
-   "name": "wayfinder",
-   "description": "Plan a huge chunk of work (more than one agent session can hold) as a shared map of..."
+   "name": "sample-skill-45",
+   "description": "Sample skill 45 for the recorded menu."
   },
   {
-   "name": "wizard",
-   "description": "Generate an interactive bash wizard that walks a human through steps only they can ..."
+   "name": "sample-skill-46",
+   "description": "Sample skill 46 for the recorded menu."
   },
   {
-   "name": "writing-beats",
-   "description": "Writing, exploit; assemble raw material into a journey of beats, grounding each ter..."
+   "name": "sample-skill-47",
+   "description": "Sample skill 47 for the recorded menu."
   },
   {
-   "name": "writing-for-agents",
-   "description": "Writing documents for agents. Use when creating or editing skills, or modifying AGE..."
+   "name": "sample-skill-48",
+   "description": "Sample skill 48 for the recorded menu."
   },
   {
-   "name": "writing-fragments",
-   "description": "Writing, explore: mine raw fragments, no structure yet."
+   "name": "sample-skill-49",
+   "description": "Sample skill 49 for the recorded menu."
   },
   {
-   "name": "writing-great-skills",
-   "description": "Reference for writing and editing skills well — the vocabulary and principles that ..."
+   "name": "sample-skill-50",
+   "description": "Sample skill 50 for the recorded menu."
   },
   {
-   "name": "writing-shape",
-   "description": "Writing, exploit: shape raw material into an article, paragraph by paragraph."
+   "name": "sample-skill-51",
+   "description": "Sample skill 51 for the recorded menu."
   }
  ],
- "antigravity_recorded_note": "agy 1.6.1 / 選單中屬於使用者 skill 的項目(名稱與選單顯示的說明,說明被選單截斷時結尾是 ...)。測試把每一項寫成 ~/.agents/skills 的 SKILL.md,主機回的清單名稱與說明必須與錄製一致、都是 user 來源。"
+ "antigravity_recorded_note": "agy 1.6.1 / 選單中屬於使用者 skill 的項目數與位置(名稱與說明已換成假值,原始是使用者私人 skill)。測試把每一項寫成 ~/.agents/skills 的 SKILL.md,主機回的清單名稱與說明必須與之一致、都是 user 來源。"
 }
