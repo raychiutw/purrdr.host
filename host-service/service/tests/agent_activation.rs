@@ -681,7 +681,11 @@ async fn enabling_antigravity_installs_hook_and_usage_and_disabling_keeps_the_us
     assert_eq!(item(&reply, "agy", "antigravity_usage")["state"], "installed");
     let hooks: Value = serde_json::from_slice(&std::fs::read(setup.path(".gemini/config/hooks.json")).unwrap()).unwrap();
     assert!(hooks.get("purrdr-phone-approval").is_some() && hooks.get("my-hook").is_some());
-    assert!(std::fs::read_to_string(setup.path(".gemini/antigravity-cli/settings.json")).unwrap().contains("statusLine"));
+    assert!(
+        std::fs::read_to_string(setup.path(".gemini/antigravity-cli/settings.json"))
+            .unwrap()
+            .contains("statusLine")
+    );
 
     disable(&mut setup.client, "agy").await;
 
@@ -747,7 +751,14 @@ async fn a_restore_that_failed_before_a_restart_is_finished_when_the_service_sta
     enable(&mut a, "claude").await;
     drop(a);
     // 最後一支裝置在沒人連線時被撤銷(主機上的 `purrdr revoke` 直接改裝置檔),背景還原沒做完就重啟了。
-    let device_id = first.store().devices().unwrap().into_iter().find(|device| device.name == "測試裝置").unwrap().device_id;
+    let device_id = first
+        .store()
+        .devices()
+        .unwrap()
+        .into_iter()
+        .find(|device| device.name == "測試裝置")
+        .unwrap()
+        .device_id;
     first.store().revoke(&device_id, SystemTime::now()).unwrap();
     drop(first);
 

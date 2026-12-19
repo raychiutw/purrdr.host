@@ -74,7 +74,10 @@ impl AntigravityUsageFailure {
     pub(crate) fn code_and_message(&self) -> (&'static str, String) {
         match self {
             AntigravityUsageFailure::NotFound => ("antigravity_not_found", "~/.gemini/antigravity-cli does not exist".to_owned()),
-            AntigravityUsageFailure::SettingsNotJson => ("antigravity_settings_not_json", "Antigravity settings.json is not a valid JSON object".to_owned()),
+            AntigravityUsageFailure::SettingsNotJson => (
+                "antigravity_settings_not_json",
+                "Antigravity settings.json is not a valid JSON object".to_owned(),
+            ),
             AntigravityUsageFailure::WriteFailed(message) => ("host_write_failed", message.clone()),
             AntigravityUsageFailure::Internal(message) => ("internal_error", message.clone()),
         }
