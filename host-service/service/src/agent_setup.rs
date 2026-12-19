@@ -227,8 +227,7 @@ pub trait AgentSetupExecutor: Send + Sync + std::fmt::Debug {
     /// 每種 Agent 各項設定的現況(依 [`items_for`] 的順序)。
     fn states(&self, agents: &[AgentKind]) -> BoxFuture<'_, Vec<(AgentKind, Vec<ItemReport>)>>;
     /// 把這種 Agent 的設定裝好:已裝好的項目略過(視為完成、不重寫),單項失敗不影響其他項;回每一項這次之後的狀態。
-    /// 被鎖住的項目預設不寫;`retry_locked` 為真(使用者明確再按一次啟用)時也重新嘗試,解除鎖定後才補得回來。
-    fn install(&self, agent: AgentKind, retry_locked: bool) -> BoxFuture<'_, Vec<ItemReport>>;
+    fn install(&self, agent: AgentKind) -> BoxFuture<'_, Vec<ItemReport>>;
     /// 還原 Purrdr 加的設定(沿用各項既有的還原紀錄);任何一項失敗回錯誤訊息(其餘仍照做)。
     fn restore(&self, agent: AgentKind) -> BoxFuture<'_, Result<(), String>>;
 }
@@ -444,18 +443,18 @@ impl AgentSetupExecutor for SystemAgentSetup {
         })
     }
 
-    fn install(&self, agent: AgentKind, retry_locked: bool) -> BoxFuture<'_, Vec<ItemReport>> {
+    fn install(&self, agent: AgentKind) -> BoxFuture<'_, Vec<ItemReport>> {
         Box::pin(async move {
             let mut reports = Vec::new();
             for item in items_for(agent) {
                 let current = self.report(agent, *item).await;
-                // 已裝好的(例如舊版 app 開過的 hook)視為完成;被鎖住的預設不寫,使用者明確再啟用時才重新嘗試。
-                let skip = match current.state {
-                    AgentActivationItemState::Installed | AgentActivationItemState::NotApplicable => true,
-                    AgentActivationItemState::Locked => !retry_locked,
-                    _ => false,
-                };
-                if skip {
+                // 已裝好的(例如舊版 app 開過的 hook)視為完成;被鎖住的不寫。
+                // `current` 每次都現讀(鎖住與否由設定檔現況決定,不是記起來的),所以使用者解除鎖定後再啟用,
+                // 這一項已經是 `NotInstalled`、會被補裝,不需要另外「重試 Locked」。
+                if matches!(
+                    current.state,
+                    AgentActivationItemState::Installed | AgentActivationItemState::Locked | AgentActivationItemState::NotApplicable
+                ) {
                     reports.push(current);
                     continue;
                 }
@@ -521,14 +520,11 @@ fn invalid_agent_message() -> String {
     format!("agent must be one of {}", names.join(", "))
 }
 
-/// 有沒有補得起來的項目。`Locked`(使用者的設定擋住)只在使用者明確啟用(`explicit`)時算:
-/// 他解除鎖定後再按一次啟用就補得回來;自動的升級登記不重試,免得每次都撞同一道鎖。
-fn needs_repair(reports: &[ItemReport], explicit: bool) -> bool {
-    reports.iter().any(|report| match report.state {
-        AgentActivationItemState::NotInstalled | AgentActivationItemState::Failed => true,
-        AgentActivationItemState::Locked => explicit,
-        _ => false,
-    })
+/// 有沒有補得起來的項目。`Locked`(使用者的設定擋住)不算:狀態是現讀的,他解除鎖定後再啟用時這一項已經是 `NotInstalled`。
+fn needs_repair(reports: &[ItemReport]) -> bool {
+    reports
+        .iter()
+        .any(|report| matches!(report.state, AgentActivationItemState::NotInstalled | AgentActivationItemState::Failed))
 }
 
 impl AgentSetup {
@@ -559,7 +555,7 @@ impl AgentSetup {
             return Ok(());
         };
         let decisions = activations.apply(Event::Reconcile { live: &live });
-        self.persist_and_run(activations, decisions, false, &mut HashMap::new()).await
+        self.persist_and_run(activations, decisions, &mut HashMap::new()).await
     }
 
     /// 先把紀錄存好(決策已記進紀錄),再執行決策;還原結果再記一次。
@@ -567,7 +563,6 @@ impl AgentSetup {
         &self,
         activations: &mut Activations,
         decisions: Vec<Decision>,
-        retry_locked: bool,
         outcomes: &mut HashMap<String, InstallOutcome>,
     ) -> Result<(), Rejection> {
         if decisions.is_empty() {
@@ -580,7 +575,7 @@ impl AgentSetup {
             match decision.action {
                 Action::Install => {
                     let before = self.executor.states(&[kind]).await;
-                    let reports = self.executor.install(kind, retry_locked).await;
+                    let reports = self.executor.install(kind).await;
                     let was_installed = |item: SetupItem| {
                         before
                             .iter()
@@ -613,11 +608,10 @@ impl AgentSetup {
         activations: &mut Activations,
         device_id: &str,
         agent: &str,
-        explicit: bool,
         outcomes: &mut HashMap<String, InstallOutcome>,
     ) -> Result<(), Rejection> {
         let kind = parse_agent(agent)?;
-        let incomplete = self.executor.states(&[kind]).await.iter().any(|(_, reports)| needs_repair(reports, explicit));
+        let incomplete = self.executor.states(&[kind]).await.iter().any(|(_, reports)| needs_repair(reports));
         let decisions = activations.apply(Event::Enable {
             device: device_id,
             agent,
@@ -628,7 +622,7 @@ impl AgentSetup {
             self.store.save(activations).map_err(|failure| Rejection::Store(failure.0))?;
             return Ok(());
         }
-        self.persist_and_run(activations, decisions, explicit, outcomes).await
+        self.persist_and_run(activations, decisions, outcomes).await
     }
 
     async fn reply(&self, activations: &Activations, device_id: &str, outcomes: &HashMap<String, InstallOutcome>) -> Vec<AgentActivation> {
@@ -689,8 +683,7 @@ impl AgentSetup {
         let mut outcomes = HashMap::new();
         for operation in operations {
             match operation {
-                Op::Enable(agent) => self.enable(&mut activations, &device.device_id, agent, true, &mut outcomes).await?,
-                Op::Register(agent) => self.enable(&mut activations, &device.device_id, agent, false, &mut outcomes).await?,
+                Op::Enable(agent) => self.enable(&mut activations, &device.device_id, agent, &mut outcomes).await?,
                 Op::Disable(agent) => {
                     let decisions = activations.apply(Event::Disable {
                         device: &device.device_id,
@@ -699,7 +692,7 @@ impl AgentSetup {
                     if decisions.is_empty() {
                         self.store.save(&activations).map_err(|failure| Rejection::Store(failure.0))?;
                     } else {
-                        self.persist_and_run(&mut activations, decisions, false, &mut outcomes).await?;
+                        self.persist_and_run(&mut activations, decisions, &mut outcomes).await?;
                     }
                 }
             }
@@ -722,7 +715,7 @@ impl AgentSetup {
             }),
             ClientMessage::AgentActivationRegister(request) => (
                 request.request_id,
-                request.agents.into_iter().map(Op::Register).collect(),
+                request.agents.into_iter().map(Op::Enable).collect(),
                 |request_id, agents| ServerMessage::AgentActivationRegisterResult(AgentActivationRegisterResult { request_id, agents }),
             ),
             _ => return error(None, ErrorCode::InternalError, "not an agent activation request"),
@@ -739,17 +732,14 @@ impl AgentSetup {
 type BuildReply = fn(String, Vec<AgentActivation>) -> ServerMessage;
 
 enum Op {
-    /// 使用者明確啟用。
     Enable(String),
-    /// 升級登記:語意同啟用,但是自動的,被鎖住的項目不重試。
-    Register(String),
     Disable(String),
 }
 
 impl Op {
     fn agent(&self) -> &str {
         match self {
-            Op::Enable(agent) | Op::Register(agent) | Op::Disable(agent) => agent,
+            Op::Enable(agent) | Op::Disable(agent) => agent,
         }
     }
 }

@@ -37,4 +37,4 @@ Codex 標題設定改由「啟用 Codex」一併開啟、不另詢問(#379 實�
 
 原因碼以項目名稱開頭(例如 `codex_pane_title_config_unsafe`、`antigravity_usage_write_failed`),看得出是哪一項;完整清單在 schema 的 `AgentActivationItem.reason`。前綴由型別與測試強制:`ItemFailure` 建構時帶著是哪一項(`SetupItem::reason_prefix()` 是唯一的前綴表,`claude_hook` 項沿用 `claude_`,與 `claude_hooks.*` 的錯誤碼同一組),原因碼不以該前綴開頭就失敗;每個模組的分類表格測試(共用 `assert_classified`)逐一核對。herdr 整合的失敗也是 `ItemFailure`(全是 `failed`,沒有使用者設定擋住的情況)。
 
-**明確再啟用會重試被鎖住的項目**:使用者解除鎖定後再按一次啟用(`agent_activation.enable`),`locked` 的項目也重新嘗試;升級登記(`register`)是自動的,不重試 `locked`,免得每次都撞同一道鎖。
+**解除鎖定後再啟用會補裝**:`locked` 不是記起來的狀態,每次都由設定檔現況重新判斷(唯讀、讀不懂、被停用)。使用者解除鎖定後再送一次 `agent_activation.enable`,那一項現況已是 `not_installed`,就被補裝;還鎖著時照舊不寫。所以不需要另外「重試 locked」的路徑(測試 `a_locked_item_is_installed_when_the_user_enables_again_after_unlocking`)。
