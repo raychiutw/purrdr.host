@@ -457,7 +457,14 @@ async fn close_after_watching(opened_screen: &str, next: &str) -> Value {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unreadable_request_closes_as_answered_on_terminal_when_the_question_block_vanishes() {
-    let closed = close_after_watching(&unreadable_box("1s"), &format!("{}\n> \n  auto · Gemini 4 Neon · medium\n", unreadable_box("1s").split(SEPARATOR).next().unwrap())).await;
+    let closed = close_after_watching(
+        &unreadable_box("1s"),
+        &format!(
+            "{}\n> \n  auto · Gemini 4 Neon · medium\n",
+            unreadable_box("1s").split(SEPARATOR).next().unwrap()
+        ),
+    )
+    .await;
     assert_eq!(closed["outcome"], "answered_on_terminal", "歷史輸出還在、提問區塊不見了:{closed}");
 }
 
