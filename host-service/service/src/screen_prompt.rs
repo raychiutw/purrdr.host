@@ -105,7 +105,7 @@ impl Interpretation {
 
 /// 判讀畫面。畫面上沒有任何選單時是 `terminal_only` 的空提問。
 pub(crate) fn interpret(screen: &str, agent: Option<AgentKind>) -> Interpretation {
-    match parse(screen, agent == Some(AgentKind::Codex)) {
+    match parse(screen, agent) {
         Some(prompt) => build(&prompt, agent),
         None => unknown(agent),
     }
@@ -113,7 +113,7 @@ pub(crate) fn interpret(screen: &str, agent: Option<AgentKind>) -> Interpretatio
 
 /// 畫面上有選單時的簽章(回答前比對用);沒有選單是 `None`。
 pub(crate) fn signature_of(screen: &str, agent: Option<AgentKind>) -> Option<String> {
-    parse(screen, agent == Some(AgentKind::Codex)).map(|prompt| prompt.signature())
+    parse(screen, agent).map(|prompt| prompt.signature())
 }
 
 fn unknown(agent: Option<AgentKind>) -> Interpretation {
@@ -130,6 +130,12 @@ fn unknown(agent: Option<AgentKind>) -> Interpretation {
             is_permission: false,
         },
     }
+}
+
+/// 畫面的簽章(回答前比對用)。只給測試用。
+#[doc(hidden)]
+pub fn signature_for(screen: &str, agent: &str) -> Option<String> {
+    signature_of(screen, AgentKind::from_herdr(agent))
 }
 
 /// 共用案例(`protocol/screen-prompt-cases.json`)比對用的描述:請求內容(協定形狀)加每個選項回答時送的按鍵。
@@ -456,6 +462,8 @@ struct Prompt {
     details: Option<Details>,
     details_offscreen: bool,
     options: Vec<ParsedOption>,
+    /// Codex 回答框的題號計數(「1 of 2」);兩題的題目與選項完全相同時靠它區分簽章。
+    position: Option<String>,
 }
 
 impl Prompt {
@@ -473,7 +481,11 @@ impl Prompt {
 
     /// 判斷「同一個提示」用:問題、細節的標題、摘要、內容(不含附註:期限每秒在變)與每個選項的編號、勾選與標籤。
     fn signature(&self) -> String {
-        let mut parts = vec![format!("{:?}", self.kind), self.question.clone().unwrap_or_default()];
+        let mut parts = vec![
+            format!("{:?}", self.kind),
+            self.question.clone().unwrap_or_default(),
+            self.position.clone().unwrap_or_default(),
+        ];
         if let Some(details) = &self.details {
             parts.push(details.title.clone().unwrap_or_default());
             parts.push(details.summary.clone().unwrap_or_default());
@@ -512,13 +524,14 @@ fn leading_spaces(line: &str) -> usize {
 }
 
 /// 解析畫面;看不出任何選單時回 `None`。
-fn parse(screen: &str, detects_file_picker: bool) -> Option<Prompt> {
+fn parse(screen: &str, agent: Option<AgentKind>) -> Option<Prompt> {
+    let is_codex = agent == Some(AgentKind::Codex);
     let stripped = crate::claude_transcript::strip_ansi(screen);
     let lines: Vec<String> = stripped
         .split('\n')
         .map(|line| line.replace('\r', "").replace('\t', "    ").trim_end_matches(' ').to_owned())
         .collect();
-    if detects_file_picker && is_codex_file_picker(&lines) {
+    if is_codex && is_codex_file_picker(&lines) {
         return Some(Prompt {
             kind: Kind::FilePicker,
             question: Some("Codex has its file picker open.".to_owned()),
@@ -532,16 +545,19 @@ fn parse(screen: &str, detects_file_picker: bool) -> Option<Prompt> {
                 is_cursor: false,
                 write_in: false,
             }],
+            position: None,
         });
     }
     if let Some(trust) = trust_prompt(&lines) {
         return Some(trust);
     }
     let mut menu = last_menu(&lines)?;
-    if detects_file_picker && is_codex_answer_box(&lines) {
+    let answer_box = is_codex && is_codex_answer_box(&lines);
+    if answer_box {
         mark_codex_write_in(&mut menu);
     }
-    let mut question = question_lines(menu.first_line, &lines);
+    let mut position = None;
+    let mut question = question_lines(menu.first_line, &lines, answer_box.then_some(&mut position));
     let mut details = None;
     let mut offscreen = false;
     match locate_details(question.as_ref().map_or(menu.first_line, |question| question.1), &lines) {
@@ -560,6 +576,7 @@ fn parse(screen: &str, detects_file_picker: bool) -> Option<Prompt> {
         details: details.filter(|details| !details.is_empty()),
         details_offscreen: offscreen,
         options: menu.options,
+        position,
     })
 }
 
@@ -789,7 +806,8 @@ fn side_panel_start(label: &str) -> Option<usize> {
 // MARK: 問題
 
 /// 第一個選項正上方的連續行(先跳過空行),往上到空行、選項或分隔線,以空白連接。
-fn question_lines(first: usize, lines: &[String]) -> Option<(String, usize)> {
+/// `counter` 只在 Codex 的回答框給:題目上方的「1 of 2」題號計數行不是題目內容,值記到 `counter`(簽章用它區分題目與選項相同的兩題)。
+fn question_lines(first: usize, lines: &[String], mut counter: Option<&mut Option<String>>) -> Option<(String, usize)> {
     let mut index = isize::try_from(first).ok()? - 1;
     while index >= 0 && is_blank(&lines[index as usize]) {
         index -= 1;
@@ -801,9 +819,9 @@ fn question_lines(first: usize, lines: &[String]) -> Option<(String, usize)> {
         if is_blank(line) || is_separator(line) || is_dashed(line) || option_line(line).is_some() {
             break;
         }
-        // Codex 回答框多題時題目上方有「1 of 2」計數行,不是題目內容。
-        if !is_question_counter(trimmed(line)) {
-            collected.insert(0, question_text(line));
+        match counter.as_deref_mut() {
+            Some(slot) if is_question_counter(trimmed(line)) => *slot = Some(trimmed(line).to_owned()),
+            _ => collected.insert(0, question_text(line)),
         }
         start = index as usize;
         index -= 1;
@@ -811,7 +829,7 @@ fn question_lines(first: usize, lines: &[String]) -> Option<(String, usize)> {
     (!collected.is_empty()).then(|| (collected.join(" "), start))
 }
 
-/// 「1 of 2」:Codex 回答框的題號計數。
+/// 「1 of 2」:Codex 回答框的題號計數(只在 Codex 的回答框認,其他 Agent 的畫面不剝)。
 fn is_question_counter(text: &str) -> bool {
     let digits = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit());
     text.split_once(" of ").is_some_and(|(n, m)| digits(n) && digits(m))
@@ -1071,6 +1089,7 @@ fn trust_prompt_for(lines: &[String], variant: &TrustVariant) -> Option<Prompt> 
         details: None,
         details_offscreen: false,
         options,
+        position: None,
     })
 }
 

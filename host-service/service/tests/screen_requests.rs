@@ -535,7 +535,7 @@ async fn a_codex_answer_box_closes_as_answered_on_terminal_when_the_box_disappea
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_codex_answer_box_stays_open_while_text_is_typed_into_the_other_row() {
+async fn typing_into_the_other_row_does_not_close_the_codex_answer_box_as_answered_on_terminal() {
     let closed = codex_close_after_watching(&codex_recorded("two Q1 popup"), &codex_recorded("two Q1 typed other")).await;
     assert_eq!(closed["outcome"], "gone", "還在打字、回答框還在,不算在終端機答掉:{closed}");
 }
