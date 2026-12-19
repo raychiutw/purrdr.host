@@ -167,8 +167,10 @@ fn scan(
 /// - Antigravity(agy 1.6.1):使用者層 `~/.agents/skills`、`~/.gemini/config/skills`;專案層(工作資料夾)只有 `.agents/skills` 與 `.agent/skills`;
 ///   frontmatter `disable-slash-command: true` 的不列。
 /// - Codex(0.178.0):`/` 選單沒有 skill,skill 以 `$` 觸發(項目 `prefix` 是 `$`);來源是 `~/.codex/skills`(含 `.system`)、`~/.agents/skills`、
-///   工作資料夾的 `.agents/skills` 與 `~/.codex/plugins/cache/<marketplace>/<plugin>/<最高版本>/` 的 skills;`config.toml` 的
-///   `[plugins."<名稱>@<marketplace>"] enabled = false` 不列。
+///   工作資料夾的 `.agents/skills` 與 plugin(`~/.codex/plugins/cache/<marketplace>/<plugin>/<最高版本>/` 的 skills,名稱 `<plugin>:<skill>`;
+///   錄製 `plugin-skill-picker.txt`:`$` 選單插入 `$<plugin>:<skill>`,`config.toml` 沒有項目就視為啟用,`enabled = false` 的不列〔這個停用寫法未錄製〕)。
+/// - Antigravity 的 plugin **沒有錄製、不列**:這台主機的 `~/.gemini/config/plugins` 是空的,`/` 選單裡 plugin 只看得到內建的 `swarm`
+///   (顯示成內建指令 `/swarm`,來源不在使用者 plugin 資料夾),所以使用者 plugin 的啟用判斷與命名前綴未知。
 ///
 /// 沒有資料夾回空清單;讀不到的略過。
 fn scan_agent(agent: Agent, home: Option<&Path>, codex_home: Option<&Path>, state_directory: &Path, context: &Context, scan_limit: usize) -> Listing {
@@ -210,10 +212,21 @@ fn scan_agent(agent: Agent, home: Option<&Path>, codex_home: Option<&Path>, stat
             scanner.skills(&codex_home.join("skills"), &Origin::User);
             scanner.skills(&codex_home.join("skills/.system"), &Origin::User);
             scanner.skills(&home.join(".agents/skills"), &Origin::User);
+            scanner.codex_plugins(&codex_home);
         }
         Agent::Claude => {}
     }
     scanner.finish(Vec::new())
+}
+
+/// 版本資料夾名稱的排序鍵:依序比較每一段數字,數字段多的較新;非數字的部分當後綴比字串。
+fn version_key(name: &str) -> (Vec<u64>, String) {
+    let numbers: Vec<u64> = name
+        .split(|character: char| !character.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .map_while(|part| part.parse().ok())
+        .collect();
+    (numbers, name.to_owned())
 }
 
 /// 解析後的專案資料夾;不是資料夾、是根目錄或是家目錄的上層(等於放行整個家目錄以上)時不用。
@@ -517,13 +530,14 @@ impl Scanner {
             else {
                 continue;
             };
-            self.plugin(&install, fallback);
+            self.plugin(&install, fallback, ".claude-plugin/plugin.json", true);
         }
         disabled.into_iter().collect()
     }
 
-    fn plugin(&mut self, install: &Path, fallback: String) {
-        let manifest = self.read_json(&install.join(".claude-plugin/plugin.json"));
+    /// `manifest` 是 plugin.json 相對安裝資料夾的位置;`with_commands` 為假時只列 skill(Codex 沒有 plugin 指令)。
+    fn plugin(&mut self, install: &Path, fallback: String, manifest: &str, with_commands: bool) {
+        let manifest = self.read_json(&install.join(manifest));
         let name = manifest
             .as_ref()
             .and_then(|document| document.get("name"))
@@ -547,9 +561,67 @@ impl Scanner {
         for path in declared("skills", "skills") {
             self.skills(&path, &origin);
         }
-        for path in declared("commands", "commands") {
-            self.commands(&path, &origin);
+        if with_commands {
+            for path in declared("commands", "commands") {
+                self.commands(&path, &origin);
+            }
         }
+    }
+
+    /// Codex 的 plugin(錄製:`fixtures/codex-0.178.0/plugin-skill-picker.txt`):
+    /// `<codex_home>/plugins/cache/<marketplace>/<plugin>/<最高版本>/` 的 skills,名稱 `<plugin>:<skill>`(選單插入 `$<plugin>:<skill>`)。
+    /// 錄到的 plugin 在 `config.toml` 沒有任何項目就會列出(沒有項目 = 啟用);`[plugins."<plugin>@<marketplace>"] enabled = false`
+    /// 不列(這個停用寫法沒有真實錄製,依 Codex 設定檔慣例,見 `protocol/slash-list-agents-cases.json`)。
+    fn codex_plugins(&mut self, codex_home: &Path) {
+        let cache = codex_home.join("plugins/cache");
+        let Some(resolved) = self.allowed(&cache).filter(|resolved| resolved.is_dir()) else {
+            return;
+        };
+        let disabled = self.codex_disabled_plugins(&codex_home.join("config.toml"));
+        let mut counted = 0;
+        for marketplace in self.child_names(&resolved) {
+            let marketplace_path = cache.join(&marketplace);
+            let Some(marketplace_resolved) = self.allowed(&marketplace_path).filter(|resolved| resolved.is_dir()) else {
+                continue;
+            };
+            for plugin in self.child_names(&marketplace_resolved) {
+                if counted >= MAXIMUM_PLUGINS {
+                    self.truncated = true;
+                    return;
+                }
+                let plugin_path = marketplace_path.join(&plugin);
+                let Some(plugin_resolved) = self.allowed(&plugin_path).filter(|resolved| resolved.is_dir()) else {
+                    continue;
+                };
+                counted += 1;
+                if disabled.contains(&format!("{plugin}@{marketplace}")) {
+                    continue;
+                }
+                let versions: Vec<String> = self
+                    .child_names(&plugin_resolved)
+                    .into_iter()
+                    .filter(|version| self.allowed(&plugin_path.join(version)).is_some_and(|resolved| resolved.is_dir()))
+                    .collect();
+                if let Some(latest) = versions.into_iter().max_by_key(|version| version_key(version)) {
+                    self.plugin(&plugin_path.join(latest), plugin, ".codex-plugin/plugin.json", false);
+                }
+            }
+        }
+    }
+
+    /// `config.toml` 裡 `enabled = false` 的 plugin(`<plugin>@<marketplace>`);讀不到或讀不懂就是沒有。
+    fn codex_disabled_plugins(&mut self, config: &Path) -> BTreeSet<String> {
+        let Some(table) = self.read_text(config).and_then(|text| text.parse::<toml::Table>().ok()) else {
+            return BTreeSet::new();
+        };
+        table
+            .get("plugins")
+            .and_then(toml::Value::as_table)
+            .into_iter()
+            .flatten()
+            .filter(|(_, entry)| entry.get("enabled").and_then(toml::Value::as_bool) == Some(false))
+            .map(|(key, _)| key.clone())
+            .collect()
     }
 
     fn finish(self, disabled_plugins: Vec<String>) -> Listing {

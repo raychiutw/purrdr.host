@@ -24,6 +24,8 @@ struct Recorder {
     installed: Mutex<HashSet<(String, &'static str)>>,
     /// 安裝時失敗的項目。
     failing: Mutex<HashSet<(String, &'static str)>>,
+    /// 被使用者的設定鎖住的項目:狀態回 `locked`,只有明確重試(`retry_locked`)才解開。
+    locked: Mutex<HashSet<(String, &'static str)>>,
     /// 還原失敗的 Agent。
     failing_restore: Mutex<HashSet<String>>,
     /// 設了就讓還原停在這裡,直到測試 `notify_one()`(模擬 herdr 卡住)。
@@ -47,7 +49,10 @@ impl AgentSetupExecutor for Recorder {
                     let reports = items_for(agent)
                         .iter()
                         .map(|item| {
-                            let state = if installed.contains(&(agent.herdr_name().to_owned(), item.name())) {
+                            let key = (agent.herdr_name().to_owned(), item.name());
+                            let state = if self.locked.lock().unwrap().contains(&key) {
+                                AgentActivationItemState::Locked
+                            } else if installed.contains(&key) {
                                 AgentActivationItemState::Installed
                             } else {
                                 AgentActivationItemState::NotInstalled
@@ -61,13 +66,19 @@ impl AgentSetupExecutor for Recorder {
         })
     }
 
-    fn install(&self, agent: AgentKind) -> BoxFuture<'_, Vec<ItemReport>> {
+    fn install(&self, agent: AgentKind, retry_locked: bool) -> BoxFuture<'_, Vec<ItemReport>> {
         Box::pin(async move {
             self.calls.lock().unwrap().push(format!("install {}", agent.herdr_name()));
             items_for(agent)
                 .iter()
                 .map(|item| {
                     let key = (agent.herdr_name().to_owned(), item.name());
+                    if self.locked.lock().unwrap().contains(&key) {
+                        if !retry_locked {
+                            return ItemReport::new(*item, AgentActivationItemState::Locked);
+                        }
+                        self.locked.lock().unwrap().remove(&key);
+                    }
                     if self.failing.lock().unwrap().contains(&key) {
                         return ItemReport::failed(*item, "agent_integration_failed", "herdr failed".to_owned());
                     }
@@ -343,6 +354,29 @@ async fn a_failed_item_keeps_the_record_and_enabling_again_retries_only_what_is_
             .iter()
             .all(|item| item["state"] == "installed")
     );
+}
+
+#[tokio::test]
+async fn a_locked_item_is_retried_when_the_user_explicitly_enables_again_but_not_by_a_registration() {
+    let harness = Harness::start().await;
+    harness.recorder.locked.lock().unwrap().insert(("claude".to_owned(), "claude_hook"));
+    let mut a = harness.client(&harness.service.device_token).await;
+
+    // 升級登記(自動、不是使用者這次的操作):第一次裝、被鎖住的項目不寫。
+    let registered = a
+        .request(json!({"type": "agent_activation.register", "request_id": "r", "agents": ["claude"]}))
+        .await;
+    assert_eq!(item(&registered, "claude", "claude_hook")["state"], "locked");
+    // 再登記一次(自動):鎖住的不算要補的,不重試。
+    a.request(json!({"type": "agent_activation.register", "request_id": "r2", "agents": ["claude"]}))
+        .await;
+    assert_eq!(harness.recorder.calls(), ["install claude"]);
+
+    // 使用者解除鎖定後明確再按啟用:Locked 也重新嘗試。
+    let enabled = enable(&mut a, "claude").await;
+
+    assert_eq!(harness.recorder.calls(), ["install claude", "install claude"]);
+    assert_eq!(item(&enabled, "claude", "claude_hook")["state"], "installed");
 }
 
 #[tokio::test]

@@ -1,0 +1,11 @@
+# Codex 0.178.0 在 乾淨的臨時資料夾輸入 $ 與關鍵字後的選單,只留 plugin 來源的項目(raychiutw/purrdr.host#385 審查補錄,herdr 0.9.5 的 Pane)。
+# plugin 都是 OpenAI 官方的遠端 plugin,安裝在 ~/.codex/plugins/cache/openai-curated-remote/<plugin>/<版本>/,config.toml 沒有任何 plugins 項目(= 啟用)。
+# 顯示名稱取自 skills/<skill>/agents/openai.yaml 的 display_name 與 short_description;沒有 openai.yaml 的 skill 顯示「<skill 名稱> (plugin…」(畫面寬度截斷)加 SKILL.md 的 description。
+# 選到之後輸入框插入的是 $<plugin 名稱>:<skill 名稱>,不是顯示名稱。[App] 是 plugin 帶的連接應用程式,不是 skill。
+# 輸入 $ 開頭的選單(顯示名稱 → 插入的文字):
+Visualize                     [Skill] Turn ideas and data into interactive visuals                    → $visualize:visualize
+Pets                          [Skill] List, choose, and manage ChatGPT Work mode pets
+Pets                          [App] Create and manage animated pets for Work mode.
+plugin-management (plugin...  [Skill] Read this skill before using the plugin management tools. It explains how to use them and when and how to suggest plugins …   → $plugin-management:plugin-management
+Plugin Management             [App] Manage plugins in ChatGPT.
+Create pet                    [Skill] Create and preview a new ChatGPT Work mode pet

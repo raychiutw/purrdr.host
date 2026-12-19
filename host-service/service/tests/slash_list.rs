@@ -734,7 +734,7 @@ fn entry_matches(actual: &Value, expected: &Value) -> bool {
 async fn every_shared_agent_case_lists_exactly_the_expected_entries() {
     let file: Value = serde_json::from_str(AGENT_CASES).unwrap();
     let cases = file["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 12, "案例數量變了:新增或刪除案例要同步這個數字");
+    assert_eq!(cases.len(), 15, "案例數量變了:新增或刪除案例要同步這個數字");
     let mut failures = Vec::new();
     for case in cases {
         let fixture = Fixture::start_with_agent(case["agent"].as_str().unwrap()).await;
