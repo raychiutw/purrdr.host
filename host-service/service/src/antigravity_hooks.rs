@@ -77,13 +77,16 @@ impl From<std::io::Error> for AntigravityHooksFailure {
 }
 
 impl AntigravityHooksFailure {
-    /// 啟用 Agent 用:原因碼與訊息。
-    pub(crate) fn code_and_message(&self) -> (&'static str, String) {
+    /// 啟用 Agent 用的分類:`hooks.json` 讀不懂是 `Locked`,其餘 `Failed`。
+    pub(crate) fn item_failure(&self) -> crate::agent_setup::ItemFailure {
+        use crate::agent_setup::ItemFailure;
         match self {
-            AntigravityHooksFailure::NotFound => ("antigravity_not_found", "~/.gemini/config does not exist".to_owned()),
-            AntigravityHooksFailure::HooksNotJson => ("antigravity_settings_not_json", "Antigravity hooks.json is not a valid JSON object".to_owned()),
-            AntigravityHooksFailure::WriteFailed(message) => ("host_write_failed", message.clone()),
-            AntigravityHooksFailure::Internal(message) => ("internal_error", message.clone()),
+            AntigravityHooksFailure::NotFound => ItemFailure::failed("antigravity_approval_not_found", "~/.gemini/config does not exist"),
+            AntigravityHooksFailure::HooksNotJson => {
+                ItemFailure::locked("antigravity_approval_settings_not_json", "Antigravity hooks.json is not a valid JSON object")
+            }
+            AntigravityHooksFailure::WriteFailed(message) => ItemFailure::failed("antigravity_approval_write_failed", message.clone()),
+            AntigravityHooksFailure::Internal(message) => ItemFailure::failed("antigravity_approval_internal_error", message.clone()),
         }
     }
 }
@@ -403,6 +406,28 @@ mod tests {
             "purrdr-host-service status",
         ] {
             assert!(!is_own_hook(&own_hook(command)), "{command}");
+        }
+    }
+
+    #[test]
+    fn item_failures_are_classified_in_one_place() {
+        use crate::agent_setup::ItemFailure::{Failed, Locked};
+        let table = [
+            (AntigravityHooksFailure::NotFound, ("failed", "antigravity_approval_not_found")),
+            (AntigravityHooksFailure::HooksNotJson, ("locked", "antigravity_approval_settings_not_json")),
+            (
+                AntigravityHooksFailure::WriteFailed("x".into()),
+                ("failed", "antigravity_approval_write_failed"),
+            ),
+            (AntigravityHooksFailure::Internal("x".into()), ("failed", "antigravity_approval_internal_error")),
+        ];
+        for (failure, expected) in table {
+            let actual = failure.item_failure();
+            let (kind, reason) = match &actual {
+                Locked { reason, .. } => ("locked", *reason),
+                Failed { reason, .. } => ("failed", *reason),
+            };
+            assert_eq!((kind, reason), expected, "{failure:?}");
         }
     }
 }

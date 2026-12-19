@@ -82,13 +82,14 @@ impl From<std::io::Error> for ClaudeHooksFailure {
 }
 
 impl ClaudeHooksFailure {
-    /// 啟用 Agent 用:原因碼與訊息。
-    pub(crate) fn code_and_message(&self) -> (&'static str, String) {
+    /// 啟用 Agent 用的分類:設定檔讀不懂是 `Locked`,其餘 `Failed`。
+    pub(crate) fn item_failure(&self) -> crate::agent_setup::ItemFailure {
+        use crate::agent_setup::ItemFailure;
         match self {
-            ClaudeHooksFailure::NotFound => ("claude_not_found", "~/.claude does not exist".to_owned()),
-            ClaudeHooksFailure::SettingsNotJson => ("claude_settings_not_json", "Claude settings.json is not a valid JSON object".to_owned()),
-            ClaudeHooksFailure::WriteFailed(message) => ("host_write_failed", message.clone()),
-            ClaudeHooksFailure::Internal(message) => ("internal_error", message.clone()),
+            ClaudeHooksFailure::NotFound => ItemFailure::failed("claude_not_found", "~/.claude does not exist"),
+            ClaudeHooksFailure::SettingsNotJson => ItemFailure::locked("claude_settings_not_json", "Claude settings.json is not a valid JSON object"),
+            ClaudeHooksFailure::WriteFailed(message) => ItemFailure::failed("claude_write_failed", message.clone()),
+            ClaudeHooksFailure::Internal(message) => ItemFailure::failed("claude_internal_error", message.clone()),
         }
     }
 }
@@ -557,4 +558,28 @@ fn remove_own_entries_from(current: &[u8]) -> Result<Option<Vec<u8>>, ClaudeHook
         object.remove("hooks");
     }
     Ok(Some(render_settings(&object)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn item_failures_are_classified_in_one_place() {
+        use crate::agent_setup::ItemFailure::{Failed, Locked};
+        let table = [
+            (ClaudeHooksFailure::NotFound, ("failed", "claude_not_found")),
+            (ClaudeHooksFailure::SettingsNotJson, ("locked", "claude_settings_not_json")),
+            (ClaudeHooksFailure::WriteFailed("x".into()), ("failed", "claude_write_failed")),
+            (ClaudeHooksFailure::Internal("x".into()), ("failed", "claude_internal_error")),
+        ];
+        for (failure, expected) in table {
+            let actual = failure.item_failure();
+            let (kind, reason) = match &actual {
+                Locked { reason, .. } => ("locked", *reason),
+                Failed { reason, .. } => ("failed", *reason),
+            };
+            assert_eq!((kind, reason), expected, "{failure:?}");
+        }
+    }
 }
