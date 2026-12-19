@@ -457,13 +457,13 @@ fn record_lines(records: &[Record]) -> Vec<&str> {
 /// 每行解出的訊息(行序號, 訊息)。
 fn parse_records(agent: AgentKind, records: &[Record]) -> Vec<(usize, TranscriptMessage)> {
     let lines = record_lines(records);
-    Transcript::new(agent, Options::default()).feed(Span::Window, &lines).messages
+    Transcript::new(agent, Options::default()).feed_complete(&lines)
 }
 
 /// 與 `parse_records` 相同,但工具結果不截斷(送給 app 的摘錄由 `message_text` 遮蔽後再截,並帶來源位置;#200)。
 fn parse_records_full(agent: AgentKind, records: &[Record]) -> Vec<(usize, TranscriptMessage)> {
     let lines = record_lines(records);
-    Transcript::new(agent, Options::full()).feed(Span::Window, &lines).messages
+    Transcript::new(agent, Options::full()).feed_complete(&lines)
 }
 
 /// 每一行在對話紀錄檔裡的位置,用來替截斷的工具結果發來源位置(#200)。
@@ -545,6 +545,8 @@ struct Window {
     older_anchor: Option<Anchor>,
     /// 讀這個視窗的解析器;快照接著追蹤時交給 `StreamState`(帶著分支與圖片註記的狀態)。
     transcript: Transcript,
+    /// 視窗尾端還在等註記的 prompt 扣在哪(只有 `live` 的快照才有):已送出的游標要停在它前面(#388)。
+    resume: Resume,
 }
 
 /// `transcript::window`,但 `end` 之前最後的行都超過 `max_bytes`(讀不進範圍)時略過它們:超大行不成為訊息，往前翻才一定有進展。
@@ -579,21 +581,35 @@ fn window_skipping_oversized_lines(path: &Path, end: u64, lines: usize, max_byte
 }
 
 /// 以 `end` 為終點往前取最近 `limit` 則訊息。
-fn read_window(path: &Path, agent: AgentKind, end: u64, limit: usize, max_bytes: u64, anchor: Option<&Anchor>) -> Result<Window, TranscriptFailure> {
+/// `live` 為真(快照,視窗尾端就是檔案尾端)時,尾端帶圖的 prompt 若註記還沒到就扣住、交給追蹤等;往前翻的視窗不會有註記晚到,一律放出。
+fn read_window(
+    path: &Path,
+    agent: AgentKind,
+    end: u64,
+    limit: usize,
+    max_bytes: u64,
+    anchor: Option<&Anchor>,
+    live: bool,
+) -> Result<Window, TranscriptFailure> {
     let limit = limit.clamp(1, MAX_PAGE_MESSAGES);
     let mut lines = limit.max(16);
     let mut previous_start = None;
-    let (chunk, parsed, transcript) = loop {
+    let (chunk, mut parsed, mut transcript, mut resume) = loop {
         let chunk = window_skipping_oversized_lines(path, end, lines, max_bytes)?;
         let mut transcript = Transcript::new(agent, Options::full().anchored(anchor).with_call_lookup(call_lookup(path)));
         let texts = record_lines(&chunk.records);
-        let parsed = transcript.feed(Span::Window, &texts).messages;
+        let feed = transcript.feed(Span::Window, &texts);
+        let (parsed, resume) = (feed.messages, feed.resume);
         if parsed.len() >= limit || chunk.start == 0 || previous_start == Some(chunk.start) || lines > usize::MAX / 4 {
-            break (chunk, parsed, transcript);
+            break (chunk, parsed, transcript, resume);
         }
         previous_start = Some(chunk.start);
         lines = lines.saturating_mul(2);
     };
+    if !live {
+        parsed.extend(transcript.settle());
+        resume = Resume::End;
+    }
     let first_kept_line = if parsed.len() > limit { parsed[parsed.len() - limit].0 } else { 0 };
     let boundary = chunk.start + chunk.records[..first_kept_line].iter().map(|record| record.length + 1).sum::<u64>();
     let kept: Vec<(usize, TranscriptMessage)> = parsed.into_iter().filter(|(line, _)| *line >= first_kept_line).collect();
@@ -604,6 +620,7 @@ fn read_window(path: &Path, agent: AgentKind, end: u64, limit: usize, max_bytes:
         chunk,
         older_anchor,
         transcript,
+        resume,
     })
 }
 
@@ -726,7 +743,7 @@ fn older_cursor_of(path: &Path, boundary: u64, before: u64, branch: Option<&Anch
 /// 快照:最近 `limit` 則訊息、metadata、進度、游標,並備好接著追蹤的狀態。
 pub(crate) fn snapshot(path: &Path, agent: AgentKind, limit: usize, max_bytes: Option<u64>) -> Result<(ConversationPage, StreamState), TranscriptFailure> {
     let size = transcript::probe(path)?;
-    let window = read_window(path, agent, size, limit, snapshot_max_bytes(max_bytes), None)?;
+    let window = read_window(path, agent, size, limit, snapshot_max_bytes(max_bytes), None, true)?;
     let mut facts = ConversationFacts::default();
     let earlier = lookback(path, agent, window.chunk.start, &mut facts);
     fold_facts(&mut facts, agent, &window.chunk.records);
@@ -736,6 +753,10 @@ pub(crate) fn snapshot(path: &Path, agent: AgentKind, limit: usize, max_bytes: O
     let (head, anchor) = identity_at(path, window.chunk.end)?;
     let older_cursor = older_cursor_of(path, window.boundary, u64::MAX, window.older_anchor.as_ref())?;
     let mut stream = StreamState::new(path, window.chunk.end, head, anchor, facts, transcript);
+    if let Resume::Line(line) = window.resume {
+        // 帶圖的 prompt 還在等註記:游標停在它前面,重連才讀得回來重新合併。
+        stream.sent = window.chunk.start + window.chunk.records[..line].iter().map(|record| record.length + 1).sum::<u64>();
+    }
     let page = ConversationPage {
         reset: true,
         messages: window.messages,
@@ -807,7 +828,7 @@ pub(crate) fn older(path: &Path, agent: AgentKind, cursor: &str, limit: usize, m
         return snapshot(path, agent, limit, max_bytes).map(|(page, _)| page);
     };
     let branch = cursor_branch(cursor);
-    let window = read_window(path, agent, offset, limit, snapshot_max_bytes(max_bytes), branch.as_ref())?;
+    let window = read_window(path, agent, offset, limit, snapshot_max_bytes(max_bytes), branch.as_ref(), false)?;
     Ok(ConversationPage {
         reset: false,
         messages: window.messages,

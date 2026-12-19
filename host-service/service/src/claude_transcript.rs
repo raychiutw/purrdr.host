@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use crate::agent_kind::AgentKind;
 pub use crate::question_result::{QuestionAnswer, QuestionOutcome};
 use crate::transcript_json::{grapheme_count, grapheme_prefix, integer, normalized_date, object_array, stable_id, string, truncated};
-use crate::transcript_reader::{Options, Span, Transcript};
+use crate::transcript_reader::{Options, Transcript};
 
 /// 工具輸入預覽的上限(字)。
 pub(crate) const INPUT_PREVIEW_LIMIT: usize = 2_000;
@@ -264,7 +264,7 @@ pub struct AgentFileHunk {
 /// 依序解析多行,回傳(行序號, 訊息);整批當快照,只留目前的分支並把圖片來源註記併回 prompt(見 `transcript_reader`)。
 pub fn parse_lines<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<(usize, TranscriptMessage)> {
     let lines: Vec<&str> = lines.into_iter().collect();
-    Transcript::new(AgentKind::Claude, Options::default()).feed(Span::Window, &lines).messages
+    Transcript::new(AgentKind::Claude, Options::default()).feed_complete(&lines)
 }
 
 /// 解析一行。看不懂的行(通常是被截斷的尾行)回空陣列。

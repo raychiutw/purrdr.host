@@ -229,6 +229,75 @@ fn settling_releases_the_held_prompt_and_moves_the_sent_cursor_to_what_was_read(
     assert!(matches!(advance(&path, AgentKind::Claude, &mut stream), Advance::Idle));
 }
 
+/// 快照(不是增量)讀到尾端時,帶圖的 prompt 的註記還沒寫進檔案(#388)。
+fn snapshot_with_prompt_at_the_tail(path: &Path) -> (ConversationPage, StreamState, u64) {
+    std::fs::write(path, linked_user_line("u0", "之前的話")).unwrap();
+    let before_prompt = file_len(path);
+    append(path, &image_prompt_line("p1", "u0", "pr1"));
+    let (page, stream) = snapshot(path, AgentKind::Claude, 10, None).unwrap();
+    (page, stream, before_prompt)
+}
+
+#[test]
+fn a_snapshot_holds_a_tail_image_prompt_and_delivers_it_merged_once_the_note_lands() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("session.jsonl");
+    let (page, mut stream, before_prompt) = snapshot_with_prompt_at_the_tail(&path);
+
+    assert_eq!(page.messages.len(), 1, "只有前一則,帶圖的 prompt 先不送");
+    assert_eq!(cursor_offset(&page), before_prompt, "游標停在被扣住的 prompt 前面");
+
+    append(&path, &image_note_line("n1", "p1", "pr1"));
+    let Advance::Page(next) = advance(&path, AgentKind::Claude, &mut stream) else {
+        panic!("註記到了要送出合併後的 prompt");
+    };
+
+    assert_eq!(next.messages.len(), 1);
+    let message: serde_json::Value = serde_json::from_str(&next.messages[0]).unwrap();
+    assert_eq!(message["uploads"]["items"][0]["path"], "/cache/1.png", "{message}");
+    assert_eq!(cursor_offset(&next), file_len(&path));
+}
+
+#[test]
+fn reopening_from_a_snapshot_cursor_that_stopped_before_the_prompt_merges_the_late_note() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("session.jsonl");
+    let (page, _stream, _) = snapshot_with_prompt_at_the_tail(&path);
+    append(&path, &image_note_line("n1", "p1", "pr1"));
+
+    let (reopened, _) = open(&path, AgentKind::Claude, 10, None, page.cursor.as_deref()).unwrap();
+
+    assert_eq!(reopened.messages.len(), 1);
+    assert!(reopened.messages[0].contains("[Image: source: /cache/1.png]"));
+}
+
+#[test]
+fn a_snapshot_prompt_whose_note_never_comes_is_settled_without_getting_stuck() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("session.jsonl");
+    let (_page, mut stream, _) = snapshot_with_prompt_at_the_tail(&path);
+
+    let page = settle(&path, &mut stream).unwrap().expect("快照扣住的 prompt 終究會放出");
+
+    assert_eq!(page.messages.len(), 1);
+    assert_eq!(cursor_offset(&page), file_len(&path));
+}
+
+#[test]
+fn an_older_page_never_holds_back_its_last_prompt() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("session.jsonl");
+    std::fs::write(&path, linked_user_line("u0", "之前的話")).unwrap();
+    append(&path, &image_prompt_line("p1", "u0", "pr1"));
+    let end = file_len(&path);
+    append(&path, &linked_user_line("u1", "後來的話"));
+    let cursor = cursor_at(&path, end, None).unwrap();
+
+    let page = older(&path, AgentKind::Claude, &cursor, 10, None).unwrap();
+
+    assert_eq!(page.messages.len(), 2, "往前翻的視窗尾端不等註記,一律放出");
+}
+
 #[test]
 fn the_follow_loop_settles_a_held_prompt_only_after_one_idle_tick() {
     use crate::follow::Source;
