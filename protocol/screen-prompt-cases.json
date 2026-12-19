@@ -1275,6 +1275,396 @@
      }
     ]
    }
+  },
+  {
+   "agent": "codex",
+   "expected": {
+    "kind": "question",
+    "question": null,
+    "listed": [],
+    "allow_other": false,
+    "multi_select": false,
+    "terminal_only": true,
+    "options": []
+   },
+   "name": "codex-real-0.178.0-async-question-queued-is-unknown",
+   "note": "Codex 0.178.0 真實錄製(purrdr.host#386):request_user_input_async 送出後、使用者還沒按 Shift+左 開回答框時,畫面只有「Queued follow-up inputs」一行摘要,沒有選項可讀,所以是判讀不出(terminal_only)。",
+   "screen": "› Use the request_user_input tool exactly once to ask me one single-select question: \"Which pet do you prefer?\" with options \"Cat\", \"Dog\", \"Fish\". Do nothing els…\n\n? Which pet do you prefer?\n\n  • Cat\n  • Dog\n  • Fish\n\n  Worked for 3s • 10:45 PM\n\n• Model changed to gpt-6-luna medium for Plan mode.\n\n\n› Use the request_user_input tool exactly once to ask me one single-select question: \"Which pet do you prefer?\" with options \"Cat\", \"Dog\", \"Fish\". Do nothing\n  else; after I answer, reply with my answer.\n\n\n? Which pet do you prefer?\n\n  • Cat\n  • Dog\n  • Fish\n\n• Working (23s • esc to interrupt)\n\n• Queued follow-up inputs\n  ? 1 question · 8s\n    ⇧← to answer\n\n\n› Ask Codex to do anything\n\n  GPT-6-Luna medium · /private/tmp/purrdr-capture387 · Ask pet preference\n  ← for agents · ? for shortcuts                                                                                              Plan mode · ⚠ 1 warning · f2 to view\n"
+  },
+  {
+   "agent": "codex",
+   "expected": {
+    "kind": "question",
+    "question": "Which pet do you prefer?",
+    "listed": [
+     "Cat",
+     "Dog",
+     "Fish"
+    ],
+    "allow_other": true,
+    "multi_select": false,
+    "terminal_only": false,
+    "options": [
+     {
+      "label": "Cat",
+      "semantic": "other",
+      "keys": [
+       "1",
+       "enter"
+      ]
+     },
+     {
+      "label": "Dog",
+      "semantic": "other",
+      "keys": [
+       "2",
+       "enter"
+      ]
+     },
+     {
+      "label": "Fish",
+      "semantic": "other",
+      "keys": [
+       "3",
+       "enter"
+      ]
+     },
+     {
+      "label": "Other",
+      "semantic": "other",
+      "keys": [
+       "4",
+       "enter"
+      ],
+      "accepts_text": true
+     }
+    ]
+   },
+   "name": "codex-real-0.178.0-async-question-single-select-with-other",
+   "note": "Codex 0.178.0 真實錄製:回答框的單選。數字只移動游標、Enter 才送出;最後一列「Other」是自行輸入(按它的數字後直接打字,字會進那一列),不是一般選項。Codex 0.178 的提問工具沒有多選(`request_user_input_async` 只有題目與選項清單),所以沒有多選畫面。",
+   "screen": "› Use the request_user_input tool exactly once to ask me one single-select question: \"Which pet do you prefer?\" with options \"Cat\", \"Dog\", \"Fish\". Do nothing els…\n  • Cat\n  • Dog\n  • Fish\n\n  Worked for 3s • 10:45 PM\n\n• Model changed to gpt-6-luna medium for Plan mode.\n\n\n› Use the request_user_input tool exactly once to ask me one single-select question: \"Which pet do you prefer?\" with options \"Cat\", \"Dog\", \"Fish\". Do nothing\n  else; after I answer, reply with my answer.\n\n\n? Which pet do you prefer?\n\n  • Cat\n  • Dog\n  • Fish\n\n• Working (32s • esc to interrupt)\n\n• Queued follow-up inputs\n\n\n  Which pet do you prefer?\n\n  › 1. Cat\n    2. Dog\n    3. Fish\n    4. Other\n\n  enter submit   ⌃] skip   ⇧→ main prompt\n"
+  },
+  {
+   "agent": "codex",
+   "expected": {
+    "kind": "question",
+    "question": "Which city?",
+    "listed": [
+     "Taipei",
+     "Tainan"
+    ],
+    "allow_other": true,
+    "multi_select": false,
+    "terminal_only": false,
+    "options": [
+     {
+      "label": "Taipei",
+      "semantic": "other",
+      "keys": [
+       "1",
+       "enter"
+      ]
+     },
+     {
+      "label": "Tainan",
+      "semantic": "other",
+      "keys": [
+       "2",
+       "enter"
+      ]
+     },
+     {
+      "label": "Other",
+      "semantic": "other",
+      "keys": [
+       "3",
+       "enter"
+      ],
+      "accepts_text": true
+     }
+    ]
+   },
+   "name": "codex-real-0.178.0-async-question-multi-first-question",
+   "note": "Codex 0.178.0 真實錄製:多題時回答框頂端有「1 of 2」計數行,不是題目內容。",
+   "screen": "› > Which pet do you prefer? Dog\n• Dog\n\n  Worked for 39s • 10:46 PM\n\n\n› Use the request_user_input tool exactly once with two questions in one call: (1) \"Which city?\" options \"Taipei\", \"Tainan\"; (2) \"Which day?\" options \"Saturday\",\n  \"Sunday\". Do nothing else; after I answer, reply with my answers.\n\n\n? Which city?\n\n  • Taipei\n  • Tainan\n\n? Which day?\n\n  • Saturday\n  • Sunday\n\n• Working (19s • esc to interrupt)\n\n• Queued follow-up inputs\n\n\n  1 of 2\n  Which city?\n\n  › 1. Taipei\n    2. Tainan\n    3. Other\n\n  enter submit   ⌃] skip   ⇧→ main prompt   ⇧← next question\n"
+  },
+  {
+   "agent": "codex",
+   "expected": {
+    "kind": "question",
+    "question": "Which day?",
+    "listed": [
+     "Saturday",
+     "Sunday"
+    ],
+    "allow_other": true,
+    "multi_select": false,
+    "terminal_only": false,
+    "options": [
+     {
+      "label": "Saturday",
+      "semantic": "other",
+      "keys": [
+       "1",
+       "enter"
+      ]
+     },
+     {
+      "label": "Sunday",
+      "semantic": "other",
+      "keys": [
+       "2",
+       "enter"
+      ]
+     },
+     {
+      "label": "Other",
+      "semantic": "other",
+      "keys": [
+       "3",
+       "enter"
+      ],
+      "accepts_text": true
+     }
+    ]
+   },
+   "name": "codex-real-0.178.0-async-question-multi-second-question",
+   "note": "Codex 0.178.0 真實錄製:答完第一題後第二題的回答框沒有計數行(只剩最後一題)。",
+   "screen": "\n› Use the request_user_input tool exactly once with two questions in one call: (1) \"Which city?\" options \"Taipei\", \"Tainan\"; (2) \"Which day?\" options \"Saturday\",\n  \"Sunday\". Do nothing else; after I answer, reply with my answers.\n\n\n? Which city?\n\n  • Taipei\n  • Tainan\n\n? Which day?\n\n  • Saturday\n  • Sunday\n\n\n↪ Re: Which city?\n\n  Kaohsiung, via HSR\n\n\n• Working (28s • esc to interrupt)\n\n• Queued follow-up inputs\n\n\n  Which day?\n\n  › 1. Saturday\n    2. Sunday\n    3. Other\n\n  enter submit   ⌃] skip   ⇧→ main prompt\n"
+  },
+  {
+   "agent": "codex",
+   "expected": {
+    "kind": "question",
+    "question": null,
+    "listed": [],
+    "allow_other": false,
+    "multi_select": false,
+    "terminal_only": true,
+    "options": []
+   },
+   "name": "codex-real-0.178.0-async-question-after-answer-is-unknown",
+   "note": "Codex 0.178.0 真實錄製:在終端機答完後回答框消失,畫面回到對話與輸入列,不再有選單。",
+   "screen": "› Use the request_user_input tool exactly once to ask me one single-select question: \"Which pet do you prefer?\" with options \"Cat\", \"Dog\", \"Fish\". Do nothing els…\n  • Dog\n  • Fish\n\n  Worked for 3s • 10:45 PM\n\n• Model changed to gpt-6-luna medium for Plan mode.\n\n\n› Use the request_user_input tool exactly once to ask me one single-select question: \"Which pet do you prefer?\" with options \"Cat\", \"Dog\", \"Fish\". Do nothing\n  else; after I answer, reply with my answer.\n\n\n? Which pet do you prefer?\n\n  • Cat\n  • Dog\n  • Fish\n\n\n↪ Re: Which pet do you prefer?\n\n  Dog\n\n\n• Dog\n\n  Worked for 39s • 10:46 PM\n\n\n› Ask Codex to do anything\n\n  GPT-6-Luna medium · /private/tmp/purrdr-capture387 · Ask pet preference\n  ← for agents · ? for shortcuts                                                                              Plan mode (⇧tab to cycle) · ⚠ 1 warning · f2 to view\n"
+  },
+  {
+   "agent": "codex",
+   "expected": {
+    "kind": "question",
+    "question": "Which pet do you prefer?",
+    "listed": [
+     "Cat",
+     "Dog",
+     "Fish"
+    ],
+    "allow_other": true,
+    "multi_select": false,
+    "terminal_only": false,
+    "options": [
+     {
+      "label": "Cat",
+      "semantic": "other",
+      "keys": [
+       "1",
+       "enter"
+      ]
+     },
+     {
+      "label": "Dog",
+      "semantic": "other",
+      "keys": [
+       "2",
+       "enter"
+      ]
+     },
+     {
+      "label": "Fish",
+      "semantic": "other",
+      "keys": [
+       "3",
+       "enter"
+      ]
+     },
+     {
+      "label": "Other",
+      "semantic": "other",
+      "keys": [
+       "4",
+       "enter"
+      ],
+      "accepts_text": true
+     }
+    ]
+   },
+   "name": "codex-real-0.178.0-async-question-cursor-on-second-option",
+   "note": "Codex 0.178.0 真實錄製:游標移到第二個選項(›在「2. Dog」)仍判讀成同一個回答框。",
+   "screen": "› Use the request_user_input tool exactly once to ask me one single-select question: \"Which pet do you prefer?\" with options \"Cat\", \"Dog\", \"Fish\". Do nothing els…\n  • Cat\n  • Dog\n  • Fish\n\n  Worked for 3s • 10:45 PM\n\n• Model changed to gpt-6-luna medium for Plan mode.\n\n\n› Use the request_user_input tool exactly once to ask me one single-select question: \"Which pet do you prefer?\" with options \"Cat\", \"Dog\", \"Fish\". Do nothing\n  else; after I answer, reply with my answer.\n\n\n? Which pet do you prefer?\n\n  • Cat\n  • Dog\n  • Fish\n\n• Working (37s • esc to interrupt)\n\n• Queued follow-up inputs\n\n\n  Which pet do you prefer?\n\n    1. Cat\n  › 2. Dog\n    3. Fish\n    4. Other\n\n  enter submit   ⌃] skip   ⇧→ main prompt\n"
+  },
+  {
+   "agent": "codex",
+   "expected": {
+    "kind": "question",
+    "question": "Which city?",
+    "listed": [
+     "Taipei",
+     "Tainan"
+    ],
+    "allow_other": true,
+    "multi_select": false,
+    "terminal_only": false,
+    "options": [
+     {
+      "label": "Taipei",
+      "semantic": "other",
+      "keys": [
+       "1",
+       "enter"
+      ]
+     },
+     {
+      "label": "Tainan",
+      "semantic": "other",
+      "keys": [
+       "2",
+       "enter"
+      ]
+     },
+     {
+      "label": "Other",
+      "semantic": "other",
+      "keys": [
+       "3",
+       "enter"
+      ],
+      "accepts_text": true
+     }
+    ]
+   },
+   "name": "codex-real-0.178.0-async-question-cursor-on-other-row",
+   "note": "Codex 0.178.0 真實錄製:按 3 後游標(›)在最後一列 Other;游標在自行輸入列時要認得回答框。",
+   "screen": "› > Which pet do you prefer? Dog\n• Dog\n\n  Worked for 39s • 10:46 PM\n\n\n› Use the request_user_input tool exactly once with two questions in one call: (1) \"Which city?\" options \"Taipei\", \"Tainan\"; (2) \"Which day?\" options \"Saturday\",\n  \"Sunday\". Do nothing else; after I answer, reply with my answers.\n\n\n? Which city?\n\n  • Taipei\n  • Tainan\n\n? Which day?\n\n  • Saturday\n  • Sunday\n\n• Working (25s • esc to interrupt)\n\n• Queued follow-up inputs\n\n\n  1 of 2\n  Which city?\n\n    1. Taipei\n    2. Tainan\n  › 3. Other\n\n  enter submit   ⌃] skip   ⇧→ main prompt   ⇧← next question\n"
+  },
+  {
+   "agent": "codex",
+   "expected": {
+    "kind": "question",
+    "question": "Which city?",
+    "listed": [
+     "Taipei",
+     "Tainan"
+    ],
+    "allow_other": true,
+    "multi_select": false,
+    "terminal_only": false,
+    "options": [
+     {
+      "label": "Taipei",
+      "semantic": "other",
+      "keys": [
+       "1",
+       "enter"
+      ]
+     },
+     {
+      "label": "Tainan",
+      "semantic": "other",
+      "keys": [
+       "2",
+       "enter"
+      ]
+     },
+     {
+      "label": "Other",
+      "semantic": "other",
+      "keys": [
+       "3",
+       "enter"
+      ],
+      "accepts_text": true
+     }
+    ]
+   },
+   "name": "codex-real-0.178.0-async-question-typed-into-other-row",
+   "note": "Codex 0.178.0 真實錄製:在 Other 列打字後,該列的標籤變成輸入的字(「3. Kaohsiung, via HSR」),仍是同一個自行輸入列,標籤固定記成 Other(簽章不變,請求不會被當成已答掉)。",
+   "screen": "› > Which pet do you prefer? Dog\n• Dog\n\n  Worked for 39s • 10:46 PM\n\n\n› Use the request_user_input tool exactly once with two questions in one call: (1) \"Which city?\" options \"Taipei\", \"Tainan\"; (2) \"Which day?\" options \"Saturday\",\n  \"Sunday\". Do nothing else; after I answer, reply with my answers.\n\n\n? Which city?\n\n  • Taipei\n  • Tainan\n\n? Which day?\n\n  • Saturday\n  • Sunday\n\n• Working (27s • esc to interrupt)\n\n• Queued follow-up inputs\n\n\n  1 of 2\n  Which city?\n\n    1. Taipei\n    2. Tainan\n  › 3. Kaohsiung, via HSR\n\n  enter submit   ⌃] skip   ⇧→ main prompt   ⇧← next question\n"
+  },
+  {
+   "agent": "claude",
+   "expected": {
+    "kind": "question",
+    "question": "1 of 2 Which city?",
+    "listed": [
+     "Taipei",
+     "Tainan"
+    ],
+    "allow_other": false,
+    "multi_select": false,
+    "terminal_only": false,
+    "options": [
+     {
+      "label": "Taipei",
+      "semantic": "other",
+      "keys": [
+       "1"
+      ]
+     },
+     {
+      "label": "Tainan",
+      "semantic": "other",
+      "keys": [
+       "2"
+      ]
+     }
+    ]
+   },
+   "name": "claude-1-of-2-line-above-question-is-kept",
+   "note": "題號計數行只有 Codex 的回答框才剝;其他 Agent 畫面上同樣長相的行是題目文字的一部分,照舊保留(反例)。",
+   "screen": "────────────────────────────────────────────────────────────────────────────────\n 1 of 2\nWhich city?\n\n❯ 1. Taipei\n  2. Tainan\n\nEnter to select · Esc to cancel\n"
+  },
+  {
+   "agent": "codex",
+   "expected": {
+    "kind": "permission",
+    "tool_name": "Screen",
+    "input": {
+     "question": "Would you like to run the following command?",
+     "summary": "Environment: local Reason: May I create purrdr-approval-test.txt in the workspace by running the requested touch command?",
+     "content": [
+      "$ touch purrdr-approval-test.txt"
+     ]
+    },
+    "options": [
+     {
+      "label": "Yes, proceed",
+      "semantic": "allow",
+      "keys": [
+       "1",
+       "enter"
+      ]
+     },
+     {
+      "label": "Yes, and don't ask again for commands that start with `touch purrdr-approval-test.txt`",
+      "semantic": "allow",
+      "keys": [
+       "2",
+       "enter"
+      ],
+      "persistent": true
+     },
+     {
+      "label": "No, and tell Codex what to do differently",
+      "semantic": "deny",
+      "keys": [
+       "3",
+       "enter"
+      ],
+      "accepts_text": true
+     }
+    ]
+   },
+   "name": "codex-real-0.178.0-command-approval",
+   "note": "Codex 0.178.0 真實錄製的指令核准(read-only 沙盒下要求升級權限):多一行 Environment,選項格式同舊版。",
+   "screen": "  >_ OpenAI Codex (v0.178.0)\n     /private/tmp/purrdr-capture387\n\n\n› Run the shell command touch purrdr-approval-test.txt and then tell me done.\n\n\n▸ Worked for 5s • 10:49 PM\n\n• touch purrdr-approval-test.txt was blocked because the workspace is read-only, so the file wasn’t created.\n\n\n› Retry that command, requesting escalated permissions (require_escalated) so I can approve it.\n\n\n• The first attempt was denied by the read-only sandbox. I’ll retry the exact command with an approval request.\n\n    ▸ Running touch purrdr-approval-test.txt\n\n\n  Would you like to run the following command?\n\n  Environment: local\n\n  Reason: May I create purrdr-approval-test.txt in the workspace by running the requested touch command?\n\n  $ touch purrdr-approval-test.txt\n\n\n› 1. Yes, proceed (y)\n  2. Yes, and don't ask again for commands that start with `touch purrdr-approval-test.txt` (p)\n  3. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n"
   }
  ],
  "description": "沒有 hook 時主機判讀 Pane 畫面的共用案例(raychiutw/purrdr.host#346、purrdr.ios spec #1401)。screen 是 pane.read 的可見畫面文字,agent 是 herdr 的 Agent 名稱;expected 是主機送給裝置的請求內容(協定形狀:核准類是 permission、提問類是 question;permission 的 input 是 tool_input_json 解開)加每個選項回答時主機送的 keys(null = 不能從裝置回答)。期望值**人工**依 app 的 BlockedPromptParser／AnswerKeys 測試與真實錄製的畫面寫成,不由實作產生;改判讀規則要先改這裡再改實作。"
