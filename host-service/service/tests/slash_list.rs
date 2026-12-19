@@ -700,9 +700,11 @@ description: above
 
 // ---- 依 Agent 列出 Codex 與 Antigravity 的 skill(raychiutw/purrdr.host#385) ----
 
+#[cfg(unix)] // 只有 unix 的共用案例測試用到(案例含 symlink);Windows 不編譯以免 dead_code 讓 -D warnings 失敗
 const AGENT_CASES: &str = include_str!("../../../protocol/slash-list-agents-cases.json");
 
 /// 把案例的檔案寫進暫存家目錄與工作資料夾(含 symlink)。
+#[cfg(unix)] // 只有 unix 的共用案例測試用到(案例含 symlink);Windows 不編譯以免 dead_code 讓 -D warnings 失敗
 fn materialize(fixture: &Fixture, case: &Value) {
     for (path, contents) in case["files"].as_object().into_iter().flatten() {
         fixture.write(path, contents.as_str().unwrap());
@@ -721,6 +723,7 @@ fn materialize(fixture: &Fixture, case: &Value) {
 }
 
 /// 只比對案例有寫的欄位;`prefix` 沒寫代表回應也不帶(省略就是 `/`)。
+#[cfg(unix)] // 只有 unix 的共用案例測試用到(案例含 symlink);Windows 不編譯以免 dead_code 讓 -D warnings 失敗
 fn entry_matches(actual: &Value, expected: &Value) -> bool {
     actual["name"] == expected["name"]
         && actual["source"] == expected["source"]
