@@ -1,0 +1,85 @@
+===== SCREEN: 1.6.1 Q1 single =====
+user@host demo % agy
+
+      ▄▀▀▄        Antigravity CLI 1.6.1
+     ▀▀▀▀▀▀       user@example.com (Google AI Pro)
+    ▀▀▀▀▀▀▀▀      Gemini Neon (Medium)
+   ▄▀▀    ▀▀▄     /private/tmp/purrdr-capture387
+  ▄▀▀      ▀▀▄
+
+────────────────────────────────────────────────────────────
+> Use the ask_question tool exactly once to ask me one single-select question: "Which pet do you prefer?" with options "Cat", "Dog", "Fish". Do nothing else;
+  after I answer, just reply with my answer.
+
+? Which pet do you prefer?
+
+Question
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Question 1/1: Which pet do you prefer?
+
+> 1. Cat
+  2. Dog
+  3. Fish
+  4. Write-in...
+
+  ↑/↓ Navigate · enter Select · esc Skip
+esc to cancel                                                                                            auto · Gemini Neon · medium · ⚑ 1 needs you · alt+[ agents
+/private/tmp/purrdr-capture387 · ctx 3.55% · 5h 0.00% (4h59m) · 7d 42.16% (2d14h) · bypass · rc
+===== END =====
+
+===== SCREEN: 1.6.1 Q1 after down =====
+user@host demo % agy
+
+      ▄▀▀▄        Antigravity CLI 1.6.1
+     ▀▀▀▀▀▀       user@example.com (Google AI Pro)
+    ▀▀▀▀▀▀▀▀      Gemini Neon (Medium)
+   ▄▀▀    ▀▀▄     /private/tmp/purrdr-capture387
+  ▄▀▀      ▀▀▄
+
+────────────────────────────────────────────────────────────
+> Use the ask_question tool exactly once to ask me one single-select question: "Which pet do you prefer?" with options "Cat", "Dog", "Fish". Do nothing else;
+  after I answer, just reply with my answer.
+
+? Which pet do you prefer?
+
+Question
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Question 1/1: Which pet do you prefer?
+
+  1. Cat
+> 2. Dog
+  3. Fish
+  4. Write-in...
+
+  ↑/↓ Navigate · enter Select · esc Skip
+esc to cancel                                                                                            auto · Gemini Neon · medium · ⚑ 1 needs you · alt+[ agents
+/private/tmp/purrdr-capture387 · ctx 3.55% · 5h 0.00% (4h59m) · 7d 42.16% (2d14h) · bypass · rc
+===== END =====
+
+===== SCREEN: 1.6.1 Q1 after submit =====
+user@host demo % agy
+
+      ▄▀▀▄        Antigravity CLI 1.6.1
+     ▀▀▀▀▀▀       user@example.com (Google AI Pro)
+    ▀▀▀▀▀▀▀▀      Gemini Neon (Medium)
+   ▄▀▀    ▀▀▄     /private/tmp/purrdr-capture387
+  ▄▀▀      ▀▀▄
+
+────────────────────────────────────────────────────────────
+> Use the ask_question tool exactly once to ask me one single-select question: "Which pet do you prefer?" with options "Cat", "Dog", "Fish". Do nothing else;
+  after I answer, just reply with my answer.
+
+? Which pet do you prefer?
+> Dog
+
+  Dog
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+? for shortcuts                                                                                                                         auto · Gemini Neon · medium
+/private/tmp/purrdr-capture387 · ctx 3.59% · 5h 0.00% (4h59m) · 7d 42.16% (2d14h) · bypass · rc
+===== END =====
+

@@ -2,6 +2,16 @@
 
 主機服務每個版本的更新內容。發行時 Release 頁面會帶上對應版本這一段;發新版前先在最上面加一段 `## <版本>`。
 
+## 0.28.0
+
+- 從手機送出帶圖片的訊息後,聊天裡偶爾顯示原文 `[Image #N]` 與「這張圖片無法取得」的問題已修正:主機讀對話時,圖片的上傳路徑比訊息晚一點寫入也會一起帶給 app,圖片照常顯示。
+- 用 Antigravity 1.6.1 重新驗證提問:題目與選項照舊從對話紀錄讀到;結果多出的「耗時」標頭行不再顯示在對話裡(只去掉結果開頭標頭區塊內的那一行,工具輸出本身的內容不動)。Codex 0.178 的提問改為非同步(送出後立刻回已接受、答案以使用者訊息回來),對話解析不受影響。
+- Codex 0.178 的提問回答框(`request_user_input_async`,在畫面上按 Shift+左 打開)可以判讀:多題時頂端的「1 of 2」題號不再混進題目,最後一列「Other」視為自行輸入(選它的數字後直接打字),打字時請求不會被誤判成已在終端機答掉;在終端機答完、回答框消失時請求以已在終端機回答結束。回答框還沒打開(只有「Queued follow-up inputs」摘要)時照舊判讀不出、請到終端機回答。Codex 0.178 的提問工具本身沒有多選,所以沒有多選的判讀。
+- Codex 0.178 的提問回答(以 `<send_user_message_question_reply>` 包 JSON 的使用者訊息)由主機解析成結構化答案,跟 Claude 的提問結果同一個形狀:每題的題目、所選選項或自己輸入的文字,對話裡不再出現一串原始 JSON、也不當成使用者說的話。同一次提問的選項可以對到時才分得出「選項」與「自己輸入」;看不到提問(對話從回覆開始)時一律當作所選。Codex 提問工具立刻回的「已接受」不帶資訊,不再顯示成工具結果:答案回來前這個提問維持進行中,答案回來後以那則回答當唯一結果(快照、增量、往前翻頁都一樣)。看不懂的回覆回報無法判斷,並在服務 log 留一筆(只記類別,不記內容)。沒有新的功能旗標。
+- Agent 可以從手機「啟用」與「停用」(新增功能旗標 `agent_activation`):手機只說這支裝置要用哪種 Agent,主機自己決定要裝或還原哪些設定。第一支啟用的裝置才會安裝,之後再有裝置啟用只記下來;最後一支停用,或最後一支啟用的裝置被撤銷時,才把 Purrdr 加的設定還原。兩支手機同時操作不會互相打架、也不會裝兩次;已經裝好的項目(例如舊版 app 開過的 hook)直接算完成。
+- 每種 Agent 啟用時一併裝好的設定清單:Claude Code 裝 Agent 整合與 hook;Codex 裝 Agent 整合與標題帶 thread ID;Antigravity 裝 Agent 整合、手機核准與用量讀取;其他支援整合的 Agent 只裝 Agent 整合。每一項各自回報狀態(已裝好、沒裝、失敗、被鎖住);你自己的設定檔讀不懂、無法安全修改或是唯讀時,那一項顯示「被鎖住」並說明原因,Purrdr 不去寫,其他項目照常安裝,解除之後再啟用一次就會補裝。
+- 輸入框的 `/` 選單可以依 Agent 列出該 Agent 自己的 skill(新版 app 在 `slash.list` 請求帶 `per_agent: true` 才啟用,舊版 app 沒帶,Codex、Antigravity 的 Pane 仍照舊回 Claude 的清單):Antigravity(agy)的 Pane 列出使用者層(`~/.agents/skills`、`~/.gemini/config/skills`)與工作資料夾(`.agents/skills`、`.agent/skills`)的 skill,標了 `disable-slash-command` 的不列;Codex 的 Pane 列出 `~/.codex/skills`(含內建)、`~/.agents/skills` 與工作資料夾的 `.agents/skills`,因為 Codex 的 `/` 選單沒有 skill、skill 要用 `$` 叫出,所以每個項目多帶 `prefix: "$"`。只讀 frontmatter 的名稱與說明,路徑限制與排除清單照舊;沒有 skill 回空清單、讀不到的資料夾略過。回應多一個 `agent` 欄位說明這份是哪個 Agent 的,握手的功能清單多一項 `slash_list_agents`;Claude Code 與沒帶 `pane_id` 的行為不變。Codex 的 plugin skill 也會列在 `$` 選單(來自 `~/.codex/plugins/cache/<marketplace>/<plugin>/<最高版本>/skills`,名稱是 `<plugin>:<skill>`,沒有停用設定就算啟用;`config.toml` 寫 `enabled = false` 的 plugin 不列);Antigravity 的使用者 plugin 還沒有真實錄製,先不列;Codex 的 presets(可重複使用的提示詞)格式未知、先不列。
+
 ## 0.27.0
 
 - Claude Code 的 Ultracode 開關可以從手機看與切換:查詢 Agent 控制時多回報 Ultracode 是開或關(從 Claude Code 畫面的狀態列判斷,認不出來時看對話紀錄裡最後一次 `/effort ultracode` 的結果,都沒有就回報讀不到);切換時主機送 `/effort ultracode`(關閉是 `/effort ultracode off`)並確認輸出,這個對話不支援時會明確回報不支援。只有 Claude Code 有這項,新增功能旗標 `agent_controls_ultracode`。

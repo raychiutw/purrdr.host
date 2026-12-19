@@ -229,6 +229,87 @@ fn settling_releases_the_held_prompt_and_moves_the_sent_cursor_to_what_was_read(
     assert!(matches!(advance(&path, AgentKind::Claude, &mut stream), Advance::Idle));
 }
 
+/// 快照(不是增量)讀到尾端時,帶圖的 prompt 的註記還沒寫進檔案(#388)。
+fn snapshot_with_prompt_at_the_tail(path: &Path) -> (ConversationPage, StreamState, u64) {
+    std::fs::write(path, linked_user_line("u0", "之前的話")).unwrap();
+    let before_prompt = file_len(path);
+    append(path, &image_prompt_line("p1", "u0", "pr1"));
+    let (page, stream) = snapshot(path, AgentKind::Claude, 10, None).unwrap();
+    (page, stream, before_prompt)
+}
+
+#[test]
+fn a_snapshot_holds_a_tail_image_prompt_and_delivers_it_merged_once_the_note_lands() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("session.jsonl");
+    let (page, mut stream, before_prompt) = snapshot_with_prompt_at_the_tail(&path);
+
+    assert_eq!(page.messages.len(), 1, "只有前一則,帶圖的 prompt 先不送");
+    assert_eq!(cursor_offset(&page), before_prompt, "游標停在被扣住的 prompt 前面");
+
+    append(&path, &image_note_line("n1", "p1", "pr1"));
+    let Advance::Page(next) = advance(&path, AgentKind::Claude, &mut stream) else {
+        panic!("註記到了要送出合併後的 prompt");
+    };
+
+    assert_eq!(next.messages.len(), 1);
+    let message: serde_json::Value = serde_json::from_str(&next.messages[0]).unwrap();
+    assert_eq!(message["uploads"]["items"][0]["path"], "/cache/1.png", "{message}");
+    assert_eq!(cursor_offset(&next), file_len(&path));
+}
+
+#[test]
+fn reopening_from_a_snapshot_cursor_that_stopped_before_the_prompt_merges_the_late_note() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("session.jsonl");
+    let (page, _stream, _) = snapshot_with_prompt_at_the_tail(&path);
+    append(&path, &image_note_line("n1", "p1", "pr1"));
+
+    let (reopened, _) = open(&path, AgentKind::Claude, 10, None, page.cursor.as_deref()).unwrap();
+
+    assert_eq!(reopened.messages.len(), 1);
+    assert!(reopened.messages[0].contains("[Image: source: /cache/1.png]"));
+}
+
+#[test]
+fn a_snapshot_prompt_whose_note_never_comes_is_settled_without_getting_stuck() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("session.jsonl");
+    let (_page, mut stream, _) = snapshot_with_prompt_at_the_tail(&path);
+
+    let page = settle(&path, &mut stream).unwrap().expect("快照扣住的 prompt 終究會放出");
+
+    assert_eq!(page.messages.len(), 1);
+    assert_eq!(cursor_offset(&page), file_len(&path));
+}
+
+#[test]
+fn an_older_page_never_holds_back_its_last_prompt() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("session.jsonl");
+    std::fs::write(&path, linked_user_line("u0", "之前的話")).unwrap();
+    append(&path, &image_prompt_line("p1", "u0", "pr1"));
+    let end = file_len(&path);
+    append(&path, &linked_user_line("u1", "後來的話"));
+    let cursor = cursor_at(&path, end, None).unwrap();
+
+    let page = older(&path, AgentKind::Claude, &cursor, 10, None).unwrap();
+
+    assert_eq!(page.messages.len(), 2, "往前翻的視窗尾端不等註記,一律放出");
+}
+
+#[test]
+fn older_with_an_invalid_cursor_falls_back_to_a_snapshot_that_keeps_the_tail_prompt() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("session.jsonl");
+    let (_page, _stream, _) = snapshot_with_prompt_at_the_tail(&path);
+
+    let page = older(&path, AgentKind::Claude, "not-a-cursor", 10, None).unwrap();
+
+    assert!(page.reset);
+    assert_eq!(page.messages.len(), 2, "沒有人會補送被扣住的 prompt,fallback 的 reset 頁要帶著它");
+}
+
 #[test]
 fn the_follow_loop_settles_a_held_prompt_only_after_one_idle_tick() {
     use crate::follow::Source;
@@ -571,4 +652,99 @@ fn a_snapshot_starting_at_the_result_does_not_tag_another_tool_as_a_delegation()
     let (page, _) = snapshot(&path, AgentKind::Claude, 1, None).unwrap();
 
     assert!(tool_result_part(&page).get("delegation").is_none());
+}
+
+fn codex_line(payload: Value) -> String {
+    format!(
+        "{}\n",
+        json!({"timestamp": "2026-12-19T14:46:00.000Z", "type": "response_item", "payload": payload})
+    )
+}
+
+fn codex_question_session(filler: usize) -> String {
+    let mut content = codex_line(json!({"type": "function_call", "name": "request_user_input_async", "call_id": "call_q1",
+        "arguments": "{\"questions\":[{\"title\":\"Pick?\",\"options\":[\"A\",\"B\"]}]}"}));
+    for index in 0..filler {
+        content += &codex_line(json!({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": format!("閒聊 {index}")}]}));
+    }
+    content
+}
+
+fn accepted_line() -> String {
+    codex_line(json!({"type": "function_call_output", "call_id": "call_q1", "output": "{\"accepted\":true}"}))
+}
+
+fn reply_line() -> String {
+    let body = json!([{"answer": "B", "question": "Pick?", "questionItemId": "[\"request_user_input_async\",\"call_q1\",0]"}]).to_string();
+    codex_line(
+        json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": format!("<send_user_message_question_reply>\n{body}\n</send_user_message_question_reply>")}]}),
+    )
+}
+
+fn tool_results(page: &ConversationPage) -> Vec<Value> {
+    page.messages
+        .iter()
+        .flat_map(|message| serde_json::from_str::<Value>(message).unwrap()["parts"].as_array().unwrap().clone())
+        .filter(|part| part["type"] == "toolResult")
+        .collect()
+}
+
+#[test]
+fn a_codex_snapshot_without_the_call_still_drops_the_accepted_ack() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("rollout.jsonl");
+    // 呼叫被 40 行閒聊擠出視窗,視窗裡有 accepted 與回覆。
+    std::fs::write(&path, codex_question_session(3000) + &accepted_line() + &reply_line()).unwrap();
+
+    let (page, _) = snapshot(&path, AgentKind::Codex, 2, None).unwrap();
+
+    let results = tool_results(&page);
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert_eq!(results[0]["answers"], json!([{"question": "Pick?", "selected": ["B"]}]));
+}
+
+#[test]
+fn a_codex_increment_with_the_ack_and_no_call_in_hand_keeps_the_call_pending() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("rollout.jsonl");
+    std::fs::write(&path, codex_question_session(40)).unwrap();
+    let (_, mut stream) = snapshot(&path, AgentKind::Codex, 1, None).unwrap();
+    append(&path, &accepted_line());
+
+    // 只有 accepted:沒有任何 toolResult,呼叫維持進行中。
+    if let Advance::Page(page) = advance(&path, AgentKind::Codex, &mut stream) {
+        assert!(tool_results(&page).is_empty(), "{:?}", tool_results(&page));
+    }
+    append(&path, &reply_line());
+    let Advance::Page(page) = advance(&path, AgentKind::Codex, &mut stream) else {
+        panic!("應該有增量");
+    };
+    assert_eq!(tool_results(&page).len(), 1);
+}
+
+#[test]
+fn a_codex_older_page_holding_the_reply_has_exactly_one_result_for_the_question() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("rollout.jsonl");
+    // 呼叫在最前面,接著閒聊、accepted、回覆,最後再 40 行閒聊,讓回覆落在往前翻的頁。
+    let mut content = codex_question_session(40) + &accepted_line() + &reply_line();
+    for index in 0..40 {
+        content += &codex_line(json!({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": format!("尾巴 {index}")}]}));
+    }
+    std::fs::write(&path, content).unwrap();
+
+    let (first, _) = snapshot(&path, AgentKind::Codex, 1, None).unwrap();
+    let mut results = tool_results(&first);
+    let mut cursor = first.older_cursor.clone();
+    while let Some(next) = cursor {
+        let page = older(&path, AgentKind::Codex, &next, 1, None).unwrap();
+        results.extend(tool_results(&page));
+        cursor = page.older_cursor.clone();
+    }
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert_eq!(
+        results[0]["answers"],
+        json!([{"question": "Pick?", "selected": ["B"]}]),
+        "往前翻的頁看不到呼叫時維持所選"
+    );
 }

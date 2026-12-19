@@ -56,9 +56,31 @@ pub struct Listing {
     pub truncated: bool,
 }
 
+/// `slash.list` 依哪個 Agent 的規則列出;Claude 以外只列 skill(內建指令由 app 處理)。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Agent {
+    #[default]
+    Claude,
+    Codex,
+    Antigravity,
+}
+
+impl Agent {
+    /// 協定 `agent` 欄位的值。
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            Agent::Claude => "claude_code",
+            Agent::Codex => "codex",
+            Agent::Antigravity => "antigravity",
+        }
+    }
+}
+
 /// 一個 pane 的 agent 帶來的額外來源。兩個路徑都由主機服務自己從 herdr snapshot 決定,不採用 app 給的路徑。
 #[derive(Debug, Default, Clone)]
 pub struct Context {
+    /// 這個 Pane 是哪個 Agent(raychiutw/purrdr.host#385);不是 Codex、Antigravity 的一律照 Claude 的規則。
+    pub agent: Agent,
     /// agent 的工作資料夾(專案層)。
     pub project: Option<PathBuf>,
     /// Claude 對話紀錄(session 層)。
@@ -67,8 +89,18 @@ pub struct Context {
 
 /// `home` 是主機服務的家目錄;`claude_config_dir` 是 `CLAUDE_CONFIG_DIR`(沒設就用 `<home>/.claude`,與對話紀錄的解析相同);
 /// `state_directory` 是主機服務資料夾(一律不讀)。沒有家目錄或沒有設定目錄回空清單。
-pub fn list(home: Option<&Path>, claude_config_dir: Option<&Path>, state_directory: &Path, context: &Context, cache: &TranscriptCache) -> Listing {
-    scan(home, claude_config_dir, state_directory, context, cache, MAXIMUM_SCANNED_ENTRIES)
+pub fn list(
+    home: Option<&Path>,
+    claude_config_dir: Option<&Path>,
+    codex_home: Option<&Path>,
+    state_directory: &Path,
+    context: &Context,
+    cache: &TranscriptCache,
+) -> Listing {
+    match context.agent {
+        Agent::Claude => scan(home, claude_config_dir, state_directory, context, cache, MAXIMUM_SCANNED_ENTRIES),
+        agent => scan_agent(agent, home, codex_home, state_directory, context, MAXIMUM_SCANNED_ENTRIES),
+    }
 }
 
 #[cfg(test)]
@@ -112,6 +144,9 @@ fn scan(
         remaining: scan_limit,
         truncated: false,
         found: Vec::new(),
+        hidden_key: Some("user-invocable"),
+        hidden_when: "false",
+        prefix: None,
     };
 
     if let Some(project_claude) = &project_claude {
@@ -125,6 +160,73 @@ fn scan(
         scanner.session_skills(transcript, cache, TRANSCRIPT_LIMITS);
     }
     scanner.finish(disabled_plugins)
+}
+
+/// Codex 與 Antigravity 的 skill 清單(raychiutw/purrdr.host#385)。規則依錄製(fixtures 的 slash-menu、skill-picker 與
+/// `protocol/slash-list-agents-cases.json`):
+/// - Antigravity(agy 1.6.1):使用者層 `~/.agents/skills`、`~/.gemini/config/skills`;專案層(工作資料夾)只有 `.agents/skills` 與 `.agent/skills`;
+///   frontmatter `disable-slash-command: true` 的不列。
+/// - Codex(0.178.0):`/` 選單沒有 skill,skill 以 `$` 觸發(項目 `prefix` 是 `$`);來源是 `~/.codex/skills`(含 `.system`)、`~/.agents/skills`、
+///   工作資料夾的 `.agents/skills` 與 plugin(`~/.codex/plugins/cache/<marketplace>/<plugin>/<最高版本>/` 的 skills,名稱 `<plugin>:<skill>`;
+///   錄製 `plugin-skill-picker.txt`:`$` 選單插入 `$<plugin>:<skill>`,`config.toml` 沒有項目就視為啟用,`enabled = false` 的不列〔這個停用寫法未錄製〕)。
+/// - Antigravity 的 plugin **沒有錄製、不列**:這台主機的 `~/.gemini/config/plugins` 是空的,`/` 選單裡 plugin 只看得到內建的 `swarm`
+///   (顯示成內建指令 `/swarm`,來源不在使用者 plugin 資料夾),所以使用者 plugin 的啟用判斷與命名前綴未知。
+///
+/// 沒有資料夾回空清單;讀不到的略過。
+fn scan_agent(agent: Agent, home: Option<&Path>, codex_home: Option<&Path>, state_directory: &Path, context: &Context, scan_limit: usize) -> Listing {
+    let Some(home) = home.and_then(host_files::resolve) else {
+        return Listing::default();
+    };
+    let state = host_files::resolve(state_directory).unwrap_or_else(|| state_directory.to_owned());
+    let project = context.project.as_deref().and_then(|project| project_folder(project, &home));
+    let codex_home = codex_home.map_or_else(|| home.join(".codex"), Path::to_owned);
+    let mut roots = vec![home.clone()];
+    roots.extend(host_files::resolve(&codex_home));
+    roots.extend(project.clone());
+    let mut scanner = Scanner {
+        roots,
+        state,
+        remaining: scan_limit,
+        truncated: false,
+        found: Vec::new(),
+        hidden_key: (agent == Agent::Antigravity).then_some("disable-slash-command"),
+        hidden_when: "true",
+        prefix: (agent == Agent::Codex).then_some("$"),
+    };
+    // 專案資料夾若就是家目錄,它的 .agents/skills 與使用者層是同一個資料夾,不重複標成專案層。
+    let project = project.filter(|project| *project != home);
+    match agent {
+        Agent::Antigravity => {
+            for folder in [".agents/skills", ".agent/skills"] {
+                if let Some(project) = &project {
+                    scanner.skills(&project.join(folder), &Origin::Project);
+                }
+            }
+            scanner.skills(&home.join(".agents/skills"), &Origin::User);
+            scanner.skills(&home.join(".gemini/config/skills"), &Origin::User);
+        }
+        Agent::Codex => {
+            if let Some(project) = &project {
+                scanner.skills(&project.join(".agents/skills"), &Origin::Project);
+            }
+            scanner.skills(&codex_home.join("skills"), &Origin::User);
+            scanner.skills(&codex_home.join("skills/.system"), &Origin::User);
+            scanner.skills(&home.join(".agents/skills"), &Origin::User);
+            scanner.codex_plugins(&codex_home);
+        }
+        Agent::Claude => {}
+    }
+    scanner.finish(Vec::new())
+}
+
+/// 版本資料夾名稱的排序鍵:依序比較每一段數字,數字段多的較新;非數字的部分當後綴比字串。
+fn version_key(name: &str) -> (Vec<u64>, String) {
+    let numbers: Vec<u64> = name
+        .split(|character: char| !character.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .map_while(|part| part.parse().ok())
+        .collect();
+    (numbers, name.to_owned())
 }
 
 /// 解析後的專案資料夾;不是資料夾、是根目錄或是家目錄的上層(等於放行整個家目錄以上)時不用。
@@ -151,6 +253,11 @@ struct Scanner {
     remaining: usize,
     truncated: bool,
     found: Vec<(Origin, SlashCommandEntry)>,
+    /// frontmatter 這個鍵的值等於 `hidden_when`(不分大小寫)的項目不列:Claude 是 `user-invocable: false`,agy 是 `disable-slash-command: true`。
+    hidden_key: Option<&'static str>,
+    hidden_when: &'static str,
+    /// 項目的觸發字元;`None` 是 `/`(協定省略)。
+    prefix: Option<&'static str>,
 }
 
 impl Scanner {
@@ -171,7 +278,7 @@ impl Scanner {
         true
     }
 
-    fn read_json(&self, path: &Path) -> Option<Value> {
+    fn read_text(&self, path: &Path) -> Option<String> {
         let resolved = self.allowed(path)?;
         let file = File::open(&resolved).ok()?;
         let metadata = file.metadata().ok()?;
@@ -180,7 +287,11 @@ impl Scanner {
         }
         let mut text = String::new();
         file.take(MAXIMUM_JSON_BYTES).read_to_string(&mut text).ok()?;
-        serde_json::from_str(&text).ok()
+        Some(text)
+    }
+
+    fn read_json(&self, path: &Path) -> Option<Value> {
+        serde_json::from_str(&self.read_text(path)?).ok()
     }
 
     /// 檔案開頭的 frontmatter(不含 `---`),每行一個元素。不是一般檔案、不在允許範圍或沒有 frontmatter 回 `None`。
@@ -293,7 +404,11 @@ impl Scanner {
     }
 
     fn add(&mut self, origin: &Origin, local: String, meta: &HashMap<String, String>) {
-        if meta.get("user-invocable").is_some_and(|value| value.eq_ignore_ascii_case("false")) {
+        if self
+            .hidden_key
+            .and_then(|key| meta.get(key))
+            .is_some_and(|value| value.eq_ignore_ascii_case(self.hidden_when))
+        {
             return;
         }
         let name = match origin {
@@ -332,6 +447,7 @@ impl Scanner {
                 summary: limited(summary, MAXIMUM_SUMMARY_CHARS),
                 source: source.to_owned(),
                 plugin,
+                prefix: self.prefix.map(str::to_owned),
             },
         ));
     }
@@ -414,13 +530,14 @@ impl Scanner {
             else {
                 continue;
             };
-            self.plugin(&install, fallback);
+            self.plugin(&install, fallback, ".claude-plugin/plugin.json", true);
         }
         disabled.into_iter().collect()
     }
 
-    fn plugin(&mut self, install: &Path, fallback: String) {
-        let manifest = self.read_json(&install.join(".claude-plugin/plugin.json"));
+    /// `manifest` 是 plugin.json 相對安裝資料夾的位置;`with_commands` 為假時只列 skill(Codex 沒有 plugin 指令)。
+    fn plugin(&mut self, install: &Path, fallback: String, manifest: &str, with_commands: bool) {
+        let manifest = self.read_json(&install.join(manifest));
         let name = manifest
             .as_ref()
             .and_then(|document| document.get("name"))
@@ -444,9 +561,67 @@ impl Scanner {
         for path in declared("skills", "skills") {
             self.skills(&path, &origin);
         }
-        for path in declared("commands", "commands") {
-            self.commands(&path, &origin);
+        if with_commands {
+            for path in declared("commands", "commands") {
+                self.commands(&path, &origin);
+            }
         }
+    }
+
+    /// Codex 的 plugin(錄製:`fixtures/codex-0.178.0/plugin-skill-picker.txt`):
+    /// `<codex_home>/plugins/cache/<marketplace>/<plugin>/<最高版本>/` 的 skills,名稱 `<plugin>:<skill>`(選單插入 `$<plugin>:<skill>`)。
+    /// 錄到的 plugin 在 `config.toml` 沒有任何項目就會列出(沒有項目 = 啟用);`[plugins."<plugin>@<marketplace>"] enabled = false`
+    /// 不列(這個停用寫法沒有真實錄製,依 Codex 設定檔慣例,見 `protocol/slash-list-agents-cases.json`)。
+    fn codex_plugins(&mut self, codex_home: &Path) {
+        let cache = codex_home.join("plugins/cache");
+        let Some(resolved) = self.allowed(&cache).filter(|resolved| resolved.is_dir()) else {
+            return;
+        };
+        let disabled = self.codex_disabled_plugins(&codex_home.join("config.toml"));
+        let mut counted = 0;
+        for marketplace in self.child_names(&resolved) {
+            let marketplace_path = cache.join(&marketplace);
+            let Some(marketplace_resolved) = self.allowed(&marketplace_path).filter(|resolved| resolved.is_dir()) else {
+                continue;
+            };
+            for plugin in self.child_names(&marketplace_resolved) {
+                if counted >= MAXIMUM_PLUGINS {
+                    self.truncated = true;
+                    return;
+                }
+                let plugin_path = marketplace_path.join(&plugin);
+                let Some(plugin_resolved) = self.allowed(&plugin_path).filter(|resolved| resolved.is_dir()) else {
+                    continue;
+                };
+                counted += 1;
+                if disabled.contains(&format!("{plugin}@{marketplace}")) {
+                    continue;
+                }
+                let versions: Vec<String> = self
+                    .child_names(&plugin_resolved)
+                    .into_iter()
+                    .filter(|version| self.allowed(&plugin_path.join(version)).is_some_and(|resolved| resolved.is_dir()))
+                    .collect();
+                if let Some(latest) = versions.into_iter().max_by_key(|version| version_key(version)) {
+                    self.plugin(&plugin_path.join(latest), plugin, ".codex-plugin/plugin.json", false);
+                }
+            }
+        }
+    }
+
+    /// `config.toml` 裡 `enabled = false` 的 plugin(`<plugin>@<marketplace>`);讀不到或讀不懂就是沒有。
+    fn codex_disabled_plugins(&mut self, config: &Path) -> BTreeSet<String> {
+        let Some(table) = self.read_text(config).and_then(|text| text.parse::<toml::Table>().ok()) else {
+            return BTreeSet::new();
+        };
+        table
+            .get("plugins")
+            .and_then(toml::Value::as_table)
+            .into_iter()
+            .flatten()
+            .filter(|(_, entry)| entry.get("enabled").and_then(toml::Value::as_bool) == Some(false))
+            .map(|(key, _)| key.clone())
+            .collect()
     }
 
     fn finish(self, disabled_plugins: Vec<String>) -> Listing {

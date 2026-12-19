@@ -102,6 +102,18 @@ impl Fixture {
         reply
     }
 
+    /// 新版 app 的請求:帶 `per_agent: true`,依 Pane 的 Agent 回自己的清單。
+    async fn slash_list_per_agent_for(&self, pane_id: &str) -> Value {
+        let mut client = TestClient::connect(&self.service).await;
+        let welcome = client.request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1})).await;
+        assert_eq!(welcome["type"], "welcome");
+        let reply = client
+            .request(json!({"type": "slash.list", "request_id": "s1", "pane_id": pane_id, "per_agent": true}))
+            .await;
+        assert_eq!(reply["type"], "slash.list.result", "{reply}");
+        reply
+    }
+
     async fn slash_list(&self) -> Value {
         let mut client = TestClient::connect(&self.service).await;
         let welcome = client.request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1})).await;
@@ -530,7 +542,7 @@ async fn a_missing_transcript_or_a_non_claude_agent_gives_no_session_entries() {
     let reply = missing.slash_list_for("w1:p1").await;
     assert_eq!(reply["commands"], json!([]));
 
-    let other = Fixture::start_with_agent("codex").await;
+    let other = Fixture::start_with_agent("pi").await;
     other.write_transcript(&[skill_listing(&["sneaky"], "- sneaky: no", true)]);
     other.write_project(".claude/commands/deploy.md", "---\ndescription: project deploy\n---\n");
     let reply = other.slash_list_for("w1:p1").await;
@@ -684,4 +696,163 @@ description: above
 
         assert_eq!(sources(&reply), pairs(&[("mine", "user")]), "{}: {reply}", cwd.display());
     }
+}
+
+// ---- 依 Agent 列出 Codex 與 Antigravity 的 skill(raychiutw/purrdr.host#385) ----
+
+const AGENT_CASES: &str = include_str!("../../../protocol/slash-list-agents-cases.json");
+
+/// 把案例的檔案寫進暫存家目錄與工作資料夾(含 symlink)。
+fn materialize(fixture: &Fixture, case: &Value) {
+    for (path, contents) in case["files"].as_object().into_iter().flatten() {
+        fixture.write(path, contents.as_str().unwrap());
+    }
+    for (path, contents) in case["project_files"].as_object().into_iter().flatten() {
+        fixture.write_project(path, contents.as_str().unwrap());
+    }
+    for (link, target) in case["symlinks"].as_object().into_iter().flatten() {
+        let link = fixture.home.join(link);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(fixture.home.join(target.as_str().unwrap()), link).unwrap();
+        #[cfg(not(unix))]
+        let _ = (link, target);
+    }
+}
+
+/// 只比對案例有寫的欄位;`prefix` 沒寫代表回應也不帶(省略就是 `/`)。
+fn entry_matches(actual: &Value, expected: &Value) -> bool {
+    actual["name"] == expected["name"]
+        && actual["source"] == expected["source"]
+        && actual["summary"] == expected["summary"]
+        && actual.get("plugin") == expected.get("plugin")
+        && actual.get("prefix") == expected.get("prefix")
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn every_shared_agent_case_lists_exactly_the_expected_entries() {
+    let file: Value = serde_json::from_str(AGENT_CASES).unwrap();
+    let cases = file["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 15, "案例數量變了:新增或刪除案例要同步這個數字");
+    let mut failures = Vec::new();
+    for case in cases {
+        let fixture = Fixture::start_with_agent(case["agent"].as_str().unwrap()).await;
+        materialize(&fixture, case);
+        let reply = fixture.slash_list_per_agent_for("w1:p1").await;
+        let expected = case["expected"].as_array().unwrap();
+        let actual = reply["commands"].as_array().unwrap();
+        let disabled = case.get("expected_disabled_plugins").cloned().unwrap_or(json!([]));
+        let same = actual.len() == expected.len()
+            && actual.iter().zip(expected).all(|(actual, expected)| entry_matches(actual, expected))
+            && reply["agent"] == case["expected_agent"]
+            && reply["disabled_plugins"] == disabled
+            && reply["truncated"] == false;
+        if !same {
+            failures.push(format!("{}\n  實際 {}\n  期望 {}", case["name"], reply, case["expected"]));
+        }
+    }
+    assert!(failures.is_empty(), "{} 個案例不符:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// 錄下的 agy 1.6.1 `/` 選單裡,使用者 skill 的名稱與說明,逐項寫成 ~/.agents/skills 後主機必須原樣列出。
+#[cfg(unix)]
+#[tokio::test]
+async fn the_recorded_antigravity_user_skills_are_all_listed_with_their_summaries() {
+    let file: Value = serde_json::from_str(AGENT_CASES).unwrap();
+    let recorded = file["antigravity_recorded_user_skills"].as_array().unwrap();
+    assert_eq!(recorded.len(), 51);
+    let fixture = Fixture::start_with_agent("agy").await;
+    for skill in recorded {
+        let name = skill["name"].as_str().unwrap();
+        // 說明含冒號、引號時 frontmatter 要加引號;錄製的說明是選單顯示的單行文字。
+        let description = skill["description"].as_str().unwrap().replace('"', "'");
+        fixture.write(
+            &format!(".agents/skills/{name}/SKILL.md"),
+            &format!("---\nname: {name}\ndescription: \"{description}\"\n---\nbody\n"),
+        );
+    }
+    let reply = fixture.slash_list_per_agent_for("w1:p1").await;
+    let mut expected: Vec<(String, String)> = recorded
+        .iter()
+        .map(|skill| {
+            (
+                skill["name"].as_str().unwrap().to_owned(),
+                skill["description"].as_str().unwrap().replace('"', "'"),
+            )
+        })
+        .collect();
+    expected.sort();
+    let actual: Vec<(String, String)> = reply["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|command| (command["name"].as_str().unwrap().to_owned(), command["summary"].as_str().unwrap().to_owned()))
+        .collect();
+    assert_eq!(actual, expected);
+    assert!(reply["commands"].as_array().unwrap().iter().all(|command| command["source"] == "user"));
+}
+
+#[tokio::test]
+async fn the_welcome_advertises_slash_list_agents() {
+    let fixture = Fixture::start().await;
+    let mut client = TestClient::connect(&fixture.service).await;
+    let welcome = client.request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1})).await;
+    let features = welcome["features"].as_array().unwrap();
+    assert!(features.iter().any(|feature| feature == "slash_list_agents"), "{welcome}");
+}
+
+#[tokio::test]
+async fn claude_replies_are_unchanged_and_say_claude_code() {
+    let fixture = Fixture::start_with_agent("claude").await;
+    fixture.write(".claude/commands/mine.md", "---\ndescription: mine\n---\n");
+    fixture.write(".agents/skills/not-for-claude/SKILL.md", "---\nname: not-for-claude\ndescription: x\n---\n");
+
+    let reply = fixture.slash_list_per_agent_for("w1:p1").await;
+
+    assert_eq!(names(&reply), ["mine"]);
+    assert_eq!(reply["agent"], "claude_code");
+    assert!(reply["commands"][0].get("prefix").is_none());
+}
+
+#[tokio::test]
+async fn a_pane_of_another_agent_kind_still_gets_claudes_list() {
+    let fixture = Fixture::start_with_agent("pi").await;
+    fixture.write(".claude/commands/mine.md", "---\ndescription: mine\n---\n");
+
+    let reply = fixture.slash_list_per_agent_for("w1:p1").await;
+
+    assert_eq!(names(&reply), ["mine"], "舊行為:不是 Codex／Antigravity 的 Pane 照舊回 Claude 的清單");
+    assert_eq!(reply["agent"], "claude_code");
+}
+
+/// 舊版 app 不認得 prefix 與依 Agent 分的清單:沒帶 `per_agent` 時,Codex、Antigravity 的 Pane 照舊回 Claude 的清單,
+/// 不帶 `agent`、不帶 `prefix`(帶了 `/名稱` 點了也沒用)。
+#[tokio::test]
+async fn without_per_agent_a_codex_or_antigravity_pane_still_gets_claudes_list() {
+    for agent in ["codex", "agy"] {
+        let fixture = Fixture::start_with_agent(agent).await;
+        fixture.write(".claude/commands/mine.md", "---\ndescription: mine\n---\n");
+        fixture.write(".agents/skills/agent-skill/SKILL.md", "---\nname: agent-skill\ndescription: x\n---\n");
+        fixture.write(".codex/skills/codex-skill/SKILL.md", "---\nname: codex-skill\ndescription: x\n---\n");
+
+        let reply = fixture.slash_list_for("w1:p1").await;
+
+        assert_eq!(names(&reply), ["mine"], "{agent}");
+        assert!(reply.get("agent").is_none(), "{agent}: {reply}");
+        assert!(reply["commands"][0].get("prefix").is_none(), "{agent}");
+    }
+}
+
+#[tokio::test]
+async fn per_agent_false_behaves_like_the_old_request() {
+    let fixture = Fixture::start_with_agent("codex").await;
+    fixture.write(".claude/commands/mine.md", "---\ndescription: mine\n---\n");
+    let mut client = TestClient::connect(&fixture.service).await;
+    client.request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1})).await;
+    let reply = client
+        .request(json!({"type": "slash.list", "request_id": "s1", "pane_id": "w1:p1", "per_agent": false}))
+        .await;
+    assert_eq!(names(&reply), ["mine"]);
+    assert!(reply.get("agent").is_none());
 }

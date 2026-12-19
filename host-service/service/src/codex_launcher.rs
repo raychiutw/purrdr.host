@@ -95,6 +95,14 @@ if [ "${HERDR_ENV:-}" = "1" ] || [ -n "${HERDR_PANE_ID:-}" ]; then
 fi
 # macOS 且 Codex 的標題已設定含 thread-id(ADR-0028)才連共用 daemon;其餘一律 --no-daemon。
 # 上次啟動後標題沒出現 thread ID 會留下標記檔,設定或 Codex 比標記新(使用者改了設定、升了版)才再試一次。
+# 看標題的期限(秒):PURRDR_CODEX_TITLE_WAIT 不是純數字就用預設 30。獨立成函式,測試可單獨驗證算出的值。
+title_wait_seconds() {
+  wait_value=${PURRDR_CODEX_TITLE_WAIT:-30}
+  case $wait_value in
+    ''|*[!0-9]*) wait_value=30 ;;
+  esac
+  printf '%s' "$wait_value"
+}
 state_directory="$HOME/.purrdr/codex-launcher"
 marker="$state_directory/title-unverified"
 share_daemon=
@@ -137,10 +145,7 @@ if [ -z "$seen_no_daemon" ] && [ -n "$in_pane" ]; then
     # 連共用 daemon 的前提是標題帶 thread ID:啟動後在背景最多看 PURRDR_CODEX_TITLE_WAIT 秒(預設 30),
     # 標題仍沒有可解析的 thread ID 就寫標記檔,下次啟動回到 --no-daemon。Codex 先結束、pane 不見或找不到 herdr 都不下結論。
     launcher_pid=$$
-    wait_seconds=${PURRDR_CODEX_TITLE_WAIT:-30}
-    case $wait_seconds in
-      ''|*[!0-9]*) wait_seconds=30 ;;
-    esac
+    wait_seconds=$(title_wait_seconds)
     (
       elapsed=0
       while :; do

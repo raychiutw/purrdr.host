@@ -1,0 +1,166 @@
+{
+  "description": "Codex 0.178 非同步提問的回覆(raychiutw/purrdr.host#395、purrdr.ios spec #1401):使用者訊息 <send_user_message_question_reply> 包的 JSON,主機解析成與 AskUserQuestion 同形狀的 toolResult 片段(callId 取自 questionItemId,outcome、answers〔question、selected、custom〕),不再以使用者文字出現。lines 是對話紀錄原始行,expected 是最後一則訊息的全部 toolResult 片段的 callId、outcome、answers(沒有就不帶)。自行輸入要靠同一份紀錄裡的提問呼叫選項判斷;看不到呼叫時一律當作所選。看不懂回 unknown 並記診斷。 request_user_input_async 立刻回的 {\"accepted\":true} 不帶任何資訊,主機不送成 toolResult:答案回來前這個呼叫沒有結果,答案以回覆那則結構化 toolResult 當唯一結果(每個呼叫恰好一個 toolResult,expected 是整段 lines 解析出的全部 toolResult 片段)。 判斷是不是回覆看 <send_user_message_question_reply> 包裝標籤:內文是物件陣列、或壞掉卻含 questionItemId 的才是回覆;其他(舊格式純文字、[draft] 這類)是一般使用者文字。看不懂的 unknown 盡量帶 callId(從任一筆認得出的 questionItemId)。輸出恰好是 {\"accepted\":true} 的結果一律不送,查不到呼叫名稱時也成立。",
+  "cases": [
+    {
+      "name": "單選:選了選項",
+      "lines": [
+        "{\"timestamp\": \"2026-12-19T14:45:58.414Z\", \"ordinal\": 31, \"type\": \"response_item\", \"payload\": {\"type\": \"function_call\", \"status\": \"completed\", \"id\": \"fc_fixture0002\", \"name\": \"request_user_input_async\", \"arguments\": \"{\\\"questions\\\":[{\\\"title\\\":\\\"Which pet do you prefer?\\\",\\\"options\\\":[\\\"Cat\\\",\\\"Dog\\\",\\\"Fish\\\"]}]}\", \"call_id\": \"call_fixture0002\"}}",
+        "{\"timestamp\": \"2026-12-19T14:45:58.461Z\", \"ordinal\": 34, \"type\": \"response_item\", \"payload\": {\"type\": \"function_call_output\", \"id\": \"fco_00000000-0000-4000-8000-000000000007\", \"call_id\": \"call_fixture0002\", \"output\": \"{\\\"accepted\\\":true}\"}}",
+        "{\"timestamp\": \"2026-12-19T14:46:34.893Z\", \"ordinal\": 43, \"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"id\": \"msg_x\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"<send_user_message_question_reply>\\n[{\\\"answer\\\":\\\"Dog\\\",\\\"question\\\":\\\"Which pet do you prefer?\\\",\\\"questionItemId\\\":\\\"[\\\\\\\"request_user_input_async\\\\\\\",\\\\\\\"call_fixture0002\\\\\\\",0]\\\"}]\\n</send_user_message_question_reply>\"}]}}"
+      ],
+      "expected": [
+        {
+          "callId": "call_fixture0002",
+          "outcome": "answered",
+          "answers": [
+            {
+              "question": "Which pet do you prefer?",
+              "selected": [
+                "Dog"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "自行輸入:答案不是任何選項(錄製 0.178.0)",
+      "lines": [
+        "{\"timestamp\": \"2026-12-19T14:47:05.190Z\", \"ordinal\": 55, \"type\": \"response_item\", \"payload\": {\"type\": \"function_call\", \"status\": \"completed\", \"id\": \"fc_fixture0004\", \"name\": \"request_user_input_async\", \"arguments\": \"{\\\"questions\\\":[{\\\"title\\\":\\\"Which city?\\\",\\\"options\\\":[\\\"Taipei\\\",\\\"Tainan\\\"]},{\\\"title\\\":\\\"Which day?\\\",\\\"options\\\":[\\\"Saturday\\\",\\\"Sunday\\\"]}]}\", \"call_id\": \"call_fixture0004\"}}",
+        "{\"timestamp\": \"2026-12-19T14:47:05.224Z\", \"ordinal\": 58, \"type\": \"response_item\", \"payload\": {\"type\": \"function_call_output\", \"id\": \"fco_00000000-0000-4000-8000-000000000012\", \"call_id\": \"call_fixture0004\", \"output\": \"{\\\"accepted\\\":true}\"}}",
+        "{\"timestamp\": \"2026-12-19T14:46:34.893Z\", \"ordinal\": 43, \"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"id\": \"msg_x\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"<send_user_message_question_reply>\\n[{\\\"answer\\\":\\\"Kaohsiung, via HSR\\\",\\\"question\\\":\\\"Which city?\\\",\\\"questionItemId\\\":\\\"[\\\\\\\"request_user_input_async\\\\\\\",\\\\\\\"call_fixture0004\\\\\\\",0]\\\"}]\\n</send_user_message_question_reply>\"}]}}"
+      ],
+      "expected": [
+        {
+          "callId": "call_fixture0004",
+          "outcome": "answered",
+          "answers": [
+            {
+              "question": "Which city?",
+              "selected": [],
+              "custom": "Kaohsiung, via HSR"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "多題:一則回覆多筆(依錄製的單題回覆格式組成)",
+      "lines": [
+        "{\"timestamp\": \"2026-12-19T14:47:05.190Z\", \"ordinal\": 55, \"type\": \"response_item\", \"payload\": {\"type\": \"function_call\", \"status\": \"completed\", \"id\": \"fc_fixture0004\", \"name\": \"request_user_input_async\", \"arguments\": \"{\\\"questions\\\":[{\\\"title\\\":\\\"Which city?\\\",\\\"options\\\":[\\\"Taipei\\\",\\\"Tainan\\\"]},{\\\"title\\\":\\\"Which day?\\\",\\\"options\\\":[\\\"Saturday\\\",\\\"Sunday\\\"]}]}\", \"call_id\": \"call_fixture0004\"}}",
+        "{\"timestamp\": \"2026-12-19T14:47:05.224Z\", \"ordinal\": 58, \"type\": \"response_item\", \"payload\": {\"type\": \"function_call_output\", \"id\": \"fco_00000000-0000-4000-8000-000000000012\", \"call_id\": \"call_fixture0004\", \"output\": \"{\\\"accepted\\\":true}\"}}",
+        "{\"timestamp\": \"2026-12-19T14:46:34.893Z\", \"ordinal\": 43, \"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"id\": \"msg_x\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"<send_user_message_question_reply>\\n[{\\\"answer\\\":\\\"Taipei\\\",\\\"question\\\":\\\"Which city?\\\",\\\"questionItemId\\\":\\\"[\\\\\\\"request_user_input_async\\\\\\\",\\\\\\\"call_fixture0004\\\\\\\",0]\\\"},{\\\"answer\\\":\\\"Sunday\\\",\\\"question\\\":\\\"Which day?\\\",\\\"questionItemId\\\":\\\"[\\\\\\\"request_user_input_async\\\\\\\",\\\\\\\"call_fixture0004\\\\\\\",1]\\\"}]\\n</send_user_message_question_reply>\"}]}}"
+      ],
+      "expected": [
+        {
+          "callId": "call_fixture0004",
+          "outcome": "answered",
+          "answers": [
+            {
+              "question": "Which city?",
+              "selected": [
+                "Taipei"
+              ]
+            },
+            {
+              "question": "Which day?",
+              "selected": [
+                "Sunday"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "視窗從回覆開始、看不到提問呼叫:無法區分選項與自行輸入,一律當作所選",
+      "lines": [
+        "{\"timestamp\": \"2026-12-19T14:46:34.893Z\", \"ordinal\": 43, \"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"id\": \"msg_x\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"<send_user_message_question_reply>\\n[{\\\"answer\\\":\\\"Dog\\\",\\\"question\\\":\\\"Which pet do you prefer?\\\",\\\"questionItemId\\\":\\\"[\\\\\\\"request_user_input_async\\\\\\\",\\\\\\\"call_fixture0002\\\\\\\",0]\\\"}]\\n</send_user_message_question_reply>\"}]}}"
+      ],
+      "expected": [
+        {
+          "callId": "call_fixture0002",
+          "outcome": "answered",
+          "answers": [
+            {
+              "question": "Which pet do you prefer?",
+              "selected": [
+                "Dog"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "看不懂的回覆(不是答案陣列):unknown、不帶 answers、不當成使用者文字",
+      "lines": [
+        "{\"timestamp\": \"2026-12-19T14:46:34.893Z\", \"ordinal\": 43, \"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"id\": \"msg_x\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"<send_user_message_question_reply>\\n[{\\\"oops\\\":1}]\\n</send_user_message_question_reply>\"}]}}"
+      ],
+      "expected": [
+        {
+          "outcome": "unknown"
+        }
+      ]
+    },
+    {
+      "name": "只有提問呼叫與立即回的 accepted、還沒回覆:沒有任何 toolResult(呼叫維持進行中)",
+      "lines": [
+        "{\"timestamp\": \"2026-12-19T14:45:58.414Z\", \"ordinal\": 31, \"type\": \"response_item\", \"payload\": {\"type\": \"function_call\", \"status\": \"completed\", \"id\": \"fc_fixture0002\", \"name\": \"request_user_input_async\", \"arguments\": \"{\\\"questions\\\":[{\\\"title\\\":\\\"Which pet do you prefer?\\\",\\\"options\\\":[\\\"Cat\\\",\\\"Dog\\\",\\\"Fish\\\"]}]}\", \"call_id\": \"call_fixture0002\"}}",
+        "{\"timestamp\": \"2026-12-19T14:45:58.461Z\", \"ordinal\": 34, \"type\": \"response_item\", \"payload\": {\"type\": \"function_call_output\", \"id\": \"fco_00000000-0000-4000-8000-000000000007\", \"call_id\": \"call_fixture0002\", \"output\": \"{\\\"accepted\\\":true}\"}}"
+      ],
+      "expected": []
+    },
+    {
+      "name": "只有 accepted、查不到呼叫(視窗外且沒有回頭查的來源):輸出恰好是 accepted 的結果一律不送",
+      "lines": [
+        "{\"timestamp\": \"2026-12-19T14:45:58.461Z\", \"ordinal\": 34, \"type\": \"response_item\", \"payload\": {\"type\": \"function_call_output\", \"id\": \"fco_00000000-0000-4000-8000-000000000007\", \"call_id\": \"call_fixture0002\", \"output\": \"{\\\"accepted\\\":true}\"}}"
+      ],
+      "expected": []
+    },
+    {
+      "name": "看不懂的回覆但認得出是哪個呼叫(缺 question 欄位):unknown 仍帶 callId",
+      "lines": [
+        "{\"timestamp\": \"2026-12-19T14:46:34.893Z\", \"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"<send_user_message_question_reply>\\n[{\\\"answer\\\":\\\"Dog\\\",\\\"questionItemId\\\":\\\"[\\\\\\\"request_user_input_async\\\\\\\",\\\\\\\"call_fixture0002\\\\\\\",0]\\\"}]\\n</send_user_message_question_reply>\"}]}}"
+      ],
+      "expected": [
+        {
+          "callId": "call_fixture0002",
+          "outcome": "unknown"
+        }
+      ]
+    },
+    {
+      "name": "內容分成多個文字區塊、包裝標籤跨區塊:仍是結構化回覆",
+      "lines": [
+        "{\"timestamp\": \"2026-12-19T14:45:58.414Z\", \"ordinal\": 31, \"type\": \"response_item\", \"payload\": {\"type\": \"function_call\", \"status\": \"completed\", \"id\": \"fc_fixture0002\", \"name\": \"request_user_input_async\", \"arguments\": \"{\\\"questions\\\":[{\\\"title\\\":\\\"Which pet do you prefer?\\\",\\\"options\\\":[\\\"Cat\\\",\\\"Dog\\\",\\\"Fish\\\"]}]}\", \"call_id\": \"call_fixture0002\"}}",
+        "{\"timestamp\": \"2026-12-19T14:46:34.893Z\", \"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"<send_user_message_question_reply>\\n\"}, {\"type\": \"input_text\", \"text\": \"[{\\\"answer\\\":\\\"Dog\\\",\\\"question\\\":\\\"Which pet do you prefer?\\\",\\\"questionItemId\\\":\\\"[\\\\\\\"request_user_input_async\\\\\\\",\\\\\\\"call_fixture0002\\\\\\\",0]\\\"}]\\n</send_user_message_question_reply>\"}]}}"
+      ],
+      "expected": [
+        {
+          "callId": "call_fixture0002",
+          "outcome": "answered",
+          "answers": [
+            {
+              "question": "Which pet do you prefer?",
+              "selected": [
+                "Dog"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "壞掉的 JSON 但含 questionItemId:unknown(認不出呼叫就不帶 callId)",
+      "lines": [
+        "{\"timestamp\": \"2026-12-19T14:46:34.893Z\", \"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"<send_user_message_question_reply>\\n[{\\\"answer\\\":\\\"Dog\\\",\\\"questionItemId\\\":\\\"x\\\"\\n</send_user_message_question_reply>\"}]}}"
+      ],
+      "expected": [
+        {
+          "outcome": "unknown"
+        }
+      ]
+    }
+  ]
+}

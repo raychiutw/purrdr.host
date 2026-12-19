@@ -3530,6 +3530,213 @@
         "{\"timestamp\":\"2026-12-02T05:00:00.000Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"<turn_aborted>\\nThe user interrupted the previous turn on purpose.\\n</turn_aborted>\"}]}}"
       ],
       "messages": []
+    },
+    {
+      "name": "Antigravity:錄製的 agy 1.6.1 提問對話(結果 step 多一行 Duration,不顯示)",
+      "agent": "antigravity",
+      "lines": [
+        "{\"step_index\": 0, \"source\": \"USER_EXPLICIT\", \"type\": \"USER_INPUT\", \"status\": \"DONE\", \"created_at\": \"2026-12-19T14:42:23Z\", \"content\": \"<USER_REQUEST>\\nUse the ask_question tool exactly once to ask me one single-select question: \\\"Which pet do you prefer?\\\" with options \\\"Cat\\\", \\\"Dog\\\", \\\"Fish\\\". Do nothing else; after I answer, just reply with my answer.\\n</USER_REQUEST>\\n<ADDITIONAL_METADATA>\\nThe current local time is: 2026-12-19T22:42:23+08:00.\\n</ADDITIONAL_METADATA>\\n<USER_SETTINGS_CHANGE>\\nThe user changed setting `Model Selection` from None to Gemini Neon (Medium). No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\\n</USER_SETTINGS_CHANGE>\"}",
+        "{\"step_index\": 1, \"source\": \"MODEL\", \"type\": \"PLANNER_RESPONSE\", \"status\": \"DONE\", \"created_at\": \"2026-12-19T14:42:23Z\", \"model\": \"gemini-4-neon-medium\", \"input_tokens\": 13084, \"cache_read_tokens\": 0, \"output_tokens\": 161, \"tool_calls\": [{\"name\": \"ask_question\", \"args\": {\"questions\": \"[{\\\"is_multi_select\\\":false,\\\"options\\\":[\\\"Cat\\\",\\\"Dog\\\",\\\"Fish\\\"],\\\"question\\\":\\\"Which pet do you prefer?\\\"}]\"}}]}",
+        "{\"step_index\": 2, \"source\": \"MODEL\", \"type\": \"GENERIC\", \"status\": \"DONE\", \"created_at\": \"2026-12-19T14:42:28Z\", \"content\": \"Created At: 2026-12-19T22:42:28+08:00\\nCompleted At: 2026-12-19T22:42:49+08:00\\nDuration: 20s\\nA1: Dog\"}",
+        "{\"step_index\": 3, \"source\": \"MODEL\", \"type\": \"PLANNER_RESPONSE\", \"status\": \"DONE\", \"created_at\": \"2026-12-19T14:42:49Z\", \"model\": \"gemini-4-neon-medium\", \"input_tokens\": 13276, \"cache_read_tokens\": 0, \"output_tokens\": 24, \"content\": \"Dog\"}"
+      ],
+      "messages": [
+        {
+          "id": "agy:2026-12-19T14:42:23Z:0",
+          "role": "user",
+          "date": "2026-12-19T14:42:23.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "Use the ask_question tool exactly once to ask me one single-select question: \"Which pet do you prefer?\" with options \"Cat\", \"Dog\", \"Fish\". Do nothing else; after I answer, just reply with my answer."
+            }
+          ]
+        },
+        {
+          "id": "agy:2026-12-19T14:42:23Z:1",
+          "role": "assistant",
+          "date": "2026-12-19T14:42:23.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "toolCall",
+              "id": "agy-1:0",
+              "name": "ask_question",
+              "input": "questions: [{\"is_multi_select\":false,\"options\":[\"Cat\",\"Dog\",\"Fish\"],\"question\":\"Which pet do you prefer?\"}]"
+            }
+          ]
+        },
+        {
+          "id": "agy:2026-12-19T14:42:28Z:2",
+          "role": "user",
+          "date": "2026-12-19T14:42:28.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "toolResult",
+              "callId": "agy-1:0",
+              "text": "A1: Dog",
+              "isError": false
+            }
+          ]
+        },
+        {
+          "id": "agy:2026-12-19T14:42:49Z:3",
+          "role": "assistant",
+          "date": "2026-12-19T14:42:49.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "Dog"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Codex:錄製的 0.178.0 非同步提問(request_user_input_async 立刻回 accepted〔不送出〕、答案以問題回覆的使用者訊息回來、主機排成結構化的 toolResult〔#395〕;task_started／task_complete 不顯示)",
+      "agent": "codex",
+      "lines": [
+        "{\"timestamp\": \"2026-12-19T14:45:56.857Z\", \"ordinal\": 25, \"type\": \"event_msg\", \"payload\": {\"type\": \"task_started\", \"turn_attribution\": {\"turn_id\": \"00000000-0000-4000-8000-000000000005\", \"turn_trigger\": \"user\", \"parent_turn_id\": null, \"initiating_agent_path\": null, \"root_turn_id\": \"00000000-0000-4000-8000-000000000005\"}, \"turn_id\": \"00000000-0000-4000-8000-000000000005\", \"root_turn_id\": \"00000000-0000-4000-8000-000000000005\", \"started_at\": 1797691556, \"model_context_window\": 258400, \"collaboration_mode_kind\": \"plan\"}}",
+        "{\"timestamp\": \"2026-12-19T14:45:56.995Z\", \"ordinal\": 29, \"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"id\": \"msg_00000000-0000-4000-8000-000000000006\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"Use the request_user_input tool exactly once to ask me one single-select question: \\\"Which pet do you prefer?\\\" with options \\\"Cat\\\", \\\"Dog\\\", \\\"Fish\\\". Do nothing else; after I answer, reply with my answer.\"}]}}",
+        "{\"timestamp\": \"2026-12-19T14:45:58.414Z\", \"ordinal\": 31, \"type\": \"response_item\", \"payload\": {\"type\": \"function_call\", \"status\": \"completed\", \"id\": \"fc_fixture0002\", \"name\": \"request_user_input_async\", \"arguments\": \"{\\\"questions\\\":[{\\\"title\\\":\\\"Which pet do you prefer?\\\",\\\"options\\\":[\\\"Cat\\\",\\\"Dog\\\",\\\"Fish\\\"]}]}\", \"call_id\": \"call_fixture0002\"}}",
+        "{\"timestamp\": \"2026-12-19T14:45:58.461Z\", \"ordinal\": 34, \"type\": \"response_item\", \"payload\": {\"type\": \"function_call_output\", \"id\": \"fco_00000000-0000-4000-8000-000000000007\", \"call_id\": \"call_fixture0002\", \"output\": \"{\\\"accepted\\\":true}\"}}",
+        "{\"timestamp\": \"2026-12-19T14:46:00.044Z\", \"ordinal\": 38, \"type\": \"response_item\", \"payload\": {\"type\": \"function_call\", \"status\": \"completed\", \"id\": \"fc_fixture0003\", \"name\": \"sleep\", \"namespace\": \"clock\", \"arguments\": \"{\\\"duration_ms\\\":43200000}\", \"call_id\": \"call_fixture0003\"}}",
+        "{\"timestamp\": \"2026-12-19T14:46:34.869Z\", \"ordinal\": 41, \"type\": \"response_item\", \"payload\": {\"type\": \"function_call_output\", \"id\": \"fco_00000000-0000-4000-8000-000000000008\", \"call_id\": \"call_fixture0003\", \"output\": \"Wall time: 34.7568 seconds\\nSleep interrupted by new input.\"}}",
+        "{\"timestamp\": \"2026-12-19T14:46:34.893Z\", \"ordinal\": 43, \"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"id\": \"msg_00000000-0000-4000-8000-000000000009\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"<send_user_message_question_reply>\\n[{\\\"answer\\\":\\\"Dog\\\",\\\"question\\\":\\\"Which pet do you prefer?\\\",\\\"questionItemId\\\":\\\"[\\\\\\\"request_user_input_async\\\\\\\",\\\\\\\"call_fixture0002\\\\\\\",0]\\\"}]\\n</send_user_message_question_reply>\"}]}}",
+        "{\"timestamp\": \"2026-12-19T14:46:36.131Z\", \"ordinal\": 46, \"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"status\": \"completed\", \"id\": \"msg_fixture0002\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Dog\", \"annotations\": [], \"logprobs\": []}], \"phase\": \"final_answer\"}}"
+      ],
+      "messages": [
+        {
+          "id": "codex:2026-12-19T14:45:56.995Z:cef69c423a9b423e",
+          "role": "user",
+          "date": "2026-12-19T14:45:56.995Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "Use the request_user_input tool exactly once to ask me one single-select question: \"Which pet do you prefer?\" with options \"Cat\", \"Dog\", \"Fish\". Do nothing else; after I answer, reply with my answer."
+            }
+          ]
+        },
+        {
+          "id": "codex:2026-12-19T14:45:58.414Z:38c4f08fbdffe87c",
+          "role": "assistant",
+          "date": "2026-12-19T14:45:58.414Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "toolCall",
+              "id": "call_fixture0002",
+              "name": "request_user_input_async",
+              "input": "questions: [{\"options\":[\"Cat\",\"Dog\",\"Fish\"],\"title\":\"Which pet do you prefer?\"}]"
+            }
+          ]
+        },
+        {
+          "id": "codex:2026-12-19T14:46:00.044Z:bb184f338b61ad8b",
+          "role": "assistant",
+          "date": "2026-12-19T14:46:00.044Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "toolCall",
+              "id": "call_fixture0003",
+              "name": "sleep",
+              "input": "duration_ms: 43200000"
+            }
+          ]
+        },
+        {
+          "id": "codex:2026-12-19T14:46:34.869Z:b78648c8a6fd1854",
+          "role": "user",
+          "date": "2026-12-19T14:46:34.869Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "toolResult",
+              "callId": "call_fixture0003",
+              "text": "Wall time: 34.7568 seconds\nSleep interrupted by new input.",
+              "isError": false
+            }
+          ]
+        },
+        {
+          "id": "codex:2026-12-19T14:46:34.893Z:246e92b8e4ce50bc",
+          "role": "user",
+          "date": "2026-12-19T14:46:34.893Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "toolResult",
+              "callId": "call_fixture0002",
+              "text": "Dog",
+              "isError": false,
+              "answers": [
+                {
+                  "question": "Which pet do you prefer?",
+                  "selected": [
+                    "Dog"
+                  ]
+                }
+              ],
+              "outcome": "answered"
+            }
+          ]
+        },
+        {
+          "id": "codex:2026-12-19T14:46:36.131Z:88e22c11dbc2dd0c",
+          "role": "assistant",
+          "date": "2026-12-19T14:46:36.131Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "text",
+              "text": "Dog"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Antigravity:工具輸出本身第一行是 Duration: …(前面沒有 Created At／Completed At 標頭)要保留",
+      "agent": "antigravity",
+      "lines": [
+        "{\"step_index\": 1, \"source\": \"MODEL\", \"type\": \"PLANNER_RESPONSE\", \"status\": \"DONE\", \"created_at\": \"2026-12-19T14:42:23Z\", \"model\": \"gemini-4-neon-medium\", \"input_tokens\": 13084, \"cache_read_tokens\": 0, \"output_tokens\": 161, \"tool_calls\": [{\"name\": \"ask_question\", \"args\": {\"questions\": \"[{\\\"is_multi_select\\\":false,\\\"options\\\":[\\\"Cat\\\",\\\"Dog\\\",\\\"Fish\\\"],\\\"question\\\":\\\"Which pet do you prefer?\\\"}]\"}}]}",
+        "{\"step_index\":2,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"DONE\",\"created_at\":\"2026-12-19T14:42:28Z\",\"content\":\"Duration: 3s\\nreal output line\"}"
+      ],
+      "messages": [
+        {
+          "id": "agy:2026-12-19T14:42:23Z:1",
+          "role": "assistant",
+          "date": "2026-12-19T14:42:23.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "toolCall",
+              "id": "agy-1:0",
+              "name": "ask_question",
+              "input": "questions: [{\"is_multi_select\":false,\"options\":[\"Cat\",\"Dog\",\"Fish\"],\"question\":\"Which pet do you prefer?\"}]"
+            }
+          ]
+        },
+        {
+          "id": "agy:2026-12-19T14:42:28Z:2",
+          "role": "user",
+          "date": "2026-12-19T14:42:28.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "toolResult",
+              "callId": "agy-1:0",
+              "text": "Duration: 3s\nreal output line",
+              "isError": false
+            }
+          ]
+        }
+      ]
     }
   ]
 }

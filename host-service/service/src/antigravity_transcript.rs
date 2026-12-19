@@ -129,12 +129,21 @@ fn arguments(call: &Map<String, Value>) -> Map<String, Value> {
         .collect()
 }
 
-/// 去掉開頭的 `Created At: …`／`Completed At: …` 行,CRLF 換成 LF,再修剪。
+/// 去掉開頭的結果標頭:`Created At: …`／`Completed At: …`,以及緊接其後的 `Duration: …`(1.6.1 起才有)行;CRLF 換成 LF,再修剪。
+/// `Duration:` 只在標頭區塊內才算標頭,工具輸出本身第一行剛好是 `Duration: …` 時要保留。
 fn output(content: &str) -> String {
     let normalized = content.replace("\r\n", "\n");
+    let mut in_header = false;
+    let mut duration_seen = false;
     let lines: Vec<&str> = normalized
         .split('\n')
-        .skip_while(|line| line.starts_with("Created At: ") || line.starts_with("Completed At: "))
+        .skip_while(|line| {
+            let timestamp = line.starts_with("Created At: ") || line.starts_with("Completed At: ");
+            let duration = in_header && !duration_seen && line.starts_with("Duration: ");
+            in_header = in_header || timestamp;
+            duration_seen = duration_seen || duration;
+            timestamp || duration
+        })
         .collect();
     lines.join("\n").trim().to_owned()
 }

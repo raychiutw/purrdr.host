@@ -154,13 +154,39 @@ fn a_rewind_while_a_prompt_is_held_restarts() {
 }
 
 #[test]
-fn a_window_never_holds_back_its_last_prompt() {
+fn a_window_holds_its_last_prompt_until_the_note_or_settle() {
     let lines = [image_prompt("p1", None, "pr1")];
     let mut transcript = claude();
 
     let feed = transcript.feed(Span::Window, &refs(&lines));
 
+    assert!(feed.messages.is_empty(), "註記可能還沒寫進檔案,視窗尾端的 prompt 要扣住");
+    assert_eq!(feed.resume, Resume::Line(0));
+    let settled = transcript.settle();
+    assert_eq!(settled.len(), 1, "註記永遠不來也終究會放出");
+    assert_eq!(settled[0].1.id, "p1");
+}
+
+#[test]
+fn feed_complete_releases_the_trailing_prompt() {
+    let lines = [image_prompt("p1", None, "pr1")];
+    let mut transcript = claude();
+
+    let messages = transcript.feed_complete(&refs(&lines));
+
+    assert_eq!(messages.len(), 1);
+    assert!(!transcript.has_held());
+}
+
+#[test]
+fn a_window_prompt_followed_by_its_note_in_the_same_window_is_merged() {
+    let lines = [image_prompt("p1", None, "pr1"), image_note("n1", "p1", "pr1", NOTE_PATH)];
+    let mut transcript = claude();
+
+    let feed = transcript.feed(Span::Window, &refs(&lines));
+
     assert_eq!(ids(&feed), ["p1"]);
+    assert_eq!(texts(&feed.messages[0].1), [PROMPT_TEXT, NOTE_TEXT, "images:1"]);
     assert_eq!(feed.resume, Resume::End);
 }
 
@@ -225,4 +251,72 @@ fn declined_question_is_recognized_when_call_and_result_arrive_in_different_batc
         _ => None,
     });
     assert_eq!(outcome, Some(question_result::QuestionOutcome::Declined));
+}
+
+/// 實機 Claude Code 2.1.352 出問題那則(prompt 行加 isMeta 來源註記行,`/指令` 開頭)原樣重放。
+const REAL_IMAGE_PROMPT: &str = include_str!("fixtures/claude-2.1.352-image-prompt.jsonl");
+
+fn replayed_wire() -> Vec<serde_json::Value> {
+    let lines: Vec<&str> = REAL_IMAGE_PROMPT.lines().collect();
+    let mut transcript = claude();
+    let feed = transcript.feed(Span::Append, &lines);
+    feed.messages
+        .iter()
+        .map(|(_, message)| crate::message_text::with_display_fields(message))
+        .collect()
+}
+
+#[test]
+fn real_claude_image_prompt_gets_the_path_in_uploads() {
+    let wire = replayed_wire();
+    assert_eq!(wire.len(), 1, "prompt 與註記應併成一則: {wire:#?}");
+    let uploads = &wire[0]["uploads"];
+    assert_eq!(uploads["state"], "found", "{wire:#?}");
+    assert_eq!(
+        uploads["items"][0]["path"], "/var/folders/v1/f5qymxhn70nggfvsppgwhnnh0000gn/T/purrdr-uploads-501/mxu9kkug-rq6k896f.jpg",
+        "{wire:#?}"
+    );
+    assert_eq!(uploads["text"], "/mattpocock-skills:to-spec 聊天訊息常壓增加選單 複製 選擇 分享", "{wire:#?}");
+}
+
+fn wire_of(feeds: Vec<Feed>) -> Vec<serde_json::Value> {
+    feeds
+        .iter()
+        .flat_map(|feed| feed.messages.iter())
+        .map(|(_, message)| crate::message_text::with_display_fields(message))
+        .collect()
+}
+
+#[test]
+fn real_prompt_and_note_split_across_append_batches() {
+    let lines: Vec<&str> = REAL_IMAGE_PROMPT.lines().collect();
+    let mut transcript = claude();
+    let first = transcript.feed(Span::Append, &lines[..1]);
+    let second = transcript.feed(Span::Append, &lines[1..]);
+    let wire = wire_of(vec![first, second]);
+    assert_eq!(wire.len(), 1, "{wire:#?}");
+    assert_eq!(wire[0]["uploads"]["state"], "found", "{wire:#?}");
+    assert_eq!(wire[0]["uploads"]["items"][0]["kind"], "image", "{wire:#?}");
+    assert!(wire[0]["uploads"]["items"][0]["path"].is_string(), "{wire:#?}");
+}
+
+#[test]
+fn real_prompt_alone_in_a_window_gets_the_path_once_the_note_arrives_later() {
+    // 快照只讀到 prompt、註記還沒寫進檔案:prompt 先扣住,註記晚到後路徑出現。
+    let lines: Vec<&str> = REAL_IMAGE_PROMPT.lines().collect();
+    let mut transcript = claude();
+    let mut feeds = vec![transcript.feed(Span::Window, &lines[..1])];
+    feeds.push(transcript.feed(Span::Append, &lines[1..]));
+    let wire = wire_of(feeds);
+    assert_eq!(wire.len(), 1, "{wire:#?}");
+    assert!(wire[0]["uploads"]["items"][0]["path"].is_string(), "註記晚到後,訊息沒有帶到圖片路徑: {wire:#?}");
+}
+
+#[test]
+fn real_window_with_both_lines() {
+    let lines: Vec<&str> = REAL_IMAGE_PROMPT.lines().collect();
+    let mut transcript = claude();
+    let wire = wire_of(vec![transcript.feed(Span::Window, &lines)]);
+    assert_eq!(wire[0]["uploads"]["items"][0]["kind"], "image", "{wire:#?}");
+    assert!(wire[0]["uploads"]["items"][0]["path"].is_string(), "{wire:#?}");
 }

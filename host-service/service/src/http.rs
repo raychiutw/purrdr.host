@@ -52,6 +52,8 @@ pub(crate) fn new_pair_status_limiter() -> Arc<AttemptLimiter> {
 /// 每條連線共用的依賴。
 #[derive(Clone)]
 pub(crate) struct ServiceContext {
+    /// 啟用 Agent 的登記與執行(#378)。
+    pub agent_setup: crate::agent_setup::AgentSetup,
     pub herdr: HerdrClient,
     /// herdr 狀態(snapshot 一律經這裡讀)。
     pub agent_state: crate::herdr_state::HerdrState,
@@ -344,6 +346,8 @@ async fn revoke_self(State(context): State<ServiceContext>, headers: HeaderMap) 
     .await
     {
         Ok(()) => {
+            // 撤銷的裝置不再算啟用中的裝置;它是最後一支就還原(#378)。
+            context.agent_setup.reconcile_in_background(&context.devices);
             // 撤銷的 app 金鑰立刻從房間清單移除(ADR-0032)。
             context.relay.publish_app_keys().await;
             StatusCode::NO_CONTENT.into_response()

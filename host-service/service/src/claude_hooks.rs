@@ -81,6 +81,19 @@ impl From<std::io::Error> for ClaudeHooksFailure {
     }
 }
 
+impl ClaudeHooksFailure {
+    /// 啟用 Agent 用的分類:設定檔讀不懂是 `Locked`,其餘 `Failed`。
+    pub(crate) fn item_failure(&self) -> crate::agent_setup::ItemFailure {
+        use crate::agent_setup::{ItemFailure, SetupItem::ClaudeHook as ITEM};
+        match self {
+            ClaudeHooksFailure::NotFound => ItemFailure::failed(ITEM, "not_found", "~/.claude does not exist"),
+            ClaudeHooksFailure::SettingsNotJson => ItemFailure::locked(ITEM, "settings_not_json", "Claude settings.json is not a valid JSON object"),
+            ClaudeHooksFailure::WriteFailed(message) => ItemFailure::failed(ITEM, "write_failed", message.clone()),
+            ClaudeHooksFailure::Internal(message) => ItemFailure::failed(ITEM, "internal_error", message.clone()),
+        }
+    }
+}
+
 /// Claude hook 安裝的主機端。
 #[derive(Debug, Clone)]
 pub(crate) struct ClaudeHooks {
@@ -545,4 +558,25 @@ fn remove_own_entries_from(current: &[u8]) -> Result<Option<Vec<u8>>, ClaudeHook
         object.remove("hooks");
     }
     Ok(Some(render_settings(&object)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn item_failures_are_classified_in_one_place() {
+        use crate::agent_setup::FailureKind::{Failed, Locked};
+        use crate::agent_setup::{SetupItem, tests_support::assert_classified};
+        assert_classified(
+            SetupItem::ClaudeHook,
+            vec![
+                (ClaudeHooksFailure::NotFound, Failed, "claude_not_found"),
+                (ClaudeHooksFailure::SettingsNotJson, Locked, "claude_settings_not_json"),
+                (ClaudeHooksFailure::WriteFailed("x".into()), Failed, "claude_write_failed"),
+                (ClaudeHooksFailure::Internal("x".into()), Failed, "claude_internal_error"),
+            ],
+            ClaudeHooksFailure::item_failure,
+        );
+    }
 }

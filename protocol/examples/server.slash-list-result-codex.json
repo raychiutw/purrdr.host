@@ -1,0 +1,1 @@
+{"type":"slash.list.result","request_id":"r62","commands":[{"name":"imagegen","summary":"Generate or edit raster images.","source":"user","prefix":"$"},{"name":"release-notes","summary":"Draft release notes.","source":"project","prefix":"$"}],"disabled_plugins":[],"truncated":false,"agent":"codex"}

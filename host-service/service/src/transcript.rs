@@ -955,7 +955,7 @@ fn base36(mut value: u32) -> String {
     String::from_utf8(digits).expect("base36 是 ASCII")
 }
 
-/// 對話紀錄(Claude)裡呼叫 id 對應的工具名稱:整份檔案逐行找含這個 id 的 `tool_use` 行。
+/// 對話紀錄(Claude;Codex 的 function_call 也認,#395)裡呼叫 id 對應的工具名稱:整份檔案逐行找含這個 id 的 `tool_use` 行。
 /// 只有判讀提問結果、而呼叫不在手上時才查;找不到、讀不到或 id 不合法回 `None`。
 pub(crate) fn tool_name_of_call(path: &Path, call_id: &str) -> Option<String> {
     use std::io::{BufRead, BufReader};
@@ -969,6 +969,18 @@ pub(crate) fn tool_name_of_call(path: &Path, call_id: &str) -> Option<String> {
         line.clear();
         if reader.read_until(b'\n', &mut line).ok()? == 0 {
             return None;
+        }
+        // Codex:`response_item` 的 `function_call`(`payload.call_id`、`payload.name`)。
+        if contains(&line, b"\"function_call\"") && contains(&line, call_id.as_bytes()) {
+            if let Ok(Value::Object(object)) = serde_json::from_slice::<Value>(&line)
+                && let Some(payload) = object.get("payload")
+                && payload.get("type").and_then(Value::as_str) == Some("function_call")
+                && payload.get("call_id").and_then(Value::as_str) == Some(call_id)
+                && let Some(name) = payload.get("name").and_then(Value::as_str)
+            {
+                return Some(name.to_owned());
+            }
+            continue;
         }
         if !contains(&line, b"\"tool_use\"") || !contains(&line, needle.as_bytes()) {
             continue;
