@@ -11,6 +11,7 @@ mod agent_arguments;
 mod agent_controls;
 mod agent_controls_switch;
 mod agent_integration;
+pub mod agent_setup;
 pub mod agent_kind;
 pub mod agent_observer;
 mod agent_push;
@@ -198,6 +199,8 @@ pub struct HostServiceConfig {
     pub codex_live: codex_live::CodexLiveOptions,
     /// 中繼模式(#219)的對外縫與握手層;測試換成假 relay。主機身分金鑰存不了時不啟動中繼模式，也不宣告 `relay_mode`。
     pub relay: relay::RelayRuntime,
+    /// 啟用 Agent(#378)實際安裝與還原各項設定的執行器;None 時用系統的(正式執行),測試換成記錄呼叫的替身。
+    pub agent_setup: Option<std::sync::Arc<dyn agent_setup::AgentSetupExecutor>>,
 }
 
 /// 預設埠(127.0.0.1 上)。
@@ -264,6 +267,7 @@ impl HostServiceConfig {
             approval_push: device_approval::ApprovalPush::default(),
             codex_live: codex_live::CodexLiveOptions::default(),
             relay: relay::RelayRuntime::default(),
+            agent_setup: None,
         })
     }
 }
@@ -450,7 +454,14 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         }));
     }
     let relay_control = relay::RelayControl::new(&config.state_directory, host_identity.is_some());
+    let agent_setup = agent_setup::AgentSetup::new(
+        &config.state_directory,
+        config.agent_setup.unwrap_or_else(|| {
+            std::sync::Arc::new(agent_setup::SystemAgentSetup::new(config.herdr_cli.clone(), config.transcripts.clone()))
+        }),
+    );
     let context = http::ServiceContext {
+        agent_setup,
         herdr,
         agent_state,
         observer: observer.as_ref().map(|(observer, _)| observer.clone()),

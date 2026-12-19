@@ -47,6 +47,30 @@ enum Failure {
     Internal(String),
 }
 
+/// 啟用 Agent 的單項失敗:可分類的原因碼與安全摘要。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SetupFailure {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl From<Failure> for SetupFailure {
+    fn from(failure: Failure) -> Self {
+        let (code, message) = match failure {
+            Failure::InvalidRequest(message) => ("internal_error", message.to_owned()),
+            Failure::HerdrNotFound(message) => ("agent_integration_herdr_not_found", message),
+            Failure::HerdrTooOld(message) => ("agent_integration_herdr_too_old", message),
+            Failure::AgentNotFound(message) => ("agent_integration_agent_not_found", message),
+            Failure::Unsupported(message) => ("agent_integration_unsupported", message),
+            Failure::PermissionDenied(message) => ("agent_integration_permission_denied", message),
+            Failure::Failed(message) => ("agent_integration_failed", message),
+            Failure::JournalFailed(message) => ("host_write_failed", message),
+            Failure::Internal(message) => ("internal_error", message),
+        };
+        SetupFailure { code, message }
+    }
+}
+
 // MARK: - herdr 輸出
 
 /// herdr 結束後的輸出。
@@ -424,6 +448,21 @@ impl AgentIntegration {
         self.write_journal(&journal)?;
         let after = find(self.query(&journal).await?, agent)?;
         Ok((true, None, after))
+    }
+
+    /// 啟用 Agent(`agent_setup`)用:所有整合的現況。
+    pub(crate) async fn views(&self) -> Result<Vec<IntegrationView>, SetupFailure> {
+        self.status().await.map_err(SetupFailure::from)
+    }
+
+    /// 啟用 Agent 用:安裝這種 Agent 的整合(已裝好的由呼叫端先略過)。
+    pub(crate) async fn install_for(&self, agent: &str) -> Result<IntegrationView, SetupFailure> {
+        self.install(agent).await.map_err(SetupFailure::from)
+    }
+
+    /// 啟用 Agent 用:還原這種 Agent 的整合(沒有安裝紀錄、使用者自己裝的由 `restore` 略過)。
+    pub(crate) async fn restore_for(&self, agent: &str) -> Result<(), SetupFailure> {
+        self.restore(agent).await.map(|_| ()).map_err(SetupFailure::from)
     }
 
     pub async fn handle(&self, message: ClientMessage) -> ServerMessage {

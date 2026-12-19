@@ -33,8 +33,6 @@ pub(crate) enum Event<'a> {
     /// 某裝置啟用。`incomplete`:這種 Agent 目前有沒裝好、而且補得起來的項目(重複啟用就是「再試一次」)。
     Enable { device: &'a str, agent: &'a str, incomplete: bool },
     Disable { device: &'a str, agent: &'a str },
-    /// 某裝置被撤銷(拿掉它在所有 Agent 的紀錄)。
-    Revoke { device: &'a str },
     /// 與裝置清單對帳:不在 `live`(已配對、已核准、未撤銷)裡的裝置視同被撤銷,也重送還沒還原成功的還原。
     Reconcile { live: &'a BTreeSet<String> },
     /// 還原做完了;成功才不再重試。
@@ -69,7 +67,6 @@ impl Activations {
                 if first || incomplete { vec![decision(agent, Action::Install)] } else { Vec::new() }
             }
             Event::Disable { device, agent } => self.remove(device, Some(agent)),
-            Event::Revoke { device } => self.remove(device, None),
             Event::Reconcile { live } => {
                 let departed: BTreeSet<String> = self
                     .agents
@@ -124,6 +121,7 @@ impl Activations {
     }
 
     /// 有任何裝置啟用中的 Agent。
+    #[cfg(test)]
     pub fn active_agents(&self) -> Vec<String> {
         self.agents.keys().cloned().collect()
     }
@@ -192,7 +190,12 @@ mod tests {
 
     fn run(steps: &[(Step, Vec<Decision>)]) -> Activations {
         let mut activations = Activations::default();
+        // 裝置清單:啟用過的裝置;撤銷就是從清單拿掉再對帳(同正式流程,撤銷一律經對帳)。
+        let mut devices = BTreeSet::new();
         for (index, (step, expected)) in steps.iter().enumerate() {
+            if let Step::Enable(device, _) | Step::EnableIncomplete(device, _) = step {
+                devices.insert((*device).to_owned());
+            }
             let decisions = match step {
                 Step::Enable(device, agent) => activations.apply(Event::Enable {
                     device,
@@ -205,7 +208,10 @@ mod tests {
                     incomplete: true,
                 }),
                 Step::Disable(device, agent) => activations.apply(Event::Disable { device, agent }),
-                Step::Revoke(device) => activations.apply(Event::Revoke { device }),
+                Step::Revoke(device) => {
+                    devices.remove(*device);
+                    activations.apply(Event::Reconcile { live: &devices })
+                }
             };
             assert_eq!(&decisions, expected, "第 {index} 步");
         }
