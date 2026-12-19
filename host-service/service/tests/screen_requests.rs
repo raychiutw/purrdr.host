@@ -34,6 +34,9 @@ const CLAUDE_OTHER: &str = "─────────────────�
 const CLAUDE_ASK: &str = "────────────────────────────────────────────────────────────────────────────────\n ☐ Pet\n\n│ Which pet do you prefer?\n\n❯ 1. Cat\n  2. Dog\n  3. Fish\n  4. Type something.\n────────────────────────────────────────────────────────────────────────────────\n  5. Chat about this\n\nEnter to select · ↑/↓ to navigate · Esc to cancel\n";
 const CLAUDE_MULTI: &str = "────────────────────────────────────────────────────────────────────────────────\n ←  ☐ Fruits  ✔ Submit  →\n\nWhich fruits do you want?\n\n❯ 1. [ ] Apple\n  2. [ ] Banana\n  3. [ ] Type something\n\nEnter to select · Tab/Arrow keys to navigate · Esc to cancel\n";
 const AGY_PERMISSION: &str = "\nRequesting permission for:\n   date -u\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n";
+/// 判讀不出、但有好幾行內容的提問區塊(其中一行是會變的計時)。
+const UNREADABLE_BOX: &str = "? Pick a flavor\n\nflavor box line a\nflavor box line b\nElapsed 1s\n> \n";
+
 const NOT_A_MENU: &str = "✻ Thinking about what to do next…\n\n> \n";
 
 // MARK: - 逐步放行的等待
@@ -420,7 +423,7 @@ async fn antigravity_waits_for_its_own_question_flow_before_reading_the_screen()
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unreadable_request_closes_as_answered_on_terminal_when_the_screen_stops_asking() {
     // 判讀不出的提問(terminal_only 空提問)開著;使用者在終端機答掉後畫面不再是提問、但 Pane 狀態還沒離開 blocked。
-    let fixture = Fixture::start_agent(NOT_A_MENU, "agy").await;
+    let fixture = Fixture::start_agent(UNREADABLE_BOX, "agy").await;
     let mut device = fixture.device().await;
     fixture.report("blocked");
     fixture.pacing.waiting(Pause::Settle).await;
@@ -440,6 +443,31 @@ async fn an_unreadable_request_closes_as_answered_on_terminal_when_the_screen_st
     fixture.report("working");
     let closed = next_of_type(&mut device, "agent_request.closed").await;
     assert_eq!(closed["outcome"], "answered_on_terminal", "{closed}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_request_stays_open_when_only_a_timer_line_changes() {
+    // 判讀不出的提問(terminal_only 空提問)開著;使用者在終端機答掉後畫面不再是提問、但 Pane 狀態還沒離開 blocked。
+    let fixture = Fixture::start_agent(UNREADABLE_BOX, "agy").await;
+    let mut device = fixture.device().await;
+    fixture.report("blocked");
+    fixture.pacing.waiting(Pause::Settle).await;
+    fixture.pacing.release(Pause::Settle, 1);
+    fixture.pacing.waiting(Pause::AntigravityGrace).await;
+    fixture.pacing.release(Pause::AntigravityGrace, 1);
+    fixture.pacing.release(Pause::Redetect, 2);
+    let opened = next_of_type(&mut device, "agent_request.opened").await;
+    assert_eq!(opened["agent_request"]["question"]["terminal_only"], true);
+
+    // 只有計時那一行變了,提問區塊還在,盯畫面跑一輪。
+    fixture.herdr.set_reply("pane.read", pane_read("? Pick a flavor\n\nflavor box line a\nflavor box line b\nElapsed 2s\n> \n"));
+    fixture.pacing.waiting(Pause::Watch).await;
+    fixture.pacing.release(Pause::Watch, 1);
+    fixture.pacing.entered(Pause::Watch, 2).await; // 這一輪判斷完了(已回到下一輪的等待)
+    // 之後 herdr 才回報離開 blocked:請求沒被提前收掉,第一個 closed 的原因是 gone。
+    fixture.report("working");
+    let closed = next_of_type(&mut device, "agent_request.closed").await;
+    assert_eq!(closed["outcome"], "gone", "{closed}");
 }
 
 // MARK: - 去重

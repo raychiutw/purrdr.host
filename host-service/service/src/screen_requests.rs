@@ -245,7 +245,7 @@ impl ScreenRequests {
     }
 
     /// 請求在等時盯著畫面:同一個選單(簽章相同)就繼續;選單變了或不見了就是在終端機答掉了。
-    /// `opened_text` 是判讀當時的畫面文字:判讀不出的提問(只能在終端機回答)畫面變了就視為已在終端機答掉。
+    /// `opened_text` 是判讀當時的畫面文字:判讀不出的提問(只能在終端機回答)提問區塊從畫面上消失就視為已在終端機答掉。
     async fn watch(&self, agent_request_id: &str, pane_id: &str, shown: &ScreenState, opened_text: &str) -> Watched {
         loop {
             self.pacing.pause(Pause::Watch).await;
@@ -272,8 +272,8 @@ impl ScreenRequests {
                     AgentRequestOutcome::Gone
                 };
                 self.requests.close(agent_request_id, outcome);
-            } else if shown.signature.is_none() && text != opened_text {
-                // 判讀不出的提問只能在終端機回答:畫面不再是當時那個(也沒有新選單),就是在終端機答掉了。
+            } else if shown.signature.is_none() && block_vanished(opened_text, &text) {
+                // 判讀不出的提問只能在終端機回答:判讀當時的區塊已從畫面消失(也沒有新選單),就是在終端機答掉了。
                 // 不等 Pane 離開 blocked 才以 gone 結束(app 會把 gone 的卡片留著,聊天一直顯示「到終端機回答」)。
                 self.requests.close(agent_request_id, AgentRequestOutcome::AnsweredOnTerminal);
             }
@@ -340,6 +340,18 @@ impl ScreenRequests {
             .map(|_| ())
             .map_err(|failure| AnswerError::Herdr(format!("herdr {method} failed: {failure:?}")))
     }
+}
+
+/// 判讀不出的提問沒有題目可認:以判讀當時畫面的各行(去前後空白、略過空行)當區塊特徵,
+/// 還看得到的不到一半就算消失。計時、spinner 只會動其中一兩行,不會誤判;畫面被換掉或清空才算。
+fn block_vanished(opened: &str, current: &str) -> bool {
+    let lines = |text: &str| text.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect::<HashSet<String>>();
+    let before = lines(opened);
+    if before.is_empty() {
+        return false;
+    }
+    let remaining = before.intersection(&lines(current)).count();
+    remaining * 2 < before.len()
 }
 
 /// 讀 Pane 目前可見的畫面文字。
