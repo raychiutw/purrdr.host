@@ -1077,7 +1077,12 @@ pub(crate) fn bottom_block(screen: &str) -> Vec<String> {
     let Some(last) = lines.iter().rposition(|line| is_separator(line) || is_dashed(line)) else {
         return Vec::new();
     };
-    lines[last + 1..].iter().map(|line| trimmed(line)).filter(|line| !line.is_empty()).map(str::to_owned).collect()
+    lines[last + 1..]
+        .iter()
+        .map(|line| trimmed(line))
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 fn is_separator(line: &str) -> bool {
