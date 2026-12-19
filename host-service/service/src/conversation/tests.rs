@@ -653,3 +653,71 @@ fn a_snapshot_starting_at_the_result_does_not_tag_another_tool_as_a_delegation()
 
     assert!(tool_result_part(&page).get("delegation").is_none());
 }
+
+fn codex_line(payload: Value) -> String {
+    format!(
+        "{}\n",
+        json!({"timestamp": "2026-12-19T14:46:00.000Z", "type": "response_item", "payload": payload})
+    )
+}
+
+fn codex_question_session(filler: usize) -> String {
+    let mut content = codex_line(json!({"type": "function_call", "name": "request_user_input_async", "call_id": "call_q1",
+        "arguments": "{\"questions\":[{\"title\":\"Pick?\",\"options\":[\"A\",\"B\"]}]}"}));
+    for index in 0..filler {
+        content += &codex_line(json!({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": format!("閒聊 {index}")}]}));
+    }
+    content
+}
+
+fn accepted_line() -> String {
+    codex_line(json!({"type": "function_call_output", "call_id": "call_q1", "output": "{\"accepted\":true}"}))
+}
+
+fn reply_line() -> String {
+    let body = json!([{"answer": "B", "question": "Pick?", "questionItemId": "[\"request_user_input_async\",\"call_q1\",0]"}]).to_string();
+    codex_line(
+        json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": format!("<send_user_message_question_reply>\n{body}\n</send_user_message_question_reply>")}]}),
+    )
+}
+
+fn tool_results(page: &ConversationPage) -> Vec<Value> {
+    page.messages
+        .iter()
+        .flat_map(|message| serde_json::from_str::<Value>(message).unwrap()["parts"].as_array().unwrap().clone())
+        .filter(|part| part["type"] == "toolResult")
+        .collect()
+}
+
+#[test]
+fn a_codex_snapshot_without_the_call_still_drops_the_accepted_ack() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("rollout.jsonl");
+    // 呼叫被 40 行閒聊擠出視窗,視窗裡有 accepted 與回覆。
+    std::fs::write(&path, codex_question_session(3000) + &accepted_line() + &reply_line()).unwrap();
+
+    let (page, _) = snapshot(&path, AgentKind::Codex, 2, None).unwrap();
+
+    let results = tool_results(&page);
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert_eq!(results[0]["answers"], json!([{"question": "Pick?", "selected": ["B"]}]));
+}
+
+#[test]
+fn a_codex_increment_with_the_ack_and_no_call_in_hand_keeps_the_call_pending() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("rollout.jsonl");
+    std::fs::write(&path, codex_question_session(40)).unwrap();
+    let (_, mut stream) = snapshot(&path, AgentKind::Codex, 1, None).unwrap();
+    append(&path, &accepted_line());
+
+    // 只有 accepted:沒有任何 toolResult,呼叫維持進行中。
+    if let Advance::Page(page) = advance(&path, AgentKind::Codex, &mut stream) {
+        assert!(tool_results(&page).is_empty(), "{:?}", tool_results(&page));
+    }
+    append(&path, &reply_line());
+    let Advance::Page(page) = advance(&path, AgentKind::Codex, &mut stream) else {
+        panic!("應該有增量");
+    };
+    assert_eq!(tool_results(&page).len(), 1);
+}

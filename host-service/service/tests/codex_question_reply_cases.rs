@@ -9,36 +9,54 @@ fn cases() -> Vec<Value> {
     cases["cases"].as_array().unwrap().clone()
 }
 
-/// 最後一則訊息,序列化成送給 app 的樣子。
+/// 整段解析出的全部訊息,序列化成送給 app 的樣子。
+fn messages_of(lines: &[&str]) -> Vec<Value> {
+    AgentKind::Codex
+        .parse_lines(lines.iter().copied())
+        .iter()
+        .map(|(_, message)| serde_json::to_value(message).unwrap())
+        .collect()
+}
+
 fn last_message(lines: &[&str]) -> Value {
-    let messages = AgentKind::Codex.parse_lines(lines.iter().copied());
-    serde_json::to_value(&messages.last().expect("至少有一則訊息").1).unwrap()
+    messages_of(lines).pop().expect("至少有一則訊息")
 }
 
 #[test]
-fn every_shared_case_yields_structured_tool_results() {
+fn every_shared_case_yields_exactly_the_expected_tool_results() {
     let cases = cases();
-    assert!(cases.len() >= 6);
+    assert!(cases.len() >= 7);
     for case in cases {
         let name = case["name"].as_str().unwrap();
         let lines: Vec<&str> = case["lines"].as_array().unwrap().iter().map(|line| line.as_str().unwrap()).collect();
-        let message = last_message(&lines);
-        assert_eq!(message["role"], "user", "role:{name}");
-        let parts = message["parts"].as_array().unwrap();
-        assert!(parts.iter().all(|part| part["type"] == "toolResult"), "整則都是 toolResult,沒有使用者文字:{name}");
-        let actual: Vec<Value> = parts
-            .iter()
-            .map(|part| {
+        let messages = messages_of(&lines);
+        let mut actual = Vec::new();
+        for message in &messages {
+            for part in message["parts"].as_array().unwrap() {
+                if part["type"] != "toolResult" {
+                    continue;
+                }
                 let mut shown = serde_json::Map::new();
-                for (from, to) in [("callId", "callId"), ("outcome", "outcome"), ("answers", "answers")] {
-                    if let Some(value) = part.get(from) {
-                        shown.insert(to.to_owned(), value.clone());
+                for key in ["callId", "outcome", "answers"] {
+                    if let Some(value) = part.get(key) {
+                        shown.insert(key.to_owned(), value.clone());
                     }
                 }
-                Value::Object(shown)
-            })
-            .collect();
+                actual.push(Value::Object(shown));
+            }
+        }
         assert_eq!(Value::Array(actual), case["expected"], "{name}");
+        // 回覆那則是使用者角色、整則都是 toolResult,不是使用者文字。
+        for message in messages
+            .iter()
+            .filter(|message| message["parts"].to_string().contains("\"answers\"") || message["parts"].to_string().contains("\"unknown\""))
+        {
+            assert_eq!(message["role"], "user", "role:{name}");
+            assert!(
+                message["parts"].as_array().unwrap().iter().all(|part| part["type"] == "toolResult"),
+                "整則都是 toolResult:{name}"
+            );
+        }
     }
 }
 

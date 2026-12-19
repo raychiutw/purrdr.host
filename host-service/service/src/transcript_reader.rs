@@ -349,7 +349,7 @@ impl Transcript {
 
     /// Codex 非同步提問(#395):記下提問呼叫的題目與選項;回覆裡的答案不是該題任何選項時,是自行輸入(`custom`)。
     /// 看不到呼叫(視窗從回覆開始)時維持「所選」。
-    fn annotate_codex_questions(&mut self, line: &str, produced: &mut [TranscriptMessage]) {
+    fn annotate_codex_questions(&mut self, line: &str, produced: &mut Vec<TranscriptMessage>) {
         const LIMIT: usize = 512;
         if line.contains(codex_transcript::ASYNC_QUESTION_TOOL)
             && line.contains("\"function_call\"")
@@ -387,6 +387,27 @@ impl Transcript {
             self.codex_questions.insert(call_id.to_owned(), questions);
             return;
         }
+        // 立即回的 `{"accepted":true}` 沒有任何資訊:不送成 toolResult,呼叫在答案回來前維持進行中,
+        // 答案以回覆那則結構化的 toolResult 當唯一結果(呼叫不在視窗裡時回頭查整份紀錄的工具名)。
+        for message in produced.iter_mut() {
+            let mut kept = Vec::with_capacity(message.parts.len());
+            for part in std::mem::take(&mut message.parts) {
+                let is_accepted_ack = match &part {
+                    TranscriptPart::ToolResult {
+                        call_id: Some(call_id),
+                        answers: None,
+                        outcome: None,
+                        ..
+                    } => self.is_async_question_call(call_id),
+                    _ => false,
+                };
+                if !is_accepted_ack {
+                    kept.push(part);
+                }
+            }
+            message.parts = kept;
+        }
+        produced.retain(|message| !message.parts.is_empty());
         for message in produced.iter_mut() {
             for part in &mut message.parts {
                 let TranscriptPart::ToolResult {
@@ -413,6 +434,24 @@ impl Transcript {
                 }
             }
         }
+    }
+
+    fn is_async_question_call(&mut self, call_id: &str) -> bool {
+        if self.codex_questions.contains_key(call_id) {
+            return true;
+        }
+        let name = match self.calls.get(call_id) {
+            Some(name) => name.clone(),
+            None => {
+                let found = self.call_lookup().and_then(|lookup| lookup(call_id)).unwrap_or_default();
+                if self.calls.len() >= 2048 {
+                    self.calls.clear();
+                }
+                self.calls.insert(call_id.to_owned(), found.clone());
+                found
+            }
+        };
+        name == codex_transcript::ASYNC_QUESTION_TOOL
     }
 
     fn call_lookup(&self) -> Option<&Arc<LookupFn>> {
