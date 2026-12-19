@@ -999,6 +999,7 @@ async fn start_service_with_codex_live(
         approval_push,
         codex_live,
         relay,
+        agent_setup: None,
     })
     .await
     .expect("啟動主機服務");
@@ -1106,4 +1107,83 @@ pub async fn start_service_with_relay(herdr_socket: HerdrSocket, state_directory
         relay,
     )
     .await
+}
+
+/// 啟用 Agent 的測試(#378):安裝與還原交給記錄呼叫的替身,不動任何真的設定。
+pub async fn start_service_with_agent_setup(
+    herdr_socket: HerdrSocket,
+    executor: std::sync::Arc<dyn purrdr_host_service::agent_setup::AgentSetupExecutor>,
+) -> TestHostService {
+    let state_root = tempfile::tempdir().unwrap();
+    let state_path = state_root.path().to_owned();
+    start_agent_setup_service(herdr_socket, state_root, state_path, TranscriptEnvironment::default(), executor).await
+}
+
+/// 同 `start_service_with_agent_setup`,另外指定對話紀錄位置(家目錄;舊訊息 `claude_hooks.*` 用同一個家目錄)。
+pub async fn start_service_with_agent_setup_and_transcripts(
+    herdr_socket: HerdrSocket,
+    transcripts: TranscriptEnvironment,
+    executor: std::sync::Arc<dyn purrdr_host_service::agent_setup::AgentSetupExecutor>,
+) -> TestHostService {
+    let state_root = tempfile::tempdir().unwrap();
+    let state_path = state_root.path().to_owned();
+    start_agent_setup_service(herdr_socket, state_root, state_path, transcripts, executor).await
+}
+
+/// 同 `start_service_with_agent_setup`,但沿用既有的狀態資料夾(模擬主機服務重啟;裝置檔與啟用紀錄都在裡面)。
+pub async fn start_service_in_state_directory_with_agent_setup(
+    herdr_socket: HerdrSocket,
+    state_path: PathBuf,
+    executor: std::sync::Arc<dyn purrdr_host_service::agent_setup::AgentSetupExecutor>,
+) -> TestHostService {
+    start_agent_setup_service(
+        herdr_socket,
+        tempfile::tempdir().unwrap(),
+        state_path,
+        TranscriptEnvironment::default(),
+        executor,
+    )
+    .await
+}
+
+async fn start_agent_setup_service(
+    herdr_socket: HerdrSocket,
+    state_root: TempDir,
+    state_path: PathBuf,
+    transcripts: TranscriptEnvironment,
+    executor: std::sync::Arc<dyn purrdr_host_service::agent_setup::AgentSetupExecutor>,
+) -> TestHostService {
+    let service = purrdr_host_service::start(HostServiceConfig {
+        port: 0,
+        herdr_socket,
+        herdr_cli: HerdrCli::search(None),
+        state_directory: state_path.clone(),
+        heartbeat: Heartbeat::default(),
+        transcripts,
+        temporary_directory: None,
+        service_management: None,
+        observer: None,
+        codex_cli: UsageClis::none().codex,
+        claude_cli: UsageClis::none().claude,
+        approval_wait: purrdr_host_service::agent_requests::DEFAULT_WAIT,
+        question_confirmation_wait: purrdr_host_service::agent_requests::DEFAULT_CONFIRMATION_WAIT,
+        login_shell: LoginShellOptions::default(),
+        approval_push: ApprovalPush::default(),
+        codex_live: CodexLiveOptions::default(),
+        relay: purrdr_host_service::relay::RelayRuntime::default(),
+        agent_setup: Some(executor),
+    })
+    .await
+    .expect("啟動主機服務");
+    let code = DeviceStore::new(&state_path).create_pairing_code(false, SystemTime::now()).unwrap().code;
+    let device_token = DeviceStore::new(&state_path)
+        .redeem_pairing_code(&code, "測試裝置", SystemTime::now())
+        .unwrap()
+        .device_token;
+    TestHostService {
+        service,
+        state_path,
+        _state_root: state_root,
+        device_token,
+    }
 }
