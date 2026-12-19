@@ -742,8 +742,19 @@ fn older_cursor_of(path: &Path, boundary: u64, before: u64, branch: Option<&Anch
 
 /// 快照:最近 `limit` 則訊息、metadata、進度、游標,並備好接著追蹤的狀態。
 pub(crate) fn snapshot(path: &Path, agent: AgentKind, limit: usize, max_bytes: Option<u64>) -> Result<(ConversationPage, StreamState), TranscriptFailure> {
+    snapshot_with(path, agent, limit, max_bytes, true)
+}
+
+/// `live` 為假時尾端帶圖的 prompt 不扣(只要頁面、不接著追蹤的地方用,例如往前翻游標失效的 fallback)。
+fn snapshot_with(
+    path: &Path,
+    agent: AgentKind,
+    limit: usize,
+    max_bytes: Option<u64>,
+    live: bool,
+) -> Result<(ConversationPage, StreamState), TranscriptFailure> {
     let size = transcript::probe(path)?;
-    let window = read_window(path, agent, size, limit, snapshot_max_bytes(max_bytes), None, true)?;
+    let window = read_window(path, agent, size, limit, snapshot_max_bytes(max_bytes), None, live)?;
     let mut facts = ConversationFacts::default();
     let earlier = lookback(path, agent, window.chunk.start, &mut facts);
     fold_facts(&mut facts, agent, &window.chunk.records);
@@ -825,7 +836,8 @@ fn resume(
 /// 往前一頁;游標對不上時回最新快照(reset)。
 pub(crate) fn older(path: &Path, agent: AgentKind, cursor: &str, limit: usize, max_bytes: Option<u64>) -> Result<ConversationPage, TranscriptFailure> {
     let Some((offset, _)) = decode_cursor(cursor).filter(|(offset, expected)| *offset > 0 && validated_cursor(path, *offset, expected).is_some()) else {
-        return snapshot(path, agent, limit, max_bytes).map(|(page, _)| page);
+        // 這一頁不接著追蹤,被扣住的 prompt 沒有人會補送,所以不扣。
+        return snapshot_with(path, agent, limit, max_bytes, false).map(|(page, _)| page);
     };
     let branch = cursor_branch(cursor);
     let window = read_window(path, agent, offset, limit, snapshot_max_bytes(max_bytes), branch.as_ref(), false)?;

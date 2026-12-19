@@ -299,6 +299,18 @@ fn an_older_page_never_holds_back_its_last_prompt() {
 }
 
 #[test]
+fn older_with_an_invalid_cursor_falls_back_to_a_snapshot_that_keeps_the_tail_prompt() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("session.jsonl");
+    let (_page, _stream, _) = snapshot_with_prompt_at_the_tail(&path);
+
+    let page = older(&path, AgentKind::Claude, "not-a-cursor", 10, None).unwrap();
+
+    assert!(page.reset);
+    assert_eq!(page.messages.len(), 2, "沒有人會補送被扣住的 prompt,fallback 的 reset 頁要帶著它");
+}
+
+#[test]
 fn the_follow_loop_settles_a_held_prompt_only_after_one_idle_tick() {
     use crate::follow::Source;
 
