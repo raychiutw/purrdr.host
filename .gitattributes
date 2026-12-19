@@ -1,0 +1,2 @@
+# 錄製檔要逐位元組保留:Windows checkout 預設把 LF 換成 CRLF,會讓以 "\n" 切段的測試找不到段落(PR #401 Windows CI)。
+fixtures/** -text
