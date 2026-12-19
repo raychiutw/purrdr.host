@@ -1515,7 +1515,10 @@ impl SharedHandlers {
                 let _ = self.revocations.send(device_id.clone());
                 // 撤銷的 app 金鑰立刻從房間清單移除(ADR-0032)。
                 self.relay.publish_app_keys().await;
-                self.agent_setup.reconcile(&self.devices).await;
+                // 待核准的請求從沒啟用過 Agent,不必對帳(也不拖慢結果,核准端先收到結果再收到 closed)。
+                if !cancelled_pending {
+                    self.agent_setup.reconcile(&self.devices).await;
+                }
                 self.audit.record(
                     AuditEvent::Revoked {
                         device_id: device_id.clone(),
