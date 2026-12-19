@@ -1,0 +1,146 @@
+===== SCREEN: Q1 queued =====
+› Use the request_user_input tool exactly once to ask me one single-select question: "Which pet do you prefer?" with options "Cat", "Dog", "Fish". Do nothing els…
+
+? Which pet do you prefer?
+
+  • Cat
+  • Dog
+  • Fish
+
+  Worked for 3s • 10:45 PM
+
+• Model changed to gpt-6-luna medium for Plan mode.
+
+
+› Use the request_user_input tool exactly once to ask me one single-select question: "Which pet do you prefer?" with options "Cat", "Dog", "Fish". Do nothing
+  else; after I answer, reply with my answer.
+
+
+? Which pet do you prefer?
+
+  • Cat
+  • Dog
+  • Fish
+
+• Working (23s • esc to interrupt)
+
+• Queued follow-up inputs
+  ? 1 question · 8s
+    ⇧← to answer
+
+
+› Ask Codex to do anything
+
+  GPT-6-Luna medium · /private/tmp/purrdr-capture387 · Ask pet preference
+  ← for agents · ? for shortcuts                                                                                              Plan mode · ⚠ 1 warning · f2 to view
+===== END =====
+
+===== SCREEN: Q1 answer popup =====
+› Use the request_user_input tool exactly once to ask me one single-select question: "Which pet do you prefer?" with options "Cat", "Dog", "Fish". Do nothing els…
+  • Cat
+  • Dog
+  • Fish
+
+  Worked for 3s • 10:45 PM
+
+• Model changed to gpt-6-luna medium for Plan mode.
+
+
+› Use the request_user_input tool exactly once to ask me one single-select question: "Which pet do you prefer?" with options "Cat", "Dog", "Fish". Do nothing
+  else; after I answer, reply with my answer.
+
+
+? Which pet do you prefer?
+
+  • Cat
+  • Dog
+  • Fish
+
+• Working (32s • esc to interrupt)
+
+• Queued follow-up inputs
+
+
+  Which pet do you prefer?
+
+  › 1. Cat
+    2. Dog
+    3. Fish
+    4. Other
+
+  enter submit   ⌃] skip   ⇧→ main prompt
+===== END =====
+
+===== SCREEN: Q1 popup after down =====
+› Use the request_user_input tool exactly once to ask me one single-select question: "Which pet do you prefer?" with options "Cat", "Dog", "Fish". Do nothing els…
+  • Cat
+  • Dog
+  • Fish
+
+  Worked for 3s • 10:45 PM
+
+• Model changed to gpt-6-luna medium for Plan mode.
+
+
+› Use the request_user_input tool exactly once to ask me one single-select question: "Which pet do you prefer?" with options "Cat", "Dog", "Fish". Do nothing
+  else; after I answer, reply with my answer.
+
+
+? Which pet do you prefer?
+
+  • Cat
+  • Dog
+  • Fish
+
+• Working (37s • esc to interrupt)
+
+• Queued follow-up inputs
+
+
+  Which pet do you prefer?
+
+    1. Cat
+  › 2. Dog
+    3. Fish
+    4. Other
+
+  enter submit   ⌃] skip   ⇧→ main prompt
+===== END =====
+
+===== SCREEN: Q1 after submit =====
+› Use the request_user_input tool exactly once to ask me one single-select question: "Which pet do you prefer?" with options "Cat", "Dog", "Fish". Do nothing els…
+  • Dog
+  • Fish
+
+  Worked for 3s • 10:45 PM
+
+• Model changed to gpt-6-luna medium for Plan mode.
+
+
+› Use the request_user_input tool exactly once to ask me one single-select question: "Which pet do you prefer?" with options "Cat", "Dog", "Fish". Do nothing
+  else; after I answer, reply with my answer.
+
+
+? Which pet do you prefer?
+
+  • Cat
+  • Dog
+  • Fish
+
+
+↪ Re: Which pet do you prefer?
+
+  Dog
+
+
+• Dog
+
+  Worked for 39s • 10:46 PM
+
+
+› Ask Codex to do anything
+
+  GPT-6-Luna medium · /private/tmp/purrdr-capture387 · Ask pet preference
+  ← for agents · ? for shortcuts                                                                              Plan mode (⇧tab to cycle) · ⚠ 1 warning · f2 to view
+===== END =====
+

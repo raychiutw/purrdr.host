@@ -500,6 +500,43 @@ async fn a_recorded_antigravity_question_with_long_history_closes_when_answered_
     assert_eq!(closed["outcome"], "answered_on_terminal", "{closed}");
 }
 
+// MARK: - Codex 0.178 回答框(purrdr.host#386)
+
+const CODEX_FIXTURES: &str = include_str!("../../../fixtures/codex-0.178.0/codex-b-two-questions-write-in.txt");
+
+fn codex_recorded(label: &str) -> String {
+    let section = CODEX_FIXTURES.split("===== SCREEN: ").find(|s| s.starts_with(&format!("{label} ====="))).unwrap();
+    section.split_once('\n').unwrap().1.split("===== END =====").next().unwrap().to_owned()
+}
+
+/// Codex 的回答框開著(讀得出題目,不是 terminal_only),盯畫面時畫面變成 `next`;回第一個 closed 的內容。
+async fn codex_close_after_watching(opened_screen: &str, next: &str) -> Value {
+    let fixture = Fixture::start_agent(opened_screen, "codex").await;
+    let mut device = fixture.device().await;
+    fixture.block_and_detect().await;
+    let opened = next_of_type(&mut device, "agent_request.opened").await;
+    assert_eq!(opened["agent_request"]["question"]["terminal_only"], Value::Null, "回答框要判讀得出:{opened}");
+
+    fixture.herdr.set_reply("pane.read", pane_read(next));
+    fixture.pacing.waiting(Pause::Watch).await;
+    fixture.pacing.release(Pause::Watch, 1);
+    fixture.pacing.entered(Pause::Watch, 2).await;
+    fixture.report("working");
+    next_of_type(&mut device, "agent_request.closed").await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_answer_box_closes_as_answered_on_terminal_when_the_box_disappears() {
+    let closed = codex_close_after_watching(&codex_recorded("two Q1 popup"), &codex_recorded("two after submit all")).await;
+    assert_eq!(closed["outcome"], "answered_on_terminal", "{closed}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_answer_box_stays_open_while_text_is_typed_into_the_other_row() {
+    let closed = codex_close_after_watching(&codex_recorded("two Q1 popup"), &codex_recorded("two Q1 typed other")).await;
+    assert_eq!(closed["outcome"], "gone", "還在打字、回答框還在,不算在終端機答掉:{closed}");
+}
+
 // MARK: - 去重
 
 #[tokio::test(flavor = "multi_thread")]

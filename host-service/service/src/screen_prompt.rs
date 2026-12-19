@@ -375,6 +375,8 @@ struct ParsedOption {
     /// 選項自己的按鍵(資料夾信任:方向鍵 × n 再 `enter`)。
     keys: Option<Vec<String>>,
     is_cursor: bool,
+    /// Codex 回答框最後一列的自行輸入(「Other」):按它的數字後直接打字,字會進那一列(標籤隨之變成輸入的字,所以固定記成 `Other`)。
+    write_in: bool,
 }
 
 const CHAT_ABOUT_THIS: &str = "Chat about this";
@@ -398,7 +400,7 @@ impl ParsedOption {
     fn row(&self) -> Row {
         if self.checked.is_some() {
             Row::Checkbox
-        } else if self.is_type_something() || self.is_write_in() {
+        } else if self.write_in || self.is_type_something() || self.is_write_in() {
             Row::TypeSomething
         } else if self.is_chat_about_this() {
             Row::Chat
@@ -528,13 +530,17 @@ fn parse(screen: &str, detects_file_picker: bool) -> Option<Prompt> {
                 checked: None,
                 keys: Some(vec!["esc".to_owned()]),
                 is_cursor: false,
+                write_in: false,
             }],
         });
     }
     if let Some(trust) = trust_prompt(&lines) {
         return Some(trust);
     }
-    let menu = last_menu(&lines)?;
+    let mut menu = last_menu(&lines)?;
+    if detects_file_picker && is_codex_answer_box(&lines) {
+        mark_codex_write_in(&mut menu);
+    }
     let mut question = question_lines(menu.first_line, &lines);
     let mut details = None;
     let mut offscreen = false;
@@ -555,6 +561,23 @@ fn parse(screen: &str, detects_file_picker: bool) -> Option<Prompt> {
         details_offscreen: offscreen,
         options: menu.options,
     })
+}
+
+/// Codex 0.178 的回答框(`request_user_input_async` 按 Shift+左 打開):底下的操作提示有「enter submit」與「⌃] skip」。
+fn is_codex_answer_box(lines: &[String]) -> bool {
+    lines.iter().any(|line| {
+        let text = trimmed(line);
+        text.starts_with("enter submit") && text.contains("⌃] skip")
+    })
+}
+
+/// 回答框的最後一列是自行輸入(「Other」,選它之後打字,字直接進那一列,標籤隨之變成輸入的字):固定記成 `Other`,
+/// 簽章才不會因為使用者正在打字而變,請求也不會被當成「已在終端機答掉」。
+fn mark_codex_write_in(menu: &mut Menu) {
+    if let Some(last) = menu.options.last_mut() {
+        last.write_in = true;
+        last.label = "Other".to_owned();
+    }
 }
 
 // MARK: 選單
@@ -614,6 +637,7 @@ fn last_menu(lines: &[String]) -> Option<Menu> {
                 checked: option.checked,
                 keys: None,
                 is_cursor: option.is_cursor,
+                write_in: false,
             };
             if continues {
                 let menu = current.as_mut().expect("continues 代表有 current");
@@ -777,11 +801,20 @@ fn question_lines(first: usize, lines: &[String]) -> Option<(String, usize)> {
         if is_blank(line) || is_separator(line) || is_dashed(line) || option_line(line).is_some() {
             break;
         }
-        collected.insert(0, question_text(line));
+        // Codex 回答框多題時題目上方有「1 of 2」計數行,不是題目內容。
+        if !is_question_counter(trimmed(line)) {
+            collected.insert(0, question_text(line));
+        }
         start = index as usize;
         index -= 1;
     }
     (!collected.is_empty()).then(|| (collected.join(" "), start))
+}
+
+/// 「1 of 2」:Codex 回答框的題號計數。
+fn is_question_counter(text: &str) -> bool {
+    let digits = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit());
+    text.split_once(" of ").is_some_and(|(n, m)| digits(n) && digits(m))
 }
 
 /// 題目一行的文字:Claude Code 的 AskUserQuestion 在題目前加左邊線「│ 」,不是題目內容。
@@ -1005,6 +1038,7 @@ fn trust_prompt_for(lines: &[String], variant: &TrustVariant) -> Option<Prompt> 
                 checked: None,
                 keys: Some(keys),
                 is_cursor: *row == cursor,
+                write_in: false,
             })
         })
         .collect();
