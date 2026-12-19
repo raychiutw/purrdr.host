@@ -102,6 +102,21 @@ struct FakeHerdrState {
     once: Mutex<HashMap<String, std::collections::VecDeque<Value>>>,
     /// 畫面腳本:`pane.read` 回第(已收到的 send_keys／send_text 次數)張，超過就停在最後一張。
     screens: Mutex<Vec<String>>,
+    /// method → 閘門(先進先出):收到該 method 的請求並記下後，等閘門放行才回應(測試明確指定交錯，不靠 sleep)。
+    holds: Mutex<HashMap<String, std::collections::VecDeque<tokio::sync::oneshot::Receiver<()>>>>,
+}
+
+/// `FakeHerdr::hold_next` 回的閘門:丟掉或呼叫 `release` 就放行被擋住的那一個請求。
+pub struct HoldGate {
+    release: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl HoldGate {
+    pub fn release(mut self) {
+        if let Some(release) = self.release.take() {
+            let _ = release.send(());
+        }
+    }
 }
 
 /// 一條開著的訂閱：訂了哪些(類型, pane)與推送的管道。
@@ -162,6 +177,7 @@ impl FakeHerdr {
             subscriptions: Mutex::new(Vec::new()),
             once: Mutex::new(HashMap::new()),
             screens: Mutex::new(Vec::new()),
+            holds: Mutex::new(HashMap::new()),
         });
         listen(&socket, shared.clone());
         FakeHerdr { socket, shared }
@@ -180,6 +196,13 @@ impl FakeHerdr {
     /// 之後的 `pane.read` 依「已收到幾次 send_keys／send_text」回腳本裡對應的畫面(模擬每送一批鍵畫面變一次)。
     pub fn script_screens(&self, screens: Vec<String>) {
         *self.shared.screens.lock().unwrap() = screens;
+    }
+
+    /// 下一個 `method` 請求收到(已記進 `requests`)後先不回應，等回傳的閘門放行(或被丟掉)才回。
+    pub fn hold_next(&self, method: &str) -> HoldGate {
+        let (release, wait) = tokio::sync::oneshot::channel();
+        self.shared.holds.lock().unwrap().entry(method.to_owned()).or_default().push_back(wait);
+        HoldGate { release: Some(release) }
     }
 
     /// 收到的請求(整行 JSON),依收到順序。
@@ -269,6 +292,10 @@ async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(stream: S, shared: 
                 line.clear();
                 shared.requests.lock().unwrap().push(request.clone());
                 let method = request["method"].as_str().unwrap_or_default();
+                let held = shared.holds.lock().unwrap().get_mut(method).and_then(std::collections::VecDeque::pop_front);
+                if let Some(held) = held {
+                    let _ = held.await;
+                }
                 if method == "pane.read"
                     && let Some(text) = scripted_screen(&shared)
                 {
