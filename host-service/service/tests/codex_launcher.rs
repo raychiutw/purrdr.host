@@ -823,23 +823,32 @@ mod launcher_script {
         assert!(scene.wait_for_marker(6).await, "標題一直沒有 thread ID:要寫標記檔");
     }
 
+    /// 從已安裝的啟動器取出 `title_wait_seconds` 函式,在 sh 裡以指定的環境算出期限值(不啟動 Codex、不等待)。
+    #[cfg(target_os = "macos")]
+    fn title_wait_deadline(scene: &Scene, wait: Option<&str>) -> String {
+        let script = std::fs::read_to_string(scene.harness.home.path().join(LAUNCHER)).unwrap();
+        let start = script.find("title_wait_seconds() {").expect("啟動器要有 title_wait_seconds");
+        let body = &script[start..];
+        let function = &body[..body.find("\n}\n").expect("函式要有結尾") + 3];
+        let mut command = Command::new("/bin/sh");
+        command.arg("-c").arg(format!("{function}\ntitle_wait_seconds")).env_remove("PURRDR_CODEX_TITLE_WAIT");
+        if let Some(wait) = wait {
+            command.env("PURRDR_CODEX_TITLE_WAIT", wait);
+        }
+        String::from_utf8(command.output().unwrap().stdout).unwrap()
+    }
+
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn on_macos_a_non_numeric_wait_falls_back_to_the_default_deadline() {
         let scene = scene().await;
-        scene.write_config(".codex/config.toml", TITLE_CONFIG);
-        scene.install_fake_herdr();
-        let environment = [
-            ("HERDR_ENV", "1"),
-            ("HERDR_PANE_ID", "p_1"),
-            ("PURRDR_CODEX_TITLE_WAIT", "abc"),
-            ("FAKE_CODEX_SLEEP", "36"),
-            ("FAKE_TITLE", "spinner project"),
-        ];
 
-        scene.run(&environment, &["resume"]);
-
-        assert!(scene.wait_for_marker(2).await, "不是數字:退回預設 30 秒後仍要逾時寫標記");
+        for wait in ["abc", "", "1.5", "-3", "10s", " 5"] {
+            assert_eq!(title_wait_deadline(&scene, Some(wait)), "30", "不是純數字({wait:?}):退回預設 30 秒");
+        }
+        assert_eq!(title_wait_deadline(&scene, None), "30", "沒設定:預設 30 秒");
+        assert_eq!(title_wait_deadline(&scene, Some("7")), "7", "純數字:照用");
+        assert_eq!(title_wait_deadline(&scene, Some("0")), "0");
     }
 
     #[cfg(target_os = "macos")]
