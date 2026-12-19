@@ -6,6 +6,7 @@ use std::time::Duration;
 
 mod accepted_requests;
 pub mod agent_activity;
+mod agent_activation;
 mod agent_arguments;
 mod agent_controls;
 mod agent_controls_switch;
