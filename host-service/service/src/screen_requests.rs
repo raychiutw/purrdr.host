@@ -342,16 +342,17 @@ impl ScreenRequests {
     }
 }
 
-/// 判讀不出的提問沒有題目可認:以判讀當時畫面的各行(去前後空白、略過空行)當區塊特徵,
-/// 還看得到的不到一半就算消失。計時、spinner 只會動其中一兩行,不會誤判;畫面被換掉或清空才算。
+/// 判讀不出的提問沒有題目可認:以判讀當時畫面底部的提問區塊(最後一條分隔線之後)的各行當特徵,
+/// 現在的畫面還找得到的不到一半才算消失。上方的歷史輸出不參與;計時、spinner 只會動區塊裡的一兩行。
+/// 找不到區塊、或現在讀到空畫面(重繪、清屏、換畫面)一律不算消失。
 fn block_vanished(opened: &str, current: &str) -> bool {
-    let lines = |text: &str| text.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect::<HashSet<String>>();
-    let before = lines(opened);
-    if before.is_empty() {
+    let block = screen_prompt::bottom_block(opened);
+    if block.is_empty() || current.trim().is_empty() {
         return false;
     }
-    let remaining = before.intersection(&lines(current)).count();
-    remaining * 2 < before.len()
+    let visible: HashSet<&str> = current.lines().map(str::trim).collect();
+    let remaining = block.iter().filter(|line| visible.contains(line.as_str())).count();
+    remaining * 2 < block.len()
 }
 
 /// 讀 Pane 目前可見的畫面文字。

@@ -1070,6 +1070,16 @@ fn is_codex_file_picker(lines: &[String]) -> bool {
 }
 
 /// 實心分隔線(8 個以上 `─━▔`)或框頂 `╭──…╮`。
+/// 畫面底部的提問區塊:最後一條分隔線之後的各行(去前後空白、略過空行)。找不到分隔線是空的(不猜)。
+/// 判讀不出的提問用它認「這個提問還在不在」:上方的歷史輸出不算,計時之類只會動區塊裡的一兩行。
+pub(crate) fn bottom_block(screen: &str) -> Vec<String> {
+    let lines: Vec<&str> = screen.lines().collect();
+    let Some(last) = lines.iter().rposition(|line| is_separator(line) || is_dashed(line)) else {
+        return Vec::new();
+    };
+    lines[last + 1..].iter().map(|line| trimmed(line)).filter(|line| !line.is_empty()).map(str::to_owned).collect()
+}
+
 fn is_separator(line: &str) -> bool {
     let text = trimmed(line);
     if text.chars().count() >= 8 && text.chars().all(|character| "─━▔".contains(character)) {
