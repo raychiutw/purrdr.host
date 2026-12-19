@@ -3601,12 +3601,12 @@
       "lines": [
         "{\"timestamp\": \"2026-12-19T14:45:56.857Z\", \"ordinal\": 25, \"type\": \"event_msg\", \"payload\": {\"type\": \"task_started\", \"turn_attribution\": {\"turn_id\": \"00000000-0000-4000-8000-000000000005\", \"turn_trigger\": \"user\", \"parent_turn_id\": null, \"initiating_agent_path\": null, \"root_turn_id\": \"00000000-0000-4000-8000-000000000005\"}, \"turn_id\": \"00000000-0000-4000-8000-000000000005\", \"root_turn_id\": \"00000000-0000-4000-8000-000000000005\", \"started_at\": 1797691556, \"model_context_window\": 258400, \"collaboration_mode_kind\": \"plan\"}}",
         "{\"timestamp\": \"2026-12-19T14:45:56.995Z\", \"ordinal\": 29, \"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"id\": \"msg_00000000-0000-4000-8000-000000000006\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"Use the request_user_input tool exactly once to ask me one single-select question: \\\"Which pet do you prefer?\\\" with options \\\"Cat\\\", \\\"Dog\\\", \\\"Fish\\\". Do nothing else; after I answer, reply with my answer.\"}]}}",
-        "{\"timestamp\": \"2026-12-19T14:45:58.414Z\", \"ordinal\": 31, \"type\": \"response_item\", \"payload\": {\"type\": \"function_call\", \"status\": \"completed\", \"id\": \"fc_0d841c139a97a951016b2698a5daec87d19b5a7a7527acf182\", \"name\": \"request_user_input_async\", \"arguments\": \"{\\\"questions\\\":[{\\\"title\\\":\\\"Which pet do you prefer?\\\",\\\"options\\\":[\\\"Cat\\\",\\\"Dog\\\",\\\"Fish\\\"]}]}\", \"call_id\": \"call_bf8abc60f2cb4d6da80d7c7d54a48d30\"}}",
-        "{\"timestamp\": \"2026-12-19T14:45:58.461Z\", \"ordinal\": 34, \"type\": \"response_item\", \"payload\": {\"type\": \"function_call_output\", \"id\": \"fco_00000000-0000-4000-8000-000000000007\", \"call_id\": \"call_bf8abc60f2cb4d6da80d7c7d54a48d30\", \"output\": \"{\\\"accepted\\\":true}\"}}",
-        "{\"timestamp\": \"2026-12-19T14:46:00.044Z\", \"ordinal\": 38, \"type\": \"response_item\", \"payload\": {\"type\": \"function_call\", \"status\": \"completed\", \"id\": \"fc_0d841c139a97a951016b2698a7bd8087d1955695a65d667649\", \"name\": \"sleep\", \"namespace\": \"clock\", \"arguments\": \"{\\\"duration_ms\\\":43200000}\", \"call_id\": \"call_51d2f200db1b4c3ca9136a849fff1a17\"}}",
-        "{\"timestamp\": \"2026-12-19T14:46:34.869Z\", \"ordinal\": 41, \"type\": \"response_item\", \"payload\": {\"type\": \"function_call_output\", \"id\": \"fco_00000000-0000-4000-8000-000000000008\", \"call_id\": \"call_51d2f200db1b4c3ca9136a849fff1a17\", \"output\": \"Wall time: 34.7568 seconds\\nSleep interrupted by new input.\"}}",
-        "{\"timestamp\": \"2026-12-19T14:46:34.893Z\", \"ordinal\": 43, \"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"id\": \"msg_00000000-0000-4000-8000-000000000009\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"<send_user_message_question_reply>\\n[{\\\"answer\\\":\\\"Dog\\\",\\\"question\\\":\\\"Which pet do you prefer?\\\",\\\"questionItemId\\\":\\\"[\\\\\\\"request_user_input_async\\\\\\\",\\\\\\\"call_bf8abc60f2cb4d6da80d7c7d54a48d30\\\\\\\",0]\\\"}]\\n</send_user_message_question_reply>\"}]}}",
-        "{\"timestamp\": \"2026-12-19T14:46:36.131Z\", \"ordinal\": 46, \"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"status\": \"completed\", \"id\": \"msg_0d841c139a97a951016b2698cbf23887d1a693ad9c66b1485e\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Dog\", \"annotations\": [], \"logprobs\": []}], \"phase\": \"final_answer\"}}"
+        "{\"timestamp\": \"2026-12-19T14:45:58.414Z\", \"ordinal\": 31, \"type\": \"response_item\", \"payload\": {\"type\": \"function_call\", \"status\": \"completed\", \"id\": \"fc_fixture0002\", \"name\": \"request_user_input_async\", \"arguments\": \"{\\\"questions\\\":[{\\\"title\\\":\\\"Which pet do you prefer?\\\",\\\"options\\\":[\\\"Cat\\\",\\\"Dog\\\",\\\"Fish\\\"]}]}\", \"call_id\": \"call_fixture0002\"}}",
+        "{\"timestamp\": \"2026-12-19T14:45:58.461Z\", \"ordinal\": 34, \"type\": \"response_item\", \"payload\": {\"type\": \"function_call_output\", \"id\": \"fco_00000000-0000-4000-8000-000000000007\", \"call_id\": \"call_fixture0002\", \"output\": \"{\\\"accepted\\\":true}\"}}",
+        "{\"timestamp\": \"2026-12-19T14:46:00.044Z\", \"ordinal\": 38, \"type\": \"response_item\", \"payload\": {\"type\": \"function_call\", \"status\": \"completed\", \"id\": \"fc_fixture0003\", \"name\": \"sleep\", \"namespace\": \"clock\", \"arguments\": \"{\\\"duration_ms\\\":43200000}\", \"call_id\": \"call_fixture0003\"}}",
+        "{\"timestamp\": \"2026-12-19T14:46:34.869Z\", \"ordinal\": 41, \"type\": \"response_item\", \"payload\": {\"type\": \"function_call_output\", \"id\": \"fco_00000000-0000-4000-8000-000000000008\", \"call_id\": \"call_fixture0003\", \"output\": \"Wall time: 34.7568 seconds\\nSleep interrupted by new input.\"}}",
+        "{\"timestamp\": \"2026-12-19T14:46:34.893Z\", \"ordinal\": 43, \"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"id\": \"msg_00000000-0000-4000-8000-000000000009\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"<send_user_message_question_reply>\\n[{\\\"answer\\\":\\\"Dog\\\",\\\"question\\\":\\\"Which pet do you prefer?\\\",\\\"questionItemId\\\":\\\"[\\\\\\\"request_user_input_async\\\\\\\",\\\\\\\"call_fixture0002\\\\\\\",0]\\\"}]\\n</send_user_message_question_reply>\"}]}}",
+        "{\"timestamp\": \"2026-12-19T14:46:36.131Z\", \"ordinal\": 46, \"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"status\": \"completed\", \"id\": \"msg_fixture0002\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Dog\", \"annotations\": [], \"logprobs\": []}], \"phase\": \"final_answer\"}}"
       ],
       "messages": [
         {
@@ -3622,75 +3622,75 @@
           ]
         },
         {
-          "id": "codex:2026-12-19T14:45:58.414Z:a69d966dba70e2cc",
+          "id": "codex:2026-12-19T14:45:58.414Z:38c4f08fbdffe87c",
           "role": "assistant",
           "date": "2026-12-19T14:45:58.414Z",
           "isSidechain": false,
           "parts": [
             {
               "type": "toolCall",
-              "id": "call_bf8abc60f2cb4d6da80d7c7d54a48d30",
+              "id": "call_fixture0002",
               "name": "request_user_input_async",
               "input": "questions: [{\"options\":[\"Cat\",\"Dog\",\"Fish\"],\"title\":\"Which pet do you prefer?\"}]"
             }
           ]
         },
         {
-          "id": "codex:2026-12-19T14:45:58.461Z:ba3c78b257fb3d2a",
+          "id": "codex:2026-12-19T14:45:58.461Z:cf19448bac8f5927",
           "role": "user",
           "date": "2026-12-19T14:45:58.461Z",
           "isSidechain": false,
           "parts": [
             {
               "type": "toolResult",
-              "callId": "call_bf8abc60f2cb4d6da80d7c7d54a48d30",
+              "callId": "call_fixture0002",
               "text": "{\"accepted\":true}",
               "isError": false
             }
           ]
         },
         {
-          "id": "codex:2026-12-19T14:46:00.044Z:ba50d6b4822ff272",
+          "id": "codex:2026-12-19T14:46:00.044Z:bb184f338b61ad8b",
           "role": "assistant",
           "date": "2026-12-19T14:46:00.044Z",
           "isSidechain": false,
           "parts": [
             {
               "type": "toolCall",
-              "id": "call_51d2f200db1b4c3ca9136a849fff1a17",
+              "id": "call_fixture0003",
               "name": "sleep",
               "input": "duration_ms: 43200000"
             }
           ]
         },
         {
-          "id": "codex:2026-12-19T14:46:34.869Z:4c77e487ba38c30",
+          "id": "codex:2026-12-19T14:46:34.869Z:b78648c8a6fd1854",
           "role": "user",
           "date": "2026-12-19T14:46:34.869Z",
           "isSidechain": false,
           "parts": [
             {
               "type": "toolResult",
-              "callId": "call_51d2f200db1b4c3ca9136a849fff1a17",
+              "callId": "call_fixture0003",
               "text": "Wall time: 34.7568 seconds\nSleep interrupted by new input.",
               "isError": false
             }
           ]
         },
         {
-          "id": "codex:2026-12-19T14:46:34.893Z:ad075cda4b100475",
+          "id": "codex:2026-12-19T14:46:34.893Z:246e92b8e4ce50bc",
           "role": "user",
           "date": "2026-12-19T14:46:34.893Z",
           "isSidechain": false,
           "parts": [
             {
               "type": "text",
-              "text": "[{\"answer\":\"Dog\",\"question\":\"Which pet do you prefer?\",\"questionItemId\":\"[\\\"request_user_input_async\\\",\\\"call_bf8abc60f2cb4d6da80d7c7d54a48d30\\\",0]\"}]"
+              "text": "[{\"answer\":\"Dog\",\"question\":\"Which pet do you prefer?\",\"questionItemId\":\"[\\\"request_user_input_async\\\",\\\"call_fixture0002\\\",0]\"}]"
             }
           ]
         },
         {
-          "id": "codex:2026-12-19T14:46:36.131Z:c4ae9401f36d15ba",
+          "id": "codex:2026-12-19T14:46:36.131Z:88e22c11dbc2dd0c",
           "role": "assistant",
           "date": "2026-12-19T14:46:36.131Z",
           "isSidechain": false,
@@ -3698,6 +3698,44 @@
             {
               "type": "text",
               "text": "Dog"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Antigravity:工具輸出本身第一行是 Duration: …(前面沒有 Created At／Completed At 標頭)要保留",
+      "agent": "antigravity",
+      "lines": [
+        "{\"step_index\": 1, \"source\": \"MODEL\", \"type\": \"PLANNER_RESPONSE\", \"status\": \"DONE\", \"created_at\": \"2026-12-19T14:42:23Z\", \"model\": \"gemini-4-neon-medium\", \"input_tokens\": 13084, \"cache_read_tokens\": 0, \"output_tokens\": 161, \"tool_calls\": [{\"name\": \"ask_question\", \"args\": {\"questions\": \"[{\\\"is_multi_select\\\":false,\\\"options\\\":[\\\"Cat\\\",\\\"Dog\\\",\\\"Fish\\\"],\\\"question\\\":\\\"Which pet do you prefer?\\\"}]\"}}]}",
+        "{\"step_index\":2,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"DONE\",\"created_at\":\"2026-12-19T14:42:28Z\",\"content\":\"Duration: 3s\\nreal output line\"}"
+      ],
+      "messages": [
+        {
+          "id": "agy:2026-12-19T14:42:23Z:1",
+          "role": "assistant",
+          "date": "2026-12-19T14:42:23.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "toolCall",
+              "id": "agy-1:0",
+              "name": "ask_question",
+              "input": "questions: [{\"is_multi_select\":false,\"options\":[\"Cat\",\"Dog\",\"Fish\"],\"question\":\"Which pet do you prefer?\"}]"
+            }
+          ]
+        },
+        {
+          "id": "agy:2026-12-19T14:42:28Z:2",
+          "role": "user",
+          "date": "2026-12-19T14:42:28.000Z",
+          "isSidechain": false,
+          "parts": [
+            {
+              "type": "toolResult",
+              "callId": "agy-1:0",
+              "text": "Duration: 3s\nreal output line",
+              "isError": false
             }
           ]
         }
