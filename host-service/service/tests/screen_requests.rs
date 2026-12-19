@@ -34,6 +34,22 @@ const CLAUDE_OTHER: &str = "─────────────────�
 const CLAUDE_ASK: &str = "────────────────────────────────────────────────────────────────────────────────\n ☐ Pet\n\n│ Which pet do you prefer?\n\n❯ 1. Cat\n  2. Dog\n  3. Fish\n  4. Type something.\n────────────────────────────────────────────────────────────────────────────────\n  5. Chat about this\n\nEnter to select · ↑/↓ to navigate · Esc to cancel\n";
 const CLAUDE_MULTI: &str = "────────────────────────────────────────────────────────────────────────────────\n ←  ☐ Fruits  ✔ Submit  →\n\nWhich fruits do you want?\n\n❯ 1. [ ] Apple\n  2. [ ] Banana\n  3. [ ] Type something\n\nEnter to select · Tab/Arrow keys to navigate · Esc to cancel\n";
 const AGY_PERMISSION: &str = "\nRequesting permission for:\n   date -u\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n";
+const SEPARATOR: &str = "────────────────────────────────────────────────────────────";
+
+/// 判讀不出的提問:上方有一段歷史輸出,分隔線之後才是提問區塊(其中一行是會變的計時)。
+fn unreadable_box(elapsed: &str) -> String {
+    let history: String = (1..=12).map(|n| format!("● tool output line {n}\n")).collect();
+    format!("{history}\n{SEPARATOR}\n? Pick a flavor\n\nflavor box line a\nflavor box line b\nElapsed {elapsed}\n> \n")
+}
+
+const AGY_RECORDING: &str = include_str!("../../../fixtures/antigravity-1.5.21/agy-a-single-select.txt");
+
+/// 真實錄製的 Antigravity 畫面(before answer Dog / after answer Dog)。
+fn recorded_screen(label_prefix: &str) -> String {
+    let section = AGY_RECORDING.split("===== SCREEN: ").find(|s| s.starts_with(label_prefix)).unwrap();
+    section.split_once('\n').unwrap().1.split("===== END =====").next().unwrap().to_owned()
+}
+
 const NOT_A_MENU: &str = "✻ Thinking about what to do next…\n\n> \n";
 
 // MARK: - 逐步放行的等待
@@ -415,6 +431,66 @@ async fn antigravity_waits_for_its_own_question_flow_before_reading_the_screen()
     let opened = next_of_type(&mut device, "agent_request.opened").await;
     assert_eq!(opened["agent_request"]["permission"]["options"][0]["label"], "Yes, run command");
     assert!(fixture.reads() > before, "寬限結束後才讀畫面");
+}
+
+/// 判讀不出的提問開著,盯畫面時畫面變成 `next`;之後 herdr 才回報離開 blocked,回第一個 closed 的內容。
+/// (請求若在盯畫面那一輪就收掉,原因是 answered_on_terminal;沒收掉就是離開 blocked 的 gone。)
+async fn close_after_watching(opened_screen: &str, next: &str) -> Value {
+    let fixture = Fixture::start_agent(opened_screen, "agy").await;
+    let mut device = fixture.device().await;
+    fixture.report("blocked");
+    fixture.pacing.waiting(Pause::Settle).await;
+    fixture.pacing.release(Pause::Settle, 1);
+    fixture.pacing.waiting(Pause::AntigravityGrace).await;
+    fixture.pacing.release(Pause::AntigravityGrace, 1);
+    fixture.pacing.release(Pause::Redetect, 2);
+    let opened = next_of_type(&mut device, "agent_request.opened").await;
+    assert_eq!(opened["agent_request"]["question"]["terminal_only"], true, "要是判讀不出的提問:{opened}");
+
+    fixture.herdr.set_reply("pane.read", pane_read(next));
+    fixture.pacing.waiting(Pause::Watch).await;
+    fixture.pacing.release(Pause::Watch, 1);
+    fixture.pacing.entered(Pause::Watch, 2).await; // 這一輪判斷完了(已回到下一輪的等待)
+    fixture.report("working");
+    next_of_type(&mut device, "agent_request.closed").await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_request_closes_as_answered_on_terminal_when_the_question_block_vanishes() {
+    let closed = close_after_watching(&unreadable_box("1s"), &format!("{}\n> \n  auto · Gemini 4 Neon · medium\n", unreadable_box("1s").split(SEPARATOR).next().unwrap())).await;
+    assert_eq!(closed["outcome"], "answered_on_terminal", "歷史輸出還在、提問區塊不見了:{closed}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_request_stays_open_when_only_the_timer_line_inside_the_block_changes() {
+    let closed = close_after_watching(&unreadable_box("1s"), &unreadable_box("2s")).await;
+    assert_eq!(closed["outcome"], "gone", "提問區塊還在,只有計時行在變:{closed}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_request_stays_open_when_the_screen_reads_as_empty() {
+    for empty in ["", "\n\n   \n"] {
+        let closed = close_after_watching(&unreadable_box("1s"), empty).await;
+        assert_eq!(closed["outcome"], "gone", "空畫面(重繪、清屏、換畫面)不算提問消失:{closed:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recorded_antigravity_question_with_long_history_closes_when_answered_on_terminal() {
+    // 真實錄製的畫面,選項的編號拿掉讓它判讀不出;上方有 12 行歷史輸出,答完後歷史仍在。
+    let history: String = (1..=12).map(|n| format!("● tool output line {n}\n")).collect();
+    let before = recorded_screen("before answer Dog");
+    let unreadable: String = before
+        .lines()
+        .map(|line| match line.trim_start_matches(['>', ' ']).split_once(". ") {
+            Some((number, label)) if number.len() == 1 && number.chars().all(|c| c.is_ascii_digit()) => format!("  {label}"),
+            _ => line.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let after = recorded_screen("after answer Dog");
+    let closed = close_after_watching(&format!("{history}{unreadable}"), &format!("{history}{after}")).await;
+    assert_eq!(closed["outcome"], "answered_on_terminal", "{closed}");
 }
 
 // MARK: - 去重

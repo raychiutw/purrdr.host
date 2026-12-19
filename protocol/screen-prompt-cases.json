@@ -773,14 +773,13 @@
    "agent": "agy",
    "expected": {
     "kind": "question",
-    "question": "Question 1/1: Which color should the button be?",
+    "question": "Which color should the button be?",
     "listed": [
      "Red",
      "Green",
-     "Blue",
-     "Write-in..."
+     "Blue"
     ],
-    "allow_other": false,
+    "allow_other": true,
     "multi_select": false,
     "terminal_only": false,
     "options": [
@@ -810,13 +809,63 @@
       "semantic": "other",
       "keys": [
        "4"
-      ]
+      ],
+      "accepts_text": true
      }
     ]
    },
    "name": "agy-ask-question",
-   "note": "Antigravity 的提問畫面(Question 1/1)",
+   "note": "Antigravity 的提問畫面(Question 1/1):題目去掉「Question 1/1: 」計數前綴;「Write-in...」是自行輸入(accepts_text、allow_other),不列為一般選項",
    "screen": "────────────────────────────────────────────────────────────\n> Edit sample.txt: replace the word hello with hello world. Do nothing else.\n\n○ Thought for 6.9s (Initial hypothesis: The file `sample.txt` needs modification. Confirming its current content is essential before proceeding with the edit...)\n● Explored 1 file (sample.txt) (ctrl+o to expand)\n\n⚠ Statusline Error\n  ⎿  ⚠ Statusline error:\n     command failed: signal: killed (stderr: )\n     Full logs at: /Users/demo/.gemini/antigravity-cli/log/cli-20260101_000000.log\n\n● Edited 1 file (sample.txt) (ctrl+o to expand)\n\nPending edit\n  ⎿  User declined the tool call\n\n────────────────────────────────────────────────────────────\n> Use your ask_question tool to ask me one single-choice question: which color should the button be? Options: Red, Green, Blue. Do not do anything else.\n\n? Which color should the button be?\n\nQuestion\n───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n\nQuestion 1/1: Which color should the button be?\n\n> 1. Red\n  2. Green\n  3. Blue\n  4. Write-in...\n\n  ↑/↓ Navigate · enter Select · esc Skip\nesc to cancel                                                                                                                                Gemini 4 Neon · medium\n"
+  },
+  {
+   "agent": "agy",
+   "expected": {
+    "kind": "question",
+    "question": "Which pet do you prefer?",
+    "listed": [
+     "Cat",
+     "Dog",
+     "Fish"
+    ],
+    "allow_other": true,
+    "multi_select": false,
+    "terminal_only": false,
+    "options": [
+     {
+      "label": "Cat",
+      "semantic": "other",
+      "keys": [
+       "1"
+      ]
+     },
+     {
+      "label": "Dog",
+      "semantic": "other",
+      "keys": [
+       "2"
+      ]
+     },
+     {
+      "label": "Fish",
+      "semantic": "other",
+      "keys": [
+       "3"
+      ]
+     },
+     {
+      "label": "Write-in...",
+      "semantic": "other",
+      "keys": [
+       "4"
+      ],
+      "accepts_text": true
+     }
+    ]
+   },
+   "name": "agy-real-1.5.21-single-select-write-in",
+   "note": "真實錄製的 Antigravity 1.5.21 單選提問畫面(fixtures/antigravity-1.5.21/agy-a-single-select.txt 的 before answer Dog):去掉題目前綴,Write-in... 可自行輸入(raychiutw/purrdr.host#382)",
+   "screen": "\n      ▄▀▀▄        Antigravity CLI 1.5.21\n    ▀▀▀▀▀▀▀▀      Gemini 4 Neon (Medium)\n   ▄▀▀    ▀▀▄     /private/tmp/purrdr-capture152\n  ▄▀▀      ▀▀▄\n\n────────────────────────────────────────────────────────────\n> Use the ask_question tool exactly once to ask me one single-select question: \"Which pet do you prefer?\" with options \"Cat\", \"Dog\", \"Fish\". Do nothing else;\n  after I answer, just reply with my answer.\n\n? Which pet do you prefer?\n\nQuestion\n───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n\nQuestion 1/1: Which pet do you prefer?\n\n> 1. Cat\n  2. Dog\n  3. Fish\n  4. Write-in...\n\n  ↑/↓ Navigate · enter Select · esc Skip\nesc to cancel                                                                                                                         auto · Gemini 4 Neon · medium\n"
   },
   {
    "agent": "claude",
