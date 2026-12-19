@@ -226,3 +226,63 @@ fn declined_question_is_recognized_when_call_and_result_arrive_in_different_batc
     });
     assert_eq!(outcome, Some(question_result::QuestionOutcome::Declined));
 }
+
+/// 實機 Claude Code 2.1.352 出問題那則(prompt 行加 isMeta 來源註記行,`/指令` 開頭)原樣重放。
+const REAL_IMAGE_PROMPT: &str = include_str!("fixtures/claude-2.1.352-image-prompt.jsonl");
+
+fn replayed_wire(hold: bool) -> Vec<serde_json::Value> {
+    let lines: Vec<&str> = REAL_IMAGE_PROMPT.lines().collect();
+    let mut transcript = claude();
+    let span = Span::Append;
+    let mut feed = transcript.feed(span, &lines);
+    if hold {
+        feed.messages.extend(transcript.feed(Span::Append, &[]).messages);
+    }
+    feed.messages.iter().map(|(_, message)| crate::message_text::with_display_fields(message)).collect()
+}
+
+#[test]
+fn real_claude_image_prompt_gets_the_path_in_uploads() {
+    let wire = replayed_wire(false);
+    assert_eq!(wire.len(), 1, "prompt 與註記應併成一則: {wire:#?}");
+    let uploads = &wire[0]["uploads"];
+    assert_eq!(uploads["state"], "found", "{wire:#?}");
+    assert_eq!(uploads["items"][0]["path"], "/var/folders/v1/f5qymxhn70nggfvsppgwhnnh0000gn/T/purrdr-uploads-501/mxu9kkug-rq6k896f.jpg", "{wire:#?}");
+    assert_eq!(uploads["text"], "/mattpocock-skills:to-spec 聊天訊息常壓增加選單 複製 選擇 分享", "{wire:#?}");
+}
+
+fn wire_of(feeds: Vec<Feed>) -> Vec<serde_json::Value> {
+    feeds.iter().flat_map(|feed| feed.messages.iter()).map(|(_, message)| crate::message_text::with_display_fields(message)).collect()
+}
+
+#[test]
+fn real_prompt_and_note_split_across_append_batches() {
+    let lines: Vec<&str> = REAL_IMAGE_PROMPT.lines().collect();
+    let mut transcript = claude();
+    let first = transcript.feed(Span::Append, &lines[..1]);
+    let second = transcript.feed(Span::Append, &lines[1..]);
+    let wire = wire_of(vec![first, second]);
+    assert_eq!(wire.len(), 1, "{wire:#?}");
+    assert_eq!(wire[0]["uploads"]["state"], "found", "{wire:#?}");
+    assert_eq!(wire[0]["uploads"]["items"][0]["kind"], "image", "{wire:#?}");
+}
+
+#[test]
+fn real_prompt_alone_in_a_window_snapshot_is_settled_without_note() {
+    // 快照(Window)只讀到 prompt、註記還沒寫進檔案:prompt 被放出,uploads 是什麼?
+    let lines: Vec<&str> = REAL_IMAGE_PROMPT.lines().collect();
+    let mut transcript = claude();
+    let mut feeds = vec![transcript.feed(Span::Window, &lines[..1])];
+    feeds.push(transcript.feed(Span::Append, &lines[1..]));
+    let wire = wire_of(feeds);
+    eprintln!("{wire:#?}");
+    assert!(wire.iter().any(|m| m["uploads"]["items"][0]["path"].is_string()), "註記晚到後,沒有任何訊息帶到圖片路徑: {wire:#?}");
+}
+
+#[test]
+fn real_window_with_both_lines() {
+    let lines: Vec<&str> = REAL_IMAGE_PROMPT.lines().collect();
+    let mut transcript = claude();
+    let wire = wire_of(vec![transcript.feed(Span::Window, &lines)]);
+    assert_eq!(wire[0]["uploads"]["items"][0]["kind"], "image", "{wire:#?}");
+}
