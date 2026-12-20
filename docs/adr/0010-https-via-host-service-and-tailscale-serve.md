@@ -1,6 +1,6 @@
 # HTTPS 連線方式：主機服務加 Tailscale Serve
 
-除了 Tailscale SSH 與 OpenSSH,新增第三種連線方式 **HTTPS**,目的是讓不想開放 SSH 的主機(尤其是要另外裝 OpenSSH Server 的 Windows)也能使用 Purrdr。HTTPS 沒辦法只靠 herdr 內建指令做到:herdr 的 API 只有本機 socket(Unix socket／Windows named pipe),官方的多機連線也只走 SSH,沒有網路介面，所以主機上必須有一個 Purrdr 自己的常駐程式，也就是**主機服務**。這是 purrdr.ios#ADR-0002「主機端零安裝」的例外：零安裝仍是 SSH 連線方式的原則，主機服務只在使用者選 HTTPS 時才安裝。
+除了 Tailscale SSH 與 OpenSSH,新增第三種連線方式 **HTTPS**,目的是讓不想開放 SSH 的主機(尤其是要另外裝 OpenSSH Server 的 Windows)也能使用 Purrdr。HTTPS 沒辦法只靠 herdr 內建指令做到:herdr 的 API 只有本機 socket(Unix socket／Windows named pipe),官方的多機連線也只走 SSH,沒有網路介面，所以主機上必須有一個 Purrdr 自己的常駐程式，也就是**主機服務**。這是 purrdr.ios#ADR-0034「主機端零安裝」的例外：零安裝仍是 SSH 連線方式的原則，主機服務只在使用者選 HTTPS 時才安裝。
 
 ## 決策
 
@@ -19,7 +19,7 @@
   - 先以請求的路徑比對，再以解析 symlink 後的實際路徑比對;開檔時最後一段不跟隨 symlink、不阻塞(FIFO 不會卡住),開檔後以 handle 取得實際路徑(macOS `F_GETPATH`、Linux `/proc/self/fd`、Windows `GetFinalPathNameByHandle`)再核對一次，檢查與開檔之間被換掉也讀不到外面。拒絕相對路徑與 `.`／`..`;Windows 只收磁碟機路徑(UNC 會對外送出 NTLM、ADS 讀到別的資料流)。
   - 排除清單(SSH 金鑰、雲端與套件憑證、keychain、瀏覽器設定與 cookie、shell 歷史、`.env`、git 設定、Windows 認證管理員與 DPAPI、Purrdr 主機服務與推播配對等)定義在協定 schema 的 `x-excluded-file-locations`,主機服務、app 與 SSH 取檔腳本共用同一份;主機服務另外拒讀它實際的 `--state-dir`。
   - 上限 25 MiB(schema 的 `x-maximum-file-size`);版本是內容的 SHA-256,大小與修改時間沒變時沿用不重算;從頭讀時建這條連線的記憶體快照，之後的分塊從快照讀，與 SSH 取檔的語意相同。對話紀錄裡的路徑在連線內增量索引，取檔請求有頻率上限。稽核紀錄記路徑、大小與結果，不記內容。
-  - **SSH 連線方式**:「是否 Agent 寫出的路徑」由 app 判斷，取檔腳本只在主機端檢查工作目錄、暫存／上傳／附檔資料夾(以路徑樣式比對 Claude 的 `tool-results`,不知道是哪段對話紀錄)、排除清單與開檔後的核對，也不寫稽核紀錄。理由：SSH 的使用者本來就有這台主機的 shell 權限，取檔規則只是避免 app 誤讀敏感檔案，不是權限邊界;為了驗證對話紀錄而讓腳本解析各種 Agent 的對話紀錄格式，成本高而沒有增加防護。不寫稽核紀錄是因為 purrdr.ios#ADR-0002 的主機端零安裝：會寫入主機的功能要經同意且可還原，而登入紀錄本來就由 sshd 留下。POSIX 腳本以「先 cd 進檢查過的資料夾再以相對路徑開檔、核對 inode」防止資料夾被換成 symlink;FIFO 在檢查後被換入時，開檔會卡到腳本的閒置時限才結束。
+  - **SSH 連線方式**:「是否 Agent 寫出的路徑」由 app 判斷，取檔腳本只在主機端檢查工作目錄、暫存／上傳／附檔資料夾(以路徑樣式比對 Claude 的 `tool-results`,不知道是哪段對話紀錄)、排除清單與開檔後的核對，也不寫稽核紀錄。理由：SSH 的使用者本來就有這台主機的 shell 權限，取檔規則只是避免 app 誤讀敏感檔案，不是權限邊界;為了驗證對話紀錄而讓腳本解析各種 Agent 的對話紀錄格式，成本高而沒有增加防護。不寫稽核紀錄是因為 purrdr.ios#ADR-0034 的主機端零安裝：會寫入主機的功能要經同意且可還原，而登入紀錄本來就由 sshd 留下。POSIX 腳本以「先 cd 進檢查過的資料夾再以相對路徑開檔、核對 inode」防止資料夾被換成 symlink;FIFO 在檢查後被換入時，開檔會卡到腳本的閒置時限才結束。
 - 檔案放在 `~/.purrdr/`(Windows 為 `%USERPROFILE%\.purrdr\`);解除安裝會移除自動啟動與 `tailscale serve` 設定，可完整還原。
 
 ## 考慮過但不採用
