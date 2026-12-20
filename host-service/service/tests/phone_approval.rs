@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use purrdr_host_service::claude_hook::input_digest;
 use purrdr_host_service::transcript::TranscriptEnvironment;
-use purrdr_host_service::work_signal::WorkKind;
+use purrdr_host_service::work_signal::MarkKind;
 use serde_json::{Value, json};
 use support::{FakeHerdr, TestClient, TestHostService, recorded, start_approval_service};
 use tempfile::TempDir;
@@ -733,9 +733,9 @@ async fn a_request_stays_open_after_the_device_disconnects_and_a_new_connection_
     next_message_of_type(&mut device, "agent_request.opened").await;
     // 等主機服務真的處理完這條連線的結束(不靠 sleep 猜,#354),請求還在才算「連線斷了之後仍在」:先取基準再斷線。
     let signal = fixture.service.work_signal();
-    let closed_before = signal.finished(WorkKind::ConnectionClosed);
+    let closed_before = signal.finished(MarkKind::ConnectionClosed);
     drop(device);
-    signal.reached(WorkKind::ConnectionClosed, closed_before + 1).await;
+    signal.reached(MarkKind::ConnectionClosed, closed_before + 1).await;
 
     let (mut reconnected, pending) = fixture.subscribed_device().await;
 

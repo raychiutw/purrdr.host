@@ -181,8 +181,8 @@ impl UsageNotifications {
         let notifier = self.notifier.clone();
         // 背景送出做完才算完成(#354):guard 在派出前就開始。
         let work = match parent {
-            Some(parent) => parent.child(crate::work_signal::WorkKind::UsageNotification),
-            None => self.signal.begin(crate::work_signal::WorkKind::UsageNotification),
+            Some(parent) => parent.child(crate::work_signal::ChildKind::UsageNotification),
+            None => self.signal.begin(crate::work_signal::RootKind::RequestedUsageNotification),
         };
         tokio::task::spawn_blocking(move || {
             let mut notifier = notifier.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

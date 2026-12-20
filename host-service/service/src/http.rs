@@ -406,7 +406,7 @@ async fn websocket(State(context): State<ServiceContext>, headers: HeaderMap, up
         if let Ok(socket) = upgraded.await {
             let signal = context.work_signal.clone();
             connection::serve(crate::transport::websocket(socket), context, device_token, transport).await;
-            signal.mark(crate::work_signal::WorkKind::ConnectionClosed);
+            signal.mark(crate::work_signal::MarkKind::ConnectionClosed);
         }
     });
     response.map(Body::new)

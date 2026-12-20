@@ -3,7 +3,7 @@
 //! 推播、Send When Done 佇列、取檔規則與連線請求共讀這裡。同時要 snapshot 的請求共用一次讀取;讀完不快取，
 //! 因為 herdr 不為每種變化(工作目錄、session)發事件。
 
-use crate::work_signal::{Work, WorkKind, WorkSignal};
+use crate::work_signal::{MarkKind, RootKind, Work, WorkSignal};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -176,7 +176,7 @@ impl HerdrState {
                             reconciliation,
                             after_resubscribe: resubscribing,
                         },
-                        pending.take().unwrap_or_else(|| signal.begin(WorkKind::Event)),
+                        pending.take().unwrap_or_else(|| signal.begin(RootKind::Event)),
                     ))
                     .is_err()
                 {
@@ -192,27 +192,27 @@ impl HerdrState {
                             // 訂閱裡除了 Agent 狀態只有 pane 新增／關閉;不比對事件名稱(herdr 有 `pane.x` 與 `pane_x` 兩種寫法)。
                             let Some((pane_id, status, agent)) = status_change(&event) else {
                                 panes_changed = true;
-                                pending.get_or_insert_with(|| signal.begin(WorkKind::Event));
-                                signal.mark(WorkKind::HerdrLine);
+                                pending.get_or_insert_with(|| signal.begin(RootKind::Event));
+                                signal.mark(MarkKind::HerdrLine);
                                 continue;
                             };
                             let previous = statuses.insert(pane_id.clone(), status.clone());
-                            if events.send((StateEvent::Changed { pane_id, previous, status, agent }, signal.begin(WorkKind::Event))).is_err() {
+                            if events.send((StateEvent::Changed { pane_id, previous, status, agent }, signal.begin(RootKind::Event))).is_err() {
                                 return;
                             }
                             // 這一行處理完(它產生的事件已帶著 guard 進了 channel):測試拿行數對 FakeHerdr 送出的行數。
-                            signal.mark(WorkKind::HerdrLine);
+                            signal.mark(MarkKind::HerdrLine);
                         }
                         _ = checks.tick() => {
                             // herdr 不一定為每個新 pane 發事件(例如新 workspace 的第一個 pane):定時比對一次。
                             if let Ok(snapshot) = self.snapshot().await {
                                 if snapshot_panes(&snapshot) != subscribed_panes {
                                     panes_changed = true;
-                                    pending.get_or_insert_with(|| signal.begin(WorkKind::Event));
+                                    pending.get_or_insert_with(|| signal.begin(RootKind::Event));
                                 } else if pane_sizes(&snapshot) != sizes {
                                     // pane 沒增減、只改了格數(調整版面):常駐觀察者要以新格數重開(raychiutw/purrdr.host#202)。
                                     sizes = pane_sizes(&snapshot);
-                                    if events.send((StateEvent::PanesResized { panes: sizes.clone(), targets: pane_targets(&snapshot) }, signal.begin(WorkKind::Event))).is_err() {
+                                    if events.send((StateEvent::PanesResized { panes: sizes.clone(), targets: pane_targets(&snapshot) }, signal.begin(RootKind::Event))).is_err() {
                                         return;
                                     }
                                 }
@@ -222,13 +222,13 @@ impl HerdrState {
                 }
                 resubscribing = panes_changed;
                 if panes_changed {
-                    pending.get_or_insert_with(|| signal.begin(WorkKind::Event));
+                    pending.get_or_insert_with(|| signal.begin(RootKind::Event));
                     continue;
                 }
             }
             resubscribing = false;
             if events
-                .send((StateEvent::Lost, pending.take().unwrap_or_else(|| signal.begin(WorkKind::Event))))
+                .send((StateEvent::Lost, pending.take().unwrap_or_else(|| signal.begin(RootKind::Event))))
                 .is_err()
             {
                 return;

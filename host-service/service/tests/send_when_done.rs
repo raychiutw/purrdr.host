@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use install_support::push_backend::FakePushBackend;
 use purrdr_host_service::agent_observer::ObserverOptions;
+use purrdr_host_service::work_signal::{MarkKind, RootKind};
 use serde_json::{Value, json};
 use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service_with_observer};
 
@@ -345,6 +346,39 @@ async fn the_observer_resubscribes_after_herdr_ends_the_subscription() {
     herdr.push_event(status("w1:pA", "idle"));
 
     herdr.wait_until(|herdr| prompts(herdr).len() == 1).await;
+}
+
+/// 重新訂閱的空檔(#354):pane 新增的事件行已處理、重新訂閱的 snapshot 還沒回,`Event` 不能是「閒置」,
+/// 否則 `observer_caught_up` 會在之後的 `Subscribed` 處理完之前就成立。snapshot 用 `hold_next` 卡住,順序完全由測試決定。
+#[tokio::test]
+async fn caught_up_does_not_settle_while_a_resubscription_is_pending() {
+    let herdr = herdr().await;
+    let service = start_service_with_observer(
+        herdr.socket.clone(),
+        None,
+        None,
+        ObserverOptions {
+            screen_check_interval: Duration::from_secs(3600),
+            ..options()
+        },
+    )
+    .await;
+    service.observer_subscribed().await;
+    let signal = service.work_signal();
+    let handled_before = signal.finished(RootKind::Event);
+
+    let gate = herdr.hold_next("session.snapshot");
+    herdr.push_event(json!({"event": "pane_created", "data": {"pane": {"pane_id": "w1:pZ"}, "workspace_id": "w1"}}));
+    signal.reached(MarkKind::HerdrLine, 1).await;
+
+    // 事件行處理完了(它觸發重新訂閱),但重新訂閱還卡在 snapshot:還有一個 `Subscribed` 沒處理。
+    assert_eq!(signal.in_flight(RootKind::Event), 1, "重新訂閱的空檔要算進行中");
+    assert_eq!(signal.finished(RootKind::Event), handled_before);
+
+    gate.release();
+    service.observer_caught_up(&herdr).await;
+    assert_eq!(signal.finished(RootKind::Event), handled_before + 1, "重新訂閱後的 Subscribed 處理完了");
+    assert_eq!(signal.in_flight(RootKind::Event), 0);
 }
 
 #[tokio::test]

@@ -12,7 +12,7 @@
 //! - 沒有裝置 attach **且** [`IDLE_TIMEOUT`] 沒有輸出後結束(有輸出就重新計時;attach 中的沒有絕對壽命上限);手動關閉、Shell 自己結束、
 //!   擁有者裝置被撤銷(`close_all`)、主機服務結束(或重啟)也結束。結束時連後代程序一起結束(`process_tree.rs`)。
 
-use crate::work_signal::{WorkKind, WorkSignal};
+use crate::work_signal::{RootKind, WorkSignal};
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{Read, Write};
@@ -641,7 +641,7 @@ impl LoginShells {
             let mut seen = u64::MAX;
             while !session.exited.load(Ordering::SeqCst) {
                 // 一輪(看活動有沒有變、必要時記下程序樹)做完才算一筆 `shell_track`。
-                let round = signal.begin(WorkKind::ShellTrack);
+                let round = signal.begin(RootKind::ShellTrack);
                 let activity = session.activity.load(Ordering::Relaxed);
                 if activity != seen {
                     seen = activity;
@@ -792,7 +792,7 @@ impl LoginShells {
                 match reader.read(&mut buffer) {
                     Ok(0) | Err(_) => break,
                     Ok(count) => {
-                        let chunk = signal.begin(WorkKind::ShellOutput);
+                        let chunk = signal.begin(RootKind::ShellOutput);
                         reading.activity.fetch_add(1, Ordering::Relaxed);
                         let bytes = &buffer[..count];
                         // 模型更新與廣播在同一個臨界區:attach 的「重播加訂閱」才不會漏掉或重複。

@@ -30,7 +30,7 @@ use crate::screen_requests::{ScreenPacing, ScreenRequests};
 use crate::text_format::hex;
 use crate::transcript::{AgentSessionInfo, TranscriptEnvironment};
 use crate::update_push::HttpPushTransport;
-use crate::work_signal::{Work, WorkKind, WorkSignal};
+use crate::work_signal::{ChildKind, RootKind, Work, WorkSignal};
 
 /// 每個 pane 最多排幾則。
 pub const MAXIMUM_QUEUED_PROMPTS: usize = 20;
@@ -332,7 +332,7 @@ pub(crate) fn spawn(
                                 // 做完一輪才查用量(不定時查);另開 task,查詢慢不擋事件處理。
                                 if let Some(kind) = agent.as_deref().and_then(AgentKind::from_herdr) {
                                     let plan_usage = plan_usage.clone();
-                                    let round = work.child(WorkKind::UsageRound);
+                                    let round = work.child(ChildKind::UsageRound);
                                     tokio::spawn(async move {
                                         plan_usage.after_round(kind, &round).await;
                                         round.finish();
@@ -346,7 +346,7 @@ pub(crate) fn spawn(
                                 && let Some(home) = home.as_deref()
                             {
                                 let (state, home, transcripts) = (state.clone(), home.to_owned(), transcripts.clone());
-                                let push_work = work.child(WorkKind::Push);
+                                let push_work = work.child(ChildKind::Push);
                                 tokio::spawn(async move {
                                     push(&state, &home, &pane_id, kind, work_seconds, false, Some(&transcripts)).await;
                                     push_work.finish();
@@ -368,7 +368,7 @@ pub(crate) fn spawn(
                 }
                 _ = checks.tick(), if subscribed => {
                     // 一輪定時檢查(含它派出去的推播)做完才算一筆 `check`。
-                    let work = signal.begin(WorkKind::Check);
+                    let work = signal.begin(RootKind::Check);
                     if let Some(direct) = &direct {
                         sending = direct.refresh().await;
                     }
@@ -376,7 +376,7 @@ pub(crate) fn spawn(
                     work.finish();
                 }
                 _ = shell_checks.tick(), if subscribed => {
-                    let work = signal.begin(WorkKind::ShellCheck);
+                    let work = signal.begin(RootKind::ShellCheck);
                     check_shell_panes(&state, sending, home.as_deref(), &work).await;
                     work.finish();
                 }
@@ -403,7 +403,7 @@ async fn reconcile(
                 && let Some(kind) = direct_status(status)
             {
                 let (state, home, pane_id) = (state.clone(), home.to_owned(), pane_id.clone());
-                let push_work = work.child(WorkKind::Push);
+                let push_work = work.child(ChildKind::Push);
                 tokio::spawn(async move {
                     push(&state, &home, &pane_id, kind, None, false, None).await;
                     push_work.finish();
@@ -441,7 +441,7 @@ async fn check_attention(state: &HerdrState, attention: &mut AttentionDetector, 
     // 另開 task 送：後台慢的時候不擋住 Send When Done 的事件處理。
     for (pane_id, status) in alerts {
         let (state, home) = (state.clone(), home.to_owned());
-        let push_work = work.child(WorkKind::Push);
+        let push_work = work.child(ChildKind::Push);
         tokio::spawn(async move {
             push(&state, &home, &pane_id, status, None, false, None).await;
             push_work.finish();
@@ -472,7 +472,7 @@ async fn check_shell_panes(state: &HerdrState, sending: bool, home: Option<&Path
     };
     for command in finished {
         let (state, home) = (state.clone(), home.to_owned());
-        let push_work = work.child(WorkKind::Push);
+        let push_work = work.child(ChildKind::Push);
         tokio::spawn(async move {
             push(&state, &home, &command.pane_id, "done", Some(command.busy_for.as_secs()), true, None).await;
             push_work.finish();
@@ -636,7 +636,7 @@ async fn send_next(state: &HerdrState, observer: &AgentObserver, pane_id: &str, 
             {
                 // 推播要抓 snapshot 再等 HTTP,不能卡住事件迴圈:與其他推播一樣 spawn 出去。
                 let (state, home, pane_id) = (state.clone(), home.to_owned(), pane_id.to_owned());
-                let push_work = work.child(WorkKind::Push);
+                let push_work = work.child(ChildKind::Push);
                 tokio::spawn(async move {
                     push(&state, &home, &pane_id, "queue_paused", None, false, None).await;
                     push_work.finish();

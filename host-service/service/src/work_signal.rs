@@ -28,40 +28,102 @@ use tokio::sync::watch;
 /// 一次等待的上限(卡死保險)。
 pub const WAIT_LIMIT: Duration = Duration::from_secs(120);
 
-/// 背景工作的種類。
+/// 完成次數的標籤(讀取端用):每個 [`RootKind`]、[`ChildKind`]、[`MarkKind`] 都對應一個。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum WorkKind {
-    /// 觀察者處理一個 herdr 狀態事件(含訂閱成功的那一筆)。
+    Event,
+    Check,
+    ShellCheck,
+    Push,
+    UsageRound,
+    UsageNotification,
+    ShellOutput,
+    ShellTrack,
+    ConnectionClosed,
+    HerdrLine,
+}
+
+/// **根工作**:只有它能用 [`WorkSignal::begin`] 開始,也只有它能被 `settled`／`idle` 等。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RootKind {
+    /// 觀察者處理一個 herdr 狀態事件(含訂閱成功的那一筆);事件追蹤端產生事件時開始。
     Event,
     /// 觀察者一輪定時檢查(卡住、仍在等你)。
     Check,
     /// 觀察者一輪 shell Pane 前景程序檢查。
     ShellCheck,
-    /// 一則 Agent 狀態推播的送出。
-    Push,
-    /// 做完一輪的用量查詢。
-    UsageRound,
-    /// 用量通知的背景送出。
-    UsageNotification,
     /// 登入 Shell 處理完一個輸出分塊。
     ShellOutput,
     /// 登入 Shell 記後代程序的一輪。
     ShellTrack,
-    /// 一條 app 連線結束(`mark`)。
+    /// **既是根也是子的種類**(用量通知):由「做完一輪的用量查詢」衍生時是 [`ChildKind::UsageNotification`](算在那一輪的根底下),
+    /// 由請求(app 問方案用量)直接觸發時沒有父工作,就以這個根開始。兩者完成次數共用標籤 `WorkKind::UsageNotification`;
+    /// 請求驅動的測試等 `idle(RootKind::RequestedUsageNotification)`。
+    RequestedUsageNotification,
+}
+
+/// **子工作**:只能由父工作的 [`Work::child`] 產生(`WorkSignal::begin` 不收它),所以漏掉衍生會編譯失敗。
+/// 「進行中」記在父工作的根底下。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ChildKind {
+    /// 一則 Agent 狀態推播的送出。
+    Push,
+    /// 做完一輪的用量查詢。
+    UsageRound,
+    /// 用量通知的背景送出(由用量查詢衍生的那一種)。
+    UsageNotification,
+}
+
+/// 一次性的完成點(不佔進行中,只記次數)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MarkKind {
+    /// 一條 app 連線結束。
     ConnectionClosed,
-    /// 事件追蹤端讀完並處理完 herdr 訂閱的一行(`mark`);測試拿它對 FakeHerdr 送出的行數,兩邊都是「行」。
+    /// 事件追蹤端讀完並處理完 herdr 訂閱的一行;測試拿它對 FakeHerdr 送出的行數,兩邊都是「行」。
     HerdrLine,
+}
+
+impl From<RootKind> for WorkKind {
+    fn from(kind: RootKind) -> WorkKind {
+        match kind {
+            RootKind::Event => WorkKind::Event,
+            RootKind::Check => WorkKind::Check,
+            RootKind::ShellCheck => WorkKind::ShellCheck,
+            RootKind::ShellOutput => WorkKind::ShellOutput,
+            RootKind::ShellTrack => WorkKind::ShellTrack,
+            RootKind::RequestedUsageNotification => WorkKind::UsageNotification,
+        }
+    }
+}
+
+impl From<ChildKind> for WorkKind {
+    fn from(kind: ChildKind) -> WorkKind {
+        match kind {
+            ChildKind::Push => WorkKind::Push,
+            ChildKind::UsageRound => WorkKind::UsageRound,
+            ChildKind::UsageNotification => WorkKind::UsageNotification,
+        }
+    }
+}
+
+impl From<MarkKind> for WorkKind {
+    fn from(kind: MarkKind) -> WorkKind {
+        match kind {
+            MarkKind::ConnectionClosed => WorkKind::ConnectionClosed,
+            MarkKind::HerdrLine => WorkKind::HerdrLine,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct State {
     /// 依**根種類**計:根工作與它衍生的所有子工作。
-    in_flight: BTreeMap<WorkKind, usize>,
+    in_flight: BTreeMap<RootKind, usize>,
     finished: BTreeMap<WorkKind, u64>,
     /// 依工作自己的種類計。
     aborted: BTreeMap<WorkKind, u64>,
     /// 依根種類計:根工作或它的任何子工作中止。
-    aborted_under_root: BTreeMap<WorkKind, u64>,
+    aborted_under_root: BTreeMap<RootKind, u64>,
 }
 
 impl State {
@@ -69,7 +131,7 @@ impl State {
         self.finished.get(&kind).copied().unwrap_or(0)
     }
 
-    fn in_flight_under(&self, root: WorkKind) -> usize {
+    fn in_flight_under(&self, root: RootKind) -> usize {
         self.in_flight.get(&root).copied().unwrap_or(0)
     }
 
@@ -77,17 +139,17 @@ impl State {
         self.aborted.get(&kind).copied().unwrap_or(0)
     }
 
-    fn aborted_under(&self, root: WorkKind) -> u64 {
+    fn aborted_under(&self, root: RootKind) -> u64 {
         self.aborted_under_root.get(&root).copied().unwrap_or(0)
     }
 
-    fn describe(&self, kind: WorkKind, at_least: u64) -> String {
+    fn describe(&self, label: WorkKind, root: Option<RootKind>, at_least: u64) -> String {
         format!(
             "目標 {at_least} 次;現在 finished={} aborted={} 根底下 aborted={} in_flight={}",
-            self.finished(kind),
-            self.aborted(kind),
-            self.aborted_under(kind),
-            self.in_flight_under(kind),
+            self.finished(label),
+            self.aborted(label),
+            root.map_or(0, |root| self.aborted_under(root)),
+            root.map_or(0, |root| self.in_flight_under(root)),
         )
     }
 }
@@ -123,7 +185,7 @@ pub struct Work {
     signal: WorkSignal,
     kind: WorkKind,
     /// 這份工作屬於哪個根(根工作自己是自己)。
-    root: WorkKind,
+    root: RootKind,
     done: bool,
 }
 
@@ -139,12 +201,18 @@ impl WorkSignal {
         self.inner.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
-    /// 開始一份 `kind` 的**根**工作。有父工作時改用 [`Work::child`]。
-    pub fn begin(&self, kind: WorkKind) -> Work {
-        self.start(kind, kind)
+    /// 開始一份**根**工作。子工作沒有這個入口,只能經 [`Work::child`](編譯期保證):
+    ///
+    /// ```compile_fail
+    /// use purrdr_host_service::work_signal::{ChildKind, WorkSignal};
+    /// let signal = WorkSignal::default();
+    /// let _ = signal.begin(ChildKind::Push); // 子種類不能自己當根開始
+    /// ```
+    pub fn begin(&self, kind: RootKind) -> Work {
+        self.start(kind.into(), kind)
     }
 
-    fn start(&self, kind: WorkKind, root: WorkKind) -> Work {
+    fn start(&self, kind: WorkKind, root: RootKind) -> Work {
         self.update(|state| *state.in_flight.entry(root).or_default() += 1);
         Work {
             signal: self.clone(),
@@ -155,66 +223,67 @@ impl WorkSignal {
     }
 
     /// 記一筆 `kind` 的完成,不佔進行中(一次性的完成點,例如一條連線結束了)。
-    pub fn mark(&self, kind: WorkKind) {
-        self.update(|state| *state.finished.entry(kind).or_default() += 1);
+    pub fn mark(&self, kind: MarkKind) {
+        self.update(|state| *state.finished.entry(kind.into()).or_default() += 1);
     }
 
     /// `kind` 累計正常完成幾次。
-    pub fn finished(&self, kind: WorkKind) -> u64 {
-        self.snapshot().finished(kind)
+    pub fn finished(&self, kind: impl Into<WorkKind>) -> u64 {
+        self.snapshot().finished(kind.into())
     }
 
     /// `kind` 累計中止幾次(沒走到 `finish` 就結束)。
-    pub fn aborted(&self, kind: WorkKind) -> u64 {
-        self.snapshot().aborted(kind)
+    pub fn aborted(&self, kind: impl Into<WorkKind>) -> u64 {
+        self.snapshot().aborted(kind.into())
     }
 
     /// 以 `root` 為根的工作(含衍生的子工作)現在進行中的數量。
-    pub fn in_flight(&self, root: WorkKind) -> usize {
+    pub fn in_flight(&self, root: RootKind) -> usize {
         self.snapshot().in_flight_under(root)
     }
 
     /// 等 `kind` 累計正常完成至少 `at_least` 次。逾時([`WAIT_LIMIT`])panic。
-    pub async fn reached(&self, kind: WorkKind, at_least: u64) {
-        self.wait(kind, at_least, false).await;
+    pub async fn reached(&self, kind: impl Into<WorkKind>, at_least: u64) {
+        self.wait(kind.into(), None, at_least).await;
     }
 
     /// 等 `kind` 累計正常完成至少 `at_least` 次、**而且**以 `kind` 為根的工作(含衍生的子工作)都沒有進行中的。逾時 panic。
-    pub async fn settled(&self, kind: WorkKind, at_least: u64) {
-        self.wait(kind, at_least, true).await;
+    pub async fn settled(&self, root: RootKind, at_least: u64) {
+        self.wait(root.into(), Some(root), at_least).await;
     }
 
     /// 等以 `kind` 為根的工作都沒有進行中的(請求驅動的背景送出:派出動作在回覆之前,所以回覆之後等這個就夠)。
-    pub async fn idle(&self, kind: WorkKind) {
-        self.wait(kind, 0, true).await;
+    pub async fn idle(&self, root: RootKind) {
+        self.wait(root.into(), Some(root), 0).await;
     }
 
-    async fn wait(&self, kind: WorkKind, at_least: u64, quiet: bool) {
+    /// `root` 有值時是 settled／idle(根底下也要沒有進行中的)。
+    async fn wait(&self, kind: WorkKind, root: Option<RootKind>, at_least: u64) {
         // 先訂閱再檢查:檢查之後才發生的變動一定會讓 `changed()` 醒來。
         let mut receiver = self.inner.version.subscribe();
         let expired = Arc::new(AtomicBool::new(false));
         let _watchdog = Watchdog::start(self.inner.clone(), expired.clone());
         // 等待期間被等的工作中止(任務被取消、panic、提早 return)就不會再完成:立刻 panic,不等 120 秒。
         let started = self.snapshot();
-        let (aborted_before, aborted_under_before) = (started.aborted(kind), started.aborted_under(kind));
+        let (aborted_before, aborted_under_before) = (started.aborted(kind), root.map_or(0, |root| started.aborted_under(root)));
         loop {
             let state = self.snapshot();
             let aborted = state.aborted(kind) - aborted_before;
-            let aborted_under = state.aborted_under(kind) - aborted_under_before;
-            if aborted > 0 || (quiet && aborted_under > 0) {
+            let aborted_under = root.map_or(0, |root| state.aborted_under(root)) - aborted_under_before;
+            if aborted > 0 || aborted_under > 0 {
                 panic!(
                     "等 {kind:?} 的期間有工作中止(沒走到 finish):自己中止 {aborted} 次、根底下共 {aborted_under} 次;{}",
-                    state.describe(kind, at_least),
+                    state.describe(kind, root, at_least),
                 );
             }
-            if state.finished(kind) >= at_least && (!quiet || state.in_flight_under(kind) == 0) {
+            if state.finished(kind) >= at_least && root.is_none_or(|root| state.in_flight_under(root) == 0) {
                 return;
             }
             if expired.load(Ordering::SeqCst) {
                 panic!(
                     "等 {kind:?} 超過 {WAIT_LIMIT:?}:要 {at_least} 次{};{}",
-                    if quiet { "且根底下沒有進行中的工作" } else { "" },
-                    state.describe(kind, at_least),
+                    if root.is_some() { "且根底下沒有進行中的工作" } else { "" },
+                    state.describe(kind, root, at_least),
                 );
             }
             receiver.changed().await.expect("sender 與 receiver 同在");
@@ -261,8 +330,8 @@ impl Drop for Watchdog {
 impl Work {
     /// 從這份工作衍生一份 `kind` 的子工作:它的「進行中」記在這份工作的根底下,等根的人一定等得到它。
     /// 要在父工作還沒結束、子工作派出去之前呼叫,再把回傳的 guard 搬進子工作。
-    pub fn child(&self, kind: WorkKind) -> Work {
-        self.signal.start(kind, self.root)
+    pub fn child(&self, kind: ChildKind) -> Work {
+        self.signal.start(kind.into(), self.root)
     }
 
     /// 正常做完:記一筆完成。
@@ -297,18 +366,18 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn settled_waits_for_derived_children_and_ignores_other_roots() {
         let signal = WorkSignal::default();
-        let parent = signal.begin(WorkKind::Event);
-        let child = parent.child(WorkKind::Push);
-        let unrelated = signal.begin(WorkKind::ShellTrack);
+        let parent = signal.begin(RootKind::Event);
+        let child = parent.child(ChildKind::Push);
+        let unrelated = signal.begin(RootKind::ShellTrack);
         parent.finish();
-        assert_eq!((signal.finished(WorkKind::Event), signal.in_flight(WorkKind::Event)), (1, 1));
+        assert_eq!((signal.finished(RootKind::Event), signal.in_flight(RootKind::Event)), (1, 1));
         // 暫停時鐘:子工作還在,等待不會完成(決定性,不靠讓出幾次)。
-        let waiting = tokio::time::timeout(Duration::from_secs(1), signal.settled(WorkKind::Event, 1)).await;
+        let waiting = tokio::time::timeout(Duration::from_secs(1), signal.settled(RootKind::Event, 1)).await;
         assert!(waiting.is_err(), "子工作還在,不算 settled");
         child.finish();
         // 別的根(ShellTrack)還在進行,不拖住 Event 的等待。
-        signal.settled(WorkKind::Event, 1).await;
-        assert_eq!(signal.finished(WorkKind::Push), 1);
+        signal.settled(RootKind::Event, 1).await;
+        assert_eq!(signal.finished(ChildKind::Push), 1);
         unrelated.finish();
     }
 
@@ -317,11 +386,11 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_child_not_derived_from_the_parent_is_invisible_to_the_parents_wait() {
         let signal = WorkSignal::default();
-        let parent = signal.begin(WorkKind::Event);
-        let forgotten = signal.begin(WorkKind::Push);
+        let parent = signal.begin(RootKind::Event);
+        let forgotten = signal.begin(RootKind::RequestedUsageNotification);
         parent.finish();
-        signal.settled(WorkKind::Event, 1).await;
-        assert_eq!(signal.in_flight(WorkKind::Push), 1);
+        signal.settled(RootKind::Event, 1).await;
+        assert_eq!(signal.in_flight(RootKind::RequestedUsageNotification), 1);
         forgotten.finish();
     }
 
@@ -329,10 +398,10 @@ mod tests {
     #[should_panic(expected = "有工作中止")]
     async fn a_wait_panics_at_once_when_the_awaited_work_aborts() {
         let signal = WorkSignal::default();
-        let parent = signal.begin(WorkKind::Event);
-        let child = parent.child(WorkKind::Push);
+        let parent = signal.begin(RootKind::Event);
+        let child = parent.child(ChildKind::Push);
         parent.finish();
-        let waiting = signal.settled(WorkKind::Event, 1);
+        let waiting = signal.settled(RootKind::Event, 1);
         tokio::pin!(waiting);
         // 先讓等待者進入等待,再中止子工作(drop 沒 finish):等待者要立刻 panic,不等 120 秒。
         let _ = tokio::time::timeout(Duration::from_millis(1), &mut waiting).await;
@@ -343,9 +412,9 @@ mod tests {
     #[tokio::test]
     async fn dropping_a_guard_without_finish_counts_as_aborted_not_finished() {
         let signal = WorkSignal::default();
-        drop(signal.begin(WorkKind::Push));
+        drop(signal.begin(RootKind::RequestedUsageNotification));
         let task = tokio::spawn({
-            let work = signal.begin(WorkKind::Push);
+            let work = signal.begin(RootKind::RequestedUsageNotification);
             async move {
                 let _work = work;
                 std::future::pending::<()>().await
@@ -355,9 +424,9 @@ mod tests {
         let _ = task.await;
         assert_eq!(
             (
-                signal.finished(WorkKind::Push),
-                signal.aborted(WorkKind::Push),
-                signal.in_flight(WorkKind::Push)
+                signal.finished(ChildKind::Push),
+                signal.aborted(RootKind::RequestedUsageNotification),
+                signal.in_flight(RootKind::RequestedUsageNotification)
             ),
             (0, 2, 0)
         );
@@ -366,8 +435,8 @@ mod tests {
     #[tokio::test]
     async fn mark_counts_without_holding_in_flight() {
         let signal = WorkSignal::default();
-        signal.mark(WorkKind::ConnectionClosed);
-        signal.reached(WorkKind::ConnectionClosed, 1).await;
-        assert_eq!(signal.in_flight(WorkKind::ConnectionClosed), 0);
+        signal.mark(MarkKind::ConnectionClosed);
+        signal.reached(MarkKind::ConnectionClosed, 1).await;
+        assert_eq!(signal.finished(MarkKind::ConnectionClosed), 1);
     }
 }

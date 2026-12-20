@@ -9,7 +9,7 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use purrdr_host_service::login_shell::{LoginShellOptions, ManualShellClock, ShellProgram};
-use purrdr_host_service::work_signal::WorkKind;
+use purrdr_host_service::work_signal::RootKind;
 use serde_json::{Value, json};
 use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service_with_login_shell};
 
@@ -382,8 +382,8 @@ async fn a_detached_shell_that_keeps_producing_output_is_not_reaped_until_it_has
     let signal = harness.service.work_signal();
     for _ in 0..4 {
         harness.clock.advance(Duration::from_secs(8 * 60 * 60));
-        let baseline = signal.finished(WorkKind::ShellOutput);
-        signal.reached(WorkKind::ShellOutput, baseline + 2).await;
+        let baseline = signal.finished(RootKind::ShellOutput);
+        signal.reached(RootKind::ShellOutput, baseline + 2).await;
         assert_eq!(list(&mut client).await.len(), 1, "還在輸出的 shell 被收了");
     }
 
@@ -562,8 +562,8 @@ async fn a_shell_that_exits_by_itself_also_terminates_the_jobs_still_holding_its
     // 主機服務定期(有活動才)記下 Shell 的後代。等「從現在起才開始的」兩輪記錄做完(第 1 筆可能是跨過現在的一輪):
     // 此時活動已經變過、後代已經記下,貼近真實操作(人不會在啟動背景工作的同一瞬間就 exit),也不靠 sleep 猜(#354)。
     let signal = harness.service.work_signal();
-    let baseline = signal.finished(WorkKind::ShellTrack);
-    signal.reached(WorkKind::ShellTrack, baseline + 2).await;
+    let baseline = signal.finished(RootKind::ShellTrack);
+    signal.reached(RootKind::ShellTrack, baseline + 2).await;
     input(&mut client, &shell_id, "exit 0\n").await;
 
     for (pid, label) in jobs.iter().zip(["背景工作", "nohup"]) {
