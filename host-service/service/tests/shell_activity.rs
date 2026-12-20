@@ -169,7 +169,8 @@ async fn nothing_is_queried_while_there_is_no_shell_pane() {
     );
 }
 
-#[tokio::test]
+// 暫停的 tokio 時鐘:1 秒是虛擬時間,輪數只取決於檢查間隔,不受機器負載影響(#354)。
+#[tokio::test(start_paused = true)]
 async fn the_query_rate_is_bounded_by_the_check_interval() {
     let herdr = herdr_with_shell_panes(busy()).await;
     let options = ObserverOptions {

@@ -266,9 +266,9 @@ impl FakeHerdr {
             .count()
     }
 
-    /// 等到條件成立(最多 10 秒)。
+    /// 等到條件成立。逾時只是「卡死」的保險(給很寬的 2 分鐘,CI 負載下也不會誤判);行為上的時間不在這裡斷言(#354)。
     pub async fn wait_until(&self, condition: impl Fn(&FakeHerdr) -> bool) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
         while !condition(self) {
             assert!(tokio::time::Instant::now() < deadline, "等假 herdr 的狀態逾時");
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -488,9 +488,9 @@ impl TestClient {
         self.stream.send(Message::text(text.to_owned())).await.unwrap();
     }
 
-    /// 下一個文字訊息(JSON)。
+    /// 下一個文字訊息(JSON);逾時只是「卡死」的保險,給很寬(60 秒),負載下不會誤判(#354)。
     pub async fn receive(&mut self) -> Value {
-        self.receive_within(Duration::from_secs(10)).await
+        self.receive_within(Duration::from_secs(60)).await
     }
 
     /// 下一個文字訊息(JSON),最多等 `limit`。

@@ -1,4 +1,7 @@
 //! 心跳(#58):主機服務定期送 WebSocket ping;app 一段時間沒有任何回應(含 pong)就斷線，app 重連後對帳。
+//!
+//! 三條都用暫停的 tokio 時鐘(`start_paused`):主機服務的計時全走 `tokio::time`,執行緒閒置時時間自動快轉,
+//! 所以結果只取決於「經過多少虛擬時間」,不受機器負載影響(#354)。
 
 use crate::support;
 
@@ -22,7 +25,7 @@ async fn herdr() -> FakeHerdr {
     .await
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn host_service_pings_the_app_and_a_responsive_app_stays_connected() {
     let herdr = herdr().await;
     let service = start_service_with_heartbeat(herdr.socket.clone(), SHORT).await;
@@ -36,20 +39,20 @@ async fn host_service_pings_the_app_and_a_responsive_app_stays_connected() {
     assert_eq!(agents["type"], "welcome");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_app_that_stops_answering_is_disconnected_after_the_timeout() {
     let herdr = herdr().await;
     let service = start_service_with_heartbeat(herdr.socket.clone(), SHORT).await;
     let mut client = TestClient::connect(&service).await;
 
-    // 不讀就不會回 pong(網路斷了、app 被凍結)。
+    // 不讀就不會回 pong(網路斷了、app 被凍結):虛擬時間過了逾時(300 ms)，連線就該被關掉。
     tokio::time::sleep(Duration::from_millis(900)).await;
     let (_, ended) = client.read_for(Duration::from_secs(2)).await;
 
     assert!(ended, "逾時沒有回應的連線被主機服務關閉");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_app_that_stops_answering_after_talking_is_disconnected_after_the_timeout() {
     let herdr = herdr().await;
     let service = start_service_with_heartbeat(herdr.socket.clone(), SHORT).await;

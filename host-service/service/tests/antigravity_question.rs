@@ -320,8 +320,8 @@ async fn a_blocked_pane_without_an_unanswered_ask_question_opens_nothing() {
         &json!({"step_index": 15, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-02T08:00:01Z",
         "tool_calls": [{"name": "run_command", "args": {"CommandLine": "rm -rf build"}}]}),
     );
-    fixture.report("blocked");
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    // 等主機服務處理完這個事件(不靠 sleep 猜):之後才斷言「什麼都沒開」才有意義。
+    fixture.report_and_settle("blocked").await;
 
     let reply = device
         .request(json!({"type": "agent_requests.subscribe", "request_id": "s2", "stream_id": "requests-2", "kinds": ["question"]}))
@@ -336,8 +336,8 @@ async fn a_question_that_was_already_answered_in_the_transcript_opens_nothing() 
 
     fixture.append(&ask_step(15, &one_drink()));
     fixture.append(&result_step(16, "A1: Tea"));
-    fixture.report("blocked");
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    // 等主機服務處理完這個事件(不靠 sleep 猜):之後才斷言「什麼都沒開」才有意義。
+    fixture.report_and_settle("blocked").await;
 
     let reply = device
         .request(json!({"type": "agent_requests.subscribe", "request_id": "s2", "stream_id": "requests-2", "kinds": ["question"]}))
