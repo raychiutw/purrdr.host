@@ -57,6 +57,13 @@ async fn wait_for(backend: &FakePushBackend, condition: impl Fn(&[Value]) -> boo
     }
 }
 
+/// 觀察者再做完 `rounds` 輪定時檢查、而且派出去的推播都送完:之後還沒送出的,就是不會再送了(不靠 sleep 猜,#354)。
+async fn more_check_rounds_settled(service: &support::TestHostService, rounds: u64) {
+    let signal = service.work_signal();
+    let baseline = signal.finished("check");
+    signal.settled("check", baseline + rounds).await;
+}
+
 fn sent(bodies: &[Value], key: &str, status: &str, pane: &str) -> usize {
     bodies
         .iter()
@@ -71,13 +78,13 @@ async fn an_unchanged_working_agent_is_reported_stuck_once_to_each_device() {
     pair(home.path(), "phone", &backend.endpoint(), PHONE_KEY, &[]);
     pair(home.path(), "watch", &backend.endpoint(), WATCH_KEY, &[PA_SESSION]);
     let herdr = herdr().await;
-    let _service = start_service_with_observer(herdr.socket.clone(), None, Some(home.path().to_owned()), options()).await;
+    let service = start_service_with_observer(herdr.socket.clone(), None, Some(home.path().to_owned()), options()).await;
 
     wait_for(&backend, |bodies| {
         sent(bodies, PHONE_KEY, "stuck", "w1:pA") == 1 && sent(bodies, PHONE_KEY, "stuck", "w1:pB") == 1
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    more_check_rounds_settled(&service, 3).await;
 
     let bodies = backend.bodies();
     assert_eq!(sent(&bodies, PHONE_KEY, "stuck", "w1:pA"), 1, "{bodies:?}");
@@ -100,14 +107,14 @@ async fn an_agent_still_needing_you_is_reminded_once() {
     let backend = FakePushBackend::start();
     pair(home.path(), "phone", &backend.endpoint(), PHONE_KEY, &[]);
     let herdr = herdr().await;
-    let _service = start_service_with_observer(herdr.socket.clone(), None, Some(home.path().to_owned()), options()).await;
+    let service = start_service_with_observer(herdr.socket.clone(), None, Some(home.path().to_owned()), options()).await;
     herdr.wait_until(|herdr| herdr.open_subscriptions() == 1).await;
 
     herdr.push_event(
         json!({"event": "pane.agent_status_changed", "data": {"agent": "claude", "agent_status": "blocked", "pane_id": "w1:pB", "workspace_id": "w1"}}),
     );
     wait_for(&backend, |bodies| sent(bodies, PHONE_KEY, "reminder", "w1:pB") == 1).await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    more_check_rounds_settled(&service, 3).await;
 
     assert_eq!(sent(&backend.bodies(), PHONE_KEY, "reminder", "w1:pB"), 1);
     assert_eq!(

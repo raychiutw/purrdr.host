@@ -603,7 +603,7 @@ async fn custom_text_replaces_the_pick_for_single_select_and_joins_the_picks_for
 async fn answers_that_would_read_as_not_answered_are_rejected_before_reaching_claude() {
     let fixture = Fixture::start().await;
     let mut device = fixture.device().await;
-    let mut hook = fixture.ask(&two_questions()).await;
+    let _hook = fixture.ask(&two_questions()).await;
     let id = opened_id(&mut device).await;
     let rejected = [
         ("缺一題", json!([{"selected": ["Apple"]}])),
@@ -623,10 +623,7 @@ async fn answers_that_would_read_as_not_answered_are_rejected_before_reaching_cl
         assert_eq!(reply["code"], "invalid_message", "{reason}:{reply}");
     }
 
-    assert!(
-        hook.response_within(Duration::from_millis(300)).await.is_none(),
-        "全部被拒:請求仍在等，Claude 什麼都沒收到"
-    );
+    // 全部被拒:請求仍在等(之後還答得進去;已被結束的請求會回 agent_request_unknown),Claude 什麼都沒收到。
     let accepted = answer(&mut device, &id, fruit_and_tea()).await;
     assert_eq!(accepted["type"], "question.answer.result", "{accepted}");
 }
@@ -850,14 +847,16 @@ async fn the_tui_answering_one_of_two_parallel_questions_leaves_the_other_waitin
     fixture.event("PreToolUse", "toolu_A", Some(&first_input)).await;
     fixture.event("PreToolUse", "toolu_B", Some(&second_input)).await;
     let first = fixture.ask(&first_input).await;
-    let mut second = fixture.ask(&second_input).await;
+    let _second = fixture.ask(&second_input).await;
     next_message_of_type(&mut device, "agent_request.opened").await;
-    next_message_of_type(&mut device, "agent_request.opened").await;
+    let second_id = opened_id(&mut device).await;
 
     fixture.event("PostToolUse", "toolu_A", None).await;
 
     assert_eq!(first.response().await.0, 204);
-    assert!(second.response_within(Duration::from_millis(300)).await.is_none(), "另一題仍在等");
+    // 另一題仍在等:它還答得進去(被結束的會回 agent_request_unknown),不靠 sleep 猜(#354)。
+    let accepted = answer(&mut device, &second_id, json!([{"selected": ["Yes"]}])).await;
+    assert_eq!(accepted["type"], "question.answer.result", "{accepted}");
 }
 
 // MARK: - 識別碼、唯讀、隱私
@@ -866,7 +865,7 @@ async fn the_tui_answering_one_of_two_parallel_questions_leaves_the_other_waitin
 async fn an_unknown_or_already_answered_id_is_rejected_and_touches_nothing() {
     let fixture = Fixture::start_with(Duration::from_secs(3600), Duration::from_millis(300)).await;
     let mut device = fixture.device().await;
-    let mut hook = fixture.ask(&two_questions()).await;
+    let hook = fixture.ask(&two_questions()).await;
     let id = opened_id(&mut device).await;
 
     let unknown = answer(&mut device, "00000000000000000000000000000000", fruit_and_tea()).await;
@@ -874,8 +873,9 @@ async fn an_unknown_or_already_answered_id_is_rejected_and_touches_nothing() {
 
     assert_eq!(unknown["code"], "agent_request_unknown");
     assert_eq!(prompt_style["code"], "agent_request_unknown");
-    assert!(hook.response_within(Duration::from_millis(300)).await.is_none(), "請求仍在等");
-    answer(&mut device, &id, fruit_and_tea()).await;
+    // 請求仍在等:兩次被拒之後它還答得進去(被結束的會回 agent_request_unknown)。
+    assert_eq!(answer(&mut device, &id, fruit_and_tea()).await["type"], "question.answer.result");
+    drop(hook);
     assert_eq!(
         answer(&mut device, &id, fruit_and_tea()).await["code"],
         "agent_request_unknown",
@@ -887,9 +887,9 @@ async fn an_unknown_or_already_answered_id_is_rejected_and_touches_nothing() {
 async fn a_permission_answer_cannot_be_used_on_a_question_and_a_question_answer_cannot_be_used_on_a_permission() {
     let fixture = Fixture::start().await;
     let mut device = fixture.device().await;
-    let mut question = fixture.ask(&two_questions()).await;
+    let question = fixture.ask(&two_questions()).await;
     let question_id = opened_id(&mut device).await;
-    let mut permission = fixture.permission(json!({"command": "ls"})).await;
+    let permission = fixture.permission(json!({"command": "ls"})).await;
     let permission_id = opened_id(&mut device).await;
 
     let allow_on_question = reply_to(
@@ -902,8 +902,16 @@ async fn a_permission_answer_cannot_be_used_on_a_question_and_a_question_answer_
 
     assert_eq!(allow_on_question["code"], "invalid_message", "{allow_on_question}");
     assert_eq!(answer_on_permission["code"], "invalid_message", "{answer_on_permission}");
-    assert!(question.response_within(Duration::from_millis(300)).await.is_none());
-    assert!(permission.response_within(Duration::from_millis(300)).await.is_none());
+    // 兩個請求都還在等:各自用對的種類答,都答得進去(被結束的會回 agent_request_unknown),不靠 sleep 猜(#354)。
+    assert_eq!(answer(&mut device, &question_id, fruit_and_tea()).await["type"], "question.answer.result");
+    let allowed = reply_to(
+        &mut device,
+        "a2",
+        json!({"type": "permission.answer", "request_id": "a2", "agent_request_id": permission_id, "decision": "allow_once"}),
+    )
+    .await;
+    assert_eq!(allowed["type"], "permission.answer.result", "{allowed}");
+    drop((question, permission));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -915,13 +923,17 @@ async fn a_read_only_device_can_watch_but_cannot_answer_a_question() {
     watcher
         .request(json!({"type": "agent_requests.subscribe", "request_id": "s1", "stream_id": "ro", "kinds": ["question"]}))
         .await;
-    let mut hook = fixture.ask(&two_questions()).await;
+    let hook = fixture.ask(&two_questions()).await;
     let id = opened_id(&mut watcher).await;
 
     let rejected = answer(&mut watcher, &id, fruit_and_tea()).await;
 
     assert_eq!(rejected["code"], "read_only_device");
-    assert!(hook.response_within(Duration::from_millis(300)).await.is_none());
+    // 請求仍在等:有寫入權限的裝置還答得進去(被結束的會回 agent_request_unknown),不靠 sleep 猜(#354)。
+    let mut writer = fixture.device().await;
+    let accepted = answer(&mut writer, &id, fruit_and_tea()).await;
+    assert_eq!(accepted["type"], "question.answer.result", "{accepted}");
+    drop(hook);
 }
 
 #[tokio::test(flavor = "multi_thread")]

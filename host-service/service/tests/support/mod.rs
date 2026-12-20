@@ -561,6 +561,16 @@ impl TestHostService {
         self.service.local_addr()
     }
 
+    /// 觀察者已處理完 herdr 的訂閱(第一筆 `event`);之後推的事件才是從 1 起算的「測試推的事件」(#354)。
+    pub async fn observer_subscribed(&self) {
+        self.work_signal().reached("event", 1).await;
+    }
+
+    /// 主機服務背景工作的完成訊號(#354):觸發之後等它「做完了」再斷言「沒有送出」,不靠 sleep。
+    pub fn work_signal(&self) -> purrdr_host_service::work_signal::WorkSignal {
+        self.service.work_signal()
+    }
+
     pub fn store(&self) -> DeviceStore {
         DeviceStore::new(&self.state_path)
     }
@@ -1048,6 +1058,7 @@ async fn start_service_with_codex_live(
         codex_live,
         relay,
         agent_setup: None,
+        work_signal: Default::default(),
     })
     .await
     .expect("啟動主機服務");
@@ -1220,6 +1231,7 @@ async fn start_agent_setup_service(
         codex_live: CodexLiveOptions::default(),
         relay: purrdr_host_service::relay::RelayRuntime::default(),
         agent_setup: Some(executor),
+        work_signal: Default::default(),
     })
     .await
     .expect("啟動主機服務");

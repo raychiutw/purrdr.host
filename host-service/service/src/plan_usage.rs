@@ -146,11 +146,11 @@ pub(crate) struct PlanUsage {
 }
 
 impl PlanUsage {
-    pub fn new(claude_cli: ClaudeCli, codex_cli: CodexCli, home: Option<PathBuf>) -> Self {
+    pub fn new(claude_cli: ClaudeCli, codex_cli: CodexCli, home: Option<PathBuf>, signal: crate::work_signal::WorkSignal) -> Self {
         PlanUsage {
             claude_cli,
             codex_cli,
-            notifications: UsageNotifications::new(home.clone()),
+            notifications: UsageNotifications::new(home.clone(), signal),
             home,
             claude: Arc::default(),
             codex: Arc::default(),

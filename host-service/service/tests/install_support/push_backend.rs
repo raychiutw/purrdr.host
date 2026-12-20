@@ -253,13 +253,6 @@ impl FakePushBackend {
         self.bodies()
     }
 
-    /// 給還在送的推播一點時間落地之後，回收到的本文。只給「由 herdr 事件驅動、沒有可觀察的完成訊號」的測試用
-    /// (做完一輪才查用量);請求驅動的測試用 `bodies_settled`(#354)。
-    pub fn bodies_after_settling(&self) -> Vec<Value> {
-        std::thread::sleep(std::time::Duration::from_millis(600));
-        self.bodies()
-    }
-
     /// 回收到的本文(用來斷言「沒有再送」)。呼叫前要先等主機服務的背景送出做完(`support::blocking_work_settled`),
     /// 不再靠 sleep 給推播落地的時間(#354)。
     pub fn bodies_settled(&self) -> Vec<Value> {

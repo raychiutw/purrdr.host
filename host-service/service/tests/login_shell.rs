@@ -35,7 +35,7 @@ struct Harness {
     service: TestHostService,
     clock: ManualShellClock,
     _herdr: FakeHerdr,
-    directory: tempfile::TempDir,
+    _directory: tempfile::TempDir,
 }
 
 async fn harness() -> Harness {
@@ -56,7 +56,7 @@ async fn harness() -> Harness {
         service,
         clock,
         _herdr: herdr,
-        directory,
+        _directory: directory,
     }
 }
 
@@ -365,15 +365,11 @@ async fn a_detached_shell_that_keeps_producing_output_is_not_reaped_until_it_has
     let harness = harness().await;
     let mut client = connect(&harness.service, &harness.service.device_token).await;
     let shell_id = open(&mut client, "r1").await;
-    // 約 5 秒的輸出(每 50ms 一行),之後就安靜;跑完留一個標記檔(慢的 CI 機器上不能靠固定的 sleep 猜它跑完沒)。
-    let finished = harness.directory.path().join("ticks-finished");
+    // 約 5 秒的輸出(每 50ms 一行),之後就安靜;最後印一個結尾標記(慢的 CI 機器上不能靠固定的 sleep 猜它跑完沒)。
     input(
         &mut client,
         &shell_id,
-        &format!(
-            "(i=0; while [ $i -lt 100 ]; do echo tick; i=$((i+1)); sleep 0.05; done; touch '{}') &\n",
-            finished.display()
-        ),
+        "(i=0; while [ $i -lt 100 ]; do echo tick; i=$((i+1)); sleep 0.05; done; echo fin-$((1+1))) &\n",
     )
     .await;
     output_until(&mut client, &shell_id, "tick").await;
@@ -381,21 +377,28 @@ async fn a_detached_shell_that_keeps_producing_output_is_not_reaped_until_it_has
     list_until(&mut client, |shells| shells.iter().all(|shell| shell["attached"] == false)).await;
 
     // 輸出期間時鐘走了 32 小時(每步 8 小時):從 detach 算已超過 24 小時,但每一步之間都有輸出,不能收。
+    // 每一步推進後等「推進之後才開始處理的輸出分塊」(基準之後完成第 2 筆:第 1 筆可能是跨過推進的分塊),輸出才真的重新計了閒置(#354)。
+    let signal = harness.service.work_signal();
     for _ in 0..4 {
         harness.clock.advance(Duration::from_secs(8 * 60 * 60));
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        let baseline = signal.finished("shell_output");
+        signal.reached("shell_output", baseline + 2).await;
         assert_eq!(list(&mut client).await.len(), 1, "還在輸出的 shell 被收了");
     }
 
-    // 輸出結束(等指令跑完)之後安靜滿 24 小時才收。
-    for _ in 0..1200 {
-        if finished.exists() {
+    // 輸出結束之後安靜滿 24 小時才收:背景指令最後印一個結尾標記;重播裡看得到它,代表前面的輸出都處理過了。
+    // (attach 再 detach 會讓閒置從現在重算,所以先等標記、再推進時鐘。)
+    let mut request = 0;
+    loop {
+        request += 1;
+        let replay = attach(&mut client, &format!("fin-{request}"), &shell_id).await;
+        client.send(json!({"type": "shell.detach", "shell_id": shell_id})).await;
+        if replay.contains("fin-2") {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    assert!(finished.exists(), "背景輸出 60 秒內沒跑完");
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    list_until(&mut client, |shells| shells.iter().all(|shell| shell["attached"] == false)).await;
     harness.clock.advance(Duration::from_secs(24 * 60 * 60 - 1));
     assert_eq!(list(&mut client).await.len(), 1, "安靜只差一秒滿 24 小時");
     harness.clock.advance(Duration::from_secs(2));
@@ -555,8 +558,11 @@ async fn a_shell_that_exits_by_itself_also_terminates_the_jobs_still_holding_its
         assert!(process_is_alive(pid), "{pid} 應該在跑");
     }
 
-    // 主機服務定期(有活動才)記下 Shell 的後代;給它一個間隔,貼近真實操作(人不會在啟動背景工作的同一瞬間就 exit)。
-    tokio::time::sleep(Duration::from_millis(3000)).await;
+    // 主機服務定期(有活動才)記下 Shell 的後代。等「從現在起才開始的」兩輪記錄做完(第 1 筆可能是跨過現在的一輪):
+    // 此時活動已經變過、後代已經記下,貼近真實操作(人不會在啟動背景工作的同一瞬間就 exit),也不靠 sleep 猜(#354)。
+    let signal = harness.service.work_signal();
+    let baseline = signal.finished("shell_track");
+    signal.reached("shell_track", baseline + 2).await;
     input(&mut client, &shell_id, "exit 0\n").await;
 
     for (pid, label) in jobs.iter().zip(["背景工作", "nohup"]) {
@@ -876,6 +882,7 @@ async fn once_the_device_is_no_longer_authorized_not_a_single_byte_reaches_the_p
         },
         AuditLog::new(directory.path()),
         None,
+        Default::default(),
     );
     let authorized = Arc::new(AtomicBool::new(true));
     let check = authorized.clone();

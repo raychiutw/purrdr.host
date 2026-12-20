@@ -81,6 +81,18 @@ async fn connect(service: &TestHostService) -> TestClient {
     client
 }
 
+/// 在它之前推的事件都處理完、派出去的推播都送完(不靠 sleep 猜,#354):事件依序處理,所以再推一個 pB 的「做完」並等它的佇列項目被送出,
+/// 前面的事件就都處理過了;最後等沒有進行中的工作(含前面事件派出去的推播)。
+async fn earlier_events_settled(service: &TestHostService, herdr: &FakeHerdr, client: &mut TestClient) {
+    add(client, "w1:pB", "settled-marker", PB_SESSION).await;
+    herdr.push_event(status("w1:pB", "working"));
+    herdr.push_event(status("w1:pB", "idle"));
+    herdr
+        .wait_until(|herdr| prompts(herdr).iter().any(|prompt| prompt["text"] == "settled-marker"))
+        .await;
+    service.work_signal().settled("event", 0).await;
+}
+
 fn status(pane_id: &str, agent_status: &str) -> Value {
     json!({"event": "pane.agent_status_changed", "data": {"agent": "claude", "agent_status": agent_status, "pane_id": pane_id, "workspace_id": "w1"}})
 }
@@ -199,7 +211,7 @@ async fn a_different_session_pauses_the_queue_without_sending() {
         json!([{"pane_id": "w1:pA", "paused": "session_changed", "items": [{"item_id": item, "text": "for the old chat", "expected_session": "00000000-0000-0000-0000-0000000000ff"}]}])
     );
     wait_for_pushes(&backend, 1).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    earlier_events_settled(&service, &herdr, &mut client).await;
     let bodies = backend.bodies();
     assert_eq!(bodies.len(), 1, "{bodies:?}");
     assert_eq!(bodies[0]["key"], PHONE_KEY);
@@ -226,7 +238,7 @@ async fn pausing_pushes_once_per_pause_skips_muted_devices_and_pushes_again_afte
     // 暫停期間再變成 working/idle:仍是同一次暫停，不再送。
     herdr.push_event(status("w1:pA", "working"));
     herdr.push_event(status("w1:pA", "idle"));
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    earlier_events_settled(&service, &herdr, &mut client).await;
     assert_eq!(backend.bodies().len(), 1, "{:?}", backend.bodies());
     assert_eq!(backend.bodies()[0]["key"], PHONE_KEY, "靜音該聊天的裝置不送");
 

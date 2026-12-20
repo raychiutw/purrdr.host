@@ -12,6 +12,7 @@
 //! - 沒有裝置 attach **且** [`IDLE_TIMEOUT`] 沒有輸出後結束(有輸出就重新計時;attach 中的沒有絕對壽命上限);手動關閉、Shell 自己結束、
 //!   擁有者裝置被撤銷(`close_all`)、主機服務結束(或重啟)也結束。結束時連後代程序一起結束(`process_tree.rs`)。
 
+use crate::work_signal::WorkSignal;
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{Read, Write};
@@ -319,6 +320,8 @@ struct Inner {
     idle_timeout: Duration,
     clock: ShellClock,
     audit: AuditLog,
+    /// 完成訊號(#354):每個輸出分塊處理完記一筆 `shell_output`,記錄後代程序的每一輪記一筆 `shell_track`。
+    signal: WorkSignal,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     sweeper: Mutex<Option<JoinHandle<()>>>,
     device_check: Mutex<Option<DeviceCheck>>,
@@ -335,7 +338,7 @@ pub struct LoginShells {
 
 impl LoginShells {
     /// 建立並啟動閒置掃描(要在 tokio runtime 裡呼叫)。
-    pub fn start(options: LoginShellOptions, audit: AuditLog, home: Option<PathBuf>) -> LoginShells {
+    pub fn start(options: LoginShellOptions, audit: AuditLog, home: Option<PathBuf>, signal: WorkSignal) -> LoginShells {
         let shells = LoginShells {
             inner: Arc::new(Inner {
                 program: options.program,
@@ -343,6 +346,7 @@ impl LoginShells {
                 idle_timeout: options.idle_timeout,
                 clock: options.clock,
                 audit,
+                signal,
                 sessions: Mutex::new(HashMap::new()),
                 sweeper: Mutex::new(None),
                 device_check: Mutex::new(None),
@@ -624,20 +628,24 @@ impl LoginShells {
 
     /// Shell 還活著時,有輸入或輸出就(最多每 [`TRACK_INTERVAL`] 一次)重新記下它的後代程序,結束時才找得到握著 PTY 的背景工作。
     /// 閒置的 Shell 不查程序表;Shell 剛啟動的工作若在一個間隔內就跟著 Shell 一起結束,可能來不及記到(已知限制,ADR-0010)。
-    fn track_descendants(session: &Arc<Session>) {
+    fn track_descendants(session: &Arc<Session>, signal: &WorkSignal) {
         if !cfg!(unix) {
             return;
         }
         let session = session.clone();
+        let signal = signal.clone();
         std::thread::spawn(move || {
             let mut seen = u64::MAX;
             while !session.exited.load(Ordering::SeqCst) {
+                // 一輪(看活動有沒有變、必要時記下程序樹)做完才算一筆 `shell_track`。
+                let round = signal.begin("shell_track");
                 let activity = session.activity.load(Ordering::Relaxed);
                 if activity != seen {
                     seen = activity;
                     let tree = ProcessTree::snapshot(session.pid, session.tty.as_deref());
                     lock(&session.known_tree).replace_unless_empty(tree);
                 }
+                drop(round);
                 std::thread::sleep(TRACK_INTERVAL);
             }
             // Shell 結束後才收尾:一次還在進行中的快照(系統忙時 `ps` 可能比 Shell 的結束還慢)要先存進來,不能漏掉。
@@ -761,7 +769,7 @@ impl LoginShells {
             activity: AtomicU64::new(0),
             known_tree: Mutex::new(ProcessTree::empty()),
         });
-        Self::track_descendants(&session);
+        Self::track_descendants(&session, &self.inner.signal);
 
         std::thread::spawn(move || {
             for bytes in input_queue {
@@ -773,6 +781,7 @@ impl LoginShells {
         let (output_done, output_finished) = mpsc::channel::<()>();
         let reading = session.clone();
         let clock = self.inner.clock.clone();
+        let signal = self.inner.signal.clone();
         std::thread::spawn(move || {
             let _output_done = output_done;
             let mut buffer = [0u8; 8192];
@@ -780,6 +789,7 @@ impl LoginShells {
                 match reader.read(&mut buffer) {
                     Ok(0) | Err(_) => break,
                     Ok(count) => {
+                        let _chunk = signal.begin("shell_output");
                         reading.activity.fetch_add(1, Ordering::Relaxed);
                         let bytes = &buffer[..count];
                         // 模型更新與廣播在同一個臨界區:attach 的「重播加訂閱」才不會漏掉或重複。

@@ -542,14 +542,17 @@ async fn a_read_only_device_can_watch_but_cannot_answer() {
     let read_only = fixture.service.pair_device("唯讀裝置", true);
     let mut watcher = TestClient::connect_with_token(&fixture.service, Some(&read_only.device_token)).await;
     subscribe(&mut watcher, "requests-1").await;
-    let mut hook = fixture.permission_request(json!({"command": "x"}), json!([])).await;
+    let hook = fixture.permission_request(json!({"command": "x"}), json!([])).await;
     let opened = next_message_of_type(&mut watcher, "agent_request.opened").await;
     let id = opened["agent_request"]["agent_request_id"].as_str().unwrap().to_owned();
 
     let rejected = answer(&mut watcher, &id, "allow_once", None).await;
 
     assert_eq!(rejected["code"], "read_only_device");
-    assert!(hook.response_within(Duration::from_millis(300)).await.is_none(), "請求仍在等");
+    // 請求仍在等:有寫入權限的裝置還答得進去,hook 收到的就是它的答案(不靠 sleep 猜,#354)。
+    let (mut writer, _) = fixture.subscribed_device().await;
+    assert_eq!(answer(&mut writer, &id, "allow_once", None).await["type"], "permission.answer.result");
+    assert_eq!(hook_decision(&hook.response().await.1)["behavior"], "allow");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -660,7 +663,7 @@ async fn a_tool_that_finishes_elsewhere_does_not_close_an_unrelated_request() {
     let (mut device, _) = fixture.subscribed_device().await;
     let waiting_input = json!({"command": "waiting"});
     fixture.event("PreToolUse", Some("toolu_wait"), Some(&waiting_input)).await;
-    let mut hook = fixture.permission_request(waiting_input, json!([])).await;
+    let hook = fixture.permission_request(waiting_input, json!([])).await;
     let opened = next_message_of_type(&mut device, "agent_request.opened").await;
 
     fixture.event("PreToolUse", Some("toolu_other"), Some(&json!({"command": "other"}))).await;
@@ -669,9 +672,10 @@ async fn a_tool_that_finishes_elsewhere_does_not_close_an_unrelated_request() {
         .event_in("PostToolUse", "00000000-0000-0000-0000-000000000002", Some("toolu_wait"), None)
         .await;
 
-    assert!(hook.response_within(Duration::from_millis(400)).await.is_none(), "別的工具完成不影響這個請求");
+    // 別的工具完成不影響這個請求:它還答得進去,hook 收到的是這個答案(不靠 sleep 猜,#354)。
     let id = opened["agent_request"]["agent_request_id"].as_str().unwrap();
     assert_eq!(answer(&mut device, id, "allow_once", None).await["type"], "permission.answer.result");
+    assert_eq!(hook_decision(&hook.response().await.1)["behavior"], "allow");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -725,7 +729,8 @@ async fn a_request_stays_open_after_the_device_disconnects_and_a_new_connection_
     let (device, _) = fixture.subscribed_device().await;
     let hook = fixture.permission_request(json!({"command": "x"}), json!([])).await;
     drop(device);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // 等主機服務真的處理完這條連線的結束(不靠 sleep 猜,#354),請求還在才算「連線斷了之後仍在」。
+    fixture.service.work_signal().reached("connection_closed", 1).await;
 
     let (mut reconnected, pending) = fixture.subscribed_device().await;
 

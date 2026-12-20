@@ -210,11 +210,12 @@ async fn a_finished_codex_round_queries_usage_and_notifies_without_any_app() {
         ..ObserverOptions::default()
     };
     let usage_clis = UsageClis { codex, ..UsageClis::none() };
-    let _service = start_service_with_observer_and_usage(herdr.socket.clone(), home.path().to_owned(), options, usage_clis).await;
+    let service = start_service_with_observer_and_usage(herdr.socket.clone(), home.path().to_owned(), options, usage_clis).await;
     herdr
         .wait_until(|herdr| herdr.open_subscriptions() == 1 && herdr.methods().iter().any(|method| method == "session.snapshot"))
         .await;
 
+    service.observer_subscribed().await;
     for status in ["working", "idle"] {
         herdr.push_event(
             json!({"event": "pane.agent_status_changed", "data": {"agent": "codex", "agent_status": status, "pane_id": "w1:pA", "workspace_id": "w1"}}),
@@ -237,7 +238,8 @@ async fn a_finished_codex_round_queries_usage_and_notifies_without_any_app() {
             );
         }
     }
-    backend.bodies_after_settling();
+    // 事件依序處理:1 筆訂閱加 2 加 4 筆狀態事件都處理完、派出去的用量查詢與通知都做完,之後沒有再起 codex 才算數(不靠 sleep,#354)。
+    service.work_signal().settled("event", 1 + 2 + 4).await;
     let launches = std::fs::read_to_string(fake.path().join("launches")).unwrap_or_default().lines().count();
     assert_eq!(launches, 1);
 }
@@ -416,7 +418,7 @@ fn main() -> std::process::ExitCode {
     for (name, test) in &selected {
         let outcome = std::panic::catch_unwind(|| {
             // 請求驅動的測試在「只有 1 條 blocking 執行緒」的 runtime 跑,`support::blocking_work_settled` 才能當屏障;
-            // herdr 事件驅動的(做完一輪才查用量)沒有可觀察的完成訊號,維持一般 runtime 與 `bodies_after_settling`(#354)。
+            // herdr 事件驅動的(做完一輪才查用量)靠主機服務的完成訊號(`work_signal`),要在一般 runtime 跑(#354)。
             let mut builder = tokio::runtime::Builder::new_multi_thread();
             if !EVENT_DRIVEN.contains(name) {
                 builder.max_blocking_threads(1);

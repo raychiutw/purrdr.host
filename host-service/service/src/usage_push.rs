@@ -159,13 +159,15 @@ impl UsageNotifier {
 pub(crate) struct UsageNotifications {
     home: Option<PathBuf>,
     notifier: Arc<Mutex<UsageNotifier>>,
+    signal: crate::work_signal::WorkSignal,
 }
 
 impl UsageNotifications {
-    pub fn new(home: Option<PathBuf>) -> Self {
+    pub fn new(home: Option<PathBuf>, signal: crate::work_signal::WorkSignal) -> Self {
         UsageNotifications {
             home,
             notifier: Arc::default(),
+            signal,
         }
     }
 
@@ -176,7 +178,10 @@ impl UsageNotifications {
             return;
         }
         let notifier = self.notifier.clone();
+        // 背景送出做完才算完成(#354):guard 在派出前就開始。
+        let work = self.signal.begin("usage_notification");
         tokio::task::spawn_blocking(move || {
+            let _work = work;
             let mut notifier = notifier.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             notifier.notify(&home, &mut HttpPushTransport::default(), &readings);
         });
