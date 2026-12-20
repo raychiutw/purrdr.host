@@ -202,9 +202,18 @@ async fn shell_runs_commands_keeps_output_while_detached_and_replays_on_attach()
     // detach 之後 Shell 還在跑:背景工作稍後印出的內容累積在主機服務。
     input(&mut client, &shell_id, "(sleep 0.4; echo later-$((1+1))) &\n").await;
     client.send(json!({"type": "shell.detach", "shell_id": shell_id})).await;
-    tokio::time::sleep(Duration::from_millis(1200)).await;
 
-    let replay = attach(&mut client, "r2", &shell_id).await;
+    // 等背景工作的輸出累積進來:反覆 attach 看重播有沒有它(條件成立才往下,不靠 sleep 猜,#354)。
+    let mut request = 0;
+    let replay = loop {
+        request += 1;
+        let replay = attach(&mut client, &format!("r2-{request}"), &shell_id).await;
+        if replay.contains("later-2") {
+            break replay;
+        }
+        client.send(json!({"type": "shell.detach", "shell_id": shell_id})).await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
     assert!(replay.contains("first-42"), "重播要有 detach 前的輸出:{replay:?}");
     assert!(replay.contains("later-2"), "重播要有 detach 期間累積的輸出:{replay:?}");
 
@@ -336,7 +345,6 @@ async fn a_detached_shell_ends_after_24_idle_hours_but_an_attached_one_does_not(
 
     // 差一秒滿 24 小時:還在。
     harness.clock.advance(Duration::from_secs(24 * 60 * 60 - 1));
-    tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(list(&mut client).await.len(), 2);
 
     // 滿 24 小時:detach 的結束，attach 中的不動。
@@ -348,7 +356,6 @@ async fn a_detached_shell_ends_after_24_idle_hours_but_an_attached_one_does_not(
 
     // attach 中的再過很久也不結束。
     harness.clock.advance(Duration::from_secs(72 * 60 * 60));
-    tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(list(&mut client).await.len(), 1);
 }
 
@@ -390,7 +397,6 @@ async fn a_detached_shell_that_keeps_producing_output_is_not_reaped_until_it_has
     assert!(finished.exists(), "背景輸出 60 秒內沒跑完");
     tokio::time::sleep(Duration::from_millis(500)).await;
     harness.clock.advance(Duration::from_secs(24 * 60 * 60 - 1));
-    tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(list(&mut client).await.len(), 1, "安靜只差一秒滿 24 小時");
     harness.clock.advance(Duration::from_secs(2));
     list_until(&mut client, |shells| shells.is_empty()).await;
@@ -411,7 +417,6 @@ async fn the_idle_clock_starts_when_the_last_device_detaches() {
     client.send(json!({"type": "shell.detach", "shell_id": shell_id})).await;
     list_until(&mut client, |shells| shells.iter().all(|shell| shell["attached"] == false)).await;
     harness.clock.advance(Duration::from_secs(2 * 60 * 60));
-    tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(list(&mut client).await.len(), 1, "只閒置 2 小時");
     harness.clock.advance(Duration::from_secs(22 * 60 * 60));
     list_until(&mut client, |shells| shells.is_empty()).await;
@@ -651,9 +656,13 @@ async fn input_from_a_connection_that_is_not_attached_is_ignored() {
     list_until(&mut client, |shells| shells.iter().all(|shell| shell["attached"] == false)).await;
 
     input(&mut client, &shell_id, "echo ignored-$((1+1))\n").await;
-    tokio::time::sleep(Duration::from_millis(400)).await;
 
-    let replay = attach(&mut client, "r2", &shell_id).await;
+    // 之後 attach 再送一個標記:shell 依序執行,標記的輸出出現時,先前若被接受的輸入一定已經執行過了(不靠 sleep,#354)。
+    attach(&mut client, "r2", &shell_id).await;
+    input(&mut client, &shell_id, "echo marker-$((5+5))\n").await;
+    output_until(&mut client, &shell_id, "marker-10").await;
+    client.send(json!({"type": "shell.detach", "shell_id": shell_id})).await;
+    let replay = attach(&mut client, "r3", &shell_id).await;
     assert!(!replay.contains("ignored-2"), "沒有 attach 的連線不能寫輸入:{replay:?}");
 }
 
@@ -718,7 +727,6 @@ async fn output_that_does_not_change_any_mode_pushes_nothing() {
     next_input_modes(&mut client, &shell_id).await;
     // 已經是 application cursor:再設一次與一般輸出都不推。
     input(&mut client, &shell_id, "printf '\\033[?1h'; echo again-$((2+2))\n").await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
     // 之後再送一個標記:模式事件與輸出在同一個臨界區送出，標記之前的事件一定已經到了。
     input(&mut client, &shell_id, "echo end-$((3+3))\n").await;
     let mut seen = Vec::new();
@@ -888,7 +896,7 @@ async fn once_the_device_is_no_longer_authorized_not_a_single_byte_reaches_the_p
     assert!(shells.input("device", &shell_id, b"touch after\n".to_vec()).is_err());
     assert!(shells.attach("device", &shell_id, None).is_err());
     assert!(shells.open("device", 80, 24).is_err());
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // `input` 已同步回錯誤:輸入沒有寫進 PTY,不必再等 shell 反應(#354)。
     assert!(!directory.path().join("after").exists(), "撤銷之後的輸入不能進 PTY");
     assert!(shells.list("device").is_empty(), "核對失敗的同時結束它的 shell");
     shells.shutdown();

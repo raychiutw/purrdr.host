@@ -839,7 +839,7 @@ fn latest_app_keys(connection: &FakeConnection) -> Vec<(String, String)> {
 }
 
 async fn wait_for_app_keys(connection: &FakeConnection, condition: impl Fn(&[(String, String)]) -> bool) -> Vec<(String, String)> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
     loop {
         let keys = latest_app_keys(connection);
         if condition(&keys) {

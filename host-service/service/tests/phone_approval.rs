@@ -557,9 +557,15 @@ async fn a_device_that_subscribes_later_sees_requests_that_are_still_waiting() {
     let fixture = Fixture::start().await;
     let first = fixture.permission_request(json!({"command": "one"}), json!([])).await;
     let second = fixture.permission_request(json!({"command": "two"}), json!([])).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
 
-    let (_device, pending) = fixture.subscribed_device().await;
+    // 等主機服務登記好兩個請求:以訂閱的 pending 當條件輪詢,不靠 sleep 猜(#354)。
+    let (_device, pending) = loop {
+        let (device, pending) = fixture.subscribed_device().await;
+        if pending.len() >= 2 {
+            break (device, pending);
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
 
     assert_eq!(pending.len(), 2);
     assert!(pending.iter().all(|request| request["kind"] == "permission"));

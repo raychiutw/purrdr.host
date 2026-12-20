@@ -184,7 +184,8 @@ async fn a_finished_query_round_sends_the_notifications_it_crossed() {
     sent.sort_by_key(|body| body["threshold"].as_u64());
     let body = |threshold: u64| json!({"key": KEY, "status": "usage", "agent": "codex", "threshold": threshold, "resetsAt": 1_895_000_000_u64});
     assert_eq!(sent, vec![body(80), body(95)], "{sent:?}");
-    assert_eq!(backend.bodies_after_settling().len(), 2, "第二次查詢走快取，也不重送");
+    support::blocking_work_settled().await;
+    assert_eq!(backend.bodies_settled().len(), 2, "第二次查詢走快取，也不重送");
 }
 
 async fn a_finished_codex_round_queries_usage_and_notifies_without_any_app() {
@@ -367,6 +368,8 @@ async fn read_only_devices_can_read_usage() {
 
 // MARK: - 執行
 
+const EVENT_DRIVEN: [&str; 1] = ["a_finished_codex_round_queries_usage_and_notifies_without_any_app"];
+
 type TestCase = (&'static str, fn() -> Pin<Box<dyn Future<Output = ()>>>);
 
 fn tests() -> Vec<TestCase> {
@@ -412,7 +415,13 @@ fn main() -> std::process::ExitCode {
     let mut failures = Vec::new();
     for (name, test) in &selected {
         let outcome = std::panic::catch_unwind(|| {
-            tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(test());
+            // 請求驅動的測試在「只有 1 條 blocking 執行緒」的 runtime 跑,`support::blocking_work_settled` 才能當屏障;
+            // herdr 事件驅動的(做完一輪才查用量)沒有可觀察的完成訊號,維持一般 runtime 與 `bodies_after_settling`(#354)。
+            let mut builder = tokio::runtime::Builder::new_multi_thread();
+            if !EVENT_DRIVEN.contains(name) {
+                builder.max_blocking_threads(1);
+            }
+            builder.enable_all().build().unwrap().block_on(test());
         });
         println!("test {name} ... {}", if outcome.is_ok() { "ok" } else { "FAILED" });
         if outcome.is_err() {

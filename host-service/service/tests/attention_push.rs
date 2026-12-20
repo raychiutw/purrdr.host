@@ -50,7 +50,7 @@ async fn herdr() -> FakeHerdr {
 }
 
 async fn wait_for(backend: &FakePushBackend, condition: impl Fn(&[Value]) -> bool) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
     while !condition(&backend.bodies()) {
         assert!(tokio::time::Instant::now() < deadline, "等不到推播:{:?}", backend.bodies());
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -130,7 +130,7 @@ async fn a_revoked_pairing_is_removed_and_others_still_get_the_push() {
     let stuck_to = |bodies: &[Value], key: &str| sent(bodies, key, "stuck", "w1:pA") + sent(bodies, key, "stuck", "w1:pB");
     wait_for(&backend, |bodies| stuck_to(bodies, PHONE_KEY) >= 1 && stuck_to(bodies, TABLET_KEY) >= 1).await;
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
     while home.path().join(".purrdr").join("push-tablet").exists() {
         assert!(tokio::time::Instant::now() < deadline, "被撤銷的配對沒有刪掉");
         tokio::time::sleep(Duration::from_millis(20)).await;

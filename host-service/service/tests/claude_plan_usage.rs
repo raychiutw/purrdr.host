@@ -472,7 +472,8 @@ async fn answers_served_from_the_five_minute_limit_and_refreshes_do_not_resend()
     harness.request().await;
     harness.refresh().await;
 
-    assert_eq!(backend.bodies_after_settling().len(), 3);
+    support::blocking_work_settled().await;
+    assert_eq!(backend.bodies_settled().len(), 3);
 }
 
 async fn a_failed_query_sends_nothing() {
@@ -481,7 +482,8 @@ async fn a_failed_query_sends_nothing() {
 
     harness.request().await;
 
-    assert!(backend.bodies_after_settling().is_empty());
+    support::blocking_work_settled().await;
+    assert!(backend.bodies_settled().is_empty());
 }
 
 async fn a_backend_that_rejects_antigravity_does_not_stop_claude_notifications() {
@@ -502,7 +504,8 @@ async fn a_backend_that_rejects_antigravity_does_not_stop_claude_notifications()
 
     let sent = backend.wait_for_bodies(3);
     assert!(sent.iter().all(|body| body["agent"] == "claude"), "{sent:?}");
-    assert_eq!(backend.bodies_after_settling().len(), 3);
+    support::blocking_work_settled().await;
+    assert_eq!(backend.bodies_settled().len(), 3);
 }
 
 // MARK: - Agent 做完一輪就查用量(#145,ADR-0023)
@@ -556,6 +559,13 @@ async fn without_a_pairing_a_finished_round_does_not_start_claude() {
 }
 
 // MARK: - 執行
+
+const EVENT_DRIVEN: [&str; 4] = [
+    "a_finished_claude_round_queries_usage_and_notifies_without_any_app",
+    "two_rounds_within_five_minutes_query_only_once",
+    "a_round_of_another_agent_does_not_query_claude",
+    "without_a_pairing_a_finished_round_does_not_start_claude",
+];
 
 type TestCase = (&'static str, fn() -> Pin<Box<dyn Future<Output = ()>>>);
 
@@ -634,7 +644,13 @@ fn main() -> std::process::ExitCode {
     let mut failures = Vec::new();
     for (name, test) in &selected {
         let outcome = std::panic::catch_unwind(|| {
-            tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(test());
+            // 請求驅動的測試在「只有 1 條 blocking 執行緒」的 runtime 跑,`support::blocking_work_settled` 才能當屏障;
+            // herdr 事件驅動的(做完一輪才查用量)沒有可觀察的完成訊號,維持一般 runtime 與 `bodies_after_settling`(#354)。
+            let mut builder = tokio::runtime::Builder::new_multi_thread();
+            if !EVENT_DRIVEN.contains(name) {
+                builder.max_blocking_threads(1);
+            }
+            builder.enable_all().build().unwrap().block_on(test());
         });
         println!("test {name} ... {}", if outcome.is_ok() { "ok" } else { "FAILED" });
         if outcome.is_err() {

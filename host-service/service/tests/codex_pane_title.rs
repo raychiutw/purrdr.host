@@ -149,7 +149,7 @@ async fn panes_without_evidence_keep_herdrs_session_and_never_wake_the_daemon() 
     let setup = start(vec![codex("w1:p1", "codex", FIRST)], Some(vec![SECOND])).await;
     let reply = agents_list(&setup).await;
     assert_eq!(session_of(&reply, "agents", "w1:p1").as_deref(), Some(FIRST), "{reply}");
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // 快照回來時 daemon 的查詢已結束(查詢在快照回覆之前),不必再等。
     assert_eq!(setup.daemon_methods.as_ref().unwrap().lock().unwrap().as_slice(), &[] as &[String]);
 }
 
@@ -172,15 +172,16 @@ async fn a_loaded_list_spread_over_several_pages_is_read_completely() {
     assert_eq!(session_of(&reply, "panes", "w1:p2").as_deref(), Some(SECOND), "{reply}");
 }
 
-#[tokio::test]
+// 暫停的 tokio 時鐘:經過的時間是虛擬的,「等了多久」由計時器決定而不是機器負載(#354)。
+#[tokio::test(start_paused = true)]
 async fn a_hung_daemon_delays_the_snapshot_only_briefly_and_herdrs_value_is_kept() {
     let setup = start_with(vec![codex("w1:p1", FIRST_TITLE, SECOND)], Some(vec![FIRST]), true).await;
-    let started = std::time::Instant::now();
+    let started = tokio::time::Instant::now();
     let reply = agents_list(&setup).await;
     assert!(started.elapsed() < Duration::from_secs(4), "快照被卡住的 daemon 拖了 {:?}", started.elapsed());
     assert_eq!(session_of(&reply, "agents", "w1:p1").as_deref(), Some(SECOND), "{reply}");
     // 剛逾時過的 daemon 不會讓下一次快照再等一輪。
-    let again = std::time::Instant::now();
+    let again = tokio::time::Instant::now();
     agents_list(&setup).await;
     assert!(again.elapsed() < Duration::from_secs(1), "第二次還在等 daemon:{:?}", again.elapsed());
 }

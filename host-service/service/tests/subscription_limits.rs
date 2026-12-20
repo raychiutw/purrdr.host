@@ -56,13 +56,17 @@ async fn receive_json_within(peer: &mut MemoryPeer, limit: Duration) -> Option<V
     }
 }
 
-/// 讀到安靜 `quiet` 為止的所有文字訊息。
-async fn drain(peer: &mut MemoryPeer, quiet: Duration) -> Vec<Value> {
+/// 讀到這條串流的 `events.ended` 為止的所有文字訊息(不靠「安靜多久」判斷,#354)。
+async fn drain_until_ended(peer: &mut MemoryPeer) -> Vec<Value> {
     let mut received = Vec::new();
-    while let Some(message) = receive_json_within(peer, quiet).await {
+    loop {
+        let message = receive_json_within(peer, Duration::from_secs(60)).await.expect("等不到 events.ended");
+        let ended = message["type"] == "events.ended";
         received.push(message);
+        if ended {
+            return received;
+        }
     }
-    received
 }
 
 /// 握手並開一條事件串流，回傳 app 端。
@@ -85,9 +89,10 @@ async fn events_beyond_the_pending_limit_end_the_stream_with_events_lost_so_the_
     for _ in 0..pushed_events {
         herdr.push_event(status_changed("working"));
     }
-    // app 不讀：主機服務照樣把 herdr 的事件讀完，超過上限的不再排隊。
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let received = drain(&mut peer, Duration::from_secs(2)).await;
+    // app 不讀：主機服務照樣把 herdr 的事件讀完，超過上限的不再排隊;超量後主機服務結束這條訂閱,
+    // 以「herdr 那邊的訂閱已關」當條件,不靠 sleep(#354)。
+    herdr.wait_until(|herdr| herdr.open_subscriptions() == 0).await;
+    let received = drain_until_ended(&mut peer).await;
 
     let delivered_events = received.iter().filter(|message| message["type"] == "events.event").count();
     println!("app 停讀時推了 {pushed_events} 則事件，app 恢復後收到 {delivered_events} 則");
@@ -137,8 +142,8 @@ async fn a_blocked_agent_event_is_not_dropped_when_its_stream_overflows() {
             herdr.push_event(status_changed("working"));
         }
     }
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let received = drain(&mut peer, Duration::from_secs(2)).await;
+    herdr.wait_until(|herdr| herdr.open_subscriptions() == 0).await;
+    let received = drain_until_ended(&mut peer).await;
 
     let delivered_events = received.iter().filter(|message| message["type"] == "events.event").count();
     assert!(delivered_events < PENDING_MESSAGE_LIMIT, "排隊的一般事件超量後丟掉：收到 {delivered_events} 則");

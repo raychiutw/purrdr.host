@@ -68,7 +68,7 @@ async fn observing_with_home(herdr: &FakeHerdr, home: &std::path::Path) -> TestH
 }
 
 async fn wait_for_pushes(backend: &FakePushBackend, count: usize) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
     while backend.bodies().len() < count {
         assert!(tokio::time::Instant::now() < deadline, "等不到推播:{:?}", backend.bodies());
         tokio::time::sleep(Duration::from_millis(20)).await;

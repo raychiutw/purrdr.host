@@ -145,6 +145,24 @@ impl Fixture {
     }
 }
 
+/// 等主機服務登記好這些等待中的請求(提問 `questions` 個、權限 `permissions` 個):以訂閱的 `pending` 當條件輪詢,
+/// 不靠 sleep 猜(#354)。
+async fn wait_until_registered(fixture: &Fixture, questions: usize, permissions: usize) {
+    loop {
+        let mut client = TestClient::connect(&fixture.service).await;
+        handshake(&mut client).await;
+        let reply = client
+            .request(json!({"type": "agent_requests.subscribe", "request_id": "w1", "stream_id": "wait", "kinds": ["permission", "question"]}))
+            .await;
+        let pending = reply["pending"].as_array().unwrap();
+        let count = |kind: &str| pending.iter().filter(|request| request["kind"] == kind).count();
+        if count("question") == questions && count("permission") == permissions {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 async fn handshake(client: &mut TestClient) -> Value {
     client
         .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.56.0"}))
@@ -367,13 +385,16 @@ async fn a_device_that_did_not_ask_for_questions_only_sees_permission_requests()
         .request(json!({"type": "agent_requests.subscribe", "request_id": "s1", "stream_id": "legacy"}))
         .await;
 
+    // 訂了提問的觀察者:它收到提問的結束通知,就表示主機服務已處理完提問結束(也已決定要不要通知 legacy)。
+    let mut watcher = fixture.device().await;
     let question = fixture.ask(&one_question("Ship it?")).await;
     let _permission = fixture.permission(json!({"command": "ls"})).await;
 
     let opened = next_message_of_type(&mut legacy, "agent_request.opened").await;
     assert_eq!(opened["agent_request"]["kind"], "permission", "提問不送給沒要求的訂閱");
     drop(question);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let question_closed = next_message_of_type(&mut watcher, "agent_request.closed").await;
+    assert_ne!(question_closed["agent_request_id"], opened["agent_request"]["agent_request_id"]);
     drop(_permission);
     let closed = next_message_of_type(&mut legacy, "agent_request.closed").await;
     assert_eq!(
@@ -386,7 +407,7 @@ async fn a_device_that_did_not_ask_for_questions_only_sees_permission_requests()
 async fn a_question_that_is_still_waiting_shows_up_in_the_pending_list_of_a_later_subscription() {
     let fixture = Fixture::start().await;
     let _hook = fixture.ask(&one_question("Ship it?")).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    wait_until_registered(&fixture, 1, 0).await;
 
     let mut client = TestClient::connect(&fixture.service).await;
     handshake(&mut client).await;
@@ -404,7 +425,7 @@ async fn a_plain_subscription_lists_only_the_waiting_permission_requests() {
     let fixture = Fixture::start().await;
     let _question = fixture.ask(&one_question("Ship it?")).await;
     let _permission = fixture.permission(json!({"command": "ls"})).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    wait_until_registered(&fixture, 1, 1).await;
 
     let mut client = TestClient::connect(&fixture.service).await;
     handshake(&mut client).await;
@@ -927,7 +948,6 @@ async fn a_question_is_not_lost_when_the_device_is_slow_to_read() {
     for number in 0..300 {
         hooks.push(fixture.ask(&one_question(&format!("Question number {number}?"))).await);
     }
-    tokio::time::sleep(Duration::from_millis(500)).await;
 
     let mut seen = std::collections::HashSet::new();
     while seen.len() < 300 {

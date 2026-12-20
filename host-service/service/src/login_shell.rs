@@ -441,6 +441,7 @@ impl LoginShells {
 
     /// 這支裝置開的、還在跑的 Shell(別的裝置開的不在裡面)。
     pub fn list(&self, device_id: &str) -> Vec<ShellSummary> {
+        self.reap_idle();
         let sessions: Vec<Arc<Session>> = lock(&self.inner.sessions)
             .values()
             .filter(|session| session.owner == device_id)
@@ -530,6 +531,12 @@ impl LoginShells {
         for owner in owners {
             self.authorized(&owner);
         }
+        self.reap_idle();
+    }
+
+    /// 結束沒有裝置 attach 且閒置滿 `idle_timeout` 的 Shell。定期掃描與 `list` 都先做這件事:列出來的一定是已經判斷過閒置的,
+    /// 所以測試推進時鐘後直接 `list` 就看得到結果,不必等下一輪掃描(#354)。
+    fn reap_idle(&self) {
         let now = self.inner.clock.now();
         let idle: Vec<Arc<Session>> = lock(&self.inner.sessions)
             .values()

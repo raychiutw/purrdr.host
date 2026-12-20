@@ -83,7 +83,7 @@ async fn start(temp: &Path) -> Running {
 }
 
 async fn wait_for(log: &Path, text: &str) -> String {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
     loop {
         let content = read(log);
         if content.contains(text) {
@@ -139,7 +139,7 @@ fn a_service_whose_output_is_not_a_terminal_writes_each_line_only_to_its_own_log
         .spawn()
         .unwrap();
     let log = state.path().join("logs").join("host-service.log");
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
     while !read(&log).contains("listening on") {
         assert!(std::time::Instant::now() < deadline, "服務沒有寫出 listening:{:?}", read(&log));
         std::thread::sleep(Duration::from_millis(20));

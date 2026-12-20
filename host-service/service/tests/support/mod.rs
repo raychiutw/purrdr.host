@@ -526,6 +526,27 @@ impl TestClient {
     }
 }
 
+/// 在「只有 1 條 blocking 執行緒」的 runtime 跑測試主體(`#[tokio::test]` 的替代)。
+///
+/// 主機服務把「送推播」之類會等網路的工作丟給 `spawn_blocking`、不等它回來就回覆。blocking 池只有 1 條時工作依序執行,
+/// 所以測試之後排進去的 `blocking_work_settled()` 一定排在先前所有已排入的工作之後:它回來,前面的送出就都做完了。
+/// 要斷言「沒有送出」就靠它,不靠 sleep 猜(#354)。`start_paused` 為真時時間是暫停的。
+pub fn with_one_blocking_thread<F: std::future::Future>(start_paused: bool, body: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .start_paused(start_paused)
+        .build()
+        .unwrap()
+        .block_on(body)
+}
+
+/// 等主機服務先前 `spawn_blocking` 排下去的工作做完;只能在 `with_one_blocking_thread` 裡用。
+/// 呼叫前工作必須已排進去(`spawn_blocking` 在回覆之前同步呼叫)。
+pub async fn blocking_work_settled() {
+    tokio::task::spawn_blocking(|| ()).await.unwrap();
+}
+
 /// 測試用的主機服務：自己的暫存資料夾，並預先配對好一支可寫入的裝置。
 pub struct TestHostService {
     pub service: RunningHostService,
