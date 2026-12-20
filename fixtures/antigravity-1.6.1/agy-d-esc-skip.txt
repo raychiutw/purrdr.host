@@ -1,0 +1,74 @@
+===== SCREEN: skip Q shown =====
+> Use the ask_question tool exactly once, with three questions in one call: (1) multi-select "Which fruits do you want?" options "Apple", "Banana", "Cherry"; (2)
+  single-select "Which drink?" options "Coffee", "Tea"; (3) single-select "When to meet?" options "Morning", "Evening". Do nothing else; after I answer, just
+  repeat my answers.
+
+? Which fruits do you want?
+> Apple, mango, plus kiwi
+? Which drink?
+> oolong (iced)
+? When to meet?
+> Evening
+
+
+  1. Apple, mango, plus kiwi
+  2. oolong (iced)
+  3. Evening
+
+────────────────────────────────────────────────────────────
+> Use the ask_question tool exactly once to ask me one single-select question: "Which season?" with options "Spring", "Autumn". Do nothing else; after the tool
+  returns, reply with exactly what it returned.
+
+? Which season?
+
+Question
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Question 1/1: Which season?
+
+> 1. Spring
+  2. Autumn
+  3. Write-in...
+
+  ↑/↓ Navigate · enter Select · esc Skip
+esc to cancel                                                                                            auto · Gemini Neon · medium · ⚑ 1 needs you · alt+[ agents
+/private/tmp/purrdr-capture387 · ctx 3.70% · 5h 0.34% (4h58m) · 7d 42.25% (2d14h) · bypass · rc
+===== END =====
+
+===== SCREEN: after skip =====
+
+  Dog
+
+────────────────────────────────────────────────────────────
+> Use the ask_question tool exactly once, with three questions in one call: (1) multi-select "Which fruits do you want?" options "Apple", "Banana", "Cherry"; (2)
+  single-select "Which drink?" options "Coffee", "Tea"; (3) single-select "When to meet?" options "Morning", "Evening". Do nothing else; after I answer, just
+  repeat my answers.
+
+? Which fruits do you want?
+> Apple, mango, plus kiwi
+? Which drink?
+> oolong (iced)
+? When to meet?
+> Evening
+
+
+  1. Apple, mango, plus kiwi
+  2. oolong (iced)
+  3. Evening
+
+────────────────────────────────────────────────────────────
+> Use the ask_question tool exactly once to ask me one single-select question: "Which season?" with options "Spring", "Autumn". Do nothing else; after the tool
+  returns, reply with exactly what it returned.
+
+? Which season?
+(skipped)
+
+  A1: User Skipped
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+? for shortcuts                                                                                                                         auto · Gemini Neon · medium
+/private/tmp/purrdr-capture387 · ctx 3.73% · 5h 0.34% (4h58m) · 7d 42.25% (2d14h) · bypass · rc
+===== END =====
+

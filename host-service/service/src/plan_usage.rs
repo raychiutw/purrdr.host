@@ -1,6 +1,7 @@
 //! 方案用量的查詢節流(raychiutw/purrdr.host#141,ADR-0023):同一來源 5 分鐘最多查一次、同時只查一個，
 //! 手動重新整理一律查;失敗時回同一帳號上次成功的值。帳號 email 只回給裝置，不寫入記錄。
 
+use crate::work_signal::Work;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -146,11 +147,11 @@ pub(crate) struct PlanUsage {
 }
 
 impl PlanUsage {
-    pub fn new(claude_cli: ClaudeCli, codex_cli: CodexCli, home: Option<PathBuf>) -> Self {
+    pub fn new(claude_cli: ClaudeCli, codex_cli: CodexCli, home: Option<PathBuf>, signal: crate::work_signal::WorkSignal) -> Self {
         PlanUsage {
             claude_cli,
             codex_cli,
-            notifications: UsageNotifications::new(home.clone()),
+            notifications: UsageNotifications::new(home.clone(), signal),
             home,
             claude: Arc::default(),
             codex: Arc::default(),
@@ -158,35 +159,43 @@ impl PlanUsage {
     }
 
     pub async fn claude(&self, refresh: bool) -> Result<ServedUsage, UsageFailure> {
+        self.claude_under(refresh, None).await
+    }
+
+    async fn claude_under(&self, refresh: bool, parent: Option<&Work>) -> Result<ServedUsage, UsageFailure> {
         self.claude
             .query(refresh, || async {
                 let reading = claude_cli::read(&self.claude_cli, self.home.as_deref()).await;
-                self.notify_after_query(UsageAgent::Claude, &reading);
+                self.notify_after_query(UsageAgent::Claude, &reading, parent);
                 reading
             })
             .await
     }
 
     pub async fn codex(&self, refresh: bool) -> Result<ServedUsage, UsageFailure> {
+        self.codex_under(refresh, None).await
+    }
+
+    async fn codex_under(&self, refresh: bool, parent: Option<&Work>) -> Result<ServedUsage, UsageFailure> {
         self.codex
             .query(refresh, || async {
                 let reading = codex_usage::read(&self.codex_cli).await;
-                self.notify_after_query(UsageAgent::Codex, &reading);
+                self.notify_after_query(UsageAgent::Codex, &reading, parent);
                 reading
             })
             .await
     }
 
     /// 真的查完一輪(成功)才順帶發用量通知(#145):快取回答與失敗都不發。
-    fn notify_after_query<Failure>(&self, agent: UsageAgent, reading: &Result<UsageSnapshot, Failure>) {
+    fn notify_after_query<Failure>(&self, agent: UsageAgent, reading: &Result<UsageSnapshot, Failure>, parent: Option<&Work>) {
         if let Ok(snapshot) = reading {
-            self.notifications.send(readings_from(agent, &snapshot.periods));
+            self.notifications.send(readings_from(agent, &snapshot.periods), parent);
         }
     }
 
     /// Agent 做完一輪(ADR-0023):沒有推播配對就不查;Claude／Codex 走 app 同一條查詢(5 分鐘限制、同時只查一個),
     /// Antigravity 讀 status line 存下的用量檔,查到就順帶通知。其他 Agent 沒有用量。
-    pub async fn after_round(&self, agent: AgentKind) {
+    pub async fn after_round(&self, agent: AgentKind, round: &Work) {
         let Some(home) = self.home.clone() else { return };
         let paired = tokio::task::spawn_blocking(move || !pairings(&home.join(".purrdr")).is_empty())
             .await
@@ -196,15 +205,15 @@ impl PlanUsage {
         }
         match agent {
             AgentKind::Claude => {
-                let _ = self.claude(false).await;
+                let _ = self.claude_under(false, Some(round)).await;
             }
             AgentKind::Codex => {
-                let _ = self.codex(false).await;
+                let _ = self.codex_under(false, Some(round)).await;
             }
             AgentKind::Antigravity => {
                 let antigravity = AntigravityUsage::new(self.home.clone());
                 if let Ok(readings) = tokio::task::spawn_blocking(move || antigravity.notification_readings()).await {
-                    self.notify_antigravity(readings);
+                    self.notifications.send(readings, Some(round));
                 }
             }
             AgentKind::Grok | AgentKind::Pi | AgentKind::Omp => {}
@@ -213,7 +222,7 @@ impl PlanUsage {
 
     /// 主機服務讀到 Antigravity 的用量檔時順帶發用量通知(#145)。
     pub fn notify_antigravity(&self, readings: Vec<Reading>) {
-        self.notifications.send(readings);
+        self.notifications.send(readings, None);
     }
 }
 

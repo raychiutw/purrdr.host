@@ -196,7 +196,7 @@ impl ScreenRequests {
             if self.requests.has_structured_request(pane_id) || self.requests.has_screen_request(pane_id) {
                 return;
             }
-            let Some(interpretation) = self.interpret(pane_id, blocked.agent).await else {
+            let Some((interpretation, opened_text)) = self.interpret(pane_id, blocked.agent).await else {
                 return;
             };
             if interpretation.is_unknown() {
@@ -206,7 +206,7 @@ impl ScreenRequests {
             let Ok(agent_request_id) = self.requests.open_screen(pane_id, &blocked.session, interpretation) else {
                 return;
             };
-            match self.watch(&agent_request_id, pane_id, &watched).await {
+            match self.watch(&agent_request_id, pane_id, &watched, &opened_text).await {
                 Watched::Redetect => self.pacing.pause(Pause::Settle).await,
                 Watched::Stop => return,
             }
@@ -227,7 +227,8 @@ impl ScreenRequests {
     }
 
     /// 讀畫面並判讀;畫面可能還沒畫好,判讀不出選單時重讀幾次才放棄(`terminal_only`)。讀不到畫面回 `None`。
-    async fn interpret(&self, pane_id: &str, agent: Option<AgentKind>) -> Option<Interpretation> {
+    /// 一併回判讀依據的畫面文字(盯畫面時判斷判讀不出的提問是不是已經消失)。
+    async fn interpret(&self, pane_id: &str, agent: Option<AgentKind>) -> Option<(Interpretation, String)> {
         let mut last = None;
         for attempt in 0..DETECT_ATTEMPTS {
             if attempt > 0 {
@@ -236,15 +237,16 @@ impl ScreenRequests {
             let text = read_visible(&self.state, pane_id).await?;
             let interpretation = screen_prompt::interpret(&text, agent);
             if !interpretation.is_unknown() {
-                return Some(interpretation);
+                return Some((interpretation, text));
             }
-            last = Some(interpretation);
+            last = Some((interpretation, text));
         }
         last
     }
 
     /// 請求在等時盯著畫面:同一個選單(簽章相同)就繼續;選單變了或不見了就是在終端機答掉了。
-    async fn watch(&self, agent_request_id: &str, pane_id: &str, shown: &ScreenState) -> Watched {
+    /// `opened_text` 是判讀當時的畫面文字:判讀不出的提問(只能在終端機回答)提問區塊從畫面上消失就視為已在終端機答掉。
+    async fn watch(&self, agent_request_id: &str, pane_id: &str, shown: &ScreenState, opened_text: &str) -> Watched {
         loop {
             self.pacing.pause(Pause::Watch).await;
             if !self.requests.is_open(agent_request_id) {
@@ -270,6 +272,10 @@ impl ScreenRequests {
                     AgentRequestOutcome::Gone
                 };
                 self.requests.close(agent_request_id, outcome);
+            } else if shown.signature.is_none() && block_vanished(opened_text, &text) {
+                // 判讀不出的提問只能在終端機回答:判讀當時的區塊已從畫面消失(也沒有新選單),就是在終端機答掉了。
+                // 不等 Pane 離開 blocked 才以 gone 結束(app 會把 gone 的卡片留著,聊天一直顯示「到終端機回答」)。
+                self.requests.close(agent_request_id, AgentRequestOutcome::AnsweredOnTerminal);
             }
         }
     }
@@ -334,6 +340,19 @@ impl ScreenRequests {
             .map(|_| ())
             .map_err(|failure| AnswerError::Herdr(format!("herdr {method} failed: {failure:?}")))
     }
+}
+
+/// 判讀不出的提問沒有題目可認:以判讀當時畫面底部的提問區塊(最後一條分隔線之後)的各行當特徵,
+/// 現在的畫面還找得到的不到一半才算消失。上方的歷史輸出不參與;計時、spinner 只會動區塊裡的一兩行。
+/// 找不到區塊、或現在讀到空畫面(重繪、清屏、換畫面)一律不算消失。
+fn block_vanished(opened: &str, current: &str) -> bool {
+    let block = screen_prompt::bottom_block(opened);
+    if block.is_empty() || current.trim().is_empty() {
+        return false;
+    }
+    let visible: HashSet<&str> = current.lines().map(str::trim).collect();
+    let remaining = block.iter().filter(|line| visible.contains(line.as_str())).count();
+    remaining * 2 < block.len()
 }
 
 /// 讀 Pane 目前可見的畫面文字。

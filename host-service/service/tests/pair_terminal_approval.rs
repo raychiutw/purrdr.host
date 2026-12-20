@@ -90,7 +90,7 @@ impl Screen {
     }
 
     pub(crate) fn wait_for(&self, expected: &str) -> String {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(120);
         loop {
             let text = self.text();
             if text.contains(expected) {

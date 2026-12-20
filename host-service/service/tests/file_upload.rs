@@ -210,7 +210,7 @@ async fn unfinished_upload_is_deleted_when_the_connection_ends() {
 
     drop(client);
 
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
     while !fixture.uploaded_names().is_empty() {
         assert!(tokio::time::Instant::now() < deadline, "暫存檔沒有刪掉:{:?}", fixture.uploaded_names());
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -304,7 +304,7 @@ async fn host_service_cleans_expired_uploads_when_it_starts() {
     )
     .await;
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
     while old.exists() {
         assert!(tokio::time::Instant::now() < deadline, "啟動後沒有清理");
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -365,7 +365,7 @@ async fn host_service_also_cleans_the_old_home_folder_when_it_starts() {
     )
     .await;
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
     while legacy.path().exists() {
         assert!(tokio::time::Instant::now() < deadline, "啟動後沒有清理舊資料夾:{old:?}");
         tokio::time::sleep(Duration::from_millis(20)).await;

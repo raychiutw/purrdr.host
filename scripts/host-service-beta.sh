@@ -10,6 +10,12 @@
 #                       不給時 N = 同基底已公開最大序號 + 1(舊行為)。序號只代表順序,可能跳號。
 #   superseded <版號>   <版號> 是 beta 時,stdin 的 tag 清單裡同基底已有「更高序號」的 beta 就印 true(發行端據此跳過較舊的),否則印 false。
 #   prune <保留數>      從 stdin 的 tag 清單挑出要刪的舊 beta(保留版號最新的 <保留數> 個)。
+#   floor               印出「已發布的最大版號基底」:stdin 的 tag 清單裡所有正式版與 beta 基底(`X.Y.Z-beta.N` 取 X.Y.Z)的最大者(沒有就印空行)。
+#                       正式版 X.Y.Z 高於 X.Y.Z-beta.N,所以新版號只要 >= 它就不會比任何已發布的版本小;`next` 與 `guard` 共用這一個算法。
+#   guard <版號> [分支] [--first-release]  版號只增不減的守門(purrdr.host#368):stdin 是已發行 tag 清單,版號倒退就印原因並 exit 1。
+#                       正式版:任何分支(master、`release/*`、手動觸發)一律要求 >= floor,舊線修正也一律往上發
+#                       (0.28.0 已發時,修 0.27 的問題要發 0.28.1;使用者 2026-12-20 決定,ADR-0034)。
+#                       beta:基底必須高於已發行的最高正式版(否則 `X.Y.Z-beta.N` 會低於已發行的 X.Y.Z),也不得低於已有的 beta 基底。
 #   highest             印出 stdin 的 tag 清單裡「已發行的最高正式版」的版號(沒有就印空行);給 Release 判斷要不要標 Latest。
 #
 # 「下一個正式版」:取「已發行的最高正式版」與 Cargo 版號的較大者,升**次版號**、修訂歸零
@@ -31,6 +37,23 @@ sorted_betas() {
   sed -n "s/^\(${prefix}\(${semver}\)-beta\.\([0-9][0-9]*\)\)\$/\2.\3 \1/p" |
     sort -t. -k1,1n -k2,2n -k3,3n -k4,4n |
     sed 's/^[^ ]* //'
+}
+
+# 版本比較(數字,不是字串):ver_ge A B 在 A >= B 時成功。
+ver_ge() {
+  [ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)" = "$1" ]
+}
+
+# 從 stdin 取出 beta 的基底(X.Y.Z)。
+beta_bases() {
+  sed -n "s/^${prefix}\(${semver}\)-beta\.[0-9][0-9]*\$/\1/p"
+}
+
+# stdin 的 tag 清單 → 已發布的最大版號基底(正式版與 beta 基底一起比)。
+highest_base() {
+  tags="$(cat)"
+  (printf '%s\n' "$tags" | stable_versions; printf '%s\n' "$tags" | beta_bases) |
+    sort -t. -k1,1n -k2,2n -k3,3n | tail -1
 }
 
 command="${1:-}"
@@ -63,6 +86,9 @@ case "$command" in
     rest="${latest#*.}"
     minor="${rest%%.*}"
     base="$major.$((minor + 1)).0"
+    # 已有更高的 beta 基底(例如對應的正式版被撤回)就沿用它,beta 版號不往回跳(#368)。
+    existing="$(printf '%s\n' "$tags" | highest_base)"
+    if [ -n "$existing" ] && ! ver_ge "$base" "$existing"; then base="$existing"; fi
     last="$(printf '%s\n' "$tags" |
       sed -n "s/^${prefix}$(printf '%s' "$base" | sed 's/\./\\./g')-beta\.\([0-9][0-9]*\)\$/\1/p" |
       sort -n | tail -1)"
@@ -84,6 +110,42 @@ case "$command" in
       sort -n | tail -1)"
     if [ -n "$top" ] && [ "$top" -gt "$mine" ]; then echo true; else echo false; fi
     ;;
+  floor)
+    highest_base
+    ;;
+  guard)
+    version="${2:?用法:guard <版號> [分支]}"
+    branch="${3:-master}"
+    first_release="${4:-}"
+    tags="$(cat)"
+    # fail closed(#368):清單是空的多半是取清單失敗,不能當成放行;真的是第一次發行要明確帶 --first-release。
+    if [ -z "$(printf '%s' "$tags" | tr -d '[:space:]')" ] && [ "$first_release" != "--first-release" ]; then
+      echo "已發行的 tag 清單是空的:無法確認版號沒有倒退(取清單失敗?);第一次發行請明確加 --first-release" >&2
+      exit 1
+    fi
+    if printf '%s\n' "$version" | grep -qx "${semver}-beta\.[0-9][0-9]*"; then
+      base="${version%-beta.*}"
+      stable="$(printf '%s\n' "$tags" | stable_versions | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)"
+      if [ -n "$stable" ] && ! { ver_ge "$base" "$stable" && [ "$base" != "$stable" ]; }; then
+        echo "版號倒退:beta $version 的基底 $base 不高於已發行的正式版 $stable(會比它小)" >&2
+        exit 1
+      fi
+      top="$(printf '%s\n' "$tags" | beta_bases | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)"
+      if [ -n "$top" ] && ! ver_ge "$base" "$top"; then
+        echo "版號倒退:beta $version 的基底 $base 低於已發行的 beta 基底 $top" >&2
+        exit 1
+      fi
+    elif printf '%s\n' "$version" | grep -qx "$semver"; then
+      top="$(printf '%s\n' "$tags" | highest_base)"
+      if [ -n "$top" ] && ! ver_ge "$version" "$top"; then
+        echo "版號倒退:$version 低於已發布的最大版號 $top($branch);版號只增不減,請先遞增 host-service/service/Cargo.toml 的 version" >&2
+        exit 1
+      fi
+    else
+      echo "不是合法的版號:$version" >&2
+      exit 1
+    fi
+    ;;
   highest)
     stable_versions | sort -t. -k1,1n -k2,2n -k3,3n | tail -1
     ;;
@@ -102,7 +164,7 @@ case "$command" in
     fi
     ;;
   *)
-    echo "用法:$0 next <Cargo 版號> [run_number [run_attempt]] | superseded <版號> | prune <保留數> | highest" >&2
+    echo "用法:$0 next <Cargo 版號> [run_number [run_attempt]] | superseded <版號> | prune <保留數> | highest | floor | guard <版號> [分支]" >&2
     exit 2
     ;;
 esac

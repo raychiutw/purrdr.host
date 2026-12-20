@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
 use crate::agent_kind::AgentKind;
+use crate::agent_setup::{ItemFailure, SetupItem};
 use crate::atomic_file::write_atomically;
 use crate::connection::error;
 use crate::herdr_cli::HerdrCli;
@@ -34,7 +35,7 @@ const NOT_INSTALLED: &str = "not_installed";
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Debug)]
-enum Failure {
+pub(crate) enum Failure {
     InvalidRequest(&'static str),
     HerdrNotFound(String),
     HerdrTooOld(String),
@@ -45,6 +46,24 @@ enum Failure {
     /// 安裝紀錄壞了或寫不進去。
     JournalFailed(String),
     Internal(String),
+}
+
+impl Failure {
+    /// 啟用 Agent 用的分類:herdr 整合沒有「使用者設定擋住」的情況,全部是可再試的 `Failed`。
+    pub(crate) fn item_failure(&self) -> ItemFailure {
+        use SetupItem::AgentIntegration as ITEM;
+        match self {
+            Failure::InvalidRequest(message) => ItemFailure::failed(ITEM, "internal_error", *message),
+            Failure::HerdrNotFound(message) => ItemFailure::failed(ITEM, "herdr_not_found", message.clone()),
+            Failure::HerdrTooOld(message) => ItemFailure::failed(ITEM, "herdr_too_old", message.clone()),
+            Failure::AgentNotFound(message) => ItemFailure::failed(ITEM, "agent_not_found", message.clone()),
+            Failure::Unsupported(message) => ItemFailure::failed(ITEM, "unsupported", message.clone()),
+            Failure::PermissionDenied(message) => ItemFailure::failed(ITEM, "permission_denied", message.clone()),
+            Failure::Failed(message) => ItemFailure::failed(ITEM, "failed", message.clone()),
+            Failure::JournalFailed(message) => ItemFailure::failed(ITEM, "journal_failed", message.clone()),
+            Failure::Internal(message) => ItemFailure::failed(ITEM, "internal_error", message.clone()),
+        }
+    }
 }
 
 // MARK: - herdr 輸出
@@ -350,7 +369,7 @@ impl AgentIntegration {
         Ok(views)
     }
 
-    async fn status(&self) -> Result<Vec<IntegrationView>, Failure> {
+    pub(crate) async fn status(&self) -> Result<Vec<IntegrationView>, Failure> {
         // 唯讀:紀錄壞了不擋查詢，當作沒有紀錄。
         let journal = self.read_journal().unwrap_or_default();
         self.query(&journal).await
@@ -363,7 +382,7 @@ impl AgentIntegration {
             .ok_or(Failure::InvalidRequest("agent must be one of claude, codex, grok, agy, pi, omp"))
     }
 
-    async fn install(&self, agent: &str) -> Result<IntegrationView, Failure> {
+    pub(crate) async fn install(&self, agent: &str) -> Result<IntegrationView, Failure> {
         let kind = Self::agent_kind(agent)?;
         self.home()?;
         let _serial = SERIAL.lock().await;
@@ -394,7 +413,7 @@ impl AgentIntegration {
         find(self.query(&journal).await?, agent)
     }
 
-    async fn restore(&self, agent: &str) -> Result<(bool, Option<AgentIntegrationRestoreSkipped>, IntegrationView), Failure> {
+    pub(crate) async fn restore(&self, agent: &str) -> Result<(bool, Option<AgentIntegrationRestoreSkipped>, IntegrationView), Failure> {
         let kind = Self::agent_kind(agent)?;
         self.home()?;
         let _serial = SERIAL.lock().await;
@@ -489,6 +508,27 @@ mod tests {
             .join(format!("{name}.json"));
         let recorded: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         recorded["stdout"].as_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn item_failures_are_classified_in_one_place() {
+        use crate::agent_setup::FailureKind::Failed;
+        use crate::agent_setup::tests_support::assert_classified;
+        assert_classified(
+            SetupItem::AgentIntegration,
+            vec![
+                (Failure::InvalidRequest("x"), Failed, "agent_integration_internal_error"),
+                (Failure::HerdrNotFound("x".into()), Failed, "agent_integration_herdr_not_found"),
+                (Failure::HerdrTooOld("x".into()), Failed, "agent_integration_herdr_too_old"),
+                (Failure::AgentNotFound("x".into()), Failed, "agent_integration_agent_not_found"),
+                (Failure::Unsupported("x".into()), Failed, "agent_integration_unsupported"),
+                (Failure::PermissionDenied("x".into()), Failed, "agent_integration_permission_denied"),
+                (Failure::Failed("x".into()), Failed, "agent_integration_failed"),
+                (Failure::JournalFailed("x".into()), Failed, "agent_integration_journal_failed"),
+                (Failure::Internal("x".into()), Failed, "agent_integration_internal_error"),
+            ],
+            Failure::item_failure,
+        );
     }
 
     #[test]

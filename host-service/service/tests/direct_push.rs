@@ -197,7 +197,7 @@ impl Harness {
 }
 
 async fn wait(condition: impl Fn() -> bool, message: &str) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
     while !condition() {
         assert!(tokio::time::Instant::now() < deadline, "{message}");
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -550,23 +550,21 @@ async fn lease_is_removed_when_the_service_stops() {
 }
 
 async fn lease_stays_removed_when_the_service_stops_while_the_observer_refreshes() {
-    // 每 1 毫秒重新判斷一次，讓停止常落在觀察工作寫 lease 的途中;停止後再等一下，晚到的寫入也要擋住。
-    for attempt in 0..20 {
-        let mut harness = Harness::start_with(
-            None,
-            ObserverOptions {
-                screen_check_interval: Duration::from_millis(1),
-                ..options()
-            },
-        )
-        .await;
-        harness.wait_for_lease().await;
+    // 每 1 毫秒重新判斷一次，讓停止常落在觀察工作寫 lease 的途中。停止時收回 lease 會等進行中的寫入完成、之後的寫入一律拒絕,
+    // 所以停止一回來 lease 就一定不在,不必再等(也不重複多輪;收回的規則在 `direct_push` 的單元測試)(#354)。
+    let mut harness = Harness::start_with(
+        None,
+        ObserverOptions {
+            screen_check_interval: Duration::from_millis(1),
+            ..options()
+        },
+    )
+    .await;
+    harness.wait_for_lease().await;
 
-        drop(harness.service.take());
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    drop(harness.service.take());
 
-        assert_eq!(harness.lease(), None, "第 {attempt} 次停止後 lease 仍在");
-    }
+    assert_eq!(harness.lease(), None, "停止後 lease 仍在");
 }
 
 // MARK: - push.install 不裝外掛

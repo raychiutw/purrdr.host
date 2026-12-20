@@ -28,6 +28,8 @@ pub(crate) enum Interpretation {
     ApprovalPreview { agent: &'static str },
     /// herdr 的 `terminal.closed` 原因主機認不得(raychiutw/purrdr.host#350;只記類別,不含原文)。
     TerminalClose,
+    /// Codex 非同步提問的選項表滿了,最舊的被淘汰(之後那些呼叫的自行輸入會當作所選;raychiutw/purrdr.host#395)。
+    CodexQuestionOptionsEvicted,
 }
 
 impl Interpretation {
@@ -42,6 +44,7 @@ impl Interpretation {
             Self::Uploads => "uploaded images".to_owned(),
             Self::ApprovalPreview { .. } => "approval preview".to_owned(),
             Self::TerminalClose => "terminal close reason".to_owned(),
+            Self::CodexQuestionOptionsEvicted => "codex question options evicted".to_owned(),
         }
     }
 
@@ -55,6 +58,7 @@ impl Interpretation {
             // 訊息層看不出是哪個 Agent。
             Self::Uploads => "unknown",
             Self::TerminalClose => "herdr",
+            Self::CodexQuestionOptionsEvicted => "codex",
             _ => "claude",
         }
     }

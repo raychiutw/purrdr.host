@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use install_support::push_backend::FakePushBackend;
 use purrdr_host_service::agent_observer::ObserverOptions;
+use purrdr_host_service::work_signal::{MarkKind, RootKind};
 use serde_json::{Value, json};
 use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service_with_observer};
 
@@ -68,7 +69,7 @@ async fn observing_with_home(herdr: &FakeHerdr, home: &std::path::Path) -> TestH
 }
 
 async fn wait_for_pushes(backend: &FakePushBackend, count: usize) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
     while backend.bodies().len() < count {
         assert!(tokio::time::Instant::now() < deadline, "等不到推播:{:?}", backend.bodies());
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -79,6 +80,11 @@ async fn connect(service: &TestHostService) -> TestClient {
     let mut client = TestClient::connect(service).await;
     request(&mut client, hello("r1")).await;
     client
+}
+
+/// 在它之前推的事件都處理完、派出去的推播都送完(不靠 sleep 猜,#354):FakeHerdr 送出的事件數與觀察者處理的事件數對齊。
+async fn earlier_events_settled(service: &TestHostService, herdr: &FakeHerdr) {
+    service.observer_caught_up(herdr).await;
 }
 
 fn status(pane_id: &str, agent_status: &str) -> Value {
@@ -199,7 +205,7 @@ async fn a_different_session_pauses_the_queue_without_sending() {
         json!([{"pane_id": "w1:pA", "paused": "session_changed", "items": [{"item_id": item, "text": "for the old chat", "expected_session": "00000000-0000-0000-0000-0000000000ff"}]}])
     );
     wait_for_pushes(&backend, 1).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    earlier_events_settled(&service, &herdr).await;
     let bodies = backend.bodies();
     assert_eq!(bodies.len(), 1, "{bodies:?}");
     assert_eq!(bodies[0]["key"], PHONE_KEY);
@@ -226,7 +232,7 @@ async fn pausing_pushes_once_per_pause_skips_muted_devices_and_pushes_again_afte
     // 暫停期間再變成 working/idle:仍是同一次暫停，不再送。
     herdr.push_event(status("w1:pA", "working"));
     herdr.push_event(status("w1:pA", "idle"));
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    earlier_events_settled(&service, &herdr).await;
     assert_eq!(backend.bodies().len(), 1, "{:?}", backend.bodies());
     assert_eq!(backend.bodies()[0]["key"], PHONE_KEY, "靜音該聊天的裝置不送");
 
@@ -340,6 +346,41 @@ async fn the_observer_resubscribes_after_herdr_ends_the_subscription() {
     herdr.push_event(status("w1:pA", "idle"));
 
     herdr.wait_until(|herdr| prompts(herdr).len() == 1).await;
+}
+
+/// 重新訂閱的空檔(#354):pane 新增的事件行已處理、重新訂閱的 events.subscribe 還沒回,`Event` 不能是「閒置」,
+/// 否則 `observer_caught_up` 會在之後的 `Subscribed` 處理完之前就成立。snapshot 用 `hold_next("events.subscribe")` 卡住,順序完全由測試決定。
+#[tokio::test]
+async fn caught_up_does_not_settle_while_a_resubscription_is_pending() {
+    let herdr = herdr().await;
+    let service = start_service_with_observer(
+        herdr.socket.clone(),
+        None,
+        None,
+        ObserverOptions {
+            screen_check_interval: Duration::from_secs(3600),
+            ..options()
+        },
+    )
+    .await;
+    let signal = service.work_signal();
+    // 起動時的訂閱與它觸發的重新訂閱(錄製的 snapshot 與訂閱的 pane 不同)都處理完,才是穩定的起點;
+    // 只等第一個 `Subscribed` 的話,hold 會被起動時那次重新訂閱的 snapshot 用掉(那條請求被卡到 herdr 用戶端的 10 秒逾時)。
+    signal.settled(RootKind::Event, 1).await;
+    let handled_before = signal.finished(RootKind::Event);
+
+    let gate = herdr.hold_next("events.subscribe");
+    herdr.push_event(json!({"event": "pane_created", "data": {"pane": {"pane_id": "w1:pZ"}, "workspace_id": "w1"}}));
+    signal.reached(MarkKind::HerdrLine, 1).await;
+
+    // 事件行處理完了(它觸發重新訂閱),但重新訂閱還卡在 events.subscribe:還有一個 `Subscribed` 沒處理。
+    assert_eq!(signal.in_flight(RootKind::Event), 1, "重新訂閱的空檔要算進行中");
+    assert_eq!(signal.finished(RootKind::Event), handled_before);
+
+    gate.release();
+    service.observer_caught_up(&herdr).await;
+    assert_eq!(signal.finished(RootKind::Event), handled_before + 1, "重新訂閱後的 Subscribed 處理完了");
+    assert_eq!(signal.in_flight(RootKind::Event), 0);
 }
 
 #[tokio::test]

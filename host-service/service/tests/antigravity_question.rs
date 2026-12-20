@@ -138,6 +138,24 @@ impl Fixture {
         });
     }
 
+    /// 等假 herdr 收到第 `count` 批送鍵(閘門擋住時，請求已記下、回應還沒回)。
+    async fn wait_for_send(&self, count: usize) {
+        let herdr_requests = self.herdr_handle();
+        self.herdr.wait_until(|_| herdr_requests.send_count() >= count).await;
+    }
+
+    /// 對 `pane_id` 回報狀態並等到主機服務處理完它:事件依序處理，所以後面再送一個
+    /// 「別的 Antigravity pane 變 blocked」(會去讀一次 session.snapshot 找提問)，等到那次讀取出現，前一個事件就必定處理完了。
+    async fn report_and_settle(&self, status: &str) {
+        let snapshots = || self.herdr.methods().iter().filter(|method| *method == "session.snapshot").count();
+        let before = snapshots();
+        self.report(status);
+        self.herdr.push_event(
+            json!({"event": "pane.agent_status_changed", "data": {"agent": "agy", "agent_status": "blocked", "pane_id": "w9:p9", "workspace_id": "w9"}}),
+        );
+        self.herdr.wait_until(|_| snapshots() > before).await;
+    }
+
     fn herdr_handle(&self) -> SendCounter {
         SendCounter {
             socket: self.herdr.requests_source(),
@@ -302,8 +320,8 @@ async fn a_blocked_pane_without_an_unanswered_ask_question_opens_nothing() {
         &json!({"step_index": 15, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-02T08:00:01Z",
         "tool_calls": [{"name": "run_command", "args": {"CommandLine": "rm -rf build"}}]}),
     );
-    fixture.report("blocked");
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    // 等主機服務處理完這個事件(不靠 sleep 猜):之後才斷言「什麼都沒開」才有意義。
+    fixture.report_and_settle("blocked").await;
 
     let reply = device
         .request(json!({"type": "agent_requests.subscribe", "request_id": "s2", "stream_id": "requests-2", "kinds": ["question"]}))
@@ -318,8 +336,8 @@ async fn a_question_that_was_already_answered_in_the_transcript_opens_nothing() 
 
     fixture.append(&ask_step(15, &one_drink()));
     fixture.append(&result_step(16, "A1: Tea"));
-    fixture.report("blocked");
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    // 等主機服務處理完這個事件(不靠 sleep 猜):之後才斷言「什麼都沒開」才有意義。
+    fixture.report_and_settle("blocked").await;
 
     let reply = device
         .request(json!({"type": "agent_requests.subscribe", "request_id": "s2", "stream_id": "requests-2", "kinds": ["question"]}))
@@ -589,18 +607,21 @@ async fn a_fully_typed_answer_closes_the_request_as_answered_only_after_the_keys
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_pane_leaving_blocked_while_keys_are_typed_does_not_close_the_request_as_gone() {
-    let fixture = Fixture::start_with(Duration::from_secs(10), Duration::from_millis(150)).await;
+    let fixture = Fixture::start().await;
     let mut device = fixture.device().await;
     let mut observer = fixture.device().await;
     let id = fixture.asked(&mut device, &one_drink()).await;
     fixture.herdr.script_screens(vec![drink_box(1, 1, 1), drink_box(1, 1, 1)]);
     fixture.write_result_after(1, result_step(16, "A1: Tea"));
+    // 送鍵卡在假 herdr:鍵已送出、回應還沒回，pane 在這時離開 blocked。
+    let typing = fixture.herdr.hold_next("pane.send_keys");
     device
         .send(json!({"type": "question.answer", "request_id": "q1", "agent_request_id": id, "action": "answer", "answers": [{"selected": ["Tea"]}]}))
         .await;
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    fixture.wait_for_send(1).await;
 
-    fixture.report("idle");
+    fixture.report_and_settle("idle").await;
+    typing.release();
 
     let closed = next_message_of_type(&mut observer, "agent_request.closed").await;
     assert_eq!(closed["outcome"], "answered", "送鍵期間離開 blocked 要等送完才結束，結果才是真的:{closed}");
@@ -608,16 +629,17 @@ async fn the_pane_leaving_blocked_while_keys_are_typed_does_not_close_the_reques
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_answer_while_the_keys_are_still_being_typed_is_rejected() {
-    let fixture = Fixture::start_with(Duration::from_secs(10), Duration::from_millis(150)).await;
+    let fixture = Fixture::start().await;
     let mut first = fixture.device().await;
     let mut second = fixture.device().await;
     let id = fixture.asked(&mut first, &one_drink()).await;
     fixture.herdr.script_screens(vec![drink_box(1, 1, 1), drink_box(1, 1, 1)]);
     fixture.write_result_after(1, result_step(16, "A1: Tea"));
+    let typing = fixture.herdr.hold_next("pane.send_keys");
     first
         .send(json!({"type": "question.answer", "request_id": "q1", "agent_request_id": id, "action": "answer", "answers": [{"selected": ["Tea"]}]}))
         .await;
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    fixture.wait_for_send(1).await;
 
     let late = reply_to(
         &mut second,
@@ -627,6 +649,7 @@ async fn a_second_answer_while_the_keys_are_still_being_typed_is_rejected() {
     .await;
 
     assert_eq!(late["type"], "error", "{late}");
+    typing.release();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -755,7 +778,7 @@ async fn an_answer_with_a_missing_question_or_text_for_a_nine_option_question_is
 
 #[tokio::test(flavor = "multi_thread")]
 async fn other_writes_to_the_pane_wait_until_the_whole_answer_is_done() {
-    let fixture = Fixture::start_with(Duration::from_secs(10), Duration::from_millis(120)).await;
+    let fixture = Fixture::start().await;
     let mut device = fixture.device().await;
     let id = fixture.asked(&mut device, &fruit_and_drink()).await;
     fixture.herdr.script_screens(vec![
@@ -771,16 +794,25 @@ async fn other_writes_to_the_pane_wait_until_the_whole_answer_is_done() {
         .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.56.0"}))
         .await;
 
+    let typing = fixture.herdr.hold_next("pane.send_keys");
     device
         .send(
             json!({"type": "question.answer", "request_id": "q1", "agent_request_id": id, "action": "answer",
             "answers": [{"selected": ["Apple", "Cherry"]}, {"selected": ["Coffee"]}]}),
         )
         .await;
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    let intruder = other
-        .request(json!({"type": "pane.send_keys", "request_id": "x1", "pane_id": PANE, "keys": ["x"]}))
+    fixture.wait_for_send(1).await;
+    // 第一批送鍵卡住時，別的裝置也要寫同一個 pane:它得排在整串之後。
+    other
+        .send(json!({"type": "pane.send_keys", "request_id": "x1", "pane_id": PANE, "keys": ["x"]}))
         .await;
+    typing.release();
+    let intruder = loop {
+        let message = other.receive_within(Duration::from_secs(20)).await;
+        if message["request_id"] == "x1" {
+            break message;
+        }
+    };
     assert_eq!(intruder["type"], "pane.send_keys.result", "{intruder}");
 
     let calls = fixture.send_calls();
@@ -946,6 +978,93 @@ async fn the_recorded_three_question_call_is_read_and_answered_with_write_in_tex
             keys(&["enter"]),
             keys(&["3"]),
             json!({"text": "烏龍茶(冰的)"}),
+            keys(&["enter"]),
+            keys(&["down"]),
+            keys(&["enter"]),
+        ]
+    );
+}
+
+// MARK: - 真 TUI 錄製(Antigravity CLI 1.6.1,fixtures/antigravity-1.6.1/;purrdr.host#387)
+
+fn capture_161(file: &str) -> String {
+    std::fs::read_to_string(support::package_directory().join("../../fixtures/antigravity-1.6.1").join(file)).unwrap()
+}
+
+fn recorded_step_161(file: &str, step_index: i64) -> Value {
+    capture_161(file)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|step| step["step_index"] == step_index)
+        .unwrap_or_else(|| panic!("{file} 沒有 step {step_index}"))
+}
+
+/// 1.6.1 錄製檔裡標題是 `label` 的畫面(標題是錄製時取的名字,每個只出現一次)。
+fn recorded_screen_161(file: &str, label: &str) -> String {
+    capture_161(file)
+        .split("===== SCREEN: ")
+        .skip(1)
+        .find(|section| section.split_once(" =====\n").is_some_and(|(title, _)| title.ends_with(label)))
+        .unwrap_or_else(|| panic!("{file} 沒有「{label}」"))
+        .split_once('\n')
+        .unwrap()
+        .1
+        .split("===== END =====")
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_1_6_1_three_question_call_opens_a_request_from_the_transcript_and_is_answered_through_the_new_screens() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    // 提問走對話紀錄(路徑 A):1.6.1 的 ask_question 呼叫(args.questions 是 JSON 字串)讀得到題目與選項。
+    fixture.append(&recorded_step_161("agy-transcript.jsonl", 4));
+    fixture.append(&recorded_step_161("agy-transcript.jsonl", 5));
+    fixture.report("blocked");
+    let opened = next_message_of_type(&mut device, "agent_request.opened").await;
+    let questions = &opened["agent_request"]["question"]["questions"];
+    assert_eq!(questions[0]["question"], "Which fruits do you want?", "{opened}");
+    assert_eq!(questions[0]["multi_select"], true);
+    assert_eq!(questions[1]["question"], "Which drink?");
+    assert_eq!(questions[2]["options"][1]["label"], "Evening");
+    let id = opened["agent_request"]["agent_request_id"].as_str().unwrap().to_owned();
+
+    let file = "agy-c-three-mixed-write-in.txt";
+    fixture.herdr.script_screens(
+        [
+            "three Q1 shown",
+            "Q1 write-in 4",
+            "Q1 type text",
+            "Q1 submit",
+            "Q2 write-in 3",
+            "Q2 type text",
+            "Q2 submit",
+            "Q3 down",
+            "Q3 submit all",
+        ]
+        .map(|label| recorded_screen_161(file, label))
+        .to_vec(),
+    );
+    fixture.write_result_after(8, recorded_step_161("agy-transcript.jsonl", 6));
+
+    let result = answer(
+        &mut device,
+        &id,
+        json!([{"selected": ["Apple"], "text": "mango, plus kiwi"}, {"text": "oolong (iced)"}, {"selected": ["Evening"]}]),
+    )
+    .await;
+
+    assert_eq!(result["outcome"], "adopted", "{result}");
+    assert_eq!(
+        fixture.send_calls(),
+        [
+            keys(&["1", "4"]),
+            json!({"text": "mango, plus kiwi"}),
+            keys(&["enter"]),
+            keys(&["3"]),
+            json!({"text": "oolong (iced)"}),
             keys(&["enter"]),
             keys(&["down"]),
             keys(&["enter"]),

@@ -76,6 +76,19 @@ impl From<std::io::Error> for AntigravityHooksFailure {
     }
 }
 
+impl AntigravityHooksFailure {
+    /// 啟用 Agent 用的分類:`hooks.json` 讀不懂是 `Locked`,其餘 `Failed`。
+    pub(crate) fn item_failure(&self) -> crate::agent_setup::ItemFailure {
+        use crate::agent_setup::{ItemFailure, SetupItem::AntigravityApproval as ITEM};
+        match self {
+            AntigravityHooksFailure::NotFound => ItemFailure::failed(ITEM, "not_found", "~/.gemini/config does not exist"),
+            AntigravityHooksFailure::HooksNotJson => ItemFailure::locked(ITEM, "settings_not_json", "Antigravity hooks.json is not a valid JSON object"),
+            AntigravityHooksFailure::WriteFailed(message) => ItemFailure::failed(ITEM, "write_failed", message.clone()),
+            AntigravityHooksFailure::Internal(message) => ItemFailure::failed(ITEM, "internal_error", message.clone()),
+        }
+    }
+}
+
 /// Antigravity hook 安裝的主機端。
 #[derive(Debug, Clone)]
 pub(crate) struct AntigravityHooks {
@@ -392,5 +405,21 @@ mod tests {
         ] {
             assert!(!is_own_hook(&own_hook(command)), "{command}");
         }
+    }
+
+    #[test]
+    fn item_failures_are_classified_in_one_place() {
+        use crate::agent_setup::FailureKind::{Failed, Locked};
+        use crate::agent_setup::{SetupItem, tests_support::assert_classified};
+        assert_classified(
+            SetupItem::AntigravityApproval,
+            vec![
+                (AntigravityHooksFailure::NotFound, Failed, "antigravity_approval_not_found"),
+                (AntigravityHooksFailure::HooksNotJson, Locked, "antigravity_approval_settings_not_json"),
+                (AntigravityHooksFailure::WriteFailed("x".into()), Failed, "antigravity_approval_write_failed"),
+                (AntigravityHooksFailure::Internal("x".into()), Failed, "antigravity_approval_internal_error"),
+            ],
+            AntigravityHooksFailure::item_failure,
+        );
     }
 }

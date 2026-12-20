@@ -52,6 +52,8 @@ pub(crate) fn new_pair_status_limiter() -> Arc<AttemptLimiter> {
 /// 每條連線共用的依賴。
 #[derive(Clone)]
 pub(crate) struct ServiceContext {
+    /// 啟用 Agent 的登記與執行(#378)。
+    pub agent_setup: crate::agent_setup::AgentSetup,
     pub herdr: HerdrClient,
     /// herdr 狀態(snapshot 一律經這裡讀)。
     pub agent_state: crate::herdr_state::HerdrState,
@@ -112,6 +114,8 @@ pub(crate) struct ServiceContext {
     pub question_confirmation_wait: std::time::Duration,
     /// 這個程序裡撤銷的裝置 ID;連線收到自己的就主動關閉。
     pub revocations: tokio::sync::broadcast::Sender<String>,
+    /// 背景工作的完成訊號(#354);連線結束時記一筆 `connection_closed`。
+    pub work_signal: crate::work_signal::WorkSignal,
     /// 中繼模式(#219):查狀態、設定或移除配對後通知監督者。
     pub relay: crate::relay::RelayControl,
     /// 純中繼配對的全域猜碼限流(ADR-0030)。
@@ -344,6 +348,8 @@ async fn revoke_self(State(context): State<ServiceContext>, headers: HeaderMap) 
     .await
     {
         Ok(()) => {
+            // 撤銷的裝置不再算啟用中的裝置;它是最後一支就還原(#378)。
+            context.agent_setup.reconcile_in_background(&context.devices);
             // 撤銷的 app 金鑰立刻從房間清單移除(ADR-0032)。
             context.relay.publish_app_keys().await;
             StatusCode::NO_CONTENT.into_response()
@@ -398,7 +404,9 @@ async fn websocket(State(context): State<ServiceContext>, headers: HeaderMap, up
     };
     tokio::spawn(async move {
         if let Ok(socket) = upgraded.await {
+            let signal = context.work_signal.clone();
             connection::serve(crate::transport::websocket(socket), context, device_token, transport).await;
+            signal.mark(crate::work_signal::MarkKind::ConnectionClosed);
         }
     });
     response.map(Body::new)

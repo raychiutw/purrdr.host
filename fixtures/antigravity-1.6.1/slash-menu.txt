@@ -1,0 +1,106 @@
+# agy 1.6.1(Antigravity CLI)在乾淨資料夾輸入 / 後的完整選單(103 個不同名稱,依選單順序),錄製日期 2026-12-19。
+# 內建指令與內建 skill 照錄;使用者 skill 的名稱與說明已換成 sample-skill-NN(原始是私人 skill)。使用者 skill 來自 ~/.agents/skills 與 ~/.gemini/config/skills。
+# 專案層以探針 skill 實測只認 .agents/skills 與 .agent/skills;.agents/workflows、.gemini/commands 不列。
+/add-dir    Add a directory to the workspace
+/agents                         Inspect subagents and list custom agents
+/artifact                       View and review artifacts
+/btw                            Ask a side question without interrupting the current task
+/changelog                      Show release notes and changes
+/clear (new)                    Clear conversation and start a new one
+/config (settings)    Open settings panel
+/context                        Visualize current context usage
+/copy                           Copy the last planner response to the clipboard, the n-th with '/copy n', or the /b...
+/credits                        Show remaining G1 credits and purchase link
+/detach                         Detach from the shared CLI server, leaving active sessions running
+/diff                           View uncommitted changes and per-turn diffs
+/effort                         Set the reasoning effort
+/exit (quit)                    Exit the CLI
+/feedback                       Submit qualitative feedback to improve the agent
+/fork (branch)    Create a branch of the current conversation at this point, optionally specifying a ...
+/help                           Show available commands and keybindings
+/hooks                          Manage hook configurations for tool events
+/keybindings                    Set custom keybindings
+/logout                         Log out
+/mcp                            Manage MCP servers
+/model                          Set a model, or run a single prompt on another model
+/open                           Open a file or view opened/edited files
+/permissions                    Manage tool permissions
+/plugin                         Manage, discover, install, uninstall, enable, and disable plugins
+/projects                       Create and edit projects
+/record                         Dictate a prompt using your microphone
+/remote-control    Turn on remote control for this session (off to disable)
+/rename                         Rename the current conversation
+/resume (switch)    Browse and resume past conversations
+/rewind (undo)    Rewind conversation to a previous message
+/skills                         List available skills
+/statusline                     Toggle the statusline
+/tasks                          View background tasks
+/theme                          Select or customize the CLI color scheme
+/thinking                       Toggle streaming the model's full thinking in the transcript
+/title                          Toggle custom terminal window title
+/upgrade                        Show your plan and open the page to upgrade it
+/usage (quota)    View model quota usage
+/voice                          Dictate a prompt or talk with the agent by voice
+/goal                           Run until the specified goal is completely finished.
+/compact                        Compact the conversation now (summarize history to free up the context window).
+/schedule                       Run an instruction on a recurring schedule or as a one-time timer.
+/browser                        Invoke a browser agent for web tasks.
+/plan                           Plan carefully before executing a task.
+/sample-skill-01  Sample skill 01 for the recorded menu.
+/teamwork                       Invoke a team of agents to autonomously tackle large projects.
+/learn                          Reflect on recent successes or corrections to capture reusable skills or rules.
+/boost                          Invoke the Boost multi-agent orchestrator for complex tasks.
+/agy-customizations             Comprehensive guide and reference for the Antigravity Customization System. Use to ...
+/antigravity-guide    Guide and live docs workflow for Google Antigravity (AGY, `agy` CLI, App, IDE, exte...
+/sample-skill-02  Sample skill 02 for the recorded menu.
+/sample-skill-03  Sample skill 03 for the recorded menu.
+/sample-skill-04  Sample skill 04 for the recorded menu.
+/sample-skill-05  Sample skill 05 for the recorded menu.
+/sample-skill-06  Sample skill 06 for the recorded menu.
+/sample-skill-07  Sample skill 07 for the recorded menu.
+/sample-skill-08  Sample skill 08 for the recorded menu.
+/sample-skill-09  Sample skill 09 for the recorded menu.
+/sample-skill-10  Sample skill 10 for the recorded menu.
+/sample-skill-11  Sample skill 11 for the recorded menu.
+/sample-skill-12  Sample skill 12 for the recorded menu.
+/sample-skill-13  Sample skill 13 for the recorded menu.
+/sample-skill-14  Sample skill 14 for the recorded menu.
+/sample-skill-15  Sample skill 15 for the recorded menu.
+/sample-skill-16  Sample skill 16 for the recorded menu.
+/sample-skill-17  Sample skill 17 for the recorded menu.
+/sample-skill-18  Sample skill 18 for the recorded menu.
+/sample-skill-19  Sample skill 19 for the recorded menu.
+/sample-skill-20  Sample skill 20 for the recorded menu.
+/sample-skill-21  Sample skill 21 for the recorded menu.
+/sample-skill-22  Sample skill 22 for the recorded menu.
+/sample-skill-23  Sample skill 23 for the recorded menu.
+/sample-skill-24  Sample skill 24 for the recorded menu.
+/sample-skill-25  Sample skill 25 for the recorded menu.
+/sample-skill-26  Sample skill 26 for the recorded menu.
+/sample-skill-27  Sample skill 27 for the recorded menu.
+/sample-skill-28  Sample skill 28 for the recorded menu.
+/sample-skill-29  Sample skill 29 for the recorded menu.
+/sample-skill-30  Sample skill 30 for the recorded menu.
+/run-workflow                   How to write and run a dynamic workflow script with the `run_workflow` tool: a Pyth...
+/sample-skill-31  Sample skill 31 for the recorded menu.
+/sample-skill-32  Sample skill 32 for the recorded menu.
+/sample-skill-33  Sample skill 33 for the recorded menu.
+/sample-skill-34  Sample skill 34 for the recorded menu.
+/sample-skill-35  Sample skill 35 for the recorded menu.
+/sample-skill-36  Sample skill 36 for the recorded menu.
+/swarm                          (Preview & Quota Heavy) Run a swarm: several agents working in parallel on one task...
+/sample-skill-37  Sample skill 37 for the recorded menu.
+/sample-skill-38  Sample skill 38 for the recorded menu.
+/sample-skill-39  Sample skill 39 for the recorded menu.
+/sample-skill-40  Sample skill 40 for the recorded menu.
+/sample-skill-41  Sample skill 41 for the recorded menu.
+/sample-skill-42  Sample skill 42 for the recorded menu.
+/sample-skill-43  Sample skill 43 for the recorded menu.
+/sample-skill-44  Sample skill 44 for the recorded menu.
+/sample-skill-45  Sample skill 45 for the recorded menu.
+/sample-skill-46  Sample skill 46 for the recorded menu.
+/sample-skill-47  Sample skill 47 for the recorded menu.
+/sample-skill-48  Sample skill 48 for the recorded menu.
+/sample-skill-49  Sample skill 49 for the recorded menu.
+/sample-skill-50  Sample skill 50 for the recorded menu.
+/sample-skill-51  Sample skill 51 for the recorded menu.

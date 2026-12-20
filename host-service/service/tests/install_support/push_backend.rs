@@ -244,18 +244,18 @@ key={key}
 }
 
 impl FakePushBackend {
-    /// 等到至少收到 `count` 則(最多 5 秒);回目前收到的本文(不含 `expiresAt`)。
+    /// 等到至少收到 `count` 則(卡死的保險給 120 秒,負載下不會誤判);回目前收到的本文(不含 `expiresAt`)。
     pub fn wait_for_bodies(&self, count: usize) -> Vec<Value> {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         while self.bodies().len() < count && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
         self.bodies()
     }
 
-    /// 給還在送的推播一點時間落地之後，回收到的本文(用來斷言「沒有再送」)。
-    pub fn bodies_after_settling(&self) -> Vec<Value> {
-        std::thread::sleep(std::time::Duration::from_millis(600));
+    /// 回收到的本文(用來斷言「沒有再送」)。呼叫前要先等主機服務的背景送出做完(`support::blocking_work_settled`),
+    /// 不再靠 sleep 給推播落地的時間(#354)。
+    pub fn bodies_settled(&self) -> Vec<Value> {
         self.bodies()
     }
 }

@@ -94,6 +94,10 @@ herdr 沒列出的 Agent 回 `unsupported`。`--outdated-only` 只在有過時�
 
 **真機才能確認的缺口:** (1) 沒有舊版 herdr 可測，「太舊」是依「`unknown command`」這個文字判斷(`herdr frobnicate` 的輸出當近似);(2) Windows 的 herdr 輸出沒實測，status 的解析與家目錄相對路徑有以 Windows 格式字串(`C:\…`、CRLF、路徑含括號)的單元測試，權限不足另認 `Access is denied`;(3) 每個 Agent 實際的 hook 內容是否讓 herdr 開始回報 `agent_session` 需在真的 Agent 上確認，這裡只驗證檔案變動與狀態。
 
+## 啟用 Agent(`agent_activation`,raychiutw/purrdr.host#378、spec #377,ADR-0033)
+
+app 只送「這支裝置啟用／停用某種 Agent」,主機記錄啟用裝置(`agent_activation.enable`／`disable`／`register`,寫入類;`status` 唯讀;`welcome.features` 有 `agent_activation`)。第一支啟用才裝該 Agent 需要的設定,最後一支停用或被撤銷才還原,只算已配對、已核准、未撤銷的裝置(不看連線)。實作:`agent_activation.rs` 是純值狀態機與持久化(`<state-dir>/agent-activations.json`),`agent_setup.rs` 是執行器縫(`AgentSetupExecutor`;`items_for` 是每種 Agent 的項目表,目前 Claude Code 是 Agent 整合加 hook、其他種類只有整合)與訊息處理。撤銷後以 `AgentSetup::reconcile` 對帳(三條撤銷路徑都呼叫;主機上 `purrdr revoke` 在下一次請求對帳)。測試 `tests/agent_activation.rs` 用記錄呼叫的替身(`start_service_with_agent_setup`),不碰真的設定。
+
 ## Codex 標題帶 thread ID(`codex_pane_title`,raychiutw/purrdr.host#229,`purrdr.host#ADR-0028`)
 
 主機服務把 Codex 的 Pane 對到 thread 靠 Pane 標題裡的 thread ID,所以要 Codex 的 `config.toml` 讓標題帶 `thread-id`。主機服務以 `codex_pane_title.status`／`install`／`restore` 代使用者查詢、加入、還原(`install`／`restore` 標 x-write,唯讀裝置被拒;`status` 唯讀)。直接改 `${CODEX_HOME:-~/.codex}/config.toml`,**不用 `-c`**(帶 `-c` 的 Codex 不連 daemon)。實作在 `host-service/service/src/codex_title_setting.rs`(`codex_pane_title.rs` 是 #228 的 Pane→thread 比對邏輯,別混)。
@@ -141,5 +145,6 @@ herdr 沒列出的 Agent 回 `unsupported`。`--outdated-only` 只在有過時�
 
 - 升 `host-service/service/Cargo.toml` 的 version(`Cargo.lock` 用 `cargo update -p purrdr-host-service --offline` 同步),並在 `host-service/CHANGELOG.md` 最上面加 `## <版本>` 一段給一般使用者看的更新說明(CI 會檢查)。
 - 合併進 `master` 且改到 `host-service/`(不含 md)但**沒升版號**時,Release workflow 自動發 `<下一個正式版>-beta.N` 的 prerelease(先 draft、檔案傳完才公開、不標 Latest),只留最近 20 個;「下一個正式版」是已發行最高正式版(或 Cargo 版號,取較大者)升次版號。版號與清理邏輯在 `scripts/host-service-beta.sh`,測試 `scripts/tests/host-service-beta-test.sh`。`release/*` 不發 beta;正式版(含 `release/*` 的修正版)版本高於已發行的所有正式版才標 Latest(raychiutw/purrdr.host#189,`purrdr.host#ADR-0001`)。
+- **版號只增不減**(purrdr.host#368,使用者 2026-12-17 決定,全部 repo 一致;起因 purrdr.ios#1429 打了舊版 tag 後 Beta 版號往回跳):正式版與 beta 共用一條遞增序列。beta 是「下一個正式版」的 prerelease(`0.28.0-beta.N`),依 semver 低於 `0.28.0`,所以正式版接續它;beta 序號取 `run_number`(全 workflow 單調遞增,跨基底也不歸零)。守門在 `scripts/host-service-beta.sh guard <版號> <分支>`,與產生 beta 版號的 `next` 共用同一個 `highest_base`／`ver_ge`:發行的版號不得低於已發布的最大版號(正式版與 beta 基底一起比);所有分支(含 `release/*`)一律比全域最大版號,舊線修正也一律往上發(0.28.0 已發,修 0.27 就發 0.28.1;使用者 2026-12-20 決定,`docs/adr/0034-version-monotonic.md` 更新 ADR-0001 的舊線修正規則);beta 的基底必須高於已發行的最高正式版。Release workflow 在 version job(建置前)與建立 Release 前(用最新清單,涵蓋建置期間別的 run 先公開)各跑一次,倒退就失敗。`next` 遇到已有更高的 beta 基底(例如正式版被撤回)也沿用它、不往回跳。重跑同一個 run 沿用同一個版號,不會更小;兩條流程並行由 `concurrency` 與公開前的 guard 擋。測試 `scripts/tests/host-service-beta-test.sh`(含 mutation:把守門改壞測試必須轉紅)與 `host-service-release-test.sh`(檢查兩處都有呼叫)。
 - 合併進 `master` 後 Release workflow 自動建置、簽章、公證並發行，Release 頁面的「本版更新」取自那一段。
 - README 只寫用途、主要功能與安裝;其餘細節放安裝說明網頁或這份文件。

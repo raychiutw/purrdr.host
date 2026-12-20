@@ -2,7 +2,7 @@
 
 use crate::claude_transcript::{self, TranscriptMessage};
 use crate::transcript_context::ContextDialect;
-use crate::transcript_reader::{Options, Span, Transcript};
+use crate::transcript_reader::{Options, Transcript};
 use crate::{antigravity_transcript, codex_transcript, grok_transcript, pi_journal};
 
 /// 主機服務讀得懂對話紀錄的 Agent。
@@ -186,7 +186,7 @@ impl AgentKind {
     /// 依序解析多行(行序號, 訊息);Claude 會把 App 上傳圖片的來源註記併回 prompt(見 `transcript_reader`)。
     pub fn parse_lines<'a>(self, lines: impl IntoIterator<Item = &'a str>) -> Vec<(usize, TranscriptMessage)> {
         let lines: Vec<&str> = lines.into_iter().collect();
-        Transcript::new(self, Options::default()).feed(Span::Window, &lines).messages
+        Transcript::new(self, Options::default()).feed_complete(&lines)
     }
 
     /// 能算 context 的種類。

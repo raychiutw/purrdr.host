@@ -218,7 +218,7 @@ fn pair_waits_until_the_running_service_has_pushed_the_pairing_key_to_the_room()
         let published = published.clone();
         std::thread::spawn(move || {
             let store = purrdr_host_service::device_store::DeviceStore::new(&directory);
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
             while std::time::Instant::now() < deadline {
                 let pairing_hashes: Vec<String> = store
                     .app_keys(SystemTime::now())

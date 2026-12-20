@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 mod accepted_requests;
+mod agent_activation;
 pub mod agent_activity;
 mod agent_arguments;
 mod agent_controls;
@@ -14,6 +15,7 @@ pub mod agent_kind;
 pub mod agent_observer;
 mod agent_push;
 pub mod agent_requests;
+pub mod agent_setup;
 mod antigravity_flow;
 pub mod antigravity_hook;
 pub(crate) mod antigravity_hooks;
@@ -148,6 +150,7 @@ pub mod update;
 pub mod update_push;
 pub mod uploads;
 pub mod usage_push;
+pub mod work_signal;
 pub mod workflow_run;
 mod you_should_know;
 
@@ -197,6 +200,10 @@ pub struct HostServiceConfig {
     pub codex_live: codex_live::CodexLiveOptions,
     /// 中繼模式(#219)的對外縫與握手層;測試換成假 relay。主機身分金鑰存不了時不啟動中繼模式，也不宣告 `relay_mode`。
     pub relay: relay::RelayRuntime,
+    /// 啟用 Agent(#378)實際安裝與還原各項設定的執行器;None 時用系統的(正式執行),測試換成記錄呼叫的替身。
+    pub agent_setup: Option<std::sync::Arc<dyn agent_setup::AgentSetupExecutor>>,
+    /// 背景工作的完成訊號(#354):觀察者、用量通知、登入 Shell、連線結束都在這裡記完成;測試用它等「做完了」再斷言。
+    pub work_signal: work_signal::WorkSignal,
 }
 
 /// 預設埠(127.0.0.1 上)。
@@ -263,6 +270,8 @@ impl HostServiceConfig {
             approval_push: device_approval::ApprovalPush::default(),
             codex_live: codex_live::CodexLiveOptions::default(),
             relay: relay::RelayRuntime::default(),
+            agent_setup: None,
+            work_signal: work_signal::WorkSignal::default(),
         })
     }
 }
@@ -291,9 +300,15 @@ pub struct RunningHostService {
     relay_task: Option<tokio::task::JoinHandle<()>>,
     /// 連線共用的依賴(記憶體通道接進來時用)。
     context: http::ServiceContext,
+    work_signal: work_signal::WorkSignal,
 }
 
 impl RunningHostService {
+    /// 背景工作的完成訊號(#354);測試等它再斷言「沒有送出」。
+    pub fn work_signal(&self) -> work_signal::WorkSignal {
+        self.work_signal.clone()
+    }
+
     /// 實際綁定的位址。
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
@@ -388,7 +403,12 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
             host_heartbeat::system_sleep_signals(),
         ))
     });
-    let plan_usage = plan_usage::PlanUsage::new(config.claude_cli, config.codex_cli.clone(), config.transcripts.home.clone());
+    let plan_usage = plan_usage::PlanUsage::new(
+        config.claude_cli,
+        config.codex_cli.clone(),
+        config.transcripts.home.clone(),
+        config.work_signal.clone(),
+    );
     let agent_requests = agent_requests::AgentRequests::default();
     let terminal_models = terminal_model::TerminalModels::default();
     let screen_requests = screen_requests::ScreenRequests::new(
@@ -410,6 +430,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
             screen_requests.clone(),
             config.transcripts.clone(),
             resident_models::ResidentModels::new(config.herdr_cli.clone(), terminal_models.clone()),
+            config.work_signal.clone(),
         );
         (observer, task)
     });
@@ -437,7 +458,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     let devices = DeviceStore::new(&config.state_directory);
     let approvals = device_approval::ApprovalHub::new(devices.clone(), audit.clone(), config.approval_push, config.transcripts.home.clone());
     let approval_sweeper = approvals.spawn_sweeper();
-    let login_shells = login_shell::LoginShells::start(config.login_shell, audit.clone(), config.transcripts.home.clone());
+    let login_shells = login_shell::LoginShells::start(config.login_shell, audit.clone(), config.transcripts.home.clone(), config.work_signal.clone());
     {
         // 每次動到 Shell 與定期掃描都以裝置檔核對擁有者:已核准且未撤銷才算數;讀不到裝置檔不當成撤銷(同連線層)。
         let devices = devices.clone();
@@ -449,7 +470,17 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         }));
     }
     let relay_control = relay::RelayControl::new(&config.state_directory, host_identity.is_some());
+    let agent_setup = agent_setup::AgentSetup::new(
+        &config.state_directory,
+        config
+            .agent_setup
+            .unwrap_or_else(|| std::sync::Arc::new(agent_setup::SystemAgentSetup::new(config.herdr_cli.clone(), config.transcripts.clone()))),
+        log.clone(),
+    );
+    // 最後一支啟用的裝置在沒人連線時被撤銷、背景還原又沒做完就重啟時,重啟後補還原(不等裝置連進來)。
+    agent_setup.reconcile_in_background(&devices);
     let context = http::ServiceContext {
+        agent_setup,
         herdr,
         agent_state,
         observer: observer.as_ref().map(|(observer, _)| observer.clone()),
@@ -491,6 +522,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         approval_wait: config.approval_wait,
         question_confirmation_wait: config.question_confirmation_wait,
         revocations: tokio::sync::broadcast::channel(REVOCATION_CHANNEL_CAPACITY).0,
+        work_signal: config.work_signal.clone(),
         relay: relay_control,
         relay_pairing_guard: std::sync::Arc::new(relay::pairing_service::Guard::new(config.relay.pairing_clock.clone())),
     };
@@ -529,5 +561,6 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         approval_sweeper,
         relay_task,
         context,
+        work_signal: config.work_signal,
     })
 }
