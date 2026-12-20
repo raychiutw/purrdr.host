@@ -185,6 +185,68 @@ expect "release-tags 排除 draft" "host-service-v0.22.0 host-service-v0.23.0-be
 expect "draft 不影響下一個 beta 序號" "0.23.0-beta.2" "$(PATH="$fake:$PATH" sh "$tags_script" 2>/dev/null | sh "$beta" next 0.22.0)"
 expect "draft 不佔 prune 的保留名額" "" "$(PATH="$fake:$PATH" sh "$tags_script" 2>/dev/null | sh "$beta" prune 1)"
 
+
+# 版號只增不減(raychiutw/purrdr.host#368):floor／guard,且 next 與 guard 共用同一個算法。
+# guard <版號> <分支> [tag...] → ok 或 reject
+guard_with() {
+  script="$1"; version="$2"; branch="$3"; shift 3
+  if printf '%s\n' "$@" | sh "$script" guard "$version" "$branch" >/dev/null 2>&1; then echo ok; else echo reject; fi
+}
+guard() { guard_with "$beta" "$@"; }
+S27="host-service-v0.27.0"; B28="host-service-v0.28.0-beta.5"
+expect "floor 含 beta 基底" "0.28.0" "$(printf '%s\n' $S27 $B28 | sh "$beta" floor)"
+expect "floor 用數字比較" "0.10.0" "$(printf '%s\n' host-service-v0.9.0 host-service-v0.10.0 | sh "$beta" floor)"
+expect "floor 沒有任何 tag 是空的" "" "$(printf '' | sh "$beta" floor)"
+expect "正式版低於已出的 beta 基底:master 擋" reject "$(guard 0.27.1 master $S27 $B28)"
+expect "正式版等於 beta 基底:放行(0.28.0 高於 0.28.0-beta.5)" ok "$(guard 0.28.0 master $S27 $B28)"
+expect "正式版高於所有已發布:放行" ok "$(guard 0.29.0 master $S27 $B28)"
+expect "手動觸發(master)版號倒退擋" reject "$(guard 0.26.9 master $S27)"
+expect "release/0.27 在已有 0.28.0 時發 0.27.1:擋(一律往上發)" reject "$(guard 0.27.1 release/0.27 $S27 $B28 host-service-v0.28.0)"
+expect "release/0.27 改發 0.28.1:放行" ok "$(guard 0.28.1 release/0.27 $S27 $B28 host-service-v0.28.0)"
+expect "release/* 低於同線已發布:擋" reject "$(guard 0.27.0 release/0.27 $S27 host-service-v0.27.2)"
+expect "release/* 數字比較(0.9.1 低於 0.90.0)擋" reject "$(guard 0.9.1 release/0.9 host-service-v0.90.0 host-service-v0.9.0)"
+expect "beta 基底高於已發行正式版:放行" ok "$(guard 0.28.0-beta.6 master $S27 $B28)"
+expect "beta 基底等於已發行正式版:擋(會比正式版小)" reject "$(guard 0.27.0-beta.90 master $S27)"
+expect "beta 基底低於已發行正式版:擋" reject "$(guard 0.26.0-beta.90 master $S27)"
+expect "beta 基底低於已有的 beta 基底:擋" reject "$(guard 0.28.0-beta.9 master $S27 host-service-v0.29.0-beta.1)"
+expect "不合法的版號擋" reject "$(guard 0.28 master $S27)"
+expect "空清單一律擋(fail closed)" reject "$(printf '' | sh "$beta" guard 0.1.0 master >/dev/null 2>&1 && echo ok || echo reject)"
+expect "明確帶 --first-release 才放行空清單" ok "$(printf '' | sh "$beta" guard 0.1.0 master --first-release >/dev/null 2>&1 && echo ok || echo reject)"
+# next 與 guard 共用算法:next 產生的版號一定通過 guard,即使已有更高的 beta 基底(正式版被撤回)。
+n="$(next_run 0.27.0 7 $S27 host-service-v0.29.0-beta.3)"
+expect "已有更高 beta 基底時 next 沿用它,不往回跳" "0.29.0-beta.7" "$n"
+expect "next 產生的版號通過 guard" ok "$(guard "$n" master $S27 host-service-v0.29.0-beta.3)"
+
+# gh 失敗 → release-tags 整支失敗,餵給 guard 的是空清單 → reject(網路抖動不能讓守門失效)。
+failgh="$(mktemp -d "${PURRDR_TEST_TMPDIR:-${TMPDIR:-/tmp}}/beta-fail-gh.XXXXXX")"
+printf '#!/bin/sh\necho "network down" >&2\nexit 1\n' > "$failgh/gh"; chmod +x "$failgh/gh"
+if PATH="$failgh:$PATH" sh "$tags_script" >/dev/null 2>&1; then fail "gh 失敗時 release-tags 不可 exit 0"; fi
+expect "gh 失敗 → guard reject" reject "$(PATH="$failgh:$PATH" sh "$tags_script" 2>/dev/null | sh "$beta" guard 0.27.1 master >/dev/null 2>&1 && echo ok || echo reject)"
+# mutation:release-tags 退回 `gh | jq`(失敗時空清單 exit 0)必須被抓到。
+badtags="$work/bad-tags.sh"
+printf '#!/bin/sh\nset -eu\ngh release list --limit 1000 --json tagName,isDraft | jq -r ".[] | .tagName"\n' > "$badtags"
+[ "$(PATH="$failgh:$PATH" sh "$badtags" 2>/dev/null | sh "$beta" guard 0.27.1 master >/dev/null 2>&1 && echo ok || echo reject)" = reject ] || true
+if PATH="$failgh:$PATH" sh "$badtags" >/dev/null 2>&1; then :; else fail "mutation 案例無鑑別力:舊寫法應該 exit 0(失敗被吞)"; fi
+rm -rf "$failgh"
+
+# mutation:守門被改壞時上面的案例一定要轉紅(沒改到東西就算失敗,不會是恆真的測試)。
+mutant="$work/mutant.sh"
+mutation() { # <說明> <sed 運算式> <壞掉時的結果 ok|reject> <案例:版號 分支 tag...>(正確結果必須與壞掉時不同)
+  desc="$1"; expr="$2"; wrong="$3"; shift 3
+  sed "$expr" "$beta" > "$mutant"
+  cmp -s "$beta" "$mutant" && { fail "mutation 沒改到東西:$desc"; return; }
+  [ "$(guard_with "$beta" "$@")" != "$wrong" ] || fail "mutation 案例本身無鑑別力:$desc"
+  [ "$(guard_with "$mutant" "$@")" = "$wrong" ] || fail "mutation 未被抓到(守門壞了測試仍綠):$desc"
+}
+mutation "正式版比較整個拿掉" 's/if \[ -n "\$top" \] \&\& ! ver_ge "\$version" "\$top"; then/if false; then/' ok 0.27.1 master $S27 $B28
+mutation "floor 不算 beta 基底" 's/printf .%s\\n. "\$tags" | beta_bases) |/printf "") |/' ok 0.27.1 master $S27 $B28
+mutation "beta 基底與正式版同值也放行" 's/\[ "\$base" != "\$stable" \]/true/' ok 0.27.0-beta.90 master $S27
+mutation "release/* 又只比同一條線" 's/top="$(printf .%s\\n. "$tags" | highest_base)"\(.*\)$/&/;s/^      top="\$(printf .%s\\n. "\$tags" | highest_base)"$/      top="$(printf "%s\\n" "$tags" | grep "host-service-v${version%.*}\\." | highest_base)"/' ok 0.27.1 release/0.27 $S27 host-service-v0.28.0
+sed 's/\[ "\$first_release" != "--first-release" \]/false/' "$beta" > "$mutant"
+cmp -s "$beta" "$mutant" && fail "mutation 沒改到東西:空清單守門"
+[ "$(printf '' | sh "$mutant" guard 0.1.0 master >/dev/null 2>&1 && echo ok || echo reject)" = ok ] || fail "mutation 未被抓到:空清單守門拿掉後測試仍綠"
+mutation "ver_ge 改成字串比較" 's/sort -t. -k1,1n -k2,2n -k3,3n | tail -1)" = "\$1" \]/sort | tail -1)" = "$1" ]/' ok 0.9.0 master host-service-v0.10.0
+
 if [ "$failures" -ne 0 ]; then
   echo "$failures 項失敗"
   exit 1
