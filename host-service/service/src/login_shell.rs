@@ -12,7 +12,7 @@
 //! - 沒有裝置 attach **且** [`IDLE_TIMEOUT`] 沒有輸出後結束(有輸出就重新計時;attach 中的沒有絕對壽命上限);手動關閉、Shell 自己結束、
 //!   擁有者裝置被撤銷(`close_all`)、主機服務結束(或重啟)也結束。結束時連後代程序一起結束(`process_tree.rs`)。
 
-use crate::work_signal::WorkSignal;
+use crate::work_signal::{WorkKind, WorkSignal};
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{Read, Write};
@@ -540,6 +540,9 @@ impl LoginShells {
 
     /// 結束沒有裝置 attach 且閒置滿 `idle_timeout` 的 Shell。定期掃描與 `list` 都先做這件事:列出來的一定是已經判斷過閒置的,
     /// 所以測試推進時鐘後直接 `list` 就看得到結果,不必等下一輪掃描(#354)。
+    ///
+    /// 授權順序:結束的集合只由「沒人 attach 且已超時」決定,與請求者無關,也正是下一輪掃描會結束的那批;所以不必先對請求者授權。
+    /// 呼叫端(`shell.list`)本來就在連線驗證裝置權杖之後才進來,且 `list` 只回請求者自己的 Shell(見 ADR-0010)。
     fn reap_idle(&self) {
         let now = self.inner.clock.now();
         let idle: Vec<Arc<Session>> = lock(&self.inner.sessions)
@@ -638,14 +641,14 @@ impl LoginShells {
             let mut seen = u64::MAX;
             while !session.exited.load(Ordering::SeqCst) {
                 // 一輪(看活動有沒有變、必要時記下程序樹)做完才算一筆 `shell_track`。
-                let round = signal.begin("shell_track");
+                let round = signal.begin(WorkKind::ShellTrack);
                 let activity = session.activity.load(Ordering::Relaxed);
                 if activity != seen {
                     seen = activity;
                     let tree = ProcessTree::snapshot(session.pid, session.tty.as_deref());
                     lock(&session.known_tree).replace_unless_empty(tree);
                 }
-                drop(round);
+                round.finish();
                 std::thread::sleep(TRACK_INTERVAL);
             }
             // Shell 結束後才收尾:一次還在進行中的快照(系統忙時 `ps` 可能比 Shell 的結束還慢)要先存進來,不能漏掉。
@@ -789,7 +792,7 @@ impl LoginShells {
                 match reader.read(&mut buffer) {
                     Ok(0) | Err(_) => break,
                     Ok(count) => {
-                        let _chunk = signal.begin("shell_output");
+                        let chunk = signal.begin(WorkKind::ShellOutput);
                         reading.activity.fetch_add(1, Ordering::Relaxed);
                         let bytes = &buffer[..count];
                         // 模型更新與廣播在同一個臨界區:attach 的「重播加訂閱」才不會漏掉或重複。
@@ -802,6 +805,8 @@ impl LoginShells {
                             state.input_modes = modes;
                             let _ = reading.events.send(ShellEvent::InputModes(modes));
                         }
+                        drop(state);
+                        chunk.finish();
                     }
                 }
             }

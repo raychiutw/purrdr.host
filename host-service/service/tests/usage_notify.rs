@@ -96,145 +96,131 @@ async fn reading_the_antigravity_file_sends_the_notification_with_agent_and_grou
     assert_eq!(harness.backend.wait_for_bodies(1), vec![usage_body("gemini", 80)]);
 }
 
-#[test]
-fn each_group_and_period_is_its_own_notification() {
-    crate::support::with_one_blocking_thread(false, async {
-        let harness = Harness::start().await;
-        harness.write_quota(&[
-            ("gemini-5h", 85.0, Some(FAR_FUTURE)),
-            ("gemini-weekly", 85.0, Some(FAR_FUTURE_NEXT_WEEK)),
-            ("3p-5h", 96.0, Some(FAR_FUTURE)),
-        ]);
+#[tokio::test]
+async fn each_group_and_period_is_its_own_notification() {
+    let harness = Harness::start().await;
+    harness.write_quota(&[
+        ("gemini-5h", 85.0, Some(FAR_FUTURE)),
+        ("gemini-weekly", 85.0, Some(FAR_FUTURE_NEXT_WEEK)),
+        ("3p-5h", 96.0, Some(FAR_FUTURE)),
+    ]);
 
-        harness.read_usage().await;
+    harness.read_usage().await;
 
-        harness.backend.wait_for_bodies(4);
-        crate::support::blocking_work_settled().await;
-        let mut sent: Vec<(String, u64, u64)> = harness
-            .backend
-            .bodies_settled()
-            .iter()
-            .map(|body| {
-                (
-                    body["group"].as_str().unwrap().to_owned(),
-                    body["resetsAt"].as_u64().unwrap(),
-                    body["threshold"].as_u64().unwrap(),
-                )
-            })
-            .collect();
-        sent.sort();
-        assert_eq!(
-            sent,
-            vec![
-                ("gemini".to_owned(), FAR_FUTURE_SECONDS, 80),
-                ("gemini".to_owned(), FAR_FUTURE_NEXT_WEEK_SECONDS, 80),
-                ("third_party".to_owned(), FAR_FUTURE_SECONDS, 80),
-                ("third_party".to_owned(), FAR_FUTURE_SECONDS, 95),
-            ]
-        );
-    })
+    harness.backend.wait_for_bodies(4);
+    harness.service.background_sends_settled().await;
+    let mut sent: Vec<(String, u64, u64)> = harness
+        .backend
+        .bodies_settled()
+        .iter()
+        .map(|body| {
+            (
+                body["group"].as_str().unwrap().to_owned(),
+                body["resetsAt"].as_u64().unwrap(),
+                body["threshold"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    sent.sort();
+    assert_eq!(
+        sent,
+        vec![
+            ("gemini".to_owned(), FAR_FUTURE_SECONDS, 80),
+            ("gemini".to_owned(), FAR_FUTURE_NEXT_WEEK_SECONDS, 80),
+            ("third_party".to_owned(), FAR_FUTURE_SECONDS, 80),
+            ("third_party".to_owned(), FAR_FUTURE_SECONDS, 95),
+        ]
+    );
 }
 
-#[test]
-fn a_number_that_drops_and_climbs_again_is_not_sent_twice() {
-    crate::support::with_one_blocking_thread(false, async {
-        let harness = Harness::start().await;
-        harness.write_quota(&[("gemini-5h", 85.0, Some(FAR_FUTURE))]);
-        harness.read_usage().await;
-        harness.backend.wait_for_bodies(1);
+#[tokio::test]
+async fn a_number_that_drops_and_climbs_again_is_not_sent_twice() {
+    let harness = Harness::start().await;
+    harness.write_quota(&[("gemini-5h", 85.0, Some(FAR_FUTURE))]);
+    harness.read_usage().await;
+    harness.backend.wait_for_bodies(1);
 
-        harness.write_quota(&[("gemini-5h", 40.0, Some(FAR_FUTURE))]);
-        harness.read_usage().await;
-        harness.write_quota(&[("gemini-5h", 86.0, Some(FAR_FUTURE))]);
-        harness.read_usage().await;
+    harness.write_quota(&[("gemini-5h", 40.0, Some(FAR_FUTURE))]);
+    harness.read_usage().await;
+    harness.write_quota(&[("gemini-5h", 86.0, Some(FAR_FUTURE))]);
+    harness.read_usage().await;
 
-        crate::support::blocking_work_settled().await;
-        assert_eq!(harness.backend.bodies_settled().len(), 1);
-    })
+    harness.service.background_sends_settled().await;
+    assert_eq!(harness.backend.bodies().len(), 1);
 }
 
-#[test]
-fn a_bucket_without_a_reset_time_sends_nothing() {
-    crate::support::with_one_blocking_thread(false, async {
-        let harness = Harness::start().await;
-        harness.write_quota(&[("gemini-5h", 99.0, None)]);
+#[tokio::test]
+async fn a_bucket_without_a_reset_time_sends_nothing() {
+    let harness = Harness::start().await;
+    harness.write_quota(&[("gemini-5h", 99.0, None)]);
 
-        harness.read_usage().await;
+    harness.read_usage().await;
 
-        crate::support::blocking_work_settled().await;
-        assert!(harness.backend.bodies_settled().is_empty());
-    })
+    harness.service.background_sends_settled().await;
+    assert!(harness.backend.bodies().is_empty());
 }
 
-#[test]
-fn groups_with_different_reset_times_do_not_make_each_other_resend() {
-    crate::support::with_one_blocking_thread(false, async {
-        let harness = Harness::start().await;
-        harness.write_quota(&[("gemini-5h", 85.0, Some(FAR_FUTURE)), ("3p-5h", 85.0, Some(FAR_FUTURE_NEXT_WEEK))]);
-        harness.read_usage().await;
-        harness.backend.wait_for_bodies(2);
+#[tokio::test]
+async fn groups_with_different_reset_times_do_not_make_each_other_resend() {
+    let harness = Harness::start().await;
+    harness.write_quota(&[("gemini-5h", 85.0, Some(FAR_FUTURE)), ("3p-5h", 85.0, Some(FAR_FUTURE_NEXT_WEEK))]);
+    harness.read_usage().await;
+    harness.backend.wait_for_bodies(2);
 
-        harness.read_usage().await;
+    harness.read_usage().await;
 
-        crate::support::blocking_work_settled().await;
-        assert_eq!(harness.backend.bodies_settled().len(), 2);
-    })
+    harness.service.background_sends_settled().await;
+    assert_eq!(harness.backend.bodies().len(), 2);
 }
 
-#[test]
-fn below_the_first_threshold_sends_nothing() {
-    crate::support::with_one_blocking_thread(false, async {
-        let harness = Harness::start().await;
-        harness.write_quota(&[("gemini-5h", 79.0, Some(FAR_FUTURE))]);
+#[tokio::test]
+async fn below_the_first_threshold_sends_nothing() {
+    let harness = Harness::start().await;
+    harness.write_quota(&[("gemini-5h", 79.0, Some(FAR_FUTURE))]);
 
-        harness.read_usage().await;
+    harness.read_usage().await;
 
-        crate::support::blocking_work_settled().await;
-        assert!(harness.backend.bodies_settled().is_empty());
-    })
+    harness.service.background_sends_settled().await;
+    assert!(harness.backend.bodies().is_empty());
 }
 
-#[test]
-fn an_old_backend_that_rejects_antigravity_is_not_asked_again() {
-    crate::support::with_one_blocking_thread(false, async {
-        let harness = Harness::start().await;
-        harness.backend.reject_agent("agy");
-        harness.write_quota(&[("gemini-5h", 85.0, Some(FAR_FUTURE))]);
+#[tokio::test]
+async fn an_old_backend_that_rejects_antigravity_is_not_asked_again() {
+    let harness = Harness::start().await;
+    harness.backend.reject_agent("agy");
+    harness.write_quota(&[("gemini-5h", 85.0, Some(FAR_FUTURE))]);
 
-        harness.read_usage().await;
-        crate::support::blocking_work_settled().await;
-        let rejected_after_first_read = harness.backend.rejected_bodies().len();
-        harness.read_usage().await;
-        crate::support::blocking_work_settled().await;
+    harness.read_usage().await;
+    harness.service.background_sends_settled().await;
+    let rejected_after_first_read = harness.backend.rejected_bodies().len();
+    harness.read_usage().await;
+    harness.service.background_sends_settled().await;
 
-        assert!(rejected_after_first_read >= 1);
-        assert_eq!(harness.backend.rejected_bodies().len(), rejected_after_first_read, "已知不認得，不再重送");
-        assert!(harness.backend.bodies().is_empty());
-    })
+    assert!(rejected_after_first_read >= 1);
+    assert_eq!(harness.backend.rejected_bodies().len(), rejected_after_first_read, "已知不認得，不再重送");
+    assert!(harness.backend.bodies().is_empty());
 }
 
-#[test]
-fn the_service_no_longer_polls_usage_on_a_timer() {
-    crate::support::with_one_blocking_thread(true, async {
-        let home = tempfile::tempdir().unwrap();
-        let backend = FakePushBackend::start();
-        pair_home(home.path(), "phone", &backend.endpoint(), KEY);
-        // 舊版會定期讀這個 Claude 用量檔並通知。
-        let directory = home.path().join(".purrdr/claude-usage");
-        std::fs::create_dir_all(&directory).unwrap();
-        let resets = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 3600;
-        let input = json!({"rate_limits": {"five_hour": {"used_percentage": 91.0, "resets_at": resets}}});
-        std::fs::write(directory.join("usage.json"), json!({"captured_at": 1, "status_line_input": input}).to_string()).unwrap();
-        write_quota(home.path(), &[("gemini-5h", 99.0, Some(FAR_FUTURE))]);
-        let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
-        let _service = start_service_with_observer(herdr.socket.clone(), None, Some(home.path().to_owned()), ObserverOptions::default()).await;
+#[tokio::test(start_paused = true)]
+async fn the_service_no_longer_polls_usage_on_a_timer() {
+    let home = tempfile::tempdir().unwrap();
+    let backend = FakePushBackend::start();
+    pair_home(home.path(), "phone", &backend.endpoint(), KEY);
+    // 舊版會定期讀這個 Claude 用量檔並通知。
+    let directory = home.path().join(".purrdr/claude-usage");
+    std::fs::create_dir_all(&directory).unwrap();
+    let resets = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 3600;
+    let input = json!({"rate_limits": {"five_hour": {"used_percentage": 91.0, "resets_at": resets}}});
+    std::fs::write(directory.join("usage.json"), json!({"captured_at": 1, "status_line_input": input}).to_string()).unwrap();
+    write_quota(home.path(), &[("gemini-5h", 99.0, Some(FAR_FUTURE))]);
+    let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
+    let service = start_service_with_observer(herdr.socket.clone(), None, Some(home.path().to_owned()), ObserverOptions::default()).await;
 
-        // 暫停的時鐘:1.5 秒是虛擬時間,若還有計時器就一定會在這段時間內觸發。
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-        crate::support::blocking_work_settled().await;
+    // 暫停的時鐘:1.5 秒是虛擬時間,若還有計時器就一定會在這段時間內觸發。
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    service.background_sends_settled().await;
 
-        assert!(backend.bodies().is_empty(), "沒有人查用量就不該有用量通知:{:?}", backend.bodies());
-    })
+    assert!(backend.bodies().is_empty(), "沒有人查用量就不該有用量通知:{:?}", backend.bodies());
 }
 
 async fn observing_antigravity_round(home: &Path) -> (FakeHerdr, TestHostService) {
@@ -277,18 +263,18 @@ async fn a_finished_antigravity_round_reads_the_file_and_notifies_without_any_ap
     assert_eq!(backend.wait_for_bodies(1), vec![usage_body("gemini", 80)]);
 }
 
-#[test]
-fn a_round_of_another_agent_does_not_read_the_antigravity_file() {
-    crate::support::with_one_blocking_thread(false, async {
-        let home = tempfile::tempdir().unwrap();
-        let backend = FakePushBackend::start();
-        pair_home(home.path(), "phone", &backend.endpoint(), KEY);
-        write_quota(home.path(), &[("gemini-5h", 85.0, Some(FAR_FUTURE))]);
-        let (herdr, _service) = observing_antigravity_round(home.path()).await;
+#[tokio::test]
+async fn a_round_of_another_agent_does_not_read_the_antigravity_file() {
+    let home = tempfile::tempdir().unwrap();
+    let backend = FakePushBackend::start();
+    pair_home(home.path(), "phone", &backend.endpoint(), KEY);
+    write_quota(home.path(), &[("gemini-5h", 85.0, Some(FAR_FUTURE))]);
+    let (herdr, service) = observing_antigravity_round(home.path()).await;
+    service.observer_subscribed().await;
 
-        finish_round(&herdr, "pi", "w1:pA");
+    finish_round(&herdr, "pi", "w1:pA");
 
-        crate::support::blocking_work_settled().await;
-        assert!(backend.bodies_settled().is_empty());
-    })
+    // FakeHerdr 送出的事件都處理完、派出去的用量查詢與通知都做完(不手寫事件數,#354)。
+    service.observer_caught_up(&herdr).await;
+    assert!(backend.bodies().is_empty());
 }

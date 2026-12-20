@@ -30,7 +30,7 @@ use crate::screen_requests::{ScreenPacing, ScreenRequests};
 use crate::text_format::hex;
 use crate::transcript::{AgentSessionInfo, TranscriptEnvironment};
 use crate::update_push::HttpPushTransport;
-use crate::work_signal::WorkSignal;
+use crate::work_signal::{WorkKind, WorkSignal};
 
 /// 每個 pane 最多排幾則。
 pub const MAXIMUM_QUEUED_PROMPTS: usize = 20;
@@ -292,7 +292,7 @@ pub(crate) fn spawn(
                 event = state_events.recv() => {
                     let Some(event) = event else { return };
                     // 這個事件的處理(含它派出去的推播與用量查詢)做完才算一筆 `event`(#354)。
-                    let _work = signal.begin("event");
+                    let work = signal.begin(WorkKind::Event);
                     match event {
                         StateEvent::Subscribed { reconciliation, after_resubscribe } => {
                             if let Some(reconciliation) = reconciliation {
@@ -330,10 +330,10 @@ pub(crate) fn spawn(
                                 // 做完一輪才查用量(不定時查);另開 task,查詢慢不擋事件處理。
                                 if let Some(kind) = agent.as_deref().and_then(AgentKind::from_herdr) {
                                     let plan_usage = plan_usage.clone();
-                                    let work = signal.begin("usage_round");
+                                    let work = signal.begin(WorkKind::UsageRound);
                                     tokio::spawn(async move {
-                                        let _work = work;
-                                        plan_usage.after_round(kind).await
+                                                                                plan_usage.after_round(kind).await;
+                                        work.finish();
                                     });
                                 }
                             }
@@ -344,10 +344,10 @@ pub(crate) fn spawn(
                                 && let Some(home) = home.as_deref()
                             {
                                 let (state, home, transcripts) = (state.clone(), home.to_owned(), transcripts.clone());
-                                let work = signal.begin("push");
+                                let work = signal.begin(WorkKind::Push);
                                 tokio::spawn(async move {
-                                    let _work = work;
-                                    push(&state, &home, &pane_id, kind, work_seconds, false, Some(&transcripts)).await
+                                                                        push(&state, &home, &pane_id, kind, work_seconds, false, Some(&transcripts)).await;
+                                    work.finish();
                                 });
                             }
                         }
@@ -362,18 +362,21 @@ pub(crate) fn spawn(
                             }
                         }
                     }
+                    work.finish();
                 }
                 _ = checks.tick(), if subscribed => {
                     // 一輪定時檢查(含它派出去的推播)做完才算一筆 `check`。
-                    let _work = signal.begin("check");
+                    let work = signal.begin(WorkKind::Check);
                     if let Some(direct) = &direct {
                         sending = direct.refresh().await;
                     }
                     check_attention(&state, &mut attention, home.as_deref(), &signal).await;
+                    work.finish();
                 }
                 _ = shell_checks.tick(), if subscribed => {
-                    let _work = signal.begin("shell_check");
+                    let work = signal.begin(WorkKind::ShellCheck);
                     check_shell_panes(&state, sending, home.as_deref(), &signal).await;
+                    work.finish();
                 }
             }
         }
@@ -398,10 +401,10 @@ async fn reconcile(
                 && let Some(kind) = direct_status(status)
             {
                 let (state, home, pane_id) = (state.clone(), home.to_owned(), pane_id.clone());
-                let work = signal.begin("push");
+                let work = signal.begin(WorkKind::Push);
                 tokio::spawn(async move {
-                    let _work = work;
-                    push(&state, &home, &pane_id, kind, None, false, None).await
+                    push(&state, &home, &pane_id, kind, None, false, None).await;
+                    work.finish();
                 });
             }
         }
@@ -436,10 +439,10 @@ async fn check_attention(state: &HerdrState, attention: &mut AttentionDetector, 
     // 另開 task 送：後台慢的時候不擋住 Send When Done 的事件處理。
     for (pane_id, status) in alerts {
         let (state, home) = (state.clone(), home.to_owned());
-        let work = signal.begin("push");
+        let work = signal.begin(WorkKind::Push);
         tokio::spawn(async move {
-            let _work = work;
-            push(&state, &home, &pane_id, status, None, false, None).await
+            push(&state, &home, &pane_id, status, None, false, None).await;
+            work.finish();
         });
     }
 }
@@ -467,10 +470,10 @@ async fn check_shell_panes(state: &HerdrState, sending: bool, home: Option<&Path
     };
     for command in finished {
         let (state, home) = (state.clone(), home.to_owned());
-        let work = signal.begin("push");
+        let work = signal.begin(WorkKind::Push);
         tokio::spawn(async move {
-            let _work = work;
-            push(&state, &home, &command.pane_id, "done", Some(command.busy_for.as_secs()), true, None).await
+            push(&state, &home, &command.pane_id, "done", Some(command.busy_for.as_secs()), true, None).await;
+            work.finish();
         });
     }
 }
@@ -631,10 +634,10 @@ async fn send_next(state: &HerdrState, observer: &AgentObserver, pane_id: &str, 
             {
                 // 推播要抓 snapshot 再等 HTTP,不能卡住事件迴圈:與其他推播一樣 spawn 出去。
                 let (state, home, pane_id) = (state.clone(), home.to_owned(), pane_id.to_owned());
-                let work = signal.begin("push");
+                let work = signal.begin(WorkKind::Push);
                 tokio::spawn(async move {
-                    let _work = work;
-                    push(&state, &home, &pane_id, "queue_paused", None, false, None).await
+                    push(&state, &home, &pane_id, "queue_paused", None, false, None).await;
+                    work.finish();
                 });
             }
             return;

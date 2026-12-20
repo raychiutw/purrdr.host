@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use install_support::push_backend::FakePushBackend;
 use purrdr_host_service::agent_observer::ObserverOptions;
+use purrdr_host_service::work_signal::WorkKind;
 use serde_json::{Value, json};
 use support::{FakeHerdr, recorded, start_service_with_observer};
 use tempfile::TempDir;
@@ -60,8 +61,8 @@ async fn wait_for(backend: &FakePushBackend, condition: impl Fn(&[Value]) -> boo
 /// 觀察者再做完 `rounds` 輪定時檢查、而且派出去的推播都送完:之後還沒送出的,就是不會再送了(不靠 sleep 猜,#354)。
 async fn more_check_rounds_settled(service: &support::TestHostService, rounds: u64) {
     let signal = service.work_signal();
-    let baseline = signal.finished("check");
-    signal.settled("check", baseline + rounds).await;
+    let baseline = signal.finished(WorkKind::Check);
+    signal.settled(WorkKind::Check, baseline + rounds).await;
 }
 
 fn sent(bodies: &[Value], key: &str, status: &str, pane: &str) -> usize {

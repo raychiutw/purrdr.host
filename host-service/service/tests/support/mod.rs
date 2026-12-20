@@ -98,6 +98,8 @@ struct FakeHerdrState {
     replies: Mutex<HashMap<String, (Value, Duration)>>,
     requests: Mutex<Vec<Value>>,
     subscriptions: Mutex<Vec<Subscription>>,
+    /// 推給訂閱的事件行數(`push_event` 真的送出去的);觀察者每收到一行就處理一個事件。
+    delivered_lines: std::sync::atomic::AtomicUsize,
     /// method → 只回一次的回應(先進先出，用完回到 `replies`)。
     once: Mutex<HashMap<String, std::collections::VecDeque<Value>>>,
     /// 畫面腳本:`pane.read` 回第(已收到的 send_keys／send_text 次數)張，超過就停在最後一張。
@@ -175,6 +177,7 @@ impl FakeHerdr {
             replies: Mutex::new(replies.into_iter().map(|(method, reply, delay)| (method.to_owned(), (reply, delay))).collect()),
             requests: Mutex::new(Vec::new()),
             subscriptions: Mutex::new(Vec::new()),
+            delivered_lines: std::sync::atomic::AtomicUsize::new(0),
             once: Mutex::new(HashMap::new()),
             screens: Mutex::new(Vec::new()),
             holds: Mutex::new(HashMap::new()),
@@ -228,9 +231,16 @@ impl FakeHerdr {
     pub fn push_event(&self, line: Value) {
         for subscription in self.shared.subscriptions.lock().unwrap().iter() {
             if subscription.wants(&line) {
+                self.shared.delivered_lines.fetch_add(1, Ordering::SeqCst);
                 let _ = subscription.pushes.send(Push::Line(line.clone()));
             }
         }
+    }
+
+    /// 觀察者到目前為止「應該」處理過幾個事件:每條被接受的訂閱各一筆訂閱成功,加上推給訂閱的每一行事件(#354)。
+    /// 測試等 `service.work_signal()` 的 `Event` 完成數追上它,就是「FakeHerdr 送出的事件都處理完了」,數量不再手寫。
+    pub fn observer_events_expected(&self) -> u64 {
+        (self.shared.subscriptions.lock().unwrap().len() + self.shared.delivered_lines.load(Ordering::SeqCst)) as u64
     }
 
     /// 最後一次被接受的訂閱內容(類型, pane),依請求順序。
@@ -526,27 +536,6 @@ impl TestClient {
     }
 }
 
-/// 在「只有 1 條 blocking 執行緒」的 runtime 跑測試主體(`#[tokio::test]` 的替代)。
-///
-/// 主機服務把「送推播」之類會等網路的工作丟給 `spawn_blocking`、不等它回來就回覆。blocking 池只有 1 條時工作依序執行,
-/// 所以測試之後排進去的 `blocking_work_settled()` 一定排在先前所有已排入的工作之後:它回來,前面的送出就都做完了。
-/// 要斷言「沒有送出」就靠它,不靠 sleep 猜(#354)。`start_paused` 為真時時間是暫停的。
-pub fn with_one_blocking_thread<F: std::future::Future>(start_paused: bool, body: F) -> F::Output {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .max_blocking_threads(1)
-        .start_paused(start_paused)
-        .build()
-        .unwrap()
-        .block_on(body)
-}
-
-/// 等主機服務先前 `spawn_blocking` 排下去的工作做完;只能在 `with_one_blocking_thread` 裡用。
-/// 呼叫前工作必須已排進去(`spawn_blocking` 在回覆之前同步呼叫)。
-pub async fn blocking_work_settled() {
-    tokio::task::spawn_blocking(|| ()).await.unwrap();
-}
-
 /// 測試用的主機服務：自己的暫存資料夾，並預先配對好一支可寫入的裝置。
 pub struct TestHostService {
     pub service: RunningHostService,
@@ -561,9 +550,21 @@ impl TestHostService {
         self.service.local_addr()
     }
 
-    /// 觀察者已處理完 herdr 的訂閱(第一筆 `event`);之後推的事件才是從 1 起算的「測試推的事件」(#354)。
+    /// 觀察者已處理完 herdr 的訂閱成功(一筆 `Event`);之後推的事件才是「測試推的事件」(#354)。
     pub async fn observer_subscribed(&self) {
-        self.work_signal().reached("event", 1).await;
+        self.work_signal().reached(purrdr_host_service::work_signal::WorkKind::Event, 1).await;
+    }
+
+    /// 請求驅動的背景送出(用量通知等)都做完:派出動作在回覆之前,所以收到回覆之後等這個就夠(#354)。
+    pub async fn background_sends_settled(&self) {
+        self.work_signal().idle(purrdr_host_service::work_signal::WorkKind::UsageNotification).await;
+    }
+
+    /// FakeHerdr 送出的事件(含訂閱成功)觀察者都處理完了,而且它派出去的推播與用量查詢都做完(#354)。
+    pub async fn observer_caught_up(&self, herdr: &FakeHerdr) {
+        self.work_signal()
+            .settled(purrdr_host_service::work_signal::WorkKind::Event, herdr.observer_events_expected())
+            .await;
     }
 
     /// 主機服務背景工作的完成訊號(#354):觸發之後等它「做完了」再斷言「沒有送出」,不靠 sleep。

@@ -184,8 +184,8 @@ async fn a_finished_query_round_sends_the_notifications_it_crossed() {
     sent.sort_by_key(|body| body["threshold"].as_u64());
     let body = |threshold: u64| json!({"key": KEY, "status": "usage", "agent": "codex", "threshold": threshold, "resetsAt": 1_895_000_000_u64});
     assert_eq!(sent, vec![body(80), body(95)], "{sent:?}");
-    support::blocking_work_settled().await;
-    assert_eq!(backend.bodies_settled().len(), 2, "第二次查詢走快取，也不重送");
+    service.background_sends_settled().await;
+    assert_eq!(backend.bodies().len(), 2, "第二次查詢走快取，也不重送");
 }
 
 async fn a_finished_codex_round_queries_usage_and_notifies_without_any_app() {
@@ -238,8 +238,8 @@ async fn a_finished_codex_round_queries_usage_and_notifies_without_any_app() {
             );
         }
     }
-    // 事件依序處理:1 筆訂閱加 2 加 4 筆狀態事件都處理完、派出去的用量查詢與通知都做完,之後沒有再起 codex 才算數(不靠 sleep,#354)。
-    service.work_signal().settled("event", 1 + 2 + 4).await;
+    // FakeHerdr 送出的事件(訂閱成功加每個狀態事件)都處理完、派出去的用量查詢與通知都做完,之後沒有再起 codex 才算數(不手寫事件數,#354)。
+    service.observer_caught_up(&herdr).await;
     let launches = std::fs::read_to_string(fake.path().join("launches")).unwrap_or_default().lines().count();
     assert_eq!(launches, 1);
 }
@@ -370,8 +370,6 @@ async fn read_only_devices_can_read_usage() {
 
 // MARK: - 執行
 
-const EVENT_DRIVEN: [&str; 1] = ["a_finished_codex_round_queries_usage_and_notifies_without_any_app"];
-
 type TestCase = (&'static str, fn() -> Pin<Box<dyn Future<Output = ()>>>);
 
 fn tests() -> Vec<TestCase> {
@@ -417,13 +415,7 @@ fn main() -> std::process::ExitCode {
     let mut failures = Vec::new();
     for (name, test) in &selected {
         let outcome = std::panic::catch_unwind(|| {
-            // 請求驅動的測試在「只有 1 條 blocking 執行緒」的 runtime 跑,`support::blocking_work_settled` 才能當屏障;
-            // herdr 事件驅動的(做完一輪才查用量)靠主機服務的完成訊號(`work_signal`),要在一般 runtime 跑(#354)。
-            let mut builder = tokio::runtime::Builder::new_multi_thread();
-            if !EVENT_DRIVEN.contains(name) {
-                builder.max_blocking_threads(1);
-            }
-            builder.enable_all().build().unwrap().block_on(test());
+            tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(test());
         });
         println!("test {name} ... {}", if outcome.is_ok() { "ok" } else { "FAILED" });
         if outcome.is_err() {

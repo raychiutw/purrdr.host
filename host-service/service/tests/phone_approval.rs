@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use purrdr_host_service::claude_hook::input_digest;
 use purrdr_host_service::transcript::TranscriptEnvironment;
+use purrdr_host_service::work_signal::WorkKind;
 use serde_json::{Value, json};
 use support::{FakeHerdr, TestClient, TestHostService, recorded, start_approval_service};
 use tempfile::TempDir;
@@ -726,11 +727,15 @@ async fn waiting_too_long_never_approves_and_hands_back_to_the_screen() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_stays_open_after_the_device_disconnects_and_a_new_connection_can_answer() {
     let fixture = Fixture::start().await;
-    let (device, _) = fixture.subscribed_device().await;
+    let (mut device, _) = fixture.subscribed_device().await;
     let hook = fixture.permission_request(json!({"command": "x"}), json!([])).await;
+    // 請求登記好了(裝置收到 opened)才斷線,否則斷線可能發生在登記之前,「斷線後仍在」就沒測到。
+    next_message_of_type(&mut device, "agent_request.opened").await;
+    // 等主機服務真的處理完這條連線的結束(不靠 sleep 猜,#354),請求還在才算「連線斷了之後仍在」:先取基準再斷線。
+    let signal = fixture.service.work_signal();
+    let closed_before = signal.finished(WorkKind::ConnectionClosed);
     drop(device);
-    // 等主機服務真的處理完這條連線的結束(不靠 sleep 猜,#354),請求還在才算「連線斷了之後仍在」。
-    fixture.service.work_signal().reached("connection_closed", 1).await;
+    signal.reached(WorkKind::ConnectionClosed, closed_before + 1).await;
 
     let (mut reconnected, pending) = fixture.subscribed_device().await;
 

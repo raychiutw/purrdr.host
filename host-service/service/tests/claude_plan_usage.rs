@@ -473,8 +473,8 @@ async fn answers_served_from_the_five_minute_limit_and_refreshes_do_not_resend()
     harness.request().await;
     harness.refresh().await;
 
-    support::blocking_work_settled().await;
-    assert_eq!(backend.bodies_settled().len(), 3);
+    harness.service.background_sends_settled().await;
+    assert_eq!(backend.bodies().len(), 3);
 }
 
 async fn a_failed_query_sends_nothing() {
@@ -483,8 +483,8 @@ async fn a_failed_query_sends_nothing() {
 
     harness.request().await;
 
-    support::blocking_work_settled().await;
-    assert!(backend.bodies_settled().is_empty());
+    harness.service.background_sends_settled().await;
+    assert!(backend.bodies().is_empty());
 }
 
 async fn a_backend_that_rejects_antigravity_does_not_stop_claude_notifications() {
@@ -505,8 +505,8 @@ async fn a_backend_that_rejects_antigravity_does_not_stop_claude_notifications()
 
     let sent = backend.wait_for_bodies(3);
     assert!(sent.iter().all(|body| body["agent"] == "claude"), "{sent:?}");
-    support::blocking_work_settled().await;
-    assert_eq!(backend.bodies_settled().len(), 3);
+    harness.service.background_sends_settled().await;
+    assert_eq!(backend.bodies().len(), 3);
 }
 
 // MARK: - Agent 做完一輪就查用量(#145,ADR-0023)
@@ -536,8 +536,8 @@ async fn two_rounds_within_five_minutes_query_only_once() {
     harness.finish_round("claude", "w1:pB");
     harness.finish_round("claude", "w1:pA");
 
-    // 1 筆訂閱加 2 加 4 筆狀態事件都處理完、派出去的查詢都做完(不靠 sleep,#354)。
-    harness.service.work_signal().settled("event", 1 + 2 + 4).await;
+    // FakeHerdr 送出的事件都處理完、派出去的查詢都做完(不手寫事件數,#354)。
+    harness.service.observer_caught_up(&harness._herdr).await;
     assert_eq!(backend.bodies().len(), 3);
     assert_eq!(harness.launches(), 1);
 }
@@ -548,7 +548,7 @@ async fn a_round_of_another_agent_does_not_query_claude() {
 
     harness.finish_round("pi", "w1:pA");
 
-    harness.service.work_signal().settled("event", 1 + 2).await;
+    harness.service.observer_caught_up(&harness._herdr).await;
     assert!(backend.bodies().is_empty());
     assert_eq!(harness.launches(), 0);
 }
@@ -558,18 +558,11 @@ async fn without_a_pairing_a_finished_round_does_not_start_claude() {
 
     harness.finish_round("claude", "w1:pA");
 
-    harness.service.work_signal().settled("event", 1 + 2).await;
+    harness.service.observer_caught_up(&harness._herdr).await;
     assert_eq!(harness.launches(), 0);
 }
 
 // MARK: - 執行
-
-const EVENT_DRIVEN: [&str; 4] = [
-    "a_finished_claude_round_queries_usage_and_notifies_without_any_app",
-    "two_rounds_within_five_minutes_query_only_once",
-    "a_round_of_another_agent_does_not_query_claude",
-    "without_a_pairing_a_finished_round_does_not_start_claude",
-];
 
 type TestCase = (&'static str, fn() -> Pin<Box<dyn Future<Output = ()>>>);
 
@@ -648,13 +641,7 @@ fn main() -> std::process::ExitCode {
     let mut failures = Vec::new();
     for (name, test) in &selected {
         let outcome = std::panic::catch_unwind(|| {
-            // 請求驅動的測試在「只有 1 條 blocking 執行緒」的 runtime 跑,`support::blocking_work_settled` 才能當屏障;
-            // herdr 事件驅動的(做完一輪才查用量)靠主機服務的完成訊號(`work_signal`),要在一般 runtime 跑(#354)。
-            let mut builder = tokio::runtime::Builder::new_multi_thread();
-            if !EVENT_DRIVEN.contains(name) {
-                builder.max_blocking_threads(1);
-            }
-            builder.enable_all().build().unwrap().block_on(test());
+            tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(test());
         });
         println!("test {name} ... {}", if outcome.is_ok() { "ok" } else { "FAILED" });
         if outcome.is_err() {
