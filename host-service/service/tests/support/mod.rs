@@ -237,10 +237,9 @@ impl FakeHerdr {
         }
     }
 
-    /// 觀察者到目前為止「應該」處理過幾個事件:每條被接受的訂閱各一筆訂閱成功,加上推給訂閱的每一行事件(#354)。
-    /// 測試等 `service.work_signal()` 的 `Event` 完成數追上它,就是「FakeHerdr 送出的事件都處理完了」,數量不再手寫。
-    pub fn observer_events_expected(&self) -> u64 {
-        (self.shared.subscriptions.lock().unwrap().len() + self.shared.delivered_lines.load(Ordering::SeqCst)) as u64
+    /// 推給訂閱的事件行數(送出端的計數;觀察者端對應的是 `WorkKind::HerdrLine`,兩邊都以「行」計、一對一)。
+    pub fn delivered_lines(&self) -> u64 {
+        self.shared.delivered_lines.load(Ordering::SeqCst) as u64
     }
 
     /// 最後一次被接受的訂閱內容(類型, pane),依請求順序。
@@ -560,11 +559,14 @@ impl TestHostService {
         self.work_signal().idle(purrdr_host_service::work_signal::WorkKind::UsageNotification).await;
     }
 
-    /// FakeHerdr 送出的事件(含訂閱成功)觀察者都處理完了,而且它派出去的推播與用量查詢都做完(#354)。
+    /// FakeHerdr 送出的每一行,觀察者的事件追蹤端都讀進來處理了(行數對行數),
+    /// 而且它們產生的事件(含因此重新訂閱的 `Subscribed`、`Lost`)連同派出去的推播與用量查詢都做完(#354)。
+    /// 不推測「事件數」:事件的 guard 在追蹤端產生事件時就開始,所以「已產生、還沒處理」一定算進行中。
     pub async fn observer_caught_up(&self, herdr: &FakeHerdr) {
-        self.work_signal()
-            .settled(purrdr_host_service::work_signal::WorkKind::Event, herdr.observer_events_expected())
-            .await;
+        use purrdr_host_service::work_signal::WorkKind;
+        let signal = self.work_signal();
+        signal.reached(WorkKind::HerdrLine, herdr.delivered_lines()).await;
+        signal.settled(WorkKind::Event, 0).await;
     }
 
     /// 主機服務背景工作的完成訊號(#354):觸發之後等它「做完了」再斷言「沒有送出」,不靠 sleep。
