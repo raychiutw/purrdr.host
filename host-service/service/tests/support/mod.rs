@@ -457,6 +457,15 @@ impl TestClient {
         TestClient { stream, bridge: None }
     }
 
+    /// 一律直連(不看 `PURRDR_TEST_TRANSPORT`)。**暫停時鐘(`start_paused`)的測試只能用這個**:
+    /// 橋接是真的子行程、真的管線 I/O,暫停時鐘的 runtime 在等它時會把虛擬時間瞬間推進(逾時、心跳、期限
+    /// 都在真實回覆到達前就到了),結果取決於子行程的排程而不是被測行為。橋接只是位元組中繼,
+    /// 這些測試測的是主機服務自己的計時,與傳輸無關(`paused_time_guard.rs` 守住)。
+    pub async fn connect_in_process(service: &TestHostService) -> TestClient {
+        let tcp = TcpStream::connect(service.local_addr()).await.expect("連上主機服務");
+        TestClient::handshake(service, Some(&service.device_token), Box::new(tcp), None).await
+    }
+
     /// 帶這個主機服務預先配對好的(可寫入)裝置權杖。
     pub async fn connect(service: &TestHostService) -> TestClient {
         TestClient::connect_with_token(service, Some(&service.device_token)).await

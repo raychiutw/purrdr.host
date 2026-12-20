@@ -100,7 +100,15 @@ async fn start_with(agents: Vec<Value>, loaded: Option<Vec<&'static str>>, hung:
 }
 
 async fn agents_list(setup: &Setup) -> Value {
-    let mut client = TestClient::connect(&setup.service).await;
+    agents_list_with(TestClient::connect(&setup.service).await).await
+}
+
+/// 暫停時鐘的測試用:一律直連(橋接子行程的真實 I/O 會讓虛擬時間被瞬間推進,見 `TestClient::connect_in_process`)。
+async fn agents_list_in_process(setup: &Setup) -> Value {
+    agents_list_with(TestClient::connect_in_process(&setup.service).await).await
+}
+
+async fn agents_list_with(mut client: TestClient) -> Value {
     client
         .request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1, "app_version": "0.58.0"}))
         .await;
@@ -177,11 +185,11 @@ async fn a_loaded_list_spread_over_several_pages_is_read_completely() {
 async fn a_hung_daemon_delays_the_snapshot_only_briefly_and_herdrs_value_is_kept() {
     let setup = start_with(vec![codex("w1:p1", FIRST_TITLE, SECOND)], Some(vec![FIRST]), true).await;
     let started = tokio::time::Instant::now();
-    let reply = agents_list(&setup).await;
+    let reply = agents_list_in_process(&setup).await;
     assert!(started.elapsed() < Duration::from_secs(4), "快照被卡住的 daemon 拖了 {:?}", started.elapsed());
     assert_eq!(session_of(&reply, "agents", "w1:p1").as_deref(), Some(SECOND), "{reply}");
     // 剛逾時過的 daemon 不會讓下一次快照再等一輪。
     let again = tokio::time::Instant::now();
-    agents_list(&setup).await;
+    agents_list_in_process(&setup).await;
     assert!(again.elapsed() < Duration::from_secs(1), "第二次還在等 daemon:{:?}", again.elapsed());
 }

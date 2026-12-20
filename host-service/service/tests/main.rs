@@ -96,6 +96,7 @@ mod pairing;
 mod pane_presence;
 mod pane_read;
 mod pane_screen_state;
+mod paused_time_guard;
 mod phone_approval;
 mod prompt_confirm;
 mod protocol_compatibility;
