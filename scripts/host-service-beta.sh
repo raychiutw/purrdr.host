@@ -12,7 +12,7 @@
 #   prune <保留數>      從 stdin 的 tag 清單挑出要刪的舊 beta(保留版號最新的 <保留數> 個)。
 #   floor               印出「已發布的最大版號基底」:stdin 的 tag 清單裡所有正式版與 beta 基底(`X.Y.Z-beta.N` 取 X.Y.Z)的最大者(沒有就印空行)。
 #                       正式版 X.Y.Z 高於 X.Y.Z-beta.N,所以新版號只要 >= 它就不會比任何已發布的版本小;`next` 與 `guard` 共用這一個算法。
-#   guard <版號> [分支]  版號只增不減的守門(purrdr.host#368):stdin 是已發行 tag 清單,版號倒退就印原因並 exit 1。
+#   guard <版號> [分支] [--first-release]  版號只增不減的守門(purrdr.host#368):stdin 是已發行 tag 清單,版號倒退就印原因並 exit 1。
 #                       正式版:master(或手動觸發)要求 >= floor;`release/*` 維護分支的修正版只要求不低於同一條 主.次 線上已發布的最大版號
 #                       (舊線的修正版低於新線是設計如此,見 ADR-0001,Latest 另由 host-service-latest.sh 判斷)。
 #                       beta:基底必須高於已發行的最高正式版(否則 `X.Y.Z-beta.N` 會低於已發行的 X.Y.Z),也不得低於已有的 beta 基底。
@@ -116,7 +116,13 @@ case "$command" in
   guard)
     version="${2:?用法:guard <版號> [分支]}"
     branch="${3:-master}"
+    first_release="${4:-}"
     tags="$(cat)"
+    # fail closed(#368):清單是空的多半是取清單失敗,不能當成放行;真的是第一次發行要明確帶 --first-release。
+    if [ -z "$(printf '%s' "$tags" | tr -d '[:space:]')" ] && [ "$first_release" != "--first-release" ]; then
+      echo "已發行的 tag 清單是空的:無法確認版號沒有倒退(取清單失敗?);第一次發行請明確加 --first-release" >&2
+      exit 1
+    fi
     if printf '%s\n' "$version" | grep -qx "${semver}-beta\.[0-9][0-9]*"; then
       base="${version%-beta.*}"
       stable="$(printf '%s\n' "$tags" | stable_versions | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)"
