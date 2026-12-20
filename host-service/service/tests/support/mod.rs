@@ -291,9 +291,12 @@ async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(stream: S, shared: 
     let (pushes, mut pushed) = tokio::sync::mpsc::unbounded_channel();
     let mut pushes = Some(pushes);
     let mut line = String::new();
+    // 被 `hold_next` 卡住的請求:只有它的回覆等閘門,這條連線的推送照常送出(閘門放行後才接著處理它)。
+    // 卡住期間不讀下一個請求,維持同一條連線上依序回覆。
+    let mut held: Option<(Value, tokio::sync::oneshot::Receiver<()>)> = None;
     loop {
         tokio::select! {
-            read = reader.read_line(&mut line) => {
+            read = reader.read_line(&mut line), if held.is_none() => {
                 if read.unwrap_or(0) == 0 {
                     return;
                 }
@@ -301,37 +304,19 @@ async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(stream: S, shared: 
                 line.clear();
                 shared.requests.lock().unwrap().push(request.clone());
                 let method = request["method"].as_str().unwrap_or_default();
-                let held = shared.holds.lock().unwrap().get_mut(method).and_then(std::collections::VecDeque::pop_front);
-                if let Some(held) = held {
-                    let _ = held.await;
-                }
-                if method == "pane.read"
-                    && let Some(text) = scripted_screen(&shared)
-                {
-                    let delay = shared.replies.lock().unwrap().get("pane.read").map_or(Duration::ZERO, |(_, delay)| *delay);
-                    tokio::time::sleep(delay).await;
-                    let mut reply = serde_json::json!({"result": {"type": "pane_read", "read": {"pane_id": "w1:pB", "source": "visible", "format": "text", "text": text, "truncated": false}}});
-                    reply["id"] = request["id"].clone();
-                    write_line(&mut writing, &reply).await;
+                let gate = shared.holds.lock().unwrap().get_mut(method).and_then(std::collections::VecDeque::pop_front);
+                if let Some(gate) = gate {
+                    held = Some((request, gate));
                     continue;
                 }
-                let once = shared.once.lock().unwrap().get_mut(method).and_then(std::collections::VecDeque::pop_front);
-                let Some((reply, delay)) = once.map(|reply| (reply, Duration::ZERO)).or_else(|| shared.replies.lock().unwrap().get(method).cloned()) else {
+                if !reply_to(&request, &shared, &mut writing, &mut pushes).await {
                     return;
-                };
-                tokio::time::sleep(delay).await;
-                let mut reply = reply;
-                let filters = (method == "events.subscribe").then(|| subscription_filters(&request["params"]));
-                if let Some(None) = filters {
-                    reply = serde_json::json!({"error": {"code": "invalid_request", "message": "invalid request: missing field `pane_id`"}});
                 }
-                reply["id"] = request["id"].clone();
-                write_line(&mut writing, &reply).await;
-                if let Some(Some(filters)) = filters
-                    && reply.get("result").is_some()
-                    && let Some(pushes) = pushes.take()
-                {
-                    shared.subscriptions.lock().unwrap().push(Subscription { filters, pushes, ended: false });
+            }
+            _ = async { let (_, gate) = held.as_mut().unwrap(); let _ = gate.await; }, if held.is_some() => {
+                let (request, _) = held.take().unwrap();
+                if !reply_to(&request, &shared, &mut writing, &mut pushes).await {
+                    return;
                 }
             }
             Some(push) = pushed.recv() => match push {
@@ -340,6 +325,48 @@ async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(stream: S, shared: 
             },
         }
     }
+}
+
+/// 回應一個請求;回 false 表示這條連線該結束(沒有設定這個 method 的回應)。
+async fn reply_to<W: AsyncWrite + Unpin>(
+    request: &Value,
+    shared: &Arc<FakeHerdrState>,
+    writing: &mut W,
+    pushes: &mut Option<tokio::sync::mpsc::UnboundedSender<Push>>,
+) -> bool {
+    let method = request["method"].as_str().unwrap_or_default();
+    if method == "pane.read"
+        && let Some(text) = scripted_screen(shared)
+    {
+        let delay = shared.replies.lock().unwrap().get("pane.read").map_or(Duration::ZERO, |(_, delay)| *delay);
+        tokio::time::sleep(delay).await;
+        let mut reply = serde_json::json!({"result": {"type": "pane_read", "read": {"pane_id": "w1:pB", "source": "visible", "format": "text", "text": text, "truncated": false}}});
+        reply["id"] = request["id"].clone();
+        write_line(writing, &reply).await;
+        return true;
+    }
+    let once = shared.once.lock().unwrap().get_mut(method).and_then(std::collections::VecDeque::pop_front);
+    let Some((reply, delay)) = once
+        .map(|reply| (reply, Duration::ZERO))
+        .or_else(|| shared.replies.lock().unwrap().get(method).cloned())
+    else {
+        return false;
+    };
+    tokio::time::sleep(delay).await;
+    let mut reply = reply;
+    let filters = (method == "events.subscribe").then(|| subscription_filters(&request["params"]));
+    if let Some(None) = filters {
+        reply = serde_json::json!({"error": {"code": "invalid_request", "message": "invalid request: missing field `pane_id`"}});
+    }
+    reply["id"] = request["id"].clone();
+    write_line(writing, &reply).await;
+    if let Some(Some(filters)) = filters
+        && reply.get("result").is_some()
+        && let Some(pushes) = pushes.take()
+    {
+        shared.subscriptions.lock().unwrap().push(Subscription { filters, pushes, ended: false });
+    }
+    true
 }
 
 /// 畫面腳本目前該回的畫面;沒設腳本回 None。
