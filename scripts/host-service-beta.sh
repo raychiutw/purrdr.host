@@ -13,8 +13,8 @@
 #   floor               印出「已發布的最大版號基底」:stdin 的 tag 清單裡所有正式版與 beta 基底(`X.Y.Z-beta.N` 取 X.Y.Z)的最大者(沒有就印空行)。
 #                       正式版 X.Y.Z 高於 X.Y.Z-beta.N,所以新版號只要 >= 它就不會比任何已發布的版本小;`next` 與 `guard` 共用這一個算法。
 #   guard <版號> [分支] [--first-release]  版號只增不減的守門(purrdr.host#368):stdin 是已發行 tag 清單,版號倒退就印原因並 exit 1。
-#                       正式版:master(或手動觸發)要求 >= floor;`release/*` 維護分支的修正版只要求不低於同一條 主.次 線上已發布的最大版號
-#                       (舊線的修正版低於新線是設計如此,見 ADR-0001,Latest 另由 host-service-latest.sh 判斷)。
+#                       正式版:任何分支(master、`release/*`、手動觸發)一律要求 >= floor,舊線修正也一律往上發
+#                       (0.28.0 已發時,修 0.27 的問題要發 0.28.1;使用者 2026-12-20 決定,ADR-0002)。
 #                       beta:基底必須高於已發行的最高正式版(否則 `X.Y.Z-beta.N` 會低於已發行的 X.Y.Z),也不得低於已有的 beta 基底。
 #   highest             印出 stdin 的 tag 清單裡「已發行的最高正式版」的版號(沒有就印空行);給 Release 判斷要不要標 Latest。
 #
@@ -136,16 +136,7 @@ case "$command" in
         exit 1
       fi
     elif printf '%s\n' "$version" | grep -qx "$semver"; then
-      case "$branch" in
-        release/*)
-          line="${version%.*}"
-          scoped="$(printf '%s\n' "$tags" | grep -E "^${prefix}$(printf '%s' "$line" | sed 's/\./\\./g')\." || true)"
-          top="$(printf '%s\n' "$scoped" | highest_base)"
-          ;;
-        *)
-          top="$(printf '%s\n' "$tags" | highest_base)"
-          ;;
-      esac
+      top="$(printf '%s\n' "$tags" | highest_base)"
       if [ -n "$top" ] && ! ver_ge "$version" "$top"; then
         echo "版號倒退:$version 低於已發布的最大版號 $top($branch);版號只增不減,請先遞增 host-service/service/Cargo.toml 的 version" >&2
         exit 1

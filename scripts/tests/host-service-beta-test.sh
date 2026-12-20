@@ -201,9 +201,10 @@ expect "正式版低於已出的 beta 基底:master 擋" reject "$(guard 0.27.1 
 expect "正式版等於 beta 基底:放行(0.28.0 高於 0.28.0-beta.5)" ok "$(guard 0.28.0 master $S27 $B28)"
 expect "正式版高於所有已發布:放行" ok "$(guard 0.29.0 master $S27 $B28)"
 expect "手動觸發(master)版號倒退擋" reject "$(guard 0.26.9 master $S27)"
-expect "release/* 修正版比新線低但高於同線:放行" ok "$(guard 0.27.1 release/0.27 $S27 $B28 host-service-v0.28.0)"
-expect "release/* 修正版低於同線已發布:擋" reject "$(guard 0.27.0 release/0.27 $S27 host-service-v0.27.2)"
-expect "release/* 不影響別線(0.9 與 0.90 不混)" ok "$(guard 0.9.1 release/0.9 host-service-v0.90.0 host-service-v0.9.0)"
+expect "release/0.27 在已有 0.28.0 時發 0.27.1:擋(一律往上發)" reject "$(guard 0.27.1 release/0.27 $S27 $B28 host-service-v0.28.0)"
+expect "release/0.27 改發 0.28.1:放行" ok "$(guard 0.28.1 release/0.27 $S27 $B28 host-service-v0.28.0)"
+expect "release/* 低於同線已發布:擋" reject "$(guard 0.27.0 release/0.27 $S27 host-service-v0.27.2)"
+expect "release/* 數字比較(0.9.1 低於 0.90.0)擋" reject "$(guard 0.9.1 release/0.9 host-service-v0.90.0 host-service-v0.9.0)"
 expect "beta 基底高於已發行正式版:放行" ok "$(guard 0.28.0-beta.6 master $S27 $B28)"
 expect "beta 基底等於已發行正式版:擋(會比正式版小)" reject "$(guard 0.27.0-beta.90 master $S27)"
 expect "beta 基底低於已發行正式版:擋" reject "$(guard 0.26.0-beta.90 master $S27)"
@@ -240,7 +241,7 @@ mutation() { # <說明> <sed 運算式> <壞掉時的結果 ok|reject> <案例:�
 mutation "正式版比較整個拿掉" 's/if \[ -n "\$top" \] \&\& ! ver_ge "\$version" "\$top"; then/if false; then/' ok 0.27.1 master $S27 $B28
 mutation "floor 不算 beta 基底" 's/printf .%s\\n. "\$tags" | beta_bases) |/printf "") |/' ok 0.27.1 master $S27 $B28
 mutation "beta 基底與正式版同值也放行" 's/\[ "\$base" != "\$stable" \]/true/' ok 0.27.0-beta.90 master $S27
-mutation "release/* 分支比對全線" 's/release\/\*)/release\/never)/' reject 0.27.1 release/0.27 $S27 host-service-v0.28.0
+mutation "release/* 又只比同一條線" 's/top="$(printf .%s\\n. "$tags" | highest_base)"\(.*\)$/&/;s/^      top="\$(printf .%s\\n. "\$tags" | highest_base)"$/      top="$(printf "%s\\n" "$tags" | grep "host-service-v${version%.*}\\." | highest_base)"/' ok 0.27.1 release/0.27 $S27 host-service-v0.28.0
 sed 's/\[ "\$first_release" != "--first-release" \]/false/' "$beta" > "$mutant"
 cmp -s "$beta" "$mutant" && fail "mutation 沒改到東西:空清單守門"
 [ "$(printf '' | sh "$mutant" guard 0.1.0 master >/dev/null 2>&1 && echo ok || echo reject)" = ok ] || fail "mutation 未被抓到:空清單守門拿掉後測試仍綠"
