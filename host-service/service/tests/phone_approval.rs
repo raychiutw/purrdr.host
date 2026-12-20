@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use purrdr_host_service::claude_hook::input_digest;
 use purrdr_host_service::transcript::TranscriptEnvironment;
+use purrdr_host_service::work_signal::MarkKind;
 use serde_json::{Value, json};
 use support::{FakeHerdr, TestClient, TestHostService, recorded, start_approval_service};
 use tempfile::TempDir;
@@ -542,23 +543,29 @@ async fn a_read_only_device_can_watch_but_cannot_answer() {
     let read_only = fixture.service.pair_device("唯讀裝置", true);
     let mut watcher = TestClient::connect_with_token(&fixture.service, Some(&read_only.device_token)).await;
     subscribe(&mut watcher, "requests-1").await;
-    let mut hook = fixture.permission_request(json!({"command": "x"}), json!([])).await;
+    let hook = fixture.permission_request(json!({"command": "x"}), json!([])).await;
     let opened = next_message_of_type(&mut watcher, "agent_request.opened").await;
     let id = opened["agent_request"]["agent_request_id"].as_str().unwrap().to_owned();
 
     let rejected = answer(&mut watcher, &id, "allow_once", None).await;
 
     assert_eq!(rejected["code"], "read_only_device");
-    assert!(hook.response_within(Duration::from_millis(300)).await.is_none(), "請求仍在等");
+    // 請求仍在等:有寫入權限的裝置還答得進去,hook 收到的就是它的答案(不靠 sleep 猜,#354)。
+    let (mut writer, _) = fixture.subscribed_device().await;
+    assert_eq!(answer(&mut writer, &id, "allow_once", None).await["type"], "permission.answer.result");
+    assert_eq!(hook_decision(&hook.response().await.1)["behavior"], "allow");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_that_subscribes_later_sees_requests_that_are_still_waiting() {
     let fixture = Fixture::start().await;
+    // 先讓另一台裝置看著:它收到兩個 `agent_request.opened` 就代表主機服務登記好兩個請求了
+    // (以事件為條件,不輪詢、不重複建立裝置,也不靠 sleep 猜,#354);晚訂閱的那一台一次訂閱就看得到兩個。
+    let (mut watcher, _) = fixture.subscribed_device().await;
     let first = fixture.permission_request(json!({"command": "one"}), json!([])).await;
     let second = fixture.permission_request(json!({"command": "two"}), json!([])).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-
+    next_message_of_type(&mut watcher, "agent_request.opened").await;
+    next_message_of_type(&mut watcher, "agent_request.opened").await;
     let (_device, pending) = fixture.subscribed_device().await;
 
     assert_eq!(pending.len(), 2);
@@ -654,7 +661,7 @@ async fn a_tool_that_finishes_elsewhere_does_not_close_an_unrelated_request() {
     let (mut device, _) = fixture.subscribed_device().await;
     let waiting_input = json!({"command": "waiting"});
     fixture.event("PreToolUse", Some("toolu_wait"), Some(&waiting_input)).await;
-    let mut hook = fixture.permission_request(waiting_input, json!([])).await;
+    let hook = fixture.permission_request(waiting_input, json!([])).await;
     let opened = next_message_of_type(&mut device, "agent_request.opened").await;
 
     fixture.event("PreToolUse", Some("toolu_other"), Some(&json!({"command": "other"}))).await;
@@ -663,9 +670,10 @@ async fn a_tool_that_finishes_elsewhere_does_not_close_an_unrelated_request() {
         .event_in("PostToolUse", "00000000-0000-0000-0000-000000000002", Some("toolu_wait"), None)
         .await;
 
-    assert!(hook.response_within(Duration::from_millis(400)).await.is_none(), "別的工具完成不影響這個請求");
+    // 別的工具完成不影響這個請求:它還答得進去,hook 收到的是這個答案(不靠 sleep 猜,#354)。
     let id = opened["agent_request"]["agent_request_id"].as_str().unwrap();
     assert_eq!(answer(&mut device, id, "allow_once", None).await["type"], "permission.answer.result");
+    assert_eq!(hook_decision(&hook.response().await.1)["behavior"], "allow");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -716,10 +724,15 @@ async fn waiting_too_long_never_approves_and_hands_back_to_the_screen() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_stays_open_after_the_device_disconnects_and_a_new_connection_can_answer() {
     let fixture = Fixture::start().await;
-    let (device, _) = fixture.subscribed_device().await;
+    let (mut device, _) = fixture.subscribed_device().await;
     let hook = fixture.permission_request(json!({"command": "x"}), json!([])).await;
+    // 請求登記好了(裝置收到 opened)才斷線,否則斷線可能發生在登記之前,「斷線後仍在」就沒測到。
+    next_message_of_type(&mut device, "agent_request.opened").await;
+    // 等主機服務真的處理完這條連線的結束(不靠 sleep 猜,#354),請求還在才算「連線斷了之後仍在」:先取基準再斷線。
+    let signal = fixture.service.work_signal();
+    let closed_before = signal.finished(MarkKind::ConnectionClosed);
     drop(device);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    signal.reached(MarkKind::ConnectionClosed, closed_before + 1).await;
 
     let (mut reconnected, pending) = fixture.subscribed_device().await;
 

@@ -181,6 +181,7 @@ impl Harness {
         herdr
             .wait_until(|herdr| herdr.open_subscriptions() == 1 && herdr.methods().iter().any(|method| method == "session.snapshot"))
             .await;
+        service.observer_subscribed().await;
         Harness {
             _herdr: herdr,
             fake,
@@ -472,7 +473,8 @@ async fn answers_served_from_the_five_minute_limit_and_refreshes_do_not_resend()
     harness.request().await;
     harness.refresh().await;
 
-    assert_eq!(backend.bodies_after_settling().len(), 3);
+    harness.service.background_sends_settled().await;
+    assert_eq!(backend.bodies().len(), 3);
 }
 
 async fn a_failed_query_sends_nothing() {
@@ -481,7 +483,8 @@ async fn a_failed_query_sends_nothing() {
 
     harness.request().await;
 
-    assert!(backend.bodies_after_settling().is_empty());
+    harness.service.background_sends_settled().await;
+    assert!(backend.bodies().is_empty());
 }
 
 async fn a_backend_that_rejects_antigravity_does_not_stop_claude_notifications() {
@@ -502,7 +505,8 @@ async fn a_backend_that_rejects_antigravity_does_not_stop_claude_notifications()
 
     let sent = backend.wait_for_bodies(3);
     assert!(sent.iter().all(|body| body["agent"] == "claude"), "{sent:?}");
-    assert_eq!(backend.bodies_after_settling().len(), 3);
+    harness.service.background_sends_settled().await;
+    assert_eq!(backend.bodies().len(), 3);
 }
 
 // MARK: - Agent 做完一輪就查用量(#145,ADR-0023)
@@ -532,7 +536,9 @@ async fn two_rounds_within_five_minutes_query_only_once() {
     harness.finish_round("claude", "w1:pB");
     harness.finish_round("claude", "w1:pA");
 
-    backend.bodies_after_settling();
+    // FakeHerdr 送出的事件都處理完、派出去的查詢都做完(不手寫事件數,#354)。
+    harness.service.observer_caught_up(&harness._herdr).await;
+    assert_eq!(backend.bodies().len(), 3);
     assert_eq!(harness.launches(), 1);
 }
 
@@ -542,7 +548,8 @@ async fn a_round_of_another_agent_does_not_query_claude() {
 
     harness.finish_round("pi", "w1:pA");
 
-    assert!(backend.bodies_after_settling().is_empty());
+    harness.service.observer_caught_up(&harness._herdr).await;
+    assert!(backend.bodies().is_empty());
     assert_eq!(harness.launches(), 0);
 }
 
@@ -550,8 +557,8 @@ async fn without_a_pairing_a_finished_round_does_not_start_claude() {
     let harness = Harness::observing("high").await;
 
     harness.finish_round("claude", "w1:pA");
-    tokio::time::sleep(Duration::from_millis(600)).await;
 
+    harness.service.observer_caught_up(&harness._herdr).await;
     assert_eq!(harness.launches(), 0);
 }
 

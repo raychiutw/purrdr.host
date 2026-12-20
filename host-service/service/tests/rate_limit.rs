@@ -111,7 +111,8 @@ async fn the_streak_resets_after_sixty_seconds_without_failures() {
     assert!(clock.delays_ms().is_empty());
 }
 
-#[tokio::test]
+// 暫停的 tokio 時鐘:sleep 只是讓出執行權給排隊中的 task、虛擬時間快轉,不靠真實時間湊(#354)。
+#[tokio::test(start_paused = true)]
 async fn at_most_two_run_at_once_and_only_beyond_sixteen_queued_are_throttled() {
     let clock = FakeClock::new();
     let limiter = Arc::new(clock.limiter(AttemptLimiterConfig::default()));
@@ -151,7 +152,8 @@ async fn at_most_two_run_at_once_and_only_beyond_sixteen_queued_are_throttled() 
     assert_eq!((throttled, succeeded), (2, 18));
 }
 
-#[tokio::test]
+// 暫停的 tokio 時鐘:sleep 只是讓出執行權給排隊中的 task、虛擬時間快轉,不靠真實時間湊(#354)。
+#[tokio::test(start_paused = true)]
 async fn attempts_that_give_up_while_queued_free_their_place_in_the_queue() {
     // 排隊中的請求被取消(客戶端斷線、逾時,handler 的 future 被丟掉)不能讓排隊計數永遠偏高,否則累積滿 16 個之後所有人都被擋。
     let clock = FakeClock::new();

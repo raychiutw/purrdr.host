@@ -114,6 +114,8 @@ pub(crate) struct ServiceContext {
     pub question_confirmation_wait: std::time::Duration,
     /// 這個程序裡撤銷的裝置 ID;連線收到自己的就主動關閉。
     pub revocations: tokio::sync::broadcast::Sender<String>,
+    /// 背景工作的完成訊號(#354);連線結束時記一筆 `connection_closed`。
+    pub work_signal: crate::work_signal::WorkSignal,
     /// 中繼模式(#219):查狀態、設定或移除配對後通知監督者。
     pub relay: crate::relay::RelayControl,
     /// 純中繼配對的全域猜碼限流(ADR-0030)。
@@ -402,7 +404,9 @@ async fn websocket(State(context): State<ServiceContext>, headers: HeaderMap, up
     };
     tokio::spawn(async move {
         if let Ok(socket) = upgraded.await {
+            let signal = context.work_signal.clone();
             connection::serve(crate::transport::websocket(socket), context, device_token, transport).await;
+            signal.mark(crate::work_signal::MarkKind::ConnectionClosed);
         }
     });
     response.map(Body::new)

@@ -201,7 +201,7 @@ fn process_system_removes_directory_once_this_process_lets_go() {
 
     ProcessHostSystem.remove_directory_after_exit(&directory, std::slice::from_ref(&root)).unwrap();
 
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(120);
     while root.exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(200));
     }

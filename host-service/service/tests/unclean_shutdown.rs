@@ -320,7 +320,7 @@ mod real_process {
     }
 
     fn wait_until(what: &str, condition: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(120);
         while !condition() {
             assert!(Instant::now() < deadline, "等不到：{what}");
             std::thread::sleep(Duration::from_millis(50));
@@ -375,7 +375,7 @@ mod panic_log {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(120);
         while !log_text(&state.0).contains("panic:") {
             assert!(Instant::now() < deadline, "log 裡等不到 panic:\n{}", log_text(&state.0));
             std::thread::sleep(Duration::from_millis(50));

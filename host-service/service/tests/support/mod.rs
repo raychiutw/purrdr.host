@@ -98,6 +98,8 @@ struct FakeHerdrState {
     replies: Mutex<HashMap<String, (Value, Duration)>>,
     requests: Mutex<Vec<Value>>,
     subscriptions: Mutex<Vec<Subscription>>,
+    /// 推給訂閱的事件行數(`push_event` 真的送出去的);觀察者每收到一行就處理一個事件。
+    delivered_lines: std::sync::atomic::AtomicUsize,
     /// method → 只回一次的回應(先進先出，用完回到 `replies`)。
     once: Mutex<HashMap<String, std::collections::VecDeque<Value>>>,
     /// 畫面腳本:`pane.read` 回第(已收到的 send_keys／send_text 次數)張，超過就停在最後一張。
@@ -175,6 +177,7 @@ impl FakeHerdr {
             replies: Mutex::new(replies.into_iter().map(|(method, reply, delay)| (method.to_owned(), (reply, delay))).collect()),
             requests: Mutex::new(Vec::new()),
             subscriptions: Mutex::new(Vec::new()),
+            delivered_lines: std::sync::atomic::AtomicUsize::new(0),
             once: Mutex::new(HashMap::new()),
             screens: Mutex::new(Vec::new()),
             holds: Mutex::new(HashMap::new()),
@@ -228,9 +231,15 @@ impl FakeHerdr {
     pub fn push_event(&self, line: Value) {
         for subscription in self.shared.subscriptions.lock().unwrap().iter() {
             if subscription.wants(&line) {
+                self.shared.delivered_lines.fetch_add(1, Ordering::SeqCst);
                 let _ = subscription.pushes.send(Push::Line(line.clone()));
             }
         }
+    }
+
+    /// 推給訂閱的事件行數(送出端的計數;觀察者端對應的是 `MarkKind::HerdrLine`,兩邊都以「行」計、一對一)。
+    pub fn delivered_lines(&self) -> u64 {
+        self.shared.delivered_lines.load(Ordering::SeqCst) as u64
     }
 
     /// 最後一次被接受的訂閱內容(類型, pane),依請求順序。
@@ -266,9 +275,9 @@ impl FakeHerdr {
             .count()
     }
 
-    /// 等到條件成立(最多 10 秒)。
+    /// 等到條件成立。逾時只是「卡死」的保險(給很寬的 2 分鐘,CI 負載下也不會誤判);行為上的時間不在這裡斷言(#354)。
     pub async fn wait_until(&self, condition: impl Fn(&FakeHerdr) -> bool) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
         while !condition(self) {
             assert!(tokio::time::Instant::now() < deadline, "等假 herdr 的狀態逾時");
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -282,9 +291,12 @@ async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(stream: S, shared: 
     let (pushes, mut pushed) = tokio::sync::mpsc::unbounded_channel();
     let mut pushes = Some(pushes);
     let mut line = String::new();
+    // 被 `hold_next` 卡住的請求:只有它的回覆等閘門,這條連線的推送照常送出(閘門放行後才接著處理它)。
+    // 卡住期間不讀下一個請求,維持同一條連線上依序回覆。
+    let mut held: Option<(Value, tokio::sync::oneshot::Receiver<()>)> = None;
     loop {
         tokio::select! {
-            read = reader.read_line(&mut line) => {
+            read = reader.read_line(&mut line), if held.is_none() => {
                 if read.unwrap_or(0) == 0 {
                     return;
                 }
@@ -292,37 +304,19 @@ async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(stream: S, shared: 
                 line.clear();
                 shared.requests.lock().unwrap().push(request.clone());
                 let method = request["method"].as_str().unwrap_or_default();
-                let held = shared.holds.lock().unwrap().get_mut(method).and_then(std::collections::VecDeque::pop_front);
-                if let Some(held) = held {
-                    let _ = held.await;
-                }
-                if method == "pane.read"
-                    && let Some(text) = scripted_screen(&shared)
-                {
-                    let delay = shared.replies.lock().unwrap().get("pane.read").map_or(Duration::ZERO, |(_, delay)| *delay);
-                    tokio::time::sleep(delay).await;
-                    let mut reply = serde_json::json!({"result": {"type": "pane_read", "read": {"pane_id": "w1:pB", "source": "visible", "format": "text", "text": text, "truncated": false}}});
-                    reply["id"] = request["id"].clone();
-                    write_line(&mut writing, &reply).await;
+                let gate = shared.holds.lock().unwrap().get_mut(method).and_then(std::collections::VecDeque::pop_front);
+                if let Some(gate) = gate {
+                    held = Some((request, gate));
                     continue;
                 }
-                let once = shared.once.lock().unwrap().get_mut(method).and_then(std::collections::VecDeque::pop_front);
-                let Some((reply, delay)) = once.map(|reply| (reply, Duration::ZERO)).or_else(|| shared.replies.lock().unwrap().get(method).cloned()) else {
+                if !reply_to(&request, &shared, &mut writing, &mut pushes).await {
                     return;
-                };
-                tokio::time::sleep(delay).await;
-                let mut reply = reply;
-                let filters = (method == "events.subscribe").then(|| subscription_filters(&request["params"]));
-                if let Some(None) = filters {
-                    reply = serde_json::json!({"error": {"code": "invalid_request", "message": "invalid request: missing field `pane_id`"}});
                 }
-                reply["id"] = request["id"].clone();
-                write_line(&mut writing, &reply).await;
-                if let Some(Some(filters)) = filters
-                    && reply.get("result").is_some()
-                    && let Some(pushes) = pushes.take()
-                {
-                    shared.subscriptions.lock().unwrap().push(Subscription { filters, pushes, ended: false });
+            }
+            _ = async { let (_, gate) = held.as_mut().unwrap(); let _ = gate.await; }, if held.is_some() => {
+                let (request, _) = held.take().unwrap();
+                if !reply_to(&request, &shared, &mut writing, &mut pushes).await {
+                    return;
                 }
             }
             Some(push) = pushed.recv() => match push {
@@ -331,6 +325,48 @@ async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(stream: S, shared: 
             },
         }
     }
+}
+
+/// 回應一個請求;回 false 表示這條連線該結束(沒有設定這個 method 的回應)。
+async fn reply_to<W: AsyncWrite + Unpin>(
+    request: &Value,
+    shared: &Arc<FakeHerdrState>,
+    writing: &mut W,
+    pushes: &mut Option<tokio::sync::mpsc::UnboundedSender<Push>>,
+) -> bool {
+    let method = request["method"].as_str().unwrap_or_default();
+    if method == "pane.read"
+        && let Some(text) = scripted_screen(shared)
+    {
+        let delay = shared.replies.lock().unwrap().get("pane.read").map_or(Duration::ZERO, |(_, delay)| *delay);
+        tokio::time::sleep(delay).await;
+        let mut reply = serde_json::json!({"result": {"type": "pane_read", "read": {"pane_id": "w1:pB", "source": "visible", "format": "text", "text": text, "truncated": false}}});
+        reply["id"] = request["id"].clone();
+        write_line(writing, &reply).await;
+        return true;
+    }
+    let once = shared.once.lock().unwrap().get_mut(method).and_then(std::collections::VecDeque::pop_front);
+    let Some((reply, delay)) = once
+        .map(|reply| (reply, Duration::ZERO))
+        .or_else(|| shared.replies.lock().unwrap().get(method).cloned())
+    else {
+        return false;
+    };
+    tokio::time::sleep(delay).await;
+    let mut reply = reply;
+    let filters = (method == "events.subscribe").then(|| subscription_filters(&request["params"]));
+    if let Some(None) = filters {
+        reply = serde_json::json!({"error": {"code": "invalid_request", "message": "invalid request: missing field `pane_id`"}});
+    }
+    reply["id"] = request["id"].clone();
+    write_line(writing, &reply).await;
+    if let Some(Some(filters)) = filters
+        && reply.get("result").is_some()
+        && let Some(pushes) = pushes.take()
+    {
+        shared.subscriptions.lock().unwrap().push(Subscription { filters, pushes, ended: false });
+    }
+    true
 }
 
 /// 畫面腳本目前該回的畫面;沒設腳本回 None。
@@ -421,6 +457,15 @@ impl TestClient {
         TestClient { stream, bridge: None }
     }
 
+    /// 一律直連(不看 `PURRDR_TEST_TRANSPORT`)。**暫停時鐘(`start_paused`)的測試只能用這個**:
+    /// 橋接是真的子行程、真的管線 I/O,暫停時鐘的 runtime 在等它時會把虛擬時間瞬間推進(逾時、心跳、期限
+    /// 都在真實回覆到達前就到了),結果取決於子行程的排程而不是被測行為。橋接只是位元組中繼,
+    /// 這些測試測的是主機服務自己的計時,與傳輸無關(`paused_time_guard.rs` 守住)。
+    pub async fn connect_in_process(service: &TestHostService) -> TestClient {
+        let tcp = TcpStream::connect(service.local_addr()).await.expect("連上主機服務");
+        TestClient::handshake(service, Some(&service.device_token), Box::new(tcp), None).await
+    }
+
     /// 帶這個主機服務預先配對好的(可寫入)裝置權杖。
     pub async fn connect(service: &TestHostService) -> TestClient {
         TestClient::connect_with_token(service, Some(&service.device_token)).await
@@ -488,9 +533,9 @@ impl TestClient {
         self.stream.send(Message::text(text.to_owned())).await.unwrap();
     }
 
-    /// 下一個文字訊息(JSON)。
+    /// 下一個文字訊息(JSON);逾時只是「卡死」的保險,給很寬(60 秒),負載下不會誤判(#354)。
     pub async fn receive(&mut self) -> Value {
-        self.receive_within(Duration::from_secs(10)).await
+        self.receive_within(Duration::from_secs(60)).await
     }
 
     /// 下一個文字訊息(JSON),最多等 `limit`。
@@ -538,6 +583,33 @@ pub struct TestHostService {
 impl TestHostService {
     pub fn local_addr(&self) -> SocketAddr {
         self.service.local_addr()
+    }
+
+    /// 觀察者已處理完 herdr 的訂閱成功(一筆 `Event`);之後推的事件才是「測試推的事件」(#354)。
+    pub async fn observer_subscribed(&self) {
+        self.work_signal().reached(purrdr_host_service::work_signal::RootKind::Event, 1).await;
+    }
+
+    /// 請求驅動的背景送出(用量通知等)都做完:派出動作在回覆之前,所以收到回覆之後等這個就夠(#354)。
+    pub async fn background_sends_settled(&self) {
+        self.work_signal()
+            .idle(purrdr_host_service::work_signal::RootKind::RequestedUsageNotification)
+            .await;
+    }
+
+    /// FakeHerdr 送出的每一行,觀察者的事件追蹤端都讀進來處理了(行數對行數),
+    /// 而且它們產生的事件(含因此重新訂閱的 `Subscribed`、`Lost`)連同派出去的推播與用量查詢都做完(#354)。
+    /// 不推測「事件數」:事件的 guard 在追蹤端產生事件時就開始,所以「已產生、還沒處理」一定算進行中。
+    pub async fn observer_caught_up(&self, herdr: &FakeHerdr) {
+        use purrdr_host_service::work_signal::{MarkKind, RootKind};
+        let signal = self.work_signal();
+        signal.reached(MarkKind::HerdrLine, herdr.delivered_lines()).await;
+        signal.settled(RootKind::Event, 0).await;
+    }
+
+    /// 主機服務背景工作的完成訊號(#354):觸發之後等它「做完了」再斷言「沒有送出」,不靠 sleep。
+    pub fn work_signal(&self) -> purrdr_host_service::work_signal::WorkSignal {
+        self.service.work_signal()
     }
 
     pub fn store(&self) -> DeviceStore {
@@ -1027,6 +1099,7 @@ async fn start_service_with_codex_live(
         codex_live,
         relay,
         agent_setup: None,
+        work_signal: Default::default(),
     })
     .await
     .expect("啟動主機服務");
@@ -1199,6 +1272,7 @@ async fn start_agent_setup_service(
         codex_live: CodexLiveOptions::default(),
         relay: purrdr_host_service::relay::RelayRuntime::default(),
         agent_setup: Some(executor),
+        work_signal: Default::default(),
     })
     .await
     .expect("啟動主機服務");

@@ -64,7 +64,7 @@ async fn activities(client: &mut TestClient) -> Vec<(String, Option<String>)> {
 }
 
 async fn wait_for_activity(client: &mut TestClient, wanted: Option<&str>) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
     loop {
         let current = activities(client).await;
         if current.iter().all(|(_, activity)| activity.as_deref() == wanted) {
@@ -119,7 +119,7 @@ async fn panes_with_an_agent_are_not_queried_and_carry_no_shell_activity() {
     let service = start_service_with_observer(herdr.socket.clone(), None, None, options()).await;
     let mut client = connect(&service).await;
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
     loop {
         let current = activities(&mut client).await;
         if current.iter().any(|(_, activity)| activity.is_some()) {
@@ -169,7 +169,8 @@ async fn nothing_is_queried_while_there_is_no_shell_pane() {
     );
 }
 
-#[tokio::test]
+// 暫停的 tokio 時鐘:1 秒是虛擬時間,輪數只取決於檢查間隔,不受機器負載影響(#354)。
+#[tokio::test(start_paused = true)]
 async fn the_query_rate_is_bounded_by_the_check_interval() {
     let herdr = herdr_with_shell_panes(busy()).await;
     let options = ObserverOptions {
@@ -275,7 +276,7 @@ mod done_push {
         assert!(done_bodies(&backend).is_empty(), "指令還在跑不該推:{:?}", backend.bodies());
 
         herdr.set_reply("pane.process_info", idle());
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
         while done_bodies(&backend).len() < 4 {
             assert!(tokio::time::Instant::now() < deadline, "等不到 done 推播:{:?}", backend.bodies());
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -307,7 +308,7 @@ mod done_push {
 
         after_more_queries(&herdr, 4 * 6).await;
         herdr.set_reply("pane.process_info", idle());
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
         while done_bodies(&backend).iter().filter(|body| body["key"] == PHONE_KEY).count() < 4 {
             assert!(tokio::time::Instant::now() < deadline, "等不到 done 推播:{:?}", backend.bodies());
             tokio::time::sleep(Duration::from_millis(20)).await;

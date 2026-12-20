@@ -391,13 +391,10 @@ async fn dropping_the_connection_mid_upload_removes_the_temporary_file() {
 
     drop(client);
 
-    for _ in 0..50 {
-        if Fixture::names(&folder).is_empty() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    // 等明確條件(暫存檔被清掉)成立,不設牆鐘期限:卡住由 CI 的 timeout 擋(#354)。
+    while !Fixture::names(&folder).is_empty() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("連線結束後暫存檔還在:{:?}", Fixture::names(&folder));
 }
 
 // ---- 資料夾存取規則 ----

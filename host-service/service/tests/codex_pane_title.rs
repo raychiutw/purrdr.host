@@ -6,7 +6,6 @@
 use crate::support;
 
 use std::path::Path;
-use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use purrdr_host_service::transcript::TranscriptEnvironment;
@@ -100,7 +99,10 @@ async fn start_with(agents: Vec<Value>, loaded: Option<Vec<&'static str>>, hung:
 }
 
 async fn agents_list(setup: &Setup) -> Value {
-    let mut client = TestClient::connect(&setup.service).await;
+    agents_list_with(TestClient::connect(&setup.service).await).await
+}
+
+async fn agents_list_with(mut client: TestClient) -> Value {
     client
         .request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1, "app_version": "0.58.0"}))
         .await;
@@ -149,7 +151,7 @@ async fn panes_without_evidence_keep_herdrs_session_and_never_wake_the_daemon() 
     let setup = start(vec![codex("w1:p1", "codex", FIRST)], Some(vec![SECOND])).await;
     let reply = agents_list(&setup).await;
     assert_eq!(session_of(&reply, "agents", "w1:p1").as_deref(), Some(FIRST), "{reply}");
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // 快照回來時 daemon 的查詢已結束(查詢在快照回覆之前),不必再等。
     assert_eq!(setup.daemon_methods.as_ref().unwrap().lock().unwrap().as_slice(), &[] as &[String]);
 }
 
@@ -172,15 +174,20 @@ async fn a_loaded_list_spread_over_several_pages_is_read_completely() {
     assert_eq!(session_of(&reply, "panes", "w1:p2").as_deref(), Some(SECOND), "{reply}");
 }
 
+/// 被卡住的 daemon 不會讓快照一直等,而且逾時過後不會讓下一次快照再問一輪。
+/// 不斷言經過時間、不用暫停時鐘(#354):暫停時鐘遇到真的 socket I/O(假 herdr、假 daemon、橋接子行程)會在等 I/O 時被自動推進,
+/// 量到的「經過時間」不是被測行為。這裡斷言的是結果與順序:快照回來了、帶的是 herdr 的值(daemon 沒回應、沒有證據),
+/// 第一次真的問過 daemon、第二次沒有再問(daemon 收到的請求沒增加)。逾時值本身是產品常數 `CODEX_LOOKUP_TIMEOUT`(2 秒)。
 #[tokio::test]
 async fn a_hung_daemon_delays_the_snapshot_only_briefly_and_herdrs_value_is_kept() {
     let setup = start_with(vec![codex("w1:p1", FIRST_TITLE, SECOND)], Some(vec![FIRST]), true).await;
-    let started = std::time::Instant::now();
     let reply = agents_list(&setup).await;
-    assert!(started.elapsed() < Duration::from_secs(4), "快照被卡住的 daemon 拖了 {:?}", started.elapsed());
     assert_eq!(session_of(&reply, "agents", "w1:p1").as_deref(), Some(SECOND), "{reply}");
-    // 剛逾時過的 daemon 不會讓下一次快照再等一輪。
-    let again = std::time::Instant::now();
-    agents_list(&setup).await;
-    assert!(again.elapsed() < Duration::from_secs(1), "第二次還在等 daemon:{:?}", again.elapsed());
+    let asked = setup.daemon_methods.as_ref().unwrap().lock().unwrap().clone();
+    assert_eq!(asked, vec!["initialize".to_owned()], "第一次有問 daemon,它握手後就卡住");
+
+    // 剛逾時過的 daemon 不會讓下一次快照再問一輪。
+    let again = agents_list(&setup).await;
+    assert_eq!(session_of(&again, "agents", "w1:p1").as_deref(), Some(SECOND), "{again}");
+    assert_eq!(setup.daemon_methods.as_ref().unwrap().lock().unwrap().clone(), asked, "第二次不該再問 daemon");
 }

@@ -159,26 +159,35 @@ impl UsageNotifier {
 pub(crate) struct UsageNotifications {
     home: Option<PathBuf>,
     notifier: Arc<Mutex<UsageNotifier>>,
+    signal: crate::work_signal::WorkSignal,
 }
 
 impl UsageNotifications {
-    pub fn new(home: Option<PathBuf>) -> Self {
+    pub fn new(home: Option<PathBuf>, signal: crate::work_signal::WorkSignal) -> Self {
         UsageNotifications {
             home,
             notifier: Arc::default(),
+            signal,
         }
     }
 
     /// 對一批讀數發通知;沒有家目錄或讀數是空的時什麼都不做。
-    pub fn send(&self, readings: Vec<Reading>) {
+    /// `parent` 是這次通知所屬的工作(做完一輪的用量查詢);請求驅動、沒有父工作時給 `None`,自成一個根。
+    pub fn send(&self, readings: Vec<Reading>, parent: Option<&crate::work_signal::Work>) {
         let Some(home) = self.home.clone() else { return };
         if readings.is_empty() {
             return;
         }
         let notifier = self.notifier.clone();
+        // 背景送出做完才算完成(#354):guard 在派出前就開始。
+        let work = match parent {
+            Some(parent) => parent.child(crate::work_signal::ChildKind::UsageNotification),
+            None => self.signal.begin(crate::work_signal::RootKind::RequestedUsageNotification),
+        };
         tokio::task::spawn_blocking(move || {
             let mut notifier = notifier.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             notifier.notify(&home, &mut HttpPushTransport::default(), &readings);
+            work.finish();
         });
     }
 }

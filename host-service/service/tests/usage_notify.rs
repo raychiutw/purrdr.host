@@ -108,9 +108,10 @@ async fn each_group_and_period_is_its_own_notification() {
     harness.read_usage().await;
 
     harness.backend.wait_for_bodies(4);
+    harness.service.background_sends_settled().await;
     let mut sent: Vec<(String, u64, u64)> = harness
         .backend
-        .bodies_after_settling()
+        .bodies_settled()
         .iter()
         .map(|body| {
             (
@@ -144,7 +145,8 @@ async fn a_number_that_drops_and_climbs_again_is_not_sent_twice() {
     harness.write_quota(&[("gemini-5h", 86.0, Some(FAR_FUTURE))]);
     harness.read_usage().await;
 
-    assert_eq!(harness.backend.bodies_after_settling().len(), 1);
+    harness.service.background_sends_settled().await;
+    assert_eq!(harness.backend.bodies().len(), 1);
 }
 
 #[tokio::test]
@@ -154,7 +156,8 @@ async fn a_bucket_without_a_reset_time_sends_nothing() {
 
     harness.read_usage().await;
 
-    assert!(harness.backend.bodies_after_settling().is_empty());
+    harness.service.background_sends_settled().await;
+    assert!(harness.backend.bodies().is_empty());
 }
 
 #[tokio::test]
@@ -166,7 +169,8 @@ async fn groups_with_different_reset_times_do_not_make_each_other_resend() {
 
     harness.read_usage().await;
 
-    assert_eq!(harness.backend.bodies_after_settling().len(), 2);
+    harness.service.background_sends_settled().await;
+    assert_eq!(harness.backend.bodies().len(), 2);
 }
 
 #[tokio::test]
@@ -176,7 +180,8 @@ async fn below_the_first_threshold_sends_nothing() {
 
     harness.read_usage().await;
 
-    assert!(harness.backend.bodies_after_settling().is_empty());
+    harness.service.background_sends_settled().await;
+    assert!(harness.backend.bodies().is_empty());
 }
 
 #[tokio::test]
@@ -186,17 +191,17 @@ async fn an_old_backend_that_rejects_antigravity_is_not_asked_again() {
     harness.write_quota(&[("gemini-5h", 85.0, Some(FAR_FUTURE))]);
 
     harness.read_usage().await;
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    harness.service.background_sends_settled().await;
     let rejected_after_first_read = harness.backend.rejected_bodies().len();
     harness.read_usage().await;
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    harness.service.background_sends_settled().await;
 
     assert!(rejected_after_first_read >= 1);
     assert_eq!(harness.backend.rejected_bodies().len(), rejected_after_first_read, "已知不認得，不再重送");
     assert!(harness.backend.bodies().is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_service_no_longer_polls_usage_on_a_timer() {
     let home = tempfile::tempdir().unwrap();
     let backend = FakePushBackend::start();
@@ -209,9 +214,11 @@ async fn the_service_no_longer_polls_usage_on_a_timer() {
     std::fs::write(directory.join("usage.json"), json!({"captured_at": 1, "status_line_input": input}).to_string()).unwrap();
     write_quota(home.path(), &[("gemini-5h", 99.0, Some(FAR_FUTURE))]);
     let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
-    let _service = start_service_with_observer(herdr.socket.clone(), None, Some(home.path().to_owned()), ObserverOptions::default()).await;
+    let service = start_service_with_observer(herdr.socket.clone(), None, Some(home.path().to_owned()), ObserverOptions::default()).await;
 
+    // 暫停的時鐘:1.5 秒是虛擬時間,若還有計時器就一定會在這段時間內觸發。
     tokio::time::sleep(Duration::from_millis(1500)).await;
+    service.background_sends_settled().await;
 
     assert!(backend.bodies().is_empty(), "沒有人查用量就不該有用量通知:{:?}", backend.bodies());
 }
@@ -262,9 +269,12 @@ async fn a_round_of_another_agent_does_not_read_the_antigravity_file() {
     let backend = FakePushBackend::start();
     pair_home(home.path(), "phone", &backend.endpoint(), KEY);
     write_quota(home.path(), &[("gemini-5h", 85.0, Some(FAR_FUTURE))]);
-    let (herdr, _service) = observing_antigravity_round(home.path()).await;
+    let (herdr, service) = observing_antigravity_round(home.path()).await;
+    service.observer_subscribed().await;
 
     finish_round(&herdr, "pi", "w1:pA");
 
-    assert!(backend.bodies_after_settling().is_empty());
+    // FakeHerdr 送出的事件都處理完、派出去的用量查詢與通知都做完(不手寫事件數,#354)。
+    service.observer_caught_up(&herdr).await;
+    assert!(backend.bodies().is_empty());
 }
