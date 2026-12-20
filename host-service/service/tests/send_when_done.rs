@@ -348,8 +348,8 @@ async fn the_observer_resubscribes_after_herdr_ends_the_subscription() {
     herdr.wait_until(|herdr| prompts(herdr).len() == 1).await;
 }
 
-/// 重新訂閱的空檔(#354):pane 新增的事件行已處理、重新訂閱的 snapshot 還沒回,`Event` 不能是「閒置」,
-/// 否則 `observer_caught_up` 會在之後的 `Subscribed` 處理完之前就成立。snapshot 用 `hold_next` 卡住,順序完全由測試決定。
+/// 重新訂閱的空檔(#354):pane 新增的事件行已處理、重新訂閱的 events.subscribe 還沒回,`Event` 不能是「閒置」,
+/// 否則 `observer_caught_up` 會在之後的 `Subscribed` 處理完之前就成立。snapshot 用 `hold_next("events.subscribe")` 卡住,順序完全由測試決定。
 #[tokio::test]
 async fn caught_up_does_not_settle_while_a_resubscription_is_pending() {
     let herdr = herdr().await;
@@ -363,15 +363,17 @@ async fn caught_up_does_not_settle_while_a_resubscription_is_pending() {
         },
     )
     .await;
-    service.observer_subscribed().await;
     let signal = service.work_signal();
+    // 起動時的訂閱與它觸發的重新訂閱(錄製的 snapshot 與訂閱的 pane 不同)都處理完,才是穩定的起點;
+    // 只等第一個 `Subscribed` 的話,hold 會被起動時那次重新訂閱的 snapshot 用掉(那條請求被卡到 herdr 用戶端的 10 秒逾時)。
+    signal.settled(RootKind::Event, 1).await;
     let handled_before = signal.finished(RootKind::Event);
 
-    let gate = herdr.hold_next("session.snapshot");
+    let gate = herdr.hold_next("events.subscribe");
     herdr.push_event(json!({"event": "pane_created", "data": {"pane": {"pane_id": "w1:pZ"}, "workspace_id": "w1"}}));
     signal.reached(MarkKind::HerdrLine, 1).await;
 
-    // 事件行處理完了(它觸發重新訂閱),但重新訂閱還卡在 snapshot:還有一個 `Subscribed` 沒處理。
+    // 事件行處理完了(它觸發重新訂閱),但重新訂閱還卡在 events.subscribe:還有一個 `Subscribed` 沒處理。
     assert_eq!(signal.in_flight(RootKind::Event), 1, "重新訂閱的空檔要算進行中");
     assert_eq!(signal.finished(RootKind::Event), handled_before);
 
