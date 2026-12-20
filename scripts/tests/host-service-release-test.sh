@@ -69,6 +69,12 @@ printf '%s' "$publish_block" | grep -q 'host-service-release-tags.sh' || fail "�
 printf '%s' "$publish_block" | grep -q 'host-service-latest.sh' || fail "公開前要用 host-service-latest.sh 重算 latest"
 printf '%s' "$publish_block" | grep -q -- '--latest="\$latest"' || fail "gh release edit 要用重算後的 latest"
 
+# 版號只增不減(#368):version job 與公開前都要呼叫 host-service-beta.sh guard,拿掉就紅。
+version_block="$(sed -n '/^  version:/,/^  build:/p' "$workflow")"
+printf '%s' "$version_block" | grep -q 'host-service-beta.sh guard' || fail "version job 要呼叫 host-service-beta.sh guard(版號只增不減)"
+prepare_block="$(sed -n '/name: 準備 Release 檔案與說明/,/name: 公開 Release/p' "$workflow" | sed -n '1,/gh release view/p')"
+printf '%s' "$prepare_block" | grep -q 'host-service-beta.sh guard' || fail "建立 Release 前要再呼叫一次 guard(版號只增不減)"
+
 # workflow 結構：觸發條件、試跑不上傳。
 python3 - "$workflow" <<'PY' || failures=$((failures + 1))
 import sys

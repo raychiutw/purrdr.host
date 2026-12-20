@@ -13,6 +13,8 @@ name: 主機服務 Release
 #     建置前把 Cargo.toml／Cargo.lock 的版號改成 beta 版號(scripts/host-service-set-version.sh),執行檔回報的版本才會與 tag 一致;
 #     發完只留最近 20 個 beta(scripts/host-service-beta.sh prune),絕不刪正式版。release/* 不發 beta。
 # 同時發行的處理(raychiutw/purrdr.host#273):
+#   版號只增不減(raychiutw/purrdr.host#368):version job 與公開前各以 `scripts/host-service-beta.sh guard` 檢查,
+#     發行的版號不得低於已發布的最大版號(正式版與 beta 基底一起比;`release/*` 修正版只比同一條 主.次 線),倒退就失敗。
 #   版號:beta 序號取 run_number,兩個 run 同時算版號也不會撞號;正式版的版號來自 Cargo.toml,撞號(同版本已存在)就失敗、不覆蓋。
 #   發行:序列化在 publish job 的 concurrency(正式版與 beta 分群組,見該處註解),一個接一個發。
 #   較舊的 beta:run_number 較小的 beta 若排到後面才發(先被較新的 run 搶先公開),publish 發現同基底已有更高序號的 beta 公開,
@@ -87,6 +89,10 @@ jobs:
             # 已公開的同基底最大序號 + 1 更大時取後者(整個 run 重跑時不上調,交給 superseded 跳過)。
             version="$(scripts/host-service-release-tags.sh | scripts/host-service-beta.sh next "$current" "$RUN_NUMBER" "$RUN_ATTEMPT")"
             echo "beta 版號:$version" >&2
+          fi
+          # 版號只增不減(#368):發行的版號不得低於已發布的最大版號(正式版與 beta 基底一起比),倒退就在這裡失敗、不建置。
+          if [ "$(echo "$decision" | sed -n 's/^release=//p')" = true ]; then
+            scripts/host-service-release-tags.sh | scripts/host-service-beta.sh guard "$version" "$REF_NAME"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
@@ -344,12 +350,15 @@ jobs:
         if: steps.superseded.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          REF_NAME: ${{ github.ref_name }}
           VERSION: ${{ needs.version.outputs.version }}
           DRY_RUN: ${{ needs.version.outputs.dry_run }}
           CHANNEL: ${{ needs.version.outputs.channel }}
         run: |
           set -euo pipefail
           tag="host-service-v$VERSION"
+          # 建置與簽章期間別的 run 可能已公開更高的版本:公開前以最新的清單再守一次版號只增不減(#368)。
+          scripts/host-service-release-tags.sh | scripts/host-service-beta.sh guard "$VERSION" "$REF_NAME"
           cp host-service/install/install.sh host-service/install/install.ps1 dist/
           (cd dist && sha256sum purrdr-host-service-* > SHA256SUMS && cat SHA256SUMS)
           expected=6   # 5 個壓縮檔 + SHA256SUMS(安裝腳本另計)
