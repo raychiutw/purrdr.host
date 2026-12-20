@@ -14,7 +14,7 @@ name: 主機服務 Release
 #     發完只留最近 20 個 beta(scripts/host-service-beta.sh prune),絕不刪正式版。release/* 不發 beta。
 # 同時發行的處理(raychiutw/purrdr.host#273):
 #   版號只增不減(raychiutw/purrdr.host#368):version job 與公開前各以 `scripts/host-service-beta.sh guard` 檢查,
-#     發行的版號不得低於已發布的最大版號(正式版與 beta 基底一起比;`release/*` 修正版只比同一條 主.次 線),倒退就失敗。
+#     發行的版號不得低於已發布的最大版號(正式版與 beta 基底一起比;所有分支(含 `release/*`)一律比全域最大版號,見 ADR-0034),倒退就失敗。
 #   版號:beta 序號取 run_number,兩個 run 同時算版號也不會撞號;正式版的版號來自 Cargo.toml,撞號(同版本已存在)就失敗、不覆蓋。
 #   發行:序列化在 publish job 的 concurrency(正式版與 beta 分群組,見該處註解),一個接一個發。
 #   較舊的 beta:run_number 較小的 beta 若排到後面才發(先被較新的 run 搶先公開),publish 發現同基底已有更高序號的 beta 公開,
