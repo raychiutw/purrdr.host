@@ -28,7 +28,8 @@ use tokio::sync::watch;
 /// 一次等待的上限(卡死保險)。
 pub const WAIT_LIMIT: Duration = Duration::from_secs(120);
 
-/// 完成次數的標籤(讀取端用):每個 [`RootKind`]、[`ChildKind`]、[`MarkKind`] 都對應一個。
+/// 完成次數的標籤(讀取端用):每個 [`RootKind`]、[`ChildKind`]、[`MarkKind`] **各對應自己獨有的一個**(一對一、不共用),
+/// 所以 `finished`／`aborted`／`reached` 讀到的數字永遠只屬於那一種工作,不會把根與子的次數加在一起。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum WorkKind {
     Event,
@@ -36,7 +37,10 @@ pub enum WorkKind {
     ShellCheck,
     Push,
     UsageRound,
+    /// 由用量查詢衍生的用量通知([`ChildKind::UsageNotification`])。
     UsageNotification,
+    /// 請求直接觸發的用量通知([`RootKind::RequestedUsageNotification`])。
+    RequestedUsageNotification,
     ShellOutput,
     ShellTrack,
     ConnectionClosed,
@@ -57,7 +61,8 @@ pub enum RootKind {
     /// 登入 Shell 記後代程序的一輪。
     ShellTrack,
     /// **既是根也是子的種類**(用量通知):由「做完一輪的用量查詢」衍生時是 [`ChildKind::UsageNotification`](算在那一輪的根底下),
-    /// 由請求(app 問方案用量)直接觸發時沒有父工作,就以這個根開始。兩者完成次數共用標籤 `WorkKind::UsageNotification`;
+    /// 由請求(app 問方案用量)直接觸發時沒有父工作,就以這個根開始。
+    /// 兩者的完成與中止次數**各有自己的標籤**(`WorkKind::UsageNotification`／`WorkKind::RequestedUsageNotification`),不會加總;
     /// 請求驅動的測試等 `idle(RootKind::RequestedUsageNotification)`。
     RequestedUsageNotification,
 }
@@ -91,7 +96,7 @@ impl From<RootKind> for WorkKind {
             RootKind::ShellCheck => WorkKind::ShellCheck,
             RootKind::ShellOutput => WorkKind::ShellOutput,
             RootKind::ShellTrack => WorkKind::ShellTrack,
-            RootKind::RequestedUsageNotification => WorkKind::UsageNotification,
+            RootKind::RequestedUsageNotification => WorkKind::RequestedUsageNotification,
         }
     }
 }
@@ -430,6 +435,19 @@ mod tests {
             ),
             (0, 2, 0)
         );
+    }
+
+    /// 同一種工作可以是根也可以是子(用量通知):兩種各有自己的標籤,次數不會加在一起。
+    #[tokio::test]
+    async fn a_kind_that_is_both_root_and_child_keeps_separate_counts() {
+        let signal = WorkSignal::default();
+        signal.begin(RootKind::RequestedUsageNotification).finish();
+        let round = signal.begin(RootKind::Event);
+        round.child(ChildKind::UsageNotification).finish();
+        round.finish();
+        assert_eq!(signal.finished(RootKind::RequestedUsageNotification), 1);
+        assert_eq!(signal.finished(ChildKind::UsageNotification), 1);
+        signal.reached(RootKind::RequestedUsageNotification, 1).await;
     }
 
     #[tokio::test]

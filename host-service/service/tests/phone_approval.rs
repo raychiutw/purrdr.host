@@ -559,17 +559,14 @@ async fn a_read_only_device_can_watch_but_cannot_answer() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_that_subscribes_later_sees_requests_that_are_still_waiting() {
     let fixture = Fixture::start().await;
+    // 先讓另一台裝置看著:它收到兩個 `agent_request.opened` 就代表主機服務登記好兩個請求了
+    // (以事件為條件,不輪詢、不重複建立裝置,也不靠 sleep 猜,#354);晚訂閱的那一台一次訂閱就看得到兩個。
+    let (mut watcher, _) = fixture.subscribed_device().await;
     let first = fixture.permission_request(json!({"command": "one"}), json!([])).await;
     let second = fixture.permission_request(json!({"command": "two"}), json!([])).await;
-
-    // 等主機服務登記好兩個請求:以訂閱的 pending 當條件輪詢,不靠 sleep 猜(#354)。
-    let (_device, pending) = loop {
-        let (device, pending) = fixture.subscribed_device().await;
-        if pending.len() >= 2 {
-            break (device, pending);
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    next_message_of_type(&mut watcher, "agent_request.opened").await;
+    next_message_of_type(&mut watcher, "agent_request.opened").await;
+    let (_device, pending) = fixture.subscribed_device().await;
 
     assert_eq!(pending.len(), 2);
     assert!(pending.iter().all(|request| request["kind"] == "permission"));
