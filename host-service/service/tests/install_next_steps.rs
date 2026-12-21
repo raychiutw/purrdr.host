@@ -14,7 +14,7 @@ fn install_command(https_port: Option<u16>, tailscale: Option<bool>) -> InstallC
     InstallCommand::Install {
         port: None,
         herdr_session: None,
-        https_port,
+        https_port: https_port.map(Some),
         assume_yes: false,
         json: false,
         auto_update: None,

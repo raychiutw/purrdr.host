@@ -1,4 +1,4 @@
-//! Tailscale 設定失敗的原因(錯誤種類名稱沿用安裝原本的 Tailscale 錯誤)。
+//! Tailscale 設定失敗的原因。
 
 /// `purrdr tailscale set|off` 失敗。
 #[derive(Debug, Clone, PartialEq, Eq)]

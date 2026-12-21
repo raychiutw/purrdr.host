@@ -11,6 +11,7 @@ mod command;
 mod command_alias;
 mod herdr_shortcut;
 mod replace_executable;
+pub(crate) mod service_config;
 pub(crate) use herdr_shortcut::herdr_config_file;
 pub mod interactive;
 mod location;
@@ -173,10 +174,10 @@ pub enum InstallCommand {
         /// `--port`;沒指定時依 `PURRDR_PORT`、上次安裝、預設值。
         port: Option<u16>,
         herdr_session: Option<String>,
-        /// 舊選項 `--https-port`:不再作用(HTTPS 位址改用 `purrdr tailscale set`);不合法的值當作沒指定。
-        https_port: Option<u16>,
+        /// 舊選項 `--https-port`:不再作用(HTTPS 位址改用 `purrdr tailscale set`);`Some(None)` 是沒給值或值不合法。
+        https_port: Option<Option<u16>>,
         assume_yes: bool,
-        /// `--json`:結果以單一 JSON 物件輸出到 stdout，隱含不詢問(但不算同意憑證公開)。
+        /// `--json`:結果以單一 JSON 物件輸出到 stdout，隱含不詢問。
         json: bool,
         /// `--auto-update`(`Some(true)`)／`--no-auto-update`(`Some(false)`)。
         auto_update: Option<bool>,
@@ -255,7 +256,7 @@ impl InstallCommand {
     fn parse_install(options: &[String]) -> Result<Self, String> {
         let (mut port, mut herdr_session, mut https_port, mut assume_yes, mut json) = (None, None, None, false, false);
         let (mut auto_update, mut add_to_path, mut tailscale): (Option<bool>, Option<bool>, Option<bool>) = (None, None, None);
-        // 成對開關互相矛盾時報錯，不靜默以後者為準。
+        // 成對開關互相矛盾時報錯，不靜默以後者為準(舊選項除外:它們沒有作用,不讓安裝失敗)。
         let pair = |slot: &mut Option<bool>, value: bool, on: &str, off: &str| match *slot {
             Some(earlier) if earlier != value => Err(format!("conflicting options: {on} and {off}")),
             _ => {
@@ -271,8 +272,8 @@ impl InstallCommand {
                     let text = value()?;
                     port = Some(text.parse().ok().filter(|port| *port != 0).ok_or_else(|| format!("invalid port: {text}"))?);
                 }
-                // 舊選項:值不合法也不讓安裝失敗(沒有作用,提示見 #419)。
-                "--https-port" => https_port = value()?.parse().ok().filter(|port| *port != 0),
+                // 舊選項:沒給值或值不合法也不讓安裝失敗(沒有作用,提示見 #419)。
+                "--https-port" => https_port = Some(remaining.next().and_then(|text| text.parse().ok()).filter(|port| *port != 0)),
                 "--session" => herdr_session = Some(value()?.clone()),
                 "--yes" => assume_yes = true,
                 "--json" => json = true,
@@ -280,8 +281,8 @@ impl InstallCommand {
                 "--no-auto-update" => pair(&mut auto_update, false, "--auto-update", "--no-auto-update")?,
                 "--path" => pair(&mut add_to_path, true, "--path", "--no-path")?,
                 "--no-path" => pair(&mut add_to_path, false, "--path", "--no-path")?,
-                "--tailscale" => pair(&mut tailscale, true, "--tailscale", "--no-tailscale")?,
-                "--no-tailscale" => pair(&mut tailscale, false, "--tailscale", "--no-tailscale")?,
+                "--tailscale" => tailscale = Some(true),
+                "--no-tailscale" => tailscale = Some(false),
                 other => return Err(format!("unknown argument: {other}")),
             }
         }
@@ -305,6 +306,8 @@ pub struct InstallOptions {
     pub requested: settings::RequestedSettings,
     /// 放下載的執行檔的資料夾。
     pub source_directory: PathBuf,
+    /// 帶了但不再作用的舊選項,原樣放進 `Installed`。
+    pub ignored_options: Vec<settings::IgnoredOption>,
 }
 
 /// 安裝前的計畫：照目前的設定安裝會是什麼樣子;唯讀，不改系統。
@@ -324,7 +327,7 @@ pub const LLMS_URL: &str = "https://raychiutw.github.io/purrdr/host-service/llms
 /// 安裝完成。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installed {
-    /// 沒能完成、但不影響安裝結果的項目(例如關掉換埠前的舊 HTTPS 埠)。
+    /// 沒能完成、但不影響安裝結果的項目(例如指令別名沒加成、Tailscale serve 還指到舊埠)。
     pub warnings: Vec<String>,
     /// 產生配對碼的指令(安裝好的執行檔 `pair`)。
     pub pair_command: String,
@@ -393,8 +396,13 @@ impl Installed {
         if self.short_name() {
             command_alias::NAME.to_owned()
         } else {
-            self.pair_command.strip_suffix(" pair").unwrap_or(&self.pair_command).to_owned()
+            self.executable_command()
         }
+    }
+
+    /// 安裝好的執行檔(完整路徑,必要時加引號);不依賴 PATH,`--json` 給腳本用。
+    pub(crate) fn executable_command(&self) -> String {
+        self.pair_command.strip_suffix(" pair").unwrap_or(&self.pair_command).to_owned()
     }
 
     /// 加入 PATH 的提醒與之後怎麼改設定。
@@ -583,10 +591,6 @@ impl ServiceLayout {
         self.directory().join("logs").join("host-service.log")
     }
 
-    fn config_file(&self) -> PathBuf {
-        self.directory().join("config.json")
-    }
-
     fn record_file(&self) -> PathBuf {
         self.directory().join("install.json")
     }
@@ -629,12 +633,21 @@ struct InstallRecord {
 }
 
 impl InstallRecord {
-    /// 舊版安裝設的 serve(沒設過時 None):HTTPS 埠、本機埠、HTTPS 位址。
-    fn legacy_serve(&self) -> Option<tailscale::setup::TailscaleRecord> {
-        self.serve_configured.unwrap_or(false).then(|| tailscale::setup::TailscaleRecord {
+    /// 舊版安裝設的 serve(沒設過時 None);紀錄沒有 HTTPS 位址時改用 `config.json` 的。
+    fn legacy_serve(&self, state_directory: &Path) -> Option<tailscale::setup::TailscaleRecord> {
+        if !self.serve_configured.unwrap_or(false) {
+            return None;
+        }
+        let https_address = self
+            .https_address
+            .clone()
+            .filter(|address| !address.is_empty())
+            .or_else(|| service_config::https_address(state_directory).ok().flatten())
+            .unwrap_or_default();
+        Some(tailscale::setup::TailscaleRecord {
             https_port: self.https_port.unwrap_or(tailscale::DEFAULT_HTTPS_PORT),
             port: self.port,
-            https_address: self.https_address.clone().unwrap_or_default(),
+            https_address,
         })
     }
 
@@ -670,17 +683,15 @@ fn enabled() -> bool {
     true
 }
 
-/// 主機服務讀取的設定檔 `config.json` 裡安裝管的欄位;其他欄位(`https_address` 等)不動。
-fn write_service_config(path: &Path, bridge_executable: Option<&str>) -> Result<(), InstallError> {
-    let mut config = match std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()) {
-        Some(serde_json::Value::Object(config)) => config,
-        _ => serde_json::Map::new(),
-    };
-    match bridge_executable {
-        Some(executable) => config.insert("bridge_executable".to_owned(), serde_json::Value::String(executable.to_owned())),
-        None => config.remove("bridge_executable"),
-    };
-    write_json(path, &config)
+/// `config.json` 裡安裝管的欄位(`bridge_executable`);其他欄位不動,檔案損毀就失敗。
+fn write_service_config(state_directory: &Path, bridge_executable: Option<&str>) -> Result<(), InstallError> {
+    service_config::update(state_directory, |config| {
+        match bridge_executable {
+            Some(executable) => config.insert("bridge_executable".to_owned(), serde_json::Value::String(executable.to_owned())),
+            None => config.remove("bridge_executable"),
+        };
+    })
+    .map_err(InstallError::Io)
 }
 
 /// 安裝與解除安裝主機服務。
@@ -730,8 +741,10 @@ impl<S: HostSystem> Installer<S> {
         let previous = self.read_record(&layout)?;
         let settings = settings::InstallSettings::from_options(&options.requested, previous.as_ref().map(InstallRecord::settings_snapshot));
         self.attempted = Some(settings.clone());
+        // config.json 損毀就在動任何東西之前失敗。
+        service_config::read(&layout.directory()).map_err(InstallError::Io)?;
         // 舊版安裝設的 serve 轉給 Tailscale 設定的紀錄,serve 與 HTTPS 位址不動。
-        if let Some(legacy_serve) = previous.as_ref().and_then(InstallRecord::legacy_serve) {
+        if let Some(legacy_serve) = previous.as_ref().and_then(|record| record.legacy_serve(&layout.directory())) {
             tailscale::setup::adopt_installer_serve(&layout.directory(), &legacy_serve).map_err(|error| InstallError::Io(error.to_string()))?;
         }
 
@@ -764,6 +777,19 @@ impl<S: HostSystem> Installer<S> {
             }
         };
         let mut warnings = Vec::new();
+        let pair_command = format!("{} pair", shell_quoted(&layout.executable(), self.environment.platform));
+        // 安裝不碰 Tailscale:serve 還指到舊本機埠時,提醒用 `tailscale set` 更新。
+        if let Some(setup) = tailscale::setup::recorded_setup(&layout.directory())
+            && setup.port != settings.port.value
+        {
+            warnings.push(format!(
+                "tailscale serve HTTPS {} still forwards to local port {}: run `{} tailscale set` to point it at {}",
+                setup.https_port,
+                setup.port,
+                pair_command.trim_end_matches(" pair"),
+                settings.port.value
+            ));
+        }
         let bridge_executable = bridge_executable(&layout, self.environment.platform, &mut self.system);
         if bridge_executable.is_none() {
             warnings.push(format!("the SSH bridge is not available: {} contains spaces", layout.executable().display()));
@@ -788,13 +814,13 @@ impl<S: HostSystem> Installer<S> {
         };
         Ok(Installed {
             warnings,
-            pair_command: format!("{} pair", shell_quoted(&layout.executable(), self.environment.platform)),
+            pair_command,
             bridge_executable,
             added_to_path: record.add_to_path,
             settings,
             herdr_shortcut,
             command_alias,
-            ignored_options: Vec::new(),
+            ignored_options: options.ignored_options.clone(),
         })
     }
 
@@ -810,7 +836,7 @@ impl<S: HostSystem> Installer<S> {
     }
 
     fn read_record(&self, layout: &ServiceLayout) -> Result<Option<InstallRecord>, InstallError> {
-        read_install_record(layout)
+        read_install_record(&layout.directory())
     }
 
     /// 安裝的每一步;`record` 隨時反映已做的變更，失敗時依它還原。
@@ -826,7 +852,7 @@ impl<S: HostSystem> Installer<S> {
             }
         }
         write_service_config(
-            &layout.config_file(),
+            &layout.directory(),
             bridge_executable(layout, self.environment.platform, &mut self.system).as_deref(),
         )?;
 
@@ -1028,30 +1054,26 @@ impl<S: HostSystem> Installer<S> {
     }
 }
 
-/// 安裝紀錄裡的本機埠;沒有安裝時 None。
+/// 安裝紀錄裡的本機埠;沒有安裝(或讀不到)時 None。
 pub(crate) fn installed_port(state_directory: &Path) -> Option<u16> {
-    read_record_file(state_directory).map(|record| record.port)
+    read_install_record(state_directory).ok().flatten().map(|record| record.port)
 }
 
-/// 舊版安裝設的 serve(HTTPS 埠、本機埠、HTTPS 位址);沒設過時 None。
-pub(crate) fn installed_serve(state_directory: &Path) -> Option<(u16, u16, String)> {
-    let record = read_record_file(state_directory)?.legacy_serve()?;
-    Some((record.https_port, record.port, record.https_address))
-}
-
-fn read_record_file(state_directory: &Path) -> Option<InstallRecord> {
-    serde_json::from_str(&std::fs::read_to_string(state_directory.join("install.json")).ok()?).ok()
+/// 舊版安裝設的 serve;沒設過(或讀不到紀錄)時 None。
+pub(crate) fn installed_serve(state_directory: &Path) -> Option<tailscale::setup::TailscaleRecord> {
+    read_install_record(state_directory).ok().flatten()?.legacy_serve(state_directory)
 }
 
 /// 讀安裝紀錄;沒有安裝時回 None。
-fn read_install_record(layout: &ServiceLayout) -> Result<Option<InstallRecord>, InstallError> {
-    let text = match std::fs::read_to_string(layout.record_file()) {
+fn read_install_record(state_directory: &Path) -> Result<Option<InstallRecord>, InstallError> {
+    let path = state_directory.join("install.json");
+    let text = match std::fs::read_to_string(&path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         result => result.map_err(InstallError::io)?,
     };
     serde_json::from_str(&text)
         .map(Some)
-        .map_err(|error| InstallError::Io(format!("{}: {error}", layout.record_file().display())))
+        .map_err(|error| InstallError::Io(format!("{}: {error}", path.display())))
 }
 
 async fn is_listening(port: u16) -> bool {

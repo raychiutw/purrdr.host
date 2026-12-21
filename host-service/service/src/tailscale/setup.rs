@@ -5,7 +5,6 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::{DEFAULT_HTTPS_PORT, OwnServe, PortUse, ServeStatus, Tailscale, TailscaleError, certificate_transparency_notice, https_address};
 use crate::install::InstallPlatform;
@@ -130,11 +129,11 @@ impl<S: HostSystem> TailscaleSetup<S> {
             PortUse::Free => false,
             PortUse::Ours { in_place } => in_place,
             PortUse::Taken(handlers) => {
-                let suggestion = tailscale.suggest_https_port(&mut self.system, port, own)?;
+                let available = tailscale.suggest_https_port(&mut self.system, port, own)?;
                 return Err(TailscaleError::ServePortTaken {
                     https_port,
                     handlers,
-                    available: suggestion.port.filter(|candidate| *candidate != https_port),
+                    available: available.filter(|candidate| *candidate != https_port),
                 });
             }
         };
@@ -185,6 +184,7 @@ impl<S: HostSystem> TailscaleSetup<S> {
         };
         match Tailscale::locate(&mut self.system, self.platform) {
             Ok(tailscale) => {
+                tailscale.ensure_running(&mut self.system)?;
                 let had_serve = !tailscale.https_handlers(&mut self.system, record.https_port)?.is_empty();
                 match tailscale.remove_serve(&mut self.system, record.https_port, record.port) {
                     Ok(()) => outcome.serve_removed = had_serve,
@@ -226,13 +226,7 @@ fn current_record(state_directory: &Path) -> Result<Option<TailscaleRecord>, Tai
     if let Some(record) = read_record(state_directory)? {
         return Ok(Some(record));
     }
-    Ok(
-        crate::install::installed_serve(state_directory).map(|(https_port, port, https_address)| TailscaleRecord {
-            https_port,
-            port,
-            https_address,
-        }),
-    )
+    Ok(crate::install::installed_serve(state_directory))
 }
 
 /// 目前的 Tailscale 設定(狀態顯示用);沒有設定時 None。
@@ -265,10 +259,6 @@ fn record_file(state_directory: &Path) -> PathBuf {
     state_directory.join("tailscale.json")
 }
 
-fn config_file(state_directory: &Path) -> PathBuf {
-    state_directory.join("config.json")
-}
-
 fn io_error(path: &Path, error: impl std::fmt::Display) -> TailscaleError {
     TailscaleError::Io(format!("{}: {error}", path.display()))
 }
@@ -296,37 +286,19 @@ fn remove_record(state_directory: &Path) -> Result<(), TailscaleError> {
     }
 }
 
-/// `config.json` 的內容;沒有檔案時是空物件。
-fn read_config(state_directory: &Path) -> Result<serde_json::Map<String, Value>, TailscaleError> {
-    let path = config_file(state_directory);
-    let text = match std::fs::read_to_string(&path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(serde_json::Map::new()),
-        Err(error) => return Err(io_error(&path, error)),
-        Ok(text) => text,
-    };
-    match serde_json::from_str(&text) {
-        Ok(Value::Object(config)) => Ok(config),
-        Ok(_) => Err(io_error(&path, "not a JSON object")),
-        Err(error) => Err(io_error(&path, error)),
-    }
-}
-
 fn read_https_address(state_directory: &Path) -> Result<Option<String>, TailscaleError> {
-    Ok(read_config(state_directory)?.get("https_address").and_then(Value::as_str).map(str::to_owned))
+    crate::install::service_config::https_address(state_directory).map_err(TailscaleError::Io)
 }
 
 /// 改 `config.json` 的 `https_address`(None 移除),其他欄位不動。
 fn write_https_address(state_directory: &Path, address: Option<&str>) -> Result<(), TailscaleError> {
-    let mut config = read_config(state_directory)?;
-    match address {
+    crate::install::service_config::update(state_directory, |config| match address {
         Some(address) => {
-            config.insert("https_address".into(), Value::String(address.to_owned()));
+            config.insert("https_address".into(), serde_json::Value::String(address.to_owned()));
         }
         None => {
             config.remove("https_address");
         }
-    }
-    let path = config_file(state_directory);
-    let text = serde_json::to_string_pretty(&config).expect("可序列化");
-    crate::atomic_file::write_atomically(&path, text.as_bytes()).map_err(|error| io_error(&path, error))
+    })
+    .map_err(TailscaleError::Io)
 }

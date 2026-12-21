@@ -4,7 +4,7 @@ use crate::install_support;
 
 use install_support::{FakeSystem, TestHost};
 
-use purrdr_host_service::install::non_interactive::{asks_questions, failure_json, install_without_prompting, success_json};
+use purrdr_host_service::install::non_interactive::{asks_questions, failure_json, success_json};
 use purrdr_host_service::install::settings::Source;
 use purrdr_host_service::install::{InstallError, InstallPlatform, Installer};
 
@@ -44,7 +44,7 @@ fn first_install_without_yes_goes_ahead_because_there_is_nothing_to_agree_to() {
     let host = TestHost::new(InstallPlatform::Linux);
     let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
 
-    let installed = install_without_prompting(&mut installer, &host.options(47_820));
+    let installed = installer.install(&host.options(47_820));
 
     assert!(installed.is_ok(), "{installed:?}");
 }
@@ -105,7 +105,7 @@ fn a_failed_install_still_knows_the_settings_it_resolved() {
     system.autostart_fails = true;
     let mut installer = Installer::new(host.environment(), system);
 
-    let error = install_without_prompting(&mut installer, &host.options(47_820)).unwrap_err();
+    let error = installer.install(&host.options(47_820)).unwrap_err();
 
     assert!(matches!(error, InstallError::Autostart(_)), "{error:?}");
     let settings = installer.attempted_settings().expect("中途停止也要有解析到的設定");
@@ -119,7 +119,7 @@ fn failure_json_carries_the_settings_when_there_are_any() {
     let mut system = FakeSystem::ready(&host.home.0);
     system.autostart_fails = true;
     let mut installer = Installer::new(host.environment(), system);
-    let error = install_without_prompting(&mut installer, &host.options(47_820)).unwrap_err();
+    let error = installer.install(&host.options(47_820)).unwrap_err();
 
     let json = failure_json(&error, "purrdr install --yes", installer.attempted_settings());
 

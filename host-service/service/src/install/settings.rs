@@ -18,8 +18,6 @@ pub enum Source {
     Default,
     /// 互動安裝時使用者輸入的值。
     Prompt,
-    /// 安裝程式在預設值被占用時自動改用的建議值(警告會說明被跳過的埠)。
-    Suggested,
 }
 
 impl Source {
@@ -31,7 +29,6 @@ impl Source {
             Source::Previous => "previous",
             Source::Default => "default",
             Source::Prompt => "prompt",
-            Source::Suggested => "suggested",
         }
     }
 }
@@ -62,13 +59,6 @@ pub fn session_name(session: &Option<String>) -> &str {
 pub struct Sourced<T> {
     pub value: T,
     pub source: Source,
-}
-
-impl<T> Sourced<T> {
-    /// 使用者(參數、環境變數或互動輸入)明確指定的值，不是沿用、預設或自動建議。
-    pub fn is_explicit(&self) -> bool {
-        matches!(self.source, Source::Argument | Source::Environment | Source::Prompt)
-    }
 }
 
 /// 使用者透過參數或環境變數明確指定的設定;沒指定的是 `None`，由上次安裝的紀錄或預設值補上。
@@ -300,8 +290,8 @@ pub fn ignored_options(command: &InstallCommand, environment: impl Fn(&str) -> O
         Some(false) => options.push(ignored("--no-tailscale", set_with_port(None))),
         None => {}
     }
-    if https_port.is_some() {
-        options.push(ignored("--https-port", set_with_port(*https_port)));
+    if let Some(port) = https_port {
+        options.push(ignored("--https-port", set_with_port(*port)));
     }
     if variable("PURRDR_TAILSCALE").is_some() {
         options.push(ignored("PURRDR_TAILSCALE", set_with_port(None)));

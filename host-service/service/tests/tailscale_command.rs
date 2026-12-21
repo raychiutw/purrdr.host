@@ -10,7 +10,7 @@ use purrdr_host_service::install::{InstallPlatform, Installer, ServeStatus};
 use purrdr_host_service::management;
 use purrdr_host_service::tailscale::command::{TailscaleCommand, error_json, status_json};
 use purrdr_host_service::tailscale::setup::{Consent, SetRequest, StatusReport, TailscaleSetup};
-use purrdr_host_service::tailscale::{OwnServe, SkippedHttpsPort, Tailscale, TailscaleError};
+use purrdr_host_service::tailscale::{OwnServe, Tailscale, TailscaleError};
 
 const PLATFORMS: [InstallPlatform; 3] = [InstallPlatform::MacOs, InstallPlatform::Linux, InstallPlatform::Windows];
 const DEFAULT_LOCAL_TARGET: &str = "http://127.0.0.1:47820";
@@ -506,14 +506,7 @@ fn macos_set_finds_the_tailscale_cli_inside_the_app_when_not_on_path() {
     assert!(setup.system().state.serve.contains_key(&format!("{FQDN}:443")));
 }
 
-fn skipped(port: u16, target: &str) -> SkippedHttpsPort {
-    SkippedHttpsPort {
-        port,
-        handlers: format!("/ -> {target}"),
-    }
-}
-
-fn suggestion_with(taken: &[(u16, &str)], own: Option<OwnServe>) -> purrdr_host_service::tailscale::HttpsPortSuggestion {
+fn suggestion_with(taken: &[(u16, &str)], own: Option<OwnServe>) -> Option<u16> {
     let host = TestHost::new(InstallPlatform::Linux);
     let mut system = FakeSystem::ready(&host.home.0);
     for (https_port, target) in taken {
@@ -524,14 +517,10 @@ fn suggestion_with(taken: &[(u16, &str)], own: Option<OwnServe>) -> purrdr_host_
 }
 
 #[test]
-fn suggestion_skips_taken_candidates_and_names_who_uses_them() {
+fn suggestion_skips_taken_candidates() {
     let suggestion = suggestion_with(&[(443, "http://127.0.0.1:8080"), (8443, "http://127.0.0.1:8765")], None);
 
-    assert_eq!(suggestion.port, Some(9443));
-    assert_eq!(
-        suggestion.skipped,
-        [skipped(443, "http://127.0.0.1:8080"), skipped(8443, "http://127.0.0.1:8765")]
-    );
+    assert_eq!(suggestion, Some(9443));
 }
 
 #[test]
@@ -539,16 +528,14 @@ fn suggestion_reaches_the_last_candidate_and_reports_none_when_all_are_taken() {
     let taken = |ports: &[u16]| ports.iter().map(|port| (*port, "http://127.0.0.1:3000")).collect::<Vec<_>>();
 
     let last_free = suggestion_with(&taken(&[443, 8443, 9443, 10_000]), None);
-    assert_eq!(last_free.port, Some(10_443));
-    assert_eq!(last_free.skipped.len(), 4);
+    assert_eq!(last_free, Some(10_443));
 
     let none_free = suggestion_with(&taken(&[443, 8443, 9443, 10_000, 10_443]), None);
-    assert_eq!(none_free.port, None);
-    assert_eq!(none_free.skipped.len(), 5);
+    assert_eq!(none_free, None);
 }
 
 #[test]
-fn suggestion_keeps_the_port_this_host_service_already_uses_without_skips() {
+fn suggestion_keeps_the_port_this_host_service_already_uses() {
     let own = OwnServe {
         https_port: 9443,
         port: 47_820,
@@ -556,16 +543,14 @@ fn suggestion_keeps_the_port_this_host_service_already_uses_without_skips() {
 
     let suggestion = suggestion_with(&[(443, "http://127.0.0.1:8080"), (9443, DEFAULT_LOCAL_TARGET)], Some(own));
 
-    assert_eq!(suggestion.port, Some(9443));
-    assert!(suggestion.skipped.is_empty(), "{:?}", suggestion.skipped);
+    assert_eq!(suggestion, Some(9443));
 }
 
 #[test]
 fn suggestion_treats_a_port_already_serving_this_service_as_available() {
     let suggestion = suggestion_with(&[(443, DEFAULT_LOCAL_TARGET)], None);
 
-    assert_eq!(suggestion.port, Some(443));
-    assert!(suggestion.skipped.is_empty());
+    assert_eq!(suggestion, Some(443));
 }
 
 #[test]
