@@ -7,12 +7,17 @@ use crate::support;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use purrdr_host_service::antigravity_models::AntigravityModels;
 use purrdr_host_service::claude_cli::ClaudeCli;
 use purrdr_host_service::legacy_app::legacy_error_code;
 use purrdr_host_service::protocol::ErrorCode;
+use purrdr_host_service::transcript::TranscriptEnvironment;
 use serde_json::{Value, json};
 use support::frozen_protocol::{Frozen, breaking_changes, current_schema};
-use support::{FakeHerdr, FileServiceOptions, TestClient, TestHostService, recorded, start_file_service, start_service, start_service_with_claude_cli};
+use support::{
+    FakeHerdr, FileServiceOptions, TestClient, TestHostService, recorded, start_file_service, start_service, start_service_with_claude_cli,
+    start_service_with_launch_sources,
+};
 
 const FROZEN: Frozen = Frozen("0.55");
 
@@ -228,4 +233,47 @@ async fn an_interrupted_resend_reaches_a_frozen_app_as_a_code_it_decodes() {
 
     assert_eq!(reply["type"], "error", "{reply}");
     assert_frozen_app_can_decode(&reply, "request_interrupted");
+}
+
+/// 模型與推理強度的兩個新錯誤碼:0.56.0 以前的 app 解不了,要對應成它認得的 invalid_message。
+async fn launch_option_refusals(app_version: &str) -> (Value, Value) {
+    let home = tempfile::tempdir().unwrap();
+    let codex = home.path().join(".codex");
+    std::fs::create_dir_all(&codex).unwrap();
+    let cache = json!({"models": [{"slug": "gpt-5.6-luna", "display_name": "GPT", "visibility": "list", "priority": 1,
+        "default_reasoning_level": "medium", "supported_reasoning_levels": [{"effort": "low", "description": "x"}]}]});
+    std::fs::write(codex.join("models_cache.json"), cache.to_string()).unwrap();
+    let herdr = FakeHerdr::start(vec![
+        ("ping", recorded("ping.ndjson")),
+        ("agent.start", json!({"id": "", "result": {"type": "agent_started"}})),
+    ])
+    .await;
+    let environment = TranscriptEnvironment {
+        home: Some(home.path().to_owned()),
+        ..TranscriptEnvironment::default()
+    };
+    let no_agy = AntigravityModels::at_path("purrdr-test-no-such-agy".into(), Vec::new());
+    let service = start_service_with_launch_sources(herdr.socket.clone(), environment, no_agy).await;
+    let mut client = TestClient::connect(&service).await;
+    client.request(hello_as(Some(app_version))).await;
+    let start = |request_id: &str, kind: &str| json!({"type": "agent.start", "request_id": request_id, "pane_id": "w3:p1", "name": "garden", "kind": kind, "model": "no-such-model"});
+    let not_offered = client.request(start("s1", "codex")).await;
+    let unsupported = client.request(start("s2", "agy")).await;
+    (not_offered, unsupported)
+}
+
+#[tokio::test]
+async fn model_refusals_reach_a_frozen_app_as_invalid_message() {
+    for app_version in ["0.55.2", "0.9.0"] {
+        let (not_offered, unsupported) = launch_option_refusals(app_version).await;
+        assert_eq!(not_offered["code"], "invalid_message", "{app_version}:{not_offered}");
+        assert_eq!(unsupported["code"], "invalid_message", "{app_version}:{unsupported}");
+    }
+}
+
+#[tokio::test]
+async fn apps_from_0_56_0_receive_the_model_refusal_codes() {
+    let (not_offered, unsupported) = launch_option_refusals("0.56.0").await;
+    assert_eq!(not_offered["code"], "value_not_offered", "{not_offered}");
+    assert_eq!(unsupported["code"], "launch_options_unsupported", "{unsupported}");
 }

@@ -2500,11 +2500,14 @@ pub enum ResumableAgentKind {
     Unrecognized,
 }
 
-/// 可續接的 session;資料夾不在時是空的。
+/// 可續接的 session;資料夾不在時是空的。不帶 cwd 時,herdr 暫時讀不到目前開著的 session,清單照常回,但開著的可能沒被排除,`running_unknown` 為 true(已排除時不帶欄位)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionsListResult {
     pub request_id: String,
     pub sessions: Vec<HistorySession>,
+    /// true:這次沒能排除 herdr 目前開著的 session,清單裡可能含有正在跑的;沒帶就是已排除。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running_unknown: Option<bool>,
 }
 
 /// 新增聊天時可選的模型與推理強度,以及預設值(raychiutw/purrdr.host#413;welcome.features 有 agent_launch_options 才收)。唯讀,唯讀裝置也能問。清單只來自主機:Claude = Claude Code 的模型目錄快取;Codex = $CODEX_HOME/models_cache.json 裡 visibility 為 list 的模型;Antigravity = `agy models`(記憶體快取 5 分鐘)。每次現讀(Antigravity 除外),不需要重連就會反映模型更新。

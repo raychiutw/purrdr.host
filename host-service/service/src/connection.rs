@@ -1957,6 +1957,7 @@ impl SharedHandlers {
     /// 過去的 session(在 blocking 執行緒讀檔):帶 cwd 列那個資料夾的,省略 cwd 列整台主機的(#412)。
     async fn sessions_list(&self, request: SessionsList) -> ServerMessage {
         let environment = self.transcript_environment.clone();
+        let mut running_unknown = None;
         let sessions = match request.cwd {
             Some(cwd) => {
                 let Some(agent_kind) = request.agent_kind else {
@@ -1968,9 +1969,13 @@ impl SharedHandlers {
                 blocking(move || session_history::list(&environment, &cwd, agent_kind)).await
             }
             None => {
+                // herdr 暫時讀不到時降級:排除集合當空、照常列出,並以 running_unknown 告知 app
                 let running = match self.agent_state.snapshot().await {
                     Ok(snapshot) => running_session_ids(&snapshot),
-                    Err(failure) => return herdr_error(request.request_id, SNAPSHOT_METHOD, failure),
+                    Err(_) => {
+                        running_unknown = Some(true);
+                        Default::default()
+                    }
                 };
                 blocking(move || session_history::list_all(&environment, request.agent_kind, &running)).await
             }
@@ -1978,6 +1983,7 @@ impl SharedHandlers {
         ServerMessage::SessionsListResult(SessionsListResult {
             request_id: request.request_id,
             sessions,
+            running_unknown,
         })
     }
 

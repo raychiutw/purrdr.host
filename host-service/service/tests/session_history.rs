@@ -473,3 +473,37 @@ async fn the_fifty_limit_applies_to_both_agents_together() {
     assert_eq!(sessions[0]["agent_kind"], "codex");
     assert_eq!(sessions[1]["agent_kind"], "claude");
 }
+
+#[tokio::test]
+async fn when_herdr_cannot_say_what_is_open_the_list_still_comes_with_a_warning() {
+    let home = whole_host_home();
+    let herdr = FakeHerdr::start(vec![
+        ("ping", recorded("ping.ndjson")),
+        ("session.snapshot", recorded("error.workspace-not-found.ndjson")),
+    ])
+    .await;
+    let (_service, mut client) = connected(&herdr, &home).await;
+
+    let reply = client.request(json!({"type": "sessions.list", "request_id": "r2"})).await;
+
+    assert_eq!(reply["type"], "sessions.list.result", "{reply}");
+    let ids: Vec<&str> = reply["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|session| session["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [RUNNING, NEWER, THIRD, OLDER]);
+    assert_eq!(reply["running_unknown"], true);
+}
+
+#[tokio::test]
+async fn the_warning_is_absent_when_the_open_sessions_were_excluded() {
+    let home = whole_host_home();
+    let herdr = herdr_running(Some(RUNNING)).await;
+    let (_service, mut client) = connected(&herdr, &home).await;
+
+    let reply = client.request(json!({"type": "sessions.list", "request_id": "r2"})).await;
+
+    assert!(reply.get("running_unknown").is_none(), "{reply}");
+}

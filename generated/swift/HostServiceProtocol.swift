@@ -5252,19 +5252,23 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 可續接的 session;資料夾不在時是空的。
+    /// 可續接的 session;資料夾不在時是空的。不帶 cwd 時,herdr 暫時讀不到目前開著的 session,清單照常回,但開著的可能沒被排除,`running_unknown` 為 true(已排除時不帶欄位)。
     public struct SessionsListResult: Codable, Sendable, Equatable {
         public var requestId: String
         public var sessions: [HistorySession]
+        /// true:這次沒能排除 herdr 目前開著的 session,清單裡可能含有正在跑的;沒帶就是已排除。
+        public var runningUnknown: Bool?
 
-        public init(requestId: String, sessions: [HistorySession]) {
+        public init(requestId: String, sessions: [HistorySession], runningUnknown: Bool? = nil) {
             self.requestId = requestId
             self.sessions = sessions
+            self.runningUnknown = runningUnknown
         }
 
         private enum CodingKeys: String, CodingKey {
             case requestId = "request_id"
             case sessions
+            case runningUnknown = "running_unknown"
         }
     }
 }

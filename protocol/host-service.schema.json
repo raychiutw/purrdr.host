@@ -2045,7 +2045,7 @@
       "enum": ["claude", "codex"]
     },
     "SessionsListResult": {
-      "description": "可續接的 session;資料夾不在時是空的。",
+      "description": "可續接的 session;資料夾不在時是空的。不帶 cwd 時,herdr 暫時讀不到目前開著的 session,清單照常回,但開著的可能沒被排除,`running_unknown` 為 true(已排除時不帶欄位)。",
       "type": "object",
       "properties": {
         "type": { "const": "sessions.list.result" },
@@ -2053,7 +2053,8 @@
         "sessions": {
           "type": "array",
           "items": { "$ref": "#/$defs/HistorySession" }
-        }
+        },
+        "running_unknown": { "type": "boolean", "description": "true:這次沒能排除 herdr 目前開著的 session,清單裡可能含有正在跑的;沒帶就是已排除。" }
       },
       "required": ["type", "request_id", "sessions"]
     },
