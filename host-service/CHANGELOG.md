@@ -7,11 +7,6 @@
 - 新增 HTTPS 直接連線：在主機上執行 `purrdr https set <IP或網址[:埠]>`,主機服務自己開一個 TLS 埠(預設 47821,預設關閉),手機掃配對 QR 時會記住主機的 TLS 指紋，不需要 Tailscale,也不用另外架反向代理;有對外 IP 或自己的網域就能連。防火牆或路由器要開哪個埠，指令會提醒，但不會替你改。
 - `purrdr https status` 查看位址、埠與指紋;`purrdr https rotate` 換金鑰(用 HTTPS 的裝置要重新配對);`purrdr https off` 關閉;`--listen-port` 讓主機監聽的埠與位址上的埠不同;`--public-ca` 表示由你自己的反向代理負責 TLS。
 - 對外開放時的防護：連進來 10 秒內沒有通過驗證就斷線，同一來源最多 8 條、總共最多 64 條連線，配對依來源與整體限速，稽核紀錄記下來源 IP;對外的埠只提供 app 連線、配對與撤銷。
-- 只用中繼的主機也能安裝：安裝不再檢查或設定 Tailscale,Tailscale 停止或沒裝都能裝完。要用 Tailscale 時，裝好後執行 `purrdr tailscale set`(另有 `purrdr tailscale off`、`purrdr tailscale status`);已經設好的主機升級後照常能用。
-- 安裝完成後的畫面改列三個下一步:`purrdr relay set`(中繼)、`purrdr tailscale set`(Tailscale),最後 `purrdr pair`;不再印 HTTPS 位址,要不要用 Tailscale 由你裝好後再決定。
-- 安裝的 `--tailscale`、`--no-tailscale`、`--https-port` 與環境變數 `PURRDR_TAILSCALE`、`PURRDR_HTTPS_PORT` 不再有作用,帶了也不會報錯,安裝最後會提示改用 `purrdr tailscale set`(帶 `--https-port <埠>` 的會提示 `purrdr tailscale set --https-port <埠>`);`--json` 結果多一個 `ignored_options` 列出被忽略的選項。重跑安裝的建議指令也不再帶這些選項。
-- `purrdr status` 只在設定過 Tailscale 時才顯示 `tailscale serve` 那一行,沒設定時不再去呼叫 `tailscale`。
-- 說明文件、安裝腳本與 `--help` 不再說「需要 Tailscale」或「沒有 Tailscale 只能用 SSH」,改成安裝後依連線方式設定。
 - `sessions.list` 不帶資料夾時,列出整台主機最近、目前沒有開著的 Claude Code 與 Codex session(新增功能旗標 `sessions_list_all`):每筆帶 Agent 種類與工作資料夾,Claude 與 Codex 合在一起依最後更新時間排序、最多 50 筆,可用 `agent_kind` 只看其中一種;帶資料夾時行為不變(但每筆多帶 `agent_kind` 與 `cwd`)。herdr 目前開著的 session 不列;herdr 暫時讀不到時清單照常回(沒有排除),並帶 `running_unknown: true` 讓 app 知道清單可能含開著的 session。
 - 新增聊天與續接時可以指定模型與推理強度(新增功能旗標 `agent_launch_options`):新的唯讀訊息 `agent.launch_options` 依 Agent 回報主機自己的模型清單、每個模型可選的推理強度與預設值(Claude Code 讀本機模型目錄快取與 `settings.json`、Codex 讀 `models_cache.json` 與 `config.toml`、Antigravity 執行固定的 `agy models` 並快取 5 分鐘,Antigravity 沒有獨立的推理強度);`agent.start` 多了選填的 `model`、`effort`,值只收這份清單裡有的,旗標由主機自己組(不經 `args`)。清單讀不到回 `launch_options_unsupported`,值不在清單回 `value_not_offered`,`args` 重複帶同一個旗標回 `agent_argument_not_allowed`。續接時 Claude Code 與 Codex 都會套用新的模型與推理強度(2026-12-21 以真實 Agent 實測),Antigravity 不開放。Claude Code 若環境變數 `CLAUDE_CODE_EFFORT_LEVEL` 已設定,它會蓋掉 `--effort`,回覆的 `effort_may_be_ignored` 為真。
 - 在手機上往上捲 Pane 終端機,歷史不再漏行:主機在手機重連時直接讀 herdr 保存的整段 scrollback(最多 10,000 行,herdr 自己保存得比這少就是它的量)補進重播,不管當時有沒有人開著終端機、輸出多快。讀取時會短暫改動 herdr 的捲動位置(一頁一頁讀),讀完一定還原;讀取期間桌面上的 herdr 畫面會閃過捲動的內容,若你剛好也在捲動會被拉回原本的位置。同一個 Pane 讀過一次就不重複讀,之後新輸出照舊累積;讀不到時維持原本累積的歷史。讀取期間 Pane 還在輸出、或 herdr 的 scrollback 已滿時,會用頁面內容確認沒有錯位,對不上就重來;讀取失敗不久內不再重試,且其他同時連著這個 Pane 的裝置在讀取結束後會收到一張完整畫面重新同步。沒有新的功能旗標。
@@ -24,6 +19,15 @@
 - 每種 Agent 啟用時一併裝好的設定清單:Claude Code 裝 Agent 整合與 hook;Codex 裝 Agent 整合與標題帶 thread ID;Antigravity 裝 Agent 整合、手機核准與用量讀取;其他支援整合的 Agent 只裝 Agent 整合。每一項各自回報狀態(已裝好、沒裝、失敗、被鎖住);你自己的設定檔讀不懂、無法安全修改或是唯讀時,那一項顯示「被鎖住」並說明原因,Purrdr 不去寫,其他項目照常安裝,解除之後再啟用一次就會補裝。
 - 輸入框的 `/` 選單可以依 Agent 列出該 Agent 自己的 skill(新版 app 在 `slash.list` 請求帶 `per_agent: true` 才啟用,舊版 app 沒帶,Codex、Antigravity 的 Pane 仍照舊回 Claude 的清單):Antigravity(agy)的 Pane 列出使用者層(`~/.agents/skills`、`~/.gemini/config/skills`)與工作資料夾(`.agents/skills`、`.agent/skills`)的 skill,標了 `disable-slash-command` 的不列;Codex 的 Pane 列出 `~/.codex/skills`(含內建)、`~/.agents/skills` 與工作資料夾的 `.agents/skills`,因為 Codex 的 `/` 選單沒有 skill、skill 要用 `$` 叫出,所以每個項目多帶 `prefix: "$"`。只讀 frontmatter 的名稱與說明,路徑限制與排除清單照舊;沒有 skill 回空清單、讀不到的資料夾略過。回應多一個 `agent` 欄位說明這份是哪個 Agent 的,握手的功能清單多一項 `slash_list_agents`;Claude Code 與沒帶 `pane_id` 的行為不變。Codex 的 plugin skill 也會列在 `$` 選單(來自 `~/.codex/plugins/cache/<marketplace>/<plugin>/<最高版本>/skills`,名稱是 `<plugin>:<skill>`,沒有停用設定就算啟用;`config.toml` 寫 `enabled = false` 的 plugin 不列);Antigravity 的使用者 plugin 還沒有真實錄製,先不列;Codex 的 presets(可重複使用的提示詞)格式未知、先不列。
 - 手機的 Pane 終端機可以隱藏 Claude Code 輸入框下方的狀態列:`pane.screen_state` 的 `status_bar` 判讀到狀態列、而且框線以下只有狀態列、bypass 提示、背景 agents 窗格與空白列時,多回 `bottom_rows`(輸入框下分隔線的下一列到畫面最後一列共幾列)與 `screen_rows`(畫面總列數),app 在 `screen_rows` 等於手機終端機列數時才略過最底那幾列;框線以下有 slash 選單、編號選項、操作提示等互動內容就不回這兩欄、不隱藏,畫面上有舊的輸入框而目前的被截斷時整個判讀為沒有。沿用 `pane_screen_agents_status` 旗標,沒有新旗標。
+
+## 0.28.0
+
+- 只用中繼的主機也能安裝：安裝不再檢查或設定 Tailscale,Tailscale 停止或沒裝都能裝完。
+- 要用 Tailscale 時，裝好後執行 `purrdr tailscale set`(原本安裝時的檢查與 Certificate Transparency 說明都在這裡);`purrdr tailscale off` 移除 Purrdr 設的 serve,`purrdr tailscale status` 查看狀態。已經設好 Tailscale 的主機升級後照常能用，之後也由這組指令管理。
+- 安裝完成後的畫面改列三個下一步:`purrdr relay set`(中繼)、`purrdr tailscale set`(Tailscale),最後 `purrdr pair`。
+- 安裝的 `--tailscale`、`--no-tailscale`、`--https-port` 與環境變數 `PURRDR_TAILSCALE`、`PURRDR_HTTPS_PORT` 不再有作用，帶了也不會讓安裝失敗，最後會提示改用 `purrdr tailscale set`;`--json` 結果多一個 `ignored_options`。
+- 換本機埠重新安裝而 Tailscale 仍指向舊埠時會提醒重新執行 `purrdr tailscale set`;主機設定檔損毀時安裝會停下來，不會清掉已設定的 HTTPS 位址。
+- `purrdr status` 只在設定過 Tailscale 時才顯示 `tailscale serve` 那一行。
 
 ## 0.27.0
 
