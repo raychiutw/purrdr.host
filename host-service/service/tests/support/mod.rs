@@ -1321,6 +1321,24 @@ async fn start_agent_setup_service(
 
 /// TLS 對外監聽的測試:綁回送位址、設定檔重讀間隔縮短;沿用既有的狀態資料夾(模擬重啟)。
 pub async fn start_service_with_https(herdr_socket: HerdrSocket, state_path: PathBuf) -> TestHostService {
+    start_service_with_https_options(
+        herdr_socket,
+        state_path,
+        purrdr_host_service::https::HttpsOptions {
+            bind: vec![std::net::Ipv4Addr::LOCALHOST.into()],
+            reload_interval: Duration::from_millis(50),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+/// 同上,防護參數(hello 時限、連線上限、限速)與綁定位址由測試指定。
+pub async fn start_service_with_https_options(
+    herdr_socket: HerdrSocket,
+    state_path: PathBuf,
+    https: purrdr_host_service::https::HttpsOptions,
+) -> TestHostService {
     let service = purrdr_host_service::start(HostServiceConfig {
         port: 0,
         herdr_socket,
@@ -1342,10 +1360,7 @@ pub async fn start_service_with_https(herdr_socket: HerdrSocket, state_path: Pat
         relay: purrdr_host_service::relay::RelayRuntime::default(),
         agent_setup: None,
         work_signal: Default::default(),
-        https: purrdr_host_service::https::HttpsOptions {
-            bind: vec![std::net::Ipv4Addr::LOCALHOST.into()],
-            reload_interval: Duration::from_millis(50),
-        },
+        https,
     })
     .await
     .expect("啟動主機服務");

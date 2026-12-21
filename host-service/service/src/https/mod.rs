@@ -22,11 +22,17 @@ pub const DEFAULT_LISTEN_PORT: u16 = 47_821;
 const RECORD_FILE: &str = "https.json";
 const KEY_FILE: &str = "https-key.pem";
 
-/// TLS 監聽的綁定位址與重讀設定的間隔;測試縮短間隔並綁回送位址。
+/// TLS 監聽的綁定位址、重讀設定的間隔與防護參數(ADR-0036);測試縮短時間並綁回送位址。
 #[derive(Debug, Clone)]
 pub struct HttpsOptions {
     pub bind: Vec<IpAddr>,
     pub reload_interval: Duration,
+    /// 握手後這麼久沒有有效 `hello`(或配對請求)就斷線。
+    pub hello_timeout: Duration,
+    /// TLS 監聽同時連線上限,超過的直接關閉。
+    pub max_connections: usize,
+    /// 未驗證請求(配對、配對狀態)依來源 IP 分桶的限速參數。
+    pub attempt_limiter: crate::rate_limit::AttemptLimiterConfig,
 }
 
 impl Default for HttpsOptions {
@@ -34,6 +40,9 @@ impl Default for HttpsOptions {
         HttpsOptions {
             bind: vec![IpAddr::V6(Ipv6Addr::UNSPECIFIED), IpAddr::V4(Ipv4Addr::UNSPECIFIED)],
             reload_interval: Duration::from_secs(2),
+            hello_timeout: Duration::from_secs(10),
+            max_connections: 64,
+            attempt_limiter: crate::rate_limit::AttemptLimiterConfig::default(),
         }
     }
 }
