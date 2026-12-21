@@ -18,8 +18,6 @@ pub enum Source {
     Default,
     /// 互動安裝時使用者輸入的值。
     Prompt,
-    /// 安裝程式在預設值被占用時自動改用的建議值(警告會說明被跳過的埠)。
-    Suggested,
 }
 
 impl Source {
@@ -31,7 +29,6 @@ impl Source {
             Source::Previous => "previous",
             Source::Default => "default",
             Source::Prompt => "prompt",
-            Source::Suggested => "suggested",
         }
     }
 }
@@ -64,23 +61,13 @@ pub struct Sourced<T> {
     pub source: Source,
 }
 
-impl<T> Sourced<T> {
-    /// 使用者(參數、環境變數或互動輸入)明確指定的值，不是沿用、預設或自動建議。
-    pub fn is_explicit(&self) -> bool {
-        matches!(self.source, Source::Argument | Source::Environment | Source::Prompt)
-    }
-}
-
 /// 使用者透過參數或環境變數明確指定的設定;沒指定的是 `None`，由上次安裝的紀錄或預設值補上。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RequestedSettings {
     pub port: Option<Sourced<u16>>,
-    pub https_port: Option<Sourced<u16>>,
     pub herdr_session: Option<Sourced<String>>,
     pub auto_update: Option<Sourced<bool>>,
     pub add_to_path: Option<Sourced<bool>>,
-    /// `--tailscale`／`--no-tailscale`(`PURRDR_TAILSCALE`)。
-    pub tailscale: Option<Sourced<bool>>,
     /// `PURRDR_CHANNEL`(stable 或 beta)。
     pub channel: Option<Sourced<crate::update::Channel>>,
 }
@@ -89,12 +76,9 @@ pub struct RequestedSettings {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallSettings {
     pub port: Sourced<u16>,
-    pub https_port: Sourced<u16>,
     pub herdr_session: Sourced<Option<String>>,
     pub auto_update: Sourced<bool>,
     pub add_to_path: Sourced<bool>,
-    /// 設定 `tailscale serve`;關閉時只能經 SSH 連線。
-    pub tailscale: Sourced<bool>,
     /// 更新頻道。
     pub channel: Sourced<crate::update::Channel>,
 }
@@ -105,11 +89,9 @@ impl InstallSettings {
         [
             "Settings:".to_owned(),
             format!("  Local port: {} ({})", self.port.value, self.port.source),
-            format!("  HTTPS port: {} ({})", self.https_port.value, self.https_port.source),
             format!("  herdr session: {} ({})", session_name(&self.herdr_session.value), self.herdr_session.source),
             format!("  Auto update: {} ({})", on_off(self.auto_update.value), self.auto_update.source),
             format!("  Add to PATH: {} ({})", yes_no(self.add_to_path.value), self.add_to_path.source),
-            format!("  Tailscale: {} ({})", on_off(self.tailscale.value), self.tailscale.source),
         ]
         .join("\n")
     }
@@ -158,10 +140,8 @@ impl RequestedSettings {
         let InstallCommand::Install {
             port,
             herdr_session,
-            https_port,
             auto_update,
             add_to_path,
-            tailscale,
             ..
         } = command
         else {
@@ -200,13 +180,11 @@ impl RequestedSettings {
         let port_number = |text: &str| text.parse::<u16>().ok().filter(|port| *port != 0);
         Ok(RequestedSettings {
             port: decide(port, "PURRDR_PORT", "a port number (1-65535)", &environment, port_number)?,
-            https_port: decide(https_port, "PURRDR_HTTPS_PORT", "a port number (1-65535)", &environment, port_number)?,
             herdr_session: decide(herdr_session, "PURRDR_SESSION", "a herdr session name", &environment, |text| {
                 Some(text.to_owned())
             })?,
             auto_update: decide(auto_update, "PURRDR_AUTO_UPDATE", "0 or 1", &environment, flag)?,
             add_to_path: decide(add_to_path, "PURRDR_ADD_TO_PATH", "0 or 1", &environment, flag)?,
-            tailscale: decide(tailscale, "PURRDR_TAILSCALE", "0 or 1", &environment, flag)?,
             channel: decide(&None::<crate::update::Channel>, "PURRDR_CHANNEL", "stable or beta", &environment, |text| {
                 text.parse().ok()
             })?,
@@ -226,11 +204,9 @@ fn flag(text: &str) -> Option<bool> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreviousSettings {
     pub port: u16,
-    pub https_port: u16,
     pub herdr_session: Option<String>,
     pub auto_update: bool,
     pub add_to_path: bool,
-    pub tailscale: bool,
     pub channel: crate::update::Channel,
 }
 
@@ -260,15 +236,9 @@ impl InstallSettings {
         });
         InstallSettings {
             port: pick(requested.port.as_ref(), previous.as_ref().map(|previous| previous.port), crate::DEFAULT_PORT),
-            https_port: pick(
-                requested.https_port.as_ref(),
-                previous.as_ref().map(|previous| previous.https_port),
-                super::tailscale::DEFAULT_HTTPS_PORT,
-            ),
             herdr_session: pick(session.as_ref(), previous.as_ref().map(|previous| previous.herdr_session.clone()), None),
             auto_update: pick(requested.auto_update.as_ref(), previous.as_ref().map(|previous| previous.auto_update), true),
             add_to_path: pick(requested.add_to_path.as_ref(), previous.as_ref().map(|previous| previous.add_to_path), true),
-            tailscale: pick(requested.tailscale.as_ref(), previous.as_ref().map(|previous| previous.tailscale), true),
             channel: pick(
                 requested.channel.as_ref(),
                 previous.as_ref().map(|previous| previous.channel),
@@ -291,4 +261,44 @@ pub fn assume_yes(command: &InstallCommand, environment: impl Fn(&str) -> Option
             expected: "0 or 1",
         }),
     }
+}
+
+/// 被忽略的舊選項與取代它的 Tailscale 指令(`tailscale set ...`,不含執行檔名稱)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IgnoredOption {
+    pub name: String,
+    pub replacement: String,
+}
+
+/// 這次安裝帶了哪些不再作用的舊選項(參數與環境變數)。
+pub fn ignored_options(command: &InstallCommand, environment: impl Fn(&str) -> Option<String>) -> Vec<IgnoredOption> {
+    let InstallCommand::Install { https_port, tailscale, .. } = command else {
+        return Vec::new();
+    };
+    let set_with_port = |port: Option<u16>| match port {
+        Some(port) => format!("tailscale set --https-port {port}"),
+        None => "tailscale set".to_owned(),
+    };
+    let ignored = |name: &str, replacement: String| IgnoredOption {
+        name: name.to_owned(),
+        replacement,
+    };
+    let variable = |name: &str| environment(name).filter(|text| !text.trim().is_empty());
+    let mut options = Vec::new();
+    match tailscale {
+        Some(true) => options.push(ignored("--tailscale", set_with_port(None))),
+        Some(false) => options.push(ignored("--no-tailscale", set_with_port(None))),
+        None => {}
+    }
+    if let Some(port) = https_port {
+        options.push(ignored("--https-port", set_with_port(*port)));
+    }
+    if variable("PURRDR_TAILSCALE").is_some() {
+        options.push(ignored("PURRDR_TAILSCALE", set_with_port(None)));
+    }
+    if let Some(text) = variable("PURRDR_HTTPS_PORT") {
+        let port = text.trim().parse::<u16>().ok().filter(|port| *port != 0);
+        options.push(ignored("PURRDR_HTTPS_PORT", set_with_port(port)));
+    }
+    options
 }

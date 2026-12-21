@@ -88,7 +88,7 @@ impl ManagedHost {
         let mut system = FakeSystem::ready(&host.home.0);
         system.service_port = Some(port);
         let mut installer = Installer::new(host.environment(), system);
-        installer.install(&host.options(port), |_| true).unwrap();
+        installer.install(&host.options(port)).unwrap();
         let running_system = installer.into_system();
 
         let server = FakeReleaseServer::start();

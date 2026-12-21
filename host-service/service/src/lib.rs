@@ -87,6 +87,7 @@ pub mod legacy_app;
 pub mod login_shell;
 pub mod management;
 pub(crate) mod message_text;
+pub mod tailscale;
 pub use message_text::with_display_fields;
 pub mod model_catalog;
 pub mod model_display;

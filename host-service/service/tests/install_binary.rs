@@ -86,7 +86,6 @@ fn help_lists_every_install_option_environment_variable_and_the_help_links() {
         assert!(output.status.success(), "{output:?}");
         for expected in [
             "--port",
-            "--https-port",
             "--session",
             "--yes",
             "--auto-update",
@@ -95,7 +94,6 @@ fn help_lists_every_install_option_environment_variable_and_the_help_links() {
             "--no-path",
             "--json",
             "PURRDR_PORT",
-            "PURRDR_HTTPS_PORT",
             "PURRDR_SESSION",
             "PURRDR_AUTO_UPDATE",
             "PURRDR_ADD_TO_PATH",
@@ -105,6 +103,11 @@ fn help_lists_every_install_option_environment_variable_and_the_help_links() {
         ] {
             assert!(stdout.contains(expected), "{flag} 缺少 {expected}:\n{stdout}");
         }
+        // 安裝與 Tailscale 脫鉤(ADR-0035):安裝選項裡不再有 Tailscale 的選項,也不說需要 Tailscale。
+        for forbidden in ["--no-tailscale", "PURRDR_TAILSCALE", "PURRDR_HTTPS_PORT", "tailscale serve", "SSH only"] {
+            assert!(!stdout.contains(forbidden), "{flag} 不該有 {forbidden}:\n{stdout}");
+        }
+        assert!(stdout.contains("purrdr tailscale set"), "{flag}:\n{stdout}");
     }
     assert_eq!(std::fs::read_dir(&home.0).unwrap().count(), 0);
 }
@@ -163,14 +166,10 @@ impl FakeCommands {
         }
     }
 
-    /// 走到 `tailscale serve` 的測試用:紀錄裡有假 tailscale 的呼叫，代表用到的是 PATH 上的假指令，
-    /// 沒有退回 macOS 的 `/Applications/Tailscale.app/...` 之類真的 Tailscale。
-    fn assert_used_the_fake_tailscale(&self) {
+    /// 安裝不碰 Tailscale:紀錄裡沒有任何 tailscale 呼叫。
+    fn assert_never_ran_tailscale(&self) {
         let calls = self.calls();
-        assert!(
-            calls.contains("tailscale version") && calls.contains("tailscale serve --bg"),
-            "應該只用到假的 tailscale:{calls:?}"
-        );
+        assert!(!calls.to_lowercase().contains("tailscale"), "安裝不該執行 tailscale:{calls:?}");
     }
 
     /// 假指令被呼叫的紀錄(沒有呼叫時是空字串)。
@@ -207,61 +206,40 @@ fn run_install_with_environment(home: &TempDirectory, commands: &FakeCommands, a
 
 #[cfg(unix)]
 #[test]
-fn install_without_a_terminal_and_without_yes_stops_unchanged_and_gives_the_rerun_with_yes() {
-    let home = TempDirectory::new("binary-consent");
-
+fn install_without_a_terminal_and_without_yes_never_asks_and_never_runs_tailscale() {
+    let home = TempDirectory::new("binary-no-prompt");
     let commands = FakeCommands::new("Running");
 
     let output = run_install_with_fake_tailscale(&home, &commands, &["install", "--port", "47999"]);
 
+    // 假的 launchctl／systemctl 一律失敗,所以走到登入自動啟動才停;重點是沒有同意的問題、沒碰 Tailscale。
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert!(stderr.contains("studio.tail1234.ts.net"), "{stderr}");
-    assert!(stderr.contains("install --port 47999 --yes"), "{stderr}");
     assert!(stderr.contains("Local port: 47999 (argument)"), "中途停止也要印出各項設定與來源:{stderr}");
-    assert_eq!(std::fs::read_dir(&home.0).unwrap().count(), 0, "家目錄不該被改動");
+    assert!(!stderr.contains("consent"), "{stderr}");
+    commands.assert_never_ran_tailscale();
 }
 
 #[cfg(unix)]
 #[test]
-fn json_does_not_count_as_consent_and_prints_one_json_object_on_stdout() {
-    let home = TempDirectory::new("binary-json-consent");
-
-    let commands = FakeCommands::new("Running");
+fn json_install_prints_one_json_object_on_stdout_and_never_runs_tailscale() {
+    let home = TempDirectory::new("binary-json-failure");
+    let commands = FakeCommands::new("NeedsLogin");
 
     let output = run_install_with_fake_tailscale(&home, &commands, &["install", "--json", "--port", "47999"]);
 
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| panic!("stdout 不是單一 JSON:{error}\n{output:?}"));
     assert_eq!(json["ok"], false);
-    assert_eq!(json["error"]["kind"], "consent_required");
-    let rerun = json["rerun_command"].as_str().unwrap();
-    assert!(rerun.contains("--json") && rerun.contains("--yes") && rerun.contains("--port 47999"), "{rerun}");
+    assert_eq!(json["error"]["kind"], "autostart_failed", "{json}");
     assert_eq!(json["settings"]["port"], serde_json::json!({ "value": 47999, "source": "argument" }), "{json}");
-    assert_eq!(json["settings"]["https_port"]["source"], "default", "{json}");
-    assert_eq!(std::fs::read_dir(&home.0).unwrap().count(), 0);
-}
-
-#[cfg(unix)]
-#[test]
-fn json_failure_prints_the_error_and_the_rerun_command_as_json() {
-    let home = TempDirectory::new("binary-json-failure");
-
-    let commands = FakeCommands::new("NeedsLogin");
-
-    let output = run_install_with_fake_tailscale(&home, &commands, &["install", "--json", "--yes"]);
-
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| panic!("stdout 不是單一 JSON:{error}\n{output:?}"));
-    assert_eq!(json["ok"], false);
-    assert_eq!(json["error"]["kind"], "tailscale_not_running");
-    assert_eq!(json["settings"]["port"], serde_json::json!({ "value": 47820, "source": "default" }), "{json}");
-    assert!(json["rerun_command"].as_str().unwrap().contains("install --yes --json"), "{json}");
-    assert_eq!(std::fs::read_dir(&home.0).unwrap().count(), 0);
+    assert_eq!(json["settings"].get("https_port"), None, "{json}");
+    assert!(json["rerun_command"].as_str().unwrap().contains("--json"), "{json}");
+    commands.assert_never_ran_tailscale();
 }
 
 /// 安裝走到失敗而 roll_back 時，只會呼叫到 PATH 上的假指令:假 `launchctl` 有紀錄、真的沒被碰到。
-/// (假 `tailscale serve` 失敗 → 回復 → `launchctl bootout`;若 PATH 沒隔離，這會卸掉開發機真的服務。)
+/// (假的自動啟動失敗 → 回復 → `launchctl bootout`;若 PATH 沒隔離，這會卸掉開發機真的服務。)
 #[cfg(unix)]
 #[test]
 fn rollback_after_a_failed_install_only_reaches_the_fake_system_commands() {
@@ -272,8 +250,8 @@ fn rollback_after_a_failed_install_only_reaches_the_fake_system_commands() {
 
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(json["error"]["kind"], "serve_failed", "{json}");
-    commands.assert_used_the_fake_tailscale();
+    assert_eq!(json["error"]["kind"], "autostart_failed", "{json}");
+    commands.assert_never_ran_tailscale();
     // 各平台只接受自己的回復指令:macOS 是 launchctl bootout,Linux 是 systemctl。
     let calls = commands.calls();
     let (expected, other) = if cfg!(target_os = "macos") {
@@ -283,23 +261,6 @@ fn rollback_after_a_failed_install_only_reaches_the_fake_system_commands() {
     };
     assert!(calls.contains(expected), "回復應呼叫到假的 {expected}(代表 PATH 已隔離):{calls:?}");
     assert!(!calls.contains(other), "不該呼叫到 {other}:{calls:?}");
-}
-
-/// `tailscale serve --bg` 會把「Available within your tailnet…」印到自己的 stdout(經 `run_attached` 繼承);
-/// `--json` 時 stdout 仍必須只有單一 JSON 物件，子行程的輸出改走 stderr。
-#[cfg(unix)]
-#[test]
-fn json_keeps_stdout_a_single_object_even_when_tailscale_serve_prints_text() {
-    let home = TempDirectory::new("binary-json-attached");
-    let commands = FakeCommands::new("Running");
-
-    let output = run_install_with_fake_tailscale(&home, &commands, &["install", "--yes", "--json", "--no-path"]);
-
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| panic!("stdout 不是單一 JSON:{error}\n{output:?}"));
-    assert_eq!(json["error"]["kind"], "serve_failed", "{json}");
-    commands.assert_used_the_fake_tailscale();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("Available within your tailnet"), "子行程的輸出應改走 stderr:{stderr}");
 }
 
 /// 讀 stdout 的單一 JSON 物件;不是 JSON 就讓測試失敗。

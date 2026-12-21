@@ -34,7 +34,7 @@ fn expected_block(command: &str) -> String {
 
 fn install(environment: HostEnvironment, host: &TestHost) -> Installer<FakeSystem> {
     let mut installer = Installer::new(environment, FakeSystem::ready(&host.home.0));
-    installer.install(&host.options(PORT), |_| true).unwrap();
+    installer.install(&host.options(PORT)).unwrap();
     installer
 }
 
@@ -93,7 +93,7 @@ fn existing_herdr_config_is_kept_installing_again_does_not_duplicate_and_uninsta
     std::fs::write(&config, before).unwrap();
 
     let mut installer = install(host.environment(), &host);
-    installer.install(&host.options(PORT), |_| true).unwrap();
+    installer.install(&host.options(PORT)).unwrap();
 
     let command = format!("'{}' pair --wait", installed_executable(&host));
     assert_eq!(std::fs::read_to_string(&config).unwrap(), format!("{before}\n{}", expected_block(&command)));
@@ -122,7 +122,7 @@ fn shortcut_already_used_by_the_user_is_left_alone_with_a_warning() {
     std::fs::write(&config, before).unwrap();
     let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
 
-    let installed = installer.install(&host.options(PORT), |_| true).unwrap();
+    let installed = installer.install(&host.options(PORT)).unwrap();
 
     assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
     assert_eq!(installed.herdr_shortcut, None);
@@ -140,7 +140,7 @@ fn install_message_tells_the_herdr_shortcut() {
     let host = TestHost::new(InstallPlatform::Linux);
     let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
 
-    let installed = installer.install(&host.options(PORT), |_| true).unwrap();
+    let installed = installer.install(&host.options(PORT)).unwrap();
 
     assert_eq!(installed.herdr_shortcut.as_deref(), Some("prefix+alt+p"));
     assert!(installed.to_string().contains("In herdr, press prefix+alt+p"), "{installed}");
@@ -151,7 +151,7 @@ fn install_with_config(host: &TestHost, before: &str) -> (purrdr_host_service::i
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
     std::fs::write(&config, before).unwrap();
     let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
-    let installed = installer.install(&host.options(PORT), |_| true).unwrap();
+    let installed = installer.install(&host.options(PORT)).unwrap();
     (installed, std::fs::read_to_string(&config).unwrap())
 }
 
@@ -200,7 +200,7 @@ fn herdr_config_that_cannot_be_written_does_not_fail_the_install() {
     environment.herdr_config_file = Some(blocker.join("config.toml"));
     let mut installer = Installer::new(environment, FakeSystem::ready(&host.home.0));
 
-    let installed = installer.install(&host.options(PORT), |_| true).unwrap();
+    let installed = installer.install(&host.options(PORT)).unwrap();
 
     assert_eq!(installed.herdr_shortcut, None);
     assert!(installed.warnings.iter().any(|warning| warning.contains("herdr")), "{:?}", installed.warnings);

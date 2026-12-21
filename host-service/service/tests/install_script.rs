@@ -202,13 +202,14 @@ fn purrdr_variables_reach_the_host_service() {
 
 /// 腳本開頭的說明寫明 `PURRDR_*` 與帶設定的用法。
 fn scripts_document_how_to_pass_settings() {
-    for (name, usage) in [
-        ("install.sh", "PURRDR_HTTPS_PORT=9443 sh -s --"),
-        ("install.ps1", "$env:PURRDR_HTTPS_PORT=9443; irm"),
-    ] {
+    for (name, usage) in [("install.sh", "PURRDR_PORT=47820 sh -s --"), ("install.ps1", "$env:PURRDR_PORT=47820; irm")] {
         let text = std::fs::read_to_string(scripts_directory().join(name)).unwrap();
         for expected in [usage, "PURRDR_PORT", "PURRDR_SESSION", "PURRDR_AUTO_UPDATE", "PURRDR_ADD_TO_PATH", "PURRDR_YES"] {
             assert!(text.contains(expected), "{name} 缺少 {expected}");
+        }
+        // 安裝與 Tailscale 脫鉤(ADR-0035):腳本說明不再提 Tailscale 的選項。
+        for forbidden in ["--https-port", "PURRDR_HTTPS_PORT", "PURRDR_TAILSCALE", "tailscale serve"] {
+            assert!(!text.contains(forbidden), "{name} 不該有 {forbidden}");
         }
     }
 }

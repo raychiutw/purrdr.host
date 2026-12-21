@@ -2,6 +2,15 @@
 
 主機服務每個版本的更新內容。發行時 Release 頁面會帶上對應版本這一段;發新版前先在最上面加一段 `## <版本>`。
 
+## 0.28.0
+
+- 只用中繼的主機也能安裝：安裝不再檢查或設定 Tailscale,Tailscale 停止或沒裝都能裝完。
+- 要用 Tailscale 時，裝好後執行 `purrdr tailscale set`(原本安裝時的檢查與 Certificate Transparency 說明都在這裡);`purrdr tailscale off` 移除 Purrdr 設的 serve,`purrdr tailscale status` 查看狀態。已經設好 Tailscale 的主機升級後照常能用，之後也由這組指令管理。
+- 安裝完成後的畫面改列三個下一步:`purrdr relay set`(中繼)、`purrdr tailscale set`(Tailscale),最後 `purrdr pair`。
+- 安裝的 `--tailscale`、`--no-tailscale`、`--https-port` 與環境變數 `PURRDR_TAILSCALE`、`PURRDR_HTTPS_PORT` 不再有作用，帶了也不會讓安裝失敗，最後會提示改用 `purrdr tailscale set`;`--json` 結果多一個 `ignored_options`。
+- 換本機埠重新安裝而 Tailscale 仍指向舊埠時會提醒重新執行 `purrdr tailscale set`;主機設定檔損毀時安裝會停下來，不會清掉已設定的 HTTPS 位址。
+- `purrdr status` 只在設定過 Tailscale 時才顯示 `tailscale serve` 那一行。
+
 ## 0.27.0
 
 - Claude Code 的 Ultracode 開關可以從手機看與切換:查詢 Agent 控制時多回報 Ultracode 是開或關(從 Claude Code 畫面的狀態列判斷,認不出來時看對話紀錄裡最後一次 `/effort ultracode` 的結果,都沒有就回報讀不到);切換時主機送 `/effort ultracode`(關閉是 `/effort ultracode off`)並確認輸出,這個對話不支援時會明確回報不支援。只有 Claude Code 有這項,新增功能旗標 `agent_controls_ultracode`。

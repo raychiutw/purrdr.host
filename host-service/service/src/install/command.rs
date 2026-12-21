@@ -5,10 +5,10 @@ use std::process::ExitCode;
 
 use super::interactive::{TerminalPrompter, install_interactively};
 use super::location::InstalledService;
-use super::non_interactive::{asks_questions, failure_json, install_without_prompting, success_json};
-use super::settings::{InstallSettings, RequestedSettings, SettingsError, assume_yes};
+use super::non_interactive::{asks_questions, failure_json, success_json};
+use super::settings::{InstallSettings, RequestedSettings, SettingsError, assume_yes, ignored_options};
 use super::system::{CliHostSystem, ProcessHostSystem};
-use super::{HostEnvironment, InstallCommand, InstallError, InstallOptions, InstallQuestion, Installer, rerun_install_command, shell_quoted};
+use super::{HostEnvironment, InstallCommand, InstallError, InstallOptions, Installer, rerun_install_command, shell_quoted};
 use crate::herdr_socket::SocketEnvironment;
 use crate::update::{Channel, HttpReleaseSource, UpdateError, UpdateOutcome, Updater};
 
@@ -76,20 +76,16 @@ pub async fn run_command(command: InstallCommand) -> ExitCode {
                 Ok(assume_yes) => assume_yes,
                 Err(error) => return fail_invalid_environment(error),
             };
-            let options = InstallOptions { requested, source_directory };
+            let options = InstallOptions {
+                requested,
+                source_directory,
+                ignored_options: ignored_options(&command, environment),
+            };
             let interactive = asks_questions(assume_yes, json, environment, std::io::stdin().is_terminal(), std::io::stdout().is_terminal());
             let result = if interactive {
                 install_interactively(&mut installer, options, &mut TerminalPrompter)
             } else {
-                // 不詢問:同意的問題照實印出(--json 時印到 stderr)。
-                let announce = |question: &InstallQuestion| {
-                    if json {
-                        eprintln!("{question}\nContinuing because of --yes.");
-                    } else {
-                        println!("{question}\nContinuing because of --yes.");
-                    }
-                };
-                install_without_prompting(&mut installer, &options, assume_yes, announce)
+                installer.install(&options)
             };
             match result {
                 Ok(installed) => {
@@ -106,14 +102,7 @@ pub async fn run_command(command: InstallCommand) -> ExitCode {
                     }
                     ExitCode::SUCCESS
                 }
-                Err(error) => {
-                    // 需要同意時，重跑指令要帶 --yes(--json 不算同意)。
-                    let rerun = match error {
-                        InstallError::ConsentRequired { .. } => rerun_install_command(&rerun_prefix, &command.agreeing(), platform),
-                        _ => rerun,
-                    };
-                    fail_install(&error, &rerun, if interactive { None } else { installer.attempted_settings() })
-                }
+                Err(error) => fail_install(&error, &rerun, if interactive { None } else { installer.attempted_settings() }),
             }
         }
         InstallCommand::Uninstall => match installer.uninstall() {

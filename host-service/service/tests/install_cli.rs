@@ -42,7 +42,20 @@ fn install_subcommands_are_parsed() {
         Some(Ok(InstallCommand::Install {
             port: None,
             herdr_session: None,
-            https_port: Some(8443),
+            https_port: Some(Some(8443)),
+            assume_yes: false,
+            json: false,
+            auto_update: None,
+            add_to_path: None,
+            tailscale: None,
+        }))
+    );
+    assert_eq!(
+        InstallCommand::parse(&arguments("install --https-port")),
+        Some(Ok(InstallCommand::Install {
+            port: None,
+            herdr_session: None,
+            https_port: Some(None),
             assume_yes: false,
             json: false,
             auto_update: None,
@@ -138,9 +151,6 @@ fn other_arguments_are_left_to_the_service_or_rejected() {
         "install --port",
         "install --port x",
         "install --port 0",
-        "install --https-port",
-        "install --https-port 0",
-        "install --https-port https",
         "install --auto-update --no-auto-update",
         "install --no-path --path",
         "uninstall --force",

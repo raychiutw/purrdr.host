@@ -33,7 +33,7 @@ impl InstalledHost {
         let mut system = FakeSystem::ready(&host.home.0);
         system.service_port = Some(port);
         let mut installer = Installer::new(host.environment(), system);
-        installer.install(&host.options(port), |_| true).unwrap();
+        installer.install(&host.options(port)).unwrap();
         let mut system = installer.into_system();
         system.commands.clear();
         InstalledHost { host, system: Some(system) }

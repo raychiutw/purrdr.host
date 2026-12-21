@@ -254,7 +254,7 @@ fn the_system_process_table_knows_when_our_own_process_started() {
 async fn status_says_the_last_process_is_gone() {
     let host = TestHost::new(InstallPlatform::current());
     let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
-    installer.install(&host.options(reserved_port()), |_| true).unwrap();
+    installer.install(&host.options(reserved_port())).unwrap();
     write_marker(&host.service_directory(), 2_000_000_000);
 
     let report = installer.status(&missing_socket()).await.to_string();
@@ -269,7 +269,7 @@ async fn status_says_the_last_process_is_gone() {
 async fn status_says_nothing_when_the_recorded_process_is_alive() {
     let host = TestHost::new(InstallPlatform::current());
     let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
-    installer.install(&host.options(reserved_port()), |_| true).unwrap();
+    installer.install(&host.options(reserved_port())).unwrap();
     write_marker(&host.service_directory(), std::process::id());
 
     let report = installer.status(&missing_socket()).await.to_string();
