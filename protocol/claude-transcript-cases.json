@@ -1237,6 +1237,8 @@
       "lines": [
         "{\"type\":\"user\",\"uuid\":\"u-paste\",\"timestamp\":\"2026-11-22T05:01:00.123Z\",\"message\":{\"role\":\"user\",\"content\":\"看這段 <pasted_content id=\\\"1\\\">長長的貼上</pasted_content id=\\\"1\\\"> 與 <pasted_content id=\\\"2\\\">第二段</pasted_content id=\\\"2\\\">\"}}",
         "{\"type\":\"user\",\"uuid\":\"u-paste-mismatch\",\"timestamp\":\"2026-11-22T05:01:00.123Z\",\"message\":{\"role\":\"user\",\"content\":\"<pasted_content id=\\\"3\\\">沒關好</pasted_content id=\\\"4\\\">\"}}",
+        "{\"type\":\"user\",\"uuid\":\"u-paste-alnum\",\"timestamp\":\"2026-11-22T05:01:00.123Z\",\"message\":{\"role\":\"user\",\"content\":\"貼上 <pasted_content id=\\\"c185\\\">多行\\n內容</pasted_content id=\\\"c185\\\"> 與 <pasted_content id=\\\"03fc\\\">第二段</pasted_content id=\\\"03fc\\\">\"}}",
+        "{\"type\":\"user\",\"uuid\":\"u-paste-alnum-mismatch\",\"timestamp\":\"2026-11-22T05:01:00.123Z\",\"message\":{\"role\":\"user\",\"content\":\"<pasted_content id=\\\"c185\\\">沒關好</pasted_content id=\\\"c186\\\">\"}}",
         "{\"type\":\"user\",\"uuid\":\"u-reminder\",\"timestamp\":\"2026-11-22T05:01:00.123Z\",\"message\":{\"role\":\"user\",\"content\":\"<system-reminder>harness 加的</system-reminder>\\n <ide_selection a=\\\"1\\\">選取</ide_selection>真正打的字\"}}",
         "{\"type\":\"user\",\"uuid\":\"u-human-task\",\"timestamp\":\"2026-11-22T05:01:00.123Z\",\"message\":{\"role\":\"user\",\"content\":\"<task-notification>人打的</task-notification>\"}}",
         "{\"type\":\"user\",\"uuid\":\"u-heartbeat\",\"timestamp\":\"2026-11-22T05:01:00.123Z\",\"message\":{\"role\":\"user\",\"content\":\"<heartbeat>x</heartbeat><image>y</image><b>粗</b>\"}}",
@@ -1265,6 +1267,30 @@
           "parts": [
             {
               "text": "<pasted_content id=\"3\">沒關好</pasted_content id=\"4\">",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        },
+        {
+          "date": "2026-11-22T05:01:00.123Z",
+          "id": "u-paste-alnum",
+          "isSidechain": false,
+          "parts": [
+            {
+              "text": "貼上 多行\n內容 與 第二段",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        },
+        {
+          "date": "2026-11-22T05:01:00.123Z",
+          "id": "u-paste-alnum-mismatch",
+          "isSidechain": false,
+          "parts": [
+            {
+              "text": "<pasted_content id=\"c185\">沒關好</pasted_content id=\"c186\">",
               "type": "text"
             }
           ],

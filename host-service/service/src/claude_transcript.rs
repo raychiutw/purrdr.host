@@ -653,14 +653,14 @@ fn leading_tag_name(text: &str) -> Option<&str> {
     closes.then(|| &rest[..name_length])
 }
 
-/// `<pasted_content id="N">…</pasted_content id="N">` 換成內容。
+/// `<pasted_content id="N">…</pasted_content id="N">` 換成內容。編號是英數(舊版 `1`,新版 `c185`、`03fc`),開與關的編號要相同才拆。
 fn unwrap_pasted_content(raw: &str) -> String {
     const OPEN: &str = "<pasted_content id=\"";
     let mut result = String::new();
     let mut rest = raw;
     while let Some(start) = rest.find(OPEN) {
         let after_open = &rest[start + OPEN.len()..];
-        let digits = after_open.bytes().take_while(u8::is_ascii_digit).count();
+        let digits = after_open.bytes().take_while(u8::is_ascii_alphanumeric).count();
         let replaced = (digits > 0 && after_open[digits..].starts_with("\">")).then(|| {
             let id = &after_open[..digits];
             let body = &after_open[digits + 2..];
