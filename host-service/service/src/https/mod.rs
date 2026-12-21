@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub mod command;
+pub(crate) mod guard;
 pub(crate) mod listener;
 
 /// TLS 監聽的預設埠。

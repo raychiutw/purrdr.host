@@ -1,8 +1,10 @@
 //! 未驗證入口的失敗限流(比照 paseo)與稽核合併(#205 review)。時間由呼叫端給(`Instant`)，測試不必真的等。
 
+use std::collections::HashMap;
 use std::future::Future;
+use std::net::IpAddr;
 use std::pin::Pin;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use tokio::sync::Semaphore;
@@ -119,6 +121,17 @@ impl AttemptLimiter {
         Ok(ok)
     }
 
+    /// 沒有人在跑、排隊,也沒有還在退避的失敗紀錄(可以安全丟掉這個限流器)。
+    fn is_idle(&self) -> bool {
+        let now = (self.clock)();
+        let pacing = self.pacing.lock().unwrap_or_else(PoisonError::into_inner);
+        let cooled_down = pacing.consecutive_failures == 0
+            || pacing
+                .last_failure_at
+                .is_none_or(|at| now.saturating_duration_since(at) >= self.config.reset_window);
+        cooled_down && *self.queued.lock().unwrap_or_else(PoisonError::into_inner) == 0 && self.slots.available_permits() >= self.config.max_concurrent.max(1)
+    }
+
     fn reserve_pacing_delay(&self) -> Duration {
         let now = (self.clock)();
         let mut pacing = self.pacing.lock().unwrap_or_else(PoisonError::into_inner);
@@ -167,6 +180,55 @@ impl AttemptLimiter {
         }
         let exponent = (failures - self.config.free_failures - 1).min(30);
         self.config.base_backoff.saturating_mul(1u32 << exponent).min(self.config.max_backoff)
+    }
+}
+
+/// 同時記著的來源數上限;滿了又沒有閒置的可丟,新來源共用一個溢位桶(記憶體有界)。
+const MAX_SOURCES: usize = 4096;
+
+/// 依來源 IP 分桶的 [`AttemptLimiter`]:一個來源被限速不影響其他來源(TLS 對外監聽,ADR-0036)。
+/// IPv6 以 /64 為一桶(同一個網段的位址很容易換)。
+pub struct PerSourceLimiter {
+    config: AttemptLimiterConfig,
+    buckets: Mutex<HashMap<IpAddr, Arc<AttemptLimiter>>>,
+    overflow: Arc<AttemptLimiter>,
+}
+
+impl PerSourceLimiter {
+    pub fn new(config: AttemptLimiterConfig) -> Self {
+        PerSourceLimiter {
+            config,
+            buckets: Mutex::default(),
+            overflow: Arc::new(AttemptLimiter::new(config)),
+        }
+    }
+
+    /// 這個來源的限流器(沒有就建立)。
+    pub fn for_source(&self, source: IpAddr) -> Arc<AttemptLimiter> {
+        let key = bucket_key(source);
+        let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(limiter) = buckets.get(&key) {
+            return limiter.clone();
+        }
+        if buckets.len() >= MAX_SOURCES {
+            buckets.retain(|_, limiter| Arc::strong_count(limiter) > 1 || !limiter.is_idle());
+            if buckets.len() >= MAX_SOURCES {
+                return self.overflow.clone();
+            }
+        }
+        let limiter = Arc::new(AttemptLimiter::new(self.config));
+        buckets.insert(key, limiter.clone());
+        limiter
+    }
+}
+
+fn bucket_key(source: IpAddr) -> IpAddr {
+    match source.to_canonical() {
+        IpAddr::V6(address) => {
+            let [first, second, third, fourth, ..] = address.segments();
+            IpAddr::V6(std::net::Ipv6Addr::new(first, second, third, fourth, 0, 0, 0, 0))
+        }
+        address => address,
     }
 }
 

@@ -7,11 +7,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rcgen::{CertificateParams, DnType, KeyPair};
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
 
+use super::guard::{GuardedStream, HelloProof, PeerInfo, SourceLimiters};
 use super::{HttpsOptions, HttpsRecord};
 use crate::http::ServiceContext;
 
@@ -124,18 +125,29 @@ impl Listening {
             tasks: Vec::new(),
         };
         let (handshaken, incoming) = mpsc::channel(HANDSHAKEN_QUEUE);
+        let protection = Arc::new(Protection {
+            slots: Arc::new(Semaphore::new(options.max_connections)),
+            hello_timeout: options.hello_timeout,
+            limiters: Arc::new(SourceLimiters::new(options.attempt_limiter)),
+        });
         for listener in bound {
             listening.addresses.push(listener.local_addr().map_err(|error| error.to_string())?);
-            listening.tasks.push(tokio::spawn(accept_loop(listener, acceptor.clone(), handshaken.clone())));
+            listening
+                .tasks
+                .push(tokio::spawn(accept_loop(listener, acceptor.clone(), handshaken.clone(), protection.clone())));
         }
         let served = HandshakenListener {
             incoming,
-            local: listening.addresses[0],
+            local: PeerInfo {
+                source_ip: listening.addresses[0].ip(),
+                hello: HelloProof::default(),
+                limiters: protection.limiters.clone(),
+            },
         };
         let router = crate::http::external_router(context.clone());
         let log = context.log.clone();
         listening.tasks.push(tokio::spawn(async move {
-            if let Err(error) = axum::serve(served, router).await {
+            if let Err(error) = axum::serve(served, router.into_make_service_with_connect_info::<PeerInfo>()).await {
                 log.record(&format!("https listener stopped: {error}"));
             }
         }));
@@ -189,18 +201,39 @@ fn self_signed_certificate(key: &KeyPair, host: &str) -> Result<rustls::pki_type
     Ok(certificate.der().clone())
 }
 
-/// 接 TCP 連線,各自在背景完成 TLS 握手後交給 HTTP 伺服器。
-async fn accept_loop(listener: TcpListener, acceptor: TlsAcceptor, handshaken: mpsc::Sender<(TlsStream<TcpStream>, SocketAddr)>) {
+/// 兩個 TCP 監聽共用的防護設定。
+struct Protection {
+    /// 同時連線的名額(握手中也算);連線結束時還回。
+    slots: Arc<Semaphore>,
+    hello_timeout: Duration,
+    limiters: Arc<SourceLimiters>,
+}
+
+type Guarded = GuardedStream<TlsStream<TcpStream>>;
+
+/// 接 TCP 連線(名額滿了直接關閉),各自在背景完成 TLS 握手後交給 HTTP 伺服器。
+async fn accept_loop(listener: TcpListener, acceptor: TlsAcceptor, handshaken: mpsc::Sender<(Guarded, PeerInfo)>, protection: Arc<Protection>) {
     loop {
         let Ok((tcp, peer)) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(100)).await;
             continue;
         };
+        let Ok(slot) = protection.slots.clone().try_acquire_owned() else {
+            continue;
+        };
         let acceptor = acceptor.clone();
         let handshaken = handshaken.clone();
+        let protection = protection.clone();
         tokio::spawn(async move {
             if let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await {
-                let _ = handshaken.send((tls, peer)).await;
+                let hello = HelloProof::default();
+                let stream = GuardedStream::new(tls, slot, protection.hello_timeout, hello.clone());
+                let info = PeerInfo {
+                    source_ip: peer.ip().to_canonical(),
+                    hello,
+                    limiters: protection.limiters.clone(),
+                };
+                let _ = handshaken.send((stream, info)).await;
             }
         });
     }
@@ -208,13 +241,19 @@ async fn accept_loop(listener: TcpListener, acceptor: TlsAcceptor, handshaken: m
 
 /// 握手完成的連線佇列,給 `axum::serve` 當 Listener。
 struct HandshakenListener {
-    incoming: mpsc::Receiver<(TlsStream<TcpStream>, SocketAddr)>,
-    local: SocketAddr,
+    incoming: mpsc::Receiver<(Guarded, PeerInfo)>,
+    local: PeerInfo,
+}
+
+impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, HandshakenListener>> for PeerInfo {
+    fn connect_info(stream: axum::serve::IncomingStream<'_, HandshakenListener>) -> Self {
+        stream.remote_addr().clone()
+    }
 }
 
 impl axum::serve::Listener for HandshakenListener {
-    type Io = TlsStream<TcpStream>;
-    type Addr = SocketAddr;
+    type Io = Guarded;
+    type Addr = PeerInfo;
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         match self.incoming.recv().await {
@@ -224,6 +263,6 @@ impl axum::serve::Listener for HandshakenListener {
     }
 
     fn local_addr(&self) -> std::io::Result<Self::Addr> {
-        Ok(self.local)
+        Ok(self.local.clone())
     }
 }

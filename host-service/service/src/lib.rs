@@ -553,6 +553,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         work_signal: config.work_signal.clone(),
         relay: relay_control,
         relay_pairing_guard: std::sync::Arc::new(relay::pairing_service::Guard::new(config.relay.pairing_clock.clone())),
+        hello_proof: None,
     };
     let relay_task = host_identity.as_ref().map(|identity| {
         let runtime = config.relay;

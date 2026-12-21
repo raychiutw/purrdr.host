@@ -9,14 +9,14 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use purrdr_host_service::https::HttpsOptions;
+use purrdr_host_service::rate_limit::AttemptLimiterConfig;
 use rustls::DigitallySignedStruct;
 use rustls::SignatureScheme;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use purrdr_host_service::https::HttpsOptions;
-use purrdr_host_service::rate_limit::AttemptLimiterConfig;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service_with_https, start_service_with_https_options};
@@ -327,7 +327,9 @@ async fn setting_the_address_while_the_service_runs_starts_the_listener() {
 
 // ---- #423:對外監聽的防護(hello 時限、依來源 IP 限速、連線上限、稽核來源 IP) ----
 
+/// 沒送 hello 的測試用短時限;送了 hello 的測試要留餘裕給平行測試的負載,以免正常請求趕不上時限。
 const SHORT_DEADLINE: Duration = Duration::from_millis(300);
+const ROOMY_DEADLINE: Duration = Duration::from_millis(1500);
 
 async fn start_with_options(options: HttpsOptions) -> Started {
     let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
@@ -372,7 +374,7 @@ async fn a_connection_that_sends_no_hello_is_closed_after_the_deadline() {
 #[tokio::test]
 async fn a_connection_that_said_hello_is_still_open_after_the_deadline() {
     let started = start_with_options(HttpsOptions {
-        hello_timeout: SHORT_DEADLINE,
+        hello_timeout: ROOMY_DEADLINE,
         ..loopback_options()
     })
     .await;
@@ -380,7 +382,7 @@ async fn a_connection_that_said_hello_is_still_open_after_the_deadline() {
     let mut client = websocket(address, &fingerprint(started.state.path()), &started.service.device_token, None).await;
     client.request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1})).await;
 
-    tokio::time::sleep(SHORT_DEADLINE * 3).await;
+    tokio::time::sleep(ROOMY_DEADLINE + Duration::from_millis(700)).await;
 
     let reply = client.request(json!({"type": "hello", "request_id": "h2", "protocol_version": 1})).await;
     assert_eq!(reply["request_id"], "h2");
@@ -397,7 +399,11 @@ async fn read_keep_alive_response(stream: &mut TlsStream<TcpStream>) -> u16 {
     let head = String::from_utf8(received).unwrap();
     let length: usize = head
         .lines()
-        .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(|value| value.trim().parse().unwrap()))
+        .find_map(|line| {
+            line.to_ascii_lowercase()
+                .strip_prefix("content-length:")
+                .map(|value| value.trim().parse().unwrap())
+        })
         .unwrap_or(0);
     let mut body = vec![0u8; length];
     stream.read_exact(&mut body).await.unwrap();
@@ -407,7 +413,7 @@ async fn read_keep_alive_response(stream: &mut TlsStream<TcpStream>) -> u16 {
 #[tokio::test]
 async fn a_connection_that_sent_a_pairing_request_is_still_open_after_the_deadline() {
     let started = start_with_options(HttpsOptions {
-        hello_timeout: SHORT_DEADLINE,
+        hello_timeout: ROOMY_DEADLINE,
         ..loopback_options()
     })
     .await;
@@ -421,7 +427,7 @@ async fn a_connection_that_sent_a_pairing_request_is_still_open_after_the_deadli
     stream.write_all(request.as_bytes()).await.unwrap();
     assert_eq!(read_keep_alive_response(&mut stream).await, 401);
 
-    tokio::time::sleep(SHORT_DEADLINE * 3).await;
+    tokio::time::sleep(ROOMY_DEADLINE + Duration::from_millis(700)).await;
 
     stream.write_all(request.as_bytes()).await.unwrap();
     assert_eq!(read_keep_alive_response(&mut stream).await, 401);
@@ -525,7 +531,15 @@ async fn audit_events_of_tls_connections_carry_the_source_ip_and_local_ones_do_n
     let fingerprint = fingerprint(started.state.path());
     let mut over_tls = websocket(address, &fingerprint, &started.service.device_token, None).await;
     over_tls.request(json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
-    https_request(address, &fingerprint, "POST", "/v1/pair", "", Some(json!({"pairing_code": "000000", "device_name": "iPhone"}))).await;
+    https_request(
+        address,
+        &fingerprint,
+        "POST",
+        "/v1/pair",
+        "",
+        Some(json!({"pairing_code": "000000", "device_name": "iPhone"})),
+    )
+    .await;
     let mut local = TestClient::connect(&started.service).await;
     local.request(json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
 

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use axum::body::Body;
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
 use axum::http::header::{AUTHORIZATION, RETRY_AFTER};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -18,6 +18,7 @@ use crate::connection;
 use crate::device_store::{Approval, Device, DeviceStore, PairingFailure, RevokeFailure, TokenRejection};
 use crate::herdr_cli::HerdrCli;
 use crate::herdr_client::HerdrClient;
+use crate::https::guard::{HelloProof, PeerInfo};
 use crate::protocol::{ErrorCode, PairRequest, PairResponse};
 use crate::rate_limit::{Admission, AttemptLimiter, AttemptLimiterConfig, EventThrottle};
 use crate::transcript::TranscriptEnvironment;
@@ -122,6 +123,8 @@ pub(crate) struct ServiceContext {
     pub relay: crate::relay::RelayControl,
     /// 純中繼配對的全域猜碼限流(ADR-0030)。
     pub relay_pairing_guard: std::sync::Arc<crate::relay::pairing_service::Guard>,
+    /// TLS 對外監聽的連線才有:這條連線送過有效 `hello` 時標記(時限內沒標記就斷線)。
+    pub hello_proof: Option<HelloProof>,
 }
 
 impl ServiceContext {
@@ -189,9 +192,9 @@ pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<String> {
 pub(crate) fn router(context: ServiceContext) -> Router {
     Router::new()
         .route(WEBSOCKET_PATH, get(websocket))
-        .route(PAIR_PATH, post(pair))
-        .route(PAIR_STATUS_PATH, get(pair_status))
-        .route(REVOKE_PATH, post(revoke_self))
+        .route(PAIR_PATH, post(local_pair))
+        .route(PAIR_STATUS_PATH, get(local_pair_status))
+        .route(REVOKE_PATH, post(local_revoke_self))
         .route(crate::hook_events::HOOK_PATH, post(crate::hook_events::hook))
         .route(crate::hook_events::PERMISSION_PATH, post(crate::hook_events::permission))
         .route(
@@ -205,14 +208,38 @@ pub(crate) fn router(context: ServiceContext) -> Router {
 pub(crate) fn external_router(context: ServiceContext) -> Router {
     Router::new()
         .route(WEBSOCKET_PATH, get(external_websocket))
-        .route(PAIR_PATH, post(pair))
-        .route(PAIR_STATUS_PATH, get(pair_status))
-        .route(REVOKE_PATH, post(revoke_self))
+        .route(PAIR_PATH, post(external_pair))
+        .route(PAIR_STATUS_PATH, get(external_pair_status))
+        .route(REVOKE_PATH, post(external_revoke_self))
         .with_state(context)
 }
 
+/// TLS 對外監聽的連線:稽核事件帶來源 IP,本機連線維持原狀。
+fn for_peer(mut context: ServiceContext, peer: Option<&PeerInfo>) -> ServiceContext {
+    if let Some(peer) = peer {
+        context.audit = context.audit.with_source_ip(peer.source_ip);
+        context.hello_proof = Some(peer.hello.clone());
+    }
+    context
+}
+
+fn throttled_response() -> Response {
+    let mut response = error_response(StatusCode::TOO_MANY_REQUESTS, ErrorCode::InternalError, "too many requests, retry later");
+    response.headers_mut().insert(RETRY_AFTER, HeaderValue::from_static("5"));
+    response
+}
+
+async fn local_pair(State(context): State<ServiceContext>, body: Bytes) -> Response {
+    pair(context, None, body).await
+}
+
+async fn external_pair(State(context): State<ServiceContext>, ConnectInfo(peer): ConnectInfo<PeerInfo>, body: Bytes) -> Response {
+    pair(context, Some(peer), body).await
+}
+
 /// 以配對碼換裝置權杖。
-async fn pair(State(context): State<ServiceContext>, body: Bytes) -> Response {
+async fn pair(context: ServiceContext, peer: Option<PeerInfo>, body: Bytes) -> Response {
+    let context = for_peer(context, peer.as_ref());
     let Ok(request) = serde_json::from_slice::<PairRequest>(&body) else {
         return error_response(StatusCode::BAD_REQUEST, ErrorCode::InvalidMessage, "body must be a pairing request");
     };
@@ -220,14 +247,38 @@ async fn pair(State(context): State<ServiceContext>, body: Bytes) -> Response {
     let devices = context.devices.clone();
     // 認得待核准流程的 app 才帶 device_approval(#205);沒帶(0.56.x 以前的 app)走原本的流程:權杖立刻可用，但主機上已有核准裝置時只發唯讀權杖(ADR-0026)。
     let with_approval = request.device_approval == Some(true);
-    let redeemed = blocking(move || {
+    if let Some(proof) = &context.hello_proof {
+        proof.mark();
+    }
+    let redeem = blocking(move || {
         if with_approval {
             devices.redeem_pairing_code_for_approval(&request.pairing_code, &device_name, SystemTime::now())
         } else {
             devices.redeem_pairing_code_legacy_app(&request.pairing_code, &device_name, SystemTime::now())
         }
-    })
-    .await;
+    });
+    // TLS 對外監聽:配對碼嘗試依來源 IP 限速,錯碼與過期算失敗(退避)。
+    let redeemed = match &peer {
+        None => redeem.await,
+        Some(peer) => {
+            let mut outcome = None;
+            let admitted = peer
+                .limiters
+                .pair
+                .for_source(peer.source_ip)
+                .run(async {
+                    let redeemed = redeem.await;
+                    let accepted = !matches!(redeemed, Err(PairingFailure::Invalid | PairingFailure::Expired));
+                    outcome = Some(redeemed);
+                    accepted
+                })
+                .await;
+            match outcome.filter(|_| admitted.is_ok()) {
+                Some(redeemed) => redeemed,
+                None => return throttled_response(),
+            }
+        }
+    };
     match redeemed {
         Ok(issued) => {
             context.audit.record(
@@ -297,18 +348,34 @@ async fn pair(State(context): State<ServiceContext>, body: Bytes) -> Response {
     }
 }
 
+async fn local_pair_status(State(context): State<ServiceContext>, headers: HeaderMap) -> Response {
+    pair_status(context, None, headers).await
+}
+
+async fn external_pair_status(State(context): State<ServiceContext>, ConnectInfo(peer): ConnectInfo<PeerInfo>, headers: HeaderMap) -> Response {
+    pair_status(context, Some(peer), headers).await
+}
+
 /// 裝置查詢自己權杖的核准狀態:待核准、被拒絕、作廢的權杖都只能做這件事(#205)。撤銷的、不認得的回 401。
-async fn pair_status(State(context): State<ServiceContext>, headers: HeaderMap) -> Response {
+async fn pair_status(context: ServiceContext, peer: Option<PeerInfo>, headers: HeaderMap) -> Response {
+    let context = for_peer(context, peer.as_ref());
     let Some(device_token) = bearer_token(&headers) else {
         context.audit_rejection(ErrorCode::DeviceTokenInvalid, None);
         return token_error_response(ErrorCode::DeviceTokenInvalid);
     };
+    if let Some(proof) = &context.hello_proof {
+        proof.mark();
+    }
     let now = SystemTime::now();
     let devices = context.devices.clone();
-    // 未驗證入口:查權杖交給全域限流器(比照 paseo,不分來源)。查不到的權杖算失敗(退避);查得到的(含已撤銷、待核准)與讀檔失敗不算失敗。
+    // TLS 對外監聽依來源 IP 分桶;本機連線看不到真正的來源,維持全域一個。
+    let limiter = match &peer {
+        Some(peer) => peer.limiters.pair_status.for_source(peer.source_ip),
+        None => context.pair_status_limiter.clone(),
+    };
+    // 未驗證入口:查權杖交給限流器(比照 paseo)。查不到的權杖算失敗(退避);查得到的(含已撤銷、待核准)與讀檔失敗不算失敗。
     let mut lookup = None;
-    let admitted = context
-        .pair_status_limiter
+    let admitted = limiter
         .run(async {
             let found = blocking(move || devices.approval_status(&device_token, now)).await;
             let accepted = !matches!(found, Err(TokenRejection::Invalid));
@@ -317,9 +384,7 @@ async fn pair_status(State(context): State<ServiceContext>, headers: HeaderMap) 
         })
         .await;
     let Some(lookup) = lookup.filter(|_| admitted.is_ok()) else {
-        let mut response = error_response(StatusCode::TOO_MANY_REQUESTS, ErrorCode::InternalError, "too many requests, retry later");
-        response.headers_mut().insert(RETRY_AFTER, HeaderValue::from_static("5"));
-        return response;
+        return throttled_response();
     };
     match lookup {
         Ok(device) => {
@@ -342,12 +407,24 @@ async fn pair_status(State(context): State<ServiceContext>, headers: HeaderMap) 
     }
 }
 
+async fn local_revoke_self(State(context): State<ServiceContext>, headers: HeaderMap) -> Response {
+    revoke_self(context, None, headers).await
+}
+
+async fn external_revoke_self(State(context): State<ServiceContext>, ConnectInfo(peer): ConnectInfo<PeerInfo>, headers: HeaderMap) -> Response {
+    revoke_self(context, Some(peer), headers).await
+}
+
 /// app 刪除主機時撤銷自己的權杖(唯讀裝置也可以)。
-async fn revoke_self(State(context): State<ServiceContext>, headers: HeaderMap) -> Response {
+async fn revoke_self(context: ServiceContext, peer: Option<PeerInfo>, headers: HeaderMap) -> Response {
+    let context = for_peer(context, peer.as_ref());
     let device = match context.authenticate(bearer_token(&headers).as_deref()).await {
         Ok(device) => device,
         Err(code) => return token_error_response(code),
     };
+    if let Some(proof) = &context.hello_proof {
+        proof.mark();
+    }
     match connection::revoke_own_token(
         &context.devices,
         &context.revocations,
@@ -414,7 +491,13 @@ async fn websocket(State(context): State<ServiceContext>, headers: HeaderMap, up
 }
 
 /// 對外 TLS 監聽的 WebSocket:橋接標頭不受理,一律記為 HTTPS(從外面進來的連線不可能是 SSH)。
-async fn external_websocket(State(context): State<ServiceContext>, headers: HeaderMap, upgrade: yawc::IncomingUpgrade) -> Response {
+async fn external_websocket(
+    State(context): State<ServiceContext>,
+    ConnectInfo(peer): ConnectInfo<PeerInfo>,
+    headers: HeaderMap,
+    upgrade: yawc::IncomingUpgrade,
+) -> Response {
+    let context = for_peer(context, Some(&peer));
     serve_websocket(context, &headers, upgrade, crate::connection_transport::ConnectionTransport::Https)
 }
 
