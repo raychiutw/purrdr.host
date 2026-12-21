@@ -551,3 +551,44 @@ async fn audit_events_of_tls_connections_carry_the_source_ip_and_local_ones_do_n
     assert!(local_connection.is_some(), "本機連線不記來源 IP");
     assert_eq!(audit_events(&started.service, "pairing_failed")[0]["source_ip"], "127.0.0.1");
 }
+
+#[tokio::test]
+async fn rotating_the_key_switches_the_running_listener_without_a_restart() {
+    let started = start(true).await;
+    started.service.service.wait_for_https_listener().await;
+    let old_fingerprint = fingerprint(started.state.path());
+
+    let outcome = purrdr_host_service::https::rotate(started.state.path()).unwrap();
+
+    assert_ne!(outcome.fingerprint, old_fingerprint);
+    // 測試埠是 0,換金鑰重開監聽會換一個埠,所以每輪重讀目前的綁定位址。
+    let switched = async {
+        loop {
+            if let Some(current) = started.service.service.https_addresses().first().copied()
+                && connect(current, &outcome.fingerprint).await.is_ok()
+            {
+                return current;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    };
+    let address = tokio::time::timeout(std::time::Duration::from_secs(10), switched)
+        .await
+        .expect("新指紋的用戶端要連得上");
+    assert!(connect(address, &old_fingerprint).await.is_err(), "舊指紋的用戶端要失敗");
+}
+
+#[tokio::test]
+async fn turning_https_off_while_the_service_runs_stops_the_listener() {
+    let started = start(true).await;
+    started.service.service.wait_for_https_listener().await;
+
+    purrdr_host_service::https::off(started.state.path()).unwrap();
+
+    let stopped = async {
+        while !started.service.service.https_addresses().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), stopped).await.expect("監聽要停");
+}

@@ -226,3 +226,106 @@ pub(crate) fn pinned_fingerprint(state_directory: &Path, address: &str) -> Resul
         _ => Ok(None),
     }
 }
+
+/// 只存 HTTPS 位址、不開 TLS 監聽(`--public-ca`,TLS 由使用者的反向代理負責);不產生私鑰。
+pub fn set_public_ca(state_directory: &Path, address: &str) -> Result<String, String> {
+    let address = parse_address(address)?;
+    crate::install::service_config::read(state_directory)?;
+    HttpsRecord {
+        https_address: address.text.clone(),
+        listen_port: DEFAULT_LISTEN_PORT,
+        public_ca: true,
+    }
+    .save(state_directory)?;
+    write_config_address(state_directory, Some(&address.text))?;
+    Ok(address.text)
+}
+
+/// 換新私鑰;執行中的服務下個輪詢週期就換用,用 HTTPS 的裝置要重新配對。沒有開 TLS 監聽時是錯誤。
+pub fn rotate(state_directory: &Path) -> Result<SetOutcome, String> {
+    let record = HttpsRecord::load(state_directory)?
+        .filter(|record| !record.public_ca)
+        .ok_or_else(|| "no TLS listener is set up; run `purrdr https set <address>` first".to_owned())?;
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(|error| format!("cannot generate a TLS key: {error}"))?;
+    let path = key_file(state_directory);
+    crate::atomic_file::write_atomically_with_mode(&path, key.serialize_pem().as_bytes(), Some(0o600))
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(SetOutcome {
+        https_address: record.https_address,
+        listen_port: record.listen_port,
+        fingerprint: fingerprint_of(&key),
+    })
+}
+
+/// `off` 的結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OffOutcome {
+    /// 原本有 HTTPS 設定。
+    pub was_set: bool,
+    /// `config.json` 的位址仍是 `set` 寫的值而已清除;被別人改過則保留。
+    pub address_cleared: bool,
+}
+
+/// 關閉 TLS 監聽:刪 `https.json`;`config.json` 的位址仍是自己寫的值才清除。私鑰保留,再 `set` 時指紋不變。
+pub fn off(state_directory: &Path) -> Result<OffOutcome, String> {
+    let Some(record) = HttpsRecord::load(state_directory)? else {
+        return Ok(OffOutcome {
+            was_set: false,
+            address_cleared: false,
+        });
+    };
+    let address_cleared = crate::install::service_config::https_address(state_directory)
+        .map_err(|error| error.to_string())?
+        .as_deref()
+        == Some(record.https_address.as_str());
+    if address_cleared {
+        write_config_address(state_directory, None)?;
+    }
+    let path = state_directory.join(RECORD_FILE);
+    std::fs::remove_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(OffOutcome {
+        was_set: true,
+        address_cleared,
+    })
+}
+
+/// `status` 的內容。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusReport {
+    pub https_address: String,
+    pub listen_port: u16,
+    pub public_ca: bool,
+    /// 公鑰指紋;`--public-ca` 沒有。
+    pub fingerprint: Option<String>,
+}
+
+/// 讀目前的 HTTPS 設定;沒設定回 None。
+pub fn status(state_directory: &Path) -> Result<Option<StatusReport>, String> {
+    let Some(record) = HttpsRecord::load(state_directory)? else {
+        return Ok(None);
+    };
+    let fingerprint = tls_fingerprint(state_directory)?;
+    Ok(Some(StatusReport {
+        https_address: record.https_address,
+        listen_port: record.listen_port,
+        public_ca: record.public_ca,
+        fingerprint,
+    }))
+}
+
+fn write_config_address(state_directory: &Path, address: Option<&str>) -> Result<(), String> {
+    crate::install::service_config::update(state_directory, |config| match address {
+        Some(address) => {
+            config.insert("https_address".to_owned(), serde_json::Value::String(address.to_owned()));
+        }
+        None => {
+            config.remove("https_address");
+        }
+    })
+}
+
+/// 本機的 TLS 埠有沒有人在聽(`status` 用;連回送位址,逾時 500 毫秒)。
+pub(crate) fn is_listening(port: u16) -> bool {
+    let address = std::net::SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port);
+    std::net::TcpStream::connect_timeout(&address, Duration::from_millis(500)).is_ok()
+}
