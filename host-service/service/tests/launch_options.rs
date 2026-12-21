@@ -3,6 +3,7 @@
 
 use crate::support;
 
+#[cfg(unix)]
 use std::path::Path;
 
 use purrdr_host_service::antigravity_models::AntigravityModels;
