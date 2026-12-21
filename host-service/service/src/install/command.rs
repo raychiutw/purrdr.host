@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use super::interactive::{TerminalPrompter, install_interactively};
 use super::location::InstalledService;
 use super::non_interactive::{asks_questions, failure_json, install_without_prompting, success_json};
-use super::settings::{InstallSettings, RequestedSettings, SettingsError, assume_yes};
+use super::settings::{InstallSettings, RequestedSettings, SettingsError, assume_yes, ignored_options};
 use super::system::{CliHostSystem, ProcessHostSystem};
 use super::{HostEnvironment, InstallCommand, InstallError, InstallOptions, Installer, rerun_install_command, shell_quoted};
 use crate::herdr_socket::SocketEnvironment;
@@ -84,7 +84,8 @@ pub async fn run_command(command: InstallCommand) -> ExitCode {
                 install_without_prompting(&mut installer, &options)
             };
             match result {
-                Ok(installed) => {
+                Ok(mut installed) => {
+                    installed.ignored_options = ignored_options(&command, environment);
                     for warning in &installed.warnings {
                         eprintln!("warning: {warning}");
                     }

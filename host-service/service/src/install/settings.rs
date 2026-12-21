@@ -272,3 +272,43 @@ pub fn assume_yes(command: &InstallCommand, environment: impl Fn(&str) -> Option
         }),
     }
 }
+
+/// 被忽略的舊選項與取代它的 Tailscale 指令(`tailscale set ...`,不含執行檔名稱)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IgnoredOption {
+    pub name: String,
+    pub replacement: String,
+}
+
+/// 這次安裝帶了哪些不再作用的舊選項(參數與環境變數)。
+pub fn ignored_options(command: &InstallCommand, environment: impl Fn(&str) -> Option<String>) -> Vec<IgnoredOption> {
+    let InstallCommand::Install { https_port, tailscale, .. } = command else {
+        return Vec::new();
+    };
+    let set_with_port = |port: Option<u16>| match port {
+        Some(port) => format!("tailscale set --https-port {port}"),
+        None => "tailscale set".to_owned(),
+    };
+    let ignored = |name: &str, replacement: String| IgnoredOption {
+        name: name.to_owned(),
+        replacement,
+    };
+    let variable = |name: &str| environment(name).filter(|text| !text.trim().is_empty());
+    let mut options = Vec::new();
+    match tailscale {
+        Some(true) => options.push(ignored("--tailscale", set_with_port(None))),
+        Some(false) => options.push(ignored("--no-tailscale", set_with_port(None))),
+        None => {}
+    }
+    if https_port.is_some() {
+        options.push(ignored("--https-port", set_with_port(*https_port)));
+    }
+    if variable("PURRDR_TAILSCALE").is_some() {
+        options.push(ignored("PURRDR_TAILSCALE", set_with_port(None)));
+    }
+    if let Some(text) = variable("PURRDR_HTTPS_PORT") {
+        let port = text.trim().parse::<u16>().ok().filter(|port| *port != 0);
+        options.push(ignored("PURRDR_HTTPS_PORT", set_with_port(port)));
+    }
+    options
+}
