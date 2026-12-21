@@ -141,6 +141,17 @@ app 只送「這支裝置啟用／停用某種 Agent」,主機記錄啟用裝置
 - **實測(Codex 0.174.0 + herdr 0.9.5,macOS,隔離環境):** 設定含 `thread-id` 時 TUI 不帶 `--no-daemon` 且連上 daemon;同資料夾兩個 Pane 標題前綴不同且各自在 `thread/loaded/list`;`/new` 後標題換成新 thread;`resume` 後標題是被 resume 的 ID;以 `-c` 蓋掉標題(標題沒有 ID)會寫標記,下次啟動回到 `--no-daemon`。
 - **實測(codex-cli 0.173.0 + herdr 0.9.5,Windows 11 非提升權限，隔離環境,#261):** 兩個 Pane 的 Codex 命令列都沒有 `--no-daemon`,標題各帶自己的 thread ID 且都在 `thread/loaded/list`;`/new` 後標題換成新 thread;`codex resume <id>` 後標題是被 resume 的 ID;停在「Update available」選單 40 秒不寫標記，選掉後看到 ID;Codex 結束後 `launch-*` 都清掉。
 
+## Pane 終端機重播的歷史來源(raychiutw/purrdr.host#408)
+
+重播(`pane.terminal.replay`)的歷史有兩個來源,都存在 `terminal_model.rs` 的 per-Pane model:(1) frame 差異累積(`apply_frame`:比對更新前後的畫面推「往上捲了幾行」,沒人開串流或兩次更新之間捲過一整頁以上會漏);(2) **讀完整 scrollback**(`scrollback.rs` 的 `ensure_history`,組重播前呼叫,best-effort)。
+
+- **herdr 0.9.5 實測**:`pane.read source=recent` 只回一小段,且結尾是畫面上最後一個非空列(尾端空白列被裁),無法與 model 的畫面對齊,所以不用它;更早的歷史只能 `pane.scroll {offset_from_bottom}` 後 `pane.read source=visible format=ansi strip_ansi=false` 一頁一頁讀。`pane.get`／`pane.scroll` 回 `scroll {offset_from_bottom, max_offset_from_bottom, viewport_rows}`,herdr 自己的 scrollback 有上限(實測 `seq 1 20000` 只留 9,188 列),我們再限 10,000 行與每個 model 20 MiB(`history_limit`)。
+- **流程**:`pane.get` 取原捲動位置與 `max`;model 歷史已 >= min(max, 上限) 就不翻頁(歷史快取在 model,同一個 Pane 不重複翻頁)。否則在獨立 task(呼叫端取消也會做完)由上而下逐頁 `pane.scroll` + `pane.read`,每頁以 alacritty 獨立解析成列(`parse_page`,列數或寬度對不上就放棄),列的絕對位置 = `moved.max − moved.offset + i`,靠位置拼接去重。結束(成功、失敗、逾時 20 秒)一律 `pane.scroll` 還原成原位置。同 target 單一進行(`history_lock`)。
+- **翻頁期間的 frame**:`pane.scroll` 會讓每個 observe／control 串流收到捲動後 viewport 的差異 frame,還原時再收到差異 frame(連續的差異鏈)。閘門 `HistoryPhase`(`Reading` → `Settling` → `Idle`):非 `Idle` 時 model 照吃 frame(差異鏈才會一致)但 `apply_frame_detecting(detect_history=false)` 不推算捲出的列,串流不外送(`Fed::Hold`)。還原後以 `pane.read visible text` 與 model 畫面比對(25 ms 間隔、最多 40 次),追上才放行,所以重播帶的是還原後的真實畫面。
+- **期間有新輸出**:`max` 變大就以新範圍補讀尾端,變動超過 3 次放棄。放棄、herdr 請求失敗(含 target 不是 herdr 認得的 pane id)時歷史維持 model 原本累積的(不比以前差)。alternate screen 不讀。
+- **已知限制**:翻頁期間桌面 herdr 與其他控制端的捲動位置會被改動(讀完還原,期間使用者自己捲動會被蓋掉);其他裝置在翻頁期間漏掉的畫面更新之後由差異鏈補上;Pane 起始就停在非 0 的捲動位置時,model 的畫面是那個捲動後的 viewport(既有行為)。
+- 測試:`scrollback.rs` 的單元測試用記憶體假 Pane(會依捲動位置對 model 推 frame),涵蓋沒人開串流、慢輸出之後一次捲過整頁、10,000 行上限、位置還原(成功、失敗、呼叫端取消)、frame 不外送、model 追上畫面才放行、期間新輸出;真 herdr 實測用 `#[ignore]` 的 `real_herdr_full_scrollback`(`PURRDR_REAL_HERDR_SESSION`、`PURRDR_REAL_HERDR_PANE` 指到自己開的測試 session)。
+
 ## 發行
 
 - 升 `host-service/service/Cargo.toml` 的 version(`Cargo.lock` 用 `cargo update -p purrdr-host-service --offline` 同步),並在 `host-service/CHANGELOG.md` 最上面加 `## <版本>` 一段給一般使用者看的更新說明(CI 會檢查)。

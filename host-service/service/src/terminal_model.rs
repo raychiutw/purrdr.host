@@ -158,7 +158,14 @@ impl TerminalModel {
     }
 
     /// 吃一則 herdr `terminal.frame`。格數超出範圍的忽略(herdr 的畫面格數不會超過 app 的上限)。
+    #[cfg(test)]
     pub fn apply_frame(&mut self, width: usize, height: usize, full: bool, bytes: &[u8]) {
+        self.apply_frame_detecting(width, height, full, bytes, true);
+    }
+
+    /// 同 [`apply_frame`](Self::apply_frame),`detect_history` 為 false 時只更新畫面、不從畫面位移推捲出去的列。
+    /// 歷史翻頁期間(herdr 的畫面是捲動後的 viewport)用它,頁與頁之間的位移才不會被誤判成新輸出(#408)。
+    pub fn apply_frame_detecting(&mut self, width: usize, height: usize, full: bool, bytes: &[u8], detect_history: bool) {
         if !(MIN_COLUMNS..=MAX_COLUMNS as usize).contains(&width) || !(1..=MAX_ROWS as usize).contains(&height) {
             return;
         }
@@ -167,7 +174,7 @@ impl TerminalModel {
             self.set_size(width, height);
         }
         // alternate screen 沒有歷史;改尺寸時 herdr 會重畫，前後不能比。
-        let before = (!resized && !self.term.mode().contains(TermMode::ALT_SCREEN)).then(|| self.screen_rows());
+        let before = (detect_history && !resized && !self.term.mode().contains(TermMode::ALT_SCREEN)).then(|| self.screen_rows());
         let bytes = if full {
             Cow::Owned(full_frame_without_clear(bytes, height))
         } else {
@@ -234,6 +241,56 @@ impl TerminalModel {
         }
     }
 
+    /// 目前保留的歷史行數。
+    pub fn history_len(&self) -> usize {
+        self.term.grid().history_size()
+    }
+
+    /// 是否在 alternate screen(沒有歷史)。
+    pub fn is_alt_screen(&self) -> bool {
+        self.term.mode().contains(TermMode::ALT_SCREEN)
+    }
+
+    /// 畫面每列的文字(去尾端空白,去掉尾端的空列),給歷史翻頁後確認 model 追上 herdr 的畫面用。
+    pub fn screen_text(&self) -> Vec<String> {
+        let mut rows: Vec<String> = self.screen_rows().iter().map(row_text).collect();
+        while rows.last().is_some_and(String::is_empty) {
+            rows.pop();
+        }
+        rows
+    }
+
+    /// 以 herdr 完整讀回的 scrollback 取代歷史(由舊到新;超過上限只留最新的),畫面不動(#408)。alternate screen 時不做。
+    pub fn install_history(&mut self, mut rows: Vec<Row<Cell>>) {
+        if self.is_alt_screen() {
+            return;
+        }
+        let limit = history_limit(self.columns);
+        if rows.len() > limit {
+            rows.drain(..rows.len() - limit);
+        }
+        let screen = self.screen_rows();
+        let grid = self.term.grid_mut();
+        grid.clear_history();
+        let total = rows.len();
+        if total == 0 {
+            return;
+        }
+        // scroll_up 一次最多推一個畫面高;分批推,每批把畫面最上面的列推進歷史再改寫成要的內容。
+        let mut pushed = 0;
+        while pushed < total {
+            let batch = (total - pushed).min(self.lines);
+            grid.scroll_up::<Color>(&(Line(0)..Line(self.lines as i32)), batch);
+            pushed += batch;
+        }
+        for (index, row) in rows.into_iter().enumerate() {
+            grid[Line(index as i32 - total as i32)] = row;
+        }
+        for (index, row) in screen.into_iter().enumerate() {
+            grid[Line(index as i32)] = row;
+        }
+    }
+
     /// 把歷史、畫面、輸入模式與游標重組成 ANSI bytes。
     pub fn replay(&self) -> Replay {
         let mode = *self.term.mode();
@@ -290,6 +347,46 @@ impl TerminalModel {
             kitty_keyboard_flags: modes.kitty_keyboard_flags,
         }
     }
+}
+
+/// 把 `pane.read visible ansi` 的一頁(列以 CRLF 分隔)解析成剛好 `lines` 列、`columns` 欄的畫面列。
+/// 列數超過、或有列比欄數寬而折行(會讓列對不上位置)時回 None;列數不足(尾端空列被省略)補空白列。
+pub fn parse_page(text: &str, columns: usize, lines: usize) -> Option<Vec<Row<Cell>>> {
+    let columns = columns.clamp(MIN_COLUMNS, MAX_COLUMNS as usize);
+    if lines == 0 || lines > MAX_ROWS as usize {
+        return None;
+    }
+    let rows: Vec<&str> = text.split("\r\n").flat_map(|part| part.split('\n')).collect();
+    // 結尾的換行不算多一列。
+    let rows = match rows.last() {
+        Some(last) if last.is_empty() && rows.len() > lines => &rows[..rows.len() - 1],
+        _ => &rows[..],
+    };
+    if rows.len() > lines {
+        return None;
+    }
+    let mut term: Term<VoidListener> = Term::new(
+        Config {
+            scrolling_history: lines,
+            ..Config::default()
+        },
+        &Size { columns, lines },
+        VoidListener,
+    );
+    let mut parser: Processor = Processor::default();
+    let mut bytes = b"\x1b[0m\x1b[H".to_vec();
+    for (index, row) in rows.iter().enumerate() {
+        if index > 0 {
+            bytes.extend_from_slice(b"\x1b[0m\r\n");
+        }
+        bytes.extend_from_slice(row.as_bytes());
+    }
+    parser.advance(&mut term, &bytes);
+    parser.stop_sync(&mut term);
+    if term.grid().history_size() > 0 {
+        return None;
+    }
+    Some((0..lines).map(|line| term.grid()[Line(line as i32)].clone()).collect())
 }
 
 fn history_config(columns: usize) -> Config {
@@ -513,6 +610,41 @@ struct Models {
     streams: HashMap<String, usize>,
     /// 串流剛結束的 target:model 是串流的畫面，常駐觀察者的差異更新對不上，要等它的完整重繪。
     resync: HashSet<String>,
+    /// 正在讀完整 scrollback(或讀完等 model 追上)的 target(#408);沒列在這裡就是 [`HistoryPhase::Idle`]。
+    history: HashMap<String, HistoryPhase>,
+    /// 每個 target 同時只讓一個歷史讀取進行。
+    history_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+}
+
+/// 一個 Pane 的歷史讀取階段(#408)。非 `Idle` 時 herdr 的畫面是捲動後的 viewport:model 照吃(差異鏈才會一致)但不推算捲出去的列,
+/// 串流也不外送給手機。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryPhase {
+    Idle,
+    /// 翻頁中。
+    Reading,
+    /// 已還原捲動位置,等 model 吃完還原產生的畫面。
+    Settling,
+}
+
+/// 串流的一則畫面餵進 model 的結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fed {
+    /// 已進 model,照常外送。
+    Forward,
+    /// 已進 model,但歷史讀取中:不外送給手機。
+    Hold,
+    /// 沒有 model(已滿)。
+    NoModel,
+}
+
+/// 歷史讀取前 model 的狀態。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HistoryState {
+    pub columns: usize,
+    pub lines: usize,
+    pub history_len: usize,
+    pub alt_screen: bool,
 }
 
 /// 常駐觀察者的一則畫面餵進 model 的結果。
@@ -549,18 +681,19 @@ impl Drop for StreamGuard {
 }
 
 impl TerminalModels {
-    /// 串流 `target` 收到一則畫面更新;沒有 model 時以這則的格數建立。已滿 [`MAX_MODELS`] 份時不建立、回 false。
-    pub fn feed(&self, target: &str, width: usize, height: usize, full: bool, bytes: &[u8]) -> bool {
+    /// 串流 `target` 收到一則畫面更新;沒有 model 時以這則的格數建立。已滿 [`MAX_MODELS`] 份時不建立、回 [`Fed::NoModel`]。
+    pub fn feed(&self, target: &str, width: usize, height: usize, full: bool, bytes: &[u8]) -> Fed {
         let mut models = self.lock();
         if !models.create(target, width, height) {
-            return false;
+            return Fed::NoModel;
         }
+        let reading = models.history.get(target).is_some_and(|phase| *phase != HistoryPhase::Idle);
         models
             .entries
             .get_mut(target)
             .expect("剛建立或原本就有")
-            .apply_frame(width, height, full, bytes);
-        true
+            .apply_frame_detecting(width, height, full, bytes, !reading);
+        if reading { Fed::Hold } else { Fed::Forward }
     }
 
     /// 確保 `target` 有 model(常駐觀察者在 Pane 出現時呼叫);已有的保留內容。已滿時不建立、回 false。
@@ -574,7 +707,7 @@ impl TerminalModels {
         if models.streams.contains_key(target) {
             return ResidentFeed::Streaming;
         }
-        let Models { entries, resync, .. } = &mut *models;
+        let Models { entries, resync, history, .. } = &mut *models;
         let Some(model) = entries.get_mut(target) else {
             return ResidentFeed::Missing;
         };
@@ -582,7 +715,8 @@ impl TerminalModels {
             return ResidentFeed::NeedsFullFrame;
         }
         resync.remove(target);
-        model.apply_frame(width, height, full, bytes);
+        let reading = history.get(target).is_some_and(|phase| *phase != HistoryPhase::Idle);
+        model.apply_frame_detecting(width, height, full, bytes, !reading);
         ResidentFeed::Applied
     }
 
@@ -611,6 +745,7 @@ impl TerminalModels {
         let mut models = self.lock();
         models.entries.remove(target);
         models.resync.remove(target);
+        models.history.remove(target);
     }
 
     /// 釋放所有不在 `live`(snapshot 裡的 pane id 與 terminal id)的 model,但還有終端機串流開著的先留著
@@ -618,14 +753,78 @@ impl TerminalModels {
     /// 排不上常駐觀察者的 Pane 的串流所建的 model 沒有別人會釋放,不收會一直佔著 [`MAX_MODELS`] 個名額之一(#202)。
     pub fn release_missing(&self, live: &HashSet<String>) {
         let mut models = self.lock();
-        let Models { entries, streams, resync } = &mut *models;
+        let Models {
+            entries,
+            streams,
+            resync,
+            history,
+            history_locks,
+        } = &mut *models;
         entries.retain(|target, _| live.contains(target) || streams.contains_key(target));
         resync.retain(|target| entries.contains_key(target));
+        history.retain(|target, _| entries.contains_key(target));
+        history_locks.retain(|target, _| entries.contains_key(target));
     }
 
     /// 重組 `target` 的重播;沒有 model 時 None。
     pub fn replay(&self, target: &str) -> Option<Replay> {
         self.lock().entries.get(target).map(TerminalModel::replay)
+    }
+
+    /// `target` 的歷史讀取前狀態;沒有 model 時 None。
+    pub fn history_state(&self, target: &str) -> Option<HistoryState> {
+        self.lock().entries.get(target).map(|model| {
+            let (columns, lines) = model.size();
+            HistoryState {
+                columns,
+                lines,
+                history_len: model.history_len(),
+                alt_screen: model.is_alt_screen(),
+            }
+        })
+    }
+
+    /// 這個 target 的歷史讀取鎖(同時只讓一個讀取進行)。
+    pub fn history_lock(&self, target: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.lock().history_locks.entry(target.to_owned()).or_default().clone()
+    }
+
+    #[cfg(test)]
+    pub fn history_phase(&self, target: &str) -> HistoryPhase {
+        self.lock().history.get(target).copied().unwrap_or(HistoryPhase::Idle)
+    }
+
+    /// 進入翻頁階段;沒有 model 時回 false。
+    pub fn begin_history_read(&self, target: &str) -> bool {
+        let mut models = self.lock();
+        if !models.entries.contains_key(target) {
+            return false;
+        }
+        models.history.insert(target.to_owned(), HistoryPhase::Reading);
+        true
+    }
+
+    /// 翻頁結束(捲動位置已還原):有讀到完整歷史就裝進 model,進入等 model 追上畫面的階段。
+    pub fn finish_history_read(&self, target: &str, rows: Option<Vec<Row<Cell>>>) {
+        let mut models = self.lock();
+        if let (Some(rows), Some(model)) = (rows, models.entries.get_mut(target)) {
+            model.install_history(rows);
+        }
+        if models.entries.contains_key(target) {
+            models.history.insert(target.to_owned(), HistoryPhase::Settling);
+        } else {
+            models.history.remove(target);
+        }
+    }
+
+    /// 回到一般狀態:frame 照常推算歷史、外送。
+    pub fn end_history_read(&self, target: &str) {
+        self.lock().history.remove(target);
+    }
+
+    /// model 目前的畫面文字(見 [`TerminalModel::screen_text`])。
+    pub fn screen_text(&self, target: &str) -> Option<Vec<String>> {
+        self.lock().entries.get(target).map(TerminalModel::screen_text)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Models> {
@@ -680,7 +879,7 @@ mod tests {
         let models = TerminalModels::default();
         filled(&models, 16);
         assert!(!models.ensure("p_16", 80, 24), "超過 16 個拒絕新增");
-        assert!(!models.feed("p_16", 80, 24, true, &frame("x")), "串流也不能擠掉既有的");
+        assert_eq!(models.feed("p_16", 80, 24, true, &frame("x")), Fed::NoModel, "串流也不能擠掉既有的");
         assert_eq!(models.len(), 16);
         assert!(models.replay("p_16").is_none());
         assert!((0..16).all(|index| models.replay(&format!("p_{index}")).is_some()));
@@ -751,7 +950,7 @@ mod tests {
         let guard = models.attach_stream("p_1");
         let second = models.attach_stream("p_1");
         assert_eq!(models.feed_resident("p_1", 80, 24, true, &frame("resident")), ResidentFeed::Streaming);
-        assert!(models.feed("p_1", 80, 24, true, &frame("stream")));
+        assert_eq!(models.feed("p_1", 80, 24, true, &frame("stream")), crate::terminal_model::Fed::Forward);
         drop(guard);
         assert_eq!(
             models.feed_resident("p_1", 80, 24, true, &frame("resident")),
@@ -811,6 +1010,29 @@ mod tests {
         let mut restored = TerminalModel::new(80, 24);
         restored.feed_raw(&replay.bytes);
         assert_eq!(restored.input_modes(), model.input_modes());
+    }
+
+    #[test]
+    fn resident_frames_during_a_history_read_update_the_screen_without_guessing_history() {
+        let models = TerminalModels::default();
+        models.ensure("p_1", 80, 4);
+        let screen = |first: usize| -> Vec<u8> {
+            (0..4)
+                .flat_map(|row| format!("\x1b[{};1Hline {}\x1b[K", row + 1, first + row).into_bytes())
+                .collect()
+        };
+        models.feed_resident("p_1", 80, 4, true, &screen(1));
+        models.begin_history_read("p_1");
+
+        // 畫面往上捲了一列:一般情況會推算出一行歷史,翻頁期間不推算,但畫面照更新。
+        models.feed_resident("p_1", 80, 4, false, &screen(2));
+
+        assert_eq!(models.replay("p_1").unwrap().summary.history_lines, 0);
+        assert_eq!(models.screen_text("p_1").unwrap(), ["line 2", "line 3", "line 4", "line 5"]);
+        assert_eq!(models.history_phase("p_1"), HistoryPhase::Reading);
+        models.end_history_read("p_1");
+        models.feed_resident("p_1", 80, 4, false, &screen(3));
+        assert_eq!(models.replay("p_1").unwrap().summary.history_lines, 1);
     }
 
     #[test]

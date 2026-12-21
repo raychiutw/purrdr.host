@@ -117,6 +117,7 @@ mod screen_answer;
 pub mod screen_preview;
 pub mod screen_prompt;
 pub mod screen_requests;
+mod scrollback;
 pub mod session_title;
 mod shell_activity;
 mod terminal_model;

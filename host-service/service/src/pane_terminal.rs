@@ -18,7 +18,7 @@ use crate::herdr_cli::HerdrCli;
 use crate::interpretation_diagnostics::{Interpretation, note_unknown};
 use crate::protocol::{PaneTerminalCloseCode, PaneTerminalClosed, PaneTerminalEnding, PaneTerminalFrame, PaneTerminalOpen, ServerMessage};
 use crate::terminal_close::{classify, classify_failure};
-use crate::terminal_model::{StreamGuard, TerminalModels};
+use crate::terminal_model::{Fed, StreamGuard, TerminalModels};
 
 /// 格數上限(與 app 相同);herdr 會接受 5000 欄並回很大的 full frame。
 pub const MAX_COLUMNS: i64 = 500;
@@ -148,7 +148,10 @@ async fn relay(mut child: Child, stream_id: String, outgoing: mpsc::Sender<Serve
                     "terminal.frame" => match frame(&stream_id, herdr) {
                         Some(frame) => {
                             // 先進 model 再送給 app:app 收到畫面時，重播已經包含它。
-                            model.feed(&frame);
+                            // 歷史讀取中(herdr 的畫面是捲動後的 viewport)不外送;之後的重播帶的是還原後的真實畫面(#408)。
+                            if model.feed(&frame) == Fed::Hold {
+                                continue;
+                            }
                             ServerMessage::PaneTerminalFrame(frame)
                         }
                         None => continue,
@@ -224,15 +227,15 @@ struct ModelFeed {
 }
 
 impl ModelFeed {
-    fn feed(&self, frame: &PaneTerminalFrame) {
+    fn feed(&self, frame: &PaneTerminalFrame) -> Fed {
         let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&frame.bytes) else {
-            return;
+            return Fed::NoModel;
         };
         let (Ok(width), Ok(height)) = (usize::try_from(frame.width), usize::try_from(frame.height)) else {
-            return;
+            return Fed::NoModel;
         };
         // 已滿 16 份時不建立:這個 target 沒有重播(`invalid_message`),不擠掉別的 Pane。
-        self.models.feed(&self.target, width, height, frame.full, &bytes);
+        self.models.feed(&self.target, width, height, frame.full, &bytes)
     }
 
     fn release(&self) {

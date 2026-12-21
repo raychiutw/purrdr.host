@@ -304,7 +304,7 @@ mod tests {
         let models = TerminalModels::default();
         let launches = Launches::default();
         let mut resident = ResidentModels::with_launch(models.clone(), launches.launch(true));
-        assert!(models.feed("term_1", 80, 24, true, b"x"));
+        assert_eq!(models.feed("term_1", 80, 24, true, b"x"), crate::terminal_model::Fed::Forward);
         let live = HashSet::from(["w1:p01".to_owned(), "term_1".to_owned()]);
         resident.reconcile(&panes([1]), &live);
         assert!(models.replay("term_1").is_some(), "Pane 還在，它的 terminal id 開的串流 model 保留");
@@ -325,7 +325,7 @@ mod tests {
         let launches = Launches::default();
         let mut resident = ResidentModels::with_launch(models.clone(), launches.launch(true));
         // 這個 Pane 還沒被對帳看過(沒有常駐觀察者),只有串流為它建了 model。
-        assert!(models.feed("w1:p99", 80, 24, true, b"x"));
+        assert_eq!(models.feed("w1:p99", 80, 24, true, b"x"), crate::terminal_model::Fed::Forward);
         resident.reconcile(&panes([1]), &HashSet::from(["w1:p01".to_owned()]));
 
         assert!(models.replay("w1:p99").is_none(), "不在 snapshot 裡、沒有串流開著的 model 要釋放");
@@ -338,7 +338,7 @@ mod tests {
         let launches = Launches::default();
         let mut resident = ResidentModels::with_launch(models.clone(), launches.launch(true));
         let guard = models.attach_stream("term_2");
-        assert!(models.feed("term_2", 80, 24, true, b"x"));
+        assert_eq!(models.feed("term_2", 80, 24, true, b"x"), crate::terminal_model::Fed::Forward);
 
         resident.reconcile(&PaneSizes::new(), &HashSet::new());
         assert!(models.replay("term_2").is_some(), "串流還開著不釋放(新 Pane 可能還沒進 snapshot)");
