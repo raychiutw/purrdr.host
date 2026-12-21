@@ -10,6 +10,7 @@ use crate::agent_kind::AgentKind;
 use crate::connection::{error, herdr_error};
 use crate::herdr_client::HerdrClient;
 use crate::host_policy;
+use crate::launch_options;
 use crate::http::blocking;
 use crate::pane_terminal;
 use crate::protocol::{
@@ -164,8 +165,15 @@ pub async fn worktree_create(herdr: &HerdrClient, request: WorktreeCreate) -> Se
     }
 }
 
+/// 啟動 Agent 時要讀的主機資料:對話紀錄與設定的位置、Antigravity 的模型清單。
+pub struct LaunchSources<'a> {
+    pub transcripts: &'a TranscriptEnvironment,
+    pub antigravity: &'a crate::antigravity_models::AntigravityModels,
+}
+
 /// 在 pane 的 shell 啟動 Agent。
-pub async fn agent_start(herdr: &HerdrClient, request: AgentStart, transcripts: &TranscriptEnvironment, state_directory: &Path) -> ServerMessage {
+pub async fn agent_start(herdr: &HerdrClient, request: AgentStart, launch: &LaunchSources<'_>, state_directory: &Path) -> ServerMessage {
+    let transcripts = launch.transcripts;
     let timeout_is_valid = request.timeout_ms.is_none_or(|timeout| AGENT_START_TIMEOUT_MS.contains(&timeout));
     if !is_valid_id(&request.pane_id) || !is_valid_id(&request.name) || !is_valid_agent_kind(&request.kind) || !timeout_is_valid {
         return invalid(request.request_id, "invalid pane_id, name, kind or timeout_ms");
@@ -201,6 +209,10 @@ pub async fn agent_start(herdr: &HerdrClient, request: AgentStart, transcripts: 
             );
         }
     }
+    let selected = match chosen_launch_options(&request, &checked.arguments, launch, resume.is_some() || checked.resumes).await {
+        Ok(selected) => selected,
+        Err(reply) => return *reply,
+    };
     let resumed_session = match (resume.clone(), checked.resume_session.clone()) {
         (Some((_, session)), _) | (None, Some(session)) => Some(session),
         (None, None) => None,
@@ -224,6 +236,7 @@ pub async fn agent_start(herdr: &HerdrClient, request: AgentStart, transcripts: 
     if let Some(permission_mode) = request.permission_mode {
         args.extend([json!("--permission-mode"), json!(permission_mode)]);
     }
+    args.extend(selected.into_iter().map(Value::String));
     args.extend(checked.arguments.into_iter().map(Value::String));
     match resume {
         Some((ResumableAgentKind::Claude, session)) => args.extend([json!("--resume"), json!(session)]),
@@ -249,6 +262,42 @@ pub async fn agent_start(herdr: &HerdrClient, request: AgentStart, transcripts: 
         }
         Err(failure) => herdr_error(request.request_id, "agent.start", failure),
     }
+}
+
+/// 啟動時選的模型與推理強度(#413):值只收主機自己清單裡的,旗標由主機產生;沒選就是空的。
+async fn chosen_launch_options(
+    request: &AgentStart,
+    arguments: &[String],
+    launch: &LaunchSources<'_>,
+    resumes: bool,
+) -> Result<Vec<String>, Box<ServerMessage>> {
+    if request.model.is_none() && request.effort.is_none() {
+        return Ok(Vec::new());
+    }
+    let id = || request.request_id.clone();
+    let Some(launcher) = launch_options::Launcher::from_kind(&request.kind) else {
+        return Err(Box::new(error(Some(id()), ErrorCode::LaunchOptionsUnsupported, "this agent has no launch options")));
+    };
+    if request.effort.is_some() && !launcher.has_effort() {
+        return Err(Box::new(invalid(id(), "effort is part of the model name for this agent")));
+    }
+    if launch_options::conflicts_with_args(launcher, arguments, request.model.is_some(), request.effort.is_some()) {
+        return Err(Box::new(argument_not_allowed(id(), "args cannot repeat model or effort")));
+    }
+    let process_sets_effort = std::env::var_os("CLAUDE_CODE_EFFORT_LEVEL").is_some_and(|value| !value.is_empty());
+    let Some(options) = launch_options::read(launcher, launch.transcripts, launch.antigravity, process_sets_effort).await else {
+        return Err(Box::new(error(Some(id()), ErrorCode::LaunchOptionsUnsupported, "no model list for this agent on this host")));
+    };
+    if resumes {
+        let support = launcher.resume_support();
+        if (request.model.is_some() && !support.model) || (request.effort.is_some() && !support.effort) {
+            return Err(Box::new(error(Some(id()), ErrorCode::LaunchOptionsUnsupported, "this agent does not apply model or effort when resuming")));
+        }
+    }
+    if let Err(message) = launch_options::validate(&options, request.model.as_deref(), request.effort.as_deref()) {
+        return Err(Box::new(error(Some(id()), ErrorCode::ValueNotOffered, message)));
+    }
+    Ok(launch_options::flags(launcher, request.model.as_deref(), request.effort.as_deref()))
 }
 
 /// herdr 的 agent.start 立刻回成功(agent 帶 launch_pending)，不等就緒:輪詢 agent.get 到 launch_pending 消失(回 false)、

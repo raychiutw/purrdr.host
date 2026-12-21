@@ -62,6 +62,8 @@ pub(crate) struct ServiceContext {
     pub plan_usage: crate::plan_usage::PlanUsage,
     /// slash.list 的 session 層對話紀錄解析快取(全主機共用)。
     pub slash_transcripts: crate::slash_list::TranscriptCache,
+    /// agent.launch_options 的 Antigravity 模型清單(執行 agy models,有快取)。
+    pub antigravity_models: crate::antigravity_models::AntigravityModels,
     pub devices: DeviceStore,
     /// 新裝置待核准的通知與回答(#205)。
     pub approvals: crate::device_approval::ApprovalHub,

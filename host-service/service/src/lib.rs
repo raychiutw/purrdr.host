@@ -11,6 +11,8 @@ mod agent_arguments;
 mod agent_controls;
 mod agent_controls_switch;
 mod agent_integration;
+pub mod antigravity_models;
+mod launch_options;
 pub mod agent_kind;
 pub mod agent_observer;
 mod agent_push;
@@ -189,6 +191,8 @@ pub struct HostServiceConfig {
     pub codex_cli: codex_usage::CodexCli,
     /// Claude 方案用量執行的 claude。
     pub claude_cli: claude_cli::ClaudeCli,
+    /// agent.launch_options 列 Antigravity 的模型時執行的 agy。
+    pub antigravity_models: antigravity_models::AntigravityModels,
     /// 權限請求等裝置回答的上限;逾時不放行，交還給 TUI。
     pub approval_wait: Duration,
     /// 提問回答送出後等對話紀錄出現結果的上限;逾時回「無法確認」。
@@ -265,6 +269,7 @@ impl HostServiceConfig {
             observer: Some(agent_observer::ObserverOptions::default()),
             codex_cli: codex_usage::CodexCli::search(),
             claude_cli: claude_cli::ClaudeCli::search(),
+            antigravity_models: antigravity_models::AntigravityModels::search(),
             approval_wait: agent_requests::DEFAULT_WAIT,
             question_confirmation_wait: agent_requests::DEFAULT_CONFIRMATION_WAIT,
             login_shell: login_shell::LoginShellOptions::default(),
@@ -489,6 +494,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         herdr_cli: config.herdr_cli,
         plan_usage,
         slash_transcripts: slash_list::TranscriptCache::default(),
+        antigravity_models: config.antigravity_models,
         devices,
         approvals,
         audit: audit.clone(),

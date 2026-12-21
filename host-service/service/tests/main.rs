@@ -131,6 +131,7 @@ mod screen_requests;
 mod send_guard;
 mod send_when_done;
 mod service_log;
+mod launch_options;
 mod session_history;
 mod session_title_cases;
 mod shell_activity;

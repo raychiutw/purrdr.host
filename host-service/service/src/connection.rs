@@ -115,6 +115,10 @@ const FEATURE_DEVICE_REVOKE_SELF: &str = "device_revoke_self";
 const FEATURE_UPDATE_CHANNEL: &str = "update_channel";
 const FEATURE_DENY_REASON: &str = "deny_reason";
 const FEATURE_HOST_IDENTITY: &str = "host_identity";
+/// sessions.list 可省略 cwd 列整台主機的 session(#412)。
+const FEATURE_SESSIONS_LIST_ALL: &str = "sessions_list_all";
+/// agent.launch_options 與 agent.start 的 model、effort(#413)。
+const FEATURE_AGENT_LAUNCH_OPTIONS: &str = "agent_launch_options";
 const FEATURE_TERMINAL_REPLAY: &str = "terminal_replay";
 const FEATURE_SHELL_ACTIVITY: &str = "shell_activity";
 const FEATURE_LOGIN_SHELL: &str = "login_shell";
@@ -291,6 +295,7 @@ pub(crate) async fn serve(
         agent_state: context.agent_state.clone(),
         plan_usage: context.plan_usage.clone(),
         slash_transcripts: context.slash_transcripts.clone(),
+        antigravity_models: context.antigravity_models.clone(),
         audit: context.audit.clone(),
         log: context.log.clone(),
         outbound: outbound.clone(),
@@ -945,6 +950,7 @@ struct SharedHandlers {
     plan_usage: PlanUsage,
     /// slash.list 的對話紀錄解析快取(整個主機服務共用)。
     slash_transcripts: crate::slash_list::TranscriptCache,
+    antigravity_models: crate::antigravity_models::AntigravityModels,
     audit: AuditLog,
     log: crate::service_log::ServiceLog,
     outbound: mpsc::Sender<Outbound>,
@@ -1179,6 +1185,7 @@ impl SharedHandlers {
             }
             ClientMessage::PaneReportPresence(request) => crate::pane_presence::report(&self.herdr, request).await,
             ClientMessage::SessionsList(request) => self.sessions_list(request).await,
+            ClientMessage::AgentLaunchOptions(request) => self.launch_options(request).await,
             ClientMessage::GitStatus(request) => self.git_status(request).await,
             ClientMessage::GitDiff(request) => self.git_diff(request).await,
             ClientMessage::PermissionAnswer(request) => self.permission_answer(request).await,
@@ -1328,7 +1335,11 @@ impl SharedHandlers {
             ClientMessage::WorkspaceClose(request) => structure_operations::workspace_close(&self.herdr, request).await,
             ClientMessage::WorktreeCreate(request) => structure_operations::worktree_create(&self.herdr, request).await,
             ClientMessage::AgentStart(request) => {
-                structure_operations::agent_start(&self.herdr, request, &self.transcript_environment, &self.files.state_directory).await
+                let launch = structure_operations::LaunchSources {
+                    transcripts: &self.transcript_environment,
+                    antigravity: &self.antigravity_models,
+                };
+                structure_operations::agent_start(&self.herdr, request, &launch, &self.files.state_directory).await
             }
             ClientMessage::HostServiceStatus(request) => {
                 remote_management::status(self.service_management.clone(), request.request_id, || self.agents_working()).await
@@ -1930,13 +1941,40 @@ impl SharedHandlers {
         }
     }
 
-    /// 工作資料夾過去的 session(在 blocking 執行緒讀檔)。
+    /// 新增聊天可選的模型與推理強度(#413);取不到清單的 Agent 回 unsupported。
+    async fn launch_options(&self, request: crate::protocol::AgentLaunchOptions) -> ServerMessage {
+        let launcher = crate::launch_options::Launcher::from_kind(&request.kind);
+        let options = match launcher {
+            Some(launcher) => {
+                let process_sets_effort = std::env::var_os("CLAUDE_CODE_EFFORT_LEVEL").is_some_and(|value| !value.is_empty());
+                crate::launch_options::read(launcher, &self.transcript_environment, &self.antigravity_models, process_sets_effort).await
+            }
+            None => None,
+        };
+        ServerMessage::AgentLaunchOptionsResult(crate::launch_options::reply(request.request_id, request.kind, launcher, options))
+    }
+
+    /// 過去的 session(在 blocking 執行緒讀檔):帶 cwd 列那個資料夾的,省略 cwd 列整台主機的(#412)。
     async fn sessions_list(&self, request: SessionsList) -> ServerMessage {
-        if !std::path::Path::new(&request.cwd).is_absolute() {
-            return error(Some(request.request_id), ErrorCode::InvalidMessage, "cwd must be an absolute path");
-        }
         let environment = self.transcript_environment.clone();
-        let sessions = blocking(move || session_history::list(&environment, &request.cwd, request.agent_kind)).await;
+        let sessions = match request.cwd {
+            Some(cwd) => {
+                let Some(agent_kind) = request.agent_kind else {
+                    return error(Some(request.request_id), ErrorCode::InvalidMessage, "agent_kind is required with cwd");
+                };
+                if !std::path::Path::new(&cwd).is_absolute() {
+                    return error(Some(request.request_id), ErrorCode::InvalidMessage, "cwd must be an absolute path");
+                }
+                blocking(move || session_history::list(&environment, &cwd, agent_kind)).await
+            }
+            None => {
+                let running = match self.agent_state.snapshot().await {
+                    Ok(snapshot) => running_session_ids(&snapshot),
+                    Err(failure) => return herdr_error(request.request_id, SNAPSHOT_METHOD, failure),
+                };
+                blocking(move || session_history::list_all(&environment, request.agent_kind, &running)).await
+            }
+        };
         ServerMessage::SessionsListResult(SessionsListResult {
             request_id: request.request_id,
             sessions,
@@ -2941,6 +2979,8 @@ impl SharedHandlers {
             FEATURE_APPROVAL_PREVIEW.to_owned(),
             // pane.terminal.closed 的 code(#350):結束原因由主機分類,認不得的是 unknown 並記診斷。
             FEATURE_PANE_TERMINAL_CLOSE_CODES.to_owned(),
+            FEATURE_SESSIONS_LIST_ALL.to_owned(),
+            FEATURE_AGENT_LAUNCH_OPTIONS.to_owned(),
         ];
         // 中繼模式只有主機服務啟用時才宣告(#219)。
         if self.relay.enabled() {
@@ -3405,4 +3445,14 @@ fn folder_upload_error(request_id: String, failure: FolderUploadFailure) -> Serv
         FolderUploadFailure::NotAllowed(message) => error(Some(request_id), ErrorCode::DirectoryNotAllowed, message),
         FolderUploadFailure::Storage(storage_error) => error(Some(request_id), ErrorCode::InternalError, &format!("cannot write the upload: {storage_error}")),
     }
+}
+
+/// herdr 快照裡目前有 Pane 在跑的 session id(整台主機的 session 清單要排除)。
+fn running_session_ids(snapshot: &Value) -> std::collections::HashSet<String> {
+    snapshot["snapshot"]["agents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|agent| agent["agent_session"]["value"].as_str().map(str::to_owned))
+        .collect()
 }

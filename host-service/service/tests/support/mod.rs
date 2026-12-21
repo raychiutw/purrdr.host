@@ -17,6 +17,7 @@ use std::time::{Duration, SystemTime};
 
 use futures_util::{SinkExt, StreamExt};
 use purrdr_host_service::agent_observer::ObserverOptions;
+use purrdr_host_service::antigravity_models::AntigravityModels;
 use purrdr_host_service::claude_cli::ClaudeCli;
 use purrdr_host_service::codex_live::CodexLiveOptions;
 use purrdr_host_service::codex_usage::CodexCli;
@@ -804,10 +805,30 @@ pub async fn start_service_with_claude_cli(herdr_socket: HerdrSocket, home: Path
     .await
 }
 
+/// 新增聊天可選模型的測試:指定 Antigravity 的 agy(假的 agy)與對話紀錄／設定位置(家目錄)。
+pub async fn start_service_with_launch_sources(herdr_socket: HerdrSocket, transcripts: TranscriptEnvironment, antigravity: AntigravityModels) -> TestHostService {
+    start_service_with_options(
+        herdr_socket,
+        HerdrCli::search(None),
+        Heartbeat::default(),
+        transcripts,
+        None,
+        None,
+        None,
+        None,
+        UsageClis {
+            antigravity,
+            ..UsageClis::none()
+        },
+    )
+    .await
+}
+
 /// 方案用量執行的 claude 與 codex。測試預設都是不存在的程式，絕不碰這台電腦真的帳號。
 pub struct UsageClis {
     pub codex: CodexCli,
     pub claude: ClaudeCli,
+    pub antigravity: AntigravityModels,
 }
 
 impl UsageClis {
@@ -815,6 +836,7 @@ impl UsageClis {
         UsageClis {
             codex: CodexCli::at_path(PathBuf::from("purrdr-test-no-such-codex"), Vec::new()),
             claude: ClaudeCli::at_path(PathBuf::from("purrdr-test-no-such-claude"), Vec::new()),
+            antigravity: AntigravityModels::at_path(PathBuf::from("purrdr-test-no-such-agy"), Vec::new()),
         }
     }
 }
@@ -1092,6 +1114,7 @@ async fn start_service_with_codex_live(
         observer,
         codex_cli: usage_clis.codex,
         claude_cli: usage_clis.claude,
+        antigravity_models: usage_clis.antigravity,
         approval_wait,
         question_confirmation_wait: confirmation_wait,
         login_shell,
@@ -1265,6 +1288,7 @@ async fn start_agent_setup_service(
         observer: None,
         codex_cli: UsageClis::none().codex,
         claude_cli: UsageClis::none().claude,
+        antigravity_models: AntigravityModels::at_path(PathBuf::from("purrdr-test-no-such-agy"), Vec::new()),
         approval_wait: purrdr_host_service::agent_requests::DEFAULT_WAIT,
         question_confirmation_wait: purrdr_host_service::agent_requests::DEFAULT_CONFIRMATION_WAIT,
         login_shell: LoginShellOptions::default(),
