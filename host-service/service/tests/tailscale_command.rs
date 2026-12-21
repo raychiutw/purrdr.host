@@ -1,0 +1,450 @@
+//! `purrdr tailscale set|off|status`(raychiutw/purrdr.host#417、ADR-0035):以安裝用的假系統驗證三平台的行為。
+
+use crate::install_support;
+
+use std::time::SystemTime;
+
+use install_support::{FQDN, FakeSystem, TestHost, occupy_https_port, snapshot};
+use purrdr_host_service::herdr_socket::{Platform, SocketEnvironment};
+use purrdr_host_service::install::{InstallPlatform, Installer, ServeStatus};
+use purrdr_host_service::management;
+use purrdr_host_service::tailscale::TailscaleError;
+use purrdr_host_service::tailscale::command::{TailscaleCommand, error_json, status_json};
+use purrdr_host_service::tailscale::setup::{Consent, SetRequest, StatusReport, TailscaleSetup};
+
+const PLATFORMS: [InstallPlatform; 3] = [InstallPlatform::MacOs, InstallPlatform::Linux, InstallPlatform::Windows];
+const DEFAULT_LOCAL_TARGET: &str = "http://127.0.0.1:47820";
+
+fn setup_for(host: &TestHost) -> TailscaleSetup<FakeSystem> {
+    TailscaleSetup::new(host.platform, host.service_directory(), FakeSystem::ready(&host.home.0))
+}
+
+fn request(https_port: Option<u16>, consent: Consent) -> SetRequest {
+    SetRequest { https_port, consent }
+}
+
+fn agreed(https_port: Option<u16>) -> SetRequest {
+    request(https_port, Consent::Agreed)
+}
+
+fn never_asked(_: &str) -> bool {
+    panic!("不該詢問");
+}
+
+fn serve_commands(system: &FakeSystem) -> Vec<String> {
+    system.commands.iter().filter(|command| command.contains("--bg")).cloned().collect()
+}
+
+fn config_address(host: &TestHost) -> Option<String> {
+    let text = std::fs::read_to_string(host.service_directory().join("config.json")).ok()?;
+    serde_json::from_str::<serde_json::Value>(&text).ok()?["https_address"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+fn proxy_to(target: &str) -> std::collections::BTreeMap<String, String> {
+    [("/".to_owned(), target.to_owned())].into()
+}
+
+#[test]
+fn set_serves_on_443_and_writes_the_https_address_and_its_own_record() {
+    for platform in PLATFORMS {
+        let host = TestHost::new(platform);
+        let mut setup = setup_for(&host);
+
+        let outcome = setup.set(&agreed(None), never_asked).unwrap();
+
+        assert_eq!(outcome.https_address, format!("https://{FQDN}"), "{platform:?}");
+        assert_eq!(
+            setup.system().state.serve[&format!("{FQDN}:443")],
+            proxy_to(DEFAULT_LOCAL_TARGET),
+            "{platform:?}"
+        );
+        assert_eq!(config_address(&host), Some(format!("https://{FQDN}")), "{platform:?}");
+        assert!(host.service_directory().join("tailscale.json").is_file(), "{platform:?}");
+    }
+}
+
+#[test]
+fn set_keeps_other_settings_in_config_json() {
+    let host = TestHost::new(InstallPlatform::Linux);
+    std::fs::create_dir_all(host.service_directory()).unwrap();
+    std::fs::write(host.service_directory().join("config.json"), r#"{"bridge_executable":"/opt/purrdr"}"#).unwrap();
+    let mut setup = setup_for(&host);
+
+    setup.set(&agreed(None), never_asked).unwrap();
+
+    let config: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(host.service_directory().join("config.json")).unwrap()).unwrap();
+    assert_eq!(config["bridge_executable"], "/opt/purrdr");
+    assert_eq!(config["https_address"], format!("https://{FQDN}"));
+}
+
+#[test]
+fn set_serves_to_the_port_the_host_service_was_installed_on() {
+    let host = TestHost::new(InstallPlatform::Linux);
+    let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
+    installer.install(&host.options_without_tailscale(47_999), |_| true).unwrap();
+    let mut setup = TailscaleSetup::new(host.platform, host.service_directory(), FakeSystem::ready(&host.home.0));
+
+    setup.set(&agreed(None), never_asked).unwrap();
+
+    assert_eq!(setup.system().state.serve[&format!("{FQDN}:443")], proxy_to("http://127.0.0.1:47999"));
+}
+
+#[test]
+fn set_fails_with_a_clear_reason_and_changes_nothing_when_tailscale_is_not_ready() {
+    type Break = fn(&mut FakeSystem);
+    type Expected = fn(&TailscaleError) -> bool;
+    let breakages: [(&str, Break, Expected); 4] = [
+        (
+            "tailscale_missing",
+            |system| system.tailscale_program = None,
+            |error| matches!(error, TailscaleError::Missing),
+        ),
+        (
+            "tailscale_not_running",
+            |system| system.backend_state = "Stopped".into(),
+            |error| matches!(error, TailscaleError::NotRunning(state) if state == "Stopped"),
+        ),
+        (
+            "magic_dns_disabled",
+            |system| system.magic_dns = false,
+            |error| matches!(error, TailscaleError::MagicDnsDisabled),
+        ),
+        (
+            "https_certificates_disabled",
+            |system| system.https_certificates = false,
+            |error| matches!(error, TailscaleError::HttpsCertificatesDisabled),
+        ),
+    ];
+    for platform in PLATFORMS {
+        for (kind, break_it, expected) in breakages {
+            let host = TestHost::new(platform);
+            let mut setup = setup_for(&host);
+            break_it(setup.system_mut());
+
+            let error = setup.set(&agreed(None), never_asked).unwrap_err();
+
+            assert!(expected(&error), "{platform:?} {kind}: {error:?}");
+            assert_eq!(error.kind(), kind);
+            assert!(error.explain("purrdr tailscale set").contains("Next:"), "{kind}");
+            assert!(snapshot(&host.home.0).is_empty(), "{platform:?} {kind}");
+            assert!(setup.system().state.serve.is_empty(), "{platform:?} {kind}");
+        }
+    }
+}
+
+#[test]
+fn set_without_a_terminal_and_without_yes_asks_for_consent_and_changes_nothing() {
+    for platform in PLATFORMS {
+        let host = TestHost::new(platform);
+        let mut setup = setup_for(&host);
+
+        let error = setup.set(&request(None, Consent::Unavailable), never_asked).unwrap_err();
+
+        assert!(
+            matches!(&error, TailscaleError::ConsentRequired { notice } if notice.contains("Certificate Transparency")),
+            "{platform:?}: {error:?}"
+        );
+        assert!(error.explain("purrdr tailscale set --yes").contains("--yes"));
+        assert!(snapshot(&host.home.0).is_empty(), "{platform:?}");
+        assert!(setup.system().state.serve.is_empty(), "{platform:?}");
+    }
+}
+
+#[test]
+fn set_on_a_terminal_shows_the_notice_and_a_refusal_changes_nothing() {
+    let host = TestHost::new(InstallPlatform::Linux);
+    let mut setup = setup_for(&host);
+    let mut shown = Vec::new();
+
+    let error = setup
+        .set(&request(None, Consent::Ask), |notice| {
+            shown.push(notice.to_owned());
+            false
+        })
+        .unwrap_err();
+
+    assert_eq!(error, TailscaleError::Declined);
+    assert!(shown[0].contains(FQDN), "{shown:?}");
+    assert!(snapshot(&host.home.0).is_empty());
+    assert!(setup.system().state.serve.is_empty());
+}
+
+#[test]
+fn set_does_not_ask_again_for_the_same_host_name() {
+    let host = TestHost::new(InstallPlatform::Linux);
+    let mut setup = setup_for(&host);
+    setup.set(&agreed(None), never_asked).unwrap();
+
+    setup.set(&request(None, Consent::Unavailable), never_asked).unwrap();
+}
+
+#[test]
+fn set_on_a_taken_https_port_fails_suggests_another_and_leaves_the_existing_serve() {
+    for platform in PLATFORMS {
+        let host = TestHost::new(platform);
+        let mut setup = setup_for(&host);
+        occupy_https_port(setup.system_mut(), 8443, "http://127.0.0.1:3000");
+        let system_before = setup.system().state.clone();
+
+        let error = setup.set(&agreed(Some(8443)), never_asked).unwrap_err();
+
+        assert_eq!(
+            error,
+            TailscaleError::ServePortTaken {
+                https_port: 8443,
+                handlers: "/ -> http://127.0.0.1:3000".into(),
+                available: Some(443),
+            },
+            "{platform:?}"
+        );
+        assert_eq!(error.kind(), "https_port_taken");
+        assert!(
+            error
+                .explain("purrdr tailscale set --https-port 8443")
+                .contains("purrdr tailscale set --https-port 443")
+        );
+        assert_eq!(setup.system().state, system_before, "{platform:?}");
+        assert!(snapshot(&host.home.0).is_empty(), "{platform:?}");
+    }
+}
+
+#[test]
+fn set_on_a_taken_default_port_also_fails_and_suggests_the_next_free_one() {
+    let host = TestHost::new(InstallPlatform::Linux);
+    let mut setup = setup_for(&host);
+    occupy_https_port(setup.system_mut(), 443, "http://127.0.0.1:3000");
+
+    let error = setup.set(&agreed(None), never_asked).unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            TailscaleError::ServePortTaken {
+                https_port: 443,
+                available: Some(8443),
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn set_without_a_port_reuses_the_port_of_the_last_setup_and_does_not_serve_twice() {
+    let host = TestHost::new(InstallPlatform::Linux);
+    let mut setup = setup_for(&host);
+    setup.set(&agreed(Some(8443)), never_asked).unwrap();
+
+    let outcome = setup.set(&agreed(None), never_asked).unwrap();
+
+    assert_eq!(outcome.https_port, 8443);
+    assert_eq!(outcome.https_address, format!("https://{FQDN}:8443"));
+    assert_eq!(serve_commands(setup.system()).len(), 1, "{:?}", setup.system().commands);
+}
+
+#[test]
+fn set_on_another_port_removes_the_serve_of_the_previous_port() {
+    let host = TestHost::new(InstallPlatform::Linux);
+    let mut setup = setup_for(&host);
+    setup.set(&agreed(Some(8443)), never_asked).unwrap();
+
+    let outcome = setup.set(&agreed(Some(9443)), never_asked).unwrap();
+
+    assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+    assert!(setup.system().state.serve.contains_key(&format!("{FQDN}:9443")));
+    assert!(!setup.system().state.serve.contains_key(&format!("{FQDN}:8443")));
+    assert_eq!(config_address(&host), Some(format!("https://{FQDN}:9443")));
+}
+
+#[test]
+fn off_removes_its_own_serve_and_clears_the_address_but_not_other_serves() {
+    for platform in PLATFORMS {
+        let host = TestHost::new(platform);
+        let mut setup = setup_for(&host);
+        occupy_https_port(setup.system_mut(), 8443, "http://127.0.0.1:3000");
+        setup.set(&agreed(None), never_asked).unwrap();
+
+        let outcome = setup.off().unwrap();
+
+        assert!(outcome.was_set && outcome.serve_removed && outcome.address_cleared, "{platform:?}: {outcome:?}");
+        assert!(!setup.system().state.serve.contains_key(&format!("{FQDN}:443")), "{platform:?}");
+        assert!(setup.system().state.serve.contains_key(&format!("{FQDN}:8443")), "{platform:?}");
+        assert_eq!(config_address(&host), None, "{platform:?}");
+        assert!(!host.service_directory().join("tailscale.json").exists(), "{platform:?}");
+    }
+}
+
+#[test]
+fn off_keeps_an_https_address_the_user_changed() {
+    let host = TestHost::new(InstallPlatform::Linux);
+    let mut setup = setup_for(&host);
+    setup.set(&agreed(None), never_asked).unwrap();
+    std::fs::write(host.service_directory().join("config.json"), r#"{"https_address":"https://my.example.com"}"#).unwrap();
+
+    let outcome = setup.off().unwrap();
+
+    assert!(outcome.serve_removed && !outcome.address_cleared, "{outcome:?}");
+    assert_eq!(config_address(&host), Some("https://my.example.com".into()));
+}
+
+#[test]
+fn off_leaves_a_serve_that_now_points_somewhere_else() {
+    let host = TestHost::new(InstallPlatform::Linux);
+    let mut setup = setup_for(&host);
+    setup.set(&agreed(None), never_asked).unwrap();
+    occupy_https_port(setup.system_mut(), 443, "http://127.0.0.1:3000");
+
+    let outcome = setup.off().unwrap();
+
+    assert!(!outcome.serve_removed);
+    assert_eq!(outcome.serve_left.as_deref(), Some("/ -> http://127.0.0.1:3000"));
+    assert_eq!(setup.system().state.serve[&format!("{FQDN}:443")], proxy_to("http://127.0.0.1:3000"));
+}
+
+#[test]
+fn off_when_nothing_was_set_does_nothing() {
+    let host = TestHost::new(InstallPlatform::Linux);
+    let mut setup = setup_for(&host);
+
+    let outcome = setup.off().unwrap();
+
+    assert!(!outcome.was_set);
+    assert!(setup.system().commands.is_empty());
+}
+
+#[test]
+fn off_takes_over_the_serve_the_installer_set() {
+    let host = TestHost::new(InstallPlatform::Linux);
+    let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
+    let installed = installer.install(&host.options(47_820), |_| true).unwrap();
+    let mut setup = TailscaleSetup::new(host.platform, host.service_directory(), installer.into_system());
+    assert_eq!(installed.https_address.as_deref(), Some(format!("https://{FQDN}").as_str()));
+
+    let outcome = setup.off().unwrap();
+
+    assert!(outcome.serve_removed && outcome.address_cleared, "{outcome:?}");
+    assert!(setup.system().state.serve.is_empty());
+    assert_eq!(config_address(&host), None);
+}
+
+#[test]
+fn status_reports_not_set_without_running_tailscale() {
+    let host = TestHost::new(InstallPlatform::Linux);
+    let mut setup = setup_for(&host);
+
+    assert_eq!(setup.status().unwrap(), StatusReport::NotSet);
+    assert!(setup.system().commands.is_empty());
+    assert_eq!(status_json(&StatusReport::NotSet)["state"], "not_set");
+}
+
+#[test]
+fn status_reports_configured_not_configured_and_taken() {
+    let host = TestHost::new(InstallPlatform::Linux);
+    let mut setup = setup_for(&host);
+    setup.set(&agreed(None), never_asked).unwrap();
+    let address = format!("https://{FQDN}");
+
+    let configured = setup.status().unwrap();
+    assert_eq!(
+        configured,
+        StatusReport::Set {
+            https_address: address.clone(),
+            https_port: 443,
+            serve: ServeStatus::Configured(DEFAULT_LOCAL_TARGET.into())
+        }
+    );
+    assert_eq!(status_json(&configured)["state"], "configured");
+
+    setup.system_mut().state.serve.clear();
+    let not_configured = setup.status().unwrap();
+    assert!(matches!(
+        &not_configured,
+        StatusReport::Set {
+            serve: ServeStatus::NotConfigured,
+            ..
+        }
+    ));
+    assert_eq!(status_json(&not_configured)["state"], "not_configured");
+
+    occupy_https_port(setup.system_mut(), 443, "http://127.0.0.1:3000");
+    let taken = setup.status().unwrap();
+    assert!(matches!(
+        &taken,
+        StatusReport::Set {
+            serve: ServeStatus::Other(_),
+            ..
+        }
+    ));
+    assert_eq!(status_json(&taken)["state"], "taken");
+}
+
+#[test]
+fn error_json_uses_the_install_error_kind_names() {
+    let output = error_json(&TailscaleError::MagicDnsDisabled, "purrdr tailscale set");
+
+    assert_eq!(output["ok"], false);
+    assert_eq!(output["error"]["kind"], "magic_dns_disabled");
+    assert!(output["error"]["message"].as_str().unwrap().contains("Next:"));
+}
+
+#[test]
+fn the_pairing_qr_carries_the_address_after_set() {
+    let host = TestHost::new(InstallPlatform::current());
+    let mut setup = setup_for(&host);
+    setup.set(&agreed(None), never_asked).unwrap();
+    let arguments = vec![
+        "pair".to_owned(),
+        "--state-dir".to_owned(),
+        host.service_directory().to_string_lossy().into_owned(),
+    ];
+
+    let output = management::run(&arguments, Platform::current(), &SocketEnvironment::default(), SystemTime::now()).unwrap();
+
+    assert!(output.contains(&format!("https://{FQDN}")), "{output}");
+}
+
+#[test]
+fn parses_the_command_line() {
+    let parse = |text: &str| TailscaleCommand::parse(&text.split_whitespace().map(str::to_owned).collect::<Vec<_>>());
+
+    assert_eq!(
+        parse("set --https-port 8443 --yes --json").unwrap(),
+        TailscaleCommand::Set {
+            https_port: Some(8443),
+            assume_yes: true,
+            json: true,
+            state_directory: None
+        }
+    );
+    assert!(matches!(parse("off --json").unwrap(), TailscaleCommand::Off { json: true, .. }));
+    assert!(matches!(parse("status").unwrap(), TailscaleCommand::Status { json: false, .. }));
+    for invalid in [
+        "",
+        "frobnicate",
+        "set --https-port",
+        "set --https-port abc",
+        "set --https-port 0",
+        "off --yes",
+        "status --https-port 443",
+    ] {
+        assert!(matches!(parse(invalid), Err(TailscaleError::InvalidArguments(_))), "{invalid}");
+    }
+}
+
+/// 真的執行檔:指令要進到 Tailscale 設定(不是被當成啟動服務)。沒有設定時 `status` 不執行 tailscale。
+#[test]
+fn the_real_binary_reports_not_set() {
+    let home = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_purrdr-host-service"))
+        .args(["tailscale", "status", "--state-dir"])
+        .arg(home.path().join("state"))
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("not set up"));
+}
