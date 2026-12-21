@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use super::{DEFAULT_LISTEN_PORT, OffOutcome, SetOutcome, StatusReport};
+use super::{DEFAULT_LISTEN_PORT, HttpsMode, OffOutcome, SetOutcome, StatusReport};
 use crate::install::HostEnvironment;
 
 const USAGE: &str = "usage: purrdr https set <host or IP>[:<port>] [--listen-port <port> | --public-ca] | off | status | rotate  [--state-dir <dir>]";
@@ -141,13 +141,15 @@ fn describe_status(report: Option<&StatusReport>) -> String {
     let Some(report) = report else {
         return "HTTPS: not configured (see `purrdr https set`).".to_owned();
     };
-    if report.public_ca {
-        return format!(
-            "HTTPS: public CA (your reverse proxy terminates TLS)\n  HTTPS address:  {}\n  Listening:      no (the host service opens no listener)\n  TLS fingerprint: none (the QR code is not pinned)",
-            report.https_address
-        );
-    }
-    let port = report.listen_port;
+    let port = match report.mode {
+        HttpsMode::Listener { listen_port } => listen_port,
+        HttpsMode::PublicCa => {
+            return format!(
+                "HTTPS: public CA (your reverse proxy terminates TLS)\n  HTTPS address:  {}\n  Listening:      no (the host service opens no listener)\n  TLS fingerprint: none (the QR code is not pinned)",
+                report.https_address
+            );
+        }
+    };
     let listening = if super::is_listening(port) { "yes" } else { "no" };
     format!(
         "HTTPS: direct TLS listener\n  HTTPS address:  {}\n  Listening port: {port}\n  Listening:      {listening}\n  TLS fingerprint: {}",

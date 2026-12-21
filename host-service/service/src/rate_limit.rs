@@ -202,7 +202,12 @@ struct SourceBucket {
 
 impl PerSourceLimiter {
     pub fn new(config: AttemptLimiterConfig) -> Self {
-        Self::with_clock(config, MAX_SOURCES, Arc::new(Instant::now), Arc::new(|delay| Box::pin(tokio::time::sleep(delay))))
+        Self::with_clock(
+            config,
+            MAX_SOURCES,
+            Arc::new(Instant::now),
+            Arc::new(|delay| Box::pin(tokio::time::sleep(delay))),
+        )
     }
 
     /// 記著的來源數上限、時間與 sleep 由呼叫端注入(測試不必真的等)。

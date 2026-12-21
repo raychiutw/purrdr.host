@@ -16,6 +16,8 @@ use super::guard::{ConnectionSlot, GuardedStream, HelloProof, PeerInfo, SourceCo
 use super::{HttpsOptions, HttpsRecord};
 use crate::http::ServiceContext;
 
+/// 公曆的平均一年(365.2425 天)秒數,算憑證有效期的年份用。
+const SECONDS_PER_YEAR: u64 = 31_556_952;
 /// 握手完成、等 HTTP 伺服器接手的連線佇列。
 const HANDSHAKEN_QUEUE: usize = 64;
 
@@ -34,14 +36,14 @@ struct Wanted {
 }
 
 fn wanted(state_directory: &std::path::Path) -> Result<Option<(Wanted, KeyPair)>, String> {
-    let Some(record) = HttpsRecord::load(state_directory)?.filter(|record| !record.public_ca) else {
+    let Some((record, listen_port)) = HttpsRecord::load(state_directory)?.and_then(|record| record.listen_port().map(|port| (record, port))) else {
         return Ok(None);
     };
     let key = super::load_key(state_directory)?;
     let host = super::parse_address(&record.https_address)?.host;
     Ok(Some((
         Wanted {
-            listen_port: record.listen_port,
+            listen_port,
             host,
             key_pem: key.serialize_pem(),
         },
@@ -208,9 +210,11 @@ fn covered_by_dual_stack(address: IpAddr, bound: &[TcpListener], error: &std::io
     cfg!(not(windows))
         && address == IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)
         && error.kind() == std::io::ErrorKind::AddrInUse
-        && bound
-            .iter()
-            .any(|listener| listener.local_addr().is_ok_and(|local| local.ip() == IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED)))
+        && bound.iter().any(|listener| {
+            listener
+                .local_addr()
+                .is_ok_and(|local| local.ip() == IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED))
+        })
 }
 
 fn server_config(key: &KeyPair, host: &str) -> Result<rustls::ServerConfig, String> {
@@ -231,7 +235,7 @@ fn server_config(key: &KeyPair, host: &str) -> Result<rustls::ServerConfig, Stri
 fn self_signed_certificate(key: &KeyPair, host: &str) -> Result<rustls::pki_types::CertificateDer<'static>, String> {
     let mut parameters = CertificateParams::new(vec![host.to_owned()]).map_err(|error| error.to_string())?;
     parameters.distinguished_name.push(DnType::CommonName, "Purrdr host");
-    let year = 1970 + (SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs()) / 31_556_952) as i32;
+    let year = 1970 + (SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs()) / SECONDS_PER_YEAR) as i32;
     parameters.not_before = rcgen::date_time_ymd(year - 1, 1, 1);
     parameters.not_after = rcgen::date_time_ymd(year + 10, 12, 31);
     let certificate = parameters.self_signed(key).map_err(|error| error.to_string())?;

@@ -52,7 +52,7 @@ fn set_writes_the_address_a_record_with_the_default_port_and_a_key() {
     assert_eq!(config(home.path())["https_address"], "https://203.0.113.5:47821");
     let record = record(home.path());
     assert_eq!(record["listen_port"], 47821);
-    assert_eq!(record["public_ca"], false);
+    assert_eq!(record["mode"], "listener");
     assert_eq!(record["https_address"], "https://203.0.113.5:47821", "off 比對用:config.json 裡該是這個值才清");
     let fingerprint = purrdr_host_service::https::tls_fingerprint(&state(home.path())).unwrap().expect("有 TLS 指紋");
     assert_eq!(fingerprint.len(), 43, "SHA-256 的 base64url(無填充)");
@@ -92,7 +92,11 @@ fn an_address_with_another_scheme_is_rejected_with_a_message_that_asks_for_https
         let output = run(&["https", "set", address], home.path());
 
         assert!(!output.status.success(), "{address:?} 應該失敗");
-        assert!(text(&output.stderr).contains("only https:// is supported"), "{address:?}:{}", text(&output.stderr));
+        assert!(
+            text(&output.stderr).contains("only https:// is supported"),
+            "{address:?}:{}",
+            text(&output.stderr)
+        );
     }
 }
 
@@ -201,7 +205,8 @@ fn set_with_public_ca_stores_only_the_address_and_creates_no_key() {
 
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert_eq!(config(home.path())["https_address"], "https://host.example.com");
-    assert_eq!(record(home.path())["public_ca"], true);
+    assert_eq!(record(home.path())["mode"], "public_ca");
+    assert!(record(home.path()).get("listen_port").is_none(), "不開監聽就不記埠");
     assert!(!files_in_state(home.path()).iter().any(|name| name.contains("key")), "不需要私鑰");
     assert_eq!(fingerprint_of_state(home.path()), None, "QR 不帶指紋");
     assert!(!text(&output.stdout).to_lowercase().contains("firewall"), "不開監聽就不必提醒開埠");

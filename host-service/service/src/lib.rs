@@ -323,12 +323,14 @@ impl RunningHostService {
         self.work_signal.clone()
     }
 
-    /// TLS 對外監聽目前綁定的位址;沒有設定時是空的。
+    /// TLS 對外監聽目前綁定的位址;沒有設定時是空的(測試用)。
+    #[doc(hidden)]
     pub fn https_addresses(&self) -> Vec<SocketAddr> {
         self.https_listening.borrow().clone()
     }
 
     /// 等到 TLS 對外監聽有綁定位址(測試用)。
+    #[doc(hidden)]
     pub async fn wait_for_https_listener(&self) -> Vec<SocketAddr> {
         let mut listening = self.https_listening.clone();
         let bound = listening.wait_for(|addresses| !addresses.is_empty()).await.expect("監聽 task 還在");

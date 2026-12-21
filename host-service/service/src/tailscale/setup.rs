@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{DEFAULT_HTTPS_PORT, OwnServe, PortUse, ServeStatus, Tailscale, TailscaleError, certificate_transparency_notice, https_address};
 use crate::install::InstallPlatform;
+use crate::install::service_config;
 use crate::install::system::HostSystem;
 
 /// Tailscale 設定的紀錄(`<狀態資料夾>/tailscale.json`)。
@@ -157,7 +158,7 @@ impl<S: HostSystem> TailscaleSetup<S> {
             https_address: https_address(&host_name, https_port),
         };
         write_record(&self.state_directory, &record)?;
-        write_https_address(&self.state_directory, Some(&record.https_address))?;
+        service_config::write_https_address(&self.state_directory, Some(&record.https_address)).map_err(TailscaleError::Io)?;
 
         let mut warnings = Vec::new();
         // 換了 HTTPS 埠:關掉上次設的舊埠。
@@ -196,10 +197,7 @@ impl<S: HostSystem> TailscaleSetup<S> {
             Err(TailscaleError::Missing) => {}
             Err(error) => return Err(error),
         }
-        if read_https_address(&self.state_directory)?.as_deref() == Some(record.https_address.as_str()) {
-            write_https_address(&self.state_directory, None)?;
-            outcome.address_cleared = true;
-        }
+        outcome.address_cleared = service_config::clear_https_address_if_unchanged(&self.state_directory, &record.https_address).map_err(TailscaleError::Io)?;
         remove_record(&self.state_directory)?;
         Ok(outcome)
     }
@@ -264,18 +262,11 @@ fn io_error(path: &Path, error: impl std::fmt::Display) -> TailscaleError {
 }
 
 fn read_record(state_directory: &Path) -> Result<Option<TailscaleRecord>, TailscaleError> {
-    let path = record_file(state_directory);
-    match std::fs::read_to_string(&path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(io_error(&path, error)),
-        Ok(text) => serde_json::from_str(&text).map(Some).map_err(|error| io_error(&path, error)),
-    }
+    service_config::read_record(&record_file(state_directory)).map_err(TailscaleError::Io)
 }
 
 fn write_record(state_directory: &Path, record: &TailscaleRecord) -> Result<(), TailscaleError> {
-    let path = record_file(state_directory);
-    let text = serde_json::to_string_pretty(record).expect("可序列化");
-    crate::atomic_file::write_atomically(&path, text.as_bytes()).map_err(|error| io_error(&path, error))
+    service_config::write_record(&record_file(state_directory), record).map_err(TailscaleError::Io)
 }
 
 fn remove_record(state_directory: &Path) -> Result<(), TailscaleError> {
@@ -284,21 +275,4 @@ fn remove_record(state_directory: &Path) -> Result<(), TailscaleError> {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(io_error(&path, error)),
         _ => Ok(()),
     }
-}
-
-fn read_https_address(state_directory: &Path) -> Result<Option<String>, TailscaleError> {
-    crate::install::service_config::https_address(state_directory).map_err(TailscaleError::Io)
-}
-
-/// 改 `config.json` 的 `https_address`(None 移除),其他欄位不動。
-fn write_https_address(state_directory: &Path, address: Option<&str>) -> Result<(), TailscaleError> {
-    crate::install::service_config::update(state_directory, |config| match address {
-        Some(address) => {
-            config.insert("https_address".into(), serde_json::Value::String(address.to_owned()));
-        }
-        None => {
-            config.remove("https_address");
-        }
-    })
-    .map_err(TailscaleError::Io)
 }

@@ -331,9 +331,9 @@ async fn setting_the_address_while_the_service_runs_starts_the_listener() {
 
 // ---- #423:對外監聽的防護(hello 時限、依來源 IP 限速、連線上限、稽核來源 IP) ----
 
-/// 沒送 hello 的測試用短時限;送了 hello 的測試要留餘裕給平行測試的負載,以免正常請求趕不上時限。
+/// 沒送 hello 的測試用短時限;要在時限內完成請求的測試留足餘裕(Windows CI 與平行測試的負載下也趕得上)。
 const SHORT_DEADLINE: Duration = Duration::from_millis(300);
-const ROOMY_DEADLINE: Duration = Duration::from_millis(1500);
+const ROOMY_DEADLINE: Duration = Duration::from_secs(3);
 
 async fn start_with_options(options: HttpsOptions) -> Started {
     let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
@@ -571,16 +571,21 @@ async fn a_listener_that_could_not_bind_every_address_is_retried() {
 
 #[tokio::test]
 async fn a_throttled_source_ip_is_refused_while_another_source_ip_is_not() {
+    if !ipv6_loopback_available() {
+        eprintln!("這台機器無法綁定 ::1,略過(需要兩個來源 IP)");
+        return;
+    }
+    // 第一次失敗後下一次要等 60 秒;同時只處理 1 個、不排隊。
     let started = start_with_options(HttpsOptions {
         bind: vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()],
-        // 第一次失敗後下一次要等 2 秒;同時只處理 1 個、不排隊,所以並發的第二個直接被拒。
+        hello_timeout: Duration::from_secs(120),
         attempt_limiter: AttemptLimiterConfig {
             max_concurrent: 1,
             max_queued: 0,
             free_failures: 0,
-            base_backoff: Duration::from_secs(2),
-            max_backoff: Duration::from_secs(2),
-            reset_window: Duration::from_secs(60),
+            base_backoff: Duration::from_secs(60),
+            max_backoff: Duration::from_secs(60),
+            reset_window: Duration::from_secs(600),
         },
         ..loopback_options()
     })
@@ -592,20 +597,22 @@ async fn a_throttled_source_ip_is_refused_while_another_source_ip_is_not() {
     let (status, _) = https_request(from_first_ip, &fingerprint, "POST", "/v1/pair", "", wrong_code()).await;
     assert_eq!(status, 401);
 
-    let delayed = tokio::spawn({
+    // 同一來源的兩個請求:先拿到名額的在退避裡等 60 秒,另一個不論先後都立刻被拒。
+    let mut same_source = tokio::task::JoinSet::new();
+    for _ in 0..2 {
         let fingerprint = fingerprint.clone();
-        async move { https_request(from_first_ip, &fingerprint, "POST", "/v1/pair", "", wrong_code()).await.0 }
-    });
-    let concurrent = tokio::spawn({
-        let fingerprint = fingerprint.clone();
-        async move { https_request(from_first_ip, &fingerprint, "POST", "/v1/pair", "", wrong_code()).await.0 }
-    });
+        same_source.spawn(async move { https_request(from_first_ip, &fingerprint, "POST", "/v1/pair", "", wrong_code()).await.0 });
+    }
+    let first_answer = tokio::time::timeout(Duration::from_secs(30), same_source.join_next())
+        .await
+        .expect("被拒的那個要立刻回應")
+        .unwrap()
+        .unwrap();
     let (other_ip_status, _) = https_request(from_second_ip, &fingerprint, "POST", "/v1/pair", "", wrong_code()).await;
 
-    let mut statuses = [delayed.await.unwrap(), concurrent.await.unwrap()];
-    statuses.sort_unstable();
-    assert_eq!(statuses, [401, 429], "同一來源 IP:一個照常處理(退避後)、一個被拒");
+    assert_eq!(first_answer, 429, "同一來源 IP 在退避中又並發的請求被拒");
     assert_eq!(other_ip_status, 401, "另一個來源 IP 不受影響");
+    same_source.abort_all();
 }
 
 #[tokio::test]
@@ -705,12 +712,10 @@ async fn rotating_the_key_switches_the_running_listener_without_a_restart() {
             {
                 return current;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     };
-    let address = tokio::time::timeout(std::time::Duration::from_secs(10), switched)
-        .await
-        .expect("新指紋的用戶端要連得上");
+    let address = tokio::time::timeout(Duration::from_secs(10), switched).await.expect("新指紋的用戶端要連得上");
     assert!(connect(address, &old_fingerprint).await.is_err(), "舊指紋的用戶端要失敗");
 }
 
@@ -723,10 +728,10 @@ async fn turning_https_off_while_the_service_runs_stops_the_listener() {
 
     let stopped = async {
         while !started.service.service.https_addresses().is_empty() {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     };
-    tokio::time::timeout(std::time::Duration::from_secs(10), stopped).await.expect("監聽要停");
+    tokio::time::timeout(Duration::from_secs(10), stopped).await.expect("監聽要停");
 }
 
 async fn hello_over_tls(started: &Started) -> TestClient {

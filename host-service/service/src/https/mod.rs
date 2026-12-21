@@ -57,33 +57,40 @@ impl Default for HttpsOptions {
     }
 }
 
+/// HTTPS 的兩種設定方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum HttpsMode {
+    /// 主機服務自己做 TLS,監聽這個埠。
+    Listener { listen_port: u16 },
+    /// 只存位址、不開 TLS 監聽(使用者自己的反向代理負責 TLS)。
+    PublicCa,
+}
+
 /// HTTPS 設定紀錄(`https.json`)。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct HttpsRecord {
     /// 寫進 `config.json` 的 HTTPS 位址(app 連的位址;`off` 只在 `config.json` 仍是這個值時才清)。
     pub https_address: String,
-    /// 主機實際監聽的埠。
-    pub listen_port: u16,
-    /// 只存位址、不開 TLS 監聽(使用者自己的反向代理負責 TLS)。
-    #[serde(default)]
-    pub public_ca: bool,
+    #[serde(flatten)]
+    pub mode: HttpsMode,
 }
 
 impl HttpsRecord {
     pub(crate) fn load(state_directory: &Path) -> Result<Option<HttpsRecord>, String> {
-        let path = state_directory.join(RECORD_FILE);
-        let text = match std::fs::read_to_string(&path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(format!("{}: {error}", path.display())),
-            Ok(text) => text,
-        };
-        serde_json::from_str(&text).map(Some).map_err(|error| format!("{}: {error}", path.display()))
+        crate::install::service_config::read_record(&state_directory.join(RECORD_FILE))
     }
 
     fn save(&self, state_directory: &Path) -> Result<(), String> {
-        let path = state_directory.join(RECORD_FILE);
-        let text = serde_json::to_string_pretty(self).expect("可序列化");
-        crate::atomic_file::write_atomically(&path, text.as_bytes()).map_err(|error| format!("{}: {error}", path.display()))
+        crate::install::service_config::write_record(&state_directory.join(RECORD_FILE), self)
+    }
+
+    /// 自己做 TLS 時監聽的埠;`--public-ca` 是 None。
+    pub(crate) fn listen_port(&self) -> Option<u16> {
+        match self.mode {
+            HttpsMode::Listener { listen_port } => Some(listen_port),
+            HttpsMode::PublicCa => None,
+        }
     }
 }
 
@@ -165,15 +172,21 @@ fn key_file(state_directory: &Path) -> PathBuf {
     state_directory.join(KEY_FILE)
 }
 
-/// 讀私鑰;沒有檔案時產生並存成只有本人可讀(損毀的檔案是錯誤,不覆蓋)。
+/// 讀私鑰;沒有檔案時產生一把(損毀的檔案是錯誤,不覆蓋)。
 pub(crate) fn load_or_create_key(state_directory: &Path) -> Result<KeyPair, String> {
     let path = key_file(state_directory);
     match std::fs::read_to_string(&path) {
-        Ok(pem) => return KeyPair::from_pem(&pem).map_err(|error| format!("{}: {error}", path.display())),
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {error}", path.display())),
-        Err(_) => {}
+        Ok(pem) => KeyPair::from_pem(&pem).map_err(|error| format!("{}: {error}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => generate_key(state_directory),
+        Err(error) => Err(format!("{}: {error}", path.display())),
     }
+}
+
+/// 產生新私鑰並存成只有本人可讀。
+/// Unix 設 0600;Windows 沒有檔案模式,和 `bridge-token` 一樣靠使用者設定檔資料夾繼承的 ACL。
+fn generate_key(state_directory: &Path) -> Result<KeyPair, String> {
     let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(|error| format!("cannot generate a TLS key: {error}"))?;
+    let path = key_file(state_directory);
     crate::atomic_file::write_atomically_with_mode(&path, key.serialize_pem().as_bytes(), Some(0o600))
         .map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(key)
@@ -206,13 +219,10 @@ pub fn set(state_directory: &Path, address: &str, listen_port: u16) -> Result<Se
     let key = load_or_create_key(state_directory)?;
     HttpsRecord {
         https_address: address.text.clone(),
-        listen_port,
-        public_ca: false,
+        mode: HttpsMode::Listener { listen_port },
     }
     .save(state_directory)?;
-    crate::install::service_config::update(state_directory, |config| {
-        config.insert("https_address".to_owned(), serde_json::Value::String(address.text.clone()));
-    })?;
+    crate::install::service_config::write_https_address(state_directory, Some(&address.text))?;
     Ok(SetOutcome {
         https_address: address.text,
         listen_port,
@@ -223,7 +233,7 @@ pub fn set(state_directory: &Path, address: &str, listen_port: u16) -> Result<Se
 /// 配對連結要帶的 TLS 指紋;沒有 TLS 監聽(沒有設定、或 `--public-ca`)時 None。
 pub fn tls_fingerprint(state_directory: &Path) -> Result<Option<String>, String> {
     match HttpsRecord::load(state_directory)? {
-        Some(record) if !record.public_ca => Ok(Some(fingerprint_of(&load_key(state_directory)?))),
+        Some(record) if record.listen_port().is_some() => Ok(Some(fingerprint_of(&load_key(state_directory)?))),
         _ => Ok(None),
     }
 }
@@ -242,26 +252,22 @@ pub fn set_public_ca(state_directory: &Path, address: &str) -> Result<String, St
     crate::install::service_config::read(state_directory)?;
     HttpsRecord {
         https_address: address.text.clone(),
-        listen_port: DEFAULT_LISTEN_PORT,
-        public_ca: true,
+        mode: HttpsMode::PublicCa,
     }
     .save(state_directory)?;
-    write_config_address(state_directory, Some(&address.text))?;
+    crate::install::service_config::write_https_address(state_directory, Some(&address.text))?;
     Ok(address.text)
 }
 
 /// 換新私鑰;執行中的服務下個輪詢週期就換用,用 HTTPS 的裝置要重新配對。沒有開 TLS 監聽時是錯誤。
 pub fn rotate(state_directory: &Path) -> Result<SetOutcome, String> {
-    let record = HttpsRecord::load(state_directory)?
-        .filter(|record| !record.public_ca)
+    let (record, listen_port) = HttpsRecord::load(state_directory)?
+        .and_then(|record| record.listen_port().map(|listen_port| (record, listen_port)))
         .ok_or_else(|| "no TLS listener is set up; run `purrdr https set <address>` first".to_owned())?;
-    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(|error| format!("cannot generate a TLS key: {error}"))?;
-    let path = key_file(state_directory);
-    crate::atomic_file::write_atomically_with_mode(&path, key.serialize_pem().as_bytes(), Some(0o600))
-        .map_err(|error| format!("{}: {error}", path.display()))?;
+    let key = generate_key(state_directory)?;
     Ok(SetOutcome {
         https_address: record.https_address,
-        listen_port: record.listen_port,
+        listen_port,
         fingerprint: fingerprint_of(&key),
     })
 }
@@ -283,13 +289,7 @@ pub fn off(state_directory: &Path) -> Result<OffOutcome, String> {
             address_cleared: false,
         });
     };
-    let address_cleared = crate::install::service_config::https_address(state_directory)
-        .map_err(|error| error.to_string())?
-        .as_deref()
-        == Some(record.https_address.as_str());
-    if address_cleared {
-        write_config_address(state_directory, None)?;
-    }
+    let address_cleared = crate::install::service_config::clear_https_address_if_unchanged(state_directory, &record.https_address)?;
     let path = state_directory.join(RECORD_FILE);
     std::fs::remove_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(OffOutcome {
@@ -302,8 +302,7 @@ pub fn off(state_directory: &Path) -> Result<OffOutcome, String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusReport {
     pub https_address: String,
-    pub listen_port: u16,
-    pub public_ca: bool,
+    pub mode: HttpsMode,
     /// 公鑰指紋;`--public-ca` 沒有。
     pub fingerprint: Option<String>,
 }
@@ -316,21 +315,9 @@ pub fn status(state_directory: &Path) -> Result<Option<StatusReport>, String> {
     let fingerprint = tls_fingerprint(state_directory)?;
     Ok(Some(StatusReport {
         https_address: record.https_address,
-        listen_port: record.listen_port,
-        public_ca: record.public_ca,
+        mode: record.mode,
         fingerprint,
     }))
-}
-
-fn write_config_address(state_directory: &Path, address: Option<&str>) -> Result<(), String> {
-    crate::install::service_config::update(state_directory, |config| match address {
-        Some(address) => {
-            config.insert("https_address".to_owned(), serde_json::Value::String(address.to_owned()));
-        }
-        None => {
-            config.remove("https_address");
-        }
-    })
 }
 
 /// 本機的 TLS 埠有沒有人在聽(`status` 用;連回送位址,逾時 500 毫秒)。
