@@ -350,6 +350,9 @@ impl FakeSystem {
                 ok(&status.to_string())
             }
             ["serve", "status", "--json"] => {
+                if self.backend_state != "Running" {
+                    return failed("Tailscale is stopped.\n");
+                }
                 if self.state.serve.is_empty() {
                     return ok("{}\n");
                 }

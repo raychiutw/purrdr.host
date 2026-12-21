@@ -304,6 +304,23 @@ fn off_leaves_a_serve_that_now_points_somewhere_else() {
 }
 
 #[test]
+fn off_while_tailscale_is_not_running_says_to_start_it_and_keeps_the_record_and_address() {
+    let host = TestHost::new(InstallPlatform::Linux);
+    let mut setup = setup_for(&host);
+    setup.set(&agreed(None), never_asked).unwrap();
+    setup.system_mut().backend_state = "Stopped".into();
+
+    let error = setup.off().unwrap_err();
+
+    assert!(matches!(&error, TailscaleError::NotRunning(state) if state == "Stopped"), "{error:?}");
+    let next_step = error.explain("purrdr tailscale off");
+    assert!(next_step.contains("Next:") && next_step.contains("purrdr tailscale off"), "{next_step}");
+    assert!(host.service_directory().join("tailscale.json").exists());
+    assert_eq!(config_address(&host), Some(format!("https://{FQDN}")));
+    assert!(setup.system().state.serve.contains_key(&format!("{FQDN}:443")));
+}
+
+#[test]
 fn off_when_nothing_was_set_does_nothing() {
     let host = TestHost::new(InstallPlatform::Linux);
     let mut setup = setup_for(&host);
