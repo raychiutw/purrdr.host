@@ -550,7 +550,12 @@ async fn handle_requests(
 ) {
     while let Some(text) = queue.recv().await {
         match context.authenticate(device_token.as_deref()).await {
-            Ok(device) => dispatcher.dispatch(&text, &device).await,
+            Ok(device) => {
+                dispatcher.dispatch(&text, &device).await;
+                if dispatcher.handshaken {
+                    context.prove_hello();
+                }
+            }
             Err(code) => {
                 if matches!(
                     code,

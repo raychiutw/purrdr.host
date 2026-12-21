@@ -4,6 +4,9 @@
 
 ## 未發行
 
+- 新增 HTTPS 直接連線：在主機上執行 `purrdr https set <IP或網址[:埠]>`,主機服務自己開一個 TLS 埠(預設 47821,預設關閉),手機掃配對 QR 時會記住主機的 TLS 指紋，不需要 Tailscale,也不用另外架反向代理;有對外 IP 或自己的網域就能連。防火牆或路由器要開哪個埠，指令會提醒，但不會替你改。
+- `purrdr https status` 查看位址、埠與指紋;`purrdr https rotate` 換金鑰(用 HTTPS 的裝置要重新配對);`purrdr https off` 關閉;`--listen-port` 讓主機監聽的埠與位址上的埠不同;`--public-ca` 表示由你自己的反向代理負責 TLS。
+- 對外開放時的防護：連進來 10 秒內沒有通過驗證就斷線，同一來源最多 8 條、總共最多 64 條連線，配對依來源與整體限速，稽核紀錄記下來源 IP;對外的埠只提供 app 連線、配對與撤銷。
 - 只用中繼的主機也能安裝：安裝不再檢查或設定 Tailscale,Tailscale 停止或沒裝都能裝完。要用 Tailscale 時，裝好後執行 `purrdr tailscale set`(另有 `purrdr tailscale off`、`purrdr tailscale status`);已經設好的主機升級後照常能用。
 - 安裝完成後的畫面改列三個下一步:`purrdr relay set`(中繼)、`purrdr tailscale set`(Tailscale),最後 `purrdr pair`;不再印 HTTPS 位址,要不要用 Tailscale 由你裝好後再決定。
 - 安裝的 `--tailscale`、`--no-tailscale`、`--https-port` 與環境變數 `PURRDR_TAILSCALE`、`PURRDR_HTTPS_PORT` 不再有作用,帶了也不會報錯,安裝最後會提示改用 `purrdr tailscale set`(帶 `--https-port <埠>` 的會提示 `purrdr tailscale set --https-port <埠>`);`--json` 結果多一個 `ignored_options` 列出被忽略的選項。重跑安裝的建議指令也不再帶這些選項。

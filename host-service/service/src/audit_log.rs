@@ -1,5 +1,6 @@
 //! 稽核紀錄 `audit.log`(JSON Lines):配對、連線、撤銷、寫入類操作、主機取檔與登入 Shell 的開關。不記 prompt、按鍵、終端機與檔案內容。
 
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -139,6 +140,9 @@ struct AuditLine<'a> {
     time: String,
     #[serde(flatten)]
     event: &'a AuditEvent,
+    /// 只有 TLS 對外監聽的連線才記(本機與中繼沒有有意義的來源)。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_ip: Option<String>,
 }
 
 /// 稽核紀錄的大小上限;超過就輪替成 `.1`(比服務 log 大:事後查「誰做了什麼」要能回溯得久一點)。
@@ -148,6 +152,7 @@ pub const AUDIT_LOG_MAXIMUM_BYTES: u64 = 5 * 1024 * 1024;
 #[derive(Debug, Clone)]
 pub struct AuditLog {
     log: RotatingLog,
+    source_ip: Option<IpAddr>,
 }
 
 impl AuditEvent {
@@ -174,7 +179,15 @@ impl AuditLog {
         if let Err(error) = log.absorb(&directory.join("audit.log")) {
             eprintln!("cannot move the old audit log into {}: {error}", directory.join("logs").display());
         }
-        AuditLog { log }
+        AuditLog { log, source_ip: None }
+    }
+
+    /// 之後記的每一筆都帶來源 IP(TLS 對外監聽的連線)。
+    pub fn with_source_ip(&self, source_ip: IpAddr) -> AuditLog {
+        AuditLog {
+            log: self.log.clone(),
+            source_ip: Some(source_ip),
+        }
     }
 
     /// 附加一筆;寫不進去只印到 stderr,不影響請求本身。
@@ -182,6 +195,7 @@ impl AuditLog {
         let line = AuditLine {
             time: humantime::format_rfc3339_seconds(now).to_string(),
             event: &event,
+            source_ip: self.source_ip.map(|address| address.to_string()),
         };
         let line = serde_json::to_string(&line).expect("稽核事件可序列化");
         if let Err(error) = self.log.append_line(&line) {

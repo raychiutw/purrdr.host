@@ -68,6 +68,8 @@ mod host_identity;
 mod host_path_mentions;
 mod host_probes;
 mod host_service_management;
+mod https_listener;
+mod https_set_cli;
 mod idempotent_resend;
 mod install;
 mod install_binary;

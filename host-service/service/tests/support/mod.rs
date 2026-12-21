@@ -1106,11 +1106,8 @@ async fn start_service_with_codex_live(
 ) -> TestHostService {
     let state_root = tempfile::tempdir().unwrap();
     let state_path = state_directory.unwrap_or_else(|| state_root.path().to_owned());
-    let service = purrdr_host_service::start(HostServiceConfig {
-        port: 0,
-        herdr_socket,
+    let config = HostServiceConfig {
         herdr_cli,
-        state_directory: state_path.clone(),
         heartbeat,
         transcripts,
         temporary_directory,
@@ -1125,11 +1122,42 @@ async fn start_service_with_codex_live(
         approval_push,
         codex_live,
         relay,
+        ..test_config(herdr_socket, state_path)
+    };
+    start_and_pair(config, state_root).await
+}
+
+/// 測試共用的設定:埠 0、找不到的 CLI 與 agy、其他都是預設;各個 `start_service_*` 以 `..test_config(..)` 只改需要的欄位。
+fn test_config(herdr_socket: HerdrSocket, state_directory: PathBuf) -> HostServiceConfig {
+    HostServiceConfig {
+        port: 0,
+        herdr_socket,
+        herdr_cli: HerdrCli::search(None),
+        state_directory,
+        heartbeat: Heartbeat::default(),
+        transcripts: TranscriptEnvironment::default(),
+        temporary_directory: None,
+        service_management: None,
+        observer: None,
+        codex_cli: UsageClis::none().codex,
+        claude_cli: UsageClis::none().claude,
+        antigravity_models: AntigravityModels::at_path(PathBuf::from("purrdr-test-no-such-agy"), Vec::new()),
+        approval_wait: purrdr_host_service::agent_requests::DEFAULT_WAIT,
+        question_confirmation_wait: purrdr_host_service::agent_requests::DEFAULT_CONFIRMATION_WAIT,
+        login_shell: LoginShellOptions::default(),
+        approval_push: ApprovalPush::default(),
+        codex_live: CodexLiveOptions::default(),
+        relay: purrdr_host_service::relay::RelayRuntime::default(),
         agent_setup: None,
         work_signal: Default::default(),
-    })
-    .await
-    .expect("啟動主機服務");
+        https: Default::default(),
+    }
+}
+
+/// 啟動主機服務並配對一個測試裝置。
+async fn start_and_pair(config: HostServiceConfig, state_root: TempDir) -> TestHostService {
+    let state_path = config.state_directory.clone();
+    let service = purrdr_host_service::start(config).await.expect("啟動主機服務");
     let code = DeviceStore::new(&state_path).create_pairing_code(false, SystemTime::now()).unwrap().code;
     let device_token = DeviceStore::new(&state_path)
         .redeem_pairing_code(&code, "測試裝置", SystemTime::now())
@@ -1280,39 +1308,37 @@ async fn start_agent_setup_service(
     transcripts: TranscriptEnvironment,
     executor: std::sync::Arc<dyn purrdr_host_service::agent_setup::AgentSetupExecutor>,
 ) -> TestHostService {
-    let service = purrdr_host_service::start(HostServiceConfig {
-        port: 0,
-        herdr_socket,
-        herdr_cli: HerdrCli::search(None),
-        state_directory: state_path.clone(),
-        heartbeat: Heartbeat::default(),
+    let config = HostServiceConfig {
         transcripts,
-        temporary_directory: None,
-        service_management: None,
-        observer: None,
-        codex_cli: UsageClis::none().codex,
-        claude_cli: UsageClis::none().claude,
-        antigravity_models: AntigravityModels::at_path(PathBuf::from("purrdr-test-no-such-agy"), Vec::new()),
-        approval_wait: purrdr_host_service::agent_requests::DEFAULT_WAIT,
-        question_confirmation_wait: purrdr_host_service::agent_requests::DEFAULT_CONFIRMATION_WAIT,
-        login_shell: LoginShellOptions::default(),
-        approval_push: ApprovalPush::default(),
-        codex_live: CodexLiveOptions::default(),
-        relay: purrdr_host_service::relay::RelayRuntime::default(),
         agent_setup: Some(executor),
-        work_signal: Default::default(),
-    })
-    .await
-    .expect("啟動主機服務");
-    let code = DeviceStore::new(&state_path).create_pairing_code(false, SystemTime::now()).unwrap().code;
-    let device_token = DeviceStore::new(&state_path)
-        .redeem_pairing_code(&code, "測試裝置", SystemTime::now())
-        .unwrap()
-        .device_token;
-    TestHostService {
-        service,
+        ..test_config(herdr_socket, state_path)
+    };
+    start_and_pair(config, state_root).await
+}
+
+/// TLS 對外監聽的測試:綁回送位址、設定檔重讀間隔縮短;沿用既有的狀態資料夾(模擬重啟)。
+pub async fn start_service_with_https(herdr_socket: HerdrSocket, state_path: PathBuf) -> TestHostService {
+    start_service_with_https_options(
+        herdr_socket,
         state_path,
-        _state_root: state_root,
-        device_token,
-    }
+        purrdr_host_service::https::HttpsOptions {
+            bind: vec![std::net::Ipv4Addr::LOCALHOST.into()],
+            reload_interval: Duration::from_millis(50),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+/// 同上,防護參數(hello 時限、連線上限、限速)與綁定位址由測試指定。
+pub async fn start_service_with_https_options(
+    herdr_socket: HerdrSocket,
+    state_path: PathBuf,
+    https: purrdr_host_service::https::HttpsOptions,
+) -> TestHostService {
+    let config = HostServiceConfig {
+        https,
+        ..test_config(herdr_socket, state_path)
+    };
+    start_and_pair(config, tempfile::tempdir().unwrap()).await
 }

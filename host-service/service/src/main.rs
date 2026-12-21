@@ -29,6 +29,7 @@ usage: purrdr <command>  (same as purrdr-host-service <command>)
                                                                    set up Relay Mode (paste the setup code from the app; it is never taken as an argument)
   purrdr tailscale set [--https-port <port>] [--yes] | off | status
                                                                    serve Purrdr over HTTPS with Tailscale (optional; --json for scripts)
+  purrdr https set <host or IP>[:<port>] [--listen-port <port> | --public-ca] | off | status | rotate   serve Purrdr over HTTPS directly from this computer (self-signed; the QR code pins its key)
   purrdr file-roots list | add <path> | remove <path>              choose which folders the app may manage (default: your home folder)
   purrdr bypass-permissions allow|deny                             allow or block starting Claude with bypassPermissions from the app
   purrdr install [options]                                         install or reinstall (see Install options)
@@ -82,6 +83,7 @@ enum Subcommand {
     Version,
     Install(Result<InstallCommand, String>),
     Tailscale,
+    Https,
     Management,
     Service,
 }
@@ -95,6 +97,7 @@ impl Subcommand {
             [command, ..] if command == "claude-hook" => Subcommand::ClaudeHook,
             [command, ..] if command == "ssh-pair" => Subcommand::SshPair,
             [command, ..] if command == "tailscale" => Subcommand::Tailscale,
+            [command, ..] if command == "https" => Subcommand::Https,
             [command] if matches!(command.as_str(), "help" | "--help" | "-h") => Subcommand::Help,
             // 自動啟動以完整名稱不帶參數啟動服務。
             [] if invoked_as_alias => Subcommand::AliasUsage,
@@ -130,6 +133,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Subcommand::Tailscale => purrdr_host_service::tailscale::command::run(rest),
+        Subcommand::Https => purrdr_host_service::https::command::run(rest),
         Subcommand::Management => purrdr_host_service::shutdown::run_with_grace(async { run_management(&arguments) }, BLOCKING_TASK_GRACE),
         Subcommand::Install(Err(message)) => {
             purrdr_host_service::shutdown::run_with_grace(async { install::report_invalid_arguments(&arguments, &message) }, BLOCKING_TASK_GRACE)
