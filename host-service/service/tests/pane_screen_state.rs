@@ -251,7 +251,7 @@ async fn agents_pane_and_status_bar_share_one_text_read() {
     assert_eq!(
         reply["status_bar"],
         json!({"state": "found", "lines": ["Opus 4.7 · demo · main", "5h 92% · 7d 61% · ctx 88%", "⚠ Context almost full"],
-               "summary": "5h 92% · 7d 61% · ctx 88%", "warning": {"kind": "warning", "text": "⚠ Context almost full"}})
+               "summary": "5h 92% · 7d 61% · ctx 88%", "warning": {"kind": "warning", "text": "⚠ Context almost full"}, "bottom_rows": 7, "screen_rows": 12})
     );
     assert_eq!(reply.get("live_preview"), None);
     assert_eq!(reply.get("suggestion"), None);

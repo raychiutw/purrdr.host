@@ -378,9 +378,11 @@
      "5h 28% · 7d 12% · ctx 41% · $1.84",
      "⏵⏵ accept edits on (shift+tab to cycle)"
     ],
-    "summary": "5h 28% · 7d 12% · ctx 41%"
+    "summary": "5h 28% · 7d 12% · ctx 41%",
+    "bottom_rows": 3,
+    "screen_rows": 11
    },
-   "basis": "TerminalStatusBarTests.recognizesStatusLines／summaryKeepsUsageAndContext(purrdr.ios):逐行原樣保留(去前後空白),摘要只挑含百分比的片段"
+   "basis": "TerminalStatusBarTests.recognizesStatusLines／summaryKeepsUsageAndContext(purrdr.ios):逐行原樣保留(去前後空白),摘要只挑含百分比的片段;bottom_rows 與 screen_rows(#406):輸入框下分隔線的下一行到畫面最後一行的列數、畫面總列數,人工數過"
   },
   {
    "name": "bar-warning-line",
@@ -399,9 +401,11 @@
     "warning": {
      "kind": "warning",
      "text": "⚠ Context almost full · run /compact"
-    }
+    },
+    "bottom_rows": 4,
+    "screen_rows": 12
    },
-   "basis": "TerminalStatusBarTests.detectsWarning(purrdr.ios):含 ⚠ 的行是警告,摘要不含警告片段;警告種類 warning 與文字是主機新增的結構化欄位"
+   "basis": "TerminalStatusBarTests.detectsWarning(purrdr.ios):含 ⚠ 的行是警告,摘要不含警告片段;警告種類 warning 與文字是主機新增的結構化欄位;bottom_rows 與 screen_rows(#406):輸入框下分隔線的下一行到畫面最後一行的列數、畫面總列數,人工數過"
   },
   {
    "name": "bar-nul-padded-cells",
@@ -414,9 +418,11 @@
      "Opus 4.7 · ledger · main",
      "5h 28% · 7d 12% · ctx 41% · $1.84"
     ],
-    "summary": "5h 28% · 7d 12% · ctx 41%"
+    "summary": "5h 28% · 7d 12% · ctx 41%",
+    "bottom_rows": 2,
+    "screen_rows": 6
    },
-   "basis": "TerminalStatusBarTests.toleratesNullPaddedCells(purrdr.ios)對 app 的 NUL 空格子;主機也容忍屬防禦性處理(herdr 的 pane.read 沒有錄到 NUL)"
+   "basis": "TerminalStatusBarTests.toleratesNullPaddedCells(purrdr.ios)對 app 的 NUL 空格子;主機也容忍屬防禦性處理(herdr 的 pane.read 沒有錄到 NUL);bottom_rows 與 screen_rows(#406):輸入框下分隔線的下一行到畫面最後一行的列數、畫面總列數,人工數過"
   },
   {
    "name": "bar-crlf",
@@ -430,9 +436,11 @@
      "5h 28% · 7d 12% · ctx 41% · $1.84",
      "⏵⏵ accept edits on (shift+tab to cycle)"
     ],
-    "summary": "5h 28% · 7d 12% · ctx 41%"
+    "summary": "5h 28% · 7d 12% · ctx 41%",
+    "bottom_rows": 3,
+    "screen_rows": 11
    },
-   "basis": "防禦性處理(沒有錄製依據):同 bar-recorded-three-lines,CRLF 結果相同"
+   "basis": "防禦性處理(沒有錄製依據):同 bar-recorded-three-lines,CRLF 結果相同;bottom_rows 與 screen_rows(#406):輸入框下分隔線的下一行到畫面最後一行的列數、畫面總列數,人工數過"
   },
   {
    "name": "bar-only-shortcuts-hint-is-none",
@@ -544,9 +552,11 @@
     "lines": [
      "Opus 4.7 · weather-app"
     ],
-    "summary": "Opus 4.7 · weather-app"
+    "summary": "Opus 4.7 · weather-app",
+    "bottom_rows": 1,
+    "screen_rows": 5
    },
-   "basis": "TerminalStatusBarTests.summaryFallsBackToFirstLine(purrdr.ios)"
+   "basis": "TerminalStatusBarTests.summaryFallsBackToFirstLine(purrdr.ios);bottom_rows 與 screen_rows(#406):輸入框下分隔線的下一行到畫面最後一行的列數、畫面總列數,人工數過"
   },
   {
    "name": "bar-typed-text-in-the-input-still-finds-the-bar",
@@ -558,9 +568,11 @@
     "lines": [
      "ctx 12%"
     ],
-    "summary": "ctx 12%"
+    "summary": "ctx 12%",
+    "bottom_rows": 1,
+    "screen_rows": 4
    },
-   "basis": "ClaudeStatusBar.isPrompt(purrdr.ios):輸入列只要以 ❯ 開頭(非編號選項)就算,使用者打字中也一樣"
+   "basis": "ClaudeStatusBar.isPrompt(purrdr.ios):輸入列只要以 ❯ 開頭(非編號選項)就算,使用者打字中也一樣;bottom_rows 與 screen_rows(#406):輸入框下分隔線的下一行到畫面最後一行的列數、畫面總列數,人工數過"
   },
   {
    "name": "bar-rule-length-boundary",
@@ -582,9 +594,11 @@
     "lines": [
      "ctx 12%"
     ],
-    "summary": "ctx 12%"
+    "summary": "ctx 12%",
+    "bottom_rows": 1,
+    "screen_rows": 4
    },
-   "basis": "ClaudeStatusBar.isRule(purrdr.ios):剛好 10 個、`─` 或 `━` 都算"
+   "basis": "ClaudeStatusBar.isRule(purrdr.ios):剛好 10 個、`─` 或 `━` 都算;bottom_rows 與 screen_rows(#406):輸入框下分隔線的下一行到畫面最後一行的列數、畫面總列數,人工數過"
   },
   {
    "name": "bar-limit-reached",
@@ -601,9 +615,11 @@
     "warning": {
      "kind": "limit",
      "text": "Weekly limit reached · resets Mon 09:00"
-    }
+    },
+    "bottom_rows": 2,
+    "screen_rows": 5
    },
-   "basis": "ClaudeStatusBar.isWarning(purrdr.ios):「limit reached」是警告;主機把它分成種類 limit;沒有百分比片段時摘要退回第一行"
+   "basis": "ClaudeStatusBar.isWarning(purrdr.ios):「limit reached」是警告;主機把它分成種類 limit;沒有百分比片段時摘要退回第一行;bottom_rows 與 screen_rows(#406):輸入框下分隔線的下一行到畫面最後一行的列數、畫面總列數,人工數過"
   },
   {
    "name": "bar-limit-exceeded-and-warning-word",
@@ -620,9 +636,11 @@
     "warning": {
      "kind": "limit",
      "text": "Warning: usage limit exceeded"
-    }
+    },
+    "bottom_rows": 2,
+    "screen_rows": 5
    },
-   "basis": "ClaudeStatusBar.isWarning(purrdr.ios):warning、limit exceeded(不分大小寫)都是警告;多行警告取第一行,種類取該行(同一行有 limit exceeded 與 warning 時 limit 優先)"
+   "basis": "ClaudeStatusBar.isWarning(purrdr.ios):warning、limit exceeded(不分大小寫)都是警告;多行警告取第一行,種類取該行(同一行有 limit exceeded 與 warning 時 limit 優先);bottom_rows 與 screen_rows(#406):輸入框下分隔線的下一行到畫面最後一行的列數、畫面總列數,人工數過"
   },
   {
    "name": "bar-plain-warning-word",
@@ -639,9 +657,11 @@
     "warning": {
      "kind": "warning",
      "text": "warning: stale cache"
-    }
+    },
+    "bottom_rows": 2,
+    "screen_rows": 5
    },
-   "basis": "ClaudeStatusBar.isWarning(purrdr.ios):含 warning 字樣的行(小寫也算)"
+   "basis": "ClaudeStatusBar.isWarning(purrdr.ios):含 warning 字樣的行(小寫也算);bottom_rows 與 screen_rows(#406):輸入框下分隔線的下一行到畫面最後一行的列數、畫面總列數,人工數過"
   },
   {
    "name": "bar-warning-segment-is-left-out-of-the-summary",
@@ -657,9 +677,11 @@
     "warning": {
      "kind": "limit",
      "text": "5h 100% limit reached · 7d 40%"
-    }
+    },
+    "bottom_rows": 1,
+    "screen_rows": 4
    },
-   "basis": "ClaudeStatusBar.summary(purrdr.ios):含警告字樣的片段不進摘要(picked 排除 isWarning)"
+   "basis": "ClaudeStatusBar.summary(purrdr.ios):含警告字樣的片段不進摘要(picked 排除 isWarning);bottom_rows 與 screen_rows(#406):輸入框下分隔線的下一行到畫面最後一行的列數、畫面總列數,人工數過"
   },
   {
    "name": "bar-agents-pane-below-is-not-part-of-the-bar",
@@ -673,9 +695,11 @@
      "Opus 5.5 | medium | 634.5k | hit 632.6k | $12.34 | 5h 73% 1h 19m | 7d 37% 5d 5h | Context 63%",
      "⏵⏵ bypass permissions on · 6 shells · ⧉ 2"
     ],
-    "summary": "5h 73% 1h 19m · 7d 37% 5d 5h · Context 63%"
+    "summary": "5h 73% 1h 19m · 7d 37% 5d 5h · Context 63%",
+    "bottom_rows": 11,
+    "screen_rows": 32
    },
-   "basis": "主機新增(與 app 舊行為不同):真實錄製畫面(Claude Code 2026-11-16)在狀態列之下接背景 agents 窗格,app 舊規則會把窗格的標頭與每一列(含任務文字)都當成狀態列內容,任務文字有 warning 字樣就誤報;主機從窗格標頭起截掉。摘要依 ClaudeStatusBar.summary 規則(| 與 · 分段、含百分比的片段)"
+   "basis": "主機新增(與 app 舊行為不同):真實錄製畫面(Claude Code 2026-11-16)在狀態列之下接背景 agents 窗格,app 舊規則會把窗格的標頭與每一列(含任務文字)都當成狀態列內容,任務文字有 warning 字樣就誤報;主機從窗格標頭起截掉。摘要依 ClaudeStatusBar.summary 規則(| 與 · 分段、含百分比的片段);bottom_rows 與 screen_rows(#406):輸入框下分隔線的下一行到畫面最後一行的列數、畫面總列數,人工數過"
   },
   {
    "name": "bar-pane-task-with-warning-word-does-not-warn",
@@ -687,9 +711,11 @@
     "lines": [
      "ctx 10%"
     ],
-    "summary": "ctx 10%"
+    "summary": "ctx 10%",
+    "bottom_rows": 3,
+    "screen_rows": 6
    },
-   "basis": "同上:窗格列的任務文字不是警告"
+   "basis": "同上:窗格列的任務文字不是警告;bottom_rows 與 screen_rows(#406):輸入框下分隔線的下一行到畫面最後一行的列數、畫面總列數,人工數過"
   },
   {
    "name": "bar-truncated-input-box-is-none",
@@ -759,6 +785,198 @@
     "state": "unknown"
    },
    "basis": "主機新增:標頭之後第一個非空行就不是列,是「應該是列卻看不懂」,回 unknown 並記診斷"
+  },
+  {
+   "name": "bar-bottom-rows-recorded-bypass-with-agents-pane",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "\n\n⏺ Both changes are on the branch and the tests pass.\n\n  Next I will open the pull request.\n\n──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n❯ looks good, open the pull request\n──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n  demo-app | integration/backlog\n  Opus 5.5 | medium | $38.64 | 5h 13% 1h 58m | 7d 39% 4d 22h | Context 72%\n  ⏵⏵ bypass permissions on · 18 background tasks · ↓ to manage\n\n  ⏺ main\n  ◯ general-purpose  waiting on 1 shell · Implement the message menu · since Saturday 10:36 PM\n  ◯ general-purpose  waiting on 1 shell · Implement the diagnostics screen · since Sunday 2:50 AM\n  ◯ general-purpose  waiting on 9 shells · Finish the activation flow · since Sunday 3:16 AM\n  ◯ general-purpose  waiting on 2 shells · Implement the settings page · since Sunday 5:14 AM\n  ◯ general-purpose  waiting on 1 shell · Implement the send diagnostics · since Sunday 8:22 AM\n  ↓ 3 more\n",
+   "expected": {
+    "state": "found",
+    "lines": [
+     "demo-app | integration/backlog",
+     "Opus 5.5 | medium | $38.64 | 5h 13% 1h 58m | 7d 39% 4d 22h | Context 72%",
+     "⏵⏵ bypass permissions on · 18 background tasks · ↓ to manage"
+    ],
+    "summary": "5h 13% 1h 58m · 7d 39% 4d 22h · Context 72%",
+    "bottom_rows": 11,
+    "screen_rows": 20
+   },
+   "basis": "主機新增(#406):依真實錄製(Claude Code,herdr 0.9.5 pane.read visible text,viewport 34 列,2026-12-21)的版面縮短而成,個人資料換成假值——上半部對話內容縮短,框線以下 11 列的結構(3 行狀態列含 bypass 提示、空行、窗格標頭、5 列 agent、↓ N more)與真實錄製相同;整頁 34 列的案例見 bar-bottom-rows-recorded-full-page。bottom_rows 涵蓋全部,app 整段隱藏"
+  },
+  {
+   "name": "bar-bottom-rows-recorded-bypass-only",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "⏺ Done. The hourly forecast is cached for ten minutes.\n\n────────────────────────────────────────────────────────────────────────────────────────────────────\n❯\n────────────────────────────────────────────────────────────────────────────────────────────────────\n  weather-app | main\n  Haiku 5.5 | medium | $0.000 | 5h — | 7d — | Context —\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n",
+   "expected": {
+    "state": "found",
+    "lines": [
+     "weather-app | main",
+     "Haiku 5.5 | medium | $0.000 | 5h — | 7d — | Context —",
+     "⏵⏵ bypass permissions on (shift+tab to cycle)"
+    ],
+    "summary": "weather-app | main",
+    "bottom_rows": 3,
+    "screen_rows": 8
+   },
+   "basis": "主機新增(#406):狀態列與 bypass 提示取自真實錄製(herdr 0.9.5 session-start),上半部縮短、值為假值,不是整頁錄製。只有三行狀態列、無窗格,bottom_rows 3(含 bypass 提示)"
+  },
+  {
+   "name": "bar-bottom-rows-counts-blank-rows-to-the-screen-bottom",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "hi\n────────────────────────────────────────\n❯\n────────────────────────────────────────\n  ctx 12%\n\n\n",
+   "expected": {
+    "state": "found",
+    "lines": [
+     "ctx 12%"
+    ],
+    "summary": "ctx 12%",
+    "bottom_rows": 3,
+    "screen_rows": 7
+   },
+   "basis": "主機新增(#406):狀態列之後的空白列也算(app 從畫面最底往上略過,要與 frame 列數一致);結尾換行只是最後一列的結束,不是多一列"
+  },
+  {
+   "name": "bar-bottom-rows-short-screen-without-leading-content",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────\n❯\n────────────────────────────────────────\n  ctx 12%\n",
+   "expected": {
+    "state": "found",
+    "lines": [
+     "ctx 12%"
+    ],
+    "summary": "ctx 12%",
+    "bottom_rows": 1,
+    "screen_rows": 4
+   },
+   "basis": "主機新增(#406):畫面很短(輸入框就在最上面)仍算得出列數"
+  },
+  {
+   "name": "bar-bottom-rows-shortcuts-hint-only-gives-none",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "⏺ Done. The hourly forecast is cached for ten minutes.\n\n────────────────────────────────────────────────────────────────────────────────────────────────────\n❯\n────────────────────────────────────────────────────────────────────────────────────────────────────\n  ? for shortcuts\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "主機新增(#406):只有內建提示時狀態列是 none,不給 bottom_rows(不隱藏)"
+  },
+  {
+   "name": "bar-bottom-rows-recorded-full-page",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "\n⏺ Both changes are on the branch and the tests pass.\n\n  Here is what changed:\n\n  - The export now quotes every field.\n  - The importer reads the header row first.\n  - Both paths have unit tests.\n\n  Next steps:\n\n  1. Open the pull request.\n  2. Ask for a review.\n\n⏺ Bash(run the full test suite)\n  ⎿  All 48 tests passed\n\n\n  Waiting for your go-ahead.\n\n──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n❯ looks good, open the pull request\n──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n  demo-app | integration/backlog\n  Opus 5.5 | medium | $38.64 | 5h 13% 1h 58m | 7d 39% 4d 22h | Context 72%\n  ⏵⏵ bypass permissions on · 18 background tasks · ↓ to manage\n\n  ⏺ main\n  ◯ general-purpose  waiting on 1 shell · Implement the message menu · since Saturday 10:36 PM\n  ◯ general-purpose  waiting on 1 shell · Implement the diagnostics screen · since Sunday 2:50 AM\n  ◯ general-purpose  waiting on 9 shells · Finish the activation flow · since Sunday 3:16 AM\n  ◯ general-purpose  waiting on 2 shells · Implement the settings page · since Sunday 5:14 AM\n  ◯ general-purpose  waiting on 1 shell · Implement the send diagnostics · since Sunday 8:22 AM\n  ↓ 3 more\n",
+   "expected": {
+    "state": "found",
+    "lines": [
+     "demo-app | integration/backlog",
+     "Opus 5.5 | medium | $38.64 | 5h 13% 1h 58m | 7d 39% 4d 22h | Context 72%",
+     "⏵⏵ bypass permissions on · 18 background tasks · ↓ to manage"
+    ],
+    "summary": "5h 13% 1h 58m · 7d 39% 4d 22h · Context 72%",
+    "bottom_rows": 11,
+    "screen_rows": 34
+   },
+   "basis": "主機新增(#406):整頁 34 列(herdr 0.9.5 viewport 34 列)——版面與列數取自真實錄製的 Claude Code 畫面(輸入框在第 21 列起、下方 11 列為狀態列與背景 agents 窗格),上半部對話逐列換成假內容、保留列數。screen_rows 34 與 viewport 相同,app 才套用"
+  },
+  {
+   "name": "bar-bottom-rows-last-row-blank-without-trailing-newline",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "hi\n────────────────────────────────────────\n❯\n────────────────────────────────────────\n  ctx 12%\n   ",
+   "expected": {
+    "state": "found",
+    "lines": [
+     "ctx 12%"
+    ],
+    "summary": "ctx 12%",
+    "bottom_rows": 2,
+    "screen_rows": 6
+   },
+   "basis": "主機新增(#406):最後一列只有空白、且沒有結尾換行——它是一列,不能因為最後一個元素是空字串就少算(人工數:hi、上線、❯、下線、ctx、空白 = 6 列,下線之後 2 列)"
+  },
+  {
+   "name": "bar-bottom-rows-old-complete-box-above-truncated-current-box-is-none",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────\n❯ old question\n────────────────────────────────────────\n  ctx 10%\n\n⏺ reply text\n\n────────────────────────────────────────\n❯ half drawn",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "主機新增(#406):畫面上方有舊的完整輸入框,目前輸入框被截斷;不能選舊框、把中間的對話內容當狀態列算進去,回 none、不給 bottom_rows"
+  },
+  {
+   "name": "bar-bottom-rows-old-complete-box-above-two-line-current-input-is-none",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────\n❯ old question\n────────────────────────────────────────\n  ctx 10%\n\n⏺ reply text\n\n────────────────────────────────────────\n❯ first line\n  second line\n────────────────────────────────────────\n  ctx 12%\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "主機新增(#406):目前輸入框有兩行(找不到完整框),上方舊框不能被選中,回 none"
+  },
+  {
+   "name": "bar-bottom-rows-slash-menu-below-the-box-gives-no-rows",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────\n❯ /mo\n────────────────────────────────────────\n  /model         Set the AI model\n  /memory        Edit memory files\n",
+   "expected": {
+    "state": "found",
+    "lines": [
+     "/model         Set the AI model",
+     "/memory        Edit memory files"
+    ],
+    "summary": "/model         Set the AI model"
+   },
+   "basis": "主機新增(#406):框線以下是 slash 指令選單(互動內容),不是狀態列範圍,不給 bottom_rows 與 screen_rows——寧可不隱藏也不藏掉選單(選單形狀依 Claude Code 輸入 / 的畫面,假值)"
+  },
+  {
+   "name": "bar-bottom-rows-dialog-remnant-below-the-box-gives-no-rows",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────\n❯\n────────────────────────────────────────\n  ctx 12%\n  Esc to cancel · Enter to select\n",
+   "expected": {
+    "state": "found",
+    "lines": [
+     "ctx 12%",
+     "Esc to cancel · Enter to select"
+    ],
+    "summary": "ctx 12%"
+   },
+   "basis": "主機新增(#406):框線以下有「Esc to cancel · Enter to select」這類操作提示(對話框殘留),不是狀態列範圍,不給 bottom_rows"
+  },
+  {
+   "name": "bar-bottom-rows-numbered-option-below-the-box-gives-no-rows",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────\n❯\n────────────────────────────────────────\n  ctx 12%\n  1. Yes\n  2. No\n",
+   "expected": {
+    "state": "found",
+    "lines": [
+     "ctx 12%",
+     "1. Yes",
+     "2. No"
+    ],
+    "summary": "ctx 12%"
+   },
+   "basis": "主機新增(#406):框線以下有編號選項,視為互動內容,不給 bottom_rows"
+  },
+  {
+   "name": "bar-bottom-rows-free-text-inside-the-agents-pane-gives-no-rows",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "────────────────────────────────────────\n❯\n────────────────────────────────────────\n  ctx 12%\n\n  ⏺ main\n  ◯ Explore  Fix the cache  5s · ↓ 1 tokens\n  Do you want to continue?\n",
+   "expected": {
+    "state": "found",
+    "lines": [
+     "ctx 12%"
+    ],
+    "summary": "ctx 12%"
+   },
+   "basis": "主機新增(#406):窗格標頭之後的列只能是 agent 列或「↓ N more」,出現別的文字就不給 bottom_rows(窗格範圍認定不了)"
   }
  ]
 }
