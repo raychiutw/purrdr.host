@@ -260,6 +260,25 @@ impl TerminalModel {
         rows
     }
 
+    /// 目前畫面(不含歷史)重畫成一則完整畫面更新的 bytes:逐列清除再寫入、輸入模式與游標。
+    /// 歷史讀取期間被擋下的差異畫面,手機接不上時用它重新同步(#408)。
+    pub fn screen_frame(&self) -> (usize, usize, Vec<u8>) {
+        let mode = *self.term.mode();
+        let grid = self.term.grid();
+        let mut bytes = b"\x1b[0m".to_vec();
+        let mut pen = Pen::default();
+        for line in 0..self.lines {
+            bytes.extend_from_slice(format!("\x1b[{};1H\x1b[2K", line + 1).as_bytes());
+            write_row(&mut bytes, &mut pen, &grid[Line(line as i32)], self.columns);
+        }
+        bytes.extend_from_slice(b"\x1b[0m");
+        write_modes(&mut bytes, mode);
+        let cursor = grid.cursor.point;
+        bytes.extend_from_slice(format!("\x1b[{};{}H", cursor.line.0.max(0) + 1, cursor.column.0 + 1).as_bytes());
+        bytes.extend_from_slice(if mode.contains(TermMode::SHOW_CURSOR) { b"\x1b[?25h" } else { b"\x1b[?25l" });
+        (self.columns, self.lines, bytes)
+    }
+
     /// 以 herdr 完整讀回的 scrollback 取代歷史(由舊到新;超過上限只留最新的),畫面不動(#408)。alternate screen 時不做。
     pub fn install_history(&mut self, mut rows: Vec<Row<Cell>>) {
         if self.is_alt_screen() {
@@ -414,7 +433,7 @@ fn full_frame_without_clear(bytes: &[u8], height: usize) -> Vec<u8> {
 }
 
 /// 一列的文字(只比字元，去掉尾端空白)。
-fn row_text(row: &Row<Cell>) -> String {
+pub(crate) fn row_text(row: &Row<Cell>) -> String {
     let text: String = (0..row.len())
         .map(|column| &row[Column(column)])
         .filter(|cell| !cell.flags.contains(Flags::WIDE_CHAR_SPACER))
@@ -598,9 +617,20 @@ fn write_modes(bytes: &mut Vec<u8>, mode: TermMode) {
 /// model 有兩個來源(ADR-0025):常駐觀察者(`resident_models`,每個 Pane 一條唯讀 `observe`)在 Pane 出現時以
 /// [`ensure`](Self::ensure) 建立、以 [`feed_resident`](Self::feed_resident) 餵畫面;app 開的終端機串流以
 /// [`feed`](Self::feed) 餵畫面。同時最多 [`MAX_MODELS`] 份，滿了**拒絕新增、不淘汰**(淘汰會讓常駐 model 來回重建)。
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct TerminalModels {
     inner: Arc<Mutex<Models>>,
+    /// 每次歷史讀取結束(放行畫面)遞增;被擋下畫面的串流據此補送完整畫面。
+    history_ended: Arc<tokio::sync::watch::Sender<u64>>,
+}
+
+impl Default for TerminalModels {
+    fn default() -> TerminalModels {
+        TerminalModels {
+            inner: Arc::default(),
+            history_ended: Arc::new(tokio::sync::watch::channel(0).0),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -614,6 +644,8 @@ struct Models {
     history: HashMap<String, HistoryPhase>,
     /// 每個 target 同時只讓一個歷史讀取進行。
     history_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    /// 歷史讀取失敗後到什麼時候之前不再重試(避免每次重連都翻頁到逾時)。
+    history_backoff: HashMap<String, tokio::time::Instant>,
 }
 
 /// 一個 Pane 的歷史讀取階段(#408)。非 `Idle` 時 herdr 的畫面是捲動後的 viewport:model 照吃(差異鏈才會一致)但不推算捲出去的列,
@@ -746,6 +778,7 @@ impl TerminalModels {
         models.entries.remove(target);
         models.resync.remove(target);
         models.history.remove(target);
+        models.history_backoff.remove(target);
     }
 
     /// 釋放所有不在 `live`(snapshot 裡的 pane id 與 terminal id)的 model,但還有終端機串流開著的先留著
@@ -759,11 +792,14 @@ impl TerminalModels {
             resync,
             history,
             history_locks,
+            history_backoff,
         } = &mut *models;
         entries.retain(|target, _| live.contains(target) || streams.contains_key(target));
         resync.retain(|target| entries.contains_key(target));
         history.retain(|target, _| entries.contains_key(target));
-        history_locks.retain(|target, _| entries.contains_key(target));
+        // 讀取還在進行(鎖被持有)時不收鎖:收了之後同一個 target 會有第二個讀取同時進行。
+        history_locks.retain(|target, lock| entries.contains_key(target) || Arc::strong_count(lock) > 1);
+        history_backoff.retain(|target, _| entries.contains_key(target));
     }
 
     /// 重組 `target` 的重播;沒有 model 時 None。
@@ -789,6 +825,11 @@ impl TerminalModels {
         self.lock().history_locks.entry(target.to_owned()).or_default().clone()
     }
 
+    /// 沒有歷史讀取在進行(畫面照常外送)。
+    pub fn history_is_idle(&self, target: &str) -> bool {
+        !self.lock().history.contains_key(target)
+    }
+
     #[cfg(test)]
     pub fn history_phase(&self, target: &str) -> HistoryPhase {
         self.lock().history.get(target).copied().unwrap_or(HistoryPhase::Idle)
@@ -804,22 +845,52 @@ impl TerminalModels {
         true
     }
 
-    /// 翻頁結束(捲動位置已還原):有讀到完整歷史就裝進 model,進入等 model 追上畫面的階段。
-    pub fn finish_history_read(&self, target: &str, rows: Option<Vec<Row<Cell>>>) {
+    /// 翻頁結束(捲動位置已還原):有讀到完整歷史、且 model 的欄寬仍是讀取時的 `columns`(翻頁期間可能被另一支手機
+    /// resize,欄寬不同的列裝進去會錯位)就裝進 model,並進入等 model 追上畫面的階段。回傳歷史是否裝進去。
+    pub fn finish_history_read(&self, target: &str, columns: usize, rows: Option<Vec<Row<Cell>>>) -> bool {
         let mut models = self.lock();
-        if let (Some(rows), Some(model)) = (rows, models.entries.get_mut(target)) {
+        let mut installed = false;
+        if let (Some(rows), Some(model)) = (rows, models.entries.get_mut(target))
+            && model.size().0 == columns
+        {
             model.install_history(rows);
+            installed = true;
         }
         if models.entries.contains_key(target) {
             models.history.insert(target.to_owned(), HistoryPhase::Settling);
         } else {
             models.history.remove(target);
         }
+        installed
     }
 
-    /// 回到一般狀態:frame 照常推算歷史、外送。
+    /// 回到一般狀態:frame 照常推算歷史、外送;並通知被擋下畫面的串流補送完整畫面。
     pub fn end_history_read(&self, target: &str) {
         self.lock().history.remove(target);
+        self.history_ended.send_modify(|epoch| *epoch += 1);
+    }
+
+    /// 歷史讀取結束的通知(見 [`end_history_read`](Self::end_history_read))。
+    pub fn subscribe_history_end(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.history_ended.subscribe()
+    }
+
+    /// 目前畫面重畫成完整畫面更新(寬、高、bytes);沒有 model 時 None。
+    pub fn screen_frame(&self, target: &str) -> Option<(usize, usize, Vec<u8>)> {
+        self.lock().entries.get(target).map(TerminalModel::screen_frame)
+    }
+
+    /// 這個 target 的歷史讀取還在退避中(上次失敗不久)。
+    pub fn history_backing_off(&self, target: &str) -> bool {
+        self.lock()
+            .history_backoff
+            .get(target)
+            .is_some_and(|until| tokio::time::Instant::now() < *until)
+    }
+
+    /// 歷史讀取失敗:`delay` 之內不再嘗試。
+    pub fn back_off_history(&self, target: &str, delay: std::time::Duration) {
+        self.lock().history_backoff.insert(target.to_owned(), tokio::time::Instant::now() + delay);
     }
 
     /// model 目前的畫面文字(見 [`TerminalModel::screen_text`])。
@@ -863,6 +934,19 @@ mod tests {
         for index in 0..count {
             assert!(models.ensure(&format!("p_{index}"), 80, 24), "第 {index} 個應建得起來");
         }
+    }
+
+    #[tokio::test]
+    async fn the_history_lock_outlives_release_missing_while_a_read_is_in_progress() {
+        let models = TerminalModels::default();
+        models.ensure("p_1", 80, 4);
+        let lock = models.history_lock("p_1");
+        let _held = lock.clone().lock_owned().await;
+
+        // Pane 已不在 snapshot(model 被收掉):讀取還沒結束,鎖不能收,否則同一個 target 會同時有兩個讀取。
+        models.release_missing(&HashSet::new());
+
+        assert!(Arc::ptr_eq(&lock, &models.history_lock("p_1")));
     }
 
     #[test]

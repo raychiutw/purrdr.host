@@ -146,11 +146,15 @@ app 只送「這支裝置啟用／停用某種 Agent」,主機記錄啟用裝置
 重播(`pane.terminal.replay`)的歷史有兩個來源,都存在 `terminal_model.rs` 的 per-Pane model:(1) frame 差異累積(`apply_frame`:比對更新前後的畫面推「往上捲了幾行」,沒人開串流或兩次更新之間捲過一整頁以上會漏);(2) **讀完整 scrollback**(`scrollback.rs` 的 `ensure_history`,組重播前呼叫,best-effort)。
 
 - **herdr 0.9.5 實測**:`pane.read source=recent` 只回一小段,且結尾是畫面上最後一個非空列(尾端空白列被裁),無法與 model 的畫面對齊,所以不用它;更早的歷史只能 `pane.scroll {offset_from_bottom}` 後 `pane.read source=visible format=ansi strip_ansi=false` 一頁一頁讀。`pane.get`／`pane.scroll` 回 `scroll {offset_from_bottom, max_offset_from_bottom, viewport_rows}`,herdr 自己的 scrollback 有上限(實測 `seq 1 20000` 只留 9,188 列),我們再限 10,000 行與每個 model 20 MiB(`history_limit`)。
-- **流程**:`pane.get` 取原捲動位置與 `max`;model 歷史已 >= min(max, 上限) 就不翻頁(歷史快取在 model,同一個 Pane 不重複翻頁)。否則在獨立 task(呼叫端取消也會做完)由上而下逐頁 `pane.scroll` + `pane.read`,每頁以 alacritty 獨立解析成列(`parse_page`,列數或寬度對不上就放棄),列的絕對位置 = `moved.max − moved.offset + i`,靠位置拼接去重。結束(成功、失敗、逾時 20 秒)一律 `pane.scroll` 還原成原位置。同 target 單一進行(`history_lock`)。
-- **翻頁期間的 frame**:`pane.scroll` 會讓每個 observe／control 串流收到捲動後 viewport 的差異 frame,還原時再收到差異 frame(連續的差異鏈)。閘門 `HistoryPhase`(`Reading` → `Settling` → `Idle`):非 `Idle` 時 model 照吃 frame(差異鏈才會一致)但 `apply_frame_detecting(detect_history=false)` 不推算捲出的列,串流不外送(`Fed::Hold`)。還原後以 `pane.read visible text` 與 model 畫面比對(25 ms 間隔、最多 40 次),追上才放行,所以重播帶的是還原後的真實畫面。
-- **期間有新輸出**:`max` 變大就以新範圍補讀尾端,變動超過 3 次放棄。放棄、herdr 請求失敗(含 target 不是 herdr 認得的 pane id)時歷史維持 model 原本累積的(不比以前差)。alternate screen 不讀。
-- **已知限制**:翻頁期間桌面 herdr 與其他控制端的捲動位置會被改動(讀完還原,期間使用者自己捲動會被蓋掉);其他裝置在翻頁期間漏掉的畫面更新之後由差異鏈補上;Pane 起始就停在非 0 的捲動位置時,model 的畫面是那個捲動後的 viewport(既有行為)。
-- 測試:`scrollback.rs` 的單元測試用記憶體假 Pane(會依捲動位置對 model 推 frame),涵蓋沒人開串流、慢輸出之後一次捲過整頁、10,000 行上限、位置還原(成功、失敗、呼叫端取消)、frame 不外送、model 追上畫面才放行、期間新輸出;真 herdr 實測用 `#[ignore]` 的 `real_herdr_full_scrollback`(`PURRDR_REAL_HERDR_SESSION`、`PURRDR_REAL_HERDR_PANE` 指到自己開的測試 session)。
+- **流程**:`pane.get` 取原捲動位置與 `max`;model 歷史已 >= min(max, 上限) 就不翻頁(歷史快取在 model,同一個 Pane 不重複翻頁)。否則在獨立 task(呼叫端取消也會做完)由上而下逐頁 `pane.scroll` + `pane.read`,每頁以 alacritty 獨立解析成列(`parse_page`,列數或寬度對不上就放棄),列的絕對位置 = 這頁頂端的位置(`max − offset`)加列號,靠位置拼接去重。結束(成功、失敗、逾時 20 秒)一律 `pane.scroll` 還原成原位置,還原失敗重試 3 次、仍失敗記一行診斷(`eprintln`,不含內容)。同 target 單一進行(`history_lock`,鎖的生命週期涵蓋到翻頁結束:`release_missing` 不會收掉還被持有的鎖)。
+- **頁界用內容驗證,不只看數量**:scrollback 已滿時新輸出把最舊的列擠掉、`max` 不變,絕對位置整批偏移;捲動與讀取之間有輸出頁內容也會偏移。所以相鄰兩頁重疊 2 列比對文字、讀完後再讀一次第一頁比對;對不上就整個重來(上限 3 次,超過放棄 `OutputKeptArriving`)。scrollback 只是變長(`max` 變大、沒有擠掉)時已讀到的列位置不變,以新長度繼續補讀,不重來。還原捲動後再查一次 `max`,變大就接著補讀尾端(最多 3 輪;一直在輸出時接縫處可能缺幾列,實測 Pane 每秒印 33 行時缺 5 到 7 列,仍比整段歷史都沒有好)。
+- **翻頁期間的 frame**:`pane.scroll` 會讓每個 observe／control 串流收到捲動後 viewport 的差異 frame,還原時再收到差異 frame(連續的差異鏈)。閘門 `HistoryPhase`(`Reading` → `Settling` → `Idle`):非 `Idle` 時 model 照吃 frame(差異鏈才會一致)但 `apply_frame_detecting(detect_history=false)` 不推算捲出的列,串流不外送(`Fed::Hold`)。還原後以 `pane.read visible text` 與 model 畫面比對(25 ms 間隔、最多 40 次),追上才放行,所以重播帶的是還原後的真實畫面。**放行後每條被擋過畫面的串流補送一則完整畫面**(`pane_terminal::relay` 監聽 `TerminalModels::subscribe_history_end`,內容是 model 的畫面;seq 沿用最後被擋下的那則),否則手機接不上被擋下的差異。
+- **`ReadGuard`**:翻頁期間持有,Drop(正常以外的結束:panic、task 被終止)時盡力還原捲動、等 model 追上、放行閘門並放開鎖(交給收尾 task),所以閘門不會卡在 `Reading`。
+- **裝入前檢查欄寬**:`finish_history_read` 比對 model 目前欄寬與讀取時一樣才裝入(翻頁期間可能被另一支手機 resize),不同就丟棄(`Abandon::Resized`)。
+- **失敗退避**:放棄後一段時間不再翻頁(`BackingOff`):herdr 請求失敗、頁面解析對不上、欄寬變了 5 分鐘;逾時、輸出追不上 30 秒,免得每次重連都翻頁到逾時。
+- **期間有新輸出**見上。放棄、herdr 請求失敗(含 target 不是 herdr 認得的 pane id)時歷史維持 model 原本累積的(不比以前差)。alternate screen 不讀。
+- **已知限制**:翻頁期間桌面 herdr 與其他控制端的捲動位置會被改動(讀完還原,期間使用者自己捲動會被蓋掉);兩個請求之間剛好擠掉的列、與最後一次檢查後到畫面定下來之間捲出去的列,只能用內容比對與補讀盡量縮小,不能完全消除;scrollback 已滿又持續高速輸出時頁界一直偏移,重來幾次後放棄;Pane 起始就停在非 0 的捲動位置時,model 的畫面是那個捲動後的 viewport(既有行為)。
+- 測試:`scrollback.rs` 的單元測試用記憶體假 Pane(會依捲動位置對 model 推 frame),涵蓋沒人開串流、慢輸出之後一次捲過整頁、10,000 行上限、位置還原(成功、失敗、呼叫端取消、panic)、frame 不外送、model 追上畫面才放行、期間新輸出(變長、scrollback 已滿的擠掉、讀取之間偏移、還原當下才捲出)、欄寬改變、失敗退避、還原重試;`pane_terminal.rs` 用 `cat` 當 herdr 驗證放行後補送完整畫面;真 herdr 實測用 `#[ignore]` 的 `real_herdr_full_scrollback`(`PURRDR_REAL_HERDR_SESSION`、`PURRDR_REAL_HERDR_PANE` 指到自己開的測試 session)。
 
 ## 發行
 

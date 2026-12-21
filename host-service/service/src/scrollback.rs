@@ -13,7 +13,6 @@
 //!    (閘門 [`HistoryPhase`]);還原後等 model 的畫面追上 herdr 的真實畫面才放行。
 //! 5. 期間 scrollback 變長(有新輸出)就補讀尾端,仍在變就放棄,歷史維持 model 原本累積的。
 
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,7 +23,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use crate::herdr_client::HerdrClient;
-use crate::terminal_model::{TerminalModels, history_limit, parse_page};
+use crate::terminal_model::{TerminalModels, history_limit, parse_page, row_text};
 
 /// herdr 的捲動資訊(`pane.get` 的 `scroll`)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,8 +57,10 @@ pub enum Abandon {
     TimedOut,
     /// 讀取 task 被終止(主機服務關閉)。
     Aborted,
-    /// 讀到一半缺列(herdr 回報的捲動範圍前後不一致)。
-    Incomplete,
+    /// 翻頁期間這個 Pane 被改了欄寬(例如另一支手機 resize),讀到的列對不上。
+    Resized,
+    /// 上次失敗不久,暫時不再嘗試。
+    BackingOff,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,122 +72,299 @@ pub enum HistoryOutcome {
     Abandoned(Abandon),
 }
 
-/// 翻頁期間 scrollback 變長(有新輸出)的容忍次數,超過就放棄。
-const MAX_GROWTHS: usize = 3;
+/// 一次讀取中,因為有新輸出(列的位置偏移、`max` 變大)而整個重來的容忍次數,超過就放棄。
+const MAX_RESTARTS: usize = 3;
+/// 還原捲動位置之後 `max` 又變大(還原前後有列捲出去)時,補讀的輪數上限。
+const MAX_ROUNDS: usize = 3;
+/// 相鄰兩頁重疊的列數:靠重疊列的內容比對確認頁界沒有因新輸出而偏移。
+const OVERLAP: usize = 2;
 /// 整次翻頁的期限(每個 herdr 請求另有自己的逾時)。
 const READ_BUDGET: Duration = Duration::from_secs(20);
 /// 還原後等 model 追上 herdr 畫面的比對次數與間隔;到了就放行(model 畫面最後仍會由 frame 差異鏈追上)。
 const SETTLE_POLLS: usize = 40;
 const SETTLE_INTERVAL: Duration = Duration::from_millis(25);
+/// 還原捲動位置失敗時的嘗試次數與間隔。
+const RESTORE_TRIES: usize = 3;
+const RESTORE_RETRY_DELAY: Duration = Duration::from_millis(50);
+/// 失敗後多久不再嘗試:herdr 不支援或頁面解析對不上這類不會自己好的失敗久一點,翻頁逾時這類可能是一時忙碌的短一點。
+const PERMANENT_BACKOFF: Duration = Duration::from_secs(300);
+const TRANSIENT_BACKOFF: Duration = Duration::from_secs(30);
+
+fn backoff_of(abandon: &Abandon) -> Option<Duration> {
+    match abandon {
+        Abandon::Herdr(_) | Abandon::PageMismatch | Abandon::Resized => Some(PERMANENT_BACKOFF),
+        Abandon::OutputKeptArriving | Abandon::TimedOut => Some(TRANSIENT_BACKOFF),
+        Abandon::NoModel | Abandon::Aborted | Abandon::BackingOff => None,
+    }
+}
 
 /// 重播前呼叫:model 的歷史不夠長時讀完 herdr 的 scrollback 補上。best-effort,失敗只回 `Abandoned`。
 ///
 /// 實際工作在獨立 task 裡:呼叫端被取消(連線斷了)也會做完並把捲動位置還原。同一個 target 同時只有一個在進行,
-/// 後來的等前一個做完再看 model 的歷史夠不夠長。
+/// 後來的等前一個做完再看 model 的歷史夠不夠長。失敗後一段時間內不再嘗試(`BackingOff`)。
 pub async fn ensure_history<A: ScrollApi + 'static>(api: Arc<A>, models: &TerminalModels, target: &str) -> HistoryOutcome {
     let (models, target) = (models.clone(), target.to_owned());
-    match tokio::spawn(async move { run(api.as_ref(), &models, &target).await }).await {
+    match tokio::spawn(run(api, models, target)).await {
         Ok(outcome) => outcome,
         Err(_) => HistoryOutcome::Abandoned(Abandon::Aborted),
     }
 }
 
-async fn run<A: ScrollApi>(api: &A, models: &TerminalModels, target: &str) -> HistoryOutcome {
-    let lock = models.history_lock(target);
-    let _single_flight = lock.lock().await;
-    let Some(state) = models.history_state(target) else {
+/// 翻頁期間持有:不論正常結束、panic 或 task 被終止都會(盡力)還原捲動位置、放行串流的畫面、放開單一讀取鎖。
+/// 正常結束時由 `run` 自己做完這些並設 `finished`。
+struct ReadGuard<A: ScrollApi + 'static> {
+    api: Arc<A>,
+    models: TerminalModels,
+    target: String,
+    offset: usize,
+    needs_restore: bool,
+    finished: bool,
+    lock: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl<A: ScrollApi + 'static> Drop for ReadGuard<A> {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        let lock = self.lock.take();
+        let (api, models, target) = (self.api.clone(), self.models.clone(), self.target.clone());
+        let (offset, needs_restore) = (self.offset, self.needs_restore);
+        // 在 task 被終止或 panic 展開時也要做完收尾:鎖交給收尾 task,做完才放開(不會有第二個翻頁同時進行)。
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(async move {
+                    let _lock = lock;
+                    if needs_restore {
+                        restore(api.as_ref(), &target, offset).await;
+                    }
+                    settle(api.as_ref(), &models, &target).await;
+                    models.end_history_read(&target);
+                });
+            }
+            Err(_) => models.end_history_read(&target),
+        }
+    }
+}
+
+async fn run<A: ScrollApi + 'static>(api: Arc<A>, models: TerminalModels, target: String) -> HistoryOutcome {
+    let lock = models.history_lock(&target).lock_owned().await;
+    let Some(state) = models.history_state(&target) else {
         return HistoryOutcome::Abandoned(Abandon::NoModel);
     };
     if state.alt_screen {
         return HistoryOutcome::Complete;
     }
-    let info = match api.scroll_info(target).await {
+    if models.history_backing_off(&target) {
+        return HistoryOutcome::Abandoned(Abandon::BackingOff);
+    }
+    let info = match api.scroll_info(&target).await {
         Ok(info) => info,
-        Err(message) => return HistoryOutcome::Abandoned(Abandon::Herdr(message)),
+        Err(message) => return fail(&models, &target, Abandon::Herdr(message)),
     };
     let wanted = info.max.min(history_limit(state.columns));
     if wanted == 0 || state.history_len >= wanted || info.viewport_rows == 0 {
         return HistoryOutcome::Complete;
     }
-    if !models.begin_history_read(target) {
+    if !models.begin_history_read(&target) {
         return HistoryOutcome::Abandoned(Abandon::NoModel);
     }
-    let read = read_pages(api, target, state.columns).await;
-    // 不論成功失敗都還原;還原失敗時歷史仍可用(只是桌面的捲動位置沒回去,下次翻頁再試)。
-    let restored = api.scroll_to(target, info.offset).await;
-    let outcome = match (&read, &restored) {
-        (Ok(rows), _) => HistoryOutcome::Loaded(rows.len()),
-        (Err(abandon), _) => HistoryOutcome::Abandoned(abandon.clone()),
+    let mut guard = ReadGuard {
+        api: api.clone(),
+        models: models.clone(),
+        target: target.clone(),
+        offset: info.offset,
+        needs_restore: false,
+        finished: false,
+        lock: Some(lock),
     };
-    models.finish_history_read(target, read.ok());
-    if restored.is_ok() {
-        settle(api, models, target).await;
+    let started = Instant::now();
+    let mut progress = Progress::default();
+    let mut rounds = 0;
+    let (result, restored) = loop {
+        rounds += 1;
+        guard.needs_restore = true;
+        let read = read_pages(api.as_ref(), &target, state.columns, started, &mut progress).await;
+        // 不論成功失敗都還原;還原失敗時歷史仍可用(只是桌面的捲動位置沒回去)。
+        let restored = restore(api.as_ref(), &target, info.offset).await;
+        guard.needs_restore = !restored;
+        if let Err(abandon) = read {
+            break (Err(abandon), restored);
+        }
+        if !restored {
+            break (Ok(progress.history(state.columns)), restored);
+        }
+        // 還原的當下才捲出去的列:最後一次檢查之後 `max` 變大就補讀尾端(已讀到的列位置不變,不必重讀)。
+        // 一直有新輸出時補讀幾輪就收手:接縫處最多缺幾列,仍比整段歷史都沒有好。
+        match api.scroll_info(&target).await {
+            Ok(now) if now.max == progress.max || rounds >= MAX_ROUNDS => break (Ok(progress.history(state.columns)), restored),
+            Ok(_) => {}
+            Err(message) => break (Err(Abandon::Herdr(message)), restored),
+        }
+    };
+    let (rows, abandon) = match result {
+        Ok(rows) => (Some(rows), None),
+        Err(abandon) => (None, Some(abandon)),
+    };
+    let loaded = rows.as_ref().map_or(0, Vec::len);
+    let installed = models.finish_history_read(&target, state.columns, rows);
+    if restored {
+        settle(api.as_ref(), &models, &target).await;
     }
-    models.end_history_read(target);
-    outcome
+    guard.finished = true;
+    models.end_history_read(&target);
+    match (abandon, installed) {
+        (Some(abandon), _) => fail(&models, &target, abandon),
+        (None, true) => HistoryOutcome::Loaded(loaded),
+        (None, false) => fail(&models, &target, Abandon::Resized),
+    }
 }
 
-/// 由上而下逐頁讀,回最新 `history_limit` 行的列(由舊到新)。
-async fn read_pages<A: ScrollApi>(api: &A, target: &str, columns: usize) -> Result<Vec<Row<Cell>>, Abandon> {
-    let started = Instant::now();
+fn fail(models: &TerminalModels, target: &str, abandon: Abandon) -> HistoryOutcome {
+    if let Some(delay) = backoff_of(&abandon) {
+        models.back_off_history(target, delay);
+    }
+    HistoryOutcome::Abandoned(abandon)
+}
+
+/// 還原捲動位置,失敗重試(有上限);最後仍失敗就記一行診斷(只有結果,不含內容)。
+async fn restore<A: ScrollApi>(api: &A, target: &str, offset: usize) -> bool {
+    for attempt in 1..=RESTORE_TRIES {
+        if api.scroll_to(target, offset).await.is_ok() {
+            return true;
+        }
+        if attempt < RESTORE_TRIES {
+            tokio::time::sleep(RESTORE_RETRY_DELAY).await;
+        }
+    }
+    eprintln!("scrollback: 還原 Pane 捲動位置失敗(試了 {RESTORE_TRIES} 次),桌面上的 Pane 可能停在捲動後的位置");
+    false
+}
+
+enum Page {
+    Rows(Vec<Row<Cell>>),
+    /// scrollback 長度變了(新輸出或被清掉),附新的長度:位置要重算。
+    Moved(usize),
+    /// 捲動位置沒到要的地方(範圍夾住了)。
+    Shifted,
+}
+
+/// 讀 `top` 開頭的一頁(`max` 是目前認定的 scrollback 長度)。
+async fn read_page<A: ScrollApi>(api: &A, target: &str, columns: usize, max: usize, top: usize) -> Result<Page, Abandon> {
+    let offset = max - top;
+    let moved = api.scroll_to(target, offset).await.map_err(Abandon::Herdr)?;
+    if moved.max != max {
+        return Ok(Page::Moved(moved.max));
+    }
+    if moved.offset != offset {
+        return Ok(Page::Shifted);
+    }
+    let text = api.read_visible(target, true).await.map_err(Abandon::Herdr)?;
+    parse_page(&text, columns, moved.viewport_rows).map(Page::Rows).ok_or(Abandon::PageMismatch)
+}
+
+fn same_text(left: &Row<Cell>, right: &Row<Cell>) -> bool {
+    row_text(left) == row_text(right)
+}
+
+/// 翻頁讀到哪了。`rows` 是從最舊的 `first` 位置起連續的列;只有新輸出讓 scrollback 變長時位置不變,補讀尾端即可。
+#[derive(Default)]
+struct Progress {
+    first: usize,
+    max: usize,
+    rows: Vec<Row<Cell>>,
+    /// 因為內容對不上(新輸出把最舊的列擠掉、讀取之間偏移)而整個重來的次數。
+    restarts: usize,
+}
+
+impl Progress {
+    /// 讀到的列裡最新的 `history_limit` 行(由舊到新)。
+    fn history(&mut self, columns: usize) -> Vec<Row<Cell>> {
+        let limit = history_limit(columns);
+        let excess = self.rows.len().saturating_sub(limit);
+        self.rows.drain(..excess);
+        self.first += excess;
+        self.rows.clone()
+    }
+}
+
+/// 由上而下逐頁讀(接續 `progress` 已讀到的),讀完時 `progress.rows` 涵蓋 `first..max`。
+///
+/// 每頁以 `pane.scroll` 加 `pane.read` 取得。scrollback 只是變長時,已讀到的列位置不變;但新輸出在 scrollback 已滿時把最舊的列
+/// 擠掉(`max` 不變)、或兩個請求之間有輸出,頁界會偏移,光看數量看不出來,所以:相鄰兩頁重疊 [`OVERLAP`] 列、讀完後再讀一次
+/// 第一頁,**用內容比對**頁界;對不上就整個重來(有次數上限,超過放棄)。
+async fn read_pages<A: ScrollApi>(api: &A, target: &str, columns: usize, started: Instant, progress: &mut Progress) -> Result<(), Abandon> {
     let limit = history_limit(columns);
-    let mut rows: BTreeMap<usize, Row<Cell>> = BTreeMap::new();
-    let mut max = api.scroll_info(target).await.map_err(Abandon::Herdr)?.max;
-    let mut growths = 0;
-    let mut next = max.saturating_sub(limit);
-    loop {
-        while next < max && rows.contains_key(&next) {
-            next += 1;
+    'attempt: loop {
+        if progress.restarts > MAX_RESTARTS {
+            return Err(Abandon::OutputKeptArriving);
         }
-        if next >= max {
-            // 讀完了:最後確認 scrollback 沒有在讀的時候變長。
-            let now = api.scroll_info(target).await.map_err(Abandon::Herdr)?.max;
-            if now == max {
-                break;
-            }
-            growths += 1;
-            if growths > MAX_GROWTHS {
-                return Err(Abandon::OutputKeptArriving);
-            }
-            max = now;
-            next = next.max(max.saturating_sub(limit));
-            continue;
+        let info = api.scroll_info(target).await.map_err(Abandon::Herdr)?;
+        if progress.rows.is_empty() || info.max < progress.max {
+            progress.rows.clear();
+            progress.first = info.max.saturating_sub(limit);
         }
-        if started.elapsed() > READ_BUDGET {
-            return Err(Abandon::TimedOut);
-        }
-        let moved = api.scroll_to(target, max - next).await.map_err(Abandon::Herdr)?;
-        if moved.max != max {
-            growths += 1;
-            if growths > MAX_GROWTHS {
-                return Err(Abandon::OutputKeptArriving);
+        progress.max = info.max;
+        let step = info.viewport_rows.saturating_sub(OVERLAP).max(1);
+        // 接續已讀到的位置,往前多讀 OVERLAP 列用來比對。
+        let mut top = (progress.first + progress.rows.len()).saturating_sub(OVERLAP).max(progress.first);
+        while progress.first + progress.rows.len() < progress.max {
+            if started.elapsed() > READ_BUDGET {
+                return Err(Abandon::TimedOut);
             }
-            max = moved.max;
-        }
-        let text = api.read_visible(target, true).await.map_err(Abandon::Herdr)?;
-        let page = parse_page(&text, columns, moved.viewport_rows).ok_or(Abandon::PageMismatch)?;
-        // 這頁第一列的絕對位置(從最舊的一列算起)。
-        let top = moved.max.saturating_sub(moved.offset);
-        for (index, row) in page.into_iter().enumerate() {
-            let position = top + index;
-            if position < moved.max {
-                rows.insert(position, row);
+            let page = match read_page(api, target, columns, progress.max, top).await? {
+                Page::Rows(page) => page,
+                Page::Moved(max) if max >= progress.max => {
+                    // 只是變長:位置不變,以新的長度繼續。
+                    progress.max = max;
+                    continue;
+                }
+                Page::Moved(_) | Page::Shifted => {
+                    progress.restarts += 1;
+                    progress.rows.clear();
+                    continue 'attempt;
+                }
+            };
+            // 重疊的列內容要和已讀到的一樣,否則這頁偏移了。
+            let first = progress.first;
+            for (index, row) in page.iter().enumerate().take(OVERLAP) {
+                if let Some(known) = (top + index).checked_sub(first).and_then(|at| progress.rows.get(at))
+                    && !same_text(known, row)
+                {
+                    progress.restarts += 1;
+                    progress.rows.clear();
+                    continue 'attempt;
+                }
             }
-        }
-        // 這頁沒涵蓋到要讀的位置(herdr 的範圍在讀的時候變了):下一輪以新的範圍重算,變太多次就放棄。
-        if !rows.contains_key(&next) {
-            growths += 1;
-            if growths > MAX_GROWTHS {
-                return Err(Abandon::Incomplete);
+            for (index, row) in page.into_iter().enumerate() {
+                let position = top + index;
+                if position < progress.max && position - first == progress.rows.len() {
+                    progress.rows.push(row);
+                }
             }
+            top += step;
+        }
+        // 讀完後再讀一次第一頁:scrollback 已滿時新輸出擠掉最舊的列,`max` 不變,只有內容看得出來。
+        let again = match read_page(api, target, columns, progress.max, progress.first).await? {
+            Page::Rows(page) => Some(page),
+            Page::Moved(max) if max >= progress.max => None,
+            Page::Moved(_) | Page::Shifted => {
+                progress.restarts += 1;
+                progress.rows.clear();
+                continue 'attempt;
+            }
+        };
+        match again {
+            Some(page) if page.iter().zip(&progress.rows).any(|(now, before)| !same_text(now, before)) => {
+                progress.restarts += 1;
+                progress.rows.clear();
+                continue 'attempt;
+            }
+            // 重讀時又變長了:新長度的尾端下一輪補讀。
+            None => continue 'attempt,
+            Some(_) => return Ok(()),
         }
     }
-    let first = max.saturating_sub(limit);
-    let history: Vec<Row<Cell>> = (first..max).filter_map(|position| rows.remove(&position)).collect();
-    if history.len() != max - first {
-        return Err(Abandon::Incomplete);
-    }
-    Ok(history)
 }
 
 /// 還原捲動位置後,等 model 的畫面追上 herdr 的真實畫面(還原產生的畫面更新是非同步到的)。
@@ -283,6 +461,24 @@ mod tests {
         fed: Vec<Fed>,
         scroll_log: Vec<usize>,
         gate_at_read: Option<(usize, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+        /// scrollback 已滿:最多保留這麼多列歷史(超過時最舊的被擠掉,`max` 不變)。
+        cap_max: Option<usize>,
+        /// 第幾次 `read_visible`(ansi)呼叫前多出 n 行新輸出(捲動與讀取之間)。
+        output_on_read: Vec<(usize, usize)>,
+        /// 第一次還原(offset 0)的 `scroll_to` 前多出的行數。
+        output_on_restore: usize,
+        restore_output_done: bool,
+        /// 第幾次 ansi 讀取時 panic。
+        panic_at_read: Option<usize>,
+        /// 第幾次 ansi 讀取時,另一支手機把 Pane 改成 100 欄。
+        resize_at_read: Option<usize>,
+        /// 目前 Pane 的欄寬(畫面更新用)。
+        width: usize,
+        /// 讀頁回傳列數錯誤的頁(讓解析失敗)。
+        bad_pages: bool,
+        /// offset 0 的 `scroll_to`(還原)還要失敗幾次。
+        restore_failures: usize,
+        restore_attempts: usize,
     }
 
     struct FakePane {
@@ -294,6 +490,7 @@ mod tests {
         fn new(models: &TerminalModels, total: usize) -> Arc<FakePane> {
             let pane = Arc::new(FakePane {
                 state: Mutex::new(PaneState {
+                    width: COLUMNS,
                     rows: (1..=total).collect(),
                     ..PaneState::default()
                 }),
@@ -305,6 +502,18 @@ mod tests {
 
         fn max(state: &PaneState) -> usize {
             state.rows.len().saturating_sub(VIEWPORT)
+        }
+
+        fn append(state: &mut PaneState, count: usize) {
+            let last = state.rows.last().copied().unwrap_or(0);
+            state.rows.extend(last + 1..=last + count);
+            if let Some(cap) = state.cap_max {
+                let keep = cap + VIEWPORT;
+                if state.rows.len() > keep {
+                    let excess = state.rows.len() - keep;
+                    state.rows.drain(..excess);
+                }
+            }
         }
 
         fn visible(state: &PaneState) -> Vec<usize> {
@@ -320,7 +529,7 @@ mod tests {
                 bytes.extend_from_slice(format!("\x1b[{};1H{}\x1b[K", row + 1, row_text(*number)).as_bytes());
             }
             bytes.extend_from_slice(format!("\x1b[{};1H\x1b[?25h\x1b[?2026l", VIEWPORT).as_bytes());
-            let fed = self.models.feed(TARGET, COLUMNS, VIEWPORT, full, &bytes);
+            let fed = self.models.feed(TARGET, state.width, VIEWPORT, full, &bytes);
             state.fed.push(fed);
         }
 
@@ -347,9 +556,20 @@ mod tests {
                 let mut state = self.state.lock().unwrap();
                 state.scroll_calls += 1;
                 let call = state.scroll_calls;
+                if offset == 0 {
+                    state.restore_attempts += 1;
+                    if state.restore_failures > 0 {
+                        state.restore_failures -= 1;
+                        return Err("herdr 還原失敗".into());
+                    }
+                    if state.output_on_restore > 0 && !state.restore_output_done {
+                        state.restore_output_done = true;
+                        let count = state.output_on_restore;
+                        Self::append(&mut state, count);
+                    }
+                }
                 if let Some(&(_, count)) = state.output_on_scroll.iter().find(|(at, _)| *at == call) {
-                    let last = state.rows.last().copied().unwrap_or(0);
-                    state.rows.extend(last + 1..=last + count);
+                    Self::append(&mut state, count);
                 }
                 state.offset = offset.min(Self::max(&state));
                 let offset = state.offset;
@@ -374,6 +594,20 @@ mod tests {
                     state.read_calls += 1;
                     if state.fail_read_at == Some(state.read_calls) {
                         return Err("herdr 讀取失敗".into());
+                    }
+                    if state.panic_at_read == Some(state.read_calls) {
+                        drop(state);
+                        panic!("測試:讀取中 panic");
+                    }
+                    let call = state.read_calls;
+                    if let Some(&(_, count)) = state.output_on_read.iter().find(|(at, _)| *at == call) {
+                        Self::append(&mut state, count);
+                    }
+                    if state.resize_at_read == Some(call) {
+                        state.width = 100;
+                        drop(state);
+                        self.push_frame(true);
+                        state = self.state.lock().unwrap();
                     }
                     match &state.gate_at_read {
                         Some((at, ..)) if *at == state.read_calls => state.gate_at_read.take(),
@@ -403,11 +637,11 @@ mod tests {
             };
             let text = {
                 let state = self.state.lock().unwrap();
-                Self::visible(&state)
-                    .iter()
-                    .map(|number| row_text(*number).trim_end().to_owned())
-                    .collect::<Vec<_>>()
-                    .join("\r\n")
+                let mut lines: Vec<String> = Self::visible(&state).iter().map(|number| row_text(*number).trim_end().to_owned()).collect();
+                if ansi && state.bad_pages {
+                    lines.extend(std::iter::repeat_n("extra".to_owned(), VIEWPORT));
+                }
+                lines.join("\r\n")
             };
             if deliver {
                 self.push_frame(false);
@@ -417,7 +651,7 @@ mod tests {
     }
 
     /// 去掉跳脫序列後的非空文字行。
-    fn text_lines(bytes: &[u8]) -> Vec<String> {
+    pub(super) fn text_lines(bytes: &[u8]) -> Vec<String> {
         let text = String::from_utf8_lossy(bytes);
         let mut result = String::new();
         let mut characters = text.chars().peekable();
@@ -634,16 +868,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn output_that_never_stops_abandons_the_read_and_restores() {
+    async fn output_that_keeps_evicting_rows_abandons_the_read_and_restores() {
+        let (models, pane) = full_pane(300);
+        // scrollback 已滿又每次捲動都有新輸出:頁界一直偏移,重來幾次追不上就放棄。
+        pane.state.lock().unwrap().output_on_scroll = (1..=5000).map(|call| (call, 3)).collect();
+
+        let outcome = ensure_history(pane.clone(), &models, TARGET).await;
+
+        assert_eq!(outcome, HistoryOutcome::Abandoned(Abandon::OutputKeptArriving));
+        assert_eq!(pane.offset(), 0);
+        assert_eq!(models.history_phase(TARGET), crate::terminal_model::HistoryPhase::Idle);
+    }
+
+    #[tokio::test]
+    async fn steady_output_that_only_grows_the_scrollback_never_forces_a_restart() {
         let (models, pane) = setup(300);
-        // 每次捲動都有新輸出:補讀追不上,放棄。
+        // 每次捲動都多 3 行、持續 500 次;scrollback 沒滿,已讀到的列位置不變,只要補讀尾端。
         pane.state.lock().unwrap().output_on_scroll = (1..=500).map(|call| (call, 3)).collect();
 
         let outcome = ensure_history(pane.clone(), &models, TARGET).await;
 
-        assert!(matches!(outcome, HistoryOutcome::Abandoned(_)), "{outcome:?}");
-        assert_eq!(pane.offset(), 0);
-        assert_eq!(models.history_phase(TARGET), crate::terminal_model::HistoryPhase::Idle);
+        let total = pane.state.lock().unwrap().rows.len();
+        let (lines, history) = replayed(&models);
+        assert_eq!(outcome, HistoryOutcome::Loaded(total - VIEWPORT));
+        assert_eq!(history, total - VIEWPORT);
+        assert_eq!(lines, expected(1..=total));
     }
 
     #[tokio::test]
@@ -656,61 +905,163 @@ mod tests {
         assert!(pane.state.lock().unwrap().scroll_log.is_empty());
     }
 
-    /// 真的 herdr 實測(預設不跑):`PURRDR_REAL_HERDR_SESSION=<測試用 session> PURRDR_REAL_HERDR_PANE=<pane id>` 指向
-    /// 一個已經印過 `seq 1 N | sed s/^/L/` 的 Pane(自己開的測試 session,不要指到使用者的)。
-    /// `cargo test -p purrdr-host-service --lib real_herdr -- --ignored --nocapture`
+    /// scrollback 已滿的 Pane:新輸出不讓 `max` 變大,只把最舊的列擠掉。
+    fn full_pane(total: usize) -> (TerminalModels, Arc<FakePane>) {
+        let (models, pane) = setup(total);
+        pane.state.lock().unwrap().cap_max = Some(total - VIEWPORT);
+        (models, pane)
+    }
+
     #[tokio::test]
-    #[ignore = "需要真的 herdr 測試 session"]
-    async fn real_herdr_full_scrollback() {
-        use crate::herdr_socket::{HerdrSocket, Platform, SocketEnvironment};
+    async fn output_while_the_scrollback_is_full_shifts_rows_and_the_read_starts_over() {
+        let (models, pane) = full_pane(300);
+        // 第 4 次捲動前多出 5 行:最舊的 5 列被擠掉,`max` 不變,但整批列的絕對位置都偏了 5。
+        pane.state.lock().unwrap().output_on_scroll = vec![(4, 5)];
 
-        let session = std::env::var("PURRDR_REAL_HERDR_SESSION").expect("PURRDR_REAL_HERDR_SESSION");
-        let pane = std::env::var("PURRDR_REAL_HERDR_PANE").expect("PURRDR_REAL_HERDR_PANE");
-        let socket = HerdrSocket::resolve(Platform::Unix, Some(&session), &SocketEnvironment::from_process()).unwrap();
-        let client = Arc::new(HerdrClient::new(socket));
-        let before = client.scroll_info(&pane).await.unwrap();
-        println!("herdr scrollback:{before:?}");
+        let outcome = ensure_history(pane.clone(), &models, TARGET).await;
 
-        let models = TerminalModels::default();
-        models.ensure(&pane, 80, before.viewport_rows);
-        let mut observer = tokio::process::Command::new("herdr")
-            .args(["--session", &session, "terminal", "session", "observe", &pane, "--cols", "80", "--rows"])
-            .arg(before.viewport_rows.to_string())
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let stdout = tokio::io::BufReader::new(observer.stdout.take().unwrap());
-        let feeding = {
-            let (models, pane) = (models.clone(), pane.clone());
-            tokio::spawn(async move { crate::resident_models::relay(stdout, &models, &pane).await })
-        };
-        while models.screen_text(&pane).is_none_or(|rows| rows.is_empty()) {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        let (lines, history) = replayed(&models);
+        assert_eq!(outcome, HistoryOutcome::Loaded(288));
+        assert_eq!(history, 288);
+        assert_eq!(lines, expected(6..=305), "歷史必須是連續的最新 288 列,不能有重複或缺列");
+        assert_eq!(pane.offset(), 0);
+    }
+
+    #[tokio::test]
+    async fn output_between_the_scroll_and_the_read_is_detected_by_the_page_content() {
+        let (models, pane) = full_pane(300);
+        // 第 4 次讀頁前多出 5 行(捲動之後、讀取之前):這頁讀到的是偏移後的內容。
+        pane.state.lock().unwrap().output_on_read = vec![(4, 5)];
+
+        let outcome = ensure_history(pane.clone(), &models, TARGET).await;
+
+        let (lines, history) = replayed(&models);
+        assert_eq!(outcome, HistoryOutcome::Loaded(288));
+        assert_eq!(history, 288);
+        assert_eq!(lines, expected(6..=305));
+    }
+
+    #[tokio::test]
+    async fn rows_that_scrolled_off_between_the_last_check_and_the_restore_are_read_again() {
+        let (models, pane) = setup(300);
+        // 還原捲動位置的那一刻多出 5 行新輸出(最後一次檢查之後):還原後再查一次 `max`,變大就補讀。
+        pane.state.lock().unwrap().output_on_restore = 5;
+
+        let outcome = ensure_history(pane.clone(), &models, TARGET).await;
+
+        let (lines, history) = replayed(&models);
+        assert_eq!(outcome, HistoryOutcome::Loaded(293));
+        assert_eq!(history, 293);
+        assert_eq!(lines, expected(1..=305));
+        assert_eq!(pane.offset(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_shifted_page_is_caught_by_the_overlap_before_reading_the_rest() {
+        let (models, pane) = full_pane(2000);
+        pane.state.lock().unwrap().output_on_read = vec![(4, 5)];
+
+        let outcome = ensure_history(pane.clone(), &models, TARGET).await;
+
+        assert_eq!(outcome, HistoryOutcome::Loaded(1988));
+        // 第 4 頁就發現偏移而重來,不是等整輪(約 200 頁)讀完才靠最後的比對發現。
+        let reads = pane.state.lock().unwrap().read_calls;
+        assert!(reads < 300, "實際讀了 {reads} 頁");
+    }
+
+    #[tokio::test]
+    async fn rows_pushed_out_after_the_last_page_are_caught_by_rereading_the_first_page() {
+        let (models, pane) = full_pane(300);
+        // 29 頁讀完、第 30 次讀取(重讀第一頁)前多出 5 行:只有內容比對看得出最舊的列被擠掉了。
+        pane.state.lock().unwrap().output_on_read = vec![(30, 5)];
+
+        ensure_history(pane.clone(), &models, TARGET).await;
+
+        let (lines, history) = replayed(&models);
+        assert_eq!(history, 288);
+        assert_eq!(lines, expected(6..=305));
+    }
+
+    async fn wait_until_idle(models: &TerminalModels) {
+        for _ in 0..400 {
+            if models.history_phase(TARGET) == crate::terminal_model::HistoryPhase::Idle {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
+    }
 
-        let outcome = ensure_history(client.clone(), &models, &pane).await;
+    #[tokio::test]
+    async fn a_panic_during_the_read_still_releases_the_gate_and_restores_the_scroll_position() {
+        let (models, pane) = setup(300);
+        pane.state.lock().unwrap().offset = 4;
+        pane.state.lock().unwrap().panic_at_read = Some(3);
 
-        let after = client.scroll_info(&pane).await.unwrap();
-        let replay = models.replay(&pane).unwrap();
-        let lines = text_lines(&replay.bytes);
-        println!(
-            "outcome:{outcome:?} 重播歷史:{} 行 捲動位置:{} -> {}",
-            replay.summary.history_lines, before.offset, after.offset
-        );
-        assert_eq!(after.offset, before.offset, "捲動位置要還原");
-        assert_eq!(replay.summary.history_lines, before.max.min(10_000));
-        let numbers: Vec<usize> = lines.iter().filter_map(|line| line.strip_prefix('L')?.parse().ok()).collect();
-        let breaks: Vec<(usize, usize, usize)> = numbers
-            .windows(2)
-            .enumerate()
-            .filter(|(_, pair)| pair[1] != pair[0] + 1)
-            .map(|(index, pair)| (index, pair[0], pair[1]))
-            .collect();
-        println!("編號不連續處(位置,前,後):{:?}", &breaks[..breaks.len().min(10)]);
-        assert!(breaks.is_empty(), "編號要連續");
-        println!("第一行 L{} 最後一行 L{} 共 {} 行編號", numbers[0], numbers[numbers.len() - 1], numbers.len());
-        feeding.abort();
+        let outcome = ensure_history(pane.clone(), &models, TARGET).await;
+        wait_until_idle(&models).await;
+
+        assert_eq!(outcome, HistoryOutcome::Abandoned(Abandon::Aborted));
+        assert_eq!(models.history_phase(TARGET), crate::terminal_model::HistoryPhase::Idle, "閘門不能卡住");
+        assert_eq!(pane.offset(), 4, "捲動位置要還原");
+        assert_eq!(models.feed(TARGET, COLUMNS, VIEWPORT, false, b"\x1b[1;1Hx"), Fed::Forward);
+    }
+
+    #[tokio::test]
+    async fn a_pane_resized_during_the_read_discards_the_history() {
+        let (models, pane) = setup(300);
+        pane.state.lock().unwrap().resize_at_read = Some(3);
+
+        let outcome = ensure_history(pane.clone(), &models, TARGET).await;
+
+        assert_eq!(outcome, HistoryOutcome::Abandoned(Abandon::Resized));
+        assert_eq!(models.replay(TARGET).unwrap().summary.history_lines, 0);
+        assert_eq!(models.replay(TARGET).unwrap().summary.width, 100);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_permanent_failure_backs_off_instead_of_paging_on_every_reconnect() {
+        let (models, pane) = setup(300);
+        pane.state.lock().unwrap().bad_pages = true;
+        let first = ensure_history(pane.clone(), &models, TARGET).await;
+        assert_eq!(first, HistoryOutcome::Abandoned(Abandon::PageMismatch));
+        let calls = pane.state.lock().unwrap().scroll_calls;
+        pane.state.lock().unwrap().bad_pages = false;
+
+        let second = ensure_history(pane.clone(), &models, TARGET).await;
+
+        assert_eq!(second, HistoryOutcome::Abandoned(Abandon::BackingOff));
+        assert_eq!(pane.state.lock().unwrap().scroll_calls, calls, "退避期間不翻頁");
+
+        tokio::time::advance(Duration::from_secs(600)).await;
+        let third = ensure_history(pane.clone(), &models, TARGET).await;
+        assert_eq!(third, HistoryOutcome::Loaded(288));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_restore_is_retried() {
+        let (models, pane) = setup(300);
+        pane.state.lock().unwrap().restore_failures = 2;
+
+        ensure_history(pane.clone(), &models, TARGET).await;
+
+        assert_eq!(pane.offset(), 0);
+        assert_eq!(pane.state.lock().unwrap().restore_attempts, 3);
+        assert_eq!(models.history_phase(TARGET), crate::terminal_model::HistoryPhase::Idle);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_restore_that_never_succeeds_gives_up_after_a_bounded_number_of_tries() {
+        let (models, pane) = setup(300);
+        pane.state.lock().unwrap().restore_failures = usize::MAX;
+
+        let outcome = ensure_history(pane.clone(), &models, TARGET).await;
+
+        assert!(matches!(outcome, HistoryOutcome::Loaded(_)), "{outcome:?}");
+        assert_eq!(pane.state.lock().unwrap().restore_attempts, 3);
+        assert_eq!(models.history_phase(TARGET), crate::terminal_model::HistoryPhase::Idle);
     }
 }
+
+#[cfg(test)]
+#[path = "scrollback_real_herdr_tests.rs"]
+mod real_herdr_tests;
