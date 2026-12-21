@@ -2,7 +2,7 @@
 
 use crate::install_support;
 
-use install_support::{FQDN, FakeSystem, TestHost};
+use install_support::{FakeSystem, TestHost};
 use purrdr_host_service::install::{InstallCommand, InstallError, InstallPlatform, Installer, rerun_install_command};
 
 const RERUN: &str = "curl -fsSL https://example.test/install.sh | sh -s -- --yes";
@@ -17,29 +17,8 @@ fn assert_contains_all(message: &str, expected: &[&str]) {
 fn each_failure_says_what_happened_and_ends_with_the_command_to_run_next() {
     let cases: Vec<(InstallError, &[&str])> = vec![
         (
-            InstallError::TailscaleMissing,
-            &["Tailscale is not installed", "https://tailscale.com/download"],
-        ),
-        (
-            InstallError::TailscaleNotRunning("NeedsLogin".into()),
-            &["not connected (state: NeedsLogin)", "tailscale up"],
-        ),
-        (InstallError::MagicDnsDisabled, &["MagicDNS is off", "https://login.tailscale.com/admin/dns"]),
-        (
-            InstallError::HttpsCertificatesDisabled,
-            &["HTTPS Certificates are off", "Enable HTTPS", "https://login.tailscale.com/admin/dns"],
-        ),
-        (
-            InstallError::ServeFailed { https_port: 8443 },
-            &["tailscale serve --bg --https=8443", "sudo tailscale set --operator=$USER"],
-        ),
-        (
             InstallError::Autostart("systemctl --user enable failed: Failed to connect to bus".into()),
             &["start at login", "Failed to connect to bus"],
-        ),
-        (
-            InstallError::Tailscale("tailscale serve status --json failed: boom".into()),
-            &["boom", "tailscale status"],
         ),
         (InstallError::Io("permission denied".into()), &["permission denied"]),
     ];
@@ -50,41 +29,6 @@ fn each_failure_says_what_happened_and_ends_with_the_command_to_run_next() {
         let next = message.lines().skip_while(|line| !line.starts_with("Next:")).collect::<Vec<_>>().join("\n");
         assert!(next.contains(RERUN), "{error:?} 的下一步沒有重跑指令:\n{message}");
     }
-}
-
-#[test]
-fn taken_https_port_lists_who_uses_it_and_offers_the_full_rerun_on_a_free_port() {
-    let error = InstallError::ServePortTaken {
-        https_port: 443,
-        handlers: "/ -> http://127.0.0.1:8765".into(),
-        available: Some(8443),
-    };
-
-    let message = error.explain(RERUN);
-
-    assert_contains_all(
-        &message,
-        &[
-            "tailscale serve already uses HTTPS 443",
-            "/ -> http://127.0.0.1:8765",
-            "does not change existing tailscale serve settings",
-            &format!("{RERUN} --https-port 8443"),
-            "tailscale serve --https=443 off",
-        ],
-    );
-}
-
-#[test]
-fn taken_https_port_with_no_free_candidate_asks_for_a_port_of_your_choice() {
-    let error = InstallError::ServePortTaken {
-        https_port: 443,
-        handlers: "/ -> http://127.0.0.1:3000".into(),
-        available: None,
-    };
-
-    let message = error.explain(RERUN);
-
-    assert_contains_all(&message, &["tailscale serve status", &format!("{RERUN} --https-port <port>")]);
 }
 
 #[test]
@@ -149,47 +93,16 @@ fn rerun_command_quotes_a_session_name_for_the_shell_that_runs_it() {
 }
 
 #[test]
-fn taken_https_port_suggests_the_other_port_without_repeating_the_taken_one() {
-    let command = InstallCommand::Install {
-        port: None,
-        herdr_session: None,
-        https_port: Some(8443),
-        assume_yes: true,
-        json: false,
-        auto_update: None,
-        add_to_path: None,
-        tailscale: None,
-    };
-    let rerun = rerun_install_command("sh -s --", &command, InstallPlatform::Linux);
-    let error = InstallError::ServePortTaken {
-        https_port: 8443,
-        handlers: "/ -> http://127.0.0.1:3000".into(),
-        available: Some(8444),
-    };
-
-    let message = error.explain(&rerun);
-
-    assert_contains_all(&message, &["sh -s -- --yes --https-port 8444", "and run:\n  sh -s -- --yes --https-port 8443"]);
-    assert!(!message.contains("--https-port 8443 --https-port"), "{message}");
-}
-
-#[test]
-fn success_shows_the_https_address_and_how_to_pair() {
+fn success_shows_how_to_pair_and_no_https_address() {
     let host = TestHost::new(InstallPlatform::Linux);
     let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
 
-    let installed = installer.install(&host.options_on_https_port(47_820, 8443), |_| true).unwrap();
+    let installed = installer.install(&host.options(47_820)).unwrap();
 
     let installed_binary = host.service_directory().join("bin").join("purrdr-host-service");
-    assert_contains_all(
-        &installed.to_string(),
-        &[
-            &format!("https://{FQDN}:8443"),
-            &format!("{} pair", installed_binary.display()),
-            "Add host",
-            "HTTPS",
-        ],
-    );
+    let message = installed.to_string();
+    assert_contains_all(&message, &[&format!("{} pair", installed_binary.display())]);
+    assert!(!message.contains("HTTPS address"), "{message}");
 }
 
 const OPTIONS_URL: &str = "https://raychiutw.github.io/purrdr/host-service/#install-options";
@@ -200,7 +113,7 @@ fn success_lists_how_to_change_settings_later_with_the_help_links() {
     let host = TestHost::new(InstallPlatform::Linux);
     let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
 
-    let installed = installer.install(&host.options_on_https_port(47_820, 8443), |_| true).unwrap();
+    let installed = installer.install(&host.options(47_820)).unwrap();
 
     let message = installed.to_string();
     assert_contains_all(
@@ -215,7 +128,7 @@ fn success_lists_how_to_change_settings_later_with_the_help_links() {
         ],
     );
     // 配對步驟仍在「Change later」之前。
-    assert!(message.find("2. In Purrdr").unwrap() < message.find("Change later:").unwrap(), "{message}");
+    assert!(message.find("To pair a device").unwrap() < message.find("Change later:").unwrap(), "{message}");
 }
 
 #[test]
@@ -234,16 +147,4 @@ fn rerun_command_keeps_json_before_the_https_port() {
     let rerun = rerun_install_command("purrdr install", &command, InstallPlatform::Linux);
 
     assert_eq!(rerun, "purrdr install --yes --json --https-port 8443");
-}
-
-#[test]
-fn consent_required_says_nothing_changed_and_ends_with_the_rerun_that_agrees() {
-    let error = InstallError::ConsentRequired {
-        notice: "the hostname becomes public".into(),
-    };
-
-    let message = error.explain("purrdr install --yes");
-
-    assert_contains_all(&message, &["the hostname becomes public", "nothing was changed", "--yes"]);
-    assert!(message.trim_end().ends_with("purrdr install --yes"), "{message}");
 }

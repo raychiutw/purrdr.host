@@ -19,7 +19,7 @@ fn without_tailscale_installed(host: &TestHost) -> FakeSystem {
 
 fn install_as_json(host: &TestHost) -> serde_json::Value {
     let mut installer = Installer::new(host.environment(), without_tailscale_installed(host));
-    let installed = install_without_prompting(&mut installer, &host.options_without_tailscale(PORT), true, |_| {}).unwrap();
+    let installed = install_without_prompting(&mut installer, &host.options(PORT)).unwrap();
     success_json(&installed)
 }
 
@@ -47,7 +47,7 @@ fn windows_home_with_spaces_uses_the_8_3_short_path() {
     system.short_paths.insert(executable, short_path.clone());
     let mut installer = Installer::new(host.environment(), system);
 
-    let installed = install_without_prompting(&mut installer, &host.options_without_tailscale(PORT), true, |_| {}).unwrap();
+    let installed = install_without_prompting(&mut installer, &host.options(PORT)).unwrap();
     let json = success_json(&installed);
 
     assert_eq!(json["bridge_executable"], short_path.to_string_lossy().as_ref());
