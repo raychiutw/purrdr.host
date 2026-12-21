@@ -132,4 +132,4 @@ HTTPS 連線方式原本沒有登入 Shell(SSH 才有)。SSH 改成橋接到主�
 
 ## 更新(2026-12-21):Tailscale Serve 不再是 HTTPS 的唯一來源(ADR-0035)
 
-安裝主機服務不再設定 `tailscale serve`,也不產生 HTTPS 位址。Tailscale Serve 改由 `purrdr tailscale set` 另外設定，是 HTTPS 位址的其中一種來源;使用者自己的反向代理或對外 IP 也可以。本文「由 `tailscale serve` 把它公開」的決定只在使用 Tailscale 設定時成立。「主機服務只綁 127.0.0.1、不做 TLS」維持不變，主機服務自己做 TLS 另開 spec。
+安裝主機服務不再設定 `tailscale serve`,也不產生 HTTPS 位址。Tailscale Serve 改由 `purrdr tailscale set` 另外設定，是 HTTPS 位址的其中一種來源;使用者自己的反向代理或對外 IP 也可以。本文「由 `tailscale serve` 把它公開」的決定只在使用 Tailscale 設定時成立。「主機服務只綁 127.0.0.1、不做 TLS」也由 ADR-0036 更新：127.0.0.1 的監聽不變，另外可以開一個主機服務自己做 TLS 的對外監聽(預設關閉),以公鑰指紋釘選。

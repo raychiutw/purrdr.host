@@ -31,4 +31,4 @@
 - `purrdr https set/off/status/rotate`。
 - 對外開放時的防護。
 
-那份 spec 會再更新 ADR-0010「只聽本機、不做 TLS」的決定。
+這部分的決定見 ADR-0036。

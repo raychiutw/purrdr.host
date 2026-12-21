@@ -126,6 +126,14 @@ _Avoid_: Tailscale 位址、Serve 位址、直連位址
 `purrdr tailscale set` 經 Tailscale Serve 對 tailnet 公開的埠，決定該 HTTPS 位址的埠號(443 時位址不帶埠號，其他埠要帶,例如 `https://my-mac.tailnet.ts.net:8443`)。只在用 Tailscale Serve 時存在，與安裝無關(ADR-0035);與主機服務在本機聽的埠是兩回事。
 _Avoid_: Serve 埠、本機埠、Port(單獨說 port 指 SSH 的埠)
 
+**TLS 監聽**(TLS listener):
+主機服務自己做 TLS、對外(所有網路介面)監聽的埠，只在 `purrdr https set` 之後開啟，只提供 app 連線、配對與撤銷;本機路由不在上面。與 127.0.0.1 的本機監聽是兩回事(ADR-0036)。
+_Avoid_: 對外埠、公開埠、HTTPS 埠(那是 Tailscale Serve 的)
+
+**TLS 指紋**(TLS fingerprint):
+主機 TLS 公鑰(SPKI)的 SHA-256,由配對 QR 帶給 app 釘選;app 之後只認這把公鑰，不經系統 CA。換位址不變，只有 `purrdr https rotate` 換金鑰才變，變了要重新配對(ADR-0036)。與主機身分指紋(簽章挑戰用)、中繼的主機公鑰指紋都是不同的東西。
+_Avoid_: 憑證指紋、主機指紋
+
 **Tailscale 設定**(Tailscale setup):
 以 `purrdr tailscale set` 讓主機服務經 Tailscale Serve 取得 HTTPS 位址的設定，可有可無，與安裝主機服務分開;`purrdr tailscale off` 只移除 Purrdr 自己設的 serve。中繼模式與 SSH 都不需要它(ADR-0035)。
 _Avoid_: 直連設定、Tailscale 安裝
