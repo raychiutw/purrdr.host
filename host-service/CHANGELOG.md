@@ -2,7 +2,7 @@
 
 主機服務每個版本的更新內容。發行時 Release 頁面會帶上對應版本這一段;發新版前先在最上面加一段 `## <版本>`。
 
-## 未發行
+## 0.29.1
 
 - 新增 HTTPS 直接連線：在主機上執行 `purrdr https set <IP或網址[:埠]>`,主機服務自己開一個 TLS 埠(預設 47821,預設關閉),手機掃配對 QR 時會記住主機的 TLS 指紋，不需要 Tailscale,也不用另外架反向代理;有對外 IP 或自己的網域就能連。防火牆或路由器要開哪個埠，指令會提醒，但不會替你改。
 - `purrdr https status` 查看位址、埠與指紋;`purrdr https rotate` 換金鑰(用 HTTPS 的裝置要重新配對);`purrdr https off` 關閉;`--listen-port` 讓主機監聽的埠與位址上的埠不同;`--public-ca` 表示由你自己的反向代理負責 TLS。
