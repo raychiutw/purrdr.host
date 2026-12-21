@@ -324,7 +324,9 @@ fn is_interactive_line(line: &str) -> bool {
 
 /// 窗格裡允許的列:agent 列(開頭是列記號)與 `↓ N more`。
 fn is_pane_row(line: &str) -> bool {
-    line.chars().next().is_some_and(|first| ROW_MARKERS.iter().any(|(markers, _)| markers.contains(first)))
+    line.chars()
+        .next()
+        .is_some_and(|first| ROW_MARKERS.iter().any(|(markers, _)| markers.contains(first)))
         || (line.starts_with('↓') && line.ends_with("more"))
 }
 
