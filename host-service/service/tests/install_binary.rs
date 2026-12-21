@@ -207,7 +207,7 @@ fn run_install_with_environment(home: &TempDirectory, commands: &FakeCommands, a
 #[cfg(unix)]
 #[test]
 fn install_without_a_terminal_and_without_yes_never_asks_and_never_runs_tailscale() {
-    let home = TempDirectory::new("binary-no-consent");
+    let home = TempDirectory::new("binary-no-prompt");
     let commands = FakeCommands::new("Running");
 
     let output = run_install_with_fake_tailscale(&home, &commands, &["install", "--port", "47999"]);
