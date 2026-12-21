@@ -120,11 +120,10 @@ fn the_completion_message_hints_at_each_ignored_option() {
 
     let message = installed.to_string();
 
-    let installed_binary = host.service_directory().join("bin").join("purrdr-host-service");
-    let command = installed_binary.display();
+    // 指令前綴依平台是 `purrdr`(已加進 PATH)或安裝路徑，只比對子指令。
     assert!(message.contains("--tailscale was ignored"), "{message}");
     assert!(message.contains("--https-port was ignored"), "{message}");
-    assert!(message.contains(&format!("{command} tailscale set --https-port 8443")), "{message}");
+    assert!(message.contains(" tailscale set --https-port 8443"), "{message}");
 }
 
 #[test]
