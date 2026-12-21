@@ -552,10 +552,8 @@ async fn handle_requests(
         match context.authenticate(device_token.as_deref()).await {
             Ok(device) => {
                 dispatcher.dispatch(&text, &device).await;
-                if dispatcher.handshaken
-                    && let Some(proof) = &context.hello_proof
-                {
-                    proof.mark();
+                if dispatcher.handshaken {
+                    context.prove_hello();
                 }
             }
             Err(code) => {

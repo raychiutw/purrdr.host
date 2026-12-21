@@ -28,7 +28,7 @@ const KEY_FILE: &str = "https-key.pem";
 pub struct HttpsOptions {
     pub bind: Vec<IpAddr>,
     pub reload_interval: Duration,
-    /// 握手後這麼久沒有有效 `hello`(或配對請求)就斷線。
+    /// 從接受 TCP 起(含 TLS 握手)這麼久沒有以裝置權杖完成 `hello` 就斷線;配對等未驗證請求不延長。
     pub hello_timeout: Duration,
     /// TLS 監聽同時連線上限,超過的直接關閉。
     pub max_connections: usize,

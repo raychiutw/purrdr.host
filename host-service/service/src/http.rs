@@ -123,11 +123,18 @@ pub(crate) struct ServiceContext {
     pub relay: crate::relay::RelayControl,
     /// 純中繼配對的全域猜碼限流(ADR-0030)。
     pub relay_pairing_guard: std::sync::Arc<crate::relay::pairing_service::Guard>,
-    /// TLS 對外監聽的連線才有:這條連線送過有效 `hello` 時標記(時限內沒標記就斷線)。
+    /// TLS 對外監聽的連線才有:這條連線以有效權杖完成 `hello` 時標記(時限內沒標記就斷線)。
     pub hello_proof: Option<HelloProof>,
 }
 
 impl ServiceContext {
+    /// 這條連線以有效的裝置權杖完成了 `hello`(TLS 對外監聽的時限不再適用)。
+    pub(crate) fn prove_hello(&self) {
+        if let Some(proof) = &self.hello_proof {
+            proof.mark();
+        }
+    }
+
     /// 驗證裝置權杖;被拒絕時記入稽核紀錄。
     pub async fn authenticate(&self, device_token: Option<&str>) -> Result<Device, ErrorCode> {
         let Some(device_token) = device_token else {
@@ -247,9 +254,6 @@ async fn pair(context: ServiceContext, peer: Option<PeerInfo>, body: Bytes) -> R
     let devices = context.devices.clone();
     // 認得待核准流程的 app 才帶 device_approval(#205);沒帶(0.56.x 以前的 app)走原本的流程:權杖立刻可用，但主機上已有核准裝置時只發唯讀權杖(ADR-0026)。
     let with_approval = request.device_approval == Some(true);
-    if let Some(proof) = &context.hello_proof {
-        proof.mark();
-    }
     let redeem = blocking(move || {
         if with_approval {
             devices.redeem_pairing_code_for_approval(&request.pairing_code, &device_name, SystemTime::now())
@@ -257,18 +261,25 @@ async fn pair(context: ServiceContext, peer: Option<PeerInfo>, body: Bytes) -> R
             devices.redeem_pairing_code_legacy_app(&request.pairing_code, &device_name, SystemTime::now())
         }
     });
-    // TLS 對外監聽:配對碼嘗試依來源 IP 限速,錯碼與過期算失敗(退避)。
+    // TLS 對外監聽:配對碼嘗試依來源 IP 限速,錯碼與過期算失敗(退避);另有不分來源的錯碼額度,用完就不再兌換。
     let redeemed = match &peer {
         None => redeem.await,
         Some(peer) => {
+            let budget = &peer.limiters.pairing_failures;
             let mut outcome = None;
             let admitted = peer
                 .limiters
                 .pair
                 .for_source(peer.source_ip)
                 .run(async {
+                    if !budget.try_spend() {
+                        return false;
+                    }
                     let redeemed = redeem.await;
                     let accepted = !matches!(redeemed, Err(PairingFailure::Invalid | PairingFailure::Expired));
+                    if accepted {
+                        budget.refund();
+                    }
                     outcome = Some(redeemed);
                     accepted
                 })
@@ -363,9 +374,6 @@ async fn pair_status(context: ServiceContext, peer: Option<PeerInfo>, headers: H
         context.audit_rejection(ErrorCode::DeviceTokenInvalid, None);
         return token_error_response(ErrorCode::DeviceTokenInvalid);
     };
-    if let Some(proof) = &context.hello_proof {
-        proof.mark();
-    }
     let now = SystemTime::now();
     let devices = context.devices.clone();
     // TLS 對外監聽依來源 IP 分桶;本機連線看不到真正的來源,維持全域一個。
@@ -422,9 +430,6 @@ async fn revoke_self(context: ServiceContext, peer: Option<PeerInfo>, headers: H
         Ok(device) => device,
         Err(code) => return token_error_response(code),
     };
-    if let Some(proof) = &context.hello_proof {
-        proof.mark();
-    }
     match connection::revoke_own_token(
         &context.devices,
         &context.revocations,

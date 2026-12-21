@@ -121,17 +121,6 @@ impl AttemptLimiter {
         Ok(ok)
     }
 
-    /// 沒有人在跑、排隊,也沒有還在退避的失敗紀錄(可以安全丟掉這個限流器)。
-    fn is_idle(&self) -> bool {
-        let now = (self.clock)();
-        let pacing = self.pacing.lock().unwrap_or_else(PoisonError::into_inner);
-        let cooled_down = pacing.consecutive_failures == 0
-            || pacing
-                .last_failure_at
-                .is_none_or(|at| now.saturating_duration_since(at) >= self.config.reset_window);
-        cooled_down && *self.queued.lock().unwrap_or_else(PoisonError::into_inner) == 0 && self.slots.available_permits() >= self.config.max_concurrent.max(1)
-    }
-
     fn reserve_pacing_delay(&self) -> Duration {
         let now = (self.clock)();
         let mut pacing = self.pacing.lock().unwrap_or_else(PoisonError::into_inner);
@@ -183,8 +172,8 @@ impl AttemptLimiter {
     }
 }
 
-/// 同時記著的來源數上限;滿了又沒有閒置的可丟,新來源共用一個溢位桶(記憶體有界)。
-pub const MAX_SOURCES: usize = 4096;
+/// 同時記著的來源數上限;滿了丟掉最久沒用、沒人在用的那一桶(不共用溢位桶,換來源的攻擊者拖累不到別人)。
+const MAX_SOURCES: usize = 4096;
 
 type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 type Sleeper = Arc<dyn Fn(Duration) -> Sleep + Send + Sync>;
@@ -196,8 +185,19 @@ pub struct PerSourceLimiter {
     capacity: usize,
     clock: Clock,
     sleeper: Sleeper,
-    buckets: Mutex<HashMap<IpAddr, Arc<AttemptLimiter>>>,
-    overflow: Arc<AttemptLimiter>,
+    buckets: Mutex<SourceBuckets>,
+}
+
+#[derive(Default)]
+struct SourceBuckets {
+    limiters: HashMap<IpAddr, SourceBucket>,
+    /// 每次取用遞增,當作「最近用過」的順序。
+    uses: u64,
+}
+
+struct SourceBucket {
+    limiter: Arc<AttemptLimiter>,
+    last_used: u64,
 }
 
 impl PerSourceLimiter {
@@ -206,20 +206,13 @@ impl PerSourceLimiter {
     }
 
     /// 記著的來源數上限、時間與 sleep 由呼叫端注入(測試不必真的等)。
-    pub fn with_clock(
-        config: AttemptLimiterConfig,
-        capacity: usize,
-        clock: Arc<dyn Fn() -> Instant + Send + Sync>,
-        sleeper: Arc<dyn Fn(Duration) -> Sleep + Send + Sync>,
-    ) -> Self {
-        let overflow = Arc::new(limiter_with(config, &clock, &sleeper));
+    pub fn with_clock(config: AttemptLimiterConfig, capacity: usize, clock: Clock, sleeper: Sleeper) -> Self {
         PerSourceLimiter {
             config,
             capacity: capacity.max(1),
             clock,
             sleeper,
             buckets: Mutex::default(),
-            overflow,
         }
     }
 
@@ -227,24 +220,41 @@ impl PerSourceLimiter {
     pub fn for_source(&self, source: IpAddr) -> Arc<AttemptLimiter> {
         let key = source_bucket(source);
         let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(limiter) = buckets.get(&key) {
-            return limiter.clone();
+        buckets.uses += 1;
+        let now = buckets.uses;
+        if let Some(bucket) = buckets.limiters.get_mut(&key) {
+            bucket.last_used = now;
+            return bucket.limiter.clone();
         }
-        if buckets.len() >= self.capacity {
-            buckets.retain(|_, limiter| Arc::strong_count(limiter) > 1 || !limiter.is_idle());
-            if buckets.len() >= self.capacity {
-                return self.overflow.clone();
+        if buckets.limiters.len() >= self.capacity {
+            let least_recently_used = buckets
+                .limiters
+                .iter()
+                .filter(|(_, bucket)| Arc::strong_count(&bucket.limiter) == 1)
+                .min_by_key(|(_, bucket)| bucket.last_used)
+                .map(|(key, _)| *key);
+            if let Some(evicted) = least_recently_used {
+                buckets.limiters.remove(&evicted);
             }
         }
-        let limiter = Arc::new(limiter_with(self.config, &self.clock, &self.sleeper));
-        buckets.insert(key, limiter.clone());
+        let limiter = Arc::new(self.new_limiter());
+        // 全部都在用(連線數遠小於上限,實際上不會發生)時不記,也不和別人共用。
+        if buckets.limiters.len() < self.capacity {
+            buckets.limiters.insert(
+                key,
+                SourceBucket {
+                    limiter: limiter.clone(),
+                    last_used: now,
+                },
+            );
+        }
         limiter
     }
-}
 
-fn limiter_with(config: AttemptLimiterConfig, clock: &Clock, sleeper: &Sleeper) -> AttemptLimiter {
-    let (clock, sleeper) = (clock.clone(), sleeper.clone());
-    AttemptLimiter::with_clock(config, move || clock(), move |delay| sleeper(delay))
+    fn new_limiter(&self) -> AttemptLimiter {
+        let (clock, sleeper) = (self.clock.clone(), self.sleeper.clone());
+        AttemptLimiter::with_clock(self.config, move || clock(), move |delay| sleeper(delay))
+    }
 }
 
 /// [`FailureBudget`] 的參數。
@@ -255,8 +265,17 @@ pub struct FailureBudgetConfig {
 }
 
 /// 不分來源的失敗額度(TLS 對外監聽的配對碼):分散到很多 IP 的猜碼合計也有上限。
+/// 嘗試前先扣、沒失敗再退回,並行的嘗試不會一起超額。視窗從第一次扣起算。
 pub struct FailureBudget {
-    _config: FailureBudgetConfig,
+    config: FailureBudgetConfig,
+    clock: Box<dyn Fn() -> Instant + Send + Sync>,
+    spending: Mutex<Spending>,
+}
+
+#[derive(Default)]
+struct Spending {
+    window_started_at: Option<Instant>,
+    spent: u32,
 }
 
 impl FailureBudget {
@@ -264,17 +283,39 @@ impl FailureBudget {
         Self::with_clock(config, Instant::now)
     }
 
-    pub fn with_clock(config: FailureBudgetConfig, _clock: impl Fn() -> Instant + Send + Sync + 'static) -> Self {
-        FailureBudget { _config: config }
+    pub fn with_clock(config: FailureBudgetConfig, clock: impl Fn() -> Instant + Send + Sync + 'static) -> Self {
+        FailureBudget {
+            config,
+            clock: Box::new(clock),
+            spending: Mutex::default(),
+        }
     }
 
     /// 先扣一次;額度用完回 `false`。
     pub fn try_spend(&self) -> bool {
+        let now = (self.clock)();
+        let mut spending = self.spending.lock().unwrap_or_else(PoisonError::into_inner);
+        if spending
+            .window_started_at
+            .is_none_or(|started| now.saturating_duration_since(started) >= self.config.window)
+        {
+            *spending = Spending {
+                window_started_at: Some(now),
+                spent: 0,
+            };
+        }
+        if spending.spent >= self.config.max_failures {
+            return false;
+        }
+        spending.spent += 1;
         true
     }
 
     /// 退回一次(嘗試沒有失敗)。
-    pub fn refund(&self) {}
+    pub fn refund(&self) {
+        let mut spending = self.spending.lock().unwrap_or_else(PoisonError::into_inner);
+        spending.spent = spending.spent.saturating_sub(1);
+    }
 }
 
 /// 來源分桶的鍵:IPv4 一個位址一桶,IPv6 以 /64 為一桶。
