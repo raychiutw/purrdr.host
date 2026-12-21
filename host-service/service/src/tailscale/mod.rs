@@ -1,6 +1,4 @@
 //! Tailscale:前置條件檢查、`tailscale serve` 設定、埠占用判斷,以及 `purrdr tailscale set|off|status`(ADR-0035)。
-//!
-//! 檢查與 serve 設定原本在安裝流程裡,搬到這裡讓安裝與 Tailscale 設定共用。
 
 use std::collections::BTreeMap;
 
@@ -67,10 +65,22 @@ impl Tailscale {
             .ok_or(TailscaleError::Missing)
     }
 
+    fn status(&self, system: &mut impl HostSystem) -> Result<Status, TailscaleError> {
+        let output = self.run(system, &["status", "--json"])?;
+        serde_json::from_str(&output).map_err(|error| TailscaleError::Failed(format!("unexpected tailscale status: {error}")))
+    }
+
+    /// 確認已連上 tailnet(後端狀態是 Running)。
+    pub fn ensure_running(&self, system: &mut impl HostSystem) -> Result<(), TailscaleError> {
+        match self.status(system)?.backend_state.as_str() {
+            "Running" => Ok(()),
+            state => Err(TailscaleError::NotRunning(state.to_owned())),
+        }
+    }
+
     /// 確認已連上 tailnet、MagicDNS 與 HTTPS Certificates 已啟用，回傳這台主機的 FQDN。
     pub fn host_name(&self, system: &mut impl HostSystem) -> Result<String, TailscaleError> {
-        let output = self.run(system, &["status", "--json"])?;
-        let status: Status = serde_json::from_str(&output).map_err(|error| TailscaleError::Failed(format!("unexpected tailscale status: {error}")))?;
+        let status = self.status(system)?;
         if status.backend_state != "Running" {
             return Err(TailscaleError::NotRunning(status.backend_state));
         }
@@ -201,29 +211,6 @@ pub enum ServeStatus {
     Unavailable(String),
 }
 
-/// 建議 HTTPS 埠時跳過的候選埠，與占用它的服務(`tailscale serve` 的 `路徑 -> 目標`)。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SkippedHttpsPort {
-    pub port: u16,
-    pub handlers: String,
-}
-
-/// 被跳過的候選埠與占用者,例如 `443 is used by / -> http://127.0.0.1:8765; 8443 is used by …`。
-pub fn describe_skipped(skipped: &[SkippedHttpsPort]) -> String {
-    skipped
-        .iter()
-        .map(|skipped| format!("{} is used by {}", skipped.port, skipped.handlers))
-        .collect::<Vec<_>>()
-        .join("; ")
-}
-
-/// HTTPS 埠的建議值：`port` 是第一個可用的候選埠(沒有時 `None`),`skipped` 是它前面被別人占用的候選埠。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HttpsPortSuggestion {
-    pub port: Option<u16>,
-    pub skipped: Vec<SkippedHttpsPort>,
-}
-
 /// 先前由 Purrdr 設的 serve(HTTPS 埠與當時的本機埠)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OwnServe {
@@ -258,30 +245,20 @@ impl Tailscale {
         Ok(PortUse::Taken(describe(&handlers)))
     }
 
-    /// 沒指定 HTTPS 埠時的建議值(本機埠 `port`);唯讀，不改系統。
-    pub fn suggest_https_port(&self, system: &mut impl HostSystem, port: u16, own: Option<OwnServe>) -> Result<HttpsPortSuggestion, TailscaleError> {
+    /// 沒指定 HTTPS 埠時第一個可用的候選埠(本機埠 `port`;都被占用時 `None`);唯讀，不改系統。
+    pub fn suggest_https_port(&self, system: &mut impl HostSystem, port: u16, own: Option<OwnServe>) -> Result<Option<u16>, TailscaleError> {
         // 上次的埠仍是自己的就不換。
         if let Some(own) = own
             && matches!(self.check_https_port(system, own.https_port, port, Some(own))?, PortUse::Ours { .. })
         {
-            return Ok(HttpsPortSuggestion {
-                port: Some(own.https_port),
-                skipped: Vec::new(),
-            });
+            return Ok(Some(own.https_port));
         }
-        let mut skipped = Vec::new();
         for candidate in CANDIDATE_HTTPS_PORTS {
-            match self.check_https_port(system, candidate, port, own)? {
-                PortUse::Taken(handlers) => skipped.push(SkippedHttpsPort { port: candidate, handlers }),
-                PortUse::Free | PortUse::Ours { .. } => {
-                    return Ok(HttpsPortSuggestion {
-                        port: Some(candidate),
-                        skipped,
-                    });
-                }
+            if !matches!(self.check_https_port(system, candidate, port, own)?, PortUse::Taken(_)) {
+                return Ok(Some(candidate));
             }
         }
-        Ok(HttpsPortSuggestion { port: None, skipped })
+        Ok(None)
     }
 
     /// HTTPS `https_port` 目前的 serve 狀態(本機埠 `port`)。

@@ -20,6 +20,7 @@ fn options(host: &TestHost, command_text: &str, pairs: &[(&str, &str)]) -> Insta
     InstallOptions {
         requested: RequestedSettings::resolve(&command(command_text), environment(pairs)).unwrap(),
         source_directory: host.downloads.0.clone(),
+        ignored_options: Vec::new(),
     }
 }
 

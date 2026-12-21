@@ -36,7 +36,7 @@ fn rerun_command_repeats_every_given_option_but_not_the_legacy_ones() {
     let command = InstallCommand::Install {
         port: Some(47_999),
         herdr_session: Some("work".into()),
-        https_port: Some(8443),
+        https_port: Some(Some(8443)),
         assume_yes: true,
         json: false,
         auto_update: Some(false),
@@ -136,7 +136,7 @@ fn rerun_command_keeps_json_last_and_drops_the_https_port() {
     let command = InstallCommand::Install {
         port: None,
         herdr_session: None,
-        https_port: Some(8443),
+        https_port: Some(Some(8443)),
         assume_yes: true,
         json: true,
         auto_update: None,

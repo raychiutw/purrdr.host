@@ -12,6 +12,7 @@ fn defaults(host: &TestHost) -> InstallOptions {
     InstallOptions {
         requested: RequestedSettings::default(),
         source_directory: host.downloads.0.clone(),
+        ignored_options: Vec::new(),
     }
 }
 

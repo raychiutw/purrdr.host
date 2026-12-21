@@ -5,7 +5,6 @@ use crate::install_support;
 use install_support::{FQDN, FakeSystem, ScriptedPrompter, TestHost, occupy_https_port, snapshot};
 
 use purrdr_host_service::install::interactive::install_interactively;
-use purrdr_host_service::install::non_interactive::install_without_prompting;
 use purrdr_host_service::install::settings::RequestedSettings;
 use purrdr_host_service::install::{InstallCommand, InstallOptions, InstallPlatform, Installer};
 use purrdr_host_service::tailscale::setup::TailscaleSetup;
@@ -74,7 +73,7 @@ fn install_succeeds_without_tailscale_installed_and_without_yes() {
         system.tailscale_program = None;
         let mut installer = Installer::new(host.environment(), system);
 
-        install_without_prompting(&mut installer, &host.options(PORT)).unwrap();
+        installer.install(&host.options(PORT)).unwrap();
 
         assert!(tailscale_commands(installer.system()).is_empty(), "{platform:?}");
         assert!(host.service_directory().join("install.json").exists(), "{platform:?}");
@@ -90,6 +89,7 @@ fn interactive_install_has_no_tailscale_or_https_questions() {
     let options = InstallOptions {
         requested: RequestedSettings::default(),
         source_directory: host.downloads.0.clone(),
+        ignored_options: Vec::new(),
     };
 
     install_interactively(&mut installer, options, &mut prompter).unwrap();
@@ -143,6 +143,7 @@ fn legacy_options_are_parsed_but_do_nothing_even_when_invalid() {
     let options = InstallOptions {
         requested,
         source_directory: host.downloads.0.clone(),
+        ignored_options: Vec::new(),
     };
 
     installer.install(&options).unwrap();
@@ -242,7 +243,11 @@ fn reinstalling_on_another_port_warns_that_the_tailscale_serve_still_points_to_t
     let same_port = installer.install(&host.options(PORT)).unwrap();
     let new_port = installer.install(&host.options(PORT + 1)).unwrap();
 
-    assert!(!same_port.warnings.iter().any(|warning| warning.contains("tailscale set")), "{:?}", same_port.warnings);
+    assert!(
+        !same_port.warnings.iter().any(|warning| warning.contains("tailscale set")),
+        "{:?}",
+        same_port.warnings
+    );
     assert!(
         new_port.warnings.iter().any(|warning| warning.contains("tailscale set")),
         "{:?}",

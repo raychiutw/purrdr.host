@@ -108,7 +108,9 @@ impl<S: HostSystem> InstalledService<S> {
     }
 
     fn record(&self) -> Result<InstallRecord, UpdateError> {
-        read_install_record(&self.layout()).map_err(install_failure)?.ok_or(UpdateError::NotInstalled)
+        read_install_record(&self.layout().directory())
+            .map_err(install_failure)?
+            .ok_or(UpdateError::NotInstalled)
     }
 
     fn executable_version(&mut self, executable: &Path) -> Result<Version, String> {

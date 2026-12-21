@@ -141,6 +141,7 @@ impl TestHost {
                 ..RequestedSettings::default()
             },
             source_directory: self.downloads.0.clone(),
+            ignored_options: Vec::new(),
         }
     }
 
