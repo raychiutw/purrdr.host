@@ -324,21 +324,24 @@ async fn setting_the_address_while_the_service_runs_starts_the_listener() {
 #[tokio::test]
 async fn rotating_the_key_switches_the_running_listener_without_a_restart() {
     let started = start(true).await;
-    let address = started.service.service.wait_for_https_listener().await[0];
+    started.service.service.wait_for_https_listener().await;
     let old_fingerprint = fingerprint(started.state.path());
 
     let outcome = purrdr_host_service::https::rotate(started.state.path()).unwrap();
 
     assert_ne!(outcome.fingerprint, old_fingerprint);
+    // 測試埠是 0,換金鑰重開監聽會換一個埠,所以每輪重讀目前的綁定位址。
     let switched = async {
         loop {
-            if connect(address, &outcome.fingerprint).await.is_ok() {
-                return;
+            if let Some(current) = started.service.service.https_addresses().first().copied()
+                && connect(current, &outcome.fingerprint).await.is_ok()
+            {
+                return current;
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
     };
-    tokio::time::timeout(std::time::Duration::from_secs(10), switched)
+    let address = tokio::time::timeout(std::time::Duration::from_secs(10), switched)
         .await
         .expect("新指紋的用戶端要連得上");
     assert!(connect(address, &old_fingerprint).await.is_err(), "舊指紋的用戶端要失敗");

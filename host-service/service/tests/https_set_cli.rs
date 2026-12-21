@@ -199,7 +199,10 @@ fn set_with_public_ca_stores_only_the_address_and_creates_no_key() {
 fn public_ca_and_listen_port_cannot_be_combined() {
     let home = tempfile::tempdir().unwrap();
 
-    let output = run(&["https", "set", "https://host.example.com", "--public-ca", "--listen-port", "9000"], home.path());
+    let output = run(
+        &["https", "set", "https://host.example.com", "--public-ca", "--listen-port", "9000"],
+        home.path(),
+    );
 
     assert!(!output.status.success());
     assert!(files_in_state(home.path()).is_empty());
@@ -280,7 +283,10 @@ fn status_reports_address_port_fingerprint_and_whether_it_is_listening() {
     let not_listening = text(&run(&["https", "status"], home.path()).stdout);
 
     for printed in [&listening, &not_listening] {
-        assert!(printed.contains("https://203.0.113.5:443") && printed.contains(&port) && printed.contains(&fingerprint), "{printed}");
+        assert!(
+            printed.contains("https://203.0.113.5:443") && printed.contains(&port) && printed.contains(&fingerprint),
+            "{printed}"
+        );
     }
     assert!(listening.contains("Listening:      yes"), "{listening}");
     assert!(not_listening.contains("Listening:      no"), "{not_listening}");
