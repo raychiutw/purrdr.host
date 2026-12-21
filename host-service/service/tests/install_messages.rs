@@ -32,7 +32,7 @@ fn each_failure_says_what_happened_and_ends_with_the_command_to_run_next() {
 }
 
 #[test]
-fn rerun_command_repeats_every_given_option_including_the_https_port() {
+fn rerun_command_repeats_every_given_option_but_not_the_legacy_ones() {
     let command = InstallCommand::Install {
         port: Some(47_999),
         herdr_session: Some("work".into()),
@@ -41,14 +41,14 @@ fn rerun_command_repeats_every_given_option_including_the_https_port() {
         json: false,
         auto_update: Some(false),
         add_to_path: Some(false),
-        tailscale: None,
+        tailscale: Some(true),
     };
 
     let rerun = rerun_install_command("curl -fsSL https://example.test/install.sh | sh -s --", &command, InstallPlatform::Linux);
 
     assert_eq!(
         rerun,
-        "curl -fsSL https://example.test/install.sh | sh -s -- --port 47999 --session work --yes --no-auto-update --no-path --https-port 8443"
+        "curl -fsSL https://example.test/install.sh | sh -s -- --port 47999 --session work --yes --no-auto-update --no-path"
     );
 }
 
@@ -127,12 +127,12 @@ fn success_lists_how_to_change_settings_later_with_the_help_links() {
             LLMS_URL,
         ],
     );
-    // 配對步驟仍在「Change later」之前。
-    assert!(message.find("To pair a device").unwrap() < message.find("Change later:").unwrap(), "{message}");
+    // 下一步仍在「Change later」之前。
+    assert!(message.find("Next steps").unwrap() < message.find("Change later:").unwrap(), "{message}");
 }
 
 #[test]
-fn rerun_command_keeps_json_before_the_https_port() {
+fn rerun_command_keeps_json_last_and_drops_the_https_port() {
     let command = InstallCommand::Install {
         port: None,
         herdr_session: None,
@@ -146,5 +146,5 @@ fn rerun_command_keeps_json_before_the_https_port() {
 
     let rerun = rerun_install_command("purrdr install", &command, InstallPlatform::Linux);
 
-    assert_eq!(rerun, "purrdr install --yes --json --https-port 8443");
+    assert_eq!(rerun, "purrdr install --yes --json");
 }

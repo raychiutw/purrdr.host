@@ -52,7 +52,7 @@ async fn status_before_install_reports_nothing_installed() {
         assert_eq!(status.port, purrdr_host_service::DEFAULT_PORT);
         assert_eq!(*probed.lock().unwrap(), [purrdr_host_service::DEFAULT_PORT]);
         assert_eq!(status.listening, listening);
-        assert_eq!(status.serve, ServeStatus::NotConfigured);
+        assert_eq!(status.serve, None);
     }
 }
 
@@ -73,7 +73,8 @@ async fn status_after_install_reports_autostart_and_no_tailscale_serve_on_every_
         assert!(!status.listening, "{platform:?}");
         assert_eq!(status.port, port, "{platform:?}");
         assert_eq!(status.https_address, None, "{platform:?}");
-        assert_eq!(status.serve, ServeStatus::NotConfigured, "{platform:?}");
+        assert_eq!(status.serve, None, "{platform:?}");
+        assert!(!status.to_string().contains("tailscale serve"), "{platform:?}: {status}");
         assert!(matches!(status.herdr, HerdrStatus::NotRunning(_)), "{platform:?}: {:?}", status.herdr);
     }
 }
@@ -119,11 +120,32 @@ async fn status_flags_serve_pointing_somewhere_else() {
         .state
         .serve
         .insert(format!("{FQDN}:443"), [("/".to_owned(), "http://127.0.0.1:3000".to_owned())].into());
+    let record = serde_json::json!({ "https_port": 443, "port": 47_820, "https_address": format!("https://{FQDN}") });
+    std::fs::write(host.service_directory().join("tailscale.json"), record.to_string()).unwrap();
     let mut installer = Installer::new(host.environment(), system);
 
     let status = status_while_nobody_listens(&mut installer, &socket_environment_at("purrdr-status-test-missing-socket")).await;
 
-    assert_eq!(status.serve, ServeStatus::Other("/ -> http://127.0.0.1:3000".into()));
+    assert_eq!(status.serve, Some(ServeStatus::Other("/ -> http://127.0.0.1:3000".into())));
+}
+
+#[tokio::test]
+async fn status_without_a_tailscale_setup_never_runs_tailscale() {
+    for platform in PLATFORMS {
+        let host = TestHost::new(platform);
+        let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
+        installer.install(&host.options(reserved_port())).unwrap();
+
+        status_while_nobody_listens(&mut installer, &socket_environment_at("purrdr-status-test-missing-socket")).await;
+
+        let ran_tailscale: Vec<_> = installer
+            .system()
+            .commands
+            .iter()
+            .filter(|command| command.to_lowercase().contains("tailscale"))
+            .collect();
+        assert!(ran_tailscale.is_empty(), "{platform:?}: {ran_tailscale:?}");
+    }
 }
 
 #[tokio::test]
@@ -139,7 +161,7 @@ async fn status_reports_the_https_port_of_the_tailscale_setup() {
     let status = status_while_nobody_listens(&mut installer, &socket_environment_at("purrdr-status-test-missing-socket")).await;
 
     assert_eq!(status.https_port, 8443);
-    assert_eq!(status.serve, ServeStatus::Configured(format!("http://127.0.0.1:{port}")));
+    assert_eq!(status.serve, Some(ServeStatus::Configured(format!("http://127.0.0.1:{port}"))));
     let report = status.to_string();
     assert!(report.contains(&format!("HTTPS address: https://{FQDN}:8443")), "{report}");
     assert!(report.contains(&format!("tailscale serve: HTTPS 8443 -> http://127.0.0.1:{port}")), "{report}");

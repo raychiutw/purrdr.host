@@ -35,12 +35,17 @@ fn settings_json(settings: &InstallSettings) -> Value {
 
 /// `--json` 成功時的輸出:各設定的值與來源、警告、配對指令與 SSH 橋接的執行檔。
 pub fn success_json(installed: &Installed) -> Value {
+    let command = installed.pair_command.strip_suffix(" pair").unwrap_or(&installed.pair_command);
     json!({
         "ok": true,
         "settings": settings_json(&installed.settings),
         "warnings": installed.warnings,
         "pair_command": installed.pair_command,
         "bridge_executable": installed.bridge_executable,
+        "ignored_options": installed.ignored_options.iter().map(|option| json!({
+            "name": option.name,
+            "replacement": format!("{} {}", command, option.replacement),
+        })).collect::<Vec<_>>(),
     })
 }
 

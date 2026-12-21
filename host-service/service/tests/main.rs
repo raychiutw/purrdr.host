@@ -75,6 +75,7 @@ mod install_decoupled;
 mod install_herdr_shortcut;
 mod install_interactive;
 mod install_messages;
+mod install_next_steps;
 mod install_non_interactive;
 mod install_path;
 mod install_settings;

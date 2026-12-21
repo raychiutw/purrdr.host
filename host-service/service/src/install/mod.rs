@@ -71,7 +71,7 @@ pub struct HostStatus {
     /// `tailscale serve` 的 HTTPS 埠。
     pub https_port: u16,
     pub https_address: Option<String>,
-    pub serve: ServeStatus,
+    pub serve: Option<ServeStatus>,
     pub herdr: HerdrStatus,
     /// 安裝紀錄的 `auto_update`;沒有安裝時 None。
     pub auto_update: Option<bool>,
@@ -109,10 +109,11 @@ impl std::fmt::Display for HostStatus {
             writeln!(formatter, "  HTTPS address: {address}")?;
         }
         match &self.serve {
-            ServeStatus::Configured(target) => writeln!(formatter, "tailscale serve: HTTPS {} -> {target}", self.https_port)?,
-            ServeStatus::NotConfigured => writeln!(formatter, "tailscale serve: HTTPS {} not configured", self.https_port)?,
-            ServeStatus::Other(handlers) => writeln!(formatter, "tailscale serve: HTTPS {} serves something else ({handlers})", self.https_port)?,
-            ServeStatus::Unavailable(message) => writeln!(formatter, "tailscale serve: unknown ({message})")?,
+            Some(ServeStatus::Configured(target)) => writeln!(formatter, "tailscale serve: HTTPS {} -> {target}", self.https_port)?,
+            Some(ServeStatus::NotConfigured) => writeln!(formatter, "tailscale serve: HTTPS {} not configured", self.https_port)?,
+            Some(ServeStatus::Other(handlers)) => writeln!(formatter, "tailscale serve: HTTPS {} serves something else ({handlers})", self.https_port)?,
+            Some(ServeStatus::Unavailable(message)) => writeln!(formatter, "tailscale serve: unknown ({message})")?,
+            None => {}
         }
         match &self.herdr {
             HerdrStatus::Running { version } => write!(formatter, "herdr: running ({version})"),
@@ -337,6 +338,8 @@ pub struct Installed {
     pub herdr_shortcut: Option<String>,
     /// `bin/` 有指令別名 `purrdr`(raychiutw/purrdr.host#53)。
     pub command_alias: bool,
+    /// 帶了但不再作用的舊選項(`--tailscale`、`--https-port` 等)。
+    pub ignored_options: Vec<settings::IgnoredOption>,
 }
 
 impl Installed {
@@ -349,14 +352,18 @@ impl Installed {
 impl std::fmt::Display for Installed {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         writeln!(formatter, "Installed. The host service starts at login.")?;
-        writeln!(formatter, "To pair a device:")?;
+        let command = self.command();
         // 別名要等新終端機讀到 PATH 才打得到，沒加 PATH 時只給完整路徑。
-        let short_name = self.command_alias && self.added_to_path;
-        if short_name {
-            writeln!(formatter, "  Open a new terminal and run: {} pair", command_alias::NAME)?;
-            write!(formatter, "  (or run it now: {})", self.pair_command)?;
+        if self.short_name() {
+            writeln!(formatter, "Next steps. Open a new terminal, then run:")?;
         } else {
-            write!(formatter, "  On this computer run: {} pair", self.pair_command)?;
+            writeln!(formatter, "Next steps. On this computer run:")?;
+        }
+        writeln!(formatter, "  1. Relay (connect from anywhere):  {command} relay set")?;
+        writeln!(formatter, "  2. Tailscale (HTTPS, optional):    {command} tailscale set")?;
+        write!(formatter, "  3. Pair a device:  {command} pair")?;
+        if self.short_name() {
+            write!(formatter, "  (or run it now: {})", self.pair_command)?;
         }
         if let Some(shortcut) = &self.herdr_shortcut {
             write!(
@@ -364,24 +371,39 @@ impl std::fmt::Display for Installed {
                 "\n  In herdr, press {shortcut} to show the QR code (restart herdr or run `herdr server reload-config` first)."
             )?;
         }
+        for option in &self.ignored_options {
+            write!(
+                formatter,
+                "\n{} was ignored: the install no longer touches Tailscale. Run: {command} {}",
+                option.name, option.replacement
+            )?;
+        }
         self.write_change_later(formatter)
     }
 }
 
 impl Installed {
+    /// 別名 `purrdr` 已加進 PATH,指令可以用短名稱。
+    fn short_name(&self) -> bool {
+        self.command_alias && self.added_to_path
+    }
+
+    /// 之後要打的指令:短名稱,否則是安裝好的執行檔完整路徑(複製貼上才打得到)。
+    fn command(&self) -> String {
+        if self.short_name() {
+            command_alias::NAME.to_owned()
+        } else {
+            self.pair_command.strip_suffix(" pair").unwrap_or(&self.pair_command).to_owned()
+        }
+    }
+
     /// 加入 PATH 的提醒與之後怎麼改設定。
     fn write_change_later(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let short_name = self.command_alias && self.added_to_path;
         if self.added_to_path {
             let name = if self.command_alias { command_alias::NAME } else { "purrdr-host-service" };
             write!(formatter, "\nAdded to your PATH: open a new terminal to run {name} directly.")?;
         }
-        // 之後怎麼改：沒加 PATH(或沒有別名)時用完整路徑，複製貼上才打得到。
-        let command = if short_name {
-            command_alias::NAME.to_owned()
-        } else {
-            self.pair_command.strip_suffix(" pair").unwrap_or(&self.pair_command).to_owned()
-        };
+        let command = self.command();
         write!(
             formatter,
             "\n\nChange later:\n  Automatic updates:  {command} auto-update on|off\n  Other settings:     {command} install --<option> ...  (paired devices are kept)\n  All options:        {INSTALL_OPTIONS_URL}\n  For AI agents:      {LLMS_URL}"
@@ -390,18 +412,17 @@ impl Installed {
     }
 }
 
-/// 重跑安裝的指令：`prefix` 加上這次的選項;`--https-port` 放最後(換埠的建議以它替換)。
+/// 重跑安裝的指令：`prefix` 加上這次的選項;不再作用的舊選項(`--tailscale`、`--https-port`)不帶。
 /// session 名稱依執行的 shell 加引號(Windows 是 PowerShell,其他是 sh)。
 pub fn rerun_install_command(prefix: &str, command: &InstallCommand, platform: InstallPlatform) -> String {
     let InstallCommand::Install {
         port,
         herdr_session,
-        https_port,
         assume_yes,
         json,
         auto_update,
         add_to_path,
-        tailscale,
+        ..
     } = command
     else {
         return prefix.to_owned();
@@ -426,21 +447,11 @@ pub fn rerun_install_command(prefix: &str, command: &InstallCommand, platform: I
         Some(false) => parts.push("--no-path".to_owned()),
         None => {}
     }
-    match tailscale {
-        Some(true) => parts.push("--tailscale".to_owned()),
-        Some(false) => parts.push("--no-tailscale".to_owned()),
-        None => {}
-    }
     if *json {
         parts.push("--json".to_owned());
     }
-    if let Some(https_port) = https_port {
-        parts.push(format!("{HTTPS_PORT_OPTION} {https_port}"));
-    }
     parts.join(" ")
 }
-
-const HTTPS_PORT_OPTION: &str = "--https-port";
 
 /// 只有英數與 `._-` 時原樣，否則加單引號(sh 的 `'` 寫成 `'\''`,PowerShell 寫成 `''`)。
 fn shell_argument(value: &str, platform: InstallPlatform) -> String {
@@ -783,6 +794,7 @@ impl<S: HostSystem> Installer<S> {
             settings,
             herdr_shortcut,
             command_alias,
+            ignored_options: Vec::new(),
         })
     }
 
@@ -895,9 +907,14 @@ impl<S: HostSystem> Installer<S> {
         let port = record.as_ref().map_or(crate::DEFAULT_PORT, |record| record.port);
         let tailscale_setup = tailscale::setup::recorded_setup(&layout.directory());
         let https_port = tailscale_setup.as_ref().map_or(tailscale::DEFAULT_HTTPS_PORT, |setup| setup.https_port);
-        let serve = match Tailscale::locate(&mut self.system, self.environment.platform) {
-            Ok(tailscale) => tailscale.serve_status(&mut self.system, https_port, port),
-            Err(error) => ServeStatus::Unavailable(error.to_string()),
+        // 沒有 Tailscale 設定就不查,也不呼叫 `tailscale`(ADR-0035)。
+        let serve = if tailscale_setup.is_some() {
+            Some(match Tailscale::locate(&mut self.system, self.environment.platform) {
+                Ok(tailscale) => tailscale.serve_status(&mut self.system, https_port, port),
+                Err(error) => ServeStatus::Unavailable(error.to_string()),
+            })
+        } else {
+            None
         };
         let session = record.as_ref().and_then(|record| record.herdr_session.clone());
         let listening = probe(port).await;
