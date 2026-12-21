@@ -73,6 +73,7 @@ mod install;
 mod install_binary;
 mod install_bridge_executable;
 mod install_cli;
+mod install_decoupled;
 mod install_command_alias;
 mod install_herdr_shortcut;
 mod install_interactive;
