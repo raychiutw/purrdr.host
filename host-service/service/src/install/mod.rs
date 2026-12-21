@@ -2,7 +2,6 @@
 //!
 //! 檔案都放在 `~/.purrdr/host-service/`(`~/.purrdr/` 與其他功能共用);解除安裝依安裝紀錄完整還原。
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -18,15 +17,15 @@ mod location;
 pub mod non_interactive;
 pub mod settings;
 pub mod system;
-mod tailscale;
 mod user_path;
 
+use crate::tailscale::{self, OwnServe, PortUse, Tailscale, TailscaleError};
+pub use crate::tailscale::{HttpsPortSuggestion, ServeStatus, SkippedHttpsPort, certificate_transparency_notice, describe_skipped};
 pub use command::{report_invalid_arguments, run_command};
 pub use command_alias::CommandAlias;
 pub use location::{HelperLauncher, InstalledService};
 use settings::yes_no;
 use system::HostSystem;
-use tailscale::Tailscale;
 
 use crate::herdr_client::HerdrClient;
 use crate::herdr_socket::{HerdrSocket, Platform, SocketEnvironment};
@@ -50,18 +49,6 @@ impl InstallPlatform {
             InstallPlatform::Linux
         }
     }
-}
-
-/// `tailscale serve` 在主機服務 HTTPS 埠上的設定。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ServeStatus {
-    /// 轉到主機服務(proxy 目標)。
-    Configured(String),
-    NotConfigured,
-    /// 轉到別的地方。
-    Other(String),
-    /// 查不到(例如 Tailscale 沒裝)。
-    Unavailable(String),
 }
 
 /// herdr 伺服器的狀態。
@@ -335,29 +322,6 @@ pub struct InstallOptions {
     pub source_directory: PathBuf,
 }
 
-/// 建議 HTTPS 埠時跳過的候選埠，與占用它的服務(`tailscale serve` 的 `路徑 -> 目標`)。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SkippedHttpsPort {
-    pub port: u16,
-    pub handlers: String,
-}
-
-/// 被跳過的候選埠與占用者,例如 `443 is used by / -> http://127.0.0.1:8765; 8443 is used by …`。
-pub fn describe_skipped(skipped: &[SkippedHttpsPort]) -> String {
-    skipped
-        .iter()
-        .map(|skipped| format!("{} is used by {}", skipped.port, skipped.handlers))
-        .collect::<Vec<_>>()
-        .join("; ")
-}
-
-/// HTTPS 埠的建議值：`port` 是第一個可用的候選埠(沒有時 `None`),`skipped` 是它前面被別人占用的候選埠。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HttpsPortSuggestion {
-    pub port: Option<u16>,
-    pub skipped: Vec<SkippedHttpsPort>,
-}
-
 /// 安裝途中要使用者同意的事。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallQuestion {
@@ -620,6 +584,33 @@ pub enum InstallError {
     HostEnvironment(String),
 }
 
+impl From<TailscaleError> for InstallError {
+    fn from(error: TailscaleError) -> Self {
+        match error {
+            TailscaleError::Missing => InstallError::TailscaleMissing,
+            TailscaleError::NotRunning(state) => InstallError::TailscaleNotRunning(state),
+            TailscaleError::MagicDnsDisabled => InstallError::MagicDnsDisabled,
+            TailscaleError::HttpsCertificatesDisabled => InstallError::HttpsCertificatesDisabled,
+            TailscaleError::ServeFailed { https_port } => InstallError::ServeFailed { https_port },
+            TailscaleError::Declined => InstallError::Declined,
+            TailscaleError::ConsentRequired { notice } => InstallError::ConsentRequired { notice },
+            TailscaleError::ServePortTaken {
+                https_port,
+                handlers,
+                available,
+            } => InstallError::ServePortTaken {
+                https_port,
+                handlers,
+                available,
+            },
+            TailscaleError::ServeChanged { https_port, handlers } => InstallError::ServeChanged { https_port, handlers },
+            TailscaleError::Failed(message) => InstallError::Tailscale(message),
+            TailscaleError::Io(message) => InstallError::Io(message),
+            TailscaleError::InvalidArguments(message) => InstallError::InvalidArguments(message),
+        }
+    }
+}
+
 impl std::fmt::Display for InstallError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(formatter, "{}", self.explain("purrdr-host-service install"))
@@ -830,6 +821,14 @@ impl InstallRecord {
         address.split([':', '/']).next().unwrap_or_default()
     }
 
+    /// 安裝流程設的 serve(沒設過時 None)。
+    fn own_serve(&self) -> Option<OwnServe> {
+        self.serve_configured.then_some(OwnServe {
+            https_port: self.https_port,
+            port: self.port,
+        })
+    }
+
     fn settings_snapshot(&self) -> settings::PreviousSettings {
         settings::PreviousSettings {
             port: self.port,
@@ -884,16 +883,6 @@ struct ServePlan {
     https_address: String,
     /// 已經轉到這次的本機埠，不必再設。
     in_place: bool,
-}
-
-/// 一個 HTTPS 埠的使用狀況。
-enum PortUse {
-    Free,
-    /// 已轉到主機服務;`in_place` 表示目標就是這次要用的本機埠。
-    Ours {
-        in_place: bool,
-    },
-    Taken(String),
 }
 
 /// 安裝與解除安裝主機服務。
@@ -1014,7 +1003,11 @@ impl<S: HostSystem> Installer<S> {
                     .and_then(|tailscale| tailscale.remove_serve(&mut self.system, previous.https_port, previous.port)),
             };
             if let Err(error) = removed {
-                warnings.push(format!("the previous HTTPS {} was not removed: {error}", previous.https_port));
+                warnings.push(format!(
+                    "the previous HTTPS {} was not removed: {}",
+                    previous.https_port,
+                    InstallError::from(error)
+                ));
             }
         }
         Ok(Installed {
@@ -1157,49 +1150,12 @@ impl<S: HostSystem> Installer<S> {
     }
 
     fn suggest_https_port_with(&mut self, tailscale: &Tailscale, port: u16, previous: Option<&InstallRecord>) -> Result<HttpsPortSuggestion, InstallError> {
-        // 重新安裝：上次的埠仍是自己的就不換。
-        if let Some(previous) = previous
-            && matches!(
-                self.check_https_port(tailscale, previous.https_port, port, Some(previous))?,
-                PortUse::Ours { .. }
-            )
-        {
-            return Ok(HttpsPortSuggestion {
-                port: Some(previous.https_port),
-                skipped: Vec::new(),
-            });
-        }
-        let mut skipped = Vec::new();
-        for candidate in tailscale::CANDIDATE_HTTPS_PORTS {
-            match self.check_https_port(tailscale, candidate, port, previous)? {
-                PortUse::Taken(handlers) => skipped.push(SkippedHttpsPort { port: candidate, handlers }),
-                PortUse::Free | PortUse::Ours { .. } => {
-                    return Ok(HttpsPortSuggestion {
-                        port: Some(candidate),
-                        skipped,
-                    });
-                }
-            }
-        }
-        Ok(HttpsPortSuggestion { port: None, skipped })
+        Ok(tailscale.suggest_https_port(&mut self.system, port, previous.and_then(InstallRecord::own_serve))?)
     }
 
     /// HTTPS 埠目前是空的、已是主機服務的，還是被別的服務占用。
     fn check_https_port(&mut self, tailscale: &Tailscale, https_port: u16, port: u16, previous: Option<&InstallRecord>) -> Result<PortUse, InstallError> {
-        let handlers = tailscale.https_handlers(&mut self.system, https_port)?;
-        let proxy_to = |port: u16| BTreeMap::from([("/".to_owned(), tailscale::serve_target(port))]);
-        if handlers.is_empty() {
-            return Ok(PortUse::Free);
-        }
-        if handlers == proxy_to(port) {
-            return Ok(PortUse::Ours { in_place: true });
-        }
-        let ours_from_previous_install =
-            previous.is_some_and(|record| record.serve_configured && record.https_port == https_port && handlers == proxy_to(record.port));
-        if ours_from_previous_install {
-            return Ok(PortUse::Ours { in_place: false });
-        }
-        Ok(PortUse::Taken(tailscale::describe(&handlers)))
+        Ok(tailscale.check_https_port(&mut self.system, https_port, port, previous.and_then(InstallRecord::own_serve))?)
     }
 
     fn read_record(&self, layout: &ServiceLayout) -> Result<Option<InstallRecord>, InstallError> {
@@ -1316,14 +1272,10 @@ impl<S: HostSystem> Installer<S> {
         let record = self.read_record(&layout).ok().flatten();
         let port = record.as_ref().map_or(crate::DEFAULT_PORT, |record| record.port);
         let https_port = record.as_ref().map_or(tailscale::DEFAULT_HTTPS_PORT, |record| record.https_port);
-        let target = tailscale::serve_target(port);
-        let serve =
-            match Tailscale::locate(&mut self.system, self.environment.platform).and_then(|tailscale| tailscale.https_handlers(&mut self.system, https_port)) {
-                Ok(handlers) if handlers.is_empty() => ServeStatus::NotConfigured,
-                Ok(handlers) if handlers == BTreeMap::from([("/".to_owned(), target.clone())]) => ServeStatus::Configured(target),
-                Ok(handlers) => ServeStatus::Other(tailscale::describe(&handlers)),
-                Err(error) => ServeStatus::Unavailable(error.to_string()),
-            };
+        let serve = match Tailscale::locate(&mut self.system, self.environment.platform) {
+            Ok(tailscale) => tailscale.serve_status(&mut self.system, https_port, port),
+            Err(error) => ServeStatus::Unavailable(InstallError::from(error).to_string()),
+        };
         let session = record.as_ref().and_then(|record| record.herdr_session.clone());
         let listening = probe(port).await;
         let autostart_registered = autostart::is_registered(&mut self.system, &layout);
@@ -1363,7 +1315,7 @@ impl<S: HostSystem> Installer<S> {
             let removed = Tailscale::locate(&mut self.system, self.environment.platform)
                 .and_then(|tailscale| tailscale.remove_serve(&mut self.system, record.https_port, record.port));
             if let Err(error) = removed {
-                warnings.push(format!("tailscale serve was not removed: {error}"));
+                warnings.push(format!("tailscale serve was not removed: {}", InstallError::from(error)));
             }
         }
         // 包裝指向即將刪除的執行檔，先還原 Antigravity 的 status line(raychiutw/purrdr.host#142)。
@@ -1440,6 +1392,22 @@ impl<S: HostSystem> Installer<S> {
     }
 }
 
+/// 安裝紀錄裡的本機埠;沒有安裝時 None。
+pub(crate) fn installed_port(state_directory: &Path) -> Option<u16> {
+    read_record_file(state_directory).map(|record| record.port)
+}
+
+/// 安裝流程設的 serve(HTTPS 埠、本機埠、HTTPS 位址);沒設過時 None。
+pub(crate) fn installed_serve(state_directory: &Path) -> Option<(u16, u16, String)> {
+    read_record_file(state_directory)
+        .filter(|record| record.serve_configured)
+        .map(|record| (record.https_port, record.port, record.https_address))
+}
+
+fn read_record_file(state_directory: &Path) -> Option<InstallRecord> {
+    serde_json::from_str(&std::fs::read_to_string(state_directory.join("install.json")).ok()?).ok()
+}
+
 /// 讀安裝紀錄;沒有安裝時回 None。
 fn read_install_record(layout: &ServiceLayout) -> Result<Option<InstallRecord>, InstallError> {
     let text = match std::fs::read_to_string(layout.record_file()) {
@@ -1472,15 +1440,6 @@ async fn herdr_status(platform: InstallPlatform, session: Option<&str>, socket_e
         },
         Err(failure) => HerdrStatus::NotRunning(format!("{failure:?}")),
     }
-}
-
-/// 設定 `tailscale serve` 前給使用者看的說明。
-fn certificate_transparency_notice(host_name: &str) -> String {
-    format!(
-        "Tailscale will get an HTTPS certificate for {host_name}. Certificates are recorded in public Certificate Transparency logs, \
-         so this name becomes publicly visible. If it reveals something sensitive, rename this machine at \
-         https://login.tailscale.com/admin/machines first."
-    )
 }
 
 /// 自動啟動時傳給主機服務的參數。

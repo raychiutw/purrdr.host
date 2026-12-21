@@ -263,7 +263,7 @@ impl InstallSettings {
             https_port: pick(
                 requested.https_port.as_ref(),
                 previous.as_ref().map(|previous| previous.https_port),
-                super::tailscale::DEFAULT_HTTPS_PORT,
+                crate::tailscale::DEFAULT_HTTPS_PORT,
             ),
             herdr_session: pick(session.as_ref(), previous.as_ref().map(|previous| previous.herdr_session.clone()), None),
             auto_update: pick(requested.auto_update.as_ref(), previous.as_ref().map(|previous| previous.auto_update), true),

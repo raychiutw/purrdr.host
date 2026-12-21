@@ -139,6 +139,7 @@ mod slash_list;
 mod ssh_pairing;
 mod subscription_limits;
 mod supervisor;
+mod tailscale_command;
 mod terminal_close_cases;
 mod test_targets;
 mod tool_display_name_cases;
