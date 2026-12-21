@@ -155,13 +155,9 @@ async fn relay(
                         Some(frame) => {
                             // 先進 model 再送給 app:app 收到畫面時，重播已經包含它。
                             // 歷史讀取中(herdr 的畫面是捲動後的 viewport)不外送;之後的重播帶的是還原後的真實畫面(#408)。
-                            match model.feed(&frame) {
-                                Fed::Hold => {
-                                    held = true;
-                                    last_seq = frame.seq;
-                                    continue;
-                                }
-                                _ => ServerMessage::PaneTerminalFrame(frame),
+                            match model.route(&stream_id, &mut held, &mut last_seq, frame) {
+                                Some(frame) => ServerMessage::PaneTerminalFrame(frame),
+                                None => continue,
                             }
                         }
                         None => continue,
@@ -256,6 +252,24 @@ impl ModelFeed {
             ended: models.subscribe_history_end(),
             models,
             target,
+        }
+    }
+
+    /// 一則 herdr 畫面該怎麼送給手機:`None` 不送(歷史讀取中被擋下);否則回要送的畫面。
+    /// `held` 表示這條串流有畫面被擋下過(手機少了差異),`last_seq` 是最後被擋下那則的 seq。
+    fn route(&self, stream_id: &str, held: &mut bool, last_seq: &mut i64, frame: PaneTerminalFrame) -> Option<PaneTerminalFrame> {
+        match self.feed(&frame) {
+            Fed::Hold => {
+                *held = true;
+                *last_seq = frame.seq;
+                None
+            }
+            Fed::Forward if *held => {
+                // 放行後第一則:手機少了被擋下的差異,這則差異接不上。model 已含它,改送完整畫面(seq 用這則的,單調不倒退)。
+                *held = false;
+                Some(self.resync_frame(stream_id, frame.seq).unwrap_or(frame))
+            }
+            _ => Some(frame),
         }
     }
 

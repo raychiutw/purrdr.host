@@ -646,6 +646,8 @@ struct Models {
     history_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
     /// 歷史讀取失敗後到什麼時候之前不再重試(避免每次重連都翻頁到逾時)。
     history_backoff: HashMap<String, tokio::time::Instant>,
+    /// 連續幾次頁面解析對不上(成功一次就清掉)。
+    history_mismatches: HashMap<String, u32>,
 }
 
 /// 一個 Pane 的歷史讀取階段(#408)。非 `Idle` 時 herdr 的畫面是捲動後的 viewport:model 照吃(差異鏈才會一致)但不推算捲出去的列,
@@ -779,6 +781,7 @@ impl TerminalModels {
         models.resync.remove(target);
         models.history.remove(target);
         models.history_backoff.remove(target);
+        models.history_mismatches.remove(target);
     }
 
     /// 釋放所有不在 `live`(snapshot 裡的 pane id 與 terminal id)的 model,但還有終端機串流開著的先留著
@@ -793,6 +796,7 @@ impl TerminalModels {
             history,
             history_locks,
             history_backoff,
+            history_mismatches,
         } = &mut *models;
         entries.retain(|target, _| live.contains(target) || streams.contains_key(target));
         resync.retain(|target| entries.contains_key(target));
@@ -800,6 +804,7 @@ impl TerminalModels {
         // 讀取還在進行(鎖被持有)時不收鎖:收了之後同一個 target 會有第二個讀取同時進行。
         history_locks.retain(|target, lock| entries.contains_key(target) || Arc::strong_count(lock) > 1);
         history_backoff.retain(|target, _| entries.contains_key(target));
+        history_mismatches.retain(|target, _| entries.contains_key(target));
     }
 
     /// 重組 `target` 的重播;沒有 model 時 None。
@@ -886,6 +891,21 @@ impl TerminalModels {
             .history_backoff
             .get(target)
             .is_some_and(|until| tokio::time::Instant::now() < *until)
+    }
+
+    /// 頁面解析對不上:回連續第幾次。
+    pub fn note_history_mismatch(&self, target: &str) -> u32 {
+        let mut models = self.lock();
+        let count = models.history_mismatches.entry(target.to_owned()).or_default();
+        *count += 1;
+        *count
+    }
+
+    /// 歷史讀取成功:清掉退避與連續失敗次數。
+    pub fn clear_history_backoff(&self, target: &str) {
+        let mut models = self.lock();
+        models.history_backoff.remove(target);
+        models.history_mismatches.remove(target);
     }
 
     /// 歷史讀取失敗:`delay` 之內不再嘗試。

@@ -22,7 +22,7 @@ use alacritty_terminal::term::cell::Cell;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use crate::herdr_client::HerdrClient;
+use crate::herdr_client::{HerdrClient, HerdrFailure};
 use crate::terminal_model::{TerminalModels, history_limit, parse_page, row_text};
 
 /// herdr 的捲動資訊(`pane.get` 的 `scroll`)。
@@ -33,13 +33,54 @@ pub struct ScrollInfo {
     pub viewport_rows: usize,
 }
 
+/// herdr 請求失敗。`permanent` 為真表示重試也不會好(herdr 不認得這個 method 或 id、回應格式不對);
+/// 連不上、逾時這類是暫時的。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScrollFailure {
+    pub message: String,
+    pub permanent: bool,
+}
+
+impl ScrollFailure {
+    pub fn transient(message: impl Into<String>) -> ScrollFailure {
+        ScrollFailure {
+            message: message.into(),
+            permanent: false,
+        }
+    }
+
+    pub fn permanent(message: impl Into<String>) -> ScrollFailure {
+        ScrollFailure {
+            message: message.into(),
+            permanent: true,
+        }
+    }
+}
+
+impl From<&str> for ScrollFailure {
+    fn from(message: &str) -> ScrollFailure {
+        ScrollFailure::transient(message)
+    }
+}
+
+impl From<&HerdrFailure> for ScrollFailure {
+    fn from(failure: &HerdrFailure) -> ScrollFailure {
+        // 連不上、逾時(herdr 沒在跑或忙碌)重試可能就好;herdr 回錯誤或回應格式不對(不支援、不認得這個 id)不會自己好。
+        let message = format!("{failure:?}");
+        match failure {
+            HerdrFailure::Unavailable(_) => ScrollFailure::transient(message),
+            HerdrFailure::Herdr { .. } | HerdrFailure::UnexpectedResponse(_) => ScrollFailure::permanent(message),
+        }
+    }
+}
+
 /// 讀 scrollback 用到的 herdr 操作。正式實作是 `HerdrClient`;測試用記憶體的假 Pane。
 pub trait ScrollApi: Send + Sync {
-    fn scroll_info(&self, pane: &str) -> impl Future<Output = Result<ScrollInfo, String>> + Send;
+    fn scroll_info(&self, pane: &str) -> impl Future<Output = Result<ScrollInfo, ScrollFailure>> + Send;
     /// `pane.scroll`:回捲動後(已夾進範圍)的資訊。
-    fn scroll_to(&self, pane: &str, offset: usize) -> impl Future<Output = Result<ScrollInfo, String>> + Send;
+    fn scroll_to(&self, pane: &str, offset: usize) -> impl Future<Output = Result<ScrollInfo, ScrollFailure>> + Send;
     /// `pane.read source=visible`:`ansi` 為 true 時保留樣式。
-    fn read_visible(&self, pane: &str, ansi: bool) -> impl Future<Output = Result<String, String>> + Send;
+    fn read_visible(&self, pane: &str, ansi: bool) -> impl Future<Output = Result<String, ScrollFailure>> + Send;
 }
 
 /// 為什麼沒有完整讀到 scrollback(歷史維持 model 原本累積的)。
@@ -48,7 +89,7 @@ pub enum Abandon {
     /// 沒有這個 target 的 model。
     NoModel,
     /// herdr 請求失敗(含不認得這個 id、不支援 `pane.scroll`)。
-    Herdr(String),
+    Herdr(ScrollFailure),
     /// 一頁解析出來的列數或寬度與 model 對不上(例如 Pane 寬度變了)。
     PageMismatch,
     /// 翻頁期間 scrollback 一直變長,補讀追不上。
@@ -89,12 +130,17 @@ const RESTORE_RETRY_DELAY: Duration = Duration::from_millis(50);
 /// 失敗後多久不再嘗試:herdr 不支援或頁面解析對不上這類不會自己好的失敗久一點,翻頁逾時這類可能是一時忙碌的短一點。
 const PERMANENT_BACKOFF: Duration = Duration::from_secs(300);
 const TRANSIENT_BACKOFF: Duration = Duration::from_secs(30);
+const SHORT_BACKOFF: Duration = Duration::from_secs(10);
 
-fn backoff_of(abandon: &Abandon) -> Option<Duration> {
+/// 失敗後的退避。只有確定不會自己好的(herdr 不認得 method 或 id、回應格式不對、頁面連續兩次對不上)才久;
+/// 連不上、逾時、翻頁期間被 resize、輸出追不上、讀取 task 異常結束都短。
+fn backoff_of(abandon: &Abandon, mismatches: u32) -> Option<Duration> {
     match abandon {
-        Abandon::Herdr(_) | Abandon::PageMismatch | Abandon::Resized => Some(PERMANENT_BACKOFF),
-        Abandon::OutputKeptArriving | Abandon::TimedOut => Some(TRANSIENT_BACKOFF),
-        Abandon::NoModel | Abandon::Aborted | Abandon::BackingOff => None,
+        Abandon::Herdr(failure) if failure.permanent => Some(PERMANENT_BACKOFF),
+        Abandon::PageMismatch if mismatches >= 2 => Some(PERMANENT_BACKOFF),
+        Abandon::Herdr(_) | Abandon::PageMismatch | Abandon::Resized | Abandon::OutputKeptArriving | Abandon::TimedOut => Some(TRANSIENT_BACKOFF),
+        Abandon::Aborted => Some(SHORT_BACKOFF),
+        Abandon::NoModel | Abandon::BackingOff => None,
     }
 }
 
@@ -104,9 +150,15 @@ fn backoff_of(abandon: &Abandon) -> Option<Duration> {
 /// 後來的等前一個做完再看 model 的歷史夠不夠長。失敗後一段時間內不再嘗試(`BackingOff`)。
 pub async fn ensure_history<A: ScrollApi + 'static>(api: Arc<A>, models: &TerminalModels, target: &str) -> HistoryOutcome {
     let (models, target) = (models.clone(), target.to_owned());
+    let (models_for_backoff, target_for_backoff) = (models.clone(), target.clone());
     match tokio::spawn(run(api, models, target)).await {
         Ok(outcome) => outcome,
-        Err(_) => HistoryOutcome::Abandoned(Abandon::Aborted),
+        Err(_) => {
+            // 讀取 task panic 或被終止:短暫不再嘗試,免得每次重連都再撞一次。
+            let target = target_for_backoff;
+            models_for_backoff.back_off_history(&target, SHORT_BACKOFF);
+            HistoryOutcome::Abandoned(Abandon::Aborted)
+        }
     }
 }
 
@@ -160,7 +212,7 @@ async fn run<A: ScrollApi + 'static>(api: Arc<A>, models: TerminalModels, target
     }
     let info = match api.scroll_info(&target).await {
         Ok(info) => info,
-        Err(message) => return fail(&models, &target, Abandon::Herdr(message)),
+        Err(failure) => return fail(&models, &target, Abandon::Herdr(failure)),
     };
     let wanted = info.max.min(history_limit(state.columns));
     if wanted == 0 || state.history_len >= wanted || info.viewport_rows == 0 {
@@ -199,7 +251,7 @@ async fn run<A: ScrollApi + 'static>(api: Arc<A>, models: TerminalModels, target
         match api.scroll_info(&target).await {
             Ok(now) if now.max == progress.max || rounds >= MAX_ROUNDS => break (Ok(progress.history(state.columns)), restored),
             Ok(_) => {}
-            Err(message) => break (Err(Abandon::Herdr(message)), restored),
+            Err(failure) => break (Err(Abandon::Herdr(failure)), restored),
         }
     };
     let (rows, abandon) = match result {
@@ -215,13 +267,21 @@ async fn run<A: ScrollApi + 'static>(api: Arc<A>, models: TerminalModels, target
     models.end_history_read(&target);
     match (abandon, installed) {
         (Some(abandon), _) => fail(&models, &target, abandon),
-        (None, true) => HistoryOutcome::Loaded(loaded),
+        (None, true) => {
+            models.clear_history_backoff(&target);
+            HistoryOutcome::Loaded(loaded)
+        }
         (None, false) => fail(&models, &target, Abandon::Resized),
     }
 }
 
 fn fail(models: &TerminalModels, target: &str, abandon: Abandon) -> HistoryOutcome {
-    if let Some(delay) = backoff_of(&abandon) {
+    let mismatches = if abandon == Abandon::PageMismatch {
+        models.note_history_mismatch(target)
+    } else {
+        0
+    };
+    if let Some(delay) = backoff_of(&abandon, mismatches) {
         models.back_off_history(target, delay);
     }
     HistoryOutcome::Abandoned(abandon)
@@ -292,7 +352,8 @@ impl Progress {
 ///
 /// 每頁以 `pane.scroll` 加 `pane.read` 取得。scrollback 只是變長時,已讀到的列位置不變;但新輸出在 scrollback 已滿時把最舊的列
 /// 擠掉(`max` 不變)、或兩個請求之間有輸出,頁界會偏移,光看數量看不出來,所以:相鄰兩頁重疊 [`OVERLAP`] 列、讀完後再讀一次
-/// 第一頁,**用內容比對**頁界;對不上就整個重來(有次數上限,超過放棄)。
+/// 第一頁,**用內容比對**頁界(限制:重疊的列全是空白、或內容完全相同(進度條)時比對不出偏移,最多錯位這幾列相同的內容,
+/// 不影響其餘列;最舊的列被擠掉則另由重讀第一頁抓);對不上就整個重來(有次數上限,超過放棄)。
 async fn read_pages<A: ScrollApi>(api: &A, target: &str, columns: usize, started: Instant, progress: &mut Progress) -> Result<(), Abandon> {
     let limit = history_limit(columns);
     'attempt: loop {
@@ -383,43 +444,43 @@ async fn settle<A: ScrollApi>(api: &A, models: &TerminalModels, target: &str) {
 }
 
 impl ScrollApi for HerdrClient {
-    async fn scroll_info(&self, pane: &str) -> Result<ScrollInfo, String> {
+    async fn scroll_info(&self, pane: &str) -> Result<ScrollInfo, ScrollFailure> {
         let result = self
             .request("pane.get", json!({"pane_id": pane}))
             .await
-            .map_err(|failure| format!("{failure:?}"))?;
+            .map_err(|failure| ScrollFailure::from(&failure))?;
         scroll_info_of(&result)
     }
 
-    async fn scroll_to(&self, pane: &str, offset: usize) -> Result<ScrollInfo, String> {
+    async fn scroll_to(&self, pane: &str, offset: usize) -> Result<ScrollInfo, ScrollFailure> {
         let result = self
             .request("pane.scroll", json!({"pane_id": pane, "offset_from_bottom": offset}))
             .await
-            .map_err(|failure| format!("{failure:?}"))?;
+            .map_err(|failure| ScrollFailure::from(&failure))?;
         scroll_info_of(&result)
     }
 
-    async fn read_visible(&self, pane: &str, ansi: bool) -> Result<String, String> {
+    async fn read_visible(&self, pane: &str, ansi: bool) -> Result<String, ScrollFailure> {
         let params = if ansi {
             json!({"pane_id": pane, "source": "visible", "format": "ansi", "strip_ansi": false})
         } else {
             json!({"pane_id": pane, "source": "visible", "format": "text"})
         };
-        let result = self.request("pane.read", params).await.map_err(|failure| format!("{failure:?}"))?;
+        let result = self.request("pane.read", params).await.map_err(|failure| ScrollFailure::from(&failure))?;
         result["read"]["text"]
             .as_str()
             .map(str::to_owned)
-            .ok_or_else(|| "pane.read returned no text".to_owned())
+            .ok_or_else(|| ScrollFailure::permanent("pane.read returned no text"))
     }
 }
 
 /// `pane_info` 回應裡的 `pane.scroll`。
-fn scroll_info_of(result: &Value) -> Result<ScrollInfo, String> {
+fn scroll_info_of(result: &Value) -> Result<ScrollInfo, ScrollFailure> {
     let scroll = &result["pane"]["scroll"];
     let number = |key: &str| scroll[key].as_u64().and_then(|value| usize::try_from(value).ok());
     match (number("offset_from_bottom"), number("max_offset_from_bottom"), number("viewport_rows")) {
         (Some(offset), Some(max), Some(viewport_rows)) => Ok(ScrollInfo { offset, max, viewport_rows }),
-        _ => Err("pane info has no scroll".to_owned()),
+        _ => Err(ScrollFailure::permanent("pane info has no scroll")),
     }
 }
 
@@ -479,6 +540,8 @@ mod tests {
         /// offset 0 的 `scroll_to`(還原)還要失敗幾次。
         restore_failures: usize,
         restore_attempts: usize,
+        /// 設了就讓 `scroll_info` 失敗(模擬 herdr 連不上或不支援)。
+        info_error: Option<ScrollFailure>,
     }
 
     struct FakePane {
@@ -547,11 +610,15 @@ mod tests {
     }
 
     impl ScrollApi for FakePane {
-        async fn scroll_info(&self, _pane: &str) -> Result<ScrollInfo, String> {
-            Ok(Self::info(&self.state.lock().unwrap()))
+        async fn scroll_info(&self, _pane: &str) -> Result<ScrollInfo, ScrollFailure> {
+            let state = self.state.lock().unwrap();
+            if let Some(failure) = &state.info_error {
+                return Err(failure.clone());
+            }
+            Ok(Self::info(&state))
         }
 
-        async fn scroll_to(&self, _pane: &str, offset: usize) -> Result<ScrollInfo, String> {
+        async fn scroll_to(&self, _pane: &str, offset: usize) -> Result<ScrollInfo, ScrollFailure> {
             let (info, defer) = {
                 let mut state = self.state.lock().unwrap();
                 state.scroll_calls += 1;
@@ -587,7 +654,7 @@ mod tests {
             Ok(info)
         }
 
-        async fn read_visible(&self, _pane: &str, ansi: bool) -> Result<String, String> {
+        async fn read_visible(&self, _pane: &str, ansi: bool) -> Result<String, ScrollFailure> {
             let gate = {
                 let mut state = self.state.lock().unwrap();
                 if ansi {
@@ -980,6 +1047,108 @@ mod tests {
         let (lines, history) = replayed(&models);
         assert_eq!(history, 288);
         assert_eq!(lines, expected(6..=305));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_herdr_that_is_unreachable_or_times_out_is_retried_after_a_short_backoff() {
+        let (models, pane) = setup(300);
+        pane.state.lock().unwrap().info_error = Some(ScrollFailure::transient("herdr 逾時"));
+        let first = ensure_history(pane.clone(), &models, TARGET).await;
+        assert!(matches!(first, HistoryOutcome::Abandoned(Abandon::Herdr(_))), "{first:?}");
+        pane.state.lock().unwrap().info_error = None;
+        assert_eq!(
+            ensure_history(pane.clone(), &models, TARGET).await,
+            HistoryOutcome::Abandoned(Abandon::BackingOff)
+        );
+
+        tokio::time::advance(Duration::from_secs(31)).await;
+
+        assert_eq!(ensure_history(pane.clone(), &models, TARGET).await, HistoryOutcome::Loaded(288));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_herdr_that_cannot_do_this_backs_off_for_a_long_time() {
+        let (models, pane) = setup(300);
+        pane.state.lock().unwrap().info_error = Some(ScrollFailure::permanent("unknown variant `pane.scroll`"));
+        ensure_history(pane.clone(), &models, TARGET).await;
+        pane.state.lock().unwrap().info_error = None;
+
+        tokio::time::advance(Duration::from_secs(31)).await;
+        assert_eq!(
+            ensure_history(pane.clone(), &models, TARGET).await,
+            HistoryOutcome::Abandoned(Abandon::BackingOff)
+        );
+        tokio::time::advance(Duration::from_secs(300)).await;
+
+        assert_eq!(ensure_history(pane.clone(), &models, TARGET).await, HistoryOutcome::Loaded(288));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_resize_during_the_read_is_retried_after_a_short_backoff() {
+        let (models, pane) = setup(300);
+        pane.state.lock().unwrap().resize_at_read = Some(3);
+        assert_eq!(ensure_history(pane.clone(), &models, TARGET).await, HistoryOutcome::Abandoned(Abandon::Resized));
+
+        tokio::time::advance(Duration::from_secs(31)).await;
+
+        assert!(!matches!(
+            ensure_history(pane.clone(), &models, TARGET).await,
+            HistoryOutcome::Abandoned(Abandon::BackingOff)
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pages_that_keep_not_parsing_back_off_longer_each_time_and_a_success_resets_it() {
+        let (models, pane) = setup(300);
+        pane.state.lock().unwrap().bad_pages = true;
+        // 第一次對不上:可能只是一時,30 秒後再試。
+        assert_eq!(
+            ensure_history(pane.clone(), &models, TARGET).await,
+            HistoryOutcome::Abandoned(Abandon::PageMismatch)
+        );
+        tokio::time::advance(Duration::from_secs(31)).await;
+        // 連續第二次:確定對不上,退避 5 分鐘。
+        assert_eq!(
+            ensure_history(pane.clone(), &models, TARGET).await,
+            HistoryOutcome::Abandoned(Abandon::PageMismatch)
+        );
+        tokio::time::advance(Duration::from_secs(31)).await;
+        assert_eq!(
+            ensure_history(pane.clone(), &models, TARGET).await,
+            HistoryOutcome::Abandoned(Abandon::BackingOff)
+        );
+        tokio::time::advance(Duration::from_secs(300)).await;
+        pane.state.lock().unwrap().bad_pages = false;
+        assert_eq!(ensure_history(pane.clone(), &models, TARGET).await, HistoryOutcome::Loaded(288));
+
+        // 成功後清掉:之後又對不上,仍從 30 秒開始。
+        {
+            let mut state = pane.state.lock().unwrap();
+            FakePane::append(&mut state, 20);
+            state.bad_pages = true;
+        }
+        assert_eq!(
+            ensure_history(pane.clone(), &models, TARGET).await,
+            HistoryOutcome::Abandoned(Abandon::PageMismatch)
+        );
+        tokio::time::advance(Duration::from_secs(31)).await;
+        assert_eq!(
+            ensure_history(pane.clone(), &models, TARGET).await,
+            HistoryOutcome::Abandoned(Abandon::PageMismatch)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_panicking_read_backs_off_briefly() {
+        let (models, pane) = setup(300);
+        pane.state.lock().unwrap().panic_at_read = Some(3);
+        assert_eq!(ensure_history(pane.clone(), &models, TARGET).await, HistoryOutcome::Abandoned(Abandon::Aborted));
+        wait_until_idle(&models).await;
+
+        assert_eq!(
+            ensure_history(pane.clone(), &models, TARGET).await,
+            HistoryOutcome::Abandoned(Abandon::BackingOff)
+        );
     }
 
     async fn wait_until_idle(models: &TerminalModels) {
