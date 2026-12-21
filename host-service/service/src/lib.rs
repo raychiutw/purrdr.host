@@ -84,6 +84,7 @@ pub mod host_path_mentions;
 mod host_policy;
 mod host_probe;
 mod http;
+pub mod https;
 pub mod install;
 mod interpretation_diagnostics;
 mod launch_options;
@@ -210,6 +211,8 @@ pub struct HostServiceConfig {
     pub agent_setup: Option<std::sync::Arc<dyn agent_setup::AgentSetupExecutor>>,
     /// 背景工作的完成訊號(#354):觀察者、用量通知、登入 Shell、連線結束都在這裡記完成;測試用它等「做完了」再斷言。
     pub work_signal: work_signal::WorkSignal,
+    /// TLS 對外監聽(ADR-0036)的綁定位址與重讀間隔;測試綁回送位址。
+    pub https: https::HttpsOptions,
 }
 
 /// 預設埠(127.0.0.1 上)。
@@ -279,6 +282,7 @@ impl HostServiceConfig {
             relay: relay::RelayRuntime::default(),
             agent_setup: None,
             work_signal: work_signal::WorkSignal::default(),
+            https: https::HttpsOptions::default(),
         })
     }
 }
@@ -305,6 +309,9 @@ pub struct RunningHostService {
     approval_sweeper: tokio::task::JoinHandle<()>,
     /// 中繼模式的監督者(有設定 `relay` 才有)。
     relay_task: Option<tokio::task::JoinHandle<()>>,
+    /// TLS 對外監聽的重讀 task 與目前綁定的位址。
+    https_task: tokio::task::JoinHandle<()>,
+    https_listening: tokio::sync::watch::Receiver<Vec<SocketAddr>>,
     /// 連線共用的依賴(記憶體通道接進來時用)。
     context: http::ServiceContext,
     work_signal: work_signal::WorkSignal,
@@ -314,6 +321,18 @@ impl RunningHostService {
     /// 背景工作的完成訊號(#354);測試等它再斷言「沒有送出」。
     pub fn work_signal(&self) -> work_signal::WorkSignal {
         self.work_signal.clone()
+    }
+
+    /// TLS 對外監聽目前綁定的位址;沒有設定時是空的。
+    pub fn https_addresses(&self) -> Vec<SocketAddr> {
+        self.https_listening.borrow().clone()
+    }
+
+    /// 等到 TLS 對外監聽有綁定位址(測試用)。
+    pub async fn wait_for_https_listener(&self) -> Vec<SocketAddr> {
+        let mut listening = self.https_listening.clone();
+        let bound = listening.wait_for(|addresses| !addresses.is_empty()).await.expect("監聽 task 還在");
+        bound.clone()
     }
 
     /// 實際綁定的位址。
@@ -348,6 +367,7 @@ impl Drop for RunningHostService {
     fn drop(&mut self) {
         self.accept_loop.abort();
         self.approval_sweeper.abort();
+        self.https_task.abort();
         if let Some(relay_task) = &self.relay_task {
             relay_task.abort();
         }
@@ -550,6 +570,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         context.relay.spawn_with_pairing(runtime.backend, handshake, accept, pair, log.clone())
     });
     let codex_requests = codex_requests::spawn(&context);
+    let (https_task, https_listening) = https::listener::spawn(context.clone(), config.https);
     let router = http::router(context.clone());
     let accept_log = log;
     let accept_loop = tokio::spawn(async move {
@@ -568,6 +589,8 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         codex_requests,
         approval_sweeper,
         relay_task,
+        https_task,
+        https_listening,
         context,
         work_signal: config.work_signal,
     })

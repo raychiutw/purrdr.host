@@ -9,7 +9,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use purrdr_host_service::relay::pairing_wire::{
     DecodeError, FailureReason, PairingRequest, PairingStatus, PairingThrottle, decode_request, decode_status, encode_request, encode_status, host_fingerprint,
-    invitation_suffix, pair_link,
+    invitation_suffix, pair_link, pair_link_with_tls,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -25,6 +25,9 @@ const CODE: &str = "K7QM-2XPA";
 const RELAY_URL: &str = "https://purrdr-relay.example.workers.dev";
 const RELAY_URL_ENCODED: &str = "https%3A%2F%2Fpurrdr-relay.example.workers.dev";
 const PAIRING_APP_KEY: &str = "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf202122232425262728292a2b2c2d2e2f";
+/// 範例主機 TLS 公鑰(SPKI)的 SHA-256:`tf` 參數是這 32 bytes 的 base64url(無填充,43 字元)。
+const TLS_SPKI_SHA256: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+const TLS_ADDRESS: &str = "https://203.0.113.5:47821";
 const APP_KEY: &str = "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf303132333435363738393a3b3c3d3e3f";
 
 fn hex(bytes: &[u8]) -> String {
@@ -83,6 +86,21 @@ fn qr_cases() -> Value {
     );
     assert_eq!(invitation_suffix("", "", "", ""), "", "沒有中繼就不加任何欄位");
     assert_eq!(invitation_suffix(&key_hash, &fingerprint, RELAY_URL, ""), "", "四個欄位一起出現或一起省略");
+    // TLS 指紋(ADR-0036):接在所有欄位最後,只在對外 TLS 監聽(自簽憑證)時帶;沒有就與加欄位之前逐字相同。
+    let tls_fingerprint = URL_SAFE_NO_PAD.encode(unhex(TLS_SPKI_SHA256));
+    let tls = pair_link_with_tls("purrdr", TLS_ADDRESS, CODE, None, Some(&tls_fingerprint));
+    assert_eq!(
+        tls,
+        format!("purrdr://pair?address=https%3A%2F%2F203.0.113.5%3A47821&code={CODE}&tf={tls_fingerprint}")
+    );
+    let tls_relay = pair_link_with_tls("purrdr", ADDRESS, CODE, Some((&key_hash, &fingerprint, RELAY_URL, PAIRING_APP_KEY)), Some(&tls_fingerprint));
+    assert_eq!(tls_relay, format!("{compact}&tf={tls_fingerprint}"));
+    assert_eq!(pair_link_with_tls("purrdr", ADDRESS, CODE, None, None), base, "沒有指紋:與加欄位之前逐字相同");
+    assert_eq!(
+        pair_link_with_tls("purrdr", ADDRESS, CODE, None, Some("not-a-fingerprint")),
+        base,
+        "指紋不是 43 字元的 base64url:不帶"
+    );
     json!({
         "parameters": {
             "relay_key_hash": "選填:中繼配對金鑰(64 位小寫 hex = 32 bytes)的 SHA-256,小寫 hex,64 字元;與 relay.status 的 key_hash 同一個值",
@@ -90,6 +108,7 @@ fn qr_cases() -> Value {
             "relay_url": "選填:中繼服務網址(https://<網域>[:<埠>],百分比編碼);主機連線與 app 連線都用它",
             "pairing_app_key": "選填:配對用 app 金鑰(64 位小寫 hex = 32 bytes),app 以它進房間只能送配對請求(種類 11)、收配對狀態(種類 12),跟配對碼一起 5 分鐘作廢;relay_key_hash 同時是房間 id",
             "compact": "精簡格式(links.relay_enabled_compact,QR 較小,主機 0.26.0-beta.83 起送這個):rk=relay_key_hash、hf=host_fingerprint、ak=pairing_app_key 各是 32 bytes 的 base64url(無填充,43 字元,尾端位元必須是 0),ru=relay_url 省略 https://;address 的 : 與 / 不百分比編碼。app 兩種格式都收",
+            "tf": "選填:主機 TLS 公鑰(SubjectPublicKeyInfo DER)的 SHA-256,32 bytes 的 base64url(無填充,43 字元);對外 TLS 監聽(自簽憑證,ADR-0036)時帶,app 以它釘選 TLS 公鑰、不經系統 CA;沒有就用系統 CA。位於其他欄位最後,與中繼欄位各自獨立(可單獨出現、可和精簡格式並存)",
             "rule": "四個欄位一起出現或一起省略;主機啟用中繼才帶;位於既有的 address、code 之後;只增不改"
         },
         "inputs": {
@@ -101,11 +120,15 @@ fn qr_cases() -> Value {
             "host_fingerprint": fingerprint,
             "relay_url": RELAY_URL,
             "pairing_app_key": PAIRING_APP_KEY,
+            "tls_spki_sha256": TLS_SPKI_SHA256,
+            "tls_address": TLS_ADDRESS,
         },
         "links": {
             "relay_disabled": base,
             "relay_enabled": with_relay,
             "relay_enabled_compact": compact,
+            "tls": tls,
+            "tls_relay_compact": tls_relay,
         },
     })
 }

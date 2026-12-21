@@ -337,3 +337,38 @@ fn pair_wait_keeps_an_error_on_screen_until_enter() {
     pair.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
     assert!(!pair.wait().unwrap().success());
 }
+
+fn printed_link(output: &str) -> String {
+    output.lines().find_map(|line| line.trim().strip_prefix("Link:")).expect("有印出連結").trim().to_owned()
+}
+
+#[test]
+fn pair_carries_the_tls_fingerprint_of_the_tls_listener() {
+    let state_directory = tempfile::tempdir().unwrap();
+    purrdr_host_service::https::set(state_directory.path(), "https://203.0.113.5:47821", 0).unwrap();
+    let fingerprint = purrdr_host_service::https::tls_fingerprint(state_directory.path()).unwrap().unwrap();
+
+    let output = run("pair", state_directory.path()).unwrap();
+
+    assert!(printed_link(&output).ends_with(&format!("&tf={fingerprint}")), "{output}");
+}
+
+#[test]
+fn pair_leaves_the_tls_fingerprint_out_for_an_address_the_tls_listener_does_not_serve() {
+    let state_directory = tempfile::tempdir().unwrap();
+    purrdr_host_service::https::set(state_directory.path(), "https://203.0.113.5:47821", 0).unwrap();
+
+    let output = run(&format!("pair --address {ADDRESS}"), state_directory.path()).unwrap();
+
+    assert!(!printed_link(&output).contains("tf="), "{output}");
+}
+
+#[test]
+fn pair_has_no_tls_fingerprint_without_an_https_setting() {
+    let state_directory = tempfile::tempdir().unwrap();
+    std::fs::write(state_directory.path().join("config.json"), json!({"https_address": ADDRESS}).to_string()).unwrap();
+
+    let output = run("pair", state_directory.path()).unwrap();
+
+    assert!(!printed_link(&output).contains("tf="), "{output}");
+}

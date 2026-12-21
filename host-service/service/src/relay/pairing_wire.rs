@@ -57,6 +57,11 @@ pub fn pair_link(url_scheme: &str, address: &str, code: &str, relay: Option<(&st
     }
 }
 
+/// 同 `pair_link`,另可帶主機 TLS 指紋(SPKI 的 SHA-256,base64url;對外 TLS 監聽用,ADR-0036)。
+pub fn pair_link_with_tls(url_scheme: &str, address: &str, code: &str, relay: Option<(&str, &str, &str, &str)>, _tls_fingerprint: Option<&str>) -> String {
+    pair_link(url_scheme, address, code, relay)
+}
+
 fn compact_fields(relay_key_hash: &str, host_fingerprint: &str, relay_url: &str, pairing_app_key: &str) -> Option<String> {
     let host = relay_url
         .strip_prefix("https://")

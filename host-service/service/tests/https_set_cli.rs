@@ -1,0 +1,145 @@
+//! 以真實的執行檔跑 `purrdr https set <位址>`(raychiutw/purrdr.host#421、ADR-0036):
+//! 位址格式檢查、金鑰與紀錄、寫入 HTTPS 位址、私鑰檔權限。
+
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+use serde_json::{Value, json};
+
+const BINARY: &str = env!("CARGO_BIN_EXE_purrdr-host-service");
+
+/// 家目錄與狀態資料夾都指到暫存資料夾:萬一誤啟動服務也不碰真的家目錄。
+fn run(arguments: &[&str], home: &Path) -> Output {
+    Command::new(BINARY)
+        .args(arguments)
+        .args(["--state-dir", &home.join("state").to_string_lossy()])
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+fn state(home: &Path) -> std::path::PathBuf {
+    home.join("state")
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn config(home: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(state(home).join("config.json")).unwrap()).unwrap()
+}
+
+fn record(home: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(state(home).join("https.json")).unwrap()).unwrap()
+}
+
+fn files_in_state(home: &Path) -> Vec<String> {
+    std::fs::read_dir(state(home))
+        .map(|entries| entries.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect())
+        .unwrap_or_default()
+}
+
+#[test]
+fn set_writes_the_address_a_record_with_the_default_port_and_a_key() {
+    let home = tempfile::tempdir().unwrap();
+
+    let output = run(&["https", "set", "https://203.0.113.5:47821"], home.path());
+
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(config(home.path())["https_address"], "https://203.0.113.5:47821");
+    let record = record(home.path());
+    assert_eq!(record["listen_port"], 47821);
+    assert_eq!(record["public_ca"], false);
+    assert_eq!(record["https_address"], "https://203.0.113.5:47821", "off 比對用:config.json 裡該是這個值才清");
+    let fingerprint = purrdr_host_service::https::tls_fingerprint(&state(home.path())).unwrap().expect("有 TLS 指紋");
+    assert_eq!(fingerprint.len(), 43, "SHA-256 的 base64url(無填充)");
+    let printed = text(&output.stdout);
+    assert!(printed.contains(&fingerprint), "{printed}");
+    assert!(printed.contains("47821"), "要提醒開哪個埠:{printed}");
+}
+
+#[test]
+fn set_without_a_scheme_means_https_and_keeps_the_other_config_fields() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(state(home.path())).unwrap();
+    std::fs::write(state(home.path()).join("config.json"), json!({"other": 7}).to_string()).unwrap();
+
+    let output = run(&["https", "set", "host.example.com:8443"], home.path());
+
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(config(home.path())["https_address"], "https://host.example.com:8443");
+    assert_eq!(config(home.path())["other"], 7);
+}
+
+#[test]
+fn set_accepts_a_bracketed_ipv6_address_with_a_port() {
+    let home = tempfile::tempdir().unwrap();
+
+    let output = run(&["https", "set", "https://[2001:db8::1]:8443"], home.path());
+
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(config(home.path())["https_address"], "https://[2001:db8::1]:8443");
+}
+
+#[test]
+fn a_badly_formed_address_fails_and_changes_nothing() {
+    for address in [
+        "http://host.example.com",
+        "ftp://host.example.com",
+        "https://host.example.com/path",
+        "https://host.example.com/",
+        "https://host.example.com?x=1",
+        "https://host.example.com#frag",
+        "https://host.example.com:0",
+        "https://host.example.com:70000",
+        "https://host.example.com:abc",
+        "https://user@host.example.com",
+        "https://",
+        "https://bad host",
+        "https://::1",
+        "https://[::1",
+        "",
+    ] {
+        let home = tempfile::tempdir().unwrap();
+
+        let output = run(&["https", "set", address], home.path());
+
+        assert!(!output.status.success(), "{address:?} 應該失敗");
+        assert!(!text(&output.stderr).is_empty(), "{address:?} 要有說明");
+        assert!(files_in_state(home.path()).is_empty(), "{address:?} 不該改任何東西:{:?}", files_in_state(home.path()));
+    }
+}
+
+#[test]
+fn setting_again_keeps_the_key_and_a_failed_set_keeps_the_previous_address() {
+    let home = tempfile::tempdir().unwrap();
+    run(&["https", "set", "https://203.0.113.5"], home.path());
+    let first = purrdr_host_service::https::tls_fingerprint(&state(home.path())).unwrap();
+
+    let failed = run(&["https", "set", "http://nope"], home.path());
+    assert!(!failed.status.success());
+    assert_eq!(config(home.path())["https_address"], "https://203.0.113.5");
+
+    run(&["https", "set", "https://198.51.100.7:9000"], home.path());
+    assert_eq!(config(home.path())["https_address"], "https://198.51.100.7:9000");
+    assert_eq!(purrdr_host_service::https::tls_fingerprint(&state(home.path())).unwrap(), first, "換位址不換金鑰");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_private_key_file_is_readable_only_by_the_owner() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    run(&["https", "set", "https://203.0.113.5"], home.path());
+
+    let keys: Vec<_> = files_in_state(home.path()).into_iter().filter(|name| name.contains("key")).collect();
+
+    assert!(!keys.is_empty(), "要有私鑰檔");
+    for key in keys {
+        let mode = std::fs::metadata(state(home.path()).join(&key)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{key} 權限是 {mode:o}");
+    }
+}

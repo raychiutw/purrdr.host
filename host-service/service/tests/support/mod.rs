@@ -1127,6 +1127,7 @@ async fn start_service_with_codex_live(
         relay,
         agent_setup: None,
         work_signal: Default::default(),
+        https: Default::default(),
     })
     .await
     .expect("啟動主機服務");
@@ -1301,6 +1302,7 @@ async fn start_agent_setup_service(
         relay: purrdr_host_service::relay::RelayRuntime::default(),
         agent_setup: Some(executor),
         work_signal: Default::default(),
+        https: Default::default(),
     })
     .await
     .expect("啟動主機服務");
@@ -1313,6 +1315,49 @@ async fn start_agent_setup_service(
         service,
         state_path,
         _state_root: state_root,
+        device_token,
+    }
+}
+
+/// TLS 對外監聽的測試:綁回送位址、設定檔重讀間隔縮短;沿用既有的狀態資料夾(模擬重啟)。
+pub async fn start_service_with_https(herdr_socket: HerdrSocket, state_path: PathBuf) -> TestHostService {
+    let service = purrdr_host_service::start(HostServiceConfig {
+        port: 0,
+        herdr_socket,
+        herdr_cli: HerdrCli::search(None),
+        state_directory: state_path.clone(),
+        heartbeat: Heartbeat::default(),
+        transcripts: TranscriptEnvironment::default(),
+        temporary_directory: None,
+        service_management: None,
+        observer: None,
+        codex_cli: UsageClis::none().codex,
+        claude_cli: UsageClis::none().claude,
+        antigravity_models: AntigravityModels::at_path(PathBuf::from("purrdr-test-no-such-agy"), Vec::new()),
+        approval_wait: purrdr_host_service::agent_requests::DEFAULT_WAIT,
+        question_confirmation_wait: purrdr_host_service::agent_requests::DEFAULT_CONFIRMATION_WAIT,
+        login_shell: LoginShellOptions::default(),
+        approval_push: ApprovalPush::default(),
+        codex_live: CodexLiveOptions::default(),
+        relay: purrdr_host_service::relay::RelayRuntime::default(),
+        agent_setup: None,
+        work_signal: Default::default(),
+        https: purrdr_host_service::https::HttpsOptions {
+            bind: vec![std::net::Ipv4Addr::LOCALHOST.into()],
+            reload_interval: Duration::from_millis(50),
+        },
+    })
+    .await
+    .expect("啟動主機服務");
+    let code = DeviceStore::new(&state_path).create_pairing_code(false, SystemTime::now()).unwrap().code;
+    let device_token = DeviceStore::new(&state_path)
+        .redeem_pairing_code(&code, "測試裝置", SystemTime::now())
+        .unwrap()
+        .device_token;
+    TestHostService {
+        service,
+        state_path,
+        _state_root: tempfile::tempdir().unwrap(),
         device_token,
     }
 }

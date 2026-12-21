@@ -51,6 +51,9 @@ ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 # tls／rustls-ring:中繼模式(#219)主機服務當 WebSocket client 連中繼服務的 wss://(rustls 與 ring 已在相依樹內)。
 yawc = { version = "0.5.0", default-features = false, features = ["axum", "zlib", "tls", "rustls-ring"] }
 zip = { version = "9.7.3", default-features = false, features = ["deflate-flate2"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "ring", "pem"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 
 [target.'cfg(unix)'.dependencies]
 # 主機取檔開檔的 O_NOFOLLOW、O_NONBLOCK。
