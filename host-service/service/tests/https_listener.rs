@@ -320,3 +320,41 @@ async fn setting_the_address_while_the_service_runs_starts_the_listener() {
     let (status, _) = https_request(address, &fingerprint(started.state.path()), "GET", "/v1/pair/status", "", None).await;
     assert_eq!(status, 401, "未驗證的請求走到路由:沒有權杖是 401");
 }
+
+#[tokio::test]
+async fn rotating_the_key_switches_the_running_listener_without_a_restart() {
+    let started = start(true).await;
+    let address = started.service.service.wait_for_https_listener().await[0];
+    let old_fingerprint = fingerprint(started.state.path());
+
+    let outcome = purrdr_host_service::https::rotate(started.state.path()).unwrap();
+
+    assert_ne!(outcome.fingerprint, old_fingerprint);
+    let switched = async {
+        loop {
+            if connect(address, &outcome.fingerprint).await.is_ok() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), switched)
+        .await
+        .expect("新指紋的用戶端要連得上");
+    assert!(connect(address, &old_fingerprint).await.is_err(), "舊指紋的用戶端要失敗");
+}
+
+#[tokio::test]
+async fn turning_https_off_while_the_service_runs_stops_the_listener() {
+    let started = start(true).await;
+    started.service.service.wait_for_https_listener().await;
+
+    purrdr_host_service::https::off(started.state.path()).unwrap();
+
+    let stopped = async {
+        while !started.service.service.https_addresses().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), stopped).await.expect("監聽要停");
+}

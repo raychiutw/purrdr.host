@@ -216,3 +216,13 @@ pub(crate) fn pinned_fingerprint(state_directory: &Path, address: &str) -> Resul
         _ => Ok(None),
     }
 }
+
+/// 換新私鑰,執行中的服務下個輪詢週期就換用(尚未實作)。
+pub fn rotate(_state_directory: &Path) -> Result<SetOutcome, String> {
+    Err("not implemented".to_owned())
+}
+
+/// 關閉 TLS 監聽並清掉自己寫的 HTTPS 位址(尚未實作)。
+pub fn off(_state_directory: &Path) -> Result<(), String> {
+    Err("not implemented".to_owned())
+}
