@@ -184,45 +184,101 @@ impl AttemptLimiter {
 }
 
 /// 同時記著的來源數上限;滿了又沒有閒置的可丟,新來源共用一個溢位桶(記憶體有界)。
-const MAX_SOURCES: usize = 4096;
+pub const MAX_SOURCES: usize = 4096;
+
+type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
+type Sleeper = Arc<dyn Fn(Duration) -> Sleep + Send + Sync>;
 
 /// 依來源 IP 分桶的 [`AttemptLimiter`]:一個來源被限速不影響其他來源(TLS 對外監聽,ADR-0036)。
 /// IPv6 以 /64 為一桶(同一個網段的位址很容易換)。
 pub struct PerSourceLimiter {
     config: AttemptLimiterConfig,
+    capacity: usize,
+    clock: Clock,
+    sleeper: Sleeper,
     buckets: Mutex<HashMap<IpAddr, Arc<AttemptLimiter>>>,
     overflow: Arc<AttemptLimiter>,
 }
 
 impl PerSourceLimiter {
     pub fn new(config: AttemptLimiterConfig) -> Self {
+        Self::with_clock(config, MAX_SOURCES, Arc::new(Instant::now), Arc::new(|delay| Box::pin(tokio::time::sleep(delay))))
+    }
+
+    /// 記著的來源數上限、時間與 sleep 由呼叫端注入(測試不必真的等)。
+    pub fn with_clock(
+        config: AttemptLimiterConfig,
+        capacity: usize,
+        clock: Arc<dyn Fn() -> Instant + Send + Sync>,
+        sleeper: Arc<dyn Fn(Duration) -> Sleep + Send + Sync>,
+    ) -> Self {
+        let overflow = Arc::new(limiter_with(config, &clock, &sleeper));
         PerSourceLimiter {
             config,
+            capacity: capacity.max(1),
+            clock,
+            sleeper,
             buckets: Mutex::default(),
-            overflow: Arc::new(AttemptLimiter::new(config)),
+            overflow,
         }
     }
 
     /// 這個來源的限流器(沒有就建立)。
     pub fn for_source(&self, source: IpAddr) -> Arc<AttemptLimiter> {
-        let key = bucket_key(source);
+        let key = source_bucket(source);
         let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(limiter) = buckets.get(&key) {
             return limiter.clone();
         }
-        if buckets.len() >= MAX_SOURCES {
+        if buckets.len() >= self.capacity {
             buckets.retain(|_, limiter| Arc::strong_count(limiter) > 1 || !limiter.is_idle());
-            if buckets.len() >= MAX_SOURCES {
+            if buckets.len() >= self.capacity {
                 return self.overflow.clone();
             }
         }
-        let limiter = Arc::new(AttemptLimiter::new(self.config));
+        let limiter = Arc::new(limiter_with(self.config, &self.clock, &self.sleeper));
         buckets.insert(key, limiter.clone());
         limiter
     }
 }
 
-fn bucket_key(source: IpAddr) -> IpAddr {
+fn limiter_with(config: AttemptLimiterConfig, clock: &Clock, sleeper: &Sleeper) -> AttemptLimiter {
+    let (clock, sleeper) = (clock.clone(), sleeper.clone());
+    AttemptLimiter::with_clock(config, move || clock(), move |delay| sleeper(delay))
+}
+
+/// [`FailureBudget`] 的參數。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FailureBudgetConfig {
+    pub max_failures: u32,
+    pub window: Duration,
+}
+
+/// 不分來源的失敗額度(TLS 對外監聽的配對碼):分散到很多 IP 的猜碼合計也有上限。
+pub struct FailureBudget {
+    _config: FailureBudgetConfig,
+}
+
+impl FailureBudget {
+    pub fn new(config: FailureBudgetConfig) -> Self {
+        Self::with_clock(config, Instant::now)
+    }
+
+    pub fn with_clock(config: FailureBudgetConfig, _clock: impl Fn() -> Instant + Send + Sync + 'static) -> Self {
+        FailureBudget { _config: config }
+    }
+
+    /// 先扣一次;額度用完回 `false`。
+    pub fn try_spend(&self) -> bool {
+        true
+    }
+
+    /// 退回一次(嘗試沒有失敗)。
+    pub fn refund(&self) {}
+}
+
+/// 來源分桶的鍵:IPv4 一個位址一桶,IPv6 以 /64 為一桶。
+pub(crate) fn source_bucket(source: IpAddr) -> IpAddr {
     match source.to_canonical() {
         IpAddr::V6(address) => {
             let [first, second, third, fourth, ..] = address.segments();

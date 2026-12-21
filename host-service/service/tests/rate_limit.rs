@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use purrdr_host_service::rate_limit::{Admission, AttemptLimiter, AttemptLimiterConfig, EventThrottle, Throttled};
+use purrdr_host_service::rate_limit::{
+    Admission, AttemptLimiter, AttemptLimiterConfig, EventThrottle, FailureBudget, FailureBudgetConfig, PerSourceLimiter, Throttled,
+};
 use serde_json::Value;
 use support::{FakeHerdr, http_request, recorded, start_service};
 use tokio::sync::Semaphore;
@@ -54,6 +56,31 @@ impl FakeClock {
                 Box::pin(std::future::ready(()))
             },
         )
+    }
+}
+
+impl FakeClock {
+    fn now(&self) -> Instant {
+        self.base + *self.elapsed.lock().unwrap()
+    }
+
+    fn per_source(&self, config: AttemptLimiterConfig, capacity: usize) -> PerSourceLimiter {
+        let (clock, sleeper) = (self.clone(), self.clone());
+        PerSourceLimiter::with_clock(
+            config,
+            capacity,
+            Arc::new(move || clock.now()),
+            Arc::new(move |delay| {
+                sleeper.delays.lock().unwrap().push(delay);
+                sleeper.advance(delay);
+                Box::pin(std::future::ready(()))
+            }),
+        )
+    }
+
+    fn failure_budget(&self, config: FailureBudgetConfig) -> FailureBudget {
+        let clock = self.clone();
+        FailureBudget::with_clock(config, move || clock.now())
     }
 }
 
@@ -290,4 +317,71 @@ async fn a_valid_poll_with_nothing_to_expire_does_not_rewrite_the_device_file() 
     }
 
     assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), modified, "沒有要作廢的就不該重寫裝置檔");
+}
+
+// ---- TLS 對外監聽的依來源限速與全域配對碼額度(#420 review S2) ----
+
+fn source(text: &str) -> std::net::IpAddr {
+    text.parse().unwrap()
+}
+
+#[tokio::test]
+async fn rotating_through_many_sources_does_not_throttle_an_unrelated_source() {
+    let clock = FakeClock::new();
+    let config = AttemptLimiterConfig {
+        free_failures: 0,
+        ..AttemptLimiterConfig::default()
+    };
+    let limiters = clock.per_source(config, 2);
+
+    for attacker in ["2001:db8:0:1::1", "2001:db8:0:2::1", "2001:db8:0:3::1", "2001:db8:0:4::1"] {
+        fail(&limiters.for_source(source(attacker))).await;
+    }
+    clock.clear_delays();
+    fail(&limiters.for_source(source("198.51.100.7"))).await;
+
+    assert!(clock.delays_ms().is_empty(), "沒失敗過的來源不該被延遲:{:?}", clock.delays_ms());
+}
+
+#[tokio::test]
+async fn sources_in_the_same_ipv6_64_share_one_bucket() {
+    let clock = FakeClock::new();
+    let config = AttemptLimiterConfig {
+        free_failures: 0,
+        ..AttemptLimiterConfig::default()
+    };
+    let limiters = clock.per_source(config, 16);
+
+    fail(&limiters.for_source(source("2001:db8:0:1::1"))).await;
+    fail(&limiters.for_source(source("2001:db8:0:1::ffff"))).await;
+
+    assert_eq!(clock.delays_ms(), [500]);
+}
+
+const BUDGET: FailureBudgetConfig = FailureBudgetConfig {
+    max_failures: 3,
+    window: Duration::from_secs(60),
+};
+
+#[test]
+fn the_failure_budget_refuses_once_it_is_spent_until_the_window_passes() {
+    let clock = FakeClock::new();
+    let budget = clock.failure_budget(BUDGET);
+
+    let spent: Vec<bool> = (0..4).map(|_| budget.try_spend()).collect();
+    assert_eq!(spent, [true, true, true, false]);
+
+    clock.advance(Duration::from_secs(60));
+    assert!(budget.try_spend(), "視窗過了額度恢復");
+}
+
+#[test]
+fn a_refunded_attempt_does_not_use_up_the_failure_budget() {
+    let clock = FakeClock::new();
+    let budget = clock.failure_budget(BUDGET);
+
+    for _ in 0..10 {
+        assert!(budget.try_spend());
+        budget.refund();
+    }
 }

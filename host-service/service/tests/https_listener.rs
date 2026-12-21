@@ -10,7 +10,7 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use purrdr_host_service::https::HttpsOptions;
-use purrdr_host_service::rate_limit::AttemptLimiterConfig;
+use purrdr_host_service::rate_limit::{AttemptLimiterConfig, FailureBudgetConfig};
 use rustls::DigitallySignedStruct;
 use rustls::SignatureScheme;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerifier};
@@ -111,6 +111,11 @@ impl ServerCertVerifier for PinnedFingerprint {
 }
 
 async fn connect(address: SocketAddr, expected_fingerprint: &str) -> std::io::Result<TlsStream<TcpStream>> {
+    handshake(TcpStream::connect(address).await?, expected_fingerprint).await
+}
+
+/// 在已建立的 TCP 連線上做 TLS 握手(釘指紋)。
+async fn handshake(tcp: TcpStream, expected_fingerprint: &str) -> std::io::Result<TlsStream<TcpStream>> {
     let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -119,7 +124,6 @@ async fn connect(address: SocketAddr, expected_fingerprint: &str) -> std::io::Re
             expected: expected_fingerprint.to_owned(),
         }))
         .with_no_client_auth();
-    let tcp = TcpStream::connect(address).await?;
     TlsConnector::from(Arc::new(config))
         .connect(ServerName::try_from("203.0.113.5").unwrap(), tcp)
         .await
@@ -410,8 +414,14 @@ async fn read_keep_alive_response(stream: &mut TlsStream<TcpStream>) -> u16 {
     head.split_whitespace().nth(1).unwrap().parse().unwrap()
 }
 
+/// 等伺服器關閉連線(讀到結尾或錯誤);`limit` 內沒關回 false。
+async fn closed_within<S: tokio::io::AsyncRead + Unpin>(stream: &mut S, limit: Duration) -> bool {
+    let mut received = Vec::new();
+    tokio::time::timeout(limit, stream.read_to_end(&mut received)).await.is_ok()
+}
+
 #[tokio::test]
-async fn a_connection_that_sent_a_pairing_request_is_still_open_after_the_deadline() {
+async fn a_connection_that_only_sent_unauthenticated_requests_is_closed_at_the_deadline() {
     let started = start_with_options(HttpsOptions {
         hello_timeout: ROOMY_DEADLINE,
         ..loopback_options()
@@ -420,17 +430,143 @@ async fn a_connection_that_sent_a_pairing_request_is_still_open_after_the_deadli
     let address = started.service.service.wait_for_https_listener().await[0];
     let mut stream = connect(address, &fingerprint(started.state.path())).await.unwrap();
     let pairing = r#"{"pairing_code":"000000","device_name":"iPhone"}"#;
-    let request = format!(
+    let pair = format!(
         "POST /v1/pair HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{pairing}",
         pairing.len()
     );
-    stream.write_all(request.as_bytes()).await.unwrap();
+    stream.write_all(pair.as_bytes()).await.unwrap();
+    assert_eq!(read_keep_alive_response(&mut stream).await, 401);
+    let status = "GET /v1/pair/status HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer not-a-device-token\r\n\r\n";
+    stream.write_all(status.as_bytes()).await.unwrap();
     assert_eq!(read_keep_alive_response(&mut stream).await, 401);
 
-    tokio::time::sleep(ROOMY_DEADLINE + Duration::from_millis(700)).await;
+    assert!(
+        closed_within(&mut stream, ROOMY_DEADLINE + Duration::from_secs(10)).await,
+        "未驗證的請求不能讓連線躲過 hello 時限"
+    );
+}
 
-    stream.write_all(request.as_bytes()).await.unwrap();
-    assert_eq!(read_keep_alive_response(&mut stream).await, 401);
+#[tokio::test]
+async fn the_hello_deadline_counts_from_the_tcp_accept_and_includes_the_tls_handshake() {
+    let budget = Duration::from_secs(3);
+    let started = start_with_options(HttpsOptions {
+        hello_timeout: budget,
+        ..loopback_options()
+    })
+    .await;
+    let address = started.service.service.wait_for_https_listener().await[0];
+    let accepted_at = std::time::Instant::now();
+    let tcp = TcpStream::connect(address).await.unwrap();
+    tokio::time::sleep(budget / 2).await;
+    let mut tls = handshake(tcp, &fingerprint(started.state.path())).await.expect("時限內完成握手");
+
+    assert!(closed_within(&mut tls, Duration::from_secs(15)).await, "沒有 hello 的連線沒有被關閉");
+    let lifetime = accepted_at.elapsed();
+    assert!(
+        lifetime < budget + Duration::from_secs(1),
+        "時限從接受 TCP 起算、含握手,不是握手後再給一輪:連線活了 {lifetime:?}"
+    );
+}
+
+/// 這台機器能不能綁 `::1`(有些 CI／容器沒有 IPv6 回送)。
+fn ipv6_loopback_available() -> bool {
+    std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_ok()
+}
+
+#[tokio::test]
+async fn one_source_ip_cannot_hold_more_than_its_share_of_the_connection_slots() {
+    let with_ipv6 = ipv6_loopback_available();
+    if !with_ipv6 {
+        eprintln!("這台機器無法綁定 ::1,略過「另一個來源仍連得上」的部分");
+    }
+    let mut bind = vec![Ipv4Addr::LOCALHOST.into()];
+    if with_ipv6 {
+        bind.push(Ipv6Addr::LOCALHOST.into());
+    }
+    let started = start_with_options(HttpsOptions {
+        bind,
+        hello_timeout: Duration::from_secs(60),
+        max_connections: 4,
+        max_connections_per_source: 2,
+        ..loopback_options()
+    })
+    .await;
+    let addresses = started.service.service.wait_for_https_listener().await;
+    let from_first_ip = addresses[0];
+    // 只連 TCP、不握手:模擬故意拖住握手的來源。
+    let _held = [
+        TcpStream::connect(from_first_ip).await.unwrap(),
+        TcpStream::connect(from_first_ip).await.unwrap(),
+    ];
+
+    let mut over_its_share = TcpStream::connect(from_first_ip).await.unwrap();
+
+    assert!(
+        closed_within(&mut over_its_share, Duration::from_secs(5)).await,
+        "同一個來源超過上限的連線要直接關閉"
+    );
+    if with_ipv6 {
+        let from_second_ip = addresses[1];
+        assert!(connect(from_second_ip, &fingerprint(started.state.path())).await.is_ok(), "另一個來源仍連得上");
+    }
+}
+
+#[tokio::test]
+async fn wrong_pairing_codes_spread_over_source_ips_share_one_budget() {
+    if !ipv6_loopback_available() {
+        eprintln!("這台機器無法綁定 ::1,略過(需要兩個來源 IP)");
+        return;
+    }
+    let started = start_with_options(HttpsOptions {
+        bind: vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()],
+        pairing_failure_budget: FailureBudgetConfig {
+            max_failures: 2,
+            window: Duration::from_secs(600),
+        },
+        ..loopback_options()
+    })
+    .await;
+    let addresses = started.service.service.wait_for_https_listener().await;
+    let fingerprint = fingerprint(started.state.path());
+    let wrong_code = || Some(json!({"pairing_code": "000000", "device_name": "iPhone"}));
+
+    let (first, _) = https_request(addresses[0], &fingerprint, "POST", "/v1/pair", "", wrong_code()).await;
+    let (second, _) = https_request(addresses[1], &fingerprint, "POST", "/v1/pair", "", wrong_code()).await;
+    let (third, _) = https_request(addresses[0], &fingerprint, "POST", "/v1/pair", "", wrong_code()).await;
+
+    assert_eq!([first, second, third], [401, 401, 429], "每個來源都還沒被限速,但合計的錯誤額度用完了");
+}
+
+#[tokio::test]
+async fn a_listener_that_could_not_bind_every_address_is_retried() {
+    if !ipv6_loopback_available() {
+        eprintln!("這台機器無法綁定 ::1,略過(需要兩個綁定位址)");
+        return;
+    }
+    let blocker = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = blocker.local_addr().unwrap().port();
+    let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
+    let state = tempfile::tempdir().unwrap();
+    purrdr_host_service::https::set(state.path(), "https://203.0.113.5", port).unwrap();
+    let options = HttpsOptions {
+        bind: vec![Ipv6Addr::LOCALHOST.into(), Ipv4Addr::LOCALHOST.into()],
+        ..loopback_options()
+    };
+    let reload_interval = options.reload_interval;
+    let service = start_service_with_https_options(herdr.socket.clone(), state.path().to_owned(), options).await;
+    tokio::time::sleep(reload_interval * 10).await;
+
+    drop(blocker);
+
+    let ipv4 = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port);
+    let rebound = async {
+        while !service.service.https_addresses().contains(&ipv4) {
+            tokio::time::sleep(reload_interval).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), rebound)
+        .await
+        .expect("IPv4 綁不到時要在下個輪詢重試,不能只留 IPv6");
 }
 
 #[tokio::test]
@@ -591,4 +727,32 @@ async fn turning_https_off_while_the_service_runs_stops_the_listener() {
         }
     };
     tokio::time::timeout(std::time::Duration::from_secs(10), stopped).await.expect("監聽要停");
+}
+
+async fn hello_over_tls(started: &Started) -> TestClient {
+    let address = started.service.service.wait_for_https_listener().await[0];
+    let mut client = websocket(address, &fingerprint(started.state.path()), &started.service.device_token, None).await;
+    let welcome = client.request(json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
+    assert_eq!(welcome["type"], "welcome", "{welcome}");
+    client
+}
+
+#[tokio::test]
+async fn rotating_the_key_closes_connections_made_with_the_old_key() {
+    let started = start(true).await;
+    let mut client = hello_over_tls(&started).await;
+
+    purrdr_host_service::https::rotate(started.state.path()).unwrap();
+
+    client.closed().await;
+}
+
+#[tokio::test]
+async fn turning_https_off_closes_existing_tls_connections() {
+    let started = start(true).await;
+    let mut client = hello_over_tls(&started).await;
+
+    purrdr_host_service::https::off(started.state.path()).unwrap();
+
+    client.closed().await;
 }

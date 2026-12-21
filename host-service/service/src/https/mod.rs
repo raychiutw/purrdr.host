@@ -32,8 +32,12 @@ pub struct HttpsOptions {
     pub hello_timeout: Duration,
     /// TLS 監聽同時連線上限,超過的直接關閉。
     pub max_connections: usize,
+    /// 同一個來源(IPv6 以 /64 計)同時連線的上限,一個來源佔不滿全部名額。
+    pub max_connections_per_source: usize,
     /// 未驗證請求(配對、配對狀態)依來源 IP 分桶的限速參數。
     pub attempt_limiter: crate::rate_limit::AttemptLimiterConfig,
+    /// 不分來源的錯誤配對碼額度(分散到很多 IP 的猜碼)。
+    pub pairing_failure_budget: crate::rate_limit::FailureBudgetConfig,
 }
 
 impl Default for HttpsOptions {
@@ -43,7 +47,12 @@ impl Default for HttpsOptions {
             reload_interval: Duration::from_secs(2),
             hello_timeout: Duration::from_secs(10),
             max_connections: 64,
+            max_connections_per_source: 8,
             attempt_limiter: crate::rate_limit::AttemptLimiterConfig::default(),
+            pairing_failure_budget: crate::rate_limit::FailureBudgetConfig {
+                max_failures: 30,
+                window: Duration::from_secs(60),
+            },
         }
     }
 }

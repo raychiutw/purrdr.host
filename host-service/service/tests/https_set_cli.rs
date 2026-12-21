@@ -85,6 +85,18 @@ fn set_accepts_a_bracketed_ipv6_address_with_a_port() {
 }
 
 #[test]
+fn an_address_with_another_scheme_is_rejected_with_a_message_that_asks_for_https() {
+    for address in ["http://host.example.com", "HTTP://host.example.com:8080", "wss://host.example.com"] {
+        let home = tempfile::tempdir().unwrap();
+
+        let output = run(&["https", "set", address], home.path());
+
+        assert!(!output.status.success(), "{address:?} 應該失敗");
+        assert!(text(&output.stderr).contains("only https:// is supported"), "{address:?}:{}", text(&output.stderr));
+    }
+}
+
+#[test]
 fn a_badly_formed_address_fails_and_changes_nothing() {
     for address in [
         "http://host.example.com",
