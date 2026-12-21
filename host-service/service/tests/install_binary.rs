@@ -86,7 +86,6 @@ fn help_lists_every_install_option_environment_variable_and_the_help_links() {
         assert!(output.status.success(), "{output:?}");
         for expected in [
             "--port",
-            "--https-port",
             "--session",
             "--yes",
             "--auto-update",
@@ -95,7 +94,6 @@ fn help_lists_every_install_option_environment_variable_and_the_help_links() {
             "--no-path",
             "--json",
             "PURRDR_PORT",
-            "PURRDR_HTTPS_PORT",
             "PURRDR_SESSION",
             "PURRDR_AUTO_UPDATE",
             "PURRDR_ADD_TO_PATH",
@@ -105,6 +103,11 @@ fn help_lists_every_install_option_environment_variable_and_the_help_links() {
         ] {
             assert!(stdout.contains(expected), "{flag} 缺少 {expected}:\n{stdout}");
         }
+        // 安裝與 Tailscale 脫鉤(ADR-0035):安裝選項裡不再有 Tailscale 的選項,也不說需要 Tailscale。
+        for forbidden in ["--no-tailscale", "PURRDR_TAILSCALE", "PURRDR_HTTPS_PORT", "tailscale serve", "SSH only"] {
+            assert!(!stdout.contains(forbidden), "{flag} 不該有 {forbidden}:\n{stdout}");
+        }
+        assert!(stdout.contains("purrdr tailscale set"), "{flag}:\n{stdout}");
     }
     assert_eq!(std::fs::read_dir(&home.0).unwrap().count(), 0);
 }

@@ -53,14 +53,14 @@ pair, devices, revoke, relay, file-roots and bypass-permissions also take --stat
 
 Install options (each can also be set with an environment variable; an option wins over the variable):
   --port <port>             local port                    PURRDR_PORT
-  --https-port <port>       HTTPS port (Tailscale Serve)  PURRDR_HTTPS_PORT
   --session <name>          herdr session                 PURRDR_SESSION
   --auto-update, --no-auto-update   automatic updates     PURRDR_AUTO_UPDATE=1|0
   --path, --no-path         add bin/ to your PATH         PURRDR_ADD_TO_PATH=1|0
-  --tailscale, --no-tailscale   set up tailscale serve    PURRDR_TAILSCALE=1|0
   --yes                     do not ask for confirmation   PURRDR_YES=1
   --json                    print one JSON object, never ask (still needs --yes to agree)
 Order of precedence: option > environment variable > previous install > default.
+
+Install never touches Tailscale. After installing, choose how devices connect: purrdr relay set (Relay Mode) and/or purrdr tailscale set (HTTPS over Tailscale), then purrdr pair.
 
 All install options: https://raychiutw.github.io/purrdr/host-service/#install-options
 For AI agents:       https://raychiutw.github.io/purrdr/host-service/llms.txt
