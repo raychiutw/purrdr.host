@@ -73,12 +73,32 @@ impl ServerCertVerifier for PinnedFingerprint {
         }
     }
 
-    fn verify_tls12_signature(&self, message: &[u8], cert: &CertificateDer<'_>, signed: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(message, cert, signed, &rustls::crypto::ring::default_provider().signature_verification_algorithms)
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        signed: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            signed,
+            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+        )
     }
 
-    fn verify_tls13_signature(&self, message: &[u8], cert: &CertificateDer<'_>, signed: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(message, cert, signed, &rustls::crypto::ring::default_provider().signature_verification_algorithms)
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        signed: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            signed,
+            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+        )
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
@@ -96,7 +116,9 @@ async fn connect(address: SocketAddr, expected_fingerprint: &str) -> std::io::Re
         }))
         .with_no_client_auth();
     let tcp = TcpStream::connect(address).await?;
-    TlsConnector::from(Arc::new(config)).connect(ServerName::try_from("203.0.113.5").unwrap(), tcp).await
+    TlsConnector::from(Arc::new(config))
+        .connect(ServerName::try_from("203.0.113.5").unwrap(), tcp)
+        .await
 }
 
 /// 以釘指紋的 TLS 連線送一個 HTTP/1.1 請求,回傳狀態碼與本文。
@@ -142,11 +164,7 @@ async fn start(configured: bool) -> Started {
         purrdr_host_service::https::set(state.path(), "https://203.0.113.5:47821", 0).unwrap();
     }
     let service = start_service_with_https(herdr.socket.clone(), state.path().to_owned()).await;
-    Started {
-        _herdr: herdr,
-        service,
-        state,
-    }
+    Started { _herdr: herdr, service, state }
 }
 
 fn fingerprint(state: &Path) -> String {
@@ -175,7 +193,15 @@ async fn a_client_pinning_the_fingerprint_completes_the_handshake_pairing_and_he
     let mut client = websocket(address, &fingerprint, &started.service.device_token, None).await;
     let welcome = client.request(json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
     assert_eq!(welcome["type"], "welcome", "{welcome}");
-    let (status, _) = https_request(address, &fingerprint, "GET", "/v1/pair/status", &format!("Authorization: Bearer {device_token}\r\n"), None).await;
+    let (status, _) = https_request(
+        address,
+        &fingerprint,
+        "GET",
+        "/v1/pair/status",
+        &format!("Authorization: Bearer {device_token}\r\n"),
+        None,
+    )
+    .await;
     assert_eq!(status, 200);
 }
 
@@ -224,7 +250,13 @@ async fn the_bridge_header_is_not_honoured_on_the_tls_listener() {
     let fingerprint = fingerprint(started.state.path());
     let bridge_token = std::fs::read_to_string(started.state.path().join("bridge-token")).unwrap();
 
-    let mut client = websocket(address, &fingerprint, &started.service.device_token, Some(("x-purrdr-bridge", bridge_token.trim()))).await;
+    let mut client = websocket(
+        address,
+        &fingerprint,
+        &started.service.device_token,
+        Some(("x-purrdr-bridge", bridge_token.trim())),
+    )
+    .await;
     client.request(json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
 
     let transports: Vec<String> = started
@@ -253,12 +285,26 @@ async fn the_fingerprint_is_the_same_after_a_restart() {
     purrdr_host_service::https::set(state.path(), "https://203.0.113.5", 0).unwrap();
     let first = start_service_with_https(herdr.socket.clone(), state.path().to_owned()).await;
     let first_address = first.service.wait_for_https_listener().await[0];
-    let served_before = connect(first_address, &fingerprint(state.path())).await.unwrap().get_ref().1.peer_certificates().unwrap()[0].clone();
+    let served_before = connect(first_address, &fingerprint(state.path()))
+        .await
+        .unwrap()
+        .get_ref()
+        .1
+        .peer_certificates()
+        .unwrap()[0]
+        .clone();
     drop(first);
 
     let second = start_service_with_https(herdr.socket.clone(), state.path().to_owned()).await;
     let second_address = second.service.wait_for_https_listener().await[0];
-    let served_after = connect(second_address, &fingerprint(state.path())).await.unwrap().get_ref().1.peer_certificates().unwrap()[0].clone();
+    let served_after = connect(second_address, &fingerprint(state.path()))
+        .await
+        .unwrap()
+        .get_ref()
+        .1
+        .peer_certificates()
+        .unwrap()[0]
+        .clone();
 
     assert_eq!(pinned_fingerprint_of(&served_before), pinned_fingerprint_of(&served_after));
 }

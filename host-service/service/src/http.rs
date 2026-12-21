@@ -201,6 +201,16 @@ pub(crate) fn router(context: ServiceContext) -> Router {
         .with_state(context)
 }
 
+/// 對外 TLS 監聽(ADR-0036)只開 app 連線、配對、配對狀態與撤銷自己;其他路由(hook、權限請求等本機專用)一律 404。
+pub(crate) fn external_router(context: ServiceContext) -> Router {
+    Router::new()
+        .route(WEBSOCKET_PATH, get(external_websocket))
+        .route(PAIR_PATH, post(pair))
+        .route(PAIR_STATUS_PATH, get(pair_status))
+        .route(REVOKE_PATH, post(revoke_self))
+        .with_state(context)
+}
+
 /// 以配對碼換裝置權杖。
 async fn pair(State(context): State<ServiceContext>, body: Bytes) -> Response {
     let Ok(request) = serde_json::from_slice::<PairRequest>(&body) else {
@@ -396,11 +406,26 @@ fn websocket_options() -> yawc::Options {
         .with_limits(MAX_FRAME_BYTES, MAX_MESSAGE_BYTES)
 }
 
-/// 先完成升級再驗證權杖，被拒絕時才能以 close code 告訴 app 原因。
+/// 本機監聽的 WebSocket:標頭帶對橋接權杖算 SSH,否則是 HTTPS。
 async fn websocket(State(context): State<ServiceContext>, headers: HeaderMap, upgrade: yawc::IncomingUpgrade) -> Response {
-    let device_token = bearer_token(&headers);
     let presented = headers.get(crate::connection_transport::BRIDGE_HEADER).and_then(|value| value.to_str().ok());
     let transport = crate::connection_transport::ConnectionTransport::of_local_request(presented, context.bridge_token.as_deref());
+    serve_websocket(context, &headers, upgrade, transport)
+}
+
+/// 對外 TLS 監聽的 WebSocket:橋接標頭不受理,一律記為 HTTPS(從外面進來的連線不可能是 SSH)。
+async fn external_websocket(State(context): State<ServiceContext>, headers: HeaderMap, upgrade: yawc::IncomingUpgrade) -> Response {
+    serve_websocket(context, &headers, upgrade, crate::connection_transport::ConnectionTransport::Https)
+}
+
+/// 先完成升級再驗證權杖，被拒絕時才能以 close code 告訴 app 原因。
+fn serve_websocket(
+    context: ServiceContext,
+    headers: &HeaderMap,
+    upgrade: yawc::IncomingUpgrade,
+    transport: crate::connection_transport::ConnectionTransport,
+) -> Response {
+    let device_token = bearer_token(headers);
     let Ok((response, upgraded)) = upgrade.upgrade(websocket_options()) else {
         return StatusCode::BAD_REQUEST.into_response();
     };

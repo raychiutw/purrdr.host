@@ -109,7 +109,11 @@ fn a_badly_formed_address_fails_and_changes_nothing() {
 
         assert!(!output.status.success(), "{address:?} 應該失敗");
         assert!(!text(&output.stderr).is_empty(), "{address:?} 要有說明");
-        assert!(files_in_state(home.path()).is_empty(), "{address:?} 不該改任何東西:{:?}", files_in_state(home.path()));
+        assert!(
+            files_in_state(home.path()).is_empty(),
+            "{address:?} 不該改任何東西:{:?}",
+            files_in_state(home.path())
+        );
     }
 }
 
@@ -125,7 +129,11 @@ fn setting_again_keeps_the_key_and_a_failed_set_keeps_the_previous_address() {
 
     run(&["https", "set", "https://198.51.100.7:9000"], home.path());
     assert_eq!(config(home.path())["https_address"], "https://198.51.100.7:9000");
-    assert_eq!(purrdr_host_service::https::tls_fingerprint(&state(home.path())).unwrap(), first, "換位址不換金鑰");
+    assert_eq!(
+        purrdr_host_service::https::tls_fingerprint(&state(home.path())).unwrap(),
+        first,
+        "換位址不換金鑰"
+    );
 }
 
 #[cfg(unix)]

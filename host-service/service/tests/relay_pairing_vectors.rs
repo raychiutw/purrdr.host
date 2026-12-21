@@ -93,7 +93,13 @@ fn qr_cases() -> Value {
         tls,
         format!("purrdr://pair?address=https%3A%2F%2F203.0.113.5%3A47821&code={CODE}&tf={tls_fingerprint}")
     );
-    let tls_relay = pair_link_with_tls("purrdr", ADDRESS, CODE, Some((&key_hash, &fingerprint, RELAY_URL, PAIRING_APP_KEY)), Some(&tls_fingerprint));
+    let tls_relay = pair_link_with_tls(
+        "purrdr",
+        ADDRESS,
+        CODE,
+        Some((&key_hash, &fingerprint, RELAY_URL, PAIRING_APP_KEY)),
+        Some(&tls_fingerprint),
+    );
     assert_eq!(tls_relay, format!("{compact}&tf={tls_fingerprint}"));
     assert_eq!(pair_link_with_tls("purrdr", ADDRESS, CODE, None, None), base, "沒有指紋:與加欄位之前逐字相同");
     assert_eq!(

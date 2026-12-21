@@ -243,7 +243,8 @@ fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: S
         _ => None,
     };
     let (url_scheme, app_name) = pairing_app(state_directory);
-    let invitation = crate::relay::pairing_wire::pair_link(url_scheme, &address, &pairing_code.code, relay_fields);
+    let tls_fingerprint = crate::https::pinned_fingerprint(state_directory, &address)?;
+    let invitation = crate::relay::pairing_wire::pair_link_with_tls(url_scheme, &address, &pairing_code.code, relay_fields, tls_fingerprint.as_deref());
     let qr_code = QrCode::with_error_correction_level(invitation.as_bytes(), EcLevel::L).map_err(|error| format!("cannot render QR code: {error}"))?;
     // 終端機多半是深色背景：反轉顏色，讓 QR code 以淺底深點呈現。
     let rendered = qr_code

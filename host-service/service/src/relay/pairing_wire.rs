@@ -57,9 +57,20 @@ pub fn pair_link(url_scheme: &str, address: &str, code: &str, relay: Option<(&st
     }
 }
 
-/// 同 `pair_link`,另可帶主機 TLS 指紋(SPKI 的 SHA-256,base64url;對外 TLS 監聽用,ADR-0036)。
-pub fn pair_link_with_tls(url_scheme: &str, address: &str, code: &str, relay: Option<(&str, &str, &str, &str)>, _tls_fingerprint: Option<&str>) -> String {
-    pair_link(url_scheme, address, code, relay)
+/// 同 `pair_link`,另可帶主機 TLS 指紋(`tf`:SPKI 的 SHA-256,base64url 無填充 43 字元;對外 TLS 監聽用,ADR-0036),接在所有欄位最後;
+/// 指紋不合規(不是 43 字元的 base64url)就不帶。
+pub fn pair_link_with_tls(url_scheme: &str, address: &str, code: &str, relay: Option<(&str, &str, &str, &str)>, tls_fingerprint: Option<&str>) -> String {
+    let link = pair_link(url_scheme, address, code, relay);
+    match tls_fingerprint.filter(|fingerprint| is_tls_fingerprint(fingerprint)) {
+        Some(fingerprint) => format!("{link}&{TLS_FINGERPRINT_PARAMETER}={fingerprint}"),
+        None => link,
+    }
+}
+
+const TLS_FINGERPRINT_PARAMETER: &str = "tf";
+
+fn is_tls_fingerprint(text: &str) -> bool {
+    text.len() == 43 && URL_SAFE_NO_PAD.decode(text).is_ok_and(|bytes| bytes.len() == 32)
 }
 
 fn compact_fields(relay_key_hash: &str, host_fingerprint: &str, relay_url: &str, pairing_app_key: &str) -> Option<String> {

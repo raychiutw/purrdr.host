@@ -339,7 +339,12 @@ fn pair_wait_keeps_an_error_on_screen_until_enter() {
 }
 
 fn printed_link(output: &str) -> String {
-    output.lines().find_map(|line| line.trim().strip_prefix("Link:")).expect("有印出連結").trim().to_owned()
+    output
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Link:"))
+        .expect("有印出連結")
+        .trim()
+        .to_owned()
 }
 
 #[test]
