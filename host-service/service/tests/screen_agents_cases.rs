@@ -24,7 +24,7 @@ fn item_of(name: &str, kind: &str) -> ScreenStateItem {
 fn every_shared_case_yields_the_expected_reading() {
     let file: Value = serde_json::from_str(CASES).unwrap();
     let cases = file["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 45, "案例數量變了:新增或刪除案例要同步這個數字");
+    assert_eq!(cases.len(), 50, "案例數量變了:新增或刪除案例要同步這個數字");
     let mut failures = Vec::new();
     for case in cases {
         let name = case["name"].as_str().unwrap();

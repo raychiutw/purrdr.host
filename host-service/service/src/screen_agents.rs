@@ -11,6 +11,9 @@
 //!   `? for shortcuts` 不算。湊不出完整輸入框(畫面截斷、輸入超過一行)是正常狀態,回 `none`、不記診斷。
 //!   警告種類:`limit`(limit reached／exceeded)、`warning`(⚠ 或 warning 字樣)。
 //!
+//! - **底部列數**(`bottom_rows`,#406):found 時一併回「輸入框下分隔線的下一列到畫面最後一列」共幾列(含狀態列、bypass 提示、背景 agents 窗格與空白列),
+//!   app 照數字略過手機 frame 最底那幾列;判斷不出輸入框結構是 `none`、沒有這欄。
+//!
 //! 純函式不讀檔、不連 herdr;共用案例在 `protocol/screen-agents-status-cases.json`。
 
 use crate::claude_transcript::strip_ansi;
@@ -58,6 +61,7 @@ fn status_bar_reading(state: StructuredReadingState) -> StatusBarReading {
         lines: None,
         summary: None,
         warning: None,
+        bottom_rows: None,
     }
 }
 
@@ -69,12 +73,13 @@ fn found_agents_pane(rows: Vec<AgentsPaneRow>, hidden_count: Option<i64>) -> Age
     }
 }
 
-fn found_status_bar(lines: Vec<String>, warning: Option<StatusBarWarning>) -> StatusBarReading {
+fn found_status_bar(lines: Vec<String>, warning: Option<StatusBarWarning>, bottom_rows: i64) -> StatusBarReading {
     StatusBarReading {
         state: StructuredReadingState::Found,
         summary: Some(summary(&lines)),
         lines: Some(lines),
         warning,
+        bottom_rows: Some(bottom_rows),
     }
 }
 
@@ -265,7 +270,14 @@ pub fn status_bar(screen: &str) -> StatusBarReading {
     let warning = lines
         .iter()
         .find_map(|line| warning_kind(line).map(|kind| StatusBarWarning { kind, text: line.clone() }));
-    found_status_bar(lines, warning)
+    found_status_bar(lines, warning, bottom_rows(&rows, bottom_rule))
+}
+
+/// 輸入框下分隔線之後到畫面最後一列的列數。`clean_lines` 以 `\n` 切,畫面結尾的換行只是最後一列的結束,
+/// 切出來多的那個空元素不是一列(每列都以換行結尾的 text 格式與沒有結尾換行的格式數出來相同)。
+fn bottom_rows(rows: &[String], bottom_rule: usize) -> i64 {
+    let screen_rows = if rows.last().is_some_and(String::is_empty) { rows.len() - 1 } else { rows.len() };
+    (screen_rows - 1 - bottom_rule) as i64
 }
 
 /// 最後一個完整輸入框(分隔線、輸入列、分隔線)的下分隔線位置。

@@ -2101,7 +2101,7 @@ pub struct StatusBarWarning {
     pub text: String,
 }
 
-/// 狀態列的判讀結果:state 為 found 時有 lines 與 summary,有警告才有 warning。
+/// 狀態列的判讀結果:state 為 found 時有 lines、summary 與 bottom_rows,有警告才有 warning。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StatusBarReading {
     pub state: StructuredReadingState,
@@ -2113,6 +2113,9 @@ pub struct StatusBarReading {
     pub summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<StatusBarWarning>,
+    /// 從畫面最底往上數,輸入框下分隔線的下一列到畫面最後一列共幾列(分隔線本身不算;含狀態列、bypass 提示與背景 agents 窗格,空白列也算,結尾換行只是最後一列的結束)。與手機終端機 frame 同一個 Pane 尺寸,app 照數字略過最底那幾列。只有 state 為 found 才有;判斷不出輸入框結構時 state 是 none、沒有這欄(寧可不隱藏也不誤切內容)。沿用 pane_screen_agents_status 旗標,舊版主機沒有這欄。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bottom_rows: Option<i64>,
 }
 
 /// text:有可顯示的內容;none:畫面上沒有(正常情況);unknown:畫面看起來有這項內容但主機看不懂(主機記一筆診斷,只記 Agent 種類、版本與哪一項,不記內容),app 不顯示並可提示;unsupported:這個 Agent 沒有這項。app 遇到未知的值當 unknown。
