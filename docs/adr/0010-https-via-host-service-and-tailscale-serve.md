@@ -129,3 +129,7 @@ HTTPS 連線方式原本沒有登入 Shell(SSH 才有)。SSH 改成橋接到主�
 - Windows 的 ConPTY 只驗證了編譯(`cargo check`)，沒有在 Windows 實機跑過。
 
 **考慮過但不採用:** 讓 app 傳指令字串由主機服務 `exec`(這才是任意指令執行，沒有互動也無法重連);主機服務不持有、每次重連重開 Shell(歷史與背景工作都消失);過濾輸入 bytes(終端機輸入無法可靠解析，只是假的安全感)。
+
+## 更新(2026-12-21):Tailscale Serve 不再是 HTTPS 的唯一來源(ADR-0035)
+
+安裝主機服務不再設定 `tailscale serve`,也不產生 HTTPS 位址。Tailscale Serve 改由 `purrdr tailscale set` 另外設定，是 HTTPS 位址的其中一種來源;使用者自己的反向代理或對外 IP 也可以。本文「由 `tailscale serve` 把它公開」的決定只在使用 Tailscale 設定時成立。「主機服務只綁 127.0.0.1、不做 TLS」也由 ADR-0036 更新：127.0.0.1 的監聽不變，另外可以開一個主機服務自己做 TLS 的對外監聽(預設關閉),以公鑰指紋釘選。
