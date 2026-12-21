@@ -252,6 +252,7 @@ pub(crate) async fn serve(
     ));
     let (requests, request_queue) = mpsc::channel(REQUEST_QUEUE_CAPACITY);
     let terminals = TerminalLane {
+        herdr: context.herdr.clone(),
         herdr_cli: context.herdr_cli.clone(),
         audit: context.audit.clone(),
         outbound: outbound.clone(),
@@ -977,6 +978,7 @@ struct SharedHandlers {
 
 /// 一條連線開著的 Pane 終端機;drop 時子行程收尾。
 struct TerminalLane {
+    herdr: HerdrClient,
     herdr_cli: HerdrCli,
     audit: AuditLog,
     outbound: mpsc::Sender<Outbound>,
@@ -989,6 +991,46 @@ struct TerminalLane {
     login_shells: LoginShells,
     /// 這條連線 attach 中的登入 Shell;連線結束時全部 detach。
     attached_shells: AttachedShells,
+}
+
+/// 把重播分塊送出，最後送結束標記。
+async fn send_replay(outbound: &mpsc::Sender<Outbound>, request_id: String, replay: Replay) {
+    let summary = replay.summary;
+    let (width, height) = (summary.width as i64, summary.height as i64);
+    let mut chunks = 0;
+    for (index, bytes) in replay.bytes.chunks(CHUNK_BYTES).enumerate() {
+        let chunk = ServerMessage::PaneTerminalReplayChunk(PaneTerminalReplayChunk {
+            request_id: request_id.clone(),
+            index: index as i64,
+            width,
+            height,
+            bytes: BASE64.encode(bytes),
+        });
+        if outbound.send(Outbound::Message(chunk)).await.is_err() {
+            return;
+        }
+        chunks += 1;
+    }
+    let end = ServerMessage::PaneTerminalReplayEnd(PaneTerminalReplayEnd {
+        request_id,
+        chunks,
+        width,
+        height,
+        history_lines: summary.history_lines as i64,
+        cursor_row: summary.cursor_row as i64,
+        cursor_column: summary.cursor_column as i64,
+        cursor_visible: summary.cursor_visible,
+        alt_screen: summary.alt_screen,
+        mouse_mode: summary.mouse_mode.to_owned(),
+        mouse_encoding: summary.mouse_encoding.to_owned(),
+        application_cursor: summary.application_cursor,
+        application_keypad: summary.application_keypad,
+        bracketed_paste: summary.bracketed_paste,
+        focus_reporting: summary.focus_reporting,
+        alternate_scroll: summary.alternate_scroll,
+        kitty_keyboard_flags: Some(i64::from(summary.kitty_keyboard_flags)),
+    });
+    let _ = outbound.send(Outbound::Message(end)).await;
 }
 
 /// 這條連線 attach 中的登入 Shell(Shell 的 id → 轉送輸出的 task)。drop 時全部 detach，Shell 本身不受影響。
@@ -1636,15 +1678,12 @@ impl TerminalLane {
         Some(reply)
     }
 
-    /// 重播(#202):歷史、畫面、游標與輸入模式分成 64 KiB 的塊依序送出，最後送結束標記。只讀主機記憶體，不經 herdr。
+    /// 重播(#202):歷史、畫面、游標與輸入模式分成 64 KiB 的塊依序送出，最後送結束標記。
+    /// 組重播前先讀完 herdr 的 scrollback 補進 model 的歷史(#408,best-effort,失敗就用 model 已有的);
+    /// 翻頁要幾秒,所以放在獨立 task,不卡住這條連線的終端機輸入。
     async fn replay(&self, request: PaneTerminalReplay) {
         let request_id = request.request_id;
-        let replay = if pane_terminal::is_valid_target(&request.target) {
-            self.models.replay(&request.target)
-        } else {
-            None
-        };
-        let Some(replay) = replay else {
+        if !pane_terminal::is_valid_target(&request.target) || self.models.history_state(&request.target).is_none() {
             let message = error(
                 Some(request_id),
                 ErrorCode::InvalidMessage,
@@ -1652,48 +1691,22 @@ impl TerminalLane {
             );
             let _ = self.outbound.send(Outbound::Message(message)).await;
             return;
-        };
-        self.send_replay(request_id, replay).await;
-    }
-
-    /// 把重播分塊送出，最後送結束標記。
-    async fn send_replay(&self, request_id: String, replay: Replay) {
-        let summary = replay.summary;
-        let (width, height) = (summary.width as i64, summary.height as i64);
-        let mut chunks = 0;
-        for (index, bytes) in replay.bytes.chunks(CHUNK_BYTES).enumerate() {
-            let chunk = ServerMessage::PaneTerminalReplayChunk(PaneTerminalReplayChunk {
-                request_id: request_id.clone(),
-                index: index as i64,
-                width,
-                height,
-                bytes: BASE64.encode(bytes),
-            });
-            if self.outbound.send(Outbound::Message(chunk)).await.is_err() {
-                return;
-            }
-            chunks += 1;
         }
-        let end = ServerMessage::PaneTerminalReplayEnd(PaneTerminalReplayEnd {
-            request_id,
-            chunks,
-            width,
-            height,
-            history_lines: summary.history_lines as i64,
-            cursor_row: summary.cursor_row as i64,
-            cursor_column: summary.cursor_column as i64,
-            cursor_visible: summary.cursor_visible,
-            alt_screen: summary.alt_screen,
-            mouse_mode: summary.mouse_mode.to_owned(),
-            mouse_encoding: summary.mouse_encoding.to_owned(),
-            application_cursor: summary.application_cursor,
-            application_keypad: summary.application_keypad,
-            bracketed_paste: summary.bracketed_paste,
-            focus_reporting: summary.focus_reporting,
-            alternate_scroll: summary.alternate_scroll,
-            kitty_keyboard_flags: Some(i64::from(summary.kitty_keyboard_flags)),
+        let (herdr, models, outbound) = (self.herdr.clone(), self.models.clone(), self.outbound.clone());
+        tokio::spawn(async move {
+            crate::scrollback::ensure_history(Arc::new(herdr), &models, &request.target).await;
+            let replay = models.replay(&request.target);
+            let Some(replay) = replay else {
+                let message = error(
+                    Some(request_id),
+                    ErrorCode::InvalidMessage,
+                    "no terminal model for this target: open the pane terminal first",
+                );
+                let _ = outbound.send(Outbound::Message(message)).await;
+                return;
+            };
+            send_replay(&outbound, request_id, replay).await;
         });
-        let _ = self.outbound.send(Outbound::Message(end)).await;
     }
 
     /// 開登入 Shell(#208):由主機服務持有;這條連線就是第一個 attach 者。回應先送，輸出才開始轉送。
@@ -1748,7 +1761,7 @@ impl TerminalLane {
             shell_id: request.shell_id,
         });
         let _ = self.outbound.send(Outbound::Message(result)).await;
-        self.send_replay(request_id, replay).await;
+        send_replay(&self.outbound, request_id, replay).await;
         self.forward_shell(attachment);
         None
     }

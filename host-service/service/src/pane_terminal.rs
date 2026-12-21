@@ -18,7 +18,7 @@ use crate::herdr_cli::HerdrCli;
 use crate::interpretation_diagnostics::{Interpretation, note_unknown};
 use crate::protocol::{PaneTerminalCloseCode, PaneTerminalClosed, PaneTerminalEnding, PaneTerminalFrame, PaneTerminalOpen, ServerMessage};
 use crate::terminal_close::{classify, classify_failure};
-use crate::terminal_model::{StreamGuard, TerminalModels};
+use crate::terminal_model::{Fed, StreamGuard, TerminalModels};
 
 /// 格數上限(與 app 相同);herdr 會接受 5000 欄並回很大的 full frame。
 pub const MAX_COLUMNS: i64 = 500;
@@ -80,11 +80,7 @@ impl PaneTerminal {
         let stdin = child.stdin.take();
         let (stop, stopped) = oneshot::channel();
         let grace = if observe { Duration::ZERO } else { RELEASE_GRACE };
-        let model = ModelFeed {
-            _stream: models.attach_stream(&request.target),
-            models,
-            target: request.target.clone(),
-        };
+        let model = ModelFeed::new(models, request.target.clone());
         tokio::spawn(relay(child, request.request_id.clone(), outgoing, stopped, grace, model));
         Ok(PaneTerminal { stdin, _stop: stop })
     }
@@ -132,7 +128,17 @@ pub(crate) struct HerdrLine {
 }
 
 /// 讀 stdout 轉成協定訊息，直到 herdr 結束或被要求收尾。
-async fn relay(mut child: Child, stream_id: String, outgoing: mpsc::Sender<ServerMessage>, stopped: oneshot::Receiver<()>, grace: Duration, model: ModelFeed) {
+async fn relay(
+    mut child: Child,
+    stream_id: String,
+    outgoing: mpsc::Sender<ServerMessage>,
+    stopped: oneshot::Receiver<()>,
+    grace: Duration,
+    mut model: ModelFeed,
+) {
+    // 歷史讀取期間被擋下的畫面(手機沒收到):放行後要補一則完整畫面,之後的差異才接得上(#408)。
+    let mut held = false;
+    let mut last_seq = 0;
     let stderr = child.stderr.take().map(|stderr| tokio::spawn(read_stderr(stderr)));
     let Some(stdout) = child.stdout.take() else { return };
     let mut lines = BufReader::new(stdout).lines();
@@ -148,8 +154,11 @@ async fn relay(mut child: Child, stream_id: String, outgoing: mpsc::Sender<Serve
                     "terminal.frame" => match frame(&stream_id, herdr) {
                         Some(frame) => {
                             // 先進 model 再送給 app:app 收到畫面時，重播已經包含它。
-                            model.feed(&frame);
-                            ServerMessage::PaneTerminalFrame(frame)
+                            // 歷史讀取中(herdr 的畫面是捲動後的 viewport)不外送;之後的重播帶的是還原後的真實畫面(#408)。
+                            match model.route(&stream_id, &mut held, &mut last_seq, frame) {
+                                Some(frame) => ServerMessage::PaneTerminalFrame(frame),
+                                None => continue,
+                            }
                         }
                         None => continue,
                     },
@@ -171,6 +180,17 @@ async fn relay(mut child: Child, stream_id: String, outgoing: mpsc::Sender<Serve
                 if outgoing.send(message).await.is_err() && stop_deadline.is_none() {
                     // app 的連線已經結束。
                     stop_deadline = Some(Instant::now() + grace);
+                }
+            }
+            _ = model.ended.changed(), if held => {
+                if model.models.history_is_idle(&model.target) {
+                    held = false;
+                    if let Some(frame) = model.resync_frame(&stream_id, last_seq)
+                        && outgoing.send(ServerMessage::PaneTerminalFrame(frame)).await.is_err()
+                        && stop_deadline.is_none()
+                    {
+                        stop_deadline = Some(Instant::now() + grace);
+                    }
                 }
             }
             _ = &mut stopped, if stop_deadline.is_none() => stop_deadline = Some(Instant::now() + grace),
@@ -220,19 +240,61 @@ async fn relay(mut child: Child, stream_id: String, outgoing: mpsc::Sender<Serve
 struct ModelFeed {
     models: TerminalModels,
     target: String,
+    /// 歷史讀取結束的通知。
+    ended: tokio::sync::watch::Receiver<u64>,
     _stream: StreamGuard,
 }
 
 impl ModelFeed {
-    fn feed(&self, frame: &PaneTerminalFrame) {
+    fn new(models: TerminalModels, target: String) -> ModelFeed {
+        ModelFeed {
+            _stream: models.attach_stream(&target),
+            ended: models.subscribe_history_end(),
+            models,
+            target,
+        }
+    }
+
+    /// 一則 herdr 畫面該怎麼送給手機:`None` 不送(歷史讀取中被擋下);否則回要送的畫面。
+    /// `held` 表示這條串流有畫面被擋下過(手機少了差異),`last_seq` 是最後被擋下那則的 seq。
+    fn route(&self, stream_id: &str, held: &mut bool, last_seq: &mut i64, frame: PaneTerminalFrame) -> Option<PaneTerminalFrame> {
+        match self.feed(&frame) {
+            Fed::Hold => {
+                *held = true;
+                *last_seq = frame.seq;
+                None
+            }
+            Fed::Forward if *held => {
+                // 放行後第一則:手機少了被擋下的差異,這則差異接不上。model 已含它,改送完整畫面(seq 用這則的,單調不倒退)。
+                *held = false;
+                Some(self.resync_frame(stream_id, frame.seq).unwrap_or(frame))
+            }
+            _ => Some(frame),
+        }
+    }
+
+    /// model 目前的畫面,包成一則完整畫面更新(歷史讀取擋下了差異畫面後,手機用它重新同步)。
+    fn resync_frame(&self, stream_id: &str, seq: i64) -> Option<PaneTerminalFrame> {
+        let (width, height, bytes) = self.models.screen_frame(&self.target)?;
+        Some(PaneTerminalFrame {
+            stream_id: stream_id.to_owned(),
+            seq,
+            width: i64::try_from(width).ok()?,
+            height: i64::try_from(height).ok()?,
+            full: true,
+            bytes: base64::engine::general_purpose::STANDARD.encode(bytes),
+        })
+    }
+
+    fn feed(&self, frame: &PaneTerminalFrame) -> Fed {
         let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&frame.bytes) else {
-            return;
+            return Fed::NoModel;
         };
         let (Ok(width), Ok(height)) = (usize::try_from(frame.width), usize::try_from(frame.height)) else {
-            return;
+            return Fed::NoModel;
         };
         // 已滿 16 份時不建立:這個 target 沒有重播(`invalid_message`),不擠掉別的 Pane。
-        self.models.feed(&self.target, width, height, frame.full, &bytes);
+        self.models.feed(&self.target, width, height, frame.full, &bytes)
     }
 
     fn release(&self) {
@@ -290,3 +352,7 @@ async fn read_stderr(mut stderr: ChildStderr) -> String {
     }
     String::from_utf8_lossy(&kept).trim().to_owned()
 }
+
+#[cfg(test)]
+#[path = "pane_terminal_tests.rs"]
+mod tests;
