@@ -4479,15 +4479,18 @@ extension HostServiceProtocol {
         /// 收起時顯示的一行:用量與 Context 片段;都沒有時是第一行。
         public var summary: String?
         public var warning: StatusBarWarning?
-        /// 從畫面最底往上數,輸入框下分隔線的下一列到畫面最後一列共幾列(分隔線本身不算;含狀態列、bypass 提示與背景 agents 窗格,空白列也算,結尾換行只是最後一列的結束)。與手機終端機 frame 同一個 Pane 尺寸,app 照數字略過最底那幾列。只有 state 為 found 才有;判斷不出輸入框結構時 state 是 none、沒有這欄(寧可不隱藏也不誤切內容)。沿用 pane_screen_agents_status 旗標,舊版主機沒有這欄。
+        /// 從畫面最底往上數,輸入框下分隔線的下一列到畫面最後一列共幾列(分隔線本身不算;含狀態列、bypass 提示與背景 agents 窗格,空白列也算,結尾換行只是最後一列的結束)。與手機終端機 frame 同一個 Pane 尺寸,app 照數字略過最底那幾列。只有 state 為 found 且框線以下全是狀態列、bypass 提示、背景 agents 窗格或空白列時才有;框線以下有互動內容(slash 選單、編號選項、操作提示)時沒有這欄,判斷不出輸入框結構時 state 是 none(寧可不隱藏也不誤切內容)。沿用 pane_screen_agents_status 旗標,舊版主機沒有這欄。
         public var bottomRows: Int?
+        /// 判讀當下 pane.read 的畫面總列數(每列以換行結尾,結尾換行不算多一列),與 bottom_rows 同時出現。app 只在它等於手機目前終端機列數時才套用 bottom_rows,Pane 尺寸不同就不隱藏。
+        public var screenRows: Int?
 
-        public init(state: StructuredReadingState, lines: [String]? = nil, summary: String? = nil, warning: StatusBarWarning? = nil, bottomRows: Int? = nil) {
+        public init(state: StructuredReadingState, lines: [String]? = nil, summary: String? = nil, warning: StatusBarWarning? = nil, bottomRows: Int? = nil, screenRows: Int? = nil) {
             self.state = state
             self.lines = lines
             self.summary = summary
             self.warning = warning
             self.bottomRows = bottomRows
+            self.screenRows = screenRows
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -4496,6 +4499,7 @@ extension HostServiceProtocol {
             case summary
             case warning
             case bottomRows = "bottom_rows"
+            case screenRows = "screen_rows"
         }
     }
 }
