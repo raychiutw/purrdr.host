@@ -27,7 +27,7 @@ _Avoid_: 回退(起不來時自動換回舊版才叫「退回舊版」)
 _Avoid_: Purrdr 連線助理(舊畫面名稱)、Daemon、Agent、Server、主機外掛(主機外掛是推播用的另一個元件)
 
 **連線傳輸**(Connection transport):
-主機服務看得到的「這條 app 連線從哪個入口進來」,記在稽核紀錄的 `connected` 與日誌,`devices.list` 也回報裝置目前連著的傳輸(raychiutw/purrdr.host#318)。固定值:`https`(經 `tailscale serve` 的 HTTPS)、`ssh`(SSH 登入後經主機橋接)、`relay`(經中繼服務)。HTTPS 與 SSH 橋接在主機看來都是本機連線,靠橋接在第一個請求帶的權杖(`bridge-token`)區分,對不上一律算 `https`。與 app 畫面上的「連線方式」是兩個層次:連線方式是使用者在 app 選的(HTTPS／SSH／中繼),連線傳輸是主機實際收到的。
+主機服務看得到的「這條 app 連線從哪個入口進來」,記在稽核紀錄的 `connected` 與日誌,`devices.list` 也回報裝置目前連著的傳輸(raychiutw/purrdr.host#318)。固定值:`https`(經 HTTPS 位址轉進來,例如 `tailscale serve`)、`ssh`(SSH 登入後經主機橋接)、`relay`(經中繼服務)。HTTPS 與 SSH 橋接在主機看來都是本機連線,靠橋接在第一個請求帶的權杖(`bridge-token`)區分,對不上一律算 `https`。與 app 畫面上的「連線方式」是兩個層次:連線方式是使用者在 app 選的(HTTPS／SSH／中繼),連線傳輸是主機實際收到的。
 _Avoid_: 連線方式(那是 app 端的選項)、通道
 
 **主機橋接**(Host bridge):
@@ -118,9 +118,17 @@ _Avoid_: 重連(那是建立新的中繼連線，不一定接得回)、斷點續
 主機服務給自己的固定識別碼，用來認出「同一台主機」，不論用哪種連線方式。不是憑證(purrdr.ios#ADR-0018)。app 合併時被併入主機的另一種連線方式記在 `alternateConnections`，只記錄、不做備援連線。
 _Avoid_: 主機身分(那是 SSH 的主機身分確認)、裝置權杖
 
+**HTTPS 位址**(HTTPS address):
+app 以 HTTPS 連線方式連到主機服務的網址(`https://` 加網域或 IP,可帶埠號),存在主機上，配對時放進 QR code。由使用者設定，不限定由誰提供:Tailscale Serve(`purrdr tailscale set`)是內建支援的一種，使用者自己的反向代理或對外 IP 也可以;不分內網、外網。安裝主機服務不會產生 HTTPS 位址(ADR-0035)。
+_Avoid_: Tailscale 位址、Serve 位址、直連位址
+
 **HTTPS 埠**(HTTPS port):
-主機服務經 Tailscale Serve 對 tailnet 公開的埠，決定 app 連的 HTTPS 位址(443 時位址不帶埠號，其他埠要帶,例如 `https://my-mac.tailnet.ts.net:8443`)。每台主機一個，安裝時可指定;與主機服務在本機聽的埠是兩回事。
+`purrdr tailscale set` 經 Tailscale Serve 對 tailnet 公開的埠，決定該 HTTPS 位址的埠號(443 時位址不帶埠號，其他埠要帶,例如 `https://my-mac.tailnet.ts.net:8443`)。只在用 Tailscale Serve 時存在，與安裝無關(ADR-0035);與主機服務在本機聽的埠是兩回事。
 _Avoid_: Serve 埠、本機埠、Port(單獨說 port 指 SSH 的埠)
+
+**Tailscale 設定**(Tailscale setup):
+以 `purrdr tailscale set` 讓主機服務經 Tailscale Serve 取得 HTTPS 位址的設定，可有可無，與安裝主機服務分開;`purrdr tailscale off` 只移除 Purrdr 自己設的 serve。中繼模式與 SSH 都不需要它(ADR-0035)。
+_Avoid_: 直連設定、Tailscale 安裝
 
 **標準安裝／自訂安裝**(Standard install／Custom install):
 安裝主機服務的兩種走法。標準安裝直接套用建議的設定(預設值，已安裝過時沿用上次的設定);自訂安裝由使用者逐項調整後才安裝。兩種安裝完成後的主機服務沒有差別。
