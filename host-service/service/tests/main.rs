@@ -83,6 +83,7 @@ mod install_settings;
 mod install_status;
 mod install_without_tailscale;
 mod journal_removal;
+mod launch_options;
 mod listening_address;
 mod login_shell;
 mod management;

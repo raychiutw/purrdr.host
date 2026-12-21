@@ -4,6 +4,8 @@
 
 ## 0.28.0
 
+- `sessions.list` 不帶資料夾時,列出整台主機最近、目前沒有開著的 Claude Code 與 Codex session(新增功能旗標 `sessions_list_all`):每筆帶 Agent 種類與工作資料夾,Claude 與 Codex 合在一起依最後更新時間排序、最多 50 筆,可用 `agent_kind` 只看其中一種;帶資料夾時行為不變(但每筆多帶 `agent_kind` 與 `cwd`)。herdr 目前開著的 session 不列;herdr 暫時讀不到時清單照常回(沒有排除),並帶 `running_unknown: true` 讓 app 知道清單可能含開著的 session。
+- 新增聊天與續接時可以指定模型與推理強度(新增功能旗標 `agent_launch_options`):新的唯讀訊息 `agent.launch_options` 依 Agent 回報主機自己的模型清單、每個模型可選的推理強度與預設值(Claude Code 讀本機模型目錄快取與 `settings.json`、Codex 讀 `models_cache.json` 與 `config.toml`、Antigravity 執行固定的 `agy models` 並快取 5 分鐘,Antigravity 沒有獨立的推理強度);`agent.start` 多了選填的 `model`、`effort`,值只收這份清單裡有的,旗標由主機自己組(不經 `args`)。清單讀不到回 `launch_options_unsupported`,值不在清單回 `value_not_offered`,`args` 重複帶同一個旗標回 `agent_argument_not_allowed`。續接時 Claude Code 與 Codex 都會套用新的模型與推理強度(2026-12-21 以真實 Agent 實測),Antigravity 不開放。Claude Code 若環境變數 `CLAUDE_CODE_EFFORT_LEVEL` 已設定,它會蓋掉 `--effort`,回覆的 `effort_may_be_ignored` 為真。
 - 在手機上往上捲 Pane 終端機,歷史不再漏行:主機在手機重連時直接讀 herdr 保存的整段 scrollback(最多 10,000 行,herdr 自己保存得比這少就是它的量)補進重播,不管當時有沒有人開著終端機、輸出多快。讀取時會短暫改動 herdr 的捲動位置(一頁一頁讀),讀完一定還原;讀取期間桌面上的 herdr 畫面會閃過捲動的內容,若你剛好也在捲動會被拉回原本的位置。同一個 Pane 讀過一次就不重複讀,之後新輸出照舊累積;讀不到時維持原本累積的歷史。讀取期間 Pane 還在輸出、或 herdr 的 scrollback 已滿時,會用頁面內容確認沒有錯位,對不上就重來;讀取失敗不久內不再重試,且其他同時連著這個 Pane 的裝置在讀取結束後會收到一張完整畫面重新同步。沒有新的功能旗標。
 - 新版 Claude Code 貼上多行文字時用英數編號(例如 `c185`、`03fc`)包 `<pasted_content>` 標籤,主機沒拆掉,聊天裡會多出一則帶標籤的訊息;現在英數編號也會拆成貼上的內容(開頭與結尾的編號不同時仍照原樣保留)。
 - 從手機送出帶圖片的訊息後,聊天裡偶爾顯示原文 `[Image #N]` 與「這張圖片無法取得」的問題已修正:主機讀對話時,圖片的上傳路徑比訊息晚一點寫入也會一起帶給 app,圖片照常顯示。

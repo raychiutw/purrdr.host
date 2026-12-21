@@ -2,6 +2,7 @@
 //!
 //! 只讀對話紀錄檔的修改時間與開頭(找第一則使用者訊息當摘要),不回傳其他內容。
 
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -29,9 +30,25 @@ pub(crate) fn is_safe_id(id: &str) -> bool {
 pub(crate) fn list(environment: &TranscriptEnvironment, cwd: &str, kind: ResumableAgentKind) -> Vec<HistorySession> {
     match kind {
         ResumableAgentKind::Claude => claude_sessions(environment, cwd),
-        ResumableAgentKind::Codex => codex_sessions(environment, cwd),
+        ResumableAgentKind::Codex => codex_sessions(environment, &CodexFilter::Folder(cwd), &HashSet::new()),
         ResumableAgentKind::Unrecognized => Vec::new(),
     }
+}
+
+/// 整台主機最近的 session(raychiutw/purrdr.host#412),跨資料夾、跨 Agent,依修改時間新到舊,最多 `MAXIMUM_SESSIONS` 筆。
+/// `kind` 為 `None` 時 Claude 與 Codex 都列;`running` 是目前有 Pane 在跑的 session id,不列出。
+pub(crate) fn list_all(environment: &TranscriptEnvironment, kind: Option<ResumableAgentKind>, running: &HashSet<String>) -> Vec<HistorySession> {
+    let mut sessions = Vec::new();
+    if matches!(kind, None | Some(ResumableAgentKind::Claude)) {
+        sessions.extend(claude_all_sessions(environment, running));
+    }
+    if matches!(kind, None | Some(ResumableAgentKind::Codex)) {
+        sessions.extend(codex_sessions(environment, &CodexFilter::Anywhere, running));
+    }
+    // rfc3339 是固定寬度的 UTC 文字,字串比較就是時間先後。
+    sessions.sort_by(|left, right| right.modified.cmp(&left.modified).then_with(|| left.id.cmp(&right.id)));
+    sessions.truncate(MAXIMUM_SESSIONS);
+    sessions
 }
 
 /// 這個 session 的對話紀錄是否存在(續接前確認;herdr 對不存在的 session 一樣回已啟動)。
@@ -56,27 +73,90 @@ pub(crate) fn antigravity_conversation_exists(environment: &TranscriptEnvironmen
 
 fn claude_sessions(environment: &TranscriptEnvironment, cwd: &str) -> Vec<HistorySession> {
     let folder = transcript::claude_projects(environment).join(transcript::claude_project_folder(cwd));
-    let Ok(entries) = std::fs::read_dir(&folder) else {
+    let mut files = claude_files(&folder, &HashSet::new());
+    newest_first(&mut files);
+    files
+        .into_iter()
+        .take(MAXIMUM_SESSIONS)
+        .map(|(id, path, modified)| {
+            let message = first_line_matching(&path, claude_user_message);
+            session(id, modified, message, ResumableAgentKind::Claude, cwd.to_owned())
+        })
+        .collect()
+}
+
+/// 整台主機的 Claude session:先只用檔案修改時間排序,再依序讀開頭取 cwd 與摘要,湊滿為止(不開所有檔案)。
+fn claude_all_sessions(environment: &TranscriptEnvironment, running: &HashSet<String>) -> Vec<HistorySession> {
+    let mut files: Vec<(String, PathBuf, SystemTime)> = std::fs::read_dir(transcript::claude_projects(environment))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.metadata().is_ok_and(|metadata| metadata.is_dir()))
+        .flat_map(|project| claude_files(&project.path(), running))
+        .collect();
+    newest_first(&mut files);
+    let mut sessions = Vec::new();
+    for (id, path, modified) in files {
+        if sessions.len() == MAXIMUM_SESSIONS {
+            break;
+        }
+        let (cwd, message) = claude_head(&path);
+        // 讀不到真實資料夾就無法知道要在哪裡續接,不列出。
+        let Some(cwd) = cwd else { continue };
+        sessions.push(session(id, modified, message, ResumableAgentKind::Claude, cwd));
+    }
+    sessions
+}
+
+/// 資料夾下的 `<id>.jsonl`(id 安全、不在 `skipped` 內),附修改時間。
+fn claude_files(folder: &Path, skipped: &HashSet<String>) -> Vec<(String, PathBuf, SystemTime)> {
+    let Ok(entries) = std::fs::read_dir(folder) else {
         return Vec::new();
     };
-    let mut files: Vec<(String, PathBuf, SystemTime)> = entries
+    entries
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let path = entry.path();
             let id = path.file_name()?.to_str()?.strip_suffix(".jsonl")?.to_owned();
             let metadata = entry.metadata().ok().filter(std::fs::Metadata::is_file)?;
-            is_safe_id(&id).then(|| (id, path, metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH)))
+            (is_safe_id(&id) && !skipped.contains(&id)).then(|| (id, path, metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH)))
         })
-        .collect();
-    newest_first(&mut files);
-    files
-        .into_iter()
-        .take(MAXIMUM_SESSIONS)
-        .map(|(id, path, modified)| session(id, modified, first_line_matching(&path, claude_user_message)))
         .collect()
 }
 
-fn codex_sessions(environment: &TranscriptEnvironment, cwd: &str) -> Vec<HistorySession> {
+/// 對話紀錄開頭(最多 `SCAN_BYTES`)的工作資料夾與第一則使用者訊息;兩個都找到就停。
+fn claude_head(path: &Path) -> (Option<String>, Option<String>) {
+    let Ok(file) = File::open(path) else {
+        return (None, None);
+    };
+    let mut cwd = None;
+    let mut message = None;
+    for line in BufReader::new(file.take(SCAN_BYTES)).split(b'\n').map_while(Result::ok) {
+        let Ok(line) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
+        if cwd.is_none() {
+            cwd = line["cwd"].as_str().filter(|cwd| !cwd.is_empty()).map(str::to_owned);
+        }
+        if message.is_none() {
+            message = claude_user_message(&line);
+        }
+        if cwd.is_some() && message.is_some() {
+            break;
+        }
+    }
+    (cwd, message)
+}
+
+/// Codex 要列哪些 rollout。
+enum CodexFilter<'a> {
+    /// 只列這個工作資料夾的。
+    Folder(&'a str),
+    /// 整台主機。
+    Anywhere,
+}
+
+fn codex_sessions(environment: &TranscriptEnvironment, filter: &CodexFilter, running: &HashSet<String>) -> Vec<HistorySession> {
     let mut paths = Vec::new();
     transcript::collect_files(
         &transcript::codex_home(environment).join("sessions"),
@@ -106,12 +186,17 @@ fn codex_sessions(environment: &TranscriptEnvironment, cwd: &str) -> Vec<History
         let Some(meta) = first_line_matching(&path, |line| (line["type"] == "session_meta").then(|| line["payload"].clone())) else {
             continue;
         };
-        let Some(id) = meta["id"].as_str().filter(|id| is_safe_id(id)) else {
+        let Some(id) = meta["id"].as_str().filter(|id| is_safe_id(id) && !running.contains(*id)) else {
             continue;
         };
-        if meta["cwd"].as_str() == Some(cwd) {
-            sessions.push(session(id.to_owned(), modified, first_line_matching(&path, codex_user_message)));
-        }
+        let Some(cwd) = meta["cwd"].as_str().filter(|cwd| match filter {
+            CodexFilter::Folder(folder) => cwd == folder,
+            CodexFilter::Anywhere => !cwd.is_empty(),
+        }) else {
+            continue;
+        };
+        let message = first_line_matching(&path, codex_user_message);
+        sessions.push(session(id.to_owned(), modified, message, ResumableAgentKind::Codex, cwd.to_owned()));
     }
     sessions
 }
@@ -120,11 +205,13 @@ fn newest_first(files: &mut [(String, PathBuf, SystemTime)]) {
     files.sort_by(|left, right| right.2.cmp(&left.2).then_with(|| left.1.cmp(&right.1)));
 }
 
-fn session(id: String, modified: SystemTime, message: Option<String>) -> HistorySession {
+fn session(id: String, modified: SystemTime, message: Option<String>, kind: ResumableAgentKind, cwd: String) -> HistorySession {
     HistorySession {
         id,
         modified: rfc3339(modified),
         summary: message.as_deref().map(summary).filter(|summary| !summary.is_empty()),
+        agent_kind: Some(kind),
+        cwd: Some(cwd),
     }
 }
 

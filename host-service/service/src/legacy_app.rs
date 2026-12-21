@@ -27,6 +27,8 @@ pub fn legacy_error_code(code: ErrorCode) -> ErrorCode {
         ErrorCode::DeviceApprovalClosed
         | ErrorCode::DeviceApprovalCodeMismatch
         | ErrorCode::AgentArgumentNotAllowed
+        | ErrorCode::ValueNotOffered
+        | ErrorCode::LaunchOptionsUnsupported
         | ErrorCode::BypassPermissionsDisabled
         | ErrorCode::AgentRequestTerminalOnly
         | ErrorCode::ShellLimitReached

@@ -341,6 +341,8 @@ async fn welcome_declares_the_question_feature_beside_agent_requests() {
             "title_is_default",
             "approval_preview",
             "pane_terminal_close_codes",
+            "sessions_list_all",
+            "agent_launch_options",
             "relay_mode",
             "relay_access",
             "host_identity"
