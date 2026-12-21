@@ -2,6 +2,13 @@
 
 主機服務每個版本的更新內容。發行時 Release 頁面會帶上對應版本這一段;發新版前先在最上面加一段 `## <版本>`。
 
+## 未發行
+
+- 安裝完成後的畫面改列三個下一步:`purrdr relay set`(中繼)、`purrdr tailscale set`(Tailscale),最後 `purrdr pair`;不再印 HTTPS 位址,要不要用 Tailscale 由你裝好後再決定。
+- 安裝的 `--tailscale`、`--no-tailscale`、`--https-port` 與環境變數 `PURRDR_TAILSCALE`、`PURRDR_HTTPS_PORT` 不再有作用,帶了也不會報錯,安裝最後會提示改用 `purrdr tailscale set`(帶 `--https-port <埠>` 的會提示 `purrdr tailscale set --https-port <埠>`);`--json` 結果多一個 `ignored_options` 列出被忽略的選項。重跑安裝的建議指令也不再帶這些選項。
+- `purrdr status` 只在設定過 Tailscale 時才顯示 `tailscale serve` 那一行,沒設定時不再去呼叫 `tailscale`。
+- 說明文件、安裝腳本與 `--help` 不再說「需要 Tailscale」或「沒有 Tailscale 只能用 SSH」,改成安裝後依連線方式設定。
+
 ## 0.28.0
 
 - `sessions.list` 不帶資料夾時,列出整台主機最近、目前沒有開著的 Claude Code 與 Codex session(新增功能旗標 `sessions_list_all`):每筆帶 Agent 種類與工作資料夾,Claude 與 Codex 合在一起依最後更新時間排序、最多 50 筆,可用 `agent_kind` 只看其中一種;帶資料夾時行為不變(但每筆多帶 `agent_kind` 與 `cwd`)。herdr 目前開著的 session 不列;herdr 暫時讀不到時清單照常回(沒有排除),並帶 `running_unknown: true` 讓 app 知道清單可能含開著的 session。
