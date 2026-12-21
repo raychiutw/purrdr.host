@@ -2,8 +2,13 @@
 
 主機服務每個版本的更新內容。發行時 Release 頁面會帶上對應版本這一段;發新版前先在最上面加一段 `## <版本>`。
 
-## 0.28.0
+## 未發行
 
+- 只用中繼的主機也能安裝：安裝不再檢查或設定 Tailscale,Tailscale 停止或沒裝都能裝完。要用 Tailscale 時，裝好後執行 `purrdr tailscale set`(另有 `purrdr tailscale off`、`purrdr tailscale status`);已經設好的主機升級後照常能用。
+- 安裝完成後的畫面改列三個下一步:`purrdr relay set`(中繼)、`purrdr tailscale set`(Tailscale),最後 `purrdr pair`;不再印 HTTPS 位址,要不要用 Tailscale 由你裝好後再決定。
+- 安裝的 `--tailscale`、`--no-tailscale`、`--https-port` 與環境變數 `PURRDR_TAILSCALE`、`PURRDR_HTTPS_PORT` 不再有作用,帶了也不會報錯,安裝最後會提示改用 `purrdr tailscale set`(帶 `--https-port <埠>` 的會提示 `purrdr tailscale set --https-port <埠>`);`--json` 結果多一個 `ignored_options` 列出被忽略的選項。重跑安裝的建議指令也不再帶這些選項。
+- `purrdr status` 只在設定過 Tailscale 時才顯示 `tailscale serve` 那一行,沒設定時不再去呼叫 `tailscale`。
+- 說明文件、安裝腳本與 `--help` 不再說「需要 Tailscale」或「沒有 Tailscale 只能用 SSH」,改成安裝後依連線方式設定。
 - `sessions.list` 不帶資料夾時,列出整台主機最近、目前沒有開著的 Claude Code 與 Codex session(新增功能旗標 `sessions_list_all`):每筆帶 Agent 種類與工作資料夾,Claude 與 Codex 合在一起依最後更新時間排序、最多 50 筆,可用 `agent_kind` 只看其中一種;帶資料夾時行為不變(但每筆多帶 `agent_kind` 與 `cwd`)。herdr 目前開著的 session 不列;herdr 暫時讀不到時清單照常回(沒有排除),並帶 `running_unknown: true` 讓 app 知道清單可能含開著的 session。
 - 新增聊天與續接時可以指定模型與推理強度(新增功能旗標 `agent_launch_options`):新的唯讀訊息 `agent.launch_options` 依 Agent 回報主機自己的模型清單、每個模型可選的推理強度與預設值(Claude Code 讀本機模型目錄快取與 `settings.json`、Codex 讀 `models_cache.json` 與 `config.toml`、Antigravity 執行固定的 `agy models` 並快取 5 分鐘,Antigravity 沒有獨立的推理強度);`agent.start` 多了選填的 `model`、`effort`,值只收這份清單裡有的,旗標由主機自己組(不經 `args`)。清單讀不到回 `launch_options_unsupported`,值不在清單回 `value_not_offered`,`args` 重複帶同一個旗標回 `agent_argument_not_allowed`。續接時 Claude Code 與 Codex 都會套用新的模型與推理強度(2026-12-21 以真實 Agent 實測),Antigravity 不開放。Claude Code 若環境變數 `CLAUDE_CODE_EFFORT_LEVEL` 已設定,它會蓋掉 `--effort`,回覆的 `effort_may_be_ignored` 為真。
 - 在手機上往上捲 Pane 終端機,歷史不再漏行:主機在手機重連時直接讀 herdr 保存的整段 scrollback(最多 10,000 行,herdr 自己保存得比這少就是它的量)補進重播,不管當時有沒有人開著終端機、輸出多快。讀取時會短暫改動 herdr 的捲動位置(一頁一頁讀),讀完一定還原;讀取期間桌面上的 herdr 畫面會閃過捲動的內容,若你剛好也在捲動會被拉回原本的位置。同一個 Pane 讀過一次就不重複讀,之後新輸出照舊累積;讀不到時維持原本累積的歷史。讀取期間 Pane 還在輸出、或 herdr 的 scrollback 已滿時,會用頁面內容確認沒有錯位,對不上就重來;讀取失敗不久內不再重試,且其他同時連著這個 Pane 的裝置在讀取結束後會收到一張完整畫面重新同步。沒有新的功能旗標。

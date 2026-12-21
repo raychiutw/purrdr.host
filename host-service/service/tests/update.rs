@@ -46,7 +46,7 @@ impl InstalledHost {
         let mut system = FakeSystem::ready(&host.home.0);
         system.service_port = Some(port);
         let mut installer = Installer::new(host.environment(), system);
-        installer.install(&host.options(port), |_| true).unwrap();
+        installer.install(&host.options(port)).unwrap();
         std::fs::write(host.service_directory().join("devices.json"), r#"{"devices":["paired"]}"#).unwrap();
         std::fs::write(host.service_directory().join("host-id"), "3f9a1c7e5b2d4a8f9c0e1b2a3d4c5e6f").unwrap();
         let mut system = installer.into_system();

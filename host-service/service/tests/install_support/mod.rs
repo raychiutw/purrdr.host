@@ -141,6 +141,7 @@ impl TestHost {
                 ..RequestedSettings::default()
             },
             source_directory: self.downloads.0.clone(),
+            ignored_options: Vec::new(),
         }
     }
 
@@ -149,26 +150,6 @@ impl TestHost {
         let mut options = self.options(port);
         options.requested.add_to_path = Some(Sourced {
             value: false,
-            source: Source::Argument,
-        });
-        options
-    }
-
-    /// 指定 `--no-tailscale` 的安裝選項。
-    pub fn options_without_tailscale(&self, port: u16) -> InstallOptions {
-        let mut options = self.options(port);
-        options.requested.tailscale = Some(Sourced {
-            value: false,
-            source: Source::Argument,
-        });
-        options
-    }
-
-    /// 指定 `--https-port` 的安裝選項。
-    pub fn options_on_https_port(&self, port: u16, https_port: u16) -> InstallOptions {
-        let mut options = self.options(port);
-        options.requested.https_port = Some(Sourced {
-            value: https_port,
             source: Source::Argument,
         });
         options
@@ -370,6 +351,9 @@ impl FakeSystem {
                 ok(&status.to_string())
             }
             ["serve", "status", "--json"] => {
+                if self.backend_state != "Running" {
+                    return failed("Tailscale is stopped.\n");
+                }
                 if self.state.serve.is_empty() {
                     return ok("{}\n");
                 }

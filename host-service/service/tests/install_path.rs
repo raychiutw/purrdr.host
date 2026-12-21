@@ -18,8 +18,8 @@ fn windows_install_appends_bin_to_user_path_once_and_uninstall_removes_it() {
     let mut installer = Installer::new(host.environment(), system);
     let bin = host.service_directory().join("bin").display().to_string();
 
-    installer.install(&host.options(PORT), |_| true).unwrap();
-    installer.install(&host.options(PORT), |_| true).unwrap();
+    installer.install(&host.options(PORT)).unwrap();
+    installer.install(&host.options(PORT)).unwrap();
 
     assert_eq!(installer.system().state.user_path, Some(format!("{before};{bin}")));
     installer.uninstall().unwrap();
@@ -39,8 +39,8 @@ fn zsh_profile_gets_one_marked_block_and_uninstall_restores_it() {
     // 在 Windows CI 跑 macOS 流程時路徑有反斜線，雙引號內要跳脫。
     let bin = host.service_directory().join("bin").display().to_string().replace('\\', r"\\");
 
-    installer.install(&host.options(PORT), |_| true).unwrap();
-    installer.install(&host.options(PORT), |_| true).unwrap();
+    installer.install(&host.options(PORT)).unwrap();
+    installer.install(&host.options(PORT)).unwrap();
 
     let contents = std::fs::read_to_string(&profile).unwrap();
     assert_eq!(
@@ -68,7 +68,7 @@ fn profile_follows_the_users_shell_and_new_profiles_are_removed_on_uninstall() {
         environment.shell = shell.map(str::to_owned);
         let mut installer = Installer::new(environment, FakeSystem::ready(&host.home.0));
 
-        installer.install(&host.options(PORT), |_| true).unwrap();
+        installer.install(&host.options(PORT)).unwrap();
 
         let contents = std::fs::read_to_string(host.home.0.join(profile)).unwrap_or_default();
         assert!(contents.contains(BLOCK_START) && contents.contains(setting), "{shell:?}: {contents}");
@@ -81,12 +81,12 @@ fn profile_follows_the_users_shell_and_new_profiles_are_removed_on_uninstall() {
 fn no_path_option_skips_path_and_is_kept_when_installing_again() {
     let host = TestHost::new(InstallPlatform::Windows);
     let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
-    installer.install(&host.options(PORT), |_| true).unwrap();
+    installer.install(&host.options(PORT)).unwrap();
     let without_path = host.options_without_path(PORT);
 
-    installer.install(&without_path, |_| true).unwrap();
+    installer.install(&without_path).unwrap();
     let after_option = installer.system().state.user_path.clone();
-    installer.install(&host.options(PORT), |_| true).unwrap();
+    installer.install(&host.options(PORT)).unwrap();
 
     assert_eq!(after_option, None, "--no-path 移除上次加的 PATH");
     assert_eq!(installer.system().state.user_path, None, "再次安裝沿用 --no-path");
@@ -96,7 +96,7 @@ fn no_path_option_skips_path_and_is_kept_when_installing_again() {
 fn records_from_before_path_support_add_path_when_installing_again() {
     let host = TestHost::new(InstallPlatform::Windows);
     let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
-    installer.install(&host.options(PORT), |_| true).unwrap();
+    installer.install(&host.options(PORT)).unwrap();
     let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
     let record_file = host.service_directory().join("install.json");
     let mut record: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&record_file).unwrap()).unwrap();
@@ -105,7 +105,7 @@ fn records_from_before_path_support_add_path_when_installing_again() {
     }
     std::fs::write(&record_file, record.to_string()).unwrap();
 
-    installer.install(&host.options(PORT), |_| true).unwrap();
+    installer.install(&host.options(PORT)).unwrap();
 
     let bin = host.service_directory().join("bin").display().to_string();
     assert_eq!(installer.system().state.user_path, Some(bin));
@@ -116,9 +116,9 @@ fn installed_message_says_to_open_a_new_terminal_unless_no_path() {
     let host = TestHost::new(InstallPlatform::Linux);
     let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
 
-    let with_path = installer.install(&host.options(PORT), |_| true).unwrap().to_string();
+    let with_path = installer.install(&host.options(PORT)).unwrap().to_string();
     let without_path = host.options_without_path(PORT);
-    let skipped = installer.install(&without_path, |_| true).unwrap().to_string();
+    let skipped = installer.install(&without_path).unwrap().to_string();
 
     // 指令名稱(purrdr 或完整名稱)依別名有沒有建成，見 install_command_alias.rs。
     let hint = "Added to your PATH: open a new terminal to run";
@@ -136,7 +136,7 @@ fn block_start_without_its_end_keeps_the_rest_of_the_profile() {
     std::fs::write(&profile, &original).unwrap();
     let mut installer = Installer::new(environment, FakeSystem::ready(&host.home.0));
 
-    installer.install(&host.options(PORT), |_| true).unwrap();
+    installer.install(&host.options(PORT)).unwrap();
     let installed = std::fs::read_to_string(&profile).unwrap();
     installer.uninstall().unwrap();
 
@@ -154,7 +154,7 @@ fn windows_path_entry_written_with_environment_variables_is_not_added_again() {
     system.state.user_path = Some(before.clone());
     let mut installer = Installer::new(host.environment(), system);
 
-    installer.install(&host.options(PORT), |_| true).unwrap();
+    installer.install(&host.options(PORT)).unwrap();
     let installed = installer.system().state.user_path.clone();
     installer.uninstall().unwrap();
 
@@ -170,7 +170,7 @@ fn windows_user_path_longer_than_the_limit_is_not_written() {
     system.state.user_path = Some(before.clone());
     let mut installer = Installer::new(host.environment(), system);
 
-    let failure = installer.install(&host.options(PORT), |_| true).unwrap_err().to_string();
+    let failure = installer.install(&host.options(PORT)).unwrap_err().to_string();
 
     assert!(failure.contains("32767"), "{failure}");
     assert_eq!(installer.system().state.user_path.as_deref(), Some(before.as_str()));

@@ -2,7 +2,7 @@
 
 use crate::install_support;
 
-use install_support::{FQDN, FakeSystem, TestHost, occupy_https_port};
+use install_support::{FakeSystem, TestHost};
 
 use purrdr_host_service::install::settings::{RequestedSettings, Source, assume_yes};
 use purrdr_host_service::install::{InstallCommand, InstallOptions, InstallPlatform, Installer};
@@ -20,6 +20,7 @@ fn options(host: &TestHost, command_text: &str, pairs: &[(&str, &str)]) -> Insta
     InstallOptions {
         requested: RequestedSettings::resolve(&command(command_text), environment(pairs)).unwrap(),
         source_directory: host.downloads.0.clone(),
+        ignored_options: Vec::new(),
     }
 }
 
@@ -27,7 +28,6 @@ fn options(host: &TestHost, command_text: &str, pairs: &[(&str, &str)]) -> Insta
 fn environment_variables_fill_in_what_the_arguments_leave_out() {
     let pairs = [
         ("PURRDR_PORT", "47999"),
-        ("PURRDR_HTTPS_PORT", "9443"),
         ("PURRDR_SESSION", "work"),
         ("PURRDR_AUTO_UPDATE", "0"),
         ("PURRDR_ADD_TO_PATH", "0"),
@@ -38,7 +38,6 @@ fn environment_variables_fill_in_what_the_arguments_leave_out() {
         (requested.port.as_ref().unwrap().value, requested.port.as_ref().unwrap().source),
         (47_999, Source::Environment)
     );
-    assert_eq!(requested.https_port.as_ref().unwrap().value, 9443);
     assert_eq!(requested.herdr_session.as_ref().unwrap().value, "work");
     assert!(!requested.auto_update.as_ref().unwrap().value);
     assert!(!requested.add_to_path.as_ref().unwrap().value);
@@ -67,7 +66,6 @@ fn invalid_environment_values_name_the_variable_and_give_the_rerun_command() {
     for (name, value) in [
         ("PURRDR_PORT", "abc"),
         ("PURRDR_PORT", "0"),
-        ("PURRDR_HTTPS_PORT", "0"),
         ("PURRDR_AUTO_UPDATE", "yes"),
         ("PURRDR_ADD_TO_PATH", "2"),
     ] {
@@ -113,11 +111,10 @@ fn a_first_install_uses_defaults_and_reports_them_as_such() {
     let host = TestHost::new(InstallPlatform::Linux);
     let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
 
-    let installed = installer.install(&options(&host, "install", &[]), |_| true).unwrap();
+    let installed = installer.install(&options(&host, "install", &[])).unwrap();
 
     let settings = installed.settings;
     assert_eq!((settings.port.value, settings.port.source), (47_820, Source::Default));
-    assert_eq!((settings.https_port.value, settings.https_port.source), (443, Source::Default));
     assert_eq!((settings.herdr_session.value, settings.herdr_session.source), (None, Source::Default));
     assert_eq!((settings.auto_update.value, settings.auto_update.source), (true, Source::Default));
     assert_eq!((settings.add_to_path.value, settings.add_to_path.source), (true, Source::Default));
@@ -127,11 +124,9 @@ fn a_first_install_uses_defaults_and_reports_them_as_such() {
 fn a_reinstall_without_options_keeps_the_previous_port_and_session() {
     let host = TestHost::new(InstallPlatform::Linux);
     let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
-    installer
-        .install(&options(&host, "install --port 47999 --session work", &[]), |_| true)
-        .unwrap();
+    installer.install(&options(&host, "install --port 47999 --session work", &[])).unwrap();
 
-    let installed = installer.install(&options(&host, "install", &[]), |_| true).unwrap();
+    let installed = installer.install(&options(&host, "install", &[])).unwrap();
 
     let settings = installed.settings;
     assert_eq!((settings.port.value, settings.port.source), (47_999, Source::Previous));
@@ -142,19 +137,16 @@ fn a_reinstall_without_options_keeps_the_previous_port_and_session() {
     let record: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(host.service_directory().join("install.json")).unwrap()).unwrap();
     assert_eq!(record["port"], 47_999);
     assert_eq!(record["herdr_session"], "work");
-    assert_eq!(installer.system().state.serve[&format!("{FQDN}:443")]["/"], "http://127.0.0.1:47999");
 }
 
 #[test]
 fn an_explicit_port_or_session_replaces_the_previous_one() {
     let host = TestHost::new(InstallPlatform::Linux);
     let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
-    installer
-        .install(&options(&host, "install --port 47999 --session work", &[]), |_| true)
-        .unwrap();
+    installer.install(&options(&host, "install --port 47999 --session work", &[])).unwrap();
 
     let installed = installer
-        .install(&options(&host, "install", &[("PURRDR_PORT", "48000"), ("PURRDR_SESSION", "play")]), |_| true)
+        .install(&options(&host, "install", &[("PURRDR_PORT", "48000"), ("PURRDR_SESSION", "play")]))
         .unwrap();
 
     let settings = installed.settings;
@@ -163,33 +155,22 @@ fn an_explicit_port_or_session_replaces_the_previous_one() {
 }
 
 #[test]
-fn an_https_port_from_the_environment_is_never_swapped_for_another_one() {
-    let host = TestHost::new(InstallPlatform::Linux);
-    let mut system = FakeSystem::ready(&host.home.0);
-    occupy_https_port(&mut system, 9443, "http://127.0.0.1:3000");
-    let mut installer = Installer::new(host.environment(), system);
-    let mut asked = false;
+fn legacy_environment_variables_are_ignored_even_when_invalid() {
+    let pairs = [("PURRDR_HTTPS_PORT", "not-a-port"), ("PURRDR_TAILSCALE", "maybe")];
 
-    let result = installer.install(&options(&host, "install", &[("PURRDR_HTTPS_PORT", "9443")]), |_| {
-        asked = true;
-        true
-    });
+    let requested = RequestedSettings::resolve(&command("install"), environment(&pairs));
 
-    assert!(result.is_err());
-    assert!(!asked, "指定的埠被占用時不該詢問改用別的埠");
+    assert_eq!(requested, Ok(RequestedSettings::default()));
 }
 
 #[test]
 fn auto_update_and_path_can_be_turned_back_on() {
     let host = TestHost::new(InstallPlatform::Linux);
     let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
-    installer.install(&options(&host, "install --no-auto-update --no-path", &[]), |_| true).unwrap();
-    let kept = installer.install(&options(&host, "install", &[]), |_| true).unwrap().settings;
+    installer.install(&options(&host, "install --no-auto-update --no-path", &[])).unwrap();
+    let kept = installer.install(&options(&host, "install", &[])).unwrap().settings;
 
-    let back_on = installer
-        .install(&options(&host, "install --auto-update --path", &[]), |_| true)
-        .unwrap()
-        .settings;
+    let back_on = installer.install(&options(&host, "install --auto-update --path", &[])).unwrap().settings;
 
     assert_eq!((kept.auto_update.value, kept.auto_update.source), (false, Source::Previous));
     assert_eq!((kept.add_to_path.value, kept.add_to_path.source), (false, Source::Previous));
