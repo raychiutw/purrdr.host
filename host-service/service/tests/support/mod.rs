@@ -806,7 +806,11 @@ pub async fn start_service_with_claude_cli(herdr_socket: HerdrSocket, home: Path
 }
 
 /// 新增聊天可選模型的測試:指定 Antigravity 的 agy(假的 agy)與對話紀錄／設定位置(家目錄)。
-pub async fn start_service_with_launch_sources(herdr_socket: HerdrSocket, transcripts: TranscriptEnvironment, antigravity: AntigravityModels) -> TestHostService {
+pub async fn start_service_with_launch_sources(
+    herdr_socket: HerdrSocket,
+    transcripts: TranscriptEnvironment,
+    antigravity: AntigravityModels,
+) -> TestHostService {
     start_service_with_options(
         herdr_socket,
         HerdrCli::search(None),

@@ -40,6 +40,7 @@ fn claude_home(settings: &Value) -> TempDir {
             claude_model("claude-sonnet-5-5", "Sonnet 5.5", &["low", "medium", "high"], "medium"),
             claude_model("claude-haiku-4-5-20251001", "Haiku 4.5", &[], ""),
             claude_model("bad id with spaces", "Bad", &["low"], "low"),
+            claude_model("--dangerously-skip-permissions", "Flag", &["low"], "low"),
         ],
         "provider_alias_targets": {"opus": {"default": "claude-opus-5-5"}},
     }}});
@@ -127,12 +128,20 @@ async fn claude_lists_the_catalog_models_with_their_efforts_and_the_users_defaul
     assert_eq!(reply["support"], "supported");
     assert_eq!(reply["default_model"], "claude-opus-5-5");
     assert_eq!(reply["effort_may_be_ignored"], false);
-    let values: Vec<&str> = reply["models"].as_array().unwrap().iter().map(|model| model["value"].as_str().unwrap()).collect();
+    let values: Vec<&str> = reply["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|model| model["value"].as_str().unwrap())
+        .collect();
     assert_eq!(values, ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5-20251001"]);
     let opus = &reply["models"][0];
     assert_eq!(opus["display"], "Opus 5.5");
     assert_eq!(opus["default_effort"], "high");
-    assert_eq!(opus["effort_options"][1], json!({"value": "medium", "display": "MEDIUM", "badge": "Recommended"}));
+    assert_eq!(
+        opus["effort_options"][1],
+        json!({"value": "medium", "display": "MEDIUM", "badge": "Recommended"})
+    );
     assert_eq!(opus["effort_options"].as_array().unwrap().len(), 5);
     assert_eq!(reply["models"][1]["default_effort"], "high");
     assert_eq!(reply["models"][2]["effort_options"], json!([]));
@@ -173,7 +182,12 @@ async fn codex_lists_only_the_visible_models_in_priority_order() {
 
     assert_eq!(reply["support"], "supported");
     assert_eq!(reply["default_model"], "gpt-5.6-luna");
-    let values: Vec<&str> = reply["models"].as_array().unwrap().iter().map(|model| model["value"].as_str().unwrap()).collect();
+    let values: Vec<&str> = reply["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|model| model["value"].as_str().unwrap())
+        .collect();
     assert_eq!(values, ["gpt-6-luna", "gpt-5.6-luna"]);
     assert_eq!(reply["models"][0]["display"], "GPT-6-Luna");
     assert_eq!(reply["models"][0]["default_effort"], "high");
@@ -206,7 +220,8 @@ fn fake_agy(directory: &Path, output: &str) -> AntigravityModels {
 }
 
 #[cfg(unix)]
-const AGY_OUTPUT: &str = "Fetching available models...\ngemini-4-neon-high\tGemini Neon (High)\ngemini-4-neon-low\tGemini Neon (Low)\nnot a model line\nbad id\tIgnored";
+const AGY_OUTPUT: &str =
+    "Fetching available models...\ngemini-4-neon-high\tGemini Neon (High)\ngemini-4-neon-low\tGemini Neon (Low)\nnot a model line\nbad id\tIgnored";
 
 #[cfg(unix)]
 #[tokio::test]
@@ -258,7 +273,10 @@ async fn claude_start_builds_model_and_effort_flags_before_the_other_args() {
     let (_service, mut client) = connected(&herdr, &home, no_agy()).await;
 
     let reply = client
-        .request(start("claude", json!({"model": "claude-sonnet-5-5", "effort": "high", "permission_mode": "plan", "args": ["--continue"]})))
+        .request(start(
+            "claude",
+            json!({"model": "claude-sonnet-5-5", "effort": "high", "permission_mode": "plan", "args": ["--continue"]}),
+        ))
         .await;
 
     assert_eq!(reply["type"], "agent.start.result", "{reply}");
@@ -312,7 +330,10 @@ async fn codex_start_builds_m_and_the_reasoning_effort_config_after_no_daemon() 
     let reply = client.request(start("codex", json!({"model": "gpt-6-luna", "effort": "max"}))).await;
 
     assert_eq!(reply["type"], "agent.start.result", "{reply}");
-    assert_eq!(forwarded_args(&herdr), json!(["--no-daemon", "-m", "gpt-6-luna", "-c", "model_reasoning_effort=max"]));
+    assert_eq!(
+        forwarded_args(&herdr),
+        json!(["--no-daemon", "-m", "gpt-6-luna", "-c", "model_reasoning_effort=max"])
+    );
 }
 
 #[tokio::test]
@@ -364,10 +385,103 @@ async fn the_typed_fields_cannot_repeat_the_same_flag_in_args() {
     let herdr = herdr().await;
     let (_service, mut client) = connected(&herdr, &home, no_agy()).await;
 
-    let model = client.request(start("claude", json!({"model": "claude-opus-5-5", "args": ["--model", "claude-opus-5-5"]}))).await;
-    let effort = client.request(start("claude", json!({"effort": "low", "model": "claude-opus-5-5", "args": ["--effort", "low"]}))).await;
+    let model = client
+        .request(start("claude", json!({"model": "claude-opus-5-5", "args": ["--model", "claude-opus-5-5"]})))
+        .await;
+    let effort = client
+        .request(start(
+            "claude",
+            json!({"effort": "low", "model": "claude-opus-5-5", "args": ["--effort", "low"]}),
+        ))
+        .await;
 
     assert_eq!(model["code"], "agent_argument_not_allowed");
     assert_eq!(effort["code"], "agent_argument_not_allowed");
+    assert_eq!(herdr.methods(), ["ping"]);
+}
+
+// ---- 續接 ----
+
+const SESSION: &str = "0b9e6f1c-2d4a-4c8e-9f00-5a1b2c3d4e5f";
+
+fn write_claude_transcript(home: &TempDir) {
+    let folder = home.path().join(".claude").join("projects").join("-Users-demo-garden");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join(format!("{SESSION}.jsonl")),
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+    )
+    .unwrap();
+}
+
+fn write_codex_rollout(home: &TempDir) {
+    let day = home.path().join(".codex").join("sessions").join("2025").join("11").join("20");
+    std::fs::create_dir_all(&day).unwrap();
+    let meta = json!({"type": "session_meta", "payload": {"id": SESSION, "cwd": "/Users/demo/garden"}});
+    std::fs::write(day.join(format!("rollout-2025-11-20T08-00-00-{SESSION}.jsonl")), format!("{meta}\n")).unwrap();
+}
+
+#[tokio::test]
+async fn the_result_says_where_resuming_applies_model_and_effort() {
+    let home = claude_home(&json!({}));
+    let herdr = herdr().await;
+    let (_service, mut client) = connected(&herdr, &home, no_agy()).await;
+
+    let claude = client.request(options("claude")).await;
+
+    assert_eq!(claude["resume"], json!({"model": true, "effort": true}));
+}
+
+#[tokio::test]
+async fn resuming_claude_with_a_model_puts_the_flags_before_resume() {
+    let home = claude_home(&json!({}));
+    write_claude_transcript(&home);
+    let herdr = herdr().await;
+    let (_service, mut client) = connected(&herdr, &home, no_agy()).await;
+
+    let reply = client
+        .request(start("claude", json!({"resume_session": SESSION, "model": "claude-opus-5-5", "effort": "max"})))
+        .await;
+
+    assert_eq!(reply["type"], "agent.start.result", "{reply}");
+    assert_eq!(
+        forwarded_args(&herdr),
+        json!(["--model", "claude-opus-5-5", "--effort", "max", "--resume", SESSION])
+    );
+}
+
+#[tokio::test]
+async fn resuming_codex_with_a_model_puts_the_flags_between_no_daemon_and_resume() {
+    let home = codex_home("");
+    write_codex_rollout(&home);
+    let herdr = herdr().await;
+    let (_service, mut client) = connected(&herdr, &home, no_agy()).await;
+
+    let reply = client
+        .request(start("codex", json!({"resume_session": SESSION, "model": "gpt-5.6-luna", "effort": "low"})))
+        .await;
+
+    assert_eq!(reply["type"], "agent.start.result", "{reply}");
+    assert_eq!(
+        forwarded_args(&herdr),
+        json!(["--no-daemon", "-m", "gpt-5.6-luna", "-c", "model_reasoning_effort=low", "resume", SESSION])
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_that_does_not_apply_the_model_on_resume_refuses_it() {
+    let home = TempDir::new().unwrap();
+    let scripts = TempDir::new().unwrap();
+    let herdr = herdr().await;
+    let (_service, mut client) = connected(&herdr, &home, fake_agy(scripts.path(), AGY_OUTPUT)).await;
+
+    let reply = client
+        .request(start("agy", json!({"model": "gemini-4-neon-high", "args": ["--conversation", SESSION]})))
+        .await;
+    let listed = client.request(options("agy")).await;
+
+    assert_eq!(reply["code"], "launch_options_unsupported");
+    assert_eq!(listed["resume"], json!({"model": false, "effort": false}));
     assert_eq!(herdr.methods(), ["ping"]);
 }

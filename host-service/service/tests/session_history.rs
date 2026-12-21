@@ -316,22 +316,55 @@ fn codex_file(home: &TempDir, id: &str, cwd: &str, text: &str, modified: u64) {
 /// 兩個專案的 Claude session、一個 Codex session、一個沒有 cwd 的 Claude session(要略過)與一個正在跑的。
 fn whole_host_home() -> TempDir {
     let home = TempDir::new().unwrap();
-    claude_file(&home, "-Users-demo-garden-journal", OLDER, Some("/Users/demo/garden-journal"), "water the plants", 1_763_600_000);
-    claude_file(&home, "-Users-demo-notes-app", NEWER, Some("/Users/demo/notes-app"), "fix the notes sync", 1_763_690_000);
-    claude_file(&home, "-Users-demo-notes-app", "11111111-2222-4333-8444-555555555555", None, "no folder recorded", 1_763_700_000);
-    claude_file(&home, "-Users-demo-garden-journal", RUNNING, Some("/Users/demo/garden-journal"), "still open", 1_763_710_000);
+    claude_file(
+        &home,
+        "-Users-demo-garden-journal",
+        OLDER,
+        Some("/Users/demo/garden-journal"),
+        "water the plants",
+        1_763_600_000,
+    );
+    claude_file(
+        &home,
+        "-Users-demo-notes-app",
+        NEWER,
+        Some("/Users/demo/notes-app"),
+        "fix the notes sync",
+        1_763_690_000,
+    );
+    claude_file(
+        &home,
+        "-Users-demo-notes-app",
+        "11111111-2222-4333-8444-555555555555",
+        None,
+        "no folder recorded",
+        1_763_700_000,
+    );
+    claude_file(
+        &home,
+        "-Users-demo-garden-journal",
+        RUNNING,
+        Some("/Users/demo/garden-journal"),
+        "still open",
+        1_763_710_000,
+    );
     codex_file(&home, THIRD, "/Users/demo/scratch", "try the codex thing", 1_763_650_000);
     home
 }
 
 async fn herdr_running(session: Option<&str>) -> FakeHerdr {
     let agents = session.map_or_else(Vec::new, |session| {
-        vec![json!({"pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "w1:t1", "agent": "claude", "agent_status": "idle",
-                    "agent_session": {"source": "herdr:claude", "agent": "claude", "kind": "id", "value": session}})]
+        vec![
+            json!({"pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "w1:t1", "agent": "claude", "agent_status": "idle",
+                    "agent_session": {"source": "herdr:claude", "agent": "claude", "kind": "id", "value": session}}),
+        ]
     });
     FakeHerdr::start(vec![
         ("ping", recorded("ping.ndjson")),
-        ("session.snapshot", json!({"id": "", "result": {"type": "session_snapshot", "snapshot": {"workspaces": [], "agents": agents}}})),
+        (
+            "session.snapshot",
+            json!({"id": "", "result": {"type": "session_snapshot", "snapshot": {"workspaces": [], "agents": agents}}}),
+        ),
     ])
     .await
 }
@@ -360,9 +393,16 @@ async fn whole_host_listing_can_be_limited_to_one_agent() {
     let herdr = herdr_running(None).await;
     let (_service, mut client) = connected(&herdr, &home).await;
 
-    let reply = client.request(json!({"type": "sessions.list", "request_id": "r2", "agent_kind": "codex"})).await;
+    let reply = client
+        .request(json!({"type": "sessions.list", "request_id": "r2", "agent_kind": "codex"}))
+        .await;
 
-    let ids: Vec<&str> = reply["sessions"].as_array().unwrap().iter().map(|session| session["id"].as_str().unwrap()).collect();
+    let ids: Vec<&str> = reply["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|session| session["id"].as_str().unwrap())
+        .collect();
     assert_eq!(ids, [THIRD]);
 }
 
@@ -370,7 +410,14 @@ async fn whole_host_listing_can_be_limited_to_one_agent() {
 async fn whole_host_listing_stops_at_fifty_and_keeps_the_newest() {
     let home = TempDir::new().unwrap();
     for index in 0..60_u64 {
-        claude_file(&home, "-Users-demo-many", &format!("00000000-0000-4000-8000-{index:012}"), Some("/Users/demo/many"), "hi", 1_763_000_000 + index);
+        claude_file(
+            &home,
+            "-Users-demo-many",
+            &format!("00000000-0000-4000-8000-{index:012}"),
+            Some("/Users/demo/many"),
+            "hi",
+            1_763_000_000 + index,
+        );
     }
     let herdr = herdr_running(None).await;
     let (_service, mut client) = connected(&herdr, &home).await;
@@ -389,7 +436,9 @@ async fn a_folder_without_an_agent_kind_is_rejected() {
     let herdr = herdr_running(None).await;
     let (_service, mut client) = connected(&herdr, &home).await;
 
-    let reply = client.request(json!({"type": "sessions.list", "request_id": "r2", "cwd": project_folder()})).await;
+    let reply = client
+        .request(json!({"type": "sessions.list", "request_id": "r2", "cwd": project_folder()}))
+        .await;
 
     assert_eq!(reply["code"], "invalid_message");
 }
@@ -398,8 +447,21 @@ async fn a_folder_without_an_agent_kind_is_rejected() {
 async fn the_fifty_limit_applies_to_both_agents_together() {
     let home = TempDir::new().unwrap();
     for index in 0..40_u64 {
-        claude_file(&home, "-Users-demo-many", &format!("00000000-0000-4000-8000-{index:012}"), Some("/Users/demo/many"), "hi", 1_763_000_000 + index * 2);
-        codex_file(&home, &format!("00000000-0000-4000-9000-{index:012}"), "/Users/demo/many", "hi", 1_763_000_001 + index * 2);
+        claude_file(
+            &home,
+            "-Users-demo-many",
+            &format!("00000000-0000-4000-8000-{index:012}"),
+            Some("/Users/demo/many"),
+            "hi",
+            1_763_000_000 + index * 2,
+        );
+        codex_file(
+            &home,
+            &format!("00000000-0000-4000-9000-{index:012}"),
+            "/Users/demo/many",
+            "hi",
+            1_763_000_001 + index * 2,
+        );
     }
     let herdr = herdr_running(None).await;
     let (_service, mut client) = connected(&herdr, &home).await;

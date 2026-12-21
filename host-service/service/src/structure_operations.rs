@@ -10,8 +10,8 @@ use crate::agent_kind::AgentKind;
 use crate::connection::{error, herdr_error};
 use crate::herdr_client::HerdrClient;
 use crate::host_policy;
-use crate::launch_options;
 use crate::http::blocking;
+use crate::launch_options;
 use crate::pane_terminal;
 use crate::protocol::{
     AgentStart, AgentStartResult, ClaudePermissionMode, ErrorCode, ResumableAgentKind, ServerMessage, TabClose, TabCloseResult, TabCreate, TabCreateResult,
@@ -276,7 +276,11 @@ async fn chosen_launch_options(
     }
     let id = || request.request_id.clone();
     let Some(launcher) = launch_options::Launcher::from_kind(&request.kind) else {
-        return Err(Box::new(error(Some(id()), ErrorCode::LaunchOptionsUnsupported, "this agent has no launch options")));
+        return Err(Box::new(error(
+            Some(id()),
+            ErrorCode::LaunchOptionsUnsupported,
+            "this agent has no launch options",
+        )));
     };
     if request.effort.is_some() && !launcher.has_effort() {
         return Err(Box::new(invalid(id(), "effort is part of the model name for this agent")));
@@ -286,12 +290,20 @@ async fn chosen_launch_options(
     }
     let process_sets_effort = std::env::var_os("CLAUDE_CODE_EFFORT_LEVEL").is_some_and(|value| !value.is_empty());
     let Some(options) = launch_options::read(launcher, launch.transcripts, launch.antigravity, process_sets_effort).await else {
-        return Err(Box::new(error(Some(id()), ErrorCode::LaunchOptionsUnsupported, "no model list for this agent on this host")));
+        return Err(Box::new(error(
+            Some(id()),
+            ErrorCode::LaunchOptionsUnsupported,
+            "no model list for this agent on this host",
+        )));
     };
     if resumes {
         let support = launcher.resume_support();
         if (request.model.is_some() && !support.model) || (request.effort.is_some() && !support.effort) {
-            return Err(Box::new(error(Some(id()), ErrorCode::LaunchOptionsUnsupported, "this agent does not apply model or effort when resuming")));
+            return Err(Box::new(error(
+                Some(id()),
+                ErrorCode::LaunchOptionsUnsupported,
+                "this agent does not apply model or effort when resuming",
+            )));
         }
     }
     if let Err(message) = launch_options::validate(&options, request.model.as_deref(), request.effort.as_deref()) {

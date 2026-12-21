@@ -27,14 +27,18 @@ pub struct AntigravityModel {
     pub label: String,
 }
 
+/// 上次讀到清單的時間與內容。
+type CachedList = (Instant, Vec<AntigravityModel>);
+
 /// 要執行的 agy 與它的快取。
 #[derive(Debug, Clone, Default)]
+
 pub struct AntigravityModels {
     /// `None`:每次執行時才找(agy 可能在主機服務啟動後才安裝)。
     program: Option<PathBuf>,
     /// 執行檔後面、`models` 前面固定的參數(測試的假 agy)。
     program_arguments: Vec<String>,
-    cache: Arc<Mutex<Option<(Instant, Vec<AntigravityModel>)>>>,
+    cache: Arc<Mutex<Option<CachedList>>>,
 }
 
 impl AntigravityModels {

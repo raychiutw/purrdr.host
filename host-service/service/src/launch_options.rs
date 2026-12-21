@@ -49,11 +49,19 @@ impl Launcher {
         self != Launcher::Antigravity
     }
 
-    /// 續接時帶 model、effort 是否真的生效(以真實 Agent 實測為準,見 PR)。
+    /// 續接時帶 model、effort 是否真的生效。2026-12-21 以真實 Agent 在隔離的 herdr session 實測(Claude Code 2.1.353、
+    /// Codex 0.178.0):Claude 的 `--resume <id> --model … --effort …` 與 Codex 的 `resume <id>` 都會蓋掉對話紀錄裡原本的模型與推理強度;
+    /// Antigravity 沒有實測過續接,不開放。
     pub(crate) fn resume_support(self) -> LaunchResumeSupport {
         match self {
-            Launcher::Claude => LaunchResumeSupport { model: CLAUDE_RESUME_MODEL, effort: CLAUDE_RESUME_EFFORT },
-            Launcher::Codex => LaunchResumeSupport { model: CODEX_RESUME_MODEL, effort: CODEX_RESUME_EFFORT },
+            Launcher::Claude => LaunchResumeSupport {
+                model: CLAUDE_RESUME_MODEL,
+                effort: CLAUDE_RESUME_EFFORT,
+            },
+            Launcher::Codex => LaunchResumeSupport {
+                model: CODEX_RESUME_MODEL,
+                effort: CODEX_RESUME_EFFORT,
+            },
             Launcher::Antigravity => LaunchResumeSupport { model: false, effort: false },
         }
     }
@@ -309,7 +317,9 @@ fn read_codex(environment: &TranscriptEnvironment) -> Option<Options> {
 
 fn title_case(text: &str) -> String {
     let mut characters = text.chars();
-    characters.next().map_or_else(String::new, |first| first.to_uppercase().chain(characters).collect())
+    characters
+        .next()
+        .map_or_else(String::new, |first| first.to_uppercase().chain(characters).collect())
 }
 
 // MARK: - Antigravity

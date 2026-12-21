@@ -31,10 +31,12 @@ const FORBIDDEN: [&str; 9] = [
     "openpty",
 ];
 /// 可以執行子行程的檔案(相對 `src/`)。
-const PROCESS_ALLOWED: [&str; 16] = [
+const PROCESS_ALLOWED: [&str; 17] = [
     // 只在 Windows 測試編譯:以 cmd 建 junction、查 8.3 短名(#303)。
     "file_scope_windows_tests.rs",
     "agent_integration.rs",
+    // 新增聊天的模型清單:以固定的 `agy models` 讀(#413,參數不來自 app)。
+    "antigravity_models.rs",
     "antigravity_statusline.rs",
     "authorized_key.rs",
     "claude_cli.rs",
