@@ -391,7 +391,7 @@ impl UpdateLauncher for HelperLauncher {
 /// 安裝流程的錯誤只取「發生什麼」;下一步由更新流程的訊息給。
 fn install_failure(error: InstallError) -> UpdateError {
     match error {
-        InstallError::Autostart(message) | InstallError::Io(message) | InstallError::Tailscale(message) => UpdateError::Io(message),
+        InstallError::Autostart(message) | InstallError::Io(message) => UpdateError::Io(message),
         other => UpdateError::Io(other.to_string().lines().next().unwrap_or_default().to_owned()),
     }
 }

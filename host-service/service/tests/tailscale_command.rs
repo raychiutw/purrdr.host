@@ -8,9 +8,9 @@ use install_support::{FQDN, FakeSystem, TestHost, occupy_https_port, snapshot};
 use purrdr_host_service::herdr_socket::{Platform, SocketEnvironment};
 use purrdr_host_service::install::{InstallPlatform, Installer, ServeStatus};
 use purrdr_host_service::management;
-use purrdr_host_service::tailscale::TailscaleError;
 use purrdr_host_service::tailscale::command::{TailscaleCommand, error_json, status_json};
 use purrdr_host_service::tailscale::setup::{Consent, SetRequest, StatusReport, TailscaleSetup};
+use purrdr_host_service::tailscale::{OwnServe, SkippedHttpsPort, Tailscale, TailscaleError};
 
 const PLATFORMS: [InstallPlatform; 3] = [InstallPlatform::MacOs, InstallPlatform::Linux, InstallPlatform::Windows];
 const DEFAULT_LOCAL_TARGET: &str = "http://127.0.0.1:47820";
@@ -83,7 +83,7 @@ fn set_keeps_other_settings_in_config_json() {
 fn set_serves_to_the_port_the_host_service_was_installed_on() {
     let host = TestHost::new(InstallPlatform::Linux);
     let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
-    installer.install(&host.options_without_tailscale(47_999), |_| true).unwrap();
+    installer.install(&host.options(47_999)).unwrap();
     let mut setup = TailscaleSetup::new(host.platform, host.service_directory(), FakeSystem::ready(&host.home.0));
 
     setup.set(&agreed(None), never_asked).unwrap();
@@ -315,12 +315,22 @@ fn off_when_nothing_was_set_does_nothing() {
 }
 
 #[test]
-fn off_takes_over_the_serve_the_installer_set() {
+fn off_takes_over_the_serve_a_legacy_install_record_set() {
     let host = TestHost::new(InstallPlatform::Linux);
     let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
-    let installed = installer.install(&host.options(47_820), |_| true).unwrap();
+    installer.install(&host.options(47_820)).unwrap();
+    let record_file = host.service_directory().join("install.json");
+    let mut record: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&record_file).unwrap()).unwrap();
+    record["https_port"] = 443.into();
+    record["https_address"] = format!("https://{FQDN}").into();
+    record["serve_configured"] = true.into();
+    std::fs::write(&record_file, record.to_string()).unwrap();
+    let config_file = host.service_directory().join("config.json");
+    let mut config: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&config_file).unwrap()).unwrap();
+    config["https_address"] = format!("https://{FQDN}").into();
+    std::fs::write(&config_file, config.to_string()).unwrap();
+    occupy_https_port(installer.system_mut(), 443, DEFAULT_LOCAL_TARGET);
     let mut setup = TailscaleSetup::new(host.platform, host.service_directory(), installer.into_system());
-    assert_eq!(installed.https_address.as_deref(), Some(format!("https://{FQDN}").as_str()));
 
     let outcome = setup.off().unwrap();
 
@@ -447,4 +457,179 @@ fn the_real_binary_reports_not_set() {
 
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(String::from_utf8_lossy(&output.stdout).contains("not set up"));
+}
+
+#[test]
+fn set_with_serve_denied_fails_with_the_operator_hint_and_changes_nothing() {
+    for platform in PLATFORMS {
+        let host = TestHost::new(platform);
+        let mut setup = setup_for(&host);
+        setup.system_mut().serve_denied = true;
+
+        let error = setup.set(&agreed(None), never_asked).unwrap_err();
+
+        assert_eq!(error, TailscaleError::ServeFailed { https_port: 443 }, "{platform:?}");
+        assert!(
+            error.explain("purrdr tailscale set").contains("sudo tailscale set --operator=$USER"),
+            "{platform:?}"
+        );
+        assert!(snapshot(&host.home.0).is_empty(), "{platform:?}");
+        assert!(setup.system().state.serve.is_empty(), "{platform:?}");
+    }
+}
+
+#[test]
+fn macos_set_finds_the_tailscale_cli_inside_the_app_when_not_on_path() {
+    let host = TestHost::new(InstallPlatform::MacOs);
+    let mut setup = setup_for(&host);
+    setup.system_mut().tailscale_program = Some("/Applications/Tailscale.app/Contents/MacOS/Tailscale".into());
+
+    setup.set(&agreed(None), never_asked).unwrap();
+
+    assert!(setup.system().state.serve.contains_key(&format!("{FQDN}:443")));
+}
+
+fn skipped(port: u16, target: &str) -> SkippedHttpsPort {
+    SkippedHttpsPort {
+        port,
+        handlers: format!("/ -> {target}"),
+    }
+}
+
+fn suggestion_with(taken: &[(u16, &str)], own: Option<OwnServe>) -> purrdr_host_service::tailscale::HttpsPortSuggestion {
+    let host = TestHost::new(InstallPlatform::Linux);
+    let mut system = FakeSystem::ready(&host.home.0);
+    for (https_port, target) in taken {
+        occupy_https_port(&mut system, *https_port, target);
+    }
+    let tailscale = Tailscale::locate(&mut system, InstallPlatform::Linux).unwrap();
+    tailscale.suggest_https_port(&mut system, 47_820, own).unwrap()
+}
+
+#[test]
+fn suggestion_skips_taken_candidates_and_names_who_uses_them() {
+    let suggestion = suggestion_with(&[(443, "http://127.0.0.1:8080"), (8443, "http://127.0.0.1:8765")], None);
+
+    assert_eq!(suggestion.port, Some(9443));
+    assert_eq!(
+        suggestion.skipped,
+        [skipped(443, "http://127.0.0.1:8080"), skipped(8443, "http://127.0.0.1:8765")]
+    );
+}
+
+#[test]
+fn suggestion_reaches_the_last_candidate_and_reports_none_when_all_are_taken() {
+    let taken = |ports: &[u16]| ports.iter().map(|port| (*port, "http://127.0.0.1:3000")).collect::<Vec<_>>();
+
+    let last_free = suggestion_with(&taken(&[443, 8443, 9443, 10_000]), None);
+    assert_eq!(last_free.port, Some(10_443));
+    assert_eq!(last_free.skipped.len(), 4);
+
+    let none_free = suggestion_with(&taken(&[443, 8443, 9443, 10_000, 10_443]), None);
+    assert_eq!(none_free.port, None);
+    assert_eq!(none_free.skipped.len(), 5);
+}
+
+#[test]
+fn suggestion_keeps_the_port_this_host_service_already_uses_without_skips() {
+    let own = OwnServe {
+        https_port: 9443,
+        port: 47_820,
+    };
+
+    let suggestion = suggestion_with(&[(443, "http://127.0.0.1:8080"), (9443, DEFAULT_LOCAL_TARGET)], Some(own));
+
+    assert_eq!(suggestion.port, Some(9443));
+    assert!(suggestion.skipped.is_empty(), "{:?}", suggestion.skipped);
+}
+
+#[test]
+fn suggestion_treats_a_port_already_serving_this_service_as_available() {
+    let suggestion = suggestion_with(&[(443, DEFAULT_LOCAL_TARGET)], None);
+
+    assert_eq!(suggestion.port, Some(443));
+    assert!(suggestion.skipped.is_empty());
+}
+
+#[test]
+fn each_failure_says_what_happened_and_ends_with_the_command_to_run_next() {
+    const RERUN: &str = "purrdr tailscale set --yes";
+    let cases: Vec<(TailscaleError, &[&str])> = vec![
+        (TailscaleError::Missing, &["Tailscale is not installed", "https://tailscale.com/download"]),
+        (
+            TailscaleError::NotRunning("NeedsLogin".into()),
+            &["not connected (state: NeedsLogin)", "tailscale up"],
+        ),
+        (TailscaleError::MagicDnsDisabled, &["MagicDNS is off", "https://login.tailscale.com/admin/dns"]),
+        (
+            TailscaleError::HttpsCertificatesDisabled,
+            &["HTTPS Certificates are off", "Enable HTTPS", "https://login.tailscale.com/admin/dns"],
+        ),
+        (
+            TailscaleError::ServeFailed { https_port: 8443 },
+            &["tailscale serve --bg --https=8443", "sudo tailscale set --operator=$USER"],
+        ),
+        (TailscaleError::Failed("serve status --json failed: boom".into()), &["boom", "tailscale status"]),
+        (TailscaleError::Io("permission denied".into()), &["permission denied"]),
+    ];
+    for (error, expected) in cases {
+        let message = error.explain(RERUN);
+
+        for part in expected {
+            assert!(message.contains(part), "缺少 {part:?}:\n{message}");
+        }
+        let next = message.lines().skip_while(|line| !line.starts_with("Next:")).collect::<Vec<_>>().join("\n");
+        assert!(next.contains(RERUN), "{error:?} 的下一步沒有重跑指令:\n{message}");
+    }
+}
+
+#[test]
+fn taken_https_port_lists_who_uses_it_and_offers_the_rerun_on_a_free_port() {
+    let error = TailscaleError::ServePortTaken {
+        https_port: 443,
+        handlers: "/ -> http://127.0.0.1:8765".into(),
+        available: Some(8443),
+    };
+
+    let message = error.explain("purrdr tailscale set");
+
+    for part in [
+        "tailscale serve already uses HTTPS 443",
+        "/ -> http://127.0.0.1:8765",
+        "purrdr tailscale set --https-port 8443",
+        "tailscale serve --https=443 off",
+    ] {
+        assert!(message.contains(part), "缺少 {part:?}:\n{message}");
+    }
+}
+
+#[test]
+fn taken_https_port_with_no_free_candidate_asks_for_a_port_of_your_choice() {
+    let error = TailscaleError::ServePortTaken {
+        https_port: 443,
+        handlers: "/ -> http://127.0.0.1:3000".into(),
+        available: None,
+    };
+
+    let message = error.explain("purrdr tailscale set");
+
+    assert!(
+        message.contains("tailscale serve status") && message.contains("purrdr tailscale set --https-port <port>"),
+        "{message}"
+    );
+}
+
+#[test]
+fn consent_required_says_nothing_changed_and_ends_with_the_rerun_that_agrees() {
+    let error = TailscaleError::ConsentRequired {
+        notice: "the hostname becomes public".into(),
+    };
+
+    let message = error.explain("purrdr tailscale set --yes");
+
+    assert!(
+        message.contains("the hostname becomes public") && message.contains("nothing was changed"),
+        "{message}"
+    );
+    assert!(message.trim_end().ends_with("purrdr tailscale set --yes"), "{message}");
 }

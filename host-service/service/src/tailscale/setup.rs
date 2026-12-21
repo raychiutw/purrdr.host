@@ -117,7 +117,7 @@ impl<S: HostSystem> TailscaleSetup<S> {
 
     /// 設好 serve、寫入 HTTPS 位址與紀錄。`prompt` 在 `Consent::Ask` 時顯示 CT 說明並回答是否同意。
     pub fn set(&mut self, request: &SetRequest, mut prompt: impl FnMut(&str) -> bool) -> Result<SetOutcome, TailscaleError> {
-        let previous = self.current_record()?;
+        let previous = current_record(&self.state_directory)?;
         let port = crate::install::installed_port(&self.state_directory).unwrap_or(crate::DEFAULT_PORT);
         let tailscale = Tailscale::locate(&mut self.system, self.platform)?;
         let host_name = tailscale.host_name(&mut self.system)?;
@@ -176,7 +176,7 @@ impl<S: HostSystem> TailscaleSetup<S> {
 
     /// 取消 Tailscale 設定:只移除紀錄裡自己設的 serve;HTTPS 位址等於自己寫入的值才清除。
     pub fn off(&mut self) -> Result<OffOutcome, TailscaleError> {
-        let Some(record) = self.current_record()? else {
+        let Some(record) = current_record(&self.state_directory)? else {
             return Ok(OffOutcome::default());
         };
         let mut outcome = OffOutcome {
@@ -206,7 +206,7 @@ impl<S: HostSystem> TailscaleSetup<S> {
 
     /// 目前的 Tailscale 設定與 serve 狀態。
     pub fn status(&mut self) -> Result<StatusReport, TailscaleError> {
-        let Some(record) = self.current_record()? else {
+        let Some(record) = current_record(&self.state_directory)? else {
             return Ok(StatusReport::NotSet);
         };
         let serve = match Tailscale::locate(&mut self.system, self.platform) {
@@ -219,19 +219,45 @@ impl<S: HostSystem> TailscaleSetup<S> {
             serve,
         })
     }
+}
 
-    /// 自己的紀錄;沒有時接手舊安裝紀錄裡由安裝設的 serve。
-    fn current_record(&self) -> Result<Option<TailscaleRecord>, TailscaleError> {
-        if let Some(record) = read_record(&self.state_directory)? {
-            return Ok(Some(record));
-        }
-        Ok(
-            crate::install::installed_serve(&self.state_directory).map(|(https_port, port, https_address)| TailscaleRecord {
-                https_port,
-                port,
-                https_address,
-            }),
-        )
+/// 自己的紀錄;沒有時讀舊安裝紀錄裡由安裝設的 serve(尚未移轉的主機)。
+fn current_record(state_directory: &Path) -> Result<Option<TailscaleRecord>, TailscaleError> {
+    if let Some(record) = read_record(state_directory)? {
+        return Ok(Some(record));
+    }
+    Ok(
+        crate::install::installed_serve(state_directory).map(|(https_port, port, https_address)| TailscaleRecord {
+            https_port,
+            port,
+            https_address,
+        }),
+    )
+}
+
+/// 目前的 Tailscale 設定(狀態顯示用);沒有設定時 None。
+pub(crate) fn recorded_setup(state_directory: &Path) -> Option<TailscaleRecord> {
+    current_record(state_directory).ok().flatten()
+}
+
+/// 舊安裝紀錄設的 serve 轉進自己的紀錄,serve 與 HTTPS 位址不動;已有紀錄時不覆蓋。
+pub(crate) fn adopt_installer_serve(state_directory: &Path, record: &TailscaleRecord) -> Result<(), TailscaleError> {
+    if read_record(state_directory)?.is_some() {
+        return Ok(());
+    }
+    write_record(state_directory, record)
+}
+
+/// 解除安裝用:移除紀錄裡 Purrdr 自己設的 serve;沒有紀錄時什麼都不做。
+pub(crate) fn remove_recorded_serve(system: &mut impl HostSystem, platform: InstallPlatform, state_directory: &Path) -> Result<(), TailscaleError> {
+    let Some(record) = current_record(state_directory)? else {
+        return Ok(());
+    };
+    match Tailscale::locate(system, platform) {
+        Ok(tailscale) => tailscale.remove_serve(system, record.https_port, record.port),
+        // Tailscale 已移除:serve 也跟著沒了。
+        Err(TailscaleError::Missing) => Ok(()),
+        Err(error) => Err(error),
     }
 }
 

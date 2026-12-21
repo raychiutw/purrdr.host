@@ -10,7 +10,7 @@ const PORT: u16 = 47_820;
 
 fn install(host: &TestHost) -> Installer<FakeSystem> {
     let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
-    installer.install(&host.options(PORT), |_| true).unwrap();
+    installer.install(&host.options(PORT)).unwrap();
     installer
 }
 
@@ -50,7 +50,7 @@ fn install_message_says_purrdr_pair_in_a_new_terminal() {
     let host = TestHost::new(InstallPlatform::Windows);
     let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
 
-    let message = installer.install(&host.options(PORT), |_| true).unwrap().to_string();
+    let message = installer.install(&host.options(PORT)).unwrap().to_string();
 
     assert!(message.contains("Open a new terminal and run: purrdr pair"), "{message}");
     assert!(message.contains("open a new terminal to run purrdr directly"), "{message}");
@@ -62,7 +62,7 @@ fn without_path_the_install_message_keeps_the_full_command() {
     let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
     let options = host.options_without_path(PORT);
 
-    let message = installer.install(&options, |_| true).unwrap().to_string();
+    let message = installer.install(&options).unwrap().to_string();
 
     assert!(!message.contains("run: purrdr pair"), "{message}");
     assert!(message.contains("purrdr-host-service.exe pair"), "{message}");
@@ -76,7 +76,7 @@ fn a_purrdr_the_user_put_in_bin_is_left_alone_with_a_warning() {
     std::fs::write(bin.join("purrdr.cmd"), "@echo mine\r\n").unwrap();
     let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
 
-    let installed = installer.install(&host.options(PORT), |_| true).unwrap();
+    let installed = installer.install(&host.options(PORT)).unwrap();
 
     assert_eq!(std::fs::read_to_string(bin.join("purrdr.cmd")).unwrap(), "@echo mine\r\n");
     assert!(
@@ -92,7 +92,7 @@ fn installing_again_keeps_one_alias_and_uninstall_removes_it() {
     let host = TestHost::new(InstallPlatform::Windows);
     let mut installer = install(&host);
 
-    let again = installer.install(&host.options(PORT), |_| true).unwrap();
+    let again = installer.install(&host.options(PORT)).unwrap();
     assert!(again.warnings.is_empty(), "{:?}", again.warnings);
     assert!(again.to_string().contains("run: purrdr pair"), "{again}");
 

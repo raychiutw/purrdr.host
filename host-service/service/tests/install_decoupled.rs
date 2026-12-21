@@ -54,9 +54,13 @@ fn install_succeeds_while_tailscale_is_stopped_and_never_runs_it() {
         let host = TestHost::new(platform);
         let mut installer = Installer::new(host.environment(), stopped_tailscale(&host));
 
-        installer.install(&host.options(PORT), |_| true).unwrap();
+        installer.install(&host.options(PORT)).unwrap();
 
-        assert!(tailscale_commands(installer.system()).is_empty(), "{platform:?}: {:?}", installer.system().commands);
+        assert!(
+            tailscale_commands(installer.system()).is_empty(),
+            "{platform:?}: {:?}",
+            installer.system().commands
+        );
         assert!(installer.system().state.serve.is_empty(), "{platform:?}");
         assert_eq!(json_file(&host, "config.json").unwrap().get("https_address"), None, "{platform:?}");
     }
@@ -70,7 +74,7 @@ fn install_succeeds_without_tailscale_installed_and_without_yes() {
         system.tailscale_program = None;
         let mut installer = Installer::new(host.environment(), system);
 
-        install_without_prompting(&mut installer, &host.options(PORT), false, |_| {}).unwrap();
+        install_without_prompting(&mut installer, &host.options(PORT)).unwrap();
 
         assert!(tailscale_commands(installer.system()).is_empty(), "{platform:?}");
         assert!(host.service_directory().join("install.json").exists(), "{platform:?}");
@@ -92,7 +96,12 @@ fn interactive_install_has_no_tailscale_or_https_questions() {
 
     assert_eq!(
         prompter.prompts[1..5],
-        ["Local port [47820]: ", "herdr session [default]: ", "Auto update (Y/n): ", "Add to PATH (Y/n): "]
+        [
+            "Local port [47820]: ",
+            "herdr session [default]: ",
+            "Auto update (Y/n): ",
+            "Add to PATH (Y/n): "
+        ]
     );
     let screen = prompter.transcript.to_lowercase();
     for unwanted in ["tailscale", "https", "certificate"] {
@@ -107,7 +116,7 @@ fn install_record_no_longer_holds_tailscale_fields() {
     let host = TestHost::new(InstallPlatform::Linux);
     let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
 
-    installer.install(&host.options(PORT), |_| true).unwrap();
+    installer.install(&host.options(PORT)).unwrap();
 
     let record = json_file(&host, "install.json").unwrap();
     for field in ["tailscale", "https_port", "serve_configured", "https_address"] {
@@ -136,7 +145,7 @@ fn legacy_options_are_parsed_but_do_nothing_even_when_invalid() {
         source_directory: host.downloads.0.clone(),
     };
 
-    installer.install(&options, |_| true).unwrap();
+    installer.install(&options).unwrap();
 
     assert!(tailscale_commands(installer.system()).is_empty());
     assert!(installer.system().state.serve.is_empty());
@@ -147,15 +156,19 @@ fn reinstalling_a_host_with_legacy_serve_keeps_serve_and_address_and_hands_over_
     for platform in PLATFORMS {
         let host = TestHost::new(platform);
         let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
-        installer.install(&host.options(PORT), |_| true).unwrap();
+        installer.install(&host.options(PORT)).unwrap();
         make_legacy_serve_host(&host, &mut installer);
         let serve_before = installer.system().state.serve.clone();
 
-        installer.install(&host.options(PORT), |_| true).unwrap();
+        installer.install(&host.options(PORT)).unwrap();
 
         assert_eq!(installer.system().state.serve, serve_before, "{platform:?}");
         assert!(tailscale_commands(installer.system()).is_empty(), "{platform:?}");
-        assert_eq!(json_file(&host, "config.json").unwrap()["https_address"], format!("https://{FQDN}"), "{platform:?}");
+        assert_eq!(
+            json_file(&host, "config.json").unwrap()["https_address"],
+            format!("https://{FQDN}"),
+            "{platform:?}"
+        );
         let setup_record = json_file(&host, "tailscale.json").expect("Tailscale 設定的紀錄");
         assert_eq!(
             setup_record,
@@ -166,7 +179,11 @@ fn reinstalling_a_host_with_legacy_serve_keeps_serve_and_address_and_hands_over_
         assert_eq!(record.get("serve_configured"), None, "{platform:?}");
         assert_eq!(record.get("https_port"), None, "{platform:?}");
 
-        let mut setup = TailscaleSetup::new(platform, host.service_directory(), std::mem::replace(installer.system_mut(), FakeSystem::ready(&host.home.0)));
+        let mut setup = TailscaleSetup::new(
+            platform,
+            host.service_directory(),
+            std::mem::replace(installer.system_mut(), FakeSystem::ready(&host.home.0)),
+        );
         let outcome = setup.off().unwrap();
         assert!(outcome.serve_removed, "{platform:?}");
         assert!(setup.system().state.serve.is_empty(), "{platform:?}");
@@ -179,7 +196,7 @@ fn uninstall_removes_the_serve_of_a_legacy_install_record() {
         let host = TestHost::new(platform);
         let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
         let home_before = snapshot(&host.home.0);
-        installer.install(&host.options(PORT), |_| true).unwrap();
+        installer.install(&host.options(PORT)).unwrap();
         make_legacy_serve_host(&host, &mut installer);
 
         let uninstalled = installer.uninstall().unwrap();
@@ -195,7 +212,7 @@ fn uninstall_removes_the_serve_recorded_by_tailscale_setup() {
     for platform in PLATFORMS {
         let host = TestHost::new(platform);
         let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
-        installer.install(&host.options(PORT), |_| true).unwrap();
+        installer.install(&host.options(PORT)).unwrap();
         occupy_https_port(installer.system_mut(), 8443, &format!("http://127.0.0.1:{PORT}"));
         let record = json!({ "https_port": 8443, "port": PORT, "https_address": format!("https://{FQDN}:8443") });
         std::fs::write(host.service_directory().join("tailscale.json"), record.to_string()).unwrap();

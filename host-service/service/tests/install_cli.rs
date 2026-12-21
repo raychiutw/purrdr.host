@@ -139,8 +139,6 @@ fn other_arguments_are_left_to_the_service_or_rejected() {
         "install --port x",
         "install --port 0",
         "install --https-port",
-        "install --https-port 0",
-        "install --https-port https",
         "install --auto-update --no-auto-update",
         "install --no-path --path",
         "uninstall --force",

@@ -4,7 +4,7 @@ use std::io::{BufRead, Write};
 
 use super::settings::{Source, Sourced, on_off, session_name, yes_no};
 use super::system::HostSystem;
-use super::{InstallError, InstallOptions, InstallPlan, InstallQuestion, Installed, Installer, certificate_transparency_notice, describe_skipped};
+use super::{InstallError, InstallOptions, InstallPlan, Installed, Installer};
 
 /// 安裝程式的詢問介面。實作只需提供「顯示一段文字」與「顯示提示並讀一行」;
 /// 選單、帶預設值的文字／數值與是／否都由預設方法完成，輸入不合法時重問。
@@ -84,13 +84,12 @@ const INSTALL: usize = 0;
 const CUSTOMIZE: usize = 1;
 
 /// 先顯示摘要與選單，再依選擇安裝、逐項自訂或取消(取消時不改任何東西，回 `InstallError::Declined`)。
-/// 選「安裝」就同意摘要裡的一切，包括公開主機名稱的提醒與換用其他 HTTPS 埠，不會再問一次。
 pub fn install_interactively<S: HostSystem>(
     installer: &mut Installer<S>,
     mut options: InstallOptions,
     prompter: &mut impl Prompter,
 ) -> Result<Installed, InstallError> {
-    let plan = loop {
+    loop {
         let plan = installer.plan(&options)?;
         prompter.say(&summary(&plan));
         let keep = plan.reinstall && options.requested == Default::default();
@@ -105,24 +104,16 @@ pub fn install_interactively<S: HostSystem>(
             "Cancel".to_owned(),
         ];
         match prompter.choose(&items, INSTALL) {
-            Some(INSTALL) => break plan,
+            Some(INSTALL) => break,
             Some(CUSTOMIZE) => {
-                if customize(installer, &mut options, &plan, prompter).is_none() {
+                if customize(&mut options, &plan, prompter).is_none() {
                     return Err(InstallError::Declined);
                 }
             }
             _ => return Err(InstallError::Declined),
         }
-    };
-    let https_port = plan.settings.https_port.value;
-    installer.install(&options, |question| match question {
-        InstallQuestion::CertificateTransparency { .. } | InstallQuestion::InstallWithoutTailscale => true,
-        InstallQuestion::UseAnotherHttpsPort { alternative, .. } if *alternative == https_port => true,
-        other => {
-            prompter.say(&other.to_string());
-            prompter.ask_yes_no("Continue", false).unwrap_or(false)
-        }
-    })
+    }
+    installer.install(&options)
 }
 
 fn chosen<T>(value: T) -> Sourced<T> {
@@ -130,7 +121,7 @@ fn chosen<T>(value: T) -> Sourced<T> {
 }
 
 /// 逐項詢問，把和目前不同的值記進 `options`;輸入中途結束回 `None`。
-fn customize<S: HostSystem>(installer: &mut Installer<S>, options: &mut InstallOptions, plan: &InstallPlan, prompter: &mut impl Prompter) -> Option<()> {
+fn customize(options: &mut InstallOptions, plan: &InstallPlan, prompter: &mut impl Prompter) -> Option<()> {
     let current = &plan.settings;
     prompter.say("Press Enter to keep the value in brackets.");
     let port = prompter.ask_validated("Local port", &current.port.value.to_string(), |text| {
@@ -139,23 +130,6 @@ fn customize<S: HostSystem>(installer: &mut Installer<S>, options: &mut InstallO
             .filter(|port| *port != 0)
             .ok_or_else(|| "That is not a port number (1-65535).".to_owned())
     })?;
-    // 略過 Tailscale 時沒有 HTTPS 埠可問。
-    let https_port = if plan.https_address.is_none() {
-        current.https_port.value
-    } else {
-        prompter.ask_validated("HTTPS port", &current.https_port.value.to_string(), |text| {
-            let https_port = text
-                .parse::<u16>()
-                .ok()
-                .filter(|port| *port != 0)
-                .ok_or_else(|| "That is not a port number (1-65535).".to_owned())?;
-            match installer.https_port_taken_by(https_port, port) {
-                Ok(Some(handlers)) => Err(format!("{https_port} is used by {handlers}. Choose another port.")),
-                Ok(None) => Ok(https_port),
-                Err(error) => Err(error.to_string()),
-            }
-        })?
-    };
     let session_default = session_name(&current.herdr_session.value);
     let session = prompter.ask_validated("herdr session", session_default, |text| Ok(text.to_owned()))?;
     let auto_update = prompter.ask_yes_no("Auto update", current.auto_update.value)?;
@@ -164,9 +138,6 @@ fn customize<S: HostSystem>(installer: &mut Installer<S>, options: &mut InstallO
     let requested = &mut options.requested;
     if port != current.port.value {
         requested.port = Some(chosen(port));
-    }
-    if https_port != current.https_port.value {
-        requested.https_port = Some(chosen(https_port));
     }
     if session != session_default {
         requested.herdr_session = Some(chosen(session));
@@ -180,7 +151,7 @@ fn customize<S: HostSystem>(installer: &mut Installer<S>, options: &mut InstallO
     Some(())
 }
 
-/// 安裝前摘要：本機埠、HTTPS 埠與被占用的原因、HTTPS 網址、herdr session、自動更新、加入 PATH，需要時加上憑證公開提醒。
+/// 安裝前摘要：本機埠、herdr session、自動更新、加入 PATH。
 pub fn summary(plan: &InstallPlan) -> String {
     let settings = &plan.settings;
     let mut lines = vec![
@@ -192,37 +163,9 @@ pub fn summary(plan: &InstallPlan) -> String {
         .to_owned(),
         format!("  Local port: {}", settings.port.value),
     ];
-    match &plan.https_address {
-        Some(address) => {
-            lines.push(format!("  HTTPS port: {}", settings.https_port.value));
-            push_https_port_conflict(plan, &mut lines);
-            lines.push(format!("  HTTPS address: {address}"));
-        }
-        None => lines.push("  Tailscale: skipped (Purrdr connects over SSH only)".to_owned()),
-    }
     lines.push(format!("  herdr session: {}", session_name(&settings.herdr_session.value)));
     lines.push(format!("  Auto update: {}", on_off(settings.auto_update.value)));
     lines.push(format!("  Add to PATH: {}", yes_no(settings.add_to_path.value)));
-    if let Some(host_name) = plan.host_name.as_deref().filter(|_| plan.certificate_notice) {
-        lines.push(String::new());
-        lines.push(certificate_transparency_notice(host_name));
-    } else if !plan.reinstall && plan.https_address.is_none() {
-        lines.push(String::new());
-        lines.push(InstallQuestion::InstallWithoutTailscale.to_string());
-    }
     lines.push(String::new());
     lines.join("\n")
-}
-
-fn push_https_port_conflict(plan: &InstallPlan, lines: &mut Vec<String>) {
-    let settings = &plan.settings;
-    if let Some(conflict) = &plan.https_port_conflict {
-        let reasons = describe_skipped(&conflict.skipped);
-        let outcome = if conflict.port == settings.https_port.value {
-            "choose another port with Customize"
-        } else {
-            "using the next free port"
-        };
-        lines.push(format!("    ({reasons}; {outcome})"));
-    }
 }
