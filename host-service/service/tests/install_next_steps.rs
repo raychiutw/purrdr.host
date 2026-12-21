@@ -73,6 +73,37 @@ fn an_invalid_legacy_https_port_variable_still_points_to_tailscale_set() {
     assert_eq!(ignored[0].replacement, "tailscale set");
 }
 
+fn parsed_install(text: &str) -> InstallCommand {
+    let arguments: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
+    match InstallCommand::parse(&arguments) {
+        Some(Ok(command)) => command,
+        other => panic!("{text}: {other:?}"),
+    }
+}
+
+#[test]
+fn an_invalid_legacy_https_port_argument_is_listed_like_the_variable() {
+    let ignored = ignored_options(&parsed_install("install --https-port abc"), no_environment);
+
+    assert_eq!(
+        ignored,
+        vec![IgnoredOption {
+            name: "--https-port".into(),
+            replacement: "tailscale set".into()
+        }]
+    );
+}
+
+#[test]
+fn legacy_options_never_fail_the_parse_even_when_contradictory_or_valueless() {
+    let contradictory = ignored_options(&parsed_install("install --tailscale --no-tailscale"), no_environment);
+    let valueless = ignored_options(&parsed_install("install --https-port"), no_environment);
+
+    let names = |ignored: &[IgnoredOption]| ignored.iter().map(|option| option.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&contradictory), ["--no-tailscale"]);
+    assert_eq!(names(&valueless), ["--https-port"]);
+}
+
 #[test]
 fn no_legacy_options_means_nothing_is_ignored() {
     assert!(ignored_options(&install_command(None, None), no_environment).is_empty());

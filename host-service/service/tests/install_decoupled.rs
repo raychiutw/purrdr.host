@@ -223,3 +223,59 @@ fn uninstall_removes_the_serve_recorded_by_tailscale_setup() {
         assert!(uninstalled.warnings.is_empty(), "{platform:?}: {:?}", uninstalled.warnings);
     }
 }
+
+fn write_json_file(host: &TestHost, name: &str, value: &Value) {
+    std::fs::write(host.service_directory().join(name), value.to_string()).unwrap();
+}
+
+#[test]
+fn reinstalling_on_another_port_warns_that_the_tailscale_serve_still_points_to_the_old_port() {
+    let host = TestHost::new(InstallPlatform::Linux);
+    let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
+    installer.install(&host.options(PORT)).unwrap();
+    write_json_file(
+        &host,
+        "tailscale.json",
+        &json!({ "https_port": 443, "port": PORT, "https_address": format!("https://{FQDN}") }),
+    );
+
+    let same_port = installer.install(&host.options(PORT)).unwrap();
+    let new_port = installer.install(&host.options(PORT + 1)).unwrap();
+
+    assert!(!same_port.warnings.iter().any(|warning| warning.contains("tailscale set")), "{:?}", same_port.warnings);
+    assert!(
+        new_port.warnings.iter().any(|warning| warning.contains("tailscale set")),
+        "{:?}",
+        new_port.warnings
+    );
+    assert!(tailscale_commands(installer.system()).is_empty());
+}
+
+#[test]
+fn a_legacy_record_without_an_address_takes_the_address_from_config_json() {
+    let host = TestHost::new(InstallPlatform::Linux);
+    let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
+    installer.install(&host.options(PORT)).unwrap();
+    make_legacy_serve_host(&host, &mut installer);
+    let mut record = json_file(&host, "install.json").unwrap();
+    record.as_object_mut().unwrap().remove("https_address");
+    write_json_file(&host, "install.json", &record);
+
+    installer.install(&host.options(PORT)).unwrap();
+
+    assert_eq!(json_file(&host, "tailscale.json").unwrap()["https_address"], format!("https://{FQDN}"));
+}
+
+#[test]
+fn reinstalling_over_a_corrupt_config_json_fails_and_keeps_the_file() {
+    let host = TestHost::new(InstallPlatform::Linux);
+    let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
+    installer.install(&host.options(PORT)).unwrap();
+    let corrupt = r#"{"https_address":"https://keep.example.com","#;
+    std::fs::write(host.service_directory().join("config.json"), corrupt).unwrap();
+
+    let error = installer.install(&host.options(PORT)).unwrap_err();
+
+    assert!(error.to_string().contains("config.json"), "{error}");
+    assert_eq!(std::fs::read_to_string(host.service_directory().join("config.json")).unwrap(), corrupt);
+}
