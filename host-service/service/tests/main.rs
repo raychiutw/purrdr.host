@@ -26,6 +26,7 @@ mod auto_update;
 mod claude_hook_command;
 mod claude_hook_events;
 mod claude_hooks;
+mod claude_live_session;
 mod claude_transcript;
 mod claude_usage;
 mod claude_user;
