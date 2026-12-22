@@ -171,7 +171,8 @@ impl Progress {
     }
 }
 
-const CANNOT_TELL: &str = "cannot tell whether herdr is installed or running";
+const CANNOT_TELL: &str = "cannot tell whether herdr is installed (other: an install location cannot be inspected)";
+const NOT_ANSWERING: &str = "cannot tell whether herdr is running (other: its socket does not answer)";
 
 struct Failure {
     code: HerdrSetupFailure,
@@ -182,14 +183,41 @@ fn failure(code: HerdrSetupFailure, detail: impl Into<String>) -> Failure {
     Failure { code, detail: detail.into() }
 }
 
+/// 找到的 herdr 不能用(或判斷不了)的原因類別;`detail` 寫給使用者看。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unusable {
+    /// 沒有執行權限。
+    NotExecutable,
+    /// 架構不符,或根本不是程式。
+    WrongFormat,
+    /// 被系統擋下(隔離屬性、noexec、權限政策、防毒)。
+    Blocked,
+    TimedOut,
+    StartFailed,
+    Other,
+}
+
+impl Unusable {
+    pub fn describe(self) -> &'static str {
+        match self {
+            Unusable::NotExecutable => "no execute permission",
+            Unusable::WrongFormat => "wrong architecture or not a program",
+            Unusable::Blocked => "blocked by the system",
+            Unusable::TimedOut => "timed out",
+            Unusable::StartFailed => "failed to start",
+            Unusable::Other => "other",
+        }
+    }
+}
+
 /// `herdr --version` 的結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Probe {
     Runs,
-    /// 執行了、確定是壞的(非零結束碼、不是可執行的格式)。
-    Broken,
-    /// 判斷不了(逾時、開不起來、被信號結束)。
-    Undetermined,
+    /// 確定是壞的(非零結束碼、不是可執行的格式)。
+    Broken(Unusable),
+    /// 判斷不了(逾時、開不起來、被信號結束、被系統擋下)。
+    Undetermined(Unusable),
 }
 
 /// 安裝位置上的東西該怎麼辦。
@@ -210,15 +238,15 @@ pub fn decide(interrupted: bool, target: Option<Probe>) -> InstallDecision {
     match (target, interrupted) {
         (None, _) => InstallDecision::Install,
         (Some(Probe::Runs), _) => InstallDecision::Installed,
-        (Some(Probe::Broken), true) => InstallDecision::Reinstall,
-        (Some(Probe::Broken), false) | (Some(Probe::Undetermined), _) => InstallDecision::KeepAndFail,
+        (Some(Probe::Broken(_)), true) => InstallDecision::Reinstall,
+        (Some(Probe::Broken(_)), false) | (Some(Probe::Undetermined(_)), _) => InstallDecision::KeepAndFail,
     }
 }
 
 /// 安裝程式跑完(成功、失敗或逾時)後記號要不要留著:安裝位置上可能有我們留下的壞檔才留。
 /// 沒有東西或能執行就清掉,免得日後別人放的壞檔被當成我們的。主機服務中途被結束時走不到這裡,記號自然留著。
 pub fn keeps_marker(after: Option<Probe>) -> bool {
-    matches!(after, Some(Probe::Broken | Probe::Undetermined))
+    matches!(after, Some(Probe::Broken(_) | Probe::Undetermined(_)))
 }
 
 /// herdr 能不能用:全服務只有這裡判斷(`purrdr status` 也用它)。
@@ -251,20 +279,24 @@ enum Located {
     Unknown(Option<String>),
 }
 
-fn left_untouched(path: &Path) -> String {
-    format!("{} already exists but cannot be run; it was left untouched", path.display())
+fn left_untouched(path: &Path, why: Unusable) -> String {
+    format!(
+        "{} already exists but cannot be run ({}); it was left untouched",
+        path.display(),
+        why.describe()
+    )
 }
 
 /// 第一個能執行的 herdr。查找位置上有別的叫 herdr 的檔案跑不起來時,不當成沒裝。
 async fn locate_runnable(cli: &HerdrCli) -> Located {
     let candidates = cli.candidates();
-    let mut blocked = candidates.unrunnable.first().map(|path| left_untouched(path));
+    let mut blocked = candidates.unrunnable.first().map(|path| left_untouched(path, Unusable::NotExecutable));
     for program in candidates.files {
         match probe(cli, &program).await {
             Probe::Runs => return Located::Found(program),
             state if decide(cli.interrupted_marker(&program).is_some(), Some(state)) == InstallDecision::Reinstall => {}
-            _ => {
-                blocked.get_or_insert_with(|| left_untouched(&program));
+            Probe::Broken(why) | Probe::Undetermined(why) => {
+                blocked.get_or_insert_with(|| left_untouched(&program, why));
             }
         }
     }
@@ -282,7 +314,7 @@ async fn probe(cli: &HerdrCli, program: &Path) -> Probe {
     if identity.is_some_and(|identity| probes.ran(program, identity)) {
         return Probe::Runs;
     }
-    let result = run_version(program, probes.timeout).await;
+    let result = run_version(program, cli.home(), probes.timeout).await;
     if result == Probe::Runs
         && let Some(identity) = identity
     {
@@ -291,12 +323,13 @@ async fn probe(cli: &HerdrCli, program: &Path) -> Probe {
     result
 }
 
-async fn run_version(program: &Path, timeout: Duration) -> Probe {
+async fn run_version(program: &Path, home: Option<&Path>, timeout: Duration) -> Probe {
     // 剛寫完的檔案可能還被別的行程開著(ETXTBSY),稍等再試。
     for _ in 0..5 {
         let mut command = std::process::Command::new(program);
         command.arg("--version").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         hide_window(&mut command);
+        isolate(&mut command, home);
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -308,30 +341,105 @@ async fn run_version(program: &Path, timeout: Duration) -> Probe {
                 tokio::time::sleep(POLL_INTERVAL).await;
                 continue;
             }
-            Err(error) => return spawn_failure(&error),
+            Err(error) => return blame_quarantine(spawn_failure(&error), quarantined(program)),
         };
-        return match tokio::time::timeout(timeout, child.wait()).await {
+        let result = match tokio::time::timeout(timeout, child.wait()).await {
             Ok(Ok(status)) if status.success() => Probe::Runs,
+            Ok(Ok(status)) if status.code().is_some() => Probe::Broken(Unusable::StartFailed),
             // 沒有結束碼是被信號結束(例如記憶體不足),不代表檔案壞了。
-            Ok(Ok(status)) if status.code().is_some() => Probe::Broken,
-            Ok(_) => Probe::Undetermined,
+            Ok(_) => Probe::Undetermined(Unusable::Other),
             Err(_) => {
                 kill_tree(&mut child).await;
-                Probe::Undetermined
+                Probe::Undetermined(Unusable::TimedOut)
             }
         };
+        return blame_quarantine(result, quarantined(program));
     }
-    Probe::Undetermined
+    Probe::Undetermined(Unusable::StartFailed)
 }
 
 /// 開不起來的原因:只有「不是可執行的格式」確定是檔案壞了;資源不足等都是判斷不了。
 fn spawn_failure(error: &std::io::Error) -> Probe {
+    let code = error.raw_os_error();
     // Windows:ERROR_BAD_FORMAT、ERROR_BAD_EXE_FORMAT、ERROR_EXE_MACHINE_TYPE_MISMATCH。
     #[cfg(windows)]
-    let bad_format = matches!(error.raw_os_error(), Some(11 | 193 | 216));
+    let (bad_format, blocked) = (
+        matches!(code, Some(11 | 193 | 216)),
+        // ERROR_VIRUS_INFECTED、ERROR_ACCESS_DISABLED_BY_POLICY、應用程式控制政策。
+        matches!(code, Some(225 | 1260 | 4551)),
+    );
     #[cfg(unix)]
-    let bad_format = error.raw_os_error() == Some(rustix::io::Errno::NOEXEC.raw_os_error());
-    if bad_format { Probe::Broken } else { Probe::Undetermined }
+    let (bad_format, blocked) = (code == Some(libc::ENOEXEC), false);
+    #[cfg(target_os = "macos")]
+    let bad_format = bad_format || code == Some(libc::EBADARCH);
+    if bad_format {
+        Probe::Broken(Unusable::WrongFormat)
+    } else if blocked || error.kind() == std::io::ErrorKind::PermissionDenied {
+        Probe::Undetermined(Unusable::Blocked)
+    } else {
+        Probe::Undetermined(Unusable::StartFailed)
+    }
+}
+
+/// 判斷不了而檔案帶著隔離屬性:是 Gatekeeper 擋的。
+fn blame_quarantine(result: Probe, quarantined: bool) -> Probe {
+    match result {
+        Probe::Undetermined(_) if quarantined => Probe::Undetermined(Unusable::Blocked),
+        result => result,
+    }
+}
+
+fn quarantined(program: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let mut value = [0u8; 256];
+        rustix::fs::getxattr(program, "com.apple.quarantine", &mut value).is_ok()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = program;
+        false
+    }
+}
+
+/// 家目錄換掉時(測試),子程序不可再經其他變數指回真正的家目錄。
+fn isolate(command: &mut std::process::Command, home: Option<&Path>) {
+    isolate_from(command, home, std::env::vars_os().map(|(name, _)| name));
+}
+
+fn isolate_from(command: &mut std::process::Command, home: Option<&Path>, variables: impl Iterator<Item = std::ffi::OsString>) {
+    let Some(home) = home else { return };
+    command.env("HOME", home).env_remove("ZDOTDIR");
+    for name in variables {
+        let text = name.to_string_lossy();
+        // XDG_RUNTIME_DIR 不在家目錄裡,systemd 要它。
+        if text.starts_with("XDG_") && text != "XDG_RUNTIME_DIR" {
+            command.env_remove(&name);
+        }
+    }
+}
+
+/// 把我們裝到一半留下的壞檔搬到 `directory`(不覆蓋,可放回原位)。放在安裝資料夾外:官方腳本會清它自己的資料夾。
+fn set_aside(broken: &Path, directory: &Path) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(directory)?;
+    for number in 1..=1000 {
+        let to = directory.join(format!("herdr-{number}.exe"));
+        let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&to) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        let copied = std::fs::File::open(broken)
+            .and_then(|mut from| std::io::copy(&mut from, &mut file))
+            .and_then(|_| file.sync_all())
+            .and_then(|()| std::fs::remove_file(broken));
+        if let Err(error) = copied {
+            let _ = std::fs::remove_file(&to);
+            return Err(error);
+        }
+        return Ok(to);
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
 }
 
 /// 使用者家目錄下放鎖與記號的位置。
@@ -481,9 +589,13 @@ impl HerdrSetup {
             HerdrReadiness::NotInstalled => HerdrSetupPhase::Installing,
             HerdrReadiness::NotRunning => HerdrSetupPhase::Starting,
             HerdrReadiness::Unknown | HerdrReadiness::Unrecognized => {
-                let detail = match locate_runnable(&shared.cli).await {
-                    Located::Unknown(Some(detail)) if shared.herdr.nobody_listening().await => detail,
-                    _ => CANNOT_TELL.into(),
+                let detail = if !shared.herdr.nobody_listening().await {
+                    NOT_ANSWERING.into()
+                } else {
+                    match locate_runnable(&shared.cli).await {
+                        Located::Unknown(Some(detail)) => detail,
+                        _ => CANNOT_TELL.into(),
+                    }
                 };
                 return shared.set(shared.failed(failure(HerdrSetupFailure::Other, detail)));
             }
@@ -583,10 +695,13 @@ impl Shared {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(failure(HerdrSetupFailure::Permission, format!("{}: {error}", target.display()))),
         };
-        match decide(platform == Platform::Windows && marker.is_file(), existing) {
-            InstallDecision::Installed => return Ok(String::new()),
-            InstallDecision::KeepAndFail => return Err(failure(HerdrSetupFailure::Other, left_untouched(&target))),
-            InstallDecision::Install | InstallDecision::Reinstall => {}
+        let decision = decide(platform == Platform::Windows && marker.is_file(), existing);
+        match (decision, existing) {
+            (InstallDecision::Installed, _) => return Ok(String::new()),
+            (InstallDecision::KeepAndFail, Some(Probe::Broken(why) | Probe::Undetermined(why))) => {
+                return Err(failure(HerdrSetupFailure::Other, left_untouched(&target, why)));
+            }
+            _ => {}
         }
         let installer = self.options.installer.clone();
         let script = tokio::task::spawn_blocking(move || installer.fetch(platform))
@@ -602,11 +717,30 @@ impl Shared {
             Platform::Windows => match std::fs::write(&marker, "") {
                 Err(error) => Err(io(error)),
                 Ok(()) => {
-                    let result = self.run_installer(lock, platform, &directory, &script, None).await;
+                    // 官方腳本會先執行既有的 herdr,壞檔在原位會讓它中止。
+                    let aside = match decision {
+                        InstallDecision::Reinstall => {
+                            let keep = marker.with_file_name("herdr-broken");
+                            Some(set_aside(&target, &keep).map_err(io))
+                        }
+                        _ => None,
+                    };
+                    let result = match aside {
+                        Some(Err(error)) => Err(error),
+                        aside => {
+                            let note = aside
+                                .and_then(Result::ok)
+                                .map(|path| format!("\nthe previous herdr that did not run was moved to {}", path.display()));
+                            self.run_installer(lock, platform, &directory, &script, None).await.map_err(|mut error| {
+                                error.detail.push_str(note.as_deref().unwrap_or_default());
+                                error
+                            })
+                        }
+                    };
                     let after = match std::fs::symlink_metadata(&target) {
                         Ok(_) => Some(probe(&self.cli, &target).await),
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                        Err(_) => Some(Probe::Undetermined),
+                        Err(_) => Some(Probe::Undetermined(Unusable::Other)),
                     };
                     if !keeps_marker(after) {
                         let _ = std::fs::remove_file(&marker);
@@ -634,7 +768,7 @@ impl Shared {
         let result = async {
             let output = self.run_installer(lock, Platform::Unix, directory, script, Some(&staging)).await?;
             let staged = staging.join("herdr");
-            if run_version(&staged, self.cli.probes().timeout).await != Probe::Runs {
+            if run_version(&staged, self.cli.home(), self.cli.probes().timeout).await != Probe::Runs {
                 return Err(failure(
                     HerdrSetupFailure::Other,
                     format!("the installer did not produce a herdr that runs\n{output}"),
@@ -697,6 +831,7 @@ impl Shared {
         let home = self.home();
         let environment = Environment {
             home: home.as_deref(),
+            isolated_home: self.options.home.as_deref(),
             search_path: self.login_path(home.as_deref()).await,
         };
         let mut child = spawn_server(program, &arguments, environment, &log_path, self.options.systemd_run)
@@ -733,41 +868,75 @@ impl Shared {
         let shell = self.options.login_shell.clone().unwrap_or_else(|| crate::login_shell::resolve_from_process().0);
         let mut command = std::process::Command::new(shell);
         command
-            .args(["-l", "-c", "/usr/bin/env -0"])
+            .args(["-l", "-c", PRINT_ENVIRONMENT])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .stdout(Stdio::piped());
         if let Some(home) = home {
             command.env("HOME", home).current_dir(home);
         }
+        isolate(&mut command, self.options.home.as_deref());
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
-        let mut child = tokio::process::Command::from(command).kill_on_drop(true).spawn().ok()?;
-        let group = child.id();
+        let mut child = tokio::process::Command::from(command).spawn().ok()?;
         let mut stdout = child.stdout.take()?;
         let mut output = Vec::new();
-        // Shell 一結束就收掉整組:背景子程序佔著 stdout 會讓讀取等不到結尾,也不該留下。
-        let finished = tokio::time::timeout(self.options.login_timeout, async {
-            tokio::join!(stdout.read_to_end(&mut output), async {
-                let status = child.wait().await;
-                kill_group(group);
-                status
-            })
-        })
-        .await;
-        match finished {
-            Ok((Ok(_), Ok(status))) if status.success() => search_path_of(&output),
-            Ok(_) => None,
-            Err(_) => {
-                kill_tree(&mut child).await;
-                None
-            }
+        // 讀到結束標記就完成,不等 EOF:profile 啟動的背景程序可能一直佔著 stdout,它不是我們的,不可收掉。
+        let finished = tokio::time::timeout(self.options.login_timeout, read_environment(&mut child, &mut stdout, &mut output)).await;
+        let Ok(complete) = finished else {
+            kill_tree(&mut child).await;
+            return None;
+        };
+        // 之後的輸出照收照丟(背景程序寫進來才不會收到 SIGPIPE),Shell 卡在登出腳本才收掉。
+        let limit = self.options.login_timeout;
+        tokio::spawn(async move {
+            let drain = async { tokio::io::copy(&mut stdout, &mut tokio::io::sink()).await };
+            let reap = async {
+                if tokio::time::timeout(limit, child.wait()).await.is_err() {
+                    kill_tree(&mut child).await;
+                }
+            };
+            tokio::join!(drain, reap)
+        });
+        complete.then(|| search_path_of(&output))?
+    }
+}
+
+/// 讀到結束標記回 true;Shell 沒印出標記就結束回 false。
+async fn read_environment(child: &mut tokio::process::Child, stdout: &mut tokio::process::ChildStdout, output: &mut Vec<u8>) -> bool {
+    let mut chunk = [0; 4096];
+    let mut exited = false;
+    loop {
+        if environment_complete(output) {
+            return true;
+        }
+        tokio::select! {
+            biased;
+            read = stdout.read(&mut chunk) => match read {
+                Ok(0) | Err(_) => return false,
+                Ok(length) => output.extend_from_slice(&chunk[..length]),
+            },
+            _ = child.wait(), if !exited => exited = true,
+            // Shell 結束了,它印的東西都已經在 pipe 裡。
+            () = tokio::time::sleep(Duration::from_millis(200)), if exited => return false,
         }
     }
 }
+
+/// `env -0` 的項目以 NUL 分隔,標記接在最後一個之後。
+fn environment_complete(output: &[u8]) -> bool {
+    let marker = END_OF_ENVIRONMENT.as_bytes();
+    output
+        .windows(marker.len())
+        .enumerate()
+        .any(|(at, window)| window == marker && (at == 0 || output[at - 1] == 0) && output.get(at + marker.len()) == Some(&0))
+}
+
+const END_OF_ENVIRONMENT: &str = "__purrdr_env_end__";
+const PRINT_ENVIRONMENT: &str = "/usr/bin/env -0; /usr/bin/printf '__purrdr_env_end__\\0'";
 
 /// `env -0` 輸出裡的 PATH;profile 自己印的字黏在第一個項目前面,用換行切掉。
 fn search_path_of(environment: &[u8]) -> Option<std::ffi::OsString> {
@@ -924,9 +1093,7 @@ fn installer_command(platform: Platform, script: &Path, home: Option<&Path>, ins
         command.env("HERDR_INSTALL_DIR", directory);
     }
     hide_window(&mut command);
-    if let Some(home) = home {
-        command.env("HOME", home);
-    }
+    isolate(&mut command, home);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -1024,6 +1191,8 @@ fn systemd_hint(stderr: &str) -> &'static str {
 /// 伺服器要補的環境來源。
 struct Environment<'a> {
     home: Option<&'a Path>,
+    /// 只有測試換掉家目錄時有值。
+    isolated_home: Option<&'a Path>,
     /// 使用者登入 Shell 的 PATH。
     search_path: Option<std::ffi::OsString>,
 }
@@ -1081,6 +1250,7 @@ fn spawn_server(
     if let Some(home) = home {
         command.current_dir(home);
     }
+    isolate(&mut command, from.isolated_home);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -1242,10 +1412,10 @@ mod tests {
             (true, None, Install),
             (false, Some(Runs), Installed),
             (true, Some(Runs), Installed),
-            (false, Some(Broken), KeepAndFail),
-            (true, Some(Broken), Reinstall),
-            (false, Some(Undetermined), KeepAndFail),
-            (true, Some(Undetermined), KeepAndFail),
+            (false, Some(Broken(Unusable::StartFailed)), KeepAndFail),
+            (true, Some(Broken(Unusable::StartFailed)), Reinstall),
+            (false, Some(Undetermined(Unusable::TimedOut)), KeepAndFail),
+            (true, Some(Undetermined(Unusable::TimedOut)), KeepAndFail),
         ] {
             assert_eq!(decide(interrupted, target), expected, "{interrupted} {target:?}");
         }
@@ -1256,30 +1426,111 @@ mod tests {
         for (after, expected) in [
             (None, false),
             (Some(Probe::Runs), false),
-            (Some(Probe::Broken), true),
-            (Some(Probe::Undetermined), true),
+            (Some(Probe::Broken(Unusable::StartFailed)), true),
+            (Some(Probe::Undetermined(Unusable::Other)), true),
         ] {
             assert_eq!(keeps_marker(after), expected, "{after:?}");
         }
     }
 
     #[test]
-    fn only_a_bad_executable_format_proves_a_file_is_broken() {
+    fn spawn_failures_are_sorted_into_reasons() {
+        use std::io::{Error, ErrorKind};
+        let broken = Probe::Broken(Unusable::WrongFormat);
+        let blocked = Probe::Undetermined(Unusable::Blocked);
+        let failed = Probe::Undetermined(Unusable::StartFailed);
         #[cfg(unix)]
-        let broken = [rustix::io::Errno::NOEXEC.raw_os_error()];
+        let mut cases = vec![
+            (Error::from_raw_os_error(libc::ENOEXEC), broken),
+            (Error::from_raw_os_error(libc::EACCES), blocked),
+            (Error::from_raw_os_error(libc::EPERM), blocked),
+        ];
+        #[cfg(target_os = "macos")]
+        cases.push((Error::from_raw_os_error(libc::EBADARCH), broken));
         #[cfg(windows)]
-        let broken = [11, 193, 216];
-        for code in broken {
-            assert_eq!(spawn_failure(&std::io::Error::from_raw_os_error(code)), Probe::Broken, "{code}");
+        let mut cases: Vec<(Error, Probe)> = [11, 193, 216]
+            .map(|code| (Error::from_raw_os_error(code), broken))
+            .into_iter()
+            .chain([5, 225, 1260, 4551].map(|code| (Error::from_raw_os_error(code), blocked)))
+            .collect();
+        for kind in [ErrorKind::OutOfMemory, ErrorKind::WouldBlock, ErrorKind::NotFound, ErrorKind::Other] {
+            cases.push((kind.into(), failed));
         }
-        for kind in [
-            std::io::ErrorKind::OutOfMemory,
-            std::io::ErrorKind::WouldBlock,
-            std::io::ErrorKind::NotFound,
-            std::io::ErrorKind::PermissionDenied,
-            std::io::ErrorKind::Other,
+        for (error, expected) in cases {
+            assert_eq!(spawn_failure(&error), expected, "{error:?}");
+        }
+    }
+
+    #[test]
+    fn quarantine_explains_only_what_could_not_be_determined() {
+        for (result, quarantined, expected) in [
+            (Probe::Undetermined(Unusable::Other), true, Probe::Undetermined(Unusable::Blocked)),
+            (Probe::Undetermined(Unusable::TimedOut), true, Probe::Undetermined(Unusable::Blocked)),
+            (Probe::Undetermined(Unusable::Other), false, Probe::Undetermined(Unusable::Other)),
+            (Probe::Broken(Unusable::WrongFormat), true, Probe::Broken(Unusable::WrongFormat)),
+            (Probe::Runs, true, Probe::Runs),
         ] {
-            assert_eq!(spawn_failure(&kind.into()), Probe::Undetermined, "{kind:?}");
+            assert_eq!(blame_quarantine(result, quarantined), expected, "{result:?} {quarantined}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_quarantine_attribute_is_noticed() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        assert!(!quarantined(file.path()));
+        rustix::fs::setxattr(file.path(), "com.apple.quarantine", b"0081;0;test;", rustix::fs::XattrFlags::empty()).unwrap();
+        assert!(quarantined(file.path()));
+    }
+
+    #[test]
+    fn every_reason_reads_differently() {
+        use Unusable::*;
+        let texts: std::collections::BTreeSet<_> = [NotExecutable, WrongFormat, Blocked, TimedOut, StartFailed, Other]
+            .map(Unusable::describe)
+            .into_iter()
+            .collect();
+        assert_eq!(texts.len(), 6);
+    }
+
+    #[test]
+    fn setting_a_broken_file_aside_overwrites_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        let (broken, keep) = (directory.path().join("herdr.exe"), directory.path().join("aside"));
+        std::fs::create_dir(&keep).unwrap();
+        std::fs::write(keep.join("herdr-1.exe"), "older").unwrap();
+        std::fs::write(&broken, "half").unwrap();
+
+        let to = set_aside(&broken, &keep).unwrap();
+
+        assert!(!broken.exists());
+        assert_eq!(std::fs::read_to_string(to).unwrap(), "half");
+        assert_eq!(std::fs::read_to_string(keep.join("herdr-1.exe")).unwrap(), "older");
+    }
+
+    #[test]
+    fn a_replaced_home_leaves_no_way_back_to_the_real_one() {
+        let mut command = std::process::Command::new("herdr");
+        let variables = ["XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "PATH"].map(std::ffi::OsString::from);
+
+        isolate_from(&mut command, Some(Path::new("/test-home")), variables.into_iter());
+
+        let changed: std::collections::BTreeMap<_, _> = command
+            .get_envs()
+            .map(|(name, value)| (name.to_str().unwrap(), value.and_then(|value| value.to_str())))
+            .collect();
+        assert_eq!(changed, [("HOME", Some("/test-home")), ("XDG_CONFIG_HOME", None), ("ZDOTDIR", None)].into());
+    }
+
+    #[test]
+    fn only_a_whole_end_marker_completes_the_environment() {
+        for (output, expected) in [
+            (&b"PATH=/a\0__purrdr_env_end__\0"[..], true),
+            (b"__purrdr_env_end__\0", true),
+            (b"PATH=/a\0__purrdr_env_end__", false),
+            (b"X=__purrdr_env_end__\0", false),
+        ] {
+            assert_eq!(environment_complete(output), expected, "{output:?}");
         }
     }
 

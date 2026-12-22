@@ -82,6 +82,12 @@ impl Host {
             home: Some(self.home.path().to_owned()),
             ..HerdrSetupOptions::default()
         };
+        // 一律用假的登入 Shell:不跑這台電腦的,也就不讀真家目錄的 profile。
+        if cfg!(unix) {
+            let shell = self.path("fake-login-shell");
+            write_executable(&shell, "#!/bin/sh\nprintf 'PATH=/usr/bin:/bin\\0__purrdr_env_end__\\0'\n");
+            options.login_shell = Some(shell);
+        }
         change(&mut options);
         start_service_with_herdr_setup(self.socket.clone(), cli, options).await
     }
@@ -566,11 +572,11 @@ mod setup {
     /// 別處(例如 Homebrew)有一個判斷不了或跑不起來的 herdr:不是「確定沒裝」,不可再裝一份。
     #[tokio::test]
     async fn a_herdr_elsewhere_that_cannot_be_judged_is_unknown_and_nothing_is_installed() {
-        for (content, mode) in [
-            ("#!/nonexistent/interpreter\n", 0o755), // 開不起來(spawn 失敗)
-            ("#!/bin/sh\nkill -9 $$\n", 0o755),      // 被信號結束
-            ("#!/bin/sh\nexit 1\n", 0o755),
-            ("not executable", 0o644),
+        for (content, mode, category) in [
+            ("#!/nonexistent/interpreter\n", 0o755, "failed to start"),
+            ("#!/bin/sh\nkill -9 $$\n", 0o755, "other"),
+            ("#!/bin/sh\nexit 1\n", 0o755, "failed to start"),
+            ("not executable", 0o644, "no execute permission"),
         ] {
             let host = Host::new();
             script(&host, installs_fake_herdr());
@@ -591,6 +597,7 @@ mod setup {
             let reply = finished(&mut client).await;
 
             assert_eq!(reply["phase"], "failed", "{content}: {reply}");
+            assert!(reply["detail"].as_str().unwrap().contains(&format!("({category})")), "{content}: {reply}");
             assert_eq!(host.fetches(), 0, "{content}");
             assert!(!host.herdr_path().exists(), "{content}");
         }
@@ -622,6 +629,7 @@ mod setup {
         assert_eq!(reply["phase"], "failed", "{reply}");
         assert_eq!(host.fetches(), 0);
         assert!(!host.herdr_path().exists());
+        assert!(reply["detail"].as_str().unwrap().contains("(timed out)"), "{reply}");
         assert_all_end(&std::fs::read_to_string(host.path("brew/bin/children")).unwrap()).await;
     }
 
@@ -655,7 +663,7 @@ mod setup {
     #[tokio::test]
     async fn the_version_check_is_remembered_until_the_file_changes() {
         let counting = |exit: i32, note: &str| format!("#!/bin/sh\n# {note}\necho run >> \"$(dirname \"$0\")/runs\"\nexit {exit}\n");
-        for (exit, note, after_two, after_change) in [(0, "", 1, 2), (1, "", 2, 3)] {
+        for (exit, note, after_two, after_change, after_mode) in [(0, "", 1, 2, 3), (1, "", 2, 3, 4)] {
             let host = Host::new();
             host.put_herdr_executable(&counting(exit, note));
             let service = host.start().await;
@@ -673,6 +681,11 @@ mod setup {
             host.put_herdr_executable(&counting(exit, "upgraded"));
             connect(&service).await;
             assert_eq!(runs(), after_change, "exit {exit}");
+
+            // 只改權限(大小與修改時間不變)。
+            std::fs::set_permissions(host.herdr_path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            connect(&service).await;
+            assert_eq!(runs(), after_mode, "exit {exit}");
         }
     }
 
@@ -696,19 +709,68 @@ mod setup {
         assert_all_end(&std::fs::read_to_string(host.path("background")).unwrap()).await;
     }
 
-    /// 登入 Shell 的背景子程序佔住 stdout:不等它,也不留下它。
+    /// profile 自己啟動的背景程序佔住 stdout:讀到結束標記就拿到 PATH,不等它、也不殺它。
     #[tokio::test]
-    async fn a_background_child_of_the_login_shell_is_not_left_behind() {
+    async fn the_login_shell_path_does_not_wait_for_or_kill_what_the_profile_started() {
+        for (ending, expected) in [
+            ("printf 'PATH=/from/profile\\0__purrdr_env_end__\\0'\n", Some("/from/profile")),
+            // Shell 沒印出標記就結束:沿用主機服務的 PATH,一樣不殺。
+            ("exit 1\n", None),
+        ] {
+            let host = Host::new();
+            host.put_herdr_executable(RECORDS_PATH);
+            let shell = login_shell(&host, &format!("nohup sleep 600 &\necho $! > \"$HOME/background\"\n{ending}"));
+            let service = host
+                .start_with(|options| {
+                    options.login_shell = Some(shell);
+                    // 遠大於測試的保險上限:等 stdout 的 EOF 就會失敗。
+                    options.login_timeout = Duration::from_secs(600);
+                })
+                .await;
+            let (mut client, _) = connect(&service).await;
+
+            setup(&mut client, "s1").await;
+            let path = wait_for_file(&host.path("server-started")).await;
+            let background = std::fs::read_to_string(host.path("background")).unwrap();
+            let alive = std::process::Command::new("/bin/kill")
+                .args(["-0", background.trim()])
+                .status()
+                .unwrap()
+                .success();
+            let _ = std::process::Command::new("/bin/kill").args(["-9", background.trim()]).status();
+
+            assert!(alive, "{ending}");
+            if let Some(expected) = expected {
+                assert_eq!(path.trim(), expected);
+            }
+        }
+    }
+
+    /// 守門:安裝流程開的每一種子程序,`HOME` 都是測試的暫存家目錄。
+    #[tokio::test]
+    async fn every_child_of_a_setup_gets_the_test_home() {
         let host = Host::new();
-        host.put_herdr_executable(RECORDS_PATH);
-        let shell = login_shell(&host, "sleep 600 &\necho $! > \"$HOME/background\"\nprintf 'PATH=/from/profile\\0'\n");
+        let records = |name: &str| format!("echo \"$HOME\" > '{}'\n", host.path(name).display());
+        let herdr = format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then {}exit 0; fi\n{}",
+            records("home-version"),
+            records("home-server"),
+        );
+        script(&host, format!("{}{}", installs(&herdr), records("home-installer")));
+        let shell = login_shell(
+            &host,
+            &format!("{}printf 'PATH=/usr/bin:/bin\\0__purrdr_env_end__\\0'\n", records("home-shell")),
+        );
         let service = host.start_with(|options| options.login_shell = Some(shell)).await;
         let (mut client, _) = connect(&service).await;
 
         setup(&mut client, "s1").await;
-        let path = wait_for_file(&host.path("server-started")).await;
-        assert_all_end(&std::fs::read_to_string(host.path("background")).unwrap()).await;
-        assert_eq!(path.trim(), "/from/profile");
+        wait_for_file(&host.path("home-server")).await;
+
+        let home = host.home.path().to_str().unwrap();
+        for name in ["home-version", "home-installer", "home-shell", "home-server"] {
+            assert_eq!(std::fs::read_to_string(host.path(name)).unwrap().trim(), home, "{name}");
+        }
     }
 
     /// 整台主機同時只有一份:別的程序拿著鎖時不執行,放開就能再按。
@@ -826,7 +888,7 @@ mod setup {
     async fn the_server_gets_the_login_shell_path() {
         for (body, expected) in [
             (
-                "echo welcome; printf 'PATH=/from/login:/usr/bin:/bin\\0HOME=/x\\0'",
+                "echo welcome; printf 'PATH=/from/login:/usr/bin:/bin\\0HOME=/x\\0__purrdr_env_end__\\0'",
                 Some("/from/login:/usr/bin:/bin"),
             ),
             // 取不到就沿用主機服務的。
@@ -943,6 +1005,11 @@ mod windows_setup {
         installs(&host);
         put(&host.herdr_path(), "half");
         put(&marker(&host), "");
+        // 安裝程式執行時壞檔不可還在原位(官方腳本會先執行它而中止)。
+        let guard = format!("if (Test-Path -LiteralPath '{}') {{ exit 9 }}\n", host.herdr_path().display());
+        let mut script = host.installer.script.lock().unwrap();
+        *script = script.clone().map(|body| format!("{guard}{body}"));
+        drop(script);
         let service = host.start().await;
         let (_, welcome) = connect(&service).await;
         assert_eq!(welcome["herdr_state"], "not_installed", "{welcome}");
@@ -952,6 +1019,7 @@ mod windows_setup {
         assert_eq!(host.fetches(), 1);
         assert_eq!(reply["failure"], "start_failed", "{reply}");
         assert!(std::fs::metadata(host.herdr_path()).unwrap().len() > 4);
+        assert_eq!(std::fs::read_to_string(host.path(".purrdr/herdr-broken/herdr-1.exe")).unwrap(), "half");
         assert!(!marker(&host).exists());
     }
 

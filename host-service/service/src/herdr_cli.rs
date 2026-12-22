@@ -116,11 +116,17 @@ impl HerdrSearch {
 }
 
 /// 檔案識別:沒變就不必再問一次 `--version`。
+///
+/// 看不出來的變化(記住的「能執行」會沿用到主機服務重啟):shell 包裝檔指向的程式或直譯器被換掉、
+/// 掛載改成 `noexec`、系統政策改變;Windows 只有大小與修改時間(沒有 inode、ctime)。
+/// 這些情況啟動伺服器時會以 `start_failed` 失敗,不會因此多裝一份。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FileIdentity {
     size: u64,
     modified: Option<SystemTime>,
     inode: (u64, u64),
+    /// Unix 的 ctime:只改權限、擁有者、擴充屬性時大小與修改時間不變。
+    changed: (i64, i64),
 }
 
 impl FileIdentity {
@@ -128,16 +134,17 @@ impl FileIdentity {
     pub(crate) fn of(path: &Path) -> Option<FileIdentity> {
         let metadata = std::fs::metadata(path).ok()?;
         #[cfg(unix)]
-        let inode = {
+        let (inode, changed) = {
             use std::os::unix::fs::MetadataExt;
-            (metadata.dev(), metadata.ino())
+            ((metadata.dev(), metadata.ino()), (metadata.ctime(), metadata.ctime_nsec()))
         };
         #[cfg(not(unix))]
-        let inode = (0, 0);
+        let (inode, changed) = ((0, 0), (0, 0));
         Some(FileIdentity {
             size: metadata.len(),
             modified: metadata.modified().ok(),
             inode,
+            changed,
         })
     }
 }
@@ -186,6 +193,8 @@ pub struct HerdrCli {
     /// 查找位置;None 依主機服務的環境。
     search: Option<HerdrSearch>,
     probes: Arc<Probes>,
+    /// 子程序的家目錄;只有測試換掉。
+    home: Option<PathBuf>,
     interrupted_install: Option<InterruptedInstall>,
 }
 
@@ -198,6 +207,7 @@ impl HerdrCli {
             session: session.filter(|name| !name.is_empty()).map(str::to_owned),
             search: None,
             probes: Probes::new(PROBE_TIMEOUT),
+            home: None,
             interrupted_install: None,
         }
     }
@@ -210,6 +220,7 @@ impl HerdrCli {
             session: None,
             search: Some(search),
             probes: Probes::new(PROBE_TIMEOUT),
+            home: None,
             interrupted_install: None,
         }
     }
@@ -222,6 +233,7 @@ impl HerdrCli {
             session: None,
             search: None,
             probes: Probes::new(PROBE_TIMEOUT),
+            home: None,
             interrupted_install: None,
         }
     }
@@ -230,6 +242,15 @@ impl HerdrCli {
     pub fn with_probe_timeout(mut self, timeout: Duration) -> Self {
         self.probes = Probes::new(timeout);
         self
+    }
+
+    pub fn with_home(mut self, home: Option<PathBuf>) -> Self {
+        self.home = home;
+        self
+    }
+
+    pub(crate) fn home(&self) -> Option<&Path> {
+        self.home.as_deref()
     }
 
     pub fn with_interrupted_install(mut self, interrupted_install: Option<InterruptedInstall>) -> Self {

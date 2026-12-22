@@ -377,7 +377,8 @@ fn herdr_setup_only_runs_the_official_installer_and_the_herdr_server() {
         "sh、powershell、taskkill、systemd-run、herdr 兩處、登入 Shell"
     );
     // `shell` 只用來讀使用者的 PATH,指令固定。
-    assert!(source.contains(r#".args(["-l", "-c", "/usr/bin/env -0"])"#));
+    assert!(source.contains(r#".args(["-l", "-c", PRINT_ENVIRONMENT])"#));
+    assert!(source.contains(r#"const PRINT_ENVIRONMENT: &str = "/usr/bin/env -0; /usr/bin/printf '__purrdr_env_end__\\0'";"#));
     for program in [r#""/bin/sh""#, r#""powershell.exe""#, r#""taskkill""#, r#""systemd-run""#, "program", "shell"] {
         assert!(source.contains(&format!("Command::new({program})")), "少了 {program}");
     }

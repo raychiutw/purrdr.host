@@ -423,7 +423,10 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
         .with_codex_control_socket(codex_live::control_socket(&transcript::codex_home(&config.transcripts)))
         .with_claude_sessions(config.transcripts.clone())
         .with_work_signal(config.work_signal.clone());
-    config.herdr_cli = config.herdr_cli.with_interrupted_install(herdr_setup::interrupted_install(&config.herdr_setup));
+    config.herdr_cli = config
+        .herdr_cli
+        .with_home(config.herdr_setup.home.clone())
+        .with_interrupted_install(herdr_setup::interrupted_install(&config.herdr_setup));
     let push = push_plugin::PushPlugin::new(config.herdr_cli.clone(), config.transcripts.home.clone()).with_observer(config.observer.is_some());
     // 主機服務直接送 blocked／done 與維護 lease(raychiutw/purrdr.host#48):需要觀察者與家目錄。
     let plugin_updater = push.updater();
