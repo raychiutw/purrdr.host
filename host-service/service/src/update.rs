@@ -722,7 +722,9 @@ impl<R: ReleaseSource, L: InstallLocation> Updater<R, L> {
             AutomaticOutcome::Started { to, .. } => format!("update to {to} started"),
             AutomaticOutcome::Failed(error) => format!("check failed: {}", error.summary()),
             AutomaticOutcome::Skipped(version) => format!("skipped {version}: it was rolled back before (run update to try again)"),
-            AutomaticOutcome::Deferred { to, deferred } => format!("deferred update to {to}: an agent is working ({deferred} in a row)"),
+            AutomaticOutcome::Deferred { to, deferred } => {
+                format!("deferred update to {to}: an agent is working or herdr is being set up ({deferred} in a row)")
+            }
             AutomaticOutcome::InProgress => "skipped: another update is in progress".to_owned(),
             AutomaticOutcome::Disabled => unreachable!("前面已回傳"),
         };

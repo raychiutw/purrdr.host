@@ -193,7 +193,7 @@ impl ShellLookup<'_> {
     }
 }
 
-fn resolve_from_process() -> (PathBuf, Vec<String>) {
+pub(crate) fn resolve_from_process() -> (PathBuf, Vec<String>) {
     let platform = if cfg!(windows) {
         HostPlatform::Windows
     } else if cfg!(target_os = "macos") {

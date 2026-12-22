@@ -45,6 +45,7 @@ pub enum WorkKind {
     ShellTrack,
     ConnectionClosed,
     HerdrLine,
+    SnapshotRequest,
 }
 
 /// **根工作**:只有它能用 [`WorkSignal::begin`] 開始,也只有它能被 `settled`／`idle` 等。
@@ -86,6 +87,8 @@ pub enum MarkKind {
     ConnectionClosed,
     /// 事件追蹤端讀完並處理完 herdr 訂閱的一行;測試拿它對 FakeHerdr 送出的行數,兩邊都是「行」。
     HerdrLine,
+    /// 有呼叫者要 snapshot、已經排進某一次讀取(測試用它取代「排程順序剛好如此」的假設)。
+    SnapshotRequest,
 }
 
 impl From<RootKind> for WorkKind {
@@ -116,6 +119,7 @@ impl From<MarkKind> for WorkKind {
         match kind {
             MarkKind::ConnectionClosed => WorkKind::ConnectionClosed,
             MarkKind::HerdrLine => WorkKind::HerdrLine,
+            MarkKind::SnapshotRequest => WorkKind::SnapshotRequest,
         }
     }
 }

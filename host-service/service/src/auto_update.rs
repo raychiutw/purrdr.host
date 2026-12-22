@@ -56,7 +56,8 @@ pub fn spawn_for_installed_service(herdr_socket: HerdrSocket, plugin_updater: Pl
             let checked = tokio::task::spawn_blocking(move || {
                 let location = InstalledService::new(environment, ProcessHostSystem);
                 let mut launcher = location.update_launcher();
-                let mut agents = HerdrAgentActivity::new(herdr_socket, runtime);
+                let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(std::path::PathBuf::from);
+                let mut agents = HerdrAgentActivity::new(herdr_socket, runtime).with_setup_home(home);
                 Updater::new(HttpReleaseSource::from_environment(), location).automatic(&mut launcher, &mut agents)
             })
             .await;

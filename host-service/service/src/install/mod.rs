@@ -28,6 +28,7 @@ pub use location::{HelperLauncher, InstalledService};
 use settings::yes_no;
 use system::HostSystem;
 
+use crate::herdr_cli::HerdrCli;
 use crate::herdr_client::HerdrClient;
 use crate::herdr_socket::{HerdrSocket, Platform, SocketEnvironment};
 
@@ -55,8 +56,13 @@ impl InstallPlatform {
 /// herdr 伺服器的狀態。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HerdrStatus {
-    Running { version: String },
+    Running {
+        version: String,
+    },
     NotRunning(String),
+    NotInstalled,
+    /// 無法確定(socket 連得上但沒回應、查不了執行檔)。
+    Unknown(String),
 }
 
 /// `status` 指令的結果。
@@ -119,6 +125,8 @@ impl std::fmt::Display for HostStatus {
         match &self.herdr {
             HerdrStatus::Running { version } => write!(formatter, "herdr: running ({version})"),
             HerdrStatus::NotRunning(message) => write!(formatter, "herdr: not running ({message})"),
+            HerdrStatus::NotInstalled => write!(formatter, "herdr: not installed"),
+            HerdrStatus::Unknown(message) => write!(formatter, "herdr: unknown ({message})"),
         }
     }
 }
@@ -702,14 +710,23 @@ pub struct Installer<S: HostSystem> {
     system: S,
     /// 最近一次 `install` 已解析到的設定(安裝失敗時仍可讀，讓呼叫端說明各項設定與來源)。
     attempted: Option<settings::InstallSettings>,
+    /// `status` 查 herdr 用的;None 依記錄的 session 與目前環境尋找(測試換掉)。
+    herdr_cli: Option<HerdrCli>,
 }
 
 impl<S: HostSystem> Installer<S> {
+    /// `status` 查 herdr 改用指定的執行方式。
+    pub fn with_herdr_cli(mut self, cli: HerdrCli) -> Self {
+        self.herdr_cli = Some(cli);
+        self
+    }
+
     pub fn new(environment: HostEnvironment, system: S) -> Self {
         Installer {
             environment,
             system,
             attempted: None,
+            herdr_cli: None,
         }
     }
 
@@ -961,7 +978,13 @@ impl<S: HostSystem> Installer<S> {
             https_port,
             https_address: tailscale_setup.map(|setup| setup.https_address).filter(|address| !address.is_empty()),
             serve,
-            herdr: herdr_status(self.environment.platform, session.as_deref(), socket_environment).await,
+            herdr: herdr_status(
+                self.environment.platform,
+                session.as_deref(),
+                self.herdr_cli.clone().unwrap_or_else(|| HerdrCli::search(session.as_deref())),
+                socket_environment,
+            )
+            .await,
             auto_update: auto_update_setting,
             channel: channel_setting,
             log_directory: layout.directory().join("logs"),
@@ -1088,7 +1111,7 @@ async fn is_listening(port: u16) -> bool {
     matches!(tokio::time::timeout(std::time::Duration::from_secs(2), connect).await, Ok(Ok(_)))
 }
 
-async fn herdr_status(platform: InstallPlatform, session: Option<&str>, socket_environment: &SocketEnvironment) -> HerdrStatus {
+async fn herdr_status(platform: InstallPlatform, session: Option<&str>, cli: HerdrCli, socket_environment: &SocketEnvironment) -> HerdrStatus {
     let socket_platform = if platform == InstallPlatform::Windows {
         Platform::Windows
     } else {
@@ -1098,11 +1121,19 @@ async fn herdr_status(platform: InstallPlatform, session: Option<&str>, socket_e
         Ok(socket) => socket,
         Err(error) => return HerdrStatus::NotRunning(format!("cannot resolve herdr socket: {error:?}")),
     };
-    match HerdrClient::new(socket).request("ping", serde_json::json!({})).await {
-        Ok(pong) => HerdrStatus::Running {
-            version: pong["version"].as_str().unwrap_or("unknown").to_owned(),
-        },
-        Err(failure) => HerdrStatus::NotRunning(format!("{failure:?}")),
+    let herdr = HerdrClient::new(socket);
+    let failure = match herdr.request("ping", serde_json::json!({})).await {
+        Ok(pong) => {
+            return HerdrStatus::Running {
+                version: pong["version"].as_str().unwrap_or("unknown").to_owned(),
+            };
+        }
+        Err(failure) => format!("{failure:?}"),
+    };
+    match crate::herdr_setup::readiness(&herdr, &cli).await {
+        crate::protocol::HerdrReadiness::NotInstalled => HerdrStatus::NotInstalled,
+        crate::protocol::HerdrReadiness::NotRunning => HerdrStatus::NotRunning(failure),
+        _ => HerdrStatus::Unknown(failure),
     }
 }
 

@@ -4,6 +4,7 @@ use crate::install_support;
 use crate::support;
 
 use install_support::{FQDN, FakeSystem, TestHost, occupy_https_port, reserved_port};
+use purrdr_host_service::herdr_cli::HerdrCli;
 use purrdr_host_service::herdr_socket::SocketEnvironment;
 use purrdr_host_service::install::{HerdrStatus, HostStatus, InstallPlatform, Installer, ServeStatus};
 use support::{FakeHerdr, recorded};
@@ -61,7 +62,9 @@ async fn status_after_install_reports_autostart_and_no_tailscale_serve_on_every_
     for platform in PLATFORMS {
         let host = TestHost::new(platform);
         let port = reserved_port();
-        let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
+        // 能執行(`--version` 成功)的檔案才算裝了 herdr。
+        let executable = env!("CARGO_BIN_EXE_purrdr-host-service").into();
+        let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0)).with_herdr_cli(HerdrCli::at_path(executable, Vec::new()));
         installer.install(&host.options(port)).unwrap();
 
         let status = status_while_nobody_listens(&mut installer, &socket_environment_at("purrdr-status-test-missing-socket")).await;
@@ -208,4 +211,26 @@ async fn status_follows_the_watchdog_state_file() {
 
     assert!(running.contains("  auto restart: watchdog running"), "{running}");
     assert!(gave_up.contains("  auto restart: watchdog gave up"), "{gave_up}");
+}
+
+/// `purrdr status` 與連線用同一個判斷:沒裝、裝了沒跑、查不出來各自分開。
+#[tokio::test]
+async fn status_tells_whether_herdr_is_installed() {
+    let platform = InstallPlatform::current();
+    let name = if cfg!(windows) { "herdr.exe" } else { "herdr" };
+    let directory = tempfile::tempdir().unwrap();
+    let cli = HerdrCli::at_path(directory.path().join(name), Vec::new());
+    for (installed, expected, line) in [(false, "NotInstalled", "herdr: not installed"), (true, "NotRunning", "herdr: not running")] {
+        if installed {
+            // 能執行(`--version` 成功)才算裝了。
+            std::fs::copy(env!("CARGO_BIN_EXE_purrdr-host-service"), directory.path().join(name)).unwrap();
+        }
+        let host = TestHost::new(platform);
+        let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0)).with_herdr_cli(cli.clone());
+
+        let status = status_while_nobody_listens(&mut installer, &socket_environment_at("purrdr-status-test-missing-socket")).await;
+
+        assert!(format!("{:?}", status.herdr).starts_with(expected), "{:?}", status.herdr);
+        assert!(status.to_string().contains(line), "{status}");
+    }
 }

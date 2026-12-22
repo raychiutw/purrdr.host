@@ -164,7 +164,7 @@ pub fn spawn_update_helper(executable: &Path, systemd_run: &str) -> std::io::Res
 /// 讓管線在 update 結束後仍沒有 EOF(raychiutw/purrdr.host#35)。背景啟動前把自己的標準 handle 設成不可繼承;
 /// 之後以 `Stdio::inherit` 執行的程式不受影響(Rust 會另外複製一份可繼承的給它)。
 #[cfg(windows)]
-mod standard_handles {
+pub(crate) mod standard_handles {
     use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation};
     use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
 
@@ -185,7 +185,7 @@ mod standard_handles {
 
 /// 脫離看門狗的 job 啟動，否則重啟時跟著舊服務被結束(#243);所在的 job 不允許脫離(舊版看門狗)就照舊啟動。
 #[cfg(windows)]
-fn spawn_outside_job(command: &mut Command) -> std::io::Result<std::process::Child> {
+pub(crate) fn spawn_outside_job(command: &mut Command) -> std::io::Result<std::process::Child> {
     use std::os::windows::process::CommandExt;
     const ERROR_ACCESS_DENIED: i32 = 5;
     // 隱藏的 console 讓它執行的 taskkill 不會跳出視窗。

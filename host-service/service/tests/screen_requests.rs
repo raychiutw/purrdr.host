@@ -913,7 +913,7 @@ async fn a_multi_select_menu_can_only_be_answered_in_the_terminal() {
 
 /// blocked 事件之後的判讀要讀到事件之後的狀態,不能沿用事件之前就開始的讀取(那份還是 working,請求就漏掉了)。
 #[tokio::test]
-async fn detection_reads_herdr_again_instead_of_joining_a_read_older_than_the_event() {
+async fn detection_does_not_use_a_read_started_before_the_event() {
     let fixture = Fixture::start(CLAUDE_BASH).await;
     let mut device = fixture.device().await;
     let mut other = TestClient::connect(&fixture.service).await;
@@ -924,11 +924,16 @@ async fn detection_reads_herdr_again_instead_of_joining_a_read_older_than_the_ev
     fixture.herdr.wait_for_request("session.snapshot", reads + 1, "舊讀取沒有開始").await;
 
     fixture.block_and_detect().await;
+    // 同一條連線走一個來回:放行後被喚醒的判讀先跑到要 snapshot 的那一步(current_thread 依序執行)。
+    other.request(json!({"type": "hello", "request_id": "sync", "protocol_version": 1})).await;
+
+    // 舊讀取回事件之前的狀態;之後判讀自己再讀一次(最多一個進行中、一個待跑,所以等舊的做完才發)。
+    fixture.herdr.reply_once("session.snapshot", snapshot(&fixture.agent, "working"));
+    older.release();
 
     fixture
         .herdr
         .wait_for_request("session.snapshot", reads + 2, "判讀沿用了事件之前開始的讀取")
         .await;
     next_of_type(&mut device, "agent_request.opened").await;
-    older.release();
 }

@@ -27,7 +27,8 @@ fn status_reports_not_installed_without_changing_home() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{output:?}");
     assert!(stdout.contains("host service: not installed"), "{stdout}");
-    assert!(stdout.contains("herdr: not running"), "{stdout}");
+    // 執行測試的電腦有沒有裝 herdr 都可能;沒有人在聽的 socket 不會回報在跑。
+    assert!(stdout.contains("herdr: not running") || stdout.contains("herdr: not installed"), "{stdout}");
     assert_eq!(std::fs::read_dir(&home.0).unwrap().count(), 0);
 }
 

@@ -55,6 +55,7 @@ pub(crate) fn new_pair_status_limiter() -> Arc<AttemptLimiter> {
 pub(crate) struct ServiceContext {
     /// 啟用 Agent 的登記與執行(#378)。
     pub agent_setup: crate::agent_setup::AgentSetup,
+    pub herdr_setup: crate::herdr_setup::HerdrSetup,
     pub herdr: HerdrClient,
     /// herdr 狀態(snapshot 一律經這裡讀)。
     pub agent_state: crate::herdr_state::HerdrState,

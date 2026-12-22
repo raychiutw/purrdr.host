@@ -1,7 +1,7 @@
 //! herdr 狀態(raychiutw/purrdr.host#121):主機服務裡唯一請求 `session.snapshot` 的地方，並訂閱 herdr 維持各 pane 的 Agent 狀態。
 //!
 //! 推播、Send When Done 佇列、取檔規則與連線請求共讀這裡。同時要 snapshot 的請求共用一次讀取;讀完不快取，
-//! 因為 herdr 不為每種變化(工作目錄、session)發事件。依讀到的狀態做決定的呼叫端要 [`HerdrState::fresh_snapshot`]。
+//! 因為 herdr 不為每種變化(工作目錄、session)發事件。共用的讀取一定是呼叫之後才向 herdr 要的。
 
 use crate::work_signal::{MarkKind, RootKind, Work, WorkSignal};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -52,12 +52,21 @@ impl CodexLookup {
 
 type SharedRead = Shared<BoxFuture<'static, Result<Arc<Value>, HerdrFailure>>>;
 
+/// 最多一個進行中、一個待跑的讀取(見 [`HerdrState::snapshot`])。
+#[derive(Default)]
+struct Reads {
+    /// 已經向 herdr 要了,不再讓人加入。
+    running: Option<SharedRead>,
+    /// 還沒開始;呼叫者加入的是這一個。
+    pending: Option<SharedRead>,
+}
+
 /// herdr 狀態;複製後共用同一份讀取。
 #[derive(Clone)]
 pub(crate) struct HerdrState {
     herdr: HerdrClient,
-    /// 進行中的 snapshot 讀取;後到的請求等同一份結果。
-    reading: Arc<Mutex<Option<SharedRead>>>,
+    /// 進行中與待跑的 snapshot 讀取。
+    reading: Arc<Mutex<Reads>>,
     /// 建過幾次讀取;序號越大越晚向 herdr 要。
     reads: Arc<AtomicU64>,
     /// 純終端機 Pane 的工作中／閒置(raychiutw/purrdr.host#203);由 Agent 觀察者定期更新，`agents.list` 讀取。
@@ -68,6 +77,7 @@ pub(crate) struct HerdrState {
     codex_failed_at: Arc<Mutex<Option<Instant>>>,
     /// 以 Claude Code 自己的紀錄更正 session(`/branch` 後 herdr 仍報舊的,ADR-0039);沒有就不更正。
     claude: Option<ClaudeSessions>,
+    requests: Option<WorkSignal>,
 }
 
 /// 向 daemon 問已載入清單的整體上限(連線、握手與翻頁合計)。
@@ -79,13 +89,20 @@ impl HerdrState {
     pub(crate) fn new(herdr: HerdrClient) -> Self {
         HerdrState {
             herdr,
-            reading: Arc::new(Mutex::new(None)),
+            reading: Arc::default(),
             reads: Arc::default(),
             shell_activity: ShellActivity::default(),
             codex_control_socket: None,
             codex_failed_at: Arc::new(Mutex::new(None)),
             claude: None,
+            requests: None,
         }
+    }
+
+    /// 每個 snapshot 呼叫者排進讀取時記一次。
+    pub(crate) fn with_work_signal(mut self, signal: WorkSignal) -> Self {
+        self.requests = Some(signal);
+        self
     }
 
     /// 以 Codex 共用 daemon 的已載入 thread 更正快照裡 Codex 的 `agent_session`(ADR-0028)。
@@ -114,33 +131,47 @@ impl HerdrState {
         &self.herdr
     }
 
-    /// herdr 目前的 snapshot(`session.snapshot` 的 `result`);已有讀取進行中時共用它的結果。
+    /// herdr 的 snapshot(`session.snapshot` 的 `result`),一定是呼叫**之後**才向 herdr 要的
+    /// (raychiutw/purrdr.host#434):事件之後的重讀、依它做決定(送不送字或鍵)都靠這一點。
     ///
-    /// 共用到的讀取可能在呼叫**之前**就向 herdr 要了,只適合顯示與定期比對(下一輪會再看)。
+    /// 已經開始的讀取不讓後到者加入;後到者共用下一次,它等進行中的讀取結束才開始。所以最多一個進行中、一個待跑,
+    /// 大量同時的請求只多讀一次。
     pub(crate) async fn snapshot(&self) -> Result<Value, HerdrFailure> {
         let read = {
-            let mut reading = self.reading.lock().unwrap();
-            reading.get_or_insert_with(|| self.new_read()).clone()
+            let mut reads = self.reading.lock().unwrap();
+            reads.pending.get_or_insert_with(|| self.new_read()).clone()
         };
-        self.finish(read).await
+        if let Some(signal) = &self.requests {
+            signal.mark(MarkKind::SnapshotRequest);
+        }
+        let result = read.clone().await;
+        // 讀完就放掉,不把 snapshot 留在記憶體。
+        {
+            let mut reads = self.reading.lock().unwrap();
+            if reads.running.as_ref().is_some_and(|running| running.ptr_eq(&read)) {
+                reads.running = None;
+            }
+        }
+        result.map(|snapshot| (*snapshot).clone())
     }
 
-    /// 呼叫之後才向 herdr 要的 snapshot:依它做決定(送不送字或鍵、事件之後的對帳與判讀)時用,
-    /// 否則可能拿到事件或訂閱之前的舊狀態。不加入呼叫前就在進行的讀取;之後到的 [`Self::snapshot`] 共用這一次。
-    pub(crate) async fn fresh_snapshot(&self) -> Result<Value, HerdrFailure> {
-        let read = {
-            let mut reading = self.reading.lock().unwrap();
-            reading.insert(self.new_read()).clone()
-        };
-        self.finish(read).await
-    }
-
-    /// 還沒開始(第一次 poll 才向 herdr 要)的讀取。呼叫者握著 `reading` 的鎖,所以序號就是讀取的先後。
+    /// 排在下一個的讀取:第一次 poll 時等進行中的那一次結束,把自己從「待跑」改成「進行中」,才向 herdr 要。
     fn new_read(&self) -> SharedRead {
-        let generation = self.reads.fetch_add(1, Ordering::Relaxed) + 1;
+        let (reading, generations) = (self.reading.clone(), self.reads.clone());
         // 更正放在共用的讀取裡:同時要 snapshot 的請求只問一次 daemon。
         let (herdr, codex, claude) = (self.herdr.clone(), self.codex_lookup(), self.claude.clone());
         async move {
+            let previous = reading.lock().unwrap().running.clone();
+            if let Some(previous) = previous {
+                // 結果不重要:它是在這次的呼叫者呼叫之前要的。
+                let _ = previous.await;
+            }
+            {
+                let mut reads = reading.lock().unwrap();
+                reads.running = reads.pending.take();
+            }
+            // 序號越大越晚向 herdr 要。
+            let generation = generations.fetch_add(1, Ordering::Relaxed) + 1;
             let mut snapshot = herdr.request(SNAPSHOT_METHOD, json!({})).await?;
             if let Some(codex) = codex {
                 codex.correct(&mut snapshot).await;
@@ -152,18 +183,6 @@ impl HerdrState {
         }
         .boxed()
         .shared()
-    }
-
-    async fn finish(&self, read: SharedRead) -> Result<Value, HerdrFailure> {
-        let result = read.clone().await;
-        // 讀完就不再共用：之後的請求重新讀。
-        {
-            let mut reading = self.reading.lock().unwrap();
-            if reading.as_ref().is_some_and(|current| current.ptr_eq(&read)) {
-                *reading = None;
-            }
-        }
-        result.map(|snapshot| (*snapshot).clone())
     }
 
     fn codex_lookup(&self) -> Option<CodexLookup> {
@@ -197,8 +216,8 @@ impl HerdrState {
             if let Some((subscription, subscribed_panes)) = self.subscribe_to_panes().await {
                 delay = options.reconnect_initial;
                 let mut panes_changed = false;
-                // 對帳用的 snapshot 一定在訂閱成功之後才向 herdr 要:之前的轉換在 snapshot 裡、之後的在訂閱裡,不會漏掉。
-                let reconciliation = self.fresh_snapshot().await.ok().map(|snapshot| {
+                // 對帳用的 snapshot 在訂閱成功之後才向 herdr 要(snapshot() 保證):之前的轉換在 snapshot 裡、之後的在訂閱裡,不會漏掉。
+                let reconciliation = self.snapshot().await.ok().map(|snapshot| {
                     // 讀 snapshot 到訂閱之間新開或關掉的 pane:訂閱沒涵蓋，重新訂閱。
                     panes_changed = snapshot_panes(&snapshot) != subscribed_panes;
                     let current = snapshot_statuses(&snapshot);
@@ -282,7 +301,7 @@ impl HerdrState {
     /// herdr 0.9.5 的 `pane.agent_status_changed` 只能逐一 pane 訂閱(必須帶 `pane_id`,raychiutw/purrdr.host#71):
     /// 讀 snapshot 的 pane,訂閱每個 pane 的狀態變化，加上不必指定 pane 的 `pane.created`／`pane.closed`。
     async fn subscribe_to_panes(&self) -> Option<(HerdrSubscription, BTreeSet<String>)> {
-        // 舊一點沒關係:訂閱後的對帳會比對 pane,不一致就重新訂閱。
+        // 訂閱後的對帳會比對 pane,不一致就重新訂閱。
         let snapshot = self.snapshot().await.ok()?;
         let panes = snapshot_panes(&snapshot);
         let subscriptions: Vec<Value> = [json!({"type": "pane.created"}), json!({"type": "pane.closed"})]
