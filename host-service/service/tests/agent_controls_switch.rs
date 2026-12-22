@@ -241,6 +241,7 @@ async fn the_welcome_announces_agent_controls_switch() {
 
 /// 空輸入框打上 `command` 後的畫面。
 fn typed(idle: &str, command: &str) -> String {
+    assert!(idle.contains("\n❯\n"), "錄製畫面沒有空的輸入框(換行被轉成 CRLF?)");
     idle.replace("\n❯\n", &format!("\n❯ {command}\n"))
 }
 
