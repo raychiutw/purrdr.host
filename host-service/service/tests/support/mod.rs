@@ -24,6 +24,7 @@ use purrdr_host_service::codex_usage::CodexCli;
 use purrdr_host_service::device_approval::ApprovalPush;
 use purrdr_host_service::device_store::{DeviceStore, IssuedDevice};
 use purrdr_host_service::herdr_cli::HerdrCli;
+use purrdr_host_service::herdr_setup::{FetchError, HerdrSetupOptions, InstallerSource};
 use purrdr_host_service::herdr_socket::{HerdrSocket, Platform};
 use purrdr_host_service::login_shell::LoginShellOptions;
 use purrdr_host_service::protocol::TEMPORARY_FILE_LOCATIONS;
@@ -173,7 +174,11 @@ impl FakeHerdr {
 
     /// 同 `start`,但每個 method 等指定的時間才回應(模擬 herdr 等待 agent)。
     pub async fn start_delayed(replies: Vec<(&str, Value, Duration)>) -> FakeHerdr {
-        let socket = unique_socket();
+        FakeHerdr::start_at(unique_socket(), replies).await
+    }
+
+    /// 在指定的 socket 開始聽(模擬 herdr 伺服器在主機服務之後才啟動)。
+    pub async fn start_at(socket: HerdrSocket, replies: Vec<(&str, Value, Duration)>) -> FakeHerdr {
         let shared = Arc::new(FakeHerdrState {
             replies: Mutex::new(replies.into_iter().map(|(method, reply, delay)| (method.to_owned(), (reply, delay))).collect()),
             requests: Mutex::new(Vec::new()),
@@ -1184,6 +1189,7 @@ fn test_config(herdr_socket: HerdrSocket, state_directory: PathBuf) -> HostServi
         codex_live: CodexLiveOptions::default(),
         relay: purrdr_host_service::relay::RelayRuntime::default(),
         agent_setup: None,
+        herdr_setup: no_herdr_installer(),
         work_signal: Default::default(),
         https: Default::default(),
     }
@@ -1376,4 +1382,32 @@ pub async fn start_service_with_https_options(
         ..test_config(herdr_socket, state_path)
     };
     start_and_pair(config, tempfile::tempdir().unwrap()).await
+}
+
+/// 測試預設:絕不下載或執行真的安裝程式。
+#[derive(Debug)]
+struct NoInstaller;
+
+impl InstallerSource for NoInstaller {
+    fn fetch(&self, _platform: Platform) -> Result<Vec<u8>, FetchError> {
+        Err(FetchError::Network("tests never download the real installer".into()))
+    }
+}
+
+pub fn no_herdr_installer() -> HerdrSetupOptions {
+    HerdrSetupOptions {
+        installer: Arc::new(NoInstaller),
+        ..HerdrSetupOptions::default()
+    }
+}
+
+/// herdr 安裝與啟動的測試:socket、查找位置與安裝程式都是假的。
+pub async fn start_service_with_herdr_setup(herdr_socket: HerdrSocket, herdr_cli: HerdrCli, herdr_setup: HerdrSetupOptions) -> TestHostService {
+    let state_root = tempfile::tempdir().unwrap();
+    let config = HostServiceConfig {
+        herdr_cli,
+        herdr_setup,
+        ..test_config(herdr_socket, state_root.path().join("state"))
+    };
+    start_and_pair(config, state_root).await
 }

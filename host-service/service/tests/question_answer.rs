@@ -330,6 +330,7 @@ async fn welcome_declares_the_question_feature_beside_agent_requests() {
             "file_management",
             "question_answers",
             "agent_controls",
+            "herdr_setup",
             "agent_controls_switch",
             "agent_controls_ultracode",
             "agent_stop",

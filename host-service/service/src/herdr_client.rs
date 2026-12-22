@@ -64,6 +64,14 @@ impl HerdrClient {
         Ok(HerdrSubscription { reader })
     }
 
+    /// socket 沒有人在聽(檔案不在或被拒絕連線);其他失敗(沒有權限、連得上但不回應)不算。
+    pub async fn nobody_listening(&self) -> bool {
+        match connect(&self.socket.native_name()).await {
+            Ok(_) => false,
+            Err(error) => matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused),
+        }
+    }
+
     /// 開一條連線、送出請求並讀第一行回應。
     async fn open(&self, method: &str, params: Value, herdr_wait: Duration) -> Result<(BufReader<Box<dyn Duplex>>, Value), HerdrFailure> {
         let id = format!("purrdr-host:{}", NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed));

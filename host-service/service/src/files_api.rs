@@ -49,6 +49,7 @@ pub fn roots(request_id: String, state_directory: &Path, home: Option<&Path>) ->
 /// 錯誤回應的建構(原在 `connection`,各模組都要用,放在這裡避免反向依賴連線層)。
 pub(crate) fn error_message(request_id: Option<String>, code: ErrorCode, message: &str) -> ErrorMessage {
     ErrorMessage {
+        herdr_state: None,
         request_id,
         code,
         message: message.to_owned(),

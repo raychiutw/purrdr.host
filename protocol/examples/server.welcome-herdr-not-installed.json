@@ -1,0 +1,1 @@
+{"type":"welcome","request_id":"r93","protocol_version":1,"host_service_version":"0.30.0","herdr":{"version":"","protocol":0,"capabilities":[]},"read_only":false,"features":["herdr_setup"],"herdr_state":"not_installed","host_os":"linux"}

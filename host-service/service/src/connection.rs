@@ -66,12 +66,13 @@ use crate::protocol::{
     DevicesRevokeResult, DirectoryEntry, DirectoryList, DirectoryListResult, ErrorCode, EventsEnded, EventsSubscribe, EventsSubscribeResult,
     EventsUnsubscribeResult, FileRead, FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart,
     FileUploadStartResult, FolderUploadChunk, FolderUploadChunkResult, FolderUploadEncoding, FolderUploadStart, FolderUploadStartResult, GitDiff,
-    GitDiffResult, GitStatus, GitStatusResult, HerdrServer, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult,
-    PaneTerminalOpen, PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk, PaneTerminalReplayEnd, PermissionAnswer, PermissionAnswerOutcome,
-    PermissionAnswerResult, PushTestResult, QuestionActualAnswer, QuestionAnswer, QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList,
-    QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult,
-    ShellAttach, ShellAttachResult, ShellCloseResult, ShellClosed, ShellDetached, ShellInfo, ShellInputModes, ShellListResult, ShellOpen, ShellOpenResult,
-    ShellOutput, SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
+    GitDiffResult, GitStatus, GitStatusResult, HerdrReadiness, HerdrServer, HerdrSetupResult, HerdrSetupStatusResult, PROTOCOL_VERSION, PairedDevice,
+    PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult, PaneTerminalOpen, PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk,
+    PaneTerminalReplayEnd, PermissionAnswer, PermissionAnswerOutcome, PermissionAnswerResult, PushTestResult, QuestionActualAnswer, QuestionAnswer,
+    QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder,
+    QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, ShellAttach, ShellAttachResult, ShellCloseResult, ShellClosed,
+    ShellDetached, ShellInfo, ShellInputModes, ShellListResult, ShellOpen, ShellOpenResult, ShellOutput, SubscribedEvent, Tab, TerminalScrollDirection,
+    TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
 };
 use crate::protocol::{AgentRequestOutcome, Layout, LayoutPane, LayoutRect, LayoutSplit, Pane, ShellActivity as ShellActivityState};
 use crate::push_plugin::{PushFailure, PushPlugin, PushState};
@@ -137,6 +138,8 @@ const FEATURE_RELAY_ACCESS: &str = "relay_access";
 const FEATURE_FILE_MANAGEMENT: &str = "file_management";
 const FEATURE_QUESTION_ANSWERS: &str = "question_answers";
 const FEATURE_AGENT_CONTROLS: &str = "agent_controls";
+/// herdr.setup／herdr.setup.status(#432)。
+const FEATURE_HERDR_SETUP: &str = "herdr_setup";
 const FEATURE_AGENT_CONTROLS_SWITCH: &str = "agent_controls_switch";
 /// agent.controls 的 ultracode 欄位與 agent.controls.switch 的 ultracode 控制(#360);只有 Claude Code 有。
 const FEATURE_AGENT_CONTROLS_ULTRACODE: &str = "agent_controls_ultracode";
@@ -244,6 +247,8 @@ pub(crate) async fn serve(
     let (end_connection, connection_ending) = oneshot::channel();
     // hello 之前一律當舊 app。
     let legacy_app = Arc::new(AtomicBool::new(true));
+    // hello 帶了 accepts_herdr_state:herdr_unavailable 錯誤附上 herdr 的狀態。
+    let herdr_aware = Arc::new(AtomicBool::new(false));
     // 這條連線自己送了 device.revoke_self:結果與 close 已排進送出佇列，不再以撤銷通知改送 4401。
     let self_revoked = Arc::new(AtomicBool::new(false));
     let mut writer = tokio::spawn(write_outbound(
@@ -254,6 +259,11 @@ pub(crate) async fn serve(
             subscriptions: subscription_queues.clone(),
             terminal_frames: terminal_frame_queue,
             legacy_app: legacy_app.clone(),
+            herdr_state: HerdrStateNote {
+                aware: herdr_aware.clone(),
+                herdr: context.herdr.clone(),
+                herdr_cli: context.herdr_cli.clone(),
+            },
             first_request: first_request.clone(),
         },
         heartbeat.interval,
@@ -314,6 +324,7 @@ pub(crate) async fn serve(
         revocations: context.revocations.clone(),
         relay: context.relay.clone(),
         agent_setup: context.agent_setup.clone(),
+        herdr_setup: context.herdr_setup.clone(),
         transport,
         live_connections: context.live_connections.clone(),
         login_shells: context.login_shells.clone(),
@@ -331,6 +342,7 @@ pub(crate) async fn serve(
         context.pane_locks.clone(),
         context.accepted_requests.clone(),
         legacy_app,
+        herdr_aware,
     );
     let mut revocations = context.revocations.subscribe();
     // 主機上的 `purrdr revoke` 是另一個程序，收不到通知：每個心跳間隔重新驗證一次。
@@ -493,8 +505,27 @@ struct OutboundSources {
     terminal_frames: mpsc::Receiver<ServerMessage>,
     /// app 比 0.56.0 舊：送出前換掉它不認得的錯誤碼。
     legacy_app: Arc<AtomicBool>,
+    herdr_state: HerdrStateNote,
     /// 第一個回應送出時記時間(#321)。
     first_request: crate::first_request_log::FirstRequestProbe,
+}
+
+/// 送出前替 herdr_unavailable 錯誤附上狀態(只給 hello 帶了 accepts_herdr_state 的連線)。
+struct HerdrStateNote {
+    aware: Arc<AtomicBool>,
+    herdr: HerdrClient,
+    herdr_cli: HerdrCli,
+}
+
+impl HerdrStateNote {
+    async fn add_to(&self, message: &mut ServerMessage) {
+        if let ServerMessage::ErrorMessage(error) = message
+            && error.code == ErrorCode::HerdrUnavailable
+            && self.aware.load(Ordering::Acquire)
+        {
+            error.herdr_state = Some(crate::herdr_setup::readiness(&self.herdr, &self.herdr_cli).await);
+        }
+    }
 }
 
 /// 依序送出訊息，並每 `ping_interval` 送一次 ping。回應優先於訂閱推送，訂閱結果才不會晚於它的第一則事件。
@@ -505,6 +536,7 @@ async fn write_outbound(mut outgoing: Outgoing, sources: OutboundSources, ping_i
         subscriptions,
         mut terminal_frames,
         legacy_app,
+        herdr_state,
         first_request,
     } = sources;
     let encode = |message: ServerMessage| {
@@ -527,7 +559,10 @@ async fn write_outbound(mut outgoing: Outgoing, sources: OutboundSources, ping_i
                 return;
             }
             item = queue.recv() => match item {
-                Some(Outbound::Message(message)) => (encode(message), false, true),
+                Some(Outbound::Message(mut message)) => {
+                    herdr_state.add_to(&mut message).await;
+                    (encode(message), false, true)
+                }
                 Some(Outbound::Close(frame)) => (frame, true, false),
                 None => return,
             },
@@ -595,6 +630,8 @@ struct Dispatcher {
     tasks: JoinSet<()>,
     /// hello 依 app_version 設定，送出段讀。
     legacy_app: Arc<AtomicBool>,
+    /// hello 依 accepts_herdr_state 設定，送出段讀。
+    herdr_aware: Arc<AtomicBool>,
 }
 
 impl Dispatcher {
@@ -605,6 +642,7 @@ impl Dispatcher {
         pane_locks: PaneLocks,
         accepted_requests: AcceptedRequests,
         legacy_app: Arc<AtomicBool>,
+        herdr_aware: Arc<AtomicBool>,
     ) -> Dispatcher {
         let (ordered, ordered_queue) = mpsc::channel(ORDERED_QUEUE_CAPACITY);
         let (terminal, terminal_queue) = mpsc::channel(TERMINAL_QUEUE_CAPACITY);
@@ -621,6 +659,7 @@ impl Dispatcher {
             accepted_requests,
             tasks,
             legacy_app,
+            herdr_aware,
         }
     }
 
@@ -635,9 +674,17 @@ impl Dispatcher {
             ClientMessage::Hello(hello) => {
                 let is_legacy = crate::legacy_app::is_legacy_app(hello.app_version.as_deref());
                 self.legacy_app.store(is_legacy, Ordering::Release);
+                let accepts_herdr_state = hello.accepts_herdr_state == Some(true);
+                self.herdr_aware.store(accepts_herdr_state, Ordering::Release);
                 let reply = self
                     .shared
-                    .hello(hello.request_id, hello.protocol_version, hello.challenge.as_deref(), device.read_only)
+                    .hello(
+                        hello.request_id,
+                        hello.protocol_version,
+                        hello.challenge.as_deref(),
+                        device.read_only,
+                        accepts_herdr_state,
+                    )
                     .await;
                 self.handshaken |= matches!(reply, ServerMessage::Welcome(_));
                 self.shared.send(reply).await;
@@ -949,6 +996,7 @@ struct SharedHandlers {
     /// 中繼配對金鑰(#219)。
     relay: crate::relay::RelayControl,
     agent_setup: crate::agent_setup::AgentSetup,
+    herdr_setup: crate::herdr_setup::HerdrSetup,
     /// 這條連線的入口(`relay.access` 只給 HTTPS／SSH)。
     transport: crate::connection_transport::ConnectionTransport,
     /// 目前連著的 app 連線(`devices.list` 的 `connected_transports`)。
@@ -1182,6 +1230,26 @@ impl SharedHandlers {
     /// 並行處理的訊息;hello 與依序通道的訊息不會來這裡。
     async fn reply(&self, message: ClientMessage, device: &Device) -> Option<ServerMessage> {
         let reply = match message {
+            ClientMessage::HerdrSetup(request) => {
+                let progress = self.herdr_setup.begin().await;
+                ServerMessage::HerdrSetupResult(HerdrSetupResult {
+                    request_id: request.request_id,
+                    phase: progress.phase,
+                    herdr_state: crate::herdr_setup::readiness(&self.herdr, &self.herdr_cli).await,
+                    failure: progress.failure,
+                    detail: progress.detail,
+                })
+            }
+            ClientMessage::HerdrSetupStatus(request) => {
+                let progress = self.herdr_setup.progress();
+                ServerMessage::HerdrSetupStatusResult(HerdrSetupStatusResult {
+                    request_id: request.request_id,
+                    phase: progress.phase,
+                    herdr_state: crate::herdr_setup::readiness(&self.herdr, &self.herdr_cli).await,
+                    failure: progress.failure,
+                    detail: progress.detail,
+                })
+            }
             ClientMessage::AgentsList(request) => self.agents_list(request.request_id).await,
             ClientMessage::PaneSendKeys(request) => self.pane_send_keys(request).await,
             ClientMessage::PaneSendText(request) => self.pane_send_text(request).await,
@@ -2932,7 +3000,7 @@ impl SharedHandlers {
         })
     }
 
-    async fn hello(&self, request_id: String, protocol_version: i64, challenge: Option<&str>, read_only: bool) -> ServerMessage {
+    async fn hello(&self, request_id: String, protocol_version: i64, challenge: Option<&str>, read_only: bool, accepts_herdr_state: bool) -> ServerMessage {
         if protocol_version != PROTOCOL_VERSION {
             let mut unsupported = error_message(
                 Some(request_id),
@@ -2953,24 +3021,25 @@ impl SharedHandlers {
             Some(Some(bytes)) => Some(bytes),
             None => None,
         };
-        let pong = match self.herdr.request("ping", json!({})).await {
-            Ok(pong) => pong,
-            Err(failure) => return herdr_error(request_id, "ping", failure),
+        let (herdr, herdr_state) = match self.herdr_server().await {
+            Ok(server) => (server, HerdrReadiness::Ready),
+            // 看得懂狀態的 app:herdr 不能用也照常握手,herdr 欄位給空值。
+            Err(_) if accepts_herdr_state => {
+                let state = match crate::herdr_setup::readiness(&self.herdr, &self.herdr_cli).await {
+                    // 剛好在兩次詢問之間好了:這次沒有版本可給,請 app 再問。
+                    HerdrReadiness::Ready => HerdrReadiness::Unknown,
+                    state => state,
+                };
+                let empty = HerdrServer {
+                    version: String::new(),
+                    protocol: 0,
+                    capabilities: Vec::new(),
+                };
+                (empty, state)
+            }
+            Err(Some(failure)) => return herdr_error(request_id, "ping", failure),
+            Err(None) => return error(Some(request_id), ErrorCode::HerdrError, "herdr ping response has no version or protocol"),
         };
-        let (Some(version), Some(protocol)) = (pong["version"].as_str(), pong["protocol"].as_i64()) else {
-            return error(Some(request_id), ErrorCode::HerdrError, "herdr ping response has no version or protocol");
-        };
-        let mut capabilities: Vec<String> = pong["capabilities"]
-            .as_object()
-            .map(|flags| {
-                flags
-                    .iter()
-                    .filter(|(_, enabled)| enabled.as_bool() == Some(true))
-                    .map(|(name, _)| name.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        capabilities.sort();
         let mut features = vec![
             FEATURE_AGENT_REQUESTS.to_owned(),
             FEATURE_AGENT_QUESTIONS.to_owned(),
@@ -3008,6 +3077,7 @@ impl SharedHandlers {
             // conversation.* 的 AskUserQuestion 工具結果帶結構化 answers 與 outcome(#342);主機一律解析,看不懂回 unknown。
             FEATURE_QUESTION_ANSWERS.to_owned(),
             FEATURE_AGENT_CONTROLS.to_owned(),
+            FEATURE_HERDR_SETUP.to_owned(),
             FEATURE_AGENT_CONTROLS_SWITCH.to_owned(),
             FEATURE_AGENT_CONTROLS_ULTRACODE.to_owned(),
             FEATURE_AGENT_STOP.to_owned(),
@@ -3051,16 +3121,38 @@ impl SharedHandlers {
             request_id,
             protocol_version: PROTOCOL_VERSION,
             host_service_version: env!("CARGO_PKG_VERSION").to_owned(),
-            herdr: HerdrServer {
-                version: version.to_owned(),
-                protocol,
-                capabilities,
-            },
+            herdr,
             read_only,
             home_directory: self.files.home.as_ref().map(|home| home.to_string_lossy().into_owned()),
             host_id: self.host_id.clone(),
             features: Some(features),
             host_identity,
+            herdr_state: accepts_herdr_state.then_some(herdr_state),
+            host_os: accepts_herdr_state.then(|| std::env::consts::OS.to_owned()),
+        })
+    }
+
+    /// herdr 伺服器的版本與能力;`Err(None)` 是回應缺欄位。
+    async fn herdr_server(&self) -> Result<HerdrServer, Option<HerdrFailure>> {
+        let pong = self.herdr.request("ping", json!({})).await.map_err(Some)?;
+        let (Some(version), Some(protocol)) = (pong["version"].as_str(), pong["protocol"].as_i64()) else {
+            return Err(None);
+        };
+        let mut capabilities: Vec<String> = pong["capabilities"]
+            .as_object()
+            .map(|flags| {
+                flags
+                    .iter()
+                    .filter(|(_, enabled)| enabled.as_bool() == Some(true))
+                    .map(|(name, _)| name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        capabilities.sort();
+        Ok(HerdrServer {
+            version: version.to_owned(),
+            protocol,
+            capabilities,
         })
     }
 

@@ -4,6 +4,15 @@ use std::path::{Path, PathBuf};
 
 use crate::herdr_socket::Platform;
 
+/// 找 herdr 執行檔的結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Located {
+    Found(PathBuf),
+    Missing,
+    /// 查不了:不可當成沒安裝。
+    Unknown,
+}
+
 /// 找 herdr 執行檔的位置。
 #[derive(Debug, Clone, Default)]
 pub struct HerdrSearch {
@@ -32,6 +41,14 @@ impl HerdrSearch {
 
     /// 依序找 PATH、herdr 的安裝位置(Unix `~/.local/bin`、`~/bin`;Windows `%LOCALAPPDATA%\Programs\Herdr\bin`)。
     pub fn locate(&self, platform: Platform) -> Option<PathBuf> {
+        match self.find(platform) {
+            Located::Found(program) => Some(program),
+            Located::Missing | Located::Unknown => None,
+        }
+    }
+
+    /// 同 [`HerdrSearch::locate`],另外分辨「確定沒有」與「查不了」(沒有權限、不知道家目錄)。
+    pub fn find(&self, platform: Platform) -> Located {
         let (separator, name) = match platform {
             Platform::Unix => (':', "herdr"),
             Platform::Windows => (';', "herdr.exe"),
@@ -54,10 +71,20 @@ impl HerdrSearch {
                 .map(|local| Path::new(local).join("Programs").join("Herdr").join("bin"))
                 .collect(),
         };
-        path_directories
-            .chain(install_directories)
-            .map(|directory| directory.join(name))
-            .find(|candidate| candidate.is_file())
+        // 不知道家目錄就看不到安裝位置,找不到不代表沒裝。
+        let mut unknown = match platform {
+            Platform::Unix => self.home.is_none(),
+            Platform::Windows => self.local_app_data.is_none(),
+        };
+        for candidate in path_directories.chain(install_directories).map(|directory| directory.join(name)) {
+            match std::fs::metadata(&candidate) {
+                Ok(metadata) if metadata.is_file() => return Located::Found(candidate),
+                Ok(_) => {}
+                Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {}
+                Err(_) => unknown = true,
+            }
+        }
+        if unknown { Located::Unknown } else { Located::Missing }
     }
 }
 
@@ -69,6 +96,8 @@ pub struct HerdrCli {
     /// 執行檔後面固定的參數(測試的假 herdr CLI)。
     program_arguments: Vec<String>,
     session: Option<String>,
+    /// 查找位置;None 依主機服務的環境。
+    search: Option<HerdrSearch>,
 }
 
 impl HerdrCli {
@@ -78,6 +107,17 @@ impl HerdrCli {
             program: None,
             program_arguments: Vec::new(),
             session: session.filter(|name| !name.is_empty()).map(str::to_owned),
+            search: None,
+        }
+    }
+
+    /// 同 [`HerdrCli::search`],查找位置用指定的(測試:不看這台電腦的 herdr)。
+    pub fn searching(search: HerdrSearch) -> Self {
+        HerdrCli {
+            program: None,
+            program_arguments: Vec::new(),
+            session: None,
+            search: Some(search),
         }
     }
 
@@ -87,6 +127,7 @@ impl HerdrCli {
             program: Some(program),
             program_arguments,
             session: None,
+            search: None,
         }
     }
 
@@ -107,11 +148,23 @@ impl HerdrCli {
         &self.program_arguments
     }
 
+    /// 找要執行的檔案。
+    pub fn find(&self) -> Located {
+        match &self.program {
+            Some(program) if program.is_file() => Located::Found(program.clone()),
+            Some(_) => Located::Missing,
+            None => {
+                let platform = Platform::current();
+                self.search.clone().unwrap_or_else(|| HerdrSearch::from_process(platform)).find(platform)
+            }
+        }
+    }
+
     /// 要執行的檔案;找不到時回 `herdr`,由執行失敗回報。
     pub(crate) fn program(&self) -> PathBuf {
-        self.program.clone().unwrap_or_else(|| {
-            let platform = Platform::current();
-            HerdrSearch::from_process(platform).locate(platform).unwrap_or_else(|| PathBuf::from("herdr"))
+        self.program.clone().unwrap_or_else(|| match self.find() {
+            Located::Found(program) => program,
+            Located::Missing | Located::Unknown => PathBuf::from("herdr"),
         })
     }
 }

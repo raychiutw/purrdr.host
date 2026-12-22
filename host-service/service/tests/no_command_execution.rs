@@ -14,6 +14,8 @@
 //! 常駐的 Pane terminal model(raychiutw/purrdr.host#202、ADR-0025)每個 pane 執行唯讀的 `herdr terminal session observe`(`resident_models.rs`,見下面的守門測試)。
 //! Codex 即時層(raychiutw/purrdr.host#206)不執行子行程(不在 PROCESS_ALLOWED,絕不自己開 `codex app-server`),
 //! 唯一的新連線是 Codex 自己開的共用 daemon control socket,只送握手、查已載入的 thread 與加入(見下面的守門測試)。
+//! 代為安裝與啟動 herdr(raychiutw/purrdr.host#432、ADR-0040)執行固定網址下載的 herdr 官方安裝腳本與 `herdr server`
+//! (`herdr_setup.rs`,見下面的守門測試)。
 //! 主機橋接(raychiutw/purrdr.host#119)不執行子行程，只把 stdio 接到 127.0.0.1 的主機服務。
 
 use std::path::{Path, PathBuf};
@@ -31,7 +33,7 @@ const FORBIDDEN: [&str; 9] = [
     "openpty",
 ];
 /// 可以執行子行程的檔案(相對 `src/`)。
-const PROCESS_ALLOWED: [&str; 17] = [
+const PROCESS_ALLOWED: [&str; 18] = [
     // 只在 Windows 測試編譯:以 cmd 建 junction、查 8.3 短名(#303)。
     "file_scope_windows_tests.rs",
     "agent_integration.rs",
@@ -41,6 +43,7 @@ const PROCESS_ALLOWED: [&str; 17] = [
     "authorized_key.rs",
     "claude_cli.rs",
     "codex_usage.rs",
+    "herdr_setup.rs",
     "install/system.rs",
     "login_shell.rs",
     "pane_terminal.rs",
@@ -360,4 +363,28 @@ fn codex_live_only_joins_the_shared_daemon_read_only() {
         requests.contains(r#"daemon.respond(&card.rpc_id, output["result"].clone())"#),
         "回覆的內容只來自裝置回答"
     );
+}
+
+/// 代裝 herdr 只能跑官方固定網址的腳本與 `herdr server`,app 的訊息沒有任何可以帶進指令的欄位。
+#[test]
+fn herdr_setup_only_runs_the_official_installer_and_the_herdr_server() {
+    let source = std::fs::read_to_string(source_directory().join("herdr_setup.rs")).unwrap();
+    let source = source.split("#[cfg(test)]").next().unwrap();
+
+    assert_eq!(source.matches("Command::new(").count(), 5, "sh、powershell、taskkill、systemd-run、herdr");
+    for program in [r#""/bin/sh""#, r#""powershell.exe""#, r#""taskkill""#, r#""systemd-run""#, "program"] {
+        assert!(source.contains(&format!("Command::new({program})")), "少了 {program}");
+    }
+    assert_eq!(source.matches("https://").count(), 2);
+    assert!(source.contains(r#"const UNIX_INSTALLER_URL: &str = "https://herdr.dev/install.sh";"#));
+    assert!(source.contains(r#"const WINDOWS_INSTALLER_URL: &str = "https://herdr.dev/install.ps1";"#));
+    assert!(source.contains(r#"arguments.push("server".to_owned());"#));
+
+    let schema: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../protocol/host-service.schema.json")).unwrap()).unwrap();
+    for message in ["HerdrSetup", "HerdrSetupStatus"] {
+        let mut fields: Vec<&String> = schema["$defs"][message]["properties"].as_object().unwrap().keys().collect();
+        fields.sort();
+        assert_eq!(fields, ["request_id", "type"], "{message} 不收 app 傳來的參數");
+    }
 }

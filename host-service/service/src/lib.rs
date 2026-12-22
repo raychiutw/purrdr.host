@@ -74,6 +74,7 @@ mod git_changes;
 pub mod grok_transcript;
 pub mod herdr_cli;
 pub mod herdr_client;
+pub mod herdr_setup;
 pub mod herdr_socket;
 mod herdr_state;
 pub(crate) mod herdr_theme;
@@ -212,6 +213,8 @@ pub struct HostServiceConfig {
     pub relay: relay::RelayRuntime,
     /// 啟用 Agent(#378)實際安裝與還原各項設定的執行器;None 時用系統的(正式執行),測試換成記錄呼叫的替身。
     pub agent_setup: Option<std::sync::Arc<dyn agent_setup::AgentSetupExecutor>>,
+    /// 代為安裝與啟動 herdr(#432);正式用官方安裝程式,測試換成假腳本與暫存家目錄。
+    pub herdr_setup: herdr_setup::HerdrSetupOptions,
     /// 背景工作的完成訊號(#354):觀察者、用量通知、登入 Shell、連線結束都在這裡記完成;測試用它等「做完了」再斷言。
     pub work_signal: work_signal::WorkSignal,
     /// TLS 對外監聽(ADR-0036)的綁定位址與重讀間隔;測試綁回送位址。
@@ -284,6 +287,7 @@ impl HostServiceConfig {
             codex_live: codex_live::CodexLiveOptions::default(),
             relay: relay::RelayRuntime::default(),
             agent_setup: None,
+            herdr_setup: herdr_setup::HerdrSetupOptions::default(),
             work_signal: work_signal::WorkSignal::default(),
             https: https::HttpsOptions::default(),
         })
@@ -512,8 +516,10 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     );
     // 最後一支啟用的裝置在沒人連線時被撤銷、背景還原又沒做完就重啟時,重啟後補還原(不等裝置連進來)。
     agent_setup.reconcile_in_background(&devices);
+    let herdr_setup = herdr_setup::HerdrSetup::new(herdr.clone(), config.herdr_cli.clone(), config.herdr_setup, config.state_directory.clone());
     let context = http::ServiceContext {
         agent_setup,
+        herdr_setup,
         herdr,
         agent_state,
         observer: observer.as_ref().map(|(observer, _)| observer.clone()),

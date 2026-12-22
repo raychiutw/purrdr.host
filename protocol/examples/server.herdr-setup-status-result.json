@@ -1,0 +1,1 @@
+{"type":"herdr.setup.status.result","request_id":"r95","phase":"failed","herdr_state":"not_installed","failure":"network","detail":"curl: (6) Could not resolve host: herdr.dev"}

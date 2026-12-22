@@ -46,6 +46,14 @@ cargo run -p protocol-codegen        # 改了 protocol/host-service.schema.json 
 - `ssh -tt`(配置 pty)時關閉連線會連帶結束遠端程序，但 DefaultShell 是 Git Bash 時遠端指令的參數會被吃掉，不當成標準做法。
 - 只結束自己啟動、指令列含自己標記的程序;不碰正式服務(預設埠 47820、`~/.purrdr/host-service/`)。
 
+## herdr 狀態與代為安裝(`herdr_setup`,raychiutw/purrdr.host#432,ADR-0040)
+
+- herdr 能不能用只在 `herdr_setup::readiness` 判斷(握手、錯誤的 `herdr_state`、`herdr.setup`、`purrdr status` 共用),不要另寫一份。
+- `hello` 沒帶 `accepts_herdr_state` 的 app,回應必須與以前相同。
+- 安裝程式只有 `OfficialInstaller` 的兩個固定網址;測試用 `HerdrSetupOptions.installer` 換假腳本(整合測試預設一律不下載)。
+- **實機驗證真安裝程式**:只能用暫存 `HOME` 加具名 session(`--session`)跑暫時的主機服務,做完 `herdr --session <名> server stop`。
+  絕不對真正的家目錄或預設 session 測。主機服務的 herdr 搜尋包含 `/opt/homebrew/bin`,本機裝過 herdr 時啟動的是那一份。
+
 ## Agent 整合(herdr integration,raychiutw/purrdr.host#169)
 
 沒有裝 herdr 的 Agent 整合時 herdr 不會回報 `agent_session`，app 的聊天讀不到對話。主機服務以 `agent_integration.status`／`install`／`restore` 代使用者查詢、安裝、還原(對應 `herdr integration status|install|uninstall <target>`，不帶 `--session`，與 herdr 伺服器無關)。`install`／`restore` 標 x-write，唯讀裝置被拒;`status` 唯讀。agent 只接受 `claude`、`codex`、`grok`、`agy`、`pi`、`omp`(`agy` 對 herdr 的 `antigravity-cli`)，其他回 `invalid_message`，不會把 app 給的字串交給子行程。
