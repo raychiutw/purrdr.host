@@ -23,10 +23,18 @@ fn screen(spec: &str) -> String {
     };
     let (kind, argument) = rest.split_once(':').unwrap();
     match kind {
-        "file" => match argument.split_once("|prepend:") {
-            Some((name, line)) => format!("{line}\n{}", file(name)),
-            None => file(argument),
-        },
+        "file" => {
+            if let Some((name, line)) = argument.split_once("|prepend:") {
+                format!("{line}\n{}", file(name))
+            } else if let Some((name, change)) = argument.split_once("|replace:") {
+                let (from, to) = change.split_once("=>").unwrap();
+                let original = file(name);
+                assert!(original.contains(from), "{name} 沒有可換的 {from}");
+                original.replacen(from, to, 1)
+            } else {
+                file(argument)
+            }
+        }
         "claude" => {
             let marker = match argument {
                 "normal" => "  ? for shortcuts",
@@ -205,6 +213,7 @@ fn the_shared_cases_cover_every_outcome_and_reason() {
         r#""reason":"panel_not_found""#,
         r#""reason":"not_reached""#,
         r#""reason":"mode_not_in_cycle""#,
+        r#""reason":"input_not_empty""#,
     ] {
         assert!(text.contains(needle), "共用案例沒有涵蓋 {needle}");
     }
@@ -261,4 +270,23 @@ fn needs_diagnostic_only_for_keys_sent_without_a_confirmed_result() {
     assert!(Report::not_applied(AgentSwitchReason::ModeNotInCycle).needs_diagnostic());
     assert!(!Report::refused(AgentSwitchOutcome::Unsupported, AgentSwitchReason::ValueNotOffered).needs_diagnostic());
     assert!(!Report::switched("plan").needs_diagnostic());
+}
+
+/// 預設版面的面板頂端和對話框是同一種 `─`:只認得自己的面板,權限對話框不算(工作中對它按 Esc 等於拒絕)。
+#[test]
+fn a_permission_dialog_is_not_our_panel() {
+    let rule = "─".repeat(60);
+    let dialog = format!("{rule}\n Bash command\n\n   rm -rf build\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel · Tab to amend\n");
+    assert!(!has_own_panel(&dialog));
+    for name in [
+        "claude-working-classic-panel-model.txt",
+        "claude-working-classic-panel-effort.txt",
+        "claude-working-classic-confirm.txt",
+    ] {
+        assert!(has_own_panel(&file(name)), "{name}");
+    }
+    assert!(!has_own_panel(&file("claude-working-fs-running.txt")));
+    // 全螢幕版面的其他面板(使用者自己開的)也不替他關。
+    let other = format!("{}\n   Background tasks\n\n   1 shell\n\n   Esc to close\n", "▔".repeat(40));
+    assert!(!has_own_panel(&other));
 }

@@ -1,0 +1,23 @@
+❯ /branch
+  ⎿  Branched session. You're now in the new one (605584db-7774-4c2b-97b6-9fcf1027a285). Back to the original: /resume
+     1b655fc3-c306-40e8-9999-3254b2a80672, or claude -r 1b655fc3-c306-40e8-9999-3254b2a80672 in a new terminal.
+
+⏺ Background command "Sleep for 300 seconds in background" completed (exit code 0)
+
+⏺ The background sleep 300 I started earlier has finished with exit code 0. The session branched to a new one
+  (605584db-7774-4c2b-97b6-9fcf1027a285). The original session is 1b655fc3-c306-40e8-9999-3254b2a80672.
+
+✻ Brewed for 2s · done 2:30 PM
+
+❯ Use the Bash tool to run sleep 60, then reply with the single word done.
+
+
+  ❯ /model                      Switch model (currently Haiku 5.5)
+    /auto-mode-setup            Teach auto mode about your environment
+    /effort                     Set the model's effort level
+    /code-review                Review the current diff or a PR for bugs
+    /loop                       Repeat a prompt or command on an interval (e.g. /loop 5m /foo)
+──────────────────────────────── Use the Bash tool to run `sleep 100`, then reply with the single word done. (Branch) ─
+❯ /model
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)

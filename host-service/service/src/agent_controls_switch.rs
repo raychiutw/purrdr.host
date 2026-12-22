@@ -32,10 +32,13 @@ use crate::pane_guard;
 use crate::protocol::{
     AgentControlsSwitch, AgentControlsSwitchResult, AgentStatus, AgentSwitchControl, AgentSwitchOutcome, AgentSwitchReason, ErrorCode, ServerMessage,
 };
+use crate::screen_agents::is_prompt;
 use crate::transcript::TranscriptEnvironment;
 
 /// 切換後最多送幾次 Shift+Tab(輪替最長 5 格,多留 1 次容錯)。
 const MAXIMUM_SWITCH_ATTEMPTS: usize = 6;
+/// 工作中關面板最多按幾次 Esc(「Switch model?」按 Esc 回到模型面板,要再按一次)。
+const MAXIMUM_CLOSE_PRESSES: usize = 3;
 /// Antigravity 的畫面可能還沒重畫:讀到的模式沒變時最多再讀幾次才再按。
 const STALE_REREADS: usize = 2;
 /// 等面板、確認訊息出現時最多讀幾次(每次之間 `pause`)。
@@ -138,11 +141,12 @@ pub(crate) async fn switch(pane: &mut impl Pane, request: &Request<'_>) -> Repor
     if let Err(report) = precheck(request) {
         return report;
     }
+    let working = request.status == AgentStatus::Working;
     match request.control {
         AgentSwitchControl::PermissionMode => switch_permission_mode(pane, request).await,
-        AgentSwitchControl::Effort => switch_effort(pane, request.value.trim()).await,
-        AgentSwitchControl::Model => switch_model(pane, request.value.trim()).await,
-        AgentSwitchControl::Ultracode => switch_ultracode(pane, request.value).await,
+        AgentSwitchControl::Effort => switch_effort(pane, request.value.trim(), working).await,
+        AgentSwitchControl::Model => switch_model(pane, request.value.trim(), working).await,
+        AgentSwitchControl::Ultracode => switch_ultracode(pane, request.value, working).await,
         AgentSwitchControl::Unrecognized => Report::refused(AgentSwitchOutcome::Unsupported, AgentSwitchReason::AgentUnsupported),
     }
 }
@@ -226,6 +230,8 @@ pub(crate) struct Panel {
     pub action_keys: Vec<String>,
     /// 畫面有「Switch model?」。
     pub is_switch_confirmation: bool,
+    /// 畫面有「Select model」(`/model` 的面板)。
+    pub is_model_picker: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -239,14 +245,38 @@ fn is_top_rule(line: &str) -> bool {
     line.trim().chars().take_while(|character| *character == '▔').count() >= 8
 }
 
-/// 頂端 8 個以上 `▔` 的分隔之後的面板;沒有提示行時要有選項且沒有輸入框分隔(「Switch model?」確認)。認不出回 `None`。
+/// 預設版面(沒有 `tui: fullscreen`)的面板頂端是一條 `─`,和對話框、輸入框同一種線;只認得緊接著這些標題的。
+const CLASSIC_PANEL_TITLES: [&str; 3] = ["Select model", "Effort", "Switch model?"];
+
+fn is_classic_rule(line: &str) -> bool {
+    line.starts_with("──────────")
+}
+
+/// 預設版面的面板內容:最後一條「下一個非空行是面板標題」的分隔線到下一條分隔線(工作中面板下面還有輸入框)之間。
+fn classic_panel_body(lines: &[String]) -> Option<&[String]> {
+    let top = (0..lines.len()).rev().find(|&index| {
+        is_classic_rule(&lines[index])
+            && lines[index + 1..]
+                .iter()
+                .find(|line| !line.is_empty())
+                .is_some_and(|line| CLASSIC_PANEL_TITLES.contains(&line.trim()))
+    })?;
+    let body = &lines[top + 1..];
+    let end = body.iter().position(|line| is_classic_rule(line)).unwrap_or(body.len());
+    Some(&body[..end])
+}
+
+/// 面板:全螢幕版面是頂端 8 個以上 `▔` 之後,預設版面見 [`classic_panel_body`];沒有提示行時要有選項且沒有輸入框分隔
+/// (「Switch model?」確認)。認不出回 `None`。
 pub(crate) fn parse_panel(screen: &str) -> Option<Panel> {
     let lines: Vec<String> = strip_ansi(screen)
         .split('\n')
         .map(|line| line.replace('\r', "").replace('\t', "    ").trim_end().to_owned())
         .collect();
-    let top = lines.iter().rposition(|line| is_top_rule(line))?;
-    let body = &lines[top + 1..];
+    let body = match lines.iter().rposition(|line| is_top_rule(line)) {
+        Some(top) => &lines[top + 1..],
+        None => classic_panel_body(&lines)?,
+    };
     let hint = body.iter().rposition(|line| {
         // 提示列的大小寫隨版本變(2.1.349 是 `Esc to cancel`,2.1.352 起全小寫),不分大小寫比對。
         let lowered = line.to_ascii_lowercase();
@@ -262,6 +292,7 @@ pub(crate) fn parse_panel(screen: &str) -> Option<Panel> {
     let mut panel = Panel {
         options,
         is_switch_confirmation: body.iter().any(|line| line.contains("Switch model?")),
+        is_model_picker: body.iter().any(|line| line.trim() == "Select model"),
         ..Panel::default()
     };
     if let Some(index) = content.iter().position(|line| line.contains('▲') && line.contains('─'))
@@ -423,12 +454,28 @@ fn model_outputs(screen: &str) -> Vec<(String, bool)> {
         .collect()
 }
 
-/// 畫面上所有指令本地輸出行(去 ANSI、去 `⎿` 前綴、去前後空白),依畫面由上到下。
+/// 畫面上所有指令本地輸出行(去 ANSI、去 `⎿` 前綴、去前後空白),依畫面由上到下。工作中的結果不寫 `⎿` 行,
+/// 而是輸入框附近的通知:自成一行(去空白後照常認得),或靠右接在頁尾提示後面(另外拆出來)。
 fn output_lines(screen: &str) -> Vec<String> {
     strip_ansi(screen)
         .lines()
-        .map(|line| line.trim().trim_start_matches('⎿').trim().to_owned())
+        .flat_map(|line| {
+            let line = line.trim().trim_start_matches('⎿').trim();
+            std::iter::once(line).chain(footer_notification(line))
+        })
+        .map(str::to_owned)
         .collect()
+}
+
+/// 頁尾提示行右側、隔著一大段空白的通知。
+fn footer_notification(line: &str) -> Option<&str> {
+    let is_footer = line.starts_with('⏵')
+        || line.starts_with('⏸')
+        || ["esc to interrupt", "(shift+tab to cycle)", "? for shortcuts"]
+            .iter()
+            .any(|hint| line.contains(hint));
+    let gap = is_footer.then(|| line.rfind("   ")).flatten()?;
+    Some(line[gap..].trim())
 }
 
 /// 畫面上所有 `Set effort level to X (…)` 的 (X(小寫), 是否 `this session only`);判讀與對話紀錄共用 `parse_command_output`。
@@ -460,13 +507,62 @@ async fn wait_for<T>(pane: &mut impl Pane, found: impl Fn(&str) -> Option<T>) ->
     None
 }
 
-async fn cancel(pane: &mut impl Pane) {
-    pane.send_keys(&["esc"]).await;
+/// 這個畫面上是不是我們打開的面板(`/model`、`/effort`、「Switch model?」);權限對話框之類不算。
+fn has_own_panel(screen: &str) -> bool {
+    parse_panel(screen).is_some_and(|panel| panel.slider.is_some() || panel.is_switch_confirmation || panel.is_model_picker)
 }
 
-/// 送 slash 指令(不加回音:先送字再送 Enter)。
-async fn send_command(pane: &mut impl Pane, command: &str) -> bool {
-    pane.send_text(command).await && pane.send_keys(&["enter"]).await
+/// 取消面板。閒置時直接按 Esc。工作中(`working`)Esc 會中斷目前這一輪,只在認得出自己的面板時才按,
+/// 並讀到面板消失為止;面板可能晚一點才畫出來,沒看到時也等滿次數(#428)。
+async fn cancel(pane: &mut impl Pane, working: bool) {
+    if !working {
+        pane.send_keys(&["esc"]).await;
+        return;
+    }
+    let mut pressed = 0;
+    for _ in 0..WAIT_ATTEMPTS {
+        match pane.screen().await.as_deref().map(has_own_panel) {
+            Some(true) if pressed < MAXIMUM_CLOSE_PRESSES => {
+                if !pane.send_keys(&["esc"]).await {
+                    return;
+                }
+                pressed += 1;
+            }
+            Some(false) if pressed > 0 => return,
+            _ => {}
+        }
+        pane.pause().await;
+    }
+}
+
+/// 輸入框第一行 `❯` 後面的內容;找不到輸入框(對話框、全螢幕面板)是 `None`。
+fn composer_input(screen: &str) -> Option<String> {
+    let lines: Vec<String> = strip_ansi(screen).lines().map(|line| line.trim().to_owned()).collect();
+    (1..lines.len())
+        .rev()
+        .find(|&index| is_classic_rule(&lines[index - 1]) && lines[index].starts_with('❯') && is_prompt(&lines[index]))
+        .map(|index| lines[index]['❯'.len_utf8()..].trim().to_owned())
+}
+
+/// 送 slash 指令(不加回音:先送字再送 Enter)。工作中先確認輸入框裡只有這個指令才按 Enter:有草稿時 Enter 會把它
+/// 一起送出(排進佇列),收回自己打的字;找不到輸入框就什麼鍵都不再送。
+async fn send_command(pane: &mut impl Pane, command: &str, working: bool) -> Result<(), Report> {
+    let not_reached = || Report::not_applied(AgentSwitchReason::NotReached);
+    if !pane.send_text(command).await {
+        return Err(not_reached());
+    }
+    if working {
+        pane.pause().await;
+        match pane.screen().await.as_deref().and_then(composer_input) {
+            Some(input) if input == command => {}
+            Some(input) if input.ends_with(command) => {
+                pane.send_keys(&vec!["backspace"; command.chars().count()]).await;
+                return Err(Report::not_applied(AgentSwitchReason::InputNotEmpty));
+            }
+            _ => return Err(Report::not_applied(AgentSwitchReason::ScreenUnreadable)),
+        }
+    }
+    if pane.send_keys(&["enter"]).await { Ok(()) } else { Err(not_reached()) }
 }
 
 /// 面板的確認鍵:只有 `s`(只用在這個 session)。**沒有 `s` 不退回 Enter**:Enter 會把選擇存成使用者的新 session 預設,
@@ -475,10 +571,10 @@ fn confirm_key(panel: &Panel) -> Option<&'static str> {
     panel.action_keys.iter().any(|key| key == "s").then_some("s")
 }
 
-async fn switch_effort(pane: &mut impl Pane, target: &str) -> Report {
+async fn switch_effort(pane: &mut impl Pane, target: &str, working: bool) -> Report {
     let target = target.to_ascii_lowercase();
-    if !send_command(pane, "/effort").await {
-        return Report::not_applied(AgentSwitchReason::NotReached);
+    if let Err(report) = send_command(pane, "/effort", working).await {
+        return report;
     }
     let Some((panel, baseline)) = wait_for(pane, |screen| {
         parse_panel(screen)
@@ -487,33 +583,37 @@ async fn switch_effort(pane: &mut impl Pane, target: &str) -> Report {
     })
     .await
     else {
-        cancel(pane).await;
+        cancel(pane, working).await;
         return Report::not_applied(AgentSwitchReason::PanelNotFound);
     };
     let Some((levels, Some(current))) = panel.slider.clone() else {
-        cancel(pane).await;
+        cancel(pane, working).await;
         return Report::not_applied(AgentSwitchReason::ScreenUnreadable);
     };
     let Some(wanted) = levels.iter().position(|level| level == &target) else {
         // 面板上沒有這一級(目前模型不支援):已送 /effort 開了面板,按 Esc 取消,設定沒有改。
-        cancel(pane).await;
+        cancel(pane, working).await;
         return Report::refused(AgentSwitchOutcome::Unsupported, AgentSwitchReason::ValueNotOffered);
     };
     let Some(confirm) = confirm_key(&panel) else {
-        cancel(pane).await;
+        cancel(pane, working).await;
         return Report::not_applied(AgentSwitchReason::ScreenUnreadable);
     };
     if wanted != current {
         let keys = vec![if wanted < current { "left" } else { "right" }; wanted.abs_diff(current)];
         if !pane.send_keys(&keys).await {
-            cancel(pane).await;
+            cancel(pane, working).await;
             return Report::not_applied(AgentSwitchReason::NotReached);
         }
     }
     if !pane.send_keys(&[confirm]).await {
         return Report::not_applied(AgentSwitchReason::NotReached);
     }
-    match wait_for(pane, |screen| new_last(effort_outputs(screen), &baseline)).await {
+    let confirmed = wait_for(pane, |screen| new_last(effort_outputs(screen), &baseline)).await;
+    if confirmed.is_none() && working {
+        cancel(pane, working).await;
+    }
+    match confirmed {
         // 只有 `(this session only)` 才算;`(saved as your default …)` 代表存進了使用者設定(副作用),當成失敗留診斷。
         Some((level, true)) if level == target => Report::switched(&target),
         Some(_) => Report::not_applied(AgentSwitchReason::NotReached),
@@ -534,11 +634,11 @@ fn ultracode_outputs(screen: &str) -> Vec<String> {
 }
 
 /// 直接指令 `/effort ultracode`(關閉是 `/effort ultracode off`),讀輸出行確認;不開面板、不按 Tab。
-async fn switch_ultracode(pane: &mut impl Pane, target: &str) -> Report {
+async fn switch_ultracode(pane: &mut impl Pane, target: &str, working: bool) -> Report {
     let baseline = pane.screen().await.map(|screen| ultracode_outputs(&screen)).unwrap_or_default();
     let command = if target == "on" { "/effort ultracode" } else { "/effort ultracode off" };
-    if !send_command(pane, command).await {
-        return Report::not_applied(AgentSwitchReason::NotReached);
+    if let Err(report) = send_command(pane, command, working).await {
+        return report;
     }
     match wait_for(pane, |screen| new_last(ultracode_outputs(screen), &baseline)).await {
         Some(result) if result == target => Report::switched(target),
@@ -554,13 +654,13 @@ fn model_matches(reported: &str, wanted_key: &str) -> bool {
     reported == wanted_key || reported.contains(wanted_key)
 }
 
-async fn switch_model(pane: &mut impl Pane, target: &str) -> Report {
+async fn switch_model(pane: &mut impl Pane, target: &str, working: bool) -> Report {
     let wanted_key = model_key(target);
     if wanted_key.is_empty() {
         return Report::refused(AgentSwitchOutcome::Unsupported, AgentSwitchReason::ValueNotOffered);
     }
-    if !send_command(pane, "/model").await {
-        return Report::not_applied(AgentSwitchReason::NotReached);
+    if let Err(report) = send_command(pane, "/model", working).await {
+        return report;
     }
     let Some((panel, baseline)) = wait_for(pane, |screen| {
         parse_panel(screen)
@@ -569,18 +669,18 @@ async fn switch_model(pane: &mut impl Pane, target: &str) -> Report {
     })
     .await
     else {
-        cancel(pane).await;
+        cancel(pane, working).await;
         return Report::not_applied(AgentSwitchReason::PanelNotFound);
     };
     let Some(wanted) = panel.options.iter().position(|option| model_key(&option.label) == wanted_key) else {
         // 面板上沒有這個模型:已送 /model 開了面板,按 Esc 取消,設定沒有改。
-        cancel(pane).await;
+        cancel(pane, working).await;
         return Report::refused(AgentSwitchOutcome::Unsupported, AgentSwitchReason::ValueNotOffered);
     };
     let label = panel.options[wanted].label.clone();
     if panel.options[wanted].is_current {
         // 已經是目標:取消面板(Claude 會寫 `Kept model as …`),再以同一套讀取確認目前值,不只信面板上的 ✔。
-        cancel(pane).await;
+        cancel(pane, working).await;
         return match wait_for(pane, |screen| new_last(model_outputs(screen), &baseline)).await {
             Some((name, true)) if model_matches(&name, &wanted_key) => Report::switched(&label),
             Some(_) => Report::not_applied(AgentSwitchReason::NotReached),
@@ -588,17 +688,17 @@ async fn switch_model(pane: &mut impl Pane, target: &str) -> Report {
         };
     }
     let Some(cursor) = panel.options.iter().position(|option| option.is_cursor) else {
-        cancel(pane).await;
+        cancel(pane, working).await;
         return Report::not_applied(AgentSwitchReason::ScreenUnreadable);
     };
     let Some(confirm) = confirm_key(&panel) else {
-        cancel(pane).await;
+        cancel(pane, working).await;
         return Report::not_applied(AgentSwitchReason::ScreenUnreadable);
     };
     if wanted != cursor {
         let keys = vec![if wanted < cursor { "up" } else { "down" }; wanted.abs_diff(cursor)];
         if !pane.send_keys(&keys).await {
-            cancel(pane).await;
+            cancel(pane, working).await;
             return Report::not_applied(AgentSwitchReason::NotReached);
         }
     }
@@ -615,18 +715,21 @@ async fn switch_model(pane: &mut impl Pane, target: &str) -> Report {
             .map(|_| Err(()))
     })
     .await;
-    let (name, session_only) = match outcome {
-        Some(Ok(output)) => output,
+    let confirmed = match outcome {
+        Some(Ok(output)) => Some(output),
         Some(Err(())) => {
             if !pane.send_keys(&["enter"]).await {
                 return Report::not_applied(AgentSwitchReason::NotReached);
             }
-            match wait_for(pane, |screen| new_last(model_outputs(screen), &baseline)).await {
-                Some(output) => output,
-                None => return Report::not_applied(AgentSwitchReason::ScreenUnreadable),
-            }
+            wait_for(pane, |screen| new_last(model_outputs(screen), &baseline)).await
         }
-        None => return Report::not_applied(AgentSwitchReason::ScreenUnreadable),
+        None => None,
+    };
+    let Some((name, session_only)) = confirmed else {
+        if working {
+            cancel(pane, working).await;
+        }
+        return Report::not_applied(AgentSwitchReason::ScreenUnreadable);
     };
     // 只有 `for this session only`(或沒寫入的 `Kept model as`)才算;`and saved as your default` 是存進了使用者設定,當成失敗留診斷。
     if session_only && model_matches(&name, &wanted_key) {

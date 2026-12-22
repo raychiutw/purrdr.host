@@ -597,10 +597,11 @@ pub(crate) fn can_switch(agent: AgentKind, control: AgentSwitchControl) -> bool 
     }
 }
 
-/// 切換這一項是否只能在 Agent 閒置時做(工作中 `/model`、`/effort` 會排進佇列;Antigravity 的輪替只驗證過閒置)。
+/// 切換這一項是否只能在 Agent 閒置時做。Claude Code 工作中 `/model`、`/effort` 會立刻打開面板、不中斷目前這一輪
+/// (2.1.355 實測,raychiutw/purrdr.host#428);Antigravity 的輪替只驗證過閒置。
 pub(crate) fn switch_needs_idle(agent: AgentKind, control: AgentSwitchControl) -> bool {
     match control {
-        AgentSwitchControl::Model | AgentSwitchControl::Effort | AgentSwitchControl::Ultracode => true,
+        AgentSwitchControl::Model | AgentSwitchControl::Effort | AgentSwitchControl::Ultracode => false,
         AgentSwitchControl::PermissionMode => profile(agent).permission_switch_idle_only,
         AgentSwitchControl::Unrecognized => false,
     }

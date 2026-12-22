@@ -1,0 +1,22 @@
+❯ Use the Bash tool to run sleep 120, then reply with the single word done.
+
+⏺ Bash(sleep 120)
+  ⎿  Running… (46s)
+     (ctrl+b to run in background)
+
+✢ Swirling… (47s · ↓ 81 tokens)
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Effort
+
+                             Faster                             Smarter
+                             ──────────▲───────────────────────────────      Ultracode  off
+                             low     medium     high     xhigh      max      tab to toggle
+
+
+  ←/→ to adjust · s to use this session only · enter to save · esc to cancel
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on

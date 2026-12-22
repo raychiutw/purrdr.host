@@ -1,0 +1,14 @@
+❯ Use the Bash tool to run sleep 120, then reply with the single word done.
+
+⏺ Bash(sleep 120)
+  ⎿  Running… (1m 1s)
+     (ctrl+b to run in background)
+
+✳ Swirling… (1m 3s · ↓ 81 tokens)
+  ⎿  Tip: Use /btw to ask a side question without interrupting Claude
+
+─────────────────────────────────────────────────────────────────────────────────────────────────────────── ultracode ─
+❯
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt
+                                Ultracode on (this session only): dynamic workflows on every task. Effort stays high.

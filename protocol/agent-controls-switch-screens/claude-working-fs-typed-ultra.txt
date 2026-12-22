@@ -1,0 +1,23 @@
+❯ /branch
+  ⎿  Branched session. You're now in the new one (605584db-7774-4c2b-97b6-9fcf1027a285). Back to the original: /resume
+     1b655fc3-c306-40e8-9999-3254b2a80672, or claude -r 1b655fc3-c306-40e8-9999-3254b2a80672 in a new terminal.
+
+⏺ Background command "Sleep for 300 seconds in background" completed (exit code 0)
+
+⏺ The background sleep 300 I started earlier has finished with exit code 0. The session branched to a new one
+  (605584db-7774-4c2b-97b6-9fcf1027a285). The original session is 1b655fc3-c306-40e8-9999-3254b2a80672.
+
+✻ Brewed for 2s · done 2:30 PM
+
+❯ Use the Bash tool to run sleep 60, then reply with the single word done.
+
+⏺ Sleeping for 60 seconds · 9s
+  ⎿  $ sleep 60 (9s)
+     (ctrl+b to run in background)
+
+✻ Churning… (11s · ↓ 82 tokens)
+
+──────────────────────────────── Use the Bash tool to run `sleep 100`, then reply with the single word done. (Branch) ─
+❯ /effort ultracode
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)
