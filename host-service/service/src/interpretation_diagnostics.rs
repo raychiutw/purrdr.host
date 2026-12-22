@@ -18,6 +18,8 @@ pub(crate) enum Interpretation {
     AgentControl { agent: &'static str, control: &'static str },
     /// `agent.controls.switch` 按了鍵卻確認不到結果(面板或畫面看不懂;`control` 是固定的控制名稱)。
     AgentSwitch { agent: &'static str, control: &'static str },
+    /// `agent.stop` 畫面判不出主回合或背景子代理,或送了鍵沒確認停下(#429)。
+    AgentStop { agent: &'static str },
     /// 沒有 hook 時,Pane 畫面上的選單判讀不出來(`agent` 是固定的 Agent 種類名稱,不認得的種類是 `other`)。
     ScreenPrompt { agent: &'static str },
     /// `pane.screen_state` 讀不出畫面上的某一項(`agent` 是固定的 Agent 種類名稱、`item` 是固定的項目名稱)。
@@ -39,6 +41,7 @@ impl Interpretation {
             Self::DelegationResult => "delegation result".to_owned(),
             Self::AgentControl { control, .. } => format!("agent control {control}"),
             Self::AgentSwitch { control, .. } => format!("agent switch {control}"),
+            Self::AgentStop { .. } => "agent stop".to_owned(),
             Self::ScreenPrompt { .. } => "screen prompt".to_owned(),
             Self::ScreenReading { item, .. } => format!("screen {item}"),
             Self::Uploads => "uploaded images".to_owned(),
@@ -52,6 +55,7 @@ impl Interpretation {
         match self {
             Self::AgentControl { agent, .. }
             | Self::AgentSwitch { agent, .. }
+            | Self::AgentStop { agent }
             | Self::ScreenPrompt { agent }
             | Self::ScreenReading { agent, .. }
             | Self::ApprovalPreview { agent } => agent,

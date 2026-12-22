@@ -197,7 +197,7 @@ fn anchor_index(lines: &[String]) -> usize {
 const SPINNER_MARKS: &str = "✳✽✻✢✶✷✸✹✺⚹∗·";
 
 /// 首字是 spinner 記號(或 U+2801–U+28FF 點字),接空白與字母。
-fn is_spinner_like(line: &str) -> bool {
+pub(crate) fn is_spinner_like(line: &str) -> bool {
     let mut characters = line.chars();
     if line.chars().count() < 3 {
         return false;

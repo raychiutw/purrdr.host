@@ -1,0 +1,10 @@
+✽ Pondering… (18s · ↓ 82 tokens)
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔ Set model to Sonnet 5.6 for this session only ▔
+  Effort
+
+                             Faster                             Smarter
+                             ──────────▲───────────────────────────────      Ultracode  off
+                             low     medium     high     xhigh      max      tab to toggle
+
+
+  ←/→ to adjust · s to use this session only · enter to save · esc to cancel

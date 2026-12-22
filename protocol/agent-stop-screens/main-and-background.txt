@@ -1,0 +1,19 @@
+  in the main conversation, run the Bash command sleep 120 in the foreground.
+
+⏺ Agent(Run sleep 200)
+  ⎿  Backgrounded agent (↓ to manage · ctrl+o to expand)
+
+⏺ Sleeping for 120 seconds in foreground · 20s
+  ⎿  $ sleep 120 (20s)
+     (ctrl+b to run in background)
+
+· Skedaddling… (21s · ↓ 248 tokens)
+  ⎿  Tip: Run /team-onboarding to turn your Claude usage into a guide to share with your team
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on · 2 background tasks · esc to interrupt · ↓ to manage
+
+  ⏺ main
+  ◯ general-purpose  Run sleep 200                                                               19s · ↓ 24.1k tokens

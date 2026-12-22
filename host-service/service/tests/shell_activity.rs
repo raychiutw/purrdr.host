@@ -156,6 +156,7 @@ async fn nothing_is_queried_while_there_is_no_shell_pane() {
     .await;
     let _service = start_service_with_observer(herdr.socket.clone(), None, None, options()).await;
     herdr.wait_until(|herdr| herdr.open_subscriptions() == 1).await;
+    _service.observer_subscribed().await;
 
     // 等觀察者至少又讀了幾次 snapshot(每個檢查週期讀一次)之後才能說「沒有查」。
     herdr
@@ -179,6 +180,7 @@ async fn the_query_rate_is_bounded_by_the_check_interval() {
     };
     let _service = start_service_with_observer(herdr.socket.clone(), None, None, options).await;
     herdr.wait_until(|herdr| herdr.open_subscriptions() == 1).await;
+    _service.observer_subscribed().await;
 
     tokio::time::sleep(Duration::from_millis(1000)).await;
 
@@ -256,6 +258,7 @@ mod done_push {
         )
         .await;
         herdr.wait_until(|herdr| herdr.open_subscriptions() == 1).await;
+        service.observer_subscribed().await;
         service
     }
 

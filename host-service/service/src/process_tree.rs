@@ -172,6 +172,9 @@ struct ProcessEntry {
 fn process_table() -> Vec<ProcessEntry> {
     let Ok(output) = std::process::Command::new("ps")
         .args(["-axo", "pid=,ppid=,tty=,lstart="])
+        // 啟動時間固定用 UTC 與 C locale:兩次快照彼此比對,也和 Claude Code 寫的 `procStart` 同一格式。
+        .env("TZ", "UTC")
+        .env("LC_ALL", "C")
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output()
@@ -193,6 +196,20 @@ fn parse_process_table(text: &str) -> Vec<ProcessEntry> {
             (!started.is_empty()).then_some(ProcessEntry { pid, parent, tty, started })
         })
         .collect()
+}
+
+/// 這些 pid 目前的啟動時間(`Tue Dec 22 06:22:39 2026`,UTC、單一空白);不在跑的沒有。
+#[cfg(unix)]
+pub(crate) fn start_times(pids: &[u32]) -> Option<std::collections::HashMap<u32, String>> {
+    let table = process_table();
+    // 程序表至少有主機服務自己:空的代表 `ps` 失敗。
+    (!table.is_empty()).then(|| {
+        table
+            .into_iter()
+            .filter(|entry| pids.contains(&entry.pid))
+            .map(|entry| (entry.pid, entry.started))
+            .collect()
+    })
 }
 
 /// `root` 的所有後代(不含它自己),以 (pid, 啟動時間) 記下。

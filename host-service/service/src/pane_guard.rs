@@ -29,7 +29,7 @@ pub(crate) fn session_of(snapshot: &Value, pane_id: &str) -> Option<String> {
 /// 依序比對 session 與畫面;全部符合(或沒帶)時 Ok。
 pub(crate) async fn check(state: &HerdrState, pane_id: &str, expected_session: Option<&str>, expected_screen: Option<&str>) -> Result<(), GuardFailure> {
     if let Some(expected) = expected_session {
-        let snapshot = state.snapshot().await.map_err(|failure| GuardFailure::Herdr {
+        let snapshot = state.fresh_snapshot().await.map_err(|failure| GuardFailure::Herdr {
             method: SNAPSHOT_METHOD,
             failure,
         })?;

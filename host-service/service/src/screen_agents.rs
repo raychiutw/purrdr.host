@@ -39,6 +39,9 @@ const WARNING_PHRASES: [(&str, StatusBarWarningKind); 3] = [
 ];
 const WARNING_SYMBOL: char = '⚠';
 
+/// 停掉的背景子代理列,經過時間前的字樣。
+const STOPPED_PREFIX: &str = "stopped · ";
+
 /// 摘要分段的分隔字元。
 const SUMMARY_SEPARATORS: [char; 4] = ['·', '│', '|', '•'];
 
@@ -98,14 +101,14 @@ pub fn unsupported_status_bar() -> StatusBarReading {
 }
 
 /// 去跳脫序列與 `\r`,逐行去掉前後空白與 NUL(SwiftTerm 的空格子在畫面文字裡是 NUL,herdr 若回它也一樣)。
-fn clean_lines(screen: &str) -> Vec<String> {
+pub(crate) fn clean_lines(screen: &str) -> Vec<String> {
     strip_ansi(&screen.replace('\r', ""))
         .split('\n')
         .map(|line| line.trim_matches(|character: char| character.is_whitespace() || character == '\0').to_owned())
         .collect()
 }
 
-fn is_pane_header(line: &str) -> bool {
+pub(crate) fn is_pane_header(line: &str) -> bool {
     PANE_HEADERS.contains(&line)
 }
 
@@ -170,9 +173,10 @@ fn pane_row(line: &str) -> Option<AgentsPaneRow> {
         return None;
     }
     let (before_dot, tokens_text) = split_tokens(task_and_elapsed)?;
-    let (task, elapsed_seconds) = split_task_and_elapsed(before_dot)?;
+    let (task, elapsed_seconds, stopped) = split_task_and_elapsed(before_dot)?;
     Some(AgentsPaneRow {
-        state,
+        // 停掉的子代理記號仍是 ◯,只在經過時間前多 `stopped · `(2.1.355,#429):不算執行中。
+        state: if stopped { AgentsPaneRowState::Failed } else { state },
         kind: kind.to_owned(),
         task: task.to_owned(),
         elapsed_seconds,
@@ -214,7 +218,7 @@ fn parse_tokens(text: &str) -> Option<i64> {
 
 /// 任務與經過時間:最後一組(至少兩個空白隔開)能整段讀成經過時間的,在它左邊的是任務;
 /// 從左往右找第一組,任務裡出現兩個空白或 `5m` 這種字樣時也對(同 app 的惰性比對)。
-fn split_task_and_elapsed(text: &str) -> Option<(&str, i64)> {
+fn split_task_and_elapsed(text: &str) -> Option<(&str, i64, bool)> {
     let mut search_from = 0;
     while let Some(offset) = text[search_from..].find(char::is_whitespace) {
         let run_start = search_from + offset;
@@ -225,8 +229,9 @@ fn split_task_and_elapsed(text: &str) -> Option<(&str, i64)> {
         if run_end - run_start < 2 || run_start == 0 {
             continue;
         }
-        if let Some(seconds) = elapsed_seconds(after_run) {
-            return Some((&text[..run_start], seconds));
+        let (elapsed, stopped) = after_run.strip_prefix(STOPPED_PREFIX).map_or((after_run, false), |elapsed| (elapsed, true));
+        if let Some(seconds) = elapsed_seconds(elapsed) {
+            return Some((&text[..run_start], seconds, stopped));
         }
     }
     None
@@ -342,7 +347,7 @@ fn is_rule(line: &str) -> bool {
 }
 
 /// 輸入列:`❯` 開頭;`❯ 1. Yes` 這種編號選項是對話框。
-fn is_prompt(line: &str) -> bool {
+pub(crate) fn is_prompt(line: &str) -> bool {
     let Some(rest) = line.strip_prefix('❯') else {
         return false;
     };

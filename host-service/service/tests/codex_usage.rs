@@ -214,8 +214,8 @@ async fn a_finished_codex_round_queries_usage_and_notifies_without_any_app() {
     herdr
         .wait_until(|herdr| herdr.open_subscriptions() == 1 && herdr.methods().iter().any(|method| method == "session.snapshot"))
         .await;
-
     service.observer_subscribed().await;
+
     for status in ["working", "idle"] {
         herdr.push_event(
             json!({"event": "pane.agent_status_changed", "data": {"agent": "codex", "agent_status": status, "pane_id": "w1:pA", "workspace_id": "w1"}}),

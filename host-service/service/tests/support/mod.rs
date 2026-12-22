@@ -231,9 +231,9 @@ impl FakeHerdr {
     /// 對每條開著的訂閱推一行(事件或錯誤 envelope)。
     pub fn push_event(&self, line: Value) {
         for subscription in self.shared.subscriptions.lock().unwrap().iter() {
-            if subscription.wants(&line) {
+            // 已結束的訂閱收不到,不計:觀察者端只數讀到的行。
+            if subscription.wants(&line) && subscription.pushes.send(Push::Line(line.clone())).is_ok() {
                 self.shared.delivered_lines.fetch_add(1, Ordering::SeqCst);
-                let _ = subscription.pushes.send(Push::Line(line.clone()));
             }
         }
     }
@@ -274,6 +274,21 @@ impl FakeHerdr {
             .iter()
             .filter(|subscription| !subscription.ended && !subscription.pushes.is_closed())
             .count()
+    }
+
+    /// 目前收到幾次 `method`。
+    pub fn count(&self, method: &str) -> usize {
+        self.requests().iter().filter(|request| request["method"] == method).count()
+    }
+
+    /// 等第 `count` 次 `method`;等不到代表主機沒有向 herdr 發這個請求(測試要的就是「有發」)就失敗。
+    /// 上限要短於主機的 herdr 請求逾時(10 秒):超過的話被卡住的請求先逾時,主機之後的重讀會讓這裡誤判為有發。
+    pub async fn wait_for_request(&self, method: &str, count: usize, message: &str) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while self.count(method) < count {
+            assert!(tokio::time::Instant::now() < deadline, "{message}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     /// 等到條件成立。逾時只是「卡死」的保險(給很寬的 2 分鐘,CI 負載下也不會誤判);行為上的時間不在這裡斷言(#354)。
@@ -779,6 +794,26 @@ pub async fn start_service_with_observer_and_usage(
         None,
         Some(observer),
         usage_clis,
+    )
+    .await
+}
+
+/// 觀察者開著、對話紀錄環境自訂。
+pub async fn start_service_with_observer_and_transcripts(
+    herdr_socket: HerdrSocket,
+    transcripts: TranscriptEnvironment,
+    observer: ObserverOptions,
+) -> TestHostService {
+    start_service_with_options(
+        herdr_socket,
+        HerdrCli::at_path(PathBuf::from("purrdr-test-no-such-herdr"), Vec::new()),
+        Heartbeat::default(),
+        transcripts,
+        None,
+        None,
+        None,
+        Some(observer),
+        UsageClis::none(),
     )
     .await
 }

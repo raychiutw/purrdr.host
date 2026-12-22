@@ -1,0 +1,8 @@
+{
+  "type": "agent.stop.result",
+  "request_id": "r1",
+  "target": "turn",
+  "outcome": "background_only",
+  "background_agents": 2,
+  "background_shells": 1
+}

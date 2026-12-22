@@ -1,0 +1,13 @@
+❯ Use the Bash tool to run sleep 120, then reply with the single word done.
+
+  Bash(sleep 120)
+  ⎿  Running… (1m 14s)
+     (ctrl+b to run in background)
+
+✢ Swirling… (1m 15s · ↓ 81 tokens)
+  ⎿  Tip: Use /btw to ask a side question without interrupting Claude
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt                                    Kept model as Sonnet 5.6

@@ -1,0 +1,358 @@
+{
+  "description": "agent.stop 的共用案例(raychiutw/purrdr.host#429)。screens 依序是主機每次讀到的畫面(agent-stop-screens/ 的檔名,Claude Code 2.1.355 真實錄製;null 表示讀不到),讀完後重複最後一個。sent 是主機送出的按鍵,一次 pane.send_keys 一項。",
+  "cases": [
+    {
+      "name": "主回合在跑:送一次 Esc,確認停下",
+      "agent": "claude",
+      "status": "working",
+      "target": "turn",
+      "screens": [
+        "main-running",
+        "background-stopped"
+      ],
+      "expect": {
+        "outcome": "stopped",
+        "background_agents": 0,
+        "background_shells": 0
+      },
+      "sent": [
+        "keys:esc"
+      ]
+    },
+    {
+      "name": "主回合與背景子代理都在跑:只停主回合,回報還在跑的子代理",
+      "agent": "claude",
+      "status": "working",
+      "target": "turn",
+      "screens": [
+        "main-and-background",
+        "background-after-interrupt"
+      ],
+      "expect": {
+        "outcome": "stopped",
+        "background_agents": 1,
+        "background_shells": 1
+      },
+      "sent": [
+        "keys:esc"
+      ]
+    },
+    {
+      "name": "主回合在跑:畫面重畫較慢,多讀幾次才確認",
+      "agent": "claude",
+      "status": "working",
+      "target": "turn",
+      "screens": [
+        "main-running",
+        "main-running",
+        "background-stopped"
+      ],
+      "expect": {
+        "outcome": "stopped",
+        "background_agents": 0,
+        "background_shells": 0
+      },
+      "sent": [
+        "keys:esc"
+      ]
+    },
+    {
+      "name": "Esc 之後主回合還在跑:不再送第二次",
+      "agent": "claude",
+      "status": "working",
+      "target": "turn",
+      "screens": [
+        "main-running"
+      ],
+      "expect": {
+        "outcome": "not_stopped",
+        "background_agents": 0,
+        "background_shells": 0
+      },
+      "sent": [
+        "keys:esc"
+      ]
+    },
+    {
+      "name": "只剩背景子代理:回報個數,一個鍵都不送",
+      "agent": "claude",
+      "status": "working",
+      "target": "turn",
+      "screens": [
+        "background-waiting"
+      ],
+      "expect": {
+        "outcome": "background_only",
+        "background_agents": 1,
+        "background_shells": 0
+      },
+      "sent": []
+    },
+    {
+      "name": "中斷主回合後只剩背景子代理:回報個數,一個鍵都不送",
+      "agent": "claude",
+      "status": "working",
+      "target": "turn",
+      "screens": [
+        "background-after-interrupt"
+      ],
+      "expect": {
+        "outcome": "background_only",
+        "background_agents": 1,
+        "background_shells": 1
+      },
+      "sent": []
+    },
+    {
+      "name": "只有背景指令:沒有可停的,回報指令數",
+      "agent": "claude",
+      "status": "idle",
+      "target": "turn",
+      "screens": [
+        "shell-only"
+      ],
+      "expect": {
+        "outcome": "nothing_running",
+        "background_agents": 0,
+        "background_shells": 1
+      },
+      "sent": []
+    },
+    {"name": "歷史訊息裡以「·」開頭且含「…」的行不是主回合在跑", "agent": "claude", "status": "idle", "target": "turn", "screens": ["history-bullet-above-status"], "expect": {"outcome": "nothing_running", "background_agents": 0, "background_shells": 0}, "sent": []},
+    {"name": "狀態列下方縮排的「·」行也不是", "agent": "claude", "status": "idle", "target": "turn", "screens": ["indented-bullet-under-status"], "expect": {"outcome": "nothing_running", "background_agents": 0, "background_shells": 0}, "sent": []},
+    {
+      "name": "閒置:沒有可停的,不送 Esc",
+      "agent": "claude",
+      "status": "idle",
+      "target": "turn",
+      "screens": [
+        "background-stopped"
+      ],
+      "expect": {
+        "outcome": "nothing_running",
+        "background_agents": 0,
+        "background_shells": 0
+      },
+      "sent": []
+    },
+    {
+      "name": "等回覆:不送任何鍵",
+      "agent": "claude",
+      "status": "blocked",
+      "target": "turn",
+      "screens": [
+        "main-running"
+      ],
+      "expect": {
+        "outcome": "blocked"
+      },
+      "sent": []
+    },
+    {
+      "name": "等回覆:停背景子代理也不送任何鍵",
+      "agent": "claude",
+      "status": "blocked",
+      "target": "background",
+      "screens": [
+        "background-waiting"
+      ],
+      "expect": {
+        "outcome": "blocked"
+      },
+      "sent": []
+    },
+    {
+      "name": "畫面是面板、判不出主回合:不送",
+      "agent": "claude",
+      "status": "working",
+      "target": "turn",
+      "screens": [
+        "model-panel"
+      ],
+      "expect": {
+        "outcome": "unreadable"
+      },
+      "sent": []
+    },
+    {
+      "name": "讀不到畫面:不送",
+      "agent": "claude",
+      "status": "working",
+      "target": "turn",
+      "screens": [
+        null
+      ],
+      "expect": {
+        "outcome": "unreadable"
+      },
+      "sent": []
+    },
+    {
+      "name": "停背景子代理:看到確認提示才送第二次,再確認停下",
+      "agent": "claude",
+      "status": "working",
+      "target": "background",
+      "screens": [
+        "background-waiting",
+        "background-kill-hint",
+        "background-stopped"
+      ],
+      "expect": {
+        "outcome": "stopped",
+        "background_agents": 0,
+        "background_shells": 0
+      },
+      "sent": [
+        "keys:ctrl+x,ctrl+k",
+        "keys:ctrl+x,ctrl+k"
+      ]
+    },
+    {
+      "name": "停背景子代理:停掉後 Claude 自己開新回合,仍算停下",
+      "agent": "claude",
+      "status": "working",
+      "target": "background",
+      "screens": [
+        "background-waiting",
+        "background-kill-hint",
+        "background-stopped-new-turn"
+      ],
+      "expect": {
+        "outcome": "stopped",
+        "background_agents": 0,
+        "background_shells": 1
+      },
+      "sent": [
+        "keys:ctrl+x,ctrl+k",
+        "keys:ctrl+x,ctrl+k"
+      ]
+    },
+    {
+      "name": "停背景子代理:提示晚一點才出現",
+      "agent": "claude",
+      "status": "working",
+      "target": "background",
+      "screens": [
+        "background-waiting",
+        "background-waiting",
+        "background-kill-hint",
+        "background-stopped"
+      ],
+      "expect": {
+        "outcome": "stopped",
+        "background_agents": 0,
+        "background_shells": 0
+      },
+      "sent": [
+        "keys:ctrl+x,ctrl+k",
+        "keys:ctrl+x,ctrl+k"
+      ]
+    },
+    {
+      "name": "停背景子代理:沒看到確認提示就不送第二次",
+      "agent": "claude",
+      "status": "working",
+      "target": "background",
+      "screens": [
+        "background-waiting"
+      ],
+      "expect": {
+        "outcome": "not_stopped",
+        "background_agents": 1,
+        "background_shells": 0
+      },
+      "sent": [
+        "keys:ctrl+x,ctrl+k"
+      ]
+    },
+    {
+      "name": "停背景子代理:第二次之後還在跑",
+      "agent": "claude",
+      "status": "working",
+      "target": "background",
+      "screens": [
+        "background-waiting",
+        "background-kill-hint",
+        "background-waiting"
+      ],
+      "expect": {
+        "outcome": "not_stopped",
+        "background_agents": 1,
+        "background_shells": 0
+      },
+      "sent": [
+        "keys:ctrl+x,ctrl+k",
+        "keys:ctrl+x,ctrl+k"
+      ]
+    },
+    {
+      "name": "停背景子代理:只有背景指令停不掉,一個鍵都不送",
+      "agent": "claude",
+      "status": "idle",
+      "target": "background",
+      "screens": [
+        "shell-only"
+      ],
+      "expect": {
+        "outcome": "nothing_running",
+        "background_agents": 0,
+        "background_shells": 1
+      },
+      "sent": []
+    },
+    {
+      "name": "停背景子代理:沒有背景子代理",
+      "agent": "claude",
+      "status": "working",
+      "target": "background",
+      "screens": [
+        "main-running"
+      ],
+      "expect": {
+        "outcome": "nothing_running",
+        "background_agents": 0,
+        "background_shells": 0
+      },
+      "sent": []
+    },
+    {
+      "name": "停背景子代理:畫面判不出來,不送",
+      "agent": "claude",
+      "status": "working",
+      "target": "background",
+      "screens": [
+        "model-panel"
+      ],
+      "expect": {
+        "outcome": "unreadable"
+      },
+      "sent": []
+    },
+    {
+      "name": "Codex 不由主機停",
+      "agent": "codex",
+      "status": "working",
+      "target": "turn",
+      "screens": [
+        "main-running"
+      ],
+      "expect": {
+        "outcome": "unsupported"
+      },
+      "sent": []
+    },
+    {
+      "name": "Antigravity 不由主機停",
+      "agent": "agy",
+      "status": "working",
+      "target": "background",
+      "screens": [
+        "main-running"
+      ],
+      "expect": {
+        "outcome": "unsupported"
+      },
+      "sent": []
+    }
+  ]
+}

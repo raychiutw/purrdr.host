@@ -1,0 +1,23 @@
+❯ Use the Bash tool to run sleep 120, then reply with the single word done.
+
+⏺ Bash(sleep 120)
+  ⎿  Running… (18s)
+     (ctrl+b to run in background)
+
+✳ Swirling… (19s · ↓ 81 tokens)
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Switch model?
+  Your next response will be slower and use more tokens
+
+  This conversation is cached for the current model. Switching to Sonnet 5.6 means the full history gets re-read.
+
+  ❯ 1. Yes, switch to Sonnet 5.6
+    2. No, go back
+
+  enter to confirm · esc to cancel
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on

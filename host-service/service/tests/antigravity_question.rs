@@ -72,6 +72,7 @@ impl Fixture {
         herdr
             .wait_until(|herdr| herdr.open_subscriptions() == 1 && herdr.methods().iter().any(|method| method == "session.snapshot"))
             .await;
+        service.observer_subscribed().await;
         Fixture { home, herdr, service }
     }
 

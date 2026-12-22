@@ -47,6 +47,7 @@ async fn observing(herdr: &FakeHerdr, state_directory: Option<PathBuf>) -> TestH
     herdr
         .wait_until(|herdr| herdr.open_subscriptions() == 1 && herdr.methods().iter().any(|method| method == "session.snapshot"))
         .await;
+    service.observer_subscribed().await;
     service
 }
 
@@ -65,6 +66,7 @@ async fn observing_with_home(herdr: &FakeHerdr, home: &std::path::Path) -> TestH
     herdr
         .wait_until(|herdr| herdr.open_subscriptions() == 1 && herdr.methods().iter().any(|method| method == "session.snapshot"))
         .await;
+    service.observer_subscribed().await;
     service
 }
 
