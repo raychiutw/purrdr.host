@@ -11,10 +11,12 @@
 //!
 //! 純函式:不讀檔、不連 herdr、不讀時鐘;`resolve` 吃已經取得的輸入,共用案例在 `protocol/agent-controls-cases.json`。
 
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
+use crate::agent_controls_switch::model_key;
 use crate::agent_kind::AgentKind;
 use crate::connection::{error, herdr_error};
 use crate::conversation;
@@ -24,6 +26,7 @@ use crate::http::blocking;
 use crate::interpretation_diagnostics::{Interpretation, note_unknown};
 use crate::model_display;
 use crate::pane_terminal;
+use crate::switch_observations::{Current, Observed};
 use crate::protocol::{AgentControlValue, AgentControls, AgentControlsResult, AgentControlsState, AgentStatus, AgentSwitchControl, ErrorCode, ServerMessage};
 use crate::transcript::{self, AgentSessionInfo, TranscriptEnvironment};
 
@@ -210,6 +213,8 @@ pub(crate) struct Inputs<'a> {
     pub screen: Option<&'a str>,
     /// Claude Code 的模型目錄快取原文(`model_catalog::read_claude_cache`);沒有就用預設分級。
     pub model_catalog: Option<&'a str>,
+    /// 已確認、還沒被紀錄或畫面取代的切換(`switch_observations`)。
+    pub observed: Option<&'a Observed>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -237,6 +242,30 @@ impl Controls {
     }
 }
 
+/// 模型的 value 一律是模型 id、display 是名稱(面板與指令輸出只給名稱);對不到 id 才保留名稱。
+fn model_as_id(model: ControlValue, catalog: Option<&str>, transcript_model: Option<&str>) -> ControlValue {
+    let Some(value) = model.value.as_deref().filter(|value| !value.starts_with("claude-")) else {
+        return model;
+    };
+    let key = model_key(value);
+    let entries: Value = catalog.and_then(|text| serde_json::from_str(text).ok()).unwrap_or(Value::Null);
+    let id = entries["catalog"]["config"]["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|entry| [&entry["id"], &entry["name"]].iter().any(|text| text.as_str().is_some_and(|text| model_key(text) == key)))
+        .and_then(|entry| entry["id"].as_str())
+        .or_else(|| transcript_model.filter(|id| model_key(id) == key));
+    match id {
+        Some(id) => ControlValue {
+            display: Some(value.to_owned()),
+            value: Some(id.to_owned()),
+            ..model
+        },
+        None => model,
+    }
+}
+
 pub(crate) fn resolve(inputs: &Inputs) -> Controls {
     let Some(agent) = inputs.agent else {
         let unsupported = || ControlValue::without_value(ControlState::Unsupported);
@@ -253,6 +282,8 @@ pub(crate) fn resolve(inputs: &Inputs) -> Controls {
     };
     let profile = profile(agent);
     let transcript = inputs.transcript.cloned().unwrap_or_default();
+    let observed = inputs.observed.cloned().unwrap_or_default();
+    let switched = |value: &str, display: Option<&str>| ControlValue::known(value, display, ControlSource::Screen);
     // 狀態列兩個來源(檔、畫面),先找到的先用;只有 Antigravity 有。
     let screen_line = (profile.permission_modes == PermissionModes::Antigravity)
         .then(|| inputs.screen.and_then(parse_antigravity_status_line))
@@ -263,24 +294,40 @@ pub(crate) fn resolve(inputs: &Inputs) -> Controls {
         Vec::new()
     };
 
-    let model = status_lines
-        .iter()
-        .find_map(|line| line.model.as_deref())
-        .map(|name| ControlValue::known(name, Some(&model_display::display_name(name)), ControlSource::StatusLine))
+    let model = observed
+        .model
+        .as_deref()
+        .map(|name| switched(name, Some(&model_display::display_name(name))))
+        .or_else(|| {
+            status_lines
+                .iter()
+                .find_map(|line| line.model.as_deref())
+                .map(|name| ControlValue::known(name, Some(&model_display::display_name(name)), ControlSource::StatusLine))
+        })
         .or_else(|| {
             transcript
                 .model
                 .as_deref()
                 .map(|name| ControlValue::known(name, Some(&model_display::display_name(name)), ControlSource::Transcript))
         })
+        .map(|model| match profile.switchable_model && inputs.agent == Some(AgentKind::Claude) {
+            true => model_as_id(model, inputs.model_catalog, transcript.model.as_deref()),
+            false => model,
+        })
         .unwrap_or_else(ControlValue::unknown);
 
     let effort = if profile.effort {
         let lowered = |level: &str| level.to_ascii_lowercase();
-        status_lines
-            .iter()
-            .find_map(|line| line.effort.as_deref())
-            .map(|level| ControlValue::known(&lowered(level), None, ControlSource::StatusLine))
+        observed
+            .effort
+            .as_deref()
+            .map(|level| switched(level, None))
+            .or_else(|| {
+                status_lines
+                    .iter()
+                    .find_map(|line| line.effort.as_deref())
+                    .map(|level| ControlValue::known(&lowered(level), None, ControlSource::StatusLine))
+            })
             .or_else(|| {
                 transcript
                     .effort
@@ -299,30 +346,51 @@ pub(crate) fn resolve(inputs: &Inputs) -> Controls {
             .find_map(|line| line.mode)
             .map(|mode| ControlValue::known(mode, None, ControlSource::StatusLine))
             .unwrap_or_else(ControlValue::unknown),
-        PermissionModes::Claude => claude_permission_mode(&transcript, inputs.screen),
+        PermissionModes::Claude => match (inputs.screen.and_then(parse_claude_permission_mode), observed.permission_mode.as_deref()) {
+            (Some(seen), Some(mode)) if !seen.explicit => switched(mode, None),
+            (None, Some(mode)) => switched(mode, None),
+            _ => claude_permission_mode(&transcript, inputs.screen),
+        },
     };
 
     let (effort_options, effort_options_source) = effort_options(agent, &profile, model.value.as_deref(), inputs.model_catalog);
+    let mut permission_mode_options = permission_mode_options(profile.permission_modes, &transcript, permission_mode.value.as_deref());
+    if observed.plan_unreachable && permission_mode.value.as_deref() != Some("plan") {
+        permission_mode_options.retain(|mode| *mode != "plan");
+    }
     Controls {
-        permission_mode_options: permission_mode_options(profile.permission_modes, &transcript, permission_mode.value.as_deref()),
+        permission_mode_options,
         model,
         effort,
         permission_mode,
         approval_policy: profile.approval_policy.then(|| transcript.approval_policy.clone()).flatten(),
         effort_options,
         effort_options_source,
-        ultracode: ultracode(&profile, &transcript, inputs.screen),
+        ultracode: match observed.ultracode.as_deref().filter(|_| profile.ultracode) {
+            Some(value) => switched(value, None),
+            None => ultracode(&profile, &transcript, inputs.screen),
+        },
     }
+}
+
+/// Claude Code 閒置畫面狀態列上的 effort 與 Ultracode。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ClaudeStatusLine {
+    pub effort: String,
+    pub ultracode: bool,
 }
 
 /// Claude Code 閒置畫面的 effort 狀態列(錄製 2.1.349:`◐ medium · ultracode · /effort · …`,Ultracode 關閉時沒有 `ultracode` 段)。
 /// 以 ` · ` 分段:有一段正好是 `/effort`、第一段以 effort 層級結尾才算認得;認得時回有沒有 `ultracode` 段。
 /// 只看這一行:對話文字提到 ultracode 不算。
-fn parse_claude_ultracode_status_line(screen: &str) -> Option<bool> {
+pub(crate) fn parse_claude_status_line(screen: &str) -> Option<ClaudeStatusLine> {
     screen.lines().rev().find_map(|line| {
         let segments: Vec<&str> = line.split(" · ").map(str::trim).collect();
         let first = segments.first()?.split_whitespace().last()?.to_ascii_lowercase();
-        (segments.len() >= 2 && segments.contains(&"/effort") && DEFAULT_EFFORT_LEVELS.contains(&first.as_str())).then(|| segments.contains(&"ultracode"))
+        (segments.len() >= 2 && segments.contains(&"/effort") && DEFAULT_EFFORT_LEVELS.contains(&first.as_str())).then(|| ClaudeStatusLine {
+            ultracode: segments.contains(&"ultracode"),
+            effort: first.clone(),
+        })
     })
 }
 
@@ -332,7 +400,7 @@ fn ultracode(profile: &AgentControlProfile, transcript: &TranscriptFacts, screen
     if !profile.ultracode {
         return ControlValue::without_value(ControlState::Unsupported);
     }
-    match (screen.and_then(parse_claude_ultracode_status_line), transcript.ultracode.as_deref()) {
+    match (screen.and_then(parse_claude_status_line).map(|status| status.ultracode), transcript.ultracode.as_deref()) {
         (Some(enabled), _) => ControlValue::known(if enabled { "on" } else { "off" }, None, ControlSource::Screen),
         (None, Some(value @ ("on" | "off"))) => ControlValue::known(value, None, ControlSource::Transcript),
         _ => ControlValue::unknown(),
@@ -616,6 +684,8 @@ pub(crate) struct Gathered {
     pub status: AgentStatus,
     pub version: Option<String>,
     pub controls: Controls,
+    pub session: Option<String>,
+    pub transcript_path: Option<PathBuf>,
 }
 
 impl Gathered {
@@ -667,15 +737,16 @@ pub(crate) async fn gather(
         value: value.to_owned(),
     });
 
-    let (transcript, version) = match (kind, session.clone()) {
+    let (transcript, version, transcript_path) = match (kind, session.clone()) {
         (Some(kind), Some(session)) => {
             let environment = environment.clone();
             blocking(move || {
                 let path = transcript::locate(&environment, &session).ok()?;
-                conversation::facts_of(&path, kind).ok()
+                let facts = conversation::facts_of(&path, kind).ok()?;
+                Some((path, facts))
             })
             .await
-            .map_or((None, None), |facts| {
+            .map_or((None, None, None), |(path, facts)| {
                 let version = facts.agent_version().map(str::to_owned);
                 let observed = facts.observed_permission_modes().iter().map(|mode| (*mode).to_owned()).collect();
                 let metadata = facts.metadata();
@@ -689,10 +760,11 @@ pub(crate) async fn gather(
                         ultracode: facts.ultracode().map(str::to_owned),
                     }),
                     version,
+                    Some(path),
                 )
             })
         }
-        _ => (None, None),
+        _ => (None, None, None),
     };
 
     let status_file = match (kind, &session, &environment.home) {
@@ -723,7 +795,25 @@ pub(crate) async fn gather(
         None
     };
 
+    let session = session.map(|session| session.value);
+    let observed = if kind == Some(AgentKind::Claude) {
+        let (observations, pane_id, session) = (state.switch_observations().clone(), pane_id.to_owned(), session.clone());
+        let (path, screen) = (transcript_path.clone(), screen.clone());
+        blocking(move || {
+            Some(observations.observed(&Current {
+                pane_id: &pane_id,
+                session: session.as_deref(),
+                transcript: path.as_deref(),
+                screen: screen.as_deref(),
+            }))
+        })
+        .await
+    } else {
+        None
+    };
+
     let controls = resolve(&Inputs {
+        observed: observed.as_ref(),
         agent: kind,
         transcript: transcript.as_ref(),
         status_file: status_file.as_ref(),
@@ -748,6 +838,8 @@ pub(crate) async fn gather(
         status,
         version,
         controls,
+        session,
+        transcript_path,
     })
 }
 

@@ -144,6 +144,7 @@ fn controls_for(agent: AgentKind, observed: &[String]) -> Controls {
         status_file: None,
         screen: None,
         model_catalog: None,
+        observed: None,
     })
 }
 

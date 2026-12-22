@@ -60,6 +60,7 @@ fn shared_cases_resolve_to_the_expected_controls() {
             status_file: status_file.as_ref(),
             screen: case.get("screen").and_then(Value::as_str),
             model_catalog: model_catalog.as_deref(),
+            observed: None,
         };
         assert_eq!(as_json(&resolve(&inputs)), case["expect"], "{name}");
     }
@@ -98,6 +99,7 @@ fn ultracode_shared_cases_resolve_to_the_expected_control() {
             status_file: None,
             screen: screen.as_deref(),
             model_catalog: None,
+            observed: None,
         });
         let actual = serde_json::to_value(controls.ultracode.into_protocol()).unwrap();
         assert_eq!(json!({"ultracode": actual}), case["expect"], "{name}");
@@ -147,6 +149,7 @@ fn unknown_controls_names_only_the_unreadable_ones() {
         status_file: None,
         screen: None,
         model_catalog: None,
+        observed: None,
     });
     assert_eq!(controls.unknown_controls(), vec!["effort", "permission_mode"]);
 }
@@ -159,6 +162,7 @@ fn an_unsupported_control_is_never_reported_as_unknown() {
         status_file: None,
         screen: None,
         model_catalog: None,
+        observed: None,
     });
     assert_eq!(controls.permission_mode.state, ControlState::Unsupported);
     assert_eq!(controls.unknown_controls(), vec!["model", "effort"]);

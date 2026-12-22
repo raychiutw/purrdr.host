@@ -143,6 +143,7 @@ mod slash_list;
 pub mod ssh_pairing;
 pub mod state_directory;
 mod structure_operations;
+mod switch_observations;
 mod subscription_queue;
 pub mod supervisor;
 pub mod terminal_close;
