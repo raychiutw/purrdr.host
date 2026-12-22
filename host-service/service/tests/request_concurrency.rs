@@ -122,18 +122,20 @@ async fn keys_from_another_device_are_not_inserted_into_a_write_in_progress() {
 async fn heavy_reads_on_one_connection_run_at_most_two_at_a_time() {
     let herdr = FakeHerdr::start_delayed(vec![
         ("ping", recorded("ping.ndjson"), Duration::ZERO),
-        ("session.snapshot", recorded("session.snapshot.ndjson"), Duration::from_secs(1)),
+        ("session.snapshot", recorded("session.snapshot.ndjson"), Duration::ZERO),
+        ("pane.read", recorded("pane.read.visible.ndjson"), Duration::from_secs(1)),
     ])
     .await;
     let service = start_service(herdr.socket.clone()).await;
     let mut client = TestClient::connect(&service).await;
     client.request(hello()).await;
 
-    // 同時要的 snapshot 共用一次讀取，所以從回應時間看：每批最多 2 個，每批約 1 秒。
+    // 拿 `pane.read` 當慢的那一步:snapshot 會被同時的請求共用,看不出同時跑了幾個重讀取。
+    // 從回應時間看:每批最多 2 個,每批約 1 秒。
     let sent_at = Instant::now();
     for index in 0..5 {
         client
-            .send(json!({"type": "git.status", "request_id": format!("g{index}"), "cwd": "/not/an/agent/cwd"}))
+            .send(json!({"type": "pane.screen_state", "request_id": format!("g{index}"), "pane_id": "w1:p6", "want": ["live_preview"]}))
             .await;
     }
     let mut reply_times = Vec::new();

@@ -2136,7 +2136,7 @@ impl SharedHandlers {
             Err(_) => return,
         }
         // 要寫入之後的狀態:舊的一份會讓已送出的 prompt 看起來沒動靜。
-        let Ok(snapshot) = self.agent_state.fresh_snapshot().await else {
+        let Ok(snapshot) = self.agent_state.snapshot().await else {
             return;
         };
         let current = snapshot["snapshot"]["agents"]

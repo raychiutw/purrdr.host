@@ -1,5 +1,5 @@
-//! 依它做決定的快照一定在事件之後才向 herdr 要:進行中的舊讀取被卡住時,
-//! 訂閱後的對帳與寫入前的比對要自己再讀一次,不能等舊的那一份。
+//! 讀取操作拿到的快照一定是呼叫之後才向 herdr 要的(raychiutw/purrdr.host#434):進行中的舊讀取被卡住時,
+//! 訂閱後的對帳、寫入前的比對與 `agents.list` 都不沿用它,而是共用它結束後的下一次讀取。
 
 use std::time::Duration;
 
@@ -77,18 +77,25 @@ async fn reconciliation_reads_herdr_after_subscribing_instead_of_joining_an_olde
     herdr.wait_for_request("session.snapshot", reads + 1, "舊讀取沒有開始").await;
     herdr.set_reply("session.snapshot", snapshot_with_status("blocked"));
     subscribing.release();
-    herdr.wait_for_request("session.snapshot", reads + 2, "對帳沿用了訂閱前開始的讀取").await;
-    // Subscribed、Lost、Subscribed。
-    service.work_signal().reached(RootKind::Event, 3).await;
-    // 舊讀取回的是斷線前的 working。
-    herdr.set_reply("session.snapshot", snapshot_with_status("working"));
+    // 舊讀取回的是斷線前的 working;對帳要的是它之後的下一次讀取(blocked)。
+    herdr.reply_once("session.snapshot", snapshot_with_status("working"));
     older.release();
     reply_of_type(&mut client, "agents.list.result").await;
+    // Subscribed、Lost、Subscribed。
+    service.work_signal().reached(RootKind::Event, 3).await;
 
     herdr.set_reply("session.snapshot", snapshot_with_status("idle"));
     herdr.push_event(status("idle"));
     service.observer_caught_up(&herdr).await;
     assert_eq!(herdr.count("agent.prompt"), 0, "blocked 之後的 idle 不算做完");
+
+    // 正向對照:事件確實送到,working 之後的 idle 就會送出佇列。
+    herdr.set_reply("session.snapshot", snapshot_with_status("working"));
+    herdr.push_event(status("working"));
+    service.observer_caught_up(&herdr).await;
+    herdr.set_reply("session.snapshot", snapshot_with_status("idle"));
+    herdr.push_event(status("idle"));
+    herdr.wait_for_request("agent.prompt", 1, "事件沒有送到觀察者").await;
 }
 
 #[tokio::test]
@@ -105,15 +112,80 @@ async fn a_write_is_checked_against_a_read_made_after_the_request() {
     let changed = recorded("session.snapshot.ndjson")
         .to_string()
         .replace(P6_SESSION, "00000000-0000-0000-0000-0000000000c9");
+    // 卡住的舊讀取仍看到原本的 session,之後的讀取看到換過的。
+    herdr.reply_once("session.snapshot", recorded("session.snapshot.ndjson"));
     herdr.set_reply("session.snapshot", serde_json::from_str(&changed).unwrap());
 
     client
         .send(json!({"type": "agent.prompt", "request_id": "p1", "pane_id": "w1:p6", "text": "next", "expected_session": P6_SESSION}))
         .await;
-    let reply = client.receive_within(Duration::from_secs(10)).await;
+    dispatched(&mut client, "sync").await;
+    older.release();
+    let reply = client.receive().await;
 
     assert_eq!(reply["code"], "pane_changed", "{reply}");
     assert_eq!(herdr.count("agent.prompt"), 0);
-    older.release();
     assert_eq!(older_client.receive().await["type"], "agents.list.result");
+}
+
+/// 連線上送 hello 並等回覆:主機依收到的順序分派,回覆到了代表先送的請求已經開始處理。
+async fn dispatched(client: &mut TestClient, request_id: &str) {
+    assert_eq!(client.request(hello(request_id)).await["type"], "welcome");
+}
+
+fn statuses(reply: &Value) -> Vec<Value> {
+    reply["agents"].as_array().unwrap().iter().map(|agent| agent["status"].clone()).collect()
+}
+
+#[tokio::test]
+async fn an_agent_list_after_an_event_does_not_join_a_read_started_before_it() {
+    let herdr = herdr().await;
+    let service = start_service(herdr.socket.clone()).await;
+    let mut older_client = TestClient::connect(&service).await;
+    older_client.request(hello("r1")).await;
+    let mut client = TestClient::connect(&service).await;
+    client.request(hello("r2")).await;
+    let older = herdr.hold_next("session.snapshot");
+    older_client.send(json!({"type": "agents.list", "request_id": "older"})).await;
+    herdr.wait_for_request("session.snapshot", 1, "舊讀取沒有開始").await;
+    // 事件之後:herdr 的狀態已經是 blocked,卡住的那次讀取回的仍是 working。
+    herdr.reply_once("session.snapshot", snapshot_with_status("working"));
+    herdr.set_reply("session.snapshot", snapshot_with_status("blocked"));
+
+    client.send(json!({"type": "agents.list", "request_id": "newer"})).await;
+    dispatched(&mut client, "sync").await;
+    older.release();
+
+    assert!(statuses(&older_client.receive().await).contains(&json!("working")));
+    let reply = client.receive().await;
+    assert!(statuses(&reply).contains(&json!("blocked")), "{reply}");
+}
+
+#[tokio::test]
+async fn any_number_of_simultaneous_requests_cost_at_most_one_more_read() {
+    let herdr = herdr().await;
+    let service = start_service(herdr.socket.clone()).await;
+    let mut older_client = TestClient::connect(&service).await;
+    older_client.request(hello("r1")).await;
+    let mut clients = Vec::new();
+    for _ in 0..4 {
+        let mut client = TestClient::connect(&service).await;
+        client.request(hello("r2")).await;
+        clients.push(client);
+    }
+    let older = herdr.hold_next("session.snapshot");
+    older_client.send(json!({"type": "agents.list", "request_id": "older"})).await;
+    herdr.wait_for_request("session.snapshot", 1, "舊讀取沒有開始").await;
+
+    for client in &mut clients {
+        client.send(json!({"type": "agents.list", "request_id": "newer"})).await;
+        dispatched(client, "sync").await;
+    }
+    older.release();
+
+    assert_eq!(older_client.receive().await["type"], "agents.list.result");
+    for client in &mut clients {
+        assert_eq!(client.receive().await["type"], "agents.list.result");
+    }
+    assert_eq!(herdr.count("session.snapshot"), 2);
 }

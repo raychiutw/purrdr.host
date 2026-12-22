@@ -1,4 +1,4 @@
-//! herdr 狀態只由一個 module 維持(raychiutw/purrdr.host#121):各處不再自行請求 snapshot,同時要狀態的請求共用一次讀取，
+//! herdr 狀態只由一個 module 維持(raychiutw/purrdr.host#121):各處不再自行請求 snapshot,同時要狀態的請求共用讀取，
 //! 斷線重連後以 snapshot 對帳。
 
 use crate::support;
@@ -20,7 +20,7 @@ fn snapshot_requests(herdr: &FakeHerdr) -> usize {
 }
 
 #[tokio::test]
-async fn simultaneous_agent_lists_share_one_herdr_snapshot() {
+async fn simultaneous_agent_lists_cost_at_most_two_herdr_snapshots() {
     let herdr = FakeHerdr::start_delayed(vec![
         ("ping", recorded("ping.ndjson"), Duration::ZERO),
         ("session.snapshot", recorded("session.snapshot.ndjson"), Duration::from_millis(500)),
@@ -44,7 +44,9 @@ async fn simultaneous_agent_lists_share_one_herdr_snapshot() {
         assert_eq!(reply["agents"].as_array().map(Vec::len), Some(3), "{reply}");
     }
 
-    assert_eq!(snapshot_requests(&herdr) - before, 1, "三個同時的 agents.list 應共用一次 snapshot");
+    // 第一個請求馬上開始讀;另外兩個是在它開始之後到的,共用下一次(raychiutw/purrdr.host#434)。
+    let reads = snapshot_requests(&herdr) - before;
+    assert!(reads <= 2, "三個同時的 agents.list 最多兩次 snapshot,實際 {reads}");
 }
 
 #[tokio::test]
