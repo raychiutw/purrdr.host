@@ -207,11 +207,13 @@ async fn switch_permission_mode(pane: &mut impl Pane, request: &Request<'_>) -> 
         current = seen;
         if wrapped && current != target {
             // 輪替繞了一圈回到看過的模式:目前的輪替裡沒有目標(與「按了沒生效」分開回報)。
-            return Report::not_applied(AgentSwitchReason::ModeNotInCycle);
+            break;
         }
     }
     if current == target {
         Report::switched(target)
+    } else if readable && moved && target == "plan" && request.agent == AgentKind::Claude {
+        enter_plan_by_command(pane, request.status == AgentStatus::Working).await
     } else if readable {
         Report::not_applied(if moved {
             AgentSwitchReason::ModeNotInCycle
@@ -222,6 +224,36 @@ async fn switch_permission_mode(pane: &mut impl Pane, request: &Request<'_>) -> 
         Report::not_applied(AgentSwitchReason::ScreenUnreadable)
     }
 }
+
+/// 輪替裡沒有 plan 時改用 `/plan`。開側欄的版面(2.1.356:全螢幕且寬度足夠)`/plan` 不切模式,只在輸入框預填 `Plan:`,
+/// 清掉它、照實回「切不到」。工作中無法送指令(會排進佇列),回 busy。
+async fn enter_plan_by_command(pane: &mut impl Pane, working: bool) -> Report {
+    if working {
+        return Report::refused(AgentSwitchOutcome::Busy, AgentSwitchReason::Working);
+    }
+    if let Err(report) = send_command(pane, "/plan").await {
+        return report;
+    }
+    let entered = wait_for(pane, |screen| {
+        if screen_permission_mode(AgentKind::Claude, screen).as_deref() == Some("plan") {
+            Some(true)
+        } else {
+            (claude_composer::content(screen)? == [PLAN_PREFILL]).then_some(false)
+        }
+    })
+    .await;
+    match entered {
+        Some(true) => Report::switched("plan"),
+        Some(false) => {
+            pane.send_keys(&["ctrl+u"]).await;
+            Report::not_applied(AgentSwitchReason::ModeNotInCycle)
+        }
+        None => Report::not_applied(AgentSwitchReason::ModeNotInCycle),
+    }
+}
+
+/// 側欄版面的 `/plan` 在輸入框預填的字。
+const PLAN_PREFILL: &str = "Plan:";
 
 // MARK: - 模型與 effort(Claude Code 的面板)
 
@@ -919,6 +951,15 @@ pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment:
     };
     // Claude Code 的結果記成觀察:工作中的切換不寫進紀錄,之後的讀取靠它。
     let claude = before.kind == Some(AgentKind::Claude);
+    if claude && report.reason == Some(AgentSwitchReason::ModeNotInCycle) && request.value == "plan" {
+        // Shift+Tab 與 `/plan` 都到不了:之後的可選項不再列 plan。
+        state.switch_observations().mark_plan_unreachable(&Current {
+            pane_id: &request.pane_id,
+            session: before.session.as_deref(),
+            transcript: before.transcript_path.as_deref(),
+            screen: None,
+        });
+    }
     if claude {
         remember(state, &request.pane_id, &before, control, &report).await;
     }

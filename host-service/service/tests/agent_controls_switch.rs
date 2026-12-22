@@ -448,3 +448,36 @@ async fn a_switched_model_reads_back_as_an_id() {
     assert_eq!(reply["controls"]["model"], expected, "{reply}");
     assert_eq!(fixture.controls().await["model"], expected);
 }
+
+/// Shift+Tab 與 `/plan` 都到不了 plan(側欄版面):之後的可選項不再列它,換模型後重新列。
+#[tokio::test]
+async fn an_unreachable_plan_mode_is_not_offered_again() {
+    let mode = |footer: &str| {
+        let rule = "─".repeat(60);
+        format!("{rule}\n❯\u{a0}\n{rule}\n  {footer}\n")
+    };
+    let auto = mode("⏵⏵ auto mode on (shift+tab to cycle)");
+    let fixture = Fixture::start(
+        "idle",
+        "claude",
+        vec![
+            auto.clone(),
+            mode("? for shortcuts"),
+            mode("⏵⏵ accept edits on (shift+tab to cycle)"),
+            auto.clone(),
+            composer("/plan"),
+            composer("Plan:"),
+            auto.clone(),
+        ],
+    )
+    .await;
+    fixture.append(&[prompt("hi"), assistant("claude-sonnet-5-6", "medium")]);
+    assert!(fixture.controls().await["permission_mode_options"].as_array().unwrap().contains(&json!("plan")));
+
+    let reply = fixture.switch(request("permission_mode", "plan")).await;
+
+    assert_eq!(reply["reason"], "mode_not_in_cycle", "{reply}");
+    let options = reply["controls"]["permission_mode_options"].clone();
+    assert!(!options.as_array().unwrap().contains(&json!("plan")), "{options}");
+    assert_eq!(fixture.controls().await["permission_mode_options"], options);
+}

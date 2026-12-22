@@ -1646,6 +1646,10 @@
         "keys:esc",
         "keys:esc"
       ]
-    }
+    },
+    {"name": "Claude 權限模式:Shift+Tab 輪不到 plan,改送 /plan,讀到 plan 標示才算切到", "agent": "claude", "status": "idle", "control": "permission_mode", "value": "plan", "screens": ["@claude:auto", "@claude:normal", "@claude:acceptEdits", "@claude:auto", "@composer:", "@composer:/plan", "@claude:plan"], "expect": {"outcome": "switched", "verified": "plan"}, "sent": ["keys:shift+tab", "keys:shift+tab", "keys:shift+tab", "text:/plan", "keys:enter"]},
+    {"name": "Claude 權限模式:/plan 只預填輸入框的 Plan:(側欄版面),清掉預填回 mode_not_in_cycle", "agent": "claude", "status": "idle", "control": "permission_mode", "value": "plan", "screens": ["@claude:auto", "@claude:normal", "@claude:acceptEdits", "@claude:auto", "@composer:", "@composer:/plan", "@composer:Plan:"], "expect": {"outcome": "not_applied", "reason": "mode_not_in_cycle"}, "sent": ["keys:shift+tab", "keys:shift+tab", "keys:shift+tab", "text:/plan", "keys:enter", "keys:ctrl+u"]},
+    {"name": "Claude 權限模式:輪不到 plan 而且工作中,不能送 /plan,回 busy", "agent": "claude", "status": "working", "control": "permission_mode", "value": "plan", "screens": ["@claude:auto", "@claude:normal", "@claude:acceptEdits", "@claude:auto"], "expect": {"outcome": "busy", "reason": "working"}, "sent": ["keys:shift+tab", "keys:shift+tab", "keys:shift+tab"]},
+    {"name": "Claude 權限模式:輪不到 plan,輸入框有使用者的字,不送 /plan", "agent": "claude", "status": "idle", "control": "permission_mode", "value": "plan", "screens": ["@claude:auto", "@claude:normal", "@claude:acceptEdits", "@claude:auto", "@composer:還沒打完"], "expect": {"outcome": "not_applied", "reason": "input_not_empty"}, "sent": ["keys:shift+tab", "keys:shift+tab", "keys:shift+tab"]}
   ]
 }
