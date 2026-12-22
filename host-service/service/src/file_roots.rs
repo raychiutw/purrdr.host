@@ -36,6 +36,7 @@ pub enum RootError {
     Excluded,
     /// `remove` 的路徑不在清單內。
     NotListed,
+    Unreadable(PathBuf),
     Storage(String),
 }
 
@@ -48,6 +49,11 @@ impl std::fmt::Display for RootError {
                 formatter.write_str("the path is in a protected location (SSH keys, credentials, Purrdr data…) and cannot be an allowed root")
             }
             RootError::NotListed => formatter.write_str("the path is not an allowed root; run `purrdr file-roots list`"),
+            RootError::Unreadable(file) => write!(
+                formatter,
+                "{} cannot be read as the allowed roots; fix it, or delete it to go back to the default (your home folder)",
+                file.display()
+            ),
             RootError::Storage(message) => write!(formatter, "cannot save the allowed roots: {message}"),
         }
     }
@@ -75,6 +81,13 @@ pub fn load(state_directory: &Path, home: Option<&Path>) -> Vec<AllowedRoot> {
     roots
 }
 
+pub fn check_readable(state_directory: &Path) -> Result<(), RootError> {
+    match read_stored(state_directory) {
+        Stored::Unreadable => Err(RootError::Unreadable(state_directory.join(ROOTS_FILE))),
+        Stored::Missing | Stored::Roots(_) => Ok(()),
+    }
+}
+
 /// 加一個根目錄;回實際存下的路徑(已解析 symlink)。已在清單內時不重複。
 pub fn add(state_directory: &Path, home: Option<&Path>, requested: &str) -> Result<PathBuf, RootError> {
     if !host_files::is_plain_absolute(requested) {
@@ -88,7 +101,7 @@ pub fn add(state_directory: &Path, home: Option<&Path>, requested: &str) -> Resu
     if forbidden(Path::new(requested)) || forbidden(&resolved) {
         return Err(RootError::Excluded);
     }
-    let mut roots = current_paths(state_directory, home);
+    let mut roots = current_paths(state_directory, home)?;
     if !roots.iter().any(|root| same_path(root, &resolved)) {
         roots.push(resolved.clone());
     }
@@ -103,7 +116,7 @@ pub fn remove(state_directory: &Path, home: Option<&Path>, requested: &str) -> R
     }
     // 路徑已不存在(資料夾被刪了)時也要能移除:用原樣的寫法比對。
     let target = host_files::resolve(Path::new(requested)).unwrap_or_else(|| PathBuf::from(requested));
-    let roots = current_paths(state_directory, home);
+    let roots = current_paths(state_directory, home)?;
     let Some(index) = roots.iter().position(|root| same_path(root, &target) || same_path(root, Path::new(requested))) else {
         return Err(RootError::NotListed);
     };
@@ -114,12 +127,12 @@ pub fn remove(state_directory: &Path, home: Option<&Path>, requested: &str) -> R
 }
 
 /// 設定檔裡的清單(沒有設定檔時是預設根目錄);改清單時以它為基準。
-fn current_paths(state_directory: &Path, home: Option<&Path>) -> Vec<PathBuf> {
-    match read_stored(state_directory) {
+fn current_paths(state_directory: &Path, home: Option<&Path>) -> Result<Vec<PathBuf>, RootError> {
+    Ok(match read_stored(state_directory) {
         Stored::Missing => home.and_then(host_files::resolve).into_iter().collect(),
-        Stored::Unreadable => Vec::new(),
+        Stored::Unreadable => return Err(RootError::Unreadable(state_directory.join(ROOTS_FILE))),
         Stored::Roots(roots) => roots.into_iter().map(PathBuf::from).collect(),
-    }
+    })
 }
 
 enum Stored {
@@ -295,5 +308,23 @@ mod tests {
 
         assert_eq!(load(&fixture.state, Some(&fixture.home)).len(), 1);
         assert!(remove(&fixture.state, Some(&fixture.home), text(&data)).is_ok());
+    }
+
+    #[test]
+    fn an_unreadable_settings_file_is_never_overwritten() {
+        let fixture = fixture();
+        let project = fixture.home.join("project");
+        std::fs::create_dir(&project).unwrap();
+        let file = fixture.state.join(ROOTS_FILE);
+        let damaged = r#"{"roots":["/srv/a","/srv/b"],}"#;
+        std::fs::write(&file, damaged).unwrap();
+
+        let added = add(&fixture.state, Some(&fixture.home), text(&project));
+        let removed = remove(&fixture.state, Some(&fixture.home), text(&project));
+
+        assert_eq!(added, Err(RootError::Unreadable(file.clone())));
+        assert_eq!(removed, Err(RootError::Unreadable(file.clone())));
+        assert_eq!(check_readable(&fixture.state), Err(RootError::Unreadable(file.clone())));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), damaged);
     }
 }

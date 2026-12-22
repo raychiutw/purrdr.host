@@ -27,6 +27,7 @@ pub(crate) const OWN_MARKER: &str = "purrdr-host-service claude-hook";
 const FEATURE_DIRECTORY: &str = ".purrdr/claude-hooks";
 /// 安裝紀錄裡設定檔的路徑(相對家目錄)。
 const SETTINGS_KEY: &str = ".claude/settings.json";
+const SETTINGS_PATH_FIELD: &str = "settingsPath";
 const EXECUTABLE: &str = "~/.purrdr/host-service/bin/purrdr-host-service";
 /// 要接的事件與 `timeout`(秒;Claude 不寫就是 600 秒)。`PermissionRequest` 要等手機回答，明寫 24 小時
 /// (raychiutw/purrdr.host#126:Claude 照設定值砍 hook,2,700 秒實測仍有效);其餘只是通知。
@@ -112,11 +113,11 @@ impl ClaudeHooks {
         }
     }
 
-    /// 只知道家目錄時(解除安裝主機服務):還原不看組織設定。
-    pub fn for_home(home: PathBuf) -> Self {
+    /// 解除安裝主機服務:還原不看組織設定。
+    pub fn for_uninstall(home: PathBuf, config_directory: Option<PathBuf>) -> Self {
         ClaudeHooks {
             home: Some(home),
-            config_directory: None,
+            config_directory,
             managed_settings: None,
         }
     }
@@ -160,14 +161,25 @@ impl ClaudeHooks {
         }
     }
 
-    fn write_journal(&self, original: Option<&[u8]>, installed: &[u8]) -> Result<(), ClaudeHooksFailure> {
+    fn write_journal(&self, settings_path: &Path, original: Option<&[u8]>, installed: &[u8]) -> Result<(), ClaudeHooksFailure> {
         let digest: String = Sha256::digest(installed).iter().map(|byte| format!("{byte:02x}")).collect();
         let mut entry = json!({"path": SETTINGS_KEY, "installedDigest": digest});
         if let Some(original) = original {
             entry["original"] = json!(STANDARD.encode(original));
         }
-        let journal = json!({"version": 1, "entries": [entry], "createdDirectories": [], "hookVersion": HOOK_VERSION});
+        let mut journal = json!({"version": 1, "entries": [entry], "createdDirectories": [], "hookVersion": HOOK_VERSION});
+        if let Some(path) = std::path::absolute(settings_path)?.to_str() {
+            journal[SETTINGS_PATH_FIELD] = json!(path);
+        }
         Ok(write_atomically(&self.journal_path()?, journal.to_string().as_bytes())?)
+    }
+
+    fn recorded_settings_path(&self) -> Option<PathBuf> {
+        let FileState::File(bytes) = FileState::read(&self.journal_path().ok()?) else {
+            return None;
+        };
+        let journal = serde_json::from_slice::<Value>(&bytes).ok()?;
+        Some(PathBuf::from(journal.get(SETTINGS_PATH_FIELD)?.as_str()?)).filter(|path| path.is_absolute())
     }
 
     /// 安裝紀錄裡記的 hook 版本(沒有紀錄或舊紀錄沒有這欄時 None)。
@@ -178,8 +190,8 @@ impl ClaudeHooks {
         serde_json::from_slice::<Value>(&bytes).ok()?.get("hookVersion")?.as_i64()
     }
 
-    /// 紀錄存在但沒有 `hookVersion` 時補上目前版本;已有(不論新舊)則不動。
-    fn backfill_hook_version(&self) -> Result<(), ClaudeHooksFailure> {
+    /// 紀錄存在但沒有 `hookVersion` 或設定檔位置時補上;已有的(不論新舊)不動。
+    fn backfill_journal(&self, settings_path: &Path) -> Result<(), ClaudeHooksFailure> {
         let path = self.journal_path()?;
         let FileState::File(bytes) = FileState::read(&path) else {
             return Ok(());
@@ -187,10 +199,24 @@ impl ClaudeHooks {
         let Ok(mut journal) = serde_json::from_slice::<Value>(&bytes) else {
             return Ok(());
         };
-        let Some(object) = journal.as_object_mut().filter(|object| !object.contains_key("hookVersion")) else {
+        let settings_path = std::path::absolute(settings_path)?;
+        let fields = [
+            ("hookVersion", Some(json!(HOOK_VERSION))),
+            (SETTINGS_PATH_FIELD, settings_path.to_str().map(|path| json!(path))),
+        ];
+        let Some(object) = journal.as_object_mut() else {
             return Ok(());
         };
-        object.insert("hookVersion".to_owned(), json!(HOOK_VERSION));
+        let mut changed = false;
+        for (name, value) in fields {
+            if let Some(value) = value.filter(|_| !object.contains_key(name)) {
+                object.insert(name.to_owned(), value);
+                changed = true;
+            }
+        }
+        if !changed {
+            return Ok(());
+        }
         Ok(write_atomically(&path, journal.to_string().as_bytes())?)
     }
 
@@ -253,14 +279,14 @@ impl ClaudeHooks {
                 ));
             }
         };
-        let journal = self.read_journal()?;
+        let mut journal = self.read_journal()?;
         if self.locked_reason(&settings_path, &settings).is_some() {
             return self.state();
         }
         if has_all_own_entries(&object) {
-            // 事件齊全但紀錄缺 hookVersion(舊紀錄):只補寫版本,settings.json 與紀錄其餘欄位不動。
+            // 事件齊全但紀錄缺欄位(舊紀錄):只補寫缺的欄位,settings.json 與紀錄其餘欄位不動。
             if journal.is_some() {
-                self.backfill_hook_version()?;
+                self.backfill_journal(&settings_path)?;
             }
             return self.state();
         }
@@ -273,6 +299,13 @@ impl ClaudeHooks {
             return Err(ClaudeHooksFailure::WriteFailed(
                 "settings.json hooks is not in the documented shape; not changed".to_owned(),
             ));
+        }
+        let moved = self
+            .recorded_settings_path()
+            .is_some_and(|recorded| std::path::absolute(&settings_path).is_ok_and(|current| recorded != current));
+        if moved && !has_any_own_entry(&object) {
+            self.restore_recorded()?;
+            journal = None;
         }
         // 設定裡已有自己的項目(舊版安裝補事件):`original` 不能拿已被 Purrdr 改過的檔案,也不能照搬舊紀錄
         // (使用者在第一次安裝之後的修改會在還原時被蓋掉)。取「目前的檔案拿掉 Purrdr 自己的項目」;
@@ -308,7 +341,7 @@ impl ClaudeHooks {
         let previous_journal = fs::read(&journal_path).ok();
         fs::create_dir_all(&directory)?;
         let written = self
-            .write_journal(original.as_deref(), &installed)
+            .write_journal(&settings_path, original.as_deref(), &installed)
             .and_then(|()| write_unless_changed(&settings_path, &settings, &installed).map_err(ClaudeHooksFailure::from));
         if let Err(failure) = written {
             match previous_journal {
@@ -327,8 +360,15 @@ impl ClaudeHooks {
     /// 還原:有安裝紀錄就照紀錄，沒有就只撤掉設定裡自己的項目;最後移除 `~/.purrdr/claude-hooks/`。
     pub(crate) fn restore(&self) -> Result<(), ClaudeHooksFailure> {
         let _serial = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.restore_recorded()
+    }
+
+    fn restore_recorded(&self) -> Result<(), ClaudeHooksFailure> {
         let journal = self.read_journal()?;
-        let path = self.settings_path()?;
+        let path = match self.recorded_settings_path() {
+            Some(path) => path,
+            None => self.settings_path()?,
+        };
         let state = FileState::read(&path);
         match (&journal, &state) {
             (_, FileState::Unusable) => {
@@ -578,5 +618,79 @@ mod tests {
             ],
             ClaudeHooksFailure::item_failure,
         );
+    }
+
+    fn hooks_in(home: &Path, directory: &str) -> (ClaudeHooks, PathBuf) {
+        let directory = home.join(directory);
+        fs::create_dir_all(&directory).unwrap();
+        let settings = directory.join("settings.json");
+        fs::write(&settings, ORIGINAL).unwrap();
+        let hooks = ClaudeHooks {
+            home: Some(home.to_owned()),
+            config_directory: Some(directory),
+            managed_settings: None,
+        };
+        (hooks, settings)
+    }
+
+    fn rewrite_journal(hooks: &ClaudeHooks, change: impl FnOnce(&mut Map<String, Value>)) {
+        let path = hooks.journal_path().unwrap();
+        let mut journal: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        change(journal.as_object_mut().unwrap());
+        fs::write(&path, journal.to_string()).unwrap();
+    }
+
+    const ORIGINAL: &str = "{\"theme\": \"dark\"}\n";
+
+    #[test]
+    fn uninstall_restores_a_custom_claude_directory_without_knowing_it() {
+        let home = tempfile::tempdir().unwrap();
+        let (hooks, settings) = hooks_in(home.path(), "custom");
+        assert!(hooks.install().unwrap().hooks_active);
+
+        ClaudeHooks::for_uninstall(home.path().to_owned(), None).restore().unwrap();
+
+        assert_eq!(fs::read_to_string(&settings).unwrap(), ORIGINAL);
+        assert!(!home.path().join(FEATURE_DIRECTORY).exists());
+    }
+
+    #[test]
+    fn a_journal_without_the_settings_path_falls_back_to_the_environment() {
+        let home = tempfile::tempdir().unwrap();
+        let (hooks, settings) = hooks_in(home.path(), "custom");
+        hooks.install().unwrap();
+        rewrite_journal(&hooks, |journal| drop(journal.remove(SETTINGS_PATH_FIELD)));
+
+        ClaudeHooks::for_uninstall(home.path().to_owned(), hooks.config_directory.clone())
+            .restore()
+            .unwrap();
+
+        assert_eq!(fs::read_to_string(&settings).unwrap(), ORIGINAL);
+    }
+
+    #[test]
+    fn installing_again_records_the_missing_settings_path() {
+        let home = tempfile::tempdir().unwrap();
+        let (hooks, settings) = hooks_in(home.path(), "custom");
+        hooks.install().unwrap();
+        rewrite_journal(&hooks, |journal| drop(journal.remove(SETTINGS_PATH_FIELD)));
+
+        hooks.install().unwrap();
+
+        assert_eq!(hooks.recorded_settings_path(), Some(settings));
+    }
+
+    #[test]
+    fn installing_into_another_claude_directory_restores_the_previous_one() {
+        let home = tempfile::tempdir().unwrap();
+        let (first, first_settings) = hooks_in(home.path(), "first");
+        let (second, second_settings) = hooks_in(home.path(), "second");
+        first.install().unwrap();
+
+        assert!(second.install().unwrap().hooks_active);
+
+        assert_eq!(fs::read_to_string(&first_settings).unwrap(), ORIGINAL);
+        second.restore().unwrap();
+        assert_eq!(fs::read_to_string(&second_settings).unwrap(), ORIGINAL);
     }
 }

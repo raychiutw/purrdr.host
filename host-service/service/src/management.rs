@@ -426,6 +426,7 @@ fn file_roots_command(state_directory: &Path, home: Option<&Path>, positionals: 
     };
     match positionals.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["list"] => {
+            file_roots::check_readable(state_directory).map_err(|error| error.to_string())?;
             let roots = file_roots::load(state_directory, home);
             if roots.is_empty() {
                 return Ok("No allowed roots: the app cannot manage any file on this host. Add one with `purrdr file-roots add <path>`.\n".to_owned());
@@ -440,7 +441,7 @@ fn file_roots_command(state_directory: &Path, home: Option<&Path>, positionals: 
                 audit("added", &added);
                 Ok(format!("Allowed root added: {}\n", added.display()))
             }
-            Err(error @ RootError::Storage(_)) => Err(error.to_string()),
+            Err(error @ (RootError::Storage(_) | RootError::Unreadable(_))) => Err(error.to_string()),
             Err(error) => Err(format!("{path}: {error}")),
         },
         ["remove", path] => match file_roots::remove(state_directory, home, path) {
@@ -448,7 +449,7 @@ fn file_roots_command(state_directory: &Path, home: Option<&Path>, positionals: 
                 audit("removed", &removed);
                 Ok(format!("Allowed root removed: {}\n", removed.display()))
             }
-            Err(error @ RootError::Storage(_)) => Err(error.to_string()),
+            Err(error @ (RootError::Storage(_) | RootError::Unreadable(_))) => Err(error.to_string()),
             Err(error) => Err(format!("{path}: {error}")),
         },
         _ => Err(USAGE.to_owned()),

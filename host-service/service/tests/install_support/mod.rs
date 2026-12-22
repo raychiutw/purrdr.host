@@ -124,6 +124,7 @@ impl TestHost {
             home: self.home.0.clone(),
             xdg_config_home: None,
             herdr_config_file: None,
+            claude_config_directory: None,
             app_data: None,
             user_name: Some("demo".into()),
             current_executable: self.downloads.0.join(executable_names(self.platform)[0]),

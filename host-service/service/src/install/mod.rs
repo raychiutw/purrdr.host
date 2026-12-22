@@ -132,6 +132,7 @@ pub struct HostEnvironment {
     pub xdg_config_home: Option<PathBuf>,
     /// `HERDR_CONFIG_PATH`(herdr config.toml 的位置，優先於預設位置)。
     pub herdr_config_file: Option<PathBuf>,
+    pub claude_config_directory: Option<PathBuf>,
     /// `APPDATA`(Windows 的 herdr config 資料夾在它底下)。
     pub app_data: Option<PathBuf>,
     /// 登入帳號(Windows 結束背景程式時只結束自己的)。
@@ -153,6 +154,7 @@ impl HostEnvironment {
             home: PathBuf::from(home),
             xdg_config_home: non_empty("XDG_CONFIG_HOME").map(PathBuf::from),
             herdr_config_file: non_empty("HERDR_CONFIG_PATH").map(PathBuf::from),
+            claude_config_directory: non_empty("CLAUDE_CONFIG_DIR").map(PathBuf::from),
             app_data: non_empty("APPDATA").map(PathBuf::from),
             user_name: non_empty(if platform == InstallPlatform::Windows { "USERNAME" } else { "USER" }),
             current_executable,
@@ -738,6 +740,7 @@ impl<S: HostSystem> Installer<S> {
     /// 複製執行檔並設定登入後自動啟動;不碰 Tailscale(ADR-0035)。
     pub fn install(&mut self, options: &InstallOptions) -> Result<Installed, InstallError> {
         let layout = self.layout();
+        let _lock = lock_record(&layout)?;
         let previous = self.read_record(&layout)?;
         let settings = settings::InstallSettings::from_options(&options.requested, previous.as_ref().map(InstallRecord::settings_snapshot));
         self.attempted = Some(settings.clone());
@@ -902,17 +905,19 @@ impl<S: HostSystem> Installer<S> {
 
     /// `auto-update on|off`:改安裝紀錄的 `auto_update`。
     pub fn set_auto_update(&mut self, enabled: bool) -> Result<(), InstallError> {
-        let layout = self.layout();
-        let mut record = self.read_record(&layout)?.ok_or(InstallError::NotInstalled)?;
-        record.auto_update = enabled;
-        write_json(&layout.record_file(), &record)
+        self.change_record(|record| record.auto_update = enabled)
     }
 
     /// `update --channel`:改安裝紀錄的更新頻道(不下載、不降版)。
     pub fn set_channel(&mut self, channel: crate::update::Channel) -> Result<(), InstallError> {
+        self.change_record(|record| record.channel = channel)
+    }
+
+    fn change_record(&self, change: impl FnOnce(&mut InstallRecord)) -> Result<(), InstallError> {
         let layout = self.layout();
+        let _lock = lock_record(&layout)?.ok_or(InstallError::NotInstalled)?;
         let mut record = self.read_record(&layout)?.ok_or(InstallError::NotInstalled)?;
-        record.channel = channel;
+        change(&mut record);
         write_json(&layout.record_file(), &record)
     }
 
@@ -985,7 +990,9 @@ impl<S: HostSystem> Installer<S> {
             warnings.push(format!("the Antigravity status line was not restored: {failure:?}"));
         }
         // hook 指向即將刪除的執行檔(raychiutw/purrdr.host#128)。
-        if let Err(failure) = crate::claude_hooks::ClaudeHooks::for_home(self.environment.home.clone()).restore() {
+        if let Err(failure) =
+            crate::claude_hooks::ClaudeHooks::for_uninstall(self.environment.home.clone(), self.environment.claude_config_directory.clone()).restore()
+        {
             warnings.push(format!("the Claude hooks were not restored: {failure:?}"));
         }
         // Antigravity 的手機核准 hook 也指向這個執行檔(raychiutw/purrdr.host#207)。
@@ -1139,5 +1146,27 @@ fn same_file(first: &Path, second: &Path) -> bool {
 
 fn write_json(path: &Path, value: &impl Serialize) -> Result<(), InstallError> {
     let text = serde_json::to_string_pretty(value).expect("可序列化");
-    std::fs::write(path, text).map_err(InstallError::io)
+    crate::atomic_file::write_atomically(path, text.as_bytes()).map_err(InstallError::io)
+}
+
+struct RecordLock(std::fs::File);
+
+impl Drop for RecordLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+fn lock_record(layout: &ServiceLayout) -> Result<Option<RecordLock>, InstallError> {
+    let opened = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(layout.directory().join("install.lock"));
+    let file = match opened {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        result => result.map_err(InstallError::io)?,
+    };
+    file.lock().map_err(InstallError::io)?;
+    Ok(Some(RecordLock(file)))
 }
