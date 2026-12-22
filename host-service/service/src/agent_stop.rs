@@ -14,6 +14,7 @@
 
 use crate::agent_controls_switch::{LivePane, Pane};
 use crate::agent_kind::AgentKind;
+use crate::claude_composer;
 use crate::connection::{error, guard_error, herdr_error};
 use crate::herdr_client::HerdrClient;
 use crate::herdr_state::{HerdrState, SNAPSHOT_METHOD};
@@ -22,15 +23,13 @@ use crate::pane_guard;
 use crate::protocol::{
     AgentStatus, AgentStop, AgentStopOutcome, AgentStopResult, AgentStopTarget, AgentsPaneRowState, ErrorCode, ServerMessage, StructuredReadingState,
 };
-use crate::screen_agents::{agents_pane, clean_lines, is_pane_header, is_prompt};
+use crate::screen_agents::{agents_pane, clean_lines, is_pane_header};
 use crate::screen_preview::is_spinner_like;
 
 /// 送鍵後最多讀幾次畫面確認(每次之間 `pause`)。
 const WAIT_ATTEMPTS: usize = 8;
 /// 第一次 `ctrl+x ctrl+k` 後最多讀幾次找確認提示;提示約 3 秒就失效,不能等太久。
 const HINT_ATTEMPTS: usize = 6;
-/// spinner 與等待行只看輸入框上方這幾個非空行,更上面是對話歷史。
-const STATUS_WINDOW: usize = 6;
 const RUNNING_FOOTER: &str = "esc to interrupt";
 const KILL_HINT: &str = "ctrl+x ctrl+k again to stop background agents";
 const KILL_KEYS: [&str; 2] = ["ctrl+x", "ctrl+k"];
@@ -69,42 +68,21 @@ struct Activity {
     shells: i64,
 }
 
-/// 輸入框的分隔線:至少 10 個 `─` 開頭、`─` 結尾(上緣可能嵌著 ultracode 或分支標題)。
-fn is_composer_rule(line: &str) -> bool {
-    line.starts_with("──────────") && line.ends_with('─')
-}
-
-/// 最下面的輸入框(上分隔線、`❯` 起頭的輸入、下分隔線;草稿可以多行)的上下緣行號。
-fn composer(lines: &[String]) -> Option<(usize, usize)> {
-    let rules: Vec<usize> = (0..lines.len()).filter(|&index| is_composer_rule(&lines[index])).collect();
-    rules
-        .windows(2)
-        .rev()
-        .map(|pair| (pair[0], pair[1]))
-        .find(|&(top, bottom)| bottom > top + 1 && is_prompt(&lines[top + 1]))
-}
-
 /// 讀畫面;沒有輸入框(對話框、全畫面面板)或窗格欄位看不懂是 `None`。
 fn activity(screen: &str) -> Option<Activity> {
     let lines = clean_lines(screen);
-    let (top, bottom) = composer(&lines)?;
-    let above: Vec<&str> = lines[..top]
-        .iter()
-        .rev()
-        .map(String::as_str)
-        .filter(|line| !line.is_empty())
-        .take(STATUS_WINDOW)
-        .collect();
+    let (top, bottom) = claude_composer::rows(&lines)?;
+    let status = status_line(screen, &lines[..top]);
     let below = &lines[bottom + 1..];
     let footer = &below[..below.iter().position(|line| is_pane_header(line)).unwrap_or(below.len())];
-    let main_running = footer.iter().any(|line| line.contains(RUNNING_FOOTER)) || above.iter().any(|line| is_spinner_like(line) && line.contains('…'));
+    let main_running = footer.iter().any(|line| line.contains(RUNNING_FOOTER)) || status.is_some_and(|line| is_spinner_like(line) && line.contains('…'));
     let pane = agents_pane(screen);
     let agents = match pane.state {
         StructuredReadingState::Found => {
             let running = pane.rows.iter().flatten().filter(|row| row.state == AgentsPaneRowState::Running).count();
             i64::try_from(running).unwrap_or(i64::MAX).saturating_add(pane.hidden_count.unwrap_or(0))
         }
-        StructuredReadingState::None => above.iter().find_map(|line| waiting_agents(line)).unwrap_or(0),
+        StructuredReadingState::None => status.and_then(waiting_agents).unwrap_or(0),
         _ => return None,
     };
     let segments = || footer.iter().flat_map(|line| line.split('·')).map(str::trim);
@@ -117,6 +95,18 @@ fn activity(screen: &str) -> Option<Activity> {
         })
         .unwrap_or(0);
     Some(Activity { main_running, agents, shells })
+}
+
+/// 輸入框上方的狀態列:由下往上第一個頂格的行。縮排的行(提示、工具輸出、回覆的續行)與排隊中的訊息(`❯`)不算,
+/// 更上面的歷史訊息就算以轉圈符號開頭、含「…」也不是狀態列。
+fn status_line<'a>(screen: &str, above: &'a [String]) -> Option<&'a str> {
+    let indented: Vec<bool> = screen.split('\n').take(above.len()).map(|line| line.starts_with(char::is_whitespace)).collect();
+    above
+        .iter()
+        .zip(indented)
+        .rev()
+        .find(|(line, indented)| !line.is_empty() && !indented && !line.starts_with('❯'))
+        .map(|(line, _)| line.as_str())
 }
 
 /// `<N> <單位>`(單複數)整段 → N。

@@ -23,6 +23,7 @@ use serde_json::json;
 
 use crate::agent_controls::{self, ControlSource, ControlState, ControlValue, Controls, Inputs, can_switch, resolve, switch_needs_idle};
 use crate::agent_kind::AgentKind;
+use crate::claude_composer;
 use crate::connection::{error, guard_error, herdr_error};
 use crate::conversation::{CommandOutput, parse_command_output};
 use crate::herdr_client::{HerdrClient, HerdrFailure};
@@ -32,13 +33,10 @@ use crate::pane_guard;
 use crate::protocol::{
     AgentControlsSwitch, AgentControlsSwitchResult, AgentStatus, AgentSwitchControl, AgentSwitchOutcome, AgentSwitchReason, ErrorCode, ServerMessage,
 };
-use crate::screen_agents::is_prompt;
 use crate::transcript::TranscriptEnvironment;
 
 /// 切換後最多送幾次 Shift+Tab(輪替最長 5 格,多留 1 次容錯)。
 const MAXIMUM_SWITCH_ATTEMPTS: usize = 6;
-/// 工作中關面板最多按幾次 Esc(「Switch model?」按 Esc 回到模型面板,要再按一次)。
-const MAXIMUM_CLOSE_PRESSES: usize = 3;
 /// Antigravity 的畫面可能還沒重畫:讀到的模式沒變時最多再讀幾次才再按。
 const STALE_REREADS: usize = 2;
 /// 等面板、確認訊息出現時最多讀幾次(每次之間 `pause`)。
@@ -90,6 +88,10 @@ impl Report {
 /// 切換用到的 Pane:讀畫面、送字、送鍵、等一下。送鍵失敗時實作自己記住原因(真的 herdr 錯誤),這裡只看成敗。
 pub(crate) trait Pane {
     async fn screen(&mut self) -> Option<String>;
+    /// 同一個畫面帶 ANSI(分辨輸入框裡的暗色提示)。
+    async fn styled_screen(&mut self) -> Option<String> {
+        self.screen().await
+    }
     async fn send_text(&mut self, text: &str) -> bool;
     async fn send_keys(&mut self, keys: &[&str]) -> bool;
     async fn pause(&mut self);
@@ -146,7 +148,7 @@ pub(crate) async fn switch(pane: &mut impl Pane, request: &Request<'_>) -> Repor
         AgentSwitchControl::PermissionMode => switch_permission_mode(pane, request).await,
         AgentSwitchControl::Effort => switch_effort(pane, request.value.trim(), working).await,
         AgentSwitchControl::Model => switch_model(pane, request.value.trim(), working).await,
-        AgentSwitchControl::Ultracode => switch_ultracode(pane, request.value, working).await,
+        AgentSwitchControl::Ultracode => switch_ultracode(pane, request.value).await,
         AgentSwitchControl::Unrecognized => Report::refused(AgentSwitchOutcome::Unsupported, AgentSwitchReason::AgentUnsupported),
     }
 }
@@ -507,62 +509,72 @@ async fn wait_for<T>(pane: &mut impl Pane, found: impl Fn(&str) -> Option<T>) ->
     None
 }
 
-/// 這個畫面上是不是我們打開的面板(`/model`、`/effort`、「Switch model?」);權限對話框之類不算。
-fn has_own_panel(screen: &str) -> bool {
-    parse_panel(screen).is_some_and(|panel| panel.slider.is_some() || panel.is_switch_confirmation || panel.is_model_picker)
+/// 這個畫面上我們打開的面板(`/model`、`/effort`、「Switch model?」);權限對話框之類不算。
+fn own_panel(screen: &str) -> Option<Panel> {
+    parse_panel(screen).filter(|panel| panel.slider.is_some() || panel.is_switch_confirmation || panel.is_model_picker)
 }
 
-/// 取消面板。閒置時直接按 Esc。工作中(`working`)Esc 會中斷目前這一輪,只在認得出自己的面板時才按,
-/// 並讀到面板消失為止;面板可能晚一點才畫出來,沒看到時也等滿次數(#428)。
+async fn composer_content(pane: &mut impl Pane) -> Option<Vec<String>> {
+    pane.styled_screen().await.as_deref().and_then(claude_composer::content)
+}
+
+/// 打 slash 指令的唯一入口(模型、effort、Ultracode,工作中與閒置都走這裡;不加回音:先送字再送 Enter)。
+///
+/// **使用者的草稿絕不可被送出或弄髒**:打字前整個輸入框必須是空的(暗色提示不算),否則一個鍵都不送;打字後整個輸入框
+/// 只有這個指令才按 Enter。期間使用者打了字時,只在自己打的字是結尾時刪掉它;分不出來就留著、不按 Enter,回 `input_not_empty`。
+async fn send_command(pane: &mut impl Pane, command: &str) -> Result<(), Report> {
+    let unreadable = || Report::not_applied(AgentSwitchReason::ScreenUnreadable);
+    let not_empty = || Report::not_applied(AgentSwitchReason::InputNotEmpty);
+    let not_reached = || Report::not_applied(AgentSwitchReason::NotReached);
+    if !composer_content(pane).await.ok_or_else(unreadable)?.is_empty() {
+        return Err(not_empty());
+    }
+    if !pane.send_text(command).await {
+        return Err(not_reached());
+    }
+    for _ in 0..WAIT_ATTEMPTS {
+        pane.pause().await;
+        let content = composer_content(pane).await.ok_or_else(unreadable)?;
+        match content.as_slice() {
+            // 畫面還沒重畫完。
+            [] => {}
+            [only] if only != command && command.starts_with(only.as_str()) => {}
+            [only] if only == command => {
+                return if pane.send_keys(&["enter"]).await { Ok(()) } else { Err(not_reached()) };
+            }
+            [.., last] => {
+                if last.ends_with(command) {
+                    pane.send_keys(&vec!["backspace"; command.chars().count()]).await;
+                }
+                return Err(not_empty());
+            }
+        }
+    }
+    Err(unreadable())
+}
+
+/// 取消面板。閒置時直接按 Esc。工作中(`working`)Esc 會中斷目前這一輪,只在認得出自己的面板時才按,之後只有讀到
+/// **不一樣**的自己的面板(「Switch model?」退回模型面板)才再按:同一個畫面可能只是還沒重畫(#428)。
+/// 面板可能晚一點才畫出來,沒看到時也等滿次數。
 async fn cancel(pane: &mut impl Pane, working: bool) {
     if !working {
         pane.send_keys(&["esc"]).await;
         return;
     }
-    let mut pressed = 0;
+    let mut pressed_on: Option<Panel> = None;
     for _ in 0..WAIT_ATTEMPTS {
-        match pane.screen().await.as_deref().map(has_own_panel) {
-            Some(true) if pressed < MAXIMUM_CLOSE_PRESSES => {
+        match pane.screen().await.as_deref().map(own_panel) {
+            Some(Some(panel)) if pressed_on.as_ref() != Some(&panel) => {
                 if !pane.send_keys(&["esc"]).await {
                     return;
                 }
-                pressed += 1;
+                pressed_on = Some(panel);
             }
-            Some(false) if pressed > 0 => return,
+            Some(None) if pressed_on.is_some() => return,
             _ => {}
         }
         pane.pause().await;
     }
-}
-
-/// 輸入框第一行 `❯` 後面的內容;找不到輸入框(對話框、全螢幕面板)是 `None`。
-fn composer_input(screen: &str) -> Option<String> {
-    let lines: Vec<String> = strip_ansi(screen).lines().map(|line| line.trim().to_owned()).collect();
-    (1..lines.len())
-        .rev()
-        .find(|&index| is_classic_rule(&lines[index - 1]) && lines[index].starts_with('❯') && is_prompt(&lines[index]))
-        .map(|index| lines[index]['❯'.len_utf8()..].trim().to_owned())
-}
-
-/// 送 slash 指令(不加回音:先送字再送 Enter)。工作中先確認輸入框裡只有這個指令才按 Enter:有草稿時 Enter 會把它
-/// 一起送出(排進佇列),收回自己打的字;找不到輸入框就什麼鍵都不再送。
-async fn send_command(pane: &mut impl Pane, command: &str, working: bool) -> Result<(), Report> {
-    let not_reached = || Report::not_applied(AgentSwitchReason::NotReached);
-    if !pane.send_text(command).await {
-        return Err(not_reached());
-    }
-    if working {
-        pane.pause().await;
-        match pane.screen().await.as_deref().and_then(composer_input) {
-            Some(input) if input == command => {}
-            Some(input) if input.ends_with(command) => {
-                pane.send_keys(&vec!["backspace"; command.chars().count()]).await;
-                return Err(Report::not_applied(AgentSwitchReason::InputNotEmpty));
-            }
-            _ => return Err(Report::not_applied(AgentSwitchReason::ScreenUnreadable)),
-        }
-    }
-    if pane.send_keys(&["enter"]).await { Ok(()) } else { Err(not_reached()) }
 }
 
 /// 面板的確認鍵:只有 `s`(只用在這個 session)。**沒有 `s` 不退回 Enter**:Enter 會把選擇存成使用者的新 session 預設,
@@ -573,7 +585,7 @@ fn confirm_key(panel: &Panel) -> Option<&'static str> {
 
 async fn switch_effort(pane: &mut impl Pane, target: &str, working: bool) -> Report {
     let target = target.to_ascii_lowercase();
-    if let Err(report) = send_command(pane, "/effort", working).await {
+    if let Err(report) = send_command(pane, "/effort").await {
         return report;
     }
     let Some((panel, baseline)) = wait_for(pane, |screen| {
@@ -634,10 +646,10 @@ fn ultracode_outputs(screen: &str) -> Vec<String> {
 }
 
 /// 直接指令 `/effort ultracode`(關閉是 `/effort ultracode off`),讀輸出行確認;不開面板、不按 Tab。
-async fn switch_ultracode(pane: &mut impl Pane, target: &str, working: bool) -> Report {
+async fn switch_ultracode(pane: &mut impl Pane, target: &str) -> Report {
     let baseline = pane.screen().await.map(|screen| ultracode_outputs(&screen)).unwrap_or_default();
     let command = if target == "on" { "/effort ultracode" } else { "/effort ultracode off" };
-    if let Err(report) = send_command(pane, command, working).await {
+    if let Err(report) = send_command(pane, command).await {
         return report;
     }
     match wait_for(pane, |screen| new_last(ultracode_outputs(screen), &baseline)).await {
@@ -659,7 +671,7 @@ async fn switch_model(pane: &mut impl Pane, target: &str, working: bool) -> Repo
     if wanted_key.is_empty() {
         return Report::refused(AgentSwitchOutcome::Unsupported, AgentSwitchReason::ValueNotOffered);
     }
-    if let Err(report) = send_command(pane, "/model", working).await {
+    if let Err(report) = send_command(pane, "/model").await {
         return report;
     }
     let Some((panel, baseline)) = wait_for(pane, |screen| {
@@ -770,6 +782,12 @@ impl<'a> LivePane<'a> {
 impl Pane for LivePane<'_> {
     async fn screen(&mut self) -> Option<String> {
         agent_controls::visible_screen(self.herdr, self.pane_id).await
+    }
+
+    async fn styled_screen(&mut self) -> Option<String> {
+        let params = json!({"pane_id": self.pane_id, "source": "visible", "format": "ansi"});
+        let result = self.herdr.request("pane.read", params).await.ok()?;
+        result["read"]["text"].as_str().map(str::to_owned)
     }
 
     async fn send_text(&mut self, text: &str) -> bool {

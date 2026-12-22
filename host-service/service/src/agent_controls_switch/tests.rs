@@ -47,6 +47,10 @@ fn screen(spec: &str) -> String {
             };
             format!("╭──────────────╮\n│ > ▌          │\n╰──────────────╯\n{marker}\n")
         }
+        "composer" => {
+            let rule = "─".repeat(60);
+            format!("{rule}\n❯\u{a0}{argument}\n{rule}\n  ⏵⏵ auto mode on (shift+tab to cycle)\n")
+        }
         "output" => format!("❯ /command\n  ⎿  {argument}\n\n{}", file("claude-idle.txt")),
         // 把提示列的「s … this session only」段拿掉(模擬找不到只用在這個 session 的鍵)。
         "without-s" => {
@@ -184,16 +188,20 @@ fn shared_cases_switch_as_expected() {
     let file: Value = serde_json::from_str(CASES).unwrap();
     let cases = file["cases"].as_array().unwrap();
     assert!(cases.len() >= 35, "共用案例太少:{}", cases.len());
-    for case in cases {
-        let name = case["name"].as_str().unwrap();
-        let (report, sent) = run(case);
-        let expect = &case["expect"];
-        assert_eq!(report.outcome, wire::<AgentSwitchOutcome>(&expect["outcome"]), "{name}");
-        assert_eq!(report.reason, expect.get("reason").map(wire::<AgentSwitchReason>), "{name}");
-        assert_eq!(report.verified.as_deref(), expect["verified"].as_str(), "{name}");
-        let wanted: Vec<&str> = case["sent"].as_array().unwrap().iter().map(|sent| sent.as_str().unwrap()).collect();
-        assert_eq!(sent, wanted, "{name}");
-    }
+    let failed: Vec<String> = cases
+        .iter()
+        .filter_map(|case| {
+            let (report, sent) = run(case);
+            let expect = &case["expect"];
+            let wanted: Vec<&str> = case["sent"].as_array().unwrap().iter().map(|sent| sent.as_str().unwrap()).collect();
+            let matches = report.outcome == wire::<AgentSwitchOutcome>(&expect["outcome"])
+                && report.reason == expect.get("reason").map(wire::<AgentSwitchReason>)
+                && report.verified.as_deref() == expect["verified"].as_str()
+                && sent == wanted;
+            (!matches).then(|| format!("{}: {:?}/{:?} sent {sent:?}", case["name"], report.outcome, report.reason))
+        })
+        .collect();
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
 #[test]
@@ -277,16 +285,16 @@ fn needs_diagnostic_only_for_keys_sent_without_a_confirmed_result() {
 fn a_permission_dialog_is_not_our_panel() {
     let rule = "─".repeat(60);
     let dialog = format!("{rule}\n Bash command\n\n   rm -rf build\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel · Tab to amend\n");
-    assert!(!has_own_panel(&dialog));
+    assert!(own_panel(&dialog).is_none());
     for name in [
         "claude-working-classic-panel-model.txt",
         "claude-working-classic-panel-effort.txt",
         "claude-working-classic-confirm.txt",
     ] {
-        assert!(has_own_panel(&file(name)), "{name}");
+        assert!(own_panel(&file(name)).is_some(), "{name}");
     }
-    assert!(!has_own_panel(&file("claude-working-fs-running.txt")));
+    assert!(own_panel(&file("claude-working-fs-running.txt")).is_none());
     // 全螢幕版面的其他面板(使用者自己開的)也不替他關。
     let other = format!("{}\n   Background tasks\n\n   1 shell\n\n   Esc to close\n", "▔".repeat(40));
-    assert!(!has_own_panel(&other));
+    assert!(own_panel(&other).is_none());
 }

@@ -239,12 +239,18 @@ async fn the_welcome_announces_agent_controls_switch() {
     assert!(features.iter().any(|feature| feature == "agent_controls_switch"), "{welcome}");
 }
 
+/// 空輸入框打上 `command` 後的畫面。
+fn typed(idle: &str, command: &str) -> String {
+    idle.replace("\n❯\n", &format!("\n❯ {command}\n"))
+}
+
 #[tokio::test]
 async fn ultracode_is_switched_with_the_effort_command_and_confirmed_by_its_output_line() {
     let idle = include_str!("../../../protocol/agent-controls-switch-screens/claude-idle.txt").to_owned();
     let on = include_str!("../../../protocol/agent-controls-switch-screens/claude-ultracode-on.txt").to_owned();
-    // 讀畫面的順序:切換前的 agent.controls、切換前的基準、等輸出行、切換後的 agent.controls。
-    let fixture = Fixture::start("idle", "claude", vec![idle.clone(), idle, on.clone(), on]).await;
+    // 畫面依「送過幾次字或鍵」換:打字前、打完指令(輸入框只有它)、按 Enter 之後。
+    let typed = typed(&idle, "/effort ultracode");
+    let fixture = Fixture::start("idle", "claude", vec![idle, typed, on]).await;
 
     let reply = fixture.switch(request("ultracode", "on")).await;
 
@@ -265,7 +271,9 @@ async fn ultracode_is_switched_with_the_effort_command_and_confirmed_by_its_outp
 async fn ultracode_off_sends_the_off_argument() {
     let on = include_str!("../../../protocol/agent-controls-switch-screens/claude-ultracode-on.txt").to_owned();
     let off = include_str!("../../../protocol/agent-controls-switch-screens/claude-ultracode-off.txt").to_owned();
-    let fixture = Fixture::start("idle", "claude", vec![on.clone(), on, off.clone(), off]).await;
+    let idle = include_str!("../../../protocol/agent-controls-switch-screens/claude-idle.txt");
+    let typed = typed(idle, "/effort ultracode off");
+    let fixture = Fixture::start("idle", "claude", vec![on, typed, off]).await;
 
     let reply = fixture.switch(request("ultracode", "off")).await;
 

@@ -1,5 +1,5 @@
 {
-  "description": "agent.controls.switch 的共用案例(raychiutw/purrdr.host#345、purrdr.ios#1401):每個案例是一次切換——Agent 種類與 herdr 狀態、要切的控制與目標值、主機「依序讀到的畫面」(screens,每讀一次換下一張,最後一張停住;沒有就是讀不到)、預期主機送出的按鍵(sent:`text:<文字>`、`keys:<鍵,鍵…>`,依序)與結果(outcome、reason、verified)。畫面寫法:一般字串是原文;`@file:<名稱>` 讀 protocol/agent-controls-switch-screens/ 的真實錄製畫面(可接 `|prepend:<行>` 在最上面加一行舊輸出);`@claude:<模式>` 是 Claude Code 輸入框加該模式的標示(normal 沒有標示);`@output:<文字>` 是 slash 指令輸出 `⎿  <文字>` 加閒置輸入框;`@effort-panel:<層級,…>|<目前>` 是只有那幾級的 /effort 面板。可選項依 agent.controls 同一套(observedPermissionModes 是這段對話看過的模式,Claude 的略過權限與自動要看過才可選)。Rust 測試(src/agent_controls_switch/tests.rs)與 app 的共用案例測試讀同一份。 screens 的 @file 可接 |replace:原文=>改成(只換第一處)。工作中的畫面是 Claude Code 2.1.355 真實錄製(claude-working-*;classic 是預設版面、fs 是 tui fullscreen);送字後、按 Enter 前會多讀一次畫面確認輸入框。",
+  "description": "agent.controls.switch 的共用案例(raychiutw/purrdr.host#345、purrdr.ios#1401):每個案例是一次切換——Agent 種類與 herdr 狀態、要切的控制與目標值、主機「依序讀到的畫面」(screens,每讀一次換下一張,最後一張停住;沒有就是讀不到)、預期主機送出的按鍵(sent:`text:<文字>`、`keys:<鍵,鍵…>`,依序)與結果(outcome、reason、verified)。畫面寫法:一般字串是原文;`@file:<名稱>` 讀 protocol/agent-controls-switch-screens/ 的真實錄製畫面(可接 `|prepend:<行>` 在最上面加一行舊輸出);`@claude:<模式>` 是 Claude Code 輸入框加該模式的標示(normal 沒有標示);`@output:<文字>` 是 slash 指令輸出 `⎿  <文字>` 加閒置輸入框;`@effort-panel:<層級,…>|<目前>` 是只有那幾級的 /effort 面板。可選項依 agent.controls 同一套(observedPermissionModes 是這段對話看過的模式,Claude 的略過權限與自動要看過才可選)。Rust 測試(src/agent_controls_switch/tests.rs)與 app 的共用案例測試讀同一份。 screens 的 @file 可接 |replace:原文=>改成(只換第一處)。工作中的畫面是 Claude Code 2.1.355 真實錄製(claude-working-*;classic 是預設版面、fs 是 tui fullscreen);送字後、按 Enter 前會多讀一次畫面確認輸入框。 @composer:<內容> 是合成的輸入框(空字串是空的)。打 slash 指令前先讀一次輸入框(非空就一個鍵都不送),打字後再讀、整個輸入框只有該指令才按 Enter。claude-composer-* 是真實錄製的 ANSI 畫面。",
   "cases": [
     {
       "name": "Claude 權限模式:一般 → Plan,按兩次 Shift+Tab 後畫面確認",
@@ -365,6 +365,8 @@
       "control": "model",
       "value": "Sonnet 5.5",
       "screens": [
+        "@composer:",
+        "@composer:/model",
         "@file:claude-panel-model.txt",
         "@output:Set model to Sonnet 5.5 for this session only"
       ],
@@ -386,6 +388,8 @@
       "control": "model",
       "value": "claude-haiku-5-5",
       "screens": [
+        "@composer:",
+        "@composer:/model",
         "@file:claude-panel-model.txt",
         "@output:Set model to Haiku 5.5 for this session only"
       ],
@@ -407,6 +411,8 @@
       "control": "model",
       "value": "Fable 5.2",
       "screens": [
+        "@composer:",
+        "@composer:/model",
         "@file:claude-panel-model.txt",
         "@output:Set model to Fable 5.2 for this session only"
       ],
@@ -428,6 +434,8 @@
       "control": "model",
       "value": "Haiku 5.5",
       "screens": [
+        "@composer:",
+        "@composer:/model",
         "@file:claude-panel-model.txt",
         "@file:claude-panel-confirm.txt",
         "@output:Set model to Haiku 5.5 for this session only"
@@ -451,6 +459,8 @@
       "control": "model",
       "value": "Opus 5.5",
       "screens": [
+        "@composer:",
+        "@composer:/model",
         "@file:claude-panel-model.txt",
         "@output:Kept model as Opus 5.5"
       ],
@@ -471,6 +481,8 @@
       "control": "model",
       "value": "Opus 5.5",
       "screens": [
+        "@composer:",
+        "@composer:/model",
         "@file:claude-panel-model.txt",
         "@output:Kept model as Sonnet 5.5"
       ],
@@ -491,6 +503,8 @@
       "control": "model",
       "value": "Opus 5.5",
       "screens": [
+        "@composer:",
+        "@composer:/model",
         "@file:claude-panel-model.txt"
       ],
       "expect": {
@@ -510,6 +524,8 @@
       "control": "model",
       "value": "GPT 9",
       "screens": [
+        "@composer:",
+        "@composer:/model",
         "@file:claude-panel-model.txt"
       ],
       "expect": {
@@ -529,6 +545,8 @@
       "control": "model",
       "value": "Sonnet 5.5",
       "screens": [
+        "@composer:",
+        "@composer:/model",
         "@file:claude-idle.txt"
       ],
       "expect": {
@@ -548,6 +566,8 @@
       "control": "model",
       "value": "Sonnet 5.5",
       "screens": [
+        "@composer:",
+        "@composer:/model",
         "@file:claude-panel-model.txt",
         "@output:Set model to Haiku 5.5 for this session only"
       ],
@@ -569,6 +589,8 @@
       "control": "model",
       "value": "Sonnet 5.5",
       "screens": [
+        "@composer:",
+        "@composer:/model",
         "@file:claude-panel-model.txt|prepend:  ⎿  Set model to Sonnet 5.5 for this session only"
       ],
       "expect": {
@@ -589,6 +611,8 @@
       "control": "effort",
       "value": "max",
       "screens": [
+        "@composer:",
+        "@composer:/effort",
         "@file:claude-panel-effort.txt",
         "@output:Set effort level to max (this session only)"
       ],
@@ -610,6 +634,8 @@
       "control": "effort",
       "value": "low",
       "screens": [
+        "@composer:",
+        "@composer:/effort",
         "@file:claude-panel-effort.txt",
         "@output:Set effort level to low (this session only)"
       ],
@@ -631,6 +657,8 @@
       "control": "effort",
       "value": "MEDIUM",
       "screens": [
+        "@composer:",
+        "@composer:/effort",
         "@file:claude-panel-effort.txt",
         "@output:Set effort level to medium (this session only)"
       ],
@@ -651,6 +679,8 @@
       "control": "effort",
       "value": "max",
       "screens": [
+        "@composer:",
+        "@composer:/effort",
         "@effort-panel:low,medium,high|high"
       ],
       "expect": {
@@ -670,6 +700,8 @@
       "control": "effort",
       "value": "high",
       "screens": [
+        "@composer:",
+        "@composer:/effort",
         "@file:claude-idle.txt"
       ],
       "expect": {
@@ -689,6 +721,8 @@
       "control": "effort",
       "value": "max",
       "screens": [
+        "@composer:",
+        "@composer:/effort",
         "@file:claude-panel-effort.txt",
         "@output:Set effort level to high (this session only)"
       ],
@@ -710,6 +744,8 @@
       "control": "effort",
       "value": "max",
       "screens": [
+        "@composer:",
+        "@composer:/effort",
         "@file:claude-panel-effort.txt"
       ],
       "expect": {
@@ -731,6 +767,8 @@
       "value": "on",
       "screens": [
         "@file:claude-idle.txt",
+        "@composer:",
+        "@composer:/effort ultracode",
         "@file:claude-ultracode-on.txt"
       ],
       "expect": {
@@ -750,6 +788,8 @@
       "value": "off",
       "screens": [
         "@file:claude-ultracode-on.txt",
+        "@composer:",
+        "@composer:/effort ultracode off",
         "@file:claude-ultracode-off.txt"
       ],
       "expect": {
@@ -769,6 +809,8 @@
       "value": "on",
       "screens": [
         "@file:claude-ultracode-on.txt",
+        "@composer:",
+        "@composer:/effort ultracode",
         "@file:claude-ultracode-on.txt|prepend:  ⎿  Ultracode on (this session only): dynamic workflows on every task. Effort stays medium."
       ],
       "expect": {
@@ -788,6 +830,8 @@
       "value": "on",
       "screens": [
         "@file:claude-idle.txt",
+        "@composer:",
+        "@composer:/effort ultracode",
         "@file:claude-ultracode-off.txt"
       ],
       "expect": {
@@ -806,7 +850,9 @@
       "control": "ultracode",
       "value": "on",
       "screens": [
-        "@file:claude-idle.txt"
+        "@file:claude-idle.txt",
+        "@composer:",
+        "@composer:/effort ultracode"
       ],
       "expect": {
         "outcome": "not_applied",
@@ -825,6 +871,8 @@
       "value": "on",
       "screens": [
         "@file:claude-idle.txt",
+        "@composer:",
+        "@composer:/effort ultracode",
         "@output:Ultracode is not available for this session"
       ],
       "expect": {
@@ -892,6 +940,8 @@
       "value": "on",
       "screens": [
         "@file:claude-ultracode-on.txt",
+        "@composer:",
+        "@composer:/effort ultracode",
         "@file:claude-ultracode-on.txt"
       ],
       "expect": {
@@ -910,6 +960,8 @@
       "control": "effort",
       "value": "high",
       "screens": [
+        "@composer:",
+        "@composer:/effort",
         "@file:claude-panel-effort-2.1.352.txt",
         "@output:Set effort level to high (this session only): Comprehensive implementation with extensive testing and documentation"
       ],
@@ -931,6 +983,8 @@
       "control": "model",
       "value": "Sonnet 5.5",
       "screens": [
+        "@composer:",
+        "@composer:/model",
         "@file:claude-panel-model-2.1.352.txt",
         "@output:Set model to Sonnet 5.5 for this session only"
       ],
@@ -952,6 +1006,8 @@
       "control": "effort",
       "value": "high",
       "screens": [
+        "@composer:",
+        "@composer:/effort",
         "@without-s:claude-panel-effort-2.1.352.txt"
       ],
       "expect": {
@@ -971,6 +1027,8 @@
       "control": "effort",
       "value": "high",
       "screens": [
+        "@composer:",
+        "@composer:/effort",
         "@without-s:claude-panel-effort.txt"
       ],
       "expect": {
@@ -990,6 +1048,8 @@
       "control": "model",
       "value": "Sonnet 5.5",
       "screens": [
+        "@composer:",
+        "@composer:/model",
         "@without-s:claude-panel-model-2.1.352.txt"
       ],
       "expect": {
@@ -1009,6 +1069,8 @@
       "control": "effort",
       "value": "high",
       "screens": [
+        "@composer:",
+        "@composer:/effort",
         "@file:claude-panel-effort-2.1.352.txt",
         "@output:Set effort level to high (saved as your default for new sessions): Comprehensive implementation with extensive testing and documentation"
       ],
@@ -1030,6 +1092,8 @@
       "control": "model",
       "value": "Sonnet 5.5",
       "screens": [
+        "@composer:",
+        "@composer:/model",
         "@file:claude-panel-model-2.1.352.txt",
         "@output:Set model to Sonnet 5.5 and saved as your default for new sessions"
       ],
@@ -1051,6 +1115,8 @@
       "control": "effort",
       "value": "high",
       "screens": [
+        "@composer:",
+        "@composer:/effort",
         "@file:claude-panel-effort-2.1.352.txt",
         "@output:Set effort level to high: Comprehensive implementation with extensive testing and documentation"
       ],
@@ -1072,6 +1138,8 @@
       "control": "model",
       "value": "Sonnet 5.5",
       "screens": [
+        "@composer:",
+        "@composer:/model",
         "@file:claude-panel-model-2.1.352.txt",
         "@output:Set model to Sonnet 5.5"
       ],
@@ -1093,6 +1161,7 @@
       "control": "model",
       "value": "Sonnet 5.6",
       "screens": [
+        "@composer:",
         "@file:claude-working-fs-typed-model.txt",
         "@file:claude-working-classic-panel-model.txt",
         "@file:claude-working-classic-confirm.txt",
@@ -1117,6 +1186,7 @@
       "control": "effort",
       "value": "high",
       "screens": [
+        "@composer:",
         "@file:claude-working-fs-typed-ultra.txt|replace:❯ /effort ultracode=>❯ /effort",
         "@file:claude-working-classic-panel-effort.txt",
         "@file:claude-working-classic-set-effort.txt"
@@ -1140,6 +1210,7 @@
       "value": "on",
       "screens": [
         "@file:claude-working-fs-running.txt",
+        "@composer:",
         "@file:claude-working-fs-typed-ultra.txt",
         "@file:claude-working-classic-ultra-on.txt"
       ],
@@ -1159,6 +1230,7 @@
       "control": "model",
       "value": "Sonnet 5.6",
       "screens": [
+        "@composer:",
         "@file:claude-working-fs-typed-model.txt",
         "@file:claude-working-fs-panel-model.txt",
         "@file:claude-working-fs-confirm.txt",
@@ -1183,6 +1255,7 @@
       "control": "effort",
       "value": "high",
       "screens": [
+        "@composer:",
         "@file:claude-working-fs-typed-ultra.txt|replace:❯ /effort ultracode=>❯ /effort",
         "@file:claude-working-fs-panel-effort.txt",
         "@file:claude-working-fs-set-effort.txt"
@@ -1206,6 +1279,7 @@
       "value": "on",
       "screens": [
         "@file:claude-working-fs-running.txt",
+        "@composer:",
         "@file:claude-working-fs-typed-ultra.txt",
         "@file:claude-working-fs-ultra-on.txt"
       ],
@@ -1219,12 +1293,13 @@
       ]
     },
     {
-      "name": "工作中:輸入框有草稿,收回自己打的字、不按 Enter",
+      "name": "打字途中使用者在前面插入文字:只收回自己打的字、不按 Enter",
       "agent": "claude",
       "status": "working",
       "control": "model",
       "value": "Sonnet 5.6",
       "screens": [
+        "@composer:",
         "@file:claude-working-fs-typed-model.txt|replace:❯ /model=>❯ 先看一下 /model"
       ],
       "expect": {
@@ -1243,6 +1318,7 @@
       "control": "model",
       "value": "Sonnet 5.6",
       "screens": [
+        "@composer:",
         "@file:claude-working-fs-panel-model.txt"
       ],
       "expect": {
@@ -1260,6 +1336,7 @@
       "control": "model",
       "value": "Sonnet 5.6",
       "screens": [
+        "@composer:",
         "@file:claude-working-fs-typed-model.txt",
         "@file:claude-working-fs-running.txt"
       ],
@@ -1279,6 +1356,7 @@
       "control": "model",
       "value": "Sonnet 5.6",
       "screens": [
+        "@composer:",
         "@file:claude-working-fs-typed-model.txt",
         "@file:claude-working-fs-running.txt",
         "@file:claude-working-fs-running.txt",
@@ -1308,6 +1386,7 @@
       "control": "model",
       "value": "Opus 9",
       "screens": [
+        "@composer:",
         "@file:claude-working-fs-typed-model.txt",
         "@file:claude-working-fs-panel-model.txt",
         "@file:claude-working-fs-panel-model.txt",
@@ -1330,6 +1409,7 @@
       "control": "model",
       "value": "Sonnet 5.6",
       "screens": [
+        "@composer:",
         "@file:claude-working-fs-typed-model.txt",
         "@file:claude-working-fs-panel-model.txt"
       ],
@@ -1342,8 +1422,6 @@
         "keys:enter",
         "keys:up",
         "keys:s",
-        "keys:esc",
-        "keys:esc",
         "keys:esc"
       ]
     },
@@ -1354,6 +1432,7 @@
       "control": "model",
       "value": "Sonnet 5.6",
       "screens": [
+        "@composer:",
         "@file:claude-working-fs-typed-model.txt",
         "@file:claude-working-fs-panel-model.txt",
         "@file:claude-working-fs-confirm.txt"
@@ -1368,7 +1447,202 @@
         "keys:up",
         "keys:s",
         "keys:enter",
-        "keys:esc",
+        "keys:esc"
+      ]
+    },
+    {
+      "name": "閒置:草稿首行空白、內容在第二行(真實錄製),一個鍵都不送",
+      "agent": "claude",
+      "status": "idle",
+      "control": "model",
+      "value": "Sonnet 5.6",
+      "screens": [
+        "@file:claude-composer-multiline-empty-first.txt"
+      ],
+      "expect": {
+        "outcome": "not_applied",
+        "reason": "input_not_empty"
+      },
+      "sent": []
+    },
+    {
+      "name": "閒置:草稿且游標不在結尾(真實錄製),一個鍵都不送",
+      "agent": "claude",
+      "status": "idle",
+      "control": "effort",
+      "value": "high",
+      "screens": [
+        "@file:claude-composer-cursor-mid.txt"
+      ],
+      "expect": {
+        "outcome": "not_applied",
+        "reason": "input_not_empty"
+      },
+      "sent": []
+    },
+    {
+      "name": "閒置:Ultracode 遇到草稿也不送",
+      "agent": "claude",
+      "status": "idle",
+      "control": "ultracode",
+      "value": "on",
+      "screens": [
+        "@composer:還沒寫完"
+      ],
+      "expect": {
+        "outcome": "not_applied",
+        "reason": "input_not_empty"
+      },
+      "sent": []
+    },
+    {
+      "name": "工作中:草稿首行空白、內容在第二行(真實錄製),一個鍵都不送",
+      "agent": "claude",
+      "status": "working",
+      "control": "model",
+      "value": "Sonnet 5.6",
+      "screens": [
+        "@file:claude-composer-multiline-empty-first.txt"
+      ],
+      "expect": {
+        "outcome": "not_applied",
+        "reason": "input_not_empty"
+      },
+      "sent": []
+    },
+    {
+      "name": "工作中:草稿且游標不在結尾(真實錄製),一個鍵都不送",
+      "agent": "claude",
+      "status": "working",
+      "control": "effort",
+      "value": "high",
+      "screens": [
+        "@file:claude-composer-cursor-mid.txt"
+      ],
+      "expect": {
+        "outcome": "not_applied",
+        "reason": "input_not_empty"
+      },
+      "sent": []
+    },
+    {
+      "name": "工作中:Ultracode 遇到草稿也不送",
+      "agent": "claude",
+      "status": "working",
+      "control": "ultracode",
+      "value": "on",
+      "screens": [
+        "@composer:還沒寫完"
+      ],
+      "expect": {
+        "outcome": "not_applied",
+        "reason": "input_not_empty"
+      },
+      "sent": []
+    },
+    {
+      "name": "只有暗色提示文字(真實錄製)算空的輸入框",
+      "agent": "claude",
+      "status": "idle",
+      "control": "model",
+      "value": "Sonnet 5.6",
+      "screens": [
+        "@file:claude-composer-placeholder.txt",
+        "@composer:/model"
+      ],
+      "expect": {
+        "outcome": "not_applied",
+        "reason": "panel_not_found"
+      },
+      "sent": [
+        "text:/model",
+        "keys:enter",
+        "keys:esc"
+      ]
+    },
+    {
+      "name": "讀不出輸入框就什麼都不送",
+      "agent": "claude",
+      "status": "idle",
+      "control": "model",
+      "value": "Sonnet 5.6",
+      "screens": [
+        "@file:claude-working-fs-panel-model.txt"
+      ],
+      "expect": {
+        "outcome": "not_applied",
+        "reason": "screen_unreadable"
+      },
+      "sent": []
+    },
+    {
+      "name": "打字途中使用者在後面插入文字:分不出哪些是自己的字尾,不刪、不按 Enter",
+      "agent": "claude",
+      "status": "idle",
+      "control": "model",
+      "value": "Sonnet 5.6",
+      "screens": [
+        "@composer:",
+        "@composer:/model 再問一下"
+      ],
+      "expect": {
+        "outcome": "not_applied",
+        "reason": "input_not_empty"
+      },
+      "sent": [
+        "text:/model"
+      ]
+    },
+    {
+      "name": "打字後輸入框一直是空的:不按 Enter",
+      "agent": "claude",
+      "status": "idle",
+      "control": "model",
+      "value": "Sonnet 5.6",
+      "screens": [
+        "@composer:"
+      ],
+      "expect": {
+        "outcome": "not_applied",
+        "reason": "screen_unreadable"
+      },
+      "sent": [
+        "text:/model"
+      ]
+    },
+    {
+      "name": "工作中:「Switch model?」按 Esc 回到模型面板,面板變了才按第二次",
+      "agent": "claude",
+      "status": "working",
+      "control": "model",
+      "value": "Sonnet 5.6",
+      "screens": [
+        "@composer:",
+        "@file:claude-working-fs-typed-model.txt",
+        "@file:claude-working-fs-panel-model.txt",
+        "@file:claude-working-fs-confirm.txt",
+        "@file:claude-working-fs-confirm.txt",
+        "@file:claude-working-fs-confirm.txt",
+        "@file:claude-working-fs-confirm.txt",
+        "@file:claude-working-fs-confirm.txt",
+        "@file:claude-working-fs-confirm.txt",
+        "@file:claude-working-fs-confirm.txt",
+        "@file:claude-working-fs-confirm.txt",
+        "@file:claude-working-fs-confirm.txt",
+        "@file:claude-working-fs-confirm.txt",
+        "@file:claude-working-fs-panel-model.txt",
+        "@file:claude-working-fs-running.txt"
+      ],
+      "expect": {
+        "outcome": "not_applied",
+        "reason": "screen_unreadable"
+      },
+      "sent": [
+        "text:/model",
+        "keys:enter",
+        "keys:up",
+        "keys:s",
+        "keys:enter",
         "keys:esc",
         "keys:esc"
       ]

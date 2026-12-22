@@ -118,6 +118,8 @@
       },
       "sent": []
     },
+    {"name": "歷史訊息裡以「·」開頭且含「…」的行不是主回合在跑", "agent": "claude", "status": "idle", "target": "turn", "screens": ["history-bullet-above-status"], "expect": {"outcome": "nothing_running", "background_agents": 0, "background_shells": 0}, "sent": []},
+    {"name": "狀態列下方縮排的「·」行也不是", "agent": "claude", "status": "idle", "target": "turn", "screens": ["indented-bullet-under-status"], "expect": {"outcome": "nothing_running", "background_agents": 0, "background_shells": 0}, "sent": []},
     {
       "name": "閒置:沒有可停的,不送 Esc",
       "agent": "claude",

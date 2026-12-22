@@ -12,10 +12,10 @@ use std::time::{Duration, Instant};
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared};
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
-use crate::claude_live_session::ClaudeSessionLookup;
+use crate::claude_live_session::ClaudeSessions;
 use crate::codex_pane_title;
 use crate::herdr_client::{HerdrClient, HerdrFailure, HerdrSubscription};
 use crate::shell_activity::ShellActivity;
@@ -63,9 +63,8 @@ pub(crate) struct HerdrState {
     codex_control_socket: Option<PathBuf>,
     /// 上次問 daemon 失敗或逾時的時間:`CODEX_RETRY_AFTER` 內不再問,避免卡住的 daemon 拖慢每一次快照。
     codex_failed_at: Arc<Mutex<Option<Instant>>>,
-    /// Claude Code 自己的 session 紀錄所在(`/branch` 後 herdr 仍報舊 session,ADR-0039);沒有就不更正。
-    claude_environment: Option<Arc<TranscriptEnvironment>>,
-    claude_failed_at: Arc<Mutex<Option<Instant>>>,
+    /// 以 Claude Code 自己的紀錄更正 session(`/branch` 後 herdr 仍報舊的,ADR-0039);沒有就不更正。
+    claude: Option<ClaudeSessions>,
 }
 
 /// 向 daemon 問已載入清單的整體上限(連線、握手與翻頁合計)。
@@ -81,8 +80,7 @@ impl HerdrState {
             shell_activity: ShellActivity::default(),
             codex_control_socket: None,
             codex_failed_at: Arc::new(Mutex::new(None)),
-            claude_environment: None,
-            claude_failed_at: Arc::new(Mutex::new(None)),
+            claude: None,
         }
     }
 
@@ -94,8 +92,13 @@ impl HerdrState {
 
     /// 以 Claude Code 的 session 紀錄更正快照裡 Claude 的 `agent_session`(ADR-0039)。
     pub(crate) fn with_claude_sessions(mut self, environment: TranscriptEnvironment) -> Self {
-        self.claude_environment = Some(Arc::new(environment));
+        self.claude = Some(ClaudeSessions::new(environment));
         self
+    }
+
+    /// 更正讓某個 Pane 的 session 改變時收到它的 pane_id。
+    pub(crate) fn session_changes(&self) -> Option<broadcast::Receiver<String>> {
+        self.claude.as_ref().map(ClaudeSessions::changes)
     }
 
     pub(crate) fn shell_activity(&self) -> &ShellActivity {
@@ -114,14 +117,14 @@ impl HerdrState {
             reading
                 .get_or_insert_with(|| {
                     // 更正放在共用的讀取裡:同時要 snapshot 的請求只問一次 daemon。
-                    let (herdr, codex, claude) = (self.herdr.clone(), self.codex_lookup(), self.claude_lookup());
+                    let (herdr, codex, claude) = (self.herdr.clone(), self.codex_lookup(), self.claude.clone());
                     async move {
                         let mut snapshot = herdr.request(SNAPSHOT_METHOD, json!({})).await?;
                         if let Some(codex) = codex {
                             codex.correct(&mut snapshot).await;
                         }
                         if let Some(claude) = claude {
-                            claude.correct(&mut snapshot).await;
+                            claude.correct(&herdr, &mut snapshot).await;
                         }
                         Ok(Arc::new(snapshot))
                     }
@@ -139,14 +142,6 @@ impl HerdrState {
             }
         }
         result.map(|snapshot| (*snapshot).clone())
-    }
-
-    fn claude_lookup(&self) -> Option<ClaudeSessionLookup> {
-        Some(ClaudeSessionLookup {
-            herdr: self.herdr.clone(),
-            environment: self.claude_environment.clone()?,
-            failed_at: self.claude_failed_at.clone(),
-        })
     }
 
     fn codex_lookup(&self) -> Option<CodexLookup> {

@@ -783,6 +783,26 @@ pub async fn start_service_with_observer_and_usage(
     .await
 }
 
+/// 觀察者開著、對話紀錄環境自訂。
+pub async fn start_service_with_observer_and_transcripts(
+    herdr_socket: HerdrSocket,
+    transcripts: TranscriptEnvironment,
+    observer: ObserverOptions,
+) -> TestHostService {
+    start_service_with_options(
+        herdr_socket,
+        HerdrCli::at_path(PathBuf::from("purrdr-test-no-such-herdr"), Vec::new()),
+        Heartbeat::default(),
+        transcripts,
+        None,
+        None,
+        None,
+        Some(observer),
+        UsageClis::none(),
+    )
+    .await
+}
+
 /// Claude 方案用量的測試：指定 claude 執行檔(假的 claude)與家目錄。
 pub async fn start_service_with_claude_cli(herdr_socket: HerdrSocket, home: PathBuf, claude_cli: ClaudeCli) -> TestHostService {
     start_service_with_options(

@@ -200,12 +200,16 @@ fn parse_process_table(text: &str) -> Vec<ProcessEntry> {
 
 /// 這些 pid 目前的啟動時間(`Tue Dec 22 06:22:39 2026`,UTC、單一空白);不在跑的沒有。
 #[cfg(unix)]
-pub(crate) fn start_times(pids: &[u32]) -> std::collections::HashMap<u32, String> {
-    process_table()
-        .into_iter()
-        .filter(|entry| pids.contains(&entry.pid))
-        .map(|entry| (entry.pid, entry.started))
-        .collect()
+pub(crate) fn start_times(pids: &[u32]) -> Option<std::collections::HashMap<u32, String>> {
+    let table = process_table();
+    // 程序表至少有主機服務自己:空的代表 `ps` 失敗。
+    (!table.is_empty()).then(|| {
+        table
+            .into_iter()
+            .filter(|entry| pids.contains(&entry.pid))
+            .map(|entry| (entry.pid, entry.started))
+            .collect()
+    })
 }
 
 /// `root` 的所有後代(不含它自己),以 (pid, 啟動時間) 記下。

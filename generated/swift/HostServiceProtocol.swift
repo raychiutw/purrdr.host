@@ -4295,7 +4295,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// outcome 不是 switched 的原因:agent_unsupported = 這個 Agent 沒有這項控制或沒有切換方式;value_not_offered = 目標不在可選項(或 /model、/effort 面板上找不到那個模型、那一級);waiting_for_answer、working = busy 的原因;screen_unreadable = 讀不到畫面確認;panel_not_found = 面板沒有出現;not_reached = 按了鍵但沒生效(畫面確認的是別的值);mode_not_in_cycle = Shift+Tab 輪替一圈回到起點仍沒出現目標權限模式(這段對話現在的輪替沒有它);input_not_empty = Agent 工作中而輸入框裡有使用者的草稿,主機收回自己打的字、沒有送出(raychiutw/purrdr.host#428)。
+    /// outcome 不是 switched 的原因:agent_unsupported = 這個 Agent 沒有這項控制或沒有切換方式;value_not_offered = 目標不在可選項(或 /model、/effort 面板上找不到那個模型、那一級);waiting_for_answer、working = busy 的原因;screen_unreadable = 讀不到畫面確認;panel_not_found = 面板沒有出現;not_reached = 按了鍵但沒生效(畫面確認的是別的值);mode_not_in_cycle = Shift+Tab 輪替一圈回到起點仍沒出現目標權限模式(這段對話現在的輪替沒有它);input_not_empty = 輸入框裡有使用者的草稿(工作中或閒置),沒有送出:打字前就有草稿時一個鍵都不送;打字途中使用者插入文字時不按 Enter,分得出的話收回主機自己打的指令,分不出就留著(raychiutw/purrdr.host#428)。
     public enum AgentSwitchReason: String, Codable, Sendable, CaseIterable {
         case agentUnsupported = "agent_unsupported"
         case valueNotOffered = "value_not_offered"

@@ -4,12 +4,14 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::Duration;
 
 use crate::support;
 
+use purrdr_host_service::agent_observer::ObserverOptions;
 use purrdr_host_service::transcript::TranscriptEnvironment;
 use serde_json::{Value, json};
-use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service_with_transcripts};
+use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service_with_observer_and_transcripts, start_service_with_transcripts};
 use tempfile::TempDir;
 
 const OLD: &str = "00000000-0000-0000-0000-0000000000c1";
@@ -58,6 +60,22 @@ struct Fixture {
 impl Fixture {
     /// `custom_config` 為真時 Claude 的設定目錄不在家目錄的 `.claude`(`CLAUDE_CONFIG_DIR`)。
     async fn start(record: Option<&str>, transcript: bool, custom_config: bool, process_info_reply: Option<Value>) -> Fixture {
+        Fixture::build(record, transcript, custom_config, process_info_reply, false).await
+    }
+
+    /// 觀察者開著(定期讀快照),接受事件訂閱。
+    async fn observed(record: &str) -> Fixture {
+        Fixture::build(Some(record), true, false, Some(process_info(std::process::id())), true).await
+    }
+
+    /// 等主機再讀至少 `count` 次快照。
+    async fn snapshots_beyond(&self, count: usize) {
+        let read = || self.herdr.requests().iter().filter(|request| request["method"] == "session.snapshot").count();
+        let target = read() + count;
+        assert!(purrdr_test_wait(|| read() >= target).await, "快照沒有繼續讀");
+    }
+
+    async fn build(record: Option<&str>, transcript: bool, custom_config: bool, process_info_reply: Option<Value>, observed: bool) -> Fixture {
         let home = tempfile::tempdir().unwrap();
         let config = home.path().join(if custom_config { "claude-config" } else { ".claude" });
         std::fs::create_dir_all(config.join("sessions")).unwrap();
@@ -74,20 +92,27 @@ impl Fixture {
             ("ping", recorded("ping.ndjson")),
             ("session.snapshot", snapshot()),
             ("pane.send_keys", json!({"id": "", "result": {"type": "ok"}})),
+            ("events.subscribe", json!({"id": "", "result": {"type": "subscription_started"}})),
         ];
         if let Some(reply) = process_info_reply {
             replies.push(("pane.process_info", reply));
         }
         let herdr = FakeHerdr::start(replies).await;
-        let service = start_service_with_transcripts(
-            herdr.socket.clone(),
-            TranscriptEnvironment {
-                home: Some(home.path().to_owned()),
-                claude_config_dir: custom_config.then(|| config.clone()),
-                ..TranscriptEnvironment::default()
-            },
-        )
-        .await;
+        let transcripts = TranscriptEnvironment {
+            home: Some(home.path().to_owned()),
+            claude_config_dir: custom_config.then(|| config.clone()),
+            ..TranscriptEnvironment::default()
+        };
+        let service = if observed {
+            let options = ObserverOptions {
+                shell_check_interval: Duration::from_millis(30),
+                screen_check_interval: Duration::from_secs(3600),
+                ..ObserverOptions::default()
+            };
+            start_service_with_observer_and_transcripts(herdr.socket.clone(), transcripts, options).await
+        } else {
+            start_service_with_transcripts(herdr.socket.clone(), transcripts).await
+        };
         Fixture {
             _home: home,
             config,
@@ -188,4 +213,102 @@ async fn without_session_records_herdr_is_not_asked_for_processes() {
 
     assert_eq!(fixture.sessions().await, both(OLD));
     assert_eq!(fixture.process_info_requests(), 0);
+}
+
+fn herdr_error(code: &str) -> Value {
+    json!({"id": "", "error": {"code": code, "message": "nope"}})
+}
+
+/// 查不到時沿用上次的更正:退回 herdr 的舊 session 會讓聊天來回跳。
+#[tokio::test]
+async fn a_failed_lookup_and_its_backoff_keep_the_last_correction() {
+    let fixture = Fixture::healthy().await;
+    assert_eq!(fixture.sessions().await, both(NEW));
+
+    fixture.herdr.set_reply("pane.process_info", herdr_error("invalid_request"));
+
+    assert_eq!(fixture.sessions().await, both(NEW), "查詢失敗");
+    assert_eq!(fixture.sessions().await, both(NEW), "退避期間");
+}
+
+#[tokio::test]
+async fn a_cached_correction_is_dropped_when_herdr_reports_another_session_in_the_pane() {
+    let fixture = Fixture::healthy().await;
+    assert_eq!(fixture.sessions().await, both(NEW));
+    fixture.herdr.set_reply("pane.process_info", herdr_error("invalid_request"));
+    let other = snapshot().to_string().replace(OLD, "00000000-0000-0000-0000-0000000000c9");
+
+    fixture.herdr.set_reply("session.snapshot", serde_json::from_str(&other).unwrap());
+
+    assert_eq!(fixture.sessions().await, both("00000000-0000-0000-0000-0000000000c9"));
+}
+
+/// 同一個 Pane 有兩個帶紀錄的 claude(例如它自己又叫起一個):取行程群組的帶頭者;帶頭者沒有紀錄又不只一個時不猜。
+#[tokio::test]
+async fn several_claude_processes_in_one_pane_resolve_to_the_group_leader() {
+    const SECOND: &str = "00000000-0000-0000-0000-0000000000c3";
+    let mut children = [
+        Command::new("sleep").arg("60").spawn().unwrap(),
+        Command::new("sleep").arg("60").spawn().unwrap(),
+    ];
+    let [first, second] = [children[0].id(), children[1].id()];
+    let own = std::process::id();
+    for (leader, expected) in [(own, NEW), (first, SECOND), (1, OLD)] {
+        let processes = json!({"id": "", "result": {"process_info": {
+            "foreground_process_group_id": leader, "foreground_processes": [{"pid": second}, {"pid": own}, {"pid": first}]
+        }}});
+        let fixture = Fixture::start(Some(&record().to_string()), true, false, Some(processes)).await;
+        for (pid, session) in [(first, SECOND), (second, "00000000-0000-0000-0000-0000000000c4")] {
+            let record = json!({"pid": pid, "sessionId": session, "kind": "interactive", "procStart": started(pid)});
+            std::fs::write(fixture.config.join("sessions").join(format!("{pid}.json")), record.to_string()).unwrap();
+            std::fs::write(fixture.config.join("projects").join(PROJECT).join(format!("{session}.jsonl")), "{}\n").unwrap();
+        }
+
+        assert_eq!(fixture.sessions().await, both(expected), "帶頭者 {leader}");
+    }
+    for child in &mut children {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+}
+
+/// `/branch` 本身 herdr 不發事件:主機定期讀快照時發現更正後的 session 變了,補送一次 app 認得的事件。
+#[tokio::test]
+async fn a_session_that_changes_is_announced_once_to_event_subscribers() {
+    let mut old = record();
+    old["sessionId"] = json!(OLD);
+    let fixture = Fixture::observed(&old.to_string()).await;
+    let mut client = fixture.client().await;
+    client
+        .request(json!({"type": "events.subscribe", "request_id": "r2", "stream_id": "s1",
+                        "subscriptions": [{"event": "pane.agent_detected"}, {"event": "workspace.closed"}]}))
+        .await;
+    fixture.snapshots_beyond(2).await;
+
+    std::fs::write(
+        fixture.config.join("sessions").join(format!("{}.json", std::process::id())),
+        record().to_string(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        client.receive().await,
+        json!({"type": "events.event", "stream_id": "s1", "event": "pane_agent_detected", "pane_id": "w1:p1"})
+    );
+    assert_eq!(fixture.sessions().await, both(NEW));
+    // 之後的比對不再重送:下一則收到的是 herdr 自己的事件。
+    fixture.snapshots_beyond(3).await;
+    fixture.herdr.push_event(json!({"event": "workspace_closed", "data": {"workspace_id": "w9"}}));
+    assert_eq!(client.receive().await["event"], "workspace_closed");
+}
+
+/// 等條件成立(最多約 5 秒)。
+async fn purrdr_test_wait(done: impl Fn() -> bool) -> bool {
+    for _ in 0..500 {
+        if done() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
 }

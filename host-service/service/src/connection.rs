@@ -1092,7 +1092,7 @@ struct ClientConnection {
     /// 事件串流識別碼 → 轉送 herdr 事件的 task。
     subscriptions: HashMap<String, JoinHandle<()>>,
     /// herdr 剛接受、等訂閱結果送出後才開始轉送的訂閱。
-    accepted_subscription: Option<(String, HerdrSubscription)>,
+    accepted_subscription: Option<AcceptedSubscription>,
     files: FileAccessEnvironment,
     /// 主機取檔：對話紀錄裡 Agent 寫出的路徑與版本快取(在 blocking 執行緒用)。
     file_cache: Arc<std::sync::Mutex<FileAccessCache>>,
@@ -1419,8 +1419,8 @@ impl ClientConnection {
             let _ = self.outbound.send(Outbound::Message(reply)).await;
         }
         // 訂閱結果送出後才開始轉送，事件不會比結果早到。
-        if let Some((stream_id, subscription)) = self.accepted_subscription.take() {
-            self.start_forwarding(stream_id, subscription);
+        if let Some(accepted) = self.accepted_subscription.take() {
+            self.start_forwarding(accepted);
         }
         self.request_streams.start_accepted();
         self.approval_streams.start_accepted();
@@ -2197,11 +2197,19 @@ impl ClientConnection {
                 None => json!({"type": subscription.event}),
             })
             .collect();
+        // 先開始收 session 改變,訂閱成立前後的那次才不會漏。
+        let session_changes = self.agent_state.session_changes();
+        let wanted = subscriptions.clone();
         let subscription = match self.herdr.subscribe(json!({"subscriptions": subscriptions})).await {
             Ok(subscription) => subscription,
             Err(failure) => return herdr_error(request.request_id, "events.subscribe", failure),
         };
-        self.accepted_subscription = Some((request.stream_id.clone(), subscription));
+        self.accepted_subscription = Some(AcceptedSubscription {
+            stream_id: request.stream_id.clone(),
+            subscription,
+            wanted,
+            session_changes,
+        });
         ServerMessage::EventsSubscribeResult(EventsSubscribeResult {
             request_id: request.request_id,
             stream_id: request.stream_id,
@@ -2210,7 +2218,13 @@ impl ClientConnection {
 
     /// 轉送 herdr 事件;herdr 結束訂閱時送 `events.ended`(失敗時帶錯誤碼)。
     /// app 跟不上而超過這個訂閱的待送上限時，丟掉待送的一般事件、以 events_lost 結束，app 重新訂閱並對帳。
-    fn start_forwarding(&mut self, stream_id: String, mut subscription: HerdrSubscription) {
+    fn start_forwarding(&mut self, accepted: AcceptedSubscription) {
+        let AcceptedSubscription {
+            stream_id,
+            mut subscription,
+            wanted,
+            mut session_changes,
+        } = accepted;
         let queue = self.subscription_queues.open();
         let forwarded_stream_id = stream_id.clone();
         let forwarding = tokio::spawn(async move {
@@ -2221,7 +2235,24 @@ impl ClientConnection {
                 herdr_code: None,
             };
             loop {
-                match subscription.next_event().await {
+                // 讀一行不能被中途取消:同一個 future 等到讀完,期間順便轉送 session 改變。
+                let next = subscription.next_event();
+                tokio::pin!(next);
+                let read = loop {
+                    tokio::select! {
+                        read = &mut next => break read,
+                        pane_id = next_session_change(&mut session_changes) => {
+                            if let Some(event) = session_changed_event(&wanted, &pane_id) {
+                                queue.offer(&ServerMessage::SubscribedEvent(SubscribedEvent {
+                                    stream_id: forwarded_stream_id.clone(),
+                                    event: event.to_owned(),
+                                    pane_id: Some(pane_id),
+                                }), false);
+                            }
+                        }
+                    }
+                };
+                match read {
                     Ok(Some(event)) => {
                         let forwarded = ServerMessage::SubscribedEvent(SubscribedEvent {
                             stream_id: forwarded_stream_id.clone(),
@@ -3370,6 +3401,43 @@ fn is_waiting_for_answer(event: &Value) -> bool {
         .as_str()
         .is_some_and(|name| name.replace('.', "_") == "pane_agent_status_changed");
     is_status_change && event["data"]["agent_status"] == "blocked"
+}
+
+/// 收下、等回應送出後開始轉送的事件訂閱。
+struct AcceptedSubscription {
+    stream_id: String,
+    subscription: HerdrSubscription,
+    /// app 訂了哪些(herdr 的訂閱物件)。
+    wanted: Vec<Value>,
+    session_changes: Option<tokio::sync::broadcast::Receiver<String>>,
+}
+
+/// 下一個 session 改變的 Pane;沒有來源時永遠等著。漏掉的略過(app 本來就定期重讀)。
+async fn next_session_change(changes: &mut Option<tokio::sync::broadcast::Receiver<String>>) -> String {
+    if let Some(receiver) = changes {
+        loop {
+            match receiver.recv().await {
+                Ok(pane_id) => return pane_id,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    }
+    std::future::pending().await
+}
+
+/// session 改變要補送哪個 herdr 事件:只用 app 訂過、舊版也認得的名稱(app 收到任何事件都重讀快照)。
+fn session_changed_event(wanted: &[Value], pane_id: &str) -> Option<&'static str> {
+    let asked = |kind: &str| {
+        wanted
+            .iter()
+            .any(|subscription| subscription["type"] == kind && subscription["pane_id"].as_str().is_none_or(|asked| asked == pane_id))
+    };
+    if asked("pane.agent_detected") {
+        Some("pane_agent_detected")
+    } else {
+        asked("pane.agent_status_changed").then_some("pane.agent_status_changed")
+    }
 }
 
 /// 佇列變更推給這條連線(跟不上而漏掉的就略過，app 可再 queue.list)。
