@@ -72,6 +72,10 @@ impl Host {
     }
 
     async fn start_with(&self, change: impl FnOnce(&mut HerdrSetupOptions)) -> TestHostService {
+        self.start_cli(self.cli(), change).await
+    }
+
+    async fn start_cli(&self, cli: HerdrCli, change: impl FnOnce(&mut HerdrSetupOptions)) -> TestHostService {
         let mut options = HerdrSetupOptions {
             systemd_run: false,
             installer: self.installer.clone(),
@@ -79,10 +83,9 @@ impl Host {
             ..HerdrSetupOptions::default()
         };
         change(&mut options);
-        start_service_with_herdr_setup(self.socket.clone(), self.cli(), options).await
+        start_service_with_herdr_setup(self.socket.clone(), cli, options).await
     }
 
-    #[cfg_attr(not(unix), allow(dead_code))]
     fn fetches(&self) -> usize {
         self.installer.fetches.load(Ordering::SeqCst)
     }
@@ -197,13 +200,16 @@ async fn a_herdr_check_that_hangs_does_not_delay_other_replies() {
     let gate = host.path("gate");
     let entered = host.path("entered");
     // `herdr --version` 在閘門打開前不結束(只有查狀態會執行它)。
-    host.put_herdr_executable(&format!(
+    let fake = format!(
         "#!/bin/sh\n[ -f '{gate}' ] && : > '{entered}'\nwhile [ -f '{gate}' ]; do sleep 0.02; done\n",
         gate = gate.display(),
         entered = entered.display(),
-    ));
+    );
+    host.put_herdr_executable(&fake);
     let service = host.start().await;
     let (mut client, _) = connect(&service).await;
+    // 成功過的 `--version` 記到檔案變了為止:改一下檔案,讓下一次查狀態重跑。
+    host.put_herdr_executable(&format!("{fake}# changed\n"));
     std::fs::write(&gate, "").unwrap();
 
     client.send(json!({"type": "agents.list", "request_id": "a1"})).await;
@@ -550,11 +556,159 @@ mod setup {
 
             let reply = failed_with(&host, |_| {}).await;
 
-            assert_eq!(reply["herdr_state"], "not_installed", "{content}: {reply}");
+            assert_eq!(reply["herdr_state"], "unknown", "{content}: {reply}");
             assert!(reply["detail"].as_str().unwrap().contains("left untouched"), "{reply}");
             assert_eq!(std::fs::read_to_string(host.herdr_path()).unwrap(), content);
             assert_eq!(host.fetches(), 0);
         }
+    }
+
+    /// 別處(例如 Homebrew)有一個判斷不了或跑不起來的 herdr:不是「確定沒裝」,不可再裝一份。
+    #[tokio::test]
+    async fn a_herdr_elsewhere_that_cannot_be_judged_is_unknown_and_nothing_is_installed() {
+        for (content, mode) in [
+            ("#!/nonexistent/interpreter\n", 0o755), // 開不起來(spawn 失敗)
+            ("#!/bin/sh\nkill -9 $$\n", 0o755),      // 被信號結束
+            ("#!/bin/sh\nexit 1\n", 0o755),
+            ("not executable", 0o644),
+        ] {
+            let host = Host::new();
+            script(&host, installs_fake_herdr());
+            let elsewhere = host.path("brew/bin/herdr");
+            std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+            std::fs::write(&elsewhere, content).unwrap();
+            std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(mode)).unwrap();
+            let search = HerdrSearch {
+                path: Some(elsewhere.parent().unwrap().to_str().unwrap().to_owned()),
+                home: Some(host.home.path().to_str().unwrap().to_owned()),
+                local_app_data: None,
+            };
+            let service = host.start_cli(HerdrCli::searching(search), |_| {}).await;
+            let (mut client, welcome) = connect(&service).await;
+            assert_eq!(welcome["herdr_state"], "unknown", "{content}: {welcome}");
+
+            setup(&mut client, "s1").await;
+            let reply = finished(&mut client).await;
+
+            assert_eq!(reply["phase"], "failed", "{content}: {reply}");
+            assert_eq!(host.fetches(), 0, "{content}");
+            assert!(!host.herdr_path().exists(), "{content}");
+        }
+    }
+
+    /// `--version` 不結束:判斷不了,不安裝,它開的子程序也一起收掉。
+    #[tokio::test]
+    async fn a_version_check_that_times_out_is_unknown_and_nothing_is_installed() {
+        let host = Host::new();
+        script(&host, installs_fake_herdr());
+        write_executable(
+            &host.path("brew/bin/herdr"),
+            "#!/bin/sh\nsleep 600 &\necho $! >> \"$(dirname \"$0\")/children\"\nwait\n",
+        );
+        let search = HerdrSearch {
+            path: Some(host.path("brew/bin").to_str().unwrap().to_owned()),
+            home: Some(host.home.path().to_str().unwrap().to_owned()),
+            local_app_data: None,
+        };
+        // 每個候選都不會結束,期限長短不影響結果。
+        let cli = HerdrCli::searching(search).with_probe_timeout(Duration::from_secs(1));
+        let service = host.start_cli(cli, |_| {}).await;
+        let (mut client, welcome) = connect(&service).await;
+        assert_eq!(welcome["herdr_state"], "unknown", "{welcome}");
+
+        setup(&mut client, "s1").await;
+        let reply = finished(&mut client).await;
+
+        assert_eq!(reply["phase"], "failed", "{reply}");
+        assert_eq!(host.fetches(), 0);
+        assert!(!host.herdr_path().exists());
+        assert_all_end(&std::fs::read_to_string(host.path("brew/bin/children")).unwrap()).await;
+    }
+
+    async fn assert_all_end(pids: &str) {
+        let alive = |pid: &str| {
+            std::process::Command::new("/bin/kill")
+                .args(["-0", pid])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(!pids.trim().is_empty());
+        for pid in pids.split_whitespace() {
+            // 上限只是卡死的保險。
+            for _ in 0..200 {
+                if !alive(pid) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let left_behind = alive(pid);
+            if left_behind {
+                let _ = std::process::Command::new("/bin/kill").args(["-9", pid]).status();
+            }
+            assert!(!left_behind, "{pid}");
+        }
+    }
+
+    /// 成功過的 `--version` 記到檔案變了為止;失敗每次重問。
+    #[tokio::test]
+    async fn the_version_check_is_remembered_until_the_file_changes() {
+        let counting = |exit: i32, note: &str| format!("#!/bin/sh\n# {note}\necho run >> \"$(dirname \"$0\")/runs\"\nexit {exit}\n");
+        for (exit, note, after_two, after_change) in [(0, "", 1, 2), (1, "", 2, 3)] {
+            let host = Host::new();
+            host.put_herdr_executable(&counting(exit, note));
+            let service = host.start().await;
+            let runs = || {
+                std::fs::read_to_string(host.herdr_path().with_file_name("runs"))
+                    .unwrap_or_default()
+                    .lines()
+                    .count()
+            };
+
+            connect(&service).await;
+            connect(&service).await;
+            assert_eq!(runs(), after_two, "exit {exit}");
+
+            host.put_herdr_executable(&counting(exit, "upgraded"));
+            connect(&service).await;
+            assert_eq!(runs(), after_change, "exit {exit}");
+        }
+    }
+
+    /// 登入 Shell 卡住:期限到了整組結束,沿用主機服務的 PATH 繼續啟動。
+    #[tokio::test]
+    async fn a_login_shell_that_hangs_is_ended_with_its_children() {
+        let host = Host::new();
+        host.put_herdr_executable(RECORDS_PATH);
+        let shell = login_shell(&host, "sleep 600 &\necho $! > \"$HOME/background\"\nwait\n");
+        let service = host
+            .start_with(|options| {
+                options.login_shell = Some(shell);
+                options.login_timeout = Duration::from_secs(1);
+            })
+            .await;
+        let (mut client, _) = connect(&service).await;
+
+        setup(&mut client, "s1").await;
+        wait_for_file(&host.path("server-started")).await;
+
+        assert_all_end(&std::fs::read_to_string(host.path("background")).unwrap()).await;
+    }
+
+    /// 登入 Shell 的背景子程序佔住 stdout:不等它,也不留下它。
+    #[tokio::test]
+    async fn a_background_child_of_the_login_shell_is_not_left_behind() {
+        let host = Host::new();
+        host.put_herdr_executable(RECORDS_PATH);
+        let shell = login_shell(&host, "sleep 600 &\necho $! > \"$HOME/background\"\nprintf 'PATH=/from/profile\\0'\n");
+        let service = host.start_with(|options| options.login_shell = Some(shell)).await;
+        let (mut client, _) = connect(&service).await;
+
+        setup(&mut client, "s1").await;
+        let path = wait_for_file(&host.path("server-started")).await;
+        assert_all_end(&std::fs::read_to_string(host.path("background")).unwrap()).await;
+        assert_eq!(path.trim(), "/from/profile");
     }
 
     /// 整台主機同時只有一份:別的程序拿著鎖時不執行,放開就能再按。
@@ -735,5 +889,105 @@ mod setup {
         let reply = setup(&mut waiting, "s2").await;
         assert_eq!(reply["code"], "device_pending_approval", "{reply}");
         assert_eq!(host.fetches(), 0);
+    }
+}
+
+/// Windows 的中斷安裝(只在 windows-2025 runner 上跑):假的 `install.ps1` 照官方位置放檔。
+#[cfg(windows)]
+mod windows_setup {
+    use super::*;
+
+    async fn finished(client: &mut TestClient) -> Value {
+        // 上限只是卡死的保險。
+        for _ in 0..3000 {
+            client.send(json!({"type": "herdr.setup.status", "request_id": "q"})).await;
+            let reply = client.receive().await;
+            if !["installing", "starting"].contains(&reply["phase"].as_str().unwrap()) {
+                return reply;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("setup never finished");
+    }
+
+    async fn setup(service: &TestHostService) -> Value {
+        let (mut client, _) = connect(service).await;
+        client.send(json!({"type": "herdr.setup", "request_id": "s1"})).await;
+        client.receive().await;
+        let reply = finished(&mut client).await;
+        assert_eq!(reply["phase"], "failed", "假的 herdr 起不了伺服器: {reply}");
+        reply
+    }
+
+    fn marker(host: &Host) -> PathBuf {
+        host.path(".purrdr/herdr-setup.installing")
+    }
+
+    fn put(path: &Path, content: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
+    /// 放一個能執行的 herdr.exe(主機服務自己)到官方位置。
+    fn installs(host: &Host) {
+        let script = format!(
+            "$bin = Join-Path $env:HOME 'Programs\\Herdr\\bin'\nNew-Item -ItemType Directory -Force -Path $bin | Out-Null\nCopy-Item -Force -LiteralPath '{}' -Destination (Join-Path $bin 'herdr.exe')\n",
+            env!("CARGO_BIN_EXE_purrdr-host-service")
+        );
+        *host.installer.script.lock().unwrap() = Ok(script);
+    }
+
+    #[tokio::test]
+    async fn our_interrupted_install_is_run_again() {
+        let host = Host::new();
+        installs(&host);
+        put(&host.herdr_path(), "half");
+        put(&marker(&host), "");
+        let service = host.start().await;
+        let (_, welcome) = connect(&service).await;
+        assert_eq!(welcome["herdr_state"], "not_installed", "{welcome}");
+
+        let reply = setup(&service).await;
+
+        assert_eq!(host.fetches(), 1);
+        assert_eq!(reply["failure"], "start_failed", "{reply}");
+        assert!(std::fs::metadata(host.herdr_path()).unwrap().len() > 4);
+        assert!(!marker(&host).exists());
+    }
+
+    #[tokio::test]
+    async fn a_broken_herdr_without_our_marker_is_left_untouched() {
+        let host = Host::new();
+        installs(&host);
+        put(&host.herdr_path(), "half");
+        let service = host.start().await;
+        let (_, welcome) = connect(&service).await;
+        assert_eq!(welcome["herdr_state"], "unknown", "{welcome}");
+
+        setup(&service).await;
+
+        assert_eq!(host.fetches(), 0);
+        assert_eq!(std::fs::read_to_string(host.herdr_path()).unwrap(), "half");
+    }
+
+    #[tokio::test]
+    async fn after_a_failed_installer_the_marker_stays_only_with_a_broken_file() {
+        for (leaves, kept) in [("", false), ("half", true)] {
+            let host = Host::new();
+            let target = host.herdr_path().display().to_string();
+            let write = match leaves {
+                "" => String::new(),
+                content => format!(
+                    "New-Item -ItemType Directory -Force -Path (Split-Path '{target}') | Out-Null\nSet-Content -NoNewline -LiteralPath '{target}' -Value '{content}'\n"
+                ),
+            };
+            *host.installer.script.lock().unwrap() = Ok(format!("{write}exit 1\n"));
+            let service = host.start().await;
+
+            setup(&service).await;
+
+            assert_eq!(host.fetches(), 1);
+            assert_eq!(marker(&host).exists(), kept, "{leaves:?}");
+        }
     }
 }

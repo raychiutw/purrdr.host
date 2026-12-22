@@ -401,7 +401,7 @@ impl Drop for RunningHostService {
 }
 
 /// 綁定 127.0.0.1 並開始接受連線。
-pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostService> {
+pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHostService> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", config.port)).await?;
     let local_addr = listener.local_addr()?;
     let log = service_log::ServiceLog::under(&config.state_directory);
@@ -423,6 +423,7 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
         .with_codex_control_socket(codex_live::control_socket(&transcript::codex_home(&config.transcripts)))
         .with_claude_sessions(config.transcripts.clone())
         .with_work_signal(config.work_signal.clone());
+    config.herdr_cli = config.herdr_cli.with_interrupted_install(herdr_setup::interrupted_install(&config.herdr_setup));
     let push = push_plugin::PushPlugin::new(config.herdr_cli.clone(), config.transcripts.home.clone()).with_observer(config.observer.is_some());
     // 主機服務直接送 blocked／done 與維護 lease(raychiutw/purrdr.host#48):需要觀察者與家目錄。
     let plugin_updater = push.updater();

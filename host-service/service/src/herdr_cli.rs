@@ -1,6 +1,9 @@
 //! herdr CLI:Pane 終端機以子行程執行 `herdr terminal session control`(ADR-0010 唯一會執行的 herdr CLI)。
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 use crate::herdr_socket::Platform;
 
@@ -8,6 +11,8 @@ use crate::herdr_socket::Platform;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Candidates {
     pub files: Vec<PathBuf>,
+    /// 叫 herdr 但沒有執行權限的檔案:不能執行,也不能當成「確定沒裝」。
+    pub unrunnable: Vec<PathBuf>,
     /// 有查不了的位置(沒有權限、不知道家目錄):沒有檔案不代表沒裝。
     pub unknown: bool,
 }
@@ -17,6 +22,7 @@ impl Candidates {
     fn add(&mut self, candidate: PathBuf) {
         match std::fs::metadata(&candidate) {
             Ok(metadata) if metadata.is_file() && is_executable(&metadata) => self.files.push(candidate),
+            Ok(metadata) if metadata.is_file() => self.unrunnable.push(candidate),
             Ok(_) => {}
             Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {}
             Err(_) => self.unknown = true,
@@ -35,15 +41,6 @@ fn is_executable(metadata: &std::fs::Metadata) -> bool {
         let _ = metadata;
         true
     }
-}
-
-/// 找能執行的 herdr 的結果。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Located {
-    Found(PathBuf),
-    Missing,
-    /// 查不了:不可當成沒安裝。
-    Unknown,
 }
 
 /// 找 herdr 執行檔的位置。
@@ -107,12 +104,75 @@ impl HerdrSearch {
             Platform::Unix => self.home.is_none(),
             Platform::Windows => self.local_app_data.is_none(),
         };
-        let mut found = Candidates { files: Vec::new(), unknown };
+        let mut found = Candidates {
+            unknown,
+            ..Candidates::default()
+        };
         for candidate in path_directories.chain(install_directories).map(|directory| directory.join(name)) {
             found.add(candidate);
         }
         found
     }
+}
+
+/// 檔案識別:沒變就不必再問一次 `--version`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileIdentity {
+    size: u64,
+    modified: Option<SystemTime>,
+    inode: (u64, u64),
+}
+
+impl FileIdentity {
+    /// 跟著符號連結看到實際執行的檔案;讀不到時回 None(不記、也不沿用)。
+    pub(crate) fn of(path: &Path) -> Option<FileIdentity> {
+        let metadata = std::fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        let inode = {
+            use std::os::unix::fs::MetadataExt;
+            (metadata.dev(), metadata.ino())
+        };
+        #[cfg(not(unix))]
+        let inode = (0, 0);
+        Some(FileIdentity {
+            size: metadata.len(),
+            modified: metadata.modified().ok(),
+            inode,
+        })
+    }
+}
+
+/// `--version` 的期限與成功過的檔案(所有 [`HerdrCli`] 複本共用)。失敗與逾時不記。
+#[derive(Debug)]
+pub(crate) struct Probes {
+    pub(crate) timeout: Duration,
+    ran: Mutex<HashMap<PathBuf, FileIdentity>>,
+}
+
+impl Probes {
+    fn new(timeout: Duration) -> Arc<Probes> {
+        Arc::new(Probes {
+            timeout,
+            ran: Mutex::default(),
+        })
+    }
+
+    pub(crate) fn ran(&self, program: &Path, identity: FileIdentity) -> bool {
+        self.ran.lock().unwrap().get(program) == Some(&identity)
+    }
+
+    pub(crate) fn record(&self, program: &Path, identity: FileIdentity) {
+        self.ran.lock().unwrap().insert(program.to_owned(), identity);
+    }
+}
+
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 代為安裝裝到一半的記號與它要裝的位置:記號還在時,那個位置上壞掉的 herdr 是我們的,可以重裝。
+#[derive(Debug, Clone)]
+pub struct InterruptedInstall {
+    pub marker: PathBuf,
+    pub target: PathBuf,
 }
 
 /// 執行 herdr CLI 的方式。
@@ -125,6 +185,8 @@ pub struct HerdrCli {
     session: Option<String>,
     /// 查找位置;None 依主機服務的環境。
     search: Option<HerdrSearch>,
+    probes: Arc<Probes>,
+    interrupted_install: Option<InterruptedInstall>,
 }
 
 impl HerdrCli {
@@ -135,6 +197,8 @@ impl HerdrCli {
             program_arguments: Vec::new(),
             session: session.filter(|name| !name.is_empty()).map(str::to_owned),
             search: None,
+            probes: Probes::new(PROBE_TIMEOUT),
+            interrupted_install: None,
         }
     }
 
@@ -145,6 +209,8 @@ impl HerdrCli {
             program_arguments: Vec::new(),
             session: None,
             search: Some(search),
+            probes: Probes::new(PROBE_TIMEOUT),
+            interrupted_install: None,
         }
     }
 
@@ -155,7 +221,32 @@ impl HerdrCli {
             program_arguments,
             session: None,
             search: None,
+            probes: Probes::new(PROBE_TIMEOUT),
+            interrupted_install: None,
         }
+    }
+
+    /// `--version` 的期限(測試縮短)。
+    pub fn with_probe_timeout(mut self, timeout: Duration) -> Self {
+        self.probes = Probes::new(timeout);
+        self
+    }
+
+    pub fn with_interrupted_install(mut self, interrupted_install: Option<InterruptedInstall>) -> Self {
+        self.interrupted_install = interrupted_install;
+        self
+    }
+
+    pub(crate) fn probes(&self) -> &Probes {
+        &self.probes
+    }
+
+    /// `program` 是不是我們裝到一半的那個;回傳記號。
+    pub(crate) fn interrupted_marker(&self, program: &Path) -> Option<&Path> {
+        let install = self.interrupted_install.as_ref().filter(|install| install.marker.is_file())?;
+        // PATH 上的寫法可能是另一種大小寫或經過 junction。
+        let same = program == install.target || matches!((std::fs::canonicalize(program), std::fs::canonicalize(&install.target)), (Ok(a), Ok(b)) if a == b);
+        same.then_some(install.marker.as_path())
     }
 
     /// 指定 herdr session(`--session`)。

@@ -51,7 +51,8 @@ cargo run -p protocol-codegen        # 改了 protocol/host-service.schema.json 
 - herdr 能不能用只在 `herdr_setup::readiness` 判斷(握手、錯誤的 `herdr_state`、`herdr.setup`、`purrdr status` 共用),不要另寫一份。
 - `hello` 沒帶 `accepts_herdr_state` 的 app,回應必須與以前相同。
 - 送出迴圈不可等 herdr(或任何外部程序);回應要附的東西在產生回應那一端(`Outbox`)附上。
-- 「已安裝」是能執行(`--version` 成功),不是檔案存在;假 herdr 腳本要處理 `--version`。安裝位置上不是我們放的檔案絕不覆蓋、刪除。
+- 「已安裝」是能執行(`--version` 成功),不是檔案存在;假 herdr 腳本要處理 `--version`(成功的結果會記到檔案變了為止)。只有確定沒裝或我們中斷的安裝才可安裝(`herdr_setup::decide`);其餘判斷不了一律 `unknown`。安裝位置上不是我們放的檔案絕不覆蓋、刪除。
+- 測試的假 herdr 腳本不可寫 `$HOME`(`--version` 繼承測試行程的真家目錄),用 `$(dirname "$0")`。
 - 安裝程式只有 `OfficialInstaller` 的兩個固定網址;測試用 `HerdrSetupOptions.installer` 換假腳本(整合測試預設一律不下載)。
 - **實機驗證真安裝程式**:只能用暫存 `HOME` 加具名 session(`--session`)跑暫時的主機服務,做完 `herdr --session <名> server stop`。
   絕不對真正的家目錄或預設 session 測。主機服務的 herdr 搜尋包含 `/opt/homebrew/bin`,本機裝過 herdr 時啟動的是那一份。
