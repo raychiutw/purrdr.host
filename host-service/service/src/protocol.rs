@@ -5433,13 +5433,13 @@ pub enum HerdrSetupFailure {
     Unrecognized,
 }
 
-/// 讓 herdr 可用(寫入類,唯讀裝置被拒;welcome.features 有 herdr_setup 才能用;raychiutw/purrdr.host#432、ADR-0040):沒安裝就執行 herdr 官方安裝程式(固定網址,不收任何參數)再啟動,沒啟動只啟動,已經可用直接回 done;已安裝時絕不重裝。同一時間只跑一個,重複要求接到同一個進度。回覆是目前進度,工作在背景繼續(app 斷線也一樣),之後用 herdr.setup.status 查。
+/// 讓 herdr 可用(寫入類,唯讀裝置被拒;welcome.features 有 herdr_setup 才能用;raychiutw/purrdr.host#432、ADR-0040):沒安裝就執行 herdr 官方安裝程式(固定網址,不收任何參數)再啟動,沒啟動只啟動,已經可用直接回 done;已安裝時絕不重裝。同一時間只跑一個,重複要求接到同一個進度。回覆是目前進度,工作在背景繼續(app 斷線也一樣),之後用 herdr.setup.status 查。整台主機同時只有一份;另一份還在跑時回 failed(other)。失敗後幾秒內重複要求回同一個結果,不重跑。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HerdrSetup {
     pub request_id: String,
 }
 
-/// 查 herdr.setup 的進度與結果(唯讀,唯讀裝置也可用)。
+/// 查 herdr.setup 的進度與結果(唯讀,唯讀裝置也可用)。herdr_state 是回覆當下查的(使用者自己在電腦上啟動 herdr 也看得到);變成 ready 之後,同一條連線的 agents.list、events.subscribe 等直接可用,不必重連(先前被拒的訂閱要重送)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HerdrSetupStatus {
     pub request_id: String,
@@ -5454,7 +5454,7 @@ pub struct HerdrSetupResult {
     /// phase 是 failed 時的原因。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<HerdrSetupFailure>,
-    /// phase 是 failed 時安裝程式或 herdr 的原始輸出(只留結尾),給「詳細資訊」用,不保證格式。
+    /// phase 是 failed 時安裝程式或 herdr 的輸出(只留結尾、去掉控制字元、家目錄寫成 ~),給「詳細資訊」用,不保證格式;唯讀裝置不給。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
@@ -5468,7 +5468,7 @@ pub struct HerdrSetupStatusResult {
     /// phase 是 failed 時的原因。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<HerdrSetupFailure>,
-    /// phase 是 failed 時安裝程式或 herdr 的原始輸出(只留結尾),給「詳細資訊」用,不保證格式。
+    /// phase 是 failed 時安裝程式或 herdr 的輸出(只留結尾、去掉控制字元、家目錄寫成 ~),給「詳細資訊」用,不保證格式;唯讀裝置不給。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }

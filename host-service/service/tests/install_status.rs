@@ -62,7 +62,8 @@ async fn status_after_install_reports_autostart_and_no_tailscale_serve_on_every_
     for platform in PLATFORMS {
         let host = TestHost::new(platform);
         let port = reserved_port();
-        let executable = std::env::current_exe().unwrap();
+        // 能執行(`--version` 成功)的檔案才算裝了 herdr。
+        let executable = env!("CARGO_BIN_EXE_purrdr-host-service").into();
         let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0)).with_herdr_cli(HerdrCli::at_path(executable, Vec::new()));
         installer.install(&host.options(port)).unwrap();
 
@@ -221,7 +222,8 @@ async fn status_tells_whether_herdr_is_installed() {
     let cli = HerdrCli::at_path(directory.path().join(name), Vec::new());
     for (installed, expected, line) in [(false, "NotInstalled", "herdr: not installed"), (true, "NotRunning", "herdr: not running")] {
         if installed {
-            std::fs::write(directory.path().join(name), "").unwrap();
+            // 能執行(`--version` 成功)才算裝了。
+            std::fs::copy(env!("CARGO_BIN_EXE_purrdr-host-service"), directory.path().join(name)).unwrap();
         }
         let host = TestHost::new(platform);
         let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0)).with_herdr_cli(cli.clone());

@@ -1225,3 +1225,16 @@ fn the_cached_latest_version_is_per_channel() {
     assert_eq!(source.latest_version(Channel::Beta), Ok(version("0.22.0-beta.1")));
     assert_eq!(server.requests().iter().filter(|path| *path == "/releases").count(), 1, "beta 第二次用快取");
 }
+
+/// 正在安裝或啟動 herdr 也算忙碌:換版重啟會結束安裝程式。
+#[test]
+fn a_herdr_setup_in_progress_defers_the_automatic_update() {
+    let home = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+    let mut agents = HerdrAgentActivity::new(unique_socket(), runtime.handle().clone()).with_setup_home(Some(home.path().to_owned()));
+    let held = purrdr_host_service::herdr_setup::SetupLock::try_acquire(home.path()).unwrap().unwrap();
+
+    assert!(agents.has_working_agent());
+    drop(held);
+    assert!(!agents.has_working_agent());
+}

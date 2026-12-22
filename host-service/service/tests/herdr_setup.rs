@@ -88,6 +88,12 @@ impl Host {
     }
 
     fn put_herdr_executable(&self, content: &str) {
+        // Windows 只能放真的執行檔;主機服務自己的 `--version` 會成功。
+        if cfg!(windows) {
+            std::fs::create_dir_all(self.herdr_path().parent().unwrap()).unwrap();
+            std::fs::copy(env!("CARGO_BIN_EXE_purrdr-host-service"), self.herdr_path()).unwrap();
+            return;
+        }
         write_executable(&self.herdr_path(), content);
     }
 
@@ -174,27 +180,70 @@ async fn a_herdr_that_accepts_connections_but_does_not_answer_is_unknown() {
     let host = Host::new();
     let service = host.start().await;
     // 沒有 ping 的回應:收到後直接關閉連線。
-    let _herdr = FakeHerdr::start_at(host.socket.clone(), Vec::new()).await;
+    let herdr = FakeHerdr::start_at(host.socket.clone(), Vec::new()).await;
 
     let (_, welcome) = connect(&service).await;
 
     assert_eq!(welcome["herdr_state"], "unknown", "{welcome}");
+    // 只問一次:卡住的 herdr 每問一次要等到逾時。
+    assert_eq!(herdr.count("ping"), 1);
+}
+
+/// 送出迴圈不等 herdr:查狀態卡住時,同一條連線的其他回應照常送出。
+#[cfg(unix)]
+#[tokio::test]
+async fn a_herdr_check_that_hangs_does_not_delay_other_replies() {
+    let host = Host::new();
+    let gate = host.path("gate");
+    let entered = host.path("entered");
+    // `herdr --version` 在閘門打開前不結束(只有查狀態會執行它)。
+    host.put_herdr_executable(&format!(
+        "#!/bin/sh\n[ -f '{gate}' ] && : > '{entered}'\nwhile [ -f '{gate}' ]; do sleep 0.02; done\n",
+        gate = gate.display(),
+        entered = entered.display(),
+    ));
+    let service = host.start().await;
+    let (mut client, _) = connect(&service).await;
+    std::fs::write(&gate, "").unwrap();
+
+    client.send(json!({"type": "agents.list", "request_id": "a1"})).await;
+    // 上限只是卡死的保險。
+    for _ in 0..3000 {
+        if entered.is_file() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(entered.is_file(), "沒有開始查狀態");
+    client.send(json!({"type": "devices.list", "request_id": "d1"})).await;
+    let first = client.receive_within(Duration::from_secs(30)).await;
+    assert_eq!(first["request_id"], "d1", "{first}");
+
+    std::fs::remove_file(&gate).unwrap();
+    let agents = client.receive().await;
+    assert_eq!(agents["code"], "herdr_unavailable", "{agents}");
+    assert_eq!(agents["herdr_state"], "not_running", "{agents}");
 }
 
 #[cfg(unix)]
 mod setup {
     use super::*;
+    use purrdr_host_service::herdr_setup::{Clock, SetupLock};
     use std::os::unix::fs::PermissionsExt;
-    use std::time::SystemTime;
+    use std::time::{Instant, SystemTime};
 
     /// 假的 herdr:`server` 記下參數與環境後結束(像背景化的伺服器)。
-    const FAKE_HERDR: &str = "#!/bin/sh\necho \"$* HOME=$HOME\" >> \"$HOME/server-started\"\n";
+    const FAKE_HERDR: &str = "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\necho \"$* HOME=$HOME\" >> \"$HOME/server-started\"\n";
 
-    /// 假的安裝程式:把假 herdr 放到官方安裝位置。
-    fn installs_fake_herdr() -> String {
+    /// 假的安裝程式:像官方腳本一樣裝到 `HERDR_INSTALL_DIR`。
+    fn installs(herdr: &str) -> String {
         format!(
-            "#!/bin/sh\nmkdir -p \"$HOME/.local/bin\"\ncat > \"$HOME/.local/bin/herdr\" <<'HERDR'\n{FAKE_HERDR}HERDR\nchmod 755 \"$HOME/.local/bin/herdr\"\n"
+            "#!/bin/sh\ndir=\"${{HERDR_INSTALL_DIR:-$HOME/.local/bin}}\"\nmkdir -p \"$dir\"\ncat > \"$dir/herdr\" <<'HERDR'\n{herdr}HERDR\nchmod 755 \"$dir/herdr\"\n"
         )
+    }
+
+    fn installs_fake_herdr() -> String {
+        installs(FAKE_HERDR)
     }
 
     fn script(host: &Host, script: impl Into<String>) {
@@ -385,7 +434,10 @@ mod setup {
     #[tokio::test]
     async fn a_server_that_exits_or_never_answers_fails_to_start() {
         for (herdr, start_timeout) in [
-            ("#!/bin/sh\necho 'config is broken' >&2\nexit 1\n", Duration::from_secs(60)),
+            (
+                "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\necho 'config is broken' >&2\nexit 1\n",
+                Duration::from_secs(60),
+            ),
             (FAKE_HERDR, Duration::from_millis(300)),
         ] {
             let host = Host::new();
@@ -417,22 +469,227 @@ mod setup {
     async fn an_unreadable_location_is_unknown_and_nothing_is_installed() {
         let host = Host::new();
         script(&host, installs_fake_herdr());
+        // 繞圈的符號連結:不是「不存在」,root 也查不了。
         let directory = host.herdr_path().parent().unwrap().to_owned();
-        std::fs::create_dir_all(&directory).unwrap();
-        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o000)).unwrap();
-        // root 不受權限限制,這個情境造不出來。
-        if std::fs::metadata(host.herdr_path()).is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied) {
-            let service = host.start().await;
-            let (mut client, welcome) = connect(&service).await;
-            assert_eq!(welcome["herdr_state"], "unknown", "{welcome}");
+        std::fs::create_dir_all(directory.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&directory, &directory).unwrap();
+        let service = host.start().await;
+        let (mut client, welcome) = connect(&service).await;
+        assert_eq!(welcome["herdr_state"], "unknown", "{welcome}");
 
-            setup(&mut client, "s1").await;
-            let reply = finished(&mut client).await;
+        setup(&mut client, "s1").await;
+        let reply = finished(&mut client).await;
 
-            assert_eq!(reply["phase"], "failed", "{reply}");
+        assert_eq!(reply["phase"], "failed", "{reply}");
+        assert_eq!(host.fetches(), 0);
+    }
+
+    /// 安裝位置旁沒有我們留下的暫存資料夾。
+    fn leftovers(host: &Host) -> Vec<String> {
+        std::fs::read_dir(host.herdr_path().parent().unwrap())
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .filter(|name| name != "herdr")
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// 安裝中途被殺不留半套,再按一次就好。
+    #[tokio::test]
+    async fn an_interrupted_install_leaves_nothing_and_can_be_retried() {
+        let host = Host::new();
+        script(&host, "#!/bin/sh\nprintf '#!/bin/sh' > \"$HERDR_INSTALL_DIR/herdr\"\nkill -9 $$\n");
+        // 上一次服務被結束時留下的暫存資料夾。
+        let stale = host.herdr_path().parent().unwrap().join(".purrdr-herdr-staging-old");
+        std::fs::create_dir_all(&stale).unwrap();
+        let service = host.start_with(|options| options.retry_interval = Duration::ZERO).await;
+        let (mut client, _) = connect(&service).await;
+
+        setup(&mut client, "s1").await;
+        let reply = finished(&mut client).await;
+
+        assert_eq!(reply["phase"], "failed", "{reply}");
+        assert_eq!(reply["herdr_state"], "not_installed", "{reply}");
+        assert!(!host.herdr_path().exists());
+        assert_eq!(leftovers(&host), Vec::<String>::new());
+
+        script(&host, installs_fake_herdr());
+        setup(&mut client, "s2").await;
+        wait_for_file(&host.path("server-started")).await;
+        let _herdr = host.start_herdr().await;
+        assert_eq!(finished(&mut client).await["phase"], "done");
+        assert_eq!(leftovers(&host), Vec::<String>::new());
+    }
+
+    /// 裝出來的東西不能執行就不放到正式位置。
+    #[tokio::test]
+    async fn an_install_that_does_not_run_is_not_published() {
+        let host = Host::new();
+        script(&host, installs("#!/bin/sh\nexit 9\n"));
+
+        let reply = failed_with(&host, |_| {}).await;
+
+        assert_eq!(reply["failure"], "other", "{reply}");
+        assert_eq!(reply["herdr_state"], "not_installed");
+        assert!(!host.herdr_path().exists());
+        assert_eq!(leftovers(&host), Vec::<String>::new());
+    }
+
+    /// 別人放在安裝位置、不能執行的檔案:不算已安裝,也不覆蓋、不刪除。
+    #[tokio::test]
+    async fn a_broken_herdr_that_we_did_not_install_is_left_untouched() {
+        for (content, mode) in [("half", 0o644), ("#!/bin/sh\nexit 1\n", 0o755)] {
+            let host = Host::new();
+            script(&host, installs_fake_herdr());
+            std::fs::create_dir_all(host.herdr_path().parent().unwrap()).unwrap();
+            std::fs::write(host.herdr_path(), content).unwrap();
+            std::fs::set_permissions(host.herdr_path(), std::fs::Permissions::from_mode(mode)).unwrap();
+
+            let reply = failed_with(&host, |_| {}).await;
+
+            assert_eq!(reply["herdr_state"], "not_installed", "{content}: {reply}");
+            assert!(reply["detail"].as_str().unwrap().contains("left untouched"), "{reply}");
+            assert_eq!(std::fs::read_to_string(host.herdr_path()).unwrap(), content);
             assert_eq!(host.fetches(), 0);
         }
-        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// 整台主機同時只有一份:別的程序拿著鎖時不執行,放開就能再按。
+    #[tokio::test]
+    async fn only_one_setup_runs_on_the_computer() {
+        let host = Host::new();
+        script(&host, installs_fake_herdr());
+        let held = SetupLock::try_acquire(host.home.path()).unwrap().unwrap();
+        let service = host.start().await;
+        let (mut client, _) = connect(&service).await;
+
+        let busy = setup(&mut client, "s1").await;
+
+        assert_eq!(busy["phase"], "failed", "{busy}");
+        assert_eq!(busy["failure"], "other");
+        assert!(busy["detail"].as_str().unwrap().contains("still running"), "{busy}");
+        assert_eq!(host.fetches(), 0);
+
+        drop(held);
+        assert_eq!(setup(&mut client, "s2").await["phase"], "installing");
+    }
+
+    #[tokio::test]
+    async fn a_failed_setup_is_not_rerun_until_the_interval_has_passed() {
+        let host = Host::new();
+        *host.installer.script.lock().unwrap() = Err(FetchError::Network("dns".into()));
+        let start = Instant::now();
+        let elapsed = Arc::new(Mutex::new(Duration::ZERO));
+        let clock = elapsed.clone();
+        let service = host
+            .start_with(|options| {
+                options.retry_interval = Duration::from_secs(10);
+                options.clock = Clock(Arc::new(move || start + *clock.lock().unwrap()));
+            })
+            .await;
+        let (mut client, _) = connect(&service).await;
+        setup(&mut client, "s1").await;
+        finished(&mut client).await;
+
+        *elapsed.lock().unwrap() = Duration::from_secs(9);
+        let early = setup(&mut client, "s2").await;
+        assert_eq!(early["phase"], "failed", "{early}");
+        assert_eq!(early["failure"], "network");
+        assert_eq!(host.fetches(), 1);
+
+        *elapsed.lock().unwrap() = Duration::from_secs(10);
+        assert_eq!(setup(&mut client, "s3").await["phase"], "installing");
+        finished(&mut client).await;
+        assert_eq!(host.fetches(), 2);
+    }
+
+    /// 安裝程式的輸出:遮掉家目錄;唯讀裝置看不到。
+    #[tokio::test]
+    async fn read_only_devices_get_no_installer_output() {
+        let host = Host::new();
+        script(&host, "#!/bin/sh\necho \"cannot write $HOME/.local/bin\" >&2\nexit 1\n");
+        let service = host.start().await;
+        let (mut client, _) = connect(&service).await;
+        setup(&mut client, "s1").await;
+        let reply = finished(&mut client).await;
+        let detail = reply["detail"].as_str().unwrap();
+        assert!(detail.contains("cannot write ~/.local/bin"), "{reply}");
+
+        let read_only = service.pair_device("唯讀手機", true);
+        let mut watcher = TestClient::connect_with_token(&service, Some(&read_only.device_token)).await;
+        watcher.request(hello(true)).await;
+        let seen = status(&mut watcher).await;
+
+        assert_eq!(seen["phase"], "failed", "{seen}");
+        assert!(seen.get("detail").is_none(), "{seen}");
+    }
+
+    /// herdr 好了之後,同一條連線直接能用,不必重連;使用者自己啟動的也查得到。
+    #[tokio::test]
+    async fn the_same_connection_works_once_herdr_is_up() {
+        let host = Host::new();
+        let service = host.start().await;
+        let (mut client, welcome) = connect(&service).await;
+        assert_eq!(welcome["herdr_state"], "not_installed");
+        let early = client.request(json!({"type": "agents.list", "request_id": "a0"})).await;
+        assert_eq!(early["code"], "herdr_unavailable", "{early}");
+        let subscribe = json!({"type": "events.subscribe", "request_id": "e0", "stream_id": "s0", "subscriptions": [{"event": "workspace.created"}]});
+        let refused = client.request(subscribe.clone()).await;
+        assert_eq!(refused["code"], "herdr_unavailable", "{refused}");
+
+        // 使用者自己在電腦上裝好並啟動。
+        host.put_herdr_executable(FAKE_HERDR);
+        let _herdr = FakeHerdr::start_at(
+            host.socket.clone(),
+            vec![
+                ("ping", recorded("ping.ndjson"), Duration::ZERO),
+                ("session.snapshot", recorded("session.snapshot.ndjson"), Duration::ZERO),
+                ("events.subscribe", recorded("events.subscribe.started.ndjson"), Duration::ZERO),
+            ],
+        )
+        .await;
+
+        assert_eq!(status(&mut client).await["herdr_state"], "ready");
+        let agents = client.request(json!({"type": "agents.list", "request_id": "a1"})).await;
+        assert_eq!(agents["type"], "agents.list.result", "{agents}");
+        let subscribed = client.request(subscribe).await;
+        assert_eq!(subscribed["type"], "events.subscribe.result", "{subscribed}");
+    }
+
+    /// 假的登入 Shell:忽略參數,印 profile 的招呼與環境。
+    fn login_shell(host: &Host, body: &str) -> PathBuf {
+        let path = host.path("login-shell");
+        write_executable(&path, &format!("#!/bin/sh\n{body}\n"));
+        path
+    }
+
+    const RECORDS_PATH: &str = "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\necho \"$PATH\" > \"$HOME/server-started\"\n";
+
+    #[tokio::test]
+    async fn the_server_gets_the_login_shell_path() {
+        for (body, expected) in [
+            (
+                "echo welcome; printf 'PATH=/from/login:/usr/bin:/bin\\0HOME=/x\\0'",
+                Some("/from/login:/usr/bin:/bin"),
+            ),
+            // 取不到就沿用主機服務的。
+            ("exit 1", None),
+        ] {
+            let host = Host::new();
+            host.put_herdr_executable(RECORDS_PATH);
+            let shell = login_shell(&host, body);
+            let service = host.start_with(|options| options.login_shell = Some(shell)).await;
+            let (mut client, _) = connect(&service).await;
+
+            setup(&mut client, "s1").await;
+
+            let path = wait_for_file(&host.path("server-started")).await;
+            let own = std::env::var("PATH").unwrap();
+            assert_eq!(path.trim_end(), expected.unwrap_or(&own), "{body}");
+        }
     }
 
     /// 訊息裡多帶的網址、指令、路徑、參數都不採用。

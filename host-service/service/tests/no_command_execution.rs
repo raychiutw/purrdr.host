@@ -371,8 +371,14 @@ fn herdr_setup_only_runs_the_official_installer_and_the_herdr_server() {
     let source = std::fs::read_to_string(source_directory().join("herdr_setup.rs")).unwrap();
     let source = source.split("#[cfg(test)]").next().unwrap();
 
-    assert_eq!(source.matches("Command::new(").count(), 5, "sh、powershell、taskkill、systemd-run、herdr");
-    for program in [r#""/bin/sh""#, r#""powershell.exe""#, r#""taskkill""#, r#""systemd-run""#, "program"] {
+    assert_eq!(
+        source.matches("Command::new(").count(),
+        7,
+        "sh、powershell、taskkill、systemd-run、herdr 兩處、登入 Shell"
+    );
+    // `shell` 只用來讀使用者的 PATH,指令固定。
+    assert!(source.contains(r#".args(["-l", "-c", "/usr/bin/env -0"])"#));
+    for program in [r#""/bin/sh""#, r#""powershell.exe""#, r#""taskkill""#, r#""systemd-run""#, "program", "shell"] {
         assert!(source.contains(&format!("Command::new({program})")), "少了 {program}");
     }
     assert_eq!(source.matches("https://").count(), 2);

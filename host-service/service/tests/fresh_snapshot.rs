@@ -6,7 +6,7 @@ use std::time::Duration;
 use crate::support;
 
 use purrdr_host_service::agent_observer::ObserverOptions;
-use purrdr_host_service::work_signal::RootKind;
+use purrdr_host_service::work_signal::{MarkKind, RootKind};
 use serde_json::{Value, json};
 use support::{FakeHerdr, TestClient, recorded, start_service, start_service_with_observer};
 
@@ -119,18 +119,13 @@ async fn a_write_is_checked_against_a_read_made_after_the_request() {
     client
         .send(json!({"type": "agent.prompt", "request_id": "p1", "pane_id": "w1:p6", "text": "next", "expected_session": P6_SESSION}))
         .await;
-    dispatched(&mut client, "sync").await;
+    service.work_signal().reached(MarkKind::SnapshotRequest, 2).await;
     older.release();
     let reply = client.receive().await;
 
     assert_eq!(reply["code"], "pane_changed", "{reply}");
     assert_eq!(herdr.count("agent.prompt"), 0);
     assert_eq!(older_client.receive().await["type"], "agents.list.result");
-}
-
-/// 連線上送 hello 並等回覆:主機依收到的順序分派,回覆到了代表先送的請求已經開始處理。
-async fn dispatched(client: &mut TestClient, request_id: &str) {
-    assert_eq!(client.request(hello(request_id)).await["type"], "welcome");
 }
 
 fn statuses(reply: &Value) -> Vec<Value> {
@@ -153,7 +148,7 @@ async fn an_agent_list_after_an_event_does_not_join_a_read_started_before_it() {
     herdr.set_reply("session.snapshot", snapshot_with_status("blocked"));
 
     client.send(json!({"type": "agents.list", "request_id": "newer"})).await;
-    dispatched(&mut client, "sync").await;
+    service.work_signal().reached(MarkKind::SnapshotRequest, 2).await;
     older.release();
 
     assert!(statuses(&older_client.receive().await).contains(&json!("working")));
@@ -179,8 +174,9 @@ async fn any_number_of_simultaneous_requests_cost_at_most_one_more_read() {
 
     for client in &mut clients {
         client.send(json!({"type": "agents.list", "request_id": "newer"})).await;
-        dispatched(client, "sync").await;
     }
+    // 舊讀取的一次加四個新請求。
+    service.work_signal().reached(MarkKind::SnapshotRequest, 5).await;
     older.release();
 
     assert_eq!(older_client.receive().await["type"], "agents.list.result");

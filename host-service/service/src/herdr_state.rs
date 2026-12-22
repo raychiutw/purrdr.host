@@ -77,6 +77,7 @@ pub(crate) struct HerdrState {
     codex_failed_at: Arc<Mutex<Option<Instant>>>,
     /// 以 Claude Code 自己的紀錄更正 session(`/branch` 後 herdr 仍報舊的,ADR-0039);沒有就不更正。
     claude: Option<ClaudeSessions>,
+    requests: Option<WorkSignal>,
 }
 
 /// 向 daemon 問已載入清單的整體上限(連線、握手與翻頁合計)。
@@ -94,7 +95,14 @@ impl HerdrState {
             codex_control_socket: None,
             codex_failed_at: Arc::new(Mutex::new(None)),
             claude: None,
+            requests: None,
         }
+    }
+
+    /// 每個 snapshot 呼叫者排進讀取時記一次。
+    pub(crate) fn with_work_signal(mut self, signal: WorkSignal) -> Self {
+        self.requests = Some(signal);
+        self
     }
 
     /// 以 Codex 共用 daemon 的已載入 thread 更正快照裡 Codex 的 `agent_session`(ADR-0028)。
@@ -133,6 +141,9 @@ impl HerdrState {
             let mut reads = self.reading.lock().unwrap();
             reads.pending.get_or_insert_with(|| self.new_read()).clone()
         };
+        if let Some(signal) = &self.requests {
+            signal.mark(MarkKind::SnapshotRequest);
+        }
         let result = read.clone().await;
         // 讀完就放掉,不把 snapshot 留在記憶體。
         {

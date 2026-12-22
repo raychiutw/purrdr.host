@@ -251,6 +251,12 @@ pub(crate) async fn serve(
     let herdr_aware = Arc::new(AtomicBool::new(false));
     // 這條連線自己送了 device.revoke_self:結果與 close 已排進送出佇列，不再以撤銷通知改送 4401。
     let self_revoked = Arc::new(AtomicBool::new(false));
+    let outbound = Outbox {
+        queue: outbound,
+        herdr_aware: herdr_aware.clone(),
+        herdr: context.herdr.clone(),
+        herdr_cli: context.herdr_cli.clone(),
+    };
     let mut writer = tokio::spawn(write_outbound(
         outgoing,
         OutboundSources {
@@ -259,11 +265,6 @@ pub(crate) async fn serve(
             subscriptions: subscription_queues.clone(),
             terminal_frames: terminal_frame_queue,
             legacy_app: legacy_app.clone(),
-            herdr_state: HerdrStateNote {
-                aware: herdr_aware.clone(),
-                herdr: context.herdr.clone(),
-                herdr_cli: context.herdr_cli.clone(),
-            },
             first_request: first_request.clone(),
         },
         heartbeat.interval,
@@ -505,26 +506,33 @@ struct OutboundSources {
     terminal_frames: mpsc::Receiver<ServerMessage>,
     /// app 比 0.56.0 舊：送出前換掉它不認得的錯誤碼。
     legacy_app: Arc<AtomicBool>,
-    herdr_state: HerdrStateNote,
     /// 第一個回應送出時記時間(#321)。
     first_request: crate::first_request_log::FirstRequestProbe,
 }
 
-/// 送出前替 herdr_unavailable 錯誤附上狀態(只給 hello 帶了 accepts_herdr_state 的連線)。
-struct HerdrStateNote {
-    aware: Arc<AtomicBool>,
+/// 產生回應那一端的送出口:herdr_unavailable 錯誤在這裡附上 herdr 狀態(只給 hello 帶了
+/// accepts_herdr_state 的連線)。查狀態可能要等,所以不放在送出迴圈。
+#[derive(Clone)]
+struct Outbox {
+    queue: mpsc::Sender<Outbound>,
+    herdr_aware: Arc<AtomicBool>,
     herdr: HerdrClient,
     herdr_cli: HerdrCli,
 }
 
-impl HerdrStateNote {
-    async fn add_to(&self, message: &mut ServerMessage) {
-        if let ServerMessage::ErrorMessage(error) = message
+impl Outbox {
+    /// 連線已結束(送出段不在了)時回 `Err`。
+    async fn send(&self, mut item: Outbound) -> Result<(), ()> {
+        if let Outbound::Message(ServerMessage::ErrorMessage(error)) = &mut item
             && error.code == ErrorCode::HerdrUnavailable
-            && self.aware.load(Ordering::Acquire)
+            && error.herdr_state.is_none()
+            && self.herdr_aware.load(Ordering::Acquire)
         {
-            error.herdr_state = Some(crate::herdr_setup::readiness(&self.herdr, &self.herdr_cli).await);
+            // 這次請求已經失敗,不再 ping(卡住的 herdr 每問一次要等到逾時)。
+            let failed = HerdrFailure::Unavailable(String::new());
+            error.herdr_state = Some(crate::herdr_setup::readiness_after(&self.herdr, &self.herdr_cli, &failed).await);
         }
+        self.queue.send(item).await.map_err(drop)
     }
 }
 
@@ -536,7 +544,6 @@ async fn write_outbound(mut outgoing: Outgoing, sources: OutboundSources, ping_i
         subscriptions,
         mut terminal_frames,
         legacy_app,
-        herdr_state,
         first_request,
     } = sources;
     let encode = |message: ServerMessage| {
@@ -559,10 +566,7 @@ async fn write_outbound(mut outgoing: Outgoing, sources: OutboundSources, ping_i
                 return;
             }
             item = queue.recv() => match item {
-                Some(Outbound::Message(mut message)) => {
-                    herdr_state.add_to(&mut message).await;
-                    (encode(message), false, true)
-                }
+                Some(Outbound::Message(message)) => (encode(message), false, true),
                 Some(Outbound::Close(frame)) => (frame, true, false),
                 None => return,
             },
@@ -1011,7 +1015,7 @@ struct SharedHandlers {
     antigravity_models: crate::antigravity_models::AntigravityModels,
     audit: AuditLog,
     log: crate::service_log::ServiceLog,
-    outbound: mpsc::Sender<Outbound>,
+    outbound: Outbox,
     /// 續接 session 時找對話紀錄的位置。
     transcript_environment: TranscriptEnvironment,
     files: FileAccessEnvironment,
@@ -1045,7 +1049,7 @@ struct TerminalLane {
     herdr: HerdrClient,
     herdr_cli: HerdrCli,
     audit: AuditLog,
-    outbound: mpsc::Sender<Outbound>,
+    outbound: Outbox,
     /// 以串流識別碼(開啟請求的 request_id)為 key。
     terminals: HashMap<String, PaneTerminal>,
     terminal_frames: mpsc::Sender<ServerMessage>,
@@ -1058,7 +1062,7 @@ struct TerminalLane {
 }
 
 /// 把重播分塊送出，最後送結束標記。
-async fn send_replay(outbound: &mpsc::Sender<Outbound>, request_id: String, replay: Replay) {
+async fn send_replay(outbound: &Outbox, request_id: String, replay: Replay) {
     let summary = replay.summary;
     let (width, height) = (summary.width as i64, summary.height as i64);
     let mut chunks = 0;
@@ -1133,7 +1137,7 @@ struct ClientConnection {
     herdr: HerdrClient,
     agent_state: HerdrState,
     audit: AuditLog,
-    outbound: mpsc::Sender<Outbound>,
+    outbound: Outbox,
     transcripts: TranscriptSession,
     /// 各訂閱的待送佇列。
     subscription_queues: SubscriptionQueues,
@@ -1237,7 +1241,8 @@ impl SharedHandlers {
                     phase: progress.phase,
                     herdr_state: crate::herdr_setup::readiness(&self.herdr, &self.herdr_cli).await,
                     failure: progress.failure,
-                    detail: progress.detail,
+                    // 安裝程式的輸出可能帶主機上的資訊,唯讀裝置只看代碼。
+                    detail: progress.detail.filter(|_| !device.read_only),
                 })
             }
             ClientMessage::HerdrSetupStatus(request) => {
@@ -1247,7 +1252,8 @@ impl SharedHandlers {
                     phase: progress.phase,
                     herdr_state: crate::herdr_setup::readiness(&self.herdr, &self.herdr_cli).await,
                     failure: progress.failure,
-                    detail: progress.detail,
+                    // 安裝程式的輸出可能帶主機上的資訊,唯讀裝置只看代碼。
+                    detail: progress.detail.filter(|_| !device.read_only),
                 })
             }
             ClientMessage::AgentsList(request) => self.agents_list(request.request_id).await,
@@ -3024,11 +3030,11 @@ impl SharedHandlers {
         let (herdr, herdr_state) = match self.herdr_server().await {
             Ok(server) => (server, HerdrReadiness::Ready),
             // 看得懂狀態的 app:herdr 不能用也照常握手,herdr 欄位給空值。
-            Err(_) if accepts_herdr_state => {
-                let state = match crate::herdr_setup::readiness(&self.herdr, &self.herdr_cli).await {
-                    // 剛好在兩次詢問之間好了:這次沒有版本可給,請 app 再問。
-                    HerdrReadiness::Ready => HerdrReadiness::Unknown,
-                    state => state,
+            Err(failure) if accepts_herdr_state => {
+                // 不再 ping 一次:卡住的 herdr 會讓握手超過 app 的期限。
+                let state = match &failure {
+                    Some(failure) => crate::herdr_setup::readiness_after(&self.herdr, &self.herdr_cli, failure).await,
+                    None => HerdrReadiness::Unknown,
                 };
                 let empty = HerdrServer {
                     version: String::new(),
@@ -3534,7 +3540,7 @@ fn session_changed_event(wanted: &[Value], pane_id: &str) -> Option<&'static str
 }
 
 /// 佇列變更推給這條連線(跟不上而漏掉的就略過，app 可再 queue.list)。
-fn forward_queue_changes(mut changes: tokio::sync::broadcast::Receiver<ServerMessage>, outbound: mpsc::Sender<Outbound>) -> JoinHandle<()> {
+fn forward_queue_changes(mut changes: tokio::sync::broadcast::Receiver<ServerMessage>, outbound: Outbox) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             match changes.recv().await {
