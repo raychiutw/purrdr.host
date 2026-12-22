@@ -1397,6 +1397,7 @@ impl InstallerSource for NoInstaller {
 pub fn no_herdr_installer() -> HerdrSetupOptions {
     HerdrSetupOptions {
         installer: Arc::new(NoInstaller),
+        systemd_run: false,
         ..HerdrSetupOptions::default()
     }
 }

@@ -109,6 +109,9 @@ pub struct HerdrSetupOptions {
     pub install_timeout: Duration,
     /// 啟動後等 herdr 回應的期限。
     pub start_timeout: Duration,
+    /// 以 `systemd-run` 把 herdr 放進自己的 unit。預設:Linux 且主機服務自己跑在 systemd 底下;
+    /// 測試關掉,不在執行測試的機器上建立 unit。
+    pub systemd_run: bool,
 }
 
 impl Default for HerdrSetupOptions {
@@ -118,6 +121,7 @@ impl Default for HerdrSetupOptions {
             home: None,
             install_timeout: Duration::from_secs(300),
             start_timeout: Duration::from_secs(20),
+            systemd_run: cfg!(target_os = "linux") && std::env::var_os("INVOCATION_ID").is_some(),
         }
     }
 }
@@ -345,7 +349,8 @@ impl Shared {
         let log_path = self.state_directory.join("herdr-server.log");
         let mut arguments = self.cli.leading_arguments();
         arguments.push("server".to_owned());
-        let mut child = spawn_server(program, &arguments, self.options.home.as_deref().or(self.home().as_deref()), &log_path)
+        let home = self.home();
+        let mut child = spawn_server(program, &arguments, home.as_deref(), &log_path, self.options.systemd_run)
             .map_err(|error| start_failed(format!("cannot start {}: {error}", program.display())))?;
         let deadline = tokio::time::Instant::now() + self.options.start_timeout;
         let result = loop {
@@ -413,6 +418,7 @@ fn private_temporary_directory() -> std::io::Result<PathBuf> {
     getrandom::fill(&mut random).map_err(|error| std::io::Error::other(error.to_string()))?;
     let name: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
     let directory = std::env::temp_dir().join(format!("purrdr-herdr-setup-{name}"));
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -506,10 +512,10 @@ fn systemd_run_arguments(environment: &[(String, String)], working_directory: Op
 }
 
 /// 啟動脫離主機服務的 herdr 伺服器。回傳直接開出的子程序;經 `systemd-run` 時沒有。
-fn spawn_server(program: &Path, arguments: &[String], home: Option<&Path>, log_path: &Path) -> std::io::Result<Option<std::process::Child>> {
+fn spawn_server(program: &Path, arguments: &[String], home: Option<&Path>, log_path: &Path, systemd_run: bool) -> std::io::Result<Option<std::process::Child>> {
     let environment = server_environment(home, |name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
     // 主機服務在 systemd unit 裡時,直接開的子程序屬於同一個 cgroup,服務重啟就一起被結束。
-    if cfg!(target_os = "linux") && std::env::var_os("INVOCATION_ID").is_some() {
+    if systemd_run {
         let mut passed: Vec<(String, String)> = [
             "PATH",
             "SHELL",

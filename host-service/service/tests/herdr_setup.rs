@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use purrdr_host_service::herdr_cli::{HerdrCli, HerdrSearch};
 use purrdr_host_service::herdr_setup::{FetchError, HerdrSetupOptions, InstallerSource};
@@ -73,6 +73,7 @@ impl Host {
 
     async fn start_with(&self, change: impl FnOnce(&mut HerdrSetupOptions)) -> TestHostService {
         let mut options = HerdrSetupOptions {
+            systemd_run: false,
             installer: self.installer.clone(),
             home: Some(self.home.path().to_owned()),
             ..HerdrSetupOptions::default()
@@ -81,6 +82,7 @@ impl Host {
         start_service_with_herdr_setup(self.socket.clone(), self.cli(), options).await
     }
 
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn fetches(&self) -> usize {
         self.installer.fetches.load(Ordering::SeqCst)
     }
@@ -183,6 +185,7 @@ async fn a_herdr_that_accepts_connections_but_does_not_answer_is_unknown() {
 mod setup {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    use std::time::SystemTime;
 
     /// 假的 herdr:`server` 記下參數與環境後結束(像背景化的伺服器)。
     const FAKE_HERDR: &str = "#!/bin/sh\necho \"$* HOME=$HOME\" >> \"$HOME/server-started\"\n";
