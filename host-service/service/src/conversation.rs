@@ -396,7 +396,8 @@ pub(crate) fn parse_command_output(note: &str) -> Option<CommandOutput> {
             .filter_map(|marker| rest.find(marker))
             .min()
             .unwrap_or(rest.len());
-        let name = rest[..end].trim().to_owned();
+        // 閒置時寫進對話紀錄的名稱帶反引號(2.1.356),畫面上沒有。
+        let name = rest[..end].trim().trim_matches('`').trim().to_owned();
         let kept = text.starts_with("Kept model as ");
         return (!name.is_empty()).then(|| CommandOutput::Model {
             name,

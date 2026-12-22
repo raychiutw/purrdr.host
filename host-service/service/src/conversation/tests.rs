@@ -748,3 +748,15 @@ fn a_codex_older_page_holding_the_reply_has_exactly_one_result_for_the_question(
         "往前翻的頁看不到呼叫時維持所選"
     );
 }
+
+/// 閒置時切模型寫進紀錄的名稱帶反引號(2.1.356 實測);名稱裡不能留著。
+#[test]
+fn backticks_around_the_model_name_are_dropped() {
+    assert_eq!(
+        parse_command_output("Set model to `Sonnet 5.6` for this session only"),
+        Some(CommandOutput::Model {
+            name: "Sonnet 5.6".to_owned(),
+            session_only: true
+        })
+    );
+}
