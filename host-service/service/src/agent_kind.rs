@@ -45,6 +45,8 @@ pub struct ScreenReadProfile {
     pub agents_pane: bool,
     /// 讀得出輸入框下方的自訂狀態列與警告(Claude Code,#348)。
     pub status_bar: bool,
+    /// 主機能由畫面判斷主回合與背景子代理並停止(Claude Code,raychiutw/purrdr.host#429,`agent.stop`)。
+    pub stop: bool,
     pub preview: PreviewRules,
 }
 
@@ -67,6 +69,7 @@ impl ScreenReadProfile {
         suggestion: false,
         agents_pane: false,
         status_bar: false,
+        stop: false,
         preview: PreviewRules {
             tool_turn_prefixes: &[],
             queued_panel_marker: None,
@@ -83,12 +86,14 @@ impl AgentKind {
                 suggestion: true,
                 agents_pane: true,
                 status_bar: true,
+                stop: true,
                 ..ScreenReadProfile::GENERIC
             },
             AgentKind::Codex => ScreenReadProfile {
                 suggestion: false,
                 agents_pane: false,
                 status_bar: false,
+                stop: false,
                 preview: PreviewRules {
                     tool_turn_prefixes: &["Ran", "Running", "Viewed Image", "Explored", "Searched"],
                     queued_panel_marker: Some("Queued follow-up inputs"),

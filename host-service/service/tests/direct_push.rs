@@ -116,6 +116,7 @@ impl Harness {
         );
         let service = start_service_with_observer_and_cli(herdr.socket.clone(), cli, None, Some(home.path().to_owned()), observer_options).await;
         herdr.wait_until(|herdr| herdr.open_subscriptions() == 1).await;
+        service.observer_subscribed().await;
         Harness {
             herdr,
             fake,

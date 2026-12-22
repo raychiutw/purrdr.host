@@ -215,7 +215,8 @@ impl ScreenRequests {
 
     /// 這個 pane 的 Agent 還在 blocked 嗎。
     async fn blocked_agent(&self, pane_id: &str) -> Option<BlockedAgent> {
-        let snapshot = self.state.snapshot().await.ok()?;
+        // 由 herdr 事件觸發:事件之前開始的讀取還看不到 blocked。
+        let snapshot = self.state.fresh_snapshot().await.ok()?;
         let agent = snapshot["snapshot"]["agents"].as_array()?.iter().find(|agent| agent["pane_id"] == pane_id)?;
         if serde_json::from_value::<AgentStatus>(agent["agent_status"].clone()).ok() != Some(AgentStatus::Blocked) {
             return None;

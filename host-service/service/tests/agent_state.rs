@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use purrdr_host_service::agent_observer::ObserverOptions;
+use purrdr_host_service::work_signal::RootKind;
 use serde_json::{Value, json};
 use support::{FakeHerdr, TestClient, recorded, start_service, start_service_with_observer};
 
@@ -102,7 +103,8 @@ async fn reconnecting_reconciles_statuses_so_an_idle_after_a_missed_blocked_does
     ])
     .await;
     let service = start_service_with_observer(herdr.socket.clone(), None, None, observer_options()).await;
-    herdr.wait_until(|herdr| herdr.open_subscriptions() == 1 && snapshot_requests(herdr) >= 2).await;
+    // 第一次對帳做完之後才換回應,否則它可能讀到下面的 blocked。
+    service.observer_subscribed().await;
     let mut client = TestClient::connect(&service).await;
     client.request(hello("r1")).await;
     let added = client
@@ -115,12 +117,11 @@ async fn reconnecting_reconciles_statuses_so_an_idle_after_a_missed_blocked_does
     // 斷線期間 pA 從 working 變成 blocked:重連後的對帳要記下 blocked。
     herdr.set_reply("session.snapshot", snapshot_with_status("w1:pA", "blocked"));
     herdr.end_subscriptions(None);
-    herdr
-        .wait_until(|herdr| herdr.open_subscriptions() == 1 && herdr.methods().iter().filter(|method| *method == "events.subscribe").count() == 2)
-        .await;
+    // Subscribed、Lost、Subscribed:第三筆處理完,重連後的對帳已讀到 blocked。
+    service.work_signal().reached(RootKind::Event, 3).await;
     herdr.set_reply("session.snapshot", snapshot_with_status("w1:pA", "idle"));
     herdr.push_event(status("w1:pA", "idle"));
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    service.observer_caught_up(&herdr).await;
     assert_eq!(prompts(&herdr), 0, "blocked 之後的 idle 不算做完");
 
     herdr.push_event(status("w1:pA", "working"));

@@ -1,0 +1,14 @@
+❯ Use the Bash tool to run sleep 120, then reply with the single word done.
+
+⏺ Bash(sleep 120)
+  ⎿  Running… (55s)
+     (ctrl+b to run in background)
+
+✽ Swirling… (56s · ↓ 81 tokens)
+  ⎿  Tip: Use /btw to ask a side question without interrupting Claude
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt
+  Set effort level to high (this session only): Comprehensive implementation with extensive testing and documentation

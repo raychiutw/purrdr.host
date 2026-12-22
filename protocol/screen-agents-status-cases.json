@@ -977,6 +977,25 @@
     "summary": "ctx 12%"
    },
    "basis": "主機新增(#406):窗格標頭之後的列只能是 agent 列或「↓ N more」,出現別的文字就不給 bottom_rows(窗格範圍認定不了)"
+  },
+  {
+   "name": "pane-stopped-row",
+   "kind": "agents_pane",
+   "agent": "claude",
+   "screen": "  ⏺ main\n  ◯ general-purpose  Run sleep 200                                                     stopped · 29s · ↓ 24.1k tokens",
+   "expected": {
+    "state": "found",
+    "rows": [
+     {
+      "state": "failed",
+      "kind": "general-purpose",
+      "task": "Run sleep 200",
+      "elapsed_seconds": 29,
+      "tokens": 24100
+     }
+    ]
+   },
+   "basis": "主機新增(raychiutw/purrdr.host#429):Claude Code 2.1.355 真實錄製,停掉的子代理列記號仍是 ◯、經過時間前多 stopped · ;算 failed,不算執行中"
   }
  ]
 }

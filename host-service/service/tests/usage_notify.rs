@@ -239,6 +239,7 @@ async fn observing_antigravity_round(home: &Path) -> (FakeHerdr, TestHostService
     herdr
         .wait_until(|herdr| herdr.open_subscriptions() == 1 && herdr.methods().iter().any(|method| method == "session.snapshot"))
         .await;
+    service.observer_subscribed().await;
     (herdr, service)
 }
 

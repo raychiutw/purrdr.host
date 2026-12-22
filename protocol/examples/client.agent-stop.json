@@ -1,0 +1,7 @@
+{
+  "type": "agent.stop",
+  "request_id": "r1",
+  "pane_id": "w1:p1",
+  "target": "turn",
+  "expected_session": "00000000-0000-0000-0000-000000000001"
+}

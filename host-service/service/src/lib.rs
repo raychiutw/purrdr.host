@@ -16,6 +16,7 @@ pub mod agent_observer;
 mod agent_push;
 pub mod agent_requests;
 pub mod agent_setup;
+mod agent_stop;
 mod antigravity_flow;
 pub mod antigravity_hook;
 pub(crate) mod antigravity_hooks;
@@ -32,10 +33,12 @@ mod authorized_key;
 pub mod auto_update;
 mod claude_branch;
 pub mod claude_cli;
+mod claude_composer;
 mod claude_delegation;
 mod claude_fork;
 pub mod claude_hook;
 pub(crate) mod claude_hooks;
+mod claude_live_session;
 pub mod claude_transcript;
 mod claude_usage;
 mod cli_search;
@@ -412,8 +415,9 @@ pub async fn start(config: HostServiceConfig) -> std::io::Result<RunningHostServ
     };
     let socket_path = config.herdr_socket.path().to_owned();
     let herdr = HerdrClient::new(config.herdr_socket);
-    let agent_state =
-        herdr_state::HerdrState::new(herdr.clone()).with_codex_control_socket(codex_live::control_socket(&transcript::codex_home(&config.transcripts)));
+    let agent_state = herdr_state::HerdrState::new(herdr.clone())
+        .with_codex_control_socket(codex_live::control_socket(&transcript::codex_home(&config.transcripts)))
+        .with_claude_sessions(config.transcripts.clone());
     let push = push_plugin::PushPlugin::new(config.herdr_cli.clone(), config.transcripts.home.clone()).with_observer(config.observer.is_some());
     // 主機服務直接送 blocked／done 與維護 lease(raychiutw/purrdr.host#48):需要觀察者與家目錄。
     let plugin_updater = push.updater();

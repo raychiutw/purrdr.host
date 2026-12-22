@@ -128,7 +128,8 @@ impl AntigravityQuestions {
             if attempt > 0 {
                 tokio::time::sleep(DETECT_INTERVAL).await;
             }
-            let snapshot = self.state.snapshot().await.ok()?;
+            // 由 herdr 的 blocked 事件觸發,要事件之後的狀態。
+            let snapshot = self.state.fresh_snapshot().await.ok()?;
             let agent = snapshot["snapshot"]["agents"].as_array()?.iter().find(|agent| agent["pane_id"] == pane_id)?;
             if AgentKind::from_herdr(agent["agent"].as_str()?) != Some(AgentKind::Antigravity) || agent["agent_status"] != "blocked" {
                 return None;

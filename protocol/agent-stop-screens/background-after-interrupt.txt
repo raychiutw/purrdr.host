@@ -1,0 +1,19 @@
+✻ Brewed for 2s · done 2:25 PM
+
+❯ First start one background agent (run_in_background true, model haiku) that runs the Bash command sleep 200. Then,
+  in the main conversation, run the Bash command sleep 120 in the foreground.
+
+⏺ Agent(Run sleep 200)
+  ⎿  Backgrounded agent (↓ to manage · ctrl+o to expand)
+
+  No result recorded for 1 call
+  ⎿  $ sleep 120
+  ⎿  Interrupted · What should Claude do instead?
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on · 2 background tasks · ↓ to manage
+
+  ⏺ main
+  ◯ general-purpose  Run sleep 200                                                               24s · ↓ 24.1k tokens

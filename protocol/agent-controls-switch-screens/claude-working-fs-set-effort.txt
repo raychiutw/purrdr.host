@@ -1,0 +1,6 @@
+✢ Pondering… (19s · ↓ 82 tokens)
+  Set effort level to high (this session only): Comprehensive implementation with extensive testing and documentation
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt
