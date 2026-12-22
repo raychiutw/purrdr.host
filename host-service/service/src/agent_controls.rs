@@ -26,8 +26,8 @@ use crate::http::blocking;
 use crate::interpretation_diagnostics::{Interpretation, note_unknown};
 use crate::model_display;
 use crate::pane_terminal;
-use crate::switch_observations::{Current, Observed};
 use crate::protocol::{AgentControlValue, AgentControls, AgentControlsResult, AgentControlsState, AgentStatus, AgentSwitchControl, ErrorCode, ServerMessage};
+use crate::switch_observations::{Current, Observed};
 use crate::transcript::{self, AgentSessionInfo, TranscriptEnvironment};
 
 /// effort 由低到高(沒有模型目錄可查時的預設,Claude Code、Antigravity 共用)。
@@ -253,7 +253,11 @@ fn model_as_id(model: ControlValue, catalog: Option<&str>, transcript_model: Opt
         .as_array()
         .into_iter()
         .flatten()
-        .find(|entry| [&entry["id"], &entry["name"]].iter().any(|text| text.as_str().is_some_and(|text| model_key(text) == key)))
+        .find(|entry| {
+            [&entry["id"], &entry["name"]]
+                .iter()
+                .any(|text| text.as_str().is_some_and(|text| model_key(text) == key))
+        })
         .and_then(|entry| entry["id"].as_str())
         .or_else(|| transcript_model.filter(|id| model_key(id) == key));
     match id {
@@ -400,7 +404,10 @@ fn ultracode(profile: &AgentControlProfile, transcript: &TranscriptFacts, screen
     if !profile.ultracode {
         return ControlValue::without_value(ControlState::Unsupported);
     }
-    match (screen.and_then(parse_claude_status_line).map(|status| status.ultracode), transcript.ultracode.as_deref()) {
+    match (
+        screen.and_then(parse_claude_status_line).map(|status| status.ultracode),
+        transcript.ultracode.as_deref(),
+    ) {
         (Some(enabled), _) => ControlValue::known(if enabled { "on" } else { "off" }, None, ControlSource::Screen),
         (None, Some(value @ ("on" | "off"))) => ControlValue::known(value, None, ControlSource::Transcript),
         _ => ControlValue::unknown(),

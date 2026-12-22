@@ -336,7 +336,9 @@ fn prompt(text: &str) -> Value {
 
 impl Fixture {
     fn append(&self, records: &[Value]) {
-        let path = transcript_path().split('/').fold(self.home.path().to_owned(), |path, component| path.join(component));
+        let path = transcript_path()
+            .split('/')
+            .fold(self.home.path().to_owned(), |path, component| path.join(component));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let mut text = std::fs::read_to_string(&path).unwrap_or_default();
         for record in records {
@@ -348,9 +350,7 @@ impl Fixture {
     async fn controls(&self) -> Value {
         let mut client = TestClient::connect(&self.service).await;
         client.request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1})).await;
-        client
-            .request(json!({"type": "agent.controls", "request_id": "c1", "pane_id": "w1:p1"}))
-            .await
+        client.request(json!({"type": "agent.controls", "request_id": "c1", "pane_id": "w1:p1"})).await
     }
 }
 
@@ -394,7 +394,9 @@ async fn a_switch_is_still_reported_by_later_reads_until_the_transcript_catches_
 async fn a_newer_value_on_screen_is_not_covered_by_the_old_switch() {
     let fixture = switched_effort_to_max().await;
 
-    fixture.herdr.script_screens(vec![format!("{IDLE}\n                         ◐ low · /effort\n")]);
+    fixture
+        .herdr
+        .script_screens(vec![format!("{IDLE}\n                         ◐ low · /effort\n")]);
     assert_eq!(fixture.controls().await["effort"]["value"], "low");
     fixture.herdr.script_screens(vec![IDLE.to_owned()]);
     assert_eq!(fixture.controls().await["effort"]["value"], "low", "終端機的改動不能被舊的切換蓋回去");
@@ -404,7 +406,9 @@ async fn a_newer_value_on_screen_is_not_covered_by_the_old_switch() {
 async fn a_command_recorded_after_the_switch_wins() {
     let fixture = switched_effort_to_max().await;
 
-    fixture.append(&[prompt("<local-command-stdout>Set effort level to high (this session only)</local-command-stdout>")]);
+    fixture.append(&[prompt(
+        "<local-command-stdout>Set effort level to high (this session only)</local-command-stdout>",
+    )]);
     assert_eq!(fixture.controls().await["effort"]["value"], "high");
 }
 

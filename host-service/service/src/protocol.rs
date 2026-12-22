@@ -1875,7 +1875,7 @@ pub struct AgentControlsResult {
     /// Codex 的核准政策原文(例 on-request);只顯示。其他 Agent 沒有這欄。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_policy: Option<String>,
-    /// **可切換**的權限模式(依輪替順序),app 不必再過濾。Claude:預設一般、接受編輯、Plan,這段對話看過略過權限或自動、或目前就是它時才加入;只能從啟動參數進入的 dontAsk 不在輪替裡,不列(目前模式是 dontAsk 時 permission_mode.value 仍回報它);Antigravity:它輪替裡的四種。沒有權限模式的 Agent 是空陣列。
+    /// **可切換**的權限模式(依輪替順序),app 不必再過濾。Claude:預設一般、接受編輯、Plan,這段對話看過略過權限或自動、或目前就是它時才加入;主機試過 Shift+Tab 與 /plan 都切不到 plan 的 session,目前不是 plan 時不再列 plan(換模型後重新列);只能從啟動參數進入的 dontAsk 不在輪替裡,不列(目前模式是 dontAsk 時 permission_mode.value 仍回報它);Antigravity:它輪替裡的四種。沒有權限模式的 Agent 是空陣列。
     pub permission_mode_options: Vec<String>,
     /// 目前模型可用的 effort(由低到高);沒有 effort 可選項的 Agent 是空陣列。來源見 effort_options_source。
     pub effort_options: Vec<String>,
@@ -1887,7 +1887,7 @@ pub struct AgentControlsResult {
     pub ultracode: Option<AgentControlValue>,
 }
 
-/// 由主機切換一個 Pane 的 Agent 控制(raychiutw/purrdr.host#345、purrdr.ios#1401;welcome.features 有 agent_controls_switch 才能用):主機送按鍵或 slash 指令、讀畫面確認,回報實際結果,app 不必自己送 /model、/effort、Shift+Tab 再讀畫面驗證。切換依 agent.controls 同一張 Agent 設定表:permission_mode 的 value 必須在 permission_mode_options 裡(Claude Code、Antigravity,以 Shift+Tab 輪替到目標);effort 的 value 必須在 effort_options 裡(Claude Code,經 /effort 面板,只用於這個 session);model 的 value 是模型名稱(Claude Code 面板上的名稱,例 Sonnet 5.5,不分大小寫;模型識別碼 claude-sonnet-5-5 也認得),經 /model 面板選取,只用於這個 session。不能切換的(Agent 沒有這項控制或這個值不在可選項)直接回 unsupported、一個鍵都不送;唯一的例外是 model、effort 在面板上找不到該模型或該級時(value_not_offered):已送 /model 或 /effort 開面板,看過後按 Esc 取消、不改任何設定。effort 與 model 的確認鍵用 s(只用於這個 session),不用 Enter(Enter 會存成預設)。Agent 在等回覆(blocked)時不送(Shift+Tab 會變成核准),回 busy;工作中時 Antigravity 的權限模式也回 busy。Claude Code 工作中可切 model、effort、ultracode(welcome.features 有 agent_controls_switch_working 才能;舊版主機仍回 busy,app 照舊停用):面板立刻打開、不中斷目前這一輪;主機先確認輸入框只有自己打的指令才按 Enter,失敗時只關認得出的面板(不盲送 Esc)。標 x-write,唯讀裝置被拒。同一個 Pane 的寫入依序處理。expected_session 同 pane.send_keys,不符回 pane_changed、什麼都沒送。
+/// 由主機切換一個 Pane 的 Agent 控制(raychiutw/purrdr.host#345、purrdr.ios#1401;welcome.features 有 agent_controls_switch 才能用):主機送按鍵或 slash 指令、讀畫面確認,回報實際結果,app 不必自己送 /model、/effort、Shift+Tab 再讀畫面驗證。切換依 agent.controls 同一張 Agent 設定表:permission_mode 的 value 必須在 permission_mode_options 裡(Claude Code、Antigravity,以 Shift+Tab 輪替到目標;Claude Code 的輪替裡沒有 plan 時改送 /plan 並讀畫面確認,開側欄的版面 /plan 只在輸入框預填 Plan:,清掉後回 not_applied mode_not_in_cycle);effort 的 value 必須在 effort_options 裡(Claude Code,經 /effort 面板,只用於這個 session);model 的 value 是模型名稱(Claude Code 面板上的名稱,例 Sonnet 5.5,不分大小寫;模型識別碼 claude-sonnet-5-5 也認得),經 /model 面板選取,只用於這個 session。不能切換的(Agent 沒有這項控制或這個值不在可選項)直接回 unsupported、一個鍵都不送;唯一的例外是 model、effort 在面板上找不到該模型或該級時(value_not_offered):已送 /model 或 /effort 開面板,看過後按 Esc 取消、不改任何設定。effort 與 model 的確認鍵用 s(只用於這個 session),不用 Enter(Enter 會存成預設)。Agent 在等回覆(blocked)時不送(Shift+Tab 會變成核准),回 busy;工作中時 Antigravity 的權限模式也回 busy。Claude Code 工作中可切 model、effort、ultracode(welcome.features 有 agent_controls_switch_working 才能;舊版主機仍回 busy,app 照舊停用):面板立刻打開、不中斷目前這一輪;主機先確認輸入框只有自己打的指令才按 Enter,失敗時只關認得出的面板(不盲送 Esc)。標 x-write,唯讀裝置被拒。同一個 Pane 的寫入依序處理。expected_session 同 pane.send_keys,不符回 pane_changed、什麼都沒送。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentControlsSwitch {
     pub request_id: String,
@@ -1900,7 +1900,7 @@ pub struct AgentControlsSwitch {
     pub expected_session: Option<String>,
 }
 
-/// 切換結果。outcome:switched = 已確認切到目標(主機切換後讀畫面或指令輸出看到目前值就是目標;「已經是目標」也要讀到確認才算);unsupported = 這個 Agent 不能切這一項或目標不在可選項,什麼都沒改(多半一個鍵都沒送;只有面板上找不到該模型或該級時,已送開面板的指令並以 Esc 取消);busy = Agent 現在不能切(等回覆或工作中),什麼都沒送;not_applied = 按鍵送了但沒確認生效(畫面讀不到、面板沒出現、輪替一圈沒到目標、沒有確認到結果),主機已取消面板、不留半開狀態,並記一筆診斷(只記 Agent 種類、版本與哪一項,不記內容)。controls 是切換後主機重讀的狀態,與 agent.controls.result 同一組欄位(AgentControlsState);已確認生效的那一項以畫面確認的值為準(對話紀錄要等下一輪才寫入)。
+/// 切換結果。outcome:switched = 已確認切到目標(主機切換後讀畫面或指令輸出看到目前值就是目標;「已經是目標」也要讀到確認才算);unsupported = 這個 Agent 不能切這一項或目標不在可選項,什麼都沒改(多半一個鍵都沒送;只有面板上找不到該模型或該級時,已送開面板的指令並以 Esc 取消);busy = Agent 現在不能切(等回覆或工作中),什麼都沒送(唯一例外:工作中切 plan 而 Shift+Tab 輪不到時,已按過的 Shift+Tab 繞回原模式、不送 /plan);not_applied = 按鍵送了但沒確認生效(畫面讀不到、面板沒出現、輪替一圈沒到目標、沒有確認到結果),主機已取消面板、不留半開狀態,並記一筆診斷(只記 Agent 種類、版本與哪一項,不記內容)。controls 是切換後主機重讀的狀態,與 agent.controls.result 同一組欄位(AgentControlsState);已確認生效的那一項以畫面確認的值為準;Claude Code 的已確認切換之後的 agent.controls 也照回,直到對話紀錄或畫面出現比它新的同一欄位(工作中的切換不寫指令輸出、同一輪後續回覆的 effort 仍是舊值),換 session 或 Agent 結束即失效。模型的 value 是模型 id、display 是名稱,對不到 id 才是名稱。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentControlsSwitchResult {
     pub request_id: String,

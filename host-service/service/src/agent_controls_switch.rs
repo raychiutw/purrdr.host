@@ -31,10 +31,10 @@ use crate::herdr_state::HerdrState;
 use crate::http::blocking;
 use crate::interpretation_diagnostics::{Interpretation, note_unknown};
 use crate::pane_guard;
-use crate::switch_observations::Current;
 use crate::protocol::{
     AgentControlsSwitch, AgentControlsSwitchResult, AgentStatus, AgentSwitchControl, AgentSwitchOutcome, AgentSwitchReason, ErrorCode, ServerMessage,
 };
+use crate::switch_observations::Current;
 use crate::transcript::TranscriptEnvironment;
 
 /// 切換後最多送幾次 Shift+Tab(輪替最長 5 格,多留 1 次容錯)。

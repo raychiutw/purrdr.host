@@ -205,7 +205,9 @@ impl SwitchObservations {
             agents.into_iter().flatten().any(|agent| {
                 agent["pane_id"] == pane_id.as_str()
                     && agent["agent"].as_str().and_then(AgentKind::from_herdr) == Some(AgentKind::Claude)
-                    && agent["agent_session"]["value"].as_str().is_none_or(|session| pane.session.as_deref() == Some(session))
+                    && agent["agent_session"]["value"]
+                        .as_str()
+                        .is_none_or(|session| pane.session.as_deref() == Some(session))
             })
         });
     }
@@ -293,7 +295,9 @@ fn starts_turn(object: &Value) -> bool {
         }
         _ => return false,
     };
-    !["<command-name>", "<local-command", "[Request interrupted"].iter().any(|prefix| text.starts_with(prefix))
+    !["<command-name>", "<local-command", "[Request interrupted"]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
 }
 
 /// 這一行對這一項說了什麼(判讀與 `agent.controls` 讀紀錄同一套)。
