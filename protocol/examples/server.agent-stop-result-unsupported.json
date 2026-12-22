@@ -1,0 +1,6 @@
+{
+  "type": "agent.stop.result",
+  "request_id": "r1",
+  "target": "background",
+  "outcome": "unsupported"
+}

@@ -642,13 +642,17 @@ async fn switch_model(pane: &mut impl Pane, target: &str) -> Report {
 const REDRAW_PAUSE: Duration = Duration::from_millis(300);
 
 /// 真的 Pane:經 herdr 讀畫面、送字、送鍵。送出失敗的 herdr 錯誤留著,由 `handle` 回給 app。
-struct LivePane<'a> {
+pub(crate) struct LivePane<'a> {
     herdr: &'a HerdrClient,
     pane_id: &'a str,
-    failure: Option<(&'static str, HerdrFailure)>,
+    pub(crate) failure: Option<(&'static str, HerdrFailure)>,
 }
 
-impl LivePane<'_> {
+impl<'a> LivePane<'a> {
+    pub(crate) fn new(herdr: &'a HerdrClient, pane_id: &'a str) -> Self {
+        LivePane { herdr, pane_id, failure: None }
+    }
+
     async fn send(&mut self, method: &'static str, params: serde_json::Value) -> bool {
         match self.herdr.request(method, params).await {
             Ok(_) => true,
@@ -733,11 +737,7 @@ pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment:
     let report = match before.kind {
         None => Report::refused(AgentSwitchOutcome::Unsupported, AgentSwitchReason::AgentUnsupported),
         Some(agent) => {
-            let mut pane = LivePane {
-                herdr,
-                pane_id: &request.pane_id,
-                failure: None,
-            };
+            let mut pane = LivePane::new(herdr, &request.pane_id);
             let report = switch(
                 &mut pane,
                 &Request {

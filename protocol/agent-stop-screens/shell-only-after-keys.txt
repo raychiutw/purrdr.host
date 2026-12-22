@@ -1,0 +1,19 @@
+
+✻ Churned for 51s · done 2:25 PM
+
+❯ Use the Bash tool with run_in_background true to run sleep 300. Then reply with the single word launched and end
+  your turn.
+
+  Ran 1 shell command
+
+⏺ launched
+
+✻ Brewed for 2s · done 2:25 PM · 1 shell still running
+                                                                                         No background agents running
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on · 1 shell · ↓ to resume subagent
+
+  ⏺ main
+  ◯ general-purpose  Sleeping for 240 seconds                                          stopped · 48s · ↓ 23.7k tokens

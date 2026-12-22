@@ -8,6 +8,7 @@ mod agent_controls;
 mod agent_controls_switch;
 mod agent_start_arguments;
 mod agent_state;
+mod agent_stop;
 mod agent_transcripts;
 mod agents_list_panes_layouts;
 mod agents_list_tabs;

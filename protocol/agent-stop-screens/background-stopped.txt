@@ -1,0 +1,19 @@
+
+∷ Background agents stopped
+
+⏺ Task "Run sleep 240" was stopped by the user
+
+⏺ Artifact comments sent to Claude no longer wake this session
+
+⏺ The background agent that was running sleep 240 was stopped, so it did not finish. I'm not restarting it unless you
+  ask. The other notice says artifact comments no longer wake this session. I haven't changed anything there.
+
+✻ Churned for 51s · done 2:25 PM
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · ↓ to resume subagent
+
+  ⏺ main
+  ◯ general-purpose  Sleeping for 240 seconds                                          stopped · 48s · ↓ 23.7k tokens

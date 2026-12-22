@@ -16,6 +16,7 @@ pub mod agent_observer;
 mod agent_push;
 pub mod agent_requests;
 pub mod agent_setup;
+mod agent_stop;
 mod antigravity_flow;
 pub mod antigravity_hook;
 pub(crate) mod antigravity_hooks;

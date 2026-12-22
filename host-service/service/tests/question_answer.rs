@@ -332,6 +332,7 @@ async fn welcome_declares_the_question_feature_beside_agent_requests() {
             "agent_controls",
             "agent_controls_switch",
             "agent_controls_ultracode",
+            "agent_stop",
             "screen_requests",
             "pane_screen_state",
             "pane_screen_agents_status",

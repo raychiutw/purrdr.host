@@ -1,0 +1,19 @@
+  No result recorded for 1 call
+  ⎿  $ sleep 120
+  ⎿  Interrupted · What should Claude do instead?
+
+∷ Background agents stopped
+
+⏺ Task "Run sleep 200" was stopped by the user
+
+⏺
+
+✽ Catapulting… (0s · ↓ 38 tokens · thinking with high effort)
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on · 1 shell · esc to interrupt · ↓ to resume subagent
+
+  ⏺ main
+  ◯ general-purpose  Run sleep 200                                                     stopped · 29s · ↓ 24.1k tokens
