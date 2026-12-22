@@ -769,6 +769,7 @@ fn is_heavy_read(message: &ClientMessage) -> bool {
             | ClientMessage::UsageCodex(_)
             | ClientMessage::AgentControls(_)
             | ClientMessage::PaneScreenState(_)
+            | ClientMessage::AgentLaunchOptions(_)
     )
 }
 

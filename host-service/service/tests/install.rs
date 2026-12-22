@@ -573,3 +573,41 @@ fn uninstall_removes_the_codex_launcher_it_installed() {
     assert!(!launcher.exists());
     assert!(!host.home.0.join(".purrdr/codex-launcher").exists());
 }
+
+#[test]
+fn settings_changed_at_the_same_time_are_both_kept() {
+    use purrdr_host_service::update::Channel;
+    let host = TestHost::new(InstallPlatform::Linux);
+    let installer = || Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
+    installer().install(&host.options(PORT)).unwrap();
+
+    for round in 0..100 {
+        let (enabled, channel, expected) = if round % 2 == 0 {
+            (false, Channel::Beta, "beta")
+        } else {
+            (true, Channel::Stable, "stable")
+        };
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut installer = installer();
+                barrier.wait();
+                installer.set_auto_update(enabled).unwrap();
+            });
+            scope.spawn(|| {
+                let mut installer = installer();
+                barrier.wait();
+                installer.set_channel(channel).unwrap();
+            });
+        });
+
+        let record = record(&host);
+        assert_eq!(
+            (&record["auto_update"], &record["channel"]),
+            (&enabled.into(), &expected.into()),
+            "round {round}"
+        );
+    }
+    installer().uninstall().unwrap();
+    assert!(!host.service_directory().exists());
+}

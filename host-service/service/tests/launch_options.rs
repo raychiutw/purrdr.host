@@ -486,3 +486,33 @@ async fn an_agent_that_does_not_apply_the_model_on_resume_refuses_it() {
     assert_eq!(listed["resume"], json!({"model": false, "effort": false}));
     assert_eq!(herdr.methods(), ["ping"]);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn antigravity_lists_share_the_heavy_read_limit() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = TempDir::new().unwrap();
+    let scripts = TempDir::new().unwrap();
+    let (program, log) = (scripts.path().join("fake-agy"), scripts.path().join("log"));
+    let script = format!("#!/bin/sh\necho start >> '{0}'\nsleep 1\necho end >> '{0}'\nprintf 'a\\tA\\n'\n", log.display());
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let herdr = herdr().await;
+    let (_service, mut client) = connected(&herdr, &home, AntigravityModels::at_path(program, Vec::new())).await;
+
+    for index in 0..10 {
+        client
+            .send(json!({"type": "agent.launch_options", "request_id": format!("p{index}"), "kind": "agy"}))
+            .await;
+    }
+    for _ in 0..10 {
+        assert_eq!(client.receive_within(std::time::Duration::from_secs(30)).await["support"], "supported");
+    }
+
+    let (mut running, mut peak) = (0, 0);
+    for line in std::fs::read_to_string(&log).unwrap().lines() {
+        running += if line == "start" { 1 } else { -1 };
+        peak = peak.max(running);
+    }
+    assert!((1..=2).contains(&peak), "同時執行 {peak} 個 agy models");
+}
