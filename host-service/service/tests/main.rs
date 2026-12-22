@@ -55,6 +55,7 @@ mod files_mutate;
 mod files_text;
 mod files_transfer;
 mod folder_upload;
+mod fresh_snapshot;
 mod git_changes;
 mod heartbeat;
 mod herdr_cli;

@@ -647,7 +647,7 @@ pub(crate) async fn gather(
     if !pane_terminal::is_valid_target(pane_id) {
         return Err(Box::new(error(Some(request_id.to_owned()), ErrorCode::InvalidMessage, "invalid pane_id")));
     }
-    let snapshot = match state.snapshot().await {
+    let snapshot = match state.fresh_snapshot().await {
         Ok(snapshot) => snapshot,
         Err(failure) => return Err(Box::new(herdr_error(request_id.to_owned(), SNAPSHOT_METHOD, failure))),
     };

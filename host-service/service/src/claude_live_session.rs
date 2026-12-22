@@ -115,6 +115,25 @@ struct Memory {
     corrections: HashMap<String, Correction>,
     /// pane_id → (這次交出去的 session, 是不是更正過的)。
     effective: HashMap<String, (String, bool)>,
+    /// 記下過的最新一次快照讀取序號。
+    newest: u64,
+}
+
+impl Memory {
+    /// 把更正寫進快照,回傳 session 因此改變的 Pane。讀取會同時進行([`crate::herdr_state`]),較舊的一次晚做完時
+    /// (`found` 是它查到的)不可蓋掉較新的結果,也不重發改變。
+    fn publish(&mut self, generation: u64, found: Option<HashMap<String, Correction>>, snapshot: &mut Value) -> Vec<String> {
+        let latest = generation >= self.newest;
+        if let Some(found) = found.filter(|_| latest) {
+            self.corrections = found;
+        }
+        apply(snapshot, &self.corrections);
+        if !latest {
+            return Vec::new();
+        }
+        self.newest = generation;
+        changed(self, snapshot)
+    }
 }
 
 #[derive(Clone)]
@@ -138,7 +157,7 @@ impl ClaudeSessions {
         self.changes.subscribe()
     }
 
-    pub(crate) async fn correct(&self, herdr: &HerdrClient, snapshot: &mut Value) {
+    pub(crate) async fn correct(&self, herdr: &HerdrClient, snapshot: &mut Value, generation: u64) {
         if !cfg!(unix) {
             return;
         }
@@ -147,20 +166,19 @@ impl ClaudeSessions {
             return;
         };
         let backing_off = self.memory().failed_at.is_some_and(|failed| failed.elapsed() < RETRY_AFTER);
+        let mut found = None;
         if !backing_off {
             match tokio::time::timeout(LOOKUP_TIMEOUT, self.look_up(herdr, &directory, snapshot)).await {
                 Ok(Ok((corrections, foreground))) => {
                     let mut memory = self.memory();
                     memory.failed_at = None;
-                    memory.corrections = corrections;
                     memory.verified.keep_only(&foreground);
+                    found = Some(corrections);
                 }
                 _ => self.memory().failed_at = Some(Instant::now()),
             }
         }
-        let mut memory = self.memory();
-        apply(snapshot, &memory.corrections);
-        for pane_id in changed(&mut memory, snapshot) {
+        for pane_id in self.memory().publish(generation, found, snapshot) {
             // 沒有訂閱者時送不出去,不必理會。
             let _ = self.changes.send(pane_id);
         }
@@ -374,6 +392,27 @@ mod tests {
         assert_eq!(run("Mon A", now + VERIFIED_FOR / 2, "Mon A"), Some((1, 1)), "快取");
         assert_eq!(run("Tue B", now + VERIFIED_FOR / 2, "Mon A"), Some((0, 2)), "紀錄的啟動時間換了");
         assert_eq!(run("Mon A", now + VERIFIED_FOR * 2, "Tue B"), Some((0, 3)), "過期後重驗");
+    }
+
+    #[test]
+    fn an_older_read_finishing_late_neither_overrides_nor_announces() {
+        let snapshot = || json!({"snapshot": {"agents": [{"pane_id": "w1:p1", "agent": "claude", "agent_session": {"kind": "id", "value": "old"}}]}});
+        let found = |session: &str| {
+            let correction = Correction {
+                reported: "old".to_owned(),
+                session_id: session.to_owned(),
+            };
+            Some(HashMap::from([("w1:p1".to_owned(), correction)]))
+        };
+        let mut memory = Memory::default();
+        memory.publish(1, found("first"), &mut snapshot());
+        assert_eq!(memory.publish(3, found("newer"), &mut snapshot()), ["w1:p1"]);
+
+        let mut late = snapshot();
+        assert!(memory.publish(2, found("first"), &mut late).is_empty());
+
+        assert_eq!(late["snapshot"]["agents"][0]["agent_session"]["value"], "newer");
+        assert!(memory.publish(4, None, &mut snapshot()).is_empty());
     }
 
     #[test]

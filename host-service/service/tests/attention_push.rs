@@ -110,6 +110,7 @@ async fn an_agent_still_needing_you_is_reminded_once() {
     let herdr = herdr().await;
     let service = start_service_with_observer(herdr.socket.clone(), None, Some(home.path().to_owned()), options()).await;
     herdr.wait_until(|herdr| herdr.open_subscriptions() == 1).await;
+    service.observer_subscribed().await;
 
     herdr.push_event(
         json!({"event": "pane.agent_status_changed", "data": {"agent": "claude", "agent_status": "blocked", "pane_id": "w1:pB", "workspace_id": "w1"}}),

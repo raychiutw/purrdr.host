@@ -206,7 +206,7 @@ pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, request: Age
     if let Err(failure) = pane_guard::check(state, &request.pane_id, request.expected_session.as_deref(), None).await {
         return guard_error(request.request_id, failure);
     }
-    let snapshot = match state.snapshot().await {
+    let snapshot = match state.fresh_snapshot().await {
         Ok(snapshot) => snapshot,
         Err(failure) => return herdr_error(request.request_id, SNAPSHOT_METHOD, failure),
     };
