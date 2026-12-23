@@ -14,6 +14,7 @@ use crate::connection::sendable_status;
 use crate::herdr_source::HerdrSource;
 use crate::pane_terminal::is_valid_target;
 use crate::protocol::{Agent, AgentCapability, AgentSourceState, AgentSourceStatus, AgentsListResult};
+use crate::source_attention::{SourceAttention, SourcePushes};
 use crate::text_format::hex;
 use crate::transcript::TranscriptFailure;
 
@@ -82,7 +83,7 @@ impl WatchedSource {
 
 impl AgentSessions {
     /// 開始觀看每個來源;回傳的 task 集合 drop 時停止。
-    pub(crate) fn start(herdr: HerdrSource, sources: Vec<Arc<dyn AgentSource>>) -> (Self, JoinSet<()>) {
+    pub(crate) fn start(herdr: HerdrSource, sources: Vec<Arc<dyn AgentSource>>, pushes: Option<SourcePushes>) -> (Self, JoinSet<()>) {
         let sessions = AgentSessions {
             herdr,
             others: sources
@@ -96,17 +97,33 @@ impl AgentSessions {
         };
         let mut watching = JoinSet::new();
         for index in 0..sessions.others.len() {
-            watching.spawn(sessions.clone().follow(index));
+            watching.spawn(sessions.clone().follow(index, pushes.clone()));
         }
         (sessions, watching)
     }
 
-    async fn follow(self, index: usize) {
+    async fn follow(self, index: usize, pushes: Option<SourcePushes>) {
         let watched = &self.others[index];
+        let mut attention = pushes.map(|pushes| SourceAttention::new(watched.source.clone(), pushes));
+        let mut checks = tokio::time::interval(attention.as_ref().map_or(Duration::from_secs(60), SourceAttention::check_interval));
         let mut changes = watched.source.watch();
-        while let Some(change) = changes.next().await {
-            watched.listing().apply(change);
-            self.changes.send_replace(());
+        loop {
+            tokio::select! {
+                change = changes.next() => {
+                    let Some(change) = change else { break };
+                    if let Some(attention) = &mut attention {
+                        attention.observe(&change);
+                    }
+                    watched.listing().apply(change);
+                    self.changes.send_replace(());
+                }
+                _ = checks.tick(), if attention.is_some() => {
+                    let listing = watched.listing();
+                    if let Some(attention) = attention.as_mut().filter(|_| listing.is_available()) {
+                        attention.remind(&listing.sessions);
+                    }
+                }
+            }
         }
         watched.listing().apply(SourceChange::Unavailable(Unavailable::NotRunning));
         self.changes.send_replace(());

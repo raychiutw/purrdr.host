@@ -48,6 +48,29 @@ impl State {
         self.watchers.retain(|watcher| watcher.send(change.clone()).is_ok());
     }
 
+    fn end_followers(&mut self, conversation: &str, why: TranscriptStreamEnd) {
+        self.followers.retain(|(followed, follower)| {
+            let ends = followed == conversation;
+            if ends {
+                let _ = follower.send(ConversationChange::Ended(why));
+            }
+            !ends
+        });
+    }
+
+    fn leave_conversation(&mut self, key: &str, next: Option<&SourceSession>) {
+        let left = self.sessions.iter().find(|known| known.key == key).and_then(|known| known.conversation.clone());
+        let Some(left) = left.filter(|left| next.is_none_or(|next| next.conversation.as_ref() != Some(left))) else {
+            return;
+        };
+        let why = if next.is_some() {
+            TranscriptStreamEnd::Replaced
+        } else {
+            TranscriptStreamEnd::Absent
+        };
+        self.end_followers(&left, why);
+    }
+
     fn move_to(&mut self, presence: Presence) {
         self.presence = presence;
         if presence != Presence::Available {
@@ -103,12 +126,17 @@ impl MemorySource {
 
     pub fn available(&self, sessions: Vec<SourceSession>) {
         let mut state = self.state();
+        let keys: Vec<String> = state.sessions.iter().map(|known| known.key.clone()).collect();
+        for key in keys {
+            state.leave_conversation(&key, sessions.iter().find(|session| session.key == key));
+        }
         state.sessions = sessions;
         state.move_to(Presence::Available);
     }
 
     pub fn change(&self, session: SourceSession) {
         let mut state = self.state();
+        state.leave_conversation(&session.key, Some(&session));
         state.sessions.retain(|known| known.key != session.key);
         state.sessions.push(session.clone());
         state.announce(SourceChange::Changed(Box::new(session)));
@@ -116,6 +144,7 @@ impl MemorySource {
 
     pub fn remove(&self, key: &str) {
         let mut state = self.state();
+        state.leave_conversation(key, None);
         state.sessions.retain(|known| known.key != key);
         state.announce(SourceChange::Removed { key: key.to_owned() });
     }

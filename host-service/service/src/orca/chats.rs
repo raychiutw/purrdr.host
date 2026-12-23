@@ -1,0 +1,149 @@
+use std::collections::HashMap;
+
+use serde_json::Value;
+
+use crate::agent_source::SourceSession;
+use crate::protocol::{AgentCapability, AgentSession, AgentStatus};
+
+const PANE_KEY_PREFIX: &str = "structured-agent-session-";
+const WORKTREE_SEPARATOR: &str = "::";
+const WORKSPACE_INSTANCE_SEPARATOR: &str = "::workspace:";
+const LOCAL_HOST: &str = "local";
+
+#[derive(Debug, Clone, PartialEq)]
+struct Row {
+    key: String,
+    session_id: String,
+    agent: Option<String>,
+    title: Option<String>,
+    cwd: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Chats {
+    rows: Vec<Row>,
+    summaries: HashMap<String, Value>,
+}
+
+impl Chats {
+    pub fn set_rows(&mut self, list: &Value) -> bool {
+        let Some(agents) = list["agents"].as_array() else { return false };
+        let mut rows: Vec<Row> = Vec::new();
+        for row in agents.iter().filter_map(Row::read) {
+            if rows.iter().all(|known| known.key != row.key) {
+                rows.push(row);
+            }
+        }
+        self.rows = rows;
+        true
+    }
+
+    pub fn apply(&mut self, event: &Value) -> bool {
+        match event["type"].as_str() {
+            Some("snapshot") => {
+                self.summaries.clear();
+                for session in event["sessions"].as_array().into_iter().flatten() {
+                    self.set_summary(session);
+                }
+                true
+            }
+            Some("status") => self.set_summary(&event["session"]),
+            Some("removed") => {
+                for id in event["sessionIds"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    self.summaries.remove(id);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn set_summary(&mut self, summary: &Value) -> bool {
+        let Some(id) = summary["sessionId"].as_str() else { return false };
+        let previous = self.summaries.insert(id.to_owned(), summary.clone());
+        let is_listed = self.rows.iter().any(|row| row.session_id == id);
+        previous.is_none_or(|previous| {
+            previous["conversationName"] != summary["conversationName"] || (!is_listed && status(Some(&previous)) != status(Some(summary)))
+        })
+    }
+
+    pub fn sessions(&self) -> Vec<SourceSession> {
+        self.rows.iter().map(|row| row.session(self.summaries.get(&row.session_id))).collect()
+    }
+}
+
+impl Row {
+    fn read(row: &Value) -> Option<Row> {
+        if row["kind"] != "chat" {
+            return None;
+        }
+        let text = |field: &str| row[field].as_str().filter(|text| !text.is_empty()).map(str::to_owned);
+        let (session_id, _) = row["paneKey"].as_str()?.strip_prefix(PANE_KEY_PREFIX)?.rsplit_once(':')?;
+        let is_here = row["hostId"].is_null() || row["hostId"] == LOCAL_HOST;
+        Some(Row {
+            key: text("orcaSessionId")?,
+            session_id: session_id.to_owned(),
+            agent: text("agent"),
+            title: text("title"),
+            cwd: row["worktreeId"].as_str().filter(|_| is_here).and_then(worktree_path),
+        })
+    }
+
+    fn session(&self, summary: Option<&Value>) -> SourceSession {
+        let launched_in = summary.and_then(|summary| summary["launchDirectory"].as_str()).map(str::to_owned);
+        SourceSession {
+            key: self.key.clone(),
+            conversation: Some(self.session_id.clone()),
+            agent: self.agent.clone(),
+            status: status(summary),
+            title: self.title.clone(),
+            cwd: self.cwd.as_ref().and(launched_in).or_else(|| self.cwd.clone()),
+            session: self.agent.as_ref().map(|agent| AgentSession {
+                source: super::source::ID.to_owned(),
+                agent: agent.clone(),
+                kind: "id".to_owned(),
+                value: self.session_id.clone(),
+            }),
+            capabilities: vec![AgentCapability::Read],
+        }
+    }
+}
+
+fn worktree_path(id: &str) -> Option<String> {
+    let (_, path) = id.split_once(WORKTREE_SEPARATOR)?;
+    let path = path.split_once(WORKSPACE_INSTANCE_SEPARATOR).map_or(path, |(path, _)| path);
+    crate::claude_transcript::is_absolute(path).then(|| path.to_owned())
+}
+
+fn status(summary: Option<&Value>) -> AgentStatus {
+    let Some(summary) = summary else { return AgentStatus::Unknown };
+    let lead = summary["status"].as_str();
+    if lead == Some("attention") {
+        return AgentStatus::Blocked;
+    }
+    if !matches!(lead, Some("working" | "idle")) {
+        return AgentStatus::Unknown;
+    }
+    let children: Vec<&Value> = summary["children"].as_array().into_iter().flatten().collect();
+    if summary["awaitsAnswer"] == true || children.iter().any(|child| child["state"] == "waiting") {
+        return AgentStatus::Blocked;
+    }
+    if lead == Some("working") {
+        return AgentStatus::Working;
+    }
+    let agents = || children.iter().filter(|child| child["kind"] == "agent").map(|child| child["state"].as_str());
+    if agents().any(|state| matches!(state, Some("working" | "monitoring"))) {
+        return AgentStatus::Working;
+    }
+    if agents().any(|state| !matches!(state, Some("done" | "idle" | "blocked"))) {
+        return AgentStatus::Unknown;
+    }
+    match &summary["turnOutcome"] {
+        Value::Null => AgentStatus::Idle,
+        outcome => match outcome.as_str() {
+            Some("success" | "failure") => AgentStatus::Done,
+            Some("cancellation" | "superseded" | "interruption") => AgentStatus::Idle,
+            _ => AgentStatus::Unknown,
+        },
+    }
+}

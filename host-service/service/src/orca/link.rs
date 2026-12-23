@@ -1,17 +1,30 @@
+use std::collections::HashMap;
 use std::time::Duration;
 
 use axum::body::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
 use tokio::time::Instant;
 use yawc::{Frame, OpCode, Options, WebSocket};
 
+use super::calls::{CallFailure, OrcaCalls, Outgoing, Reply};
 use super::pairing::Pairing;
 use super::secure_channel::{ClientHandshake, ReadyRejection, SecureChannel};
 
 pub const PROTOCOL_VERSION: u64 = 3;
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024 + 64;
 const CLOSE_REFUSED: u16 = 4001;
+const CHATS: &str = "agent-session.structured.v1";
+const CURRENT_REQUESTS: &str = "agent-session.current-requests.v1";
+const CLIENT_CAPABILITIES: [&str; 6] = [
+    CHATS,
+    CURRENT_REQUESTS,
+    "agent-session.structured.claude.v1",
+    "agent-session.structured.registered-agents.v1",
+    "agent-session.structured.pi-dialogs.v1",
+    "agent-session.turn-item.v1",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectFailure {
@@ -43,8 +56,8 @@ impl OrcaFeatures {
     fn from_capabilities(capabilities: &[Value]) -> Self {
         let has = |name: &str| capabilities.iter().any(|capability| capability == name);
         OrcaFeatures {
-            chats: has("agent-session.structured.v1"),
-            answers: has("agent-session.current-requests.v1"),
+            chats: has(CHATS),
+            answers: has(CURRENT_REQUESTS),
             terminal_screen: has("terminal.binary-stream.v1"),
         }
     }
@@ -59,7 +72,10 @@ pub(crate) struct LinkTiming {
 
 pub(crate) struct OrcaLink {
     wire: Wire,
+    token: String,
     pub features: OrcaFeatures,
+    pub calls: OrcaCalls,
+    outgoing: mpsc::UnboundedReceiver<Outgoing>,
 }
 
 pub(crate) async fn connect(pairing: &Pairing, timing: LinkTiming) -> Result<OrcaLink, ConnectFailure> {
@@ -91,8 +107,14 @@ async fn establish(pairing: &Pairing) -> Result<OrcaLink, ConnectFailure> {
 
     let transcript_hash = wire.channel.transcript_hash().to_owned();
     let token = pairing.device_token.as_str();
-    wire.send(&json!({ "type": "e2ee_auth", "v": 2, "transcriptHashB64": transcript_hash, "deviceToken": token }))
-        .await?;
+    let auth = json!({
+        "type": "e2ee_auth",
+        "v": 2,
+        "transcriptHashB64": transcript_hash,
+        "deviceToken": token,
+        "clientCapabilities": CLIENT_CAPABILITIES,
+    });
+    wire.send(&auth).await?;
     let reply = wire.receive().await?;
     if reply != json!({ "type": "e2ee_authenticated", "v": 2, "transcriptHashB64": transcript_hash }) {
         return Err(match reply["error"]["code"].as_str() {
@@ -111,20 +133,56 @@ async fn establish(pairing: &Pairing) -> Result<OrcaLink, ConnectFailure> {
         return Err(ConnectFailure::Incompatible);
     }
     let features = OrcaFeatures::from_capabilities(status["capabilities"].as_array().map_or(&[], Vec::as_slice));
-    Ok(OrcaLink { wire, features })
+    let (calls, outgoing) = OrcaCalls::channel();
+    Ok(OrcaLink {
+        wire,
+        token: token.to_owned(),
+        features,
+        calls,
+        outgoing,
+    })
+}
+
+struct Waiting {
+    replies: mpsc::Sender<Reply>,
+    is_subscription: bool,
 }
 
 impl OrcaLink {
-    pub async fn wait_until_closed(mut self, timing: LinkTiming) {
+    pub async fn serve_until_closed(mut self, timing: LinkTiming) {
         let mut pings = tokio::time::interval_at(Instant::now() + timing.ping_interval, timing.ping_interval);
         let mut heard_at = Instant::now();
+        let mut waiting = HashMap::new();
         loop {
             tokio::select! {
                 frame = self.wire.socket.next() => match frame {
                     None => return,
                     Some(frame) if frame.opcode() == OpCode::Close => return,
-                    Some(_) => heard_at = Instant::now(),
+                    Some(frame) => {
+                        heard_at = Instant::now();
+                        if frame.opcode() == OpCode::Text {
+                            let Some(message) = self.wire.open(frame.payload()) else { return };
+                            deliver(&mut waiting, message);
+                        }
+                    }
                 },
+                Some(outgoing) = self.outgoing.recv() => {
+                    let message = match outgoing {
+                        Outgoing::Request { id, method, params, replies, is_subscription } => {
+                            let message = request(&id, &self.token, method, params);
+                            waiting.insert(id, Waiting { replies, is_subscription });
+                            message
+                        }
+                        Outgoing::Forget { id, unsubscribe } => {
+                            waiting.remove(&id);
+                            let Some((method, params)) = unsubscribe else { continue };
+                            request(&self.calls.next_id(), &self.token, method, params)
+                        }
+                    };
+                    if self.wire.send(&message).await.is_err() {
+                        return;
+                    }
+                }
                 _ = pings.tick() => {
                     if heard_at.elapsed() >= timing.silence_timeout || self.wire.socket.send(Frame::ping(Bytes::new())).await.is_err() {
                         return;
@@ -132,6 +190,28 @@ impl OrcaLink {
                 }
             }
         }
+    }
+}
+
+fn request(id: &str, token: &str, method: &str, params: Value) -> Value {
+    let mut message = json!({ "id": id, "deviceToken": token, "method": method });
+    if !params.is_null() {
+        message["params"] = params;
+    }
+    message
+}
+
+fn deliver(waiting: &mut HashMap<String, Waiting>, mut message: Value) {
+    let Some(id) = message["id"].as_str().map(str::to_owned) else { return };
+    let Some(asker) = waiting.get(&id) else { return };
+    let is_accepted = message["ok"] == true;
+    let reply = if is_accepted {
+        Ok(message["result"].take())
+    } else {
+        Err(CallFailure::Refused(message["error"]["code"].as_str().unwrap_or_default().to_owned()))
+    };
+    if asker.replies.try_send(reply).is_err() || !asker.is_subscription || !is_accepted {
+        waiting.remove(&id);
     }
 }
 
@@ -148,12 +228,14 @@ impl Wire {
         send(&mut self.socket, frame).await
     }
 
+    fn open(&mut self, payload: &[u8]) -> Option<Value> {
+        let text = self.channel.open(std::str::from_utf8(payload).ok()?)?;
+        serde_json::from_str(&text).ok()
+    }
+
     async fn receive(&mut self) -> Result<Value, ConnectFailure> {
         match next_text(&mut self.socket).await {
-            Received::Text(frame) => {
-                let text = self.channel.open(&frame).ok_or(ConnectFailure::Incompatible)?;
-                serde_json::from_str(&text).map_err(|_| ConnectFailure::Incompatible)
-            }
+            Received::Text(frame) => self.open(frame.as_bytes()).ok_or(ConnectFailure::Incompatible),
             Received::Closed(Some(CLOSE_REFUSED)) => Err(ConnectFailure::PairingRejected),
             Received::Closed(_) => Err(ConnectFailure::NotRunning),
         }
@@ -161,7 +243,7 @@ impl Wire {
 
     async fn call(&mut self, token: &str, method: &str) -> Result<Value, ConnectFailure> {
         const REQUEST_ID: &str = "purrdr-status";
-        self.send(&json!({ "id": REQUEST_ID, "deviceToken": token, "method": method })).await?;
+        self.send(&request(REQUEST_ID, token, method, Value::Null)).await?;
         loop {
             let mut reply = self.receive().await?;
             if reply["id"] != REQUEST_ID {

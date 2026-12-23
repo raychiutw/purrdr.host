@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -48,7 +49,134 @@ pub enum Behavior {
     GoesSilent,
 }
 
+pub fn recorded_chat(agent: &str) -> Vec<Value> {
+    let path = super::package_directory().join(format!("../../fixtures/orca-1.4.319/chat.{agent}.jsonl"));
+    let text = std::fs::read_to_string(path).unwrap();
+    text.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+}
+
+#[derive(Default)]
+struct Journal {
+    epoch: String,
+    sequence: u64,
+    items: HashMap<String, Value>,
+    writes: Vec<(u64, String)>,
+    removals: Vec<(u64, String)>,
+}
+
+impl Journal {
+    fn cursor(&self, sequence: u64) -> Value {
+        json!({ "epoch": self.epoch, "sequence": sequence })
+    }
+
+    fn write(&mut self, item: Value) {
+        let id = item["itemId"].as_str().unwrap().to_owned();
+        self.writes.push((self.sequence, id.clone()));
+        self.items.insert(id, item);
+    }
+
+    fn ordered(&self) -> Vec<&Value> {
+        let mut items: Vec<&Value> = self.items.values().collect();
+        items.sort_by_key(|item| (item["sequence"].as_u64(), item["sequenceIndex"].as_u64()));
+        items
+    }
+
+    fn page(&self, direction: &str, items: Vec<Value>, next: u64, has_older: bool, has_newer: bool, removed: Vec<&String>) -> Value {
+        let edge = |item: Option<&Value>| item.map(|item| self.cursor(item["sequence"].as_u64().unwrap()));
+        json!({
+            "epoch": self.epoch, "direction": direction, "removedItemIds": removed,
+            "window": { "oldest": edge(items.first()), "newest": edge(items.last()), "nextCursor": self.cursor(next) },
+            "liveCursor": self.cursor(self.sequence), "hasOlder": has_older, "hasNewer": has_newer, "items": items,
+        })
+    }
+
+    fn backwards(&self, direction: &str, before: u64, limit: usize) -> Value {
+        let older: Vec<Value> = self
+            .ordered()
+            .into_iter()
+            .filter(|item| item["sequence"].as_u64().unwrap() < before)
+            .cloned()
+            .collect();
+        let items = older[older.len().saturating_sub(limit)..].to_vec();
+        let next = items.first().map_or(before.min(self.sequence), |item| item["sequence"].as_u64().unwrap());
+        self.page(direction, items.clone(), next, older.len() > items.len(), false, Vec::new())
+    }
+
+    fn forwards(&self, after: u64, limit: u64) -> Value {
+        let through = self.sequence.min(after + limit);
+        let window = |sequence: &u64| *sequence > after && *sequence <= through;
+        let touched: Vec<&String> = self.writes.iter().filter(|(sequence, _)| window(sequence)).map(|(_, id)| id).collect();
+        let removed = self.removals.iter().filter(|(sequence, _)| window(sequence)).map(|(_, id)| id).collect();
+        let items = self
+            .ordered()
+            .into_iter()
+            .filter(|item| touched.iter().any(|id| item["itemId"] == id.as_str()))
+            .cloned()
+            .collect();
+        self.page("after", items, through, after > 0, through < self.sequence, removed)
+    }
+
+    fn history(&self, params: &Value) -> Value {
+        let limit = params["limit"].as_u64().unwrap_or(40);
+        assert!((1..=200).contains(&limit), "{params}");
+        let cursor = &params["cursor"];
+        let direction = params["direction"].as_str().unwrap();
+        let sequence = cursor["sequence"].as_u64();
+        if direction != "tail" && (cursor["epoch"] != self.epoch || sequence.is_none_or(|sequence| sequence > self.sequence)) {
+            return json!({ "ok": false, "reset": "epoch_mismatch", "page": self.backwards("tail", u64::MAX, limit as usize) });
+        }
+        let page = match direction {
+            "tail" => self.backwards("tail", u64::MAX, limit as usize),
+            "before" => self.backwards("before", sequence.unwrap(), limit as usize),
+            _ => self.forwards(sequence.unwrap(), limit),
+        };
+        json!({ "ok": true, "page": page })
+    }
+}
+
+#[derive(Default)]
+struct Chats {
+    rows: Vec<Value>,
+    summaries: BTreeMap<String, Value>,
+    journals: HashMap<String, Journal>,
+}
+
+enum Subscribed {
+    Statuses(BTreeMap<String, Value>),
+    Chat { session: String, after: u64 },
+}
+
+impl Subscribed {
+    fn news(&mut self, chats: &Chats) -> Vec<Value> {
+        match self {
+            Subscribed::Statuses(sent) => {
+                let removed: Vec<String> = sent.keys().filter(|id| !chats.summaries.contains_key(*id)).cloned().collect();
+                let changed = chats.summaries.iter().filter(|(id, summary)| sent.get(*id) != Some(summary));
+                let mut events: Vec<Value> = changed.map(|(_, session)| json!({ "type": "status", "session": session })).collect();
+                if !removed.is_empty() {
+                    events.push(json!({ "type": "removed", "sessionIds": removed }));
+                }
+                *sent = chats.summaries.clone();
+                events
+            }
+            Subscribed::Chat { session, after } => {
+                let journal = &chats.journals[session.as_str()];
+                if journal.sequence <= *after {
+                    return Vec::new();
+                }
+                let page = journal.forwards(*after, u64::from(u32::MAX));
+                *after = journal.sequence;
+                vec![json!({ "type": "batch", "sessionId": session, "fence": 1,
+                    "batch": { "cursor": page["window"]["nextCursor"], "items": page["items"], "removedItemIds": page["removedItemIds"], "submissions": [] } })]
+            }
+        }
+    }
+}
+
 struct Shared {
+    chats: Mutex<Chats>,
+    chats_changed: tokio::sync::watch::Sender<()>,
+    refused_method: Mutex<Option<&'static str>>,
     behavior: Mutex<Behavior>,
     status: Mutex<Value>,
     paired: Mutex<bool>,
@@ -67,6 +195,9 @@ impl FakeOrca {
     pub async fn start() -> Self {
         let mut orca = FakeOrca {
             shared: Arc::new(Shared {
+                chats: Mutex::default(),
+                chats_changed: tokio::sync::watch::channel(()).0,
+                refused_method: Mutex::new(None),
                 behavior: Mutex::new(Behavior::Normal),
                 status: Mutex::new(recorded_status()),
                 paired: Mutex::new(true),
@@ -121,6 +252,117 @@ impl FakeOrca {
         self.shared.revoked.notify_waiters();
     }
 
+    fn change_chats<T>(&self, change: impl FnOnce(&mut Chats) -> T) -> T {
+        let changed = change(&mut self.shared.chats.lock().unwrap());
+        self.shared.chats_changed.send_replace(());
+        changed
+    }
+
+    pub fn open_chat(&self, root: &str, session: &str) {
+        self.change_chats(|chats| {
+            chats.rows.retain(|row| row["orcaSessionId"] != root);
+            chats.rows.push(json!({
+                "orcaSessionId": root, "kind": "chat", "agent": "claude", "state": "done",
+                "worktreeId": "00000000-0000-4000-8000-0000000000aa::/Users/demo/Projects/seed-list", "workspace": "seed-list", "hostId": "local",
+                "paneKey": format!("structured-agent-session-{session}:00000000-0000-4000-8000-0000000000bb"),
+                "title": format!("對話 {root}"), "lastAssistantMessage": null, "updatedAt": 1_767_225_600_000_u64,
+            }));
+            chats.summaries.insert(
+                session.to_owned(),
+                json!({ "sessionId": session, "workspaceId": "00000000-0000-4000-8000-0000000000aa::/Users/demo/Projects/seed-list",
+                    "agent": "claude", "status": "idle", "latestPrompt": "", "updatedAt": 1_767_225_600_000_u64 }),
+            );
+            chats.journals.entry(session.to_owned()).or_insert_with(|| Journal {
+                epoch: format!("epoch-{session}"),
+                ..Journal::default()
+            });
+        });
+    }
+
+    pub fn close_chat(&self, root: &str) {
+        self.change_chats(|chats| chats.rows.retain(|row| row["orcaSessionId"] != root));
+    }
+
+    pub fn change_row(&self, root: &str, fields: Value) {
+        self.change_chats(|chats| merge(chats.rows.iter_mut().find(|row| row["orcaSessionId"] == root).unwrap(), fields));
+    }
+
+    pub fn add_row(&self, row: Value) {
+        self.change_chats(|chats| chats.rows.push(row));
+    }
+
+    pub fn change_summary(&self, session: &str, fields: Value) {
+        self.change_chats(|chats| merge(chats.summaries.get_mut(session).unwrap(), fields));
+    }
+
+    pub fn forget_summary(&self, session: &str) {
+        self.change_chats(|chats| chats.summaries.remove(session));
+    }
+
+    pub fn say(&self, session: &str, role: &str, text: &str) {
+        let recorded = recorded_chat("claude");
+        let mut item = recorded
+            .iter()
+            .flat_map(|event| event["batch"]["items"].as_array().cloned().unwrap_or_default())
+            .find(|item| item["body"]["role"] == role)
+            .unwrap();
+        self.change_chats(|chats| {
+            let journal = chats.journals.get_mut(session).unwrap();
+            journal.sequence += 1;
+            item["itemId"] = json!(format!("orca:{session}-{}", journal.sequence));
+            item["sequence"] = json!(journal.sequence);
+            item["body"]["blocks"][0]["text"] = json!(text);
+            journal.write(item);
+        });
+    }
+
+    pub fn replay(&self, session: &str, event: &Value) {
+        let (cursor, items) = match event["type"].as_str() {
+            Some("batch") => (&event["batch"]["cursor"], &event["batch"]["items"]),
+            _ => (&event["page"]["liveCursor"], &event["page"]["items"]),
+        };
+        self.change_chats(|chats| {
+            let journal = chats.journals.get_mut(session).unwrap();
+            let sequence = cursor["sequence"].as_u64().unwrap();
+            journal.sequence = sequence.max(journal.sequence + u64::from(!items.as_array().unwrap().is_empty()));
+            for item in items.as_array().unwrap() {
+                journal.write(item.clone());
+            }
+        });
+    }
+
+    pub fn write_item(&self, session: &str, mut item: Value) {
+        self.change_chats(|chats| {
+            let journal = chats.journals.get_mut(session).unwrap();
+            journal.sequence += 1;
+            if item["sequence"].is_null() {
+                item["sequence"] = json!(journal.sequence);
+            }
+            journal.write(item);
+        });
+    }
+
+    pub fn remove_item(&self, session: &str, item_id: &str) {
+        self.change_chats(|chats| {
+            let journal = chats.journals.get_mut(session).unwrap();
+            journal.sequence += 1;
+            journal.items.remove(item_id);
+            journal.removals.push((journal.sequence, item_id.to_owned()));
+        });
+    }
+
+    pub fn renew_journal(&self, session: &str) {
+        self.change_chats(|chats| chats.journals.get_mut(session).unwrap().epoch.push_str("-new"));
+    }
+
+    pub fn refuse(&self, method: Option<&'static str>) {
+        *self.shared.refused_method.lock().unwrap() = method;
+    }
+
+    pub fn requests(&self, method: &str) -> Vec<Value> {
+        self.received().into_iter().filter(|request| request["method"] == method).collect()
+    }
+
     pub fn dials(&self) -> Vec<Instant> {
         self.shared.dials.lock().unwrap().clone()
     }
@@ -135,6 +377,67 @@ impl Drop for FakeOrca {
         if let Some(server) = &self.server {
             server.abort();
         }
+    }
+}
+
+fn merge(target: &mut Value, fields: Value) {
+    for (field, value) in fields.as_object().unwrap() {
+        if value.is_null() {
+            target.as_object_mut().unwrap().remove(field);
+        } else {
+            target[field] = value.clone();
+        }
+    }
+}
+
+const STRUCTURED: &str = "agent-session.structured.v1";
+
+fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptions: &mut HashMap<String, Subscribed>) -> Result<Value, &'static str> {
+    let method = request["method"].as_str().unwrap();
+    let id = request["id"].as_str().unwrap().to_owned();
+    let params = &request["params"];
+    if *shared.refused_method.lock().unwrap() == Some(method) {
+        return Err("method_not_found");
+    }
+    if method.starts_with("agentSession.") && !capabilities.contains(&json!(STRUCTURED)) {
+        return Err("unsupported_client");
+    }
+    let chats = shared.chats.lock().unwrap();
+    match method {
+        "status.get" => Ok(shared.status.lock().unwrap().clone()),
+        "agent.list" => Ok(json!({ "agents": chats.rows, "truncated": false })),
+        "agentSession.subscribeStatus" => {
+            subscriptions.insert(id, Subscribed::Statuses(chats.summaries.clone()));
+            Ok(json!({ "type": "snapshot", "sessions": chats.summaries.values().collect::<Vec<_>>() }))
+        }
+        "agentSession.history" => {
+            let journal = chats.journals.get(params["sessionId"].as_str().unwrap()).ok_or("session_not_found")?;
+            Ok(journal.history(params))
+        }
+        "agentSession.subscribe" => {
+            let session = params["sessionId"].as_str().unwrap().to_owned();
+            let journal = chats.journals.get(&session).ok_or("session_not_found")?;
+            let history = journal.history(&json!({ "direction": "after", "cursor": params["cursor"], "limit": 200 }));
+            let page = &history["page"];
+            subscriptions.insert(
+                id,
+                Subscribed::Chat {
+                    session: session.clone(),
+                    after: journal.sequence,
+                },
+            );
+            Ok(if history["ok"] == false {
+                json!({ "type": "reset", "sessionId": session, "reset": "epoch_mismatch", "page": page, "fence": 1 })
+            } else {
+                json!({ "type": "batch", "sessionId": session, "fence": 1, "batch": { "cursor": page["window"]["nextCursor"],
+                    "items": page["items"], "removedItemIds": page["removedItemIds"], "submissions": [] } })
+            })
+        }
+        "agentSession.unsubscribe" => {
+            subscriptions.remove(params["subscriptionId"].as_str().unwrap());
+            Ok(json!({ "unsubscribed": true }))
+        }
+        _ => Err("method_not_found"),
     }
 }
 
@@ -161,7 +464,10 @@ async fn serve(stream: TcpStream, shared: &Shared) -> Option<()> {
     shared.received.lock().unwrap().push(auth.clone());
     let paired = *shared.paired.lock().unwrap();
     let hash = channel.transcript_hash().to_owned();
-    if !paired || auth != json!({ "type": "e2ee_auth", "v": 2, "transcriptHashB64": hash, "deviceToken": TOKEN }) {
+    let mut identity = auth.clone();
+    let capabilities = identity.as_object_mut().unwrap().remove("clientCapabilities");
+    let capabilities = capabilities.map(|list| list.as_array().unwrap().clone()).unwrap_or_default();
+    if !paired || identity != json!({ "type": "e2ee_auth", "v": 2, "transcriptHashB64": hash, "deviceToken": TOKEN }) {
         let error = json!({ "type": "e2ee_error", "error": { "code": "unauthorized" } });
         socket.send(Message::text(channel.seal(&error.to_string()))).await.ok()?;
         let _ = socket.close(Some(refuse("Unauthorized"))).await;
@@ -170,21 +476,33 @@ async fn serve(stream: TcpStream, shared: &Shared) -> Option<()> {
     let authenticated = json!({ "type": "e2ee_authenticated", "v": 2, "transcriptHashB64": hash });
     socket.send(Message::text(channel.seal(&authenticated.to_string()))).await.ok()?;
 
+    let mut subscriptions: HashMap<String, Subscribed> = HashMap::new();
+    let mut chats_changed = shared.chats_changed.subscribe();
     loop {
         let message = tokio::select! {
             message = socket.next() => message?.ok()?,
             () = shared.revoked.notified() => return None,
+            _ = chats_changed.changed() => {
+                let mut frames = Vec::new();
+                for (id, subscribed) in &mut subscriptions {
+                    for event in subscribed.news(&shared.chats.lock().unwrap()) {
+                        frames.push(json!({ "id": id, "ok": true, "result": event, "streaming": true, "_meta": { "runtimeId": "runtime" } }));
+                    }
+                }
+                for frame in frames {
+                    socket.send(Message::text(channel.seal(&frame.to_string()))).await.ok()?;
+                }
+                continue;
+            }
         };
         let Message::Text(request) = message else { continue };
         let request: Value = serde_json::from_str(&channel.open(&request)?).unwrap();
         shared.received.lock().unwrap().push(request.clone());
         let keepalive = channel.seal(&json!({ "_keepalive": true }).to_string());
         socket.send(Message::text(keepalive)).await.ok()?;
-        let status = shared.status.lock().unwrap().clone();
-        let reply = if request["method"] == "status.get" {
-            json!({ "id": request["id"], "ok": true, "result": status, "_meta": { "runtimeId": status["runtimeId"] } })
-        } else {
-            json!({ "id": request["id"], "ok": false, "error": { "code": "method_not_found", "message": "" } })
+        let reply = match respond(&request, shared, &capabilities, &mut subscriptions) {
+            Ok(result) => json!({ "id": request["id"], "ok": true, "result": result, "_meta": { "runtimeId": "runtime" } }),
+            Err(code) => json!({ "id": request["id"], "ok": false, "error": { "code": code, "message": "" } }),
         };
         socket.send(Message::text(channel.seal(&reply.to_string()))).await.ok()?;
         if behavior == Behavior::GoesSilent {
