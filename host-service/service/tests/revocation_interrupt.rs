@@ -1,6 +1,7 @@
 //! 撤銷以通知中斷(raychiutw/purrdr.host#125):撤銷後不等那支裝置的下一則訊息，主動關閉它的連線、停止推送。
 
 use crate::support;
+use crate::support::{HANG_LIMIT, quiet_window};
 
 use std::time::{Duration, SystemTime};
 
@@ -30,12 +31,12 @@ async fn connected(service: &TestHostService, device_token: &str) -> TestClient 
 /// app 什麼都不送，等撤銷後主機服務主動送的錯誤與 close。
 async fn messages_until_closed(client: &mut TestClient) -> (Vec<Value>, Option<(u16, String)>) {
     // 心跳很短時 ping 不斷進來，單則的逾時不會觸發，所以整段另設上限。
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(HANG_LIMIT, async {
         let rejected = client.receive().await;
         (vec![rejected], client.closed().await)
     })
     .await
-    .expect("撤銷後 5 秒內沒收到錯誤與 close")
+    .expect("撤銷後沒收到錯誤與 close")
 }
 
 #[tokio::test]
@@ -135,9 +136,9 @@ async fn revoking_a_device_connected_through_the_bridge_ends_the_bridge_without_
         .request(json!({"type": "devices.revoke", "request_id": "r2", "device_id": lost_phone.device.device_id}))
         .await;
     let (_, close) = messages_until_closed(&mut lost_phone_client).await;
-    lost_phone_client.read_for(Duration::from_millis(200)).await;
+    lost_phone_client.read_for(quiet_window(Duration::from_millis(200))).await;
     let mut bridge = lost_phone_client.bridge.take().unwrap();
-    let exit = tokio::time::timeout(Duration::from_secs(3), bridge.wait()).await;
+    let exit = tokio::time::timeout(HANG_LIMIT, bridge.wait()).await;
 
     assert_eq!(close, Some((4401, "device_token_revoked".to_owned())));
     assert_eq!(exit.ok().and_then(Result::ok).and_then(|status| status.code()), Some(0), "橋接程序結束");
