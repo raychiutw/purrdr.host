@@ -6,6 +6,7 @@
 #![cfg_attr(windows, allow(dead_code, unused_imports))]
 
 use crate::support;
+#[cfg(target_os = "macos")]
 use crate::support::{HANG_LIMIT, quiet_window};
 
 use std::path::PathBuf;
