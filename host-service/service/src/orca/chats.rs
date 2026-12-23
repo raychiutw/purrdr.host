@@ -105,6 +105,7 @@ impl Row {
                 value: self.session_id.clone(),
             }),
             capabilities: vec![AgentCapability::Read],
+            requests: Vec::new(),
         }
     }
 }

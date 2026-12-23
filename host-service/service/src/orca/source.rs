@@ -14,7 +14,9 @@ use super::chats::Chats;
 use super::conversation::Conversation;
 use super::link::ConnectFailure;
 use super::supervisor::{OrcaConnection, OrcaControl, OrcaState};
-use crate::agent_source::{AgentSource, ReadRequest, Reading, SourceChange, SourceFailure, SourceSession, Unavailable};
+use crate::agent_source::{
+    ActFailure, ActResult, ActTarget, Action, AgentSource, ReadRequest, Reading, SourceChange, SourceFailure, SourceSession, Unavailable,
+};
 use crate::source_updates::until_gone;
 use crate::transcript::TranscriptFailure;
 
@@ -237,5 +239,9 @@ impl AgentSource for OrcaSource {
             })
         }
         .boxed()
+    }
+
+    fn act(&self, _target: ActTarget, _action: Action, _key: &str) -> BoxFuture<'static, ActResult> {
+        std::future::ready(Err(ActFailure::Unsupported)).boxed()
     }
 }

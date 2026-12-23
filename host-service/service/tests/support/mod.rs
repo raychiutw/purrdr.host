@@ -1256,6 +1256,21 @@ pub async fn start_service_with_agent_sources(herdr_socket: HerdrSocket, options
     start_and_pair(config, state_root).await
 }
 
+pub async fn start_service_with_agent_sources_and_observer(
+    herdr_socket: HerdrSocket,
+    agent_sources: Vec<std::sync::Arc<dyn purrdr_host_service::agent_source::AgentSource>>,
+    observer: purrdr_host_service::agent_observer::ObserverOptions,
+) -> TestHostService {
+    let state_root = tempfile::tempdir().unwrap();
+    let config = HostServiceConfig {
+        herdr_cli: HerdrCli::at_path(PathBuf::from("/nonexistent/herdr"), Vec::new()),
+        agent_sources,
+        observer: Some(observer),
+        ..test_config(herdr_socket, state_root.path().to_owned())
+    };
+    start_and_pair(config, state_root).await
+}
+
 /// 啟動主機服務並配對一個測試裝置。
 async fn start_and_pair(config: HostServiceConfig, state_root: TempDir) -> TestHostService {
     let state_path = config.state_directory.clone();

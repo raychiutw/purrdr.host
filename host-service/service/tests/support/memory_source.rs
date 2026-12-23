@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use futures_util::future::BoxFuture;
 use futures_util::stream::{BoxStream, StreamExt, unfold};
 use purrdr_host_service::agent_source::{
-    AgentSource, ConversationChange, ReadAt, ReadRequest, Reading, SourceChange, SourceFailure, SourceSession, Unavailable,
+    ActFailure, ActResult, ActTarget, Action, AgentSource, Answer, ConversationChange, Outcome, ReadAt, ReadRequest, Reading, SourceChange, SourceFailure,
+    SourceSession, Unavailable,
 };
 use purrdr_host_service::protocol::{AgentCapability, AgentStatus, ConversationPage, TranscriptStreamEnd};
 use purrdr_host_service::transcript::TranscriptFailure;
@@ -33,6 +34,12 @@ struct State {
     watchers: Vec<UnboundedSender<SourceChange>>,
     followers: Vec<(String, UnboundedSender<ConversationChange>)>,
     reads_hang: bool,
+    done: Vec<Action>,
+    results: HashMap<String, Outcome>,
+    outcome: Outcome,
+    refusal: Option<String>,
+    answered: Vec<(String, String, Answer)>,
+    holds_changes: bool,
 }
 
 impl State {
@@ -83,6 +90,50 @@ impl State {
     }
 }
 
+impl State {
+    fn resolve(&mut self, key: &str, request: &str, answer: Option<Answer>) {
+        let session = self.sessions.iter_mut().find(|session| session.key == key).unwrap();
+        session.requests.retain(|open| open.key != request);
+        let session = session.clone();
+        if let Some(answer) = answer {
+            self.answered.push((key.to_owned(), request.to_owned(), answer));
+        }
+        if !self.holds_changes {
+            self.announce(SourceChange::Changed(Box::new(session)));
+        }
+    }
+
+    fn act(&mut self, target: &ActTarget, action: Action) -> ActResult {
+        if self.presence != Presence::Available {
+            return Err(ActFailure::Unavailable);
+        }
+        let session = self.sessions.iter().find(|session| session.key == target.session);
+        let Some(session) = session.filter(|session| session.conversation == target.conversation) else {
+            return Err(ActFailure::Changed);
+        };
+        if !session.capabilities.contains(&action.capability()) {
+            return Err(ActFailure::Unsupported);
+        }
+        if let Some(reason) = &self.refusal {
+            return Err(ActFailure::Refused(reason.clone()));
+        }
+        if let Action::Answer { request, revision, answer } = &action {
+            let answered = self.answered.iter().find(|(key, known, _)| *key == target.session && known == request);
+            if let Some((_, _, answer)) = answered {
+                return Err(ActFailure::AnsweredElsewhere(Some(answer.clone())));
+            }
+            let open = session.requests.iter().find(|open| open.key == *request).ok_or(ActFailure::Gone)?;
+            if open.revision != *revision {
+                return Err(ActFailure::Changed);
+            }
+            let (request, answer) = (request.clone(), answer.clone());
+            self.resolve(&target.session, &request, Some(answer));
+        }
+        self.done.push(action);
+        Ok(self.outcome)
+    }
+}
+
 pub fn session(key: &str) -> SourceSession {
     SourceSession {
         key: key.to_owned(),
@@ -93,6 +144,7 @@ pub fn session(key: &str) -> SourceSession {
         cwd: Some("/Users/demo/Projects/seed-list".to_owned()),
         session: None,
         capabilities: vec![AgentCapability::Read],
+        requests: Vec::new(),
     }
 }
 
@@ -108,6 +160,12 @@ impl MemorySource {
                 watchers: Vec::new(),
                 followers: Vec::new(),
                 reads_hang: false,
+                done: Vec::new(),
+                results: HashMap::new(),
+                outcome: Outcome::Confirmed,
+                refusal: None,
+                answered: Vec::new(),
+                holds_changes: false,
             })),
         })
     }
@@ -151,6 +209,30 @@ impl MemorySource {
 
     pub fn hang_reads(&self) {
         self.state().reads_hang = true;
+    }
+
+    pub fn done(&self) -> Vec<Action> {
+        self.state().done.clone()
+    }
+
+    pub fn act_with(&self, outcome: Outcome) {
+        self.state().outcome = outcome;
+    }
+
+    pub fn refuse(&self, reason: &str) {
+        self.state().refusal = Some(reason.to_owned());
+    }
+
+    pub fn hold_changes(&self) {
+        self.state().holds_changes = true;
+    }
+
+    pub fn answer_on_computer(&self, session: &str, request: &str, answer: Answer) {
+        self.state().resolve(session, request, Some(answer));
+    }
+
+    pub fn withdraw_request(&self, session: &str, request: &str) {
+        self.state().resolve(session, request, None);
     }
 
     pub fn say(&self, conversation: &str, role: &str, text: &str) {
@@ -236,5 +318,17 @@ impl AgentSource for MemorySource {
             page,
             updates: received(receiver),
         })))
+    }
+
+    fn act(&self, target: ActTarget, action: Action, key: &str) -> BoxFuture<'static, ActResult> {
+        let mut state = self.state();
+        let result = match state.results.get(key) {
+            Some(outcome) => Ok(*outcome),
+            None => state.act(&target, action),
+        };
+        if let Ok(outcome) = result {
+            state.results.insert(key.to_owned(), outcome);
+        }
+        Box::pin(std::future::ready(result))
     }
 }

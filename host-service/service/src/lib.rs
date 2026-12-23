@@ -77,6 +77,7 @@ mod git_changes;
 pub mod grok_transcript;
 pub mod herdr_cli;
 pub mod herdr_client;
+mod herdr_prompt;
 pub mod herdr_setup;
 mod herdr_snapshot;
 pub mod herdr_socket;
@@ -149,6 +150,7 @@ pub mod shutdown;
 mod slash_list;
 mod source_attention;
 mod source_conversations;
+mod source_requests;
 mod source_updates;
 pub mod ssh_pairing;
 pub mod state_directory;
@@ -556,7 +558,12 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
     let (orca, orca_task) = orca::supervisor::spawn(&config.state_directory, config.orca, log.clone());
     let (orca_source, orca_source_task) = orca::OrcaSource::start(&orca);
     config.agent_sources.push(orca_source);
-    let (agent_sessions, agent_source_watches) = agent_sessions::AgentSessions::start(herdr_source, config.agent_sources, source_pushes);
+    let (agent_sessions, agent_source_watches) = agent_sessions::AgentSessions::start(
+        herdr_source,
+        config.agent_sources,
+        observer.as_ref().map(|(observer, _)| observer.clone()),
+        source_pushes,
+    );
     let agent_answers = agent_answers::AgentAnswers::new(agent_state.clone(), agent_requests.clone(), screen_requests, config.question_confirmation_wait);
     let context = http::ServiceContext {
         agent_setup,

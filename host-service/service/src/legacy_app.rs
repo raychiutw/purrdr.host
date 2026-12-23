@@ -41,6 +41,9 @@ pub fn legacy_error_code(code: ErrorCode) -> ErrorCode {
         | ErrorCode::CodexLauncherExists
         | ErrorCode::CodexLauncherUnsupported
         | ErrorCode::AgentSourceUnavailable
+        | ErrorCode::AgentActionUnsupported
+        | ErrorCode::AgentActionRefused
+        | ErrorCode::AgentRequestChanged
         | ErrorCode::RequestInterrupted
         | ErrorCode::AgentRequestUnknown
         | ErrorCode::YouShouldKnowInvalidStore
