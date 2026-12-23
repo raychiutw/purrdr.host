@@ -45,13 +45,12 @@ impl std::fmt::Debug for Stage {
 
 /// 核准之後連線要用的東西:主機在哪裡、是哪一台、長期 app 金鑰與裝置權杖。只在記憶體,`Debug` 不印內容。
 #[derive(Clone)]
-#[cfg_attr(not(any(test, feature = "test-support")), expect(dead_code))]
 pub struct Credentials {
-    relay_url: String,
-    room: String,
-    host_fingerprint: String,
-    app_key: String,
-    device_token: String,
+    pub(crate) relay_url: String,
+    pub(crate) room: String,
+    pub(crate) host_fingerprint: String,
+    pub(crate) app_key: String,
+    pub(crate) device_token: String,
 }
 
 impl std::fmt::Debug for Credentials {
@@ -212,13 +211,13 @@ enum PeerState {
 }
 
 /// 握手完成的連線。
-struct Session {
-    wire: Wire,
-    channel: SecureChannel,
+pub(crate) struct Session {
+    pub(crate) wire: Wire,
+    pub(crate) channel: SecureChannel,
 }
 
 impl Session {
-    async fn open(mut wire: Wire, host_fingerprint: &str) -> Result<Self, Error> {
+    pub(crate) async fn open(mut wire: Wire, host_fingerprint: &str) -> Result<Self, Error> {
         loop {
             match wire.incoming.recv().await {
                 Some(Incoming::Text(text)) => match serde_json::from_str(&text) {
@@ -238,7 +237,7 @@ impl Session {
         Ok(Session { wire, channel })
     }
 
-    async fn send(&mut self, frame: &Frame) -> Result<(), Error> {
+    pub(crate) async fn send(&mut self, frame: &Frame) -> Result<(), Error> {
         for message in self.channel.seal(frame).map_err(handshake_error)? {
             send(&self.wire, message).await?;
         }
@@ -258,7 +257,7 @@ impl Session {
     }
 }
 
-fn handshake_error(error: HandshakeError) -> Error {
+pub(crate) fn handshake_error(error: HandshakeError) -> Error {
     match error {
         HandshakeError::FingerprintMismatch => Error::HostMismatch,
         HandshakeError::Failed => Error::ConnectionFailed,
@@ -270,7 +269,7 @@ async fn send(wire: &Wire, message: Vec<u8>) -> Result<(), Error> {
 }
 
 /// 主機送來的下一筆資料。主機離線、重新連上(舊的加密通道已失效)或斷線都是失敗。
-async fn binary(wire: &mut Wire) -> Result<Vec<u8>, Error> {
+pub(crate) async fn binary(wire: &mut Wire) -> Result<Vec<u8>, Error> {
     loop {
         match wire.incoming.recv().await {
             Some(Incoming::Binary(bytes)) => return Ok(bytes),
@@ -285,7 +284,7 @@ async fn binary(wire: &mut Wire) -> Result<Vec<u8>, Error> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
     use ml_kem::ml_kem_768::EncapsulationKey;
@@ -303,12 +302,12 @@ mod tests {
     const NEW_APP_KEY: &str = "b0a1a2a3a4a5a6a7a8a9aaabacadaeaf202122232425262728292a2b2c2d2e2f";
     const ROOM: &str = "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd";
     const TOKEN: &str = "device-token-value";
-    const UP: &str = r#"{"type":"peer","state":"up"}"#;
+    pub(crate) const UP: &str = r#"{"type":"peer","state":"up"}"#;
 
     /// 中繼與主機這一側:測試自己決定送什麼、何時送。
-    struct Far {
-        to_client: mpsc::Sender<Incoming>,
-        from_client: mpsc::Receiver<Vec<u8>>,
+    pub(crate) struct Far {
+        pub(crate) to_client: mpsc::Sender<Incoming>,
+        pub(crate) from_client: mpsc::Receiver<Vec<u8>>,
     }
 
     struct Scripted(std::sync::Mutex<Option<Result<Wire, DialError>>>);
@@ -325,22 +324,22 @@ mod tests {
         }
     }
 
-    fn client(result: Option<Result<Wire, DialError>>) -> Client {
+    pub(crate) fn client(result: Option<Result<Wire, DialError>>) -> Client {
         Client::with_connector(Arc::new(Scripted(std::sync::Mutex::new(result))))
     }
 
-    fn wire() -> (Wire, Far) {
+    pub(crate) fn wire() -> (Wire, Far) {
         let (to_client, incoming) = mpsc::channel(64);
         let (outgoing, from_client) = mpsc::channel(64);
         (Wire { incoming, outgoing }, Far { to_client, from_client })
     }
 
-    struct HostKeys {
+    pub(crate) struct HostKeys {
         private: Vec<u8>,
-        public: [u8; 32],
+        pub(crate) public: [u8; 32],
     }
 
-    fn host_keys() -> HostKeys {
+    pub(crate) fn host_keys() -> HostKeys {
         let params = protocol_name(SUITE_MLKEM768_NKPSK0).unwrap().parse().unwrap();
         let pair = Builder::new(params).generate_keypair().unwrap();
         HostKeys {
@@ -353,18 +352,18 @@ mod tests {
         pair_link("purrdr", "", "K7QM-2XPA", Some((ROOM, fingerprint, "https://relay.example", APP_KEY)))
     }
 
-    struct HostChannel {
-        far: Far,
+    pub(crate) struct HostChannel {
+        pub(crate) far: Far,
         transport: TransportState,
         decoder: FrameDecoder,
     }
 
     impl Far {
-        async fn text(&self, text: &str) {
+        pub(crate) async fn text(&self, text: &str) {
             self.to_client.send(Incoming::Text(text.to_owned())).await.unwrap();
         }
 
-        async fn accept(mut self, keys: &HostKeys) -> HostChannel {
+        pub(crate) async fn accept(mut self, keys: &HostKeys) -> HostChannel {
             self.text(UP).await;
             let hello: serde_json::Value = serde_json::from_slice(&self.from_client.recv().await.unwrap()).unwrap();
             let offered: Vec<String> = serde_json::from_value(hello["suites"].clone()).unwrap();
@@ -400,7 +399,7 @@ mod tests {
     }
 
     impl HostChannel {
-        async fn send(&mut self, frame: Frame) {
+        pub(crate) async fn send(&mut self, frame: Frame) {
             for plaintext in encode(&frame) {
                 let mut ciphertext = vec![0; plaintext.len() + 16];
                 self.transport.write_message(&plaintext, &mut ciphertext).unwrap();
@@ -408,7 +407,7 @@ mod tests {
             }
         }
 
-        async fn receive(&mut self) -> Frame {
+        pub(crate) async fn receive(&mut self) -> Frame {
             let ciphertext = self.far.from_client.recv().await.unwrap();
             let mut plaintext = vec![0; ciphertext.len()];
             let length = self.transport.read_message(&ciphertext, &mut plaintext).unwrap();
