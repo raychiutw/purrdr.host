@@ -12,6 +12,8 @@ mod requests;
 pub mod secure_channel;
 mod source;
 pub mod supervisor;
+mod terminal_frame;
+mod terminals;
 
 pub use link::{ConnectFailure, OrcaFeatures};
 pub use pairing::{LinkError, Pairing, PairingStore};

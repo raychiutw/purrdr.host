@@ -32,7 +32,7 @@ impl Setup {
         prepare(&orca);
         let backend = FakePushBackend::start();
         let home = tempfile::tempdir().unwrap();
-        pair(home.path(), "a-muted", &backend.endpoint(), MUTED_KEY, "muted=session-a\n");
+        pair(home.path(), "a-muted", &backend.endpoint(), MUTED_KEY, "muted=session-a\nmuted=root-t\n");
         pair(home.path(), "b-phone", &backend.endpoint(), PHONE_KEY, "preview=1\n");
         let observer = ObserverOptions {
             reminder_after,
@@ -136,4 +136,25 @@ async fn a_chat_that_keeps_waiting_is_reminded_once() {
     assert_eq!(statuses, ["blocked", "reminder"]);
     tokio::time::sleep(Duration::from_millis(300)).await;
     setup.pushes(2).await;
+}
+
+#[tokio::test]
+async fn a_terminal_agent_is_pushed_without_a_preview_and_honours_the_same_mutes() {
+    let terminal = |list: &Value, status: &str| {
+        let mut agents = list["agents"].as_array().unwrap().iter();
+        agents.any(|agent| agent["pane_id"] == "orca:terminal:1b1bd240d639ca8ec48f39207f4a47da" && agent["status"] == status)
+    };
+    let setup = Setup::start(LONG, |orca| {
+        orca.open_terminal("5b0c6f7e-1d2a-4c3b-8e4f-a0b1c2d3e4f5:00000000-0000-4000-8000-0000000000cc", "root-t")
+    })
+    .await;
+    setup.reaches("工作中", |list| terminal(list, "working")).await;
+
+    setup.orca.change_row("root-t", json!({"state": "waiting"}));
+    setup.reaches("需要你", |list| terminal(list, "blocked")).await;
+
+    assert_eq!(
+        setup.pushes(1).await,
+        [json!({"workspace": "seed-list", "status": "blocked", "pane": "orca:terminal:1b1bd240d639ca8ec48f39207f4a47da", "tab": "codex"})]
+    );
 }

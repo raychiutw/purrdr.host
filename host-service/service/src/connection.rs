@@ -21,6 +21,7 @@ use crate::agent_observer::{AgentObserver, MAXIMUM_PROMPT_BYTES, MAXIMUM_QUEUED_
 use crate::agent_requests::AnswerFailure;
 use crate::agent_sessions::{AGENT_SOURCES_CHANGED, Actual, AnswerRefusal, ConnectionSessions, request_key};
 use crate::agent_source::{ActFailure, Action, Outcome};
+use crate::agent_terminal::{TerminalAccess, TerminalInput};
 use crate::antigravity_usage::AntigravityUsage;
 use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
 use crate::claude_usage::ClaudeUsage;
@@ -84,6 +85,7 @@ use crate::request_stream::RequestStreams;
 use crate::session_history;
 use crate::session_title;
 use crate::shell_activity::ShellActivity;
+use crate::source_terminal::SourceTerminal;
 use crate::structure_operations;
 use crate::subscription_queue::{Offered, SubscriptionQueue, SubscriptionQueues};
 use crate::terminal_model::{CHUNK_BYTES, Replay, TerminalModels};
@@ -269,7 +271,9 @@ pub(crate) async fn serve(
         heartbeat.interval,
     ));
     let (requests, request_queue) = mpsc::channel(REQUEST_QUEUE_CAPACITY);
+    let agent_sessions = context.agent_sessions.connection();
     let terminals = TerminalLane {
+        agent_sessions: agent_sessions.clone(),
         herdr: context.herdr.clone(),
         herdr_cli: context.herdr_cli.clone(),
         audit: context.audit.clone(),
@@ -280,7 +284,6 @@ pub(crate) async fn serve(
         login_shells: context.login_shells.clone(),
         attached_shells: AttachedShells::default(),
     };
-    let agent_sessions = context.agent_sessions.connection();
     let ordered = ClientConnection {
         herdr: context.herdr.clone(),
         agent_state: context.agent_state.clone(),
@@ -831,7 +834,7 @@ async fn run_ordered_lane(mut connection: ClientConnection, mut queue: mpsc::Rec
 async fn run_terminal_lane(mut lane: TerminalLane, mut queue: mpsc::Receiver<(ClientMessage, Device)>) {
     while let Some((message, device)) = queue.recv().await {
         if let ClientMessage::PaneTerminalReplay(request) = message {
-            lane.replay(request).await;
+            lane.replay(request, device.read_only).await;
             continue;
         }
         let without_herdr = MessageTraits::of(&message).without_herdr;
@@ -921,14 +924,20 @@ struct SharedHandlers {
     heavy_reads: Arc<Semaphore>,
 }
 
+enum OpenTerminal {
+    Herdr(PaneTerminal),
+    Source(SourceTerminal),
+}
+
 /// 一條連線開著的 Pane 終端機;drop 時子行程收尾。
 struct TerminalLane {
+    agent_sessions: ConnectionSessions,
     herdr: HerdrClient,
     herdr_cli: HerdrCli,
     audit: AuditLog,
     outbound: Outbox,
     /// 以串流識別碼(開啟請求的 request_id)為 key。
-    terminals: HashMap<String, PaneTerminal>,
+    terminals: HashMap<String, OpenTerminal>,
     terminal_frames: mpsc::Sender<ServerMessage>,
     /// Pane 的 headless model(全主機共用，#202)。
     models: TerminalModels,
@@ -1590,14 +1599,20 @@ impl TerminalLane {
                 if input.bytes.len() > pane_terminal::MAX_INPUT_BASE64_LENGTH {
                     return Some(error(None, ErrorCode::InvalidMessage, "terminal input is larger than 64 KiB"));
                 }
-                self.terminal(&input.stream_id)?.input(input.bytes).await;
+                match self.terminals.get_mut(&input.stream_id)? {
+                    OpenTerminal::Herdr(terminal) => terminal.input(input.bytes).await,
+                    OpenTerminal::Source(terminal) => match BASE64.decode(&input.bytes) {
+                        Ok(bytes) => terminal.input(bytes),
+                        Err(_) => return Some(error(None, ErrorCode::InvalidMessage, "terminal input is not base64")),
+                    },
+                }
                 return None;
             }
             ClientMessage::PaneTerminalResize(resize) => {
                 if !pane_terminal::is_valid_size(resize.columns, resize.rows) {
                     return Some(error(None, ErrorCode::InvalidMessage, "terminal size is out of range"));
                 }
-                self.terminal(&resize.stream_id)?.resize(resize.columns, resize.rows).await;
+                self.herdr_terminal(&resize.stream_id)?.resize(resize.columns, resize.rows).await;
                 return None;
             }
             ClientMessage::PaneTerminalScroll(scroll) => {
@@ -1611,7 +1626,7 @@ impl TerminalLane {
                     Some(TerminalScrollSource::Wheel) | None => "wheel",
                     Some(TerminalScrollSource::Unrecognized) => unreachable!("{UNRECOGNIZED_VALUE_REJECTED}"),
                 };
-                self.terminal(&scroll.stream_id)?
+                self.herdr_terminal(&scroll.stream_id)?
                     .scroll(direction, scroll.lines, scroll.column, scroll.row, source)
                     .await;
                 return None;
@@ -1680,8 +1695,18 @@ impl TerminalLane {
     /// 重播(#202):歷史、畫面、游標與輸入模式分成 64 KiB 的塊依序送出，最後送結束標記。
     /// 組重播前先讀完 herdr 的 scrollback 補進 model 的歷史(#408,best-effort,失敗就用 model 已有的);
     /// 翻頁要幾秒,所以放在獨立 task,不卡住這條連線的終端機輸入。
-    async fn replay(&self, request: PaneTerminalReplay) {
+    async fn replay(&self, request: PaneTerminalReplay, read_only: bool) {
         let request_id = request.request_id;
+        if self.agent_sessions.is_from_source(&request.target) {
+            let (sessions, outbound, access) = (self.agent_sessions.clone(), self.outbound.clone(), terminal_access(read_only));
+            tokio::spawn(async move {
+                match sessions.read_terminal(&request.target, access).await {
+                    Ok(replay) => send_replay(&outbound, request_id, replay).await,
+                    Err(failure) => _ = outbound.send(Outbound::Message(act_error(Some(request_id), failure))).await,
+                }
+            });
+            return;
+        }
         if !pane_terminal::is_valid_target(&request.target) || self.models.history_state(&request.target).is_none() {
             let message = error(
                 Some(request_id),
@@ -1821,9 +1846,12 @@ impl TerminalLane {
         self.attached_shells.insert(shell_id, task);
     }
 
-    /// 開著的 Pane 終端機;已關閉或不存在時略過那個訊息。
-    fn terminal(&mut self, stream_id: &str) -> Option<&mut PaneTerminal> {
-        self.terminals.get_mut(stream_id)
+    /// 開著的 herdr Pane 終端機;已關閉、不存在或屬於其他來源時略過那個訊息。
+    fn herdr_terminal(&mut self, stream_id: &str) -> Option<&mut PaneTerminal> {
+        match self.terminals.get_mut(stream_id)? {
+            OpenTerminal::Herdr(terminal) => Some(terminal),
+            OpenTerminal::Source(_) => None,
+        }
     }
 
     /// 以子行程執行 herdr;唯讀裝置用 observe(只能看)。
@@ -1836,9 +1864,22 @@ impl TerminalLane {
             return error(Some(request_id), ErrorCode::InvalidMessage, "stream is already open");
         }
         let observe = device.read_only;
-        let terminal = match PaneTerminal::spawn(&self.herdr_cli, &request, observe, self.terminal_frames.clone(), self.models.clone()) {
-            Ok(terminal) => terminal,
-            Err(spawn_error) => return error(Some(request_id), ErrorCode::HerdrUnavailable, &format!("cannot run herdr: {spawn_error}")),
+        let terminal = if self.agent_sessions.is_from_source(&request.target) {
+            if let Err(failure) = self.agent_sessions.check_terminal(&request.target) {
+                return act_error(Some(request_id), failure);
+            }
+            OpenTerminal::Source(SourceTerminal::open(
+                self.agent_sessions.clone(),
+                request.target.clone(),
+                request_id.clone(),
+                terminal_access(observe),
+                self.terminal_frames.clone(),
+            ))
+        } else {
+            match PaneTerminal::spawn(&self.herdr_cli, &request, observe, self.terminal_frames.clone(), self.models.clone()) {
+                Ok(terminal) => OpenTerminal::Herdr(terminal),
+                Err(spawn_error) => return error(Some(request_id), ErrorCode::HerdrUnavailable, &format!("cannot run herdr: {spawn_error}")),
+            }
         };
         if !observe {
             // 接上 Pane 是寫入類操作(會改 Pane 尺寸、可能接管):記一筆，不記之後的按鍵。
@@ -1861,6 +1902,10 @@ impl TerminalLane {
             read_only: observe,
         })
     }
+}
+
+fn terminal_access(read_only: bool) -> TerminalAccess {
+    if read_only { TerminalAccess::View } else { TerminalAccess::Control }
 }
 
 fn shell_not_found(request_id: String) -> ServerMessage {
@@ -2031,6 +2076,24 @@ impl SharedHandlers {
     }
 
     async fn pane_send_text(&self, request: PaneSendText) -> ServerMessage {
+        if self.agent_sessions.is_from_source(&request.pane_id) {
+            let written = self
+                .write_source_terminal(
+                    &request.request_id,
+                    &request.pane_id,
+                    request.expected_session.as_deref(),
+                    request.expected_screen.is_some(),
+                    TerminalInput::Text(request.text),
+                )
+                .await;
+            return match written {
+                Ok(outcome) => ServerMessage::PaneSendTextResult(PaneSendTextResult {
+                    request_id: request.request_id,
+                    outcome: Some(outcome),
+                }),
+                Err(reply) => *reply,
+            };
+        }
         if let Err(failure) = pane_guard::check(
             &self.agent_state,
             &request.pane_id,
@@ -2045,9 +2108,31 @@ impl SharedHandlers {
         match self.herdr.request("pane.send_text", params).await {
             Ok(_) => ServerMessage::PaneSendTextResult(PaneSendTextResult {
                 request_id: request.request_id,
+                outcome: None,
             }),
             Err(failure) => herdr_error(request.request_id, "pane.send_text", failure),
         }
+    }
+
+    async fn write_source_terminal(
+        &self,
+        request_id: &str,
+        pane_id: &str,
+        expected_session: Option<&str>,
+        expects_screen: bool,
+        input: TerminalInput,
+    ) -> Result<AgentActionOutcome, Box<ServerMessage>> {
+        let invalid = |message: &str| Box::new(error(Some(request_id.to_owned()), ErrorCode::InvalidMessage, message));
+        if expects_screen {
+            return Err(invalid("expected_screen does not apply to this agent"));
+        }
+        if matches!(&input, TerminalInput::Text(text) if text.len() > MAXIMUM_PROMPT_BYTES) {
+            return Err(invalid("text is larger than 64 KiB"));
+        }
+        let written = self.agent_sessions.write_terminal(pane_id, expected_session, input).await;
+        written
+            .map(action_outcome)
+            .map_err(|failure| Box::new(act_error(Some(request_id.to_owned()), failure)))
     }
 
     async fn source_prompt(&self, request: AgentPrompt, device: &Device) -> ServerMessage {
@@ -2072,11 +2157,7 @@ impl SharedHandlers {
                 delivery: None,
                 submit_confirmed: None,
                 enter_sent: None,
-                outcome: Some(match outcome {
-                    Outcome::Confirmed => AgentActionOutcome::Confirmed,
-                    Outcome::Accepted => AgentActionOutcome::Accepted,
-                    Outcome::Unproven => AgentActionOutcome::Unproven,
-                }),
+                outcome: Some(action_outcome(outcome)),
             }),
             Err(failure) => act_error(Some(request.request_id), failure),
         }
@@ -2742,6 +2823,24 @@ impl ClientConnection {
 
 impl SharedHandlers {
     async fn pane_send_keys(&self, request: PaneSendKeys) -> ServerMessage {
+        if self.agent_sessions.is_from_source(&request.pane_id) {
+            let written = self
+                .write_source_terminal(
+                    &request.request_id,
+                    &request.pane_id,
+                    request.expected_session.as_deref(),
+                    request.expected_screen.is_some(),
+                    TerminalInput::Keys(request.keys),
+                )
+                .await;
+            return match written {
+                Ok(outcome) => ServerMessage::PaneSendKeysResult(PaneSendKeysResult {
+                    request_id: request.request_id,
+                    outcome: Some(outcome),
+                }),
+                Err(reply) => *reply,
+            };
+        }
         if let Err(failure) = pane_guard::check(
             &self.agent_state,
             &request.pane_id,
@@ -2756,6 +2855,7 @@ impl SharedHandlers {
         match self.herdr.request("pane.send_keys", params).await {
             Ok(_) => ServerMessage::PaneSendKeysResult(PaneSendKeysResult {
                 request_id: request.request_id,
+                outcome: None,
             }),
             Err(failure) => herdr_error(request.request_id, "pane.send_keys", failure),
         }
@@ -3208,6 +3308,14 @@ pub(crate) fn herdr_error(request_id: String, method: &str, failure: HerdrFailur
             herdr_error.herdr_code = Some(code);
             ServerMessage::ErrorMessage(herdr_error)
         }
+    }
+}
+
+fn action_outcome(outcome: Outcome) -> AgentActionOutcome {
+    match outcome {
+        Outcome::Confirmed => AgentActionOutcome::Confirmed,
+        Outcome::Accepted => AgentActionOutcome::Accepted,
+        Outcome::Unproven => AgentActionOutcome::Unproven,
     }
 }
 

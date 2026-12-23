@@ -19,10 +19,13 @@ use super::conversation::Conversation;
 use super::link::{ConnectFailure, OrcaFeatures};
 use super::requests;
 use super::supervisor::{OrcaConnection, OrcaControl, OrcaState};
+use super::terminals::Terminals;
 use crate::agent_source::{
     ActFailure, ActOnce, ActResult, ActTarget, Action, AgentSource, ReadRequest, Reading, SourceChange, SourceFailure, SourceRequest, SourceSession,
     Unavailable,
 };
+use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess};
+use crate::protocol::AgentCapability;
 use crate::source_updates::until_gone;
 use crate::transcript::TranscriptFailure;
 
@@ -30,6 +33,7 @@ pub(super) const ID: &str = "orca";
 const NAME: &str = "Orca";
 const AWAITS_ANSWER: &str = "the agent is waiting for an answer";
 const LIST_INTERVAL: Duration = Duration::from_secs(30);
+const TERMINALS_INTERVAL: Duration = Duration::from_secs(5);
 const LIST_SPACING: Duration = Duration::from_millis(300);
 const REQUESTS_INTERVAL: Duration = Duration::from_secs(3);
 const RETRY_AFTER: Duration = Duration::from_secs(5);
@@ -38,6 +42,7 @@ const RETRY_AFTER: Duration = Duration::from_secs(5);
 pub struct OrcaSource {
     state: Arc<Mutex<State>>,
     acts: ActOnce,
+    terminals: Terminals,
 }
 
 #[derive(Default)]
@@ -151,6 +156,7 @@ impl OrcaSource {
         let source = OrcaSource {
             state: Arc::default(),
             acts: ActOnce::default(),
+            terminals: Terminals::default(),
         };
         let following = tokio::spawn(source.clone().follow(control.connection()));
         (Arc::new(source), following)
@@ -232,8 +238,9 @@ impl OrcaSource {
             features,
             takes_answers: takes_answers.clone(),
         });
+        let interval = if features.terminal_screen { TERMINALS_INTERVAL } else { LIST_INTERVAL };
         let mut listed_at = Instant::now();
-        let mut list_again_at = listed_at + LIST_INTERVAL;
+        let mut list_again_at = listed_at + interval;
         let mut reads = RequestReads::default();
         let mut read_again = tokio::time::interval(REQUESTS_INTERVAL);
         let mut asking: Vec<String> = Vec::new();
@@ -254,7 +261,7 @@ impl OrcaSource {
                 () = tokio::time::sleep_until(list_again_at) => {
                     list(calls, &mut chats).await?;
                     listed_at = Instant::now();
-                    list_again_at = listed_at + LIST_INTERVAL;
+                    list_again_at = listed_at + interval;
                 }
                 (session_id, requests) = reads.next() => {
                     if reads.sessions.remove(&session_id) == Some(true) {
@@ -320,7 +327,8 @@ impl OrcaSource {
     fn conversation(&self, id: &str) -> Result<(String, Conversation), SourceFailure> {
         match &self.state().current {
             Some(Current::Listed { sessions, calls, .. }) => {
-                let listed = sessions.iter().find(|session| session.conversation.as_deref() == Some(id));
+                let readable = |session: &&SourceSession| session.capabilities.contains(&AgentCapability::Read);
+                let listed = sessions.iter().filter(readable).find(|session| session.conversation.as_deref() == Some(id));
                 listed
                     .map(|session| (session.key.clone(), Conversation::new(calls.clone(), id)))
                     .ok_or(SourceFailure::Conversation(TranscriptFailure::NotAllowed))
@@ -378,5 +386,33 @@ impl AgentSource for OrcaSource {
 
     fn act(&self, target: ActTarget, action: Action, key: &str) -> BoxFuture<'static, ActResult> {
         self.acts.run(key, self.clone().act_now(target, action, key.to_owned()))
+    }
+
+    fn terminals(&self) -> Option<&dyn AgentTerminals> {
+        Some(self)
+    }
+}
+
+impl AgentTerminals for OrcaSource {
+    fn attach(&self, target: ActTarget, access: TerminalAccess) -> BoxFuture<'static, Result<AttachedTerminal, ActFailure>> {
+        let source = self.clone();
+        async move {
+            let (calls, features) = match &source.state().current {
+                Some(Current::Listed { calls, features, .. }) => (calls.clone(), *features),
+                _ => return Err(ActFailure::Unavailable),
+            };
+            let mut chats = Chats::new(features);
+            list(&calls, &mut chats).await.map_err(|_| ActFailure::Unavailable)?;
+            let session = chats.sessions().into_iter().find(|session| session.key == target.session);
+            let session = session
+                .filter(|session| target.conversation.is_none() || session.conversation == target.conversation)
+                .ok_or(ActFailure::Changed)?;
+            if !session.capabilities.contains(&AgentCapability::Terminal) {
+                return Err(ActFailure::Unsupported);
+            }
+            let pane_key = chats.pane_key(&session.key).ok_or(ActFailure::Changed)?;
+            Ok(source.terminals.attach(&calls, pane_key.to_owned(), access))
+        }
+        .boxed()
     }
 }

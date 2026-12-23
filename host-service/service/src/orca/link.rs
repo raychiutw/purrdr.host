@@ -8,9 +8,10 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 use yawc::{Frame, OpCode, Options, WebSocket};
 
-use super::calls::{CallFailure, OrcaCalls, Outgoing, Reply};
+use super::calls::{CallFailure, Event, OrcaCalls, Outgoing};
 use super::pairing::Pairing;
 use super::secure_channel::{ClientHandshake, ReadyRejection, SecureChannel};
+use super::terminal_frame;
 
 pub const PROTOCOL_VERSION: u64 = 3;
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024 + 64;
@@ -151,8 +152,15 @@ async fn establish(pairing: &Pairing) -> Result<OrcaLink, ConnectFailure> {
 }
 
 struct Waiting {
-    replies: mpsc::Sender<Reply>,
+    replies: mpsc::Sender<Event>,
     is_subscription: bool,
+}
+
+#[derive(Default)]
+struct Waitings {
+    askers: HashMap<String, Waiting>,
+    /// 二進位串流的編號屬於哪個訂閱。
+    streams: HashMap<u32, String>,
 }
 
 impl OrcaLink {
@@ -167,7 +175,7 @@ impl OrcaLink {
     async fn serve(&mut self, timing: LinkTiming) {
         let mut pings = tokio::time::interval_at(Instant::now() + timing.ping_interval, timing.ping_interval);
         let mut heard_at = Instant::now();
-        let mut waiting = HashMap::new();
+        let mut waiting = Waitings::default();
         loop {
             tokio::select! {
                 frame = self.wire.socket.next() => match frame {
@@ -177,7 +185,10 @@ impl OrcaLink {
                         heard_at = Instant::now();
                         if frame.opcode() == OpCode::Text {
                             let Some(message) = self.wire.open(frame.payload()) else { return };
-                            deliver(&mut waiting, message);
+                            waiting.deliver(message);
+                        } else if frame.opcode() == OpCode::Binary {
+                            let Some(bytes) = self.wire.channel.open_binary(frame.payload()) else { return };
+                            waiting.deliver_binary(bytes.into());
                         }
                     }
                 },
@@ -185,11 +196,11 @@ impl OrcaLink {
                     let message = match outgoing {
                         Outgoing::Request { id, method, params, replies, is_subscription } => {
                             let message = request(&id, &self.token, method, params);
-                            waiting.insert(id, Waiting { replies, is_subscription });
+                            waiting.askers.insert(id, Waiting { replies, is_subscription });
                             message
                         }
                         Outgoing::Forget { id, unsubscribe } => {
-                            waiting.remove(&id);
+                            waiting.forget(&id);
                             let Some((method, params)) = unsubscribe else { continue };
                             request(&self.calls.next_id(), &self.token, method, params)
                         }
@@ -216,19 +227,44 @@ fn request(id: &str, token: &str, method: &str, params: Value) -> Value {
     message
 }
 
-fn deliver(waiting: &mut HashMap<String, Waiting>, mut message: Value) {
-    let Some(id) = message["id"].as_str().map(str::to_owned) else { return };
-    let Some(asker) = waiting.get(&id) else { return };
-    let is_accepted = message["ok"] == true;
-    let reply = if is_accepted {
-        Ok(message["result"].take())
-    } else {
-        let error = &message["error"];
-        let code = error["data"]["refusal"]["code"].as_str().or(error["code"].as_str());
-        Err(CallFailure::Refused(code.unwrap_or_default().to_owned()))
-    };
-    if asker.replies.try_send(reply).is_err() || !asker.is_subscription || !is_accepted {
-        waiting.remove(&id);
+impl Waitings {
+    fn deliver(&mut self, mut message: Value) {
+        let Some(id) = message["id"].as_str().map(str::to_owned) else { return };
+        let Some(asker) = self.askers.get(&id) else { return };
+        let is_accepted = message["ok"] == true;
+        let reply = if is_accepted {
+            Ok(message["result"].take())
+        } else {
+            let error = &message["error"];
+            let code = error["data"]["refusal"]["code"].as_str().or(error["code"].as_str());
+            Err(CallFailure::Refused(code.unwrap_or_default().to_owned()))
+        };
+        if let Ok(reply) = &reply
+            && asker.is_subscription
+            && reply["type"] == "subscribed"
+            && let Some(stream) = reply["streamId"].as_u64().and_then(|stream| u32::try_from(stream).ok())
+        {
+            self.streams.insert(stream, id.clone());
+        }
+        if asker.replies.try_send(Event::Reply(reply)).is_err() || !asker.is_subscription || !is_accepted {
+            self.forget(&id);
+        }
+    }
+
+    fn deliver_binary(&mut self, bytes: Bytes) {
+        let Some(id) = terminal_frame::stream_id(&bytes).and_then(|stream| self.streams.get(&stream)) else {
+            return;
+        };
+        let is_taken = self.askers.get(id).is_some_and(|asker| asker.replies.try_send(Event::Binary(bytes)).is_ok());
+        if !is_taken {
+            let id = id.clone();
+            self.forget(&id);
+        }
+    }
+
+    fn forget(&mut self, id: &str) {
+        self.askers.remove(id);
+        self.streams.retain(|_, asker| asker != id);
     }
 }
 

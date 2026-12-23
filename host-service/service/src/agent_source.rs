@@ -9,6 +9,7 @@ use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared};
 use futures_util::stream::BoxStream;
 
+use crate::agent_terminal::AgentTerminals;
 use crate::protocol::{AgentCapability, AgentSession, AgentStatus, ConversationPage, PermissionOptionSemantic, TranscriptStreamEnd};
 use crate::transcript::TranscriptFailure;
 
@@ -18,6 +19,10 @@ pub trait AgentSource: Send + Sync + std::fmt::Debug {
     fn watch(&self) -> BoxStream<'static, SourceChange>;
     fn read(&self, conversation: &str, request: ReadRequest) -> BoxFuture<'static, Result<Reading, SourceFailure>>;
     fn act(&self, target: ActTarget, action: Action, key: &str) -> BoxFuture<'static, ActResult>;
+
+    fn terminals(&self) -> Option<&dyn AgentTerminals> {
+        None
+    }
 }
 
 pub type ActResult = Result<Outcome, ActFailure>;

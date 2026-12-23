@@ -68,5 +68,13 @@
       "plaintext": "第二則",
       "frame": "0fQCAgAAAAAAAAAB8yTUIaObLM4/WLo9HAfyAkQkuOP6C2n6hg=="
     }
-  ]
+  ],
+  "orca_to_client_terminal": {
+    "plaintext_b64": "dAEBAAcAAAABAAAAAgAAABtbMW3kvaDlpb0NCg==",
+    "frame_b64": "0fQCAwAAAAAAAAACRsy9+RPWDlyP2y6JgRVV1KiQRtpmS2EYJcYIlOG4XfykLgSmd7146Ulbr3k=",
+    "then": {
+      "plaintext": "接著的文字",
+      "frame": "0fQCAgAAAAAAAAADsjdD9eYINuE6YIvb9cmD0j5D2LyDFXBAHCKUjfl3sA=="
+    }
+  }
 }

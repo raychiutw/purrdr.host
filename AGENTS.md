@@ -75,6 +75,13 @@ cargo run -p protocol-codegen        # 改了 protocol/host-service.schema.json 
   - 回答前重讀一次並核對 itemId 與 revision,不看 fence。成功後再用 `agentSession.item` 讀回:別人已選同一個選項、或 Orca 沒能把答案交給 Agent(`<itemId>#delivery` 那一列),Orca 都回 `ok:true`。
   - 這個 Orca 不收我們的回答時(`invalid_argument` 或沒有這個方法),這條連線不再宣告 `answer`。
   - 指紋用的方法名是 `agentSession.respondTo:approval` 與 `agentSession.respondTo:question`,不是 RPC 名。
+- 終端機 Agent(`orca/terminals.rs`,#452)的規則:
+  - 以 `paneKey`(`tabId:leafId`,兩段都可能是 UUID)識別。它超過推播後台的長度上限,對外的 key 是 `terminal:` 加上由 `paneKey` 算出的固定短值;`paneKey` 只留在 adapter 內,接上時從目前的清單對回。handle 會失效,每次接上都用 `terminal.list` 重找,不存起來。
+  - `terminal.subscribe` 與 `terminal.send` 一律不帶 `viewport`:帶了會改桌面終端機的尺寸,離開後不一定還原。
+  - 可輸入用 `client.type: "mobile"`,唯讀用 `"desktop"` 而且不可以呼叫 `terminal.send`:手機類型的訂閱就有輸入資格。
+  - 同一個終端機、同一種權限共用一條訂閱。Orca 只記最後一條手機訂閱,各開一條時先離開的會帶走別人的輸入資格。
+  - 畫面從二進位串流還原,不用 `terminal.read`(會濾掉空行)。二進位與文字 frame 共用加密的計數器,每一則都要解開,否則之後全部解不開。
+  - `terminal.send` 帶 `requireWriteSettlement`;`runtime_error` 分不出有沒有寫入,當成 `Unproven`。
 - **實機驗證**:Orca 用獨立的 `HOME` 與 `ORCA_USER_DATA_PATH`,`orca serve --bind 127.0.0.1 --port <空的埠>`,連結用 `orca pair --mobile --address 127.0.0.1`。
 
 ## 協定訊息的特性(`message_traits`,raychiutw/purrdr.host#444)
@@ -98,6 +105,7 @@ cargo run -p protocol-codegen        # 改了 protocol/host-service.schema.json 
 - app 給的對話參照只經 `ConnectionSessions::conversation` 解析,不要另外拿 app 傳來的值去問來源。
 - 等來源回答的工作不放在依序通道(`source_conversations`)。
 - 對其他來源做動作只經 `ConnectionSessions`(`act`、`answer_permission`、`answer_question`),它核對清單、版本與能力;`act` 的 `Err` 一定是什麼都沒做。同一個請求鍵只做一次可用 `ActOnce`。
+- 其他來源的終端機只經 `ConnectionSessions`(`attach_terminal`、`read_terminal`、`write_terminal`);串流在 `source_terminal`,畫面與寫入在 `agent_terminal`,不混用 herdr 專用的 `TerminalModels`。
 - 新訊息帶 Pane 識別碼時,在 `PaneScope::of` 宣告只適用 herdr 還是任何來源。
 - 其他來源等著的核准與提問在 `source_requests`;主機不代答,不要加任何自動回答的路徑。
 

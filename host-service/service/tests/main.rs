@@ -109,6 +109,7 @@ mod orca_cli;
 mod orca_connection;
 mod orca_handshake;
 mod orca_push;
+mod orca_terminals;
 mod paged_tool_output;
 mod pair_terminal_approval;
 mod paired_devices;

@@ -16,13 +16,14 @@
   | `watch` | 先給目前狀態,之後給變化;恢復後重給完整清單 | #446 |
   | `read` | 讀一頁對話(最新、游標之後、游標之前)與之後的更新 | #446 |
   | `act` | 送 prompt、回答、停止 | #447 |
-  | `terminal` | 開終端機 | 有呼叫者時才加 |
+  | `terminals` | 選用。接上一個終端機:目前畫面、之後的輸出、寫入文字與按鍵 | #452 |
 
 - `AgentSessions` 把各來源合成一份清單,app 的請求只經過它。各來源各自觀看,一個來源故障不影響其他來源。
 - **來源的規則**(每個 adapter 都要通過 `tests/agent_source_contract.rs`):
   - `watch` 第一則是目前狀態;重新可用後的第一則是完整清單,取代先前的。
   - `watch` 只回報清單與狀態,不送對話內容。
   - 不確定的狀態回 `unknown`,不猜;不認得的狀態也是 `unknown`。
+  - `pane_id`(來源識別碼、冒號、key)要符合推播後台的限制:最多 64 字元,只用英數與 `:`、`_`、`.`、`-`。來源自己的識別碼放不下時,用它算出固定的短值當 key。app 不解析 `pane_id`。
   - 同一個 key 換了一段對話時,`conversation` 要換。
   - 讀過的訊息不重複、不漏;游標失效時回 `reset` 的快照(同 ADR-0024)。
   - 對話換掉、移除或來源斷線時,由來源結束開著的更新。
@@ -34,9 +35,16 @@
   - 送訊息不可以順帶回答正在等的請求。
   - 核准與提問放在 `SourceSession.requests`,選項的文字、順序、語意都用工具給的;工具沒說語意就是 `other`。
   - 看不完整、看不懂的請求不放進 `requests`,也不讓使用者在不知情下核准。在等人(`blocked`)卻沒有任何能在這裡回答的請求時,來源收回 `Answer`;app 看到 `blocked` 而沒有 `answer`,就請使用者到那個工具處理。
+- **終端機的規則**(`terminals`,`agent_terminal`):
+  - 沒有終端機的來源不必實作,預設是 `None`。能用的 Agent 宣告 `terminal` 能力。
+  - 只看(`View`)與可輸入(`Control`)分開要求。唯讀裝置一律是 `View`,來源不可以為它取得輸入權。
+  - 來源把畫面寫進 `TerminalScreen`(重畫、輸出、改尺寸、結束),各條連線從同一份畫面取用;跟不上的連線略過中間輸出,補一張完整畫面,不會拖住來源。
+  - 不改變來源的終端機尺寸。app 要求的格數與捲動都不傳給來源,app 照畫面更新帶的格數顯示。
+  - 寫入同樣遵守 `act` 的規則:`Err` 是沒有寫進去,證明不了是 `Unproven`。串流裡只要有一段沒送到或證明不了就結束串流,後面的輸入不再送。
+  - Agent 從清單消失、終端機結束、來源斷線都會結束串流,並分得出是哪一種。
 - **主機不代答**:動作只從 app 的 `agent.prompt`、`agent.stop`、`permission.answer`、`question.answer` 進來;唯一會在之後才送的是使用者自己排進佇列的訊息,只當成訊息送出。唯讀裝置照 schema 的 `x-write` 擋下,稽核記對話識別碼,不記內容。
 - **佇列共用**:做完再送、對象換了就暫停,herdr 與其他來源用同一份邏輯(`agent_observer::send_first`)。無法證明送達時暫停成 `unconfirmed`,不自動重送。
-- **只適用 herdr 的訊息**:訊息指名的 Pane 屬於哪一類在 `MessageTraits` 宣告;其他來源的識別碼送到 herdr 專用訊息回 `agent_action_unsupported`,不會交給 herdr。
+- **只適用 herdr 的訊息**:訊息指名的 Pane 屬於哪一類在 `MessageTraits` 宣告;`pane.terminal.*`、`pane.send_text`、`pane.send_keys` 其他來源也適用;其他來源的識別碼送到 herdr 專用訊息(例如 `pane.read`)回 `agent_action_unsupported`,不會交給 herdr。
 - **herdr 不宣告 `Answer`**:herdr 的核准與提問來自 hook、畫面與 Codex daemon,仍由 `AgentAnswers` 處理(#445)。herdr 的 `act` 只有送訊息與停止,目前只由契約測試使用;與 WebSocket 共用送出、確認與停止的程式。
 - **來源不能用時**:對話留在清單上,狀態 `unknown`、沒有任何能力、不給對話參照。沒有設定的來源完全不出現。
 - **對話參照是安全邊界**:app 拿到的是主機隨機產生的值,只在發給它的那條連線有效,不含來源自己的識別碼。對話換掉、不在清單上、不再能讀,參照就失效。猜測、過期與別條連線的參照都回 `transcript_not_allowed`。
@@ -50,7 +58,8 @@
 - **接縫放在對話紀錄檔**:有些來源只能經它的 API 讀,沒有檔案。
 - **`read` 只回一頁,更新併進 `watch`**:每個來源得隨時訂閱所有對話的內容。更新跟著 `read` 回傳,訂閱只在對話開著時存在,drop 就停。
 - **把來源自己的識別碼或路徑給 app**:app 可以拿猜到的值要求讀取。
-- **先放空的 `act`、`terminal`**:沒有呼叫者就無法驗證形狀。
+- **先放空的 `act`、`terminals`**:沒有呼叫者就無法驗證形狀。
+- **為終端機另開一組協定訊息**:既有的終端機訊息已經夠用,只有送文字與按鍵的結果多一個 `outcome`。
 
 ## Consequences
 
@@ -59,5 +68,7 @@
 - Orca 的停止會結束整個 Agent session,背景工作也一起停,佇列裡的訊息暫停;Orca 沒有提供更小的停止。下一則訊息會接續同一段對話。
 - Orca 的子 Agent 的核准與提問列在父對話裡,一樣能回答,但協定沒有欄位說是哪個子 Agent 問的。
 - 回答送出後斷線是 `Unproven`;使用者再回答一次時會先重讀,已生效的回 `AnsweredElsewhere` 並帶上次的答案,不會做第二次。
+- Orca 的終端機 Agent 以 `paneKey` 識別,key 是 `terminal:` 加上 `paneKey` 的 SHA-256 前 32 個十六進位字元;chat 的 `orcaSessionId` 太長時同樣換成 `chat:` 開頭的短值。終端機 Agent 目前只宣告 `terminal`。Orca 沒有終端機狀態的推送,主機每 5 秒重讀清單。
+- 唯讀裝置在看 Orca 終端機時,Orca 會把它當成會回答終端機查詢的檢視者;那個終端機在桌面上沒有顯示時,程式送出的查詢(例如問游標位置)可能沒有人回答。
 - app 重連後要重新讀清單取得新的參照。
-- 其他來源的 Agent 能做什麼看它的 `capabilities`;終端機要等後續票。其他來源的事件還不會推播。
+- 其他來源的 Agent 能做什麼看它的 `capabilities`。其他來源的事件還不會推播。

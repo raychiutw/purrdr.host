@@ -301,6 +301,62 @@ struct Chats {
     summaries: BTreeMap<String, Value>,
     journals: HashMap<String, Journal>,
     operations: HashMap<String, (String, Value)>,
+    terminals: BTreeMap<String, Terminal>,
+}
+
+#[derive(Default)]
+struct Terminal {
+    handle: String,
+    size: (u64, u64),
+    printed: String,
+    happened: Vec<Happened>,
+    typed: String,
+    is_gone: bool,
+    viewers: Vec<(String, bool)>,
+}
+
+#[derive(Clone)]
+enum Happened {
+    Printed(String),
+    Resized,
+    Restreamed,
+    Ended,
+}
+
+impl Terminal {
+    fn resize(&mut self, size: (u64, u64)) {
+        self.size = size;
+        self.happened.push(Happened::Resized);
+    }
+
+    fn obey_viewport(&mut self, params: &Value) {
+        if let (Some(columns), Some(rows)) = (params["viewport"]["cols"].as_u64(), params["viewport"]["rows"].as_u64()) {
+            self.resize((columns, rows));
+        }
+    }
+
+    fn snapshot(&self, stream: u32, kind: &str) -> Vec<Sent> {
+        let meta = json!({ "kind": kind, "cols": self.size.0, "rows": self.size.1, "displayMode": "auto", "seq": self.printed.len(),
+            "truncated": false, "truncatedByByteBudget": false });
+        let chunks = self.printed.as_bytes().chunks(48 * 1024);
+        let mut frames = vec![frame(stream, 2, meta.to_string().as_bytes())];
+        frames.extend(chunks.map(|chunk| frame(stream, 3, chunk)));
+        frames.push(frame(stream, 4, b""));
+        frames
+    }
+}
+
+enum Sent {
+    Event(Value),
+    Binary(Vec<u8>),
+}
+
+fn frame(stream: u32, opcode: u8, payload: &[u8]) -> Sent {
+    let mut bytes = vec![0x74, 1, opcode, 0];
+    bytes.extend(stream.to_le_bytes());
+    bytes.extend([0; 8]);
+    bytes.extend(payload);
+    Sent::Binary(bytes)
 }
 
 pub enum Answer {
@@ -430,12 +486,52 @@ impl Journal {
 
 enum Subscribed {
     Statuses(BTreeMap<String, Value>),
-    Chat { session: String, after: u64 },
+    Chat {
+        session: String,
+        after: u64,
+    },
+    Terminal {
+        pane_key: String,
+        handle: String,
+        subscription: String,
+        is_mobile: bool,
+        stream: u32,
+        /// `None` 是快照還沒送。
+        after: Option<usize>,
+    },
 }
 
 impl Subscribed {
-    fn news(&mut self, chats: &Chats) -> Vec<Value> {
-        match self {
+    fn news(&mut self, chats: &Chats) -> Vec<Sent> {
+        let events = match self {
+            Subscribed::Terminal {
+                pane_key,
+                handle,
+                stream,
+                after,
+                ..
+            } => {
+                let terminal = &chats.terminals[pane_key.as_str()];
+                if terminal.handle != *handle {
+                    return Vec::new();
+                }
+                let Some(seen) = after.replace(terminal.happened.len()) else {
+                    return terminal.snapshot(*stream, "scrollback");
+                };
+                let mut sent = Vec::new();
+                for happened in &terminal.happened[seen..] {
+                    match happened {
+                        Happened::Printed(text) => sent.extend(text.as_bytes().chunks(48 * 1024).map(|chunk| frame(*stream, 1, chunk))),
+                        Happened::Resized => {
+                            let resized = json!({ "cols": terminal.size.0, "rows": terminal.size.1, "displayMode": "auto", "reason": "resize" });
+                            sent.push(frame(*stream, 5, resized.to_string().as_bytes()));
+                        }
+                        Happened::Restreamed => sent.extend(terminal.snapshot(*stream, "resized")),
+                        Happened::Ended => sent.push(Sent::Event(json!({ "type": "end" }))),
+                    }
+                }
+                return sent;
+            }
             Subscribed::Statuses(sent) => {
                 let removed: Vec<String> = sent.keys().filter(|id| !chats.summaries.contains_key(*id)).cloned().collect();
                 let changed = chats.summaries.iter().filter(|(id, summary)| sent.get(*id) != Some(summary));
@@ -456,7 +552,8 @@ impl Subscribed {
                 vec![json!({ "type": "batch", "sessionId": session, "fence": 1,
                     "batch": { "cursor": page["window"]["nextCursor"], "items": page["items"], "removedItemIds": page["removedItemIds"], "submissions": [] } })]
             }
-        }
+        };
+        events.into_iter().map(Sent::Event).collect()
     }
 }
 
@@ -568,6 +665,82 @@ impl FakeOrca {
                 ..Journal::default()
             });
         });
+    }
+
+    /// 一個 40x6、沒有歷史的終端機,裡面跑著 Agent。
+    pub fn open_terminal(&self, pane_key: &str, root: &str) {
+        self.add_row(json!({
+            "orcaSessionId": root, "kind": "terminal", "agent": "codex", "state": "working",
+            "worktreeId": "00000000-0000-4000-8000-0000000000aa::/Users/demo/Projects/seed-list", "workspace": "seed-list", "hostId": "local",
+            "paneKey": pane_key, "title": "終端機", "lastAssistantMessage": null, "updatedAt": 1_767_225_600_000_u64,
+        }));
+        self.change_chats(|chats| {
+            chats.terminals.insert(
+                pane_key.to_owned(),
+                Terminal {
+                    handle: "term_1".to_owned(),
+                    size: (40, 6),
+                    ..Terminal::default()
+                },
+            )
+        });
+    }
+
+    fn change_terminal(&self, pane_key: &str, change: impl FnOnce(&mut Terminal)) {
+        self.change_chats(|chats| change(chats.terminals.get_mut(pane_key).unwrap()));
+    }
+
+    /// 程式輸出一段文字。
+    pub fn print(&self, pane_key: &str, text: &str) {
+        self.change_terminal(pane_key, |terminal| {
+            terminal.printed.push_str(text);
+            terminal.happened.push(Happened::Printed(text.to_owned()));
+        });
+    }
+
+    pub fn resize_terminal(&self, pane_key: &str, columns: u64, rows: u64) {
+        self.change_terminal(pane_key, |terminal| terminal.resize((columns, rows)));
+    }
+
+    /// Orca 重送整個畫面(手機訂閱遇到寬度改變時)。
+    pub fn restream(&self, pane_key: &str, text: &str) {
+        self.change_terminal(pane_key, |terminal| {
+            terminal.printed = text.to_owned();
+            terminal.happened.push(Happened::Restreamed);
+        });
+    }
+
+    /// 終端機裡的程式結束,Orca 的清單也不再有它。
+    pub fn exit_terminal(&self, pane_key: &str) {
+        self.change_chats(|chats| {
+            chats.terminals.get_mut(pane_key).unwrap().happened.push(Happened::Ended);
+            chats.terminals.get_mut(pane_key).unwrap().is_gone = true;
+        });
+    }
+
+    /// Orca 重啟後,同一個終端機換了 handle。
+    pub fn renew_handle(&self, pane_key: &str, handle: &str) {
+        self.change_terminal(pane_key, |terminal| terminal.handle = handle.to_owned());
+    }
+
+    /// Orca 結束現有的訂閱,終端機還在。
+    pub fn end_subscriptions(&self, pane_key: &str) {
+        self.change_terminal(pane_key, |terminal| terminal.happened.push(Happened::Ended));
+    }
+
+    pub fn typed(&self, pane_key: &str) -> String {
+        self.shared.chats.lock().unwrap().terminals[pane_key].typed.clone()
+    }
+
+    pub fn terminal_size(&self, pane_key: &str) -> (u64, u64) {
+        self.shared.chats.lock().unwrap().terminals[pane_key].size
+    }
+
+    /// 目前有幾條訂閱在看,其中幾條有輸入資格。
+    pub fn terminal_viewers(&self, pane_key: &str) -> (usize, usize) {
+        let chats = self.shared.chats.lock().unwrap();
+        let viewers = &chats.terminals[pane_key].viewers;
+        (viewers.len(), viewers.iter().filter(|(_, is_mobile)| *is_mobile).count())
     }
 
     pub fn close_chat(&self, root: &str) {
@@ -826,7 +999,98 @@ fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptio
             subscriptions.remove(params["subscriptionId"].as_str().unwrap());
             Ok(json!({ "unsubscribed": true }))
         }
+        "terminal.list" => {
+            let terminals = chats.terminals.iter().filter(|(_, terminal)| !terminal.is_gone).map(|(pane_key, terminal)| {
+                let (tab, leaf) = pane_key.split_once(':').unwrap();
+                json!({ "handle": terminal.handle, "ptyId": "pty", "tabId": tab, "leafId": leaf, "title": "終端機", "connected": true, "writable": true })
+            });
+            Ok(json!({ "terminals": terminals.collect::<Vec<_>>(), "totalCount": chats.terminals.len(), "truncated": false }))
+        }
+        "terminal.subscribe" => {
+            assert_eq!(params["capabilities"]["terminalBinaryStream"], 1, "{params}");
+            let handle = params["terminal"].as_str().unwrap().to_owned();
+            let is_wanted = |(_, terminal): &(&String, &mut Terminal)| terminal.handle == handle && !terminal.is_gone;
+            let (pane_key, terminal) = chats.terminals.iter_mut().find(is_wanted).ok_or("terminal_handle_stale")?;
+            terminal.obey_viewport(params);
+            let is_mobile = params["client"]["type"] == "mobile";
+            let subscription = format!("{handle}:{}", params["client"]["id"].as_str().unwrap());
+            terminal.viewers.push((subscription.clone(), is_mobile));
+            let stream = 1 + subscriptions.len() as u32 + shared.received.lock().unwrap().len() as u32;
+            let subscribed = Subscribed::Terminal {
+                pane_key: pane_key.clone(),
+                handle,
+                subscription,
+                is_mobile,
+                stream,
+                after: None,
+            };
+            let size = terminal.size;
+            subscriptions.insert(id, subscribed);
+            Ok(json!({ "type": "subscribed", "streamId": stream, "lines": [], "truncated": false, "cols": size.0, "rows": size.1, "displayMode": "auto" }))
+        }
+        "terminal.unsubscribe" => {
+            let request = params["requestId"].as_str().unwrap();
+            if let Some(ended) = subscriptions.remove(request) {
+                chats.leave(&ended);
+            }
+            Ok(json!({ "unsubscribed": true }))
+        }
+        "terminal.send" => {
+            let handle = params["terminal"].as_str().unwrap();
+            let has_right = |subscribed: &Subscribed| matches!(subscribed, Subscribed::Terminal { handle: own, is_mobile: true, .. } if own == handle);
+            let has_right = subscriptions.values().any(has_right);
+            let mut terminals = chats.terminals.values_mut();
+            let terminal = terminals.find(|terminal| terminal.handle == handle).ok_or("terminal_handle_stale")?;
+            if terminal.is_gone {
+                return Err("terminal_exited");
+            }
+            if params["client"]["type"] != "mobile" || !has_right {
+                return Err("runtime_error");
+            }
+            terminal.obey_viewport(params);
+            let text = params["text"].as_str().unwrap();
+            terminal.typed.push_str(text);
+            Ok(json!({ "send": { "handle": handle, "accepted": true, "bytesWritten": text.len(), "writeSettlement": { "outcome": "accepted" } } }))
+        }
         _ => Err("method_not_found"),
+    }
+}
+
+impl Chats {
+    fn leave(&mut self, subscribed: &Subscribed) {
+        if let Subscribed::Terminal { pane_key, subscription, .. } = subscribed {
+            let viewers = &mut self.terminals.get_mut(pane_key).unwrap().viewers;
+            viewers.retain(|(known, _)| known != subscription);
+        }
+    }
+}
+
+struct Connected<'a> {
+    shared: &'a Shared,
+    subscriptions: HashMap<String, Subscribed>,
+}
+
+impl Connected<'_> {
+    fn news(&mut self) -> Vec<Sent> {
+        let mut frames = Vec::new();
+        for (id, subscribed) in &mut self.subscriptions {
+            for news in subscribed.news(&self.shared.chats.lock().unwrap()) {
+                frames.push(match news {
+                    Sent::Event(event) => Sent::Event(json!({ "id": id, "ok": true, "result": event, "streaming": true, "_meta": { "runtimeId": "runtime" } })),
+                    binary => binary,
+                });
+            }
+        }
+        frames
+    }
+}
+
+impl Drop for Connected<'_> {
+    fn drop(&mut self) {
+        let mut chats = self.shared.chats.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for subscribed in self.subscriptions.values() {
+            chats.leave(subscribed);
+        }
     }
 }
 
@@ -865,21 +1129,22 @@ async fn serve(stream: TcpStream, shared: &Shared) -> Option<()> {
     let authenticated = json!({ "type": "e2ee_authenticated", "v": 2, "transcriptHashB64": hash });
     socket.send(Message::text(channel.seal(&authenticated.to_string()))).await.ok()?;
 
-    let mut subscriptions: HashMap<String, Subscribed> = HashMap::new();
+    let mut connected = Connected {
+        shared,
+        subscriptions: HashMap::new(),
+    };
     let mut chats_changed = shared.chats_changed.subscribe();
     loop {
         let message = tokio::select! {
             message = socket.next() => message?.ok()?,
             () = shared.revoked.notified() => return None,
             _ = chats_changed.changed() => {
-                let mut frames = Vec::new();
-                for (id, subscribed) in &mut subscriptions {
-                    for event in subscribed.news(&shared.chats.lock().unwrap()) {
-                        frames.push(json!({ "id": id, "ok": true, "result": event, "streaming": true, "_meta": { "runtimeId": "runtime" } }));
-                    }
-                }
-                for frame in frames {
-                    socket.send(Message::text(channel.seal(&frame.to_string()))).await.ok()?;
+                for frame in connected.news() {
+                    let message = match frame {
+                        Sent::Event(event) => Message::text(channel.seal(&event.to_string())),
+                        Sent::Binary(bytes) => Message::binary(channel.seal_binary(&bytes)),
+                    };
+                    socket.send(message).await.ok()?;
                 }
                 continue;
             }
@@ -889,8 +1154,9 @@ async fn serve(stream: TcpStream, shared: &Shared) -> Option<()> {
         shared.received.lock().unwrap().push(request.clone());
         let keepalive = channel.seal(&json!({ "_keepalive": true }).to_string());
         socket.send(Message::text(keepalive)).await.ok()?;
-        let answer = respond(&request, shared, &capabilities, &mut subscriptions);
-        let is_action = ACTIONS.contains(&request["method"].as_str().unwrap());
+        let answer = respond(&request, shared, &capabilities, &mut connected.subscriptions);
+        let method = request["method"].as_str().unwrap();
+        let is_action = ACTIONS.contains(&method) || method == "terminal.send";
         let mut error = None;
         let answer = match &*shared.action_answer.lock().unwrap() {
             Some(Answer::HangsUp) if is_action => return None,
@@ -907,6 +1173,9 @@ async fn serve(stream: TcpStream, shared: &Shared) -> Option<()> {
             Err(code) => json!({ "id": request["id"], "ok": false, "error": { "code": code, "message": "" } }),
         };
         socket.send(Message::text(channel.seal(&reply.to_string()))).await.ok()?;
+        if method == "terminal.subscribe" {
+            chats_changed.mark_changed();
+        }
         if behavior == Behavior::GoesSilent {
             std::future::pending::<()>().await;
         }

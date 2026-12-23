@@ -15,6 +15,7 @@ use crate::agent_requests::Change;
 use crate::agent_source::{
     ActFailure, ActResult, ActTarget, Action, AgentSource, Answer, Outcome, ReadRequest, Reading, SourceChange, SourceFailure, SourceSession, Unavailable,
 };
+use crate::agent_terminal::{AttachedTerminal, TerminalAccess, TerminalInput};
 use crate::connection::sendable_status;
 use crate::herdr_source::HerdrSource;
 use crate::pane_terminal::is_valid_target;
@@ -24,6 +25,7 @@ use crate::protocol::{
 };
 use crate::source_attention::{SourceAttention, SourcePushes};
 use crate::source_requests::{Asked, Given, ReplyDraft, SourceRequests};
+use crate::terminal_model::Replay;
 use crate::text_format::hex;
 use crate::transcript::TranscriptFailure;
 
@@ -412,6 +414,40 @@ impl ConnectionSessions {
     pub(crate) async fn act(&self, pane_id: &str, expected_session: Option<&str>, action: Action, key: &str) -> ActResult {
         let (source, target) = self.sessions.current(pane_id, expected_session)?;
         self.sessions.act(source, target, action, key).await
+    }
+
+    pub(crate) fn check_terminal(&self, pane_id: &str) -> Result<(), ActFailure> {
+        let (source, target) = self.sessions.current(pane_id, None)?;
+        self.sessions.check(source, &target, AgentCapability::Terminal)
+    }
+
+    pub(crate) async fn attach_terminal(&self, pane_id: &str, expected_session: Option<&str>, access: TerminalAccess) -> Result<AttachedTerminal, ActFailure> {
+        let (source, mut target) = self.sessions.current(pane_id, expected_session)?;
+        self.sessions.check(source, &target, AgentCapability::Terminal)?;
+        if expected_session.is_none() {
+            target.conversation = None;
+        }
+        let terminals = self.sessions.others[source].source.terminals().ok_or(ActFailure::Unsupported)?;
+        tokio::time::timeout(ACT_TIMEOUT, terminals.attach(target, access))
+            .await
+            .unwrap_or(Err(ActFailure::Unavailable))
+    }
+
+    async fn open_terminal(&self, pane_id: &str, expected_session: Option<&str>, access: TerminalAccess) -> Result<AttachedTerminal, ActFailure> {
+        let terminal = self.attach_terminal(pane_id, expected_session, access).await?;
+        tokio::time::timeout(ACT_TIMEOUT, terminal.opened())
+            .await
+            .unwrap_or(Err(ActFailure::Unavailable))?;
+        Ok(terminal)
+    }
+
+    pub(crate) async fn read_terminal(&self, pane_id: &str, access: TerminalAccess) -> Result<Replay, ActFailure> {
+        Ok(self.open_terminal(pane_id, None, access).await?.replay())
+    }
+
+    pub(crate) async fn write_terminal(&self, pane_id: &str, expected_session: Option<&str>, input: TerminalInput) -> ActResult {
+        let terminal = self.open_terminal(pane_id, expected_session, TerminalAccess::Control).await?;
+        tokio::time::timeout(ACT_TIMEOUT, terminal.write(input)).await.unwrap_or(Ok(Outcome::Unproven))
     }
 
     pub(crate) fn check_send(&self, pane_id: &str, expected_session: &str) -> Result<(), ActFailure> {
