@@ -9,7 +9,7 @@ use purrdr_host_service::service_log::ServiceLog;
 use serde_json::{Value, json};
 
 use crate::support::fake_orca::{Answer, FakeOrca, recorded_request};
-use crate::support::{TestClient, TestHostService, start_service_paired_with_orca, unique_socket};
+use crate::support::{HANG_LIMIT, TestClient, TestHostService, start_service_paired_with_orca, unique_socket};
 
 const CHAT: &str = "orca:chat-a";
 pub(crate) const SESSION: &str = "session-a";
@@ -32,7 +32,8 @@ pub(crate) async fn app(orca: &FakeOrca) -> (TestHostService, TestClient) {
 
 pub(crate) async fn agent_until(client: &mut TestClient, condition: impl Fn(&Value) -> bool) -> Value {
     let mut agent = Value::Null;
-    for _ in 0..1000 {
+    let deadline = tokio::time::Instant::now() + HANG_LIMIT;
+    while tokio::time::Instant::now() < deadline {
         let list = client.request(json!({"type": "agents.list", "request_id": "list"})).await;
         let mut agents = list["agents"].as_array().into_iter().flatten();
         agent = agents.find(|agent| agent["pane_id"] == CHAT).cloned().unwrap_or_default();
@@ -162,7 +163,7 @@ impl Listening {
     pub(crate) async fn sessions(&self) -> Vec<SourceSession> {
         let mut changes = self.source.watch();
         loop {
-            let change = tokio::time::timeout(Duration::from_secs(10), changes.next()).await.unwrap().unwrap();
+            let change = tokio::time::timeout(HANG_LIMIT, changes.next()).await.unwrap().unwrap();
             if let SourceChange::Listed(sessions) = change {
                 return sessions;
             }

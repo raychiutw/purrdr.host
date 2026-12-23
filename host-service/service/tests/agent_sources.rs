@@ -11,7 +11,10 @@ use purrdr_host_service::transcript::TranscriptEnvironment;
 use serde_json::{Value, json};
 use support::frozen_protocol::Frozen;
 use support::memory_source::{MemorySource, session};
-use support::{AgentSourceServiceOptions, FakeHerdr, TestClient, TestHostService, recorded, start_service_with_agent_sources, unique_socket};
+use support::{
+    AgentSourceServiceOptions, FakeHerdr, HANG_LIMIT, TestClient, TestHostService, patient_herdr_requests, recorded, start_service_with_agent_sources,
+    unique_socket,
+};
 
 async fn herdr() -> FakeHerdr {
     FakeHerdr::start(vec![
@@ -60,7 +63,8 @@ async fn list(client: &mut TestClient) -> Value {
 }
 
 async fn list_until(client: &mut TestClient, condition: impl Fn(&Value) -> bool) -> Value {
-    for _ in 0..500 {
+    let deadline = tokio::time::Instant::now() + HANG_LIMIT;
+    while tokio::time::Instant::now() < deadline {
         let reply = list(client).await;
         if condition(&reply) {
             return reply;
@@ -279,7 +283,8 @@ async fn other_sources_stay_usable_when_herdr_cannot_be_reached() {
 
     orca.not_configured();
     let mut without_sources = Value::Null;
-    for _ in 0..500 {
+    let deadline = tokio::time::Instant::now() + HANG_LIMIT;
+    while tokio::time::Instant::now() < deadline {
         without_sources = client.request(json!({"type": "agents.list", "request_id": "list"})).await;
         if without_sources["type"] == "error" {
             break;
@@ -341,6 +346,7 @@ async fn changes_in_other_sources_are_pushed_even_without_herdr() {
 
 #[tokio::test]
 async fn source_changes_need_the_flag_and_a_stream_of_their_own() {
+    let _patient = patient_herdr_requests();
     let herdr = herdr().await;
     let orca = MemorySource::new("orca", "Orca", vec![session("chat-1")]);
     let service = service(&herdr, &[&orca]).await;

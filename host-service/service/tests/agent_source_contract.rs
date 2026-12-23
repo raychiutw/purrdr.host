@@ -21,7 +21,7 @@ use purrdr_host_service::transcript::TranscriptEnvironment;
 use serde_json::{Value, json};
 use support::fake_orca::{Answer as OrcaAnswer, FakeOrca, recorded_request};
 use support::memory_source::{MemorySource, session};
-use support::{FakeHerdr, recorded};
+use support::{FakeHerdr, HANG_LIMIT, recorded};
 
 /// 一個來源與它背後的工具。工具裡一開始有兩段對話,都閒置,`first` 那段可讀。
 trait Rig {
@@ -664,7 +664,7 @@ impl Rig for OrcaTerminalRig {
 }
 
 async fn next<T>(stream: &mut BoxStream<'static, T>) -> T {
-    tokio::time::timeout(Duration::from_secs(30), stream.next())
+    tokio::time::timeout(HANG_LIMIT, stream.next())
         .await
         .expect("來源一直沒有回報")
         .expect("來源的回報結束了")

@@ -11,7 +11,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 
 use crate::support::fake_orca::{Answer, FakeOrca};
-use crate::support::{TestClient, TestHostService, start_service_paired_with_orca, unique_socket};
+use crate::support::{HANG_LIMIT, TestClient, TestHostService, start_service_paired_with_orca, unique_socket};
 
 const PANE_KEY: &str = "5b0c6f7e-1d2a-4c3b-8e4f-a0b1c2d3e4f5:00000000-0000-4000-8000-0000000000cc";
 const PANE: &str = "orca:terminal:1b1bd240d639ca8ec48f39207f4a47da";
@@ -40,7 +40,8 @@ async fn app(orca: &FakeOrca) -> (TestHostService, TestClient) {
 
 async fn agent_until(client: &mut TestClient, condition: impl Fn(&Value) -> bool) -> Value {
     let mut agent = Value::Null;
-    for _ in 0..1500 {
+    let deadline = tokio::time::Instant::now() + HANG_LIMIT;
+    while tokio::time::Instant::now() < deadline {
         let list = client.request(json!({"type": "agents.list", "request_id": "list"})).await;
         let mut agents = list["agents"].as_array().into_iter().flatten();
         agent = agents.find(|agent| agent["pane_id"] == PANE).cloned().unwrap_or_default();
@@ -81,7 +82,8 @@ async fn terminal_agents_are_listed_before_orca_has_opened_any_chat() {
 
     orca.refuse(None);
     orca.open_chat("root-later", "session-later");
-    for _ in 0..1000 {
+    let deadline = tokio::time::Instant::now() + HANG_LIMIT;
+    while tokio::time::Instant::now() < deadline {
         let list = client.request(json!({"type": "agents.list", "request_id": "list"})).await;
         let mut agents = list["agents"].as_array().unwrap().iter();
         if agents.any(|agent| agent["pane_id"] == "orca:root-later" && offers(agent, "read") && agent["status"] != "unknown") {
@@ -231,7 +233,8 @@ async fn show_until(client: &mut TestClient, screen: &mut Screen, line: &str) {
 }
 
 async fn wait_until(condition: impl Fn() -> bool, what: &str) {
-    for _ in 0..500 {
+    let deadline = tokio::time::Instant::now() + HANG_LIMIT;
+    while tokio::time::Instant::now() < deadline {
         if condition() {
             return;
         }
@@ -538,7 +541,7 @@ async fn a_stream_orca_dropped_can_be_opened_again_and_one_without_its_agent_is_
     assert_eq!(client.receive().await["type"], "pane.terminal.frame");
 
     orca.close_chat(SESSION);
-    let closed = client.receive_within(Duration::from_secs(20)).await;
+    let closed = client.receive_within(HANG_LIMIT).await;
     assert_eq!((&closed["ending"], &closed["code"]), (&json!("closed"), &json!("exited")), "{closed}");
     assert_eq!(open(&mut client, "t3").await["code"], "pane_changed");
 }
@@ -589,8 +592,8 @@ async fn a_slow_app_skips_output_and_ends_on_the_current_screen() {
     screen.apply(&client.receive().await);
 
     let flood = "x".repeat(39) + "\r\n";
-    for _ in 0..20 {
-        orca.print(PANE_KEY, &flood.repeat(25_000));
+    for chunk in vec![flood.repeat(25_000); 20] {
+        orca.print(PANE_KEY, &chunk);
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     orca.print(PANE_KEY, "\u{1b}[2J\u{1b}[Hthe end");
@@ -598,7 +601,7 @@ async fn a_slow_app_skips_output_and_ends_on_the_current_screen() {
 
     let (mut received, mut resyncs) = (0, 0);
     while screen.text()[0] != "the end" {
-        let frame = client.receive_within(Duration::from_secs(30)).await;
+        let frame = client.receive_within(HANG_LIMIT).await;
         assert_ne!(frame["type"], "pane.terminal.closed", "{frame}");
         received += frame["bytes"].as_str().unwrap().len();
         resyncs += usize::from(frame["full"] == true);

@@ -10,7 +10,7 @@ use purrdr_host_service::agent_source::{
 use purrdr_host_service::protocol::{AgentCapability, AgentSession, AgentStatus, PermissionOptionSemantic};
 use serde_json::{Value, json};
 use support::memory_source::{MemorySource, session};
-use support::{FakeHerdr, TestClient, TestHostService, http_request, recorded, start_service_with_agent_sources_and_observer};
+use support::{FakeHerdr, HANG_LIMIT, TestClient, TestHostService, http_request, recorded, start_service_with_agent_sources_and_observer};
 
 const CHAT: &str = "orca:chat-1";
 const SESSION: &str = "s-1";
@@ -177,7 +177,8 @@ impl Fixture {
 
     async fn listed(&self, condition: impl Fn(&Value) -> bool) {
         let mut client = self.app().await;
-        for _ in 0..1000 {
+        let deadline = tokio::time::Instant::now() + HANG_LIMIT;
+        while tokio::time::Instant::now() < deadline {
             let list = client.request(json!({"type": "agents.list", "request_id": "list"})).await;
             if condition(&list) {
                 return;
@@ -204,7 +205,7 @@ async fn request(client: &mut TestClient, message: Value) -> Value {
     let request_id = message["request_id"].clone();
     client.send(message).await;
     loop {
-        let reply = client.receive_within(Duration::from_secs(60)).await;
+        let reply = client.receive_within(HANG_LIMIT).await;
         if reply["request_id"] == request_id && reply["type"] != "request.accepted" {
             return reply;
         }
@@ -213,7 +214,7 @@ async fn request(client: &mut TestClient, message: Value) -> Value {
 
 async fn pushed(client: &mut TestClient, kind: &str) -> Value {
     loop {
-        let message = client.receive_within(Duration::from_secs(60)).await;
+        let message = client.receive_within(HANG_LIMIT).await;
         if message["type"] == kind {
             return message;
         }
@@ -710,7 +711,7 @@ async fn an_app_without_the_flag_sees_and_reaches_nothing_of_other_sources() {
     fixture.orca.withdraw_request("chat-1", "a-1");
     pushed(&mut new, "agent_request.closed").await;
     old.send(json!({"type": "queue.list", "request_id": "last"})).await;
-    let next = old.receive_within(Duration::from_secs(60)).await;
+    let next = old.receive_within(HANG_LIMIT).await;
     assert_eq!(next["request_id"], "last", "沒帶旗標的收不到其他來源的推送:{next}");
     assert_eq!(fixture.orca.done(), []);
 }
@@ -886,12 +887,9 @@ async fn a_queued_prompt_is_sent_when_the_agent_finishes_right_after_waiting() {
         })
         .await;
 
-    let sent = tokio::time::timeout(
-        Duration::from_secs(10),
-        queue_change(&mut client, |change| change.get("sent_item_id").is_some()),
-    )
-    .await
-    .expect("佇列沒有送出");
+    let sent = tokio::time::timeout(HANG_LIMIT, queue_change(&mut client, |change| change.get("sent_item_id").is_some()))
+        .await
+        .expect("佇列沒有送出");
     assert_eq!(sent["sent_item_id"], first.as_str());
     assert_eq!(fixture.orca.done(), [send("跑測試")]);
 }

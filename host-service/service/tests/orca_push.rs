@@ -7,7 +7,7 @@ use tempfile::TempDir;
 
 use crate::install_support::push_backend::FakePushBackend;
 use crate::support::fake_orca::{Answer, FakeOrca};
-use crate::support::{TestClient, TestHostService, start_service_paired_with_orca, unique_socket};
+use crate::support::{HANG_LIMIT, TestClient, TestHostService, start_service_paired_with_orca, unique_socket};
 
 const MUTED_KEY: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const PHONE_KEY: &str = "2222222222222222222222222222222222222222222222222222222222222222";
@@ -76,7 +76,8 @@ impl Setup {
     }
 
     async fn keys(&self, count: usize) -> Vec<String> {
-        for _ in 0..1000 {
+        let deadline = tokio::time::Instant::now() + HANG_LIMIT;
+        while tokio::time::Instant::now() < deadline {
             if self.backend.received().len() >= count {
                 break;
             }
@@ -89,7 +90,8 @@ impl Setup {
 
     async fn reaches(&self, what: &str, condition: impl Fn(&Value) -> bool) {
         let mut client = hello(&self.service, &self.service.device_token, Some(true)).await;
-        for _ in 0..1000 {
+        let deadline = tokio::time::Instant::now() + HANG_LIMIT;
+        while tokio::time::Instant::now() < deadline {
             if condition(&client.request(json!({"type": "agents.list", "request_id": "list"})).await) {
                 return;
             }
@@ -104,7 +106,8 @@ impl Setup {
     }
 
     async fn pushes(&self, count: usize) -> Vec<Value> {
-        for _ in 0..1000 {
+        let deadline = tokio::time::Instant::now() + HANG_LIMIT;
+        while tokio::time::Instant::now() < deadline {
             if self.backend.received().len() >= count {
                 break;
             }

@@ -3,7 +3,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::support::fake_orca::{Answer, FakeOrca};
-use crate::support::{TestClient, TestHostService, package_directory, start_service_paired_with_orca, unique_socket};
+use crate::support::{HANG_LIMIT, TestClient, TestHostService, package_directory, start_service_paired_with_orca, unique_socket};
 
 const PANE_KEY: &str = "5b0c6f7e-1d2a-4c3b-8e4f-a0b1c2d3e4f5:00000000-0000-4000-8000-0000000000cc";
 const PANE: &str = "orca:terminal:1b1bd240d639ca8ec48f39207f4a47da";
@@ -81,7 +81,8 @@ async fn app(orca: &FakeOrca) -> (TestHostService, TestClient) {
 
 async fn agent_until(client: &mut TestClient, condition: impl Fn(&Value) -> bool) -> Value {
     let mut agent = Value::Null;
-    for _ in 0..1500 {
+    let deadline = tokio::time::Instant::now() + HANG_LIMIT;
+    while tokio::time::Instant::now() < deadline {
         let list = client.request(json!({"type": "agents.list", "request_id": "list"})).await;
         let mut agents = list["agents"].as_array().into_iter().flatten();
         agent = agents.find(|agent| agent["pane_id"] == PANE).cloned().unwrap_or_default();
@@ -97,7 +98,7 @@ async fn request(client: &mut TestClient, message: Value) -> Value {
     let request_id = message["request_id"].clone();
     client.send(message).await;
     loop {
-        let reply = client.receive_within(Duration::from_secs(60)).await;
+        let reply = client.receive_within(HANG_LIMIT).await;
         if reply["request_id"] == request_id && reply["type"] != "request.accepted" {
             return reply;
         }
@@ -113,7 +114,8 @@ async fn pending(client: &mut TestClient) -> Vec<Value> {
 }
 
 async fn asked_until(client: &mut TestClient, condition: impl Fn(&Value) -> bool) -> Value {
-    for _ in 0..1000 {
+    let deadline = tokio::time::Instant::now() + HANG_LIMIT;
+    while tokio::time::Instant::now() < deadline {
         if let Some(asked) = pending(client).await.pop().filter(&condition) {
             return asked;
         }
@@ -466,7 +468,8 @@ async fn the_screen_is_followed_only_while_the_agent_waits() {
 
     orca.change_row(SESSION, json!({"state": "working"}));
     agent_until(&mut client, |agent| agent["status"] == "working").await;
-    for _ in 0..200 {
+    let deadline = tokio::time::Instant::now() + HANG_LIMIT;
+    while tokio::time::Instant::now() < deadline {
         if orca.terminal_viewers(PANE_KEY) == (0, 0) {
             assert_eq!(pending(&mut client).await, Vec::<Value>::new());
             return;

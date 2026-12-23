@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::support;
 use crate::support::fake_orca::{FakeOrca, recorded_chat};
-use crate::support::{FakeHerdr, TestClient, TestHostService, recorded, start_service_paired_with_orca, unique_socket};
+use crate::support::{FakeHerdr, HANG_LIMIT, TestClient, TestHostService, recorded, start_service_paired_with_orca, unique_socket};
 
 static NEXT_STREAM: AtomicUsize = AtomicUsize::new(0);
 const CHAT: &str = "orca:chat-a";
@@ -33,7 +33,8 @@ async fn list(client: &mut TestClient) -> Value {
 }
 
 async fn list_until(client: &mut TestClient, condition: impl Fn(&Value) -> bool) -> Value {
-    for _ in 0..1000 {
+    let deadline = tokio::time::Instant::now() + HANG_LIMIT;
+    while tokio::time::Instant::now() < deadline {
         let reply = list(client).await;
         if condition(&reply) {
             return reply;

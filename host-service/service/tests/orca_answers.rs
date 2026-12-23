@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::orca_actions::{Listening, SESSION, agent_until, app, orca_with_a_chat, refusal, refused, send};
 use crate::support::fake_orca::{Answer as OrcaAnswer, FakeOrca, recorded_request};
-use crate::support::{TestClient, http_request};
+use crate::support::{HANG_LIMIT, TestClient, http_request};
 
 const ITEM: &str = "orca:claude-prompt%3A1";
 
@@ -28,7 +28,7 @@ async fn request(client: &mut TestClient, message: Value) -> Value {
     let request_id = message["request_id"].clone();
     client.send(message).await;
     loop {
-        let reply = client.receive_within(Duration::from_secs(60)).await;
+        let reply = client.receive_within(HANG_LIMIT).await;
         if reply["request_id"] == request_id && reply["type"] != "request.accepted" {
             return reply;
         }
@@ -47,7 +47,8 @@ async fn pending(client: &mut TestClient) -> Vec<Value> {
 }
 
 async fn asked(client: &mut TestClient) -> Value {
-    for _ in 0..1000 {
+    let deadline = tokio::time::Instant::now() + HANG_LIMIT;
+    while tokio::time::Instant::now() < deadline {
         if let Some(asked) = pending(client).await.pop() {
             return asked;
         }
@@ -144,7 +145,7 @@ async fn an_answer_orca_announces_before_confirming_is_closed_as_answered() {
 
         let (mut closed, mut reply) = (Value::Null, Value::Null);
         while closed.is_null() || reply.is_null() {
-            let message = client.receive_within(Duration::from_secs(10)).await;
+            let message = client.receive_within(HANG_LIMIT).await;
             if message["type"] == "agent_request.closed" {
                 closed = message;
             } else if message["request_id"] == "answer" && message["type"] != "request.accepted" {
@@ -416,7 +417,11 @@ async fn an_orca_that_takes_no_answers_from_this_pairing_is_not_offered_them_aga
 
     assert_eq!(reply["code"], "agent_action_unsupported", "{reply}");
     agent_until(&mut client, is_unanswerable).await;
-    assert_eq!(pending(&mut client).await, Vec::<Value>::new());
+    let deadline = tokio::time::Instant::now() + HANG_LIMIT;
+    while !pending(&mut client).await.is_empty() {
+        assert!(tokio::time::Instant::now() < deadline, "請求一直沒有結束");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     assert_eq!(send(&mut client, "還在嗎", "key").await["outcome"], "accepted");
 }
 
@@ -428,7 +433,8 @@ async fn the_next_request_is_shown_even_when_the_status_stays_the_same() {
     let first = asked(&mut client).await;
     orca.write_item(SESSION, item(recorded_request("codex", "approval", 1), "orca:codex-prompt%3A2"));
 
-    for _ in 0..1000 {
+    let deadline = tokio::time::Instant::now() + HANG_LIMIT;
+    while tokio::time::Instant::now() < deadline {
         let pending = pending(&mut client).await;
         if pending.len() == 2 {
             assert_eq!(pending[0]["agent_request_id"], first["agent_request_id"]);
@@ -644,7 +650,8 @@ async fn a_waiting_chat_lists_its_requests_with_what_it_can_do() {
     let orca = orca_with_a_chat().await;
     let listening = listening_to(&orca).await;
 
-    for _ in 0..1000 {
+    let deadline = tokio::time::Instant::now() + HANG_LIMIT;
+    while tokio::time::Instant::now() < deadline {
         let session = listening.sessions().await.remove(0);
         if let Some(request) = session.requests.first() {
             assert_eq!(session.status, AgentStatus::Blocked);

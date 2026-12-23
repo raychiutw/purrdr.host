@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::support;
+use crate::support::HANG_LIMIT;
 use crate::support::fake_orca::{Behavior, FakeOrca, TOKEN, another_public_key, pairing_link};
 
 const ALL_FEATURES: OrcaFeatures = OrcaFeatures {
@@ -62,7 +63,7 @@ impl Host {
     }
 
     async fn reaches(&self, expected: OrcaState) {
-        let waited = tokio::time::timeout(Duration::from_secs(20), async {
+        let waited = tokio::time::timeout(HANG_LIMIT, async {
             while self.control.state() != expected {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
@@ -70,9 +71,18 @@ impl Host {
         assert!(waited.await.is_ok(), "狀態停在 {:?},沒有變成 {expected:?}", self.control.state());
     }
 
+    async fn leaves(&self, state: OrcaState) {
+        let deadline = tokio::time::Instant::now() + HANG_LIMIT;
+        while self.control.state() == state {
+            assert!(tokio::time::Instant::now() < deadline, "狀態一直是 {state:?}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
     async fn status_says(&self, expected: &str) {
         let mut last = String::new();
-        for _ in 0..400 {
+        let deadline = tokio::time::Instant::now() + HANG_LIMIT;
+        while tokio::time::Instant::now() < deadline {
             last = self.command("status", "").unwrap();
             if last.contains(expected) {
                 return;
@@ -90,7 +100,7 @@ fn orca_command(state_directory: &Path, action: &str, input: &str) -> Result<Str
 }
 
 async fn wait_for_dials(orca: &FakeOrca, count: usize) {
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tokio::time::timeout(HANG_LIMIT, async {
         while orca.dials().len() < count {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -125,7 +135,8 @@ async fn the_running_host_service_connects() {
     let service = support::start_service_with_orca(herdr.socket.clone(), quick()).await;
     assert_eq!(service.service.orca_state(), OrcaState::NotConfigured);
     orca_command(&service.state_path, "connect", &orca.link()).unwrap();
-    for _ in 0..1000 {
+    let deadline = tokio::time::Instant::now() + HANG_LIMIT;
+    while tokio::time::Instant::now() < deadline {
         if service.service.orca_state() == OrcaState::Connected(ALL_FEATURES) {
             return;
         }
@@ -234,22 +245,32 @@ async fn retries_back_off_up_to_the_limit() {
 
 #[tokio::test]
 async fn a_lasting_connection_starts_the_backoff_over() {
-    let orca = FakeOrca::start().await;
-    orca.behave(Behavior::HangsUp);
-    let options = OrcaOptions {
-        backoff_max: Duration::from_secs(60),
-        stable_after: Duration::from_millis(200),
-        ..quick()
-    };
-    let host = Host::connected_with(&orca.link(), options);
-    wait_for_dials(&orca, 6).await;
-    orca.behave(Behavior::Normal);
-    host.reaches(OrcaState::Connected(ALL_FEATURES)).await;
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    orca.revoke();
-    tokio::time::timeout(Duration::from_secs(1), host.reaches(OrcaState::Failed(ConnectFailure::PairingRejected)))
-        .await
-        .expect("撤銷後要很快知道,不能等累積的退避");
+    async fn revoked_after_backing_off(stable_after: Duration) -> (FakeOrca, Host) {
+        let orca = FakeOrca::start().await;
+        orca.behave(Behavior::HangsUp);
+        let options = OrcaOptions {
+            backoff_max: Duration::from_secs(60),
+            stable_after,
+            ..quick()
+        };
+        let host = Host::connected_with(&orca.link(), options);
+        wait_for_dials(&orca, 6).await;
+        orca.behave(Behavior::Normal);
+        host.reaches(OrcaState::Connected(ALL_FEATURES)).await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        orca.revoke();
+        host.leaves(OrcaState::Connected(ALL_FEATURES)).await;
+        (orca, host)
+    }
+    let rejected = OrcaState::Failed(ConnectFailure::PairingRejected);
+    let ((_lasting_orca, lasting), (_brief_orca, brief)) = tokio::join!(
+        revoked_after_backing_off(Duration::from_millis(200)),
+        revoked_after_backing_off(Duration::from_secs(3600))
+    );
+
+    lasting.reaches(rejected).await;
+
+    assert_ne!(brief.control.state(), rejected, "撤銷後要很快知道,不能等累積的退避");
 }
 
 #[tokio::test]

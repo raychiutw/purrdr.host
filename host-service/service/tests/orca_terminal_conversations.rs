@@ -4,7 +4,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::support::fake_orca::FakeOrca;
-use crate::support::{TestClient, TestHostService, start_service_paired_with_orca, unique_socket};
+use crate::support::{HANG_LIMIT, TestClient, TestHostService, start_service_paired_with_orca, unique_socket};
 
 static NEXT_STREAM: AtomicUsize = AtomicUsize::new(0);
 const PANE_KEY: &str = "5b0c6f7e-1d2a-4c3b-8e4f-a0b1c2d3e4f5:00000000-0000-4000-8000-0000000000cc";
@@ -30,7 +30,8 @@ async fn app(orca: &FakeOrca) -> (TestHostService, TestClient) {
 
 async fn agent_until(client: &mut TestClient, condition: impl Fn(&Value) -> bool) -> Value {
     let mut agent = Value::Null;
-    for _ in 0..1500 {
+    let deadline = tokio::time::Instant::now() + HANG_LIMIT;
+    while tokio::time::Instant::now() < deadline {
         let list = client.request(json!({"type": "agents.list", "request_id": "list"})).await;
         let mut agents = list["agents"].as_array().into_iter().flatten();
         agent = agents.find(|agent| agent["pane_id"] == PANE).cloned().unwrap_or_default();
@@ -84,7 +85,8 @@ fn texts(page: &Value) -> Vec<String> {
 }
 
 async fn wait_until(condition: impl Fn() -> bool, what: &str) {
-    for _ in 0..1000 {
+    let deadline = tokio::time::Instant::now() + HANG_LIMIT;
+    while tokio::time::Instant::now() < deadline {
         if condition() {
             return;
         }
