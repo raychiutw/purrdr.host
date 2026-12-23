@@ -2,6 +2,7 @@
 //! 以真正的 WebSocket client 連上主機服務,家目錄、範圍外資料夾與主機服務資料夾都是暫存資料夾。
 
 use crate::support;
+use crate::support::HANG_LIMIT;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -360,7 +361,8 @@ async fn cancelling_an_upload_by_disconnecting_leaves_no_temporary_file() {
     client.request(upload_chunk(0, &[1u8; 100])).await;
     drop(client);
 
-    for _ in 0..50 {
+    let give_up_at = std::time::Instant::now() + HANG_LIMIT;
+    while std::time::Instant::now() < give_up_at {
         if names(&fixture.home) == ["host-state"] {
             return;
         }
