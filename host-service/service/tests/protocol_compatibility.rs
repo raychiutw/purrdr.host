@@ -3,6 +3,7 @@
 //! 0.56 以後的凍結見 protocol_compatibility_0_56.rs;共用的檢查在 support/frozen_protocol.rs。
 
 use crate::support;
+use crate::support::HANG_LIMIT;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -229,7 +230,7 @@ async fn an_interrupted_resend_reaches_a_frozen_app_as_a_code_it_decodes() {
     client.request(hello_as(Some("0.55.2"))).await;
     client.send(prompt("p2")).await;
     client.receive().await;
-    let reply = client.receive_within(Duration::from_secs(2)).await;
+    let reply = client.receive_within(HANG_LIMIT).await;
 
     assert_eq!(reply["type"], "error", "{reply}");
     assert_frozen_app_can_decode(&reply, "request_interrupted");
