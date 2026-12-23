@@ -1,4 +1,4 @@
-//! 小工具執行檔(raychiutw/purrdr.host#457):連結只從標準輸入讀,輸出不含連結內容。都在連線之前就結束,不碰網路。
+//! 小工具執行檔:連結只從標準輸入讀,輸出不含連結內容。最多連到本機的假中繼。
 
 use std::io::Write;
 use std::process::{Command, Output, Stdio};

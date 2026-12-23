@@ -1,4 +1,4 @@
-//! 從標準輸入讀配對連結,完成配對並列出主機的聊天。不接受參數:參數會留在 shell 歷史與程序清單。
+//! 從標準輸入讀配對連結,完成配對並列出主機的聊天。不接受參數。
 
 use std::io::{self, IsTerminal};
 use std::process::ExitCode;
@@ -85,7 +85,7 @@ fn stop_requests() -> io::Result<mpsc::Receiver<()>> {
     Ok(stop)
 }
 
-/// 回傳之後 Ctrl-C 就不再直接結束程式。關掉視窗與關機也算要求停止,但 Windows 只等幾秒就結束程式。
+/// 回傳之後 Ctrl-C 就不再直接結束程式。關掉視窗與關機也算要求停止,但系統幾秒後就結束程式。
 #[cfg(windows)]
 fn stop_requests() -> io::Result<mpsc::Receiver<()>> {
     use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_shutdown};

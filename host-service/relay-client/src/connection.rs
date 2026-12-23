@@ -16,7 +16,7 @@ use crate::chats::{Chat, chats};
 use crate::connector::Connector;
 use crate::error::Error;
 use crate::pairing::Credentials;
-use crate::resume::{Backoff, HELLO_ID, Link, Loss, Numbering, Route};
+use crate::resume::{Backoff, HELLO_ID, Link, Loss, ResumableSession, Route};
 
 /// 一次連線從撥號到主機接受這台裝置的上限。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -26,7 +26,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const REVOKE_TIMEOUT: Duration = Duration::from_secs(15);
 /// 等關閉通知送出去的上限。
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(4);
-/// 斷線之後裝置已滿時最多連幾次:自己斷掉的那一條可能還占著名額。
+/// 斷線之後裝置已滿時最多連幾次。
 const DEVICE_LIMIT_ATTEMPTS: u32 = 8;
 const REQUESTS: usize = 16;
 
@@ -108,7 +108,7 @@ impl Connection {
         }
     }
 
-    /// 請主機移除這台裝置,然後中斷。主機移除之後中繼就不再放行,所以送出之後被拒絕也算成功;
+    /// 請主機移除這台裝置,然後中斷。送出之後被拒絕也算成功;
     /// 回錯誤時裝置可能還在主機上。連線已經放棄時另開一條來做。有時間上限。
     pub async fn revoke(self) -> Result<(), Error> {
         let attempted = Arc::default();
@@ -234,7 +234,7 @@ impl Exchange {
             };
             backoff.connection_lasted(connected.elapsed());
             let mut full = 0;
-            let mut kept = Some(link.into_numbering());
+            let mut kept = Some(link.into_session());
             link = loop {
                 self.trouble.set(Some(loss.into()));
                 if matches!(loss, Loss::Refused(_)) {
@@ -284,7 +284,7 @@ impl Exchange {
     }
 
     /// 等 `delay` 再連一次;途中收下的請求等連上再送。`Connection` 放掉了回 `None`。
-    async fn reconnect(&mut self, route: &Route, kept: &mut Option<Numbering>, delay: Duration) -> Option<Result<Link, Loss>> {
+    async fn reconnect(&mut self, route: &Route, kept: &mut Option<ResumableSession>, delay: Duration) -> Option<Result<Link, Loss>> {
         let mut attempt = pin!(async {
             sleep(delay).await;
             timeout(CONNECT_TIMEOUT, route.link(kept)).await.unwrap_or(Err(Loss::DROPPED))

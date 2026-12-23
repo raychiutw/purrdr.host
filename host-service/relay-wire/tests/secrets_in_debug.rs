@@ -1,4 +1,4 @@
-//! 帶憑證或內容的線格式型別,除錯格式不得印出內容(raychiutw/purrdr.host#457)。
+//! 帶憑證或內容的線格式型別,除錯格式不得印出內容。
 
 use purrdr_relay_wire::frame::{Frame, FrameDecoder};
 use purrdr_relay_wire::pairing_wire::{PairingRequest, PairingStatus};

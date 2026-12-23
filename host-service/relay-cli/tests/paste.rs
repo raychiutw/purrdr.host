@@ -1,5 +1,5 @@
-//! 在真的虛擬終端機裡從 bash 執行小工具並貼上(raychiutw/purrdr.host#457):第一行以外的內容不能流回 shell。
-//! 都在連線之前就結束,不碰網路。
+//! 在真的虛擬終端機裡從 bash 執行小工具並貼上:第一行以外的內容不能流回 shell。
+//! 最多連到本機的假中繼。
 #![cfg(unix)]
 
 use std::io::{Read, Write};

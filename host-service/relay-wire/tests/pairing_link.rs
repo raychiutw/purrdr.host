@@ -1,4 +1,4 @@
-//! 配對連結的解析(raychiutw/purrdr.host#457):對共用向量 `fixtures/relay-pairing/`,以及不合格的連結。
+//! 配對連結的解析:對共用向量 `fixtures/relay-pairing/`,以及不合格的連結。
 
 use std::path::Path;
 

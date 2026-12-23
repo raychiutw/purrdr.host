@@ -6,16 +6,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use purrdr_protocol::{ClientMessage, ErrorCode, ErrorMessage, Hello, PROTOCOL_VERSION, ServerMessage};
+use purrdr_relay_wire::close::{SELF_REVOKED_CLOSE_CODE, SELF_REVOKED_CLOSE_REASON, UNAUTHORIZED_CLOSE_CODE};
 use purrdr_relay_wire::frame::Frame;
 use purrdr_relay_wire::resume::{
-    ACK_INTERVAL, Arrival, DEFAULT_REPLAY_RETENTION, RESUME_VERSION, ReceiveState, ReplaySettings, ResumeRequest, SendBuffer, SessionId,
+    ACK_INTERVAL, Arrival, DEFAULT_REPLAY_RETENTION, ReceiveState, ReplaySettings, ResumeReply, ResumeRequest, SendBuffer, SessionId,
 };
-use serde::Deserialize;
 use tokio::time::{Instant, sleep_until};
 
-use crate::connector::{Connector, Dial, DialError, Incoming, Wire, dial};
+use crate::connector::{Connector, DialError, Incoming, Wire};
 use crate::error::Error;
-use crate::pairing::{Credentials, Session, binary, handshake_error};
+use crate::pairing::Credentials;
+use crate::secure_wire::SecureWire;
 
 /// 主機每 15 秒 ping 一次;這麼久沒收到它的任何東西就當成斷線。中繼服務的 pong 不算。
 pub(crate) const HOST_SILENCE: Duration = Duration::from_secs(45);
@@ -33,7 +34,7 @@ pub(crate) const HELLO_ID: u64 = 0;
 pub(crate) enum Loss {
     /// 可以再連;連上之前,原因就是這個。
     Dropped(Error),
-    /// 同一把金鑰在別處連上;再連會換對方被踢。
+    /// 同一把金鑰在別處連上;不要馬上再連。
     Replaced,
     /// 再連也沒用。
     Refused(Error),
@@ -62,7 +63,7 @@ impl Loss {
 
     fn host_closed(code: u16, reason: &str) -> Self {
         match (code, reason) {
-            (4401, _) | (1000, "device_revoked") => Loss::Refused(Error::DeviceRevoked),
+            (UNAUTHORIZED_CLOSE_CODE, _) | (SELF_REVOKED_CLOSE_CODE, SELF_REVOKED_CLOSE_REASON) => Loss::Refused(Error::DeviceRevoked),
             _ => Loss::DROPPED,
         }
     }
@@ -105,7 +106,7 @@ impl From<Loss> for Error {
     }
 }
 
-/// 下一次重連要等多久。離開越久等越久;被取代的另外算,兩邊才不會互踢。
+/// 下一次重連要等多久。離開越久等越久;被取代的另外算。
 #[derive(Default)]
 pub(crate) struct Backoff {
     attempts: u32,
@@ -145,18 +146,18 @@ fn doubled(base: Duration, times: u32) -> Duration {
     base * (1 << times.min(8))
 }
 
-/// 一個 session 的身分與兩個方向的序號;連線斷了還在。
-pub(crate) struct Numbering {
+/// 接得回的 session:它的身分、兩個方向的序號與可以補送的訊息;連線斷了還在。
+pub(crate) struct ResumableSession {
     id: SessionId,
     sent: SendBuffer,
     received: ReceiveState,
 }
 
-impl Numbering {
+impl ResumableSession {
     fn new() -> Result<Self, Loss> {
         let mut id = [0; 16];
         getrandom::fill(&mut id).map_err(|_| Loss::DROPPED)?;
-        Ok(Numbering {
+        Ok(ResumableSession {
             id: SessionId::from_bytes(id),
             sent: SendBuffer::new(ReplaySettings::default()),
             received: ReceiveState::new(Instant::now()),
@@ -180,22 +181,6 @@ impl Numbering {
     }
 }
 
-#[derive(Deserialize)]
-struct ResumeReply {
-    v: u64,
-    resumed: bool,
-    last_received_seq: u64,
-}
-
-impl ResumeReply {
-    fn parse(content: &[u8]) -> Result<Self, Loss> {
-        serde_json::from_slice(content)
-            .ok()
-            .filter(|reply: &ResumeReply| reply.v == RESUME_VERSION)
-            .ok_or(Loss::Refused(Error::VersionUnsupported))
-    }
-}
-
 /// 怎麼連到這台主機;每次連線都重新握手並核對主機指紋。
 #[derive(Clone)]
 pub(crate) struct Route {
@@ -205,56 +190,45 @@ pub(crate) struct Route {
 
 impl Route {
     /// 連上主機並接回 `kept`;接不回(或沒有要接的)就開新的 session 並打過招呼。失敗時 `kept` 留著還接得回的 session。
-    pub(crate) async fn link(&self, kept: &mut Option<Numbering>) -> Result<Link, Loss> {
+    pub(crate) async fn link(&self, kept: &mut Option<ResumableSession>) -> Result<Link, Loss> {
         let asked = match kept {
-            Some(numbering) => numbering.request(),
-            None => Numbering::new()?.request(),
+            Some(session) => session.request(),
+            None => ResumableSession::new()?.request(),
         };
-        let mut session = self.dial().await?;
-        session.send(&Frame::Auth(self.credentials.device_token.clone())).await?;
-        session.send(&Frame::Resume(asked)).await?;
-        let reply = resume_reply(&mut session).await?;
+        let mut host = SecureWire::connect(&*self.connector, self.credentials.target(), &self.credentials.host_fingerprint).await?;
+        host.send(&Frame::Auth(self.credentials.device_token.clone())).await?;
+        host.send(&Frame::Resume(asked)).await?;
+        let reply = resume_reply(&mut host).await?;
 
         if !reply.resumed {
             *kept = None;
-            let numbering = Numbering {
+            let session = ResumableSession {
                 id: asked.session_id,
-                ..Numbering::new()?
+                ..ResumableSession::new()?
             };
-            let mut link = Link::new(session, numbering, VecDeque::new(), false);
+            let mut link = Link::new(host, session, VecDeque::new(), false);
             link.greet().await?;
             return Ok(link);
         }
-        let missing = kept.as_mut().and_then(|numbering| numbering.missing_after(reply.last_received_seq));
+        let missing = kept.as_mut().and_then(|session| session.missing_after(reply.last_received_seq));
         match (kept.take(), missing) {
-            (Some(mut numbering), Some(missing)) => {
-                numbering.received.acknowledged(Instant::now());
-                Ok(Link::new(session, numbering, missing, true))
+            (Some(mut session), Some(missing)) => {
+                session.received.acknowledged(Instant::now());
+                Ok(Link::new(host, session, missing, true))
             }
             _ => {
-                session.send(&goodbye()).await?;
+                host.send(&goodbye()).await?;
                 Err(Loss::DROPPED)
             }
         }
     }
-
-    async fn dial(&self) -> Result<Session, Loss> {
-        let target = Dial {
-            relay_url: self.credentials.relay_url.clone(),
-            room: self.credentials.room.clone(),
-            app_key: self.credentials.app_key.clone(),
-        };
-        let wire = dial(&*self.connector, target).await.map_err(Loss::not_admitted)?;
-        Session::open(wire, &self.credentials.host_fingerprint).await
-    }
 }
 
-async fn resume_reply(session: &mut Session) -> Result<ResumeReply, Loss> {
+async fn resume_reply(host: &mut SecureWire) -> Result<ResumeReply, Loss> {
     loop {
-        let message = binary(&mut session.wire).await?;
-        match session.channel.open(&message).map_err(handshake_error)? {
-            Some(Frame::ResumeReply(content)) => return ResumeReply::parse(&content),
-            Some(Frame::Ping) => session.send(&Frame::Pong).await?,
+        match host.receive().await? {
+            Some(Frame::ResumeReply(content)) => return ResumeReply::parse(&content).map_err(|_| Loss::Refused(Error::VersionUnsupported)),
+            Some(Frame::Ping) => host.send(&Frame::Pong).await?,
             Some(Frame::Close { code, reason }) => return Err(Loss::host_closed(code, &reason)),
             None | Some(Frame::Pong) => {}
             Some(_) => return Err(Loss::DROPPED),
@@ -270,14 +244,15 @@ pub(crate) fn goodbye() -> Frame {
 }
 
 pub(crate) enum Event {
-    Message(Vec<u8>),
+    /// 主機送來東西;文字訊息還沒收完時是 `None`。
+    Received(Option<Frame>),
     AckDue,
 }
 
 /// 目前連著的那條連線與它承載的 session。
 pub(crate) struct Link {
-    session: Session,
-    numbering: Numbering,
+    host: SecureWire,
+    session: ResumableSession,
     missing: VecDeque<Frame>,
     /// 接回了原本的 session;否則主機不記得之前送過的請求。
     pub(crate) resumed: bool,
@@ -286,10 +261,10 @@ pub(crate) struct Link {
 }
 
 impl Link {
-    fn new(session: Session, numbering: Numbering, missing: VecDeque<Frame>, resumed: bool) -> Self {
+    fn new(host: SecureWire, session: ResumableSession, missing: VecDeque<Frame>, resumed: bool) -> Self {
         Link {
+            host,
             session,
-            numbering,
             missing,
             resumed,
             heard_at: Instant::now(),
@@ -331,14 +306,13 @@ impl Link {
 
     pub(crate) async fn send(&mut self, text: String) -> Result<(), Loss> {
         let now = Instant::now();
-        self.numbering.sent.expire(now);
-        let (seq, _) = self.numbering.sent.push(text.clone(), now);
+        self.session.sent.expire(now);
+        let (seq, _) = self.session.sent.push(text.clone(), now);
         self.transmit(&Frame::Sequenced { seq, text }).await
     }
 
-    /// 加密與送出要一次做完,計數器才不會錯開:不可放進會被取消的 `select!`。
     async fn transmit(&mut self, frame: &Frame) -> Result<(), Loss> {
-        self.session.send(frame).await
+        self.host.send(frame).await
     }
 
     /// 等下一件要處理的事;可以被取消。
@@ -353,32 +327,31 @@ impl Link {
         tokio::select! {
             biased;
             () = ack_due => Ok(Event::AckDue),
-            message = binary(&mut self.session.wire) => message.map(Event::Message),
+            frame = self.host.receive() => frame.map(Event::Received),
             () = sleep_until(self.heard_at + HOST_SILENCE) => Err(Loss::DROPPED),
         }
     }
 
     /// 處理一件事;主機送來新的文字訊息時回傳。會加密送出,不可取消。
     pub(crate) async fn handle(&mut self, event: Event) -> Result<Option<String>, Loss> {
-        let message = match event {
-            Event::Message(message) => message,
+        let frame = match event {
+            Event::Received(frame) => frame,
             Event::AckDue => {
-                self.transmit(&Frame::Ack(self.numbering.received.last_received())).await?;
-                self.numbering.received.acknowledged(Instant::now());
+                self.transmit(&Frame::Ack(self.session.received.last_received())).await?;
+                self.session.received.acknowledged(Instant::now());
                 self.ack_at = None;
                 return Ok(None);
             }
         };
-        let frame = self.session.channel.open(&message).map_err(handshake_error)?;
         let now = Instant::now();
         self.heard_at = now;
         match frame {
             None | Some(Frame::Pong) => {}
             Some(Frame::Ping) => self.transmit(&Frame::Pong).await?,
-            Some(Frame::Ack(through)) => self.numbering.sent.acknowledge(through),
-            Some(Frame::Sequenced { seq, text }) => match self.numbering.received.arrive(seq) {
+            Some(Frame::Ack(through)) => self.session.sent.acknowledge(through),
+            Some(Frame::Sequenced { seq, text }) => match self.session.received.arrive(seq) {
                 Arrival::Deliver => {
-                    let due = if self.numbering.received.ack_due(now) { now } else { now + ACK_INTERVAL };
+                    let due = if self.session.received.ack_due(now) { now } else { now + ACK_INTERVAL };
                     self.ack_at = Some(self.ack_at.map_or(due, |at| at.min(due)));
                     return Ok(Some(text));
                 }
@@ -399,11 +372,11 @@ impl Link {
     /// 同 `close`,並等它真的送出去。
     pub(crate) async fn leave(mut self) {
         self.close().await;
-        self.session.leave().await;
+        self.host.leave().await;
     }
 
-    pub(crate) fn into_numbering(self) -> Numbering {
-        self.numbering
+    pub(crate) fn into_session(self) -> ResumableSession {
+        self.session
     }
 }
 
@@ -432,25 +405,25 @@ mod tests {
             .collect()
     }
 
-    fn numbering(settings: ReplaySettings) -> Numbering {
-        Numbering {
+    fn session(settings: ReplaySettings) -> ResumableSession {
+        ResumableSession {
             sent: SendBuffer::new(settings),
-            ..Numbering::new().unwrap()
+            ..ResumableSession::new().unwrap()
         }
     }
 
     #[tokio::test(start_paused = true)]
     async fn the_resume_request_has_the_bytes_of_the_vectors() {
         let vectors = vectors();
-        let mut numbering = Numbering {
+        let mut session = ResumableSession {
             id: SessionId::parse(vectors["session_id"].as_str().unwrap()).unwrap(),
-            ..Numbering::new().unwrap()
+            ..ResumableSession::new().unwrap()
         };
         for seq in 1..=7 {
-            numbering.received.arrive(seq);
+            session.received.arrive(seq);
         }
         let expected = list(&vectors["frames"]).iter().find(|case| case["name"] == "resume_request").unwrap();
-        assert_eq!(encode(&Frame::Resume(numbering.request())), [unhex(&expected["plaintext"])]);
+        assert_eq!(encode(&Frame::Resume(session.request())), [unhex(&expected["plaintext"])]);
     }
 
     #[test]
@@ -504,16 +477,16 @@ mod tests {
             };
             for (through, expected) in list(&case["peer_last_received"]).iter().zip(list(&case["expect"])) {
                 let started = Instant::now();
-                let mut numbering = numbering(settings);
+                let mut session = session(settings);
                 for push in list(&case["pushes"]) {
                     sleep_until(started + Duration::from_secs(push["at_seconds"].as_u64().unwrap())).await;
-                    numbering.sent.push(push["text"].as_str().unwrap().to_owned(), Instant::now());
+                    session.sent.push(push["text"].as_str().unwrap().to_owned(), Instant::now());
                 }
                 if let Some(acknowledged) = case["ack_through"].as_u64() {
-                    numbering.sent.acknowledge(acknowledged);
+                    session.sent.acknowledge(acknowledged);
                 }
                 sleep_until(started + Duration::from_secs(case["now_seconds"].as_u64().unwrap())).await;
-                let missing = numbering.missing_after(through.as_u64().unwrap()).map(|frames| {
+                let missing = session.missing_after(through.as_u64().unwrap()).map(|frames| {
                     let replayed = frames.into_iter().map(|frame| match frame {
                         Frame::Sequenced { seq, text } => json!([seq, text]),
                         other => panic!("{other:?}"),
@@ -529,21 +502,21 @@ mod tests {
     async fn arrivals_and_acks_follow_the_vectors() {
         let vectors = vectors();
         for case in list(&vectors["receive"]) {
-            let mut numbering = Numbering::new().unwrap();
+            let mut session = ResumableSession::new().unwrap();
             let results: Vec<&str> = list(&case["arrivals"])
                 .iter()
-                .map(|seq| match numbering.received.arrive(seq.as_u64().unwrap()) {
+                .map(|seq| match session.received.arrive(seq.as_u64().unwrap()) {
                     Arrival::Deliver => "deliver",
                     Arrival::Duplicate => "duplicate",
                     Arrival::Gap => "gap",
                 })
                 .collect();
             assert_eq!(json!(results), case["expect"], "{}", case["name"]);
-            assert_eq!(json!(numbering.request().last_received_seq), case["last_received_after"]);
+            assert_eq!(json!(session.request().last_received_seq), case["last_received_after"]);
         }
         for case in list(&vectors["ack_policy"]) {
             let started = Instant::now();
-            let mut received = Numbering::new().unwrap().received;
+            let mut received = ResumableSession::new().unwrap().received;
             let at = |step: &Value, name: &str| step[name].as_u64().map(|ms| started + Duration::from_millis(ms));
             for step in list(&case["steps"]) {
                 if let Some(seq) = step["arrive"].as_u64() {

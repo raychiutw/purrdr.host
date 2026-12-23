@@ -1,4 +1,4 @@
-//! 經中繼連到主機的 client:以配對連結完成純中繼配對,再以拿到的憑證連線、讀聊天列表(raychiutw/purrdr.host#457、#458、ADR-0030、ADR-0032)。
+//! 經中繼連到主機的 client:以配對連結完成純中繼配對,再以拿到的憑證連線、讀聊天列表(ADR-0030、ADR-0032)。
 //! 不依賴任何介面框架,也不存憑證;要在 tokio runtime 裡使用。
 
 mod chats;
@@ -8,6 +8,7 @@ mod error;
 mod handshake;
 mod pairing;
 mod resume;
+mod secure_wire;
 
 use std::sync::Arc;
 

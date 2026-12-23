@@ -1,4 +1,4 @@
-//! 中繼 client 的配對(raychiutw/purrdr.host#457、ADR-0030、ADR-0032):只用 client 的公開介面,
+//! 中繼 client 的配對(ADR-0030、ADR-0032):只用 client 的公開介面,
 //! 對面是行程內真的主機服務(真的 `purrdr pair` 連結、握手層、裝置檔、核准機制)加假中繼。
 //! 核准後的憑證以獨立的參考 app(`support::relay_app`)驗證真的能連。
 

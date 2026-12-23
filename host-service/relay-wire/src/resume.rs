@@ -271,6 +271,34 @@ impl ResumeRequest {
     }
 }
 
+/// 種類 7:主機的接回回覆。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResumeReply {
+    pub resumed: bool,
+    pub last_received_seq: u64,
+}
+
+#[derive(Deserialize)]
+struct ReplyJson {
+    resumed: bool,
+    last_received_seq: u64,
+}
+
+impl ResumeReply {
+    /// 主機以錯誤回覆(見 `unsupported_version_reply`)時是 `Invalid`。
+    pub fn parse(content: &[u8]) -> Result<Self, RequestError> {
+        let version: VersionOnly = serde_json::from_slice(content).map_err(|_| RequestError::Invalid)?;
+        if version.v != RESUME_VERSION {
+            return Err(RequestError::UnsupportedVersion);
+        }
+        let reply: ReplyJson = serde_json::from_slice(content).map_err(|_| RequestError::Invalid)?;
+        Ok(ResumeReply {
+            resumed: reply.resumed,
+            last_received_seq: reply.last_received_seq,
+        })
+    }
+}
+
 /// 種類 7 的內容:`{"v":1,"resumed":…,"last_received_seq":…}`。
 pub fn reply_json(resumed: bool, last_received_seq: u64) -> Vec<u8> {
     format!(r#"{{"v":{RESUME_VERSION},"resumed":{resumed},"last_received_seq":{last_received_seq}}}"#).into_bytes()
@@ -432,6 +460,16 @@ mod tests {
         assert_eq!(
             String::from_utf8(reply_json(true, 3)).unwrap(),
             r#"{"v":1,"resumed":true,"last_received_seq":3}"#
+        );
+        let reply = ResumeReply {
+            resumed: true,
+            last_received_seq: 3,
+        };
+        assert_eq!(ResumeReply::parse(&reply_json(true, 3)), Ok(reply));
+        assert_eq!(ResumeReply::parse(&unsupported_version_reply()), Err(RequestError::Invalid));
+        assert_eq!(
+            ResumeReply::parse(br#"{"v":2,"resumed":true,"last_received_seq":3}"#),
+            Err(RequestError::UnsupportedVersion)
         );
         let unsupported: serde_json::Value = serde_json::from_slice(&unsupported_version_reply()).unwrap();
         assert_eq!(unsupported["error"]["code"], "relay_unsupported_version");

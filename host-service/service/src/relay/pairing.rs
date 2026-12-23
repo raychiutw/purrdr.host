@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub(crate) use purrdr_relay_wire::pairing_wire::is_relay_url;
+use super::pairing_wire::is_relay_url;
 
 pub const PAIRING_FILE: &str = "relay-pairing.json";
 
