@@ -1,5 +1,6 @@
 //! 安裝相關子命令的參數、主機資訊與真正執行程式的系統介面(#62)。
 
+use crate::support::HANG_LIMIT;
 use std::time::{Duration, Instant};
 
 use purrdr_host_service::install::system::{HostSystem, ProcessHostSystem};
@@ -211,7 +212,7 @@ fn process_system_removes_directory_once_this_process_lets_go() {
 
     ProcessHostSystem.remove_directory_after_exit(&directory, std::slice::from_ref(&root)).unwrap();
 
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let deadline = Instant::now() + HANG_LIMIT;
     while root.exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(200));
     }
