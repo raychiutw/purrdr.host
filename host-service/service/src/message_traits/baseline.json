@@ -99,7 +99,7 @@
   "queue.list": {"heavy_read": false, "idempotent": false, "lane": "concurrent", "pane_turn": "none", "requires_hello": true, "write": false, "write_audit": "every", "without_herdr": "handled"},
   "queue.remove": {"heavy_read": false, "idempotent": false, "lane": "concurrent", "pane_turn": "none", "requires_hello": true, "write": true, "write_audit": "every", "without_herdr": "handled"},
   "queue.reorder": {"heavy_read": false, "idempotent": false, "lane": "concurrent", "pane_turn": "none", "requires_hello": true, "write": true, "write_audit": "every", "without_herdr": "handled"},
-  "relay.access": {"heavy_read": false, "idempotent": false, "lane": "concurrent", "pane_turn": "none", "requires_hello": true, "write": false, "write_audit": "every", "without_herdr": "handled"},
+  "relay.access": {"heavy_read": false, "idempotent": false, "lane": "concurrent", "pane_turn": "none", "requires_hello": true, "write": true, "write_audit": "every", "without_herdr": "handled"},
   "relay.install": {"heavy_read": false, "idempotent": false, "lane": "concurrent", "pane_turn": "none", "requires_hello": false, "write": true, "write_audit": "every", "without_herdr": "handled"},
   "relay.remove": {"heavy_read": false, "idempotent": false, "lane": "concurrent", "pane_turn": "none", "requires_hello": false, "write": true, "write_audit": "every", "without_herdr": "handled"},
   "relay.status": {"heavy_read": false, "idempotent": false, "lane": "concurrent", "pane_turn": "none", "requires_hello": false, "write": false, "write_audit": "every", "without_herdr": "handled"},

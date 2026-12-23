@@ -429,7 +429,8 @@ impl Session {
                 | Frame::ResumeReply(_)
                 | Frame::PairingRequest(_)
                 | Frame::PairingRequestInvalid(_)
-                | Frame::PairingStatus(_),
+                | Frame::PairingStatus(_)
+                | Frame::PairingReveal(_),
             ) => {
                 self.log.record("relay app sent an unexpected frame");
                 self.detach();

@@ -3,10 +3,14 @@ use crate::support;
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use purrdr_host_service::device_store::{Approval, DeviceStore};
+use purrdr_host_service::connection_transport::ConnectionTransport;
+use purrdr_host_service::device_store::{Approval, ApprovalDecision, DeviceStore, HttpsCommitment, HttpsReveal, IssuedDevice};
+use purrdr_relay_wire::https_pairing::AddressBinding;
+use purrdr_relay_wire::pairing_code::Nonce;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service, start_service_with_https};
+use support::https_app::HttpsApp;
+use support::{FakeHerdr, TestClient, TestHostService, http_request, recorded, start_service, start_service_with_https};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -22,10 +26,14 @@ async fn connected(service: &TestHostService, device_token: &str) -> TestClient 
     client
 }
 
-async fn listed(client: &mut TestClient, device_id: &str) -> Value {
+async fn find_listed(client: &mut TestClient, device_id: &str) -> Option<Value> {
     let list = client.request(json!({"type": "devices.list", "request_id": "l"})).await;
     let devices = list["devices"].as_array().unwrap();
-    devices.iter().find(|device| device["device_id"] == device_id).expect("裝置在清單上").clone()
+    devices.iter().find(|device| device["device_id"] == device_id).cloned()
+}
+
+async fn listed(client: &mut TestClient, device_id: &str) -> Value {
+    find_listed(client, device_id).await.expect("裝置在清單上")
 }
 
 #[tokio::test]
@@ -53,8 +61,10 @@ async fn welcome_announces_paired_device_details() {
     assert!(welcome["features"].as_array().unwrap().contains(&json!("paired_device_details")), "{welcome}");
 }
 
-async fn pair_over_http(service: &TestHostService, extra_headers: &str) -> String {
-    let body = json!({"pairing_code": service.pairing_code(false), "device_name": "iPhone"}).to_string();
+const ADDRESS: &str = "https://studio.example.ts.net";
+
+async fn pair_over_http(service: &TestHostService, extra_headers: &str, body: &Value) -> Value {
+    let body = body.to_string();
     let request = format!(
         "POST /v1/pair HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\n{extra_headers}Content-Length: {}\r\n\r\n{body}",
         body.len()
@@ -64,8 +74,28 @@ async fn pair_over_http(service: &TestHostService, extra_headers: &str) -> Strin
     let mut response = String::new();
     stream.read_to_string(&mut response).await.unwrap();
     let (_, body) = response.split_once("\r\n\r\n").unwrap();
-    let paired: Value = serde_json::from_str(body).unwrap_or_else(|error| panic!("{error}:{response}"));
-    paired["device_id"].as_str().unwrap().to_owned()
+    serde_json::from_str(body).unwrap_or_else(|error| panic!("{error}:{response}"))
+}
+
+fn new_app(service: &TestHostService) -> HttpsApp {
+    HttpsApp::at(ADDRESS, None, &service.pairing_code(false), [0x99; 32])
+}
+
+fn use_address(service: &TestHostService) {
+    std::fs::write(service.state_path.join("config.json"), json!({"https_address": ADDRESS}).to_string()).unwrap();
+}
+
+async fn reveal(service: &TestHostService, app: &HttpsApp, paired: &Value) -> String {
+    let (reveal, code) = app.answer(&paired["approval"]).unwrap();
+    let (status, revealed) = http_request(service, "POST", "/v1/pair/reveal", paired["device_token"].as_str(), Some(reveal)).await;
+    assert_eq!(status, 200, "{revealed}");
+    code
+}
+
+fn approve(store: &DeviceStore, device_id: &str, verification_code: String) {
+    store
+        .answer_approval(device_id, &ApprovalDecision::Approve { verification_code }, SystemTime::now())
+        .unwrap();
 }
 
 #[tokio::test]
@@ -73,6 +103,7 @@ async fn pairing_through_the_local_port_records_the_transport_only_when_the_requ
     let (_herdr, service) = service().await;
     let bridge_token = std::fs::read_to_string(service.state_path.join("bridge-token")).unwrap();
     let bridge_token = bridge_token.trim();
+    use_address(&service);
     let mut client = connected(&service, &service.device_token).await;
 
     for (headers, expected) in [
@@ -84,8 +115,22 @@ async fn pairing_through_the_local_port_records_the_transport_only_when_the_requ
         ("X-Forwarded-Proto: http\r\n".to_owned(), Value::Null),
         (String::new(), Value::Null),
     ] {
-        let device_id = pair_over_http(&service, &headers).await;
-        assert_eq!(listed(&mut client, &device_id).await["authorized_transport"], expected, "{headers:?}");
+        for commits in [true, false] {
+            let app = new_app(&service);
+            let mut request = app.request("iPhone");
+            if !commits {
+                request.as_object_mut().unwrap().remove("commitment");
+            }
+            let paired = pair_over_http(&service, &headers, &request).await;
+            let device_id = paired["device_id"].as_str().unwrap();
+            let code = if commits {
+                reveal(&service, &app, &paired).await
+            } else {
+                paired["approval"]["verification_code"].as_str().unwrap().to_owned()
+            };
+            approve(&service.store(), device_id, code);
+            assert_eq!(listed(&mut client, device_id).await["authorized_transport"], expected, "{headers:?} {commits}");
+        }
     }
 }
 
@@ -126,6 +171,49 @@ async fn hello_names_are_cleaned_like_pairing_names_and_blank_or_missing_ones_ch
     assert_eq!(listed(&mut client, device_id).await["name"], "iPhone 17 · Purrdr");
     hello_as(&mut client, Some(&"名".repeat(500))).await;
     assert_eq!(listed(&mut client, device_id).await["name"], "名".repeat(64));
+}
+
+#[tokio::test]
+async fn a_device_is_not_listed_and_keeps_its_pairing_name_until_it_is_approved() {
+    let (_herdr, service) = service().await;
+    use_address(&service);
+    let mut client = connected(&service, &service.device_token).await;
+    let app = new_app(&service);
+    let paired = pair_over_http(&service, "", &app.request(" \u{1b}Ray 的 iPhone\n")).await;
+    let (device_id, device_token) = (paired["device_id"].as_str().unwrap(), paired["device_token"].as_str().unwrap());
+    let store = service.store();
+    let name = || store.devices().unwrap().into_iter().find(|device| device.device_id == device_id).unwrap().name;
+    let mut code = None;
+
+    for revealed in [false, true] {
+        if revealed {
+            code = Some(reveal(&service, &app, &paired).await);
+            let waiting = store.pending_approvals(SystemTime::now()).unwrap();
+            assert_eq!(waiting.iter().map(|device| device.name.as_str()).collect::<Vec<_>>(), ["Ray 的 iPhone"]);
+        }
+        let mut unapproved = TestClient::connect_with_token(&service, Some(device_token)).await;
+        let hello = json!({"type": "hello", "request_id": "h", "protocol_version": 1, "device_name": "iPhone 17"});
+        assert_eq!(unapproved.request(hello).await["type"], "error");
+        store.rename(device_id, "iPhone 17").unwrap();
+        assert_eq!(name(), "Ray 的 iPhone", "{revealed}");
+        assert_eq!(find_listed(&mut client, device_id).await, None, "{revealed}");
+    }
+
+    approve(&store, device_id, code.unwrap());
+    hello_as(&mut TestClient::connect_with_token(&service, Some(device_token)).await, Some("iPhone 17")).await;
+    assert_eq!(listed(&mut client, device_id).await["name"], "iPhone 17");
+}
+
+#[test]
+fn a_device_that_is_no_longer_approved_cannot_be_renamed() {
+    let state = tempfile::tempdir().unwrap();
+    let store = DeviceStore::new(state.path());
+    let device_id = store.issue_device("iPhone", false, SystemTime::now()).unwrap().device.device_id;
+    store.revoke(&device_id, SystemTime::now()).unwrap();
+
+    store.rename(&device_id, "iPhone 17").unwrap();
+
+    assert_eq!(store.devices().unwrap()[0].name, "iPhone");
 }
 
 #[tokio::test]
@@ -273,6 +361,10 @@ struct Device0291 {
     #[serde(default)]
     approval: Approval,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    verification_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approval_expires_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     app_key_sha256: Option<String>,
 }
 
@@ -290,4 +382,43 @@ fn the_device_file_survives_a_downgrade_and_a_later_upgrade() {
 
     let device = store.authenticate(&issued.device_token).unwrap();
     assert_eq!((device.name.as_str(), device.authorized_transport), ("iPhone 17 · Purrdr", None));
+}
+
+#[test]
+fn a_pairing_in_progress_survives_a_restart_but_cannot_be_finished_after_a_downgrade() {
+    let state = tempfile::tempdir().unwrap();
+    let path = state.path().join("devices.json");
+    let store = DeviceStore::new(state.path());
+    let now = SystemTime::now();
+    store.issue_device("已配對的手機", false, now).unwrap();
+    let binding = AddressBinding::new(ADDRESS, None).unwrap();
+    let device_nonce = Nonce::from_bytes([0x99; 32]);
+    let committed = HttpsCommitment {
+        commitment: binding.commitment(&device_nonce),
+        host_nonce: Nonce::from_bytes([0x11; 32]),
+    };
+    let start = || -> IssuedDevice {
+        let code = store.create_pairing_code(false, now).unwrap().code;
+        store
+            .redeem_pairing_code_with_commitment(&code, "iPhone", &committed, now, Some(ConnectionTransport::Https))
+            .unwrap()
+    };
+    let reveal = |issued: &IssuedDevice| {
+        DeviceStore::new(state.path())
+            .reveal_over_https(&issued.device_token, Some(&device_nonce), std::slice::from_ref(&binding), now)
+            .unwrap()
+    };
+
+    let HttpsReveal::Accepted(revealed) = reveal(&start()) else {
+        panic!("重新啟動後照常揭露")
+    };
+    assert_eq!(revealed.authorized_transport, Some(ConnectionTransport::Https));
+    store.revoke(&revealed.device_id, now).unwrap();
+
+    let interrupted = start();
+    let read_by_old_version: DevicesFile0291 = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    std::fs::write(&path, serde_json::to_vec_pretty(&read_by_old_version).unwrap()).unwrap();
+
+    assert!(matches!(reveal(&interrupted), HttpsReveal::NotCommitted));
+    assert!(store.pending_approvals(now).unwrap().is_empty());
 }

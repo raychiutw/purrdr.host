@@ -209,9 +209,7 @@ pub(crate) async fn serve(
         Ok(device) => device,
         Err(code) => return reject(channel, code).await,
     };
-    let devices = context.devices.clone();
-    let device_id = device.device_id.clone();
-    if let Err(error) = blocking(move || devices.record_connection(&device_id, SystemTime::now())).await {
+    if let Err(error) = context.approvals.record_connection(&device.device_id, SystemTime::now()).await {
         context.log.record(&format!("cannot record connection: {error}"));
     }
     context.audit.record(

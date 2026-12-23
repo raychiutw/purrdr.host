@@ -46,11 +46,11 @@
 
 有些新功能改的不是「多一種訊息」，而是**既有請求的結果**(例如新裝置待核准,ADR-0026:配對後的權杖先不能用)。舊 app 不認得新的結果，預設改變會讓它直接壞掉。規則:
 
-- 由 app 在**既有請求**上帶選填旗標(`PairRequest.device_approval`)表明它認得新流程;沒帶(舊 app)走原本的流程、回應與凍結的協定一致;若舊流程會繞過新的關卡，就把舊流程的結果降到安全的下限(ADR-0026:已有核准裝置時只發唯讀權杖，由伺服器強制)，不靠舊 app 配合。
+- 由 app 在**既有請求**上帶選填旗標(`PairRequest.device_approval`)表明它認得新流程;沒帶(舊 app)原則上走原本的流程、回應與凍結的協定一致。舊流程不適用新規則時，先限制它的結果(權限由伺服器強制)，等新 app 普及後改成拒絕，用舊 app 認得的錯誤碼請使用者更新，不靠舊 app 配合。新裝置待核准走過這兩步:ADR-0026 只發唯讀權杖，ADR-0043 起一律拒絕(426 `protocol_version_unsupported`);已經配對的不受影響。
 - 回應的新資訊放在選填欄位(`PairResponse.approval`);新 app 對舊版主機服務:沒有這個欄位就當作沒有新流程。
 - 旗標只在請求之前就知道的情況才用;請求之後才知道的能力仍走 `welcome.features`。
-- 要有測試:凍結範例(`protocol/compat/<版本>/examples`)送進新主機服務，行為與回應形狀都與舊版相同(`host-service/service/tests/device_approval_compat.rs`)。
-- 代價要寫進 ADR:舊 app 走舊流程就繞得過新流程，所以降級路徑要有權限下限(唯讀)、稽核可查(`legacy_app_readonly`)，並規劃何時預設關掉。
+- 要有測試:凍結範例(`protocol/compat/<版本>/examples`)送進新主機服務，行為與回應形狀都與舊版相同;改成拒絕的，驗證舊 app 解得開那個錯誤、已配對的裝置照常(`host-service/service/tests/device_approval_compat.rs`)。
+- 代價要寫進 ADR:舊流程的權限下限(唯讀)、稽核，以及何時停止接受。
 
 ## Swift 端 `.unrecognized` 慣例
 

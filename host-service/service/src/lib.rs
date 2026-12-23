@@ -564,7 +564,9 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
         log.record(&format!("cannot recover how the devices were paired: {error}"));
     }
     let approvals = device_approval::ApprovalHub::new(devices.clone(), audit.clone(), config.approval_push, config.transcripts.home.clone());
-    approvals.withdraw_interrupted().await;
+    if let Err(error) = approvals.withdraw_interrupted().await {
+        log.record(&format!("relay pairings left by the previous run were not settled yet; retrying: {error}"));
+    }
     let approval_sweeper = approvals.spawn_sweeper();
     let login_shells = login_shell::LoginShells::start(config.login_shell, audit.clone(), config.transcripts.home.clone(), config.work_signal.clone());
     {
@@ -658,9 +660,9 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
             Box::pin(connection::serve(channel, serving, token, connection_transport::ConnectionTransport::Relay))
         });
         let pairing = context.clone();
-        let pair: relay::session::PairAccept = std::sync::Arc::new(move |request, link| {
+        let pair: relay::session::PairAccept = std::sync::Arc::new(move |request, handshake_hash, link| {
             let pairing = pairing.clone();
-            Box::pin(relay::pairing_service::serve(pairing, request, link))
+            Box::pin(relay::pairing_service::serve(pairing, request, handshake_hash, link))
         });
         context.relay.spawn_with_pairing(runtime.backend, handshake, accept, pair, log.clone())
     });

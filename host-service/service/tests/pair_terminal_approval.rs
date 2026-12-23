@@ -240,6 +240,7 @@ fn a_pair_that_stopped_beating_no_longer_accepts_its_code() {
                     read_only: false,
                     terminal_session: Some(session.to_owned()),
                     pairing_app_key_sha256: None,
+                    ..NewPairingCode::default()
                 },
                 now,
             )
@@ -271,6 +272,7 @@ fn a_terminal_approval_that_nobody_answers_expires_after_ten_minutes() {
                 read_only: false,
                 terminal_session: Some("screen".to_owned()),
                 pairing_app_key_sha256: None,
+                ..NewPairingCode::default()
             },
             start,
         )
@@ -302,6 +304,7 @@ fn a_pairing_app_key_leaves_the_room_list_five_minutes_after_its_code() {
                 read_only: false,
                 terminal_session: None,
                 pairing_app_key_sha256: Some("ab".repeat(32)),
+                ..NewPairingCode::default()
             },
             start,
         )

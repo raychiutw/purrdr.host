@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use purrdr_relay_wire::https_pairing::AddressBinding;
 use rcgen::{KeyPair, PKCS_ECDSA_P256_SHA256, PublicKeyData};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -264,6 +265,37 @@ pub(crate) fn pinned_fingerprint(state_directory: &Path, address: &str) -> Resul
         Some(record) if record.https_address == address => tls_fingerprint(state_directory),
         _ => Ok(None),
     }
+}
+
+/// 配對連結帶這個位址時,驗證碼要綁定的對象(ADR-0043);不能寫成標準形式的位址回 `None`。
+pub(crate) fn address_binding(state_directory: &Path, address: &str) -> Result<Option<AddressBinding>, String> {
+    let fingerprint = match pinned_fingerprint(state_directory, address)? {
+        Some(text) => URL_SAFE_NO_PAD.decode(text).ok().and_then(|bytes| bytes.try_into().ok()),
+        None => None,
+    };
+    Ok(AddressBinding::new(address, fingerprint.as_ref()))
+}
+
+/// 目前設定實際使用的 HTTPS 位址各自的綁定對象(`config.json` 的位址與自己的 TLS 監聽):使用者手動輸入位址與配對碼時,app 用的是其中之一。
+/// 換掉設定後留下的舊位址不算(ADR-0043);讀不出來的略過。
+pub(crate) fn published_bindings(state_directory: &Path) -> Vec<AddressBinding> {
+    let addresses = [
+        crate::install::service_config::https_address(state_directory).ok().flatten(),
+        HttpsRecord::load(state_directory)
+            .ok()
+            .flatten()
+            .filter(|record| record.listen_port().is_some())
+            .map(|record| record.https_address),
+    ];
+    let mut bindings = Vec::new();
+    for address in addresses.into_iter().flatten() {
+        if let Ok(Some(binding)) = address_binding(state_directory, &address)
+            && !bindings.contains(&binding)
+        {
+            bindings.push(binding);
+        }
+    }
+    bindings
 }
 
 /// 只存 HTTPS 位址、不開 TLS 監聽(`--public-ca`,TLS 由使用者的反向代理負責);不產生私鑰。

@@ -1,6 +1,6 @@
 # 中繼 client 與共用套件
 
-改 `host-service/` 底下的共用套件、中繼 client 與它的小工具之前要知道的規則。設計與取捨見 `docs/adr/0029-relay-resume-and-replay.md`、`0030-relay-only-pairing.md` 與 `0032-relay-room-keys-without-backend.md`。
+改 `host-service/` 底下的共用套件、中繼 client 與它的小工具之前要知道的規則。設計與取捨見 `docs/adr/0029-relay-resume-and-replay.md`、`0030-relay-only-pairing.md`、`0032-relay-room-keys-without-backend.md` 與 `0043-pairing-code-computed-on-both-sides.md`。
 
 主機服務與 client 共用的部分拆成獨立套件,依賴方向固定是 `relay-cli` → `relay-client` → `relay-wire` 與 `protocol`:
 
@@ -18,4 +18,4 @@
 - 小工具不論怎麼結束都從主機移除自己(`device.revoke_self`,有期限;連線已經放棄時另開一條):送出撤銷之後被中繼或主機拒絕就是已移除,只有確認不了時才請使用者手動移除。Unix 的 SIGTERM 與 SIGHUP、Windows 的關閉視窗與關機也會移除,但 Windows 只給幾秒,時間不夠就會留在主機的清單上。
 - 小工具從隱藏讀取到結束都不回顯,結束時丟掉還沒讀的輸入,貼上的多行才不會流進 shell。
 
-經中繼配對的裝置在憑證送出之前離開(取消、斷線、中繼斷線、主機服務停止)時,即使剛被核准也會被主機撤銷,稽核記 `revoked`、`by: undelivered`(`service/src/relay/pairing_service.rs`)。「送出」是交給中繼連線;app 沒有回覆確認,之後才遺失的主機不會知道。
+經中繼配對的裝置在憑證送出之前離開(取消、斷線、中繼斷線)時,即使剛被核准也會被主機撤銷,稽核記 `revoked`、`by: undelivered`(`service/src/relay/pairing_service.rs`)。主機服務重新啟動時,上次留下還沒核准的立刻收回;已核准的分不出憑證送出了沒有,從啟動起給 10 分鐘,期間連上過就留著,到期才撤銷(`ApprovalHub::withdraw_interrupted`)。「送出」是交給中繼連線;app 沒有回覆確認,之後才遺失的主機不會知道。

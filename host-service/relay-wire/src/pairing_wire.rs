@@ -1,4 +1,4 @@
-//! 純中繼配對的線上格式(raychiutw/purrdr.host#255、ADR-0030):QR／連結的中繼欄位、加密訊息種類 11 與 12 的 JSON。
+//! 純中繼配對的線上格式(raychiutw/purrdr.host#255、ADR-0030):QR／連結的中繼欄位、加密訊息種類 11、12 與 13(ADR-0043)的 JSON。
 //! 只有格式與純計算,沒有連線處理(那是下一張票);共用向量在 `fixtures/relay-pairing/`,格式說明在該資料夾的 README.md。
 //!
 //! 訊息明文是 `[種類 1 byte][UTF-8 JSON]`(Noise 加密之前),JSON 一律帶 `"v":1` 且排第一,比照 ADR-0029 的種類 6／7。
@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::frame::{KIND_PAIRING_REQUEST, KIND_PAIRING_STATUS};
+use super::frame::{KIND_PAIRING_REQUEST, KIND_PAIRING_REVEAL, KIND_PAIRING_STATUS};
+use super::pairing_code::{Commitment, Nonce};
 
 pub const RELAY_KEY_HASH_PARAMETER: &str = "relay_key_hash";
 pub const HOST_FINGERPRINT_PARAMETER: &str = "host_fingerprint";
@@ -250,6 +251,14 @@ pub struct PairingRequest {
     pub device_name: String,
     /// 解碼時必填(格式契約):true 表示 app 認得待核准流程。目前主機**不依它分支**:純中繼配對永遠走待核准、不自動核准(ADR-0030)。
     pub device_approval: bool,
+    /// 新裝置對自己亂數的承諾(ADR-0043);舊版裝置沒有。
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub commitment: Option<Commitment>,
+}
+
+/// 有這個鍵就必須是合法的值;`null` 不當成沒帶。
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 impl std::fmt::Debug for PairingRequest {
@@ -291,6 +300,8 @@ struct WireRequest<'a> {
     pairing_code: &'a str,
     device_name: &'a str,
     device_approval: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    commitment: Option<&'a Commitment>,
 }
 
 pub fn encode_request(request: &PairingRequest) -> Vec<u8> {
@@ -299,6 +310,7 @@ pub fn encode_request(request: &PairingRequest) -> Vec<u8> {
         pairing_code: &request.pairing_code,
         device_name: &request.device_name,
         device_approval: request.device_approval,
+        commitment: request.commitment.as_ref(),
     };
     let mut bytes = vec![KIND_PAIRING_REQUEST];
     bytes.extend(serde_json::to_vec(&wire).expect("可序列化"));
@@ -307,6 +319,32 @@ pub fn encode_request(request: &PairingRequest) -> Vec<u8> {
 
 pub fn decode_request(plaintext: &[u8]) -> Result<PairingRequest, DecodeError> {
     serde_json::from_value(decode(KIND_PAIRING_REQUEST, plaintext)?).map_err(|_| DecodeError::Malformed)
+}
+
+/// 種類 13(新裝置 → 主機,ADR-0043):揭露承諾過的亂數。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingReveal {
+    pub device_nonce: Nonce,
+}
+
+#[derive(Serialize)]
+struct WireReveal<'a> {
+    v: u64,
+    device_nonce: &'a Nonce,
+}
+
+pub fn encode_reveal(reveal: &PairingReveal) -> Vec<u8> {
+    let wire = WireReveal {
+        v: VERSION,
+        device_nonce: &reveal.device_nonce,
+    };
+    let mut bytes = vec![KIND_PAIRING_REVEAL];
+    bytes.extend(serde_json::to_vec(&wire).expect("可序列化"));
+    bytes
+}
+
+pub fn decode_reveal(plaintext: &[u8]) -> Result<PairingReveal, DecodeError> {
+    serde_json::from_value(decode(KIND_PAIRING_REVEAL, plaintext)?).map_err(|_| DecodeError::Malformed)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -347,9 +385,15 @@ impl FailureReason {
 /// `Debug` 不印驗證碼、裝置權杖與 app 金鑰。
 #[derive(Clone, PartialEq, Eq)]
 pub enum PairingStatus {
-    /// 待核准:驗證碼只顯示在新裝置上;`expires_at` 是 RFC 3339 UTC(到秒)。
+    /// 待核准,新裝置沒帶承諾(舊版裝置)或主機是舊版:驗證碼由主機產生,只顯示在新裝置上;`expires_at` 是 RFC 3339 UTC(到秒)。
     Pending {
         verification_code: String,
+        expires_at: String,
+        approval_id: Option<String>,
+    },
+    /// 待核准,新裝置帶了承諾(ADR-0043):等它揭露,驗證碼由雙方各自算,不在這則訊息裡。
+    AwaitingReveal {
+        host_nonce: Nonce,
         expires_at: String,
         approval_id: Option<String>,
     },
@@ -378,6 +422,11 @@ impl std::fmt::Debug for PairingStatus {
                 .field("expires_at", expires_at)
                 .field("approval_id", approval_id)
                 .finish_non_exhaustive(),
+            PairingStatus::AwaitingReveal { expires_at, approval_id, .. } => formatter
+                .debug_struct("AwaitingReveal")
+                .field("expires_at", expires_at)
+                .field("approval_id", approval_id)
+                .finish_non_exhaustive(),
             PairingStatus::Approved => formatter.write_str("Approved"),
             PairingStatus::ApprovedWithToken { .. } => formatter.debug_struct("ApprovedWithToken").finish_non_exhaustive(),
             PairingStatus::Denied => formatter.write_str("Denied"),
@@ -391,7 +440,7 @@ impl std::fmt::Debug for PairingStatus {
     }
 }
 
-/// 欄位順序固定:v、status、device_token、app_key、reason、verification_code、expires_at、approval_id、retry_after_ms。
+/// 欄位順序固定:v、status、device_token、app_key、reason、verification_code、host_nonce、expires_at、approval_id、retry_after_ms。
 #[derive(Serialize)]
 struct WireStatus<'a> {
     v: u64,
@@ -404,6 +453,8 @@ struct WireStatus<'a> {
     reason: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     verification_code: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host_nonce: Option<&'a Nonce>,
     #[serde(skip_serializing_if = "Option::is_none")]
     expires_at: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -420,6 +471,7 @@ pub fn encode_status(status: &PairingStatus) -> Vec<u8> {
         app_key: None,
         reason: None,
         verification_code: None,
+        host_nonce: None,
         expires_at: None,
         approval_id: None,
         retry_after_ms: None,
@@ -432,6 +484,16 @@ pub fn encode_status(status: &PairingStatus) -> Vec<u8> {
         } => {
             wire.status = "pending";
             wire.verification_code = Some(verification_code);
+            wire.expires_at = Some(expires_at);
+            wire.approval_id = approval_id.as_deref();
+        }
+        PairingStatus::AwaitingReveal {
+            host_nonce,
+            expires_at,
+            approval_id,
+        } => {
+            wire.status = "pending";
+            wire.host_nonce = Some(host_nonce);
             wire.expires_at = Some(expires_at);
             wire.approval_id = approval_id.as_deref();
         }
@@ -458,6 +520,11 @@ pub fn decode_status(plaintext: &[u8]) -> Result<PairingStatus, DecodeError> {
     let value = decode(KIND_PAIRING_STATUS, plaintext)?;
     let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
     match value.get("status").and_then(Value::as_str) {
+        Some("pending") if value.get("host_nonce").is_some() => Ok(PairingStatus::AwaitingReveal {
+            host_nonce: Nonce::deserialize(&value["host_nonce"]).map_err(|_| DecodeError::Malformed)?,
+            expires_at: text("expires_at").ok_or(DecodeError::Malformed)?,
+            approval_id: text("approval_id"),
+        }),
         Some("pending") => Ok(PairingStatus::Pending {
             verification_code: text("verification_code").ok_or(DecodeError::Malformed)?,
             expires_at: text("expires_at").ok_or(DecodeError::Malformed)?,

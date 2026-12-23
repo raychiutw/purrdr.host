@@ -11,17 +11,20 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use purrdr_relay_wire::pairing_code::{Commitment, Nonce};
+use serde::Deserialize;
 
 use crate::Heartbeat;
 use crate::audit_log::{AuditEvent, AuditLog};
 use crate::connection;
 use crate::connection_transport::{BRIDGE_HEADER, ConnectionTransport};
-use crate::device_store::{Approval, Device, DeviceStore, PairingFailure, RevokeFailure, TokenRejection};
+use crate::device_store::{Approval, Device, DeviceStore, HttpsCommitment, HttpsReveal, PairingFailure, RevokeFailure, TokenRejection};
 use crate::herdr_cli::HerdrCli;
 use crate::herdr_client::HerdrClient;
 use crate::https::guard::{HelloProof, PeerInfo};
-use crate::protocol::{ErrorCode, PairRequest, PairResponse};
+use crate::protocol::{ErrorCode, PairRequest, PairResponse, PairReveal};
 use crate::rate_limit::{Admission, AttemptLimiter, AttemptLimiterConfig, EventThrottle};
+use crate::relay::pairing_service::fresh_nonce;
 use crate::transcript::TranscriptEnvironment;
 
 /// app 連線的 WebSocket 路徑。
@@ -30,11 +33,14 @@ pub const WEBSOCKET_PATH: &str = "/v1/ws";
 /// 以配對碼換裝置權杖(POST,本文 `PairRequest`)。
 pub const PAIR_PATH: &str = "/v1/pair";
 
-/// 裝置撤銷自己的權杖(POST,`Authorization: Bearer`)。
+/// 裝置撤銷自己的權杖(POST,`Authorization: Bearer`);待核准的裝置以它作廢自己。
 pub const REVOKE_PATH: &str = "/v1/revoke";
 
-/// 裝置查詢自己權杖的核准狀態(GET,`Authorization: Bearer`);待核准的權杖唯一能用的入口(#205)。
+/// 裝置查詢自己權杖的核准狀態(GET,`Authorization: Bearer`);待核准的權杖能用的入口之一(#205)。
 pub const PAIR_STATUS_PATH: &str = "/v1/pair/status";
+
+/// 新裝置揭露配對時承諾過的亂數(ADR-0043)。
+pub const PAIR_REVEAL_PATH: &str = "/v1/pair/reveal";
 
 const MAX_DEVICE_NAME_LENGTH: usize = 64;
 
@@ -190,6 +196,11 @@ pub(crate) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send 
     tokio::task::spawn_blocking(work).await.expect("blocking 工作沒有 panic")
 }
 
+/// 把請求做完:對方沒等回應就斷線時,axum 會丟掉處理中的請求,寫入之後該做的通知與稽核就漏了。
+async fn to_the_end<T: Send + 'static>(work: impl Future<Output = T> + Send + 'static) -> T {
+    tokio::spawn(work).await.expect("請求的處理沒有 panic")
+}
+
 /// `Authorization: Bearer <權杖>`。
 pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<String> {
     let value = headers.get(AUTHORIZATION)?.to_str().ok()?;
@@ -202,6 +213,7 @@ pub(crate) fn router(context: ServiceContext) -> Router {
         .route(WEBSOCKET_PATH, get(websocket))
         .route(PAIR_PATH, post(local_pair))
         .route(PAIR_STATUS_PATH, get(local_pair_status))
+        .route(PAIR_REVEAL_PATH, post(local_pair_reveal))
         .route(REVOKE_PATH, post(local_revoke_self))
         .route(crate::hook_events::HOOK_PATH, post(crate::hook_events::hook))
         .route(crate::hook_events::PERMISSION_PATH, post(crate::hook_events::permission))
@@ -212,12 +224,13 @@ pub(crate) fn router(context: ServiceContext) -> Router {
         .with_state(context)
 }
 
-/// 對外 TLS 監聽(ADR-0036)只開 app 連線、配對、配對狀態與撤銷自己;其他路由(hook、權限請求等本機專用)一律 404。
+/// 對外 TLS 監聽(ADR-0036)只開 app 連線、配對、配對狀態、揭露亂數與撤銷自己;其他路由(hook、權限請求等本機專用)一律 404。
 pub(crate) fn external_router(context: ServiceContext) -> Router {
     Router::new()
         .route(WEBSOCKET_PATH, get(external_websocket))
         .route(PAIR_PATH, post(external_pair))
         .route(PAIR_STATUS_PATH, get(external_pair_status))
+        .route(PAIR_REVEAL_PATH, post(external_pair_reveal))
         .route(REVOKE_PATH, post(external_revoke_self))
         .with_state(context)
 }
@@ -247,22 +260,48 @@ async fn external_pair(State(context): State<ServiceContext>, ConnectInfo(peer):
     pair(context, Some(peer), Some(ConnectionTransport::Https), body).await
 }
 
+/// `POST /v1/pair` 的本文與選填的承諾(ADR-0043);`commitment` 有這個鍵就必須合法,`null` 不當成沒帶。
+fn pair_request(body: &[u8]) -> serde_json::Result<(PairRequest, Option<Commitment>)> {
+    let body: serde_json::Value = serde_json::from_slice(body)?;
+    let commitment = body.get("commitment").map(Commitment::deserialize).transpose()?;
+    Ok((serde_json::from_value(body)?, commitment))
+}
+
 /// 以配對碼換裝置權杖。
 async fn pair(context: ServiceContext, peer: Option<PeerInfo>, transport: Option<ConnectionTransport>, body: Bytes) -> Response {
     let context = for_peer(context, peer.as_ref());
-    let Ok(request) = serde_json::from_slice::<PairRequest>(&body) else {
-        return error_response(StatusCode::BAD_REQUEST, ErrorCode::InvalidMessage, "body must be a pairing request");
+    let invalid = |message| error_response(StatusCode::BAD_REQUEST, ErrorCode::InvalidMessage, message);
+    let Ok((request, commitment)) = pair_request(&body) else {
+        return invalid("body must be a pairing request");
     };
+    if commitment.is_some() && request.device_approval != Some(true) {
+        return invalid("a commitment needs device_approval");
+    }
+    let committed = match commitment.map(|commitment| fresh_nonce().map(|host_nonce| HttpsCommitment { commitment, host_nonce })) {
+        Some(None) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ErrorCode::InternalError,
+                "host service cannot create a random number",
+            );
+        }
+        committed => committed.flatten(),
+    };
+    let host_nonce = committed.as_ref().map(|committed| committed.host_nonce.clone());
     let device_name = sanitized_device_name(&request.device_name);
     let devices = context.devices.clone();
-    // 認得待核准流程的 app 才帶 device_approval(#205);沒帶(0.56.x 以前的 app)走原本的流程:權杖立刻可用，但主機上已有核准裝置時只發唯讀權杖(ADR-0026)。
+    // 認得待核准流程的 app 才帶 device_approval(#205);沒帶的(舊 app)顯示不了驗證碼，只比對配對碼、不發權杖(ADR-0043)。
     let with_approval = request.device_approval == Some(true);
     let redeem = blocking(move || {
-        if with_approval {
-            devices.redeem_pairing_code_for_approval(&request.pairing_code, &device_name, SystemTime::now(), transport)
-        } else {
-            devices.redeem_pairing_code_legacy_app(&request.pairing_code, &device_name, SystemTime::now(), transport)
+        let now = SystemTime::now();
+        if !with_approval {
+            return devices.check_pairing_code(&request.pairing_code, now).map(|()| None);
         }
+        match &committed {
+            Some(committed) => devices.redeem_pairing_code_with_commitment(&request.pairing_code, &device_name, committed, now, transport),
+            None => devices.redeem_pairing_code_for_approval(&request.pairing_code, &device_name, now, transport),
+        }
+        .map(Some)
     });
     // TLS 對外監聽:配對碼嘗試依來源 IP 限速,錯碼與過期算失敗(退避);另有不分來源的錯碼額度,用完就不再兌換。
     let redeemed = match &peer {
@@ -294,7 +333,15 @@ async fn pair(context: ServiceContext, peer: Option<PeerInfo>, transport: Option
         }
     };
     match redeemed {
-        Ok(issued) => {
+        Ok(None) => {
+            context.audit.record(AuditEvent::PairingFailed { reason: "app_too_old" }, SystemTime::now());
+            error_response(
+                StatusCode::UPGRADE_REQUIRED,
+                ErrorCode::ProtocolVersionUnsupported,
+                "update the Purrdr app to pair with this host",
+            )
+        }
+        Ok(Some(issued)) => {
             context.audit.record(
                 AuditEvent::Paired {
                     device_id: issued.device.device_id.clone(),
@@ -303,29 +350,27 @@ async fn pair(context: ServiceContext, peer: Option<PeerInfo>, transport: Option
                 },
                 SystemTime::now(),
             );
-            let result = match (with_approval, issued.device.approval) {
-                (false, _) if issued.downgraded_to_read_only => "legacy_app_readonly",
-                (false, _) => "legacy_app_approved",
-                (true, Approval::Pending) => "pending",
-                (true, _) => "auto_approved_first_device",
-            };
             context.audit.record(
                 AuditEvent::DeviceApproval {
                     device_id: issued.device.device_id.clone(),
                     device_name: issued.device.name.clone(),
-                    result,
+                    result: "pending",
                     by_device_id: None,
                 },
                 SystemTime::now(),
             );
+            let mut approval = crate::device_approval::pair_approval(&issued.device);
             if issued.device.approval == Approval::Pending {
-                context.approvals.opened(&issued.device).await;
+                match &host_nonce {
+                    Some(host_nonce) => approval.host_nonce = Some(host_nonce.to_hex()),
+                    None => context.approvals.opened_over_https(&issued.device).await,
+                }
             }
             Json(PairResponse {
                 device_id: issued.device.device_id.clone(),
                 device_token: issued.device_token,
                 read_only: issued.device.read_only,
-                approval: with_approval.then(|| crate::device_approval::pair_approval(&issued.device)),
+                approval: Some(approval),
             })
             .into_response()
         }
@@ -347,9 +392,17 @@ async fn pair(context: ServiceContext, peer: Option<PeerInfo>, transport: Option
             );
             error_response(StatusCode::UNAUTHORIZED, ErrorCode::PairingCodeExpired, "pairing code expired")
         }
-        // HTTP 路徑不走 `Flow::Relay`,不會有這個結果。
-        Err(PairingFailure::NoApprovedDevice | PairingFailure::NoApproverAvailable) => {
-            error_response(StatusCode::UNAUTHORIZED, ErrorCode::PairingCodeInvalid, "unknown or used pairing code")
+        Err(failure @ (PairingFailure::NoApprovedDevice | PairingFailure::NoApproverAvailable)) => {
+            let reason = match failure {
+                PairingFailure::NoApprovedDevice => "no_approved_device",
+                _ => "no_approver_available",
+            };
+            context.audit.record(AuditEvent::PairingFailed { reason }, SystemTime::now());
+            error_response(
+                StatusCode::UNAUTHORIZED,
+                ErrorCode::PairingCodeInvalid,
+                "nobody can approve this device; run `purrdr pair --wait` in a terminal on the host and use the code it shows",
+            )
         }
         Err(PairingFailure::Storage(error)) => {
             context.log.record(&format!("cannot update device store: {error}"));
@@ -370,66 +423,138 @@ async fn external_pair_status(State(context): State<ServiceContext>, ConnectInfo
     pair_status(context, Some(peer), headers).await
 }
 
-/// 裝置查詢自己權杖的核准狀態:待核准、被拒絕、作廢的權杖都只能做這件事(#205)。撤銷的、不認得的回 401。
+/// 裝置查詢自己權杖的核准狀態:待核准、被拒絕、作廢的權杖都能查(#205)。撤銷的、不認得的回 401。
 async fn pair_status(context: ServiceContext, peer: Option<PeerInfo>, headers: HeaderMap) -> Response {
     let context = for_peer(context, peer.as_ref());
-    let Some(device_token) = bearer_token(&headers) else {
-        context.audit_rejection(ErrorCode::DeviceTokenInvalid, None);
-        return token_error_response(ErrorCode::DeviceTokenInvalid);
-    };
     let now = SystemTime::now();
-    let devices = context.devices.clone();
-    // TLS 對外監聽依來源 IP 分桶;本機連線看不到真正的來源,維持全域一個。
-    let limiter = match &peer {
-        Some(peer) => peer.limiters.pair_status.for_source(peer.source_ip),
-        None => context.pair_status_limiter.clone(),
-    };
-    // 未驗證入口:查權杖交給限流器(比照 paseo)。查不到的權杖算失敗(退避);查得到的(含已撤銷、待核准)與讀檔失敗不算失敗。
-    let mut lookup = None;
-    let admitted = limiter
-        .run(async {
-            let found = blocking(move || devices.approval_status(&device_token, now)).await;
-            let accepted = !matches!(found, Err(TokenRejection::Invalid));
-            lookup = Some(found);
-            accepted
-        })
-        .await;
-    let Some(lookup) = lookup.filter(|_| admitted.is_ok()) else {
-        return throttled_response();
-    };
-    match lookup {
+    match with_unverified_token(&context, peer.as_ref(), &headers, move |devices, device_token| {
+        devices.approval_status(device_token, now)
+    })
+    .await
+    {
         Ok(device) => {
             // 權杖驗過了才把過期的標成作廢(通知核准裝置、記稽核);沒有過期的不寫檔。
             context.approvals.sweep(now).await;
             Json(crate::device_approval::pair_approval(&device)).into_response()
         }
-        Err(TokenRejection::Invalid) | Err(TokenRejection::PendingApproval(_)) => {
-            context.audit_rejection(ErrorCode::DeviceTokenInvalid, None);
-            token_error_response(ErrorCode::DeviceTokenInvalid)
+        Err(response) => *response,
+    }
+}
+
+/// 未驗證入口(配對狀態、揭露亂數)以裝置權杖查一次裝置檔:先過限流,被拒絕的記稽核並回現成的回應。
+async fn with_unverified_token<T: Send + 'static>(
+    context: &ServiceContext,
+    peer: Option<&PeerInfo>,
+    headers: &HeaderMap,
+    lookup: impl FnOnce(&DeviceStore, &str) -> Result<T, TokenRejection> + Send + 'static,
+) -> Result<T, Box<Response>> {
+    let Some(device_token) = bearer_token(headers) else {
+        context.audit_rejection(ErrorCode::DeviceTokenInvalid, None);
+        return Err(Box::new(token_error_response(ErrorCode::DeviceTokenInvalid)));
+    };
+    let devices = context.devices.clone();
+    // TLS 對外監聽依來源 IP 分桶;本機連線看不到真正的來源,維持全域一個。
+    let limiter = match peer {
+        Some(peer) => peer.limiters.pair_status.for_source(peer.source_ip),
+        None => context.pair_status_limiter.clone(),
+    };
+    // 未驗證入口:查權杖交給限流器(比照 paseo)。查不到的權杖算失敗(退避);查得到的(含已撤銷、待核准)與讀檔失敗不算失敗。
+    let mut found = None;
+    let admitted = limiter
+        .run(async {
+            let result = blocking(move || lookup(&devices, &device_token)).await;
+            let accepted = !matches!(result, Err(TokenRejection::Invalid));
+            found = Some(result);
+            accepted
+        })
+        .await;
+    let Some(found) = found.filter(|_| admitted.is_ok()) else {
+        return Err(Box::new(throttled_response()));
+    };
+    found.map_err(|rejection| {
+        Box::new(match rejection {
+            TokenRejection::Invalid | TokenRejection::PendingApproval(_) => {
+                context.audit_rejection(ErrorCode::DeviceTokenInvalid, None);
+                token_error_response(ErrorCode::DeviceTokenInvalid)
+            }
+            TokenRejection::Revoked(device) => {
+                context.audit_rejection(ErrorCode::DeviceTokenRevoked, Some(device.device_id));
+                token_error_response(ErrorCode::DeviceTokenRevoked)
+            }
+            TokenRejection::Storage(error) => {
+                context.log.record(&format!("cannot read device store: {error}"));
+                token_error_response(ErrorCode::InternalError)
+            }
+        })
+    })
+}
+
+async fn local_pair_reveal(State(context): State<ServiceContext>, headers: HeaderMap, body: Bytes) -> Response {
+    to_the_end(pair_reveal(context, None, headers, body)).await
+}
+
+async fn external_pair_reveal(State(context): State<ServiceContext>, ConnectInfo(peer): ConnectInfo<PeerInfo>, headers: HeaderMap, body: Bytes) -> Response {
+    to_the_end(pair_reveal(context, Some(peer), headers, body)).await
+}
+
+/// 待核准的裝置揭露承諾過的亂數(ADR-0043):相符才進入待核准、通知核准的人;不符、格式錯或逾時就作廢。
+async fn pair_reveal(context: ServiceContext, peer: Option<PeerInfo>, headers: HeaderMap, body: Bytes) -> Response {
+    let context = for_peer(context, peer.as_ref());
+    let device_nonce = serde_json::from_slice::<PairReveal>(&body)
+        .ok()
+        .and_then(|reveal| Nonce::from_hex(&reveal.device_nonce));
+    let now = SystemTime::now();
+    let revealed = with_unverified_token(&context, peer.as_ref(), &headers, move |devices, device_token| {
+        let published = crate::https::published_bindings(devices.directory());
+        devices.reveal_over_https(device_token, device_nonce.as_ref(), &published, now)
+    })
+    .await;
+    match revealed {
+        Ok(HttpsReveal::Accepted(device)) => {
+            context.approvals.revealed(&device).await;
+            Json(crate::device_approval::pair_approval(&device)).into_response()
         }
-        Err(TokenRejection::Revoked(device)) => {
-            context.audit_rejection(ErrorCode::DeviceTokenRevoked, Some(device.device_id));
-            token_error_response(ErrorCode::DeviceTokenRevoked)
+        Ok(HttpsReveal::Ended(device)) => Json(crate::device_approval::pair_approval(&device)).into_response(),
+        Ok(HttpsReveal::NotCommitted) => error_response(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::InvalidMessage,
+            "this pairing was started without a commitment",
+        ),
+        Ok(HttpsReveal::Refused { device, reason, announced }) => {
+            context.approvals.refused_reveal(device, reason, announced, now);
+            error_response(
+                StatusCode::BAD_REQUEST,
+                ErrorCode::InvalidMessage,
+                "the revealed number does not fit this pairing; pair again with the address `purrdr pair` shows",
+            )
         }
-        Err(TokenRejection::Storage(error)) => {
-            context.log.record(&format!("cannot read device store: {error}"));
-            token_error_response(ErrorCode::InternalError)
-        }
+        Err(response) => *response,
     }
 }
 
 async fn local_revoke_self(State(context): State<ServiceContext>, headers: HeaderMap) -> Response {
-    revoke_self(context, None, headers).await
+    to_the_end(revoke_self(context, None, headers)).await
 }
 
 async fn external_revoke_self(State(context): State<ServiceContext>, ConnectInfo(peer): ConnectInfo<PeerInfo>, headers: HeaderMap) -> Response {
-    revoke_self(context, Some(peer), headers).await
+    to_the_end(revoke_self(context, Some(peer), headers)).await
 }
 
-/// app 刪除主機時撤銷自己的權杖(唯讀裝置也可以)。
+/// app 刪除主機時撤銷自己的權杖(唯讀裝置也可以);還在待核准的裝置離開時也以它作廢自己那一筆(ADR-0043)。
 async fn revoke_self(context: ServiceContext, peer: Option<PeerInfo>, headers: HeaderMap) -> Response {
     let context = for_peer(context, peer.as_ref());
-    let device = match context.authenticate(bearer_token(&headers).as_deref()).await {
+    let device_token = bearer_token(&headers);
+    if let Some(device_token) = device_token.clone() {
+        match context.approvals.cancel_own_pending(device_token, SystemTime::now()).await {
+            Ok(true) => return StatusCode::NO_CONTENT.into_response(),
+            Ok(false) => {}
+            Err(error) => {
+                context.log.record(&format!("cannot update device store: {error}"));
+                return token_error_response(ErrorCode::InternalError);
+            }
+        }
+    }
+    let device = match context.authenticate(device_token.as_deref()).await {
         Ok(device) => device,
         Err(code) => return token_error_response(code),
     };

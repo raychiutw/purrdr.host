@@ -10,10 +10,13 @@ use std::time::{Duration, SystemTime};
 use purrdr_host_service::herdr_socket::{Platform, SocketEnvironment};
 use purrdr_host_service::management;
 use purrdr_host_service::relay::handshake;
+use purrdr_host_service::relay::session::{ByteChannel, Established};
 use purrdr_host_service::relay::{Pairing, PairingStore, RelayKey, RelayRuntime};
 use purrdr_relay_cli::{Controls, Outcome};
-use purrdr_relay_client::test_support::{Connector, Incoming, Wire};
+use purrdr_relay_client::test_support::{BoxFuture, Connector, Dial, DialError, Incoming, Wire};
 use purrdr_relay_client::{Chat, ChatStatus, Client, Credentials, Error, Stage};
+use purrdr_relay_wire::frame::Frame;
+use purrdr_relay_wire::pairing_wire::{PairingStatus, host_fingerprint, pair_link};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use support::fake_relay::{FakeConnection, FakeRelay};
@@ -28,17 +31,17 @@ const KEY: &str = "cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34c
 const DEVICE_TOKEN_LENGTH: usize = "purrdr_dt_".len() + 64;
 const PATIENCE: Duration = Duration::from_secs(20);
 
-struct Env {
-    service: TestHostService,
-    relay: FakeRelay,
-    connection: FakeConnection,
+pub struct Env {
+    pub service: TestHostService,
+    pub relay: FakeRelay,
+    pub connection: FakeConnection,
     client: Client,
     herdr: FakeHerdr,
     directory: TempDir,
 }
 
 impl Env {
-    async fn start() -> Env {
+    pub async fn start() -> Env {
         Env::with_chats(recorded("session.snapshot.ndjson")).await
     }
 
@@ -70,7 +73,7 @@ impl Env {
     }
 
     /// 主機服務重新啟動:配對過的裝置還在,等待接回的 session 不在了。
-    async fn restart_host(self) -> Env {
+    pub async fn restart_host(self) -> Env {
         drop(self.service);
         let service = start_host(&self.herdr, &self.directory, &self.relay).await;
         let connection = within(self.relay.wait_for_connection(2)).await;
@@ -82,7 +85,7 @@ impl Env {
     }
 
     /// 主機上 `purrdr pair` 印出的連結,而且中繼已經認得它的配對用金鑰。
-    async fn link(&self) -> String {
+    pub async fn link(&self) -> String {
         let state = self.directory.path().to_string_lossy().into_owned();
         let arguments = ["pair", "--address", "https://studio.example.ts.net", "--state-dir", &state].map(str::to_owned);
         let run = move || management::run(&arguments, Platform::current(), &SocketEnvironment::default(), SystemTime::now());
@@ -90,6 +93,10 @@ impl Env {
         let link = output.lines().find_map(|line| line.strip_prefix("  Link:         ")).unwrap().to_owned();
         within(self.connection.wait_until_app_key_is_listed(&pairing_app_key_of_link(&link), true)).await;
         link
+    }
+
+    pub fn pair(&self, link: &str) -> purrdr_relay_client::Pairing {
+        self.client.pair(link, "Laptop").unwrap()
     }
 
     fn edit_devices(&self, edit: impl FnOnce(&mut Value)) {
@@ -109,16 +116,16 @@ async fn start_host(herdr: &FakeHerdr, directory: &TempDir, relay: &FakeRelay) -
     start_service_with_relay(herdr.socket.clone(), directory.path().to_owned(), runtime).await
 }
 
-async fn within<T>(future: impl Future<Output = T>) -> T {
+pub async fn within<T>(future: impl Future<Output = T>) -> T {
     tokio::time::timeout(PATIENCE, future).await.expect("等太久")
 }
 
-async fn next(pairing: &mut purrdr_relay_client::Pairing) -> Result<Stage, Error> {
+pub async fn next(pairing: &mut purrdr_relay_client::Pairing) -> Result<Stage, Error> {
     within(pairing.next()).await.expect("還有下一個階段")
 }
 
 /// 走到等核准,回驗證碼。
-async fn waiting(pairing: &mut purrdr_relay_client::Pairing) -> String {
+pub async fn waiting(pairing: &mut purrdr_relay_client::Pairing) -> String {
     assert!(matches!(next(pairing).await, Ok(Stage::Connecting)));
     match next(pairing).await {
         Ok(Stage::WaitingForApproval { verification_code }) => verification_code,
@@ -157,7 +164,7 @@ fn chat(name: &str, workspace: &str, status: ChatStatus) -> Chat {
     }
 }
 
-async fn from_host(wire: &mut Wire) -> Vec<u8> {
+pub async fn from_host(wire: &mut Wire) -> Vec<u8> {
     loop {
         match within(wire.incoming.recv()).await.expect("連線結束") {
             Incoming::Binary(bytes) => return bytes,
@@ -626,4 +633,68 @@ async fn a_removal_that_cannot_be_done_says_how_to_do_it_by_hand_and_a_second_st
     assert!(text.contains("purrdr devices") && text.contains("purrdr revoke"), "{text}");
     assert!(!text.contains(REMOVED), "{text}");
     drop((store_path, relay, connection, client, herdr, directory));
+}
+
+const OLD_HOST_CODE: &str = "042815";
+
+/// 還不會交換亂數的舊主機:收到配對請求就給自己產生的驗證碼。之後收到的訊息交給測試。
+struct OldHost {
+    after_the_code: tokio::sync::mpsc::UnboundedSender<Frame>,
+}
+
+impl Connector for OldHost {
+    fn connect(&self, _: Dial) -> BoxFuture<'_, Result<Wire, DialError>> {
+        let (to_client, incoming) = tokio::sync::mpsc::channel(8);
+        let (outgoing, from_client) = tokio::sync::mpsc::channel(8);
+        let (to_relay, mut from_host) = tokio::sync::mpsc::channel(8);
+        let received = self.after_the_code.clone();
+        tokio::spawn(async move {
+            to_client.send(Incoming::Text(r#"{"type":"peer","state":"up"}"#.to_owned())).await.unwrap();
+            while let Some(message) = from_host.recv().await {
+                let _ = to_client.send(Incoming::Binary(message)).await;
+            }
+        });
+        tokio::spawn(async move {
+            let bytes = ByteChannel {
+                incoming: from_client,
+                outgoing: to_relay,
+                pairing_only: true,
+            };
+            let Some(Established::Pairing { mut link, .. }) = handshake::handshake(HOST_SECRET)(bytes).await else {
+                panic!("應該送配對請求");
+            };
+            let pending = PairingStatus::Pending {
+                verification_code: OLD_HOST_CODE.to_owned(),
+                expires_at: "2026-12-07T10:10:00Z".to_owned(),
+                approval_id: None,
+            };
+            link.outgoing.send(Frame::PairingStatus(pending)).await.unwrap();
+            while let Some(frame) = link.incoming.recv().await {
+                received.send(frame).unwrap();
+            }
+        });
+        Box::pin(async move { Ok(Wire { incoming, outgoing }) })
+    }
+}
+
+#[tokio::test]
+async fn the_tool_stops_at_a_host_without_the_nonce_exchange_and_says_to_update_it() {
+    let (after_the_code, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let client = Client::with_connector(Arc::new(OldHost { after_the_code }));
+    let public = x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(HOST_SECRET)).to_bytes();
+    let link = pair_link("purrdr", "", "K7QM-2XPA", Some((KEY, &host_fingerprint(&public), "https://relay.example", KEY)));
+    let (lines, _shown) = tokio::sync::mpsc::unbounded_channel();
+    let mut screen = Screen { text: String::new(), lines };
+    let (_stop, stop) = tokio::sync::mpsc::channel(1);
+    let controls = Controls { stop, list_again: None };
+
+    let outcome = within(purrdr_relay_cli::pair_and_list_chats(&client, &link, &mut screen, controls)).await;
+
+    assert_eq!(outcome, Outcome::Failed);
+    let update = Error::HostUpdateRequired.to_string();
+    assert_eq!(screen.text.lines().skip(1).collect::<Vec<_>>(), [update.as_str()]);
+    assert!(update.contains("purrdr update"));
+    assert!(!screen.text.contains(OLD_HOST_CODE), "{}", screen.text);
+    drop(client);
+    assert!(within(received.recv()).await.is_none(), "收到舊主機的碼之後什麼都不送");
 }

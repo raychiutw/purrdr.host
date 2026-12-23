@@ -9,6 +9,7 @@ use purrdr_relay_wire::frame::{Frame, FrameDecoder, encode};
 use purrdr_relay_wire::negotiation::{
     ERROR_DEVICE_LIMIT, ERROR_OVERLOADED, ERROR_UNSUPPORTED_SUITE, ERROR_UNSUPPORTED_VERSION, SUITE_MLKEM768_NKPSK0, VERSION, prologue, protocol_name,
 };
+use purrdr_relay_wire::pairing_code::HandshakeHash;
 use purrdr_relay_wire::pairing_wire::host_fingerprint;
 use serde::Deserialize;
 use snow::params::NoiseParams;
@@ -171,6 +172,7 @@ impl AwaitingHost {
         let mut payload = [0; HANDSHAKE_BUFFER_BYTES];
         self.handshake.read_message(message, &mut payload).map_err(|_| refusal(message))?;
         Ok(SecureChannel {
+            handshake_hash: self.handshake.get_handshake_hash().try_into().map_err(|_| HandshakeError::Failed)?,
             transport: self.handshake.into_transport_mode().map_err(|_| HandshakeError::Failed)?,
             decoder: FrameDecoder::default(),
         })
@@ -179,11 +181,16 @@ impl AwaitingHost {
 
 /// 完成握手的加密通道;密文的送出與讀取順序要與加解密順序一致。
 pub(crate) struct SecureChannel {
+    handshake_hash: HandshakeHash,
     transport: TransportState,
     decoder: FrameDecoder,
 }
 
 impl SecureChannel {
+    pub(crate) fn handshake_hash(&self) -> &HandshakeHash {
+        &self.handshake_hash
+    }
+
     pub(crate) fn seal(&mut self, frame: &Frame) -> Result<Vec<Vec<u8>>, HandshakeError> {
         encode(frame)
             .iter()

@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use purrdr_relay_wire::frame::Frame;
+use purrdr_relay_wire::pairing_code::HandshakeHash;
 use serde::Deserialize;
 use tokio::time::timeout;
 
@@ -86,6 +87,10 @@ impl SecureWire {
         send(&wire, message).await?;
         let channel = waiting.finish(&data(&mut wire).await?)?;
         Ok(SecureWire { wire, channel })
+    }
+
+    pub(crate) fn handshake_hash(&self) -> &HandshakeHash {
+        self.channel.handshake_hash()
     }
 
     /// 不可放進會被取消的 `select!`。

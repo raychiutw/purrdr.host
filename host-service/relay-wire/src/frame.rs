@@ -2,7 +2,7 @@
 //! 編碼 `encode` 與解碼加文字分段重組 `FrameDecoder`。與 Noise 加解密、握手無關,測試向量與 iOS 端對拍就用這裡。
 
 use super::negotiation::HandshakeFailed;
-use super::pairing_wire::{self, DecodeError, FailureReason, PairingRequest, PairingStatus};
+use super::pairing_wire::{self, DecodeError, FailureReason, PairingRequest, PairingReveal, PairingStatus};
 use super::resume::{self, RequestError, ResumeRequest};
 
 /// 一則 Noise 訊息最多 65535 bytes，其中 16 bytes 是認證標籤，再扣掉 1 byte 的種類。
@@ -40,10 +40,12 @@ pub enum Frame {
     Ack(u64),
     /// 種類 11:app 的配對請求(ADR-0030),取代種類 5 的裝置權杖,是握手後的第一個加密訊息。
     PairingRequest(PairingRequest),
-    /// 種類 11,但版本不認得或格式錯誤:要回 `failed` 的配對狀態(`unsupported_version`／`invalid_message`)。
+    /// 種類 11 或 13,但版本不認得或格式錯誤:要回 `failed` 的配對狀態(`unsupported_version`／`invalid_message`)。
     PairingRequestInvalid(FailureReason),
     /// 種類 12:主機的配對狀態。app 不該送;收到時照「配對狀態下的其他訊息」拒絕。
     PairingStatus(PairingStatus),
+    /// 種類 13:app 揭露承諾過的亂數(ADR-0043),只在主機回了自己的亂數之後送一次。
+    PairingReveal(PairingReveal),
 }
 
 impl std::fmt::Debug for Frame {
@@ -62,6 +64,7 @@ impl std::fmt::Debug for Frame {
             Frame::PairingRequest(request) => formatter.debug_tuple("PairingRequest").field(request).finish(),
             Frame::PairingRequestInvalid(reason) => formatter.debug_tuple("PairingRequestInvalid").field(reason).finish(),
             Frame::PairingStatus(status) => formatter.debug_tuple("PairingStatus").field(status).finish(),
+            Frame::PairingReveal(reveal) => formatter.debug_tuple("PairingReveal").field(reveal).finish(),
         }
     }
 }
@@ -81,7 +84,9 @@ const KIND_ACK: u8 = 10;
 pub(crate) const KIND_PAIRING_REQUEST: u8 = 11;
 /// 配對狀態(主機 → app)。
 pub(crate) const KIND_PAIRING_STATUS: u8 = 12;
-/// 配對請求(種類 11)的內容上限(JSON 約 100 bytes;裝置名稱另有長度限制)。
+/// 揭露(app → 主機,ADR-0043)。
+pub(crate) const KIND_PAIRING_REVEAL: u8 = 13;
+/// 配對訊息(種類 11 到 13)的內容上限(JSON 約 100 bytes;裝置名稱另有長度限制)。
 const MAXIMUM_PAIRING_REQUEST_BYTES: usize = 2048;
 /// 有序號的文字框,內容前面接 8 bytes 大端序號。
 const SEQUENCE_BYTES: usize = 8;
@@ -173,7 +178,7 @@ impl FrameDecoder {
                 Ok(Some(Frame::Ack(through)))
             }
             // 太長的配對訊息不是握手失敗(不靜默斷線):交給上層回 failed/invalid_message。
-            KIND_PAIRING_REQUEST | KIND_PAIRING_STATUS if content.len() > MAXIMUM_PAIRING_REQUEST_BYTES => {
+            KIND_PAIRING_REQUEST | KIND_PAIRING_STATUS | KIND_PAIRING_REVEAL if content.len() > MAXIMUM_PAIRING_REQUEST_BYTES => {
                 Ok(Some(Frame::PairingRequestInvalid(FailureReason::InvalidMessage)))
             }
             KIND_PAIRING_REQUEST => Ok(Some(match pairing_wire::decode_request(plaintext) {
@@ -183,6 +188,11 @@ impl FrameDecoder {
             })),
             KIND_PAIRING_STATUS => Ok(Some(match pairing_wire::decode_status(plaintext) {
                 Ok(status) => Frame::PairingStatus(status),
+                Err(_) => Frame::PairingRequestInvalid(FailureReason::InvalidMessage),
+            })),
+            KIND_PAIRING_REVEAL => Ok(Some(match pairing_wire::decode_reveal(plaintext) {
+                Ok(reveal) => Frame::PairingReveal(reveal),
+                Err(DecodeError::UnsupportedVersion) => Frame::PairingRequestInvalid(FailureReason::UnsupportedVersion),
                 Err(_) => Frame::PairingRequestInvalid(FailureReason::InvalidMessage),
             })),
             _ => Err(HandshakeFailed),
@@ -239,5 +249,6 @@ pub fn encode(frame: &Frame) -> Vec<Vec<u8>> {
             retry_after_ms: None,
         })],
         Frame::PairingStatus(status) => vec![pairing_wire::encode_status(status)],
+        Frame::PairingReveal(reveal) => vec![pairing_wire::encode_reveal(reveal)],
     }
 }

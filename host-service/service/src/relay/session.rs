@@ -21,6 +21,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use super::frame::Frame;
 use super::handshake::{ERROR_DEVICE_LIMIT, ERROR_OVERLOADED, error_reply};
 use super::link::{BoxFuture, RelayLink, WireIn, WireOut};
+use super::pairing_code::HandshakeHash;
 use super::pairing_wire::{FailureReason, PairingRequest, PairingStatus};
 use super::resume::ResumeRequest;
 use super::sessions::SessionRegistry;
@@ -52,12 +53,12 @@ const FORWARD_FLUSH: Duration = Duration::from_secs(5);
 /// 加密通道建好後交給誰處理(正式是 `connection::serve`;測試可換成別的)。第二個參數是 app 在加密通道裡送來的裝置權杖。
 pub type Accept = Arc<dyn Fn(Channel, Option<String>) -> BoxFuture<'static, ()> + Send + Sync>;
 
-/// 配對請求(種類 11,ADR-0030)交給誰處理:拿到請求與這條連線(只准送種類 12)。正式是主機服務的配對處理;沒有就用 `refuse_pairing`。
-pub type PairAccept = Arc<dyn Fn(Result<PairingRequest, FailureReason>, FrameLink) -> BoxFuture<'static, ()> + Send + Sync>;
+/// 配對請求(種類 11,ADR-0030)交給誰處理:拿到請求、這次握手的 handshake hash(驗證碼綁定它,ADR-0043)與這條連線(只准送種類 12)。正式是主機服務的配對處理;沒有就用 `refuse_pairing`。
+pub type PairAccept = Arc<dyn Fn(Result<PairingRequest, FailureReason>, HandshakeHash, FrameLink) -> BoxFuture<'static, ()> + Send + Sync>;
 
 /// 沒有配對處理端時的預設:回 `failed`／`pairing_unavailable` 後結束這條連線。
 pub fn refuse_pairing() -> PairAccept {
-    Arc::new(|_, link| {
+    Arc::new(|_, _, link| {
         Box::pin(finish_pairing(
             link,
             PairingStatus::Failed {
@@ -362,6 +363,7 @@ pub enum Established {
     /// 配對請求(種類 11,ADR-0030):請求(格式壞掉的帶失敗原因,由配對處理端寫稽核並回 failed)與受限的連線(只准送種類 12),交給配對處理端。
     Pairing {
         request: Result<PairingRequest, FailureReason>,
+        handshake_hash: HandshakeHash,
         link: FrameLink,
     },
     /// 支援接回的 app(權杖之後送了種類 6,ADR-0029):加密通道的原始框,交給 session 層做序號、補送與接回。
@@ -443,7 +445,7 @@ async fn app_connection(
     log.record("relay app connected");
     match established {
         Established::Plain { channel, token } => accept(channel, token).await,
-        Established::Pairing { request, link } => pair(request, link).await,
+        Established::Pairing { request, handshake_hash, link } => pair(request, handshake_hash, link).await,
         Established::Resumable { token, request, link } => {
             // 這條連線的生命週期就是通道連著的期間:通道斷了(或被新連線取代)就結束,名額隨之放掉;邏輯連線(`serve`)留在登記表等接回。
             let detached = registry.attach(token, request, link, accept).await;

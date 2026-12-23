@@ -18,6 +18,7 @@ pub mod supervisor;
 pub mod usage;
 
 pub use purrdr_relay_wire::frame;
+pub use purrdr_relay_wire::pairing_code;
 
 pub use link::{ConnectError, RelayConnector, RelayLink, WireIn, WireOut};
 pub use pairing::{Pairing, PairingStore, RelayKey};

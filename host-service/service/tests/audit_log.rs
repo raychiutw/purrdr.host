@@ -31,9 +31,10 @@ async fn audit_log_records_pairing_connection_writes_and_revocation_without_cont
         "POST",
         "/v1/pair",
         None,
-        Some(json!({"pairing_code": code, "device_name": "Ray 的 iPhone"})),
+        Some(json!({"pairing_code": code, "device_name": "Ray 的 iPhone", "device_approval": true})),
     )
     .await;
+    service.approve(&paired);
     let device_id = paired["device_id"].as_str().unwrap().to_owned();
     let device_token = paired["device_token"].as_str().unwrap().to_owned();
     let read_only = service.pair_device("借出的 iPad", true);
@@ -67,11 +68,10 @@ async fn audit_log_records_pairing_connection_writes_and_revocation_without_cont
     assert_eq!(
         of_device(&device_id),
         [
-            json!({"event": "paired", "device_id": device_id, "device_name": "Ray 的 iPhone", "read_only": true}),
-            // 沒帶 device_approval 的(舊)app 略過待核准;這台主機已有核准裝置，所以降成唯讀，稽核記下這件事(#205)，寫入被拒也留紀錄。
-            json!({"event": "device_approval", "device_id": device_id, "device_name": "Ray 的 iPhone", "result": "legacy_app_readonly"}),
+            json!({"event": "paired", "device_id": device_id, "device_name": "Ray 的 iPhone", "read_only": false}),
+            json!({"event": "device_approval", "device_id": device_id, "device_name": "Ray 的 iPhone", "result": "pending"}),
             json!({"event": "connected", "device_id": device_id, "transport": if support::connects_through_bridge() { "ssh" } else { "https" }}),
-            json!({"event": "write", "device_id": device_id, "operation": "pane.send_keys", "pane_id": "w1:p6", "allowed": false}),
+            json!({"event": "write", "device_id": device_id, "operation": "pane.send_keys", "pane_id": "w1:p6", "allowed": true}),
             json!({"event": "revoked", "device_id": device_id, "by": "device"}),
             json!({"event": "connection_rejected", "device_id": device_id, "reason": "device_token_revoked"}),
         ]

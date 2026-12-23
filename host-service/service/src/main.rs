@@ -158,7 +158,7 @@ fn invoked_as_command_alias() -> bool {
         .unwrap_or(false)
 }
 
-/// `pair --wait` 與 `relay set`:顯示配對畫面並等終端機核准(ADR-0032),輸入一行一行讀。
+/// `pair`(`--wait`,或還沒有能核准的裝置)與 `relay set`:顯示配對畫面並等終端機核准(ADR-0032),輸入一行一行讀。
 fn run_screen(arguments: &[String]) -> ExitCode {
     use std::io::{BufReader, IsTerminal, Read};
     let stdin = std::io::stdin();
@@ -211,13 +211,16 @@ fn run_with_pasted_link(arguments: &[String]) -> Result<String, String> {
 }
 
 fn run_management(arguments: &[String]) -> ExitCode {
-    if management::is_screen_command(arguments) {
+    use std::io::IsTerminal;
+    let environment = SocketEnvironment::from_process();
+    let in_terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    if management::is_screen_command(arguments) || (in_terminal && management::needs_terminal_approval(arguments, Platform::current(), &environment)) {
         return run_screen(arguments);
     }
-    let result = if purrdr_host_service::orca::command::reads_link(arguments) && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+    let result = if purrdr_host_service::orca::command::reads_link(arguments) && std::io::stdin().is_terminal() {
         run_with_pasted_link(arguments)
     } else {
-        management::run(arguments, Platform::current(), &SocketEnvironment::from_process(), SystemTime::now())
+        management::run(arguments, Platform::current(), &environment, SystemTime::now())
     };
     match result {
         Ok(output) => {

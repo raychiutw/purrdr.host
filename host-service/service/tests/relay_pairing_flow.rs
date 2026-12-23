@@ -18,7 +18,7 @@ use purrdr_host_service::transport::{MemoryPeer, OutboundFrame};
 use serde_json::{Value, json};
 use support::fake_relay::{FakeConnection, FakeRelay};
 use support::relay_app::{App, AppChannel, fingerprint};
-use support::{FakeHerdr, TestHostService, recorded, start_service_with_relay};
+use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service_with_relay};
 use tempfile::TempDir;
 use x25519_dalek::{PublicKey, StaticSecret};
 
@@ -141,7 +141,7 @@ impl Approver {
         }
     }
 
-    async fn ask(&mut self, message: Value) -> Value {
+    pub async fn ask(&mut self, message: Value) -> Value {
         self.peer.send_text(message.to_string()).await.unwrap();
         self.receive().await
     }
@@ -724,10 +724,8 @@ fn approve_elsewhere(env: &Env, approval_id: &str, verification_code: String) ->
 
 async fn assert_withdrawn(env: &Env, store: &DeviceStore, approval_id: &str) {
     let device = || store.devices().unwrap().into_iter().find(|device| device.device_id == approval_id).unwrap();
-    for _ in 0..200 {
-        if device().revoked_at.is_some() {
-            break;
-        }
+    let deadline = std::time::Instant::now() + HANG_LIMIT;
+    while device().revoked_at.is_none() && std::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(device().revoked_at.is_some(), "沒有人拿到憑證的裝置要撤銷");
@@ -774,7 +772,7 @@ async fn a_device_approved_just_as_the_host_loses_the_relay_is_revoked() {
 }
 
 #[tokio::test]
-async fn a_restarted_host_revokes_relay_devices_whose_credentials_never_left() {
+async fn a_restarted_host_withdraws_pending_relay_devices_and_lets_approved_ones_prove_they_have_their_credentials() {
     let env = setup().await;
     let store = DeviceStore::new(&env.service.state_path);
     let redeem = |redeem: fn(&DeviceStore, &str, &str, SystemTime) -> _| {
@@ -797,9 +795,14 @@ async fn a_restarted_host_revokes_relay_devices_whose_credentials_never_left() {
 
     let restarted = start_service_with_relay(env._herdr.socket.clone(), env.service.state_path.clone(), RelayRuntime::default()).await;
 
-    assert_withdrawn(&env, &store, &approved.device.device_id).await;
     let approval = |token: &str| store.approval_status(token, SystemTime::now());
     assert_eq!(approval(&pending.device_token).unwrap().approval, Approval::Denied);
+    let undelivered = || -> Vec<String> { store.undelivered().unwrap().into_iter().map(|device| device.device_id).collect() };
+    assert_eq!(undelivered(), [approved.device.device_id.as_str()], "憑證可能送出了,等它連線");
+    let mut client = TestClient::connect_with_token(&restarted, Some(&approved.device_token)).await;
+    let welcome = client.request(json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
+    assert_eq!(welcome["type"], "welcome", "{welcome}");
+    assert!(undelivered().is_empty(), "連上過就留著");
     assert!(store.authenticate(&over_https.device_token).is_ok(), "HTTPS 的裝置自己來查結果");
     assert!(store.authenticate(delivered["device_token"].as_str().unwrap()).is_ok(), "憑證送出了");
     drop(restarted);

@@ -1,7 +1,8 @@
 //! 帶憑證或內容的線格式型別,除錯格式不得印出內容。
 
 use purrdr_relay_wire::frame::{Frame, FrameDecoder};
-use purrdr_relay_wire::pairing_wire::{PairingRequest, PairingStatus};
+use purrdr_relay_wire::pairing_code::{Commitment, Nonce, verification_code};
+use purrdr_relay_wire::pairing_wire::{PairingRequest, PairingReveal, PairingStatus};
 
 const SECRET: &str = "s3cret-value";
 
@@ -17,6 +18,7 @@ fn request() -> PairingRequest {
         pairing_code: SECRET.to_owned(),
         device_name: "Laptop".to_owned(),
         device_approval: true,
+        commitment: None,
     }
 }
 
@@ -40,6 +42,35 @@ fn pairing_messages_hide_the_pairing_code_the_token_the_app_key_and_the_verifica
     assert_hidden(&request(), "PairingRequest");
     assert_hidden(&approved(), "ApprovedWithToken");
     assert_hidden(&pending(), "Pending");
+}
+
+#[test]
+fn the_messages_of_the_code_exchange_hide_the_nonces_and_the_commitment() {
+    let nonce = Nonce::from_bytes([0x5a; 32]);
+    let commitment = Commitment::new(&[7; 32], &nonce);
+    let request = PairingRequest {
+        commitment: Some(commitment.clone()),
+        ..request()
+    };
+    let awaiting = PairingStatus::AwaitingReveal {
+        host_nonce: nonce.clone(),
+        expires_at: "2026-12-07T10:10:00Z".to_owned(),
+        approval_id: None,
+    };
+    let reveal = PairingReveal { device_nonce: nonce.clone() };
+    let shown = format!(
+        "{nonce:?} {commitment:?} {request:?} {:?} {:?} {:?}",
+        Frame::PairingRequest(request.clone()),
+        Frame::PairingStatus(awaiting),
+        Frame::PairingReveal(reveal)
+    );
+    let commitment = serde_json::to_string(&commitment).unwrap();
+    for secret in ["5a5a", "90, 90", commitment.trim_matches('"'), &verification_code(&[7; 32], &nonce, &nonce)] {
+        assert!(!shown.contains(secret), "{shown}");
+    }
+    for kind in ["Nonce(..)", "Commitment(..)", "AwaitingReveal", "PairingReveal"] {
+        assert!(shown.contains(kind), "{shown}");
+    }
 }
 
 #[test]

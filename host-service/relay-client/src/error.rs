@@ -16,6 +16,8 @@ pub enum Error {
     NoApprover,
     /// 連上的主機不是連結指的那一台。
     HostMismatch,
+    /// 主機服務太舊,還不支援雙方各自算驗證碼(ADR-0043)。
+    HostUpdateRequired,
     /// 中繼服務說主機沒有連著它。
     HostOffline,
     /// 連不上中繼服務;可能是網路擋住,無法確定。
@@ -77,6 +79,9 @@ impl std::fmt::Display for Error {
             Error::NoApprover => "Nobody can approve this device right now; run `purrdr pair` on the host, keep it running, and use the new link.",
             Error::HostMismatch => {
                 "The host that answered is not the one in the pairing link, so nothing secret was sent to it; run `purrdr pair` on your host and use the new link."
+            }
+            Error::HostUpdateRequired => {
+                "The host service is too old for this client to pair with, so pairing stopped; run `purrdr update` on the host, then get a new link with `purrdr pair`."
             }
             Error::HostOffline => "The host is not connected to the relay; check that it is on, awake, online and running Purrdr, then try again.",
             Error::RelayUnreachable => {

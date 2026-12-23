@@ -372,6 +372,7 @@ fn pairing_uses_the_configured_address_and_uninstall_removes_paired_devices() {
     let mut config: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&config_file).unwrap()).unwrap();
     config["https_address"] = "https://studio.example.test".into();
     std::fs::write(&config_file, config.to_string()).unwrap();
+    crate::support::pair_first_device(&host.service_directory());
     let pair = ["pair", "--state-dir"]
         .map(str::to_owned)
         .into_iter()

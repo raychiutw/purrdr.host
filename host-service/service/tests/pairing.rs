@@ -21,7 +21,7 @@ async fn pair(service: &TestHostService, pairing_code: &str) -> (u16, Value) {
         "POST",
         "/v1/pair",
         None,
-        Some(json!({"pairing_code": pairing_code, "device_name": "Ray 的 iPhone"})),
+        Some(json!({"pairing_code": pairing_code, "device_name": "Ray 的 iPhone", "device_approval": true})),
     )
     .await
 }
@@ -39,7 +39,8 @@ async fn pairing_code_is_exchanged_for_a_device_token_that_opens_websocket() {
     let (status, body) = pair(&service, &code).await;
 
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["read_only"], true, "這台主機已有核准裝置，沒帶 device_approval 的舊流程只發唯讀權杖");
+    assert_eq!(body["read_only"], false);
+    service.approve(&body);
     let device_token = body["device_token"].as_str().unwrap();
     assert!(device_token.starts_with("purrdr_dt_"));
     assert_eq!(handshake(&service, device_token).await["type"], "welcome");
@@ -118,11 +119,12 @@ async fn device_name_cannot_inject_terminal_escape_sequences() {
         "POST",
         "/v1/pair",
         None,
-        Some(json!({"pairing_code": code, "device_name": "\u{1b}[2J惡意\n裝置"})),
+        Some(json!({"pairing_code": code, "device_name": "\u{1b}[2J惡意\n裝置", "device_approval": true})),
     )
     .await;
 
     assert_eq!(status, 200);
+    service.approve(&body);
     let devices = service.store().devices().unwrap();
     let paired = devices.iter().find(|device| device.device_id == body["device_id"]).unwrap();
     assert_eq!(paired.name, "[2J惡意裝置");

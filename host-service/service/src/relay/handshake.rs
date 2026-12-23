@@ -32,6 +32,7 @@ use x25519_dalek::{PublicKey, StaticSecret};
 pub use purrdr_relay_wire::negotiation::*;
 
 use super::frame::{Frame, FrameDecoder, encode};
+use super::pairing_code::HandshakeHash;
 use super::pairing_wire::{FailureReason, PairingRequest, PairingStatus};
 use super::session::{ByteChannel, Established, FRAME_QUEUE, FrameLink, Handshake, Pumped};
 use crate::transport::{Channel, ChannelClosed, InboundFrame, OutboundFrame};
@@ -178,10 +179,12 @@ impl Pending {
         handshake.read_message(message, &mut payload).map_err(|_| HandshakeFailed)?;
         let mut reply = [0u8; 256];
         let length = handshake.write_message(&[], &mut reply).map_err(|_| HandshakeFailed)?;
+        let handshake_hash = handshake.get_handshake_hash().try_into().map_err(|_| HandshakeFailed)?;
         let transport = handshake.into_transport_mode().map_err(|_| HandshakeFailed)?;
         Ok((
             reply[..length].to_vec(),
             SecureChannel {
+                handshake_hash,
                 transport,
                 decoder: FrameDecoder::default(),
             },
@@ -191,6 +194,7 @@ impl Pending {
 
 /// 完成握手的加密通道(每個方向各自的計數器在 snow 裡;訊息順序錯亂或遺失就解不開)。
 pub struct SecureChannel {
+    handshake_hash: HandshakeHash,
     transport: TransportState,
     decoder: FrameDecoder,
 }
@@ -202,6 +206,10 @@ impl std::fmt::Debug for SecureChannel {
 }
 
 impl SecureChannel {
+    pub fn handshake_hash(&self) -> HandshakeHash {
+        self.handshake_hash
+    }
+
     /// 把一個訊息加密成一到多則密文(文字超過一段就切段)。
     pub fn seal(&mut self, frame: &Frame) -> Result<Vec<Vec<u8>>, HandshakeFailed> {
         let plaintexts = encode(frame);
@@ -272,6 +280,7 @@ async fn run(mut bytes: ByteChannel, static_secret: [u8; 32]) -> Option<Establis
             Some(Frame::Auth(token)) => break First::Token(token),
             Some(Frame::PairingRequest(request)) => break First::Pairing(Ok(request)),
             Some(Frame::PairingRequestInvalid(reason)) => break First::Pairing(Err(reason)),
+            Some(Frame::PairingReveal(_)) => break First::Pairing(Err(FailureReason::InvalidMessage)),
             Some(Frame::Ping | Frame::Pong) | None => {}
             Some(_) => return None,
         }
@@ -281,6 +290,7 @@ async fn run(mut bytes: ByteChannel, static_secret: [u8; 32]) -> Option<Establis
         outgoing,
         pairing_only,
     } = bytes;
+    let handshake_hash = secure.handshake_hash();
     let secure = Arc::new(Mutex::new(secure));
     // 所有要加密送出的訊息(處理端的回覆與對 ping 的 pong)走同一個佇列、由同一個 task 依序加密並送出:
     // Noise 的計數器要求密文的送出順序與加密順序一致。
@@ -313,6 +323,7 @@ async fn run(mut bytes: ByteChannel, static_secret: [u8; 32]) -> Option<Establis
             pumps.spawn(read_frames_pump(incoming, secure, frames_in, frames_out.clone()));
             return Some(Established::Pairing {
                 request,
+                handshake_hash,
                 link: FrameLink {
                     incoming: frame_queue,
                     outgoing: frames_out,
@@ -406,7 +417,8 @@ async fn deliver(frame: Frame, frames_in: &mpsc::Sender<InboundFrame>, replies: 
         | Frame::Ack(_)
         | Frame::PairingRequest(_)
         | Frame::PairingRequestInvalid(_)
-        | Frame::PairingStatus(_) => false,
+        | Frame::PairingStatus(_)
+        | Frame::PairingReveal(_) => false,
     }
 }
 

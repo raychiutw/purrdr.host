@@ -6,13 +6,14 @@
 //!
 //! 事件只在記憶體裡廣播;待核准本身存在裝置檔，主機服務重啟後訂閱時從裝置檔取回。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
 use crate::connection::error;
@@ -29,6 +30,9 @@ use crate::update_push::{HttpPushTransport, PushTransport, pairings};
 
 /// 掃描作廢的間隔(待核准的 10 分鐘期限不靠它判斷——權杖失效以時間比對為準，這裡只負責通知與稽核)。
 pub(crate) const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// 重新啟動後,已核准但不確定憑證送到了沒有的中繼裝置,有這麼久可以連線證明它拿到了。
+const DELIVERY_GRACE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 /// 送待核准推播用的 transport(正式是 HTTP;測試換成記錄用的)。
 #[derive(Clone)]
@@ -66,6 +70,14 @@ pub(crate) struct ApprovalHub {
     changes: broadcast::Sender<Change>,
     /// 裝置 ID → 它在線訂閱中的連線數。
     online: Arc<Mutex<HashMap<String, usize>>>,
+    /// 經 HTTPS 配對、已通知過核准裝置、還沒結束的請求:主機終端機(另一個行程)也能核准,掃描時對照裝置檔才知道。
+    watched: Arc<Mutex<HashSet<String>>>,
+    /// 主機服務啟動的時間;列出上次執行留下的中繼裝置之後是 `None`。
+    leftovers_from: Arc<Mutex<Option<Instant>>>,
+    /// 上次執行留下、沒有送達紀錄的中繼裝置與收回的期限。
+    unconfirmed: Arc<Mutex<HashMap<String, Instant>>>,
+    /// 憑證送到了、但還沒寫進裝置檔的裝置。
+    unsaved_deliveries: Arc<Mutex<HashSet<String>>>,
     push: ApprovalPush,
     home: Option<PathBuf>,
 }
@@ -95,6 +107,10 @@ impl ApprovalHub {
             audit,
             changes: broadcast::channel(64).0,
             online: Arc::default(),
+            watched: Arc::default(),
+            leftovers_from: Arc::new(Mutex::new(Some(Instant::now()))),
+            unconfirmed: Arc::default(),
+            unsaved_deliveries: Arc::default(),
             push,
             home,
         }
@@ -106,20 +122,17 @@ impl ApprovalHub {
 
     /// 待核准的請求被管理端撤銷(視同拒絕):通知其他核准裝置這筆已關閉。
     pub fn cancelled(&self, approval_id: &str) {
-        let _ = self.changes.send(Change::Closed {
-            approval_id: approval_id.to_owned(),
-            outcome: DeviceApprovalStatus::Denied,
-        });
+        self.closed_elsewhere(approval_id, DeviceApprovalStatus::Denied);
     }
 
     /// 純中繼配對在憑證送到之前中斷,沒有人握著權杖:收回這支裝置、記稽核、通知核准裝置卡片關閉。剛好被核准的也收回。
-    /// 憑證送到了或已結束的不動(沒收回就不記稽核、不廣播)。
-    pub async fn withdraw_undelivered(&self, device_id: &str) {
+    /// 憑證送到了或已結束的不動(沒收回就不記稽核、不廣播)。裝置檔讀寫失敗回錯誤。
+    pub async fn withdraw_undelivered(&self, device_id: &str) -> std::io::Result<()> {
         let devices = self.devices.clone();
         let id = device_id.to_owned();
         let now = SystemTime::now();
-        let Ok(Some(device)) = blocking(move || devices.withdraw_undelivered(&id, now)).await else {
-            return;
+        let Some((device, announced)) = blocking(move || devices.withdraw_undelivered(&id, now)).await? else {
+            return Ok(());
         };
         let event = if device.approval == Approval::Approved {
             AuditEvent::Revoked {
@@ -131,25 +144,117 @@ impl ApprovalHub {
             AuditEvent::approval_cancelled(device.device_id.clone(), device.name.clone())
         };
         self.audit.record(event, now);
-        let _ = self.changes.send(Change::Closed {
-            approval_id: device.approval_id().to_owned(),
-            outcome: DeviceApprovalStatus::Denied,
-        });
+        if announced {
+            self.cancelled(device.approval_id());
+        }
+        Ok(())
     }
 
-    /// 啟動時收回上次執行留下的:配對連線跟著上一個行程結束了。
-    pub async fn withdraw_interrupted(&self) {
-        let devices = self.devices.clone();
-        let Ok(interrupted) = blocking(move || devices.undelivered()).await else {
-            return;
-        };
-        for device in interrupted {
-            self.withdraw_undelivered(&device.device_id).await;
+    /// 經 HTTPS 配對的新裝置沒有照承諾揭露(ADR-0043),這筆已作廢:記稽核;`announced` 是核准的人已經看過這筆,卡片要關閉。
+    pub fn refused_reveal(&self, device: Device, reason: &'static str, announced: bool, now: SystemTime) {
+        self.audit.record(AuditEvent::PairingFailed { reason }, now);
+        if announced {
+            self.cancelled(device.approval_id());
         }
+        self.audit.record(AuditEvent::approval_cancelled(device.device_id, device.name), now);
+    }
+
+    /// 待核准的新裝置自己離開:作廢它那一筆、記稽核,看過的核准裝置卡片關閉。不是待核准的不動,回 `false`。
+    pub async fn cancel_own_pending(&self, device_token: String, now: SystemTime) -> std::io::Result<bool> {
+        let devices = self.devices.clone();
+        let Some((device, announced)) = blocking(move || devices.cancel_own_pending(&device_token, now)).await? else {
+            return Ok(false);
+        };
+        if announced {
+            self.cancelled(device.approval_id());
+        }
+        self.audit.record(AuditEvent::approval_cancelled(device.device_id, device.name), now);
+        Ok(true)
+    }
+
+    /// 啟動時處理上次執行留下的(配對連線跟著上一個行程結束了):還沒核准的憑證一定沒送出,立刻收回;
+    /// 已核准的可能送出了、只是來不及記下,從啟動起給 [`DELIVERY_GRACE`],期間連上過就留著(連線時清掉記號),到期由掃描收回。
+    /// 裝置檔讀寫失敗回錯誤,沒做完的由掃描重試。
+    pub async fn withdraw_interrupted(&self) -> std::io::Result<()> {
+        self.settle_deliveries().await
+    }
+
+    /// 列出上次執行留下的,成功一次為止。新的中繼配對兌換之前要先成功,才不會被當成上次留下的。
+    pub fn list_leftovers(&self) -> std::io::Result<()> {
+        let mut leftovers_from = self.leftovers_from.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(started) = *leftovers_from else {
+            return Ok(());
+        };
+        let leftovers = self.devices.undelivered()?.into_iter().map(|device| {
+            let grace = if device.approval == Approval::Approved {
+                DELIVERY_GRACE
+            } else {
+                std::time::Duration::ZERO
+            };
+            (device.device_id, started + grace)
+        });
+        self.unconfirmed.lock().unwrap_or_else(PoisonError::into_inner).extend(leftovers);
+        *leftovers_from = None;
+        Ok(())
+    }
+
+    /// 記下裝置連上了;寫不進裝置檔時,「拿到憑證了」由掃描重試。
+    pub async fn record_connection(&self, device_id: &str, now: SystemTime) -> std::io::Result<()> {
+        self.save_delivery(device_id, move |devices, device_id| devices.record_connection(device_id, now))
+            .await
+    }
+
+    /// 經中繼配對的裝置拿到憑證了;寫不進裝置檔時由掃描重試。
+    pub async fn credentials_delivered(&self, device_id: &str) -> std::io::Result<()> {
+        self.save_delivery(device_id, DeviceStore::credentials_delivered).await
+    }
+
+    async fn save_delivery(&self, device_id: &str, save: impl FnOnce(&DeviceStore, &str) -> std::io::Result<()> + Send + 'static) -> std::io::Result<()> {
+        let hub = self.clone();
+        let device_id = device_id.to_owned();
+        blocking(move || {
+            let saved = save(&hub.devices, &device_id);
+            let mut unsaved = hub.unsaved_deliveries.lock().unwrap_or_else(PoisonError::into_inner);
+            if saved.is_ok() {
+                unsaved.remove(&device_id);
+            } else {
+                unsaved.insert(device_id);
+            }
+            saved
+        })
+        .await
+    }
+
+    /// 重試沒寫成的送達紀錄,收回期限到了仍沒有送達紀錄的裝置;失敗的留到下次掃描,有失敗就回錯誤。
+    async fn settle_deliveries(&self) -> std::io::Result<()> {
+        let hub = self.clone();
+        let mut outcome = blocking(move || hub.list_leftovers()).await;
+        let unsaved: Vec<String> = self.unsaved_deliveries.lock().unwrap_or_else(PoisonError::into_inner).iter().cloned().collect();
+        for device_id in unsaved {
+            outcome = self.credentials_delivered(&device_id).await.and(outcome);
+        }
+        let now = Instant::now();
+        let overdue: Vec<String> = {
+            let unsaved = self.unsaved_deliveries.lock().unwrap_or_else(PoisonError::into_inner);
+            let unconfirmed = self.unconfirmed.lock().unwrap_or_else(PoisonError::into_inner);
+            let overdue = unconfirmed
+                .iter()
+                .filter(|(device_id, deadline)| **deadline <= now && !unsaved.contains(*device_id));
+            overdue.map(|(device_id, _)| device_id.clone()).collect()
+        };
+        for device_id in overdue {
+            let withdrawn = self.withdraw_undelivered(&device_id).await;
+            if withdrawn.is_ok() {
+                self.unconfirmed.lock().unwrap_or_else(PoisonError::into_inner).remove(&device_id);
+            }
+            outcome = withdrawn.and(outcome);
+        }
+        outcome
     }
 
     /// 待核准的結果是在另一個行程(主機終端機的 `purrdr pair`)決定的:通知其他核准裝置這筆已關閉。
     pub fn closed_elsewhere(&self, approval_id: &str, outcome: DeviceApprovalStatus) {
+        self.watched.lock().unwrap_or_else(PoisonError::into_inner).remove(approval_id);
         let _ = self.changes.send(Change::Closed {
             approval_id: approval_id.to_owned(),
             outcome,
@@ -171,6 +276,27 @@ impl ApprovalHub {
 
     fn is_online(&self, device_id: &str) -> bool {
         self.online.lock().unwrap_or_else(PoisonError::into_inner).contains_key(device_id)
+    }
+
+    /// 經 HTTPS 配對的待核准裝置:同 [`Self::opened`],並記住它,結果在別的行程決定時才知道要關閉卡片。已經通知過的不再通知。
+    pub async fn opened_over_https(&self, device: &Device) {
+        let first = self
+            .watched
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(device.approval_id().to_owned());
+        if first {
+            self.opened(device).await;
+        }
+    }
+
+    /// 經 HTTPS 配對的新裝置揭露了(重送的也算):還沒通知過核准的人就通知。認領寫不進裝置檔時照樣通知。
+    pub async fn revealed(&self, device: &Device) {
+        let devices = self.devices.clone();
+        let device_id = device.device_id.clone();
+        if !matches!(blocking(move || devices.claim_announcement(&device_id)).await, Ok(false)) {
+            self.opened_over_https(device).await;
+        }
     }
 
     /// 新的待核准裝置:廣播給在線的核准裝置，沒在線訂閱的改以推播通知。推播在 blocking 執行緒送，失敗不影響配對。
@@ -207,16 +333,20 @@ impl ApprovalHub {
 
     /// 掃描過期的待核准:標成作廢、記稽核、通知核准裝置。
     pub async fn sweep(&self, now: SystemTime) {
+        let _ = self.settle_deliveries().await;
         // 終端機配對畫面的行程當掉:它發的碼與待核准一併作廢(正常結束時它自己會作廢)。
         let devices = self.devices.clone();
         if let Ok(Ok(cancelled)) = tokio::task::spawn_blocking(move || devices.expire_dead_terminal_sessions(now)).await {
             for device in cancelled {
                 self.audit
                     .record(AuditEvent::approval_cancelled(device.device_id.clone(), device.name.clone()), now);
-                let _ = self.changes.send(Change::Closed {
-                    approval_id: device.approval_id().to_owned(),
-                    outcome: DeviceApprovalStatus::Denied,
-                });
+                self.cancelled(device.approval_id());
+            }
+        }
+        let devices = self.devices.clone();
+        if let Ok(Ok(unrevealed)) = tokio::task::spawn_blocking(move || devices.cancel_unrevealed(now)).await {
+            for device in unrevealed {
+                self.refused_reveal(device, "pairing_reveal_timed_out", false, now);
             }
         }
         let devices = self.devices.clone();
@@ -233,10 +363,29 @@ impl ApprovalHub {
                 },
                 now,
             );
-            let _ = self.changes.send(Change::Closed {
-                approval_id: device.approval_id().to_owned(),
-                outcome: DeviceApprovalStatus::Expired,
-            });
+            self.closed_elsewhere(device.approval_id(), DeviceApprovalStatus::Expired);
+        }
+        self.close_answered_on_the_host().await;
+    }
+
+    /// 通知過的請求若已在別的行程(主機終端機、`purrdr revoke`)有了結果,通知核准裝置關閉卡片。
+    async fn close_answered_on_the_host(&self) {
+        let watched: Vec<String> = self.watched.lock().unwrap_or_else(PoisonError::into_inner).iter().cloned().collect();
+        if watched.is_empty() {
+            return;
+        }
+        let devices = self.devices.clone();
+        let Ok(Ok(devices)) = tokio::task::spawn_blocking(move || devices.devices()).await else {
+            return;
+        };
+        for approval_id in watched {
+            let outcome = match devices.iter().find(|device| device.approval_id() == approval_id) {
+                Some(device) if device.approval == Approval::Pending && device.revoked_at.is_none() => continue,
+                Some(device) if device.approval == Approval::Approved => DeviceApprovalStatus::Approved,
+                Some(device) if device.approval == Approval::Expired => DeviceApprovalStatus::Expired,
+                _ => DeviceApprovalStatus::Denied,
+            };
+            self.closed_elsewhere(&approval_id, outcome);
         }
     }
 
@@ -298,10 +447,7 @@ impl ApprovalHub {
                     },
                     now,
                 );
-                let _ = self.changes.send(Change::Closed {
-                    approval_id: request.approval_id.clone(),
-                    outcome,
-                });
+                self.closed_elsewhere(&request.approval_id, outcome);
                 ServerMessage::DeviceApprovalAnswerResult(DeviceApprovalAnswerResult {
                     request_id: request.request_id,
                     approval_id: request.approval_id,
@@ -335,10 +481,7 @@ impl ApprovalHub {
                     },
                     now,
                 );
-                let _ = self.changes.send(Change::Closed {
-                    approval_id: request.approval_id,
-                    outcome: DeviceApprovalStatus::Denied,
-                });
+                self.cancelled(&request.approval_id);
                 error(
                     Some(request.request_id),
                     ErrorCode::DeviceApprovalClosed,
@@ -478,5 +621,172 @@ pub(crate) fn pair_approval(device: &Device) -> crate::protocol::PairApproval {
             .then(|| device.approval_expires_at.map(rfc3339))
             .flatten(),
         approval_id: (device.approval == Approval::Pending).then(|| device.approval_id().to_owned()),
+        host_nonce: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::device_store::{IssuedDevice, TokenRejection};
+
+    struct Host {
+        directory: tempfile::TempDir,
+        devices: DeviceStore,
+    }
+
+    impl Host {
+        fn new() -> Self {
+            let directory = tempfile::tempdir().unwrap();
+            let devices = DeviceStore::new(directory.path());
+            devices.issue_device("第一台", false, SystemTime::now()).unwrap();
+            Host { directory, devices }
+        }
+
+        /// 主機服務每次啟動都是新的 hub。
+        async fn start(&self) -> ApprovalHub {
+            let hub = ApprovalHub::new(self.devices.clone(), AuditLog::new(self.directory.path()), ApprovalPush::default(), None);
+            let _ = hub.withdraw_interrupted().await;
+            hub
+        }
+
+        fn pair_over_relay(&self) -> IssuedDevice {
+            let code = self.devices.create_pairing_code(false, SystemTime::now()).unwrap().code;
+            self.devices.redeem_pairing_code_for_relay(&code, "新的 iPhone", SystemTime::now()).unwrap()
+        }
+
+        fn approved_over_relay(&self) -> IssuedDevice {
+            let issued = self.pair_over_relay();
+            let verification_code = issued.device.verification_code.clone().unwrap();
+            let decision = ApprovalDecision::Approve { verification_code };
+            self.devices.answer_approval(&issued.device.device_id, &decision, SystemTime::now()).unwrap();
+            issued
+        }
+
+        fn is_usable(&self, issued: &IssuedDevice) -> bool {
+            match self.devices.authenticate(&issued.device_token) {
+                Ok(_) => true,
+                Err(TokenRejection::Revoked(_)) => false,
+                Err(other) => panic!("{other:?}"),
+            }
+        }
+
+        fn audit(&self) -> String {
+            std::fs::read_to_string(self.directory.path().join("logs/audit.log")).unwrap_or_default()
+        }
+    }
+
+    const ALMOST_ALL_OF_THE_GRACE: Duration = Duration::from_secs(10 * 60 - 1);
+
+    #[tokio::test(start_paused = true)]
+    async fn an_approved_device_whose_delivery_is_unknown_has_ten_minutes_after_a_restart_to_connect() {
+        let host = Host::new();
+        let pending = host.pair_over_relay();
+        let silent = host.approved_over_relay();
+        let connecting = host.approved_over_relay();
+
+        let hub = host.start().await;
+        assert!(!host.is_usable(&pending), "還沒核准的立刻收回");
+        tokio::time::advance(ALMOST_ALL_OF_THE_GRACE).await;
+        hub.sweep(SystemTime::now()).await;
+        assert!(host.is_usable(&silent) && host.is_usable(&connecting));
+        host.devices.record_connection(&connecting.device.device_id, SystemTime::now()).unwrap();
+
+        tokio::time::advance(Duration::from_secs(1)).await;
+        hub.sweep(SystemTime::now()).await;
+
+        assert!(!host.is_usable(&silent), "一直沒連線的收回");
+        assert!(host.is_usable(&connecting), "連上過的留著");
+        assert_eq!(host.audit().matches("\"undelivered\"").count(), 1, "{}", host.audit());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_grace_after_a_restart_does_not_touch_a_pairing_still_in_progress() {
+        let host = Host::new();
+        let hub = host.start().await;
+        let delivering = host.approved_over_relay();
+
+        tokio::time::advance(ALMOST_ALL_OF_THE_GRACE * 2).await;
+        hub.sweep(SystemTime::now()).await;
+
+        assert!(host.is_usable(&delivering));
+    }
+
+    #[cfg(unix)]
+    fn set_mode(path: &std::path::Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_device_that_connected_is_kept_even_when_that_could_not_be_saved() {
+        let host = Host::new();
+        let connected = host.approved_over_relay();
+        let hub = host.start().await;
+        set_mode(host.directory.path(), 0o500);
+        assert!(hub.record_connection(&connected.device.device_id, SystemTime::now()).await.is_err());
+        tokio::time::advance(ALMOST_ALL_OF_THE_GRACE * 2).await;
+        hub.sweep(SystemTime::now()).await;
+        set_mode(host.directory.path(), 0o700);
+
+        hub.sweep(SystemTime::now()).await;
+
+        assert!(host.is_usable(&connected));
+        assert!(host.devices.undelivered().unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn an_unreadable_device_file_at_startup_only_delays_the_withdrawal() {
+        let host = Host::new();
+        let pending = host.pair_over_relay();
+        let silent = host.approved_over_relay();
+        let devices_file = host.directory.path().join("devices.json");
+        set_mode(&devices_file, 0o000);
+        let hub = host.start().await;
+        tokio::time::advance(ALMOST_ALL_OF_THE_GRACE).await;
+        set_mode(&devices_file, 0o600);
+
+        hub.sweep(SystemTime::now()).await;
+        assert!(!host.is_usable(&pending), "讀得到就收回");
+        assert!(host.is_usable(&silent));
+
+        tokio::time::advance(Duration::from_secs(1)).await;
+        hub.sweep(SystemTime::now()).await;
+        assert!(!host.is_usable(&silent), "寬限從啟動起算");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn an_unwritable_device_file_at_startup_only_delays_the_withdrawal() {
+        let host = Host::new();
+        let pending = host.pair_over_relay();
+        set_mode(host.directory.path(), 0o500);
+        let hub = host.start().await;
+        set_mode(host.directory.path(), 0o700);
+
+        hub.sweep(SystemTime::now()).await;
+
+        assert!(!host.is_usable(&pending));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_delivery_that_could_not_be_saved_is_saved_later() {
+        let host = Host::new();
+        let hub = host.start().await;
+        let delivered = host.approved_over_relay();
+        set_mode(host.directory.path(), 0o500);
+        assert!(hub.credentials_delivered(&delivered.device.device_id).await.is_err());
+        hub.sweep(SystemTime::now()).await;
+        set_mode(host.directory.path(), 0o700);
+
+        hub.sweep(SystemTime::now()).await;
+
+        assert!(host.devices.undelivered().unwrap().is_empty());
+        assert!(host.is_usable(&delivered));
     }
 }

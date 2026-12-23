@@ -7,6 +7,7 @@ pub mod control_socket;
 pub mod fake_orca;
 pub mod fake_relay;
 pub mod frozen_protocol;
+pub mod https_app;
 pub mod memory_source;
 pub mod relay_app;
 
@@ -28,7 +29,7 @@ use purrdr_host_service::claude_cli::ClaudeCli;
 use purrdr_host_service::codex_live::CodexLiveOptions;
 use purrdr_host_service::codex_usage::CodexCli;
 use purrdr_host_service::device_approval::ApprovalPush;
-use purrdr_host_service::device_store::{DeviceStore, IssuedDevice};
+use purrdr_host_service::device_store::{ApprovalDecision, DeviceStore, IssuedDevice};
 use purrdr_host_service::herdr_cli::HerdrCli;
 use purrdr_host_service::herdr_setup::{FetchError, HerdrSetupOptions, InstallerSource};
 use purrdr_host_service::herdr_socket::{HerdrSocket, Platform};
@@ -727,6 +728,16 @@ impl TestHostService {
         self.store().redeem_pairing_code(&code, name, SystemTime::now()).unwrap()
     }
 
+    /// 以驗證碼核准 `POST /v1/pair` 回應裡待核准的裝置。
+    pub fn approve(&self, paired: &Value) {
+        let decision = ApprovalDecision::Approve {
+            verification_code: paired["approval"]["verification_code"].as_str().unwrap().to_owned(),
+        };
+        self.store()
+            .answer_approval(paired["device_id"].as_str().unwrap(), &decision, SystemTime::now())
+            .unwrap();
+    }
+
     /// 稽核紀錄的全部內容。
     pub fn audit_log(&self) -> String {
         std::fs::read_to_string(self.state_path.join("logs").join("audit.log")).unwrap_or_default()
@@ -753,6 +764,13 @@ pub async fn start_service(herdr_socket: HerdrSocket) -> TestHostService {
 /// 指定心跳間隔與逾時(測試心跳用很短的時間)。
 pub async fn start_service_with_heartbeat(herdr_socket: HerdrSocket, heartbeat: Heartbeat) -> TestHostService {
     start_service_with(herdr_socket, HerdrCli::search(None), heartbeat, TranscriptEnvironment::default()).await
+}
+
+/// 主機上已有一支能核准別人的裝置(不帶 `--wait` 的 `purrdr pair` 需要)。
+pub fn pair_first_device(state_directory: &Path) {
+    DeviceStore::new(state_directory)
+        .issue_device("已配對的手機", false, SystemTime::now())
+        .unwrap();
 }
 
 /// 以假 herdr 與指定的對話紀錄位置啟動主機服務。
@@ -1375,7 +1393,24 @@ async fn start_and_pair(config: HostServiceConfig, state_root: TempDir) -> TestH
 
 /// 對主機服務送一個 HTTP/1.1 請求，回傳狀態碼與本文(JSON;沒有本文是 Null)。
 pub async fn http_request(service: &TestHostService, method: &str, path: &str, device_token: Option<&str>, body: Option<Value>) -> (u16, Value) {
-    let mut stream = TcpStream::connect(service.local_addr()).await.unwrap();
+    let stream = TcpStream::connect(service.local_addr()).await.unwrap();
+    http_request_over(stream, method, path, device_token, body).await
+}
+
+/// 同 `http_request`,經 `purrdr-host-service bridge`(SSH 橋接)的通道送。
+pub async fn http_request_over_bridge(service: &TestHostService, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+    let port = service.local_addr().port().to_string();
+    let (_bridge, stream) = spawn_bridge(&["--port", &port]);
+    http_request_over(stream, method, path, None, body).await
+}
+
+async fn http_request_over(
+    mut stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    method: &str,
+    path: &str,
+    device_token: Option<&str>,
+    body: Option<Value>,
+) -> (u16, Value) {
     let body = body.map(|body| body.to_string()).unwrap_or_default();
     let authorization = device_token.map(|token| format!("Authorization: Bearer {token}\r\n")).unwrap_or_default();
     let request = format!(

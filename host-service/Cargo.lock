@@ -2635,9 +2635,11 @@ name = "purrdr-relay-wire"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
+ "hmac",
  "serde",
  "serde_json",
  "sha2",
+ "subtle",
  "tokio",
 ]
 
