@@ -410,7 +410,8 @@ impl AgentTerminals for OrcaSource {
             if !session.capabilities.contains(&AgentCapability::Terminal) {
                 return Err(ActFailure::Unsupported);
             }
-            Ok(source.terminals.attach(&calls, session.key, access))
+            let pane_key = chats.pane_key(&session.key).ok_or(ActFailure::Changed)?;
+            Ok(source.terminals.attach(&calls, pane_key.to_owned(), access))
         }
         .boxed()
     }

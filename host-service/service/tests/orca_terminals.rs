@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::time::Duration;
 
 use alacritty_terminal::event::VoidListener;
@@ -12,8 +13,8 @@ use serde_json::{Value, json};
 use crate::support::fake_orca::{Answer, FakeOrca};
 use crate::support::{TestClient, TestHostService, start_service_paired_with_orca, unique_socket};
 
-const PANE_KEY: &str = "tab-1:00000000-0000-4000-8000-0000000000cc";
-const PANE: &str = "orca:tab-1:00000000-0000-4000-8000-0000000000cc";
+const PANE_KEY: &str = "5b0c6f7e-1d2a-4c3b-8e4f-a0b1c2d3e4f5:00000000-0000-4000-8000-0000000000cc";
+const PANE: &str = "orca:terminal:1b1bd240d639ca8ec48f39207f4a47da";
 const SESSION: &str = "root-t";
 
 async fn orca_with_a_terminal() -> FakeOrca {
@@ -68,6 +69,38 @@ async fn a_terminal_agent_is_listed_by_its_pane_and_offers_only_its_terminal() {
 }
 
 #[tokio::test]
+async fn every_pane_id_is_one_the_push_backend_accepts() {
+    let orca = orca_with_a_terminal().await;
+    let other = PANE_KEY.replace("cc", "dd");
+    orca.open_terminal(&other, "root-u");
+    let long = "bot-group-".to_owned() + &"x".repeat(118);
+    let chats = ["0b9d4f0e-6c1a-4e57-9a51-7d2f3c4b5a69", &long, &long.replace("xx", "yy")];
+    for (index, chat) in chats.iter().enumerate() {
+        orca.open_chat(chat, &format!("session-{index}"));
+    }
+    let service = start_service_paired_with_orca(unique_socket(), &orca, None, None).await;
+    let mut client = connect(&service, &service.device_token).await;
+
+    let mut list = Value::Null;
+    while list["agents"].as_array().is_none_or(Vec::is_empty) {
+        list = client.request(json!({"type": "agents.list", "request_id": "list"})).await;
+    }
+
+    let pane_ids: HashSet<&str> = list["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|agent| agent["pane_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(pane_ids.len(), 5, "{pane_ids:?}");
+    assert!(pane_ids.contains("orca:0b9d4f0e-6c1a-4e57-9a51-7d2f3c4b5a69"), "{pane_ids:?}");
+    for pane_id in pane_ids {
+        let is_accepted = |character: char| character.is_ascii_alphanumeric() || ":_.-".contains(character);
+        assert!((1..=64).contains(&pane_id.len()) && pane_id.chars().all(is_accepted), "{pane_id}");
+    }
+}
+
+#[tokio::test]
 async fn a_terminal_agents_status_is_what_orca_says_or_unknown() {
     let orca = orca_with_a_terminal().await;
     let mut expected_states = Vec::new();
@@ -83,9 +116,13 @@ async fn a_terminal_agents_status_is_what_orca_says_or_unknown() {
     .into_iter()
     .enumerate()
     {
-        orca.open_terminal(&format!("tab-s{index}:leaf"), &format!("root-s{index}"));
-        orca.change_row(&format!("root-s{index}"), json!({"state": state, "orcaSessionId": null}));
-        expected_states.push((format!("orca:tab-s{index}:leaf"), expected));
+        orca.open_terminal(
+            &format!("5b0c6f7e-1d2a-4c3b-8e4f-a0b1c2d3e40{index}:00000000-0000-4000-8000-0000000000cc"),
+            &format!("root-s{index}"),
+        );
+        let title = format!("狀態 {index}");
+        orca.change_row(&format!("root-s{index}"), json!({"state": state, "orcaSessionId": null, "title": title}));
+        expected_states.push((title, expected));
     }
     let service = start_service_paired_with_orca(unique_socket(), &orca, None, None).await;
     let mut client = connect(&service, &service.device_token).await;
@@ -93,12 +130,12 @@ async fn a_terminal_agents_status_is_what_orca_says_or_unknown() {
 
     let list = client.request(json!({"type": "agents.list", "request_id": "list"})).await;
 
-    for (pane_id, expected) in expected_states {
+    for (title, expected) in expected_states {
         let agent = list["agents"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|agent| agent["pane_id"] == pane_id.as_str())
+            .find(|agent| agent["title"] == title.as_str())
             .unwrap();
         assert_eq!(agent["status"], expected, "{agent}");
         assert_eq!(agent.get("session"), None);

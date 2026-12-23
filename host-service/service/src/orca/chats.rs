@@ -1,16 +1,19 @@
 use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::link::OrcaFeatures;
 use crate::agent_source::{SourceRequest, SourceSession};
 use crate::protocol::{AgentCapability, AgentSession, AgentStatus};
+use crate::text_format::hex;
 
 const BOT_GROUP_PREFIX: &str = "bot-group-";
 const PANE_KEY_PREFIX: &str = "structured-agent-session-";
 const WORKTREE_SEPARATOR: &str = "::";
 const WORKSPACE_INSTANCE_SEPARATOR: &str = "::workspace:";
 const LOCAL_HOST: &str = "local";
+const MAXIMUM_PANE_ID_LENGTH: usize = 64;
 
 #[derive(Debug, Clone, PartialEq)]
 struct Row {
@@ -22,10 +25,16 @@ struct Row {
 }
 
 #[derive(Debug)]
+struct Terminal {
+    pane_key: String,
+    session: SourceSession,
+}
+
+#[derive(Debug)]
 pub(super) struct Chats {
     features: OrcaFeatures,
     rows: Vec<Row>,
-    terminals: Vec<SourceSession>,
+    terminals: Vec<Terminal>,
     summaries: HashMap<String, Value>,
     requests: HashMap<String, Vec<SourceRequest>>,
 }
@@ -72,9 +81,9 @@ impl Chats {
             }
         }
         self.rows = rows;
-        let mut terminals: Vec<SourceSession> = Vec::new();
-        for terminal in agents.iter().filter_map(|row| terminal(row, self.features)) {
-            if terminals.iter().all(|known| known.key != terminal.key) {
+        let mut terminals: Vec<Terminal> = Vec::new();
+        for terminal in agents.iter().filter_map(|row| Terminal::read(row, self.features)) {
+            if terminals.iter().all(|known| known.pane_key != terminal.pane_key) {
                 terminals.push(terminal);
             }
         }
@@ -123,8 +132,13 @@ impl Chats {
                 let requests = self.requests.get(&row.session_id);
                 row.session(self.summaries.get(&row.session_id), requests, self.features)
             })
-            .chain(self.terminals.iter().cloned())
+            .chain(self.terminals.iter().map(|terminal| terminal.session.clone()))
             .collect()
+    }
+
+    pub fn pane_key(&self, key: &str) -> Option<&str> {
+        let terminal = self.terminals.iter().find(|terminal| terminal.session.key == key)?;
+        Some(&terminal.pane_key)
     }
 }
 
@@ -135,7 +149,7 @@ impl Row {
         }
         let (session_id, _) = row["paneKey"].as_str()?.strip_prefix(PANE_KEY_PREFIX)?.rsplit_once(':')?;
         Some(Row {
-            key: text(row, "orcaSessionId")?,
+            key: chat_key(text(row, "orcaSessionId")?),
             session_id: session_id.to_owned(),
             agent: text(row, "agent"),
             title: text(row, "title"),
@@ -173,27 +187,41 @@ impl Row {
     }
 }
 
-fn terminal(row: &Value, features: OrcaFeatures) -> Option<SourceSession> {
-    if row["kind"] != "terminal" {
-        return None;
+impl Terminal {
+    fn read(row: &Value, features: OrcaFeatures) -> Option<Terminal> {
+        if row["kind"] != "terminal" {
+            return None;
+        }
+        let (agent, session_id) = (text(row, "agent"), text(row, "orcaSessionId"));
+        let pane_key = text(row, "paneKey")?;
+        let session = SourceSession {
+            key: short_key("terminal", &pane_key),
+            session: agent_session(agent.as_ref(), session_id.as_ref()),
+            conversation: session_id,
+            agent,
+            status: match row["state"].as_str() {
+                Some("working") => AgentStatus::Working,
+                Some("blocked" | "waiting") => AgentStatus::Blocked,
+                Some("done") => AgentStatus::Done,
+                _ => AgentStatus::Unknown,
+            },
+            title: text(row, "title"),
+            cwd: cwd(row),
+            capabilities: features.terminal_screen.then_some(AgentCapability::Terminal).into_iter().collect(),
+            requests: Vec::new(),
+        };
+        Some(Terminal { pane_key, session })
     }
-    let (agent, session_id) = (text(row, "agent"), text(row, "orcaSessionId"));
-    Some(SourceSession {
-        key: text(row, "paneKey")?,
-        session: agent_session(agent.as_ref(), session_id.as_ref()),
-        conversation: session_id,
-        agent,
-        status: match row["state"].as_str() {
-            Some("working") => AgentStatus::Working,
-            Some("blocked" | "waiting") => AgentStatus::Blocked,
-            Some("done") => AgentStatus::Done,
-            _ => AgentStatus::Unknown,
-        },
-        title: text(row, "title"),
-        cwd: cwd(row),
-        capabilities: features.terminal_screen.then_some(AgentCapability::Terminal).into_iter().collect(),
-        requests: Vec::new(),
-    })
+}
+
+fn chat_key(id: String) -> String {
+    let is_plain = id.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte));
+    let fits = super::source::ID.len() + 1 + id.len() <= MAXIMUM_PANE_ID_LENGTH;
+    if is_plain && fits { id } else { short_key("chat", &id) }
+}
+
+fn short_key(kind: &str, id: &str) -> String {
+    format!("{kind}:{}", hex(&Sha256::digest(id)[..16]))
 }
 
 fn text(row: &Value, field: &str) -> Option<String> {

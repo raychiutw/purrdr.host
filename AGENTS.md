@@ -76,7 +76,7 @@ cargo run -p protocol-codegen        # 改了 protocol/host-service.schema.json 
   - 這個 Orca 不收我們的回答時(`invalid_argument` 或沒有這個方法),這條連線不再宣告 `answer`。
   - 指紋用的方法名是 `agentSession.respondTo:approval` 與 `agentSession.respondTo:question`,不是 RPC 名。
 - 終端機 Agent(`orca/terminals.rs`,#452)的規則:
-  - 以 `paneKey`(`tabId:leafId`)識別。handle 會失效,每次接上都用 `terminal.list` 重找,不存起來。
+  - 以 `paneKey`(`tabId:leafId`,兩段都可能是 UUID)識別。它超過推播後台的長度上限,對外的 key 是 `terminal:` 加上由 `paneKey` 算出的固定短值;`paneKey` 只留在 adapter 內,接上時從目前的清單對回。handle 會失效,每次接上都用 `terminal.list` 重找,不存起來。
   - `terminal.subscribe` 與 `terminal.send` 一律不帶 `viewport`:帶了會改桌面終端機的尺寸,離開後不一定還原。
   - 可輸入用 `client.type: "mobile"`,唯讀用 `"desktop"` 而且不可以呼叫 `terminal.send`:手機類型的訂閱就有輸入資格。
   - 同一個終端機、同一種權限共用一條訂閱。Orca 只記最後一條手機訂閱,各開一條時先離開的會帶走別人的輸入資格。
