@@ -101,6 +101,7 @@ mod management;
 mod memory_channel;
 mod model_display_cases;
 mod no_command_execution;
+mod orca_actions;
 mod orca_chats;
 mod orca_cli;
 mod orca_connection;

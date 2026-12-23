@@ -16,6 +16,8 @@ pub const PROTOCOL_VERSION: u64 = 3;
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024 + 64;
 const CLOSE_REFUSED: u16 = 4001;
 const CHATS: &str = "agent-session.structured.v1";
+const QUEUED_MESSAGES: &str = "agent-session.queued-messages.v2";
+const CONVERSATION_STOP: &str = "agent-session.conversation-stop.v1";
 const CURRENT_REQUESTS: &str = "agent-session.current-requests.v1";
 const CLIENT_CAPABILITIES: [&str; 6] = [
     CHATS,
@@ -48,6 +50,8 @@ impl ConnectFailure {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OrcaFeatures {
     pub chats: bool,
+    pub sends: bool,
+    pub stops: bool,
     pub answers: bool,
     pub terminal_screen: bool,
 }
@@ -57,6 +61,8 @@ impl OrcaFeatures {
         let has = |name: &str| capabilities.iter().any(|capability| capability == name);
         OrcaFeatures {
             chats: has(CHATS),
+            sends: has(QUEUED_MESSAGES),
+            stops: has(CONVERSATION_STOP),
             answers: has(CURRENT_REQUESTS),
             terminal_screen: has("terminal.binary-stream.v1"),
         }
@@ -150,6 +156,14 @@ struct Waiting {
 
 impl OrcaLink {
     pub async fn serve_until_closed(mut self, timing: LinkTiming) {
+        self.serve(timing).await;
+        self.outgoing.close();
+        while let Ok(unsent) = self.outgoing.try_recv() {
+            unsent.not_sent();
+        }
+    }
+
+    async fn serve(&mut self, timing: LinkTiming) {
         let mut pings = tokio::time::interval_at(Instant::now() + timing.ping_interval, timing.ping_interval);
         let mut heard_at = Instant::now();
         let mut waiting = HashMap::new();
@@ -208,7 +222,9 @@ fn deliver(waiting: &mut HashMap<String, Waiting>, mut message: Value) {
     let reply = if is_accepted {
         Ok(message["result"].take())
     } else {
-        Err(CallFailure::Refused(message["error"]["code"].as_str().unwrap_or_default().to_owned()))
+        let error = &message["error"];
+        let code = error["data"]["refusal"]["code"].as_str().or(error["code"].as_str());
+        Err(CallFailure::Refused(code.unwrap_or_default().to_owned()))
     };
     if asker.replies.try_send(reply).is_err() || !asker.is_subscription || !is_accepted {
         waiting.remove(&id);

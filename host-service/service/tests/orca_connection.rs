@@ -13,6 +13,8 @@ use crate::support::fake_orca::{Behavior, FakeOrca, TOKEN, another_public_key, p
 
 const ALL_FEATURES: OrcaFeatures = OrcaFeatures {
     chats: true,
+    sends: true,
+    stops: true,
     answers: true,
     terminal_screen: true,
 };

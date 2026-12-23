@@ -19,7 +19,7 @@ use purrdr_host_service::protocol::{AgentCapability, AgentStatus, ConversationPa
 use purrdr_host_service::service_log::ServiceLog;
 use purrdr_host_service::transcript::TranscriptEnvironment;
 use serde_json::{Value, json};
-use support::fake_orca::FakeOrca;
+use support::fake_orca::{Answer as OrcaAnswer, FakeOrca};
 use support::memory_source::{MemorySource, session};
 use support::{FakeHerdr, recorded};
 
@@ -40,6 +40,10 @@ trait Rig {
 }
 
 trait ActRig: Rig {
+    /// 沒有事情在做時送出訊息,工具最多證明到哪裡。
+    const SENT: Outcome = Outcome::Confirmed;
+    /// `first` 那段對話開始一輪。
+    fn begin_turn(&self) {}
     fn lose_evidence(&self);
     fn received(&self) -> usize;
 }
@@ -375,6 +379,8 @@ impl Rig for OrcaRig {
         let mut orca = self.orca.lock().await;
         orca.close_chat(CHATS[0].0);
         orca.listen().await;
+        let mut changes = self.source.watch();
+        while keys(&listed(&mut changes).await) != [CHATS[1].0] {}
     }
 
     fn replace_first_conversation(&self) {
@@ -384,6 +390,23 @@ impl Rig for OrcaRig {
     fn remove_first(&self) {
         self.orca().close_chat(CHATS[0].0);
         self.orca().forget_summary(CHATS[0].1);
+    }
+}
+
+impl ActRig for OrcaRig {
+    const SENT: Outcome = Outcome::Accepted;
+
+    fn begin_turn(&self) {
+        self.orca().begin_turn(CHATS[0].1);
+    }
+
+    fn lose_evidence(&self) {
+        let refusal = json!({"code": "agent_session_operation_unknown", "message": "unknown", "details": {"reason": "outcomeUnknown"}});
+        self.orca().answer_actions(Some(OrcaAnswer::Result(json!({"ok": false, "refusal": refusal}))));
+    }
+
+    fn received(&self) -> usize {
+        self.orca().actions().len()
     }
 }
 
@@ -628,17 +651,18 @@ async fn the_same_key_acts_once<R: ActRig>() {
         source.act(first.clone(), send("繼續"), "key-1"),
         source.act(first.clone(), send("繼續"), "key-1")
     );
-    assert_eq!((once, again), (Ok(Outcome::Confirmed), Ok(Outcome::Confirmed)));
-    assert_eq!(act(&rig, &first, send("繼續"), "key-1").await, Ok(Outcome::Confirmed));
+    assert_eq!((once, again), (Ok(R::SENT), Ok(R::SENT)));
+    assert_eq!(act(&rig, &first, send("繼續"), "key-1").await, Ok(R::SENT));
     assert_eq!(rig.received(), 1);
 
-    assert_eq!(act(&rig, &first, send("繼續"), "key-2").await, Ok(Outcome::Confirmed));
+    assert_eq!(act(&rig, &first, send("繼續"), "key-2").await, Ok(R::SENT));
     assert_eq!(rig.received(), 2);
 }
 
 async fn a_turn_can_be_stopped<R: ActRig>() {
     let rig = R::start().await;
     let first = target(&rig, rig.first()).await;
+    rig.begin_turn();
 
     assert_eq!(act(&rig, &first, Action::Stop, "key").await, Ok(Outcome::Confirmed));
     assert_eq!(rig.received(), 1);
@@ -672,6 +696,7 @@ async fn an_undeclared_action_is_refused<R: ActRig>() {
 async fn an_action_without_evidence_is_never_confirmed<R: ActRig>() {
     let rig = R::start().await;
     let first = target(&rig, rig.first()).await;
+    rig.begin_turn();
     rig.lose_evidence();
 
     for (key, action) in [("send", send("繼續")), ("stop", Action::Stop)] {
@@ -836,4 +861,5 @@ contract!(herdr, HerdrRig);
 contract!(orca, OrcaRig);
 act_contract!(memory_actions, MemoryRig);
 act_contract!(herdr_actions, HerdrRig);
+act_contract!(orca_actions, OrcaRig);
 answer_contract!(memory_answers, MemoryRig);

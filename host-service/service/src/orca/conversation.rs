@@ -145,7 +145,7 @@ impl Conversation {
         }
         let mut result = self.calls.call("agentSession.history", params).await.map_err(|failure| match failure {
             CallFailure::Refused(_) => UNREADABLE,
-            CallFailure::Disconnected | CallFailure::NoAnswer => SourceFailure::Unavailable,
+            CallFailure::NotSent | CallFailure::Disconnected | CallFailure::NoAnswer => SourceFailure::Unavailable,
         })?;
         Ok((result["ok"] == true).then(|| result["page"].take()))
     }
@@ -331,7 +331,7 @@ impl Updates {
             let event = match subscription.next().await {
                 Ok(event) => event,
                 Err(CallFailure::Refused(_)) => return Some((ConversationChange::Ended(TranscriptStreamEnd::Unreadable), None)),
-                Err(CallFailure::Disconnected | CallFailure::NoAnswer) => json!({ "type": "end" }),
+                Err(CallFailure::NotSent | CallFailure::Disconnected | CallFailure::NoAnswer) => json!({ "type": "end" }),
             };
             let page = match event["type"].as_str() {
                 Some("batch") if !self.removes_a_message(&event["batch"]) => self.advance(&event["batch"]),

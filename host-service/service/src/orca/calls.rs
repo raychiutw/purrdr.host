@@ -10,6 +10,7 @@ const WAITING_REPLIES: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CallFailure {
+    NotSent,
     Disconnected,
     NoAnswer,
     Refused(String),
@@ -29,6 +30,14 @@ pub(crate) enum Outgoing {
         id: String,
         unsubscribe: Option<(&'static str, Value)>,
     },
+}
+
+impl Outgoing {
+    pub(super) fn not_sent(self) {
+        if let Outgoing::Request { replies, .. } = self {
+            let _ = replies.try_send(Err(CallFailure::NotSent));
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -69,13 +78,16 @@ impl OrcaCalls {
     fn open(&self, method: &'static str, params: Value, is_subscription: bool) -> Subscription {
         let (sender, replies) = mpsc::channel(WAITING_REPLIES);
         let id = self.next_id();
-        let _ = self.outgoing.send(Outgoing::Request {
+        let request = Outgoing::Request {
             id: id.clone(),
             method,
             params,
             replies: sender,
             is_subscription,
-        });
+        };
+        if let Err(unsent) = self.outgoing.send(request) {
+            unsent.0.not_sent();
+        }
         Subscription {
             id,
             replies,

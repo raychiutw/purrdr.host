@@ -95,6 +95,8 @@ fn status(state_directory: &Path, now: SystemTime) -> Result<String, String> {
 fn connected(features: &OrcaFeatures) -> String {
     let missing: Vec<&str> = [
         (features.chats, "chats"),
+        (features.sends, "sending messages"),
+        (features.stops, "stopping an agent"),
         (features.answers, "answering questions and approvals"),
         (features.terminal_screen, "terminal screens"),
     ]
