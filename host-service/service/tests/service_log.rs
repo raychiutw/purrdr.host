@@ -2,6 +2,7 @@
 //! 超過上限輪替成 `.1`。不依賴 launchd、systemd 或 Windows 轉接輸出。
 
 use crate::support;
+use crate::support::HANG_LIMIT;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -83,7 +84,7 @@ async fn start(temp: &Path) -> Running {
 }
 
 async fn wait_for(log: &Path, text: &str) -> String {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    let deadline = tokio::time::Instant::now() + HANG_LIMIT;
     loop {
         let content = read(log);
         if content.contains(text) {
@@ -139,7 +140,7 @@ fn a_service_whose_output_is_not_a_terminal_writes_each_line_only_to_its_own_log
         .spawn()
         .unwrap();
     let log = state.path().join("logs").join("host-service.log");
-    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    let deadline = std::time::Instant::now() + HANG_LIMIT;
     while !read(&log).contains("listening on") {
         assert!(std::time::Instant::now() < deadline, "服務沒有寫出 listening:{:?}", read(&log));
         std::thread::sleep(Duration::from_millis(20));
