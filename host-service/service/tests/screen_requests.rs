@@ -10,6 +10,7 @@
 
 use crate::support;
 use crate::support::HANG_LIMIT;
+use crate::support::patient_herdr_requests;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -26,7 +27,6 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::sync::watch;
 
-/// 流程走不到預期的同步點時讓測試失敗的上限(正常情況不會用到)。
 const PANE: &str = "w1:pB";
 const SESSION: &str = "0b9e6f1c-2d4a-4c8e-9f00-5a1b2c3d4e5f";
 const CLAUDE_BASH: &str = "⏺ I'll run the forecast tests.\n\n────────────────────────────────────────────────────────────────────────────────\n Bash command\n\n   npm test -- --runInBand forecast\n   Run the forecast unit tests\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for npm test commands in /Users/demo/weather-app\n   3. No, and tell Claude what to do differently (esc)\n";
@@ -934,6 +934,7 @@ async fn a_multi_select_menu_can_only_be_answered_in_the_terminal() {
 /// blocked 事件之後的判讀要讀到事件之後的狀態,不能沿用事件之前就開始的讀取(那份還是 working,請求就漏掉了)。
 #[tokio::test]
 async fn detection_does_not_use_a_read_started_before_the_event() {
+    let _patient = patient_herdr_requests();
     let fixture = Fixture::start(CLAUDE_BASH).await;
     let mut device = fixture.device().await;
     let mut other = TestClient::connect(&fixture.service).await;
