@@ -33,7 +33,7 @@ const FORBIDDEN: [&str; 9] = [
     "openpty",
 ];
 /// 可以執行子行程的檔案(相對 `src/`)。
-const PROCESS_ALLOWED: [&str; 18] = [
+const PROCESS_ALLOWED: [&str; 17] = [
     // 只在 Windows 測試編譯:以 cmd 建 junction、查 8.3 短名(#303)。
     "file_scope_windows_tests.rs",
     "agent_integration.rs",
