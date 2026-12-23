@@ -55,8 +55,9 @@ use crate::herdr_state::{HerdrState, SNAPSHOT_METHOD};
 use crate::host_files::{self, FileAccessCache, FileAccessEnvironment, FileAccessRules, FileSnapshot, Located, Purpose, RequestPacing};
 use crate::http::{ServiceContext, blocking};
 use crate::login_shell::{Attachment, DEVICE_REVOKED, LoginShells, NotFound, OpenFailure, ShellEvent};
+use crate::message_traits::{self, Hello, Lane, MessageTraits, ReadCost, Retry, WriteAudit};
 use crate::pane_guard::{self, GuardFailure};
-use crate::pane_lock::PaneLocks;
+use crate::pane_lock::{self, PaneLocks};
 use crate::pane_screen;
 use crate::pane_terminal::{self, PaneTerminal};
 use crate::plan_usage::{self, PlanUsage};
@@ -691,35 +692,34 @@ impl Dispatcher {
                 self.handshaken |= matches!(reply, ServerMessage::Welcome(_));
                 self.shared.send(reply).await;
             }
-            message if is_terminal(&message) => {
+            message => self.dispatch_to_lane(message, device).await,
+        }
+    }
+
+    async fn dispatch_to_lane(&mut self, message: ClientMessage, device: &Device) {
+        match MessageTraits::of(&message).lane {
+            Lane::Handshake => unreachable!("hello 在 dispatch 處理"),
+            Lane::Terminal => {
                 let _ = self.terminal.send((message, device.clone())).await;
             }
-            message if is_ordered(&message) => {
+            Lane::Ordered => {
                 let _ = self.ordered.send((message, device.clone())).await;
             }
-            message => {
-                if let Some((request_id, idempotency_key)) = idempotent_request(&message) {
-                    let (request_id, idempotency_key) = (request_id.to_owned(), idempotency_key.to_owned());
-                    return self.dispatch_once(message, request_id, idempotency_key, device).await;
-                }
+            Lane::Concurrent(
+                _,
+                _,
+                Retry::Once {
+                    request_id,
+                    idempotency_key: Some(idempotency_key),
+                },
+            ) => {
+                let (request_id, idempotency_key) = (request_id.to_owned(), idempotency_key.to_owned());
+                self.dispatch_once(message, request_id, idempotency_key, device).await;
+            }
+            Lane::Concurrent(read_cost, pane_turn, _) => {
                 let permit = self.in_flight.clone().acquire_owned().await.expect("semaphore 不會關閉");
                 // 在這裡排隊，順位才會跟收到的順序一致。
-                let pane_turn = match &message {
-                    // Antigravity 的提問由主機送鍵:整串期間鎖住這個 Pane。
-                    ClientMessage::QuestionAnswer(request) => self
-                        .shared
-                        .agent_requests
-                        .terminal_pane(&request.agent_request_id)
-                        .or_else(|| self.shared.agent_requests.screen_pane(&request.agent_request_id))
-                        .map(|pane_id| self.pane_locks.enqueue(&pane_id)),
-                    // 畫面來源的核准請求也由主機送鍵:同樣鎖住這個 Pane。
-                    ClientMessage::PermissionAnswer(request) => self
-                        .shared
-                        .agent_requests
-                        .screen_pane(&request.agent_request_id)
-                        .map(|pane_id| self.pane_locks.enqueue(&pane_id)),
-                    other => written_pane(other).map(|pane_id| self.pane_locks.enqueue(pane_id)),
-                };
+                let pane_turn = self.enqueue(pane_turn);
                 let shared = self.shared.clone();
                 let device = device.clone();
                 self.tasks.spawn(async move {
@@ -727,12 +727,14 @@ impl Dispatcher {
                     if let Some(turn) = pane_turn.as_mut() {
                         turn.wait().await;
                     }
-                    let heavy_read = if is_heavy_read(&message) {
+                    let heavy_read = if read_cost == ReadCost::Heavy {
                         Some(shared.heavy_reads.clone().acquire_owned().await.expect("semaphore 不會關閉"))
                     } else {
                         None
                     };
+                    let without_herdr = MessageTraits::of(&message).without_herdr;
                     if let Some(reply) = shared.reply(message, &device).await {
+                        without_herdr.check_reply(&reply);
                         shared.send(reply).await;
                     }
                     drop(heavy_read);
@@ -741,6 +743,19 @@ impl Dispatcher {
                 });
             }
         }
+    }
+
+    fn enqueue(&self, pane_turn: message_traits::PaneTurn) -> Option<pane_lock::PaneTurn> {
+        let agent_requests = &self.shared.agent_requests;
+        let pane_id = match pane_turn {
+            message_traits::PaneTurn::None => None,
+            message_traits::PaneTurn::Pane(pane_id) => Some(pane_id.to_owned()),
+            message_traits::PaneTurn::Question(agent_request_id) => agent_requests
+                .terminal_pane(agent_request_id)
+                .or_else(|| agent_requests.screen_pane(agent_request_id)),
+            message_traits::PaneTurn::Permission(agent_request_id) => agent_requests.screen_pane(agent_request_id),
+        };
+        pane_id.map(|pane_id| self.pane_locks.enqueue(&pane_id))
     }
 
     /// 帶識別碼的請求：先回已收到;第一次才執行(連線斷了也做完),重送等第一次的結果。
@@ -769,7 +784,10 @@ impl Dispatcher {
         self.shared.send(accepted).await;
         if let Some(completion) = completion {
             let permit = self.in_flight.clone().acquire_owned().await.expect("semaphore 不會關閉");
-            let pane_turn = written_pane(&message).map(|pane_id| self.pane_locks.enqueue(pane_id));
+            let pane_turn = match MessageTraits::of(&message).lane {
+                Lane::Concurrent(_, pane_turn, _) => self.enqueue(pane_turn),
+                Lane::Handshake | Lane::Ordered | Lane::Terminal => None,
+            };
             let shared = self.shared.clone();
             let device = device.clone();
             // 不放進這條連線的 tasks:斷線時不中止，重送才拿得到結果。
@@ -778,7 +796,9 @@ impl Dispatcher {
                 if let Some(turn) = pane_turn.as_mut() {
                     turn.wait().await;
                 }
+                let without_herdr = MessageTraits::of(&message).without_herdr;
                 if let Some(reply) = shared.reply(message, &device).await {
+                    without_herdr.check_reply(&reply);
                     completion.finish(&reply);
                 }
                 drop(pane_turn);
@@ -792,115 +812,8 @@ impl Dispatcher {
     }
 }
 
-/// 帶 idempotency_key 的請求(agent.prompt、agent.start)的 request_id 與識別碼。
-fn idempotent_request(message: &ClientMessage) -> Option<(&str, &str)> {
-    match message {
-        ClientMessage::AgentPrompt(request) => request.idempotency_key.as_deref().map(|key| (request.request_id.as_str(), key)),
-        ClientMessage::AgentStart(request) => request.idempotency_key.as_deref().map(|key| (request.request_id.as_str(), key)),
-        _ => None,
-    }
-}
-
 /// 一條連線同時進行的重讀取上限(讀檔案、跑 git／codex)。
 const MAXIMUM_HEAVY_READS: usize = 2;
-
-/// 要讀大量檔案或跑子行程的請求。
-fn is_heavy_read(message: &ClientMessage) -> bool {
-    matches!(
-        message,
-        ClientMessage::GitStatus(_)
-            | ClientMessage::GitDiff(_)
-            | ClientMessage::SessionsList(_)
-            | ClientMessage::DirectoryList(_)
-            | ClientMessage::SlashList(_)
-            | ClientMessage::UsageClaude(_)
-            | ClientMessage::UsageSessionContext(_)
-            | ClientMessage::UsageCodex(_)
-            | ClientMessage::AgentControls(_)
-            | ClientMessage::PaneScreenState(_)
-            | ClientMessage::AgentLaunchOptions(_)
-    )
-}
-
-/// 會寫進 Pane 的請求鎖住的 Pane;整個請求(含送出確認補的 Enter)做完才輪到下一個。
-fn written_pane(message: &ClientMessage) -> Option<&str> {
-    match message {
-        ClientMessage::PaneSendKeys(request) => Some(&request.pane_id),
-        ClientMessage::PaneSendText(request) => Some(&request.pane_id),
-        ClientMessage::AgentPrompt(request) => Some(&request.pane_id),
-        ClientMessage::AgentControlsSwitch(request) => Some(&request.pane_id),
-        ClientMessage::AgentStop(request) => Some(&request.pane_id),
-        _ => None,
-    }
-}
-
-/// 彼此有先後關係、要照收到順序處理的訊息。
-fn is_ordered(message: &ClientMessage) -> bool {
-    matches!(
-        message,
-        ClientMessage::TranscriptLocate(_)
-            | ClientMessage::TranscriptWindow(_)
-            | ClientMessage::TranscriptFollow(_)
-            | ClientMessage::TranscriptUnfollow(_)
-            | ClientMessage::TranscriptPreviews(_)
-            | ClientMessage::TranscriptSubagent(_)
-            | ClientMessage::TranscriptWorkflow(_)
-            | ClientMessage::TranscriptWorkflowRun(_)
-            | ClientMessage::TranscriptDelegation(_)
-            | ClientMessage::ConversationOpen(_)
-            | ClientMessage::ConversationOlder(_)
-            | ClientMessage::ConversationClose(_)
-            | ClientMessage::ConversationPreviews(_)
-            | ClientMessage::ConversationSubagent(_)
-            | ClientMessage::ConversationAway(_)
-            | ClientMessage::ConversationToolOutput(_)
-            | ClientMessage::EventsSubscribe(_)
-            | ClientMessage::EventsUnsubscribe(_)
-            | ClientMessage::AgentRequestsSubscribe(_)
-            | ClientMessage::AgentRequestsUnsubscribe(_)
-            | ClientMessage::DeviceApprovalsSubscribe(_)
-            | ClientMessage::FileStat(_)
-            | ClientMessage::FileRead(_)
-            | ClientMessage::FileUploadStart(_)
-            | ClientMessage::FileUploadChunk(_)
-            | ClientMessage::FolderUploadStart(_)
-            | ClientMessage::FolderUploadChunk(_)
-    )
-}
-
-/// Pane 終端機的訊息：自己一條通道，不等 herdr 的請求。
-fn is_terminal(message: &ClientMessage) -> bool {
-    matches!(
-        message,
-        ClientMessage::PaneTerminalOpen(_)
-            | ClientMessage::PaneTerminalInput(_)
-            | ClientMessage::PaneTerminalResize(_)
-            | ClientMessage::PaneTerminalScroll(_)
-            | ClientMessage::PaneTerminalClose(_)
-            | ClientMessage::PaneTerminalReplay(_)
-            | ClientMessage::ShellOpen(_)
-            | ClientMessage::ShellAttach(_)
-            | ClientMessage::ShellDetach(_)
-            | ClientMessage::ShellInput(_)
-            | ClientMessage::ShellResize(_)
-            | ClientMessage::ShellClose(_)
-            | ClientMessage::ShellList(_)
-    )
-}
-
-/// 登入 Shell 的訊息(#208)。
-fn is_shell(message: &ClientMessage) -> bool {
-    matches!(
-        message,
-        ClientMessage::ShellOpen(_)
-            | ClientMessage::ShellAttach(_)
-            | ClientMessage::ShellDetach(_)
-            | ClientMessage::ShellInput(_)
-            | ClientMessage::ShellResize(_)
-            | ClientMessage::ShellClose(_)
-            | ClientMessage::ShellList(_)
-    )
-}
 
 async fn run_ordered_lane(mut connection: ClientConnection, mut queue: mpsc::Receiver<(ClientMessage, Device)>) {
     while let Some((message, device)) = queue.recv().await {
@@ -914,52 +827,13 @@ async fn run_terminal_lane(mut lane: TerminalLane, mut queue: mpsc::Receiver<(Cl
             lane.replay(request).await;
             continue;
         }
+        let without_herdr = MessageTraits::of(&message).without_herdr;
         // 輸入與關閉沒有回應。
         if let Some(reply) = lane.reply(message, &device).await {
+            without_herdr.check_reply(&reply);
             let _ = lane.outbound.send(Outbound::Message(reply)).await;
         }
     }
-}
-
-/// 要先送 hello 的訊息;不必的是 hello 本身、推播代裝，以及作用在 hello 後才開的串流、上傳與對話紀錄上的訊息。
-fn requires_handshake(message: &ClientMessage) -> bool {
-    !matches!(
-        message,
-        ClientMessage::Hello(_)
-            | ClientMessage::TranscriptWindow(_)
-            | ClientMessage::TranscriptFollow(_)
-            | ClientMessage::TranscriptUnfollow(_)
-            | ClientMessage::TranscriptPreviews(_)
-            | ClientMessage::TranscriptSubagent(_)
-            | ClientMessage::TranscriptWorkflow(_)
-            | ClientMessage::TranscriptWorkflowRun(_)
-            | ClientMessage::TranscriptDelegation(_)
-            | ClientMessage::ConversationOpen(_)
-            | ClientMessage::ConversationOlder(_)
-            | ClientMessage::ConversationClose(_)
-            | ClientMessage::ConversationPreviews(_)
-            | ClientMessage::ConversationSubagent(_)
-            | ClientMessage::ConversationAway(_)
-            | ClientMessage::ConversationToolOutput(_)
-            | ClientMessage::EventsUnsubscribe(_)
-            | ClientMessage::PaneTerminalInput(_)
-            | ClientMessage::PaneTerminalResize(_)
-            | ClientMessage::PaneTerminalScroll(_)
-            | ClientMessage::PaneTerminalClose(_)
-            | ClientMessage::ShellDetach(_)
-            | ClientMessage::ShellInput(_)
-            | ClientMessage::ShellResize(_)
-            | ClientMessage::FileUploadChunk(_)
-            | ClientMessage::FolderUploadChunk(_)
-            | ClientMessage::PushStatus(_)
-            | ClientMessage::PushInstall(_)
-            | ClientMessage::PushUpdateMuted(_)
-            | ClientMessage::PushRemove(_)
-            | ClientMessage::PushTest(_)
-            | ClientMessage::RelayStatus(_)
-            | ClientMessage::RelayInstall(_)
-            | ClientMessage::RelayRemove(_)
-    )
 }
 
 fn text_frame(message: &ServerMessage) -> OutboundFrame {
@@ -1194,12 +1068,15 @@ impl SharedHandlers {
         if serde_json::to_value(&message).is_err() {
             return Err(Box::new(error(request_id, ErrorCode::InvalidMessage, "message has an unrecognized enum value")));
         }
-        if message.is_write() {
+        let traits = MessageTraits::of(&message);
+        if traits.is_write {
             // 只記操作種類與目標;串流輸入不記，允許的上傳分塊改在完成或失敗時記一筆 upload。
-            let allowed_upload_chunk = matches!(message, ClientMessage::FileUploadChunk(_) | ClientMessage::FolderUploadChunk(_)) && !device.read_only;
             // 登入 Shell 允許的請求不記 write:稽核只記 Shell 的開啟與關閉(login_shell.rs)，被拒的(唯讀裝置)照記。
-            let allowed_shell_request = is_shell(&message) && !device.read_only;
-            if request_id.is_some() && !allowed_upload_chunk && !allowed_shell_request {
+            let recorded = match traits.write_audit {
+                WriteAudit::Every => true,
+                WriteAudit::RefusedOnly => device.read_only,
+            };
+            if request_id.is_some() && recorded {
                 self.audit.record(
                     AuditEvent::Write {
                         device_id: device.device_id.clone(),
@@ -1219,7 +1096,7 @@ impl SharedHandlers {
                 return Err(Box::new(error(request_id, ErrorCode::ReadOnlyDevice, "this device is paired read-only")));
             }
         }
-        if requires_handshake(&message) && !handshaken {
+        if traits.hello == Hello::Required && !handshaken {
             return Err(Box::new(error(request_id, ErrorCode::HandshakeRequired, "send hello first")));
         }
         Ok(message)
@@ -1487,8 +1364,10 @@ impl SharedHandlers {
 
 impl ClientConnection {
     async fn handle(&mut self, message: ClientMessage, device: &Device) {
+        let without_herdr = MessageTraits::of(&message).without_herdr;
         // Pane 終端機的輸入與關閉沒有回應。
         if let Some(reply) = self.reply(message, device).await {
+            without_herdr.check_reply(&reply);
             let _ = self.outbound.send(Outbound::Message(reply)).await;
         }
         // 訂閱結果送出後才開始轉送，事件不會比結果早到。

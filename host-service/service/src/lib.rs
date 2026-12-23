@@ -99,6 +99,7 @@ pub mod management;
 pub(crate) mod message_text;
 pub mod tailscale;
 pub use message_text::with_display_fields;
+mod message_traits;
 pub mod model_catalog;
 pub mod model_display;
 pub mod orca;
