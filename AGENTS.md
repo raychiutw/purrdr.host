@@ -20,7 +20,7 @@ cargo run -p protocol-codegen        # 改了 protocol/host-service.schema.json 
 
 協定型別在獨立套件 `host-service/protocol`(`purrdr-protocol`),由 codegen 產生、只依賴 serde,給主機服務與 client 共用。主機服務以 `crate::protocol` 重新匯出;主機自己的邏輯不放進這個套件。
 
-經中繼連主機的 client 是 `host-service/relay-client`(`purrdr-relay-client`),命令列小工具 `host-service/relay-cli` 是它的薄外殼;依賴方向固定是 小工具 → client → 線格式(`relay-wire`)與協定型別(`purrdr-protocol`)。兩者都不依賴 `service`,也不進主機服務的發行檔。整合測試在 `service/tests/relay_client.rs`(行程內真的主機服務加假中繼);`test-support` feature 只給測試換掉連線。斷線由 client 自己處理(`relay-client/src/resume.rs`,規則同 ADR-0029):接得回就補送;接不回就開新的 session,重送讀取、不重送已送出的寫入。小工具不論怎麼結束都從主機移除自己(`device.revoke_self`,有期限):送出撤銷之後被中繼或主機拒絕就是已移除,只有確認不了時才請使用者手動移除。`service/tests/support/relay_app.rs` 是獨立的參考實作,不得改成呼叫 client。
+經中繼連主機的 client 是 `host-service/relay-client`(`purrdr-relay-client`),命令列小工具 `host-service/relay-cli` 是它的薄外殼;依賴方向固定是 小工具 → client → 線格式(`relay-wire`)與協定型別(`purrdr-protocol`)。兩者都不依賴 `service`,也不進主機服務的發行檔。整合測試在 `service/tests/relay_client.rs`(行程內真的主機服務加假中繼);`test-support` feature 只給測試換掉連線。斷線由 client 自己處理(`relay-client/src/resume.rs`,規則同 ADR-0029):接得回就補送;接不回就開新的 session,重送讀取、不重送已送出的寫入。小工具不論怎麼結束都從主機移除自己(`device.revoke_self`,有期限):送出撤銷之後被中繼或主機拒絕就是已移除,只有確認不了時才請使用者手動移除。失敗原因是 `relay-client/src/error.rs` 的 `Error`,每一種要有依據:中繼的 401 不說明原因,只能說「可能」;會改變主機的請求結果不明時用 `OutcomeUnknown`。hello 帶 `accepts_herdr_state`(沒有 herdr 的主機也連得上、撤銷得掉),不帶 `app_version`(那是 iOS app 的版本)。`service/tests/support/relay_app.rs` 是獨立的參考實作,不得改成呼叫 client。
 
 主機服務的整合測試合成 `host-service/service/tests/main.rs` 一個執行檔(#286),Windows CI 不必逐一連結上百個執行檔：
 

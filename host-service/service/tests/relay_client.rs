@@ -348,11 +348,13 @@ async fn a_link_that_was_already_used_or_has_expired_is_refused() {
         }
     });
 
+    let mut refusals = Vec::new();
     for link in [used, expired] {
         let mut pairing = env.client.pair(&link, "Laptop").unwrap();
         assert!(matches!(next(&mut pairing).await, Ok(Stage::Connecting)));
-        assert_eq!(next(&mut pairing).await.err(), Some(Error::LinkExpired));
+        refusals.push(next(&mut pairing).await.unwrap_err());
     }
+    assert_eq!(refusals, [Error::LinkRefused, Error::LinkExpired], "前者由中繼擋下,後者由主機回報");
 }
 
 #[tokio::test]
@@ -546,6 +548,23 @@ async fn the_tool_removes_itself_after_a_failure_too() {
     let env = Env::with_chats(json!({"id": "purrdr:1", "error": {"code": "broken", "message": "x"}})).await;
     let (outcome, text) = run_tool(&env).await;
     assert_eq!(outcome, Outcome::Failed, "{text}");
+    assert_eq!(text.lines().last(), Some(REMOVED), "{text}");
+    assert_eq!(devices_left(&env), 0);
+}
+
+#[tokio::test]
+async fn a_host_whose_herdr_is_broken_is_explained_and_the_device_is_still_removed() {
+    let env = Env::start().await;
+    let mut approver = Approver::connect(&env.service).await;
+    for method in ["ping", "session.snapshot"] {
+        env.herdr
+            .set_reply(method, json!({"id": "purrdr:1", "error": {"code": "broken", "message": "x"}}));
+    }
+    let mut tool = Tool::start(&env, false).await;
+    tool.approve(&mut approver).await;
+    let (outcome, text) = tool.finish(&env).await;
+    assert_eq!(outcome, Outcome::Failed, "{text}");
+    assert!(text.lines().nth(3).unwrap().contains("herdr"), "{text}");
     assert_eq!(text.lines().last(), Some(REMOVED), "{text}");
     assert_eq!(devices_left(&env), 0);
 }

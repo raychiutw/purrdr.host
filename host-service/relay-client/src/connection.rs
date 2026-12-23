@@ -3,10 +3,10 @@
 use std::collections::BTreeMap;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use purrdr_protocol::{AgentsList, ClientMessage, DeviceRevokeSelf, ErrorCode, ServerMessage};
+use purrdr_protocol::{AgentsList, ClientMessage, DeviceRevokeSelf, ServerMessage};
 use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -33,13 +33,27 @@ const REQUESTS: usize = 16;
 pub struct Connection {
     requests: mpsc::Sender<Request>,
     next_id: AtomicU64,
-    ended: Arc<OnceLock<Error>>,
+    trouble: Trouble,
     exchanging: JoinHandle<()>,
 }
 
 impl std::fmt::Debug for Connection {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.debug_struct("Connection").finish_non_exhaustive()
+    }
+}
+
+/// 現在為什麼連不上;連著時是空的,再也連不上時留著最後的原因。
+#[derive(Clone, Default)]
+struct Trouble(Arc<Mutex<Option<Error>>>);
+
+impl Trouble {
+    fn set(&self, reason: Option<Error>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = reason;
+    }
+
+    fn reason(&self) -> Error {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).unwrap_or(Error::ConnectionFailed)
     }
 }
 
@@ -62,22 +76,20 @@ impl Connection {
 
     fn over(route: Route, link: Link) -> Self {
         let (requests, queue) = mpsc::channel(REQUESTS);
-        let ended = Arc::new(OnceLock::new());
-        let reason = ended.clone();
+        let trouble = Trouble::default();
+        let seen = trouble.clone();
         let exchanging = tokio::spawn(async move {
             let mut exchange = Exchange {
                 queue,
                 waiting: BTreeMap::new(),
+                trouble: seen,
             };
-            if let Err(error) = exchange.run(&route, link).await {
-                // 放掉 `exchange` 之前先記下原因:等待中的與排隊中的請求都靠它知道為什麼。
-                let _ = reason.set(error);
-            }
+            exchange.run(&route, link).await;
         });
         Connection {
             requests,
             next_id: AtomicU64::new(HELLO_ID + 1),
-            ended,
+            trouble,
             exchanging,
         }
     }
@@ -86,6 +98,7 @@ impl Connection {
     pub async fn chats(&self) -> Result<Vec<Chat>, Error> {
         match self.request(|request_id| ClientMessage::AgentsList(AgentsList { request_id })).await? {
             ServerMessage::AgentsListResult(result) => Ok(chats(result)),
+            ServerMessage::ErrorMessage(error) => Err(Error::of_host(&error)),
             _ => Err(Error::ConnectionFailed),
         }
     }
@@ -100,10 +113,9 @@ impl Connection {
         let result = match revoking.await {
             Ok(ServerMessage::DeviceRevokeSelfResult(_)) | Err(Error::DeviceRevoked) => Ok(()),
             Err(Error::AccessRefused) if attempted.load(Ordering::Relaxed) => Ok(()),
-            Ok(ServerMessage::ErrorMessage(error)) => match error.code {
-                ErrorCode::DeviceTokenInvalid | ErrorCode::DeviceTokenRevoked => Ok(()),
-                ErrorCode::InvalidMessage => Err(Error::HostTooOld),
-                _ => Err(Error::ConnectionFailed),
+            Ok(ServerMessage::ErrorMessage(error)) => match Error::of_host(&error) {
+                Error::DeviceRevoked => Ok(()),
+                error => Err(error),
             },
             Ok(_) => Err(Error::ConnectionFailed),
             Err(error) => Err(error),
@@ -127,37 +139,41 @@ impl Connection {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let message = message(id.to_string());
         let text = serde_json::to_string(&message).map_err(|_| Error::ConnectionFailed)?;
+        let write = message.is_write();
         let (reply, answer) = oneshot::channel();
         let request = Request {
             id,
             text,
-            write: message.is_write(),
+            write,
             attempted: attempted.clone(),
             reply,
         };
         let exchange = async {
-            self.requests.send(request).await.map_err(|_| self.end_reason())?;
-            answer.await.map_err(|_| self.end_reason())?
+            self.requests.send(request).await.ok()?;
+            answer.await.ok()
         };
-        let answer = timeout(limit, exchange).await.map_err(|_| Error::ConnectionFailed)??;
-        serde_json::from_str(&answer).map_err(|_| Error::ConnectionFailed)
-    }
-
-    fn end_reason(&self) -> Error {
-        self.ended.get().copied().unwrap_or(Error::ConnectionFailed)
+        match timeout(limit, exchange).await.ok().flatten() {
+            Some(answer) => serde_json::from_str(&answer?).map_err(|_| if write { Error::OutcomeUnknown } else { Error::ConnectionFailed }),
+            None if write && attempted.load(Ordering::Relaxed) => Err(Error::OutcomeUnknown),
+            None => Err(self.trouble.reason()),
+        }
     }
 }
 
 /// 新開一條連線移除這台裝置;連不上就在期限內再試。
 pub(crate) async fn revoke(connector: Arc<dyn Connector>, credentials: Credentials) -> Result<(), Error> {
     let route = Route { connector, credentials };
+    let mut reason = Error::ConnectionFailed;
     let connecting = async {
         let mut backoff = Backoff::default();
         loop {
             match route.link(&mut None).await {
                 Ok(link) => return Ok(link),
                 Err(Loss::Refused(error)) => return Err(error),
-                Err(loss) => sleep(backoff.delay(loss == Loss::Replaced)).await,
+                Err(loss) => {
+                    reason = loss.into();
+                    sleep(backoff.delay(loss == Loss::Replaced)).await;
+                }
             }
         }
     };
@@ -165,7 +181,7 @@ pub(crate) async fn revoke(connector: Arc<dyn Connector>, credentials: Credentia
         Ok(Ok(link)) => Connection::over(route, link).revoke().await,
         Ok(Err(Error::DeviceRevoked)) => Ok(()),
         Ok(Err(error)) => Err(error),
-        Err(_) => Err(Error::ConnectionFailed),
+        Err(_) => Err(reason),
     }
 }
 
@@ -184,30 +200,33 @@ struct Waiting {
 struct Exchange {
     queue: mpsc::Receiver<Request>,
     waiting: BTreeMap<u64, Waiting>,
+    trouble: Trouble,
 }
 
 impl Exchange {
     /// 直到 `Connection` 放掉,或再連也沒用。
-    async fn run(&mut self, route: &Route, mut link: Link) -> Result<(), Error> {
+    async fn run(&mut self, route: &Route, mut link: Link) {
         let mut backoff = Backoff::default();
         loop {
             let connected = Instant::now();
             let Err(mut loss) = self.serve(&mut link).await else {
                 link.leave().await;
-                return Ok(());
+                return;
             };
             backoff.connection_lasted(connected.elapsed());
             let mut kept = Some(link.into_numbering());
             link = loop {
-                if let Loss::Refused(error) = loss {
-                    return Err(error);
+                self.trouble.set(Some(loss.into()));
+                if matches!(loss, Loss::Refused(_)) {
+                    return;
                 }
                 match self.reconnect(route, &mut kept, backoff.delay(loss == Loss::Replaced)).await {
-                    None => return Ok(()),
+                    None => return,
                     Some(Ok(link)) => break link,
                     Some(Err(next)) => loss = next,
                 }
             };
+            self.trouble.set(None);
         }
     }
 
@@ -240,7 +259,7 @@ impl Exchange {
     async fn reconnect(&mut self, route: &Route, kept: &mut Option<Numbering>, delay: Duration) -> Option<Result<Link, Loss>> {
         let mut attempt = pin!(async {
             sleep(delay).await;
-            timeout(CONNECT_TIMEOUT, route.link(kept)).await.unwrap_or(Err(Loss::Dropped))
+            timeout(CONNECT_TIMEOUT, route.link(kept)).await.unwrap_or(Err(Loss::DROPPED))
         });
         loop {
             tokio::select! {
@@ -258,7 +277,7 @@ impl Exchange {
     fn start_over(&mut self) {
         for (id, mut waiting) in std::mem::take(&mut self.waiting) {
             if waiting.sent && waiting.request.write {
-                let _ = waiting.request.reply.send(Err(Error::ConnectionFailed));
+                let _ = waiting.request.reply.send(Err(Error::OutcomeUnknown));
             } else {
                 waiting.sent = false;
                 self.waiting.insert(id, waiting);
@@ -492,14 +511,17 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_greeting_does_not_claim_support_for_a_host_without_herdr() {
+    async fn the_greeting_accepts_a_host_without_herdr_and_claims_nothing_else() {
         let (mut relay, client) = Relay::new();
         let credentials = relay.credentials();
         tokio::spawn(async move { client.connect(&credentials).await });
         let mut host = relay.answer().await;
         host.channel.send(Frame::ResumeReply(reply_json(false, 0))).await;
         let hello = host.request().await;
-        assert_eq!(hello, json!({"type": "hello", "request_id": hello["request_id"], "protocol_version": 1}));
+        assert_eq!(
+            hello,
+            json!({"type": "hello", "request_id": hello["request_id"], "protocol_version": 1, "accepts_herdr_state": true})
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -566,7 +588,7 @@ mod tests {
         let not_sent_yet = close_tab(&connection);
         sleep(Duration::from_millis(1)).await;
         fresh.starts_over().await;
-        assert_eq!(write.await.unwrap(), Err(Error::ConnectionFailed), "可能做過的寫入不重送");
+        assert_eq!(write.await.unwrap(), Err(Error::OutcomeUnknown), "可能做過的寫入不重送");
         let asked = fresh.request().await;
         assert_eq!(asked["type"], "agents.list");
         fresh.reply(agents(&asked, "done")).await;
@@ -668,7 +690,7 @@ mod tests {
                     relay.dialed().await;
                 }
             }
-            let expected = [Error::DeviceRevoked, Error::DeviceRevoked, Error::AccessRefused, Error::ConnectionFailed][reason];
+            let expected = [Error::DeviceRevoked, Error::DeviceRevoked, Error::AccessRefused, Error::DeviceLimit][reason];
             assert_eq!(waiting.await.unwrap(), Err(expected));
             assert_eq!(connection.chats().await, Err(expected));
             relay.stays_quiet().await;
@@ -729,13 +751,13 @@ mod tests {
         host.channel.send(Frame::ResumeReply(reply_json(false, 0))).await;
         let hello = host.request().await;
         host.reply(refused(&hello["request_id"])).await;
-        assert_eq!(connecting.await.unwrap().err(), Some(Error::ConnectionFailed));
+        assert_eq!(connecting.await.unwrap().err(), Some(Error::HerdrFailed));
 
         let (_relay, connection, mut host) = connected().await;
         let listed = list(&connection);
         let asked = host.request().await;
         host.reply(refused(&asked["request_id"])).await;
-        assert_eq!(listed.await.unwrap(), Err(Error::ConnectionFailed));
+        assert_eq!(listed.await.unwrap(), Err(Error::HerdrFailed));
         let listed = list(&connection);
         let asked = host.request().await;
         host.reply(agents(&asked, "idle")).await;
@@ -746,8 +768,8 @@ mod tests {
     async fn a_host_that_never_answers_is_given_up_after_the_timeouts() {
         let started = Instant::now();
         let stuck = client(None);
-        assert_eq!(stuck.connect(&credentials("ab".repeat(32))).await.err(), Some(Error::ConnectionFailed));
-        assert_eq!(started.elapsed().as_secs(), 30);
+        assert_eq!(stuck.connect(&credentials("ab".repeat(32))).await.err(), Some(Error::RelayUnreachable));
+        assert_eq!(started.elapsed().as_secs(), 10);
 
         let (_relay, connection, _host) = connected().await;
         let started = Instant::now();
@@ -835,7 +857,7 @@ mod tests {
         assert!(revoking.await.unwrap().is_err());
         assert!((15..=20).contains(&started.elapsed().as_secs()), "{:?}", started.elapsed());
 
-        for (code, expected) in [("invalid_message", Error::HostTooOld), ("internal_error", Error::ConnectionFailed)] {
+        for (code, expected) in [("invalid_message", Error::HostTooOld), ("internal_error", Error::HostBusy)] {
             let (_relay, connection, mut host) = connected().await;
             let revoking = tokio::spawn(owned(connection).revoke());
             let asked = host.request().await;
@@ -871,5 +893,89 @@ mod tests {
         assert!(!closing.is_finished(), "還沒確定送出去");
         drop(host);
         closing.await.unwrap();
+    }
+
+    async fn connecting_fails_with(refusal: DialError) -> Error {
+        let (relay, client) = Relay::new();
+        relay.refuse([refusal]);
+        client.connect(&relay.credentials()).await.unwrap_err()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_attempt_says_which_side_it_failed_on() {
+        assert_eq!(connecting_fails_with(DialError::Network).await, Error::RelayUnreachable);
+        assert_eq!(connecting_fails_with(DialError::Rejected(503)).await, Error::RelayUnreachable);
+        assert_eq!(connecting_fails_with(DialError::Rejected(401)).await, Error::AccessRefused);
+        assert_eq!(connecting_fails_with(DialError::Rejected(409)).await, Error::DeviceLimit);
+
+        let (mut relay, client) = Relay::new();
+        let credentials = relay.credentials();
+        let connecting = tokio::spawn(async move { client.connect(&credentials).await });
+        let (_, far) = relay.line().await;
+        far.text(r#"{"type":"peer","state":"down"}"#).await;
+        assert_eq!(connecting.await.unwrap().unwrap_err(), Error::HostOffline);
+
+        for (code, expected) in [
+            ("device_token_revoked", Error::DeviceRevoked),
+            ("protocol_version_unsupported", Error::VersionUnsupported),
+            ("internal_error", Error::HostBusy),
+        ] {
+            let (mut relay, client) = Relay::new();
+            let credentials = relay.credentials();
+            let connecting = tokio::spawn(async move { client.connect(&credentials).await });
+            let mut host = relay.answer().await;
+            host.channel.send(Frame::ResumeReply(reply_json(false, 0))).await;
+            let hello = host.request().await;
+            host.reply(json!({"type": "error", "request_id": hello["request_id"], "code": code, "message": "x"}))
+                .await;
+            assert_eq!(connecting.await.unwrap().unwrap_err(), expected, "{code}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_that_is_an_error_says_what_is_wrong_on_the_host() {
+        let cases = [
+            (json!({"code": "herdr_unavailable", "herdr_state": "not_installed"}), Error::HerdrMissing),
+            (json!({"code": "herdr_unavailable", "herdr_state": "not_running"}), Error::HerdrStopped),
+            (json!({"code": "herdr_unavailable", "herdr_state": "from_a_newer_host"}), Error::HerdrFailed),
+            (json!({"code": "herdr_error"}), Error::HerdrFailed),
+            (json!({"code": "invalid_message"}), Error::HostTooOld),
+            (json!({"code": "internal_error"}), Error::HostBusy),
+            (json!({"code": "from_a_newer_host"}), Error::ConnectionFailed),
+        ];
+        let (_relay, connection, mut host) = connected().await;
+        for (mut answer, expected) in cases {
+            let listed = list(&connection);
+            let asked = host.request().await;
+            answer["type"] = json!("error");
+            answer["message"] = json!("x");
+            answer["request_id"] = asked["request_id"].clone();
+            host.reply(answer.clone()).await;
+            assert_eq!(listed.await.unwrap(), Err(expected), "{answer}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_that_runs_out_of_time_reports_what_is_wrong_right_now() {
+        let (relay, connection, host) = connected().await;
+        relay.refuse([DialError::Network; 50]);
+        host.relay_closes(None).await;
+        assert_eq!(connection.chats().await, Err(Error::RelayUnreachable));
+
+        let (_relay, connection, mut host) = connected().await;
+        let closing = close_tab(&connection);
+        host.request().await;
+        assert_eq!(closing.await.unwrap(), Err(Error::OutcomeUnknown), "主機可能做了");
+        assert_eq!(connection.chats().await, Err(Error::ConnectionFailed), "連著卻沒回應:原因不明");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn being_removed_with_a_change_under_way_leaves_its_outcome_unknown() {
+        let (_relay, connection, mut host) = connected().await;
+        let closing = close_tab(&connection);
+        host.request().await;
+        host.relay_closes(Some(4001)).await;
+        assert_eq!(closing.await.unwrap(), Err(Error::OutcomeUnknown));
+        assert_eq!(close_tab(&connection).await.unwrap(), Err(Error::DeviceRevoked), "這一個根本沒送");
     }
 }

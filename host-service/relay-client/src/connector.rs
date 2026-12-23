@@ -11,6 +11,8 @@ use yawc::close::CloseCode;
 use yawc::{Frame, HttpRequestBuilder, OpCode, Options, WebSocket, WebSocketError};
 
 const QUEUE: usize = 128;
+/// 連上中繼服務的上限。
+const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(20);
 /// 一次寫入卡住多久就當連線已死。
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -61,6 +63,10 @@ pub struct Wire {
 
 pub trait Connector: Send + Sync {
     fn connect(&self, dial: Dial) -> BoxFuture<'_, Result<Wire, DialError>>;
+}
+
+pub(crate) async fn dial(connector: &dyn Connector, target: Dial) -> Result<Wire, DialError> {
+    timeout(DIAL_TIMEOUT, connector.connect(target)).await.unwrap_or(Err(DialError::Network))
 }
 
 #[derive(Default)]

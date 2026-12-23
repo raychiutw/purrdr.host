@@ -5,7 +5,7 @@ use std::future::pending;
 use std::sync::Arc;
 use std::time::Duration;
 
-use purrdr_protocol::{ClientMessage, ErrorCode, Hello, PROTOCOL_VERSION, ServerMessage};
+use purrdr_protocol::{ClientMessage, ErrorCode, ErrorMessage, Hello, PROTOCOL_VERSION, ServerMessage};
 use purrdr_relay_wire::frame::Frame;
 use purrdr_relay_wire::resume::{
     ACK_INTERVAL, Arrival, DEFAULT_REPLAY_RETENTION, RESUME_VERSION, ReceiveState, ReplaySettings, ResumeRequest, SendBuffer, SessionId,
@@ -13,7 +13,7 @@ use purrdr_relay_wire::resume::{
 use serde::Deserialize;
 use tokio::time::{Instant, sleep_until};
 
-use crate::connector::{Connector, Dial, DialError, Incoming, Wire};
+use crate::connector::{Connector, Dial, DialError, Incoming, Wire, dial};
 use crate::error::Error;
 use crate::pairing::{Credentials, Session, binary, handshake_error};
 
@@ -31,8 +31,8 @@ pub(crate) const HELLO_ID: u64 = 0;
 /// 連線為什麼沒了。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Loss {
-    /// 可以再連。
-    Dropped,
+    /// 可以再連;連上之前,原因就是這個。
+    Dropped(Error),
     /// 同一把金鑰在別處連上;再連會換對方被踢。
     Replaced,
     /// 再連也沒用。
@@ -40,11 +40,13 @@ pub(crate) enum Loss {
 }
 
 impl Loss {
+    pub(crate) const DROPPED: Loss = Loss::Dropped(Error::ConnectionFailed);
+
     pub(crate) fn relay_closed(code: Option<u16>) -> Self {
         match code {
             Some(4000) => Loss::Replaced,
             Some(4001) => Loss::Refused(Error::DeviceRevoked),
-            _ => Loss::Dropped,
+            _ => Loss::DROPPED,
         }
     }
 
@@ -55,29 +57,29 @@ impl Loss {
                 return Loss::relay_closed(code);
             }
         }
-        Loss::Dropped
+        Loss::DROPPED
     }
 
     fn host_closed(code: u16, reason: &str) -> Self {
         match (code, reason) {
             (4401, _) | (1000, "device_revoked") => Loss::Refused(Error::DeviceRevoked),
-            _ => Loss::Dropped,
+            _ => Loss::DROPPED,
         }
     }
 
-    fn not_admitted(error: DialError) -> Self {
+    pub(crate) fn not_admitted(error: DialError) -> Self {
         match error {
             DialError::Rejected(401) => Loss::Refused(Error::AccessRefused),
-            DialError::Rejected(409) => Loss::Refused(Error::ConnectionFailed),
-            DialError::Rejected(_) | DialError::Network => Loss::Dropped,
+            DialError::Rejected(409) => Loss::Refused(Error::DeviceLimit),
+            DialError::Rejected(_) | DialError::Network => Loss::Dropped(Error::RelayUnreachable),
         }
     }
 
-    fn not_greeted(code: &ErrorCode) -> Self {
-        match code {
-            ErrorCode::DeviceTokenInvalid | ErrorCode::DeviceTokenRevoked => Loss::Refused(Error::DeviceRevoked),
-            ErrorCode::DevicePendingApproval | ErrorCode::ProtocolVersionUnsupported => Loss::Refused(Error::ConnectionFailed),
-            _ => Loss::Dropped,
+    fn not_greeted(answer: &ErrorMessage) -> Self {
+        match Error::of_host(answer) {
+            error @ (Error::DeviceRevoked | Error::VersionUnsupported) => Loss::Refused(error),
+            error if answer.code == ErrorCode::DevicePendingApproval => Loss::Refused(error),
+            error => Loss::Dropped(error),
         }
     }
 }
@@ -85,7 +87,7 @@ impl Loss {
 impl From<Error> for Loss {
     fn from(error: Error) -> Self {
         match error {
-            Error::ConnectionFailed => Loss::Dropped,
+            Error::ConnectionFailed | Error::HostOffline | Error::RelayUnreachable | Error::HostBusy => Loss::Dropped(error),
             error => Loss::Refused(error),
         }
     }
@@ -94,8 +96,8 @@ impl From<Error> for Loss {
 impl From<Loss> for Error {
     fn from(loss: Loss) -> Self {
         match loss {
-            Loss::Refused(error) => error,
-            Loss::Dropped | Loss::Replaced => Error::ConnectionFailed,
+            Loss::Refused(error) | Loss::Dropped(error) => error,
+            Loss::Replaced => Error::ConnectionFailed,
         }
     }
 }
@@ -150,7 +152,7 @@ pub(crate) struct Numbering {
 impl Numbering {
     fn new() -> Result<Self, Loss> {
         let mut id = [0; 16];
-        getrandom::fill(&mut id).map_err(|_| Loss::Dropped)?;
+        getrandom::fill(&mut id).map_err(|_| Loss::DROPPED)?;
         Ok(Numbering {
             id: SessionId::from_bytes(id),
             sent: SendBuffer::new(ReplaySettings::default()),
@@ -187,7 +189,7 @@ impl ResumeReply {
         serde_json::from_slice(content)
             .ok()
             .filter(|reply: &ResumeReply| reply.v == RESUME_VERSION)
-            .ok_or(Loss::Refused(Error::ConnectionFailed))
+            .ok_or(Loss::Refused(Error::VersionUnsupported))
     }
 }
 
@@ -227,18 +229,18 @@ impl Route {
             }
             _ => {
                 session.send(&goodbye()).await?;
-                Err(Loss::Dropped)
+                Err(Loss::DROPPED)
             }
         }
     }
 
     async fn dial(&self) -> Result<Session, Loss> {
-        let dial = Dial {
+        let target = Dial {
             relay_url: self.credentials.relay_url.clone(),
             room: self.credentials.room.clone(),
             app_key: self.credentials.app_key.clone(),
         };
-        let wire = self.connector.connect(dial).await.map_err(Loss::not_admitted)?;
+        let wire = dial(&*self.connector, target).await.map_err(Loss::not_admitted)?;
         Session::open(wire, &self.credentials.host_fingerprint).await
     }
 }
@@ -251,7 +253,7 @@ async fn resume_reply(session: &mut Session) -> Result<ResumeReply, Loss> {
             Some(Frame::Ping) => session.send(&Frame::Pong).await?,
             Some(Frame::Close { code, reason }) => return Err(Loss::host_closed(code, &reason)),
             None | Some(Frame::Pong) => {}
-            Some(_) => return Err(Loss::Dropped),
+            Some(_) => return Err(Loss::DROPPED),
         }
     }
 }
@@ -297,16 +299,16 @@ impl Link {
             protocol_version: PROTOCOL_VERSION,
             app_version: None,
             challenge: None,
-            accepts_herdr_state: None,
+            accepts_herdr_state: Some(true),
         });
-        self.send(serde_json::to_string(&hello).map_err(|_| Loss::Dropped)?).await?;
+        self.send(serde_json::to_string(&hello).map_err(|_| Loss::DROPPED)?).await?;
         loop {
             let event = self.wait().await?;
             let Some(text) = self.handle(event).await? else { continue };
             match serde_json::from_str(&text) {
                 Ok(ServerMessage::Welcome(_)) => return Ok(()),
                 Ok(ServerMessage::ErrorMessage(error)) => {
-                    let loss = Loss::not_greeted(&error.code);
+                    let loss = Loss::not_greeted(&error);
                     self.close().await;
                     return Err(loss);
                 }
@@ -348,7 +350,7 @@ impl Link {
             biased;
             () = ack_due => Ok(Event::AckDue),
             message = binary(&mut self.session.wire) => message.map(Event::Message),
-            () = sleep_until(self.heard_at + HOST_SILENCE) => Err(Loss::Dropped),
+            () = sleep_until(self.heard_at + HOST_SILENCE) => Err(Loss::DROPPED),
         }
     }
 
@@ -377,10 +379,10 @@ impl Link {
                     return Ok(Some(text));
                 }
                 Arrival::Duplicate => {}
-                Arrival::Gap => return Err(Loss::Dropped),
+                Arrival::Gap => return Err(Loss::DROPPED),
             },
             Some(Frame::Close { code, reason }) => return Err(Loss::host_closed(code, &reason)),
-            Some(_) => return Err(Loss::Dropped),
+            Some(_) => return Err(Loss::DROPPED),
         }
         Ok(None)
     }
