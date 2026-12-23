@@ -5,6 +5,7 @@
 //! 家目錄是暫存資料夾，herdr 與 hook 輸入都是假的。
 
 use crate::support;
+use crate::support::{HANG_LIMIT, quiet_window};
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -152,7 +153,7 @@ impl HookCall {
 
     /// 等到有回應(狀態碼與本文)。
     async fn response(mut self) -> (u16, String) {
-        self.response_within(Duration::from_secs(10)).await.expect("等 hook 的回應逾時")
+        self.response_within(HANG_LIMIT).await.expect("等 hook 的回應逾時")
     }
 
     /// 逾時沒有回應時回 None(連線仍開著，請求繼續等)。
@@ -615,7 +616,7 @@ async fn after_unsubscribing_the_device_gets_no_more_requests() {
 
     let hook = fixture.permission_request(json!({"command": "x"}), json!([])).await;
 
-    let (frames, _) = device.read_for(Duration::from_millis(400)).await;
+    let (frames, _) = device.read_for(quiet_window(Duration::from_millis(400))).await;
     assert!(
         frames.iter().all(|frame| !frame.to_string().contains("agent_request.opened")),
         "取消訂閱後不再收到請求"
