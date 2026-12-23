@@ -7,7 +7,7 @@ use super::link::OrcaFeatures;
 use super::prompts::TerminalPrompt;
 use crate::agent_kind::AgentKind;
 use crate::agent_source::{SourceRequest, SourceSession};
-use crate::protocol::{AgentCapability, AgentSession, AgentStatus};
+use crate::protocol::{AgentCapability, AgentSession, AgentStatus, TranscriptStreamEnd};
 use crate::text_format::hex;
 
 const BOT_GROUP_PREFIX: &str = "bot-group-";
@@ -16,6 +16,8 @@ const WORKTREE_SEPARATOR: &str = "::";
 const WORKSPACE_INSTANCE_SEPARATOR: &str = "::workspace:";
 const LOCAL_HOST: &str = "local";
 const MAXIMUM_PANE_ID_LENGTH: usize = 64;
+const TERMINAL_KEY: &str = "terminal";
+const READABLE_AGENTS: [&str; 8] = ["claude", "openclaude", "codex", "grok", "omp", "opencode", "opencode2", "zcode"];
 
 #[derive(Debug, Clone, PartialEq)]
 struct Row {
@@ -31,6 +33,15 @@ struct Terminal {
     pane_key: String,
     kind: Option<AgentKind>,
     session: SourceSession,
+    is_named_once: bool,
+    transcript: Option<Transcript>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Transcript {
+    pub agent: String,
+    pub session_id: String,
+    pub path: Option<String>,
 }
 
 #[derive(Debug)]
@@ -104,6 +115,14 @@ impl Chats {
                 terminals.push(terminal);
             }
         }
+        for terminal in &mut terminals {
+            let known = self.terminals.iter().find(|known| known.pane_key == terminal.pane_key);
+            let known = known.filter(|known| known.session.conversation == terminal.session.conversation);
+            let id = terminal.session.conversation.as_deref();
+            let named = agents.iter().filter(|row| id.is_some() && row["orcaSessionId"].as_str() == id).count();
+            terminal.is_named_once = named == 1 && self.rows.iter().all(|row| Some(row.session_id.as_str()) != id);
+            terminal.transcript = known.filter(|_| terminal.is_named_once).and_then(|known| known.transcript.clone());
+        }
         self.terminals = terminals;
         true
     }
@@ -149,8 +168,35 @@ impl Chats {
                 let requests = self.requests.get(&row.session_id);
                 row.session(self.summaries.get(&row.session_id), requests, self.features)
             })
-            .chain(self.terminals.iter().map(|terminal| terminal.session(self.prompts.get(&terminal.pane_key))))
+            .chain(self.terminals.iter().map(|terminal| terminal.shown(self.prompts.get(&terminal.pane_key))))
             .collect()
+    }
+
+    pub fn has_named_terminals(&self) -> bool {
+        self.terminals.iter().any(|terminal| terminal.is_named_once)
+    }
+
+    pub fn set_tabs(&mut self, list: &Value) {
+        let snapshots = list["snapshots"].as_array().into_iter().flatten();
+        let tabs = snapshots.flat_map(|snapshot| snapshot["tabs"].as_array().into_iter().flatten());
+        let statuses: Vec<&Value> = tabs.filter(|tab| tab["type"] == "terminal").map(|tab| &tab["agentStatus"]).collect();
+        for terminal in &mut self.terminals {
+            let id = terminal.session.conversation.as_deref().filter(|_| terminal.is_named_once);
+            let mut named = statuses.iter().filter(|status| id.is_some() && status["orcaSessionId"].as_str() == id);
+            let only = named
+                .next()
+                .filter(|status| named.next().is_none() && status["paneKey"] == terminal.pane_key.as_str());
+            terminal.transcript = only.and_then(|status| Transcript::read(status, terminal.session.agent.as_deref()));
+        }
+    }
+
+    pub fn transcript(&self, key: &str, conversation: &str) -> Result<Transcript, TranscriptStreamEnd> {
+        let terminal = self.terminals.iter().find(|terminal| terminal.session.key == key);
+        let terminal = terminal.ok_or(TranscriptStreamEnd::Absent)?;
+        if terminal.session.conversation.as_deref() != Some(conversation) {
+            return Err(TranscriptStreamEnd::Replaced);
+        }
+        terminal.transcript.clone().ok_or(TranscriptStreamEnd::Unreadable)
     }
 
     pub fn pane_key(&self, key: &str) -> Option<&str> {
@@ -220,7 +266,7 @@ impl Terminal {
             .and_then(agent_kind)
             .filter(|_| features.terminal_screen && session_id.is_some());
         let session = SourceSession {
-            key: short_key("terminal", &pane_key),
+            key: short_key(TERMINAL_KEY, &pane_key),
             session: agent_session(agent.as_ref(), session_id.as_ref()),
             conversation: session_id,
             agent,
@@ -235,11 +281,20 @@ impl Terminal {
             capabilities: features.terminal_screen.then_some(AgentCapability::Terminal).into_iter().collect(),
             requests: Vec::new(),
         };
-        Some(Terminal { pane_key, kind, session })
+        Some(Terminal {
+            pane_key,
+            kind,
+            session,
+            is_named_once: false,
+            transcript: None,
+        })
     }
 
-    fn session(&self, prompt: Option<&TerminalPrompt>) -> SourceSession {
+    fn shown(&self, prompt: Option<&TerminalPrompt>) -> SourceSession {
         let mut session = self.session.clone();
+        if self.transcript.is_some() {
+            session.capabilities.insert(0, AgentCapability::Read);
+        }
         let Some(kind) = self.kind else { return session };
         if kind.screen_read().composer {
             session.capabilities.push(AgentCapability::Send);
@@ -262,6 +317,22 @@ fn agent_kind(name: &str) -> Option<AgentKind> {
         "antigravity" => Some(AgentKind::Antigravity),
         name => AgentKind::from_herdr(name),
     }
+}
+
+impl Transcript {
+    fn read(status: &Value, listed_agent: Option<&str>) -> Option<Transcript> {
+        let agent = text(status, "agentType").filter(|agent| Some(agent.as_str()) == listed_agent && READABLE_AGENTS.contains(&agent.as_str()))?;
+        let session = &status["providerSession"];
+        Some(Transcript {
+            agent,
+            session_id: text(session, "id")?,
+            path: text(session, "transcriptPath"),
+        })
+    }
+}
+
+pub(super) fn is_terminal(key: &str) -> bool {
+    key.split_once(':').is_some_and(|(kind, _)| kind == TERMINAL_KEY)
 }
 
 fn chat_key(id: String) -> String {

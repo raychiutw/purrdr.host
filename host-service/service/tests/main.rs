@@ -110,6 +110,7 @@ mod orca_connection;
 mod orca_handshake;
 mod orca_push;
 mod orca_terminal_actions;
+mod orca_terminal_conversations;
 mod orca_terminals;
 mod paged_tool_output;
 mod pair_terminal_approval;

@@ -6,6 +6,7 @@ pub mod command;
 mod conversation;
 pub mod link;
 mod messages;
+mod native_messages;
 pub mod pairing;
 mod prompts;
 mod published_status;
@@ -13,6 +14,7 @@ mod requests;
 pub mod secure_channel;
 mod source;
 pub mod supervisor;
+mod terminal_conversation;
 mod terminal_frame;
 mod terminals;
 

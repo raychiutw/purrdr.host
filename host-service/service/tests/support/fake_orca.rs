@@ -16,6 +16,7 @@ use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 
 pub const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef";
 const SECRET: [u8; 32] = [0x22; 32];
+
 pub const PUBLIC_KEY: &str = "D6poTtKIZ7l/Smot7l34zpdOdrcBjj8iocTPJnhXDyA=";
 
 pub fn pairing_link(overrides: &Value) -> String {
@@ -302,6 +303,67 @@ struct Chats {
     journals: HashMap<String, Journal>,
     operations: HashMap<String, (String, Value)>,
     terminals: BTreeMap<String, Terminal>,
+    tabs: BTreeMap<String, Value>,
+    transcripts: BTreeMap<String, Transcript>,
+}
+
+#[derive(Default)]
+struct Transcript {
+    messages: Vec<Value>,
+    pushed: Vec<Value>,
+    length: u64,
+    rewrites: usize,
+    is_named_differently: bool,
+}
+
+impl Transcript {
+    fn file(provider: &str) -> String {
+        format!("/Users/demo/.claude/projects/seed-list/{provider}.jsonl")
+    }
+
+    fn append(&mut self, mut message: Value) {
+        message["transcriptOrder"] = json!(self.length);
+        self.length += 400;
+        self.pushed.push(message.clone());
+        self.messages.push(message);
+    }
+
+    fn tail(&self, params: &Value) -> Value {
+        assert_eq!(params["capabilities"]["transcriptSourceOrder"], 1, "{params}");
+        let limit = params["limit"].as_u64().unwrap() as usize;
+        let end = params["beforeOffset"].as_u64().unwrap_or(self.length);
+        let older = self.messages.iter().filter(|message| message["transcriptOrder"].as_u64().unwrap() < end);
+        let older: Vec<&Value> = older.collect();
+        let shown = &older[older.len().saturating_sub(limit)..];
+        json!({ "messages": shown, "hasMore": older.len() > shown.len(),
+            "beforeOffset": shown.first().map_or(json!(end), |message| message["transcriptOrder"].clone()) })
+    }
+
+    fn snapshot(&self, params: &Value) -> Value {
+        let mut page = self.tail(params);
+        page["type"] = json!("snapshot");
+        let after = &params["resumeAfter"];
+        let messages = page["messages"].as_array().unwrap().clone();
+        let held = messages.iter().position(|message| {
+            !after.is_null()
+                && message["id"] == after["id"]
+                && message["transcriptOrder"] == after["transcriptOrder"]
+                && message["timestamp"] == after["timestamp"]
+        });
+        if let Some(held) = held {
+            page["messages"] = json!(messages[held..]);
+            page["resumed"] = json!(true);
+        }
+        page
+    }
+}
+
+impl Chats {
+    fn transcript(&self, params: &Value) -> Option<(&String, &Transcript)> {
+        let (provider, transcript) = self.transcripts.get_key_value(params["sessionId"].as_str().unwrap())?;
+        let is_found = !transcript.is_named_differently || params["transcriptPath"] == Transcript::file(provider);
+        is_found.then_some((provider, transcript))
+    }
 }
 
 #[derive(Default)]
@@ -496,6 +558,10 @@ enum Subscribed {
         session: String,
         after: u64,
     },
+    Transcript {
+        params: Value,
+        seen: Option<(usize, usize)>,
+    },
     Terminal {
         pane_key: String,
         handle: String,
@@ -537,6 +603,20 @@ impl Subscribed {
                     }
                 }
                 return sent;
+            }
+            Subscribed::Transcript { params, seen } => {
+                let Some((_, transcript)) = chats.transcript(params) else { return Vec::new() };
+                let now = (transcript.pushed.len(), transcript.rewrites);
+                match seen.replace(now) {
+                    None => vec![transcript.snapshot(params)],
+                    Some((_, rewrites)) if rewrites != now.1 => {
+                        let mut page = transcript.tail(params);
+                        page["type"] = json!("replacement");
+                        vec![page]
+                    }
+                    Some((sent, _)) if sent < now.0 => vec![json!({ "type": "appended", "messages": transcript.pushed[sent..] })],
+                    Some(_) => Vec::new(),
+                }
             }
             Subscribed::Statuses(sent) => {
                 let removed: Vec<String> = sent.keys().filter(|id| !chats.summaries.contains_key(*id)).cloned().collect();
@@ -717,6 +797,107 @@ impl FakeOrca {
     pub fn typed_pieces(&self) -> Vec<String> {
         let sent = self.requests("terminal.send");
         sent.iter().map(|request| request["params"]["text"].as_str().unwrap().to_owned()).collect()
+    }
+
+    pub fn name_conversation(&self, pane_key: &str) {
+        self.change_chats(|chats| {
+            let row = chats.rows.iter().find(|row| row["paneKey"] == pane_key).unwrap();
+            let provider = format!("provider-{}", row["orcaSessionId"].as_str().unwrap());
+            let (tab, leaf) = pane_key.split_once(':').unwrap();
+            let shown = json!({ "type": "terminal", "id": tab, "parentTabId": tab, "leafId": leaf, "title": "終端機", "isActive": true,
+                "status": "ready", "terminal": "term_1",
+                "agentStatus": { "state": "working", "prompt": "", "updatedAt": 1_767_225_600_000_u64, "stateStartedAt": 1_767_225_600_000_u64,
+                    "stateHistory": [], "paneKey": pane_key, "agentType": row["agent"], "orcaSessionId": row["orcaSessionId"],
+                    "providerSession": { "key": "session_id", "id": provider, "transcriptPath": Transcript::file(&provider) } } });
+            chats.tabs.insert(pane_key.to_owned(), shown);
+        });
+    }
+
+    pub fn change_agent_status(&self, pane_key: &str, fields: Value) {
+        self.change_chats(|chats| merge(&mut chats.tabs.get_mut(pane_key).unwrap()["agentStatus"], fields));
+    }
+
+    pub fn duplicate_tab(&self, pane_key: &str) {
+        self.change_chats(|chats| {
+            let tab = chats.tabs[pane_key].clone();
+            chats.tabs.insert(format!("{pane_key}-copy"), tab);
+        });
+    }
+
+    pub fn write_transcript(&self, root: &str, message: Value) {
+        self.change_chats(|chats| chats.transcripts.entry(format!("provider-{root}")).or_default().append(message));
+    }
+
+    pub fn say_in_terminal(&self, root: &str, role: &str, text: &str) {
+        let number = self
+            .shared
+            .chats
+            .lock()
+            .unwrap()
+            .transcripts
+            .values()
+            .map(|known| known.messages.len())
+            .sum::<usize>();
+        self.write_transcript(
+            root,
+            json!({ "id": format!("message-{number}"), "role": role, "blocks": [{ "type": "text", "text": text }],
+                "timestamp": 1_767_225_600_000_u64 + number as u64, "source": "transcript" }),
+        );
+    }
+
+    pub fn rewind_transcript(&self, root: &str, kept: usize) {
+        self.change_chats(|chats| {
+            let transcript = chats.transcripts.get_mut(&format!("provider-{root}")).unwrap();
+            transcript.messages.truncate(kept);
+            transcript.rewrites += 1;
+        });
+    }
+
+    pub fn say_too_much_in_terminal(&self, root: &str, message: Value) {
+        self.change_chats(|chats| {
+            let transcript = chats.transcripts.get_mut(&format!("provider-{root}")).unwrap();
+            transcript.append(message);
+            let pushed = transcript.pushed.last_mut().unwrap();
+            pushed["role"] = json!("system");
+            pushed["blocks"] = json!([{ "type": "text", "text": "This part of the chat was too large to show.", "presentation": "history-item-too-large" }]);
+        });
+    }
+
+    pub fn revise_in_terminal(&self, root: &str, index: usize, text: &str) {
+        self.change_chats(|chats| {
+            let transcript = chats.transcripts.get_mut(&format!("provider-{root}")).unwrap();
+            transcript.messages[index]["blocks"][0]["text"] = json!(text);
+            transcript.pushed.push(transcript.messages[index].clone());
+        });
+    }
+
+    pub fn rename_transcript(&self, root: &str) {
+        self.change_chats(|chats| chats.transcripts.get_mut(&format!("provider-{root}")).unwrap().is_named_differently = true);
+    }
+
+    pub fn clear_terminal(&self, pane_key: &str, root: &str) {
+        self.change_chats(|chats| {
+            let row = chats.rows.iter_mut().find(|row| row["paneKey"] == pane_key).unwrap();
+            row["orcaSessionId"] = json!(root);
+        });
+        self.name_conversation(pane_key);
+    }
+
+    pub fn close_terminal(&self, pane_key: &str) {
+        self.change_chats(|chats| {
+            chats.rows.retain(|row| row["paneKey"] != pane_key);
+            chats.tabs.remove(pane_key);
+        });
+    }
+
+    pub fn transcript_viewers(&self) -> usize {
+        let count = |method: &str| {
+            self.requests(method)
+                .iter()
+                .filter(|request| request["params"]["subscriptionId"] != "purrdr-probe")
+                .count()
+        };
+        count("nativeChat.subscribe") - count("nativeChat.unsubscribe")
     }
 
     fn change_terminal(&self, pane_key: &str, change: impl FnOnce(&mut Terminal)) {
@@ -1001,6 +1182,32 @@ fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptio
         }
         "status.get" => Ok(shared.status.lock().unwrap().clone()),
         "agent.list" => Ok(json!({ "agents": chats.rows, "truncated": false })),
+        "session.tabs.listAll" => {
+            let tabs: Vec<&Value> = chats.tabs.values().collect();
+            Ok(json!({ "snapshots": [{ "worktree": "seed-list", "publicationEpoch": "e", "snapshotVersion": 1, "tabs": tabs }] }))
+        }
+        "nativeChat.readSession" => Ok(match chats.transcript(params) {
+            Some((_, transcript)) => transcript.tail(params),
+            None => json!({ "error": "Orca can't find this transcript.", "notFound": true }),
+        }),
+        "nativeChat.subscribe" => {
+            assert!(params["subscriptionId"].is_string(), "{params}");
+            let mut subscribed = Subscribed::Transcript {
+                params: params.clone(),
+                seen: None,
+            };
+            let first = subscribed.news(&chats).pop();
+            subscriptions.insert(id, subscribed);
+            Ok(match first {
+                Some(Sent::Event(snapshot)) => snapshot,
+                _ => json!({ "type": "snapshot", "messages": [], "hasMore": false, "pending": true }),
+            })
+        }
+        "nativeChat.unsubscribe" => {
+            subscriptions
+                .retain(|_, subscribed| !matches!(subscribed, Subscribed::Transcript { params: own, .. } if own["subscriptionId"] == params["subscriptionId"]));
+            Ok(json!({ "unsubscribed": true }))
+        }
         "agentSession.subscribeStatus" => {
             subscriptions.insert(id, Subscribed::Statuses(chats.summaries.clone()));
             Ok(json!({ "type": "snapshot", "sessions": chats.summaries.values().collect::<Vec<_>>() }))

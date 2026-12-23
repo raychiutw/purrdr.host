@@ -593,3 +593,40 @@ async fn two_actions_in_one_terminal_never_interleave() {
     assert_eq!(typed.len(), 4);
     assert_eq!((typed[1].as_str(), typed[3].as_str()), ("\r", "\r"), "{typed:?}");
 }
+
+#[tokio::test]
+async fn one_terminal_agent_can_be_read_answered_messaged_and_stopped() {
+    let orca = orca_with("claude", &stop_screen("main-running")).await;
+    orca.name_conversation(PANE_KEY);
+    orca.say_in_terminal(SESSION, "user", "整理專案");
+    orca.react(PANE_KEY, "\u{1b}", &composer(""));
+    orca.react(PANE_KEY, "\u{1b}[200~go on\u{1b}[201~", &composer("\u{1b}[0mgo on"));
+    orca.react(PANE_KEY, "\r", &composer(""));
+    orca.react(PANE_KEY, "4", &composer(""));
+    let (_service, mut client) = app(&orca).await;
+    let everything = json!(["read", "terminal", "send", "stop", "answer"]);
+    let agent = agent_until(&mut client, |agent| agent["capabilities"] == everything).await;
+
+    assert_eq!(stop(&mut client).await["outcome"], "stopped");
+    assert_eq!(send(&mut client, "go on").await["outcome"], "accepted");
+    orca.show(PANE_KEY, &claude_approval());
+    orca.change_row(SESSION, json!({"state": "waiting"}));
+    let asked = asked(&mut client).await;
+    let blocked = agent_until(&mut client, |agent| agent["status"] == "blocked").await;
+    assert_eq!(blocked["capabilities"], everything);
+    assert_eq!(request(&mut client, choose(&asked, 3)).await["outcome"], "delivered");
+    let open = json!({"type": "conversation.open", "request_id": "open", "stream_id": "conversation", "conversation": agent["conversation"], "limit": 50});
+    let opened = request(&mut client, open).await;
+
+    assert!(opened.to_string().contains("整理專案"), "{opened}");
+}
+
+#[tokio::test]
+async fn a_conversation_stays_readable_when_the_menu_is_left_to_orca() {
+    let orca = asking("claude", &case("claude-real-2.1.356-multi-select")).await;
+    orca.name_conversation(PANE_KEY);
+    let (_service, mut client) = app(&orca).await;
+
+    let left_to_orca = json!(["read", "terminal", "send", "stop"]);
+    agent_until(&mut client, |agent| agent["status"] == "blocked" && agent["capabilities"] == left_to_orca).await;
+}

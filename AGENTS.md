@@ -90,6 +90,13 @@ cargo run -p protocol-codegen        # 改了 protocol/host-service.schema.json 
   - 請求的 `key` 每次出現都不同,`revision` 由畫面內容算出:同樣的核准再問一次是新的請求。
   - 送訊息只在 `claude_composer` 讀得出、而且是空的輸入框時打字,看到輸入框裡只有這則訊息才按 Enter。`!` 開頭與控制字元不打(會變成 shell 指令或按鍵)。
   - 同一個終端機的動作經 `Turns` 一個接一個做;主機回答時監看不判讀。
+- 終端機 Agent 的對話(`orca/terminal_conversation.rs`、`orca/native_messages.rs`,#453)的規則:
+  - 用 `nativeChat.*`,不用 `agent.read`(最多 50 則、每段 1200 字、沒有游標與工具內容),也不退回它。只依 1.4.319 原始碼實作,沒有錄製佐證。
+  - 對應只在 `Chats::set_tabs`:分頁的 `agentStatus` 要 `paneKey` 與 `orcaSessionId` 都和清單相符,而且兩邊都只有一列用這個識別碼;其他情形一律不宣告 `read`。`READABLE_AGENTS` 是 Orca 讀得了的 Agent。
+  - 每次讀、重讀與開始訂閱前都重做一次對應(`locate`),不用快取的識別碼。清單只在這次沒問到時沿用上次的對應。
+  - Orca 沒有對應的能力旗標。每條連線先以不存在的訂閱呼叫一次 `nativeChat.unsubscribe`(沒有副作用),回 `method_not_found` 或 `forbidden` 就整條連線不宣告 `read`;之後讀取被這樣拒絕也一樣。
+  - `transcriptPath` 只在用識別碼回 `notFound` 時才帶,而且只帶 Orca 這次給的值。app 給的值只有翻頁位置(解析成整數)會傳給 Orca。
+  - 訂閱一定帶自己的 `subscriptionId`:不帶時取消訂閱會停掉這條連線的全部訂閱。
 - **實機驗證**:Orca 用獨立的 `HOME` 與 `ORCA_USER_DATA_PATH`,`orca serve --bind 127.0.0.1 --port <空的埠>`,連結用 `orca pair --mobile --address 127.0.0.1`。
 
 ## 協定訊息的特性(`message_traits`,raychiutw/purrdr.host#444)

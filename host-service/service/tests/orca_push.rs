@@ -158,3 +158,25 @@ async fn a_terminal_agent_is_pushed_without_a_preview_and_honours_the_same_mutes
         [json!({"workspace": "seed-list", "status": "blocked", "pane": "orca:terminal:1b1bd240d639ca8ec48f39207f4a47da", "tab": "codex"})]
     );
 }
+
+#[tokio::test]
+async fn a_readable_terminal_agent_is_pushed_with_its_last_reply_when_the_device_wants_previews() {
+    let pane_key = "5b0c6f7e-1d2a-4c3b-8e4f-a0b1c2d3e4f5:00000000-0000-4000-8000-0000000000cc";
+    let is = |list: &Value, status: &str| {
+        let mut agents = list["agents"].as_array().unwrap().iter();
+        agents.any(|agent| agent["pane_id"] == "orca:terminal:1b1bd240d639ca8ec48f39207f4a47da" && agent["status"] == status)
+    };
+    let setup = Setup::start(LONG, |orca| {
+        orca.open_terminal(pane_key, "root-t");
+        orca.name_conversation(pane_key);
+    })
+    .await;
+    setup.reaches("工作中", |list| is(list, "working")).await;
+    setup.orca.say_in_terminal("root-t", "user", "請修好測試");
+    setup.orca.say_in_terminal("root-t", "assistant", "測試修好了");
+
+    setup.orca.change_row("root-t", json!({"state": "done"}));
+    setup.reaches("完成", |list| is(list, "done")).await;
+
+    assert_eq!(setup.pushes(1).await[0]["preview"], "測試修好了");
+}

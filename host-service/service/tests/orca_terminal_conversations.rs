@@ -1,0 +1,415 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::support::fake_orca::FakeOrca;
+use crate::support::{TestClient, TestHostService, start_service_paired_with_orca, unique_socket};
+
+static NEXT_STREAM: AtomicUsize = AtomicUsize::new(0);
+const PANE_KEY: &str = "5b0c6f7e-1d2a-4c3b-8e4f-a0b1c2d3e4f5:00000000-0000-4000-8000-0000000000cc";
+const PANE: &str = "orca:terminal:1b1bd240d639ca8ec48f39207f4a47da";
+const ROOT: &str = "root-t";
+
+async fn orca_with_a_named_terminal() -> FakeOrca {
+    let orca = FakeOrca::start().await;
+    orca.open_terminal(PANE_KEY, ROOT);
+    orca.name_conversation(PANE_KEY);
+    orca
+}
+
+async fn app(orca: &FakeOrca) -> (TestHostService, TestClient) {
+    let service = start_service_paired_with_orca(unique_socket(), orca, None, None).await;
+    let mut client = TestClient::connect(&service).await;
+    let hello = json!({"type": "hello", "request_id": "hello", "protocol_version": 1, "app_version": "0.63.0",
+        "accepts_agent_sources": true, "accepts_herdr_state": true});
+    assert_eq!(client.request(hello).await["type"], "welcome");
+    agent_until(&mut client, |agent| can(agent, "terminal")).await;
+    (service, client)
+}
+
+async fn agent_until(client: &mut TestClient, condition: impl Fn(&Value) -> bool) -> Value {
+    let mut agent = Value::Null;
+    for _ in 0..1500 {
+        let list = client.request(json!({"type": "agents.list", "request_id": "list"})).await;
+        let mut agents = list["agents"].as_array().into_iter().flatten();
+        agent = agents.find(|agent| agent["pane_id"] == PANE).cloned().unwrap_or_default();
+        if condition(&agent) {
+            return agent;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("終端機 Agent 沒有變成預期的樣子:{agent}");
+}
+
+fn can(agent: &Value, capability: &str) -> bool {
+    agent["capabilities"].as_array().is_some_and(|known| known.contains(&json!(capability)))
+}
+
+async fn reference(client: &mut TestClient) -> String {
+    let agent = agent_until(client, |agent| can(agent, "read")).await;
+    agent["conversation"].as_str().unwrap().to_owned()
+}
+
+async fn ask_to_open(client: &mut TestClient, conversation: &str, cursor: Option<&Value>) -> Value {
+    let stream = format!("stream-{}", NEXT_STREAM.fetch_add(1, Ordering::Relaxed));
+    let mut request = json!({"type": "conversation.open", "request_id": "open", "stream_id": stream, "conversation": conversation, "limit": 50});
+    if let Some(cursor) = cursor {
+        request["cursor"] = cursor.clone();
+    }
+    client.request(request).await
+}
+
+async fn open(client: &mut TestClient, cursor: Option<&Value>) -> Value {
+    let conversation = reference(client).await;
+    let opened = ask_to_open(client, &conversation, cursor).await;
+    assert_eq!(opened["type"], "conversation.open.result", "{opened}");
+    opened["page"].clone()
+}
+
+async fn update(client: &mut TestClient) -> Value {
+    let update = client.receive().await;
+    assert_eq!(update["type"], "conversation.update", "{update}");
+    update["page"].clone()
+}
+
+fn messages(page: &Value) -> Vec<Value> {
+    let messages = page["messages"].as_array().unwrap_or_else(|| panic!("{page}"));
+    messages.iter().map(|text| serde_json::from_str(text.as_str().unwrap()).unwrap()).collect()
+}
+
+fn texts(page: &Value) -> Vec<String> {
+    let text = |message: &Value| message["parts"][0]["text"].as_str().unwrap().to_owned();
+    messages(page).iter().map(text).collect()
+}
+
+async fn wait_until(condition: impl Fn() -> bool, what: &str) {
+    for _ in 0..1000 {
+        if condition() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("一直沒有{what}");
+}
+
+#[tokio::test]
+async fn a_terminal_conversation_shows_its_tools_thoughts_and_long_replies_in_full() {
+    let orca = orca_with_a_named_terminal().await;
+    let secret = format!("ghp_{}", "a1B2".repeat(9));
+    let long = "長".repeat(5_000);
+    let say = |id: &str, role: &str, blocks: Value| {
+        orca.write_transcript(
+            ROOT,
+            json!({"id": id, "role": role, "blocks": blocks, "timestamp": 1_767_225_600_000_u64, "source": "transcript"}),
+        );
+    };
+    say(
+        "1",
+        "user",
+        json!([{"type": "text", "text": "看這張圖"}, {"type": "image-ref", "path": "/tmp/a.png"}]),
+    );
+    say("2", "reasoning", json!([{"type": "text", "text": "先想一下"}]));
+    say(
+        "3",
+        "assistant",
+        json!([{"type": "tool-call", "name": "Bash", "callId": "c1", "input": {"command": "touch seeds.txt"}}]),
+    );
+    say(
+        "4",
+        "tool",
+        json!([{"type": "tool-result", "callId": "c1", "output": format!("權杖 {secret}"), "isError": true}]),
+    );
+    say(
+        "5",
+        "assistant",
+        json!([{"type": "tool-call", "name": "shell", "callId": "c2", "input": "{\"command\":\"ls\"}"}]),
+    );
+    say(
+        "6",
+        "assistant",
+        json!([{"type": "tool-call", "name": "apply_patch", "input": "*** Begin Patch"}]),
+    );
+    say(
+        "7",
+        "system",
+        json!([{"type": "text", "text": "<task-notification>", "presentation": "provider-turn-start"}]),
+    );
+    say("8", "system", json!([{"type": "text", "text": "Conversation interrupted"}]));
+    say("9", "assistant", json!([{"type": "text", "text": long}]));
+    let (_service, mut client) = app(&orca).await;
+
+    let page = open(&mut client, None).await;
+
+    assert!(!page.to_string().contains(&secret), "{page}");
+    let messages = messages(&page);
+    let ids: Vec<&str> = messages.iter().map(|message| message["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["1", "2", "3", "4", "5", "6", "8", "9"]);
+    assert_eq!(messages[0]["date"], "2026-01-01T00:00:00.000Z");
+    let parts = |index: usize| &messages[index]["parts"];
+    assert_eq!(*parts(0), json!([{"type": "text", "text": "看這張圖"}, {"type": "images", "count": 1}]));
+    assert_eq!(*parts(1), json!([{"type": "thinking", "text": "先想一下"}]));
+    let call = json!([{"type": "toolCall", "id": "c1", "name": "Bash", "displayName": "Bash", "input": "touch seeds.txt"}]);
+    assert_eq!(*parts(2), call);
+    assert_eq!(
+        *parts(3),
+        json!([{"type": "toolResult", "callId": "c1", "text": "權杖 [REDACTED]", "isError": true}])
+    );
+    assert_eq!(parts(4)[0]["input"], "ls");
+    assert_eq!(parts(5)[0]["input"], "*** Begin Patch");
+    assert_eq!(*parts(6), json!([{"type": "interruption", "kind": "stopped"}]));
+    assert_eq!(*parts(7), json!([{"type": "text", "text": long}]));
+    let roles: Vec<&str> = messages.iter().map(|message| message["role"].as_str().unwrap()).collect();
+    assert_eq!(
+        roles,
+        ["user", "assistant", "assistant", "user", "assistant", "assistant", "system", "assistant"]
+    );
+}
+
+#[tokio::test]
+async fn clearing_a_terminal_ends_the_open_conversation_and_points_to_the_new_one() {
+    let orca = orca_with_a_named_terminal().await;
+    orca.say_in_terminal(ROOT, "user", "清掉前");
+    let (_service, mut client) = app(&orca).await;
+    let before = reference(&mut client).await;
+    open(&mut client, None).await;
+
+    orca.say_in_terminal("root-new", "user", "清掉後");
+    orca.clear_terminal(PANE_KEY, "root-new");
+    assert_eq!(client.receive().await["ended"], "replaced");
+
+    agent_until(&mut client, |agent| {
+        agent["conversation"].is_string() && agent["conversation"] != before.as_str()
+    })
+    .await;
+    let refused = ask_to_open(&mut client, &before, None).await;
+    assert_eq!(refused["code"], "transcript_not_allowed", "{refused}");
+    assert_eq!(texts(&open(&mut client, None).await), ["清掉後"]);
+}
+
+#[tokio::test]
+async fn a_read_right_after_clearing_never_shows_the_old_conversation() {
+    let orca = orca_with_a_named_terminal().await;
+    orca.say_in_terminal(ROOT, "user", "清掉前");
+    let (_service, mut client) = app(&orca).await;
+    let before = reference(&mut client).await;
+
+    orca.clear_terminal(PANE_KEY, "root-new");
+    let refused = ask_to_open(&mut client, &before, None).await;
+
+    assert_eq!(refused["code"], "transcript_not_allowed", "{refused}");
+    assert_eq!(orca.requests("nativeChat.readSession").len(), 0);
+}
+
+#[tokio::test]
+async fn an_agent_that_cannot_be_matched_to_one_conversation_offers_only_its_terminal() {
+    let copy = PANE_KEY.replace("cc", "dd");
+    type Prepare = Box<dyn Fn(&FakeOrca)>;
+    let status = |fields: Value| -> Prepare { Box::new(move |orca| orca.change_agent_status(PANE_KEY, fields.clone())) };
+    let cases: [(&str, Prepare); 10] = [
+        ("清單沒有識別碼", Box::new(|orca| orca.change_row(ROOT, json!({"orcaSessionId": ""})))),
+        ("清單有兩列同一個識別碼", Box::new(move |orca| orca.open_terminal(&copy, ROOT))),
+        ("分頁有兩列相符", Box::new(|orca| orca.duplicate_tab(PANE_KEY))),
+        ("分頁還沒有識別碼", status(json!({"orcaSessionId": null}))),
+        ("分頁是另一段對話", status(json!({"orcaSessionId": "root-x"}))),
+        ("分頁是另一個 Pane", status(json!({"paneKey": "tab:leaf"}))),
+        ("Agent 還沒回報自己的識別碼", status(json!({"providerSession": null}))),
+        ("識別碼是空的", status(json!({"providerSession": {"key": "session_id", "id": ""}}))),
+        ("兩邊說的 Agent 不同", status(json!({"agentType": "claude"}))),
+        ("Orca 讀不了這種 Agent", {
+            let change = status(json!({"agentType": "aider"}));
+            Box::new(move |orca| {
+                orca.change_row(ROOT, json!({"agent": "aider"}));
+                change(orca);
+            })
+        }),
+    ];
+
+    for (what, prepare) in cases {
+        let orca = orca_with_a_named_terminal().await;
+        orca.say_in_terminal(ROOT, "user", "一");
+        prepare(&orca);
+        let (_service, mut client) = app(&orca).await;
+
+        let agent = agent_until(&mut client, |_| true).await;
+
+        assert!(can(&agent, "terminal") && !can(&agent, "read"), "{what}");
+        assert_eq!(agent["conversation"], Value::Null, "{what}");
+    }
+}
+
+#[tokio::test]
+async fn an_open_conversation_ends_when_another_agent_claims_the_same_one() {
+    let orca = orca_with_a_named_terminal().await;
+    orca.say_in_terminal(ROOT, "user", "一");
+    let (_service, mut client) = app(&orca).await;
+    open(&mut client, None).await;
+
+    orca.open_terminal(&PANE_KEY.replace("cc", "dd"), ROOT);
+
+    assert_eq!(client.receive().await["ended"], "unreadable");
+    agent_until(&mut client, |agent| can(agent, "terminal") && !can(agent, "read")).await;
+}
+
+#[tokio::test]
+async fn an_orca_that_does_not_offer_transcripts_still_offers_the_terminal() {
+    for method in ["nativeChat.unsubscribe", "session.tabs.listAll"] {
+        let orca = orca_with_a_named_terminal().await;
+        orca.say_in_terminal(ROOT, "user", "一");
+        orca.refuse(Some(method));
+        let (_service, mut client) = app(&orca).await;
+
+        let agent = agent_until(&mut client, |_| true).await;
+
+        assert!(can(&agent, "terminal") && !can(&agent, "read"), "{method}");
+    }
+}
+
+#[tokio::test]
+async fn a_refused_read_withdraws_reading_without_a_clipped_substitute() {
+    let orca = orca_with_a_named_terminal().await;
+    orca.say_in_terminal(ROOT, "user", "一");
+    let (_service, mut client) = app(&orca).await;
+    let conversation = reference(&mut client).await;
+    orca.refuse(Some("nativeChat.readSession"));
+
+    let refused = ask_to_open(&mut client, &conversation, None).await;
+
+    assert_eq!(refused["type"], "error", "{refused}");
+    agent_until(&mut client, |agent| can(agent, "terminal") && !can(agent, "read")).await;
+    assert_eq!(orca.requests("agent.read").len(), 0);
+}
+
+#[tokio::test]
+async fn a_conversation_opened_before_its_first_message_shows_it_when_it_is_written() {
+    let orca = orca_with_a_named_terminal().await;
+    let (_service, mut client) = app(&orca).await;
+    let opened = open(&mut client, None).await;
+    assert_eq!(texts(&opened), Vec::<String>::new());
+
+    orca.say_in_terminal(ROOT, "user", "第一句");
+    let first = update(&mut client).await;
+    orca.say_in_terminal(ROOT, "assistant", "晚到的回覆");
+    let second = update(&mut client).await;
+
+    assert_eq!((texts(&first), texts(&second)), (vec!["第一句".to_owned()], vec!["晚到的回覆".to_owned()]));
+    let resumed = open(&mut client, Some(&first["cursor"])).await;
+    assert_eq!((resumed["reset"].as_bool(), texts(&resumed)), (Some(false), vec!["晚到的回覆".to_owned()]));
+}
+
+#[tokio::test]
+async fn a_rewritten_transcript_starts_over() {
+    let orca = orca_with_a_named_terminal().await;
+    for text in ["一", "二", "三"] {
+        orca.say_in_terminal(ROOT, "user", text);
+    }
+    let (_service, mut client) = app(&orca).await;
+    let opened = open(&mut client, None).await;
+    wait_until(|| orca.transcript_viewers() == 1, "開始追蹤").await;
+
+    orca.rewind_transcript(ROOT, 1);
+    let restarted = update(&mut client).await;
+    assert_eq!((restarted["reset"].as_bool(), texts(&restarted)), (Some(true), vec!["一".to_owned()]));
+
+    let resumed = open(&mut client, Some(&opened["cursor"])).await;
+    assert_eq!((resumed["reset"].as_bool(), texts(&resumed)), (Some(true), vec!["一".to_owned()]));
+}
+
+#[tokio::test]
+async fn the_path_is_given_only_when_the_id_finds_nothing_and_is_the_one_orca_gave() {
+    let orca = orca_with_a_named_terminal().await;
+    orca.say_in_terminal(ROOT, "user", "一");
+    let (_service, mut client) = app(&orca).await;
+    open(&mut client, None).await;
+    wait_until(|| orca.transcript_viewers() == 1, "開始追蹤").await;
+    let paths = |orca: &FakeOrca| -> Vec<Value> {
+        let requests = orca.requests("nativeChat.readSession").into_iter().chain(orca.requests("nativeChat.subscribe"));
+        requests.map(|request| request["params"]["transcriptPath"].clone()).collect()
+    };
+    assert_eq!(paths(&orca), [Value::Null, Value::Null]);
+
+    let orca = orca_with_a_named_terminal().await;
+    orca.say_in_terminal(ROOT, "user", "一");
+    orca.rename_transcript(ROOT);
+    let (_service, mut client) = app(&orca).await;
+    assert_eq!(texts(&open(&mut client, None).await), ["一"]);
+    orca.say_in_terminal(ROOT, "assistant", "二");
+    assert_eq!(texts(&update(&mut client).await), ["二"]);
+    let path = json!("/Users/demo/.claude/projects/seed-list/provider-root-t.jsonl");
+    assert_eq!(paths(&orca), [Value::Null, path.clone(), path]);
+}
+
+#[tokio::test]
+async fn nothing_is_followed_unless_a_conversation_is_open() {
+    let orca = orca_with_a_named_terminal().await;
+    orca.say_in_terminal(ROOT, "user", "一");
+    let (_service, mut client) = app(&orca).await;
+    reference(&mut client).await;
+    assert_eq!(orca.requests("nativeChat.subscribe").len(), 0);
+
+    open(&mut client, None).await;
+    wait_until(|| orca.transcript_viewers() == 1, "開始追蹤").await;
+    drop(client);
+
+    wait_until(|| orca.transcript_viewers() == 0, "停止追蹤").await;
+}
+
+#[tokio::test]
+async fn the_same_conversation_is_read_again_after_orca_restarts() {
+    let mut orca = orca_with_a_named_terminal().await;
+    orca.say_in_terminal(ROOT, "user", "重啟前");
+    let (_service, mut client) = app(&orca).await;
+    let opened = open(&mut client, None).await;
+
+    orca.stop().await;
+    assert_eq!(client.receive().await["ended"], "unreadable");
+    orca.say_in_terminal(ROOT, "assistant", "重啟後");
+    orca.renew_handle(PANE_KEY, "term_2");
+    orca.listen().await;
+
+    let resumed = open(&mut client, Some(&opened["cursor"])).await;
+    assert_eq!((resumed["reset"].as_bool(), texts(&resumed)), (Some(false), vec!["重啟後".to_owned()]));
+}
+
+#[tokio::test]
+async fn a_message_too_large_to_push_is_read_again_in_full() {
+    let orca = orca_with_a_named_terminal().await;
+    orca.say_in_terminal(ROOT, "user", "一");
+    let (_service, mut client) = app(&orca).await;
+    open(&mut client, None).await;
+    wait_until(|| orca.transcript_viewers() == 1, "開始追蹤").await;
+
+    let large = json!({"id": "large", "role": "assistant", "blocks": [{"type": "text", "text": "很長的回覆"}], "timestamp": null, "source": "transcript"});
+    orca.say_too_much_in_terminal(ROOT, large);
+    let restarted = update(&mut client).await;
+    orca.say_in_terminal(ROOT, "user", "下一句");
+    let next = update(&mut client).await;
+
+    assert_eq!(
+        (restarted["reset"].as_bool(), texts(&restarted)),
+        (Some(true), vec!["一".to_owned(), "很長的回覆".to_owned()])
+    );
+    assert_eq!((next["reset"].as_bool(), texts(&next)), (Some(false), vec!["下一句".to_owned()]));
+}
+
+#[tokio::test]
+async fn a_row_that_can_still_change_is_sent_again_under_the_same_id() {
+    let orca = orca_with_a_named_terminal().await;
+    let row = |id: &str, offset: u64, text: &str| json!({"id": id, "role": "assistant", "blocks": [{"type": "text", "text": text}], "timestamp": 1, "source": "transcript", "transcriptOffset": offset});
+    orca.write_transcript(ROOT, row("a", 1, "寫好了"));
+    orca.write_transcript(ROOT, row("b", 2, "寫到一半"));
+    let (_service, mut client) = app(&orca).await;
+    let opened = open(&mut client, None).await;
+    wait_until(|| orca.transcript_viewers() == 1, "開始追蹤").await;
+
+    orca.revise_in_terminal(ROOT, 0, "寫好了");
+    orca.revise_in_terminal(ROOT, 1, "寫完了");
+    let changed = update(&mut client).await;
+    assert_eq!((messages(&changed)[0]["id"].as_str(), texts(&changed)), (Some("b"), vec!["寫完了".to_owned()]));
+
+    let resumed = open(&mut client, Some(&opened["cursor"])).await;
+    assert_eq!(
+        (resumed["reset"].as_bool(), texts(&resumed)),
+        (Some(true), vec!["寫好了".to_owned(), "寫完了".to_owned()])
+    );
+}

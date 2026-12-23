@@ -58,6 +58,7 @@
 - **接縫放在對話紀錄檔**:有些來源只能經它的 API 讀,沒有檔案。
 - **`read` 只回一頁,更新併進 `watch`**:每個來源得隨時訂閱所有對話的內容。更新跟著 `read` 回傳,訂閱只在對話開著時存在,drop 就停。
 - **把來源自己的識別碼或路徑給 app**:app 可以拿猜到的值要求讀取。
+- **用 `agent.read` 讀 Orca 終端機 Agent 的對話**(raychiutw/purrdr.host#439 原本的建議):Orca 1.4.319 對終端機最多給最近 50 則、每段文字截到 1200 字,沒有游標、訊息識別碼、時間、工具內容與推送,做不到完整對話與不漏不重的更新。`nativeChat.*` 不能用時也不退回它,免得把截斷的內容當成完整對話。
 - **先放空的 `act`、`terminals`**:沒有呼叫者就無法驗證形狀。
 - **為終端機另開一組協定訊息**:既有的終端機訊息已經夠用,只有送文字與按鍵的結果多一個 `outcome`。
 
@@ -72,6 +73,7 @@
 - 終端機 Agent 的核准、提問、送訊息與停止由主機讀畫面、送按鍵,判讀與 herdr 共用(`agent_pane::Pane`、`screen_prompt`、`screen_answer`、`agent_stop`)。只有判讀得出的 Agent 才宣告:`send` 與 `stop` 是 Claude Code,`answer` 是 Claude Code、Codex、Antigravity。
 - 主機只在終端機 Agent 是 `blocked` 時以唯讀方式訂閱它的畫面,最多同時 16 個,不再等人就放開。因此請求最慢約 5 秒才出現。
 - 畫面只看得出選單不在了,看不出是誰答的:在電腦上先回答的請求是 `Gone`,不是 `AnsweredElsewhere`。
+- 終端機 Agent 的對話以 `nativeChat.readSession`、`nativeChat.subscribe` 讀,這是 Orca 手機 app 用的同一組方法,有翻頁、穩定的訊息識別碼與推送。它要的是 Agent 自己的識別碼,主機從 `session.tabs.listAll` 找 `paneKey` 與清單上目前的 `orcaSessionId` 都相符的唯一一列取得;對不上、有歧義或 Orca 不給讀,就不宣告 `read`。這組方法只依 Orca 1.4.319 的原始碼實作,還沒有對真的 Orca 測過。
 - 唯讀裝置在看 Orca 終端機時,Orca 會把它當成會回答終端機查詢的檢視者;那個終端機在桌面上沒有顯示時,程式送出的查詢(例如問游標位置)可能沒有人回答。
 - app 重連後要重新讀清單取得新的參照。
-- 其他來源的 Agent 能做什麼看它的 `capabilities`。其他來源的事件還不會推播。
+- 其他來源的 Agent 能做什麼看它的 `capabilities`。「需要你」與「完成」會推播,規則和 herdr 的 Agent 相同,見 `source_attention.rs`。
