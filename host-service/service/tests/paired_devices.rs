@@ -268,7 +268,8 @@ async fn welcome_announces_the_device_revoke_self_feature() {
     assert!(welcome["features"].as_array().unwrap().contains(&json!("device_revoke_self")), "{welcome}");
 }
 
-#[tokio::test]
+// 暫停的 tokio 時鐘:期限是虛擬時間,與機器快慢無關。
+#[tokio::test(start_paused = true)]
 async fn a_self_revoked_connection_is_dropped_even_if_the_app_keeps_sending_frames() {
     let herdr = herdr().await;
     let heartbeat = Heartbeat {
@@ -278,8 +279,11 @@ async fn a_self_revoked_connection_is_dropped_even_if_the_app_keeps_sending_fram
     };
     let service = start_service_with_heartbeat(herdr.socket.clone(), heartbeat).await;
     let phone = service.pair_device("臨時配對的手機", false);
-    let mut client = connected(&service, &phone.device_token).await;
+    let mut client = TestClient::connect_with_token_in_process(&service, &phone.device_token).await;
+    client.request(hello("r1")).await;
     client.send(json!({"type": "device.revoke_self", "request_id": "r2"})).await;
+
+    let revoked_at = tokio::time::Instant::now();
 
     // 只送 ping、不讀取：不回 close，也讓閒置計時不斷重設。
     let dropped = async {
@@ -288,4 +292,8 @@ async fn a_self_revoked_connection_is_dropped_even_if_the_app_keeps_sending_fram
         }
     };
     tokio::time::timeout(HANG_LIMIT, dropped).await.expect("app 一直送 frame 也要在期限後被丟掉");
+
+    // 等 app 回 close 的期限是 5 秒:到期前不丟,到期就丟。
+    let after = revoked_at.elapsed();
+    assert!(after >= Duration::from_secs(5) && after < Duration::from_secs(10), "{after:?}");
 }
