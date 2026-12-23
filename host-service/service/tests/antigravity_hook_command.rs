@@ -7,6 +7,7 @@
 
 use crate::support;
 use crate::support::HANG_LIMIT;
+use purrdr_host_service::claude_hook;
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -379,4 +380,13 @@ async fn a_service_that_goes_away_while_the_hook_waits_lets_go_quietly() {
 
     assert_no_decision(&run);
     closing.join().unwrap();
+}
+
+/// 等回答的請求只限制連線時間(3 秒),不限制整個請求。hook 是另一個程序,注入不了時鐘,所以驗它實際採用的設定。
+#[test]
+fn the_hook_gives_up_connecting_after_three_seconds_and_then_waits_for_the_answer() {
+    let timeouts = claude_hook::http_agent(true).config().timeouts();
+
+    assert_eq!(timeouts.connect, Some(std::time::Duration::from_secs(3)));
+    assert_eq!(timeouts.global, None);
 }
