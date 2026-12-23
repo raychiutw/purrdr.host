@@ -66,6 +66,13 @@ cargo run -p protocol-codegen        # 改了 protocol/host-service.schema.json 
 - 配對失效與版本不相容每 5 分鐘才重試:Orca 會統計連續被拒的登入。
 - **實機驗證**:Orca 用獨立的 `HOME` 與 `ORCA_USER_DATA_PATH`,`orca serve --bind 127.0.0.1 --port <空的埠>`,連結用 `orca pair --mobile --address 127.0.0.1`。
 
+## 協定訊息的特性(`message_traits`,raychiutw/purrdr.host#444)
+
+- 每種 app 訊息的特性只在 `MessageTraits::of` 宣告,漏掉訊息或任何一項都編譯不過;`connection.rs` 不另外列訊息清單判斷。寫入類只看 schema 的 `x-write`。
+- `WithoutHerdr`:`Unavailable` 是 herdr 連不上或跑不起來時會回 `herdr_unavailable`;其他(用不到 herdr、自己降級、回別的錯誤碼、沒有回應)都是 `Handled`。宣告 `Handled` 卻回 `herdr_unavailable` 時,debug 版會失敗。
+- `WriteAudit::RefusedOnly`:收到時只記被唯讀拒絕的,允許的由處理端記。
+- `message_traits/baseline.json` 是集中宣告前錄下的特性。新訊息不必加;刻意改變既有訊息的特性時才一起改。
+
 ## Agent 整合(herdr integration,raychiutw/purrdr.host#169)
 
 沒有裝 herdr 的 Agent 整合時 herdr 不會回報 `agent_session`，app 的聊天讀不到對話。主機服務以 `agent_integration.status`／`install`／`restore` 代使用者查詢、安裝、還原(對應 `herdr integration status|install|uninstall <target>`，不帶 `--session`，與 herdr 伺服器無關)。`install`／`restore` 標 x-write，唯讀裝置被拒;`status` 唯讀。agent 只接受 `claude`、`codex`、`grok`、`agy`、`pi`、`omp`(`agy` 對 herdr 的 `antigravity-cli`)，其他回 `invalid_message`，不會把 app 給的字串交給子行程。
