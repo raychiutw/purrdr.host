@@ -499,6 +499,7 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
     let audit = AuditLog::new(&config.state_directory);
     let devices = DeviceStore::new(&config.state_directory);
     let approvals = device_approval::ApprovalHub::new(devices.clone(), audit.clone(), config.approval_push, config.transcripts.home.clone());
+    approvals.withdraw_interrupted().await;
     let approval_sweeper = approvals.spawn_sweeper();
     let login_shells = login_shell::LoginShells::start(config.login_shell, audit.clone(), config.transcripts.home.clone(), config.work_signal.clone());
     {

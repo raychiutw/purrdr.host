@@ -33,7 +33,7 @@ pub use purrdr_relay_wire::negotiation::*;
 
 use super::frame::{Frame, FrameDecoder, encode};
 use super::pairing_wire::{FailureReason, PairingRequest, PairingStatus};
-use super::session::{ByteChannel, Established, FRAME_QUEUE, FrameLink, Handshake};
+use super::session::{ByteChannel, Established, FRAME_QUEUE, FrameLink, Handshake, Pumped};
 use crate::transport::{Channel, ChannelClosed, InboundFrame, OutboundFrame};
 
 /// 主機支援的 suite，依主機偏好排序(協商時取第一個 app 也列出的)。
@@ -416,11 +416,11 @@ async fn read_pump(
     frames_in: mpsc::Sender<InboundFrame>,
     replies: mpsc::Sender<Frame>,
     initial: Option<Frame>,
-) {
+) -> Pumped {
     if let Some(frame) = initial
         && !deliver(frame, &frames_in, &replies).await
     {
-        return;
+        return Pumped::Broken;
     }
     while let Some(ciphertext) = incoming.recv().await {
         let opened = secure.lock().expect("未中毒").open(&ciphertext);
@@ -435,6 +435,7 @@ async fn read_pump(
             break;
         }
     }
+    Pumped::Broken
 }
 
 /// 支援接回的 app 的讀:收到的框原樣交給 session 層(Ping 先替它回 Pong 再交上去,讓 session 知道 app 還在)。
@@ -443,7 +444,7 @@ async fn read_frames_pump(
     secure: Arc<Mutex<SecureChannel>>,
     frames_in: mpsc::Sender<Frame>,
     replies: mpsc::Sender<Frame>,
-) {
+) -> Pumped {
     while let Some(ciphertext) = incoming.recv().await {
         let opened = secure.lock().expect("未中毒").open(&ciphertext);
         match opened {
@@ -461,20 +462,22 @@ async fn read_frames_pump(
             Err(_) => break,
         }
     }
+    Pumped::Broken
 }
 
-async fn write_pump(mut outbound: mpsc::Receiver<Frame>, secure: Arc<Mutex<SecureChannel>>, to_relay: mpsc::Sender<Vec<u8>>) {
+async fn write_pump(mut outbound: mpsc::Receiver<Frame>, secure: Arc<Mutex<SecureChannel>>, to_relay: mpsc::Sender<Vec<u8>>) -> Pumped {
     while let Some(frame) = outbound.recv().await {
         let closing = matches!(frame, Frame::Close { .. });
         let sealed = secure.lock().expect("未中毒").seal(&frame);
-        let Ok(messages) = sealed else { return };
+        let Ok(messages) = sealed else { return Pumped::Broken };
         for message in messages {
             if to_relay.send(message).await.is_err() {
-                return;
+                return Pumped::Broken;
             }
         }
         if closing {
-            return;
+            return Pumped::Closed;
         }
     }
+    Pumped::Broken
 }

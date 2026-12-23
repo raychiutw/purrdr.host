@@ -14,7 +14,7 @@ use std::time::SystemTime;
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
-use crate::audit_log::{AuditEvent, AuditLog};
+use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
 use crate::connection::error;
 use crate::device_store::{AnswerFailure, Approval, ApprovalDecision, Device, DeviceStore};
 use crate::http::blocking;
@@ -112,21 +112,40 @@ impl ApprovalHub {
         });
     }
 
-    /// 待核准的裝置自己放棄(純中繼配對的 app 在核准前離開,沒有人握著權杖):作廢、記稽核、通知核准裝置卡片關閉。
-    /// 只作廢仍待核准的;已核准或已結束的不動(沒作廢就不記稽核、不廣播)。
-    pub async fn abandoned(&self, device_id: &str) {
+    /// 純中繼配對在憑證送到之前中斷,沒有人握著權杖:收回這支裝置、記稽核、通知核准裝置卡片關閉。剛好被核准的也收回。
+    /// 憑證送到了或已結束的不動(沒收回就不記稽核、不廣播)。
+    pub async fn withdraw_undelivered(&self, device_id: &str) {
         let devices = self.devices.clone();
         let id = device_id.to_owned();
         let now = SystemTime::now();
-        let Ok(Some(device)) = blocking(move || devices.cancel_pending(&id, now)).await else {
+        let Ok(Some(device)) = blocking(move || devices.withdraw_undelivered(&id, now)).await else {
             return;
         };
-        self.audit
-            .record(AuditEvent::approval_cancelled(device.device_id.clone(), device.name.clone()), now);
+        let event = if device.approval == Approval::Approved {
+            AuditEvent::Revoked {
+                device_id: device.device_id.clone(),
+                by: RevokedBy::Undelivered,
+                by_device_id: None,
+            }
+        } else {
+            AuditEvent::approval_cancelled(device.device_id.clone(), device.name.clone())
+        };
+        self.audit.record(event, now);
         let _ = self.changes.send(Change::Closed {
             approval_id: device.approval_id().to_owned(),
             outcome: DeviceApprovalStatus::Denied,
         });
+    }
+
+    /// 啟動時收回上次執行留下的:配對連線跟著上一個行程結束了。
+    pub async fn withdraw_interrupted(&self) {
+        let devices = self.devices.clone();
+        let Ok(interrupted) = blocking(move || devices.undelivered()).await else {
+            return;
+        };
+        for device in interrupted {
+            self.withdraw_undelivered(&device.device_id).await;
+        }
     }
 
     /// 待核准的結果是在另一個行程(主機終端機的 `purrdr pair`)決定的:通知其他核准裝置這筆已關閉。

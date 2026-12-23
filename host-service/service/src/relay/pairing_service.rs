@@ -9,13 +9,15 @@ use std::sync::Mutex;
 use std::time::{Instant, SystemTime};
 
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::mpsc::error::TryRecvError;
 
 use super::PairingClock;
 use super::frame::Frame;
 use super::pairing_wire::{FailureReason, PairingRequest, PairingStatus, PairingThrottle};
-use super::session::{FrameLink, finish_pairing};
+use super::session::{FrameLink, deliver_pairing, finish_pairing};
+use super::supervisor::RelayControl;
 use crate::audit_log::AuditEvent;
-use crate::device_approval::Change;
+use crate::device_approval::{ApprovalHub, Change};
 use crate::device_store::{Approval, PairingFailure, TokenRejection};
 use crate::http::{ServiceContext, blocking, sanitized_device_name};
 use crate::protocol::DeviceApprovalStatus;
@@ -161,10 +163,10 @@ pub(crate) async fn serve(context: ServiceContext, request: Result<PairingReques
     drop(attempt);
     let device = issued.device;
     let device_token = issued.device_token;
-    // 這個 task 可能被中止(主機自己的中繼連線被回收、配對被移除):中止時不會跑到後面的 abandoned,
-    // 所以以 Drop 兜底;要在送出待核准之前就建立,否則 app 已收到待核准、guard 還沒建立的空檔中止就漏了。只動仍待核准的;已核准／拒絕／過期的不受影響(abandoned 本來就只認待核准)。
-    let _orphan_guard = AbandonOnDrop {
+    // 這個 task 可能被中止(主機自己的中繼連線被回收、配對被移除),所以以 Drop 收回;要在送出待核准之前就建立,否則 app 已收到待核准、guard 還沒建立的空檔中止就漏了。
+    let mut undelivered = Undelivered {
         approvals: context.approvals.clone(),
+        relay: context.relay.clone(),
         device_id: device.device_id.clone(),
     };
     let now = SystemTime::now();
@@ -189,7 +191,7 @@ pub(crate) async fn serve(context: ServiceContext, request: Result<PairingReques
     );
     let (Some(verification_code), Some(expires_at)) = (device.verification_code.clone(), device.approval_expires_at) else {
         // 沒有驗證碼或期限:這筆待核准無法完成,不能留著讓人核准出沒人持有權杖的孤兒。
-        context.approvals.abandoned(&device.device_id).await;
+        undelivered.withdraw().await;
         return finish_pairing(link, failed(FailureReason::PairingUnavailable)).await;
     };
     let pending = PairingStatus::Pending {
@@ -198,8 +200,7 @@ pub(crate) async fn serve(context: ServiceContext, request: Result<PairingReques
         approval_id: Some(device.approval_id().to_owned()),
     };
     if link.outgoing.send(Frame::PairingStatus(pending)).await.is_err() {
-        context.approvals.abandoned(&device.device_id).await;
-        return;
+        return undelivered.withdraw().await;
     }
     context.approvals.opened(&device).await;
 
@@ -212,7 +213,7 @@ pub(crate) async fn serve(context: ServiceContext, request: Result<PairingReques
                 Ok(_) => None,
                 // 廣播落後漏了訊息:改查裝置檔裡這筆現在的狀態。
                 Err(RecvError::Lagged(_)) => current_outcome(&context, &device_token).await,
-                Err(RecvError::Closed) => return context.approvals.abandoned(&device.device_id).await,
+                Err(RecvError::Closed) => return undelivered.withdraw().await,
             },
             // 主機終端機(另一個行程)核准或作廢時沒有廣播,靠定時查裝置檔;期限到了的過期由定時掃描作廢並廣播(稽核記 expired),這裡不搶先。
             _ = poll.tick() => {
@@ -226,14 +227,14 @@ pub(crate) async fn serve(context: ServiceContext, request: Result<PairingReques
             }
             frame = link.incoming.recv() => {
                 match frame {
-                    // app 離開:沒有人握著這支權杖了,作廢這筆待核准(只動仍待核准的;已核准的不受影響),核准裝置的卡片跟著關閉。
-                    None | Some(Frame::Close { .. }) => return context.approvals.abandoned(&device.device_id).await,
+                    // app 離開:沒有人會拿到這支權杖了,收回這支裝置(剛好被核准的也是),核准裝置的卡片跟著關閉。
+                    None | Some(Frame::Close { .. }) => return undelivered.withdraw().await,
                     // 協定 ping 已由收的 task 回 pong;這不算訊息。
                     Some(Frame::Ping | Frame::Pong) => {}
                     // 待核准期間其他訊息一律拒絕(ADR-0030):回 failed／invalid_message 後關閉。
                     Some(_) => {
                         // 拒絕後這條連線就關了,app 拿不到權杖:同樣作廢。
-                        context.approvals.abandoned(&device.device_id).await;
+                        undelivered.withdraw().await;
                         return finish_pairing(link, failed(FailureReason::InvalidMessage)).await;
                     }
                 }
@@ -247,7 +248,11 @@ pub(crate) async fn serve(context: ServiceContext, request: Result<PairingReques
                 let device_id = device.device_id.clone();
                 let app_key = blocking(move || devices.rotate_app_key(&device_id)).await.ok().flatten();
                 context.relay.publish_app_keys().await;
-                PairingStatus::ApprovedWithToken { device_token, app_key }
+                let approved = PairingStatus::ApprovedWithToken { device_token, app_key };
+                if has_left(&mut link) || !deliver_pairing(link, approved).await {
+                    return undelivered.withdraw().await;
+                }
+                return undelivered.delivered(&context).await;
             }
             Some(DeviceApprovalStatus::Denied) => PairingStatus::Denied,
             Some(DeviceApprovalStatus::Expired) => PairingStatus::Expired,
@@ -257,21 +262,54 @@ pub(crate) async fn serve(context: ServiceContext, request: Result<PairingReques
     }
 }
 
-/// 離開待核准迴圈(不論正常結束、回錯誤或被中止)時,作廢仍待核准的裝置。
-struct AbandonOnDrop {
-    approvals: crate::device_approval::ApprovalHub,
+fn has_left(link: &mut FrameLink) -> bool {
+    loop {
+        match link.incoming.try_recv() {
+            Ok(Frame::Close { .. }) | Err(TryRecvError::Disconnected) => return true,
+            Ok(_) => {}
+            Err(TryRecvError::Empty) => return false,
+        }
+    }
+}
+
+/// 憑證還沒送到的新裝置。放掉它(不論正常結束、回錯誤或被中止)就收回這支裝置。
+struct Undelivered {
+    approvals: ApprovalHub,
+    relay: RelayControl,
     device_id: String,
 }
 
-impl Drop for AbandonOnDrop {
+impl Undelivered {
+    async fn withdraw(self) {
+        withdraw(&self.approvals, &self.relay, &self.device_id).await;
+    }
+
+    async fn delivered(&mut self, context: &ServiceContext) {
+        let device_id = std::mem::take(&mut self.device_id);
+        let devices = context.devices.clone();
+        if let Err(error) = blocking(move || devices.credentials_delivered(&device_id)).await {
+            context.log.record(&format!("the delivery of the device credentials was not saved: {error}"));
+        }
+    }
+}
+
+async fn withdraw(approvals: &ApprovalHub, relay: &RelayControl, device_id: &str) {
+    approvals.withdraw_undelivered(device_id).await;
+    relay.publish_app_keys().await;
+}
+
+impl Drop for Undelivered {
     fn drop(&mut self) {
-        // Drop 不能 await;沒有 runtime(關機中)就不做,啟動時的待核准清理會處理。
+        if self.device_id.is_empty() {
+            return;
+        }
+        // Drop 不能 await;沒有 runtime(關機中)就不做,下次啟動時會收回。
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        let approvals = self.approvals.clone();
+        let (approvals, relay) = (self.approvals.clone(), self.relay.clone());
         let device_id = std::mem::take(&mut self.device_id);
-        runtime.spawn(async move { approvals.abandoned(&device_id).await });
+        runtime.spawn(async move { withdraw(&approvals, &relay, &device_id).await });
     }
 }
 

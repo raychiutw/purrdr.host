@@ -246,6 +246,9 @@ struct StoredDevice {
     /// app 金鑰的雜湊(SHA-256,64 位小寫 hex,ADR-0032);明文只在核發當下回給裝置,主機不存。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     app_key_sha256: Option<String>,
+    /// 經中繼配對、憑證還沒送到裝置:配對中斷就沒有人握著它。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    undelivered: bool,
     /// 舊版存的明文 app 金鑰:讀到時轉成雜湊,不再寫回。
     #[serde(default, skip_serializing)]
     app_key: Option<String>,
@@ -263,6 +266,10 @@ struct StoredPairingCode {
 }
 
 impl StoredDevice {
+    fn can_withdraw(&self) -> bool {
+        self.undelivered && self.revoked_at.is_none() && matches!(self.approval, Approval::Pending | Approval::Approved)
+    }
+
     fn device(&self) -> Device {
         self.device_at(None)
     }
@@ -422,6 +429,7 @@ impl DeviceStore {
                 stored.verification_code = Some(verification_code);
                 stored.approval_expires_at = Some(now_seconds + APPROVAL_LIFETIME.as_secs());
                 stored.terminal_session = terminal_session;
+                stored.undelivered = flow == Flow::Relay;
                 issued.device = stored.device();
             }
             Ok(issued)
@@ -622,8 +630,24 @@ impl DeviceStore {
         self.update(|state| {
             if let Some(stored) = state.devices.iter_mut().find(|stored| stored.device_id == device_id) {
                 stored.last_connected_at = Some(unix_seconds(now));
+                stored.undelivered = false;
             }
         })
+    }
+
+    /// 經中繼配對的裝置拿到憑證了;之後配對連線斷掉不影響它。
+    pub fn credentials_delivered(&self, device_id: &str) -> io::Result<()> {
+        self.update(|state| {
+            if let Some(stored) = state.devices.iter_mut().find(|stored| stored.device_id == device_id) {
+                stored.undelivered = false;
+            }
+        })
+    }
+
+    /// 還沒拿到憑證的裝置。
+    pub fn undelivered(&self) -> io::Result<Vec<Device>> {
+        let state = self.read()?;
+        Ok(state.devices.iter().filter(|stored| stored.can_withdraw()).map(StoredDevice::device).collect())
     }
 
     /// 撤銷裝置;已撤銷的裝置保留紀錄，以便回報「已撤銷」而不是「不認得」。撤銷還在待核准的裝置視同拒絕(狀態改 `Denied`，不再回 pending)。
@@ -652,20 +676,18 @@ impl DeviceStore {
         .map_err(RevokeFailure::Storage)?
     }
 
-    /// 只作廢「還在待核准」的裝置(視同拒絕,權杖立即失效);已核准、已結束或不認得的一律不動,回 `None`。
-    /// 與 [`Self::revoke`] 不同:後者對已核准的裝置也會撤銷,這個在檢查與寫入之間不會誤傷剛好被核准的裝置。
-    pub fn cancel_pending(&self, device_id: &str, now: SystemTime) -> io::Result<Option<Device>> {
+    /// 收回還沒拿到憑證的裝置(視同拒絕,權杖立即失效),待核准或剛被核准都一樣;憑證送到了、已結束或不認得的一律不動,回 `None`。
+    /// 回傳的是收回前的樣子。
+    pub fn withdraw_undelivered(&self, device_id: &str, now: SystemTime) -> io::Result<Option<Device>> {
         self.update(|state| {
             let now_seconds = unix_seconds(now);
-            let stored = state
-                .devices
-                .iter_mut()
-                .find(|stored| stored.device_id == device_id && stored.approval == Approval::Pending && stored.revoked_at.is_none())?;
+            let stored = state.devices.iter_mut().find(|stored| stored.device_id == device_id && stored.can_withdraw())?;
+            let withdrawn = stored.device();
             stored.approval = Approval::Denied;
             stored.revoked_at = Some(now_seconds);
             stored.approval_ended_at = Some(now_seconds);
             stored.verification_code = None;
-            Some(stored.device())
+            Some(withdrawn)
         })
     }
 
@@ -864,6 +886,7 @@ fn add_device(state: &mut StoredState, device_id: String, device_token: String, 
         approval_ended_at: None,
         terminal_session: None,
         app_key_sha256: None,
+        undelivered: false,
         app_key: None,
     };
     let device = stored.device();
