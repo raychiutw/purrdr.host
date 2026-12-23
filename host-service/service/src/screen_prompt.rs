@@ -387,6 +387,7 @@ struct ParsedOption {
 
 const CHAT_ABOUT_THIS: &str = "Chat about this";
 const TYPE_SOMETHING: &str = "Type something.";
+const TYPE_SOMETHING_ELSE: &str = "Type something else";
 /// Antigravity 提問的自行輸入列:按它的數字進入輸入框(有編號、有按鍵),與 Claude 的「Type something.」同一種列。
 const WRITE_IN: &str = "Write-in...";
 
@@ -396,7 +397,7 @@ impl ParsedOption {
     }
 
     fn is_type_something(&self) -> bool {
-        self.checked.is_none() && self.keys.is_none() && self.label == TYPE_SOMETHING
+        self.checked.is_none() && self.keys.is_none() && (self.label == TYPE_SOMETHING || (self.write_in && self.label == TYPE_SOMETHING_ELSE))
     }
 
     fn is_write_in(&self) -> bool {
@@ -556,6 +557,9 @@ fn parse(screen: &str, agent: Option<AgentKind>) -> Option<Prompt> {
     if answer_box {
         mark_codex_write_in(&mut menu);
     }
+    if agent == Some(AgentKind::Claude) {
+        mark_claude_write_in(&mut menu);
+    }
     let mut position = None;
     let mut question = question_lines(menu.first_line, &lines, answer_box.then_some(&mut position));
     let mut details = None;
@@ -594,6 +598,12 @@ fn mark_codex_write_in(menu: &mut Menu) {
     if let Some(last) = menu.options.last_mut() {
         last.write_in = true;
         last.label = "Other".to_owned();
+    }
+}
+
+fn mark_claude_write_in(menu: &mut Menu) {
+    if let Some(last) = menu.options.last_mut() {
+        last.write_in = last.checked.is_none() && last.label == TYPE_SOMETHING_ELSE;
     }
 }
 

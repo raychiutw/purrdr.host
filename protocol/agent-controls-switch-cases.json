@@ -942,7 +942,7 @@
         "@file:claude-ultracode-on.txt",
         "@composer:",
         "@composer:/effort ultracode",
-        "@file:claude-ultracode-on.txt"
+        "@file:claude-ultracode-on.txt|replace:ultracode · /effort=>/effort"
       ],
       "expect": {
         "outcome": "not_applied",
@@ -1012,11 +1012,12 @@
       ],
       "expect": {
         "outcome": "not_applied",
-        "reason": "screen_unreadable"
+        "reason": "confirm_not_session_only"
       },
       "sent": [
         "text:/effort",
         "keys:enter",
+        "keys:right",
         "keys:esc"
       ]
     },
@@ -1033,11 +1034,12 @@
       ],
       "expect": {
         "outcome": "not_applied",
-        "reason": "screen_unreadable"
+        "reason": "confirm_not_session_only"
       },
       "sent": [
         "text:/effort",
         "keys:enter",
+        "keys:right",
         "keys:esc"
       ]
     },
@@ -1646,6 +1648,15 @@
         "keys:esc",
         "keys:esc"
       ]
-    }
+    },
+    {"name": "Claude 權限模式:Shift+Tab 輪一圈沒看到 plan,只按過 Shift+Tab、不往輸入框打字", "agent": "claude", "status": "idle", "control": "permission_mode", "value": "plan", "screens": ["@claude:auto", "@claude:normal", "@claude:acceptEdits", "@claude:auto"], "expect": {"outcome": "not_applied", "reason": "mode_not_in_cycle"}, "sent": ["keys:shift+tab", "keys:shift+tab", "keys:shift+tab"]},
+    {"name": "effort 停在 max 切到 xhigh:移開後提示列換成 s,按 s(錄製 2.1.356)", "agent": "claude", "status": "idle", "control": "effort", "value": "xhigh", "screens": ["@composer:", "@composer:/effort", "@file:claude-panel-effort-max.txt", "@file:claude-panel-effort-from-max.txt", "@output:Set effort level to xhigh (this session only)"], "expect": {"outcome": "switched", "verified": "xhigh"}, "sent": ["text:/effort", "keys:enter", "keys:left", "keys:s"]},
+    {"name": "effort 切到 max:移過去後只剩 enter,而且提示寫明只用於這個 session,按 Enter", "agent": "claude", "status": "idle", "control": "effort", "value": "max", "screens": ["@composer:", "@composer:/effort", "@file:claude-panel-effort-from-max.txt", "@file:claude-panel-effort-max.txt", "@output:Set effort level to max (this session only)"], "expect": {"outcome": "switched", "verified": "max"}, "sent": ["text:/effort", "keys:enter", "keys:right", "keys:enter"]},
+    {"name": "effort 本來就在 max:提示寫明只用於這個 session,按 Enter", "agent": "claude", "status": "idle", "control": "effort", "value": "max", "screens": ["@composer:", "@composer:/effort", "@file:claude-panel-effort-max.txt", "@output:Set effort level to max (this session only)"], "expect": {"outcome": "switched", "verified": "max"}, "sent": ["text:/effort", "keys:enter", "keys:enter"]},
+    {"name": "effort 按 Enter 後的輸出不是只用於這個 session:不算切到", "agent": "claude", "status": "idle", "control": "effort", "value": "max", "screens": ["@composer:", "@composer:/effort", "@file:claude-panel-effort-max.txt", "@output:Set effort level to max (saved as your default for new sessions)"], "expect": {"outcome": "not_applied", "reason": "not_reached"}, "sent": ["text:/effort", "keys:enter", "keys:enter"]},
+    {"name": "effort 面板的 enter 沒寫只用於這個 session:不按,回明確原因", "agent": "claude", "status": "idle", "control": "effort", "value": "max", "screens": ["@composer:", "@composer:/effort", "@file:claude-panel-effort-max.txt|replace:enter to use this session only=>enter to confirm"], "expect": {"outcome": "not_applied", "reason": "confirm_not_session_only"}, "sent": ["text:/effort", "keys:enter", "keys:esc"]},
+    {"name": "Ultracode 關:舊的同一行還在、新行把它擠出畫面,看狀態列確認", "agent": "claude", "status": "idle", "control": "ultracode", "value": "off", "screens": ["  ⎿  Ultracode off. Effort stays max.\n\n────────────────────────────────────────────────────────────\n❯ \n────────────────────────────────────────────────────────────\n  ⏵⏵ auto mode on (shift+tab to cycle)\n", "@composer:", "@composer:/effort ultracode off", "  ⎿  Ultracode off. Effort stays max.\n                    ◈ max · /effort\n────────────────────────────────────────────────────────────\n❯ \n────────────────────────────────────────────────────────────\n  ⏵⏵ auto mode on (shift+tab to cycle)\n"], "expect": {"outcome": "switched", "verified": "off"}, "sent": ["text:/effort ultracode off", "keys:enter"]},
+    {"name": "Ultracode 關:畫面看不出變化,對話紀錄新增的指令輸出確認", "agent": "claude", "status": "idle", "control": "ultracode", "value": "off", "screens": ["  ⎿  Ultracode off. Effort stays max.\n\n────────────────────────────────────────────────────────────\n❯ \n────────────────────────────────────────────────────────────\n  ⏵⏵ auto mode on (shift+tab to cycle)\n", "@composer:", "@composer:/effort ultracode off", "  ⎿  Ultracode off. Effort stays max.\n\n────────────────────────────────────────────────────────────\n❯ \n────────────────────────────────────────────────────────────\n  ⏵⏵ auto mode on (shift+tab to cycle)\n"], "expect": {"outcome": "switched", "verified": "off"}, "sent": ["text:/effort ultracode off", "keys:enter"], "recorded": "off"},
+    {"name": "effort 從 max 移開後讀不到移動後的面板:不可憑移動前的 Enter 宣告按 Enter", "agent": "claude", "status": "idle", "control": "effort", "value": "xhigh", "screens": ["@composer:", "@composer:/effort", "@file:claude-panel-effort-max.txt"], "expect": {"outcome": "not_applied", "reason": "confirm_not_session_only"}, "sent": ["text:/effort", "keys:enter", "keys:left", "keys:esc"]}
   ]
 }

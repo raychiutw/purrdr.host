@@ -144,6 +144,7 @@ pub mod state_directory;
 mod structure_operations;
 mod subscription_queue;
 pub mod supervisor;
+mod switch_observations;
 pub mod terminal_close;
 pub mod terminal_input;
 mod text_format;

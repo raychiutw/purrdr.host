@@ -3,6 +3,7 @@
 //! 推播、Send When Done 佇列、取檔規則與連線請求共讀這裡。同時要 snapshot 的請求共用一次讀取;讀完不快取，
 //! 因為 herdr 不為每種變化(工作目錄、session)發事件。共用的讀取一定是呼叫之後才向 herdr 要的。
 
+use crate::switch_observations::SwitchObservations;
 use crate::work_signal::{MarkKind, RootKind, Work, WorkSignal};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
@@ -78,6 +79,8 @@ pub(crate) struct HerdrState {
     /// 以 Claude Code 自己的紀錄更正 session(`/branch` 後 herdr 仍報舊的,ADR-0039);沒有就不更正。
     claude: Option<ClaudeSessions>,
     requests: Option<WorkSignal>,
+    /// 已確認的 Agent 控制切換(`switch_observations`);每次快照清掉 Agent 已結束或換 session 的。
+    switch_observations: SwitchObservations,
 }
 
 /// 向 daemon 問已載入清單的整體上限(連線、握手與翻頁合計)。
@@ -96,6 +99,7 @@ impl HerdrState {
             codex_failed_at: Arc::new(Mutex::new(None)),
             claude: None,
             requests: None,
+            switch_observations: SwitchObservations::default(),
         }
     }
 
@@ -120,6 +124,10 @@ impl HerdrState {
     /// 更正讓某個 Pane 的 session 改變時收到它的 pane_id。
     pub(crate) fn session_changes(&self) -> Option<broadcast::Receiver<String>> {
         self.claude.as_ref().map(ClaudeSessions::changes)
+    }
+
+    pub(crate) fn switch_observations(&self) -> &SwitchObservations {
+        &self.switch_observations
     }
 
     pub(crate) fn shell_activity(&self) -> &ShellActivity {
@@ -160,6 +168,7 @@ impl HerdrState {
         let (reading, generations) = (self.reading.clone(), self.reads.clone());
         // 更正放在共用的讀取裡:同時要 snapshot 的請求只問一次 daemon。
         let (herdr, codex, claude) = (self.herdr.clone(), self.codex_lookup(), self.claude.clone());
+        let observations = self.switch_observations.clone();
         async move {
             let previous = reading.lock().unwrap().running.clone();
             if let Some(previous) = previous {
@@ -179,6 +188,7 @@ impl HerdrState {
             if let Some(claude) = claude {
                 claude.correct(&herdr, &mut snapshot, generation).await;
             }
+            observations.retain(&snapshot);
             Ok(Arc::new(snapshot))
         }
         .boxed()
