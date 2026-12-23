@@ -32,6 +32,7 @@
   - `Err` 代表什麼都沒做;可能已經做了就要回 `Ok`,證明不了是 `Unproven`,不可以回 `Confirmed`。
   - 同一個請求鍵回過 `Ok` 就不再做一次,回第一次的結果;`Err` 的可以再試。
   - 動作帶著主機看到的對話與請求版本,與來源現在的不同就回 `Changed`。請求已被別處回答(`AnsweredElsewhere`)與已不存在(`Gone`)要分得出來。
+  - 請求從清單消失時,主機先等進行中的回答有結果,再用 `request_end` 問來源它怎麼結束,才通知所有裝置(`answered`、`answered_on_terminal`、`gone`)。來源答不出來、斷線或 5 秒沒回應都當成 `gone`。
   - 送訊息不可以順帶回答正在等的請求。
   - 核准與提問放在 `SourceSession.requests`,選項的文字、順序、語意都用工具給的;工具沒說語意就是 `other`。
   - 看不完整、看不懂的請求不放進 `requests`,也不讓使用者在不知情下核准。在等人(`blocked`)卻沒有任何能在這裡回答的請求時,來源收回 `Answer`;app 看到 `blocked` 而沒有 `answer`,就請使用者到那個工具處理。
@@ -43,7 +44,7 @@
   - 寫入同樣遵守 `act` 的規則:`Err` 是沒有寫進去,證明不了是 `Unproven`。串流裡只要有一段沒送到或證明不了就結束串流,後面的輸入不再送。
   - Agent 從清單消失、終端機結束、來源斷線都會結束串流,並分得出是哪一種。
 - **主機不代答**:動作只從 app 的 `agent.prompt`、`agent.stop`、`permission.answer`、`question.answer` 進來;唯一會在之後才送的是使用者自己排進佇列的訊息,只當成訊息送出。唯讀裝置照 schema 的 `x-write` 擋下,稽核記對話識別碼,不記內容。
-- **佇列共用**:做完再送、對象換了就暫停,herdr 與其他來源用同一份邏輯(`agent_observer::send_first`)。無法證明送達時暫停成 `unconfirmed`,不自動重送。
+- **佇列共用**:做完再送、對象換了就暫停,herdr 與其他來源用同一份邏輯(`agent_observer::send_first`),剛變成暫停時都推播 `queue_paused`。其他來源的 `blocked` 直接變成 `done` 也算做完:輪詢的來源可能看不到中間的 `working`;變成 `idle` 則不算。無法證明送達時暫停成 `unconfirmed`,不自動重送。
 - **只適用 herdr 的訊息**:訊息指名的 Pane 屬於哪一類在 `MessageTraits` 宣告;`pane.terminal.*`、`pane.send_text`、`pane.send_keys` 其他來源也適用;其他來源的識別碼送到 herdr 專用訊息(例如 `pane.read`)回 `agent_action_unsupported`,不會交給 herdr。
 - **herdr 不宣告 `Answer`**:herdr 的核准與提問來自 hook、畫面與 Codex daemon,仍由 `AgentAnswers` 處理(#445)。herdr 的 `act` 只有送訊息與停止,目前只由契約測試使用;與 WebSocket 共用送出、確認與停止的程式。
 - **來源不能用時**:對話留在清單上,狀態 `unknown`、沒有任何能力、不給對話參照。沒有設定的來源完全不出現。
@@ -66,14 +67,17 @@
 
 - 新增一個工具是寫一個 adapter 並通過契約測試,不改協定。
 - Orca 收下訊息(交給 Agent 前先記錄,或排進佇列)是「已接受」,不是「已確認」;Orca 1.4.319 的回應多半只能證明到這裡。
-- Orca 的停止會結束整個 Agent session,背景工作也一起停,佇列裡的訊息暫停;Orca 沒有提供更小的停止。下一則訊息會接續同一段對話。
+- Orca 的停止會結束整個 Agent session,背景工作也一起停,佇列裡的訊息暫停;Orca 沒有提供更小的停止。下一則訊息會接續同一段對話,那一輪結束後 Orca 也會送出先前暫停的訊息。
 - Orca 的子 Agent 的核准與提問列在父對話裡,一樣能回答,但協定沒有欄位說是哪個子 Agent 問的。
 - 回答送出後斷線是 `Unproven`;使用者再回答一次時會先重讀,已生效的回 `AnsweredElsewhere` 並帶上次的答案,不會做第二次。
 - Orca 的終端機 Agent 以 `paneKey` 識別,key 是 `terminal:` 加上 `paneKey` 的 SHA-256 前 32 個十六進位字元;chat 的 `orcaSessionId` 太長時同樣換成 `chat:` 開頭的短值。Orca 沒有終端機狀態的推送,主機每 5 秒重讀清單。
-- 終端機 Agent 的核准、提問、送訊息與停止由主機讀畫面、送按鍵,判讀與 herdr 共用(`agent_pane::Pane`、`screen_prompt`、`screen_answer`、`agent_stop`)。只有判讀得出的 Agent 才宣告:`send` 與 `stop` 是 Claude Code,`answer` 是 Claude Code、Codex、Antigravity。
+- 兩次重讀之間就結束的一輪(`done` 到 `done`)看不出來:沒有「完成」推播,排隊的訊息也要等下一次看得到的結束才送。Orca 1.4.319 的 `agent.list` 只有 `state` 與 `updatedAt`,後者是最後一次狀態回報的時間,同一輪的工具回報、結束後的補報都會改變它,不能當成新的一輪;沒有這一輪的識別碼或起訖時間(`worktree.ps`、`session.tabs.listAll` 有 `stateStartedAt`,主機目前不讀)。
+- 終端機 Agent 的核准、提問、送訊息與停止由主機讀畫面、送按鍵,判讀與 herdr 共用(`agent_pane::Pane`、`screen_prompt`、`screen_answer`、`agent_stop`)。只有判讀得出的 Agent 才宣告:`send` 與 `stop` 是 Claude Code,`answer` 是 Claude Code、Codex、Antigravity。拒絕時附理由只有 Claude Code:選了拒絕之後理由要打進輸入框,而主機只讀得懂它的輸入框。
+- Agent 忙碌時從手機送訊息到終端機,權限選單若剛好在主機確認輸入框之後、Enter 抵達之前跳出,Enter 可能選中選單的預設選項。主機讀到輸入框正確後立刻送 Enter,中間不等待,但這段時間無法完全消除。
 - 主機只在終端機 Agent 是 `blocked` 時以唯讀方式訂閱它的畫面,最多同時 16 個,不再等人就放開。因此請求最慢約 5 秒才出現。
-- 畫面只看得出選單不在了,看不出是誰答的:在電腦上先回答的請求是 `Gone`,不是 `AnsweredElsewhere`。
-- 終端機 Agent 的對話以 `nativeChat.readSession`、`nativeChat.subscribe` 讀,這是 Orca 手機 app 用的同一組方法,有翻頁、穩定的訊息識別碼與推送。它要的是 Agent 自己的識別碼,主機從 `session.tabs.listAll` 找 `paneKey` 與清單上目前的 `orcaSessionId` 都相符的唯一一列取得;對不上、有歧義或 Orca 不給讀,就不宣告 `read`。這組方法只依 Orca 1.4.319 的原始碼實作,還沒有對真的 Orca 測過。
+- 畫面只看得出選單不在了,看不出是誰答的:在電腦上先回答的請求是 `Gone`,不是 `AnsweredElsewhere`。其他裝置收到的結束原因也是 `gone`。約一秒內連續幾次都讀不到選單才算不在;清屏重畫更久時會變成一個新的請求。
+- 終端機 Agent 的對話以 `nativeChat.readSession`、`nativeChat.subscribe` 讀,這是 Orca 手機 app 用的同一組方法,有翻頁、穩定的訊息識別碼與推送。它要的是 Agent 自己的識別碼,主機從 `session.tabs.listAll` 找 `paneKey` 與清單上目前的 `orcaSessionId` 都相符的唯一一列取得;對不上、有歧義或 Orca 不給讀,就不宣告 `read`。已對真的 Orca 1.4.319 測過 Claude Code 與 Codex。
 - 唯讀裝置在看 Orca 終端機時,Orca 會把它當成會回答終端機查詢的檢視者;那個終端機在桌面上沒有顯示時,程式送出的查詢(例如問游標位置)可能沒有人回答。
 - app 重連後要重新讀清單取得新的參照。
 - 其他來源的 Agent 能做什麼看它的 `capabilities`。「需要你」與「完成」會推播,規則和 herdr 的 Agent 相同,見 `source_attention.rs`。
+- 其他來源的推播只送給看得懂的裝置:主機在裝置紀錄記下最近一次 hello 有沒有帶 `accepts_agent_sources`,以 `push.install`、`push.update_muted` 記下的推播裝置 id 對到推播配對。沒有紀錄(升級前留下的裝置)與對不到裝置的配對(例如經 SSH 直接寫的)都當成看不懂,不送;herdr 的推播不看這些。

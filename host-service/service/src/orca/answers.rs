@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use super::actions::{self, Mutation};
 use super::calls::{CallFailure, OrcaCalls};
 use super::requests;
-use crate::agent_source::{ActFailure, ActResult, Answer, Outcome, QuestionReply, RequestContent};
+use crate::agent_source::{ActFailure, ActResult, Answer, Outcome, QuestionReply, RequestContent, RequestEnd};
 
 const APPROVAL: Mutation = Mutation {
     method: "agentSession.respondToApproval",
@@ -88,6 +88,16 @@ fn ended(resolution: &Value) -> Option<ActFailure> {
     }
 }
 
+pub(super) async fn request_end(calls: &OrcaCalls, session_id: &str, request: &str) -> Option<RequestEnd> {
+    let item = item(calls, session_id, request).await?;
+    let resolution = &item["body"]["resolution"];
+    match ended(resolution)? {
+        ActFailure::AnsweredElsewhere(_) if resolution["resolvedByDevice"]["kind"] == "current" => Some(RequestEnd::AnsweredHere),
+        ActFailure::AnsweredElsewhere(_) => Some(RequestEnd::AnsweredElsewhere),
+        _ => Some(RequestEnd::Gone),
+    }
+}
+
 fn previous(resolution: &Value) -> Option<Answer> {
     let owned = |value: &Value| value.as_str().map(str::to_owned);
     let Some(answers) = resolution["answers"].as_array() else {
@@ -106,7 +116,6 @@ fn previous(resolution: &Value) -> Option<Answer> {
     replies.collect::<Option<_>>().map(Answer::Questions)
 }
 
-/// Orca 對同一個選項已在別處選過也回成功,交給 Agent 失敗也回成功,所以要讀回來看。
 async fn proof(calls: &OrcaCalls, session_id: &str, request: &str, mutation: Mutation) -> ActResult {
     let Some(item) = item(calls, session_id, request).await else {
         return Ok(Outcome::Accepted);

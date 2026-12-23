@@ -101,6 +101,62 @@ fn elsewhere(option: &str) -> ActResult {
 }
 
 #[tokio::test]
+async fn how_a_request_ended_in_orca_reaches_every_device() {
+    let named = json!({"state": "resolved", "selectedOptionId": "allow", "resolvedByDevice": {"kind": "named", "name": "demo-mac"}});
+    for (resolution, outcome) in [(named, "answered_on_terminal"), (json!({"state": "cancelled"}), "gone")] {
+        let orca = orca_with_a_chat().await;
+        let (_service, mut client) = app(&orca).await;
+        orca.ask(SESSION, claude_approval());
+        let asked = asked(&mut client).await;
+        let subscribe = json!({"type": "agent_requests.subscribe", "request_id": "again", "stream_id": "again", "kinds": ["permission"]});
+        request(&mut client, subscribe).await;
+
+        orca.resolve(SESSION, ITEM, resolution);
+
+        let closed = loop {
+            let message = client.receive().await;
+            if message["type"] == "agent_request.closed" {
+                break message;
+            }
+        };
+        assert_eq!((&closed["agent_request_id"], &closed["outcome"]), (&asked["agent_request_id"], &json!(outcome)));
+    }
+}
+
+#[tokio::test]
+async fn an_answer_orca_announces_before_confirming_is_closed_as_answered() {
+    let question = item(recorded_request("codex", "question", 0), "orca:codex-prompt%3A1");
+    for (item, is_question, delivered) in [(claude_approval(), false, "delivered"), (question, true, "adopted")] {
+        let orca = orca_with_a_chat().await;
+        let (_service, mut client) = app(&orca).await;
+        orca.ask(SESSION, item);
+        let asked = asked(&mut client).await;
+        let subscribe = json!({"type": "agent_requests.subscribe", "request_id": "again", "stream_id": "again", "kinds": ["permission", "question"]});
+        request(&mut client, subscribe).await;
+        orca.confirm_answers_after(Duration::from_millis(300));
+
+        let answer = if is_question {
+            reply_to(&asked, json!([{"selected": ["紅色"]}]))
+        } else {
+            choose(&asked, 0)
+        };
+        client.send(answer).await;
+
+        let (mut closed, mut reply) = (Value::Null, Value::Null);
+        while closed.is_null() || reply.is_null() {
+            let message = client.receive_within(Duration::from_secs(10)).await;
+            if message["type"] == "agent_request.closed" {
+                closed = message;
+            } else if message["request_id"] == "answer" && message["type"] != "request.accepted" {
+                reply = message;
+            }
+        }
+        assert_eq!(reply["outcome"], delivered, "{reply}");
+        assert_eq!(closed["outcome"], "answered", "{closed}");
+    }
+}
+
+#[tokio::test]
 async fn a_claude_approval_is_denied_with_a_reason() {
     let orca = orca_with_a_chat().await;
     let (_service, mut client) = app(&orca).await;

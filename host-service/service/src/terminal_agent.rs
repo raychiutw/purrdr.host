@@ -3,7 +3,7 @@ use std::time::Duration;
 use crate::agent_kind::AgentKind;
 use crate::agent_pane::Pane;
 use crate::agent_requests::AnswerFailure;
-use crate::agent_source::{ActFailure, ActResult, Answer, Outcome};
+use crate::agent_source::{AWAITS_ANSWER, ActFailure, ActResult, Answer, Outcome};
 use crate::agent_stop;
 use crate::agent_terminal::{AttachedTerminal, ScreenView, TerminalAccess, TerminalInput};
 use crate::claude_composer;
@@ -14,9 +14,9 @@ use crate::terminal_prompt;
 
 const REDRAW_PAUSE: Duration = Duration::from_millis(300);
 const WAIT_ATTEMPTS: usize = 14;
+const GONE_READS: usize = 4;
 const PASTE_START: &str = "\x1b[200~";
 const PASTE_END: &str = "\x1b[201~";
-const AWAITS_ANSWER: &str = "the agent is waiting for an answer";
 const HAS_DRAFT: &str = "the terminal has an unsent draft";
 const HAS_PANEL: &str = "a panel is open in the terminal";
 const PANEL_HINT: &str = "esc to cancel";
@@ -125,10 +125,22 @@ impl TerminalPane {
         self.terminal.view().ok_or(ActFailure::Unavailable)
     }
 
+    async fn waiting(&mut self) -> Result<(ScreenView, Interpretation), ActFailure> {
+        for attempt in 0..GONE_READS {
+            if attempt > 0 {
+                self.pause().await;
+            }
+            let view = self.view()?;
+            if let Some(shown) = terminal_prompt::waiting(&view, self.agent) {
+                return Ok((view, shown));
+            }
+        }
+        Err(ActFailure::Gone)
+    }
+
     async fn answer(&mut self, is_current: bool, revision: &str, answer: &Answer) -> ActResult {
-        let view = self.view()?;
-        let shown = terminal_prompt::waiting(&view, self.agent).ok_or(ActFailure::Gone)?;
-        let is_offered = terminal_prompt::request(&shown, "").is_some_and(|request| request.revision == revision);
+        let (view, shown) = self.waiting().await?;
+        let is_offered = terminal_prompt::request(&shown, self.agent, "").is_some_and(|request| request.revision == revision);
         if !is_current || !is_offered {
             return Err(ActFailure::Changed);
         }

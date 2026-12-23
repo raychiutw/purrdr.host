@@ -71,7 +71,6 @@ impl Chats {
         self.requests.clear();
     }
 
-    /// 在等人、又能在這裡回答的對話。
     pub fn asking(&mut self) -> Vec<String> {
         let blocked = |row: &&Row| status(self.summaries.get(&row.session_id)) == AgentStatus::Blocked;
         let asking = self.rows.iter().filter(|_| self.features.answers).filter(blocked);

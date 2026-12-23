@@ -78,7 +78,6 @@ fn has_ended(page: &Value, stopped: Option<&str>) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Mutation {
     pub method: &'static str,
-    /// Orca 算指紋用的名稱,不一定是 RPC 的方法名。
     pub signed_as: &'static str,
 }
 

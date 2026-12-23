@@ -210,6 +210,30 @@ async fn codex_gets_enter_only_after_the_cursor_reached_the_option() {
 }
 
 #[tokio::test]
+async fn codex_denies_without_claiming_the_reason_was_delivered() {
+    let orca = asking("codex", &case("codex-real-0.178.0-command-approval")).await;
+    orca.react(
+        PANE_KEY,
+        "3",
+        &recording("fixtures/codex-0.178.0/codex-approval-command.txt", "approval after esc"),
+    );
+    let (_service, mut client) = app(&orca).await;
+    let asked = asked(&mut client).await;
+    assert_eq!(asked["permission"]["options"][2]["accepts_text"], Value::Null);
+
+    let mut answer = choose(&asked, 2);
+    answer["message"] = json!("不要建立檔案");
+    let reply = request(&mut client, answer).await;
+
+    assert_eq!(
+        (&reply["outcome"], &reply["message_delivered"]),
+        (&json!("delivered"), &json!(false)),
+        "{reply}"
+    );
+    assert_eq!(orca.typed_pieces(), ["3"]);
+}
+
+#[tokio::test]
 async fn no_enter_follows_a_digit_that_already_answered() {
     let approval = case("codex-real-0.178.0-command-approval");
     let next = approval.replace("touch purrdr-approval-test.txt", "rm -rf build");
@@ -329,6 +353,24 @@ async fn an_answer_for_a_screen_that_changed_types_nothing() {
     assert!(reply["code"] == "agent_request_changed" || reply["code"] == "agent_request_unknown", "{reply}");
     assert_eq!(orca.typed_pieces(), Vec::<String>::new());
     assert_eq!(orca.terminal_viewers(PANE_KEY).1, 0);
+}
+
+#[tokio::test]
+async fn an_answer_survives_a_menu_that_is_being_redrawn() {
+    let orca = asking("claude", &claude_approval()).await;
+    orca.react(PANE_KEY, "4", &composer(""));
+    let (_service, mut client) = app(&orca).await;
+    let asked = asked(&mut client).await;
+
+    orca.show(PANE_KEY, "");
+    let redrawn = async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        orca.show(PANE_KEY, &claude_approval());
+    };
+    let (reply, ()) = tokio::join!(request(&mut client, choose(&asked, 3)), redrawn);
+
+    assert_eq!(reply["outcome"], "delivered", "{reply}");
+    assert_eq!(orca.typed_pieces(), ["4"]);
 }
 
 #[tokio::test]

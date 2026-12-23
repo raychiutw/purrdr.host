@@ -1,6 +1,6 @@
 //! 把所有 Agent 來源的對話合成一份,交給各條 app 連線(ADR-0042)。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -13,7 +13,8 @@ use tokio::task::JoinSet;
 use crate::agent_observer::{self, AgentObserver, QueuedDelivery};
 use crate::agent_requests::Change;
 use crate::agent_source::{
-    ActFailure, ActResult, ActTarget, Action, AgentSource, Answer, Outcome, ReadRequest, Reading, SourceChange, SourceFailure, SourceSession, Unavailable,
+    ActFailure, ActResult, ActTarget, Action, AgentSource, Answer, Outcome, ReadRequest, Reading, RequestEnd, SourceChange, SourceFailure, SourceSession,
+    Unavailable,
 };
 use crate::agent_terminal::{AttachedTerminal, TerminalAccess, TerminalInput};
 use crate::connection::sendable_status;
@@ -23,6 +24,7 @@ use crate::protocol::{
     Agent, AgentCapability, AgentRequest, AgentRequestOutcome, AgentSourceState, AgentSourceStatus, AgentStatus, AgentsListResult, PermissionAnswer,
     QuestionActualAnswer, QuestionAnswer,
 };
+use crate::random_key::random_key;
 use crate::source_attention::{SourceAttention, SourcePushes};
 use crate::source_requests::{Asked, Given, ReplyDraft, SourceRequests};
 use crate::terminal_model::Replay;
@@ -32,10 +34,11 @@ use crate::transcript::TranscriptFailure;
 /// 其他來源的 Agent 或來源狀態變了;只有看得懂多來源的連線能訂(`events.subscribe`)。
 pub(crate) const AGENT_SOURCES_CHANGED: &str = "agent_sources.changed";
 
-/// 等來源回答一次讀取的上限;超過當成來源不能用。
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(20);
 
 const ACT_TIMEOUT: Duration = Duration::from_secs(30);
+
+const REQUEST_END_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub(crate) struct AgentSessions {
@@ -44,6 +47,7 @@ pub(crate) struct AgentSessions {
     changes: Arc<watch::Sender<()>>,
     requests: SourceRequests,
     observer: Option<AgentObserver>,
+    pushes: Option<SourcePushes>,
 }
 
 struct WatchedSource {
@@ -82,6 +86,14 @@ impl Listing {
     }
 }
 
+fn has_finished(before: Option<AgentStatus>, now: AgentStatus) -> bool {
+    match before {
+        Some(AgentStatus::Working) => agent_observer::is_finished(now),
+        Some(AgentStatus::Blocked) => now == AgentStatus::Done,
+        _ => false,
+    }
+}
+
 fn unavailable_state(why: Unavailable) -> AgentSourceState {
     match why {
         Unavailable::NotRunning => AgentSourceState::NotRunning,
@@ -96,12 +108,15 @@ impl WatchedSource {
     }
 
     fn pane_id(&self, session: &SourceSession) -> Option<String> {
-        Some(format!("{}:{}", self.source.id(), session.key)).filter(|pane_id| is_valid_target(pane_id))
+        pane_id(self.source.as_ref(), session)
     }
 }
 
+pub(crate) fn pane_id(source: &dyn AgentSource, session: &SourceSession) -> Option<String> {
+    Some(format!("{}:{}", source.id(), session.key)).filter(|pane_id| is_valid_target(pane_id))
+}
+
 impl AgentSessions {
-    /// 開始觀看每個來源;回傳的 task 集合 drop 時停止。
     pub(crate) fn start(
         herdr: HerdrSource,
         sources: Vec<Arc<dyn AgentSource>>,
@@ -120,17 +135,18 @@ impl AgentSessions {
             changes: Arc::new(watch::channel(()).0),
             requests: SourceRequests::default(),
             observer,
+            pushes,
         };
         let mut watching = JoinSet::new();
         for index in 0..sessions.others.len() {
-            watching.spawn(sessions.clone().follow(index, pushes.clone()));
+            watching.spawn(sessions.clone().follow(index));
         }
         (sessions, watching)
     }
 
-    async fn follow(self, index: usize, pushes: Option<SourcePushes>) {
+    async fn follow(self, index: usize) {
         let watched = &self.others[index];
-        let mut attention = pushes.map(|pushes| SourceAttention::new(watched.source.clone(), pushes));
+        let mut attention = self.pushes.clone().map(|pushes| SourceAttention::new(watched.source.clone(), pushes));
         let mut checks = tokio::time::interval(attention.as_ref().map_or(Duration::from_secs(60), SourceAttention::check_interval));
         let mut changes = watched.source.watch();
         loop {
@@ -157,33 +173,45 @@ impl AgentSessions {
         let watched = &self.others[index];
         let (sessions, finished) = {
             let mut listing = watched.listing();
-            let working: HashSet<String> = listing
-                .sessions
-                .iter()
-                .filter(|session| session.status == AgentStatus::Working)
-                .map(|session| session.key.clone())
-                .collect();
+            let before: HashMap<String, AgentStatus> = listing.sessions.iter().map(|session| (session.key.clone(), session.status)).collect();
             listing.apply(change);
             let sessions = if listing.is_available() { listing.sessions.clone() } else { Vec::new() };
-            let finished: Vec<String> = sessions
+            let finished: Vec<(String, SourceSession)> = sessions
                 .iter()
-                .filter(|session| working.contains(&session.key) && agent_observer::is_finished(session.status))
-                .filter_map(|session| watched.pane_id(session))
+                .filter(|session| has_finished(before.get(&session.key).copied(), session.status))
+                .filter_map(|session| Some((watched.pane_id(session)?, session.clone())))
                 .collect();
             (sessions, finished)
         };
-        self.requests.reconcile(index, &sessions, |session| watched.pane_id(session));
+        for asked in self.requests.reconcile(index, &sessions, |session| watched.pane_id(session)) {
+            tokio::spawn(self.clone().close_leaving(asked));
+        }
         self.changes.send_replace(());
         if let Some(observer) = &self.observer {
-            for pane_id in finished {
-                tokio::spawn(self.clone().send_queued(observer.clone(), pane_id));
+            for (pane_id, session) in finished {
+                tokio::spawn(self.clone().send_queued(observer.clone(), index, pane_id, session));
             }
         }
     }
 
-    async fn send_queued(self, observer: AgentObserver, pane_id: String) {
+    async fn close_leaving(self, asked: Arc<Asked>) {
+        let id = &asked.shown.agent_request_id;
+        drop(asked.given.lock().await);
+        if !self.requests.is_leaving(id) {
+            return;
+        }
+        let end = self.others[asked.source].source.request_end(&asked.target, &asked.request.key);
+        let outcome = match tokio::time::timeout(REQUEST_END_TIMEOUT, end).await {
+            Ok(Some(RequestEnd::AnsweredHere)) => AgentRequestOutcome::Answered,
+            Ok(Some(RequestEnd::AnsweredElsewhere)) => AgentRequestOutcome::AnsweredOnTerminal,
+            Ok(Some(RequestEnd::Gone) | None) | Err(_) => AgentRequestOutcome::Gone,
+        };
+        self.requests.close_leaving(id, outcome);
+    }
+
+    async fn send_queued(self, observer: AgentObserver, index: usize, pane_id: String, session: SourceSession) {
         let (sessions, pane) = (&self, pane_id.as_str());
-        agent_observer::send_first(&observer, pane, |item| async move {
+        let newly_paused = agent_observer::send_first(&observer, pane, |item| async move {
             let sent = match sessions.current(pane, Some(&item.expected_session)) {
                 Ok((source, target)) => sessions.act(source, target, Action::Send { text: item.text }, &item.item_id).await,
                 Err(failure) => Err(failure),
@@ -196,6 +224,9 @@ impl AgentSessions {
             }
         })
         .await;
+        if newly_paused && let Some(pushes) = &self.pushes {
+            pushes.send(&self.others[index].source, &session, "queue_paused", None);
+        }
     }
 
     fn owner<'a>(&self, pane_id: &'a str) -> Option<(usize, &'a str)> {
@@ -299,9 +330,7 @@ impl AgentSessions {
 #[derive(Clone)]
 pub(crate) struct ConnectionSessions {
     sessions: AgentSessions,
-    /// hello 依 accepts_agent_sources 設定。
     accepts_sources: Arc<AtomicBool>,
-    /// 發給這條連線的對話參照。
     references: Arc<Mutex<HashMap<String, Target>>>,
 }
 
@@ -534,7 +563,6 @@ impl ConnectionSessions {
         })
     }
 
-    /// 之後的變化;多次變化會合併成一次通知。
     pub(crate) fn source_changes(&self) -> watch::Receiver<()> {
         self.sessions.changes.subscribe()
     }
@@ -565,12 +593,6 @@ pub(crate) fn request_key(device_id: &str, idempotency_key: Option<&str>) -> Opt
         Some(key) => Some(hex(&Sha256::digest(format!("{device_id}\n{key}")))),
         None => random_key(),
     }
-}
-
-fn random_key() -> Option<String> {
-    let mut random = [0_u8; 16];
-    getrandom::fill(&mut random).ok()?;
-    Some(hex(&random))
 }
 
 #[cfg(test)]

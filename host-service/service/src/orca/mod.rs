@@ -7,6 +7,7 @@ mod conversation;
 pub mod link;
 mod messages;
 mod native_messages;
+mod paging;
 pub mod pairing;
 mod prompts;
 mod published_status;

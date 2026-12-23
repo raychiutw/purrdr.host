@@ -11,9 +11,9 @@ use super::terminals::Terminals;
 use crate::agent_kind::AgentKind;
 use crate::agent_source::SourceRequest;
 use crate::agent_terminal::{AttachedTerminal, TerminalAccess};
+use crate::random_key::random_key;
 use crate::screen_prompt::ScreenState;
 use crate::terminal_prompt;
-use crate::text_format::hex;
 
 const WATCHED_AT_ONCE: usize = 16;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -161,7 +161,7 @@ impl Watcher {
                             .as_ref()
                             .is_some_and(|known| known.answers_before == *answers && known.state.is_same_prompt(&prompt.state));
                         if !is_known {
-                            let request = random_key().and_then(|key| terminal_prompt::request(&prompt, &key));
+                            let request = random_key().and_then(|key| terminal_prompt::request(&prompt, self.agent, &key));
                             self.tell(request.map_or(TerminalPrompt::Unreadable, |request| TerminalPrompt::Asking(Box::new(request))));
                             announced = Some(Announced {
                                 state: prompt.state,
@@ -193,10 +193,4 @@ impl Watcher {
             }
         }
     }
-}
-
-fn random_key() -> Option<String> {
-    let mut random = [0_u8; 16];
-    getrandom::fill(&mut random).ok()?;
-    Some(hex(&random))
 }

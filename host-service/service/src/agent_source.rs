@@ -13,12 +13,18 @@ use crate::agent_terminal::AgentTerminals;
 use crate::protocol::{AgentCapability, AgentSession, AgentStatus, ConversationPage, PermissionOptionSemantic, TranscriptStreamEnd};
 use crate::transcript::TranscriptFailure;
 
+pub(crate) const AWAITS_ANSWER: &str = "the agent is waiting for an answer";
+
 pub trait AgentSource: Send + Sync + std::fmt::Debug {
     fn id(&self) -> &str;
     fn name(&self) -> &str;
     fn watch(&self) -> BoxStream<'static, SourceChange>;
     fn read(&self, conversation: &str, request: ReadRequest) -> BoxFuture<'static, Result<Reading, SourceFailure>>;
     fn act(&self, target: ActTarget, action: Action, key: &str) -> BoxFuture<'static, ActResult>;
+
+    fn request_end(&self, _target: &ActTarget, _request: &str) -> BoxFuture<'static, Option<RequestEnd>> {
+        std::future::ready(None).boxed()
+    }
 
     fn terminals(&self) -> Option<&dyn AgentTerminals> {
         None
@@ -80,13 +86,19 @@ pub enum ActFailure {
     Refused(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestEnd {
+    AnsweredHere,
+    AnsweredElsewhere,
+    Gone,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum SourceChange {
     NotConfigured,
     Unavailable(Unavailable),
     /// 完整清單,取代先前的;來源可用。
     Listed(Vec<SourceSession>),
-    /// 新增或更新一段對話。
     Changed(Box<SourceSession>),
     Removed {
         key: String,
@@ -174,7 +186,6 @@ pub enum ReadAt {
     Latest,
     /// 從 `page.cursor` 接著讀;游標失效時回 `reset` 的快照。
     After(String),
-    /// 從 `page.older_cursor` 往前一頁。
     Before(String),
 }
 

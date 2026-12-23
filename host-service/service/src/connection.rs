@@ -161,7 +161,6 @@ const FEATURE_TITLE_IS_DEFAULT: &str = "title_is_default";
 const FEATURE_APPROVAL_PREVIEW: &str = "approval_preview";
 const FEATURE_PANE_TERMINAL_CLOSE_CODES: &str = "pane_terminal_close_codes";
 const FEATURE_AGENT_SOURCES: &str = "agent_sources";
-/// 回答 Agent 請求失敗的對應錯誤。
 fn answer_error(request_id: Option<String>, failure: AnswerError) -> ServerMessage {
     match failure {
         AnswerError::Rejected(AnswerFailure::Unknown) => error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
@@ -690,7 +689,9 @@ impl Dispatcher {
                 self.legacy_app.store(is_legacy, Ordering::Release);
                 let accepts_herdr_state = hello.accepts_herdr_state == Some(true);
                 self.herdr_aware.store(accepts_herdr_state, Ordering::Release);
-                self.shared.agent_sessions.accept_sources(hello.accepts_agent_sources == Some(true));
+                let accepts_sources = hello.accepts_agent_sources == Some(true);
+                self.shared.agent_sessions.accept_sources(accepts_sources);
+                self.shared.remember_accepts_sources(device, accepts_sources).await;
                 let reply = self
                     .shared
                     .hello(
@@ -1032,7 +1033,6 @@ struct ClientConnection {
     /// herdr 剛接受、等訂閱結果送出後才開始轉送的訂閱。
     accepted_subscription: Option<AcceptedSubscription>,
     agent_sessions: ConnectionSessions,
-    /// 同上:其他 Agent 來源的變化(串流識別碼與通知)。
     accepted_source_changes: Option<(String, tokio::sync::watch::Receiver<()>)>,
     files: FileAccessEnvironment,
     /// 主機取檔：對話紀錄裡 Agent 寫出的路徑與版本快取(在 blocking 執行緒用)。
@@ -1244,6 +1244,9 @@ impl SharedHandlers {
                     .push
                     .update_muted(&request.device_id, request.muted, request.include_preview, request.notify_shell_done)
                     .await;
+                if outcome.is_ok() {
+                    self.remember_push_device(device, Some(request.device_id.clone())).await;
+                }
                 push_reply(request.request_id, outcome, PushState::muted_result)
             }
             ClientMessage::PushRemove(request) => {
@@ -1456,6 +1459,13 @@ impl ClientConnection {
 }
 
 impl SharedHandlers {
+    async fn remember_accepts_sources(&self, device: &Device, accepts: bool) {
+        let (devices, device_id) = (self.devices.clone(), device.device_id.clone());
+        if let Err(error) = blocking(move || devices.set_accepts_agent_sources(&device_id, accepts)).await {
+            self.log.record(&format!("cannot record what the app accepts: {error}"));
+        }
+    }
+
     /// 記下(或清掉)發出請求的裝置的推播裝置 id;存不了只寫服務 log。
     async fn remember_push_device(&self, device: &Device, push_device_id: Option<String>) {
         let devices = self.devices.clone();

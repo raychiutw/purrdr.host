@@ -4,12 +4,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use futures_util::future::BoxFuture;
 use futures_util::stream::{BoxStream, StreamExt, unfold};
 use purrdr_host_service::agent_source::{
-    ActFailure, ActResult, ActTarget, Action, AgentSource, Answer, ConversationChange, Outcome, ReadAt, ReadRequest, Reading, SourceChange, SourceFailure,
-    SourceSession, Unavailable,
+    ActFailure, ActResult, ActTarget, Action, AgentSource, Answer, ConversationChange, Outcome, ReadAt, ReadRequest, Reading, RequestEnd, SourceChange,
+    SourceFailure, SourceSession, Unavailable,
 };
 use purrdr_host_service::protocol::{AgentCapability, AgentStatus, ConversationPage, TranscriptStreamEnd};
 use purrdr_host_service::transcript::TranscriptFailure;
 use serde_json::json;
+use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 #[derive(Debug, Clone)]
@@ -40,6 +41,8 @@ struct State {
     refusal: Option<String>,
     answered: Vec<(String, String, Answer)>,
     holds_changes: bool,
+    answered_here: Vec<(String, String)>,
+    result_gate: Option<Arc<Notify>>,
 }
 
 impl State {
@@ -127,6 +130,7 @@ impl State {
                 return Err(ActFailure::Changed);
             }
             let (request, answer) = (request.clone(), answer.clone());
+            self.answered_here.push((target.session.clone(), request.clone()));
             self.resolve(&target.session, &request, Some(answer));
         }
         self.done.push(action);
@@ -166,6 +170,8 @@ impl MemorySource {
                 refusal: None,
                 answered: Vec::new(),
                 holds_changes: false,
+                answered_here: Vec::new(),
+                result_gate: None,
             })),
         })
     }
@@ -225,6 +231,11 @@ impl MemorySource {
 
     pub fn hold_changes(&self) {
         self.state().holds_changes = true;
+    }
+
+    /// 動作照做、清單先變,結果等回傳的閘門放行才回。
+    pub fn hold_results(&self) -> Arc<Notify> {
+        self.state().result_gate.insert(Arc::default()).clone()
     }
 
     pub fn answer_on_computer(&self, session: &str, request: &str, answer: Answer) {
@@ -329,6 +340,27 @@ impl AgentSource for MemorySource {
         if let Ok(outcome) = result {
             state.results.insert(key.to_owned(), outcome);
         }
-        Box::pin(std::future::ready(result))
+        let gate = state.result_gate.clone();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.notified().await;
+            }
+            result
+        })
+    }
+
+    fn request_end(&self, target: &ActTarget, request: &str) -> BoxFuture<'static, Option<RequestEnd>> {
+        let state = self.state();
+        let is_this = |session: &String, known: &String| *session == target.session && known == request;
+        let end = if state.answered_here.iter().any(|(session, known)| is_this(session, known)) {
+            RequestEnd::AnsweredHere
+        } else if state.answered.iter().any(|(session, known, _)| is_this(session, known)) {
+            RequestEnd::AnsweredElsewhere
+        } else {
+            RequestEnd::Gone
+        };
+        let session = state.sessions.iter().find(|session| session.key == target.session);
+        let is_open = session.is_some_and(|session| session.requests.iter().any(|open| open.key == request));
+        Box::pin(std::future::ready((state.presence == Presence::Available && !is_open).then_some(end)))
     }
 }

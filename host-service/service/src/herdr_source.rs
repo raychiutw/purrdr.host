@@ -9,8 +9,8 @@ use futures_util::{FutureExt, StreamExt};
 use crate::agent_kind::AgentKind;
 use crate::agent_observer::ObserverOptions;
 use crate::agent_source::{
-    ActFailure, ActOnce, ActResult, ActTarget, Action, AgentSource, Outcome, ReadAt, ReadRequest, Reading, SourceChange, SourceFailure, SourceSession,
-    Unavailable,
+    AWAITS_ANSWER, ActFailure, ActOnce, ActResult, ActTarget, Action, AgentSource, Outcome, ReadAt, ReadRequest, Reading, SourceChange, SourceFailure,
+    SourceSession, Unavailable,
 };
 use crate::agent_stop::{self, StopFailure};
 use crate::connection::{agents_list_result, sendable_status};
@@ -58,7 +58,6 @@ impl HerdrSource {
         }
     }
 
-    /// 每次都向 herdr 要新的快照(raychiutw/purrdr.host#434)。
     pub(crate) async fn listing(&self, request_id: String) -> Result<AgentsListResult, HerdrFailure> {
         let snapshot = self.state.snapshot().await?;
         Ok(agents_list_result(request_id, &snapshot, self.state.shell_activity()))
@@ -87,7 +86,7 @@ impl HerdrSource {
 
     async fn send(&self, session: &SourceSession, text: &str) -> ActResult {
         if session.status == AgentStatus::Blocked {
-            return Err(ActFailure::Refused("the agent is waiting for an answer".to_owned()));
+            return Err(ActFailure::Refused(AWAITS_ANSWER.to_owned()));
         }
         let expected = session.session.as_ref().map(|session| session.value.as_str());
         let wait = PromptWait {

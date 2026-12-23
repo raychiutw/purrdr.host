@@ -18,16 +18,13 @@ use crate::transcript_session::failure_message;
 
 /// 一條連線同時等來源回答的讀取上限;滿了就當成來源不能用,不讓依序通道跟著等。
 const MAXIMUM_WAITING_READS: usize = 32;
-/// 一次預覽請求同時讀幾段對話。
 const PREVIEWS_AT_ONCE: usize = 8;
-/// 算預覽時往前看幾則訊息。
 const PREVIEW_MESSAGES: usize = 20;
 
 pub(crate) struct SourceConversations {
     sessions: ConnectionSessions,
     queues: SubscriptionQueues,
     waiting: Arc<Semaphore>,
-    /// 連線結束(drop)時全部中止。
     tasks: JoinSet<()>,
 }
 

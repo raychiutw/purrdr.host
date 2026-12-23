@@ -10,8 +10,8 @@ use std::time::Duration;
 use futures_util::stream::{BoxStream, StreamExt};
 use purrdr_host_service::agent_observer::ObserverOptions;
 use purrdr_host_service::agent_source::{
-    ActFailure, ActResult, ActTarget, Action, AgentSource, Answer, ConversationChange, Outcome, ReadAt, ReadRequest, Reading, RequestContent, SourceChange,
-    SourceFailure, SourceOption, SourceRequest, SourceSession, Unavailable,
+    ActFailure, ActResult, ActTarget, Action, AgentSource, Answer, ConversationChange, Outcome, ReadAt, ReadRequest, Reading, RequestContent, RequestEnd,
+    SourceChange, SourceFailure, SourceOption, SourceRequest, SourceSession, Unavailable,
 };
 use purrdr_host_service::herdr_source::HerdrSource;
 use purrdr_host_service::orca::{OrcaOptions, OrcaSource, Pairing, PairingStore, supervisor};
@@ -1038,6 +1038,33 @@ async fn an_answer_to_a_changed_answered_or_missing_request_does_nothing<R: Answ
     assert_eq!(rig.received(), 0);
 }
 
+async fn how_a_request_ended_is_told_apart_or_unknown<R: AnswerRig>() {
+    use PermissionOptionSemantic::Deny;
+    let known = |end: RequestEnd| R::KNOWS_OTHER_ANSWERS.then_some(end);
+
+    let rig = R::start_asking().await;
+    let first = target(&rig, rig.first()).await;
+    let request = asked(&rig, None).await;
+    assert_eq!(rig.source().request_end(&first, &request.key).await, None);
+    act(&rig, &first, answer(&request, Deny), "key").await.unwrap();
+    assert_eq!(rig.source().request_end(&first, &request.key).await, known(RequestEnd::AnsweredHere));
+
+    let rig = R::start_asking().await;
+    let first = target(&rig, rig.first()).await;
+    let request = asked(&rig, None).await;
+    rig.answer_on_computer(choose(option(&request, Deny)));
+    assert_eq!(rig.source().request_end(&first, &request.key).await, known(RequestEnd::AnsweredElsewhere));
+
+    let rig = R::start_asking().await;
+    let first = target(&rig, rig.first()).await;
+    let request = asked(&rig, None).await;
+    rig.withdraw_request();
+    assert_eq!(rig.source().request_end(&first, &request.key).await, known(RequestEnd::Gone));
+
+    rig.disconnect().await;
+    assert_eq!(rig.source().request_end(&first, &request.key).await, None);
+}
+
 macro_rules! contract {
     ($adapter:ident, $rig:ty) => {
         mod $adapter {
@@ -1150,6 +1177,11 @@ macro_rules! answer_contract {
             #[tokio::test]
             async fn an_answer_to_a_changed_answered_or_missing_request_does_nothing() {
                 super::an_answer_to_a_changed_answered_or_missing_request_does_nothing::<$rig>().await;
+            }
+
+            #[tokio::test]
+            async fn how_a_request_ended_is_told_apart_or_unknown() {
+                super::how_a_request_ended_is_told_apart_or_unknown::<$rig>().await;
             }
         }
     };

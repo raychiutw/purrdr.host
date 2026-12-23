@@ -12,9 +12,10 @@ use super::chats::{Chats, Transcript};
 use super::link::OrcaFeatures;
 use super::messages::Message;
 use super::native_messages::{is_left_out, message};
+use super::paging::{Backwards, Bounds, RESUBSCRIBE_AFTER, UNREADABLE};
 use crate::agent_source::{ConversationChange, ReadAt, ReadRequest, SourceFailure};
-use crate::conversation::{MAX_PAGE_MESSAGES, snapshot_max_bytes};
 use crate::protocol::{ConversationPage, TranscriptStreamEnd};
+use crate::random_key::random_key;
 use crate::text_format::hex;
 use crate::transcript::TranscriptFailure;
 
@@ -22,10 +23,8 @@ const PAGE_ROWS: usize = 100;
 const LEAST_PAGE_ROWS: usize = 20;
 const FOLLOWED_ROWS: usize = 200;
 const TABS_TIMEOUT: Duration = Duration::from_secs(5);
-const RESUBSCRIBE_AFTER: Duration = Duration::from_secs(1);
 const PROBE: &str = "purrdr-probe";
 const NOT_OFFERED: [&str; 2] = ["method_not_found", "forbidden"];
-const UNREADABLE: SourceFailure = SourceFailure::Conversation(TranscriptFailure::Unreadable);
 
 #[derive(Clone, Default)]
 pub(super) struct TranscriptAccess(Arc<Mutex<Option<bool>>>);
@@ -171,12 +170,6 @@ fn bytes(rows: &[Row]) -> u64 {
         .sum()
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Bounds {
-    limit: usize,
-    max_bytes: u64,
-}
-
 struct Located {
     transcript: Transcript,
     path: Option<String>,
@@ -249,10 +242,7 @@ impl From<Lost> for SourceFailure {
 
 impl TerminalConversation {
     pub async fn read(self, request: ReadRequest) -> Result<(ConversationPage, BoxStream<'static, ConversationChange>), SourceFailure> {
-        let bounds = Bounds {
-            limit: request.limit.clamp(1, MAX_PAGE_MESSAGES),
-            max_bytes: snapshot_max_bytes(request.max_bytes),
-        };
+        let bounds = Bounds::of(&request);
         let mut located = self.locate().await?;
         let epoch = located.epoch();
         let position = |cursor: &str| Position::parse(cursor).filter(|position| position.epoch == epoch);
@@ -341,32 +331,27 @@ impl TerminalConversation {
     }
 
     async fn backwards(&self, located: &mut Located, mut before: Option<u64>, bounds: Bounds) -> Result<Page, SourceFailure> {
-        let mut newest_first: Vec<Vec<Row>> = Vec::new();
-        let (mut count, mut size) = (0, 0);
-        let finish = |newest_first: Vec<Vec<Row>>, has_older| Page {
-            rows: newest_first.into_iter().rev().flatten().collect(),
+        let mut read = Backwards::new(bounds);
+        let finish = |read: Backwards<Vec<Row>>, has_older| Page {
+            rows: read.oldest_first().flatten().collect(),
             has_older,
         };
         loop {
-            let limit = ((bounds.limit - count) * 2).clamp(LEAST_PAGE_ROWS, PAGE_ROWS);
+            let limit = (read.missing() * 2).clamp(LEAST_PAGE_ROWS, PAGE_ROWS);
             let Some(page) = self.page(located, before, limit).await? else {
-                return Ok(finish(newest_first, false));
+                return Ok(finish(read, false));
             };
             let rows = rows(&page);
             let groups: Vec<Vec<Row>> = rows.chunk_by(|first, second| first.offset == second.offset).map(<[Row]>::to_vec).collect();
             for group in groups.into_iter().rev() {
                 let (messages, bytes) = (shown(&group).len(), bytes(&group));
-                let is_full = count > 0 && messages > 0 && (count + messages > bounds.limit || size + bytes > bounds.max_bytes);
-                if is_full {
-                    return Ok(finish(newest_first, true));
+                if !read.take_if_it_fits(group, messages, bytes) {
+                    return Ok(finish(read, true));
                 }
-                count += messages;
-                size += bytes;
-                newest_first.push(group);
             }
             let has_older = page["hasMore"] == true;
-            if !has_older || count >= bounds.limit {
-                return Ok(finish(newest_first, has_older));
+            if !has_older || read.missing() == 0 {
+                return Ok(finish(read, has_older));
             }
             let next = page["beforeOffset"].as_u64();
             let is_older = next.is_some_and(|next| before.is_none_or(|before| next < before));
@@ -390,9 +375,7 @@ impl TerminalConversation {
     }
 
     fn subscribe(&self, located: &Located, newest: Option<&Row>) -> Option<Subscription> {
-        let mut random = [0_u8; 16];
-        getrandom::fill(&mut random).ok()?;
-        let subscription_id = format!("purrdr-{}", hex(&random));
+        let subscription_id = format!("purrdr-{}", random_key()?);
         let mut params = located.params(FOLLOWED_ROWS);
         params["subscriptionId"] = json!(subscription_id);
         if let Some(held) = newest.and_then(Row::resume_after) {

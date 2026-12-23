@@ -1,16 +1,17 @@
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use futures_util::{SinkExt, StreamExt};
-use purrdr_host_service::orca::secure_channel::answer_hello;
+use purrdr_host_service::orca::secure_channel::{SecureChannel, answer_hello};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::{JoinHandle, JoinSet};
+use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 
@@ -669,6 +670,7 @@ struct Shared {
     chats_changed: tokio::sync::watch::Sender<()>,
     refused_method: Mutex<Option<(&'static str, &'static str)>>,
     action_answer: Mutex<Option<Answer>>,
+    confirms_after: Mutex<Option<Duration>>,
     first: Mutex<Option<(String, Value)>>,
     behavior: Mutex<Behavior>,
     status: Mutex<Value>,
@@ -692,6 +694,7 @@ impl FakeOrca {
                 chats_changed: tokio::sync::watch::channel(()).0,
                 refused_method: Mutex::new(None),
                 action_answer: Mutex::new(None),
+                confirms_after: Mutex::new(None),
                 first: Mutex::new(None),
                 behavior: Mutex::new(Behavior::Normal),
                 status: Mutex::new(recorded_status()),
@@ -1117,6 +1120,11 @@ impl FakeOrca {
         *self.shared.action_answer.lock().unwrap() = answer;
     }
 
+    /// 回答生效後先送狀態事件,回覆與之後的讀回都晚這麼久。
+    pub fn confirm_answers_after(&self, delay: Duration) {
+        *self.shared.confirms_after.lock().unwrap() = Some(delay);
+    }
+
     pub fn actions(&self) -> Vec<Value> {
         let is_action = |request: &Value| matches!(request["method"].as_str(), Some(method) if ACTIONS.contains(&method));
         self.received().into_iter().filter(is_action).collect()
@@ -1361,6 +1369,17 @@ impl Drop for Connected<'_> {
     }
 }
 
+async fn announce(connected: &mut Connected<'_>, channel: &mut SecureChannel, socket: &mut WebSocketStream<TcpStream>) -> Option<()> {
+    for frame in connected.news() {
+        let message = match frame {
+            Sent::Event(event) => Message::text(channel.seal(&event.to_string())),
+            Sent::Binary(bytes) => Message::binary(channel.seal_binary(&bytes)),
+        };
+        socket.send(message).await.ok()?;
+    }
+    Some(())
+}
+
 async fn serve(stream: TcpStream, shared: &Shared) -> Option<()> {
     let behavior = *shared.behavior.lock().unwrap();
     if behavior == Behavior::HangsUp {
@@ -1406,13 +1425,7 @@ async fn serve(stream: TcpStream, shared: &Shared) -> Option<()> {
             message = socket.next() => message?.ok()?,
             () = shared.revoked.notified() => return None,
             _ = chats_changed.changed() => {
-                for frame in connected.news() {
-                    let message = match frame {
-                        Sent::Event(event) => Message::text(channel.seal(&event.to_string())),
-                        Sent::Binary(bytes) => Message::binary(channel.seal_binary(&bytes)),
-                    };
-                    socket.send(message).await.ok()?;
-                }
+                announce(&mut connected, &mut channel, &mut socket).await?;
                 continue;
             }
         };
@@ -1423,6 +1436,11 @@ async fn serve(stream: TcpStream, shared: &Shared) -> Option<()> {
         socket.send(Message::text(keepalive)).await.ok()?;
         let answer = respond(&request, shared, &capabilities, &mut connected.subscriptions);
         let method = request["method"].as_str().unwrap();
+        let confirms_after = *shared.confirms_after.lock().unwrap();
+        if let Some(delay) = confirms_after.filter(|_| method.starts_with("agentSession.respondTo") || method == "agentSession.item") {
+            announce(&mut connected, &mut channel, &mut socket).await?;
+            tokio::time::sleep(delay).await;
+        }
         let is_action = ACTIONS.contains(&method) || method == "terminal.send";
         let mut error = None;
         let answer = match &*shared.action_answer.lock().unwrap() {

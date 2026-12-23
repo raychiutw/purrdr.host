@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::time::Duration;
 
 use futures_util::StreamExt;
 use futures_util::stream::{self, BoxStream, unfold};
@@ -7,14 +6,13 @@ use serde_json::{Value, json};
 
 use super::calls::{CallFailure, OrcaCalls, Subscription};
 use super::messages::{Message, message_ids, messages};
+use super::paging::{Backwards, Bounds, RESUBSCRIBE_AFTER, UNREADABLE};
 use crate::agent_source::{ConversationChange, ReadAt, ReadRequest, SourceFailure};
-use crate::conversation::{MAX_PAGE_MESSAGES, snapshot_max_bytes};
+use crate::conversation::MAX_PAGE_MESSAGES;
 use crate::protocol::{ConversationPage, TranscriptStreamEnd};
-use crate::transcript::TranscriptFailure;
 
 const PAGE_ITEMS: usize = 200;
 const LEAST_PAGE_ITEMS: usize = 20;
-const RESUBSCRIBE_AFTER: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, PartialEq)]
 struct Position {
@@ -80,12 +78,6 @@ struct Snapshot {
     messages: Vec<Message>,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Bounds {
-    limit: usize,
-    max_bytes: u64,
-}
-
 #[derive(Clone)]
 pub(super) struct Conversation {
     calls: OrcaCalls,
@@ -101,10 +93,7 @@ impl Conversation {
     }
 
     pub async fn read(self, request: ReadRequest) -> Result<(ConversationPage, BoxStream<'static, ConversationChange>), SourceFailure> {
-        let bounds = Bounds {
-            limit: request.limit.clamp(1, MAX_PAGE_MESSAGES),
-            max_bytes: snapshot_max_bytes(request.max_bytes),
-        };
+        let bounds = Bounds::of(&request);
         let snapshot = match request.at {
             ReadAt::Before(cursor) => {
                 let page = match Position::parse(&cursor) {
@@ -185,30 +174,24 @@ impl Conversation {
     }
 
     async fn backwards(&self, mut page: Value, bounds: Bounds) -> Result<Option<Slice>, SourceFailure> {
-        let mut newest_first: Vec<Entry> = Vec::new();
-        let mut count = 0;
-        let mut bytes = 0;
+        let mut read = Backwards::new(bounds);
         loop {
             for entry in entries(page["items"].as_array().map_or(&[], Vec::as_slice)).into_iter().rev() {
                 let (messages, size) = (entry.messages.len(), entry.bytes());
-                let is_full = count > 0 && messages > 0 && (count + messages > bounds.limit || bytes + size > bounds.max_bytes);
-                if is_full {
-                    return Ok(Some(Slice::new(newest_first, true)));
+                if !read.take_if_it_fits(entry, messages, size) {
+                    return Ok(Some(Slice::new(read, true)));
                 }
-                count += messages;
-                bytes += size;
-                newest_first.push(entry);
             }
             let has_older = page["hasOlder"] == true;
-            if !has_older || count >= bounds.limit {
-                return Ok(Some(Slice::new(newest_first, has_older)));
+            if !has_older || read.missing() == 0 {
+                return Ok(Some(Slice::new(read, has_older)));
             }
             let next = page["window"]["nextCursor"].take();
             let Some((sequence, _)) = place(&next) else { return Ok(None) };
-            if newest_first.last().is_some_and(|entry| sequence > entry.sequence) {
+            if read.oldest().is_some_and(|entry| sequence > entry.sequence) {
                 return Ok(None);
             }
-            page = match self.history("before", Some(next), page_items(bounds.limit - count)).await? {
+            page = match self.history("before", Some(next), page_items(read.missing())).await? {
                 Some(page) => page,
                 None => return Ok(None),
             };
@@ -260,8 +243,6 @@ impl Conversation {
     }
 }
 
-const UNREADABLE: SourceFailure = SourceFailure::Conversation(TranscriptFailure::Unreadable);
-
 fn page_items(wanted: usize) -> usize {
     (wanted * 2).clamp(LEAST_PAGE_ITEMS, PAGE_ITEMS)
 }
@@ -289,10 +270,10 @@ struct Slice {
 }
 
 impl Slice {
-    fn new(newest_first: Vec<Entry>, has_older: bool) -> Self {
+    fn new(read: Backwards<Entry>, has_older: bool) -> Self {
         Slice {
-            oldest: newest_first.last().map(|entry| entry.sequence),
-            messages: newest_first.into_iter().rev().flat_map(|entry| entry.messages).collect(),
+            oldest: read.oldest().map(|entry| entry.sequence),
+            messages: read.oldest_first().flat_map(|entry| entry.messages).collect(),
             has_older,
         }
     }

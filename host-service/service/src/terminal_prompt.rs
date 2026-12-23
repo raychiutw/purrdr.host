@@ -25,7 +25,7 @@ pub(crate) fn revision(state: &ScreenState) -> Option<String> {
     Some(hex(&Sha256::digest(signature)[..16]))
 }
 
-pub(crate) fn request(prompt: &Interpretation, key: &str) -> Option<SourceRequest> {
+pub(crate) fn request(prompt: &Interpretation, agent: AgentKind, key: &str) -> Option<SourceRequest> {
     let state = &prompt.state;
     let listed = || state.options.iter().enumerate().filter(|(_, option)| state.is_permission || option.is_listed());
     if !prompt.is_complete || listed().count() < 2 || listed().any(|(_, option)| option.keys.is_none()) {
@@ -42,7 +42,7 @@ pub(crate) fn request(prompt: &Interpretation, key: &str) -> Option<SourceReques
                     description: None,
                     semantic: option.semantic,
                     persistent: option.persistent,
-                    accepts_text: option.accepts_text,
+                    accepts_text: option.accepts_text && agent == AgentKind::Claude,
                 })
                 .collect(),
         },
