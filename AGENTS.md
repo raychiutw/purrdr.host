@@ -165,7 +165,7 @@ app 只送「這支裝置啟用／停用某種 Agent」,主機記錄啟用裝置
 - **失敗退避**:放棄後一段時間不再翻頁(`BackingOff`),免得每次重連都翻頁到逾時。確定不會自己好的 5 分鐘:herdr 回錯誤或回應格式不對(不認得 `pane.scroll` 或這個 id)、頁面**連續兩次**解析對不上;暫時性的 30 秒:herdr 連不上或逾時、翻頁期間欄寬變了、輸出追不上、讀取逾時、第一次頁面對不上;讀取 task panic 或被終止 10 秒。成功讀取後清掉該 target 的退避與連續失敗次數。
 - **期間有新輸出**見上。放棄、herdr 請求失敗(含 target 不是 herdr 認得的 pane id)時歷史維持 model 原本累積的(不比以前差)。alternate screen 不讀。
 - **已知限制**:翻頁期間桌面 herdr 與其他控制端的捲動位置會被改動(讀完還原,期間使用者自己捲動會被蓋掉);兩個請求之間剛好擠掉的列、與最後一次檢查後到畫面定下來之間捲出去的列,只能用內容比對與補讀盡量縮小,不能完全消除;scrollback 已滿又持續高速輸出時頁界一直偏移,重來幾次後放棄;Pane 起始就停在非 0 的捲動位置時,model 的畫面是那個捲動後的 viewport(既有行為)。
-- 測試:`scrollback.rs` 的單元測試用記憶體假 Pane(會依捲動位置對 model 推 frame),涵蓋沒人開串流、慢輸出之後一次捲過整頁、10,000 行上限、位置還原(成功、失敗、呼叫端取消、panic)、frame 不外送、model 追上畫面才放行、期間新輸出(變長、scrollback 已滿的擠掉、讀取之間偏移、還原當下才捲出)、欄寬改變、失敗退避、還原重試;`pane_terminal.rs` 用 `cat` 當 herdr 驗證放行後補送完整畫面;真 herdr 實測用 `#[ignore]` 的 `real_herdr_full_scrollback`(`PURRDR_REAL_HERDR_SESSION`、`PURRDR_REAL_HERDR_PANE` 指到自己開的測試 session)。
+- 測試:`scrollback.rs` 的單元測試用記憶體假 Pane(會依捲動位置對 model 推 frame),涵蓋沒人開串流、慢輸出之後一次捲過整頁、10,000 行上限、位置還原(成功、失敗、呼叫端取消、panic)、frame 不外送、model 追上畫面才放行、期間新輸出(變長、scrollback 已滿的擠掉、讀取之間偏移、還原當下才捲出)、欄寬改變、失敗退避、還原重試;`pane_terminal.rs` 用 `cat` 當 herdr 驗證放行後補送完整畫面。
 
 ## 發行
 
