@@ -1,6 +1,7 @@
 //! 沒有 herdr 也能連線,並由主機服務安裝與啟動 herdr(raychiutw/purrdr.host#432、ADR-0040)。
 //! 查找位置、家目錄與安裝腳本都是假的:不下載真的安裝程式,也不看這台電腦的 herdr。
 
+use crate::support::HANG_LIMIT;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -220,7 +221,8 @@ async fn a_herdr_check_that_hangs_does_not_delay_other_replies() {
 
     client.send(json!({"type": "agents.list", "request_id": "a1"})).await;
     // 上限只是卡死的保險。
-    for _ in 0..3000 {
+    let give_up_at = std::time::Instant::now() + HANG_LIMIT;
+    while std::time::Instant::now() < give_up_at {
         if entered.is_file() {
             break;
         }
@@ -228,7 +230,7 @@ async fn a_herdr_check_that_hangs_does_not_delay_other_replies() {
     }
     assert!(entered.is_file(), "沒有開始查狀態");
     client.send(json!({"type": "devices.list", "request_id": "d1"})).await;
-    let first = client.receive_within(Duration::from_secs(30)).await;
+    let first = client.receive_within(HANG_LIMIT).await;
     assert_eq!(first["request_id"], "d1", "{first}");
 
     std::fs::remove_file(&gate).unwrap();
@@ -272,7 +274,7 @@ mod setup {
 
     /// 等檔案出現。上限只是卡死的保險。
     async fn wait_for_file(path: &Path) -> String {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        let deadline = tokio::time::Instant::now() + HANG_LIMIT;
         loop {
             if let Ok(content) = std::fs::read_to_string(path)
                 && content.ends_with('\n')
@@ -286,7 +288,7 @@ mod setup {
 
     /// 查到結束為止。上限只是卡死的保險。
     async fn finished(client: &mut TestClient) -> Value {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        let deadline = tokio::time::Instant::now() + HANG_LIMIT;
         loop {
             let reply = status(client).await;
             if reply["phase"] == "done" || reply["phase"] == "failed" {
@@ -645,7 +647,8 @@ mod setup {
         assert!(!pids.trim().is_empty());
         for pid in pids.split_whitespace() {
             // 上限只是卡死的保險。
-            for _ in 0..200 {
+            let give_up_at = std::time::Instant::now() + HANG_LIMIT;
+            while std::time::Instant::now() < give_up_at {
                 if !alive(pid) {
                     break;
                 }
@@ -961,7 +964,8 @@ mod windows_setup {
 
     async fn finished(client: &mut TestClient) -> Value {
         // 上限只是卡死的保險。
-        for _ in 0..3000 {
+        let give_up_at = std::time::Instant::now() + HANG_LIMIT;
+        while std::time::Instant::now() < give_up_at {
             client.send(json!({"type": "herdr.setup.status", "request_id": "q"})).await;
             let reply = client.receive().await;
             if !["installing", "starting"].contains(&reply["phase"].as_str().unwrap()) {
