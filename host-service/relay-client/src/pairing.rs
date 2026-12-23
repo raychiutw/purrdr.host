@@ -6,24 +6,24 @@ use std::time::Duration;
 
 use purrdr_relay_wire::frame::Frame;
 use purrdr_relay_wire::pairing_wire::{FailureReason, PairingRequest, PairingStatus, RelayInvitation};
-use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
-use tokio::time::timeout;
+use tokio::time::{Instant, interval_at, sleep_until, timeout};
 
-use crate::connector::{Connector, Dial, Incoming, Wire, dial};
+use crate::connector::{Connector, Dial};
 use crate::error::Error;
-use crate::handshake::{ClientHello, HandshakeError, SecureChannel};
-use crate::resume::{Loss, goodbye};
+use crate::handshake::key_from_hex;
+use crate::resume::{HOST_SILENCE, goodbye};
+use crate::secure_wire::SecureWire;
 
 /// 從開始連線到主機第一次回報狀態的上限。
 const START_TIMEOUT: Duration = Duration::from_secs(30);
-/// 等核准的上限:比主機的核准期限(10 分鐘)長,過期由主機回報。
+/// 等核准的上限。主機的核准期限是 10 分鐘,過期由主機回報。
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(11 * 60);
 /// 取消之後,等主機可能已經送出的核准多久。
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
-/// 等最後的訊息與關閉通知送出去的上限:比 connector 自己的時限長。
-const LEAVE_TIMEOUT: Duration = Duration::from_secs(3);
+/// 等結果時問主機還在不在的間隔。
+const PING_INTERVAL: Duration = Duration::from_secs(15);
 const STAGES: usize = 8;
 
 /// 配對進行到哪裡。`Debug` 不印驗證碼與憑證。
@@ -64,14 +64,20 @@ impl std::fmt::Debug for Credentials {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
 impl Credentials {
-    pub fn dial(&self) -> Dial {
+    pub(crate) fn target(&self) -> Dial {
         Dial {
             relay_url: self.relay_url.clone(),
             room: self.room.clone(),
             app_key: self.app_key.clone(),
         }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Credentials {
+    pub fn dial(&self) -> Dial {
+        self.target()
     }
 
     pub fn host_fingerprint(&self) -> &str {
@@ -111,7 +117,6 @@ impl Pairing {
                 return;
             }
             let result = run(connector, invitation, device_name, &sender, cancelled).await;
-            // 配對用的金鑰不屬於任何裝置:中繼服務不接受的是連結。
             let result = result.map_err(|error| match error {
                 Error::AccessRefused | Error::DeviceRevoked => Error::LinkRefused,
                 error => error,
@@ -149,16 +154,16 @@ async fn run(
     stages: &mpsc::Sender<Result<Stage, Error>>,
     mut cancelled: oneshot::Receiver<()>,
 ) -> Result<Credentials, Error> {
-    let (mut session, first) = tokio::select! {
+    let (mut host, first) = tokio::select! {
         begun = timeout(START_TIMEOUT, begin(connector, &invitation, device_name)) => begun.map_err(|_| Error::ConnectionFailed)??,
         Ok(()) = &mut cancelled => return Err(Error::ConnectionFailed),
     };
     let decided = tokio::select! {
-        decided = timeout(APPROVAL_TIMEOUT, decision(&mut session, Some(first), stages)) => decided,
+        decided = timeout(APPROVAL_TIMEOUT, decision(&mut host, Some(first), stages)) => decided,
         Ok(()) = &mut cancelled => {
-            session.send(&goodbye()).await?;
-            let decided = timeout(CANCEL_TIMEOUT, decision(&mut session, None, stages)).await;
-            session.leave().await;
+            host.send(&goodbye()).await?;
+            let decided = timeout(CANCEL_TIMEOUT, decision(&mut host, None, stages)).await;
+            host.leave().await;
             decided
         }
     };
@@ -173,12 +178,12 @@ async fn run(
 }
 
 /// 讀狀態直到有結果;核准時回裝置權杖與長期 app 金鑰。
-async fn decision(session: &mut Session, first: Option<PairingStatus>, stages: &mpsc::Sender<Result<Stage, Error>>) -> Result<(String, String), Error> {
+async fn decision(host: &mut SecureWire, first: Option<PairingStatus>, stages: &mpsc::Sender<Result<Stage, Error>>) -> Result<(String, String), Error> {
     let mut next = first;
     loop {
         let status = match next.take() {
             Some(status) => status,
-            None => session.status().await?,
+            None => next_status(host).await?,
         };
         match status {
             PairingStatus::Pending { verification_code, .. } => {
@@ -191,7 +196,7 @@ async fn decision(session: &mut Session, first: Option<PairingStatus>, stages: &
             PairingStatus::ApprovedWithToken {
                 device_token,
                 app_key: Some(app_key),
-            } if is_token(&device_token) && is_app_key(&app_key) => return Ok((device_token, app_key)),
+            } if is_token(&device_token) && key_from_hex(&app_key).is_some() => return Ok((device_token, app_key)),
             PairingStatus::Denied => return Err(Error::Denied),
             PairingStatus::Expired => return Err(Error::LinkExpired),
             PairingStatus::Approved | PairingStatus::ApprovedWithToken { app_key: None, .. } => return Err(Error::HostTooOld),
@@ -209,136 +214,47 @@ async fn decision(session: &mut Session, first: Option<PairingStatus>, stages: &
     }
 }
 
-fn is_app_key(text: &str) -> bool {
-    text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
 fn is_token(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
 /// 連線、握手、送配對請求,等第一個狀態。
-async fn begin(connector: Arc<dyn Connector>, invitation: &RelayInvitation, device_name: String) -> Result<(Session, PairingStatus), Error> {
+async fn begin(connector: Arc<dyn Connector>, invitation: &RelayInvitation, device_name: String) -> Result<(SecureWire, PairingStatus), Error> {
     let target = Dial {
         relay_url: invitation.relay_url.clone(),
         room: invitation.relay_key_hash.clone(),
         app_key: invitation.pairing_app_key.clone(),
     };
-    let wire = dial(&*connector, target).await.map_err(Loss::not_admitted)?;
-    let mut session = Session::open(wire, &invitation.host_fingerprint).await?;
-    session
-        .send(&Frame::PairingRequest(PairingRequest {
-            pairing_code: invitation.pairing_code.clone(),
-            device_name,
-            device_approval: true,
-        }))
-        .await?;
-    let first = session.status().await?;
-    Ok((session, first))
+    let mut host = SecureWire::connect(&*connector, target, &invitation.host_fingerprint).await?;
+    host.send(&Frame::PairingRequest(PairingRequest {
+        pairing_code: invitation.pairing_code.clone(),
+        device_name,
+        device_approval: true,
+    }))
+    .await?;
+    let first = next_status(&mut host).await?;
+    Ok((host, first))
 }
 
-/// 中繼服務的通知;認不得的忽略。
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
-enum Notice {
-    Peer {
-        state: PeerState,
-    },
-    Dropped,
-    #[serde(other)]
-    Other,
-}
-
-#[derive(Deserialize, PartialEq)]
-#[serde(rename_all = "lowercase")]
-enum PeerState {
-    Up,
-    Down,
-}
-
-/// 握手完成的連線。
-pub(crate) struct Session {
-    pub(crate) wire: Wire,
-    pub(crate) channel: SecureChannel,
-}
-
-impl Session {
-    pub(crate) async fn open(mut wire: Wire, host_fingerprint: &str) -> Result<Self, Loss> {
-        loop {
-            match wire.incoming.recv().await {
-                Some(Incoming::Text(text)) => match serde_json::from_str(&text) {
-                    Ok(Notice::Peer { state: PeerState::Up }) => break,
-                    Ok(Notice::Peer { state: PeerState::Down } | Notice::Dropped) => return Err(Loss::Dropped(Error::HostOffline)),
-                    Ok(Notice::Other) | Err(_) => {}
-                },
-                Some(Incoming::Closed(code)) => return Err(Loss::relay_closed(code)),
-                Some(Incoming::Binary(_)) | None => return Err(Loss::DROPPED),
-            }
-        }
-        let hello = ClientHello::new().map_err(handshake_error)?;
-        send(&wire, hello.message()).await?;
-        let reply = binary(&mut wire).await?;
-        let (waiting, message) = hello.answer(&reply, host_fingerprint).map_err(handshake_error)?;
-        send(&wire, message).await?;
-        let channel = waiting.finish(&binary(&mut wire).await?).map_err(handshake_error)?;
-        Ok(Session { wire, channel })
-    }
-
-    pub(crate) async fn send(&mut self, frame: &Frame) -> Result<(), Loss> {
-        for message in self.channel.seal(frame).map_err(handshake_error)? {
-            if send(&self.wire, message).await.is_err() {
-                return Err(Loss::of_broken(&mut self.wire));
-            }
-        }
-        Ok(())
-    }
-
-    /// 放掉連線,並等已交出的訊息與關閉通知送出去。
-    pub(crate) async fn leave(self) {
-        let Wire { mut incoming, outgoing } = self.wire;
-        drop(outgoing);
-        let _ = timeout(LEAVE_TIMEOUT, async { while incoming.recv().await.is_some() {} }).await;
-    }
-
-    async fn status(&mut self) -> Result<PairingStatus, Error> {
-        loop {
-            let message = binary(&mut self.wire).await?;
-            match self.channel.open(&message).map_err(handshake_error)? {
-                Some(Frame::PairingStatus(status)) => return Ok(status),
-                Some(Frame::Ping) => self.send(&Frame::Pong).await?,
-                Some(Frame::Pong) => {}
-                _ => return Err(Error::ConnectionFailed),
-            }
-        }
-    }
-}
-
-pub(crate) fn handshake_error(error: HandshakeError) -> Error {
-    match error {
-        HandshakeError::FingerprintMismatch => Error::HostMismatch,
-        HandshakeError::VersionUnsupported => Error::VersionUnsupported,
-        HandshakeError::DeviceLimit => Error::DeviceLimit,
-        HandshakeError::Overloaded => Error::HostBusy,
-        HandshakeError::Failed => Error::ConnectionFailed,
-    }
-}
-
-async fn send(wire: &Wire, message: Vec<u8>) -> Result<(), Error> {
-    wire.outgoing.send(message).await.map_err(|_| Error::ConnectionFailed)
-}
-
-/// 主機送來的下一筆資料。主機離線、重新連上(舊的加密通道已失效)或斷線都是失敗。
-pub(crate) async fn binary(wire: &mut Wire) -> Result<Vec<u8>, Loss> {
+/// 主機的下一個配對狀態。
+async fn next_status(host: &mut SecureWire) -> Result<PairingStatus, Error> {
+    let mut heard_at = Instant::now();
+    let mut ping = interval_at(heard_at + PING_INTERVAL, PING_INTERVAL);
     loop {
-        match wire.incoming.recv().await {
-            Some(Incoming::Binary(bytes)) => return Ok(bytes),
-            Some(Incoming::Text(text)) => match serde_json::from_str(&text) {
-                Ok(Notice::Peer { state: PeerState::Down } | Notice::Dropped) => return Err(Loss::Dropped(Error::HostOffline)),
-                Ok(Notice::Peer { state: PeerState::Up }) => return Err(Loss::DROPPED),
-                Ok(Notice::Other) | Err(_) => {}
-            },
-            Some(Incoming::Closed(code)) => return Err(Loss::relay_closed(code)),
-            None => return Err(Loss::DROPPED),
+        let frame = tokio::select! {
+            frame = host.receive() => frame?,
+            _ = ping.tick() => {
+                host.send(&Frame::Ping).await?;
+                continue;
+            }
+            () = sleep_until(heard_at + HOST_SILENCE) => return Err(Error::ConnectionFailed),
+        };
+        heard_at = Instant::now();
+        match frame {
+            Some(Frame::PairingStatus(status)) => return Ok(status),
+            Some(Frame::Ping) => host.send(&Frame::Pong).await?,
+            Some(Frame::Pong) => {}
+            _ => return Err(Error::ConnectionFailed),
         }
     }
 }
@@ -352,11 +268,11 @@ pub(crate) mod tests {
     use purrdr_relay_wire::negotiation::{SUITE_MLKEM768_NKPSK0, prologue, protocol_name};
     use purrdr_relay_wire::pairing_wire::{host_fingerprint, pair_link};
     use snow::{Builder, TransportState};
-    use tokio::time::Instant;
+    use tokio::time::sleep;
 
     use super::*;
     use crate::Client;
-    use crate::connector::{BoxFuture, DialError};
+    use crate::connector::{BoxFuture, DialError, Incoming, Wire};
 
     const APP_KEY: &str = "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf202122232425262728292a2b2c2d2e2f";
     const NEW_APP_KEY: &str = "b0a1a2a3a4a5a6a7a8a9aaabacadaeaf202122232425262728292a2b2c2d2e2f";
@@ -469,8 +385,12 @@ pub(crate) mod tests {
 
         pub(crate) async fn receive(&mut self) -> Frame {
             let ciphertext = self.far.from_client.recv().await.unwrap();
+            self.decrypt(&ciphertext)
+        }
+
+        fn decrypt(&mut self, ciphertext: &[u8]) -> Frame {
             let mut plaintext = vec![0; ciphertext.len()];
-            let length = self.transport.read_message(&ciphertext, &mut plaintext).unwrap();
+            let length = self.transport.read_message(ciphertext, &mut plaintext).unwrap();
             self.decoder.decode(&plaintext[..length]).unwrap().unwrap()
         }
 
@@ -601,7 +521,8 @@ pub(crate) mod tests {
         let cases = [
             (DialError::Rejected(401), Error::LinkRefused),
             (DialError::Rejected(409), Error::DeviceLimit),
-            (DialError::Rejected(502), Error::RelayUnreachable),
+            (DialError::Rejected(429), Error::RelayBusy),
+            (DialError::Rejected(502), Error::RelayBusy),
             (DialError::Network, Error::RelayUnreachable),
         ];
         for (refusal, expected) in cases {
@@ -669,8 +590,35 @@ pub(crate) mod tests {
         let (mut pairing, mut host) = requested().await;
         host.pending("042815").await;
         let started = Instant::now();
+        let host = tokio::spawn(answer_pings(host));
         assert_eq!(failure(&mut pairing).await, Error::ConnectionFailed);
         assert_eq!(started.elapsed().as_secs(), 660);
+        assert!(host.await.unwrap(), "只有 ping 才算");
+    }
+
+    /// 主機還在但沒有結果,直到對方離開;回傳是否收過 ping。
+    async fn answer_pings(mut host: HostChannel) -> bool {
+        let mut pinged = false;
+        while let Some(ciphertext) = host.far.from_client.recv().await {
+            assert!(host.decrypt(&ciphertext) == Frame::Ping, "等核准時只能送 ping");
+            pinged = true;
+            if host.far.to_client.is_closed() {
+                break;
+            }
+            host.send(Frame::Pong).await;
+        }
+        pinged
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_that_goes_silent_while_waiting_for_approval_ends_the_pairing() {
+        let (mut pairing, mut host) = requested().await;
+        host.pending("042815").await;
+        sleep(Duration::from_secs(40)).await;
+        host.send(Frame::Pong).await;
+        let heard = Instant::now();
+        assert_eq!(failure(&mut pairing).await, Error::ConnectionFailed);
+        assert_eq!(heard.elapsed().as_secs(), 45);
     }
 
     #[tokio::test]

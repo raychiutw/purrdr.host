@@ -15,6 +15,9 @@ use serde_json::{Value, json};
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
 
+pub use purrdr_relay_wire::close::UNAUTHORIZED_CLOSE_CODE;
+use purrdr_relay_wire::close::{SELF_REVOKED_CLOSE_CODE, SELF_REVOKED_CLOSE_REASON};
+
 use crate::accepted_requests::{AcceptedRequests, Admission, MAXIMUM_KEY_LENGTH};
 use crate::agent_arguments;
 use crate::agent_kind::AgentKind;
@@ -91,9 +94,6 @@ use crate::transcript_session::TranscriptSession;
 use crate::transport::{Channel, InboundFrame, OutboundFrame, Outgoing};
 use crate::uploads::{ChunkOutcome, PendingUpload, UploadDirectory, UploadFailure};
 
-/// 權杖無效或已撤銷時的 close code(4000–4999 由應用程式自訂)。
-pub const UNAUTHORIZED_CLOSE_CODE: u16 = 4401;
-
 /// `welcome.features`:支援 Agent 請求(權限請求經 hook 送到裝置)。
 const FEATURE_AGENT_REQUESTS: &str = "agent_requests";
 const FEATURE_AGENT_QUESTIONS: &str = "agent_questions";
@@ -166,10 +166,6 @@ fn screen_answer_error(request_id: Option<String>, failure: AnswerError) -> Serv
         AnswerError::Herdr(reason) => error(request_id, ErrorCode::HerdrError, &reason),
     }
 }
-
-/// 裝置撤銷自己後，這條連線的正常關閉碼與原因。
-const SELF_REVOKED_CLOSE_CODE: u16 = 1000;
-const SELF_REVOKED_CLOSE_REASON: &str = "device_revoked";
 
 /// 一條連線同時進行的資料夾上傳上限(每個佔一個暫存檔)。
 const MAXIMUM_FOLDER_UPLOADS: usize = 8;

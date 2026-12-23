@@ -18,9 +18,9 @@ const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(20);
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 /// 放掉之後,送完剩下的資料與 Close 的時限。
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
-/// Noise 訊息最長 65535 bytes;yawc 拒絕「大於等於」上限的訊息。
+/// yawc 拒絕「大於等於」上限的訊息。
 const MESSAGE_LIMIT: usize = 65_535 + 1;
-/// `PING_WINDOW` 之內收到更多協定 ping 就斷線:yawc 待回的 pong 沒有上限。
+/// `PING_WINDOW` 之內收到更多協定 ping 就斷線。
 const MAXIMUM_PINGS: u32 = 20;
 const PING_WINDOW: Duration = Duration::from_secs(10);
 

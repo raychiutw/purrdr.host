@@ -1,14 +1,22 @@
-//! 從標準輸入讀配對連結,完成配對並列出主機的聊天。不接受參數:參數會留在 shell 歷史與程序清單。
+//! 從標準輸入讀配對連結,完成配對並列出主機的聊天。不接受參數。
 
 use std::io::{self, IsTerminal};
 use std::process::ExitCode;
 
-use purrdr_relay_cli::terminal::{self, Typed};
+use purrdr_relay_cli::terminal::{Hidden, Typed};
 use purrdr_relay_cli::{Controls, Outcome};
 use purrdr_relay_client::Client;
 use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TrySendError;
 
-const USAGE: &str = "This tool takes no arguments. Run it and paste the pairing link from `purrdr pair`, or send the link to its standard input.";
+const USAGE: &str = "\
+This tool takes no arguments. Run it, then paste the pairing link from `purrdr pair` when it asks.
+Keep the link out of every command line, because the shell history and the process list would show it.
+To pass it without pasting, read it from a file or a clipboard tool, for example:
+  purrdr-relay-cli < link.txt
+  pbpaste | purrdr-relay-cli
+When this tool ends, it removes this device from the host. Finish with Ctrl-C and wait for the confirmation:
+closing the window leaves little time for the removal, on Windows only a few seconds.";
 
 fn main() -> ExitCode {
     if std::env::args_os().len() > 1 {
@@ -29,10 +37,13 @@ fn main() -> ExitCode {
 
 fn run() -> io::Result<Outcome> {
     let interactive = io::stdin().is_terminal();
+    let mut hidden = None;
     let link = if interactive {
-        let typed = terminal::read_hidden("Paste the pairing link (it stays hidden), then press Enter: ");
+        let read = Hidden::read("Paste the pairing link (it stays hidden), then press Enter: ");
         println!();
-        match typed? {
+        let (console, typed) = read?;
+        hidden = Some(console);
+        match typed {
             Typed::Line(line) => line,
             Typed::MultipleLines => {
                 println!("More than one line was pasted, so nothing was used. Paste only the link line, unbroken.");
@@ -44,8 +55,12 @@ fn run() -> io::Result<Outcome> {
     };
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build()?;
     runtime.block_on(async {
+        let stop = stop_requests()?;
+        if let Some(hidden) = &mut hidden {
+            hidden.accept_lines()?;
+        }
         let controls = Controls {
-            stop: stop_requests()?,
+            stop,
             list_again: interactive.then(entered_lines),
         };
         Ok(purrdr_relay_cli::pair_and_list_chats(&Client::new(), &link, &mut io::stdout(), controls).await)
@@ -70,24 +85,37 @@ fn stop_requests() -> io::Result<mpsc::Receiver<()>> {
     Ok(stop)
 }
 
+/// 回傳之後 Ctrl-C 就不再直接結束程式。關掉視窗與關機也算要求停止,但系統幾秒後就結束程式。
 #[cfg(windows)]
 fn stop_requests() -> io::Result<mpsc::Receiver<()>> {
+    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_shutdown};
+
     let (sender, stop) = mpsc::channel(2);
-    let mut signals = tokio::signal::windows::ctrl_c()?;
+    let (mut interrupted, mut broken) = (ctrl_c()?, ctrl_break()?);
+    let (mut closed, mut shutting_down) = (ctrl_close()?, ctrl_shutdown()?);
     tokio::spawn(async move {
-        while signals.recv().await.is_some() {
+        loop {
+            let asked = tokio::select! {
+                asked = interrupted.recv() => asked,
+                asked = broken.recv() => asked,
+                asked = closed.recv() => asked,
+                asked = shutting_down.recv() => asked,
+            };
+            if asked.is_none() {
+                return;
+            }
             let _ = sender.try_send(());
         }
     });
     Ok(stop)
 }
 
-/// 每按一次 Enter 一則;輸入結束就關閉。
+/// 按了 Enter 就一則,還沒處理的合併;輸入結束就關閉。
 fn entered_lines() -> mpsc::Receiver<()> {
     let (sender, entered) = mpsc::channel(1);
     std::thread::spawn(move || {
         for line in io::stdin().lines() {
-            if line.is_err() || sender.blocking_send(()).is_err() {
+            if line.is_err() || matches!(sender.try_send(()), Err(TrySendError::Closed(()))) {
                 return;
             }
         }

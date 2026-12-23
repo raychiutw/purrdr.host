@@ -150,7 +150,7 @@ impl ClientHello {
 }
 
 /// 只收 64 位小寫 hex。
-fn key_from_hex(text: &str) -> Option<[u8; 32]> {
+pub(crate) fn key_from_hex(text: &str) -> Option<[u8; 32]> {
     if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) {
         return None;
     }

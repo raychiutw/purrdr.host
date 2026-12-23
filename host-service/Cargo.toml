@@ -2,6 +2,10 @@
 # - service:主機服務本體(只聽 127.0.0.1,直接連 herdr 本機 socket)
 # - codegen:由 protocol/host-service.schema.json 產生 Rust 與 Swift 協定型別
 # - plugin-tests:主機外掛(host-plugin/)腳本的測試
+# - protocol:codegen 產生的協定型別
+# - relay-wire:中繼的線格式與純規則
+# - relay-client:中繼 client
+# - relay-cli:中繼 client 的命令列小工具
 [workspace]
 members = ["service", "codegen", "plugin-tests", "protocol", "relay-wire", "relay-client", "relay-cli"]
 resolver = "3"

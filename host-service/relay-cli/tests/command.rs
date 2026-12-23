@@ -1,4 +1,4 @@
-//! 小工具執行檔(raychiutw/purrdr.host#457):連結只從標準輸入讀,輸出不含連結內容。都在連線之前就結束,不碰網路。
+//! 小工具執行檔:連結只從標準輸入讀,輸出不含連結內容。最多連到本機的假中繼。
 
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
@@ -34,6 +34,7 @@ fn a_link_given_as_an_argument_is_refused_and_not_repeated() {
     assert_eq!(output.status.code(), Some(2));
     let text = all_output(&output);
     assert!(text.contains("takes no arguments"), "{text}");
+    assert!(text.contains("from a file or a clipboard tool"), "{text}");
     assert_no_link(&text);
 }
 
@@ -54,10 +55,17 @@ fn empty_input_is_an_invalid_link() {
     assert!(all_output(&output).contains("not a complete"));
 }
 
-/// 中繼服務不回應時按 Ctrl-C。
+/// 中繼服務不回應時按 Ctrl-C、被 `kill`,或終端機視窗關掉。
 #[cfg(unix)]
 #[test]
-fn control_c_while_connecting_ends_with_the_usual_exit_code() {
+fn being_told_to_stop_while_connecting_ends_with_the_usual_exit_code() {
+    for signal in ["-INT", "-TERM", "-HUP"] {
+        stopped_while_connecting(signal);
+    }
+}
+
+#[cfg(unix)]
+fn stopped_while_connecting(signal: &str) {
     use std::io::{BufRead, BufReader};
 
     let relay = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -74,6 +82,6 @@ fn control_c_while_connecting_ends_with_the_usual_exit_code() {
     let mut text = String::new();
     output.read_line(&mut text).unwrap();
     assert!(text.starts_with("Connecting"), "{text}");
-    assert!(Command::new("kill").args(["-INT", &child.id().to_string()]).status().unwrap().success());
+    assert!(Command::new("kill").args([signal, &child.id().to_string()]).status().unwrap().success());
     assert_eq!(child.wait().unwrap().code(), Some(130));
 }
