@@ -2559,6 +2559,7 @@ dependencies = [
  "libc",
  "ml-kem",
  "portable-pty",
+ "purrdr-protocol",
  "qrcode",
  "rcgen",
  "ring",
@@ -2582,6 +2583,15 @@ dependencies = [
  "x25519-dalek",
  "yawc",
  "zip",
+]
+
+[[package]]
+name = "purrdr-protocol"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]
