@@ -4,7 +4,6 @@
 use serde_json::json;
 
 use super::*;
-use crate::protocol::QuestionAnswerItem;
 
 fn target() -> Target {
     Target {
@@ -52,27 +51,6 @@ fn question(is_other: bool, is_secret: bool) -> Seed {
     let params = json!({"itemId": "c1", "questions": [{"id": "q", "header": "H", "question": "Which?",
         "isOther": is_other, "isSecret": is_secret, "options": [{"label": "A", "description": "a"}]}]});
     seeded(USER_INPUT, params, &HashMap::new()).unwrap()
-}
-
-fn typed(text: &str) -> QuestionAnswer {
-    QuestionAnswer {
-        request_id: "r".to_owned(),
-        agent_request_id: "a".to_owned(),
-        action: QuestionAction::Answer,
-        answers: vec![QuestionAnswerItem {
-            selected: None,
-            text: Some(text.to_owned()),
-        }],
-        note: None,
-    }
-}
-
-#[test]
-fn custom_text_is_only_accepted_when_codex_allows_it() {
-    assert!(reply(&question(false, false).content, &typed("其他")).is_err());
-
-    let accepted = reply(&question(true, false).content, &typed("其他")).unwrap();
-    assert_eq!(accepted.output, json!({"result": {"answers": {"q": {"answers": ["其他"]}}}}));
 }
 
 #[test]

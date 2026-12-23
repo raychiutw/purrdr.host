@@ -114,18 +114,13 @@ impl AntigravityHookRequest {
     }
 }
 
-/// 回答變成 hook 的輸出(Claude 的 `hookSpecificOutput.decision`、Antigravity 的 `decision`);回答不合格時回原因。
-pub(crate) fn decision_output(content: &Content, decision: PermissionDecision, option_index: Option<i64>, message: Option<&str>) -> Result<Value, String> {
-    check_deny_message(decision, message)?;
-    if matches!(content, Content::CodexApproval { .. }) {
-        return crate::codex_requests::decision_output(decision, message);
-    }
-    if matches!(content, Content::AntigravityPermission) {
-        return antigravity_decision_output(decision, message);
-    }
-    let Content::Permission { suggestions } = content else {
-        return Err("the request is not a permission request".to_owned());
-    };
+/// 回答變成 Claude hook 的 `hookSpecificOutput.decision`;回答不合格時回原因。
+pub(crate) fn claude_decision_output(
+    suggestions: &[Value],
+    decision: PermissionDecision,
+    option_index: Option<i64>,
+    message: Option<&str>,
+) -> Result<Value, String> {
     let decision = match decision {
         PermissionDecision::AllowOnce => json!({"behavior": "allow"}),
         PermissionDecision::Deny => json!({"behavior": "deny", "message": deny_message(message)}),
@@ -144,7 +139,7 @@ pub(crate) fn decision_output(content: &Content, decision: PermissionDecision, o
 
 /// Antigravity 的 `PreToolUse` 輸出。允許用 `auto_approve`:agy 1.5.25 實測 `allow` 仍會跳 TUI 提示，
 /// `auto_approve` 才直接執行(組織政策或 agy 安全審查要求確認的，agy 照樣在 TUI 問)。拒絕的 `reason` 會交給模型。
-fn antigravity_decision_output(decision: PermissionDecision, message: Option<&str>) -> Result<Value, String> {
+pub(crate) fn antigravity_decision_output(decision: PermissionDecision, message: Option<&str>) -> Result<Value, String> {
     match decision {
         PermissionDecision::AllowOnce => Ok(json!({"decision": "auto_approve"})),
         PermissionDecision::Deny => Ok(json!({"decision": "deny", "reason": deny_message(message)})),

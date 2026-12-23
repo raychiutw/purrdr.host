@@ -806,6 +806,39 @@ async fn a_changed_screen_refuses_the_answer_and_sends_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_read_only_device_cannot_answer_a_screen_request() {
+    for (screen, answer) in [
+        (CLAUDE_BASH, json!({"type": "permission.answer", "decision": "allow_once"})),
+        (
+            CLAUDE_ASK,
+            json!({"type": "question.answer", "action": "answer", "answers": [{"selected": ["Dog"]}]}),
+        ),
+    ] {
+        let fixture = Fixture::start(screen).await;
+        let mut device = fixture.device().await;
+        fixture.block_and_detect().await;
+        let id = request_id(&next_of_type(&mut device, "agent_request.opened").await);
+        let read_only = fixture.service.pair_device("唯讀裝置", true);
+        let mut watcher = TestClient::connect_with_token(&fixture.service, Some(&read_only.device_token)).await;
+        watcher
+            .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.56.0"}))
+            .await;
+
+        let mut message = answer;
+        message["request_id"] = json!("a1");
+        message["agent_request_id"] = json!(id);
+        let rejected = watcher.request(message).await;
+
+        assert_eq!(rejected["code"], "read_only_device", "{rejected}");
+        assert!(fixture.sent().is_empty());
+        let reply = device
+            .request(json!({"type": "agent_requests.subscribe", "request_id": "s2", "stream_id": "requests-2", "kinds": ["permission", "question"]}))
+            .await;
+        assert_eq!(reply["pending"][0]["agent_request_id"], json!(id), "{reply}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_delivery_that_never_confirms_times_out_and_closes_the_request_unconfirmed() {
     let fixture = Fixture::start(CLAUDE_BASH).await;
     let mut device = fixture.device().await;

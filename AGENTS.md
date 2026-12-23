@@ -73,6 +73,13 @@ cargo run -p protocol-codegen        # 改了 protocol/host-service.schema.json 
 - `WriteAudit::RefusedOnly`:收到時只記被唯讀拒絕的,允許的由處理端記。
 - `message_traits/baseline.json` 是集中宣告前錄下的特性。新訊息不必加;刻意改變既有訊息的特性時才一起改。
 
+## 回答 Agent 請求(`agent_answers`,raychiutw/purrdr.host#445)
+
+- hook、畫面判讀、Codex daemon、Antigravity 送鍵要走哪一種,只在 `AgentAnswers` 依請求的 `Content` 決定;`connection.rs` 只把訊息交給 `permission`／`question` 並把結果轉成協定訊息,不看 Agent 種類或請求來源。
+- `typing_pane` 回主機要送鍵的 Pane,呼叫端在執行回答之前先排隊鎖住它。
+- 沒有證明就不能回採用:`PermissionAnswered.outcome` 是 `None` 代表只交給 Agent、沒有確認;`Unconfirmed` 與 `TimedOut` 是送了但無法證明。
+- 唯讀裝置由 `connection.rs` 依 `x-write` 在進來之前擋掉,這個 module 不再判斷。
+
 ## Agent 整合(herdr integration,raychiutw/purrdr.host#169)
 
 沒有裝 herdr 的 Agent 整合時 herdr 不會回報 `agent_session`，app 的聊天讀不到對話。主機服務以 `agent_integration.status`／`install`／`restore` 代使用者查詢、安裝、還原(對應 `herdr integration status|install|uninstall <target>`，不帶 `--session`，與 herdr 伺服器無關)。`install`／`restore` 標 x-write，唯讀裝置被拒;`status` 唯讀。agent 只接受 `claude`、`codex`、`grok`、`agy`、`pi`、`omp`(`agy` 對 herdr 的 `antigravity-cli`)，其他回 `invalid_message`，不會把 app 給的字串交給子行程。

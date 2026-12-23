@@ -7,6 +7,7 @@ use std::time::Duration;
 mod accepted_requests;
 mod agent_activation;
 pub mod agent_activity;
+mod agent_answers;
 mod agent_arguments;
 mod agent_controls;
 mod agent_controls_switch;
@@ -535,6 +536,7 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
     // 最後一支啟用的裝置在沒人連線時被撤銷、背景還原又沒做完就重啟時,重啟後補還原(不等裝置連進來)。
     agent_setup.reconcile_in_background(&devices);
     let herdr_setup = herdr_setup::HerdrSetup::new(herdr.clone(), config.herdr_cli.clone(), config.herdr_setup, config.state_directory.clone());
+    let agent_answers = agent_answers::AgentAnswers::new(agent_state.clone(), agent_requests.clone(), screen_requests, config.question_confirmation_wait);
     let context = http::ServiceContext {
         agent_setup,
         herdr_setup,
@@ -575,10 +577,9 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
             .inspect_err(|error| log.record(&format!("bridge token was not saved: {error}")))
             .ok(),
         live_connections: connection_transport::LiveConnections::default(),
+        agent_answers,
         agent_requests,
-        screen_requests,
         approval_wait: config.approval_wait,
-        question_confirmation_wait: config.question_confirmation_wait,
         revocations: tokio::sync::broadcast::channel(REVOCATION_CHANNEL_CAPACITY).0,
         work_signal: config.work_signal.clone(),
         relay: relay_control,
