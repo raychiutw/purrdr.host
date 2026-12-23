@@ -2560,6 +2560,7 @@ dependencies = [
  "ml-kem",
  "portable-pty",
  "purrdr-protocol",
+ "purrdr-relay-wire",
  "qrcode",
  "rcgen",
  "ring",
@@ -2592,6 +2593,17 @@ dependencies = [
  "serde",
  "serde_json",
  "toml",
+]
+
+[[package]]
+name = "purrdr-relay-wire"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
 ]
 
 [[package]]
