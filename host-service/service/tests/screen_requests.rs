@@ -894,6 +894,29 @@ async fn answering_a_question_by_option_by_custom_text_or_by_cancelling() {
     assert_eq!(fixture.sent(), vec![("pane.send_keys".to_owned(), json!(["esc"]))]);
 }
 
+/// Claude Code 2.1.356 的自訂答案列是最後一列的「Type something else」(raychiutw/purrdr.host#464)。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_type_something_else_row_takes_custom_text() {
+    const SCREEN: &str = include_str!("../../../fixtures/claude-2.1.356/claude-a-single-select.txt");
+    let fixture = Fixture::start(SCREEN).await;
+    let mut device = fixture.device().await;
+    fixture.block_and_detect().await;
+    let opened = next_of_type(&mut device, "agent_request.opened").await;
+    assert_eq!(opened["agent_request"]["question"]["questions"][0]["allow_other"], true, "{opened}");
+    let id = request_id(&opened);
+    fixture.screens(&[SCREEN, SCREEN, SCREEN, NOT_A_MENU]);
+    let reply = answer_question(&fixture, &mut device, &id, "answer", json!([{"text": "Purple"}])).await;
+    assert_eq!(reply["outcome"], "adopted", "{reply}");
+    assert_eq!(
+        fixture.sent(),
+        vec![
+            ("pane.send_keys".to_owned(), json!(["3"])),
+            ("pane.send_text".to_owned(), json!("Purple")),
+            ("pane.send_keys".to_owned(), json!(["enter"])),
+        ]
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_multi_select_menu_can_only_be_answered_in_the_terminal() {
     let fixture = Fixture::start(CLAUDE_MULTI).await;
