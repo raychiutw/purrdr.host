@@ -8,6 +8,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use futures_util::{SinkExt, StreamExt};
 use purrdr_host_service::orca::secure_channel::answer_hello;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_tungstenite::tungstenite::Message;
@@ -62,6 +63,12 @@ struct Journal {
     items: HashMap<String, Value>,
     writes: Vec<(u64, String)>,
     removals: Vec<(u64, String)>,
+    latest_turn: Option<(String, &'static str)>,
+    turns: u64,
+    is_asking: bool,
+    is_between_turns: bool,
+    ignores_stops: bool,
+    waiting_cards: u64,
 }
 
 impl Journal {
@@ -87,7 +94,32 @@ impl Journal {
             "epoch": self.epoch, "direction": direction, "removedItemIds": removed,
             "window": { "oldest": edge(items.first()), "newest": edge(items.last()), "nextCursor": self.cursor(next) },
             "liveCursor": self.cursor(self.sequence), "hasOlder": has_older, "hasNewer": has_newer, "items": items,
+            "latestTurn": self.latest_turn.as_ref().map(|(id, state)| json!({ "itemId": format!("orca:{id}"), "observedAt": 1_767_225_600_000_u64,
+                "turn": { "turnId": id, "state": state } })),
+            "working": self.is_working(),
         })
+    }
+
+    fn is_working(&self) -> bool {
+        self.is_between_turns || self.running_turn().is_some()
+    }
+
+    fn running_turn(&self) -> Option<&str> {
+        self.latest_turn.as_ref().filter(|(_, state)| *state == "running").map(|(id, _)| id.as_str())
+    }
+
+    fn begin_turn(&mut self) {
+        self.turns += 1;
+        self.is_between_turns = false;
+        self.latest_turn = Some((format!("turn-{}", self.turns), "running"));
+    }
+
+    fn end_turn(&mut self) {
+        self.is_between_turns = false;
+        self.is_asking = false;
+        if let Some((_, state)) = &mut self.latest_turn {
+            *state = "completed";
+        }
     }
 
     fn backwards(&self, direction: &str, before: u64, limit: usize) -> Value {
@@ -139,6 +171,114 @@ struct Chats {
     rows: Vec<Value>,
     summaries: BTreeMap<String, Value>,
     journals: HashMap<String, Journal>,
+    operations: HashMap<String, (String, Value)>,
+}
+
+pub enum Answer {
+    HangsUp,
+    Result(Value),
+    Error(Value),
+}
+
+fn refusal(code: &str, reason: &str, message: &str) -> Value {
+    json!({ "ok": false, "refusal": { "code": code, "message": message, "details": { "reason": reason } } })
+}
+
+fn canonical(value: &Value) -> String {
+    match value {
+        Value::Object(fields) => {
+            let fields: BTreeMap<&String, &Value> = fields.iter().collect();
+            let fields: Vec<String> = fields.into_iter().map(|(key, value)| format!("{}:{}", json!(key), canonical(value))).collect();
+            format!("{{{}}}", fields.join(","))
+        }
+        Value::Array(values) => format!("[{}]", values.iter().map(canonical).collect::<Vec<_>>().join(",")),
+        other => other.to_string(),
+    }
+}
+
+impl Chats {
+    fn mutate(&mut self, method: &str, params: &Value) -> Result<Value, &'static str> {
+        let mut fields = params.as_object().unwrap().clone();
+        let envelope = fields.remove("envelope").ok_or("invalid_argument")?;
+        let allowed: &[&str] = if method == "agentSession.send" { &["body", "delivery"] } else { &["turnId"] };
+        let id = envelope["clientOperationId"].as_str().ok_or("invalid_argument")?.to_owned();
+        let session = envelope["sessionId"].as_str().ok_or("invalid_argument")?.to_owned();
+        if !fields.keys().all(|field| allowed.contains(&field.as_str())) || envelope.as_object().unwrap().len() != 4 {
+            return Err("invalid_argument");
+        }
+        let signed = canonical(&json!({ "method": method, "sessionId": session, "fields": fields }));
+        let fingerprint: String = Sha256::digest(signed).iter().map(|byte| format!("{byte:02x}")).collect();
+        if envelope["payloadFingerprint"] != fingerprint.as_str() {
+            return Ok(refusal(
+                "agent_session_operation_conflict",
+                "fingerprintMismatch",
+                "The payload does not match.",
+            ));
+        }
+        let is_well_formed = id.split_once('-').is_some_and(|(time, entropy)| {
+            time.len() == 13 && time.bytes().all(|byte| byte.is_ascii_digit()) && entropy.len() == 32 && entropy.bytes().all(|byte| byte.is_ascii_hexdigit())
+        });
+        if !is_well_formed {
+            return Ok(refusal(
+                "agent_session_operation_invalid",
+                "operationIdInvalid",
+                "The operation id is not valid.",
+            ));
+        }
+        let accepted =
+            |value: Value, replayed: bool| json!({ "ok": true, "replayed": replayed, "fence": 1, "cursor": { "epoch": "e", "sequence": 1 }, "value": value });
+        if let Some((known, value)) = self.operations.get(&id) {
+            return Ok(if *known == fingerprint {
+                accepted(value.clone(), true)
+            } else {
+                refusal("agent_session_operation_conflict", "operationIdReused", "The operation id was reused.")
+            });
+        }
+        let Some(journal) = self.journals.get_mut(&session) else {
+            return Ok(refusal(
+                "agent_session_ownership_unknown",
+                "sessionNotAttached",
+                "This host holds no attached session by that id.",
+            ));
+        };
+        let (value, replayed_value) = if method == "agentSession.send" {
+            let value = journal.receive(&id, &fingerprint);
+            (value.clone(), value)
+        } else {
+            let turn = fields.get("turnId");
+            let reaches = turn.map_or(journal.is_working(), |turn| journal.running_turn() == turn.as_str());
+            if reaches && !journal.ignores_stops {
+                journal.end_turn();
+            }
+            let answer = |cancelled: bool| {
+                let mut value = json!({ "cancelled": cancelled });
+                if let Some(turn) = turn {
+                    value["turnId"] = turn.clone();
+                }
+                value
+            };
+            (answer(reaches), answer(false))
+        };
+        let is_working = journal.is_working();
+        if let Some(summary) = self.summaries.get_mut(&session) {
+            summary["status"] = json!(if is_working { "working" } else { "idle" });
+        }
+        self.operations.insert(id, (fingerprint, replayed_value));
+        Ok(accepted(value, false))
+    }
+}
+
+impl Journal {
+    fn receive(&mut self, id: &str, fingerprint: &str) -> Value {
+        if self.is_asking || self.is_working() {
+            self.waiting_cards += 1;
+            return json!({ "clientMessageId": id, "queued": { "messageId": id, "position": self.waiting_cards, "state": "waiting" } });
+        }
+        self.begin_turn();
+        json!({ "clientMessageId": id, "submission": { "clientMessageId": id, "fence": 1, "payloadFingerprint": fingerprint,
+            "dispatchState": "pending", "providerItemId": null, "reason": null, "submittedAt": 1_767_225_600_000_u64, "resolvedAt": null,
+            "submittedSequence": 1, "handoverRecorded": true, "origin": "client", "source": { "kind": "user" } } })
+    }
 }
 
 enum Subscribed {
@@ -177,6 +317,7 @@ struct Shared {
     chats: Mutex<Chats>,
     chats_changed: tokio::sync::watch::Sender<()>,
     refused_method: Mutex<Option<&'static str>>,
+    action_answer: Mutex<Option<Answer>>,
     behavior: Mutex<Behavior>,
     status: Mutex<Value>,
     paired: Mutex<bool>,
@@ -198,6 +339,7 @@ impl FakeOrca {
                 chats: Mutex::default(),
                 chats_changed: tokio::sync::watch::channel(()).0,
                 refused_method: Mutex::new(None),
+                action_answer: Mutex::new(None),
                 behavior: Mutex::new(Behavior::Normal),
                 status: Mutex::new(recorded_status()),
                 paired: Mutex::new(true),
@@ -359,6 +501,46 @@ impl FakeOrca {
         *self.shared.refused_method.lock().unwrap() = method;
     }
 
+    pub fn begin_turn(&self, session: &str) {
+        self.change_chats(|chats| {
+            chats.journals.get_mut(session).unwrap().begin_turn();
+            chats.summaries.get_mut(session).unwrap()["status"] = json!("working");
+        });
+    }
+
+    pub fn wait_for_a_turn(&self, session: &str) {
+        self.change_chats(|chats| {
+            chats.journals.get_mut(session).unwrap().is_between_turns = true;
+            chats.summaries.get_mut(session).unwrap()["status"] = json!("working");
+        });
+    }
+
+    pub fn ask(&self, session: &str) {
+        self.begin_turn(session);
+        self.change_chats(|chats| {
+            chats.journals.get_mut(session).unwrap().is_asking = true;
+            chats.summaries.get_mut(session).unwrap()["status"] = json!("attention");
+        });
+    }
+
+    pub fn ignore_stops(&self) {
+        self.change_chats(|chats| chats.journals.values_mut().for_each(|journal| journal.ignores_stops = true));
+    }
+
+    pub fn is_asking(&self, session: &str) -> bool {
+        self.shared.chats.lock().unwrap().journals[session].is_asking
+    }
+
+    /// 送訊息與停止照做,但改回這個答案。
+    pub fn answer_actions(&self, answer: Option<Answer>) {
+        *self.shared.action_answer.lock().unwrap() = answer;
+    }
+
+    pub fn actions(&self) -> Vec<Value> {
+        let is_action = |request: &Value| matches!(request["method"].as_str(), Some("agentSession.send" | "agentSession.cancel"));
+        self.received().into_iter().filter(is_action).collect()
+    }
+
     pub fn requests(&self, method: &str) -> Vec<Value> {
         self.received().into_iter().filter(|request| request["method"] == method).collect()
     }
@@ -402,8 +584,14 @@ fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptio
     if method.starts_with("agentSession.") && !capabilities.contains(&json!(STRUCTURED)) {
         return Err("unsupported_client");
     }
-    let chats = shared.chats.lock().unwrap();
+    let mut chats = shared.chats.lock().unwrap();
     match method {
+        "agentSession.send" | "agentSession.cancel" => {
+            let answer = chats.mutate(method, params);
+            drop(chats);
+            shared.chats_changed.send_replace(());
+            answer
+        }
         "status.get" => Ok(shared.status.lock().unwrap().clone()),
         "agent.list" => Ok(json!({ "agents": chats.rows, "truncated": false })),
         "agentSession.subscribeStatus" => {
@@ -500,7 +688,20 @@ async fn serve(stream: TcpStream, shared: &Shared) -> Option<()> {
         shared.received.lock().unwrap().push(request.clone());
         let keepalive = channel.seal(&json!({ "_keepalive": true }).to_string());
         socket.send(Message::text(keepalive)).await.ok()?;
-        let reply = match respond(&request, shared, &capabilities, &mut subscriptions) {
+        let answer = respond(&request, shared, &capabilities, &mut subscriptions);
+        let is_action = matches!(request["method"].as_str(), Some("agentSession.send" | "agentSession.cancel"));
+        let mut error = None;
+        let answer = match &*shared.action_answer.lock().unwrap() {
+            Some(Answer::HangsUp) if is_action => return None,
+            Some(Answer::Result(result)) if is_action => Ok(result.clone()),
+            Some(Answer::Error(given)) if is_action => {
+                error = Some(given.clone());
+                answer
+            }
+            _ => answer,
+        };
+        let reply = match answer {
+            _ if error.is_some() => json!({ "id": request["id"], "ok": false, "error": error }),
             Ok(result) => json!({ "id": request["id"], "ok": true, "result": result, "_meta": { "runtimeId": "runtime" } }),
             Err(code) => json!({ "id": request["id"], "ok": false, "error": { "code": code, "message": "" } }),
         };

@@ -22,7 +22,13 @@ struct Published {
 #[serde(tag = "name", rename_all = "snake_case")]
 enum State {
     Connecting,
-    Connected { chats: bool, answers: bool, terminal_screen: bool },
+    Connected {
+        chats: bool,
+        sends: bool,
+        stops: bool,
+        answers: bool,
+        terminal_screen: bool,
+    },
     NotRunning,
     PairingRejected,
     NotMobile,
@@ -35,6 +41,8 @@ pub(crate) fn write(state_directory: &Path, pairing: &Pairing, state: OrcaState,
         OrcaState::Connecting => State::Connecting,
         OrcaState::Connected(features) => State::Connected {
             chats: features.chats,
+            sends: features.sends,
+            stops: features.stops,
             answers: features.answers,
             terminal_screen: features.terminal_screen,
         },
@@ -66,10 +74,14 @@ pub fn read(state_directory: &Path, pairing: &Pairing, now: SystemTime) -> Optio
         State::Connecting => OrcaState::Connecting,
         State::Connected {
             chats,
+            sends,
+            stops,
             answers,
             terminal_screen,
         } => OrcaState::Connected(OrcaFeatures {
             chats,
+            sends,
+            stops,
             answers,
             terminal_screen,
         }),

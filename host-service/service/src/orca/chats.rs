@@ -1,10 +1,12 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
+use super::link::OrcaFeatures;
 use crate::agent_source::SourceSession;
 use crate::protocol::{AgentCapability, AgentSession, AgentStatus};
 
+const BOT_GROUP_PREFIX: &str = "bot-group-";
 const PANE_KEY_PREFIX: &str = "structured-agent-session-";
 const WORKTREE_SEPARATOR: &str = "::";
 const WORKSPACE_INSTANCE_SEPARATOR: &str = "::workspace:";
@@ -19,13 +21,22 @@ struct Row {
     cwd: Option<String>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct Chats {
+    features: OrcaFeatures,
     rows: Vec<Row>,
     summaries: HashMap<String, Value>,
 }
 
 impl Chats {
+    pub fn new(features: OrcaFeatures) -> Self {
+        Chats {
+            features,
+            rows: Vec::new(),
+            summaries: HashMap::new(),
+        }
+    }
+
     pub fn set_rows(&mut self, list: &Value) -> bool {
         let Some(agents) = list["agents"].as_array() else { return false };
         let mut rows: Vec<Row> = Vec::new();
@@ -67,8 +78,16 @@ impl Chats {
         })
     }
 
+    pub fn awaiting_answer(&self) -> HashSet<String> {
+        let awaiting = self.summaries.iter().filter(|(_, summary)| summary["awaitsAnswer"] == true);
+        awaiting.map(|(id, _)| id.clone()).collect()
+    }
+
     pub fn sessions(&self) -> Vec<SourceSession> {
-        self.rows.iter().map(|row| row.session(self.summaries.get(&row.session_id))).collect()
+        self.rows
+            .iter()
+            .map(|row| row.session(self.summaries.get(&row.session_id), self.features))
+            .collect()
     }
 }
 
@@ -89,7 +108,18 @@ impl Row {
         })
     }
 
-    fn session(&self, summary: Option<&Value>) -> SourceSession {
+    fn capabilities(&self, features: OrcaFeatures) -> Vec<AgentCapability> {
+        let mut capabilities = vec![AgentCapability::Read];
+        if features.sends && !self.session_id.starts_with(BOT_GROUP_PREFIX) {
+            capabilities.push(AgentCapability::Send);
+        }
+        if features.stops {
+            capabilities.push(AgentCapability::Stop);
+        }
+        capabilities
+    }
+
+    fn session(&self, summary: Option<&Value>, features: OrcaFeatures) -> SourceSession {
         let launched_in = summary.and_then(|summary| summary["launchDirectory"].as_str()).map(str::to_owned);
         SourceSession {
             key: self.key.clone(),
@@ -104,7 +134,7 @@ impl Row {
                 kind: "id".to_owned(),
                 value: self.session_id.clone(),
             }),
-            capabilities: vec![AgentCapability::Read],
+            capabilities: self.capabilities(features),
             requests: Vec::new(),
         }
     }

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -9,19 +10,21 @@ use serde_json::Value;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
+use super::actions;
 use super::calls::{CallFailure, OrcaCalls};
 use super::chats::Chats;
 use super::conversation::Conversation;
-use super::link::ConnectFailure;
+use super::link::{ConnectFailure, OrcaFeatures};
 use super::supervisor::{OrcaConnection, OrcaControl, OrcaState};
 use crate::agent_source::{
-    ActFailure, ActResult, ActTarget, Action, AgentSource, ReadRequest, Reading, SourceChange, SourceFailure, SourceSession, Unavailable,
+    ActFailure, ActOnce, ActResult, ActTarget, Action, AgentSource, ReadRequest, Reading, SourceChange, SourceFailure, SourceSession, Unavailable,
 };
 use crate::source_updates::until_gone;
 use crate::transcript::TranscriptFailure;
 
 pub(super) const ID: &str = "orca";
 const NAME: &str = "Orca";
+const AWAITS_ANSWER: &str = "the agent is waiting for an answer";
 const LIST_INTERVAL: Duration = Duration::from_secs(30);
 const LIST_SPACING: Duration = Duration::from_millis(300);
 const RETRY_AFTER: Duration = Duration::from_secs(5);
@@ -29,6 +32,7 @@ const RETRY_AFTER: Duration = Duration::from_secs(5);
 #[derive(Clone)]
 pub struct OrcaSource {
     state: Arc<Mutex<State>>,
+    acts: ActOnce,
 }
 
 #[derive(Default)]
@@ -40,7 +44,12 @@ struct State {
 enum Current {
     NotConfigured,
     Unavailable(Unavailable),
-    Listed { sessions: Vec<SourceSession>, calls: OrcaCalls },
+    Listed {
+        sessions: Vec<SourceSession>,
+        awaiting_answer: HashSet<String>,
+        calls: OrcaCalls,
+        features: OrcaFeatures,
+    },
 }
 
 impl Current {
@@ -67,10 +76,17 @@ impl State {
         self.announce(&change);
     }
 
-    fn update(&mut self, sessions: Vec<SourceSession>) {
-        let Some(Current::Listed { sessions: known, .. }) = &mut self.current else {
+    fn update(&mut self, chats: &Chats) {
+        let Some(Current::Listed {
+            sessions: known,
+            awaiting_answer,
+            ..
+        }) = &mut self.current
+        else {
             return;
         };
+        *awaiting_answer = chats.awaiting_answer();
+        let sessions = chats.sessions();
         let previous = std::mem::replace(known, sessions.clone());
         for gone in previous.iter().filter(|session| sessions.iter().all(|kept| kept.key != session.key)) {
             self.announce(&SourceChange::Removed { key: gone.key.clone() });
@@ -91,7 +107,10 @@ impl std::fmt::Debug for OrcaSource {
 
 impl OrcaSource {
     pub fn start(control: &OrcaControl) -> (Arc<OrcaSource>, tokio::task::JoinHandle<()>) {
-        let source = OrcaSource { state: Arc::default() };
+        let source = OrcaSource {
+            state: Arc::default(),
+            acts: ActOnce::default(),
+        };
         let following = tokio::spawn(source.clone().follow(control.connection()));
         (Arc::new(source), following)
     }
@@ -106,7 +125,7 @@ impl OrcaSource {
             match (state, calls) {
                 (OrcaState::Connected(features), Some(calls)) if features.chats => {
                     tokio::select! {
-                        () = self.follow_chats(&calls) => {}
+                        () = self.follow_chats(&calls, features) => {}
                         changed = connection.changed() => {
                             if changed.is_err() {
                                 return;
@@ -131,10 +150,10 @@ impl OrcaSource {
         }
     }
 
-    async fn follow_chats(&self, calls: &OrcaCalls) {
+    async fn follow_chats(&self, calls: &OrcaCalls, features: OrcaFeatures) {
         while !calls.is_closed() {
-            let why = match self.list_chats(calls).await {
-                CallFailure::Disconnected if calls.is_closed() => return,
+            let why = match self.list_chats(calls, features).await {
+                CallFailure::Disconnected | CallFailure::NotSent if calls.is_closed() => return,
                 CallFailure::Refused(code) if code == "method_not_found" => Unavailable::UnsupportedVersion,
                 _ => Unavailable::NotRunning,
             };
@@ -143,21 +162,23 @@ impl OrcaSource {
         }
     }
 
-    async fn list_chats(&self, calls: &OrcaCalls) -> CallFailure {
-        match self.try_list_chats(calls).await {
+    async fn list_chats(&self, calls: &OrcaCalls, features: OrcaFeatures) -> CallFailure {
+        match self.try_list_chats(calls, features).await {
             Ok(never) => match never {},
             Err(failure) => failure,
         }
     }
 
-    async fn try_list_chats(&self, calls: &OrcaCalls) -> Result<std::convert::Infallible, CallFailure> {
+    async fn try_list_chats(&self, calls: &OrcaCalls, features: OrcaFeatures) -> Result<std::convert::Infallible, CallFailure> {
         let mut statuses = calls.subscribe("agentSession.subscribeStatus", Value::Null, |_| None);
-        let mut chats = Chats::default();
+        let mut chats = Chats::new(features);
         while !chats.apply(&statuses.next().await?) {}
         list(calls, &mut chats).await?;
         self.state().move_to(Current::Listed {
             sessions: chats.sessions(),
+            awaiting_answer: chats.awaiting_answer(),
             calls: calls.clone(),
+            features,
         });
         let mut listed_at = Instant::now();
         let mut list_again_at = listed_at + LIST_INTERVAL;
@@ -178,13 +199,40 @@ impl OrcaSource {
                     list_again_at = listed_at + LIST_INTERVAL;
                 }
             }
-            self.state().update(chats.sessions());
+            self.state().update(&chats);
+        }
+    }
+
+    fn awaits_answer(&self, conversation: &str) -> bool {
+        matches!(&self.state().current, Some(Current::Listed { awaiting_answer, .. }) if awaiting_answer.contains(conversation))
+    }
+
+    async fn act_now(self, target: ActTarget, action: Action, key: String) -> ActResult {
+        let (calls, features) = match &self.state().current {
+            Some(Current::Listed { calls, features, .. }) => (calls.clone(), *features),
+            _ => return Err(ActFailure::Unavailable),
+        };
+        let mut chats = Chats::new(features);
+        list(&calls, &mut chats).await.map_err(|_| ActFailure::Unavailable)?;
+        let session = chats.sessions().into_iter().find(|session| session.key == target.session);
+        let session = session
+            .filter(|session| session.conversation == target.conversation)
+            .ok_or(ActFailure::Changed)?;
+        if !session.capabilities.contains(&action.capability()) {
+            return Err(ActFailure::Unsupported);
+        }
+        let id = session.conversation.ok_or(ActFailure::Changed)?;
+        match action {
+            Action::Send { .. } if self.awaits_answer(&id) => Err(ActFailure::Refused(AWAITS_ANSWER.to_owned())),
+            Action::Send { text } => actions::send(&calls, &id, &text, &key).await,
+            Action::Stop => actions::stop(&calls, &id, &key).await,
+            Action::Answer { .. } => Err(ActFailure::Unsupported),
         }
     }
 
     fn conversation(&self, id: &str) -> Result<(String, Conversation), SourceFailure> {
         match &self.state().current {
-            Some(Current::Listed { sessions, calls }) => {
+            Some(Current::Listed { sessions, calls, .. }) => {
                 let listed = sessions.iter().find(|session| session.conversation.as_deref() == Some(id));
                 listed
                     .map(|session| (session.key.clone(), Conversation::new(calls.clone(), id)))
@@ -241,7 +289,7 @@ impl AgentSource for OrcaSource {
         .boxed()
     }
 
-    fn act(&self, _target: ActTarget, _action: Action, _key: &str) -> BoxFuture<'static, ActResult> {
-        std::future::ready(Err(ActFailure::Unsupported)).boxed()
+    fn act(&self, target: ActTarget, action: Action, key: &str) -> BoxFuture<'static, ActResult> {
+        self.acts.run(key, self.clone().act_now(target, action, key.to_owned()))
     }
 }

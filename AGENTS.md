@@ -64,6 +64,11 @@ cargo run -p protocol-codegen        # 改了 protocol/host-service.schema.json 
 - 加密只實作 E2EE v2 直連加 `aes-256-gcm`(1.4.319 與 2026-12-22 的 `main` 都有),格式以 `fixtures/orca-1.4.319/handshake.json` 守門。不退回舊的加密格式,Orca 不認得就是「版本不相容」。
 - 不要用 `appVersion` 判斷功能,看協定版本範圍(要涵蓋 3)與能力清單(`OrcaFeatures`)。
 - 配對失效與版本不相容每 5 分鐘才重試:Orca 會統計連續被拒的登入。
+- 送訊息與停止(`orca/actions.rs`,#450)的規則:
+  - 送訊息一律帶 `delivery: "queue-if-active"`。不帶時 Orca 預設插進正在進行的那一輪。
+  - 摘要帶 `awaitsAnswer` 時不送:Orca 會把下一則訊息當成那個提問的答案。
+  - 只有 Orca 明確拒絕(`ok:false`,或四種參數與權限錯誤)和確定沒寫上連線的(`CallFailure::NotSent`)才回 `Err`;其餘錯誤、逾時、斷線都回 `Unproven`。`agent_session_operation_unknown` 是 Orca 自己也不確定,不算拒絕。
+  - `clientOperationId` 由請求鍵算出,Orca 以它去重;內容指紋的格式以 `tests/orca_actions.rs` 裡用 Orca 原始碼算出的值守門。
 - **實機驗證**:Orca 用獨立的 `HOME` 與 `ORCA_USER_DATA_PATH`,`orca serve --bind 127.0.0.1 --port <空的埠>`,連結用 `orca pair --mobile --address 127.0.0.1`。
 
 ## 協定訊息的特性(`message_traits`,raychiutw/purrdr.host#444)
