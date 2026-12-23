@@ -140,7 +140,7 @@ impl TerminalPane {
 
     async fn answer(&mut self, is_current: bool, revision: &str, answer: &Answer) -> ActResult {
         let (view, shown) = self.waiting().await?;
-        let is_offered = terminal_prompt::request(&shown, "").is_some_and(|request| request.revision == revision);
+        let is_offered = terminal_prompt::request(&shown, self.agent, "").is_some_and(|request| request.revision == revision);
         if !is_current || !is_offered {
             return Err(ActFailure::Changed);
         }

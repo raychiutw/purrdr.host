@@ -67,16 +67,16 @@
 
 - 新增一個工具是寫一個 adapter 並通過契約測試,不改協定。
 - Orca 收下訊息(交給 Agent 前先記錄,或排進佇列)是「已接受」,不是「已確認」;Orca 1.4.319 的回應多半只能證明到這裡。
-- Orca 的停止會結束整個 Agent session,背景工作也一起停,佇列裡的訊息暫停;Orca 沒有提供更小的停止。下一則訊息會接續同一段對話。
+- Orca 的停止會結束整個 Agent session,背景工作也一起停,佇列裡的訊息暫停;Orca 沒有提供更小的停止。下一則訊息會接續同一段對話,那一輪結束後 Orca 也會送出先前暫停的訊息。
 - Orca 的子 Agent 的核准與提問列在父對話裡,一樣能回答,但協定沒有欄位說是哪個子 Agent 問的。
 - 回答送出後斷線是 `Unproven`;使用者再回答一次時會先重讀,已生效的回 `AnsweredElsewhere` 並帶上次的答案,不會做第二次。
 - Orca 的終端機 Agent 以 `paneKey` 識別,key 是 `terminal:` 加上 `paneKey` 的 SHA-256 前 32 個十六進位字元;chat 的 `orcaSessionId` 太長時同樣換成 `chat:` 開頭的短值。Orca 沒有終端機狀態的推送,主機每 5 秒重讀清單。
 - 兩次重讀之間就結束的一輪(`done` 到 `done`)看不出來:沒有「完成」推播,排隊的訊息也要等下一次看得到的結束才送。Orca 1.4.319 的 `agent.list` 只有 `state` 與 `updatedAt`,後者是最後一次狀態回報的時間,同一輪的工具回報、結束後的補報都會改變它,不能當成新的一輪;沒有這一輪的識別碼或起訖時間(`worktree.ps`、`session.tabs.listAll` 有 `stateStartedAt`,主機目前不讀)。
-- 終端機 Agent 的核准、提問、送訊息與停止由主機讀畫面、送按鍵,判讀與 herdr 共用(`agent_pane::Pane`、`screen_prompt`、`screen_answer`、`agent_stop`)。只有判讀得出的 Agent 才宣告:`send` 與 `stop` 是 Claude Code,`answer` 是 Claude Code、Codex、Antigravity。
+- 終端機 Agent 的核准、提問、送訊息與停止由主機讀畫面、送按鍵,判讀與 herdr 共用(`agent_pane::Pane`、`screen_prompt`、`screen_answer`、`agent_stop`)。只有判讀得出的 Agent 才宣告:`send` 與 `stop` 是 Claude Code,`answer` 是 Claude Code、Codex、Antigravity。拒絕時附理由只有 Claude Code:選了拒絕之後理由要打進輸入框,而主機只讀得懂它的輸入框。
 - Agent 忙碌時從手機送訊息到終端機,權限選單若剛好在主機確認輸入框之後、Enter 抵達之前跳出,Enter 可能選中選單的預設選項。主機讀到輸入框正確後立刻送 Enter,中間不等待,但這段時間無法完全消除。
 - 主機只在終端機 Agent 是 `blocked` 時以唯讀方式訂閱它的畫面,最多同時 16 個,不再等人就放開。因此請求最慢約 5 秒才出現。
 - 畫面只看得出選單不在了,看不出是誰答的:在電腦上先回答的請求是 `Gone`,不是 `AnsweredElsewhere`。其他裝置收到的結束原因也是 `gone`。約一秒內連續幾次都讀不到選單才算不在;清屏重畫更久時會變成一個新的請求。
-- 終端機 Agent 的對話以 `nativeChat.readSession`、`nativeChat.subscribe` 讀,這是 Orca 手機 app 用的同一組方法,有翻頁、穩定的訊息識別碼與推送。它要的是 Agent 自己的識別碼,主機從 `session.tabs.listAll` 找 `paneKey` 與清單上目前的 `orcaSessionId` 都相符的唯一一列取得;對不上、有歧義或 Orca 不給讀,就不宣告 `read`。這組方法只依 Orca 1.4.319 的原始碼實作,還沒有對真的 Orca 測過。
+- 終端機 Agent 的對話以 `nativeChat.readSession`、`nativeChat.subscribe` 讀,這是 Orca 手機 app 用的同一組方法,有翻頁、穩定的訊息識別碼與推送。它要的是 Agent 自己的識別碼,主機從 `session.tabs.listAll` 找 `paneKey` 與清單上目前的 `orcaSessionId` 都相符的唯一一列取得;對不上、有歧義或 Orca 不給讀,就不宣告 `read`。已對真的 Orca 1.4.319 測過 Claude Code 與 Codex。
 - 唯讀裝置在看 Orca 終端機時,Orca 會把它當成會回答終端機查詢的檢視者;那個終端機在桌面上沒有顯示時,程式送出的查詢(例如問游標位置)可能沒有人回答。
 - app 重連後要重新讀清單取得新的參照。
 - 其他來源的 Agent 能做什麼看它的 `capabilities`。「需要你」與「完成」會推播,規則和 herdr 的 Agent 相同,見 `source_attention.rs`。

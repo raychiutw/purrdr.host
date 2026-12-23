@@ -161,7 +161,7 @@ impl Watcher {
                             .as_ref()
                             .is_some_and(|known| known.answers_before == *answers && known.state.is_same_prompt(&prompt.state));
                         if !is_known {
-                            let request = random_key().and_then(|key| terminal_prompt::request(&prompt, &key));
+                            let request = random_key().and_then(|key| terminal_prompt::request(&prompt, self.agent, &key));
                             self.tell(request.map_or(TerminalPrompt::Unreadable, |request| TerminalPrompt::Asking(Box::new(request))));
                             announced = Some(Announced {
                                 state: prompt.state,
