@@ -9,6 +9,7 @@
 //! 不等一段時間看有沒有訊息。
 
 use crate::support;
+use crate::support::HANG_LIMIT;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -26,7 +27,6 @@ use tokio::net::TcpStream;
 use tokio::sync::watch;
 
 /// 流程走不到預期的同步點時讓測試失敗的上限(正常情況不會用到)。
-const FAILURE_GUARD: Duration = Duration::from_secs(20);
 const PANE: &str = "w1:pB";
 const SESSION: &str = "0b9e6f1c-2d4a-4c8e-9f00-5a1b2c3d4e5f";
 const CLAUDE_BASH: &str = "⏺ I'll run the forecast tests.\n\n────────────────────────────────────────────────────────────────────────────────\n Bash command\n\n   npm test -- --runInBand forecast\n   Run the forecast unit tests\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for npm test commands in /Users/demo/weather-app\n   3. No, and tell Claude what to do differently (esc)\n";
@@ -117,7 +117,7 @@ impl GatedPacing {
         let mut changes = self.0.subscribe();
         let reached = changes.wait_for(|state| state.waiting.get(&pause).copied().unwrap_or(0) > 0);
         // 逾時只在流程走不到這一步(測試失敗)時才用來讓測試紅燈,不是在斷言時間行為。
-        tokio::time::timeout(FAILURE_GUARD, reached)
+        tokio::time::timeout(HANG_LIMIT, reached)
             .await
             .unwrap_or_else(|_| panic!("流程沒有走到 {pause:?}"))
             .unwrap();
@@ -126,19 +126,16 @@ impl GatedPacing {
     /// 流程已經第 `count` 次進入這一種等待(累計次數,不受放行與否影響,所以每一輪都是確定的同步點)。
     async fn entered(&self, pause: Pause, count: u32) {
         let mut changes = self.0.subscribe();
-        tokio::time::timeout(
-            FAILURE_GUARD,
-            changes.wait_for(|state| state.entered.get(&pause).copied().unwrap_or(0) >= count),
-        )
-        .await
-        .unwrap_or_else(|_| panic!("流程沒有第 {count} 次進入 {pause:?}"))
-        .unwrap();
+        tokio::time::timeout(HANG_LIMIT, changes.wait_for(|state| state.entered.get(&pause).copied().unwrap_or(0) >= count))
+            .await
+            .unwrap_or_else(|_| panic!("流程沒有第 {count} 次進入 {pause:?}"))
+            .unwrap();
     }
 
     /// 判讀流程已經結束(開了請求並離開、或沒有請求要開)的次數至少是 `count`。
     async fn detections_ended(&self, count: u32) {
         let mut changes = self.0.subscribe();
-        tokio::time::timeout(FAILURE_GUARD, changes.wait_for(|state| state.ended >= count))
+        tokio::time::timeout(HANG_LIMIT, changes.wait_for(|state| state.ended >= count))
             .await
             .expect("判讀流程沒有結束")
             .unwrap();
@@ -290,7 +287,7 @@ impl Fixture {
 
 async fn next_of_type(client: &mut TestClient, wanted: &str) -> Value {
     loop {
-        let message = client.receive_within(Duration::from_secs(15)).await;
+        let message = client.receive_within(HANG_LIMIT).await;
         if message["type"] == wanted {
             return message;
         }
@@ -299,7 +296,7 @@ async fn next_of_type(client: &mut TestClient, wanted: &str) -> Value {
 
 async fn reply_to(client: &mut TestClient, request_id: &str) -> Value {
     loop {
-        let reply = client.receive_within(Duration::from_secs(15)).await;
+        let reply = client.receive_within(HANG_LIMIT).await;
         if reply["request_id"] == request_id {
             return reply;
         }
