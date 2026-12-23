@@ -107,7 +107,8 @@ jobs:
       matrix:
         include:
           # 兩個 macOS target 共用一台 runner(macOS 的 runner 貴又要排隊);打包與 artifact 仍各自分開。
-          - { os: macos-26, target: aarch64-apple-darwin, extra_target: x86_64-apple-darwin }
+          # 用 Intel 的標準 runner:arm64 的常排不到(#477)。它執行不了 arm64 執行檔,「確認架構與版本」那步另有做法。
+          - { os: macos-26-intel, target: aarch64-apple-darwin, extra_target: x86_64-apple-darwin }
           - { os: ubuntu-24.04, target: x86_64-unknown-linux-musl }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
           - { os: windows-2025, target: x86_64-pc-windows-msvc }
@@ -149,18 +150,16 @@ jobs:
             cargo build --release --locked -p purrdr-host-service --target "$target"
           done
 
-      - name: 確認版本
-        working-directory: host-service
+      - name: 確認架構與版本
         env:
           VERSION: ${{ needs.version.outputs.version }}
           TARGETS: ${{ matrix.target }} ${{ matrix.extra_target }}
         run: |
           set -euo pipefail
-          # 交叉編譯的(x86_64 macOS 在 arm64 runner 上以 Rosetta)也能執行。
           extension=""; [ "$RUNNER_OS" = "Windows" ] && extension=".exe"
           for target in $TARGETS; do
-            output="$("target/$target/release/purrdr-host-service$extension" --version | tr -d '\r')"
-            [ "$output" = "purrdr-host-service $VERSION" ] || { echo "版本不符($target):$output"; exit 1; }
+            scripts/host-service-verify-binary.sh \
+              "host-service/target/$target/release/purrdr-host-service$extension" "$target" "$VERSION"
           done
 
       - name: 打包
@@ -200,8 +199,7 @@ jobs:
     name: macOS 簽章(有 ASC key 才公證)
     needs: [version, build]
     if: needs.version.outputs.dry_run != 'true'
-    # 這個 job 只簽章與公證、不執行產物,用 Intel 的標準 runner(同為 macOS 26 映像):arm64 的 runner 常排不到
-    # (purrdr.host#465)。建置 job 要執行 arm64 執行檔的 --version,仍須留在 arm64。
+    # 用 Intel 的標準 runner(同為 macOS 26 映像):arm64 的 runner 常排不到(purrdr.host#465)。
     runs-on: macos-26-intel
     timeout-minutes: 45
     environment: release
