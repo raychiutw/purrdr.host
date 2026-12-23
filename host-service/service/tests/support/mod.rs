@@ -4,6 +4,7 @@
 
 pub mod codex_app_server;
 pub mod control_socket;
+pub mod fake_orca;
 pub mod fake_relay;
 pub mod frozen_protocol;
 pub mod relay_app;
@@ -1188,11 +1189,21 @@ fn test_config(herdr_socket: HerdrSocket, state_directory: PathBuf) -> HostServi
         approval_push: ApprovalPush::default(),
         codex_live: CodexLiveOptions::default(),
         relay: purrdr_host_service::relay::RelayRuntime::default(),
+        orca: Default::default(),
         agent_setup: None,
         herdr_setup: no_herdr_installer(),
         work_signal: Default::default(),
         https: Default::default(),
     }
+}
+
+pub async fn start_service_with_orca(herdr_socket: HerdrSocket, orca: purrdr_host_service::orca::OrcaOptions) -> TestHostService {
+    let state_root = tempfile::tempdir().unwrap();
+    let config = HostServiceConfig {
+        orca,
+        ..test_config(herdr_socket, state_root.path().to_owned())
+    };
+    start_and_pair(config, state_root).await
 }
 
 /// 啟動主機服務並配對一個測試裝置。

@@ -101,6 +101,7 @@ pub mod tailscale;
 pub use message_text::with_display_fields;
 pub mod model_catalog;
 pub mod model_display;
+pub mod orca;
 mod pane_guard;
 mod pane_lock;
 mod pane_presence;
@@ -213,6 +214,7 @@ pub struct HostServiceConfig {
     pub codex_live: codex_live::CodexLiveOptions,
     /// 中繼模式(#219)的對外縫與握手層;測試換成假 relay。主機身分金鑰存不了時不啟動中繼模式，也不宣告 `relay_mode`。
     pub relay: relay::RelayRuntime,
+    pub orca: orca::OrcaOptions,
     /// 啟用 Agent(#378)實際安裝與還原各項設定的執行器;None 時用系統的(正式執行),測試換成記錄呼叫的替身。
     pub agent_setup: Option<std::sync::Arc<dyn agent_setup::AgentSetupExecutor>>,
     /// 代為安裝與啟動 herdr(#432);正式用官方安裝程式,測試換成假腳本與暫存家目錄。
@@ -288,6 +290,7 @@ impl HostServiceConfig {
             approval_push: device_approval::ApprovalPush::default(),
             codex_live: codex_live::CodexLiveOptions::default(),
             relay: relay::RelayRuntime::default(),
+            orca: orca::OrcaOptions::default(),
             agent_setup: None,
             herdr_setup: herdr_setup::HerdrSetupOptions::default(),
             work_signal: work_signal::WorkSignal::default(),
@@ -318,6 +321,8 @@ pub struct RunningHostService {
     approval_sweeper: tokio::task::JoinHandle<()>,
     /// 中繼模式的監督者(有設定 `relay` 才有)。
     relay_task: Option<tokio::task::JoinHandle<()>>,
+    orca: orca::OrcaControl,
+    orca_task: tokio::task::JoinHandle<()>,
     /// TLS 對外監聽的重讀 task 與目前綁定的位址。
     https_task: tokio::task::JoinHandle<()>,
     https_listening: tokio::sync::watch::Receiver<Vec<SocketAddr>>,
@@ -344,6 +349,10 @@ impl RunningHostService {
         let mut listening = self.https_listening.clone();
         let bound = listening.wait_for(|addresses| !addresses.is_empty()).await.expect("監聽 task 還在");
         bound.clone()
+    }
+
+    pub fn orca_state(&self) -> orca::OrcaState {
+        self.orca.state()
     }
 
     /// 實際綁定的位址。
@@ -379,6 +388,7 @@ impl Drop for RunningHostService {
         self.accept_loop.abort();
         self.approval_sweeper.abort();
         self.https_task.abort();
+        self.orca_task.abort();
         if let Some(relay_task) = &self.relay_task {
             relay_task.abort();
         }
@@ -590,6 +600,7 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
         context.relay.spawn_with_pairing(runtime.backend, handshake, accept, pair, log.clone())
     });
     let codex_requests = codex_requests::spawn(&context);
+    let (orca, orca_task) = orca::supervisor::spawn(&config.state_directory, config.orca, log.clone());
     let (https_task, https_listening) = https::listener::spawn(context.clone(), config.https);
     let router = http::router(context.clone());
     let accept_log = log;
@@ -609,6 +620,8 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
         codex_requests,
         approval_sweeper,
         relay_task,
+        orca,
+        orca_task,
         https_task,
         https_listening,
         context,

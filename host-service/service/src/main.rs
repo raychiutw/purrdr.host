@@ -27,6 +27,8 @@ usage: purrdr <command>  (same as purrdr-host-service <command>)
   purrdr revoke <device id>                                        remove a paired device
   purrdr relay set | remove | status
                                                                    set up Relay Mode (paste the setup code from the app; it is never taken as an argument)
+  purrdr orca connect | status | disconnect
+                                                                   connect to Orca on this computer (paste the link from `orca pair --mobile --address 127.0.0.1`; it is never taken as an argument)
   purrdr tailscale set [--https-port <port>] [--yes] | off | status
                                                                    serve Purrdr over HTTPS with Tailscale (optional; --json for scripts)
   purrdr https set <host or IP>[:<port>] [--listen-port <port> | --public-ca] | off | status | rotate   serve Purrdr over HTTPS directly from this computer (self-signed; the QR code pins its key)
@@ -102,7 +104,12 @@ impl Subcommand {
             // 自動啟動以完整名稱不帶參數啟動服務。
             [] if invoked_as_alias => Subcommand::AliasUsage,
             [flag] if matches!(flag.as_str(), "--version" | "-V") => Subcommand::Version,
-            [command, ..] if matches!(command.as_str(), "pair" | "devices" | "revoke" | "relay" | "bypass-permissions" | "file-roots") => {
+            [command, ..]
+                if matches!(
+                    command.as_str(),
+                    "pair" | "devices" | "revoke" | "relay" | "orca" | "bypass-permissions" | "file-roots"
+                ) =>
+            {
                 Subcommand::Management
             }
             _ => InstallCommand::parse(arguments).map_or(Subcommand::Service, Subcommand::Install),
@@ -189,11 +196,30 @@ fn run_screen(arguments: &[String]) -> ExitCode {
     }
 }
 
+fn run_with_pasted_link(arguments: &[String]) -> Result<String, String> {
+    eprint!("Paste the link from `orca pair --mobile --address 127.0.0.1` (it will not be shown), then press Enter: ");
+    let pasted = purrdr_host_service::terminal_input::read_hidden_line();
+    eprintln!();
+    let pasted = pasted.map_err(|_| "cannot read the pairing link from the terminal".to_owned())?;
+    management::run_with_input(
+        arguments,
+        Platform::current(),
+        &SocketEnvironment::from_process(),
+        SystemTime::now(),
+        &mut pasted.as_bytes(),
+    )
+}
+
 fn run_management(arguments: &[String]) -> ExitCode {
     if management::is_screen_command(arguments) {
         return run_screen(arguments);
     }
-    match management::run(arguments, Platform::current(), &SocketEnvironment::from_process(), SystemTime::now()) {
+    let result = if purrdr_host_service::orca::command::reads_link(arguments) && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        run_with_pasted_link(arguments)
+    } else {
+        management::run(arguments, Platform::current(), &SocketEnvironment::from_process(), SystemTime::now())
+    };
+    match result {
         Ok(output) => {
             print!("{output}");
             wait_for_enter_if_asked(arguments);

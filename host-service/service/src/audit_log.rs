@@ -111,6 +111,9 @@ pub enum AuditEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         by_device_id: Option<String>,
     },
+    OrcaPairing {
+        action: &'static str,
+    },
     /// 登入 Shell(raychiutw/purrdr.host#208):只記開啟與關閉(誰、哪個 Shell、關閉原因)，不記任何輸入輸出。
     Shell {
         device_id: String,
