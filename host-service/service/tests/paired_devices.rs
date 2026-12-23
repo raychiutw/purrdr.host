@@ -285,15 +285,18 @@ async fn a_self_revoked_connection_is_dropped_even_if_the_app_keeps_sending_fram
 
     let revoked_at = tokio::time::Instant::now();
 
-    // 只送 ping、不讀取：不回 close，也讓閒置計時不斷重設。
+    // 只送 ping、不讀取：不回 close，也讓閒置計時不斷重設。丟掉與否看主機的服務 log:
+    // 用戶端送 ping 失敗的時機取決於作業系統,不能拿來判斷。
+    let log = service.state_path.join("logs").join("host-service.log");
     let dropped = async {
-        while client.try_ping().await {
+        while !std::fs::read_to_string(&log).unwrap().contains("app disconnected") {
+            client.try_ping().await;
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     };
     tokio::time::timeout(HANG_LIMIT, dropped).await.expect("app 一直送 frame 也要在期限後被丟掉");
+    let after = revoked_at.elapsed();
 
     // 等 app 回 close 的期限是 5 秒:到期前不丟,到期就丟。
-    let after = revoked_at.elapsed();
     assert!(after >= Duration::from_secs(5) && after < Duration::from_secs(10), "{after:?}");
 }
