@@ -2,13 +2,11 @@
 
 use crate::support;
 
-use std::time::{Duration, Instant};
-
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use purrdr_host_service::transcript::TranscriptEnvironment;
 use serde_json::{Value, json};
-use support::{FakeHerdr, FileServiceOptions, TestClient, recorded, start_file_service, start_service};
+use support::{FakeHerdr, FileServiceOptions, HoldGate, TestClient, recorded, start_file_service, start_service};
 
 fn hello() -> Value {
     json!({"type": "hello", "request_id": "h1", "protocol_version": 1})
@@ -18,39 +16,30 @@ fn tab_rename(request_id: &str) -> Value {
     json!({"type": "tab.rename", "request_id": request_id, "tab_id": "w1:t1", "label": "build-logs"})
 }
 
-/// herdr 的 `tab.rename` 慢 `herdr_delay` 時，之後送的 agents.list 先回來且不必等。
-async fn assert_agents_list_does_not_wait_for_slow_herdr(herdr_delay: Duration) {
-    let herdr = FakeHerdr::start_delayed(vec![
-        ("ping", recorded("ping.ndjson"), Duration::ZERO),
-        ("session.snapshot", recorded("session.snapshot.ndjson"), Duration::ZERO),
-        ("tab.rename", recorded("tab.rename.ndjson"), herdr_delay),
+/// herdr 的 `tab.rename` 還沒回時,之後送的 agents.list 先回來。閘門在收到回應後才放行:
+/// agents.list 若排在它後面,只能等到 herdr 請求逾時,先到的就會是 `tab.rename` 的錯誤。
+#[tokio::test]
+async fn other_requests_do_not_wait_while_herdr_is_busy_with_an_earlier_one() {
+    let herdr = FakeHerdr::start(vec![
+        ("ping", recorded("ping.ndjson")),
+        ("session.snapshot", recorded("session.snapshot.ndjson")),
+        ("tab.rename", recorded("tab.rename.ndjson")),
     ])
     .await;
     let service = start_service(herdr.socket.clone()).await;
     let mut client = TestClient::connect(&service).await;
     client.request(hello()).await;
+    let rename = herdr.hold_next("tab.rename");
 
     client.send(tab_rename("slow")).await;
-    let sent_at = Instant::now();
+    herdr.wait_until(|herdr| herdr.count("tab.rename") == 1).await;
     client.send(json!({"type": "agents.list", "request_id": "fast"})).await;
     let first = client.receive().await;
-    let waited = sent_at.elapsed();
-    let second = client.receive_within(herdr_delay + Duration::from_secs(5)).await;
+    rename.release();
+    let second = client.receive().await;
 
-    println!("herdr 慢 {herdr_delay:?} 時 agents.list 等了 {waited:?}");
     assert_eq!(first["request_id"], "fast", "agents.list 排在慢請求後面:{first}");
-    assert!(waited < Duration::from_millis(1000), "agents.list 等了 {waited:?}");
-    assert_eq!(second["type"], "tab.rename.result");
-}
-
-#[tokio::test]
-async fn other_requests_do_not_wait_while_herdr_takes_two_seconds() {
-    assert_agents_list_does_not_wait_for_slow_herdr(Duration::from_secs(2)).await;
-}
-
-#[tokio::test]
-async fn other_requests_do_not_wait_while_herdr_takes_four_seconds() {
-    assert_agents_list_does_not_wait_for_slow_herdr(Duration::from_secs(4)).await;
+    assert_eq!(second["type"], "tab.rename.result", "{second}");
 }
 
 fn send_text(request_id: &str, pane_id: &str) -> Value {
@@ -61,12 +50,12 @@ fn send_enter(request_id: &str, pane_id: &str) -> Value {
     json!({"type": "pane.send_keys", "request_id": request_id, "pane_id": pane_id, "keys": ["enter"]})
 }
 
-/// `pane.send_text` 慢 1 秒、`pane.send_keys` 立刻回的 herdr。
-async fn herdr_with_slow_text() -> FakeHerdr {
-    FakeHerdr::start_delayed(vec![
-        ("ping", recorded("ping.ndjson"), Duration::ZERO),
-        ("pane.send_text", recorded("pane.send_keys.ndjson"), Duration::from_secs(1)),
-        ("pane.send_keys", recorded("pane.send_keys.ndjson"), Duration::ZERO),
+/// `pane.send_text` 由測試的閘門放行、`pane.send_keys` 立刻回的 herdr。
+async fn herdr_for_writes() -> FakeHerdr {
+    FakeHerdr::start(vec![
+        ("ping", recorded("ping.ndjson")),
+        ("pane.send_text", recorded("pane.send_keys.ndjson")),
+        ("pane.send_keys", recorded("pane.send_keys.ndjson")),
     ])
     .await
 }
@@ -82,21 +71,26 @@ async fn reply_order(client: &mut TestClient, count: usize) -> Vec<String> {
 
 #[tokio::test]
 async fn keys_for_a_pane_wait_for_its_earlier_write_while_other_panes_do_not() {
-    let herdr = herdr_with_slow_text().await;
+    let herdr = herdr_for_writes().await;
     let service = start_service(herdr.socket.clone()).await;
     let mut client = TestClient::connect(&service).await;
     client.request(hello()).await;
+    let text = herdr.hold_next("pane.send_text");
 
     client.send(send_text("text-p1", "w1:p1")).await;
     client.send(send_enter("enter-p1", "w1:p1")).await;
     client.send(send_enter("enter-p2", "w1:p2")).await;
+    let other_pane = reply_order(&mut client, 1).await;
+    text.release();
 
-    assert_eq!(reply_order(&mut client, 3).await, ["enter-p2", "text-p1", "enter-p1"]);
+    assert_eq!(other_pane, ["enter-p2"]);
+    assert_eq!(reply_order(&mut client, 2).await, ["text-p1", "enter-p1"]);
 }
 
 #[tokio::test]
 async fn keys_from_another_device_are_not_inserted_into_a_write_in_progress() {
-    let herdr = herdr_with_slow_text().await;
+    let herdr = herdr_for_writes().await;
+    let text = herdr.hold_next("pane.send_text");
     let service = start_service(herdr.socket.clone()).await;
     let mut typing = TestClient::connect(&service).await;
     typing.request(hello()).await;
@@ -107,46 +101,54 @@ async fn keys_from_another_device_are_not_inserted_into_a_write_in_progress() {
     typing.send(send_text("text-p1", "w1:p1")).await;
     herdr.wait_until(|herdr| herdr.methods().contains(&"pane.send_text".to_owned())).await;
     interrupting.send(send_enter("enter-p1", "w1:p1")).await;
-    interrupting.receive().await;
+    // 之後送的另一個 Pane 先回,代表 Enter 那則已經進了服務、還排著。
+    interrupting.send(send_enter("enter-p2", "w1:p2")).await;
+    assert_eq!(interrupting.receive().await["request_id"], "enter-p2");
+    text.release();
+    assert_eq!(interrupting.receive().await["request_id"], "enter-p1");
 
     let methods: Vec<String> = herdr.methods().into_iter().filter(|method| method.starts_with("pane.")).collect();
-    assert_eq!(methods, ["pane.send_text", "pane.send_keys"]);
-    assert_eq!(
-        typing.receive_within(Duration::from_millis(100)).await["request_id"],
-        "text-p1",
-        "Enter 插進還沒完成的文字"
-    );
+    assert_eq!(methods, ["pane.send_text", "pane.send_keys", "pane.send_keys"]);
+    let written = herdr.requests().into_iter().rfind(|request| request["method"] == "pane.send_keys").unwrap();
+    assert_eq!(written["params"]["pane_id"], "w1:p1", "Enter 插進還沒完成的文字");
+    assert_eq!(typing.receive().await["request_id"], "text-p1");
 }
 
 #[tokio::test]
 async fn heavy_reads_on_one_connection_run_at_most_two_at_a_time() {
-    let herdr = FakeHerdr::start_delayed(vec![
-        ("ping", recorded("ping.ndjson"), Duration::ZERO),
-        ("session.snapshot", recorded("session.snapshot.ndjson"), Duration::ZERO),
-        ("pane.read", recorded("pane.read.visible.ndjson"), Duration::from_secs(1)),
+    let herdr = FakeHerdr::start(vec![
+        ("ping", recorded("ping.ndjson")),
+        ("session.snapshot", recorded("session.snapshot.ndjson")),
+        ("pane.read", recorded("pane.read.visible.ndjson")),
     ])
     .await;
     let service = start_service(herdr.socket.clone()).await;
     let mut client = TestClient::connect(&service).await;
     client.request(hello()).await;
-
     // 拿 `pane.read` 當慢的那一步:snapshot 會被同時的請求共用,看不出同時跑了幾個重讀取。
-    // 從回應時間看:每批最多 2 個,每批約 1 秒。
-    let sent_at = Instant::now();
+    let mut gates: std::collections::VecDeque<_> = (0..5).map(|_| herdr.hold_next("pane.read")).collect();
+
     for index in 0..5 {
         client
             .send(json!({"type": "pane.screen_state", "request_id": format!("g{index}"), "pane_id": "w1:p6", "want": ["live_preview"]}))
             .await;
     }
-    let mut reply_times = Vec::new();
-    for _ in 0..5 {
-        client.receive().await;
-        reply_times.push(sent_at.elapsed());
-    }
-    let first_batch = reply_times.iter().filter(|elapsed| **elapsed < Duration::from_millis(1500)).count();
+    herdr.wait_until(|herdr| herdr.count("pane.read") == 2).await;
+    // 之後送的輕請求走完一輪,排在前面的重讀取該送到 herdr 的都送到了。
+    client.send(json!({"type": "agents.list", "request_id": "light"})).await;
+    assert_eq!(client.receive().await["request_id"], "light");
+    assert_eq!(herdr.count("pane.read"), 2, "超過上限的重讀取要排隊");
 
-    assert_eq!(first_batch, 2, "第一秒內回應的重讀取:{reply_times:?}");
-    assert_eq!(reply_times.len(), 5, "超過上限的重讀取也都會回應");
+    // 放行一個才輪到下一個。
+    for started in 3..=5 {
+        gates.pop_front().unwrap().release();
+        client.receive().await;
+        herdr.wait_until(|herdr| herdr.count("pane.read") == started).await;
+    }
+    gates.drain(..).for_each(HoldGate::release);
+    for _ in 3..5 {
+        client.receive().await;
+    }
 }
 
 #[tokio::test]
