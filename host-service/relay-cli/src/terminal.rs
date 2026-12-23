@@ -1,5 +1,5 @@
-//! 從終端機讀一次貼上而不回顯。讀到換行後繼續讀到安靜下來才還原終端機:
-//! 同一次貼上的其餘各行若留給 shell,會被回顯、執行並寫進歷史(raychiutw/purrdr.host#457)。
+//! 從終端機讀一次貼上而不回顯,之後到結束都不回顯。貼上的其餘內容若留給 shell,會被回顯、執行並寫進歷史:
+//! 讀到換行後繼續讀到安靜下來,還原終端機時再丟掉還沒讀的。
 
 use std::io;
 
@@ -18,11 +18,22 @@ pub enum Typed {
     MultipleLines,
 }
 
-/// 先關回顯再顯示提示,讀到使用者按 Enter 而且沒有後續輸入為止。Ctrl-C 回 `Interrupted`。
-pub fn read_hidden(prompt: &str) -> io::Result<Typed> {
-    let mut console = Console::open()?;
-    console.show(prompt)?;
-    read_all(&mut console)
+/// 不回顯的終端機;放掉就丟掉還沒讀的輸入並還原。
+pub struct Hidden(Console);
+
+impl Hidden {
+    /// 先關回顯再顯示提示,讀到使用者按 Enter 而且沒有後續輸入為止。Ctrl-C 回 `Interrupted`。
+    pub fn read(prompt: &str) -> io::Result<(Self, Typed)> {
+        let mut console = Console::open()?;
+        console.show(prompt)?;
+        let typed = read_all(&mut console)?;
+        Ok((Hidden(console), typed))
+    }
+
+    /// 仍不回顯,但一次交一行,Ctrl-C 也恢復成訊號。
+    pub fn accept_lines(&mut self) -> io::Result<()> {
+        self.0.accept_lines()
+    }
 }
 
 trait Input {
@@ -123,6 +134,13 @@ mod unix {
             })
         }
 
+        pub(super) fn accept_lines(&mut self) -> io::Result<()> {
+            let mut quiet = self.original.clone();
+            quiet.local_modes &= !(LocalModes::ECHO | LocalModes::ECHONL);
+            quiet.local_modes |= LocalModes::ICANON | LocalModes::ISIG;
+            Ok(tcsetattr(stdin(), OptionalActions::Now, &quiet)?)
+        }
+
         pub(super) fn show(&mut self, prompt: &str) -> io::Result<()> {
             let mut output = io::stdout();
             if self.marks_pastes {
@@ -197,6 +215,15 @@ mod windows {
                 }
                 Ok(Console { handle, original })
             }
+        }
+
+        pub(super) fn accept_lines(&mut self) -> io::Result<()> {
+            let quiet = (self.original & !ENABLE_ECHO_INPUT) | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT;
+            // SAFETY: `handle` 是 open 時確認過的主控台輸入。
+            if unsafe { SetConsoleMode(self.handle, quiet) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
         }
 
         pub(super) fn show(&mut self, prompt: &str) -> io::Result<()> {

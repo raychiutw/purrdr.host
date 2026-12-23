@@ -20,6 +20,8 @@ pub enum Error {
     HostOffline,
     /// 連不上中繼服務;可能是網路擋住,無法確定。
     RelayUnreachable,
+    /// 連到中繼服務了,但它現在不能服務。
+    RelayBusy,
     /// 同時經中繼連著這台主機的裝置已滿。
     DeviceLimit,
     /// 主機已經移除這台裝置。
@@ -80,6 +82,7 @@ impl std::fmt::Display for Error {
             Error::RelayUnreachable => {
                 "Could not reach the relay. This network may be blocking it, but that is not certain; try another network, such as a phone hotspot."
             }
+            Error::RelayBusy => "The relay was reached but cannot serve this right now; it may be too busy. Wait a few minutes and try again.",
             Error::DeviceLimit => {
                 "Too many devices are connected to this host through the relay; close Purrdr on one of them, wait a moment and try again."
             }

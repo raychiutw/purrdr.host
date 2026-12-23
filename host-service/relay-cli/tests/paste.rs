@@ -37,6 +37,11 @@ impl Terminal {
 
 /// 在 bash 裡執行工具、貼上 `paste`、離開 bash;回(畫面, shell 歷史)。
 fn paste_into_the_tool(paste: &str) -> (String, String) {
+    run_the_tool(|terminal| terminal.send(paste))
+}
+
+/// 在 bash 裡執行工具,在提示出現後做 `act`,等工具失敗結束後離開 bash;回(畫面, shell 歷史)。
+fn run_the_tool(act: impl FnOnce(&mut Terminal)) -> (String, String) {
     let home = tempfile::tempdir().unwrap();
     let history = home.path().join("history");
     let pair = native_pty_system().openpty(PtySize::default()).unwrap();
@@ -68,7 +73,7 @@ fn paste_into_the_tool(paste: &str) -> (String, String) {
     terminal.wait_for("ready$ ");
     terminal.send(&format!("{}; echo tool-ended-$?\n", env!("CARGO_BIN_EXE_purrdr-relay-cli")));
     terminal.wait_for(PROMPT);
-    terminal.send(paste);
+    act(&mut terminal);
     terminal.wait_for("tool-ended-1");
     terminal.send("echo shell-still-works-$((40 + 2))\n");
     terminal.wait_for("shell-still-works-42");
@@ -99,6 +104,29 @@ fn pasting_a_wrapped_link_leaks_nothing_and_says_to_paste_one_line() {
     let result = paste_into_the_tool(&format!("{}\n{}\n{}\n", &LINK[..50], &LINK[50..100], &LINK[100..]));
     assert_nothing_leaked(&result);
     assert!(result.0.contains("Paste only the link line"), "{}", result.0);
+}
+
+#[test]
+fn lines_pasted_while_the_tool_is_working_are_neither_shown_nor_run() {
+    let relay = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = relay.local_addr().unwrap().port();
+    let key = "Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0";
+    let (screen, history) = run_the_tool(|terminal| {
+        terminal.send(&format!(
+            "purrdr://pair?address=&code=K7QM-2XPA&rk={key}&hf={key}&ru=127.0.0.1:{port}&ak={key}\n"
+        ));
+        terminal.wait_for("Connecting");
+        let connected = relay.accept().unwrap();
+        for _ in 0..5 {
+            terminal.send("echo pasted-$((40 + 1))\n");
+        }
+        terminal.send("echo unfinished");
+        drop((relay, connected));
+    });
+    for part in ["pasted-", "unfinished"] {
+        assert!(!screen.contains(part), "{part} 出現在畫面:{screen}");
+        assert!(!history.contains(part), "{part} 出現在 shell 歷史:{history}");
+    }
 }
 
 #[test]

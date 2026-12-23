@@ -60,6 +60,10 @@ impl Client {
 
     /// 沒有連線時移除這台裝置;同 [`Connection::revoke`],期限內連不上會再試。
     pub async fn revoke(&self, credentials: &Credentials) -> Result<(), Error> {
-        connection::revoke(self.connector.clone(), credentials.clone()).await
+        let route = resume::Route {
+            connector: self.connector.clone(),
+            credentials: credentials.clone(),
+        };
+        connection::revoke(route, Arc::default()).await
     }
 }

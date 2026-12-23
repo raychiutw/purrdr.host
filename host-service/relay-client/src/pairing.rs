@@ -9,12 +9,12 @@ use purrdr_relay_wire::pairing_wire::{FailureReason, PairingRequest, PairingStat
 use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
-use tokio::time::timeout;
+use tokio::time::{Instant, interval_at, sleep_until, timeout};
 
 use crate::connector::{Connector, Dial, Incoming, Wire, dial};
 use crate::error::Error;
 use crate::handshake::{ClientHello, HandshakeError, SecureChannel};
-use crate::resume::{Loss, goodbye};
+use crate::resume::{HOST_SILENCE, Loss, goodbye};
 
 /// 從開始連線到主機第一次回報狀態的上限。
 const START_TIMEOUT: Duration = Duration::from_secs(30);
@@ -24,6 +24,8 @@ const APPROVAL_TIMEOUT: Duration = Duration::from_secs(11 * 60);
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
 /// 等最後的訊息與關閉通知送出去的上限:比 connector 自己的時限長。
 const LEAVE_TIMEOUT: Duration = Duration::from_secs(3);
+/// 等結果時問主機還在不在的間隔;主機在配對連線上不會自己 ping。
+const PING_INTERVAL: Duration = Duration::from_secs(15);
 const STAGES: usize = 8;
 
 /// 配對進行到哪裡。`Debug` 不印驗證碼與憑證。
@@ -301,8 +303,18 @@ impl Session {
     }
 
     async fn status(&mut self) -> Result<PairingStatus, Error> {
+        let mut heard_at = Instant::now();
+        let mut ping = interval_at(heard_at + PING_INTERVAL, PING_INTERVAL);
         loop {
-            let message = binary(&mut self.wire).await?;
+            let message = tokio::select! {
+                message = binary(&mut self.wire) => message?,
+                _ = ping.tick() => {
+                    self.send(&Frame::Ping).await?;
+                    continue;
+                }
+                () = sleep_until(heard_at + HOST_SILENCE) => return Err(Error::ConnectionFailed),
+            };
+            heard_at = Instant::now();
             match self.channel.open(&message).map_err(handshake_error)? {
                 Some(Frame::PairingStatus(status)) => return Ok(status),
                 Some(Frame::Ping) => self.send(&Frame::Pong).await?,
@@ -352,7 +364,7 @@ pub(crate) mod tests {
     use purrdr_relay_wire::negotiation::{SUITE_MLKEM768_NKPSK0, prologue, protocol_name};
     use purrdr_relay_wire::pairing_wire::{host_fingerprint, pair_link};
     use snow::{Builder, TransportState};
-    use tokio::time::Instant;
+    use tokio::time::sleep;
 
     use super::*;
     use crate::Client;
@@ -469,8 +481,12 @@ pub(crate) mod tests {
 
         pub(crate) async fn receive(&mut self) -> Frame {
             let ciphertext = self.far.from_client.recv().await.unwrap();
+            self.decrypt(&ciphertext)
+        }
+
+        fn decrypt(&mut self, ciphertext: &[u8]) -> Frame {
             let mut plaintext = vec![0; ciphertext.len()];
-            let length = self.transport.read_message(&ciphertext, &mut plaintext).unwrap();
+            let length = self.transport.read_message(ciphertext, &mut plaintext).unwrap();
             self.decoder.decode(&plaintext[..length]).unwrap().unwrap()
         }
 
@@ -601,7 +617,8 @@ pub(crate) mod tests {
         let cases = [
             (DialError::Rejected(401), Error::LinkRefused),
             (DialError::Rejected(409), Error::DeviceLimit),
-            (DialError::Rejected(502), Error::RelayUnreachable),
+            (DialError::Rejected(429), Error::RelayBusy),
+            (DialError::Rejected(502), Error::RelayBusy),
             (DialError::Network, Error::RelayUnreachable),
         ];
         for (refusal, expected) in cases {
@@ -669,8 +686,35 @@ pub(crate) mod tests {
         let (mut pairing, mut host) = requested().await;
         host.pending("042815").await;
         let started = Instant::now();
+        let host = tokio::spawn(answer_pings(host));
         assert_eq!(failure(&mut pairing).await, Error::ConnectionFailed);
         assert_eq!(started.elapsed().as_secs(), 660);
+        assert!(host.await.unwrap(), "只有 ping 才算");
+    }
+
+    /// 主機還在但沒有結果,直到對方離開;回傳是否收過 ping。
+    async fn answer_pings(mut host: HostChannel) -> bool {
+        let mut pinged = false;
+        while let Some(ciphertext) = host.far.from_client.recv().await {
+            assert!(host.decrypt(&ciphertext) == Frame::Ping, "等核准時只能送 ping");
+            pinged = true;
+            if host.far.to_client.is_closed() {
+                break;
+            }
+            host.send(Frame::Pong).await;
+        }
+        pinged
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_that_goes_silent_while_waiting_for_approval_ends_the_pairing() {
+        let (mut pairing, mut host) = requested().await;
+        host.pending("042815").await;
+        sleep(Duration::from_secs(40)).await;
+        host.send(Frame::Pong).await;
+        let heard = Instant::now();
+        assert_eq!(failure(&mut pairing).await, Error::ConnectionFailed);
+        assert_eq!(heard.elapsed().as_secs(), 45);
     }
 
     #[tokio::test]

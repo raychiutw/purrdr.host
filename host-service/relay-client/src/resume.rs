@@ -18,7 +18,7 @@ use crate::error::Error;
 use crate::pairing::{Credentials, Session, binary, handshake_error};
 
 /// 主機每 15 秒 ping 一次;這麼久沒收到它的任何東西就當成斷線。中繼服務的 pong 不算。
-const HOST_SILENCE: Duration = Duration::from_secs(45);
+pub(crate) const HOST_SILENCE: Duration = Duration::from_secs(45);
 const QUICK_RETRY: Duration = Duration::from_millis(500);
 const QUICK_RETRY_LIMIT: Duration = Duration::from_secs(4);
 const REPLACED_RETRY: Duration = Duration::from_secs(5);
@@ -70,8 +70,9 @@ impl Loss {
     pub(crate) fn not_admitted(error: DialError) -> Self {
         match error {
             DialError::Rejected(401) => Loss::Refused(Error::AccessRefused),
-            DialError::Rejected(409) => Loss::Refused(Error::DeviceLimit),
-            DialError::Rejected(_) | DialError::Network => Loss::Dropped(Error::RelayUnreachable),
+            DialError::Rejected(409) => Loss::Dropped(Error::DeviceLimit),
+            DialError::Rejected(_) => Loss::Dropped(Error::RelayBusy),
+            DialError::Network => Loss::Dropped(Error::RelayUnreachable),
         }
     }
 
@@ -87,7 +88,9 @@ impl Loss {
 impl From<Error> for Loss {
     fn from(error: Error) -> Self {
         match error {
-            Error::ConnectionFailed | Error::HostOffline | Error::RelayUnreachable | Error::HostBusy => Loss::Dropped(error),
+            Error::ConnectionFailed | Error::HostOffline | Error::RelayUnreachable | Error::RelayBusy | Error::DeviceLimit | Error::HostBusy => {
+                Loss::Dropped(error)
+            }
             error => Loss::Refused(error),
         }
     }
@@ -194,6 +197,7 @@ impl ResumeReply {
 }
 
 /// 怎麼連到這台主機;每次連線都重新握手並核對主機指紋。
+#[derive(Clone)]
 pub(crate) struct Route {
     pub(crate) connector: Arc<dyn Connector>,
     pub(crate) credentials: Credentials,
