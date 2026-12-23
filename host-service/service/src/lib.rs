@@ -77,6 +77,7 @@ mod git_changes;
 pub mod grok_transcript;
 pub mod herdr_cli;
 pub mod herdr_client;
+mod herdr_prompt;
 pub mod herdr_setup;
 mod herdr_snapshot;
 pub mod herdr_socket;
@@ -148,6 +149,7 @@ pub mod service_log;
 pub mod shutdown;
 mod slash_list;
 mod source_conversations;
+mod source_requests;
 pub mod ssh_pairing;
 pub mod state_directory;
 mod structure_operations;
@@ -544,7 +546,8 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
     // 最後一支啟用的裝置在沒人連線時被撤銷、背景還原又沒做完就重啟時,重啟後補還原(不等裝置連進來)。
     agent_setup.reconcile_in_background(&devices);
     let herdr_setup = herdr_setup::HerdrSetup::new(herdr.clone(), config.herdr_cli.clone(), config.herdr_setup, config.state_directory.clone());
-    let (agent_sessions, agent_source_watches) = agent_sessions::AgentSessions::start(herdr_source, config.agent_sources);
+    let (agent_sessions, agent_source_watches) =
+        agent_sessions::AgentSessions::start(herdr_source, config.agent_sources, observer.as_ref().map(|(observer, _)| observer.clone()));
     let agent_answers = agent_answers::AgentAnswers::new(agent_state.clone(), agent_requests.clone(), screen_requests, config.question_confirmation_wait);
     let context = http::ServiceContext {
         agent_setup,

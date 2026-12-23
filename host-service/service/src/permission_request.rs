@@ -50,6 +50,7 @@ impl PermissionHookRequest {
                 semantic: None,
                 persistent: None,
                 accepts_text: None,
+                description: None,
             })
             .collect();
         Seed {

@@ -7,6 +7,14 @@ pub(crate) struct MessageTraits<'a> {
     pub hello: Hello,
     pub without_herdr: WithoutHerdr,
     pub lane: Lane<'a>,
+    pub panes: PaneScope<'a>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum PaneScope<'a> {
+    None,
+    HerdrOnly(Vec<&'a str>),
+    AnySource(&'a str),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -232,6 +240,41 @@ impl<'a> MessageTraits<'a> {
             hello,
             without_herdr,
             lane,
+            panes: PaneScope::of(message),
+        }
+    }
+}
+
+impl<'a> PaneScope<'a> {
+    fn of(message: &'a ClientMessage) -> Self {
+        use ClientMessage as M;
+        let herdr_only = |pane_id: &'a str| PaneScope::HerdrOnly(vec![pane_id]);
+        match message {
+            M::AgentPrompt(request) => PaneScope::AnySource(&request.pane_id),
+            M::AgentStop(request) => PaneScope::AnySource(&request.pane_id),
+            M::QueueAdd(request) => PaneScope::AnySource(&request.pane_id),
+            M::QueueRemove(request) => PaneScope::AnySource(&request.pane_id),
+            M::QueueReorder(request) => PaneScope::AnySource(&request.pane_id),
+            M::QueueList(request) => request.pane_id.as_deref().map_or(PaneScope::None, PaneScope::AnySource),
+            M::PaneSendKeys(request) => herdr_only(&request.pane_id),
+            M::PaneSendText(request) => herdr_only(&request.pane_id),
+            M::PaneRead(request) => herdr_only(&request.pane_id),
+            M::PaneScreenState(request) => herdr_only(&request.pane_id),
+            M::PaneReportPresence(request) => herdr_only(&request.pane_id),
+            M::PaneTerminalOpen(request) => herdr_only(&request.target),
+            M::PaneTerminalReplay(request) => herdr_only(&request.target),
+            M::AgentControls(request) => herdr_only(&request.pane_id),
+            M::AgentControlsSwitch(request) => herdr_only(&request.pane_id),
+            M::AgentStart(request) => herdr_only(&request.pane_id),
+            M::SlashList(request) => request.pane_id.as_deref().map_or(PaneScope::None, herdr_only),
+            M::EventsSubscribe(request) => PaneScope::HerdrOnly(
+                request
+                    .subscriptions
+                    .iter()
+                    .filter_map(|subscription| subscription.pane_id.as_deref())
+                    .collect(),
+            ),
+            _ => PaneScope::None,
         }
     }
 }
@@ -328,5 +371,32 @@ mod tests {
         }
 
         assert_eq!(compared, baseline.into_keys().collect());
+    }
+
+    #[test]
+    fn every_message_that_names_a_pane_declares_which_sources_it_works_on() {
+        for example in client_examples() {
+            let message: ClientMessage = serde_json::from_value(example.clone()).unwrap();
+            let is_terminal = example["type"].as_str().unwrap().starts_with("pane.terminal.");
+            let named: Vec<&str> = [example["pane_id"].as_str(), example["target"].as_str().filter(|_| is_terminal)]
+                .into_iter()
+                .flatten()
+                .chain(
+                    example["subscriptions"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|entry| entry["pane_id"].as_str()),
+                )
+                .collect();
+
+            let declared = match MessageTraits::of(&message).panes {
+                PaneScope::None => Vec::new(),
+                PaneScope::HerdrOnly(panes) => panes,
+                PaneScope::AnySource(pane) => vec![pane],
+            };
+
+            assert_eq!(declared, named, "{example}");
+        }
     }
 }

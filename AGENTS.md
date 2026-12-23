@@ -86,6 +86,9 @@ cargo run -p protocol-codegen        # 改了 protocol/host-service.schema.json 
 - 其他來源的 Agent、狀態與事件只給 hello 帶 `accepts_agent_sources` 的連線;沒帶的連線收到的內容不能變。
 - app 給的對話參照只經 `ConnectionSessions::conversation` 解析,不要另外拿 app 傳來的值去問來源。
 - 等來源回答的工作不放在依序通道(`source_conversations`)。
+- 對其他來源做動作只經 `ConnectionSessions`(`act`、`answer_permission`、`answer_question`),它核對清單、版本與能力;`act` 的 `Err` 一定是什麼都沒做。同一個請求鍵只做一次可用 `ActOnce`。
+- 新訊息帶 Pane 識別碼時,在 `PaneScope::of` 宣告只適用 herdr 還是任何來源。
+- 其他來源等著的核准與提問在 `source_requests`;主機不代答,不要加任何自動回答的路徑。
 
 ## Agent 整合(herdr integration,raychiutw/purrdr.host#169)
 

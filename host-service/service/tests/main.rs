@@ -6,6 +6,7 @@ mod support;
 mod agent_activation;
 mod agent_controls;
 mod agent_controls_switch;
+mod agent_source_actions;
 mod agent_source_contract;
 mod agent_sources;
 mod agent_start_arguments;

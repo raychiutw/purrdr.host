@@ -565,7 +565,7 @@
       "required": ["pane_id", "workspace_id", "tab_id", "status"]
     },
     "AgentCapability": {
-      "description": "一段對話做得到的事(raychiutw/purrdr.host#446):read 讀對話、send 送訊息、answer 回答提問與核准、stop 停止、terminal 即時終端機畫面。app 略過不認得的值。",
+      "description": "一段對話做得到的事(raychiutw/purrdr.host#446):read 讀對話、send 送訊息、answer 回答提問與核准、stop 停止、terminal 即時終端機畫面。沒列的動作送了會回 agent_action_unsupported(#447)。app 略過不認得的值。",
       "type": "string",
       "enum": ["read", "send", "answer", "stop", "terminal"]
     },
@@ -1601,7 +1601,7 @@
       "required": ["type", "request_id", "control", "requested", "outcome", "controls"]
     },
     "AgentStop": {
-      "description": "由主機停止一個 Pane 裡 Agent 正在做的事(raychiutw/purrdr.host#429、purrdr.ios#1577;welcome.features 有 agent_stop 才能用):主機自己讀畫面判斷、送按鍵、確認結果,app 不讀畫面。target turn 停目前這一輪(主回合);主回合沒有在跑而只剩背景子代理時一個鍵都不送,回 background_only 與個數,由 app 詢問使用者後再送 target background。target background 停掉背景子代理(Claude Code:ctrl+x ctrl+k,看到確認提示才送第二次)。背景指令(run_in_background 的 shell)停不掉,只回報 background_shells。只有 Claude Code;其他 Agent 回 unsupported、什麼都不送(app 照舊送 Esc)。Agent 在等回覆(blocked)時一律不送鍵。標 x-write,唯讀裝置被拒。同一個 Pane 的寫入依序處理。expected_session 同 pane.send_keys,不符回 pane_changed、什麼都沒送。舊版 app 直接送 Esc 的路徑不受影響。",
+      "description": "由主機停止一個 Pane 裡 Agent 正在做的事(raychiutw/purrdr.host#429、purrdr.ios#1577;welcome.features 有 agent_stop 才能用):主機自己讀畫面判斷、送按鍵、確認結果,app 不讀畫面。target turn 停目前這一輪(主回合);主回合沒有在跑而只剩背景子代理時一個鍵都不送,回 background_only 與個數,由 app 詢問使用者後再送 target background。target background 停掉背景子代理(Claude Code:ctrl+x ctrl+k,看到確認提示才送第二次)。背景指令(run_in_background 的 shell)停不掉,只回報 background_shells。只有 Claude Code;其他 Agent 回 unsupported、什麼都不送(app 照舊送 Esc)。Agent 在等回覆(blocked)時一律不送鍵。標 x-write,唯讀裝置被拒。同一個 Pane 的寫入依序處理。expected_session 同 pane.send_keys,不符回 pane_changed、什麼都沒送。舊版 app 直接送 Esc 的路徑不受影響。其他 Agent 來源的對話(raychiutw/purrdr.host#447)以 pane_id 指定,capabilities 要有 stop,只有 target turn(background 回 agent_action_unsupported),expected_session 同 agent.prompt。",
       "type": "object",
       "x-write": true,
       "properties": {
@@ -1632,9 +1632,9 @@
       "enum": ["turn", "background"]
     },
     "AgentStopOutcome": {
-      "description": "agent.stop 的結果。stopped = 要停的對象已確認停下;background_only = target turn 時主回合沒有在跑、只剩背景子代理,沒送任何鍵;nothing_running = 沒有可停的東西,沒送任何鍵;blocked = Agent 在等回覆,沒送任何鍵;not_stopped = 送了鍵但沒確認停下;unreadable = 畫面判不出來,沒送任何鍵(app 可退回自己送 Esc);unsupported = 這個 Agent 不由主機停,沒送任何鍵(app 照舊送 Esc)。app 遇到未知的值當 not_stopped。",
+      "description": "agent.stop 的結果。stopped = 要停的對象已確認停下;background_only = target turn 時主回合沒有在跑、只剩背景子代理,沒送任何鍵;nothing_running = 沒有可停的東西,沒送任何鍵;blocked = Agent 在等回覆,沒送任何鍵;not_stopped = 送了鍵但沒確認停下;unreadable = 畫面判不出來,沒送任何鍵(app 可退回自己送 Esc);unsupported = 這個 Agent 不由主機停,沒送任何鍵(app 照舊送 Esc)。accepted = 其他 Agent 來源收下了停止要求,還沒確認停下(#447);其他來源的對話只會回 stopped、accepted、not_stopped。app 遇到未知的值當 not_stopped。",
       "type": "string",
-      "enum": ["stopped", "background_only", "nothing_running", "blocked", "not_stopped", "unreadable", "unsupported"]
+      "enum": ["stopped", "background_only", "nothing_running", "blocked", "not_stopped", "unreadable", "unsupported", "accepted"]
     },
     "AgentSwitchControl": {
       "description": "agent.controls.switch 可切換的控制。ultracode(raychiutw/purrdr.host#360,welcome.features 有 agent_controls_ultracode 才能用):value 是 on 或 off,主機送 /effort ultracode(off 時 /effort ultracode off)並讀指令的輸出行確認;只有 Claude Code,目前的 session 不支援時回 unsupported。",
@@ -1868,7 +1868,7 @@
       "required": ["type", "request_id", "text", "screen", "truncated"]
     },
     "AgentPrompt": {
-      "description": "對 Agent 送出 prompt(herdr agent.prompt,target 是 pane_id)。",
+      "description": "對 Agent 送出 prompt(herdr agent.prompt,target 是 pane_id)。其他 Agent 來源的對話(raychiutw/purrdr.host#447)同樣以 pane_id 指定,capabilities 要有 send:expected_session 比對 agents.list 給的 session.value,不符或對話已不在回 pane_changed;wait 不看;不能帶 expected_screen(回 invalid_message);結果看 outcome。",
       "type": "object",
       "x-write": true,
       "properties": {
@@ -1903,6 +1903,11 @@
       },
       "required": ["type", "request_id", "idempotency_key", "repeated"]
     },
+    "AgentActionOutcome": {
+      "description": "對其他 Agent 來源的對話做一個動作的結果(raychiutw/purrdr.host#447)。confirmed = 來源證明做到了;accepted = 來源收下了,還沒有證明;unproven = 送了但無法證明有沒有送達,app 要如實顯示、不可自動重送。什麼都沒做的一律回錯誤,不在這裡。列舉容許未知值。",
+      "type": "string",
+      "enum": ["confirmed", "accepted", "unproven"]
+    },
     "AgentPromptResult": {
       "description": "herdr 收下 prompt。等待逾時、Agent 在等回答等情況以 herdr_error 回報(herdr_code 如 timeout、agent_blocked)。",
       "type": "object",
@@ -1911,7 +1916,8 @@
         "request_id": { "type": "string" },
         "delivery": { "type": "string", "description": "herdr 回報的送達方式(例如 written_to_pty);沒有時省略。" },
         "submit_confirmed": { "type": "boolean", "description": "送出確認(raychiutw/purrdr.host#107)。herdr 只回報 written_to_pty、請求帶了 wait(prompt 路徑)、Agent 不是 codex 時，主機服務照 SSH 的規則自己等:先等 Agent 進入 working／blocked 最多 3.5 秒;沒反應就重讀狀態，只有 idle／done 才補一個 Enter(blocked 永不補;帶了 expected_session 時 session 不符也不補),再等 2.5 秒。true = Agent 已開始工作或停下來問問題(已送達);false = 仍沒反應(文字可能還在終端機裡,app 不可自動重送)。沒有這個欄位 = 主機服務沒做這段確認(舊版主機服務、不是 written_to_pty、沒帶 wait、codex),app 照原本的規則處理。" },
-        "enter_sent": { "type": "boolean", "description": "主機服務補送了一個 Enter 時才出現(true);沒補時省略。" }
+        "enter_sent": { "type": "boolean", "description": "主機服務補送了一個 Enter 時才出現(true);沒補時省略。" },
+        "outcome": { "$ref": "#/$defs/AgentActionOutcome", "description": "其他 Agent 來源的對話才有(raychiutw/purrdr.host#447),此時沒有 delivery、submit_confirmed 與 enter_sent。" }
       },
       "required": ["type", "request_id"]
     },
@@ -2266,7 +2272,7 @@
       "enum": ["binary", "too_large", "excluded"]
     },
     "QueueList": {
-      "description": "Send When Done 佇列(raychiutw/purrdr.host#30):主機服務的 Agent 觀察者在 Agent 從 working 變成 idle／done 時送出佇列的第一則(經 expected_session 比對)。帶 pane_id 時只回這個 pane。",
+      "description": "Send When Done 佇列(raychiutw/purrdr.host#30):主機服務的 Agent 觀察者在 Agent 從 working 變成 idle／done 時送出佇列的第一則(經 expected_session 比對)。帶 pane_id 時只回這個 pane。其他 Agent 來源的對話同樣能排(raychiutw/purrdr.host#447),只給 hello 帶 accepts_agent_sources 的連線。",
       "type": "object",
       "properties": {
         "type": { "const": "queue.list" },
@@ -2312,12 +2318,12 @@
       "required": ["item_id", "text", "expected_session"]
     },
     "QueuePause": {
-      "description": "佇列暫停的原因。session_changed:要送出時 pane 的 Agent session 已不是第一則的 expected_session,沒有送出;remove 或 reorder 換掉第一則後解除(add 加在後面不解除),下次 Agent 做完再試。",
+      "description": "佇列暫停的原因。session_changed:要送出時 pane 的 Agent session 已不是第一則的 expected_session,沒有送出;remove 或 reorder 換掉第一則後解除(add 加在後面不解除),下次 Agent 做完再試。unconfirmed:第一則送出了但無法證明有沒有送達(只有其他 Agent 來源,#447),留在佇列、不自動重送,解除方式相同。",
       "type": "string",
-      "enum": ["session_changed"]
+      "enum": ["session_changed", "unconfirmed"]
     },
     "QueueAdd": {
-      "description": "排一則訊息到 pane 的佇列尾端;expected_session 必填(送出前比對，對象換了就不送)。每個 pane 最多 20 則(超過回 queue_full),每則最多 64 KiB(UTF-8)。佇列存在狀態資料夾，主機服務重啟後還在;稽核不記內容。",
+      "description": "排一則訊息到 pane 的佇列尾端;expected_session 必填(送出前比對，對象換了就不送)。每個 pane 最多 20 則(超過回 queue_full),每則最多 64 KiB(UTF-8)。佇列存在狀態資料夾，主機服務重啟後還在;稽核不記內容。其他 Agent 來源的對話(#447)要有 send 能力,排入時就比對 expected_session,不符回 pane_changed。",
       "type": "object",
       "x-write": true,
       "properties": {
@@ -4365,8 +4371,8 @@
       "properties": {
         "agent_request_id": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
         "kind": { "$ref": "#/$defs/AgentRequestKind" },
-        "pane_id": { "type": "string", "description": "請求所在的 herdr Pane。" },
-        "session_id": { "type": "string", "description": "Agent 的 session(Claude 的 session;Codex 是 herdr 回報的 session)。" },
+        "pane_id": { "type": "string", "description": "請求所在的 herdr Pane,或其他 Agent 來源的對話(agents.list 的 pane_id)。" },
+        "session_id": { "type": "string", "description": "Agent 的 session(Claude 的 session;Codex 是 herdr 回報的 session)。其他 Agent 來源的是 agents.list 的 session.value,沒有時是空字串。" },
         "opened_at": { "type": "integer", "minimum": 0, "description": "主機服務收到請求的時間(Unix 秒)。" },
         "permission": { "$ref": "#/$defs/PermissionContent", "description": "kind 是 permission 時的內容。" },
         "question": { "$ref": "#/$defs/QuestionContent", "description": "kind 是 question 時的內容。" },
@@ -4375,9 +4381,9 @@
       "required": ["agent_request_id", "kind", "pane_id", "session_id", "opened_at"]
     },
     "AgentRequestSource": {
-      "description": "請求怎麼來的。hook:Agent 的 hook 或 daemon 直接交來的結構化請求(省略 source 時的預設);screen:沒有 hook，主機讀 Pane 畫面判讀出來的。畫面來源的選項由主機依畫面分類，app 不比對 Agent 文字。列舉容許未知值。",
+      "description": "請求怎麼來的。hook:Agent 的 hook 或 daemon 直接交來的結構化請求(省略 source 時的預設);screen:沒有 hook，主機讀 Pane 畫面判讀出來的。畫面來源的選項由主機依畫面分類，app 不比對 Agent 文字。agent_source:herdr 以外的 Agent 來源交來的(raychiutw/purrdr.host#447,只給 hello 帶 accepts_agent_sources 的連線);選項完全由來源給。列舉容許未知值。",
       "type": "string",
-      "enum": ["hook", "screen"]
+      "enum": ["hook", "screen", "agent_source"]
     },
     "PermissionContent": {
       "description": "Agent 權限請求的內容:Claude(來自 PermissionRequest hook)、Antigravity(PreToolUse hook)、Codex(共用 app-server daemon 的指令核准與套用修改核准,0.58.0 起,raychiutw/purrdr.host#211)。只在連線上送給已認證的裝置，不寫進任何紀錄檔，也不放進推播。",
@@ -4385,7 +4391,7 @@
       "properties": {
         "tool_name": { "type": "string" },
         "tool_input_json": { "type": "string", "description": "工具輸入的 JSON 文字(例如 Bash 的 command)。Codex 的指令核准 tool_name 為 Bash,內容含 command(原樣含 /bin/zsh -lc '…'),有才帶 cwd、description;套用修改 tool_name 為 apply_patch,含 changes,有才帶 description、grant_root。" },
-        "options": { "type": "array", "items": { "$ref": "#/$defs/PermissionOption" }, "description": "Claude 給的選項(permission_suggestions,例如永遠允許某個指令);沒有就是空陣列(Antigravity 與 Codex 一律是空陣列，只有允許一次與拒絕)。允許一次與拒絕不在這裡，固定提供。" },
+        "options": { "type": "array", "items": { "$ref": "#/$defs/PermissionOption" }, "description": "Claude 給的選項(permission_suggestions,例如永遠允許某個指令);沒有就是空陣列(Antigravity 與 Codex 一律是空陣列，只有允許一次與拒絕)。允許一次與拒絕不在這裡，固定提供。例外:請求的 source 是 agent_source 時(raychiutw/purrdr.host#447)這裡就是全部的選項,app 照順序顯示 label,不另外加允許與拒絕。" },
         "preview": { "$ref": "#/$defs/ApprovalPreview", "description": "主機排好的核准預覽(raychiutw/purrdr.host#349,welcome.features 有 approval_preview 才會帶);app 顯示它,不自行解讀 tool_input_json。" }
       },
       "required": ["tool_name", "tool_input_json", "options"]
@@ -4412,10 +4418,11 @@
       "properties": {
         "index": { "type": "integer", "minimum": 0, "description": "回答時帶 option_index。" },
         "suggestion_json": { "type": "string", "description": "Claude 這個選項的 JSON 文字(addRules、setMode 等),app 自行排版。畫面來源的選項沒有 Claude 的 suggestion，固定是 {}，以下面的 label、semantic 為準。" },
-        "label": { "type": "string", "description": "只有畫面來源的選項才有(raychiutw/purrdr.host#346):畫面上這個選項的文字。" },
-        "semantic": { "$ref": "#/$defs/PermissionOptionSemantic", "description": "只有畫面來源的選項才有:主機依畫面分類的語意，app 不比對 Agent 文字。" },
-        "persistent": { "type": "boolean", "description": "只有畫面來源的選項才有:true 表示這個選項會被記住(「不要再問」「這個 session 都允許」);省略代表不是。" },
-        "accepts_text": { "type": "boolean", "description": "只有畫面來源的選項才有:true 表示選它之後可以再輸入文字(「No, and tell Claude…」)，permission.answer 的 message 會由主機選這一項、輸入文字送出;省略代表不能。" }
+        "label": { "type": "string", "description": "畫面來源(raychiutw/purrdr.host#346)與其他 Agent 來源(#447)的選項才有:畫面上或來源給的文字,app 原樣顯示。" },
+        "semantic": { "$ref": "#/$defs/PermissionOptionSemantic", "description": "畫面來源與其他 Agent 來源的選項才有:主機依畫面分類、或來源宣告的語意，app 不比對 Agent 文字。來源沒說的是 other(例如 Codex 的「Stop」:結束這一輪,不是拒絕後繼續)。" },
+        "persistent": { "type": "boolean", "description": "畫面來源與其他 Agent 來源的選項才有:true 表示這個選項會被記住(「不要再問」「這個 session 都允許」);省略代表不是。" },
+        "accepts_text": { "type": "boolean", "description": "畫面來源與其他 Agent 來源的選項才有:true 表示選它之後可以再輸入文字(「No, and tell Claude…」)，permission.answer 的 message 會由主機選這一項、輸入文字送出;省略代表不能。" },
+        "description": { "type": "string", "description": "這個選項的說明(raychiutw/purrdr.host#447);只有其他 Agent 來源給了才有。" }
       },
       "required": ["index", "suggestion_json"]
     },
@@ -4425,9 +4432,9 @@
       "enum": ["allow", "deny", "other"]
     },
     "PermissionAnswerOutcome": {
-      "description": "畫面來源的回答結果(只有 source 是 screen 的請求才有)。delivered:按鍵已送出，且重讀畫面看到選單已經離開;timed_out:主機的期限(送鍵與確認合計)到了，沒有確認結果，請到終端機確認，請求以 unconfirmed 結束，app 不自動重送。列舉容許未知值。",
+      "description": "畫面來源與其他 Agent 來源的回答結果(source 是 screen 或 agent_source 的請求才有)。delivered:按鍵已送出，且重讀畫面看到選單已經離開;timed_out:主機的期限(送鍵與確認合計)到了，沒有確認結果，請到終端機確認，請求以 unconfirmed 結束，app 不自動重送。agent_source 的請求(#447)只會回這四種:delivered 是來源證明這次的回答生效了;accepted 是來源收下了,還沒有證明;unconfirmed 是送了但無法證明,app 不自動重送;answered_elsewhere 是在這次之前已經有別的回答,這次沒有生效,actual_option 是實際選的。列舉容許未知值。",
       "type": "string",
-      "enum": ["delivered", "timed_out"]
+      "enum": ["delivered", "timed_out", "accepted", "unconfirmed", "answered_elsewhere"]
     },
     "PermissionDecision": {
       "description": "權限請求的回答。allow_once:允許這一次;deny:拒絕;claude_option:採用 Claude 的選項(帶 option_index)。",
@@ -4435,7 +4442,7 @@
       "enum": ["allow_once", "deny", "claude_option"]
     },
     "PermissionAnswer": {
-      "description": "回答一個權限請求(0.56.0 起,raychiutw/purrdr.host#129)。寫入類:唯讀裝置回 read_only_device。與 TUI 先答先贏:請求已結束(別人答掉、TUI 先答、Agent 已離開、等太久)、識別碼不認得或是舊的，一律回 agent_request_unknown 且不做任何事。claude_option 的 option_index 缺少或超出範圍回 invalid_message，請求仍在等。成功只代表回答已交給 Claude 的 hook，不保證 Claude 之後怎麼做。",
+      "description": "回答一個權限請求(0.56.0 起,raychiutw/purrdr.host#129)。寫入類:唯讀裝置回 read_only_device。與 TUI 先答先贏:請求已結束(別人答掉、TUI 先答、Agent 已離開、等太久)、識別碼不認得或是舊的，一律回 agent_request_unknown 且不做任何事。claude_option 的 option_index 缺少或超出範圍回 invalid_message，請求仍在等。source 是 agent_source 的請求(raychiutw/purrdr.host#447)只能用 claude_option 加 option_index 選來源給的選項,allow_once 與 deny 回 invalid_message;請求已換成新的版本回 agent_request_changed;結果看 outcome。成功只代表回答已交給 Claude 的 hook，不保證 Claude 之後怎麼做。",
       "type": "object",
       "x-write": true,
       "properties": {
@@ -4455,7 +4462,8 @@
         "type": { "const": "permission.answer.result" },
         "request_id": { "type": "string" },
         "agent_request_id": { "type": "string" },
-        "outcome": { "$ref": "#/$defs/PermissionAnswerOutcome", "description": "只有畫面來源的請求才有(raychiutw/purrdr.host#346);hook 來源省略。" },
+        "outcome": { "$ref": "#/$defs/PermissionAnswerOutcome", "description": "source 是 screen(raychiutw/purrdr.host#346)或 agent_source(#447)的請求才有;hook 來源省略。" },
+        "actual_option": { "type": "string", "description": "outcome 是 answered_elsewhere 時實際選的選項文字(raychiutw/purrdr.host#447);來源說不出是哪一個時省略。" },
         "message_delivered": { "type": "boolean", "description": "畫面來源的請求(raychiutw/purrdr.host#346):帶了理由、選到的拒絕選項又能輸入文字才是 true;選項不能輸入文字時理由沒送到，是 false，拒絕本身仍已送出。claude_option 帶 message 同理(raychiutw/purrdr.host#363):option_index 指向 accepts_text 的選項(含非拒絕的，例如「是，並告訴 Claude 要做什麼」)時選它、輸入 message 再按 Enter,true;指向不能輸入文字的選項時照樣選它、message 沒送到，是 false(不回 invalid_message);長度與控制字元的檢查同拒絕理由。只有帶理由拒絕 Codex 的核准時才有(0.58.0 起,raychiutw/purrdr.host#211):true 表示 Codex 收下了理由;false 表示理由沒送到(那一輪已結束、daemon 拒收或斷線),拒絕本身仍已送出,app 應提示使用者。" }
       },
       "required": ["type", "request_id", "agent_request_id"]
@@ -4506,7 +4514,7 @@
       }
     },
     "QuestionAnswer": {
-      "description": "回答一個提問(0.56.0 起,raychiutw/purrdr.host#151;welcome.features 有 agent_questions 才能用)。寫入類:唯讀裝置回 read_only_device。action 是 answer 時 answers 依題目順序一題一個，每題都要有非空答案(缺題、空字串、不存在的選項、單選選兩個、單選又選又寫都回 invalid_message，請求仍在等)，因為 Claude 會把缺答案或空字串當成使用者不答;discuss 的 answers 可以空或只含已選的，note 可不填;cancel 不看 answers。識別碼不認得、已結束(TUI 先答、Agent 離開、等太久)、舊的或不是提問，回 agent_request_unknown(不是提問回 invalid_message)。成功的結果以 Agent 的對話紀錄為準:出現結果前不會回 adopted，等不到回 unconfirmed，不自動重送。Antigravity 的提問(0.56.0 起,raychiutw/purrdr.host#152)由主機依題目送鍵:送鍵前與途中核對畫面是同一題，對不上就停手回 unconfirmed(可能帶 leftover_input);discuss 回 invalid_message(QuestionContent.discuss_available 為 false);cancel 對應 Esc(略過)。",
+      "description": "回答一個提問(0.56.0 起,raychiutw/purrdr.host#151;welcome.features 有 agent_questions 才能用)。寫入類:唯讀裝置回 read_only_device。action 是 answer 時 answers 依題目順序一題一個，每題都要有非空答案(缺題、空字串、不存在的選項、單選選兩個、單選又選又寫都回 invalid_message，請求仍在等)，因為 Claude 會把缺答案或空字串當成使用者不答;discuss 的 answers 可以空或只含已選的，note 可不填;cancel 不看 answers。識別碼不認得、已結束(TUI 先答、Agent 離開、等太久)、舊的或不是提問，回 agent_request_unknown(不是提問回 invalid_message)。成功的結果以 Agent 的對話紀錄為準:出現結果前不會回 adopted，等不到回 unconfirmed，不自動重送。Antigravity 的提問(0.56.0 起,raychiutw/purrdr.host#152)由主機依題目送鍵:送鍵前與途中核對畫面是同一題，對不上就停手回 unconfirmed(可能帶 leftover_input);discuss 回 invalid_message(QuestionContent.discuss_available 為 false);cancel 對應 Esc(略過)。source 是 agent_source 的請求(raychiutw/purrdr.host#447)只接受 answer(discuss 與 cancel 回 invalid_message,要中止請用 agent.stop);請求已換成新的版本回 agent_request_changed。",
       "type": "object",
       "x-write": true,
       "properties": {
@@ -4520,9 +4528,9 @@
       "required": ["type", "request_id", "agent_request_id", "action", "answers"]
     },
     "QuestionOutcome": {
-      "description": "回答送出後對話紀錄顯示的結果。adopted:Agent 採用了這次回答(只有對話紀錄出現結果且與送出的相符才回);answered_elsewhere:結果與送出的不同(別人先答掉)，actual_answers 是實際答案;gone:題目已不在(Esc、被取消，結果沒有答案);unconfirmed:時限內沒看到結果，無法確認，請到終端機確認。timed_out:只有畫面來源的請求(raychiutw/purrdr.host#346)才有，主機送鍵與確認的期限到了，沒有確認結果，請到終端機確認，不自動重送;adopted 在畫面來源是「重讀畫面看到選單已經離開」",
+      "description": "回答送出後對話紀錄顯示的結果。adopted:Agent 採用了這次回答(只有對話紀錄出現結果且與送出的相符才回);answered_elsewhere:結果與送出的不同(別人先答掉)，actual_answers 是實際答案;gone:題目已不在(Esc、被取消，結果沒有答案);unconfirmed:時限內沒看到結果，無法確認，請到終端機確認。timed_out:只有畫面來源的請求(raychiutw/purrdr.host#346)才有，主機送鍵與確認的期限到了，沒有確認結果，請到終端機確認，不自動重送;adopted 在畫面來源是「重讀畫面看到選單已經離開」;accepted 只有其他 Agent 來源的請求(#447)才有:來源收下了,還沒有證明 Agent 採用。",
       "type": "string",
-      "enum": ["adopted", "answered_elsewhere", "gone", "unconfirmed", "timed_out"]
+      "enum": ["adopted", "answered_elsewhere", "gone", "unconfirmed", "timed_out", "accepted"]
     },
     "QuestionActualAnswer": {
       "description": "對話紀錄裡一題的實際答案。",
@@ -5101,7 +5109,7 @@
       "required": ["type", "code", "message"]
     },
     "ErrorCode": {
-      "description": "錯誤種類。files_* 是主機檔案管理(files.*,#295、ADR-0031;welcome.features 有 file_management 才可用)的穩定錯誤碼，唯讀裝置的寫入類訊息仍回 read_only_device:files_out_of_scope:路徑(解析 .. 與 symlink／junction 後)不在任何允許的根目錄內，或要刪除／搬走根目錄本身;files_not_found:不存在，或在排除清單(對外刻意同碼，不洩漏排除項目存在);files_already_exists:rename、mkdir、move、copy、新增文字檔的目的地已有同名項目;files_version_mismatch:files.download 的 version 已不是檔案目前的版本(檔案在下載中途被改);files_too_large:超過 limits 的單檔或文字檔上限;files_not_utf8:files.text.read 的檔案不是合法 UTF-8;files_permission_denied:作業系統拒絕(沒有權限);files_not_file:要檔案但路徑是資料夾;files_not_directory:要資料夾但路徑不是;files_unsupported:保留碼，主機服務目前不會回(files.* 全部可用，沒有關閉 files 功能的情境;沒有 file_management 旗標的主機服務根本不認得 files.*)。批次項目(FilesItemResult)的 error_code 也用這些碼。WSS 收到 device_token_invalid／device_token_revoked 後，主機服務以 close code 4401 關閉連線;HTTPS 請求回 401。transcript_not_allowed:session 不是 herdr 目前回報的，或路徑不是這條連線定位過的(或其 session 資料夾 subagents/ 底下的 .jsonl),或 conversation 不是這條連線目前看得到的對話;agent_source_unavailable:conversation 指的 Agent 來源現在不能用(沒有啟動、要重新連接、版本不支援或沒有回應;只有用 conversation 讀對話時才會回,#446);transcript_unsupported:這種 agent 的對話紀錄主機服務還讀不了;file_changed:file.read 時檔案已不是要求的版本;push_plugin_failed:herdr plugin list／install／uninstall 失敗(message 是 herdr 的輸出);push_not_paired:push.update_muted／push.test 時這支裝置在這台主機沒有推播配對(push.test 另含後台回 404／410);codex_not_found:usage.codex 找不到 codex 執行檔;codex_not_signed_in:Codex 沒以 ChatGPT 登入(或用 API key);codex_failed:codex app-server 回報失敗、沒有回應或回應看不懂(message 是原因);claude_not_found:claude_usage.install 時 Claude Code 的設定資料夾(~/.claude)不存在;claude_settings_not_json:Claude 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.12.0 起);claude_cli_not_found:usage.claude 找不到 claude 執行檔;claude_not_signed_in:Claude Code 沒以 claude.ai 方案登入(API key、第三方供應商時方案用量不適用);claude_usage_failed:claude 的 get_usage 失敗、沒有回應或回應看不懂(message 是原因);antigravity_not_found:antigravity_usage.install 時 Antigravity 的設定資料夾(~/.gemini/antigravity-cli)不存在(0.56.0 起);antigravity_settings_not_json:Antigravity 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.56.0 起);antigravity_unsupported:舊版保留的碼，0.56.0 起 Windows 也能安裝 Antigravity 的 status line 包裝，不會再回;host_write_failed:claude_usage.*／antigravity_usage.* 的檔案無法安全修改(安裝紀錄壞了、設定檔不是一般檔案或讀不到、讀取之後被改過;message 是原因);push_send_failed:push.test 連不上後台或後台回其他狀態碼(message 是後台的錯誤碼，例如 subscription_required、rate_limited、apns_failed;沒有錯誤碼時是 http <狀態碼> 或連線錯誤);device_unknown:devices.revoke 的 device_id 不是這台主機配對過的裝置;upload_too_large:上傳的總大小或分塊超過 x-maximum-file-size／x-maximum-file-chunk;host_service_not_installed:主機服務不是安裝好的那份，不能從 app 管理;update_in_progress:已有另一個更新在進行;update_failed:取不到最新版本、改不了設定或啟動不了更新程序(message 是原因);pane_changed:送出前比對 expected_session／expected_screen 不符，沒有送出;cwd_not_allowed:git.status／git.diff 的 cwd 不是 herdr 目前回報的 Agent 工作目錄;not_git_repository:cwd 不在 git repo 的工作目錄裡;queue_full:這個 pane 的 Send When Done 佇列已有 20 則;queue_item_unknown:queue.remove／queue.reorder 的 item_id 不在佇列裡;request_interrupted:帶 idempotency_key 的請求在主機服務重啟前沒做完，結果不明，app 先看畫面再決定要不要用新的識別碼重送(0.56.0 起);agent_argument_not_allowed:agent.start 的 args 有清單外的旗標或不合格的值(見 x-agent-start-arguments-description;message 只指出第幾個參數);bypass_permissions_disabled:主機關閉了 Claude 的略過權限(purrdr bypass-permissions deny),要求 bypassPermissions 時不啟動;transcript_too_large:transcript.window 沒給 max_bytes 時，往前讀到 16 MiB 仍湊不滿 lines 行(超大對話檔，#108;改給 max_bytes 取得上限內的部分，或減少 lines);agent_request_unknown:permission.answer 的 agent_request_id 不認得、已結束或是舊的(0.56.0 起);agent_request_terminal_only:題目只能在終端機回答(question.terminal_only 為 true)，裝置送 question.answer／permission.answer 時回它，請求仍在等(0.56.0 起);codex_launcher_exists:codex_launcher.install 時 ~/.local/bin/codex 已是使用者自己的檔案(Windows:profile 裡已有標記區塊但不是 Purrdr 寫的)，沒有覆蓋(0.56.0 起);codex_launcher_unsupported:這個平台還不能安裝 Codex 啟動器(0.56.0 起，保留給還不支援的平台;macOS、Linux、Windows 目前都支援，不會回這個碼);you_should_know_invalid_store:You Should Know 的 store 不是 JSON 物件，沒有改動檔案;you_should_know_conflict:you_should_know.add_known／remove_known 的 expected_version 不是目前的版本，或寫入前 store 被 plugin 改過，沒有寫入，app 重讀、重套再送一次即可(可重試);you_should_know_not_found:you_should_know.add_known／remove_known／knew_it 時找不到 store;you_should_know_note_changed:you_should_know.knew_it 時該 session 的註記已不是 app 畫面上那則(plugin 換了新的或已處理)，沒有寫入，app 重讀即可(不必重送);agent_integration_herdr_not_found:agent_integration.*(0.56.0 起，#169)時找不到 herdr 執行檔;agent_integration_herdr_too_old:herdr 沒有 integration 指令(版本太舊);agent_integration_agent_not_found:agent_integration.install 時該 Agent 的設定資料夾不存在;agent_integration_unsupported:這版 herdr 沒有這個 Agent 的整合;agent_integration_permission_denied:herdr 寫整合檔時權限不足;agent_integration_failed:其他 herdr integration 失敗(message 是輸出的安全摘要:去掉控制字元、家目錄換成 ~、最多 400 字元);shell_limit_reached:shell.open 時這支裝置已有 3 個登入 Shell(0.58.0 起，#208);shell_not_found:shell.attach／shell.close 的 shell_id 不存在、已結束或不是這支裝置開的(刻意不區分，不讓別的裝置探測)；device_pending_approval:這把裝置權杖還在等已核准的裝置核准(0.58.0 起，#205;只有帶 device_approval 配對的 app 會拿到待核准的權杖，WSS 以 4401 關閉，只能用 GET /v1/pair/status 查狀態);device_approval_closed:device_approval.answer 的 approval_id 不認得、已核准／拒絕／作廢(刻意不區分);device_approval_code_mismatch:device_approval.answer 核准時帶的 verification_code 與這筆待核准的不符，沒有核准，仍在等；其他 transcript_* 對應行為規格 §4.7 的缺席、不可讀、有歧義、已壓縮。hello.app_version 比 0.56.0 舊或沒給的連線只收 0.55.x 認得的碼:claude_cli_not_found 送 claude_not_found;agent_argument_not_allowed、bypass_permissions_disabled 送 invalid_message;claude_not_signed_in、claude_usage_failed、antigravity_*、codex_launcher_*、request_interrupted、agent_request_unknown、you_should_know_*、agent_integration_*、codex_pane_title_*、files_* 送 internal_error(message 不變);agent_request_terminal_only 送 invalid_message(message 不變);shell_limit_reached、shell_not_found 送 invalid_message(message 不變);device_pending_approval 送 device_token_invalid;device_approval_closed、device_approval_code_mismatch 送 invalid_message(message 不變)。value_not_offered(#413):agent.start 的 model 或 effort 不在主機自己的 agent.launch_options 清單內,不啟動;launch_options_unsupported(#413):這個 Agent 取不到清單,或續接時帶的欄位實測不生效(agent.launch_options 的 resume),不啟動。",
+      "description": "錯誤種類。files_* 是主機檔案管理(files.*,#295、ADR-0031;welcome.features 有 file_management 才可用)的穩定錯誤碼，唯讀裝置的寫入類訊息仍回 read_only_device:files_out_of_scope:路徑(解析 .. 與 symlink／junction 後)不在任何允許的根目錄內，或要刪除／搬走根目錄本身;files_not_found:不存在，或在排除清單(對外刻意同碼，不洩漏排除項目存在);files_already_exists:rename、mkdir、move、copy、新增文字檔的目的地已有同名項目;files_version_mismatch:files.download 的 version 已不是檔案目前的版本(檔案在下載中途被改);files_too_large:超過 limits 的單檔或文字檔上限;files_not_utf8:files.text.read 的檔案不是合法 UTF-8;files_permission_denied:作業系統拒絕(沒有權限);files_not_file:要檔案但路徑是資料夾;files_not_directory:要資料夾但路徑不是;files_unsupported:保留碼，主機服務目前不會回(files.* 全部可用，沒有關閉 files 功能的情境;沒有 file_management 旗標的主機服務根本不認得 files.*)。批次項目(FilesItemResult)的 error_code 也用這些碼。WSS 收到 device_token_invalid／device_token_revoked 後，主機服務以 close code 4401 關閉連線;HTTPS 請求回 401。transcript_not_allowed:session 不是 herdr 目前回報的，或路徑不是這條連線定位過的(或其 session 資料夾 subagents/ 底下的 .jsonl),或 conversation 不是這條連線目前看得到的對話;agent_source_unavailable:這個 Agent 來源現在不能用(沒有啟動、要重新連接、版本不支援或沒有回應),什麼都沒做(#446、#447);agent_action_unsupported:這段對話的 capabilities 沒有這個動作,或這種訊息只適用 herdr 的 Pane(#447),什麼都沒做;agent_action_refused:Agent 來源拒絕了這個動作(#447),什麼都沒做,message 是原因;agent_request_changed:請求已換成新的版本(#447),這次的回答沒有生效,新的會以 agent_request.opened 送來;transcript_unsupported:這種 agent 的對話紀錄主機服務還讀不了;file_changed:file.read 時檔案已不是要求的版本;push_plugin_failed:herdr plugin list／install／uninstall 失敗(message 是 herdr 的輸出);push_not_paired:push.update_muted／push.test 時這支裝置在這台主機沒有推播配對(push.test 另含後台回 404／410);codex_not_found:usage.codex 找不到 codex 執行檔;codex_not_signed_in:Codex 沒以 ChatGPT 登入(或用 API key);codex_failed:codex app-server 回報失敗、沒有回應或回應看不懂(message 是原因);claude_not_found:claude_usage.install 時 Claude Code 的設定資料夾(~/.claude)不存在;claude_settings_not_json:Claude 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.12.0 起);claude_cli_not_found:usage.claude 找不到 claude 執行檔;claude_not_signed_in:Claude Code 沒以 claude.ai 方案登入(API key、第三方供應商時方案用量不適用);claude_usage_failed:claude 的 get_usage 失敗、沒有回應或回應看不懂(message 是原因);antigravity_not_found:antigravity_usage.install 時 Antigravity 的設定資料夾(~/.gemini/antigravity-cli)不存在(0.56.0 起);antigravity_settings_not_json:Antigravity 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.56.0 起);antigravity_unsupported:舊版保留的碼，0.56.0 起 Windows 也能安裝 Antigravity 的 status line 包裝，不會再回;host_write_failed:claude_usage.*／antigravity_usage.* 的檔案無法安全修改(安裝紀錄壞了、設定檔不是一般檔案或讀不到、讀取之後被改過;message 是原因);push_send_failed:push.test 連不上後台或後台回其他狀態碼(message 是後台的錯誤碼，例如 subscription_required、rate_limited、apns_failed;沒有錯誤碼時是 http <狀態碼> 或連線錯誤);device_unknown:devices.revoke 的 device_id 不是這台主機配對過的裝置;upload_too_large:上傳的總大小或分塊超過 x-maximum-file-size／x-maximum-file-chunk;host_service_not_installed:主機服務不是安裝好的那份，不能從 app 管理;update_in_progress:已有另一個更新在進行;update_failed:取不到最新版本、改不了設定或啟動不了更新程序(message 是原因);pane_changed:送出前比對 expected_session／expected_screen 不符，沒有送出;cwd_not_allowed:git.status／git.diff 的 cwd 不是 herdr 目前回報的 Agent 工作目錄;not_git_repository:cwd 不在 git repo 的工作目錄裡;queue_full:這個 pane 的 Send When Done 佇列已有 20 則;queue_item_unknown:queue.remove／queue.reorder 的 item_id 不在佇列裡;request_interrupted:帶 idempotency_key 的請求在主機服務重啟前沒做完，結果不明，app 先看畫面再決定要不要用新的識別碼重送(0.56.0 起);agent_argument_not_allowed:agent.start 的 args 有清單外的旗標或不合格的值(見 x-agent-start-arguments-description;message 只指出第幾個參數);bypass_permissions_disabled:主機關閉了 Claude 的略過權限(purrdr bypass-permissions deny),要求 bypassPermissions 時不啟動;transcript_too_large:transcript.window 沒給 max_bytes 時，往前讀到 16 MiB 仍湊不滿 lines 行(超大對話檔，#108;改給 max_bytes 取得上限內的部分，或減少 lines);agent_request_unknown:permission.answer 的 agent_request_id 不認得、已結束或是舊的(0.56.0 起);agent_request_terminal_only:題目只能在終端機回答(question.terminal_only 為 true)，裝置送 question.answer／permission.answer 時回它，請求仍在等(0.56.0 起);codex_launcher_exists:codex_launcher.install 時 ~/.local/bin/codex 已是使用者自己的檔案(Windows:profile 裡已有標記區塊但不是 Purrdr 寫的)，沒有覆蓋(0.56.0 起);codex_launcher_unsupported:這個平台還不能安裝 Codex 啟動器(0.56.0 起，保留給還不支援的平台;macOS、Linux、Windows 目前都支援，不會回這個碼);you_should_know_invalid_store:You Should Know 的 store 不是 JSON 物件，沒有改動檔案;you_should_know_conflict:you_should_know.add_known／remove_known 的 expected_version 不是目前的版本，或寫入前 store 被 plugin 改過，沒有寫入，app 重讀、重套再送一次即可(可重試);you_should_know_not_found:you_should_know.add_known／remove_known／knew_it 時找不到 store;you_should_know_note_changed:you_should_know.knew_it 時該 session 的註記已不是 app 畫面上那則(plugin 換了新的或已處理)，沒有寫入，app 重讀即可(不必重送);agent_integration_herdr_not_found:agent_integration.*(0.56.0 起，#169)時找不到 herdr 執行檔;agent_integration_herdr_too_old:herdr 沒有 integration 指令(版本太舊);agent_integration_agent_not_found:agent_integration.install 時該 Agent 的設定資料夾不存在;agent_integration_unsupported:這版 herdr 沒有這個 Agent 的整合;agent_integration_permission_denied:herdr 寫整合檔時權限不足;agent_integration_failed:其他 herdr integration 失敗(message 是輸出的安全摘要:去掉控制字元、家目錄換成 ~、最多 400 字元);shell_limit_reached:shell.open 時這支裝置已有 3 個登入 Shell(0.58.0 起，#208);shell_not_found:shell.attach／shell.close 的 shell_id 不存在、已結束或不是這支裝置開的(刻意不區分，不讓別的裝置探測)；device_pending_approval:這把裝置權杖還在等已核准的裝置核准(0.58.0 起，#205;只有帶 device_approval 配對的 app 會拿到待核准的權杖，WSS 以 4401 關閉，只能用 GET /v1/pair/status 查狀態);device_approval_closed:device_approval.answer 的 approval_id 不認得、已核准／拒絕／作廢(刻意不區分);device_approval_code_mismatch:device_approval.answer 核准時帶的 verification_code 與這筆待核准的不符，沒有核准，仍在等；其他 transcript_* 對應行為規格 §4.7 的缺席、不可讀、有歧義、已壓縮。hello.app_version 比 0.56.0 舊或沒給的連線只收 0.55.x 認得的碼:claude_cli_not_found 送 claude_not_found;agent_argument_not_allowed、bypass_permissions_disabled 送 invalid_message;claude_not_signed_in、claude_usage_failed、antigravity_*、codex_launcher_*、request_interrupted、agent_request_unknown、agent_source_unavailable、agent_action_*、agent_request_changed、you_should_know_*、agent_integration_*、codex_pane_title_*、files_* 送 internal_error(message 不變);agent_request_terminal_only 送 invalid_message(message 不變);shell_limit_reached、shell_not_found 送 invalid_message(message 不變);device_pending_approval 送 device_token_invalid;device_approval_closed、device_approval_code_mismatch 送 invalid_message(message 不變)。value_not_offered(#413):agent.start 的 model 或 effort 不在主機自己的 agent.launch_options 清單內,不啟動;launch_options_unsupported(#413):這個 Agent 取不到清單,或續接時帶的欄位實測不生效(agent.launch_options 的 resume),不啟動。",
       "type": "string",
       "enum": [
         "invalid_message",
@@ -5171,6 +5179,9 @@
         "device_approval_closed",
         "device_approval_code_mismatch",
         "agent_source_unavailable",
+        "agent_action_unsupported",
+        "agent_action_refused",
+        "agent_request_changed",
         "request_interrupted",
         "agent_request_unknown",
         "agent_request_terminal_only",
