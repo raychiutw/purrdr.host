@@ -6,7 +6,9 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use ml_kem::ml_kem_768::{Ciphertext, DecapsulationKey};
 use ml_kem::{Decapsulate, KeyExport, Seed};
 use purrdr_relay_wire::frame::{Frame, FrameDecoder, encode};
-use purrdr_relay_wire::negotiation::{SUITE_MLKEM768_NKPSK0, VERSION, prologue, protocol_name};
+use purrdr_relay_wire::negotiation::{
+    ERROR_DEVICE_LIMIT, ERROR_OVERLOADED, ERROR_UNSUPPORTED_SUITE, ERROR_UNSUPPORTED_VERSION, SUITE_MLKEM768_NKPSK0, VERSION, prologue, protocol_name,
+};
 use purrdr_relay_wire::pairing_wire::host_fingerprint;
 use serde::Deserialize;
 use snow::params::NoiseParams;
@@ -20,6 +22,10 @@ const HANDSHAKE_BUFFER_BYTES: usize = 256;
 pub(crate) enum HandshakeError {
     /// 主機出示的公鑰不是預期的那一把。
     FingerprintMismatch,
+    /// 主機以明文說明不接這條連線。
+    VersionUnsupported,
+    DeviceLimit,
+    Overloaded,
     Failed,
 }
 
@@ -48,6 +54,27 @@ struct HostReply {
     suite: String,
     kem_ciphertext: String,
     host_public_key: String,
+}
+
+#[derive(Deserialize)]
+struct Refusal {
+    error: RefusalReason,
+}
+
+#[derive(Deserialize)]
+struct RefusalReason {
+    code: String,
+}
+
+/// 主機沒有照步驟回覆時的原因。
+fn refusal(message: &[u8]) -> HandshakeError {
+    let code = serde_json::from_slice(message).map(|refusal: Refusal| refusal.error.code).unwrap_or_default();
+    match code.as_str() {
+        ERROR_UNSUPPORTED_VERSION | ERROR_UNSUPPORTED_SUITE => HandshakeError::VersionUnsupported,
+        ERROR_DEVICE_LIMIT => HandshakeError::DeviceLimit,
+        ERROR_OVERLOADED => HandshakeError::Overloaded,
+        _ => HandshakeError::Failed,
+    }
 }
 
 /// 握手第一步:要送出的明文協商與等主機回覆的狀態。
@@ -90,7 +117,7 @@ impl ClientHello {
         if reply.len() > MAXIMUM_REPLY_BYTES {
             return Err(HandshakeError::Failed);
         }
-        let reply: HostReply = serde_json::from_slice(reply).map_err(|_| HandshakeError::Failed)?;
+        let reply: HostReply = serde_json::from_slice(reply).map_err(|_| refusal(reply))?;
         let host_public_key = key_from_hex(&reply.host_public_key).ok_or(HandshakeError::Failed)?;
         if host_fingerprint(&host_public_key) != expected_fingerprint {
             return Err(HandshakeError::FingerprintMismatch);
@@ -142,7 +169,7 @@ pub(crate) struct AwaitingHost {
 impl AwaitingHost {
     pub(crate) fn finish(mut self, message: &[u8]) -> Result<SecureChannel, HandshakeError> {
         let mut payload = [0; HANDSHAKE_BUFFER_BYTES];
-        self.handshake.read_message(message, &mut payload).map_err(|_| HandshakeError::Failed)?;
+        self.handshake.read_message(message, &mut payload).map_err(|_| refusal(message))?;
         Ok(SecureChannel {
             transport: self.handshake.into_transport_mode().map_err(|_| HandshakeError::Failed)?,
             decoder: FrameDecoder::default(),
@@ -266,7 +293,7 @@ mod tests {
         let bad = [
             String::new(),
             "not json".to_owned(),
-            r#"{"v":1,"error":{"code":"relay_unsupported_suite","message":"x"}}"#.to_owned(),
+            r#"{"v":1,"error":{"code":"relay_handshake_failed","message":"x"}}"#.to_owned(),
             reply.replace(r#""v":1"#, r#""v":2"#),
             reply.replace("mlkem768-nkpsk0", "nk-only"),
             reply.replace(r#""kem_ciphertext":""#, r#""kem_ciphertext":"AAAA"#),

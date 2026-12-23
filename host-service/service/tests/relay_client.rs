@@ -11,6 +11,7 @@ use purrdr_host_service::herdr_socket::{Platform, SocketEnvironment};
 use purrdr_host_service::management;
 use purrdr_host_service::relay::handshake;
 use purrdr_host_service::relay::{Pairing, PairingStore, RelayKey, RelayRuntime};
+use purrdr_relay_cli::{Controls, Outcome};
 use purrdr_relay_client::test_support::{Connector, Incoming, Wire};
 use purrdr_relay_client::{Chat, ChatStatus, Client, Credentials, Error, Stage};
 use serde_json::{Value, json};
@@ -295,7 +296,8 @@ async fn a_revoked_device_cannot_connect() {
     for device in devices.devices().unwrap() {
         devices.revoke(&device.device_id, SystemTime::now()).unwrap();
     }
-    assert_eq!(within(env.client.connect(&credentials)).await.err(), Some(Error::ConnectionFailed));
+    let refused = within(env.client.connect(&credentials)).await.unwrap_err();
+    assert!(matches!(refused, Error::DeviceRevoked | Error::AccessRefused), "{refused:?}");
 }
 
 #[tokio::test]
@@ -346,11 +348,13 @@ async fn a_link_that_was_already_used_or_has_expired_is_refused() {
         }
     });
 
+    let mut refusals = Vec::new();
     for link in [used, expired] {
         let mut pairing = env.client.pair(&link, "Laptop").unwrap();
         assert!(matches!(next(&mut pairing).await, Ok(Stage::Connecting)));
-        assert_eq!(next(&mut pairing).await.err(), Some(Error::LinkExpired));
+        refusals.push(next(&mut pairing).await.unwrap_err());
     }
+    assert_eq!(refusals, [Error::LinkRefused, Error::LinkExpired], "前者由中繼擋下,後者由主機回報");
 }
 
 #[tokio::test]
@@ -424,43 +428,97 @@ async fn a_device_token_would_be_noticed_in_the_output() {
     assert!(shows_a_device_token(&env, &format!("token={}.", credentials.device_token())));
 }
 
-/// 以小工具走完配對與核准,回它有沒有成功與印出的內容;內容不含連結與憑證。
-async fn run_tool(env: &Env) -> (bool, String) {
-    let mut approver = Approver::connect(&env.service).await;
-    let link = env.link().await;
-    let (lines, mut shown) = tokio::sync::mpsc::unbounded_channel();
-    let mut screen = Screen { text: String::new(), lines };
-
-    let approve = async {
-        let approval_id = approver.opened().await;
-        let text = loop {
-            let text = within(shown.recv()).await.unwrap();
-            if text.contains("Waiting for approval") {
-                break text;
-            }
-        };
-        let code = text.trim_end().rsplit(' ').next().unwrap().to_owned();
-        assert_eq!(approver.answer(&approval_id, true, Some(&code)).await["outcome"], "approved");
-    };
-    let tool = purrdr_relay_cli::pair_and_list_chats(&env.client, &link, &mut screen);
-    let (finished, ()) = within(async { tokio::join!(tool, approve) }).await;
-
-    let query = link.split_once('?').unwrap().1;
-    for value in query.split('&').filter_map(|item| item.split_once('=')).map(|(_, value)| value) {
-        assert!(!screen.text.contains(value), "{value} 出現在:{}", screen.text);
-    }
-    for key in env.relay.app_keys_presented() {
-        assert!(!screen.text.contains(&key));
-    }
-    assert!(!shows_a_device_token(env, &screen.text), "裝置權杖出現在:{}", screen.text);
-    (finished.unwrap(), screen.text)
+/// 一次小工具的執行;`stop`、`list_again` 是使用者的操作。
+struct Tool {
+    running: tokio::task::JoinHandle<(Outcome, String)>,
+    shown: tokio::sync::mpsc::UnboundedReceiver<String>,
+    stop: tokio::sync::mpsc::Sender<()>,
+    list_again: Option<tokio::sync::mpsc::Sender<()>>,
+    link: String,
 }
 
+impl Tool {
+    async fn start(env: &Env, interactive: bool) -> Tool {
+        let link = env.link().await;
+        let (lines, shown) = tokio::sync::mpsc::unbounded_channel();
+        let (stop, stops) = tokio::sync::mpsc::channel(2);
+        let (again, agains) = tokio::sync::mpsc::channel(1);
+        let controls = Controls {
+            stop: stops,
+            list_again: interactive.then_some(agains),
+        };
+        let client = Client::with_connector(Arc::new(env.relay.clone()));
+        let pasted = link.clone();
+        let running = tokio::spawn(async move {
+            let mut screen = Screen { text: String::new(), lines };
+            let outcome = purrdr_relay_cli::pair_and_list_chats(&client, &pasted, &mut screen, controls).await;
+            (outcome, screen.text)
+        });
+        Tool {
+            running,
+            shown,
+            stop,
+            list_again: interactive.then_some(again),
+            link,
+        }
+    }
+
+    /// 等畫面出現 `text`,回當時的整個畫面。
+    async fn shows(&mut self, text: &str) -> String {
+        loop {
+            let screen = within(self.shown.recv()).await.unwrap_or_else(|| panic!("結束了還沒出現 {text}"));
+            if screen.contains(text) {
+                return screen;
+            }
+        }
+    }
+
+    async fn approve(&mut self, approver: &mut Approver) {
+        let approval_id = approver.opened().await;
+        let screen = self.shows("Waiting for approval").await;
+        let code = screen.trim_end().rsplit(' ').next().unwrap().to_owned();
+        assert_eq!(approver.answer(&approval_id, true, Some(&code)).await["outcome"], "approved");
+    }
+
+    /// 等它結束;畫面不含連結與憑證。
+    async fn finish(self, env: &Env) -> (Outcome, String) {
+        let (outcome, text) = within(self.running).await.unwrap();
+        let query = self.link.split_once('?').unwrap().1;
+        for value in query.split('&').filter_map(|item| item.split_once('=')).map(|(_, value)| value) {
+            assert!(!text.contains(value), "{value} 出現在:{text}");
+        }
+        for key in env.relay.app_keys_presented() {
+            assert!(!text.contains(&key));
+        }
+        assert!(!shows_a_device_token(env, &text), "裝置權杖出現在:{text}");
+        (outcome, text)
+    }
+}
+
+/// 主機上還能用的小工具裝置有幾台(包括待核准的)。
+fn devices_left(env: &Env) -> usize {
+    let devices = env.service.store().devices().unwrap();
+    let left = devices
+        .iter()
+        .filter(|device| device.name == purrdr_relay_cli::DEVICE_NAME && device.revoked_at.is_none());
+    left.count()
+}
+
+/// 核准後跑到結束。
+async fn run_tool(env: &Env) -> (Outcome, String) {
+    let mut approver = Approver::connect(&env.service).await;
+    let mut tool = Tool::start(env, false).await;
+    tool.approve(&mut approver).await;
+    tool.finish(env).await
+}
+
+const REMOVED: &str = "This device was removed from the host.";
+
 #[tokio::test]
-async fn the_tool_pairs_and_then_lists_the_chats() {
+async fn the_tool_pairs_lists_the_chats_and_removes_itself() {
     let env = Env::start().await;
-    let (succeeded, text) = run_tool(&env).await;
-    assert!(succeeded, "{text}");
+    let (outcome, text) = run_tool(&env).await;
+    assert_eq!(outcome, Outcome::Succeeded, "{text}");
     let lines: Vec<&str> = text.lines().collect();
     assert!(lines[0].starts_with("Connecting") && lines[2].starts_with("Approved"), "{text}");
     assert_eq!(
@@ -470,14 +528,102 @@ async fn the_tool_pairs_and_then_lists_the_chats() {
             "  Idle       1 (garden-journal)",
             "  Working    2 (garden-journal)",
             "  Working    3 (garden-journal)",
+            "Removing this device from the host... (Ctrl-C leaves at once)",
+            REMOVED,
         ]
     );
+    assert_eq!(devices_left(&env), 0);
 }
 
 #[tokio::test]
 async fn the_tool_explains_an_empty_list_without_failing() {
     let env = Env::with_chats(snapshot(json!([]), json!([]), json!([]))).await;
-    let (succeeded, text) = run_tool(&env).await;
-    assert!(succeeded, "{text}");
-    assert!(text.lines().last().unwrap().starts_with("There are no chats on this host yet"), "{text}");
+    let (outcome, text) = run_tool(&env).await;
+    assert_eq!(outcome, Outcome::Succeeded, "{text}");
+    assert!(text.contains("There are no chats on this host yet"), "{text}");
+}
+
+#[tokio::test]
+async fn the_tool_removes_itself_after_a_failure_too() {
+    let env = Env::with_chats(json!({"id": "purrdr:1", "error": {"code": "broken", "message": "x"}})).await;
+    let (outcome, text) = run_tool(&env).await;
+    assert_eq!(outcome, Outcome::Failed, "{text}");
+    assert_eq!(text.lines().last(), Some(REMOVED), "{text}");
+    assert_eq!(devices_left(&env), 0);
+}
+
+#[tokio::test]
+async fn a_host_whose_herdr_is_broken_is_explained_and_the_device_is_still_removed() {
+    let env = Env::start().await;
+    let mut approver = Approver::connect(&env.service).await;
+    for method in ["ping", "session.snapshot"] {
+        env.herdr
+            .set_reply(method, json!({"id": "purrdr:1", "error": {"code": "broken", "message": "x"}}));
+    }
+    let mut tool = Tool::start(&env, false).await;
+    tool.approve(&mut approver).await;
+    let (outcome, text) = tool.finish(&env).await;
+    assert_eq!(outcome, Outcome::Failed, "{text}");
+    assert!(text.lines().nth(3).unwrap().contains("herdr"), "{text}");
+    assert_eq!(text.lines().last(), Some(REMOVED), "{text}");
+    assert_eq!(devices_left(&env), 0);
+}
+
+#[tokio::test]
+async fn stopping_while_waiting_for_approval_leaves_nothing_to_approve() {
+    let env = Env::start().await;
+    let mut approver = Approver::connect(&env.service).await;
+    let mut tool = Tool::start(&env, false).await;
+    let approval_id = approver.opened().await;
+    tool.shows("Waiting for approval").await;
+    tool.stop.send(()).await.unwrap();
+    assert_eq!(approver.closed().await, approval_id);
+    let (outcome, text) = tool.finish(&env).await;
+    assert_eq!(outcome, Outcome::Stopped, "{text}");
+    assert_eq!(approver.answer(&approval_id, true, Some("000000")).await["type"], "error");
+}
+
+#[tokio::test]
+async fn the_chats_can_be_listed_again_across_a_drop_and_stopping_then_removes_the_device() {
+    let env = Env::start().await;
+    let mut approver = Approver::connect(&env.service).await;
+    let mut tool = Tool::start(&env, true).await;
+    tool.approve(&mut approver).await;
+    tool.shows("Press Enter to list the chats again").await;
+    assert_eq!(devices_left(&env), 1);
+    env.connection.drop_apps(None).await;
+    tool.list_again.as_ref().unwrap().send(()).await.unwrap();
+    while tool.shows("Chats on this host:").await.matches("Chats on this host:").count() < 2 {}
+    tool.stop.send(()).await.unwrap();
+    let (outcome, text) = tool.finish(&env).await;
+    assert_eq!(outcome, Outcome::Stopped, "{text}");
+    assert_eq!(text.lines().last(), Some(REMOVED), "{text}");
+    assert_eq!(devices_left(&env), 0);
+}
+
+#[tokio::test]
+async fn a_removal_that_cannot_be_done_says_how_to_do_it_by_hand_and_a_second_stop_leaves_at_once() {
+    let env = Env::start().await;
+    let mut approver = Approver::connect(&env.service).await;
+    let mut tool = Tool::start(&env, true).await;
+    tool.approve(&mut approver).await;
+    tool.shows("Press Enter to list the chats again").await;
+    let Env {
+        service,
+        relay,
+        connection,
+        client,
+        herdr,
+        directory,
+    } = env;
+    let store_path = service.state_path.clone();
+    drop(service);
+    tool.stop.send(()).await.unwrap();
+    tool.shows("Removing this device").await;
+    tool.stop.send(()).await.unwrap();
+    let (outcome, text) = within(tool.running).await.unwrap();
+    assert_eq!(outcome, Outcome::Stopped, "{text}");
+    assert!(text.contains("purrdr devices") && text.contains("purrdr revoke"), "{text}");
+    assert!(!text.contains(REMOVED), "{text}");
+    drop((store_path, relay, connection, client, herdr, directory));
 }
