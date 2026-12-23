@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use purrdr_host_service::https::HttpsOptions;
+use purrdr_host_service::https::{HelloClock, HttpsOptions};
 use purrdr_host_service::rate_limit::{AttemptLimiterConfig, FailureBudgetConfig};
 use rustls::DigitallySignedStruct;
 use rustls::SignatureScheme;
@@ -22,6 +22,7 @@ use std::time::Duration;
 use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service_with_https, start_service_with_https_options};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::{mpsc, watch};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -331,9 +332,54 @@ async fn setting_the_address_while_the_service_runs_starts_the_listener() {
 
 // ---- #423:對外監聽的防護(hello 時限、依來源 IP 限速、連線上限、稽核來源 IP) ----
 
-/// 沒送 hello 的測試用短時限;要在時限內完成請求的測試留足餘裕(Windows CI 與平行測試的負載下也趕得上)。
-const SHORT_DEADLINE: Duration = Duration::from_millis(300);
-const ROOMY_DEADLINE: Duration = Duration::from_secs(3);
+/// `hello` 時限的虛擬長度;時間由 [`ManualClock`] 推進,與機器快慢無關。
+const DEADLINE: Duration = Duration::from_secs(10);
+/// 等伺服器關線的上限,只是卡死的保險。
+const CLOSE_LIMIT: Duration = Duration::from_secs(60);
+
+/// 手動推進的 `hello` 時鐘:接受連線時定下到期的虛擬時間,`advance` 到那裡才到期。
+struct ManualClock {
+    now: watch::Sender<Duration>,
+    accepted: mpsc::UnboundedReceiver<()>,
+}
+
+impl ManualClock {
+    fn new() -> (HelloClock, ManualClock) {
+        let now = watch::Sender::new(Duration::ZERO);
+        let (started, accepted) = mpsc::unbounded_channel();
+        let source = now.clone();
+        let clock = HelloClock(Arc::new(move |timeout| {
+            let mut now = source.subscribe();
+            let due = *now.borrow() + timeout;
+            let _ = started.send(());
+            Box::pin(async move {
+                let _ = now.wait_for(|now| *now >= due).await;
+            })
+        }));
+        (clock, ManualClock { now, accepted })
+    }
+
+    /// 等伺服器接受下一條連線(時限從這一刻起算)。
+    async fn accepted(&mut self) {
+        self.accepted.recv().await.expect("監聽還在");
+    }
+
+    fn advance(&self, by: Duration) {
+        self.now.send_modify(|now| *now += by);
+    }
+}
+
+async fn start_with_manual_clock() -> (Started, ManualClock, SocketAddr) {
+    let (hello_clock, clock) = ManualClock::new();
+    let started = start_with_options(HttpsOptions {
+        hello_timeout: DEADLINE,
+        hello_clock,
+        ..loopback_options()
+    })
+    .await;
+    let address = started.service.service.wait_for_https_listener().await[0];
+    (started, clock, address)
+}
 
 async fn start_with_options(options: HttpsOptions) -> Started {
     let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
@@ -361,32 +407,23 @@ fn the_default_protections_are_ten_seconds_and_sixty_four_connections() {
 
 #[tokio::test]
 async fn a_connection_that_sends_no_hello_is_closed_after_the_deadline() {
-    let started = start_with_options(HttpsOptions {
-        hello_timeout: SHORT_DEADLINE,
-        ..loopback_options()
-    })
-    .await;
-    let address = started.service.service.wait_for_https_listener().await[0];
+    let (started, mut clock, address) = start_with_manual_clock().await;
     let mut silent = connect(address, &fingerprint(started.state.path())).await.unwrap();
+    clock.accepted().await;
 
-    let mut received = Vec::new();
-    let closed = tokio::time::timeout(Duration::from_secs(5), silent.read_to_end(&mut received)).await;
+    clock.advance(DEADLINE);
 
-    assert!(closed.is_ok(), "沒有 hello 的連線沒有在時限後被關閉");
+    assert!(closed_within(&mut silent, CLOSE_LIMIT).await, "沒有 hello 的連線沒有在時限後被關閉");
 }
 
 #[tokio::test]
 async fn a_connection_that_said_hello_is_still_open_after_the_deadline() {
-    let started = start_with_options(HttpsOptions {
-        hello_timeout: ROOMY_DEADLINE,
-        ..loopback_options()
-    })
-    .await;
-    let address = started.service.service.wait_for_https_listener().await[0];
+    let (started, mut clock, address) = start_with_manual_clock().await;
     let mut client = websocket(address, &fingerprint(started.state.path()), &started.service.device_token, None).await;
+    clock.accepted().await;
     client.request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1})).await;
 
-    tokio::time::sleep(ROOMY_DEADLINE + Duration::from_millis(700)).await;
+    clock.advance(DEADLINE * 2);
 
     let reply = client.request(json!({"type": "hello", "request_id": "h2", "protocol_version": 1})).await;
     assert_eq!(reply["request_id"], "h2");
@@ -422,13 +459,9 @@ async fn closed_within<S: tokio::io::AsyncRead + Unpin>(stream: &mut S, limit: D
 
 #[tokio::test]
 async fn a_connection_that_only_sent_unauthenticated_requests_is_closed_at_the_deadline() {
-    let started = start_with_options(HttpsOptions {
-        hello_timeout: ROOMY_DEADLINE,
-        ..loopback_options()
-    })
-    .await;
-    let address = started.service.service.wait_for_https_listener().await[0];
+    let (started, mut clock, address) = start_with_manual_clock().await;
     let mut stream = connect(address, &fingerprint(started.state.path())).await.unwrap();
+    clock.accepted().await;
     let pairing = r#"{"pairing_code":"000000","device_name":"iPhone"}"#;
     let pair = format!(
         "POST /v1/pair HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{pairing}",
@@ -440,32 +473,27 @@ async fn a_connection_that_only_sent_unauthenticated_requests_is_closed_at_the_d
     stream.write_all(status.as_bytes()).await.unwrap();
     assert_eq!(read_keep_alive_response(&mut stream).await, 401);
 
-    assert!(
-        closed_within(&mut stream, ROOMY_DEADLINE + Duration::from_secs(10)).await,
-        "未驗證的請求不能讓連線躲過 hello 時限"
-    );
+    clock.advance(DEADLINE);
+
+    assert!(closed_within(&mut stream, CLOSE_LIMIT).await, "未驗證的請求不能讓連線躲過 hello 時限");
 }
 
 #[tokio::test]
 async fn the_hello_deadline_counts_from_the_tcp_accept_and_includes_the_tls_handshake() {
-    let budget = Duration::from_secs(3);
-    let started = start_with_options(HttpsOptions {
-        hello_timeout: budget,
-        ..loopback_options()
-    })
-    .await;
-    let address = started.service.service.wait_for_https_listener().await[0];
-    let accepted_at = std::time::Instant::now();
+    let (started, mut clock, address) = start_with_manual_clock().await;
     let tcp = TcpStream::connect(address).await.unwrap();
-    tokio::time::sleep(budget / 2).await;
+    clock.accepted().await;
+    clock.advance(DEADLINE / 2);
     let mut tls = handshake(tcp, &fingerprint(started.state.path())).await.expect("時限內完成握手");
+    // 有回應代表伺服器端的握手已完成,之後的推進落在握手之後。
+    let status = "GET /v1/pair/status HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    tls.write_all(status.as_bytes()).await.unwrap();
+    assert_eq!(read_keep_alive_response(&mut tls).await, 401);
 
-    assert!(closed_within(&mut tls, Duration::from_secs(15)).await, "沒有 hello 的連線沒有被關閉");
-    let lifetime = accepted_at.elapsed();
-    assert!(
-        lifetime < budget + Duration::from_secs(1),
-        "時限從接受 TCP 起算、含握手,不是握手後再給一輪:連線活了 {lifetime:?}"
-    );
+    // 從接受 TCP 起剛好滿時限;若握手後重新起算,還要再一個 DEADLINE / 2。
+    clock.advance(DEADLINE / 2);
+
+    assert!(closed_within(&mut tls, CLOSE_LIMIT).await, "時限沒有從接受 TCP 起算");
 }
 
 /// 這台機器能不能綁 `::1`(有些 CI／容器沒有 IPv6 回送)。

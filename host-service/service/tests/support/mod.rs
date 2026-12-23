@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use futures_util::{SinkExt, StreamExt};
+use purrdr_host_service::HerdrVersionDeadline;
 use purrdr_host_service::agent_observer::ObserverOptions;
 use purrdr_host_service::antigravity_models::AntigravityModels;
 use purrdr_host_service::claude_cli::ClaudeCli;
@@ -99,6 +100,8 @@ struct FakeHerdrState {
     /// method → (回應, 回應前等多久)。
     replies: Mutex<HashMap<String, (Value, Duration)>>,
     requests: Mutex<Vec<Value>>,
+    /// 被 `hold_next` 卡住、還沒回應就被對方關閉的請求數。
+    abandoned: std::sync::atomic::AtomicUsize,
     subscriptions: Mutex<Vec<Subscription>>,
     /// 推給訂閱的事件行數(`push_event` 真的送出去的);觀察者每收到一行就處理一個事件。
     delivered_lines: std::sync::atomic::AtomicUsize,
@@ -182,6 +185,7 @@ impl FakeHerdr {
         let shared = Arc::new(FakeHerdrState {
             replies: Mutex::new(replies.into_iter().map(|(method, reply, delay)| (method.to_owned(), (reply, delay))).collect()),
             requests: Mutex::new(Vec::new()),
+            abandoned: Default::default(),
             subscriptions: Mutex::new(Vec::new()),
             delivered_lines: std::sync::atomic::AtomicUsize::new(0),
             once: Mutex::new(HashMap::new()),
@@ -212,6 +216,11 @@ impl FakeHerdr {
         let (release, wait) = tokio::sync::oneshot::channel();
         self.shared.holds.lock().unwrap().entry(method.to_owned()).or_default().push_back(wait);
         HoldGate { release: Some(release) }
+    }
+
+    /// 卡住期間被主機關掉連線的請求數。
+    pub fn abandoned_requests(&self) -> usize {
+        self.shared.abandoned.load(Ordering::SeqCst)
     }
 
     /// 收到的請求(整行 JSON),依收到順序。
@@ -313,12 +322,15 @@ async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(stream: S, shared: 
     let mut pushes = Some(pushes);
     let mut line = String::new();
     // 被 `hold_next` 卡住的請求:只有它的回覆等閘門,這條連線的推送照常送出(閘門放行後才接著處理它)。
-    // 卡住期間不讀下一個請求,維持同一條連線上依序回覆。
+    // 卡住期間照讀,只為了發現對方關了連線(主機一條連線只送一個請求)。
     let mut held: Option<(Value, tokio::sync::oneshot::Receiver<()>)> = None;
     loop {
         tokio::select! {
-            read = reader.read_line(&mut line), if held.is_none() => {
+            read = reader.read_line(&mut line) => {
                 if read.unwrap_or(0) == 0 {
+                    if held.is_some() {
+                        shared.abandoned.fetch_add(1, Ordering::SeqCst);
+                    }
                     return;
                 }
                 let request: Value = serde_json::from_str(&line).unwrap();
@@ -693,6 +705,16 @@ pub async fn start_service_with_herdr_cli_and_home(herdr_socket: HerdrSocket, he
         ..TranscriptEnvironment::default()
     };
     start_service_with(herdr_socket, herdr_cli, Heartbeat::default(), transcripts).await
+}
+
+/// `agents.list` 的測試:herdr 版本的到期由測試決定。
+pub async fn start_service_with_herdr_version_deadline(herdr_socket: HerdrSocket, deadline: HerdrVersionDeadline) -> TestHostService {
+    let state_root = tempfile::tempdir().unwrap();
+    let config = HostServiceConfig {
+        herdr_version_deadline: deadline,
+        ..test_config(herdr_socket, state_root.path().to_owned())
+    };
+    start_and_pair(config, state_root).await
 }
 
 /// 主機取檔的測試：對話紀錄位置、主機的暫存目錄(`TMPDIR`／`TEMP`)與主機服務資料夾都可指定。
@@ -1175,6 +1197,8 @@ fn test_config(herdr_socket: HerdrSocket, state_directory: PathBuf) -> HostServi
         herdr_cli: HerdrCli::search(None),
         state_directory,
         heartbeat: Heartbeat::default(),
+        // 不到期:慢的機器上正向測試也不會漏掉 herdr 版本;要到期的測試自己決定時機。
+        herdr_version_deadline: HerdrVersionDeadline(std::sync::Arc::new(|| Box::pin(std::future::pending()))),
         transcripts: TranscriptEnvironment::default(),
         temporary_directory: None,
         service_management: None,

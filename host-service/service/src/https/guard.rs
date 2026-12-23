@@ -9,9 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 
+use futures_util::future::BoxFuture;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{OwnedSemaphorePermit, watch};
-use tokio::time::{Instant, Sleep};
 
 use crate::rate_limit::{AttemptLimiterConfig, FailureBudget, FailureBudgetConfig, PerSourceLimiter, source_bucket};
 
@@ -114,20 +114,28 @@ pub(crate) struct ConnectionSlot {
     pub(crate) _source: SourceSlot,
 }
 
+/// `hello` 時限的狀態;到期的 future 不能再 poll,所以另外記下。
+enum HelloDeadline {
+    Waiting(BoxFuture<'static, ()>),
+    Passed,
+    /// 已證明 `hello`,不再有時限。
+    Lifted,
+}
+
 /// 握手完成的連線:`hello` 時限(從接受 TCP 起算)到了還沒證明就讓讀寫失敗;監聽停止(`rotate`、`off`)時也是。
 pub(crate) struct GuardedStream<S> {
     inner: S,
-    deadline: Option<Pin<Box<Sleep>>>,
+    deadline: HelloDeadline,
     hello: HelloProof,
     listener_stopped: Pin<Box<dyn Future<Output = ()> + Send>>,
     _slot: ConnectionSlot,
 }
 
 impl<S> GuardedStream<S> {
-    pub(crate) fn new(inner: S, slot: ConnectionSlot, hello_deadline: Instant, hello: HelloProof, mut stop: watch::Receiver<()>) -> Self {
+    pub(crate) fn new(inner: S, slot: ConnectionSlot, hello_deadline: BoxFuture<'static, ()>, hello: HelloProof, mut stop: watch::Receiver<()>) -> Self {
         GuardedStream {
             inner,
-            deadline: Some(Box::pin(tokio::time::sleep_until(hello_deadline))),
+            deadline: HelloDeadline::Waiting(hello_deadline),
             hello,
             // 監聽那端只會 drop 發送端,`changed` 隨之回錯誤。
             listener_stopped: Box::pin(async move { while stop.changed().await.is_ok() {} }),
@@ -141,11 +149,14 @@ impl<S> GuardedStream<S> {
             return Some(io::Error::new(io::ErrorKind::ConnectionAborted, "the TLS listener stopped"));
         }
         if self.hello.is_marked() {
-            self.deadline = None;
+            self.deadline = HelloDeadline::Lifted;
         }
-        if let Some(deadline) = self.deadline.as_mut()
+        if let HelloDeadline::Waiting(deadline) = &mut self.deadline
             && deadline.as_mut().poll(context).is_ready()
         {
+            self.deadline = HelloDeadline::Passed;
+        }
+        if matches!(self.deadline, HelloDeadline::Passed) {
             return Some(io::Error::new(io::ErrorKind::TimedOut, "no valid hello before the deadline"));
         }
         None
