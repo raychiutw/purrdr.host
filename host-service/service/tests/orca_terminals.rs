@@ -73,6 +73,26 @@ async fn a_terminal_agent_is_listed_by_its_pane_with_what_it_can_do() {
 }
 
 #[tokio::test]
+async fn terminal_agents_are_listed_before_orca_has_opened_any_chat() {
+    let orca = orca_with_a_terminal().await;
+    orca.refuse_with("agentSession.subscribeStatus", "structured_agent_session_unsupported");
+
+    let (_service, mut client) = app(&orca).await;
+
+    orca.refuse(None);
+    orca.open_chat("root-later", "session-later");
+    for _ in 0..1000 {
+        let list = client.request(json!({"type": "agents.list", "request_id": "list"})).await;
+        let mut agents = list["agents"].as_array().unwrap().iter();
+        if agents.any(|agent| agent["pane_id"] == "orca:root-later" && offers(agent, "read") && agent["status"] != "unknown") {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("之後開的 chat 沒有出現狀態");
+}
+
+#[tokio::test]
 async fn every_pane_id_is_one_the_push_backend_accepts() {
     let orca = orca_with_a_terminal().await;
     let other = PANE_KEY.replace("cc", "dd");

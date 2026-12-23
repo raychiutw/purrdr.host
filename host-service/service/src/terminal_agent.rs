@@ -21,6 +21,7 @@ const AWAITS_ANSWER: &str = "the agent is waiting for an answer";
 const HAS_DRAFT: &str = "the terminal has an unsent draft";
 const HAS_PANEL: &str = "a panel is open in the terminal";
 const PANEL_HINT: &str = "esc to cancel";
+const FIELD_HINT: &str = "ctrl+g to edit";
 const UNREADABLE: &str = "the screen could not be read";
 const BEING_TYPED: &str = "someone is typing an answer in the terminal";
 
@@ -125,20 +126,21 @@ impl TerminalPane {
         self.terminal.view().ok_or(ActFailure::Unavailable)
     }
 
-    async fn waiting(&mut self) -> Result<Interpretation, ActFailure> {
+    async fn waiting(&mut self) -> Result<(ScreenView, Interpretation), ActFailure> {
         for attempt in 0..GONE_READS {
             if attempt > 0 {
                 self.pause().await;
             }
-            if let Some(shown) = terminal_prompt::waiting(&self.view()?, self.agent) {
-                return Ok(shown);
+            let view = self.view()?;
+            if let Some(shown) = terminal_prompt::waiting(&view, self.agent) {
+                return Ok((view, shown));
             }
         }
         Err(ActFailure::Gone)
     }
 
     async fn answer(&mut self, is_current: bool, revision: &str, answer: &Answer) -> ActResult {
-        let shown = self.waiting().await?;
+        let (view, shown) = self.waiting().await?;
         let is_offered = terminal_prompt::request(&shown, "").is_some_and(|request| request.revision == revision);
         if !is_current || !is_offered {
             return Err(ActFailure::Changed);
@@ -155,9 +157,18 @@ impl TerminalPane {
         }
         let mut select: Vec<&str> = plan.keys.iter().map(String::as_str).collect();
         let ends_with_enter = select.pop_if(|key| *key == "enter").is_some();
-        let submits = plan.submit || ends_with_enter;
+        let mut submits = plan.submit || ends_with_enter;
         if submits && is_focused {
             select.clear();
+        }
+        if let Some(field) = shown.cursor.filter(|cursor| *cursor != index && is_text_field(&view.text)) {
+            let field_option = &shown.options[field];
+            if !field_option.accepts_text || field_option.has_draft {
+                return refused(BEING_TYPED);
+            }
+            let arrow = if index < field { "up" } else { "down" };
+            select = vec![arrow; index.abs_diff(field)];
+            submits = true;
         }
         if !select.is_empty() {
             if !self.send_keys(&select).await {
@@ -332,6 +343,11 @@ fn chosen<'a>(shown: &ScreenState, answer: &'a Answer) -> Result<(usize, Option<
             _ => Err(unknown()),
         },
     }
+}
+
+fn is_text_field(screen: &str) -> bool {
+    let footer = screen.lines().rev().find(|line| !line.trim().is_empty());
+    footer.is_some_and(|line| line.contains(FIELD_HINT))
 }
 
 fn squeezed(text: &str) -> String {

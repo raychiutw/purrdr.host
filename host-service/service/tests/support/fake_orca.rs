@@ -305,6 +305,27 @@ struct Chats {
     terminals: BTreeMap<String, Terminal>,
     tabs: BTreeMap<String, Value>,
     transcripts: BTreeMap<String, Transcript>,
+    cleared_after_list: Option<(String, String)>,
+}
+
+impl Chats {
+    fn clear(&mut self, pane_key: &str, root: &str) {
+        let row = self.rows.iter_mut().find(|row| row["paneKey"] == pane_key).unwrap();
+        row["orcaSessionId"] = json!(root);
+        self.name_conversation(pane_key);
+    }
+
+    fn name_conversation(&mut self, pane_key: &str) {
+        let row = self.rows.iter().find(|row| row["paneKey"] == pane_key).unwrap();
+        let provider = format!("provider-{}", row["orcaSessionId"].as_str().unwrap());
+        let (tab, leaf) = pane_key.split_once(':').unwrap();
+        let shown = json!({ "type": "terminal", "id": tab, "parentTabId": tab, "leafId": leaf, "title": "終端機", "isActive": true,
+            "status": "ready", "terminal": "term_1",
+            "agentStatus": { "state": "working", "prompt": "", "updatedAt": 1_767_225_600_000_u64, "stateStartedAt": 1_767_225_600_000_u64,
+                "stateHistory": [], "paneKey": pane_key, "agentType": row["agent"], "orcaSessionId": row["orcaSessionId"],
+                "providerSession": { "key": "session_id", "id": provider, "transcriptPath": Transcript::file(&provider) } } });
+        self.tabs.insert(pane_key.to_owned(), shown);
+    }
 }
 
 #[derive(Default)]
@@ -646,7 +667,7 @@ impl Subscribed {
 struct Shared {
     chats: Mutex<Chats>,
     chats_changed: tokio::sync::watch::Sender<()>,
-    refused_method: Mutex<Option<&'static str>>,
+    refused_method: Mutex<Option<(&'static str, &'static str)>>,
     action_answer: Mutex<Option<Answer>>,
     first: Mutex<Option<(String, Value)>>,
     behavior: Mutex<Behavior>,
@@ -800,17 +821,7 @@ impl FakeOrca {
     }
 
     pub fn name_conversation(&self, pane_key: &str) {
-        self.change_chats(|chats| {
-            let row = chats.rows.iter().find(|row| row["paneKey"] == pane_key).unwrap();
-            let provider = format!("provider-{}", row["orcaSessionId"].as_str().unwrap());
-            let (tab, leaf) = pane_key.split_once(':').unwrap();
-            let shown = json!({ "type": "terminal", "id": tab, "parentTabId": tab, "leafId": leaf, "title": "終端機", "isActive": true,
-                "status": "ready", "terminal": "term_1",
-                "agentStatus": { "state": "working", "prompt": "", "updatedAt": 1_767_225_600_000_u64, "stateStartedAt": 1_767_225_600_000_u64,
-                    "stateHistory": [], "paneKey": pane_key, "agentType": row["agent"], "orcaSessionId": row["orcaSessionId"],
-                    "providerSession": { "key": "session_id", "id": provider, "transcriptPath": Transcript::file(&provider) } } });
-            chats.tabs.insert(pane_key.to_owned(), shown);
-        });
+        self.change_chats(|chats| chats.name_conversation(pane_key));
     }
 
     pub fn change_agent_status(&self, pane_key: &str, fields: Value) {
@@ -876,11 +887,11 @@ impl FakeOrca {
     }
 
     pub fn clear_terminal(&self, pane_key: &str, root: &str) {
-        self.change_chats(|chats| {
-            let row = chats.rows.iter_mut().find(|row| row["paneKey"] == pane_key).unwrap();
-            row["orcaSessionId"] = json!(root);
-        });
-        self.name_conversation(pane_key);
+        self.change_chats(|chats| chats.clear(pane_key, root));
+    }
+
+    pub fn clear_terminal_after_the_next_list(&self, pane_key: &str, root: &str) {
+        self.change_chats(|chats| chats.cleared_after_list = Some((pane_key.to_owned(), root.to_owned())));
     }
 
     pub fn close_terminal(&self, pane_key: &str) {
@@ -1034,7 +1045,11 @@ impl FakeOrca {
     }
 
     pub fn refuse(&self, method: Option<&'static str>) {
-        *self.shared.refused_method.lock().unwrap() = method;
+        *self.shared.refused_method.lock().unwrap() = method.map(|method| (method, "method_not_found"));
+    }
+
+    pub fn refuse_with(&self, method: &'static str, code: &'static str) {
+        *self.shared.refused_method.lock().unwrap() = Some((method, code));
     }
 
     pub fn begin_turn(&self, session: &str) {
@@ -1150,8 +1165,8 @@ fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptio
     let method = request["method"].as_str().unwrap();
     let id = request["id"].as_str().unwrap().to_owned();
     let params = &request["params"];
-    if *shared.refused_method.lock().unwrap() == Some(method) {
-        return Err("method_not_found");
+    if let Some((_, code)) = shared.refused_method.lock().unwrap().filter(|(refused, _)| *refused == method) {
+        return Err(code);
     }
     if method.starts_with("agentSession.") && !capabilities.contains(&json!(STRUCTURED)) {
         return Err("unsupported_client");
@@ -1181,7 +1196,13 @@ fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptio
             answer
         }
         "status.get" => Ok(shared.status.lock().unwrap().clone()),
-        "agent.list" => Ok(json!({ "agents": chats.rows, "truncated": false })),
+        "agent.list" => {
+            let list = json!({ "agents": chats.rows, "truncated": false });
+            if let Some((pane_key, root)) = chats.cleared_after_list.take() {
+                chats.clear(&pane_key, &root);
+            }
+            Ok(list)
+        }
         "session.tabs.listAll" => {
             let tabs: Vec<&Value> = chats.tabs.values().collect();
             Ok(json!({ "snapshots": [{ "worktree": "seed-list", "publicationEpoch": "e", "snapshotVersion": 1, "tabs": tabs }] }))
