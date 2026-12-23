@@ -13,10 +13,11 @@
 //! - **補答**([`Supplement`],raychiutw/purrdr.host#206):基底 fixture 沒錄到、但另一份 fixture 錄到的請求
 //!   (例如主機服務在 `thread/resume` 前先送的 `thread/loaded/list`,錄在 `03-…`)。期望下一則訊息時 client 送來的
 //!   是補答清單裡的 method,就用那份錄到的回應(id 換成實際的)回覆,再接著等期望的訊息。只補請求;補答的往來也記在 [`Received`]。
-//! - `start_at()` 依錄到的時間(`t`)把 server 送出的訊息分段送(段與段之間最多停 [`PACE_LIMIT`]),
+//! - `start_at()` 依錄到的時間(`t`)把 server 送出的訊息分段送(段與段之間最多停 [`MAXIMUM_PACE_PAUSE`]),
 //!   跟真的 daemon 一樣一陣一陣到達;`start()` 不停頓。
 //! - `shut_down()` 模擬 daemon 結束:停止重播與接受連線、關掉所有連線並刪除 socket。
 
+use crate::support::HANG_LIMIT;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -32,11 +33,10 @@ use tokio_tungstenite::tungstenite::Message;
 
 use super::control_socket::{self, Listener, Stream};
 
-const STEP_TIMEOUT: Duration = Duration::from_secs(10);
 /// 分段送出時,錄到的間隔超過這個值才停頓。
 const PACE_GAP: f64 = 0.01;
 /// 分段送出時每段最多停多久。
-pub const PACE_LIMIT: Duration = Duration::from_millis(50);
+pub const MAXIMUM_PACE_PAUSE: Duration = Duration::from_millis(50);
 
 /// 錄到 Codex 版本的 fixture 目錄。
 pub fn fixture_directory() -> PathBuf {
@@ -267,11 +267,11 @@ async fn replay(
 
     for (index, step) in steps.iter().enumerate() {
         if paced && step.server_to_client && step.time - last_time > PACE_GAP {
-            tokio::time::sleep(Duration::from_secs_f64(step.time - last_time).min(PACE_LIMIT)).await;
+            tokio::time::sleep(Duration::from_secs_f64(step.time - last_time).min(MAXIMUM_PACE_PAUSE)).await;
         }
         last_time = step.time;
         while !sockets.contains_key(&step.client) {
-            let socket = tokio::time::timeout(STEP_TIMEOUT, connections.recv())
+            let socket = tokio::time::timeout(HANG_LIMIT, connections.recv())
                 .await
                 .map_err(|_| format!("第 {} 行:等不到 {} 的連線", index + 1, step.client))?
                 .ok_or("連線來源已關閉")?;
@@ -347,7 +347,7 @@ impl CodexClient {
 
     pub async fn receive(&mut self) -> Value {
         loop {
-            let frame = tokio::time::timeout(STEP_TIMEOUT, self.socket.next())
+            let frame = tokio::time::timeout(HANG_LIMIT, self.socket.next())
                 .await
                 .expect("等不到假 server 的訊息")
                 .expect("連線被關閉")
@@ -390,7 +390,7 @@ impl CodexClient {
 
 async fn next_text(socket: &mut SplitStream<Socket>) -> Result<Value, String> {
     loop {
-        let frame = tokio::time::timeout(STEP_TIMEOUT, socket.next())
+        let frame = tokio::time::timeout(HANG_LIMIT, socket.next())
             .await
             .map_err(|_| "等不到 client 的訊息".to_string())?
             .ok_or("client 已斷線")?

@@ -3,6 +3,8 @@
 //! 以真正的 WebSocket client 連上主機服務。測試資料放在 cargo 的 target 暫存區(不在系統暫存目錄)。
 
 use crate::support;
+#[cfg(unix)]
+use crate::support::HANG_LIMIT;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -820,7 +822,7 @@ async fn a_fifo_is_not_a_regular_file_and_does_not_hang() {
     assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
     let mut client = fixture.client().await;
 
-    let reply = tokio::time::timeout(Duration::from_secs(5), client.request(stat(&fifo))).await.expect("卡住了");
+    let reply = tokio::time::timeout(HANG_LIMIT, client.request(stat(&fifo))).await.expect("卡住了");
 
     assert_eq!(reply["status"], "not_regular_file");
 }
@@ -867,7 +869,7 @@ async fn files_swapped_between_the_check_and_the_read_are_never_served_and_never
     let mut served = Vec::new();
     for _ in 0..100 {
         for path in [fixture.project.join("folder").join("notes.txt"), fixture.project.join("plain.png")] {
-            let Ok(reply) = tokio::time::timeout(Duration::from_secs(5), client.request(read(&path, HELLO_VERSION, 0, 16))).await else {
+            let Ok(reply) = tokio::time::timeout(HANG_LIMIT, client.request(read(&path, HELLO_VERSION, 0, 16))).await else {
                 stop.store(true, Ordering::Relaxed);
                 panic!("{} 開到 FIFO 卡住了", path.display());
             };

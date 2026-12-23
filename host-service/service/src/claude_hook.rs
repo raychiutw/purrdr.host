@@ -78,13 +78,7 @@ pub(crate) fn post(environment: &HookEnvironment, path: &str, payload: &Value, w
     let state_directory = default_state_directory(environment.home.as_deref()?);
     let port = running_service::read(&state_directory)?.port;
     let token = read_token(&state_directory)?;
-    let config = ureq::Agent::config_builder().http_status_as_error(false);
-    let agent: ureq::Agent = if waits_for_answer {
-        config.timeout_connect(Some(CONNECT_TIMEOUT)).build().into()
-    } else {
-        config.timeout_global(Some(REQUEST_TIMEOUT)).build().into()
-    };
-    let mut response = agent
+    let mut response = http_agent(waits_for_answer)
         .post(&format!("http://127.0.0.1:{port}{path}"))
         .header("Authorization", &format!("Bearer {token}"))
         .content_type("application/json")
@@ -94,6 +88,16 @@ pub(crate) fn post(environment: &HookEnvironment, path: &str, payload: &Value, w
         return response.body_mut().read_to_string().ok().filter(|output| !output.trim().is_empty());
     }
     None
+}
+
+/// [`post`] 用的 HTTP client;公開是為了讓測試驗實際採用的逾時(hook 是另一個程序,注入不了時鐘)。
+pub fn http_agent(waits_for_answer: bool) -> ureq::Agent {
+    let config = ureq::Agent::config_builder().http_status_as_error(false);
+    if waits_for_answer {
+        config.timeout_connect(Some(CONNECT_TIMEOUT)).build().into()
+    } else {
+        config.timeout_global(Some(REQUEST_TIMEOUT)).build().into()
+    }
 }
 
 fn read_token(state_directory: &Path) -> Option<String> {

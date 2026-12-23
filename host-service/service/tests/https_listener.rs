@@ -2,6 +2,7 @@
 //! 驗證握手、`hello`、配對、本機路由 404、橋接標頭不受理、沒設定不監聽、重啟指紋不變、`set` 後重新載入。
 
 use crate::support;
+use crate::support::HANG_LIMIT;
 
 use std::net::SocketAddr;
 use std::path::Path;
@@ -333,9 +334,7 @@ async fn setting_the_address_while_the_service_runs_starts_the_listener() {
 // ---- #423:對外監聽的防護(hello 時限、依來源 IP 限速、連線上限、稽核來源 IP) ----
 
 /// `hello` 時限的虛擬長度;時間由 [`ManualClock`] 推進,與機器快慢無關。
-const DEADLINE: Duration = Duration::from_secs(10);
-/// 等伺服器關線的上限,只是卡死的保險。
-const CLOSE_LIMIT: Duration = Duration::from_secs(60);
+const HELLO_AFTER: Duration = Duration::from_secs(10);
 
 /// 手動推進的 `hello` 時鐘:接受連線時定下到期的虛擬時間,`advance` 到那裡才到期。
 struct ManualClock {
@@ -372,7 +371,7 @@ impl ManualClock {
 async fn start_with_manual_clock() -> (Started, ManualClock, SocketAddr) {
     let (hello_clock, clock) = ManualClock::new();
     let started = start_with_options(HttpsOptions {
-        hello_timeout: DEADLINE,
+        hello_timeout: HELLO_AFTER,
         hello_clock,
         ..loopback_options()
     })
@@ -410,10 +409,14 @@ async fn a_connection_that_sends_no_hello_is_closed_after_the_deadline() {
     let (started, mut clock, address) = start_with_manual_clock().await;
     let mut silent = connect(address, &fingerprint(started.state.path())).await.unwrap();
     clock.accepted().await;
+    // 用戶端的握手比伺服器早完成;伺服器收到用戶端的 Finished 後才送 TLS 1.3 的 session ticket。
+    // 看得到它(只偷看、不讀走)代表伺服器握手已完成,推進時鐘走的是「沒有 hello」而不是握手逾時。
+    let arrived = tokio::time::timeout(HANG_LIMIT, silent.get_ref().0.peek(&mut [0_u8; 1])).await;
+    assert_eq!(arrived.expect("伺服器沒有送 session ticket").unwrap(), 1);
 
-    clock.advance(DEADLINE);
+    clock.advance(HELLO_AFTER);
 
-    assert!(closed_within(&mut silent, CLOSE_LIMIT).await, "沒有 hello 的連線沒有在時限後被關閉");
+    assert!(closed_within(&mut silent, HANG_LIMIT).await, "沒有 hello 的連線沒有在時限後被關閉");
 }
 
 #[tokio::test]
@@ -423,7 +426,7 @@ async fn a_connection_that_said_hello_is_still_open_after_the_deadline() {
     clock.accepted().await;
     client.request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1})).await;
 
-    clock.advance(DEADLINE * 2);
+    clock.advance(HELLO_AFTER * 2);
 
     let reply = client.request(json!({"type": "hello", "request_id": "h2", "protocol_version": 1})).await;
     assert_eq!(reply["request_id"], "h2");
@@ -473,9 +476,9 @@ async fn a_connection_that_only_sent_unauthenticated_requests_is_closed_at_the_d
     stream.write_all(status.as_bytes()).await.unwrap();
     assert_eq!(read_keep_alive_response(&mut stream).await, 401);
 
-    clock.advance(DEADLINE);
+    clock.advance(HELLO_AFTER);
 
-    assert!(closed_within(&mut stream, CLOSE_LIMIT).await, "未驗證的請求不能讓連線躲過 hello 時限");
+    assert!(closed_within(&mut stream, HANG_LIMIT).await, "未驗證的請求不能讓連線躲過 hello 時限");
 }
 
 #[tokio::test]
@@ -483,17 +486,17 @@ async fn the_hello_deadline_counts_from_the_tcp_accept_and_includes_the_tls_hand
     let (started, mut clock, address) = start_with_manual_clock().await;
     let tcp = TcpStream::connect(address).await.unwrap();
     clock.accepted().await;
-    clock.advance(DEADLINE / 2);
+    clock.advance(HELLO_AFTER / 2);
     let mut tls = handshake(tcp, &fingerprint(started.state.path())).await.expect("時限內完成握手");
     // 有回應代表伺服器端的握手已完成,之後的推進落在握手之後。
     let status = "GET /v1/pair/status HTTP/1.1\r\nHost: localhost\r\n\r\n";
     tls.write_all(status.as_bytes()).await.unwrap();
     assert_eq!(read_keep_alive_response(&mut tls).await, 401);
 
-    // 從接受 TCP 起剛好滿時限;若握手後重新起算,還要再一個 DEADLINE / 2。
-    clock.advance(DEADLINE / 2);
+    // 從接受 TCP 起剛好滿時限;若握手後重新起算,還要再一個 HELLO_AFTER / 2。
+    clock.advance(HELLO_AFTER / 2);
 
-    assert!(closed_within(&mut tls, CLOSE_LIMIT).await, "時限沒有從接受 TCP 起算");
+    assert!(closed_within(&mut tls, HANG_LIMIT).await, "時限沒有從接受 TCP 起算");
 }
 
 /// 這台機器能不能綁 `::1`(有些 CI／容器沒有 IPv6 回送)。
@@ -513,7 +516,8 @@ async fn one_source_ip_cannot_hold_more_than_its_share_of_the_connection_slots()
     }
     let started = start_with_options(HttpsOptions {
         bind,
-        hello_timeout: Duration::from_secs(60),
+        // 比 `HANG_LIMIT` 長:超過上限的連線若沒被直接關閉,不能靠 hello 時限蒙混。
+        hello_timeout: Duration::from_secs(3600),
         max_connections: 4,
         max_connections_per_source: 2,
         ..loopback_options()
@@ -529,10 +533,7 @@ async fn one_source_ip_cannot_hold_more_than_its_share_of_the_connection_slots()
 
     let mut over_its_share = TcpStream::connect(from_first_ip).await.unwrap();
 
-    assert!(
-        closed_within(&mut over_its_share, Duration::from_secs(5)).await,
-        "同一個來源超過上限的連線要直接關閉"
-    );
+    assert!(closed_within(&mut over_its_share, HANG_LIMIT).await, "同一個來源超過上限的連線要直接關閉");
     if with_ipv6 {
         let from_second_ip = addresses[1];
         assert!(connect(from_second_ip, &fingerprint(started.state.path())).await.is_ok(), "另一個來源仍連得上");
@@ -592,7 +593,7 @@ async fn a_listener_that_could_not_bind_every_address_is_retried() {
             tokio::time::sleep(reload_interval).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(10), rebound)
+    tokio::time::timeout(HANG_LIMIT, rebound)
         .await
         .expect("IPv4 綁不到時要在下個輪詢重試,不能只留 IPv6");
 }
@@ -631,7 +632,7 @@ async fn a_throttled_source_ip_is_refused_while_another_source_ip_is_not() {
         let fingerprint = fingerprint.clone();
         same_source.spawn(async move { https_request(from_first_ip, &fingerprint, "POST", "/v1/pair", "", wrong_code()).await.0 });
     }
-    let first_answer = tokio::time::timeout(Duration::from_secs(30), same_source.join_next())
+    let first_answer = tokio::time::timeout(HANG_LIMIT, same_source.join_next())
         .await
         .expect("被拒的那個要立刻回應")
         .unwrap()
@@ -647,6 +648,8 @@ async fn a_throttled_source_ip_is_refused_while_another_source_ip_is_not() {
 async fn the_connection_over_the_limit_is_closed_and_existing_connections_are_not() {
     let started = start_with_options(HttpsOptions {
         max_connections: 3,
+        // 理由同上:被關閉只能是因為超過上限。
+        hello_timeout: Duration::from_secs(3600),
         ..loopback_options()
     })
     .await;
@@ -657,7 +660,7 @@ async fn the_connection_over_the_limit_is_closed_and_existing_connections_are_no
     let second = connect(address, &fingerprint).await.unwrap();
     let third = connect(address, &fingerprint).await.unwrap();
 
-    let over_the_limit = tokio::time::timeout(Duration::from_secs(5), connect(address, &fingerprint)).await;
+    let over_the_limit = tokio::time::timeout(HANG_LIMIT, connect(address, &fingerprint)).await;
 
     assert!(over_the_limit.expect("超過上限的連線沒有被關閉").is_err());
     let reply = existing.request(json!({"type": "hello", "request_id": "h2", "protocol_version": 1})).await;
@@ -669,6 +672,8 @@ async fn the_connection_over_the_limit_is_closed_and_existing_connections_are_no
 async fn a_closed_connection_gives_its_slot_back() {
     let started = start_with_options(HttpsOptions {
         max_connections: 1,
+        // 名額只能因為連線關閉而歸還。
+        hello_timeout: Duration::from_secs(3600),
         ..loopback_options()
     })
     .await;
@@ -676,7 +681,7 @@ async fn a_closed_connection_gives_its_slot_back() {
     let fingerprint = fingerprint(started.state.path());
     drop(connect(address, &fingerprint).await.unwrap());
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + HANG_LIMIT;
     loop {
         if connect(address, &fingerprint).await.is_ok() {
             break;
@@ -743,7 +748,7 @@ async fn rotating_the_key_switches_the_running_listener_without_a_restart() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     };
-    let address = tokio::time::timeout(Duration::from_secs(10), switched).await.expect("新指紋的用戶端要連得上");
+    let address = tokio::time::timeout(HANG_LIMIT, switched).await.expect("新指紋的用戶端要連得上");
     assert!(connect(address, &old_fingerprint).await.is_err(), "舊指紋的用戶端要失敗");
 }
 
@@ -759,7 +764,7 @@ async fn turning_https_off_while_the_service_runs_stops_the_listener() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(10), stopped).await.expect("監聽要停");
+    tokio::time::timeout(HANG_LIMIT, stopped).await.expect("監聽要停");
 }
 
 async fn hello_over_tls(started: &Started) -> TestClient {

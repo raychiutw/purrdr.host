@@ -5,6 +5,7 @@
 pub mod push_backend;
 pub mod release;
 
+use crate::support::HANG_LIMIT;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -38,7 +39,7 @@ pub fn reserved_port() -> u16 {
 
 /// 在 `port` 開始聽;被占用時最多等 3 秒。
 fn bind_with_retry(port: u16) -> TcpListener {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let deadline = std::time::Instant::now() + HANG_LIMIT;
     loop {
         match TcpListener::bind(("127.0.0.1", port)) {
             Ok(listener) => return listener,

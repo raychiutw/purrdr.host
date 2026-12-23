@@ -2,6 +2,7 @@
 //! stdin／stdout 接到 127.0.0.1 的主機服務，上面照跑同一份 WebSocket 協定。
 
 use crate::support;
+use crate::support::{HANG_LIMIT, quiet_window};
 
 use std::time::{Duration, SystemTime};
 
@@ -91,7 +92,7 @@ async fn revoked_device_is_disconnected_and_the_bridge_exits() {
     assert_eq!(reply["code"], "device_token_revoked");
     assert_eq!(client.closed().await, Some((4401, "device_token_revoked".to_owned())));
     // 再讀一次讓 client 回 close;stdin 仍開著，主機服務關掉 TCP 後橋接要自己結束。
-    client.read_for(Duration::from_millis(200)).await;
+    client.read_for(quiet_window(Duration::from_millis(200))).await;
     let mut bridge = client.bridge.take().unwrap();
     assert_eq!(exit_code_within(&mut bridge, Duration::from_secs(3)).await, Some(0));
 }
@@ -114,7 +115,7 @@ async fn a_device_that_revokes_itself_over_the_bridge_gets_the_result_a_normal_c
     assert_eq!(close.map(|(code, _)| code), Some(1000));
     assert!(service.store().authenticate(&issued.device_token).is_err(), "權杖已撤銷");
     // 再讀一次讓 client 回 close;主機服務關掉 TCP 後橋接要自己結束。
-    client.read_for(Duration::from_millis(200)).await;
+    client.read_for(quiet_window(Duration::from_millis(200))).await;
     let mut bridge = client.bridge.take().unwrap();
     assert_eq!(exit_code_within(&mut bridge, Duration::from_secs(3)).await, Some(0));
 }
@@ -168,7 +169,7 @@ async fn bridge_reports_clearly_when_the_host_service_is_not_running() {
         .stdin(std::process::Stdio::piped())
         .output();
 
-    let output = tokio::time::timeout(Duration::from_secs(10), bridge).await.expect("橋接沒有結束").unwrap();
+    let output = tokio::time::timeout(HANG_LIMIT, bridge).await.expect("橋接沒有結束").unwrap();
 
     let message = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(3), "{message}");
@@ -186,7 +187,7 @@ async fn bridge_without_a_running_service_record_reports_the_host_service_is_not
         .stdin(std::process::Stdio::piped())
         .output();
 
-    let output = tokio::time::timeout(Duration::from_secs(10), bridge).await.expect("橋接沒有結束").unwrap();
+    let output = tokio::time::timeout(HANG_LIMIT, bridge).await.expect("橋接沒有結束").unwrap();
 
     let message = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(3), "{message}");
@@ -209,7 +210,7 @@ async fn bridge_passes_every_byte_value_through_unchanged() {
 
     byte_stream.write_all(&every_byte).await.unwrap();
     let mut echoed = vec![0u8; every_byte.len()];
-    tokio::time::timeout(Duration::from_secs(10), byte_stream.read_exact(&mut echoed))
+    tokio::time::timeout(HANG_LIMIT, byte_stream.read_exact(&mut echoed))
         .await
         .expect("等回聲逾時")
         .unwrap();
@@ -224,7 +225,7 @@ async fn bridge_rejects_unknown_arguments() {
         .stdin(std::process::Stdio::piped())
         .output();
 
-    let output = tokio::time::timeout(Duration::from_secs(10), bridge).await.expect("橋接沒有結束").unwrap();
+    let output = tokio::time::timeout(HANG_LIMIT, bridge).await.expect("橋接沒有結束").unwrap();
 
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());

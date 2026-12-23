@@ -4,6 +4,7 @@
 //! 測試環境事先有一台已核准裝置(`service.device_token`);沒有已核准裝置就拒絕、限流與稽核(#257)也在這裡。
 
 use crate::support;
+use crate::support::HANG_LIMIT;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -57,7 +58,7 @@ async fn setup_with(clock: Option<Arc<AtomicU64>>) -> Env {
         },
     )
     .await;
-    let connection = tokio::time::timeout(Duration::from_secs(20), relay.wait_for_connection(1))
+    let connection = tokio::time::timeout(HANG_LIMIT, relay.wait_for_connection(1))
         .await
         .expect("主機服務讀到中繼配對金鑰並連線");
     Env {
@@ -69,9 +70,7 @@ async fn setup_with(clock: Option<Arc<AtomicU64>>) -> Env {
 }
 
 async fn from_host(connection: &FakeConnection, id: [u8; 16]) -> Vec<u8> {
-    let (from, bytes) = tokio::time::timeout(Duration::from_secs(10), connection.app_receives())
-        .await
-        .expect("等主機回應逾時");
+    let (from, bytes) = tokio::time::timeout(HANG_LIMIT, connection.app_receives()).await.expect("等主機回應逾時");
     assert_eq!(from, id);
     bytes
 }
@@ -131,7 +130,7 @@ impl Approver {
 
     async fn receive(&mut self) -> Value {
         loop {
-            let frame = tokio::time::timeout(Duration::from_secs(10), self.peer.receive())
+            let frame = tokio::time::timeout(HANG_LIMIT, self.peer.receive())
                 .await
                 .expect("等核准裝置的訊息逾時")
                 .expect("連線關閉");
@@ -839,7 +838,7 @@ fn latest_app_keys(connection: &FakeConnection) -> Vec<(String, String)> {
 }
 
 async fn wait_for_app_keys(connection: &FakeConnection, condition: impl Fn(&[(String, String)]) -> bool) -> Vec<(String, String)> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    let deadline = std::time::Instant::now() + HANG_LIMIT;
     loop {
         let keys = latest_app_keys(connection);
         if condition(&keys) {

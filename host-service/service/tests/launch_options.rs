@@ -2,6 +2,8 @@
 //! 以及 agent.start 的 model、effort 欄位(值只收主機自己清單裡的,旗標由主機產生)。
 
 use crate::support;
+#[cfg(unix)]
+use crate::support::HANG_LIMIT;
 
 #[cfg(unix)]
 use std::path::Path;
@@ -506,7 +508,7 @@ async fn antigravity_lists_share_the_heavy_read_limit() {
             .await;
     }
     for _ in 0..10 {
-        assert_eq!(client.receive_within(std::time::Duration::from_secs(30)).await["support"], "supported");
+        assert_eq!(client.receive_within(HANG_LIMIT).await["support"], "supported");
     }
 
     let (mut running, mut peak) = (0, 0);

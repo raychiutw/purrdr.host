@@ -1,6 +1,7 @@
 //! `purrdr pair` 的配對連結與 QR(raychiutw/purrdr.host#255、#332、ADR-0030、ADR-0032):主機啟用中繼時多帶 `relay_key_hash`、`host_fingerprint`、`relay_url`、`pairing_app_key` 四個選填欄位;
 //! 沒啟用時輸出與加這個功能之前逐字相同;舊 app 只取 address 與 code,照常配對。
 
+use crate::support::HANG_LIMIT;
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -218,7 +219,7 @@ fn pair_waits_until_the_running_service_has_pushed_the_pairing_key_to_the_room()
         let published = published.clone();
         std::thread::spawn(move || {
             let store = purrdr_host_service::device_store::DeviceStore::new(&directory);
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+            let deadline = std::time::Instant::now() + HANG_LIMIT;
             while std::time::Instant::now() < deadline {
                 let pairing_hashes: Vec<String> = store
                     .app_keys(SystemTime::now())
@@ -254,10 +255,10 @@ fn pair_does_not_wait_when_no_service_is_connected_to_the_relay() {
     enable_relay(state.path());
     write_identity(state.path());
 
-    let started = std::time::Instant::now();
-    run_pair(state.path());
+    let output = run_pair(state.path());
 
-    assert!(started.elapsed() < std::time::Duration::from_secs(2), "沒有連著中繼的服務不必等");
+    // 若它仍去等金鑰,等不到會印出這句提醒。
+    assert!(!output.contains("has not confirmed the pairing key"), "沒有連著中繼的服務不必等:\n{output}");
 }
 
 #[test]

@@ -2,6 +2,7 @@
 //! 斷線重連後以 snapshot 對帳。
 
 use crate::support;
+use crate::support::HANG_LIMIT;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -39,7 +40,7 @@ async fn simultaneous_agent_lists_cost_at_most_two_herdr_snapshots() {
         client.send(json!({"type": "agents.list", "request_id": "list"})).await;
     }
     for client in &mut clients {
-        let reply = client.receive_within(Duration::from_secs(5)).await;
+        let reply = client.receive_within(HANG_LIMIT).await;
         assert_eq!(reply["type"], "agents.list.result", "{reply}");
         assert_eq!(reply["agents"].as_array().map(Vec::len), Some(3), "{reply}");
     }

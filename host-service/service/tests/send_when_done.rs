@@ -3,6 +3,7 @@
 
 use crate::install_support;
 use crate::support;
+use crate::support::HANG_LIMIT;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -71,7 +72,7 @@ async fn observing_with_home(herdr: &FakeHerdr, home: &std::path::Path) -> TestH
 }
 
 async fn wait_for_pushes(backend: &FakePushBackend, count: usize) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    let deadline = tokio::time::Instant::now() + HANG_LIMIT;
     while backend.bodies().len() < count {
         assert!(tokio::time::Instant::now() < deadline, "等不到推播:{:?}", backend.bodies());
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -117,7 +118,7 @@ async fn request(client: &mut TestClient, message: Value) -> Value {
     let request_id = message["request_id"].clone();
     client.send(message).await;
     loop {
-        let reply = client.receive_within(Duration::from_secs(5)).await;
+        let reply = client.receive_within(HANG_LIMIT).await;
         if reply["request_id"] == request_id {
             return reply;
         }
@@ -127,7 +128,7 @@ async fn request(client: &mut TestClient, message: Value) -> Value {
 /// 下一個符合條件的 queue.changed 推送(略過其他訊息)。
 async fn change_where(client: &mut TestClient, condition: impl Fn(&Value) -> bool) -> Value {
     loop {
-        let message = client.receive_within(Duration::from_secs(5)).await;
+        let message = client.receive_within(HANG_LIMIT).await;
         if message["type"] == "queue.changed" && condition(&message) {
             return message;
         }

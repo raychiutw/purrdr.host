@@ -1,6 +1,7 @@
 //! prompt 與啟動先回已收到，重送不重做(raychiutw/purrdr.host#133)。從協定這一端驗證，herdr 是假的。
 
 use crate::support;
+use crate::support::HANG_LIMIT;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -245,7 +246,7 @@ async fn resend_of_a_prompt_unfinished_at_restart_is_reported_interrupted_withou
     client.send(prompt("p2", Some("key-1"))).await;
 
     assert_eq!(client.receive().await["repeated"], true);
-    let reply = client.receive_within(Duration::from_secs(2)).await;
+    let reply = client.receive_within(HANG_LIMIT).await;
     assert_eq!(reply["code"], "request_interrupted");
     assert_eq!(reply["request_id"], "p2");
     assert_eq!(forwarded_count(&herdr, "agent.prompt"), 1);

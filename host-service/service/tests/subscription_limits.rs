@@ -2,6 +2,7 @@
 //! 從協定這一端驗證：記憶體通道的 app 端停止讀取，herdr 是假的。
 
 use crate::support;
+use crate::support::HANG_LIMIT;
 
 use std::time::Duration;
 
@@ -43,7 +44,7 @@ async fn send(peer: &MemoryPeer, message: Value) {
 }
 
 async fn receive_json(peer: &mut MemoryPeer) -> Value {
-    receive_json_within(peer, Duration::from_secs(10)).await.expect("等回應逾時")
+    receive_json_within(peer, HANG_LIMIT).await.expect("等回應逾時")
 }
 
 /// 下一則文字訊息;`limit` 內沒有就回 None。
@@ -60,7 +61,7 @@ async fn receive_json_within(peer: &mut MemoryPeer, limit: Duration) -> Option<V
 async fn drain_until_ended(peer: &mut MemoryPeer) -> Vec<Value> {
     let mut received = Vec::new();
     loop {
-        let message = receive_json_within(peer, Duration::from_secs(60)).await.expect("等不到 events.ended");
+        let message = receive_json_within(peer, HANG_LIMIT).await.expect("等不到 events.ended");
         let ended = message["type"] == "events.ended";
         received.push(message);
         if ended {

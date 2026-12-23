@@ -1,6 +1,7 @@
 //! 協定不經 WebSocket、由記憶體通道打進主機服務(raychiutw/purrdr.host#118)。
 
 use crate::support;
+use crate::support::{HANG_LIMIT, quiet_window};
 
 use std::time::Duration;
 
@@ -10,10 +11,7 @@ use support::{FakeHerdr, recorded, start_service, unique_socket};
 
 async fn receive_json(peer: &mut MemoryPeer) -> Value {
     loop {
-        let frame = tokio::time::timeout(Duration::from_secs(10), peer.receive())
-            .await
-            .expect("等回應逾時")
-            .expect("連線關閉");
+        let frame = tokio::time::timeout(HANG_LIMIT, peer.receive()).await.expect("等回應逾時").expect("連線關閉");
         if let OutboundFrame::Text(text) = frame {
             return serde_json::from_str(&text).unwrap();
         }
@@ -42,7 +40,7 @@ async fn memory_channel_rejects_an_unknown_token_with_close_code() {
     let mut peer = service.service.connect_in_memory(Some("not-a-token".to_owned()));
 
     let rejected = receive_json(&mut peer).await;
-    let close = tokio::time::timeout(Duration::from_secs(10), peer.receive()).await.expect("等關閉逾時");
+    let close = tokio::time::timeout(HANG_LIMIT, peer.receive()).await.expect("等關閉逾時");
 
     assert_eq!(rejected["code"], "device_token_invalid");
     assert_eq!(
@@ -63,7 +61,7 @@ async fn a_peer_that_stops_reading_cannot_grow_the_pending_queue_without_bound()
     // 每則都會換來一則錯誤回應;peer 不讀，服務端的待送佇列滿了就該停止收。
     let mut accepted = 0;
     for _ in 0..ATTEMPTS {
-        match tokio::time::timeout(Duration::from_millis(200), peer.send_text("not json".to_owned())).await {
+        match tokio::time::timeout(quiet_window(Duration::from_millis(200)), peer.send_text("not json".to_owned())).await {
             Ok(Ok(())) => accepted += 1,
             _ => break,
         }

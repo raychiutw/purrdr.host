@@ -7,6 +7,7 @@
 //! shell 是自己程序群組的組長，所以 `foreground_process_group_id == shell_pid` 是閒置，不相等是有指令在前景。
 
 use crate::support;
+use crate::support::HANG_LIMIT;
 
 use std::time::Duration;
 
@@ -64,7 +65,7 @@ async fn activities(client: &mut TestClient) -> Vec<(String, Option<String>)> {
 }
 
 async fn wait_for_activity(client: &mut TestClient, wanted: Option<&str>) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    let deadline = tokio::time::Instant::now() + HANG_LIMIT;
     loop {
         let current = activities(client).await;
         if current.iter().all(|(_, activity)| activity.as_deref() == wanted) {
@@ -119,7 +120,7 @@ async fn panes_with_an_agent_are_not_queried_and_carry_no_shell_activity() {
     let service = start_service_with_observer(herdr.socket.clone(), None, None, options()).await;
     let mut client = connect(&service).await;
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    let deadline = tokio::time::Instant::now() + HANG_LIMIT;
     loop {
         let current = activities(&mut client).await;
         if current.iter().any(|(_, activity)| activity.is_some()) {
@@ -279,7 +280,7 @@ mod done_push {
         assert!(done_bodies(&backend).is_empty(), "指令還在跑不該推:{:?}", backend.bodies());
 
         herdr.set_reply("pane.process_info", idle());
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+        let deadline = tokio::time::Instant::now() + HANG_LIMIT;
         while done_bodies(&backend).len() < 4 {
             assert!(tokio::time::Instant::now() < deadline, "等不到 done 推播:{:?}", backend.bodies());
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -311,7 +312,7 @@ mod done_push {
 
         after_more_queries(&herdr, 4 * 6).await;
         herdr.set_reply("pane.process_info", idle());
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+        let deadline = tokio::time::Instant::now() + HANG_LIMIT;
         while done_bodies(&backend).iter().filter(|body| body["key"] == PHONE_KEY).count() < 4 {
             assert!(tokio::time::Instant::now() < deadline, "等不到 done 推播:{:?}", backend.bodies());
             tokio::time::sleep(Duration::from_millis(20)).await;
