@@ -1,6 +1,7 @@
 //! 異常結束要留下證據(raychiutw/purrdr.host#109):未正常關閉的偵測、關閉原因紀錄、`purrdr status` 顯示。
 
 use crate::install_support;
+use crate::support::HANG_LIMIT;
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -217,20 +218,28 @@ fn a_signal_is_a_clean_shutdown_with_exit_code_zero() {
 
 #[test]
 fn exiting_does_not_wait_for_a_stuck_blocking_task() {
-    let started = std::time::Instant::now();
+    // 模擬卡住的 herdr CLI／HTTP push:blocking 工作到測試放行前都不會結束。
+    let (release, blocked) = std::sync::mpsc::channel::<()>();
+    let (returned, value) = std::sync::mpsc::channel();
+    let service = std::thread::spawn(move || {
+        let output = shutdown::run_with_grace(
+            async {
+                let (running, started) = tokio::sync::oneshot::channel();
+                tokio::task::spawn_blocking(move || {
+                    let _ = running.send(());
+                    let _ = blocked.recv();
+                });
+                started.await.unwrap();
+                7
+            },
+            std::time::Duration::from_millis(300),
+        );
+        returned.send(output).unwrap();
+    });
 
-    let value = shutdown::run_with_grace(
-        async {
-            // 模擬卡住的 herdr CLI／HTTP push:blocking 執行緒不會自己結束。
-            tokio::task::spawn_blocking(|| std::thread::sleep(std::time::Duration::from_secs(30)));
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            7
-        },
-        std::time::Duration::from_millis(300),
-    );
-
-    assert_eq!(value, 7);
-    assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+    assert_eq!(value.recv_timeout(HANG_LIMIT), Ok(7), "退出在等卡住的 blocking 工作");
+    release.send(()).ok();
+    service.join().unwrap();
 }
 
 #[test]
@@ -320,7 +329,7 @@ mod real_process {
     }
 
     fn wait_until(what: &str, condition: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(120);
+        let deadline = Instant::now() + HANG_LIMIT;
         while !condition() {
             assert!(Instant::now() < deadline, "等不到：{what}");
             std::thread::sleep(Duration::from_millis(50));
@@ -375,7 +384,7 @@ mod panic_log {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(120);
+        let deadline = Instant::now() + HANG_LIMIT;
         while !log_text(&state.0).contains("panic:") {
             assert!(Instant::now() < deadline, "log 裡等不到 panic:\n{}", log_text(&state.0));
             std::thread::sleep(Duration::from_millis(50));
