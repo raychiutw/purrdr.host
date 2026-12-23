@@ -25,8 +25,8 @@ if [ -n "$arch" ]; then
 fi
 
 if [ "$arch" = arm64 ] && [ "$(uname -m)" != arm64 ]; then
-  # 版號後面不能再接數字:beta.10 不可以把 beta.104 當成自己。
-  pattern="purrdr-host-service/${version//./\\.}([^0-9]|\$)"
+  # 版號要到此為止:beta.10 不可以把 beta.104 當成自己,0.30.0 不可以把 0.30.0-beta.10 當成自己。
+  pattern="purrdr-host-service/${version//./\\.}([^0-9.-]|\$)"
   LC_ALL=C grep -aqE "$pattern" "$binary" || fail "執行檔裡沒有版號 $version"
   echo "$target:$arch,編進去的版號是 $version(這台機器不能執行,沒有跑 --version)"
 else
