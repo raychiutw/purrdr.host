@@ -10,9 +10,10 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 use crate::agent_source::{AgentSource, ReadRequest, Reading, SourceChange, SourceFailure, SourceSession, Unavailable};
+use crate::connection::sendable_status;
 use crate::herdr_source::HerdrSource;
 use crate::pane_terminal::is_valid_target;
-use crate::protocol::{Agent, AgentCapability, AgentSourceState, AgentSourceStatus, AgentStatus, AgentsListResult};
+use crate::protocol::{Agent, AgentCapability, AgentSourceState, AgentSourceStatus, AgentsListResult};
 use crate::text_format::hex;
 use crate::transcript::TranscriptFailure;
 
@@ -191,11 +192,7 @@ impl ConnectionSessions {
                     workspace_id: String::new(),
                     tab_id: String::new(),
                     agent: session.agent.clone(),
-                    status: match session.status {
-                        AgentStatus::Unrecognized => AgentStatus::Unknown,
-                        _ if !is_available => AgentStatus::Unknown,
-                        status => status,
-                    },
+                    status: sendable_status(is_available.then_some(session.status)),
                     title: session.title.clone(),
                     title_is_default: Some(session.title.is_none()),
                     session_title: session.title.clone(),

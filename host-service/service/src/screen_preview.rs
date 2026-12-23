@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::agent_kind::{AgentKind, PreviewRules, ScreenReadProfile};
+use crate::claude_composer;
 use crate::claude_transcript::strip_ansi;
 use crate::connection::{error, herdr_error};
 use crate::conversation;
@@ -80,10 +81,16 @@ enum Extraction {
 }
 
 fn extract_preview(rules: &PreviewRules, screen: &str) -> Extraction {
-    let lines: Vec<String> = screen.split('\n').map(clean).collect();
-    let lines = drop_bottom_chrome(rules, lines);
-    let anchor = anchor_index(&lines);
-    if anchor == lines.len() && lines.iter().any(|line| !line.is_empty()) {
+    // 輸入框以原始行辨識、整塊(含下面的頁尾與背景 agents 窗格)排除後才清理:上緣可能帶著對話名稱。
+    let mut raw: Vec<String> = screen.split('\n').map(unescaped).collect();
+    let input_box = claude_composer::rows(&raw);
+    if let Some((top, _)) = input_box {
+        raw.truncate(top);
+    }
+    let lines: Vec<String> = raw.iter().map(|line| clean(line)).collect();
+    let lines = drop_bottom_chrome(rules, &raw, lines);
+    let anchor = anchor_index(&lines, input_box.is_some());
+    if input_box.is_none() && anchor == lines.len() && lines.iter().any(|line| !line.is_empty()) {
         // 沒有 spinner、狀態行或輸入框:不知道散文在哪裡結束,不猜。
         return Extraction::Unknown;
     }
@@ -153,15 +160,25 @@ fn is_ignored_in_comparison(character: char) -> bool {
 
 const BORDERS: &str = "│┃|╭╮╰╯─┌┐└┘├┤ \t";
 
-/// 去 `\r` 與跳脫序列;只修剪兩端框線,內部 `│┃` 換成 `|`。
-fn clean(raw: &str) -> String {
-    let stripped = strip_ansi(&raw.replace('\r', ""));
-    let trimmed = stripped.trim_matches(|character: char| BORDERS.contains(character));
+/// 看起來是空白的字元(含 NBSP、零寬空白、NUL)。
+fn is_blank(character: char) -> bool {
+    character.is_whitespace() || matches!(character, '\0' | '\u{200B}' | '\u{FEFF}')
+}
+
+/// 去 `\r`、跳脫序列與尾端空白;框線與左側縮排原樣保留(認輸入框要靠縮排)。
+fn unescaped(line: &str) -> String {
+    strip_ansi(&line.replace('\r', "")).trim_end_matches(is_blank).to_owned()
+}
+
+/// 只修剪兩端框線與空白,內部 `│┃` 換成 `|`。
+fn clean(line: &str) -> String {
+    let trimmed = line.trim_matches(|character: char| is_blank(character) || BORDERS.contains(character));
     trimmed.replace(['│', '┃'], "|")
 }
 
 /// Codex 的「Queued follow-up inputs」面板到結尾、含「← for agents」的輸入框頁尾以下全部不要。
-fn drop_bottom_chrome(rules: &PreviewRules, mut lines: Vec<String>) -> Vec<String> {
+/// `raw` 是清理前的同一批行(框線要看原始行)。
+fn drop_bottom_chrome(rules: &PreviewRules, raw: &[String], mut lines: Vec<String>) -> Vec<String> {
     if let Some(marker) = rules.queued_panel_marker
         && let Some(queued) = lines.iter().position(|line| line.contains(marker))
     {
@@ -171,15 +188,19 @@ fn drop_bottom_chrome(rules: &PreviewRules, mut lines: Vec<String>) -> Vec<Strin
     if let Some(marker) = rules.footer_marker
         && let Some(footer) = lines.iter().rposition(|line| line.contains(marker))
     {
-        // 頁尾屬於輸入框:從輸入框上緣(往上最近的分隔線)起都不要。
-        let top = lines[..footer].iter().rposition(|line| is_separator(line)).unwrap_or(footer);
+        // 頁尾屬於輸入框:有上緣分隔線(緊接著輸入列)時從那裡起都不要;散文裡的水平線不算。
+        let top = (0..footer)
+            .rev()
+            .find(|&index| claude_composer::is_rule(&raw[index]) && raw[index + 1].starts_with(['›', '❯']))
+            .unwrap_or(footer);
         lines.truncate(top);
     }
     lines
 }
 
 /// 依序找最後一個:spinner 行、狀態行、不含 `…` 的類 spinner 行、以 `❯`／`›` 開頭的輸入框;都沒有時是畫面結尾。
-fn anchor_index(lines: &[String]) -> usize {
+/// 輸入框已經排除時(`boxed`),剩下的 `❯` 是更早送出的 prompt,不當錨點。
+fn anchor_index(lines: &[String], boxed: bool) -> usize {
     if let Some(index) = lines.iter().rposition(|line| is_spinner_like(line) && line.contains('…')) {
         return index;
     }
@@ -189,7 +210,7 @@ fn anchor_index(lines: &[String]) -> usize {
     if let Some(index) = lines.iter().rposition(|line| is_spinner_like(line)) {
         return index;
     }
-    if let Some(index) = lines.iter().rposition(|line| line.starts_with('❯') || line.starts_with('›')) {
+    if !boxed && let Some(index) = lines.iter().rposition(|line| line.starts_with('❯') || line.starts_with('›')) {
         return index;
     }
     lines.len()
@@ -324,7 +345,7 @@ pub fn suggestion(agent: Option<AgentKind>, ansi_screen: &str) -> ScreenReading 
     };
     let Some(bottom) = lines[index + 1..]
         .iter()
-        .position(|line| line.as_ref().is_some_and(|cells| is_input_border(cells)))
+        .position(|line| line.as_ref().is_some_and(|cells| claude_composer::is_rule(visible(cells).trim())))
         .map(|offset| index + 1 + offset)
     else {
         return reading(ScreenReadingState::Unknown);
@@ -372,13 +393,6 @@ fn is_bare_tag(text: &str) -> bool {
 
 fn visible(cells: &[Cell]) -> String {
     cells.iter().map(|cell| cell.character).collect()
-}
-
-/// 輸入框的上下緣:整行(去掉兩端空白)只有 `─`。
-fn is_input_border(cells: &[Cell]) -> bool {
-    let text = visible(cells);
-    let text = text.trim();
-    !text.is_empty() && text.chars().all(|character| character == '─')
 }
 
 /// 一行的可見字元與 dim 狀態(每行從非 dim 開始);有認不得的(不完整的)跳脫序列回 `None`。

@@ -9,14 +9,14 @@ use futures_util::{FutureExt, StreamExt};
 use crate::agent_kind::AgentKind;
 use crate::agent_observer::ObserverOptions;
 use crate::agent_source::{AgentSource, ReadAt, ReadRequest, Reading, SourceChange, SourceFailure, SourceSession, Unavailable};
-use crate::connection::agents_list_result;
+use crate::connection::{agents_list_result, sendable_status};
 use crate::conversation::{self, ConversationSource};
 use crate::follow;
 use crate::herdr_client::{HerdrClient, HerdrFailure};
 use crate::herdr_socket::HerdrSocket;
 use crate::herdr_state::{HerdrState, StateEvent, TrackOptions};
 use crate::http::blocking;
-use crate::protocol::{Agent, AgentCapability, AgentStatus, AgentsListResult};
+use crate::protocol::{Agent, AgentCapability, AgentsListResult};
 use crate::transcript::{self, AgentSessionInfo, TranscriptEnvironment, TranscriptFailure};
 use crate::work_signal::WorkSignal;
 
@@ -72,7 +72,7 @@ impl HerdrSource {
                 let session = self.sessions().await?.into_iter().find(|session| session.key == pane_id);
                 Some(match session {
                     Some(session) => SourceChange::Changed(Box::new(SourceSession {
-                        status: known_status(status),
+                        status: sendable_status(Some(status)),
                         ..session
                     })),
                     None => SourceChange::Removed { key: pane_id },
@@ -81,13 +81,6 @@ impl HerdrSource {
             StateEvent::PanesResized { .. } => None,
             StateEvent::Lost => Some(SourceChange::Unavailable(Unavailable::NotRunning)),
         }
-    }
-}
-
-fn known_status(status: AgentStatus) -> AgentStatus {
-    match status {
-        AgentStatus::Unrecognized => AgentStatus::Unknown,
-        status => status,
     }
 }
 
@@ -101,7 +94,7 @@ fn source_session(agent: Agent) -> SourceSession {
         capabilities: conversation.iter().map(|_| AgentCapability::Read).collect(),
         conversation,
         agent: agent.agent,
-        status: known_status(agent.status),
+        status: agent.status,
         title: agent.title,
         cwd: agent.cwd,
         session: agent.session,
