@@ -1,6 +1,7 @@
 //! `update`、`update --check`、`version` 指令(raychiutw/purrdr.host#6):暫存家目錄加本機假 Release 伺服器，不改系統。
 
 use crate::install_support;
+use crate::support::HANG_LIMIT;
 
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::{PoisonError, RwLock};
@@ -250,7 +251,7 @@ fn running_service_tells_the_updater_its_version() {
             .stderr(Stdio::null()),
     );
     let marker_file = state.0.join("running.json");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let deadline = std::time::Instant::now() + HANG_LIMIT;
     while !marker_file.is_file() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
