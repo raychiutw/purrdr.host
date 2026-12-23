@@ -27,7 +27,6 @@ const CLAUDE_PROJECT_FOLDER: &str = "-Users-demo-Projects-garden-journal";
 const MEGABYTE: u64 = 1 << 20;
 /// 合成檔的最小大小(issue 的檔案是 63 MB、26,081 行)。
 const LARGE_FILE_BYTES: u64 = 66 * MEGABYTE;
-/// 每個請求的期限。
 /// 檔尾兩行工具輸出各自的大小。
 const HUGE_LINE_BYTES: usize = 3 * MEGABYTE as usize;
 
