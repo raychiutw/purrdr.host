@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::herdr_client::HerdrClient;
+use crate::herdr_snapshot::HerdrSnapshot;
+use crate::protocol::AgentStatus;
 
 /// herdr 查 Pane 前景程序的方法名稱。
 const PROCESS_INFO_METHOD: &str = "pane.process_info";
@@ -71,9 +73,9 @@ impl ShellActivity {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner).panes.clear();
     }
 
-    /// 依 `snapshot`(`session.snapshot` 的 `result`)對每個 shell Pane 查一次前景程序並更新結果;
+    /// 依 `snapshot` 對每個 shell Pane 查一次前景程序並更新結果;
     /// 回傳這一輪回到 shell 的、忙了夠久的指令。沒有 shell Pane 時不送任何請求。
-    pub(crate) async fn check(&self, herdr: &HerdrClient, snapshot: &Value, now: Instant) -> Vec<FinishedCommand> {
+    pub(crate) async fn check(&self, herdr: &HerdrClient, snapshot: &HerdrSnapshot, now: Instant) -> Vec<FinishedCommand> {
         let panes = shell_panes(snapshot);
         let chosen = self.choose(&panes);
         let mut finished = Vec::new();
@@ -147,13 +149,12 @@ impl ShellActivity {
 }
 
 /// snapshot 裡沒有 Agent 的 Pane(純終端機)。herdr 對這種 Pane 省略 `agent`、`agent_status` 為 `unknown`。
-fn shell_panes(snapshot: &Value) -> BTreeSet<String> {
-    snapshot["snapshot"]["panes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|pane| pane["agent"].as_str().is_none_or(str::is_empty) && pane["agent_status"].as_str().is_none_or(|status| status == "unknown"))
-        .filter_map(|pane| pane["pane_id"].as_str().map(str::to_owned))
+fn shell_panes(snapshot: &HerdrSnapshot) -> BTreeSet<String> {
+    snapshot
+        .panes
+        .iter()
+        .filter(|pane| pane.agent.as_deref().is_none_or(str::is_empty) && matches!(pane.agent_status, None | Some(AgentStatus::Unknown)))
+        .filter_map(|pane| pane.pane_id.clone())
         .collect()
 }
 

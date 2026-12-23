@@ -30,7 +30,7 @@ use crate::state_directory::resolve_state_directory;
 /// 命令列上的金鑰、設定碼與已移除的舊參數一律拒絕;訊息不含那個值(它可能就是金鑰)。
 const SETUP_CODE_ARGUMENT_REFUSED: &str = "this option is not accepted: run `purrdr relay set` and paste the setup code from the app (a code or key on the command line shows in the process list and the shell history)";
 
-const USAGE: &str = "usage: purrdr pair [--read-only] [--address <https address>] [--wait] | devices | revoke <device id> | relay set|remove|status | bypass-permissions allow|deny | file-roots list|add <path>|remove <path>  [--state-dir <dir>]";
+const USAGE: &str = "usage: purrdr pair [--read-only] [--address <https address>] [--wait] | devices | revoke <device id> | relay set|remove|status | orca connect|status|disconnect | bypass-permissions allow|deny | file-roots list|add <path>|remove <path>  [--state-dir <dir>]";
 
 #[derive(Default)]
 struct Options {
@@ -90,6 +90,9 @@ pub fn run_with_input(
     input: &mut dyn std::io::BufRead,
 ) -> Result<String, String> {
     let (command, rest) = arguments.split_first().ok_or(USAGE)?;
+    if command == "orca" {
+        crate::orca::command::check(rest)?;
+    }
     let options = Options::parse(rest)?;
     let state_directory = options
         .state_directory
@@ -122,6 +125,7 @@ pub fn run_with_input(
             revoke(&state_directory, &options.positionals[0], now)
         }
         "relay" => relay(&state_directory, &options, now, input),
+        "orca" => crate::orca::command::run(&state_directory, &options.positionals[0], now, input),
         "file-roots" => {
             if options.read_only || options.wait || options.address.is_some() {
                 return Err(USAGE.to_owned());

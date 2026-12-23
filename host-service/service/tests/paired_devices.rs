@@ -45,7 +45,6 @@ async fn devices_list_reports_paired_devices_and_marks_the_requesting_one() {
         listed_tablet["paired_at"].as_str().unwrap().ends_with('Z'),
         "paired_at 是 RFC 3339 UTC:{listed_tablet}"
     );
-    assert!(listed_tablet.get("last_connected_at").is_none(), "spec 沒要求最後連線時間：{listed_tablet}");
     assert_eq!(reply["devices"].as_array().unwrap().len(), 2, "預先配對的裝置也列出:{reply}");
     let others: Vec<&Value> = reply["devices"]
         .as_array()

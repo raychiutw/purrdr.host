@@ -201,6 +201,10 @@ impl Pairing {
         self.device_name()
     }
 
+    pub(crate) fn push_device_id(&self) -> Option<String> {
+        self.device_name().strip_prefix("push-").map(str::to_owned)
+    }
+
     fn device_name(&self) -> String {
         self.directory.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
     }

@@ -6,9 +6,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use serde_json::{Value, json};
-
 use crate::agent_kind::AgentKind;
+use crate::herdr_snapshot::{HerdrPane, HerdrSession, HerdrSnapshot};
 
 /// 標題裡的 thread ID 至少要有這麼長(`8-4-4-4-` 加第五組的前 5 個字元)才拿來比對;更短的前綴太容易撞到別的 thread。
 pub(crate) const MINIMUM_PREFIX: usize = 29;
@@ -61,46 +60,39 @@ pub(crate) fn mentions_thread(title: Option<&str>) -> bool {
 }
 
 /// 這份快照需不需要 daemon 的已載入清單:有 Codex 的 Pane 或 Agent 標題裡帶 thread ID。
-pub(crate) fn needs_loaded_threads(snapshot: &Value) -> bool {
-    codex_entries(snapshot).any(|entry| mentions_thread(entry["terminal_title"].as_str()))
+pub(crate) fn needs_loaded_threads(snapshot: &HerdrSnapshot) -> bool {
+    codex_entries(snapshot).any(|entry| mentions_thread(entry.terminal_title.as_deref()))
 }
 
 /// 以 daemon 已載入的 thread 更正快照裡 Codex 的 `agent_session`(`agents` 與 `panes` 兩處;ADR-0028):
 /// - 標題恰好對到一個 thread:`agent_session` 改成它(herdr 在共用 daemon 下會報成別的 Pane 的 thread)。
 /// - 標題有 ID 但歧義:拿掉 `agent_session`(未綁定,寧可不對應也不認錯)。
 /// - 沒有證據:不動(以 `--no-daemon` 跑的 Pane 由 TUI 自己跑 hook,herdr 的值是對的)。
-pub(crate) fn correct(snapshot: &mut Value, loaded: &[String]) {
+pub(crate) fn correct(snapshot: &mut HerdrSnapshot, loaded: &[String]) {
     // 先看每個 Pane 對到哪個 thread;同一個 thread 被不只一個 Pane 宣稱(其中一個的標題是舊的或被抄走)時,
     // 兩邊都視為歧義:不能讓兩個 Pane 同時顯示同一段對話。
     let mut claims: HashMap<String, HashSet<String>> = HashMap::new();
     for entry in codex_entries(snapshot) {
-        if let Resolution::Bound(thread) = resolution(entry["terminal_title"].as_str(), loaded) {
-            claims
-                .entry(thread)
-                .or_default()
-                .insert(entry["pane_id"].as_str().unwrap_or_default().to_owned());
+        if let Resolution::Bound(thread) = resolution(entry.terminal_title.as_deref(), loaded) {
+            claims.entry(thread).or_default().insert(entry.pane_id.clone().unwrap_or_default());
         }
     }
-    for key in ["agents", "panes"] {
-        let Some(entries) = snapshot["snapshot"][key].as_array_mut() else {
-            continue;
+    for entry in snapshot.agents.iter_mut().chain(&mut snapshot.panes).filter(|entry| is_codex(entry)) {
+        let resolved = match resolution(entry.terminal_title.as_deref(), loaded) {
+            Resolution::Bound(thread) if claims.get(&thread).is_some_and(|panes| panes.len() > 1) => Resolution::Ambiguous,
+            other => other,
         };
-        for entry in entries.iter_mut().filter(|entry| is_codex(entry)) {
-            let resolved = match resolution(entry["terminal_title"].as_str(), loaded) {
-                Resolution::Bound(thread) if claims.get(&thread).is_some_and(|panes| panes.len() > 1) => Resolution::Ambiguous,
-                other => other,
-            };
-            match resolved {
-                Resolution::Bound(thread) => {
-                    entry["agent_session"] = json!({"source": SOURCE, "agent": entry["agent"], "kind": "id", "value": thread});
-                }
-                Resolution::Ambiguous => {
-                    if let Some(entry) = entry.as_object_mut() {
-                        entry.remove("agent_session");
-                    }
-                }
-                Resolution::Unknown => {}
+        match resolved {
+            Resolution::Bound(thread) => {
+                entry.session = Some(HerdrSession {
+                    source: Some(SOURCE.to_owned()),
+                    agent: entry.agent.clone(),
+                    kind: "id".to_owned(),
+                    value: Some(thread),
+                });
             }
+            Resolution::Ambiguous => entry.session = None,
+            Resolution::Unknown => {}
         }
     }
 }
@@ -108,16 +100,12 @@ pub(crate) fn correct(snapshot: &mut Value, loaded: &[String]) {
 /// 更正過的 `agent_session` 的 `source`(不是 herdr 回報的)。
 const SOURCE: &str = "purrdr:pane-title";
 
-fn is_codex(entry: &Value) -> bool {
-    entry["agent"].as_str().and_then(AgentKind::from_herdr) == Some(AgentKind::Codex)
+fn is_codex(entry: &HerdrPane) -> bool {
+    entry.agent.as_deref().and_then(AgentKind::from_herdr) == Some(AgentKind::Codex)
 }
 
-fn codex_entries(snapshot: &Value) -> impl Iterator<Item = &Value> {
-    ["agents", "panes"]
-        .into_iter()
-        .filter_map(|key| snapshot["snapshot"][key].as_array())
-        .flatten()
-        .filter(|entry| is_codex(entry))
+fn codex_entries(snapshot: &HerdrSnapshot) -> impl Iterator<Item = &HerdrPane> {
+    snapshot.agents.iter().chain(&snapshot.panes).filter(|entry| is_codex(entry))
 }
 
 /// 標題裡所有「像 thread ID 的開頭」(小寫):`8-4-4-4-` 之後接至少 5 個十六進位字元(到 12 個為止)。

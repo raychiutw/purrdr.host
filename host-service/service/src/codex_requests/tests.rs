@@ -4,7 +4,6 @@
 use serde_json::json;
 
 use super::*;
-use crate::protocol::QuestionAnswerItem;
 
 fn target() -> Target {
     Target {
@@ -54,27 +53,6 @@ fn question(is_other: bool, is_secret: bool) -> Seed {
     seeded(USER_INPUT, params, &HashMap::new()).unwrap()
 }
 
-fn typed(text: &str) -> QuestionAnswer {
-    QuestionAnswer {
-        request_id: "r".to_owned(),
-        agent_request_id: "a".to_owned(),
-        action: QuestionAction::Answer,
-        answers: vec![QuestionAnswerItem {
-            selected: None,
-            text: Some(text.to_owned()),
-        }],
-        note: None,
-    }
-}
-
-#[test]
-fn custom_text_is_only_accepted_when_codex_allows_it() {
-    assert!(reply(&question(false, false).content, &typed("其他")).is_err());
-
-    let accepted = reply(&question(true, false).content, &typed("其他")).unwrap();
-    assert_eq!(accepted.output, json!({"result": {"answers": {"q": {"answers": ["其他"]}}}}));
-}
-
 #[test]
 fn secret_questions_are_terminal_only() {
     assert_eq!(question(false, true).question.unwrap().terminal_only, Some(true));
@@ -97,4 +75,43 @@ fn a_question_with_options_and_no_custom_answer_tells_the_app() {
     assert_eq!(shown_allow_other(json!({"id": "q", "question": "Which?", "options": options})), Some(false));
     // 純文字題(沒有選項)不送,即使 isOther 為 false。
     assert_eq!(shown_allow_other(base(json!(false), json!([]))), None);
+}
+
+#[test]
+fn only_a_codex_agent_with_a_pane_and_a_session_id_is_joined() {
+    let codex = tempfile::tempdir().unwrap();
+    let day = codex.path().join("sessions/2026/12/05");
+    std::fs::create_dir_all(&day).unwrap();
+    std::fs::write(
+        day.join("rollout-2026-12-05T00-00-00-s1.jsonl"),
+        json!({"type": "session_meta", "payload": {"id": "t1", "cwd": "/w"}}).to_string() + "\n",
+    )
+    .unwrap();
+    let environment = transcript::TranscriptEnvironment {
+        codex_home: Some(codex.path().to_owned()),
+        ..transcript::TranscriptEnvironment::default()
+    };
+    let complete =
+        json!({"pane_id": "w1:p1", "agent": "codex", "cwd": "/w", "agent_session": {"source": "herdr:codex", "agent": "codex", "kind": "id", "value": "s1"}});
+    for (missing, joined) in [
+        ("", true),
+        ("/cwd", true),
+        ("/agent_session/source", true),
+        ("/agent_session/agent", true),
+        ("/agent_session/kind", true),
+        ("/agent_session/value", false),
+        ("/agent", false),
+        ("/pane_id", false),
+    ] {
+        let mut agent = complete.clone();
+        if let Some((parent, key)) = missing.rsplit_once('/') {
+            agent.pointer_mut(parent).unwrap().as_object_mut().unwrap().remove(key).unwrap();
+        }
+        let snapshot = json!({"snapshot": {"agents": [agent]}});
+        assert_eq!(
+            targets(&environment, &HerdrSnapshot::parse(&snapshot)).len(),
+            usize::from(joined),
+            "缺 {missing}"
+        );
+    }
 }

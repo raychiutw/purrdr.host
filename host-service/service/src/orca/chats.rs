@@ -1,0 +1,409 @@
+use std::collections::{HashMap, HashSet};
+
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use super::link::OrcaFeatures;
+use super::prompts::TerminalPrompt;
+use crate::agent_kind::AgentKind;
+use crate::agent_source::{SourceRequest, SourceSession};
+use crate::protocol::{AgentCapability, AgentSession, AgentStatus, TranscriptStreamEnd};
+use crate::text_format::hex;
+
+const BOT_GROUP_PREFIX: &str = "bot-group-";
+const PANE_KEY_PREFIX: &str = "structured-agent-session-";
+const WORKTREE_SEPARATOR: &str = "::";
+const WORKSPACE_INSTANCE_SEPARATOR: &str = "::workspace:";
+const LOCAL_HOST: &str = "local";
+const MAXIMUM_PANE_ID_LENGTH: usize = 64;
+const TERMINAL_KEY: &str = "terminal";
+const READABLE_AGENTS: [&str; 8] = ["claude", "openclaude", "codex", "grok", "omp", "opencode", "opencode2", "zcode"];
+
+#[derive(Debug, Clone, PartialEq)]
+struct Row {
+    key: String,
+    session_id: String,
+    agent: Option<String>,
+    title: Option<String>,
+    cwd: Option<String>,
+}
+
+#[derive(Debug)]
+struct Terminal {
+    pane_key: String,
+    kind: Option<AgentKind>,
+    session: SourceSession,
+    is_named_once: bool,
+    transcript: Option<Transcript>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Transcript {
+    pub agent: String,
+    pub session_id: String,
+    pub path: Option<String>,
+}
+
+#[derive(Debug)]
+pub(super) struct Chats {
+    features: OrcaFeatures,
+    rows: Vec<Row>,
+    terminals: Vec<Terminal>,
+    summaries: HashMap<String, Value>,
+    requests: HashMap<String, Vec<SourceRequest>>,
+    prompts: HashMap<String, TerminalPrompt>,
+}
+
+impl Chats {
+    pub fn new(features: OrcaFeatures) -> Self {
+        Chats {
+            features,
+            rows: Vec::new(),
+            terminals: Vec::new(),
+            summaries: HashMap::new(),
+            requests: HashMap::new(),
+            prompts: HashMap::new(),
+        }
+    }
+
+    pub fn stop_answering(&mut self) {
+        self.features.answers = false;
+        self.requests.clear();
+    }
+
+    pub fn asking(&mut self) -> Vec<String> {
+        let blocked = |row: &&Row| status(self.summaries.get(&row.session_id)) == AgentStatus::Blocked;
+        let asking = self.rows.iter().filter(|_| self.features.answers).filter(blocked);
+        let asking: Vec<String> = asking.map(|row| row.session_id.clone()).collect();
+        self.requests.retain(|session_id, _| asking.contains(session_id));
+        asking
+    }
+
+    /// `None` 是這次沒讀到,留著先前讀到的。
+    pub fn set_requests(&mut self, session_id: String, requests: Option<Vec<SourceRequest>>) {
+        match requests {
+            Some(requests) => _ = self.requests.insert(session_id, requests),
+            None => _ = self.requests.entry(session_id).or_default(),
+        }
+    }
+
+    pub fn asking_terminals(&mut self) -> Vec<(String, AgentKind)> {
+        let blocked = self.terminals.iter().filter(|terminal| terminal.session.status == AgentStatus::Blocked);
+        let answerable = blocked.filter_map(|terminal| Some((terminal.pane_key.clone(), terminal.kind.filter(|kind| kind.screen_answers().is_some())?)));
+        let asking: Vec<(String, AgentKind)> = answerable.collect();
+        self.prompts.retain(|pane_key, _| asking.iter().any(|(known, _)| known == pane_key));
+        asking
+    }
+
+    pub fn set_prompt(&mut self, pane_key: String, prompt: TerminalPrompt) {
+        self.prompts.insert(pane_key, prompt);
+    }
+
+    pub fn set_rows(&mut self, list: &Value) -> bool {
+        let Some(agents) = list["agents"].as_array() else { return false };
+        let mut rows: Vec<Row> = Vec::new();
+        for row in agents.iter().filter_map(Row::read) {
+            if rows.iter().all(|known| known.key != row.key) {
+                rows.push(row);
+            }
+        }
+        self.rows = rows;
+        let mut terminals: Vec<Terminal> = Vec::new();
+        for terminal in agents.iter().filter_map(|row| Terminal::read(row, self.features)) {
+            if terminals.iter().all(|known| known.pane_key != terminal.pane_key) {
+                terminals.push(terminal);
+            }
+        }
+        for terminal in &mut terminals {
+            let known = self.terminals.iter().find(|known| known.pane_key == terminal.pane_key);
+            let known = known.filter(|known| known.session.conversation == terminal.session.conversation);
+            let id = terminal.session.conversation.as_deref();
+            let named = agents.iter().filter(|row| id.is_some() && row["orcaSessionId"].as_str() == id).count();
+            terminal.is_named_once = named == 1 && self.rows.iter().all(|row| Some(row.session_id.as_str()) != id);
+            terminal.transcript = known.filter(|_| terminal.is_named_once).and_then(|known| known.transcript.clone());
+        }
+        self.terminals = terminals;
+        true
+    }
+
+    pub fn apply(&mut self, event: &Value) -> bool {
+        match event["type"].as_str() {
+            Some("snapshot") => {
+                self.summaries.clear();
+                for session in event["sessions"].as_array().into_iter().flatten() {
+                    self.set_summary(session);
+                }
+                true
+            }
+            Some("status") => self.set_summary(&event["session"]),
+            Some("removed") => {
+                for id in event["sessionIds"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    self.summaries.remove(id);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn set_summary(&mut self, summary: &Value) -> bool {
+        let Some(id) = summary["sessionId"].as_str() else { return false };
+        let previous = self.summaries.insert(id.to_owned(), summary.clone());
+        let is_listed = self.rows.iter().any(|row| row.session_id == id);
+        previous.is_none_or(|previous| {
+            previous["conversationName"] != summary["conversationName"] || (!is_listed && status(Some(&previous)) != status(Some(summary)))
+        })
+    }
+
+    pub fn awaiting_answer(&self) -> HashSet<String> {
+        let awaiting = self.summaries.iter().filter(|(_, summary)| summary["awaitsAnswer"] == true);
+        awaiting.map(|(id, _)| id.clone()).collect()
+    }
+
+    pub fn sessions(&self) -> Vec<SourceSession> {
+        self.rows
+            .iter()
+            .map(|row| {
+                let requests = self.requests.get(&row.session_id);
+                row.session(self.summaries.get(&row.session_id), requests, self.features)
+            })
+            .chain(self.terminals.iter().map(|terminal| terminal.shown(self.prompts.get(&terminal.pane_key))))
+            .collect()
+    }
+
+    pub fn has_named_terminals(&self) -> bool {
+        self.terminals.iter().any(|terminal| terminal.is_named_once)
+    }
+
+    pub fn readable_terminals(&self) -> Vec<(String, String)> {
+        let readable = self.terminals.iter().filter(|terminal| terminal.transcript.is_some());
+        readable
+            .filter_map(|terminal| Some((terminal.session.key.clone(), terminal.session.conversation.clone()?)))
+            .collect()
+    }
+
+    pub fn set_tabs(&mut self, list: &Value) {
+        let snapshots = list["snapshots"].as_array().into_iter().flatten();
+        let tabs = snapshots.flat_map(|snapshot| snapshot["tabs"].as_array().into_iter().flatten());
+        let statuses: Vec<&Value> = tabs.filter(|tab| tab["type"] == "terminal").map(|tab| &tab["agentStatus"]).collect();
+        for terminal in &mut self.terminals {
+            let id = terminal.session.conversation.as_deref().filter(|_| terminal.is_named_once);
+            let mut named = statuses.iter().filter(|status| id.is_some() && status["orcaSessionId"].as_str() == id);
+            let only = named
+                .next()
+                .filter(|status| named.next().is_none() && status["paneKey"] == terminal.pane_key.as_str());
+            terminal.transcript = only.and_then(|status| Transcript::read(status, terminal.session.agent.as_deref()));
+        }
+    }
+
+    pub fn transcript(&self, key: &str, conversation: &str) -> Result<Transcript, TranscriptStreamEnd> {
+        let terminal = self.terminals.iter().find(|terminal| terminal.session.key == key);
+        let terminal = terminal.ok_or(TranscriptStreamEnd::Absent)?;
+        if terminal.session.conversation.as_deref() != Some(conversation) {
+            return Err(TranscriptStreamEnd::Replaced);
+        }
+        terminal.transcript.clone().ok_or(TranscriptStreamEnd::Unreadable)
+    }
+
+    pub fn pane_key(&self, key: &str) -> Option<&str> {
+        let terminal = self.terminals.iter().find(|terminal| terminal.session.key == key)?;
+        Some(&terminal.pane_key)
+    }
+
+    pub fn terminal_agent(&self, key: &str) -> Option<AgentKind> {
+        self.terminals.iter().find(|terminal| terminal.session.key == key)?.kind
+    }
+}
+
+impl Row {
+    fn read(row: &Value) -> Option<Row> {
+        if row["kind"] != "chat" {
+            return None;
+        }
+        let (session_id, _) = row["paneKey"].as_str()?.strip_prefix(PANE_KEY_PREFIX)?.rsplit_once(':')?;
+        Some(Row {
+            key: chat_key(text(row, "orcaSessionId")?),
+            session_id: session_id.to_owned(),
+            agent: text(row, "agent"),
+            title: text(row, "title"),
+            cwd: cwd(row),
+        })
+    }
+
+    fn capabilities(&self, requests: Option<&Vec<SourceRequest>>, features: OrcaFeatures) -> Vec<AgentCapability> {
+        let mut capabilities = vec![AgentCapability::Read];
+        if features.sends && !self.session_id.starts_with(BOT_GROUP_PREFIX) {
+            capabilities.push(AgentCapability::Send);
+        }
+        if features.stops {
+            capabilities.push(AgentCapability::Stop);
+        }
+        if features.answers && requests.is_none_or(|requests| !requests.is_empty()) {
+            capabilities.push(AgentCapability::Answer);
+        }
+        capabilities
+    }
+
+    fn session(&self, summary: Option<&Value>, requests: Option<&Vec<SourceRequest>>, features: OrcaFeatures) -> SourceSession {
+        let launched_in = summary.and_then(|summary| summary["launchDirectory"].as_str()).map(str::to_owned);
+        SourceSession {
+            key: self.key.clone(),
+            conversation: Some(self.session_id.clone()),
+            agent: self.agent.clone(),
+            status: status(summary),
+            title: self.title.clone(),
+            cwd: self.cwd.as_ref().and(launched_in).or_else(|| self.cwd.clone()),
+            session: agent_session(self.agent.as_ref(), Some(&self.session_id)),
+            capabilities: self.capabilities(requests, features),
+            requests: requests.cloned().unwrap_or_default(),
+        }
+    }
+}
+
+impl Terminal {
+    fn read(row: &Value, features: OrcaFeatures) -> Option<Terminal> {
+        if row["kind"] != "terminal" {
+            return None;
+        }
+        let (agent, session_id) = (text(row, "agent"), text(row, "orcaSessionId"));
+        let pane_key = text(row, "paneKey")?;
+        let kind = agent
+            .as_deref()
+            .and_then(agent_kind)
+            .filter(|_| features.terminal_screen && session_id.is_some());
+        let session = SourceSession {
+            key: short_key(TERMINAL_KEY, &pane_key),
+            session: agent_session(agent.as_ref(), session_id.as_ref()),
+            conversation: session_id,
+            agent,
+            status: match row["state"].as_str() {
+                Some("working") => AgentStatus::Working,
+                Some("blocked" | "waiting") => AgentStatus::Blocked,
+                Some("done") => AgentStatus::Done,
+                _ => AgentStatus::Unknown,
+            },
+            title: text(row, "title"),
+            cwd: cwd(row),
+            capabilities: features.terminal_screen.then_some(AgentCapability::Terminal).into_iter().collect(),
+            requests: Vec::new(),
+        };
+        Some(Terminal {
+            pane_key,
+            kind,
+            session,
+            is_named_once: false,
+            transcript: None,
+        })
+    }
+
+    fn shown(&self, prompt: Option<&TerminalPrompt>) -> SourceSession {
+        let mut session = self.session.clone();
+        if self.transcript.is_some() {
+            session.capabilities.insert(0, AgentCapability::Read);
+        }
+        let Some(kind) = self.kind else { return session };
+        if kind.screen_read().composer {
+            session.capabilities.push(AgentCapability::Send);
+        }
+        if kind.screen_read().stop {
+            session.capabilities.push(AgentCapability::Stop);
+        }
+        if kind.screen_answers().is_some() && prompt != Some(&TerminalPrompt::Unreadable) {
+            session.capabilities.push(AgentCapability::Answer);
+        }
+        if let Some(TerminalPrompt::Asking(request)) = prompt {
+            session.requests.push(request.as_ref().clone());
+        }
+        session
+    }
+}
+
+fn agent_kind(name: &str) -> Option<AgentKind> {
+    match name {
+        "antigravity" => Some(AgentKind::Antigravity),
+        name => AgentKind::from_herdr(name),
+    }
+}
+
+impl Transcript {
+    fn read(status: &Value, listed_agent: Option<&str>) -> Option<Transcript> {
+        let agent = text(status, "agentType").filter(|agent| Some(agent.as_str()) == listed_agent && READABLE_AGENTS.contains(&agent.as_str()))?;
+        let session = &status["providerSession"];
+        Some(Transcript {
+            agent,
+            session_id: text(session, "id")?,
+            path: text(session, "transcriptPath"),
+        })
+    }
+}
+
+pub(super) fn is_terminal(key: &str) -> bool {
+    key.split_once(':').is_some_and(|(kind, _)| kind == TERMINAL_KEY)
+}
+
+fn chat_key(id: String) -> String {
+    let is_plain = id.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte));
+    let fits = super::source::ID.len() + 1 + id.len() <= MAXIMUM_PANE_ID_LENGTH;
+    if is_plain && fits { id } else { short_key("chat", &id) }
+}
+
+fn short_key(kind: &str, id: &str) -> String {
+    format!("{kind}:{}", hex(&Sha256::digest(id)[..16]))
+}
+
+fn text(row: &Value, field: &str) -> Option<String> {
+    row[field].as_str().filter(|text| !text.is_empty()).map(str::to_owned)
+}
+
+fn agent_session(agent: Option<&String>, id: Option<&String>) -> Option<AgentSession> {
+    Some(AgentSession {
+        source: super::source::ID.to_owned(),
+        agent: agent?.clone(),
+        kind: "id".to_owned(),
+        value: id?.clone(),
+    })
+}
+
+fn cwd(row: &Value) -> Option<String> {
+    let is_here = row["hostId"].is_null() || row["hostId"] == LOCAL_HOST;
+    row["worktreeId"].as_str().filter(|_| is_here).and_then(worktree_path)
+}
+
+fn worktree_path(id: &str) -> Option<String> {
+    let (_, path) = id.split_once(WORKTREE_SEPARATOR)?;
+    let path = path.split_once(WORKSPACE_INSTANCE_SEPARATOR).map_or(path, |(path, _)| path);
+    crate::claude_transcript::is_absolute(path).then(|| path.to_owned())
+}
+
+fn status(summary: Option<&Value>) -> AgentStatus {
+    let Some(summary) = summary else { return AgentStatus::Unknown };
+    let lead = summary["status"].as_str();
+    if lead == Some("attention") {
+        return AgentStatus::Blocked;
+    }
+    if !matches!(lead, Some("working" | "idle")) {
+        return AgentStatus::Unknown;
+    }
+    let children: Vec<&Value> = summary["children"].as_array().into_iter().flatten().collect();
+    if summary["awaitsAnswer"] == true || children.iter().any(|child| child["state"] == "waiting") {
+        return AgentStatus::Blocked;
+    }
+    if lead == Some("working") {
+        return AgentStatus::Working;
+    }
+    let agents = || children.iter().filter(|child| child["kind"] == "agent").map(|child| child["state"].as_str());
+    if agents().any(|state| matches!(state, Some("working" | "monitoring"))) {
+        return AgentStatus::Working;
+    }
+    if agents().any(|state| !matches!(state, Some("done" | "idle" | "blocked"))) {
+        return AgentStatus::Unknown;
+    }
+    match &summary["turnOutcome"] {
+        Value::Null => AgentStatus::Idle,
+        outcome => match outcome.as_str() {
+            Some("success" | "failure") => AgentStatus::Done,
+            Some("cancellation" | "superseded" | "interruption") => AgentStatus::Idle,
+            _ => AgentStatus::Unknown,
+        },
+    }
+}

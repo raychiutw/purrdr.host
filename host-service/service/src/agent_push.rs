@@ -11,7 +11,7 @@ use std::path::Path;
 
 use crate::push_delivery;
 use crate::push_preview;
-use crate::update_push::{PushTransport, pairings};
+use crate::update_push::{Pairing, PushTransport, pairings};
 
 /// 舊後台不認得 `preview` 時的回應。
 const UNKNOWN_FIELD: u16 = 400;
@@ -32,9 +32,37 @@ pub(crate) fn send(
     is_shell_completion: bool,
     preview_source: &mut dyn FnMut() -> Option<String>,
 ) {
+    let pairings = pairings(&home.join(".purrdr"));
+    send_to(
+        &pairings,
+        transport,
+        status,
+        workspace,
+        pane_id,
+        session,
+        tab,
+        work_seconds,
+        is_shell_completion,
+        preview_source,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn send_to(
+    pairings: &[Pairing],
+    transport: &mut dyn PushTransport,
+    status: &str,
+    workspace: &str,
+    pane_id: &str,
+    session: Option<&str>,
+    tab: Option<&str>,
+    work_seconds: Option<u64>,
+    is_shell_completion: bool,
+    preview_source: &mut dyn FnMut() -> Option<String>,
+) {
     let carries_preview = matches!(status, "done" | "blocked");
     let mut summary: Option<Option<String>> = None;
-    for pairing in pairings(&home.join(".purrdr")) {
+    for pairing in pairings {
         if session.is_some_and(|session| pairing.muted.iter().any(|muted| muted == session)) {
             continue;
         }
@@ -57,13 +85,13 @@ pub(crate) fn send(
             None
         };
         let Some(preview) = preview else {
-            let _ = push_delivery::deliver(transport, &pairing, body, push_delivery::STATUS_TTL);
+            let _ = push_delivery::deliver(transport, pairing, body, push_delivery::STATUS_TTL);
             continue;
         };
         let mut with_preview = body.clone();
         with_preview["preview"] = serde_json::json!(preview);
-        if let Ok((UNKNOWN_FIELD, _)) = push_delivery::deliver(transport, &pairing, with_preview, push_delivery::STATUS_TTL) {
-            let _ = push_delivery::deliver(transport, &pairing, body, push_delivery::STATUS_TTL);
+        if let Ok((UNKNOWN_FIELD, _)) = push_delivery::deliver(transport, pairing, with_preview, push_delivery::STATUS_TTL) {
+            let _ = push_delivery::deliver(transport, pairing, body, push_delivery::STATUS_TTL);
         }
     }
 }

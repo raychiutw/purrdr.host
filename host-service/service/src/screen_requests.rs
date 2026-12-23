@@ -24,10 +24,12 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::agent_answers::AnswerError;
 use crate::agent_kind::AgentKind;
 use crate::agent_requests::{AgentRequests, AnswerFailure};
 use crate::herdr_state::HerdrState;
 use crate::protocol::{AgentRequestOutcome, AgentStatus};
+use crate::screen_answer::Plan;
 use crate::screen_prompt::{self, Interpretation, ScreenState};
 
 /// 流程裡會停下來等的地方。
@@ -99,14 +101,6 @@ impl std::fmt::Debug for ScreenPacing {
 /// 判讀不出選單時,放棄(開 `terminal_only`)前讀畫面的次數:畫面可能還沒畫好。
 const DETECT_ATTEMPTS: usize = 3;
 
-/// 回答送出的內容:按鍵;之後有文字就輸入文字;`submit` 再按 Enter(要接文字的選項:選了之後停在輸入框,Enter 才送出)。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Plan {
-    pub keys: Vec<String>,
-    pub text: Option<String>,
-    pub submit: bool,
-}
-
 /// 回答的結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Delivery {
@@ -114,16 +108,6 @@ pub(crate) enum Delivery {
     Delivered,
     /// 期限到了,沒有確認結果。
     TimedOut,
-}
-
-/// 回答失敗的原因。
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum AnswerError {
-    Rejected(AnswerFailure),
-    /// 畫面已經不是請求當時的選單(什麼都沒送)。
-    PaneChanged(String),
-    /// herdr 讀不到畫面或拒絕送鍵。
-    Herdr(String),
 }
 
 /// 發現並盯著畫面來源的請求;與觀察者共用 herdr 狀態事件。
@@ -217,13 +201,13 @@ impl ScreenRequests {
     async fn blocked_agent(&self, pane_id: &str) -> Option<BlockedAgent> {
         // 由 herdr 事件觸發:事件之前開始的讀取還看不到 blocked。
         let snapshot = self.state.snapshot().await.ok()?;
-        let agent = snapshot["snapshot"]["agents"].as_array()?.iter().find(|agent| agent["pane_id"] == pane_id)?;
-        if serde_json::from_value::<AgentStatus>(agent["agent_status"].clone()).ok() != Some(AgentStatus::Blocked) {
+        let agent = snapshot.agent(pane_id)?;
+        if agent.agent_status != Some(AgentStatus::Blocked) {
             return None;
         }
         Some(BlockedAgent {
-            agent: agent["agent"].as_str().and_then(AgentKind::from_herdr),
-            session: agent["agent_session"]["value"].as_str().unwrap_or_default().to_owned(),
+            agent: agent.agent.as_deref().and_then(AgentKind::from_herdr),
+            session: agent.session_id().unwrap_or_default().to_owned(),
         })
     }
 

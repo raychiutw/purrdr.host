@@ -15,6 +15,7 @@ use axum::{Json, Router};
 use crate::Heartbeat;
 use crate::audit_log::{AuditEvent, AuditLog};
 use crate::connection;
+use crate::connection_transport::{BRIDGE_HEADER, ConnectionTransport};
 use crate::device_store::{Approval, Device, DeviceStore, PairingFailure, RevokeFailure, TokenRejection};
 use crate::herdr_cli::HerdrCli;
 use crate::herdr_client::HerdrClient;
@@ -59,6 +60,7 @@ pub(crate) struct ServiceContext {
     pub herdr: HerdrClient,
     /// herdr 狀態(snapshot 一律經這裡讀)。
     pub agent_state: crate::herdr_state::HerdrState,
+    pub agent_sessions: crate::agent_sessions::AgentSessions,
     pub herdr_cli: HerdrCli,
     /// 方案用量(整個主機服務共用節流與上次的值)。
     pub plan_usage: crate::plan_usage::PlanUsage,
@@ -109,14 +111,11 @@ pub(crate) struct ServiceContext {
     pub live_connections: crate::connection_transport::LiveConnections,
     /// 等裝置回答的請求(Claude 的權限請求;之後的提問共用)。
     pub agent_requests: crate::agent_requests::AgentRequests,
-    /// 畫面來源請求的發現、盯畫面與回答(raychiutw/purrdr.host#346)。
-    pub screen_requests: crate::screen_requests::ScreenRequests,
+    pub agent_answers: crate::agent_answers::AgentAnswers,
     /// 權限請求等裝置回答的上限。
     pub approval_wait: std::time::Duration,
     /// Codex 即時層(#206)。
     pub codex_live: crate::codex_live::CodexLiveOptions,
-    /// 提問回答送出後等對話紀錄結果的上限。
-    pub question_confirmation_wait: std::time::Duration,
     /// 這個程序裡撤銷的裝置 ID;連線收到自己的就主動關閉。
     pub revocations: tokio::sync::broadcast::Sender<String>,
     /// 背景工作的完成訊號(#354);連線結束時記一筆 `connection_closed`。
@@ -238,16 +237,18 @@ fn throttled_response() -> Response {
     response
 }
 
-async fn local_pair(State(context): State<ServiceContext>, body: Bytes) -> Response {
-    pair(context, None, body).await
+async fn local_pair(State(context): State<ServiceContext>, headers: HeaderMap, body: Bytes) -> Response {
+    let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+    let transport = ConnectionTransport::of_local_pairing(header(BRIDGE_HEADER), context.bridge_token.as_deref(), header("x-forwarded-proto"));
+    pair(context, None, transport, body).await
 }
 
 async fn external_pair(State(context): State<ServiceContext>, ConnectInfo(peer): ConnectInfo<PeerInfo>, body: Bytes) -> Response {
-    pair(context, Some(peer), body).await
+    pair(context, Some(peer), Some(ConnectionTransport::Https), body).await
 }
 
 /// 以配對碼換裝置權杖。
-async fn pair(context: ServiceContext, peer: Option<PeerInfo>, body: Bytes) -> Response {
+async fn pair(context: ServiceContext, peer: Option<PeerInfo>, transport: Option<ConnectionTransport>, body: Bytes) -> Response {
     let context = for_peer(context, peer.as_ref());
     let Ok(request) = serde_json::from_slice::<PairRequest>(&body) else {
         return error_response(StatusCode::BAD_REQUEST, ErrorCode::InvalidMessage, "body must be a pairing request");
@@ -258,9 +259,9 @@ async fn pair(context: ServiceContext, peer: Option<PeerInfo>, body: Bytes) -> R
     let with_approval = request.device_approval == Some(true);
     let redeem = blocking(move || {
         if with_approval {
-            devices.redeem_pairing_code_for_approval(&request.pairing_code, &device_name, SystemTime::now())
+            devices.redeem_pairing_code_for_approval(&request.pairing_code, &device_name, SystemTime::now(), transport)
         } else {
-            devices.redeem_pairing_code_legacy_app(&request.pairing_code, &device_name, SystemTime::now())
+            devices.redeem_pairing_code_legacy_app(&request.pairing_code, &device_name, SystemTime::now(), transport)
         }
     });
     // TLS 對外監聽:配對碼嘗試依來源 IP 限速,錯碼與過期算失敗(退避);另有不分來源的錯碼額度,用完就不再兌換。
@@ -470,13 +471,13 @@ pub(crate) fn error_response(status: StatusCode, code: ErrorCode, message: &str)
 
 /// 裝置名稱會顯示在主機的終端機：去掉控制字元(避免跳脫序列)並限制長度。
 pub(crate) fn sanitized_device_name(name: &str) -> String {
+    cleaned_device_name(name).unwrap_or_else(|| "unnamed device".to_owned())
+}
+
+pub(crate) fn cleaned_device_name(name: &str) -> Option<String> {
     let cleaned: String = name.chars().filter(|character| !character.is_control()).take(MAX_DEVICE_NAME_LENGTH).collect();
     let trimmed = cleaned.trim();
-    if trimmed.is_empty() {
-        "unnamed device".to_owned()
-    } else {
-        trimmed.to_owned()
-    }
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
 /// 單一 frame 與整則訊息的上限，沿用 axum 內建 WebSocket 的預設值(16 MiB／64 MiB)。

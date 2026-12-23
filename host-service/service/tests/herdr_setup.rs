@@ -949,7 +949,10 @@ mod setup {
         assert_eq!(status(&mut client).await["phase"], "idle");
 
         let code = service.store().create_pairing_code(false, SystemTime::now()).unwrap().code;
-        let pending = service.store().redeem_pairing_code_for_approval(&code, "待核准", SystemTime::now()).unwrap();
+        let pending = service
+            .store()
+            .redeem_pairing_code_for_approval(&code, "待核准", SystemTime::now(), None)
+            .unwrap();
         let mut waiting = TestClient::connect_with_token(&service, Some(&pending.device_token)).await;
         let reply = setup(&mut waiting, "s2").await;
         assert_eq!(reply["code"], "device_pending_approval", "{reply}");

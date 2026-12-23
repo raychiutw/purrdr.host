@@ -1,0 +1,80 @@
+{
+  "client_secret_b64": "ERERERERERERERERERERERERERERERERERERERERERE=",
+  "server_secret_b64": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=",
+  "client_nonce_b64": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM=",
+  "server_nonce_b64": "REREREREREREREREREREREREREREREREREREREREREQ=",
+  "hello": {
+    "type": "e2ee_hello",
+    "v": 2,
+    "clientPublicKeyB64": "e06Qm75//kTEZaIgA31gjuNYl9Me+XLwf3SJLLD3PxM=",
+    "clientNonceB64": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM=",
+    "capabilities": {
+      "framing": [
+        2
+      ],
+      "payloadKinds": [
+        "text",
+        "binary"
+      ],
+      "ciphers": [
+        "aes-256-gcm"
+      ]
+    },
+    "context": {
+      "protocol": "orca-mobile-e2ee",
+      "initiator": "mobile",
+      "responder": "desktop",
+      "transport": "direct"
+    }
+  },
+  "ready": {
+    "type": "e2ee_ready",
+    "v": 2,
+    "desktopPublicKeyB64": "D6poTtKIZ7l/Smot7l34zpdOdrcBjj8iocTPJnhXDyA=",
+    "clientNonceB64": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM=",
+    "desktopNonceB64": "REREREREREREREREREREREREREREREREREREREREREQ=",
+    "selection": {
+      "framing": 2,
+      "payloadKinds": [
+        "text",
+        "binary"
+      ],
+      "cipher": "aes-256-gcm"
+    },
+    "context": {
+      "protocol": "orca-mobile-e2ee",
+      "initiator": "mobile",
+      "responder": "desktop",
+      "transport": "direct"
+    }
+  },
+  "transcript_hash_b64": "grhp0B1prdtTrn1YUmAPi6morG7G440SDbfNto4mmYo=",
+  "client_to_orca": [
+    {
+      "plaintext": "hello from the client",
+      "frame": "0fQCAAAAAAAAAAAAS1tKnRaQNc0F40qAKT/Aw6AWuUj/Gqx9/Iucoq6zgb1t5TOhOw=="
+    },
+    {
+      "plaintext": "second",
+      "frame": "0fQCAAAAAAAAAAABMJ1wuhX2Gaj2eDO5nQQclnDrwZL7MA=="
+    }
+  ],
+  "orca_to_client": [
+    {
+      "plaintext": "hello from Orca",
+      "frame": "0fQCAgAAAAAAAAAAPOVlyHx4txZmKiaoo0JCvSArC5dn+mzoPhS79S0Yfg=="
+    },
+    {
+      "plaintext": "第二則",
+      "frame": "0fQCAgAAAAAAAAAB8yTUIaObLM4/WLo9HAfyAkQkuOP6C2n6hg=="
+    }
+  ],
+  "orca_to_client_terminal": {
+    "plaintext_b64": "dAEBAAcAAAABAAAAAgAAABtbMW3kvaDlpb0NCg==",
+    "frame_b64": "0fQCAwAAAAAAAAACRsy9+RPWDlyP2y6JgRVV1KiQRtpmS2EYJcYIlOG4XfykLgSmd7146Ulbr3k=",
+    "then": {
+      "plaintext": "接著的文字",
+      "frame": "0fQCAgAAAAAAAAADsjdD9eYINuE6YIvb9cmD0j5D2LyDFXBAHCKUjfl3sA=="
+    }
+  }
+}

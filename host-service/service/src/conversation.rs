@@ -4,10 +4,13 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use futures_util::StreamExt;
+use futures_util::stream::BoxStream;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::agent_kind::AgentKind;
+use crate::agent_source::ConversationChange;
 use crate::claude_branch::{self, Anchor};
 use crate::claude_transcript::{self, Role, TranscriptMessage, TranscriptPart};
 use crate::follow::{self, Check};
@@ -16,6 +19,7 @@ use crate::protocol::{
     ConversationMetadata, ConversationPage, ConversationPreview, ConversationProgress, ConversationTodo, ConversationUpdate, ServerMessage, TranscriptContext,
     TranscriptPreviewChange, TranscriptStreamEnd,
 };
+use crate::subscription_queue::SubscriptionQueue;
 use crate::text_format::hex;
 use crate::tool_output;
 use crate::transcript::{self, Chunk, LongLineScan, Record, Tail, TranscriptFailure};
@@ -27,7 +31,7 @@ use crate::transcript_reads;
 const DEFAULT_SNAPSHOT_BYTES: u64 = 4 << 20;
 const MAX_SNAPSHOT_BYTES: u64 = 8 << 20;
 /// 一頁最多幾則訊息(`limit` 夾到這個數)。
-const MAX_PAGE_MESSAGES: usize = 1_000;
+pub(crate) const MAX_PAGE_MESSAGES: usize = 1_000;
 /// 為了 metadata 與進度往快照之前多看的範圍。
 const LOOKBACK_LINES: usize = 2_000;
 const LOOKBACK_BYTES: u64 = 4 << 20;
@@ -625,7 +629,7 @@ fn read_window(
     })
 }
 
-fn snapshot_max_bytes(max_bytes: Option<u64>) -> u64 {
+pub(crate) fn snapshot_max_bytes(max_bytes: Option<u64>) -> u64 {
     max_bytes.unwrap_or(DEFAULT_SNAPSHOT_BYTES).min(MAX_SNAPSHOT_BYTES)
 }
 
@@ -931,12 +935,24 @@ fn is_silent(page: &ConversationPage) -> bool {
     page.messages.is_empty() && page.metadata.is_none() && page.progress.is_none()
 }
 
-fn push(stream_id: &str, page: ConversationPage, ended: Option<TranscriptStreamEnd>) -> ServerMessage {
-    ServerMessage::ConversationUpdate(ConversationUpdate {
-        stream_id: stream_id.to_owned(),
-        page,
-        ended,
-    })
+/// 把一段對話的後續變化推給 app,直到結束;來源沒說原因就停了當成讀不到。
+pub(crate) async fn forward_updates(stream_id: String, mut updates: BoxStream<'static, ConversationChange>, queue: SubscriptionQueue) {
+    loop {
+        let (page, ended) = match updates.next().await {
+            Some(ConversationChange::Page(page)) => (*page, None),
+            Some(ConversationChange::Ended(reason)) => (ended_page(), Some(reason)),
+            None => (ended_page(), Some(TranscriptStreamEnd::Unreadable)),
+        };
+        let update = ServerMessage::ConversationUpdate(ConversationUpdate {
+            stream_id: stream_id.clone(),
+            page,
+            ended,
+        });
+        queue.send(&update).await;
+        if ended.is_some() {
+            return;
+        }
+    }
 }
 
 fn ended_page() -> ConversationPage {
@@ -957,31 +973,31 @@ pub(crate) struct ConversationSource {
     stream: StreamState,
     limit: usize,
     max_bytes: Option<u64>,
-    stream_id: String,
     /// 帶圖的 prompt 在等註記時,已經 Idle 過一次(寬限):再 Idle 就放出它(#241)。
     grace: bool,
 }
 
 impl ConversationSource {
-    pub(crate) fn new(path: PathBuf, agent: AgentKind, stream: StreamState, limit: usize, max_bytes: Option<u64>, stream_id: String) -> Self {
+    pub(crate) fn new(path: PathBuf, agent: AgentKind, stream: StreamState, limit: usize, max_bytes: Option<u64>) -> Self {
         ConversationSource {
             path,
             agent,
             stream,
             limit,
             max_bytes,
-            stream_id,
             grace: false,
         }
     }
 
-    fn ended(&self, failure: &TranscriptFailure) -> Check {
-        Check::Finished(push(&self.stream_id, ended_page(), Some(follow::end_reason(failure))))
+    fn ended(&self, failure: &TranscriptFailure) -> Check<ConversationChange> {
+        Check::Finished(ConversationChange::Ended(follow::end_reason(failure)))
     }
 }
 
 impl follow::Source for ConversationSource {
-    fn check(&mut self) -> Check {
+    type Message = ConversationChange;
+
+    fn check(&mut self) -> Check<ConversationChange> {
         let advanced = advance(&self.path, self.agent, &mut self.stream);
         if !matches!(advanced, Advance::Idle) {
             self.grace = false;
@@ -994,7 +1010,7 @@ impl follow::Source for ConversationSource {
                 self.grace = false;
                 match settle(&self.path, &mut self.stream) {
                     Ok(Some(page)) => Check::Push {
-                        message: push(&self.stream_id, page, None),
+                        message: ConversationChange::Page(Box::new(page)),
                         caught_up: true,
                     },
                     Ok(None) => Check::Quiet { caught_up: true },
@@ -1004,14 +1020,14 @@ impl follow::Source for ConversationSource {
             Advance::Idle => Check::Quiet { caught_up: true },
             Advance::Page(page) if is_silent(&page) => Check::Quiet { caught_up: false },
             Advance::Page(page) => Check::Push {
-                message: push(&self.stream_id, page, None),
+                message: ConversationChange::Page(Box::new(page)),
                 caught_up: false,
             },
             Advance::Restart => match snapshot(&self.path, self.agent, self.limit, self.max_bytes) {
                 Ok((page, restarted)) => {
                     self.stream = restarted;
                     Check::Push {
-                        message: push(&self.stream_id, page, None),
+                        message: ConversationChange::Page(Box::new(page)),
                         caught_up: true,
                     }
                 }
@@ -1050,6 +1066,60 @@ pub(crate) fn preview(path: &Path, agent: AgentKind, key: String, known_version:
         date: last.as_ref().and_then(|last| last.date.clone()),
         is_from_user: last.as_ref().map(|last| last.is_from_user),
         progress: facts.progress(),
+    })
+}
+
+/// 沒有對話紀錄檔的對話:由最新一頁算預覽,`version` 是預覽內容的雜湊。
+pub(crate) fn preview_of_page(page: &ConversationPage, key: String, known_version: Option<&str>) -> ConversationPreview {
+    let messages: Vec<TranscriptMessage> = page.messages.iter().filter_map(|message| spoken_message(message)).collect();
+    let last = preview_of(&messages);
+    let mut preview = ConversationPreview {
+        key,
+        change: TranscriptPreviewChange::Whole,
+        version: String::new(),
+        text: last.as_ref().map(|last| last.text.clone()),
+        date: last.as_ref().and_then(|last| last.date.clone()),
+        is_from_user: last.as_ref().map(|last| last.is_from_user),
+        progress: page.progress.clone(),
+    };
+    let content = serde_json::to_vec(&(&preview.text, &preview.date, preview.is_from_user, &preview.progress)).expect("預覽可序列化");
+    preview.version = hex(&Sha256::digest(content)[..FINGERPRINT_BYTES]);
+    if known_version == Some(preview.version.as_str()) {
+        return ConversationPreview {
+            change: TranscriptPreviewChange::Unchanged,
+            text: None,
+            date: None,
+            is_from_user: None,
+            progress: None,
+            ..preview
+        };
+    }
+    preview
+}
+
+/// 訊息 JSON 文字裡預覽用得到的部分。
+fn spoken_message(message: &str) -> Option<TranscriptMessage> {
+    let message: Value = serde_json::from_str(message).ok()?;
+    let role = match message["role"].as_str()? {
+        "user" => Role::User,
+        "assistant" => Role::Assistant,
+        _ => Role::System,
+    };
+    let parts = message["parts"].as_array()?.iter().filter_map(|part| match part["type"].as_str()? {
+        "text" => Some(TranscriptPart::Text {
+            text: part["text"].as_str()?.to_owned(),
+        }),
+        "shellInput" => Some(TranscriptPart::ShellInput {
+            command: part["command"].as_str()?.to_owned(),
+        }),
+        _ => None,
+    });
+    Some(TranscriptMessage {
+        id: message["id"].as_str().unwrap_or_default().to_owned(),
+        role,
+        date: message["date"].as_str().map(str::to_owned),
+        is_sidechain: message["isSidechain"].as_bool().unwrap_or_default(),
+        parts: parts.collect(),
     })
 }
 

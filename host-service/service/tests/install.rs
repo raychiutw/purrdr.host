@@ -290,6 +290,26 @@ fn installing_again_updates_in_place_and_keeps_paired_devices() {
     }
 }
 
+#[test]
+fn uninstalling_removes_the_orca_pairing_and_says_how_to_revoke_it() {
+    for platform in PLATFORMS {
+        let host = TestHost::new(platform);
+        let home_before = snapshot(&host.home.0);
+        let mut installer = Installer::new(host.environment(), FakeSystem::ready(&host.home.0));
+        installer.install(&host.options(PORT)).unwrap();
+        let link = crate::support::fake_orca::pairing_link(&serde_json::json!({}));
+        let pairing = purrdr_host_service::orca::Pairing::from_link(&link).unwrap();
+        purrdr_host_service::orca::PairingStore::new(&host.service_directory()).save(&pairing).unwrap();
+
+        let uninstalled = installer.uninstall().unwrap();
+
+        assert_eq!(snapshot(&host.home.0), home_before, "{platform:?}");
+        let warnings = uninstalled.warnings.join("\n");
+        assert!(warnings.contains("orca pair revoke device-1"), "{platform:?}: {warnings}");
+        assert!(!warnings.contains(crate::support::fake_orca::TOKEN), "{platform:?}");
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn installing_again_replaces_an_executable_that_is_open_like_a_running_one() {

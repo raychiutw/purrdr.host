@@ -23,7 +23,7 @@ _Avoid_: 回退(起不來時自動換回舊版才叫「退回舊版」)
 ## 主機服務與連線
 
 **主機服務**(Host service):
-每台主機都要裝的 Purrdr 常駐程式(HTTPS 直接連,SSH 經主機橋接);只聽本機，直接連 herdr 的本機 socket,只提供 herdr 相關操作，不能執行任意指令。app 畫面稱「主機服務」(英文 Host Service),在主機首頁的「主機服務」區顯示版本、更新與已配對裝置。
+每台主機都要裝的 Purrdr 常駐程式(HTTPS 直接連,SSH 經主機橋接);只聽本機，直接連 herdr 的本機 socket,只提供已啟用的 Agent 來源裡的操作，不能執行任意指令。app 畫面稱「主機服務」(英文 Host Service),在主機首頁的「主機服務」區顯示版本、更新與已配對裝置。
 _Avoid_: Purrdr 連線助理(舊畫面名稱)、Daemon、Agent、Server、主機外掛(主機外掛是推播用的另一個元件)
 
 **herdr 狀態**(herdr readiness):
@@ -33,6 +33,10 @@ _Avoid_: 主機狀態、herdr 連線狀態
 **連線傳輸**(Connection transport):
 主機服務看得到的「這條 app 連線從哪個入口進來」,記在稽核紀錄的 `connected` 與日誌,`devices.list` 也回報裝置目前連著的傳輸(raychiutw/purrdr.host#318)。固定值:`https`(經 HTTPS 位址轉進來,例如 `tailscale serve`)、`ssh`(SSH 登入後經主機橋接)、`relay`(經中繼服務)。HTTPS 與 SSH 橋接在主機看來都是本機連線,靠橋接在第一個請求帶的權杖(`bridge-token`)區分,對不上一律算 `https`。與 app 畫面上的「連線方式」是兩個層次:連線方式是使用者在 app 選的(HTTPS／SSH／中繼),連線傳輸是主機實際收到的。
 _Avoid_: 連線方式(那是 app 端的選項)、通道
+
+**授權時的連線傳輸**(Authorized transport):
+已配對裝置當初配對用的連線傳輸(`https`、`ssh`、`relay`),配對當下記下、之後不變;與「現在連著的」連線傳輸是兩回事。配對請求證明不了走哪一種時不記,清單上就沒有這一項;本機埠收到的配對只有帶對橋接權杖(SSH)或代理標明原本是 HTTPS(`X-Forwarded-Proto`)才算證明。升級前配對的裝置在啟動時依稽核紀錄補上,只有 app 金鑰不算證明(HTTPS 或 SSH 配對的裝置也能換到)。
+_Avoid_: 連線方式(那是 app 端的選項)、目前的傳輸
 
 **主機橋接**(Host bridge):
 以 SSH 連線時，在主機上把 SSH 通道接到主機服務的那一段;接上之後與 HTTPS 連線方式沒有差別(purrdr.ios#ADR-0018)。
@@ -185,10 +189,18 @@ _Avoid_: 審核、授權碼、邀請
 _Avoid_: PIN、OTP、配對碼
 
 **已配對裝置**(Paired device):
-和某台主機完成連線配對、持有那台主機已核准裝置權杖的裝置(待核准、被拒絕、作廢的不算);在 app 主機首頁「主機服務」區的「已配對裝置」展開列出(HTTPS 主機)，可撤銷別支裝置;這支裝置沒有撤銷與移除動作,移除主機只有首頁最底一個入口。
+和某台主機完成連線配對、持有那台主機已核准裝置權杖的裝置(待核准、被拒絕、作廢的不算);在 app 主機首頁「主機服務」區的「已配對裝置」展開列出(HTTPS 主機)，可撤銷別支裝置;這支裝置沒有撤銷與移除動作,移除主機只有首頁最底一個入口。名稱由 app 在配對時給,之後握手可以更新自己這一筆。每筆另有最後連線時間與「授權時的連線傳輸」。
 _Avoid_: 已配對的裝置(畫面一律用「已配對裝置」)、通知裝置(那是推播配對的裝置)、Session、Client
 
 ## Agent 與對話
+
+**Agent 來源**(Agent source):
+主機服務取得 Agent 對話的工具:herdr、Orca 等。使用者啟用的來源合成一份 Agent 清單,各來源的狀態(可用、沒有啟動、需要重新連接、版本不支援)分開回報(ADR-0042)。
+_Avoid_: Provider、Backend、整合
+
+**對話參照**(Conversation reference):
+主機發給一條連線、代表其他 Agent 來源一段對話的不透明值。只在那條連線有效,重連後要從清單重新取得;對話換掉或不在清單上就失效(ADR-0042)。
+_Avoid_: Session id、對話路徑
 
 **對話紀錄**(Transcript):
 Agent 自己寫在主機上的對話檔，app 從這裡讀出對話內容。格式由各 agent 自訂，不是公開 API。

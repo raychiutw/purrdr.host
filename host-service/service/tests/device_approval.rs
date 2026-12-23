@@ -35,7 +35,7 @@ fn empty_store() -> (TempDir, DeviceStore) {
 /// 配對一支走待核准流程的裝置。
 fn redeem(store: &DeviceStore, name: &str, read_only: bool, now: SystemTime) -> purrdr_host_service::device_store::IssuedDevice {
     let code = store.create_pairing_code(read_only, now).unwrap().code;
-    store.redeem_pairing_code_for_approval(&code, name, now).unwrap()
+    store.redeem_pairing_code_for_approval(&code, name, now, None).unwrap()
 }
 
 // ---- seam 1:DeviceStore ----

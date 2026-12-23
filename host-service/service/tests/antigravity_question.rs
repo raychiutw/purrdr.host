@@ -655,6 +655,27 @@ async fn a_second_answer_while_the_keys_are_still_being_typed_is_rejected() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_read_only_device_cannot_answer_an_antigravity_question() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = fixture.asked(&mut device, &one_drink()).await;
+    let read_only = fixture.service.pair_device("唯讀裝置", true);
+    let mut watcher = TestClient::connect_with_token(&fixture.service, Some(&read_only.device_token)).await;
+    watcher
+        .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.56.0"}))
+        .await;
+
+    let rejected = answer(&mut watcher, &id, json!([{"selected": ["Tea"]}])).await;
+
+    assert_eq!(rejected["code"], "read_only_device", "{rejected}");
+    assert!(fixture.send_calls().is_empty());
+    let reply = device
+        .request(json!({"type": "agent_requests.subscribe", "request_id": "s2", "stream_id": "requests-2", "kinds": ["question"]}))
+        .await;
+    assert_eq!(reply["pending"][0]["agent_request_id"], json!(id), "{reply}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn when_the_agent_session_changed_nothing_is_sent() {
     let fixture = Fixture::start().await;
     let mut device = fixture.device().await;

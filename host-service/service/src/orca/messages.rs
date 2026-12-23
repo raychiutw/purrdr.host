@@ -1,0 +1,238 @@
+use serde_json::{Map, Value};
+
+use crate::claude_transcript::{
+    INPUT_PREVIEW_LIMIT, QuestionAnswer, QuestionOutcome, Role, TranscriptMessage, TranscriptPart, file_path, input_preview, tool_result_excerpt, unrecognized,
+};
+use crate::message_text::message_text;
+use crate::question_result;
+use crate::transcript_json::{date_from_unix_milliseconds, truncated};
+
+const RESULT_SUFFIX: &str = "#result";
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Message {
+    pub id: String,
+    pub text: String,
+}
+
+pub(super) fn messages(item: &Value) -> Vec<Message> {
+    let Some(id) = item["itemId"].as_str() else { return Vec::new() };
+    let body = &item["body"];
+    let message = |id: String, role, parts| (id, role, parts);
+    let shown = match body["kind"].as_str() {
+        Some("turn" | "approval") => Vec::new(),
+        Some("message") => {
+            let (role, parts) = spoken(body);
+            vec![message(id.to_owned(), role, parts)]
+        }
+        Some("tool-call") if body["name"] == question_result::TOOL_NAME => Vec::new(),
+        Some("tool-call") => with_result(id, tool_call(id, body), tool_result(id, body)),
+        Some("diff") => with_result(id, diff_call(id, body), Some(result(id, bounded(&body["patch"]), false))),
+        Some("question") => with_result(id, question_call(id, body), question_answer(id, body)),
+        Some("status") => {
+            let is_hidden = body["turnLifecycle"].is_object() || body["liveRetryShown"] == true;
+            let text = body["text"].as_str().filter(|text| !is_hidden && !text.trim().is_empty());
+            let note = text.map(|text| TranscriptPart::Note { text: text.to_owned() });
+            vec![message(id.to_owned(), Role::System, note.into_iter().collect())]
+        }
+        _ => vec![message(id.to_owned(), Role::System, body.as_object().map(unrecognized).into_iter().collect())],
+    };
+    let date = item["observedAt"].as_f64().and_then(date_from_unix_milliseconds);
+    let is_sidechain = item["agentId"].is_string();
+    shown
+        .into_iter()
+        .filter(|(_, _, parts)| !parts.is_empty())
+        .map(|(id, role, parts)| {
+            let message = TranscriptMessage {
+                id: id.clone(),
+                role,
+                date: date.clone(),
+                is_sidechain,
+                parts,
+            };
+            Message {
+                id,
+                text: message_text(&message, 0, &|_| None),
+            }
+        })
+        .collect()
+}
+
+pub(super) fn message_ids(item_id: &str) -> [String; 2] {
+    [item_id.to_owned(), format!("{item_id}{RESULT_SUFFIX}")]
+}
+
+fn with_result(id: &str, call: TranscriptPart, result: Option<TranscriptPart>) -> Vec<(String, Role, Vec<TranscriptPart>)> {
+    let [call_id, result_id] = message_ids(id);
+    let mut shown = vec![(call_id, Role::Assistant, vec![call])];
+    shown.extend(result.map(|result| (result_id, Role::User, vec![result])));
+    shown
+}
+
+fn spoken(body: &Value) -> (Role, Vec<TranscriptPart>) {
+    let role = body["role"].as_str();
+    let blocks = body["blocks"].as_array().into_iter().flatten().filter_map(Value::as_object);
+    let mut parts = Vec::new();
+    let mut images = 0;
+    for block in blocks {
+        match block.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                let text = block.get("text").and_then(Value::as_str).unwrap_or_default().to_owned();
+                if !text.trim().is_empty() {
+                    parts.push(match role {
+                        Some("reasoning") => TranscriptPart::Thinking { text },
+                        Some("system") => TranscriptPart::Note { text },
+                        _ => TranscriptPart::Text { text },
+                    });
+                }
+            }
+            Some("image-ref") => images += 1,
+            _ => parts.push(unrecognized(block)),
+        }
+    }
+    if images > 0 {
+        parts.push(TranscriptPart::Images { count: images });
+    }
+    let role = match role {
+        Some("user") => Role::User,
+        Some("assistant" | "reasoning" | "tool") => Role::Assistant,
+        _ => Role::System,
+    };
+    (role, parts)
+}
+
+fn call_id(id: &str, body: &Value) -> String {
+    body["callId"].as_str().unwrap_or(id).to_owned()
+}
+
+fn tool_call(id: &str, body: &Value) -> TranscriptPart {
+    let input = &body["input"];
+    TranscriptPart::ToolCall {
+        id: Some(call_id(id, body)),
+        name: body["name"].as_str().unwrap_or_default().to_owned(),
+        input: match input {
+            Value::Object(fields) => input_preview(fields),
+            Value::String(text) => truncated(text, INPUT_PREVIEW_LIMIT),
+            Value::Null => String::new(),
+            other => truncated(&other.to_string(), INPUT_PREVIEW_LIMIT),
+        },
+        path: input.as_object().and_then(file_path),
+    }
+}
+
+fn tool_result(id: &str, body: &Value) -> Option<TranscriptPart> {
+    let is_finished = body["output"].is_object() || matches!(body["state"].as_str(), Some("completed" | "failed"));
+    is_finished.then(|| result(&call_id(id, body), bounded(&body["output"]), body["state"] == "failed"))
+}
+
+fn diff_call(id: &str, body: &Value) -> TranscriptPart {
+    let path = body["path"].as_str().unwrap_or_default().to_owned();
+    TranscriptPart::ToolCall {
+        id: Some(id.to_owned()),
+        name: "Diff".to_owned(),
+        input: path.clone(),
+        path: Some(path),
+    }
+}
+
+fn result(call_id: &str, text: String, is_error: bool) -> TranscriptPart {
+    TranscriptPart::ToolResult {
+        call_id: Some(call_id.to_owned()),
+        text,
+        is_error,
+        answers: None,
+        outcome: None,
+        delegation: None,
+    }
+}
+
+fn bounded(payload: &Value) -> String {
+    let head = payload["head"].as_str().unwrap_or_default();
+    if payload["truncated"] == true {
+        tool_result_excerpt(&format!("{head}…"))
+    } else {
+        tool_result_excerpt(head)
+    }
+}
+
+fn questions(body: &Value) -> Vec<Value> {
+    match body["questions"].as_array() {
+        Some(questions) if !questions.is_empty() => questions.clone(),
+        _ => vec![body.clone()],
+    }
+}
+
+fn question_call(id: &str, body: &Value) -> TranscriptPart {
+    let asked = questions(body)
+        .iter()
+        .map(|question| {
+            let options = question["options"].as_array().into_iter().flatten();
+            let options = options.map(|option| {
+                let mut shown = Map::new();
+                shown.insert("label".to_owned(), option["label"].clone());
+                if option["description"].is_string() {
+                    shown.insert("description".to_owned(), option["description"].clone());
+                }
+                Value::Object(shown)
+            });
+            serde_json::json!({
+                "question": question["question"],
+                "header": question["header"].as_str().unwrap_or_default(),
+                "multiSelect": question["multiSelect"] == true,
+                "options": options.collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let input = Map::from_iter([("questions".to_owned(), Value::Array(asked))]);
+    TranscriptPart::ToolCall {
+        id: Some(id.to_owned()),
+        name: question_result::TOOL_NAME.to_owned(),
+        input: input_preview(&input),
+        path: None,
+    }
+}
+
+fn question_answer(id: &str, body: &Value) -> Option<TranscriptPart> {
+    let resolution = &body["resolution"];
+    let (outcome, answers) = match resolution["state"].as_str() {
+        Some("resolved") => match answers(body) {
+            Some(answers) => (QuestionOutcome::Answered, Some(answers)),
+            None => (QuestionOutcome::Unknown, None),
+        },
+        Some("cancelled") => (QuestionOutcome::Declined, None),
+        _ => return None,
+    };
+    let chosen = answers.iter().flatten().flat_map(|answer| answer.selected.iter().chain(&answer.custom));
+    Some(TranscriptPart::ToolResult {
+        call_id: Some(id.to_owned()),
+        text: chosen.cloned().collect::<Vec<_>>().join("\n"),
+        is_error: false,
+        answers,
+        outcome: Some(outcome),
+        delegation: None,
+    })
+}
+
+fn answers(body: &Value) -> Option<Vec<QuestionAnswer>> {
+    let given = body["resolution"]["answers"].as_array()?;
+    let questions = questions(body);
+    given
+        .iter()
+        .map(|answer| {
+            let question = questions
+                .iter()
+                .find(|question| question["id"] == answer["questionId"])
+                .or_else(|| questions.first().filter(|_| questions.len() == 1))?;
+            let label = |id: &Value| {
+                let mut options = question["options"].as_array().into_iter().flatten();
+                let option = options.find(|option| option["id"] == *id)?;
+                option["label"].as_str().map(str::to_owned)
+            };
+            Some(QuestionAnswer {
+                question: question["question"].as_str()?.to_owned(),
+                selected: answer["optionIds"].as_array().into_iter().flatten().map(label).collect::<Option<_>>()?,
+                custom: answer["other"].as_str().map(str::to_owned),
+            })
+        })
+        .collect()
+}

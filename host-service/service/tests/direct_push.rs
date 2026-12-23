@@ -711,6 +711,29 @@ async fn done_and_blocked_carry_the_preview_only_for_pairings_that_enabled_it() 
     }
 }
 
+async fn a_session_without_a_kind_still_carries_the_preview() {
+    let harness = Harness::start(None).await;
+    write_pb_transcript(harness.home.path(), LONG_REPLY);
+    enable_preview(harness.home.path(), "phone", PHONE_KEY, &harness.backend.endpoint());
+    let mut snapshot = recorded("session.snapshot.ndjson");
+    for agent in snapshot["result"]["snapshot"]["agents"].as_array_mut().unwrap() {
+        agent["agent_session"].as_object_mut().unwrap().remove("kind").unwrap();
+    }
+    harness.herdr.set_reply("session.snapshot", snapshot);
+    harness.wait_for_lease().await;
+
+    harness.event("w1:pB", "done");
+    wait(|| harness.sent(PHONE_KEY, "done", "w1:pB") == 1, "等不到 done").await;
+
+    let bodies = harness.backend.bodies();
+    let phone = bodies.iter().find(|body| body["key"] == PHONE_KEY).unwrap();
+    assert_eq!(
+        phone["preview"],
+        json!("完成 食譜匯入已重構:拆成解析、驗證、寫入三段,並補了十二個邊界案例的測試,全部通過。"),
+        "{bodies:?}"
+    );
+}
+
 async fn the_preview_text_is_never_written_to_the_logs_or_the_audit_trail() {
     let harness = Harness::start(None).await;
     write_pb_transcript(harness.home.path(), LONG_REPLY);
@@ -1133,6 +1156,9 @@ fn tests() -> Vec<TestCase> {
         ("without_the_switch_no_preview_is_sent", || Box::pin(without_the_switch_no_preview_is_sent())),
         ("the_preview_text_is_never_written_to_the_logs_or_the_audit_trail", || {
             Box::pin(the_preview_text_is_never_written_to_the_logs_or_the_audit_trail())
+        }),
+        ("a_session_without_a_kind_still_carries_the_preview", || {
+            Box::pin(a_session_without_a_kind_still_carries_the_preview())
         }),
         ("done_and_blocked_carry_the_preview_only_for_pairings_that_enabled_it", || {
             Box::pin(done_and_blocked_carry_the_preview_only_for_pairings_that_enabled_it())

@@ -2,6 +2,7 @@
 //!
 //! 主機服務與管理指令(另一個行程)共用這個檔案，每次讀寫都先鎖 `devices.lock`。
 
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -11,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
+use crate::audit_log::AuditLog;
+use crate::connection_transport::ConnectionTransport;
 use crate::text_format::hex;
 
 /// 配對碼的有效時間。
@@ -69,6 +72,7 @@ pub struct Device {
     pub verification_code: Option<String>,
     /// 待核准的作廢時間。
     pub approval_expires_at: Option<SystemTime>,
+    pub authorized_transport: Option<ConnectionTransport>,
 }
 
 impl Device {
@@ -237,6 +241,8 @@ struct StoredDevice {
     /// 這支裝置的推播裝置 id(它送 push.install 時記下);待核准通知用它找推播配對。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     push_device_id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    accepts_agent_sources: bool,
     /// 待核准裝置結束(拒絕、作廢)的時間，清理紀錄用。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     approval_ended_at: Option<u64>,
@@ -249,6 +255,8 @@ struct StoredDevice {
     /// 舊版存的明文 app 金鑰:讀到時轉成雜湊,不再寫回。
     #[serde(default, skip_serializing)]
     app_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    authorized_transport: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -285,6 +293,7 @@ impl StoredDevice {
             paired_at: from_unix_seconds(self.paired_at),
             last_connected_at: self.last_connected_at.map(from_unix_seconds),
             revoked_at: self.revoked_at.map(from_unix_seconds),
+            authorized_transport: self.authorized_transport.as_deref().and_then(ConnectionTransport::parse),
         }
     }
 }
@@ -337,17 +346,30 @@ impl DeviceStore {
 
     /// 以配對碼換裝置權杖。配對碼用過即作廢。這是原本的流程:權杖立刻可用(不認得待核准的舊 app 走這條)。
     pub fn redeem_pairing_code(&self, code: &str, device_name: &str, now: SystemTime) -> Result<IssuedDevice, PairingFailure> {
-        self.redeem(code, device_name, now, Flow::Direct)
+        self.redeem(code, device_name, now, Flow::Direct, None)
     }
 
     /// 不認得待核准流程的舊 app(沒帶 `device_approval`)經 HTTP 配對:主機上還沒有核准裝置時(第一台)照舊直接核准、權限不變;
     /// 已有核准裝置時沒有人能替它核准，權杖仍立刻可用但**唯讀**(不能寫、不能開 Shell、不能核准別人)，免得這條路繞過待核准。
     /// 是否已有核准裝置與新增裝置在同一把檔案鎖內判斷。
-    pub fn redeem_pairing_code_legacy_app(&self, code: &str, device_name: &str, now: SystemTime) -> Result<IssuedDevice, PairingFailure> {
-        self.redeem(code, device_name, now, Flow::LegacyApp)
+    pub fn redeem_pairing_code_legacy_app(
+        &self,
+        code: &str,
+        device_name: &str,
+        now: SystemTime,
+        transport: Option<ConnectionTransport>,
+    ) -> Result<IssuedDevice, PairingFailure> {
+        self.redeem(code, device_name, now, Flow::LegacyApp, transport)
     }
 
-    fn redeem(&self, code: &str, device_name: &str, now: SystemTime, flow: Flow) -> Result<IssuedDevice, PairingFailure> {
+    fn redeem(
+        &self,
+        code: &str,
+        device_name: &str,
+        now: SystemTime,
+        flow: Flow,
+        transport: Option<ConnectionTransport>,
+    ) -> Result<IssuedDevice, PairingFailure> {
         let normalized: String = code
             .chars()
             .filter(|character| !matches!(character, '-' | ' '))
@@ -403,7 +425,7 @@ impl DeviceStore {
                 return Err(PairingFailure::Expired);
             }
             state.failed_pairing_attempts = 0;
-            let mut issued = add_device(state, device_id, device_token, device_name, pending.read_only, now_seconds);
+            let mut issued = add_device(state, device_id, device_token, device_name, pending.read_only, now_seconds, transport);
             let has_approved_device = state
                 .devices
                 .iter()
@@ -431,13 +453,19 @@ impl DeviceStore {
 
     /// 以配對碼換裝置權杖(#205 待核准流程):主機上沒有已核准裝置時直接核准(第一台裝置)，否則權杖先是待核准，
     /// 有 10 分鐘([`APPROVAL_LIFETIME`])等已核准的裝置核准。是否沒有已核准裝置，與新增裝置在同一把檔案鎖內判斷。
-    pub fn redeem_pairing_code_for_approval(&self, code: &str, device_name: &str, now: SystemTime) -> Result<IssuedDevice, PairingFailure> {
-        self.redeem(code, device_name, now, Flow::Approval)
+    pub fn redeem_pairing_code_for_approval(
+        &self,
+        code: &str,
+        device_name: &str,
+        now: SystemTime,
+        transport: Option<ConnectionTransport>,
+    ) -> Result<IssuedDevice, PairingFailure> {
+        self.redeem(code, device_name, now, Flow::Approval, transport)
     }
 
     /// 經純中繼配對的兌換(ADR-0030):同 `redeem_pairing_code_for_approval`,但主機上沒有已核准裝置時回 `NoApprovedDevice`,不自動核准、不消耗配對碼。
     pub fn redeem_pairing_code_for_relay(&self, code: &str, device_name: &str, now: SystemTime) -> Result<IssuedDevice, PairingFailure> {
-        self.redeem(code, device_name, now, Flow::Relay)
+        self.redeem(code, device_name, now, Flow::Relay, Some(ConnectionTransport::Relay))
     }
 
     /// 核准或拒絕待核准的裝置。核准要驗證碼相符(定時比對;累計猜錯 [`MAX_FAILED_APPROVAL_CODE_ATTEMPTS`] 次就作廢);拒絕立即讓權杖失效。已有結果、作廢或不認得一律 `Closed`。
@@ -581,10 +609,40 @@ impl DeviceStore {
             .and_then(|stored| stored.push_device_id.clone()))
     }
 
+    pub fn set_accepts_agent_sources(&self, device_id: &str, accepts: bool) -> io::Result<()> {
+        let is_known = |stored: &StoredDevice| stored.device_id == device_id && stored.accepts_agent_sources == accepts;
+        if self.read()?.devices.iter().any(is_known) {
+            return Ok(());
+        }
+        self.update(|state| {
+            if let Some(stored) = state.devices.iter_mut().find(|stored| stored.device_id == device_id) {
+                stored.accepts_agent_sources = accepts;
+            }
+        })
+    }
+
+    pub fn push_devices_accepting_agent_sources(&self) -> io::Result<HashSet<String>> {
+        let state = self.read()?;
+        let mut latest: HashMap<&str, &StoredDevice> = HashMap::new();
+        for stored in &state.devices {
+            let is_usable = stored.approval == Approval::Approved && stored.revoked_at.is_none();
+            let Some(push_device_id) = stored.push_device_id.as_deref().filter(|_| is_usable) else {
+                continue;
+            };
+            let known = latest.entry(push_device_id).or_insert(stored);
+            if stored.last_connected_at >= known.last_connected_at {
+                *known = stored;
+            }
+        }
+        let accepting = latest.into_iter().filter(|(_, stored)| stored.accepts_agent_sources);
+        Ok(accepting.map(|(push_device_id, _)| push_device_id.to_owned()).collect())
+    }
+
     /// 不經配對碼直接發裝置權杖(SSH 登入已證明是主機使用者，purrdr.ios#ADR-0018)。
     pub fn issue_device(&self, device_name: &str, read_only: bool, now: SystemTime) -> io::Result<IssuedDevice> {
         let (device_id, device_token) = new_device_credentials()?;
-        self.update(|state| add_device(state, device_id, device_token, device_name, read_only, unix_seconds(now)))
+        let transport = Some(ConnectionTransport::Ssh);
+        self.update(|state| add_device(state, device_id, device_token, device_name, read_only, unix_seconds(now), transport))
     }
 
     /// 找出權杖所屬的裝置。
@@ -622,6 +680,45 @@ impl DeviceStore {
         self.update(|state| {
             if let Some(stored) = state.devices.iter_mut().find(|stored| stored.device_id == device_id) {
                 stored.last_connected_at = Some(unix_seconds(now));
+            }
+        })
+    }
+
+    pub fn recover_authorized_transports(&self, audit: &AuditLog) -> io::Result<()> {
+        let state = self.read()?;
+        let mut unknown = state
+            .devices
+            .iter()
+            .filter(|stored| stored.authorized_transport.is_none() && stored.revoked_at.is_none())
+            .peekable();
+        if unknown.peek().is_none() {
+            return Ok(());
+        }
+        let traces = audit.pairing_traces();
+        let proven: HashMap<&str, ConnectionTransport> = unknown
+            .filter_map(|stored| {
+                let transport = traces.get(&stored.device_id)?.proven_transport(stored.app_key_sha256.is_some())?;
+                Some((stored.device_id.as_str(), transport))
+            })
+            .collect();
+        if proven.is_empty() {
+            return Ok(());
+        }
+        self.update(|state| {
+            for stored in state.devices.iter_mut().filter(|stored| stored.authorized_transport.is_none()) {
+                stored.authorized_transport = proven.get(stored.device_id.as_str()).map(|transport| transport.as_str().to_owned());
+            }
+        })
+    }
+
+    pub fn rename(&self, device_id: &str, name: &str) -> io::Result<()> {
+        let is_known = |stored: &StoredDevice| stored.device_id == device_id && stored.name == name;
+        if self.read()?.devices.iter().any(is_known) {
+            return Ok(());
+        }
+        self.update(|state| {
+            if let Some(stored) = state.devices.iter_mut().find(|stored| stored.device_id == device_id) {
+                stored.name = name.to_owned();
             }
         })
     }
@@ -847,7 +944,15 @@ fn new_device_credentials() -> io::Result<(String, String)> {
 }
 
 /// 存入裝置(只存權杖雜湊),回傳含明文權杖的結果。
-fn add_device(state: &mut StoredState, device_id: String, device_token: String, device_name: &str, read_only: bool, now_seconds: u64) -> IssuedDevice {
+fn add_device(
+    state: &mut StoredState,
+    device_id: String,
+    device_token: String,
+    device_name: &str,
+    read_only: bool,
+    now_seconds: u64,
+    transport: Option<ConnectionTransport>,
+) -> IssuedDevice {
     let stored = StoredDevice {
         device_id,
         name: device_name.to_owned(),
@@ -861,10 +966,12 @@ fn add_device(state: &mut StoredState, device_id: String, device_token: String, 
         approval_expires_at: None,
         failed_code_attempts: 0,
         push_device_id: None,
+        accepts_agent_sources: false,
         approval_ended_at: None,
         terminal_session: None,
         app_key_sha256: None,
         app_key: None,
+        authorized_transport: transport.map(|transport| transport.as_str().to_owned()),
     };
     let device = stored.device();
     state.devices.push(stored);
@@ -942,6 +1049,10 @@ fn sha256_hex(text: &str) -> String {
 /// 雜湊比對不因比對到第幾個位元組而有時間差。
 fn constant_time_equal(left: &str, right: &str) -> bool {
     left.as_bytes().ct_eq(right.as_bytes()).into()
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 fn is_zero(value: &u32) -> bool {

@@ -23,6 +23,7 @@ use crate::agent_controls_switch::{effort_outputs, model_key, model_outputs, ult
 use crate::agent_kind::AgentKind;
 use crate::claude_transcript::is_harness;
 use crate::conversation::ConversationFacts;
+use crate::herdr_snapshot::HerdrSnapshot;
 use crate::protocol::AgentSwitchControl as Control;
 
 /// 切換之後紀錄裡出現的同一欄位。
@@ -240,19 +241,16 @@ impl SwitchObservations {
     }
 
     /// herdr 快照:Pane 不見、不再是 Claude Code、換了 session 的觀察清掉。
-    pub(crate) fn retain(&self, snapshot: &Value) {
+    pub(crate) fn retain(&self, snapshot: &HerdrSnapshot) {
         let mut panes = self.panes.lock().unwrap();
         if panes.is_empty() {
             return;
         }
-        let agents = snapshot["snapshot"]["agents"].as_array();
         panes.retain(|pane_id, pane| {
-            agents.into_iter().flatten().any(|agent| {
-                agent["pane_id"] == pane_id.as_str()
-                    && agent["agent"].as_str().and_then(AgentKind::from_herdr) == Some(AgentKind::Claude)
-                    && agent["agent_session"]["value"]
-                        .as_str()
-                        .is_none_or(|session| pane.session.as_deref() == Some(session))
+            snapshot.agents.iter().any(|agent| {
+                agent.pane_id.as_ref() == Some(pane_id)
+                    && agent.agent.as_deref().and_then(AgentKind::from_herdr) == Some(AgentKind::Claude)
+                    && agent.session_id().is_none_or(|session| pane.session.as_deref() == Some(session))
             })
         });
     }
