@@ -3185,7 +3185,6 @@ pub(crate) fn herdr_error(request_id: String, method: &str, failure: HerdrFailur
     }
 }
 
-/// 送出前比對不通過時的錯誤：對象變了回 pane_changed,讀不到 herdr 照一般 herdr 錯誤。
 fn act_error(request_id: Option<String>, failure: ActFailure) -> ServerMessage {
     let (code, message) = match &failure {
         ActFailure::Unavailable => (ErrorCode::AgentSourceUnavailable, "the agent source is not available"),
@@ -3204,6 +3203,7 @@ fn answer_act_error(request_id: String, failure: ActFailure) -> ServerMessage {
     }
 }
 
+/// 送出前比對不通過時的錯誤：對象變了回 pane_changed,讀不到 herdr 照一般 herdr 錯誤。
 pub(crate) fn guard_error(request_id: String, failure: GuardFailure) -> ServerMessage {
     match failure {
         GuardFailure::Changed(message) => error(Some(request_id), ErrorCode::PaneChanged, &message),
