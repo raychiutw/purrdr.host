@@ -1,6 +1,7 @@
 //! 主機心跳與睡眠回報(raychiutw/purrdr.host#99、purrdr.server#ADR-0017):不連網路、不讓機器睡眠。
 //! 狀態機以明確的 `Instant` 驅動;排程以很短的真實時間跑，事件用 channel 等，不靠固定 sleep。
 
+use crate::support::{HANG_LIMIT, quiet_window};
 use std::path::Path;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -19,8 +20,8 @@ type Reply = Result<(u16, String), String>;
 struct FakeTransport {
     sent: Arc<Mutex<Vec<(String, Value)>>>,
     replies: Arc<Mutex<Vec<Reply>>>,
-    /// 依序套在每次請求上的延遲(用完不延遲),模擬慢的後台。
-    delays: Arc<Mutex<Vec<Duration>>>,
+    /// 依序套在每次請求上的閘門(用完不擋),模擬卡住的後台:放行端丟掉後請求才完成。
+    holds: Arc<Mutex<Vec<mpsc::Receiver<()>>>>,
     notify: Option<mpsc::Sender<()>>,
 }
 
@@ -29,7 +30,7 @@ impl FakeTransport {
         FakeTransport {
             sent: Arc::default(),
             replies: Arc::default(),
-            delays: Arc::default(),
+            holds: Arc::default(),
             notify: None,
         }
     }
@@ -37,9 +38,11 @@ impl FakeTransport {
         *self.replies.lock().unwrap() = replies;
         self
     }
-    fn delay_with(self, delays: Vec<Duration>) -> Self {
-        *self.delays.lock().unwrap() = delays;
-        self
+    /// 下一個請求卡住,直到回傳的放行端被丟掉。
+    fn hold_next(&self) -> mpsc::Sender<()> {
+        let (release, wait) = mpsc::channel();
+        self.holds.lock().unwrap().push(wait);
+        release
     }
     fn sent(&self) -> Vec<(String, Value)> {
         self.sent.lock().unwrap().clone()
@@ -49,11 +52,13 @@ impl FakeTransport {
 impl HeartbeatTransport for FakeTransport {
     fn post(&mut self, endpoint: &str, body: &str) -> Reply {
         self.sent.lock().unwrap().push((endpoint.to_owned(), serde_json::from_str(body).unwrap()));
-        let delay = {
-            let mut delays = self.delays.lock().unwrap();
-            if delays.is_empty() { Duration::ZERO } else { delays.remove(0) }
+        let hold = {
+            let mut holds = self.holds.lock().unwrap();
+            (!holds.is_empty()).then(|| holds.remove(0))
         };
-        std::thread::sleep(delay);
+        if let Some(hold) = hold {
+            let _ = hold.recv();
+        }
         let reply = {
             let mut replies = self.replies.lock().unwrap();
             if replies.is_empty() {
@@ -197,8 +202,6 @@ fn revoked_pairing_is_removed() {
 
 // --- 排程(短的真實時間) ---
 
-const WAIT: Duration = Duration::from_secs(5);
-
 fn schedule() -> Schedule {
     Schedule {
         interval: Duration::from_millis(400),
@@ -211,10 +214,19 @@ fn spawn_run(
     transport: &FakeTransport,
     signals: Option<tokio::sync::mpsc::UnboundedReceiver<SleepSignal>>,
 ) -> (tokio::task::JoinHandle<()>, mpsc::Receiver<()>) {
+    spawn_run_on(schedule(), home, transport, signals)
+}
+
+fn spawn_run_on(
+    schedule: Schedule,
+    home: &Path,
+    transport: &FakeTransport,
+    signals: Option<tokio::sync::mpsc::UnboundedReceiver<SleepSignal>>,
+) -> (tokio::task::JoinHandle<()>, mpsc::Receiver<()>) {
     let (notify, beats) = mpsc::channel();
     let mut transport = transport.clone();
     transport.notify = Some(notify);
-    (tokio::spawn(run(home.to_owned(), transport, schedule(), signals)), beats)
+    (tokio::spawn(run(home.to_owned(), transport, schedule, signals)), beats)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -224,13 +236,13 @@ async fn schedule_beats_immediately_then_every_interval_and_stops_when_not_neede
     let transport = FakeTransport::new().reply_with(vec![needed(true), needed(false)]);
     let (task, beats) = spawn_run(home.path(), &transport, None);
 
-    beats.recv_timeout(WAIT).unwrap();
+    beats.recv_timeout(HANG_LIMIT).unwrap();
     assert_eq!(transport.sent().len(), 1, "啟動就先送一次");
-    beats.recv_timeout(WAIT).unwrap();
+    beats.recv_timeout(HANG_LIMIT).unwrap();
     assert_eq!(transport.sent().len(), 2);
 
     // 第二次回 needed=false:之後(遠超過數個週期)不再送。
-    assert!(beats.recv_timeout(Duration::from_millis(1500)).is_err());
+    assert!(beats.recv_timeout(quiet_window(Duration::from_millis(1500))).is_err());
     assert_eq!(transport.sent().len(), 2);
     task.abort();
 }
@@ -242,10 +254,10 @@ async fn schedule_does_not_retry_densely_after_a_network_failure() {
     let transport = FakeTransport::new().reply_with(vec![Err("連不上".to_owned())]);
     let (task, beats) = spawn_run(home.path(), &transport, None);
 
-    beats.recv_timeout(WAIT).unwrap();
+    beats.recv_timeout(HANG_LIMIT).unwrap();
     // 週期是 400ms:失敗後 200ms 內不能有第二次。
-    assert!(beats.recv_timeout(Duration::from_millis(200)).is_err());
-    beats.recv_timeout(WAIT).unwrap();
+    assert!(beats.recv_timeout(quiet_window(Duration::from_millis(200))).is_err());
+    beats.recv_timeout(HANG_LIMIT).unwrap();
     assert_eq!(transport.sent().len(), 2);
     task.abort();
 }
@@ -256,21 +268,26 @@ async fn schedule_reports_sleeping_before_sleep_acknowledges_after_and_reports_o
     pair(home.path(), "phone", "https://a.example.test/v1/push", KEY);
     let transport = FakeTransport::new();
     let (signals, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let (task, beats) = spawn_run(home.path(), &transport, Some(receiver));
-    beats.recv_timeout(WAIT).unwrap();
+    // 週期比 `HANG_LIMIT` 長:醒來後的那一次不會是排程剛好到了。
+    let schedule = Schedule {
+        interval: Duration::from_secs(3600),
+        ..schedule()
+    };
+    let (task, beats) = spawn_run_on(schedule, home.path(), &transport, Some(receiver));
+    beats.recv_timeout(HANG_LIMIT).unwrap();
 
     let (ack, acknowledged) = SleepAck::channel();
     signals.send(SleepSignal::WillSleep(ack)).unwrap();
     // 睡眠回報送完才放行睡眠。
-    acknowledged.recv_timeout(WAIT).unwrap();
+    acknowledged.recv_timeout(HANG_LIMIT).unwrap();
     assert_eq!(transport.sent().last().unwrap().1, json!({"key": KEY, "state": "sleeping"}));
 
     signals.send(SleepSignal::DidWake).unwrap();
-    // 醒來立刻送 online(不等下個週期):週期是 400ms,所以 100ms 內要送出,且是 online。
+    // 醒來立刻送 online(不等下個週期)。
     let before = transport.sent().len();
-    let deadline = Instant::now() + WAIT;
+    let deadline = Instant::now() + HANG_LIMIT;
     while transport.sent().len() == before && Instant::now() < deadline {
-        let _ = beats.recv_timeout(Duration::from_millis(50));
+        let _ = beats.recv_timeout(quiet_window(Duration::from_millis(50)));
     }
     assert_eq!(transport.sent().last().unwrap().1, json!({"key": KEY, "state": "online"}));
     task.abort();
@@ -278,10 +295,11 @@ async fn schedule_reports_sleeping_before_sleep_acknowledges_after_and_reports_o
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sleep_report_is_not_held_up_by_a_heartbeat_in_flight() {
-    // 第一次心跳卡 3 秒(慢的後台);macOS 只等 5 秒就放行睡眠,睡眠回報不能排在它後面。
+    // 第一次心跳一直卡著(慢的後台);macOS 只等 5 秒就放行睡眠,睡眠回報不能排在它後面。
     let home = tempfile::tempdir().unwrap();
     pair(home.path(), "phone", "https://a.example.test/v1/push", KEY);
-    let transport = FakeTransport::new().delay_with(vec![Duration::from_secs(3)]);
+    let transport = FakeTransport::new();
+    let in_flight = transport.hold_next();
     let (signals, receiver) = tokio::sync::mpsc::unbounded_channel();
     let (task, _beats) = spawn_run(home.path(), &transport, Some(receiver));
     while transport.sent().is_empty() {
@@ -290,8 +308,9 @@ async fn a_sleep_report_is_not_held_up_by_a_heartbeat_in_flight() {
 
     let (ack, acknowledged) = SleepAck::channel();
     signals.send(SleepSignal::WillSleep(ack)).unwrap();
-    acknowledged.recv_timeout(Duration::from_secs(1)).expect("睡眠回報被進行中的心跳擋住");
+    acknowledged.recv_timeout(HANG_LIMIT).expect("睡眠回報被進行中的心跳擋住");
     assert!(transport.sent().iter().any(|(_, body)| body["state"] == "sleeping"), "{:?}", transport.sent());
+    drop(in_flight);
     task.abort();
 }
 
@@ -302,7 +321,7 @@ async fn schedule_without_a_sleep_source_keeps_beating() {
     let transport = FakeTransport::new();
     let (task, beats) = spawn_run(home.path(), &transport, None);
 
-    beats.recv_timeout(WAIT).unwrap();
-    beats.recv_timeout(WAIT).unwrap();
+    beats.recv_timeout(HANG_LIMIT).unwrap();
+    beats.recv_timeout(HANG_LIMIT).unwrap();
     task.abort();
 }
