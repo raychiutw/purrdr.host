@@ -2,6 +2,7 @@
 //! app 端是 `support::relay_app` 照規格獨立寫的一份,中間的中繼服務是行程內的假 relay。時間用 tokio 的暫停時鐘。
 
 use crate::support;
+use crate::support::HANG_LIMIT;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -127,9 +128,7 @@ async fn setup_with(replay: ReplaySettings, gate: Option<Arc<Semaphore>>) -> Env
 /// 主機送給 `id` 的下一筆資料。送給已經離開的連線 id 的殘留資料略過(真的中繼服務不會再轉送給已離開的 app)。
 async fn from_host(connection: &FakeConnection, id: [u8; 16]) -> Vec<u8> {
     loop {
-        let (from, bytes) = tokio::time::timeout(Duration::from_secs(10), connection.app_receives())
-            .await
-            .expect("等主機回應逾時");
+        let (from, bytes) = tokio::time::timeout(HANG_LIMIT, connection.app_receives()).await.expect("等主機回應逾時");
         if from == id {
             return bytes;
         }
