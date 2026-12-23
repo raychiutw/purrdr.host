@@ -72,8 +72,32 @@ fn is_under_system_temporary_location(directory: &Path) -> bool {
     TEMPORARY_FILE_LOCATIONS.iter().any(|location| resolved.starts_with(location))
 }
 
-/// `wait_for_request` 的上限:要短於主機的 herdr 請求逾時(10 秒),所以不是 `HANG_LIMIT`。
-const BEFORE_HERDR_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+thread_local! {
+    static PATIENT_HERDR_REQUESTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 存活期間,這個測試啟動的主機服務不讓 herdr 請求逾時。`wait_for_request` 需要它:
+/// 否則卡住的請求 10 秒就逾時,主機之後的重讀會讓它誤判為有發。
+pub struct PatientHerdrRequests(());
+
+impl Drop for PatientHerdrRequests {
+    fn drop(&mut self) {
+        PATIENT_HERDR_REQUESTS.set(false);
+    }
+}
+
+pub fn patient_herdr_requests() -> PatientHerdrRequests {
+    PATIENT_HERDR_REQUESTS.set(true);
+    PatientHerdrRequests(())
+}
+
+fn herdr_request_timeout() -> Duration {
+    if PATIENT_HERDR_REQUESTS.get() {
+        HANG_LIMIT * 2
+    } else {
+        purrdr_host_service::herdr_client::DEFAULT_REQUEST_TIMEOUT
+    }
+}
 
 /// 從真實主機錄下的 herdr 回應(repo 根目錄的 `fixtures/herdr-0.9.5/`)。
 pub fn recorded(name: &str) -> Value {
@@ -302,9 +326,10 @@ impl FakeHerdr {
     }
 
     /// 等第 `count` 次 `method`;等不到代表主機沒有向 herdr 發這個請求(測試要的就是「有發」)就失敗。
-    /// 上限要短於主機的 herdr 請求逾時(10 秒):超過的話被卡住的請求先逾時,主機之後的重讀會讓這裡誤判為有發。
+    /// 呼叫端要在啟動主機服務前持有 [`patient_herdr_requests`]。
     pub async fn wait_for_request(&self, method: &str, count: usize, message: &str) {
-        let deadline = tokio::time::Instant::now() + BEFORE_HERDR_REQUEST_TIMEOUT;
+        assert!(PATIENT_HERDR_REQUESTS.get(), "wait_for_request 需要先 patient_herdr_requests()");
+        let deadline = tokio::time::Instant::now() + HANG_LIMIT;
         while self.count(method) < count {
             assert!(tokio::time::Instant::now() < deadline, "{message}");
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -503,6 +528,12 @@ impl TestClient {
     pub async fn connect_in_process(service: &TestHostService) -> TestClient {
         let tcp = TcpStream::connect(service.local_addr()).await.expect("連上主機服務");
         TestClient::handshake(service, Some(&service.device_token), Box::new(tcp), None).await
+    }
+
+    /// 同 `connect_in_process`,用指定的裝置權杖。
+    pub async fn connect_with_token_in_process(service: &TestHostService, device_token: &str) -> TestClient {
+        let tcp = TcpStream::connect(service.local_addr()).await.expect("連上主機服務");
+        TestClient::handshake(service, Some(device_token), Box::new(tcp), None).await
     }
 
     /// 帶這個主機服務預先配對好的(可寫入)裝置權杖。
@@ -1203,6 +1234,7 @@ fn test_config(herdr_socket: HerdrSocket, state_directory: PathBuf) -> HostServi
         herdr_cli: HerdrCli::search(None),
         state_directory,
         heartbeat: Heartbeat::default(),
+        herdr_request_timeout: herdr_request_timeout(),
         // 不到期:慢的機器上正向測試也不會漏掉 herdr 版本;要到期的測試自己決定時機。
         herdr_version_deadline: HerdrVersionDeadline(std::sync::Arc::new(|| Box::pin(std::future::pending()))),
         transcripts: TranscriptEnvironment::default(),
