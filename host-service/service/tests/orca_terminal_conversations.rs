@@ -233,7 +233,7 @@ async fn an_agent_that_cannot_be_matched_to_one_conversation_offers_only_its_ter
 
         let agent = agent_until(&mut client, |_| true).await;
 
-        assert_eq!(agent["capabilities"], json!(["terminal"]), "{what}");
+        assert!(can(&agent, "terminal") && !can(&agent, "read"), "{what}");
         assert_eq!(agent["conversation"], Value::Null, "{what}");
     }
 }
@@ -248,7 +248,7 @@ async fn an_open_conversation_ends_when_another_agent_claims_the_same_one() {
     orca.open_terminal(&PANE_KEY.replace("cc", "dd"), ROOT);
 
     assert_eq!(client.receive().await["ended"], "unreadable");
-    agent_until(&mut client, |agent| agent["capabilities"] == json!(["terminal"])).await;
+    agent_until(&mut client, |agent| can(agent, "terminal") && !can(agent, "read")).await;
 }
 
 #[tokio::test]
@@ -261,7 +261,7 @@ async fn an_orca_that_does_not_offer_transcripts_still_offers_the_terminal() {
 
         let agent = agent_until(&mut client, |_| true).await;
 
-        assert_eq!(agent["capabilities"], json!(["terminal"]), "{method}");
+        assert!(can(&agent, "terminal") && !can(&agent, "read"), "{method}");
     }
 }
 
@@ -276,7 +276,7 @@ async fn a_refused_read_withdraws_reading_without_a_clipped_substitute() {
     let refused = ask_to_open(&mut client, &conversation, None).await;
 
     assert_eq!(refused["type"], "error", "{refused}");
-    agent_until(&mut client, |agent| agent["capabilities"] == json!(["terminal"])).await;
+    agent_until(&mut client, |agent| can(agent, "terminal") && !can(agent, "read")).await;
     assert_eq!(orca.requests("agent.read").len(), 0);
 }
 

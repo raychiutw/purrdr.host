@@ -8,6 +8,7 @@ pub mod link;
 mod messages;
 mod native_messages;
 pub mod pairing;
+mod prompts;
 mod published_status;
 mod requests;
 pub mod secure_channel;

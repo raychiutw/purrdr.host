@@ -6,7 +6,14 @@ use crate::agent_requests::AnswerFailure;
 use crate::permission_request::{MAX_DENY_MESSAGE_CHARS, check_deny_message};
 use crate::protocol::{PermissionDecision, PermissionOptionSemantic, QuestionAction, QuestionAnswer};
 use crate::screen_prompt::{ScreenOption, ScreenState};
-use crate::screen_requests::Plan;
+
+/// 回答送出的內容:按鍵;之後有文字就輸入文字;`submit` 再按 Enter(要接文字的選項:選了之後停在輸入框,Enter 才送出)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Plan {
+    pub keys: Vec<String>,
+    pub text: Option<String>,
+    pub submit: bool,
+}
 
 fn invalid(reason: &str) -> AnswerFailure {
     AnswerFailure::Invalid(reason.to_owned())
@@ -34,6 +41,11 @@ fn plan_for(option: &ScreenOption, text: Option<String>) -> Result<Plan, AnswerF
         submit: option.accepts_text,
         text: text.filter(|_| option.accepts_text),
     })
+}
+
+pub(crate) fn option_plan(state: &ScreenState, index: usize, text: Option<&str>) -> Result<Plan, AnswerFailure> {
+    let option = state.options.get(index).ok_or_else(|| invalid("the selected option does not exist"))?;
+    plan_for(option, typed_text(text)?)
 }
 
 /// 回答權限請求:回送鍵計畫,與「訊息有沒有送到」(帶了訊息才有值:選到的選項能輸入文字才是 true)。

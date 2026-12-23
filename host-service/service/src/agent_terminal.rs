@@ -158,6 +158,12 @@ pub struct AttachedTerminal {
     access: TerminalAccess,
 }
 
+pub(crate) struct ScreenView {
+    pub text: String,
+    pub styled: String,
+    pub takes_paste: bool,
+}
+
 pub(crate) struct TerminalFrame {
     pub width: usize,
     pub height: usize,
@@ -181,6 +187,29 @@ impl AttachedTerminal {
             screen: self.screen.clone(),
             is_open: false,
             needs_full: true,
+        }
+    }
+
+    pub(crate) fn access(&self) -> TerminalAccess {
+        self.access
+    }
+
+    pub(crate) fn view(&self) -> Option<ScreenView> {
+        if !self.screen.is_open() {
+            return None;
+        }
+        let model = self.screen.model();
+        Some(ScreenView {
+            text: model.screen_text().join("\n"),
+            styled: model.styled_text(),
+            takes_paste: model.input_modes().bracketed_paste,
+        })
+    }
+
+    pub(crate) fn changes(&self) -> TerminalChanges {
+        TerminalChanges {
+            updates: self.screen.updates.subscribe(),
+            phase: self.screen.phase.subscribe(),
         }
     }
 
@@ -208,6 +237,33 @@ impl AttachedTerminal {
             return Err(self.screen.ended().unwrap_or(TerminalEnd::Disconnected).failure());
         }
         written.await.unwrap_or(Ok(Outcome::Unproven))
+    }
+}
+
+pub(crate) struct TerminalChanges {
+    updates: broadcast::Receiver<Update>,
+    phase: watch::Receiver<Phase>,
+}
+
+impl TerminalChanges {
+    pub(crate) async fn changed(&mut self) -> Result<(), TerminalEnd> {
+        tokio::select! {
+            update = self.updates.recv() => match update {
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {
+                    self.updates = self.updates.resubscribe();
+                    Ok(())
+                }
+                Err(broadcast::error::RecvError::Closed) => Err(TerminalEnd::Disconnected),
+            },
+            end = ended(&mut self.phase) => Err(end),
+        }
+    }
+}
+
+async fn ended(phase: &mut watch::Receiver<Phase>) -> TerminalEnd {
+    match phase.wait_for(|phase| matches!(phase, Phase::Ended(_))).await.as_deref() {
+        Ok(Phase::Ended(end)) => *end,
+        _ => TerminalEnd::Disconnected,
     }
 }
 
@@ -240,12 +296,7 @@ impl TerminalFrames {
                     Ok(Update::Redrawn) | Err(broadcast::error::RecvError::Lagged(_)) => self.needs_full = true,
                     Err(broadcast::error::RecvError::Closed) => return Err(TerminalEnd::Disconnected),
                 },
-                ended = self.phase.wait_for(|phase| matches!(phase, Phase::Ended(_))) => {
-                    return Err(match ended.as_deref() {
-                        Ok(Phase::Ended(end)) => *end,
-                        _ => TerminalEnd::Disconnected,
-                    });
-                }
+                end = ended(&mut self.phase) => return Err(end),
             }
         }
     }

@@ -47,6 +47,7 @@ pub struct ScreenReadProfile {
     pub status_bar: bool,
     /// 主機能由畫面判斷主回合與背景子代理並停止(Claude Code,raychiutw/purrdr.host#429,`agent.stop`)。
     pub stop: bool,
+    pub composer: bool,
     pub preview: PreviewRules,
 }
 
@@ -70,6 +71,7 @@ impl ScreenReadProfile {
         agents_pane: false,
         status_bar: false,
         stop: false,
+        composer: false,
         preview: PreviewRules {
             tool_turn_prefixes: &[],
             queued_panel_marker: None,
@@ -87,6 +89,7 @@ impl AgentKind {
                 agents_pane: true,
                 status_bar: true,
                 stop: true,
+                composer: true,
                 ..ScreenReadProfile::GENERIC
             },
             AgentKind::Codex => ScreenReadProfile {
@@ -94,6 +97,7 @@ impl AgentKind {
                 agents_pane: false,
                 status_bar: false,
                 stop: false,
+                composer: false,
                 preview: PreviewRules {
                     tool_turn_prefixes: &["Ran", "Running", "Viewed Image", "Explored", "Searched"],
                     queued_panel_marker: Some("Queued follow-up inputs"),

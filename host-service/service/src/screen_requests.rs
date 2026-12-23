@@ -29,6 +29,7 @@ use crate::agent_kind::AgentKind;
 use crate::agent_requests::{AgentRequests, AnswerFailure};
 use crate::herdr_state::HerdrState;
 use crate::protocol::{AgentRequestOutcome, AgentStatus};
+use crate::screen_answer::Plan;
 use crate::screen_prompt::{self, Interpretation, ScreenState};
 
 /// 流程裡會停下來等的地方。
@@ -99,14 +100,6 @@ impl std::fmt::Debug for ScreenPacing {
 
 /// 判讀不出選單時,放棄(開 `terminal_only`)前讀畫面的次數:畫面可能還沒畫好。
 const DETECT_ATTEMPTS: usize = 3;
-
-/// 回答送出的內容:按鍵;之後有文字就輸入文字;`submit` 再按 Enter(要接文字的選項:選了之後停在輸入框,Enter 才送出)。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Plan {
-    pub keys: Vec<String>,
-    pub text: Option<String>,
-    pub submit: bool,
-}
 
 /// 回答的結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
