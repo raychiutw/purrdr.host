@@ -1,23 +1,39 @@
 //! Claude Code 的輸入框(上下兩條 `─` 之間、第一行以 `❯` 起頭;草稿可以多行)。
 //!
+//! **認輸入框上下緣的規則只在這裡**(raychiutw/purrdr.host#465):即時預覽、建議提示詞、狀態列、權限模式推測、打字前檢查草稿
+//! 與 `agent_stop` 共用。一律看去掉跳脫序列與前後空白的原始行,不可先去框線字元再判斷——上緣會嵌著對話名稱,
+//! 去掉框線後只剩名稱,認不出是框線。
+//!
 //! 主機要打字進輸入框之前,靠它確認裡面沒有使用者的草稿(raychiutw/purrdr.host#428):佔位提示與建議是暗色字(SGR 2),
 //! 要用帶 ANSI 的畫面分辨。`agent_stop` 也以同一個框定位狀態列。
 
 use crate::screen_agents::is_prompt;
 
-/// 輸入框的分隔線:至少 10 個 `─` 開頭、`─` 結尾(上緣可能嵌著 ultracode 或分支標題)。
-fn is_rule(line: &str) -> bool {
-    line.starts_with("──────────") && line.ends_with('─')
+/// 輸入框的分隔線:至少 10 個 `─`／`━` 開頭、同樣的字元結尾(上緣可能嵌著 ultracode 或對話名稱)。
+pub(crate) fn is_rule(line: &str) -> bool {
+    line.chars().take_while(|character| matches!(character, '─' | '━')).count() >= 10 && line.ends_with(['─', '━'])
+}
+
+/// Claude 正在用的輸入列:`❯` 後接 NBSP(空的輸入列去掉尾端空白後只剩 `❯`);已送出的 prompt 是一般空白。
+fn is_live_prompt(line: &str) -> bool {
+    line == "❯" || line.starts_with("❯\u{a0}")
+}
+
+/// `above` 是不是輸入列 `prompt` 的上緣:分隔線;下面是正在用的輸入列時任何非空行都算
+/// (對話名稱很長時框線只剩幾個字元,甚至整行都是名稱)。呼叫端另外要求下面有下緣分隔線。
+pub(crate) fn is_top_edge(above: &str, prompt: &str) -> bool {
+    is_rule(above) || (is_live_prompt(prompt) && !above.is_empty())
 }
 
 /// 最下面的輸入框的上下緣行號(`lines` 是去 ANSI、去前後空白的畫面)。
 pub(crate) fn rows(lines: &[String]) -> Option<(usize, usize)> {
-    let rules: Vec<usize> = (0..lines.len()).filter(|&index| is_rule(&lines[index])).collect();
-    rules
-        .windows(2)
+    (1..lines.len())
         .rev()
-        .map(|pair| (pair[0], pair[1]))
-        .find(|&(top, bottom)| bottom > top + 1 && is_prompt(&lines[top + 1]))
+        .filter(|&prompt| is_prompt(&lines[prompt]) && is_top_edge(&lines[prompt - 1], &lines[prompt]))
+        .find_map(|prompt| {
+            let bottom = (prompt + 1..lines.len()).find(|&index| is_rule(&lines[index]))?;
+            Some((prompt - 1, bottom))
+        })
 }
 
 /// 輸入框裡使用者打的字(逐行、去掉暗色字與 `❯`);空的輸入框是空清單,讀不出輸入框是 `None`。
@@ -125,5 +141,14 @@ mod tests {
     #[test]
     fn no_composer_is_unreadable() {
         assert_eq!(content("  Do you want to proceed?\n ❯ 1. Yes\n"), None);
+    }
+
+    /// 已送出的 prompt(`❯` 後是一般空白)上面沒有分隔線就不是輸入框,下面有再多分隔線也一樣。
+    #[test]
+    fn a_submitted_prompt_without_a_top_rule_is_not_the_composer() {
+        let rule = "─".repeat(40);
+        let lines: Vec<String> = ["⏺ 上一輪的回覆", "❯ 送出的 prompt", "回覆內容", rule.as_str()].map(str::to_owned).into();
+
+        assert_eq!(rows(&lines), None);
     }
 }

@@ -18,6 +18,7 @@
 //!
 //! 純函式不讀檔、不連 herdr;共用案例在 `protocol/screen-agents-status-cases.json`。
 
+use crate::claude_composer::{is_rule, is_top_edge};
 use crate::claude_transcript::strip_ansi;
 use crate::protocol::{AgentsPaneReading, AgentsPaneRow, AgentsPaneRowState, StatusBarReading, StatusBarWarning, StatusBarWarningKind, StructuredReadingState};
 
@@ -339,11 +340,7 @@ fn is_pane_row(line: &str) -> bool {
 fn input_box_bottom_rule(rows: &[String]) -> Option<usize> {
     (2..rows.len())
         .rev()
-        .find(|&index| is_rule(&rows[index]) && is_rule(&rows[index - 2]) && is_prompt(&rows[index - 1]))
-}
-
-fn is_rule(line: &str) -> bool {
-    line.chars().count() >= 10 && line.chars().all(|character| character == '─' || character == '━')
+        .find(|&index| is_rule(&rows[index]) && is_prompt(&rows[index - 1]) && is_top_edge(&rows[index - 2], &rows[index - 1]))
 }
 
 /// 輸入列:`❯` 開頭;`❯ 1. Yes` 這種編號選項是對話框。

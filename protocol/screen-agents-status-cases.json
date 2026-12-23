@@ -996,6 +996,24 @@
     ]
    },
    "basis": "主機新增(raychiutw/purrdr.host#429):Claude Code 2.1.355 真實錄製,停掉的子代理列記號仍是 ◯、經過時間前多 stopped · ;算 failed,不算執行中"
+  },
+  {
+   "name": "bar-titled-top-rule",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "⏺ Done. The hourly forecast is cached for ten minutes:\n\n  1. Read the cache before calling the API.\n  2. Write the response with an expiry.\n\n──────────────────────────────────────── git pull (Branch 3) ─\n❯\n────────────────────────────────────────────────────────────────────────────────\n  Opus 4.7 · weather-app · main\n  5h 28% · 7d 12% · ctx 41% · $1.84\n  ⏵⏵ accept edits on (shift+tab to cycle)\n",
+   "expected": {
+    "state": "found",
+    "lines": [
+     "Opus 4.7 · weather-app · main",
+     "5h 28% · 7d 12% · ctx 41% · $1.84",
+     "⏵⏵ accept edits on (shift+tab to cycle)"
+    ],
+    "summary": "5h 28% · 7d 12% · ctx 41%",
+    "bottom_rows": 3,
+    "screen_rows": 11
+   },
+   "basis": "purrdr.host#465:輸入框上緣帶對話名稱(名稱是假值)時狀態列照樣判讀;其餘同 bar-recorded-three-lines"
   }
  ]
 }

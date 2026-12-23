@@ -200,7 +200,9 @@ jobs:
     name: macOS 簽章(有 ASC key 才公證)
     needs: [version, build]
     if: needs.version.outputs.dry_run != 'true'
-    runs-on: macos-26
+    # 這個 job 只簽章與公證、不執行產物,用 Intel 的標準 runner(同為 macOS 26 映像):arm64 的 runner 常排不到
+    # (purrdr.host#465)。建置 job 要執行 arm64 執行檔的 --version,仍須留在 arm64。
+    runs-on: macos-26-intel
     timeout-minutes: 45
     environment: release
     env:
