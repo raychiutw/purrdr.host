@@ -12,8 +12,8 @@ const MAXIMUM_MESSAGE_BYTES: usize = 64 << 20;
 const MAXIMUM_AUTH_BYTES: usize = 1024;
 /// 接回請求(種類 6)的內容上限(JSON 約 100 bytes)。
 const MAXIMUM_RESUME_BYTES: usize = 256;
-/// 傳輸模式下的一個邏輯訊息。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 傳輸模式下的一個邏輯訊息。`Debug` 不印權杖與訊息內容(只印長度),不能有機會進 log。
+#[derive(Clone, PartialEq, Eq)]
 pub enum Frame {
     /// 主機服務協定的一則 JSON 文字訊息。
     Text(String),
@@ -46,6 +46,26 @@ pub enum Frame {
     PairingStatus(PairingStatus),
 }
 
+impl std::fmt::Debug for Frame {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Frame::Text(text) => write!(formatter, "Text({} bytes)", text.len()),
+            Frame::Ping => formatter.write_str("Ping"),
+            Frame::Pong => formatter.write_str("Pong"),
+            Frame::Close { code, reason } => formatter.debug_struct("Close").field("code", code).field("reason", reason).finish(),
+            Frame::Auth(_) => formatter.write_str("Auth(..)"),
+            Frame::Resume(request) => formatter.debug_tuple("Resume").field(request).finish(),
+            Frame::ResumeUnsupported => formatter.write_str("ResumeUnsupported"),
+            Frame::ResumeReply(content) => write!(formatter, "ResumeReply({} bytes)", content.len()),
+            Frame::Sequenced { seq, text } => write!(formatter, "Sequenced {{ seq: {seq}, {} bytes }}", text.len()),
+            Frame::Ack(through) => formatter.debug_tuple("Ack").field(through).finish(),
+            Frame::PairingRequest(request) => formatter.debug_tuple("PairingRequest").field(request).finish(),
+            Frame::PairingRequestInvalid(reason) => formatter.debug_tuple("PairingRequestInvalid").field(reason).finish(),
+            Frame::PairingStatus(status) => formatter.debug_tuple("PairingStatus").field(status).finish(),
+        }
+    }
+}
+
 const KIND_TEXT_PART: u8 = 0;
 const KIND_TEXT_END: u8 = 1;
 const KIND_PING: u8 = 2;
@@ -67,12 +87,18 @@ const MAXIMUM_PAIRING_REQUEST_BYTES: usize = 2048;
 const SEQUENCE_BYTES: usize = 8;
 
 /// 傳輸模式明文框(`[種類 1 byte][內容]`)的解碼與文字分段重組;與 Noise 加解密無關,測試向量與 iOS 端對拍就用它。
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct FrameDecoder {
     /// 還沒收到最後一段的文字訊息。
     partial: Vec<u8>,
     /// 收到一半的是有序號的訊息時,它的序號(同一則訊息每一段序號相同)。
     partial_seq: Option<u64>,
+}
+
+impl std::fmt::Debug for FrameDecoder {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("FrameDecoder").finish_non_exhaustive()
+    }
 }
 
 fn tagged(kind: u8, content: &[u8]) -> Vec<u8> {

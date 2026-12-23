@@ -1,19 +1,34 @@
 //! 行程內的假 relay(raychiutw/purrdr.host#219、#331):模擬中繼服務的 WebSocket
 //! (線格式同 purrdr.server 的 `relay/src/room.ts`:主機收到的資料前接 16 bytes 連線 id、通知是 JSON 文字)。
 //! 不碰網路;時間由 tokio 的暫停時鐘決定。
+//! app 那一側(raychiutw/purrdr.host#457)實作 client 的連線接點:依房間與主機送來的 `app_keys` 清單放行,不在清單上回 401;清單拿掉長期金鑰就斷線,配對用的不斷(同 `room.ts`)。
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use purrdr_host_service::relay::link::BoxFuture;
 use purrdr_host_service::relay::{ConnectError, Pairing, RelayBackend, RelayConnector, RelayLink, WireIn, WireOut};
+use purrdr_relay_client::test_support::{Connector, Dial, DialError, Incoming, Wire};
+use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 
 /// 連線 id(16 bytes)的十六進位字串。
 pub fn id_hex(id: [u8; 16]) -> String {
-    id.iter().map(|byte| format!("{byte:02x}")).collect()
+    hex(&id)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// 64 位 hex 金鑰(解成 32 bytes)的 SHA-256。
+fn key_hash(key: &str) -> String {
+    let bytes: Vec<u8> = (0..key.len() / 2)
+        .map(|index| u8::from_str_radix(&key[index * 2..index * 2 + 2], 16).unwrap())
+        .collect();
+    hex(&Sha256::digest(bytes))
 }
 
 #[derive(Clone)]
@@ -29,6 +44,7 @@ struct Inner {
     connections: Mutex<Vec<FakeConnection>>,
     arrived: Notify,
     auto_pong: AtomicBool,
+    apps_admitted: AtomicUsize,
 }
 
 impl FakeRelay {
@@ -42,6 +58,7 @@ impl FakeRelay {
                 connections: Mutex::default(),
                 arrived: Notify::new(),
                 auto_pong: AtomicBool::new(true),
+                apps_admitted: AtomicUsize::new(0),
             }),
         }
     }
@@ -110,6 +127,10 @@ impl RelayConnector for FakeRelay {
                 pings: Arc::new(AtomicUsize::new(0)),
                 texts: Arc::default(),
                 closed_by_host: Arc::new(AtomicBool::new(false)),
+                room: key_hash(pairing.key.as_str()),
+                apps: Arc::default(),
+                app_messages: Arc::default(),
+                keys_changed: Arc::new(Notify::new()),
             };
             let pump = connection.clone();
             let auto_pong = self.inner.auto_pong.load(Ordering::SeqCst);
@@ -124,9 +145,15 @@ impl RelayConnector for FakeRelay {
                             }
                         }
                         WireOut::Binary(bytes) => {
-                            let _ = data_sender.send(bytes);
+                            if !pump.deliver_to_app(&bytes).await {
+                                let _ = data_sender.send(bytes);
+                            }
                         }
-                        WireOut::Text(text) => pump.texts.lock().unwrap().push(text),
+                        WireOut::Text(text) => {
+                            pump.texts.lock().unwrap().push(text);
+                            pump.drop_unlisted_apps();
+                            pump.keys_changed.notify_waiters();
+                        }
                         WireOut::Close => {
                             pump.closed_by_host.store(true, Ordering::SeqCst);
                         }
@@ -150,9 +177,109 @@ pub struct FakeConnection {
     pings: Arc<AtomicUsize>,
     texts: Arc<Mutex<Vec<String>>>,
     closed_by_host: Arc<AtomicBool>,
+    room: String,
+    apps: Arc<Mutex<HashMap<[u8; 16], AppConnection>>>,
+    app_messages: Arc<Mutex<Vec<Vec<u8>>>>,
+    keys_changed: Arc<Notify>,
+}
+
+/// 經 client 連進來的一條 app 連線。
+struct AppConnection {
+    key_hash: String,
+    scope: String,
+    to_app: mpsc::Sender<Incoming>,
+}
+
+impl Connector for FakeRelay {
+    fn connect(&self, dial: Dial) -> purrdr_relay_client::test_support::BoxFuture<'_, Result<Wire, DialError>> {
+        Box::pin(async move {
+            let connection = self
+                .inner
+                .connections
+                .lock()
+                .unwrap()
+                .iter()
+                .rev()
+                .find(|connection| connection.room == dial.room && !connection.host_gone())
+                .cloned();
+            let Some(connection) = connection else {
+                return Err(DialError::Rejected(401));
+            };
+            let key_hash = key_hash(&dial.app_key);
+            let Some(scope) = connection.app_key_scope(&key_hash) else {
+                return Err(DialError::Rejected(401));
+            };
+            let number = self.inner.apps_admitted.fetch_add(1, Ordering::SeqCst) as u8;
+            let id = [0xa0 + number; 16];
+            let (to_app, incoming) = mpsc::channel(64);
+            let (outgoing, mut from_app) = mpsc::channel::<Vec<u8>>(64);
+            to_app.send(Incoming::Text(r#"{"type":"peer","state":"up"}"#.to_owned())).await.unwrap();
+            connection.app_up_with_scope(id, &scope).await;
+            connection.apps.lock().unwrap().insert(id, AppConnection { key_hash, scope, to_app });
+            tokio::spawn(async move {
+                while let Some(message) = from_app.recv().await {
+                    connection.app_messages.lock().unwrap().push(message.clone());
+                    connection.app_sends(id, &message).await;
+                }
+                connection.apps.lock().unwrap().remove(&id);
+                connection.app_down(id).await;
+            });
+            Ok(Wire { incoming, outgoing })
+        })
+    }
 }
 
 impl FakeConnection {
+    /// 主機最後送來的清單裡這把 app 金鑰的用途;不在清單上回 `None`。
+    fn app_key_scope(&self, key_hash: &str) -> Option<String> {
+        let texts = self.texts.lock().unwrap();
+        let list = texts
+            .iter()
+            .rev()
+            .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+            .find(|message| message["type"] == "app_keys")?;
+        let entry = list["keys"].as_array()?.iter().find(|entry| entry["hash"] == key_hash)?;
+        entry["scope"].as_str().map(str::to_owned)
+    }
+
+    /// 等主機的清單列出(或拿掉)這把 app 金鑰。
+    pub async fn wait_until_app_key_is_listed(&self, app_key: &str, listed: bool) {
+        let key_hash = key_hash(app_key);
+        loop {
+            let changed = self.keys_changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.app_key_scope(&key_hash).is_some() == listed {
+                return;
+            }
+            changed.await;
+        }
+    }
+
+    /// client 送過的所有訊息(依序)。
+    pub fn app_messages(&self) -> Vec<Vec<u8>> {
+        self.app_messages.lock().unwrap().clone()
+    }
+
+    async fn deliver_to_app(&self, framed: &[u8]) -> bool {
+        let (id, payload) = framed.split_first_chunk::<16>().expect("資料前有連線 id");
+        let to_app = self.apps.lock().unwrap().get(id).map(|app| app.to_app.clone());
+        match to_app {
+            Some(to_app) => {
+                let _ = to_app.send(Incoming::Binary(payload.to_vec())).await;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn drop_unlisted_apps(&self) {
+        self.apps
+            .lock()
+            .unwrap()
+            .retain(|_, app| app.scope != "device" || self.app_key_scope(&app.key_hash).as_deref() == Some("device"));
+    }
+
     pub async fn app_up(&self, id: [u8; 16]) {
         let notice = format!(r#"{{"type":"app","state":"up","id":"{}"}}"#, id_hex(id));
         self.to_host.send(WireIn::Text(notice)).await.unwrap();

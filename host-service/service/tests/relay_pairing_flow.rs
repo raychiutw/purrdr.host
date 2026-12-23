@@ -112,12 +112,12 @@ async fn final_status(env: &Env, id: [u8; 16], channel: &mut AppChannel) -> (Vec
 }
 
 /// 已核准的裝置(測試環境事先有的那一台)開著訂閱,收待核准事件、輸入驗證碼回答。
-struct Approver {
+pub struct Approver {
     peer: MemoryPeer,
 }
 
 impl Approver {
-    async fn connect(service: &TestHostService) -> Approver {
+    pub async fn connect(service: &TestHostService) -> Approver {
         let mut approver = Approver {
             peer: service.service.connect_in_memory(Some(service.device_token.clone())),
         };
@@ -147,7 +147,7 @@ impl Approver {
     }
 
     /// 等到這筆待核准出現,回它的 id。
-    async fn opened(&mut self) -> String {
+    pub async fn opened(&mut self) -> String {
         let mut event = self.receive().await;
         // 前一筆結案的通知可能還沒讀走。
         while event["type"] == "device_approval.closed" {
@@ -157,8 +157,18 @@ impl Approver {
         event["approval"]["approval_id"].as_str().unwrap().to_owned()
     }
 
+    /// 等到有一筆待核准結案,回它的 id。
+    pub async fn closed(&mut self) -> String {
+        loop {
+            let event = self.receive().await;
+            if event["type"] == "device_approval.closed" {
+                return event["approval_id"].as_str().unwrap().to_owned();
+            }
+        }
+    }
+
     /// 回答這筆待核准;回答結果(`device_approval.answer.result` 或錯誤)。
-    async fn answer(&mut self, approval_id: &str, approve: bool, code: Option<&str>) -> Value {
+    pub async fn answer(&mut self, approval_id: &str, approve: bool, code: Option<&str>) -> Value {
         let mut message = json!({"type": "device_approval.answer", "request_id": "a", "approval_id": approval_id, "approve": approve});
         if let Some(code) = code {
             message["verification_code"] = json!(code);
