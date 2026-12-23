@@ -21,7 +21,7 @@ use crate::herdr_prompt;
 use crate::herdr_socket::HerdrSocket;
 use crate::herdr_state::{HerdrState, StateEvent, TrackOptions};
 use crate::http::blocking;
-use crate::protocol::{Agent, AgentCapability, AgentStatus, AgentStopOutcome, AgentStopTarget, AgentsListResult, PromptWait};
+use crate::protocol::{Agent, AgentCapability, AgentStatus, AgentStopTarget, AgentsListResult, PromptWait};
 use crate::source_updates::until_gone;
 use crate::transcript::{self, AgentSessionInfo, TranscriptEnvironment, TranscriptFailure};
 use crate::work_signal::WorkSignal;
@@ -107,16 +107,8 @@ impl HerdrSource {
     }
 
     async fn stop(&self, pane_id: &str) -> ActResult {
-        let refused = |reason: &str| Err(ActFailure::Refused(reason.to_owned()));
         match agent_stop::stop_in_pane(&self.state, pane_id, AgentStopTarget::Turn).await {
-            Ok(report) => match report.outcome {
-                AgentStopOutcome::Stopped => Ok(Outcome::Confirmed),
-                AgentStopOutcome::NotStopped => Ok(Outcome::Unproven),
-                AgentStopOutcome::Unsupported => Err(ActFailure::Unsupported),
-                AgentStopOutcome::Blocked => refused("the agent is waiting for an answer"),
-                AgentStopOutcome::Unreadable => refused("the screen could not be read"),
-                _ => refused("no turn is running"),
-            },
+            Ok(report) => report.into(),
             Err(StopFailure::NoAgent) => Err(ActFailure::Changed),
             Err(StopFailure::Herdr { may_have_acted: true, .. }) => Ok(Outcome::Unproven),
             Err(StopFailure::Herdr { .. }) => Err(ActFailure::Unavailable),

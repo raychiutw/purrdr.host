@@ -12,8 +12,10 @@
 //!
 //! 不碰 herdr:送鍵與讀畫面經 [`Pane`],案例表在 `protocol/agent-stop-cases.json`(Claude Code 2.1.355 真實錄製)。
 
-use crate::agent_controls_switch::{LivePane, Pane};
+use crate::agent_controls_switch::LivePane;
 use crate::agent_kind::AgentKind;
+use crate::agent_pane::Pane;
+use crate::agent_source::{ActFailure, ActResult, Outcome};
 use crate::claude_composer;
 use crate::connection::{error, guard_error, herdr_error};
 use crate::herdr_client::HerdrFailure;
@@ -56,6 +58,20 @@ impl Report {
             outcome,
             background_agents: Some(activity.agents),
             background_shells: Some(activity.shells),
+        }
+    }
+}
+
+impl From<Report> for ActResult {
+    fn from(report: Report) -> Self {
+        let refused = |reason: &str| Err(ActFailure::Refused(reason.to_owned()));
+        match report.outcome {
+            AgentStopOutcome::Stopped => Ok(Outcome::Confirmed),
+            AgentStopOutcome::NotStopped => Ok(Outcome::Unproven),
+            AgentStopOutcome::Unsupported => Err(ActFailure::Unsupported),
+            AgentStopOutcome::Blocked => refused("the agent is waiting for an answer"),
+            AgentStopOutcome::Unreadable => refused("the screen could not be read"),
+            _ => refused("no turn is running"),
         }
     }
 }

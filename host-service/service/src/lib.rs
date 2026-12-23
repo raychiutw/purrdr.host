@@ -14,6 +14,7 @@ mod agent_controls_switch;
 mod agent_integration;
 pub mod agent_kind;
 pub mod agent_observer;
+mod agent_pane;
 mod agent_push;
 pub mod agent_requests;
 mod agent_sessions;
