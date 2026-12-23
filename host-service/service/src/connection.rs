@@ -3335,6 +3335,13 @@ fn lenient_value<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(deser
     Ok(serde_json::from_value(Value::deserialize(deserializer)?).unwrap_or_default())
 }
 
+fn sendable_status(status: Option<AgentStatus>) -> AgentStatus {
+    match status {
+        None | Some(AgentStatus::Unrecognized) => AgentStatus::Unknown,
+        Some(status) => status,
+    }
+}
+
 /// 不是陣列當成空的;陣列裡格式不對的項目用預設值。
 fn lenient_list<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(deserializer: D) -> Result<Vec<T>, D::Error> {
     let items = match Value::deserialize(deserializer)? {
@@ -3382,7 +3389,7 @@ fn agents_list_result(request_id: String, result: Value, shell_activity: &ShellA
                 cwd: pane.cwd,
                 foreground_cwd: pane.foreground_cwd,
                 agent: pane.agent,
-                agent_status: pane.agent_status.unwrap_or(AgentStatus::Unknown),
+                agent_status: sendable_status(pane.agent_status),
                 terminal_title: pane.terminal_title,
                 title_is_default: title.as_ref().map(|title| title.title_is_default),
                 session_title: title.and_then(|title| title.session_title),
@@ -3435,7 +3442,7 @@ fn agents_list_result(request_id: String, result: Value, shell_activity: &ShellA
                 workspace_id: agent.workspace_id,
                 tab_id: agent.tab_id,
                 agent: agent.agent,
-                status: agent.agent_status.unwrap_or(AgentStatus::Unknown),
+                status: sendable_status(agent.agent_status),
                 title: agent.terminal_title_stripped,
                 title_is_default: Some(title.title_is_default),
                 session_title: title.session_title,
