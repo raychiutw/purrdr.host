@@ -52,6 +52,7 @@ use crate::folder_upload::{FolderChunkOutcome, FolderUploadFailure, FolderUpload
 use crate::git_changes::{self, GitFailure};
 use crate::herdr_cli::HerdrCli;
 use crate::herdr_client::{HerdrClient, HerdrFailure, HerdrSubscription};
+use crate::herdr_snapshot::{HerdrPane, HerdrRect, HerdrSnapshot};
 use crate::herdr_state::{HerdrState, SNAPSHOT_METHOD};
 use crate::host_files::{self, FileAccessCache, FileAccessEnvironment, FileAccessRules, FileSnapshot, Located, Purpose, RequestPacing};
 use crate::http::{ServiceContext, blocking};
@@ -3165,15 +3166,12 @@ impl SharedHandlers {
 
     /// 有沒有 working 的 Agent;herdr 連不上時當作沒有(同背景自動更新)。
     async fn agents_working(&self) -> bool {
-        self.agent_state
-            .snapshot()
-            .await
-            .is_ok_and(|result| crate::agent_activity::snapshot_has_working_agent(&result))
+        self.agent_state.typed_snapshot().await.is_ok_and(|snapshot| snapshot.has_working_agent())
     }
 
     async fn agents_list(&self, request_id: String) -> ServerMessage {
-        match self.agent_state.snapshot().await {
-            Ok(result) => ServerMessage::AgentsListResult(agents_list_result(request_id, result, self.agent_state.shell_activity())),
+        match self.agent_state.typed_snapshot().await {
+            Ok(snapshot) => ServerMessage::AgentsListResult(agents_list_result(request_id, &snapshot, self.agent_state.shell_activity())),
             Err(failure) => herdr_error(request_id, SNAPSHOT_METHOD, failure),
         }
     }
@@ -3184,150 +3182,36 @@ impl SharedHandlers {
 #[derive(Deserialize, Default)]
 struct SnapshotResult {
     #[serde(default, deserialize_with = "lenient_value")]
-    snapshot: HerdrSnapshot,
+    snapshot: ReportedSnapshot,
 }
 
 #[derive(Deserialize, Default)]
-struct HerdrSnapshot {
+struct ReportedSnapshot {
     #[serde(default, deserialize_with = "lenient_list")]
-    workspaces: Vec<HerdrWorkspace>,
-    #[serde(default, deserialize_with = "lenient_list")]
-    tabs: Vec<HerdrTab>,
-    #[serde(default, deserialize_with = "lenient_list")]
-    panes: Vec<HerdrPane>,
-    #[serde(default, deserialize_with = "lenient_list")]
-    layouts: Vec<HerdrLayout>,
-    #[serde(default, deserialize_with = "lenient_list")]
-    agents: Vec<HerdrAgent>,
+    agents: Vec<ReportedAgent>,
 }
 
 #[derive(Deserialize, Default)]
-struct HerdrTab {
-    #[serde(default, deserialize_with = "lenient_value")]
-    tab_id: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    workspace_id: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    label: String,
-}
-
-#[derive(Deserialize, Default)]
-struct HerdrPane {
+struct ReportedAgent {
     #[serde(default, deserialize_with = "lenient_value")]
     pane_id: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    terminal_id: Option<String>,
-    #[serde(default, deserialize_with = "lenient_value")]
-    workspace_id: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    tab_id: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    focused: bool,
-    #[serde(default, deserialize_with = "lenient_value")]
-    cwd: Option<String>,
-    #[serde(default, deserialize_with = "lenient_value")]
-    foreground_cwd: Option<String>,
     #[serde(default, deserialize_with = "lenient_value")]
     agent: Option<String>,
     #[serde(default, deserialize_with = "lenient_value")]
-    agent_status: Option<AgentStatus>,
-    #[serde(default, deserialize_with = "lenient_value")]
-    terminal_title: Option<String>,
-    #[serde(default, deserialize_with = "lenient_value")]
-    terminal_title_stripped: Option<String>,
+    cwd: Option<String>,
     #[serde(default, deserialize_with = "lenient_value")]
     agent_session: Option<AgentSession>,
-}
-
-#[derive(Deserialize, Default)]
-struct HerdrLayout {
-    #[serde(default, deserialize_with = "lenient_value")]
-    workspace_id: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    tab_id: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    zoomed: bool,
-    #[serde(default, deserialize_with = "lenient_value")]
-    area: HerdrRect,
-    #[serde(default, deserialize_with = "lenient_value")]
-    focused_pane_id: Option<String>,
-    #[serde(default, deserialize_with = "lenient_list")]
-    panes: Vec<HerdrLayoutPane>,
-    #[serde(default, deserialize_with = "lenient_list")]
-    splits: Vec<HerdrLayoutSplit>,
-}
-
-#[derive(Deserialize, Default)]
-struct HerdrLayoutPane {
-    #[serde(default, deserialize_with = "lenient_value")]
-    pane_id: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    focused: bool,
-    #[serde(default, deserialize_with = "lenient_value")]
-    rect: HerdrRect,
-}
-
-#[derive(Deserialize, Default)]
-struct HerdrLayoutSplit {
-    #[serde(default, deserialize_with = "lenient_value")]
-    id: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    direction: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    ratio: f64,
-    #[serde(default, deserialize_with = "lenient_value")]
-    rect: HerdrRect,
-}
-
-#[derive(Deserialize, Default)]
-struct HerdrRect {
-    #[serde(default, deserialize_with = "lenient_value")]
-    x: i64,
-    #[serde(default, deserialize_with = "lenient_value")]
-    y: i64,
-    #[serde(default, deserialize_with = "lenient_value")]
-    width: i64,
-    #[serde(default, deserialize_with = "lenient_value")]
-    height: i64,
 }
 
 impl From<HerdrRect> for LayoutRect {
     fn from(rect: HerdrRect) -> Self {
         LayoutRect {
-            x: rect.x,
-            y: rect.y,
-            width: rect.width,
-            height: rect.height,
+            x: rect.x.unwrap_or_default(),
+            y: rect.y.unwrap_or_default(),
+            width: rect.width.unwrap_or_default(),
+            height: rect.height.unwrap_or_default(),
         }
     }
-}
-
-#[derive(Deserialize, Default)]
-struct HerdrWorkspace {
-    #[serde(default, deserialize_with = "lenient_value")]
-    workspace_id: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    label: String,
-}
-
-#[derive(Deserialize, Default)]
-struct HerdrAgent {
-    #[serde(default, deserialize_with = "lenient_value")]
-    pane_id: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    workspace_id: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    tab_id: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    agent: Option<String>,
-    #[serde(default, deserialize_with = "lenient_value")]
-    agent_status: Option<AgentStatus>,
-    #[serde(default, deserialize_with = "lenient_value")]
-    terminal_title_stripped: Option<String>,
-    #[serde(default, deserialize_with = "lenient_value")]
-    cwd: Option<String>,
-    #[serde(default, deserialize_with = "lenient_value")]
-    agent_session: Option<AgentSession>,
 }
 
 /// 格式不對的值當成沒有(預設值)。
@@ -3344,28 +3228,27 @@ fn lenient_list<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(deseri
     Ok(items.into_iter().map(|item| serde_json::from_value(item).unwrap_or_default()).collect())
 }
 
-fn agents_list_result(request_id: String, result: Value, shell_activity: &ShellActivity) -> AgentsListResult {
-    let snapshot = serde_json::from_value::<SnapshotResult>(result).unwrap_or_default().snapshot;
+fn agents_list_result(request_id: String, snapshot: &HerdrSnapshot, shell_activity: &ShellActivity) -> AgentsListResult {
     let workspaces = snapshot
         .workspaces
-        .into_iter()
+        .iter()
         .map(|workspace| Workspace {
-            workspace_id: workspace.workspace_id,
-            label: workspace.label,
+            workspace_id: workspace.workspace_id.clone().unwrap_or_default(),
+            label: workspace.label.clone().unwrap_or_default(),
         })
         .collect();
     let tabs = snapshot
         .tabs
-        .into_iter()
+        .iter()
         .map(|tab| Tab {
-            tab_id: tab.tab_id,
-            workspace_id: tab.workspace_id,
-            label: tab.label,
+            tab_id: tab.tab_id.clone().unwrap_or_default(),
+            workspace_id: tab.workspace_id.clone().unwrap_or_default(),
+            label: tab.label.clone().unwrap_or_default(),
         })
         .collect();
     let panes = snapshot
         .panes
-        .into_iter()
+        .iter()
         .map(|pane| {
             // 只有有 Agent 的 Pane 才有 session 標題(純終端機 Pane 的標題是 shell 的)。
             let title = pane
@@ -3373,49 +3256,49 @@ fn agents_list_result(request_id: String, result: Value, shell_activity: &ShellA
                 .as_deref()
                 .map(|agent| session_title::interpret(AgentKind::from_herdr(agent), None, pane.terminal_title_stripped.as_deref()));
             Pane {
-                shell_activity: shell_activity_of(&pane, shell_activity),
-                pane_id: pane.pane_id,
-                terminal_id: pane.terminal_id,
-                workspace_id: pane.workspace_id,
-                tab_id: pane.tab_id,
-                focused: pane.focused,
-                cwd: pane.cwd,
-                foreground_cwd: pane.foreground_cwd,
-                agent: pane.agent,
+                shell_activity: shell_activity_of(pane, shell_activity),
+                pane_id: pane.pane_id.clone().unwrap_or_default(),
+                terminal_id: pane.terminal_id.clone(),
+                workspace_id: pane.workspace_id.clone().unwrap_or_default(),
+                tab_id: pane.tab_id.clone().unwrap_or_default(),
+                focused: pane.focused.unwrap_or_default(),
+                cwd: pane.cwd.clone(),
+                foreground_cwd: pane.foreground_cwd.clone(),
+                agent: pane.agent.clone(),
                 agent_status: pane.agent_status.unwrap_or(AgentStatus::Unknown),
-                terminal_title: pane.terminal_title,
+                terminal_title: pane.terminal_title.clone(),
                 title_is_default: title.as_ref().map(|title| title.title_is_default),
                 session_title: title.and_then(|title| title.session_title),
-                terminal_title_stripped: pane.terminal_title_stripped,
-                agent_session: pane.agent_session,
+                terminal_title_stripped: pane.terminal_title_stripped.clone(),
+                agent_session: pane.complete_session(),
             }
         })
         .collect();
     let layouts = snapshot
         .layouts
-        .into_iter()
+        .iter()
         .map(|layout| Layout {
-            workspace_id: layout.workspace_id,
-            tab_id: layout.tab_id,
-            zoomed: layout.zoomed,
+            workspace_id: layout.workspace_id.clone().unwrap_or_default(),
+            tab_id: layout.tab_id.clone().unwrap_or_default(),
+            zoomed: layout.zoomed.unwrap_or_default(),
             area: layout.area.into(),
-            focused_pane_id: layout.focused_pane_id,
+            focused_pane_id: layout.focused_pane_id.clone(),
             panes: layout
                 .panes
-                .into_iter()
+                .iter()
                 .map(|pane| LayoutPane {
-                    pane_id: pane.pane_id,
-                    focused: pane.focused,
+                    pane_id: pane.pane_id.clone().unwrap_or_default(),
+                    focused: pane.focused.unwrap_or_default(),
                     rect: pane.rect.into(),
                 })
                 .collect(),
             splits: layout
                 .splits
-                .into_iter()
+                .iter()
                 .map(|split| LayoutSplit {
-                    id: split.id,
-                    direction: split.direction,
-                    ratio: split.ratio,
+                    id: split.id.clone().unwrap_or_default(),
+                    direction: split.direction.clone().unwrap_or_default(),
+                    ratio: split.ratio.unwrap_or_default(),
                     rect: split.rect.into(),
                 })
                 .collect(),
@@ -3423,7 +3306,7 @@ fn agents_list_result(request_id: String, result: Value, shell_activity: &ShellA
         .collect();
     let agents = snapshot
         .agents
-        .into_iter()
+        .iter()
         .map(|agent| {
             let title = session_title::interpret(
                 agent.agent.as_deref().and_then(AgentKind::from_herdr),
@@ -3431,16 +3314,16 @@ fn agents_list_result(request_id: String, result: Value, shell_activity: &ShellA
                 agent.terminal_title_stripped.as_deref(),
             );
             Agent {
-                pane_id: agent.pane_id,
-                workspace_id: agent.workspace_id,
-                tab_id: agent.tab_id,
-                agent: agent.agent,
+                pane_id: agent.pane_id.clone().unwrap_or_default(),
+                workspace_id: agent.workspace_id.clone().unwrap_or_default(),
+                tab_id: agent.tab_id.clone().unwrap_or_default(),
+                agent: agent.agent.clone(),
                 status: agent.agent_status.unwrap_or(AgentStatus::Unknown),
-                title: agent.terminal_title_stripped,
+                title: agent.terminal_title_stripped.clone(),
                 title_is_default: Some(title.title_is_default),
                 session_title: title.session_title,
-                cwd: agent.cwd,
-                session: agent.agent_session,
+                cwd: agent.cwd.clone(),
+                session: agent.complete_session(),
             }
         })
         .collect();
@@ -3460,7 +3343,7 @@ fn shell_activity_of(pane: &HerdrPane, activity: &ShellActivity) -> Option<Shell
         return None;
     }
     activity
-        .working(&pane.pane_id)
+        .working(pane.pane_id.as_deref().unwrap_or_default())
         .map(|working| if working { ShellActivityState::Working } else { ShellActivityState::Idle })
 }
 

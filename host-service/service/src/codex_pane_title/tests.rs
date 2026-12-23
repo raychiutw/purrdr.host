@@ -92,7 +92,7 @@ fn matching_ignores_letter_case_of_the_title() {
 
 // MARK: - 更正快照
 
-fn snapshot(entries: &[(&str, &str, Option<&str>, Option<&str>)]) -> Value {
+fn snapshot(entries: &[(&str, &str, Option<&str>, Option<&str>)]) -> HerdrSnapshot {
     // (pane_id, agent, terminal_title, herdr 回報的 thread);agents 與 panes 兩處都有。
     let list: Vec<Value> = entries
         .iter()
@@ -104,13 +104,13 @@ fn snapshot(entries: &[(&str, &str, Option<&str>, Option<&str>)]) -> Value {
             entry
         })
         .collect();
-    json!({"snapshot": {"agents": list.clone(), "panes": list}})
+    HerdrSnapshot::parse(&json!({"snapshot": {"agents": list.clone(), "panes": list}}))
 }
 
-fn session_of(snapshot: &Value, key: &str, pane: &str) -> Option<String> {
-    snapshot["snapshot"][key].as_array()?.iter().find(|entry| entry["pane_id"] == pane)?["agent_session"]["value"]
-        .as_str()
-        .map(str::to_owned)
+fn session_of(snapshot: &HerdrSnapshot, key: &str, pane: &str) -> Option<String> {
+    let entries = if key == "agents" { &snapshot.agents } else { &snapshot.panes };
+    let entry = entries.iter().find(|entry| entry.pane_id.as_deref() == Some(pane))?;
+    entry.session_id().map(str::to_owned)
 }
 
 #[test]

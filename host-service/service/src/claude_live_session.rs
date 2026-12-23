@@ -25,6 +25,7 @@ use tokio::sync::broadcast;
 
 use crate::claude_usage::{is_valid_session_id, read_json_file};
 use crate::herdr_client::{HerdrClient, HerdrFailure};
+use crate::herdr_snapshot::{HerdrPane, HerdrSession, HerdrSnapshot};
 use crate::transcript::{TranscriptEnvironment, locate_claude_original};
 
 /// 一次快照裡整個查詢的上限。
@@ -122,7 +123,7 @@ struct Memory {
 impl Memory {
     /// 把更正寫進快照,回傳 session 因此改變的 Pane。讀取會同時進行([`crate::herdr_state`]),較舊的一次晚做完時
     /// (`found` 是它查到的)不可蓋掉較新的結果,也不重發改變。
-    fn publish(&mut self, generation: u64, found: Option<HashMap<String, Correction>>, snapshot: &mut Value) -> Vec<String> {
+    fn publish(&mut self, generation: u64, found: Option<HashMap<String, Correction>>, snapshot: &mut HerdrSnapshot) -> Vec<String> {
         let latest = generation >= self.newest;
         if let Some(found) = found.filter(|_| latest) {
             self.corrections = found;
@@ -157,7 +158,7 @@ impl ClaudeSessions {
         self.changes.subscribe()
     }
 
-    pub(crate) async fn correct(&self, herdr: &HerdrClient, snapshot: &mut Value, generation: u64) {
+    pub(crate) async fn correct(&self, herdr: &HerdrClient, snapshot: &mut HerdrSnapshot, generation: u64) {
         if !cfg!(unix) {
             return;
         }
@@ -202,7 +203,7 @@ impl ClaudeSessions {
         &self,
         herdr: &HerdrClient,
         directory: &std::path::Path,
-        snapshot: &Value,
+        snapshot: &HerdrSnapshot,
     ) -> Result<(HashMap<String, Correction>, HashSet<u32>), Unavailable> {
         let mut candidates = Vec::new();
         let mut foreground = HashSet::new();
@@ -217,7 +218,7 @@ impl ClaudeSessions {
             if session_id != reported && is_valid_session_id(session_id) {
                 candidates.push(Candidate {
                     pane_id: pane_id.to_owned(),
-                    cwd: agent["cwd"].as_str().unwrap_or_default().to_owned(),
+                    cwd: agent.cwd.clone().unwrap_or_default(),
                     pid,
                     started: started.to_owned(),
                     reported: reported.to_owned(),
@@ -257,13 +258,13 @@ impl ClaudeSessions {
 }
 
 /// 快照裡以 id 指認 session 的 Claude Agent:(pane_id, session id, 整筆)。
-fn claude_agents(snapshot: &Value) -> impl Iterator<Item = (&str, &str, &Value)> {
-    snapshot["snapshot"]["agents"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|agent| agent["agent"] == "claude" && agent["agent_session"]["kind"] == "id")
-        .filter_map(|agent| Some((agent["pane_id"].as_str()?, agent["agent_session"]["value"].as_str()?, agent)))
+fn claude_agents(snapshot: &HerdrSnapshot) -> impl Iterator<Item = (&str, &str, &HerdrPane)> {
+    snapshot
+        .agents
+        .iter()
+        .filter(|agent| agent.agent.as_deref() == Some("claude"))
+        .filter(|agent| agent.session.as_ref().is_some_and(|session| session.kind.as_deref() == Some("id")))
+        .filter_map(|agent| Some((agent.pane_id.as_deref()?, agent.session_id()?, agent)))
 }
 
 /// Pane 前景行程裡第一個有互動 session 紀錄的(行程群組的帶頭者優先);帶頭者沒有紀錄而其他行程有多個時分不出來。
@@ -322,24 +323,27 @@ fn stat_start_time(stat: &str) -> Option<&str> {
 }
 
 /// 把更正寫進 `agents` 與 `panes`;Pane 裡 herdr 回報的 session 和查到更正時不同,代表換過了,不寫。
-fn apply(snapshot: &mut Value, corrections: &HashMap<String, Correction>) {
-    for list in ["agents", "panes"] {
-        for entry in snapshot["snapshot"][list].as_array_mut().into_iter().flatten() {
-            let Some(correction) = entry["pane_id"].as_str().and_then(|pane_id| corrections.get(pane_id)) else {
-                continue;
-            };
-            if entry["agent_session"]["value"] == correction.reported.as_str() {
-                entry["agent_session"] = json!({"source": SOURCE, "agent": "claude", "kind": "id", "value": correction.session_id});
-            }
+fn apply(snapshot: &mut HerdrSnapshot, corrections: &HashMap<String, Correction>) {
+    for entry in snapshot.agents.iter_mut().chain(&mut snapshot.panes) {
+        let Some(correction) = entry.pane_id.as_deref().and_then(|pane_id| corrections.get(pane_id)) else {
+            continue;
+        };
+        if entry.session_id() == Some(correction.reported.as_str()) {
+            entry.session = Some(HerdrSession {
+                source: Some(SOURCE.to_owned()),
+                agent: Some("claude".to_owned()),
+                kind: Some("id".to_owned()),
+                value: Some(correction.session_id.clone()),
+            });
         }
     }
 }
 
 /// 記下各 Pane 交出去的 session,回傳因為更正而改變的 Pane(herdr 自己換的不算,那有 herdr 的事件)。
-fn changed(memory: &mut Memory, snapshot: &Value) -> Vec<String> {
+fn changed(memory: &mut Memory, snapshot: &HerdrSnapshot) -> Vec<String> {
     let current: HashMap<String, (String, bool)> = claude_agents(snapshot)
         .map(|(pane_id, session, agent)| {
-            let corrected = agent["agent_session"]["source"] == SOURCE;
+            let corrected = agent.session.as_ref().is_some_and(|session| session.source.as_deref() == Some(SOURCE));
             (pane_id.to_owned(), (session.to_owned(), corrected))
         })
         .collect();
@@ -396,7 +400,9 @@ mod tests {
 
     #[test]
     fn an_older_read_finishing_late_neither_overrides_nor_announces() {
-        let snapshot = || json!({"snapshot": {"agents": [{"pane_id": "w1:p1", "agent": "claude", "agent_session": {"kind": "id", "value": "old"}}]}});
+        let snapshot = || {
+            HerdrSnapshot::parse(&json!({"snapshot": {"agents": [{"pane_id": "w1:p1", "agent": "claude", "agent_session": {"kind": "id", "value": "old"}}]}}))
+        };
         let found = |session: &str| {
             let correction = Correction {
                 reported: "old".to_owned(),
@@ -411,7 +417,7 @@ mod tests {
         let mut late = snapshot();
         assert!(memory.publish(2, found("first"), &mut late).is_empty());
 
-        assert_eq!(late["snapshot"]["agents"][0]["agent_session"]["value"], "newer");
+        assert_eq!(late.agents[0].session_id(), Some("newer"));
         assert!(memory.publish(4, None, &mut snapshot()).is_empty());
     }
 
