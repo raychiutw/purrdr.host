@@ -14,6 +14,7 @@ use purrdr_host_service::relay::{Pairing, PairingStore, RelayKey, RelayRuntime};
 use purrdr_relay_client::test_support::{Connector, Incoming, Wire};
 use purrdr_relay_client::{Chat, ChatStatus, Client, Credentials, Error, Stage};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use support::fake_relay::{FakeConnection, FakeRelay};
 use support::relay_app::{App, SUITE, pairing_app_key_of_link};
 use support::{FakeHerdr, TestHostService, recorded, start_service_with_relay};
@@ -23,6 +24,7 @@ use crate::relay_pairing_flow::Approver;
 
 const HOST_SECRET: [u8; 32] = [0x42; 32];
 const KEY: &str = "cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34";
+const DEVICE_TOKEN_LENGTH: usize = "purrdr_dt_".len() + 64;
 const PATIENCE: Duration = Duration::from_secs(20);
 
 struct Env {
@@ -30,7 +32,7 @@ struct Env {
     relay: FakeRelay,
     connection: FakeConnection,
     client: Client,
-    _herdr: FakeHerdr,
+    herdr: FakeHerdr,
     directory: TempDir,
 }
 
@@ -54,25 +56,28 @@ impl Env {
             })
             .unwrap();
         let relay = FakeRelay::new();
-        let service = start_service_with_relay(
-            herdr.socket.clone(),
-            directory.path().to_owned(),
-            RelayRuntime {
-                backend: relay.backend(),
-                handshake: Some(handshake::handshake(HOST_SECRET)),
-                pairing_clock: None,
-            },
-        )
-        .await;
+        let service = start_host(&herdr, &directory, &relay).await;
         let connection = within(relay.wait_for_connection(1)).await;
         Env {
             service,
             client: Client::with_connector(Arc::new(relay.clone())),
             relay,
             connection,
-            _herdr: herdr,
+            herdr,
             directory,
         }
+    }
+
+    /// 主機服務重新啟動:配對過的裝置還在,等待接回的 session 不在了。
+    async fn restart_host(self) -> Env {
+        drop(self.service);
+        let service = start_host(&self.herdr, &self.directory, &self.relay).await;
+        let connection = within(self.relay.wait_for_connection(2)).await;
+        Env { service, connection, ..self }
+    }
+
+    fn host_log(&self) -> String {
+        std::fs::read_to_string(self.directory.path().join("logs/host-service.log")).unwrap_or_default()
     }
 
     /// 主機上 `purrdr pair` 印出的連結,而且中繼已經認得它的配對用金鑰。
@@ -92,6 +97,15 @@ impl Env {
         edit(&mut state);
         std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
     }
+}
+
+async fn start_host(herdr: &FakeHerdr, directory: &TempDir, relay: &FakeRelay) -> TestHostService {
+    let runtime = RelayRuntime {
+        backend: relay.backend(),
+        handshake: Some(handshake::handshake(HOST_SECRET)),
+        pairing_clock: None,
+    };
+    start_service_with_relay(herdr.socket.clone(), directory.path().to_owned(), runtime).await
 }
 
 async fn within<T>(future: impl Future<Output = T>) -> T {
@@ -147,6 +161,7 @@ async fn from_host(wire: &mut Wire) -> Vec<u8> {
         match within(wire.incoming.recv()).await.expect("連線結束") {
             Incoming::Binary(bytes) => return bytes,
             Incoming::Text(_) => {}
+            Incoming::Closed(code) => panic!("連線結束:{code:?}"),
         }
     }
 }
@@ -239,6 +254,37 @@ async fn a_host_without_chats_gives_an_empty_list() {
     let env = Env::with_chats(snapshot(json!([]), json!([]), json!([]))).await;
     let connection = within(env.client.connect(&approved(&env).await)).await.unwrap();
     assert_eq!(within(connection.chats()).await, Ok(vec![]));
+}
+
+#[tokio::test]
+async fn a_dropped_connection_resumes_and_the_requests_around_it_are_answered() {
+    let env = Env::start().await;
+    let credentials = approved(&env).await;
+    let connection = within(env.client.connect(&credentials)).await.unwrap();
+    let before = within(connection.chats()).await.unwrap();
+
+    let (during, ()) = within(async { tokio::join!(connection.chats(), env.connection.drop_apps(None)) }).await;
+    assert_eq!(during, Ok(before.clone()));
+    assert_eq!(within(connection.chats()).await, Ok(before));
+
+    let log = env.host_log();
+    assert!(log.contains("relay app resumed"), "{log}");
+    assert!(!log.contains("resync required"), "{log}");
+    assert_eq!(env.relay.app_keys_presented().len(), 3, "配對、連線、接回各一次,沒有重新配對");
+}
+
+#[tokio::test]
+async fn a_host_that_forgot_the_session_is_connected_to_afresh_without_pairing_again() {
+    let env = Env::start().await;
+    let credentials = approved(&env).await;
+    let connection = within(env.client.connect(&credentials)).await.unwrap();
+    let before = within(connection.chats()).await.unwrap();
+
+    let env = env.restart_host().await;
+    assert_eq!(within(connection.chats()).await, Ok(before));
+    let log = env.host_log();
+    assert!(log.contains("resync required: reason=unknown_session"), "{log}");
+    assert!(!log.contains("relay app resumed"), "{log}");
 }
 
 #[tokio::test]
@@ -354,6 +400,30 @@ impl std::io::Write for Screen {
     }
 }
 
+/// 內容裡有沒有主機發過的裝置權杖;主機只存雜湊,所以比對每一段的雜湊。
+fn shows_a_device_token(env: &Env, text: &str) -> bool {
+    let state: Value = serde_json::from_slice(&std::fs::read(env.service.state_path.join("devices.json")).unwrap()).unwrap();
+    let issued: Vec<&str> = state["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|device| device["token_sha256"].as_str())
+        .collect();
+    assert!(!issued.is_empty());
+    let hash = |bytes: &[u8]| Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    text.as_bytes()
+        .windows(DEVICE_TOKEN_LENGTH)
+        .any(|window| issued.contains(&hash(window).as_str()))
+}
+
+#[tokio::test]
+async fn a_device_token_would_be_noticed_in_the_output() {
+    let env = Env::start().await;
+    let credentials = approved(&env).await;
+    assert_eq!(credentials.device_token().len(), DEVICE_TOKEN_LENGTH);
+    assert!(shows_a_device_token(&env, &format!("token={}.", credentials.device_token())));
+}
+
 /// 以小工具走完配對與核准,回它有沒有成功與印出的內容;內容不含連結與憑證。
 async fn run_tool(env: &Env) -> (bool, String) {
     let mut approver = Approver::connect(&env.service).await;
@@ -382,6 +452,7 @@ async fn run_tool(env: &Env) -> (bool, String) {
     for key in env.relay.app_keys_presented() {
         assert!(!screen.text.contains(&key));
     }
+    assert!(!shows_a_device_token(env, &screen.text), "裝置權杖出現在:{}", screen.text);
     (finished.unwrap(), screen.text)
 }
 

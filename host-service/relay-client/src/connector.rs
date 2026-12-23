@@ -49,9 +49,11 @@ pub enum Incoming {
     Text(String),
     /// 主機送的資料。
     Binary(Vec<u8>),
+    /// 中繼服務關閉了連線,帶它給的關閉碼;之後不會再有東西。
+    Closed(Option<u16>),
 }
 
-/// 一條中繼連線;`incoming` 結束代表斷線,放掉任一端就關閉。
+/// 一條中繼連線;`incoming` 結束或給 [`Incoming::Closed`] 代表斷線,放掉任一端就關閉。
 pub struct Wire {
     pub incoming: mpsc::Receiver<Incoming>,
     pub outgoing: mpsc::Sender<Vec<u8>>,
@@ -129,7 +131,10 @@ async fn read(mut stream: impl Stream<Item = Frame> + Unpin, received: &mpsc::Se
         let event = match frame.opcode() {
             OpCode::Text => String::from_utf8(frame.payload().to_vec()).ok().map(Incoming::Text),
             OpCode::Binary => Some(Incoming::Binary(frame.payload().to_vec())),
-            OpCode::Close => return,
+            OpCode::Close => {
+                let _ = received.send(Incoming::Closed(frame.close_code().map(u16::from))).await;
+                return;
+            }
             OpCode::Ping => {
                 if window.elapsed() >= PING_WINDOW {
                     window = Instant::now();
@@ -321,6 +326,16 @@ mod tests {
             }
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn the_close_code_of_the_relay_is_reported_before_the_connection_ends() {
+        for (frame, expected) in [(&[0x88, 2, 0x0f, 0xa0][..], Some(4000)), (&[0x88, 0], None)] {
+            let (mut wire, mut relay) = connected().await;
+            relay.write_all(frame).await.unwrap();
+            assert!(matches!(within(wire.incoming.recv()).await, Some(Incoming::Closed(code)) if code == expected));
+            assert!(within(wire.incoming.recv()).await.is_none());
+        }
     }
 
     #[tokio::test]

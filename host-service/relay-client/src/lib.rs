@@ -7,6 +7,7 @@ mod connector;
 mod error;
 mod handshake;
 mod pairing;
+mod resume;
 
 use std::sync::Arc;
 
@@ -52,8 +53,8 @@ impl Client {
         Ok(Pairing::start(self.connector.clone(), invitation, device_name.to_owned()))
     }
 
-    /// 以核准後拿到的憑證連上主機;放掉回傳的 future 就取消。
+    /// 以核准後拿到的憑證連上主機;放掉回傳的 future 就取消。第一次連不上直接回錯誤,連上之後斷線才會自動恢復。
     pub async fn connect(&self, credentials: &Credentials) -> Result<Connection, Error> {
-        Connection::open(self.connector.as_ref(), credentials).await
+        Connection::open(self.connector.clone(), credentials.clone()).await
     }
 }

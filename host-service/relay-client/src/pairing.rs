@@ -14,6 +14,7 @@ use tokio::time::timeout;
 use crate::connector::{Connector, Dial, DialError, Incoming, Wire};
 use crate::error::Error;
 use crate::handshake::{ClientHello, HandshakeError, SecureChannel};
+use crate::resume::Loss;
 
 /// 從開始連線到主機第一次回報狀態的上限。
 const START_TIMEOUT: Duration = Duration::from_secs(30);
@@ -217,15 +218,16 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    pub(crate) async fn open(mut wire: Wire, host_fingerprint: &str) -> Result<Self, Error> {
+    pub(crate) async fn open(mut wire: Wire, host_fingerprint: &str) -> Result<Self, Loss> {
         loop {
             match wire.incoming.recv().await {
                 Some(Incoming::Text(text)) => match serde_json::from_str(&text) {
                     Ok(Notice::Peer { state: PeerState::Up }) => break,
-                    Ok(Notice::Peer { state: PeerState::Down } | Notice::Dropped) => return Err(Error::ConnectionFailed),
+                    Ok(Notice::Peer { state: PeerState::Down } | Notice::Dropped) => return Err(Loss::Dropped),
                     Ok(Notice::Other) | Err(_) => {}
                 },
-                Some(Incoming::Binary(_)) | None => return Err(Error::ConnectionFailed),
+                Some(Incoming::Closed(code)) => return Err(Loss::relay_closed(code)),
+                Some(Incoming::Binary(_)) | None => return Err(Loss::Dropped),
             }
         }
         let hello = ClientHello::new().map_err(handshake_error)?;
@@ -237,9 +239,11 @@ impl Session {
         Ok(Session { wire, channel })
     }
 
-    pub(crate) async fn send(&mut self, frame: &Frame) -> Result<(), Error> {
+    pub(crate) async fn send(&mut self, frame: &Frame) -> Result<(), Loss> {
         for message in self.channel.seal(frame).map_err(handshake_error)? {
-            send(&self.wire, message).await?;
+            if send(&self.wire, message).await.is_err() {
+                return Err(Loss::of_broken(&mut self.wire));
+            }
         }
         Ok(())
     }
@@ -269,16 +273,17 @@ async fn send(wire: &Wire, message: Vec<u8>) -> Result<(), Error> {
 }
 
 /// 主機送來的下一筆資料。主機離線、重新連上(舊的加密通道已失效)或斷線都是失敗。
-pub(crate) async fn binary(wire: &mut Wire) -> Result<Vec<u8>, Error> {
+pub(crate) async fn binary(wire: &mut Wire) -> Result<Vec<u8>, Loss> {
     loop {
         match wire.incoming.recv().await {
             Some(Incoming::Binary(bytes)) => return Ok(bytes),
             Some(Incoming::Text(text)) => {
                 if matches!(serde_json::from_str(&text), Ok(Notice::Peer { .. } | Notice::Dropped)) {
-                    return Err(Error::ConnectionFailed);
+                    return Err(Loss::Dropped);
                 }
             }
-            None => return Err(Error::ConnectionFailed),
+            Some(Incoming::Closed(code)) => return Err(Loss::relay_closed(code)),
+            None => return Err(Loss::Dropped),
         }
     }
 }
