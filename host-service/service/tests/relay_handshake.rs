@@ -2,6 +2,7 @@
 //! 主機端是真的握手層，app 端是 `support::relay_app` 照規格獨立寫的一份;中間的「中繼服務」由測試擺弄(竄改、降級)。
 
 use crate::support;
+use crate::support::{HANG_LIMIT, quiet_window};
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -52,7 +53,7 @@ async fn setup() -> Env {
     });
     let control = RelayControl::new(directory.path(), true);
     control.spawn(relay.backend(), handshake::handshake(HOST_SECRET), accept, ServiceLog::under(directory.path()));
-    let connection = tokio::time::timeout(Duration::from_secs(10), relay.wait_for_connection(1)).await.unwrap();
+    let connection = tokio::time::timeout(HANG_LIMIT, relay.wait_for_connection(1)).await.unwrap();
     Env {
         connection,
         tokens,
@@ -63,9 +64,7 @@ async fn setup() -> Env {
 }
 
 async fn from_host(connection: &FakeConnection, id: [u8; 16]) -> Vec<u8> {
-    let (from, bytes) = tokio::time::timeout(Duration::from_secs(10), connection.app_receives())
-        .await
-        .expect("等主機回應逾時");
+    let (from, bytes) = tokio::time::timeout(HANG_LIMIT, connection.app_receives()).await.expect("等主機回應逾時");
     assert_eq!(from, id);
     bytes
 }
@@ -197,7 +196,7 @@ async fn a_fingerprint_mismatch_aborts_the_app_before_noise_message_one_so_the_h
     let aborted = app.answer(&[SUITE_MLKEM768_NKPSK0], &reply, &other, None);
     assert_eq!(aborted.err().as_deref(), Some("host_fingerprint_mismatch"));
     // 主機沒收到任何東西(沒有 Noise 第一則)、也沒有回任何東西。
-    let silent = tokio::time::timeout(Duration::from_millis(300), env.connection.app_receives()).await;
+    let silent = tokio::time::timeout(quiet_window(Duration::from_millis(300)), env.connection.app_receives()).await;
     assert!(silent.is_err());
     assert!(env.tokens.lock().unwrap().is_empty());
 }
@@ -446,7 +445,7 @@ async fn every_connection_derives_its_own_keys_even_for_the_same_app_key() {
     let stolen = first.text("replayed");
     env.connection.app_sends(B, &stolen).await;
     env.connection.app_sends(B, &second.text("hello")).await;
-    let silent = tokio::time::timeout(Duration::from_millis(300), env.connection.app_receives()).await;
+    let silent = tokio::time::timeout(quiet_window(Duration::from_millis(300)), env.connection.app_receives()).await;
     assert!(silent.is_err(), "密文放錯連線後，主機不該回應");
 }
 
