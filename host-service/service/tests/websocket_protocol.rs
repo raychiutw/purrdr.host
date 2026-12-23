@@ -97,7 +97,8 @@ async fn agents_list_returns_agents_from_herdr_session_snapshot() {
         .map(|agent| (agent["pane_id"].as_str().unwrap(), agent["status"].as_str().unwrap()))
         .collect();
     assert_eq!(panes_and_statuses, [("w1:p6", "idle"), ("w1:pA", "working"), ("w1:pB", "working")]);
-    assert_eq!(herdr.methods(), ["ping", "session.snapshot"]);
+    // 握手的 ping,然後清單讀 snapshot 再問一次版本(#472)。
+    assert_eq!(herdr.methods(), ["ping", "session.snapshot", "ping"]);
 }
 
 #[tokio::test]

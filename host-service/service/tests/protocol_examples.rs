@@ -87,6 +87,7 @@ fn decoded_examples_carry_their_values() {
     };
     assert_eq!(result.agents[0].status, AgentStatus::Idle);
     assert_eq!(result.agents[1].agent, None);
+    assert_eq!(result.herdr.expect("範例帶 herdr").version, "0.9.5");
     let tabs = result.tabs.expect("範例帶 tabs");
     assert_eq!(tabs[0].label, "purrdr.ios");
     assert_eq!(tabs[2].workspace_id, "w2");

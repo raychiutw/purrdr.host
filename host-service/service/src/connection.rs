@@ -3173,7 +3173,13 @@ impl SharedHandlers {
 
     async fn agents_list(&self, request_id: String) -> ServerMessage {
         match self.agent_state.snapshot().await {
-            Ok(result) => ServerMessage::AgentsListResult(agents_list_result(request_id, result, self.agent_state.shell_activity())),
+            Ok(result) => {
+                let mut list = agents_list_result(request_id, result, self.agent_state.shell_activity());
+                // 與 welcome 同一個來源(#472)。每次都問、不快取,herdr 更新或重啟後不會留舊版本;
+                // ping 走 socket,不執行 herdr 程式。問不到就省略,清單照回。
+                list.herdr = self.herdr_server().await.ok();
+                ServerMessage::AgentsListResult(list)
+            }
             Err(failure) => herdr_error(request_id, SNAPSHOT_METHOD, failure),
         }
     }
@@ -3458,6 +3464,7 @@ fn agents_list_result(request_id: String, result: Value, shell_activity: &ShellA
         panes: Some(panes),
         layouts: Some(layouts),
         agents,
+        herdr: None,
     }
 }
 
