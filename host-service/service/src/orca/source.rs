@@ -27,7 +27,7 @@ use crate::agent_source::{
     Unavailable,
 };
 use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess};
-use crate::protocol::AgentCapability;
+use crate::protocol::{AgentCapability, TranscriptStreamEnd};
 use crate::source_updates::until_gone;
 use crate::terminal_agent::{self, Performed, TerminalAction};
 use crate::transcript::TranscriptFailure;
@@ -248,8 +248,7 @@ impl OrcaSource {
             chats.stop_answering();
         }
         let mut statuses = follow_statuses(calls, &mut chats).await?;
-        list(calls, &mut chats).await?;
-        let _ = find_transcripts(calls, &mut chats, transcripts).await;
+        list_with_transcripts(calls, &mut chats, transcripts).await?;
         self.state().move_to(Current::Listed {
             sessions: chats.sessions(),
             awaiting_answer: chats.awaiting_answer(),
@@ -283,8 +282,7 @@ impl OrcaSource {
                     if statuses.is_none() {
                         statuses = follow_statuses(calls, &mut chats).await?;
                     }
-                    list(calls, &mut chats).await?;
-                    let _ = find_transcripts(calls, &mut chats, transcripts).await;
+                    list_with_transcripts(calls, &mut chats, transcripts).await?;
                     listed_at = Instant::now();
                     list_again_at = listed_at + interval;
                 }
@@ -460,6 +458,20 @@ async fn next_status(statuses: &mut Option<Subscription>) -> Reply {
         Some(statuses) => statuses.next().await,
         None => std::future::pending().await,
     }
+}
+
+async fn list_with_transcripts(calls: &OrcaCalls, chats: &mut Chats, transcripts: &TranscriptAccess) -> Result<(), CallFailure> {
+    let readable = chats.readable_terminals();
+    list(calls, chats).await?;
+    let _ = find_transcripts(calls, chats, transcripts).await;
+    let is_out_of_step = readable
+        .iter()
+        .any(|(key, conversation)| chats.transcript(key, conversation) == Err(TranscriptStreamEnd::Unreadable));
+    if is_out_of_step {
+        list(calls, chats).await?;
+        let _ = find_transcripts(calls, chats, transcripts).await;
+    }
+    Ok(())
 }
 
 pub(super) async fn list(calls: &OrcaCalls, chats: &mut Chats) -> Result<(), CallFailure> {

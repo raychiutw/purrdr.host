@@ -176,6 +176,13 @@ impl Chats {
         self.terminals.iter().any(|terminal| terminal.is_named_once)
     }
 
+    pub fn readable_terminals(&self) -> Vec<(String, String)> {
+        let readable = self.terminals.iter().filter(|terminal| terminal.transcript.is_some());
+        readable
+            .filter_map(|terminal| Some((terminal.session.key.clone(), terminal.session.conversation.clone()?)))
+            .collect()
+    }
+
     pub fn set_tabs(&mut self, list: &Value) {
         let snapshots = list["snapshots"].as_array().into_iter().flatten();
         let tabs = snapshots.flat_map(|snapshot| snapshot["tabs"].as_array().into_iter().flatten());
