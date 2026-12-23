@@ -14,6 +14,7 @@ use crate::terminal_prompt;
 
 const REDRAW_PAUSE: Duration = Duration::from_millis(300);
 const WAIT_ATTEMPTS: usize = 14;
+const GONE_READS: usize = 4;
 const PASTE_START: &str = "\x1b[200~";
 const PASTE_END: &str = "\x1b[201~";
 const AWAITS_ANSWER: &str = "the agent is waiting for an answer";
@@ -124,8 +125,20 @@ impl TerminalPane {
         self.terminal.view().ok_or(ActFailure::Unavailable)
     }
 
+    async fn waiting(&mut self) -> Result<Interpretation, ActFailure> {
+        for attempt in 0..GONE_READS {
+            if attempt > 0 {
+                self.pause().await;
+            }
+            if let Some(shown) = terminal_prompt::waiting(&self.view()?, self.agent) {
+                return Ok(shown);
+            }
+        }
+        Err(ActFailure::Gone)
+    }
+
     async fn answer(&mut self, is_current: bool, revision: &str, answer: &Answer) -> ActResult {
-        let shown = terminal_prompt::waiting(&self.view()?, self.agent).ok_or(ActFailure::Gone)?;
+        let shown = self.waiting().await?;
         let is_offered = terminal_prompt::request(&shown, "").is_some_and(|request| request.revision == revision);
         if !is_current || !is_offered {
             return Err(ActFailure::Changed);

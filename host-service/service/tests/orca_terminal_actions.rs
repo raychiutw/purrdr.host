@@ -332,6 +332,24 @@ async fn an_answer_for_a_screen_that_changed_types_nothing() {
 }
 
 #[tokio::test]
+async fn an_answer_survives_a_menu_that_is_being_redrawn() {
+    let orca = asking("claude", &claude_approval()).await;
+    orca.react(PANE_KEY, "4", &composer(""));
+    let (_service, mut client) = app(&orca).await;
+    let asked = asked(&mut client).await;
+
+    orca.show(PANE_KEY, "");
+    let redrawn = async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        orca.show(PANE_KEY, &claude_approval());
+    };
+    let (reply, ()) = tokio::join!(request(&mut client, choose(&asked, 3)), redrawn);
+
+    assert_eq!(reply["outcome"], "delivered", "{reply}");
+    assert_eq!(orca.typed_pieces(), ["4"]);
+}
+
+#[tokio::test]
 async fn an_unproven_answer_is_said_to_be_so_and_not_repeated() {
     let orca = asking("claude", &claude_approval()).await;
     let (_service, mut client) = app(&orca).await;
