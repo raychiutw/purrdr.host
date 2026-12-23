@@ -4,8 +4,7 @@
 //! 假 server 能依 fixture 重播,並接受 client 的回覆(含另一端搶先回答後的遲到回覆)。
 
 use crate::support;
-
-use std::time::Duration;
+use crate::support::HANG_LIMIT;
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -31,7 +30,7 @@ impl Client {
 
     async fn receive(&mut self) -> Value {
         loop {
-            let frame = tokio::time::timeout(Duration::from_secs(10), self.socket.next())
+            let frame = tokio::time::timeout(HANG_LIMIT, self.socket.next())
                 .await
                 .expect("等不到假 server 的訊息")
                 .expect("連線被關閉")
