@@ -164,9 +164,9 @@ fn is_blank(character: char) -> bool {
     character.is_whitespace() || matches!(character, '\0' | '\u{200B}' | '\u{FEFF}')
 }
 
-/// 去 `\r`、跳脫序列與兩端空白;框線原樣保留。
+/// 去 `\r`、跳脫序列與尾端空白;框線與左側縮排原樣保留(認輸入框要靠縮排)。
 fn unescaped(line: &str) -> String {
-    strip_ansi(&line.replace('\r', "")).trim_matches(is_blank).to_owned()
+    strip_ansi(&line.replace('\r', "")).trim_end_matches(is_blank).to_owned()
 }
 
 /// 只修剪兩端框線與空白,內部 `│┃` 換成 `|`。

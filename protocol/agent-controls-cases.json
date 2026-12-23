@@ -2112,6 +2112,35 @@
         ],
         "effort_options_source": "default"
       }
+    },
+    {
+      "name": "Claude:回覆裡縮排的 ❯ 與分隔線不當成閒置輸入框",
+      "agent": "claude",
+      "screen": "⏺ The prompt looks like this in the docs example:\n\n  ────────────────────────────────────────────────────────────\n  ❯\n  ────────────────────────────────────────────────────────────\n  Everything below that line is printed by the shell itself.\n",
+      "expect": {
+        "model": {
+          "state": "unknown"
+        },
+        "effort": {
+          "state": "unknown"
+        },
+        "permission_mode": {
+          "state": "unknown"
+        },
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default",
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan"
+        ]
+      }
     }
   ]
 }

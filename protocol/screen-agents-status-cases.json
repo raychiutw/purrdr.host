@@ -1014,6 +1014,16 @@
     "screen_rows": 11
    },
    "basis": "purrdr.host#465:輸入框上緣帶對話名稱(名稱是假值)時狀態列照樣判讀;其餘同 bar-recorded-three-lines"
+  },
+  {
+   "name": "bar-indented-caret-in-reply-is-not-the-input-box",
+   "kind": "status_bar",
+   "agent": "claude",
+   "screen": "⏺ The prompt looks like this in the docs example:\n\n  ────────────────────────────────────────────────────────────\n  ❯\n  ────────────────────────────────────────────────────────────\n  Everything below that line is printed by the shell itself.\n",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "purrdr.host#465:回覆裡引用的 ❯ 與分隔線是縮排的,不是輸入框"
   }
  ]
 }

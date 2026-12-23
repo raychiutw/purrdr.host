@@ -795,6 +795,78 @@
     "text": "The exporter now writes the header row before any data rows."
    },
    "basis": "purrdr.host#465:框線要看清理前的原始行;頁尾上方散文自己的水平線不是輸入框上緣"
+  },
+  {
+   "name": "preview-shell-mode-unnamed",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The exporter now writes the header row before any data rows.\n\n────────────────────────────────────────────────────────────\n! Try \"how do I log an error?\"\n────────────────────────────────────────────────────────────\n  repo | —\n  ! for shell mode\n",
+   "expected": {
+    "state": "text",
+    "text": "The exporter now writes the header row before any data rows."
+   },
+   "basis": "purrdr.host#465:bash 模式的輸入列是 `!`+NBSP(2026-12-23 實機錄製 Claude Code 2.1.356 的形狀,名稱是假值),整塊排除"
+  },
+  {
+   "name": "preview-shell-mode-named",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The exporter now writes the header row before any data rows.\n\n──────────────────────────────────────── 假的 匯出 #12 ─\n! Try \"refactor <filepath>\"\n────────────────────────────────────────────────────────────\n  repo | —\n  ! for shell mode\n",
+   "expected": {
+    "state": "text",
+    "text": "The exporter now writes the header row before any data rows."
+   },
+   "basis": "purrdr.host#465:bash 模式的輸入列是 `!`+NBSP(2026-12-23 實機錄製 Claude Code 2.1.356 的形狀,名稱是假值),整塊排除"
+  },
+  {
+   "name": "preview-shell-mode-named-empty",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The exporter now writes the header row before any data rows.\n\n──────────────────────────────────────── 假的 匯出 #12 ─\n!\n────────────────────────────────────────────────────────────\n  repo | —\n  ! for shell mode\n",
+   "expected": {
+    "state": "text",
+    "text": "The exporter now writes the header row before any data rows."
+   },
+   "basis": "purrdr.host#465:bash 模式的輸入列是 `!`+NBSP(2026-12-23 實機錄製 Claude Code 2.1.356 的形狀,名稱是假值),整塊排除"
+  },
+  {
+   "name": "preview-draft-line-holding-only-a-caret",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The exporter now writes the header row before any data rows.\n\n──────────────────────────────────────── git pull (Branch 3) ─\n❯ next step for the exporter\n  ❯\n────────────────────────────────────────────────────────────\n  repo | main\n",
+   "expected": {
+    "state": "text",
+    "text": "The exporter now writes the header row before any data rows."
+   },
+   "basis": "purrdr.host#465:續行縮排兩格,只有 ❯ 的續行不是新的輸入列"
+  },
+  {
+   "name": "preview-reply-caret-and-rule-without-input-box",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The prompt looks like this in the docs example:\n  ❯\n  ────────────────────────────────────────────────────────────\n  Everything below that line is printed by the shell itself.\n\n✻ Pondering… (esc to interrupt)\n",
+   "expected": {
+    "state": "text",
+    "text": "Everything below that line is printed by the shell itself."
+   },
+   "basis": "purrdr.host#465:輸入框不在畫面上時,內文裡的 ❯ 與長分隔線不把預覽截短"
+  },
+  {
+   "name": "preview-numbered-options-are-not-the-input-box",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The exporter now writes the header row before any data rows.\n\n────────────────────────────────────────────────────────────\n❯ 1. Keep the new column order\n  2. Restore the old one\n────────────────────────────────────────────────────────────\n",
+   "expected": {
+    "state": "text",
+    "text": "The exporter now writes the header row before any data rows."
+   },
+   "basis": "purrdr.host#465:編號選項的對話框不是輸入框;預覽沿用既有規則(停在對話框上方的散文)"
   }
  ]
 }

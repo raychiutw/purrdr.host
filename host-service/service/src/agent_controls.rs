@@ -633,7 +633,8 @@ pub(crate) fn parse_claude_permission_mode(screen: &str) -> Option<ScreenMode> {
 
 /// 閒置的輸入框:上下緣(見 [`claude_composer`],上緣可能帶對話名稱)夾著一行以 `❯` 或 `>` 開頭的輸入列(也認 `│ > ` 框線版);`❯ 1. Yes` 這種編號選項是對話框。
 fn has_idle_input_box(screen: &str) -> bool {
-    let lines: Vec<&str> = screen.split('\n').map(str::trim).collect();
+    // 只有頂格的行能是輸入列(縮排的 `❯`／`>` 是回覆內文或草稿續行),所以保留左側縮排。
+    let lines: Vec<&str> = screen.split('\n').map(str::trim_end).collect();
     let is_prompt = |line: &str| {
         let text = line.strip_prefix('│').map_or(line, str::trim);
         let Some(rest) = text.strip_prefix('❯').or_else(|| text.strip_prefix('>')) else {

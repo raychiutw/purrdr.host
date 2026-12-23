@@ -23,7 +23,7 @@ use crate::pane_guard;
 use crate::protocol::{
     AgentStatus, AgentStop, AgentStopOutcome, AgentStopResult, AgentStopTarget, AgentsPaneRowState, ErrorCode, ServerMessage, StructuredReadingState,
 };
-use crate::screen_agents::{agents_pane, clean_lines, is_pane_header};
+use crate::screen_agents::{agents_pane, clean_lines, indented_lines, is_pane_header};
 use crate::screen_preview::is_spinner_like;
 
 /// 送鍵後最多讀幾次畫面確認(每次之間 `pause`)。
@@ -71,7 +71,11 @@ struct Activity {
 /// 讀畫面;沒有輸入框(對話框、全畫面面板)或窗格欄位看不懂是 `None`。
 fn activity(screen: &str) -> Option<Activity> {
     let lines = clean_lines(screen);
-    let (top, bottom) = claude_composer::rows(&lines)?;
+    let (top, bottom) = claude_composer::rows(&indented_lines(screen))?;
+    // bash 模式:Esc 只會離開 bash 模式、頁尾也看不到背景 shell,當成讀不懂。
+    if claude_composer::is_shell_prompt(&lines[top + 1]) {
+        return None;
+    }
     let status = status_line(screen, &lines[..top]);
     let below = &lines[bottom + 1..];
     let footer = &below[..below.iter().position(|line| is_pane_header(line)).unwrap_or(below.len())];
