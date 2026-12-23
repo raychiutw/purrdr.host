@@ -4,6 +4,8 @@
 //! 訊息明文是 `[種類 1 byte][UTF-8 JSON]`(Noise 加密之前),JSON 一律帶 `"v":1` 且排第一,比照 ADR-0029 的種類 6／7。
 //! 解碼忽略不認得的額外欄位(只增不改);版本不是 1 回 `UnsupportedVersion`。
 
+use std::collections::HashMap;
+
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
@@ -17,6 +19,9 @@ pub const HOST_FINGERPRINT_PARAMETER: &str = "host_fingerprint";
 pub const RELAY_URL_PARAMETER: &str = "relay_url";
 pub const PAIRING_APP_KEY_PARAMETER: &str = "pairing_app_key";
 const VERSION: u64 = 1;
+const MAX_URL_LENGTH: usize = 2048;
+const MAX_LINK_LENGTH: usize = 8192;
+const MAX_PAIRING_CODE_LENGTH: usize = 32;
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -124,12 +129,137 @@ fn percent_encoded(text: &str) -> String {
         .collect()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// 中繼服務網址格式:`https://<網域>`(可帶埠號),不帶路徑、query、fragment、帳密或空白。
+pub fn is_relay_url(url: &str) -> bool {
+    let Some(authority) = url.strip_prefix("https://") else { return false };
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    url.len() <= MAX_URL_LENGTH
+        && host.split('.').all(is_dns_label)
+        && port.is_none_or(|port| port.len() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|port| port != 0))
+}
+
+/// DNS 標籤:1 到 63 個英數字或連字號,不以連字號開頭或結尾。
+fn is_dns_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 63
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+/// 配對連結裡只靠中繼配對需要的部分。`Debug` 不印內容:配對碼與配對用 app 金鑰是憑證。
+#[derive(Clone, PartialEq, Eq)]
+pub struct RelayInvitation {
+    pub pairing_code: String,
+    /// 房間 id,64 位小寫 hex。
+    pub relay_key_hash: String,
+    /// 主機 Noise 公鑰的 SHA-256,64 位小寫 hex。
+    pub host_fingerprint: String,
+    /// `https://<網域>[:<埠>]`。
+    pub relay_url: String,
+    /// 64 位小寫 hex。
+    pub pairing_app_key: String,
+}
+
+impl std::fmt::Debug for RelayInvitation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("RelayInvitation").finish_non_exhaustive()
+    }
+}
+
+/// 解析配對連結(精簡與舊格式都收,前後空白不拘);不是配對連結、不完整、欄位重複或沒有中繼欄位都回 `None`。
+/// 不認得的欄位忽略。
+pub fn parse_pair_link(text: &str) -> Option<RelayInvitation> {
+    let text = text.trim();
+    if text.len() > MAX_LINK_LENGTH || !text.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return None;
+    }
+    let query = ["purrdr://pair?", "purrdr-beta://pair?"].iter().find_map(|prefix| text.strip_prefix(prefix))?;
+    let mut values = HashMap::new();
+    for item in query.split('&') {
+        let (name, value) = item.split_once('=')?;
+        if values.insert(name, percent_decoded(value)?).is_some() {
+            return None;
+        }
+    }
+    let value = |name: &str| values.get(name).map(String::as_str);
+    let pairing_code = value("code")
+        .filter(|code| !code.is_empty() && code.len() <= MAX_PAIRING_CODE_LENGTH && code.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))?;
+    let compact = || {
+        Some((
+            hex_of_base64url(value(RK)?)?,
+            hex_of_base64url(value(HF)?)?,
+            format!("https://{}", value(RU)?),
+            hex_of_base64url(value(AK)?)?,
+        ))
+    };
+    let legacy = || {
+        Some((
+            hex_key(value(RELAY_KEY_HASH_PARAMETER)?)?,
+            hex_key(value(HOST_FINGERPRINT_PARAMETER)?)?,
+            value(RELAY_URL_PARAMETER)?.to_owned(),
+            hex_key(value(PAIRING_APP_KEY_PARAMETER)?)?,
+        ))
+    };
+    let (relay_key_hash, host_fingerprint, relay_url, pairing_app_key) = compact().or_else(legacy)?;
+    is_relay_url(&relay_url).then(|| RelayInvitation {
+        pairing_code: pairing_code.to_owned(),
+        relay_key_hash,
+        host_fingerprint,
+        relay_url,
+        pairing_app_key,
+    })
+}
+
+/// 43 字元的 base64url(無填充、唯一編碼)解成 64 位小寫 hex。
+fn hex_of_base64url(text: &str) -> Option<String> {
+    let bytes = URL_SAFE_NO_PAD.decode(text).ok()?;
+    (bytes.len() == 32).then(|| hex(&bytes))
+}
+
+fn hex_key(text: &str) -> Option<String> {
+    (text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| text.to_ascii_lowercase())
+}
+
+fn percent_decoded(text: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        if byte != b'%' {
+            bytes.push(byte);
+            rest = after;
+            continue;
+        }
+        let (digits, after) = after.split_first_chunk::<2>()?;
+        if !digits.iter().all(u8::is_ascii_hexdigit) {
+            return None;
+        }
+        bytes.push(u8::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()?);
+        rest = after;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// `Debug` 不印配對碼。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairingRequest {
     pub pairing_code: String,
     pub device_name: String,
     /// 解碼時必填(格式契約):true 表示 app 認得待核准流程。目前主機**不依它分支**:純中繼配對永遠走待核准、不自動核准(ADR-0030)。
     pub device_approval: bool,
+}
+
+impl std::fmt::Debug for PairingRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PairingRequest")
+            .field("device_name", &self.device_name)
+            .field("device_approval", &self.device_approval)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,7 +344,8 @@ impl FailureReason {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `Debug` 不印驗證碼、裝置權杖與 app 金鑰。
+#[derive(Clone, PartialEq, Eq)]
 pub enum PairingStatus {
     /// 待核准:驗證碼只顯示在新裝置上;`expires_at` 是 RFC 3339 UTC(到秒)。
     Pending {
@@ -237,6 +368,27 @@ pub enum PairingStatus {
         reason: FailureReason,
         retry_after_ms: Option<u64>,
     },
+}
+
+impl std::fmt::Debug for PairingStatus {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PairingStatus::Pending { expires_at, approval_id, .. } => formatter
+                .debug_struct("Pending")
+                .field("expires_at", expires_at)
+                .field("approval_id", approval_id)
+                .finish_non_exhaustive(),
+            PairingStatus::Approved => formatter.write_str("Approved"),
+            PairingStatus::ApprovedWithToken { .. } => formatter.debug_struct("ApprovedWithToken").finish_non_exhaustive(),
+            PairingStatus::Denied => formatter.write_str("Denied"),
+            PairingStatus::Expired => formatter.write_str("Expired"),
+            PairingStatus::Failed { reason, retry_after_ms } => formatter
+                .debug_struct("Failed")
+                .field("reason", reason)
+                .field("retry_after_ms", retry_after_ms)
+                .finish(),
+        }
+    }
 }
 
 /// 欄位順序固定:v、status、device_token、app_key、reason、verification_code、expires_at、approval_id、retry_after_ms。

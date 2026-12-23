@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) use purrdr_relay_wire::pairing_wire::is_relay_url;
+
 pub const PAIRING_FILE: &str = "relay-pairing.json";
-const MAX_URL_LENGTH: usize = 2048;
 
 /// 中繼配對金鑰:64 位小寫 hex。建立時就驗證,所以拿到手的一定合格;JSON 與檔案格式仍是一般字串(serde transparent)。
 /// `Debug` 不印內容(金鑰不能有機會進 log);`Display` 印完整金鑰,只給要把金鑰交給後台的地方用。
@@ -92,27 +93,6 @@ impl Pairing {
 
 fn is_key(key: &str) -> bool {
     key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
-/// 中繼服務網址格式:`https://<網域>`(可帶埠號),不帶路徑、query、fragment、帳密或空白。
-pub(crate) fn is_relay_url(url: &str) -> bool {
-    let Some(authority) = url.strip_prefix("https://") else { return false };
-    let (host, port) = match authority.split_once(':') {
-        Some((host, port)) => (host, Some(port)),
-        None => (authority, None),
-    };
-    url.len() <= MAX_URL_LENGTH
-        && host.split('.').all(is_dns_label)
-        && port.is_none_or(|port| port.len() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|port| port != 0))
-}
-
-/// DNS 標籤:1 到 63 個英數字或連字號,不以連字號開頭或結尾。
-fn is_dns_label(label: &str) -> bool {
-    !label.is_empty()
-        && label.len() <= 63
-        && !label.starts_with('-')
-        && !label.ends_with('-')
-        && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
 /// 資料夾裡的配對檔。

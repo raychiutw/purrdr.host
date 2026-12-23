@@ -1,0 +1,286 @@
+//! 中繼 client 的配對(raychiutw/purrdr.host#457、ADR-0030、ADR-0032):只用 client 的公開介面,
+//! 對面是行程內真的主機服務(真的 `purrdr pair` 連結、握手層、裝置檔、核准機制)加假中繼。
+//! 核准後的憑證以獨立的參考 app(`support::relay_app`)驗證真的能連。
+
+use crate::support;
+
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use purrdr_host_service::herdr_socket::{Platform, SocketEnvironment};
+use purrdr_host_service::management;
+use purrdr_host_service::relay::handshake;
+use purrdr_host_service::relay::{Pairing, PairingStore, RelayKey, RelayRuntime};
+use purrdr_relay_client::test_support::{Connector, Incoming, Wire};
+use purrdr_relay_client::{Client, Credentials, Error, Stage};
+use serde_json::{Value, json};
+use support::fake_relay::{FakeConnection, FakeRelay};
+use support::relay_app::{App, SUITE, pairing_app_key_of_link};
+use support::{FakeHerdr, TestHostService, recorded, start_service_with_relay};
+use tempfile::TempDir;
+
+use crate::relay_pairing_flow::Approver;
+
+const HOST_SECRET: [u8; 32] = [0x42; 32];
+const KEY: &str = "cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34";
+const PATIENCE: Duration = Duration::from_secs(20);
+
+struct Env {
+    service: TestHostService,
+    relay: FakeRelay,
+    connection: FakeConnection,
+    client: Client,
+    _herdr: FakeHerdr,
+    directory: TempDir,
+}
+
+impl Env {
+    async fn start() -> Env {
+        let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("host-identity.json"),
+            json!({"noise_secret": "42".repeat(32), "signing_seed": "17".repeat(32)}).to_string(),
+        )
+        .unwrap();
+        PairingStore::new(directory.path())
+            .save(&Pairing {
+                key: RelayKey::parse(KEY).unwrap(),
+                relay_url: "https://relay.example".to_owned(),
+            })
+            .unwrap();
+        let relay = FakeRelay::new();
+        let service = start_service_with_relay(
+            herdr.socket.clone(),
+            directory.path().to_owned(),
+            RelayRuntime {
+                backend: relay.backend(),
+                handshake: Some(handshake::handshake(HOST_SECRET)),
+                pairing_clock: None,
+            },
+        )
+        .await;
+        let connection = within(relay.wait_for_connection(1)).await;
+        Env {
+            service,
+            client: Client::with_connector(Arc::new(relay.clone())),
+            relay,
+            connection,
+            _herdr: herdr,
+            directory,
+        }
+    }
+
+    /// 主機上 `purrdr pair` 印出的連結,而且中繼已經認得它的配對用金鑰。
+    async fn link(&self) -> String {
+        let state = self.directory.path().to_string_lossy().into_owned();
+        let arguments = ["pair", "--address", "https://studio.example.ts.net", "--state-dir", &state].map(str::to_owned);
+        let run = move || management::run(&arguments, Platform::current(), &SocketEnvironment::default(), SystemTime::now());
+        let output = within(tokio::task::spawn_blocking(run)).await.unwrap().unwrap();
+        let link = output.lines().find_map(|line| line.strip_prefix("  Link:         ")).unwrap().to_owned();
+        within(self.connection.wait_until_app_key_is_listed(&pairing_app_key_of_link(&link), true)).await;
+        link
+    }
+
+    fn edit_devices(&self, edit: impl FnOnce(&mut Value)) {
+        let path = self.service.state_path.join("devices.json");
+        let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        edit(&mut state);
+        std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    }
+}
+
+async fn within<T>(future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(PATIENCE, future).await.expect("等太久")
+}
+
+async fn next(pairing: &mut purrdr_relay_client::Pairing) -> Result<Stage, Error> {
+    within(pairing.next()).await.expect("還有下一個階段")
+}
+
+/// 走到等核准,回驗證碼。
+async fn waiting(pairing: &mut purrdr_relay_client::Pairing) -> String {
+    assert!(matches!(next(pairing).await, Ok(Stage::Connecting)));
+    match next(pairing).await {
+        Ok(Stage::WaitingForApproval { verification_code }) => verification_code,
+        other => panic!("應該等核准:{other:?}"),
+    }
+}
+
+async fn from_host(wire: &mut Wire) -> Vec<u8> {
+    loop {
+        match within(wire.incoming.recv()).await.expect("連線結束") {
+            Incoming::Binary(bytes) => return bytes,
+            Incoming::Text(_) => {}
+        }
+    }
+}
+
+/// 用核准後的憑證重新連線,回主機對 `hello` 的回應。
+async fn hello_with(relay: &FakeRelay, credentials: &Credentials) -> Value {
+    let mut wire = Connector::connect(relay, credentials.dial()).await.expect("中繼認得長期金鑰");
+    let app = App::from_seed([3; 64]);
+    wire.outgoing.send(app.hello(1, &[SUITE]).into_bytes()).await.unwrap();
+    let reply = String::from_utf8(from_host(&mut wire).await).unwrap();
+    let handshake = app.answer(&[SUITE], &reply, credentials.host_fingerprint(), None).unwrap();
+    wire.outgoing.send(handshake.noise_message_1.clone()).await.unwrap();
+    let (mut channel, _) = handshake.finish(&from_host(&mut wire).await).unwrap();
+    wire.outgoing.send(channel.auth(credentials.device_token())).await.unwrap();
+    let hello = json!({"type": "hello", "request_id": "h", "protocol_version": 1}).to_string();
+    wire.outgoing.send(channel.text(&hello)).await.unwrap();
+    let (_, content) = channel.open(&from_host(&mut wire).await).unwrap();
+    serde_json::from_slice(&content).unwrap()
+}
+
+#[tokio::test]
+async fn a_link_from_the_host_pairs_after_approval_and_the_credentials_work() {
+    let env = Env::start().await;
+    let mut approver = Approver::connect(&env.service).await;
+    let link = env.link().await;
+
+    let mut pairing = env.client.pair(&link, "Laptop").unwrap();
+    let verification_code = waiting(&mut pairing).await;
+    let approval_id = approver.opened().await;
+    let answered = approver.answer(&approval_id, true, Some(&verification_code)).await;
+    assert_eq!(answered["outcome"], "approved", "{answered}");
+
+    let Ok(Stage::Approved(credentials)) = next(&mut pairing).await else {
+        panic!("應該核准");
+    };
+    assert!(within(pairing.next()).await.is_none());
+    assert_ne!(credentials.dial().app_key, pairing_app_key_of_link(&link), "換成長期金鑰");
+    assert_eq!(hello_with(&env.relay, &credentials).await["type"], "welcome");
+}
+
+#[tokio::test]
+async fn a_denied_device_is_told_so() {
+    let env = Env::start().await;
+    let mut approver = Approver::connect(&env.service).await;
+    let mut pairing = env.client.pair(&env.link().await, "Laptop").unwrap();
+    waiting(&mut pairing).await;
+    let approval_id = approver.opened().await;
+    approver.answer(&approval_id, false, None).await;
+    assert_eq!(next(&mut pairing).await.err(), Some(Error::Denied));
+}
+
+#[tokio::test]
+async fn an_approval_that_expires_is_an_expired_link() {
+    let env = Env::start().await;
+    let mut approver = Approver::connect(&env.service).await;
+    let mut pairing = env.client.pair(&env.link().await, "Laptop").unwrap();
+    let verification_code = waiting(&mut pairing).await;
+    let approval_id = approver.opened().await;
+    env.edit_devices(|state| {
+        for device in state["devices"].as_array_mut().unwrap() {
+            if device["device_id"] == approval_id {
+                device["approval_expires_at"] = json!(1);
+            }
+        }
+    });
+    approver.answer(&approval_id, true, Some(&verification_code)).await;
+    assert_eq!(next(&mut pairing).await.err(), Some(Error::LinkExpired));
+}
+
+#[tokio::test]
+async fn a_link_that_was_already_used_or_has_expired_is_refused() {
+    let env = Env::start().await;
+    let mut approver = Approver::connect(&env.service).await;
+    let used = env.link().await;
+    let mut first = env.client.pair(&used, "Laptop").unwrap();
+    waiting(&mut first).await;
+    let approval_id = approver.opened().await;
+    approver.answer(&approval_id, false, None).await;
+    assert_eq!(next(&mut first).await.err(), Some(Error::Denied));
+    within(env.connection.wait_until_app_key_is_listed(&pairing_app_key_of_link(&used), false)).await;
+
+    let expired = env.link().await;
+    env.edit_devices(|state| {
+        for code in state["pairing_codes"].as_array_mut().unwrap() {
+            code["expires_at"] = json!(1);
+        }
+    });
+
+    for link in [used, expired] {
+        let mut pairing = env.client.pair(&link, "Laptop").unwrap();
+        assert!(matches!(next(&mut pairing).await, Ok(Stage::Connecting)));
+        assert_eq!(next(&mut pairing).await.err(), Some(Error::LinkExpired));
+    }
+}
+
+#[tokio::test]
+async fn another_host_in_the_room_gets_nothing_beyond_the_plaintext_hello() {
+    let env = Env::start().await;
+    let link = env.link().await;
+    let start = link.find("&hf=").unwrap() + 4;
+    let other = format!("{}{}{}", &link[..start], "A".repeat(43), &link[start + 43..]);
+
+    let mut pairing = env.client.pair(&other, "Laptop").unwrap();
+    assert!(matches!(next(&mut pairing).await, Ok(Stage::Connecting)));
+    assert_eq!(next(&mut pairing).await.err(), Some(Error::HostMismatch));
+
+    let sent = env.connection.app_messages();
+    assert_eq!(sent.len(), 1, "Noise 第一則沒有送出");
+    assert!(serde_json::from_slice::<Value>(&sent[0]).unwrap()["kem_public_key"].is_string());
+}
+
+#[tokio::test]
+async fn cancelling_while_waiting_withdraws_the_request() {
+    let env = Env::start().await;
+    let mut approver = Approver::connect(&env.service).await;
+    let mut pairing = env.client.pair(&env.link().await, "Laptop").unwrap();
+    let verification_code = waiting(&mut pairing).await;
+    let approval_id = approver.opened().await;
+    drop(pairing);
+    assert_eq!(approver.closed().await, approval_id);
+    let answered = approver.answer(&approval_id, true, Some(&verification_code)).await;
+    assert_eq!(answered["type"], "error", "沒有人拿著權杖的裝置不能核准:{answered}");
+}
+
+/// 工具寫出的內容;出現驗證碼時交給核准的一方。
+struct Screen {
+    text: String,
+    lines: tokio::sync::mpsc::UnboundedSender<String>,
+}
+
+impl std::io::Write for Screen {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.text.push_str(std::str::from_utf8(bytes).unwrap());
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let _ = self.lines.send(self.text.clone());
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn the_tool_shows_the_code_and_the_result_but_no_link_key_or_token() {
+    let env = Env::start().await;
+    let mut approver = Approver::connect(&env.service).await;
+    let link = env.link().await;
+    let (lines, mut shown) = tokio::sync::mpsc::unbounded_channel();
+    let mut screen = Screen { text: String::new(), lines };
+
+    let approve = async {
+        let approval_id = approver.opened().await;
+        let text = loop {
+            let text = within(shown.recv()).await.unwrap();
+            if text.contains("Waiting for approval") {
+                break text;
+            }
+        };
+        let code = text.trim_end().rsplit(' ').next().unwrap().to_owned();
+        assert_eq!(approver.answer(&approval_id, true, Some(&code)).await["outcome"], "approved");
+    };
+    let (paired, ()) = within(async { tokio::join!(purrdr_relay_cli::pair(&env.client, &link, &mut screen), approve) }).await;
+
+    assert!(paired.unwrap());
+    assert!(screen.text.contains("Connecting") && screen.text.contains("Approved"), "{}", screen.text);
+    let query = link.split_once('?').unwrap().1;
+    for value in query.split('&').filter_map(|item| item.split_once('=')).map(|(_, value)| value) {
+        assert!(!screen.text.contains(value), "{value} 出現在:{}", screen.text);
+    }
+    assert!(!screen.text.contains(&pairing_app_key_of_link(&link)));
+    assert_eq!(screen.text.lines().count(), 3, "只有三個階段各一行:{}", screen.text);
+}

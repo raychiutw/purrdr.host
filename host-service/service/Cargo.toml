@@ -70,6 +70,8 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Netwo
 
 [dev-dependencies]
 futures-util.workspace = true
+purrdr-relay-cli = { path = "../relay-cli" }
+purrdr-relay-client = { path = "../relay-client", features = ["test-support"] }
 # 排程測試以暫停的時鐘推進時間。
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = "3.27.0"
