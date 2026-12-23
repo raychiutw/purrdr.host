@@ -167,6 +167,23 @@ app 只送「這支裝置啟用／停用某種 Agent」,主機記錄啟用裝置
 - **已知限制**:翻頁期間桌面 herdr 與其他控制端的捲動位置會被改動(讀完還原,期間使用者自己捲動會被蓋掉);兩個請求之間剛好擠掉的列、與最後一次檢查後到畫面定下來之間捲出去的列,只能用內容比對與補讀盡量縮小,不能完全消除;scrollback 已滿又持續高速輸出時頁界一直偏移,重來幾次後放棄;Pane 起始就停在非 0 的捲動位置時,model 的畫面是那個捲動後的 viewport(既有行為)。
 - 測試:`scrollback.rs` 的單元測試用記憶體假 Pane(會依捲動位置對 model 推 frame),涵蓋沒人開串流、慢輸出之後一次捲過整頁、10,000 行上限、位置還原(成功、失敗、呼叫端取消、panic)、frame 不外送、model 追上畫面才放行、期間新輸出(變長、scrollback 已滿的擠掉、讀取之間偏移、還原當下才捲出)、欄寬改變、失敗退避、還原重試;`pane_terminal.rs` 用 `cat` 當 herdr 驗證放行後補送完整畫面;真 herdr 實測用 `#[ignore]` 的 `real_herdr_full_scrollback`(`PURRDR_REAL_HERDR_SESSION`、`PURRDR_REAL_HERDR_PANE` 指到自己開的測試 session)。
 
+## 版號規則
+
+格式是 `主版.次版.修訂`（`x.y.z`）。purrdr 四個 repo（ios、host、server、desktop）各自獨立編號，不必相同。
+
+| 遞增 | 什麼時候 |
+|---|---|
+| 主版 `x` | 舊版不能再用，或產品大改版。由擁有者決定 |
+| 次版 `y` | 新功能，或使用者明顯感覺得到的改變；修訂歸零 |
+| 修訂 `z` | 修正問題、小幅調整 |
+
+- 一版有多項改動時，取最高的一級。
+- 版號只增不減，發過的不重用。
+- 只改文件或 CI、使用者不受影響時，不遞增版號。
+- 功能 PR 不改版號；發版 PR 集中改版號與 CHANGELOG。只有一個 PR 的版本可以直接在那個 PR 改。
+- CHANGELOG 用一般使用者看得懂的白話寫，不寫內部實作、協定名稱或 issue 編號。
+- 版號指 `host-service` 的版號；要改的檔案、beta 序列與守門見下面「發行」。
+
 ## 發行
 
 - 升 `host-service/service/Cargo.toml` 的 version(`Cargo.lock` 用 `cargo update -p purrdr-host-service --offline` 同步),並在 `host-service/CHANGELOG.md` 最上面加 `## <版本>` 一段給一般使用者看的更新說明(CI 會檢查)。
