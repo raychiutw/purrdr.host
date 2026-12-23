@@ -53,3 +53,27 @@ fn empty_input_is_an_invalid_link() {
     assert_eq!(output.status.code(), Some(1));
     assert!(all_output(&output).contains("not a complete"));
 }
+
+/// 中繼服務不回應時按 Ctrl-C。
+#[cfg(unix)]
+#[test]
+fn control_c_while_connecting_ends_with_the_usual_exit_code() {
+    use std::io::{BufRead, BufReader};
+
+    let relay = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let key = "Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0";
+    let port = relay.local_addr().unwrap().port();
+    let link = format!("purrdr://pair?address=&code=K7QM-2XPA&rk={key}&hf={key}&ru=127.0.0.1:{port}&ak={key}\n");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_purrdr-relay-cli"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(link.as_bytes()).unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut text = String::new();
+    output.read_line(&mut text).unwrap();
+    assert!(text.starts_with("Connecting"), "{text}");
+    assert!(Command::new("kill").args(["-INT", &child.id().to_string()]).status().unwrap().success());
+    assert_eq!(child.wait().unwrap().code(), Some(130));
+}

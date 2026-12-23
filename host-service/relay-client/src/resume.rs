@@ -43,7 +43,7 @@ impl Loss {
     pub(crate) fn relay_closed(code: Option<u16>) -> Self {
         match code {
             Some(4000) => Loss::Replaced,
-            Some(4001) => Loss::Refused(Error::ConnectionFailed),
+            Some(4001) => Loss::Refused(Error::DeviceRevoked),
             _ => Loss::Dropped,
         }
     }
@@ -58,25 +58,25 @@ impl Loss {
         Loss::Dropped
     }
 
-    fn host_closed(code: u16) -> Self {
-        match code {
-            4401 => Loss::Refused(Error::ConnectionFailed),
+    fn host_closed(code: u16, reason: &str) -> Self {
+        match (code, reason) {
+            (4401, _) | (1000, "device_revoked") => Loss::Refused(Error::DeviceRevoked),
             _ => Loss::Dropped,
         }
     }
 
     fn not_admitted(error: DialError) -> Self {
         match error {
-            DialError::Rejected(401 | 409) => Loss::Refused(Error::ConnectionFailed),
+            DialError::Rejected(401) => Loss::Refused(Error::AccessRefused),
+            DialError::Rejected(409) => Loss::Refused(Error::ConnectionFailed),
             DialError::Rejected(_) | DialError::Network => Loss::Dropped,
         }
     }
 
     fn not_greeted(code: &ErrorCode) -> Self {
         match code {
-            ErrorCode::DeviceTokenInvalid | ErrorCode::DeviceTokenRevoked | ErrorCode::DevicePendingApproval | ErrorCode::ProtocolVersionUnsupported => {
-                Loss::Refused(Error::ConnectionFailed)
-            }
+            ErrorCode::DeviceTokenInvalid | ErrorCode::DeviceTokenRevoked => Loss::Refused(Error::DeviceRevoked),
+            ErrorCode::DevicePendingApproval | ErrorCode::ProtocolVersionUnsupported => Loss::Refused(Error::ConnectionFailed),
             _ => Loss::Dropped,
         }
     }
@@ -249,14 +249,14 @@ async fn resume_reply(session: &mut Session) -> Result<ResumeReply, Loss> {
         match session.channel.open(&message).map_err(handshake_error)? {
             Some(Frame::ResumeReply(content)) => return ResumeReply::parse(&content),
             Some(Frame::Ping) => session.send(&Frame::Pong).await?,
-            Some(Frame::Close { code, .. }) => return Err(Loss::host_closed(code)),
+            Some(Frame::Close { code, reason }) => return Err(Loss::host_closed(code, &reason)),
             None | Some(Frame::Pong) => {}
             Some(_) => return Err(Loss::Dropped),
         }
     }
 }
 
-fn goodbye() -> Frame {
+pub(crate) fn goodbye() -> Frame {
     Frame::Close {
         code: 1000,
         reason: String::new(),
@@ -379,7 +379,7 @@ impl Link {
                 Arrival::Duplicate => {}
                 Arrival::Gap => return Err(Loss::Dropped),
             },
-            Some(Frame::Close { code, .. }) => return Err(Loss::host_closed(code)),
+            Some(Frame::Close { code, reason }) => return Err(Loss::host_closed(code, &reason)),
             Some(_) => return Err(Loss::Dropped),
         }
         Ok(None)
@@ -388,6 +388,12 @@ impl Link {
     /// 不再回來:告訴主機不必留著這個 session。
     pub(crate) async fn close(&mut self) {
         let _ = self.transmit(&goodbye()).await;
+    }
+
+    /// 同 `close`,並等它真的送出去。
+    pub(crate) async fn leave(mut self) {
+        self.close().await;
+        self.session.leave().await;
     }
 
     pub(crate) fn into_numbering(self) -> Numbering {
