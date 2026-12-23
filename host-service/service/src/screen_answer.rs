@@ -43,6 +43,11 @@ fn plan_for(option: &ScreenOption, text: Option<String>) -> Result<Plan, AnswerF
     })
 }
 
+pub(crate) fn option_plan(state: &ScreenState, index: usize, text: Option<&str>) -> Result<Plan, AnswerFailure> {
+    let option = state.options.get(index).ok_or_else(|| invalid("the selected option does not exist"))?;
+    plan_for(option, typed_text(text)?)
+}
+
 /// 回答權限請求:回送鍵計畫,與「訊息有沒有送到」(帶了訊息才有值:選到的選項能輸入文字才是 true)。
 pub(crate) fn permission_plan(
     state: &ScreenState,

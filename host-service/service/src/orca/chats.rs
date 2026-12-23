@@ -4,6 +4,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::link::OrcaFeatures;
+use super::prompts::TerminalPrompt;
+use crate::agent_kind::AgentKind;
 use crate::agent_source::{SourceRequest, SourceSession};
 use crate::protocol::{AgentCapability, AgentSession, AgentStatus};
 use crate::text_format::hex;
@@ -27,6 +29,7 @@ struct Row {
 #[derive(Debug)]
 struct Terminal {
     pane_key: String,
+    kind: Option<AgentKind>,
     session: SourceSession,
 }
 
@@ -37,6 +40,7 @@ pub(super) struct Chats {
     terminals: Vec<Terminal>,
     summaries: HashMap<String, Value>,
     requests: HashMap<String, Vec<SourceRequest>>,
+    prompts: HashMap<String, TerminalPrompt>,
 }
 
 impl Chats {
@@ -47,6 +51,7 @@ impl Chats {
             terminals: Vec::new(),
             summaries: HashMap::new(),
             requests: HashMap::new(),
+            prompts: HashMap::new(),
         }
     }
 
@@ -70,6 +75,18 @@ impl Chats {
             Some(requests) => _ = self.requests.insert(session_id, requests),
             None => _ = self.requests.entry(session_id).or_default(),
         }
+    }
+
+    pub fn asking_terminals(&mut self) -> Vec<(String, AgentKind)> {
+        let blocked = self.terminals.iter().filter(|terminal| terminal.session.status == AgentStatus::Blocked);
+        let answerable = blocked.filter_map(|terminal| Some((terminal.pane_key.clone(), terminal.kind.filter(|kind| kind.screen_answers().is_some())?)));
+        let asking: Vec<(String, AgentKind)> = answerable.collect();
+        self.prompts.retain(|pane_key, _| asking.iter().any(|(known, _)| known == pane_key));
+        asking
+    }
+
+    pub fn set_prompt(&mut self, pane_key: String, prompt: TerminalPrompt) {
+        self.prompts.insert(pane_key, prompt);
     }
 
     pub fn set_rows(&mut self, list: &Value) -> bool {
@@ -132,13 +149,17 @@ impl Chats {
                 let requests = self.requests.get(&row.session_id);
                 row.session(self.summaries.get(&row.session_id), requests, self.features)
             })
-            .chain(self.terminals.iter().map(|terminal| terminal.session.clone()))
+            .chain(self.terminals.iter().map(|terminal| terminal.session(self.prompts.get(&terminal.pane_key))))
             .collect()
     }
 
     pub fn pane_key(&self, key: &str) -> Option<&str> {
         let terminal = self.terminals.iter().find(|terminal| terminal.session.key == key)?;
         Some(&terminal.pane_key)
+    }
+
+    pub fn terminal_agent(&self, key: &str) -> Option<AgentKind> {
+        self.terminals.iter().find(|terminal| terminal.session.key == key)?.kind
     }
 }
 
@@ -194,6 +215,10 @@ impl Terminal {
         }
         let (agent, session_id) = (text(row, "agent"), text(row, "orcaSessionId"));
         let pane_key = text(row, "paneKey")?;
+        let kind = agent
+            .as_deref()
+            .and_then(agent_kind)
+            .filter(|_| features.terminal_screen && session_id.is_some());
         let session = SourceSession {
             key: short_key("terminal", &pane_key),
             session: agent_session(agent.as_ref(), session_id.as_ref()),
@@ -210,7 +235,32 @@ impl Terminal {
             capabilities: features.terminal_screen.then_some(AgentCapability::Terminal).into_iter().collect(),
             requests: Vec::new(),
         };
-        Some(Terminal { pane_key, session })
+        Some(Terminal { pane_key, kind, session })
+    }
+
+    fn session(&self, prompt: Option<&TerminalPrompt>) -> SourceSession {
+        let mut session = self.session.clone();
+        let Some(kind) = self.kind else { return session };
+        if kind.screen_read().composer {
+            session.capabilities.push(AgentCapability::Send);
+        }
+        if kind.screen_read().stop {
+            session.capabilities.push(AgentCapability::Stop);
+        }
+        if kind.screen_answers().is_some() && prompt != Some(&TerminalPrompt::Unreadable) {
+            session.capabilities.push(AgentCapability::Answer);
+        }
+        if let Some(TerminalPrompt::Asking(request)) = prompt {
+            session.requests.push(request.as_ref().clone());
+        }
+        session
+    }
+}
+
+fn agent_kind(name: &str) -> Option<AgentKind> {
+    match name {
+        "antigravity" => Some(AgentKind::Antigravity),
+        name => AgentKind::from_herdr(name),
     }
 }
 

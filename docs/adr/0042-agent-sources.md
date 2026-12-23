@@ -68,7 +68,10 @@
 - Orca 的停止會結束整個 Agent session,背景工作也一起停,佇列裡的訊息暫停;Orca 沒有提供更小的停止。下一則訊息會接續同一段對話。
 - Orca 的子 Agent 的核准與提問列在父對話裡,一樣能回答,但協定沒有欄位說是哪個子 Agent 問的。
 - 回答送出後斷線是 `Unproven`;使用者再回答一次時會先重讀,已生效的回 `AnsweredElsewhere` 並帶上次的答案,不會做第二次。
-- Orca 的終端機 Agent 以 `paneKey` 識別,key 是 `terminal:` 加上 `paneKey` 的 SHA-256 前 32 個十六進位字元;chat 的 `orcaSessionId` 太長時同樣換成 `chat:` 開頭的短值。終端機 Agent 目前只宣告 `terminal`。Orca 沒有終端機狀態的推送,主機每 5 秒重讀清單。
+- Orca 的終端機 Agent 以 `paneKey` 識別,key 是 `terminal:` 加上 `paneKey` 的 SHA-256 前 32 個十六進位字元;chat 的 `orcaSessionId` 太長時同樣換成 `chat:` 開頭的短值。Orca 沒有終端機狀態的推送,主機每 5 秒重讀清單。
+- 終端機 Agent 的核准、提問、送訊息與停止由主機讀畫面、送按鍵,判讀與 herdr 共用(`agent_pane::Pane`、`screen_prompt`、`screen_answer`、`agent_stop`)。只有判讀得出的 Agent 才宣告:`send` 與 `stop` 是 Claude Code,`answer` 是 Claude Code、Codex、Antigravity。
+- 主機只在終端機 Agent 是 `blocked` 時以唯讀方式訂閱它的畫面,最多同時 16 個,不再等人就放開。因此請求最慢約 5 秒才出現。
+- 畫面只看得出選單不在了,看不出是誰答的:在電腦上先回答的請求是 `Gone`,不是 `AnsweredElsewhere`。
 - 唯讀裝置在看 Orca 終端機時,Orca 會把它當成會回答終端機查詢的檢視者;那個終端機在桌面上沒有顯示時,程式送出的查詢(例如問游標位置)可能沒有人回答。
 - app 重連後要重新讀清單取得新的參照。
 - 其他來源的 Agent 能做什麼看它的 `capabilities`。其他來源的事件還不會推播。

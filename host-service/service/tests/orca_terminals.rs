@@ -34,7 +34,7 @@ async fn connect(service: &TestHostService, token: &str) -> TestClient {
 async fn app(orca: &FakeOrca) -> (TestHostService, TestClient) {
     let service = start_service_paired_with_orca(unique_socket(), orca, None, None).await;
     let mut client = connect(&service, &service.device_token).await;
-    agent_until(&mut client, |agent| agent["capabilities"] == json!(["terminal"])).await;
+    agent_until(&mut client, |agent| offers(agent, "terminal")).await;
     (service, client)
 }
 
@@ -52,8 +52,12 @@ async fn agent_until(client: &mut TestClient, condition: impl Fn(&Value) -> bool
     panic!("終端機 Agent 沒有變成預期的樣子:{agent}");
 }
 
+fn offers(agent: &Value, capability: &str) -> bool {
+    agent["capabilities"].as_array().is_some_and(|offered| offered.contains(&json!(capability)))
+}
+
 #[tokio::test]
-async fn a_terminal_agent_is_listed_by_its_pane_and_offers_only_its_terminal() {
+async fn a_terminal_agent_is_listed_by_its_pane_with_what_it_can_do() {
     let orca = orca_with_a_terminal().await;
     let (_service, mut client) = app(&orca).await;
 
@@ -64,7 +68,7 @@ async fn a_terminal_agent_is_listed_by_its_pane_and_offers_only_its_terminal() {
         json!({"pane_id": PANE, "workspace_id": "", "tab_id": "", "agent": "codex", "status": "working", "title": "終端機",
             "title_is_default": false, "session_title": "終端機", "cwd": "/Users/demo/Projects/seed-list",
             "session": {"source": "orca", "agent": "codex", "kind": "id", "value": SESSION},
-            "source": "orca", "source_name": "Orca", "capabilities": ["terminal"]})
+            "source": "orca", "source_name": "Orca", "capabilities": ["terminal", "answer"]})
     );
 }
 
@@ -126,7 +130,7 @@ async fn a_terminal_agents_status_is_what_orca_says_or_unknown() {
     }
     let service = start_service_paired_with_orca(unique_socket(), &orca, None, None).await;
     let mut client = connect(&service, &service.device_token).await;
-    agent_until(&mut client, |agent| agent["capabilities"] == json!(["terminal"])).await;
+    agent_until(&mut client, |agent| offers(agent, "terminal")).await;
 
     let list = client.request(json!({"type": "agents.list", "request_id": "list"})).await;
 
@@ -474,7 +478,7 @@ async fn the_same_agent_is_reached_again_after_orca_restarts() {
 
     orca.renew_handle(PANE_KEY, "term_2");
     orca.listen().await;
-    agent_until(&mut client, |agent| agent["capabilities"] == json!(["terminal"])).await;
+    agent_until(&mut client, |agent| offers(agent, "terminal")).await;
     open(&mut client, "again").await;
     show_until(&mut client, &mut Screen::new(), "before").await;
     client.send(input("again", "y")).await;

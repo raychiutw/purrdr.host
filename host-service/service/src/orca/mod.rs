@@ -7,6 +7,7 @@ mod conversation;
 pub mod link;
 mod messages;
 pub mod pairing;
+mod prompts;
 mod published_status;
 mod requests;
 pub mod secure_channel;

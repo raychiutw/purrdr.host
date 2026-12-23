@@ -82,6 +82,14 @@ cargo run -p protocol-codegen        # 改了 protocol/host-service.schema.json 
   - 同一個終端機、同一種權限共用一條訂閱。Orca 只記最後一條手機訂閱,各開一條時先離開的會帶走別人的輸入資格。
   - 畫面從二進位串流還原,不用 `terminal.read`(會濾掉空行)。二進位與文字 frame 共用加密的計數器,每一則都要解開,否則之後全部解不開。
   - `terminal.send` 帶 `requireWriteSettlement`;`runtime_error` 分不出有沒有寫入,當成 `Unproven`。
+- 終端機 Agent 的回答、送訊息、停止(`terminal_agent.rs`、`terminal_prompt.rs`、`orca/prompts.rs`,#452)的規則:
+  - 判讀畫面與決定按鍵只用 herdr 那一份(`screen_prompt`、`screen_answer`、`claude_composer`、`agent_stop`),這裡只加送鍵前後的確認。選項編號一律從當下的畫面讀。
+  - 判讀用的訂閱只用 `View`,而且只在 `blocked` 時存在。動作也先用 `View` 走一遍,確定要送鍵才改用 `Control`,並從頭再判斷一次。
+  - 數字與 Enter 分開送:Codex 0.178 按數字只移動游標,0.173 按數字就送出,連著送的 Enter 會核准下一個請求。游標已在那一項時只按 Enter。
+  - 選單消失或換成別的,連續兩次讀到才算回答成功;其餘是 `Unproven`,不補按鍵。
+  - 請求的 `key` 每次出現都不同,`revision` 由畫面內容算出:同樣的核准再問一次是新的請求。
+  - 送訊息只在 `claude_composer` 讀得出、而且是空的輸入框時打字,看到輸入框裡只有這則訊息才按 Enter。`!` 開頭與控制字元不打(會變成 shell 指令或按鍵)。
+  - 同一個終端機的動作經 `Turns` 一個接一個做;主機回答時監看不判讀。
 - **實機驗證**:Orca 用獨立的 `HOME` 與 `ORCA_USER_DATA_PATH`,`orca serve --bind 127.0.0.1 --port <空的埠>`,連結用 `orca pair --mobile --address 127.0.0.1`。
 
 ## 協定訊息的特性(`message_traits`,raychiutw/purrdr.host#444)

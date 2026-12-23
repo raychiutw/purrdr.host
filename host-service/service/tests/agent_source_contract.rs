@@ -56,6 +56,7 @@ trait ActRig: Rig {
 }
 
 trait AnswerRig: ActRig {
+    const KNOWS_OTHER_ANSWERS: bool = true;
     async fn start_asking() -> Self;
     fn revise_request(&self);
     fn answer_on_computer(&self, answer: Answer);
@@ -317,10 +318,17 @@ const CHATS: [(&str, &str); 2] = [("chat-a", "session-a"), ("chat-b", "session-b
 
 impl OrcaRig {
     async fn with(prepare: impl FnOnce(&FakeOrca)) -> Self {
+        OrcaRig::showing(|orca| {
+            for (root, session) in CHATS {
+                orca.open_chat(root, session);
+            }
+            prepare(orca);
+        })
+        .await
+    }
+
+    async fn showing(prepare: impl FnOnce(&FakeOrca)) -> Self {
         let orca = FakeOrca::start().await;
-        for (root, session) in CHATS {
-            orca.open_chat(root, session);
-        }
         prepare(&orca);
         let state = tempfile::tempdir().unwrap();
         PairingStore::new(state.path()).save(&Pairing::from_link(&orca.link()).unwrap()).unwrap();
@@ -453,6 +461,150 @@ impl AnswerRig for OrcaRig {
 
     fn withdraw_request(&self) {
         self.orca().resolve(CHATS[0].1, "ask", json!({"state": "cancelled"}));
+    }
+}
+
+struct OrcaTerminalRig {
+    orca: OrcaRig,
+    keys: [String; 2],
+}
+
+const PANE_KEYS: [&str; 2] = [
+    "5b0c6f7e-1d2a-4c3b-8e4f-a0b1c2d3e4f5:00000000-0000-4000-8000-00000000000a",
+    "5b0c6f7e-1d2a-4c3b-8e4f-a0b1c2d3e4f5:00000000-0000-4000-8000-00000000000b",
+];
+const ROOTS: [&str; 2] = ["root-a", "root-b"];
+
+fn protocol_file(path: &str) -> String {
+    std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../protocol").join(path)).unwrap()
+}
+
+fn composer(draft: &str) -> String {
+    let screen = protocol_file("agent-controls-switch-screens/claude-composer-placeholder.txt");
+    let hint = "\u{1b}[2mTry \"refactor <filepath>\"";
+    if draft.is_empty() { screen } else { screen.replace(hint, draft) }
+}
+
+fn approval() -> String {
+    let cases: Value = serde_json::from_str(&protocol_file("screen-prompt-cases.json")).unwrap();
+    let mut cases = cases["cases"].as_array().unwrap().iter();
+    let case = cases.find(|case| case["name"] == "claude-bash-permission").unwrap();
+    case["screen"].as_str().unwrap().to_owned()
+}
+
+impl OrcaTerminalRig {
+    async fn with(agent: &str, screen: &str, state: &str) -> Self {
+        let orca = OrcaRig::showing(|orca| {
+            for (pane_key, root) in PANE_KEYS.into_iter().zip(ROOTS) {
+                orca.open_agent_terminal(pane_key, root, agent, screen);
+                orca.change_row(root, json!({ "state": state }));
+                orca.react(pane_key, "\u{1b}[200~繼續\u{1b}[201~", &composer("\u{1b}[0m繼續"));
+                orca.react(pane_key, "\r", &composer(""));
+            }
+        })
+        .await;
+        let sessions = listed(&mut orca.source.watch()).await;
+        let key = |root: &str| {
+            let session = sessions.iter().find(|session| session.conversation.as_deref() == Some(root));
+            session.unwrap().key.clone()
+        };
+        let keys = ROOTS.map(key);
+        OrcaTerminalRig { orca, keys }
+    }
+
+    fn orca(&self) -> tokio::sync::MutexGuard<'_, FakeOrca> {
+        self.orca.orca()
+    }
+}
+
+impl Rig for OrcaTerminalRig {
+    async fn start() -> Self {
+        OrcaTerminalRig::with("claude", &composer(""), "done").await
+    }
+
+    fn source(&self) -> Arc<dyn AgentSource> {
+        self.orca.source()
+    }
+
+    fn first(&self) -> &str {
+        &self.keys[0]
+    }
+
+    fn second(&self) -> &str {
+        &self.keys[1]
+    }
+
+    fn say(&self, _: &str) {
+        unimplemented!("動作的契約不讀對話")
+    }
+
+    fn change_status(&self, _: &str, _: Option<AgentStatus>) {
+        unimplemented!("動作的契約不看狀態")
+    }
+
+    async fn disconnect(&self) {
+        self.orca.disconnect().await;
+    }
+
+    async fn reconnect_with_second_only(&self) {
+        let mut orca = self.orca.orca.lock().await;
+        orca.close_chat(ROOTS[0]);
+        orca.listen().await;
+        let mut changes = self.source().watch();
+        while keys(&listed(&mut changes).await) != [self.second()] {}
+    }
+
+    fn replace_first_conversation(&self) {
+        self.orca().change_row(ROOTS[0], json!({"orcaSessionId": "root-a2"}));
+    }
+
+    fn remove_first(&self) {
+        self.orca().close_chat(ROOTS[0]);
+    }
+}
+
+impl ActRig for OrcaTerminalRig {
+    const SENT: Outcome = Outcome::Accepted;
+
+    fn begin_turn(&self) {
+        let orca = self.orca();
+        orca.change_row(ROOTS[0], json!({"state": "working"}));
+        orca.show(PANE_KEYS[0], &agent_screen("main-running"));
+        orca.react(PANE_KEYS[0], "\u{1b}", &agent_screen("background-stopped"));
+    }
+
+    fn lose_evidence(&self) {
+        self.orca().stop_reacting(PANE_KEYS[0]);
+    }
+
+    fn received(&self) -> usize {
+        self.orca().typed_pieces().iter().filter(|typed| *typed != "\r").count()
+    }
+
+    async fn start_without_answers() -> Self {
+        OrcaTerminalRig::with("grok", "", "done").await
+    }
+}
+
+impl AnswerRig for OrcaTerminalRig {
+    const KNOWS_OTHER_ANSWERS: bool = false;
+
+    async fn start_asking() -> Self {
+        let rig = OrcaTerminalRig::with("claude", &approval(), "waiting").await;
+        rig.orca().react(PANE_KEYS[0], "3", &composer(""));
+        rig
+    }
+
+    fn revise_request(&self) {
+        self.orca().show(PANE_KEYS[0], &approval().replace("npm test", "npm publish"));
+    }
+
+    fn answer_on_computer(&self, _: Answer) {
+        self.orca().show(PANE_KEYS[0], &composer(""));
+    }
+
+    fn withdraw_request(&self) {
+        self.orca().show(PANE_KEYS[0], &composer(""));
     }
 }
 
@@ -669,11 +821,34 @@ fn send(text: &str) -> Action {
     Action::Send { text: text.to_owned() }
 }
 
-fn answer(revision: &str, option: &str) -> Action {
+fn answer(request: &SourceRequest, semantic: PermissionOptionSemantic) -> Action {
     Action::Answer {
-        request: "ask".to_owned(),
-        revision: revision.to_owned(),
-        answer: choose(option),
+        request: request.key.clone(),
+        revision: request.revision.clone(),
+        answer: choose(option(request, semantic)),
+    }
+}
+
+fn option(request: &SourceRequest, semantic: PermissionOptionSemantic) -> &str {
+    let RequestContent::Permission { options, .. } = &request.content else {
+        panic!("這個請求只有選項")
+    };
+    &options.iter().find(|option| option.semantic == semantic).unwrap().id
+}
+
+async fn asked<R: Rig>(rig: &R, known: Option<&SourceRequest>) -> SourceRequest {
+    let mut changes = rig.source().watch();
+    loop {
+        let sessions = match next(&mut changes).await {
+            SourceChange::Listed(sessions) => sessions,
+            SourceChange::Changed(session) => vec![*session],
+            _ => continue,
+        };
+        let first = sessions.into_iter().find(|session| session.key == rig.first());
+        let request = first.and_then(|session| session.requests.into_iter().next());
+        if let Some(request) = request.filter(|request| known != Some(request)) {
+            return request;
+        }
     }
 }
 
@@ -734,8 +909,13 @@ async fn a_replaced_or_unknown_conversation_receives_nothing<R: ActRig>() {
 async fn an_undeclared_action_is_refused<R: ActRig>() {
     let rig = R::start_without_answers().await;
     let first = target(&rig, rig.first()).await;
+    let undeclared = Action::Answer {
+        request: "ask".to_owned(),
+        revision: "1".to_owned(),
+        answer: choose("yes"),
+    };
 
-    assert_eq!(act(&rig, &first, answer("1", "yes"), "key").await, Err(ActFailure::Unsupported));
+    assert_eq!(act(&rig, &first, undeclared, "key").await, Err(ActFailure::Unsupported));
     assert_eq!(rig.received(), 0);
 }
 
@@ -770,26 +950,36 @@ async fn an_action_that_failed_did_nothing_and_can_run_later<R: ActRig>() {
 async fn an_answer_reaches_the_request_it_was_given_for<R: AnswerRig>() {
     let rig = R::start_asking().await;
     let first = target(&rig, rig.first()).await;
+    let denied = answer(&asked(&rig, None).await, PermissionOptionSemantic::Deny);
 
-    assert_eq!(act(&rig, &first, answer("1", "no"), "key").await, Ok(Outcome::Confirmed));
-    assert_eq!(act(&rig, &first, answer("1", "no"), "key").await, Ok(Outcome::Confirmed));
+    assert_eq!(act(&rig, &first, denied.clone(), "key").await, Ok(Outcome::Confirmed));
+    assert_eq!(act(&rig, &first, denied, "key").await, Ok(Outcome::Confirmed));
     assert_eq!(rig.received(), 1);
 }
 
 async fn an_answer_to_a_changed_answered_or_missing_request_does_nothing<R: AnswerRig>() {
+    use PermissionOptionSemantic::{Allow, Deny};
     let rig = R::start_asking().await;
     let first = target(&rig, rig.first()).await;
+    let request = asked(&rig, None).await;
     rig.revise_request();
-    assert_eq!(act(&rig, &first, answer("1", "yes"), "1").await, Err(ActFailure::Changed));
-    rig.answer_on_computer(choose("no"));
-    let elsewhere = act(&rig, &first, answer("2", "yes"), "2").await;
-    assert!(matches!(&elsewhere, Err(ActFailure::AnsweredElsewhere(None))) || elsewhere == Err(ActFailure::AnsweredElsewhere(Some(choose("no")))));
+    assert_eq!(act(&rig, &first, answer(&request, Allow), "1").await, Err(ActFailure::Changed));
+    let revised = asked(&rig, Some(&request)).await;
+    let denied = choose(option(&revised, Deny));
+    rig.answer_on_computer(denied.clone());
+    let elsewhere = act(&rig, &first, answer(&revised, Allow), "2").await;
+    if R::KNOWS_OTHER_ANSWERS {
+        assert!(matches!(&elsewhere, Err(ActFailure::AnsweredElsewhere(None))) || elsewhere == Err(ActFailure::AnsweredElsewhere(Some(denied))));
+    } else {
+        assert_eq!(elsewhere, Err(ActFailure::Gone));
+    }
     assert_eq!(rig.received(), 0);
 
     let rig = R::start_asking().await;
     let first = target(&rig, rig.first()).await;
+    let request = asked(&rig, None).await;
     rig.withdraw_request();
-    assert_eq!(act(&rig, &first, answer("1", "yes"), "3").await, Err(ActFailure::Gone));
+    assert_eq!(act(&rig, &first, answer(&request, Allow), "3").await, Err(ActFailure::Gone));
     assert_eq!(rig.received(), 0);
 }
 
@@ -910,3 +1100,5 @@ act_contract!(herdr_actions, HerdrRig);
 act_contract!(orca_actions, OrcaRig);
 answer_contract!(memory_answers, MemoryRig);
 answer_contract!(orca_answers, OrcaRig);
+act_contract!(orca_terminal_actions, OrcaTerminalRig);
+answer_contract!(orca_terminal_answers, OrcaTerminalRig);

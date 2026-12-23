@@ -313,6 +313,7 @@ struct Terminal {
     typed: String,
     is_gone: bool,
     viewers: Vec<(String, bool)>,
+    reactions: Vec<(String, String)>,
 }
 
 #[derive(Clone)]
@@ -349,6 +350,11 @@ impl Terminal {
 enum Sent {
     Event(Value),
     Binary(Vec<u8>),
+}
+
+fn drawn(screen: &str) -> String {
+    let screen = screen.trim_end_matches('\n').replace("\r\n", "\n").replace('\n', "\r\n");
+    format!("\u{1b}[?2004h\u{1b}[0m\u{1b}[2J\u{1b}[H{screen}")
 }
 
 fn frame(stream: u32, opcode: u8, payload: &[u8]) -> Sent {
@@ -684,6 +690,33 @@ impl FakeOrca {
                 },
             )
         });
+    }
+
+    pub fn open_agent_terminal(&self, pane_key: &str, root: &str, agent: &str, screen: &str) {
+        self.open_terminal(pane_key, root);
+        self.change_row(root, json!({"agent": agent}));
+        self.change_terminal(pane_key, |terminal| terminal.size = (170, 50));
+        self.show(pane_key, screen);
+    }
+
+    pub fn show(&self, pane_key: &str, screen: &str) {
+        self.print(pane_key, &drawn(screen));
+    }
+
+    pub fn react(&self, pane_key: &str, typed: &str, screen: &str) {
+        self.change_terminal(pane_key, |terminal| {
+            terminal.reactions.retain(|(known, _)| known != typed);
+            terminal.reactions.push((typed.to_owned(), drawn(screen)));
+        });
+    }
+
+    pub fn stop_reacting(&self, pane_key: &str) {
+        self.change_terminal(pane_key, |terminal| terminal.reactions.clear());
+    }
+
+    pub fn typed_pieces(&self) -> Vec<String> {
+        let sent = self.requests("terminal.send");
+        sent.iter().map(|request| request["params"]["text"].as_str().unwrap().to_owned()).collect()
     }
 
     fn change_terminal(&self, pane_key: &str, change: impl FnOnce(&mut Terminal)) {
@@ -1050,6 +1083,12 @@ fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptio
             terminal.obey_viewport(params);
             let text = params["text"].as_str().unwrap();
             terminal.typed.push_str(text);
+            let reaction = terminal.reactions.iter().find(|(typed, _)| typed == text).map(|(_, screen)| screen.clone());
+            if let Some(screen) = reaction {
+                terminal.printed.push_str(&screen);
+                terminal.happened.push(Happened::Printed(screen));
+            }
+            shared.chats_changed.send_replace(());
             Ok(json!({ "send": { "handle": handle, "accepted": true, "bytesWritten": text.len(), "writeSettlement": { "outcome": "accepted" } } }))
         }
         _ => Err("method_not_found"),

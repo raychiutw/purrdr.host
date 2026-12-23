@@ -260,6 +260,15 @@ impl TerminalModel {
         rows
     }
 
+    pub fn styled_text(&self) -> String {
+        let (mut bytes, mut pen) = (Vec::new(), Pen::default());
+        for line in 0..self.lines {
+            write_row(&mut bytes, &mut pen, &self.term.grid()[Line(line as i32)], self.columns);
+            bytes.extend_from_slice(b"\r\n");
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
     /// 目前畫面(不含歷史)重畫成一則完整畫面更新的 bytes:逐列清除再寫入、輸入模式與游標。
     /// 歷史讀取期間被擋下的差異畫面,手機接不上時用它重新同步(#408)。
     pub fn screen_frame(&self) -> (usize, usize, Vec<u8>) {

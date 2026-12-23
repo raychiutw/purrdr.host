@@ -1,4 +1,4 @@
-/// 判讀畫面、決定按鍵的程式用到的 Pane:讀畫面、送字、送鍵、等一下。送鍵失敗時實作自己記住原因(真的 herdr 錯誤),這裡只看成敗。
+/// 切換用到的 Pane:讀畫面、送字、送鍵、等一下。送鍵失敗時實作自己記住原因(真的 herdr 錯誤),這裡只看成敗。
 pub(crate) trait Pane {
     async fn screen(&mut self) -> Option<String>;
     /// 同一個畫面帶 ANSI(分辨輸入框裡的暗色提示)。

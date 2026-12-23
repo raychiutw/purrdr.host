@@ -7,7 +7,7 @@ use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use futures_util::stream::{BoxStream, unfold};
 use serde_json::Value;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
@@ -17,16 +17,18 @@ use super::calls::{CallFailure, OrcaCalls};
 use super::chats::Chats;
 use super::conversation::Conversation;
 use super::link::{ConnectFailure, OrcaFeatures};
+use super::prompts::{PromptWatchers, TerminalPrompt, Turns};
 use super::requests;
 use super::supervisor::{OrcaConnection, OrcaControl, OrcaState};
 use super::terminals::Terminals;
 use crate::agent_source::{
-    ActFailure, ActOnce, ActResult, ActTarget, Action, AgentSource, ReadRequest, Reading, SourceChange, SourceFailure, SourceRequest, SourceSession,
+    ActFailure, ActOnce, ActResult, ActTarget, Action, AgentSource, Outcome, ReadRequest, Reading, SourceChange, SourceFailure, SourceRequest, SourceSession,
     Unavailable,
 };
 use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess};
 use crate::protocol::AgentCapability;
 use crate::source_updates::until_gone;
+use crate::terminal_agent::{self, Performed, TerminalAction};
 use crate::transcript::TranscriptFailure;
 
 pub(super) const ID: &str = "orca";
@@ -37,12 +39,17 @@ const TERMINALS_INTERVAL: Duration = Duration::from_secs(5);
 const LIST_SPACING: Duration = Duration::from_millis(300);
 const REQUESTS_INTERVAL: Duration = Duration::from_secs(3);
 const RETRY_AFTER: Duration = Duration::from_secs(5);
+const TURN_TIMEOUT: Duration = Duration::from_secs(8);
+const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
+const BUSY: &str = "another action is still running in this terminal";
 
 #[derive(Clone)]
 pub struct OrcaSource {
     state: Arc<Mutex<State>>,
     acts: ActOnce,
     terminals: Terminals,
+    turns: Turns,
+    list_again: Arc<Notify>,
 }
 
 #[derive(Default)]
@@ -157,6 +164,8 @@ impl OrcaSource {
             state: Arc::default(),
             acts: ActOnce::default(),
             terminals: Terminals::default(),
+            turns: Turns::default(),
+            list_again: Arc::default(),
         };
         let following = tokio::spawn(source.clone().follow(control.connection()));
         (Arc::new(source), following)
@@ -244,6 +253,7 @@ impl OrcaSource {
         let mut reads = RequestReads::default();
         let mut read_again = tokio::time::interval(REQUESTS_INTERVAL);
         let mut asking: Vec<String> = Vec::new();
+        let mut prompts = PromptWatchers::new(calls.clone(), self.terminals.clone(), self.turns.clone());
         loop {
             let mut changed = None;
             let mut is_time_to_read = false;
@@ -269,6 +279,13 @@ impl OrcaSource {
                     }
                     chats.set_requests(session_id, requests);
                 }
+                (pane_key, prompt) = prompts.next() => {
+                    if prompt == TerminalPrompt::Reading {
+                        list_again_at = list_again_at.min(Instant::now() + LIST_SPACING);
+                    }
+                    chats.set_prompt(pane_key, prompt);
+                }
+                () = self.list_again.notified() => list_again_at = list_again_at.min(Instant::now() + LIST_SPACING),
                 _ = read_again.tick() => is_time_to_read = true,
                 Ok(()) = answering.changed() => chats.stop_answering(),
             }
@@ -279,6 +296,7 @@ impl OrcaSource {
                 }
             }
             asking = still_asking;
+            prompts.watch_only(&chats.asking_terminals());
             self.state().update(&chats);
         }
     }
@@ -302,12 +320,11 @@ impl OrcaSource {
             chats.stop_answering();
         }
         list(&calls, &mut chats).await.map_err(|_| ActFailure::Unavailable)?;
-        let session = chats.sessions().into_iter().find(|session| session.key == target.session);
-        let session = session
-            .filter(|session| session.conversation == target.conversation)
-            .ok_or(ActFailure::Changed)?;
-        if !session.capabilities.contains(&action.capability()) {
-            return Err(ActFailure::Unsupported);
+        let session = capable(&chats, &target, &action)?;
+        if let Some(pane_key) = chats.pane_key(&session.key) {
+            let result = self.act_in_terminal(&calls, features, pane_key, &target, &action).await;
+            self.list_again.notify_one();
+            return result;
         }
         let id = session.conversation.ok_or(ActFailure::Changed)?;
         match action {
@@ -324,6 +341,48 @@ impl OrcaSource {
         }
     }
 
+    async fn act_in_terminal(&self, calls: &OrcaCalls, features: OrcaFeatures, pane_key: &str, target: &ActTarget, action: &Action) -> ActResult {
+        let turn = self.turns.of(pane_key);
+        let mut answers = tokio::time::timeout(TURN_TIMEOUT, turn.lock())
+            .await
+            .map_err(|_| ActFailure::Refused(BUSY.to_owned()))?;
+        for access in [TerminalAccess::View, TerminalAccess::Control] {
+            let terminal = self.terminals.attach(calls, pane_key.to_owned(), access);
+            tokio::time::timeout(OPEN_TIMEOUT, terminal.opened())
+                .await
+                .unwrap_or(Err(ActFailure::Unavailable))?;
+            let mut chats = Chats::new(features);
+            list(calls, &mut chats).await.map_err(|_| ActFailure::Unavailable)?;
+            let session = capable(&chats, target, action)?;
+            let agent = chats.terminal_agent(&session.key).ok_or(ActFailure::Unsupported)?;
+            let step = match action {
+                Action::Answer { request, revision, answer } => TerminalAction::Answer {
+                    is_current: self.is_asking(target, request),
+                    revision,
+                    answer,
+                },
+                Action::Send { text } => TerminalAction::Send { text },
+                Action::Stop => TerminalAction::Stop,
+            };
+            if let Performed::Done(result) = terminal_agent::perform(terminal, agent, session.status, &step).await {
+                if matches!((action, &result), (Action::Answer { .. }, Ok(Outcome::Confirmed))) {
+                    *answers += 1;
+                }
+                return result;
+            }
+        }
+        Err(ActFailure::Unavailable)
+    }
+
+    fn is_asking(&self, target: &ActTarget, request: &str) -> bool {
+        let state = self.state();
+        let Some(Current::Listed { sessions, .. }) = &state.current else {
+            return false;
+        };
+        let session = sessions.iter().find(|session| session.key == target.session);
+        session.is_some_and(|session| session.requests.iter().any(|asked| asked.key == request))
+    }
+
     fn conversation(&self, id: &str) -> Result<(String, Conversation), SourceFailure> {
         match &self.state().current {
             Some(Current::Listed { sessions, calls, .. }) => {
@@ -335,6 +394,18 @@ impl OrcaSource {
             }
             _ => Err(SourceFailure::Unavailable),
         }
+    }
+}
+
+fn capable(chats: &Chats, target: &ActTarget, action: &Action) -> Result<SourceSession, ActFailure> {
+    let session = chats.sessions().into_iter().find(|session| session.key == target.session);
+    let session = session
+        .filter(|session| session.conversation == target.conversation)
+        .ok_or(ActFailure::Changed)?;
+    if session.capabilities.contains(&action.capability()) {
+        Ok(session)
+    } else {
+        Err(ActFailure::Unsupported)
     }
 }
 
