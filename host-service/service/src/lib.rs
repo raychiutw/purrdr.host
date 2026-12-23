@@ -186,6 +186,8 @@ pub struct HostServiceConfig {
     /// 裝置、配對碼與稽核紀錄所在的資料夾。
     pub state_directory: PathBuf,
     pub heartbeat: Heartbeat,
+    /// herdr 請求的逾時;預設 [`herdr_client::DEFAULT_REQUEST_TIMEOUT`]。
+    pub herdr_request_timeout: Duration,
     /// `agents.list` 在清單讀到之後最多再等 herdr 版本多久。
     pub herdr_version_deadline: HerdrVersionDeadline,
     /// 對話紀錄所在的家目錄與設定目錄。
@@ -291,6 +293,7 @@ impl HostServiceConfig {
             herdr_cli: HerdrCli::search(session.as_deref()),
             state_directory,
             heartbeat: Heartbeat::default(),
+            herdr_request_timeout: herdr_client::DEFAULT_REQUEST_TIMEOUT,
             herdr_version_deadline: HerdrVersionDeadline::default(),
             transcripts: transcript::TranscriptEnvironment::resolve(platform, environment),
             temporary_directory: Some(std::env::temp_dir()),
@@ -439,7 +442,7 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
         (!directories.is_empty()).then(|| uploads::spawn_cleanup(directories, log.clone(), std::time::SystemTime::now))
     };
     let socket_path = config.herdr_socket.path().to_owned();
-    let herdr = HerdrClient::new(config.herdr_socket);
+    let herdr = HerdrClient::new(config.herdr_socket).with_request_timeout(config.herdr_request_timeout);
     let agent_state = herdr_state::HerdrState::new(herdr.clone())
         .with_codex_control_socket(codex_live::control_socket(&transcript::codex_home(&config.transcripts)))
         .with_claude_sessions(config.transcripts.clone())
