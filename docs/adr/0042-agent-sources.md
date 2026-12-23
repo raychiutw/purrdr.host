@@ -73,4 +73,4 @@
 - 終端機 Agent 的對話以 `nativeChat.readSession`、`nativeChat.subscribe` 讀,這是 Orca 手機 app 用的同一組方法,有翻頁、穩定的訊息識別碼與推送。它要的是 Agent 自己的識別碼,主機從 `session.tabs.listAll` 找 `paneKey` 與清單上目前的 `orcaSessionId` 都相符的唯一一列取得;對不上、有歧義或 Orca 不給讀,就不宣告 `read`。這組方法只依 Orca 1.4.319 的原始碼實作,還沒有對真的 Orca 測過。
 - 唯讀裝置在看 Orca 終端機時,Orca 會把它當成會回答終端機查詢的檢視者;那個終端機在桌面上沒有顯示時,程式送出的查詢(例如問游標位置)可能沒有人回答。
 - app 重連後要重新讀清單取得新的參照。
-- 其他來源的 Agent 能做什麼看它的 `capabilities`。其他來源的事件還不會推播。
+- 其他來源的 Agent 能做什麼看它的 `capabilities`。「需要你」與「完成」會推播,規則和 herdr 的 Agent 相同,見 `source_attention.rs`。
