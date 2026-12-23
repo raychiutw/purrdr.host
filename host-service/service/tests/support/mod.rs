@@ -594,6 +594,29 @@ impl TestClient {
         let _ = self.stream.send(Message::text(message.to_string())).await;
     }
 
+    /// 讀到下一則文字訊息就停:後面的 close frame 留著不處理,tungstenite 不會代回。
+    pub async fn result_without_replying_close(&mut self) {
+        while !matches!(self.stream.next().await.expect("連線關閉").unwrap(), Message::Text(_)) {}
+    }
+
+    /// 略過 WebSocket 直接讀底層連線到 EOF(或 RST),證明主機端的 socket 已經關閉。
+    /// 要在時鐘沒停住時呼叫:關閉到用戶端看得到要走作業系統的真實時間。
+    pub async fn read_until_closed(&mut self) {
+        let stream = self.stream.get_mut();
+        let drain = async {
+            let mut buffer = [0_u8; 4096];
+            loop {
+                match tokio::io::AsyncReadExt::read(stream, &mut buffer).await {
+                    Ok(0) => break,
+                    Ok(_) => continue,
+                    Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => break,
+                    Err(error) => panic!("讀取失敗:{error}"),
+                }
+            }
+        };
+        tokio::time::timeout(limits::HANG_LIMIT, drain).await.expect("主機沒有關閉 socket");
+    }
+
     /// 送一個 ping 而不讀取(不回應主機服務的任何 frame);主機服務已關閉連線時回 `false`。
     pub async fn try_ping(&mut self) -> bool {
         self.stream.send(Message::Ping(Vec::new().into())).await.is_ok()
@@ -1483,4 +1506,34 @@ pub async fn run_to_end(command: std::process::Command, input: String) -> std::p
     let _ = tokio::io::AsyncWriteExt::write_all(&mut stdin, input.as_bytes()).await;
     drop(stdin);
     tokio::time::timeout(HANG_LIMIT, child.wait_with_output()).await.expect("程式沒有結束").unwrap()
+}
+
+/// 停住 tokio 時鐘,drop 時恢復。只呼叫 `tokio::time::pause` 不夠:執行期閒下來等 I/O 時會自動快轉到
+/// 下一個計時器,真實 socket 的資料晚到(作業系統重送可達數百毫秒)就會讓虛擬時間跑掉一大段。
+/// 這裡放一個一直讓出的 task,執行期永遠不閒,時間只由 `tokio::time::advance` 推進。
+pub struct FrozenClock(tokio::task::JoinHandle<()>);
+
+impl FrozenClock {
+    pub fn freeze() -> Self {
+        tokio::time::pause();
+        Self(tokio::spawn(async {
+            loop {
+                tokio::task::yield_now().await;
+            }
+        }))
+    }
+}
+
+impl Drop for FrozenClock {
+    fn drop(&mut self) {
+        self.0.abort();
+        tokio::time::resume();
+    }
+}
+
+/// 讓已經就緒的 task 與到期的計時器跑完(單執行緒執行期;每次讓出都會輪詢一次 I/O 與計時器)。
+pub async fn settle() {
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
 }
