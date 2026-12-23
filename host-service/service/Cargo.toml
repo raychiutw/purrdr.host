@@ -28,6 +28,7 @@ ml-kem = { version = "0.3.4", features = ["hazmat"] }
 # 主機身分金鑰(raychiutw/purrdr.host#204):Ed25519 簽章用 ring(已在相依樹,rustls 的密碼後端);Noise NK 靜態金鑰用 X25519(Curve25519,與 snow 相容)。
 ring = "0.17.14"
 qrcode = { version = "0.14.1", default-features = false }
+salsa20 = "0.11.0"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11.1"

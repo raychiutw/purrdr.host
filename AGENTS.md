@@ -57,6 +57,15 @@ cargo run -p protocol-codegen        # 改了 protocol/host-service.schema.json 
 - **實機驗證真安裝程式**:只能用暫存 `HOME` 加具名 session(`--session`)跑暫時的主機服務,做完 `herdr --session <名> server stop`。
   絕不對真正的家目錄或預設 session 測。主機服務的 herdr 搜尋包含 `/opt/homebrew/bin`,本機裝過 herdr 時啟動的是那一份。
 
+## 連接 Orca(`orca`,raychiutw/purrdr.host#448、spec #438)
+
+- `purrdr orca connect | status | disconnect`;沒有配對就不建立任何連線。監督者(`orca/supervisor.rs`)每 5 秒重讀 `<state-dir>/orca-pairing.json`,並把狀態寫到 `orca-status.json` 給 `status` 看(超過 20 秒沒更新就當作服務沒在執行)。
+- 配對連結是長期憑證(不會過期、可重複使用):只從 stdin 收,不進參數、log、稽核與錯誤訊息。只收手機範圍、位址是回送位址的連結;連上後另以 Orca 回報的 `deviceScope` 再查一次。
+- 加密只實作 E2EE v2 直連加 `aes-256-gcm`(1.4.319 與 2026-12-22 的 `main` 都有),格式以 `fixtures/orca-1.4.319/handshake.json` 守門。不退回舊的加密格式,Orca 不認得就是「版本不相容」。
+- 不要用 `appVersion` 判斷功能,看協定版本範圍(要涵蓋 3)與能力清單(`OrcaFeatures`)。
+- 配對失效與版本不相容每 5 分鐘才重試:Orca 會統計連續被拒的登入。
+- **實機驗證**:Orca 用獨立的 `HOME` 與 `ORCA_USER_DATA_PATH`,`orca serve --bind 127.0.0.1 --port <空的埠>`,連結用 `orca pair --mobile --address 127.0.0.1`。
+
 ## Agent 整合(herdr integration,raychiutw/purrdr.host#169)
 
 沒有裝 herdr 的 Agent 整合時 herdr 不會回報 `agent_session`，app 的聊天讀不到對話。主機服務以 `agent_integration.status`／`install`／`restore` 代使用者查詢、安裝、還原(對應 `herdr integration status|install|uninstall <target>`，不帶 `--session`，與 herdr 伺服器無關)。`install`／`restore` 標 x-write，唯讀裝置被拒;`status` 唯讀。agent 只接受 `claude`、`codex`、`grok`、`agy`、`pi`、`omp`(`agy` 對 herdr 的 `antigravity-cli`)，其他回 `invalid_message`，不會把 app 給的字串交給子行程。
