@@ -5,8 +5,7 @@
 #![cfg(unix)]
 
 use crate::support;
-
-use std::time::Duration;
+use crate::support::HANG_LIMIT;
 
 use serde_json::{Value, json};
 use support::FakeHerdr;
@@ -39,7 +38,7 @@ async fn a_held_reply_does_not_block_pushes_on_the_same_connection() {
 
     // 回覆還卡著時推一行事件:它要先送達(逾時只在被擋住的失敗情況下才會用到,當卡死保險)。
     herdr.push_event(json!({"event": "pane_created", "data": {"pane": {"pane_id": "w1:pZ"}, "workspace_id": "w1"}}));
-    let first = tokio::time::timeout(Duration::from_secs(30), lines.next_line())
+    let first = tokio::time::timeout(HANG_LIMIT, lines.next_line())
         .await
         .expect("被 hold 的回覆擋住了同一條連線的推送")
         .unwrap()
