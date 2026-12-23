@@ -1,6 +1,8 @@
-//! 經中繼連到主機的 client:以配對連結完成純中繼配對,拿到之後連線用的憑證(raychiutw/purrdr.host#457、ADR-0030、ADR-0032)。
+//! 經中繼連到主機的 client:以配對連結完成純中繼配對,再以拿到的憑證連線、讀聊天列表(raychiutw/purrdr.host#457、#458、ADR-0030、ADR-0032)。
 //! 不依賴任何介面框架,也不存憑證;要在 tokio runtime 裡使用。
 
+mod chats;
+mod connection;
 mod connector;
 mod error;
 mod handshake;
@@ -10,6 +12,8 @@ use std::sync::Arc;
 
 use purrdr_relay_wire::pairing_wire::parse_pair_link;
 
+pub use chats::{Chat, ChatStatus};
+pub use connection::Connection;
 pub use error::Error;
 pub use pairing::{Credentials, Pairing, Stage};
 
@@ -46,5 +50,10 @@ impl Client {
     pub fn pair(&self, link: &str, device_name: &str) -> Result<Pairing, Error> {
         let invitation = parse_pair_link(link).ok_or(Error::InvalidLink)?;
         Ok(Pairing::start(self.connector.clone(), invitation, device_name.to_owned()))
+    }
+
+    /// 以核准後拿到的憑證連上主機;放掉回傳的 future 就取消。
+    pub async fn connect(&self, credentials: &Credentials) -> Result<Connection, Error> {
+        Connection::open(self.connector.as_ref(), credentials).await
     }
 }

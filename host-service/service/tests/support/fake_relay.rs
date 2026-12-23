@@ -45,6 +45,7 @@ struct Inner {
     arrived: Notify,
     auto_pong: AtomicBool,
     apps_admitted: AtomicUsize,
+    app_keys_presented: Mutex<Vec<String>>,
 }
 
 impl FakeRelay {
@@ -59,6 +60,7 @@ impl FakeRelay {
                 arrived: Notify::new(),
                 auto_pong: AtomicBool::new(true),
                 apps_admitted: AtomicUsize::new(0),
+                app_keys_presented: Mutex::default(),
             }),
         }
     }
@@ -86,6 +88,11 @@ impl FakeRelay {
     /// 連線時出示過的主機中繼金鑰(依序)。
     pub fn keys_presented(&self) -> Vec<String> {
         self.inner.keys_presented.lock().unwrap().clone()
+    }
+
+    /// client 連線時出示過的 app 金鑰(依序,含被拒絕的)。
+    pub fn app_keys_presented(&self) -> Vec<String> {
+        self.inner.app_keys_presented.lock().unwrap().clone()
     }
 
     /// 連線時撥的中繼服務網址(依序;只有網址,不含金鑰)。
@@ -193,6 +200,7 @@ struct AppConnection {
 impl Connector for FakeRelay {
     fn connect(&self, dial: Dial) -> purrdr_relay_client::test_support::BoxFuture<'_, Result<Wire, DialError>> {
         Box::pin(async move {
+            self.inner.app_keys_presented.lock().unwrap().push(dial.app_key.clone());
             let connection = self
                 .inner
                 .connections

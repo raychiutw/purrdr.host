@@ -12,7 +12,7 @@ use purrdr_host_service::management;
 use purrdr_host_service::relay::handshake;
 use purrdr_host_service::relay::{Pairing, PairingStore, RelayKey, RelayRuntime};
 use purrdr_relay_client::test_support::{Connector, Incoming, Wire};
-use purrdr_relay_client::{Client, Credentials, Error, Stage};
+use purrdr_relay_client::{Chat, ChatStatus, Client, Credentials, Error, Stage};
 use serde_json::{Value, json};
 use support::fake_relay::{FakeConnection, FakeRelay};
 use support::relay_app::{App, SUITE, pairing_app_key_of_link};
@@ -36,7 +36,11 @@ struct Env {
 
 impl Env {
     async fn start() -> Env {
-        let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
+        Env::with_chats(recorded("session.snapshot.ndjson")).await
+    }
+
+    async fn with_chats(snapshot: Value) -> Env {
+        let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson")), ("session.snapshot", snapshot)]).await;
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(
             directory.path().join("host-identity.json"),
@@ -107,6 +111,37 @@ async fn waiting(pairing: &mut purrdr_relay_client::Pairing) -> String {
     }
 }
 
+/// 配對並核准,回憑證。
+async fn approved(env: &Env) -> Credentials {
+    let mut approver = Approver::connect(&env.service).await;
+    let mut pairing = env.client.pair(&env.link().await, "Laptop").unwrap();
+    let verification_code = waiting(&mut pairing).await;
+    let approval_id = approver.opened().await;
+    approver.answer(&approval_id, true, Some(&verification_code)).await;
+    match next(&mut pairing).await {
+        Ok(Stage::Approved(credentials)) => credentials,
+        other => panic!("應該核准:{other:?}"),
+    }
+}
+
+fn snapshot(workspaces: Value, tabs: Value, agents: Value) -> Value {
+    json!({"id": "purrdr:1", "result": {"type": "session_snapshot", "snapshot": {
+        "workspaces": workspaces, "tabs": tabs, "agents": agents
+    }}})
+}
+
+fn agent(tab: &str, pane: &str, status: &str) -> Value {
+    json!({"pane_id": pane, "workspace_id": "w1", "tab_id": tab, "agent": "claude", "agent_status": status})
+}
+
+fn chat(name: &str, workspace: &str, status: ChatStatus) -> Chat {
+    Chat {
+        name: name.to_owned(),
+        workspace: workspace.to_owned(),
+        status,
+    }
+}
+
 async fn from_host(wire: &mut Wire) -> Vec<u8> {
     loop {
         match within(wire.incoming.recv()).await.expect("連線結束") {
@@ -150,6 +185,71 @@ async fn a_link_from_the_host_pairs_after_approval_and_the_credentials_work() {
     assert!(within(pairing.next()).await.is_none());
     assert_ne!(credentials.dial().app_key, pairing_app_key_of_link(&link), "換成長期金鑰");
     assert_eq!(hello_with(&env.relay, &credentials).await["type"], "welcome");
+}
+
+#[tokio::test]
+async fn a_pasted_link_leads_to_the_chats_of_the_host_over_the_long_term_key() {
+    let env = Env::start().await;
+    let credentials = approved(&env).await;
+    let connection = within(env.client.connect(&credentials)).await.unwrap();
+
+    let expected = [
+        chat("1", "garden-journal", ChatStatus::Idle),
+        chat("2", "garden-journal", ChatStatus::Working),
+        chat("3", "garden-journal", ChatStatus::Working),
+    ];
+    assert_eq!(within(connection.chats()).await.unwrap(), expected);
+    assert_eq!(within(connection.chats()).await.unwrap(), expected, "同一條連線可以再讀");
+
+    let presented = env.relay.app_keys_presented();
+    assert_eq!(presented.len(), 2, "配對一次、連線一次");
+    assert_eq!(presented[1], credentials.dial().app_key);
+    assert_ne!(presented[1], presented[0], "不再用配對用金鑰");
+}
+
+#[tokio::test]
+async fn a_chat_is_a_tab_with_an_agent_named_without_control_characters() {
+    let workspaces = json!([{"workspace_id": "w1", "label": "gar\u{1b}[31mden\n"}]);
+    let tabs = json!([
+        {"tab_id": "w1:t1", "workspace_id": "w1", "label": "\u{1b}]0;x\u{7}csv\r\n\u{202e}export\u{9b}2J"},
+        {"tab_id": "w1:t2", "workspace_id": "w1", "label": "\u{7}"},
+        {"tab_id": "w1:t3", "workspace_id": "w1", "label": "terminal only"},
+        {"tab_id": "w1:t4", "workspace_id": "w1", "label": "later"}
+    ]);
+    let agents = json!([
+        agent("w1:t1", "w1:p1", "blocked"),
+        agent("w1:t1", "w1:p2", "idle"),
+        agent("w1:t2", "w1:p3", "done"),
+        agent("w1:t4", "w1:p4", "unknown"),
+    ]);
+    let env = Env::with_chats(snapshot(workspaces, tabs, agents)).await;
+    let connection = within(env.client.connect(&approved(&env).await)).await.unwrap();
+    assert_eq!(
+        within(connection.chats()).await.unwrap(),
+        [
+            chat("]0;xcsvexport2J", "gar[31mden", ChatStatus::NeedsYou),
+            chat("gar[31mden", "gar[31mden", ChatStatus::Done),
+            chat("later", "gar[31mden", ChatStatus::Unknown),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_host_without_chats_gives_an_empty_list() {
+    let env = Env::with_chats(snapshot(json!([]), json!([]), json!([]))).await;
+    let connection = within(env.client.connect(&approved(&env).await)).await.unwrap();
+    assert_eq!(within(connection.chats()).await, Ok(vec![]));
+}
+
+#[tokio::test]
+async fn a_revoked_device_cannot_connect() {
+    let env = Env::start().await;
+    let credentials = approved(&env).await;
+    let devices = env.service.store();
+    for device in devices.devices().unwrap() {
+        devices.revoke(&device.device_id, SystemTime::now()).unwrap();
+    }
+    assert_eq!(within(env.client.connect(&credentials)).await.err(), Some(Error::ConnectionFailed));
 }
 
 #[tokio::test]
@@ -254,9 +354,8 @@ impl std::io::Write for Screen {
     }
 }
 
-#[tokio::test]
-async fn the_tool_shows_the_code_and_the_result_but_no_link_key_or_token() {
-    let env = Env::start().await;
+/// 以小工具走完配對與核准,回它有沒有成功與印出的內容;內容不含連結與憑證。
+async fn run_tool(env: &Env) -> (bool, String) {
     let mut approver = Approver::connect(&env.service).await;
     let link = env.link().await;
     let (lines, mut shown) = tokio::sync::mpsc::unbounded_channel();
@@ -273,14 +372,41 @@ async fn the_tool_shows_the_code_and_the_result_but_no_link_key_or_token() {
         let code = text.trim_end().rsplit(' ').next().unwrap().to_owned();
         assert_eq!(approver.answer(&approval_id, true, Some(&code)).await["outcome"], "approved");
     };
-    let (paired, ()) = within(async { tokio::join!(purrdr_relay_cli::pair(&env.client, &link, &mut screen), approve) }).await;
+    let tool = purrdr_relay_cli::pair_and_list_chats(&env.client, &link, &mut screen);
+    let (finished, ()) = within(async { tokio::join!(tool, approve) }).await;
 
-    assert!(paired.unwrap());
-    assert!(screen.text.contains("Connecting") && screen.text.contains("Approved"), "{}", screen.text);
     let query = link.split_once('?').unwrap().1;
     for value in query.split('&').filter_map(|item| item.split_once('=')).map(|(_, value)| value) {
         assert!(!screen.text.contains(value), "{value} 出現在:{}", screen.text);
     }
-    assert!(!screen.text.contains(&pairing_app_key_of_link(&link)));
-    assert_eq!(screen.text.lines().count(), 3, "只有三個階段各一行:{}", screen.text);
+    for key in env.relay.app_keys_presented() {
+        assert!(!screen.text.contains(&key));
+    }
+    (finished.unwrap(), screen.text)
+}
+
+#[tokio::test]
+async fn the_tool_pairs_and_then_lists_the_chats() {
+    let env = Env::start().await;
+    let (succeeded, text) = run_tool(&env).await;
+    assert!(succeeded, "{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines[0].starts_with("Connecting") && lines[2].starts_with("Approved"), "{text}");
+    assert_eq!(
+        lines[3..],
+        [
+            "Chats on this host:",
+            "  Idle       1 (garden-journal)",
+            "  Working    2 (garden-journal)",
+            "  Working    3 (garden-journal)",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_tool_explains_an_empty_list_without_failing() {
+    let env = Env::with_chats(snapshot(json!([]), json!([]), json!([]))).await;
+    let (succeeded, text) = run_tool(&env).await;
+    assert!(succeeded, "{text}");
+    assert!(text.lines().last().unwrap().starts_with("There are no chats on this host yet"), "{text}");
 }

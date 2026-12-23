@@ -10,6 +10,7 @@ base64 = "0.22.1"
 futures-util.workspace = true
 getrandom = "0.4.3"
 ml-kem = "0.3.4"
+purrdr-protocol = { path = "../protocol" }
 purrdr-relay-wire = { path = "../relay-wire" }
 serde.workspace = true
 serde_json.workspace = true
