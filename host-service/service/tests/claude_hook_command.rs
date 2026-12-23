@@ -4,11 +4,12 @@
 //! 外部行為只看子行程的結束碼與輸出，以及主機服務送給裝置的訊息(家目錄是暫存資料夾，絕不碰真正的家目錄)。
 
 use crate::support;
+use crate::support::HANG_LIMIT;
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use purrdr_host_service::running_service;
 use purrdr_host_service::transcript::TranscriptEnvironment;
@@ -83,7 +84,6 @@ struct HookRun {
     stdout: String,
     stderr: String,
     code: Option<i32>,
-    elapsed: Duration,
 }
 
 /// 在 herdr Pane 裡(`HERDR_ENV=1`、`HERDR_PANE_ID`)或不在(`herdr_pane: None`)執行 hook;子行程阻塞，所以放到 blocking 執行緒。
@@ -94,37 +94,27 @@ async fn run_hook(home: &Path, herdr_pane: Option<&str>, input: String) -> HookR
     }
 }
 
-/// 只設定指定的 herdr 環境變數(其餘移除)執行 hook。
+/// 只設定指定的 herdr 環境變數(其餘移除)執行 hook。hook 一直不結束時到 `HANG_LIMIT` 就殺掉它、讓測試紅燈。
 async fn run_hook_with_env(home: &Path, variables: &[(&str, &str)], input: String) -> HookRun {
     let home = home.to_owned();
     let variables: Vec<(String, String)> = variables.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect();
-    tokio::task::spawn_blocking(move || {
-        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_purrdr-host-service"));
-        command
-            .arg("claude-hook")
-            .env("HOME", &home)
-            .env("USERPROFILE", &home)
-            .env_remove("HERDR_ENV")
-            .env_remove("HERDR_PANE_ID")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        command.envs(variables);
-        let started = Instant::now();
-        let mut child = command.spawn().unwrap();
-        let mut stdin = child.stdin.take().unwrap();
-        let _ = stdin.write_all(input.as_bytes());
-        drop(stdin);
-        let output = child.wait_with_output().unwrap();
-        HookRun {
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-            code: output.status.code(),
-            elapsed: started.elapsed(),
-        }
-    })
-    .await
-    .unwrap()
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_purrdr-host-service"));
+    command
+        .arg("claude-hook")
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env_remove("HERDR_ENV")
+        .env_remove("HERDR_PANE_ID")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command.envs(variables);
+    let output = crate::support::run_to_end(command, input).await;
+    HookRun {
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        code: output.status.code(),
+    }
 }
 
 fn assert_silent_success(run: &HookRun) {
@@ -181,18 +171,23 @@ async fn a_service_that_never_answers_does_not_hold_claude_up() {
     std::fs::write(state.join("hook-token"), "token\n").unwrap();
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     running_service::write(&state, silent.local_addr().unwrap().port()).unwrap();
-    let accepting = std::thread::spawn(move || {
-        let connections: Vec<_> = silent.incoming().take(1).flatten().collect();
-        std::thread::sleep(Duration::from_secs(8));
-        drop(connections);
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (accepted, was_accepted) = std::sync::mpsc::channel();
+    let holding = std::thread::spawn(move || {
+        let connection = silent.incoming().next().unwrap().unwrap();
+        accepted.send(()).unwrap();
+        let _ = released.recv();
+        drop(connection);
     });
     let input = json!({"hook_event_name": "Stop", "session_id": CLAUDE_SESSION, "transcript_path": "/x/y.jsonl"}).to_string();
 
     let run = run_hook(home.path(), Some("w1:p6"), input).await;
 
+    // 服務到這裡都沒回應、也沒關連線:hook 是自己放手的。
     assert_silent_success(&run);
-    assert!(run.elapsed < Duration::from_secs(6), "等了 {:?}", run.elapsed);
-    drop(accepting);
+    was_accepted.recv_timeout(HANG_LIMIT).expect("hook 有連到服務");
+    release.send(()).unwrap();
+    holding.join().unwrap();
 }
 
 // MARK: - PermissionRequest:等手機回答(raychiutw/purrdr.host#129)
@@ -323,15 +318,16 @@ async fn a_service_that_goes_away_while_the_hook_waits_lets_go_quietly() {
     let dying = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     running_service::write(&state, dying.local_addr().unwrap().port()).unwrap();
     let closing = std::thread::spawn(move || {
-        let connection = dying.incoming().next().unwrap().unwrap();
-        std::thread::sleep(Duration::from_millis(500));
+        let mut connection = dying.incoming().next().unwrap().unwrap();
+        // 收到 hook 的請求(它在等回答了)才讓服務消失。
+        let received = std::io::Read::read(&mut connection, &mut [0_u8; 1]).unwrap();
+        assert_eq!(received, 1);
         drop(connection);
     });
 
     let run = run_hook(home.path(), Some("w1:p6"), permission_input(&fixture, "ls")).await;
 
     assert_silent_success(&run);
-    assert!(run.elapsed < Duration::from_secs(8), "等了 {:?}", run.elapsed);
     closing.join().unwrap();
 }
 
@@ -370,9 +366,10 @@ async fn a_permission_request_without_a_service_or_outside_herdr_lets_go_at_once
     let input = permission_input(&fixture, "ls");
 
     let no_service = run_hook(home.path(), Some("w1:p6"), input.clone()).await;
+    // 有裝置在等回答:hook 若還是把請求交出去,會一直等不到結束。
+    let _device = subscribed_device(&fixture.service).await;
     let outside_herdr = run_hook(fixture.home.path(), None, input).await;
 
     assert_silent_success(&no_service);
     assert_silent_success(&outside_herdr);
-    assert!(no_service.elapsed < Duration::from_secs(5), "等了 {:?}", no_service.elapsed);
 }
