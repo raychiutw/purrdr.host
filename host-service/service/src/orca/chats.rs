@@ -25,6 +25,7 @@ struct Row {
 pub(super) struct Chats {
     features: OrcaFeatures,
     rows: Vec<Row>,
+    terminals: Vec<SourceSession>,
     summaries: HashMap<String, Value>,
     requests: HashMap<String, Vec<SourceRequest>>,
 }
@@ -34,6 +35,7 @@ impl Chats {
         Chats {
             features,
             rows: Vec::new(),
+            terminals: Vec::new(),
             summaries: HashMap::new(),
             requests: HashMap::new(),
         }
@@ -70,6 +72,13 @@ impl Chats {
             }
         }
         self.rows = rows;
+        let mut terminals: Vec<SourceSession> = Vec::new();
+        for terminal in agents.iter().filter_map(|row| terminal(row, self.features)) {
+            if terminals.iter().all(|known| known.key != terminal.key) {
+                terminals.push(terminal);
+            }
+        }
+        self.terminals = terminals;
         true
     }
 
@@ -114,6 +123,7 @@ impl Chats {
                 let requests = self.requests.get(&row.session_id);
                 row.session(self.summaries.get(&row.session_id), requests, self.features)
             })
+            .chain(self.terminals.iter().cloned())
             .collect()
     }
 }
@@ -123,15 +133,13 @@ impl Row {
         if row["kind"] != "chat" {
             return None;
         }
-        let text = |field: &str| row[field].as_str().filter(|text| !text.is_empty()).map(str::to_owned);
         let (session_id, _) = row["paneKey"].as_str()?.strip_prefix(PANE_KEY_PREFIX)?.rsplit_once(':')?;
-        let is_here = row["hostId"].is_null() || row["hostId"] == LOCAL_HOST;
         Some(Row {
-            key: text("orcaSessionId")?,
+            key: text(row, "orcaSessionId")?,
             session_id: session_id.to_owned(),
-            agent: text("agent"),
-            title: text("title"),
-            cwd: row["worktreeId"].as_str().filter(|_| is_here).and_then(worktree_path),
+            agent: text(row, "agent"),
+            title: text(row, "title"),
+            cwd: cwd(row),
         })
     }
 
@@ -158,16 +166,52 @@ impl Row {
             status: status(summary),
             title: self.title.clone(),
             cwd: self.cwd.as_ref().and(launched_in).or_else(|| self.cwd.clone()),
-            session: self.agent.as_ref().map(|agent| AgentSession {
-                source: super::source::ID.to_owned(),
-                agent: agent.clone(),
-                kind: "id".to_owned(),
-                value: self.session_id.clone(),
-            }),
+            session: agent_session(self.agent.as_ref(), Some(&self.session_id)),
             capabilities: self.capabilities(requests, features),
             requests: requests.cloned().unwrap_or_default(),
         }
     }
+}
+
+fn terminal(row: &Value, features: OrcaFeatures) -> Option<SourceSession> {
+    if row["kind"] != "terminal" {
+        return None;
+    }
+    let (agent, session_id) = (text(row, "agent"), text(row, "orcaSessionId"));
+    Some(SourceSession {
+        key: text(row, "paneKey")?,
+        session: agent_session(agent.as_ref(), session_id.as_ref()),
+        conversation: session_id,
+        agent,
+        status: match row["state"].as_str() {
+            Some("working") => AgentStatus::Working,
+            Some("blocked" | "waiting") => AgentStatus::Blocked,
+            Some("done") => AgentStatus::Done,
+            _ => AgentStatus::Unknown,
+        },
+        title: text(row, "title"),
+        cwd: cwd(row),
+        capabilities: features.terminal_screen.then_some(AgentCapability::Terminal).into_iter().collect(),
+        requests: Vec::new(),
+    })
+}
+
+fn text(row: &Value, field: &str) -> Option<String> {
+    row[field].as_str().filter(|text| !text.is_empty()).map(str::to_owned)
+}
+
+fn agent_session(agent: Option<&String>, id: Option<&String>) -> Option<AgentSession> {
+    Some(AgentSession {
+        source: super::source::ID.to_owned(),
+        agent: agent?.clone(),
+        kind: "id".to_owned(),
+        value: id?.clone(),
+    })
+}
+
+fn cwd(row: &Value) -> Option<String> {
+    let is_here = row["hostId"].is_null() || row["hostId"] == LOCAL_HOST;
+    row["worktreeId"].as_str().filter(|_| is_here).and_then(worktree_path)
 }
 
 fn worktree_path(id: &str) -> Option<String> {

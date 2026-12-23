@@ -949,7 +949,7 @@ pub struct AgentSession {
     pub value: String,
 }
 
-/// 對 Pane 送出按鍵(herdr pane.send_keys)。
+/// 對 Pane 送出按鍵(herdr pane.send_keys)。其他 Agent 來源的終端機(#452)也適用,不收 expected_screen;有不認得的鍵名就整則不送,回 agent_action_refused。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaneSendKeys {
     pub request_id: String,
@@ -968,9 +968,12 @@ pub struct PaneSendKeys {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaneSendKeysResult {
     pub request_id: String,
+    /// 其他 Agent 來源的終端機才有(raychiutw/purrdr.host#452):accepted = 來源已寫進終端機;unproven = 送了但無法證明,app 要如實顯示、不可自動重送。沒寫進去的一律回錯誤。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<AgentActionOutcome>,
 }
 
-/// 開 Pane 終端機(purrdr.ios#ADR-0005):主機服務以子行程執行 herdr terminal session control;唯讀裝置改用 observe(只能看)。串流識別碼就是這個請求的 request_id。
+/// 開 Pane 終端機(purrdr.ios#ADR-0005):主機服務以子行程執行 herdr terminal session control;唯讀裝置改用 observe(只能看)。串流識別碼就是這個請求的 request_id。其他 Agent 來源的終端機(capabilities 有 terminal,#452)以清單上的 pane_id 當 target:先回 open.result 再接上,接不上時送 pane.terminal.closed;columns 與 rows 不會改變來源的終端機尺寸,takeover 忽略。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaneTerminalOpen {
     pub request_id: String,
@@ -993,7 +996,7 @@ pub struct PaneTerminalOpenResult {
     pub read_only: bool,
 }
 
-/// 一次畫面更新:herdr terminal.frame 原樣轉接。
+/// 一次畫面更新:herdr terminal.frame 原樣轉接。其他 Agent 來源的終端機(#452):full 為 false 時 bytes 是程式的原始輸出(會換行捲動);width 與 height 是來源終端機的實際格數,可能與開啟時要求的不同,app 的 terminal 要用這個格數。跟不上時略過中間的輸出,改送 full 為 true 的目前畫面。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaneTerminalFrame {
     pub stream_id: String,
@@ -1062,7 +1065,7 @@ pub enum PaneTerminalEnding {
     Unrecognized,
 }
 
-/// Pane 終端機的鍵盤輸入(herdr terminal.input)。不回應;稽核只在開啟時記一筆，不記內容。
+/// Pane 終端機的鍵盤輸入(herdr terminal.input)。不回應;稽核只在開啟時記一筆，不記內容。其他 Agent 來源的終端機(#452)只收 UTF-8 文字;送不進去、無法證明送達或來得太快時結束串流(ending closed、code unknown,reason 是原因),之後的輸入不會送。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaneTerminalInput {
     pub stream_id: String,
@@ -1070,7 +1073,7 @@ pub struct PaneTerminalInput {
     pub bytes: String,
 }
 
-/// 改變 viewport 格數(herdr terminal.resize)。不回應。
+/// 改變 viewport 格數(herdr terminal.resize)。不回應。其他 Agent 來源的終端機忽略這則訊息(#452)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaneTerminalResize {
     pub stream_id: String,
@@ -1078,7 +1081,7 @@ pub struct PaneTerminalResize {
     pub rows: i64,
 }
 
-/// 捲動(herdr terminal.scroll)。source 沒帶時是 wheel。不回應。
+/// 捲動(herdr terminal.scroll)。source 沒帶時是 wheel。不回應。其他 Agent 來源的終端機忽略這則訊息,app 捲動自己的歷史(#452)。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaneTerminalScroll {
     pub stream_id: String,
@@ -1120,7 +1123,7 @@ pub struct PaneTerminalClose {
     pub stream_id: String,
 }
 
-/// 重播 Pane 終端機(0.58.0 起,raychiutw/purrdr.host#202;welcome.features 有 terminal_replay 才送):主機服務替每個開過終端機串流的 Pane 用 headless terminal model 吃 herdr 的畫面更新，保留捲出畫面的最近 10,000 行歷史(只存記憶體)。這個請求把歷史、目前畫面、游標與輸入模式重組成一段 ANSI bytes，以 64 KiB 為上限分塊(pane.terminal.replay.chunk,index 從 0 起連續)送出，最後送 pane.terminal.replay.end 當結束標記。app 把全部分塊依序餵進一個剛建立、格數等於分塊 width／height 的 terminal 即還原。target 要與開終端機串流時的 target 完全相同(pane id 與 terminal id 是各自的 model);沒有這個 target 的 model(從沒開過、或 herdr 已回報該終端機結束而釋放)回 invalid_message。唯讀，唯讀裝置也可用;不經 herdr，只讀主機記憶體。
+/// 重播 Pane 終端機(0.58.0 起,raychiutw/purrdr.host#202;welcome.features 有 terminal_replay 才送):主機服務替每個開過終端機串流的 Pane 用 headless terminal model 吃 herdr 的畫面更新，保留捲出畫面的最近 10,000 行歷史(只存記憶體)。這個請求把歷史、目前畫面、游標與輸入模式重組成一段 ANSI bytes，以 64 KiB 為上限分塊(pane.terminal.replay.chunk,index 從 0 起連續)送出，最後送 pane.terminal.replay.end 當結束標記。app 把全部分塊依序餵進一個剛建立、格數等於分塊 width／height 的 terminal 即還原。target 要與開終端機串流時的 target 完全相同(pane id 與 terminal id 是各自的 model);沒有這個 target 的 model(從沒開過、或 herdr 已回報該終端機結束而釋放)回 invalid_message。唯讀，唯讀裝置也可用;不經 herdr，只讀主機記憶體。其他 Agent 來源的終端機(#452)不必先開串流,歷史長度由來源決定;來源不能用時回 agent_source_unavailable,Agent 已不在時回 pane_changed。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaneTerminalReplay {
     pub request_id: String,
@@ -2350,7 +2353,7 @@ pub struct ConversationToolOutputResult {
     pub total_bytes: i64,
 }
 
-/// 對 Pane 送出文字(herdr pane.send_text),不補 Enter。
+/// 對 Pane 送出文字(herdr pane.send_text),不補 Enter。其他 Agent 來源的終端機(#452)也適用,不收 expected_screen,text 不超過 64 KiB。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaneSendText {
     pub request_id: String,
@@ -2368,6 +2371,9 @@ pub struct PaneSendText {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaneSendTextResult {
     pub request_id: String,
+    /// 其他 Agent 來源的終端機才有(raychiutw/purrdr.host#452):accepted = 來源已寫進終端機;unproven = 送了但無法證明,app 要如實顯示、不可自動重送。沒寫進去的一律回錯誤。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<AgentActionOutcome>,
 }
 
 /// 讀 Pane 畫面(herdr pane.read,raychiutw/purrdr.host#28)。主機服務只轉送並回傳文字與畫面指紋，不解析語意;pane_id 規則同 Pane 終端機的 target。

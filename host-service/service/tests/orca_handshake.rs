@@ -1,3 +1,5 @@
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use purrdr_host_service::orca::secure_channel::{ClientHandshake, ReadyRejection, answer_hello, decode_key};
 use serde_json::Value;
 
@@ -49,6 +51,35 @@ fn the_fake_orca_side_matches_what_orca_produces() {
     for message in vector["orca_to_client"].as_array().unwrap() {
         assert_eq!(channel.seal(message["plaintext"].as_str().unwrap()), message["frame"]);
     }
+}
+
+fn bytes(value: &Value) -> Vec<u8> {
+    STANDARD.decode(value.as_str().unwrap()).unwrap()
+}
+
+#[test]
+fn a_terminal_frame_shares_its_place_in_the_order_with_the_text_messages() {
+    let vector = vector();
+    let terminal = &vector["orca_to_client_terminal"];
+    let mut client = client(&vector).accept(&vector["ready"].to_string()).unwrap();
+    let mut orca = answer_hello(
+        &vector["hello"].to_string(),
+        key(&vector, "server_secret_b64"),
+        key(&vector, "server_nonce_b64"),
+    )
+    .unwrap()
+    .1;
+    for message in vector["orca_to_client"].as_array().unwrap() {
+        assert!(client.open(message["frame"].as_str().unwrap()).is_some());
+        orca.seal(message["plaintext"].as_str().unwrap());
+    }
+
+    assert_eq!(orca.seal_binary(&bytes(&terminal["plaintext_b64"])), bytes(&terminal["frame_b64"]));
+    assert_eq!(client.open_binary(&bytes(&terminal["frame_b64"])), Some(bytes(&terminal["plaintext_b64"])));
+    assert_eq!(
+        client.open(terminal["then"]["frame"].as_str().unwrap()).as_deref(),
+        terminal["then"]["plaintext"].as_str()
+    );
 }
 
 #[test]

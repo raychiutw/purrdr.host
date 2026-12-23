@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use axum::body::Bytes;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -18,12 +19,17 @@ pub(crate) enum CallFailure {
 
 pub(crate) type Reply = Result<Value, CallFailure>;
 
+pub(crate) enum Event {
+    Reply(Reply),
+    Binary(Bytes),
+}
+
 pub(crate) enum Outgoing {
     Request {
         id: String,
         method: &'static str,
         params: Value,
-        replies: mpsc::Sender<Reply>,
+        replies: mpsc::Sender<Event>,
         is_subscription: bool,
     },
     Forget {
@@ -35,7 +41,7 @@ pub(crate) enum Outgoing {
 impl Outgoing {
     pub(super) fn not_sent(self) {
         if let Outgoing::Request { replies, .. } = self {
-            let _ = replies.try_send(Err(CallFailure::NotSent));
+            let _ = replies.try_send(Event::Reply(Err(CallFailure::NotSent)));
         }
     }
 }
@@ -99,14 +105,22 @@ impl OrcaCalls {
 
 pub(crate) struct Subscription {
     id: String,
-    replies: mpsc::Receiver<Reply>,
+    replies: mpsc::Receiver<Event>,
     unsubscribe: Option<(&'static str, Value)>,
     outgoing: mpsc::UnboundedSender<Outgoing>,
 }
 
 impl Subscription {
     pub(crate) async fn next(&mut self) -> Reply {
-        self.replies.recv().await.unwrap_or(Err(CallFailure::Disconnected))
+        loop {
+            if let Event::Reply(reply) = self.next_event().await {
+                return reply;
+            }
+        }
+    }
+
+    pub(crate) async fn next_event(&mut self) -> Event {
+        self.replies.recv().await.unwrap_or(Event::Reply(Err(CallFailure::Disconnected)))
     }
 }
 

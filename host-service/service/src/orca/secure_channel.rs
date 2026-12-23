@@ -13,6 +13,7 @@ const INFO_LABEL: &[u8] = b"orca-mobile-e2ee/v2/session\0";
 const IV_BYTES: usize = 12;
 const TAG_BYTES: usize = 16;
 const TEXT: u8 = 0;
+const BINARY: u8 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadyRejection {
@@ -260,39 +261,56 @@ impl SecureChannel {
     }
 
     pub fn seal(&mut self, plaintext: &str) -> String {
-        let (iv, header) = self.frame(self.side, self.sent);
+        STANDARD.encode(self.seal_kind(TEXT, plaintext.as_bytes()))
+    }
+
+    #[doc(hidden)]
+    pub fn seal_binary(&mut self, plaintext: &[u8]) -> Vec<u8> {
+        self.seal_kind(BINARY, plaintext)
+    }
+
+    pub fn open(&mut self, frame: &str) -> Option<String> {
+        String::from_utf8(self.open_kind(TEXT, &STANDARD.decode(frame).ok()?)?).ok()
+    }
+
+    pub fn open_binary(&mut self, frame: &[u8]) -> Option<Vec<u8>> {
+        self.open_kind(BINARY, frame)
+    }
+
+    fn seal_kind(&mut self, kind: u8, plaintext: &[u8]) -> Vec<u8> {
+        let (iv, header) = self.frame(self.side, kind, self.sent);
         self.sent += 1;
-        let mut ciphertext = plaintext.as_bytes().to_vec();
+        let mut ciphertext = plaintext.to_vec();
         let tag = self
             .sealing
             .seal_in_place_separate_tag(Nonce::assume_unique_for_key(iv), Aad::from(header), &mut ciphertext)
             .expect("訊息長度在 AES-GCM 的上限內");
-        STANDARD.encode([&iv[..], tag.as_ref(), &ciphertext].concat())
+        [&iv[..], tag.as_ref(), &ciphertext].concat()
     }
 
-    pub fn open(&mut self, frame: &str) -> Option<String> {
-        let frame = STANDARD.decode(frame).ok()?;
+    fn open_kind(&mut self, kind: u8, frame: &[u8]) -> Option<Vec<u8>> {
         let other = match self.side {
             Side::Client => Side::Orca,
             Side::Orca => Side::Client,
         };
-        let (iv, header) = self.frame(other, self.received);
+        let (iv, header) = self.frame(other, kind, self.received);
         let (received_iv, sealed) = frame.split_at_checked(IV_BYTES)?;
         let (tag, ciphertext) = sealed.split_at_checked(TAG_BYTES)?;
         if received_iv != iv {
             return None;
         }
         let mut buffer = [ciphertext, tag].concat();
-        let plaintext = self
+        let length = self
             .opening
             .open_in_place(Nonce::assume_unique_for_key(iv), Aad::from(header), &mut buffer)
-            .ok()?;
-        let text = String::from_utf8(plaintext.to_vec()).ok()?;
+            .ok()?
+            .len();
+        buffer.truncate(length);
         self.received += 1;
-        Some(text)
+        Some(buffer)
     }
 
-    fn frame(&self, sender: Side, counter: u64) -> ([u8; IV_BYTES], [u8; 42]) {
+    fn frame(&self, sender: Side, kind: u8, counter: u64) -> ([u8; IV_BYTES], [u8; 42]) {
         let direction = match sender {
             Side::Client => 0,
             Side::Orca => 1,
@@ -301,12 +319,12 @@ impl SecureChannel {
         let mut iv = [0u8; IV_BYTES];
         iv[..2].copy_from_slice(&self.session_id[..2]);
         iv[2] = 2;
-        iv[3] = (direction << 1) | TEXT;
+        iv[3] = (direction << 1) | kind;
         iv[4..].copy_from_slice(&counter);
         let mut header = [0u8; 42];
         header[..32].copy_from_slice(&self.session_id);
         header[32] = direction;
-        header[33] = TEXT;
+        header[33] = kind;
         header[34..].copy_from_slice(&counter);
         (iv, header)
     }

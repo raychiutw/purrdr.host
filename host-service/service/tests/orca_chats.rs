@@ -112,10 +112,6 @@ fn outline(messages: &[Value]) -> Vec<String> {
 #[tokio::test]
 async fn a_host_with_only_orca_serves_an_app_that_accepts_agent_sources() {
     let orca = orca_with_a_chat().await;
-    orca.add_row(
-        json!({"orcaSessionId": null, "kind": "terminal", "agent": "codex", "state": "working", "worktreeId": "", "workspace": "seed-list",
-        "paneKey": "tab-1:00000000-0000-4000-8000-0000000000cc", "title": "終端機", "lastAssistantMessage": null, "updatedAt": 1}),
-    );
     let service = paired(&orca).await;
     let mut client = app(&service).await;
 
