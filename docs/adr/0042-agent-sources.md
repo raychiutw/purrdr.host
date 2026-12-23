@@ -77,3 +77,4 @@
 - 唯讀裝置在看 Orca 終端機時,Orca 會把它當成會回答終端機查詢的檢視者;那個終端機在桌面上沒有顯示時,程式送出的查詢(例如問游標位置)可能沒有人回答。
 - app 重連後要重新讀清單取得新的參照。
 - 其他來源的 Agent 能做什麼看它的 `capabilities`。「需要你」與「完成」會推播,規則和 herdr 的 Agent 相同,見 `source_attention.rs`。
+- 其他來源的推播只送給看得懂的裝置:主機在裝置紀錄記下最近一次 hello 有沒有帶 `accepts_agent_sources`,以 `push.install`、`push.update_muted` 記下的推播裝置 id 對到推播配對。沒有紀錄(升級前留下的裝置)與對不到裝置的配對(例如經 SSH 直接寫的)都當成看不懂,不送;herdr 的推播不看這些。

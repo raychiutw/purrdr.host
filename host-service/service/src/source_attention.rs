@@ -10,8 +10,9 @@ use crate::agent_push;
 use crate::agent_source::{AgentSource, ReadAt, ReadRequest, SourceChange, SourceSession};
 use crate::attention::AttentionDetector;
 use crate::conversation::preview_of_page;
+use crate::device_store::DeviceStore;
 use crate::protocol::AgentStatus;
-use crate::update_push::HttpPushTransport;
+use crate::update_push::{HttpPushTransport, pairings};
 
 const PREVIEW_MESSAGES: usize = 20;
 const PREVIEW_TIMEOUT: Duration = Duration::from_secs(10);
@@ -19,14 +20,16 @@ const PREVIEW_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Debug, Clone)]
 pub(crate) struct SourcePushes {
     pub home: PathBuf,
+    pub devices: DeviceStore,
     pub reminder_after: Duration,
     pub check_interval: Duration,
 }
 
 impl SourcePushes {
-    pub(crate) fn new(home: PathBuf, options: &ObserverOptions) -> Self {
+    pub(crate) fn new(home: PathBuf, devices: DeviceStore, options: &ObserverOptions) -> Self {
         SourcePushes {
             home,
+            devices,
             reminder_after: options.reminder_after,
             check_interval: options.screen_check_interval,
         }
@@ -113,7 +116,7 @@ impl SourceAttention {
 
     fn push(&self, session: &SourceSession, status: &'static str, work_seconds: Option<u64>) {
         let source = self.source.clone();
-        let home = self.pushes.home.clone();
+        let SourcePushes { home, devices, .. } = self.pushes.clone();
         let pane_id = format!("{}:{}", source.id(), session.key);
         let folder = session.cwd.as_deref().and_then(|cwd| cwd.rsplit(['/', '\\']).find(|name| !name.is_empty()));
         let workspace = cut_to_utf16_units(folder.unwrap_or(source.name()), MAX_TAB_UTF16_UNITS).to_owned();
@@ -123,9 +126,14 @@ impl SourceAttention {
         let conversation = session.conversation.clone();
         let runtime = Handle::current();
         tokio::task::spawn_blocking(move || {
+            let Ok(accepting) = devices.push_devices_accepting_agent_sources() else {
+                return;
+            };
+            let mut pairings = pairings(&home.join(".purrdr"));
+            pairings.retain(|pairing| pairing.push_device_id().is_some_and(|id| accepting.contains(&id)));
             let mut preview_source = || runtime.block_on(last_reply(source.as_ref(), conversation.as_deref()?));
-            agent_push::send(
-                &home,
+            agent_push::send_to(
+                &pairings,
                 &mut HttpPushTransport::default(),
                 status,
                 &workspace,

@@ -7,15 +7,18 @@ use tempfile::TempDir;
 
 use crate::install_support::push_backend::FakePushBackend;
 use crate::support::fake_orca::FakeOrca;
-use crate::support::{TestHostService, start_service_paired_with_orca, unique_socket};
+use crate::support::{TestClient, TestHostService, start_service_paired_with_orca, unique_socket};
 
 const MUTED_KEY: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const PHONE_KEY: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 
+const OLD_KEY: &str = "3333333333333333333333333333333333333333333333333333333333333333";
+const UNKNOWN_KEY: &str = "4444444444444444444444444444444444444444444444444444444444444444";
+
 struct Setup {
     orca: FakeOrca,
     backend: FakePushBackend,
-    _home: TempDir,
+    home: TempDir,
     service: TestHostService,
 }
 
@@ -23,6 +26,16 @@ fn pair(home: &Path, device: &str, endpoint: &str, key: &str, options: &str) {
     let directory = home.join(".purrdr").join(format!("push-{device}"));
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("pairing"), format!("purrdr-push 1\nendpoint={endpoint}\nkey={key}\n{options}")).unwrap();
+}
+
+async fn hello(service: &TestHostService, token: &str, accepts_sources: Option<bool>) -> TestClient {
+    let mut client = TestClient::connect_with_token(service, Some(token)).await;
+    let mut hello = json!({"type": "hello", "request_id": "hello", "protocol_version": 1, "app_version": "0.63.0", "accepts_herdr_state": true});
+    if let Some(accepts) = accepts_sources {
+        hello["accepts_agent_sources"] = json!(accepts);
+    }
+    assert_eq!(client.request(hello).await["type"], "welcome");
+    client
 }
 
 impl Setup {
@@ -34,6 +47,8 @@ impl Setup {
         let home = tempfile::tempdir().unwrap();
         pair(home.path(), "a-muted", &backend.endpoint(), MUTED_KEY, "muted=session-a\nmuted=root-t\n");
         pair(home.path(), "b-phone", &backend.endpoint(), PHONE_KEY, "preview=1\n");
+        pair(home.path(), "c-old", &backend.endpoint(), OLD_KEY, "");
+        pair(home.path(), "d-unknown", &backend.endpoint(), UNKNOWN_KEY, "");
         let observer = ObserverOptions {
             reminder_after,
             screen_check_interval: Duration::from_millis(20),
@@ -43,19 +58,42 @@ impl Setup {
         let setup = Setup {
             orca,
             backend,
-            _home: home,
+            home: home,
             service,
         };
+        let phone = setup.service.store().authenticate(&setup.service.device_token).unwrap().device_id;
+        setup.service.store().set_push_device(&phone, Some("b-phone")).unwrap();
+        setup.device("a-muted", Some(true)).await;
+        setup.device("c-old", None).await;
         setup.reaches("可以使用", |list| list["agents"][0]["conversation"].is_string()).await;
         setup
     }
 
+    fn home(&self) -> &Path {
+        self.home.path()
+    }
+
+    async fn device(&self, push_device: &str, accepts_sources: Option<bool>) -> String {
+        let issued = self.service.pair_device(push_device, false);
+        self.service.store().set_push_device(&issued.device.device_id, Some(push_device)).unwrap();
+        hello(&self.service, &issued.device_token, accepts_sources).await;
+        issued.device_token
+    }
+
+    async fn keys(&self, count: usize) -> Vec<String> {
+        for _ in 0..1000 {
+            if self.backend.received().len() >= count {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let received = self.backend.received();
+        received.iter().map(|(_, body)| body["key"].as_str().unwrap().to_owned()).collect()
+    }
+
     async fn reaches(&self, what: &str, condition: impl Fn(&Value) -> bool) {
-        let mut client = crate::support::TestClient::connect(&self.service).await;
-        client
-            .request(json!({"type": "hello", "request_id": "hello", "protocol_version": 1, "app_version": "0.63.0",
-                "accepts_agent_sources": true, "accepts_herdr_state": true}))
-            .await;
+        let mut client = hello(&self.service, &self.service.device_token, Some(true)).await;
         for _ in 0..1000 {
             if condition(&client.request(json!({"type": "agents.list", "request_id": "list"})).await) {
                 return;
@@ -179,4 +217,41 @@ async fn a_readable_terminal_agent_is_pushed_with_its_last_reply_when_the_device
     setup.reaches("完成", |list| is(list, "done")).await;
 
     assert_eq!(setup.pushes(1).await[0]["preview"], "測試修好了");
+}
+
+#[tokio::test]
+async fn only_a_device_whose_app_knows_other_sources_is_pushed_and_the_latest_hello_decides() {
+    let setup = Setup::start(LONG, |_| {}).await;
+    let token = setup.device("d-unknown", None).await;
+
+    setup.becomes(json!({"status": "working"}), "working").await;
+    setup.becomes(json!({"status": "attention"}), "blocked").await;
+    assert_eq!(setup.keys(1).await, [PHONE_KEY]);
+
+    hello(&setup.service, &token, Some(true)).await;
+    setup.becomes(json!({"status": "working"}), "working").await;
+    setup.becomes(json!({"status": "idle", "turnOutcome": "success"}), "done").await;
+    assert_eq!(setup.keys(3).await, [PHONE_KEY, PHONE_KEY, UNKNOWN_KEY], "升級後連上一次就收得到");
+
+    hello(&setup.service, &token, None).await;
+    setup.becomes(json!({"status": "attention"}), "blocked").await;
+    assert_eq!(setup.keys(4).await, [PHONE_KEY, PHONE_KEY, UNKNOWN_KEY, PHONE_KEY]);
+}
+
+#[tokio::test]
+async fn a_push_pairing_the_host_did_not_match_to_a_device_is_matched_when_its_mutes_are_synced() {
+    let setup = Setup::start(LONG, |_| {}).await;
+    let issued = setup.service.pair_device("平板", false);
+    let mut client = hello(&setup.service, &issued.device_token, Some(true)).await;
+    pair(setup.home(), "d-unknown", "https://push.example.test/v1/push", UNKNOWN_KEY, "");
+    let synced = client
+        .request(json!({"type": "push.update_muted", "request_id": "push", "device_id": "d-unknown", "muted": []}))
+        .await;
+    assert_eq!(synced["type"], "push.update_muted.result", "{synced}");
+    pair(setup.home(), "d-unknown", &setup.backend.endpoint(), UNKNOWN_KEY, "");
+
+    setup.becomes(json!({"status": "working"}), "working").await;
+    setup.becomes(json!({"status": "attention"}), "blocked").await;
+
+    assert_eq!(setup.keys(2).await, [PHONE_KEY, UNKNOWN_KEY]);
 }

@@ -516,7 +516,7 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
         .observer
         .as_ref()
         .zip(config.transcripts.home.clone())
-        .map(|(options, home)| source_attention::SourcePushes::new(home, options));
+        .map(|(options, home)| source_attention::SourcePushes::new(home, DeviceStore::new(&config.state_directory), options));
     let observer = config.observer.map(|options| {
         let observer = agent_observer::AgentObserver::load(&config.state_directory);
         let antigravity_questions = antigravity_flow::AntigravityQuestions::new(agent_state.clone(), agent_requests.clone(), config.transcripts.clone());

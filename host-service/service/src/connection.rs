@@ -690,7 +690,9 @@ impl Dispatcher {
                 self.legacy_app.store(is_legacy, Ordering::Release);
                 let accepts_herdr_state = hello.accepts_herdr_state == Some(true);
                 self.herdr_aware.store(accepts_herdr_state, Ordering::Release);
-                self.shared.agent_sessions.accept_sources(hello.accepts_agent_sources == Some(true));
+                let accepts_sources = hello.accepts_agent_sources == Some(true);
+                self.shared.agent_sessions.accept_sources(accepts_sources);
+                self.shared.remember_accepts_sources(device, accepts_sources).await;
                 let reply = self
                     .shared
                     .hello(
@@ -1244,6 +1246,9 @@ impl SharedHandlers {
                     .push
                     .update_muted(&request.device_id, request.muted, request.include_preview, request.notify_shell_done)
                     .await;
+                if outcome.is_ok() {
+                    self.remember_push_device(device, Some(request.device_id.clone())).await;
+                }
                 push_reply(request.request_id, outcome, PushState::muted_result)
             }
             ClientMessage::PushRemove(request) => {
@@ -1457,6 +1462,13 @@ impl ClientConnection {
 
 impl SharedHandlers {
     /// 記下(或清掉)發出請求的裝置的推播裝置 id;存不了只寫服務 log。
+    async fn remember_accepts_sources(&self, device: &Device, accepts: bool) {
+        let (devices, device_id) = (self.devices.clone(), device.device_id.clone());
+        if let Err(error) = blocking(move || devices.set_accepts_agent_sources(&device_id, accepts)).await {
+            self.log.record(&format!("cannot record what the app accepts: {error}"));
+        }
+    }
+
     async fn remember_push_device(&self, device: &Device, push_device_id: Option<String>) {
         let devices = self.devices.clone();
         let device_id = device.device_id.clone();
