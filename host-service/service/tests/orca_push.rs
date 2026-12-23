@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::install_support::push_backend::FakePushBackend;
-use crate::support::fake_orca::FakeOrca;
+use crate::support::fake_orca::{Answer, FakeOrca};
 use crate::support::{TestClient, TestHostService, start_service_paired_with_orca, unique_socket};
 
 const MUTED_KEY: &str = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -254,4 +254,29 @@ async fn a_push_pairing_the_host_did_not_match_to_a_device_is_matched_when_its_m
     setup.becomes(json!({"status": "attention"}), "blocked").await;
 
     assert_eq!(setup.keys(2).await, [PHONE_KEY, UNKNOWN_KEY]);
+}
+
+#[tokio::test]
+async fn a_queue_that_stops_is_pushed_once() {
+    let setup = Setup::start(LONG, |orca| {
+        orca.answer_actions(Some(Answer::Error(json!({"code": "internal_error", "message": "x"}))))
+    })
+    .await;
+    setup.becomes(json!({"status": "working"}), "working").await;
+    let mut client = hello(&setup.service, &setup.service.device_token, Some(true)).await;
+    let queue = json!({"type": "queue.add", "request_id": "queue", "pane_id": "orca:chat-a", "text": "跑測試", "expected_session": "session-a"});
+    assert_eq!(client.request(queue).await["type"], "queue.add.result");
+
+    setup.orca.change_summary("session-a", json!({"status": "idle", "turnOutcome": "success"}));
+
+    let mut pushed = setup.pushes(2).await;
+    pushed.sort_by_key(|body| body["status"].to_string());
+    assert_eq!(pushed[0]["status"], "done");
+    assert_eq!(
+        pushed[1],
+        json!({"workspace": "seed-list", "status": "queue_paused", "pane": "orca:chat-a", "tab": "claude"})
+    );
+    setup.becomes(json!({"status": "working"}), "working").await;
+    setup.becomes(json!({"status": "idle", "turnOutcome": "success"}), "done").await;
+    assert_eq!(setup.keys(3).await.len(), 3, "已經暫停的佇列不再通知");
 }

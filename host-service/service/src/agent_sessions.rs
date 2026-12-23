@@ -44,6 +44,7 @@ pub(crate) struct AgentSessions {
     changes: Arc<watch::Sender<()>>,
     requests: SourceRequests,
     observer: Option<AgentObserver>,
+    pushes: Option<SourcePushes>,
 }
 
 struct WatchedSource {
@@ -120,17 +121,18 @@ impl AgentSessions {
             changes: Arc::new(watch::channel(()).0),
             requests: SourceRequests::default(),
             observer,
+            pushes,
         };
         let mut watching = JoinSet::new();
         for index in 0..sessions.others.len() {
-            watching.spawn(sessions.clone().follow(index, pushes.clone()));
+            watching.spawn(sessions.clone().follow(index));
         }
         (sessions, watching)
     }
 
-    async fn follow(self, index: usize, pushes: Option<SourcePushes>) {
+    async fn follow(self, index: usize) {
         let watched = &self.others[index];
-        let mut attention = pushes.map(|pushes| SourceAttention::new(watched.source.clone(), pushes));
+        let mut attention = self.pushes.clone().map(|pushes| SourceAttention::new(watched.source.clone(), pushes));
         let mut checks = tokio::time::interval(attention.as_ref().map_or(Duration::from_secs(60), SourceAttention::check_interval));
         let mut changes = watched.source.watch();
         loop {
@@ -165,25 +167,25 @@ impl AgentSessions {
                 .collect();
             listing.apply(change);
             let sessions = if listing.is_available() { listing.sessions.clone() } else { Vec::new() };
-            let finished: Vec<String> = sessions
+            let finished: Vec<(String, SourceSession)> = sessions
                 .iter()
                 .filter(|session| working.contains(&session.key) && agent_observer::is_finished(session.status))
-                .filter_map(|session| watched.pane_id(session))
+                .filter_map(|session| Some((watched.pane_id(session)?, session.clone())))
                 .collect();
             (sessions, finished)
         };
         self.requests.reconcile(index, &sessions, |session| watched.pane_id(session));
         self.changes.send_replace(());
         if let Some(observer) = &self.observer {
-            for pane_id in finished {
-                tokio::spawn(self.clone().send_queued(observer.clone(), pane_id));
+            for (pane_id, session) in finished {
+                tokio::spawn(self.clone().send_queued(observer.clone(), index, pane_id, session));
             }
         }
     }
 
-    async fn send_queued(self, observer: AgentObserver, pane_id: String) {
+    async fn send_queued(self, observer: AgentObserver, index: usize, pane_id: String, session: SourceSession) {
         let (sessions, pane) = (&self, pane_id.as_str());
-        agent_observer::send_first(&observer, pane, |item| async move {
+        let newly_paused = agent_observer::send_first(&observer, pane, |item| async move {
             let sent = match sessions.current(pane, Some(&item.expected_session)) {
                 Ok((source, target)) => sessions.act(source, target, Action::Send { text: item.text }, &item.item_id).await,
                 Err(failure) => Err(failure),
@@ -196,6 +198,9 @@ impl AgentSessions {
             }
         })
         .await;
+        if newly_paused && let Some(pushes) = &self.pushes {
+            pushes.send(&self.others[index].source, &session, "queue_paused", None);
+        }
     }
 
     fn owner<'a>(&self, pane_id: &'a str) -> Option<(usize, &'a str)> {

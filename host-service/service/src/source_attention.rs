@@ -34,6 +34,39 @@ impl SourcePushes {
             check_interval: options.screen_check_interval,
         }
     }
+
+    pub(crate) fn send(&self, source: &Arc<dyn AgentSource>, session: &SourceSession, status: &'static str, work_seconds: Option<u64>) {
+        let source = source.clone();
+        let SourcePushes { home, devices, .. } = self.clone();
+        let pane_id = format!("{}:{}", source.id(), session.key);
+        let folder = session.cwd.as_deref().and_then(|cwd| cwd.rsplit(['/', '\\']).find(|name| !name.is_empty()));
+        let workspace = cut_to_utf16_units(folder.unwrap_or(source.name()), MAX_TAB_UTF16_UNITS).to_owned();
+        let agent = session.agent.as_deref().map(str::trim).filter(|agent| !agent.is_empty());
+        let tab = agent.map(|agent| cut_to_utf16_units(agent, MAX_TAB_UTF16_UNITS).trim_end().to_owned());
+        let muted_by = session.session.as_ref().map(|session| session.value.clone());
+        let conversation = session.conversation.clone();
+        let runtime = Handle::current();
+        tokio::task::spawn_blocking(move || {
+            let Ok(accepting) = devices.push_devices_accepting_agent_sources() else {
+                return;
+            };
+            let mut pairings = pairings(&home.join(".purrdr"));
+            pairings.retain(|pairing| pairing.push_device_id().is_some_and(|id| accepting.contains(&id)));
+            let mut preview_source = || runtime.block_on(last_reply(source.as_ref(), conversation.as_deref()?));
+            agent_push::send_to(
+                &pairings,
+                &mut HttpPushTransport::default(),
+                status,
+                &workspace,
+                &pane_id,
+                muted_by.as_deref(),
+                tab.as_deref(),
+                work_seconds,
+                false,
+                &mut preview_source,
+            );
+        });
+    }
 }
 
 pub(crate) struct SourceAttention {
@@ -101,7 +134,7 @@ impl SourceAttention {
             && is_news
             && let Some(kind) = direct_status(status)
         {
-            self.push(session, kind, work_seconds);
+            self.pushes.send(&self.source, session, kind, work_seconds);
         }
     }
 
@@ -109,42 +142,9 @@ impl SourceAttention {
         for key in self.detector.reminders(Instant::now()) {
             let waiting = sessions.iter().find(|session| session.key == key && session.status == AgentStatus::Blocked);
             if let Some(session) = waiting {
-                self.push(session, "reminder", None);
+                self.pushes.send(&self.source, session, "reminder", None);
             }
         }
-    }
-
-    fn push(&self, session: &SourceSession, status: &'static str, work_seconds: Option<u64>) {
-        let source = self.source.clone();
-        let SourcePushes { home, devices, .. } = self.pushes.clone();
-        let pane_id = format!("{}:{}", source.id(), session.key);
-        let folder = session.cwd.as_deref().and_then(|cwd| cwd.rsplit(['/', '\\']).find(|name| !name.is_empty()));
-        let workspace = cut_to_utf16_units(folder.unwrap_or(source.name()), MAX_TAB_UTF16_UNITS).to_owned();
-        let agent = session.agent.as_deref().map(str::trim).filter(|agent| !agent.is_empty());
-        let tab = agent.map(|agent| cut_to_utf16_units(agent, MAX_TAB_UTF16_UNITS).trim_end().to_owned());
-        let muted_by = session.session.as_ref().map(|session| session.value.clone());
-        let conversation = session.conversation.clone();
-        let runtime = Handle::current();
-        tokio::task::spawn_blocking(move || {
-            let Ok(accepting) = devices.push_devices_accepting_agent_sources() else {
-                return;
-            };
-            let mut pairings = pairings(&home.join(".purrdr"));
-            pairings.retain(|pairing| pairing.push_device_id().is_some_and(|id| accepting.contains(&id)));
-            let mut preview_source = || runtime.block_on(last_reply(source.as_ref(), conversation.as_deref()?));
-            agent_push::send_to(
-                &pairings,
-                &mut HttpPushTransport::default(),
-                status,
-                &workspace,
-                &pane_id,
-                muted_by.as_deref(),
-                tab.as_deref(),
-                work_seconds,
-                false,
-                &mut preview_source,
-            );
-        });
     }
 }
 
