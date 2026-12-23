@@ -1,6 +1,7 @@
 //! 從 app 列出與撤銷已配對裝置(raychiutw/purrdr.host#19):devices.list 唯讀、devices.revoke 是寫入類操作。
 
 use crate::support;
+use crate::support::HANG_LIMIT;
 
 use std::time::{Duration, SystemTime};
 
@@ -272,7 +273,8 @@ async fn a_self_revoked_connection_is_dropped_even_if_the_app_keeps_sending_fram
     let herdr = herdr().await;
     let heartbeat = Heartbeat {
         interval: Duration::from_millis(200),
-        timeout: Duration::from_secs(60),
+        // 比 `HANG_LIMIT` 長:連線被丟掉不能是靠閒置逾時。
+        timeout: Duration::from_secs(3600),
     };
     let service = start_service_with_heartbeat(herdr.socket.clone(), heartbeat).await;
     let phone = service.pair_device("臨時配對的手機", false);
@@ -280,15 +282,10 @@ async fn a_self_revoked_connection_is_dropped_even_if_the_app_keeps_sending_fram
     client.send(json!({"type": "device.revoke_self", "request_id": "r2"})).await;
 
     // 只送 ping、不讀取：不回 close，也讓閒置計時不斷重設。
-    let started = tokio::time::Instant::now();
-    let mut dropped_after = None;
-    while started.elapsed() < Duration::from_secs(9) {
-        if !client.try_ping().await {
-            dropped_after = Some(started.elapsed());
-            break;
+    let dropped = async {
+        while client.try_ping().await {
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-
-    assert!(dropped_after.is_some_and(|elapsed| elapsed < Duration::from_secs(8)), "{dropped_after:?}");
+    };
+    tokio::time::timeout(HANG_LIMIT, dropped).await.expect("app 一直送 frame 也要在期限後被丟掉");
 }
