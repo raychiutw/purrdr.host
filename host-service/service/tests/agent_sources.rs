@@ -508,6 +508,7 @@ async fn a_reference_is_accepted_only_on_the_connection_that_can_see_the_convers
         ..session("chat-1")
     });
     list_until(&mut other, |list| agent(list, "orca:chat-1").unwrap()["conversation"] != others_own.as_str()).await;
+    assert_eq!(client.receive().await["ended"], "replaced");
     assert_eq!(
         client.request(open(&conversation, "c2", 10)).await["code"],
         "transcript_not_allowed",
@@ -531,6 +532,7 @@ async fn a_reference_is_accepted_only_on_the_connection_that_can_see_the_convers
 
     orca.remove("chat-1");
     list_until(&mut other, |list| agent(list, "orca:chat-1").is_none()).await;
+    assert_eq!(client.receive().await["ended"], "absent");
     assert_eq!(client.request(older(&current, "1")).await["code"], "transcript_not_allowed", "對話不在清單上了");
 }
 

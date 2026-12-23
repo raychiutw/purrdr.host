@@ -567,10 +567,10 @@ fn tab_name(snapshot: &HerdrSnapshot, pane_id: &str) -> Option<String> {
 
 /// 後台 `/v1/push` 的 `tab` 欄位長度上限:100 字元(超過回 400)。
 /// 以 UTF-16 單位計(JavaScript 的 `length`):不管後台怎麼數字元，單位數不超過 100 就一定不超過 100 字元。
-const MAX_TAB_UTF16_UNITS: usize = 100;
+pub(crate) const MAX_TAB_UTF16_UNITS: usize = 100;
 
 /// 取最多 `limit` 個 UTF-16 單位的開頭:一個字元(如 emoji 的代理對佔 2 個單位)放不下就整個捨棄，不切開。
-fn cut_to_utf16_units(text: &str, limit: usize) -> &str {
+pub(crate) fn cut_to_utf16_units(text: &str, limit: usize) -> &str {
     let mut units = 0;
     for (index, character) in text.char_indices() {
         units += character.len_utf16();
@@ -582,7 +582,7 @@ fn cut_to_utf16_units(text: &str, limit: usize) -> &str {
 }
 
 /// 由主機服務直接推播的狀態(與主機外掛相同:需要你、完成)。
-fn direct_status(status: AgentStatus) -> Option<&'static str> {
+pub(crate) fn direct_status(status: AgentStatus) -> Option<&'static str> {
     match status {
         AgentStatus::Blocked | AgentStatus::Done => Some(status_name(status)),
         _ => None,
@@ -594,7 +594,7 @@ pub(crate) fn is_finished(status: AgentStatus) -> bool {
     matches!(status, AgentStatus::Idle | AgentStatus::Done)
 }
 
-fn status_name(status: AgentStatus) -> &'static str {
+pub(crate) fn status_name(status: AgentStatus) -> &'static str {
     match status {
         AgentStatus::Idle => "idle",
         AgentStatus::Working => "working",

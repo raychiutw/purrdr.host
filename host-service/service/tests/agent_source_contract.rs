@@ -14,9 +14,12 @@ use purrdr_host_service::agent_source::{
     SourceFailure, SourceOption, SourceRequest, SourceSession, Unavailable,
 };
 use purrdr_host_service::herdr_source::HerdrSource;
-use purrdr_host_service::protocol::{AgentCapability, AgentStatus, ConversationPage, PermissionOptionSemantic};
+use purrdr_host_service::orca::{OrcaOptions, OrcaSource, Pairing, PairingStore, supervisor};
+use purrdr_host_service::protocol::{AgentCapability, AgentStatus, ConversationPage, PermissionOptionSemantic, TranscriptStreamEnd};
+use purrdr_host_service::service_log::ServiceLog;
 use purrdr_host_service::transcript::TranscriptEnvironment;
 use serde_json::{Value, json};
+use support::fake_orca::FakeOrca;
 use support::memory_source::{MemorySource, session};
 use support::{FakeHerdr, recorded};
 
@@ -29,15 +32,19 @@ trait Rig {
     fn say(&self, text: &str);
     /// `status` 是 `None` 時,工具報出主機不認得的狀態。
     fn change_status(&self, key: &str, status: Option<AgentStatus>);
-    fn disconnect(&self);
+    async fn disconnect(&self);
     /// 重新可用,只剩 `second` 那段對話。
-    fn reconnect_with_second_only(&self);
+    async fn reconnect_with_second_only(&self);
     fn replace_first_conversation(&self);
+    fn remove_first(&self);
+}
+
+trait ActRig: Rig {
     fn lose_evidence(&self);
     fn received(&self) -> usize;
 }
 
-trait AnswerRig: Rig {
+trait AnswerRig: ActRig {
     async fn start_asking() -> Self;
     fn revise_request(&self);
     fn answer_on_computer(&self, answer: Answer);
@@ -74,11 +81,11 @@ impl Rig for MemoryRig {
         });
     }
 
-    fn disconnect(&self) {
+    async fn disconnect(&self) {
         self.0.unavailable(Unavailable::NotRunning);
     }
 
-    fn reconnect_with_second_only(&self) {
+    async fn reconnect_with_second_only(&self) {
         self.0.available(vec![session("b")]);
     }
 
@@ -89,6 +96,12 @@ impl Rig for MemoryRig {
         });
     }
 
+    fn remove_first(&self) {
+        self.0.remove("a");
+    }
+}
+
+impl ActRig for MemoryRig {
     fn lose_evidence(&self) {
         self.0.act_with(Outcome::Unproven);
     }
@@ -234,13 +247,13 @@ impl Rig for HerdrRig {
         );
     }
 
-    fn disconnect(&self) {
+    async fn disconnect(&self) {
         self.herdr.set_reply("session.snapshot", refusal());
         self.herdr.set_reply("events.subscribe", refusal());
         self.herdr.end_subscriptions(None);
     }
 
-    fn reconnect_with_second_only(&self) {
+    async fn reconnect_with_second_only(&self) {
         self.herdr.set_reply("session.snapshot", snapshot(|pane| pane == "w1:pA"));
         self.herdr.set_reply("events.subscribe", recorded("events.subscribe.started.ndjson"));
     }
@@ -255,8 +268,16 @@ impl Rig for HerdrRig {
             }
         }
         self.herdr.set_reply("session.snapshot", replaced);
+        self.change_status(self.first(), Some(AgentStatus::Working));
     }
 
+    fn remove_first(&self) {
+        self.herdr.set_reply("session.snapshot", snapshot(|pane| pane == "w1:pA"));
+        self.change_status(self.first(), Some(AgentStatus::Working));
+    }
+}
+
+impl ActRig for HerdrRig {
     fn lose_evidence(&self) {
         let timeout = json!({"id": "", "error": {"code": "timeout", "message": "timed out"}});
         self.herdr.set_reply("agent.wait", timeout);
@@ -272,6 +293,98 @@ impl Rig for HerdrRig {
 fn agent_screen(name: &str) -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../protocol/agent-stop-screens/{name}.txt"));
     std::fs::read_to_string(path).unwrap()
+}
+
+struct OrcaRig {
+    orca: Arc<tokio::sync::Mutex<FakeOrca>>,
+    source: Arc<OrcaSource>,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+    _state: tempfile::TempDir,
+}
+
+const CHATS: [(&str, &str); 2] = [("chat-a", "session-a"), ("chat-b", "session-b")];
+
+impl OrcaRig {
+    fn orca(&self) -> tokio::sync::MutexGuard<'_, FakeOrca> {
+        self.orca.try_lock().unwrap()
+    }
+}
+
+impl Drop for OrcaRig {
+    fn drop(&mut self) {
+        self.tasks.iter().for_each(tokio::task::JoinHandle::abort);
+    }
+}
+
+impl Rig for OrcaRig {
+    async fn start() -> Self {
+        let orca = FakeOrca::start().await;
+        for (root, session) in CHATS {
+            orca.open_chat(root, session);
+        }
+        let state = tempfile::tempdir().unwrap();
+        PairingStore::new(state.path()).save(&Pairing::from_link(&orca.link()).unwrap()).unwrap();
+        let options = OrcaOptions {
+            backoff_start: Duration::from_millis(20),
+            backoff_max: Duration::from_millis(80),
+            ..OrcaOptions::default()
+        };
+        let (control, supervising) = supervisor::spawn(state.path(), options, ServiceLog::under(state.path()));
+        let (source, following) = OrcaSource::start(&control);
+        assert!(matches!(next(&mut source.watch()).await, SourceChange::Listed(_)));
+        OrcaRig {
+            orca: Arc::new(tokio::sync::Mutex::new(orca)),
+            source,
+            tasks: vec![supervising, following],
+            _state: state,
+        }
+    }
+
+    fn source(&self) -> Arc<dyn AgentSource> {
+        self.source.clone()
+    }
+
+    fn first(&self) -> &str {
+        CHATS[0].0
+    }
+
+    fn second(&self) -> &str {
+        CHATS[1].0
+    }
+
+    fn say(&self, text: &str) {
+        self.orca().say(CHATS[0].1, "user", text);
+    }
+
+    fn change_status(&self, key: &str, status: Option<AgentStatus>) {
+        let (_, session) = CHATS.into_iter().find(|(root, _)| *root == key).unwrap();
+        let status = match status {
+            Some(AgentStatus::Working) => "working",
+            Some(AgentStatus::Blocked) => "attention",
+            Some(AgentStatus::Idle) => "idle",
+            _ => "a_status_from_the_future",
+        };
+        self.orca().change_summary(session, json!({ "status": status }));
+    }
+
+    async fn disconnect(&self) {
+        self.orca.lock().await.stop().await;
+    }
+
+    async fn reconnect_with_second_only(&self) {
+        let mut orca = self.orca.lock().await;
+        orca.close_chat(CHATS[0].0);
+        orca.listen().await;
+    }
+
+    fn replace_first_conversation(&self) {
+        self.orca().open_chat(CHATS[0].0, "session-a2");
+    }
+
+    fn remove_first(&self) {
+        self.orca().close_chat(CHATS[0].0);
+        self.orca().forget_summary(CHATS[0].1);
+    }
 }
 
 async fn next<T>(stream: &mut BoxStream<'static, T>) -> T {
@@ -336,14 +449,14 @@ async fn a_lost_source_says_so_and_lists_everything_again_when_it_returns<R: Rig
     let mut changes = rig.source().watch();
     listed(&mut changes).await;
 
-    rig.disconnect();
+    rig.disconnect().await;
     loop {
         if let SourceChange::Unavailable(why) = next(&mut changes).await {
             assert_eq!(why, Unavailable::NotRunning);
             break;
         }
     }
-    rig.reconnect_with_second_only();
+    rig.reconnect_with_second_only().await;
 
     assert_eq!(keys(&listed(&mut changes).await), [rig.second()]);
 }
@@ -399,6 +512,53 @@ async fn pages_and_updates_neither_repeat_nor_miss_a_message<R: Rig>() {
     let resumed = read(&source, &conversation, ReadAt::After(update.cursor.unwrap()), 2).await;
     assert!(!resumed.page.reset);
     assert_eq!(texts(&resumed.page), ["七"]);
+}
+
+async fn end_of(updates: &mut BoxStream<'static, ConversationChange>) -> TranscriptStreamEnd {
+    loop {
+        if let ConversationChange::Ended(why) = next(updates).await {
+            return why;
+        }
+    }
+}
+
+async fn followed<R: Rig>(rig: &R) -> BoxStream<'static, ConversationChange> {
+    rig.say("一");
+    let conversation = first_conversation(rig).await;
+    let mut updates = read(&rig.source(), &conversation, ReadAt::Latest, 10).await.updates;
+    rig.say("二");
+    let ConversationChange::Page(page) = next(&mut updates).await else {
+        panic!("對話沒有結束");
+    };
+    assert_eq!(texts(&page), ["二"]);
+    updates
+}
+
+async fn updates_end_when_the_conversation_is_swapped<R: Rig>() {
+    let rig = R::start().await;
+    let mut updates = followed(&rig).await;
+
+    rig.replace_first_conversation();
+
+    assert_eq!(end_of(&mut updates).await, TranscriptStreamEnd::Replaced);
+}
+
+async fn updates_end_when_the_conversation_is_removed<R: Rig>() {
+    let rig = R::start().await;
+    let mut updates = followed(&rig).await;
+
+    rig.remove_first();
+
+    assert_eq!(end_of(&mut updates).await, TranscriptStreamEnd::Absent);
+}
+
+async fn updates_end_when_the_source_is_lost<R: Rig>() {
+    let rig = R::start().await;
+    let mut updates = followed(&rig).await;
+
+    rig.disconnect().await;
+
+    assert_eq!(end_of(&mut updates).await, TranscriptStreamEnd::Unreadable);
 }
 
 async fn a_cursor_that_no_longer_fits_starts_over<R: Rig>() {
@@ -459,7 +619,7 @@ async fn act<R: Rig>(rig: &R, target: &ActTarget, action: Action, key: &str) -> 
     rig.source().act(target.clone(), action, key).await
 }
 
-async fn the_same_key_acts_once<R: Rig>() {
+async fn the_same_key_acts_once<R: ActRig>() {
     let rig = R::start().await;
     let first = target(&rig, rig.first()).await;
 
@@ -476,7 +636,7 @@ async fn the_same_key_acts_once<R: Rig>() {
     assert_eq!(rig.received(), 2);
 }
 
-async fn a_turn_can_be_stopped<R: Rig>() {
+async fn a_turn_can_be_stopped<R: ActRig>() {
     let rig = R::start().await;
     let first = target(&rig, rig.first()).await;
 
@@ -484,7 +644,7 @@ async fn a_turn_can_be_stopped<R: Rig>() {
     assert_eq!(rig.received(), 1);
 }
 
-async fn a_replaced_or_unknown_conversation_receives_nothing<R: Rig>() {
+async fn a_replaced_or_unknown_conversation_receives_nothing<R: ActRig>() {
     let rig = R::start().await;
     let first = target(&rig, rig.first()).await;
     let unknown = ActTarget {
@@ -501,7 +661,7 @@ async fn a_replaced_or_unknown_conversation_receives_nothing<R: Rig>() {
     assert_eq!(rig.received(), 0);
 }
 
-async fn an_undeclared_action_is_refused<R: Rig>() {
+async fn an_undeclared_action_is_refused<R: ActRig>() {
     let rig = R::start().await;
     let first = target(&rig, rig.first()).await;
 
@@ -509,7 +669,7 @@ async fn an_undeclared_action_is_refused<R: Rig>() {
     assert_eq!(rig.received(), 0);
 }
 
-async fn an_action_without_evidence_is_never_confirmed<R: Rig>() {
+async fn an_action_without_evidence_is_never_confirmed<R: ActRig>() {
     let rig = R::start().await;
     let first = target(&rig, rig.first()).await;
     rig.lose_evidence();
@@ -522,16 +682,16 @@ async fn an_action_without_evidence_is_never_confirmed<R: Rig>() {
     assert_eq!(rig.received(), 2);
 }
 
-async fn an_action_that_failed_did_nothing_and_can_run_later<R: Rig>() {
+async fn an_action_that_failed_did_nothing_and_can_run_later<R: ActRig>() {
     let rig = R::start().await;
     let second = target(&rig, rig.second()).await;
     let first = target(&rig, rig.first()).await;
-    rig.disconnect();
+    rig.disconnect().await;
 
     assert_eq!(act(&rig, &first, send("繼續"), "key").await, Err(ActFailure::Unavailable));
     assert_eq!(rig.received(), 0);
 
-    rig.reconnect_with_second_only();
+    rig.reconnect_with_second_only().await;
     assert_eq!(act(&rig, &first, send("繼續"), "key").await, Err(ActFailure::Changed));
     assert_ne!(act(&rig, &second, send("繼續"), "key").await, Err(ActFailure::Unavailable));
 }
@@ -588,6 +748,21 @@ macro_rules! contract {
             }
 
             #[tokio::test]
+            async fn updates_end_when_the_conversation_is_swapped() {
+                super::updates_end_when_the_conversation_is_swapped::<$rig>().await;
+            }
+
+            #[tokio::test]
+            async fn updates_end_when_the_conversation_is_removed() {
+                super::updates_end_when_the_conversation_is_removed::<$rig>().await;
+            }
+
+            #[tokio::test]
+            async fn updates_end_when_the_source_is_lost() {
+                super::updates_end_when_the_source_is_lost::<$rig>().await;
+            }
+
+            #[tokio::test]
             async fn a_cursor_that_no_longer_fits_starts_over() {
                 super::a_cursor_that_no_longer_fits_starts_over::<$rig>().await;
             }
@@ -596,6 +771,14 @@ macro_rules! contract {
             async fn a_conversation_the_source_does_not_know_is_refused() {
                 super::a_conversation_the_source_does_not_know_is_refused::<$rig>().await;
             }
+        }
+    };
+}
+
+macro_rules! act_contract {
+    ($adapter:ident, $rig:ty) => {
+        mod $adapter {
+            use super::*;
 
             #[tokio::test]
             async fn the_same_key_acts_once() {
@@ -650,4 +833,7 @@ macro_rules! answer_contract {
 
 contract!(memory, MemoryRig);
 contract!(herdr, HerdrRig);
+contract!(orca, OrcaRig);
+act_contract!(memory_actions, MemoryRig);
+act_contract!(herdr_actions, HerdrRig);
 answer_contract!(memory_answers, MemoryRig);

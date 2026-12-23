@@ -31,7 +31,7 @@ use crate::transcript_reads;
 const DEFAULT_SNAPSHOT_BYTES: u64 = 4 << 20;
 const MAX_SNAPSHOT_BYTES: u64 = 8 << 20;
 /// 一頁最多幾則訊息(`limit` 夾到這個數)。
-const MAX_PAGE_MESSAGES: usize = 1_000;
+pub(crate) const MAX_PAGE_MESSAGES: usize = 1_000;
 /// 為了 metadata 與進度往快照之前多看的範圍。
 const LOOKBACK_LINES: usize = 2_000;
 const LOOKBACK_BYTES: u64 = 4 << 20;
@@ -629,7 +629,7 @@ fn read_window(
     })
 }
 
-fn snapshot_max_bytes(max_bytes: Option<u64>) -> u64 {
+pub(crate) fn snapshot_max_bytes(max_bytes: Option<u64>) -> u64 {
     max_bytes.unwrap_or(DEFAULT_SNAPSHOT_BYTES).min(MAX_SNAPSHOT_BYTES)
 }
 

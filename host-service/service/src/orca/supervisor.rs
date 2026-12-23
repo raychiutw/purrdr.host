@@ -1,9 +1,11 @@
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use tokio::sync::watch;
 use tokio::time::Instant;
 
+use super::calls::OrcaCalls;
 use super::link::{ConnectFailure, LinkTiming, OrcaFeatures, connect};
 use super::pairing::{Pairing, PairingStore};
 use super::published_status;
@@ -55,24 +57,44 @@ pub enum OrcaState {
 }
 
 #[derive(Clone)]
+pub(super) struct OrcaConnection {
+    pub state: OrcaState,
+    pub calls: Option<OrcaCalls>,
+}
+
+#[derive(Clone)]
 pub struct OrcaControl {
-    state: Arc<Mutex<OrcaState>>,
+    connection: Arc<watch::Sender<OrcaConnection>>,
 }
 
 impl OrcaControl {
     pub fn state(&self) -> OrcaState {
-        *self.state.lock().expect("未中毒")
+        self.connection.borrow().state
+    }
+
+    pub(super) fn connection(&self) -> watch::Receiver<OrcaConnection> {
+        self.connection.subscribe()
+    }
+
+    fn set(&self, state: OrcaState, calls: Option<OrcaCalls>) {
+        self.connection.send_replace(OrcaConnection { state, calls });
     }
 }
 
 pub fn spawn(state_directory: &Path, options: OrcaOptions, log: ServiceLog) -> (OrcaControl, tokio::task::JoinHandle<()>) {
     published_status::clear(state_directory);
+    let store = PairingStore::new(state_directory);
+    let state = if matches!(store.load(), Ok(Some(_))) {
+        OrcaState::Connecting
+    } else {
+        OrcaState::NotConfigured
+    };
     let control = OrcaControl {
-        state: Arc::new(Mutex::new(OrcaState::NotConfigured)),
+        connection: Arc::new(watch::channel(OrcaConnection { state, calls: None }).0),
     };
     let supervisor = Supervisor {
         control: control.clone(),
-        store: PairingStore::new(state_directory),
+        store,
         state_directory: state_directory.to_owned(),
         options,
         log,
@@ -95,7 +117,7 @@ impl Supervisor {
             match self.store.load() {
                 Ok(Some(pairing)) => {
                     warned_unreadable = false;
-                    self.set(&pairing, OrcaState::Connecting);
+                    self.set(&pairing, OrcaState::Connecting, None);
                     tokio::select! {
                         () = self.keep_connected(&pairing) => {}
                         () = self.pairing_changed(Some(&pairing)) => {}
@@ -105,7 +127,7 @@ impl Supervisor {
                     if other.is_err() && !std::mem::replace(&mut warned_unreadable, true) {
                         self.log.record("the Orca pairing file cannot be read; Orca is off");
                     }
-                    *self.control.state.lock().expect("未中毒") = OrcaState::NotConfigured;
+                    self.control.set(OrcaState::NotConfigured, None);
                     published_status::clear(&self.state_directory);
                     self.pairing_changed(None).await;
                 }
@@ -120,11 +142,11 @@ impl Supervisor {
         loop {
             let failure = match connect(pairing, timing).await {
                 Ok(link) => {
-                    self.set(pairing, OrcaState::Connected(link.features));
+                    self.set(pairing, OrcaState::Connected(link.features), Some(link.calls.clone()));
                     self.log.record("orca connected");
                     logged = None;
                     let connected_at = Instant::now();
-                    link.wait_until_closed(timing).await;
+                    link.serve_until_closed(timing).await;
                     self.log.record("orca disconnected");
                     if connected_at.elapsed() >= self.options.stable_after {
                         delay = self.options.backoff_start;
@@ -138,7 +160,7 @@ impl Supervisor {
                     failure
                 }
             };
-            self.set(pairing, OrcaState::Failed(failure));
+            self.set(pairing, OrcaState::Failed(failure), None);
             if failure == ConnectFailure::NotRunning {
                 tokio::time::sleep(delay).await;
                 delay = (delay * 2).min(self.options.backoff_max);
@@ -160,8 +182,8 @@ impl Supervisor {
         }
     }
 
-    fn set(&self, pairing: &Pairing, state: OrcaState) {
-        *self.control.state.lock().expect("未中毒") = state;
+    fn set(&self, pairing: &Pairing, state: OrcaState, calls: Option<OrcaCalls>) {
+        self.control.set(state, calls);
         self.publish(pairing);
     }
 

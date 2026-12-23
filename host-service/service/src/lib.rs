@@ -148,8 +148,10 @@ pub mod running_service;
 pub mod service_log;
 pub mod shutdown;
 mod slash_list;
+mod source_attention;
 mod source_conversations;
 mod source_requests;
+mod source_updates;
 pub mod ssh_pairing;
 pub mod state_directory;
 mod structure_operations;
@@ -333,6 +335,7 @@ pub struct RunningHostService {
     relay_task: Option<tokio::task::JoinHandle<()>>,
     orca: orca::OrcaControl,
     orca_task: tokio::task::JoinHandle<()>,
+    orca_source_task: tokio::task::JoinHandle<()>,
     _agent_source_watches: tokio::task::JoinSet<()>,
     /// TLS 對外監聽的重讀 task 與目前綁定的位址。
     https_task: tokio::task::JoinHandle<()>,
@@ -400,6 +403,7 @@ impl Drop for RunningHostService {
         self.approval_sweeper.abort();
         self.https_task.abort();
         self.orca_task.abort();
+        self.orca_source_task.abort();
         if let Some(relay_task) = &self.relay_task {
             relay_task.abort();
         }
@@ -482,6 +486,11 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
         config.observer.as_ref().map(|options| options.screen_pacing.clone()).unwrap_or_default(),
     );
     let herdr_source = herdr_source::HerdrSource::over(agent_state.clone(), config.transcripts.clone(), &config.observer.clone().unwrap_or_default());
+    let source_pushes = config
+        .observer
+        .as_ref()
+        .zip(config.transcripts.home.clone())
+        .map(|(options, home)| source_attention::SourcePushes::new(home, options));
     let observer = config.observer.map(|options| {
         let observer = agent_observer::AgentObserver::load(&config.state_directory);
         let antigravity_questions = antigravity_flow::AntigravityQuestions::new(agent_state.clone(), agent_requests.clone(), config.transcripts.clone());
@@ -546,8 +555,15 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
     // 最後一支啟用的裝置在沒人連線時被撤銷、背景還原又沒做完就重啟時,重啟後補還原(不等裝置連進來)。
     agent_setup.reconcile_in_background(&devices);
     let herdr_setup = herdr_setup::HerdrSetup::new(herdr.clone(), config.herdr_cli.clone(), config.herdr_setup, config.state_directory.clone());
-    let (agent_sessions, agent_source_watches) =
-        agent_sessions::AgentSessions::start(herdr_source, config.agent_sources, observer.as_ref().map(|(observer, _)| observer.clone()));
+    let (orca, orca_task) = orca::supervisor::spawn(&config.state_directory, config.orca, log.clone());
+    let (orca_source, orca_source_task) = orca::OrcaSource::start(&orca);
+    config.agent_sources.push(orca_source);
+    let (agent_sessions, agent_source_watches) = agent_sessions::AgentSessions::start(
+        herdr_source,
+        config.agent_sources,
+        observer.as_ref().map(|(observer, _)| observer.clone()),
+        source_pushes,
+    );
     let agent_answers = agent_answers::AgentAnswers::new(agent_state.clone(), agent_requests.clone(), screen_requests, config.question_confirmation_wait);
     let context = http::ServiceContext {
         agent_setup,
@@ -615,7 +631,6 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
         context.relay.spawn_with_pairing(runtime.backend, handshake, accept, pair, log.clone())
     });
     let codex_requests = codex_requests::spawn(&context);
-    let (orca, orca_task) = orca::supervisor::spawn(&config.state_directory, config.orca, log.clone());
     let (https_task, https_listening) = https::listener::spawn(context.clone(), config.https);
     let router = http::router(context.clone());
     let accept_log = log;
@@ -637,6 +652,7 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
         relay_task,
         orca,
         orca_task,
+        orca_source_task,
         _agent_source_watches: agent_source_watches,
         https_task,
         https_listening,

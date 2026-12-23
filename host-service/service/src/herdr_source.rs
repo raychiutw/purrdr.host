@@ -22,6 +22,7 @@ use crate::herdr_socket::HerdrSocket;
 use crate::herdr_state::{HerdrState, StateEvent, TrackOptions};
 use crate::http::blocking;
 use crate::protocol::{Agent, AgentCapability, AgentStatus, AgentStopOutcome, AgentStopTarget, AgentsListResult, PromptWait};
+use crate::source_updates::until_gone;
 use crate::transcript::{self, AgentSessionInfo, TranscriptEnvironment, TranscriptFailure};
 use crate::work_signal::WorkSignal;
 
@@ -200,13 +201,19 @@ impl AgentSource for HerdrSource {
     fn read(&self, conversation: &str, request: ReadRequest) -> BoxFuture<'static, Result<Reading, SourceFailure>> {
         let session = serde_json::from_str(conversation).map(|(agent, cwd, kind, value)| AgentSessionInfo { agent, cwd, kind, value });
         let transcripts = self.transcripts.clone();
+        let (source, conversation) = (self.clone(), conversation.to_owned());
         async move {
             let session = session.map_err(|_| SourceFailure::Conversation(TranscriptFailure::NotAllowed))?;
             let agent = AgentKind::from_herdr(&session.agent).ok_or(SourceFailure::Conversation(TranscriptFailure::NotAllowed))?;
             let path = blocking(move || transcript::locate(&transcripts, &session))
                 .await
                 .map_err(SourceFailure::Conversation)?;
-            read_transcript(path, agent, request).await.map_err(SourceFailure::Conversation)
+            let has_updates = !matches!(request.at, ReadAt::Before(_));
+            let mut reading = read_transcript(path, agent, request).await.map_err(SourceFailure::Conversation)?;
+            if has_updates {
+                reading.updates = until_gone(reading.updates, move || source.watch(), conversation, None);
+            }
+            Ok(reading)
         }
         .boxed()
     }

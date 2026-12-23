@@ -22,6 +22,7 @@ use crate::protocol::{
     Agent, AgentCapability, AgentRequest, AgentRequestOutcome, AgentSourceState, AgentSourceStatus, AgentStatus, AgentsListResult, PermissionAnswer,
     QuestionActualAnswer, QuestionAnswer,
 };
+use crate::source_attention::{SourceAttention, SourcePushes};
 use crate::source_requests::{Asked, Given, ReplyDraft, SourceRequests};
 use crate::text_format::hex;
 use crate::transcript::TranscriptFailure;
@@ -99,7 +100,12 @@ impl WatchedSource {
 
 impl AgentSessions {
     /// 開始觀看每個來源;回傳的 task 集合 drop 時停止。
-    pub(crate) fn start(herdr: HerdrSource, sources: Vec<Arc<dyn AgentSource>>, observer: Option<AgentObserver>) -> (Self, JoinSet<()>) {
+    pub(crate) fn start(
+        herdr: HerdrSource,
+        sources: Vec<Arc<dyn AgentSource>>,
+        observer: Option<AgentObserver>,
+        pushes: Option<SourcePushes>,
+    ) -> (Self, JoinSet<()>) {
         let sessions = AgentSessions {
             herdr,
             others: sources
@@ -115,16 +121,32 @@ impl AgentSessions {
         };
         let mut watching = JoinSet::new();
         for index in 0..sessions.others.len() {
-            watching.spawn(sessions.clone().follow(index));
+            watching.spawn(sessions.clone().follow(index, pushes.clone()));
         }
         (sessions, watching)
     }
 
-    async fn follow(self, index: usize) {
+    async fn follow(self, index: usize, pushes: Option<SourcePushes>) {
         let watched = &self.others[index];
+        let mut attention = pushes.map(|pushes| SourceAttention::new(watched.source.clone(), pushes));
+        let mut checks = tokio::time::interval(attention.as_ref().map_or(Duration::from_secs(60), SourceAttention::check_interval));
         let mut changes = watched.source.watch();
-        while let Some(change) = changes.next().await {
-            self.apply(index, change);
+        loop {
+            tokio::select! {
+                change = changes.next() => {
+                    let Some(change) = change else { break };
+                    if let Some(attention) = &mut attention {
+                        attention.observe(&change);
+                    }
+                    self.apply(index, change);
+                }
+                _ = checks.tick(), if attention.is_some() => {
+                    let listing = watched.listing();
+                    if let Some(attention) = attention.as_mut().filter(|_| listing.is_available()) {
+                        attention.remind(&listing.sessions);
+                    }
+                }
+            }
         }
         self.apply(index, SourceChange::Unavailable(Unavailable::NotRunning));
     }
@@ -568,7 +590,7 @@ mod tests {
             TranscriptEnvironment::default(),
             &ObserverOptions::default(),
         );
-        let (sessions, _watching) = AgentSessions::start(herdr, vec![Arc::new(SilentSource)], None);
+        let (sessions, _watching) = AgentSessions::start(herdr, vec![Arc::new(SilentSource)], None, None);
         let mut changes = sessions.changes.subscribe();
         while sessions.current("silent:a", None).is_err() {
             changes.changed().await.unwrap();
