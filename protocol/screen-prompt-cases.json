@@ -1665,6 +1665,242 @@
    "name": "codex-real-0.178.0-command-approval",
    "note": "Codex 0.178.0 真實錄製的指令核准(read-only 沙盒下要求升級權限):多一行 Environment,選項格式同舊版。",
    "screen": "  >_ OpenAI Codex (v0.178.0)\n     /private/tmp/purrdr-capture387\n\n\n› Run the shell command touch purrdr-approval-test.txt and then tell me done.\n\n\n▸ Worked for 5s • 10:49 PM\n\n• touch purrdr-approval-test.txt was blocked because the workspace is read-only, so the file wasn’t created.\n\n\n› Retry that command, requesting escalated permissions (require_escalated) so I can approve it.\n\n\n• The first attempt was denied by the read-only sandbox. I’ll retry the exact command with an approval request.\n\n    ▸ Running touch purrdr-approval-test.txt\n\n\n  Would you like to run the following command?\n\n  Environment: local\n\n  Reason: May I create purrdr-approval-test.txt in the workspace by running the requested touch command?\n\n  $ touch purrdr-approval-test.txt\n\n\n› 1. Yes, proceed (y)\n  2. Yes, and don't ask again for commands that start with `touch purrdr-approval-test.txt` (p)\n  3. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n"
+  },
+  {
+   "agent": "claude",
+   "expected": {
+    "kind": "question",
+    "question": "Pick a color",
+    "listed": [
+     "Red",
+     "Blue"
+    ],
+    "allow_other": true,
+    "multi_select": false,
+    "terminal_only": false,
+    "options": [
+     {
+      "label": "Red",
+      "semantic": "other",
+      "keys": [
+       "1"
+      ]
+     },
+     {
+      "label": "Blue",
+      "semantic": "other",
+      "keys": [
+       "2"
+      ]
+     },
+     {
+      "label": "Type something else",
+      "semantic": "other",
+      "keys": [
+       "3"
+      ],
+      "accepts_text": true
+     }
+    ],
+    "header": "Ask · Color"
+   },
+   "name": "claude-real-2.1.356-single-select",
+   "note": "Claude Code 2.1.356 真實錄製:自訂答案列改成最後一列的「Type something else」,沒有 Chat about this(#464)",
+   "screen": "\n ▐▛███▛█   Claude Code v2.1.356\n▝▜██████▀  Haiku 5.5 · Claude Pro\n ▝▝   ▝▝   /private/tmp/purrdr-capture464\n\n  ✉ You've got mail · a letter from the Claude Code team · /letter to open\n\n❯ Use the AskUserQuestion tool to ask me one single-select question \"Pick a color\" with options Red and Blue.\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n  Ask · Color\n\n  Pick a color\n  ❯ 1. Red\n       Select Red\n    2. Blue\n       Select Blue\n    3. Type something else\n\n  ↑/↓ to navigate · enter to select · esc to cancel\n"
+  },
+  {
+   "agent": "claude",
+   "expected": {
+    "kind": "question",
+    "question": "Which fruits",
+    "listed": [
+     "Apple",
+     "Pear",
+     "Type something else"
+    ],
+    "allow_other": false,
+    "multi_select": true,
+    "terminal_only": true,
+    "options": [
+     {
+      "label": "Apple",
+      "semantic": "other",
+      "keys": null
+     },
+     {
+      "label": "Pear",
+      "semantic": "other",
+      "keys": null
+     },
+     {
+      "label": "Type something else",
+      "semantic": "other",
+      "keys": null
+     }
+    ],
+    "header": "Ask · Fruits"
+   },
+   "name": "claude-real-2.1.356-multi-select",
+   "note": "Claude Code 2.1.356 真實錄製:複選仍只能到終端機回答(#464)",
+   "screen": "\n ▐▛███▛█   Claude Code v2.1.356\n▝▜██████▀  Haiku 5.5 · Claude Pro\n ▝▝   ▝▝   /private/tmp/purrdr-capture464\n\n  ✉ You've got mail · a letter from the Claude Code team · /letter to open\n\n❯ Use the AskUserQuestion tool to ask me one single-select question \"Pick a color\" with options Red and Blue.\n\n⏺ Declined to answer Claude's questions:\n  ⎿  · Pick a color (Red / Blue)\n\n❯ Use the AskUserQuestion tool to ask me one multi-select question (multiSelect true) \"Which fruits\" with options\n  Apple and Pear.\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n  Ask · Fruits\n\n  Which fruits\n  ❯ 1. [ ] Apple\n           Select Apple\n    2. [ ] Pear\n           Select Pear\n    3. [ ] Type something else\n       Submit\n\n  ↑/↓ to navigate · space to toggle · esc to cancel\n"
+  },
+  {
+   "agent": "claude",
+   "expected": {
+    "kind": "question",
+    "question": "Pick a size",
+    "listed": [
+     "Small",
+     "Large"
+    ],
+    "allow_other": true,
+    "multi_select": false,
+    "terminal_only": false,
+    "options": [
+     {
+      "label": "Small",
+      "semantic": "other",
+      "keys": [
+       "1"
+      ]
+     },
+     {
+      "label": "Large",
+      "semantic": "other",
+      "keys": [
+       "2"
+      ]
+     },
+     {
+      "label": "Type something else",
+      "semantic": "other",
+      "keys": [
+       "3"
+      ],
+      "accepts_text": true
+     }
+    ],
+    "header": "Ask  Size   Shape   Submit"
+   },
+   "name": "claude-real-2.1.356-two-questions-q1",
+   "note": "Claude Code 2.1.356 真實錄製:一次兩題的第一題(#464)",
+   "screen": "\n ▐▛███▛█   Claude Code v2.1.356\n▝▜██████▀  Haiku 5.5 · Claude Pro\n ▝▝   ▝▝   /private/tmp/purrdr-capture464\n\n  ✉ You've got mail · a letter from the Claude Code team · /letter to open\n\n❯ Use the AskUserQuestion tool to ask me one single-select question \"Pick a color\" with options Red and Blue.\n\n⏺ Declined to answer Claude's questions:\n  ⎿  · Pick a color (Red / Blue)\n\n❯ Use the AskUserQuestion tool to ask me one multi-select question (multiSelect true) \"Which fruits\" with options\n  Apple and Pear.\n\n⏺ Declined to answer Claude's questions:\n  ⎿  · Which fruits (Apple / Pear)\n\n❯ Use the AskUserQuestion tool once with two questions: \"Pick a size\" options Small, Large; and \"Pick a shape\" options\n  Circle, Square.\n\n\n\n\n\n\n\n\n\n───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n  Ask  Size   Shape   Submit\n\n  Pick a size\n  ❯ 1. Small\n       Select Small\n    2. Large\n       Select Large\n    3. Type something else\n\n  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel\n"
+  },
+  {
+   "agent": "claude",
+   "expected": {
+    "kind": "question",
+    "question": "Next step?",
+    "listed": [
+     "Type something else",
+     "Stop"
+    ],
+    "allow_other": true,
+    "multi_select": false,
+    "terminal_only": false,
+    "options": [
+     {
+      "label": "Type something else",
+      "semantic": "other",
+      "keys": [
+       "1"
+      ]
+     },
+     {
+      "label": "Stop",
+      "semantic": "other",
+      "keys": [
+       "2"
+      ]
+     },
+     {
+      "label": "Type something else",
+      "semantic": "other",
+      "keys": [
+       "3"
+      ],
+      "accepts_text": true
+     }
+    ]
+   },
+   "name": "claude-option-named-type-something-else",
+   "note": "使用者的選項剛好同名:只有最後一列是自訂答案(#464)",
+   "screen": "\nNext step?\n❯ 1. Type something else\n  2. Stop\n  3. Type something else\n"
+  },
+  {
+   "agent": "claude",
+   "expected": {
+    "kind": "question",
+    "question": "Next step?",
+    "listed": [
+     "Type something else",
+     "Stop"
+    ],
+    "allow_other": false,
+    "multi_select": false,
+    "terminal_only": false,
+    "options": [
+     {
+      "label": "Type something else",
+      "semantic": "other",
+      "keys": [
+       "1"
+      ]
+     },
+     {
+      "label": "Stop",
+      "semantic": "other",
+      "keys": [
+       "2"
+      ]
+     }
+    ]
+   },
+   "name": "claude-type-something-else-not-last-is-plain",
+   "note": "不在最後一列就是一般選項(#464)",
+   "screen": "\nNext step?\n❯ 1. Type something else\n  2. Stop\n"
+  },
+  {
+   "agent": "claude",
+   "expected": {
+    "kind": "question",
+    "question": "Deploy now?",
+    "listed": [
+     "Yes",
+     "No"
+    ],
+    "allow_other": true,
+    "multi_select": false,
+    "terminal_only": false,
+    "options": [
+     {
+      "label": "Yes",
+      "semantic": "other",
+      "keys": [
+       "1"
+      ]
+     },
+     {
+      "label": "No",
+      "semantic": "other",
+      "keys": [
+       "2"
+      ]
+     },
+     {
+      "label": "Type something else",
+      "semantic": "other",
+      "keys": [
+       "3"
+      ],
+      "accepts_text": true
+     }
+    ],
+    "header": "Ask · Deploy"
+   },
+   "name": "claude-yes-no-question-is-not-a-permission",
+   "note": "Yes／No 的提問有自訂答案列,是提問不是核准(#464)",
+   "screen": "\n ▐▛███▛█   Claude Code v2.1.356\n▝▜██████▀  Haiku 5.5 · Claude Pro\n ▝▝   ▝▝   /private/tmp/purrdr-capture464\n\n  ✉ You've got mail · a letter from the Claude Code team · /letter to open\n\n❯ Use the AskUserQuestion tool to ask me one single-select question \"Pick a color\" with options Red and Blue.\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n  Ask · Deploy\n\n  Deploy now?\n\n  ❯ 1. Yes\n    2. No\n    3. Type something else\n\n  ↑/↓ to navigate · enter to select · esc to cancel\n"
   }
  ],
  "description": "沒有 hook 時主機判讀 Pane 畫面的共用案例(raychiutw/purrdr.host#346、purrdr.ios spec #1401)。screen 是 pane.read 的可見畫面文字,agent 是 herdr 的 Agent 名稱;expected 是主機送給裝置的請求內容(協定形狀:核准類是 permission、提問類是 question;permission 的 input 是 tool_input_json 解開)加每個選項回答時主機送的 keys(null = 不能從裝置回答)。期望值**人工**依 app 的 BlockedPromptParser／AnswerKeys 測試與真實錄製的畫面寫成,不由實作產生;改判讀規則要先改這裡再改實作。"
