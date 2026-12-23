@@ -4,15 +4,23 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
-use tokio::sync::mpsc;
-use tokio::time::MissedTickBehavior;
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::{Instant, MissedTickBehavior, timeout};
 use yawc::close::CloseCode;
 use yawc::{Frame, HttpRequestBuilder, OpCode, Options, WebSocket, WebSocketError};
 
 const QUEUE: usize = 128;
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(20);
-const MAXIMUM_MESSAGE_BYTES: usize = 1024 * 1024;
+/// 一次寫入卡住多久就當連線已死。
+const SEND_TIMEOUT: Duration = Duration::from_secs(10);
+/// 放掉之後,送完剩下的資料與 Close 的時限。
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Noise 訊息最長 65535 bytes;yawc 拒絕「大於等於」上限的訊息。
+const MESSAGE_LIMIT: usize = 65_535 + 1;
+/// `PING_WINDOW` 之內收到更多協定 ping 就斷線:yawc 待回的 pong 沒有上限。
+const MAXIMUM_PINGS: u32 = 20;
+const PING_WINDOW: Duration = Duration::from_secs(10);
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -43,7 +51,7 @@ pub enum Incoming {
     Binary(Vec<u8>),
 }
 
-/// 一條中繼連線;`incoming` 結束代表斷線,放掉 `outgoing` 就關閉。
+/// 一條中繼連線;`incoming` 結束代表斷線,放掉任一端就關閉。
 pub struct Wire {
     pub incoming: mpsc::Receiver<Incoming>,
     pub outgoing: mpsc::Sender<Vec<u8>>,
@@ -77,52 +85,90 @@ impl Connector for WebSocketConnector {
                 .header("Purrdr-Room", dial.room.as_str())
                 .header("Purrdr-Relay-Key", dial.app_key.as_str());
             let socket = WebSocket::connect(url)
-                .with_options(Options::default().with_max_payload_read(MAXIMUM_MESSAGE_BYTES))
+                .with_options(Options::default().with_limits(MESSAGE_LIMIT, MESSAGE_LIMIT))
                 .with_request(request)
                 .await
                 .map_err(|error| match error {
                     WebSocketError::InvalidStatusCode(status) => DialError::Rejected(status),
                     _ => DialError::Network,
                 })?;
-            let (mut sink, mut stream) = socket.split();
+            let (sink, stream) = socket.split();
             let (received, incoming) = mpsc::channel(QUEUE);
-            let (outgoing, mut to_send) = mpsc::channel::<Vec<u8>>(QUEUE);
+            let (outgoing, to_send) = mpsc::channel(QUEUE);
+            let (reading, reader_ended) = oneshot::channel::<()>();
+            let (writing, writer_ended) = oneshot::channel::<()>();
             tokio::spawn(async move {
-                while let Some(frame) = stream.next().await {
-                    let event = match frame.opcode() {
-                        OpCode::Text => String::from_utf8(frame.payload().to_vec()).ok().map(Incoming::Text),
-                        OpCode::Binary => Some(Incoming::Binary(frame.payload().to_vec())),
-                        OpCode::Close => return,
-                        _ => None,
-                    };
-                    if let Some(event) = event
-                        && received.send(event).await.is_err()
-                    {
-                        return;
-                    }
+                let _reading = reading;
+                tokio::select! {
+                    () = read(stream, &received) => {}
+                    () = received.closed() => {}
+                    _ = writer_ended => {}
                 }
             });
             tokio::spawn(async move {
-                let mut keepalive = tokio::time::interval(KEEPALIVE_INTERVAL);
-                keepalive.set_missed_tick_behavior(MissedTickBehavior::Delay);
-                keepalive.tick().await;
-                loop {
-                    let frame = tokio::select! {
-                        message = to_send.recv() => match message {
-                            Some(bytes) => Frame::binary(bytes),
-                            None => break,
-                        },
-                        _ = keepalive.tick() => Frame::ping(Vec::new()),
-                    };
-                    if sink.send(frame).await.is_err() {
-                        return;
-                    }
+                let _writing = writing;
+                let closing = async {
+                    let _ = reader_ended.await;
+                    tokio::time::sleep(CLOSE_TIMEOUT).await;
+                };
+                tokio::select! {
+                    () = write(sink, to_send) => {}
+                    () = closing => {}
                 }
-                let _ = sink.send(Frame::close(CloseCode::Normal, "")).await;
             });
             Ok(Wire { incoming, outgoing })
         })
     }
+}
+
+/// 把收到的訊息交出去,直到斷線、接收端放掉,或 ping 過量。
+async fn read(mut stream: impl Stream<Item = Frame> + Unpin, received: &mpsc::Sender<Incoming>) {
+    let mut window = Instant::now();
+    let mut pings = 0;
+    while let Some(frame) = stream.next().await {
+        let event = match frame.opcode() {
+            OpCode::Text => String::from_utf8(frame.payload().to_vec()).ok().map(Incoming::Text),
+            OpCode::Binary => Some(Incoming::Binary(frame.payload().to_vec())),
+            OpCode::Close => return,
+            OpCode::Ping => {
+                if window.elapsed() >= PING_WINDOW {
+                    window = Instant::now();
+                    pings = 0;
+                }
+                pings += 1;
+                if pings > MAXIMUM_PINGS {
+                    return;
+                }
+                None
+            }
+            _ => None,
+        };
+        if let Some(event) = event
+            && received.send(event).await.is_err()
+        {
+            return;
+        }
+    }
+}
+
+/// 送出資料與定時 ping;送出端放掉後送 Close。
+async fn write(mut sink: impl Sink<Frame> + Unpin, mut to_send: mpsc::Receiver<Vec<u8>>) {
+    let mut keepalive = tokio::time::interval(KEEPALIVE_INTERVAL);
+    keepalive.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    keepalive.tick().await;
+    loop {
+        let frame = tokio::select! {
+            message = to_send.recv() => match message {
+                Some(bytes) => Frame::binary(bytes),
+                None => break,
+            },
+            _ = keepalive.tick() => Frame::ping(Vec::new()),
+        };
+        if !matches!(timeout(SEND_TIMEOUT, sink.send(frame)).await, Ok(Ok(()))) {
+            return;
+        }
+    }
+    let _ = timeout(CLOSE_TIMEOUT, sink.send(Frame::close(CloseCode::Normal, ""))).await;
 }
 
 #[cfg(test)]
@@ -131,13 +177,16 @@ impl Connector for WebSocketConnector {
 mod tests {
     use std::sync::Arc;
 
-    use tokio::net::TcpListener;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
     use tokio_tungstenite::tungstenite::Message;
     use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
     use tokio_tungstenite::tungstenite::http::StatusCode;
 
     use super::*;
 
+    /// 不帶內容、未遮罩的 ping 框。
+    const PING: &[u8] = &[0x89, 0];
     const ROOM: &str = "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd";
     const KEY: &str = "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf202122232425262728292a2b2c2d2e2f";
 
@@ -208,6 +257,97 @@ mod tests {
             let result = WebSocketConnector { plaintext: true }.connect(dial(port)).await;
             assert_eq!(result.err(), Some(DialError::Rejected(status)));
         }
+    }
+
+    /// 完成 WebSocket 握手後交出底下的 TCP:之後由測試直接寫框,不會自動回 Close 或 pong。
+    async fn connected() -> (Wire, TcpStream) {
+        let (listener, port) = listen().await;
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio_tungstenite::accept_async(stream).await.unwrap().into_inner()
+        });
+        let wire = WebSocketConnector { plaintext: true }.connect(dial(port)).await.unwrap();
+        (wire, server.await.unwrap())
+    }
+
+    async fn within<T>(future: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(20), future).await.expect("連線沒有放掉")
+    }
+
+    /// 持續送 ping、不理會收到的東西,直到對方放掉 TCP。
+    async fn ping_until_gone(relay: &mut TcpStream) {
+        let mut buffer = [0; 4096];
+        let mut pings = tokio::time::interval(Duration::from_secs(1));
+        loop {
+            tokio::select! {
+                read = relay.read(&mut buffer) => if matches!(read, Ok(0) | Err(_)) {
+                    return;
+                },
+                _ = pings.tick() => if relay.write_all(PING).await.is_err() {
+                    return;
+                },
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn dropping_the_wire_releases_the_connection_even_if_the_relay_ignores_close() {
+        let (wire, mut relay) = connected().await;
+        drop(wire);
+        within(ping_until_gone(&mut relay)).await;
+    }
+
+    #[tokio::test]
+    async fn dropping_the_sending_half_alone_also_releases_the_connection() {
+        let (Wire { incoming, outgoing }, mut relay) = connected().await;
+        drop(outgoing);
+        within(ping_until_gone(&mut relay)).await;
+        drop(incoming);
+    }
+
+    #[tokio::test]
+    async fn dropping_the_wire_releases_a_connection_whose_relay_stopped_reading() {
+        let (wire, mut relay) = connected().await;
+        let stuck = async {
+            loop {
+                wire.outgoing.send(vec![0; 60_000]).await.unwrap();
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(1), stuck).await.expect_err("送出端要先卡住");
+        drop(wire);
+        within(async {
+            while relay.write_all(PING).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_flood_of_pings_ends_the_connection_but_a_few_do_not() {
+        let (mut wire, mut relay) = connected().await;
+        relay.write_all(&PING.repeat(5)).await.unwrap();
+        relay.write_all(&[0x82, 1, 7]).await.unwrap();
+        assert!(matches!(within(wire.incoming.recv()).await, Some(Incoming::Binary(bytes)) if bytes == [7]));
+
+        let flood = tokio::spawn(async move { while relay.write_all(&PING.repeat(1000)).await.is_ok() {} });
+        assert!(within(wire.incoming.recv()).await.is_none());
+        within(flood).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_largest_noise_message_is_accepted_and_one_byte_more_is_not() {
+        let (mut wire, mut relay) = connected().await;
+        let message = |length: usize| {
+            let mut frame = vec![0x82, 127];
+            frame.extend_from_slice(&(length as u64).to_be_bytes());
+            frame.resize(frame.len() + length, 0);
+            frame
+        };
+        relay.write_all(&message(65_535)).await.unwrap();
+        assert!(matches!(within(wire.incoming.recv()).await, Some(Incoming::Binary(bytes)) if bytes.len() == 65_535));
+        relay.write_all(&message(65_536)).await.unwrap();
+        assert!(within(wire.incoming.recv()).await.is_none());
     }
 
     #[tokio::test]

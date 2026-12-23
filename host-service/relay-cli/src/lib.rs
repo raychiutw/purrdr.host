@@ -1,5 +1,7 @@
 //! 命令列小工具的流程:讀一行配對連結,依序印出階段與結果。不印連結、金鑰與權杖。
 
+pub mod terminal;
+
 use std::io::{self, BufRead, Write};
 
 use purrdr_relay_client::{Client, Error, Stage};
@@ -38,7 +40,10 @@ async fn run(client: &Client, link: &str, output: &mut impl Write) -> io::Result
                 "Waiting for approval. Enter this code on an approved device or on the host: {verification_code}"
             )?,
             Ok(Stage::Approved(_)) => {
-                writeln!(output, "Approved. This device is paired; its credentials are not saved.")?;
+                writeln!(
+                    output,
+                    "Approved. Its credentials are not saved here, but the host now lists this device as \"{DEVICE_NAME}\"; to remove it, run `purrdr devices` and then `purrdr revoke <device id>` on the host."
+                )?;
                 return Ok(Ok(()));
             }
             Ok(_) => {}
