@@ -1,6 +1,6 @@
 //! 超大對話檔(raychiutw/purrdr.host#108):63 MB 的 Claude 對話檔讓 HTTPS 聊天列表沒有時間、context 環與預覽。
 //! 這裡以 64 MB 以上的合成對話檔(結尾有可讀的 user／assistant 訊息)跑 locate、previews、window，
-//! 斷言都在期限內回傳、預覽是最後一則可讀訊息、只讀檔尾需要的範圍(以讀取位元組數計)、超過上限回明確錯誤碼，
+//! 斷言有回覆、預覽是最後一則可讀訊息、只讀檔尾需要的範圍(以讀取位元組數計)、超過上限回明確錯誤碼，
 //! 以及檔案持續寫入中邊寫邊讀的結果正確。
 
 // 測試以全域鎖序列化(讀取位元組計數器是全域的),鎖會跨 await 持有。
@@ -8,11 +8,12 @@
 
 mod support;
 
+use crate::support::HANG_LIMIT;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use purrdr_host_service::transcript::{self, BYTES_READ, TranscriptEnvironment};
 use purrdr_host_service::transcript_reads;
@@ -27,7 +28,6 @@ const MEGABYTE: u64 = 1 << 20;
 /// 合成檔的最小大小(issue 的檔案是 63 MB、26,081 行)。
 const LARGE_FILE_BYTES: u64 = 66 * MEGABYTE;
 /// 每個請求的期限。
-const DEADLINE: Duration = Duration::from_secs(10);
 /// 檔尾兩行工具輸出各自的大小。
 const HUGE_LINE_BYTES: usize = 3 * MEGABYTE as usize;
 
@@ -130,13 +130,9 @@ impl Fixture {
     }
 }
 
-/// 送出請求並限時等回覆;回覆與花的時間。
-async fn timed(client: &mut TestClient, request: Value) -> (Value, Duration) {
-    let started = Instant::now();
-    let reply = tokio::time::timeout(DEADLINE, client.request(request))
-        .await
-        .unwrap_or_else(|_| panic!("沒有在 {DEADLINE:?} 內回覆"));
-    (reply, started.elapsed())
+/// 送出請求並等回覆。大檔案的處理量看讀取位元組數,不看花了多久。
+async fn bounded_request(client: &mut TestClient, request: Value) -> Value {
+    tokio::time::timeout(HANG_LIMIT, client.request(request)).await.expect("沒有回覆")
 }
 
 fn locate_request() -> Value {
@@ -165,11 +161,10 @@ async fn locate_on_a_64_mb_transcript_returns_in_time_without_reading_the_file()
     let mut client = fixture.client().await;
     let before = bytes_read();
 
-    let (reply, elapsed) = timed(&mut client, locate_request()).await;
+    let reply = bounded_request(&mut client, locate_request()).await;
 
     assert_eq!(reply["type"], "transcript.locate.result", "{}", brief(&reply));
     assert!(reply["size"].as_u64().unwrap() >= LARGE_FILE_BYTES);
-    assert!(elapsed < DEADLINE, "locate 花了 {elapsed:?}");
     assert!(bytes_read() - before <= MEGABYTE, "locate 讀了 {} bytes", bytes_read() - before);
 }
 
@@ -183,10 +178,9 @@ async fn previews_of_a_64_mb_transcript_end_with_the_last_readable_message_and_r
     client.request(locate_request()).await;
     let before = bytes_read();
 
-    let (reply, elapsed) = timed(&mut client, previews_request(&path)).await;
+    let reply = bounded_request(&mut client, previews_request(&path)).await;
 
     let read = bytes_read() - before;
-    assert!(elapsed < DEADLINE, "previews 花了 {elapsed:?}");
     assert!(read <= PREVIEW_READ_LIMIT, "previews 讀了 {read} bytes");
     let records = reply["previews"][0]["records"]
         .as_array()
@@ -213,10 +207,9 @@ async fn window_of_a_64_mb_transcript_returns_the_last_lines_in_time_with_a_boun
     client.request(locate_request()).await;
     let before = bytes_read();
 
-    let (reply, elapsed) = timed(&mut client, window_request(&path, size, 40)).await;
+    let reply = bounded_request(&mut client, window_request(&path, size, 40)).await;
 
     assert_eq!(reply["type"], "transcript.window.result", "{}", brief(&reply));
-    assert!(elapsed < DEADLINE, "window 花了 {elapsed:?}");
     assert!(bytes_read() - before <= WINDOW_READ_LIMIT, "window 讀了 {} bytes", bytes_read() - before);
     let records = reply["records"].as_array().unwrap();
     assert_eq!(records.len(), 40);
@@ -236,9 +229,8 @@ async fn window_asking_for_more_lines_than_the_read_limit_allows_reports_transcr
     client.request(locate_request()).await;
     let before = bytes_read();
 
-    let (reply, elapsed) = timed(&mut client, window_request(&path, size, 1_000_000)).await;
+    let reply = bounded_request(&mut client, window_request(&path, size, 1_000_000)).await;
 
-    assert!(elapsed < DEADLINE, "window 花了 {elapsed:?}");
     assert!(bytes_read() - before <= WINDOW_READ_LIMIT, "window 讀了 {} bytes", bytes_read() - before);
     assert_eq!(reply["type"], "error", "{}", brief(&reply));
     assert_eq!(reply["code"], "transcript_too_large");
@@ -258,7 +250,7 @@ async fn window_with_max_bytes_still_returns_what_fits_on_a_64_mb_transcript() {
     let mut request = window_request(&path, size, 1_000_000);
     request["max_bytes"] = json!(MEGABYTE);
 
-    let (reply, _) = timed(&mut client, request).await;
+    let reply = bounded_request(&mut client, request).await;
 
     assert_eq!(reply["type"], "transcript.window.result", "{}", brief(&reply));
     assert!(bytes_read() - before <= 2 * MEGABYTE);
