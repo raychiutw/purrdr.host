@@ -143,6 +143,7 @@ impl Listening {
             slots: Arc::new(Semaphore::new(options.max_connections)),
             per_source: SourceConnections::new(options.max_connections_per_source),
             hello_timeout: options.hello_timeout,
+            hello_clock: options.hello_clock.clone(),
             limiters: Arc::new(SourceLimiters::new(options.attempt_limiter, options.pairing_failure_budget)),
             stop,
         });
@@ -250,6 +251,7 @@ struct Protection {
     per_source: Arc<SourceConnections>,
     /// 從接受 TCP 起算(含 TLS 握手)到證明 `hello` 的時限。
     hello_timeout: Duration,
+    hello_clock: super::HelloClock,
     limiters: Arc<SourceLimiters>,
     stop: watch::Receiver<()>,
 }
@@ -263,7 +265,7 @@ async fn accept_loop(listener: TcpListener, acceptor: TlsAcceptor, handshaken: m
             tokio::time::sleep(Duration::from_millis(100)).await;
             continue;
         };
-        let hello_deadline = tokio::time::Instant::now() + protection.hello_timeout;
+        let mut hello_deadline = (protection.hello_clock.0)(protection.hello_timeout);
         let source_ip = peer.ip().to_canonical();
         let Some(source_slot) = protection.per_source.try_acquire(source_ip) else {
             continue;
@@ -279,7 +281,13 @@ async fn accept_loop(listener: TcpListener, acceptor: TlsAcceptor, handshaken: m
         let handshaken = handshaken.clone();
         let protection = protection.clone();
         tokio::spawn(async move {
-            if let Ok(Ok(tls)) = tokio::time::timeout_at(hello_deadline, acceptor.accept(tcp)).await {
+            // 握手與之後的 `hello` 共用同一個時限。
+            let accepted = tokio::select! {
+                biased;
+                accepted = acceptor.accept(tcp) => accepted,
+                () = &mut hello_deadline => return,
+            };
+            if let Ok(tls) = accepted {
                 let hello = HelloProof::default();
                 let stream = GuardedStream::new(tls, slot, hello_deadline, hello.clone(), protection.stop.clone());
                 let info = PeerInfo {
