@@ -596,7 +596,6 @@ impl DeviceStore {
         })
     }
 
-    /// 看得懂其他 Agent 來源的推播裝置 id;同一個 id 有多筆裝置紀錄時以最後連線的為準。
     pub fn push_devices_accepting_agent_sources(&self) -> io::Result<HashSet<String>> {
         let state = self.read()?;
         let mut latest: HashMap<&str, &StoredDevice> = HashMap::new();

@@ -345,7 +345,7 @@ impl TerminalConversation {
             let groups: Vec<Vec<Row>> = rows.chunk_by(|first, second| first.offset == second.offset).map(<[Row]>::to_vec).collect();
             for group in groups.into_iter().rev() {
                 let (messages, bytes) = (shown(&group).len(), bytes(&group));
-                if !read.take(group, messages, bytes) {
+                if !read.take_if_it_fits(group, messages, bytes) {
                     return Ok(finish(read, true));
                 }
             }

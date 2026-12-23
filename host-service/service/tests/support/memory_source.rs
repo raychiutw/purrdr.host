@@ -353,7 +353,7 @@ impl AgentSource for MemorySource {
         let state = self.state();
         let is_this = |session: &String, known: &String| *session == target.session && known == request;
         let end = if state.answered_here.iter().any(|(session, known)| is_this(session, known)) {
-            RequestEnd::Answered
+            RequestEnd::AnsweredHere
         } else if state.answered.iter().any(|(session, known, _)| is_this(session, known)) {
             RequestEnd::AnsweredElsewhere
         } else {

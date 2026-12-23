@@ -159,7 +159,6 @@ struct Waiting {
 #[derive(Default)]
 struct Waitings {
     askers: HashMap<String, Waiting>,
-    /// 二進位串流的編號屬於哪個訂閱。
     streams: HashMap<u32, String>,
 }
 

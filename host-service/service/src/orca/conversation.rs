@@ -178,7 +178,7 @@ impl Conversation {
         loop {
             for entry in entries(page["items"].as_array().map_or(&[], Vec::as_slice)).into_iter().rev() {
                 let (messages, size) = (entry.messages.len(), entry.bytes());
-                if !read.take(entry, messages, size) {
+                if !read.take_if_it_fits(entry, messages, size) {
                     return Ok(Some(Slice::new(read, true)));
                 }
             }

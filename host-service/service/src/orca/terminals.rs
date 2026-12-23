@@ -21,7 +21,6 @@ const NOT_TAKEN: &str = "Orca did not take the input";
 
 type Feeds = HashMap<(String, TerminalAccess), (Arc<TerminalScreen>, mpsc::WeakSender<TerminalWrite>)>;
 
-/// 同一個終端機、同一種權限的人共用一條 Orca 訂閱:Orca 只記最後一條手機訂閱,各開一條時先離開的會帶走別人的輸入資格。
 #[derive(Clone, Default)]
 pub(super) struct Terminals {
     feeds: Arc<Mutex<Feeds>>,

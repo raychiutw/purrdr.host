@@ -58,7 +58,6 @@ impl HerdrSource {
         }
     }
 
-    /// 每次都向 herdr 要新的快照(raychiutw/purrdr.host#434)。
     pub(crate) async fn listing(&self, request_id: String) -> Result<AgentsListResult, HerdrFailure> {
         let snapshot = self.state.snapshot().await?;
         Ok(agents_list_result(request_id, &snapshot, self.state.shell_activity()))

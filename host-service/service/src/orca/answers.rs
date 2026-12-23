@@ -92,7 +92,7 @@ pub(super) async fn request_end(calls: &OrcaCalls, session_id: &str, request: &s
     let item = item(calls, session_id, request).await?;
     let resolution = &item["body"]["resolution"];
     match ended(resolution)? {
-        ActFailure::AnsweredElsewhere(_) if resolution["resolvedByDevice"]["kind"] == "current" => Some(RequestEnd::Answered),
+        ActFailure::AnsweredElsewhere(_) if resolution["resolvedByDevice"]["kind"] == "current" => Some(RequestEnd::AnsweredHere),
         ActFailure::AnsweredElsewhere(_) => Some(RequestEnd::AnsweredElsewhere),
         _ => Some(RequestEnd::Gone),
     }
@@ -116,7 +116,6 @@ fn previous(resolution: &Value) -> Option<Answer> {
     replies.collect::<Option<_>>().map(Answer::Questions)
 }
 
-/// Orca 對同一個選項已在別處選過也回成功,交給 Agent 失敗也回成功,所以要讀回來看。
 async fn proof(calls: &OrcaCalls, session_id: &str, request: &str, mutation: Mutation) -> ActResult {
     let Some(item) = item(calls, session_id, request).await else {
         return Ok(Outcome::Accepted);

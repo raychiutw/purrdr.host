@@ -34,7 +34,6 @@ use crate::transcript::TranscriptFailure;
 /// 其他來源的 Agent 或來源狀態變了;只有看得懂多來源的連線能訂(`events.subscribe`)。
 pub(crate) const AGENT_SOURCES_CHANGED: &str = "agent_sources.changed";
 
-/// 等來源回答一次讀取的上限;超過當成來源不能用。
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(20);
 
 const ACT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -118,7 +117,6 @@ pub(crate) fn pane_id(source: &dyn AgentSource, session: &SourceSession) -> Opti
 }
 
 impl AgentSessions {
-    /// 開始觀看每個來源;回傳的 task 集合 drop 時停止。
     pub(crate) fn start(
         herdr: HerdrSource,
         sources: Vec<Arc<dyn AgentSource>>,
@@ -204,7 +202,7 @@ impl AgentSessions {
         }
         let end = self.others[asked.source].source.request_end(&asked.target, &asked.request.key);
         let outcome = match tokio::time::timeout(REQUEST_END_TIMEOUT, end).await {
-            Ok(Some(RequestEnd::Answered)) => AgentRequestOutcome::Answered,
+            Ok(Some(RequestEnd::AnsweredHere)) => AgentRequestOutcome::Answered,
             Ok(Some(RequestEnd::AnsweredElsewhere)) => AgentRequestOutcome::AnsweredOnTerminal,
             Ok(Some(RequestEnd::Gone) | None) | Err(_) => AgentRequestOutcome::Gone,
         };
@@ -332,9 +330,7 @@ impl AgentSessions {
 #[derive(Clone)]
 pub(crate) struct ConnectionSessions {
     sessions: AgentSessions,
-    /// hello 依 accepts_agent_sources 設定。
     accepts_sources: Arc<AtomicBool>,
-    /// 發給這條連線的對話參照。
     references: Arc<Mutex<HashMap<String, Target>>>,
 }
 
@@ -567,7 +563,6 @@ impl ConnectionSessions {
         })
     }
 
-    /// 之後的變化;多次變化會合併成一次通知。
     pub(crate) fn source_changes(&self) -> watch::Receiver<()> {
         self.sessions.changes.subscribe()
     }

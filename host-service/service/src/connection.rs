@@ -161,7 +161,6 @@ const FEATURE_TITLE_IS_DEFAULT: &str = "title_is_default";
 const FEATURE_APPROVAL_PREVIEW: &str = "approval_preview";
 const FEATURE_PANE_TERMINAL_CLOSE_CODES: &str = "pane_terminal_close_codes";
 const FEATURE_AGENT_SOURCES: &str = "agent_sources";
-/// 回答 Agent 請求失敗的對應錯誤。
 fn answer_error(request_id: Option<String>, failure: AnswerError) -> ServerMessage {
     match failure {
         AnswerError::Rejected(AnswerFailure::Unknown) => error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
@@ -1034,7 +1033,6 @@ struct ClientConnection {
     /// herdr 剛接受、等訂閱結果送出後才開始轉送的訂閱。
     accepted_subscription: Option<AcceptedSubscription>,
     agent_sessions: ConnectionSessions,
-    /// 同上:其他 Agent 來源的變化(串流識別碼與通知)。
     accepted_source_changes: Option<(String, tokio::sync::watch::Receiver<()>)>,
     files: FileAccessEnvironment,
     /// 主機取檔：對話紀錄裡 Agent 寫出的路徑與版本快取(在 blocking 執行緒用)。

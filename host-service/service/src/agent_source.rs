@@ -22,7 +22,6 @@ pub trait AgentSource: Send + Sync + std::fmt::Debug {
     fn read(&self, conversation: &str, request: ReadRequest) -> BoxFuture<'static, Result<Reading, SourceFailure>>;
     fn act(&self, target: ActTarget, action: Action, key: &str) -> BoxFuture<'static, ActResult>;
 
-    /// 不再等人的請求是怎麼結束的;還在等或不知道是 `None`。
     fn request_end(&self, _target: &ActTarget, _request: &str) -> BoxFuture<'static, Option<RequestEnd>> {
         std::future::ready(None).boxed()
     }
@@ -89,8 +88,7 @@ pub enum ActFailure {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestEnd {
-    /// 主機送出的回答。
-    Answered,
+    AnsweredHere,
     AnsweredElsewhere,
     Gone,
 }
@@ -101,7 +99,6 @@ pub enum SourceChange {
     Unavailable(Unavailable),
     /// 完整清單,取代先前的;來源可用。
     Listed(Vec<SourceSession>),
-    /// 新增或更新一段對話。
     Changed(Box<SourceSession>),
     Removed {
         key: String,
@@ -189,7 +186,6 @@ pub enum ReadAt {
     Latest,
     /// 從 `page.cursor` 接著讀;游標失效時回 `reset` 的快照。
     After(String),
-    /// 從 `page.older_cursor` 往前一頁。
     Before(String),
 }
 

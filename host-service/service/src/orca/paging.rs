@@ -39,8 +39,7 @@ impl<T> Backwards<T> {
         }
     }
 
-    /// `false` 是放不下,沒有收。
-    pub fn take(&mut self, group: T, messages: usize, bytes: u64) -> bool {
+    pub fn take_if_it_fits(&mut self, group: T, messages: usize, bytes: u64) -> bool {
         let is_over = self.messages + messages > self.bounds.limit || self.bytes + bytes > self.bounds.max_bytes;
         if self.messages > 0 && messages > 0 && is_over {
             return false;

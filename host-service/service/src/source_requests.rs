@@ -74,7 +74,6 @@ impl SourceRequests {
         known.find(|asked| asked.shown.agent_request_id == agent_request_id).cloned()
     }
 
-    /// 回傳剛不見的請求:還開著,由呼叫端查出原因後以 `close_leaving` 結束。
     pub fn reconcile(&self, source: usize, sessions: &[SourceSession], pane_id: impl Fn(&SourceSession) -> Option<String>) -> Vec<Arc<Asked>> {
         let current: Vec<(&SourceSession, &SourceRequest)> = sessions
             .iter()

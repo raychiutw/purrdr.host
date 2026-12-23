@@ -1047,7 +1047,7 @@ async fn how_a_request_ended_is_told_apart_or_unknown<R: AnswerRig>() {
     let request = asked(&rig, None).await;
     assert_eq!(rig.source().request_end(&first, &request.key).await, None);
     act(&rig, &first, answer(&request, Deny), "key").await.unwrap();
-    assert_eq!(rig.source().request_end(&first, &request.key).await, known(RequestEnd::Answered));
+    assert_eq!(rig.source().request_end(&first, &request.key).await, known(RequestEnd::AnsweredHere));
 
     let rig = R::start_asking().await;
     let first = target(&rig, rig.first()).await;
