@@ -2,6 +2,7 @@
 //! `purrdr pair --wait` 與 `relay set` 之後的配對畫面,提示輸入手機顯示的 6 位數驗證碼;錯 5 次、結束都作廢。
 //! 手機端以 `redeem_pairing_code_for_relay`(服務兌換配對碼的同一個函式)代替,終端機的輸入由通道一行一行餵進去。
 
+use crate::support::HANG_LIMIT;
 use std::io::{BufReader, Read, Write};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -90,7 +91,7 @@ impl Screen {
     }
 
     pub(crate) fn wait_for(&self, expected: &str) -> String {
-        let deadline = Instant::now() + Duration::from_secs(120);
+        let deadline = Instant::now() + HANG_LIMIT;
         loop {
             let text = self.text();
             if text.contains(expected) {
