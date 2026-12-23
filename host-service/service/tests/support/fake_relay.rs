@@ -1,7 +1,8 @@
 //! 行程內的假 relay(raychiutw/purrdr.host#219、#331):模擬中繼服務的 WebSocket
 //! (線格式同 purrdr.server 的 `relay/src/room.ts`:主機收到的資料前接 16 bytes 連線 id、通知是 JSON 文字)。
 //! 不碰網路;時間由 tokio 的暫停時鐘決定。
-//! app 那一側(raychiutw/purrdr.host#457)實作 client 的連線接點:依房間與主機送來的 `app_keys` 清單放行,不在清單上回 401;清單拿掉長期金鑰就斷線,配對用的不斷(同 `room.ts`)。
+//! app 那一側(raychiutw/purrdr.host#457)實作 client 的連線接點:依房間與主機送來的 `app_keys` 清單放行,不在清單上回 401;清單拿掉長期金鑰就以 4001 斷線,配對用的不斷;
+//! 同一把金鑰再連就以 4000 取代舊的;主機離線或重新連上時通知 app(同 `room.ts`)。
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -158,7 +159,7 @@ impl RelayConnector for FakeRelay {
                         }
                         WireOut::Text(text) => {
                             pump.texts.lock().unwrap().push(text);
-                            pump.drop_unlisted_apps();
+                            pump.drop_unlisted_apps().await;
                             pump.keys_changed.notify_waiters();
                         }
                         WireOut::Close => {
@@ -168,8 +169,15 @@ impl RelayConnector for FakeRelay {
                 }
                 // 主機放掉連線(沒有 Close 也算)。
                 pump.closed_by_host.store(true, Ordering::SeqCst);
+                pump.tell_apps(HOST_DOWN);
             });
-            self.inner.connections.lock().unwrap().push(connection);
+            {
+                let mut connections = self.inner.connections.lock().unwrap();
+                for replaced in connections.iter().filter(|other| other.room == connection.room) {
+                    replaced.tell_apps(HOST_UP);
+                }
+                connections.push(connection);
+            }
             self.inner.arrived.notify_waiters();
             Ok(RelayLink { incoming, outgoing })
         })
@@ -192,45 +200,71 @@ pub struct FakeConnection {
 
 /// 經 client 連進來的一條 app 連線。
 struct AppConnection {
+    id: [u8; 16],
     key_hash: String,
     scope: String,
     to_app: mpsc::Sender<Incoming>,
+}
+
+const HOST_UP: &str = r#"{"type":"peer","state":"up"}"#;
+const HOST_DOWN: &str = r#"{"type":"peer","state":"down"}"#;
+
+fn app_up_notice(id: [u8; 16], scope: &str) -> String {
+    format!(r#"{{"type":"app","state":"up","id":"{}","scope":"{scope}"}}"#, id_hex(id))
+}
+
+/// 清單裡這把 app 金鑰的用途;不在清單上回 `None`。
+fn scope_in(list: &serde_json::Value, key_hash: &str) -> Option<String> {
+    let entry = list["keys"].as_array()?.iter().find(|entry| entry["hash"] == key_hash)?;
+    entry["scope"].as_str().map(str::to_owned)
 }
 
 impl Connector for FakeRelay {
     fn connect(&self, dial: Dial) -> purrdr_relay_client::test_support::BoxFuture<'_, Result<Wire, DialError>> {
         Box::pin(async move {
             self.inner.app_keys_presented.lock().unwrap().push(dial.app_key.clone());
-            let connection = self
+            let in_room: Vec<FakeConnection> = self
                 .inner
                 .connections
                 .lock()
                 .unwrap()
                 .iter()
                 .rev()
-                .find(|connection| connection.room == dial.room && !connection.host_gone())
-                .cloned();
-            let Some(connection) = connection else {
-                return Err(DialError::Rejected(401));
-            };
+                .filter(|connection| connection.room == dial.room)
+                .cloned()
+                .collect();
             let key_hash = key_hash(&dial.app_key);
-            let Some(scope) = connection.app_key_scope(&key_hash) else {
+            let listed = in_room.iter().find_map(FakeConnection::app_keys);
+            let Some(scope) = listed.and_then(|list| scope_in(&list, &key_hash)) else {
                 return Err(DialError::Rejected(401));
             };
             let number = self.inner.apps_admitted.fetch_add(1, Ordering::SeqCst) as u8;
             let id = [0xa0 + number; 16];
             let (to_app, incoming) = mpsc::channel(64);
             let (outgoing, mut from_app) = mpsc::channel::<Vec<u8>>(64);
-            to_app.send(Incoming::Text(r#"{"type":"peer","state":"up"}"#.to_owned())).await.unwrap();
-            connection.app_up_with_scope(id, &scope).await;
-            connection.apps.lock().unwrap().insert(id, AppConnection { key_hash, scope, to_app });
+            let Some(connection) = in_room
+                .into_iter()
+                .find(|connection| !connection.host_gone() && !connection.to_host.is_closed())
+            else {
+                to_app.send(Incoming::Text(HOST_DOWN.to_owned())).await.unwrap();
+                tokio::spawn(async move {
+                    while from_app.recv().await.is_some() {}
+                    drop(to_app);
+                });
+                return Ok(Wire { incoming, outgoing });
+            };
+            connection.disconnect_apps(Some(4000), |app| app.key_hash == key_hash).await;
+            to_app.send(Incoming::Text(HOST_UP.to_owned())).await.unwrap();
+            let _ = connection.to_host.send(WireIn::Text(app_up_notice(id, &scope))).await;
+            connection.apps.lock().unwrap().insert(id, AppConnection { id, key_hash, scope, to_app });
             tokio::spawn(async move {
                 while let Some(message) = from_app.recv().await {
                     connection.app_messages.lock().unwrap().push(message.clone());
-                    connection.app_sends(id, &message).await;
+                    if connection.apps.lock().unwrap().contains_key(&id) {
+                        let _ = connection.to_host.send(WireIn::Binary([&id[..], &message].concat())).await;
+                    }
                 }
-                connection.apps.lock().unwrap().remove(&id);
-                connection.app_down(id).await;
+                connection.disconnect_apps(None, |app| app.id == id).await;
             });
             Ok(Wire { incoming, outgoing })
         })
@@ -238,16 +272,15 @@ impl Connector for FakeRelay {
 }
 
 impl FakeConnection {
-    /// 主機最後送來的清單裡這把 app 金鑰的用途;不在清單上回 `None`。
-    fn app_key_scope(&self, key_hash: &str) -> Option<String> {
+    /// 主機最後送來的 app 金鑰清單。
+    fn app_keys(&self) -> Option<serde_json::Value> {
         let texts = self.texts.lock().unwrap();
-        let list = texts
-            .iter()
-            .rev()
-            .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
-            .find(|message| message["type"] == "app_keys")?;
-        let entry = list["keys"].as_array()?.iter().find(|entry| entry["hash"] == key_hash)?;
-        entry["scope"].as_str().map(str::to_owned)
+        let mut messages = texts.iter().rev().filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+        messages.find(|message| message["type"] == "app_keys")
+    }
+
+    fn app_key_scope(&self, key_hash: &str) -> Option<String> {
+        scope_in(&self.app_keys()?, key_hash)
     }
 
     /// 等主機的清單列出(或拿掉)這把 app 金鑰。
@@ -281,11 +314,29 @@ impl FakeConnection {
         }
     }
 
-    fn drop_unlisted_apps(&self) {
-        self.apps
-            .lock()
-            .unwrap()
-            .retain(|_, app| app.scope != "device" || self.app_key_scope(&app.key_hash).as_deref() == Some("device"));
+    async fn drop_unlisted_apps(&self) {
+        let unlisted = |app: &AppConnection| app.scope == "device" && self.app_key_scope(&app.key_hash).as_deref() != Some("device");
+        self.disconnect_apps(Some(4001), unlisted).await;
+    }
+
+    /// 中繼服務切斷所有 app 連線(帶關閉碼;`None` 是沒有說明就斷),並通知主機。
+    pub async fn drop_apps(&self, code: Option<u16>) {
+        self.disconnect_apps(code, |_| true).await;
+    }
+
+    async fn disconnect_apps(&self, code: Option<u16>, matches: impl Fn(&AppConnection) -> bool) {
+        let gone: Vec<AppConnection> = self.apps.lock().unwrap().extract_if(|_, app| matches(app)).map(|(_, app)| app).collect();
+        for app in gone {
+            let _ = app.to_app.try_send(Incoming::Closed(code));
+            let notice = format!(r#"{{"type":"app","state":"down","id":"{}"}}"#, id_hex(app.id));
+            let _ = self.to_host.send(WireIn::Text(notice)).await;
+        }
+    }
+
+    fn tell_apps(&self, notice: &str) {
+        for app in self.apps.lock().unwrap().values() {
+            let _ = app.to_app.try_send(Incoming::Text(notice.to_owned()));
+        }
     }
 
     pub async fn app_up(&self, id: [u8; 16]) {
@@ -295,8 +346,7 @@ impl FakeConnection {
 
     /// app 連上,通知帶金鑰用途(`device` 或 `pairing`,ADR-0032)。
     pub async fn app_up_with_scope(&self, id: [u8; 16], scope: &str) {
-        let notice = format!(r#"{{"type":"app","state":"up","id":"{}","scope":"{scope}"}}"#, id_hex(id));
-        self.to_host.send(WireIn::Text(notice)).await.unwrap();
+        self.to_host.send(WireIn::Text(app_up_notice(id, scope))).await.unwrap();
     }
 
     pub async fn app_down(&self, id: [u8; 16]) {
