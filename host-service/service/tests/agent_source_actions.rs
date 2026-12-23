@@ -852,6 +852,29 @@ async fn a_queued_prompt_is_sent_when_an_agent_of_another_source_finishes() {
 }
 
 #[tokio::test]
+async fn a_queued_prompt_is_sent_when_the_agent_finishes_right_after_waiting() {
+    let fixture = Fixture::start(asking(approval("a-1", "1", claude_options()))).await;
+    let mut client = fixture.app().await;
+    let first = queue(&mut client, "跑測試").await;
+
+    fixture
+        .change(SourceSession {
+            status: AgentStatus::Done,
+            ..chat()
+        })
+        .await;
+
+    let sent = tokio::time::timeout(
+        Duration::from_secs(10),
+        queue_change(&mut client, |change| change.get("sent_item_id").is_some()),
+    )
+    .await
+    .expect("佇列沒有送出");
+    assert_eq!(sent["sent_item_id"], first.as_str());
+    assert_eq!(fixture.orca.done(), [send("跑測試")]);
+}
+
+#[tokio::test]
 async fn a_queued_prompt_waits_when_the_conversation_changed_or_delivery_is_unproven() {
     let working = || SourceSession {
         status: AgentStatus::Working,

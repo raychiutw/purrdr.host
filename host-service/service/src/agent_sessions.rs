@@ -1,6 +1,6 @@
 //! 把所有 Agent 來源的對話合成一份,交給各條 app 連線(ADR-0042)。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -83,6 +83,14 @@ impl Listing {
     }
 }
 
+fn has_finished(before: Option<AgentStatus>, now: AgentStatus) -> bool {
+    match before {
+        Some(AgentStatus::Working) => agent_observer::is_finished(now),
+        Some(AgentStatus::Blocked) => now == AgentStatus::Done,
+        _ => false,
+    }
+}
+
 fn unavailable_state(why: Unavailable) -> AgentSourceState {
     match why {
         Unavailable::NotRunning => AgentSourceState::NotRunning,
@@ -159,17 +167,12 @@ impl AgentSessions {
         let watched = &self.others[index];
         let (sessions, finished) = {
             let mut listing = watched.listing();
-            let working: HashSet<String> = listing
-                .sessions
-                .iter()
-                .filter(|session| session.status == AgentStatus::Working)
-                .map(|session| session.key.clone())
-                .collect();
+            let before: HashMap<String, AgentStatus> = listing.sessions.iter().map(|session| (session.key.clone(), session.status)).collect();
             listing.apply(change);
             let sessions = if listing.is_available() { listing.sessions.clone() } else { Vec::new() };
             let finished: Vec<(String, SourceSession)> = sessions
                 .iter()
-                .filter(|session| working.contains(&session.key) && agent_observer::is_finished(session.status))
+                .filter(|session| has_finished(before.get(&session.key).copied(), session.status))
                 .filter_map(|session| Some((watched.pane_id(session)?, session.clone())))
                 .collect();
             (sessions, finished)
