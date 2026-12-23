@@ -101,13 +101,13 @@ jobs:
     needs: version
     if: needs.version.outputs.release == 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: true
       matrix:
         include:
-          - { os: macos-26, target: aarch64-apple-darwin }
-          - { os: macos-26, target: x86_64-apple-darwin }
+          # 兩個 macOS target 共用一台 runner(macOS 的 runner 貴又要排隊);打包與 artifact 仍各自分開。
+          - { os: macos-26, target: aarch64-apple-darwin, extra_target: x86_64-apple-darwin }
           - { os: ubuntu-24.04, target: x86_64-unknown-linux-musl }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
           - { os: windows-2025, target: x86_64-pc-windows-msvc }
@@ -120,8 +120,12 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
 
       - name: 安裝 Rust stable
+        env:
+          TARGETS: ${{ matrix.target }} ${{ matrix.extra_target }}
         run: |
-          rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+          for target in $TARGETS; do
+            rustup toolchain install stable --profile minimal --target "$target"
+          done
           rustup default stable
 
       - name: 安裝 musl
@@ -137,39 +141,56 @@ jobs:
 
       - name: cargo build --release
         working-directory: host-service
-        run: cargo build --release --locked -p purrdr-host-service --target ${{ matrix.target }}
+        env:
+          TARGETS: ${{ matrix.target }} ${{ matrix.extra_target }}
+        run: |
+          set -euo pipefail
+          for target in $TARGETS; do
+            cargo build --release --locked -p purrdr-host-service --target "$target"
+          done
 
       - name: 確認版本
         working-directory: host-service
         env:
           VERSION: ${{ needs.version.outputs.version }}
-          TARGET: ${{ matrix.target }}
+          TARGETS: ${{ matrix.target }} ${{ matrix.extra_target }}
         run: |
           set -euo pipefail
           # 交叉編譯的(x86_64 macOS 在 arm64 runner 上以 Rosetta)也能執行。
           extension=""; [ "$RUNNER_OS" = "Windows" ] && extension=".exe"
-          output="$("target/$TARGET/release/purrdr-host-service$extension" --version | tr -d '\r')"
-          [ "$output" = "purrdr-host-service $VERSION" ] || { echo "版本不符:$output"; exit 1; }
+          for target in $TARGETS; do
+            output="$("target/$target/release/purrdr-host-service$extension" --version | tr -d '\r')"
+            [ "$output" = "purrdr-host-service $VERSION" ] || { echo "版本不符($target):$output"; exit 1; }
+          done
 
       - name: 打包
         working-directory: host-service
         env:
-          TARGET: ${{ matrix.target }}
+          TARGETS: ${{ matrix.target }} ${{ matrix.extra_target }}
         run: |
           set -euo pipefail
-          mkdir -p ../dist
-          release="target/$TARGET/release"
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            pwsh -NoProfile -Command "Compress-Archive -Path '$release/purrdr-host-service.exe','$release/purrdr-host-service-background.exe' -DestinationPath '../dist/purrdr-host-service-$TARGET.zip'"
-          else
-            tar -czf "../dist/purrdr-host-service-$TARGET.tar.gz" -C "$release" purrdr-host-service
-          fi
-          ls -l ../dist
+          for target in $TARGETS; do
+            mkdir -p "../dist/$target"
+            release="target/$target/release"
+            if [ "$RUNNER_OS" = "Windows" ]; then
+              pwsh -NoProfile -Command "Compress-Archive -Path '$release/purrdr-host-service.exe','$release/purrdr-host-service-background.exe' -DestinationPath '../dist/$target/purrdr-host-service-$target.zip'"
+            else
+              tar -czf "../dist/$target/purrdr-host-service-$target.tar.gz" -C "$release" purrdr-host-service
+            fi
+          done
+          ls -lR ../dist
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: host-service-${{ matrix.target }}
-          path: dist/*
+          path: dist/${{ matrix.target }}/*
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: matrix.extra_target
+        with:
+          name: host-service-${{ matrix.extra_target }}
+          path: dist/${{ matrix.extra_target }}/*
           if-no-files-found: error
 
   # macOS:Developer ID 簽章(hardened runtime),有 App Store Connect API key 時再公證，重新打包。

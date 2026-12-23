@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.356
+▝▜██████▀  Haiku 5.5 · Claude Pro
+ ▝▝   ▝▝   /private/tmp/purrdr-capture464
+
+  ✉ You've got mail · a letter from the Claude Code team · /letter to open
+
+❯ Use the AskUserQuestion tool to ask me one single-select question "Pick a color" with options Red and Blue.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Color
+
+  Pick a color
+  ❯ 1. Red
+       Select Red
+    2. Blue
+       Select Blue
+    3. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel

@@ -21,18 +21,20 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use crate::agent_controls::{self, ControlSource, ControlState, ControlValue, Controls, Inputs, can_switch, resolve, switch_needs_idle};
+use crate::agent_controls::{self, ControlSource, ControlState, ControlValue, Controls, Gathered, Inputs, can_switch, resolve, switch_needs_idle};
 use crate::agent_kind::AgentKind;
 use crate::claude_composer;
 use crate::connection::{error, guard_error, herdr_error};
 use crate::conversation::{CommandOutput, parse_command_output};
 use crate::herdr_client::{HerdrClient, HerdrFailure};
 use crate::herdr_state::HerdrState;
+use crate::http::blocking;
 use crate::interpretation_diagnostics::{Interpretation, note_unknown};
 use crate::pane_guard;
 use crate::protocol::{
     AgentControlsSwitch, AgentControlsSwitchResult, AgentStatus, AgentSwitchControl, AgentSwitchOutcome, AgentSwitchReason, ErrorCode, ServerMessage,
 };
+use crate::switch_observations::{self, Current};
 use crate::transcript::TranscriptEnvironment;
 
 /// 切換後最多送幾次 Shift+Tab(輪替最長 5 格,多留 1 次容錯)。
@@ -94,6 +96,10 @@ pub(crate) trait Pane {
     }
     async fn send_text(&mut self, text: &str) -> bool;
     async fn send_keys(&mut self, keys: &[&str]) -> bool;
+    /// 切換開始之後對話紀錄新增的 Ultracode 指令輸出(最後一筆);沒有紀錄可讀回 `None`。
+    async fn recorded_ultracode(&mut self) -> Option<String> {
+        None
+    }
     async fn pause(&mut self);
 }
 
@@ -148,7 +154,7 @@ pub(crate) async fn switch(pane: &mut impl Pane, request: &Request<'_>) -> Repor
         AgentSwitchControl::PermissionMode => switch_permission_mode(pane, request).await,
         AgentSwitchControl::Effort => switch_effort(pane, request.value.trim(), working).await,
         AgentSwitchControl::Model => switch_model(pane, request.value.trim(), working).await,
-        AgentSwitchControl::Ultracode => switch_ultracode(pane, request.value).await,
+        AgentSwitchControl::Ultracode => switch_ultracode(pane, request.value, working).await,
         AgentSwitchControl::Unrecognized => Report::refused(AgentSwitchOutcome::Unsupported, AgentSwitchReason::AgentUnsupported),
     }
 }
@@ -163,6 +169,7 @@ fn screen_permission_mode(agent: AgentKind, screen: &str) -> Option<String> {
         status_file: None,
         screen: Some(screen),
         model_catalog: None,
+        observed: None,
     })
     .permission_mode
     .value
@@ -230,6 +237,8 @@ pub(crate) struct Panel {
     pub slider: Option<(Vec<String>, Option<usize>)>,
     /// 提示行上的動作鍵(herdr 鍵名,例 `enter`、`s`、`esc`)。
     pub action_keys: Vec<String>,
+    /// 提示行明寫 `enter to use this session only`。
+    pub enter_is_session_only: bool,
     /// 畫面有「Switch model?」。
     pub is_switch_confirmation: bool,
     /// 畫面有「Select model」(`/model` 的面板)。
@@ -303,6 +312,11 @@ pub(crate) fn parse_panel(screen: &str) -> Option<Panel> {
         panel.slider = Some(parse_slider(&content[index], levels));
     }
     panel.action_keys = hint.map(|hint| action_keys(&body[hint])).unwrap_or_default();
+    panel.enter_is_session_only = hint.is_some_and(|hint| {
+        body[hint]
+            .split(" · ")
+            .any(|segment| segment.trim().eq_ignore_ascii_case("enter to use this session only"))
+    });
     Some(panel)
 }
 
@@ -446,7 +460,7 @@ pub(crate) fn model_key(name: &str) -> String {
 
 /// 畫面上所有 `Set model to X …`／`Kept model as X`(`/model` 的本地輸出)的 (X, 是否 `for this session only`),依畫面由上到下;
 /// 判讀與對話紀錄共用 `parse_command_output`。
-fn model_outputs(screen: &str) -> Vec<(String, bool)> {
+pub(crate) fn model_outputs(screen: &str) -> Vec<(String, bool)> {
     output_lines(screen)
         .iter()
         .filter_map(|line| match parse_command_output(line)? {
@@ -481,9 +495,10 @@ fn footer_notification(line: &str) -> Option<&str> {
 }
 
 /// 畫面上所有 `Set effort level to X (…)` 的 (X(小寫), 是否 `this session only`);判讀與對話紀錄共用 `parse_command_output`。
-fn effort_outputs(screen: &str) -> Vec<(String, bool)> {
+pub(crate) fn effort_outputs(screen: &str) -> Vec<(String, bool)> {
     output_lines(screen)
         .iter()
+        .filter(|line| line.starts_with("Set effort level to "))
         .filter_map(|line| match parse_command_output(line)? {
             CommandOutput::Effort { level, session_only } => Some((level, session_only)),
             _ => None,
@@ -607,17 +622,29 @@ async fn switch_effort(pane: &mut impl Pane, target: &str, working: bool) -> Rep
         cancel(pane, working).await;
         return Report::refused(AgentSwitchOutcome::Unsupported, AgentSwitchReason::ValueNotOffered);
     };
-    let Some(confirm) = confirm_key(&panel) else {
-        cancel(pane, working).await;
-        return Report::not_applied(AgentSwitchReason::ScreenUnreadable);
-    };
+    let mut panel = panel;
     if wanted != current {
         let keys = vec![if wanted < current { "left" } else { "right" }; wanted.abs_diff(current)];
         if !pane.send_keys(&keys).await {
             cancel(pane, working).await;
             return Report::not_applied(AgentSwitchReason::NotReached);
         }
+        // 提示列隨滑桿位置變(2.1.356:停在 max 時只有 `enter`),重讀移到目標後的面板。
+        match wait_for(pane, |screen| {
+            parse_panel(screen).filter(|panel| matches!(panel.slider, Some((_, Some(at))) if at == wanted))
+        })
+        .await
+        {
+            Some(moved) => panel = moved,
+            // 讀不到移動後的面板:只信移動前的 `s`,它的 Enter 宣告不算數。
+            None => panel.enter_is_session_only = false,
+        }
     }
+    // `s`;沒有 `s` 時只有提示明寫 enter 也只用於這個 session 才按 Enter(否則 Enter 會存成預設)。
+    let Some(confirm) = confirm_key(&panel).or(panel.enter_is_session_only.then_some("enter")) else {
+        cancel(pane, working).await;
+        return Report::not_applied(AgentSwitchReason::ConfirmNotSessionOnly);
+    };
     if !pane.send_keys(&[confirm]).await {
         return Report::not_applied(AgentSwitchReason::NotReached);
     }
@@ -634,7 +661,7 @@ async fn switch_effort(pane: &mut impl Pane, target: &str, working: bool) -> Rep
 }
 
 /// 畫面上所有 `/effort ultracode` 的本地輸出(錄製 2.1.349),依畫面由上到下:`on`、`off`、`unavailable`。
-fn ultracode_outputs(screen: &str) -> Vec<String> {
+pub(crate) fn ultracode_outputs(screen: &str) -> Vec<String> {
     output_lines(screen)
         .iter()
         .filter_map(|line| match parse_command_output(line)? {
@@ -645,14 +672,42 @@ fn ultracode_outputs(screen: &str) -> Vec<String> {
         .collect()
 }
 
+/// 閒置時的確認:對話紀錄新增的指令輸出 > 狀態列 > 畫面上的新輸出行。只比畫面輸出行的話,舊的同一行捲走時看起來沒變。
+async fn idle_ultracode_result(pane: &mut impl Pane, target: &str, baseline: &[String]) -> Option<String> {
+    for attempt in 0..WAIT_ATTEMPTS {
+        if attempt > 0 {
+            pane.pause().await;
+        }
+        if let Some(recorded) = pane.recorded_ultracode().await {
+            return Some(recorded);
+        }
+        let Some(screen) = pane.screen().await else {
+            continue;
+        };
+        let shown = agent_controls::parse_claude_status_line(&screen).map(|status| if status.ultracode { "on" } else { "off" });
+        if shown == Some(target) {
+            return Some(target.to_owned());
+        }
+        if let Some(result) = new_last(ultracode_outputs(&screen), baseline) {
+            return Some(result);
+        }
+    }
+    None
+}
+
 /// 直接指令 `/effort ultracode`(關閉是 `/effort ultracode off`),讀輸出行確認;不開面板、不按 Tab。
-async fn switch_ultracode(pane: &mut impl Pane, target: &str) -> Report {
+async fn switch_ultracode(pane: &mut impl Pane, target: &str, working: bool) -> Report {
     let baseline = pane.screen().await.map(|screen| ultracode_outputs(&screen)).unwrap_or_default();
     let command = if target == "on" { "/effort ultracode" } else { "/effort ultracode off" };
     if let Err(report) = send_command(pane, command).await {
         return report;
     }
-    match wait_for(pane, |screen| new_last(ultracode_outputs(screen), &baseline)).await {
+    let result = if working {
+        wait_for(pane, |screen| new_last(ultracode_outputs(screen), &baseline)).await
+    } else {
+        idle_ultracode_result(pane, target, &baseline).await
+    };
+    match result {
         Some(result) if result == target => Report::switched(target),
         Some(result) if result == "unavailable" => Report::refused(AgentSwitchOutcome::Unsupported, AgentSwitchReason::ValueNotOffered),
         Some(_) => Report::not_applied(AgentSwitchReason::NotReached),
@@ -761,11 +816,21 @@ pub(crate) struct LivePane<'a> {
     herdr: &'a HerdrClient,
     pane_id: &'a str,
     pub(crate) failure: Option<(&'static str, HerdrFailure)>,
+    /// 對話紀錄與切換開始時的位置(確認指令輸出用)。
+    transcript: Option<(std::path::PathBuf, u64)>,
+    /// 送過字或鍵(含失敗的嘗試:可能已部分送達)。
+    sent_keys: bool,
 }
 
 impl<'a> LivePane<'a> {
     pub(crate) fn new(herdr: &'a HerdrClient, pane_id: &'a str) -> Self {
-        LivePane { herdr, pane_id, failure: None }
+        LivePane {
+            herdr,
+            pane_id,
+            failure: None,
+            transcript: None,
+            sent_keys: false,
+        }
     }
 
     async fn send(&mut self, method: &'static str, params: serde_json::Value) -> bool {
@@ -790,11 +855,18 @@ impl Pane for LivePane<'_> {
         result["read"]["text"].as_str().map(str::to_owned)
     }
 
+    async fn recorded_ultracode(&mut self) -> Option<String> {
+        let (path, mark) = self.transcript.clone()?;
+        blocking(move || switch_observations::recorded_ultracode_since(&path, mark)).await
+    }
+
     async fn send_text(&mut self, text: &str) -> bool {
+        self.sent_keys = true;
         self.send("pane.send_text", json!({"pane_id": self.pane_id, "text": text})).await
     }
 
     async fn send_keys(&mut self, keys: &[&str]) -> bool {
+        self.sent_keys = true;
         self.send("pane.send_keys", json!({"pane_id": self.pane_id, "keys": keys})).await
     }
 
@@ -803,7 +875,33 @@ impl Pane for LivePane<'_> {
     }
 }
 
-/// 切換後的狀態:重讀的結果,已確認生效的那一項以畫面確認的值為準(對話紀錄要等下一輪才寫入)。
+/// 已確認的切換記成觀察。
+async fn remember(state: &HerdrState, pane_id: &str, before: &Gathered, control: AgentSwitchControl, report: &Report) {
+    let Some(value) = report.verified.clone() else {
+        return;
+    };
+    // 記位置與畫面基準要看切換「之後」的樣子。
+    let screen = agent_controls::visible_screen(state.client(), pane_id).await;
+    let (observations, pane_id) = (state.switch_observations().clone(), pane_id.to_owned());
+    let (session, path) = (before.session.clone(), before.transcript_path.clone());
+    blocking(move || {
+        observations.record(
+            &Current {
+                pane_id: &pane_id,
+                session: session.as_deref(),
+                transcript: path.as_deref(),
+                screen: screen.as_deref(),
+                ticket: 0,
+            },
+            control,
+            &value,
+        );
+        Some(())
+    })
+    .await;
+}
+
+/// 切換後的狀態(Claude Code 以外):重讀的結果,已確認生效的那一項以畫面確認的值為準(對話紀錄要等下一輪才寫入)。
 fn confirmed(mut controls: Controls, control: AgentSwitchControl, verified: &str) -> Controls {
     let value = match control {
         AgentSwitchControl::Model => &mut controls.model,
@@ -859,6 +957,13 @@ pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment:
         None => Report::refused(AgentSwitchOutcome::Unsupported, AgentSwitchReason::AgentUnsupported),
         Some(agent) => {
             let mut pane = LivePane::new(herdr, &request.pane_id);
+            if let Some(path) = before.transcript_path.clone() {
+                pane.transcript = blocking(move || {
+                    let mark = switch_observations::transcript_mark(&path);
+                    Some((path, mark))
+                })
+                .await;
+            }
             let report = switch(
                 &mut pane,
                 &Request {
@@ -870,6 +975,10 @@ pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment:
                 },
             )
             .await;
+            // 送過鍵卻沒確認到結果:Pane 的狀態不明,舊的切換不能再當成事實。
+            if pane.sent_keys && report.verified.is_none() {
+                state.switch_observations().forget(&request.pane_id, control);
+            }
             if let Some((method, failure)) = pane.failure {
                 return herdr_error(request.request_id, method, failure);
             }
@@ -885,8 +994,26 @@ pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment:
             report
         }
     };
+    // Claude Code 的結果記成觀察:工作中的切換不寫進紀錄,之後的讀取靠它。
+    let claude = before.kind == Some(AgentKind::Claude);
+    if claude && report.reason == Some(AgentSwitchReason::ModeNotInCycle) && request.value == "plan" {
+        // Shift+Tab 輪一圈沒看到 plan:這個模型之後的可選項不再列它。
+        state.switch_observations().mark_plan_unreachable(
+            &Current {
+                pane_id: &request.pane_id,
+                session: before.session.as_deref(),
+                transcript: before.transcript_path.as_deref(),
+                screen: None,
+                ticket: 0,
+            },
+            before.controls.model.value.as_deref(),
+        );
+    }
+    if claude {
+        remember(state, &request.pane_id, &before, control, &report).await;
+    }
     // 沒送任何鍵時狀態就是切換前讀到的;送過鍵的重讀一次。
-    let after = if matches!(report.outcome, AgentSwitchOutcome::Unsupported | AgentSwitchOutcome::Busy) {
+    let mut after = if matches!(report.outcome, AgentSwitchOutcome::Unsupported | AgentSwitchOutcome::Busy) {
         before
     } else {
         match agent_controls::gather(herdr, state, environment, &request.request_id, &request.pane_id).await {
@@ -894,8 +1021,7 @@ pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment:
             Err(message) => return *message,
         }
     };
-    let mut after = after;
-    if let Some(verified) = &report.verified {
+    if let Some(verified) = report.verified.as_deref().filter(|_| !claude) {
         after.controls = confirmed(after.controls, control, verified);
     }
     ServerMessage::AgentControlsSwitchResult(AgentControlsSwitchResult {
