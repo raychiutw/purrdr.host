@@ -305,3 +305,219 @@ async fn the_welcome_announces_agent_controls_ultracode() {
     let features = welcome["features"].as_array().unwrap();
     assert!(features.iter().any(|feature| feature == "agent_controls_ultracode"), "{welcome}");
 }
+
+// MARK: - 切換後的讀取(raychiutw/purrdr.host#437):工作中的切換不寫紀錄,紀錄出現更新的相同欄位之前以切換為準。
+
+const PANEL_EFFORT: &str = include_str!("../../../protocol/agent-controls-switch-screens/claude-panel-effort.txt");
+const PANEL_MODEL: &str = include_str!("../../../protocol/agent-controls-switch-screens/claude-panel-model.txt");
+const IDLE: &str = include_str!("../../../protocol/agent-controls-switch-screens/claude-idle.txt");
+
+fn composer(text: &str) -> String {
+    let rule = "─".repeat(60);
+    format!("{rule}\n❯\u{a0}{text}\n{rule}\n  ⏵⏵ auto mode on (shift+tab to cycle)\n")
+}
+
+fn output(line: &str) -> String {
+    format!("❯ /command\n  ⎿  {line}\n\n{IDLE}")
+}
+
+fn transcript_path() -> String {
+    format!(".claude/projects/-Users-demo-Projects-demo/{SESSION}.jsonl")
+}
+
+fn assistant(model: &str, effort: &str) -> Value {
+    json!({"type": "assistant", "effort": effort, "sessionId": SESSION, "version": "2.1.356",
+           "message": {"model": model, "role": "assistant", "content": [{"type": "text", "text": "ok"}]}})
+}
+
+fn prompt(text: &str) -> Value {
+    json!({"type": "user", "sessionId": SESSION, "version": "2.1.356", "message": {"role": "user", "content": text}})
+}
+
+impl Fixture {
+    fn append(&self, records: &[Value]) {
+        let path = transcript_path()
+            .split('/')
+            .fold(self.home.path().to_owned(), |path, component| path.join(component));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+        for record in records {
+            text.push_str(&format!("{record}\n"));
+        }
+        std::fs::write(path, text).unwrap();
+    }
+
+    async fn controls(&self) -> Value {
+        let mut client = TestClient::connect(&self.service).await;
+        client.request(json!({"type": "hello", "request_id": "r0", "protocol_version": 1})).await;
+        client.request(json!({"type": "agent.controls", "request_id": "c1", "pane_id": "w1:p1"})).await
+    }
+}
+
+/// 切 effort 到 max:紀錄裡還是 medium。
+async fn switched_effort_to_max() -> Fixture {
+    let fixture = Fixture::start(
+        "working",
+        "claude",
+        vec![
+            composer(""),
+            composer("/effort"),
+            PANEL_EFFORT.to_owned(),
+            // 移到 max 之後的面板:沒有 `s`,提示寫明 Enter 只用於這個 session。
+            include_str!("../../../protocol/agent-controls-switch-screens/claude-panel-effort-max.txt").to_owned(),
+            output("Set effort level to max (this session only)"),
+        ],
+    )
+    .await;
+    fixture.append(&[prompt("hi"), assistant("claude-sonnet-5-6", "medium")]);
+    let reply = fixture.switch(request("effort", "max")).await;
+    assert_eq!(reply["outcome"], "switched", "{reply}");
+    fixture.herdr.script_screens(vec![output("Set effort level to max (this session only)")]);
+    fixture
+}
+
+#[tokio::test]
+async fn a_switch_is_still_reported_by_later_reads_until_the_transcript_catches_up() {
+    let fixture = switched_effort_to_max().await;
+
+    for _ in 0..2 {
+        assert_eq!(fixture.controls().await["effort"]["value"], "max");
+    }
+    // 切換當下那一輪還在跑,之後寫入的回覆仍是舊等級(2.1.356 實測)。
+    fixture.append(&[assistant("claude-sonnet-5-6", "medium")]);
+    assert_eq!(fixture.controls().await["effort"]["value"], "max");
+    // 下一輪的回覆是新的紀錄:之後以紀錄為準。
+    fixture.append(&[prompt("again"), assistant("claude-sonnet-5-6", "low")]);
+    assert_eq!(fixture.controls().await["effort"]["value"], "low");
+}
+
+#[tokio::test]
+async fn a_newer_value_on_screen_is_not_covered_by_the_old_switch() {
+    let fixture = switched_effort_to_max().await;
+
+    fixture
+        .herdr
+        .script_screens(vec![format!("{IDLE}\n                         ◐ low · /effort\n")]);
+    assert_eq!(fixture.controls().await["effort"]["value"], "low");
+    fixture.herdr.script_screens(vec![IDLE.to_owned()]);
+    assert_eq!(fixture.controls().await["effort"]["value"], "low", "終端機的改動不能被舊的切換蓋回去");
+}
+
+#[tokio::test]
+async fn a_command_recorded_after_the_switch_wins() {
+    let fixture = switched_effort_to_max().await;
+
+    fixture.append(&[prompt(
+        "<local-command-stdout>Set effort level to high (this session only)</local-command-stdout>",
+    )]);
+    assert_eq!(fixture.controls().await["effort"]["value"], "high");
+}
+
+#[tokio::test]
+async fn another_session_in_the_same_pane_does_not_inherit_the_switch() {
+    let fixture = switched_effort_to_max().await;
+
+    let mut other = snapshot("idle", "claude");
+    other["result"]["snapshot"]["agents"][0]["agent_session"]["value"] = json!("00000000-0000-0000-0000-0000000000c2");
+    fixture.herdr.set_reply("session.snapshot", other);
+    let reply = fixture.controls().await;
+    assert_eq!(reply["effort"]["state"], "unknown", "{reply}");
+    // 回到原本的 session 也不能復活。
+    fixture.herdr.set_reply("session.snapshot", snapshot("idle", "claude"));
+    assert_eq!(fixture.controls().await["effort"]["value"], "medium");
+}
+
+#[tokio::test]
+async fn a_switched_model_reads_back_as_an_id() {
+    let fixture = Fixture::start(
+        "idle",
+        "claude",
+        vec![
+            composer(""),
+            composer("/model"),
+            PANEL_MODEL.to_owned(),
+            PANEL_MODEL.to_owned(),
+            output("Set model to Sonnet 5.5 for this session only"),
+        ],
+    )
+    .await;
+    fixture.write(
+        ".claude/cache/model-catalog/demo-cc.json",
+        &json!({"catalog": {"config": {"models": [{"id": "claude-sonnet-5-5", "name": "Sonnet 5.5"}]}}}).to_string(),
+    );
+    fixture.append(&[prompt("hi"), assistant("claude-opus-5-5", "medium")]);
+
+    let reply = fixture.switch(request("model", "Sonnet 5.5")).await;
+
+    let expected = json!({"state": "known", "value": "claude-sonnet-5-5", "display": "Sonnet 5.5", "source": "screen"});
+    assert_eq!(reply["controls"]["model"], expected, "{reply}");
+    assert_eq!(fixture.controls().await["model"], expected);
+}
+
+/// Shift+Tab 輪一圈沒看到 plan:之後的可選項不再列它、輸入框沒被打字;在終端機換模型後重新列。
+#[tokio::test]
+async fn an_unreachable_plan_mode_is_not_offered_until_the_model_changes() {
+    let mode = |footer: &str| {
+        let rule = "─".repeat(60);
+        format!("{rule}\n❯\u{a0}\n{rule}\n  {footer}\n")
+    };
+    let auto = mode("⏵⏵ auto mode on (shift+tab to cycle)");
+    let fixture = Fixture::start(
+        "idle",
+        "claude",
+        vec![
+            auto.clone(),
+            mode("? for shortcuts"),
+            mode("⏵⏵ accept edits on (shift+tab to cycle)"),
+            auto.clone(),
+        ],
+    )
+    .await;
+    fixture.append(&[prompt("hi"), assistant("claude-sonnet-5-6", "medium")]);
+    assert!(fixture.controls().await["permission_mode_options"].as_array().unwrap().contains(&json!("plan")));
+
+    let reply = fixture.switch(request("permission_mode", "plan")).await;
+
+    assert_eq!(reply["reason"], "mode_not_in_cycle", "{reply}");
+    let options = reply["controls"]["permission_mode_options"].clone();
+    assert!(!options.as_array().unwrap().contains(&json!("plan")), "{options}");
+    assert_eq!(fixture.controls().await["permission_mode_options"], options);
+    assert!(!fixture.herdr.methods().contains(&"pane.send_text".to_owned()));
+    fixture.append(&[prompt("again"), assistant("claude-haiku-5-5", "medium")]);
+    assert!(fixture.controls().await["permission_mode_options"].as_array().unwrap().contains(&json!("plan")));
+}
+
+/// compact 摘要、任務通知、插進來的排隊訊息不是新一輪:之後同一輪的舊 effort 回覆不能讓切換失效。
+#[tokio::test]
+async fn system_lines_do_not_start_a_new_turn() {
+    let fixture = switched_effort_to_max().await;
+
+    fixture.append(&[
+        json!({"type": "user", "isCompactSummary": true, "message": {"content": "This session is being continued"}}),
+        json!({"type": "user", "origin": {"kind": "task-notification"}, "promptSource": "system", "message": {"content": "<task-notification></task-notification>"}}),
+        json!({"type": "attachment", "attachment": {"type": "queued_command", "prompt": "go on", "commandMode": "prompt"}}),
+        assistant("claude-sonnet-5-6", "medium"),
+    ]);
+
+    assert_eq!(fixture.controls().await["effort"]["value"], "max");
+}
+
+/// 送過鍵卻沒確認到結果:舊的切換不能再當成事實;一個鍵都沒送就保留。
+#[tokio::test]
+async fn an_unconfirmed_switch_drops_the_old_observation_only_if_keys_were_sent() {
+    let fixture = switched_effort_to_max().await;
+    fixture.herdr.script_screens(vec![composer("還沒打完")]);
+    let reply = fixture.switch(request("effort", "low")).await;
+    assert_eq!(reply["reason"], "input_not_empty", "{reply}");
+    fixture.herdr.script_screens(vec![output("Set effort level to max (this session only)")]);
+    assert_eq!(fixture.controls().await["effort"]["value"], "max");
+
+    // 畫面腳本依累計送鍵次數換頁,前面送過的次數先墊掉;面板永遠不出現。
+    let sent = fixture.herdr.methods().iter().filter(|method| method.starts_with("pane.send_")).count();
+    let mut scripted = vec![IDLE.to_owned(); sent];
+    scripted.extend([composer(""), composer("/effort"), IDLE.to_owned()]);
+    fixture.herdr.script_screens(scripted);
+    let reply = fixture.switch(request("effort", "low")).await;
+    assert_eq!(reply["outcome"], "not_applied", "{reply}");
+    assert_eq!(reply["controls"]["effort"]["value"], "medium", "{reply}");
+}

@@ -433,7 +433,7 @@ pub(crate) fn file_path(input: &Map<String, Value>) -> Option<String> {
 // MARK: - user
 
 /// Harness 行(使用者沒打的):`isMeta`、`isCompactSummary`、`promptSource:"system"`、`origin.kind` 不是 `human`。
-fn is_harness(object: &Map<String, Value>) -> bool {
+pub(crate) fn is_harness(object: &Map<String, Value>) -> bool {
     if object.get("isMeta") == Some(&Value::Bool(true)) || object.get("isCompactSummary") == Some(&Value::Bool(true)) {
         return true;
     }

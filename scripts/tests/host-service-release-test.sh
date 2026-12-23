@@ -124,6 +124,41 @@ else:
     for needed in ("needs.version.outputs.channel", "needs.version.outputs.version", "github.run_id"):
         if needed not in group:
             problems.append(f"publish 的 concurrency 群組要依 {needed} 區分(正式版、beta、試跑不同群組):{group}")
+# 兩個 macOS target 在同一台 runner 建置(purrdr.host#437),打包與 artifact 仍各自分開,簽章維持獨立 job。
+matrix = jobs["build"]["strategy"]["matrix"]["include"]
+mac = [entry for entry in matrix if str(entry.get("os", "")).startswith("macos")]
+targets = [entry.get(key) for entry in matrix for key in ("target", "extra_target") if entry.get(key)]
+wanted = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "x86_64-pc-windows-msvc",
+]
+if sorted(targets) != sorted(wanted):
+    problems.append(f"建置矩陣要涵蓋五個 target,各一次:{targets}")
+if len(mac) != 1:
+    problems.append(f"兩個 macOS target 要在同一個 macOS job 建置:{mac}")
+steps = jobs["build"]["steps"]
+for step in steps:
+    if step.get("name") in ("安裝 Rust stable", "cargo build --release", "確認版本", "打包"):
+        if "matrix.extra_target" not in str(step.get("env", "")):
+            problems.append(f"「{step.get('name')}」要處理 extra_target")
+uploads = [
+    (step.get("if", ""), step["with"]["name"], step["with"]["path"])
+    for step in steps
+    if str(step.get("uses", "")).startswith("actions/upload-artifact")
+]
+expected_uploads = [
+    ("", "host-service-${{ matrix.target }}", "dist/${{ matrix.target }}/*"),
+    ("matrix.extra_target", "host-service-${{ matrix.extra_target }}", "dist/${{ matrix.extra_target }}/*"),
+]
+if uploads != expected_uploads:
+    problems.append(f"每個 target 各自一個 artifact(名稱 host-service-<target>):{uploads}")
+downloads = [step["with"] for step in jobs["notarize"]["steps"] if str(step.get("uses", "")).startswith("actions/download-artifact")]
+if not downloads or downloads[0].get("pattern") != "host-service-*-apple-darwin":
+    problems.append("簽章 job 要下載兩個 macOS 的 artifact")
+
 for problem in problems:
     print(f"FAIL: {problem}")
 sys.exit(1 if problems else 0)
