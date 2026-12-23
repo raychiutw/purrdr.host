@@ -10,6 +10,7 @@
 mod install_support;
 mod support;
 
+use crate::support::HANG_LIMIT;
 use std::future::Future;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -198,7 +199,7 @@ impl Harness {
 }
 
 async fn wait(condition: impl Fn() -> bool, message: &str) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    let deadline = tokio::time::Instant::now() + HANG_LIMIT;
     while !condition() {
         assert!(tokio::time::Instant::now() < deadline, "{message}");
         tokio::time::sleep(Duration::from_millis(20)).await;
