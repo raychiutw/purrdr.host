@@ -14,11 +14,12 @@ use tokio::time::Instant;
 use super::actions;
 use super::answers;
 use super::calls::{CallFailure, OrcaCalls};
-use super::chats::Chats;
+use super::chats::{Chats, is_terminal};
 use super::conversation::Conversation;
 use super::link::{ConnectFailure, OrcaFeatures};
 use super::requests;
 use super::supervisor::{OrcaConnection, OrcaControl, OrcaState};
+use super::terminal_conversation::{TerminalConversation, TranscriptAccess, find_transcripts};
 use super::terminals::Terminals;
 use crate::agent_source::{
     ActFailure, ActOnce, ActResult, ActTarget, Action, AgentSource, ReadRequest, Reading, SourceChange, SourceFailure, SourceRequest, SourceSession,
@@ -60,7 +61,13 @@ enum Current {
         calls: OrcaCalls,
         features: OrcaFeatures,
         takes_answers: watch::Sender<bool>,
+        transcripts: TranscriptAccess,
     },
+}
+
+enum Found {
+    Chat(Conversation),
+    Terminal(TerminalConversation),
 }
 
 type RequestsRead = (String, Option<Vec<SourceRequest>>);
@@ -199,8 +206,9 @@ impl OrcaSource {
 
     async fn follow_chats(&self, calls: &OrcaCalls, features: OrcaFeatures) {
         let takes_answers = watch::channel(features.answers).0;
+        let transcripts = TranscriptAccess::default();
         while !calls.is_closed() {
-            let why = match self.list_chats(calls, features, &takes_answers).await {
+            let why = match self.list_chats(calls, features, &takes_answers, &transcripts).await {
                 CallFailure::Disconnected | CallFailure::NotSent if calls.is_closed() => return,
                 CallFailure::Refused(code) if code == "method_not_found" => Unavailable::UnsupportedVersion,
                 _ => Unavailable::NotRunning,
@@ -210,8 +218,8 @@ impl OrcaSource {
         }
     }
 
-    async fn list_chats(&self, calls: &OrcaCalls, features: OrcaFeatures, takes_answers: &watch::Sender<bool>) -> CallFailure {
-        match self.try_list_chats(calls, features, takes_answers).await {
+    async fn list_chats(&self, calls: &OrcaCalls, features: OrcaFeatures, takes_answers: &watch::Sender<bool>, transcripts: &TranscriptAccess) -> CallFailure {
+        match self.try_list_chats(calls, features, takes_answers, transcripts).await {
             Ok(never) => match never {},
             Err(failure) => failure,
         }
@@ -222,6 +230,7 @@ impl OrcaSource {
         calls: &OrcaCalls,
         features: OrcaFeatures,
         takes_answers: &watch::Sender<bool>,
+        transcripts: &TranscriptAccess,
     ) -> Result<std::convert::Infallible, CallFailure> {
         let mut statuses = calls.subscribe("agentSession.subscribeStatus", Value::Null, |_| None);
         let mut chats = Chats::new(features);
@@ -231,12 +240,14 @@ impl OrcaSource {
         }
         while !chats.apply(&statuses.next().await?) {}
         list(calls, &mut chats).await?;
+        let _ = find_transcripts(calls, &mut chats, transcripts).await;
         self.state().move_to(Current::Listed {
             sessions: chats.sessions(),
             awaiting_answer: chats.awaiting_answer(),
             calls: calls.clone(),
             features,
             takes_answers: takes_answers.clone(),
+            transcripts: transcripts.clone(),
         });
         let interval = if features.terminal_screen { TERMINALS_INTERVAL } else { LIST_INTERVAL };
         let mut listed_at = Instant::now();
@@ -260,6 +271,7 @@ impl OrcaSource {
                 }
                 () = tokio::time::sleep_until(list_again_at) => {
                     list(calls, &mut chats).await?;
+                    let _ = find_transcripts(calls, &mut chats, transcripts).await;
                     listed_at = Instant::now();
                     list_again_at = listed_at + interval;
                 }
@@ -324,13 +336,32 @@ impl OrcaSource {
         }
     }
 
-    fn conversation(&self, id: &str) -> Result<(String, Conversation), SourceFailure> {
+    fn conversation(&self, id: &str) -> Result<(String, Found), SourceFailure> {
         match &self.state().current {
-            Some(Current::Listed { sessions, calls, .. }) => {
+            Some(Current::Listed {
+                sessions,
+                calls,
+                features,
+                transcripts,
+                ..
+            }) => {
                 let readable = |session: &&SourceSession| session.capabilities.contains(&AgentCapability::Read);
                 let listed = sessions.iter().filter(readable).find(|session| session.conversation.as_deref() == Some(id));
                 listed
-                    .map(|session| (session.key.clone(), Conversation::new(calls.clone(), id)))
+                    .map(|session| {
+                        let found = if is_terminal(&session.key) {
+                            Found::Terminal(TerminalConversation {
+                                calls: calls.clone(),
+                                features: *features,
+                                access: transcripts.clone(),
+                                key: session.key.clone(),
+                                id: id.to_owned(),
+                            })
+                        } else {
+                            Found::Chat(Conversation::new(calls.clone(), id))
+                        };
+                        (session.key.clone(), found)
+                    })
                     .ok_or(SourceFailure::Conversation(TranscriptFailure::NotAllowed))
             }
             _ => Err(SourceFailure::Unavailable),
@@ -338,7 +369,7 @@ impl OrcaSource {
     }
 }
 
-async fn list(calls: &OrcaCalls, chats: &mut Chats) -> Result<(), CallFailure> {
+pub(super) async fn list(calls: &OrcaCalls, chats: &mut Chats) -> Result<(), CallFailure> {
     let list = calls.call("agent.list", serde_json::json!({})).await?;
     if chats.set_rows(&list) { Ok(()) } else { Err(CallFailure::NoAnswer) }
 }
@@ -375,7 +406,10 @@ impl AgentSource for OrcaSource {
         let (source, id) = (self.clone(), conversation.to_owned());
         async move {
             let (key, conversation) = found?;
-            let (page, updates) = conversation.read(request).await?;
+            let (page, updates) = match conversation {
+                Found::Chat(conversation) => conversation.read(request).await?,
+                Found::Terminal(conversation) => conversation.read(request).await?,
+            };
             Ok(Reading {
                 page,
                 updates: until_gone(updates, move || source.watch(), id, Some(key)),

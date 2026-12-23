@@ -2,7 +2,7 @@ use futures_util::StreamExt;
 use futures_util::stream::{BoxStream, unfold};
 
 use crate::agent_source::{ConversationChange, SourceChange};
-use crate::protocol::TranscriptStreamEnd;
+use crate::protocol::{AgentCapability, TranscriptStreamEnd};
 
 pub(crate) fn until_gone(
     updates: BoxStream<'static, ConversationChange>,
@@ -64,7 +64,7 @@ impl Following {
         };
         if let Some(session) = sessions.iter().find(|session| session.conversation.as_ref() == Some(&self.conversation)) {
             self.key = Some(session.key.clone());
-            return None;
+            return (!session.capabilities.contains(&AgentCapability::Read)).then_some(TranscriptStreamEnd::Unreadable);
         }
         let is_swapped = sessions.iter().any(|session| Some(&session.key) == self.key.as_ref());
         Some(if is_swapped {
