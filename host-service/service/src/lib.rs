@@ -132,9 +132,8 @@ mod terminal_model;
 pub mod tool_display;
 mod tool_output;
 pub mod upload_list;
+pub use purrdr_protocol as protocol;
 pub use push_plugin::{PluginUpdate, PluginUpdater};
-#[rustfmt::skip] // 由 codegen 產生。
-pub mod protocol;
 pub mod remote_management;
 pub mod running_service;
 pub mod service_log;

@@ -18,6 +18,8 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo run -p protocol-codegen        # 改了 protocol/host-service.schema.json 後重新產生型別
 ```
 
+協定型別在獨立套件 `host-service/protocol`(`purrdr-protocol`),由 codegen 產生、只依賴 serde,給主機服務與 client 共用。主機服務以 `crate::protocol` 重新匯出;主機自己的邏輯不放進這個套件。
+
 主機服務的整合測試合成 `host-service/service/tests/main.rs` 一個執行檔(#286),Windows CI 不必逐一連結上百個執行檔：
 
 - 新的測試檔要在 `main.rs` 加 `mod`,裡面以 `use crate::support;` 取用共用模組。漏加會被 `test_targets` 測試擋下。
