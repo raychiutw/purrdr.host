@@ -2,6 +2,7 @@
 //! 假 relay 與不加密的直通握手替身(握手層另案實作)，真實時間(不暫停)。
 
 use crate::support;
+use crate::support::HANG_LIMIT;
 
 use std::time::{Duration, SystemTime};
 
@@ -19,10 +20,7 @@ const APP: [u8; 16] = [7; 16];
 
 async fn receive_json(peer: &mut MemoryPeer) -> Value {
     loop {
-        let frame = tokio::time::timeout(Duration::from_secs(10), peer.receive())
-            .await
-            .expect("等回應逾時")
-            .expect("連線關閉");
+        let frame = tokio::time::timeout(HANG_LIMIT, peer.receive()).await.expect("等回應逾時").expect("連線關閉");
         if let OutboundFrame::Text(text) = frame {
             return serde_json::from_str(&text).unwrap();
         }
@@ -57,9 +55,7 @@ async fn with_relay() -> (support::TestHostService, FakeRelay, FakeHerdr, TempDi
 }
 
 async fn hear(connection: &FakeConnection) -> Value {
-    let (id, payload) = tokio::time::timeout(Duration::from_secs(10), connection.app_receives())
-        .await
-        .expect("等中繼回應逾時");
+    let (id, payload) = tokio::time::timeout(HANG_LIMIT, connection.app_receives()).await.expect("等中繼回應逾時");
     assert_eq!(id, APP);
     serde_json::from_slice(&payload).unwrap()
 }
@@ -82,7 +78,7 @@ async fn pairing_messages_set_and_remove_the_relay_pairing_and_connect() {
     let key_hash = installed["key_hash"].as_str().unwrap().to_owned();
     assert_eq!(key_hash.len(), 64);
     assert!(!installed.to_string().contains(KEY), "回覆不含金鑰");
-    tokio::time::timeout(Duration::from_secs(10), relay.wait_for_connection(1))
+    tokio::time::timeout(HANG_LIMIT, relay.wait_for_connection(1))
         .await
         .expect("設定後主機服務連上中繼服務");
     assert!(PairingStore::new(directory.path()).load().unwrap().is_some());
@@ -115,7 +111,7 @@ async fn status_never_reports_an_update_notice_any_more() {
     let mut peer = service.service.connect_in_memory(Some(service.device_token.clone()));
     ask(&mut peer, json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
     let installed = ask(&mut peer, install_message("i1")).await;
-    tokio::time::timeout(Duration::from_secs(10), relay.wait_for_connection(1))
+    tokio::time::timeout(HANG_LIMIT, relay.wait_for_connection(1))
         .await
         .expect("設定後主機服務連上中繼服務");
     let status = ask(&mut peer, json!({"type": "relay.status", "request_id": "s1"})).await;
@@ -130,7 +126,7 @@ async fn status_reports_todays_usage_without_any_key() {
     let mut peer = service.service.connect_in_memory(Some(service.device_token.clone()));
     ask(&mut peer, json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
     ask(&mut peer, install_message("i1")).await;
-    let connection = tokio::time::timeout(Duration::from_secs(10), relay.wait_for_connection(1))
+    let connection = tokio::time::timeout(HANG_LIMIT, relay.wait_for_connection(1))
         .await
         .expect("設定後主機服務連上中繼服務");
     connection.app_sends(APP, b"not-a-token").await;
@@ -195,7 +191,7 @@ async fn the_same_host_service_protocol_runs_over_the_relay_channel() {
             relay_url: "https://relay.example".to_owned(),
         })
         .unwrap();
-    let connection = tokio::time::timeout(Duration::from_secs(15), relay.wait_for_connection(1))
+    let connection = tokio::time::timeout(HANG_LIMIT, relay.wait_for_connection(1))
         .await
         .expect("啟動後讀到配對並連線");
 
@@ -228,7 +224,7 @@ async fn files_messages_over_the_relay_are_answered_like_on_a_websocket_and_the_
             relay_url: "https://relay.example".to_owned(),
         })
         .unwrap();
-    let connection = tokio::time::timeout(Duration::from_secs(15), relay.wait_for_connection(1)).await.unwrap();
+    let connection = tokio::time::timeout(HANG_LIMIT, relay.wait_for_connection(1)).await.unwrap();
     connection.app_up(APP).await;
     connection.app_sends(APP, service.device_token.as_bytes()).await;
     connection
@@ -270,7 +266,7 @@ async fn a_relay_connection_is_recorded_as_relay_and_devices_list_reports_it() {
             relay_url: "https://relay.example".to_owned(),
         })
         .unwrap();
-    let connection = tokio::time::timeout(Duration::from_secs(15), relay.wait_for_connection(1)).await.unwrap();
+    let connection = tokio::time::timeout(HANG_LIMIT, relay.wait_for_connection(1)).await.unwrap();
     connection.app_up(APP).await;
     connection.app_sends(APP, service.device_token.as_bytes()).await;
     connection
@@ -306,7 +302,7 @@ async fn an_unknown_device_token_over_the_relay_is_rejected_like_on_a_websocket(
             relay_url: "https://relay.example".to_owned(),
         })
         .unwrap();
-    let connection = tokio::time::timeout(Duration::from_secs(15), relay.wait_for_connection(1)).await.unwrap();
+    let connection = tokio::time::timeout(HANG_LIMIT, relay.wait_for_connection(1)).await.unwrap();
     connection.app_up(APP).await;
     connection.app_sends(APP, b"not-a-token").await;
 
@@ -361,7 +357,7 @@ async fn connected_with_relay_installed(service: &support::TestHostService, rela
     let mut installer = service.service.connect_in_memory(Some(service.device_token.clone()));
     ask(&mut installer, json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
     ask(&mut installer, install_message("i1")).await;
-    let connection = tokio::time::timeout(Duration::from_secs(10), relay.wait_for_connection(1))
+    let connection = tokio::time::timeout(HANG_LIMIT, relay.wait_for_connection(1))
         .await
         .expect("設定後主機服務連上中繼服務");
     (peer, connection)
@@ -525,7 +521,8 @@ async fn the_pushed_key_list_is_recorded_for_the_pair_command_and_cleared_when_t
     assert!(!recorded.contains(&app_key), "只記雜湊");
 
     ask(&mut peer, json!({"type": "relay.remove", "request_id": "r1"})).await;
-    for _ in 0..100 {
+    let give_up_at = std::time::Instant::now() + HANG_LIMIT;
+    while std::time::Instant::now() < give_up_at {
         if !directory.path().join(FILE).exists() {
             return;
         }
