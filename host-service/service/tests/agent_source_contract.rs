@@ -456,6 +456,61 @@ impl AnswerRig for OrcaRig {
     }
 }
 
+struct OrcaTerminalRig(OrcaRig);
+
+const PANES: [&str; 2] = [
+    "5b0c6f7e-1d2a-4c3b-8e4f-a0b1c2d3e4f5:00000000-0000-4000-8000-0000000000cc",
+    "5b0c6f7e-1d2a-4c3b-8e4f-a0b1c2d3e4f5:00000000-0000-4000-8000-0000000000dd",
+];
+
+impl Rig for OrcaTerminalRig {
+    async fn start() -> Self {
+        let open = |orca: &FakeOrca| {
+            for (pane_key, root) in [(PANES[0], "root-t"), (PANES[1], "root-u")] {
+                orca.open_terminal(pane_key, root);
+                orca.name_conversation(pane_key);
+            }
+        };
+        OrcaTerminalRig(OrcaRig::with(open).await)
+    }
+
+    fn source(&self) -> Arc<dyn AgentSource> {
+        self.0.source()
+    }
+
+    fn first(&self) -> &str {
+        "terminal:1b1bd240d639ca8ec48f39207f4a47da"
+    }
+
+    fn second(&self) -> &str {
+        CHATS[1].0
+    }
+
+    fn say(&self, text: &str) {
+        self.0.orca().say_in_terminal("root-t", "user", text);
+    }
+
+    fn change_status(&self, _: &str, _: Option<AgentStatus>) {
+        unreachable!("終端機的狀態在 orca_terminals 測")
+    }
+
+    async fn disconnect(&self) {
+        self.0.disconnect().await;
+    }
+
+    async fn reconnect_with_second_only(&self) {
+        unreachable!("重新連上在 orca_terminals 測")
+    }
+
+    fn replace_first_conversation(&self) {
+        self.0.orca().clear_terminal(PANES[0], "root-t2");
+    }
+
+    fn remove_first(&self) {
+        self.0.orca().close_terminal(PANES[0]);
+    }
+}
+
 async fn next<T>(stream: &mut BoxStream<'static, T>) -> T {
     tokio::time::timeout(Duration::from_secs(30), stream.next())
         .await
@@ -812,6 +867,14 @@ macro_rules! contract {
             async fn a_lost_source_says_so_and_lists_everything_again_when_it_returns() {
                 super::a_lost_source_says_so_and_lists_everything_again_when_it_returns::<$rig>().await;
             }
+        }
+    };
+}
+
+macro_rules! read_contract {
+    ($source:ident, $rig:ty) => {
+        mod $source {
+            use super::*;
 
             #[tokio::test]
             async fn pages_and_updates_neither_repeat_nor_miss_a_message() {
@@ -905,6 +968,10 @@ macro_rules! answer_contract {
 contract!(memory, MemoryRig);
 contract!(herdr, HerdrRig);
 contract!(orca, OrcaRig);
+read_contract!(memory_reading, MemoryRig);
+read_contract!(herdr_reading, HerdrRig);
+read_contract!(orca_reading, OrcaRig);
+read_contract!(orca_terminal_reading, OrcaTerminalRig);
 act_contract!(memory_actions, MemoryRig);
 act_contract!(herdr_actions, HerdrRig);
 act_contract!(orca_actions, OrcaRig);

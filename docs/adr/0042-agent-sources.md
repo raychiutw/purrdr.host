@@ -58,6 +58,7 @@
 - **接縫放在對話紀錄檔**:有些來源只能經它的 API 讀,沒有檔案。
 - **`read` 只回一頁,更新併進 `watch`**:每個來源得隨時訂閱所有對話的內容。更新跟著 `read` 回傳,訂閱只在對話開著時存在,drop 就停。
 - **把來源自己的識別碼或路徑給 app**:app 可以拿猜到的值要求讀取。
+- **用 `agent.read` 讀 Orca 終端機 Agent 的對話**(raychiutw/purrdr.host#439 原本的建議):Orca 1.4.319 對終端機最多給最近 50 則、每段文字截到 1200 字,沒有游標、訊息識別碼、時間、工具內容與推送,做不到完整對話與不漏不重的更新。`nativeChat.*` 不能用時也不退回它,免得把截斷的內容當成完整對話。
 - **先放空的 `act`、`terminals`**:沒有呼叫者就無法驗證形狀。
 - **為終端機另開一組協定訊息**:既有的終端機訊息已經夠用,只有送文字與按鍵的結果多一個 `outcome`。
 
@@ -68,7 +69,8 @@
 - Orca 的停止會結束整個 Agent session,背景工作也一起停,佇列裡的訊息暫停;Orca 沒有提供更小的停止。下一則訊息會接續同一段對話。
 - Orca 的子 Agent 的核准與提問列在父對話裡,一樣能回答,但協定沒有欄位說是哪個子 Agent 問的。
 - 回答送出後斷線是 `Unproven`;使用者再回答一次時會先重讀,已生效的回 `AnsweredElsewhere` 並帶上次的答案,不會做第二次。
-- Orca 的終端機 Agent 以 `paneKey` 識別,key 是 `terminal:` 加上 `paneKey` 的 SHA-256 前 32 個十六進位字元;chat 的 `orcaSessionId` 太長時同樣換成 `chat:` 開頭的短值。終端機 Agent 目前只宣告 `terminal`。Orca 沒有終端機狀態的推送,主機每 5 秒重讀清單。
+- Orca 的終端機 Agent 以 `paneKey` 識別,key 是 `terminal:` 加上 `paneKey` 的 SHA-256 前 32 個十六進位字元;chat 的 `orcaSessionId` 太長時同樣換成 `chat:` 開頭的短值。Orca 沒有終端機狀態的推送,主機每 5 秒重讀清單。
+- 終端機 Agent 的對話以 `nativeChat.readSession`、`nativeChat.subscribe` 讀,這是 Orca 手機 app 用的同一組方法,有翻頁、穩定的訊息識別碼與推送。它要的是 Agent 自己的識別碼,主機從 `session.tabs.listAll` 找 `paneKey` 與清單上目前的 `orcaSessionId` 都相符的唯一一列取得;對不上、有歧義或 Orca 不給讀,就不宣告 `read`。這組方法只依 Orca 1.4.319 的原始碼實作,還沒有對真的 Orca 測過。
 - 唯讀裝置在看 Orca 終端機時,Orca 會把它當成會回答終端機查詢的檢視者;那個終端機在桌面上沒有顯示時,程式送出的查詢(例如問游標位置)可能沒有人回答。
 - app 重連後要重新讀清單取得新的參照。
 - 其他來源的 Agent 能做什麼看它的 `capabilities`。其他來源的事件還不會推播。
