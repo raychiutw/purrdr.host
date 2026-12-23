@@ -332,7 +332,7 @@ fn rotate_changes_the_fingerprint_and_says_devices_must_pair_again() {
     let after = fingerprint_of_state(home.path()).unwrap();
     assert_ne!(after, before);
     let printed = text(&output.stdout);
-    assert!(printed.contains(&after) && printed.contains("pair again"), "{printed}");
+    assert!(printed.contains(&after) && printed.contains("pair again: run `purrdr pair --wait`"), "{printed}");
 }
 
 #[test]

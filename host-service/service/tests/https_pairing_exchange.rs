@@ -8,8 +8,10 @@ use std::time::{Duration, SystemTime};
 use purrdr_host_service::herdr_socket::{Platform, SocketEnvironment};
 use purrdr_host_service::management;
 use serde_json::{Value, json};
+#[cfg(unix)]
+use support::HANG_LIMIT;
 use support::https_app::HttpsApp;
-use support::{FakeHerdr, HANG_LIMIT, TestClient, TestHostService, http_request, recorded, start_service};
+use support::{FakeHerdr, TestClient, TestHostService, http_request, recorded, start_service};
 
 use crate::relay_pairing_flow::Approver;
 
