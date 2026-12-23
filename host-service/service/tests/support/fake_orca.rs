@@ -646,7 +646,7 @@ impl Subscribed {
 struct Shared {
     chats: Mutex<Chats>,
     chats_changed: tokio::sync::watch::Sender<()>,
-    refused_method: Mutex<Option<&'static str>>,
+    refused_method: Mutex<Option<(&'static str, &'static str)>>,
     action_answer: Mutex<Option<Answer>>,
     first: Mutex<Option<(String, Value)>>,
     behavior: Mutex<Behavior>,
@@ -1034,7 +1034,11 @@ impl FakeOrca {
     }
 
     pub fn refuse(&self, method: Option<&'static str>) {
-        *self.shared.refused_method.lock().unwrap() = method;
+        *self.shared.refused_method.lock().unwrap() = method.map(|method| (method, "method_not_found"));
+    }
+
+    pub fn refuse_with(&self, method: &'static str, code: &'static str) {
+        *self.shared.refused_method.lock().unwrap() = Some((method, code));
     }
 
     pub fn begin_turn(&self, session: &str) {
@@ -1150,8 +1154,8 @@ fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptio
     let method = request["method"].as_str().unwrap();
     let id = request["id"].as_str().unwrap().to_owned();
     let params = &request["params"];
-    if *shared.refused_method.lock().unwrap() == Some(method) {
-        return Err("method_not_found");
+    if let Some((_, code)) = shared.refused_method.lock().unwrap().filter(|(refused, _)| *refused == method) {
+        return Err(code);
     }
     if method.starts_with("agentSession.") && !capabilities.contains(&json!(STRUCTURED)) {
         return Err("unsupported_client");
