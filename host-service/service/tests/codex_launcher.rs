@@ -6,6 +6,7 @@
 #![cfg_attr(windows, allow(dead_code, unused_imports))]
 
 use crate::support;
+use crate::support::{HANG_LIMIT, quiet_window};
 
 use std::path::PathBuf;
 
@@ -609,8 +610,10 @@ mod launcher_script {
         }
 
         #[cfg(target_os = "macos")]
-        async fn wait_for_marker(&self, seconds: u64) -> bool {
-            for _ in 0..seconds * 10 {
+        /// `limit`:預期會寫標記時給 `HANG_LIMIT`,預期不寫時給觀察窗。
+        async fn wait_for_marker(&self, limit: std::time::Duration) -> bool {
+            let give_up_at = std::time::Instant::now() + limit;
+            while std::time::Instant::now() < give_up_at {
                 if self.harness.path(MARKER).exists() {
                     return true;
                 }
@@ -820,7 +823,7 @@ mod launcher_script {
         let (_, lines) = scene.run(&environment, &["resume"]);
 
         assert_eq!(lines, ["resume"]);
-        assert!(scene.wait_for_marker(6).await, "標題一直沒有 thread ID:要寫標記檔");
+        assert!(scene.wait_for_marker(HANG_LIMIT).await, "標題一直沒有 thread ID:要寫標記檔");
     }
 
     /// 從已安裝的啟動器取出 `title_wait_seconds` 函式,在 sh 裡以指定的環境算出期限值(不啟動 Codex、不等待)。
@@ -865,7 +868,10 @@ mod launcher_script {
 
         scene.run(&environment, &["resume"]);
 
-        assert!(!scene.wait_for_marker(4).await, "標題有 thread ID:不能留標記");
+        assert!(
+            !scene.wait_for_marker(quiet_window(std::time::Duration::from_secs(4))).await,
+            "標題有 thread ID:不能留標記"
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -879,7 +885,10 @@ mod launcher_script {
 
         scene.run(&environment, &["resume"]);
 
-        assert!(scene.wait_for_marker(6).await, "fake herdr 的 agent_session 帶完整 UUID,但標題沒有:仍算沒生效");
+        assert!(
+            scene.wait_for_marker(HANG_LIMIT).await,
+            "fake herdr 的 agent_session 帶完整 UUID,但標題沒有:仍算沒生效"
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -921,7 +930,12 @@ mod launcher_script {
 
             scene.run(&environment, &arguments);
 
-            assert_eq!(scene.wait_for_marker(5).await, expects_marker, "{arguments:?}");
+            let limit = if expects_marker {
+                HANG_LIMIT
+            } else {
+                quiet_window(std::time::Duration::from_secs(5))
+            };
+            assert_eq!(scene.wait_for_marker(limit).await, expects_marker, "{arguments:?}");
         }
     }
 
@@ -939,7 +953,10 @@ mod launcher_script {
 
         scene.run(&environment, &["resume"]);
 
-        assert!(!scene.wait_for_marker(4).await, "冒號後有空白的 JSON 也要讀得到標題");
+        assert!(
+            !scene.wait_for_marker(quiet_window(std::time::Duration::from_secs(4))).await,
+            "冒號後有空白的 JSON 也要讀得到標題"
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -953,7 +970,10 @@ mod launcher_script {
 
         scene.run(&environment, &["resume"]);
 
-        assert!(!scene.wait_for_marker(4).await, "看不懂的輸出:不下結論、不寫標記");
+        assert!(
+            !scene.wait_for_marker(quiet_window(std::time::Duration::from_secs(4))).await,
+            "看不懂的輸出:不下結論、不寫標記"
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -963,12 +983,18 @@ mod launcher_script {
         scene.write_config(".codex/config.toml", TITLE_CONFIG);
         let mut environment = WATCH.to_vec();
         scene.run(&environment, &["resume"]);
-        assert!(!scene.wait_for_marker(4).await, "找不到 herdr:無從驗證,不寫標記");
+        assert!(
+            !scene.wait_for_marker(quiet_window(std::time::Duration::from_secs(4))).await,
+            "找不到 herdr:無從驗證,不寫標記"
+        );
 
         scene.install_fake_herdr();
         environment.push(("FAKE_PANE_GONE", "1"));
         scene.run(&environment, &["resume"]);
-        assert!(!scene.wait_for_marker(4).await, "pane 已不存在:不寫標記");
+        assert!(
+            !scene.wait_for_marker(quiet_window(std::time::Duration::from_secs(4))).await,
+            "pane 已不存在:不寫標記"
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -986,7 +1012,10 @@ mod launcher_script {
 
         scene.run(&environment, &["--version"]);
 
-        assert!(!scene.wait_for_marker(4).await, "Codex 很快就結束(標題已被還原成空):不寫標記");
+        assert!(
+            !scene.wait_for_marker(quiet_window(std::time::Duration::from_secs(4))).await,
+            "Codex 很快就結束(標題已被還原成空):不寫標記"
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -999,7 +1028,10 @@ mod launcher_script {
 
         scene.run(&environment, &["resume"]);
 
-        assert!(!scene.wait_for_marker(4).await, "沒有設定 thread-id(--no-daemon):沒有東西要驗證");
+        assert!(
+            !scene.wait_for_marker(quiet_window(std::time::Duration::from_secs(4))).await,
+            "沒有設定 thread-id(--no-daemon):沒有東西要驗證"
+        );
     }
 
     #[cfg(target_os = "macos")]
