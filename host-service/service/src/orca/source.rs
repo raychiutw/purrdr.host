@@ -13,7 +13,7 @@ use tokio::time::Instant;
 
 use super::actions;
 use super::answers;
-use super::calls::{CallFailure, OrcaCalls};
+use super::calls::{CallFailure, OrcaCalls, Reply, Subscription};
 use super::chats::{Chats, is_terminal};
 use super::conversation::Conversation;
 use super::link::{ConnectFailure, OrcaFeatures};
@@ -27,7 +27,7 @@ use crate::agent_source::{
     Unavailable,
 };
 use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess};
-use crate::protocol::AgentCapability;
+use crate::protocol::{AgentCapability, TranscriptStreamEnd};
 use crate::source_updates::until_gone;
 use crate::terminal_agent::{self, Performed, TerminalAction};
 use crate::transcript::TranscriptFailure;
@@ -37,6 +37,7 @@ const NAME: &str = "Orca";
 const AWAITS_ANSWER: &str = "the agent is waiting for an answer";
 const LIST_INTERVAL: Duration = Duration::from_secs(30);
 const TERMINALS_INTERVAL: Duration = Duration::from_secs(5);
+const CHATS_NOT_OPENED: &str = "structured_agent_session_unsupported";
 const LIST_SPACING: Duration = Duration::from_millis(300);
 const REQUESTS_INTERVAL: Duration = Duration::from_secs(3);
 const RETRY_AFTER: Duration = Duration::from_secs(5);
@@ -241,15 +242,13 @@ impl OrcaSource {
         takes_answers: &watch::Sender<bool>,
         transcripts: &TranscriptAccess,
     ) -> Result<std::convert::Infallible, CallFailure> {
-        let mut statuses = calls.subscribe("agentSession.subscribeStatus", Value::Null, |_| None);
         let mut chats = Chats::new(features);
         let mut answering = takes_answers.subscribe();
         if !*answering.borrow_and_update() {
             chats.stop_answering();
         }
-        while !chats.apply(&statuses.next().await?) {}
-        list(calls, &mut chats).await?;
-        let _ = find_transcripts(calls, &mut chats, transcripts).await;
+        let mut statuses = follow_statuses(calls, &mut chats).await?;
+        list_with_transcripts(calls, &mut chats, transcripts).await?;
         self.state().move_to(Current::Listed {
             sessions: chats.sessions(),
             awaiting_answer: chats.awaiting_answer(),
@@ -269,7 +268,7 @@ impl OrcaSource {
             let mut changed = None;
             let mut is_time_to_read = false;
             tokio::select! {
-                event = statuses.next() => {
+                event = next_status(&mut statuses) => {
                     let event = event?;
                     if event["type"] == "end" {
                         return Err(CallFailure::Disconnected);
@@ -280,8 +279,10 @@ impl OrcaSource {
                     changed = event["session"]["sessionId"].as_str().map(str::to_owned);
                 }
                 () = tokio::time::sleep_until(list_again_at) => {
-                    list(calls, &mut chats).await?;
-                    let _ = find_transcripts(calls, &mut chats, transcripts).await;
+                    if statuses.is_none() {
+                        statuses = follow_statuses(calls, &mut chats).await?;
+                    }
+                    list_with_transcripts(calls, &mut chats, transcripts).await?;
                     listed_at = Instant::now();
                     list_again_at = listed_at + interval;
                 }
@@ -438,6 +439,39 @@ fn capable(chats: &Chats, target: &ActTarget, action: &Action) -> Result<SourceS
     } else {
         Err(ActFailure::Unsupported)
     }
+}
+
+async fn follow_statuses(calls: &OrcaCalls, chats: &mut Chats) -> Result<Option<Subscription>, CallFailure> {
+    let mut statuses = calls.subscribe("agentSession.subscribeStatus", Value::Null, |_| None);
+    loop {
+        match statuses.next().await {
+            Ok(event) if chats.apply(&event) => return Ok(Some(statuses)),
+            Ok(_) => {}
+            Err(CallFailure::Refused(code)) if code == CHATS_NOT_OPENED => return Ok(None),
+            Err(failure) => return Err(failure),
+        }
+    }
+}
+
+async fn next_status(statuses: &mut Option<Subscription>) -> Reply {
+    match statuses {
+        Some(statuses) => statuses.next().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn list_with_transcripts(calls: &OrcaCalls, chats: &mut Chats, transcripts: &TranscriptAccess) -> Result<(), CallFailure> {
+    let readable = chats.readable_terminals();
+    list(calls, chats).await?;
+    let _ = find_transcripts(calls, chats, transcripts).await;
+    let is_out_of_step = readable
+        .iter()
+        .any(|(key, conversation)| chats.transcript(key, conversation) == Err(TranscriptStreamEnd::Unreadable));
+    if is_out_of_step {
+        list(calls, chats).await?;
+        let _ = find_transcripts(calls, chats, transcripts).await;
+    }
+    Ok(())
 }
 
 pub(super) async fn list(calls: &OrcaCalls, chats: &mut Chats) -> Result<(), CallFailure> {

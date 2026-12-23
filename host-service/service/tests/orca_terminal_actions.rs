@@ -630,3 +630,40 @@ async fn a_conversation_stays_readable_when_the_menu_is_left_to_orca() {
     let left_to_orca = json!(["read", "terminal", "send", "stop"]);
     agent_until(&mut client, |agent| agent["status"] == "blocked" && agent["capabilities"] == left_to_orca).await;
 }
+
+fn claude_question(cursor: usize, last: &str) -> String {
+    let rows = ["Red", "Blue", "Green", last];
+    let mut screen = format!("❯ pick for me\n{}\n Ask · Color\n\n Pick a color\n\n", "─".repeat(80));
+    for (index, row) in rows.iter().enumerate() {
+        let pointer = if index == cursor { "❯" } else { " " };
+        screen += &format!(" {pointer} {}. {row}\n", index + 1);
+    }
+    let action = if cursor == 3 { "submit · ctrl+g to edit in Vim" } else { "select" };
+    screen + &format!("\n ↑/↓ to navigate · enter to {action} · esc to cancel\n")
+}
+
+#[tokio::test]
+async fn a_choice_is_reached_with_arrows_when_the_cursor_is_in_the_write_in_field() {
+    let orca = asking("claude", &claude_question(3, "Type something else")).await;
+    orca.react(PANE_KEY, "\u{1b}[A\u{1b}[A", &claude_question(1, "Type something else"));
+    orca.react(PANE_KEY, "\r", &composer(""));
+    let (_service, mut client) = app(&orca).await;
+    let asked = asked(&mut client).await;
+
+    let reply = request(&mut client, reply_to(&asked, json!({"selected": ["Blue"]}))).await;
+
+    assert_eq!(reply["outcome"], "adopted", "{reply}");
+    assert_eq!(orca.typed_pieces(), ["\u{1b}[A\u{1b}[A", "\r"]);
+}
+
+#[tokio::test]
+async fn a_choice_is_refused_while_someone_is_writing_their_own_answer() {
+    let orca = asking("claude", &claude_question(3, "purple")).await;
+    let (_service, mut client) = app(&orca).await;
+    let asked = asked(&mut client).await;
+
+    let reply = request(&mut client, reply_to(&asked, json!({"selected": ["Blue"]}))).await;
+
+    assert_eq!(reply["code"], "agent_action_refused", "{reply}");
+    assert_eq!(orca.typed_pieces(), Vec::<String>::new());
+}

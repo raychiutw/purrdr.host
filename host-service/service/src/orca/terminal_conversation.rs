@@ -296,14 +296,22 @@ impl TerminalConversation {
     }
 
     async fn locate(&self) -> Result<Located, Lost> {
+        let mut found = self.look_up().await?;
+        if found == Err(TranscriptStreamEnd::Unreadable) {
+            found = self.look_up().await?;
+        }
+        match found {
+            Ok(transcript) => Ok(Located { transcript, path: None }),
+            Err(why) => Err(Lost::Ended(why)),
+        }
+    }
+
+    async fn look_up(&self) -> Result<Result<Transcript, TranscriptStreamEnd>, Lost> {
         let mut chats = Chats::new(self.features);
         let unavailable = |_| Lost::Unavailable;
         super::source::list(&self.calls, &mut chats).await.map_err(unavailable)?;
         find_transcripts(&self.calls, &mut chats, &self.access).await.map_err(unavailable)?;
-        match chats.transcript(&self.key, &self.id) {
-            Ok(transcript) => Ok(Located { transcript, path: None }),
-            Err(why) => Err(Lost::Ended(why)),
-        }
+        Ok(chats.transcript(&self.key, &self.id))
     }
 
     async fn page(&self, located: &mut Located, before: Option<u64>, limit: usize) -> Result<Option<Value>, SourceFailure> {

@@ -413,3 +413,16 @@ async fn a_row_that_can_still_change_is_sent_again_under_the_same_id() {
         (Some(true), vec!["寫好了".to_owned(), "寫完了".to_owned()])
     );
 }
+
+#[tokio::test]
+async fn clearing_between_two_lookups_is_still_a_new_conversation() {
+    let orca = orca_with_a_named_terminal().await;
+    orca.say_in_terminal(ROOT, "user", "清掉前");
+    let (_service, mut client) = app(&orca).await;
+    open(&mut client, None).await;
+
+    orca.say_in_terminal("root-new", "user", "清掉後");
+    orca.clear_terminal_after_the_next_list(PANE_KEY, "root-new");
+
+    assert_eq!(client.receive().await["ended"], "replaced");
+}
