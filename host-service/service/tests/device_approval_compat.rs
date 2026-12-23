@@ -246,9 +246,9 @@ fn a_0_56_apps_first_device_on_a_host_keeps_full_permissions_and_is_not_marked_d
     let now = SystemTime::now();
     let code = store.create_pairing_code(false, now).unwrap().code;
 
-    let first = store.redeem_pairing_code_legacy_app(&code, "舊 app 第一台", now).unwrap();
+    let first = store.redeem_pairing_code_legacy_app(&code, "舊 app 第一台", now, None).unwrap();
     let second_code = store.create_pairing_code(false, now).unwrap().code;
-    let second = store.redeem_pairing_code_legacy_app(&second_code, "舊 app 第二台", now).unwrap();
+    let second = store.redeem_pairing_code_legacy_app(&second_code, "舊 app 第二台", now, None).unwrap();
 
     assert!(!first.device.read_only && !first.downgraded_to_read_only, "第一台照舊直接核准、權限不變");
     assert!(second.device.read_only && second.downgraded_to_read_only, "第二台起唯讀");
@@ -261,10 +261,10 @@ fn a_pairing_code_issued_read_only_is_not_reported_as_downgraded() {
     let store = DeviceStore::new(directory.path());
     let now = SystemTime::now();
     let code = store.create_pairing_code(false, now).unwrap().code;
-    store.redeem_pairing_code_legacy_app(&code, "第一台", now).unwrap();
+    store.redeem_pairing_code_legacy_app(&code, "第一台", now, None).unwrap();
     let read_only_code = store.create_pairing_code(true, now).unwrap().code;
 
-    let second = store.redeem_pairing_code_legacy_app(&read_only_code, "唯讀碼", now).unwrap();
+    let second = store.redeem_pairing_code_legacy_app(&read_only_code, "唯讀碼", now, None).unwrap();
 
     assert!(second.device.read_only && !second.downgraded_to_read_only);
 }

@@ -1,8 +1,8 @@
 //! 主機服務的 log(raychiutw/purrdr.host#42):服務自己寫進主機服務資料夾的 `logs/host-service.log`,
 //! 不依賴 launchd、systemd 或 Windows 的輸出轉接,三個平台的位置相同,解除安裝時隨資料夾一起移除。
 
-use std::fs::OpenOptions;
-use std::io::{self, IsTerminal, Write};
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufRead, BufReader, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -40,9 +40,7 @@ impl RotatingLog {
         }
         let size = std::fs::metadata(&self.path).map_or(0, |metadata| metadata.len());
         if size > 0 && size + line.len() as u64 + 1 > self.maximum_bytes {
-            let mut rotated = self.path.clone().into_os_string();
-            rotated.push(".1");
-            std::fs::rename(&self.path, rotated)?;
+            std::fs::rename(&self.path, self.rotated_path())?;
         }
         let mut file = OpenOptions::new().create(true).append(true).open(&self.path)?;
         writeln!(file, "{line}")
@@ -50,6 +48,22 @@ impl RotatingLog {
 }
 
 impl RotatingLog {
+    fn rotated_path(&self) -> PathBuf {
+        let mut rotated = self.path.clone().into_os_string();
+        rotated.push(".1");
+        rotated.into()
+    }
+
+    pub fn for_each_line(&self, mut visit: impl FnMut(&str)) {
+        let _guard = WRITE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        for path in [self.rotated_path(), self.path.clone()] {
+            let Ok(file) = File::open(path) else { continue };
+            for line in BufReader::new(file).split(b'\n').map_while(Result::ok) {
+                visit(&String::from_utf8_lossy(&line));
+            }
+        }
+    }
+
     /// 把舊位置的檔案併進這個 log:舊內容放在最前面，這個 log 已有的內容接在後面，再刪掉舊檔。
     /// 先寫成暫存檔再換名，中途失敗不會遺失任何一邊;舊檔不存在時什麼也不做。
     pub fn absorb(&self, legacy: &Path) -> io::Result<()> {

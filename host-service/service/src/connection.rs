@@ -57,7 +57,7 @@ use crate::herdr_prompt;
 use crate::herdr_snapshot::{HerdrPane, HerdrRect, HerdrSnapshot};
 use crate::herdr_state::{HerdrState, SNAPSHOT_METHOD};
 use crate::host_files::{self, FileAccessCache, FileAccessEnvironment, FileAccessRules, FileSnapshot, Located, Purpose, RequestPacing};
-use crate::http::{ServiceContext, blocking};
+use crate::http::{ServiceContext, blocking, cleaned_device_name};
 use crate::login_shell::{Attachment, DEVICE_REVOKED, LoginShells, NotFound, OpenFailure, ShellEvent};
 use crate::message_traits::{self, Hello, Lane, MessageTraits, PaneScope, ReadCost, Retry, WriteAudit};
 use crate::pane_guard::{self, GuardFailure};
@@ -124,6 +124,7 @@ const FEATURE_HOST_IDENTITY: &str = "host_identity";
 const FEATURE_SESSIONS_LIST_ALL: &str = "sessions_list_all";
 /// agent.launch_options 與 agent.start 的 model、effort(#413)。
 const FEATURE_AGENT_LAUNCH_OPTIONS: &str = "agent_launch_options";
+const FEATURE_PAIRED_DEVICE_DETAILS: &str = "paired_device_details";
 const FEATURE_TERMINAL_REPLAY: &str = "terminal_replay";
 const FEATURE_SHELL_ACTIVITY: &str = "shell_activity";
 const FEATURE_LOGIN_SHELL: &str = "login_shell";
@@ -702,7 +703,11 @@ impl Dispatcher {
                         accepts_herdr_state,
                     )
                     .await;
-                self.handshaken |= matches!(reply, ServerMessage::Welcome(_));
+                let is_welcome = matches!(reply, ServerMessage::Welcome(_));
+                if is_welcome && let Some(name) = hello.device_name.as_deref().and_then(cleaned_device_name) {
+                    self.shared.rename_device(device, name).await;
+                }
+                self.handshaken |= is_welcome;
                 self.shared.send(reply).await;
             }
             message => self.dispatch_to_lane(message, device).await,
@@ -1459,6 +1464,13 @@ impl ClientConnection {
 }
 
 impl SharedHandlers {
+    async fn rename_device(&self, device: &Device, name: String) {
+        let (devices, device_id) = (self.devices.clone(), device.device_id.clone());
+        if let Err(error) = blocking(move || devices.rename(&device_id, &name)).await {
+            self.log.record(&format!("cannot rename the device: {error}"));
+        }
+    }
+
     async fn remember_accepts_sources(&self, device: &Device, accepts: bool) {
         let (devices, device_id) = (self.devices.clone(), device.device_id.clone());
         if let Err(error) = blocking(move || devices.set_accepts_agent_sources(&device_id, accepts)).await {
@@ -1496,6 +1508,8 @@ impl SharedHandlers {
                 name: stored.name,
                 read_only: stored.read_only,
                 paired_at: rfc3339(stored.paired_at),
+                last_connected_at: stored.last_connected_at.map(rfc3339),
+                authorized_transport: stored.authorized_transport.map(|transport| transport.as_str().to_owned()),
                 connected_transports: Some(
                     self.live_connections
                         .transports_of(&stored.device_id)
@@ -3059,6 +3073,7 @@ impl SharedHandlers {
             FEATURE_PANE_TERMINAL_CLOSE_CODES.to_owned(),
             FEATURE_SESSIONS_LIST_ALL.to_owned(),
             FEATURE_AGENT_LAUNCH_OPTIONS.to_owned(),
+            FEATURE_PAIRED_DEVICE_DETAILS.to_owned(),
         ];
         // 中繼模式只有主機服務啟用時才宣告(#219)。
         if self.relay.enabled() {

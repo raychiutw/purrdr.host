@@ -236,6 +236,14 @@ async fn pairing_over_the_relay_then_approval_then_reconnect_with_the_new_token(
     let (kind, content) = again.open(&from_host(&env.connection, RECONNECTED_APP).await).unwrap();
     let welcome: Value = serde_json::from_slice(&content).unwrap();
     assert_eq!((kind, welcome["type"].clone()), (1, json!("welcome")), "{welcome}");
+
+    let list_request = again.text(&json!({"type": "devices.list", "request_id": "l"}).to_string());
+    env.connection.app_sends(RECONNECTED_APP, &list_request).await;
+    let (_, content) = again.open(&from_host(&env.connection, RECONNECTED_APP).await).unwrap();
+    let list: Value = serde_json::from_slice(&content).unwrap();
+    let listed = list["devices"].as_array().unwrap().iter().find(|device| device["current"] == true).unwrap();
+    assert_eq!(listed["authorized_transport"], "relay", "{list}");
+    assert!(listed["last_connected_at"].is_string(), "{list}");
 }
 
 #[tokio::test]

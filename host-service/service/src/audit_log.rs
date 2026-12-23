@@ -1,11 +1,13 @@
 //! 稽核紀錄 `audit.log`(JSON Lines):配對、連線、撤銷、寫入類操作、主機取檔與登入 Shell 的開關。不記 prompt、按鍵、終端機與檔案內容。
 
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
+use crate::connection_transport::ConnectionTransport;
 use crate::service_log::RotatingLog;
 
 /// 一筆稽核事件。欄位只放識別資訊，不放操作內容。
@@ -148,6 +150,34 @@ struct AuditLine<'a> {
     source_ip: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct PairingLine {
+    event: String,
+    device_id: String,
+    transport: Option<String>,
+    source_ip: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FirstConnection {
+    None,
+    OverRelay,
+    OtherOrUnknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PairingTrace {
+    paired_over: Option<ConnectionTransport>,
+    first_connection: FirstConnection,
+}
+
+impl PairingTrace {
+    pub fn proven_transport(self, has_app_key: bool) -> Option<ConnectionTransport> {
+        let relay_only = has_app_key && self.first_connection != FirstConnection::OtherOrUnknown;
+        self.paired_over.or(relay_only.then_some(ConnectionTransport::Relay))
+    }
+}
+
 /// 稽核紀錄的大小上限;超過就輪替成 `.1`(比服務 log 大:事後查「誰做了什麼」要能回溯得久一點)。
 pub const AUDIT_LOG_MAXIMUM_BYTES: u64 = 5 * 1024 * 1024;
 
@@ -191,6 +221,40 @@ impl AuditLog {
             log: self.log.clone(),
             source_ip: Some(source_ip),
         }
+    }
+
+    pub fn pairing_traces(&self) -> HashMap<String, PairingTrace> {
+        let mut traces: HashMap<String, PairingTrace> = HashMap::new();
+        self.log.for_each_line(|line| {
+            if !line.contains(r#""event":"paired"#) && !line.contains(r#""event":"connected""#) {
+                return;
+            }
+            let Ok(line) = serde_json::from_str::<PairingLine>(line) else {
+                return;
+            };
+            let paired_over = match line.event.as_str() {
+                "paired_over_ssh" => Some(ConnectionTransport::Ssh),
+                "paired" => line.source_ip.map(|_| ConnectionTransport::Https),
+                "connected" => {
+                    if let Some(trace) = traces.get_mut(&line.device_id)
+                        && trace.first_connection == FirstConnection::None
+                    {
+                        trace.first_connection = match line.transport.as_deref().and_then(ConnectionTransport::parse) {
+                            Some(ConnectionTransport::Relay) => FirstConnection::OverRelay,
+                            _ => FirstConnection::OtherOrUnknown,
+                        };
+                    }
+                    return;
+                }
+                _ => return,
+            };
+            let trace = PairingTrace {
+                paired_over,
+                first_connection: FirstConnection::None,
+            };
+            traces.insert(line.device_id, trace);
+        });
+        traces
     }
 
     /// 附加一筆;寫不進去只印到 stderr,不影響請求本身。

@@ -216,6 +216,26 @@ async fn a_client_pinning_the_fingerprint_completes_the_handshake_pairing_and_he
 }
 
 #[tokio::test]
+async fn pairing_through_the_tls_listener_is_https_even_with_the_real_bridge_token() {
+    let started = start(true).await;
+    let address = started.service.service.wait_for_https_listener().await[0];
+    let fingerprint = fingerprint(started.state.path());
+    let bridge_token = std::fs::read_to_string(started.state.path().join("bridge-token")).unwrap();
+    let pairing = json!({"pairing_code": started.service.pairing_code(false), "device_name": "iPhone"});
+
+    let bridge_header = format!("X-Purrdr-Bridge: {}\r\n", bridge_token.trim());
+    let (_, paired) = https_request(address, &fingerprint, "POST", "/v1/pair", &bridge_header, Some(pairing)).await;
+
+    let device_token = paired["device_token"].as_str().unwrap();
+    let mut client = websocket(address, &fingerprint, device_token, None).await;
+    client.request(json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
+    let list = client.request(json!({"type": "devices.list", "request_id": "l"})).await;
+    let listed = list["devices"].as_array().unwrap().iter().find(|device| device["current"] == true).unwrap();
+    assert_eq!(listed["authorized_transport"], "https", "{list}");
+    assert!(listed["last_connected_at"].is_string(), "{list}");
+}
+
+#[tokio::test]
 async fn the_published_fingerprint_is_the_sha256_of_the_served_certificates_public_key() {
     let started = start(true).await;
     let address = started.service.service.wait_for_https_listener().await[0];

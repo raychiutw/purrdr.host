@@ -286,7 +286,7 @@ async fn requests_with_an_unknown_token_do_not_sweep_or_rewrite_the_device_file(
     let store = service.store();
     let long_ago = SystemTime::now() - Duration::from_secs(660);
     let code = store.create_pairing_code(false, long_ago).unwrap().code;
-    let stale = store.redeem_pairing_code_for_approval(&code, "沒人理的手機", long_ago).unwrap();
+    let stale = store.redeem_pairing_code_for_approval(&code, "沒人理的手機", long_ago, None).unwrap();
     let path = service.state_path.join("devices.json");
     let before = std::fs::read(&path).unwrap();
     let modified = std::fs::metadata(&path).unwrap().modified().unwrap();

@@ -37,6 +37,20 @@ impl ConnectionTransport {
         }
     }
 
+    pub fn parse(text: &str) -> Option<ConnectionTransport> {
+        [ConnectionTransport::Https, ConnectionTransport::Ssh, ConnectionTransport::Relay]
+            .into_iter()
+            .find(|transport| transport.as_str() == text)
+    }
+
+    pub fn of_local_pairing(presented: Option<&str>, bridge_token: Option<&str>, forwarded_proto: Option<&str>) -> Option<ConnectionTransport> {
+        if Self::of_local_request(presented, bridge_token) == ConnectionTransport::Ssh {
+            return Some(ConnectionTransport::Ssh);
+        }
+        let original_proto = forwarded_proto?.split(',').next()?.trim();
+        original_proto.eq_ignore_ascii_case("https").then_some(ConnectionTransport::Https)
+    }
+
     /// 本機 WebSocket 升級請求的傳輸:標頭帶對橋接權杖是 SSH,否則是 HTTPS。
     pub fn of_local_request(presented: Option<&str>, bridge_token: Option<&str>) -> ConnectionTransport {
         match (presented, bridge_token) {

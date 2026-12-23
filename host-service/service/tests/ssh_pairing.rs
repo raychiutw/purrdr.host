@@ -54,6 +54,11 @@ async fn ssh_pair_issues_a_device_token_the_bridge_accepts() {
     let paired = service.store().devices().unwrap();
     let device = paired.iter().find(|device| device.device_id == issued["device_id"]).expect("裝置已存檔");
     assert_eq!(device.name, "Ray 的 iPhone");
+    assert!(device.last_connected_at.is_some());
+    let list = client.request(json!({"type": "devices.list", "request_id": "r2"})).await;
+    let devices = list["devices"].as_array().unwrap();
+    let listed = devices.iter().find(|device| device["device_id"] == issued["device_id"]).unwrap();
+    assert_eq!(listed["authorized_transport"], "ssh");
     assert!(service.audit_log().contains(r#""event":"paired_over_ssh""#), "{}", service.audit_log());
 }
 
