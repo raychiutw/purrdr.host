@@ -1,6 +1,7 @@
 //! 以指令別名 `purrdr` 執行(raychiutw/purrdr.host#53):只打 `purrdr` 印出可用指令，不在前景啟動服務。
 
 use crate::install_support;
+use crate::support::HANG_LIMIT;
 
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -19,7 +20,7 @@ fn run(program: &std::path::Path, arguments: &[&str]) -> Option<Output> {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let deadline = Instant::now() + HANG_LIMIT;
     while child.try_wait().unwrap().is_none() {
         if Instant::now() > deadline {
             let _ = child.kill();
