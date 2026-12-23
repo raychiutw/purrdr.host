@@ -1,0 +1,70 @@
+# Agent 來源與 Orca 的實作規則
+
+設計與取捨見 `docs/adr/0042-agent-sources.md`;這裡是改這部分程式前要知道的規則。
+
+## Agent 來源(`agent_source`、`agent_sessions`,ADR-0042、raychiutw/purrdr.host#446)
+
+- 一個工具一個 `AgentSource` adapter;規則寫在 ADR-0042,新的 adapter 要在 `tests/agent_source_contract.rs` 實作 `Rig` 並通過同一組契約。記憶體來源只在 `tests/support/`。
+- 其他來源的 Agent、狀態與事件只給 hello 帶 `accepts_agent_sources` 的連線;沒帶的連線收到的內容不能變。
+- app 給的對話參照只經 `ConnectionSessions::conversation` 解析,不要另外拿 app 傳來的值去問來源。
+- 等來源回答的工作不放在依序通道(`source_conversations`)。
+- 對其他來源做動作只經 `ConnectionSessions`(`act`、`answer_permission`、`answer_question`),它核對清單、版本與能力;`act` 的 `Err` 一定是什麼都沒做。同一個請求鍵只做一次可用 `ActOnce`。
+- 其他來源的終端機只經 `ConnectionSessions`(`attach_terminal`、`read_terminal`、`write_terminal`);串流在 `source_terminal`,畫面與寫入在 `agent_terminal`,不混用 herdr 專用的 `TerminalModels`。
+- 新訊息帶 Pane 識別碼時,在 `PaneScope::of` 宣告只適用 herdr 還是任何來源。
+- 其他來源等著的核准與提問在 `source_requests`;主機不代答,不要加任何自動回答的路徑。
+
+## 連接 Orca(`orca`,raychiutw/purrdr.host#448、spec #438)
+
+- `purrdr orca connect | status | disconnect`;沒有配對就不建立任何連線。監督者(`orca/supervisor.rs`)每 5 秒重讀 `<state-dir>/orca-pairing.json`,並把狀態寫到 `orca-status.json` 給 `status` 看(超過 20 秒沒更新就當作服務沒在執行)。
+- 配對連結是長期憑證(不會過期、可重複使用):只從 stdin 收,不進參數、log、稽核與錯誤訊息。只收手機範圍、位址是回送位址的連結;連上後另以 Orca 回報的 `deviceScope` 再查一次。
+- 加密只實作 E2EE v2 直連加 `aes-256-gcm`(1.4.319 與 2026-12-22 的 `main` 都有),格式以 `fixtures/orca-1.4.319/handshake.json` 守門。不退回舊的加密格式,Orca 不認得就是「版本不相容」。
+- 不要用 `appVersion` 判斷功能,看協定版本範圍(要涵蓋 3)與能力清單(`OrcaFeatures`)。
+- 配對失效與版本不相容每 5 分鐘才重試:Orca 會統計連續被拒的登入。
+- 送訊息與停止(`orca/actions.rs`,#450)的規則:
+  - 送訊息一律帶 `delivery: "queue-if-active"`。不帶時 Orca 預設插進正在進行的那一輪。
+  - 摘要帶 `awaitsAnswer` 時不送:Orca 會把下一則訊息當成那個提問的答案。
+  - 只有 Orca 明確拒絕(`ok:false`,或四種參數與權限錯誤)和確定沒寫上連線的(`CallFailure::NotSent`)才回 `Err`;其餘錯誤、逾時、斷線都回 `Unproven`。`agent_session_operation_unknown` 是 Orca 自己也不確定,不算拒絕;例外是 `details.reason` 為 `rewindUnconfirmed`:Orca 在寫入前就擋下,確定沒有送出,算拒絕。
+  - `clientOperationId` 由請求鍵算出,Orca 以它去重;內容指紋的格式以 `tests/orca_actions.rs` 裡用 Orca 原始碼算出的值守門。
+- 回答核准與提問(`orca/requests.rs`、`orca/answers.rs`,#451)的規則:
+  - 等待中的請求只從 `agentSession.currentRequests` 讀:內容完整,不受手機範圍的 256／512 bytes 摘錄影響,子 Agent 的也在裡面。訂閱與歷史裡的項目可能是縮短的,不拿來給人核准。
+  - 看不完整的不放進 `requests`(Claude 的 `detail` 超過 4000 字會被 Orca 截斷、Orca 自己的截斷註記、沒有 `detail`、不認得的 `subject`、預填的答案)。沒有任何可回答的請求時收回 `answer` 能力;app 看到 `blocked` 而沒有 `answer` 就請使用者到 Orca。
+  - 回答前重讀一次並核對 itemId 與 revision,不看 fence。成功後再用 `agentSession.item` 讀回:別人已選同一個選項、或 Orca 沒能把答案交給 Agent(`<itemId>#delivery` 那一列),Orca 都回 `ok:true`。
+  - 這個 Orca 不收我們的回答時(`invalid_argument` 或沒有這個方法),這條連線不再宣告 `answer`。
+  - 指紋用的方法名是 `agentSession.respondTo:approval` 與 `agentSession.respondTo:question`,不是 RPC 名。
+- 終端機 Agent(`orca/terminals.rs`,#452)的規則:
+  - 以 `paneKey`(`tabId:leafId`,兩段都可能是 UUID)識別。它超過推播後台的長度上限,對外的 key 是 `terminal:` 加上由 `paneKey` 算出的固定短值;`paneKey` 只留在 adapter 內,接上時從目前的清單對回。handle 會失效,每次接上都用 `terminal.list` 重找,不存起來。
+  - `terminal.subscribe` 與 `terminal.send` 一律不帶 `viewport`:帶了會改桌面終端機的尺寸,離開後不一定還原。
+  - 可輸入用 `client.type: "mobile"`,唯讀用 `"desktop"` 而且不可以呼叫 `terminal.send`:手機類型的訂閱就有輸入資格。
+  - 同一個終端機、同一種權限共用一條訂閱。Orca 只記最後一條手機訂閱,各開一條時先離開的會帶走別人的輸入資格。
+  - 畫面從二進位串流還原,不用 `terminal.read`(會濾掉空行)。二進位與文字 frame 共用加密的計數器,每一則都要解開,否則之後全部解不開。
+  - `terminal.send` 帶 `requireWriteSettlement`;`runtime_error` 分不出有沒有寫入,當成 `Unproven`。
+- 終端機 Agent 的回答、送訊息、停止(`terminal_agent.rs`、`terminal_prompt.rs`、`orca/prompts.rs`,#452)的規則:
+  - 判讀畫面與決定按鍵只用 herdr 那一份(`screen_prompt`、`screen_answer`、`claude_composer`、`agent_stop`),這裡只加送鍵前後的確認。選項編號一律從當下的畫面讀。
+  - 判讀用的訂閱只用 `View`,而且只在 `blocked` 時存在。動作也先用 `View` 走一遍,確定要送鍵才改用 `Control`,並從頭再判斷一次。
+  - 數字與 Enter 分開送:Codex 0.178 按數字只移動游標,0.173 按數字就送出,連著送的 Enter 會核准下一個請求。游標已在那一項時只按 Enter。
+  - 選單消失或換成別的,連續兩次讀到才算回答成功;其餘是 `Unproven`,不補按鍵。
+  - 請求的 `key` 每次出現都不同,`revision` 由畫面內容算出:同樣的核准再問一次是新的請求。
+  - 送訊息只在 `claude_composer` 讀得出、而且是空的輸入框時打字,看到輸入框裡只有這則訊息才按 Enter。`!` 開頭與控制字元不打(會變成 shell 指令或按鍵)。
+  - 同一個終端機的動作經 `Turns` 一個接一個做;主機回答時監看不判讀。
+- 終端機 Agent 的對話(`orca/terminal_conversation.rs`、`orca/native_messages.rs`,#453)的規則:
+  - 用 `nativeChat.*`,不用 `agent.read`(最多 50 則、每段 1200 字、沒有游標與工具內容),也不退回它。已對真的 Orca 1.4.319 測過 Claude Code 與 Codex;repo 裡沒有錄製檔。
+  - 對應只在 `Chats::set_tabs`:分頁的 `agentStatus` 要 `paneKey` 與 `orcaSessionId` 都和清單相符,而且兩邊都只有一列用這個識別碼;其他情形一律不宣告 `read`。`READABLE_AGENTS` 是 Orca 讀得了的 Agent。
+  - 每次讀、重讀與開始訂閱前都重做一次對應(`locate`),不用快取的識別碼。清單只在這次沒問到時沿用上次的對應。
+  - Orca 沒有對應的能力旗標。每條連線先以不存在的訂閱呼叫一次 `nativeChat.unsubscribe`(沒有副作用),回 `method_not_found` 或 `forbidden` 就整條連線不宣告 `read`;之後讀取被這樣拒絕也一樣。
+  - `transcriptPath` 只在用識別碼回 `notFound` 時才帶,而且只帶 Orca 這次給的值。app 給的值只有翻頁位置(解析成整數)會傳給 Orca。
+  - 訂閱一定帶自己的 `subscriptionId`:不帶時取消訂閱會停掉這條連線的全部訂閱。
+- **實機驗證**:Orca 用獨立的 `HOME` 與 `ORCA_USER_DATA_PATH`,`orca serve --bind 127.0.0.1 --port <空的埠>`,連結用 `orca pair --mobile --address 127.0.0.1`。
+
+## 協定訊息的特性(`message_traits`,raychiutw/purrdr.host#444)
+
+- 每種 app 訊息的特性只在 `MessageTraits::of` 宣告,漏掉訊息或任何一項都編譯不過;`connection.rs` 不另外列訊息清單判斷。寫入類只看 schema 的 `x-write`。
+- `WithoutHerdr`:`Unavailable` 是 herdr 連不上或跑不起來時會回 `herdr_unavailable`;其他(用不到 herdr、自己降級、回別的錯誤碼、沒有回應)都是 `Handled`。宣告 `Handled` 卻回 `herdr_unavailable` 時,debug 版會失敗。
+- `WriteAudit::RefusedOnly`:收到時只記被唯讀拒絕的,允許的由處理端記。
+- `message_traits/baseline.json` 是集中宣告前錄下的特性。新訊息不必加;刻意改變既有訊息的特性時才一起改。
+
+## 回答 Agent 請求(`agent_answers`,raychiutw/purrdr.host#445)
+
+- hook、畫面判讀、Codex daemon、Antigravity 送鍵要走哪一種,只在 `AgentAnswers` 依請求的 `Content` 決定;`connection.rs` 只把訊息交給 `permission`／`question` 並把結果轉成協定訊息,不看 Agent 種類或請求來源。
+- `typing_pane` 回主機要送鍵的 Pane,呼叫端在執行回答之前先排隊鎖住它。
+- 沒有證明就不能回採用:`PermissionAnswered.outcome` 是 `None` 代表只交給 Agent、沒有確認;`Unconfirmed` 與 `TimedOut` 是送了但無法證明。
+- 唯讀裝置由 `connection.rs` 依 `x-write` 在進來之前擋掉,這個 module 不再判斷。
