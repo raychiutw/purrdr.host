@@ -67,7 +67,7 @@ cargo run -p protocol-codegen        # 改了 protocol/host-service.schema.json 
 - 送訊息與停止(`orca/actions.rs`,#450)的規則:
   - 送訊息一律帶 `delivery: "queue-if-active"`。不帶時 Orca 預設插進正在進行的那一輪。
   - 摘要帶 `awaitsAnswer` 時不送:Orca 會把下一則訊息當成那個提問的答案。
-  - 只有 Orca 明確拒絕(`ok:false`,或四種參數與權限錯誤)和確定沒寫上連線的(`CallFailure::NotSent`)才回 `Err`;其餘錯誤、逾時、斷線都回 `Unproven`。`agent_session_operation_unknown` 是 Orca 自己也不確定,不算拒絕。
+  - 只有 Orca 明確拒絕(`ok:false`,或四種參數與權限錯誤)和確定沒寫上連線的(`CallFailure::NotSent`)才回 `Err`;其餘錯誤、逾時、斷線都回 `Unproven`。`agent_session_operation_unknown` 是 Orca 自己也不確定,不算拒絕;例外是 `details.reason` 為 `rewindUnconfirmed`:Orca 在寫入前就擋下,確定沒有送出,算拒絕。
   - `clientOperationId` 由請求鍵算出,Orca 以它去重;內容指紋的格式以 `tests/orca_actions.rs` 裡用 Orca 原始碼算出的值守門。
 - 回答核准與提問(`orca/requests.rs`、`orca/answers.rs`,#451)的規則:
   - 等待中的請求只從 `agentSession.currentRequests` 讀:內容完整,不受手機範圍的 256／512 bytes 摘錄影響,子 Agent 的也在裡面。訂閱與歷史裡的項目可能是縮短的,不拿來給人核准。
