@@ -1,3 +1,5 @@
+use serde_json::json;
+
 use super::*;
 
 fn recorded(line: &str) -> Value {
@@ -46,12 +48,15 @@ fn the_recorded_snapshot_is_parsed_into_workspaces_tabs_panes_and_agents() {
             value: text("00000000-0000-0000-0000-000000000002"),
         }),
         viewport_rows: None,
+        state_change_seq: Some(701),
+        completion_seq: None,
     };
     assert_eq!(snapshot.agents[1], agent);
     assert_eq!(
         snapshot.panes[1],
         HerdrPane {
             viewport_rows: Some(32),
+            state_change_seq: None,
             ..agent
         }
     );
@@ -168,9 +173,6 @@ fn a_result_without_the_expected_lists_is_an_empty_snapshot() {
     ] {
         let snapshot = HerdrSnapshot::parse(&result);
         assert_eq!(snapshot, HerdrSnapshot::default(), "{result}");
-        let mut raw = result.clone();
-        snapshot.write_sessions(&snapshot, &mut raw);
-        assert_eq!(raw, result);
     }
 }
 
@@ -185,42 +187,4 @@ fn only_a_complete_session_is_reported_to_the_app() {
         let snapshot = HerdrSnapshot::parse(&json!({"snapshot": {"agents": [{"agent_session": session}]}}));
         assert_eq!(snapshot.agents[0].complete_session().is_some(), missing.is_none(), "缺 {missing:?}");
     }
-}
-
-#[test]
-fn corrected_sessions_are_written_back_to_the_raw_snapshot() {
-    let mut raw = json!({"snapshot": {
-        "agents": [
-            {"pane_id": "w1:p1", "agent_session": {"kind": "id", "value": "old"}, "later": 1},
-            {"pane_id": "w1:p2", "agent_session": {"kind": "id", "value": "gone"}},
-            {"pane_id": "w1:p3", "agent_session": {"value": "kept"}},
-        ],
-        "panes": [{"pane_id": "w1:p1"}],
-    }});
-    let reported = HerdrSnapshot::parse(&raw);
-    let mut corrected = reported.clone();
-    let session = HerdrSession {
-        source: text("purrdr:test"),
-        agent: text("claude"),
-        kind: text("id"),
-        value: text("new"),
-    };
-    corrected.agents[0].session = Some(session.clone());
-    corrected.agents[1].session = None;
-    corrected.panes[0].session = Some(session);
-
-    corrected.write_sessions(&reported, &mut raw);
-
-    let new = json!({"source": "purrdr:test", "agent": "claude", "kind": "id", "value": "new"});
-    assert_eq!(
-        raw,
-        json!({"snapshot": {
-            "agents": [
-                {"pane_id": "w1:p1", "agent_session": new, "later": 1},
-                {"pane_id": "w1:p2"},
-                {"pane_id": "w1:p3", "agent_session": {"value": "kept"}},
-            ],
-            "panes": [{"pane_id": "w1:p1", "agent_session": new}],
-        }})
-    );
 }

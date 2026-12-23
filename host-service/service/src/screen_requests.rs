@@ -217,13 +217,13 @@ impl ScreenRequests {
     async fn blocked_agent(&self, pane_id: &str) -> Option<BlockedAgent> {
         // 由 herdr 事件觸發:事件之前開始的讀取還看不到 blocked。
         let snapshot = self.state.snapshot().await.ok()?;
-        let agent = snapshot["snapshot"]["agents"].as_array()?.iter().find(|agent| agent["pane_id"] == pane_id)?;
-        if serde_json::from_value::<AgentStatus>(agent["agent_status"].clone()).ok() != Some(AgentStatus::Blocked) {
+        let agent = snapshot.agent(pane_id)?;
+        if agent.agent_status != Some(AgentStatus::Blocked) {
             return None;
         }
         Some(BlockedAgent {
-            agent: agent["agent"].as_str().and_then(AgentKind::from_herdr),
-            session: agent["agent_session"]["value"].as_str().unwrap_or_default().to_owned(),
+            agent: agent.agent.as_deref().and_then(AgentKind::from_herdr),
+            session: agent.session_id().unwrap_or_default().to_owned(),
         })
     }
 

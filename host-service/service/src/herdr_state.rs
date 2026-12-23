@@ -53,16 +53,9 @@ impl CodexLookup {
     }
 }
 
-type SharedRead = Shared<BoxFuture<'static, Result<SnapshotRead, HerdrFailure>>>;
+type SharedRead = Shared<BoxFuture<'static, Result<Arc<HerdrSnapshot>, HerdrFailure>>>;
 
-/// 同一次讀取的兩種形式;session 的更正兩邊都有。
-#[derive(Clone)]
-struct SnapshotRead {
-    typed: Arc<HerdrSnapshot>,
-    raw: Arc<Value>,
-}
-
-/// 最多一個進行中、一個待跑的讀取(見 [`HerdrState::typed_snapshot`])。
+/// 最多一個進行中、一個待跑的讀取(見 [`HerdrState::snapshot`])。
 #[derive(Default)]
 struct Reads {
     /// 已經向 herdr 要了,不再讓人加入。
@@ -153,16 +146,7 @@ impl HerdrState {
     ///
     /// 已經開始的讀取不讓後到者加入;後到者共用下一次,它等進行中的讀取結束才開始。所以最多一個進行中、一個待跑,
     /// 大量同時的請求只多讀一次。
-    pub(crate) async fn typed_snapshot(&self) -> Result<Arc<HerdrSnapshot>, HerdrFailure> {
-        self.read().await.map(|read| read.typed)
-    }
-
-    /// [`HerdrState::typed_snapshot`] 的原始 JSON。
-    pub(crate) async fn snapshot(&self) -> Result<Value, HerdrFailure> {
-        self.read().await.map(|read| (*read.raw).clone())
-    }
-
-    async fn read(&self) -> Result<SnapshotRead, HerdrFailure> {
+    pub(crate) async fn snapshot(&self) -> Result<Arc<HerdrSnapshot>, HerdrFailure> {
         let read = {
             let mut reads = self.reading.lock().unwrap();
             reads.pending.get_or_insert_with(|| self.new_read()).clone()
@@ -199,9 +183,7 @@ impl HerdrState {
             }
             // 序號越大越晚向 herdr 要。
             let generation = generations.fetch_add(1, Ordering::Relaxed) + 1;
-            let mut raw = herdr.request(SNAPSHOT_METHOD, json!({})).await?;
-            let reported = HerdrSnapshot::parse(&raw);
-            let mut snapshot = reported.clone();
+            let mut snapshot = HerdrSnapshot::parse(&herdr.request(SNAPSHOT_METHOD, json!({})).await?);
             if let Some(codex) = codex {
                 codex.correct(&mut snapshot).await;
             }
@@ -209,11 +191,7 @@ impl HerdrState {
                 claude.correct(&herdr, &mut snapshot, generation).await;
             }
             observations.retain(&snapshot);
-            snapshot.write_sessions(&reported, &mut raw);
-            Ok(SnapshotRead {
-                typed: Arc::new(snapshot),
-                raw: Arc::new(raw),
-            })
+            Ok(Arc::new(snapshot))
         }
         .boxed()
         .shared()
@@ -250,8 +228,8 @@ impl HerdrState {
             if let Some((subscription, subscribed_panes)) = self.subscribe_to_panes().await {
                 delay = options.reconnect_initial;
                 let mut panes_changed = false;
-                // 對帳用的 snapshot 在訂閱成功之後才向 herdr 要(typed_snapshot() 保證):之前的轉換在 snapshot 裡、之後的在訂閱裡,不會漏掉。
-                let reconciliation = self.typed_snapshot().await.ok().map(|snapshot| {
+                // 對帳用的 snapshot 在訂閱成功之後才向 herdr 要(snapshot() 保證):之前的轉換在 snapshot 裡、之後的在訂閱裡,不會漏掉。
+                let reconciliation = self.snapshot().await.ok().map(|snapshot| {
                     // 讀 snapshot 到訂閱之間新開或關掉的 pane:訂閱沒涵蓋，重新訂閱。
                     panes_changed = snapshot_panes(&snapshot) != subscribed_panes;
                     let current = snapshot_statuses(&snapshot);
@@ -299,7 +277,7 @@ impl HerdrState {
                         }
                         _ = checks.tick() => {
                             // herdr 不一定為每個新 pane 發事件(例如新 workspace 的第一個 pane):定時比對一次。
-                            if let Ok(snapshot) = self.typed_snapshot().await {
+                            if let Ok(snapshot) = self.snapshot().await {
                                 if snapshot_panes(&snapshot) != subscribed_panes {
                                     panes_changed = true;
                                     pending.get_or_insert_with(|| signal.begin(RootKind::Event));
@@ -336,7 +314,7 @@ impl HerdrState {
     /// 讀 snapshot 的 pane,訂閱每個 pane 的狀態變化，加上不必指定 pane 的 `pane.created`／`pane.closed`。
     async fn subscribe_to_panes(&self) -> Option<(HerdrSubscription, BTreeSet<String>)> {
         // 訂閱後的對帳會比對 pane,不一致就重新訂閱。
-        let snapshot = self.typed_snapshot().await.ok()?;
+        let snapshot = self.snapshot().await.ok()?;
         let panes = snapshot_panes(&snapshot);
         let subscriptions: Vec<Value> = [json!({"type": "pane.created"}), json!({"type": "pane.closed"})]
             .into_iter()

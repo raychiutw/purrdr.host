@@ -28,7 +28,7 @@ use crate::model_display;
 use crate::pane_terminal;
 use crate::protocol::{AgentControlValue, AgentControls, AgentControlsResult, AgentControlsState, AgentStatus, AgentSwitchControl, ErrorCode, ServerMessage};
 use crate::switch_observations::{Current, Observed};
-use crate::transcript::{self, AgentSessionInfo, TranscriptEnvironment};
+use crate::transcript::{self, TranscriptEnvironment};
 
 /// effort 由低到高(沒有模型目錄可查時的預設,Claude Code、Antigravity 共用)。
 pub(crate) const DEFAULT_EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -729,23 +729,15 @@ pub(crate) async fn gather(
         Ok(snapshot) => snapshot,
         Err(failure) => return Err(Box::new(herdr_error(request_id.to_owned(), SNAPSHOT_METHOD, failure))),
     };
-    let Some(entry) = snapshot["snapshot"]["agents"]
-        .as_array()
-        .and_then(|agents| agents.iter().find(|agent| agent["pane_id"] == pane_id))
-    else {
+    let Some(entry) = snapshot.agent(pane_id) else {
         return Err(Box::new(error(Some(request_id.to_owned()), ErrorCode::HerdrError, "pane has no agent")));
     };
-    let name = entry["agent"].as_str().unwrap_or_default().to_owned();
-    let status = serde_json::from_value(entry["agent_status"].clone()).unwrap_or(AgentStatus::Unknown);
+    let name = entry.agent.clone().unwrap_or_default();
+    let status = entry.agent_status.unwrap_or(AgentStatus::Unknown);
     let kind = AgentKind::from_herdr(&name);
-    let session = entry["agent_session"]["value"].as_str().map(|value| AgentSessionInfo {
-        agent: name.clone(),
-        cwd: entry["cwd"].as_str().unwrap_or_default().to_owned(),
-        kind: entry["agent_session"]["kind"].as_str().unwrap_or("id").to_owned(),
-        value: value.to_owned(),
-    });
+    let session = entry.session_id().map(str::to_owned);
 
-    let (transcript, version, transcript_path) = match (kind, session.clone()) {
+    let (transcript, version, transcript_path) = match (kind, entry.session_info_assuming_id()) {
         (Some(kind), Some(session)) => {
             let environment = environment.clone();
             blocking(move || {
@@ -776,8 +768,8 @@ pub(crate) async fn gather(
     };
 
     let status_file = match (kind, &session, &environment.home) {
-        (Some(AgentKind::Antigravity), Some(session), Some(home)) if crate::claude_usage::is_valid_session_id(&session.value) => {
-            let path = home.join(crate::antigravity_usage::SESSIONS_DIRECTORY).join(format!("{}.json", session.value));
+        (Some(AgentKind::Antigravity), Some(session), Some(home)) if crate::claude_usage::is_valid_session_id(session) => {
+            let path = home.join(crate::antigravity_usage::SESSIONS_DIRECTORY).join(format!("{session}.json"));
             blocking(move || crate::claude_usage::read_json_file(&path))
                 .await
                 .and_then(|file| parse_status_file(&file, now_seconds(), crate::antigravity_usage::SESSION_RETENTION.as_secs()))
@@ -805,7 +797,6 @@ pub(crate) async fn gather(
         None
     };
 
-    let session = session.map(|session| session.value);
     let observed = if kind == Some(AgentKind::Claude) {
         let (observations, pane_id, session) = (state.switch_observations().clone(), pane_id.to_owned(), session.clone());
         let (path, screen) = (transcript_path.clone(), screen.clone());

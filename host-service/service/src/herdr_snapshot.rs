@@ -1,8 +1,9 @@
 //! herdr `session.snapshot` 的結果解析成有型別的資料:缺少或格式不對的欄位一律是 `None`,項目不會因此消失。
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::protocol::{AgentSession, AgentStatus};
+use crate::transcript::AgentSessionInfo;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct HerdrSnapshot {
@@ -42,6 +43,8 @@ pub(crate) struct HerdrPane {
     pub terminal_title_stripped: Option<String>,
     pub session: Option<HerdrSession>,
     pub viewport_rows: Option<u64>,
+    pub state_change_seq: Option<u64>,
+    pub completion_seq: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -114,28 +117,13 @@ impl HerdrSnapshot {
         self.agent(pane_id).or_else(|| find(&self.panes, pane_id))
     }
 
-    pub(crate) fn has_working_agent(&self) -> bool {
-        self.agents.iter().any(|agent| agent.agent_status == Some(AgentStatus::Working))
+    /// 這個 pane 目前的 Agent session id;pane 上沒有 Agent 或沒有回報 session 時 None。
+    pub(crate) fn session_id(&self, pane_id: &str) -> Option<&str> {
+        self.agent(pane_id)?.session_id()
     }
 
-    /// 把和 `reported`(`raw` 更正前的解析結果)不同的 session 寫回 `raw`。
-    pub(crate) fn write_sessions(&self, reported: &HerdrSnapshot, raw: &mut Value) {
-        for (key, corrected, reported) in [("agents", &self.agents, &reported.agents), ("panes", &self.panes, &reported.panes)] {
-            let entries = raw.get_mut("snapshot").and_then(|snapshot| snapshot.get_mut(key)?.as_array_mut());
-            for ((corrected, reported), entry) in corrected.iter().zip(reported).zip(entries.into_iter().flatten()) {
-                if corrected.session == reported.session {
-                    continue;
-                }
-                match &corrected.session {
-                    Some(session) => {
-                        entry["agent_session"] = json!({"source": session.source, "agent": session.agent, "kind": session.kind, "value": session.value});
-                    }
-                    None => {
-                        entry.as_object_mut().map(|entry| entry.remove("agent_session"));
-                    }
-                }
-            }
-        }
+    pub(crate) fn has_working_agent(&self) -> bool {
+        self.agents.iter().any(|agent| agent.agent_status == Some(AgentStatus::Working))
     }
 }
 
@@ -155,11 +143,34 @@ impl HerdrPane {
             terminal_title_stripped: text(&entry["terminal_title_stripped"]),
             session: entry["agent_session"].is_object().then(|| HerdrSession::parse(&entry["agent_session"])),
             viewport_rows: entry["scroll"]["viewport_rows"].as_u64(),
+            state_change_seq: entry["state_change_seq"].as_u64(),
+            completion_seq: entry["completion_seq"].as_u64(),
         }
     }
 
     pub(crate) fn session_id(&self) -> Option<&str> {
         self.session.as_ref()?.value.as_deref()
+    }
+
+    /// 定位對話紀錄用的資訊;沒有 Agent 名稱,或 session 缺 `kind`、`value` 就沒有。
+    pub(crate) fn session_info(&self) -> Option<AgentSessionInfo> {
+        let kind = self.session.as_ref()?.kind.clone()?;
+        self.session_info_of_kind(kind)
+    }
+
+    /// 同 [`HerdrPane::session_info`],但缺 `kind` 時當成 `id`。
+    pub(crate) fn session_info_assuming_id(&self) -> Option<AgentSessionInfo> {
+        let kind = self.session.as_ref()?.kind.clone().unwrap_or_else(|| "id".to_owned());
+        self.session_info_of_kind(kind)
+    }
+
+    fn session_info_of_kind(&self, kind: String) -> Option<AgentSessionInfo> {
+        Some(AgentSessionInfo {
+            agent: self.agent.clone()?,
+            cwd: self.cwd.clone().unwrap_or_default(),
+            kind,
+            value: self.session_id()?.to_owned(),
+        })
     }
 
     /// 四個欄位都有的 session;缺任何一個就沒有。

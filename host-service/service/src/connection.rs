@@ -9,8 +9,6 @@ use std::time::{Duration, SystemTime};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use futures_util::{SinkExt, StreamExt};
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
@@ -63,17 +61,16 @@ use crate::pane_screen;
 use crate::pane_terminal::{self, PaneTerminal};
 use crate::plan_usage::{self, PlanUsage};
 use crate::protocol::{
-    Agent, AgentPrompt, AgentPromptResult, AgentSession, AgentStatus, AgentsListResult, ClientMessage, DeviceRevokeSelfResult, DevicesListResult,
-    DevicesRevokeResult, DirectoryEntry, DirectoryList, DirectoryListResult, ErrorCode, EventsEnded, EventsSubscribe, EventsSubscribeResult,
-    EventsUnsubscribeResult, FileRead, FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart,
-    FileUploadStartResult, FolderUploadChunk, FolderUploadChunkResult, FolderUploadEncoding, FolderUploadStart, FolderUploadStartResult, GitDiff,
-    GitDiffResult, GitStatus, GitStatusResult, HerdrReadiness, HerdrServer, HerdrSetupResult, HerdrSetupStatusResult, PROTOCOL_VERSION, PairedDevice,
-    PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult, PaneTerminalOpen, PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk,
-    PaneTerminalReplayEnd, PermissionAnswer, PermissionAnswerOutcome, PermissionAnswerResult, PushTestResult, QuestionActualAnswer, QuestionAnswer,
-    QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder,
-    QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, ShellAttach, ShellAttachResult, ShellCloseResult, ShellClosed,
-    ShellDetached, ShellInfo, ShellInputModes, ShellListResult, ShellOpen, ShellOpenResult, ShellOutput, SubscribedEvent, Tab, TerminalScrollDirection,
-    TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
+    Agent, AgentPrompt, AgentPromptResult, AgentStatus, AgentsListResult, ClientMessage, DeviceRevokeSelfResult, DevicesListResult, DevicesRevokeResult,
+    DirectoryEntry, DirectoryList, DirectoryListResult, ErrorCode, EventsEnded, EventsSubscribe, EventsSubscribeResult, EventsUnsubscribeResult, FileRead,
+    FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart, FileUploadStartResult, FolderUploadChunk,
+    FolderUploadChunkResult, FolderUploadEncoding, FolderUploadStart, FolderUploadStartResult, GitDiff, GitDiffResult, GitStatus, GitStatusResult,
+    HerdrReadiness, HerdrServer, HerdrSetupResult, HerdrSetupStatusResult, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText,
+    PaneSendTextResult, PaneTerminalOpen, PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk, PaneTerminalReplayEnd, PermissionAnswer,
+    PermissionAnswerOutcome, PermissionAnswerResult, PushTestResult, QuestionActualAnswer, QuestionAnswer, QuestionAnswerResult, QuestionOutcome, QueueAdd,
+    QueueAddResult, QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted, ServerMessage, SessionsList,
+    SessionsListResult, ShellAttach, ShellAttachResult, ShellCloseResult, ShellClosed, ShellDetached, ShellInfo, ShellInputModes, ShellListResult, ShellOpen,
+    ShellOpenResult, ShellOutput, SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
 };
 use crate::protocol::{AgentRequestOutcome, Layout, LayoutPane, LayoutRect, LayoutSplit, Pane, ShellActivity as ShellActivityState};
 use crate::push_plugin::{PushFailure, PushPlugin, PushState};
@@ -2076,11 +2073,10 @@ impl SharedHandlers {
 
     /// git.status／git.diff 只讀 herdr 目前回報的 Agent 工作目錄。Err 是要回的錯誤。
     async fn reported_working_directory(&self, request_id: &str, cwd: &str) -> Result<PathBuf, Box<ServerMessage>> {
-        let result = match self.agent_state.snapshot().await {
-            Ok(result) => result,
+        let snapshot = match self.agent_state.snapshot().await {
+            Ok(snapshot) => snapshot,
             Err(failure) => return Err(Box::new(herdr_error(request_id.to_owned(), SNAPSHOT_METHOD, failure))),
         };
-        let snapshot = serde_json::from_value::<SnapshotResult>(result).unwrap_or_default().snapshot;
         if snapshot.agents.iter().any(|agent| agent.cwd.as_deref() == Some(cwd)) {
             Ok(PathBuf::from(cwd))
         } else {
@@ -2198,10 +2194,7 @@ impl SharedHandlers {
             _ => return,
         }
         // 送出後的序號基準:等待期間序號前進，代表 Agent 在我們開始等之前(或之間)已經工作過又回到 idle／done。
-        let baseline = [
-            ("state_change_seq", agent["state_change_seq"].as_u64()),
-            ("completion_seq", agent["completion_seq"].as_u64()),
-        ];
+        let baseline = [agent["state_change_seq"].as_u64(), agent["completion_seq"].as_u64()];
         reply.submit_confirmed = Some(false);
         match self.wait_for_reaction(pane_id, CONFIRM_WAIT).await {
             Ok(true) => {
@@ -2215,19 +2208,18 @@ impl SharedHandlers {
         let Ok(snapshot) = self.agent_state.snapshot().await else {
             return;
         };
-        let current = snapshot["snapshot"]["agents"]
-            .as_array()
-            .and_then(|agents| agents.iter().find(|agent| agent["pane_id"] == pane_id));
-        let status = current.and_then(|agent| agent["agent_status"].as_str());
-        let session_matches = expected_session.is_none_or(|expected| pane_guard::session_of(&snapshot, pane_id).as_deref() == Some(expected));
-        if !matches!(status, Some("idle" | "done")) || !session_matches {
+        let current = snapshot.agent(pane_id);
+        let status = current.and_then(|agent| agent.agent_status);
+        let session_matches = expected_session.is_none_or(|expected| snapshot.session_id(pane_id) == Some(expected));
+        if !matches!(status, Some(AgentStatus::Idle | AgentStatus::Done)) || !session_matches {
             return;
         }
         // 序號已變動:Agent 曾經工作過，prompt 已被收下，不補 Enter(避免打進新輸入或確認對話框)。沒有序號欄位時維持保守行為。
         let advanced = current.is_some_and(|agent| {
             baseline
-                .iter()
-                .any(|(key, before)| before.is_some_and(|before| agent[*key].as_u64().is_some_and(|now| now != before)))
+                .into_iter()
+                .zip([agent.state_change_seq, agent.completion_seq])
+                .any(|(before, now)| before.is_some() && now.is_some() && before != now)
         });
         if advanced {
             reply.submit_confirmed = Some(true);
@@ -2368,10 +2360,9 @@ impl ClientConnection {
 
     /// 主機取檔的規則:herdr snapshot 目前回報的工作目錄、這條連線定位過的對話紀錄與主機服務的環境。
     async fn file_access_rules(&self) -> Result<FileAccessRules, HerdrFailure> {
-        let result = self.agent_state.snapshot().await?;
-        let snapshot = serde_json::from_value::<SnapshotResult>(result).unwrap_or_default().snapshot;
+        let snapshot = self.agent_state.snapshot().await?;
         Ok(FileAccessRules {
-            working_directories: snapshot.agents.into_iter().filter_map(|agent| agent.cwd).map(PathBuf::from).collect(),
+            working_directories: snapshot.agents.iter().filter_map(|agent| agent.cwd.as_ref()).map(PathBuf::from).collect(),
             home: self.files.home.clone(),
             temporary_directories: self.files.temporary_directory.iter().cloned().collect(),
             transcripts: self.transcripts.located_paths(),
@@ -2521,26 +2512,25 @@ impl SharedHandlers {
 
     /// 這個 pane 的 agent 的專案資料夾與(Claude 才有的)對話紀錄;pane 不在 snapshot 或讀不到 snapshot 時什麼都沒有。
     async fn slash_context(&self, pane_id: &str) -> crate::slash_list::Context {
-        let Ok(result) = self.agent_state.snapshot().await else {
+        let Ok(snapshot) = self.agent_state.snapshot().await else {
             return crate::slash_list::Context::default();
         };
-        let snapshot = serde_json::from_value::<SnapshotResult>(result).unwrap_or_default().snapshot;
-        let Some(agent) = snapshot.agents.into_iter().find(|agent| agent.pane_id == pane_id) else {
+        let Some(agent) = snapshot.agents.iter().find(|agent| agent.pane_id.as_deref().unwrap_or_default() == pane_id) else {
             return crate::slash_list::Context::default();
         };
-        let cwd = agent.cwd.filter(|cwd| std::path::Path::new(cwd).is_absolute());
+        let cwd = agent.cwd.clone().filter(|cwd| std::path::Path::new(cwd).is_absolute());
         let kind = match agent.agent.as_deref().and_then(AgentKind::from_herdr) {
             Some(AgentKind::Codex) => crate::slash_list::Agent::Codex,
             Some(AgentKind::Antigravity) => crate::slash_list::Agent::Antigravity,
             _ => crate::slash_list::Agent::Claude,
         };
-        let transcript = match (&agent.agent, &agent.agent_session) {
+        let transcript = match (&agent.agent, agent.complete_session()) {
             (Some(name), Some(session)) if session.kind == "id" && AgentKind::from_herdr(name) == Some(AgentKind::Claude) => {
                 let info = AgentSessionInfo {
                     agent: name.clone(),
                     cwd: cwd.clone().unwrap_or_default(),
-                    kind: session.kind.clone(),
-                    value: session.value.clone(),
+                    kind: session.kind,
+                    value: session.value,
                 };
                 crate::transcript::locate(&self.transcript_environment, &info).ok()
             }
@@ -2820,15 +2810,13 @@ impl ClientConnection {
 
     /// 對話紀錄只能依 herdr 目前回報的 agent_session 定位(#59)。
     async fn transcript_locate(&mut self, request: TranscriptLocate) -> ServerMessage {
-        let result = match self.agent_state.snapshot().await {
-            Ok(result) => result,
+        let snapshot = match self.agent_state.snapshot().await {
+            Ok(snapshot) => snapshot,
             Err(failure) => return herdr_error(request.request_id, SNAPSHOT_METHOD, failure),
         };
-        let snapshot = serde_json::from_value::<SnapshotResult>(result).unwrap_or_default().snapshot;
         let reported = snapshot.agents.iter().find(|agent| {
             agent
-                .agent_session
-                .as_ref()
+                .complete_session()
                 .is_some_and(|session| session.kind == request.session.kind && session.value == request.session.value)
         });
         let Some(agent) = reported else {
@@ -3166,41 +3154,15 @@ impl SharedHandlers {
 
     /// 有沒有 working 的 Agent;herdr 連不上時當作沒有(同背景自動更新)。
     async fn agents_working(&self) -> bool {
-        self.agent_state.typed_snapshot().await.is_ok_and(|snapshot| snapshot.has_working_agent())
+        self.agent_state.snapshot().await.is_ok_and(|snapshot| snapshot.has_working_agent())
     }
 
     async fn agents_list(&self, request_id: String) -> ServerMessage {
-        match self.agent_state.typed_snapshot().await {
+        match self.agent_state.snapshot().await {
             Ok(snapshot) => ServerMessage::AgentsListResult(agents_list_result(request_id, &snapshot, self.agent_state.shell_activity())),
             Err(failure) => herdr_error(request_id, SNAPSHOT_METHOD, failure),
         }
     }
-}
-
-/// herdr `session.snapshot` 的結果裡用到的部分(herdr 的 snake_case 原樣)。
-/// 跟 app 端一樣寬鬆：欄位缺少或格式不對時用預設值，不讓整個列表失敗。
-#[derive(Deserialize, Default)]
-struct SnapshotResult {
-    #[serde(default, deserialize_with = "lenient_value")]
-    snapshot: ReportedSnapshot,
-}
-
-#[derive(Deserialize, Default)]
-struct ReportedSnapshot {
-    #[serde(default, deserialize_with = "lenient_list")]
-    agents: Vec<ReportedAgent>,
-}
-
-#[derive(Deserialize, Default)]
-struct ReportedAgent {
-    #[serde(default, deserialize_with = "lenient_value")]
-    pane_id: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    agent: Option<String>,
-    #[serde(default, deserialize_with = "lenient_value")]
-    cwd: Option<String>,
-    #[serde(default, deserialize_with = "lenient_value")]
-    agent_session: Option<AgentSession>,
 }
 
 impl From<HerdrRect> for LayoutRect {
@@ -3212,20 +3174,6 @@ impl From<HerdrRect> for LayoutRect {
             height: rect.height.unwrap_or_default(),
         }
     }
-}
-
-/// 格式不對的值當成沒有(預設值)。
-fn lenient_value<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(deserializer: D) -> Result<T, D::Error> {
-    Ok(serde_json::from_value(Value::deserialize(deserializer)?).unwrap_or_default())
-}
-
-/// 不是陣列當成空的;陣列裡格式不對的項目用預設值。
-fn lenient_list<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(deserializer: D) -> Result<Vec<T>, D::Error> {
-    let items = match Value::deserialize(deserializer)? {
-        Value::Array(items) => items,
-        _ => Vec::new(),
-    };
-    Ok(items.into_iter().map(|item| serde_json::from_value(item).unwrap_or_default()).collect())
 }
 
 fn agents_list_result(request_id: String, snapshot: &HerdrSnapshot, shell_activity: &ShellActivity) -> AgentsListResult {
@@ -3518,11 +3466,6 @@ fn folder_upload_error(request_id: String, failure: FolderUploadFailure) -> Serv
 }
 
 /// herdr 快照裡目前有 Pane 在跑的 session id(整台主機的 session 清單要排除)。
-fn running_session_ids(snapshot: &Value) -> std::collections::HashSet<String> {
-    snapshot["snapshot"]["agents"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|agent| agent["agent_session"]["value"].as_str().map(str::to_owned))
-        .collect()
+fn running_session_ids(snapshot: &HerdrSnapshot) -> std::collections::HashSet<String> {
+    snapshot.agents.iter().filter_map(|agent| agent.session_id().map(str::to_owned)).collect()
 }

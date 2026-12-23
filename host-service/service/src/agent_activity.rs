@@ -41,7 +41,7 @@ impl AgentActivity for HerdrAgentActivity {
         if self.setup_home.as_deref().is_some_and(SetupLock::held) {
             return true;
         }
-        match self.runtime.block_on(self.state.typed_snapshot()) {
+        match self.runtime.block_on(self.state.snapshot()) {
             Ok(snapshot) => snapshot.has_working_agent(),
             Err(_) => false,
         }

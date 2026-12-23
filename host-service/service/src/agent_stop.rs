@@ -210,14 +210,11 @@ pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, request: Age
         Ok(snapshot) => snapshot,
         Err(failure) => return herdr_error(request.request_id, SNAPSHOT_METHOD, failure),
     };
-    let Some(entry) = snapshot["snapshot"]["agents"]
-        .as_array()
-        .and_then(|agents| agents.iter().find(|agent| agent["pane_id"] == request.pane_id.as_str()))
-    else {
+    let Some(entry) = snapshot.agent(&request.pane_id) else {
         return error(Some(request.request_id), ErrorCode::HerdrError, "pane has no agent");
     };
-    let status = serde_json::from_value(entry["agent_status"].clone()).unwrap_or(AgentStatus::Unknown);
-    let report = match entry["agent"].as_str().and_then(AgentKind::from_herdr) {
+    let status = entry.agent_status.unwrap_or(AgentStatus::Unknown);
+    let report = match entry.agent.as_deref().and_then(AgentKind::from_herdr) {
         None => Report::without_counts(AgentStopOutcome::Unsupported),
         Some(agent) => {
             let mut pane = LivePane::new(herdr, &request.pane_id);

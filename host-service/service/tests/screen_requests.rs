@@ -937,3 +937,40 @@ async fn detection_does_not_use_a_read_started_before_the_event() {
         .await;
     next_of_type(&mut device, "agent_request.opened").await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_antigravity_question_without_a_session_kind_is_only_read_from_the_screen() {
+    let fixture = Fixture::start_agent(AGY_PERMISSION, "agy").await;
+    let transcript = fixture
+        .home
+        .path()
+        .join(format!(".gemini/antigravity-cli/brain/{SESSION}/.system_generated/logs/transcript.jsonl"));
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    let questions = json!([{"is_multi_select": false, "options": ["Tea", "Coffee"], "question": "Which drink?"}]).to_string();
+    std::fs::write(
+        &transcript,
+        json!({"step_index": 15, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-02T08:00:01Z",
+               "tool_calls": [{"name": "ask_question", "args": {"questions": questions}}]})
+        .to_string()
+            + "\n",
+    )
+    .unwrap();
+    let mut device = fixture.device().await;
+    let mut blocked = snapshot("agy", "blocked");
+    for agent in blocked["result"]["snapshot"]["agents"].as_array_mut().unwrap() {
+        if agent["pane_id"] == PANE {
+            agent["agent_session"].as_object_mut().unwrap().remove("kind").unwrap();
+        }
+    }
+    fixture.herdr.set_reply("session.snapshot", blocked);
+    fixture
+        .herdr
+        .push_event(json!({"event": "pane.agent_status_changed", "data": {"agent": "agy", "agent_status": "blocked", "pane_id": PANE, "workspace_id": "w1"}}));
+    fixture.pacing.release(Pause::Settle, 1);
+    fixture.pacing.release(Pause::AntigravityGrace, 1);
+
+    let opened = next_of_type(&mut device, "agent_request.opened").await;
+
+    assert_eq!(opened["agent_request"]["source"], "screen", "{opened}");
+    assert_eq!(opened["agent_request"]["session_id"], SESSION);
+}

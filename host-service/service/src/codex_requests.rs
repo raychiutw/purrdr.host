@@ -19,11 +19,12 @@ use crate::agent_kind::AgentKind;
 use crate::agent_requests::{AgentRequests, Content, Receipt, Resolution, Seed};
 use crate::claude_hook::input_digest;
 use crate::codex_live;
+use crate::herdr_snapshot::HerdrSnapshot;
 use crate::http::ServiceContext;
 use crate::protocol::{AgentRequestKind, AgentRequestOutcome, PermissionDecision, Question, QuestionAction, QuestionAnswer, QuestionContent, QuestionOption};
 use crate::question_confirmation::Confirmation;
 use crate::question_request::{AskedQuestion, Reply, complete_answers};
-use crate::transcript::{self, AgentSessionInfo};
+use crate::transcript;
 
 const COMMAND_APPROVAL: &str = "item/commandExecution/requestApproval";
 const FILE_APPROVAL: &str = "item/fileChange/requestApproval";
@@ -210,25 +211,19 @@ pub(crate) fn spawn(context: &ServiceContext) -> Option<JoinHandle<()>> {
 }
 
 /// herdr 裡找得到 rollout 的 Codex Pane。
-fn targets(environment: &transcript::TranscriptEnvironment, snapshot: &Value) -> HashSet<Target> {
-    let agents = snapshot["snapshot"]["agents"].as_array().map(Vec::as_slice).unwrap_or_default();
-    agents
+fn targets(environment: &transcript::TranscriptEnvironment, snapshot: &HerdrSnapshot) -> HashSet<Target> {
+    snapshot
+        .agents
         .iter()
         .filter_map(|agent| {
-            let name = agent["agent"].as_str()?;
-            if AgentKind::from_herdr(name) != Some(AgentKind::Codex) {
+            if AgentKind::from_herdr(agent.agent.as_deref()?) != Some(AgentKind::Codex) {
                 return None;
             }
-            let session = AgentSessionInfo {
-                agent: name.to_owned(),
-                cwd: agent["cwd"].as_str().unwrap_or_default().to_owned(),
-                kind: agent["agent_session"]["kind"].as_str()?.to_owned(),
-                value: agent["agent_session"]["value"].as_str()?.to_owned(),
-            };
+            let session = agent.session_info()?;
             let rollout = transcript::locate(environment, &session).ok()?;
             Some(Target {
                 thread_id: transcript::codex_thread_id(&rollout)?,
-                pane_id: agent["pane_id"].as_str()?.to_owned(),
+                pane_id: agent.pane_id.clone()?,
                 session_id: session.value,
                 rollout,
             })

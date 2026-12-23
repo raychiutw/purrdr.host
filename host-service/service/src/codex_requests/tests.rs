@@ -98,3 +98,42 @@ fn a_question_with_options_and_no_custom_answer_tells_the_app() {
     // 純文字題(沒有選項)不送,即使 isOther 為 false。
     assert_eq!(shown_allow_other(base(json!(false), json!([]))), None);
 }
+
+#[test]
+fn only_a_codex_agent_with_a_pane_and_a_session_kind_and_id_is_joined() {
+    let codex = tempfile::tempdir().unwrap();
+    let day = codex.path().join("sessions/2026/12/05");
+    std::fs::create_dir_all(&day).unwrap();
+    std::fs::write(
+        day.join("rollout-2026-12-05T00-00-00-s1.jsonl"),
+        json!({"type": "session_meta", "payload": {"id": "t1", "cwd": "/w"}}).to_string() + "\n",
+    )
+    .unwrap();
+    let environment = transcript::TranscriptEnvironment {
+        codex_home: Some(codex.path().to_owned()),
+        ..transcript::TranscriptEnvironment::default()
+    };
+    let complete =
+        json!({"pane_id": "w1:p1", "agent": "codex", "cwd": "/w", "agent_session": {"source": "herdr:codex", "agent": "codex", "kind": "id", "value": "s1"}});
+    for (missing, joined) in [
+        ("", true),
+        ("/cwd", true),
+        ("/agent_session/source", true),
+        ("/agent_session/agent", true),
+        ("/agent_session/kind", false),
+        ("/agent_session/value", false),
+        ("/agent", false),
+        ("/pane_id", false),
+    ] {
+        let mut agent = complete.clone();
+        if let Some((parent, key)) = missing.rsplit_once('/') {
+            agent.pointer_mut(parent).unwrap().as_object_mut().unwrap().remove(key).unwrap();
+        }
+        let snapshot = json!({"snapshot": {"agents": [agent]}});
+        assert_eq!(
+            targets(&environment, &HerdrSnapshot::parse(&snapshot)).len(),
+            usize::from(joined),
+            "缺 {missing}"
+        );
+    }
+}

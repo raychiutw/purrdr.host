@@ -59,6 +59,7 @@ mod fresh_snapshot;
 mod git_changes;
 mod heartbeat;
 mod herdr_cli;
+mod herdr_missing_fields;
 mod herdr_setup;
 mod herdr_socket_path;
 mod herdr_structure;

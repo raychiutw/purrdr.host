@@ -494,15 +494,15 @@ async fn push(
     is_shell_completion: bool,
     transcripts: Option<&TranscriptEnvironment>,
 ) {
-    let Ok(snapshot) = state.typed_snapshot().await else {
+    let Ok(snapshot) = state.snapshot().await else {
         return;
     };
-    let session = snapshot.agent(pane_id).and_then(|agent| agent.session_id()).map(str::to_owned);
+    let session = snapshot.session_id(pane_id).map(str::to_owned);
     let Some(workspace) = workspace_label(&snapshot, pane_id) else {
         return;
     };
     let tab = tab_name(&snapshot, pane_id);
-    let source = transcripts.and_then(|environment| agent_session_info(&snapshot, pane_id).map(|info| (environment.clone(), info)));
+    let source = transcripts.and_then(|environment| Some((environment.clone(), snapshot.agent(pane_id)?.session_info()?)));
     let (home, pane_id) = (home.to_owned(), pane_id.to_owned());
     let _ = tokio::task::spawn_blocking(move || {
         let mut preview_source = move || {
@@ -523,18 +523,6 @@ async fn push(
         );
     })
     .await;
-}
-
-/// pane 的 Agent 定位對話紀錄用的資訊(沒有 Agent 或 session 時 None)。
-fn agent_session_info(snapshot: &HerdrSnapshot, pane_id: &str) -> Option<AgentSessionInfo> {
-    let agent = snapshot.agent(pane_id)?;
-    let session = agent.session.clone()?;
-    Some(AgentSessionInfo {
-        agent: agent.agent.clone()?,
-        cwd: agent.cwd.clone().unwrap_or_default(),
-        kind: session.kind?,
-        value: session.value?,
-    })
 }
 
 /// Agent 對話紀錄裡最後一則訊息的文字;最後一則是使用者的(Agent 還沒回覆)或讀不到時 None。
