@@ -3,6 +3,7 @@
 //! app 端是 `support::relay_app`,中間是假 relay、假 herdr。用真實時間(真的 serve 帶心跳計時器與檔案 I/O)。
 
 use crate::support;
+use crate::support::{HANG_LIMIT, quiet_window};
 
 use std::time::Duration;
 
@@ -53,7 +54,7 @@ async fn setup() -> Env {
         },
     )
     .await;
-    let connection = tokio::time::timeout(Duration::from_secs(20), relay.wait_for_connection(1))
+    let connection = tokio::time::timeout(HANG_LIMIT, relay.wait_for_connection(1))
         .await
         .expect("主機服務讀到中繼配對金鑰並連線");
     Env {
@@ -66,9 +67,7 @@ async fn setup() -> Env {
 
 async fn from_host(connection: &FakeConnection, id: [u8; 16]) -> Vec<u8> {
     loop {
-        let (from, bytes) = tokio::time::timeout(Duration::from_secs(10), connection.app_receives())
-            .await
-            .expect("等主機回應逾時");
+        let (from, bytes) = tokio::time::timeout(HANG_LIMIT, connection.app_receives()).await.expect("等主機回應逾時");
         if from == id {
             return bytes;
         }
@@ -111,7 +110,7 @@ async fn next_message(env: &Env, id: [u8; 16], channel: &mut AppChannel, wait: D
 /// app 送一則協定訊息(序號 `seq`),等主機回覆。
 async fn ask(env: &Env, id: [u8; 16], channel: &mut AppChannel, seq: u64, message: Value) -> Value {
     env.connection.app_sends(id, &channel.sequenced(seq, &message.to_string())).await;
-    next_message(env, id, channel, Duration::from_secs(10)).await.expect("主機回覆").1
+    next_message(env, id, channel, HANG_LIMIT).await.expect("主機回覆").1
 }
 
 /// 已配對的手機連上、訂閱事件,然後 app 這一側的連線斷了;回到「等待接回」並已有一則事件在重送緩衝裡。
@@ -141,7 +140,7 @@ async fn detached_with_buffered_event(env: &Env, token: &str) -> u64 {
 /// 重連後主機在短時間內送來的全部有序號訊息。
 async fn drain(env: &Env, id: [u8; 16], channel: &mut AppChannel) -> Vec<Value> {
     let mut messages = Vec::new();
-    while let Some((_, message)) = next_message(env, id, channel, Duration::from_millis(1500)).await {
+    while let Some((_, message)) = next_message(env, id, channel, quiet_window(Duration::from_millis(1500))).await {
         messages.push(message);
     }
     messages
