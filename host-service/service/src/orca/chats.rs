@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::Value;
 
 use super::link::OrcaFeatures;
-use crate::agent_source::SourceSession;
+use crate::agent_source::{SourceRequest, SourceSession};
 use crate::protocol::{AgentCapability, AgentSession, AgentStatus};
 
 const BOT_GROUP_PREFIX: &str = "bot-group-";
@@ -26,6 +26,7 @@ pub(super) struct Chats {
     features: OrcaFeatures,
     rows: Vec<Row>,
     summaries: HashMap<String, Value>,
+    requests: HashMap<String, Vec<SourceRequest>>,
 }
 
 impl Chats {
@@ -34,6 +35,29 @@ impl Chats {
             features,
             rows: Vec::new(),
             summaries: HashMap::new(),
+            requests: HashMap::new(),
+        }
+    }
+
+    pub fn stop_answering(&mut self) {
+        self.features.answers = false;
+        self.requests.clear();
+    }
+
+    /// 在等人、又能在這裡回答的對話。
+    pub fn asking(&mut self) -> Vec<String> {
+        let blocked = |row: &&Row| status(self.summaries.get(&row.session_id)) == AgentStatus::Blocked;
+        let asking = self.rows.iter().filter(|_| self.features.answers).filter(blocked);
+        let asking: Vec<String> = asking.map(|row| row.session_id.clone()).collect();
+        self.requests.retain(|session_id, _| asking.contains(session_id));
+        asking
+    }
+
+    /// `None` 是這次沒讀到,留著先前讀到的。
+    pub fn set_requests(&mut self, session_id: String, requests: Option<Vec<SourceRequest>>) {
+        match requests {
+            Some(requests) => _ = self.requests.insert(session_id, requests),
+            None => _ = self.requests.entry(session_id).or_default(),
         }
     }
 
@@ -86,7 +110,10 @@ impl Chats {
     pub fn sessions(&self) -> Vec<SourceSession> {
         self.rows
             .iter()
-            .map(|row| row.session(self.summaries.get(&row.session_id), self.features))
+            .map(|row| {
+                let requests = self.requests.get(&row.session_id);
+                row.session(self.summaries.get(&row.session_id), requests, self.features)
+            })
             .collect()
     }
 }
@@ -108,7 +135,7 @@ impl Row {
         })
     }
 
-    fn capabilities(&self, features: OrcaFeatures) -> Vec<AgentCapability> {
+    fn capabilities(&self, requests: Option<&Vec<SourceRequest>>, features: OrcaFeatures) -> Vec<AgentCapability> {
         let mut capabilities = vec![AgentCapability::Read];
         if features.sends && !self.session_id.starts_with(BOT_GROUP_PREFIX) {
             capabilities.push(AgentCapability::Send);
@@ -116,10 +143,13 @@ impl Row {
         if features.stops {
             capabilities.push(AgentCapability::Stop);
         }
+        if features.answers && requests.is_none_or(|requests| !requests.is_empty()) {
+            capabilities.push(AgentCapability::Answer);
+        }
         capabilities
     }
 
-    fn session(&self, summary: Option<&Value>, features: OrcaFeatures) -> SourceSession {
+    fn session(&self, summary: Option<&Value>, requests: Option<&Vec<SourceRequest>>, features: OrcaFeatures) -> SourceSession {
         let launched_in = summary.and_then(|summary| summary["launchDirectory"].as_str()).map(str::to_owned);
         SourceSession {
             key: self.key.clone(),
@@ -134,8 +164,8 @@ impl Row {
                 kind: "id".to_owned(),
                 value: self.session_id.clone(),
             }),
-            capabilities: self.capabilities(features),
-            requests: Vec::new(),
+            capabilities: self.capabilities(requests, features),
+            requests: requests.cloned().unwrap_or_default(),
         }
     }
 }

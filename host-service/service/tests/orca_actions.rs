@@ -8,19 +8,19 @@ use purrdr_host_service::protocol::AgentCapability;
 use purrdr_host_service::service_log::ServiceLog;
 use serde_json::{Value, json};
 
-use crate::support::fake_orca::{Answer, FakeOrca};
+use crate::support::fake_orca::{Answer, FakeOrca, recorded_request};
 use crate::support::{TestClient, TestHostService, start_service_paired_with_orca, unique_socket};
 
 const CHAT: &str = "orca:chat-a";
-const SESSION: &str = "session-a";
+pub(crate) const SESSION: &str = "session-a";
 
-async fn orca_with_a_chat() -> FakeOrca {
+pub(crate) async fn orca_with_a_chat() -> FakeOrca {
     let orca = FakeOrca::start().await;
     orca.open_chat("chat-a", SESSION);
     orca
 }
 
-async fn app(orca: &FakeOrca) -> (TestHostService, TestClient) {
+pub(crate) async fn app(orca: &FakeOrca) -> (TestHostService, TestClient) {
     let service = start_service_paired_with_orca(unique_socket(), orca, None, None).await;
     let mut client = TestClient::connect(&service).await;
     let hello = json!({"type": "hello", "request_id": "hello", "protocol_version": 1, "app_version": "0.63.0",
@@ -30,7 +30,7 @@ async fn app(orca: &FakeOrca) -> (TestHostService, TestClient) {
     (service, client)
 }
 
-async fn agent_until(client: &mut TestClient, condition: impl Fn(&Value) -> bool) -> Value {
+pub(crate) async fn agent_until(client: &mut TestClient, condition: impl Fn(&Value) -> bool) -> Value {
     let mut agent = Value::Null;
     for _ in 0..1000 {
         let list = client.request(json!({"type": "agents.list", "request_id": "list"})).await;
@@ -44,7 +44,7 @@ async fn agent_until(client: &mut TestClient, condition: impl Fn(&Value) -> bool
     panic!("對話沒有變成預期的樣子:{agent}");
 }
 
-async fn send(client: &mut TestClient, text: &str, key: &str) -> Value {
+pub(crate) async fn send(client: &mut TestClient, text: &str, key: &str) -> Value {
     let accepted = client
         .request(json!({"type": "agent.prompt", "request_id": "prompt", "pane_id": CHAT, "text": text, "expected_session": SESSION, "idempotency_key": key}))
         .await;
@@ -132,7 +132,7 @@ async fn stopping_a_chat_at_rest_says_nothing_runs_and_asks_orca_for_nothing() {
     assert_eq!(orca.actions().len(), 0);
 }
 
-struct Listening {
+pub(crate) struct Listening {
     source: Arc<OrcaSource>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
     _state: tempfile::TempDir,
@@ -145,7 +145,7 @@ impl Drop for Listening {
 }
 
 impl Listening {
-    async fn to(orca: &FakeOrca) -> Listening {
+    pub(crate) async fn to(orca: &FakeOrca) -> Listening {
         let state = tempfile::tempdir().unwrap();
         PairingStore::new(state.path()).save(&Pairing::from_link(&orca.link()).unwrap()).unwrap();
         let (control, supervising) = supervisor::spawn(state.path(), OrcaOptions::default(), ServiceLog::under(state.path()));
@@ -159,7 +159,7 @@ impl Listening {
         listening
     }
 
-    async fn sessions(&self) -> Vec<SourceSession> {
+    pub(crate) async fn sessions(&self) -> Vec<SourceSession> {
         let mut changes = self.source.watch();
         loop {
             let change = tokio::time::timeout(Duration::from_secs(10), changes.next()).await.unwrap().unwrap();
@@ -169,7 +169,7 @@ impl Listening {
         }
     }
 
-    async fn act(&self, action: Action, key: &str) -> ActResult {
+    pub(crate) async fn act(&self, action: Action, key: &str) -> ActResult {
         let target = ActTarget {
             session: "chat-a".to_owned(),
             conversation: Some(SESSION.to_owned()),
@@ -186,7 +186,7 @@ fn message() -> Action {
     Action::Send { text: "繼續".to_owned() }
 }
 
-fn refused(reason: &str) -> ActResult {
+pub(crate) fn refused(reason: &str) -> ActResult {
     Err(ActFailure::Refused(reason.to_owned()))
 }
 
@@ -200,7 +200,7 @@ fn queued(state: &str) -> Answer {
     Answer::Result(json!({"ok": true, "replayed": false, "value": {"clientMessageId": "m", "queued": {"messageId": "m", "position": 1, "state": state}}}))
 }
 
-fn refusal(code: &str, reason: &str) -> Answer {
+pub(crate) fn refusal(code: &str, reason: &str) -> Answer {
     Answer::Result(json!({"ok": false, "refusal": {"code": code, "message": "拒絕的原因", "details": {"reason": reason}}}))
 }
 
@@ -249,7 +249,7 @@ async fn a_message_to_a_busy_agent_waits_in_the_queue() {
 async fn a_message_does_not_answer_a_waiting_approval() {
     let orca = orca_with_a_chat().await;
     let (_service, mut client) = app(&orca).await;
-    orca.ask(SESSION);
+    orca.ask(SESSION, recorded_request("claude", "approval", 0));
     agent_until(&mut client, |agent| agent["status"] == "blocked").await;
 
     let reply = send(&mut client, "可以", "key").await;
@@ -374,17 +374,23 @@ async fn a_chat_that_changed_its_conversation_receives_nothing() {
 
 #[tokio::test]
 async fn only_what_this_orca_can_do_is_offered() {
-    use AgentCapability::{Read, Send, Stop};
+    use AgentCapability::{Answer, Read, Send, Stop};
     for (missing, expected) in [
-        ("agent-session.queued-messages.v2", vec![Read, Stop]),
-        ("agent-session.conversation-stop.v1", vec![Read, Send]),
+        ("agent-session.queued-messages.v2", vec![Read, Stop, Answer]),
+        ("agent-session.conversation-stop.v1", vec![Read, Send, Answer]),
+        ("agent-session.current-requests.v1", vec![Read, Send, Stop]),
+        ("agent-session.question-answers.v1", vec![Read, Send, Stop]),
     ] {
         let orca = orca_with_a_chat().await;
         orca.set_status(|status| status["capabilities"].as_array_mut().unwrap().retain(|capability| capability != missing));
         let listening = Listening::to(&orca).await;
 
         assert_eq!(listening.sessions().await[0].capabilities, expected, "{missing}");
-        let action = if expected.contains(&Send) { Action::Stop } else { message() };
+        let action = match missing {
+            "agent-session.queued-messages.v2" => message(),
+            "agent-session.conversation-stop.v1" => Action::Stop,
+            _ => crate::orca_answers::pick("allow"),
+        };
         assert_eq!(listening.act(action, "key").await, Err(ActFailure::Unsupported));
         assert_eq!(orca.actions().len(), 0);
     }
@@ -396,5 +402,8 @@ async fn a_bot_group_member_takes_no_messages() {
     orca.open_chat("chat-a", "bot-group-member-a");
     let listening = Listening::to(&orca).await;
 
-    assert_eq!(listening.sessions().await[0].capabilities, [AgentCapability::Read, AgentCapability::Stop]);
+    assert_eq!(
+        listening.sessions().await[0].capabilities,
+        [AgentCapability::Read, AgentCapability::Stop, AgentCapability::Answer]
+    );
 }

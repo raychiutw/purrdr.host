@@ -19,7 +19,7 @@ use purrdr_host_service::protocol::{AgentCapability, AgentStatus, ConversationPa
 use purrdr_host_service::service_log::ServiceLog;
 use purrdr_host_service::transcript::TranscriptEnvironment;
 use serde_json::{Value, json};
-use support::fake_orca::{Answer as OrcaAnswer, FakeOrca};
+use support::fake_orca::{Answer as OrcaAnswer, FakeOrca, recorded_request};
 use support::memory_source::{MemorySource, session};
 use support::{FakeHerdr, recorded};
 
@@ -46,6 +46,13 @@ trait ActRig: Rig {
     fn begin_turn(&self) {}
     fn lose_evidence(&self);
     fn received(&self) -> usize;
+    /// 不宣告能回答的工具。
+    async fn start_without_answers() -> Self
+    where
+        Self: Sized,
+    {
+        Self::start().await
+    }
 }
 
 trait AnswerRig: ActRig {
@@ -309,23 +316,12 @@ struct OrcaRig {
 const CHATS: [(&str, &str); 2] = [("chat-a", "session-a"), ("chat-b", "session-b")];
 
 impl OrcaRig {
-    fn orca(&self) -> tokio::sync::MutexGuard<'_, FakeOrca> {
-        self.orca.try_lock().unwrap()
-    }
-}
-
-impl Drop for OrcaRig {
-    fn drop(&mut self) {
-        self.tasks.iter().for_each(tokio::task::JoinHandle::abort);
-    }
-}
-
-impl Rig for OrcaRig {
-    async fn start() -> Self {
+    async fn with(prepare: impl FnOnce(&FakeOrca)) -> Self {
         let orca = FakeOrca::start().await;
         for (root, session) in CHATS {
             orca.open_chat(root, session);
         }
+        prepare(&orca);
         let state = tempfile::tempdir().unwrap();
         PairingStore::new(state.path()).save(&Pairing::from_link(&orca.link()).unwrap()).unwrap();
         let options = OrcaOptions {
@@ -342,6 +338,22 @@ impl Rig for OrcaRig {
             tasks: vec![supervising, following],
             _state: state,
         }
+    }
+
+    fn orca(&self) -> tokio::sync::MutexGuard<'_, FakeOrca> {
+        self.orca.try_lock().unwrap()
+    }
+}
+
+impl Drop for OrcaRig {
+    fn drop(&mut self) {
+        self.tasks.iter().for_each(tokio::task::JoinHandle::abort);
+    }
+}
+
+impl Rig for OrcaRig {
+    async fn start() -> Self {
+        OrcaRig::with(|_| {}).await
     }
 
     fn source(&self) -> Arc<dyn AgentSource> {
@@ -407,6 +419,40 @@ impl ActRig for OrcaRig {
 
     fn received(&self) -> usize {
         self.orca().actions().len()
+    }
+
+    async fn start_without_answers() -> Self {
+        let without = |status: &mut Value| {
+            let capabilities = status["capabilities"].as_array_mut().unwrap();
+            capabilities.retain(|capability| capability != "agent-session.question-answers.v1");
+        };
+        OrcaRig::with(|orca| orca.set_status(without)).await
+    }
+}
+
+impl AnswerRig for OrcaRig {
+    async fn start_asking() -> Self {
+        let options = json!([{"id": "yes", "label": "Allow", "intent": "allow_once"}, {"id": "no", "label": "Deny", "intent": "reject_once"}]);
+        let mut item = recorded_request("claude", "approval", 0);
+        item["itemId"] = json!("ask");
+        item["body"]["options"] = options;
+        OrcaRig::with(|orca| orca.ask(CHATS[0].1, item)).await
+    }
+
+    fn revise_request(&self) {
+        self.orca().revise(CHATS[0].1, "ask", json!({"title": "Allow Bash again?"}));
+    }
+
+    fn answer_on_computer(&self, answer: Answer) {
+        let Answer::Option { id, .. } = answer else {
+            panic!("這個請求只有選項")
+        };
+        let resolution = json!({"state": "resolved", "selectedOptionId": id, "resolvedByDevice": {"kind": "named", "name": "demo-mac"}});
+        self.orca().resolve(CHATS[0].1, "ask", resolution);
+    }
+
+    fn withdraw_request(&self) {
+        self.orca().resolve(CHATS[0].1, "ask", json!({"state": "cancelled"}));
     }
 }
 
@@ -686,7 +732,7 @@ async fn a_replaced_or_unknown_conversation_receives_nothing<R: ActRig>() {
 }
 
 async fn an_undeclared_action_is_refused<R: ActRig>() {
-    let rig = R::start().await;
+    let rig = R::start_without_answers().await;
     let first = target(&rig, rig.first()).await;
 
     assert_eq!(act(&rig, &first, answer("1", "yes"), "key").await, Err(ActFailure::Unsupported));
@@ -863,3 +909,4 @@ act_contract!(memory_actions, MemoryRig);
 act_contract!(herdr_actions, HerdrRig);
 act_contract!(orca_actions, OrcaRig);
 answer_contract!(memory_answers, MemoryRig);
+answer_contract!(orca_answers, OrcaRig);
