@@ -1,19 +1,28 @@
 //! 把所有 Agent 來源的對話合成一份,交給各條 app 連線(ADR-0042)。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use tokio::sync::watch;
+use sha2::{Digest, Sha256};
+use tokio::sync::{broadcast, watch};
 use tokio::task::JoinSet;
 
-use crate::agent_source::{AgentSource, ReadRequest, Reading, SourceChange, SourceFailure, SourceSession, Unavailable};
+use crate::agent_observer::{self, AgentObserver, QueuedDelivery};
+use crate::agent_requests::Change;
+use crate::agent_source::{
+    ActFailure, ActResult, ActTarget, Action, AgentSource, Answer, Outcome, ReadRequest, Reading, SourceChange, SourceFailure, SourceSession, Unavailable,
+};
 use crate::connection::sendable_status;
 use crate::herdr_source::HerdrSource;
 use crate::pane_terminal::is_valid_target;
-use crate::protocol::{Agent, AgentCapability, AgentSourceState, AgentSourceStatus, AgentsListResult};
+use crate::protocol::{
+    Agent, AgentCapability, AgentRequest, AgentRequestOutcome, AgentSourceState, AgentSourceStatus, AgentStatus, AgentsListResult, PermissionAnswer,
+    QuestionActualAnswer, QuestionAnswer,
+};
+use crate::source_requests::{Asked, Given, ReplyDraft, SourceRequests};
 use crate::text_format::hex;
 use crate::transcript::TranscriptFailure;
 
@@ -23,11 +32,15 @@ pub(crate) const AGENT_SOURCES_CHANGED: &str = "agent_sources.changed";
 /// 等來源回答一次讀取的上限;超過當成來源不能用。
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(20);
 
+const ACT_TIMEOUT: Duration = Duration::from_secs(30);
+
 #[derive(Clone)]
 pub(crate) struct AgentSessions {
     herdr: HerdrSource,
     others: Arc<[WatchedSource]>,
     changes: Arc<watch::Sender<()>>,
+    requests: SourceRequests,
+    observer: Option<AgentObserver>,
 }
 
 struct WatchedSource {
@@ -78,11 +91,15 @@ impl WatchedSource {
     fn listing(&self) -> MutexGuard<'_, Listing> {
         self.listing.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+
+    fn pane_id(&self, session: &SourceSession) -> Option<String> {
+        Some(format!("{}:{}", self.source.id(), session.key)).filter(|pane_id| is_valid_target(pane_id))
+    }
 }
 
 impl AgentSessions {
     /// 開始觀看每個來源;回傳的 task 集合 drop 時停止。
-    pub(crate) fn start(herdr: HerdrSource, sources: Vec<Arc<dyn AgentSource>>) -> (Self, JoinSet<()>) {
+    pub(crate) fn start(herdr: HerdrSource, sources: Vec<Arc<dyn AgentSource>>, observer: Option<AgentObserver>) -> (Self, JoinSet<()>) {
         let sessions = AgentSessions {
             herdr,
             others: sources
@@ -93,6 +110,8 @@ impl AgentSessions {
                 })
                 .collect(),
             changes: Arc::new(watch::channel(()).0),
+            requests: SourceRequests::default(),
+            observer,
         };
         let mut watching = JoinSet::new();
         for index in 0..sessions.others.len() {
@@ -105,11 +124,138 @@ impl AgentSessions {
         let watched = &self.others[index];
         let mut changes = watched.source.watch();
         while let Some(change) = changes.next().await {
-            watched.listing().apply(change);
-            self.changes.send_replace(());
+            self.apply(index, change);
         }
-        watched.listing().apply(SourceChange::Unavailable(Unavailable::NotRunning));
+        self.apply(index, SourceChange::Unavailable(Unavailable::NotRunning));
+    }
+
+    fn apply(&self, index: usize, change: SourceChange) {
+        let watched = &self.others[index];
+        let (sessions, finished) = {
+            let mut listing = watched.listing();
+            let working: HashSet<String> = listing
+                .sessions
+                .iter()
+                .filter(|session| session.status == AgentStatus::Working)
+                .map(|session| session.key.clone())
+                .collect();
+            listing.apply(change);
+            let sessions = if listing.is_available() { listing.sessions.clone() } else { Vec::new() };
+            let finished: Vec<String> = sessions
+                .iter()
+                .filter(|session| working.contains(&session.key) && agent_observer::is_finished(session.status))
+                .filter_map(|session| watched.pane_id(session))
+                .collect();
+            (sessions, finished)
+        };
+        self.requests.reconcile(index, &sessions, |session| watched.pane_id(session));
         self.changes.send_replace(());
+        if let Some(observer) = &self.observer {
+            for pane_id in finished {
+                tokio::spawn(self.clone().send_queued(observer.clone(), pane_id));
+            }
+        }
+    }
+
+    async fn send_queued(self, observer: AgentObserver, pane_id: String) {
+        let (sessions, pane) = (&self, pane_id.as_str());
+        agent_observer::send_first(&observer, pane, |item| async move {
+            let sent = match sessions.current(pane, Some(&item.expected_session)) {
+                Ok((source, target)) => sessions.act(source, target, Action::Send { text: item.text }, &item.item_id).await,
+                Err(failure) => Err(failure),
+            };
+            match sent {
+                Ok(Outcome::Confirmed | Outcome::Accepted) => QueuedDelivery::Sent,
+                Ok(Outcome::Unproven) => QueuedDelivery::Unconfirmed,
+                Err(ActFailure::Changed) => QueuedDelivery::SessionChanged,
+                Err(_) => QueuedDelivery::NotSent,
+            }
+        })
+        .await;
+    }
+
+    fn owner<'a>(&self, pane_id: &'a str) -> Option<(usize, &'a str)> {
+        let (id, key) = pane_id.split_once(':')?;
+        let index = self.others.iter().position(|watched| watched.source.id() == id)?;
+        Some((index, key))
+    }
+
+    fn current(&self, pane_id: &str, expected_session: Option<&str>) -> Result<(usize, ActTarget), ActFailure> {
+        let (source, key) = self.owner(pane_id).ok_or(ActFailure::Changed)?;
+        let listing = self.others[source].listing();
+        if !listing.is_available() {
+            return Err(ActFailure::Unavailable);
+        }
+        let session = listing.sessions.iter().find(|session| session.key == key).ok_or(ActFailure::Changed)?;
+        let value = session.session.as_ref().map(|session| session.value.as_str());
+        if expected_session.is_some_and(|expected| value != Some(expected)) {
+            return Err(ActFailure::Changed);
+        }
+        let target = ActTarget {
+            session: session.key.clone(),
+            conversation: session.conversation.clone(),
+        };
+        Ok((source, target))
+    }
+
+    fn check(&self, source: usize, target: &ActTarget, capability: AgentCapability) -> Result<(), ActFailure> {
+        let listing = self.others[source].listing();
+        if !listing.is_available() {
+            return Err(ActFailure::Unavailable);
+        }
+        let session = listing
+            .sessions
+            .iter()
+            .find(|session| session.key == target.session && session.conversation == target.conversation)
+            .ok_or(ActFailure::Changed)?;
+        if session.capabilities.contains(&capability) {
+            Ok(())
+        } else {
+            Err(ActFailure::Unsupported)
+        }
+    }
+
+    async fn act(&self, source: usize, target: ActTarget, action: Action, key: &str) -> ActResult {
+        self.check(source, &target, action.capability())?;
+        let acting = tokio::spawn(self.others[source].source.act(target, action, key));
+        match tokio::time::timeout(ACT_TIMEOUT, acting).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) | Err(_) => Ok(Outcome::Unproven),
+        }
+    }
+
+    async fn answer(self, asked: Arc<Asked>, device_id: String, draft: ReplyDraft) -> Result<Answered, ActFailure> {
+        let mut given = asked.given.lock().await;
+        let outcome = match given.as_ref() {
+            Some(given) if given.device_id == device_id && given.answer == draft.answer => given.outcome,
+            Some(given) => return Err(ActFailure::AnsweredElsewhere(Some(given.answer.clone()))),
+            None => {
+                let action = asked.action(draft.answer.clone());
+                let key = random_key().ok_or_else(|| ActFailure::Refused("cannot create a request key".to_owned()))?;
+                let result = self.act(asked.source, asked.target.clone(), action, &key).await;
+                let settled = match &result {
+                    Ok(Outcome::Confirmed | Outcome::Accepted) => Some(AgentRequestOutcome::Answered),
+                    Err(ActFailure::AnsweredElsewhere(_)) => Some(AgentRequestOutcome::AnsweredOnTerminal),
+                    Err(ActFailure::Gone) => Some(AgentRequestOutcome::Gone),
+                    _ => None,
+                };
+                if let Ok(outcome @ (Outcome::Confirmed | Outcome::Accepted)) = result {
+                    *given = Some(Given {
+                        device_id,
+                        answer: draft.answer,
+                        outcome,
+                    });
+                }
+                if let Some(settled) = settled {
+                    self.requests.settle(&asked.shown.agent_request_id, settled);
+                }
+                result?
+            }
+        };
+        Ok(Answered {
+            outcome,
+            message_delivered: draft.message_delivered,
+        })
     }
 
     pub(crate) fn herdr(&self) -> &HerdrSource {
@@ -133,6 +279,24 @@ pub(crate) struct ConnectionSessions {
     accepts_sources: Arc<AtomicBool>,
     /// 發給這條連線的對話參照。
     references: Arc<Mutex<HashMap<String, Target>>>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Answered {
+    pub outcome: Outcome,
+    pub message_delivered: Option<bool>,
+}
+
+pub(crate) enum AnswerRefusal {
+    NotFromSources,
+    Invalid(String),
+    AnsweredElsewhere(Option<Actual>),
+    Act(ActFailure),
+}
+
+pub(crate) enum Actual {
+    Option(String),
+    Questions(Vec<QuestionActualAnswer>),
 }
 
 #[derive(Clone, PartialEq)]
@@ -171,10 +335,7 @@ impl ConnectionSessions {
             let Some(state) = listing.state else { continue };
             let (id, name) = (watched.source.id(), watched.source.name());
             for session in &listing.sessions {
-                let pane_id = format!("{id}:{}", session.key);
-                if !is_valid_target(&pane_id) {
-                    continue;
-                }
+                let Some(pane_id) = watched.pane_id(session) else { continue };
                 let reference = readable_conversation(session).and_then(|conversation| {
                     let target = Target {
                         source: index,
@@ -182,7 +343,7 @@ impl ConnectionSessions {
                         conversation: conversation.to_owned(),
                     };
                     let issued = references.iter().find(|(_, known)| **known == target).map(|(reference, _)| reference.clone());
-                    let reference = issued.or_else(new_reference)?;
+                    let reference = issued.or_else(random_key)?;
                     current.insert(reference.clone(), target);
                     Some(reference)
                 });
@@ -218,6 +379,77 @@ impl ConnectionSessions {
 }
 
 impl ConnectionSessions {
+    pub(crate) fn is_from_source(&self, pane_id: &str) -> bool {
+        self.sessions.owner(pane_id).is_some()
+    }
+
+    pub(crate) fn may_see(&self, pane_id: &str) -> bool {
+        self.accepts_sources() || !self.is_from_source(pane_id)
+    }
+
+    pub(crate) async fn act(&self, pane_id: &str, expected_session: Option<&str>, action: Action, key: &str) -> ActResult {
+        let (source, target) = self.sessions.current(pane_id, expected_session)?;
+        self.sessions.act(source, target, action, key).await
+    }
+
+    pub(crate) fn check_send(&self, pane_id: &str, expected_session: &str) -> Result<(), ActFailure> {
+        let (source, target) = self.sessions.current(pane_id, Some(expected_session))?;
+        self.sessions.check(source, &target, AgentCapability::Send)
+    }
+
+    pub(crate) fn pending_requests(&self) -> Vec<AgentRequest> {
+        if self.accepts_sources() {
+            self.sessions.requests.pending()
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub(crate) fn request_changes(&self) -> Option<broadcast::Receiver<Change>> {
+        self.accepts_sources().then(|| self.sessions.requests.subscribe())
+    }
+
+    fn asked(&self, agent_request_id: &str) -> Option<Arc<Asked>> {
+        self.sessions.requests.find(agent_request_id).filter(|_| self.accepts_sources())
+    }
+
+    pub(crate) fn request_pane(&self, agent_request_id: &str) -> Option<String> {
+        self.asked(agent_request_id).map(|asked| asked.shown.pane_id.clone())
+    }
+
+    pub(crate) async fn answer_permission(&self, device_id: &str, answer: &PermissionAnswer) -> Result<Answered, AnswerRefusal> {
+        let asked = self.asked(&answer.agent_request_id).ok_or(AnswerRefusal::NotFromSources)?;
+        let draft = asked.permission_reply(answer).map_err(AnswerRefusal::Invalid)?;
+        self.answer(asked, device_id, draft, |asked, answer| asked.option_label(answer).map(Actual::Option))
+            .await
+    }
+
+    pub(crate) async fn answer_question(&self, device_id: &str, answer: &QuestionAnswer) -> Result<Answered, AnswerRefusal> {
+        let asked = self.asked(&answer.agent_request_id).ok_or(AnswerRefusal::NotFromSources)?;
+        let draft = asked.question_reply(answer).map_err(AnswerRefusal::Invalid)?;
+        self.answer(asked, device_id, draft, |asked, answer| asked.question_labels(answer).map(Actual::Questions))
+            .await
+    }
+
+    async fn answer(
+        &self,
+        asked: Arc<Asked>,
+        device_id: &str,
+        draft: ReplyDraft,
+        actual: impl Fn(&Asked, &Answer) -> Option<Actual>,
+    ) -> Result<Answered, AnswerRefusal> {
+        let message_delivered = draft.message_delivered;
+        let answering = tokio::spawn(self.sessions.clone().answer(asked.clone(), device_id.to_owned(), draft));
+        let unproven = Answered {
+            outcome: Outcome::Unproven,
+            message_delivered,
+        };
+        answering.await.unwrap_or(Ok(unproven)).map_err(|failure| match failure {
+            ActFailure::AnsweredElsewhere(answer) => AnswerRefusal::AnsweredElsewhere(answer.and_then(|answer| actual(&asked, &answer))),
+            failure => AnswerRefusal::Act(failure),
+        })
+    }
+
     /// 參照指的對話;不是發給這條連線、或對話已經換掉、不在清單上、不能讀時拒絕。
     pub(crate) fn conversation(&self, reference: &str) -> Result<SourceConversation, SourceFailure> {
         const REFUSED: SourceFailure = SourceFailure::Conversation(TranscriptFailure::NotAllowed);
@@ -270,8 +502,79 @@ fn readable_conversation(session: &SourceSession) -> Option<&str> {
         .filter(|_| session.capabilities.contains(&AgentCapability::Read))
 }
 
-fn new_reference() -> Option<String> {
+pub(crate) fn request_key(device_id: &str, idempotency_key: Option<&str>) -> Option<String> {
+    match idempotency_key {
+        Some(key) => Some(hex(&Sha256::digest(format!("{device_id}\n{key}")))),
+        None => random_key(),
+    }
+}
+
+fn random_key() -> Option<String> {
     let mut random = [0_u8; 16];
     getrandom::fill(&mut random).ok()?;
     Some(hex(&random))
+}
+
+#[cfg(test)]
+mod tests {
+    use futures_util::future::BoxFuture;
+    use futures_util::stream::{self, BoxStream};
+
+    use super::*;
+    use crate::agent_observer::ObserverOptions;
+    use crate::herdr_socket::{HerdrSocket, Platform};
+    use crate::transcript::TranscriptEnvironment;
+
+    #[derive(Debug)]
+    struct SilentSource;
+
+    impl AgentSource for SilentSource {
+        fn id(&self) -> &str {
+            "silent"
+        }
+
+        fn name(&self) -> &str {
+            "silent"
+        }
+
+        fn watch(&self) -> BoxStream<'static, SourceChange> {
+            let session = SourceSession {
+                key: "a".to_owned(),
+                conversation: None,
+                agent: None,
+                status: AgentStatus::Idle,
+                title: None,
+                cwd: None,
+                session: None,
+                capabilities: vec![AgentCapability::Send],
+                requests: Vec::new(),
+            };
+            stream::iter([SourceChange::Listed(vec![session])]).chain(stream::pending()).boxed()
+        }
+
+        fn read(&self, _: &str, _: ReadRequest) -> BoxFuture<'static, Result<Reading, SourceFailure>> {
+            Box::pin(std::future::pending())
+        }
+
+        fn act(&self, _: ActTarget, _: Action, _: &str) -> BoxFuture<'static, ActResult> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_action_the_source_never_finishes_is_unproven() {
+        let herdr = HerdrSource::new(
+            HerdrSocket::at_path(Platform::current(), "/nonexistent/herdr.sock"),
+            TranscriptEnvironment::default(),
+            &ObserverOptions::default(),
+        );
+        let (sessions, _watching) = AgentSessions::start(herdr, vec![Arc::new(SilentSource)], None);
+        let mut changes = sessions.changes.subscribe();
+        while sessions.current("silent:a", None).is_err() {
+            changes.changed().await.unwrap();
+        }
+
+        let action = Action::Send { text: "繼續".to_owned() };
+        assert_eq!(sessions.connection().act("silent:a", None, action, "key").await, Ok(Outcome::Unproven));
+    }
 }

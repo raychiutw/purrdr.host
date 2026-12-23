@@ -19,7 +19,8 @@ use crate::agent_arguments;
 use crate::agent_kind::AgentKind;
 use crate::agent_observer::{AgentObserver, MAXIMUM_PROMPT_BYTES, MAXIMUM_QUEUED_PROMPTS, QueueFailure};
 use crate::agent_requests::AnswerFailure;
-use crate::agent_sessions::{AGENT_SOURCES_CHANGED, ConnectionSessions};
+use crate::agent_sessions::{AGENT_SOURCES_CHANGED, Actual, AnswerRefusal, ConnectionSessions, request_key};
+use crate::agent_source::{ActFailure, Action, Outcome};
 use crate::antigravity_usage::AntigravityUsage;
 use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
 use crate::claude_usage::ClaudeUsage;
@@ -51,28 +52,30 @@ use crate::folder_upload::{FolderChunkOutcome, FolderUploadFailure, FolderUpload
 use crate::git_changes::{self, GitFailure};
 use crate::herdr_cli::HerdrCli;
 use crate::herdr_client::{HerdrClient, HerdrFailure, HerdrSubscription};
+use crate::herdr_prompt;
 use crate::herdr_snapshot::{HerdrPane, HerdrRect, HerdrSnapshot};
 use crate::herdr_state::{HerdrState, SNAPSHOT_METHOD};
 use crate::host_files::{self, FileAccessCache, FileAccessEnvironment, FileAccessRules, FileSnapshot, Located, Purpose, RequestPacing};
 use crate::http::{ServiceContext, blocking};
 use crate::login_shell::{Attachment, DEVICE_REVOKED, LoginShells, NotFound, OpenFailure, ShellEvent};
-use crate::message_traits::{self, Hello, Lane, MessageTraits, ReadCost, Retry, WriteAudit};
+use crate::message_traits::{self, Hello, Lane, MessageTraits, PaneScope, ReadCost, Retry, WriteAudit};
 use crate::pane_guard::{self, GuardFailure};
 use crate::pane_lock::{self, PaneLocks};
 use crate::pane_screen;
 use crate::pane_terminal::{self, PaneTerminal};
 use crate::plan_usage::{self, PlanUsage};
 use crate::protocol::{
-    Agent, AgentPrompt, AgentPromptResult, AgentStatus, AgentsListResult, ClientMessage, DeviceRevokeSelfResult, DevicesListResult, DevicesRevokeResult,
-    DirectoryEntry, DirectoryList, DirectoryListResult, ErrorCode, EventsEnded, EventsSubscribe, EventsSubscribeResult, EventsUnsubscribeResult, FileRead,
-    FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart, FileUploadStartResult, FolderUploadChunk,
-    FolderUploadChunkResult, FolderUploadEncoding, FolderUploadStart, FolderUploadStartResult, GitDiff, GitDiffResult, GitStatus, GitStatusResult,
-    HerdrReadiness, HerdrServer, HerdrSetupResult, HerdrSetupStatusResult, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText,
-    PaneSendTextResult, PaneTerminalOpen, PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk, PaneTerminalReplayEnd, PermissionAnswer,
-    PermissionAnswerResult, PushTestResult, QuestionAnswer, QuestionAnswerResult, QueueAdd, QueueAddResult, QueueList, QueueListResult, QueueRemove,
-    QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, ShellAttach, ShellAttachResult,
-    ShellCloseResult, ShellClosed, ShellDetached, ShellInfo, ShellInputModes, ShellListResult, ShellOpen, ShellOpenResult, ShellOutput, SubscribedEvent, Tab,
-    TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
+    Agent, AgentActionOutcome, AgentPrompt, AgentPromptResult, AgentStatus, AgentStop, AgentStopOutcome, AgentStopResult, AgentStopTarget, AgentsListResult,
+    ClientMessage, DeviceRevokeSelfResult, DevicesListResult, DevicesRevokeResult, DirectoryEntry, DirectoryList, DirectoryListResult, ErrorCode, EventsEnded,
+    EventsSubscribe, EventsSubscribeResult, EventsUnsubscribeResult, FileRead, FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk,
+    FileUploadChunkResult, FileUploadStart, FileUploadStartResult, FolderUploadChunk, FolderUploadChunkResult, FolderUploadEncoding, FolderUploadStart,
+    FolderUploadStartResult, GitDiff, GitDiffResult, GitStatus, GitStatusResult, HerdrReadiness, HerdrServer, HerdrSetupResult, HerdrSetupStatusResult,
+    PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult, PaneTerminalOpen, PaneTerminalOpenResult,
+    PaneTerminalReplay, PaneTerminalReplayChunk, PaneTerminalReplayEnd, PermissionAnswer, PermissionAnswerOutcome, PermissionAnswerResult, PushTestResult,
+    QuestionAnswer, QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder,
+    QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, ShellAttach, ShellAttachResult, ShellCloseResult, ShellClosed,
+    ShellDetached, ShellInfo, ShellInputModes, ShellListResult, ShellOpen, ShellOpenResult, ShellOutput, SubscribedEvent, Tab, TerminalScrollDirection,
+    TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
 };
 use crate::protocol::{Layout, LayoutPane, LayoutRect, LayoutSplit, Pane, ShellActivity as ShellActivityState};
 use crate::push_plugin::{PushFailure, PushPlugin, PushState};
@@ -176,10 +179,6 @@ const MAXIMUM_FOLDER_UPLOADS: usize = 8;
 
 /// 主機服務內部錯誤的 close code(RFC 6455)。
 const INTERNAL_ERROR_CLOSE_CODE: u16 = 1011;
-
-/// 送出確認:文字寫進終端機後等 Agent 反應的時間，與補 Enter 之後再等的時間(與 app 的 SSH 作法相同)。
-const CONFIRM_WAIT: Duration = Duration::from_millis(3500);
-const ENTER_WAIT: Duration = Duration::from_millis(2500);
 
 /// 送出 close 後等 app 回 close 的上限。
 const CLOSE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -294,7 +293,7 @@ pub(crate) async fn serve(
             agent_sessions.clone(),
         ),
         agent_sessions: agent_sessions.clone(),
-        request_streams: RequestStreams::new(context.agent_requests.clone(), subscription_queues.clone()),
+        request_streams: RequestStreams::new(context.agent_requests.clone(), agent_sessions.clone(), subscription_queues.clone()),
         approval_streams: crate::device_approval::ApprovalStreams::new(context.approvals.clone(), subscription_queues.clone()),
         subscription_queues,
         subscriptions: HashMap::new(),
@@ -310,7 +309,7 @@ pub(crate) async fn serve(
         queue_changes: context
             .observer
             .as_ref()
-            .map(|observer| forward_queue_changes(observer.subscribe(), outbound.clone())),
+            .map(|observer| forward_queue_changes(observer.subscribe(), agent_sessions.clone(), outbound.clone())),
     };
     let shared = SharedHandlers {
         herdr: context.herdr.clone(),
@@ -1088,7 +1087,11 @@ impl SharedHandlers {
                         device_id: device.device_id.clone(),
                         operation: value["type"].as_str().unwrap_or_default().to_owned(),
                         workspace_id: value["workspace_id"].as_str().map(str::to_owned),
-                        pane_id: value["pane_id"].as_str().map(str::to_owned),
+                        pane_id: match &message {
+                            ClientMessage::PermissionAnswer(answer) => self.agent_sessions.request_pane(&answer.agent_request_id),
+                            ClientMessage::QuestionAnswer(answer) => self.agent_sessions.request_pane(&answer.agent_request_id),
+                            _ => value["pane_id"].as_str().map(str::to_owned),
+                        },
                         arguments: match &message {
                             ClientMessage::AgentStart(start) => start.args.as_deref().map(|args| agent_arguments::flag_names(&start.kind, args)),
                             _ => None,
@@ -1104,6 +1107,14 @@ impl SharedHandlers {
         }
         if traits.hello == Hello::Required && !handshaken {
             return Err(Box::new(error(request_id, ErrorCode::HandshakeRequired, "send hello first")));
+        }
+        let is_out_of_reach = match &traits.panes {
+            PaneScope::None => false,
+            PaneScope::HerdrOnly(pane_ids) => pane_ids.iter().any(|pane_id| self.agent_sessions.is_from_source(pane_id)),
+            PaneScope::AnySource(pane_id) => !self.agent_sessions.may_see(pane_id),
+        };
+        if is_out_of_reach {
+            return Err(Box::new(act_error(request_id, ActFailure::Unsupported)));
         }
         Ok(message)
     }
@@ -1149,19 +1160,21 @@ impl SharedHandlers {
             ClientMessage::AgentControlsSwitch(request) => {
                 crate::agent_controls_switch::handle(&self.herdr, &self.agent_state, &self.transcript_environment, request).await
             }
-            ClientMessage::AgentStop(request) => crate::agent_stop::handle(&self.herdr, &self.agent_state, request).await,
+            ClientMessage::AgentStop(request) if self.agent_sessions.is_from_source(&request.pane_id) => self.source_stop(request).await,
+            ClientMessage::AgentStop(request) => crate::agent_stop::handle(&self.agent_state, request).await,
             ClientMessage::PaneReportPresence(request) => crate::pane_presence::report(&self.herdr, request).await,
             ClientMessage::SessionsList(request) => self.sessions_list(request).await,
             ClientMessage::AgentLaunchOptions(request) => self.launch_options(request).await,
             ClientMessage::GitStatus(request) => self.git_status(request).await,
             ClientMessage::GitDiff(request) => self.git_diff(request).await,
-            ClientMessage::PermissionAnswer(request) => self.permission_answer(request).await,
+            ClientMessage::PermissionAnswer(request) => self.permission_answer(request, device).await,
             ClientMessage::DeviceApprovalAnswer(request) => self.approvals.answer(request, device).await,
-            ClientMessage::QuestionAnswer(request) => self.question_answer(request).await,
+            ClientMessage::QuestionAnswer(request) => self.question_answer(request, device).await,
             ClientMessage::QueueList(request) => self.queue_list(request),
             ClientMessage::QueueAdd(request) => self.queue_add(request),
             ClientMessage::QueueRemove(request) => self.queue_remove(request),
             ClientMessage::QueueReorder(request) => self.queue_reorder(request),
+            ClientMessage::AgentPrompt(request) if self.agent_sessions.is_from_source(&request.pane_id) => self.source_prompt(request, device).await,
             ClientMessage::AgentPrompt(request) => self.agent_prompt(request).await,
             ClientMessage::DirectoryList(request) => self.directory_list(request).await,
             ClientMessage::FilesRoots(request) => {
@@ -1864,8 +1877,10 @@ impl SharedHandlers {
         let Some(observer) = &self.observer else {
             return observer_missing(request.request_id);
         };
+        let mut queues = observer.list(request.pane_id.as_deref());
+        queues.retain(|queue| self.agent_sessions.may_see(&queue.pane_id));
         ServerMessage::QueueListResult(QueueListResult {
-            queues: observer.list(request.pane_id.as_deref()),
+            queues,
             request_id: request.request_id,
         })
     }
@@ -1880,6 +1895,11 @@ impl SharedHandlers {
                 ErrorCode::InvalidMessage,
                 &format!("invalid pane_id or text larger than {} KiB", MAXIMUM_PROMPT_BYTES / 1024),
             );
+        }
+        if self.agent_sessions.is_from_source(&request.pane_id)
+            && let Err(failure) = self.agent_sessions.check_send(&request.pane_id, &request.expected_session)
+        {
+            return act_error(Some(request.request_id), failure);
         }
         match observer.add(&request.pane_id, request.text, request.expected_session) {
             Ok(item_id) => ServerMessage::QueueAddResult(QueueAddResult {
@@ -2028,6 +2048,65 @@ impl SharedHandlers {
         }
     }
 
+    async fn source_prompt(&self, request: AgentPrompt, device: &Device) -> ServerMessage {
+        if request.expected_screen.is_some() {
+            return error(
+                Some(request.request_id),
+                ErrorCode::InvalidMessage,
+                "expected_screen does not apply to this agent",
+            );
+        }
+        let Some(key) = request_key(&device.device_id, request.idempotency_key.as_deref()) else {
+            return error(Some(request.request_id), ErrorCode::InternalError, "cannot create a request key");
+        };
+        let action = Action::Send { text: request.text };
+        match self
+            .agent_sessions
+            .act(&request.pane_id, request.expected_session.as_deref(), action, &key)
+            .await
+        {
+            Ok(outcome) => ServerMessage::AgentPromptResult(AgentPromptResult {
+                request_id: request.request_id,
+                delivery: None,
+                submit_confirmed: None,
+                enter_sent: None,
+                outcome: Some(match outcome {
+                    Outcome::Confirmed => AgentActionOutcome::Confirmed,
+                    Outcome::Accepted => AgentActionOutcome::Accepted,
+                    Outcome::Unproven => AgentActionOutcome::Unproven,
+                }),
+            }),
+            Err(failure) => act_error(Some(request.request_id), failure),
+        }
+    }
+
+    async fn source_stop(&self, request: AgentStop) -> ServerMessage {
+        if request.target != AgentStopTarget::Turn {
+            return act_error(Some(request.request_id), ActFailure::Unsupported);
+        }
+        let Some(key) = request_key("", None) else {
+            return error(Some(request.request_id), ErrorCode::InternalError, "cannot create a request key");
+        };
+        match self
+            .agent_sessions
+            .act(&request.pane_id, request.expected_session.as_deref(), Action::Stop, &key)
+            .await
+        {
+            Ok(outcome) => ServerMessage::AgentStopResult(AgentStopResult {
+                request_id: request.request_id,
+                target: request.target,
+                outcome: match outcome {
+                    Outcome::Confirmed => AgentStopOutcome::Stopped,
+                    Outcome::Accepted => AgentStopOutcome::Accepted,
+                    Outcome::Unproven => AgentStopOutcome::NotStopped,
+                },
+                background_agents: None,
+                background_shells: None,
+            }),
+            Err(failure) => act_error(Some(request.request_id), failure),
+        }
+    }
+
     async fn agent_prompt(&self, request: AgentPrompt) -> ServerMessage {
         if let Err(failure) = pane_guard::check(
             &self.agent_state,
@@ -2039,100 +2118,23 @@ impl SharedHandlers {
         {
             return guard_error(request.request_id, failure);
         }
-        let mut params = json!({"target": request.pane_id, "text": request.text});
-        let mut herdr_wait = Duration::ZERO;
-        let waited = request.wait.is_some();
-        if let Some(wait) = request.wait {
-            herdr_wait = Duration::from_millis(u64::try_from(wait.timeout_ms).unwrap_or(0));
-            params["wait"] = json!({"until": wait.until, "timeout_ms": wait.timeout_ms});
-        }
-        match self.herdr.request_waiting("agent.prompt", params, herdr_wait).await {
-            Ok(result) => {
-                let delivery = result["delivery"].as_str().map(str::to_owned);
-                let mut reply = AgentPromptResult {
-                    request_id: request.request_id,
-                    delivery,
-                    submit_confirmed: None,
-                    enter_sent: None,
-                };
-                // 只有 prompt 路徑(帶 wait)才確認;slash／`!` 指令不帶 wait，不等也不補 Enter。
-                if waited && reply.delivery.as_deref() == Some("written_to_pty") {
-                    self.confirm_written_prompt(&request.pane_id, request.expected_session.as_deref(), &result, &mut reply)
-                        .await;
-                }
-                ServerMessage::AgentPromptResult(reply)
-            }
-            Err(failure) => herdr_error(request.request_id, "agent.prompt", failure),
-        }
-    }
-
-    /// herdr 只回報文字寫進終端機時，照 SSH 的規則確認(raychiutw/purrdr.host#107):等 Agent 進入 working／blocked,
-    /// 沒反應就重讀狀態，只有 idle／done(且 session 沒換)才補一個 Enter,再等一次。Codex 沒有送達回條，不處理。
-    async fn confirm_written_prompt(&self, pane_id: &str, expected_session: Option<&str>, result: &Value, reply: &mut AgentPromptResult) {
-        let agent = &result["agent"];
-        if agent["agent"].as_str().is_none_or(|kind| kind == "codex") {
-            return;
-        }
-        match agent["agent_status"].as_str() {
-            // 原本就在工作(prompt 只會排隊)或已停下來問問題:不用等。
-            Some("working" | "blocked") => {
-                reply.submit_confirmed = Some(true);
-                return;
-            }
-            Some("idle" | "done") => {}
-            _ => return,
-        }
-        // 送出後的序號基準:等待期間序號前進，代表 Agent 在我們開始等之前(或之間)已經工作過又回到 idle／done。
-        let baseline = [agent["state_change_seq"].as_u64(), agent["completion_seq"].as_u64()];
-        reply.submit_confirmed = Some(false);
-        match self.wait_for_reaction(pane_id, CONFIRM_WAIT).await {
-            Ok(true) => {
-                reply.submit_confirmed = Some(true);
-                return;
-            }
-            Ok(false) => {}
-            Err(_) => return,
-        }
-        // 要寫入之後的狀態:舊的一份會讓已送出的 prompt 看起來沒動靜。
-        let Ok(snapshot) = self.agent_state.snapshot().await else {
-            return;
-        };
-        let current = snapshot.agent(pane_id);
-        let status = current.and_then(|agent| agent.agent_status);
-        let session_matches = expected_session.is_none_or(|expected| snapshot.session_id(pane_id) == Some(expected));
-        if !matches!(status, Some(AgentStatus::Idle | AgentStatus::Done)) || !session_matches {
-            return;
-        }
-        // 序號已變動:Agent 曾經工作過，prompt 已被收下，不補 Enter(避免打進新輸入或確認對話框)。沒有序號欄位時維持保守行為。
-        let advanced = current.is_some_and(|agent| {
-            baseline
-                .into_iter()
-                .zip([agent.state_change_seq, agent.completion_seq])
-                .any(|(before, now)| before.is_some() && now.is_some() && before != now)
-        });
-        if advanced {
-            reply.submit_confirmed = Some(true);
-            return;
-        }
-        if self
-            .herdr
-            .request("pane.send_keys", json!({"pane_id": pane_id, "keys": ["enter"]}))
-            .await
-            .is_err()
+        match herdr_prompt::submit(
+            &self.agent_state,
+            &request.pane_id,
+            &request.text,
+            request.expected_session.as_deref(),
+            request.wait,
+        )
+        .await
         {
-            return;
-        }
-        reply.enter_sent = Some(true);
-        reply.submit_confirmed = Some(matches!(self.wait_for_reaction(pane_id, ENTER_WAIT).await, Ok(true)));
-    }
-
-    /// `agent.wait` 等 Agent 進入 working／blocked;herdr 回 `timeout` 是 `Ok(false)`。
-    async fn wait_for_reaction(&self, pane_id: &str, timeout: Duration) -> Result<bool, HerdrFailure> {
-        let params = json!({"target": pane_id, "until": ["working", "blocked"], "timeout_ms": timeout.as_millis()});
-        match self.herdr.request_waiting("agent.wait", params, timeout).await {
-            Ok(_) => Ok(true),
-            Err(HerdrFailure::Herdr { code, .. }) if code == "timeout" => Ok(false),
-            Err(failure) => Err(failure),
+            Ok(submitted) => ServerMessage::AgentPromptResult(AgentPromptResult {
+                request_id: request.request_id,
+                delivery: submitted.delivery,
+                submit_confirmed: submitted.submit_confirmed,
+                enter_sent: submitted.enter_sent,
+                outcome: None,
+            }),
+            Err(failure) => herdr_error(request.request_id, "agent.prompt", failure),
         }
     }
 }
@@ -2757,19 +2759,80 @@ impl SharedHandlers {
         }
     }
 
-    async fn permission_answer(&self, request: PermissionAnswer) -> ServerMessage {
+    async fn permission_answer(&self, request: PermissionAnswer, device: &Device) -> ServerMessage {
+        let (outcome, actual_option, message_delivered) = match self.agent_sessions.answer_permission(&device.device_id, &request).await {
+            Ok(answered) => {
+                let outcome = match answered.outcome {
+                    Outcome::Confirmed => PermissionAnswerOutcome::Delivered,
+                    Outcome::Accepted => PermissionAnswerOutcome::Accepted,
+                    Outcome::Unproven => PermissionAnswerOutcome::Unconfirmed,
+                };
+                (outcome, None, answered.message_delivered)
+            }
+            Err(AnswerRefusal::AnsweredElsewhere(actual)) => {
+                let label = actual.and_then(|actual| match actual {
+                    Actual::Option(label) => Some(label),
+                    Actual::Questions(_) => None,
+                });
+                (PermissionAnswerOutcome::AnsweredElsewhere, label, None)
+            }
+            Err(AnswerRefusal::NotFromSources) => return self.herdr_permission_answer(request).await,
+            Err(AnswerRefusal::Invalid(reason)) => return error(Some(request.request_id), ErrorCode::InvalidMessage, &reason),
+            Err(AnswerRefusal::Act(failure)) => return answer_act_error(request.request_id, failure),
+        };
+        ServerMessage::PermissionAnswerResult(PermissionAnswerResult {
+            request_id: request.request_id,
+            agent_request_id: request.agent_request_id,
+            outcome: Some(outcome),
+            actual_option,
+            message_delivered,
+        })
+    }
+
+    async fn herdr_permission_answer(&self, request: PermissionAnswer) -> ServerMessage {
         match self.agent_answers.permission(&request).await {
             Ok(answered) => ServerMessage::PermissionAnswerResult(PermissionAnswerResult {
                 request_id: request.request_id,
                 agent_request_id: request.agent_request_id,
                 outcome: answered.outcome,
+                actual_option: None,
                 message_delivered: answered.message_delivered,
             }),
             Err(failure) => answer_error(Some(request.request_id), failure),
         }
     }
 
-    async fn question_answer(&self, request: QuestionAnswer) -> ServerMessage {
+    async fn question_answer(&self, request: QuestionAnswer, device: &Device) -> ServerMessage {
+        let (outcome, actual_answers) = match self.agent_sessions.answer_question(&device.device_id, &request).await {
+            Ok(answered) => {
+                let outcome = match answered.outcome {
+                    Outcome::Confirmed => QuestionOutcome::Adopted,
+                    Outcome::Accepted => QuestionOutcome::Accepted,
+                    Outcome::Unproven => QuestionOutcome::Unconfirmed,
+                };
+                (outcome, None)
+            }
+            Err(AnswerRefusal::AnsweredElsewhere(actual)) => {
+                let answers = actual.and_then(|actual| match actual {
+                    Actual::Questions(answers) => Some(answers),
+                    Actual::Option(_) => None,
+                });
+                (QuestionOutcome::AnsweredElsewhere, answers)
+            }
+            Err(AnswerRefusal::NotFromSources) => return self.herdr_question_answer(request).await,
+            Err(AnswerRefusal::Invalid(reason)) => return error(Some(request.request_id), ErrorCode::InvalidMessage, &reason),
+            Err(AnswerRefusal::Act(failure)) => return answer_act_error(request.request_id, failure),
+        };
+        ServerMessage::QuestionAnswerResult(QuestionAnswerResult {
+            request_id: request.request_id,
+            agent_request_id: request.agent_request_id,
+            outcome,
+            actual_answers,
+            leftover_input: None,
+        })
+    }
+
+    async fn herdr_question_answer(&self, request: QuestionAnswer) -> ServerMessage {
         match self.agent_answers.question(&request).await {
             Ok(answered) => ServerMessage::QuestionAnswerResult(QuestionAnswerResult {
                 request_id: request.request_id,
@@ -3123,6 +3186,24 @@ pub(crate) fn herdr_error(request_id: String, method: &str, failure: HerdrFailur
 }
 
 /// 送出前比對不通過時的錯誤：對象變了回 pane_changed,讀不到 herdr 照一般 herdr 錯誤。
+fn act_error(request_id: Option<String>, failure: ActFailure) -> ServerMessage {
+    let (code, message) = match &failure {
+        ActFailure::Unavailable => (ErrorCode::AgentSourceUnavailable, "the agent source is not available"),
+        ActFailure::Unsupported => (ErrorCode::AgentActionUnsupported, "this agent does not support the action"),
+        ActFailure::Changed => (ErrorCode::PaneChanged, "the conversation is no longer the expected one"),
+        ActFailure::Gone | ActFailure::AnsweredElsewhere(_) => (ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
+        ActFailure::Refused(reason) => (ErrorCode::AgentActionRefused, reason.as_str()),
+    };
+    error(request_id, code, message)
+}
+
+fn answer_act_error(request_id: String, failure: ActFailure) -> ServerMessage {
+    match failure {
+        ActFailure::Changed => error(Some(request_id), ErrorCode::AgentRequestChanged, "the request has changed"),
+        failure => act_error(Some(request_id), failure),
+    }
+}
+
 pub(crate) fn guard_error(request_id: String, failure: GuardFailure) -> ServerMessage {
     match failure {
         GuardFailure::Changed(message) => error(Some(request_id), ErrorCode::PaneChanged, &message),
@@ -3191,10 +3272,11 @@ async fn forward_source_changes(stream_id: String, mut changes: tokio::sync::wat
 }
 
 /// 佇列變更推給這條連線(跟不上而漏掉的就略過，app 可再 queue.list)。
-fn forward_queue_changes(mut changes: tokio::sync::broadcast::Receiver<ServerMessage>, outbound: Outbox) -> JoinHandle<()> {
+fn forward_queue_changes(mut changes: tokio::sync::broadcast::Receiver<ServerMessage>, agent_sessions: ConnectionSessions, outbound: Outbox) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             match changes.recv().await {
+                Ok(ServerMessage::QueueChanged(change)) if !agent_sessions.may_see(&change.queue.pane_id) => {}
                 Ok(change) => {
                     if outbound.send(Outbound::Message(change)).await.is_err() {
                         return;

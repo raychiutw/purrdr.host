@@ -10,10 +10,11 @@ use std::time::Duration;
 use futures_util::stream::{BoxStream, StreamExt};
 use purrdr_host_service::agent_observer::ObserverOptions;
 use purrdr_host_service::agent_source::{
-    AgentSource, ConversationChange, ReadAt, ReadRequest, Reading, SourceChange, SourceFailure, SourceSession, Unavailable,
+    ActFailure, ActResult, ActTarget, Action, AgentSource, Answer, ConversationChange, Outcome, ReadAt, ReadRequest, Reading, RequestContent, SourceChange,
+    SourceFailure, SourceOption, SourceRequest, SourceSession, Unavailable,
 };
 use purrdr_host_service::herdr_source::HerdrSource;
-use purrdr_host_service::protocol::{AgentCapability, AgentStatus, ConversationPage};
+use purrdr_host_service::protocol::{AgentCapability, AgentStatus, ConversationPage, PermissionOptionSemantic};
 use purrdr_host_service::transcript::TranscriptEnvironment;
 use serde_json::{Value, json};
 use support::memory_source::{MemorySource, session};
@@ -31,13 +32,23 @@ trait Rig {
     fn disconnect(&self);
     /// 重新可用,只剩 `second` 那段對話。
     fn reconnect_with_second_only(&self);
+    fn replace_first_conversation(&self);
+    fn lose_evidence(&self);
+    fn received(&self) -> usize;
+}
+
+trait AnswerRig: Rig {
+    async fn start_asking() -> Self;
+    fn revise_request(&self);
+    fn answer_on_computer(&self, answer: Answer);
+    fn withdraw_request(&self);
 }
 
 struct MemoryRig(Arc<MemorySource>);
 
 impl Rig for MemoryRig {
     async fn start() -> Self {
-        MemoryRig(MemorySource::new("memory", "記憶體", vec![session("a"), session("b")]))
+        MemoryRig(MemorySource::new("memory", "記憶體", vec![capable("a"), session("b")]))
     }
 
     fn source(&self) -> Arc<dyn AgentSource> {
@@ -69,6 +80,71 @@ impl Rig for MemoryRig {
 
     fn reconnect_with_second_only(&self) {
         self.0.available(vec![session("b")]);
+    }
+
+    fn replace_first_conversation(&self) {
+        self.0.change(SourceSession {
+            conversation: Some("conversation-new".to_owned()),
+            ..capable("a")
+        });
+    }
+
+    fn lose_evidence(&self) {
+        self.0.act_with(Outcome::Unproven);
+    }
+
+    fn received(&self) -> usize {
+        self.0.done().len()
+    }
+}
+
+fn capable(key: &str) -> SourceSession {
+    SourceSession {
+        capabilities: vec![AgentCapability::Read, AgentCapability::Send, AgentCapability::Stop],
+        ..session(key)
+    }
+}
+
+fn asking(revision: &str) -> SourceSession {
+    let option = |id: &str, semantic| SourceOption {
+        id: id.to_owned(),
+        label: id.to_owned(),
+        description: None,
+        semantic,
+        persistent: false,
+        accepts_text: false,
+    };
+    SourceSession {
+        status: AgentStatus::Blocked,
+        capabilities: vec![AgentCapability::Read, AgentCapability::Answer],
+        requests: vec![SourceRequest {
+            key: "ask".to_owned(),
+            revision: revision.to_owned(),
+            content: RequestContent::Permission {
+                tool_name: "Bash".to_owned(),
+                tool_input_json: "{}".to_owned(),
+                options: vec![option("yes", PermissionOptionSemantic::Allow), option("no", PermissionOptionSemantic::Deny)],
+            },
+        }],
+        ..session("a")
+    }
+}
+
+impl AnswerRig for MemoryRig {
+    async fn start_asking() -> Self {
+        MemoryRig(MemorySource::new("memory", "記憶體", vec![asking("1"), session("b")]))
+    }
+
+    fn revise_request(&self) {
+        self.0.change(asking("2"));
+    }
+
+    fn answer_on_computer(&self, answer: Answer) {
+        self.0.answer_on_computer("a", "ask", answer);
+    }
+
+    fn withdraw_request(&self) {
+        self.0.withdraw_request("a", "ask");
     }
 }
 
@@ -103,8 +179,16 @@ impl Rig for HerdrRig {
         let herdr = FakeHerdr::start(vec![
             ("session.snapshot", snapshot(|pane| pane != "w1:pB")),
             ("events.subscribe", recorded("events.subscribe.started.ndjson")),
+            (
+                "agent.prompt",
+                json!({"id": "", "result": {"type": "agent_prompted", "delivery": "written_to_pty", "agent": {"agent": "claude", "agent_status": "idle"}}}),
+            ),
+            ("agent.wait", json!({"id": "", "result": {"type": "agent_wait_matched"}})),
+            ("pane.read", recorded("pane.read.visible.ndjson")),
+            ("pane.send_keys", json!({"id": "", "result": {"type": "ok"}})),
         ])
         .await;
+        herdr.script_screens(vec![agent_screen("main-running"), agent_screen("background-stopped")]);
         let source = HerdrSource::new(
             herdr.socket.clone(),
             TranscriptEnvironment {
@@ -160,6 +244,34 @@ impl Rig for HerdrRig {
         self.herdr.set_reply("session.snapshot", snapshot(|pane| pane == "w1:pA"));
         self.herdr.set_reply("events.subscribe", recorded("events.subscribe.started.ndjson"));
     }
+
+    fn replace_first_conversation(&self) {
+        let mut replaced = snapshot(|pane| pane != "w1:pB");
+        for list in ["agents", "panes"] {
+            for entry in replaced["result"]["snapshot"][list].as_array_mut().unwrap() {
+                if entry["pane_id"] == self.first() && entry["agent_session"].is_object() {
+                    entry["agent_session"]["value"] = json!("00000000-0000-0000-0000-00000000000f");
+                }
+            }
+        }
+        self.herdr.set_reply("session.snapshot", replaced);
+    }
+
+    fn lose_evidence(&self) {
+        let timeout = json!({"id": "", "error": {"code": "timeout", "message": "timed out"}});
+        self.herdr.set_reply("agent.wait", timeout);
+        self.herdr.script_screens(vec![agent_screen("main-running")]);
+    }
+
+    fn received(&self) -> usize {
+        let is_action = |request: &&Value| request["method"] == "agent.prompt" || request["params"]["keys"] == json!(["esc"]);
+        self.herdr.requests().iter().filter(is_action).count()
+    }
+}
+
+fn agent_screen(name: &str) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../protocol/agent-stop-screens/{name}.txt"));
+    std::fs::read_to_string(path).unwrap()
 }
 
 async fn next<T>(stream: &mut BoxStream<'static, T>) -> T {
@@ -315,6 +427,141 @@ async fn a_conversation_the_source_does_not_know_is_refused<R: Rig>() {
     }
 }
 
+async fn target<R: Rig>(rig: &R, key: &str) -> ActTarget {
+    let sessions = listed(&mut rig.source().watch()).await;
+    let session = sessions.into_iter().find(|session| session.key == key).unwrap();
+    ActTarget {
+        session: session.key,
+        conversation: session.conversation,
+    }
+}
+
+fn send(text: &str) -> Action {
+    Action::Send { text: text.to_owned() }
+}
+
+fn answer(revision: &str, option: &str) -> Action {
+    Action::Answer {
+        request: "ask".to_owned(),
+        revision: revision.to_owned(),
+        answer: choose(option),
+    }
+}
+
+fn choose(option: &str) -> Answer {
+    Answer::Option {
+        id: option.to_owned(),
+        message: None,
+    }
+}
+
+async fn act<R: Rig>(rig: &R, target: &ActTarget, action: Action, key: &str) -> ActResult {
+    rig.source().act(target.clone(), action, key).await
+}
+
+async fn the_same_key_acts_once<R: Rig>() {
+    let rig = R::start().await;
+    let first = target(&rig, rig.first()).await;
+
+    let source = rig.source();
+    let (once, again) = tokio::join!(
+        source.act(first.clone(), send("繼續"), "key-1"),
+        source.act(first.clone(), send("繼續"), "key-1")
+    );
+    assert_eq!((once, again), (Ok(Outcome::Confirmed), Ok(Outcome::Confirmed)));
+    assert_eq!(act(&rig, &first, send("繼續"), "key-1").await, Ok(Outcome::Confirmed));
+    assert_eq!(rig.received(), 1);
+
+    assert_eq!(act(&rig, &first, send("繼續"), "key-2").await, Ok(Outcome::Confirmed));
+    assert_eq!(rig.received(), 2);
+}
+
+async fn a_turn_can_be_stopped<R: Rig>() {
+    let rig = R::start().await;
+    let first = target(&rig, rig.first()).await;
+
+    assert_eq!(act(&rig, &first, Action::Stop, "key").await, Ok(Outcome::Confirmed));
+    assert_eq!(rig.received(), 1);
+}
+
+async fn a_replaced_or_unknown_conversation_receives_nothing<R: Rig>() {
+    let rig = R::start().await;
+    let first = target(&rig, rig.first()).await;
+    let unknown = ActTarget {
+        session: "nowhere".to_owned(),
+        ..first.clone()
+    };
+    rig.replace_first_conversation();
+
+    for (index, target) in [&first, &unknown].into_iter().enumerate() {
+        for (name, action) in [("send", send("繼續")), ("stop", Action::Stop)] {
+            assert_eq!(act(&rig, target, action, &format!("{name}-{index}")).await, Err(ActFailure::Changed));
+        }
+    }
+    assert_eq!(rig.received(), 0);
+}
+
+async fn an_undeclared_action_is_refused<R: Rig>() {
+    let rig = R::start().await;
+    let first = target(&rig, rig.first()).await;
+
+    assert_eq!(act(&rig, &first, answer("1", "yes"), "key").await, Err(ActFailure::Unsupported));
+    assert_eq!(rig.received(), 0);
+}
+
+async fn an_action_without_evidence_is_never_confirmed<R: Rig>() {
+    let rig = R::start().await;
+    let first = target(&rig, rig.first()).await;
+    rig.lose_evidence();
+
+    for (key, action) in [("send", send("繼續")), ("stop", Action::Stop)] {
+        let outcome = act(&rig, &first, action.clone(), key).await;
+        assert!(matches!(outcome, Ok(Outcome::Accepted | Outcome::Unproven)), "{key}:{outcome:?}");
+        assert_eq!(act(&rig, &first, action, key).await, outcome);
+    }
+    assert_eq!(rig.received(), 2);
+}
+
+async fn an_action_that_failed_did_nothing_and_can_run_later<R: Rig>() {
+    let rig = R::start().await;
+    let second = target(&rig, rig.second()).await;
+    let first = target(&rig, rig.first()).await;
+    rig.disconnect();
+
+    assert_eq!(act(&rig, &first, send("繼續"), "key").await, Err(ActFailure::Unavailable));
+    assert_eq!(rig.received(), 0);
+
+    rig.reconnect_with_second_only();
+    assert_eq!(act(&rig, &first, send("繼續"), "key").await, Err(ActFailure::Changed));
+    assert_ne!(act(&rig, &second, send("繼續"), "key").await, Err(ActFailure::Unavailable));
+}
+
+async fn an_answer_reaches_the_request_it_was_given_for<R: AnswerRig>() {
+    let rig = R::start_asking().await;
+    let first = target(&rig, rig.first()).await;
+
+    assert_eq!(act(&rig, &first, answer("1", "no"), "key").await, Ok(Outcome::Confirmed));
+    assert_eq!(act(&rig, &first, answer("1", "no"), "key").await, Ok(Outcome::Confirmed));
+    assert_eq!(rig.received(), 1);
+}
+
+async fn an_answer_to_a_changed_answered_or_missing_request_does_nothing<R: AnswerRig>() {
+    let rig = R::start_asking().await;
+    let first = target(&rig, rig.first()).await;
+    rig.revise_request();
+    assert_eq!(act(&rig, &first, answer("1", "yes"), "1").await, Err(ActFailure::Changed));
+    rig.answer_on_computer(choose("no"));
+    let elsewhere = act(&rig, &first, answer("2", "yes"), "2").await;
+    assert!(matches!(&elsewhere, Err(ActFailure::AnsweredElsewhere(None))) || elsewhere == Err(ActFailure::AnsweredElsewhere(Some(choose("no")))));
+    assert_eq!(rig.received(), 0);
+
+    let rig = R::start_asking().await;
+    let first = target(&rig, rig.first()).await;
+    rig.withdraw_request();
+    assert_eq!(act(&rig, &first, answer("1", "yes"), "3").await, Err(ActFailure::Gone));
+    assert_eq!(rig.received(), 0);
+}
+
 macro_rules! contract {
     ($adapter:ident, $rig:ty) => {
         mod $adapter {
@@ -349,9 +596,58 @@ macro_rules! contract {
             async fn a_conversation_the_source_does_not_know_is_refused() {
                 super::a_conversation_the_source_does_not_know_is_refused::<$rig>().await;
             }
+
+            #[tokio::test]
+            async fn the_same_key_acts_once() {
+                super::the_same_key_acts_once::<$rig>().await;
+            }
+
+            #[tokio::test]
+            async fn a_turn_can_be_stopped() {
+                super::a_turn_can_be_stopped::<$rig>().await;
+            }
+
+            #[tokio::test]
+            async fn a_replaced_or_unknown_conversation_receives_nothing() {
+                super::a_replaced_or_unknown_conversation_receives_nothing::<$rig>().await;
+            }
+
+            #[tokio::test]
+            async fn an_undeclared_action_is_refused() {
+                super::an_undeclared_action_is_refused::<$rig>().await;
+            }
+
+            #[tokio::test]
+            async fn an_action_without_evidence_is_never_confirmed() {
+                super::an_action_without_evidence_is_never_confirmed::<$rig>().await;
+            }
+
+            #[tokio::test]
+            async fn an_action_that_failed_did_nothing_and_can_run_later() {
+                super::an_action_that_failed_did_nothing_and_can_run_later::<$rig>().await;
+            }
+        }
+    };
+}
+
+macro_rules! answer_contract {
+    ($adapter:ident, $rig:ty) => {
+        mod $adapter {
+            use super::*;
+
+            #[tokio::test]
+            async fn an_answer_reaches_the_request_it_was_given_for() {
+                super::an_answer_reaches_the_request_it_was_given_for::<$rig>().await;
+            }
+
+            #[tokio::test]
+            async fn an_answer_to_a_changed_answered_or_missing_request_does_nothing() {
+                super::an_answer_to_a_changed_answered_or_missing_request_does_nothing::<$rig>().await;
+            }
         }
     };
 }
 
 contract!(memory, MemoryRig);
 contract!(herdr, HerdrRig);
+answer_contract!(memory_answers, MemoryRig);

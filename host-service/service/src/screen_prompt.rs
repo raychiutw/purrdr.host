@@ -286,6 +286,7 @@ fn permission_content(prompt: &Prompt, options: &[ScreenOption]) -> PermissionCo
                 semantic: Some(option.semantic),
                 persistent: option.persistent.then_some(true),
                 accepts_text: option.accepts_text.then_some(true),
+                description: None,
             })
             .collect(),
         // 畫面來源的請求不帶預覽:tool_input_json 是主機依畫面整理的欄位(question、summary、content、note),不是工具輸入。

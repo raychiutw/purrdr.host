@@ -8,15 +8,20 @@ use futures_util::{FutureExt, StreamExt};
 
 use crate::agent_kind::AgentKind;
 use crate::agent_observer::ObserverOptions;
-use crate::agent_source::{AgentSource, ReadAt, ReadRequest, Reading, SourceChange, SourceFailure, SourceSession, Unavailable};
+use crate::agent_source::{
+    ActFailure, ActOnce, ActResult, ActTarget, Action, AgentSource, Outcome, ReadAt, ReadRequest, Reading, SourceChange, SourceFailure, SourceSession,
+    Unavailable,
+};
+use crate::agent_stop::{self, StopFailure};
 use crate::connection::{agents_list_result, sendable_status};
 use crate::conversation::{self, ConversationSource};
 use crate::follow;
 use crate::herdr_client::{HerdrClient, HerdrFailure};
+use crate::herdr_prompt;
 use crate::herdr_socket::HerdrSocket;
 use crate::herdr_state::{HerdrState, StateEvent, TrackOptions};
 use crate::http::blocking;
-use crate::protocol::{Agent, AgentCapability, AgentsListResult};
+use crate::protocol::{Agent, AgentCapability, AgentStatus, AgentStopOutcome, AgentStopTarget, AgentsListResult, PromptWait};
 use crate::transcript::{self, AgentSessionInfo, TranscriptEnvironment, TranscriptFailure};
 use crate::work_signal::WorkSignal;
 
@@ -25,6 +30,7 @@ pub struct HerdrSource {
     state: HerdrState,
     transcripts: TranscriptEnvironment,
     tracking: TrackOptions,
+    acts: ActOnce,
 }
 
 impl std::fmt::Debug for HerdrSource {
@@ -47,6 +53,7 @@ impl HerdrSource {
                 reconnect_maximum: options.reconnect_maximum,
                 pane_check_interval: options.screen_check_interval,
             },
+            acts: ActOnce::default(),
         }
     }
 
@@ -59,6 +66,60 @@ impl HerdrSource {
     async fn sessions(&self) -> Option<Vec<SourceSession>> {
         let listing = self.listing(String::new()).await.ok()?;
         Some(listing.agents.into_iter().map(source_session).collect())
+    }
+
+    async fn act_now(self, target: ActTarget, action: Action) -> ActResult {
+        let sessions = self.sessions().await.ok_or(ActFailure::Unavailable)?;
+        let session = sessions
+            .into_iter()
+            .find(|session| session.key == target.session && session.conversation == target.conversation)
+            .ok_or(ActFailure::Changed)?;
+        if !session.capabilities.contains(&action.capability()) {
+            return Err(ActFailure::Unsupported);
+        }
+        match action {
+            Action::Send { text } => self.send(&session, &text).await,
+            Action::Stop => self.stop(&session.key).await,
+            Action::Answer { .. } => Err(ActFailure::Unsupported),
+        }
+    }
+
+    async fn send(&self, session: &SourceSession, text: &str) -> ActResult {
+        if session.status == AgentStatus::Blocked {
+            return Err(ActFailure::Refused("the agent is waiting for an answer".to_owned()));
+        }
+        let expected = session.session.as_ref().map(|session| session.value.as_str());
+        let wait = PromptWait {
+            until: vec![AgentStatus::Working, AgentStatus::Blocked],
+            timeout_ms: PROMPT_WAIT_MS,
+        };
+        match herdr_prompt::submit(&self.state, &session.key, text, expected, Some(wait)).await {
+            Ok(submitted) => Ok(match submitted.submit_confirmed {
+                Some(true) => Outcome::Confirmed,
+                Some(false) => Outcome::Unproven,
+                None => Outcome::Accepted,
+            }),
+            Err(HerdrFailure::Herdr { code, .. }) if code == "timeout" => Ok(Outcome::Unproven),
+            Err(HerdrFailure::Herdr { message, .. }) => Err(ActFailure::Refused(message)),
+            Err(HerdrFailure::Unavailable(_) | HerdrFailure::UnexpectedResponse(_)) => Ok(Outcome::Unproven),
+        }
+    }
+
+    async fn stop(&self, pane_id: &str) -> ActResult {
+        let refused = |reason: &str| Err(ActFailure::Refused(reason.to_owned()));
+        match agent_stop::stop_in_pane(&self.state, pane_id, AgentStopTarget::Turn).await {
+            Ok(report) => match report.outcome {
+                AgentStopOutcome::Stopped => Ok(Outcome::Confirmed),
+                AgentStopOutcome::NotStopped => Ok(Outcome::Unproven),
+                AgentStopOutcome::Unsupported => Err(ActFailure::Unsupported),
+                AgentStopOutcome::Blocked => refused("the agent is waiting for an answer"),
+                AgentStopOutcome::Unreadable => refused("the screen could not be read"),
+                _ => refused("no turn is running"),
+            },
+            Err(StopFailure::NoAgent) => Err(ActFailure::Changed),
+            Err(StopFailure::Herdr { may_have_acted: true, .. }) => Ok(Outcome::Unproven),
+            Err(StopFailure::Herdr { .. }) => Err(ActFailure::Unavailable),
+        }
     }
 
     async fn change(&self, event: StateEvent) -> Option<SourceChange> {
@@ -84,20 +145,31 @@ impl HerdrSource {
     }
 }
 
+const PROMPT_WAIT_MS: i64 = 5000;
+
 fn source_session(agent: Agent) -> SourceSession {
     let conversation = agent.session.as_ref().zip(agent.agent.as_ref()).and_then(|(session, name)| {
         AgentKind::from_herdr(name)?;
         serde_json::to_string(&(name, agent.cwd.as_deref().unwrap_or_default(), &session.kind, &session.value)).ok()
     });
+    let kind = agent.agent.as_deref().and_then(AgentKind::from_herdr).filter(|_| conversation.is_some());
+    let capabilities = kind.map_or(Vec::new(), |kind| {
+        let mut capabilities = vec![AgentCapability::Read, AgentCapability::Send];
+        if kind.screen_read().stop {
+            capabilities.push(AgentCapability::Stop);
+        }
+        capabilities
+    });
     SourceSession {
         key: agent.pane_id,
-        capabilities: conversation.iter().map(|_| AgentCapability::Read).collect(),
+        capabilities,
         conversation,
         agent: agent.agent,
         status: agent.status,
         title: agent.title,
         cwd: agent.cwd,
         session: agent.session,
+        requests: Vec::new(),
     }
 }
 
@@ -137,6 +209,10 @@ impl AgentSource for HerdrSource {
             read_transcript(path, agent, request).await.map_err(SourceFailure::Conversation)
         }
         .boxed()
+    }
+
+    fn act(&self, target: ActTarget, action: Action, key: &str) -> BoxFuture<'static, ActResult> {
+        self.acts.run(key, self.clone().act_now(target, action))
     }
 }
 

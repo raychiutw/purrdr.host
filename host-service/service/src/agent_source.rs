@@ -1,10 +1,15 @@
 //! Agent 來源的 interface(ADR-0042):主機服務從哪個工具取得 Agent 對話。規則見 ADR,每個 adapter 都要通過
 //! `tests/agent_source_contract.rs`。
 
-use futures_util::future::BoxFuture;
+use std::collections::{HashMap, VecDeque};
+use std::future::Future;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use futures_util::FutureExt;
+use futures_util::future::{BoxFuture, Shared};
 use futures_util::stream::BoxStream;
 
-use crate::protocol::{AgentCapability, AgentSession, AgentStatus, ConversationPage, TranscriptStreamEnd};
+use crate::protocol::{AgentCapability, AgentSession, AgentStatus, ConversationPage, PermissionOptionSemantic, TranscriptStreamEnd};
 use crate::transcript::TranscriptFailure;
 
 pub trait AgentSource: Send + Sync + std::fmt::Debug {
@@ -12,6 +17,62 @@ pub trait AgentSource: Send + Sync + std::fmt::Debug {
     fn name(&self) -> &str;
     fn watch(&self) -> BoxStream<'static, SourceChange>;
     fn read(&self, conversation: &str, request: ReadRequest) -> BoxFuture<'static, Result<Reading, SourceFailure>>;
+    fn act(&self, target: ActTarget, action: Action, key: &str) -> BoxFuture<'static, ActResult>;
+}
+
+pub type ActResult = Result<Outcome, ActFailure>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActTarget {
+    pub session: String,
+    pub conversation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    Send { text: String },
+    Answer { request: String, revision: String, answer: Answer },
+    Stop,
+}
+
+impl Action {
+    pub fn capability(&self) -> AgentCapability {
+        match self {
+            Action::Send { .. } => AgentCapability::Send,
+            Action::Answer { .. } => AgentCapability::Answer,
+            Action::Stop => AgentCapability::Stop,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    Option { id: String, message: Option<String> },
+    Questions(Vec<QuestionReply>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuestionReply {
+    pub question: String,
+    pub options: Vec<String>,
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Confirmed,
+    Accepted,
+    Unproven,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActFailure {
+    Unavailable,
+    Unsupported,
+    Changed,
+    Gone,
+    AnsweredElsewhere(Option<Answer>),
+    Refused(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -46,6 +107,54 @@ pub struct SourceSession {
     pub cwd: Option<String>,
     pub session: Option<AgentSession>,
     pub capabilities: Vec<AgentCapability>,
+    pub requests: Vec<SourceRequest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceRequest {
+    pub key: String,
+    pub revision: String,
+    pub content: RequestContent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequestContent {
+    Permission {
+        tool_name: String,
+        tool_input_json: String,
+        options: Vec<SourceOption>,
+    },
+    Question {
+        questions: Vec<SourceQuestion>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceOption {
+    pub id: String,
+    pub label: String,
+    pub description: Option<String>,
+    pub semantic: PermissionOptionSemantic,
+    pub persistent: bool,
+    pub accepts_text: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceQuestion {
+    pub id: String,
+    pub question: String,
+    pub header: Option<String>,
+    pub options: Vec<SourceQuestionOption>,
+    pub multi_select: bool,
+    pub allow_other: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceQuestionOption {
+    pub id: String,
+    pub label: String,
+    pub description: Option<String>,
+    pub preview: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,4 +189,49 @@ pub enum ConversationChange {
 pub enum SourceFailure {
     Unavailable,
     Conversation(TranscriptFailure),
+}
+
+#[derive(Clone, Default)]
+pub struct ActOnce {
+    acts: Arc<Mutex<Acts>>,
+}
+
+#[derive(Default)]
+struct Acts {
+    results: HashMap<String, Shared<BoxFuture<'static, ActResult>>>,
+    order: VecDeque<String>,
+}
+
+const REMEMBERED_ACTS: usize = 1000;
+
+impl ActOnce {
+    pub fn run(&self, key: &str, act: impl Future<Output = ActResult> + Send + 'static) -> BoxFuture<'static, ActResult> {
+        let mut acts = self.lock();
+        if let Some(known) = acts.results.get(key) {
+            return known.clone().boxed();
+        }
+        let (registry, own_key) = (self.clone(), key.to_owned());
+        let running = tokio::spawn(async move {
+            let result = act.await;
+            if result.is_err() {
+                let mut acts = registry.lock();
+                acts.results.remove(&own_key);
+                acts.order.retain(|key| *key != own_key);
+            }
+            result
+        });
+        let result = running.map(|joined| joined.unwrap_or(Ok(Outcome::Unproven))).boxed().shared();
+        acts.results.insert(key.to_owned(), result.clone());
+        acts.order.push_back(key.to_owned());
+        while acts.order.len() > REMEMBERED_ACTS {
+            if let Some(oldest) = acts.order.pop_front() {
+                acts.results.remove(&oldest);
+            }
+        }
+        result.boxed()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Acts> {
+        self.acts.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 }
