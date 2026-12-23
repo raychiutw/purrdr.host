@@ -2,6 +2,7 @@
 //! 以及 agent.start 的 model、effort 欄位(值只收主機自己清單裡的,旗標由主機產生)。
 
 use crate::support;
+#[cfg(unix)]
 use crate::support::HANG_LIMIT;
 
 #[cfg(unix)]
