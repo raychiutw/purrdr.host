@@ -11,7 +11,7 @@ use crate::protocol::{
     AgentRequest, AgentRequestKind, AgentRequestOutcome, AgentRequestSource, PermissionAnswer, PermissionContent, PermissionDecision, PermissionOption,
     Question, QuestionAction, QuestionActualAnswer, QuestionAnswer, QuestionContent, QuestionOption,
 };
-use crate::text_format::hex;
+use crate::random_key::random_key;
 
 const CHANGE_CAPACITY: usize = 256;
 const REMEMBERED_CLOSED: usize = 256;
@@ -153,8 +153,7 @@ impl SourceRequests {
 
 impl Asked {
     fn new(source: usize, session: &SourceSession, request: &SourceRequest, pane_id: String) -> Option<Asked> {
-        let mut random = [0_u8; 16];
-        getrandom::fill(&mut random).ok()?;
+        let agent_request_id = random_key()?;
         let (kind, permission, question) = match &request.content {
             RequestContent::Permission {
                 tool_name,
@@ -186,7 +185,7 @@ impl Asked {
             },
             request: request.clone(),
             shown: AgentRequest {
-                agent_request_id: hex(&random),
+                agent_request_id,
                 kind,
                 pane_id,
                 session_id: session.session.as_ref().map(|session| session.value.clone()).unwrap_or_default(),

@@ -361,6 +361,6 @@ impl AgentSource for MemorySource {
         };
         let session = state.sessions.iter().find(|session| session.key == target.session);
         let is_open = session.is_some_and(|session| session.requests.iter().any(|open| open.key == request));
-        Box::pin(std::future::ready(Some(end).filter(|_| state.presence == Presence::Available && !is_open)))
+        Box::pin(std::future::ready((state.presence == Presence::Available && !is_open).then_some(end)))
     }
 }

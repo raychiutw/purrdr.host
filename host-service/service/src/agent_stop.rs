@@ -15,7 +15,7 @@
 use crate::agent_controls_switch::LivePane;
 use crate::agent_kind::AgentKind;
 use crate::agent_pane::Pane;
-use crate::agent_source::{ActFailure, ActResult, Outcome};
+use crate::agent_source::{AWAITS_ANSWER, ActFailure, ActResult, Outcome};
 use crate::claude_composer;
 use crate::connection::{error, guard_error, herdr_error};
 use crate::herdr_client::HerdrFailure;
@@ -69,7 +69,7 @@ impl From<Report> for ActResult {
             AgentStopOutcome::Stopped => Ok(Outcome::Confirmed),
             AgentStopOutcome::NotStopped => Ok(Outcome::Unproven),
             AgentStopOutcome::Unsupported => Err(ActFailure::Unsupported),
-            AgentStopOutcome::Blocked => refused("the agent is waiting for an answer"),
+            AgentStopOutcome::Blocked => refused(AWAITS_ANSWER),
             AgentStopOutcome::Unreadable => refused("the screen could not be read"),
             _ => refused("no turn is running"),
         }

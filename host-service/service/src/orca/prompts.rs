@@ -11,9 +11,9 @@ use super::terminals::Terminals;
 use crate::agent_kind::AgentKind;
 use crate::agent_source::SourceRequest;
 use crate::agent_terminal::{AttachedTerminal, TerminalAccess};
+use crate::random_key::random_key;
 use crate::screen_prompt::ScreenState;
 use crate::terminal_prompt;
-use crate::text_format::hex;
 
 const WATCHED_AT_ONCE: usize = 16;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -193,10 +193,4 @@ impl Watcher {
             }
         }
     }
-}
-
-fn random_key() -> Option<String> {
-    let mut random = [0_u8; 16];
-    getrandom::fill(&mut random).ok()?;
-    Some(hex(&random))
 }

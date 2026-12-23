@@ -55,12 +55,7 @@ impl Setup {
             ..ObserverOptions::default()
         };
         let service = start_service_paired_with_orca(unique_socket(), &orca, Some(home.path().to_owned()), Some(observer)).await;
-        let setup = Setup {
-            orca,
-            backend,
-            home: home,
-            service,
-        };
+        let setup = Setup { orca, backend, home, service };
         let phone = setup.service.store().authenticate(&setup.service.device_token).unwrap().device_id;
         setup.service.store().set_push_device(&phone, Some("b-phone")).unwrap();
         setup.device("a-muted", Some(true)).await;

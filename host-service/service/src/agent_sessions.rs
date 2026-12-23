@@ -24,6 +24,7 @@ use crate::protocol::{
     Agent, AgentCapability, AgentRequest, AgentRequestOutcome, AgentSourceState, AgentSourceStatus, AgentStatus, AgentsListResult, PermissionAnswer,
     QuestionActualAnswer, QuestionAnswer,
 };
+use crate::random_key::random_key;
 use crate::source_attention::{SourceAttention, SourcePushes};
 use crate::source_requests::{Asked, Given, ReplyDraft, SourceRequests};
 use crate::terminal_model::Replay;
@@ -108,8 +109,12 @@ impl WatchedSource {
     }
 
     fn pane_id(&self, session: &SourceSession) -> Option<String> {
-        Some(format!("{}:{}", self.source.id(), session.key)).filter(|pane_id| is_valid_target(pane_id))
+        pane_id(self.source.as_ref(), session)
     }
+}
+
+pub(crate) fn pane_id(source: &dyn AgentSource, session: &SourceSession) -> Option<String> {
+    Some(format!("{}:{}", source.id(), session.key)).filter(|pane_id| is_valid_target(pane_id))
 }
 
 impl AgentSessions {
@@ -593,12 +598,6 @@ pub(crate) fn request_key(device_id: &str, idempotency_key: Option<&str>) -> Opt
         Some(key) => Some(hex(&Sha256::digest(format!("{device_id}\n{key}")))),
         None => random_key(),
     }
-}
-
-fn random_key() -> Option<String> {
-    let mut random = [0_u8; 16];
-    getrandom::fill(&mut random).ok()?;
-    Some(hex(&random))
 }
 
 #[cfg(test)]

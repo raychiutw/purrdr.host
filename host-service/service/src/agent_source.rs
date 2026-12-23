@@ -13,6 +13,8 @@ use crate::agent_terminal::AgentTerminals;
 use crate::protocol::{AgentCapability, AgentSession, AgentStatus, ConversationPage, PermissionOptionSemantic, TranscriptStreamEnd};
 use crate::transcript::TranscriptFailure;
 
+pub(crate) const AWAITS_ANSWER: &str = "the agent is waiting for an answer";
+
 pub trait AgentSource: Send + Sync + std::fmt::Debug {
     fn id(&self) -> &str;
     fn name(&self) -> &str;

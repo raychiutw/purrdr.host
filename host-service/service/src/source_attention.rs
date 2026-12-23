@@ -7,6 +7,7 @@ use tokio::runtime::Handle;
 
 use crate::agent_observer::{MAX_TAB_UTF16_UNITS, ObserverOptions, cut_to_utf16_units, direct_status, status_name};
 use crate::agent_push;
+use crate::agent_sessions::pane_id;
 use crate::agent_source::{AgentSource, ReadAt, ReadRequest, SourceChange, SourceSession};
 use crate::attention::AttentionDetector;
 use crate::conversation::preview_of_page;
@@ -36,9 +37,9 @@ impl SourcePushes {
     }
 
     pub(crate) fn send(&self, source: &Arc<dyn AgentSource>, session: &SourceSession, status: &'static str, work_seconds: Option<u64>) {
+        let Some(pane_id) = pane_id(source.as_ref(), session) else { return };
         let source = source.clone();
         let SourcePushes { home, devices, .. } = self.clone();
-        let pane_id = format!("{}:{}", source.id(), session.key);
         let folder = session.cwd.as_deref().and_then(|cwd| cwd.rsplit(['/', '\\']).find(|name| !name.is_empty()));
         let workspace = cut_to_utf16_units(folder.unwrap_or(source.name()), MAX_TAB_UTF16_UNITS).to_owned();
         let agent = session.agent.as_deref().map(str::trim).filter(|agent| !agent.is_empty());

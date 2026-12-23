@@ -10,7 +10,7 @@ use super::calls::{CallFailure, Event, OrcaCalls, Subscription};
 use super::terminal_frame::{Opcode, TerminalStreamFrame};
 use crate::agent_source::{ActFailure, ActResult, Outcome};
 use crate::agent_terminal::{AttachedTerminal, TerminalAccess, TerminalEnd, TerminalScreen, TerminalWrite, terminal_writes};
-use crate::text_format::hex;
+use crate::random_key::random_key;
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 const LISTED_TERMINALS: u32 = 10_000;
@@ -74,9 +74,7 @@ async fn open(calls: &OrcaCalls, pane_key: &str, access: TerminalAccess) -> Resu
     .map_err(|_| TerminalEnd::Disconnected)?
     .and_then(|terminal| terminal["handle"].as_str().map(str::to_owned))
     .ok_or(TerminalEnd::NotFound)?;
-    let mut random = [0_u8; 16];
-    getrandom::fill(&mut random).map_err(|_| TerminalEnd::Disconnected)?;
-    let client = format!("purrdr-{}", hex(&random));
+    let client = format!("purrdr-{}", random_key().ok_or(TerminalEnd::Disconnected)?);
     let kind = match access {
         TerminalAccess::View => "desktop",
         TerminalAccess::Control => "mobile",
