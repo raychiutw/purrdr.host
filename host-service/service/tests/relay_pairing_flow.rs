@@ -723,16 +723,22 @@ fn approve_elsewhere(env: &Env, approval_id: &str, verification_code: String) ->
 }
 
 async fn assert_withdrawn(env: &Env, store: &DeviceStore, approval_id: &str) {
-    let device = || store.devices().unwrap().into_iter().find(|device| device.device_id == approval_id).unwrap();
+    let revoked = || {
+        let devices = store.devices().unwrap();
+        devices.iter().find(|device| device.device_id == approval_id).unwrap().revoked_at.is_some()
+    };
+    let withdrawn = json!({"event": "revoked", "device_id": approval_id, "by": "undelivered"});
+    let matches = |line: &Value| withdrawn.as_object().unwrap().iter().all(|(key, value)| line[key] == *value);
+    let audited = || {
+        let audit = env.service.audit_log();
+        audit.lines().any(|line| matches(&serde_json::from_str(line).unwrap_or_default()))
+    };
     let deadline = std::time::Instant::now() + HANG_LIMIT;
-    while device().revoked_at.is_none() && std::time::Instant::now() < deadline {
+    while !(revoked() && audited()) && std::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(device().revoked_at.is_some(), "沒有人拿到憑證的裝置要撤銷");
-    let withdrawn = json!({"event": "revoked", "device_id": approval_id, "by": "undelivered"});
-    let audited = |line: &Value| withdrawn.as_object().unwrap().iter().all(|(key, value)| line[key] == *value);
-    let audit = env.service.audit_log();
-    assert!(audit.lines().any(|line| audited(&serde_json::from_str(line).unwrap())), "{audit}");
+    assert!(revoked(), "沒有人拿到憑證的裝置要撤銷");
+    assert!(audited(), "{}", env.service.audit_log());
 }
 
 #[tokio::test]
