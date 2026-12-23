@@ -1,6 +1,7 @@
 //! 凍結協定(protocol/compat/<版本>/)的相容檢查,各版本的相容測試共用。
 //! 協定只增不改：新主機服務要讀得懂舊 app 送的訊息，送出的訊息舊 app 也要讀得懂。
 
+use crate::support::{HANG_LIMIT, quiet_window};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -148,7 +149,7 @@ impl Frozen {
         for (name, example) in others {
             self.send_and_decode_replies(&mut client, &name, example).await;
         }
-        let (trailing_frames, _) = client.read_for(Duration::from_millis(300)).await;
+        let (trailing_frames, _) = client.read_for(quiet_window(Duration::from_millis(300))).await;
         for frame in trailing_frames {
             if let tokio_tungstenite::tungstenite::Message::Text(text) = frame {
                 self.assert_app_can_decode(&serde_json::from_str(&text).unwrap(), "結尾的推送");
@@ -165,7 +166,7 @@ impl Frozen {
             return;
         };
         loop {
-            let message = client.receive_within(Duration::from_secs(10)).await;
+            let message = client.receive_within(HANG_LIMIT).await;
             self.assert_app_can_decode(&message, name);
             if message["request_id"] == request_id && message["type"] != "request.accepted" {
                 break;

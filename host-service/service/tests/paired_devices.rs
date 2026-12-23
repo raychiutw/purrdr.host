@@ -267,28 +267,41 @@ async fn welcome_announces_the_device_revoke_self_feature() {
     assert!(welcome["features"].as_array().unwrap().contains(&json!("device_revoke_self")), "{welcome}");
 }
 
+// 暫停的 tokio 時鐘:期限是虛擬時間,與機器快慢無關。
 #[tokio::test]
 async fn a_self_revoked_connection_is_dropped_even_if_the_app_keeps_sending_frames() {
     let herdr = herdr().await;
     let heartbeat = Heartbeat {
         interval: Duration::from_millis(200),
-        timeout: Duration::from_secs(60),
+        // 比測試推進的時間長:連線被丟掉不能是靠閒置逾時。
+        timeout: Duration::from_secs(3600),
     };
     let service = start_service_with_heartbeat(herdr.socket.clone(), heartbeat).await;
     let phone = service.pair_device("臨時配對的手機", false);
-    let mut client = connected(&service, &phone.device_token).await;
+    let mut client = TestClient::connect_with_token_in_process(&service, &phone.device_token).await;
+    client.request(hello("r1")).await;
+    let log = service.state_path.join("logs").join("host-service.log");
+    let dropped = || std::fs::read_to_string(&log).unwrap().contains("app disconnected");
+
+    // 停住時鐘:之後只有 `advance` 會讓時間走,主機的期限從這一刻起算。
+    let frozen = support::FrozenClock::freeze();
     client.send(json!({"type": "device.revoke_self", "request_id": "r2"})).await;
+    // 只讀到 result 為止:再讀下去用戶端會回 close,主機就不是靠期限丟掉連線。
+    client.result_without_replying_close().await;
+    support::settle().await;
 
-    // 只送 ping、不讀取：不回 close，也讓閒置計時不斷重設。
-    let started = tokio::time::Instant::now();
-    let mut dropped_after = None;
-    while started.elapsed() < Duration::from_secs(9) {
-        if !client.try_ping().await {
-            dropped_after = Some(started.elapsed());
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert!(client.try_ping().await);
+    support::settle().await;
+    // 等 app 回 close 的期限是 5 秒:到期前不丟(中途收到 frame 也不重新起算),到期就丟。
+    tokio::time::advance(Duration::from_secs(3) - Duration::from_millis(2)).await;
+    support::settle().await;
+    assert!(!dropped(), "期限未到就丟掉了");
+    tokio::time::advance(Duration::from_millis(3)).await;
+    support::settle().await;
+    assert!(dropped(), "app 一直送 frame 也要在期限到時被丟掉");
 
-    assert!(dropped_after.is_some_and(|elapsed| elapsed < Duration::from_secs(8)), "{dropped_after:?}");
+    // log 是主機說它結束了;讀到 EOF 才證明 socket 真的關了。
+    drop(frozen);
+    client.read_until_closed().await;
 }

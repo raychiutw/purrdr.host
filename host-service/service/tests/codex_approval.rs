@@ -4,6 +4,7 @@
 //! (`fixtures/codex-0.174.0/02-…`)。主機服務在錄製裡是第二條連線(`B`),測試扮演 Codex TUI(`A`)。
 
 use crate::support;
+use crate::support::HANG_LIMIT;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -22,7 +23,6 @@ const RECORDING: &str = "02-approval-user-input-and-preempt.ndjson";
 /// 02 錄製裡 TUI(A)回答核准的那一行;改由主機服務(B)扮演才能測手機回答。
 const APPROVAL_REPLY_LINE: usize = 69;
 const RETRY: Duration = Duration::from_millis(200);
-const WAIT: Duration = Duration::from_secs(15);
 
 struct Fixture {
     _home: TempDir,
@@ -102,7 +102,7 @@ impl Fixture {
 }
 
 async fn next_of(client: &mut TestClient, kind: &str) -> Value {
-    let message = client.receive_within(WAIT).await;
+    let message = client.receive_within(HANG_LIMIT).await;
     assert_eq!(message["type"], kind, "{message}");
     message
 }
@@ -201,7 +201,7 @@ async fn allowing_on_the_phone_replies_accept_to_the_daemon() {
 async fn two_messages_but_closed(phone: &mut TestClient) -> Value {
     let mut result = Value::Null;
     for _ in 0..2 {
-        let message = phone.receive_within(WAIT).await;
+        let message = phone.receive_within(HANG_LIMIT).await;
         if message["type"] == "agent_request.closed" {
             assert_eq!(message["outcome"], "answered", "{message}");
         } else {

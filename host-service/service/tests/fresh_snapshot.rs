@@ -1,6 +1,7 @@
 //! 讀取操作拿到的快照一定是呼叫之後才向 herdr 要的(raychiutw/purrdr.host#434):進行中的舊讀取被卡住時,
 //! 訂閱後的對帳、寫入前的比對與 `agents.list` 都不沿用它,而是共用它結束後的下一次讀取。
 
+use crate::support::patient_herdr_requests;
 use std::time::Duration;
 
 use crate::support;
@@ -49,6 +50,7 @@ async fn reply_of_type(client: &mut TestClient, wanted: &str) {
 
 #[tokio::test]
 async fn reconciliation_reads_herdr_after_subscribing_instead_of_joining_an_older_read() {
+    let _patient = patient_herdr_requests();
     let herdr = herdr().await;
     herdr.set_reply("session.snapshot", snapshot_with_status("working"));
     let options = ObserverOptions {
@@ -100,6 +102,7 @@ async fn reconciliation_reads_herdr_after_subscribing_instead_of_joining_an_olde
 
 #[tokio::test]
 async fn a_write_is_checked_against_a_read_made_after_the_request() {
+    let _patient = patient_herdr_requests();
     let herdr = herdr().await;
     let service = start_service(herdr.socket.clone()).await;
     let mut older_client = TestClient::connect(&service).await;
@@ -134,6 +137,7 @@ fn statuses(reply: &Value) -> Vec<Value> {
 
 #[tokio::test]
 async fn an_agent_list_after_an_event_does_not_join_a_read_started_before_it() {
+    let _patient = patient_herdr_requests();
     let herdr = herdr().await;
     let service = start_service(herdr.socket.clone()).await;
     let mut older_client = TestClient::connect(&service).await;
@@ -158,6 +162,7 @@ async fn an_agent_list_after_an_event_does_not_join_a_read_started_before_it() {
 
 #[tokio::test]
 async fn any_number_of_simultaneous_requests_cost_at_most_one_more_read() {
+    let _patient = patient_herdr_requests();
     let herdr = herdr().await;
     let service = start_service(herdr.socket.clone()).await;
     let mut older_client = TestClient::connect(&service).await;

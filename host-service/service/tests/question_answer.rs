@@ -4,10 +4,11 @@
 //! 測試扮演 hook 行程(HTTP 長連線)與 Claude 寫的對話紀錄；herdr 是假的，家目錄是暫存資料夾。
 
 use crate::support;
+use crate::support::HANG_LIMIT;
 
 use std::io::Write;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use purrdr_host_service::claude_hook::input_digest;
 use purrdr_host_service::transcript::TranscriptEnvironment;
@@ -187,7 +188,7 @@ impl HookCall {
     }
 
     async fn response(mut self) -> (u16, String) {
-        self.response_within(Duration::from_secs(10)).await.expect("等 hook 的回應逾時")
+        self.response_within(HANG_LIMIT).await.expect("等 hook 的回應逾時")
     }
 
     async fn response_within(&mut self, limit: Duration) -> Option<(u16, String)> {
@@ -243,7 +244,7 @@ async fn opened_id(device: &mut TestClient) -> String {
 async fn reply_to(client: &mut TestClient, request_id: &str, message: Value) -> Value {
     client.send(message).await;
     loop {
-        let reply = client.receive_within(Duration::from_secs(15)).await;
+        let reply = client.receive_within(HANG_LIMIT).await;
         if reply["request_id"] == request_id {
             return reply;
         }
@@ -473,22 +474,28 @@ async fn adopted_is_only_reported_after_the_transcript_shows_the_result() {
     let mut device = fixture.device().await;
     let tool_input = two_questions();
     fixture.event("PreToolUse", "toolu_Q1", Some(&tool_input)).await;
-    let _hook = fixture.ask(&tool_input).await;
+    let hook = fixture.ask(&tool_input).await;
     let id = opened_id(&mut device).await;
-    let path = fixture.transcript_path();
-    let line = answered_line("toolu_Q1", &fruit_and_tea_answers());
-    let writer = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
-        writeln!(file, "{line}").unwrap();
-    });
-    let started = Instant::now();
+    device.send(answer_message(&id, fruit_and_tea())).await;
+    // hook 拿到決定,代表回答已經處理、主機正在等對話紀錄。
+    let (status, _) = hook.response().await;
+    assert_eq!(status, 200);
+    device.send(json!({"type": "agents.list", "request_id": "probe"})).await;
+    let first = loop {
+        let message = device.receive().await;
+        if message["request_id"] == "probe" || message["request_id"] == "q1" {
+            break message;
+        }
+    };
+    assert_eq!(first["request_id"], "probe", "對話紀錄還沒有結果前不能回已採用:{first}");
 
-    let reply = answer(&mut device, &id, fruit_and_tea()).await;
-
-    writer.await.unwrap();
-    assert!(started.elapsed() >= Duration::from_millis(350), "對話紀錄還沒有結果前不能回已採用");
+    fixture.append_transcript(&answered_line("toolu_Q1", &fruit_and_tea_answers()));
+    let reply = loop {
+        let message = device.receive().await;
+        if message["request_id"] == "q1" {
+            break message;
+        }
+    };
     assert_eq!(reply["outcome"], "adopted", "{reply}");
 }
 

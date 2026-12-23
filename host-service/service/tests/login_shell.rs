@@ -3,6 +3,7 @@
 #![cfg(unix)]
 
 use crate::support;
+use crate::support::HANG_LIMIT;
 
 use std::time::Duration;
 
@@ -147,7 +148,8 @@ async fn list(client: &mut TestClient) -> Vec<Value> {
 /// 輪詢到 `shell.list` 符合條件(閒置掃描在背景執行)。
 async fn list_until(client: &mut TestClient, condition: impl Fn(&[Value]) -> bool) -> Vec<Value> {
     let mut last = Vec::new();
-    for _ in 0..200 {
+    let give_up_at = std::time::Instant::now() + HANG_LIMIT;
+    while std::time::Instant::now() < give_up_at {
         let shells = list(client).await;
         if condition(&shells) {
             return shells;
@@ -451,7 +453,8 @@ async fn closing_a_shell_terminates_its_process() {
         }
     }
     assert!(list(&mut client).await.is_empty());
-    for _ in 0..100 {
+    let give_up_at = std::time::Instant::now() + HANG_LIMIT;
+    while std::time::Instant::now() < give_up_at {
         if !process_is_alive(&pid) {
             return;
         }
@@ -520,7 +523,8 @@ async fn closing_a_shell_also_terminates_its_descendants_including_nohup_and_dis
     request(&mut client, json!({"type": "shell.close", "request_id": "c1", "shell_id": shell_id})).await;
 
     for (pid, label) in descendants.iter().zip(labels) {
-        for _ in 0..200 {
+        let give_up_at = std::time::Instant::now() + HANG_LIMIT;
+        while std::time::Instant::now() < give_up_at {
             if !process_is_alive(pid) {
                 break;
             }
@@ -567,7 +571,8 @@ async fn a_shell_that_exits_by_itself_also_terminates_the_jobs_still_holding_its
     input(&mut client, &shell_id, "exit 0\n").await;
 
     for (pid, label) in jobs.iter().zip(["背景工作", "nohup"]) {
-        for _ in 0..200 {
+        let give_up_at = std::time::Instant::now() + HANG_LIMIT;
+        while std::time::Instant::now() < give_up_at {
             if !process_is_alive(pid) {
                 break;
             }
@@ -594,7 +599,8 @@ async fn all_shells_end_when_the_host_service_stops() {
     let Harness { service, .. } = harness;
     drop(service);
 
-    for _ in 0..100 {
+    let give_up_at = std::time::Instant::now() + HANG_LIMIT;
+    while std::time::Instant::now() < give_up_at {
         if !process_is_alive(&pid) {
             return;
         }
@@ -618,7 +624,8 @@ async fn audit_records_only_that_a_shell_opened_and_closed_never_its_content() {
     request(&mut client, json!({"type": "shell.close", "request_id": "c1", "shell_id": shell_id})).await;
     list_until(&mut client, |shells| shells.is_empty()).await;
     // 稽核在 shell 被回收時寫入:等 closed 那一筆出現。
-    for _ in 0..100 {
+    let give_up_at = std::time::Instant::now() + HANG_LIMIT;
+    while std::time::Instant::now() < give_up_at {
         if shell_audit(&harness.service).len() == 2 {
             break;
         }
@@ -780,7 +787,8 @@ async fn shell_with_pid(service: &TestHostService, token: &str) -> (TestClient, 
 }
 
 async fn wait_until_dead(pid: &str) {
-    for _ in 0..200 {
+    let give_up_at = std::time::Instant::now() + HANG_LIMIT;
+    while std::time::Instant::now() < give_up_at {
         if !process_is_alive(pid) {
             return;
         }
@@ -791,7 +799,8 @@ async fn wait_until_dead(pid: &str) {
 
 /// 稽核裡這個 shell 的 closed 紀錄的原因(等它寫入)。
 async fn closed_reason(service: &TestHostService, shell_id: &str) -> Value {
-    for _ in 0..200 {
+    let give_up_at = std::time::Instant::now() + HANG_LIMIT;
+    while std::time::Instant::now() < give_up_at {
         if let Some(line) = shell_audit(service)
             .into_iter()
             .find(|line| line["action"] == "closed" && line["shell_id"] == shell_id)
@@ -891,7 +900,8 @@ async fn once_the_device_is_no_longer_authorized_not_a_single_byte_reaches_the_p
     let attachment = shells.open("device", 80, 24).unwrap();
     let shell_id = attachment.shell_id.clone();
     shells.input("device", &shell_id, b"touch before\n".to_vec()).unwrap();
-    for _ in 0..200 {
+    let give_up_at = std::time::Instant::now() + HANG_LIMIT;
+    while std::time::Instant::now() < give_up_at {
         if directory.path().join("before").exists() {
             break;
         }

@@ -1,6 +1,7 @@
 //! 假的 Purrdr 後台(本機 HTTP):記下 `POST /v1/push` 的本文，依密鑰回指定的狀態碼與本文(預設 200)。
 //! 錯誤本文的形狀同 raychiutw/purrdr.server:`{"error": {"code", "message"}}`。
 
+use crate::support::HANG_LIMIT;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -246,7 +247,7 @@ key={key}
 impl FakePushBackend {
     /// 等到至少收到 `count` 則(卡死的保險給 120 秒,負載下不會誤判);回目前收到的本文(不含 `expiresAt`)。
     pub fn wait_for_bodies(&self, count: usize) -> Vec<Value> {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let deadline = std::time::Instant::now() + HANG_LIMIT;
         while self.bodies().len() < count && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(25));
         }

@@ -6,6 +6,7 @@
 
 mod support;
 
+use crate::support::HANG_LIMIT;
 use std::future::Future;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -160,7 +161,7 @@ impl FakeHerdrCli {
 
     /// 等到紀錄檔有 `entry` 這一行。
     async fn wait_for(&self, entry: &str) {
-        let waited = tokio::time::timeout(Duration::from_secs(10), async {
+        let waited = tokio::time::timeout(HANG_LIMIT, async {
             while !self.log().iter().any(|line| line == entry) {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
@@ -544,11 +545,12 @@ async fn terminal_content_never_reaches_the_audit_log() {
 }
 
 async fn terminal_keys_do_not_queue_behind_a_slow_herdr_subscription() {
-    let herdr = FakeHerdr::start_delayed(vec![
-        ("ping", recorded("ping.ndjson"), Duration::ZERO),
-        ("events.subscribe", recorded("events.subscribe.started.ndjson"), Duration::from_secs(3)),
+    let herdr = FakeHerdr::start(vec![
+        ("ping", recorded("ping.ndjson")),
+        ("events.subscribe", recorded("events.subscribe.started.ndjson")),
     ])
     .await;
+    let subscription = herdr.hold_next("events.subscribe");
     let herdr_cli = FakeHerdrCli::new();
     let service = start_service_with_herdr_cli(herdr.socket.clone(), herdr_cli.cli()).await;
     let mut client = TestClient::connect(&service).await;
@@ -558,19 +560,28 @@ async fn terminal_keys_do_not_queue_behind_a_slow_herdr_subscription() {
     client
         .send(json!({"type": "events.subscribe", "request_id": "slow", "stream_id": "s1", "subscriptions": [{"event": "workspace.created"}]}))
         .await;
+    herdr.wait_until(|herdr| herdr.count("events.subscribe") >= 1).await;
     client
         .send(json!({"type": "pane.terminal.input", "stream_id": "t1", "bytes": base64(b"ls\r")}))
         .await;
-    let typed_at = std::time::Instant::now();
-    let reached = tokio::time::timeout(Duration::from_secs(1), async {
+    let reached = tokio::time::timeout(HANG_LIMIT, async {
         while herdr_cli.stdin().is_empty() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await;
+    subscription.release();
 
-    assert!(reached.is_ok(), "按鍵排在慢的 herdr 請求後面，等了 {:?}", typed_at.elapsed());
+    assert!(reached.is_ok(), "按鍵排在慢的 herdr 請求後面");
     assert_eq!(herdr_cli.stdin(), [json!({"type": "terminal.input", "bytes": base64(b"ls\r")})]);
+    // 按鍵若排在訂閱後面,要等訂閱逾時才送得出去:那樣這裡拿到的是錯誤。
+    let answered = loop {
+        let message = client.receive().await;
+        if message["request_id"] == "slow" {
+            break message;
+        }
+    };
+    assert_eq!(answered["type"], "events.subscribe.result", "{answered}");
 }
 
 // MARK: - 執行

@@ -3,6 +3,7 @@
 //! 外部行為只看回覆、替身收到的呼叫與(Claude hook 那組)暫存家目錄裡的檔案。交錯順序由測試明確指定。
 
 use crate::support;
+use crate::support::HANG_LIMIT;
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -282,12 +283,9 @@ async fn the_revoke_reply_does_not_wait_for_a_stuck_restore() {
     *harness.recorder.restore_gate.lock().unwrap() = Some(gate.clone());
 
     // b 是唯一啟用的裝置;a 撤銷 b 會觸發還原,還原卡在 gate。撤銷結果仍然先回來(卡住會逾時失敗,不是掛住)。
-    let reply = tokio::time::timeout(
-        std::time::Duration::from_secs(60),
-        a.request(json!({"type": "devices.revoke", "request_id": "r", "device_id": id_b})),
-    )
-    .await
-    .expect("撤銷回覆不該被還原擋住");
+    let reply = tokio::time::timeout(HANG_LIMIT, a.request(json!({"type": "devices.revoke", "request_id": "r", "device_id": id_b})))
+        .await
+        .expect("撤銷回覆不該被還原擋住");
     assert_eq!(reply["type"], "devices.revoke.result");
 
     // 放行後,還原只做一次。
@@ -774,7 +772,8 @@ async fn a_restore_that_failed_before_a_restart_is_finished_when_the_service_sta
     let _restarted = support::start_service_in_state_directory_with_agent_setup(herdr.socket.clone(), state, recorder.clone()).await;
 
     // 還原在背景做、不擋啟動;沒有任何裝置連進來也會補上。
-    for _ in 0..3000 {
+    let give_up_at = std::time::Instant::now() + HANG_LIMIT;
+    while std::time::Instant::now() < give_up_at {
         if !recorder.calls().is_empty() {
             break;
         }

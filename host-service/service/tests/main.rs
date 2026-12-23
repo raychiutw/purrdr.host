@@ -175,6 +175,7 @@ mod update_push;
 mod upload_list_cases;
 mod usage_notify;
 mod usage_push;
+mod wall_clock_guard;
 mod websocket_compression;
 mod websocket_protocol;
 mod work_seconds;

@@ -1,6 +1,7 @@
 //! 中繼連線主迴圈(`session::run`)的韌性:寫端卡住不能拖死主迴圈、app 連線結束時最後的框要送完、處理 task 崩潰要放掉名額。
 //! 以假的 `RelayLink`(記憶體通道)直接驅動 `run`,不經網路。
 
+use crate::support::HANG_LIMIT;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -116,7 +117,7 @@ async fn the_last_frames_of_a_finished_app_connection_are_still_forwarded() {
     tokio::spawn(async move { session::run(link, &settings).await });
     to_host.send(up_notice()).await.unwrap();
     for index in 0..3 {
-        let sent = tokio::time::timeout(Duration::from_secs(5), from_host.recv())
+        let sent = tokio::time::timeout(HANG_LIMIT, from_host.recv())
             .await
             .expect("最後的框要送到中繼服務")
             .unwrap();

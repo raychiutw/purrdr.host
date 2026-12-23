@@ -6,11 +6,12 @@
 //! hook 輸入與輸出格式見 `fixtures/antigravity-1.5.25/hooks/README.md`(agy 1.5.25 實測)。
 
 use crate::support;
+use crate::support::HANG_LIMIT;
+use purrdr_host_service::claude_hook;
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, Instant};
 
 use purrdr_host_service::running_service;
 use purrdr_host_service::transcript::TranscriptEnvironment;
@@ -91,7 +92,6 @@ struct HookRun {
     stdout: String,
     stderr: String,
     code: Option<i32>,
-    elapsed: Duration,
 }
 
 fn hook_command(home: &Path, herdr_pane: Option<&str>) -> std::process::Command {
@@ -111,25 +111,14 @@ fn hook_command(home: &Path, herdr_pane: Option<&str>) -> std::process::Command 
     command
 }
 
-/// 子行程阻塞，所以放到 blocking 執行緒。
+/// hook 一直不結束時到 `HANG_LIMIT` 就殺掉它、讓測試紅燈:沒有人在等回答時它若還等(上限 24 小時),就是這樣現形。
 async fn run_hook(home: &Path, herdr_pane: Option<&str>, input: String) -> HookRun {
-    let mut command = hook_command(home, herdr_pane);
-    tokio::task::spawn_blocking(move || {
-        let started = Instant::now();
-        let mut child = command.spawn().unwrap();
-        let mut stdin = child.stdin.take().unwrap();
-        let _ = stdin.write_all(input.as_bytes());
-        drop(stdin);
-        let output = child.wait_with_output().unwrap();
-        HookRun {
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-            code: output.status.code(),
-            elapsed: started.elapsed(),
-        }
-    })
-    .await
-    .unwrap()
+    let output = crate::support::run_to_end(hook_command(home, herdr_pane), input).await;
+    HookRun {
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        code: output.status.code(),
+    }
 }
 
 /// 不輸出任何東西:agy 1.5.25 實測這時照自己的權限規則決定(需要時在 TUI 問);輸出 `{}` 反而會被當成拒絕。
@@ -258,7 +247,6 @@ async fn with_no_device_waiting_for_requests_the_hook_lets_antigravity_decide_at
     let run = run_hook(fixture.home.path(), Some("w1:p6"), fixture.input()).await;
 
     assert_no_decision(&run);
-    assert!(run.elapsed < Duration::from_secs(5), "等了 {:?}", run.elapsed);
 }
 
 /// 唯讀裝置回答不了權限請求(`permission.answer` 是 x-write):它訂閱了也不能算「有人在等」,
@@ -279,7 +267,6 @@ async fn a_read_only_device_that_subscribes_does_not_hold_up_tool_calls() {
     let run = run_hook(fixture.home.path(), Some("w1:p6"), fixture.input()).await;
 
     assert_no_decision(&run);
-    assert!(run.elapsed < Duration::from_secs(5), "等了 {:?}", run.elapsed);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -296,7 +283,6 @@ async fn a_device_that_only_wants_questions_does_not_hold_up_tool_calls() {
     let run = run_hook(fixture.home.path(), Some("w1:p6"), fixture.input()).await;
 
     assert_no_decision(&run);
-    assert!(run.elapsed < Duration::from_secs(5), "等了 {:?}", run.elapsed);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -307,10 +293,7 @@ async fn when_the_last_waiting_device_leaves_the_hook_lets_antigravity_ask_in_th
 
     drop(device);
 
-    let run = tokio::time::timeout(Duration::from_secs(10), hook)
-        .await
-        .expect("裝置離開後 hook 要放手")
-        .unwrap();
+    let run = tokio::time::timeout(HANG_LIMIT, hook).await.expect("裝置離開後 hook 要放手").unwrap();
     assert_no_decision(&run);
 }
 
@@ -324,10 +307,7 @@ async fn unsubscribing_the_last_stream_also_lets_go() {
         .send(json!({"type": "agent_requests.unsubscribe", "request_id": "u1", "stream_id": "requests-1"}))
         .await;
 
-    let run = tokio::time::timeout(Duration::from_secs(10), hook)
-        .await
-        .expect("取消訂閱後 hook 要放手")
-        .unwrap();
+    let run = tokio::time::timeout(HANG_LIMIT, hook).await.expect("取消訂閱後 hook 要放手").unwrap();
     assert_no_decision(&run);
 }
 
@@ -361,7 +341,6 @@ async fn outside_herdr_or_without_a_service_the_hook_lets_go_at_once() {
 
     for run in [&outside_herdr, &no_service, &garbage] {
         assert_no_decision(run);
-        assert!(run.elapsed < Duration::from_secs(5), "等了 {:?}", run.elapsed);
     }
 }
 
@@ -389,8 +368,10 @@ async fn a_service_that_goes_away_while_the_hook_waits_lets_go_quietly() {
     let dying = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     running_service::write(&state, dying.local_addr().unwrap().port()).unwrap();
     let closing = std::thread::spawn(move || {
-        let connection = dying.incoming().next().unwrap().unwrap();
-        std::thread::sleep(Duration::from_millis(500));
+        let mut connection = dying.incoming().next().unwrap().unwrap();
+        // 收到 hook 的請求(它在等回答了)才讓服務消失。
+        let received = std::io::Read::read(&mut connection, &mut [0_u8; 1]).unwrap();
+        assert_eq!(received, 1);
         drop(connection);
     });
     let transcript = home.path().join(format!(".gemini/antigravity-cli/brain/{CONVERSATION}/transcript_full.jsonl"));
@@ -398,6 +379,14 @@ async fn a_service_that_goes_away_while_the_hook_waits_lets_go_quietly() {
     let run = run_hook(home.path(), Some("w1:p6"), hook_input(&transcript.to_string_lossy(), "ls")).await;
 
     assert_no_decision(&run);
-    assert!(run.elapsed < Duration::from_secs(8), "等了 {:?}", run.elapsed);
     closing.join().unwrap();
+}
+
+/// 等回答的請求只限制連線時間(3 秒),不限制整個請求。hook 是另一個程序,注入不了時鐘,所以驗它實際採用的設定。
+#[test]
+fn the_hook_gives_up_connecting_after_three_seconds_and_then_waits_for_the_answer() {
+    let timeouts = claude_hook::http_agent(true).config().timeouts();
+
+    assert_eq!(timeouts.connect, Some(std::time::Duration::from_secs(3)));
+    assert_eq!(timeouts.global, None);
 }

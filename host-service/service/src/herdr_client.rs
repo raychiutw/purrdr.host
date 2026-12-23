@@ -10,8 +10,8 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 
 use crate::herdr_socket::HerdrSocket;
 
-/// 連線、送出到收到回應的上限。
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// 連線、送出到收到回應的上限(預設)。
+pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// herdr 請求失敗的原因。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,13 +38,23 @@ impl HerdrFailure {
 #[derive(Debug, Clone)]
 pub struct HerdrClient {
     socket: HerdrSocket,
+    request_timeout: Duration,
 }
 
 static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 
 impl HerdrClient {
     pub fn new(socket: HerdrSocket) -> Self {
-        HerdrClient { socket }
+        HerdrClient {
+            socket,
+            request_timeout: DEFAULT_REQUEST_TIMEOUT,
+        }
+    }
+
+    /// 改用別的請求逾時(測試用)。
+    pub fn with_request_timeout(mut self, request_timeout: Duration) -> Self {
+        self.request_timeout = request_timeout;
+        self
     }
 
     /// 送一個請求，回傳 `result`。
@@ -77,7 +87,7 @@ impl HerdrClient {
         let id = format!("purrdr-host:{}", NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed));
         let mut line = serde_json::to_vec(&json!({"id": id, "method": method, "params": params})).expect("請求可序列化");
         line.push(b'\n');
-        let (reader, response) = tokio::time::timeout(REQUEST_TIMEOUT + herdr_wait, self.exchange(&line))
+        let (reader, response) = tokio::time::timeout(self.request_timeout + herdr_wait, self.exchange(&line))
             .await
             .map_err(|_| HerdrFailure::Unavailable(format!("herdr did not answer {method} in time")))??;
         let response: Value = serde_json::from_str(&response).map_err(|error| HerdrFailure::UnexpectedResponse(error.to_string()))?;

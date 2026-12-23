@@ -5,6 +5,7 @@
 //! 提問框的版面(`Question n/m: 題目`、`> 1. [x] 選項` 的游標與勾選記號)需要在真 Antigravity 上驗證。
 
 use crate::support;
+use crate::support::HANG_LIMIT;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -186,7 +187,7 @@ fn append_line(path: &Path, line: &Value) {
 
 async fn next_message_of_type(client: &mut TestClient, wanted: &str) -> Value {
     loop {
-        let message = client.receive_within(Duration::from_secs(15)).await;
+        let message = client.receive_within(HANG_LIMIT).await;
         if message["type"] == wanted {
             return message;
         }
@@ -196,7 +197,7 @@ async fn next_message_of_type(client: &mut TestClient, wanted: &str) -> Value {
 async fn reply_to(client: &mut TestClient, request_id: &str, message: Value) -> Value {
     client.send(message).await;
     loop {
-        let reply = client.receive_within(Duration::from_secs(20)).await;
+        let reply = client.receive_within(HANG_LIMIT).await;
         if reply["request_id"] == request_id {
             return reply;
         }
@@ -830,7 +831,7 @@ async fn other_writes_to_the_pane_wait_until_the_whole_answer_is_done() {
         .await;
     typing.release();
     let intruder = loop {
-        let message = other.receive_within(Duration::from_secs(20)).await;
+        let message = other.receive_within(HANG_LIMIT).await;
         if message["request_id"] == "x1" {
             break message;
         }

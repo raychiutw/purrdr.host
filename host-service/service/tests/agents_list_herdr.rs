@@ -2,6 +2,7 @@
 //! 握手之後才啟動、更新或重啟的 herdr,同一條連線的下一份清單就看得到。
 
 use crate::support;
+use crate::support::patient_herdr_requests;
 
 use purrdr_host_service::HerdrVersionDeadline;
 use serde_json::{Value, json};
@@ -144,6 +145,7 @@ fn manual_deadline() -> (HerdrVersionDeadline, mpsc::UnboundedReceiver<oneshot::
 /// 版本與清單同時問;清單讀到才開始計時,到期就省略版本照回,放棄的 ping 關掉連線。
 #[tokio::test]
 async fn a_silent_ping_does_not_hold_back_the_list() {
+    let _patient = patient_herdr_requests();
     let herdr = fake_herdr().await;
     let (deadline, mut waits) = manual_deadline();
     let service = start_service_with_herdr_version_deadline(herdr.socket.clone(), deadline).await;

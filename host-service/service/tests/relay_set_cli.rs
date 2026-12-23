@@ -1,6 +1,7 @@
 //! 以真實的執行檔跑 `purrdr relay ...`(raychiutw/purrdr.host#224):指令要真的進到管理指令(不是被當成啟動服務),
 //! 設定碼從 stdin 收、不經命令列參數(行程清單與 shell 歷史看得到參數)。
 
+use crate::support::HANG_LIMIT;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -34,7 +35,7 @@ pub(crate) fn run(arguments: &[&str], stdin: &str, home: &Path) -> Option<Output
         .spawn()
         .unwrap();
     child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let deadline = Instant::now() + HANG_LIMIT;
     while child.try_wait().unwrap().is_none() {
         if Instant::now() > deadline {
             let _ = child.kill();

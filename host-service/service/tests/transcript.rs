@@ -2,6 +2,7 @@
 //! 以真正的 WebSocket client 連上主機服務，背後是回放錄製 snapshot 的假 herdr 與暫存家目錄裡的對話紀錄。
 
 use crate::support;
+use crate::support::HANG_LIMIT;
 
 use std::path::{Path, PathBuf};
 
@@ -710,7 +711,7 @@ fn large_line(index: usize) -> String {
 async fn read_updates(client: &mut TestClient, mut cursor: u64, expected_bytes: Option<u64>) -> (u64, Option<String>) {
     let mut delivered = 0;
     loop {
-        let update = client.receive_within(std::time::Duration::from_secs(20)).await;
+        let update = client.receive_within(HANG_LIMIT).await;
         assert_eq!(update["type"], "transcript.update");
         assert_eq!(update["start"].as_u64(), Some(cursor), "內容不缺：每段從上一段結束的位置開始");
         for record in update["records"].as_array().unwrap() {

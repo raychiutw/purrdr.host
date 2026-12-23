@@ -3,6 +3,7 @@
 // tungstenite 的握手 callback 簽名固定回大的 ErrorResponse，不是我們能改的。
 #![allow(clippy::result_large_err)]
 
+use crate::support::HANG_LIMIT;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -64,7 +65,7 @@ async fn connects_to_the_host_path_with_the_key_header_and_exchanges_frames() {
         .unwrap();
     link.outgoing.send(WireOut::Binary(vec![9, 8, 7])).await.unwrap();
     let mut events = Vec::new();
-    while let Some(event) = tokio::time::timeout(Duration::from_secs(5), link.incoming.recv()).await.unwrap() {
+    while let Some(event) = tokio::time::timeout(HANG_LIMIT, link.incoming.recv()).await.unwrap() {
         events.push(event);
     }
     assert!(events.contains(&WireIn::Pong), "ping 要收到 pong:{events:?}");
@@ -118,7 +119,7 @@ async fn a_relay_that_never_answers_the_upgrade_times_out_as_a_network_error() {
         std::future::pending::<()>().await;
     });
     let connector = WebSocketConnector::with_timeout(Duration::from_millis(300));
-    let outcome = tokio::time::timeout(Duration::from_secs(5), connector.connect(&pairing(port)))
+    let outcome = tokio::time::timeout(HANG_LIMIT, connector.connect(&pairing(port)))
         .await
         .expect("連線器自己要有逾時,不能一直卡著");
     assert_eq!(outcome.err().expect("逾時"), ConnectError::Network);

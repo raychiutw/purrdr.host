@@ -1,6 +1,7 @@
 //! 寫入類操作(協定 schema 標 x-write):對應到 herdr 的方法，唯讀裝置被拒絕且不會送到 herdr(spec #52、#56、#60)。
 
 use crate::support;
+use crate::support::HANG_LIMIT;
 
 use std::time::Duration;
 
@@ -181,7 +182,7 @@ async fn prompt_waits_for_herdr_longer_than_a_plain_request() {
     client.request(hello("r1")).await;
 
     client.send(prompt("r2")).await;
-    let reply = client.receive_within(Duration::from_secs(25)).await;
+    let reply = client.receive_within(HANG_LIMIT).await;
 
     assert_eq!(reply["type"], "agent.prompt.result");
 }

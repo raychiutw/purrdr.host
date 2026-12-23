@@ -2,6 +2,7 @@
 //! `devices.list` 回報裝置目前連著的傳輸。
 
 use crate::support;
+use crate::support::HANG_LIMIT;
 
 use std::time::Duration;
 
@@ -97,7 +98,8 @@ async fn devices_list_reports_the_transports_currently_connected_and_forgets_the
         assert_eq!(transports(&mut https).await, json!(["https", "ssh"]));
     }
     // ssh 那條結束後(主機服務收到關閉要一點時間)只剩 https。
-    for _ in 0..50 {
+    let give_up_at = std::time::Instant::now() + HANG_LIMIT;
+    while std::time::Instant::now() < give_up_at {
         if transports(&mut https).await == json!(["https"]) {
             break;
         }
@@ -141,7 +143,8 @@ async fn a_connection_that_says_nothing_is_logged_as_closed_before_the_first_req
     {
         let _silent = direct(&service, None).await;
     }
-    for _ in 0..50 {
+    let give_up_at = std::time::Instant::now() + HANG_LIMIT;
+    while std::time::Instant::now() < give_up_at {
         if service_log(&service).contains("app closed before first request transport=https device_id=") {
             return;
         }

@@ -10,6 +10,9 @@ pub mod frozen_protocol;
 pub mod memory_source;
 pub mod relay_app;
 
+mod limits;
+pub use limits::{HANG_LIMIT, quiet_window};
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -69,6 +72,33 @@ fn is_under_system_temporary_location(directory: &Path) -> bool {
     std::fs::create_dir_all(directory).unwrap();
     let resolved = std::fs::canonicalize(directory).unwrap();
     TEMPORARY_FILE_LOCATIONS.iter().any(|location| resolved.starts_with(location))
+}
+
+thread_local! {
+    static PATIENT_HERDR_REQUESTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 存活期間,這個測試啟動的主機服務不讓 herdr 請求逾時。`wait_for_request` 需要它:
+/// 否則卡住的請求 10 秒就逾時,主機之後的重讀會讓它誤判為有發。
+pub struct PatientHerdrRequests(());
+
+impl Drop for PatientHerdrRequests {
+    fn drop(&mut self) {
+        PATIENT_HERDR_REQUESTS.set(false);
+    }
+}
+
+pub fn patient_herdr_requests() -> PatientHerdrRequests {
+    PATIENT_HERDR_REQUESTS.set(true);
+    PatientHerdrRequests(())
+}
+
+fn herdr_request_timeout() -> Duration {
+    if PATIENT_HERDR_REQUESTS.get() {
+        HANG_LIMIT * 2
+    } else {
+        purrdr_host_service::herdr_client::DEFAULT_REQUEST_TIMEOUT
+    }
 }
 
 /// 從真實主機錄下的 herdr 回應(repo 根目錄的 `fixtures/herdr-0.9.5/`)。
@@ -298,9 +328,10 @@ impl FakeHerdr {
     }
 
     /// 等第 `count` 次 `method`;等不到代表主機沒有向 herdr 發這個請求(測試要的就是「有發」)就失敗。
-    /// 上限要短於主機的 herdr 請求逾時(10 秒):超過的話被卡住的請求先逾時,主機之後的重讀會讓這裡誤判為有發。
+    /// 呼叫端要在啟動主機服務前持有 [`patient_herdr_requests`]。
     pub async fn wait_for_request(&self, method: &str, count: usize, message: &str) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        assert!(PATIENT_HERDR_REQUESTS.get(), "wait_for_request 需要先 patient_herdr_requests()");
+        let deadline = tokio::time::Instant::now() + HANG_LIMIT;
         while self.count(method) < count {
             assert!(tokio::time::Instant::now() < deadline, "{message}");
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -309,7 +340,7 @@ impl FakeHerdr {
 
     /// 等到條件成立。逾時只是「卡死」的保險(給很寬的 2 分鐘,CI 負載下也不會誤判);行為上的時間不在這裡斷言(#354)。
     pub async fn wait_until(&self, condition: impl Fn(&FakeHerdr) -> bool) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+        let deadline = tokio::time::Instant::now() + HANG_LIMIT;
         while !condition(self) {
             assert!(tokio::time::Instant::now() < deadline, "等假 herdr 的狀態逾時");
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -501,6 +532,12 @@ impl TestClient {
         TestClient::handshake(service, Some(&service.device_token), Box::new(tcp), None).await
     }
 
+    /// 同 `connect_in_process`,用指定的裝置權杖。
+    pub async fn connect_with_token_in_process(service: &TestHostService, device_token: &str) -> TestClient {
+        let tcp = TcpStream::connect(service.local_addr()).await.expect("連上主機服務");
+        TestClient::handshake(service, Some(device_token), Box::new(tcp), None).await
+    }
+
     /// 帶這個主機服務預先配對好的(可寫入)裝置權杖。
     pub async fn connect(service: &TestHostService) -> TestClient {
         TestClient::connect_with_token(service, Some(&service.device_token)).await
@@ -541,7 +578,7 @@ impl TestClient {
     /// 等到主機服務關閉連線，回傳 close code 與原因。
     pub async fn closed(&mut self) -> Option<(u16, String)> {
         loop {
-            let message = tokio::time::timeout(Duration::from_secs(10), self.stream.next()).await.expect("等關閉逾時");
+            let message = tokio::time::timeout(HANG_LIMIT, self.stream.next()).await.expect("等關閉逾時");
             match message {
                 Some(Ok(Message::Close(frame))) => return frame.map(|frame| (u16::from(frame.code), frame.reason.to_string())),
                 Some(Ok(_)) => continue,
@@ -559,6 +596,29 @@ impl TestClient {
         let _ = self.stream.send(Message::text(message.to_string())).await;
     }
 
+    /// 讀到下一則文字訊息就停:後面的 close frame 留著不處理,tungstenite 不會代回。
+    pub async fn result_without_replying_close(&mut self) {
+        while !matches!(self.stream.next().await.expect("連線關閉").unwrap(), Message::Text(_)) {}
+    }
+
+    /// 略過 WebSocket 直接讀底層連線到 EOF(或 RST),證明主機端的 socket 已經關閉。
+    /// 要在時鐘沒停住時呼叫:關閉到用戶端看得到要走作業系統的真實時間。
+    pub async fn read_until_closed(&mut self) {
+        let stream = self.stream.get_mut();
+        let drain = async {
+            let mut buffer = [0_u8; 4096];
+            loop {
+                match tokio::io::AsyncReadExt::read(stream, &mut buffer).await {
+                    Ok(0) => break,
+                    Ok(_) => continue,
+                    Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => break,
+                    Err(error) => panic!("讀取失敗:{error}"),
+                }
+            }
+        };
+        tokio::time::timeout(limits::HANG_LIMIT, drain).await.expect("主機沒有關閉 socket");
+    }
+
     /// 送一個 ping 而不讀取(不回應主機服務的任何 frame);主機服務已關閉連線時回 `false`。
     pub async fn try_ping(&mut self) -> bool {
         self.stream.send(Message::Ping(Vec::new().into())).await.is_ok()
@@ -570,7 +630,7 @@ impl TestClient {
 
     /// 下一個文字訊息(JSON);逾時只是「卡死」的保險,給很寬(60 秒),負載下不會誤判(#354)。
     pub async fn receive(&mut self) -> Value {
-        self.receive_within(Duration::from_secs(60)).await
+        self.receive_within(HANG_LIMIT).await
     }
 
     /// 下一個文字訊息(JSON),最多等 `limit`。
@@ -1204,6 +1264,7 @@ fn test_config(herdr_socket: HerdrSocket, state_directory: PathBuf) -> HostServi
         herdr_cli: HerdrCli::search(None),
         state_directory,
         heartbeat: Heartbeat::default(),
+        herdr_request_timeout: herdr_request_timeout(),
         // 不到期:慢的機器上正向測試也不會漏掉 herdr 版本;要到期的測試自己決定時機。
         herdr_version_deadline: HerdrVersionDeadline(std::sync::Arc::new(|| Box::pin(std::future::pending()))),
         transcripts: TranscriptEnvironment::default(),
@@ -1323,7 +1384,7 @@ pub async fn http_request(service: &TestHostService, method: &str, path: &str, d
     );
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut response = Vec::new();
-    tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut response))
+    tokio::time::timeout(HANG_LIMIT, stream.read_to_end(&mut response))
         .await
         .expect("等 HTTP 回應逾時")
         .unwrap();
@@ -1511,4 +1572,44 @@ pub async fn start_service_with_herdr_setup(herdr_socket: HerdrSocket, herdr_cli
         ..test_config(herdr_socket, state_root.path().join("state"))
     };
     start_and_pair(config, state_root).await
+}
+
+/// 執行一支會自己結束的程式,餵 `input` 給 stdin。到 `HANG_LIMIT` 還沒結束就殺掉它並讓測試失敗。
+pub async fn run_to_end(command: std::process::Command, input: String) -> std::process::Output {
+    let mut child = tokio::process::Command::from(command).kill_on_drop(true).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    // 程式可能不讀 stdin 就結束,寫入失敗不算錯。
+    let _ = tokio::io::AsyncWriteExt::write_all(&mut stdin, input.as_bytes()).await;
+    drop(stdin);
+    tokio::time::timeout(HANG_LIMIT, child.wait_with_output()).await.expect("程式沒有結束").unwrap()
+}
+
+/// 停住 tokio 時鐘,drop 時恢復。只呼叫 `tokio::time::pause` 不夠:執行期閒下來等 I/O 時會自動快轉到
+/// 下一個計時器,真實 socket 的資料晚到(作業系統重送可達數百毫秒)就會讓虛擬時間跑掉一大段。
+/// 這裡放一個一直讓出的 task,執行期永遠不閒,時間只由 `tokio::time::advance` 推進。
+pub struct FrozenClock(tokio::task::JoinHandle<()>);
+
+impl FrozenClock {
+    pub fn freeze() -> Self {
+        tokio::time::pause();
+        Self(tokio::spawn(async {
+            loop {
+                tokio::task::yield_now().await;
+            }
+        }))
+    }
+}
+
+impl Drop for FrozenClock {
+    fn drop(&mut self) {
+        self.0.abort();
+        tokio::time::resume();
+    }
+}
+
+/// 讓已經就緒的 task 與到期的計時器跑完(單執行緒執行期;每次讓出都會輪詢一次 I/O 與計時器)。
+pub async fn settle() {
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
 }
