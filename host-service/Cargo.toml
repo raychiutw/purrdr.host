@@ -3,7 +3,7 @@
 # - codegen:由 protocol/host-service.schema.json 產生 Rust 與 Swift 協定型別
 # - plugin-tests:主機外掛(host-plugin/)腳本的測試
 [workspace]
-members = ["service", "codegen", "plugin-tests"]
+members = ["service", "codegen", "plugin-tests", "relay-wire"]
 resolver = "3"
 
 [workspace.package]

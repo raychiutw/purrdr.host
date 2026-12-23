@@ -2559,6 +2559,7 @@ dependencies = [
  "libc",
  "ml-kem",
  "portable-pty",
+ "purrdr-relay-wire",
  "qrcode",
  "rcgen",
  "ring",
@@ -2582,6 +2583,17 @@ dependencies = [
  "x25519-dalek",
  "yawc",
  "zip",
+]
+
+[[package]]
+name = "purrdr-relay-wire"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
 ]
 
 [[package]]

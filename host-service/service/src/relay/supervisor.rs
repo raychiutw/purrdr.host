@@ -11,7 +11,7 @@ use tokio::time::Instant;
 
 use super::link::{ConnectError, RelayConnector, WireOut};
 use super::pairing::{Pairing, PairingStore};
-use super::resume::ReplaySettings;
+use super::resume::{ReplaySettings, replay_settings_from_lookup};
 use super::session::{Accept, Handshake, PairAccept, SessionEnd, SessionSettings, refuse_pairing};
 use super::sessions::SessionRegistry;
 use super::usage::{Clock, DayUsage, UsageMeter};
@@ -137,7 +137,7 @@ impl std::fmt::Debug for RelayControl {
 
 /// 讀環境變數得到重送緩衝的上限;無效的值記一行 log 並改用預設。`spawn` 與 `spawn_with_pairing` 共用。
 fn replay_settings_from_env(log: &ServiceLog) -> ReplaySettings {
-    let (replay, ignored) = ReplaySettings::from_lookup(|name| std::env::var(name).ok());
+    let (replay, ignored) = replay_settings_from_lookup(|name| std::env::var(name).ok());
     for name in ignored {
         log.record(&format!("{name} is not a valid value; using the default"));
     }

@@ -1,7 +1,7 @@
 //! 中繼通道傳輸模式的明文框(ADR-0027、ADR-0029、ADR-0030):`[種類 1 byte][內容]` 的種類編號、邏輯訊息 `Frame`、
-//! 編碼 `encode` 與解碼加文字分段重組 `FrameDecoder`。與 Noise 加解密、握手無關(握手在 `handshake`),測試向量與 iOS 端對拍就用這裡。
+//! 編碼 `encode` 與解碼加文字分段重組 `FrameDecoder`。與 Noise 加解密、握手無關,測試向量與 iOS 端對拍就用這裡。
 
-use super::handshake::HandshakeFailed;
+use super::negotiation::HandshakeFailed;
 use super::pairing_wire::{self, DecodeError, FailureReason, PairingRequest, PairingStatus};
 use super::resume::{self, RequestError, ResumeRequest};
 
