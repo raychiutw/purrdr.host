@@ -2,6 +2,7 @@
 //! 以真正的 WebSocket client 連上主機服務，背後是回放錄製 snapshot 的假 herdr 與暫存家目錄裡的對話紀錄。
 
 use crate::support;
+use crate::support::{HANG_LIMIT, quiet_window};
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -335,7 +336,7 @@ async fn close_stops_the_pushes_and_unknown_streams_are_fine() {
         .request(json!({"type": "conversation.close", "request_id": "r4", "stream_id": "nope"}))
         .await;
     append(&transcript, &assistant_line("a1", "不該收到"));
-    let (frames, _) = client.read_for(Duration::from_millis(800)).await;
+    let (frames, _) = client.read_for(quiet_window(Duration::from_millis(800))).await;
 
     assert_eq!(closed, json!({"type": "conversation.close.result", "request_id": "r3"}));
     assert_eq!(unknown["type"], "conversation.close.result");
@@ -1149,7 +1150,7 @@ async fn max_bytes_is_clamped_so_one_read_never_takes_a_huge_range() {
     let request = json!({"type": "conversation.open", "request_id": "r2", "stream_id": "c1", "path": path, "limit": 100, "max_bytes": 1u64 << 30});
     client.send_text(&request.to_string()).await;
     // 要讀、解析再送回約 8 MiB,慢的 CI 機器(debug build)超過預設的 10 秒。
-    let reply = client.receive_within(std::time::Duration::from_secs(60)).await;
+    let reply = client.receive_within(HANG_LIMIT).await;
 
     let count = ids_of(&reply["page"]).len();
     assert!((1..=16).contains(&count), "單次讀取夾到 8 MiB:{count}");
