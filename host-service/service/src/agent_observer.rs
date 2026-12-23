@@ -6,12 +6,13 @@
 //! (raychiutw/purrdr.host#31),經推播配對送後台。觀察者不記活動紀錄與對話內容(佇列本身就是使用者要送的文字)。
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
@@ -20,6 +21,7 @@ use crate::agent_push;
 use crate::antigravity_flow::AntigravityQuestions;
 use crate::attention::{Alert, AttentionDetector, REMINDER_AFTER, STUCK_AFTER};
 use crate::direct_push::DirectDelivery;
+use crate::herdr_snapshot::HerdrSnapshot;
 use crate::herdr_state::{HerdrState, Reconciliation, StateEvent, TrackOptions, check_interval};
 use crate::pane_guard::{self, GuardFailure};
 use crate::pane_screen;
@@ -98,11 +100,11 @@ struct StoredQueue {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct StoredPrompt {
-    item_id: String,
-    text: String,
+pub(crate) struct StoredPrompt {
+    pub item_id: String,
+    pub text: String,
     /// 送出前比對的 Agent session(必填：對象換了就不送)。
-    expected_session: String,
+    pub expected_session: String,
 }
 
 /// Send When Done 佇列與變更通知;連線與觀察者 task 共用。
@@ -300,7 +302,7 @@ pub(crate) fn spawn(
                             if let Some(reconciliation) = reconciliation {
                                 // 訂閱前就在等的 Pane(主機服務重啟)也要判讀。
                                 for (pane_id, status) in &reconciliation.current {
-                                    if status == "blocked" {
+                                    if *status == AgentStatus::Blocked {
                                         screen_requests.status_changed(pane_id, AgentStatus::Blocked);
                                     }
                                 }
@@ -319,15 +321,15 @@ pub(crate) fn spawn(
                         StateEvent::Changed { pane_id, previous, status, agent } => {
                             let now = Instant::now();
                             // 要在 status() 之前算:done 的期間會把開始時間清掉。
-                            let work_seconds = if status == "done" { attention.finish_work(&pane_id, now) } else { None };
-                            attention.status(&pane_id, &status, now);
+                            let work_seconds = if status == AgentStatus::Done { attention.finish_work(&pane_id, now) } else { None };
+                            attention.status(&pane_id, status_name(status), now);
                             // Antigravity 的提問沒有 hook:blocked 時讀對話紀錄找題目(只處理 agy 的 pane)。
                             if agent.as_deref().is_none_or(|name| AgentKind::from_herdr(name) == Some(AgentKind::Antigravity)) {
-                                antigravity_questions.status_changed(&pane_id, &status);
+                                antigravity_questions.status_changed(&pane_id, status_name(status));
                             }
                             // 沒有 hook 時由主機判讀畫面(raychiutw/purrdr.host#346);有 hook 的請求先到就不重複。
-                            screen_requests.status_changed(&pane_id, serde_json::from_value(Value::String(status.clone())).unwrap_or(AgentStatus::Unknown));
-                            if previous.as_deref() == Some("working") && is_finished(&status) {
+                            screen_requests.status_changed(&pane_id, status);
+                            if previous == Some(AgentStatus::Working) && is_finished(status) {
                                 send_next(&state, &observer, &pane_id, home.as_deref(), &work).await;
                                 // 做完一輪才查用量(不定時查);另開 task,查詢慢不擋事件處理。
                                 if let Some(kind) = agent.as_deref().and_then(AgentKind::from_herdr) {
@@ -341,8 +343,8 @@ pub(crate) fn spawn(
                             }
                             // 只在「事件」上送、狀態有變才送;重連後的對帳不補送(斷線期間可能已由外掛接手)。
                             if sending
-                                && previous.as_deref() != Some(status.as_str())
-                                && let Some(kind) = direct_status(&status)
+                                && previous != Some(status)
+                                && let Some(kind) = direct_status(status)
                                 && let Some(home) = home.as_deref()
                             {
                                 let (state, home, transcripts) = (state.clone(), home.to_owned(), transcripts.clone());
@@ -400,7 +402,7 @@ async fn reconcile(
     if after_resubscribe && let Some(home) = home {
         for (pane_id, status) in &current {
             if previous.get(pane_id) != Some(status)
-                && let Some(kind) = direct_status(status)
+                && let Some(kind) = direct_status(*status)
             {
                 let (state, home, pane_id) = (state.clone(), home.to_owned(), pane_id.clone());
                 let push_work = work.child(ChildKind::Push);
@@ -412,11 +414,11 @@ async fn reconcile(
         }
     }
     for (pane_id, status) in &current {
-        attention.snapshot_status(pane_id, status, Instant::now());
+        attention.snapshot_status(pane_id, status_name(*status), Instant::now());
     }
     let finished: Vec<&String> = current
         .iter()
-        .filter(|(pane_id, status)| previous.get(*pane_id).map(String::as_str) == Some("working") && is_finished(status))
+        .filter(|(pane_id, status)| previous.get(*pane_id) == Some(&AgentStatus::Working) && is_finished(**status))
         .map(|(pane_id, _)| pane_id)
         .collect();
     for pane_id in finished {
@@ -496,12 +498,12 @@ async fn push(
     let Ok(snapshot) = state.snapshot().await else {
         return;
     };
-    let session = pane_guard::session_of(&snapshot, pane_id);
+    let session = snapshot.session_id(pane_id).map(str::to_owned);
     let Some(workspace) = workspace_label(&snapshot, pane_id) else {
         return;
     };
     let tab = tab_name(&snapshot, pane_id);
-    let source = transcripts.and_then(|environment| agent_session_info(&snapshot, pane_id).map(|info| (environment.clone(), info)));
+    let source = transcripts.and_then(|environment| Some((environment.clone(), snapshot.agent(pane_id)?.session_info()?)));
     let (home, pane_id) = (home.to_owned(), pane_id.to_owned());
     let _ = tokio::task::spawn_blocking(move || {
         let mut preview_source = move || {
@@ -524,17 +526,6 @@ async fn push(
     .await;
 }
 
-/// pane 的 Agent 定位對話紀錄用的資訊(沒有 Agent 或 session 時 None)。
-fn agent_session_info(snapshot: &Value, pane_id: &str) -> Option<AgentSessionInfo> {
-    let agent = snapshot["snapshot"]["agents"].as_array()?.iter().find(|entry| entry["pane_id"] == pane_id)?;
-    Some(AgentSessionInfo {
-        agent: agent["agent"].as_str()?.to_owned(),
-        cwd: agent["cwd"].as_str().unwrap_or_default().to_owned(),
-        kind: agent["agent_session"]["kind"].as_str()?.to_owned(),
-        value: agent["agent_session"]["value"].as_str()?.to_owned(),
-    })
-}
-
 /// Agent 對話紀錄裡最後一則訊息的文字;最後一則是使用者的(Agent 還沒回覆)或讀不到時 None。
 fn last_reply(environment: &TranscriptEnvironment, info: &AgentSessionInfo) -> Option<String> {
     let kind = AgentKind::from_herdr(&info.agent)?;
@@ -546,51 +537,40 @@ fn last_reply(environment: &TranscriptEnvironment, info: &AgentSessionInfo) -> O
     preview.text
 }
 
-/// snapshot 裡的這個 pane:先找 Agent 的條目，沒有(純終端機 Pane)就找 panes 的條目(兩者都有 workspace_id、tab_id)。
-fn pane_entry<'a>(snapshot: &'a Value, pane_id: &str) -> Option<&'a Value> {
-    ["agents", "panes"]
-        .iter()
-        .find_map(|list| snapshot[list].as_array()?.iter().find(|entry| entry["pane_id"] == pane_id))
-}
-
 /// pane 所在 workspace 的名稱(沒有名稱時用 workspace id,同主機外掛)。
-fn workspace_label(snapshot: &Value, pane_id: &str) -> Option<String> {
-    let snapshot = &snapshot["snapshot"];
-    let workspace_id = pane_entry(snapshot, pane_id)?["workspace_id"].as_str()?;
-    let label = snapshot["workspaces"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|workspace| workspace["workspace_id"] == workspace_id)
-        .and_then(|workspace| workspace["label"].as_str())
+fn workspace_label(snapshot: &HerdrSnapshot, pane_id: &str) -> Option<String> {
+    let workspace_id = snapshot.pane(pane_id)?.workspace_id.as_ref()?;
+    let label = snapshot
+        .workspaces
+        .iter()
+        .find(|workspace| workspace.workspace_id.as_ref() == Some(workspace_id))
+        .and_then(|workspace| workspace.label.as_ref())
         .filter(|label| !label.is_empty());
-    Some(label.unwrap_or(workspace_id).to_owned())
+    Some(label.unwrap_or(workspace_id).clone())
 }
 
 /// 推播的 `tab`(與主機外掛相同):pane 所在 Tab 的名稱，沒有就用該 pane 的 Agent 名稱，都沒有就 None。
 /// herdr 沒命名的 Tab 預設叫順序號(`1`、`2`…),不是使用者取的名字，視為沒有。不取終端機標題(可能含對話內容)。
 /// 規則順序(`notify.sh`、`notify.ps1` 相同):修頭尾空白 → 最多 100 個 UTF-16 單位 → 不切開代理對 → 截斷後再修尾端空白。
-fn tab_name(snapshot: &Value, pane_id: &str) -> Option<String> {
-    let snapshot = &snapshot["snapshot"];
-    let agent = pane_entry(snapshot, pane_id)?;
-    let label = snapshot["tabs"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|tab| tab["tab_id"] == agent["tab_id"])
-        .and_then(|tab| tab["label"].as_str())
+fn tab_name(snapshot: &HerdrSnapshot, pane_id: &str) -> Option<String> {
+    let agent = snapshot.pane(pane_id)?;
+    let label = snapshot
+        .tabs
+        .iter()
+        .find(|tab| tab.tab_id == agent.tab_id)
+        .and_then(|tab| tab.label.as_deref())
         .map(str::trim)
         .filter(|label| !label.is_empty() && !label.bytes().all(|byte| byte.is_ascii_digit()));
-    let name = label.or_else(|| agent["agent"].as_str().map(str::trim).filter(|name| !name.is_empty()))?;
+    let name = label.or_else(|| agent.agent.as_deref().map(str::trim).filter(|name| !name.is_empty()))?;
     Some(cut_to_utf16_units(name, MAX_TAB_UTF16_UNITS).trim_end().to_owned())
 }
 
 /// 後台 `/v1/push` 的 `tab` 欄位長度上限:100 字元(超過回 400)。
 /// 以 UTF-16 單位計(JavaScript 的 `length`):不管後台怎麼數字元，單位數不超過 100 就一定不超過 100 字元。
-const MAX_TAB_UTF16_UNITS: usize = 100;
+pub(crate) const MAX_TAB_UTF16_UNITS: usize = 100;
 
 /// 取最多 `limit` 個 UTF-16 單位的開頭:一個字元(如 emoji 的代理對佔 2 個單位)放不下就整個捨棄，不切開。
-fn cut_to_utf16_units(text: &str, limit: usize) -> &str {
+pub(crate) fn cut_to_utf16_units(text: &str, limit: usize) -> &str {
     let mut units = 0;
     for (index, character) in text.char_indices() {
         units += character.len_utf16();
@@ -602,60 +582,89 @@ fn cut_to_utf16_units(text: &str, limit: usize) -> &str {
 }
 
 /// 由主機服務直接推播的狀態(與主機外掛相同:需要你、完成)。
-fn direct_status(status: &str) -> Option<&'static str> {
+pub(crate) fn direct_status(status: AgentStatus) -> Option<&'static str> {
     match status {
-        "blocked" => Some("blocked"),
-        "done" => Some("done"),
+        AgentStatus::Blocked | AgentStatus::Done => Some(status_name(status)),
         _ => None,
     }
 }
 
 /// Agent 做完了(working 之後變成這些狀態才送佇列)。
-fn is_finished(status: &str) -> bool {
-    matches!(status, "idle" | "done")
+pub(crate) fn is_finished(status: AgentStatus) -> bool {
+    matches!(status, AgentStatus::Idle | AgentStatus::Done)
+}
+
+pub(crate) fn status_name(status: AgentStatus) -> &'static str {
+    match status {
+        AgentStatus::Idle => "idle",
+        AgentStatus::Working => "working",
+        AgentStatus::Blocked => "blocked",
+        AgentStatus::Done => "done",
+        AgentStatus::Unknown => "unknown",
+        AgentStatus::Unrecognized => "unrecognized",
+    }
+}
+
+pub(crate) enum QueuedDelivery {
+    Sent,
+    SessionChanged,
+    Unconfirmed,
+    NotSent,
+}
+
+pub(crate) async fn send_first<D>(observer: &AgentObserver, pane_id: &str, deliver: impl FnOnce(StoredPrompt) -> D) -> bool
+where
+    D: Future<Output = QueuedDelivery>,
+{
+    let Some(item) = observer.next(pane_id) else {
+        return false;
+    };
+    let item_id = item.item_id.clone();
+    let pause = match deliver(item).await {
+        QueuedDelivery::Sent => {
+            let _ = observer.change(pane_id, Some(item_id.clone()), |queue| {
+                queue.items.retain(|queued| queued.item_id != item_id);
+                Ok(())
+            });
+            return false;
+        }
+        QueuedDelivery::NotSent => return false,
+        QueuedDelivery::SessionChanged => QueuePause::SessionChanged,
+        QueuedDelivery::Unconfirmed => QueuePause::Unconfirmed,
+    };
+    let mut newly_paused = false;
+    let saved = observer.change(pane_id, None, |queue| {
+        if queue.items.first().is_some_and(|first| first.item_id == item_id) {
+            newly_paused = queue.paused.is_none();
+            queue.paused = Some(pause);
+        }
+        Ok(())
+    });
+    saved.is_ok() && newly_paused
 }
 
 /// 送出佇列第一則：比對通過才送，送出後從佇列移除;session 不符時暫停並標記(並推播 `queue_paused`,raychiutw/purrdr.host#97);herdr 失敗時留著等下次。
 async fn send_next(state: &HerdrState, observer: &AgentObserver, pane_id: &str, home: Option<&Path>, work: &Work) {
-    let Some(item) = observer.next(pane_id) else {
-        return;
-    };
-    match pane_guard::check(state, pane_id, Some(&item.expected_session), None).await {
-        Ok(()) => {}
-        Err(GuardFailure::Changed(_)) => {
-            // 只在「由未暫停變成暫停」時推播:同一次暫停不重送，佇列恢復(移除、重排)後再暫停才會再送。
-            let mut newly_paused = false;
-            let saved = observer.change(pane_id, None, |queue| {
-                newly_paused = queue.paused.is_none();
-                queue.paused = Some(QueuePause::SessionChanged);
-                Ok(())
-            });
-            if saved.is_ok()
-                && newly_paused
-                && let Some(home) = home
-            {
-                // 推播要抓 snapshot 再等 HTTP,不能卡住事件迴圈:與其他推播一樣 spawn 出去。
-                let (state, home, pane_id) = (state.clone(), home.to_owned(), pane_id.to_owned());
-                let push_work = work.child(ChildKind::Push);
-                tokio::spawn(async move {
-                    push(&state, &home, &pane_id, "queue_paused", None, false, None).await;
-                    push_work.finish();
-                });
-            }
-            return;
+    let newly_paused = send_first(observer, pane_id, |item| async move {
+        match pane_guard::check(state, pane_id, Some(&item.expected_session), None).await {
+            Ok(()) => {}
+            Err(GuardFailure::Changed(_)) => return QueuedDelivery::SessionChanged,
+            Err(GuardFailure::Herdr { .. }) => return QueuedDelivery::NotSent,
         }
-        Err(GuardFailure::Herdr { .. }) => return,
-    }
-    if state
-        .client()
-        .request("agent.prompt", json!({"target": pane_id, "text": item.text}))
-        .await
-        .is_ok()
-    {
-        let sent = item.item_id.clone();
-        let _ = observer.change(pane_id, Some(sent), |queue| {
-            queue.items.retain(|queued| queued.item_id != item.item_id);
-            Ok(())
+        match state.client().request("agent.prompt", json!({"target": pane_id, "text": item.text})).await {
+            Ok(_) => QueuedDelivery::Sent,
+            Err(_) => QueuedDelivery::NotSent,
+        }
+    })
+    .await;
+    // 只在「由未暫停變成暫停」時推播:同一次暫停不重送，佇列恢復(移除、重排)後再暫停才會再送。
+    if newly_paused && let Some(home) = home {
+        // 推播要抓 snapshot 再等 HTTP,不能卡住事件迴圈:與其他推播一樣 spawn 出去。
+        let (state, home, pane_id) = (state.clone(), home.to_owned(), pane_id.to_owned());
+        let push_work = work.child(ChildKind::Push);
+        tokio::spawn(async move {
+            push(&state, &home, &pane_id, "queue_paused", None, false, None).await;
+            push_work.finish();
         });
     }
 }

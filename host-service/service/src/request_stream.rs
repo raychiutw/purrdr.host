@@ -7,6 +7,7 @@ use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
 use crate::agent_requests::{AgentRequests, Change, PermissionListener};
+use crate::agent_sessions::ConnectionSessions;
 use crate::connection::error;
 use crate::protocol::{
     AgentRequest, AgentRequestClosed, AgentRequestKind, AgentRequestOpened, AgentRequestsSubscribe, AgentRequestsSubscribeResult, AgentRequestsUnsubscribe,
@@ -17,17 +18,27 @@ use crate::subscription_queue::{SubscriptionQueue, SubscriptionQueues};
 /// 這條連線開著的請求訂閱。
 pub(crate) struct RequestStreams {
     requests: AgentRequests,
+    agent_sessions: ConnectionSessions,
     queues: SubscriptionQueues,
     /// 串流識別碼 → 轉送的 task,收權限請求的另帶守衛(Antigravity 的 hook 只在有人收時等)。
-    streams: HashMap<String, (JoinHandle<()>, Option<PermissionListener>)>,
+    streams: HashMap<String, (Vec<JoinHandle<()>>, Option<PermissionListener>)>,
     /// 剛接受、等訂閱結果送出後才開始轉送的訂閱(結果不會晚於第一則推送)。
-    accepted: Option<(String, broadcast::Receiver<Change>, Vec<AgentRequestKind>, bool)>,
+    accepted: Option<Accepted>,
+}
+
+struct Accepted {
+    stream_id: String,
+    changes: broadcast::Receiver<Change>,
+    source_changes: Option<broadcast::Receiver<Change>>,
+    kinds: Vec<AgentRequestKind>,
+    can_answer: bool,
 }
 
 impl RequestStreams {
-    pub fn new(requests: AgentRequests, queues: SubscriptionQueues) -> Self {
+    pub fn new(requests: AgentRequests, agent_sessions: ConnectionSessions, queues: SubscriptionQueues) -> Self {
         RequestStreams {
             requests,
+            agent_sessions,
             queues,
             streams: HashMap::new(),
             accepted: None,
@@ -47,8 +58,16 @@ impl RequestStreams {
         }
         let kinds = wanted_kinds(request.kinds.as_deref());
         let changes = self.requests.subscribe();
-        let pending = filtered(self.requests.pending(), &kinds);
-        self.accepted = Some((request.stream_id.clone(), changes, kinds, can_answer));
+        let source_changes = self.agent_sessions.request_changes();
+        let mut pending = filtered(self.requests.pending(), &kinds);
+        pending.extend(filtered(self.agent_sessions.pending_requests(), &kinds));
+        self.accepted = Some(Accepted {
+            stream_id: request.stream_id.clone(),
+            changes,
+            source_changes,
+            kinds,
+            can_answer,
+        });
         ServerMessage::AgentRequestsSubscribeResult(AgentRequestsSubscribeResult {
             request_id: request.request_id,
             stream_id: request.stream_id,
@@ -58,17 +77,38 @@ impl RequestStreams {
 
     /// 訂閱結果送出後才呼叫:開始轉送。
     pub fn start_accepted(&mut self) {
-        let Some((stream_id, changes, kinds, can_answer)) = self.accepted.take() else {
+        let Some(accepted) = self.accepted.take() else {
             return;
         };
+        let Accepted {
+            stream_id,
+            changes,
+            source_changes,
+            kinds,
+            can_answer,
+        } = accepted;
         let listener = (can_answer && kinds.contains(&AgentRequestKind::Permission)).then(|| self.requests.listen_for_permissions());
-        let forwarding = tokio::spawn(forward(stream_id.clone(), changes, kinds, self.requests.clone(), self.queues.open()));
+        let requests = self.requests.clone();
+        let mut forwarding = Vec::new();
+        if let Some(source_changes) = source_changes {
+            let agent_sessions = self.agent_sessions.clone();
+            let pending = move || agent_sessions.pending_requests();
+            forwarding.push(tokio::spawn(forward(
+                stream_id.clone(),
+                source_changes,
+                kinds.clone(),
+                pending,
+                self.queues.open(),
+            )));
+        }
+        let pending = move || requests.pending();
+        forwarding.push(tokio::spawn(forward(stream_id.clone(), changes, kinds, pending, self.queues.open())));
         self.streams.insert(stream_id, (forwarding, listener));
     }
 
     pub fn unsubscribe(&mut self, request: AgentRequestsUnsubscribe) -> ServerMessage {
         if let Some((forwarding, _listener)) = self.streams.remove(&request.stream_id) {
-            forwarding.abort();
+            forwarding.iter().for_each(JoinHandle::abort);
         }
         ServerMessage::AgentRequestsUnsubscribeResult(AgentRequestsUnsubscribeResult {
             request_id: request.request_id,
@@ -80,7 +120,7 @@ impl RequestStreams {
 impl Drop for RequestStreams {
     fn drop(&mut self) {
         for (forwarding, _listener) in self.streams.values() {
-            forwarding.abort();
+            forwarding.iter().for_each(JoinHandle::abort);
         }
     }
 }
@@ -104,7 +144,13 @@ fn wants(change: &Change, kinds: &[AgentRequestKind]) -> bool {
     }
 }
 
-async fn forward(stream_id: String, mut changes: broadcast::Receiver<Change>, kinds: Vec<AgentRequestKind>, requests: AgentRequests, queue: SubscriptionQueue) {
+async fn forward(
+    stream_id: String,
+    mut changes: broadcast::Receiver<Change>,
+    kinds: Vec<AgentRequestKind>,
+    pending: impl Fn() -> Vec<AgentRequest>,
+    queue: SubscriptionQueue,
+) {
     loop {
         match changes.recv().await {
             Ok(change) => {
@@ -114,7 +160,7 @@ async fn forward(stream_id: String, mut changes: broadcast::Receiver<Change>, ki
             }
             // 落後而漏掉變化:重送現在還在等的請求(app 以識別碼去重);漏掉的結束通知由對帳補上。
             Err(broadcast::error::RecvError::Lagged(_)) => {
-                for request in filtered(requests.pending(), &kinds) {
+                for request in filtered(pending(), &kinds) {
                     queue.offer(&message(&stream_id, Change::Opened(request)), true);
                 }
             }

@@ -1,0 +1,161 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use tokio::runtime::Handle;
+
+use crate::agent_observer::{MAX_TAB_UTF16_UNITS, ObserverOptions, cut_to_utf16_units, direct_status, status_name};
+use crate::agent_push;
+use crate::agent_sessions::pane_id;
+use crate::agent_source::{AgentSource, ReadAt, ReadRequest, SourceChange, SourceSession};
+use crate::attention::AttentionDetector;
+use crate::conversation::preview_of_page;
+use crate::device_store::DeviceStore;
+use crate::protocol::AgentStatus;
+use crate::update_push::{HttpPushTransport, pairings};
+
+const PREVIEW_MESSAGES: usize = 20;
+const PREVIEW_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone)]
+pub(crate) struct SourcePushes {
+    pub home: PathBuf,
+    pub devices: DeviceStore,
+    pub reminder_after: Duration,
+    pub check_interval: Duration,
+}
+
+impl SourcePushes {
+    pub(crate) fn new(home: PathBuf, devices: DeviceStore, options: &ObserverOptions) -> Self {
+        SourcePushes {
+            home,
+            devices,
+            reminder_after: options.reminder_after,
+            check_interval: options.screen_check_interval,
+        }
+    }
+
+    pub(crate) fn send(&self, source: &Arc<dyn AgentSource>, session: &SourceSession, status: &'static str, work_seconds: Option<u64>) {
+        let Some(pane_id) = pane_id(source.as_ref(), session) else { return };
+        let source = source.clone();
+        let SourcePushes { home, devices, .. } = self.clone();
+        let folder = session.cwd.as_deref().and_then(|cwd| cwd.rsplit(['/', '\\']).find(|name| !name.is_empty()));
+        let workspace = cut_to_utf16_units(folder.unwrap_or(source.name()), MAX_TAB_UTF16_UNITS).to_owned();
+        let agent = session.agent.as_deref().map(str::trim).filter(|agent| !agent.is_empty());
+        let tab = agent.map(|agent| cut_to_utf16_units(agent, MAX_TAB_UTF16_UNITS).trim_end().to_owned());
+        let muted_by = session.session.as_ref().map(|session| session.value.clone());
+        let conversation = session.conversation.clone();
+        let runtime = Handle::current();
+        tokio::task::spawn_blocking(move || {
+            let Ok(accepting) = devices.push_devices_accepting_agent_sources() else {
+                return;
+            };
+            let mut pairings = pairings(&home.join(".purrdr"));
+            pairings.retain(|pairing| pairing.push_device_id().is_some_and(|id| accepting.contains(&id)));
+            let mut preview_source = || runtime.block_on(last_reply(source.as_ref(), conversation.as_deref()?));
+            agent_push::send_to(
+                &pairings,
+                &mut HttpPushTransport::default(),
+                status,
+                &workspace,
+                &pane_id,
+                muted_by.as_deref(),
+                tab.as_deref(),
+                work_seconds,
+                false,
+                &mut preview_source,
+            );
+        });
+    }
+}
+
+pub(crate) struct SourceAttention {
+    source: Arc<dyn AgentSource>,
+    pushes: SourcePushes,
+    detector: AttentionDetector,
+    statuses: HashMap<String, AgentStatus>,
+    has_listed: bool,
+}
+
+impl SourceAttention {
+    pub(crate) fn new(source: Arc<dyn AgentSource>, pushes: SourcePushes) -> Self {
+        SourceAttention {
+            source,
+            detector: AttentionDetector::new(Duration::MAX, pushes.reminder_after),
+            pushes,
+            statuses: HashMap::new(),
+            has_listed: false,
+        }
+    }
+
+    pub(crate) fn check_interval(&self) -> Duration {
+        self.pushes.check_interval
+    }
+
+    pub(crate) fn observe(&mut self, change: &SourceChange) {
+        match change {
+            SourceChange::NotConfigured => {
+                *self = SourceAttention::new(self.source.clone(), self.pushes.clone());
+            }
+            SourceChange::Unavailable(_) => {}
+            SourceChange::Listed(sessions) => {
+                self.statuses.retain(|key, _| sessions.iter().any(|session| session.key == *key));
+                let may_push = std::mem::replace(&mut self.has_listed, true);
+                for session in sessions {
+                    self.update(session, false, may_push);
+                }
+            }
+            SourceChange::Changed(session) => self.update(session, true, true),
+            SourceChange::Removed { key } => {
+                self.statuses.remove(key);
+                self.detector.status(key, status_name(AgentStatus::Idle), Instant::now());
+            }
+        }
+    }
+
+    fn update(&mut self, session: &SourceSession, is_live: bool, may_push: bool) {
+        let status = session.status;
+        if matches!(status, AgentStatus::Unknown | AgentStatus::Unrecognized) {
+            return;
+        }
+        let now = Instant::now();
+        let mut work_seconds = None;
+        if is_live {
+            if status == AgentStatus::Done {
+                work_seconds = self.detector.finish_work(&session.key, now);
+            }
+            self.detector.status(&session.key, status_name(status), now);
+        } else {
+            self.detector.snapshot_status(&session.key, status_name(status), now);
+        }
+        let previous = self.statuses.insert(session.key.clone(), status);
+        let is_news = previous != Some(status) && (previous.is_some() || status == AgentStatus::Blocked);
+        if may_push
+            && is_news
+            && let Some(kind) = direct_status(status)
+        {
+            self.pushes.send(&self.source, session, kind, work_seconds);
+        }
+    }
+
+    pub(crate) fn remind(&mut self, sessions: &[SourceSession]) {
+        for key in self.detector.reminders(Instant::now()) {
+            let waiting = sessions.iter().find(|session| session.key == key && session.status == AgentStatus::Blocked);
+            if let Some(session) = waiting {
+                self.pushes.send(&self.source, session, "reminder", None);
+            }
+        }
+    }
+}
+
+async fn last_reply(source: &dyn AgentSource, conversation: &str) -> Option<String> {
+    let request = ReadRequest {
+        at: ReadAt::Latest,
+        limit: PREVIEW_MESSAGES,
+        max_bytes: None,
+    };
+    let reading = tokio::time::timeout(PREVIEW_TIMEOUT, source.read(conversation, request)).await.ok()?.ok()?;
+    let preview = preview_of_page(&reading.page, String::new(), None);
+    preview.text.filter(|_| preview.is_from_user == Some(false))
+}

@@ -317,7 +317,7 @@ fn the_follow_loop_settles_a_held_prompt_only_after_one_idle_tick() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("session.jsonl");
     let (_held, stream, _) = stream_after_first_line(&path);
-    let mut source = ConversationSource::new(path.clone(), AgentKind::Claude, stream, 10, None, "s1".to_owned());
+    let mut source = ConversationSource::new(path.clone(), AgentKind::Claude, stream, 10, None);
 
     let first = source.check();
     let second = source.check();

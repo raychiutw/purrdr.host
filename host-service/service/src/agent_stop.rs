@@ -12,11 +12,13 @@
 //!
 //! 不碰 herdr:送鍵與讀畫面經 [`Pane`],案例表在 `protocol/agent-stop-cases.json`(Claude Code 2.1.355 真實錄製)。
 
-use crate::agent_controls_switch::{LivePane, Pane};
+use crate::agent_controls_switch::LivePane;
 use crate::agent_kind::AgentKind;
+use crate::agent_pane::Pane;
+use crate::agent_source::{AWAITS_ANSWER, ActFailure, ActResult, Outcome};
 use crate::claude_composer;
 use crate::connection::{error, guard_error, herdr_error};
-use crate::herdr_client::HerdrClient;
+use crate::herdr_client::HerdrFailure;
 use crate::herdr_state::{HerdrState, SNAPSHOT_METHOD};
 use crate::interpretation_diagnostics::{Interpretation, note_unknown};
 use crate::pane_guard;
@@ -56,6 +58,20 @@ impl Report {
             outcome,
             background_agents: Some(activity.agents),
             background_shells: Some(activity.shells),
+        }
+    }
+}
+
+impl From<Report> for ActResult {
+    fn from(report: Report) -> Self {
+        let refused = |reason: &str| Err(ActFailure::Refused(reason.to_owned()));
+        match report.outcome {
+            AgentStopOutcome::Stopped => Ok(Outcome::Confirmed),
+            AgentStopOutcome::NotStopped => Ok(Outcome::Unproven),
+            AgentStopOutcome::Unsupported => Err(ActFailure::Unsupported),
+            AgentStopOutcome::Blocked => refused(AWAITS_ANSWER),
+            AgentStopOutcome::Unreadable => refused("the screen could not be read"),
+            _ => refused("no turn is running"),
         }
     }
 }
@@ -201,8 +217,44 @@ async fn stop_background(pane: &mut impl Pane, mut seen: Activity) -> Report {
     }
 }
 
+#[derive(Debug)]
+pub(crate) enum StopFailure {
+    NoAgent,
+    Herdr {
+        method: &'static str,
+        failure: HerdrFailure,
+        may_have_acted: bool,
+    },
+}
+
+pub(crate) async fn stop_in_pane(state: &HerdrState, pane_id: &str, target: AgentStopTarget) -> Result<Report, StopFailure> {
+    let snapshot = state.snapshot().await.map_err(|failure| StopFailure::Herdr {
+        method: SNAPSHOT_METHOD,
+        failure,
+        may_have_acted: false,
+    })?;
+    let entry = snapshot.agent(pane_id).ok_or(StopFailure::NoAgent)?;
+    let status = entry.agent_status.unwrap_or(AgentStatus::Unknown);
+    let Some(agent) = entry.agent.as_deref().and_then(AgentKind::from_herdr) else {
+        return Ok(Report::without_counts(AgentStopOutcome::Unsupported));
+    };
+    let mut pane = LivePane::new(state.client(), pane_id);
+    let report = stop(&mut pane, agent, status, target).await;
+    if let Some((method, failure)) = pane.failure {
+        return Err(StopFailure::Herdr {
+            method,
+            failure,
+            may_have_acted: matches!(report.outcome, AgentStopOutcome::NotStopped | AgentStopOutcome::Stopped),
+        });
+    }
+    if matches!(report.outcome, AgentStopOutcome::NotStopped | AgentStopOutcome::Unreadable) {
+        note_unknown(Interpretation::AgentStop { agent: agent.herdr_name() }, None);
+    }
+    Ok(report)
+}
+
 /// `agent.stop`。
-pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, request: AgentStop) -> ServerMessage {
+pub(crate) async fn handle(state: &HerdrState, request: AgentStop) -> ServerMessage {
     let target = request.target;
     if target == AgentStopTarget::Unrecognized {
         return error(Some(request.request_id), ErrorCode::InvalidMessage, "unknown target");
@@ -210,30 +262,10 @@ pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, request: Age
     if let Err(failure) = pane_guard::check(state, &request.pane_id, request.expected_session.as_deref(), None).await {
         return guard_error(request.request_id, failure);
     }
-    let snapshot = match state.snapshot().await {
-        Ok(snapshot) => snapshot,
-        Err(failure) => return herdr_error(request.request_id, SNAPSHOT_METHOD, failure),
-    };
-    let Some(entry) = snapshot["snapshot"]["agents"]
-        .as_array()
-        .and_then(|agents| agents.iter().find(|agent| agent["pane_id"] == request.pane_id.as_str()))
-    else {
-        return error(Some(request.request_id), ErrorCode::HerdrError, "pane has no agent");
-    };
-    let status = serde_json::from_value(entry["agent_status"].clone()).unwrap_or(AgentStatus::Unknown);
-    let report = match entry["agent"].as_str().and_then(AgentKind::from_herdr) {
-        None => Report::without_counts(AgentStopOutcome::Unsupported),
-        Some(agent) => {
-            let mut pane = LivePane::new(herdr, &request.pane_id);
-            let report = stop(&mut pane, agent, status, target).await;
-            if let Some((method, failure)) = pane.failure {
-                return herdr_error(request.request_id, method, failure);
-            }
-            if matches!(report.outcome, AgentStopOutcome::NotStopped | AgentStopOutcome::Unreadable) {
-                note_unknown(Interpretation::AgentStop { agent: agent.herdr_name() }, None);
-            }
-            report
-        }
+    let report = match stop_in_pane(state, &request.pane_id, target).await {
+        Ok(report) => report,
+        Err(StopFailure::NoAgent) => return error(Some(request.request_id), ErrorCode::HerdrError, "pane has no agent"),
+        Err(StopFailure::Herdr { method, failure, .. }) => return herdr_error(request.request_id, method, failure),
     };
     ServerMessage::AgentStopResult(AgentStopResult {
         request_id: request.request_id,

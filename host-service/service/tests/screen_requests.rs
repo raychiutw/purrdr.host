@@ -803,6 +803,39 @@ async fn a_changed_screen_refuses_the_answer_and_sends_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_read_only_device_cannot_answer_a_screen_request() {
+    for (screen, answer) in [
+        (CLAUDE_BASH, json!({"type": "permission.answer", "decision": "allow_once"})),
+        (
+            CLAUDE_ASK,
+            json!({"type": "question.answer", "action": "answer", "answers": [{"selected": ["Dog"]}]}),
+        ),
+    ] {
+        let fixture = Fixture::start(screen).await;
+        let mut device = fixture.device().await;
+        fixture.block_and_detect().await;
+        let id = request_id(&next_of_type(&mut device, "agent_request.opened").await);
+        let read_only = fixture.service.pair_device("唯讀裝置", true);
+        let mut watcher = TestClient::connect_with_token(&fixture.service, Some(&read_only.device_token)).await;
+        watcher
+            .request(json!({"type": "hello", "request_id": "h1", "protocol_version": 1, "app_version": "0.56.0"}))
+            .await;
+
+        let mut message = answer;
+        message["request_id"] = json!("a1");
+        message["agent_request_id"] = json!(id);
+        let rejected = watcher.request(message).await;
+
+        assert_eq!(rejected["code"], "read_only_device", "{rejected}");
+        assert!(fixture.sent().is_empty());
+        let reply = device
+            .request(json!({"type": "agent_requests.subscribe", "request_id": "s2", "stream_id": "requests-2", "kinds": ["permission", "question"]}))
+            .await;
+        assert_eq!(reply["pending"][0]["agent_request_id"], json!(id), "{reply}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_delivery_that_never_confirms_times_out_and_closes_the_request_unconfirmed() {
     let fixture = Fixture::start(CLAUDE_BASH).await;
     let mut device = fixture.device().await;
@@ -957,4 +990,39 @@ async fn detection_does_not_use_a_read_started_before_the_event() {
         .wait_for_request("session.snapshot", reads + 2, "判讀沿用了事件之前開始的讀取")
         .await;
     next_of_type(&mut device, "agent_request.opened").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_antigravity_question_without_a_session_kind_is_read_from_the_transcript() {
+    let fixture = Fixture::start_agent(AGY_PERMISSION, "agy").await;
+    let transcript = fixture
+        .home
+        .path()
+        .join(format!(".gemini/antigravity-cli/brain/{SESSION}/.system_generated/logs/transcript.jsonl"));
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    let questions = json!([{"is_multi_select": false, "options": ["Tea", "Coffee"], "question": "Which drink?"}]).to_string();
+    std::fs::write(
+        &transcript,
+        json!({"step_index": 15, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-02T08:00:01Z",
+               "tool_calls": [{"name": "ask_question", "args": {"questions": questions}}]})
+        .to_string()
+            + "\n",
+    )
+    .unwrap();
+    let mut device = fixture.device().await;
+    let mut blocked = snapshot("agy", "blocked");
+    for agent in blocked["result"]["snapshot"]["agents"].as_array_mut().unwrap() {
+        if agent["pane_id"] == PANE {
+            agent["agent_session"].as_object_mut().unwrap().remove("kind").unwrap();
+        }
+    }
+    fixture.herdr.set_reply("session.snapshot", blocked);
+    fixture
+        .herdr
+        .push_event(json!({"event": "pane.agent_status_changed", "data": {"agent": "agy", "agent_status": "blocked", "pane_id": PANE, "workspace_id": "w1"}}));
+
+    let opened = next_of_type(&mut device, "agent_request.opened").await;
+
+    assert_eq!(opened["agent_request"]["question"]["questions"][0]["question"], "Which drink?", "{opened}");
+    assert_eq!(opened["agent_request"]["session_id"], SESSION);
 }

@@ -23,7 +23,7 @@ fn valid_setup_code() -> String {
 
 /// 跑完(或逾時就結束掉)後的輸出;逾時回 None(代表指令沒有結束,例如被當成啟動服務)。
 /// 家目錄與狀態資料夾都指到暫存資料夾:萬一誤啟動服務也不碰真的家目錄。
-fn run(arguments: &[&str], stdin: &str, home: &Path) -> Option<Output> {
+pub(crate) fn run(arguments: &[&str], stdin: &str, home: &Path) -> Option<Output> {
     let mut child = Command::new(BINARY)
         .args(arguments)
         .args(["--state-dir", &home.join("state").to_string_lossy()])
@@ -47,7 +47,7 @@ fn run(arguments: &[&str], stdin: &str, home: &Path) -> Option<Output> {
     Some(child.wait_with_output().unwrap())
 }
 
-fn text(bytes: &[u8]) -> String {
+pub(crate) fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 

@@ -1,0 +1,565 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use futures_util::FutureExt;
+use futures_util::StreamExt;
+use futures_util::future::BoxFuture;
+use futures_util::stream::{BoxStream, unfold};
+use serde_json::Value;
+use tokio::sync::{Notify, mpsc, watch};
+use tokio::task::JoinSet;
+use tokio::time::Instant;
+
+use super::actions;
+use super::answers;
+use super::calls::{CallFailure, OrcaCalls, Reply, Subscription};
+use super::chats::{Chats, is_terminal};
+use super::conversation::Conversation;
+use super::link::{ConnectFailure, OrcaFeatures};
+use super::prompts::{PromptWatchers, TerminalPrompt, Turns};
+use super::requests;
+use super::supervisor::{OrcaConnection, OrcaControl, OrcaState};
+use super::terminal_conversation::{TerminalConversation, TranscriptAccess, find_transcripts};
+use super::terminals::Terminals;
+use crate::agent_source::{
+    AWAITS_ANSWER, ActFailure, ActOnce, ActResult, ActTarget, Action, AgentSource, Outcome, ReadRequest, Reading, RequestEnd, SourceChange, SourceFailure,
+    SourceRequest, SourceSession, Unavailable,
+};
+use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess};
+use crate::protocol::{AgentCapability, TranscriptStreamEnd};
+use crate::source_updates::until_gone;
+use crate::terminal_agent::{self, Performed, TerminalAction};
+use crate::transcript::TranscriptFailure;
+
+pub(super) const ID: &str = "orca";
+const NAME: &str = "Orca";
+const LIST_INTERVAL: Duration = Duration::from_secs(30);
+const TERMINALS_INTERVAL: Duration = Duration::from_secs(5);
+const CHATS_NOT_OPENED: &str = "structured_agent_session_unsupported";
+const LIST_SPACING: Duration = Duration::from_millis(300);
+const REQUESTS_INTERVAL: Duration = Duration::from_secs(3);
+const RETRY_AFTER: Duration = Duration::from_secs(5);
+const TURN_TIMEOUT: Duration = Duration::from_secs(8);
+const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
+const BUSY: &str = "another action is still running in this terminal";
+
+#[derive(Clone)]
+pub struct OrcaSource {
+    state: Arc<Mutex<State>>,
+    acts: ActOnce,
+    terminals: Terminals,
+    turns: Turns,
+    list_again: Arc<Notify>,
+}
+
+#[derive(Default)]
+struct State {
+    current: Option<Current>,
+    watchers: Vec<mpsc::UnboundedSender<SourceChange>>,
+}
+
+enum Current {
+    NotConfigured,
+    Unavailable(Unavailable),
+    Listed {
+        sessions: Vec<SourceSession>,
+        awaiting_answer: HashSet<String>,
+        calls: OrcaCalls,
+        features: OrcaFeatures,
+        takes_answers: watch::Sender<bool>,
+        transcripts: TranscriptAccess,
+    },
+}
+
+enum Found {
+    Chat(Conversation),
+    Terminal(TerminalConversation),
+}
+
+type RequestsRead = (String, Option<Vec<SourceRequest>>);
+
+#[derive(Default)]
+struct RequestReads {
+    running: JoinSet<RequestsRead>,
+    /// 值是讀的途中又有變化,要再讀一次。
+    sessions: HashMap<String, bool>,
+}
+
+impl RequestReads {
+    fn start(&mut self, calls: &OrcaCalls, session_id: String) {
+        if let Some(is_outdated) = self.sessions.get_mut(&session_id) {
+            *is_outdated = true;
+            return;
+        }
+        self.sessions.insert(session_id.clone(), false);
+        let calls = calls.clone();
+        self.running.spawn(async move {
+            let items = requests::pending(&calls, &session_id).await.ok();
+            let shown = items.map(|items| items.iter().filter_map(requests::shown).collect());
+            (session_id, shown)
+        });
+    }
+
+    async fn next(&mut self) -> RequestsRead {
+        loop {
+            match self.running.join_next().await {
+                Some(Ok(read)) => return read,
+                Some(Err(_)) => {}
+                None => std::future::pending().await,
+            }
+        }
+    }
+}
+
+impl Current {
+    fn announcement(&self) -> SourceChange {
+        match self {
+            Current::NotConfigured => SourceChange::NotConfigured,
+            Current::Unavailable(why) => SourceChange::Unavailable(*why),
+            Current::Listed { sessions, .. } => SourceChange::Listed(sessions.clone()),
+        }
+    }
+}
+
+impl State {
+    fn announce(&mut self, change: &SourceChange) {
+        self.watchers.retain(|watcher| watcher.send(change.clone()).is_ok());
+    }
+
+    fn move_to(&mut self, next: Current) {
+        let change = next.announcement();
+        if self.current.as_ref().is_some_and(|current| current.announcement() == change) && !matches!(next, Current::Listed { .. }) {
+            return;
+        }
+        self.current = Some(next);
+        self.announce(&change);
+    }
+
+    fn update(&mut self, chats: &Chats) {
+        let Some(Current::Listed {
+            sessions: known,
+            awaiting_answer,
+            ..
+        }) = &mut self.current
+        else {
+            return;
+        };
+        *awaiting_answer = chats.awaiting_answer();
+        let sessions = chats.sessions();
+        let previous = std::mem::replace(known, sessions.clone());
+        for gone in previous.iter().filter(|session| sessions.iter().all(|kept| kept.key != session.key)) {
+            self.announce(&SourceChange::Removed { key: gone.key.clone() });
+        }
+        for session in sessions {
+            if !previous.contains(&session) {
+                self.announce(&SourceChange::Changed(Box::new(session)));
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for OrcaSource {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("OrcaSource").finish_non_exhaustive()
+    }
+}
+
+impl OrcaSource {
+    pub fn start(control: &OrcaControl) -> (Arc<OrcaSource>, tokio::task::JoinHandle<()>) {
+        let source = OrcaSource {
+            state: Arc::default(),
+            acts: ActOnce::default(),
+            terminals: Terminals::default(),
+            turns: Turns::default(),
+            list_again: Arc::default(),
+        };
+        let following = tokio::spawn(source.clone().follow(control.connection()));
+        (Arc::new(source), following)
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn follow(self, mut connection: watch::Receiver<OrcaConnection>) {
+        loop {
+            let OrcaConnection { state, calls } = connection.borrow_and_update().clone();
+            match (state, calls) {
+                (OrcaState::Connected(features), Some(calls)) if features.chats => {
+                    tokio::select! {
+                        () = self.follow_chats(&calls, features) => {}
+                        changed = connection.changed() => {
+                            if changed.is_err() {
+                                return;
+                            }
+                            continue;
+                        }
+                    }
+                }
+                (OrcaState::Connecting, _) => {
+                    let mut state = self.state();
+                    if state.current.is_some() {
+                        state.move_to(Current::NotConfigured);
+                    }
+                }
+                (OrcaState::NotConfigured, _) => self.state().move_to(Current::NotConfigured),
+                (OrcaState::Connected(_), _) => self.state().move_to(Current::Unavailable(Unavailable::UnsupportedVersion)),
+                (OrcaState::Failed(failure), _) => self.state().move_to(Current::Unavailable(unavailable(failure))),
+            }
+            if connection.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    async fn follow_chats(&self, calls: &OrcaCalls, features: OrcaFeatures) {
+        let takes_answers = watch::channel(features.answers).0;
+        let transcripts = TranscriptAccess::default();
+        while !calls.is_closed() {
+            let why = match self.list_chats(calls, features, &takes_answers, &transcripts).await {
+                CallFailure::Disconnected | CallFailure::NotSent if calls.is_closed() => return,
+                CallFailure::Refused(code) if code == "method_not_found" => Unavailable::UnsupportedVersion,
+                _ => Unavailable::NotRunning,
+            };
+            self.state().move_to(Current::Unavailable(why));
+            tokio::time::sleep(RETRY_AFTER).await;
+        }
+    }
+
+    async fn list_chats(&self, calls: &OrcaCalls, features: OrcaFeatures, takes_answers: &watch::Sender<bool>, transcripts: &TranscriptAccess) -> CallFailure {
+        match self.try_list_chats(calls, features, takes_answers, transcripts).await {
+            Ok(never) => match never {},
+            Err(failure) => failure,
+        }
+    }
+
+    async fn try_list_chats(
+        &self,
+        calls: &OrcaCalls,
+        features: OrcaFeatures,
+        takes_answers: &watch::Sender<bool>,
+        transcripts: &TranscriptAccess,
+    ) -> Result<std::convert::Infallible, CallFailure> {
+        let mut chats = Chats::new(features);
+        let mut answering = takes_answers.subscribe();
+        if !*answering.borrow_and_update() {
+            chats.stop_answering();
+        }
+        let mut statuses = follow_statuses(calls, &mut chats).await?;
+        list_with_transcripts(calls, &mut chats, transcripts).await?;
+        self.state().move_to(Current::Listed {
+            sessions: chats.sessions(),
+            awaiting_answer: chats.awaiting_answer(),
+            calls: calls.clone(),
+            features,
+            takes_answers: takes_answers.clone(),
+            transcripts: transcripts.clone(),
+        });
+        let interval = if features.terminal_screen { TERMINALS_INTERVAL } else { LIST_INTERVAL };
+        let mut listed_at = Instant::now();
+        let mut list_again_at = listed_at + interval;
+        let mut reads = RequestReads::default();
+        let mut read_again = tokio::time::interval(REQUESTS_INTERVAL);
+        let mut asking: Vec<String> = Vec::new();
+        let mut prompts = PromptWatchers::new(calls.clone(), self.terminals.clone(), self.turns.clone());
+        loop {
+            let mut changed = None;
+            let mut is_time_to_read = false;
+            tokio::select! {
+                event = next_status(&mut statuses) => {
+                    let event = event?;
+                    if event["type"] == "end" {
+                        return Err(CallFailure::Disconnected);
+                    }
+                    if chats.apply(&event) {
+                        list_again_at = list_again_at.min(listed_at + LIST_SPACING);
+                    }
+                    changed = event["session"]["sessionId"].as_str().map(str::to_owned);
+                }
+                () = tokio::time::sleep_until(list_again_at) => {
+                    if statuses.is_none() {
+                        statuses = follow_statuses(calls, &mut chats).await?;
+                    }
+                    list_with_transcripts(calls, &mut chats, transcripts).await?;
+                    listed_at = Instant::now();
+                    list_again_at = listed_at + interval;
+                }
+                (session_id, requests) = reads.next() => {
+                    if reads.sessions.remove(&session_id) == Some(true) {
+                        changed = Some(session_id.clone());
+                    }
+                    chats.set_requests(session_id, requests);
+                }
+                (pane_key, prompt) = prompts.next() => {
+                    if prompt == TerminalPrompt::Reading {
+                        list_again_at = list_again_at.min(Instant::now() + LIST_SPACING);
+                    }
+                    chats.set_prompt(pane_key, prompt);
+                }
+                () = self.list_again.notified() => list_again_at = list_again_at.min(Instant::now() + LIST_SPACING),
+                _ = read_again.tick() => is_time_to_read = true,
+                Ok(()) = answering.changed() => chats.stop_answering(),
+            }
+            let still_asking = chats.asking();
+            for session_id in &still_asking {
+                if is_time_to_read || changed.as_ref() == Some(session_id) || !asking.contains(session_id) {
+                    reads.start(calls, session_id.clone());
+                }
+            }
+            asking = still_asking;
+            prompts.watch_only(&chats.asking_terminals());
+            self.state().update(&chats);
+        }
+    }
+
+    fn awaits_answer(&self, conversation: &str) -> bool {
+        matches!(&self.state().current, Some(Current::Listed { awaiting_answer, .. }) if awaiting_answer.contains(conversation))
+    }
+
+    async fn act_now(self, target: ActTarget, action: Action, key: String) -> ActResult {
+        let (calls, features, takes_answers) = match &self.state().current {
+            Some(Current::Listed {
+                calls,
+                features,
+                takes_answers,
+                ..
+            }) => (calls.clone(), *features, takes_answers.clone()),
+            _ => return Err(ActFailure::Unavailable),
+        };
+        let mut chats = Chats::new(features);
+        if !*takes_answers.borrow() {
+            chats.stop_answering();
+        }
+        list(&calls, &mut chats).await.map_err(|_| ActFailure::Unavailable)?;
+        let session = capable(&chats, &target, &action)?;
+        if let Some(pane_key) = chats.pane_key(&session.key) {
+            let result = self.act_in_terminal(&calls, features, pane_key, &target, &action).await;
+            self.list_again.notify_one();
+            return result;
+        }
+        let id = session.conversation.ok_or(ActFailure::Changed)?;
+        match action {
+            Action::Send { .. } if self.awaits_answer(&id) => Err(ActFailure::Refused(AWAITS_ANSWER.to_owned())),
+            Action::Send { text } => actions::send(&calls, &id, &text, &key).await,
+            Action::Stop => actions::stop(&calls, &id, &key).await,
+            Action::Answer { request, revision, answer } => {
+                let result = answers::answer(&calls, &id, &request, &revision, &answer, &key).await;
+                if result == Err(ActFailure::Unsupported) {
+                    takes_answers.send_replace(false);
+                }
+                result
+            }
+        }
+    }
+
+    async fn act_in_terminal(&self, calls: &OrcaCalls, features: OrcaFeatures, pane_key: &str, target: &ActTarget, action: &Action) -> ActResult {
+        let turn = self.turns.of(pane_key);
+        let mut answers = tokio::time::timeout(TURN_TIMEOUT, turn.lock())
+            .await
+            .map_err(|_| ActFailure::Refused(BUSY.to_owned()))?;
+        for access in [TerminalAccess::View, TerminalAccess::Control] {
+            let terminal = self.terminals.attach(calls, pane_key.to_owned(), access);
+            tokio::time::timeout(OPEN_TIMEOUT, terminal.opened())
+                .await
+                .unwrap_or(Err(ActFailure::Unavailable))?;
+            let mut chats = Chats::new(features);
+            list(calls, &mut chats).await.map_err(|_| ActFailure::Unavailable)?;
+            let session = capable(&chats, target, action)?;
+            let agent = chats.terminal_agent(&session.key).ok_or(ActFailure::Unsupported)?;
+            let step = match action {
+                Action::Answer { request, revision, answer } => TerminalAction::Answer {
+                    is_current: self.is_asking(target, request),
+                    revision,
+                    answer,
+                },
+                Action::Send { text } => TerminalAction::Send { text },
+                Action::Stop => TerminalAction::Stop,
+            };
+            if let Performed::Done(result) = terminal_agent::perform(terminal, agent, session.status, &step).await {
+                if matches!((action, &result), (Action::Answer { .. }, Ok(Outcome::Confirmed))) {
+                    *answers += 1;
+                }
+                return result;
+            }
+        }
+        Err(ActFailure::Unavailable)
+    }
+
+    fn is_asking(&self, target: &ActTarget, request: &str) -> bool {
+        let state = self.state();
+        let Some(Current::Listed { sessions, .. }) = &state.current else {
+            return false;
+        };
+        let session = sessions.iter().find(|session| session.key == target.session);
+        session.is_some_and(|session| session.requests.iter().any(|asked| asked.key == request))
+    }
+
+    fn conversation(&self, id: &str) -> Result<(String, Found), SourceFailure> {
+        match &self.state().current {
+            Some(Current::Listed {
+                sessions,
+                calls,
+                features,
+                transcripts,
+                ..
+            }) => {
+                let readable = |session: &&SourceSession| session.capabilities.contains(&AgentCapability::Read);
+                let listed = sessions.iter().filter(readable).find(|session| session.conversation.as_deref() == Some(id));
+                listed
+                    .map(|session| {
+                        let found = if is_terminal(&session.key) {
+                            Found::Terminal(TerminalConversation {
+                                calls: calls.clone(),
+                                features: *features,
+                                access: transcripts.clone(),
+                                key: session.key.clone(),
+                                id: id.to_owned(),
+                            })
+                        } else {
+                            Found::Chat(Conversation::new(calls.clone(), id))
+                        };
+                        (session.key.clone(), found)
+                    })
+                    .ok_or(SourceFailure::Conversation(TranscriptFailure::NotAllowed))
+            }
+            _ => Err(SourceFailure::Unavailable),
+        }
+    }
+}
+
+fn capable(chats: &Chats, target: &ActTarget, action: &Action) -> Result<SourceSession, ActFailure> {
+    let session = chats.sessions().into_iter().find(|session| session.key == target.session);
+    let session = session
+        .filter(|session| session.conversation == target.conversation)
+        .ok_or(ActFailure::Changed)?;
+    if session.capabilities.contains(&action.capability()) {
+        Ok(session)
+    } else {
+        Err(ActFailure::Unsupported)
+    }
+}
+
+async fn follow_statuses(calls: &OrcaCalls, chats: &mut Chats) -> Result<Option<Subscription>, CallFailure> {
+    let mut statuses = calls.subscribe("agentSession.subscribeStatus", Value::Null, |_| None);
+    loop {
+        match statuses.next().await {
+            Ok(event) if chats.apply(&event) => return Ok(Some(statuses)),
+            Ok(_) => {}
+            Err(CallFailure::Refused(code)) if code == CHATS_NOT_OPENED => return Ok(None),
+            Err(failure) => return Err(failure),
+        }
+    }
+}
+
+async fn next_status(statuses: &mut Option<Subscription>) -> Reply {
+    match statuses {
+        Some(statuses) => statuses.next().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn list_with_transcripts(calls: &OrcaCalls, chats: &mut Chats, transcripts: &TranscriptAccess) -> Result<(), CallFailure> {
+    let readable = chats.readable_terminals();
+    list(calls, chats).await?;
+    let _ = find_transcripts(calls, chats, transcripts).await;
+    let is_out_of_step = readable
+        .iter()
+        .any(|(key, conversation)| chats.transcript(key, conversation) == Err(TranscriptStreamEnd::Unreadable));
+    if is_out_of_step {
+        list(calls, chats).await?;
+        let _ = find_transcripts(calls, chats, transcripts).await;
+    }
+    Ok(())
+}
+
+pub(super) async fn list(calls: &OrcaCalls, chats: &mut Chats) -> Result<(), CallFailure> {
+    let list = calls.call("agent.list", serde_json::json!({})).await?;
+    if chats.set_rows(&list) { Ok(()) } else { Err(CallFailure::NoAnswer) }
+}
+
+fn unavailable(failure: ConnectFailure) -> Unavailable {
+    match failure {
+        ConnectFailure::NotRunning => Unavailable::NotRunning,
+        ConnectFailure::PairingRejected | ConnectFailure::NotMobile => Unavailable::ReconnectRequired,
+        ConnectFailure::Incompatible => Unavailable::UnsupportedVersion,
+    }
+}
+
+impl AgentSource for OrcaSource {
+    fn id(&self) -> &str {
+        ID
+    }
+
+    fn name(&self) -> &str {
+        NAME
+    }
+
+    fn watch(&self) -> BoxStream<'static, SourceChange> {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let mut state = self.state();
+        if let Some(current) = &state.current {
+            let _ = sender.send(current.announcement());
+        }
+        state.watchers.push(sender);
+        unfold(receiver, |mut receiver| async move { receiver.recv().await.map(|change| (change, receiver)) }).boxed()
+    }
+
+    fn read(&self, conversation: &str, request: ReadRequest) -> BoxFuture<'static, Result<Reading, SourceFailure>> {
+        let found = self.conversation(conversation);
+        let (source, id) = (self.clone(), conversation.to_owned());
+        async move {
+            let (key, conversation) = found?;
+            let (page, updates) = match conversation {
+                Found::Chat(conversation) => conversation.read(request).await?,
+                Found::Terminal(conversation) => conversation.read(request).await?,
+            };
+            Ok(Reading {
+                page,
+                updates: until_gone(updates, move || source.watch(), id, Some(key)),
+            })
+        }
+        .boxed()
+    }
+
+    fn act(&self, target: ActTarget, action: Action, key: &str) -> BoxFuture<'static, ActResult> {
+        self.acts.run(key, self.clone().act_now(target, action, key.to_owned()))
+    }
+
+    fn request_end(&self, target: &ActTarget, request: &str) -> BoxFuture<'static, Option<RequestEnd>> {
+        let calls = match &self.state().current {
+            Some(Current::Listed { calls, .. }) if !is_terminal(&target.session) => Some(calls.clone()),
+            _ => None,
+        };
+        let (conversation, request) = (target.conversation.clone(), request.to_owned());
+        async move { answers::request_end(&calls?, &conversation?, &request).await }.boxed()
+    }
+
+    fn terminals(&self) -> Option<&dyn AgentTerminals> {
+        Some(self)
+    }
+}
+
+impl AgentTerminals for OrcaSource {
+    fn attach(&self, target: ActTarget, access: TerminalAccess) -> BoxFuture<'static, Result<AttachedTerminal, ActFailure>> {
+        let source = self.clone();
+        async move {
+            let (calls, features) = match &source.state().current {
+                Some(Current::Listed { calls, features, .. }) => (calls.clone(), *features),
+                _ => return Err(ActFailure::Unavailable),
+            };
+            let mut chats = Chats::new(features);
+            list(&calls, &mut chats).await.map_err(|_| ActFailure::Unavailable)?;
+            let session = chats.sessions().into_iter().find(|session| session.key == target.session);
+            let session = session
+                .filter(|session| target.conversation.is_none() || session.conversation == target.conversation)
+                .ok_or(ActFailure::Changed)?;
+            if !session.capabilities.contains(&AgentCapability::Terminal) {
+                return Err(ActFailure::Unsupported);
+            }
+            let pane_key = chats.pane_key(&session.key).ok_or(ActFailure::Changed)?;
+            Ok(source.terminals.attach(&calls, pane_key.to_owned(), access))
+        }
+        .boxed()
+    }
+}

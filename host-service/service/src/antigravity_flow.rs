@@ -17,8 +17,8 @@ use crate::claude_hook::input_digest;
 use crate::herdr_client::HerdrClient;
 use crate::herdr_state::HerdrState;
 use crate::pane_guard;
-use crate::protocol::{AgentRequestKind, AgentRequestOutcome, Question, QuestionContent, QuestionOption};
-use crate::transcript::{self, AgentSessionInfo, TranscriptEnvironment};
+use crate::protocol::{AgentRequestKind, AgentRequestOutcome, AgentStatus, Question, QuestionContent, QuestionOption};
+use crate::transcript::{self, TranscriptEnvironment};
 
 /// 提問工具的名稱(對話紀錄裡的 tool call)。
 const TOOL_NAME: &str = "ask_question";
@@ -130,16 +130,11 @@ impl AntigravityQuestions {
             }
             // 由 herdr 的 blocked 事件觸發,要事件之後的狀態。
             let snapshot = self.state.snapshot().await.ok()?;
-            let agent = snapshot["snapshot"]["agents"].as_array()?.iter().find(|agent| agent["pane_id"] == pane_id)?;
-            if AgentKind::from_herdr(agent["agent"].as_str()?) != Some(AgentKind::Antigravity) || agent["agent_status"] != "blocked" {
+            let agent = snapshot.agent(pane_id)?;
+            if AgentKind::from_herdr(agent.agent.as_deref()?) != Some(AgentKind::Antigravity) || agent.agent_status != Some(AgentStatus::Blocked) {
                 return None;
             }
-            let session = AgentSessionInfo {
-                agent: agent["agent"].as_str()?.to_owned(),
-                cwd: agent["cwd"].as_str().unwrap_or_default().to_owned(),
-                kind: agent["agent_session"]["kind"].as_str()?.to_owned(),
-                value: agent["agent_session"]["value"].as_str()?.to_owned(),
-            };
+            let session = agent.session_info()?;
             let Ok(path) = transcript::locate(&self.transcripts, &session) else {
                 return None;
             };

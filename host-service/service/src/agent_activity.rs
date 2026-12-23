@@ -2,7 +2,6 @@
 
 use std::path::PathBuf;
 
-use serde_json::Value;
 use tokio::runtime::Handle;
 
 use crate::herdr_client::HerdrClient;
@@ -43,15 +42,8 @@ impl AgentActivity for HerdrAgentActivity {
             return true;
         }
         match self.runtime.block_on(self.state.snapshot()) {
-            Ok(result) => snapshot_has_working_agent(&result),
+            Ok(snapshot) => snapshot.has_working_agent(),
             Err(_) => false,
         }
     }
-}
-
-/// snapshot(`session.snapshot` 的 `result`)裡有沒有 `working` 的 Agent。
-pub(crate) fn snapshot_has_working_agent(result: &Value) -> bool {
-    result["snapshot"]["agents"]
-        .as_array()
-        .is_some_and(|agents| agents.iter().any(|agent| agent["agent_status"] == "working"))
 }

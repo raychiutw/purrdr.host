@@ -4,8 +4,10 @@
 
 pub mod codex_app_server;
 pub mod control_socket;
+pub mod fake_orca;
 pub mod fake_relay;
 pub mod frozen_protocol;
+pub mod memory_source;
 pub mod relay_app;
 
 mod limits;
@@ -633,6 +635,11 @@ impl TestClient {
 
     /// 下一個文字訊息(JSON),最多等 `limit`。
     pub async fn receive_within(&mut self, limit: Duration) -> Value {
+        serde_json::from_str(&self.receive_text(limit).await).unwrap()
+    }
+
+    /// 同 `receive_within`,回收到的原文。
+    pub async fn receive_text(&mut self, limit: Duration) -> String {
         loop {
             let message = tokio::time::timeout(limit, self.stream.next())
                 .await
@@ -640,7 +647,7 @@ impl TestClient {
                 .expect("連線關閉")
                 .unwrap();
             if let Message::Text(text) = message {
-                return serde_json::from_str(&text).unwrap();
+                return text.to_string();
             }
         }
     }
@@ -1273,11 +1280,80 @@ fn test_config(herdr_socket: HerdrSocket, state_directory: PathBuf) -> HostServi
         approval_push: ApprovalPush::default(),
         codex_live: CodexLiveOptions::default(),
         relay: purrdr_host_service::relay::RelayRuntime::default(),
+        orca: Default::default(),
+        agent_sources: Vec::new(),
         agent_setup: None,
         herdr_setup: no_herdr_installer(),
         work_signal: Default::default(),
         https: Default::default(),
     }
+}
+
+pub async fn start_service_with_orca(herdr_socket: HerdrSocket, orca: purrdr_host_service::orca::OrcaOptions) -> TestHostService {
+    let state_root = tempfile::tempdir().unwrap();
+    let config = HostServiceConfig {
+        orca,
+        ..test_config(herdr_socket, state_root.path().to_owned())
+    };
+    start_and_pair(config, state_root).await
+}
+
+pub async fn start_service_paired_with_orca(
+    herdr_socket: HerdrSocket,
+    orca: &fake_orca::FakeOrca,
+    home: Option<PathBuf>,
+    observer: Option<ObserverOptions>,
+) -> TestHostService {
+    use purrdr_host_service::orca::{OrcaOptions, Pairing, PairingStore};
+    let state_root = tempfile::tempdir().unwrap();
+    PairingStore::new(state_root.path()).save(&Pairing::from_link(&orca.link()).unwrap()).unwrap();
+    let config = HostServiceConfig {
+        herdr_cli: HerdrCli::at_path(PathBuf::from("/nonexistent/herdr"), Vec::new()),
+        transcripts: TranscriptEnvironment {
+            home,
+            ..TranscriptEnvironment::default()
+        },
+        observer,
+        orca: OrcaOptions {
+            backoff_start: Duration::from_millis(20),
+            backoff_max: Duration::from_millis(80),
+            poll: Duration::from_millis(20),
+            ..OrcaOptions::default()
+        },
+        ..test_config(herdr_socket, state_root.path().to_owned())
+    };
+    start_and_pair(config, state_root).await
+}
+
+pub struct AgentSourceServiceOptions {
+    pub agent_sources: Vec<std::sync::Arc<dyn purrdr_host_service::agent_source::AgentSource>>,
+    pub transcripts: TranscriptEnvironment,
+}
+
+pub async fn start_service_with_agent_sources(herdr_socket: HerdrSocket, options: AgentSourceServiceOptions) -> TestHostService {
+    let state_root = tempfile::tempdir().unwrap();
+    let config = HostServiceConfig {
+        herdr_cli: HerdrCli::at_path(PathBuf::from("/nonexistent/herdr"), Vec::new()),
+        agent_sources: options.agent_sources,
+        transcripts: options.transcripts,
+        ..test_config(herdr_socket, state_root.path().to_owned())
+    };
+    start_and_pair(config, state_root).await
+}
+
+pub async fn start_service_with_agent_sources_and_observer(
+    herdr_socket: HerdrSocket,
+    agent_sources: Vec<std::sync::Arc<dyn purrdr_host_service::agent_source::AgentSource>>,
+    observer: purrdr_host_service::agent_observer::ObserverOptions,
+) -> TestHostService {
+    let state_root = tempfile::tempdir().unwrap();
+    let config = HostServiceConfig {
+        herdr_cli: HerdrCli::at_path(PathBuf::from("/nonexistent/herdr"), Vec::new()),
+        agent_sources,
+        observer: Some(observer),
+        ..test_config(herdr_socket, state_root.path().to_owned())
+    };
+    start_and_pair(config, state_root).await
 }
 
 /// 啟動主機服務並配對一個測試裝置。

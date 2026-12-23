@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, ubuntu-24.04, windows-2025]
+        os: [macos-26-intel, ubuntu-24.04, windows-2025]
         # direct 直連;bridge 經 `purrdr-host-service bridge` 的 stdio 跑同一份協定測試(raychiutw/purrdr.host#119)。
         # 兩種傳輸各自一個 job 平行跑(#307);與傳輸無關的檢查只在 direct 跑。
         transport: [direct, bridge]

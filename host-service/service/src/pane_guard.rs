@@ -4,8 +4,6 @@
 //! `expected_screen` 比對目前可見區的畫面指紋(`pane_screen::fingerprint`)。都沒帶時不讀 herdr。
 //! WebSocket 的送出訊息與 Send When Done 佇列共用這一套。
 
-use serde_json::Value;
-
 use crate::herdr_client::HerdrFailure;
 use crate::herdr_state::{HerdrState, SNAPSHOT_METHOD};
 use crate::pane_screen;
@@ -19,13 +17,6 @@ pub(crate) enum GuardFailure {
     Herdr { method: &'static str, failure: HerdrFailure },
 }
 
-/// 這個 pane 目前的 Agent session id;pane 上沒有 Agent 或沒有回報 session 時 None。
-pub(crate) fn session_of(snapshot: &Value, pane_id: &str) -> Option<String> {
-    snapshot["snapshot"]["agents"].as_array()?.iter().find(|agent| agent["pane_id"] == pane_id)?["agent_session"]["value"]
-        .as_str()
-        .map(str::to_owned)
-}
-
 /// 依序比對 session 與畫面;全部符合(或沒帶)時 Ok。
 pub(crate) async fn check(state: &HerdrState, pane_id: &str, expected_session: Option<&str>, expected_screen: Option<&str>) -> Result<(), GuardFailure> {
     if let Some(expected) = expected_session {
@@ -33,7 +24,7 @@ pub(crate) async fn check(state: &HerdrState, pane_id: &str, expected_session: O
             method: SNAPSHOT_METHOD,
             failure,
         })?;
-        if session_of(&snapshot, pane_id).as_deref() != Some(expected) {
+        if snapshot.session_id(pane_id) != Some(expected) {
             return Err(GuardFailure::Changed(format!("pane {pane_id} is no longer session {expected}")));
         }
     }

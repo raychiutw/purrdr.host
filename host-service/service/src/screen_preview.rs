@@ -25,6 +25,7 @@ use crate::claude_transcript::strip_ansi;
 use crate::connection::{error, herdr_error};
 use crate::conversation;
 use crate::herdr_client::HerdrClient;
+use crate::herdr_snapshot::HerdrPane;
 use crate::herdr_state::{HerdrState, SNAPSHOT_METHOD};
 use crate::http::blocking;
 use crate::interpretation_diagnostics::{Interpretation, note_unknown};
@@ -534,17 +535,6 @@ pub fn latest_reply_text(messages: &[String]) -> Option<String> {
     })
 }
 
-/// 這個 Pane 的 Agent session(herdr 快照裡的 `agent_session`);沒有就是 `None`。
-fn session_of(entry: Option<&Value>) -> Option<AgentSessionInfo> {
-    let entry = entry?;
-    Some(AgentSessionInfo {
-        agent: entry["agent"].as_str()?.to_owned(),
-        cwd: entry["cwd"].as_str().unwrap_or_default().to_owned(),
-        kind: entry["agent_session"]["kind"].as_str().unwrap_or("id").to_owned(),
-        value: entry["agent_session"]["value"].as_str()?.to_owned(),
-    })
-}
-
 /// 對話紀錄裡最後一則 Agent 回覆的文字(預覽去重用);找不到對話紀錄或沒有回覆是 `None`。
 async fn last_reply(environment: &TranscriptEnvironment, session: AgentSessionInfo, kind: AgentKind) -> Option<String> {
     let environment = environment.clone();
@@ -575,12 +565,10 @@ pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment:
         Ok(snapshot) => snapshot,
         Err(failure) => return herdr_error(request.request_id, SNAPSHOT_METHOD, failure),
     };
-    let entry = snapshot["snapshot"]["agents"]
-        .as_array()
-        .and_then(|agents| agents.iter().find(|agent| agent["pane_id"] == request.pane_id.as_str()));
-    let kind = entry.and_then(|entry| entry["agent"].as_str()).and_then(AgentKind::from_herdr);
+    let entry = snapshot.agent(&request.pane_id);
+    let kind = entry.and_then(|entry| entry.agent.as_deref()).and_then(AgentKind::from_herdr);
     let profile = profile_of(kind);
-    let session = session_of(entry);
+    let session = entry.and_then(HerdrPane::session_info);
 
     let wanted: HashSet<ScreenStateItem> = request.want.iter().copied().filter(|item| *item != ScreenStateItem::Unrecognized).collect();
     let wants_preview = wanted.contains(&ScreenStateItem::LivePreview);

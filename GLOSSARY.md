@@ -23,7 +23,7 @@ _Avoid_: 回退(起不來時自動換回舊版才叫「退回舊版」)
 ## 主機服務與連線
 
 **主機服務**(Host service):
-每台主機都要裝的 Purrdr 常駐程式(HTTPS 直接連,SSH 經主機橋接);只聽本機，直接連 herdr 的本機 socket,只提供 herdr 相關操作，不能執行任意指令。app 畫面稱「主機服務」(英文 Host Service),在主機首頁的「主機服務」區顯示版本、更新與已配對裝置。
+每台主機都要裝的 Purrdr 常駐程式(HTTPS 直接連,SSH 經主機橋接);只聽本機，直接連 herdr 的本機 socket,只提供已啟用的 Agent 來源裡的操作，不能執行任意指令。app 畫面稱「主機服務」(英文 Host Service),在主機首頁的「主機服務」區顯示版本、更新與已配對裝置。
 _Avoid_: Purrdr 連線助理(舊畫面名稱)、Daemon、Agent、Server、主機外掛(主機外掛是推播用的另一個元件)
 
 **herdr 狀態**(herdr readiness):
@@ -189,6 +189,14 @@ _Avoid_: PIN、OTP、配對碼
 _Avoid_: 已配對的裝置(畫面一律用「已配對裝置」)、通知裝置(那是推播配對的裝置)、Session、Client
 
 ## Agent 與對話
+
+**Agent 來源**(Agent source):
+主機服務取得 Agent 對話的工具:herdr、Orca 等。使用者啟用的來源合成一份 Agent 清單,各來源的狀態(可用、沒有啟動、需要重新連接、版本不支援)分開回報(ADR-0042)。
+_Avoid_: Provider、Backend、整合
+
+**對話參照**(Conversation reference):
+主機發給一條連線、代表其他 Agent 來源一段對話的不透明值。只在那條連線有效,重連後要從清單重新取得;對話換掉或不在清單上就失效(ADR-0042)。
+_Avoid_: Session id、對話路徑
 
 **對話紀錄**(Transcript):
 Agent 自己寫在主機上的對話檔，app 從這裡讀出對話內容。格式由各 agent 自訂，不是公開 API。

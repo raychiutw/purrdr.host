@@ -1030,6 +1030,12 @@ impl<S: HostSystem> Installer<S> {
         if let Err(failure) = crate::codex_launcher::CodexLauncher::for_home(self.environment.home.clone()).restore() {
             warnings.push(format!("the Codex launcher was not removed: {failure:?}"));
         }
+        if let Ok(Some(pairing)) = crate::orca::PairingStore::new(&layout.directory()).load() {
+            warnings.push(format!(
+                "the Orca pairing was removed from this computer, but Orca still accepts it: {}",
+                crate::orca::command::revoke_hint(&pairing)
+            ));
+        }
         self.remove_files(&layout, &record)?;
         Ok(Uninstalled { warnings })
     }

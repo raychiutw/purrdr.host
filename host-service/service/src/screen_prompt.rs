@@ -26,6 +26,7 @@ pub(crate) struct ScreenOption {
     pub accepts_text: bool,
     /// 回答這個選項依序送的 `pane.send_keys` 按鍵;`None` 是不能從裝置回答。
     pub keys: Option<Vec<String>>,
+    pub has_draft: bool,
     row: Row,
 }
 
@@ -52,7 +53,7 @@ impl ScreenOption {
     }
 
     /// 提問(question 請求)的題目列得出來的選項:不含勾選、自訂回答與「Chat about this」。
-    fn asked(&self) -> bool {
+    pub fn is_listed(&self) -> bool {
         self.row == Row::Plain
     }
 }
@@ -68,12 +69,24 @@ pub(crate) struct ScreenState {
     pub options: Vec<ScreenOption>,
     /// 請求是 `permission`(核准類)還是 `question`:回答的訊息要對得上。
     pub is_permission: bool,
+    pub cursor: Option<usize>,
+    context: String,
 }
 
 impl ScreenState {
     /// 回答 question 請求的某個選項(以 label 指定,只認題目列得出來的選項)。
     pub fn asked_option(&self, label: &str) -> Option<&ScreenOption> {
-        self.options.iter().find(|option| option.asked() && option.label == label)
+        self.options.iter().find(|option| option.is_listed() && option.label == label)
+    }
+
+    pub fn is_same_prompt(&self, now: &ScreenState) -> bool {
+        self.context == now.context
+            && self.options.len() == now.options.len()
+            && self
+                .options
+                .iter()
+                .zip(&now.options)
+                .all(|(option, now)| option.accepts_text || option.label == now.label)
     }
 
     /// 可以接文字的選項(自訂回答)。
@@ -94,6 +107,9 @@ pub(crate) enum Content {
 pub(crate) struct Interpretation {
     pub content: Content,
     pub state: ScreenState,
+    pub title: Option<String>,
+    pub text: String,
+    pub is_complete: bool,
 }
 
 impl Interpretation {
@@ -128,7 +144,12 @@ fn unknown(agent: Option<AgentKind>) -> Interpretation {
             signature: None,
             options: Vec::new(),
             is_permission: false,
+            cursor: None,
+            context: String::new(),
         },
+        title: None,
+        text: String::new(),
+        is_complete: false,
     }
 }
 
@@ -229,6 +250,7 @@ fn build(prompt: &Prompt, agent: Option<AgentKind>) -> Interpretation {
                 } else {
                     answers.and_then(|answers| option.answer_keys(answers, prompt.kind))
                 },
+                has_draft: option.has_draft,
                 row: option.row(),
             }
         })
@@ -249,7 +271,16 @@ fn build(prompt: &Prompt, agent: Option<AgentKind>) -> Interpretation {
             signature: Some(prompt.signature()),
             options,
             is_permission,
+            cursor: prompt.options.iter().position(|option| option.is_cursor),
+            context: prompt.context().join("\u{1F}"),
         },
+        title: prompt
+            .details
+            .as_ref()
+            .and_then(|details| details.title.clone())
+            .or_else(|| prompt.question.clone()),
+        text: prompt.text(),
+        is_complete: !prompt.details_offscreen && (!is_permission || prompt.kind == Kind::Trust || prompt.details.is_some()),
     }
 }
 
@@ -286,6 +317,7 @@ fn permission_content(prompt: &Prompt, options: &[ScreenOption]) -> PermissionCo
                 semantic: Some(option.semantic),
                 persistent: option.persistent.then_some(true),
                 accepts_text: option.accepts_text.then_some(true),
+                description: None,
             })
             .collect(),
         // 畫面來源的請求不帶預覽:tool_input_json 是主機依畫面整理的欄位(question、summary、content、note),不是工具輸入。
@@ -297,7 +329,7 @@ fn question_content(prompt: &Prompt, options: &[ScreenOption], answerable: bool,
     let listed: Vec<QuestionOption> = options
         .iter()
         // 不能回答的提示(終端機回答)照常列出所有選項,讓人看得到在問什麼。
-        .filter(|option| !answerable || option.asked())
+        .filter(|option| !answerable || option.is_listed())
         .map(|option| QuestionOption {
             label: option.label.clone(),
             description: None,
@@ -383,6 +415,7 @@ struct ParsedOption {
     is_cursor: bool,
     /// Codex 回答框最後一列的自行輸入(「Other」):按它的數字後直接打字,字會進那一列(標籤隨之變成輸入的字,所以固定記成 `Other`)。
     write_in: bool,
+    has_draft: bool,
 }
 
 const CHAT_ABOUT_THIS: &str = "Chat about this";
@@ -390,6 +423,7 @@ const TYPE_SOMETHING: &str = "Type something.";
 const TYPE_SOMETHING_ELSE: &str = "Type something else";
 /// Antigravity 提問的自行輸入列:按它的數字進入輸入框(有編號、有按鍵),與 Claude 的「Type something.」同一種列。
 const WRITE_IN: &str = "Write-in...";
+const CODEX_WRITE_IN: &str = "Other";
 
 impl ParsedOption {
     fn is_chat_about_this(&self) -> bool {
@@ -480,8 +514,14 @@ impl Prompt {
                 || self.options.iter().any(ParsedOption::is_type_something))
     }
 
-    /// 判斷「同一個提示」用:問題、細節的標題、摘要、內容(不含附註:期限每秒在變)與每個選項的編號、勾選與標籤。
-    fn signature(&self) -> String {
+    fn text(&self) -> String {
+        let details = self.details.clone().unwrap_or_default();
+        let content = Some(details.content.join("\n")).filter(|content| !content.is_empty());
+        let parts = [self.question.clone(), details.summary, content, details.note];
+        parts.into_iter().flatten().collect::<Vec<_>>().join("\n\n")
+    }
+
+    fn context(&self) -> Vec<String> {
         let mut parts = vec![
             format!("{:?}", self.kind),
             self.question.clone().unwrap_or_default(),
@@ -495,6 +535,12 @@ impl Prompt {
             parts.push(String::new());
             parts.push(String::new());
         }
+        parts
+    }
+
+    /// 判斷「同一個提示」用:問題、細節的標題、摘要、內容(不含附註:期限每秒在變)與每個選項的編號、勾選與標籤。
+    fn signature(&self) -> String {
+        let mut parts = self.context();
         for option in &self.options {
             let boxed = match option.checked {
                 Some(true) => "[x]",
@@ -545,6 +591,7 @@ fn parse(screen: &str, agent: Option<AgentKind>) -> Option<Prompt> {
                 keys: Some(vec!["esc".to_owned()]),
                 is_cursor: false,
                 write_in: false,
+                has_draft: false,
             }],
             position: None,
         });
@@ -584,6 +631,15 @@ fn parse(screen: &str, agent: Option<AgentKind>) -> Option<Prompt> {
     })
 }
 
+pub(crate) fn has_input_row(screen: &str) -> bool {
+    let mut rows = screen.lines().rev().map(trimmed);
+    let row = rows.find(|line| line.starts_with(['›', '❯', '>']));
+    row.is_some_and(|row| {
+        let is_trust = TRUST_VARIANTS.iter().any(|variant| trust_label(row) == variant.yes_label) || trust_label(row).starts_with("No");
+        !is_trust && option_line(row).is_none()
+    })
+}
+
 /// Codex 0.178 的回答框(`request_user_input_async` 按 Shift+左 打開):底下的操作提示有「enter submit」與「⌃] skip」。
 fn is_codex_answer_box(lines: &[String]) -> bool {
     lines.iter().any(|line| {
@@ -597,7 +653,8 @@ fn is_codex_answer_box(lines: &[String]) -> bool {
 fn mark_codex_write_in(menu: &mut Menu) {
     if let Some(last) = menu.options.last_mut() {
         last.write_in = true;
-        last.label = "Other".to_owned();
+        last.has_draft = last.label != CODEX_WRITE_IN;
+        last.label = CODEX_WRITE_IN.to_owned();
     }
 }
 
@@ -665,6 +722,7 @@ fn last_menu(lines: &[String]) -> Option<Menu> {
                 keys: None,
                 is_cursor: option.is_cursor,
                 write_in: false,
+                has_draft: false,
             };
             if continues {
                 let menu = current.as_mut().expect("continues 代表有 current");
@@ -1067,6 +1125,7 @@ fn trust_prompt_for(lines: &[String], variant: &TrustVariant) -> Option<Prompt> 
                 keys: Some(keys),
                 is_cursor: *row == cursor,
                 write_in: false,
+                has_draft: false,
             })
         })
         .collect();

@@ -2,6 +2,7 @@
 //!
 //! 主機服務與管理指令(另一個行程)共用這個檔案，每次讀寫都先鎖 `devices.lock`。
 
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -237,6 +238,8 @@ struct StoredDevice {
     /// 這支裝置的推播裝置 id(它送 push.install 時記下);待核准通知用它找推播配對。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     push_device_id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    accepts_agent_sources: bool,
     /// 待核准裝置結束(拒絕、作廢)的時間，清理紀錄用。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     approval_ended_at: Option<u64>,
@@ -581,6 +584,35 @@ impl DeviceStore {
             .and_then(|stored| stored.push_device_id.clone()))
     }
 
+    pub fn set_accepts_agent_sources(&self, device_id: &str, accepts: bool) -> io::Result<()> {
+        let is_known = |stored: &StoredDevice| stored.device_id == device_id && stored.accepts_agent_sources == accepts;
+        if self.read()?.devices.iter().any(is_known) {
+            return Ok(());
+        }
+        self.update(|state| {
+            if let Some(stored) = state.devices.iter_mut().find(|stored| stored.device_id == device_id) {
+                stored.accepts_agent_sources = accepts;
+            }
+        })
+    }
+
+    pub fn push_devices_accepting_agent_sources(&self) -> io::Result<HashSet<String>> {
+        let state = self.read()?;
+        let mut latest: HashMap<&str, &StoredDevice> = HashMap::new();
+        for stored in &state.devices {
+            let is_usable = stored.approval == Approval::Approved && stored.revoked_at.is_none();
+            let Some(push_device_id) = stored.push_device_id.as_deref().filter(|_| is_usable) else {
+                continue;
+            };
+            let known = latest.entry(push_device_id).or_insert(stored);
+            if stored.last_connected_at >= known.last_connected_at {
+                *known = stored;
+            }
+        }
+        let accepting = latest.into_iter().filter(|(_, stored)| stored.accepts_agent_sources);
+        Ok(accepting.map(|(push_device_id, _)| push_device_id.to_owned()).collect())
+    }
+
     /// 不經配對碼直接發裝置權杖(SSH 登入已證明是主機使用者，purrdr.ios#ADR-0018)。
     pub fn issue_device(&self, device_name: &str, read_only: bool, now: SystemTime) -> io::Result<IssuedDevice> {
         let (device_id, device_token) = new_device_credentials()?;
@@ -861,6 +893,7 @@ fn add_device(state: &mut StoredState, device_id: String, device_token: String, 
         approval_expires_at: None,
         failed_code_attempts: 0,
         push_device_id: None,
+        accepts_agent_sources: false,
         approval_ended_at: None,
         terminal_session: None,
         app_key_sha256: None,
@@ -942,6 +975,10 @@ fn sha256_hex(text: &str) -> String {
 /// 雜湊比對不因比對到第幾個位元組而有時間差。
 fn constant_time_equal(left: &str, right: &str) -> bool {
     left.as_bytes().ct_eq(right.as_bytes()).into()
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 fn is_zero(value: &u32) -> bool {

@@ -157,6 +157,19 @@ async fn the_session_the_claude_process_records_replaces_the_stale_one() {
 }
 
 #[tokio::test]
+async fn a_session_without_a_kind_is_corrected_too() {
+    let fixture = Fixture::healthy().await;
+    let mut reported = snapshot();
+    for list in ["agents", "panes"] {
+        let session = reported["result"]["snapshot"][list][0]["agent_session"].as_object_mut().unwrap();
+        session.remove("kind").unwrap();
+    }
+    fixture.herdr.set_reply("session.snapshot", reported);
+
+    assert_eq!(fixture.sessions().await, both(NEW));
+}
+
+#[tokio::test]
 async fn expected_session_is_compared_with_the_new_session() {
     let fixture = Fixture::healthy().await;
     let mut client = fixture.client().await;

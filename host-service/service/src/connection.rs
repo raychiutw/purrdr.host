@@ -9,17 +9,19 @@ use std::time::{Duration, SystemTime};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use futures_util::{SinkExt, StreamExt};
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::accepted_requests::{AcceptedRequests, Admission, MAXIMUM_KEY_LENGTH};
+use crate::agent_answers::{AgentAnswers, AnswerError};
 use crate::agent_arguments;
 use crate::agent_kind::AgentKind;
 use crate::agent_observer::{AgentObserver, MAXIMUM_PROMPT_BYTES, MAXIMUM_QUEUED_PROMPTS, QueueFailure};
-use crate::agent_requests::{AgentRequests, AnswerFailure, Content};
+use crate::agent_requests::AnswerFailure;
+use crate::agent_sessions::{AGENT_SOURCES_CHANGED, Actual, AnswerRefusal, ConnectionSessions, request_key};
+use crate::agent_source::{ActFailure, Action, Outcome};
+use crate::agent_terminal::{TerminalAccess, TerminalInput};
 use crate::antigravity_usage::AntigravityUsage;
 use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
 use crate::claude_usage::ClaudeUsage;
@@ -27,7 +29,6 @@ use crate::device_store::{Device, DeviceStore, RevokeFailure, TokenRejection};
 use crate::directory_list::{self, ListError};
 pub(crate) use crate::files_api::error;
 use crate::files_api::{self, error_message};
-use crate::screen_requests::{AnswerError, Delivery};
 
 /// `files.*` 的範圍所需的主機位置(狀態資料夾與家目錄);每個請求依它重新載入允許的根目錄。
 struct FilesLocation {
@@ -52,38 +53,41 @@ use crate::folder_upload::{FolderChunkOutcome, FolderUploadFailure, FolderUpload
 use crate::git_changes::{self, GitFailure};
 use crate::herdr_cli::HerdrCli;
 use crate::herdr_client::{HerdrClient, HerdrFailure, HerdrSubscription};
+use crate::herdr_prompt;
+use crate::herdr_snapshot::{HerdrPane, HerdrRect, HerdrSnapshot};
 use crate::herdr_state::{HerdrState, SNAPSHOT_METHOD};
 use crate::host_files::{self, FileAccessCache, FileAccessEnvironment, FileAccessRules, FileSnapshot, Located, Purpose, RequestPacing};
 use crate::http::{ServiceContext, blocking};
 use crate::login_shell::{Attachment, DEVICE_REVOKED, LoginShells, NotFound, OpenFailure, ShellEvent};
+use crate::message_traits::{self, Hello, Lane, MessageTraits, PaneScope, ReadCost, Retry, WriteAudit};
 use crate::pane_guard::{self, GuardFailure};
-use crate::pane_lock::PaneLocks;
+use crate::pane_lock::{self, PaneLocks};
 use crate::pane_screen;
 use crate::pane_terminal::{self, PaneTerminal};
 use crate::plan_usage::{self, PlanUsage};
 use crate::protocol::{
-    Agent, AgentPrompt, AgentPromptResult, AgentSession, AgentStatus, AgentsListResult, ClientMessage, DeviceRevokeSelfResult, DevicesListResult,
-    DevicesRevokeResult, DirectoryEntry, DirectoryList, DirectoryListResult, ErrorCode, EventsEnded, EventsSubscribe, EventsSubscribeResult,
-    EventsUnsubscribeResult, FileRead, FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk, FileUploadChunkResult, FileUploadStart,
-    FileUploadStartResult, FolderUploadChunk, FolderUploadChunkResult, FolderUploadEncoding, FolderUploadStart, FolderUploadStartResult, GitDiff,
-    GitDiffResult, GitStatus, GitStatusResult, HerdrReadiness, HerdrServer, HerdrSetupResult, HerdrSetupStatusResult, PROTOCOL_VERSION, PairedDevice,
-    PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult, PaneTerminalOpen, PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk,
-    PaneTerminalReplayEnd, PermissionAnswer, PermissionAnswerOutcome, PermissionAnswerResult, PushTestResult, QuestionActualAnswer, QuestionAnswer,
-    QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder,
+    Agent, AgentActionOutcome, AgentPrompt, AgentPromptResult, AgentStatus, AgentStop, AgentStopOutcome, AgentStopResult, AgentStopTarget, AgentsListResult,
+    ClientMessage, DeviceRevokeSelfResult, DevicesListResult, DevicesRevokeResult, DirectoryEntry, DirectoryList, DirectoryListResult, ErrorCode, EventsEnded,
+    EventsSubscribe, EventsSubscribeResult, EventsUnsubscribeResult, FileRead, FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk,
+    FileUploadChunkResult, FileUploadStart, FileUploadStartResult, FolderUploadChunk, FolderUploadChunkResult, FolderUploadEncoding, FolderUploadStart,
+    FolderUploadStartResult, GitDiff, GitDiffResult, GitStatus, GitStatusResult, HerdrReadiness, HerdrServer, HerdrSetupResult, HerdrSetupStatusResult,
+    PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult, PaneTerminalOpen, PaneTerminalOpenResult,
+    PaneTerminalReplay, PaneTerminalReplayChunk, PaneTerminalReplayEnd, PermissionAnswer, PermissionAnswerOutcome, PermissionAnswerResult, PushTestResult,
+    QuestionAnswer, QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder,
     QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, ShellAttach, ShellAttachResult, ShellCloseResult, ShellClosed,
     ShellDetached, ShellInfo, ShellInputModes, ShellListResult, ShellOpen, ShellOpenResult, ShellOutput, SubscribedEvent, Tab, TerminalScrollDirection,
     TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
 };
-use crate::protocol::{AgentRequestOutcome, Layout, LayoutPane, LayoutRect, LayoutSplit, Pane, ShellActivity as ShellActivityState};
+use crate::protocol::{Layout, LayoutPane, LayoutRect, LayoutSplit, Pane, ShellActivity as ShellActivityState};
 use crate::push_plugin::{PushFailure, PushPlugin, PushState};
-use crate::question_confirmation::Confirmation;
 use crate::remote_management::{self, ServiceManagement};
 use crate::request_stream::RequestStreams;
 use crate::session_history;
 use crate::session_title;
 use crate::shell_activity::ShellActivity;
+use crate::source_terminal::SourceTerminal;
 use crate::structure_operations;
-use crate::subscription_queue::{Offered, SubscriptionQueues};
+use crate::subscription_queue::{Offered, SubscriptionQueue, SubscriptionQueues};
 use crate::terminal_model::{CHUNK_BYTES, Replay, TerminalModels};
 use crate::text_format::rfc3339;
 use crate::transcript::{AgentSessionInfo, TranscriptEnvironment};
@@ -156,8 +160,8 @@ const FEATURE_MODEL_DISPLAY: &str = "model_display";
 const FEATURE_TITLE_IS_DEFAULT: &str = "title_is_default";
 const FEATURE_APPROVAL_PREVIEW: &str = "approval_preview";
 const FEATURE_PANE_TERMINAL_CLOSE_CODES: &str = "pane_terminal_close_codes";
-/// 畫面來源回答失敗的對應錯誤。
-fn screen_answer_error(request_id: Option<String>, failure: AnswerError) -> ServerMessage {
+const FEATURE_AGENT_SOURCES: &str = "agent_sources";
+fn answer_error(request_id: Option<String>, failure: AnswerError) -> ServerMessage {
     match failure {
         AnswerError::Rejected(AnswerFailure::Unknown) => error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
         AnswerError::Rejected(AnswerFailure::TerminalOnly) => error(request_id, ErrorCode::AgentRequestTerminalOnly, TERMINAL_ONLY_MESSAGE),
@@ -176,10 +180,6 @@ const MAXIMUM_FOLDER_UPLOADS: usize = 8;
 
 /// 主機服務內部錯誤的 close code(RFC 6455)。
 const INTERNAL_ERROR_CLOSE_CODE: u16 = 1011;
-
-/// 送出確認:文字寫進終端機後等 Agent 反應的時間，與補 Enter 之後再等的時間(與 app 的 SSH 作法相同)。
-const CONFIRM_WAIT: Duration = Duration::from_millis(3500);
-const ENTER_WAIT: Duration = Duration::from_millis(2500);
 
 /// 送出 close 後等 app 回 close 的上限。
 const CLOSE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -270,7 +270,9 @@ pub(crate) async fn serve(
         heartbeat.interval,
     ));
     let (requests, request_queue) = mpsc::channel(REQUEST_QUEUE_CAPACITY);
+    let agent_sessions = context.agent_sessions.connection();
     let terminals = TerminalLane {
+        agent_sessions: agent_sessions.clone(),
         herdr: context.herdr.clone(),
         herdr_cli: context.herdr_cli.clone(),
         audit: context.audit.clone(),
@@ -286,12 +288,19 @@ pub(crate) async fn serve(
         agent_state: context.agent_state.clone(),
         audit: context.audit.clone(),
         outbound: outbound.clone(),
-        transcripts: TranscriptSession::new(context.transcripts.clone(), context.codex_live, subscription_queues.clone()),
-        request_streams: RequestStreams::new(context.agent_requests.clone(), subscription_queues.clone()),
+        transcripts: TranscriptSession::new(
+            context.transcripts.clone(),
+            context.codex_live,
+            subscription_queues.clone(),
+            agent_sessions.clone(),
+        ),
+        agent_sessions: agent_sessions.clone(),
+        request_streams: RequestStreams::new(context.agent_requests.clone(), agent_sessions.clone(), subscription_queues.clone()),
         approval_streams: crate::device_approval::ApprovalStreams::new(context.approvals.clone(), subscription_queues.clone()),
         subscription_queues,
         subscriptions: HashMap::new(),
         accepted_subscription: None,
+        accepted_source_changes: None,
         files: context.files.clone(),
         file_cache: Arc::new(std::sync::Mutex::new(FileAccessCache::default())),
         file_pacing: RequestPacing::default(),
@@ -302,12 +311,13 @@ pub(crate) async fn serve(
         queue_changes: context
             .observer
             .as_ref()
-            .map(|observer| forward_queue_changes(observer.subscribe(), outbound.clone())),
+            .map(|observer| forward_queue_changes(observer.subscribe(), agent_sessions.clone(), outbound.clone())),
     };
     let shared = SharedHandlers {
         herdr: context.herdr.clone(),
         herdr_cli: context.herdr_cli.clone(),
         agent_state: context.agent_state.clone(),
+        agent_sessions,
         plan_usage: context.plan_usage.clone(),
         slash_transcripts: context.slash_transcripts.clone(),
         antigravity_models: context.antigravity_models.clone(),
@@ -332,9 +342,7 @@ pub(crate) async fn serve(
         login_shells: context.login_shells.clone(),
         self_revoked: self_revoked.clone(),
         observer: context.observer.clone(),
-        agent_requests: context.agent_requests.clone(),
-        screen_requests: context.screen_requests.clone(),
-        question_confirmation_wait: context.question_confirmation_wait,
+        agent_answers: context.agent_answers.clone(),
         heavy_reads: Arc::new(Semaphore::new(MAXIMUM_HEAVY_READS)),
     };
     let dispatcher = Dispatcher::new(
@@ -681,6 +689,9 @@ impl Dispatcher {
                 self.legacy_app.store(is_legacy, Ordering::Release);
                 let accepts_herdr_state = hello.accepts_herdr_state == Some(true);
                 self.herdr_aware.store(accepts_herdr_state, Ordering::Release);
+                let accepts_sources = hello.accepts_agent_sources == Some(true);
+                self.shared.agent_sessions.accept_sources(accepts_sources);
+                self.shared.remember_accepts_sources(device, accepts_sources).await;
                 let reply = self
                     .shared
                     .hello(
@@ -694,35 +705,34 @@ impl Dispatcher {
                 self.handshaken |= matches!(reply, ServerMessage::Welcome(_));
                 self.shared.send(reply).await;
             }
-            message if is_terminal(&message) => {
+            message => self.dispatch_to_lane(message, device).await,
+        }
+    }
+
+    async fn dispatch_to_lane(&mut self, message: ClientMessage, device: &Device) {
+        match MessageTraits::of(&message).lane {
+            Lane::Handshake => unreachable!("hello 在 dispatch 處理"),
+            Lane::Terminal => {
                 let _ = self.terminal.send((message, device.clone())).await;
             }
-            message if is_ordered(&message) => {
+            Lane::Ordered => {
                 let _ = self.ordered.send((message, device.clone())).await;
             }
-            message => {
-                if let Some((request_id, idempotency_key)) = idempotent_request(&message) {
-                    let (request_id, idempotency_key) = (request_id.to_owned(), idempotency_key.to_owned());
-                    return self.dispatch_once(message, request_id, idempotency_key, device).await;
-                }
+            Lane::Concurrent(
+                _,
+                _,
+                Retry::Once {
+                    request_id,
+                    idempotency_key: Some(idempotency_key),
+                },
+            ) => {
+                let (request_id, idempotency_key) = (request_id.to_owned(), idempotency_key.to_owned());
+                self.dispatch_once(message, request_id, idempotency_key, device).await;
+            }
+            Lane::Concurrent(read_cost, pane_turn, _) => {
                 let permit = self.in_flight.clone().acquire_owned().await.expect("semaphore 不會關閉");
                 // 在這裡排隊，順位才會跟收到的順序一致。
-                let pane_turn = match &message {
-                    // Antigravity 的提問由主機送鍵:整串期間鎖住這個 Pane。
-                    ClientMessage::QuestionAnswer(request) => self
-                        .shared
-                        .agent_requests
-                        .terminal_pane(&request.agent_request_id)
-                        .or_else(|| self.shared.agent_requests.screen_pane(&request.agent_request_id))
-                        .map(|pane_id| self.pane_locks.enqueue(&pane_id)),
-                    // 畫面來源的核准請求也由主機送鍵:同樣鎖住這個 Pane。
-                    ClientMessage::PermissionAnswer(request) => self
-                        .shared
-                        .agent_requests
-                        .screen_pane(&request.agent_request_id)
-                        .map(|pane_id| self.pane_locks.enqueue(&pane_id)),
-                    other => written_pane(other).map(|pane_id| self.pane_locks.enqueue(pane_id)),
-                };
+                let pane_turn = self.enqueue(pane_turn);
                 let shared = self.shared.clone();
                 let device = device.clone();
                 self.tasks.spawn(async move {
@@ -730,12 +740,14 @@ impl Dispatcher {
                     if let Some(turn) = pane_turn.as_mut() {
                         turn.wait().await;
                     }
-                    let heavy_read = if is_heavy_read(&message) {
+                    let heavy_read = if read_cost == ReadCost::Heavy {
                         Some(shared.heavy_reads.clone().acquire_owned().await.expect("semaphore 不會關閉"))
                     } else {
                         None
                     };
+                    let without_herdr = MessageTraits::of(&message).without_herdr;
                     if let Some(reply) = shared.reply(message, &device).await {
+                        without_herdr.check_reply(&reply);
                         shared.send(reply).await;
                     }
                     drop(heavy_read);
@@ -744,6 +756,17 @@ impl Dispatcher {
                 });
             }
         }
+    }
+
+    fn enqueue(&self, pane_turn: message_traits::PaneTurn) -> Option<pane_lock::PaneTurn> {
+        let pane_id = match pane_turn {
+            message_traits::PaneTurn::None => None,
+            message_traits::PaneTurn::Pane(pane_id) => Some(pane_id.to_owned()),
+            message_traits::PaneTurn::Question(agent_request_id) | message_traits::PaneTurn::Permission(agent_request_id) => {
+                self.shared.agent_answers.typing_pane(agent_request_id)
+            }
+        };
+        pane_id.map(|pane_id| self.pane_locks.enqueue(&pane_id))
     }
 
     /// 帶識別碼的請求：先回已收到;第一次才執行(連線斷了也做完),重送等第一次的結果。
@@ -772,7 +795,10 @@ impl Dispatcher {
         self.shared.send(accepted).await;
         if let Some(completion) = completion {
             let permit = self.in_flight.clone().acquire_owned().await.expect("semaphore 不會關閉");
-            let pane_turn = written_pane(&message).map(|pane_id| self.pane_locks.enqueue(pane_id));
+            let pane_turn = match MessageTraits::of(&message).lane {
+                Lane::Concurrent(_, pane_turn, _) => self.enqueue(pane_turn),
+                Lane::Handshake | Lane::Ordered | Lane::Terminal => None,
+            };
             let shared = self.shared.clone();
             let device = device.clone();
             // 不放進這條連線的 tasks:斷線時不中止，重送才拿得到結果。
@@ -781,7 +807,9 @@ impl Dispatcher {
                 if let Some(turn) = pane_turn.as_mut() {
                     turn.wait().await;
                 }
+                let without_herdr = MessageTraits::of(&message).without_herdr;
                 if let Some(reply) = shared.reply(message, &device).await {
+                    without_herdr.check_reply(&reply);
                     completion.finish(&reply);
                 }
                 drop(pane_turn);
@@ -795,115 +823,8 @@ impl Dispatcher {
     }
 }
 
-/// 帶 idempotency_key 的請求(agent.prompt、agent.start)的 request_id 與識別碼。
-fn idempotent_request(message: &ClientMessage) -> Option<(&str, &str)> {
-    match message {
-        ClientMessage::AgentPrompt(request) => request.idempotency_key.as_deref().map(|key| (request.request_id.as_str(), key)),
-        ClientMessage::AgentStart(request) => request.idempotency_key.as_deref().map(|key| (request.request_id.as_str(), key)),
-        _ => None,
-    }
-}
-
 /// 一條連線同時進行的重讀取上限(讀檔案、跑 git／codex)。
 const MAXIMUM_HEAVY_READS: usize = 2;
-
-/// 要讀大量檔案或跑子行程的請求。
-fn is_heavy_read(message: &ClientMessage) -> bool {
-    matches!(
-        message,
-        ClientMessage::GitStatus(_)
-            | ClientMessage::GitDiff(_)
-            | ClientMessage::SessionsList(_)
-            | ClientMessage::DirectoryList(_)
-            | ClientMessage::SlashList(_)
-            | ClientMessage::UsageClaude(_)
-            | ClientMessage::UsageSessionContext(_)
-            | ClientMessage::UsageCodex(_)
-            | ClientMessage::AgentControls(_)
-            | ClientMessage::PaneScreenState(_)
-            | ClientMessage::AgentLaunchOptions(_)
-    )
-}
-
-/// 會寫進 Pane 的請求鎖住的 Pane;整個請求(含送出確認補的 Enter)做完才輪到下一個。
-fn written_pane(message: &ClientMessage) -> Option<&str> {
-    match message {
-        ClientMessage::PaneSendKeys(request) => Some(&request.pane_id),
-        ClientMessage::PaneSendText(request) => Some(&request.pane_id),
-        ClientMessage::AgentPrompt(request) => Some(&request.pane_id),
-        ClientMessage::AgentControlsSwitch(request) => Some(&request.pane_id),
-        ClientMessage::AgentStop(request) => Some(&request.pane_id),
-        _ => None,
-    }
-}
-
-/// 彼此有先後關係、要照收到順序處理的訊息。
-fn is_ordered(message: &ClientMessage) -> bool {
-    matches!(
-        message,
-        ClientMessage::TranscriptLocate(_)
-            | ClientMessage::TranscriptWindow(_)
-            | ClientMessage::TranscriptFollow(_)
-            | ClientMessage::TranscriptUnfollow(_)
-            | ClientMessage::TranscriptPreviews(_)
-            | ClientMessage::TranscriptSubagent(_)
-            | ClientMessage::TranscriptWorkflow(_)
-            | ClientMessage::TranscriptWorkflowRun(_)
-            | ClientMessage::TranscriptDelegation(_)
-            | ClientMessage::ConversationOpen(_)
-            | ClientMessage::ConversationOlder(_)
-            | ClientMessage::ConversationClose(_)
-            | ClientMessage::ConversationPreviews(_)
-            | ClientMessage::ConversationSubagent(_)
-            | ClientMessage::ConversationAway(_)
-            | ClientMessage::ConversationToolOutput(_)
-            | ClientMessage::EventsSubscribe(_)
-            | ClientMessage::EventsUnsubscribe(_)
-            | ClientMessage::AgentRequestsSubscribe(_)
-            | ClientMessage::AgentRequestsUnsubscribe(_)
-            | ClientMessage::DeviceApprovalsSubscribe(_)
-            | ClientMessage::FileStat(_)
-            | ClientMessage::FileRead(_)
-            | ClientMessage::FileUploadStart(_)
-            | ClientMessage::FileUploadChunk(_)
-            | ClientMessage::FolderUploadStart(_)
-            | ClientMessage::FolderUploadChunk(_)
-    )
-}
-
-/// Pane 終端機的訊息：自己一條通道，不等 herdr 的請求。
-fn is_terminal(message: &ClientMessage) -> bool {
-    matches!(
-        message,
-        ClientMessage::PaneTerminalOpen(_)
-            | ClientMessage::PaneTerminalInput(_)
-            | ClientMessage::PaneTerminalResize(_)
-            | ClientMessage::PaneTerminalScroll(_)
-            | ClientMessage::PaneTerminalClose(_)
-            | ClientMessage::PaneTerminalReplay(_)
-            | ClientMessage::ShellOpen(_)
-            | ClientMessage::ShellAttach(_)
-            | ClientMessage::ShellDetach(_)
-            | ClientMessage::ShellInput(_)
-            | ClientMessage::ShellResize(_)
-            | ClientMessage::ShellClose(_)
-            | ClientMessage::ShellList(_)
-    )
-}
-
-/// 登入 Shell 的訊息(#208)。
-fn is_shell(message: &ClientMessage) -> bool {
-    matches!(
-        message,
-        ClientMessage::ShellOpen(_)
-            | ClientMessage::ShellAttach(_)
-            | ClientMessage::ShellDetach(_)
-            | ClientMessage::ShellInput(_)
-            | ClientMessage::ShellResize(_)
-            | ClientMessage::ShellClose(_)
-            | ClientMessage::ShellList(_)
-    )
-}
 
 async fn run_ordered_lane(mut connection: ClientConnection, mut queue: mpsc::Receiver<(ClientMessage, Device)>) {
     while let Some((message, device)) = queue.recv().await {
@@ -914,55 +835,16 @@ async fn run_ordered_lane(mut connection: ClientConnection, mut queue: mpsc::Rec
 async fn run_terminal_lane(mut lane: TerminalLane, mut queue: mpsc::Receiver<(ClientMessage, Device)>) {
     while let Some((message, device)) = queue.recv().await {
         if let ClientMessage::PaneTerminalReplay(request) = message {
-            lane.replay(request).await;
+            lane.replay(request, device.read_only).await;
             continue;
         }
+        let without_herdr = MessageTraits::of(&message).without_herdr;
         // 輸入與關閉沒有回應。
         if let Some(reply) = lane.reply(message, &device).await {
+            without_herdr.check_reply(&reply);
             let _ = lane.outbound.send(Outbound::Message(reply)).await;
         }
     }
-}
-
-/// 要先送 hello 的訊息;不必的是 hello 本身、推播代裝，以及作用在 hello 後才開的串流、上傳與對話紀錄上的訊息。
-fn requires_handshake(message: &ClientMessage) -> bool {
-    !matches!(
-        message,
-        ClientMessage::Hello(_)
-            | ClientMessage::TranscriptWindow(_)
-            | ClientMessage::TranscriptFollow(_)
-            | ClientMessage::TranscriptUnfollow(_)
-            | ClientMessage::TranscriptPreviews(_)
-            | ClientMessage::TranscriptSubagent(_)
-            | ClientMessage::TranscriptWorkflow(_)
-            | ClientMessage::TranscriptWorkflowRun(_)
-            | ClientMessage::TranscriptDelegation(_)
-            | ClientMessage::ConversationOpen(_)
-            | ClientMessage::ConversationOlder(_)
-            | ClientMessage::ConversationClose(_)
-            | ClientMessage::ConversationPreviews(_)
-            | ClientMessage::ConversationSubagent(_)
-            | ClientMessage::ConversationAway(_)
-            | ClientMessage::ConversationToolOutput(_)
-            | ClientMessage::EventsUnsubscribe(_)
-            | ClientMessage::PaneTerminalInput(_)
-            | ClientMessage::PaneTerminalResize(_)
-            | ClientMessage::PaneTerminalScroll(_)
-            | ClientMessage::PaneTerminalClose(_)
-            | ClientMessage::ShellDetach(_)
-            | ClientMessage::ShellInput(_)
-            | ClientMessage::ShellResize(_)
-            | ClientMessage::FileUploadChunk(_)
-            | ClientMessage::FolderUploadChunk(_)
-            | ClientMessage::PushStatus(_)
-            | ClientMessage::PushInstall(_)
-            | ClientMessage::PushUpdateMuted(_)
-            | ClientMessage::PushRemove(_)
-            | ClientMessage::PushTest(_)
-            | ClientMessage::RelayStatus(_)
-            | ClientMessage::RelayInstall(_)
-            | ClientMessage::RelayRemove(_)
-    )
 }
 
 fn text_frame(message: &ServerMessage) -> OutboundFrame {
@@ -1011,6 +893,7 @@ struct SharedHandlers {
     herdr: HerdrClient,
     herdr_cli: HerdrCli,
     agent_state: HerdrState,
+    agent_sessions: ConnectionSessions,
     /// 方案用量(整個主機服務共用節流與上次的值)。
     plan_usage: PlanUsage,
     /// slash.list 的對話紀錄解析快取(整個主機服務共用)。
@@ -1037,24 +920,25 @@ struct SharedHandlers {
     self_revoked: Arc<AtomicBool>,
     /// Send When Done 佇列;觀察者沒啟動時 None。
     observer: Option<AgentObserver>,
-    /// 等裝置回答的請求(權限請求)。
-    agent_requests: AgentRequests,
-    /// 畫面來源請求的回答(重讀畫面比對、送鍵、確認)。
-    screen_requests: crate::screen_requests::ScreenRequests,
-    /// 提問回答送出後等對話紀錄結果的上限。
-    question_confirmation_wait: Duration,
+    agent_answers: AgentAnswers,
     /// 這條連線的重讀取名額。
     heavy_reads: Arc<Semaphore>,
 }
 
+enum OpenTerminal {
+    Herdr(PaneTerminal),
+    Source(SourceTerminal),
+}
+
 /// 一條連線開著的 Pane 終端機;drop 時子行程收尾。
 struct TerminalLane {
+    agent_sessions: ConnectionSessions,
     herdr: HerdrClient,
     herdr_cli: HerdrCli,
     audit: AuditLog,
     outbound: Outbox,
     /// 以串流識別碼(開啟請求的 request_id)為 key。
-    terminals: HashMap<String, PaneTerminal>,
+    terminals: HashMap<String, OpenTerminal>,
     terminal_frames: mpsc::Sender<ServerMessage>,
     /// Pane 的 headless model(全主機共用，#202)。
     models: TerminalModels,
@@ -1148,6 +1032,8 @@ struct ClientConnection {
     subscriptions: HashMap<String, JoinHandle<()>>,
     /// herdr 剛接受、等訂閱結果送出後才開始轉送的訂閱。
     accepted_subscription: Option<AcceptedSubscription>,
+    agent_sessions: ConnectionSessions,
+    accepted_source_changes: Option<(String, tokio::sync::watch::Receiver<()>)>,
     files: FileAccessEnvironment,
     /// 主機取檔：對話紀錄裡 Agent 寫出的路徑與版本快取(在 blocking 執行緒用)。
     file_cache: Arc<std::sync::Mutex<FileAccessCache>>,
@@ -1198,18 +1084,25 @@ impl SharedHandlers {
         if serde_json::to_value(&message).is_err() {
             return Err(Box::new(error(request_id, ErrorCode::InvalidMessage, "message has an unrecognized enum value")));
         }
-        if message.is_write() {
+        let traits = MessageTraits::of(&message);
+        if traits.is_write {
             // 只記操作種類與目標;串流輸入不記，允許的上傳分塊改在完成或失敗時記一筆 upload。
-            let allowed_upload_chunk = matches!(message, ClientMessage::FileUploadChunk(_) | ClientMessage::FolderUploadChunk(_)) && !device.read_only;
             // 登入 Shell 允許的請求不記 write:稽核只記 Shell 的開啟與關閉(login_shell.rs)，被拒的(唯讀裝置)照記。
-            let allowed_shell_request = is_shell(&message) && !device.read_only;
-            if request_id.is_some() && !allowed_upload_chunk && !allowed_shell_request {
+            let recorded = match traits.write_audit {
+                WriteAudit::Every => true,
+                WriteAudit::RefusedOnly => device.read_only,
+            };
+            if request_id.is_some() && recorded {
                 self.audit.record(
                     AuditEvent::Write {
                         device_id: device.device_id.clone(),
                         operation: value["type"].as_str().unwrap_or_default().to_owned(),
                         workspace_id: value["workspace_id"].as_str().map(str::to_owned),
-                        pane_id: value["pane_id"].as_str().map(str::to_owned),
+                        pane_id: match &message {
+                            ClientMessage::PermissionAnswer(answer) => self.agent_sessions.request_pane(&answer.agent_request_id),
+                            ClientMessage::QuestionAnswer(answer) => self.agent_sessions.request_pane(&answer.agent_request_id),
+                            _ => value["pane_id"].as_str().map(str::to_owned),
+                        },
                         arguments: match &message {
                             ClientMessage::AgentStart(start) => start.args.as_deref().map(|args| agent_arguments::flag_names(&start.kind, args)),
                             _ => None,
@@ -1223,8 +1116,16 @@ impl SharedHandlers {
                 return Err(Box::new(error(request_id, ErrorCode::ReadOnlyDevice, "this device is paired read-only")));
             }
         }
-        if requires_handshake(&message) && !handshaken {
+        if traits.hello == Hello::Required && !handshaken {
             return Err(Box::new(error(request_id, ErrorCode::HandshakeRequired, "send hello first")));
+        }
+        let is_out_of_reach = match &traits.panes {
+            PaneScope::None => false,
+            PaneScope::HerdrOnly(pane_ids) => pane_ids.iter().any(|pane_id| self.agent_sessions.is_from_source(pane_id)),
+            PaneScope::AnySource(pane_id) => !self.agent_sessions.may_see(pane_id),
+        };
+        if is_out_of_reach {
+            return Err(Box::new(act_error(request_id, ActFailure::Unsupported)));
         }
         Ok(message)
     }
@@ -1270,19 +1171,21 @@ impl SharedHandlers {
             ClientMessage::AgentControlsSwitch(request) => {
                 crate::agent_controls_switch::handle(&self.herdr, &self.agent_state, &self.transcript_environment, request).await
             }
-            ClientMessage::AgentStop(request) => crate::agent_stop::handle(&self.herdr, &self.agent_state, request).await,
+            ClientMessage::AgentStop(request) if self.agent_sessions.is_from_source(&request.pane_id) => self.source_stop(request).await,
+            ClientMessage::AgentStop(request) => crate::agent_stop::handle(&self.agent_state, request).await,
             ClientMessage::PaneReportPresence(request) => crate::pane_presence::report(&self.herdr, request).await,
             ClientMessage::SessionsList(request) => self.sessions_list(request).await,
             ClientMessage::AgentLaunchOptions(request) => self.launch_options(request).await,
             ClientMessage::GitStatus(request) => self.git_status(request).await,
             ClientMessage::GitDiff(request) => self.git_diff(request).await,
-            ClientMessage::PermissionAnswer(request) => self.permission_answer(request).await,
+            ClientMessage::PermissionAnswer(request) => self.permission_answer(request, device).await,
             ClientMessage::DeviceApprovalAnswer(request) => self.approvals.answer(request, device).await,
-            ClientMessage::QuestionAnswer(request) => self.question_answer(request).await,
+            ClientMessage::QuestionAnswer(request) => self.question_answer(request, device).await,
             ClientMessage::QueueList(request) => self.queue_list(request),
             ClientMessage::QueueAdd(request) => self.queue_add(request),
             ClientMessage::QueueRemove(request) => self.queue_remove(request),
             ClientMessage::QueueReorder(request) => self.queue_reorder(request),
+            ClientMessage::AgentPrompt(request) if self.agent_sessions.is_from_source(&request.pane_id) => self.source_prompt(request, device).await,
             ClientMessage::AgentPrompt(request) => self.agent_prompt(request).await,
             ClientMessage::DirectoryList(request) => self.directory_list(request).await,
             ClientMessage::FilesRoots(request) => {
@@ -1341,6 +1244,9 @@ impl SharedHandlers {
                     .push
                     .update_muted(&request.device_id, request.muted, request.include_preview, request.notify_shell_done)
                     .await;
+                if outcome.is_ok() {
+                    self.remember_push_device(device, Some(request.device_id.clone())).await;
+                }
                 push_reply(request.request_id, outcome, PushState::muted_result)
             }
             ClientMessage::PushRemove(request) => {
@@ -1491,13 +1397,19 @@ impl SharedHandlers {
 
 impl ClientConnection {
     async fn handle(&mut self, message: ClientMessage, device: &Device) {
+        let without_herdr = MessageTraits::of(&message).without_herdr;
         // Pane 終端機的輸入與關閉沒有回應。
         if let Some(reply) = self.reply(message, device).await {
+            without_herdr.check_reply(&reply);
             let _ = self.outbound.send(Outbound::Message(reply)).await;
         }
         // 訂閱結果送出後才開始轉送，事件不會比結果早到。
         if let Some(accepted) = self.accepted_subscription.take() {
             self.start_forwarding(accepted);
+        }
+        if let Some((stream_id, changes)) = self.accepted_source_changes.take() {
+            let forwarding = forward_source_changes(stream_id.clone(), changes, self.subscription_queues.open());
+            self.subscriptions.insert(stream_id, tokio::spawn(forwarding));
         }
         self.request_streams.start_accepted();
         self.approval_streams.start_accepted();
@@ -1515,10 +1427,10 @@ impl ClientConnection {
             ClientMessage::TranscriptWorkflow(request) => self.transcripts.workflow(request).await,
             ClientMessage::TranscriptWorkflowRun(request) => self.transcripts.workflow_run(request).await,
             ClientMessage::TranscriptDelegation(request) => self.transcripts.delegation(request).await,
-            ClientMessage::ConversationOpen(request) => self.transcripts.conversation_open(request).await,
-            ClientMessage::ConversationOlder(request) => self.transcripts.conversation_older(request).await,
+            ClientMessage::ConversationOpen(request) => return self.transcripts.conversation_open(request).await,
+            ClientMessage::ConversationOlder(request) => return self.transcripts.conversation_older(request).await,
             ClientMessage::ConversationClose(request) => self.transcripts.conversation_close(request),
-            ClientMessage::ConversationPreviews(request) => self.transcripts.conversation_previews(request).await,
+            ClientMessage::ConversationPreviews(request) => return self.transcripts.conversation_previews(request).await,
             ClientMessage::ConversationSubagent(request) => self.transcripts.conversation_subagent(request).await,
             ClientMessage::ConversationAway(request) => self.transcripts.conversation_away(request).await,
             ClientMessage::ConversationToolOutput(request) => self.transcripts.conversation_tool_output(request).await,
@@ -1547,6 +1459,13 @@ impl ClientConnection {
 }
 
 impl SharedHandlers {
+    async fn remember_accepts_sources(&self, device: &Device, accepts: bool) {
+        let (devices, device_id) = (self.devices.clone(), device.device_id.clone());
+        if let Err(error) = blocking(move || devices.set_accepts_agent_sources(&device_id, accepts)).await {
+            self.log.record(&format!("cannot record what the app accepts: {error}"));
+        }
+    }
+
     /// 記下(或清掉)發出請求的裝置的推播裝置 id;存不了只寫服務 log。
     async fn remember_push_device(&self, device: &Device, push_device_id: Option<String>) {
         let devices = self.devices.clone();
@@ -1690,14 +1609,20 @@ impl TerminalLane {
                 if input.bytes.len() > pane_terminal::MAX_INPUT_BASE64_LENGTH {
                     return Some(error(None, ErrorCode::InvalidMessage, "terminal input is larger than 64 KiB"));
                 }
-                self.terminal(&input.stream_id)?.input(input.bytes).await;
+                match self.terminals.get_mut(&input.stream_id)? {
+                    OpenTerminal::Herdr(terminal) => terminal.input(input.bytes).await,
+                    OpenTerminal::Source(terminal) => match BASE64.decode(&input.bytes) {
+                        Ok(bytes) => terminal.input(bytes),
+                        Err(_) => return Some(error(None, ErrorCode::InvalidMessage, "terminal input is not base64")),
+                    },
+                }
                 return None;
             }
             ClientMessage::PaneTerminalResize(resize) => {
                 if !pane_terminal::is_valid_size(resize.columns, resize.rows) {
                     return Some(error(None, ErrorCode::InvalidMessage, "terminal size is out of range"));
                 }
-                self.terminal(&resize.stream_id)?.resize(resize.columns, resize.rows).await;
+                self.herdr_terminal(&resize.stream_id)?.resize(resize.columns, resize.rows).await;
                 return None;
             }
             ClientMessage::PaneTerminalScroll(scroll) => {
@@ -1711,7 +1636,7 @@ impl TerminalLane {
                     Some(TerminalScrollSource::Wheel) | None => "wheel",
                     Some(TerminalScrollSource::Unrecognized) => unreachable!("{UNRECOGNIZED_VALUE_REJECTED}"),
                 };
-                self.terminal(&scroll.stream_id)?
+                self.herdr_terminal(&scroll.stream_id)?
                     .scroll(direction, scroll.lines, scroll.column, scroll.row, source)
                     .await;
                 return None;
@@ -1780,8 +1705,18 @@ impl TerminalLane {
     /// 重播(#202):歷史、畫面、游標與輸入模式分成 64 KiB 的塊依序送出，最後送結束標記。
     /// 組重播前先讀完 herdr 的 scrollback 補進 model 的歷史(#408,best-effort,失敗就用 model 已有的);
     /// 翻頁要幾秒,所以放在獨立 task,不卡住這條連線的終端機輸入。
-    async fn replay(&self, request: PaneTerminalReplay) {
+    async fn replay(&self, request: PaneTerminalReplay, read_only: bool) {
         let request_id = request.request_id;
+        if self.agent_sessions.is_from_source(&request.target) {
+            let (sessions, outbound, access) = (self.agent_sessions.clone(), self.outbound.clone(), terminal_access(read_only));
+            tokio::spawn(async move {
+                match sessions.read_terminal(&request.target, access).await {
+                    Ok(replay) => send_replay(&outbound, request_id, replay).await,
+                    Err(failure) => _ = outbound.send(Outbound::Message(act_error(Some(request_id), failure))).await,
+                }
+            });
+            return;
+        }
         if !pane_terminal::is_valid_target(&request.target) || self.models.history_state(&request.target).is_none() {
             let message = error(
                 Some(request_id),
@@ -1921,9 +1856,12 @@ impl TerminalLane {
         self.attached_shells.insert(shell_id, task);
     }
 
-    /// 開著的 Pane 終端機;已關閉或不存在時略過那個訊息。
-    fn terminal(&mut self, stream_id: &str) -> Option<&mut PaneTerminal> {
-        self.terminals.get_mut(stream_id)
+    /// 開著的 herdr Pane 終端機;已關閉、不存在或屬於其他來源時略過那個訊息。
+    fn herdr_terminal(&mut self, stream_id: &str) -> Option<&mut PaneTerminal> {
+        match self.terminals.get_mut(stream_id)? {
+            OpenTerminal::Herdr(terminal) => Some(terminal),
+            OpenTerminal::Source(_) => None,
+        }
     }
 
     /// 以子行程執行 herdr;唯讀裝置用 observe(只能看)。
@@ -1936,9 +1874,22 @@ impl TerminalLane {
             return error(Some(request_id), ErrorCode::InvalidMessage, "stream is already open");
         }
         let observe = device.read_only;
-        let terminal = match PaneTerminal::spawn(&self.herdr_cli, &request, observe, self.terminal_frames.clone(), self.models.clone()) {
-            Ok(terminal) => terminal,
-            Err(spawn_error) => return error(Some(request_id), ErrorCode::HerdrUnavailable, &format!("cannot run herdr: {spawn_error}")),
+        let terminal = if self.agent_sessions.is_from_source(&request.target) {
+            if let Err(failure) = self.agent_sessions.check_terminal(&request.target) {
+                return act_error(Some(request_id), failure);
+            }
+            OpenTerminal::Source(SourceTerminal::open(
+                self.agent_sessions.clone(),
+                request.target.clone(),
+                request_id.clone(),
+                terminal_access(observe),
+                self.terminal_frames.clone(),
+            ))
+        } else {
+            match PaneTerminal::spawn(&self.herdr_cli, &request, observe, self.terminal_frames.clone(), self.models.clone()) {
+                Ok(terminal) => OpenTerminal::Herdr(terminal),
+                Err(spawn_error) => return error(Some(request_id), ErrorCode::HerdrUnavailable, &format!("cannot run herdr: {spawn_error}")),
+            }
         };
         if !observe {
             // 接上 Pane 是寫入類操作(會改 Pane 尺寸、可能接管):記一筆，不記之後的按鍵。
@@ -1963,6 +1914,10 @@ impl TerminalLane {
     }
 }
 
+fn terminal_access(read_only: bool) -> TerminalAccess {
+    if read_only { TerminalAccess::View } else { TerminalAccess::Control }
+}
+
 fn shell_not_found(request_id: String) -> ServerMessage {
     error(Some(request_id), ErrorCode::ShellNotFound, "no such login shell")
 }
@@ -1979,8 +1934,10 @@ impl SharedHandlers {
         let Some(observer) = &self.observer else {
             return observer_missing(request.request_id);
         };
+        let mut queues = observer.list(request.pane_id.as_deref());
+        queues.retain(|queue| self.agent_sessions.may_see(&queue.pane_id));
         ServerMessage::QueueListResult(QueueListResult {
-            queues: observer.list(request.pane_id.as_deref()),
+            queues,
             request_id: request.request_id,
         })
     }
@@ -1995,6 +1952,11 @@ impl SharedHandlers {
                 ErrorCode::InvalidMessage,
                 &format!("invalid pane_id or text larger than {} KiB", MAXIMUM_PROMPT_BYTES / 1024),
             );
+        }
+        if self.agent_sessions.is_from_source(&request.pane_id)
+            && let Err(failure) = self.agent_sessions.check_send(&request.pane_id, &request.expected_session)
+        {
+            return act_error(Some(request.request_id), failure);
         }
         match observer.add(&request.pane_id, request.text, request.expected_session) {
             Ok(item_id) => ServerMessage::QueueAddResult(QueueAddResult {
@@ -2077,11 +2039,10 @@ impl SharedHandlers {
 
     /// git.status／git.diff 只讀 herdr 目前回報的 Agent 工作目錄。Err 是要回的錯誤。
     async fn reported_working_directory(&self, request_id: &str, cwd: &str) -> Result<PathBuf, Box<ServerMessage>> {
-        let result = match self.agent_state.snapshot().await {
-            Ok(result) => result,
+        let snapshot = match self.agent_state.snapshot().await {
+            Ok(snapshot) => snapshot,
             Err(failure) => return Err(Box::new(herdr_error(request_id.to_owned(), SNAPSHOT_METHOD, failure))),
         };
-        let snapshot = serde_json::from_value::<SnapshotResult>(result).unwrap_or_default().snapshot;
         if snapshot.agents.iter().any(|agent| agent.cwd.as_deref() == Some(cwd)) {
             Ok(PathBuf::from(cwd))
         } else {
@@ -2125,6 +2086,24 @@ impl SharedHandlers {
     }
 
     async fn pane_send_text(&self, request: PaneSendText) -> ServerMessage {
+        if self.agent_sessions.is_from_source(&request.pane_id) {
+            let written = self
+                .write_source_terminal(
+                    &request.request_id,
+                    &request.pane_id,
+                    request.expected_session.as_deref(),
+                    request.expected_screen.is_some(),
+                    TerminalInput::Text(request.text),
+                )
+                .await;
+            return match written {
+                Ok(outcome) => ServerMessage::PaneSendTextResult(PaneSendTextResult {
+                    request_id: request.request_id,
+                    outcome: Some(outcome),
+                }),
+                Err(reply) => *reply,
+            };
+        }
         if let Err(failure) = pane_guard::check(
             &self.agent_state,
             &request.pane_id,
@@ -2139,8 +2118,85 @@ impl SharedHandlers {
         match self.herdr.request("pane.send_text", params).await {
             Ok(_) => ServerMessage::PaneSendTextResult(PaneSendTextResult {
                 request_id: request.request_id,
+                outcome: None,
             }),
             Err(failure) => herdr_error(request.request_id, "pane.send_text", failure),
+        }
+    }
+
+    async fn write_source_terminal(
+        &self,
+        request_id: &str,
+        pane_id: &str,
+        expected_session: Option<&str>,
+        expects_screen: bool,
+        input: TerminalInput,
+    ) -> Result<AgentActionOutcome, Box<ServerMessage>> {
+        let invalid = |message: &str| Box::new(error(Some(request_id.to_owned()), ErrorCode::InvalidMessage, message));
+        if expects_screen {
+            return Err(invalid("expected_screen does not apply to this agent"));
+        }
+        if matches!(&input, TerminalInput::Text(text) if text.len() > MAXIMUM_PROMPT_BYTES) {
+            return Err(invalid("text is larger than 64 KiB"));
+        }
+        let written = self.agent_sessions.write_terminal(pane_id, expected_session, input).await;
+        written
+            .map(action_outcome)
+            .map_err(|failure| Box::new(act_error(Some(request_id.to_owned()), failure)))
+    }
+
+    async fn source_prompt(&self, request: AgentPrompt, device: &Device) -> ServerMessage {
+        if request.expected_screen.is_some() {
+            return error(
+                Some(request.request_id),
+                ErrorCode::InvalidMessage,
+                "expected_screen does not apply to this agent",
+            );
+        }
+        let Some(key) = request_key(&device.device_id, request.idempotency_key.as_deref()) else {
+            return error(Some(request.request_id), ErrorCode::InternalError, "cannot create a request key");
+        };
+        let action = Action::Send { text: request.text };
+        match self
+            .agent_sessions
+            .act(&request.pane_id, request.expected_session.as_deref(), action, &key)
+            .await
+        {
+            Ok(outcome) => ServerMessage::AgentPromptResult(AgentPromptResult {
+                request_id: request.request_id,
+                delivery: None,
+                submit_confirmed: None,
+                enter_sent: None,
+                outcome: Some(action_outcome(outcome)),
+            }),
+            Err(failure) => act_error(Some(request.request_id), failure),
+        }
+    }
+
+    async fn source_stop(&self, request: AgentStop) -> ServerMessage {
+        if request.target != AgentStopTarget::Turn {
+            return act_error(Some(request.request_id), ActFailure::Unsupported);
+        }
+        let Some(key) = request_key("", None) else {
+            return error(Some(request.request_id), ErrorCode::InternalError, "cannot create a request key");
+        };
+        match self
+            .agent_sessions
+            .act(&request.pane_id, request.expected_session.as_deref(), Action::Stop, &key)
+            .await
+        {
+            Ok(outcome) => ServerMessage::AgentStopResult(AgentStopResult {
+                request_id: request.request_id,
+                target: request.target,
+                outcome: match outcome {
+                    Outcome::Confirmed => AgentStopOutcome::Stopped,
+                    Outcome::Accepted => AgentStopOutcome::Accepted,
+                    Outcome::Unproven => AgentStopOutcome::NotStopped,
+                },
+                background_agents: None,
+                background_shells: None,
+            }),
+            Err(failure) => act_error(Some(request.request_id), failure),
         }
     }
 
@@ -2155,104 +2211,23 @@ impl SharedHandlers {
         {
             return guard_error(request.request_id, failure);
         }
-        let mut params = json!({"target": request.pane_id, "text": request.text});
-        let mut herdr_wait = Duration::ZERO;
-        let waited = request.wait.is_some();
-        if let Some(wait) = request.wait {
-            herdr_wait = Duration::from_millis(u64::try_from(wait.timeout_ms).unwrap_or(0));
-            params["wait"] = json!({"until": wait.until, "timeout_ms": wait.timeout_ms});
-        }
-        match self.herdr.request_waiting("agent.prompt", params, herdr_wait).await {
-            Ok(result) => {
-                let delivery = result["delivery"].as_str().map(str::to_owned);
-                let mut reply = AgentPromptResult {
-                    request_id: request.request_id,
-                    delivery,
-                    submit_confirmed: None,
-                    enter_sent: None,
-                };
-                // 只有 prompt 路徑(帶 wait)才確認;slash／`!` 指令不帶 wait，不等也不補 Enter。
-                if waited && reply.delivery.as_deref() == Some("written_to_pty") {
-                    self.confirm_written_prompt(&request.pane_id, request.expected_session.as_deref(), &result, &mut reply)
-                        .await;
-                }
-                ServerMessage::AgentPromptResult(reply)
-            }
-            Err(failure) => herdr_error(request.request_id, "agent.prompt", failure),
-        }
-    }
-
-    /// herdr 只回報文字寫進終端機時，照 SSH 的規則確認(raychiutw/purrdr.host#107):等 Agent 進入 working／blocked,
-    /// 沒反應就重讀狀態，只有 idle／done(且 session 沒換)才補一個 Enter,再等一次。Codex 沒有送達回條，不處理。
-    async fn confirm_written_prompt(&self, pane_id: &str, expected_session: Option<&str>, result: &Value, reply: &mut AgentPromptResult) {
-        let agent = &result["agent"];
-        if agent["agent"].as_str().is_none_or(|kind| kind == "codex") {
-            return;
-        }
-        match agent["agent_status"].as_str() {
-            // 原本就在工作(prompt 只會排隊)或已停下來問問題:不用等。
-            Some("working" | "blocked") => {
-                reply.submit_confirmed = Some(true);
-                return;
-            }
-            Some("idle" | "done") => {}
-            _ => return,
-        }
-        // 送出後的序號基準:等待期間序號前進，代表 Agent 在我們開始等之前(或之間)已經工作過又回到 idle／done。
-        let baseline = [
-            ("state_change_seq", agent["state_change_seq"].as_u64()),
-            ("completion_seq", agent["completion_seq"].as_u64()),
-        ];
-        reply.submit_confirmed = Some(false);
-        match self.wait_for_reaction(pane_id, CONFIRM_WAIT).await {
-            Ok(true) => {
-                reply.submit_confirmed = Some(true);
-                return;
-            }
-            Ok(false) => {}
-            Err(_) => return,
-        }
-        // 要寫入之後的狀態:舊的一份會讓已送出的 prompt 看起來沒動靜。
-        let Ok(snapshot) = self.agent_state.snapshot().await else {
-            return;
-        };
-        let current = snapshot["snapshot"]["agents"]
-            .as_array()
-            .and_then(|agents| agents.iter().find(|agent| agent["pane_id"] == pane_id));
-        let status = current.and_then(|agent| agent["agent_status"].as_str());
-        let session_matches = expected_session.is_none_or(|expected| pane_guard::session_of(&snapshot, pane_id).as_deref() == Some(expected));
-        if !matches!(status, Some("idle" | "done")) || !session_matches {
-            return;
-        }
-        // 序號已變動:Agent 曾經工作過，prompt 已被收下，不補 Enter(避免打進新輸入或確認對話框)。沒有序號欄位時維持保守行為。
-        let advanced = current.is_some_and(|agent| {
-            baseline
-                .iter()
-                .any(|(key, before)| before.is_some_and(|before| agent[*key].as_u64().is_some_and(|now| now != before)))
-        });
-        if advanced {
-            reply.submit_confirmed = Some(true);
-            return;
-        }
-        if self
-            .herdr
-            .request("pane.send_keys", json!({"pane_id": pane_id, "keys": ["enter"]}))
-            .await
-            .is_err()
+        match herdr_prompt::submit(
+            &self.agent_state,
+            &request.pane_id,
+            &request.text,
+            request.expected_session.as_deref(),
+            request.wait,
+        )
+        .await
         {
-            return;
-        }
-        reply.enter_sent = Some(true);
-        reply.submit_confirmed = Some(matches!(self.wait_for_reaction(pane_id, ENTER_WAIT).await, Ok(true)));
-    }
-
-    /// `agent.wait` 等 Agent 進入 working／blocked;herdr 回 `timeout` 是 `Ok(false)`。
-    async fn wait_for_reaction(&self, pane_id: &str, timeout: Duration) -> Result<bool, HerdrFailure> {
-        let params = json!({"target": pane_id, "until": ["working", "blocked"], "timeout_ms": timeout.as_millis()});
-        match self.herdr.request_waiting("agent.wait", params, timeout).await {
-            Ok(_) => Ok(true),
-            Err(HerdrFailure::Herdr { code, .. }) if code == "timeout" => Ok(false),
-            Err(failure) => Err(failure),
+            Ok(submitted) => ServerMessage::AgentPromptResult(AgentPromptResult {
+                request_id: request.request_id,
+                delivery: submitted.delivery,
+                submit_confirmed: submitted.submit_confirmed,
+                enter_sent: submitted.enter_sent,
+                outcome: None,
+            }),
+            Err(failure) => herdr_error(request.request_id, "agent.prompt", failure),
         }
     }
 }
@@ -2266,6 +2241,21 @@ impl ClientConnection {
                 ErrorCode::InvalidMessage,
                 "stream_id is already used on this connection",
             );
+        }
+        let is_source_change = |subscription: &crate::protocol::EventSubscription| subscription.event == AGENT_SOURCES_CHANGED;
+        if self.agent_sessions.accepts_sources() && request.subscriptions.iter().any(is_source_change) {
+            if !request.subscriptions.iter().all(is_source_change) {
+                return error(
+                    Some(request.request_id),
+                    ErrorCode::InvalidMessage,
+                    "agent_sources.changed needs a stream of its own",
+                );
+            }
+            self.accepted_source_changes = Some((request.stream_id.clone(), self.agent_sessions.source_changes()));
+            return ServerMessage::EventsSubscribeResult(EventsSubscribeResult {
+                request_id: request.request_id,
+                stream_id: request.stream_id,
+            });
         }
         let subscriptions: Vec<Value> = request
             .subscriptions
@@ -2369,10 +2359,9 @@ impl ClientConnection {
 
     /// 主機取檔的規則:herdr snapshot 目前回報的工作目錄、這條連線定位過的對話紀錄與主機服務的環境。
     async fn file_access_rules(&self) -> Result<FileAccessRules, HerdrFailure> {
-        let result = self.agent_state.snapshot().await?;
-        let snapshot = serde_json::from_value::<SnapshotResult>(result).unwrap_or_default().snapshot;
+        let snapshot = self.agent_state.snapshot().await?;
         Ok(FileAccessRules {
-            working_directories: snapshot.agents.into_iter().filter_map(|agent| agent.cwd).map(PathBuf::from).collect(),
+            working_directories: snapshot.agents.iter().filter_map(|agent| agent.cwd.as_ref()).map(PathBuf::from).collect(),
             home: self.files.home.clone(),
             temporary_directories: self.files.temporary_directory.iter().cloned().collect(),
             transcripts: self.transcripts.located_paths(),
@@ -2522,26 +2511,25 @@ impl SharedHandlers {
 
     /// 這個 pane 的 agent 的專案資料夾與(Claude 才有的)對話紀錄;pane 不在 snapshot 或讀不到 snapshot 時什麼都沒有。
     async fn slash_context(&self, pane_id: &str) -> crate::slash_list::Context {
-        let Ok(result) = self.agent_state.snapshot().await else {
+        let Ok(snapshot) = self.agent_state.snapshot().await else {
             return crate::slash_list::Context::default();
         };
-        let snapshot = serde_json::from_value::<SnapshotResult>(result).unwrap_or_default().snapshot;
-        let Some(agent) = snapshot.agents.into_iter().find(|agent| agent.pane_id == pane_id) else {
+        let Some(agent) = snapshot.agents.iter().find(|agent| agent.pane_id.as_deref().unwrap_or_default() == pane_id) else {
             return crate::slash_list::Context::default();
         };
-        let cwd = agent.cwd.filter(|cwd| std::path::Path::new(cwd).is_absolute());
+        let cwd = agent.cwd.clone().filter(|cwd| std::path::Path::new(cwd).is_absolute());
         let kind = match agent.agent.as_deref().and_then(AgentKind::from_herdr) {
             Some(AgentKind::Codex) => crate::slash_list::Agent::Codex,
             Some(AgentKind::Antigravity) => crate::slash_list::Agent::Antigravity,
             _ => crate::slash_list::Agent::Claude,
         };
-        let transcript = match (&agent.agent, &agent.agent_session) {
+        let transcript = match (&agent.agent, agent.complete_session()) {
             (Some(name), Some(session)) if session.kind == "id" && AgentKind::from_herdr(name) == Some(AgentKind::Claude) => {
                 let info = AgentSessionInfo {
                     agent: name.clone(),
                     cwd: cwd.clone().unwrap_or_default(),
-                    kind: session.kind.clone(),
-                    value: session.value.clone(),
+                    kind: session.kind,
+                    value: session.value,
                 };
                 crate::transcript::locate(&self.transcript_environment, &info).ok()
             }
@@ -2821,15 +2809,13 @@ impl ClientConnection {
 
     /// 對話紀錄只能依 herdr 目前回報的 agent_session 定位(#59)。
     async fn transcript_locate(&mut self, request: TranscriptLocate) -> ServerMessage {
-        let result = match self.agent_state.snapshot().await {
-            Ok(result) => result,
+        let snapshot = match self.agent_state.snapshot().await {
+            Ok(snapshot) => snapshot,
             Err(failure) => return herdr_error(request.request_id, SNAPSHOT_METHOD, failure),
         };
-        let snapshot = serde_json::from_value::<SnapshotResult>(result).unwrap_or_default().snapshot;
         let reported = snapshot.agents.iter().find(|agent| {
             agent
-                .agent_session
-                .as_ref()
+                .complete_session()
                 .is_some_and(|session| session.kind == request.session.kind && session.value == request.session.value)
         });
         let Some(agent) = reported else {
@@ -2847,6 +2833,24 @@ impl ClientConnection {
 
 impl SharedHandlers {
     async fn pane_send_keys(&self, request: PaneSendKeys) -> ServerMessage {
+        if self.agent_sessions.is_from_source(&request.pane_id) {
+            let written = self
+                .write_source_terminal(
+                    &request.request_id,
+                    &request.pane_id,
+                    request.expected_session.as_deref(),
+                    request.expected_screen.is_some(),
+                    TerminalInput::Keys(request.keys),
+                )
+                .await;
+            return match written {
+                Ok(outcome) => ServerMessage::PaneSendKeysResult(PaneSendKeysResult {
+                    request_id: request.request_id,
+                    outcome: Some(outcome),
+                }),
+                Err(reply) => *reply,
+            };
+        }
         if let Err(failure) = pane_guard::check(
             &self.agent_state,
             &request.pane_id,
@@ -2861,144 +2865,75 @@ impl SharedHandlers {
         match self.herdr.request("pane.send_keys", params).await {
             Ok(_) => ServerMessage::PaneSendKeysResult(PaneSendKeysResult {
                 request_id: request.request_id,
+                outcome: None,
             }),
             Err(failure) => herdr_error(request.request_id, "pane.send_keys", failure),
         }
     }
 
-    /// 裝置回答權限請求:先答先贏;請求已結束、識別碼不認得或是舊的就拒絕。
-    async fn permission_answer(&self, request: PermissionAnswer) -> ServerMessage {
-        let request_id = Some(request.request_id.clone());
-        if self.agent_requests.screen_snapshot(&request.agent_request_id).is_some() {
-            return self.screen_permission_answer(request).await;
-        }
-        let answered = self.agent_requests.answer(&request.agent_request_id, |content| {
-            crate::permission_request::decision_output(content, request.decision, request.option_index, request.message.as_deref())
-        });
-        match answered {
-            Ok(receipt) => ServerMessage::PermissionAnswerResult(PermissionAnswerResult {
-                message_delivered: crate::codex_requests::reason_delivery(&receipt.content, request.decision, request.message.as_deref()).await,
-                outcome: None,
-                request_id: request.request_id,
-                agent_request_id: request.agent_request_id,
-            }),
-            Err(AnswerFailure::Unknown) => error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
-            Err(AnswerFailure::TerminalOnly) => error(request_id, ErrorCode::AgentRequestTerminalOnly, TERMINAL_ONLY_MESSAGE),
-            Err(AnswerFailure::Invalid(reason)) => error(request_id, ErrorCode::InvalidMessage, &reason),
-        }
-    }
-
-    /// 回答畫面來源的核准請求(#346):依選項的語意選一項,主機重讀畫面比對後才送鍵,有期限。
-    async fn screen_permission_answer(&self, request: PermissionAnswer) -> ServerMessage {
-        let request_id = Some(request.request_id.clone());
-        let mut message_delivered = None;
-        let answered = self
-            .screen_requests
-            .answer(&request.agent_request_id, |state| {
-                if !state.is_permission {
-                    return Err(AnswerFailure::Invalid("the request is not a permission request".to_owned()));
-                }
-                let (plan, delivered) = crate::screen_answer::permission_plan(state, request.decision, request.option_index, request.message.as_deref())?;
-                message_delivered = delivered;
-                Ok(plan)
-            })
-            .await;
-        match answered {
-            Ok(delivery) => ServerMessage::PermissionAnswerResult(PermissionAnswerResult {
-                request_id: request.request_id,
-                agent_request_id: request.agent_request_id,
-                outcome: Some(match delivery {
-                    Delivery::Delivered => PermissionAnswerOutcome::Delivered,
-                    Delivery::TimedOut => PermissionAnswerOutcome::TimedOut,
-                }),
-                message_delivered,
-            }),
-            Err(failure) => screen_answer_error(request_id, failure),
-        }
-    }
-
-    /// 回答畫面來源的提問(#346):選項或自訂文字(或取消 = Esc),同樣重讀畫面比對後才送鍵,有期限。
-    async fn screen_question_answer(&self, request: QuestionAnswer) -> ServerMessage {
-        let request_id = Some(request.request_id.clone());
-        let answered = self
-            .screen_requests
-            .answer(&request.agent_request_id, |state| {
-                if state.is_permission {
-                    return Err(AnswerFailure::Invalid("the request is not a question".to_owned()));
-                }
-                crate::screen_answer::question_plan(state, &request)
-            })
-            .await;
-        match answered {
-            Ok(delivery) => ServerMessage::QuestionAnswerResult(QuestionAnswerResult {
-                request_id: request.request_id,
-                agent_request_id: request.agent_request_id,
-                outcome: match delivery {
-                    Delivery::Delivered => QuestionOutcome::Adopted,
-                    Delivery::TimedOut => QuestionOutcome::TimedOut,
-                },
-                actual_answers: None,
-                leftover_input: None,
-            }),
-            Err(failure) => screen_answer_error(request_id, failure),
-        }
-    }
-
-    /// 裝置回答提問:Claude 先交給 hook，Antigravity 由主機兩段送鍵;再以對話紀錄確認結果(出現結果才算採用);
-    /// 請求已結束、識別碼不認得或是舊的就拒絕。
-    async fn question_answer(&self, request: QuestionAnswer) -> ServerMessage {
-        let request_id = Some(request.request_id.clone());
-        if self.agent_requests.screen_snapshot(&request.agent_request_id).is_some() {
-            return self.screen_question_answer(request).await;
-        }
-        let mut sent_answers = None;
-        let mut typing = None;
-        let answered = self.agent_requests.answer(&request.agent_request_id, |content| {
-            if let Content::TerminalQuestion { questions, .. } = content {
-                let reply = crate::antigravity_question::reply(questions, &request)?;
-                sent_answers = Some(reply.sent_answers).filter(|sent| !sent.is_empty());
-                typing = Some((reply.plan, questions.clone()));
-                return Ok(Value::Null);
+    async fn permission_answer(&self, request: PermissionAnswer, device: &Device) -> ServerMessage {
+        let (outcome, actual_option, message_delivered) = match self.agent_sessions.answer_permission(&device.device_id, &request).await {
+            Ok(answered) => {
+                let outcome = match answered.outcome {
+                    Outcome::Confirmed => PermissionAnswerOutcome::Delivered,
+                    Outcome::Accepted => PermissionAnswerOutcome::Accepted,
+                    Outcome::Unproven => PermissionAnswerOutcome::Unconfirmed,
+                };
+                (outcome, None, answered.message_delivered)
             }
-            let reply = if matches!(content, Content::CodexQuestion { .. }) {
-                crate::codex_requests::reply(content, &request)?
-            } else {
-                crate::question_request::reply(content, &request)?
-            };
-            sent_answers = Some(reply.sent_answers).filter(|sent| !sent.is_empty());
-            Ok(reply.output)
-        });
-        let receipt = match answered {
-            Ok(receipt) => receipt,
-            Err(AnswerFailure::Unknown) => return error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
-            Err(AnswerFailure::TerminalOnly) => return error(request_id, ErrorCode::AgentRequestTerminalOnly, TERMINAL_ONLY_MESSAGE),
-            Err(AnswerFailure::Invalid(reason)) => return error(request_id, ErrorCode::InvalidMessage, &reason),
+            Err(AnswerRefusal::AnsweredElsewhere(actual)) => {
+                let label = actual.and_then(|actual| match actual {
+                    Actual::Option(label) => Some(label),
+                    Actual::Questions(_) => None,
+                });
+                (PermissionAnswerOutcome::AnsweredElsewhere, label, None)
+            }
+            Err(AnswerRefusal::NotFromSources) => return self.herdr_permission_answer(request).await,
+            Err(AnswerRefusal::Invalid(reason)) => return error(Some(request.request_id), ErrorCode::InvalidMessage, &reason),
+            Err(AnswerRefusal::Act(failure)) => return answer_act_error(request.request_id, failure),
         };
-        if let Some((plan, questions)) = typing {
-            let typed = crate::antigravity_flow::type_plan(&self.herdr, &self.agent_state, &receipt.pane_id, &receipt.session_id, &plan, &questions).await;
-            match typed {
-                Ok(()) => self.agent_requests.finish_answer(&request.agent_request_id, AgentRequestOutcome::Answered),
-                Err(stopped) => {
-                    self.agent_requests.finish_answer(&request.agent_request_id, AgentRequestOutcome::Unconfirmed);
-                    return ServerMessage::QuestionAnswerResult(QuestionAnswerResult {
-                        request_id: request.request_id,
-                        agent_request_id: request.agent_request_id,
-                        outcome: QuestionOutcome::Unconfirmed,
-                        actual_answers: None,
-                        leftover_input: stopped.leftover_input.then_some(true),
-                    });
-                }
-            }
+        ServerMessage::PermissionAnswerResult(PermissionAnswerResult {
+            request_id: request.request_id,
+            agent_request_id: request.agent_request_id,
+            outcome: Some(outcome),
+            actual_option,
+            message_delivered,
+        })
+    }
+
+    async fn herdr_permission_answer(&self, request: PermissionAnswer) -> ServerMessage {
+        match self.agent_answers.permission(&request).await {
+            Ok(answered) => ServerMessage::PermissionAnswerResult(PermissionAnswerResult {
+                request_id: request.request_id,
+                agent_request_id: request.agent_request_id,
+                outcome: answered.outcome,
+                actual_option: None,
+                message_delivered: answered.message_delivered,
+            }),
+            Err(failure) => answer_error(Some(request.request_id), failure),
         }
-        let confirmation = crate::question_confirmation::confirm(receipt, sent_answers, self.question_confirmation_wait).await;
-        let (outcome, actual_answers) = match confirmation {
-            Confirmation::Adopted => (QuestionOutcome::Adopted, None),
-            Confirmation::AnsweredElsewhere(actual) => (
-                QuestionOutcome::AnsweredElsewhere,
-                Some(actual.into_iter().map(|(question, answer)| QuestionActualAnswer { question, answer }).collect()),
-            ),
-            Confirmation::Gone => (QuestionOutcome::Gone, None),
-            Confirmation::Unconfirmed => (QuestionOutcome::Unconfirmed, None),
+    }
+
+    async fn question_answer(&self, request: QuestionAnswer, device: &Device) -> ServerMessage {
+        let (outcome, actual_answers) = match self.agent_sessions.answer_question(&device.device_id, &request).await {
+            Ok(answered) => {
+                let outcome = match answered.outcome {
+                    Outcome::Confirmed => QuestionOutcome::Adopted,
+                    Outcome::Accepted => QuestionOutcome::Accepted,
+                    Outcome::Unproven => QuestionOutcome::Unconfirmed,
+                };
+                (outcome, None)
+            }
+            Err(AnswerRefusal::AnsweredElsewhere(actual)) => {
+                let answers = actual.and_then(|actual| match actual {
+                    Actual::Questions(answers) => Some(answers),
+                    Actual::Option(_) => None,
+                });
+                (QuestionOutcome::AnsweredElsewhere, answers)
+            }
+            Err(AnswerRefusal::NotFromSources) => return self.herdr_question_answer(request).await,
+            Err(AnswerRefusal::Invalid(reason)) => return error(Some(request.request_id), ErrorCode::InvalidMessage, &reason),
+            Err(AnswerRefusal::Act(failure)) => return answer_act_error(request.request_id, failure),
         };
         ServerMessage::QuestionAnswerResult(QuestionAnswerResult {
             request_id: request.request_id,
@@ -3007,6 +2942,19 @@ impl SharedHandlers {
             actual_answers,
             leftover_input: None,
         })
+    }
+
+    async fn herdr_question_answer(&self, request: QuestionAnswer) -> ServerMessage {
+        match self.agent_answers.question(&request).await {
+            Ok(answered) => ServerMessage::QuestionAnswerResult(QuestionAnswerResult {
+                request_id: request.request_id,
+                agent_request_id: request.agent_request_id,
+                outcome: answered.outcome,
+                actual_answers: answered.actual_answers,
+                leftover_input: answered.leftover_input,
+            }),
+            Err(failure) => answer_error(Some(request.request_id), failure),
+        }
     }
 
     async fn hello(&self, request_id: String, protocol_version: i64, challenge: Option<&str>, read_only: bool, accepts_herdr_state: bool) -> ServerMessage {
@@ -3121,6 +3069,9 @@ impl SharedHandlers {
         if self.observer.is_some() {
             features.push(FEATURE_SHELL_ACTIVITY.to_owned());
         }
+        if self.agent_sessions.accepts_sources() {
+            features.push(FEATURE_AGENT_SOURCES.to_owned());
+        }
         // 身分金鑰存不了時不宣告功能，app 不會期待公鑰。
         let host_identity = self.host_identity.as_ref().map(|identity| identity.public(challenge.as_deref()));
         if host_identity.is_some() {
@@ -3167,238 +3118,85 @@ impl SharedHandlers {
 
     /// 有沒有 working 的 Agent;herdr 連不上時當作沒有(同背景自動更新)。
     async fn agents_working(&self) -> bool {
-        self.agent_state
-            .snapshot()
-            .await
-            .is_ok_and(|result| crate::agent_activity::snapshot_has_working_agent(&result))
+        self.agent_state.snapshot().await.is_ok_and(|snapshot| snapshot.has_working_agent())
     }
 
     /// herdr 版本是附帶資訊(#472),不能拖慢清單:`ping` 與 snapshot 同時送出,清單讀到後最多再等
     /// `herdr_version_deadline`,到期就省略欄位;丟掉 `ping` 的 future 即關掉它的連線。清單失敗不等版本。
     async fn agents_list(&self, request_id: String) -> ServerMessage {
         let server = self.herdr_server();
-        let snapshot = self.agent_state.snapshot();
-        tokio::pin!(server, snapshot);
+        let listing = self.agent_sessions.herdr().listing(request_id.clone());
+        tokio::pin!(server, listing);
         // 與 welcome 同一個來源;每次都問、不快取,herdr 更新或重啟後不會留舊版本。
         let mut answered = None;
         let result = loop {
             tokio::select! {
-                result = &mut snapshot => break result,
+                result = &mut listing => break result,
                 server = &mut server, if answered.is_none() => answered = Some(server),
             }
         };
-        let result = match result {
-            Ok(result) => result,
+        let mut list = match result {
+            Ok(mut list) => {
+                list.herdr = match answered {
+                    Some(server) => server.ok(),
+                    None => tokio::select! {
+                        biased;
+                        server = &mut server => server.ok(),
+                        () = (self.herdr_version_deadline.0)() => None,
+                    },
+                };
+                list
+            }
+            Err(failure) if self.agent_sessions.has_other_sources() => AgentsListResult {
+                herdr_state: Some(crate::herdr_setup::readiness_after(&self.herdr, &self.herdr_cli, &failure).await),
+                ..agents_list_result(request_id, &HerdrSnapshot::default(), self.agent_state.shell_activity())
+            },
             Err(failure) => return herdr_error(request_id, SNAPSHOT_METHOD, failure),
         };
-        let server = match answered {
-            Some(server) => server.ok(),
-            None => tokio::select! {
-                biased;
-                server = &mut server => server.ok(),
-                () = (self.herdr_version_deadline.0)() => None,
-            },
-        };
-        let mut list = agents_list_result(request_id, result, self.agent_state.shell_activity());
-        list.herdr = server;
+        self.agent_sessions.add_other_sources(&mut list);
         ServerMessage::AgentsListResult(list)
     }
-}
-
-/// herdr `session.snapshot` 的結果裡用到的部分(herdr 的 snake_case 原樣)。
-/// 跟 app 端一樣寬鬆：欄位缺少或格式不對時用預設值，不讓整個列表失敗。
-#[derive(Deserialize, Default)]
-struct SnapshotResult {
-    #[serde(default, deserialize_with = "lenient_value")]
-    snapshot: HerdrSnapshot,
-}
-
-#[derive(Deserialize, Default)]
-struct HerdrSnapshot {
-    #[serde(default, deserialize_with = "lenient_list")]
-    workspaces: Vec<HerdrWorkspace>,
-    #[serde(default, deserialize_with = "lenient_list")]
-    tabs: Vec<HerdrTab>,
-    #[serde(default, deserialize_with = "lenient_list")]
-    panes: Vec<HerdrPane>,
-    #[serde(default, deserialize_with = "lenient_list")]
-    layouts: Vec<HerdrLayout>,
-    #[serde(default, deserialize_with = "lenient_list")]
-    agents: Vec<HerdrAgent>,
-}
-
-#[derive(Deserialize, Default)]
-struct HerdrTab {
-    #[serde(default, deserialize_with = "lenient_value")]
-    tab_id: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    workspace_id: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    label: String,
-}
-
-#[derive(Deserialize, Default)]
-struct HerdrPane {
-    #[serde(default, deserialize_with = "lenient_value")]
-    pane_id: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    terminal_id: Option<String>,
-    #[serde(default, deserialize_with = "lenient_value")]
-    workspace_id: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    tab_id: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    focused: bool,
-    #[serde(default, deserialize_with = "lenient_value")]
-    cwd: Option<String>,
-    #[serde(default, deserialize_with = "lenient_value")]
-    foreground_cwd: Option<String>,
-    #[serde(default, deserialize_with = "lenient_value")]
-    agent: Option<String>,
-    #[serde(default, deserialize_with = "lenient_value")]
-    agent_status: Option<AgentStatus>,
-    #[serde(default, deserialize_with = "lenient_value")]
-    terminal_title: Option<String>,
-    #[serde(default, deserialize_with = "lenient_value")]
-    terminal_title_stripped: Option<String>,
-    #[serde(default, deserialize_with = "lenient_value")]
-    agent_session: Option<AgentSession>,
-}
-
-#[derive(Deserialize, Default)]
-struct HerdrLayout {
-    #[serde(default, deserialize_with = "lenient_value")]
-    workspace_id: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    tab_id: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    zoomed: bool,
-    #[serde(default, deserialize_with = "lenient_value")]
-    area: HerdrRect,
-    #[serde(default, deserialize_with = "lenient_value")]
-    focused_pane_id: Option<String>,
-    #[serde(default, deserialize_with = "lenient_list")]
-    panes: Vec<HerdrLayoutPane>,
-    #[serde(default, deserialize_with = "lenient_list")]
-    splits: Vec<HerdrLayoutSplit>,
-}
-
-#[derive(Deserialize, Default)]
-struct HerdrLayoutPane {
-    #[serde(default, deserialize_with = "lenient_value")]
-    pane_id: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    focused: bool,
-    #[serde(default, deserialize_with = "lenient_value")]
-    rect: HerdrRect,
-}
-
-#[derive(Deserialize, Default)]
-struct HerdrLayoutSplit {
-    #[serde(default, deserialize_with = "lenient_value")]
-    id: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    direction: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    ratio: f64,
-    #[serde(default, deserialize_with = "lenient_value")]
-    rect: HerdrRect,
-}
-
-#[derive(Deserialize, Default)]
-struct HerdrRect {
-    #[serde(default, deserialize_with = "lenient_value")]
-    x: i64,
-    #[serde(default, deserialize_with = "lenient_value")]
-    y: i64,
-    #[serde(default, deserialize_with = "lenient_value")]
-    width: i64,
-    #[serde(default, deserialize_with = "lenient_value")]
-    height: i64,
 }
 
 impl From<HerdrRect> for LayoutRect {
     fn from(rect: HerdrRect) -> Self {
         LayoutRect {
-            x: rect.x,
-            y: rect.y,
-            width: rect.width,
-            height: rect.height,
+            x: rect.x.unwrap_or_default(),
+            y: rect.y.unwrap_or_default(),
+            width: rect.width.unwrap_or_default(),
+            height: rect.height.unwrap_or_default(),
         }
     }
 }
 
-#[derive(Deserialize, Default)]
-struct HerdrWorkspace {
-    #[serde(default, deserialize_with = "lenient_value")]
-    workspace_id: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    label: String,
-}
-
-#[derive(Deserialize, Default)]
-struct HerdrAgent {
-    #[serde(default, deserialize_with = "lenient_value")]
-    pane_id: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    workspace_id: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    tab_id: String,
-    #[serde(default, deserialize_with = "lenient_value")]
-    agent: Option<String>,
-    #[serde(default, deserialize_with = "lenient_value")]
-    agent_status: Option<AgentStatus>,
-    #[serde(default, deserialize_with = "lenient_value")]
-    terminal_title_stripped: Option<String>,
-    #[serde(default, deserialize_with = "lenient_value")]
-    cwd: Option<String>,
-    #[serde(default, deserialize_with = "lenient_value")]
-    agent_session: Option<AgentSession>,
-}
-
-/// 格式不對的值當成沒有(預設值)。
-fn lenient_value<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(deserializer: D) -> Result<T, D::Error> {
-    Ok(serde_json::from_value(Value::deserialize(deserializer)?).unwrap_or_default())
-}
-
-fn sendable_status(status: Option<AgentStatus>) -> AgentStatus {
+pub(crate) fn sendable_status(status: Option<AgentStatus>) -> AgentStatus {
     match status {
         None | Some(AgentStatus::Unrecognized) => AgentStatus::Unknown,
         Some(status) => status,
     }
 }
 
-/// 不是陣列當成空的;陣列裡格式不對的項目用預設值。
-fn lenient_list<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(deserializer: D) -> Result<Vec<T>, D::Error> {
-    let items = match Value::deserialize(deserializer)? {
-        Value::Array(items) => items,
-        _ => Vec::new(),
-    };
-    Ok(items.into_iter().map(|item| serde_json::from_value(item).unwrap_or_default()).collect())
-}
-
-fn agents_list_result(request_id: String, result: Value, shell_activity: &ShellActivity) -> AgentsListResult {
-    let snapshot = serde_json::from_value::<SnapshotResult>(result).unwrap_or_default().snapshot;
+pub(crate) fn agents_list_result(request_id: String, snapshot: &HerdrSnapshot, shell_activity: &ShellActivity) -> AgentsListResult {
     let workspaces = snapshot
         .workspaces
-        .into_iter()
+        .iter()
         .map(|workspace| Workspace {
-            workspace_id: workspace.workspace_id,
-            label: workspace.label,
+            workspace_id: workspace.workspace_id.clone().unwrap_or_default(),
+            label: workspace.label.clone().unwrap_or_default(),
         })
         .collect();
     let tabs = snapshot
         .tabs
-        .into_iter()
+        .iter()
         .map(|tab| Tab {
-            tab_id: tab.tab_id,
-            workspace_id: tab.workspace_id,
-            label: tab.label,
+            tab_id: tab.tab_id.clone().unwrap_or_default(),
+            workspace_id: tab.workspace_id.clone().unwrap_or_default(),
+            label: tab.label.clone().unwrap_or_default(),
         })
         .collect();
     let panes = snapshot
         .panes
-        .into_iter()
+        .iter()
         .map(|pane| {
             // 只有有 Agent 的 Pane 才有 session 標題(純終端機 Pane 的標題是 shell 的)。
             let title = pane
@@ -3406,49 +3204,49 @@ fn agents_list_result(request_id: String, result: Value, shell_activity: &ShellA
                 .as_deref()
                 .map(|agent| session_title::interpret(AgentKind::from_herdr(agent), None, pane.terminal_title_stripped.as_deref()));
             Pane {
-                shell_activity: shell_activity_of(&pane, shell_activity),
-                pane_id: pane.pane_id,
-                terminal_id: pane.terminal_id,
-                workspace_id: pane.workspace_id,
-                tab_id: pane.tab_id,
-                focused: pane.focused,
-                cwd: pane.cwd,
-                foreground_cwd: pane.foreground_cwd,
-                agent: pane.agent,
+                shell_activity: shell_activity_of(pane, shell_activity),
+                pane_id: pane.pane_id.clone().unwrap_or_default(),
+                terminal_id: pane.terminal_id.clone(),
+                workspace_id: pane.workspace_id.clone().unwrap_or_default(),
+                tab_id: pane.tab_id.clone().unwrap_or_default(),
+                focused: pane.focused.unwrap_or_default(),
+                cwd: pane.cwd.clone(),
+                foreground_cwd: pane.foreground_cwd.clone(),
+                agent: pane.agent.clone(),
                 agent_status: sendable_status(pane.agent_status),
-                terminal_title: pane.terminal_title,
+                terminal_title: pane.terminal_title.clone(),
                 title_is_default: title.as_ref().map(|title| title.title_is_default),
                 session_title: title.and_then(|title| title.session_title),
-                terminal_title_stripped: pane.terminal_title_stripped,
-                agent_session: pane.agent_session,
+                terminal_title_stripped: pane.terminal_title_stripped.clone(),
+                agent_session: pane.complete_session(),
             }
         })
         .collect();
     let layouts = snapshot
         .layouts
-        .into_iter()
+        .iter()
         .map(|layout| Layout {
-            workspace_id: layout.workspace_id,
-            tab_id: layout.tab_id,
-            zoomed: layout.zoomed,
+            workspace_id: layout.workspace_id.clone().unwrap_or_default(),
+            tab_id: layout.tab_id.clone().unwrap_or_default(),
+            zoomed: layout.zoomed.unwrap_or_default(),
             area: layout.area.into(),
-            focused_pane_id: layout.focused_pane_id,
+            focused_pane_id: layout.focused_pane_id.clone(),
             panes: layout
                 .panes
-                .into_iter()
+                .iter()
                 .map(|pane| LayoutPane {
-                    pane_id: pane.pane_id,
-                    focused: pane.focused,
+                    pane_id: pane.pane_id.clone().unwrap_or_default(),
+                    focused: pane.focused.unwrap_or_default(),
                     rect: pane.rect.into(),
                 })
                 .collect(),
             splits: layout
                 .splits
-                .into_iter()
+                .iter()
                 .map(|split| LayoutSplit {
-                    id: split.id,
-                    direction: split.direction,
-                    ratio: split.ratio,
+                    id: split.id.clone().unwrap_or_default(),
+                    direction: split.direction.clone().unwrap_or_default(),
+                    ratio: split.ratio.unwrap_or_default(),
                     rect: split.rect.into(),
                 })
                 .collect(),
@@ -3456,7 +3254,7 @@ fn agents_list_result(request_id: String, result: Value, shell_activity: &ShellA
         .collect();
     let agents = snapshot
         .agents
-        .into_iter()
+        .iter()
         .map(|agent| {
             let title = session_title::interpret(
                 agent.agent.as_deref().and_then(AgentKind::from_herdr),
@@ -3464,16 +3262,20 @@ fn agents_list_result(request_id: String, result: Value, shell_activity: &ShellA
                 agent.terminal_title_stripped.as_deref(),
             );
             Agent {
-                pane_id: agent.pane_id,
-                workspace_id: agent.workspace_id,
-                tab_id: agent.tab_id,
-                agent: agent.agent,
+                pane_id: agent.pane_id.clone().unwrap_or_default(),
+                workspace_id: agent.workspace_id.clone().unwrap_or_default(),
+                tab_id: agent.tab_id.clone().unwrap_or_default(),
+                agent: agent.agent.clone(),
                 status: sendable_status(agent.agent_status),
-                title: agent.terminal_title_stripped,
+                title: agent.terminal_title_stripped.clone(),
                 title_is_default: Some(title.title_is_default),
                 session_title: title.session_title,
-                cwd: agent.cwd,
-                session: agent.agent_session,
+                cwd: agent.cwd.clone(),
+                session: agent.complete_session(),
+                source: None,
+                source_name: None,
+                capabilities: None,
+                conversation: None,
             }
         })
         .collect();
@@ -3484,6 +3286,8 @@ fn agents_list_result(request_id: String, result: Value, shell_activity: &ShellA
         panes: Some(panes),
         layouts: Some(layouts),
         agents,
+        agent_sources: None,
+        herdr_state: None,
         herdr: None,
     }
 }
@@ -3494,7 +3298,7 @@ fn shell_activity_of(pane: &HerdrPane, activity: &ShellActivity) -> Option<Shell
         return None;
     }
     activity
-        .working(&pane.pane_id)
+        .working(pane.pane_id.as_deref().unwrap_or_default())
         .map(|working| if working { ShellActivityState::Working } else { ShellActivityState::Idle })
 }
 
@@ -3514,6 +3318,32 @@ pub(crate) fn herdr_error(request_id: String, method: &str, failure: HerdrFailur
             herdr_error.herdr_code = Some(code);
             ServerMessage::ErrorMessage(herdr_error)
         }
+    }
+}
+
+fn action_outcome(outcome: Outcome) -> AgentActionOutcome {
+    match outcome {
+        Outcome::Confirmed => AgentActionOutcome::Confirmed,
+        Outcome::Accepted => AgentActionOutcome::Accepted,
+        Outcome::Unproven => AgentActionOutcome::Unproven,
+    }
+}
+
+fn act_error(request_id: Option<String>, failure: ActFailure) -> ServerMessage {
+    let (code, message) = match &failure {
+        ActFailure::Unavailable => (ErrorCode::AgentSourceUnavailable, "the agent source is not available"),
+        ActFailure::Unsupported => (ErrorCode::AgentActionUnsupported, "this agent does not support the action"),
+        ActFailure::Changed => (ErrorCode::PaneChanged, "the conversation is no longer the expected one"),
+        ActFailure::Gone | ActFailure::AnsweredElsewhere(_) => (ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
+        ActFailure::Refused(reason) => (ErrorCode::AgentActionRefused, reason.as_str()),
+    };
+    error(request_id, code, message)
+}
+
+fn answer_act_error(request_id: String, failure: ActFailure) -> ServerMessage {
+    match failure {
+        ActFailure::Changed => error(Some(request_id), ErrorCode::AgentRequestChanged, "the request has changed"),
+        failure => act_error(Some(request_id), failure),
     }
 }
 
@@ -3574,11 +3404,23 @@ fn session_changed_event(wanted: &[Value], pane_id: &str) -> Option<&'static str
     }
 }
 
+async fn forward_source_changes(stream_id: String, mut changes: tokio::sync::watch::Receiver<()>, queue: SubscriptionQueue) {
+    let changed = ServerMessage::SubscribedEvent(SubscribedEvent {
+        stream_id,
+        event: AGENT_SOURCES_CHANGED.to_owned(),
+        pane_id: None,
+    });
+    while changes.changed().await.is_ok() {
+        queue.send(&changed).await;
+    }
+}
+
 /// 佇列變更推給這條連線(跟不上而漏掉的就略過，app 可再 queue.list)。
-fn forward_queue_changes(mut changes: tokio::sync::broadcast::Receiver<ServerMessage>, outbound: Outbox) -> JoinHandle<()> {
+fn forward_queue_changes(mut changes: tokio::sync::broadcast::Receiver<ServerMessage>, agent_sessions: ConnectionSessions, outbound: Outbox) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             match changes.recv().await {
+                Ok(ServerMessage::QueueChanged(change)) if !agent_sessions.may_see(&change.queue.pane_id) => {}
                 Ok(change) => {
                     if outbound.send(Outbound::Message(change)).await.is_err() {
                         return;
@@ -3669,11 +3511,6 @@ fn folder_upload_error(request_id: String, failure: FolderUploadFailure) -> Serv
 }
 
 /// herdr 快照裡目前有 Pane 在跑的 session id(整台主機的 session 清單要排除)。
-fn running_session_ids(snapshot: &Value) -> std::collections::HashSet<String> {
-    snapshot["snapshot"]["agents"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|agent| agent["agent_session"]["value"].as_str().map(str::to_owned))
-        .collect()
+fn running_session_ids(snapshot: &HerdrSnapshot) -> std::collections::HashSet<String> {
+    snapshot.agents.iter().filter_map(|agent| agent.session_id().map(str::to_owned)).collect()
 }

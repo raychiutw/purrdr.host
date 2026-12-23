@@ -20,6 +20,8 @@ use tokio::task::JoinHandle;
 use crate::claude_live_session::ClaudeSessions;
 use crate::codex_pane_title;
 use crate::herdr_client::{HerdrClient, HerdrFailure, HerdrSubscription};
+use crate::herdr_snapshot::{self, HerdrSnapshot};
+use crate::protocol::AgentStatus;
 use crate::shell_activity::ShellActivity;
 use crate::transcript::TranscriptEnvironment;
 
@@ -34,7 +36,7 @@ struct CodexLookup {
 }
 
 impl CodexLookup {
-    async fn correct(self, snapshot: &mut Value) {
+    async fn correct(self, snapshot: &mut HerdrSnapshot) {
         if !codex_pane_title::needs_loaded_threads(snapshot) {
             return;
         }
@@ -51,7 +53,7 @@ impl CodexLookup {
     }
 }
 
-type SharedRead = Shared<BoxFuture<'static, Result<Arc<Value>, HerdrFailure>>>;
+type SharedRead = Shared<BoxFuture<'static, Result<Arc<HerdrSnapshot>, HerdrFailure>>>;
 
 /// 最多一個進行中、一個待跑的讀取(見 [`HerdrState::snapshot`])。
 #[derive(Default)]
@@ -144,7 +146,7 @@ impl HerdrState {
     ///
     /// 已經開始的讀取不讓後到者加入;後到者共用下一次,它等進行中的讀取結束才開始。所以最多一個進行中、一個待跑,
     /// 大量同時的請求只多讀一次。
-    pub(crate) async fn snapshot(&self) -> Result<Value, HerdrFailure> {
+    pub(crate) async fn snapshot(&self) -> Result<Arc<HerdrSnapshot>, HerdrFailure> {
         let read = {
             let mut reads = self.reading.lock().unwrap();
             reads.pending.get_or_insert_with(|| self.new_read()).clone()
@@ -160,7 +162,7 @@ impl HerdrState {
                 reads.running = None;
             }
         }
-        result.map(|snapshot| (*snapshot).clone())
+        result
     }
 
     /// 排在下一個的讀取:第一次 poll 時等進行中的那一次結束,把自己從「待跑」改成「進行中」,才向 herdr 要。
@@ -181,7 +183,7 @@ impl HerdrState {
             }
             // 序號越大越晚向 herdr 要。
             let generation = generations.fetch_add(1, Ordering::Relaxed) + 1;
-            let mut snapshot = herdr.request(SNAPSHOT_METHOD, json!({})).await?;
+            let mut snapshot = HerdrSnapshot::parse(&herdr.request(SNAPSHOT_METHOD, json!({})).await?);
             if let Some(codex) = codex {
                 codex.correct(&mut snapshot).await;
             }
@@ -216,7 +218,7 @@ impl HerdrState {
     async fn run_tracking(self, options: TrackOptions, events: mpsc::UnboundedSender<(StateEvent, Work)>, signal: WorkSignal) {
         // 決定要重新訂閱的當下就開始、交給重新訂閱後的 `Subscribed`:事件還沒產生的空檔也算進行中。
         let mut pending: Option<Work> = None;
-        let mut statuses: HashMap<String, String> = HashMap::new();
+        let mut statuses: HashMap<String, AgentStatus> = HashMap::new();
         // 上次回報的各 pane 格數。
         let mut sizes = PaneSizes::new();
         let mut delay = options.reconnect_initial;
@@ -266,7 +268,7 @@ impl HerdrState {
                                 signal.mark(MarkKind::HerdrLine);
                                 continue;
                             };
-                            let previous = statuses.insert(pane_id.clone(), status.clone());
+                            let previous = statuses.insert(pane_id.clone(), status);
                             if events.send((StateEvent::Changed { pane_id, previous, status, agent }, signal.begin(RootKind::Event))).is_err() {
                                 return;
                             }
@@ -345,8 +347,8 @@ pub(crate) enum StateEvent {
     /// herdr 事件帶來的狀態轉換;`previous` 是之前記得的狀態。
     Changed {
         pane_id: String,
-        previous: Option<String>,
-        status: String,
+        previous: Option<AgentStatus>,
+        status: AgentStatus,
         /// 事件帶的 herdr agent 名稱(如 `claude`);沒帶時 None。
         agent: Option<String>,
     },
@@ -362,8 +364,8 @@ pub(crate) type PaneSizes = BTreeMap<String, (usize, usize)>;
 /// 對帳前後各 pane 的 Agent 狀態(pane id → `agent_status`)。
 #[derive(Debug)]
 pub(crate) struct Reconciliation {
-    pub previous: HashMap<String, String>,
-    pub current: HashMap<String, String>,
+    pub previous: HashMap<String, AgentStatus>,
+    pub current: HashMap<String, AgentStatus>,
     /// snapshot 裡所有 pane 與格數(常駐觀察者依此補起或收掉，raychiutw/purrdr.host#202)。
     pub panes: PaneSizes,
     /// snapshot 裡所有 pane 的 pane id 與 terminal id:app 開終端機串流可以用兩種 id,model 依這個決定還在不在。
@@ -399,23 +401,17 @@ fn read_events(mut subscription: HerdrSubscription) -> (mpsc::UnboundedReceiver<
     (receiver, reader)
 }
 
-fn snapshot_statuses(snapshot: &Value) -> HashMap<String, String> {
-    snapshot["snapshot"]["agents"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|agent| Some((agent["pane_id"].as_str()?.to_owned(), agent["agent_status"].as_str()?.to_owned())))
+fn snapshot_statuses(snapshot: &HerdrSnapshot) -> HashMap<String, AgentStatus> {
+    snapshot
+        .agents
+        .iter()
+        .filter_map(|agent| Some((agent.pane_id.clone()?, agent.agent_status?)))
         .collect()
 }
 
 /// snapshot 裡所有 pane 的 id(不論有沒有 Agent)。
-fn snapshot_panes(snapshot: &Value) -> BTreeSet<String> {
-    snapshot["snapshot"]["panes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|pane| Some(pane["pane_id"].as_str()?.to_owned()))
-        .collect()
+fn snapshot_panes(snapshot: &HerdrSnapshot) -> BTreeSet<String> {
+    snapshot.panes.iter().filter_map(|pane| pane.pane_id.clone()).collect()
 }
 
 /// pane 沒出現在版面時的格數(herdr 的預設終端機寬度;列數取 `scroll.viewport_rows`)。
@@ -424,57 +420,50 @@ const FALLBACK_ROWS: usize = 24;
 
 /// snapshot 裡每個 pane 的格數:取 `layouts[].panes[].rect`(herdr 0.9.5 的實際 pane 大小);
 /// 版面沒有這個 pane 時欄數用 80、列數用 `scroll.viewport_rows`。
-pub(crate) fn pane_sizes(snapshot: &Value) -> PaneSizes {
-    let snapshot = &snapshot["snapshot"];
-    let rects: HashMap<&str, (usize, usize)> = snapshot["layouts"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .flat_map(|layout| layout["panes"].as_array().into_iter().flatten())
-        .filter_map(|pane| {
-            let rect = &pane["rect"];
-            Some((pane["pane_id"].as_str()?, (as_size(&rect["width"])?, as_size(&rect["height"])?)))
-        })
+pub(crate) fn pane_sizes(snapshot: &HerdrSnapshot) -> PaneSizes {
+    let rects: HashMap<&str, (usize, usize)> = snapshot
+        .layouts
+        .iter()
+        .flat_map(|layout| &layout.panes)
+        .filter_map(|pane| Some((pane.pane_id.as_deref()?, (as_size(pane.rect.width)?, as_size(pane.rect.height)?))))
         .collect();
-    snapshot["panes"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    snapshot
+        .panes
+        .iter()
         .filter_map(|pane| {
-            let pane_id = pane["pane_id"].as_str()?;
+            let pane_id = pane.pane_id.as_deref()?;
             let size = rects
                 .get(pane_id)
                 .copied()
-                .unwrap_or_else(|| (FALLBACK_COLUMNS, as_size(&pane["scroll"]["viewport_rows"]).unwrap_or(FALLBACK_ROWS)));
+                .unwrap_or_else(|| (FALLBACK_COLUMNS, as_size(pane.viewport_rows).unwrap_or(FALLBACK_ROWS)));
             Some((pane_id.to_owned(), size))
         })
         .collect()
 }
 
 /// snapshot 裡所有 pane 的 pane id 與 terminal id(常駐 model 與串流 model 的 key 都是其中之一)。
-pub(crate) fn pane_targets(snapshot: &Value) -> HashSet<String> {
-    snapshot["snapshot"]["panes"]
-        .as_array()
-        .into_iter()
+pub(crate) fn pane_targets(snapshot: &HerdrSnapshot) -> HashSet<String> {
+    snapshot
+        .panes
+        .iter()
+        .flat_map(|pane| [&pane.pane_id, &pane.terminal_id])
         .flatten()
-        .flat_map(|pane| [pane["pane_id"].as_str(), pane["terminal_id"].as_str()])
-        .flatten()
-        .map(str::to_owned)
+        .cloned()
         .collect()
 }
 
-fn as_size(value: &Value) -> Option<usize> {
-    value.as_u64().and_then(|value| usize::try_from(value).ok()).filter(|&value| value > 0)
+fn as_size(value: Option<impl TryInto<usize>>) -> Option<usize> {
+    value.and_then(|value| value.try_into().ok()).filter(|&value| value > 0)
 }
 
-fn status_change(event: &Value) -> Option<(String, String, Option<String>)> {
+fn status_change(event: &Value) -> Option<(String, AgentStatus, Option<String>)> {
     if event["event"] != "pane.agent_status_changed" {
         return None;
     }
     let data = &event["data"];
     Some((
         data["pane_id"].as_str()?.to_owned(),
-        data["agent_status"].as_str()?.to_owned(),
+        herdr_snapshot::agent_status(data["agent_status"].as_str()?),
         data["agent"].as_str().map(str::to_owned),
     ))
 }
@@ -495,7 +484,7 @@ mod tests {
             ],
         }});
         assert_eq!(
-            pane_sizes(&snapshot),
+            pane_sizes(&HerdrSnapshot::parse(&snapshot)),
             PaneSizes::from([("w1:p1".to_owned(), (120, 40)), ("w1:p2".to_owned(), (80, 32)), ("w1:p3".to_owned(), (80, 24))])
         );
     }
@@ -508,9 +497,9 @@ mod tests {
             {"terminal_id": "term_orphan"},
         ]}});
         assert_eq!(
-            pane_targets(&snapshot),
+            pane_targets(&HerdrSnapshot::parse(&snapshot)),
             HashSet::from(["w1:p1".to_owned(), "term_a".to_owned(), "w1:p2".to_owned(), "term_orphan".to_owned()])
         );
-        assert!(pane_targets(&json!({})).is_empty());
+        assert!(pane_targets(&HerdrSnapshot::default()).is_empty());
     }
 }

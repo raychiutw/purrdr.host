@@ -1578,13 +1578,16 @@ extension HostServiceProtocol {
         public var challenge: String?
         /// app 看得懂「沒有 herdr 的 welcome」(raychiutw/purrdr.host#432、ADR-0040;不認得的舊主機會忽略)。為 true 時,herdr 連不上也照常回 welcome(welcome.herdr_state 說明狀態,welcome.herdr 是空值),之後的 herdr_unavailable 錯誤帶 herdr_state;沒給或 false 時照舊回 herdr_unavailable。選填,舊 app 不送。
         public var acceptsHerdrState: Bool?
+        /// app 看得懂多個 Agent 來源(raychiutw/purrdr.host#446、ADR-0042;不認得的舊主機會忽略)。為 true 時 welcome.features 才會有 agent_sources,agents.list 才會帶 herdr 以外來源的 Agent;沒給或 false 時只有 herdr,回應與事件都和以前相同。要在沒有 herdr 的主機上使用其他來源,請同時帶 accepts_herdr_state。選填,舊 app 不送。
+        public var acceptsAgentSources: Bool?
 
-        public init(requestId: String, protocolVersion: Int, appVersion: String? = nil, challenge: String? = nil, acceptsHerdrState: Bool? = nil) {
+        public init(requestId: String, protocolVersion: Int, appVersion: String? = nil, challenge: String? = nil, acceptsHerdrState: Bool? = nil, acceptsAgentSources: Bool? = nil) {
             self.requestId = requestId
             self.protocolVersion = protocolVersion
             self.appVersion = appVersion
             self.challenge = challenge
             self.acceptsHerdrState = acceptsHerdrState
+            self.acceptsAgentSources = acceptsAgentSources
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -1593,6 +1596,7 @@ extension HostServiceProtocol {
             case appVersion = "app_version"
             case challenge
             case acceptsHerdrState = "accepts_herdr_state"
+            case acceptsAgentSources = "accepts_agent_sources"
         }
     }
 }
@@ -1638,7 +1642,7 @@ extension HostServiceProtocol {
         public var homeDirectory: String?
         /// 主機 ID(0.56.0 起,raychiutw/purrdr.host#120):主機服務第一次啟動產生的隨機值，更新後不變，不論 HTTPS 或 SSH 都相同，app 用它認出同一台主機。不是權杖，不能拿來登入;存不了時省略，舊版主機也沒有這個欄位。
         public var hostId: String?
-        /// herdr_setup(herdr.setup／herdr.setup.status,#432);主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。host_identity(0.58.0 起,raychiutw/purrdr.host#204:welcome.host_identity 帶主機身分公鑰,hello 的選填 challenge 換簽章)。paged_tool_output(0.58.0 起,raychiutw/purrdr.host#200:截斷的工具結果帶 truncated 與 source,conversation.tool_output 以 source 分頁讀全文,單頁上限 1 MiB、照樣遮蔽機密)。login_shell(0.58.0 起,raychiutw/purrdr.host#208、ADR-0010:shell.open／attach／detach／input／resize／close／list,主機服務以 PTY 持有主機使用者的登入 Shell，app 只送按鍵 bytes，不能指定要執行的程式)。shell_activity(0.58.0 起,raychiutw/purrdr.host#203:agents.list 的 panes[].shell_activity 帶純終端機 Pane 的工作中／閒置,指令在前景跑完時沿用既有的完成推播)。device_approval(0.58.0 起，raychiutw/purrdr.host#205、ADR-0026:新裝置待核准——帶 device_approval 配對的裝置權杖先是待核准，由已核准且非唯讀的裝置以 device_approvals.subscribe 收請求、device_approval.answer 核准或拒絕;驗證碼只顯示在新裝置上，由核准的人輸入，見 DeviceApprovalAnswer)。push_status_key_hash(0.58.0 起，raychiutw/purrdr.host#214:push.status.result 在這支裝置已有推播配對時多回 key_hash，app 重裝後可據此先撤銷後台的舊配對)。push_preview(0.58.0 起，raychiutw/purrdr.host#215:push.install 的 pairing 與 push.update_muted 可帶 include_preview，開了才讓「完成」「需要你」的推播多帶最後回覆的開頭;push.status.result 回目前設定)。shell_input_modes(0.58.0 起，raychiutw/purrdr.host#209:登入 Shell 的輸入模式(DECCKM、Kitty 鍵盤協定等)變動時送 shell.input_modes，pane.terminal.replay.end 多帶 kitty_keyboard_flags;herdr Pane 拿不到程式設定的模式，不送)。codex_live(0.58.0 起，raychiutw/purrdr.host#206:conversation.open 的 live 與 conversation.live,主機服務接上 Codex TUI 所用的共用 app-server daemon，推送正在生成的回覆與即時層狀態;不支援時回報原因，對話照常從對話紀錄讀)。codex_approval(0.58.0 起,raychiutw/purrdr.host#211:Codex 共用 daemon 的核准與提問以 agent_requests 送到裝置;旗標只代表這個主機服務版本會處理，不保證請求會來——Codex 卡片只在 TUI 連到共用 daemon 時才出現，--no-daemon 不會產生,Windows 只在非提升權限且標題設定含 thread-id 時連 daemon(ADR-0028)，沒有卡片不是錯誤，Codex 照常在終端機詢問)。antigravity_approval(0.58.0 起，raychiutw/purrdr.host#207:antigravity_hooks.status／install／remove,Antigravity 的指令經 PreToolUse hook 送到裝置核准，以 permission.answer 的 allow_once／deny 回答)。relay_mode(0.58.0 起，raychiutw/purrdr.host#219:relay.status／install／remove 與經中繼服務連線;只有主機服務啟用中繼模式時才宣告)。relay_access(raychiutw/purrdr.host#334、ADR-0032:relay.access 讓已核准裝置讀自己的中繼資訊並換新 app 金鑰;與 relay_mode 同條件宣告)。push_shell_done(raychiutw/purrdr.host#246:push.install 的 pairing 與 push.update_muted 可帶 notify_shell_done，關閉後這支裝置收不到純 shell Pane 指令跑完的完成推播，Agent 的 done／blocked 不受影響;push.status.result 回目前設定)。codex_pane_title(raychiutw/purrdr.host#229、ADR-0028:codex_pane_title.status／install／restore，在 Codex 的 config.toml 標題設定加上 thread ID，主機服務才能把 Codex 的 Pane 對到正確的 thread)。file_management(0.58.0 起，raychiutw/purrdr.host#295、ADR-0031:files.roots／list／download／delete／rename／mkdir／move／copy／text.read／text.write 全部可用才宣告，主機服務一律宣告;沒有旗標的主機服務不認得 files.*，app 自行降級)。question_answers(raychiutw/purrdr.host#342、purrdr.ios spec #1401:conversation.* 訊息裡 AskUserQuestion 的 toolResult 片段多帶 outcome 與 answers,主機解析新舊兩種結果措辭,app 不比對結果文字;見 protocol/question-answer-cases.json)。delegation_info(raychiutw/purrdr.host#343、purrdr.ios#1401:conversation.* 訊息中委派工具(Agent／Task／Workflow、SendMessage)的 toolResult 片段一律多帶 delegation(其他工具不帶){outcome,agentId?,runId?,resumedAgentId?,tokens?,toolUses?,durationMs?,report?},依呼叫 id 對到工具名判斷,取代 app 比對 Async agent launched、agentId:、<usage>、The report follows: 等文字,格式見 protocol/claude-transcript-cases.json 的 messageFormat;看不懂回 outcome unknown)。pane_terminal_close_codes(raychiutw/purrdr.host#350、purrdr.ios#1401:pane.terminal.closed 多帶 code,ending 是 closed 時主機把 herdr terminal.closed 的原文分類成 detached／taken_over／already_attached／not_found／exited,ending 是 failed 時分類成 herdr_not_installed(主機上找不到 herdr),其他沒跑起來的原因是 unknown,認不得的是 unknown 並記診斷,app 不比對 reason 與 message 的文字,見 protocol/terminal-close-cases.json)。舊版主機沒有這個欄位，等於沒有任何功能。、agent_controls(raychiutw/purrdr.host#344、purrdr.ios#1401:agent.controls 讀一個 Pane 的目前模型、effort、權限模式與可選項，來源優先序(status line、對話紀錄 metadata、畫面判讀)只在主機;看不懂回 state unknown 並記診斷，app 不讀畫面狀態列)、agent_controls_switch(raychiutw/purrdr.host#345、purrdr.ios#1401:agent.controls.switch 由主機切換模型、effort、權限模式,主機送按鍵並讀畫面確認,回報 switched／unsupported／busy／not_applied 與切換後的狀態;與 agent_controls 同時宣告)、screen_requests(raychiutw/purrdr.host#346、purrdr.ios#1401:沒有 hook 的 Agent 等你回覆時，主機讀 Pane 畫面判讀選單，開 source 為 screen 的 permission 或 question 請求，同一個 agent_requests 形狀，以 permission.answer／question.answer 回答;主機重讀畫面比對後才送按鍵，送鍵與確認有期限，逾時回 timed_out;看不懂的畫面開 terminal_only 的 question 並記診斷)、pane_screen_state(raychiutw/purrdr.host#347、purrdr.ios#1401:pane.screen_state 由主機判讀 Pane 畫面上的即時預覽與 Claude Code 的建議提示詞，app 不讀畫面文字;看不懂回 state unknown 並記診斷，Agent 沒有這項回 unsupported，見 protocol/screen-preview-cases.json)。pane_screen_agents_status(raychiutw/purrdr.host#348、purrdr.ios#1401:pane.screen_state 的 agents_pane 與 status_bar 項目,由主機判讀 Claude Code 的背景 agents 窗格(列、狀態、token 數)與輸入框下方的狀態列警告,app 不讀畫面文字;看不懂回 state unknown 並記診斷,Agent 沒有這項回 unsupported,見 protocol/screen-agents-status-cases.json)。uploads(raychiutw/purrdr.host#349、purrdr.ios#1401:conversation.* 的使用者訊息多帶 uploads{state,text?,image_count?,items?[{kind:image|file,path}]},主機認出 Claude 的 [Image #N] 標記、[Image: source: 路徑] 註記與上傳資料夾底下的路徑行(圖片或檔案),給拿掉這些之後的使用者文字、圖片張數與上傳清單,app 不比對 [Image #N] 與上傳路徑行;格式見 protocol/claude-transcript-cases.json 的 messageFormat 與 protocol/upload-list-cases.json,看不懂回 state unknown 並記診斷)。tool_display_name(raychiutw/purrdr.host#349、purrdr.ios#1401:conversation.* 的 toolCall 片段多帶 displayName,mcp__X__Y 顯示為「X Y」,見 protocol/tool-display-name-cases.json)。model_display(raychiutw/purrdr.host#349、purrdr.ios#1401:有模型 id 的地方一律帶顯示名稱:agent.controls 的 model.display(來源是對話紀錄時)與委派片段的 modelDisplay,只在主機的一個函式產生,查不到原樣,見 protocol/model-display-cases.json)。title_is_default(raychiutw/purrdr.host#349、purrdr.ios#1401:agents.list 的 agents[] 與 panes[] 多帶 title_is_default 與 session_title,主機判斷終端機標題是不是 Agent 的預設標題(Claude Code、Codex、resume 指令、session id 片段),Codex 另去掉結尾的「 | 資料夾」;app 不比對預設標題字串,見 protocol/session-title-cases.json)。approval_preview(raychiutw/purrdr.host#349、purrdr.ios#1401:agent_requests 的 permission 多帶 preview{state,kind?,text?,working_directory?},主機把工具輸入排成預覽(指令、路徑、網址、套用修改的檔案清單、原文),app 不自行排版 tool_input_json,見 protocol/approval-preview-cases.json)。slash_list_agents(raychiutw/purrdr.host#385、purrdr.ios#1509:slash.list 的請求帶 per_agent: true 且帶 pane_id、那個 Pane 是 Codex 或 Antigravity(agy)時,回那個 Agent 自己的 skill(不再回 Claude 的清單),結果多帶 agent,Codex 的項目 prefix 是 $;沒帶 per_agent(舊版 app)一律維持回 Claude 的清單;plugin 的 skill 尚無真實錄製,先不列;見 protocol/slash-list-agents-cases.json 與 fixtures 的 slash-menu 錄製)。agent_activation(raychiutw/purrdr.host#378、spec #377、ADR-0033:agent_activation.status／enable／disable／register,啟用 Agent 由主機記錄啟用裝置,第一支啟用才裝設定、最後一支停用或撤銷才還原)。agent_stop(raychiutw/purrdr.host#429、purrdr.ios#1577:agent.stop 由主機判斷並停止主回合或背景子代理,見 AgentStop)。agent_controls_switch_working(raychiutw/purrdr.host#428:Claude Code 工作中也能以 agent.controls.switch 切 model、effort、ultracode)。舊版主機沒有這個欄位，等於沒有任何功能。
+        /// herdr_setup(herdr.setup／herdr.setup.status,#432);主機服務支援的功能(0.56.0 起,raychiutw/purrdr.host#129):app 只在名稱出現時才用對應的新訊息。目前有 conversation_channel(0.56.0 起,raychiutw/purrdr.host#158、ADR-0024:conversation.open／update／older／close／previews／subagent／away,主機服務直接讀對話紀錄送已解析的訊息,不另存對話副本)、codex_launcher(0.56.0 起,raychiutw/purrdr.host#147:codex_launcher.*)、herdr_theme(0.56.0 起,raychiutw/purrdr.host#155:herdr_theme.read 與 theme_reference.*)、agent_requests(agent_requests.subscribe、permission.answer;Claude 的權限請求經 hook 送到裝置)與 agent_questions(0.56.0 起,raychiutw/purrdr.host#151:kind question 的請求與 question.answer;訂閱時以 kinds 要求才會收到)、workflow_parsed(0.56.0 起,raychiutw/purrdr.host#162:transcript.workflow_run 回主機解析好的 workflow 進度)、agent_integration(0.56.0 起,raychiutw/purrdr.host#169:agent_integration.status／install／restore)、directory_list_files(0.56.0 起,raychiutw/purrdr.host#171:directory.list 支援 include_files 與 entries)、you_should_know_actions(0.56.0 起,raychiutw/purrdr.host#172:you_should_know.dismiss／learn_more)。folder_upload(0.56.0 起,raychiutw/purrdr.host#174:folder.upload.start／chunk,上傳到任意資料夾)、pane_presence(0.56.0 起,#174:pane.report_presence)、slash_list_context(0.56.0 起,raychiutw/purrdr.host#176:slash.list 的 pane_id,多回專案層與 session 層的指令)、authorized_key_restore(0.56.0 起,raychiutw/purrdr.host#177:authorized_key.restore)。device_revoke_self(0.56.0 起,raychiutw/purrdr.host#182:device.revoke_self,裝置撤銷自己的權杖,SSH 橋接也能用)。update_channel(0.23.0 起,raychiutw/purrdr.host#190、ADR-0001:host_service.status.result 帶 channel,host_service.set_channel 切換更新頻道)。deny_reason(0.58.0 起,raychiutw/purrdr.host#199:permission.answer 的選填 message,decision 為 deny 時當作 Agent 收到的拒絕理由)。terminal_replay(0.58.0 起,raychiutw/purrdr.host#202:pane.terminal.replay,主機服務替開過的 Pane 終端機保留最近 10,000 行歷史與目前畫面，重連時以 pane.terminal.replay.chunk／end 取回)。host_identity(0.58.0 起,raychiutw/purrdr.host#204:welcome.host_identity 帶主機身分公鑰,hello 的選填 challenge 換簽章)。paged_tool_output(0.58.0 起,raychiutw/purrdr.host#200:截斷的工具結果帶 truncated 與 source,conversation.tool_output 以 source 分頁讀全文,單頁上限 1 MiB、照樣遮蔽機密)。login_shell(0.58.0 起,raychiutw/purrdr.host#208、ADR-0010:shell.open／attach／detach／input／resize／close／list,主機服務以 PTY 持有主機使用者的登入 Shell，app 只送按鍵 bytes，不能指定要執行的程式)。shell_activity(0.58.0 起,raychiutw/purrdr.host#203:agents.list 的 panes[].shell_activity 帶純終端機 Pane 的工作中／閒置,指令在前景跑完時沿用既有的完成推播)。device_approval(0.58.0 起，raychiutw/purrdr.host#205、ADR-0026:新裝置待核准——帶 device_approval 配對的裝置權杖先是待核准，由已核准且非唯讀的裝置以 device_approvals.subscribe 收請求、device_approval.answer 核准或拒絕;驗證碼只顯示在新裝置上，由核准的人輸入，見 DeviceApprovalAnswer)。push_status_key_hash(0.58.0 起，raychiutw/purrdr.host#214:push.status.result 在這支裝置已有推播配對時多回 key_hash，app 重裝後可據此先撤銷後台的舊配對)。push_preview(0.58.0 起，raychiutw/purrdr.host#215:push.install 的 pairing 與 push.update_muted 可帶 include_preview，開了才讓「完成」「需要你」的推播多帶最後回覆的開頭;push.status.result 回目前設定)。shell_input_modes(0.58.0 起，raychiutw/purrdr.host#209:登入 Shell 的輸入模式(DECCKM、Kitty 鍵盤協定等)變動時送 shell.input_modes，pane.terminal.replay.end 多帶 kitty_keyboard_flags;herdr Pane 拿不到程式設定的模式，不送)。codex_live(0.58.0 起，raychiutw/purrdr.host#206:conversation.open 的 live 與 conversation.live,主機服務接上 Codex TUI 所用的共用 app-server daemon，推送正在生成的回覆與即時層狀態;不支援時回報原因，對話照常從對話紀錄讀)。codex_approval(0.58.0 起,raychiutw/purrdr.host#211:Codex 共用 daemon 的核准與提問以 agent_requests 送到裝置;旗標只代表這個主機服務版本會處理，不保證請求會來——Codex 卡片只在 TUI 連到共用 daemon 時才出現，--no-daemon 不會產生,Windows 只在非提升權限且標題設定含 thread-id 時連 daemon(ADR-0028)，沒有卡片不是錯誤，Codex 照常在終端機詢問)。antigravity_approval(0.58.0 起，raychiutw/purrdr.host#207:antigravity_hooks.status／install／remove,Antigravity 的指令經 PreToolUse hook 送到裝置核准，以 permission.answer 的 allow_once／deny 回答)。relay_mode(0.58.0 起，raychiutw/purrdr.host#219:relay.status／install／remove 與經中繼服務連線;只有主機服務啟用中繼模式時才宣告)。relay_access(raychiutw/purrdr.host#334、ADR-0032:relay.access 讓已核准裝置讀自己的中繼資訊並換新 app 金鑰;與 relay_mode 同條件宣告)。push_shell_done(raychiutw/purrdr.host#246:push.install 的 pairing 與 push.update_muted 可帶 notify_shell_done，關閉後這支裝置收不到純 shell Pane 指令跑完的完成推播，Agent 的 done／blocked 不受影響;push.status.result 回目前設定)。codex_pane_title(raychiutw/purrdr.host#229、ADR-0028:codex_pane_title.status／install／restore，在 Codex 的 config.toml 標題設定加上 thread ID，主機服務才能把 Codex 的 Pane 對到正確的 thread)。file_management(0.58.0 起，raychiutw/purrdr.host#295、ADR-0031:files.roots／list／download／delete／rename／mkdir／move／copy／text.read／text.write 全部可用才宣告，主機服務一律宣告;沒有旗標的主機服務不認得 files.*，app 自行降級)。question_answers(raychiutw/purrdr.host#342、purrdr.ios spec #1401:conversation.* 訊息裡 AskUserQuestion 的 toolResult 片段多帶 outcome 與 answers,主機解析新舊兩種結果措辭,app 不比對結果文字;見 protocol/question-answer-cases.json)。delegation_info(raychiutw/purrdr.host#343、purrdr.ios#1401:conversation.* 訊息中委派工具(Agent／Task／Workflow、SendMessage)的 toolResult 片段一律多帶 delegation(其他工具不帶){outcome,agentId?,runId?,resumedAgentId?,tokens?,toolUses?,durationMs?,report?},依呼叫 id 對到工具名判斷,取代 app 比對 Async agent launched、agentId:、<usage>、The report follows: 等文字,格式見 protocol/claude-transcript-cases.json 的 messageFormat;看不懂回 outcome unknown)。pane_terminal_close_codes(raychiutw/purrdr.host#350、purrdr.ios#1401:pane.terminal.closed 多帶 code,ending 是 closed 時主機把 herdr terminal.closed 的原文分類成 detached／taken_over／already_attached／not_found／exited,ending 是 failed 時分類成 herdr_not_installed(主機上找不到 herdr),其他沒跑起來的原因是 unknown,認不得的是 unknown 並記診斷,app 不比對 reason 與 message 的文字,見 protocol/terminal-close-cases.json)。舊版主機沒有這個欄位，等於沒有任何功能。、agent_controls(raychiutw/purrdr.host#344、purrdr.ios#1401:agent.controls 讀一個 Pane 的目前模型、effort、權限模式與可選項，來源優先序(status line、對話紀錄 metadata、畫面判讀)只在主機;看不懂回 state unknown 並記診斷，app 不讀畫面狀態列)、agent_controls_switch(raychiutw/purrdr.host#345、purrdr.ios#1401:agent.controls.switch 由主機切換模型、effort、權限模式,主機送按鍵並讀畫面確認,回報 switched／unsupported／busy／not_applied 與切換後的狀態;與 agent_controls 同時宣告)、screen_requests(raychiutw/purrdr.host#346、purrdr.ios#1401:沒有 hook 的 Agent 等你回覆時，主機讀 Pane 畫面判讀選單，開 source 為 screen 的 permission 或 question 請求，同一個 agent_requests 形狀，以 permission.answer／question.answer 回答;主機重讀畫面比對後才送按鍵，送鍵與確認有期限，逾時回 timed_out;看不懂的畫面開 terminal_only 的 question 並記診斷)、pane_screen_state(raychiutw/purrdr.host#347、purrdr.ios#1401:pane.screen_state 由主機判讀 Pane 畫面上的即時預覽與 Claude Code 的建議提示詞，app 不讀畫面文字;看不懂回 state unknown 並記診斷，Agent 沒有這項回 unsupported，見 protocol/screen-preview-cases.json)。pane_screen_agents_status(raychiutw/purrdr.host#348、purrdr.ios#1401:pane.screen_state 的 agents_pane 與 status_bar 項目,由主機判讀 Claude Code 的背景 agents 窗格(列、狀態、token 數)與輸入框下方的狀態列警告,app 不讀畫面文字;看不懂回 state unknown 並記診斷,Agent 沒有這項回 unsupported,見 protocol/screen-agents-status-cases.json)。uploads(raychiutw/purrdr.host#349、purrdr.ios#1401:conversation.* 的使用者訊息多帶 uploads{state,text?,image_count?,items?[{kind:image|file,path}]},主機認出 Claude 的 [Image #N] 標記、[Image: source: 路徑] 註記與上傳資料夾底下的路徑行(圖片或檔案),給拿掉這些之後的使用者文字、圖片張數與上傳清單,app 不比對 [Image #N] 與上傳路徑行;格式見 protocol/claude-transcript-cases.json 的 messageFormat 與 protocol/upload-list-cases.json,看不懂回 state unknown 並記診斷)。tool_display_name(raychiutw/purrdr.host#349、purrdr.ios#1401:conversation.* 的 toolCall 片段多帶 displayName,mcp__X__Y 顯示為「X Y」,見 protocol/tool-display-name-cases.json)。model_display(raychiutw/purrdr.host#349、purrdr.ios#1401:有模型 id 的地方一律帶顯示名稱:agent.controls 的 model.display(來源是對話紀錄時)與委派片段的 modelDisplay,只在主機的一個函式產生,查不到原樣,見 protocol/model-display-cases.json)。title_is_default(raychiutw/purrdr.host#349、purrdr.ios#1401:agents.list 的 agents[] 與 panes[] 多帶 title_is_default 與 session_title,主機判斷終端機標題是不是 Agent 的預設標題(Claude Code、Codex、resume 指令、session id 片段),Codex 另去掉結尾的「 | 資料夾」;app 不比對預設標題字串,見 protocol/session-title-cases.json)。approval_preview(raychiutw/purrdr.host#349、purrdr.ios#1401:agent_requests 的 permission 多帶 preview{state,kind?,text?,working_directory?},主機把工具輸入排成預覽(指令、路徑、網址、套用修改的檔案清單、原文),app 不自行排版 tool_input_json,見 protocol/approval-preview-cases.json)。slash_list_agents(raychiutw/purrdr.host#385、purrdr.ios#1509:slash.list 的請求帶 per_agent: true 且帶 pane_id、那個 Pane 是 Codex 或 Antigravity(agy)時,回那個 Agent 自己的 skill(不再回 Claude 的清單),結果多帶 agent,Codex 的項目 prefix 是 $;沒帶 per_agent(舊版 app)一律維持回 Claude 的清單;plugin 的 skill 尚無真實錄製,先不列;見 protocol/slash-list-agents-cases.json 與 fixtures 的 slash-menu 錄製)。agent_activation(raychiutw/purrdr.host#378、spec #377、ADR-0033:agent_activation.status／enable／disable／register,啟用 Agent 由主機記錄啟用裝置,第一支啟用才裝設定、最後一支停用或撤銷才還原)。agent_stop(raychiutw/purrdr.host#429、purrdr.ios#1577:agent.stop 由主機判斷並停止主回合或背景子代理,見 AgentStop)。agent_controls_switch_working(raychiutw/purrdr.host#428:Claude Code 工作中也能以 agent.controls.switch 切 model、effort、ultracode)。agent_sources(raychiutw/purrdr.host#446、ADR-0042:agents.list 帶其他 Agent 來源的對話、能力清單與來源狀態,conversation.open／older／previews 可用 conversation 讀,events.subscribe 可訂 agent_sources.changed;只在 hello 帶 accepts_agent_sources 時出現)。舊版主機沒有這個欄位，等於沒有任何功能。
         public var features: [String]?
         public var hostIdentity: HostIdentity?
 
@@ -1720,17 +1724,24 @@ extension HostServiceProtocol {
         public var panes: [Pane]?
         /// herdr session.snapshot 的每個 Tab 的版面(Pane 排列與分割,順序同 herdr)。舊版主機服務沒有這個欄位;snapshot 沒有 layouts 時為空陣列。
         public var layouts: [Layout]?
+        /// herdr 的 Agent 在前,其他來源的 Agent(帶 source)依 agent_sources 的順序接在後面。其他來源的只給 hello 帶 accepts_agent_sources 的連線。
         public var agents: [Agent]
+        /// herdr 以外、已設定的 Agent 來源與目前的狀態(raychiutw/purrdr.host#446)。只在 hello 帶 accepts_agent_sources、而且至少設定了一個其他來源時給。herdr 自己的狀態看 herdr_state。
+        public var agentSources: [AgentSourceStatus]?
+        /// 只在有 agent_sources、而且這次讀不到 herdr 時給:此時 workspaces、tabs、panes、layouts 是空的、agents 只有其他來源的,不代表 herdr 上沒有 Agent。沒有 agent_sources 時照舊整個請求回錯誤。
+        public var herdrState: HerdrReadiness?
         /// 回覆當下正在跑的 herdr 伺服器,與 welcome.herdr 同型別、同一個來源(herdr 的 ping);主機服務不記住它,握手之後才啟動、更新或重啟的 herdr,同一條連線的下一份清單就是新值,app 以它取代 welcome.herdr。問版本不拖慢清單(清單讀到後只再等很短的時間);欄位省略表示這次沒問到(舊版主機服務也沒有),app 沿用已知的值,不清空。
         public var herdr: HerdrServer?
 
-        public init(requestId: String, workspaces: [Workspace], tabs: [Tab]? = nil, panes: [Pane]? = nil, layouts: [Layout]? = nil, agents: [Agent], herdr: HerdrServer? = nil) {
+        public init(requestId: String, workspaces: [Workspace], tabs: [Tab]? = nil, panes: [Pane]? = nil, layouts: [Layout]? = nil, agents: [Agent], agentSources: [AgentSourceStatus]? = nil, herdrState: HerdrReadiness? = nil, herdr: HerdrServer? = nil) {
             self.requestId = requestId
             self.workspaces = workspaces
             self.tabs = tabs
             self.panes = panes
             self.layouts = layouts
             self.agents = agents
+            self.agentSources = agentSources
+            self.herdrState = herdrState
             self.herdr = herdr
         }
 
@@ -1741,6 +1752,8 @@ extension HostServiceProtocol {
             case panes
             case layouts
             case agents
+            case agentSources = "agent_sources"
+            case herdrState = "herdr_state"
             case herdr
         }
     }
@@ -1953,10 +1966,13 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// herdr 在某個 Pane 偵測到的 Agent。
+    /// herdr 在某個 Pane 偵測到的 Agent,或其他 Agent 來源的一段對話(帶 source,見 hello.accepts_agent_sources)。
     public struct Agent: Codable, Sendable, Equatable {
+        /// 同一台主機內唯一的識別碼,app 不解析。其他來源的是「來源識別碼:來源自己的識別碼」,字元與長度限制同 herdr 的 pane_id。
         public var paneId: String
+        /// 其他來源的 Agent 沒有 workspace,是空字串。
         public var workspaceId: String
+        /// 其他來源的 Agent 沒有 Tab,是空字串。
         public var tabId: String
         /// herdr 的 agent 名稱，例如 claude、codex。
         public var agent: String?
@@ -1969,8 +1985,16 @@ extension HostServiceProtocol {
         public var sessionTitle: String?
         public var cwd: String?
         public var session: AgentSession?
+        /// 來自哪個 Agent 來源的識別碼,對應 agent_sources 的 id。herdr 的 Agent 不帶。只用來顯示與對應狀態,app 不依它決定功能。
+        public var source: String?
+        /// 來源的顯示名稱,例如 Orca。有 source 就有。
+        public var sourceName: String?
+        /// 這段對話現在做得到什麼。有 source 就有(可能是空的,來源不能用時一定是空的);沒列的 app 不顯示入口,送了也會被拒。herdr 的 Agent 不帶,app 照舊判斷,不可當成沒有能力。
+        public var capabilities: [AgentCapability]?
+        /// 讀這段對話用的不透明參照,交給 conversation.open、conversation.older、conversation.previews 的 conversation。只有 capabilities 含 read 時有。只在這條連線有效,重連後以新的 agents.list 為準;同一條連線上同一段對話的值不變。app 不解析、不保存。
+        public var conversation: String?
 
-        public init(paneId: String, workspaceId: String, tabId: String, agent: String? = nil, status: AgentStatus, title: String? = nil, titleIsDefault: Bool? = nil, sessionTitle: String? = nil, cwd: String? = nil, session: AgentSession? = nil) {
+        public init(paneId: String, workspaceId: String, tabId: String, agent: String? = nil, status: AgentStatus, title: String? = nil, titleIsDefault: Bool? = nil, sessionTitle: String? = nil, cwd: String? = nil, session: AgentSession? = nil, source: String? = nil, sourceName: String? = nil, capabilities: [AgentCapability]? = nil, conversation: String? = nil) {
             self.paneId = paneId
             self.workspaceId = workspaceId
             self.tabId = tabId
@@ -1981,6 +2005,10 @@ extension HostServiceProtocol {
             self.sessionTitle = sessionTitle
             self.cwd = cwd
             self.session = session
+            self.source = source
+            self.sourceName = sourceName
+            self.capabilities = capabilities
+            self.conversation = conversation
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -1994,6 +2022,68 @@ extension HostServiceProtocol {
             case sessionTitle = "session_title"
             case cwd
             case session
+            case source
+            case sourceName = "source_name"
+            case capabilities
+            case conversation
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 一段對話做得到的事(raychiutw/purrdr.host#446):read 讀對話、send 送訊息、answer 回答提問與核准、stop 停止、terminal 即時終端機畫面。沒列的動作送了會回 agent_action_unsupported(#447)。app 略過不認得的值。
+    public enum AgentCapability: String, Codable, Sendable, CaseIterable {
+        case read
+        case send
+        case answer
+        case stop
+        case terminal
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = AgentCapability(rawValue: value) ?? .unrecognized
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// Agent 來源能不能用(raychiutw/purrdr.host#446):available;not_running(工具沒有啟動);reconnect_required(配對失效,要在主機上重新連接);unsupported_version(工具的版本不支援)。
+    public enum AgentSourceState: String, Codable, Sendable, CaseIterable {
+        case available
+        case notRunning = "not_running"
+        case reconnectRequired = "reconnect_required"
+        case unsupportedVersion = "unsupported_version"
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = AgentSourceState(rawValue: value) ?? .unrecognized
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 一個已設定的 Agent 來源(herdr 以外)。不是 available 時,主機服務最後看到的對話仍在 agents 裡,status 是 unknown、capabilities 是空的。
+    public struct AgentSourceStatus: Codable, Sendable, Equatable {
+        /// 來源識別碼,例如 orca。
+        public var id: String
+        /// 顯示名稱,例如 Orca。
+        public var name: String
+        public var state: AgentSourceState
+
+        public init(id: String, name: String, state: AgentSourceState) {
+            self.id = id
+            self.name = name
+            self.state = state
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case id
+            case name
+            case state
         }
     }
 }
@@ -2056,7 +2146,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 對 Pane 送出按鍵(herdr pane.send_keys)。
+    /// 對 Pane 送出按鍵(herdr pane.send_keys)。其他 Agent 來源的終端機(#452)也適用,不收 expected_screen;有不認得的鍵名就整則不送,回 agent_action_refused。
     public struct PaneSendKeys: Codable, Sendable, Equatable {
         public var requestId: String
         public var paneId: String
@@ -2089,19 +2179,23 @@ extension HostServiceProtocol {
     /// 按鍵已送到 Pane。
     public struct PaneSendKeysResult: Codable, Sendable, Equatable {
         public var requestId: String
+        /// 其他 Agent 來源的終端機才有(raychiutw/purrdr.host#452):accepted = 來源已寫進終端機;unproven = 送了但無法證明,app 要如實顯示、不可自動重送。沒寫進去的一律回錯誤。
+        public var outcome: AgentActionOutcome?
 
-        public init(requestId: String) {
+        public init(requestId: String, outcome: AgentActionOutcome? = nil) {
             self.requestId = requestId
+            self.outcome = outcome
         }
 
         private enum CodingKeys: String, CodingKey {
             case requestId = "request_id"
+            case outcome
         }
     }
 }
 
 extension HostServiceProtocol {
-    /// 開 Pane 終端機(purrdr.ios#ADR-0005):主機服務以子行程執行 herdr terminal session control;唯讀裝置改用 observe(只能看)。串流識別碼就是這個請求的 request_id。
+    /// 開 Pane 終端機(purrdr.ios#ADR-0005):主機服務以子行程執行 herdr terminal session control;唯讀裝置改用 observe(只能看)。串流識別碼就是這個請求的 request_id。其他 Agent 來源的終端機(capabilities 有 terminal,#452)以清單上的 pane_id 當 target:先回 open.result 再接上,接不上時送 pane.terminal.closed;columns 與 rows 不會改變來源的終端機尺寸,takeover 忽略。
     public struct PaneTerminalOpen: Codable, Sendable, Equatable {
         public var requestId: String
         /// pane id 或 terminal id。
@@ -2153,7 +2247,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 一次畫面更新:herdr terminal.frame 原樣轉接。
+    /// 一次畫面更新:herdr terminal.frame 原樣轉接。其他 Agent 來源的終端機(#452):full 為 false 時 bytes 是程式的原始輸出(會換行捲動);width 與 height 是來源終端機的實際格數,可能與開啟時要求的不同,app 的 terminal 要用這個格數。跟不上時略過中間的輸出,改送 full 為 true 的目前畫面。
     public struct PaneTerminalFrame: Codable, Sendable, Equatable {
         public var streamId: String
         /// 每條連線從 1 起算。
@@ -2256,7 +2350,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// Pane 終端機的鍵盤輸入(herdr terminal.input)。不回應;稽核只在開啟時記一筆，不記內容。
+    /// Pane 終端機的鍵盤輸入(herdr terminal.input)。不回應;稽核只在開啟時記一筆，不記內容。其他 Agent 來源的終端機(#452)只收 UTF-8 文字;送不進去、無法證明送達或來得太快時結束串流(ending closed、code unknown,reason 是原因),之後的輸入不會送。
     public struct PaneTerminalInput: Codable, Sendable, Equatable {
         public var streamId: String
         /// 輸入 bytes 的標準 base64,每則不超過 64 KiB。
@@ -2275,7 +2369,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 改變 viewport 格數(herdr terminal.resize)。不回應。
+    /// 改變 viewport 格數(herdr terminal.resize)。不回應。其他 Agent 來源的終端機忽略這則訊息(#452)。
     public struct PaneTerminalResize: Codable, Sendable, Equatable {
         public var streamId: String
         public var columns: Int
@@ -2296,7 +2390,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 捲動(herdr terminal.scroll)。source 沒帶時是 wheel。不回應。
+    /// 捲動(herdr terminal.scroll)。source 沒帶時是 wheel。不回應。其他 Agent 來源的終端機忽略這則訊息,app 捲動自己的歷史(#452)。
     public struct PaneTerminalScroll: Codable, Sendable, Equatable {
         public var streamId: String
         public var direction: TerminalScrollDirection
@@ -2371,7 +2465,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 重播 Pane 終端機(0.58.0 起,raychiutw/purrdr.host#202;welcome.features 有 terminal_replay 才送):主機服務替每個開過終端機串流的 Pane 用 headless terminal model 吃 herdr 的畫面更新，保留捲出畫面的最近 10,000 行歷史(只存記憶體)。這個請求把歷史、目前畫面、游標與輸入模式重組成一段 ANSI bytes，以 64 KiB 為上限分塊(pane.terminal.replay.chunk,index 從 0 起連續)送出，最後送 pane.terminal.replay.end 當結束標記。app 把全部分塊依序餵進一個剛建立、格數等於分塊 width／height 的 terminal 即還原。target 要與開終端機串流時的 target 完全相同(pane id 與 terminal id 是各自的 model);沒有這個 target 的 model(從沒開過、或 herdr 已回報該終端機結束而釋放)回 invalid_message。唯讀，唯讀裝置也可用;不經 herdr，只讀主機記憶體。
+    /// 重播 Pane 終端機(0.58.0 起,raychiutw/purrdr.host#202;welcome.features 有 terminal_replay 才送):主機服務替每個開過終端機串流的 Pane 用 headless terminal model 吃 herdr 的畫面更新，保留捲出畫面的最近 10,000 行歷史(只存記憶體)。這個請求把歷史、目前畫面、游標與輸入模式重組成一段 ANSI bytes，以 64 KiB 為上限分塊(pane.terminal.replay.chunk,index 從 0 起連續)送出，最後送 pane.terminal.replay.end 當結束標記。app 把全部分塊依序餵進一個剛建立、格數等於分塊 width／height 的 terminal 即還原。target 要與開終端機串流時的 target 完全相同(pane id 與 terminal id 是各自的 model);沒有這個 target 的 model(從沒開過、或 herdr 已回報該終端機結束而釋放)回 invalid_message。唯讀，唯讀裝置也可用;不經 herdr，只讀主機記憶體。其他 Agent 來源的終端機(#452)不必先開串流,歷史長度由來源決定;來源不能用時回 agent_source_unavailable,Agent 已不在時回 pane_changed。
     public struct PaneTerminalReplay: Codable, Sendable, Equatable {
         public var requestId: String
         /// 開終端機串流時的 target(pane id 或 terminal id)。
@@ -3162,18 +3256,23 @@ extension HostServiceProtocol {
     /// 一個要讀預覽的對話紀錄。known_version 是上次這個主機服務回的 version(app 原樣帶回，不解讀)。
     public struct TranscriptPreviewEntry: Codable, Sendable, Equatable {
         public var key: String
-        public var path: String
+        /// herdr 的對話紀錄路徑。給 conversation 時省略。
+        public var path: String?
+        /// agents.list 給的不透明對話參照(raychiutw/purrdr.host#446),只用於 conversation.previews;path 與 conversation 恰好給一個。
+        public var conversation: String?
         public var knownVersion: String?
 
-        public init(key: String, path: String, knownVersion: String? = nil) {
+        public init(key: String, path: String? = nil, conversation: String? = nil, knownVersion: String? = nil) {
             self.key = key
             self.path = path
+            self.conversation = conversation
             self.knownVersion = knownVersion
         }
 
         private enum CodingKeys: String, CodingKey {
             case key
             case path
+            case conversation
             case knownVersion = "known_version"
         }
     }
@@ -3561,7 +3660,10 @@ extension HostServiceProtocol {
     public struct ConversationOpen: Codable, Sendable, Equatable {
         public var requestId: String
         public var streamId: String
-        public var path: String
+        /// herdr 的對話紀錄路徑。給 conversation 時省略。
+        public var path: String?
+        /// agents.list 給的不透明對話參照(raychiutw/purrdr.host#446),只用於 herdr 以外的來源。path 與 conversation 恰好給一個,否則回 invalid_message。不是這條連線目前看得到的對話回 transcript_not_allowed;來源現在不能用回 agent_source_unavailable。
+        public var conversation: String?
         /// 快照最多幾則訊息(以整行為單位,同一行解出的訊息不拆開,所以可能多幾則);超過 1000 時夾到 1000。
         public var limit: Int
         /// 往前讀對話紀錄的 byte 上限,沒給時 4 MiB,最大 8 MiB(超過時夾到 8 MiB);大檔不整份讀進記憶體,上限內湊不滿 limit 時回較少的訊息(older_cursor 仍可往前翻)。單行超過上限時那一行不成為訊息、直接略過,older_cursor 一定比傳入的游標更前面。
@@ -3571,10 +3673,11 @@ extension HostServiceProtocol {
         /// 要不要一併接上 Agent 的即時層(0.58.0 起,raychiutw/purrdr.host#206;welcome.features 有 codex_live 才能用,沒帶等於 false)。為 true 時主機服務另以 conversation.live 推送這段對話的即時狀態與正在生成的回覆(見 ConversationLive);目前只有 Codex 有即時層,其他 Agent 回一則 state 為 unavailable、reason 為 unsupported_agent 的 conversation.live。對話紀錄仍是正本,conversation.update 照常推送。
         public var live: Bool?
 
-        public init(requestId: String, streamId: String, path: String, limit: Int, maxBytes: Int? = nil, cursor: String? = nil, live: Bool? = nil) {
+        public init(requestId: String, streamId: String, path: String? = nil, conversation: String? = nil, limit: Int, maxBytes: Int? = nil, cursor: String? = nil, live: Bool? = nil) {
             self.requestId = requestId
             self.streamId = streamId
             self.path = path
+            self.conversation = conversation
             self.limit = limit
             self.maxBytes = maxBytes
             self.cursor = cursor
@@ -3585,6 +3688,7 @@ extension HostServiceProtocol {
             case requestId = "request_id"
             case streamId = "stream_id"
             case path
+            case conversation
             case limit
             case maxBytes = "max_bytes"
             case cursor
@@ -3829,16 +3933,20 @@ extension HostServiceProtocol {
     /// 往前翻一頁(0.56.0 起,raychiutw/purrdr.host#158;welcome.features 有 conversation_channel 才能用)。cursor 是之前回應的 page.older_cursor;對不上(紀錄被換掉)時回 reset 為 true 的最新快照,不回錯誤。
     public struct ConversationOlder: Codable, Sendable, Equatable {
         public var requestId: String
-        public var path: String
+        /// herdr 的對話紀錄路徑。給 conversation 時省略。
+        public var path: String?
+        /// agents.list 給的不透明對話參照(raychiutw/purrdr.host#446),只用於 herdr 以外的來源。path 與 conversation 恰好給一個,否則回 invalid_message。不是這條連線目前看得到的對話回 transcript_not_allowed;來源現在不能用回 agent_source_unavailable。
+        public var conversation: String?
         public var cursor: String
         /// 同 conversation.open(超過 1000 夾到 1000)。
         public var limit: Int
         /// 同 conversation.open(最大 8 MiB)。
         public var maxBytes: Int?
 
-        public init(requestId: String, path: String, cursor: String, limit: Int, maxBytes: Int? = nil) {
+        public init(requestId: String, path: String? = nil, conversation: String? = nil, cursor: String, limit: Int, maxBytes: Int? = nil) {
             self.requestId = requestId
             self.path = path
+            self.conversation = conversation
             self.cursor = cursor
             self.limit = limit
             self.maxBytes = maxBytes
@@ -3847,6 +3955,7 @@ extension HostServiceProtocol {
         private enum CodingKeys: String, CodingKey {
             case requestId = "request_id"
             case path
+            case conversation
             case cursor
             case limit
             case maxBytes = "max_bytes"
@@ -3906,7 +4015,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 列表預覽(0.56.0 起,raychiutw/purrdr.host#158;welcome.features 有 conversation_channel 才能用):一次讀多個對話的最新狀態。path 必須是這條連線可讀的,任一個不是就整個請求回 transcript_not_allowed。
+    /// 列表預覽(0.56.0 起,raychiutw/purrdr.host#158;welcome.features 有 conversation_channel 才能用):一次讀多個對話的最新狀態。path 必須是這條連線可讀的,任一個不是就整個請求回 transcript_not_allowed。entries 也可以改給 conversation(其他 Agent 來源),但一個請求只能全是 path 或全是 conversation,混用回 invalid_message;不認得、過期或來源不能用的 conversation 不在結果裡,不影響其他項。
     public struct ConversationPreviews: Codable, Sendable, Equatable {
         public var requestId: String
         public var entries: [TranscriptPreviewEntry]
@@ -4208,7 +4317,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 由主機停止一個 Pane 裡 Agent 正在做的事(raychiutw/purrdr.host#429、purrdr.ios#1577;welcome.features 有 agent_stop 才能用):主機自己讀畫面判斷、送按鍵、確認結果,app 不讀畫面。target turn 停目前這一輪(主回合);主回合沒有在跑而只剩背景子代理時一個鍵都不送,回 background_only 與個數,由 app 詢問使用者後再送 target background。target background 停掉背景子代理(Claude Code:ctrl+x ctrl+k,看到確認提示才送第二次)。背景指令(run_in_background 的 shell)停不掉,只回報 background_shells。只有 Claude Code;其他 Agent 回 unsupported、什麼都不送(app 照舊送 Esc)。Agent 在等回覆(blocked)時一律不送鍵。標 x-write,唯讀裝置被拒。同一個 Pane 的寫入依序處理。expected_session 同 pane.send_keys,不符回 pane_changed、什麼都沒送。舊版 app 直接送 Esc 的路徑不受影響。
+    /// 由主機停止一個 Pane 裡 Agent 正在做的事(raychiutw/purrdr.host#429、purrdr.ios#1577;welcome.features 有 agent_stop 才能用):主機自己讀畫面判斷、送按鍵、確認結果,app 不讀畫面。target turn 停目前這一輪(主回合);主回合沒有在跑而只剩背景子代理時一個鍵都不送,回 background_only 與個數,由 app 詢問使用者後再送 target background。target background 停掉背景子代理(Claude Code:ctrl+x ctrl+k,看到確認提示才送第二次)。背景指令(run_in_background 的 shell)停不掉,只回報 background_shells。只有 Claude Code;其他 Agent 回 unsupported、什麼都不送(app 照舊送 Esc)。Agent 在等回覆(blocked)時一律不送鍵。標 x-write,唯讀裝置被拒。同一個 Pane 的寫入依序處理。expected_session 同 pane.send_keys,不符回 pane_changed、什麼都沒送。舊版 app 直接送 Esc 的路徑不受影響。其他 Agent 來源的對話(raychiutw/purrdr.host#447)以 pane_id 指定,capabilities 要有 stop,只有 target turn(background 回 agent_action_unsupported),expected_session 同 agent.prompt。
     public struct AgentStop: Codable, Sendable, Equatable {
         public var requestId: String
         public var paneId: String
@@ -4277,7 +4386,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// agent.stop 的結果。stopped = 要停的對象已確認停下;background_only = target turn 時主回合沒有在跑、只剩背景子代理,沒送任何鍵;nothing_running = 沒有可停的東西,沒送任何鍵;blocked = Agent 在等回覆,沒送任何鍵;not_stopped = 送了鍵但沒確認停下;unreadable = 畫面判不出來,沒送任何鍵(app 可退回自己送 Esc);unsupported = 這個 Agent 不由主機停,沒送任何鍵(app 照舊送 Esc)。app 遇到未知的值當 not_stopped。
+    /// agent.stop 的結果。stopped = 要停的對象已確認停下;background_only = target turn 時主回合沒有在跑、只剩背景子代理,沒送任何鍵;nothing_running = 沒有可停的東西,沒送任何鍵;blocked = Agent 在等回覆,沒送任何鍵;not_stopped = 送了鍵但沒確認停下;unreadable = 畫面判不出來,沒送任何鍵(app 可退回自己送 Esc);unsupported = 這個 Agent 不由主機停,沒送任何鍵(app 照舊送 Esc)。accepted = 其他 Agent 來源收下了停止要求,還沒確認停下(#447);其他來源的對話只會回 stopped、accepted、not_stopped。app 遇到未知的值當 not_stopped。
     public enum AgentStopOutcome: String, Codable, Sendable, CaseIterable {
         case stopped
         case backgroundOnly = "background_only"
@@ -4286,6 +4395,7 @@ extension HostServiceProtocol {
         case notStopped = "not_stopped"
         case unreadable
         case unsupported
+        case accepted
         /// 不認得的值(較新版本才有)。
         case unrecognized
 
@@ -4749,7 +4859,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 對 Pane 送出文字(herdr pane.send_text),不補 Enter。
+    /// 對 Pane 送出文字(herdr pane.send_text),不補 Enter。其他 Agent 來源的終端機(#452)也適用,不收 expected_screen,text 不超過 64 KiB。
     public struct PaneSendText: Codable, Sendable, Equatable {
         public var requestId: String
         public var paneId: String
@@ -4781,13 +4891,17 @@ extension HostServiceProtocol {
     /// 文字已送到 Pane。
     public struct PaneSendTextResult: Codable, Sendable, Equatable {
         public var requestId: String
+        /// 其他 Agent 來源的終端機才有(raychiutw/purrdr.host#452):accepted = 來源已寫進終端機;unproven = 送了但無法證明,app 要如實顯示、不可自動重送。沒寫進去的一律回錯誤。
+        public var outcome: AgentActionOutcome?
 
-        public init(requestId: String) {
+        public init(requestId: String, outcome: AgentActionOutcome? = nil) {
             self.requestId = requestId
+            self.outcome = outcome
         }
 
         private enum CodingKeys: String, CodingKey {
             case requestId = "request_id"
+            case outcome
         }
     }
 }
@@ -4878,7 +4992,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 對 Agent 送出 prompt(herdr agent.prompt,target 是 pane_id)。
+    /// 對 Agent 送出 prompt(herdr agent.prompt,target 是 pane_id)。其他 Agent 來源的對話(raychiutw/purrdr.host#447)同樣以 pane_id 指定,capabilities 要有 send:expected_session 比對 agents.list 給的 session.value,不符或對話已不在回 pane_changed;wait 不看;不能帶 expected_screen(回 invalid_message);結果看 outcome。
     public struct AgentPrompt: Codable, Sendable, Equatable {
         public var requestId: String
         public var paneId: String
@@ -4955,6 +5069,22 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
+    /// 對其他 Agent 來源的對話做一個動作的結果(raychiutw/purrdr.host#447)。confirmed = 來源證明做到了;accepted = 來源收下了,還沒有證明;unproven = 送了但無法證明有沒有送達,app 要如實顯示、不可自動重送。什麼都沒做的一律回錯誤,不在這裡。列舉容許未知值。
+    public enum AgentActionOutcome: String, Codable, Sendable, CaseIterable {
+        case confirmed
+        case accepted
+        case unproven
+        /// 不認得的值(較新版本才有)。
+        case unrecognized
+
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = AgentActionOutcome(rawValue: value) ?? .unrecognized
+        }
+    }
+}
+
+extension HostServiceProtocol {
     /// herdr 收下 prompt。等待逾時、Agent 在等回答等情況以 herdr_error 回報(herdr_code 如 timeout、agent_blocked)。
     public struct AgentPromptResult: Codable, Sendable, Equatable {
         public var requestId: String
@@ -4964,12 +5094,15 @@ extension HostServiceProtocol {
         public var submitConfirmed: Bool?
         /// 主機服務補送了一個 Enter 時才出現(true);沒補時省略。
         public var enterSent: Bool?
+        /// 其他 Agent 來源的對話才有(raychiutw/purrdr.host#447),此時沒有 delivery、submit_confirmed 與 enter_sent。
+        public var outcome: AgentActionOutcome?
 
-        public init(requestId: String, delivery: String? = nil, submitConfirmed: Bool? = nil, enterSent: Bool? = nil) {
+        public init(requestId: String, delivery: String? = nil, submitConfirmed: Bool? = nil, enterSent: Bool? = nil, outcome: AgentActionOutcome? = nil) {
             self.requestId = requestId
             self.delivery = delivery
             self.submitConfirmed = submitConfirmed
             self.enterSent = enterSent
+            self.outcome = outcome
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -4977,6 +5110,7 @@ extension HostServiceProtocol {
             case delivery
             case submitConfirmed = "submit_confirmed"
             case enterSent = "enter_sent"
+            case outcome
         }
     }
 }
@@ -5691,7 +5825,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// Send When Done 佇列(raychiutw/purrdr.host#30):主機服務的 Agent 觀察者在 Agent 從 working 變成 idle／done 時送出佇列的第一則(經 expected_session 比對)。帶 pane_id 時只回這個 pane。
+    /// Send When Done 佇列(raychiutw/purrdr.host#30):主機服務的 Agent 觀察者在 Agent 從 working 變成 idle／done 時送出佇列的第一則(經 expected_session 比對)。帶 pane_id 時只回這個 pane。其他 Agent 來源的對話同樣能排(raychiutw/purrdr.host#447),只給 hello 帶 accepts_agent_sources 的連線。
     public struct QueueList: Codable, Sendable, Equatable {
         public var requestId: String
         public var paneId: String?
@@ -5769,9 +5903,10 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 佇列暫停的原因。session_changed:要送出時 pane 的 Agent session 已不是第一則的 expected_session,沒有送出;remove 或 reorder 換掉第一則後解除(add 加在後面不解除),下次 Agent 做完再試。
+    /// 佇列暫停的原因。session_changed:要送出時 pane 的 Agent session 已不是第一則的 expected_session,沒有送出;remove 或 reorder 換掉第一則後解除(add 加在後面不解除),下次 Agent 做完再試。unconfirmed:第一則送出了但無法證明有沒有送達(只有其他 Agent 來源,#447),留在佇列、不自動重送,解除方式相同。
     public enum QueuePause: String, Codable, Sendable, CaseIterable {
         case sessionChanged = "session_changed"
+        case unconfirmed
         /// 不認得的值(較新版本才有)。
         case unrecognized
 
@@ -5783,7 +5918,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 排一則訊息到 pane 的佇列尾端;expected_session 必填(送出前比對，對象換了就不送)。每個 pane 最多 20 則(超過回 queue_full),每則最多 64 KiB(UTF-8)。佇列存在狀態資料夾，主機服務重啟後還在;稽核不記內容。
+    /// 排一則訊息到 pane 的佇列尾端;expected_session 必填(送出前比對，對象換了就不送)。每個 pane 最多 20 則(超過回 queue_full),每則最多 64 KiB(UTF-8)。佇列存在狀態資料夾，主機服務重啟後還在;稽核不記內容。其他 Agent 來源的對話(#447)要有 send 能力,排入時就比對 expected_session,不符回 pane_changed。
     public struct QueueAdd: Codable, Sendable, Equatable {
         public var requestId: String
         public var paneId: String
@@ -5969,7 +6104,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 一筆 herdr 事件訂閱。herdr 不認得的事件或不存在的 Pane 會讓整個訂閱被拒(herdr_error)。
+    /// 一筆 herdr 事件訂閱。herdr 不認得的事件或不存在的 Pane 會讓整個訂閱被拒(herdr_error)。例外:hello 帶 accepts_agent_sources 的連線可以訂 agent_sources.changed(由主機服務產生,不經 herdr,沒有 herdr 也能訂):其他來源的 Agent 或來源狀態變了就推一則同名事件,app 重讀 agents.list。它要自己一條串流,與 herdr 的事件混在同一個請求回 invalid_message。
     public struct EventSubscription: Codable, Sendable, Equatable {
         /// herdr 的訂閱型別，例如 pane.agent_status_changed、workspace.created。
         public var event: String
@@ -9700,9 +9835,9 @@ extension HostServiceProtocol {
     public struct AgentRequest: Codable, Sendable, Equatable {
         public var agentRequestId: String
         public var kind: AgentRequestKind
-        /// 請求所在的 herdr Pane。
+        /// 請求所在的 herdr Pane,或其他 Agent 來源的對話(agents.list 的 pane_id)。
         public var paneId: String
-        /// Agent 的 session(Claude 的 session;Codex 是 herdr 回報的 session)。
+        /// Agent 的 session(Claude 的 session;Codex 是 herdr 回報的 session)。其他 Agent 來源的是 agents.list 的 session.value,沒有時是空字串。
         public var sessionId: String
         /// 主機服務收到請求的時間(Unix 秒)。
         public var openedAt: Int
@@ -9738,10 +9873,11 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 請求怎麼來的。hook:Agent 的 hook 或 daemon 直接交來的結構化請求(省略 source 時的預設);screen:沒有 hook，主機讀 Pane 畫面判讀出來的。畫面來源的選項由主機依畫面分類，app 不比對 Agent 文字。列舉容許未知值。
+    /// 請求怎麼來的。hook:Agent 的 hook 或 daemon 直接交來的結構化請求(省略 source 時的預設);screen:沒有 hook，主機讀 Pane 畫面判讀出來的。畫面來源的選項由主機依畫面分類，app 不比對 Agent 文字。agent_source:herdr 以外的 Agent 來源交來的(raychiutw/purrdr.host#447,只給 hello 帶 accepts_agent_sources 的連線);選項完全由來源給。列舉容許未知值。
     public enum AgentRequestSource: String, Codable, Sendable, CaseIterable {
         case hook
         case screen
+        case agentSource = "agent_source"
         /// 不認得的值(較新版本才有)。
         case unrecognized
 
@@ -9758,7 +9894,7 @@ extension HostServiceProtocol {
         public var toolName: String
         /// 工具輸入的 JSON 文字(例如 Bash 的 command)。Codex 的指令核准 tool_name 為 Bash,內容含 command(原樣含 /bin/zsh -lc '…'),有才帶 cwd、description;套用修改 tool_name 為 apply_patch,含 changes,有才帶 description、grant_root。
         public var toolInputJson: String
-        /// Claude 給的選項(permission_suggestions,例如永遠允許某個指令);沒有就是空陣列(Antigravity 與 Codex 一律是空陣列，只有允許一次與拒絕)。允許一次與拒絕不在這裡，固定提供。
+        /// Claude 給的選項(permission_suggestions,例如永遠允許某個指令);沒有就是空陣列(Antigravity 與 Codex 一律是空陣列，只有允許一次與拒絕)。允許一次與拒絕不在這裡，固定提供。例外:請求的 source 是 agent_source 時(raychiutw/purrdr.host#447)這裡就是全部的選項,app 照順序顯示 label,不另外加允許與拒絕。
         public var options: [PermissionOption]
         /// 主機排好的核准預覽(raychiutw/purrdr.host#349,welcome.features 有 approval_preview 才會帶);app 顯示它,不自行解讀 tool_input_json。
         public var preview: ApprovalPreview?
@@ -9828,22 +9964,25 @@ extension HostServiceProtocol {
         public var index: Int
         /// Claude 這個選項的 JSON 文字(addRules、setMode 等),app 自行排版。畫面來源的選項沒有 Claude 的 suggestion，固定是 {}，以下面的 label、semantic 為準。
         public var suggestionJson: String
-        /// 只有畫面來源的選項才有(raychiutw/purrdr.host#346):畫面上這個選項的文字。
+        /// 畫面來源(raychiutw/purrdr.host#346)與其他 Agent 來源(#447)的選項才有:畫面上或來源給的文字,app 原樣顯示。
         public var label: String?
-        /// 只有畫面來源的選項才有:主機依畫面分類的語意，app 不比對 Agent 文字。
+        /// 畫面來源與其他 Agent 來源的選項才有:主機依畫面分類、或來源宣告的語意，app 不比對 Agent 文字。來源沒說的是 other(例如 Codex 的「Stop」:結束這一輪,不是拒絕後繼續)。
         public var semantic: PermissionOptionSemantic?
-        /// 只有畫面來源的選項才有:true 表示這個選項會被記住(「不要再問」「這個 session 都允許」);省略代表不是。
+        /// 畫面來源與其他 Agent 來源的選項才有:true 表示這個選項會被記住(「不要再問」「這個 session 都允許」);省略代表不是。
         public var persistent: Bool?
-        /// 只有畫面來源的選項才有:true 表示選它之後可以再輸入文字(「No, and tell Claude…」)，permission.answer 的 message 會由主機選這一項、輸入文字送出;省略代表不能。
+        /// 畫面來源與其他 Agent 來源的選項才有:true 表示選它之後可以再輸入文字(「No, and tell Claude…」)，permission.answer 的 message 會由主機選這一項、輸入文字送出;省略代表不能。
         public var acceptsText: Bool?
+        /// 這個選項的說明(raychiutw/purrdr.host#447);只有其他 Agent 來源給了才有。
+        public var description: String?
 
-        public init(index: Int, suggestionJson: String, label: String? = nil, semantic: PermissionOptionSemantic? = nil, persistent: Bool? = nil, acceptsText: Bool? = nil) {
+        public init(index: Int, suggestionJson: String, label: String? = nil, semantic: PermissionOptionSemantic? = nil, persistent: Bool? = nil, acceptsText: Bool? = nil, description: String? = nil) {
             self.index = index
             self.suggestionJson = suggestionJson
             self.label = label
             self.semantic = semantic
             self.persistent = persistent
             self.acceptsText = acceptsText
+            self.description = description
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -9853,6 +9992,7 @@ extension HostServiceProtocol {
             case semantic
             case persistent
             case acceptsText = "accepts_text"
+            case description
         }
     }
 }
@@ -9874,10 +10014,13 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 畫面來源的回答結果(只有 source 是 screen 的請求才有)。delivered:按鍵已送出，且重讀畫面看到選單已經離開;timed_out:主機的期限(送鍵與確認合計)到了，沒有確認結果，請到終端機確認，請求以 unconfirmed 結束，app 不自動重送。列舉容許未知值。
+    /// 畫面來源與其他 Agent 來源的回答結果(source 是 screen 或 agent_source 的請求才有)。delivered:按鍵已送出，且重讀畫面看到選單已經離開;timed_out:主機的期限(送鍵與確認合計)到了，沒有確認結果，請到終端機確認，請求以 unconfirmed 結束，app 不自動重送。agent_source 的請求(#447)只會回這四種:delivered 是來源證明這次的回答生效了;accepted 是來源收下了,還沒有證明;unconfirmed 是送了但無法證明,app 不自動重送;answered_elsewhere 是在這次之前已經有別的回答,這次沒有生效,actual_option 是實際選的。列舉容許未知值。
     public enum PermissionAnswerOutcome: String, Codable, Sendable, CaseIterable {
         case delivered
         case timedOut = "timed_out"
+        case accepted
+        case unconfirmed
+        case answeredElsewhere = "answered_elsewhere"
         /// 不認得的值(較新版本才有)。
         case unrecognized
 
@@ -9905,7 +10048,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 回答一個權限請求(0.56.0 起,raychiutw/purrdr.host#129)。寫入類:唯讀裝置回 read_only_device。與 TUI 先答先贏:請求已結束(別人答掉、TUI 先答、Agent 已離開、等太久)、識別碼不認得或是舊的，一律回 agent_request_unknown 且不做任何事。claude_option 的 option_index 缺少或超出範圍回 invalid_message，請求仍在等。成功只代表回答已交給 Claude 的 hook，不保證 Claude 之後怎麼做。
+    /// 回答一個權限請求(0.56.0 起,raychiutw/purrdr.host#129)。寫入類:唯讀裝置回 read_only_device。與 TUI 先答先贏:請求已結束(別人答掉、TUI 先答、Agent 已離開、等太久)、識別碼不認得或是舊的，一律回 agent_request_unknown 且不做任何事。claude_option 的 option_index 缺少或超出範圍回 invalid_message，請求仍在等。source 是 agent_source 的請求(raychiutw/purrdr.host#447)只能用 claude_option 加 option_index 選來源給的選項,allow_once 與 deny 回 invalid_message;請求已換成新的版本回 agent_request_changed;結果看 outcome。成功只代表回答已交給 Claude 的 hook，不保證 Claude 之後怎麼做。
     public struct PermissionAnswer: Codable, Sendable, Equatable {
         public var requestId: String
         public var agentRequestId: String
@@ -9938,15 +10081,18 @@ extension HostServiceProtocol {
     public struct PermissionAnswerResult: Codable, Sendable, Equatable {
         public var requestId: String
         public var agentRequestId: String
-        /// 只有畫面來源的請求才有(raychiutw/purrdr.host#346);hook 來源省略。
+        /// source 是 screen(raychiutw/purrdr.host#346)或 agent_source(#447)的請求才有;hook 來源省略。
         public var outcome: PermissionAnswerOutcome?
+        /// outcome 是 answered_elsewhere 時實際選的選項文字(raychiutw/purrdr.host#447);來源說不出是哪一個時省略。
+        public var actualOption: String?
         /// 畫面來源的請求(raychiutw/purrdr.host#346):帶了理由、選到的拒絕選項又能輸入文字才是 true;選項不能輸入文字時理由沒送到，是 false，拒絕本身仍已送出。claude_option 帶 message 同理(raychiutw/purrdr.host#363):option_index 指向 accepts_text 的選項(含非拒絕的，例如「是，並告訴 Claude 要做什麼」)時選它、輸入 message 再按 Enter,true;指向不能輸入文字的選項時照樣選它、message 沒送到，是 false(不回 invalid_message);長度與控制字元的檢查同拒絕理由。只有帶理由拒絕 Codex 的核准時才有(0.58.0 起,raychiutw/purrdr.host#211):true 表示 Codex 收下了理由;false 表示理由沒送到(那一輪已結束、daemon 拒收或斷線),拒絕本身仍已送出,app 應提示使用者。
         public var messageDelivered: Bool?
 
-        public init(requestId: String, agentRequestId: String, outcome: PermissionAnswerOutcome? = nil, messageDelivered: Bool? = nil) {
+        public init(requestId: String, agentRequestId: String, outcome: PermissionAnswerOutcome? = nil, actualOption: String? = nil, messageDelivered: Bool? = nil) {
             self.requestId = requestId
             self.agentRequestId = agentRequestId
             self.outcome = outcome
+            self.actualOption = actualOption
             self.messageDelivered = messageDelivered
         }
 
@@ -9954,6 +10100,7 @@ extension HostServiceProtocol {
             case requestId = "request_id"
             case agentRequestId = "agent_request_id"
             case outcome
+            case actualOption = "actual_option"
             case messageDelivered = "message_delivered"
         }
     }
@@ -10075,7 +10222,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 回答一個提問(0.56.0 起,raychiutw/purrdr.host#151;welcome.features 有 agent_questions 才能用)。寫入類:唯讀裝置回 read_only_device。action 是 answer 時 answers 依題目順序一題一個，每題都要有非空答案(缺題、空字串、不存在的選項、單選選兩個、單選又選又寫都回 invalid_message，請求仍在等)，因為 Claude 會把缺答案或空字串當成使用者不答;discuss 的 answers 可以空或只含已選的，note 可不填;cancel 不看 answers。識別碼不認得、已結束(TUI 先答、Agent 離開、等太久)、舊的或不是提問，回 agent_request_unknown(不是提問回 invalid_message)。成功的結果以 Agent 的對話紀錄為準:出現結果前不會回 adopted，等不到回 unconfirmed，不自動重送。Antigravity 的提問(0.56.0 起,raychiutw/purrdr.host#152)由主機依題目送鍵:送鍵前與途中核對畫面是同一題，對不上就停手回 unconfirmed(可能帶 leftover_input);discuss 回 invalid_message(QuestionContent.discuss_available 為 false);cancel 對應 Esc(略過)。
+    /// 回答一個提問(0.56.0 起,raychiutw/purrdr.host#151;welcome.features 有 agent_questions 才能用)。寫入類:唯讀裝置回 read_only_device。action 是 answer 時 answers 依題目順序一題一個，每題都要有非空答案(缺題、空字串、不存在的選項、單選選兩個、單選又選又寫都回 invalid_message，請求仍在等)，因為 Claude 會把缺答案或空字串當成使用者不答;discuss 的 answers 可以空或只含已選的，note 可不填;cancel 不看 answers。識別碼不認得、已結束(TUI 先答、Agent 離開、等太久)、舊的或不是提問，回 agent_request_unknown(不是提問回 invalid_message)。成功的結果以 Agent 的對話紀錄為準:出現結果前不會回 adopted，等不到回 unconfirmed，不自動重送。Antigravity 的提問(0.56.0 起,raychiutw/purrdr.host#152)由主機依題目送鍵:送鍵前與途中核對畫面是同一題，對不上就停手回 unconfirmed(可能帶 leftover_input);discuss 回 invalid_message(QuestionContent.discuss_available 為 false);cancel 對應 Esc(略過)。source 是 agent_source 的請求(raychiutw/purrdr.host#447)只接受 answer(discuss 與 cancel 回 invalid_message,要中止請用 agent.stop);請求已換成新的版本回 agent_request_changed。
     public struct QuestionAnswer: Codable, Sendable, Equatable {
         public var requestId: String
         public var agentRequestId: String
@@ -10103,13 +10250,14 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 回答送出後對話紀錄顯示的結果。adopted:Agent 採用了這次回答(只有對話紀錄出現結果且與送出的相符才回);answered_elsewhere:結果與送出的不同(別人先答掉)，actual_answers 是實際答案;gone:題目已不在(Esc、被取消，結果沒有答案);unconfirmed:時限內沒看到結果，無法確認，請到終端機確認。timed_out:只有畫面來源的請求(raychiutw/purrdr.host#346)才有，主機送鍵與確認的期限到了，沒有確認結果，請到終端機確認，不自動重送;adopted 在畫面來源是「重讀畫面看到選單已經離開」
+    /// 回答送出後對話紀錄顯示的結果。adopted:Agent 採用了這次回答(只有對話紀錄出現結果且與送出的相符才回);answered_elsewhere:結果與送出的不同(別人先答掉)，actual_answers 是實際答案;gone:題目已不在(Esc、被取消，結果沒有答案);unconfirmed:時限內沒看到結果，無法確認，請到終端機確認。timed_out:只有畫面來源的請求(raychiutw/purrdr.host#346)才有，主機送鍵與確認的期限到了，沒有確認結果，請到終端機確認，不自動重送;adopted 在畫面來源是「重讀畫面看到選單已經離開」;accepted 只有其他 Agent 來源的請求(#447)才有:來源收下了,還沒有證明 Agent 採用。
     public enum QuestionOutcome: String, Codable, Sendable, CaseIterable {
         case adopted
         case answeredElsewhere = "answered_elsewhere"
         case gone
         case unconfirmed
         case timedOut = "timed_out"
+        case accepted
         /// 不認得的值(較新版本才有)。
         case unrecognized
 
@@ -11330,7 +11478,7 @@ extension HostServiceProtocol {
 }
 
 extension HostServiceProtocol {
-    /// 錯誤種類。files_* 是主機檔案管理(files.*,#295、ADR-0031;welcome.features 有 file_management 才可用)的穩定錯誤碼，唯讀裝置的寫入類訊息仍回 read_only_device:files_out_of_scope:路徑(解析 .. 與 symlink／junction 後)不在任何允許的根目錄內，或要刪除／搬走根目錄本身;files_not_found:不存在，或在排除清單(對外刻意同碼，不洩漏排除項目存在);files_already_exists:rename、mkdir、move、copy、新增文字檔的目的地已有同名項目;files_version_mismatch:files.download 的 version 已不是檔案目前的版本(檔案在下載中途被改);files_too_large:超過 limits 的單檔或文字檔上限;files_not_utf8:files.text.read 的檔案不是合法 UTF-8;files_permission_denied:作業系統拒絕(沒有權限);files_not_file:要檔案但路徑是資料夾;files_not_directory:要資料夾但路徑不是;files_unsupported:保留碼，主機服務目前不會回(files.* 全部可用，沒有關閉 files 功能的情境;沒有 file_management 旗標的主機服務根本不認得 files.*)。批次項目(FilesItemResult)的 error_code 也用這些碼。WSS 收到 device_token_invalid／device_token_revoked 後，主機服務以 close code 4401 關閉連線;HTTPS 請求回 401。transcript_not_allowed:session 不是 herdr 目前回報的，或路徑不是這條連線定位過的(或其 session 資料夾 subagents/ 底下的 .jsonl);transcript_unsupported:這種 agent 的對話紀錄主機服務還讀不了;file_changed:file.read 時檔案已不是要求的版本;push_plugin_failed:herdr plugin list／install／uninstall 失敗(message 是 herdr 的輸出);push_not_paired:push.update_muted／push.test 時這支裝置在這台主機沒有推播配對(push.test 另含後台回 404／410);codex_not_found:usage.codex 找不到 codex 執行檔;codex_not_signed_in:Codex 沒以 ChatGPT 登入(或用 API key);codex_failed:codex app-server 回報失敗、沒有回應或回應看不懂(message 是原因);claude_not_found:claude_usage.install 時 Claude Code 的設定資料夾(~/.claude)不存在;claude_settings_not_json:Claude 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.12.0 起);claude_cli_not_found:usage.claude 找不到 claude 執行檔;claude_not_signed_in:Claude Code 沒以 claude.ai 方案登入(API key、第三方供應商時方案用量不適用);claude_usage_failed:claude 的 get_usage 失敗、沒有回應或回應看不懂(message 是原因);antigravity_not_found:antigravity_usage.install 時 Antigravity 的設定資料夾(~/.gemini/antigravity-cli)不存在(0.56.0 起);antigravity_settings_not_json:Antigravity 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.56.0 起);antigravity_unsupported:舊版保留的碼，0.56.0 起 Windows 也能安裝 Antigravity 的 status line 包裝，不會再回;host_write_failed:claude_usage.*／antigravity_usage.* 的檔案無法安全修改(安裝紀錄壞了、設定檔不是一般檔案或讀不到、讀取之後被改過;message 是原因);push_send_failed:push.test 連不上後台或後台回其他狀態碼(message 是後台的錯誤碼，例如 subscription_required、rate_limited、apns_failed;沒有錯誤碼時是 http <狀態碼> 或連線錯誤);device_unknown:devices.revoke 的 device_id 不是這台主機配對過的裝置;upload_too_large:上傳的總大小或分塊超過 x-maximum-file-size／x-maximum-file-chunk;host_service_not_installed:主機服務不是安裝好的那份，不能從 app 管理;update_in_progress:已有另一個更新在進行;update_failed:取不到最新版本、改不了設定或啟動不了更新程序(message 是原因);pane_changed:送出前比對 expected_session／expected_screen 不符，沒有送出;cwd_not_allowed:git.status／git.diff 的 cwd 不是 herdr 目前回報的 Agent 工作目錄;not_git_repository:cwd 不在 git repo 的工作目錄裡;queue_full:這個 pane 的 Send When Done 佇列已有 20 則;queue_item_unknown:queue.remove／queue.reorder 的 item_id 不在佇列裡;request_interrupted:帶 idempotency_key 的請求在主機服務重啟前沒做完，結果不明，app 先看畫面再決定要不要用新的識別碼重送(0.56.0 起);agent_argument_not_allowed:agent.start 的 args 有清單外的旗標或不合格的值(見 x-agent-start-arguments-description;message 只指出第幾個參數);bypass_permissions_disabled:主機關閉了 Claude 的略過權限(purrdr bypass-permissions deny),要求 bypassPermissions 時不啟動;transcript_too_large:transcript.window 沒給 max_bytes 時，往前讀到 16 MiB 仍湊不滿 lines 行(超大對話檔，#108;改給 max_bytes 取得上限內的部分，或減少 lines);agent_request_unknown:permission.answer 的 agent_request_id 不認得、已結束或是舊的(0.56.0 起);agent_request_terminal_only:題目只能在終端機回答(question.terminal_only 為 true)，裝置送 question.answer／permission.answer 時回它，請求仍在等(0.56.0 起);codex_launcher_exists:codex_launcher.install 時 ~/.local/bin/codex 已是使用者自己的檔案(Windows:profile 裡已有標記區塊但不是 Purrdr 寫的)，沒有覆蓋(0.56.0 起);codex_launcher_unsupported:這個平台還不能安裝 Codex 啟動器(0.56.0 起，保留給還不支援的平台;macOS、Linux、Windows 目前都支援，不會回這個碼);you_should_know_invalid_store:You Should Know 的 store 不是 JSON 物件，沒有改動檔案;you_should_know_conflict:you_should_know.add_known／remove_known 的 expected_version 不是目前的版本，或寫入前 store 被 plugin 改過，沒有寫入，app 重讀、重套再送一次即可(可重試);you_should_know_not_found:you_should_know.add_known／remove_known／knew_it 時找不到 store;you_should_know_note_changed:you_should_know.knew_it 時該 session 的註記已不是 app 畫面上那則(plugin 換了新的或已處理)，沒有寫入，app 重讀即可(不必重送);agent_integration_herdr_not_found:agent_integration.*(0.56.0 起，#169)時找不到 herdr 執行檔;agent_integration_herdr_too_old:herdr 沒有 integration 指令(版本太舊);agent_integration_agent_not_found:agent_integration.install 時該 Agent 的設定資料夾不存在;agent_integration_unsupported:這版 herdr 沒有這個 Agent 的整合;agent_integration_permission_denied:herdr 寫整合檔時權限不足;agent_integration_failed:其他 herdr integration 失敗(message 是輸出的安全摘要:去掉控制字元、家目錄換成 ~、最多 400 字元);shell_limit_reached:shell.open 時這支裝置已有 3 個登入 Shell(0.58.0 起，#208);shell_not_found:shell.attach／shell.close 的 shell_id 不存在、已結束或不是這支裝置開的(刻意不區分，不讓別的裝置探測)；device_pending_approval:這把裝置權杖還在等已核准的裝置核准(0.58.0 起，#205;只有帶 device_approval 配對的 app 會拿到待核准的權杖，WSS 以 4401 關閉，只能用 GET /v1/pair/status 查狀態);device_approval_closed:device_approval.answer 的 approval_id 不認得、已核准／拒絕／作廢(刻意不區分);device_approval_code_mismatch:device_approval.answer 核准時帶的 verification_code 與這筆待核准的不符，沒有核准，仍在等；其他 transcript_* 對應行為規格 §4.7 的缺席、不可讀、有歧義、已壓縮。hello.app_version 比 0.56.0 舊或沒給的連線只收 0.55.x 認得的碼:claude_cli_not_found 送 claude_not_found;agent_argument_not_allowed、bypass_permissions_disabled 送 invalid_message;claude_not_signed_in、claude_usage_failed、antigravity_*、codex_launcher_*、request_interrupted、agent_request_unknown、you_should_know_*、agent_integration_*、codex_pane_title_*、files_* 送 internal_error(message 不變);agent_request_terminal_only 送 invalid_message(message 不變);shell_limit_reached、shell_not_found 送 invalid_message(message 不變);device_pending_approval 送 device_token_invalid;device_approval_closed、device_approval_code_mismatch 送 invalid_message(message 不變)。value_not_offered(#413):agent.start 的 model 或 effort 不在主機自己的 agent.launch_options 清單內,不啟動;launch_options_unsupported(#413):這個 Agent 取不到清單,或續接時帶的欄位實測不生效(agent.launch_options 的 resume),不啟動。
+    /// 錯誤種類。files_* 是主機檔案管理(files.*,#295、ADR-0031;welcome.features 有 file_management 才可用)的穩定錯誤碼，唯讀裝置的寫入類訊息仍回 read_only_device:files_out_of_scope:路徑(解析 .. 與 symlink／junction 後)不在任何允許的根目錄內，或要刪除／搬走根目錄本身;files_not_found:不存在，或在排除清單(對外刻意同碼，不洩漏排除項目存在);files_already_exists:rename、mkdir、move、copy、新增文字檔的目的地已有同名項目;files_version_mismatch:files.download 的 version 已不是檔案目前的版本(檔案在下載中途被改);files_too_large:超過 limits 的單檔或文字檔上限;files_not_utf8:files.text.read 的檔案不是合法 UTF-8;files_permission_denied:作業系統拒絕(沒有權限);files_not_file:要檔案但路徑是資料夾;files_not_directory:要資料夾但路徑不是;files_unsupported:保留碼，主機服務目前不會回(files.* 全部可用，沒有關閉 files 功能的情境;沒有 file_management 旗標的主機服務根本不認得 files.*)。批次項目(FilesItemResult)的 error_code 也用這些碼。WSS 收到 device_token_invalid／device_token_revoked 後，主機服務以 close code 4401 關閉連線;HTTPS 請求回 401。transcript_not_allowed:session 不是 herdr 目前回報的，或路徑不是這條連線定位過的(或其 session 資料夾 subagents/ 底下的 .jsonl),或 conversation 不是這條連線目前看得到的對話;agent_source_unavailable:這個 Agent 來源現在不能用(沒有啟動、要重新連接、版本不支援或沒有回應),什麼都沒做(#446、#447);agent_action_unsupported:這段對話的 capabilities 沒有這個動作,或這種訊息只適用 herdr 的 Pane(#447),什麼都沒做;agent_action_refused:Agent 來源拒絕了這個動作(#447),什麼都沒做,message 是原因;agent_request_changed:請求已換成新的版本(#447),這次的回答沒有生效,新的會以 agent_request.opened 送來;transcript_unsupported:這種 agent 的對話紀錄主機服務還讀不了;file_changed:file.read 時檔案已不是要求的版本;push_plugin_failed:herdr plugin list／install／uninstall 失敗(message 是 herdr 的輸出);push_not_paired:push.update_muted／push.test 時這支裝置在這台主機沒有推播配對(push.test 另含後台回 404／410);codex_not_found:usage.codex 找不到 codex 執行檔;codex_not_signed_in:Codex 沒以 ChatGPT 登入(或用 API key);codex_failed:codex app-server 回報失敗、沒有回應或回應看不懂(message 是原因);claude_not_found:claude_usage.install 時 Claude Code 的設定資料夾(~/.claude)不存在;claude_settings_not_json:Claude 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.12.0 起);claude_cli_not_found:usage.claude 找不到 claude 執行檔;claude_not_signed_in:Claude Code 沒以 claude.ai 方案登入(API key、第三方供應商時方案用量不適用);claude_usage_failed:claude 的 get_usage 失敗、沒有回應或回應看不懂(message 是原因);antigravity_not_found:antigravity_usage.install 時 Antigravity 的設定資料夾(~/.gemini/antigravity-cli)不存在(0.56.0 起);antigravity_settings_not_json:Antigravity 的 settings.json 不是合法的 JSON 物件，沒有改動檔案(0.56.0 起);antigravity_unsupported:舊版保留的碼，0.56.0 起 Windows 也能安裝 Antigravity 的 status line 包裝，不會再回;host_write_failed:claude_usage.*／antigravity_usage.* 的檔案無法安全修改(安裝紀錄壞了、設定檔不是一般檔案或讀不到、讀取之後被改過;message 是原因);push_send_failed:push.test 連不上後台或後台回其他狀態碼(message 是後台的錯誤碼，例如 subscription_required、rate_limited、apns_failed;沒有錯誤碼時是 http <狀態碼> 或連線錯誤);device_unknown:devices.revoke 的 device_id 不是這台主機配對過的裝置;upload_too_large:上傳的總大小或分塊超過 x-maximum-file-size／x-maximum-file-chunk;host_service_not_installed:主機服務不是安裝好的那份，不能從 app 管理;update_in_progress:已有另一個更新在進行;update_failed:取不到最新版本、改不了設定或啟動不了更新程序(message 是原因);pane_changed:送出前比對 expected_session／expected_screen 不符，沒有送出;cwd_not_allowed:git.status／git.diff 的 cwd 不是 herdr 目前回報的 Agent 工作目錄;not_git_repository:cwd 不在 git repo 的工作目錄裡;queue_full:這個 pane 的 Send When Done 佇列已有 20 則;queue_item_unknown:queue.remove／queue.reorder 的 item_id 不在佇列裡;request_interrupted:帶 idempotency_key 的請求在主機服務重啟前沒做完，結果不明，app 先看畫面再決定要不要用新的識別碼重送(0.56.0 起);agent_argument_not_allowed:agent.start 的 args 有清單外的旗標或不合格的值(見 x-agent-start-arguments-description;message 只指出第幾個參數);bypass_permissions_disabled:主機關閉了 Claude 的略過權限(purrdr bypass-permissions deny),要求 bypassPermissions 時不啟動;transcript_too_large:transcript.window 沒給 max_bytes 時，往前讀到 16 MiB 仍湊不滿 lines 行(超大對話檔，#108;改給 max_bytes 取得上限內的部分，或減少 lines);agent_request_unknown:permission.answer 的 agent_request_id 不認得、已結束或是舊的(0.56.0 起);agent_request_terminal_only:題目只能在終端機回答(question.terminal_only 為 true)，裝置送 question.answer／permission.answer 時回它，請求仍在等(0.56.0 起);codex_launcher_exists:codex_launcher.install 時 ~/.local/bin/codex 已是使用者自己的檔案(Windows:profile 裡已有標記區塊但不是 Purrdr 寫的)，沒有覆蓋(0.56.0 起);codex_launcher_unsupported:這個平台還不能安裝 Codex 啟動器(0.56.0 起，保留給還不支援的平台;macOS、Linux、Windows 目前都支援，不會回這個碼);you_should_know_invalid_store:You Should Know 的 store 不是 JSON 物件，沒有改動檔案;you_should_know_conflict:you_should_know.add_known／remove_known 的 expected_version 不是目前的版本，或寫入前 store 被 plugin 改過，沒有寫入，app 重讀、重套再送一次即可(可重試);you_should_know_not_found:you_should_know.add_known／remove_known／knew_it 時找不到 store;you_should_know_note_changed:you_should_know.knew_it 時該 session 的註記已不是 app 畫面上那則(plugin 換了新的或已處理)，沒有寫入，app 重讀即可(不必重送);agent_integration_herdr_not_found:agent_integration.*(0.56.0 起，#169)時找不到 herdr 執行檔;agent_integration_herdr_too_old:herdr 沒有 integration 指令(版本太舊);agent_integration_agent_not_found:agent_integration.install 時該 Agent 的設定資料夾不存在;agent_integration_unsupported:這版 herdr 沒有這個 Agent 的整合;agent_integration_permission_denied:herdr 寫整合檔時權限不足;agent_integration_failed:其他 herdr integration 失敗(message 是輸出的安全摘要:去掉控制字元、家目錄換成 ~、最多 400 字元);shell_limit_reached:shell.open 時這支裝置已有 3 個登入 Shell(0.58.0 起，#208);shell_not_found:shell.attach／shell.close 的 shell_id 不存在、已結束或不是這支裝置開的(刻意不區分，不讓別的裝置探測)；device_pending_approval:這把裝置權杖還在等已核准的裝置核准(0.58.0 起，#205;只有帶 device_approval 配對的 app 會拿到待核准的權杖，WSS 以 4401 關閉，只能用 GET /v1/pair/status 查狀態);device_approval_closed:device_approval.answer 的 approval_id 不認得、已核准／拒絕／作廢(刻意不區分);device_approval_code_mismatch:device_approval.answer 核准時帶的 verification_code 與這筆待核准的不符，沒有核准，仍在等；其他 transcript_* 對應行為規格 §4.7 的缺席、不可讀、有歧義、已壓縮。hello.app_version 比 0.56.0 舊或沒給的連線只收 0.55.x 認得的碼:claude_cli_not_found 送 claude_not_found;agent_argument_not_allowed、bypass_permissions_disabled 送 invalid_message;claude_not_signed_in、claude_usage_failed、antigravity_*、codex_launcher_*、request_interrupted、agent_request_unknown、agent_source_unavailable、agent_action_*、agent_request_changed、you_should_know_*、agent_integration_*、codex_pane_title_*、files_* 送 internal_error(message 不變);agent_request_terminal_only 送 invalid_message(message 不變);shell_limit_reached、shell_not_found 送 invalid_message(message 不變);device_pending_approval 送 device_token_invalid;device_approval_closed、device_approval_code_mismatch 送 invalid_message(message 不變)。value_not_offered(#413):agent.start 的 model 或 effort 不在主機自己的 agent.launch_options 清單內,不啟動;launch_options_unsupported(#413):這個 Agent 取不到清單,或續接時帶的欄位實測不生效(agent.launch_options 的 resume),不啟動。
     public enum ErrorCode: String, Codable, Sendable, CaseIterable {
         case invalidMessage = "invalid_message"
         case handshakeRequired = "handshake_required"
@@ -11398,6 +11546,10 @@ extension HostServiceProtocol {
         case devicePendingApproval = "device_pending_approval"
         case deviceApprovalClosed = "device_approval_closed"
         case deviceApprovalCodeMismatch = "device_approval_code_mismatch"
+        case agentSourceUnavailable = "agent_source_unavailable"
+        case agentActionUnsupported = "agent_action_unsupported"
+        case agentActionRefused = "agent_action_refused"
+        case agentRequestChanged = "agent_request_changed"
         case requestInterrupted = "request_interrupted"
         case agentRequestUnknown = "agent_request_unknown"
         case agentRequestTerminalOnly = "agent_request_terminal_only"
