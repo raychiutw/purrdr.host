@@ -111,7 +111,7 @@ impl MemorySource {
         let mut state = self.state();
         state.sessions.retain(|known| known.key != session.key);
         state.sessions.push(session.clone());
-        state.announce(SourceChange::Changed(session));
+        state.announce(SourceChange::Changed(Box::new(session)));
     }
 
     pub fn remove(&self, key: &str) {
@@ -135,7 +135,7 @@ impl MemorySource {
         };
         state
             .followers
-            .retain(|(followed, follower)| followed != conversation || follower.send(ConversationChange::Page(page.clone())).is_ok());
+            .retain(|(followed, follower)| followed != conversation || follower.send(ConversationChange::Page(Box::new(page.clone()))).is_ok());
     }
 }
 

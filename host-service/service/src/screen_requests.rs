@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::agent_answers::AnswerError;
 use crate::agent_kind::AgentKind;
 use crate::agent_requests::{AgentRequests, AnswerFailure};
 use crate::herdr_state::HerdrState;
@@ -114,16 +115,6 @@ pub(crate) enum Delivery {
     Delivered,
     /// 期限到了,沒有確認結果。
     TimedOut,
-}
-
-/// 回答失敗的原因。
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum AnswerError {
-    Rejected(AnswerFailure),
-    /// 畫面已經不是請求當時的選單(什麼都沒送)。
-    PaneChanged(String),
-    /// herdr 讀不到畫面或拒絕送鍵。
-    Herdr(String),
 }
 
 /// 發現並盯著畫面來源的請求;與觀察者共用 herdr 狀態事件。

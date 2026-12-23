@@ -939,7 +939,7 @@ fn is_silent(page: &ConversationPage) -> bool {
 pub(crate) async fn forward_updates(stream_id: String, mut updates: BoxStream<'static, ConversationChange>, queue: SubscriptionQueue) {
     loop {
         let (page, ended) = match updates.next().await {
-            Some(ConversationChange::Page(page)) => (page, None),
+            Some(ConversationChange::Page(page)) => (*page, None),
             Some(ConversationChange::Ended(reason)) => (ended_page(), Some(reason)),
             None => (ended_page(), Some(TranscriptStreamEnd::Unreadable)),
         };
@@ -1010,7 +1010,7 @@ impl follow::Source for ConversationSource {
                 self.grace = false;
                 match settle(&self.path, &mut self.stream) {
                     Ok(Some(page)) => Check::Push {
-                        message: ConversationChange::Page(page),
+                        message: ConversationChange::Page(Box::new(page)),
                         caught_up: true,
                     },
                     Ok(None) => Check::Quiet { caught_up: true },
@@ -1020,14 +1020,14 @@ impl follow::Source for ConversationSource {
             Advance::Idle => Check::Quiet { caught_up: true },
             Advance::Page(page) if is_silent(&page) => Check::Quiet { caught_up: false },
             Advance::Page(page) => Check::Push {
-                message: ConversationChange::Page(page),
+                message: ConversationChange::Page(Box::new(page)),
                 caught_up: false,
             },
             Advance::Restart => match snapshot(&self.path, self.agent, self.limit, self.max_bytes) {
                 Ok((page, restarted)) => {
                     self.stream = restarted;
                     Check::Push {
-                        message: ConversationChange::Page(page),
+                        message: ConversationChange::Page(Box::new(page)),
                         caught_up: true,
                     }
                 }

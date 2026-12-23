@@ -66,13 +66,13 @@ impl SourceConversations {
     }
 
     /// 結果與之後的更新走同一個佇列,更新不會比結果早到;`Err` 是當場的拒絕。
-    pub(crate) fn open(&mut self, open: OpenConversation) -> Result<Arc<SourceStream>, ServerMessage> {
+    pub(crate) fn open(&mut self, open: OpenConversation) -> Result<Arc<SourceStream>, Box<ServerMessage>> {
         let conversation = match self.sessions.conversation(&open.reference) {
             Ok(conversation) => conversation,
-            Err(failure) => return Err(source_failure(open.request_id, failure)),
+            Err(failure) => return Err(Box::new(source_failure(open.request_id, failure))),
         };
         let Some(permit) = self.permit() else {
-            return Err(source_failure(open.request_id, SourceFailure::Unavailable));
+            return Err(Box::new(source_failure(open.request_id, SourceFailure::Unavailable)));
         };
         let stream = Arc::new(SourceStream::default());
         let opened = stream.clone();

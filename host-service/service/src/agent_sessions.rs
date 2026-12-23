@@ -53,8 +53,8 @@ impl Listing {
                 }
             }
             SourceChange::Changed(session) => match self.sessions.iter_mut().find(|known| known.key == session.key) {
-                Some(known) => *known = session,
-                None => self.sessions.push(session),
+                Some(known) => *known = *session,
+                None => self.sessions.push(*session),
             },
             SourceChange::Removed { key } => self.sessions.retain(|known| known.key != key),
         }

@@ -21,7 +21,7 @@ pub enum SourceChange {
     /// 完整清單,取代先前的;來源可用。
     Listed(Vec<SourceSession>),
     /// 新增或更新一段對話。
-    Changed(SourceSession),
+    Changed(Box<SourceSession>),
     Removed {
         key: String,
     },
@@ -72,7 +72,7 @@ pub struct Reading {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConversationChange {
-    Page(ConversationPage),
+    Page(Box<ConversationPage>),
     Ended(TranscriptStreamEnd),
 }
 

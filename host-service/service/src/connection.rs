@@ -14,10 +14,11 @@ use tokio::sync::{Semaphore, broadcast, mpsc, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::accepted_requests::{AcceptedRequests, Admission, MAXIMUM_KEY_LENGTH};
+use crate::agent_answers::{AgentAnswers, AnswerError};
 use crate::agent_arguments;
 use crate::agent_kind::AgentKind;
 use crate::agent_observer::{AgentObserver, MAXIMUM_PROMPT_BYTES, MAXIMUM_QUEUED_PROMPTS, QueueFailure};
-use crate::agent_requests::{AgentRequests, AnswerFailure, Content};
+use crate::agent_requests::AnswerFailure;
 use crate::agent_sessions::{AGENT_SOURCES_CHANGED, ConnectionSessions};
 use crate::antigravity_usage::AntigravityUsage;
 use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
@@ -26,7 +27,6 @@ use crate::device_store::{Device, DeviceStore, RevokeFailure, TokenRejection};
 use crate::directory_list::{self, ListError};
 pub(crate) use crate::files_api::error;
 use crate::files_api::{self, error_message};
-use crate::screen_requests::{AnswerError, Delivery};
 
 /// `files.*` 的範圍所需的主機位置(狀態資料夾與家目錄);每個請求依它重新載入允許的根目錄。
 struct FilesLocation {
@@ -69,14 +69,13 @@ use crate::protocol::{
     FolderUploadChunkResult, FolderUploadEncoding, FolderUploadStart, FolderUploadStartResult, GitDiff, GitDiffResult, GitStatus, GitStatusResult,
     HerdrReadiness, HerdrServer, HerdrSetupResult, HerdrSetupStatusResult, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText,
     PaneSendTextResult, PaneTerminalOpen, PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk, PaneTerminalReplayEnd, PermissionAnswer,
-    PermissionAnswerOutcome, PermissionAnswerResult, PushTestResult, QuestionActualAnswer, QuestionAnswer, QuestionAnswerResult, QuestionOutcome, QueueAdd,
-    QueueAddResult, QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted, ServerMessage, SessionsList,
-    SessionsListResult, ShellAttach, ShellAttachResult, ShellCloseResult, ShellClosed, ShellDetached, ShellInfo, ShellInputModes, ShellListResult, ShellOpen,
-    ShellOpenResult, ShellOutput, SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
+    PermissionAnswerResult, PushTestResult, QuestionAnswer, QuestionAnswerResult, QueueAdd, QueueAddResult, QueueList, QueueListResult, QueueRemove,
+    QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, ShellAttach, ShellAttachResult,
+    ShellCloseResult, ShellClosed, ShellDetached, ShellInfo, ShellInputModes, ShellListResult, ShellOpen, ShellOpenResult, ShellOutput, SubscribedEvent, Tab,
+    TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
 };
-use crate::protocol::{AgentRequestOutcome, Layout, LayoutPane, LayoutRect, LayoutSplit, Pane, ShellActivity as ShellActivityState};
+use crate::protocol::{Layout, LayoutPane, LayoutRect, LayoutSplit, Pane, ShellActivity as ShellActivityState};
 use crate::push_plugin::{PushFailure, PushPlugin, PushState};
-use crate::question_confirmation::Confirmation;
 use crate::remote_management::{self, ServiceManagement};
 use crate::request_stream::RequestStreams;
 use crate::session_history;
@@ -157,8 +156,8 @@ const FEATURE_TITLE_IS_DEFAULT: &str = "title_is_default";
 const FEATURE_APPROVAL_PREVIEW: &str = "approval_preview";
 const FEATURE_PANE_TERMINAL_CLOSE_CODES: &str = "pane_terminal_close_codes";
 const FEATURE_AGENT_SOURCES: &str = "agent_sources";
-/// 畫面來源回答失敗的對應錯誤。
-fn screen_answer_error(request_id: Option<String>, failure: AnswerError) -> ServerMessage {
+/// 回答 Agent 請求失敗的對應錯誤。
+fn answer_error(request_id: Option<String>, failure: AnswerError) -> ServerMessage {
     match failure {
         AnswerError::Rejected(AnswerFailure::Unknown) => error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
         AnswerError::Rejected(AnswerFailure::TerminalOnly) => error(request_id, ErrorCode::AgentRequestTerminalOnly, TERMINAL_ONLY_MESSAGE),
@@ -341,9 +340,7 @@ pub(crate) async fn serve(
         login_shells: context.login_shells.clone(),
         self_revoked: self_revoked.clone(),
         observer: context.observer.clone(),
-        agent_requests: context.agent_requests.clone(),
-        screen_requests: context.screen_requests.clone(),
-        question_confirmation_wait: context.question_confirmation_wait,
+        agent_answers: context.agent_answers.clone(),
         heavy_reads: Arc::new(Semaphore::new(MAXIMUM_HEAVY_READS)),
     };
     let dispatcher = Dispatcher::new(
@@ -758,14 +755,12 @@ impl Dispatcher {
     }
 
     fn enqueue(&self, pane_turn: message_traits::PaneTurn) -> Option<pane_lock::PaneTurn> {
-        let agent_requests = &self.shared.agent_requests;
         let pane_id = match pane_turn {
             message_traits::PaneTurn::None => None,
             message_traits::PaneTurn::Pane(pane_id) => Some(pane_id.to_owned()),
-            message_traits::PaneTurn::Question(agent_request_id) => agent_requests
-                .terminal_pane(agent_request_id)
-                .or_else(|| agent_requests.screen_pane(agent_request_id)),
-            message_traits::PaneTurn::Permission(agent_request_id) => agent_requests.screen_pane(agent_request_id),
+            message_traits::PaneTurn::Question(agent_request_id) | message_traits::PaneTurn::Permission(agent_request_id) => {
+                self.shared.agent_answers.typing_pane(agent_request_id)
+            }
         };
         pane_id.map(|pane_id| self.pane_locks.enqueue(&pane_id))
     }
@@ -920,12 +915,7 @@ struct SharedHandlers {
     self_revoked: Arc<AtomicBool>,
     /// Send When Done 佇列;觀察者沒啟動時 None。
     observer: Option<AgentObserver>,
-    /// 等裝置回答的請求(權限請求)。
-    agent_requests: AgentRequests,
-    /// 畫面來源請求的回答(重讀畫面比對、送鍵、確認)。
-    screen_requests: crate::screen_requests::ScreenRequests,
-    /// 提問回答送出後等對話紀錄結果的上限。
-    question_confirmation_wait: Duration,
+    agent_answers: AgentAnswers,
     /// 這條連線的重讀取名額。
     heavy_reads: Arc<Semaphore>,
 }
@@ -2767,147 +2757,29 @@ impl SharedHandlers {
         }
     }
 
-    /// 裝置回答權限請求:先答先贏;請求已結束、識別碼不認得或是舊的就拒絕。
     async fn permission_answer(&self, request: PermissionAnswer) -> ServerMessage {
-        let request_id = Some(request.request_id.clone());
-        if self.agent_requests.screen_snapshot(&request.agent_request_id).is_some() {
-            return self.screen_permission_answer(request).await;
-        }
-        let answered = self.agent_requests.answer(&request.agent_request_id, |content| {
-            crate::permission_request::decision_output(content, request.decision, request.option_index, request.message.as_deref())
-        });
-        match answered {
-            Ok(receipt) => ServerMessage::PermissionAnswerResult(PermissionAnswerResult {
-                message_delivered: crate::codex_requests::reason_delivery(&receipt.content, request.decision, request.message.as_deref()).await,
-                outcome: None,
+        match self.agent_answers.permission(&request).await {
+            Ok(answered) => ServerMessage::PermissionAnswerResult(PermissionAnswerResult {
                 request_id: request.request_id,
                 agent_request_id: request.agent_request_id,
+                outcome: answered.outcome,
+                message_delivered: answered.message_delivered,
             }),
-            Err(AnswerFailure::Unknown) => error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
-            Err(AnswerFailure::TerminalOnly) => error(request_id, ErrorCode::AgentRequestTerminalOnly, TERMINAL_ONLY_MESSAGE),
-            Err(AnswerFailure::Invalid(reason)) => error(request_id, ErrorCode::InvalidMessage, &reason),
+            Err(failure) => answer_error(Some(request.request_id), failure),
         }
     }
 
-    /// 回答畫面來源的核准請求(#346):依選項的語意選一項,主機重讀畫面比對後才送鍵,有期限。
-    async fn screen_permission_answer(&self, request: PermissionAnswer) -> ServerMessage {
-        let request_id = Some(request.request_id.clone());
-        let mut message_delivered = None;
-        let answered = self
-            .screen_requests
-            .answer(&request.agent_request_id, |state| {
-                if !state.is_permission {
-                    return Err(AnswerFailure::Invalid("the request is not a permission request".to_owned()));
-                }
-                let (plan, delivered) = crate::screen_answer::permission_plan(state, request.decision, request.option_index, request.message.as_deref())?;
-                message_delivered = delivered;
-                Ok(plan)
-            })
-            .await;
-        match answered {
-            Ok(delivery) => ServerMessage::PermissionAnswerResult(PermissionAnswerResult {
-                request_id: request.request_id,
-                agent_request_id: request.agent_request_id,
-                outcome: Some(match delivery {
-                    Delivery::Delivered => PermissionAnswerOutcome::Delivered,
-                    Delivery::TimedOut => PermissionAnswerOutcome::TimedOut,
-                }),
-                message_delivered,
-            }),
-            Err(failure) => screen_answer_error(request_id, failure),
-        }
-    }
-
-    /// 回答畫面來源的提問(#346):選項或自訂文字(或取消 = Esc),同樣重讀畫面比對後才送鍵,有期限。
-    async fn screen_question_answer(&self, request: QuestionAnswer) -> ServerMessage {
-        let request_id = Some(request.request_id.clone());
-        let answered = self
-            .screen_requests
-            .answer(&request.agent_request_id, |state| {
-                if state.is_permission {
-                    return Err(AnswerFailure::Invalid("the request is not a question".to_owned()));
-                }
-                crate::screen_answer::question_plan(state, &request)
-            })
-            .await;
-        match answered {
-            Ok(delivery) => ServerMessage::QuestionAnswerResult(QuestionAnswerResult {
-                request_id: request.request_id,
-                agent_request_id: request.agent_request_id,
-                outcome: match delivery {
-                    Delivery::Delivered => QuestionOutcome::Adopted,
-                    Delivery::TimedOut => QuestionOutcome::TimedOut,
-                },
-                actual_answers: None,
-                leftover_input: None,
-            }),
-            Err(failure) => screen_answer_error(request_id, failure),
-        }
-    }
-
-    /// 裝置回答提問:Claude 先交給 hook，Antigravity 由主機兩段送鍵;再以對話紀錄確認結果(出現結果才算採用);
-    /// 請求已結束、識別碼不認得或是舊的就拒絕。
     async fn question_answer(&self, request: QuestionAnswer) -> ServerMessage {
-        let request_id = Some(request.request_id.clone());
-        if self.agent_requests.screen_snapshot(&request.agent_request_id).is_some() {
-            return self.screen_question_answer(request).await;
+        match self.agent_answers.question(&request).await {
+            Ok(answered) => ServerMessage::QuestionAnswerResult(QuestionAnswerResult {
+                request_id: request.request_id,
+                agent_request_id: request.agent_request_id,
+                outcome: answered.outcome,
+                actual_answers: answered.actual_answers,
+                leftover_input: answered.leftover_input,
+            }),
+            Err(failure) => answer_error(Some(request.request_id), failure),
         }
-        let mut sent_answers = None;
-        let mut typing = None;
-        let answered = self.agent_requests.answer(&request.agent_request_id, |content| {
-            if let Content::TerminalQuestion { questions, .. } = content {
-                let reply = crate::antigravity_question::reply(questions, &request)?;
-                sent_answers = Some(reply.sent_answers).filter(|sent| !sent.is_empty());
-                typing = Some((reply.plan, questions.clone()));
-                return Ok(Value::Null);
-            }
-            let reply = if matches!(content, Content::CodexQuestion { .. }) {
-                crate::codex_requests::reply(content, &request)?
-            } else {
-                crate::question_request::reply(content, &request)?
-            };
-            sent_answers = Some(reply.sent_answers).filter(|sent| !sent.is_empty());
-            Ok(reply.output)
-        });
-        let receipt = match answered {
-            Ok(receipt) => receipt,
-            Err(AnswerFailure::Unknown) => return error(request_id, ErrorCode::AgentRequestUnknown, "the request is no longer waiting"),
-            Err(AnswerFailure::TerminalOnly) => return error(request_id, ErrorCode::AgentRequestTerminalOnly, TERMINAL_ONLY_MESSAGE),
-            Err(AnswerFailure::Invalid(reason)) => return error(request_id, ErrorCode::InvalidMessage, &reason),
-        };
-        if let Some((plan, questions)) = typing {
-            let typed = crate::antigravity_flow::type_plan(&self.herdr, &self.agent_state, &receipt.pane_id, &receipt.session_id, &plan, &questions).await;
-            match typed {
-                Ok(()) => self.agent_requests.finish_answer(&request.agent_request_id, AgentRequestOutcome::Answered),
-                Err(stopped) => {
-                    self.agent_requests.finish_answer(&request.agent_request_id, AgentRequestOutcome::Unconfirmed);
-                    return ServerMessage::QuestionAnswerResult(QuestionAnswerResult {
-                        request_id: request.request_id,
-                        agent_request_id: request.agent_request_id,
-                        outcome: QuestionOutcome::Unconfirmed,
-                        actual_answers: None,
-                        leftover_input: stopped.leftover_input.then_some(true),
-                    });
-                }
-            }
-        }
-        let confirmation = crate::question_confirmation::confirm(receipt, sent_answers, self.question_confirmation_wait).await;
-        let (outcome, actual_answers) = match confirmation {
-            Confirmation::Adopted => (QuestionOutcome::Adopted, None),
-            Confirmation::AnsweredElsewhere(actual) => (
-                QuestionOutcome::AnsweredElsewhere,
-                Some(actual.into_iter().map(|(question, answer)| QuestionActualAnswer { question, answer }).collect()),
-            ),
-            Confirmation::Gone => (QuestionOutcome::Gone, None),
-            Confirmation::Unconfirmed => (QuestionOutcome::Unconfirmed, None),
-        };
-        ServerMessage::QuestionAnswerResult(QuestionAnswerResult {
-            request_id: request.request_id,
-            agent_request_id: request.agent_request_id,
-            outcome,
-            actual_answers,
-            leftover_input: None,
-        })
     }
 
     async fn hello(&self, request_id: String, protocol_version: i64, challenge: Option<&str>, read_only: bool, accepts_herdr_state: bool) -> ServerMessage {

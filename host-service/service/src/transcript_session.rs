@@ -587,7 +587,7 @@ impl TranscriptSession {
                         );
                         None
                     }
-                    Err(refusal) => Some(refusal),
+                    Err(refusal) => Some(*refusal),
                 };
             }
         };

@@ -73,6 +73,13 @@ cargo run -p protocol-codegen        # 改了 protocol/host-service.schema.json 
 - `WriteAudit::RefusedOnly`:收到時只記被唯讀拒絕的,允許的由處理端記。
 - `message_traits/baseline.json` 是集中宣告前錄下的特性。新訊息不必加;刻意改變既有訊息的特性時才一起改。
 
+## 回答 Agent 請求(`agent_answers`,raychiutw/purrdr.host#445)
+
+- hook、畫面判讀、Codex daemon、Antigravity 送鍵要走哪一種,只在 `AgentAnswers` 依請求的 `Content` 決定;`connection.rs` 只把訊息交給 `permission`／`question` 並把結果轉成協定訊息,不看 Agent 種類或請求來源。
+- `typing_pane` 回主機要送鍵的 Pane,呼叫端在執行回答之前先排隊鎖住它。
+- 沒有證明就不能回採用:`PermissionAnswered.outcome` 是 `None` 代表只交給 Agent、沒有確認;`Unconfirmed` 與 `TimedOut` 是送了但無法證明。
+- 唯讀裝置由 `connection.rs` 依 `x-write` 在進來之前擋掉,這個 module 不再判斷。
+
 ## Agent 來源(`agent_source`、`agent_sessions`,ADR-0042、raychiutw/purrdr.host#446)
 
 - 一個工具一個 `AgentSource` adapter;規則寫在 ADR-0042,新的 adapter 要在 `tests/agent_source_contract.rs` 實作 `Rig` 並通過同一組契約。記憶體來源只在 `tests/support/`。

@@ -71,10 +71,10 @@ impl HerdrSource {
             StateEvent::Changed { pane_id, status, .. } => {
                 let session = self.sessions().await?.into_iter().find(|session| session.key == pane_id);
                 Some(match session {
-                    Some(session) => SourceChange::Changed(SourceSession {
+                    Some(session) => SourceChange::Changed(Box::new(SourceSession {
                         status: known_status(status),
                         ..session
-                    }),
+                    })),
                     None => SourceChange::Removed { key: pane_id },
                 })
             }
