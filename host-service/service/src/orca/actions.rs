@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use super::calls::{CallFailure, OrcaCalls};
+use super::calls::{CallFailure, OrcaCalls, Reply};
 use crate::agent_source::{ActFailure, ActResult, Outcome};
 use crate::running_service::unix_millis;
 use crate::text_format::hex;
@@ -75,17 +75,29 @@ fn has_ended(page: &Value, stopped: Option<&str>) -> bool {
     page["working"] == false || has_moved_on
 }
 
-async fn mutate(calls: &OrcaCalls, method: &'static str, session_id: &str, fields: Value, key: &str) -> Result<Option<Value>, ActFailure> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Mutation {
+    pub method: &'static str,
+    /// Orca 算指紋用的名稱,不一定是 RPC 的方法名。
+    pub signed_as: &'static str,
+}
+
+pub(super) async fn submit(calls: &OrcaCalls, mutation: Mutation, session_id: &str, fields: Value, key: &str) -> Reply {
     let mut params = json!({ "envelope": {
         "sessionId": session_id,
         "clientOperationId": operation_id(key, unix_millis(SystemTime::now())),
         "expectedRuntimeFence": null,
-        "payloadFingerprint": fingerprint(method, session_id, &fields),
+        "payloadFingerprint": fingerprint(mutation.signed_as, session_id, &fields),
     } });
     if let (Value::Object(params), Value::Object(fields)) = (&mut params, fields) {
         params.extend(fields);
     }
-    match calls.call(method, params).await {
+    calls.call(mutation.method, params).await
+}
+
+async fn mutate(calls: &OrcaCalls, method: &'static str, session_id: &str, fields: Value, key: &str) -> Result<Option<Value>, ActFailure> {
+    let mutation = Mutation { method, signed_as: method };
+    match submit(calls, mutation, session_id, fields, key).await {
         Ok(result) if result["ok"] == true => Ok(Some(result)),
         Ok(result) => match refusal(&result["refusal"]) {
             Some(failure) => Err(failure),

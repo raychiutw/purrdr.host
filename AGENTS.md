@@ -69,6 +69,12 @@ cargo run -p protocol-codegen        # 改了 protocol/host-service.schema.json 
   - 摘要帶 `awaitsAnswer` 時不送:Orca 會把下一則訊息當成那個提問的答案。
   - 只有 Orca 明確拒絕(`ok:false`,或四種參數與權限錯誤)和確定沒寫上連線的(`CallFailure::NotSent`)才回 `Err`;其餘錯誤、逾時、斷線都回 `Unproven`。`agent_session_operation_unknown` 是 Orca 自己也不確定,不算拒絕。
   - `clientOperationId` 由請求鍵算出,Orca 以它去重;內容指紋的格式以 `tests/orca_actions.rs` 裡用 Orca 原始碼算出的值守門。
+- 回答核准與提問(`orca/requests.rs`、`orca/answers.rs`,#451)的規則:
+  - 等待中的請求只從 `agentSession.currentRequests` 讀:內容完整,不受手機範圍的 256／512 bytes 摘錄影響,子 Agent 的也在裡面。訂閱與歷史裡的項目可能是縮短的,不拿來給人核准。
+  - 看不完整的不放進 `requests`(Claude 的 `detail` 超過 4000 字會被 Orca 截斷、Orca 自己的截斷註記、沒有 `detail`、不認得的 `subject`、預填的答案)。沒有任何可回答的請求時收回 `answer` 能力;app 看到 `blocked` 而沒有 `answer` 就請使用者到 Orca。
+  - 回答前重讀一次並核對 itemId 與 revision,不看 fence。成功後再用 `agentSession.item` 讀回:別人已選同一個選項、或 Orca 沒能把答案交給 Agent(`<itemId>#delivery` 那一列),Orca 都回 `ok:true`。
+  - 這個 Orca 不收我們的回答時(`invalid_argument` 或沒有這個方法),這條連線不再宣告 `answer`。
+  - 指紋用的方法名是 `agentSession.respondTo:approval` 與 `agentSession.respondTo:question`,不是 RPC 名。
 - **實機驗證**:Orca 用獨立的 `HOME` 與 `ORCA_USER_DATA_PATH`,`orca serve --bind 127.0.0.1 --port <空的埠>`,連結用 `orca pair --mobile --address 127.0.0.1`。
 
 ## 協定訊息的特性(`message_traits`,raychiutw/purrdr.host#444)

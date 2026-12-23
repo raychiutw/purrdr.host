@@ -56,6 +56,21 @@ pub fn recorded_chat(agent: &str) -> Vec<Value> {
     text.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
 }
 
+/// 錄到的核准或提問中,第 `index` 個等待中的項目。
+pub fn recorded_request(agent: &str, kind: &str, index: usize) -> Value {
+    let mut found: Vec<Value> = Vec::new();
+    for item in recorded_chat(agent)
+        .iter()
+        .flat_map(|event| event["batch"]["items"].as_array().cloned().unwrap_or_default())
+    {
+        let is_waiting = item["body"]["kind"] == kind && item["body"]["resolution"]["state"] == "pending";
+        if is_waiting && found.iter().all(|known| known["itemId"] != item["itemId"]) {
+            found.push(item);
+        }
+    }
+    found.swap_remove(index)
+}
+
 #[derive(Default)]
 struct Journal {
     epoch: String,
@@ -65,7 +80,7 @@ struct Journal {
     removals: Vec<(u64, String)>,
     latest_turn: Option<(String, &'static str)>,
     turns: u64,
-    is_asking: bool,
+    loses_answers: bool,
     is_between_turns: bool,
     ignores_stops: bool,
     waiting_cards: u64,
@@ -116,10 +131,124 @@ impl Journal {
 
     fn end_turn(&mut self) {
         self.is_between_turns = false;
-        self.is_asking = false;
+        self.cancel_requests();
         if let Some((_, state)) = &mut self.latest_turn {
             *state = "completed";
         }
+    }
+
+    fn is_asking(&self) -> bool {
+        !self.pending().is_empty()
+    }
+
+    fn pending(&self) -> Vec<Value> {
+        let asks = |item: &&Value| matches!(item["body"]["kind"].as_str(), Some("approval" | "question")) && item["body"]["resolution"]["state"] == "pending";
+        self.ordered().into_iter().filter(asks).cloned().collect()
+    }
+
+    fn cancel_requests(&mut self) {
+        for item in self.pending() {
+            self.resolve(item["itemId"].as_str().unwrap(), json!({ "state": "cancelled" }));
+        }
+    }
+
+    fn resolve(&mut self, item_id: &str, resolution: Value) -> u64 {
+        self.sequence += 1;
+        let mut item = self.items[item_id].clone();
+        let revision = item["revision"].as_u64().unwrap() + 1;
+        item["revision"] = json!(revision);
+        merge(&mut item["body"]["resolution"], resolution);
+        self.write(item);
+        revision
+    }
+
+    fn current_requests(&self, session: &str, params: &Value) -> Value {
+        const PIECE: usize = 200;
+        let requests: Vec<char> = json!(self.pending()).to_string().chars().collect();
+        let version = format!("00000000-0000-4000-8000-{:012}", self.sequence + 1);
+        let marker = json!({ "contract": "agent-session.current-requests.v1", "sessionId": session, "epoch": self.epoch, "publisher": "p",
+            "revision": self.sequence + 1, "owner": "o", "version": version });
+        if params["version"] != version.as_str() {
+            return json!({ "marker": marker, "json": "", "nextCursor": 0, "restart": true });
+        }
+        let from = params["cursor"].as_u64().unwrap_or(0) as usize;
+        let to = requests.len().min(from + PIECE);
+        let next = if to == requests.len() { Value::Null } else { json!(to) };
+        json!({ "marker": marker, "json": requests[from..to].iter().collect::<String>(), "nextCursor": next })
+    }
+
+    fn take_answer(&mut self, kind: &str, fields: &serde_json::Map<String, Value>) -> Result<Value, Value> {
+        let gone = |reason: &str| refusal("agent_session_operation_invalid", reason, "拒絕的原因");
+        let id = fields["itemId"].as_str().unwrap();
+        let item = self.items.get(id).cloned().ok_or_else(|| gone("promptGone"))?;
+        let body = &item["body"];
+        if body["kind"] != kind {
+            return Err(gone("promptGone"));
+        }
+        let given = if kind == "approval" {
+            let option = body["options"].as_array().unwrap().iter().find(|option| option["id"] == fields["optionId"]);
+            let takes_words = fields
+                .get("feedback")
+                .is_none_or(|_| body["declineFeedback"] == true && option.is_some_and(|option| option["intent"] == "reject_once"));
+            let mut given = json!({ "selectedOptionId": option.filter(|_| takes_words).ok_or_else(|| gone("optionRejected"))?["id"] });
+            if let Some(feedback) = fields.get("feedback") {
+                given["feedback"] = feedback.clone();
+            }
+            given
+        } else {
+            let questions = body["questions"].as_array().cloned().unwrap_or_else(|| {
+                let mut question = body.clone();
+                question["id"] = body.get("freeTextQuestionId").cloned().unwrap_or(json!("q1"));
+                vec![question]
+            });
+            let answers = fields["answers"].as_array().unwrap();
+            let is_valid = answers.len() == questions.len()
+                && questions.iter().all(|question| {
+                    answers.iter().any(|answer| {
+                        let chosen = answer["optionIds"].as_array().unwrap();
+                        let offered = question["options"].as_array().unwrap();
+                        let count = chosen.len() + usize::from(answer["other"].is_string());
+                        answer["questionId"] == question["id"]
+                            && chosen.iter().all(|id| offered.iter().any(|option| option["id"] == *id))
+                            && (answer.get("other").is_none() || question["freeTextQuestionId"].is_string())
+                            && (count == 1 || question["multiSelect"] == true && count > 0)
+                    })
+                });
+            if !is_valid {
+                return Err(gone("optionRejected"));
+            }
+            json!({ "selectedOptionId": "packed", "answers": answers })
+        };
+        let resolution = &body["resolution"];
+        if item["revision"] != fields["expectedRevision"] || resolution["state"] != "pending" {
+            let is_same = resolution["state"] == "resolved" && given.as_object().unwrap().iter().all(|(field, value)| resolution[field] == *value);
+            if is_same {
+                return Ok(json!({ "itemId": id, "revision": item["revision"], "resolution": resolution }));
+            }
+            let is_moved = item["revision"] != fields["expectedRevision"];
+            let (code, reason) = if is_moved {
+                ("agent_session_item_revision_stale", "promptMoved")
+            } else {
+                ("agent_session_already_resolved", "promptAlreadyResolved")
+            };
+            let mut refused = refusal(code, reason, "拒絕的原因");
+            refused["refusal"]["details"]["currentRevision"] = item["revision"].clone();
+            refused["refusal"]["details"]["resolution"] = resolution.clone();
+            return Err(refused);
+        }
+        let mut resolved =
+            json!({ "state": "resolved", "resolvedBy": "device-1", "resolvedAt": 1_767_225_662_526_u64, "resolvedByDevice": { "kind": "current" } });
+        merge(&mut resolved, given);
+        let revision = self.resolve(id, resolved);
+        let resolution = self.items[id]["body"]["resolution"].clone();
+        if self.loses_answers {
+            self.sequence += 1;
+            let status = format!("{id}#delivery").replace('%', "%25").replace(':', "%3A").replace('#', "%23");
+            self.write(json!({ "itemId": format!("orca:{status}"), "revision": 1, "sequence": self.sequence, "body": { "kind": "status", "text": "Orca could not confirm the answer." } }));
+        } else if kind == "question" {
+            self.resolve(id, json!({ "delivered": true }));
+        }
+        Ok(json!({ "itemId": id, "revision": revision, "resolution": resolution }))
     }
 
     fn backwards(&self, direction: &str, before: u64, limit: usize) -> Value {
@@ -200,13 +329,18 @@ impl Chats {
     fn mutate(&mut self, method: &str, params: &Value) -> Result<Value, &'static str> {
         let mut fields = params.as_object().unwrap().clone();
         let envelope = fields.remove("envelope").ok_or("invalid_argument")?;
-        let allowed: &[&str] = if method == "agentSession.send" { &["body", "delivery"] } else { &["turnId"] };
+        let (allowed, signed_method): (&[&str], _) = match method {
+            "agentSession.send" => (&["body", "delivery"], method),
+            "agentSession.cancel" => (&["turnId"], method),
+            "agentSession.respondToApproval" => (&["itemId", "expectedRevision", "optionId", "feedback"], "agentSession.respondTo:approval"),
+            _ => (&["itemId", "expectedRevision", "answers"], "agentSession.respondTo:question"),
+        };
         let id = envelope["clientOperationId"].as_str().ok_or("invalid_argument")?.to_owned();
         let session = envelope["sessionId"].as_str().ok_or("invalid_argument")?.to_owned();
         if !fields.keys().all(|field| allowed.contains(&field.as_str())) || envelope.as_object().unwrap().len() != 4 {
             return Err("invalid_argument");
         }
-        let signed = canonical(&json!({ "method": method, "sessionId": session, "fields": fields }));
+        let signed = canonical(&json!({ "method": signed_method, "sessionId": session, "fields": fields }));
         let fingerprint: String = Sha256::digest(signed).iter().map(|byte| format!("{byte:02x}")).collect();
         if envelope["payloadFingerprint"] != fingerprint.as_str() {
             return Ok(refusal(
@@ -244,6 +378,11 @@ impl Chats {
         let (value, replayed_value) = if method == "agentSession.send" {
             let value = journal.receive(&id, &fingerprint);
             (value.clone(), value)
+        } else if let Some(kind) = signed_method.strip_prefix("agentSession.respondTo:") {
+            match journal.take_answer(kind, &fields) {
+                Ok(value) => (value.clone(), value),
+                Err(refused) => return Ok(refused),
+            }
         } else {
             let turn = fields.get("turnId");
             let reaches = turn.map_or(journal.is_working(), |turn| journal.running_turn() == turn.as_str());
@@ -259,18 +398,26 @@ impl Chats {
             };
             (answer(reaches), answer(false))
         };
-        let is_working = journal.is_working();
-        if let Some(summary) = self.summaries.get_mut(&session) {
-            summary["status"] = json!(if is_working { "working" } else { "idle" });
-        }
+        self.summarize(&session);
         self.operations.insert(id, (fingerprint, replayed_value));
         Ok(accepted(value, false))
+    }
+
+    fn summarize(&mut self, session: &str) {
+        let journal = &self.journals[session];
+        if let Some(summary) = self.summaries.get_mut(session) {
+            summary["status"] = json!(match (journal.is_asking(), journal.is_working()) {
+                (true, _) => "attention",
+                (false, true) => "working",
+                (false, false) => "idle",
+            });
+        }
     }
 }
 
 impl Journal {
     fn receive(&mut self, id: &str, fingerprint: &str) -> Value {
-        if self.is_asking || self.is_working() {
+        if self.is_working() {
             self.waiting_cards += 1;
             return json!({ "clientMessageId": id, "queued": { "messageId": id, "position": self.waiting_cards, "state": "waiting" } });
         }
@@ -318,6 +465,7 @@ struct Shared {
     chats_changed: tokio::sync::watch::Sender<()>,
     refused_method: Mutex<Option<&'static str>>,
     action_answer: Mutex<Option<Answer>>,
+    first: Mutex<Option<(String, Value)>>,
     behavior: Mutex<Behavior>,
     status: Mutex<Value>,
     paired: Mutex<bool>,
@@ -340,6 +488,7 @@ impl FakeOrca {
                 chats_changed: tokio::sync::watch::channel(()).0,
                 refused_method: Mutex::new(None),
                 action_answer: Mutex::new(None),
+                first: Mutex::new(None),
                 behavior: Mutex::new(Behavior::Normal),
                 status: Mutex::new(recorded_status()),
                 paired: Mutex::new(true),
@@ -515,12 +664,42 @@ impl FakeOrca {
         });
     }
 
-    pub fn ask(&self, session: &str) {
+    /// Agent 開始一輪並等這個項目的回答。
+    pub fn ask(&self, session: &str, mut item: Value) {
         self.begin_turn(session);
         self.change_chats(|chats| {
-            chats.journals.get_mut(session).unwrap().is_asking = true;
-            chats.summaries.get_mut(session).unwrap()["status"] = json!("attention");
+            let journal = chats.journals.get_mut(session).unwrap();
+            journal.sequence += 1;
+            item["sequence"] = json!(journal.sequence);
+            journal.write(item);
+            chats.summarize(session);
         });
+    }
+
+    /// 改變等待中的項目,版本加一。
+    pub fn revise(&self, session: &str, item_id: &str, body: Value) {
+        self.change_chats(|chats| {
+            let journal = chats.journals.get_mut(session).unwrap();
+            merge(&mut journal.items.get_mut(item_id).unwrap()["body"], body);
+            journal.resolve(item_id, json!({}));
+        });
+    }
+
+    /// 在 Orca 上結束等待中的項目。
+    pub fn resolve(&self, session: &str, item_id: &str, resolution: Value) {
+        self.change_chats(|chats| {
+            chats.journals.get_mut(session).unwrap().resolve(item_id, resolution);
+            chats.summarize(session);
+        });
+    }
+
+    /// 回答送到時,Orca 上剛好先做了這件事。
+    pub fn resolve_before_the_next_answer(&self, item_id: &str, resolution: Value) {
+        *self.shared.first.lock().unwrap() = Some((item_id.to_owned(), resolution));
+    }
+
+    pub fn lose_answers(&self, session: &str) {
+        self.change_chats(|chats| chats.journals.get_mut(session).unwrap().loses_answers = true);
     }
 
     pub fn ignore_stops(&self) {
@@ -528,16 +707,16 @@ impl FakeOrca {
     }
 
     pub fn is_asking(&self, session: &str) -> bool {
-        self.shared.chats.lock().unwrap().journals[session].is_asking
+        self.shared.chats.lock().unwrap().journals[session].is_asking()
     }
 
-    /// 送訊息與停止照做,但改回這個答案。
+    /// 送訊息、停止與回答照做,但改回這個答案。
     pub fn answer_actions(&self, answer: Option<Answer>) {
         *self.shared.action_answer.lock().unwrap() = answer;
     }
 
     pub fn actions(&self) -> Vec<Value> {
-        let is_action = |request: &Value| matches!(request["method"].as_str(), Some("agentSession.send" | "agentSession.cancel"));
+        let is_action = |request: &Value| matches!(request["method"].as_str(), Some(method) if ACTIONS.contains(&method));
         self.received().into_iter().filter(is_action).collect()
     }
 
@@ -572,6 +751,12 @@ fn merge(target: &mut Value, fields: Value) {
     }
 }
 
+const ACTIONS: [&str; 4] = [
+    "agentSession.send",
+    "agentSession.cancel",
+    "agentSession.respondToApproval",
+    "agentSession.respondToQuestion",
+];
 const STRUCTURED: &str = "agent-session.structured.v1";
 
 fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptions: &mut HashMap<String, Subscribed>) -> Result<Value, &'static str> {
@@ -586,7 +771,23 @@ fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptio
     }
     let mut chats = shared.chats.lock().unwrap();
     match method {
-        "agentSession.send" | "agentSession.cancel" => {
+        "agentSession.currentRequests" => {
+            if !capabilities.contains(&json!("agent-session.current-requests.v1")) {
+                return Err("structured_agent_session_unsupported");
+            }
+            let session = params["sessionId"].as_str().unwrap();
+            Ok(chats.journals.get(session).ok_or("session_not_found")?.current_requests(session, params))
+        }
+        "agentSession.item" => {
+            let journal = chats.journals.get(params["sessionId"].as_str().unwrap()).ok_or("session_not_found")?;
+            Ok(json!({ "item": journal.items.get(params["itemId"].as_str().unwrap()) }))
+        }
+        method if ACTIONS.contains(&method) => {
+            let first = shared.first.lock().unwrap().take_if(|_| method.starts_with("agentSession.respondTo"));
+            if let Some((item, resolution)) = first {
+                let session = params["envelope"]["sessionId"].as_str().unwrap();
+                chats.journals.get_mut(session).unwrap().resolve(&item, resolution);
+            }
             let answer = chats.mutate(method, params);
             drop(chats);
             shared.chats_changed.send_replace(());
@@ -689,7 +890,7 @@ async fn serve(stream: TcpStream, shared: &Shared) -> Option<()> {
         let keepalive = channel.seal(&json!({ "_keepalive": true }).to_string());
         socket.send(Message::text(keepalive)).await.ok()?;
         let answer = respond(&request, shared, &capabilities, &mut subscriptions);
-        let is_action = matches!(request["method"].as_str(), Some("agentSession.send" | "agentSession.cancel"));
+        let is_action = ACTIONS.contains(&request["method"].as_str().unwrap());
         let mut error = None;
         let answer = match &*shared.action_answer.lock().unwrap() {
             Some(Answer::HangsUp) if is_action => return None,

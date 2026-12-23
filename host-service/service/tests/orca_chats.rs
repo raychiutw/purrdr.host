@@ -127,7 +127,7 @@ async fn a_host_with_only_orca_serves_an_app_that_accepts_agent_sources() {
         json!([{"pane_id": CHAT, "workspace_id": "", "tab_id": "", "agent": "claude", "status": "idle", "title": "對話 chat-a",
             "title_is_default": false, "session_title": "對話 chat-a", "cwd": "/Users/demo/Projects/seed-list",
             "session": {"source": "orca", "agent": "claude", "kind": "id", "value": "session-a"},
-            "source": "orca", "source_name": "Orca", "capabilities": ["read", "send", "stop"], "conversation": conversation}])
+            "source": "orca", "source_name": "Orca", "capabilities": ["read", "send", "stop", "answer"], "conversation": conversation}])
     );
     assert_eq!(list["agent_sources"], json!([{"id": "orca", "name": "Orca", "state": "available"}]));
     assert_eq!(list["herdr_state"], "not_installed");

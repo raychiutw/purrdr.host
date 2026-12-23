@@ -19,6 +19,7 @@ const CHATS: &str = "agent-session.structured.v1";
 const QUEUED_MESSAGES: &str = "agent-session.queued-messages.v2";
 const CONVERSATION_STOP: &str = "agent-session.conversation-stop.v1";
 const CURRENT_REQUESTS: &str = "agent-session.current-requests.v1";
+const QUESTION_ANSWERS: &str = "agent-session.question-answers.v1";
 const CLIENT_CAPABILITIES: [&str; 6] = [
     CHATS,
     CURRENT_REQUESTS,
@@ -63,7 +64,7 @@ impl OrcaFeatures {
             chats: has(CHATS),
             sends: has(QUEUED_MESSAGES),
             stops: has(CONVERSATION_STOP),
-            answers: has(CURRENT_REQUESTS),
+            answers: has(CURRENT_REQUESTS) && has(QUESTION_ANSWERS),
             terminal_screen: has("terminal.binary-stream.v1"),
         }
     }

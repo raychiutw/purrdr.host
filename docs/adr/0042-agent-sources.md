@@ -33,6 +33,7 @@
   - 動作帶著主機看到的對話與請求版本,與來源現在的不同就回 `Changed`。請求已被別處回答(`AnsweredElsewhere`)與已不存在(`Gone`)要分得出來。
   - 送訊息不可以順帶回答正在等的請求。
   - 核准與提問放在 `SourceSession.requests`,選項的文字、順序、語意都用工具給的;工具沒說語意就是 `other`。
+  - 看不完整、看不懂的請求不放進 `requests`,也不讓使用者在不知情下核准。在等人(`blocked`)卻沒有任何能在這裡回答的請求時,來源收回 `Answer`;app 看到 `blocked` 而沒有 `answer`,就請使用者到那個工具處理。
 - **主機不代答**:動作只從 app 的 `agent.prompt`、`agent.stop`、`permission.answer`、`question.answer` 進來;唯一會在之後才送的是使用者自己排進佇列的訊息,只當成訊息送出。唯讀裝置照 schema 的 `x-write` 擋下,稽核記對話識別碼,不記內容。
 - **佇列共用**:做完再送、對象換了就暫停,herdr 與其他來源用同一份邏輯(`agent_observer::send_first`)。無法證明送達時暫停成 `unconfirmed`,不自動重送。
 - **只適用 herdr 的訊息**:訊息指名的 Pane 屬於哪一類在 `MessageTraits` 宣告;其他來源的識別碼送到 herdr 專用訊息回 `agent_action_unsupported`,不會交給 herdr。
@@ -56,5 +57,7 @@
 - 新增一個工具是寫一個 adapter 並通過契約測試,不改協定。
 - Orca 收下訊息(交給 Agent 前先記錄,或排進佇列)是「已接受」,不是「已確認」;Orca 1.4.319 的回應多半只能證明到這裡。
 - Orca 的停止會結束整個 Agent session,背景工作也一起停,佇列裡的訊息暫停;Orca 沒有提供更小的停止。下一則訊息會接續同一段對話。
+- Orca 的子 Agent 的核准與提問列在父對話裡,一樣能回答,但協定沒有欄位說是哪個子 Agent 問的。
+- 回答送出後斷線是 `Unproven`;使用者再回答一次時會先重讀,已生效的回 `AnsweredElsewhere` 並帶上次的答案,不會做第二次。
 - app 重連後要重新讀清單取得新的參照。
 - 其他來源的 Agent 能做什麼看它的 `capabilities`;終端機要等後續票。其他來源的事件還不會推播。
