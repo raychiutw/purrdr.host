@@ -75,6 +75,7 @@ pub mod grok_transcript;
 pub mod herdr_cli;
 pub mod herdr_client;
 pub mod herdr_setup;
+mod herdr_snapshot;
 pub mod herdr_socket;
 mod herdr_state;
 pub(crate) mod herdr_theme;

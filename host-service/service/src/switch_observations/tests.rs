@@ -215,7 +215,7 @@ fn observations_are_dropped_with_the_session_or_the_agent() {
     assert_eq!(observations.observed(&other).effort, None);
     assert_eq!(observations.observed(&current("a")).effort, None, "清掉後不能復活");
 
-    let snapshot = |agent: serde_json::Value| serde_json::json!({"snapshot": {"agents": [agent]}});
+    let snapshot = |agent: serde_json::Value| HerdrSnapshot::parse(&serde_json::json!({"snapshot": {"agents": [agent]}}));
     for (name, agent, kept) in [
         (
             "同一個 session",

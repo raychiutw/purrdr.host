@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
@@ -20,6 +20,7 @@ use crate::agent_push;
 use crate::antigravity_flow::AntigravityQuestions;
 use crate::attention::{Alert, AttentionDetector, REMINDER_AFTER, STUCK_AFTER};
 use crate::direct_push::DirectDelivery;
+use crate::herdr_snapshot::HerdrSnapshot;
 use crate::herdr_state::{HerdrState, Reconciliation, StateEvent, TrackOptions, check_interval};
 use crate::pane_guard::{self, GuardFailure};
 use crate::pane_screen;
@@ -300,7 +301,7 @@ pub(crate) fn spawn(
                             if let Some(reconciliation) = reconciliation {
                                 // 訂閱前就在等的 Pane(主機服務重啟)也要判讀。
                                 for (pane_id, status) in &reconciliation.current {
-                                    if status == "blocked" {
+                                    if *status == AgentStatus::Blocked {
                                         screen_requests.status_changed(pane_id, AgentStatus::Blocked);
                                     }
                                 }
@@ -319,15 +320,15 @@ pub(crate) fn spawn(
                         StateEvent::Changed { pane_id, previous, status, agent } => {
                             let now = Instant::now();
                             // 要在 status() 之前算:done 的期間會把開始時間清掉。
-                            let work_seconds = if status == "done" { attention.finish_work(&pane_id, now) } else { None };
-                            attention.status(&pane_id, &status, now);
+                            let work_seconds = if status == AgentStatus::Done { attention.finish_work(&pane_id, now) } else { None };
+                            attention.status(&pane_id, status_name(status), now);
                             // Antigravity 的提問沒有 hook:blocked 時讀對話紀錄找題目(只處理 agy 的 pane)。
                             if agent.as_deref().is_none_or(|name| AgentKind::from_herdr(name) == Some(AgentKind::Antigravity)) {
-                                antigravity_questions.status_changed(&pane_id, &status);
+                                antigravity_questions.status_changed(&pane_id, status_name(status));
                             }
                             // 沒有 hook 時由主機判讀畫面(raychiutw/purrdr.host#346);有 hook 的請求先到就不重複。
-                            screen_requests.status_changed(&pane_id, serde_json::from_value(Value::String(status.clone())).unwrap_or(AgentStatus::Unknown));
-                            if previous.as_deref() == Some("working") && is_finished(&status) {
+                            screen_requests.status_changed(&pane_id, status);
+                            if previous == Some(AgentStatus::Working) && is_finished(status) {
                                 send_next(&state, &observer, &pane_id, home.as_deref(), &work).await;
                                 // 做完一輪才查用量(不定時查);另開 task,查詢慢不擋事件處理。
                                 if let Some(kind) = agent.as_deref().and_then(AgentKind::from_herdr) {
@@ -341,8 +342,8 @@ pub(crate) fn spawn(
                             }
                             // 只在「事件」上送、狀態有變才送;重連後的對帳不補送(斷線期間可能已由外掛接手)。
                             if sending
-                                && previous.as_deref() != Some(status.as_str())
-                                && let Some(kind) = direct_status(&status)
+                                && previous != Some(status)
+                                && let Some(kind) = direct_status(status)
                                 && let Some(home) = home.as_deref()
                             {
                                 let (state, home, transcripts) = (state.clone(), home.to_owned(), transcripts.clone());
@@ -400,7 +401,7 @@ async fn reconcile(
     if after_resubscribe && let Some(home) = home {
         for (pane_id, status) in &current {
             if previous.get(pane_id) != Some(status)
-                && let Some(kind) = direct_status(status)
+                && let Some(kind) = direct_status(*status)
             {
                 let (state, home, pane_id) = (state.clone(), home.to_owned(), pane_id.clone());
                 let push_work = work.child(ChildKind::Push);
@@ -412,11 +413,11 @@ async fn reconcile(
         }
     }
     for (pane_id, status) in &current {
-        attention.snapshot_status(pane_id, status, Instant::now());
+        attention.snapshot_status(pane_id, status_name(*status), Instant::now());
     }
     let finished: Vec<&String> = current
         .iter()
-        .filter(|(pane_id, status)| previous.get(*pane_id).map(String::as_str) == Some("working") && is_finished(status))
+        .filter(|(pane_id, status)| previous.get(*pane_id) == Some(&AgentStatus::Working) && is_finished(**status))
         .map(|(pane_id, _)| pane_id)
         .collect();
     for pane_id in finished {
@@ -493,10 +494,10 @@ async fn push(
     is_shell_completion: bool,
     transcripts: Option<&TranscriptEnvironment>,
 ) {
-    let Ok(snapshot) = state.snapshot().await else {
+    let Ok(snapshot) = state.typed_snapshot().await else {
         return;
     };
-    let session = pane_guard::session_of(&snapshot, pane_id);
+    let session = snapshot.agent(pane_id).and_then(|agent| agent.session_id()).map(str::to_owned);
     let Some(workspace) = workspace_label(&snapshot, pane_id) else {
         return;
     };
@@ -525,13 +526,14 @@ async fn push(
 }
 
 /// pane 的 Agent 定位對話紀錄用的資訊(沒有 Agent 或 session 時 None)。
-fn agent_session_info(snapshot: &Value, pane_id: &str) -> Option<AgentSessionInfo> {
-    let agent = snapshot["snapshot"]["agents"].as_array()?.iter().find(|entry| entry["pane_id"] == pane_id)?;
+fn agent_session_info(snapshot: &HerdrSnapshot, pane_id: &str) -> Option<AgentSessionInfo> {
+    let agent = snapshot.agent(pane_id)?;
+    let session = agent.session.clone()?;
     Some(AgentSessionInfo {
-        agent: agent["agent"].as_str()?.to_owned(),
-        cwd: agent["cwd"].as_str().unwrap_or_default().to_owned(),
-        kind: agent["agent_session"]["kind"].as_str()?.to_owned(),
-        value: agent["agent_session"]["value"].as_str()?.to_owned(),
+        agent: agent.agent.clone()?,
+        cwd: agent.cwd.clone().unwrap_or_default(),
+        kind: session.kind?,
+        value: session.value?,
     })
 }
 
@@ -546,42 +548,31 @@ fn last_reply(environment: &TranscriptEnvironment, info: &AgentSessionInfo) -> O
     preview.text
 }
 
-/// snapshot 裡的這個 pane:先找 Agent 的條目，沒有(純終端機 Pane)就找 panes 的條目(兩者都有 workspace_id、tab_id)。
-fn pane_entry<'a>(snapshot: &'a Value, pane_id: &str) -> Option<&'a Value> {
-    ["agents", "panes"]
-        .iter()
-        .find_map(|list| snapshot[list].as_array()?.iter().find(|entry| entry["pane_id"] == pane_id))
-}
-
 /// pane 所在 workspace 的名稱(沒有名稱時用 workspace id,同主機外掛)。
-fn workspace_label(snapshot: &Value, pane_id: &str) -> Option<String> {
-    let snapshot = &snapshot["snapshot"];
-    let workspace_id = pane_entry(snapshot, pane_id)?["workspace_id"].as_str()?;
-    let label = snapshot["workspaces"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|workspace| workspace["workspace_id"] == workspace_id)
-        .and_then(|workspace| workspace["label"].as_str())
+fn workspace_label(snapshot: &HerdrSnapshot, pane_id: &str) -> Option<String> {
+    let workspace_id = snapshot.pane(pane_id)?.workspace_id.as_ref()?;
+    let label = snapshot
+        .workspaces
+        .iter()
+        .find(|workspace| workspace.workspace_id.as_ref() == Some(workspace_id))
+        .and_then(|workspace| workspace.label.as_ref())
         .filter(|label| !label.is_empty());
-    Some(label.unwrap_or(workspace_id).to_owned())
+    Some(label.unwrap_or(workspace_id).clone())
 }
 
 /// 推播的 `tab`(與主機外掛相同):pane 所在 Tab 的名稱，沒有就用該 pane 的 Agent 名稱，都沒有就 None。
 /// herdr 沒命名的 Tab 預設叫順序號(`1`、`2`…),不是使用者取的名字，視為沒有。不取終端機標題(可能含對話內容)。
 /// 規則順序(`notify.sh`、`notify.ps1` 相同):修頭尾空白 → 最多 100 個 UTF-16 單位 → 不切開代理對 → 截斷後再修尾端空白。
-fn tab_name(snapshot: &Value, pane_id: &str) -> Option<String> {
-    let snapshot = &snapshot["snapshot"];
-    let agent = pane_entry(snapshot, pane_id)?;
-    let label = snapshot["tabs"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|tab| tab["tab_id"] == agent["tab_id"])
-        .and_then(|tab| tab["label"].as_str())
+fn tab_name(snapshot: &HerdrSnapshot, pane_id: &str) -> Option<String> {
+    let agent = snapshot.pane(pane_id)?;
+    let label = snapshot
+        .tabs
+        .iter()
+        .find(|tab| tab.tab_id == agent.tab_id)
+        .and_then(|tab| tab.label.as_deref())
         .map(str::trim)
         .filter(|label| !label.is_empty() && !label.bytes().all(|byte| byte.is_ascii_digit()));
-    let name = label.or_else(|| agent["agent"].as_str().map(str::trim).filter(|name| !name.is_empty()))?;
+    let name = label.or_else(|| agent.agent.as_deref().map(str::trim).filter(|name| !name.is_empty()))?;
     Some(cut_to_utf16_units(name, MAX_TAB_UTF16_UNITS).trim_end().to_owned())
 }
 
@@ -602,17 +593,27 @@ fn cut_to_utf16_units(text: &str, limit: usize) -> &str {
 }
 
 /// 由主機服務直接推播的狀態(與主機外掛相同:需要你、完成)。
-fn direct_status(status: &str) -> Option<&'static str> {
+fn direct_status(status: AgentStatus) -> Option<&'static str> {
     match status {
-        "blocked" => Some("blocked"),
-        "done" => Some("done"),
+        AgentStatus::Blocked | AgentStatus::Done => Some(status_name(status)),
         _ => None,
     }
 }
 
 /// Agent 做完了(working 之後變成這些狀態才送佇列)。
-fn is_finished(status: &str) -> bool {
-    matches!(status, "idle" | "done")
+fn is_finished(status: AgentStatus) -> bool {
+    matches!(status, AgentStatus::Idle | AgentStatus::Done)
+}
+
+fn status_name(status: AgentStatus) -> &'static str {
+    match status {
+        AgentStatus::Idle => "idle",
+        AgentStatus::Working => "working",
+        AgentStatus::Blocked => "blocked",
+        AgentStatus::Done => "done",
+        AgentStatus::Unknown => "unknown",
+        AgentStatus::Unrecognized => "unrecognized",
+    }
 }
 
 /// 送出佇列第一則：比對通過才送，送出後從佇列移除;session 不符時暫停並標記(並推播 `queue_paused`,raychiutw/purrdr.host#97);herdr 失敗時留著等下次。
