@@ -5,6 +5,7 @@
 
 use crate::support;
 use crate::support::HANG_LIMIT;
+use purrdr_host_service::claude_hook;
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -183,7 +184,9 @@ async fn a_service_that_never_answers_does_not_hold_claude_up() {
 
     let run = run_hook(home.path(), Some("w1:p6"), input).await;
 
-    // 服務到這裡都沒回應、也沒關連線:hook 是自己放手的。
+    // 服務到這裡都沒回應、也沒關連線:hook 是自己放手的。放手的時限看它實際採用的設定(另一個程序,注入不了時鐘)。
+    let timeouts = claude_hook::http_agent(false).config().timeouts();
+    assert_eq!(timeouts.global, Some(Duration::from_secs(3)));
     assert_silent_success(&run);
     was_accepted.recv_timeout(HANG_LIMIT).expect("hook 有連到服務");
     release.send(()).unwrap();
