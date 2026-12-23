@@ -1,0 +1,1 @@
+{"type":"events.subscribe","request_id":"r114","stream_id":"sources","subscriptions":[{"event":"agent_sources.changed"}]}

@@ -73,6 +73,13 @@ cargo run -p protocol-codegen        # 改了 protocol/host-service.schema.json 
 - `WriteAudit::RefusedOnly`:收到時只記被唯讀拒絕的,允許的由處理端記。
 - `message_traits/baseline.json` 是集中宣告前錄下的特性。新訊息不必加;刻意改變既有訊息的特性時才一起改。
 
+## Agent 來源(`agent_source`、`agent_sessions`,ADR-0042、raychiutw/purrdr.host#446)
+
+- 一個工具一個 `AgentSource` adapter;規則寫在 ADR-0042,新的 adapter 要在 `tests/agent_source_contract.rs` 實作 `Rig` 並通過同一組契約。記憶體來源只在 `tests/support/`。
+- 其他來源的 Agent、狀態與事件只給 hello 帶 `accepts_agent_sources` 的連線;沒帶的連線收到的內容不能變。
+- app 給的對話參照只經 `ConnectionSessions::conversation` 解析,不要另外拿 app 傳來的值去問來源。
+- 等來源回答的工作不放在依序通道(`source_conversations`)。
+
 ## Agent 整合(herdr integration,raychiutw/purrdr.host#169)
 
 沒有裝 herdr 的 Agent 整合時 herdr 不會回報 `agent_session`，app 的聊天讀不到對話。主機服務以 `agent_integration.status`／`install`／`restore` 代使用者查詢、安裝、還原(對應 `herdr integration status|install|uninstall <target>`，不帶 `--session`，與 herdr 伺服器無關)。`install`／`restore` 標 x-write，唯讀裝置被拒;`status` 唯讀。agent 只接受 `claude`、`codex`、`grok`、`agy`、`pi`、`omp`(`agy` 對 herdr 的 `antigravity-cli`)，其他回 `invalid_message`，不會把 app 給的字串交給子行程。

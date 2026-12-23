@@ -59,6 +59,7 @@ pub(crate) struct ServiceContext {
     pub herdr: HerdrClient,
     /// herdr 狀態(snapshot 一律經這裡讀)。
     pub agent_state: crate::herdr_state::HerdrState,
+    pub agent_sessions: crate::agent_sessions::AgentSessions,
     pub herdr_cli: HerdrCli,
     /// 方案用量(整個主機服務共用節流與上次的值)。
     pub plan_usage: crate::plan_usage::PlanUsage,

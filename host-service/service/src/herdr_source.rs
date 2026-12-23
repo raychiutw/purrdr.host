@@ -1,0 +1,171 @@
+//! herdr 的 Agent 來源 adapter(ADR-0042)。
+
+use std::path::PathBuf;
+
+use futures_util::future::BoxFuture;
+use futures_util::stream::{self, BoxStream};
+use futures_util::{FutureExt, StreamExt};
+
+use crate::agent_kind::AgentKind;
+use crate::agent_observer::ObserverOptions;
+use crate::agent_source::{AgentSource, ReadAt, ReadRequest, Reading, SourceChange, SourceFailure, SourceSession, Unavailable};
+use crate::connection::agents_list_result;
+use crate::conversation::{self, ConversationSource};
+use crate::follow;
+use crate::herdr_client::{HerdrClient, HerdrFailure};
+use crate::herdr_socket::HerdrSocket;
+use crate::herdr_state::{HerdrState, StateEvent, TrackOptions};
+use crate::http::blocking;
+use crate::protocol::{Agent, AgentCapability, AgentStatus, AgentsListResult};
+use crate::transcript::{self, AgentSessionInfo, TranscriptEnvironment, TranscriptFailure};
+use crate::work_signal::WorkSignal;
+
+#[derive(Clone)]
+pub struct HerdrSource {
+    state: HerdrState,
+    transcripts: TranscriptEnvironment,
+    tracking: TrackOptions,
+}
+
+impl std::fmt::Debug for HerdrSource {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("HerdrSource").finish_non_exhaustive()
+    }
+}
+
+impl HerdrSource {
+    pub fn new(socket: HerdrSocket, transcripts: TranscriptEnvironment, options: &ObserverOptions) -> Self {
+        HerdrSource::over(HerdrState::new(HerdrClient::new(socket)), transcripts, options)
+    }
+
+    pub(crate) fn over(state: HerdrState, transcripts: TranscriptEnvironment, options: &ObserverOptions) -> Self {
+        HerdrSource {
+            state,
+            transcripts,
+            tracking: TrackOptions {
+                reconnect_initial: options.reconnect_initial,
+                reconnect_maximum: options.reconnect_maximum,
+                pane_check_interval: options.screen_check_interval,
+            },
+        }
+    }
+
+    /// 每次都向 herdr 要新的快照(raychiutw/purrdr.host#434)。
+    pub(crate) async fn listing(&self, request_id: String) -> Result<AgentsListResult, HerdrFailure> {
+        let snapshot = self.state.snapshot().await?;
+        Ok(agents_list_result(request_id, &snapshot, self.state.shell_activity()))
+    }
+
+    async fn sessions(&self) -> Option<Vec<SourceSession>> {
+        let listing = self.listing(String::new()).await.ok()?;
+        Some(listing.agents.into_iter().map(source_session).collect())
+    }
+
+    async fn change(&self, event: StateEvent) -> Option<SourceChange> {
+        match event {
+            StateEvent::Subscribed { .. } => Some(
+                self.sessions()
+                    .await
+                    .map_or(SourceChange::Unavailable(Unavailable::NotRunning), SourceChange::Listed),
+            ),
+            StateEvent::Changed { pane_id, status, .. } => {
+                let session = self.sessions().await?.into_iter().find(|session| session.key == pane_id);
+                Some(match session {
+                    Some(session) => SourceChange::Changed(SourceSession {
+                        status: known_status(status),
+                        ..session
+                    }),
+                    None => SourceChange::Removed { key: pane_id },
+                })
+            }
+            StateEvent::PanesResized { .. } => None,
+            StateEvent::Lost => Some(SourceChange::Unavailable(Unavailable::NotRunning)),
+        }
+    }
+}
+
+fn known_status(status: AgentStatus) -> AgentStatus {
+    match status {
+        AgentStatus::Unrecognized => AgentStatus::Unknown,
+        status => status,
+    }
+}
+
+fn source_session(agent: Agent) -> SourceSession {
+    let conversation = agent.session.as_ref().zip(agent.agent.as_ref()).and_then(|(session, name)| {
+        AgentKind::from_herdr(name)?;
+        serde_json::to_string(&(name, agent.cwd.as_deref().unwrap_or_default(), &session.kind, &session.value)).ok()
+    });
+    SourceSession {
+        key: agent.pane_id,
+        capabilities: conversation.iter().map(|_| AgentCapability::Read).collect(),
+        conversation,
+        agent: agent.agent,
+        status: known_status(agent.status),
+        title: agent.title,
+        cwd: agent.cwd,
+        session: agent.session,
+    }
+}
+
+impl AgentSource for HerdrSource {
+    fn id(&self) -> &str {
+        "herdr"
+    }
+
+    fn name(&self) -> &str {
+        "herdr"
+    }
+
+    fn watch(&self) -> BoxStream<'static, SourceChange> {
+        let tracked = self.state.track(self.tracking, WorkSignal::default());
+        stream::unfold((self.clone(), tracked), |(source, (mut events, tracking))| async move {
+            loop {
+                let (event, work) = events.recv().await?;
+                let change = source.change(event).await;
+                work.finish();
+                if let Some(change) = change {
+                    return Some((change, (source, (events, tracking))));
+                }
+            }
+        })
+        .boxed()
+    }
+
+    fn read(&self, conversation: &str, request: ReadRequest) -> BoxFuture<'static, Result<Reading, SourceFailure>> {
+        let session = serde_json::from_str(conversation).map(|(agent, cwd, kind, value)| AgentSessionInfo { agent, cwd, kind, value });
+        let transcripts = self.transcripts.clone();
+        async move {
+            let session = session.map_err(|_| SourceFailure::Conversation(TranscriptFailure::NotAllowed))?;
+            let agent = AgentKind::from_herdr(&session.agent).ok_or(SourceFailure::Conversation(TranscriptFailure::NotAllowed))?;
+            let path = blocking(move || transcript::locate(&transcripts, &session))
+                .await
+                .map_err(SourceFailure::Conversation)?;
+            read_transcript(path, agent, request).await.map_err(SourceFailure::Conversation)
+        }
+        .boxed()
+    }
+}
+
+/// 讀一份對話紀錄;以路徑定址的 `conversation.open`／`older` 與 herdr 的來源共用。
+pub(crate) async fn read_transcript(path: PathBuf, agent: AgentKind, request: ReadRequest) -> Result<Reading, TranscriptFailure> {
+    let ReadRequest { at, limit, max_bytes } = request;
+    let cursor = match at {
+        ReadAt::Before(cursor) => {
+            let page = blocking(move || conversation::older(&path, agent, &cursor, limit, max_bytes)).await?;
+            return Ok(Reading {
+                page,
+                updates: stream::empty().boxed(),
+            });
+        }
+        ReadAt::After(cursor) => Some(cursor),
+        ReadAt::Latest => None,
+    };
+    let reading = path.clone();
+    let (page, stream) = blocking(move || conversation::open(&reading, agent, limit, max_bytes, cursor.as_deref())).await?;
+    let source = ConversationSource::new(path, agent, stream, limit, max_bytes);
+    Ok(Reading {
+        page,
+        updates: follow::messages(source).boxed(),
+    })
+}

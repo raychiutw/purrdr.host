@@ -18,6 +18,7 @@ use crate::agent_arguments;
 use crate::agent_kind::AgentKind;
 use crate::agent_observer::{AgentObserver, MAXIMUM_PROMPT_BYTES, MAXIMUM_QUEUED_PROMPTS, QueueFailure};
 use crate::agent_requests::{AgentRequests, AnswerFailure, Content};
+use crate::agent_sessions::{AGENT_SOURCES_CHANGED, ConnectionSessions};
 use crate::antigravity_usage::AntigravityUsage;
 use crate::audit_log::{AuditEvent, AuditLog, RevokedBy};
 use crate::claude_usage::ClaudeUsage;
@@ -82,7 +83,7 @@ use crate::session_history;
 use crate::session_title;
 use crate::shell_activity::ShellActivity;
 use crate::structure_operations;
-use crate::subscription_queue::{Offered, SubscriptionQueues};
+use crate::subscription_queue::{Offered, SubscriptionQueue, SubscriptionQueues};
 use crate::terminal_model::{CHUNK_BYTES, Replay, TerminalModels};
 use crate::text_format::rfc3339;
 use crate::transcript::{AgentSessionInfo, TranscriptEnvironment};
@@ -155,6 +156,7 @@ const FEATURE_MODEL_DISPLAY: &str = "model_display";
 const FEATURE_TITLE_IS_DEFAULT: &str = "title_is_default";
 const FEATURE_APPROVAL_PREVIEW: &str = "approval_preview";
 const FEATURE_PANE_TERMINAL_CLOSE_CODES: &str = "pane_terminal_close_codes";
+const FEATURE_AGENT_SOURCES: &str = "agent_sources";
 /// 畫面來源回答失敗的對應錯誤。
 fn screen_answer_error(request_id: Option<String>, failure: AnswerError) -> ServerMessage {
     match failure {
@@ -280,17 +282,25 @@ pub(crate) async fn serve(
         login_shells: context.login_shells.clone(),
         attached_shells: AttachedShells::default(),
     };
+    let agent_sessions = context.agent_sessions.connection();
     let ordered = ClientConnection {
         herdr: context.herdr.clone(),
         agent_state: context.agent_state.clone(),
         audit: context.audit.clone(),
         outbound: outbound.clone(),
-        transcripts: TranscriptSession::new(context.transcripts.clone(), context.codex_live, subscription_queues.clone()),
+        transcripts: TranscriptSession::new(
+            context.transcripts.clone(),
+            context.codex_live,
+            subscription_queues.clone(),
+            agent_sessions.clone(),
+        ),
+        agent_sessions: agent_sessions.clone(),
         request_streams: RequestStreams::new(context.agent_requests.clone(), subscription_queues.clone()),
         approval_streams: crate::device_approval::ApprovalStreams::new(context.approvals.clone(), subscription_queues.clone()),
         subscription_queues,
         subscriptions: HashMap::new(),
         accepted_subscription: None,
+        accepted_source_changes: None,
         files: context.files.clone(),
         file_cache: Arc::new(std::sync::Mutex::new(FileAccessCache::default())),
         file_pacing: RequestPacing::default(),
@@ -307,6 +317,7 @@ pub(crate) async fn serve(
         herdr: context.herdr.clone(),
         herdr_cli: context.herdr_cli.clone(),
         agent_state: context.agent_state.clone(),
+        agent_sessions,
         plan_usage: context.plan_usage.clone(),
         slash_transcripts: context.slash_transcripts.clone(),
         antigravity_models: context.antigravity_models.clone(),
@@ -679,6 +690,7 @@ impl Dispatcher {
                 self.legacy_app.store(is_legacy, Ordering::Release);
                 let accepts_herdr_state = hello.accepts_herdr_state == Some(true);
                 self.herdr_aware.store(accepts_herdr_state, Ordering::Release);
+                self.shared.agent_sessions.accept_sources(hello.accepts_agent_sources == Some(true));
                 let reply = self
                     .shared
                     .hello(
@@ -881,6 +893,7 @@ struct SharedHandlers {
     herdr: HerdrClient,
     herdr_cli: HerdrCli,
     agent_state: HerdrState,
+    agent_sessions: ConnectionSessions,
     /// 方案用量(整個主機服務共用節流與上次的值)。
     plan_usage: PlanUsage,
     /// slash.list 的對話紀錄解析快取(整個主機服務共用)。
@@ -1018,6 +1031,9 @@ struct ClientConnection {
     subscriptions: HashMap<String, JoinHandle<()>>,
     /// herdr 剛接受、等訂閱結果送出後才開始轉送的訂閱。
     accepted_subscription: Option<AcceptedSubscription>,
+    agent_sessions: ConnectionSessions,
+    /// 同上:其他 Agent 來源的變化(串流識別碼與通知)。
+    accepted_source_changes: Option<(String, tokio::sync::watch::Receiver<()>)>,
     files: FileAccessEnvironment,
     /// 主機取檔：對話紀錄裡 Agent 寫出的路徑與版本快取(在 blocking 執行緒用)。
     file_cache: Arc<std::sync::Mutex<FileAccessCache>>,
@@ -1374,6 +1390,10 @@ impl ClientConnection {
         if let Some(accepted) = self.accepted_subscription.take() {
             self.start_forwarding(accepted);
         }
+        if let Some((stream_id, changes)) = self.accepted_source_changes.take() {
+            let forwarding = forward_source_changes(stream_id.clone(), changes, self.subscription_queues.open());
+            self.subscriptions.insert(stream_id, tokio::spawn(forwarding));
+        }
         self.request_streams.start_accepted();
         self.approval_streams.start_accepted();
     }
@@ -1390,10 +1410,10 @@ impl ClientConnection {
             ClientMessage::TranscriptWorkflow(request) => self.transcripts.workflow(request).await,
             ClientMessage::TranscriptWorkflowRun(request) => self.transcripts.workflow_run(request).await,
             ClientMessage::TranscriptDelegation(request) => self.transcripts.delegation(request).await,
-            ClientMessage::ConversationOpen(request) => self.transcripts.conversation_open(request).await,
-            ClientMessage::ConversationOlder(request) => self.transcripts.conversation_older(request).await,
+            ClientMessage::ConversationOpen(request) => return self.transcripts.conversation_open(request).await,
+            ClientMessage::ConversationOlder(request) => return self.transcripts.conversation_older(request).await,
             ClientMessage::ConversationClose(request) => self.transcripts.conversation_close(request),
-            ClientMessage::ConversationPreviews(request) => self.transcripts.conversation_previews(request).await,
+            ClientMessage::ConversationPreviews(request) => return self.transcripts.conversation_previews(request).await,
             ClientMessage::ConversationSubagent(request) => self.transcripts.conversation_subagent(request).await,
             ClientMessage::ConversationAway(request) => self.transcripts.conversation_away(request).await,
             ClientMessage::ConversationToolOutput(request) => self.transcripts.conversation_tool_output(request).await,
@@ -2136,6 +2156,21 @@ impl ClientConnection {
                 ErrorCode::InvalidMessage,
                 "stream_id is already used on this connection",
             );
+        }
+        let is_source_change = |subscription: &crate::protocol::EventSubscription| subscription.event == AGENT_SOURCES_CHANGED;
+        if self.agent_sessions.accepts_sources() && request.subscriptions.iter().any(is_source_change) {
+            if !request.subscriptions.iter().all(is_source_change) {
+                return error(
+                    Some(request.request_id),
+                    ErrorCode::InvalidMessage,
+                    "agent_sources.changed needs a stream of its own",
+                );
+            }
+            self.accepted_source_changes = Some((request.stream_id.clone(), self.agent_sessions.source_changes()));
+            return ServerMessage::EventsSubscribeResult(EventsSubscribeResult {
+                request_id: request.request_id,
+                stream_id: request.stream_id,
+            });
         }
         let subscriptions: Vec<Value> = request
             .subscriptions
@@ -2987,6 +3022,9 @@ impl SharedHandlers {
         if self.observer.is_some() {
             features.push(FEATURE_SHELL_ACTIVITY.to_owned());
         }
+        if self.agent_sessions.accepts_sources() {
+            features.push(FEATURE_AGENT_SOURCES.to_owned());
+        }
         // 身分金鑰存不了時不宣告功能，app 不會期待公鑰。
         let host_identity = self.host_identity.as_ref().map(|identity| identity.public(challenge.as_deref()));
         if host_identity.is_some() {
@@ -3037,10 +3075,16 @@ impl SharedHandlers {
     }
 
     async fn agents_list(&self, request_id: String) -> ServerMessage {
-        match self.agent_state.snapshot().await {
-            Ok(snapshot) => ServerMessage::AgentsListResult(agents_list_result(request_id, &snapshot, self.agent_state.shell_activity())),
-            Err(failure) => herdr_error(request_id, SNAPSHOT_METHOD, failure),
-        }
+        let mut result = match self.agent_sessions.herdr().listing(request_id.clone()).await {
+            Ok(result) => result,
+            Err(failure) if self.agent_sessions.has_other_sources() => AgentsListResult {
+                herdr_state: Some(crate::herdr_setup::readiness_after(&self.herdr, &self.herdr_cli, &failure).await),
+                ..agents_list_result(request_id, &HerdrSnapshot::default(), self.agent_state.shell_activity())
+            },
+            Err(failure) => return herdr_error(request_id, SNAPSHOT_METHOD, failure),
+        };
+        self.agent_sessions.add_other_sources(&mut result);
+        ServerMessage::AgentsListResult(result)
     }
 }
 
@@ -3055,7 +3099,7 @@ impl From<HerdrRect> for LayoutRect {
     }
 }
 
-fn agents_list_result(request_id: String, snapshot: &HerdrSnapshot, shell_activity: &ShellActivity) -> AgentsListResult {
+pub(crate) fn agents_list_result(request_id: String, snapshot: &HerdrSnapshot, shell_activity: &ShellActivity) -> AgentsListResult {
     let workspaces = snapshot
         .workspaces
         .iter()
@@ -3151,6 +3195,10 @@ fn agents_list_result(request_id: String, snapshot: &HerdrSnapshot, shell_activi
                 session_title: title.session_title,
                 cwd: agent.cwd.clone(),
                 session: agent.complete_session(),
+                source: None,
+                source_name: None,
+                capabilities: None,
+                conversation: None,
             }
         })
         .collect();
@@ -3161,6 +3209,8 @@ fn agents_list_result(request_id: String, snapshot: &HerdrSnapshot, shell_activi
         panes: Some(panes),
         layouts: Some(layouts),
         agents,
+        agent_sources: None,
+        herdr_state: None,
     }
 }
 
@@ -3247,6 +3297,17 @@ fn session_changed_event(wanted: &[Value], pane_id: &str) -> Option<&'static str
         Some("pane_agent_detected")
     } else {
         asked("pane.agent_status_changed").then_some("pane.agent_status_changed")
+    }
+}
+
+async fn forward_source_changes(stream_id: String, mut changes: tokio::sync::watch::Receiver<()>, queue: SubscriptionQueue) {
+    let changed = ServerMessage::SubscribedEvent(SubscribedEvent {
+        stream_id,
+        event: AGENT_SOURCES_CHANGED.to_owned(),
+        pane_id: None,
+    });
+    while changes.changed().await.is_ok() {
+        queue.send(&changed).await;
     }
 }
 

@@ -15,7 +15,9 @@ pub mod agent_kind;
 pub mod agent_observer;
 mod agent_push;
 pub mod agent_requests;
+mod agent_sessions;
 pub mod agent_setup;
+pub mod agent_source;
 mod agent_stop;
 mod antigravity_flow;
 pub mod antigravity_hook;
@@ -77,6 +79,7 @@ pub mod herdr_client;
 pub mod herdr_setup;
 mod herdr_snapshot;
 pub mod herdr_socket;
+pub mod herdr_source;
 mod herdr_state;
 pub(crate) mod herdr_theme;
 mod hook_events;
@@ -143,6 +146,7 @@ pub mod running_service;
 pub mod service_log;
 pub mod shutdown;
 mod slash_list;
+mod source_conversations;
 pub mod ssh_pairing;
 pub mod state_directory;
 mod structure_operations;
@@ -216,6 +220,7 @@ pub struct HostServiceConfig {
     /// 中繼模式(#219)的對外縫與握手層;測試換成假 relay。主機身分金鑰存不了時不啟動中繼模式，也不宣告 `relay_mode`。
     pub relay: relay::RelayRuntime,
     pub orca: orca::OrcaOptions,
+    pub agent_sources: Vec<std::sync::Arc<dyn agent_source::AgentSource>>,
     /// 啟用 Agent(#378)實際安裝與還原各項設定的執行器;None 時用系統的(正式執行),測試換成記錄呼叫的替身。
     pub agent_setup: Option<std::sync::Arc<dyn agent_setup::AgentSetupExecutor>>,
     /// 代為安裝與啟動 herdr(#432);正式用官方安裝程式,測試換成假腳本與暫存家目錄。
@@ -292,6 +297,7 @@ impl HostServiceConfig {
             codex_live: codex_live::CodexLiveOptions::default(),
             relay: relay::RelayRuntime::default(),
             orca: orca::OrcaOptions::default(),
+            agent_sources: Vec::new(),
             agent_setup: None,
             herdr_setup: herdr_setup::HerdrSetupOptions::default(),
             work_signal: work_signal::WorkSignal::default(),
@@ -324,6 +330,7 @@ pub struct RunningHostService {
     relay_task: Option<tokio::task::JoinHandle<()>>,
     orca: orca::OrcaControl,
     orca_task: tokio::task::JoinHandle<()>,
+    _agent_source_watches: tokio::task::JoinSet<()>,
     /// TLS 對外監聽的重讀 task 與目前綁定的位址。
     https_task: tokio::task::JoinHandle<()>,
     https_listening: tokio::sync::watch::Receiver<Vec<SocketAddr>>,
@@ -471,6 +478,7 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
         agent_requests.clone(),
         config.observer.as_ref().map(|options| options.screen_pacing.clone()).unwrap_or_default(),
     );
+    let herdr_source = herdr_source::HerdrSource::over(agent_state.clone(), config.transcripts.clone(), &config.observer.clone().unwrap_or_default());
     let observer = config.observer.map(|options| {
         let observer = agent_observer::AgentObserver::load(&config.state_directory);
         let antigravity_questions = antigravity_flow::AntigravityQuestions::new(agent_state.clone(), agent_requests.clone(), config.transcripts.clone());
@@ -535,11 +543,13 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
     // 最後一支啟用的裝置在沒人連線時被撤銷、背景還原又沒做完就重啟時,重啟後補還原(不等裝置連進來)。
     agent_setup.reconcile_in_background(&devices);
     let herdr_setup = herdr_setup::HerdrSetup::new(herdr.clone(), config.herdr_cli.clone(), config.herdr_setup, config.state_directory.clone());
+    let (agent_sessions, agent_source_watches) = agent_sessions::AgentSessions::start(herdr_source, config.agent_sources);
     let context = http::ServiceContext {
         agent_setup,
         herdr_setup,
         herdr,
         agent_state,
+        agent_sessions,
         observer: observer.as_ref().map(|(observer, _)| observer.clone()),
         push,
         herdr_cli: config.herdr_cli,
@@ -623,6 +633,7 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
         relay_task,
         orca,
         orca_task,
+        _agent_source_watches: agent_source_watches,
         https_task,
         https_listening,
         context,
