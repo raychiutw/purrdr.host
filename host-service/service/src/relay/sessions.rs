@@ -505,6 +505,7 @@ mod tests {
 
     use tokio::task::JoinSet;
 
+    use super::super::session::Pumped;
     use super::*;
 
     /// 測試用的通道:回傳通道本身,以及對端的收送兩頭(要留著,通道才不會被當成斷線)。
@@ -514,7 +515,7 @@ mod tests {
         let mut pumps = JoinSet::new();
         if hang_on_close {
             // 寫的 task 一直不結束:session 收尾時會卡在等它送完 close。
-            pumps.spawn(std::future::pending::<()>());
+            pumps.spawn(std::future::pending::<Pumped>());
         }
         (
             FrameLink {

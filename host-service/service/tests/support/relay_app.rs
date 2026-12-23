@@ -231,6 +231,11 @@ impl AppChannel {
         self.seal(2, &[])
     }
 
+    /// 種類 4:關閉(big-endian 的代碼,接著原因)。
+    pub fn close(&mut self, code: u16, reason: &str) -> Vec<u8> {
+        self.seal(4, &[&code.to_be_bytes(), reason.as_bytes()].concat())
+    }
+
     /// 種類 6:接回請求(ADR-0029),緊接在裝置權杖之後。照規格獨立組 JSON。
     pub fn resume_request(&mut self, session_id: [u8; 16], last_received_seq: u64) -> Vec<u8> {
         let hex: String = session_id.iter().map(|byte| format!("{byte:02x}")).collect();

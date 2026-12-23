@@ -138,6 +138,8 @@ pub enum RevokedBy {
     Device,
     /// 某支裝置的 app 以 devices.revoke 撤銷。
     App,
+    /// 主機服務:經中繼核准了,但憑證沒有送到那支裝置。
+    Undelivered,
 }
 
 #[derive(Serialize)]

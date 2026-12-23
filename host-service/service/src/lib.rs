@@ -145,9 +145,8 @@ mod terminal_prompt;
 pub mod tool_display;
 mod tool_output;
 pub mod upload_list;
+pub use purrdr_protocol as protocol;
 pub use push_plugin::{PluginUpdate, PluginUpdater};
-#[rustfmt::skip] // 由 codegen 產生。
-pub mod protocol;
 pub mod remote_management;
 pub mod running_service;
 pub mod service_log;
@@ -565,6 +564,7 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
         log.record(&format!("cannot recover how the devices were paired: {error}"));
     }
     let approvals = device_approval::ApprovalHub::new(devices.clone(), audit.clone(), config.approval_push, config.transcripts.home.clone());
+    approvals.withdraw_interrupted().await;
     let approval_sweeper = approvals.spawn_sweeper();
     let login_shells = login_shell::LoginShells::start(config.login_shell, audit.clone(), config.transcripts.home.clone(), config.work_signal.clone());
     {

@@ -2559,6 +2559,10 @@ dependencies = [
  "libc",
  "ml-kem",
  "portable-pty",
+ "purrdr-protocol",
+ "purrdr-relay-cli",
+ "purrdr-relay-client",
+ "purrdr-relay-wire",
  "qrcode",
  "rcgen",
  "ring",
@@ -2583,6 +2587,58 @@ dependencies = [
  "x25519-dalek",
  "yawc",
  "zip",
+]
+
+[[package]]
+name = "purrdr-protocol"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "purrdr-relay-cli"
+version = "0.0.0"
+dependencies = [
+ "portable-pty",
+ "purrdr-relay-client",
+ "rustix",
+ "tempfile",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "purrdr-relay-client"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "getrandom 0.4.3",
+ "ml-kem",
+ "purrdr-protocol",
+ "purrdr-relay-wire",
+ "rcgen",
+ "serde",
+ "serde_json",
+ "snow",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "yawc",
+]
+
+[[package]]
+name = "purrdr-relay-wire"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
 ]
 
 [[package]]

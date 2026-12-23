@@ -27,6 +27,8 @@ humantime = "2.4.0"
 ml-kem = { version = "0.3.4", features = ["hazmat"] }
 # 主機身分金鑰(raychiutw/purrdr.host#204):Ed25519 簽章用 ring(已在相依樹,rustls 的密碼後端);Noise NK 靜態金鑰用 X25519(Curve25519,與 snow 相容)。
 ring = "0.17.14"
+purrdr-protocol = { path = "../protocol" }
+purrdr-relay-wire = { path = "../relay-wire" }
 qrcode = { version = "0.14.1", default-features = false }
 salsa20 = "0.11.0"
 serde.workspace = true
@@ -69,6 +71,8 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Netwo
 
 [dev-dependencies]
 futures-util.workspace = true
+purrdr-relay-cli = { path = "../relay-cli" }
+purrdr-relay-client = { path = "../relay-client", features = ["test-support"] }
 # 排程測試以暫停的時鐘推進時間。
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = "3.27.0"

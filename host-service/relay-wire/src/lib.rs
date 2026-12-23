@@ -1,0 +1,8 @@
+//! 中繼通道兩端(主機服務與 client)共用的線格式:訊息框、關閉碼、配對訊息、接回的線格式與規則、握手協商的常數與 prologue。
+//! 沒有網路與檔案 I/O;握手本身、限流與裝置管理不在這裡。
+
+pub mod close;
+pub mod frame;
+pub mod negotiation;
+pub mod pairing_wire;
+pub mod resume;

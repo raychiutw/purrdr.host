@@ -13,7 +13,7 @@ use serde_json::Value;
 
 /// 產生的檔案路徑(相對 repo 根目錄)。
 pub const SCHEMA_PATH: &str = "protocol/host-service.schema.json";
-pub const RUST_OUTPUT_PATH: &str = "host-service/service/src/protocol.rs";
+pub const RUST_OUTPUT_PATH: &str = "host-service/protocol/src/protocol.rs";
 pub const SWIFT_OUTPUT_PATH: &str = "generated/swift/HostServiceProtocol.swift";
 
 /// 產生的列舉接住不認得的值所用的成員名稱。
