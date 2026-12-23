@@ -62,7 +62,7 @@ fn shared_cases_resolve_to_the_expected_controls() {
                 effort: text("effort"),
                 permission_mode: text("permission_mode"),
                 ultracode: text("ultracode"),
-                plan_unreachable: switched["plan_unreachable"] == true,
+                plan_unreachable: text("plan_unreachable"),
             }
         });
         let inputs = Inputs {

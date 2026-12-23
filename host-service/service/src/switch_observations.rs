@@ -6,11 +6,14 @@
 //! 來源先後只在 [`precedence`]:畫面上比切換新的值 > 切換之後紀錄裡的相同欄位 > 切換的觀察。順序只看紀錄位置
 //! (位元組位移)與「之後有沒有新的一輪」,不看時間。紀錄或畫面勝出後觀察即失效;換 session、Agent 結束時清掉。
 //! 只存在記憶體,主機服務重啟後回到只讀紀錄與畫面。
+//!
+//! 併發:每次讀取在讀畫面前取一個順序號([`SwitchObservations::ticket`]),比觀察舊的畫面不採用;讀檔時不持有鎖。
 
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
@@ -18,6 +21,7 @@ use serde_json::Value;
 use crate::agent_controls;
 use crate::agent_controls_switch::{effort_outputs, model_key, model_outputs, ultracode_outputs};
 use crate::agent_kind::AgentKind;
+use crate::claude_transcript::is_harness;
 use crate::conversation::ConversationFacts;
 use crate::protocol::AgentSwitchControl as Control;
 
@@ -80,15 +84,21 @@ struct Observation {
     new_turn: bool,
     /// 記下時畫面上的指令輸出值;同一個值的次數變多才算新的。
     screen_baseline: Vec<String>,
+    /// 記下時的順序號(辨認是不是同一筆觀察)。
+    recorded: u64,
+    /// 最後一次採用畫面的讀取順序號;比它舊的讀取手上是舊畫面。
+    screen_ticket: u64,
 }
 
 #[derive(Debug, Default)]
 struct PaneObservations {
     session: Option<String>,
     transcript: Option<PathBuf>,
+    /// 這份記錄建立時的順序號:更早開始的讀取看到別的 session 時不清掉它。
+    since: u64,
     values: Vec<(Control, Observation)>,
-    /// 這個 session 切不到 plan(Shift+Tab 輪替沒有、`/plan` 也不切模式)。
-    plan_unreachable: bool,
+    /// Shift+Tab 輪一圈沒看到 plan 時的模型(`model_key`;讀不出是空字串)。換模型後重新判斷。
+    plan_unreachable: Option<String>,
 }
 
 /// 讀取時套用的結果。
@@ -98,13 +108,14 @@ pub(crate) struct Observed {
     pub effort: Option<String>,
     pub permission_mode: Option<String>,
     pub ultracode: Option<String>,
-    pub plan_unreachable: bool,
+    pub plan_unreachable: Option<String>,
 }
 
 /// 全主機服務共用(每條連線看到同一份)。以 Pane 為鍵,session 不同就整份丟掉。只記 Claude Code。
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SwitchObservations {
     panes: Arc<Mutex<HashMap<String, PaneObservations>>>,
+    tickets: Arc<AtomicU64>,
 }
 
 /// 讀取與記錄時看到的現況。
@@ -113,23 +124,30 @@ pub(crate) struct Current<'a> {
     pub session: Option<&'a str>,
     pub transcript: Option<&'a Path>,
     pub screen: Option<&'a str>,
+    /// 這次讀取的順序號(`ticket`);記錄觀察時不看。
+    pub ticket: u64,
 }
 
 impl SwitchObservations {
+    /// 一次讀取的順序號:在讀畫面之前取。
+    pub(crate) fn ticket(&self) -> u64 {
+        self.tickets.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
     /// 記下一次已確認的切換。讀檔,要在 blocking 執行緒呼叫。
     pub(crate) fn record(&self, current: &Current, control: Control, value: &str) {
+        let offset = current.transcript.map_or(0, complete_length);
+        let recorded = self.ticket();
         let observation = Observation {
             value: value.to_owned(),
-            offset: current.transcript.map_or(0, complete_length),
+            offset,
             new_turn: false,
             screen_baseline: current.screen.map(|screen| screen_outputs(control, screen)).unwrap_or_default(),
+            recorded,
+            screen_ticket: recorded,
         };
         let mut panes = self.panes.lock().unwrap();
-        let pane = pane_for(&mut panes, current);
-        // 換模型後能不能進 plan 可能不同,重新試。
-        if control == Control::Model {
-            pane.plan_unreachable = false;
-        }
+        let pane = pane_for(&mut panes, current, recorded);
         pane.values.retain(|(existing, _)| *existing != control);
         pane.values.push((control, observation));
     }
@@ -141,44 +159,71 @@ impl SwitchObservations {
         }
     }
 
-    pub(crate) fn mark_plan_unreachable(&self, current: &Current) {
-        pane_for(&mut self.panes.lock().unwrap(), current).plan_unreachable = true;
+    pub(crate) fn mark_plan_unreachable(&self, current: &Current, model: Option<&str>) {
+        let since = self.ticket();
+        pane_for(&mut self.panes.lock().unwrap(), current, since).plan_unreachable = Some(model.map(model_key).unwrap_or_default());
     }
 
     /// 還有效的觀察;順便丟掉失效的。讀檔,要在 blocking 執行緒呼叫。
     pub(crate) fn observed(&self, current: &Current) -> Observed {
+        // 先複製出來:讀紀錄檔時不持有全域鎖。
+        let pending = {
+            let mut panes = self.panes.lock().unwrap();
+            let Some(pane) = panes.get_mut(current.pane_id) else {
+                return Observed::default();
+            };
+            if pane.session.as_deref() != current.session {
+                if current.ticket > pane.since {
+                    panes.remove(current.pane_id);
+                }
+                return Observed::default();
+            }
+            // 紀錄檔換了(同一個 session 理應不會):舊位置沒有意義。
+            if let Some(path) = current.transcript {
+                if pane.transcript.as_deref().is_some_and(|known| known != path) {
+                    pane.values.clear();
+                }
+                pane.transcript = Some(path.to_owned());
+            }
+            pane.values.clone()
+        };
+        let judged: Vec<(Control, Observation, Option<Observation>)> = pending
+            .into_iter()
+            .map(|(control, before)| {
+                let after = judge(control, before.clone(), current);
+                (control, before, after)
+            })
+            .collect();
+
         let mut panes = self.panes.lock().unwrap();
-        let Some(pane) = panes.get_mut(current.pane_id) else {
+        let Some(pane) = panes.get_mut(current.pane_id).filter(|pane| pane.session.as_deref() == current.session) else {
             return Observed::default();
         };
-        if pane.session.as_deref() != current.session {
-            panes.remove(current.pane_id);
-            return Observed::default();
-        }
-        // 紀錄檔換了(同一個 session 理應不會):舊位置沒有意義。
-        if let Some(path) = current.transcript {
-            if pane.transcript.as_deref().is_some_and(|known| known != path) {
-                pane.values.clear();
-            }
-            pane.transcript = Some(path.to_owned());
-        }
-        pane.values.retain_mut(|(control, observation)| {
-            let Some(records) = current.transcript.map_or(Some(Vec::new()), |path| read_new(path, *control, observation)) else {
-                return false;
+        for (control, before, after) in judged {
+            let Some(index) = pane
+                .values
+                .iter()
+                .position(|(existing, stored)| *existing == control && stored.recorded == before.recorded)
+            else {
+                continue;
             };
-            let screen = current.screen.and_then(|screen| newer_on_screen(*control, screen, observation));
-            match precedence(*control, &observation.value, &records, screen.as_deref()) {
-                Verdict::Observation => true,
-                Verdict::Record => false,
-                Verdict::Screen(value) => {
-                    observation.value = value;
-                    observation.screen_baseline = current.screen.map(|screen| screen_outputs(*control, screen)).unwrap_or_default();
-                    true
-                }
+            let Some(after) = after else {
+                pane.values.remove(index);
+                continue;
+            };
+            let stored = &mut pane.values[index].1;
+            if after.screen_ticket > stored.screen_ticket {
+                stored.value = after.value;
+                stored.screen_baseline = after.screen_baseline;
+                stored.screen_ticket = after.screen_ticket;
             }
-        });
+            if after.offset > stored.offset {
+                stored.offset = after.offset;
+                stored.new_turn = after.new_turn;
+            }
+        }
         let mut observed = Observed {
-            plan_unreachable: pane.plan_unreachable,
+            plan_unreachable: pane.plan_unreachable.clone(),
             ..Observed::default()
         };
         for (control, observation) in &pane.values {
@@ -213,11 +258,36 @@ impl SwitchObservations {
     }
 }
 
-fn pane_for<'a>(panes: &'a mut HashMap<String, PaneObservations>, current: &Current) -> &'a mut PaneObservations {
-    let pane = panes.entry(current.pane_id.to_owned()).or_default();
+/// 讀紀錄新增的部分與畫面,判斷這筆觀察是否還有效(`None` = 失效)。
+fn judge(control: Control, mut observation: Observation, current: &Current) -> Option<Observation> {
+    let records = match current.transcript {
+        Some(path) => read_new(path, control, &mut observation)?,
+        None => Vec::new(),
+    };
+    // 比觀察舊的讀取:畫面是切換前(或上一個畫面值之前)的。
+    let screen = current.screen.filter(|_| current.ticket > observation.screen_ticket);
+    let newer = screen.and_then(|screen| newer_on_screen(control, screen, &observation));
+    match precedence(control, &observation.value, &records, newer.as_deref()) {
+        Verdict::Observation => Some(observation),
+        Verdict::Record => None,
+        Verdict::Screen(value) => {
+            observation.value = value;
+            observation.screen_baseline = screen.map(|screen| screen_outputs(control, screen)).unwrap_or_default();
+            observation.screen_ticket = current.ticket;
+            Some(observation)
+        }
+    }
+}
+
+fn pane_for<'a>(panes: &'a mut HashMap<String, PaneObservations>, current: &Current, ticket: u64) -> &'a mut PaneObservations {
+    let pane = panes.entry(current.pane_id.to_owned()).or_insert_with(|| PaneObservations {
+        since: ticket,
+        ..PaneObservations::default()
+    });
     if pane.session.as_deref() != current.session {
         *pane = PaneObservations {
             session: current.session.map(str::to_owned),
+            since: ticket,
             ..PaneObservations::default()
         };
     }
@@ -253,15 +323,18 @@ fn read_new(path: &Path, control: Control, observation: &mut Observation) -> Opt
         return None;
     }
     file.seek(SeekFrom::Start(observation.offset)).ok()?;
-    let mut reader = BufReader::new(file.take(READ_MAXIMUM_BYTES));
+    // 一次讀到上限為止,但每一行都讀完整:超過上限的單行(大圖的提示)位置照樣前進。
+    let mut reader = BufReader::new(file);
     let mut records = Vec::new();
     let mut line = Vec::new();
-    loop {
+    let mut consumed = 0;
+    while consumed < READ_MAXIMUM_BYTES {
         line.clear();
         let length = reader.read_until(b'\n', &mut line).ok()?;
         if length == 0 || line.last() != Some(&b'\n') {
-            return Some(records);
+            break;
         }
+        consumed += length as u64;
         observation.offset += length as u64;
         let text = String::from_utf8_lossy(&line);
         let Ok(object) = serde_json::from_str::<Value>(&text) else {
@@ -274,14 +347,34 @@ fn read_new(path: &Path, control: Control, observation: &mut Observation) -> Opt
             records.push(record);
         }
     }
+    Some(records)
 }
 
-/// 使用者的新提示,或工作中排隊、現在處理到的訊息:之後的回覆用新的設定。
+/// 對話紀錄 `offset` 之後新增的 Ultracode 指令輸出(最後一筆)。讀檔,要在 blocking 執行緒呼叫。
+pub(crate) fn recorded_ultracode_since(path: &Path, offset: u64) -> Option<String> {
+    let mut observation = Observation {
+        value: String::new(),
+        offset,
+        new_turn: false,
+        screen_baseline: Vec::new(),
+        recorded: 0,
+        screen_ticket: 0,
+    };
+    read_new(path, Control::Ultracode, &mut observation)?.pop().map(|record| record.value)
+}
+
+/// 切換前先記下紀錄的位置。
+pub(crate) fn transcript_mark(path: &Path) -> u64 {
+    complete_length(path)
+}
+
+/// 使用者新送出的提示:之後的回覆用新的設定。系統寫的行(compact 摘要、任務通知等,判斷同對話解析的 `is_harness`)、
+/// 插進進行中那一輪的排隊訊息(attachment)、工具結果、指令紀錄都不是。
 fn starts_turn(object: &Value) -> bool {
-    if object["type"] == "attachment" {
-        return object["attachment"]["type"] == "queued_command";
-    }
-    if object["type"] != "user" || object["isMeta"] == true || object["isSidechain"] == true {
+    let Some(line) = object.as_object() else {
+        return false;
+    };
+    if object["type"] != "user" || object["isSidechain"] == true || is_harness(line) {
         return false;
     }
     let content = &object["message"]["content"];
@@ -295,7 +388,7 @@ fn starts_turn(object: &Value) -> bool {
         }
         _ => return false,
     };
-    !["<command-name>", "<local-command", "[Request interrupted"]
+    !["<command-name>", "<local-command", "<task-notification>", "[Request interrupted"]
         .iter()
         .any(|prefix| text.starts_with(prefix))
 }

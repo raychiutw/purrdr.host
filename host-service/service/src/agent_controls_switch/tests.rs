@@ -102,6 +102,7 @@ struct ScriptedPane {
     screens: Vec<String>,
     reads: usize,
     sent: Vec<String>,
+    recorded: Option<String>,
 }
 
 impl ScriptedPane {
@@ -110,6 +111,7 @@ impl ScriptedPane {
             screens,
             reads: 0,
             sent: Vec::new(),
+            recorded: None,
         }
     }
 }
@@ -129,6 +131,10 @@ impl Pane for ScriptedPane {
     async fn send_keys(&mut self, keys: &[&str]) -> bool {
         self.sent.push(format!("keys:{}", keys.join(",")));
         true
+    }
+
+    async fn recorded_ultracode(&mut self) -> Option<String> {
+        self.recorded.clone()
     }
 
     async fn pause(&mut self) {}
@@ -162,6 +168,7 @@ fn run(case: &Value) -> (Report, Vec<String>) {
         .map(|screens| screens.iter().map(|spec| screen(spec.as_str().unwrap())).collect())
         .unwrap_or_default();
     let mut pane = ScriptedPane::new(screens);
+    pane.recorded = case.get("recorded").and_then(Value::as_str).map(str::to_owned);
     let report = futures_lite_block_on(switch(
         &mut pane,
         &Request {

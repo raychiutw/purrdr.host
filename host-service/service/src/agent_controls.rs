@@ -359,7 +359,8 @@ pub(crate) fn resolve(inputs: &Inputs) -> Controls {
 
     let (effort_options, effort_options_source) = effort_options(agent, &profile, model.value.as_deref(), inputs.model_catalog);
     let mut permission_mode_options = permission_mode_options(profile.permission_modes, &transcript, permission_mode.value.as_deref());
-    if observed.plan_unreachable && permission_mode.value.as_deref() != Some("plan") {
+    let model_now = model.value.as_deref().map(model_key).unwrap_or_default();
+    if observed.plan_unreachable.as_ref() == Some(&model_now) && permission_mode.value.as_deref() != Some("plan") {
         permission_mode_options.retain(|mode| *mode != "plan");
     }
     Controls {
@@ -784,6 +785,8 @@ pub(crate) async fn gather(
         _ => None,
     };
 
+    // 順序號要在讀畫面之前取:比觀察舊的畫面不採用。
+    let ticket = state.switch_observations().ticket();
     let screen = if matches!(kind, Some(AgentKind::Claude | AgentKind::Antigravity)) {
         visible_screen(herdr, pane_id).await
     } else {
@@ -812,6 +815,7 @@ pub(crate) async fn gather(
                 session: session.as_deref(),
                 transcript: path.as_deref(),
                 screen: screen.as_deref(),
+                ticket,
             }))
         })
         .await

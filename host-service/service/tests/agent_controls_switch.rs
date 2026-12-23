@@ -363,7 +363,8 @@ async fn switched_effort_to_max() -> Fixture {
             composer(""),
             composer("/effort"),
             PANEL_EFFORT.to_owned(),
-            PANEL_EFFORT.to_owned(),
+            // 移到 max 之後的面板:沒有 `s`,提示寫明 Enter 只用於這個 session。
+            include_str!("../../../protocol/agent-controls-switch-screens/claude-panel-effort-max.txt").to_owned(),
             output("Set effort level to max (this session only)"),
         ],
     )
@@ -453,9 +454,9 @@ async fn a_switched_model_reads_back_as_an_id() {
     assert_eq!(fixture.controls().await["model"], expected);
 }
 
-/// Shift+Tab 與 `/plan` 都到不了 plan(側欄版面):之後的可選項不再列它,換模型後重新列。
+/// Shift+Tab 輪一圈沒看到 plan:之後的可選項不再列它、輸入框沒被打字;在終端機換模型後重新列。
 #[tokio::test]
-async fn an_unreachable_plan_mode_is_not_offered_again() {
+async fn an_unreachable_plan_mode_is_not_offered_until_the_model_changes() {
     let mode = |footer: &str| {
         let rule = "─".repeat(60);
         format!("{rule}\n❯\u{a0}\n{rule}\n  {footer}\n")
@@ -469,9 +470,6 @@ async fn an_unreachable_plan_mode_is_not_offered_again() {
             mode("? for shortcuts"),
             mode("⏵⏵ accept edits on (shift+tab to cycle)"),
             auto.clone(),
-            composer("/plan"),
-            composer("Plan:"),
-            auto.clone(),
         ],
     )
     .await;
@@ -484,4 +482,42 @@ async fn an_unreachable_plan_mode_is_not_offered_again() {
     let options = reply["controls"]["permission_mode_options"].clone();
     assert!(!options.as_array().unwrap().contains(&json!("plan")), "{options}");
     assert_eq!(fixture.controls().await["permission_mode_options"], options);
+    assert!(!fixture.herdr.methods().contains(&"pane.send_text".to_owned()));
+    fixture.append(&[prompt("again"), assistant("claude-haiku-5-5", "medium")]);
+    assert!(fixture.controls().await["permission_mode_options"].as_array().unwrap().contains(&json!("plan")));
+}
+
+/// compact 摘要、任務通知、插進來的排隊訊息不是新一輪:之後同一輪的舊 effort 回覆不能讓切換失效。
+#[tokio::test]
+async fn system_lines_do_not_start_a_new_turn() {
+    let fixture = switched_effort_to_max().await;
+
+    fixture.append(&[
+        json!({"type": "user", "isCompactSummary": true, "message": {"content": "This session is being continued"}}),
+        json!({"type": "user", "origin": {"kind": "task-notification"}, "promptSource": "system", "message": {"content": "<task-notification></task-notification>"}}),
+        json!({"type": "attachment", "attachment": {"type": "queued_command", "prompt": "go on", "commandMode": "prompt"}}),
+        assistant("claude-sonnet-5-6", "medium"),
+    ]);
+
+    assert_eq!(fixture.controls().await["effort"]["value"], "max");
+}
+
+/// 送過鍵卻沒確認到結果:舊的切換不能再當成事實;一個鍵都沒送就保留。
+#[tokio::test]
+async fn an_unconfirmed_switch_drops_the_old_observation_only_if_keys_were_sent() {
+    let fixture = switched_effort_to_max().await;
+    fixture.herdr.script_screens(vec![composer("還沒打完")]);
+    let reply = fixture.switch(request("effort", "low")).await;
+    assert_eq!(reply["reason"], "input_not_empty", "{reply}");
+    fixture.herdr.script_screens(vec![output("Set effort level to max (this session only)")]);
+    assert_eq!(fixture.controls().await["effort"]["value"], "max");
+
+    // 畫面腳本依累計送鍵次數換頁,前面送過的次數先墊掉;面板永遠不出現。
+    let sent = fixture.herdr.methods().iter().filter(|method| method.starts_with("pane.send_")).count();
+    let mut scripted = vec![IDLE.to_owned(); sent];
+    scripted.extend([composer(""), composer("/effort"), IDLE.to_owned()]);
+    fixture.herdr.script_screens(scripted);
+    let reply = fixture.switch(request("effort", "low")).await;
+    assert_eq!(reply["outcome"], "not_applied", "{reply}");
+    assert_eq!(reply["controls"]["effort"]["value"], "medium", "{reply}");
 }
