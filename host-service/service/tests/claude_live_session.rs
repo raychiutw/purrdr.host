@@ -2,6 +2,7 @@
 //! `sessions/<pid>.json` 更正 herdr 回報的 `agent_session`。紀錄裡的行程用測試行程自己(啟動時間取自真的 `ps`)。
 #![cfg(unix)]
 
+use crate::support::HANG_LIMIT;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
@@ -302,9 +303,10 @@ async fn a_session_that_changes_is_announced_once_to_event_subscribers() {
     assert_eq!(client.receive().await["event"], "workspace_closed");
 }
 
-/// 等條件成立(最多約 5 秒)。
+/// 等條件成立;一直不成立時回 `false`。
 async fn purrdr_test_wait(done: impl Fn() -> bool) -> bool {
-    for _ in 0..500 {
+    let give_up_at = std::time::Instant::now() + HANG_LIMIT;
+    while std::time::Instant::now() < give_up_at {
         if done() {
             return true;
         }
