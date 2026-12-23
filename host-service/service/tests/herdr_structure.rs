@@ -1,6 +1,7 @@
 //! 新增聊天與 workspace／worktree 操作(raychiutw/purrdr.host#15):轉送 herdr 對應方法，參數不合格不送到 herdr。
 
 use crate::support;
+use crate::support::HANG_LIMIT;
 
 use std::time::Duration;
 
@@ -477,9 +478,10 @@ async fn agent_start_returns_launch_pending_true_right_away_when_the_agent_is_bl
     client.request(hello("r1")).await;
 
     client.send(agent_start("r2")).await;
-    let reply = client.receive_within(Duration::from_secs(5)).await;
+    let reply = client.receive_within(HANG_LIMIT).await;
 
     assert_eq!(reply, json!({"type": "agent.start.result", "request_id": "r2", "launch_pending": true}));
+    assert_eq!(herdr.count("agent.get"), 1, "第一次看到 blocked 就回覆,不等到逾時");
 }
 
 #[tokio::test]
@@ -496,9 +498,11 @@ async fn agent_start_returns_launch_pending_true_when_still_starting_at_timeout(
     request["timeout_ms"] = json!(3001);
 
     client.send(request).await;
-    let reply = client.receive_within(Duration::from_secs(10)).await;
+    let reply = client.receive_within(HANG_LIMIT).await;
 
     assert_eq!(reply["launch_pending"], true);
+    // 每 300 ms 問一次、3001 ms 到期,最多 12 次;忽略 timeout_ms(改用預設)會多很多次。
+    assert!(herdr.count("agent.get") <= 12, "{}", herdr.count("agent.get"));
 }
 
 #[tokio::test]
@@ -584,7 +588,7 @@ async fn agent_start_waits_for_herdr_longer_than_a_plain_request() {
     client.request(hello("r1")).await;
 
     client.send(agent_start("r2")).await;
-    let reply = client.receive_within(Duration::from_secs(25)).await;
+    let reply = client.receive_within(HANG_LIMIT).await;
 
     assert_eq!(reply["type"], "agent.start.result");
 }
