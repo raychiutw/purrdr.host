@@ -3,6 +3,7 @@
 //! 時間用 tokio 的暫停時鐘，不真的等。
 
 use crate::support;
+use crate::support::HANG_LIMIT;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -585,8 +586,8 @@ async fn dials(listener: &tokio::net::TcpListener, pairing: &Pairing) -> bool {
         let mut first = [0u8; 1];
         stream.read_exact(&mut first).await.map(|_| first[0] == 0x16).unwrap_or(false)
     };
-    let (result, reached) = tokio::join!(async { tokio::time::timeout(Duration::from_secs(5), attempt).await }, async {
-        tokio::time::timeout(Duration::from_millis(1500), accepted).await.unwrap_or(false)
+    let (result, reached) = tokio::join!(async { tokio::time::timeout(HANG_LIMIT, attempt).await }, async {
+        tokio::time::timeout(HANG_LIMIT, accepted).await.unwrap_or(false)
     },);
     assert!(result.is_ok_and(|result| result.is_err()), "沒有 TLS 伺服器:握手必然失敗");
     reached
