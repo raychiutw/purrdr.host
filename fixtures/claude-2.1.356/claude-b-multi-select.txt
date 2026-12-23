@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.356
+▝▜██████▀  Haiku 5.5 · Claude Pro
+ ▝▝   ▝▝   /private/tmp/purrdr-capture464
+
+  ✉ You've got mail · a letter from the Claude Code team · /letter to open
+
+❯ Use the AskUserQuestion tool to ask me one single-select question "Pick a color" with options Red and Blue.
+
+⏺ Declined to answer Claude's questions:
+  ⎿  · Pick a color (Red / Blue)
+
+❯ Use the AskUserQuestion tool to ask me one multi-select question (multiSelect true) "Which fruits" with options
+  Apple and Pear.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Fruits
+
+  Which fruits
+  ❯ 1. [ ] Apple
+           Select Apple
+    2. [ ] Pear
+           Select Pear
+    3. [ ] Type something else
+       Submit
+
+  ↑/↓ to navigate · space to toggle · esc to cancel
