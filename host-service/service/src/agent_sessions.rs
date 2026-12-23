@@ -13,7 +13,8 @@ use tokio::task::JoinSet;
 use crate::agent_observer::{self, AgentObserver, QueuedDelivery};
 use crate::agent_requests::Change;
 use crate::agent_source::{
-    ActFailure, ActResult, ActTarget, Action, AgentSource, Answer, Outcome, ReadRequest, Reading, SourceChange, SourceFailure, SourceSession, Unavailable,
+    ActFailure, ActResult, ActTarget, Action, AgentSource, Answer, Outcome, ReadRequest, Reading, RequestEnd, SourceChange, SourceFailure, SourceSession,
+    Unavailable,
 };
 use crate::agent_terminal::{AttachedTerminal, TerminalAccess, TerminalInput};
 use crate::connection::sendable_status;
@@ -36,6 +37,8 @@ pub(crate) const AGENT_SOURCES_CHANGED: &str = "agent_sources.changed";
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(20);
 
 const ACT_TIMEOUT: Duration = Duration::from_secs(30);
+
+const REQUEST_END_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub(crate) struct AgentSessions {
@@ -177,13 +180,30 @@ impl AgentSessions {
                 .collect();
             (sessions, finished)
         };
-        self.requests.reconcile(index, &sessions, |session| watched.pane_id(session));
+        for asked in self.requests.reconcile(index, &sessions, |session| watched.pane_id(session)) {
+            tokio::spawn(self.clone().close_leaving(asked));
+        }
         self.changes.send_replace(());
         if let Some(observer) = &self.observer {
             for (pane_id, session) in finished {
                 tokio::spawn(self.clone().send_queued(observer.clone(), index, pane_id, session));
             }
         }
+    }
+
+    async fn close_leaving(self, asked: Arc<Asked>) {
+        let id = &asked.shown.agent_request_id;
+        drop(asked.given.lock().await);
+        if !self.requests.is_leaving(id) {
+            return;
+        }
+        let end = self.others[asked.source].source.request_end(&asked.target, &asked.request.key);
+        let outcome = match tokio::time::timeout(REQUEST_END_TIMEOUT, end).await {
+            Ok(Some(RequestEnd::Answered)) => AgentRequestOutcome::Answered,
+            Ok(Some(RequestEnd::AnsweredElsewhere)) => AgentRequestOutcome::AnsweredOnTerminal,
+            Ok(Some(RequestEnd::Gone) | None) | Err(_) => AgentRequestOutcome::Gone,
+        };
+        self.requests.close_leaving(id, outcome);
     }
 
     async fn send_queued(self, observer: AgentObserver, index: usize, pane_id: String, session: SourceSession) {

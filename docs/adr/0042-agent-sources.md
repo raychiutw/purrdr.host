@@ -32,6 +32,7 @@
   - `Err` 代表什麼都沒做;可能已經做了就要回 `Ok`,證明不了是 `Unproven`,不可以回 `Confirmed`。
   - 同一個請求鍵回過 `Ok` 就不再做一次,回第一次的結果;`Err` 的可以再試。
   - 動作帶著主機看到的對話與請求版本,與來源現在的不同就回 `Changed`。請求已被別處回答(`AnsweredElsewhere`)與已不存在(`Gone`)要分得出來。
+  - 請求從清單消失時,主機先等進行中的回答有結果,再用 `request_end` 問來源它怎麼結束,才通知所有裝置(`answered`、`answered_on_terminal`、`gone`)。來源答不出來、斷線或 5 秒沒回應都當成 `gone`。
   - 送訊息不可以順帶回答正在等的請求。
   - 核准與提問放在 `SourceSession.requests`,選項的文字、順序、語意都用工具給的;工具沒說語意就是 `other`。
   - 看不完整、看不懂的請求不放進 `requests`,也不讓使用者在不知情下核准。在等人(`blocked`)卻沒有任何能在這裡回答的請求時,來源收回 `Answer`;app 看到 `blocked` 而沒有 `answer`,就請使用者到那個工具處理。
@@ -73,7 +74,7 @@
 - 兩次重讀之間就結束的一輪(`done` 到 `done`)看不出來:沒有「完成」推播,排隊的訊息也要等下一次看得到的結束才送。Orca 1.4.319 的 `agent.list` 只有 `state` 與 `updatedAt`,後者是最後一次狀態回報的時間,同一輪的工具回報、結束後的補報都會改變它,不能當成新的一輪;沒有這一輪的識別碼或起訖時間(`worktree.ps`、`session.tabs.listAll` 有 `stateStartedAt`,主機目前不讀)。
 - 終端機 Agent 的核准、提問、送訊息與停止由主機讀畫面、送按鍵,判讀與 herdr 共用(`agent_pane::Pane`、`screen_prompt`、`screen_answer`、`agent_stop`)。只有判讀得出的 Agent 才宣告:`send` 與 `stop` 是 Claude Code,`answer` 是 Claude Code、Codex、Antigravity。
 - 主機只在終端機 Agent 是 `blocked` 時以唯讀方式訂閱它的畫面,最多同時 16 個,不再等人就放開。因此請求最慢約 5 秒才出現。
-- 畫面只看得出選單不在了,看不出是誰答的:在電腦上先回答的請求是 `Gone`,不是 `AnsweredElsewhere`。
+- 畫面只看得出選單不在了,看不出是誰答的:在電腦上先回答的請求是 `Gone`,不是 `AnsweredElsewhere`。其他裝置收到的結束原因也是 `gone`。
 - 終端機 Agent 的對話以 `nativeChat.readSession`、`nativeChat.subscribe` 讀,這是 Orca 手機 app 用的同一組方法,有翻頁、穩定的訊息識別碼與推送。它要的是 Agent 自己的識別碼,主機從 `session.tabs.listAll` 找 `paneKey` 與清單上目前的 `orcaSessionId` 都相符的唯一一列取得;對不上、有歧義或 Orca 不給讀,就不宣告 `read`。這組方法只依 Orca 1.4.319 的原始碼實作,還沒有對真的 Orca 測過。
 - 唯讀裝置在看 Orca 終端機時,Orca 會把它當成會回答終端機查詢的檢視者;那個終端機在桌面上沒有顯示時,程式送出的查詢(例如問游標位置)可能沒有人回答。
 - app 重連後要重新讀清單取得新的參照。

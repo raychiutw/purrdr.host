@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use super::actions::{self, Mutation};
 use super::calls::{CallFailure, OrcaCalls};
 use super::requests;
-use crate::agent_source::{ActFailure, ActResult, Answer, Outcome, QuestionReply, RequestContent};
+use crate::agent_source::{ActFailure, ActResult, Answer, Outcome, QuestionReply, RequestContent, RequestEnd};
 
 const APPROVAL: Mutation = Mutation {
     method: "agentSession.respondToApproval",
@@ -85,6 +85,16 @@ fn ended(resolution: &Value) -> Option<ActFailure> {
         "resolved" => Some(ActFailure::AnsweredElsewhere(previous(resolution))),
         "cancelled" => Some(ActFailure::Gone),
         _ => None,
+    }
+}
+
+pub(super) async fn request_end(calls: &OrcaCalls, session_id: &str, request: &str) -> Option<RequestEnd> {
+    let item = item(calls, session_id, request).await?;
+    let resolution = &item["body"]["resolution"];
+    match ended(resolution)? {
+        ActFailure::AnsweredElsewhere(_) if resolution["resolvedByDevice"]["kind"] == "current" => Some(RequestEnd::Answered),
+        ActFailure::AnsweredElsewhere(_) => Some(RequestEnd::AnsweredElsewhere),
+        _ => Some(RequestEnd::Gone),
     }
 }
 

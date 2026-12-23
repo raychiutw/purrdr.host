@@ -23,8 +23,8 @@ use super::supervisor::{OrcaConnection, OrcaControl, OrcaState};
 use super::terminal_conversation::{TerminalConversation, TranscriptAccess, find_transcripts};
 use super::terminals::Terminals;
 use crate::agent_source::{
-    ActFailure, ActOnce, ActResult, ActTarget, Action, AgentSource, Outcome, ReadRequest, Reading, SourceChange, SourceFailure, SourceRequest, SourceSession,
-    Unavailable,
+    ActFailure, ActOnce, ActResult, ActTarget, Action, AgentSource, Outcome, ReadRequest, Reading, RequestEnd, SourceChange, SourceFailure, SourceRequest,
+    SourceSession, Unavailable,
 };
 use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess};
 use crate::protocol::AgentCapability;
@@ -491,6 +491,15 @@ impl AgentSource for OrcaSource {
 
     fn act(&self, target: ActTarget, action: Action, key: &str) -> BoxFuture<'static, ActResult> {
         self.acts.run(key, self.clone().act_now(target, action, key.to_owned()))
+    }
+
+    fn request_end(&self, target: &ActTarget, request: &str) -> BoxFuture<'static, Option<RequestEnd>> {
+        let calls = match &self.state().current {
+            Some(Current::Listed { calls, .. }) if !is_terminal(&target.session) => Some(calls.clone()),
+            _ => None,
+        };
+        let (conversation, request) = (target.conversation.clone(), request.to_owned());
+        async move { answers::request_end(&calls?, &conversation?, &request).await }.boxed()
     }
 
     fn terminals(&self) -> Option<&dyn AgentTerminals> {

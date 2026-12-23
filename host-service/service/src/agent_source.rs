@@ -20,6 +20,11 @@ pub trait AgentSource: Send + Sync + std::fmt::Debug {
     fn read(&self, conversation: &str, request: ReadRequest) -> BoxFuture<'static, Result<Reading, SourceFailure>>;
     fn act(&self, target: ActTarget, action: Action, key: &str) -> BoxFuture<'static, ActResult>;
 
+    /// 不再等人的請求是怎麼結束的;還在等或不知道是 `None`。
+    fn request_end(&self, _target: &ActTarget, _request: &str) -> BoxFuture<'static, Option<RequestEnd>> {
+        std::future::ready(None).boxed()
+    }
+
     fn terminals(&self) -> Option<&dyn AgentTerminals> {
         None
     }
@@ -78,6 +83,14 @@ pub enum ActFailure {
     Gone,
     AnsweredElsewhere(Option<Answer>),
     Refused(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestEnd {
+    /// 主機送出的回答。
+    Answered,
+    AnsweredElsewhere,
+    Gone,
 }
 
 #[derive(Debug, Clone, PartialEq)]

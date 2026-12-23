@@ -572,6 +572,7 @@ async fn an_answer_given_elsewhere_is_told_apart_from_this_one() {
     fixture.orca.answer_on_computer("chat-1", "ask-1", answer);
     let closed = pushed(&mut client, "agent_request.closed").await;
     assert_eq!(closed["agent_request_id"], asked["agent_request_id"]);
+    assert_eq!(closed["outcome"], "answered_on_terminal");
 
     let reply = request(&mut client, reply_to(&asked, json!([{"selected": ["Blue"]}, {"selected": ["Small"]}]))).await;
     assert_eq!(reply["outcome"], "answered_elsewhere", "{reply}");
@@ -630,6 +631,27 @@ async fn an_answer_closes_the_request_everywhere_and_only_the_first_one_counts()
     let resent = request(&mut fixture.app().await, choose(&asked, 0)).await;
     assert_eq!(resent["outcome"], "delivered", "同一支裝置重送同一個回答是同一個結果");
     assert_eq!(fixture.orca.done(), [answered("a-1", "1", picked("allow"))]);
+}
+
+#[tokio::test]
+async fn an_answer_from_a_device_is_announced_as_answered_even_when_the_list_changes_first() {
+    for (outcome, answered) in [(Outcome::Confirmed, "delivered"), (Outcome::Unproven, "unconfirmed")] {
+        let fixture = Fixture::start(asking(approval("a-1", "1", claude_options()))).await;
+        fixture.orca.act_with(outcome);
+        let gate = fixture.orca.hold_results();
+        let mut phone = fixture.app().await;
+        let mut tablet = fixture.app().await;
+        let asked = pending(&mut phone).await;
+        pending(&mut tablet).await;
+
+        phone.send(choose(&asked, 0)).await;
+        fixture.listed(|_| fixture.orca.done().len() == 1).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        gate.notify_one();
+
+        assert_eq!(pushed(&mut tablet, "agent_request.closed").await["outcome"], "answered");
+        assert_eq!(pushed(&mut phone, "permission.answer.result").await["outcome"], answered);
+    }
 }
 
 async fn subscribe_again(client: &mut TestClient) -> Vec<Value> {

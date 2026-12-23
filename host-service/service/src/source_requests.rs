@@ -27,6 +27,7 @@ struct State {
     open: Vec<Arc<Asked>>,
     closed: VecDeque<Arc<Asked>>,
     settled: HashSet<String>,
+    leaving: HashSet<String>,
 }
 
 pub(crate) struct Asked {
@@ -73,18 +74,23 @@ impl SourceRequests {
         known.find(|asked| asked.shown.agent_request_id == agent_request_id).cloned()
     }
 
-    pub fn reconcile(&self, source: usize, sessions: &[SourceSession], pane_id: impl Fn(&SourceSession) -> Option<String>) {
+    /// 回傳剛不見的請求:還開著,由呼叫端查出原因後以 `close_leaving` 結束。
+    pub fn reconcile(&self, source: usize, sessions: &[SourceSession], pane_id: impl Fn(&SourceSession) -> Option<String>) -> Vec<Arc<Asked>> {
         let current: Vec<(&SourceSession, &SourceRequest)> = sessions
             .iter()
             .flat_map(|session| session.requests.iter().map(move |request| (session, request)))
             .collect();
         let mut state = self.lock();
-        let (kept, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut state.open)
-            .into_iter()
-            .partition(|asked| asked.source != source || current.iter().any(|(session, request)| asked.is(source, session, request)));
-        state.open = kept;
-        for asked in gone {
-            self.close(&mut state, asked, AgentRequestOutcome::Gone);
+        let mut leaving = Vec::new();
+        for asked in state.open.clone().into_iter().filter(|asked| asked.source == source) {
+            let id = &asked.shown.agent_request_id;
+            if current.iter().any(|(session, request)| asked.is(source, session, request)) {
+                state.leaving.remove(id);
+            } else if current.iter().any(|(session, request)| asked.is_same_request(session, request)) && asked.given.try_lock().is_ok() {
+                self.close_open(&mut state, id, AgentRequestOutcome::Gone);
+            } else if state.leaving.insert(id.clone()) {
+                leaving.push(asked);
+            }
         }
         for (session, request) in current {
             let is_known = state.open.iter().any(|asked| asked.is(source, session, request))
@@ -101,18 +107,32 @@ impl SourceRequests {
             let _ = self.changes.send(Change::Opened(asked.shown.clone()));
             state.open.push(Arc::new(asked));
         }
+        leaving
+    }
+
+    pub fn is_leaving(&self, agent_request_id: &str) -> bool {
+        self.lock().leaving.contains(agent_request_id)
+    }
+
+    pub fn close_leaving(&self, agent_request_id: &str, outcome: AgentRequestOutcome) {
+        let mut state = self.lock();
+        if state.leaving.contains(agent_request_id) {
+            self.close_open(&mut state, agent_request_id, outcome);
+        }
     }
 
     pub fn settle(&self, agent_request_id: &str, outcome: AgentRequestOutcome) {
         let mut state = self.lock();
         state.settled.insert(agent_request_id.to_owned());
-        if let Some(index) = state.open.iter().position(|asked| asked.shown.agent_request_id == agent_request_id) {
-            let asked = state.open.remove(index);
-            self.close(&mut state, asked, outcome);
-        }
+        self.close_open(&mut state, agent_request_id, outcome);
     }
 
-    fn close(&self, state: &mut State, asked: Arc<Asked>, outcome: AgentRequestOutcome) {
+    fn close_open(&self, state: &mut State, agent_request_id: &str, outcome: AgentRequestOutcome) {
+        state.leaving.remove(agent_request_id);
+        let Some(index) = state.open.iter().position(|asked| asked.shown.agent_request_id == agent_request_id) else {
+            return;
+        };
+        let asked = state.open.remove(index);
         let _ = self.changes.send(Change::Closed {
             agent_request_id: asked.shown.agent_request_id.clone(),
             kind: asked.shown.kind,
@@ -180,11 +200,11 @@ impl Asked {
     }
 
     fn is(&self, source: usize, session: &SourceSession, request: &SourceRequest) -> bool {
-        self.source == source
-            && self.target.session == session.key
-            && self.target.conversation == session.conversation
-            && self.request.key == request.key
-            && self.request.revision == request.revision
+        self.source == source && self.is_same_request(session, request) && self.request.revision == request.revision
+    }
+
+    fn is_same_request(&self, session: &SourceSession, request: &SourceRequest) -> bool {
+        self.target.session == session.key && self.target.conversation == session.conversation && self.request.key == request.key
     }
 
     pub fn action(&self, answer: Answer) -> Action {
