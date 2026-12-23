@@ -1,8 +1,7 @@
 //! WebSocket 壓縮(permessage-deflate,RFC 7692)與 frame 檢查：以原始 TCP 走握手並讀 frame,確認線上真的有壓縮。
 
 use crate::support;
-
-use std::time::Duration;
+use crate::support::HANG_LIMIT;
 
 use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress};
 use serde_json::{Value, json};
@@ -98,13 +97,11 @@ impl RawClient {
     /// 連線是否在時限內結束(收到 close 或 TCP 關閉)。
     async fn ended(&mut self) -> bool {
         let mut received = Vec::new();
-        tokio::time::timeout(Duration::from_secs(10), self.stream.read_to_end(&mut received))
-            .await
-            .is_ok()
+        tokio::time::timeout(HANG_LIMIT, self.stream.read_to_end(&mut received)).await.is_ok()
     }
 
     async fn receive_frame(&mut self) -> RawFrame {
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(HANG_LIMIT, async {
             let first_byte = self.stream.read_u8().await.unwrap();
             let length_byte = self.stream.read_u8().await.unwrap() & 0x7f;
             let length = match length_byte {
