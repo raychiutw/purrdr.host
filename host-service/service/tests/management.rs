@@ -186,7 +186,7 @@ async fn devices_shows_pending_denied_revoked_and_active_states() {
     let now = SystemTime::now();
     let redeem = |name: &str| {
         let code = store.create_pairing_code(false, now).unwrap().code;
-        store.redeem_pairing_code_for_approval(&code, name, now).unwrap().device.device_id
+        store.redeem_pairing_code_for_approval(&code, name, now, None).unwrap().device.device_id
     };
     let waiting = redeem("等核准的手機");
     let denied = redeem("被拒絕的手機");

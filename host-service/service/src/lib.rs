@@ -561,6 +561,9 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
     retired_journal::delete(&config.state_directory, &log);
     let audit = AuditLog::new(&config.state_directory);
     let devices = DeviceStore::new(&config.state_directory);
+    if let Err(error) = devices.recover_authorized_transports(&audit) {
+        log.record(&format!("cannot recover how the devices were paired: {error}"));
+    }
     let approvals = device_approval::ApprovalHub::new(devices.clone(), audit.clone(), config.approval_push, config.transcripts.home.clone());
     let approval_sweeper = approvals.spawn_sweeper();
     let login_shells = login_shell::LoginShells::start(config.login_shell, audit.clone(), config.transcripts.home.clone(), config.work_signal.clone());
