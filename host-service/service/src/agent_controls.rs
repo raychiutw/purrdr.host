@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use crate::agent_controls_switch::model_key;
 use crate::agent_kind::AgentKind;
+use crate::claude_composer;
 use crate::connection::{error, herdr_error};
 use crate::conversation;
 use crate::herdr_client::HerdrClient;
@@ -630,10 +631,10 @@ pub(crate) fn parse_claude_permission_mode(screen: &str) -> Option<ScreenMode> {
     None
 }
 
-/// 閒置的輸入框:兩條 `────` 分隔線夾著一行以 `❯` 或 `>` 開頭的輸入列(也認 `│ > ` 框線版);`❯ 1. Yes` 這種編號選項是對話框。
+/// 閒置的輸入框:上下緣(見 [`claude_composer`],上緣可能帶對話名稱)夾著一行以 `❯` 或 `>` 開頭的輸入列(也認 `│ > ` 框線版);`❯ 1. Yes` 這種編號選項是對話框。
 fn has_idle_input_box(screen: &str) -> bool {
-    let lines: Vec<&str> = screen.split('\n').map(str::trim).collect();
-    let is_rule = |line: &str| line.chars().count() >= 10 && line.chars().all(|character| character == '─' || character == '━');
+    // 只有頂格的行能是輸入列(縮排的 `❯`／`>` 是回覆內文或草稿續行),所以保留左側縮排。
+    let lines: Vec<&str> = screen.split('\n').map(str::trim_end).collect();
     let is_prompt = |line: &str| {
         let text = line.strip_prefix('│').map_or(line, str::trim);
         let Some(rest) = text.strip_prefix('❯').or_else(|| text.strip_prefix('>')) else {
@@ -643,7 +644,8 @@ fn has_idle_input_box(screen: &str) -> bool {
         let digits = rest.chars().take_while(char::is_ascii_digit).count();
         !(digits > 0 && rest[digits..].starts_with('.'))
     };
-    (1..lines.len().saturating_sub(1)).any(|index| is_prompt(lines[index]) && is_rule(lines[index - 1]) && is_rule(lines[index + 1]))
+    (1..lines.len().saturating_sub(1))
+        .any(|index| is_prompt(lines[index]) && claude_composer::is_top_edge(lines[index - 1], lines[index]) && claude_composer::is_rule(lines[index + 1]))
 }
 
 // MARK: - 讀取(連 herdr、讀檔)
