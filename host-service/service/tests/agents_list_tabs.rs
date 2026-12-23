@@ -72,3 +72,25 @@ async fn the_recorded_snapshot_lists_its_tabs() {
     assert_eq!(tabs.len(), 4);
     assert_eq!(tabs[0], json!({"tab_id": "w1:t6", "workspace_id": "w1", "label": "1"}));
 }
+
+#[tokio::test]
+async fn a_status_this_version_does_not_know_is_listed_as_unknown() {
+    let reply = agents_list(json!({"id": "purrdr:1", "result": {"type": "session_snapshot", "snapshot": {
+        "workspaces": [{"workspace_id": "w1", "label": "garden"}],
+        "tabs": [],
+        "agents": [
+            {"pane_id": "w1:pA", "workspace_id": "w1", "tab_id": "w1:t1", "agent": "claude", "agent_status": "paused"},
+            {"pane_id": "w1:pB", "workspace_id": "w1", "tab_id": "w1:t1", "agent": "codex", "agent_status": "working"}
+        ],
+        "panes": [
+            {"pane_id": "w1:pA", "workspace_id": "w1", "tab_id": "w1:t1", "agent": "claude", "agent_status": "paused"},
+            {"pane_id": "w1:pB", "workspace_id": "w1", "tab_id": "w1:t1", "agent": "codex", "agent_status": "working"}
+        ]
+    }}}))
+    .await;
+
+    assert_eq!(reply["type"], "agents.list.result", "{reply}");
+    let statuses = |list: &str, key: &str| reply[list].as_array().unwrap().iter().map(|item| item[key].clone()).collect::<Vec<_>>();
+    assert_eq!(statuses("agents", "status"), ["unknown", "working"]);
+    assert_eq!(statuses("panes", "agent_status"), ["unknown", "working"]);
+}

@@ -18,6 +18,7 @@
 //!
 //! 純函式不讀檔、不連 herdr;共用案例在 `protocol/screen-agents-status-cases.json`。
 
+use crate::claude_composer::{is_rule, is_top_edge};
 use crate::claude_transcript::strip_ansi;
 use crate::protocol::{AgentsPaneReading, AgentsPaneRow, AgentsPaneRowState, StatusBarReading, StatusBarWarning, StatusBarWarningKind, StructuredReadingState};
 
@@ -102,10 +103,22 @@ pub fn unsupported_status_bar() -> StatusBarReading {
 
 /// 去跳脫序列與 `\r`,逐行去掉前後空白與 NUL(SwiftTerm 的空格子在畫面文字裡是 NUL,herdr 若回它也一樣)。
 pub(crate) fn clean_lines(screen: &str) -> Vec<String> {
+    indented_lines(screen)
+        .iter()
+        .map(|line| line.trim_start_matches(is_padding).to_owned())
+        .collect()
+}
+
+/// 同 [`clean_lines`],但保留左側縮排:認輸入框(`claude_composer::rows`)要靠它分辨頂格的輸入列。
+pub(crate) fn indented_lines(screen: &str) -> Vec<String> {
     strip_ansi(&screen.replace('\r', ""))
         .split('\n')
-        .map(|line| line.trim_matches(|character: char| character.is_whitespace() || character == '\0').to_owned())
+        .map(|line| line.trim_end_matches(is_padding).to_owned())
         .collect()
+}
+
+fn is_padding(character: char) -> bool {
+    character.is_whitespace() || character == '\0'
 }
 
 pub(crate) fn is_pane_header(line: &str) -> bool {
@@ -266,7 +279,7 @@ fn number_with_unit(text: &str, unit: char) -> Option<(i64, &str)> {
 /// 不是 Agent 改版,所以不記 unknown 診斷。
 pub fn status_bar(screen: &str) -> StatusBarReading {
     let rows = clean_lines(screen);
-    let Some(bottom_rule) = input_box_bottom_rule(&rows) else {
+    let Some(bottom_rule) = input_box_bottom_rule(&indented_lines(screen)) else {
         return status_bar_reading(StructuredReadingState::None);
     };
     // 背景 agents 窗格接在狀態列下面(真實錄製):從標頭起不是狀態列。
@@ -339,11 +352,7 @@ fn is_pane_row(line: &str) -> bool {
 fn input_box_bottom_rule(rows: &[String]) -> Option<usize> {
     (2..rows.len())
         .rev()
-        .find(|&index| is_rule(&rows[index]) && is_rule(&rows[index - 2]) && is_prompt(&rows[index - 1]))
-}
-
-fn is_rule(line: &str) -> bool {
-    line.chars().count() >= 10 && line.chars().all(|character| character == '─' || character == '━')
+        .find(|&index| is_rule(&rows[index]) && is_prompt(&rows[index - 1]) && is_top_edge(&rows[index - 2], &rows[index - 1]))
 }
 
 /// 輸入列:`❯` 開頭;`❯ 1. Yes` 這種編號選項是對話框。
