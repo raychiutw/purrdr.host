@@ -1459,7 +1459,6 @@ impl ClientConnection {
 }
 
 impl SharedHandlers {
-    /// 記下(或清掉)發出請求的裝置的推播裝置 id;存不了只寫服務 log。
     async fn remember_accepts_sources(&self, device: &Device, accepts: bool) {
         let (devices, device_id) = (self.devices.clone(), device.device_id.clone());
         if let Err(error) = blocking(move || devices.set_accepts_agent_sources(&device_id, accepts)).await {
@@ -1467,6 +1466,7 @@ impl SharedHandlers {
         }
     }
 
+    /// 記下(或清掉)發出請求的裝置的推播裝置 id;存不了只寫服務 log。
     async fn remember_push_device(&self, device: &Device, push_device_id: Option<String>) {
         let devices = self.devices.clone();
         let device_id = device.device_id.clone();
