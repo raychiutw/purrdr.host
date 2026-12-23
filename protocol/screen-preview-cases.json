@@ -639,6 +639,234 @@
     "state": "unsupported"
    },
    "basis": "同上"
+  },
+  {
+   "name": "preview-titled-border-no-spinner",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The exporter now writes the header row before any data rows.\n\n──────────────────────────────────────── git pull (Branch 3) ─\n❯ \n────────────────────────────────────────────────────────────\n  repo | main\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n",
+   "expected": {
+    "state": "text",
+    "text": "The exporter now writes the header row before any data rows."
+   },
+   "basis": "purrdr.host#465:Claude Code 把對話名稱畫在輸入框上緣(真實畫面的形狀,名稱是假值);輸入框整塊排除,名稱不進預覽"
+  },
+  {
+   "name": "preview-titled-border-with-spinner",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The exporter now writes the header row before any data rows.\n\n✻ Pondering… (esc to interrupt)\n\n──────────────────────────────────────── git pull (Branch 3) ─\n❯ \n────────────────────────────────────────────────────────────\n  repo | main\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n",
+   "expected": {
+    "state": "text",
+    "text": "The exporter now writes the header row before any data rows."
+   },
+   "basis": "purrdr.host#465:Claude Code 把對話名稱畫在輸入框上緣(真實畫面的形狀,名稱是假值);輸入框整塊排除,名稱不進預覽"
+  },
+  {
+   "name": "preview-titled-border-chinese-hash-name",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The exporter now writes the header row before any data rows.\n\n──────────────────────────────────────── 修正 匯出欄位 #12 ─\n❯\n────────────────────────────────────────────────────────────\n  repo | main\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n",
+   "expected": {
+    "state": "text",
+    "text": "The exporter now writes the header row before any data rows."
+   },
+   "basis": "purrdr.host#465:Claude Code 把對話名稱畫在輸入框上緣(真實畫面的形狀,名稱是假值);輸入框整塊排除,名稱不進預覽"
+  },
+  {
+   "name": "preview-titled-border-long-name",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The exporter now writes the header row before any data rows.\n\n─── Rework the exporter column order and header handling for reports ─\n❯ \n────────────────────────────────────────────────────────────\n  repo | main\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n",
+   "expected": {
+    "state": "text",
+    "text": "The exporter now writes the header row before any data rows."
+   },
+   "basis": "purrdr.host#465:Claude Code 把對話名稱畫在輸入框上緣(真實畫面的形狀,名稱是假值);輸入框整塊排除,名稱不進預覽"
+  },
+  {
+   "name": "preview-titled-border-truncated-name",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The exporter now writes the header row before any data rows.\n\n────────── Rework the exporter column order and header handl… ─\n❯ \n────────────────────────────────────────────────────────────\n  repo | main\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n",
+   "expected": {
+    "state": "text",
+    "text": "The exporter now writes the header row before any data rows."
+   },
+   "basis": "purrdr.host#465:Claude Code 把對話名稱畫在輸入框上緣(真實畫面的形狀,名稱是假值);輸入框整塊排除,名稱不進預覽"
+  },
+  {
+   "name": "preview-titled-border-name-fills-line",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The exporter now writes the header row before any data rows.\n\nRework the exporter column order and header handling for rep\n❯ \n────────────────────────────────────────────────────────────\n  repo | main\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n",
+   "expected": {
+    "state": "text",
+    "text": "The exporter now writes the header row before any data rows."
+   },
+   "basis": "purrdr.host#465:Claude Code 把對話名稱畫在輸入框上緣(真實畫面的形狀,名稱是假值);輸入框整塊排除,名稱不進預覽"
+  },
+  {
+   "name": "preview-titled-border-agents-pane",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The exporter now writes the header row before any data rows.\n\n──────────────────────────────────────── git pull (Branch 3) ─\n❯ \n────────────────────────────────────────────────────────────\n  repo | main\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n\n⏺ main\n  ◯ general-purpose  Check the exporter output  1m 5s · ↓ 2.1k tokens\n",
+   "expected": {
+    "state": "text",
+    "text": "The exporter now writes the header row before any data rows."
+   },
+   "basis": "purrdr.host#465:Claude Code 把對話名稱畫在輸入框上緣(真實畫面的形狀,名稱是假值);輸入框整塊排除,名稱不進預覽"
+  },
+  {
+   "name": "preview-titled-border-draft",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The exporter now writes the header row before any data rows.\n\n──────────────────────────────────────── git pull (Branch 3) ─\n❯ next step\n  and another line\n────────────────────────────────────────────────────────────\n  repo | main\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n",
+   "expected": {
+    "state": "text",
+    "text": "The exporter now writes the header row before any data rows."
+   },
+   "basis": "purrdr.host#465:Claude Code 把對話名稱畫在輸入框上緣(真實畫面的形狀,名稱是假值);輸入框整塊排除,名稱不進預覽"
+  },
+  {
+   "name": "preview-titled-border-already-written",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The exporter now writes the header row before any data rows.\n\n──────────────────────────────────────── git pull (Branch 3) ─\n❯ \n────────────────────────────────────────────────────────────\n  repo | main\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n",
+   "last_reply": "The exporter now writes the header row before any data rows.",
+   "expected": {
+    "state": "none"
+   },
+   "basis": "purrdr.host#465:Claude Code 把對話名稱畫在輸入框上緣(真實畫面的形狀,名稱是假值);輸入框整塊排除,名稱不進預覽"
+  },
+  {
+   "name": "preview-titled-border-after-user-prompt",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "❯ please fix the exporter header order now\n\n⏺ The exporter now writes the header row before any data rows.\n\n──────────────────────────────────────── git pull (Branch 3) ─\n❯ \n────────────────────────────────────────────────────────────\n  repo | main\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n",
+   "expected": {
+    "state": "text",
+    "text": "The exporter now writes the header row before any data rows."
+   },
+   "basis": "purrdr.host#465:Claude Code 把對話名稱畫在輸入框上緣(真實畫面的形狀,名稱是假值);輸入框整塊排除,名稱不進預覽"
+  },
+  {
+   "name": "preview-blank-looking-lines-are-blank",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The exporter now writes the header row before any data rows.\n  \n​\n──────────────────────────────────────── git pull (Branch 3) ─\n❯ \n────────────────────────────────────────────────────────────\n  repo | main\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n",
+   "expected": {
+    "state": "text",
+    "text": "The exporter now writes the header row before any data rows."
+   },
+   "basis": "purrdr.host#465:只有 NBSP、零寬空白的行當空行"
+  },
+  {
+   "name": "preview-prose-rule-and-table-are-not-the-input-box",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ Column order is fixed, see below.\n  ────────────────────\n  ┌──────┬──────┐\n  │ Date │ Amount │\n  └──────┴──────┘\n  Both exports now agree with the screen.\n\n──────────────────────────────────────── git pull (Branch 3) ─\n❯ \n────────────────────────────────────────────────────────────\n  repo | main\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n",
+   "expected": {
+    "state": "text",
+    "text": "┬ Date | Amount ┴ Both exports now agree with the screen."
+   },
+   "basis": "purrdr.host#465:散文自己的水平線與表格不是輸入框上下緣,只排除最下面的輸入框"
+  },
+  {
+   "name": "preview-codex-prose-rule-above-footer-is-kept",
+   "kind": "live_preview",
+   "agent": "codex",
+   "format": "text",
+   "screen": "• Summary of the change\n\n---\n\nThe exporter now writes the header row before any data rows.\n\nWorking (3s • esc to interrupt)\n\n›\n  gpt-5 · ← for agents\n",
+   "expected": {
+    "state": "text",
+    "text": "The exporter now writes the header row before any data rows."
+   },
+   "basis": "purrdr.host#465:框線要看清理前的原始行;頁尾上方散文自己的水平線不是輸入框上緣"
+  },
+  {
+   "name": "preview-shell-mode-unnamed",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The exporter now writes the header row before any data rows.\n\n────────────────────────────────────────────────────────────\n! Try \"how do I log an error?\"\n────────────────────────────────────────────────────────────\n  repo | —\n  ! for shell mode\n",
+   "expected": {
+    "state": "text",
+    "text": "The exporter now writes the header row before any data rows."
+   },
+   "basis": "purrdr.host#465:bash 模式的輸入列是 `!`+NBSP(2026-12-23 實機錄製 Claude Code 2.1.356 的形狀,名稱是假值),整塊排除"
+  },
+  {
+   "name": "preview-shell-mode-named",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The exporter now writes the header row before any data rows.\n\n──────────────────────────────────────── 假的 匯出 #12 ─\n! Try \"refactor <filepath>\"\n────────────────────────────────────────────────────────────\n  repo | —\n  ! for shell mode\n",
+   "expected": {
+    "state": "text",
+    "text": "The exporter now writes the header row before any data rows."
+   },
+   "basis": "purrdr.host#465:bash 模式的輸入列是 `!`+NBSP(2026-12-23 實機錄製 Claude Code 2.1.356 的形狀,名稱是假值),整塊排除"
+  },
+  {
+   "name": "preview-shell-mode-named-empty",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The exporter now writes the header row before any data rows.\n\n──────────────────────────────────────── 假的 匯出 #12 ─\n!\n────────────────────────────────────────────────────────────\n  repo | —\n  ! for shell mode\n",
+   "expected": {
+    "state": "text",
+    "text": "The exporter now writes the header row before any data rows."
+   },
+   "basis": "purrdr.host#465:bash 模式的輸入列是 `!`+NBSP(2026-12-23 實機錄製 Claude Code 2.1.356 的形狀,名稱是假值),整塊排除"
+  },
+  {
+   "name": "preview-draft-line-holding-only-a-caret",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The exporter now writes the header row before any data rows.\n\n──────────────────────────────────────── git pull (Branch 3) ─\n❯ next step for the exporter\n  ❯\n────────────────────────────────────────────────────────────\n  repo | main\n",
+   "expected": {
+    "state": "text",
+    "text": "The exporter now writes the header row before any data rows."
+   },
+   "basis": "purrdr.host#465:續行縮排兩格,只有 ❯ 的續行不是新的輸入列"
+  },
+  {
+   "name": "preview-reply-caret-and-rule-without-input-box",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The prompt looks like this in the docs example:\n  ❯\n  ────────────────────────────────────────────────────────────\n  Everything below that line is printed by the shell itself.\n\n✻ Pondering… (esc to interrupt)\n",
+   "expected": {
+    "state": "text",
+    "text": "Everything below that line is printed by the shell itself."
+   },
+   "basis": "purrdr.host#465:輸入框不在畫面上時,內文裡的 ❯ 與長分隔線不把預覽截短"
+  },
+  {
+   "name": "preview-numbered-options-are-not-the-input-box",
+   "kind": "live_preview",
+   "agent": "claude",
+   "format": "text",
+   "screen": "⏺ The exporter now writes the header row before any data rows.\n\n────────────────────────────────────────────────────────────\n❯ 1. Keep the new column order\n  2. Restore the old one\n────────────────────────────────────────────────────────────\n",
+   "expected": {
+    "state": "text",
+    "text": "The exporter now writes the header row before any data rows."
+   },
+   "basis": "purrdr.host#465:編號選項的對話框不是輸入框;預覽沿用既有規則(停在對話框上方的散文)"
   }
  ]
 }

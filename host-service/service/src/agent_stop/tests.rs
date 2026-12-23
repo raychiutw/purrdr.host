@@ -92,3 +92,20 @@ fn a_spinner_above_the_composer_means_the_turn_is_running_even_when_the_footer_i
     assert!(cut.contains("Pondering…") && !cut.contains("esc to interrupt"));
     assert!(activity(&cut).expect("認得輸入框").main_running);
 }
+
+/// bash 模式的輸入框裡按 Esc 只會離開 bash 模式,頁尾也看不到背景 shell:停止一律回讀不懂,不送任何鍵。
+#[tokio::test]
+async fn shell_mode_composer_is_left_alone() {
+    let rule = "─".repeat(40);
+    let screen = format!("✻ Pondering… (esc to interrupt)\n\n{rule} 假的 匯出 #12 ─\n!\u{a0}ls\n{rule}\n  ! for shell mode\n");
+    let mut pane = ScriptedPane {
+        screens: vec![Some(screen)],
+        reads: 0,
+        sent: Vec::new(),
+    };
+
+    let report = stop(&mut pane, AgentKind::Claude, AgentStatus::Working, AgentStopTarget::Turn).await;
+
+    assert_eq!(report, Report::without_counts(AgentStopOutcome::Unreadable));
+    assert!(pane.sent.is_empty());
+}

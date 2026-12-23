@@ -2927,6 +2927,13 @@ impl From<HerdrRect> for LayoutRect {
     }
 }
 
+fn sendable_status(status: Option<AgentStatus>) -> AgentStatus {
+    match status {
+        None | Some(AgentStatus::Unrecognized) => AgentStatus::Unknown,
+        Some(status) => status,
+    }
+}
+
 fn agents_list_result(request_id: String, snapshot: &HerdrSnapshot, shell_activity: &ShellActivity) -> AgentsListResult {
     let workspaces = snapshot
         .workspaces
@@ -2964,7 +2971,7 @@ fn agents_list_result(request_id: String, snapshot: &HerdrSnapshot, shell_activi
                 cwd: pane.cwd.clone(),
                 foreground_cwd: pane.foreground_cwd.clone(),
                 agent: pane.agent.clone(),
-                agent_status: pane.agent_status.unwrap_or(AgentStatus::Unknown),
+                agent_status: sendable_status(pane.agent_status),
                 terminal_title: pane.terminal_title.clone(),
                 title_is_default: title.as_ref().map(|title| title.title_is_default),
                 session_title: title.and_then(|title| title.session_title),
@@ -3017,7 +3024,7 @@ fn agents_list_result(request_id: String, snapshot: &HerdrSnapshot, shell_activi
                 workspace_id: agent.workspace_id.clone().unwrap_or_default(),
                 tab_id: agent.tab_id.clone().unwrap_or_default(),
                 agent: agent.agent.clone(),
-                status: agent.agent_status.unwrap_or(AgentStatus::Unknown),
+                status: sendable_status(agent.agent_status),
                 title: agent.terminal_title_stripped.clone(),
                 title_is_default: Some(title.title_is_default),
                 session_title: title.session_title,

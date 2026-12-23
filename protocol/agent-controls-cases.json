@@ -2081,6 +2081,66 @@
     },
     {"name": "剛切換(紀錄還沒寫):模型的 value 是目錄對到的 id、display 是名稱,effort 是切過去的值", "agent": "claude", "transcript": {"model": "claude-opus-5-5", "effort": "medium", "permission_mode": "normal", "observed_permission_modes": []}, "modelCatalog": {"catalog": {"config": {"models": [{"id": "claude-haiku-5-5", "name": "Haiku 5.5"}]}}}, "switched": {"model": "Haiku 5.5", "effort": "low"}, "expect": {"model": {"state": "known", "value": "claude-haiku-5-5", "display": "Haiku 5.5", "source": "screen"}, "effort": {"state": "known", "value": "low", "source": "screen"}, "permission_mode": {"state": "known", "value": "normal", "source": "transcript"}, "permission_mode_options": ["normal", "acceptEdits", "plan"], "effort_options": ["low", "medium", "high", "xhigh", "max"], "effort_options_source": "default"}},
     {"name": "剛切換到解析不到 id 的模型:value 用名稱", "agent": "claude", "transcript": {"model": "claude-opus-5-5", "effort": "medium", "permission_mode": "normal", "observed_permission_modes": []}, "modelCatalog": {"catalog": {"config": {"models": [{"id": "claude-haiku-5-5", "name": "Haiku 5.5"}]}}}, "switched": {"model": "Fable 9"}, "expect": {"model": {"state": "known", "value": "Fable 9", "display": "Fable 9", "source": "screen"}, "effort": {"state": "known", "value": "medium", "source": "transcript"}, "permission_mode": {"state": "known", "value": "normal", "source": "transcript"}, "permission_mode_options": ["normal", "acceptEdits", "plan"], "effort_options": ["low", "medium", "high", "xhigh", "max"], "effort_options_source": "default"}},
-    {"name": "這個 session 切不到 plan:可選項不列它", "agent": "claude", "transcript": {"model": "claude-opus-5-5", "effort": "medium", "permission_mode": "normal", "observed_permission_modes": []}, "modelCatalog": {"catalog": {"config": {"models": [{"id": "claude-haiku-5-5", "name": "Haiku 5.5"}]}}}, "switched": {"plan_unreachable": "opus 5 5"}, "expect": {"model": {"state": "known", "value": "claude-opus-5-5", "display": "Opus 5.5", "source": "transcript"}, "effort": {"state": "known", "value": "medium", "source": "transcript"}, "permission_mode": {"state": "known", "value": "normal", "source": "transcript"}, "permission_mode_options": ["normal", "acceptEdits"], "effort_options": ["low", "medium", "high", "xhigh", "max"], "effort_options_source": "default"}}
+    {"name": "這個 session 切不到 plan:可選項不列它", "agent": "claude", "transcript": {"model": "claude-opus-5-5", "effort": "medium", "permission_mode": "normal", "observed_permission_modes": []}, "modelCatalog": {"catalog": {"config": {"models": [{"id": "claude-haiku-5-5", "name": "Haiku 5.5"}]}}}, "switched": {"plan_unreachable": "opus 5 5"}, "expect": {"model": {"state": "known", "value": "claude-opus-5-5", "display": "Opus 5.5", "source": "transcript"}, "effort": {"state": "known", "value": "medium", "source": "transcript"}, "permission_mode": {"state": "known", "value": "normal", "source": "transcript"}, "permission_mode_options": ["normal", "acceptEdits"], "effort_options": ["low", "medium", "high", "xhigh", "max"], "effort_options_source": "default"}},
+    {
+      "name": "Claude:上緣帶對話名稱的閒置輸入框推測為一般模式",
+      "agent": "claude",
+      "screen": "──────────────────────────────────────── git pull (Branch 3) ─\n❯\n────────────────────────────────────────────────────────────\n  repo | main\n",
+      "expect": {
+        "model": {
+          "state": "unknown"
+        },
+        "effort": {
+          "state": "unknown"
+        },
+        "permission_mode": {
+          "state": "known",
+          "value": "normal",
+          "source": "screen"
+        },
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan"
+        ],
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default"
+      }
+    },
+    {
+      "name": "Claude:回覆裡縮排的 ❯ 與分隔線不當成閒置輸入框",
+      "agent": "claude",
+      "screen": "⏺ The prompt looks like this in the docs example:\n\n  ────────────────────────────────────────────────────────────\n  ❯\n  ────────────────────────────────────────────────────────────\n  Everything below that line is printed by the shell itself.\n",
+      "expect": {
+        "model": {
+          "state": "unknown"
+        },
+        "effort": {
+          "state": "unknown"
+        },
+        "permission_mode": {
+          "state": "unknown"
+        },
+        "effort_options": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "effort_options_source": "default",
+        "permission_mode_options": [
+          "normal",
+          "acceptEdits",
+          "plan"
+        ]
+      }
+    }
   ]
 }
