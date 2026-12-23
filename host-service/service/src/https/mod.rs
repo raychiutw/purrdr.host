@@ -23,6 +23,23 @@ pub const DEFAULT_LISTEN_PORT: u16 = 47_821;
 const RECORD_FILE: &str = "https.json";
 const KEY_FILE: &str = "https-key.pem";
 
+/// 接受 TCP 連線時呼叫一次,回傳「時限到了」才完成的 future。
+#[derive(Clone)]
+pub struct HelloClock(pub std::sync::Arc<dyn Fn(Duration) -> futures_util::future::BoxFuture<'static, ()> + Send + Sync>);
+
+impl std::fmt::Debug for HelloClock {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("HelloClock")
+    }
+}
+
+impl Default for HelloClock {
+    fn default() -> Self {
+        // `sleep` 在呼叫時就定下到期時間,所以從接受 TCP 起算。
+        HelloClock(std::sync::Arc::new(|timeout| Box::pin(tokio::time::sleep(timeout))))
+    }
+}
+
 /// TLS 監聽的綁定位址、重讀設定的間隔與防護參數(ADR-0036);測試縮短時間並綁回送位址。
 #[derive(Debug, Clone)]
 pub struct HttpsOptions {
@@ -30,6 +47,8 @@ pub struct HttpsOptions {
     pub reload_interval: Duration,
     /// 從接受 TCP 起(含 TLS 握手)這麼久沒有以裝置權杖完成 `hello` 就斷線;配對等未驗證請求不延長。
     pub hello_timeout: Duration,
+    /// `hello_timeout` 用的時鐘;測試換掉、手動推進。
+    pub hello_clock: HelloClock,
     /// TLS 監聽同時連線上限,超過的直接關閉。
     pub max_connections: usize,
     /// 同一個來源(IPv6 以 /64 計)同時連線的上限,一個來源佔不滿全部名額。
@@ -46,6 +65,7 @@ impl Default for HttpsOptions {
             bind: vec![IpAddr::V6(Ipv6Addr::UNSPECIFIED), IpAddr::V4(Ipv4Addr::UNSPECIFIED)],
             reload_interval: Duration::from_secs(2),
             hello_timeout: Duration::from_secs(10),
+            hello_clock: HelloClock::default(),
             max_connections: 64,
             max_connections_per_source: 8,
             attempt_limiter: crate::rate_limit::AttemptLimiterConfig::default(),

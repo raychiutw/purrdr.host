@@ -334,6 +334,7 @@ pub(crate) async fn serve(
         relay: context.relay.clone(),
         agent_setup: context.agent_setup.clone(),
         herdr_setup: context.herdr_setup.clone(),
+        herdr_version_deadline: context.herdr_version_deadline.clone(),
         transport,
         live_connections: context.live_connections.clone(),
         login_shells: context.login_shells.clone(),
@@ -880,6 +881,7 @@ struct SharedHandlers {
     relay: crate::relay::RelayControl,
     agent_setup: crate::agent_setup::AgentSetup,
     herdr_setup: crate::herdr_setup::HerdrSetup,
+    herdr_version_deadline: crate::HerdrVersionDeadline,
     /// 這條連線的入口(`relay.access` 只給 HTTPS／SSH)。
     transport: crate::connection_transport::ConnectionTransport,
     /// 目前連著的 app 連線(`devices.list` 的 `connected_transports`)。
@@ -3009,17 +3011,40 @@ impl SharedHandlers {
         self.agent_state.snapshot().await.is_ok_and(|snapshot| snapshot.has_working_agent())
     }
 
+    /// herdr 版本是附帶資訊(#472),不能拖慢清單:`ping` 與 snapshot 同時送出,清單讀到後最多再等
+    /// `herdr_version_deadline`,到期就省略欄位;丟掉 `ping` 的 future 即關掉它的連線。清單失敗不等版本。
     async fn agents_list(&self, request_id: String) -> ServerMessage {
-        let mut result = match self.agent_sessions.herdr().listing(request_id.clone()).await {
-            Ok(result) => result,
+        let server = self.herdr_server();
+        let listing = self.agent_sessions.herdr().listing(request_id.clone());
+        tokio::pin!(server, listing);
+        // 與 welcome 同一個來源;每次都問、不快取,herdr 更新或重啟後不會留舊版本。
+        let mut answered = None;
+        let result = loop {
+            tokio::select! {
+                result = &mut listing => break result,
+                server = &mut server, if answered.is_none() => answered = Some(server),
+            }
+        };
+        let mut list = match result {
+            Ok(mut list) => {
+                list.herdr = match answered {
+                    Some(server) => server.ok(),
+                    None => tokio::select! {
+                        biased;
+                        server = &mut server => server.ok(),
+                        () = (self.herdr_version_deadline.0)() => None,
+                    },
+                };
+                list
+            }
             Err(failure) if self.agent_sessions.has_other_sources() => AgentsListResult {
                 herdr_state: Some(crate::herdr_setup::readiness_after(&self.herdr, &self.herdr_cli, &failure).await),
                 ..agents_list_result(request_id, &HerdrSnapshot::default(), self.agent_state.shell_activity())
             },
             Err(failure) => return herdr_error(request_id, SNAPSHOT_METHOD, failure),
         };
-        self.agent_sessions.add_other_sources(&mut result);
-        ServerMessage::AgentsListResult(result)
+        self.agent_sessions.add_other_sources(&mut list);
+        ServerMessage::AgentsListResult(list)
     }
 }
 
@@ -3153,6 +3178,7 @@ pub(crate) fn agents_list_result(request_id: String, snapshot: &HerdrSnapshot, s
         agents,
         agent_sources: None,
         herdr_state: None,
+        herdr: None,
     }
 }
 

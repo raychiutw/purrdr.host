@@ -1730,8 +1730,10 @@ extension HostServiceProtocol {
         public var agentSources: [AgentSourceStatus]?
         /// 只在有 agent_sources、而且這次讀不到 herdr 時給:此時 workspaces、tabs、panes、layouts 是空的、agents 只有其他來源的,不代表 herdr 上沒有 Agent。沒有 agent_sources 時照舊整個請求回錯誤。
         public var herdrState: HerdrReadiness?
+        /// 回覆當下正在跑的 herdr 伺服器,與 welcome.herdr 同型別、同一個來源(herdr 的 ping);主機服務不記住它,握手之後才啟動、更新或重啟的 herdr,同一條連線的下一份清單就是新值,app 以它取代 welcome.herdr。問版本不拖慢清單(清單讀到後只再等很短的時間);欄位省略表示這次沒問到(舊版主機服務也沒有),app 沿用已知的值,不清空。
+        public var herdr: HerdrServer?
 
-        public init(requestId: String, workspaces: [Workspace], tabs: [Tab]? = nil, panes: [Pane]? = nil, layouts: [Layout]? = nil, agents: [Agent], agentSources: [AgentSourceStatus]? = nil, herdrState: HerdrReadiness? = nil) {
+        public init(requestId: String, workspaces: [Workspace], tabs: [Tab]? = nil, panes: [Pane]? = nil, layouts: [Layout]? = nil, agents: [Agent], agentSources: [AgentSourceStatus]? = nil, herdrState: HerdrReadiness? = nil, herdr: HerdrServer? = nil) {
             self.requestId = requestId
             self.workspaces = workspaces
             self.tabs = tabs
@@ -1740,6 +1742,7 @@ extension HostServiceProtocol {
             self.agents = agents
             self.agentSources = agentSources
             self.herdrState = herdrState
+            self.herdr = herdr
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -1751,6 +1754,7 @@ extension HostServiceProtocol {
             case agents
             case agentSources = "agent_sources"
             case herdrState = "herdr_state"
+            case herdr
         }
     }
 }

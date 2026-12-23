@@ -452,7 +452,11 @@
         },
         "agents": { "type": "array", "items": { "$ref": "#/$defs/Agent" }, "description": "herdr 的 Agent 在前,其他來源的 Agent(帶 source)依 agent_sources 的順序接在後面。其他來源的只給 hello 帶 accepts_agent_sources 的連線。" },
         "agent_sources": { "type": "array", "items": { "$ref": "#/$defs/AgentSourceStatus" }, "description": "herdr 以外、已設定的 Agent 來源與目前的狀態(raychiutw/purrdr.host#446)。只在 hello 帶 accepts_agent_sources、而且至少設定了一個其他來源時給。herdr 自己的狀態看 herdr_state。" },
-        "herdr_state": { "$ref": "#/$defs/HerdrReadiness", "description": "只在有 agent_sources、而且這次讀不到 herdr 時給:此時 workspaces、tabs、panes、layouts 是空的、agents 只有其他來源的,不代表 herdr 上沒有 Agent。沒有 agent_sources 時照舊整個請求回錯誤。" }
+        "herdr_state": { "$ref": "#/$defs/HerdrReadiness", "description": "只在有 agent_sources、而且這次讀不到 herdr 時給:此時 workspaces、tabs、panes、layouts 是空的、agents 只有其他來源的,不代表 herdr 上沒有 Agent。沒有 agent_sources 時照舊整個請求回錯誤。" },
+        "herdr": {
+          "$ref": "#/$defs/HerdrServer",
+          "description": "回覆當下正在跑的 herdr 伺服器,與 welcome.herdr 同型別、同一個來源(herdr 的 ping);主機服務不記住它,握手之後才啟動、更新或重啟的 herdr,同一條連線的下一份清單就是新值,app 以它取代 welcome.herdr。問版本不拖慢清單(清單讀到後只再等很短的時間);欄位省略表示這次沒問到(舊版主機服務也沒有),app 沿用已知的值,不清空。"
+        }
       },
       "required": ["type", "request_id", "workspaces", "agents"]
     },
