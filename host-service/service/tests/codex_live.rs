@@ -4,6 +4,7 @@
 //! 測試扮演 Codex TUI(`A`)。
 
 use crate::support;
+use crate::support::{HANG_LIMIT, quiet_window};
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -127,15 +128,13 @@ struct Live {
 }
 
 impl Live {
-    const WAIT: Duration = Duration::from_secs(15);
-
     /// 下一則 `conversation.live`。
     async fn next_live(&mut self) -> Value {
         if let Some(message) = self.lives.pop_front() {
             return message;
         }
         loop {
-            let message = self.client.receive_within(Self::WAIT).await;
+            let message = self.client.receive_within(HANG_LIMIT).await;
             if message["type"] == "conversation.live" {
                 return message;
             }
@@ -149,7 +148,7 @@ impl Live {
             return message;
         }
         loop {
-            let message = self.client.receive_within(Self::WAIT).await;
+            let message = self.client.receive_within(HANG_LIMIT).await;
             if message["type"] != "conversation.live" {
                 return message;
             }
@@ -457,7 +456,7 @@ async fn after_the_daemon_goes_away_the_transcript_carries_on_and_the_live_layer
     assert_eq!(client.next_live().await["state"], "live");
     second_daemon.finish().await;
 
-    let (frames, _) = client.client.read_for(Duration::from_millis(600)).await;
+    let (frames, _) = client.client.read_for(quiet_window(Duration::from_millis(600))).await;
     assert!(
         frames.iter().all(|frame| !frame.to_string().contains("斷線期間寫完的回覆")),
         "對話紀錄的訊息只送一次:{frames:?}"
