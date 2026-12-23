@@ -3,6 +3,7 @@
 //! 以真正的 WebSocket client 連上主機服務。測試資料放在 cargo 的 target 暫存區(不在系統暫存目錄)。
 
 use crate::support;
+#[cfg(unix)]
 use crate::support::HANG_LIMIT;
 
 use std::path::{Path, PathBuf};
