@@ -722,7 +722,7 @@ pub struct AgentsListResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layouts: Option<Vec<Layout>>,
     pub agents: Vec<Agent>,
-    /// 回覆當下正在跑的 herdr 伺服器,與 welcome.herdr 同型別、同一個來源(herdr 的 ping);主機服務不記住它,握手之後才啟動、更新或重啟的 herdr,同一條連線的下一份清單就是新值,app 以它取代 welcome.herdr。沒有這個欄位(舊版主機服務,或這一次問不到版本)時沿用已知的值。
+    /// 回覆當下正在跑的 herdr 伺服器,與 welcome.herdr 同型別、同一個來源(herdr 的 ping);主機服務不記住它,握手之後才啟動、更新或重啟的 herdr,同一條連線的下一份清單就是新值,app 以它取代 welcome.herdr。問版本不拖慢清單(清單讀到後只再等很短的時間);欄位省略表示這次沒問到(舊版主機服務也沒有),app 沿用已知的值,不清空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub herdr: Option<HerdrServer>,
 }

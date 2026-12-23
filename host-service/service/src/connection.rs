@@ -326,6 +326,7 @@ pub(crate) async fn serve(
         relay: context.relay.clone(),
         agent_setup: context.agent_setup.clone(),
         herdr_setup: context.herdr_setup.clone(),
+        herdr_version_deadline: context.herdr_version_deadline.clone(),
         transport,
         live_connections: context.live_connections.clone(),
         login_shells: context.login_shells.clone(),
@@ -1002,6 +1003,7 @@ struct SharedHandlers {
     relay: crate::relay::RelayControl,
     agent_setup: crate::agent_setup::AgentSetup,
     herdr_setup: crate::herdr_setup::HerdrSetup,
+    herdr_version_deadline: crate::HerdrVersionDeadline,
     /// 這條連線的入口(`relay.access` 只給 HTTPS／SSH)。
     transport: crate::connection_transport::ConnectionTransport,
     /// 目前連著的 app 連線(`devices.list` 的 `connected_transports`)。
@@ -3171,17 +3173,35 @@ impl SharedHandlers {
             .is_ok_and(|result| crate::agent_activity::snapshot_has_working_agent(&result))
     }
 
+    /// herdr 版本是附帶資訊(#472),不能拖慢清單:`ping` 與 snapshot 同時送出,清單讀到後最多再等
+    /// `herdr_version_deadline`,到期就省略欄位;丟掉 `ping` 的 future 即關掉它的連線。清單失敗不等版本。
     async fn agents_list(&self, request_id: String) -> ServerMessage {
-        match self.agent_state.snapshot().await {
-            Ok(result) => {
-                let mut list = agents_list_result(request_id, result, self.agent_state.shell_activity());
-                // 與 welcome 同一個來源(#472)。每次都問、不快取,herdr 更新或重啟後不會留舊版本;
-                // ping 走 socket,不執行 herdr 程式。問不到就省略,清單照回。
-                list.herdr = self.herdr_server().await.ok();
-                ServerMessage::AgentsListResult(list)
+        let server = self.herdr_server();
+        let snapshot = self.agent_state.snapshot();
+        tokio::pin!(server, snapshot);
+        // 與 welcome 同一個來源;每次都問、不快取,herdr 更新或重啟後不會留舊版本。
+        let mut answered = None;
+        let result = loop {
+            tokio::select! {
+                result = &mut snapshot => break result,
+                server = &mut server, if answered.is_none() => answered = Some(server),
             }
-            Err(failure) => herdr_error(request_id, SNAPSHOT_METHOD, failure),
-        }
+        };
+        let result = match result {
+            Ok(result) => result,
+            Err(failure) => return herdr_error(request_id, SNAPSHOT_METHOD, failure),
+        };
+        let server = match answered {
+            Some(server) => server.ok(),
+            None => tokio::select! {
+                biased;
+                server = &mut server => server.ok(),
+                () = (self.herdr_version_deadline.0)() => None,
+            },
+        };
+        let mut list = agents_list_result(request_id, result, self.agent_state.shell_activity());
+        list.herdr = server;
+        ServerMessage::AgentsListResult(list)
     }
 }
 

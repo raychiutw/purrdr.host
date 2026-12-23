@@ -3,8 +3,10 @@
 
 use crate::support;
 
+use purrdr_host_service::HerdrVersionDeadline;
 use serde_json::{Value, json};
-use support::{FakeHerdr, TestClient, recorded, start_service, start_service_with_herdr_cli, unique_socket};
+use support::{FakeHerdr, TestClient, recorded, start_service, start_service_with_herdr_cli, start_service_with_herdr_version_deadline, unique_socket};
+use tokio::sync::{mpsc, oneshot};
 
 async fn fake_herdr() -> FakeHerdr {
     FakeHerdr::start(vec![
@@ -120,6 +122,67 @@ async fn the_list_asks_over_the_socket_and_runs_no_herdr_program() {
 
     list(&mut client).await;
 
-    assert_eq!(herdr.methods()[before..], ["session.snapshot", "ping"]);
+    let mut asked = herdr.methods()[before..].to_vec();
+    asked.sort();
+    assert_eq!(asked, ["ping", "session.snapshot"]);
     assert!(!ran.exists(), "執行了 herdr 程式");
+}
+
+/// 主機服務開始等版本時交出一個「到期」開關;測試不靠經過時間。
+fn manual_deadline() -> (HerdrVersionDeadline, mpsc::UnboundedReceiver<oneshot::Sender<()>>) {
+    let (started, waits) = mpsc::unbounded_channel();
+    let deadline = HerdrVersionDeadline(std::sync::Arc::new(move || {
+        let (expire, expired) = oneshot::channel();
+        let _ = started.send(expire);
+        Box::pin(async move {
+            let _ = expired.await;
+        })
+    }));
+    (deadline, waits)
+}
+
+/// 版本與清單同時問;清單讀到才開始計時,到期就省略版本照回,放棄的 ping 關掉連線。
+#[tokio::test]
+async fn a_silent_ping_does_not_hold_back_the_list() {
+    let herdr = fake_herdr().await;
+    let (deadline, mut waits) = manual_deadline();
+    let service = start_service_with_herdr_version_deadline(herdr.socket.clone(), deadline).await;
+    let mut client = TestClient::connect(&service).await;
+    hello(&mut client).await;
+    let ping = herdr.hold_next("ping");
+    let snapshot = herdr.hold_next("session.snapshot");
+
+    client.send(json!({"type": "agents.list", "request_id": "a1"})).await;
+    herdr.wait_for_request("ping", 2, "版本沒有跟清單同時問").await;
+    herdr.wait_for_request("session.snapshot", 1, "沒有讀清單").await;
+    assert!(waits.try_recv().is_err(), "清單還沒讀到就開始計時");
+    snapshot.release();
+    let expire = tokio::select! {
+        expire = waits.recv() => expire.unwrap(),
+        reply = client.receive() => panic!("沒有期限就回了:{reply}"),
+    };
+    expire.send(()).unwrap();
+    let reply = client.receive().await;
+
+    assert_eq!(reply["type"], "agents.list.result", "{reply}");
+    assert!(reply.get("herdr").is_none(), "{reply}");
+    herdr.wait_until(|herdr| herdr.abandoned_requests() == 1).await;
+    drop(ping);
+    assert_eq!(list(&mut client).await["herdr"]["version"], "0.9.5");
+}
+
+#[tokio::test]
+async fn a_failed_list_does_not_wait_for_the_version() {
+    let herdr = fake_herdr().await;
+    let (deadline, mut waits) = manual_deadline();
+    let service = start_service_with_herdr_version_deadline(herdr.socket.clone(), deadline).await;
+    let mut client = TestClient::connect(&service).await;
+    hello(&mut client).await;
+    let _ping = herdr.hold_next("ping");
+    herdr.reply_once("session.snapshot", json!({"id": "purrdr:1", "error": {"code": "internal", "message": "no"}}));
+
+    let reply = client.request(json!({"type": "agents.list", "request_id": "a1"})).await;
+
+    assert_eq!(reply["code"], "herdr_error", "{reply}");
+    assert!(waits.try_recv().is_err(), "清單失敗還在等版本");
 }

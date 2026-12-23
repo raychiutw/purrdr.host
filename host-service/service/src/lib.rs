@@ -186,6 +186,8 @@ pub struct HostServiceConfig {
     /// 裝置、配對碼與稽核紀錄所在的資料夾。
     pub state_directory: PathBuf,
     pub heartbeat: Heartbeat,
+    /// `agents.list` 在清單讀到之後最多再等 herdr 版本多久。
+    pub herdr_version_deadline: HerdrVersionDeadline,
     /// 對話紀錄所在的家目錄與設定目錄。
     pub transcripts: transcript::TranscriptEnvironment,
     /// 主機的暫存目錄(`TMPDIR`／`TEMP`);主機取檔放行 Agent 提到的暫存檔。
@@ -224,6 +226,23 @@ pub struct HostServiceConfig {
 
 /// 預設埠(127.0.0.1 上)。
 pub const DEFAULT_PORT: u16 = 47_820;
+
+/// `agents.list` 的 herdr 版本是附帶資訊(#472):清單讀到後最多再等這麼久,到期就省略。
+/// 呼叫一次回傳一個到期時完成的 future;測試換掉。
+#[derive(Clone)]
+pub struct HerdrVersionDeadline(pub std::sync::Arc<dyn Fn() -> futures_util::future::BoxFuture<'static, ()> + Send + Sync>);
+
+impl std::fmt::Debug for HerdrVersionDeadline {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("HerdrVersionDeadline")
+    }
+}
+
+impl Default for HerdrVersionDeadline {
+    fn default() -> Self {
+        HerdrVersionDeadline(std::sync::Arc::new(|| Box::pin(tokio::time::sleep(Duration::from_millis(500)))))
+    }
+}
 
 /// WebSocket 心跳：每 `interval` 送一次 ping;`timeout` 內沒收到 app 的任何 frame(含 pong)就斷線。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,6 +291,7 @@ impl HostServiceConfig {
             herdr_cli: HerdrCli::search(session.as_deref()),
             state_directory,
             heartbeat: Heartbeat::default(),
+            herdr_version_deadline: HerdrVersionDeadline::default(),
             transcripts: transcript::TranscriptEnvironment::resolve(platform, environment),
             temporary_directory: Some(std::env::temp_dir()),
             service_management: crate::install::HostEnvironment::from_process()
@@ -541,6 +561,7 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
         pair_status_limiter: http::new_pair_status_limiter(),
         log: log.clone(),
         heartbeat: config.heartbeat,
+        herdr_version_deadline: config.herdr_version_deadline,
         uploads,
         files: host_files::FileAccessEnvironment {
             home: config.transcripts.home.clone(),

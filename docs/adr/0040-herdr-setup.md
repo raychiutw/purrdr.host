@@ -17,7 +17,8 @@
   找的位置與主機服務實際執行 herdr 時相同(含 Homebrew 等安裝位置)。
 - **握手之後的版本**(#472):`agents.list.result.herdr` 回報當下的 herdr,與 `welcome.herdr` 同一個函式(`ping`)。
   每份清單問一次、主機服務不快取,所以沒有失效規則可出錯:herdr 更新、重啟之後下一份清單就是新值。`ping` 走 socket,
-  不執行 herdr 程式;問不到就省略欄位,清單照回。沒有沿用 `session.snapshot` 的版本,因為它不帶 `capabilities`。
+  不執行 herdr 程式。版本是附帶資訊:`ping` 與 `session.snapshot` 同時送出,snapshot 回來後最多再等 500 ms,
+  問不到或到期就省略欄位,清單照回(放棄的 `ping` 關掉連線);snapshot 失敗立刻回錯誤。沒有沿用 `session.snapshot` 的版本,因為它不帶 `capabilities`。
 - **一個動作**:`herdr.setup`(x-write:唯讀與待核准裝置拒絕、寫稽核)依狀態安裝再啟動、只啟動或什麼都不做;
   `herdr.setup.status` 查進度。進度用輪詢,不推送;工作不掛在連線上,斷線後繼續,同時只跑一個。
 - **安裝只跑官方固定網址**(`herdr.dev/install.sh`、`install.ps1`,訊息不收任何參數):腳本只走 HTTPS、不跟轉址、

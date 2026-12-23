@@ -77,6 +77,7 @@ pub(crate) struct ServiceContext {
     /// 主機服務自己的 log(`logs/host-service.log`)。
     pub log: crate::service_log::ServiceLog,
     pub heartbeat: Heartbeat,
+    pub herdr_version_deadline: crate::HerdrVersionDeadline,
     pub transcripts: TranscriptEnvironment,
     /// 主機取檔的家目錄、暫存目錄與主機服務資料夾。
     pub files: crate::host_files::FileAccessEnvironment,
