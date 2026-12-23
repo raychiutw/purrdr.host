@@ -44,7 +44,7 @@ fn the_recorded_snapshot_is_parsed_into_workspaces_tabs_panes_and_agents() {
         session: Some(HerdrSession {
             source: text("herdr:claude"),
             agent: text("claude"),
-            kind: text("id"),
+            kind: "id".to_owned(),
             value: text("00000000-0000-0000-0000-000000000002"),
         }),
         viewport_rows: None,
@@ -102,9 +102,9 @@ fn the_recorded_split_layout_is_parsed() {
 
 #[test]
 fn missing_or_malformed_fields_become_none_without_losing_the_entry() {
-    let session = |kind: Option<&str>, value: Option<&str>| {
+    let session = |kind: &str, value: Option<&str>| {
         Some(HerdrSession {
-            kind: kind.map(str::to_owned),
+            kind: kind.to_owned(),
             value: value.map(str::to_owned),
             ..HerdrSession::default()
         })
@@ -135,7 +135,7 @@ fn missing_or_malformed_fields_become_none_without_losing_the_entry() {
             "session 缺 kind",
             json!({"agent_session": {"value": "s"}}),
             HerdrPane {
-                session: session(None, Some("s")),
+                session: session("id", Some("s")),
                 ..pane()
             },
         ),
@@ -143,7 +143,7 @@ fn missing_or_malformed_fields_become_none_without_losing_the_entry() {
             "session 的 kind 型別不對",
             json!({"agent_session": {"kind": 1, "value": "s"}}),
             HerdrPane {
-                session: session(None, Some("s")),
+                session: session("id", Some("s")),
                 ..pane()
             },
         ),
@@ -151,7 +151,7 @@ fn missing_or_malformed_fields_become_none_without_losing_the_entry() {
             "session 缺 value",
             json!({"agent_session": {"kind": "id"}}),
             HerdrPane {
-                session: session(Some("id"), None),
+                session: session("id", None),
                 ..pane()
             },
         ),
@@ -185,6 +185,10 @@ fn only_a_complete_session_is_reported_to_the_app() {
             session.as_object_mut().unwrap().remove(key);
         }
         let snapshot = HerdrSnapshot::parse(&json!({"snapshot": {"agents": [{"agent_session": session}]}}));
-        assert_eq!(snapshot.agents[0].complete_session().is_some(), missing.is_none(), "缺 {missing:?}");
+        assert_eq!(
+            snapshot.agents[0].complete_session().is_some(),
+            matches!(missing, None | Some("kind")),
+            "缺 {missing:?}"
+        );
     }
 }

@@ -939,7 +939,7 @@ async fn detection_does_not_use_a_read_started_before_the_event() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_antigravity_question_without_a_session_kind_is_only_read_from_the_screen() {
+async fn an_antigravity_question_without_a_session_kind_is_read_from_the_transcript() {
     let fixture = Fixture::start_agent(AGY_PERMISSION, "agy").await;
     let transcript = fixture
         .home
@@ -966,11 +966,9 @@ async fn an_antigravity_question_without_a_session_kind_is_only_read_from_the_sc
     fixture
         .herdr
         .push_event(json!({"event": "pane.agent_status_changed", "data": {"agent": "agy", "agent_status": "blocked", "pane_id": PANE, "workspace_id": "w1"}}));
-    fixture.pacing.release(Pause::Settle, 1);
-    fixture.pacing.release(Pause::AntigravityGrace, 1);
 
     let opened = next_of_type(&mut device, "agent_request.opened").await;
 
-    assert_eq!(opened["agent_request"]["source"], "screen", "{opened}");
+    assert_eq!(opened["agent_request"]["question"]["questions"][0]["question"], "Which drink?", "{opened}");
     assert_eq!(opened["agent_request"]["session_id"], SESSION);
 }

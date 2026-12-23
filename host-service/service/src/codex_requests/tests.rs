@@ -100,7 +100,7 @@ fn a_question_with_options_and_no_custom_answer_tells_the_app() {
 }
 
 #[test]
-fn only_a_codex_agent_with_a_pane_and_a_session_kind_and_id_is_joined() {
+fn only_a_codex_agent_with_a_pane_and_a_session_id_is_joined() {
     let codex = tempfile::tempdir().unwrap();
     let day = codex.path().join("sessions/2026/12/05");
     std::fs::create_dir_all(&day).unwrap();
@@ -120,7 +120,7 @@ fn only_a_codex_agent_with_a_pane_and_a_session_kind_and_id_is_joined() {
         ("/cwd", true),
         ("/agent_session/source", true),
         ("/agent_session/agent", true),
-        ("/agent_session/kind", false),
+        ("/agent_session/kind", true),
         ("/agent_session/value", false),
         ("/agent", false),
         ("/pane_id", false),

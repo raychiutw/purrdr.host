@@ -1,4 +1,4 @@
-//! herdr `session.snapshot` 的結果解析成有型別的資料:缺少或格式不對的欄位一律是 `None`,項目不會因此消失。
+//! herdr `session.snapshot` 的結果解析成有型別的資料:缺少或格式不對的欄位一律是 `None`(session 的 `kind` 例外,當成 `id`),項目不會因此消失。
 
 use serde_json::Value;
 
@@ -51,7 +51,8 @@ pub(crate) struct HerdrPane {
 pub(crate) struct HerdrSession {
     pub source: Option<String>,
     pub agent: Option<String>,
-    pub kind: Option<String>,
+    /// 缺少或格式不對時是 `id`。
+    pub kind: String,
     pub value: Option<String>,
 }
 
@@ -152,34 +153,24 @@ impl HerdrPane {
         self.session.as_ref()?.value.as_deref()
     }
 
-    /// 定位對話紀錄用的資訊;沒有 Agent 名稱,或 session 缺 `kind`、`value` 就沒有。
+    /// 定位對話紀錄用的資訊;沒有 Agent 名稱或 session id 就沒有。
     pub(crate) fn session_info(&self) -> Option<AgentSessionInfo> {
-        let kind = self.session.as_ref()?.kind.clone()?;
-        self.session_info_of_kind(kind)
-    }
-
-    /// 同 [`HerdrPane::session_info`],但缺 `kind` 時當成 `id`。
-    pub(crate) fn session_info_assuming_id(&self) -> Option<AgentSessionInfo> {
-        let kind = self.session.as_ref()?.kind.clone().unwrap_or_else(|| "id".to_owned());
-        self.session_info_of_kind(kind)
-    }
-
-    fn session_info_of_kind(&self, kind: String) -> Option<AgentSessionInfo> {
+        let session = self.session.clone()?;
         Some(AgentSessionInfo {
             agent: self.agent.clone()?,
             cwd: self.cwd.clone().unwrap_or_default(),
-            kind,
-            value: self.session_id()?.to_owned(),
+            kind: session.kind,
+            value: session.value?,
         })
     }
 
-    /// 四個欄位都有的 session;缺任何一個就沒有。
+    /// 四個欄位都有的 session;缺 `source`、`agent` 或 `value` 就沒有。
     pub(crate) fn complete_session(&self) -> Option<AgentSession> {
         let session = self.session.clone()?;
         Some(AgentSession {
             source: session.source?,
             agent: session.agent?,
-            kind: session.kind?,
+            kind: session.kind,
             value: session.value?,
         })
     }
@@ -190,7 +181,7 @@ impl HerdrSession {
         HerdrSession {
             source: text(&session["source"]),
             agent: text(&session["agent"]),
-            kind: text(&session["kind"]),
+            kind: text(&session["kind"]).unwrap_or_else(|| "id".to_owned()),
             value: text(&session["value"]),
         }
     }

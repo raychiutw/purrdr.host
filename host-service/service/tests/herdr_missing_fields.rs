@@ -137,12 +137,12 @@ async fn each_request_treats_a_missing_field_in_its_own_way() {
         (
             "session 缺 kind",
             without("/agent_session/kind"),
-            uses(false, false, false, true, true, true, true),
+            uses(true, true, true, true, true, true, true),
         ),
         (
             "session 的 kind 不是字串",
             with("/agent_session/kind", json!(1)),
-            uses(false, false, false, true, true, true, true),
+            uses(true, true, true, true, true, true, true),
         ),
         (
             "session 缺 source",

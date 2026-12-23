@@ -554,7 +554,7 @@ pub(crate) async fn handle(herdr: &HerdrClient, state: &HerdrState, environment:
     let entry = snapshot.agent(&request.pane_id);
     let kind = entry.and_then(|entry| entry.agent.as_deref()).and_then(AgentKind::from_herdr);
     let profile = profile_of(kind);
-    let session = entry.and_then(HerdrPane::session_info_assuming_id);
+    let session = entry.and_then(HerdrPane::session_info);
 
     let wanted: HashSet<ScreenStateItem> = request.want.iter().copied().filter(|item| *item != ScreenStateItem::Unrecognized).collect();
     let wants_preview = wanted.contains(&ScreenStateItem::LivePreview);

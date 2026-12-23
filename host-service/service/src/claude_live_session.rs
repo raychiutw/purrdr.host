@@ -263,7 +263,7 @@ fn claude_agents(snapshot: &HerdrSnapshot) -> impl Iterator<Item = (&str, &str, 
         .agents
         .iter()
         .filter(|agent| agent.agent.as_deref() == Some("claude"))
-        .filter(|agent| agent.session.as_ref().is_some_and(|session| session.kind.as_deref() == Some("id")))
+        .filter(|agent| agent.session.as_ref().is_some_and(|session| session.kind == "id"))
         .filter_map(|agent| Some((agent.pane_id.as_deref()?, agent.session_id()?, agent)))
 }
 
@@ -332,7 +332,7 @@ fn apply(snapshot: &mut HerdrSnapshot, corrections: &HashMap<String, Correction>
             entry.session = Some(HerdrSession {
                 source: Some(SOURCE.to_owned()),
                 agent: Some("claude".to_owned()),
-                kind: Some("id".to_owned()),
+                kind: "id".to_owned(),
                 value: Some(correction.session_id.clone()),
             });
         }

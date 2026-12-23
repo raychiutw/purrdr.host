@@ -87,7 +87,7 @@ pub(crate) fn correct(snapshot: &mut HerdrSnapshot, loaded: &[String]) {
                 entry.session = Some(HerdrSession {
                     source: Some(SOURCE.to_owned()),
                     agent: entry.agent.clone(),
-                    kind: Some("id".to_owned()),
+                    kind: "id".to_owned(),
                     value: Some(thread),
                 });
             }

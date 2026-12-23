@@ -737,7 +737,7 @@ pub(crate) async fn gather(
     let kind = AgentKind::from_herdr(&name);
     let session = entry.session_id().map(str::to_owned);
 
-    let (transcript, version, transcript_path) = match (kind, entry.session_info_assuming_id()) {
+    let (transcript, version, transcript_path) = match (kind, entry.session_info()) {
         (Some(kind), Some(session)) => {
             let environment = environment.clone();
             blocking(move || {
