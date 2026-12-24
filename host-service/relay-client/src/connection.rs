@@ -21,6 +21,7 @@ use crate::host::{Effect, Host, Request, Subscription, Trouble};
 use crate::pairing::Credentials;
 use crate::resume::{Backoff, HELLO_ID, Link, Loss, ResumableSession, Route};
 use crate::send::{self, Delivery, OutgoingMessage};
+use crate::stop::{self, StopReport};
 
 /// 一次連線從撥號到主機接受這台裝置的上限。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -112,6 +113,11 @@ impl Connection {
     /// 再送同一則是安全的。主機對同一則總是回一樣的結果,所以說明原因的錯誤排除之後要用新的一則。
     pub async fn send(&self, message: &OutgoingMessage) -> Result<Delivery, Error> {
         send::send(&self.host, message).await
+    }
+
+    /// 停止 Agent 這一輪。不自動重送:[`Error::OutcomeUnknown`] 時先看聊天的狀態再決定。
+    pub async fn stop(&self, chat: &Chat) -> Result<StopReport, Error> {
+        stop::stop(&self.host, chat).await
     }
 
     /// 請主機移除這台裝置,然後中斷。送出之後被拒絕也算成功;

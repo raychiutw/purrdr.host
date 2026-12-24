@@ -9,6 +9,7 @@ use purrdr_host_service::HostServiceConfig;
 use purrdr_host_service::transcript::TranscriptEnvironment;
 use purrdr_relay_client::{
     Capability, Chat, ChatStatus, ChatUpdates, Connection, Conversation, ConversationChange, Delivery, Error, Message, OutgoingMessage, Part, Role,
+    StopOutcome, StopReport,
 };
 use serde_json::{Value, json};
 use support::relay_host::{RelayHost, within};
@@ -434,4 +435,83 @@ async fn a_message_that_was_not_sent_says_why() {
     let refused = within(watcher.send(&OutgoingMessage::to(&chat, "三").unwrap())).await;
     assert_eq!(refused, Err(Error::ReadOnly));
     assert_eq!(host.herdr.count("agent.prompt"), 1, "後兩則沒有交給 herdr");
+}
+
+/// `w1:p1` 正在工作;`screens` 是主機依序讀到的畫面。
+async fn herdr_for_stopping(agent: &str, screens: &[&str]) -> FakeHerdr {
+    let mut snapshot = panes(&[("w1:p1", "working")]);
+    snapshot["result"]["snapshot"]["agents"][0]["agent"] = json!(agent);
+    let herdr = herdr_with(&[]).await;
+    herdr.set_reply("session.snapshot", snapshot);
+    herdr.set_reply("pane.send_keys", json!({"id": "", "result": {"type": "ok"}}));
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../protocol/agent-stop-screens");
+    herdr.script_screens(
+        screens
+            .iter()
+            .map(|name| std::fs::read_to_string(directory.join(format!("{name}.txt"))).unwrap())
+            .collect(),
+    );
+    herdr
+}
+
+fn sent_keys(herdr: &FakeHerdr) -> Vec<Value> {
+    let requests = herdr.requests().into_iter();
+    requests
+        .filter(|request| request["method"] == "pane.send_keys")
+        .map(|request| request["params"]["keys"].clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn an_agent_is_stopped_and_what_still_runs_is_reported() {
+    let host = RelayHost::start(herdr_for_stopping("claude", &["main-running", "background-stopped"]).await).await;
+    let connection = host.connect().await;
+    let chat = first_chat(&connection).await;
+
+    let expected = StopReport {
+        outcome: StopOutcome::Stopped,
+        background_agents: Some(0),
+        background_commands: Some(0),
+    };
+    assert_eq!(within(connection.stop(&chat)).await, Ok(expected));
+    assert_eq!(sent_keys(&host.herdr), [json!(["esc"])]);
+
+    let watcher = host.connect_read_only().await;
+    assert_eq!(within(watcher.stop(&chat)).await, Err(Error::ReadOnly));
+    assert_eq!(sent_keys(&host.herdr).len(), 1);
+}
+
+#[tokio::test]
+async fn an_agent_the_host_cannot_stop_is_interrupted_only_while_it_works() {
+    let host = RelayHost::start(herdr_for_stopping("codex", &[]).await).await;
+    let connection = host.connect().await;
+    let chat = first_chat(&connection).await;
+
+    assert_eq!(within(connection.stop(&chat)).await.unwrap().outcome, StopOutcome::Requested);
+    assert_eq!(sent_keys(&host.herdr), [json!(["esc"])]);
+
+    let mut idle = panes(&[("w1:p1", "idle")]);
+    idle["result"]["snapshot"]["agents"][0]["agent"] = json!("codex");
+    host.herdr.set_reply("session.snapshot", idle);
+    assert_eq!(within(connection.stop(&chat)).await.unwrap().outcome, StopOutcome::NothingRunning);
+    assert_eq!(sent_keys(&host.herdr).len(), 1);
+}
+
+#[tokio::test]
+async fn a_stop_whose_outcome_is_unknown_is_not_repeated() {
+    let host = RelayHost::start(herdr_for_stopping("claude", &["main-running"]).await).await;
+    let connection = Arc::new(host.connect().await);
+    let chat = first_chat(&connection).await;
+    let _gate = host.herdr.hold_next("pane.send_keys");
+    let stopping = tokio::spawn({
+        let connection = connection.clone();
+        async move { connection.stop(&chat).await }
+    });
+    host.herdr.wait_until(|herdr| herdr.count("pane.send_keys") == 1).await;
+
+    let host = host.restart().await;
+
+    assert_eq!(within(stopping).await.unwrap(), Err(Error::OutcomeUnknown));
+    within(connection.chats()).await.unwrap();
+    assert_eq!(host.herdr.count("pane.send_keys"), 1);
 }

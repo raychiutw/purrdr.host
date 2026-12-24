@@ -14,6 +14,7 @@ mod pairing;
 mod resume;
 mod secure_wire;
 mod send;
+mod stop;
 
 use std::sync::Arc;
 
@@ -27,6 +28,7 @@ pub use error::Error;
 pub use message::{FileAction, Message, Part, Role};
 pub use pairing::{Credentials, Pairing, Stage};
 pub use send::{Delivery, OutgoingMessage};
+pub use stop::{StopOutcome, StopReport};
 
 /// 換掉對外連線的測試接點,不在正式建置裡。
 #[cfg(feature = "test-support")]
