@@ -124,10 +124,10 @@ else:
     for needed in ("needs.version.outputs.channel", "needs.version.outputs.version", "github.run_id"):
         if needed not in group:
             problems.append(f"publish 的 concurrency 群組要依 {needed} 區分(正式版、beta、試跑不同群組):{group}")
-# 兩個 macOS target 在同一台 runner 建置(purrdr.host#437),打包與 artifact 仍各自分開,簽章維持獨立 job。
+# 每個 target 各自一個 job 平行建置(purrdr.host#490),簽章維持獨立 job。
 matrix = jobs["build"]["strategy"]["matrix"]["include"]
 mac = [entry for entry in matrix if str(entry.get("os", "")).startswith("macos")]
-targets = [entry.get(key) for entry in matrix for key in ("target", "extra_target") if entry.get(key)]
+targets = [entry.get("target") for entry in matrix]
 wanted = [
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
@@ -137,13 +137,17 @@ wanted = [
 ]
 if sorted(targets) != sorted(wanted):
     problems.append(f"建置矩陣要涵蓋五個 target,各一次:{targets}")
-if len(mac) != 1:
-    problems.append(f"兩個 macOS target 要在同一個 macOS job 建置:{mac}")
+if len(mac) != 2:
+    problems.append(f"兩個 macOS target 要各自一個 macOS job:{mac}")
+if any(set(entry) != {"os", "target"} for entry in matrix):
+    problems.append(f"建置矩陣的每一項只有 os 與 target:{matrix}")
+if "needs.build.result == 'success'" not in str(jobs["publish"].get("if", "")):
+    problems.append("任何一個 target 建置失敗都不能發行")
 steps = jobs["build"]["steps"]
 for step in steps:
-    if step.get("name") in ("安裝 Rust stable", "cargo build --release", "確認版本", "打包"):
-        if "matrix.extra_target" not in str(step.get("env", "")):
-            problems.append(f"「{step.get('name')}」要處理 extra_target")
+    if step.get("name") in ("安裝 Rust stable", "cargo build --release", "確認架構與版本", "打包"):
+        if step.get("env", {}).get("TARGET") != "${{ matrix.target }}":
+            problems.append(f"「{step.get('name')}」要用 matrix.target")
 uploads = [
     (step.get("if", ""), step["with"]["name"], step["with"]["path"])
     for step in steps
@@ -151,7 +155,6 @@ uploads = [
 ]
 expected_uploads = [
     ("", "host-service-${{ matrix.target }}", "dist/${{ matrix.target }}/*"),
-    ("matrix.extra_target", "host-service-${{ matrix.extra_target }}", "dist/${{ matrix.extra_target }}/*"),
 ]
 if uploads != expected_uploads:
     problems.append(f"每個 target 各自一個 artifact(名稱 host-service-<target>):{uploads}")

@@ -106,9 +106,9 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          # 兩個 macOS target 共用一台 runner(macOS 的 runner 貴又要排隊);打包與 artifact 仍各自分開。
           # 用 Intel 的標準 runner:arm64 的常排不到(#477)。它執行不了 arm64 執行檔,「確認架構與版本」那步另有做法。
-          - { os: macos-26-intel, target: aarch64-apple-darwin, extra_target: x86_64-apple-darwin }
+          - { os: macos-26-intel, target: aarch64-apple-darwin }
+          - { os: macos-26-intel, target: x86_64-apple-darwin }
           - { os: ubuntu-24.04, target: x86_64-unknown-linux-musl }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
           - { os: windows-2025, target: x86_64-pc-windows-msvc }
@@ -122,11 +122,9 @@ jobs:
 
       - name: 安裝 Rust stable
         env:
-          TARGETS: ${{ matrix.target }} ${{ matrix.extra_target }}
+          TARGET: ${{ matrix.target }}
         run: |
-          for target in $TARGETS; do
-            rustup toolchain install stable --profile minimal --target "$target"
-          done
+          rustup toolchain install stable --profile minimal --target "$TARGET"
           rustup default stable
 
       - name: 安裝 musl
@@ -143,53 +141,38 @@ jobs:
       - name: cargo build --release
         working-directory: host-service
         env:
-          TARGETS: ${{ matrix.target }} ${{ matrix.extra_target }}
-        run: |
-          set -euo pipefail
-          for target in $TARGETS; do
-            cargo build --release --locked -p purrdr-host-service --target "$target"
-          done
+          TARGET: ${{ matrix.target }}
+        run: cargo build --release --locked -p purrdr-host-service --target "$TARGET"
 
       - name: 確認架構與版本
         env:
           VERSION: ${{ needs.version.outputs.version }}
-          TARGETS: ${{ matrix.target }} ${{ matrix.extra_target }}
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
           extension=""; [ "$RUNNER_OS" = "Windows" ] && extension=".exe"
-          for target in $TARGETS; do
-            scripts/host-service-verify-binary.sh \
-              "host-service/target/$target/release/purrdr-host-service$extension" "$target" "$VERSION"
-          done
+          scripts/host-service-verify-binary.sh \
+            "host-service/target/$TARGET/release/purrdr-host-service$extension" "$TARGET" "$VERSION"
 
       - name: 打包
         working-directory: host-service
         env:
-          TARGETS: ${{ matrix.target }} ${{ matrix.extra_target }}
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          for target in $TARGETS; do
-            mkdir -p "../dist/$target"
-            release="target/$target/release"
-            if [ "$RUNNER_OS" = "Windows" ]; then
-              pwsh -NoProfile -Command "Compress-Archive -Path '$release/purrdr-host-service.exe','$release/purrdr-host-service-background.exe' -DestinationPath '../dist/$target/purrdr-host-service-$target.zip'"
-            else
-              tar -czf "../dist/$target/purrdr-host-service-$target.tar.gz" -C "$release" purrdr-host-service
-            fi
-          done
+          mkdir -p "../dist/$TARGET"
+          release="target/$TARGET/release"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            pwsh -NoProfile -Command "Compress-Archive -Path '$release/purrdr-host-service.exe','$release/purrdr-host-service-background.exe' -DestinationPath '../dist/$TARGET/purrdr-host-service-$TARGET.zip'"
+          else
+            tar -czf "../dist/$TARGET/purrdr-host-service-$TARGET.tar.gz" -C "$release" purrdr-host-service
+          fi
           ls -lR ../dist
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: host-service-${{ matrix.target }}
           path: dist/${{ matrix.target }}/*
-          if-no-files-found: error
-
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: matrix.extra_target
-        with:
-          name: host-service-${{ matrix.extra_target }}
-          path: dist/${{ matrix.extra_target }}/*
           if-no-files-found: error
 
   # macOS:Developer ID 簽章(hardened runtime),有 App Store Connect API key 時再公證，重新打包。
