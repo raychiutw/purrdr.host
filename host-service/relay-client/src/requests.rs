@@ -11,6 +11,7 @@ use purrdr_protocol::{
 use crate::capability::Capability;
 use crate::chats::ChatId;
 use crate::error::Error;
+use crate::grants::Grants;
 use crate::host::{Feed, Follow, Host, Outlet, Stream};
 
 /// 回答的上限;主機送出之後還會等 Agent 的結果。
@@ -80,6 +81,8 @@ pub struct ApprovalOption {
     pub remembered: bool,
     /// 選它可以再附一段文字。
     pub accepts_text: bool,
+    /// 沒有 `label` 時,選了會放寬什麼;看不懂時是空的,這時不要讓使用者直接選。
+    pub grants: Option<Grants>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,7 +261,7 @@ fn reason(outcome: AgentRequestOutcome) -> CloseReason {
     }
 }
 
-fn request(wire: WireRequest) -> AgentRequest {
+pub(crate) fn request(wire: WireRequest) -> AgentRequest {
     let content = match (wire.kind, wire.permission, wire.question) {
         (AgentRequestKind::Permission, Some(permission), _) => RequestContent::Approval(approval(permission)),
         (AgentRequestKind::Question, _, Some(question)) => RequestContent::Questions(questions(question)),
@@ -286,17 +289,22 @@ fn approval(wire: PermissionContent) -> Approval {
             working_directory: preview.working_directory,
         })
     });
-    let options = wire.options.into_iter().map(|option| ApprovalOption {
-        number: option.index,
-        label: option.label,
-        description: option.description,
-        effect: match option.semantic {
-            Some(PermissionOptionSemantic::Allow) => OptionEffect::Allow,
-            Some(PermissionOptionSemantic::Deny) => OptionEffect::Deny,
-            _ => OptionEffect::Other,
-        },
-        remembered: option.persistent == Some(true),
-        accepts_text: option.accepts_text == Some(true),
+    let options = wire.options.into_iter().map(|option| {
+        let grants = option.label.is_none().then(|| Grants::read(&option.suggestion_json)).flatten();
+        ApprovalOption {
+            number: option.index,
+            label: option.label,
+            description: option.description,
+            effect: match option.semantic {
+                Some(PermissionOptionSemantic::Allow) => OptionEffect::Allow,
+                Some(PermissionOptionSemantic::Deny) => OptionEffect::Deny,
+                _ if grants.is_some() => OptionEffect::Allow,
+                _ => OptionEffect::Other,
+            },
+            remembered: option.persistent == Some(true) || grants.is_some(),
+            accepts_text: option.accepts_text == Some(true),
+            grants,
+        }
     });
     Approval {
         tool: wire.tool_name,

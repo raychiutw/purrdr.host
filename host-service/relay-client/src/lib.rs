@@ -8,6 +8,7 @@ mod connection;
 mod connector;
 mod conversation;
 mod error;
+mod grants;
 mod handshake;
 mod host;
 mod message;
@@ -30,6 +31,7 @@ pub use chats::{Chat, ChatId, ChatStatus, ChatUpdates, LastMessage, TabId};
 pub use connection::Connection;
 pub use conversation::{Conversation, ConversationChange, ConversationId};
 pub use error::Error;
+pub use grants::{Grant, Grants, Lasts};
 pub use message::{FileAction, Message, Part, Role};
 pub use pairing::{Credentials, Pairing, Stage};
 pub use requests::{
