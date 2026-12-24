@@ -27,6 +27,7 @@ fn run_pair(state_directory: &Path) -> String {
 }
 
 fn run_pair_at(state_directory: &Path, address: &str) -> String {
+    crate::support::pair_first_device(state_directory);
     let arguments = ["pair", "--address", address, "--state-dir", &state_directory.to_string_lossy()].map(str::to_owned);
     management::run(&arguments, Platform::current(), &SocketEnvironment::default(), SystemTime::now()).unwrap()
 }
@@ -78,13 +79,14 @@ fn legacy_app_extract(link: &str) -> (String, String) {
 }
 
 #[test]
-fn without_relay_the_output_is_byte_for_byte_what_it_was() {
+fn without_relay_only_the_approval_hint_is_added_to_the_output() {
     let state = tempfile::tempdir().unwrap();
 
     let output = run_pair(state.path());
 
     let code = code_of(&link_of(&output));
-    assert_eq!(output, legacy_output(&code));
+    let hint = "Approve the new device on a paired device. To approve it from this terminal, run `purrdr pair --wait` instead.\n";
+    assert_eq!(output, legacy_output(&code) + hint);
     assert!(!output.contains("relay_key_hash") && !output.contains("host_fingerprint"));
 }
 

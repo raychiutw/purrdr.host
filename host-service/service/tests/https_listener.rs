@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use purrdr_host_service::device_store::ApprovalDecision;
 use purrdr_host_service::https::{HelloClock, HttpsOptions};
 use purrdr_host_service::rate_limit::{AttemptLimiterConfig, FailureBudgetConfig};
 use rustls::DigitallySignedStruct;
@@ -19,7 +20,7 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service_with_https, start_service_with_https_options};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -215,18 +216,56 @@ async fn a_client_pinning_the_fingerprint_completes_the_handshake_pairing_and_he
     assert_eq!(status, 200);
 }
 
+/// 對外監聽也開放揭露;綁定的是連結帶的位址與 app 釘選的指紋(ADR-0043)。
+#[tokio::test]
+async fn an_app_reveals_over_the_tls_listener_and_gets_its_own_code_approved() {
+    let started = start(true).await;
+    let listener = started.service.service.wait_for_https_listener().await[0];
+    let fingerprint = fingerprint(started.state.path());
+    let mut approver = crate::relay_pairing_flow::Approver::connect(&started.service).await;
+    let state = started.state.path().to_string_lossy().into_owned();
+    let output = purrdr_host_service::management::run(
+        &["pair", "--state-dir", &state].map(str::to_owned),
+        purrdr_host_service::herdr_socket::Platform::current(),
+        &purrdr_host_service::herdr_socket::SocketEnvironment::default(),
+        std::time::SystemTime::now(),
+    )
+    .unwrap();
+    let link = output.lines().find_map(|line| line.strip_prefix("  Link:         ")).unwrap();
+    let app = crate::support::https_app::HttpsApp::open(link, [0x99; 32]);
+    let (_, paired) = https_request(listener, &fingerprint, "POST", "/v1/pair", "", Some(app.request("iPhone"))).await;
+    let (reveal, code) = app.answer(&paired["approval"]).unwrap();
+    let authorization = format!("Authorization: Bearer {}\r\n", paired["device_token"].as_str().unwrap());
+
+    let (status, _) = https_request(listener, &fingerprint, "POST", "/v1/pair/reveal", &authorization, Some(reveal)).await;
+
+    assert_eq!(status, 200);
+    let approval_id = approver.opened().await;
+    assert_eq!(approver.answer(&approval_id, true, Some(&code)).await["outcome"], "approved");
+}
+
 #[tokio::test]
 async fn pairing_through_the_tls_listener_is_https_even_with_the_real_bridge_token() {
     let started = start(true).await;
     let address = started.service.service.wait_for_https_listener().await[0];
     let fingerprint = fingerprint(started.state.path());
     let bridge_token = std::fs::read_to_string(started.state.path().join("bridge-token")).unwrap();
-    let pairing = json!({"pairing_code": started.service.pairing_code(false), "device_name": "iPhone"});
+    let code = started.service.pairing_code(false);
+    let app = crate::support::https_app::HttpsApp::at("https://203.0.113.5:47821", Some(&fingerprint), &code, [0x99; 32]);
 
     let bridge_header = format!("X-Purrdr-Bridge: {}\r\n", bridge_token.trim());
-    let (_, paired) = https_request(address, &fingerprint, "POST", "/v1/pair", &bridge_header, Some(pairing)).await;
-
+    let (_, paired) = https_request(address, &fingerprint, "POST", "/v1/pair", &bridge_header, Some(app.request("iPhone"))).await;
     let device_token = paired["device_token"].as_str().unwrap();
+    let (reveal, verification_code) = app.answer(&paired["approval"]).unwrap();
+    let headers = format!("Authorization: Bearer {device_token}\r\n{bridge_header}");
+    https_request(address, &fingerprint, "POST", "/v1/pair/reveal", &headers, Some(reveal)).await;
+    let approval = ApprovalDecision::Approve { verification_code };
+    let approved = started
+        .service
+        .store()
+        .answer_approval(paired["device_id"].as_str().unwrap(), &approval, SystemTime::now());
+    assert!(approved.is_ok(), "{approved:?}");
+
     let mut client = websocket(address, &fingerprint, device_token, None).await;
     client.request(json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
     let list = client.request(json!({"type": "devices.list", "request_id": "l"})).await;
@@ -584,6 +623,30 @@ async fn wrong_pairing_codes_spread_over_source_ips_share_one_budget() {
     let (third, _) = https_request(addresses[0], &fingerprint, "POST", "/v1/pair", "", wrong_code()).await;
 
     assert_eq!([first, second, third], [401, 401, 429], "每個來源都還沒被限速,但合計的錯誤額度用完了");
+}
+
+#[tokio::test]
+async fn an_app_that_must_be_updated_is_refused_without_using_up_the_wrong_code_budget() {
+    let started = start_with_options(HttpsOptions {
+        pairing_failure_budget: FailureBudgetConfig {
+            max_failures: 1,
+            window: Duration::from_secs(600),
+        },
+        ..loopback_options()
+    })
+    .await;
+    let address = started.service.service.wait_for_https_listener().await[0];
+    let fingerprint = fingerprint(started.state.path());
+    let mut request = json!({"pairing_code": started.service.pairing_code(false), "device_name": "舊 app"});
+
+    for _ in 0..2 {
+        let (status, _) = https_request(address, &fingerprint, "POST", "/v1/pair", "", Some(request.clone())).await;
+        assert_eq!(status, 426);
+    }
+    request["device_approval"] = json!(true);
+    let (status, _) = https_request(address, &fingerprint, "POST", "/v1/pair", "", Some(request)).await;
+
+    assert_eq!(status, 200, "配對碼還能用");
 }
 
 #[tokio::test]

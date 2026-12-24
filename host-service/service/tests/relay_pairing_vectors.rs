@@ -189,6 +189,7 @@ fn messages() -> Value {
         pairing_code: CODE.to_owned(),
         device_name: "Ray 的 iPhone".to_owned(),
         device_approval: true,
+        commitment: None,
     };
     let requests = json!([
         request_case(

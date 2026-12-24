@@ -1,0 +1,21 @@
+# 中繼 client 與共用套件
+
+改 `host-service/` 底下的共用套件、中繼 client 與它的小工具之前要知道的規則。設計與取捨見 `docs/adr/0029-relay-resume-and-replay.md`、`0030-relay-only-pairing.md`、`0032-relay-room-keys-without-backend.md` 與 `0043-pairing-code-computed-on-both-sides.md`。
+
+主機服務與 client 共用的部分拆成獨立套件,依賴方向固定是 `relay-cli` → `relay-client` → `relay-wire` 與 `protocol`:
+
+- `host-service/protocol`(`purrdr-protocol`):協定型別,由 codegen 產生、只依賴 serde。主機服務以 `crate::protocol` 重新匯出;主機自己的邏輯不放進來。
+- `host-service/relay-wire`(`purrdr-relay-wire`):中繼的線格式與純規則(框、協商、配對連結與配對訊息、接回、關閉碼),沒有 I/O。兩端都要一致的東西放這裡,不各寫一份。
+- `host-service/relay-client`(`purrdr-relay-client`):中繼 client(GLOSSARY)。不依賴 `service`,也不進主機服務的發行檔;`test-support` feature 只給測試換掉連線。
+- `host-service/relay-cli`(`purrdr-relay-cli`):中繼 client 的命令列小工具,薄外殼。
+
+中繼 client 的整合測試在 `service/tests/relay_client.rs`(行程內真的主機服務加假中繼);`service/tests/support/relay_app.rs` 是獨立的參考實作,不得改成呼叫 client。規則:
+
+- 斷線由 client 自己處理(`relay-client/src/resume.rs`,規則同 ADR-0029):接得回就補送;接不回就開新的 session,重送讀取、不重送已送出的寫入。斷線後重連遇 409 可能是自己的舊連線還占著名額,有限次重試後才說裝置已滿;第一次連線遇 409 立刻說明。
+- 失敗原因是 `relay-client/src/error.rs` 的 `Error`,每一種要有依據:中繼的 401 不說明原因,只能說「可能」;401、409 以外的 HTTP 拒絕是 `RelayBusy`,不是連不到中繼;會改變主機的請求結果不明時用 `OutcomeUnknown`。
+- 主機在等核准的連線上不會自己 ping,所以由 client 每 15 秒 ping,45 秒沒收到主機任何東西就結束配對。
+- hello 帶 `accepts_herdr_state`(沒有 herdr 的主機也連得上、撤銷得掉),不帶 `app_version`(那是 iOS app 的版本)。
+- 小工具不論怎麼結束都從主機移除自己(`device.revoke_self`,有期限;連線已經放棄時另開一條):送出撤銷之後被中繼或主機拒絕就是已移除,只有確認不了時才請使用者手動移除。Unix 的 SIGTERM 與 SIGHUP、Windows 的關閉視窗與關機也會移除,但 Windows 只給幾秒,時間不夠就會留在主機的清單上。
+- 小工具從隱藏讀取到結束都不回顯,結束時丟掉還沒讀的輸入,貼上的多行才不會流進 shell。
+
+經中繼配對的裝置在憑證送出之前離開(取消、斷線、中繼斷線)時,即使剛被核准也會被主機撤銷,稽核記 `revoked`、`by: undelivered`(`service/src/relay/pairing_service.rs`)。主機服務重新啟動時,上次留下還沒核准的立刻收回;已核准的分不出憑證送出了沒有,從啟動起給 10 分鐘,期間連上過就留著,到期才撤銷(`ApprovalHub::withdraw_interrupted`)。「送出」是交給中繼連線;app 沒有回覆確認,之後才遺失的主機不會知道。

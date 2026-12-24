@@ -161,7 +161,7 @@ fn describe_status(report: Option<&StatusReport>) -> String {
 fn describe_rotate(outcome: &SetOutcome) -> String {
     format!(
         "TLS key rotated.\n  TLS fingerprint: {}\n\
-         The running host service switches to the new key within a few seconds. Devices that use this HTTPS address must pair again: run `purrdr pair`.",
+         The running host service switches to the new key within a few seconds. Devices that use this HTTPS address must pair again: run `purrdr pair --wait`.",
         outcome.fingerprint
     )
 }

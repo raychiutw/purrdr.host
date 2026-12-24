@@ -1,4 +1,4 @@
-//! app 協定的中繼配對金鑰訊息:`relay.status`、`relay.install`、`relay.remove`(後兩者是寫入類，唯讀裝置在通用的檢查就被拒)。
+//! app 協定的中繼配對金鑰訊息:`relay.status`、`relay.access`、`relay.install`、`relay.remove`(後三者是寫入類，唯讀裝置在通用的檢查就被拒)。
 
 use std::time::SystemTime;
 

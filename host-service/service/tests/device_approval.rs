@@ -3,7 +3,7 @@
 //! 三個 seam:
 //! 1. `DeviceStore` 的公開介面——授權邏輯(待核准權杖不能用、只能查狀態、拒絕與作廢立即失效、驗證碼比對),
 //!    時間由呼叫端注入，不必真的等 10 分鐘。
-//! 2. HTTP:`POST /v1/pair`(帶 `device_approval`)、`GET /v1/pair/status`,以及待核准權杖打其他入口一律被拒。
+//! 2. HTTP:`POST /v1/pair`(帶 `device_approval`)、`GET /v1/pair/status`、`POST /v1/revoke`(作廢自己),以及待核准權杖連 WebSocket 被拒。
 //! 3. WebSocket:已核准且非唯讀的裝置訂閱與回答 `device_approval.*`,唯讀裝置不行;稽核紀錄。
 
 use crate::support;
@@ -11,7 +11,7 @@ use crate::support;
 use std::time::{Duration, SystemTime};
 
 use purrdr_host_service::device_store::{
-    APPROVAL_LIFETIME, AnswerFailure, Approval, ApprovalDecision, DeviceStore, MAX_FAILED_APPROVAL_CODE_ATTEMPTS, TokenRejection,
+    APPROVAL_LIFETIME, AnswerFailure, Approval, ApprovalDecision, DeviceStore, MAX_FAILED_APPROVAL_CODE_ATTEMPTS, PairingFailure, TokenRejection,
 };
 use serde_json::{Value, json};
 use support::{FakeHerdr, TestClient, TestHostService, http_request, recorded, start_service};
@@ -38,23 +38,18 @@ fn redeem(store: &DeviceStore, name: &str, read_only: bool, now: SystemTime) -> 
     store.redeem_pairing_code_for_approval(&code, name, now, None).unwrap()
 }
 
-// ---- seam 1:DeviceStore ----
-
-#[test]
-fn first_device_on_a_host_is_approved_directly() {
-    let (_directory, store) = empty_store();
-
-    let first = redeem(&store, "第一支手機", false, SystemTime::now());
-
-    assert_eq!(first.device.approval, Approval::Approved);
-    assert!(store.authenticate(&first.device_token).is_ok());
+/// 主機上已核准的第一支手機。
+fn first_device(store: &DeviceStore, now: SystemTime) -> purrdr_host_service::device_store::IssuedDevice {
+    store.issue_device("第一支手機", false, now).unwrap()
 }
+
+// ---- seam 1:DeviceStore ----
 
 #[test]
 fn second_device_is_pending_and_its_token_cannot_authenticate() {
     let (_directory, store) = empty_store();
     let now = SystemTime::now();
-    redeem(&store, "第一支手機", false, now);
+    first_device(&store, now);
 
     let second = redeem(&store, "第二支手機", false, now);
 
@@ -69,7 +64,7 @@ fn second_device_is_pending_and_its_token_cannot_authenticate() {
 fn pending_token_can_still_query_its_own_status() {
     let (_directory, store) = empty_store();
     let now = SystemTime::now();
-    redeem(&store, "第一支手機", false, now);
+    first_device(&store, now);
     let second = redeem(&store, "第二支手機", false, now);
 
     let status = store.approval_status(&second.device_token, now).unwrap();
@@ -82,7 +77,7 @@ fn pending_token_can_still_query_its_own_status() {
 fn approving_with_the_matching_code_makes_the_token_usable() {
     let (_directory, store) = empty_store();
     let now = SystemTime::now();
-    redeem(&store, "第一支手機", false, now);
+    first_device(&store, now);
     let second = redeem(&store, "第二支手機", false, now);
     let code = second.device.verification_code.clone().unwrap();
 
@@ -101,7 +96,7 @@ fn approving_with_the_matching_code_makes_the_token_usable() {
 fn approving_with_a_wrong_code_does_not_approve() {
     let (_directory, store) = empty_store();
     let now = SystemTime::now();
-    redeem(&store, "第一支手機", false, now);
+    first_device(&store, now);
     let second = redeem(&store, "第二支手機", false, now);
     let real = second.device.verification_code.clone().unwrap();
     let wrong = if real == "000000" { "000001" } else { "000000" };
@@ -116,7 +111,7 @@ fn approving_with_a_wrong_code_does_not_approve() {
 fn wrong_codes_void_the_approval_after_the_attempt_limit_even_if_the_real_code_follows() {
     let (_directory, store) = empty_store();
     let now = SystemTime::now();
-    redeem(&store, "第一支手機", false, now);
+    first_device(&store, now);
     let second = redeem(&store, "第二支手機", false, now);
     let real = second.device.verification_code.clone().unwrap();
     let wrong = if real == "000000" { "000001" } else { "000000" };
@@ -144,7 +139,7 @@ fn wrong_codes_void_the_approval_after_the_attempt_limit_even_if_the_real_code_f
 fn a_few_wrong_codes_below_the_limit_still_allow_the_real_code() {
     let (_directory, store) = empty_store();
     let now = SystemTime::now();
-    redeem(&store, "第一支手機", false, now);
+    first_device(&store, now);
     let second = redeem(&store, "第二支手機", false, now);
     let real = second.device.verification_code.clone().unwrap();
     let wrong = if real == "000000" { "000001" } else { "000000" };
@@ -161,7 +156,7 @@ fn a_few_wrong_codes_below_the_limit_still_allow_the_real_code() {
 fn denying_invalidates_the_token_immediately_but_status_still_says_denied() {
     let (_directory, store) = empty_store();
     let now = SystemTime::now();
-    redeem(&store, "第一支手機", false, now);
+    first_device(&store, now);
     let second = redeem(&store, "第二支手機", false, now);
 
     store.answer_approval(&second.device.device_id, &ApprovalDecision::Deny, now).unwrap();
@@ -180,7 +175,7 @@ fn denying_invalidates_the_token_immediately_but_status_still_says_denied() {
 fn revoking_a_pending_device_counts_as_denying_it() {
     let (_directory, store) = empty_store();
     let now = SystemTime::now();
-    redeem(&store, "第一支手機", false, now);
+    first_device(&store, now);
     let second = redeem(&store, "第二支手機", false, now);
 
     let revoked = store.revoke(&second.device.device_id, now).unwrap();
@@ -202,7 +197,7 @@ fn revoking_a_pending_device_counts_as_denying_it() {
 fn pending_expires_after_ten_minutes() {
     let (_directory, store) = empty_store();
     let now = SystemTime::now();
-    redeem(&store, "第一支手機", false, now);
+    first_device(&store, now);
     let second = redeem(&store, "第二支手機", false, now);
     let code = second.device.verification_code.clone().unwrap();
     assert_eq!(APPROVAL_LIFETIME, 10 * MINUTE);
@@ -230,7 +225,7 @@ fn pending_expires_after_ten_minutes() {
 fn a_pending_expired_long_after_its_deadline_still_reads_as_expired_right_after_the_sweep() {
     let (_directory, store) = empty_store();
     let now = SystemTime::now();
-    redeem(&store, "第一支手機", false, now);
+    first_device(&store, now);
     let second = redeem(&store, "第二支手機", false, now);
 
     // 主機睡過頭(超過紀錄保留的 24 小時)才掃到:作廢與清除不能在同一次,否則等結果的一方查不到而當成拒絕。
@@ -243,7 +238,7 @@ fn a_pending_expired_long_after_its_deadline_still_reads_as_expired_right_after_
 fn expire_pending_reports_each_expired_device_once() {
     let (_directory, store) = empty_store();
     let now = SystemTime::now();
-    redeem(&store, "第一支手機", false, now);
+    first_device(&store, now);
     let second = redeem(&store, "第二支手機", false, now);
 
     assert!(store.expire_pending(now + 5 * MINUTE).unwrap().is_empty());
@@ -258,7 +253,7 @@ fn expire_pending_reports_each_expired_device_once() {
 fn legacy_redeem_without_approval_support_is_approved_even_when_other_devices_exist() {
     let (_directory, store) = empty_store();
     let now = SystemTime::now();
-    redeem(&store, "第一支手機", false, now);
+    first_device(&store, now);
     let code = store.create_pairing_code(false, now).unwrap().code;
 
     let legacy = store.redeem_pairing_code(&code, "舊版 app", now).unwrap();
@@ -271,7 +266,7 @@ fn legacy_redeem_without_approval_support_is_approved_even_when_other_devices_ex
 fn only_approved_non_read_only_unrevoked_devices_can_approve() {
     let (_directory, store) = empty_store();
     let now = SystemTime::now();
-    let first = redeem(&store, "第一支手機", false, now);
+    let first = first_device(&store, now);
     let pending = redeem(&store, "待核准", false, now);
     let read_only_code = store.create_pairing_code(true, now).unwrap().code;
     let read_only = store.redeem_pairing_code(&read_only_code, "唯讀", now).unwrap();
@@ -289,15 +284,16 @@ fn only_approved_non_read_only_unrevoked_devices_can_approve() {
 }
 
 #[test]
-fn host_without_any_approved_device_approves_directly_again_after_everything_is_revoked() {
+fn nobody_is_approved_automatically_after_everything_is_revoked() {
     let (_directory, store) = empty_store();
     let now = SystemTime::now();
-    let first = redeem(&store, "第一支手機", false, now);
+    let first = first_device(&store, now);
     store.revoke(&first.device.device_id, now).unwrap();
 
-    let next = redeem(&store, "新手機", false, now);
+    let code = store.create_pairing_code(false, now).unwrap().code;
+    let next = store.redeem_pairing_code_for_approval(&code, "新手機", now, None);
 
-    assert_eq!(next.device.approval, Approval::Approved);
+    assert!(matches!(next, Err(PairingFailure::NoApprovedDevice)), "{next:?}");
 }
 
 // ---- seam 2:HTTP ----
@@ -342,7 +338,7 @@ async fn pairing_with_approval_support_gets_a_pending_token_when_a_device_alread
 }
 
 #[tokio::test]
-async fn pending_token_is_rejected_everywhere_except_status() {
+async fn pending_token_cannot_open_a_websocket() {
     let (_herdr, service) = service().await;
     let (_, body) = pair_with_approval(&service, "新手機").await;
     let token = body["device_token"].as_str().unwrap();
@@ -352,10 +348,6 @@ async fn pending_token_is_rejected_everywhere_except_status() {
     let reply = client.request(json!({"type": "hello", "request_id": "r1", "protocol_version": 1})).await;
     assert_eq!(reply["code"], "device_pending_approval");
     assert_eq!(client.closed().await, Some((4401, "device_pending_approval".to_owned())));
-    // 不能自己撤銷(待核准的權杖什麼都不能做，只能查狀態)。
-    let (revoke_status, revoke_body) = http_request(&service, "POST", "/v1/revoke", Some(token), None).await;
-    assert_eq!(revoke_status, 401);
-    assert_eq!(revoke_body["code"], "device_pending_approval");
     // 仍然是待核准，沒被上面的請求改變。
     assert_eq!(status(&service, token).await.1["status"], "pending");
 }
@@ -370,23 +362,6 @@ async fn status_rejects_a_missing_or_unknown_token() {
     assert_eq!(missing, 401);
     assert_eq!(unknown, 401);
     assert_eq!(body["code"], "device_token_invalid");
-}
-
-#[tokio::test]
-async fn first_device_with_approval_support_is_approved_directly() {
-    let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
-    let service = start_service(herdr.socket.clone()).await;
-    // start_service 預先配好一支裝置;撤銷它，主機上就沒有已核准裝置。
-    let existing = service.store().authenticate(&service.device_token).unwrap();
-    service.store().revoke(&existing.device_id, SystemTime::now()).unwrap();
-
-    let (http_status, body) = pair_with_approval(&service, "第一支手機").await;
-
-    assert_eq!(http_status, 200, "{body}");
-    assert_eq!(body["approval"]["status"], "approved");
-    let mut client = TestClient::connect_with_token(&service, body["device_token"].as_str()).await;
-    let welcome = client.request(json!({"type": "hello", "request_id": "r1", "protocol_version": 1})).await;
-    assert_eq!(welcome["type"], "welcome");
 }
 
 #[tokio::test]
@@ -710,24 +685,6 @@ async fn audit_log_records_pending_approved_denied_and_expired_with_who_decided(
     assert!(!log.contains("verification_code"), "稽核不記驗證碼");
 }
 
-#[tokio::test]
-async fn legacy_pairing_is_audited_so_the_skipped_approval_is_visible() {
-    let (_herdr, service) = service().await;
-    let code = service.pairing_code(false);
-
-    http_request(
-        &service,
-        "POST",
-        "/v1/pair",
-        None,
-        Some(json!({"pairing_code": code, "device_name": "舊版 app"})),
-    )
-    .await;
-
-    // 這台主機已有核准裝置，舊流程只發唯讀權杖，稽核記 legacy_app_readonly。
-    assert!(service.audit_log().contains("legacy_app_readonly"));
-}
-
 // ---- 推播:核准裝置不在線時 ----
 
 mod push {
@@ -736,9 +693,12 @@ mod push {
 
     use purrdr_host_service::device_approval::ApprovalPush;
     use purrdr_host_service::update_push::PushTransport;
+    use purrdr_relay_wire::https_pairing::AddressBinding;
+    use purrdr_relay_wire::pairing_code::Nonce;
     use serde_json::Value;
 
     use super::*;
+    use support::https_app::HttpsApp;
     use support::start_service_with_approval_push;
 
     const KEY: &str = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -815,8 +775,37 @@ mod push {
         );
     }
 
+    /// 揭露寫進裝置檔、還沒通知核准者時主機服務就停了:重送揭露時補上,只推播一次。
     #[tokio::test]
-    async fn no_push_when_the_device_goes_straight_through_as_the_first_one() {
+    async fn a_reveal_nobody_was_told_about_is_announced_once_when_it_is_sent_again() {
+        let home = tempfile::tempdir().unwrap();
+        let (_herdr, service, pushes) = start(home.path()).await;
+        let approver = service.store().authenticate(&service.device_token).unwrap();
+        write_push_pairing(home.path(), "phone");
+        service.store().set_push_device(&approver.device_id, Some("phone")).unwrap();
+        let store = service.store();
+        let address = "https://studio.example.ts.net";
+        purrdr_host_service::https::set_public_ca(&service.state_path, address).unwrap();
+        let app = HttpsApp::at(address, None, &service.pairing_code(false), [0x99; 32]);
+        let (_, paired) = http_request(&service, "POST", "/v1/pair", None, Some(app.request("新手機"))).await;
+        let token = paired["device_token"].as_str().unwrap();
+        let (reveal, _) = app.answer(&paired["approval"]).unwrap();
+        let nonce = Nonce::from_hex(reveal["device_nonce"].as_str().unwrap()).unwrap();
+        let binding = AddressBinding::new(address, None).unwrap();
+        store.reveal_over_https(token, Some(&nonce), &[binding], SystemTime::now()).unwrap();
+        assert!(pushes.0.lock().unwrap().is_empty());
+
+        for _ in 0..2 {
+            let (status, _) = http_request(&service, "POST", "/v1/pair/reveal", Some(token), Some(reveal.clone())).await;
+            assert_eq!(status, 200);
+            assert_eq!(pushes.0.lock().unwrap().len(), 1);
+        }
+        let device_id = paired["device_id"].as_str().unwrap();
+        assert!(!store.claim_announcement(device_id).unwrap(), "記在裝置檔,主機服務重新啟動也不重複");
+    }
+
+    #[tokio::test]
+    async fn no_push_when_nobody_can_approve() {
         let home = tempfile::tempdir().unwrap();
         let (_herdr, service, pushes) = start(home.path()).await;
         let existing = service.store().authenticate(&service.device_token).unwrap();
@@ -824,8 +813,9 @@ mod push {
         service.store().set_push_device(&existing.device_id, Some("phone")).unwrap();
         service.store().revoke(&existing.device_id, SystemTime::now()).unwrap();
 
-        pair_with_approval(&service, "第一支").await;
+        let (status, _) = pair_with_approval(&service, "第一支").await;
 
+        assert_eq!(status, 401);
         assert!(pushes.0.lock().unwrap().is_empty());
     }
 }

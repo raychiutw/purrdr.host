@@ -401,15 +401,22 @@ async fn an_approved_device_reads_its_relay_info_and_the_room_accepts_the_new_ke
 }
 
 #[tokio::test]
-async fn a_read_only_device_can_read_its_own_relay_info() {
+async fn a_read_only_device_cannot_get_a_relay_key_over_https_or_ssh() {
     let (service, relay, _herdr, _directory) = with_relay().await;
     let read_only = service.pair_device("唯讀的 iPhone", true);
     let (mut peer, connection) = connected_with_relay_installed(&service, &relay, &read_only.device_token).await;
+    let hashes_before = device_hashes_in_latest_list(&connection);
+    let mut bridge = support::TestClient::connect_through_bridge(&service, Some(&read_only.device_token)).await;
+    bridge.request(json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
 
-    let access = ask(&mut peer, json!({"type": "relay.access", "request_id": "a1"})).await;
+    let request = json!({"type": "relay.access", "request_id": "a1"});
+    let answers = [ask(&mut peer, request.clone()).await, bridge.request(request).await];
 
-    let app_key = access["app_key"].as_str().expect("唯讀裝置也拿得到自己的金鑰").to_owned();
-    assert!(device_hashes_in_latest_list(&connection).contains(&key_hash_of(&app_key)));
+    for refused in answers {
+        assert_eq!((&refused["type"], &refused["code"]), (&json!("error"), &json!("read_only_device")), "{refused}");
+    }
+    assert_eq!(device_hashes_in_latest_list(&connection), hashes_before, "不換金鑰、不推清單");
+    assert!(!service.stored_files().contains("app_key_sha256"));
 }
 
 #[tokio::test]

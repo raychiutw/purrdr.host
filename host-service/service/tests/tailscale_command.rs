@@ -421,6 +421,7 @@ fn the_pairing_qr_carries_the_address_after_set() {
     let host = TestHost::new(InstallPlatform::current());
     let mut setup = setup_for(&host);
     setup.set(&agreed(None), never_asked).unwrap();
+    crate::support::pair_first_device(&host.service_directory());
     let arguments = vec![
         "pair".to_owned(),
         "--state-dir".to_owned(),

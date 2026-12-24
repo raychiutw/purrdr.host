@@ -127,7 +127,8 @@ pub(crate) struct GuardedStream<S> {
     inner: S,
     deadline: HelloDeadline,
     hello: HelloProof,
-    listener_stopped: Pin<Box<dyn Future<Output = ()> + Send>>,
+    /// 監聽停止時完成;`None` 是已經停止(完成的 future 不能再 poll)。
+    listener_running: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
     _slot: ConnectionSlot,
 }
 
@@ -138,14 +139,15 @@ impl<S> GuardedStream<S> {
             deadline: HelloDeadline::Waiting(hello_deadline),
             hello,
             // 監聽那端只會 drop 發送端,`changed` 隨之回錯誤。
-            listener_stopped: Box::pin(async move { while stop.changed().await.is_ok() {} }),
+            listener_running: Some(Box::pin(async move { while stop.changed().await.is_ok() {} })),
             _slot: slot,
         }
     }
 
     /// 這條連線該關了就回錯誤(同時註冊喚醒,閒置的連線也會被叫醒)。
     fn refusal(&mut self, context: &mut Context<'_>) -> Option<io::Error> {
-        if self.listener_stopped.as_mut().poll(context).is_ready() {
+        if self.listener_running.as_mut().is_none_or(|running| running.as_mut().poll(context).is_ready()) {
+            self.listener_running = None;
             return Some(io::Error::new(io::ErrorKind::ConnectionAborted, "the TLS listener stopped"));
         }
         if self.hello.is_marked() {
@@ -186,5 +188,30 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for GuardedStream<S> {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.inner).poll_shutdown(context)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::Semaphore;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_stopped_listener_keeps_refusing_reads_and_writes() {
+        let (stopper, stop) = watch::channel(());
+        let slot = ConnectionSlot {
+            _global: Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
+            _source: SourceConnections::new(1).try_acquire(IpAddr::from([203, 0, 113, 5])).unwrap(),
+        };
+        let (_other_end, inner) = tokio::io::duplex(64);
+        let mut stream = GuardedStream::new(inner, slot, Box::pin(std::future::pending()), HelloProof::default(), stop);
+        drop(stopper);
+
+        for _ in 0..2 {
+            assert_eq!(stream.read_u8().await.unwrap_err().kind(), io::ErrorKind::ConnectionAborted);
+            assert_eq!(stream.write_u8(1).await.unwrap_err().kind(), io::ErrorKind::ConnectionAborted);
+        }
     }
 }

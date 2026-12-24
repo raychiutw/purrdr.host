@@ -315,7 +315,7 @@ pub enum ClientMessage {
 impl ClientMessage {
     /// 寫入類訊息(schema 的 `x-write`);唯讀裝置送出時被拒絕。
     pub fn is_write(&self) -> bool {
-        matches!(self, ClientMessage::PaneSendKeys(_) | ClientMessage::AgentControlsSwitch(_) | ClientMessage::AgentStop(_) | ClientMessage::PaneSendText(_) | ClientMessage::AgentPrompt(_) | ClientMessage::PaneTerminalInput(_) | ClientMessage::PaneTerminalResize(_) | ClientMessage::PaneTerminalScroll(_) | ClientMessage::ShellOpen(_) | ClientMessage::ShellAttach(_) | ClientMessage::ShellDetach(_) | ClientMessage::ShellInput(_) | ClientMessage::ShellResize(_) | ClientMessage::ShellClose(_) | ClientMessage::FilesDelete(_) | ClientMessage::FilesRename(_) | ClientMessage::FilesMkdir(_) | ClientMessage::FilesMove(_) | ClientMessage::FilesCopy(_) | ClientMessage::FilesTextWrite(_) | ClientMessage::PushInstall(_) | ClientMessage::PushRemove(_) | ClientMessage::RelayInstall(_) | ClientMessage::RelayRemove(_) | ClientMessage::PushUpdateMuted(_) | ClientMessage::PushTest(_) | ClientMessage::ClaudeUsageInstall(_) | ClientMessage::ClaudeUsageRemove(_) | ClientMessage::AntigravityUsageInstall(_) | ClientMessage::AntigravityUsageRemove(_) | ClientMessage::ClaudeHooksInstall(_) | ClientMessage::ClaudeHooksRemove(_) | ClientMessage::AntigravityHooksInstall(_) | ClientMessage::AntigravityHooksRemove(_) | ClientMessage::YouShouldKnowAddKnown(_) | ClientMessage::YouShouldKnowRemoveKnown(_) | ClientMessage::YouShouldKnowKnewIt(_) | ClientMessage::YouShouldKnowDismiss(_) | ClientMessage::YouShouldKnowLearnMore(_) | ClientMessage::YouShouldKnowRestore(_) | ClientMessage::AgentIntegrationInstall(_) | ClientMessage::AgentIntegrationRestore(_) | ClientMessage::AgentActivationEnable(_) | ClientMessage::AgentActivationDisable(_) | ClientMessage::AgentActivationRegister(_) | ClientMessage::CodexPaneTitleInstall(_) | ClientMessage::CodexPaneTitleRestore(_) | ClientMessage::ThemeReferenceInstall(_) | ClientMessage::ThemeReferenceRemove(_) | ClientMessage::CodexLauncherInstall(_) | ClientMessage::CodexLauncherRemove(_) | ClientMessage::AuthorizedKeyRestore(_) | ClientMessage::PermissionAnswer(_) | ClientMessage::QuestionAnswer(_) | ClientMessage::WorkspaceCreate(_) | ClientMessage::WorkspaceRename(_) | ClientMessage::TabRename(_) | ClientMessage::TabCreate(_) | ClientMessage::TabClose(_) | ClientMessage::WorkspaceClose(_) | ClientMessage::WorktreeCreate(_) | ClientMessage::AgentStart(_) | ClientMessage::FileUploadStart(_) | ClientMessage::FileUploadChunk(_) | ClientMessage::FolderUploadStart(_) | ClientMessage::FolderUploadChunk(_) | ClientMessage::DevicesRevoke(_) | ClientMessage::DeviceApprovalAnswer(_) | ClientMessage::HostServiceUpdate(_) | ClientMessage::HostServiceSetAutoUpdate(_) | ClientMessage::HostServiceSetChannel(_) | ClientMessage::QueueAdd(_) | ClientMessage::QueueRemove(_) | ClientMessage::QueueReorder(_) | ClientMessage::HerdrSetup(_))
+        matches!(self, ClientMessage::PaneSendKeys(_) | ClientMessage::AgentControlsSwitch(_) | ClientMessage::AgentStop(_) | ClientMessage::PaneSendText(_) | ClientMessage::AgentPrompt(_) | ClientMessage::PaneTerminalInput(_) | ClientMessage::PaneTerminalResize(_) | ClientMessage::PaneTerminalScroll(_) | ClientMessage::ShellOpen(_) | ClientMessage::ShellAttach(_) | ClientMessage::ShellDetach(_) | ClientMessage::ShellInput(_) | ClientMessage::ShellResize(_) | ClientMessage::ShellClose(_) | ClientMessage::FilesDelete(_) | ClientMessage::FilesRename(_) | ClientMessage::FilesMkdir(_) | ClientMessage::FilesMove(_) | ClientMessage::FilesCopy(_) | ClientMessage::FilesTextWrite(_) | ClientMessage::PushInstall(_) | ClientMessage::PushRemove(_) | ClientMessage::RelayInstall(_) | ClientMessage::RelayRemove(_) | ClientMessage::RelayAccess(_) | ClientMessage::PushUpdateMuted(_) | ClientMessage::PushTest(_) | ClientMessage::ClaudeUsageInstall(_) | ClientMessage::ClaudeUsageRemove(_) | ClientMessage::AntigravityUsageInstall(_) | ClientMessage::AntigravityUsageRemove(_) | ClientMessage::ClaudeHooksInstall(_) | ClientMessage::ClaudeHooksRemove(_) | ClientMessage::AntigravityHooksInstall(_) | ClientMessage::AntigravityHooksRemove(_) | ClientMessage::YouShouldKnowAddKnown(_) | ClientMessage::YouShouldKnowRemoveKnown(_) | ClientMessage::YouShouldKnowKnewIt(_) | ClientMessage::YouShouldKnowDismiss(_) | ClientMessage::YouShouldKnowLearnMore(_) | ClientMessage::YouShouldKnowRestore(_) | ClientMessage::AgentIntegrationInstall(_) | ClientMessage::AgentIntegrationRestore(_) | ClientMessage::AgentActivationEnable(_) | ClientMessage::AgentActivationDisable(_) | ClientMessage::AgentActivationRegister(_) | ClientMessage::CodexPaneTitleInstall(_) | ClientMessage::CodexPaneTitleRestore(_) | ClientMessage::ThemeReferenceInstall(_) | ClientMessage::ThemeReferenceRemove(_) | ClientMessage::CodexLauncherInstall(_) | ClientMessage::CodexLauncherRemove(_) | ClientMessage::AuthorizedKeyRestore(_) | ClientMessage::PermissionAnswer(_) | ClientMessage::QuestionAnswer(_) | ClientMessage::WorkspaceCreate(_) | ClientMessage::WorkspaceRename(_) | ClientMessage::TabRename(_) | ClientMessage::TabCreate(_) | ClientMessage::TabClose(_) | ClientMessage::WorkspaceClose(_) | ClientMessage::WorktreeCreate(_) | ClientMessage::AgentStart(_) | ClientMessage::FileUploadStart(_) | ClientMessage::FileUploadChunk(_) | ClientMessage::FolderUploadStart(_) | ClientMessage::FolderUploadChunk(_) | ClientMessage::DevicesRevoke(_) | ClientMessage::DeviceApprovalAnswer(_) | ClientMessage::HostServiceUpdate(_) | ClientMessage::HostServiceSetAutoUpdate(_) | ClientMessage::HostServiceSetChannel(_) | ClientMessage::QueueAdd(_) | ClientMessage::QueueRemove(_) | ClientMessage::QueueReorder(_) | ClientMessage::HerdrSetup(_))
     }
 }
 
@@ -3421,7 +3421,7 @@ pub struct RelayStatus {
     pub request_id: String,
 }
 
-/// 改用中繼(welcome.features 有 relay_access 才用,raychiutw/purrdr.host#334、ADR-0032):已核准的裝置經 HTTPS／SSH 讀取自己的中繼資訊。只回給提出請求的裝置本身,唯讀裝置也可用(不改中繼設定,不標 x-write)。**每次讀取都會替這台裝置重新產生 app 金鑰**:取代舊的(主機只存雜湊)、立即更新房間的金鑰清單,舊金鑰立刻失效(正用舊金鑰經中繼連著的連線會被關閉);app 要存下回傳的新金鑰,不要輪詢。主機沒設中繼(或沒啟用中繼模式)時不換金鑰、也不回任何資訊。**經中繼連線送來一律回 invalid_message(不換金鑰、不推清單),只接受 HTTPS 與 SSH 連線**:金鑰要在還能連到主機的另一條路上讀,不能靠中繼自己交換。
+/// 改用中繼(welcome.features 有 relay_access 才用,raychiutw/purrdr.host#334、ADR-0032):已核准的裝置經 HTTPS／SSH 讀取自己的中繼資訊。只回給提出請求的裝置本身。它會換出新的長期 app 金鑰,所以是寫入類,唯讀裝置回 read_only_device。**每次讀取都會替這台裝置重新產生 app 金鑰**:取代舊的(主機只存雜湊)、立即更新房間的金鑰清單,舊金鑰立刻失效(正用舊金鑰經中繼連著的連線會被關閉);app 要存下回傳的新金鑰,不要輪詢。主機沒設中繼(或沒啟用中繼模式)時不換金鑰、也不回任何資訊。**經中繼連線送來一律回 invalid_message(不換金鑰、不推清單),只接受 HTTPS 與 SSH 連線**:金鑰要在還能連到主機的另一條路上讀,不能靠中繼自己交換。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RelayAccess {
     pub request_id: String,
@@ -5398,9 +5398,12 @@ pub struct PairRequest {
     pub pairing_code: String,
     /// 顯示在主機裝置列表的名稱。
     pub device_name: String,
-    /// 0.58.0 起(#205)的選填:true 表示這個 app 認得待核准流程(會輪詢 GET /v1/pair/status 並顯示驗證碼)。有帶 true 且主機上已有已核准的裝置時，換到的裝置權杖先是待核准(回應帶 approval);沒帶(0.56.x 以前的 app)或 false 走原本的流程:權杖立刻可用，主機服務在稽核紀錄記下略過核准。舊版主機服務忽略這個欄位，回應沒有 approval，等於已核准。
+    /// 0.58.0 起(#205)的選填:true 表示這個 app 認得待核准流程(會輪詢 GET /v1/pair/status 並顯示驗證碼)。帶 true 時換到的裝置權杖先是待核准(回應帶 approval)，沒有人能核准時回 pairing_code_invalid、不消耗配對碼(purrdr.host#ADR-0043;較舊的主機服務對第一台直接核准)。沒帶(舊 app)或 false:先比對配對碼(猜錯照舊計數)，相符回 426 protocol_version_unsupported，不發權杖、不消耗配對碼，要先更新 app(purrdr.host#ADR-0043;較舊的主機服務發立刻可用的唯讀權杖)。舊版主機服務忽略這個欄位，回應沒有 approval，等於已核准。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_approval: Option<bool>,
+    /// 選填:app 對自己亂數的承諾(purrdr.host#ADR-0043,算法與向量在 fixtures/https-pairing-code/),64 位小寫 hex。有帶時 device_approval 必須是 true，待核准的回應改帶 host_nonce、不帶 verification_code，app 接著呼叫 POST /v1/pair/reveal，驗證碼由兩端各自算出。格式不合(含 null)回 invalid_message，不消耗配對碼。舊版主機服務忽略這個欄位:待核准的回應沒有 host_nonce 時 app 必須停止並提示更新主機服務，不可改用 verification_code。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commitment: Option<String>,
 }
 
 /// 配對成功。device_token 只在這裡出現一次，主機只存雜湊。
@@ -5410,16 +5413,16 @@ pub struct PairResponse {
     pub device_token: String,
     /// 唯讀裝置的寫入類操作會被拒絕(read_only_device)。
     pub read_only: bool,
-    /// 0.58.0 起(#205)的選填:只在 PairRequest.device_approval 為 true 時回。沒有這個欄位(舊版主機服務或原本的流程)代表權杖立刻可用。
+    /// 0.58.0 起(#205)的選填:配對成功一律帶。沒有這個欄位(舊版主機服務)代表權杖立刻可用。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<PairApproval>,
 }
 
-/// 這把裝置權杖的核准狀態(0.58.0 起,#205):PairResponse.approval,也是 GET /v1/pair/status(`Authorization: Bearer <裝置權杖>`)的回應本文。待核准(pending)的權杖只能呼叫 GET /v1/pair/status，其他請求(含 WSS、POST /v1/revoke)一律被拒;主機上沒有已核准裝置時(第一台裝置)直接是 approved。pending 超過 10 分鐘自動作廢(expired);denied／expired 的權杖立即失效，之後用它查狀態仍回 denied／expired(保留 24 小時)，其他請求回 device_token_revoked。權杖不認得或已撤銷的回 401。這是未驗證入口，主機服務依來源位址與全域限流:超過回 429(帶 Retry-After 秒數，本文是 ErrorMessage)，app 稍後再輪詢即可。
+/// 這把裝置權杖的核准狀態(0.58.0 起,#205):PairResponse.approval,也是 GET /v1/pair/status(`Authorization: Bearer <裝置權杖>`)的回應本文。待核准(pending)的權杖只能呼叫 GET /v1/pair/status、POST /v1/pair/reveal 與 POST /v1/revoke(新裝置離開時作廢自己這一筆，還沒揭露的也可以:回 204，之後查狀態是 denied;較舊的主機服務回 401 device_pending_approval，那一筆等期限到了作廢)，其他請求(含 WSS)一律被拒;PairResponse.approval 一律是 pending:主機上沒有已核准裝置時(第一台裝置)也一樣，要在主機終端機輸入驗證碼(purrdr.host#ADR-0043;較舊的主機服務會直接回 approved)。pending 超過 10 分鐘自動作廢(expired);denied／expired 的權杖立即失效，之後用它查狀態仍回 denied／expired(保留 24 小時)，其他請求回 device_token_revoked。權杖不認得或已撤銷的回 401。這是未驗證入口，主機服務依來源位址與全域限流:超過回 429(帶 Retry-After 秒數，本文是 ErrorMessage)，app 稍後再輪詢即可。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PairApproval {
     pub status: DeviceApprovalStatus,
-    /// 只在 pending 時有:6 位數驗證碼，待核准的裝置顯示在畫面上。主機服務不把它送給核准裝置(device_approval.opened 與 device_approvals.subscribe.result 都沒有);使用者必須在核准裝置上輸入這一組，由 device_approval.answer 帶回主機核對。
+    /// 只在 pending、而且配對時沒有帶 commitment 才有:6 位數驗證碼，待核准的裝置顯示在畫面上。主機服務不把它送給核准裝置(device_approval.opened 與 device_approvals.subscribe.result 都沒有);使用者必須在核准裝置上輸入這一組，由 device_approval.answer 帶回主機核對。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification_code: Option<String>,
     /// 只在 pending 時有:作廢時間(RFC 3339 UTC,到秒)。
@@ -5428,6 +5431,15 @@ pub struct PairApproval {
     /// 只在 pending 時有(raychiutw/purrdr.host#369 起的選填):這筆待核准請求的識別碼，與核准裝置收到的 DeviceApprovalRequest.approval_id(device_approval.opened、device_approvals.subscribe.result)相同，也與純中繼配對狀態(種類 12)pending 的 approval_id 相同。由主機指派、只交給待核准的裝置本人，app 用它認出其他連線方式上收到的那筆核准請求是自己發起的。舊版主機服務不帶。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_id: Option<String>,
+    /// 只在帶了 commitment 的 POST /v1/pair 回 pending 時有(purrdr.host#ADR-0043):主機的亂數,64 位小寫 hex。只給這一次，GET /v1/pair/status 與 POST /v1/pair/reveal 的回應都沒有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_nonce: Option<String>,
+}
+
+/// POST /v1/pair/reveal 的本文(purrdr.host#ADR-0043;`Authorization: Bearer <待核准的裝置權杖>`):揭露 PairRequest.commitment 承諾過的亂數，收到 host_nonce 後 30 秒內要送。相符回 PairApproval(pending，沒有驗證碼)，這筆從此可以核准;重送同一個亂數回同樣的結果;已經結束的回它的狀態。逾時、格式不合或不符(包含 app 連線的位址或釘選的 TLS 指紋不是主機公布的)回 400 invalid_message，這筆待核准立即作廢，app 不可自動重新配對。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PairReveal {
+    pub device_nonce: String,
 }
 
 /// 新裝置的核准狀態。device_approval.closed 與 device_approval.answer.result 只會是 approved、denied、expired。

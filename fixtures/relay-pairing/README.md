@@ -57,6 +57,7 @@ purrdr://pair?address=<HTTPS 位址,: 與 / 不編碼>&code=<配對碼>&rk=<base
 - `device_name`:顯示在主機裝置列表的名稱。
 - `device_approval`:必填的布林(缺欄位或型別不對解碼失敗,回 `invalid_message`);true 表示 app 認得待核准流程。**目前主機不依它分支**:不論 true 或 false,中繼路徑一律走待核准、永遠不自動核准(ADR-0030);欄位留著是為了格式契約與日後擴充,app 照實送 true 即可。
 - 這條連線上,配對請求取代種類 5 的裝置權杖。
+- 選填的 `commitment`(ADR-0043):有帶時 `pending` 改帶 `host_nonce`、不帶 `verification_code`,新裝置再送種類 13;見 `fixtures/relay-pairing-code/`。
 
 ### 種類 12:配對狀態(主機 → app)
 
@@ -72,7 +73,7 @@ purrdr://pair?address=<HTTPS 位址,: 與 / 不編碼>&code=<配對碼>&rk=<base
 
 - `invalid_pairing_code`:配對碼不對、過期或已用過。
 - `rate_limited`:猜測太頻繁,帶 `retry_after_ms`(還要等幾毫秒)。
-- `no_approved_device`:主機上沒有已核准的裝置,純中繼配對被拒,先在主機上用 `purrdr` 配對第一台。
+- `no_approved_device`:主機上沒有已核准的裝置,純中繼配對被拒,先在主機終端機執行 `purrdr pair --wait`,由那裡核准第一台(ADR-0032、ADR-0043)。
 - `no_approver_available`:主機上有已核准的裝置,但都是唯讀(沒人能核准新裝置),純中繼配對在兌換前被拒,不消耗配對碼、不計猜錯;請在主機上產生非唯讀的配對碼、或改用 SSH 配對。(0.24.0 起;舊 app 不認得時當成配對失敗)
 - `unsupported_version`:請求的 `v` 主機不認得。
 - `invalid_message`:請求格式錯誤(缺欄位、型別不對、不是 JSON)或在配對狀態下送了別的訊息。

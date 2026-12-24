@@ -1,0 +1,32 @@
+[package]
+name = "purrdr-relay-client"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = "0.22.1"
+futures-util.workspace = true
+getrandom = "0.4.3"
+ml-kem = "0.3.4"
+purrdr-protocol = { path = "../protocol" }
+purrdr-relay-wire = { path = "../relay-wire" }
+serde.workspace = true
+serde_json.workspace = true
+snow = { version = "0.10.3", default-features = false, features = ["std", "use-chacha20poly1305", "use-sha2", "use-curve25519", "use-getrandom"] }
+tokio.workspace = true
+yawc = { version = "0.5.0", default-features = false, features = ["tls", "rustls-ring"] }
+
+[dev-dependencies]
+ml-kem = { version = "0.3.4", features = ["hazmat"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "ring", "pem"] }
+tokio = { workspace = true, features = ["test-util"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+tokio-tungstenite.workspace = true
+
+[features]
+test-support = []
+
+[lints]
+workspace = true
