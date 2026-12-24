@@ -18,6 +18,8 @@ pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const PUSHES: usize = 256;
 /// 使用者還沒取走的更新最多幾筆;滿了就等。
 const UPDATES: usize = 16;
+/// 還沒送出、不等回應的訊息最多幾則。
+pub(crate) const TELLS: usize = 256;
 const RETRY: Duration = Duration::from_secs(1);
 const RETRY_LIMIT: Duration = Duration::from_secs(30);
 
@@ -48,7 +50,8 @@ pub(crate) struct Request {
     pub(crate) effect: Effect,
     /// 開始送給主機了:主機可能已經收到。
     pub(crate) attempted: Arc<AtomicBool>,
-    pub(crate) reply: oneshot::Sender<Result<String, Error>>,
+    /// 最後一則是回應,前面是主機分段送的內容。
+    pub(crate) reply: oneshot::Sender<Result<Vec<String>, Error>>,
     pub(crate) stream: Option<Subscription>,
 }
 
@@ -60,6 +63,12 @@ pub(crate) struct Subscription {
     pub(crate) close: String,
 }
 
+/// 給一個訂閱、不等回應的訊息;主機不記得那個訂閱時就不送了。
+pub(crate) struct Tell {
+    pub(crate) stream: u64,
+    pub(crate) text: String,
+}
+
 /// 主機推送的一串訊息;放掉就請主機停止。主機不記得它、或來不及處理時結束。
 pub(crate) struct Stream {
     id: u64,
@@ -68,6 +77,10 @@ pub(crate) struct Stream {
 }
 
 impl Stream {
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
     pub(crate) async fn next(&mut self) -> Option<ServerMessage> {
         self.pushes.recv().await
     }
@@ -102,6 +115,7 @@ impl Trouble {
 pub(crate) struct Host {
     pub(crate) requests: mpsc::WeakSender<Request>,
     pub(crate) leaving: mpsc::UnboundedSender<u64>,
+    pub(crate) tells: mpsc::Sender<Tell>,
     pub(crate) next_id: Arc<AtomicU64>,
     pub(crate) trouble: Trouble,
     pub(crate) greeting: Greeting,
@@ -134,7 +148,26 @@ impl Host {
         attempted: &Arc<AtomicBool>,
         message: impl FnOnce(String) -> ClientMessage,
     ) -> Result<ServerMessage, Error> {
-        self.exchange(self.take_id(), limit, attempted, None, message).await
+        last(self.exchange(self.take_id(), limit, attempted, None, message).await?)
+    }
+
+    /// 主機分段回應的請求;最後一則是回應,前面是各段。
+    pub(crate) async fn gather(&self, message: impl FnOnce(String) -> ClientMessage) -> Result<Vec<ServerMessage>, Error> {
+        self.exchange(self.take_id(), REQUEST_TIMEOUT, &Arc::default(), None, message).await
+    }
+
+    /// 送給一個訂閱,不等回應也不重送;排不進去時一則都不送。
+    pub(crate) fn tell(&self, stream: u64, messages: &[ClientMessage]) -> Result<(), Error> {
+        let texts: Result<Vec<String>, _> = messages.iter().map(serde_json::to_string).collect();
+        let texts = texts.map_err(|_| Error::ConnectionFailed)?;
+        let places = self
+            .tells
+            .try_reserve_many(texts.len())
+            .map_err(|_| self.trouble.get().unwrap_or(Error::HostBusy))?;
+        for (place, text) in places.zip(texts) {
+            place.send(Tell { stream, text });
+        }
+        Ok(())
     }
 
     /// 開一個訂閱,回主機的回應與之後的推送。`open` 與 `close` 收到請求編號與訂閱編號。
@@ -154,7 +187,7 @@ impl Host {
         };
         let subscription = Subscription { pushes: sender, close };
         let message = |request_id: String| open(request_id.clone(), request_id);
-        let reply = self.exchange(id, REQUEST_TIMEOUT, &Arc::default(), Some(subscription), message).await?;
+        let reply = last(self.exchange(id, REQUEST_TIMEOUT, &Arc::default(), Some(subscription), message).await?)?;
         Ok((reply, stream))
     }
 
@@ -169,7 +202,7 @@ impl Host {
         attempted: &Arc<AtomicBool>,
         stream: Option<Subscription>,
         message: impl FnOnce(String) -> ClientMessage,
-    ) -> Result<ServerMessage, Error> {
+    ) -> Result<Vec<ServerMessage>, Error> {
         let message = message(id.to_string());
         let effect = Effect::of(&message);
         let text = serde_json::to_string(&message).map_err(|_| Error::ConnectionFailed)?;
@@ -188,11 +221,18 @@ impl Host {
         };
         let writes = effect != Effect::Read;
         match timeout(limit, exchange).await.ok().flatten() {
-            Some(answer) => serde_json::from_str(&answer?).map_err(|_| if writes { Error::OutcomeUnknown } else { Error::ConnectionFailed }),
+            Some(answer) => {
+                let answer: Result<_, _> = answer?.iter().map(|text| serde_json::from_str(text)).collect();
+                answer.map_err(|_| if writes { Error::OutcomeUnknown } else { Error::ConnectionFailed })
+            }
             None if writes && attempted.load(Ordering::Relaxed) => Err(Error::OutcomeUnknown),
             None => Err(self.trouble.get().unwrap_or(Error::ConnectionFailed)),
         }
     }
+}
+
+fn last(mut answer: Vec<ServerMessage>) -> Result<ServerMessage, Error> {
+    answer.pop().ok_or(Error::ConnectionFailed)
 }
 
 /// 一項持續更新的內容送給使用者的出口。

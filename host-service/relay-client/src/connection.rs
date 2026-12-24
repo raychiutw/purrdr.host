@@ -13,16 +13,17 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::capability::{Capability, Greeting};
-use crate::chats::{self, Chat, ChatUpdates};
+use crate::chats::{self, Chat, ChatId, ChatUpdates};
 use crate::connector::Connector;
 use crate::conversation::{Conversation, ConversationId};
 use crate::error::Error;
-use crate::host::{Effect, Host, Request, Subscription, Trouble};
+use crate::host::{Effect, Host, Request, Subscription, TELLS, Tell, Trouble};
 use crate::pairing::Credentials;
 use crate::requests::{self, AnswerOutcome, Decision, Reply, RequestId, Requests};
 use crate::resume::{Backoff, HELLO_ID, Link, Loss, ResumableSession, Route};
 use crate::send::{self, Delivery, OutgoingMessage};
 use crate::stop::{self, StopReport};
+use crate::terminal::{Terminal, TerminalSize};
 
 /// 一次連線從撥號到主機接受這台裝置的上限。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -59,9 +60,11 @@ impl Connection {
     fn over(route: Route, mut link: Link) -> Self {
         let (requests, queue) = mpsc::channel(REQUESTS);
         let (leaving, left) = mpsc::unbounded_channel();
+        let (tells, told) = mpsc::channel(TELLS);
         let host = Host {
             requests: requests.downgrade(),
             leaving,
+            tells,
             next_id: Arc::new(AtomicU64::new(HELLO_ID + 1)),
             trouble: Trouble::default(),
             greeting: Greeting::default(),
@@ -70,6 +73,7 @@ impl Connection {
         let mut exchange = Exchange {
             queue,
             left,
+            told,
             waiting: BTreeMap::new(),
             streams: BTreeMap::new(),
             trouble: host.trouble.clone(),
@@ -134,6 +138,16 @@ impl Connection {
     /// 回答提問;同 [`Connection::answer_approval`],不自動重送。
     pub async fn answer_question(&self, id: &RequestId, reply: Reply) -> Result<AnswerOutcome, Error> {
         requests::answer_question(&self.host, id, reply).await
+    }
+
+    /// 開啟聊天的終端機;已經有人在操作時以 [`crate::TerminalEnd::InUse`] 結束。
+    pub async fn open_terminal(&self, chat: &ChatId, size: TerminalSize) -> Result<Terminal, Error> {
+        Terminal::open(self.host.clone(), chat, size, false).await
+    }
+
+    /// 從正在操作的人手上接管終端機。
+    pub async fn take_over_terminal(&self, chat: &ChatId, size: TerminalSize) -> Result<Terminal, Error> {
+        Terminal::open(self.host.clone(), chat, size, true).await
     }
 
     /// 請主機移除這台裝置,然後中斷。送出之後被拒絕也算成功;
@@ -215,12 +229,15 @@ struct Waiting {
     request: Request,
     /// 在目前的 session 裡送過了。
     sent: bool,
+    /// 主機分段回應時已經收到的。
+    parts: Vec<String>,
 }
 
 /// 還沒有回應的請求與開著的訂閱;跨越多條連線。
 struct Exchange {
     queue: mpsc::Receiver<Request>,
     left: mpsc::UnboundedReceiver<u64>,
+    told: mpsc::Receiver<Tell>,
     waiting: BTreeMap<u64, Waiting>,
     streams: BTreeMap<u64, Subscription>,
     trouble: Trouble,
@@ -276,6 +293,7 @@ impl Exchange {
             while let Ok(id) = self.left.try_recv() {
                 self.leave(id, link).await?;
             }
+            self.pass_on(link).await?;
             for (id, waiting) in self.waiting.iter_mut().filter(|(_, waiting)| !waiting.sent) {
                 waiting.sent = true;
                 if let Some(stream) = &waiting.request.stream {
@@ -290,6 +308,7 @@ impl Exchange {
                     None => return Ok(()),
                 },
                 Some(id) = self.left.recv() => self.leave(id, link).await?,
+                Some(tell) = self.told.recv() => self.tell(tell, link).await?,
                 event = link.wait() => if let Some(text) = link.handle(event?).await?
                     && let Some(fallen_behind) = self.answer(text)
                 {
@@ -314,7 +333,12 @@ impl Exchange {
     }
 
     fn accept(&mut self, request: Request) {
-        self.waiting.insert(request.id, Waiting { request, sent: false });
+        let waiting = Waiting {
+            request,
+            sent: false,
+            parts: Vec::new(),
+        };
+        self.waiting.insert(waiting.request.id, waiting);
     }
 
     /// 主機不記得之前的 session:訂閱都沒了;請求重新送,只有送過而不可重送的不知道做了沒有,以錯誤結束。
@@ -325,13 +349,30 @@ impl Exchange {
                 let _ = waiting.request.reply.send(Err(Error::OutcomeUnknown));
             } else {
                 waiting.sent = false;
+                waiting.parts.clear();
                 self.waiting.insert(id, waiting);
             }
         }
     }
 
-    /// 不要這個訂閱了:請主機停止。
+    async fn tell(&mut self, tell: Tell, link: &mut Link) -> Result<(), Loss> {
+        if self.streams.contains_key(&tell.stream) {
+            link.send(tell.text).await
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn pass_on(&mut self, link: &mut Link) -> Result<(), Loss> {
+        while let Ok(tell) = self.told.try_recv() {
+            self.tell(tell, link).await?;
+        }
+        Ok(())
+    }
+
+    /// 不要這個訂閱了:送完給它的訊息,再請主機停止。
     async fn leave(&mut self, id: u64, link: &mut Link) -> Result<(), Loss> {
+        self.pass_on(link).await?;
         match self.streams.remove(&id) {
             Some(stream) => link.send(stream.close).await,
             None => Ok(()),
@@ -346,11 +387,16 @@ impl Exchange {
         }
         if let Some(id) = envelope.request_id {
             let id = id.parse().ok()?;
-            let waiting = self.waiting.remove(&id)?;
+            if envelope.kind == "pane.terminal.replay.chunk" {
+                self.waiting.get_mut(&id)?.parts.push(text);
+                return None;
+            }
+            let mut waiting = self.waiting.remove(&id)?;
             if envelope.kind == "error" {
                 self.streams.remove(&id);
             }
-            let _ = waiting.request.reply.send(Ok(text));
+            waiting.parts.push(text);
+            let _ = waiting.request.reply.send(Ok(waiting.parts));
             return None;
         }
         let id = envelope.stream_id?.parse().ok()?;
@@ -1222,5 +1268,52 @@ mod tests {
             .reply(json!({"type": "agent.prompt.result", "request_id": first["request_id"], "delivery": "written_to_pty"}))
             .await;
         assert_eq!(sending.await.unwrap(), Ok(Delivery::Sent));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn terminal_input_goes_before_the_close_and_is_never_sent_to_a_new_session() {
+        let (mut relay, connection, mut host) = connected().await;
+        let chat = list(&connection);
+        let asked = host.request().await;
+        host.reply(agents(&asked, "idle")).await;
+        let chat = chat.await.unwrap().unwrap().remove(0).id;
+        let size = TerminalSize { columns: 80, rows: 24 };
+        let open = || {
+            let (connection, chat) = (connection.clone(), chat.clone());
+            tokio::spawn(async move { connection.open_terminal(&chat, size).await })
+        };
+
+        let opening = open();
+        let asked = host.request().await;
+        assert_eq!((&asked["type"], &asked["target"]), (&json!("pane.terminal.open"), &json!("p")));
+        let stream = asked["request_id"].clone();
+        let opened = |stream: &Value| json!({"type": "pane.terminal.open.result", "request_id": stream, "stream_id": stream, "read_only": false});
+        host.reply(opened(&stream)).await;
+        let terminal = opening.await.unwrap().unwrap();
+        terminal.input(b"a").unwrap();
+        terminal.input(b"b").unwrap();
+        drop(terminal);
+        let mut sent = Vec::new();
+        for _ in 0..3 {
+            sent.push(host.request().await);
+        }
+        let input = |bytes: &str| json!({"type": "pane.terminal.input", "stream_id": stream, "bytes": bytes});
+        assert_eq!(
+            sent,
+            [input("YQ=="), input("Yg=="), json!({"type": "pane.terminal.close", "stream_id": stream})]
+        );
+
+        let opening = open();
+        let asked = host.request().await;
+        host.reply(opened(&asked["request_id"])).await;
+        let mut terminal = opening.await.unwrap().unwrap();
+        host.relay_closes(None).await;
+        sleep(Duration::from_millis(1)).await;
+        terminal.input(b"lost").unwrap();
+        let mut host = relay.answer().await;
+        host.starts_over().await;
+        assert_eq!(terminal.next().await, Some(crate::TerminalEvent::Closed(crate::TerminalEnd::Interrupted)));
+        let _listing = list(&connection);
+        assert_eq!(host.request().await["type"], "agents.list", "舊的輸入沒有送到新的 session");
     }
 }

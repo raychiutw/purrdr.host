@@ -16,6 +16,7 @@ mod resume;
 mod secure_wire;
 mod send;
 mod stop;
+mod terminal;
 
 use std::sync::Arc;
 
@@ -34,6 +35,7 @@ pub use requests::{
 };
 pub use send::{Delivery, OutgoingMessage};
 pub use stop::{StopOutcome, StopReport};
+pub use terminal::{Scroll, ScrollDirection, ScrollSource, Terminal, TerminalEnd, TerminalEvent, TerminalSize};
 
 /// 換掉對外連線的測試接點,不在正式建置裡。
 #[cfg(feature = "test-support")]
