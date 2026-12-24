@@ -1,0 +1,275 @@
+//! 對主機送請求與開訂閱的把手,給連線上的各個操作用;拿著它不會讓連線活著。
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use purrdr_protocol::{ClientMessage, ServerMessage};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, sleep, timeout};
+
+use crate::capability::Greeting;
+use crate::error::Error;
+
+/// 一個請求等回應的上限,包括途中重新連線。
+pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+/// 一個訂閱最多積著多少沒處理的推送;超過就當成斷了,重新同步。
+const PUSHES: usize = 256;
+/// 使用者還沒取走的更新最多幾筆;滿了就等。
+const UPDATES: usize = 16;
+const RETRY: Duration = Duration::from_secs(1);
+const RETRY_LIMIT: Duration = Duration::from_secs(30);
+
+/// 主機可能做過、但沒拿到回應時怎麼辦。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Effect {
+    /// 沒有副作用,重新送。
+    Read,
+    /// 帶識別碼:重送時主機不會再做一次。
+    Repeatable,
+    /// 不可重送,以 [`Error::OutcomeUnknown`] 結束。
+    Once,
+}
+
+impl Effect {
+    fn of(message: &ClientMessage) -> Self {
+        match message {
+            ClientMessage::AgentPrompt(prompt) if prompt.idempotency_key.is_some() => Effect::Repeatable,
+            message if message.is_write() => Effect::Once,
+            _ => Effect::Read,
+        }
+    }
+}
+
+pub(crate) struct Request {
+    pub(crate) id: u64,
+    pub(crate) text: String,
+    pub(crate) effect: Effect,
+    /// 開始送給主機了:主機可能已經收到。
+    pub(crate) attempted: Arc<AtomicBool>,
+    pub(crate) reply: oneshot::Sender<Result<String, Error>>,
+    pub(crate) stream: Option<Subscription>,
+}
+
+/// 主機推送的收件處;編號就是開它的請求的編號。
+#[derive(Clone)]
+pub(crate) struct Subscription {
+    pub(crate) pushes: mpsc::Sender<ServerMessage>,
+    /// 不要了時送給主機的訊息。
+    pub(crate) close: String,
+}
+
+/// 主機推送的一串訊息;放掉就請主機停止。主機不記得它、或來不及處理時結束。
+pub(crate) struct Stream {
+    id: u64,
+    pushes: mpsc::Receiver<ServerMessage>,
+    leaving: mpsc::UnboundedSender<u64>,
+}
+
+impl Stream {
+    pub(crate) async fn next(&mut self) -> Option<ServerMessage> {
+        self.pushes.recv().await
+    }
+
+    /// 已經送到的下一則;不等。
+    pub(crate) fn ready(&mut self) -> Option<ServerMessage> {
+        self.pushes.try_recv().ok()
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        let _ = self.leaving.send(self.id);
+    }
+}
+
+/// 現在為什麼連不上;連著時是空的,再也連不上時留著最後的原因。
+#[derive(Clone, Default)]
+pub(crate) struct Trouble(Arc<Mutex<Option<Error>>>);
+
+impl Trouble {
+    pub(crate) fn set(&self, reason: Option<Error>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = reason;
+    }
+
+    pub(crate) fn get(&self) -> Option<Error> {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Host {
+    pub(crate) requests: mpsc::WeakSender<Request>,
+    pub(crate) leaving: mpsc::UnboundedSender<u64>,
+    pub(crate) next_id: Arc<AtomicU64>,
+    pub(crate) trouble: Trouble,
+    pub(crate) greeting: Greeting,
+}
+
+impl Host {
+    /// 連線放掉了,或再也連不上。
+    fn is_gone(&self) -> bool {
+        self.requests.upgrade().is_none_or(|requests| requests.is_closed())
+    }
+
+    pub(crate) async fn request(&self, message: impl FnOnce(String) -> ClientMessage) -> Result<ServerMessage, Error> {
+        self.ask(REQUEST_TIMEOUT, &Arc::default(), message).await
+    }
+
+    /// 開始送給主機之後 `attempted` 就是真的。
+    pub(crate) async fn ask(
+        &self,
+        limit: Duration,
+        attempted: &Arc<AtomicBool>,
+        message: impl FnOnce(String) -> ClientMessage,
+    ) -> Result<ServerMessage, Error> {
+        self.exchange(self.take_id(), limit, attempted, None, message).await
+    }
+
+    /// 開一個訂閱,回主機的回應與之後的推送。`open` 與 `close` 收到請求編號與訂閱編號。
+    pub(crate) async fn open(
+        &self,
+        open: impl FnOnce(String, String) -> ClientMessage,
+        close: impl FnOnce(String, String) -> ClientMessage,
+    ) -> Result<(ServerMessage, Stream), Error> {
+        let id = self.take_id();
+        let close = close(self.take_id().to_string(), id.to_string());
+        let close = serde_json::to_string(&close).map_err(|_| Error::ConnectionFailed)?;
+        let (sender, pushes) = mpsc::channel(PUSHES);
+        let stream = Stream {
+            id,
+            pushes,
+            leaving: self.leaving.clone(),
+        };
+        let subscription = Subscription { pushes: sender, close };
+        let message = |request_id: String| open(request_id.clone(), request_id);
+        let reply = self.exchange(id, REQUEST_TIMEOUT, &Arc::default(), Some(subscription), message).await?;
+        Ok((reply, stream))
+    }
+
+    fn take_id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    async fn exchange(
+        &self,
+        id: u64,
+        limit: Duration,
+        attempted: &Arc<AtomicBool>,
+        stream: Option<Subscription>,
+        message: impl FnOnce(String) -> ClientMessage,
+    ) -> Result<ServerMessage, Error> {
+        let message = message(id.to_string());
+        let effect = Effect::of(&message);
+        let text = serde_json::to_string(&message).map_err(|_| Error::ConnectionFailed)?;
+        let (reply, answer) = oneshot::channel();
+        let request = Request {
+            id,
+            text,
+            effect,
+            attempted: attempted.clone(),
+            reply,
+            stream,
+        };
+        let exchange = async {
+            self.requests.upgrade()?.send(request).await.ok()?;
+            answer.await.ok()
+        };
+        let writes = effect != Effect::Read;
+        match timeout(limit, exchange).await.ok().flatten() {
+            Some(answer) => serde_json::from_str(&answer?).map_err(|_| if writes { Error::OutcomeUnknown } else { Error::ConnectionFailed }),
+            None if writes && attempted.load(Ordering::Relaxed) => Err(Error::OutcomeUnknown),
+            None => Err(self.trouble.get().unwrap_or(Error::ConnectionFailed)),
+        }
+    }
+}
+
+/// 一項持續更新的內容送給使用者的出口。
+pub(crate) struct Outlet<T> {
+    updates: mpsc::Sender<Result<T, Error>>,
+    told: Option<Error>,
+}
+
+impl<T> Outlet<T> {
+    pub(crate) async fn publish(&mut self, update: T) {
+        self.told = None;
+        let _ = self.updates.send(Ok(update)).await;
+    }
+
+    /// 上一次說的是錯誤。
+    pub(crate) fn is_in_trouble(&self) -> bool {
+        self.told.is_some()
+    }
+
+    /// 同一個原因連續發生只說一次。
+    pub(crate) async fn trouble(&mut self, error: Error) {
+        if self.told != Some(error) {
+            self.told = Some(error);
+            let _ = self.updates.send(Err(error)).await;
+        }
+    }
+}
+
+/// 要持續跟著主機的一項內容。
+pub(crate) trait Follow: Send + 'static {
+    type Update: Send + 'static;
+
+    /// 從頭同步並跟著,直到主機那一端的訂閱沒了(回 `Ok`,要重新同步)或出錯(說明原因,過一會兒再試)。
+    fn follow(&mut self, host: &Host, outlet: &mut Outlet<Self::Update>) -> impl Future<Output = Result<(), Error>> + Send;
+}
+
+/// 在背景跟著主機,放掉就停止。
+pub(crate) struct Feed<T> {
+    updates: mpsc::Receiver<Result<T, Error>>,
+    keeping: JoinHandle<()>,
+}
+
+impl<T: Send + 'static> Feed<T> {
+    pub(crate) fn start(host: Host, following: impl Follow<Update = T>) -> Self {
+        let (sender, updates) = mpsc::channel(UPDATES);
+        Feed {
+            updates,
+            keeping: tokio::spawn(keep_up(host, Outlet { updates: sender, told: None }, following)),
+        }
+    }
+
+    pub(crate) async fn next(&mut self) -> Option<Result<T, Error>> {
+        self.updates.recv().await
+    }
+}
+
+impl<T> Drop for Feed<T> {
+    fn drop(&mut self) {
+        self.keeping.abort();
+    }
+}
+
+/// 重新同步直到連線不在了。
+async fn keep_up<F: Follow>(host: Host, mut outlet: Outlet<F::Update>, mut following: F) {
+    let mut retries = 0;
+    loop {
+        let started = Instant::now();
+        let result = following.follow(&host, &mut outlet).await;
+        if host.is_gone() {
+            if let Some(reason) = host.trouble.get() {
+                outlet.trouble(reason).await;
+            }
+            return;
+        }
+        if started.elapsed() >= RETRY_LIMIT {
+            retries = 0;
+        }
+        let failed = result.is_err();
+        if let Err(error) = result {
+            outlet.trouble(error).await;
+        }
+        if failed || retries > 0 {
+            tokio::select! {
+                () = sleep((RETRY * (1 << retries.min(5))).min(RETRY_LIMIT)) => {}
+                () = host.leaving.closed() => {}
+            }
+        }
+        retries += 1;
+    }
+}

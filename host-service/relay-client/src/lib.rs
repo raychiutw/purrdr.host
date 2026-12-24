@@ -7,6 +7,7 @@ mod connection;
 mod connector;
 mod error;
 mod handshake;
+mod host;
 mod pairing;
 mod resume;
 mod secure_wire;
@@ -16,7 +17,7 @@ use std::sync::Arc;
 use purrdr_relay_wire::pairing_wire::parse_pair_link;
 
 pub use capability::Capability;
-pub use chats::{Chat, ChatStatus};
+pub use chats::{Chat, ChatId, ChatStatus, ChatUpdates};
 pub use connection::Connection;
 pub use error::Error;
 pub use pairing::{Credentials, Pairing, Stage};

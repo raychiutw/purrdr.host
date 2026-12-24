@@ -2,27 +2,26 @@
 
 use std::collections::BTreeMap;
 use std::pin::pin;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use purrdr_protocol::{AgentsList, ClientMessage, DeviceRevokeSelf, ServerMessage};
+use purrdr_protocol::{ClientMessage, DeviceRevokeSelf, ServerMessage};
 use serde::Deserialize;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::capability::{Capability, Greeting};
-use crate::chats::{Chat, chats};
+use crate::chats::{self, Chat, ChatUpdates};
 use crate::connector::Connector;
 use crate::error::Error;
+use crate::host::{Effect, Host, Request, Subscription, Trouble};
 use crate::pairing::Credentials;
 use crate::resume::{Backoff, HELLO_ID, Link, Loss, ResumableSession, Route};
 
 /// 一次連線從撥號到主機接受這台裝置的上限。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-/// 一個請求等回應的上限,包括途中重新連線。
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// 移除這台裝置的上限,包括途中重新連線。
 const REVOKE_TIMEOUT: Duration = Duration::from_secs(15);
 /// 等關閉通知送出去的上限。
@@ -36,9 +35,7 @@ const REQUESTS: usize = 16;
 pub struct Connection {
     route: Route,
     requests: mpsc::Sender<Request>,
-    next_id: AtomicU64,
-    trouble: Trouble,
-    greeting: Greeting,
+    host: Host,
     exchanging: JoinHandle<()>,
 }
 
@@ -46,30 +43,6 @@ impl std::fmt::Debug for Connection {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.debug_struct("Connection").finish_non_exhaustive()
     }
-}
-
-/// 現在為什麼連不上;連著時是空的,再也連不上時留著最後的原因。
-#[derive(Clone, Default)]
-struct Trouble(Arc<Mutex<Option<Error>>>);
-
-impl Trouble {
-    fn set(&self, reason: Option<Error>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = reason;
-    }
-
-    fn reason(&self) -> Error {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).unwrap_or(Error::ConnectionFailed)
-    }
-}
-
-struct Request {
-    id: u64,
-    text: String,
-    /// 有沒有副作用:有的話,不確定主機做過沒有時不能重送。
-    write: bool,
-    /// 開始送給主機了:主機可能已經收到。
-    attempted: Arc<AtomicBool>,
-    reply: oneshot::Sender<Result<String, Error>>,
 }
 
 impl Connection {
@@ -81,48 +54,51 @@ impl Connection {
 
     fn over(route: Route, mut link: Link) -> Self {
         let (requests, queue) = mpsc::channel(REQUESTS);
-        let trouble = Trouble::default();
-        let seen = trouble.clone();
-        let greeting = Greeting::default();
-        greeting.update(&mut link);
-        let greeted = greeting.clone();
+        let (leaving, left) = mpsc::unbounded_channel();
+        let host = Host {
+            requests: requests.downgrade(),
+            leaving,
+            next_id: Arc::new(AtomicU64::new(HELLO_ID + 1)),
+            trouble: Trouble::default(),
+            greeting: Greeting::default(),
+        };
+        host.greeting.update(&mut link);
+        let mut exchange = Exchange {
+            queue,
+            left,
+            waiting: BTreeMap::new(),
+            streams: BTreeMap::new(),
+            trouble: host.trouble.clone(),
+            greeting: host.greeting.clone(),
+        };
         let own_route = route.clone();
-        let exchanging = tokio::spawn(async move {
-            let mut exchange = Exchange {
-                queue,
-                waiting: BTreeMap::new(),
-                trouble: seen,
-                greeting: greeted,
-            };
-            exchange.run(&route, link).await;
-        });
+        let exchanging = tokio::spawn(async move { exchange.run(&route, link).await });
         Connection {
             route: own_route,
             requests,
-            next_id: AtomicU64::new(HELLO_ID + 1),
-            trouble,
-            greeting,
+            host,
             exchanging,
         }
     }
 
     /// 這台裝置配對成唯讀:看得到,但送訊息、停止、回答與終端機輸入都會被拒絕。
     pub fn is_read_only(&self) -> bool {
-        self.greeting.is_read_only()
+        self.host.greeting.is_read_only()
     }
 
     /// 主機有沒有這項功能。
     pub fn supports(&self, capability: Capability) -> bool {
-        self.greeting.supports(capability)
+        self.host.greeting.supports(capability)
     }
 
     /// 主機上現在的聊天;沒有聊天是空的列表。
     pub async fn chats(&self) -> Result<Vec<Chat>, Error> {
-        match self.request(|request_id| ClientMessage::AgentsList(AgentsList { request_id })).await? {
-            ServerMessage::AgentsListResult(result) => Ok(chats(result)),
-            ServerMessage::ErrorMessage(error) => Err(Error::of_host(&error)),
-            _ => Err(Error::ConnectionFailed),
-        }
+        Ok(chats::chats(chats::list(&self.host).await?))
+    }
+
+    /// 持續跟著聊天列表;斷線接回或重新連上後補上最新的。
+    pub fn watch_chats(&self) -> ChatUpdates {
+        ChatUpdates::start(self.host.clone())
     }
 
     /// 請主機移除這台裝置,然後中斷。送出之後被拒絕也算成功;
@@ -140,7 +116,7 @@ impl Connection {
     }
 
     async fn ask_to_revoke(&self, attempted: &Arc<AtomicBool>) -> Result<(), Error> {
-        let revoking = self.ask(REVOKE_TIMEOUT, attempted, |request_id| {
+        let revoking = self.host.ask(REVOKE_TIMEOUT, attempted, |request_id| {
             ClientMessage::DeviceRevokeSelf(DeviceRevokeSelf { request_id })
         });
         match revoking.await {
@@ -159,35 +135,6 @@ impl Connection {
     pub async fn close(self) {
         drop(self.requests);
         let _ = timeout(CLOSE_TIMEOUT, self.exchanging).await;
-    }
-
-    async fn request(&self, message: impl FnOnce(String) -> ClientMessage) -> Result<ServerMessage, Error> {
-        self.ask(REQUEST_TIMEOUT, &Arc::default(), message).await
-    }
-
-    /// 開始送給主機之後 `attempted` 就是真的。
-    async fn ask(&self, limit: Duration, attempted: &Arc<AtomicBool>, message: impl FnOnce(String) -> ClientMessage) -> Result<ServerMessage, Error> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let message = message(id.to_string());
-        let text = serde_json::to_string(&message).map_err(|_| Error::ConnectionFailed)?;
-        let write = message.is_write();
-        let (reply, answer) = oneshot::channel();
-        let request = Request {
-            id,
-            text,
-            write,
-            attempted: attempted.clone(),
-            reply,
-        };
-        let exchange = async {
-            self.requests.send(request).await.ok()?;
-            answer.await.ok()
-        };
-        match timeout(limit, exchange).await.ok().flatten() {
-            Some(answer) => serde_json::from_str(&answer?).map_err(|_| if write { Error::OutcomeUnknown } else { Error::ConnectionFailed }),
-            None if write && attempted.load(Ordering::Relaxed) => Err(Error::OutcomeUnknown),
-            None => Err(self.trouble.reason()),
-        }
     }
 }
 
@@ -224,6 +171,7 @@ pub(crate) async fn revoke(route: Route, attempted: Arc<AtomicBool>) -> Result<(
 #[derive(Deserialize)]
 struct Envelope {
     request_id: Option<String>,
+    stream_id: Option<String>,
 }
 
 struct Waiting {
@@ -232,10 +180,12 @@ struct Waiting {
     sent: bool,
 }
 
-/// 還沒有回應的請求;跨越多條連線。
+/// 還沒有回應的請求與開著的訂閱;跨越多條連線。
 struct Exchange {
     queue: mpsc::Receiver<Request>,
+    left: mpsc::UnboundedReceiver<u64>,
     waiting: BTreeMap<u64, Waiting>,
+    streams: BTreeMap<u64, Subscription>,
     trouble: Trouble,
     greeting: Greeting,
 }
@@ -285,8 +235,11 @@ impl Exchange {
         }
         loop {
             self.waiting.retain(|_, waiting| !waiting.request.reply.is_closed());
-            for waiting in self.waiting.values_mut().filter(|waiting| !waiting.sent) {
+            for (id, waiting) in self.waiting.iter_mut().filter(|(_, waiting)| !waiting.sent) {
                 waiting.sent = true;
+                if let Some(stream) = &waiting.request.stream {
+                    self.streams.insert(*id, stream.clone());
+                }
                 waiting.request.attempted.store(true, Ordering::Relaxed);
                 link.send(waiting.request.text.clone()).await?;
             }
@@ -295,8 +248,11 @@ impl Exchange {
                     Some(request) => self.accept(request),
                     None => return Ok(()),
                 },
-                event = link.wait() => if let Some(text) = link.handle(event?).await? {
-                    self.answer(text);
+                Some(id) = self.left.recv() => self.leave(id, link).await?,
+                event = link.wait() => if let Some(text) = link.handle(event?).await?
+                    && let Some(fallen_behind) = self.answer(text)
+                {
+                    self.leave(fallen_behind, link).await?;
                 },
             }
         }
@@ -320,10 +276,11 @@ impl Exchange {
         self.waiting.insert(request.id, Waiting { request, sent: false });
     }
 
-    /// 主機不記得之前的 session:讀取重新送,送過的寫入不知道做了沒有,以錯誤結束。
+    /// 主機不記得之前的 session:訂閱都沒了;請求重新送,只有送過而不可重送的不知道做了沒有,以錯誤結束。
     fn start_over(&mut self) {
+        self.streams.clear();
         for (id, mut waiting) in std::mem::take(&mut self.waiting) {
-            if waiting.sent && waiting.request.write {
+            if waiting.sent && waiting.request.effect == Effect::Once {
                 let _ = waiting.request.reply.send(Err(Error::OutcomeUnknown));
             } else {
                 waiting.sent = false;
@@ -332,12 +289,25 @@ impl Exchange {
         }
     }
 
-    fn answer(&mut self, text: String) {
-        if let Ok(Envelope { request_id: Some(id) }) = serde_json::from_str(&text)
-            && let Some(waiting) = id.parse().ok().and_then(|id: u64| self.waiting.remove(&id))
-        {
-            let _ = waiting.request.reply.send(Ok(text));
+    /// 不要這個訂閱了:請主機停止。
+    async fn leave(&mut self, id: u64, link: &mut Link) -> Result<(), Loss> {
+        match self.streams.remove(&id) {
+            Some(stream) => link.send(stream.close).await,
+            None => Ok(()),
         }
+    }
+
+    /// 把主機送來的交給等它的人;回來不及處理而要放棄的訂閱。
+    fn answer(&mut self, text: String) -> Option<u64> {
+        let envelope: Envelope = serde_json::from_str(&text).ok()?;
+        if let Some(id) = envelope.request_id {
+            let waiting = self.waiting.remove(&id.parse().ok()?)?;
+            let _ = waiting.request.reply.send(Ok(text));
+            return None;
+        }
+        let id = envelope.stream_id?.parse().ok()?;
+        let push = serde_json::from_str(&text).ok()?;
+        self.streams.get(&id)?.pushes.try_send(push).err().map(|_| id)
     }
 }
 
@@ -550,7 +520,7 @@ mod tests {
                 tab_id: "t".to_owned(),
             })
         };
-        tokio::spawn(async move { connection.request(message).await })
+        tokio::spawn(async move { connection.host.request(message).await })
     }
 
     async fn status(listed: JoinHandle<Result<Vec<Chat>, Error>>) -> ChatStatus {
