@@ -5,7 +5,7 @@ use std::time::Duration;
 use purrdr_protocol::{
     AgentRequest as WireRequest, AgentRequestKind, AgentRequestOutcome, AgentRequestSource, AgentRequestsSubscribe, AgentRequestsUnsubscribe,
     ApprovalPreviewKind, ClientMessage, ErrorCode, ErrorMessage, PermissionAnswer, PermissionAnswerOutcome, PermissionContent, PermissionDecision,
-    PermissionOptionSemantic, QuestionAction, QuestionAnswer, QuestionAnswerItem, QuestionContent, QuestionOutcome, ServerMessage,
+    PermissionOptionSemantic, QuestionAction, QuestionAnswer, QuestionAnswerItem, QuestionContent, QuestionOutcome, ServerMessage, StructuredReadingState,
 };
 use serde::Deserialize;
 
@@ -46,6 +46,8 @@ pub struct Approval {
     /// 工具的原名。
     pub tool: String,
     pub preview: Option<Preview>,
+    /// 主機說這個工具沒有參數,工具名稱就是全部。`preview` 與 `on_screen` 都是空的而這裡也不是,就是主機沒說要做什麼。
+    pub has_no_input: bool,
     /// 請求是從終端機畫面讀出來的,這是畫面上寫的;這時沒有 `preview`。
     pub on_screen: Option<Box<OnScreen>>,
     /// 允許一次與拒絕以外的選擇。
@@ -293,6 +295,7 @@ pub(crate) fn request(wire: WireRequest) -> AgentRequest {
 }
 
 fn approval(wire: PermissionContent, source: Option<AgentRequestSource>) -> Approval {
+    let has_no_input = wire.preview.as_ref().is_some_and(|preview| preview.state == StructuredReadingState::None);
     let is_from_screen = source == Some(AgentRequestSource::Screen);
     let on_screen = is_from_screen.then(|| serde_json::from_str(&wire.tool_input_json).ok()).flatten();
     let preview = wire.preview.and_then(|preview| {
@@ -328,6 +331,7 @@ fn approval(wire: PermissionContent, source: Option<AgentRequestSource>) -> Appr
     Approval {
         tool: wire.tool_name,
         preview,
+        has_no_input,
         on_screen,
         options: options.collect(),
     }
@@ -481,5 +485,27 @@ mod tests {
     fn only_a_request_from_the_screen_has_what_the_screen_says() {
         assert_eq!(read("hook", r#"{"question":"ls"}"#).on_screen, None);
         assert_eq!(read("screen", "ls").on_screen, None);
+    }
+
+    #[test]
+    fn a_tool_without_input_is_told_apart_from_a_host_that_did_not_say() {
+        let has_no_input = |preview: serde_json::Value| {
+            let mut permission = json!({"tool_name": "Bash", "tool_input_json": "{}", "options": []});
+            if !preview.is_null() {
+                permission["preview"] = preview;
+            }
+            let request = json!({
+                "agent_request_id": "r1", "kind": "permission", "pane_id": "p1", "session_id": "s1", "opened_at": 0, "permission": permission,
+            });
+            let RequestContent::Approval(approval) = request_of(request) else {
+                panic!("不是核准")
+            };
+            assert_eq!(approval.preview, None);
+            approval.has_no_input
+        };
+        assert!(has_no_input(json!({"state": "none"})));
+        assert!(!has_no_input(json!(null)));
+        assert!(!has_no_input(json!({"state": "unknown"})));
+        assert!(!has_no_input(json!({"state": "found", "kind": "command"})));
     }
 }
