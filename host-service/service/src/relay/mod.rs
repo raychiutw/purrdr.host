@@ -2,7 +2,6 @@
 //! 並在那條連線上同時服務最多 3 個 app。沒有中繼配對設定(中繼配對金鑰)就完全不建立任何對外連線。
 //! 端對端加密握手(ML-KEM-768 加 Noise NKpsk0，ADR-0027)在 `handshake`;`session::Handshake` 是握手層的介面。
 
-pub mod frame;
 pub mod handshake;
 pub mod link;
 pub(crate) mod messages;
@@ -17,6 +16,9 @@ pub mod sessions;
 pub mod setup_code;
 pub mod supervisor;
 pub mod usage;
+
+pub use purrdr_relay_wire::frame;
+pub use purrdr_relay_wire::pairing_code;
 
 pub use link::{ConnectError, RelayConnector, RelayLink, WireIn, WireOut};
 pub use pairing::{Pairing, PairingStore, RelayKey};

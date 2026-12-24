@@ -1,0 +1,103 @@
+{
+  "derivations": [
+    {
+      "commitment": "9637674e13d629a2ba644bd9be7e99fcea91dae267e529873a39e954641764a2",
+      "device_nonce": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+      "handshake_hash": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+      "hmac_sha256": "2ca84aa87011b3ea4599f82563f5213b3944ca00772c811dd57cf5d26e0f1543",
+      "host_nonce": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+      "name": "fixed_inputs",
+      "verification_code": "388906"
+    },
+    {
+      "commitment": "d0c274eb82d3d72fd0bb8a080ef83fff9a457eb12d896fd15e7131171ecfc4a6",
+      "device_nonce": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+      "handshake_hash": "414142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+      "hmac_sha256": "1e60d8136cf0fd605fc9dd43270d5f87323a019c4c2cee3c348cb9a9e1cd44eb",
+      "host_nonce": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+      "name": "another_handshake",
+      "verification_code": "772128"
+    },
+    {
+      "commitment": "9637674e13d629a2ba644bd9be7e99fcea91dae267e529873a39e954641764a2",
+      "device_nonce": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+      "handshake_hash": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+      "hmac_sha256": "34ae2110905b597f2da8006f56fe1c98d24e858d368c9957d7733c5c68962711",
+      "host_nonce": "000000000000000000000000000000000000000000000000000000000000005f",
+      "name": "leading_zeros",
+      "verification_code": "005951"
+    }
+  ],
+  "description": "純中繼配對的驗證碼推導(ADR-0042):承諾、驗證碼與三則訊息的明文位元組(Noise 加密之前)。說明見 README.md。",
+  "malformed": [
+    {
+      "json": "{\"v\":1}",
+      "kind": 13,
+      "name": "reveal_without_a_nonce",
+      "plaintext": "0d7b2276223a317d",
+      "result": "malformed"
+    },
+    {
+      "json": "{\"v\":1,\"device_nonce\":\"80\"}",
+      "kind": 13,
+      "name": "reveal_with_a_short_nonce",
+      "plaintext": "0d7b2276223a312c226465766963655f6e6f6e6365223a223830227d",
+      "result": "malformed"
+    },
+    {
+      "json": "{\"v\":1,\"device_nonce\":\"ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB\"}",
+      "kind": 13,
+      "name": "reveal_with_uppercase_hex",
+      "plaintext": "0d7b2276223a312c226465766963655f6e6f6e6365223a2241424142414241424142414241424142414241424142414241424142414241424142414241424142414241424142414241424142414241424142414241424142227d",
+      "result": "malformed"
+    },
+    {
+      "json": "{\"v\":2,\"device_nonce\":\"808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f\"}",
+      "kind": 13,
+      "name": "reveal_with_an_unknown_version",
+      "plaintext": "0d7b2276223a322c226465766963655f6e6f6e6365223a2238303831383238333834383538363837383838393861386238633864386538663930393139323933393439353936393739383939396139623963396439653966227d",
+      "result": "unsupported_version"
+    },
+    {
+      "json": "{\"v\":1,\"pairing_code\":\"K7QM-2XPA\",\"device_name\":\"x\",\"device_approval\":true,\"commitment\":\"96\"}",
+      "kind": 11,
+      "name": "request_with_a_damaged_commitment",
+      "plaintext": "0b7b2276223a312c2270616972696e675f636f6465223a224b37514d2d32585041222c226465766963655f6e616d65223a2278222c226465766963655f617070726f76616c223a747275652c22636f6d6d69746d656e74223a223936227d",
+      "result": "malformed"
+    },
+    {
+      "json": "{\"v\":1,\"pairing_code\":\"K7QM-2XPA\",\"device_name\":\"x\",\"device_approval\":true,\"commitment\":null}",
+      "kind": 11,
+      "name": "request_with_a_null_commitment",
+      "plaintext": "0b7b2276223a312c2270616972696e675f636f6465223a224b37514d2d32585041222c226465766963655f6e616d65223a2278222c226465766963655f617070726f76616c223a747275652c22636f6d6d69746d656e74223a6e756c6c7d",
+      "result": "malformed"
+    },
+    {
+      "json": "{\"v\":1,\"status\":\"pending\",\"verification_code\":\"123456\",\"host_nonce\":\"c0\",\"expires_at\":\"2026-12-07T10:10:00Z\"}",
+      "kind": 12,
+      "name": "status_with_a_damaged_host_nonce",
+      "plaintext": "0c7b2276223a312c22737461747573223a2270656e64696e67222c22766572696669636174696f6e5f636f6465223a22313233343536222c22686f73745f6e6f6e6365223a226330222c22657870697265735f6174223a22323032362d31322d30375431303a31303a30305a227d",
+      "result": "malformed"
+    }
+  ],
+  "messages": [
+    {
+      "json": "{\"v\":1,\"pairing_code\":\"K7QM-2XPA\",\"device_name\":\"Ray 的 iPhone\",\"device_approval\":true,\"commitment\":\"9637674e13d629a2ba644bd9be7e99fcea91dae267e529873a39e954641764a2\"}",
+      "kind": 11,
+      "name": "request_with_commitment",
+      "plaintext": "0b7b2276223a312c2270616972696e675f636f6465223a224b37514d2d32585041222c226465766963655f6e616d65223a2252617920e79a84206950686f6e65222c226465766963655f617070726f76616c223a747275652c22636f6d6d69746d656e74223a2239363337363734653133643632396132626136343462643962653765393966636561393164616532363765353239383733613339653935343634313736346132227d"
+    },
+    {
+      "json": "{\"v\":1,\"status\":\"pending\",\"host_nonce\":\"c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf\",\"expires_at\":\"2026-12-07T10:10:00Z\",\"approval_id\":\"9f2c41d07ab3e655\"}",
+      "kind": 12,
+      "name": "pending_with_host_nonce",
+      "plaintext": "0c7b2276223a312c22737461747573223a2270656e64696e67222c22686f73745f6e6f6e6365223a2263306331633263336334633563366337633863396361636263636364636563666430643164326433643464356436643764386439646164626463646464656466222c22657870697265735f6174223a22323032362d31322d30375431303a31303a30305a222c22617070726f76616c5f6964223a2239663263343164303761623365363535227d"
+    },
+    {
+      "json": "{\"v\":1,\"device_nonce\":\"808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f\"}",
+      "kind": 13,
+      "name": "reveal",
+      "plaintext": "0d7b2276223a312c226465766963655f6e6f6e6365223a2238303831383238333834383538363837383838393861386238633864386538663930393139323933393439353936393739383939396139623963396439653966227d"
+    }
+  ]
+}

@@ -6,7 +6,8 @@ use base64::engine::DecodePaddingMode;
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig};
 use sha2::{Digest, Sha256};
 
-use super::pairing::{Pairing, RelayKey, is_relay_url};
+use super::pairing::{Pairing, RelayKey};
+use super::pairing_wire::is_relay_url;
 
 /// 容許尾端補 `=` 與不規範的尾端位元:截斷的設定碼要落到「檢查碼不符」而不是解碼失敗。
 const DECODER: GeneralPurpose = GeneralPurpose::new(

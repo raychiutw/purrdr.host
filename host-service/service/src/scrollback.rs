@@ -718,7 +718,7 @@ mod tests {
     }
 
     /// 去掉跳脫序列後的非空文字行。
-    pub(super) fn text_lines(bytes: &[u8]) -> Vec<String> {
+    fn text_lines(bytes: &[u8]) -> Vec<String> {
         let text = String::from_utf8_lossy(bytes);
         let mut result = String::new();
         let mut characters = text.chars().peekable();
@@ -1230,7 +1230,3 @@ mod tests {
         assert_eq!(models.history_phase(TARGET), crate::terminal_model::HistoryPhase::Idle);
     }
 }
-
-#[cfg(test)]
-#[path = "scrollback_real_herdr_tests.rs"]
-mod real_herdr_tests;

@@ -35,7 +35,7 @@ irm https://github.com/raychiutw/purrdr.host/releases/latest/download/install.ps
 ```sh
 purrdr relay set       # 中繼:不必開放連入，從任何網路連回來(貼上 app 給的設定碼)
 purrdr tailscale set   # 或 Tailscale:以 HTTPS 連線(需先安裝並登入 Tailscale,選用)
-purrdr pair            # 最後用 app 掃描畫面上的 QR code 完成配對
+purrdr pair            # 最後用 app 掃描 QR code，把手機顯示的 6 位數驗證碼輸入這裡
 ```
 
 完整說明：https://raychiutw.github.io/purrdr/host-service/ · 安裝參數總表：https://raychiutw.github.io/purrdr/host-service/#install-options
@@ -73,7 +73,7 @@ Then open a new terminal and choose how your devices connect (the install itself
 ```sh
 purrdr relay set       # Relay Mode: no inbound access needed; paste the setup code from the app
 purrdr tailscale set   # or Tailscale: HTTPS over your tailnet (optional; install and sign in to Tailscale first)
-purrdr pair            # finally, scan the QR code with the app to pair
+purrdr pair            # finally, scan the QR code with the app and type the 6-digit code it shows
 ```
 
 Full guide: https://raychiutw.github.io/purrdr/host-service/ · All install options: https://raychiutw.github.io/purrdr/host-service/#install-options

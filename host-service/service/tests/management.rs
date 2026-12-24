@@ -56,11 +56,10 @@ async fn pair_prints_qr_code_address_and_a_code_the_running_service_accepts() {
         "POST",
         "/v1/pair",
         None,
-        Some(json!({"pairing_code": code, "device_name": "Ray 的 iPhone"})),
+        Some(json!({"pairing_code": code, "device_name": "Ray 的 iPhone", "device_approval": true})),
     )
     .await;
-    // 這台主機已有核准裝置，沒帶 device_approval 的舊流程只發唯讀權杖(ADR-0026)。
-    assert_eq!((status, body["read_only"].as_bool()), (200, Some(true)));
+    assert_eq!((status, body["read_only"].as_bool()), (200, Some(false)));
 }
 
 /// 安裝紀錄(`install.json`)只寫測試要的欄位;沒寫的欄位 `pair` 不讀。
@@ -120,7 +119,7 @@ async fn pair_read_only_issues_read_only_device() {
         "POST",
         "/v1/pair",
         None,
-        Some(json!({"pairing_code": printed_code(&output), "device_name": "借出的 iPad"})),
+        Some(json!({"pairing_code": printed_code(&output), "device_name": "借出的 iPad", "device_approval": true})),
     )
     .await;
     assert_eq!(body["read_only"], true);
@@ -130,6 +129,7 @@ async fn pair_read_only_issues_read_only_device() {
 #[test]
 fn pair_uses_address_saved_by_installer() {
     let state_directory = tempfile::tempdir().unwrap();
+    crate::support::pair_first_device(state_directory.path());
     std::fs::write(state_directory.path().join("config.json"), json!({"https_address": ADDRESS}).to_string()).unwrap();
 
     let output = run("pair", state_directory.path()).unwrap();
@@ -267,6 +267,7 @@ fn management_defaults_to_the_purrdr_folder_in_home() {
         user_profile: Some(home.path().to_string_lossy().into_owned()),
         ..SocketEnvironment::default()
     };
+    crate::support::pair_first_device(&home.path().join(".purrdr").join("host-service"));
 
     let output = management::run(
         &["pair".to_owned(), "--address".to_owned(), ADDRESS.to_owned()],
@@ -350,6 +351,7 @@ fn printed_link(output: &str) -> String {
 #[test]
 fn pair_carries_the_tls_fingerprint_of_the_tls_listener() {
     let state_directory = tempfile::tempdir().unwrap();
+    crate::support::pair_first_device(state_directory.path());
     purrdr_host_service::https::set(state_directory.path(), "https://203.0.113.5:47821", 0).unwrap();
     let fingerprint = purrdr_host_service::https::tls_fingerprint(state_directory.path()).unwrap().unwrap();
 
@@ -361,6 +363,7 @@ fn pair_carries_the_tls_fingerprint_of_the_tls_listener() {
 #[test]
 fn pair_leaves_the_tls_fingerprint_out_for_an_address_the_tls_listener_does_not_serve() {
     let state_directory = tempfile::tempdir().unwrap();
+    crate::support::pair_first_device(state_directory.path());
     purrdr_host_service::https::set(state_directory.path(), "https://203.0.113.5:47821", 0).unwrap();
 
     let output = run(&format!("pair --address {ADDRESS}"), state_directory.path()).unwrap();
@@ -371,6 +374,7 @@ fn pair_leaves_the_tls_fingerprint_out_for_an_address_the_tls_listener_does_not_
 #[test]
 fn pair_has_no_tls_fingerprint_without_an_https_setting() {
     let state_directory = tempfile::tempdir().unwrap();
+    crate::support::pair_first_device(state_directory.path());
     std::fs::write(state_directory.path().join("config.json"), json!({"https_address": ADDRESS}).to_string()).unwrap();
 
     let output = run("pair", state_directory.path()).unwrap();

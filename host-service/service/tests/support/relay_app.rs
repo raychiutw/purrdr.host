@@ -42,6 +42,37 @@ pub fn prologue(version: u32, offered: &[String], selected: &str, kem_public_key
     bytes
 }
 
+/// 新裝置對自己亂數的承諾(`fixtures/relay-pairing-code/README.md`),64 位小寫 hex。
+pub fn pairing_commitment(handshake_hash: &[u8], device_nonce: &[u8; 32]) -> String {
+    lowercase_hex(&Sha256::digest([b"purrdr-pair-commit-v1\0", handshake_hash, device_nonce].concat()))
+}
+
+/// 雙方各自算出的 6 位數驗證碼;HMAC-SHA256 照 RFC 2104 展開(金鑰固定 32 bytes)。
+pub fn pairing_code(handshake_hash: &[u8], device_nonce: &[u8; 32], host_nonce: &[u8; 32]) -> String {
+    assert_eq!(handshake_hash.len(), 32);
+    let mut key = [0u8; 64];
+    key[..32].copy_from_slice(handshake_hash);
+    let inner = Sha256::digest([&key.map(|byte| byte ^ 0x36)[..], b"purrdr-pair-code-v1\0", device_nonce, host_nonce].concat());
+    let mac = Sha256::digest([&key.map(|byte| byte ^ 0x5c)[..], &inner[..]].concat());
+    let number = mac[..8].iter().fold(0u64, |number, byte| (number << 8) | u64::from(*byte));
+    format!("{:06}", number % 1_000_000)
+}
+
+pub fn lowercase_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// 精簡連結裡 43 字元的 base64url 解成 64 位小寫 hex。
+pub fn hex_of_base64url(text: &str) -> String {
+    lowercase_hex(&base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(text).unwrap())
+}
+
+/// 64 位小寫 hex 解成 32 bytes。
+pub fn nonce_from_hex(text: &str) -> [u8; 32] {
+    assert!(text.len() == 64 && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')), "{text}");
+    std::array::from_fn(|index| u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).unwrap())
+}
+
 /// 主機 Noise 靜態公鑰(32 bytes 原始位元組)的 SHA-256,小寫 hex:QR 的 `host_fingerprint`(ADR-0030)。
 pub fn fingerprint(host_public_key: &[u8]) -> String {
     Sha256::digest(host_public_key).iter().map(|byte| format!("{byte:02x}")).collect()
@@ -201,6 +232,11 @@ impl AppChannel {
         self.seal(11, json.as_bytes())
     }
 
+    /// 任意種類的一則訊息,內容原樣。
+    pub fn raw(&mut self, kind: u8, content: &str) -> Vec<u8> {
+        self.seal(kind, content.as_bytes())
+    }
+
     /// 解主機送來的一則配對狀態(種類 12):回 JSON 原文位元組與解析結果;種類不是 12 就失敗。
     pub fn open_pairing_status(&mut self, ciphertext: &[u8]) -> Result<(Vec<u8>, Value), String> {
         let (kind, content) = self.open(ciphertext)?;
@@ -229,6 +265,11 @@ impl AppChannel {
 
     pub fn ping(&mut self) -> Vec<u8> {
         self.seal(2, &[])
+    }
+
+    /// 種類 4:關閉(big-endian 的代碼,接著原因)。
+    pub fn close(&mut self, code: u16, reason: &str) -> Vec<u8> {
+        self.seal(4, &[&code.to_be_bytes(), reason.as_bytes()].concat())
     }
 
     /// 種類 6:接回請求(ADR-0029),緊接在裝置權杖之後。照規格獨立組 JSON。

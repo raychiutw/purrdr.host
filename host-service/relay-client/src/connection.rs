@@ -1,0 +1,1054 @@
+//! 核准之後的連線:以長期 app 金鑰與裝置權杖連上主機,送請求、收回應;斷線時自動接回或重新建立。
+
+use std::collections::BTreeMap;
+use std::pin::pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use purrdr_protocol::{AgentsList, ClientMessage, DeviceRevokeSelf, ServerMessage};
+use serde::Deserialize;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, sleep, timeout};
+
+use crate::chats::{Chat, chats};
+use crate::connector::Connector;
+use crate::error::Error;
+use crate::pairing::Credentials;
+use crate::resume::{Backoff, HELLO_ID, Link, Loss, ResumableSession, Route};
+
+/// 一次連線從撥號到主機接受這台裝置的上限。
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// 一個請求等回應的上限,包括途中重新連線。
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+/// 移除這台裝置的上限,包括途中重新連線。
+const REVOKE_TIMEOUT: Duration = Duration::from_secs(15);
+/// 等關閉通知送出去的上限。
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(4);
+/// 斷線之後裝置已滿時最多連幾次。
+const DEVICE_LIMIT_ATTEMPTS: u32 = 8;
+const REQUESTS: usize = 16;
+
+/// 與主機的連線;放掉它就中斷。網路斷了會自動恢復,途中的請求照樣等得到回應;
+/// 主機已經不記得這條連線時,可能做過的寫入不重送,以錯誤結束。不能再連(例如裝置被撤銷)之後每個請求都回那個原因。
+pub struct Connection {
+    route: Route,
+    requests: mpsc::Sender<Request>,
+    next_id: AtomicU64,
+    trouble: Trouble,
+    exchanging: JoinHandle<()>,
+}
+
+impl std::fmt::Debug for Connection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Connection").finish_non_exhaustive()
+    }
+}
+
+/// 現在為什麼連不上;連著時是空的,再也連不上時留著最後的原因。
+#[derive(Clone, Default)]
+struct Trouble(Arc<Mutex<Option<Error>>>);
+
+impl Trouble {
+    fn set(&self, reason: Option<Error>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = reason;
+    }
+
+    fn reason(&self) -> Error {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).unwrap_or(Error::ConnectionFailed)
+    }
+}
+
+struct Request {
+    id: u64,
+    text: String,
+    /// 有沒有副作用:有的話,不確定主機做過沒有時不能重送。
+    write: bool,
+    /// 開始送給主機了:主機可能已經收到。
+    attempted: Arc<AtomicBool>,
+    reply: oneshot::Sender<Result<String, Error>>,
+}
+
+impl Connection {
+    pub(crate) async fn open(connector: Arc<dyn Connector>, credentials: Credentials) -> Result<Self, Error> {
+        let route = Route { connector, credentials };
+        let link = timeout(CONNECT_TIMEOUT, route.link(&mut None)).await.map_err(|_| Error::ConnectionFailed)??;
+        Ok(Connection::over(route, link))
+    }
+
+    fn over(route: Route, link: Link) -> Self {
+        let (requests, queue) = mpsc::channel(REQUESTS);
+        let trouble = Trouble::default();
+        let seen = trouble.clone();
+        let own_route = route.clone();
+        let exchanging = tokio::spawn(async move {
+            let mut exchange = Exchange {
+                queue,
+                waiting: BTreeMap::new(),
+                trouble: seen,
+            };
+            exchange.run(&route, link).await;
+        });
+        Connection {
+            route: own_route,
+            requests,
+            next_id: AtomicU64::new(HELLO_ID + 1),
+            trouble,
+            exchanging,
+        }
+    }
+
+    /// 主機上現在的聊天;沒有聊天是空的列表。
+    pub async fn chats(&self) -> Result<Vec<Chat>, Error> {
+        match self.request(|request_id| ClientMessage::AgentsList(AgentsList { request_id })).await? {
+            ServerMessage::AgentsListResult(result) => Ok(chats(result)),
+            ServerMessage::ErrorMessage(error) => Err(Error::of_host(&error)),
+            _ => Err(Error::ConnectionFailed),
+        }
+    }
+
+    /// 請主機移除這台裝置,然後中斷。送出之後被拒絕也算成功;
+    /// 回錯誤時裝置可能還在主機上。連線已經放棄時另開一條來做。有時間上限。
+    pub async fn revoke(self) -> Result<(), Error> {
+        let attempted = Arc::default();
+        let result = self.ask_to_revoke(&attempted).await;
+        let given_up = self.requests.is_closed();
+        let route = self.route.clone();
+        self.close().await;
+        if result.is_ok() || !given_up {
+            return result;
+        }
+        revoke(route, attempted).await
+    }
+
+    async fn ask_to_revoke(&self, attempted: &Arc<AtomicBool>) -> Result<(), Error> {
+        let revoking = self.ask(REVOKE_TIMEOUT, attempted, |request_id| {
+            ClientMessage::DeviceRevokeSelf(DeviceRevokeSelf { request_id })
+        });
+        match revoking.await {
+            Ok(ServerMessage::DeviceRevokeSelfResult(_)) | Err(Error::DeviceRevoked) => Ok(()),
+            Err(Error::AccessRefused) if attempted.load(Ordering::Relaxed) => Ok(()),
+            Ok(ServerMessage::ErrorMessage(error)) => match Error::of_host(&error) {
+                Error::DeviceRevoked => Ok(()),
+                error => Err(error),
+            },
+            Ok(_) => Err(Error::ConnectionFailed),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// 中斷,並等關閉的通知送出去(有時間上限)。直接放掉也會中斷,只是程式馬上結束時通知可能來不及送。
+    pub async fn close(self) {
+        drop(self.requests);
+        let _ = timeout(CLOSE_TIMEOUT, self.exchanging).await;
+    }
+
+    async fn request(&self, message: impl FnOnce(String) -> ClientMessage) -> Result<ServerMessage, Error> {
+        self.ask(REQUEST_TIMEOUT, &Arc::default(), message).await
+    }
+
+    /// 開始送給主機之後 `attempted` 就是真的。
+    async fn ask(&self, limit: Duration, attempted: &Arc<AtomicBool>, message: impl FnOnce(String) -> ClientMessage) -> Result<ServerMessage, Error> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let message = message(id.to_string());
+        let text = serde_json::to_string(&message).map_err(|_| Error::ConnectionFailed)?;
+        let write = message.is_write();
+        let (reply, answer) = oneshot::channel();
+        let request = Request {
+            id,
+            text,
+            write,
+            attempted: attempted.clone(),
+            reply,
+        };
+        let exchange = async {
+            self.requests.send(request).await.ok()?;
+            answer.await.ok()
+        };
+        match timeout(limit, exchange).await.ok().flatten() {
+            Some(answer) => serde_json::from_str(&answer?).map_err(|_| if write { Error::OutcomeUnknown } else { Error::ConnectionFailed }),
+            None if write && attempted.load(Ordering::Relaxed) => Err(Error::OutcomeUnknown),
+            None => Err(self.trouble.reason()),
+        }
+    }
+}
+
+/// 新開一條連線移除這台裝置;連不上就在期限內再試。`attempted` 是先前送出過撤銷。
+pub(crate) async fn revoke(route: Route, attempted: Arc<AtomicBool>) -> Result<(), Error> {
+    let mut reason = Error::ConnectionFailed;
+    let connecting = async {
+        let mut backoff = Backoff::default();
+        loop {
+            match route.link(&mut None).await {
+                Ok(link) => return Ok(link),
+                Err(Loss::Refused(error)) => return Err(error),
+                Err(loss) => {
+                    reason = loss.into();
+                    sleep(backoff.delay(loss == Loss::Replaced)).await;
+                }
+            }
+        }
+    };
+    match timeout(REVOKE_TIMEOUT, connecting).await {
+        Ok(Ok(link)) => {
+            let connection = Connection::over(route, link);
+            let result = connection.ask_to_revoke(&attempted).await;
+            connection.close().await;
+            result
+        }
+        Ok(Err(Error::DeviceRevoked)) => Ok(()),
+        Ok(Err(Error::AccessRefused)) if attempted.load(Ordering::Relaxed) => Ok(()),
+        Ok(Err(error)) => Err(error),
+        Err(_) => Err(reason),
+    }
+}
+
+#[derive(Deserialize)]
+struct Envelope {
+    request_id: Option<String>,
+}
+
+struct Waiting {
+    request: Request,
+    /// 在目前的 session 裡送過了。
+    sent: bool,
+}
+
+/// 還沒有回應的請求;跨越多條連線。
+struct Exchange {
+    queue: mpsc::Receiver<Request>,
+    waiting: BTreeMap<u64, Waiting>,
+    trouble: Trouble,
+}
+
+impl Exchange {
+    /// 直到 `Connection` 放掉,或再連也沒用。
+    async fn run(&mut self, route: &Route, mut link: Link) {
+        let mut backoff = Backoff::default();
+        loop {
+            let connected = Instant::now();
+            let Err(mut loss) = self.serve(&mut link).await else {
+                link.leave().await;
+                return;
+            };
+            backoff.connection_lasted(connected.elapsed());
+            let mut full = 0;
+            let mut kept = Some(link.into_session());
+            link = loop {
+                self.trouble.set(Some(loss.into()));
+                if matches!(loss, Loss::Refused(_)) {
+                    return;
+                }
+                match self.reconnect(route, &mut kept, backoff.delay(loss == Loss::Replaced)).await {
+                    None => return,
+                    Some(Ok(link)) => break link,
+                    Some(Err(Loss::Dropped(Error::DeviceLimit))) => {
+                        full += 1;
+                        loss = if full < DEVICE_LIMIT_ATTEMPTS {
+                            Loss::Dropped(Error::DeviceLimit)
+                        } else {
+                            Loss::Refused(Error::DeviceLimit)
+                        };
+                    }
+                    Some(Err(next)) => loss = next,
+                }
+            };
+            self.trouble.set(None);
+        }
+    }
+
+    /// 送出請求、把回應交給等它的人;`Connection` 放掉就回 `Ok`。只在等下一件事時可以被打斷。
+    async fn serve(&mut self, link: &mut Link) -> Result<(), Loss> {
+        link.catch_up().await?;
+        if !link.resumed {
+            self.start_over();
+        }
+        loop {
+            self.waiting.retain(|_, waiting| !waiting.request.reply.is_closed());
+            for waiting in self.waiting.values_mut().filter(|waiting| !waiting.sent) {
+                waiting.sent = true;
+                waiting.request.attempted.store(true, Ordering::Relaxed);
+                link.send(waiting.request.text.clone()).await?;
+            }
+            tokio::select! {
+                request = self.queue.recv() => match request {
+                    Some(request) => self.accept(request),
+                    None => return Ok(()),
+                },
+                event = link.wait() => if let Some(text) = link.handle(event?).await? {
+                    self.answer(text);
+                },
+            }
+        }
+    }
+
+    /// 等 `delay` 再連一次;途中收下的請求等連上再送。`Connection` 放掉了回 `None`。
+    async fn reconnect(&mut self, route: &Route, kept: &mut Option<ResumableSession>, delay: Duration) -> Option<Result<Link, Loss>> {
+        let mut attempt = pin!(async {
+            sleep(delay).await;
+            timeout(CONNECT_TIMEOUT, route.link(kept)).await.unwrap_or(Err(Loss::DROPPED))
+        });
+        loop {
+            tokio::select! {
+                result = &mut attempt => return Some(result),
+                request = self.queue.recv() => self.accept(request?),
+            }
+        }
+    }
+
+    fn accept(&mut self, request: Request) {
+        self.waiting.insert(request.id, Waiting { request, sent: false });
+    }
+
+    /// 主機不記得之前的 session:讀取重新送,送過的寫入不知道做了沒有,以錯誤結束。
+    fn start_over(&mut self) {
+        for (id, mut waiting) in std::mem::take(&mut self.waiting) {
+            if waiting.sent && waiting.request.write {
+                let _ = waiting.request.reply.send(Err(Error::OutcomeUnknown));
+            } else {
+                waiting.sent = false;
+                self.waiting.insert(id, waiting);
+            }
+        }
+    }
+
+    fn answer(&mut self, text: String) {
+        if let Ok(Envelope { request_id: Some(id) }) = serde_json::from_str(&text)
+            && let Some(waiting) = id.parse().ok().and_then(|id: u64| self.waiting.remove(&id))
+        {
+            let _ = waiting.request.reply.send(Ok(text));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    use purrdr_protocol::TabClose;
+    use purrdr_relay_wire::frame::Frame;
+    use purrdr_relay_wire::pairing_wire::host_fingerprint;
+    use purrdr_relay_wire::resume::{ResumeRequest, reply_json};
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::connector::{BoxFuture, Dial, DialError, Incoming, Wire};
+    use crate::pairing::tests::{Far, HostChannel, HostKeys, UP, client, host_keys, wire};
+    use crate::{ChatStatus, Client};
+
+    const APP_KEY: &str = "b0a1a2a3a4a5a6a7a8a9aaabacadaeaf202122232425262728292a2b2c2d2e2f";
+    const TOKEN: &str = "device-token-value";
+
+    fn credentials(fingerprint: String) -> Credentials {
+        Credentials {
+            relay_url: "https://relay.example".to_owned(),
+            room: "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd".to_owned(),
+            host_fingerprint: fingerprint,
+            app_key: APP_KEY.to_owned(),
+            device_token: TOKEN.to_owned(),
+        }
+    }
+
+    /// 中繼服務:每次撥號交出一條新的線;先用完排好的拒絕。
+    struct Switchboard {
+        refusals: Arc<Mutex<VecDeque<DialError>>>,
+        dials: mpsc::UnboundedSender<(Instant, Option<Far>)>,
+    }
+
+    impl Connector for Switchboard {
+        fn connect(&self, _: Dial) -> BoxFuture<'_, Result<Wire, DialError>> {
+            let refusal = self.refusals.lock().unwrap().pop_front();
+            Box::pin(async move {
+                if let Some(refusal) = refusal {
+                    let _ = self.dials.send((Instant::now(), None));
+                    return Err(refusal);
+                }
+                let (near, far) = wire();
+                let _ = self.dials.send((Instant::now(), Some(far)));
+                Ok(near)
+            })
+        }
+    }
+
+    struct Relay {
+        keys: HostKeys,
+        refusals: Arc<Mutex<VecDeque<DialError>>>,
+        dials: mpsc::UnboundedReceiver<(Instant, Option<Far>)>,
+    }
+
+    impl Relay {
+        fn new() -> (Relay, Client) {
+            let (sender, dials) = mpsc::unbounded_channel();
+            let refusals = Arc::default();
+            let board = Switchboard {
+                refusals: Arc::clone(&refusals),
+                dials: sender,
+            };
+            let keys = host_keys();
+            (Relay { keys, refusals, dials }, Client::with_connector(Arc::new(board)))
+        }
+
+        fn credentials(&self) -> Credentials {
+            credentials(host_fingerprint(&self.keys.public))
+        }
+
+        fn refuse(&self, refusals: impl IntoIterator<Item = DialError>) {
+            self.refusals.lock().unwrap().extend(refusals);
+        }
+
+        async fn dialed(&mut self) -> Instant {
+            self.dials.recv().await.unwrap().0
+        }
+
+        async fn line(&mut self) -> (Instant, Far) {
+            loop {
+                if let (at, Some(far)) = self.dials.recv().await.unwrap() {
+                    return (at, far);
+                }
+            }
+        }
+
+        /// 接起下一次連線,走到主機收到接回請求。
+        async fn answer(&mut self) -> Host {
+            let (at, far) = self.line().await;
+            let mut channel = far.accept(&self.keys).await;
+            assert!(channel.receive().await == Frame::Auth(TOKEN.to_owned()), "第一個加密訊息是裝置權杖");
+            let Frame::Resume(asked) = channel.receive().await else {
+                panic!("權杖之後緊接著接回請求");
+            };
+            Host {
+                channel,
+                asked,
+                at,
+                heard: 0,
+                said: 0,
+            }
+        }
+
+        /// 一段時間內都沒有再撥號。
+        async fn stays_quiet(&mut self) {
+            sleep(Duration::from_secs(600)).await;
+            assert!(self.dials.try_recv().is_err(), "不該再連");
+        }
+    }
+
+    /// 主機這一側的一條連線。
+    struct Host {
+        channel: HostChannel,
+        asked: ResumeRequest,
+        at: Instant,
+        heard: u64,
+        said: u64,
+    }
+
+    impl Host {
+        async fn resumes(&mut self, before: &Host) {
+            assert_eq!(self.asked.session_id, before.asked.session_id);
+            assert_eq!(self.asked.last_received_seq, before.said, "回報收到哪裡");
+            (self.heard, self.said) = (before.heard, before.said);
+            self.channel.send(Frame::ResumeReply(reply_json(true, self.heard))).await;
+        }
+
+        async fn starts_over(&mut self) {
+            self.channel.send(Frame::ResumeReply(reply_json(false, 0))).await;
+            let hello = self.request().await;
+            assert_eq!(hello["type"], "hello");
+            self.reply(welcome(&hello["request_id"])).await;
+        }
+
+        /// 下一則有序號的訊息,略過 ack。
+        async fn request(&mut self) -> Value {
+            loop {
+                match self.channel.receive().await {
+                    Frame::Sequenced { seq, text } => {
+                        self.heard += 1;
+                        assert_eq!(seq, self.heard);
+                        return serde_json::from_str(&text).unwrap();
+                    }
+                    Frame::Ack(_) => {}
+                    other => panic!("應該是有序號的訊息:{other:?}"),
+                }
+            }
+        }
+
+        async fn say(&mut self, seq: u64, message: &Value) {
+            self.channel
+                .send(Frame::Sequenced {
+                    seq,
+                    text: message.to_string(),
+                })
+                .await;
+        }
+
+        async fn reply(&mut self, message: Value) {
+            self.said += 1;
+            self.say(self.said, &message).await;
+        }
+
+        async fn relay_closes(&self, code: Option<u16>) {
+            self.channel.far.to_client.send(Incoming::Closed(code)).await.unwrap();
+        }
+    }
+
+    fn welcome(request_id: &Value) -> Value {
+        json!({
+            "type": "welcome", "request_id": request_id, "protocol_version": 1, "host_service_version": "0.30.0",
+            "herdr": {"version": "0.9.5", "protocol": 1, "capabilities": []}, "read_only": false
+        })
+    }
+
+    fn agents(asked: &Value, status: &str) -> Value {
+        let agent = json!({"pane_id": "p", "workspace_id": "w", "tab_id": "t", "status": status});
+        json!({"type": "agents.list.result", "request_id": asked["request_id"], "workspaces": [], "agents": [agent]})
+    }
+
+    fn close(code: u16) -> Frame {
+        Frame::Close { code, reason: String::new() }
+    }
+
+    async fn connected() -> (Relay, Arc<Connection>, Host) {
+        let (mut relay, client) = Relay::new();
+        let credentials = relay.credentials();
+        let connecting = tokio::spawn(async move { client.connect(&credentials).await });
+        let mut host = relay.answer().await;
+        assert_eq!(host.asked.last_received_seq, 0);
+        host.starts_over().await;
+        (relay, Arc::new(connecting.await.unwrap().unwrap()), host)
+    }
+
+    fn list(connection: &Arc<Connection>) -> JoinHandle<Result<Vec<Chat>, Error>> {
+        let connection = connection.clone();
+        tokio::spawn(async move { connection.chats().await })
+    }
+
+    fn close_tab(connection: &Arc<Connection>) -> JoinHandle<Result<ServerMessage, Error>> {
+        let connection = connection.clone();
+        let message = |request_id| {
+            ClientMessage::TabClose(TabClose {
+                request_id,
+                tab_id: "t".to_owned(),
+            })
+        };
+        tokio::spawn(async move { connection.request(message).await })
+    }
+
+    async fn status(listed: JoinHandle<Result<Vec<Chat>, Error>>) -> ChatStatus {
+        listed.await.unwrap().unwrap()[0].status
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_greeting_accepts_a_host_without_herdr_and_claims_nothing_else() {
+        let (mut relay, client) = Relay::new();
+        let credentials = relay.credentials();
+        tokio::spawn(async move { client.connect(&credentials).await });
+        let mut host = relay.answer().await;
+        host.channel.send(Frame::ResumeReply(reply_json(false, 0))).await;
+        let hello = host.request().await;
+        assert_eq!(
+            hello,
+            json!({"type": "hello", "request_id": hello["request_id"], "protocol_version": 1, "accepts_herdr_state": true})
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pings_are_answered_while_idle_and_answers_reach_the_request_they_belong_to() {
+        let (_relay, connection, mut host) = connected().await;
+        host.channel.send(Frame::Ping).await;
+        while host.channel.receive().await != Frame::Pong {}
+
+        let (first, second) = (list(&connection), list(&connection));
+        let (one, two) = (host.request().await, host.request().await);
+        host.reply(json!({"type": "from.a.newer.host"})).await;
+        host.reply(agents(&two, "done")).await;
+        host.reply(agents(&one, "idle")).await;
+        let mut seen = [status(first).await, status(second).await];
+        seen.sort_by_key(|status| *status == ChatStatus::Done);
+        assert_eq!(seen, [ChatStatus::Idle, ChatStatus::Done]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_the_host_never_got_is_sent_again_after_resuming() {
+        let (mut relay, connection, host) = connected().await;
+        host.relay_closes(Some(1006)).await;
+        let lost = Instant::now();
+        let listed = list(&connection);
+        let mut resumed = relay.answer().await;
+        assert_eq!(resumed.at, lost, "第一次立刻重連");
+        resumed.resumes(&host).await;
+        let asked = resumed.request().await;
+        resumed.reply(agents(&asked, "idle")).await;
+        assert_eq!(status(listed).await, ChatStatus::Idle);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn messages_around_a_drop_are_neither_lost_nor_handled_twice() {
+        let (mut relay, connection, mut host) = connected().await;
+        let (first, second) = (list(&connection), close_tab(&connection));
+        let (one, two) = (host.request().await, host.request().await);
+        let (listing, closing) = if one["type"] == "agents.list" { (one, two) } else { (two, one) };
+        host.heard -= 1;
+        host.relay_closes(None).await;
+
+        let mut resumed = relay.answer().await;
+        resumed.resumes(&host).await;
+        let again = resumed.request().await;
+        assert!(again == listing || again == closing, "主機沒收到的那一則以原序號補送");
+        resumed.say(1, &welcome(&json!("0"))).await;
+        resumed.reply(agents(&listing, "working")).await;
+        resumed.say(2, &agents(&listing, "idle")).await;
+        resumed.reply(json!({"type": "tab.close.result", "request_id": closing["request_id"]})).await;
+        assert_eq!(status(first).await, ChatStatus::Working);
+        assert!(matches!(second.await.unwrap(), Ok(ServerMessage::TabCloseResult(_))));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn when_the_host_lost_the_session_reads_are_asked_again_but_writes_are_not() {
+        let (mut relay, connection, mut host) = connected().await;
+        let read = list(&connection);
+        host.request().await;
+        let write = close_tab(&connection);
+        assert_eq!(host.request().await["type"], "tab.close");
+        host.relay_closes(None).await;
+
+        let mut fresh = relay.answer().await;
+        let not_sent_yet = close_tab(&connection);
+        sleep(Duration::from_millis(1)).await;
+        fresh.starts_over().await;
+        assert_eq!(write.await.unwrap(), Err(Error::OutcomeUnknown), "可能做過的寫入不重送");
+        let asked = fresh.request().await;
+        assert_eq!(asked["type"], "agents.list");
+        fresh.reply(agents(&asked, "done")).await;
+        assert_eq!(status(read).await, ChatStatus::Done);
+        let closing = fresh.request().await;
+        assert_eq!(closing["type"], "tab.close", "斷線期間才提出、沒送出過的寫入照送");
+        fresh.reply(json!({"type": "tab.close.result", "request_id": closing["request_id"]})).await;
+        assert!(not_sent_yet.await.unwrap().is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_that_claims_more_than_was_sent_gets_a_new_session() {
+        let (mut relay, connection, host) = connected().await;
+        host.relay_closes(None).await;
+        let mut confused = relay.answer().await;
+        confused.channel.send(Frame::ResumeReply(reply_json(true, 99))).await;
+        assert!(confused.channel.receive().await == close(1000), "主機那邊的 session 也結束");
+
+        let mut fresh = relay.answer().await;
+        assert_ne!(fresh.asked.session_id, host.asked.session_id);
+        assert_eq!(fresh.asked.last_received_seq, 0);
+        fresh.starts_over().await;
+        let listed = list(&connection);
+        let asked = fresh.request().await;
+        fresh.reply(agents(&asked, "idle")).await;
+        assert_eq!(status(listed).await, ChatStatus::Idle);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_skipped_number_or_an_unnumbered_message_makes_the_client_resume() {
+        for wrong in [Frame::Sequenced { seq: 9, text: "{}".to_owned() }, Frame::Text("{}".to_owned())] {
+            let (mut relay, _connection, mut host) = connected().await;
+            host.channel.send(wrong).await;
+            relay.answer().await.resumes(&host).await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_that_goes_silent_is_treated_as_a_dropped_connection() {
+        let (mut relay, _connection, mut host) = connected().await;
+        sleep(Duration::from_secs(40)).await;
+        host.channel.send(Frame::Ping).await;
+        let heard = Instant::now();
+        let mut resumed = relay.answer().await;
+        assert_eq!((resumed.at - heard).as_secs(), 45);
+        resumed.resumes(&host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reconnecting_starts_at_once_and_slows_down_the_longer_the_host_is_away() {
+        let (mut relay, _connection, host) = connected().await;
+        sleep(Duration::from_secs(20)).await;
+        relay.refuse([DialError::Network; 30]);
+        let lost = Instant::now();
+        host.relay_closes(Some(1006)).await;
+        let mut dialed = Vec::new();
+        for _ in 0..30 {
+            dialed.push(relay.dialed().await - lost);
+        }
+        let millis: Vec<u128> = dialed.iter().take(6).map(Duration::as_millis).collect();
+        assert_eq!(millis, [0, 500, 1500, 3500, 7500, 11500]);
+        let last = dialed[29] - dialed[28];
+        assert_eq!(last.as_secs(), 60, "最多隔一分鐘");
+        relay.answer().await.resumes(&host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_replaced_connection_waits_longer_each_time_before_coming_back() {
+        let (mut relay, _connection, mut host) = connected().await;
+        for seconds in [5, 10, 20, 40, 60, 60] {
+            let replaced = Instant::now();
+            host.relay_closes(Some(4000)).await;
+            let mut next = relay.answer().await;
+            assert_eq!((next.at - replaced).as_secs(), seconds);
+            next.starts_over().await;
+            host = next;
+        }
+        for _ in 0..5 {
+            sleep(Duration::from_secs(15)).await;
+            host.channel.send(Frame::Ping).await;
+        }
+        let replaced = Instant::now();
+        host.relay_closes(Some(4000)).await;
+        assert_eq!((relay.dialed().await - replaced).as_secs(), 5, "穩定連了一陣子就重新算");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn revoked_credentials_end_the_connection_without_another_attempt() {
+        for reason in 0..3 {
+            let (mut relay, connection, mut host) = connected().await;
+            let waiting = list(&connection);
+            host.request().await;
+            match reason {
+                0 => host.relay_closes(Some(4001)).await,
+                1 => host.channel.send(close(4401)).await,
+                _ => {
+                    relay.refuse([DialError::Rejected(401)]);
+                    host.relay_closes(None).await;
+                    relay.dialed().await;
+                }
+            }
+            let expected = [Error::DeviceRevoked, Error::DeviceRevoked, Error::AccessRefused][reason];
+            assert_eq!(waiting.await.unwrap(), Err(expected));
+            assert_eq!(connection.chats().await, Err(expected));
+            relay.stays_quiet().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_full_house_after_a_drop_is_waited_out_because_the_old_connection_may_still_count() {
+        let (mut relay, connection, mut host) = connected().await;
+        let waiting = list(&connection);
+        let asked = host.request().await;
+        relay.refuse([DialError::Rejected(409); 5]);
+        host.relay_closes(None).await;
+        let mut resumed = relay.answer().await;
+        resumed.resumes(&host).await;
+        resumed.reply(agents(&asked, "idle")).await;
+        assert_eq!(status(waiting).await, ChatStatus::Idle);
+    }
+
+    /// 斷線之後中繼服務一直說裝置已滿,直到連線放棄。
+    async fn given_up() -> (Relay, Connection) {
+        let (mut relay, connection, host) = connected().await;
+        relay.refuse([DialError::Rejected(409); 8]);
+        host.relay_closes(None).await;
+        for _ in 0..8 {
+            relay.dialed().await;
+        }
+        relay.stays_quiet().await;
+        assert_eq!(connection.chats().await, Err(Error::DeviceLimit));
+        (relay, Arc::into_inner(connection).unwrap())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_that_gave_up_can_still_remove_the_device() {
+        let (mut relay, connection) = given_up().await;
+        let revoking = tokio::spawn(connection.revoke());
+        let mut host = relay.answer().await;
+        host.starts_over().await;
+        let asked = host.request().await;
+        assert_eq!(asked["type"], "device.revoke_self");
+        host.reply(revoked(&asked)).await;
+        assert_eq!(revoking.await.unwrap(), Ok(()));
+
+        let (relay, connection) = given_up().await;
+        relay.refuse([DialError::Rejected(409); 50]);
+        let started = Instant::now();
+        assert_eq!(connection.revoke().await, Err(Error::DeviceLimit));
+        assert!(started.elapsed().as_secs() <= 20, "{:?}", started.elapsed());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_token_the_host_refuses_after_reconnecting_is_not_tried_again() {
+        let (mut relay, _connection, host) = connected().await;
+        host.relay_closes(None).await;
+        let mut refusing = relay.answer().await;
+        refusing.channel.send(Frame::ResumeReply(reply_json(false, 0))).await;
+        refusing.request().await;
+        refusing.reply(json!({"type": "error", "code": "device_token_revoked", "message": "x"})).await;
+        relay.stays_quiet().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn another_host_after_a_drop_never_sees_the_token_and_every_request_learns_why() {
+        let (mut relay, connection, mut host) = connected().await;
+        let waiting = list(&connection);
+        host.request().await;
+        host.relay_closes(None).await;
+
+        let (_, mut far) = relay.line().await;
+        far.text(UP).await;
+        assert!(far.from_client.recv().await.is_some());
+        let public: String = host_keys().public.iter().map(|byte| format!("{byte:02x}")).collect();
+        let answer = json!({"v": 1, "suite": "mlkem768-nkpsk0", "kem_ciphertext": "", "host_public_key": public});
+        far.to_client.send(Incoming::Binary(answer.to_string().into_bytes())).await.unwrap();
+        assert!(far.from_client.recv().await.is_none(), "協商之後什麼都沒送");
+        assert_eq!(waiting.await.unwrap(), Err(Error::HostMismatch));
+        assert_eq!(connection.chats().await, Err(Error::HostMismatch));
+        relay.stays_quiet().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_was_received_is_acknowledged_after_a_second_or_sixteen_messages() {
+        let (_relay, _connection, mut host) = connected().await;
+        let received = Instant::now();
+        assert!(host.channel.receive().await == Frame::Ack(1));
+        assert_eq!((Instant::now() - received).as_secs(), 1);
+        for _ in 0..16 {
+            host.reply(json!({"type": "from.a.newer.host"})).await;
+        }
+        let received = Instant::now();
+        assert!(host.channel.receive().await == Frame::Ack(17));
+        assert_eq!(Instant::now(), received);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_that_refuses_ends_the_attempt_and_a_refused_request_does_not_end_the_connection() {
+        let refused = |request_id: &Value| json!({"type": "error", "request_id": request_id, "code": "herdr_unavailable", "message": "x"});
+        let (mut relay, client) = Relay::new();
+        let credentials = relay.credentials();
+        let connecting = tokio::spawn(async move { client.connect(&credentials).await });
+        let mut host = relay.answer().await;
+        host.channel.send(Frame::ResumeReply(reply_json(false, 0))).await;
+        let hello = host.request().await;
+        host.reply(refused(&hello["request_id"])).await;
+        assert_eq!(connecting.await.unwrap().err(), Some(Error::HerdrFailed));
+
+        let (_relay, connection, mut host) = connected().await;
+        let listed = list(&connection);
+        let asked = host.request().await;
+        host.reply(refused(&asked["request_id"])).await;
+        assert_eq!(listed.await.unwrap(), Err(Error::HerdrFailed));
+        let listed = list(&connection);
+        let asked = host.request().await;
+        host.reply(agents(&asked, "idle")).await;
+        assert_eq!(status(listed).await, ChatStatus::Idle);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_that_never_answers_is_given_up_after_the_timeouts() {
+        let started = Instant::now();
+        let stuck = client(None);
+        assert_eq!(stuck.connect(&credentials("ab".repeat(32))).await.err(), Some(Error::RelayUnreachable));
+        assert_eq!(started.elapsed().as_secs(), 10);
+
+        let (_relay, connection, _host) = connected().await;
+        let started = Instant::now();
+        assert_eq!(connection.chats().await, Err(Error::ConnectionFailed));
+        assert_eq!(started.elapsed().as_secs(), 20);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropping_the_connection_closes_it_and_debug_output_carries_no_secrets() {
+        let (_relay, connection, mut host) = connected().await;
+        assert_eq!(format!("{connection:?}"), "Connection { .. }");
+        drop(connection);
+        assert!(host.channel.receive().await == close(1000), "主機不必留著等接回");
+        assert!(host.channel.far.from_client.recv().await.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropping_the_connection_while_it_is_away_stops_reconnecting() {
+        let (mut relay, connection, host) = connected().await;
+        relay.refuse([DialError::Network; 3]);
+        host.relay_closes(None).await;
+        for _ in 0..3 {
+            relay.dialed().await;
+        }
+        drop(connection);
+        relay.stays_quiet().await;
+    }
+
+    fn revoked(asked: &Value) -> Value {
+        json!({"type": "device.revoke_self.result", "request_id": asked["request_id"], "device_id": "d"})
+    }
+
+    fn owned(connection: Arc<Connection>) -> Connection {
+        Arc::into_inner(connection).unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn revoking_succeeds_when_the_host_says_so_or_stops_accepting_the_device_afterwards() {
+        for ending in 0..5 {
+            let (mut relay, connection, mut host) = connected().await;
+            let revoking = tokio::spawn(owned(connection).revoke());
+            let asked = host.request().await;
+            assert_eq!(asked["type"], "device.revoke_self");
+            match ending {
+                0 => host.reply(revoked(&asked)).await,
+                1 => host.relay_closes(Some(4001)).await,
+                2 => host.channel.send(close(4401)).await,
+                3 => {
+                    relay.refuse([DialError::Rejected(401)]);
+                    host.relay_closes(None).await;
+                    relay.dialed().await;
+                }
+                _ => {
+                    let reason = "device_revoked".to_owned();
+                    host.channel.send(Frame::Close { code: 1000, reason }).await;
+                }
+            }
+            assert_eq!(revoking.await.unwrap(), Ok(()), "第 {ending} 種");
+            relay.stays_quiet().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_revocation_the_host_may_not_have_seen_is_asked_again() {
+        let (mut relay, connection, mut host) = connected().await;
+        let revoking = tokio::spawn(owned(connection).revoke());
+        host.request().await;
+        host.relay_closes(None).await;
+        let mut fresh = relay.answer().await;
+        fresh.starts_over().await;
+        let asked = fresh.request().await;
+        assert_eq!(asked["type"], "device.revoke_self", "權杖還能用,代表還沒撤銷");
+        fresh.reply(revoked(&asked)).await;
+        assert_eq!(revoking.await.unwrap(), Ok(()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_revocation_that_cannot_be_confirmed_fails_within_the_time_limit() {
+        let (relay, connection, mut host) = connected().await;
+        let started = Instant::now();
+        let revoking = tokio::spawn(owned(connection).revoke());
+        host.request().await;
+        relay.refuse([DialError::Network; 50]);
+        host.relay_closes(None).await;
+        assert!(revoking.await.unwrap().is_err());
+        assert!((15..=20).contains(&started.elapsed().as_secs()), "{:?}", started.elapsed());
+
+        for (code, expected) in [("invalid_message", Error::HostTooOld), ("internal_error", Error::HostBusy)] {
+            let (_relay, connection, mut host) = connected().await;
+            let revoking = tokio::spawn(owned(connection).revoke());
+            let asked = host.request().await;
+            host.reply(json!({"type": "error", "request_id": asked["request_id"], "code": code, "message": "x"}))
+                .await;
+            assert_eq!(revoking.await.unwrap(), Err(expected));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_device_without_a_connection_can_be_revoked_and_a_refusal_before_asking_is_not_success() {
+        let (mut relay, client) = Relay::new();
+        let credentials = relay.credentials();
+        relay.refuse([DialError::Network]);
+        let revoking = tokio::spawn(async move { client.revoke(&credentials).await });
+        let mut host = relay.answer().await;
+        host.starts_over().await;
+        let asked = host.request().await;
+        host.reply(revoked(&asked)).await;
+        assert_eq!(revoking.await.unwrap(), Ok(()));
+
+        let (relay, client) = Relay::new();
+        relay.refuse([DialError::Rejected(401)]);
+        assert_eq!(client.revoke(&relay.credentials()).await, Err(Error::AccessRefused));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn closing_waits_until_the_goodbye_has_left() {
+        let (_relay, connection, mut host) = connected().await;
+        let closing = tokio::spawn(owned(connection).close());
+        while host.channel.receive().await != close(1000) {}
+        assert!(host.channel.far.from_client.recv().await.is_none());
+        assert!(!closing.is_finished(), "還沒確定送出去");
+        drop(host);
+        closing.await.unwrap();
+    }
+
+    async fn connecting_fails_with(refusal: DialError) -> Error {
+        let (relay, client) = Relay::new();
+        relay.refuse([refusal]);
+        client.connect(&relay.credentials()).await.unwrap_err()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_attempt_says_which_side_it_failed_on() {
+        assert_eq!(connecting_fails_with(DialError::Network).await, Error::RelayUnreachable);
+        assert_eq!(connecting_fails_with(DialError::Rejected(429)).await, Error::RelayBusy);
+        assert_eq!(connecting_fails_with(DialError::Rejected(503)).await, Error::RelayBusy);
+        assert_eq!(connecting_fails_with(DialError::Rejected(401)).await, Error::AccessRefused);
+        assert_eq!(connecting_fails_with(DialError::Rejected(409)).await, Error::DeviceLimit);
+
+        let (mut relay, client) = Relay::new();
+        let credentials = relay.credentials();
+        let connecting = tokio::spawn(async move { client.connect(&credentials).await });
+        let (_, far) = relay.line().await;
+        far.text(r#"{"type":"peer","state":"down"}"#).await;
+        assert_eq!(connecting.await.unwrap().unwrap_err(), Error::HostOffline);
+
+        for (code, expected) in [
+            ("device_token_revoked", Error::DeviceRevoked),
+            ("protocol_version_unsupported", Error::VersionUnsupported),
+            ("internal_error", Error::HostBusy),
+        ] {
+            let (mut relay, client) = Relay::new();
+            let credentials = relay.credentials();
+            let connecting = tokio::spawn(async move { client.connect(&credentials).await });
+            let mut host = relay.answer().await;
+            host.channel.send(Frame::ResumeReply(reply_json(false, 0))).await;
+            let hello = host.request().await;
+            host.reply(json!({"type": "error", "request_id": hello["request_id"], "code": code, "message": "x"}))
+                .await;
+            assert_eq!(connecting.await.unwrap().unwrap_err(), expected, "{code}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_that_is_an_error_says_what_is_wrong_on_the_host() {
+        let cases = [
+            (json!({"code": "herdr_unavailable", "herdr_state": "not_installed"}), Error::HerdrMissing),
+            (json!({"code": "herdr_unavailable", "herdr_state": "not_running"}), Error::HerdrStopped),
+            (json!({"code": "herdr_unavailable", "herdr_state": "from_a_newer_host"}), Error::HerdrFailed),
+            (json!({"code": "herdr_error"}), Error::HerdrFailed),
+            (json!({"code": "invalid_message"}), Error::HostTooOld),
+            (json!({"code": "internal_error"}), Error::HostBusy),
+            (json!({"code": "from_a_newer_host"}), Error::ConnectionFailed),
+        ];
+        let (_relay, connection, mut host) = connected().await;
+        for (mut answer, expected) in cases {
+            let listed = list(&connection);
+            let asked = host.request().await;
+            answer["type"] = json!("error");
+            answer["message"] = json!("x");
+            answer["request_id"] = asked["request_id"].clone();
+            host.reply(answer.clone()).await;
+            assert_eq!(listed.await.unwrap(), Err(expected), "{answer}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_that_runs_out_of_time_reports_what_is_wrong_right_now() {
+        let (relay, connection, host) = connected().await;
+        relay.refuse([DialError::Network; 50]);
+        host.relay_closes(None).await;
+        assert_eq!(connection.chats().await, Err(Error::RelayUnreachable));
+
+        let (_relay, connection, mut host) = connected().await;
+        let closing = close_tab(&connection);
+        host.request().await;
+        assert_eq!(closing.await.unwrap(), Err(Error::OutcomeUnknown), "主機可能做了");
+        assert_eq!(connection.chats().await, Err(Error::ConnectionFailed), "連著卻沒回應:原因不明");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn being_removed_with_a_change_under_way_leaves_its_outcome_unknown() {
+        let (_relay, connection, mut host) = connected().await;
+        let closing = close_tab(&connection);
+        host.request().await;
+        host.relay_closes(Some(4001)).await;
+        assert_eq!(closing.await.unwrap(), Err(Error::OutcomeUnknown));
+        assert_eq!(close_tab(&connection).await.unwrap(), Err(Error::DeviceRevoked), "這一個根本沒送");
+    }
+}

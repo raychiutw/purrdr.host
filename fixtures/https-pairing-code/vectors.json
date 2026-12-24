@@ -1,0 +1,238 @@
+{
+  "addresses": [
+    {
+      "address": "https://studio.example.ts.net",
+      "canonical_address": "https://studio.example.ts.net:443"
+    },
+    {
+      "address": "https://studio.example.ts.net/",
+      "canonical_address": "https://studio.example.ts.net:443"
+    },
+    {
+      "address": "https://studio.example.ts.net:443",
+      "canonical_address": "https://studio.example.ts.net:443"
+    },
+    {
+      "address": "https://studio.example.ts.net:0443",
+      "canonical_address": "https://studio.example.ts.net:443"
+    },
+    {
+      "address": "HTTPS://Studio.Example.TS.net:8443/",
+      "canonical_address": "https://studio.example.ts.net:8443"
+    },
+    {
+      "address": "https://studio",
+      "canonical_address": "https://studio:443"
+    },
+    {
+      "address": "https://xn--r8jz45g.jp",
+      "canonical_address": "https://xn--r8jz45g.jp:443"
+    },
+    {
+      "address": "https://203.0.113.5",
+      "canonical_address": "https://203.0.113.5:443"
+    },
+    {
+      "address": "https://203.0.113.5:47821/",
+      "canonical_address": "https://203.0.113.5:47821"
+    },
+    {
+      "address": "https://[2001:DB8::1]",
+      "canonical_address": "https://[2001:0db8:0000:0000:0000:0000:0000:0001]:443"
+    },
+    {
+      "address": "https://[2001:db8:0:0:0:0:0:1]:47821",
+      "canonical_address": "https://[2001:0db8:0000:0000:0000:0000:0000:0001]:47821"
+    },
+    {
+      "address": "https://[::ffff:203.0.113.5]",
+      "canonical_address": "https://[0000:0000:0000:0000:0000:ffff:cb00:7105]:443"
+    },
+    {
+      "address": "https://1a.example",
+      "canonical_address": "https://1a.example:443"
+    },
+    {
+      "address": "",
+      "canonical_address": null
+    },
+    {
+      "address": "https://",
+      "canonical_address": null
+    },
+    {
+      "address": "https://:443",
+      "canonical_address": null
+    },
+    {
+      "address": "http://studio.example.ts.net",
+      "canonical_address": null
+    },
+    {
+      "address": "studio.example.ts.net",
+      "canonical_address": null
+    },
+    {
+      "address": " https://studio.example.ts.net",
+      "canonical_address": null
+    },
+    {
+      "address": "https://studio.example.ts.net ",
+      "canonical_address": null
+    },
+    {
+      "address": "https://studio.example.ts.net//",
+      "canonical_address": null
+    },
+    {
+      "address": "https://studio.example.ts.net/pair",
+      "canonical_address": null
+    },
+    {
+      "address": "https://studio.example.ts.net?x=1",
+      "canonical_address": null
+    },
+    {
+      "address": "https://studio.example.ts.net#x",
+      "canonical_address": null
+    },
+    {
+      "address": "https://user@studio.example.ts.net",
+      "canonical_address": null
+    },
+    {
+      "address": "https://studio.example.ts.net:",
+      "canonical_address": null
+    },
+    {
+      "address": "https://studio.example.ts.net:0",
+      "canonical_address": null
+    },
+    {
+      "address": "https://studio.example.ts.net:65536",
+      "canonical_address": null
+    },
+    {
+      "address": "https://studio.example.ts.net:+443",
+      "canonical_address": null
+    },
+    {
+      "address": "https://studio.example.ts.net:443:443",
+      "canonical_address": null
+    },
+    {
+      "address": "https://studio.example.ts.net.",
+      "canonical_address": null
+    },
+    {
+      "address": "https://studio..example",
+      "canonical_address": null
+    },
+    {
+      "address": "https://-studio.example",
+      "canonical_address": null
+    },
+    {
+      "address": "https://my_studio.example",
+      "canonical_address": null
+    },
+    {
+      "address": "https://例え.jp",
+      "canonical_address": null
+    },
+    {
+      "address": "https://studio%2eexample",
+      "canonical_address": null
+    },
+    {
+      "address": "https://127.1",
+      "canonical_address": null
+    },
+    {
+      "address": "https://2130706433",
+      "canonical_address": null
+    },
+    {
+      "address": "https://0x7f000001",
+      "canonical_address": null
+    },
+    {
+      "address": "https://203.0.113.05",
+      "canonical_address": null
+    },
+    {
+      "address": "https://203.0.113.256",
+      "canonical_address": null
+    },
+    {
+      "address": "https://2001:db8::1",
+      "canonical_address": null
+    },
+    {
+      "address": "https://[fe80::1%25en0]",
+      "canonical_address": null
+    },
+    {
+      "address": "https://[2001:db8::1]443",
+      "canonical_address": null
+    }
+  ],
+  "derivations": [
+    {
+      "address": "https://studio.example.ts.net",
+      "binding": "afaba39df2c10bf66020cbfac1cc10c6c69e40c2521c5ca3c1929c6a6cfb206c",
+      "canonical_address": "https://studio.example.ts.net:443",
+      "commitment": "d55f878fdcdc84222479d9f42275e2f5d7842982f1da581fa11caa8e80376a03",
+      "device_nonce": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+      "host_nonce": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+      "name": "public_ca",
+      "tls_fingerprint": null,
+      "verification_code": "500291"
+    },
+    {
+      "address": "https://203.0.113.5:47821",
+      "binding": "e1fb52107c68a9faaf0bc8009a0bee75e2696a160aed3f37bac8688fcca26436",
+      "canonical_address": "https://203.0.113.5:47821",
+      "commitment": "730836196be3e41b60a61c23ce21268c1256d0389cdfd9e152fafda2225d79f3",
+      "device_nonce": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+      "host_nonce": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+      "name": "pinned",
+      "tls_fingerprint": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+      "verification_code": "929238"
+    },
+    {
+      "address": "https://203.0.113.5:47821",
+      "binding": "9734a8f0840f6aa40c21def9ace95d83cd0764b6a5f771b1bcbe7267c3048012",
+      "canonical_address": "https://203.0.113.5:47821",
+      "commitment": "ade401d482f89102e9ba7f1c3bccacb860aa08530ab20be8d97f3a4f76f44f77",
+      "device_nonce": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+      "host_nonce": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+      "name": "another_fingerprint",
+      "tls_fingerprint": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9PkA",
+      "verification_code": "761157"
+    },
+    {
+      "address": "https://[2001:db8::1]:47821",
+      "binding": "a79e264e195c97b70c5fa1541361eec3eeb385d5fc6a82d536b59b3480a185db",
+      "canonical_address": "https://[2001:0db8:0000:0000:0000:0000:0000:0001]:47821",
+      "commitment": "39061d0b4675ed17f8d4f54b789923c083ecc3f135bee15f4af48d739878071f",
+      "device_nonce": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+      "host_nonce": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+      "name": "ipv6",
+      "tls_fingerprint": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+      "verification_code": "884650"
+    },
+    {
+      "address": "https://studio.example.ts.net",
+      "binding": "afaba39df2c10bf66020cbfac1cc10c6c69e40c2521c5ca3c1929c6a6cfb206c",
+      "canonical_address": "https://studio.example.ts.net:443",
+      "commitment": "d55f878fdcdc84222479d9f42275e2f5d7842982f1da581fa11caa8e80376a03",
+      "device_nonce": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+      "host_nonce": "28554ffdaccebd7ecb9f313a72e272e27fe3f2c7b1d15b1c6a7df5a361769dd8",
+      "name": "leading_zeros",
+      "tls_fingerprint": null,
+      "verification_code": "020055"
+    }
+  ],
+  "description": "HTTPS 配對的驗證碼推導(ADR-0042):位址的標準形式、綁定值、承諾與驗證碼。說明見 README.md。"
+}

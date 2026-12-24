@@ -21,6 +21,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use super::frame::Frame;
 use super::handshake::{ERROR_DEVICE_LIMIT, ERROR_OVERLOADED, error_reply};
 use super::link::{BoxFuture, RelayLink, WireIn, WireOut};
+use super::pairing_code::HandshakeHash;
 use super::pairing_wire::{FailureReason, PairingRequest, PairingStatus};
 use super::resume::ResumeRequest;
 use super::sessions::SessionRegistry;
@@ -52,12 +53,12 @@ const FORWARD_FLUSH: Duration = Duration::from_secs(5);
 /// 加密通道建好後交給誰處理(正式是 `connection::serve`;測試可換成別的)。第二個參數是 app 在加密通道裡送來的裝置權杖。
 pub type Accept = Arc<dyn Fn(Channel, Option<String>) -> BoxFuture<'static, ()> + Send + Sync>;
 
-/// 配對請求(種類 11,ADR-0030)交給誰處理:拿到請求與這條連線(只准送種類 12)。正式是主機服務的配對處理;沒有就用 `refuse_pairing`。
-pub type PairAccept = Arc<dyn Fn(Result<PairingRequest, FailureReason>, FrameLink) -> BoxFuture<'static, ()> + Send + Sync>;
+/// 配對請求(種類 11,ADR-0030)交給誰處理:拿到請求、這次握手的 handshake hash(驗證碼綁定它,ADR-0043)與這條連線(只准送種類 12)。正式是主機服務的配對處理;沒有就用 `refuse_pairing`。
+pub type PairAccept = Arc<dyn Fn(Result<PairingRequest, FailureReason>, HandshakeHash, FrameLink) -> BoxFuture<'static, ()> + Send + Sync>;
 
 /// 沒有配對處理端時的預設:回 `failed`／`pairing_unavailable` 後結束這條連線。
 pub fn refuse_pairing() -> PairAccept {
-    Arc::new(|_, link| {
+    Arc::new(|_, _, link| {
         Box::pin(finish_pairing(
             link,
             PairingStatus::Failed {
@@ -69,7 +70,12 @@ pub fn refuse_pairing() -> PairAccept {
 }
 
 /// 送出最後一則配對狀態(種類 12)並關閉這條連線:等寫的 task 把它送完才結束,否則 app 收不到。
-pub async fn finish_pairing(mut link: FrameLink, status: PairingStatus) {
+pub async fn finish_pairing(link: FrameLink, status: PairingStatus) {
+    deliver_pairing(link, status).await;
+}
+
+/// 同 `finish_pairing`,回傳是否全部交給中繼連線了。
+pub(crate) async fn deliver_pairing(mut link: FrameLink, status: PairingStatus) -> bool {
     let _ = link.outgoing.send(Frame::PairingStatus(status)).await;
     let _ = link
         .outgoing
@@ -81,18 +87,27 @@ pub async fn finish_pairing(mut link: FrameLink, status: PairingStatus) {
     // 要等「寫」的 task 送完:讀的 task 可能先因 app 離開而結束,不能以先結束的那個為準。
     let writer = link.writer;
     let pumps = &mut link.pumps;
-    let _ = tokio::time::timeout(FORWARD_FLUSH, async {
+    let written = tokio::time::timeout(FORWARD_FLUSH, async {
         while let Some(finished) = pumps.join_next_with_id().await {
-            let id = match &finished {
-                Ok((id, ())) => *id,
-                Err(error) => error.id(),
+            let (id, pumped) = match finished {
+                Ok(finished) => finished,
+                Err(error) => (error.id(), Pumped::Broken),
             };
             if writer.is_none_or(|writer| writer == id) {
-                break;
+                return pumped == Pumped::Closed;
             }
         }
-    })
-    .await;
+        false
+    });
+    written.await.unwrap_or(false)
+}
+
+/// 收或送的 task 怎麼結束的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pumped {
+    /// 連同關閉的框都送出去了。
+    Closed,
+    Broken,
 }
 
 pub struct SessionSettings {
@@ -348,6 +363,7 @@ pub enum Established {
     /// 配對請求(種類 11,ADR-0030):請求(格式壞掉的帶失敗原因,由配對處理端寫稽核並回 failed)與受限的連線(只准送種類 12),交給配對處理端。
     Pairing {
         request: Result<PairingRequest, FailureReason>,
+        handshake_hash: HandshakeHash,
         link: FrameLink,
     },
     /// 支援接回的 app(權杖之後送了種類 6,ADR-0029):加密通道的原始框,交給 session 層做序號、補送與接回。
@@ -358,7 +374,7 @@ pub enum Established {
 pub struct FrameLink {
     pub incoming: mpsc::Receiver<Frame>,
     pub outgoing: mpsc::Sender<Frame>,
-    pub(crate) pumps: JoinSet<()>,
+    pub(crate) pumps: JoinSet<Pumped>,
     /// 寫的 task 的 id;`finish_pairing` 要等它送完。None 代表以最先結束的 task 為準(測試替身)。
     pub(crate) writer: Option<tokio::task::Id>,
 }
@@ -429,7 +445,7 @@ async fn app_connection(
     log.record("relay app connected");
     match established {
         Established::Plain { channel, token } => accept(channel, token).await,
-        Established::Pairing { request, link } => pair(request, link).await,
+        Established::Pairing { request, handshake_hash, link } => pair(request, handshake_hash, link).await,
         Established::Resumable { token, request, link } => {
             // 這條連線的生命週期就是通道連著的期間:通道斷了(或被新連線取代)就結束,名額隨之放掉;邏輯連線(`serve`)留在登記表等接回。
             let detached = registry.attach(token, request, link, accept).await;
@@ -469,27 +485,25 @@ mod tests {
                     let closing = matches!(frame, Frame::Close { .. });
                     sink.lock().unwrap().push(frame);
                     if closing {
-                        return;
+                        return Pumped::Closed;
                     }
                 }
+                Pumped::Broken
             })
             .id();
         // 讀的 task 馬上結束。
-        pumps.spawn(async {});
+        pumps.spawn(async { Pumped::Broken });
         let link = FrameLink {
             incoming,
             outgoing,
             pumps,
             writer: Some(writer),
         };
-        finish_pairing(
-            link,
-            PairingStatus::Failed {
-                reason: FailureReason::PairingUnavailable,
-                retry_after_ms: None,
-            },
-        )
-        .await;
+        let status = PairingStatus::Failed {
+            reason: FailureReason::PairingUnavailable,
+            retry_after_ms: None,
+        };
+        assert!(deliver_pairing(link, status).await);
         let frames = delivered.lock().unwrap();
         assert_eq!(frames.len(), 2, "狀態與 close 都要送出: {frames:?}");
         assert!(matches!(frames[1], Frame::Close { .. }));

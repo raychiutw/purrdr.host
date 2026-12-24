@@ -33,7 +33,7 @@ const FORBIDDEN: [&str; 9] = [
     "openpty",
 ];
 /// 可以執行子行程的檔案(相對 `src/`)。
-const PROCESS_ALLOWED: [&str; 18] = [
+const PROCESS_ALLOWED: [&str; 17] = [
     // 只在 Windows 測試編譯:以 cmd 建 junction、查 8.3 短名(#303)。
     "file_scope_windows_tests.rs",
     "agent_integration.rs",
@@ -52,8 +52,6 @@ const PROCESS_ALLOWED: [&str; 18] = [
     "process_tree.rs",
     "push_plugin.rs",
     "resident_models.rs",
-    // 只在測試編譯:對真的 herdr 實測(預設 ignore,#408)。
-    "scrollback_real_herdr_tests.rs",
     "supervisor.rs",
     // 只在 Windows 測試編譯:重新執行測試執行檔扮演服務(#243)。
     "supervisor_job_tests.rs",

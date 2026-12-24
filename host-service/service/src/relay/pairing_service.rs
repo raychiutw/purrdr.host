@@ -3,26 +3,62 @@
 //! 並讓這條連線只送種類 12(配對狀態)。核准、拒絕、作廢沿用既有的核准機制(`ApprovalHub` 的廣播與推播),這裡只負責把結果轉成種類 12。
 //! 核准時把新權杖經這條加密連線交給 app(`approved` 多帶 `device_token`);app 之後以種類 5 重連。
 //! #257:沒有已核准裝置時在兌換之前拒絕(中繼永遠不自動核准)、未啟用中繼直接拒絕、中繼專屬的全域猜碼限流(`Guard`)、
+//! 新裝置帶承諾時(ADR-0043)先等它揭露亂數,核對後以雙方各自算的驗證碼進入待核准;揭露之前不能核准,也不通知核准的人。
 //! 每個結果都寫稽核(不含配對碼、驗證碼、權杖)。
 
 use std::sync::Mutex;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TryRecvError;
 
 use super::PairingClock;
 use super::frame::Frame;
+use super::pairing_code::{HandshakeHash, Nonce, verification_code};
 use super::pairing_wire::{FailureReason, PairingRequest, PairingStatus, PairingThrottle};
-use super::session::{FrameLink, finish_pairing};
+use super::session::{FrameLink, deliver_pairing, finish_pairing};
+use super::supervisor::RelayControl;
 use crate::audit_log::AuditEvent;
-use crate::device_approval::Change;
-use crate::device_store::{Approval, PairingFailure, TokenRejection};
+use crate::device_approval::{ApprovalHub, Change};
+use crate::device_store::{Approval, IssuedDevice, PairingFailure, TokenRejection};
 use crate::http::{ServiceContext, blocking, sanitized_device_name};
 use crate::protocol::DeviceApprovalStatus;
 use crate::text_format::rfc3339;
 
 /// 等待核准期間查裝置檔的間隔(終端機核准發生在另一個行程)。
-const OUTCOME_POLL: std::time::Duration = std::time::Duration::from_millis(500);
+const OUTCOME_POLL: Duration = Duration::from_millis(500);
+/// 回了主機的亂數之後,等新裝置揭露的上限。
+const REVEAL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// 新裝置沒有揭露的原因。
+#[derive(Debug, PartialEq, Eq)]
+enum NoReveal {
+    Left,
+    TimedOut,
+    InvalidMessage,
+}
+
+async fn next_reveal(incoming: &mut mpsc::Receiver<Frame>) -> Result<Nonce, NoReveal> {
+    let reveal = async {
+        loop {
+            match incoming.recv().await {
+                Some(Frame::PairingReveal(reveal)) => return Ok(reveal.device_nonce),
+                Some(Frame::Ping | Frame::Pong) => {}
+                None | Some(Frame::Close { .. }) => return Err(NoReveal::Left),
+                Some(_) => return Err(NoReveal::InvalidMessage),
+            }
+        }
+    };
+    tokio::time::timeout(REVEAL_TIMEOUT, reveal).await.unwrap_or(Err(NoReveal::TimedOut))
+}
+
+/// 主機這一次配對的亂數;拿不到系統亂數回 `None`。
+pub(crate) fn fresh_nonce() -> Option<Nonce> {
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(Nonce::from_bytes(bytes))
+}
 
 fn failed(reason: FailureReason) -> PairingStatus {
     PairingStatus::Failed { reason, retry_after_ms: None }
@@ -92,7 +128,7 @@ fn audit_failure(context: &ServiceContext, reason: &'static str) {
     context.audit.record(AuditEvent::PairingFailed { reason }, SystemTime::now());
 }
 
-pub(crate) async fn serve(context: ServiceContext, request: Result<PairingRequest, FailureReason>, mut link: FrameLink) {
+pub(crate) async fn serve(context: ServiceContext, request: Result<PairingRequest, FailureReason>, handshake_hash: HandshakeHash, mut link: FrameLink) {
     // 格式壞掉的請求:不碰限流與兌換(沒有碼可猜),但仍是配對動作失敗,寫稽核(reason 固定字串,不含請求內容)後回 failed。
     let request = match request {
         Ok(request) => request,
@@ -125,9 +161,18 @@ pub(crate) async fn serve(context: ServiceContext, request: Result<PairingReques
     let mut changes = context.approvals.subscribe_changes();
     let device_name = sanitized_device_name(&request.device_name);
     let devices = context.devices.clone();
-    let redeemed = blocking(move || devices.redeem_pairing_code_for_relay(&request.pairing_code, &device_name, SystemTime::now())).await;
-    let issued = match redeemed {
-        Ok(issued) => issued,
+    let commitment = request.commitment;
+    let committed = commitment.is_some();
+    let redeemed = redeem_guarded(&context.approvals, &context.relay, move || {
+        if committed {
+            devices.redeem_pairing_code_awaiting_reveal(&request.pairing_code, &device_name, SystemTime::now())
+        } else {
+            devices.redeem_pairing_code_for_relay(&request.pairing_code, &device_name, SystemTime::now())
+        }
+    })
+    .await;
+    let (issued, mut undelivered) = match redeemed {
+        Ok(redeemed) => redeemed,
         Err(PairingFailure::Invalid) => {
             // 只有猜錯(不認得的碼)計入限流;與 HTTP 共用的全域 5 次清碼在兌換裡。
             if let Some(attempt) = attempt {
@@ -161,12 +206,6 @@ pub(crate) async fn serve(context: ServiceContext, request: Result<PairingReques
     drop(attempt);
     let device = issued.device;
     let device_token = issued.device_token;
-    // 這個 task 可能被中止(主機自己的中繼連線被回收、配對被移除):中止時不會跑到後面的 abandoned,
-    // 所以以 Drop 兜底;要在送出待核准之前就建立,否則 app 已收到待核准、guard 還沒建立的空檔中止就漏了。只動仍待核准的;已核准／拒絕／過期的不受影響(abandoned 本來就只認待核准)。
-    let _orphan_guard = AbandonOnDrop {
-        approvals: context.approvals.clone(),
-        device_id: device.device_id.clone(),
-    };
     let now = SystemTime::now();
     context.audit.record(
         AuditEvent::Paired {
@@ -187,19 +226,50 @@ pub(crate) async fn serve(context: ServiceContext, request: Result<PairingReques
         },
         now,
     );
-    let (Some(verification_code), Some(expires_at)) = (device.verification_code.clone(), device.approval_expires_at) else {
-        // 沒有驗證碼或期限:這筆待核准無法完成,不能留著讓人核准出沒人持有權杖的孤兒。
-        context.approvals.abandoned(&device.device_id).await;
-        return finish_pairing(link, failed(FailureReason::PairingUnavailable)).await;
-    };
-    let pending = PairingStatus::Pending {
-        verification_code,
-        expires_at: rfc3339(expires_at),
-        approval_id: Some(device.approval_id().to_owned()),
+    let host_nonce = if committed { fresh_nonce() } else { None };
+    let approval_id = Some(device.approval_id().to_owned());
+    let pending = match (device.approval_expires_at.map(rfc3339), &host_nonce, &device.verification_code) {
+        (Some(expires_at), Some(host_nonce), _) => PairingStatus::AwaitingReveal {
+            host_nonce: host_nonce.clone(),
+            expires_at,
+            approval_id,
+        },
+        (Some(expires_at), None, Some(verification_code)) => PairingStatus::Pending {
+            verification_code: verification_code.clone(),
+            expires_at,
+            approval_id,
+        },
+        // 沒有驗證碼(或算它要用的亂數)或期限:這筆待核准無法完成,不能留著讓人核准出沒人持有權杖的孤兒。
+        _ => {
+            undelivered.withdraw().await;
+            return finish_pairing(link, failed(FailureReason::PairingUnavailable)).await;
+        }
     };
     if link.outgoing.send(Frame::PairingStatus(pending)).await.is_err() {
-        context.approvals.abandoned(&device.device_id).await;
-        return;
+        return undelivered.withdraw().await;
+    }
+    if let (Some(commitment), Some(host_nonce)) = (commitment, host_nonce) {
+        let refused = match next_reveal(&mut link.incoming).await {
+            Ok(device_nonce) if commitment.matches(&handshake_hash, &device_nonce) => {
+                let code = verification_code(&handshake_hash, &device_nonce, &host_nonce);
+                let (devices, device_id) = (context.devices.clone(), device.device_id.clone());
+                match blocking(move || devices.record_verification_code(&device_id, code, SystemTime::now())).await {
+                    Ok(Some(_)) => None,
+                    // 等揭露的期間已被撤銷或作廢。
+                    Ok(None) => Some(("pairing_reveal_after_cancellation", PairingStatus::Denied)),
+                    Err(_) => Some(("pairing_unavailable", failed(FailureReason::PairingUnavailable))),
+                }
+            }
+            Ok(_) => Some(("pairing_reveal_mismatch", failed(FailureReason::InvalidMessage))),
+            Err(NoReveal::TimedOut) => Some(("pairing_reveal_timed_out", failed(FailureReason::InvalidMessage))),
+            Err(NoReveal::InvalidMessage) => Some(("pairing_reveal_invalid_message", failed(FailureReason::InvalidMessage))),
+            Err(NoReveal::Left) => return undelivered.withdraw().await,
+        };
+        if let Some((reason, status)) = refused {
+            audit_failure(&context, reason);
+            undelivered.withdraw().await;
+            return finish_pairing(link, status).await;
+        }
     }
     context.approvals.opened(&device).await;
 
@@ -212,7 +282,7 @@ pub(crate) async fn serve(context: ServiceContext, request: Result<PairingReques
                 Ok(_) => None,
                 // 廣播落後漏了訊息:改查裝置檔裡這筆現在的狀態。
                 Err(RecvError::Lagged(_)) => current_outcome(&context, &device_token).await,
-                Err(RecvError::Closed) => return context.approvals.abandoned(&device.device_id).await,
+                Err(RecvError::Closed) => return undelivered.withdraw().await,
             },
             // 主機終端機(另一個行程)核准或作廢時沒有廣播,靠定時查裝置檔;期限到了的過期由定時掃描作廢並廣播(稽核記 expired),這裡不搶先。
             _ = poll.tick() => {
@@ -226,14 +296,14 @@ pub(crate) async fn serve(context: ServiceContext, request: Result<PairingReques
             }
             frame = link.incoming.recv() => {
                 match frame {
-                    // app 離開:沒有人握著這支權杖了,作廢這筆待核准(只動仍待核准的;已核准的不受影響),核准裝置的卡片跟著關閉。
-                    None | Some(Frame::Close { .. }) => return context.approvals.abandoned(&device.device_id).await,
+                    // app 離開:沒有人會拿到這支權杖了,收回這支裝置(剛好被核准的也是),核准裝置的卡片跟著關閉。
+                    None | Some(Frame::Close { .. }) => return undelivered.withdraw().await,
                     // 協定 ping 已由收的 task 回 pong;這不算訊息。
                     Some(Frame::Ping | Frame::Pong) => {}
                     // 待核准期間其他訊息一律拒絕(ADR-0030):回 failed／invalid_message 後關閉。
                     Some(_) => {
                         // 拒絕後這條連線就關了,app 拿不到權杖:同樣作廢。
-                        context.approvals.abandoned(&device.device_id).await;
+                        undelivered.withdraw().await;
                         return finish_pairing(link, failed(FailureReason::InvalidMessage)).await;
                     }
                 }
@@ -247,7 +317,11 @@ pub(crate) async fn serve(context: ServiceContext, request: Result<PairingReques
                 let device_id = device.device_id.clone();
                 let app_key = blocking(move || devices.rotate_app_key(&device_id)).await.ok().flatten();
                 context.relay.publish_app_keys().await;
-                PairingStatus::ApprovedWithToken { device_token, app_key }
+                let approved = PairingStatus::ApprovedWithToken { device_token, app_key };
+                if has_left(&mut link) || !deliver_pairing(link, approved).await {
+                    return undelivered.withdraw().await;
+                }
+                return undelivered.delivered(&context).await;
             }
             Some(DeviceApprovalStatus::Denied) => PairingStatus::Denied,
             Some(DeviceApprovalStatus::Expired) => PairingStatus::Expired,
@@ -257,21 +331,71 @@ pub(crate) async fn serve(context: ServiceContext, request: Result<PairingReques
     }
 }
 
-/// 離開待核准迴圈(不論正常結束、回錯誤或被中止)時,作廢仍待核准的裝置。
-struct AbandonOnDrop {
-    approvals: crate::device_approval::ApprovalHub,
+fn has_left(link: &mut FrameLink) -> bool {
+    loop {
+        match link.incoming.try_recv() {
+            Ok(Frame::Close { .. }) | Err(TryRecvError::Disconnected) => return true,
+            Ok(_) => {}
+            Err(TryRecvError::Empty) => return false,
+        }
+    }
+}
+
+/// 憑證還沒送到的新裝置。放掉它(不論正常結束、回錯誤或被中止)就收回這支裝置。
+struct Undelivered {
+    approvals: ApprovalHub,
+    relay: RelayControl,
     device_id: String,
 }
 
-impl Drop for AbandonOnDrop {
+impl Undelivered {
+    async fn withdraw(self) {
+        withdraw(&self.approvals, &self.relay, &self.device_id).await;
+    }
+
+    async fn delivered(&mut self, context: &ServiceContext) {
+        let device_id = std::mem::take(&mut self.device_id);
+        if let Err(error) = self.approvals.credentials_delivered(&device_id).await {
+            context.log.record(&format!("the delivery of the device credentials was not saved: {error}"));
+        }
+    }
+}
+
+/// 兌換配對碼。這個 task 可能被中止(主機自己的中繼連線被回收、配對被移除),所以寫入裝置與建立 guard 在同一段不會被中止的工作裡:
+/// 結果沒有人接時 guard 也會被放掉、收回這支裝置。
+async fn redeem_guarded(
+    approvals: &ApprovalHub,
+    relay: &RelayControl,
+    redeem: impl FnOnce() -> Result<IssuedDevice, PairingFailure> + Send + 'static,
+) -> Result<(IssuedDevice, Undelivered), PairingFailure> {
+    let (approvals, relay) = (approvals.clone(), relay.clone());
+    blocking(move || {
+        approvals.list_leftovers().map_err(PairingFailure::Storage)?;
+        redeem().map(|issued| {
+            let device_id = issued.device.device_id.clone();
+            (issued, Undelivered { approvals, relay, device_id })
+        })
+    })
+    .await
+}
+
+async fn withdraw(approvals: &ApprovalHub, relay: &RelayControl, device_id: &str) {
+    let _ = approvals.withdraw_undelivered(device_id).await;
+    relay.publish_app_keys().await;
+}
+
+impl Drop for Undelivered {
     fn drop(&mut self) {
-        // Drop 不能 await;沒有 runtime(關機中)就不做,啟動時的待核准清理會處理。
+        if self.device_id.is_empty() {
+            return;
+        }
+        // Drop 不能 await;沒有 runtime(關機中)就不做,下次啟動時會收回。
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        let approvals = self.approvals.clone();
+        let (approvals, relay) = (self.approvals.clone(), self.relay.clone());
         let device_id = std::mem::take(&mut self.device_id);
-        runtime.spawn(async move { approvals.abandoned(&device_id).await });
+        runtime.spawn(async move { withdraw(&approvals, &relay, &device_id).await });
     }
 }
 
@@ -295,6 +419,116 @@ async fn current_outcome(context: &ServiceContext, device_token: &str) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audit_log::AuditLog;
+    use crate::device_approval::ApprovalPush;
+    use crate::device_store::DeviceStore;
+    use crate::relay::pairing_wire::PairingReveal;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_device_that_never_reveals_is_given_up_on_even_if_it_keeps_pinging() {
+        let (device, mut incoming) = mpsc::channel(8);
+        let pinging = tokio::spawn(async move {
+            while device.send(Frame::Ping).await.is_ok() {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        });
+        let started = tokio::time::Instant::now();
+        assert_eq!(next_reveal(&mut incoming).await, Err(NoReveal::TimedOut));
+        assert_eq!(started.elapsed().as_secs(), 30);
+        drop(incoming);
+        pinging.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn only_a_reveal_is_accepted_while_waiting_for_one() {
+        let nonce = Nonce::from_bytes([3; 32]);
+        let reveal = Frame::PairingReveal(PairingReveal { device_nonce: nonce.clone() });
+        let close = Frame::Close {
+            code: 1000,
+            reason: String::new(),
+        };
+        let cases = [
+            (vec![Frame::Ping, Frame::Pong, reveal], Ok(nonce)),
+            (vec![Frame::Text("{}".to_owned())], Err(NoReveal::InvalidMessage)),
+            (vec![Frame::PairingRequestInvalid(FailureReason::InvalidMessage)], Err(NoReveal::InvalidMessage)),
+            (vec![close], Err(NoReveal::Left)),
+            (vec![], Err(NoReveal::Left)),
+        ];
+        for (index, (frames, expected)) in cases.into_iter().enumerate() {
+            let (device, mut incoming) = mpsc::channel(8);
+            for frame in frames {
+                device.send(frame).await.unwrap();
+            }
+            drop(device);
+            assert_eq!(next_reveal(&mut incoming).await, expected, "第 {index} 個");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pairing_aborted_while_redeeming_leaves_no_pending_device() {
+        let directory = tempfile::tempdir().unwrap();
+        let devices = DeviceStore::new(directory.path());
+        devices.issue_device("第一台", false, SystemTime::now()).unwrap();
+        let code = devices.create_pairing_code(false, SystemTime::now()).unwrap().code;
+        let approvals = ApprovalHub::new(devices.clone(), AuditLog::new(directory.path()), ApprovalPush::default(), None);
+        let relay = RelayControl::new(directory.path(), true);
+        let mut changes = approvals.subscribe_changes();
+        let _still_open = approvals.clone();
+        let (started, redeeming) = tokio::sync::oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let store = devices.clone();
+        let pairing = tokio::spawn(async move {
+            let redeem = move || {
+                started.send(()).unwrap();
+                released.recv().unwrap();
+                store.redeem_pairing_code_for_relay(&code, "新的 iPhone", SystemTime::now())
+            };
+            redeem_guarded(&approvals, &relay, redeem).await.map(drop)
+        });
+        redeeming.await.unwrap();
+
+        pairing.abort();
+        assert!(pairing.await.unwrap_err().is_cancelled());
+        release.send(()).unwrap();
+
+        let closed = tokio::time::timeout(Duration::from_secs(10), changes.recv())
+            .await
+            .expect("沒有人收回")
+            .unwrap();
+        assert!(matches!(
+            closed,
+            Change::Closed {
+                outcome: DeviceApprovalStatus::Denied,
+                ..
+            }
+        ));
+        assert!(devices.pending_approvals(SystemTime::now()).unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_new_pairing_is_never_taken_for_one_left_by_the_previous_run() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let devices = DeviceStore::new(directory.path());
+        devices.issue_device("第一台", false, SystemTime::now()).unwrap();
+        let code = devices.create_pairing_code(false, SystemTime::now()).unwrap().code;
+        let approvals = ApprovalHub::new(devices.clone(), AuditLog::new(directory.path()), ApprovalPush::default(), None);
+        let relay = RelayControl::new(directory.path(), true);
+        let set_mode = |mode| std::fs::set_permissions(directory.path().join("devices.json"), std::fs::Permissions::from_mode(mode)).unwrap();
+        set_mode(0o000);
+        let _ = approvals.withdraw_interrupted().await;
+        set_mode(0o600);
+        let store = devices.clone();
+        let redeem = move || store.redeem_pairing_code_for_relay(&code, "新的 iPhone", SystemTime::now());
+        let (issued, _in_progress) = redeem_guarded(&approvals, &relay, redeem).await.unwrap();
+
+        approvals.sweep(SystemTime::now()).await;
+
+        let current = devices.approval_status(&issued.device_token, SystemTime::now()).unwrap();
+        assert_eq!(current.approval, Approval::Pending);
+    }
 
     #[test]
     fn a_host_without_relay_mode_refuses_before_anything_else() {

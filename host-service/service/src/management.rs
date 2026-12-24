@@ -30,6 +30,9 @@ use crate::state_directory::resolve_state_directory;
 /// 命令列上的金鑰、設定碼與已移除的舊參數一律拒絕;訊息不含那個值(它可能就是金鑰)。
 const SETUP_CODE_ARGUMENT_REFUSED: &str = "this option is not accepted: run `purrdr relay set` and paste the setup code from the app (a code or key on the command line shows in the process list and the shell history)";
 
+/// 沒有裝置能核准、又沒有終端機可以輸入驗證碼時,不發一支沒有人能核准的配對碼(ADR-0043)。
+const NEEDS_TERMINAL_APPROVAL: &str = "no paired device can approve a new one yet, so the first device is approved here with the 6-digit code it shows; run `purrdr pair --wait` in a terminal on this computer";
+
 const USAGE: &str = "usage: purrdr pair [--read-only] [--address <https address>] [--wait] | devices | revoke <device id> | relay set|remove|status | orca connect|status|disconnect | bypass-permissions allow|deny | file-roots list|add <path>|remove <path>  [--state-dir <dir>]";
 
 #[derive(Default)]
@@ -109,12 +112,7 @@ pub fn run_with_input(
     match command.as_str() {
         "pair" => {
             accepts_only(0, true)?;
-            let printed = pair(&state_directory, options.address, options.read_only, now, None)?.text;
-            Ok(if options.wait {
-                format!("{printed}\nPress Enter to close.\n")
-            } else {
-                printed
-            })
+            pair(&state_directory, options.address, options.read_only, now, None)
         }
         "devices" => {
             accepts_only(0, false)?;
@@ -193,14 +191,15 @@ fn relay_invite(state_directory: &Path) -> (Option<RelayInvite>, Option<String>)
 const PUBLISH_WAIT: Duration = Duration::from_secs(5);
 const PUBLISH_POLL: Duration = Duration::from_millis(100);
 
-/// `pair` 印出的畫面;`via_relay` 是連結帶了中繼欄位(手機可純中繼配對)。
-struct PairScreen {
-    text: String,
-    via_relay: bool,
+fn has_approver(state_directory: &Path) -> Result<bool, String> {
+    let approvers = DeviceStore::new(state_directory)
+        .approvers()
+        .map_err(|error| format!("cannot read devices in {}: {error}", state_directory.display()))?;
+    Ok(!approvers.is_empty())
 }
 
-/// `terminal_session` 有值時,配對碼屬於正在執行的終端機配對畫面:沒有已核准裝置也能經中繼配對,由這個終端機核准(ADR-0032)。
-fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: SystemTime, terminal_session: Option<&str>) -> Result<PairScreen, String> {
+/// `terminal_session` 有值時,配對碼屬於正在執行的終端機配對畫面:沒有已核准裝置也能配對,由這個終端機核准(ADR-0032、ADR-0043)。
+fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: SystemTime, terminal_session: Option<&str>) -> Result<String, String> {
     let (relay, warning) = relay_invite(state_directory);
     let address = match address.or_else(|| saved_address(state_directory)) {
         Some(address) => address.trim_end_matches('/').to_owned(),
@@ -211,6 +210,17 @@ fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: S
     let host = address.strip_prefix("https://").unwrap_or_default();
     if !address.is_empty() && (host.is_empty() || host.contains(['/', ' ', '?', '#'])) {
         return Err(format!("address must look like https://<host>.<tailnet>.ts.net, got {address}"));
+    }
+    let address_binding = if address.is_empty() {
+        None
+    } else {
+        let binding = crate::https::address_binding(state_directory, &address)?;
+        Some(binding.ok_or_else(|| {
+            format!("the app cannot pair with {address}; use an ASCII host name or IP address (xn-- for international names) and a port from 1 to 65535")
+        })?)
+    };
+    if terminal_session.is_none() && !has_approver(state_directory)? {
+        return Err(NEEDS_TERMINAL_APPROVAL.to_owned());
     }
 
     let pairing_app_key = match &relay {
@@ -224,6 +234,7 @@ fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: S
                 read_only,
                 terminal_session: terminal_session.map(str::to_owned),
                 pairing_app_key_sha256: pairing_app_key_sha256.clone(),
+                address_binding,
             },
             now,
         )
@@ -279,16 +290,13 @@ fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: S
     if !published {
         let _ = writeln!(output, "The relay has not confirmed the pairing key yet; wait a few seconds before scanning.");
     }
-    if relay.is_some() && terminal_session.is_none() {
+    if terminal_session.is_none() {
         let _ = writeln!(
             output,
-            "To approve the first device from this terminal over the relay, run `purrdr pair --wait` instead."
+            "Approve the new device on a paired device. To approve it from this terminal, run `purrdr pair --wait` instead."
         );
     }
-    Ok(PairScreen {
-        text: output,
-        via_relay: relay.is_some(),
-    })
+    Ok(output)
 }
 
 /// 配對連結開哪顆 App(raychiutw/purrdr.host#327,purrdr.ios ADR-0035):beta 更新頻道的主機搭 Purrdr Beta
@@ -511,6 +519,17 @@ fn device_status(device: &Device) -> &'static str {
     }
 }
 
+/// 在終端機執行的 `pair`,主機上還沒有能核准的裝置:直接進入配對畫面,在這裡輸入驗證碼(ADR-0043)。
+pub fn needs_terminal_approval(arguments: &[String], platform: Platform, environment: &SocketEnvironment) -> bool {
+    let Some(("pair", rest)) = arguments.split_first().map(|(command, rest)| (command.as_str(), rest)) else {
+        return false;
+    };
+    Options::parse(rest)
+        .ok()
+        .and_then(|options| options.state_directory.or_else(|| resolve_state_directory(platform, environment)))
+        .is_some_and(|state_directory| has_approver(&state_directory) == Ok(false))
+}
+
 /// 指令要接管終端機畫面(`pair --wait`,以及設定碼貼上後接著進入的配對畫面),由 [`run_screen`] 執行。
 pub fn is_screen_command(arguments: &[String]) -> bool {
     let Some((command, rest)) = arguments.split_first() else { return false };
@@ -528,7 +547,7 @@ fn emit(output: &mut dyn std::io::Write, text: &str) {
     let _ = output.flush();
 }
 
-/// 配對畫面(`pair --wait`;`relay set` 成功後接著進入同一個畫面):顯示 QR 與配對碼,手機經中繼配對時提示輸入手機顯示的 6 位數驗證碼核准
+/// 配對畫面(`pair --wait`;`relay set` 成功後接著進入同一個畫面):顯示 QR 與配對碼,手機配對時提示輸入手機顯示的 6 位數驗證碼核准
 /// (沒有已核准裝置也行,ADR-0032);按 Enter 或輸入結束時關閉,它發的碼與待核准一併作廢。`input` 的第一行在 `relay set` 時是設定碼。
 pub fn run_screen(
     arguments: &[String],
@@ -547,7 +566,7 @@ pub fn run_screen(
         .ok_or("cannot find the home directory; pass --state-dir")?;
     let now = SystemTime::now();
     let after_relay_set = match (command.as_str(), options.positionals.as_slice()) {
-        ("pair", []) if options.wait => false,
+        ("pair", []) => false,
         ("relay", [action]) if action == "set" => {
             emit(output, &relay(&state_directory, &options, now, &mut *input)?);
             true
@@ -576,14 +595,10 @@ pub fn run_screen(
         }
         Err(error) => return Err(error),
     };
-    emit(output, &printed.text);
+    emit(output, &printed);
     emit(
         output,
-        if printed.via_relay {
-            "\nWhen the phone shows a 6-digit verification code, type it here to approve it. Press Enter to close.\n"
-        } else {
-            "\nPress Enter to close.\n"
-        },
+        "\nWhen the phone shows a 6-digit verification code, type it here to approve it. Press Enter to close.\n",
     );
     let outcome = terminal_approval_loop(&state_directory, &session, input, output, poll_interval);
     let store = DeviceStore::new(&state_directory);
@@ -595,7 +610,7 @@ pub fn run_screen(
     outcome
 }
 
-/// 等手機經中繼配對、提示輸入驗證碼,直到使用者按 Enter(空行)或輸入結束。
+/// 等手機配對、提示輸入驗證碼,直到使用者按 Enter(空行)或輸入結束。
 fn terminal_approval_loop(
     state_directory: &Path,
     session: &str,
@@ -716,11 +731,7 @@ fn answer_with_typed_code(
 ) -> Result<TypedCodeOutcome, String> {
     let decision = ApprovalDecision::Approve { verification_code: line };
     let (result, message, pairing_ended) = match store.answer_approval(&device.device_id, &decision, SystemTime::now()) {
-        Ok(approved) => (
-            Some("approved"),
-            format!("Approved \"{}\". It connects through the relay now.\n", approved.name),
-            true,
-        ),
+        Ok(approved) => (Some("approved"), format!("Approved \"{}\". It can connect now.\n", approved.name), true),
         Err(AnswerFailure::CodeMismatch) => {
             *wrong_codes += 1;
             (

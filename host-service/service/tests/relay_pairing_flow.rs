@@ -9,15 +9,16 @@ use crate::support::HANG_LIMIT;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
+use purrdr_host_service::device_store::{Approval, ApprovalDecision, DeviceStore, IssuedDevice, PairingFailure};
 use purrdr_host_service::relay::handshake;
 use purrdr_host_service::relay::{Pairing, PairingStore, RelayKey, RelayRuntime};
 use purrdr_host_service::transport::{MemoryPeer, OutboundFrame};
 use serde_json::{Value, json};
 use support::fake_relay::{FakeConnection, FakeRelay};
 use support::relay_app::{App, AppChannel, fingerprint};
-use support::{FakeHerdr, TestHostService, recorded, start_service_with_relay};
+use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service_with_relay};
 use tempfile::TempDir;
 use x25519_dalek::{PublicKey, StaticSecret};
 
@@ -111,12 +112,12 @@ async fn final_status(env: &Env, id: [u8; 16], channel: &mut AppChannel) -> (Vec
 }
 
 /// 已核准的裝置(測試環境事先有的那一台)開著訂閱,收待核准事件、輸入驗證碼回答。
-struct Approver {
+pub struct Approver {
     peer: MemoryPeer,
 }
 
 impl Approver {
-    async fn connect(service: &TestHostService) -> Approver {
+    pub async fn connect(service: &TestHostService) -> Approver {
         let mut approver = Approver {
             peer: service.service.connect_in_memory(Some(service.device_token.clone())),
         };
@@ -140,13 +141,13 @@ impl Approver {
         }
     }
 
-    async fn ask(&mut self, message: Value) -> Value {
+    pub async fn ask(&mut self, message: Value) -> Value {
         self.peer.send_text(message.to_string()).await.unwrap();
         self.receive().await
     }
 
     /// 等到這筆待核准出現,回它的 id。
-    async fn opened(&mut self) -> String {
+    pub async fn opened(&mut self) -> String {
         let mut event = self.receive().await;
         // 前一筆結案的通知可能還沒讀走。
         while event["type"] == "device_approval.closed" {
@@ -156,8 +157,18 @@ impl Approver {
         event["approval"]["approval_id"].as_str().unwrap().to_owned()
     }
 
+    /// 等到有一筆待核准結案,回它的 id。
+    pub async fn closed(&mut self) -> String {
+        loop {
+            let event = self.receive().await;
+            if event["type"] == "device_approval.closed" {
+                return event["approval_id"].as_str().unwrap().to_owned();
+            }
+        }
+    }
+
     /// 回答這筆待核准;回答結果(`device_approval.answer.result` 或錯誤)。
-    async fn answer(&mut self, approval_id: &str, approve: bool, code: Option<&str>) -> Value {
+    pub async fn answer(&mut self, approval_id: &str, approve: bool, code: Option<&str>) -> Value {
         let mut message = json!({"type": "device_approval.answer", "request_id": "a", "approval_id": approval_id, "approve": approve});
         if let Some(code) = code {
             message["verification_code"] = json!(code);
@@ -701,6 +712,106 @@ async fn the_host_relay_connection_dropping_while_pending_cancels_the_pending_de
     let store = purrdr_host_service::device_store::DeviceStore::new(&env.service.state_path);
     assert!(store.pending_approvals(std::time::SystemTime::now()).unwrap().is_empty());
     assert!(env.service.audit_log().contains("\"cancelled\""), "稽核記下作廢:\n{}", env.service.audit_log());
+}
+
+/// 主機終端機的核准(另一個行程直接改裝置檔,主機服務要查了才知道),回裝置檔。
+fn approve_elsewhere(env: &Env, approval_id: &str, verification_code: String) -> DeviceStore {
+    let store = DeviceStore::new(&env.service.state_path);
+    let decision = ApprovalDecision::Approve { verification_code };
+    store.answer_approval(approval_id, &decision, SystemTime::now()).unwrap();
+    store
+}
+
+async fn assert_withdrawn(env: &Env, store: &DeviceStore, approval_id: &str) {
+    let revoked = || {
+        let devices = store.devices().unwrap();
+        devices.iter().find(|device| device.device_id == approval_id).unwrap().revoked_at.is_some()
+    };
+    let withdrawn = json!({"event": "revoked", "device_id": approval_id, "by": "undelivered"});
+    let matches = |line: &Value| withdrawn.as_object().unwrap().iter().all(|(key, value)| line[key] == *value);
+    let audited = || {
+        let audit = env.service.audit_log();
+        audit.lines().any(|line| matches(&serde_json::from_str(line).unwrap_or_default()))
+    };
+    let deadline = std::time::Instant::now() + HANG_LIMIT;
+    while !(revoked() && audited()) && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(revoked(), "沒有人拿到憑證的裝置要撤銷");
+    assert!(audited(), "{}", env.service.audit_log());
+}
+
+#[tokio::test]
+async fn a_device_approved_just_as_it_disconnects_is_revoked() {
+    let env = setup().await;
+    let mut approver = Approver::connect(&env.service).await;
+    let (_channel, verification_code, approval_id, _) = request_pairing(&env, &mut approver, NEW_APP, 1).await;
+
+    let store = approve_elsewhere(&env, &approval_id, verification_code);
+    env.connection.app_down(NEW_APP).await;
+
+    assert_withdrawn(&env, &store, &approval_id).await;
+}
+
+#[tokio::test]
+async fn a_device_approved_just_as_it_cancels_is_revoked() {
+    let env = setup().await;
+    let mut approver = Approver::connect(&env.service).await;
+    let (mut channel, verification_code, approval_id, _) = request_pairing(&env, &mut approver, NEW_APP, 1).await;
+
+    let store = approve_elsewhere(&env, &approval_id, verification_code);
+    env.connection.app_sends(NEW_APP, &channel.close(1000, "")).await;
+
+    assert_withdrawn(&env, &store, &approval_id).await;
+}
+
+#[tokio::test]
+async fn a_device_approved_just_as_the_host_loses_the_relay_is_revoked() {
+    let env = setup().await;
+    let mut approver = Approver::connect(&env.service).await;
+    let (_channel, verification_code, approval_id, _) = request_pairing(&env, &mut approver, NEW_APP, 1).await;
+
+    let store = approve_elsewhere(&env, &approval_id, verification_code);
+    env.connection.close(Some(1006)).await;
+
+    assert_withdrawn(&env, &store, &approval_id).await;
+}
+
+#[tokio::test]
+async fn a_restarted_host_withdraws_pending_relay_devices_and_lets_approved_ones_prove_they_have_their_credentials() {
+    let env = setup().await;
+    let store = DeviceStore::new(&env.service.state_path);
+    let redeem = |redeem: fn(&DeviceStore, &str, &str, SystemTime) -> _| {
+        let issued: Result<IssuedDevice, PairingFailure> = redeem(&store, &env.service.pairing_code(false), "新的 iPhone", SystemTime::now());
+        issued.unwrap()
+    };
+    let approve = |issued: &IssuedDevice| {
+        approve_elsewhere(&env, &issued.device.device_id, issued.device.verification_code.clone().unwrap());
+    };
+    let pending = redeem(DeviceStore::redeem_pairing_code_for_relay);
+    let approved = redeem(DeviceStore::redeem_pairing_code_for_relay);
+    approve(&approved);
+    let over_https = redeem(|store, code, name, now| store.redeem_pairing_code_for_approval(code, name, now, None));
+    approve(&over_https);
+    let mut approver = Approver::connect(&env.service).await;
+    let (mut channel, verification_code, approval_id, _) = request_pairing(&env, &mut approver, NEW_APP, 1).await;
+    approver.answer(&approval_id, true, Some(&verification_code)).await;
+    let (_, delivered) = final_status(&env, NEW_APP, &mut channel).await;
+    support::fake_relay::settle().await;
+
+    let restarted = start_service_with_relay(env._herdr.socket.clone(), env.service.state_path.clone(), RelayRuntime::default()).await;
+
+    let approval = |token: &str| store.approval_status(token, SystemTime::now());
+    assert_eq!(approval(&pending.device_token).unwrap().approval, Approval::Denied);
+    let undelivered = || -> Vec<String> { store.undelivered().unwrap().into_iter().map(|device| device.device_id).collect() };
+    assert_eq!(undelivered(), [approved.device.device_id.as_str()], "憑證可能送出了,等它連線");
+    let mut client = TestClient::connect_with_token(&restarted, Some(&approved.device_token)).await;
+    let welcome = client.request(json!({"type": "hello", "request_id": "h", "protocol_version": 1})).await;
+    assert_eq!(welcome["type"], "welcome", "{welcome}");
+    assert!(undelivered().is_empty(), "連上過就留著");
+    assert!(store.authenticate(&over_https.device_token).is_ok(), "HTTPS 的裝置自己來查結果");
+    assert!(store.authenticate(delivered["device_token"].as_str().unwrap()).is_ok(), "憑證送出了");
+    drop(restarted);
 }
 
 #[tokio::test]
