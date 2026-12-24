@@ -8,8 +8,8 @@ use std::sync::Arc;
 use purrdr_host_service::HostServiceConfig;
 use purrdr_host_service::transcript::TranscriptEnvironment;
 use purrdr_relay_client::{
-    Capability, Chat, ChatStatus, ChatUpdates, Connection, Conversation, ConversationChange, Delivery, Error, Message, OutgoingMessage, Part, Role,
-    StopOutcome, StopReport,
+    Capability, Chat, ChatStatus, ChatUpdates, Connection, Conversation, ConversationChange, Delivery, Error, LastMessage, Message, OutgoingMessage, Part,
+    Role, StopOutcome, StopReport, TabId,
 };
 use serde_json::{Value, json};
 use support::relay_host::{RelayHost, within};
@@ -99,6 +99,50 @@ async fn watching(herdr: &FakeHerdr, panes: &[&str]) {
             panes.iter().all(|pane| subscribed.iter().any(|(_, id)| id.as_deref() == Some(*pane)))
         })
         .await;
+}
+
+#[tokio::test]
+async fn a_chat_names_its_agent_and_keeps_its_tab_when_the_agent_is_started_again() {
+    let host = RelayHost::start(herdr_with(&[("w1:p1", "done")]).await).await;
+    let connection = host.connect().await;
+    let before = within(connection.chats()).await.unwrap().remove(0);
+    assert_eq!(before.agent.as_deref(), Some("Claude Code"));
+
+    let mut restarted = panes(&[("w1:p1", "idle")]);
+    let agent = &mut restarted["result"]["snapshot"]["agents"][0];
+    agent["pane_id"] = json!("w1:p7");
+    agent["agent"] = json!("codex");
+    agent["agent_session"] = json!({"source": "herdr:codex", "agent": "codex", "kind": "id", "value": "another-session"});
+    host.herdr.set_reply("session.snapshot", restarted);
+
+    let after = within(connection.chats()).await.unwrap().remove(0);
+    assert_eq!(after.agent.as_deref(), Some("Codex"));
+    assert_ne!((&after.id, &after.conversation), (&before.id, &before.conversation));
+    assert_eq!(after.tab, before.tab);
+    assert_eq!(TabId::from(before.tab.as_str().to_owned()), after.tab, "存起來再讀回也對得到");
+}
+
+#[tokio::test]
+async fn watched_chats_get_the_last_message_of_each_conversation() {
+    let home = Home::new();
+    home.write(&user("u1", "**整理**一下"));
+    let host = host_with_conversation(&home).await;
+    let connection = host.connect().await;
+    let mut updates = connection.watch_chats();
+
+    assert_eq!(next_chats(&mut updates).await[0].last_message, None, "列表先給");
+    let message = LastMessage {
+        text: "整理一下".to_owned(),
+        sent_at: Some("2026-12-03T01:00:00.000Z".to_owned()),
+        from_user: true,
+    };
+    assert_eq!(next_chats(&mut updates).await[0].last_message, Some(message));
+
+    watching(&host.herdr, &["w1:p1"]).await;
+    home.append(&user("u2", "再一次"));
+    status_changes(&host.herdr, &[("w1:p1", "done")], "w1:p1");
+    assert_eq!(next_chats(&mut updates).await[0].last_message.as_ref().unwrap().text, "整理一下");
+    assert_eq!(next_chats(&mut updates).await[0].last_message.as_ref().unwrap().text, "再一次");
 }
 
 #[tokio::test]

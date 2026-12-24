@@ -79,7 +79,7 @@ impl Follow for Reader {
 
     async fn follow(&mut self, host: &Host, outlet: &mut Outlet<ConversationChange>) -> Result<(), Error> {
         host.require(Capability::Conversations)?;
-        let path = self.locate(host).await?;
+        let path = locate(host, &self.id).await?;
         let (page, ended, mut updates) = self.open(host, &path).await?;
         self.show(page, outlet).await;
         if outlet.is_in_trouble() {
@@ -112,26 +112,27 @@ impl Follow for Reader {
     }
 }
 
-impl Reader {
-    async fn locate(&self, host: &Host) -> Result<String, Error> {
-        let session = SessionReference {
-            kind: self.id.kind.clone(),
-            value: self.id.value.clone(),
-        };
-        let locate = |request_id| {
-            ClientMessage::TranscriptLocate(TranscriptLocate {
-                request_id,
-                session,
-                header: false,
-            })
-        };
-        match host.request(locate).await? {
-            ServerMessage::TranscriptLocateResult(located) => Ok(located.path),
-            ServerMessage::ErrorMessage(error) => Err(Error::of_host(&error)),
-            _ => Err(Error::ConnectionFailed),
-        }
+/// 主機上這個對話的紀錄在哪裡;要讀它之前,每條連線都得先問過一次。
+pub(crate) async fn locate(host: &Host, id: &ConversationId) -> Result<String, Error> {
+    let session = SessionReference {
+        kind: id.kind.clone(),
+        value: id.value.clone(),
+    };
+    let locate = |request_id| {
+        ClientMessage::TranscriptLocate(TranscriptLocate {
+            request_id,
+            session,
+            header: false,
+        })
+    };
+    match host.request(locate).await? {
+        ServerMessage::TranscriptLocateResult(located) => Ok(located.path),
+        ServerMessage::ErrorMessage(error) => Err(Error::of_host(&error)),
+        _ => Err(Error::ConnectionFailed),
     }
+}
 
+impl Reader {
     async fn open(&self, host: &Host, path: &str) -> Result<(ConversationPage, Option<TranscriptStreamEnd>, Stream), Error> {
         let open = |request_id, stream_id| {
             ClientMessage::ConversationOpen(ConversationOpen {

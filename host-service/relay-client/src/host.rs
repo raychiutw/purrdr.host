@@ -1,7 +1,7 @@
 //! 對主機送請求與開訂閱的把手,給連線上的各個操作用;拿著它不會讓連線活著。
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use purrdr_protocol::{ClientMessage, ServerMessage};
@@ -11,6 +11,7 @@ use tokio::time::{Instant, sleep, timeout};
 
 use crate::capability::{Capability, Greeting};
 use crate::error::Error;
+use crate::status::Trouble;
 
 /// 一個請求等回應的上限,包括途中重新連線。
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -94,20 +95,6 @@ impl Stream {
 impl Drop for Stream {
     fn drop(&mut self) {
         let _ = self.leaving.send(self.id);
-    }
-}
-
-/// 現在為什麼連不上;連著時是空的,再也連不上時留著最後的原因。
-#[derive(Clone, Default)]
-pub(crate) struct Trouble(Arc<Mutex<Option<Error>>>);
-
-impl Trouble {
-    pub(crate) fn set(&self, reason: Option<Error>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = reason;
-    }
-
-    pub(crate) fn get(&self) -> Option<Error> {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

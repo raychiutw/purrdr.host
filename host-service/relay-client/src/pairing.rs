@@ -103,6 +103,11 @@ impl Credentials {
         .to_string()
     }
 
+    /// 兩份憑證是不是連到同一台主機,例如同一台主機又配對了一次。
+    pub fn is_same_host(&self, other: &Credentials) -> bool {
+        self.host_fingerprint == other.host_fingerprint
+    }
+
     /// 讀回 [`Self::to_secret_string`] 的內容;格式不對就是沒有,要重新配對。
     pub fn from_secret_string(text: &str) -> Option<Self> {
         let stored: StoredCredentials = serde_json::from_str(text).ok()?;
@@ -846,6 +851,19 @@ pub(crate) mod tests {
         assert_eq!(restored.app_key, APP_KEY);
         assert_eq!(restored.device_token, TOKEN);
         assert_eq!(format!("{restored:?}"), "Credentials { .. }");
+    }
+
+    #[test]
+    fn credentials_of_another_pairing_with_the_same_host_are_recognized() {
+        let mut again = credentials();
+        again.app_key = NEW_APP_KEY.to_owned();
+        again.device_token = "another-token".to_owned();
+        again.relay_url = "https://moved.example".to_owned();
+        assert!(credentials().is_same_host(&again));
+
+        let mut another = credentials();
+        another.host_fingerprint = APP_KEY.to_owned();
+        assert!(!credentials().is_same_host(&another));
     }
 
     #[test]
