@@ -176,6 +176,8 @@ pub(crate) async fn revoke(route: Route, attempted: Arc<AtomicBool>) -> Result<(
 
 #[derive(Deserialize)]
 struct Envelope {
+    #[serde(rename = "type")]
+    kind: String,
     request_id: Option<String>,
     stream_id: Option<String>,
 }
@@ -241,6 +243,10 @@ impl Exchange {
         }
         loop {
             self.waiting.retain(|_, waiting| !waiting.request.reply.is_closed());
+            // 先停掉不要的再送新的,馬上重開同一個對象才不會互相擋到。
+            while let Ok(id) = self.left.try_recv() {
+                self.leave(id, link).await?;
+            }
             for (id, waiting) in self.waiting.iter_mut().filter(|(_, waiting)| !waiting.sent) {
                 waiting.sent = true;
                 if let Some(stream) = &waiting.request.stream {
@@ -307,7 +313,11 @@ impl Exchange {
     fn answer(&mut self, text: String) -> Option<u64> {
         let envelope: Envelope = serde_json::from_str(&text).ok()?;
         if let Some(id) = envelope.request_id {
-            let waiting = self.waiting.remove(&id.parse().ok()?)?;
+            let id = id.parse().ok()?;
+            let waiting = self.waiting.remove(&id)?;
+            if envelope.kind == "error" {
+                self.streams.remove(&id);
+            }
             let _ = waiting.request.reply.send(Ok(text));
             return None;
         }
@@ -331,7 +341,7 @@ mod tests {
     use super::*;
     use crate::connector::{BoxFuture, Dial, DialError, Incoming, Wire};
     use crate::pairing::tests::{Far, HostChannel, HostKeys, UP, client, host_keys, wire};
-    use crate::{ChatStatus, Client};
+    use crate::{ChatStatus, Client, ConversationChange};
 
     const APP_KEY: &str = "b0a1a2a3a4a5a6a7a8a9aaabacadaeaf202122232425262728292a2b2c2d2e2f";
     const TOKEN: &str = "device-token-value";
@@ -490,7 +500,8 @@ mod tests {
     fn welcome(request_id: &Value) -> Value {
         json!({
             "type": "welcome", "request_id": request_id, "protocol_version": 1, "host_service_version": "0.30.0",
-            "herdr": {"version": "0.9.5", "protocol": 1, "capabilities": []}, "read_only": false
+            "herdr": {"version": "0.9.5", "protocol": 1, "capabilities": []}, "read_only": false,
+            "features": ["conversation_channel"]
         })
     }
 
@@ -1045,5 +1056,110 @@ mod tests {
         host.relay_closes(Some(4001)).await;
         assert_eq!(closing.await.unwrap(), Err(Error::OutcomeUnknown));
         assert_eq!(close_tab(&connection).await.unwrap(), Err(Error::DeviceRevoked), "這一個根本沒送");
+    }
+
+    /// 一頁:`(游標, 訊息 id)`。
+    fn page(reset: bool, cursor: &str, older: Option<&str>, ids: &[&str]) -> Value {
+        let messages: Vec<String> = ids
+            .iter()
+            .map(|id| json!({"id": id, "role": "user", "isSidechain": false, "parts": []}).to_string())
+            .collect();
+        let mut page = json!({"reset": reset, "messages": messages, "cursor": cursor});
+        if let Some(older) = older {
+            page["older_cursor"] = json!(older);
+        }
+        page
+    }
+
+    /// 主機定位對話並收下開啟請求,回那個請求。
+    async fn opening(host: &mut Host) -> Value {
+        let locating = host.request().await;
+        assert_eq!(locating["type"], "transcript.locate");
+        host.reply(json!({"type": "transcript.locate.result", "request_id": locating["request_id"], "path": "/t.jsonl", "size": 1}))
+            .await;
+        let opening = host.request().await;
+        assert_eq!(opening["type"], "conversation.open");
+        opening
+    }
+
+    fn opened(opening: &Value, page: &Value) -> Value {
+        json!({"type": "conversation.open.result", "request_id": opening["request_id"], "stream_id": opening["stream_id"], "page": page})
+    }
+
+    fn conversation(connection: &Connection) -> Conversation {
+        connection.conversation(&ConversationId {
+            kind: "id".to_owned(),
+            value: "s".to_owned(),
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_conversation_that_is_let_go_is_closed_on_the_host() {
+        let (_relay, connection, mut host) = connected().await;
+        let mut conversation = conversation(&connection);
+        let asked = opening(&mut host).await;
+        host.reply(opened(&asked, &page(true, "c1", None, &["a"]))).await;
+        conversation.next().await.unwrap().unwrap();
+
+        drop(conversation);
+
+        let closing = host.request().await;
+        assert_eq!((&closing["type"], &closing["stream_id"]), (&json!("conversation.close"), &asked["stream_id"]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_older_page_whose_cursor_is_refused_reopens_the_conversation_from_scratch() {
+        let (_relay, connection, mut host) = connected().await;
+        let mut conversation = conversation(&connection);
+        let asked = opening(&mut host).await;
+        host.reply(opened(&asked, &page(true, "c1", Some("o1"), &["b"]))).await;
+        conversation.next().await.unwrap().unwrap();
+
+        conversation.load_older();
+        let older = host.request().await;
+        assert_eq!((&older["type"], &older["cursor"]), (&json!("conversation.older"), &json!("o1")));
+        host.reply(json!({"type": "conversation.older.result", "request_id": older["request_id"], "page": page(true, "c9", None, &["x"])}))
+            .await;
+        assert_eq!(host.request().await["type"], "conversation.close");
+        let again = opening(&mut host).await;
+        assert!(again.get("cursor").is_none(), "{again}");
+        host.reply(opened(&again, &page(true, "c2", None, &["x"]))).await;
+        let Some(Ok(ConversationChange::Replaced { messages, has_older })) = conversation.next().await else {
+            panic!("應該整份換掉");
+        };
+        assert_eq!((messages[0].id.as_str(), has_older), ("x", false));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reader_that_falls_behind_reopens_from_its_cursor_without_losing_messages() {
+        let (_relay, connection, mut host) = connected().await;
+        let mut conversation = conversation(&connection);
+        let asked = opening(&mut host).await;
+        host.reply(opened(&asked, &page(true, "c", None, &[]))).await;
+        for id in 0..400 {
+            let id = id.to_string();
+            let update = json!({"type": "conversation.update", "stream_id": asked["stream_id"], "page": page(false, &id, None, &[&id])});
+            host.reply(update).await;
+        }
+        assert_eq!(host.request().await["type"], "conversation.close");
+
+        conversation.next().await.unwrap().unwrap();
+        let reading = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            while seen.len() < 400 {
+                let Some(Ok(ConversationChange::Newer(messages))) = conversation.next().await else {
+                    panic!("只會接在後面");
+                };
+                seen.extend(messages.into_iter().map(|message| message.id));
+            }
+            seen
+        });
+        let again = opening(&mut host).await;
+        let read: usize = again["cursor"].as_str().unwrap().parse().unwrap();
+        let rest: Vec<String> = (read + 1..400).map(|id| id.to_string()).collect();
+        let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+        host.reply(opened(&again, &page(false, "399", None, &rest))).await;
+        let expected: Vec<String> = (0..400).map(|id| id.to_string()).collect();
+        assert_eq!(reading.await.unwrap(), expected);
     }
 }
