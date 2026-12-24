@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use purrdr_relay_wire::frame::Frame;
 use purrdr_relay_wire::pairing_code::{Commitment, Nonce, verification_code};
-use purrdr_relay_wire::pairing_wire::{FailureReason, PairingRequest, PairingReveal, PairingStatus, RelayInvitation};
+use purrdr_relay_wire::pairing_wire::{FailureReason, PairingRequest, PairingReveal, PairingStatus, RelayInvitation, is_relay_url};
+use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, interval_at, sleep_until, timeout};
@@ -49,7 +50,7 @@ impl std::fmt::Debug for Stage {
     }
 }
 
-/// 核准之後連線要用的東西:主機在哪裡、是哪一台、長期 app 金鑰與裝置權杖。只在記憶體,`Debug` 不印內容。
+/// 核准之後連線要用的東西:主機在哪裡、是哪一台、長期 app 金鑰與裝置權杖。`Debug` 不印內容。
 #[derive(Clone)]
 pub struct Credentials {
     pub(crate) relay_url: String,
@@ -72,6 +73,52 @@ impl Credentials {
             room: self.room.clone(),
             app_key: self.app_key.clone(),
         }
+    }
+}
+
+/// 憑證存起來的樣子;`version` 不認得就當成沒有。
+#[derive(Serialize, Deserialize)]
+struct StoredCredentials {
+    version: u32,
+    relay_url: String,
+    room: String,
+    host_fingerprint: String,
+    app_key: String,
+    device_token: String,
+}
+
+const STORED_VERSION: u32 = 1;
+
+impl Credentials {
+    /// 存進系統安全儲存區用的內容;含金鑰與權杖,不可存成明文檔案或寫進記錄。
+    pub fn to_secret_string(&self) -> String {
+        serde_json::json!(StoredCredentials {
+            version: STORED_VERSION,
+            relay_url: self.relay_url.clone(),
+            room: self.room.clone(),
+            host_fingerprint: self.host_fingerprint.clone(),
+            app_key: self.app_key.clone(),
+            device_token: self.device_token.clone(),
+        })
+        .to_string()
+    }
+
+    /// 讀回 [`Self::to_secret_string`] 的內容;格式不對就是沒有,要重新配對。
+    pub fn from_secret_string(text: &str) -> Option<Self> {
+        let stored: StoredCredentials = serde_json::from_str(text).ok()?;
+        let readable = stored.version == STORED_VERSION
+            && is_relay_url(&stored.relay_url)
+            && [&stored.room, &stored.host_fingerprint, &stored.app_key]
+                .iter()
+                .all(|key| key_from_hex(key).is_some())
+            && is_token(&stored.device_token);
+        readable.then_some(Credentials {
+            relay_url: stored.relay_url,
+            room: stored.room,
+            host_fingerprint: stored.host_fingerprint,
+            app_key: stored.app_key,
+            device_token: stored.device_token,
+        })
     }
 }
 
@@ -778,5 +825,44 @@ pub(crate) mod tests {
         for secret in [TOKEN, NEW_APP_KEY, APP_KEY, ROOM, "K7QM", &code, "relay.example"] {
             assert!(!seen.contains(secret), "{secret} 出現在:{seen}");
         }
+    }
+
+    fn credentials() -> Credentials {
+        Credentials {
+            relay_url: "https://relay.example".to_owned(),
+            room: ROOM.to_owned(),
+            host_fingerprint: ROOM.to_owned(),
+            app_key: APP_KEY.to_owned(),
+            device_token: TOKEN.to_owned(),
+        }
+    }
+
+    #[test]
+    fn credentials_survive_being_stored() {
+        let restored = Credentials::from_secret_string(&credentials().to_secret_string()).unwrap();
+        assert_eq!(restored.relay_url, "https://relay.example");
+        assert_eq!(restored.room, ROOM);
+        assert_eq!(restored.host_fingerprint, ROOM);
+        assert_eq!(restored.app_key, APP_KEY);
+        assert_eq!(restored.device_token, TOKEN);
+        assert_eq!(format!("{restored:?}"), "Credentials { .. }");
+    }
+
+    #[test]
+    fn unreadable_stored_credentials_are_refused() {
+        let stored = credentials().to_secret_string();
+        for (from, to) in [
+            ("\"version\":1", "\"version\":2"),
+            ("https://", "http://"),
+            (ROOM, "630d"),
+            (APP_KEY, "zz"),
+            (TOKEN, ""),
+            ("\"device_token\"", "\"token\""),
+        ] {
+            let broken = stored.replace(from, to);
+            assert_ne!(broken, stored, "{from}");
+            assert!(Credentials::from_secret_string(&broken).is_none(), "{from}");
+        }
+        assert!(Credentials::from_secret_string("").is_none());
     }
 }

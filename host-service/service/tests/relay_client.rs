@@ -214,6 +214,7 @@ async fn a_link_from_the_host_pairs_after_approval_and_the_credentials_work() {
 async fn a_pasted_link_leads_to_the_chats_of_the_host_over_the_long_term_key() {
     let env = Env::start().await;
     let credentials = approved(&env).await;
+    let credentials = Credentials::from_secret_string(&credentials.to_secret_string()).unwrap();
     let connection = within(env.client.connect(&credentials)).await.unwrap();
 
     let expected = [
