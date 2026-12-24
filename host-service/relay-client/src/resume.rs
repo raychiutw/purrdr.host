@@ -5,7 +5,7 @@ use std::future::pending;
 use std::sync::Arc;
 use std::time::Duration;
 
-use purrdr_protocol::{ClientMessage, ErrorCode, ErrorMessage, Hello, PROTOCOL_VERSION, ServerMessage};
+use purrdr_protocol::{ClientMessage, ErrorCode, ErrorMessage, Hello, PROTOCOL_VERSION, ServerMessage, Welcome};
 use purrdr_relay_wire::close::{SELF_REVOKED_CLOSE_CODE, SELF_REVOKED_CLOSE_REASON, UNAUTHORIZED_CLOSE_CODE};
 use purrdr_relay_wire::frame::Frame;
 use purrdr_relay_wire::resume::{
@@ -256,6 +256,8 @@ pub(crate) struct Link {
     missing: VecDeque<Frame>,
     /// 接回了原本的 session;否則主機不記得之前送過的請求。
     pub(crate) resumed: bool,
+    /// 新的 session 才有。
+    pub(crate) welcome: Option<Welcome>,
     heard_at: Instant,
     ack_at: Option<Instant>,
 }
@@ -267,6 +269,7 @@ impl Link {
             session,
             missing,
             resumed,
+            welcome: None,
             heard_at: Instant::now(),
             ack_at: None,
         }
@@ -287,7 +290,10 @@ impl Link {
             let event = self.wait().await?;
             let Some(text) = self.handle(event).await? else { continue };
             match serde_json::from_str(&text) {
-                Ok(ServerMessage::Welcome(_)) => return Ok(()),
+                Ok(ServerMessage::Welcome(welcome)) => {
+                    self.welcome = Some(welcome);
+                    return Ok(());
+                }
                 Ok(ServerMessage::ErrorMessage(error)) => {
                     let loss = Loss::not_greeted(&error);
                     self.close().await;

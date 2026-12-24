@@ -12,6 +12,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
+use crate::capability::{Capability, Greeting};
 use crate::chats::{Chat, chats};
 use crate::connector::Connector;
 use crate::error::Error;
@@ -37,6 +38,7 @@ pub struct Connection {
     requests: mpsc::Sender<Request>,
     next_id: AtomicU64,
     trouble: Trouble,
+    greeting: Greeting,
     exchanging: JoinHandle<()>,
 }
 
@@ -77,16 +79,20 @@ impl Connection {
         Ok(Connection::over(route, link))
     }
 
-    fn over(route: Route, link: Link) -> Self {
+    fn over(route: Route, mut link: Link) -> Self {
         let (requests, queue) = mpsc::channel(REQUESTS);
         let trouble = Trouble::default();
         let seen = trouble.clone();
+        let greeting = Greeting::default();
+        greeting.update(&mut link);
+        let greeted = greeting.clone();
         let own_route = route.clone();
         let exchanging = tokio::spawn(async move {
             let mut exchange = Exchange {
                 queue,
                 waiting: BTreeMap::new(),
                 trouble: seen,
+                greeting: greeted,
             };
             exchange.run(&route, link).await;
         });
@@ -95,8 +101,19 @@ impl Connection {
             requests,
             next_id: AtomicU64::new(HELLO_ID + 1),
             trouble,
+            greeting,
             exchanging,
         }
+    }
+
+    /// 這台裝置配對成唯讀:看得到,但送訊息、停止、回答與終端機輸入都會被拒絕。
+    pub fn is_read_only(&self) -> bool {
+        self.greeting.is_read_only()
+    }
+
+    /// 主機有沒有這項功能。
+    pub fn supports(&self, capability: Capability) -> bool {
+        self.greeting.supports(capability)
     }
 
     /// 主機上現在的聊天;沒有聊天是空的列表。
@@ -220,6 +237,7 @@ struct Exchange {
     queue: mpsc::Receiver<Request>,
     waiting: BTreeMap<u64, Waiting>,
     trouble: Trouble,
+    greeting: Greeting,
 }
 
 impl Exchange {
@@ -254,6 +272,7 @@ impl Exchange {
                     Some(Err(next)) => loss = next,
                 }
             };
+            self.greeting.update(&mut link);
             self.trouble.set(None);
         }
     }

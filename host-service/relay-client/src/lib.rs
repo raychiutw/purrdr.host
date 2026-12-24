@@ -1,6 +1,7 @@
 //! 經中繼連到主機的 client:以配對連結完成純中繼配對,再以拿到的憑證連線、讀聊天列表(ADR-0030、ADR-0032)。
 //! 不依賴任何介面框架,也不存憑證;要在 tokio runtime 裡使用。
 
+mod capability;
 mod chats;
 mod connection;
 mod connector;
@@ -14,6 +15,7 @@ use std::sync::Arc;
 
 use purrdr_relay_wire::pairing_wire::parse_pair_link;
 
+pub use capability::Capability;
 pub use chats::{Chat, ChatStatus};
 pub use connection::Connection;
 pub use error::Error;
