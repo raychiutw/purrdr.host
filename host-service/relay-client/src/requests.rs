@@ -3,10 +3,11 @@
 use std::time::Duration;
 
 use purrdr_protocol::{
-    AgentRequest as WireRequest, AgentRequestKind, AgentRequestOutcome, AgentRequestsSubscribe, AgentRequestsUnsubscribe, ApprovalPreviewKind, ClientMessage,
-    ErrorCode, ErrorMessage, PermissionAnswer, PermissionAnswerOutcome, PermissionContent, PermissionDecision, PermissionOptionSemantic, QuestionAction,
-    QuestionAnswer, QuestionAnswerItem, QuestionContent, QuestionOutcome, ServerMessage,
+    AgentRequest as WireRequest, AgentRequestKind, AgentRequestOutcome, AgentRequestSource, AgentRequestsSubscribe, AgentRequestsUnsubscribe,
+    ApprovalPreviewKind, ClientMessage, ErrorCode, ErrorMessage, PermissionAnswer, PermissionAnswerOutcome, PermissionContent, PermissionDecision,
+    PermissionOptionSemantic, QuestionAction, QuestionAnswer, QuestionAnswerItem, QuestionContent, QuestionOutcome, ServerMessage,
 };
+use serde::Deserialize;
 
 use crate::capability::Capability;
 use crate::chats::ChatId;
@@ -45,8 +46,24 @@ pub struct Approval {
     /// 工具的原名。
     pub tool: String,
     pub preview: Option<Preview>,
+    /// 請求是從終端機畫面讀出來的,這是畫面上寫的;這時沒有 `preview`。
+    pub on_screen: Option<Box<OnScreen>>,
     /// 允許一次與拒絕以外的選擇。
     pub options: Vec<ApprovalOption>,
+}
+
+/// 主機從終端機畫面整理出來的核准內容。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct OnScreen {
+    pub question: Option<String>,
+    pub summary: Option<String>,
+    /// 一行一個。
+    pub content: Vec<String>,
+    pub note: Option<String>,
+    /// 還有內容在畫面外,這裡不是全部。
+    #[serde(rename = "details_offscreen")]
+    pub is_cut: bool,
 }
 
 /// 主機排好的內容預覽。
@@ -263,7 +280,7 @@ fn reason(outcome: AgentRequestOutcome) -> CloseReason {
 
 pub(crate) fn request(wire: WireRequest) -> AgentRequest {
     let content = match (wire.kind, wire.permission, wire.question) {
-        (AgentRequestKind::Permission, Some(permission), _) => RequestContent::Approval(approval(permission)),
+        (AgentRequestKind::Permission, Some(permission), _) => RequestContent::Approval(approval(permission, wire.source)),
         (AgentRequestKind::Question, _, Some(question)) => RequestContent::Questions(questions(question)),
         _ => RequestContent::Unsupported,
     };
@@ -275,7 +292,9 @@ pub(crate) fn request(wire: WireRequest) -> AgentRequest {
     }
 }
 
-fn approval(wire: PermissionContent) -> Approval {
+fn approval(wire: PermissionContent, source: Option<AgentRequestSource>) -> Approval {
+    let is_from_screen = source == Some(AgentRequestSource::Screen);
+    let on_screen = is_from_screen.then(|| serde_json::from_str(&wire.tool_input_json).ok()).flatten();
     let preview = wire.preview.and_then(|preview| {
         Some(Preview {
             kind: match preview.kind? {
@@ -309,6 +328,7 @@ fn approval(wire: PermissionContent) -> Approval {
     Approval {
         tool: wire.tool_name,
         preview,
+        on_screen,
         options: options.collect(),
     }
 }
@@ -412,5 +432,54 @@ fn refused(error: &ErrorMessage) -> Result<AnswerOutcome, Error> {
         ErrorCode::AgentRequestTerminalOnly => Ok(AnswerOutcome::OnlyInTerminal),
         ErrorCode::InvalidMessage => Err(Error::InvalidAnswer),
         _ => Err(Error::of_host(error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn read(source: &str, tool_input: &str) -> Approval {
+        let request = json!({
+            "agent_request_id": "r1", "kind": "permission", "pane_id": "p1", "session_id": "s1", "opened_at": 0, "source": source,
+            "permission": {"tool_name": "Bash command", "tool_input_json": tool_input, "options": []},
+        });
+        let RequestContent::Approval(approval) = request_of(request) else {
+            panic!("不是核准")
+        };
+        approval
+    }
+
+    fn request_of(wire: serde_json::Value) -> RequestContent {
+        request(serde_json::from_value(wire).expect("請求")).content
+    }
+
+    #[test]
+    fn an_approval_read_from_the_screen_says_what_the_screen_says() {
+        let input = r#"{"question":"Do you want to proceed?","summary":"List the files","content":["ls -la","in /work"],"note":"Careful"}"#;
+        let shown = OnScreen {
+            question: Some("Do you want to proceed?".to_owned()),
+            summary: Some("List the files".to_owned()),
+            content: vec!["ls -la".to_owned(), "in /work".to_owned()],
+            note: Some("Careful".to_owned()),
+            is_cut: false,
+        };
+        assert_eq!(read("screen", input).on_screen, Some(Box::new(shown)));
+    }
+
+    #[test]
+    fn details_outside_the_screen_are_told() {
+        let shown = read("screen", r#"{"question":"Proceed?","details_offscreen":true}"#)
+            .on_screen
+            .expect("畫面上的內容");
+        assert!(shown.is_cut);
+    }
+
+    #[test]
+    fn only_a_request_from_the_screen_has_what_the_screen_says() {
+        assert_eq!(read("hook", r#"{"question":"ls"}"#).on_screen, None);
+        assert_eq!(read("screen", "ls").on_screen, None);
     }
 }

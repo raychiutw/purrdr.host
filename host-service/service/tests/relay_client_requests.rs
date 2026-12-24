@@ -393,6 +393,10 @@ async fn an_approval_read_from_the_screen_names_its_options_and_refuses_an_answe
     let mut requests = connection.requests();
     let request = waiting(&mut requests).await;
 
+    let on_screen = approval(&request).on_screen.as_ref().unwrap();
+    assert_eq!(on_screen.question.as_deref(), Some("Do you want to proceed?"));
+    assert!(on_screen.content[0].starts_with("npm test"));
+    assert!(!on_screen.is_cut);
     let options = &approval(&request).options;
     let remembered = options.iter().find(|option| option.remembered).unwrap();
     assert_eq!(remembered.effect, OptionEffect::Allow);

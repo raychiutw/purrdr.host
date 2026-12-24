@@ -35,8 +35,8 @@ pub use grants::{Grant, Grants, Lasts};
 pub use message::{FileAction, Message, Part, Role};
 pub use pairing::{Credentials, Pairing, Stage};
 pub use requests::{
-    AgentRequest, AnswerOutcome, Approval, ApprovalOption, CloseReason, Decision, OptionEffect, Preview, PreviewKind, Question, QuestionOption, QuestionReply,
-    Questions, Reply, RequestChange, RequestContent, RequestId, Requests,
+    AgentRequest, AnswerOutcome, Approval, ApprovalOption, CloseReason, Decision, OnScreen, OptionEffect, Preview, PreviewKind, Question, QuestionOption,
+    QuestionReply, Questions, Reply, RequestChange, RequestContent, RequestId, Requests,
 };
 pub use send::{Delivery, OutgoingMessage};
 pub use status::{ConnectionStatus, ConnectionStatuses};
