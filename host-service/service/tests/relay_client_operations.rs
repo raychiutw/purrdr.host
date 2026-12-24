@@ -67,7 +67,7 @@ fn panes(agents: &[(&str, &str)]) -> Value {
     }}})
 }
 
-async fn herdr_with(agents: &[(&str, &str)]) -> FakeHerdr {
+pub(crate) async fn herdr_with(agents: &[(&str, &str)]) -> FakeHerdr {
     FakeHerdr::start(vec![
         ("ping", recorded("ping.ndjson")),
         ("session.snapshot", panes(agents)),

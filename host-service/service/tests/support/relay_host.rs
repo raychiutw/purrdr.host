@@ -114,7 +114,17 @@ impl RelayHost {
                 Stage::Connecting => {}
                 Stage::WaitingForApproval { verification_code } => {
                     let store = self.service.store();
-                    let pending = store.pending_approvals(SystemTime::now()).unwrap();
+                    // client 自己算出驗證碼,可能比主機記下請求早。
+                    let pending = within(async {
+                        loop {
+                            let pending = store.pending_approvals(SystemTime::now()).unwrap();
+                            if !pending.is_empty() {
+                                break pending;
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await;
                     store
                         .answer_approval(pending[0].approval_id(), &ApprovalDecision::Approve { verification_code }, SystemTime::now())
                         .unwrap();

@@ -19,6 +19,7 @@ use crate::conversation::{Conversation, ConversationId};
 use crate::error::Error;
 use crate::host::{Effect, Host, Request, Subscription, Trouble};
 use crate::pairing::Credentials;
+use crate::requests::{self, AnswerOutcome, Decision, Reply, RequestId, Requests};
 use crate::resume::{Backoff, HELLO_ID, Link, Loss, ResumableSession, Route};
 use crate::send::{self, Delivery, OutgoingMessage};
 use crate::stop::{self, StopReport};
@@ -118,6 +119,21 @@ impl Connection {
     /// 停止 Agent 這一輪。不自動重送:[`Error::OutcomeUnknown`] 時先看聊天的狀態再決定。
     pub async fn stop(&self, chat: &Chat) -> Result<StopReport, Error> {
         stop::stop(&self.host, chat).await
+    }
+
+    /// 跟著所有等使用者回答的核准與提問。
+    pub fn requests(&self) -> Requests {
+        Requests::start(self.host.clone())
+    }
+
+    /// 回答核准。不自動重送:[`Error::OutcomeUnknown`] 時看 [`Requests`] 還在不在等。
+    pub async fn answer_approval(&self, id: &RequestId, decision: Decision) -> Result<AnswerOutcome, Error> {
+        requests::answer_approval(&self.host, id, decision).await
+    }
+
+    /// 回答提問;同 [`Connection::answer_approval`],不自動重送。
+    pub async fn answer_question(&self, id: &RequestId, reply: Reply) -> Result<AnswerOutcome, Error> {
+        requests::answer_question(&self.host, id, reply).await
     }
 
     /// 請主機移除這台裝置,然後中斷。送出之後被拒絕也算成功;

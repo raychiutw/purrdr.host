@@ -170,12 +170,12 @@ async fn handshake(client: &mut TestClient) -> Value {
         .await
 }
 
-struct HookCall {
+pub(crate) struct HookCall {
     stream: TcpStream,
 }
 
 impl HookCall {
-    async fn start(service: &TestHostService, token: Option<&str>, path: &str, body: &Value) -> HookCall {
+    pub(crate) async fn start(service: &TestHostService, token: Option<&str>, path: &str, body: &Value) -> HookCall {
         let mut stream = TcpStream::connect(service.local_addr()).await.unwrap();
         let body = body.to_string();
         let authorization = token.map(|token| format!("Authorization: Bearer {token}\r\n")).unwrap_or_default();
@@ -187,7 +187,7 @@ impl HookCall {
         HookCall { stream }
     }
 
-    async fn response(mut self) -> (u16, String) {
+    pub(crate) async fn response(mut self) -> (u16, String) {
         self.response_within(HANG_LIMIT).await.expect("等 hook 的回應逾時")
     }
 
@@ -200,7 +200,7 @@ impl HookCall {
     }
 }
 
-fn two_questions() -> Value {
+pub(crate) fn two_questions() -> Value {
     json!({"questions": [
         {"question": "Which fruits?", "header": "Fruit", "multiSelect": true, "options": [
             {"label": "Apple", "description": "red"},
@@ -221,7 +221,7 @@ fn one_question(question: &str) -> Value {
     ]}]})
 }
 
-fn hook_decision(body: &str) -> Value {
+pub(crate) fn hook_decision(body: &str) -> Value {
     let output: Value = serde_json::from_str(body).unwrap_or_else(|error| panic!("hook 輸出不是 JSON:{error}:{body}"));
     assert_eq!(output["hookSpecificOutput"]["hookEventName"], "PermissionRequest");
     output["hookSpecificOutput"]["decision"].clone()
@@ -264,7 +264,7 @@ fn fruit_and_tea() -> Value {
 }
 
 /// Claude 在使用者答完後寫的結果行(`toolUseResult.answers`)。
-fn answered_line(tool_use_id: &str, answers: &Value) -> Value {
+pub(crate) fn answered_line(tool_use_id: &str, answers: &Value) -> Value {
     json!({
         "type": "user", "uuid": format!("result-{tool_use_id}"), "timestamp": "2026-12-02T03:00:00.000Z",
         "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool_use_id, "content": "User has answered your questions."}]},
@@ -281,7 +281,7 @@ fn declined_line(tool_use_id: &str) -> Value {
     })
 }
 
-fn fruit_and_tea_answers() -> Value {
+pub(crate) fn fruit_and_tea_answers() -> Value {
     json!({"Which fruits?": "Apple, Cherry", "Which drink?": "Tea"})
 }
 

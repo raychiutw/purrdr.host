@@ -11,6 +11,7 @@ mod handshake;
 mod host;
 mod message;
 mod pairing;
+mod requests;
 mod resume;
 mod secure_wire;
 mod send;
@@ -27,6 +28,10 @@ pub use conversation::{Conversation, ConversationChange, ConversationId};
 pub use error::Error;
 pub use message::{FileAction, Message, Part, Role};
 pub use pairing::{Credentials, Pairing, Stage};
+pub use requests::{
+    AgentRequest, AnswerOutcome, Approval, ApprovalOption, CloseReason, Decision, OptionEffect, Preview, PreviewKind, Question, QuestionOption, QuestionReply,
+    Questions, Reply, RequestChange, RequestContent, RequestId, Requests,
+};
 pub use send::{Delivery, OutgoingMessage};
 pub use stop::{StopOutcome, StopReport};
 

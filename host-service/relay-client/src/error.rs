@@ -48,6 +48,8 @@ pub enum Error {
     ChatChanged,
     /// Agent 正在等使用者回答;什麼都沒做。
     NeedsAnswer,
+    /// 主機不接受這個回答:文字太長、不能換行,或跟題目對不上;請求還在等。
+    InvalidAnswer,
     /// 主機忙,或暫時做不到。
     HostBusy,
     /// 會改變主機的請求送出了,但不知道主機做了沒有;不可直接重送。
@@ -125,6 +127,7 @@ impl std::fmt::Display for Error {
             Error::ReadOnly => "This device was paired as read-only; pair it again without `--read-only` to make changes.",
             Error::ChatChanged => "The chat on the host is not the one that was shown any more, so nothing was done; look at it again first.",
             Error::NeedsAnswer => "The agent is waiting for an answer, so nothing was sent; answer it first.",
+            Error::InvalidAnswer => "The host did not accept this answer; shorten the text, keep it on one line, and answer every question.",
             Error::HostBusy => "The host is busy or cannot do this right now; wait a minute and try again.",
             Error::OutcomeUnknown => {
                 "The connection was lost before the host confirmed the change, so it may or may not have happened; check on the host before trying again."

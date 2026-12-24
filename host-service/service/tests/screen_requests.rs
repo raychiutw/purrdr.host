@@ -29,10 +29,10 @@ use tokio::sync::watch;
 
 const PANE: &str = "w1:pB";
 const SESSION: &str = "0b9e6f1c-2d4a-4c8e-9f00-5a1b2c3d4e5f";
-const CLAUDE_BASH: &str = "⏺ I'll run the forecast tests.\n\n────────────────────────────────────────────────────────────────────────────────\n Bash command\n\n   npm test -- --runInBand forecast\n   Run the forecast unit tests\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for npm test commands in /Users/demo/weather-app\n   3. No, and tell Claude what to do differently (esc)\n";
-const CLAUDE_OTHER: &str = "────────────────────────────────────────────────────────────────────────────────\n Bash command\n\n   rm -rf build\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No, and tell Claude what to do differently (esc)\n";
+pub(crate) const CLAUDE_BASH: &str = "⏺ I'll run the forecast tests.\n\n────────────────────────────────────────────────────────────────────────────────\n Bash command\n\n   npm test -- --runInBand forecast\n   Run the forecast unit tests\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for npm test commands in /Users/demo/weather-app\n   3. No, and tell Claude what to do differently (esc)\n";
+pub(crate) const CLAUDE_OTHER: &str = "────────────────────────────────────────────────────────────────────────────────\n Bash command\n\n   rm -rf build\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No, and tell Claude what to do differently (esc)\n";
 const CLAUDE_ASK: &str = "────────────────────────────────────────────────────────────────────────────────\n ☐ Pet\n\n│ Which pet do you prefer?\n\n❯ 1. Cat\n  2. Dog\n  3. Fish\n  4. Type something.\n────────────────────────────────────────────────────────────────────────────────\n  5. Chat about this\n\nEnter to select · ↑/↓ to navigate · Esc to cancel\n";
-const CLAUDE_MULTI: &str = "────────────────────────────────────────────────────────────────────────────────\n ←  ☐ Fruits  ✔ Submit  →\n\nWhich fruits do you want?\n\n❯ 1. [ ] Apple\n  2. [ ] Banana\n  3. [ ] Type something\n\nEnter to select · Tab/Arrow keys to navigate · Esc to cancel\n";
+pub(crate) const CLAUDE_MULTI: &str = "────────────────────────────────────────────────────────────────────────────────\n ←  ☐ Fruits  ✔ Submit  →\n\nWhich fruits do you want?\n\n❯ 1. [ ] Apple\n  2. [ ] Banana\n  3. [ ] Type something\n\nEnter to select · Tab/Arrow keys to navigate · Esc to cancel\n";
 const AGY_PERMISSION: &str = "\nRequesting permission for:\n   date -u\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n";
 const SEPARATOR: &str = "────────────────────────────────────────────────────────────";
 
@@ -55,7 +55,7 @@ const NOT_A_MENU: &str = "✻ Thinking about what to do next…\n\n> \n";
 // MARK: - 逐步放行的等待
 
 #[derive(Default, Clone)]
-struct Gates {
+pub(crate) struct Gates {
     released: HashMap<Pause, u32>,
     waiting: HashMap<Pause, u32>,
     entered: HashMap<Pause, u32>,
@@ -64,7 +64,7 @@ struct Gates {
 
 /// 每一種等待停在閘門上,由測試放行;`waiting`／`detections_ended` 是明確的同步點。
 #[derive(Clone)]
-struct GatedPacing(Arc<watch::Sender<Gates>>);
+pub(crate) struct GatedPacing(Arc<watch::Sender<Gates>>);
 
 impl Default for GatedPacing {
     fn default() -> Self {
@@ -108,12 +108,12 @@ impl Pacing for GatedPacing {
 }
 
 impl GatedPacing {
-    fn release(&self, pause: Pause, times: u32) {
+    pub(crate) fn release(&self, pause: Pause, times: u32) {
         self.0.send_modify(|state| *state.released.entry(pause).or_default() += times);
     }
 
     /// 流程停在這一種等待上(已經走到這一步)。
-    async fn waiting(&self, pause: Pause) {
+    pub(crate) async fn waiting(&self, pause: Pause) {
         let mut changes = self.0.subscribe();
         let reached = changes.wait_for(|state| state.waiting.get(&pause).copied().unwrap_or(0) > 0);
         // 逾時只在流程走不到這一步(測試失敗)時才用來讓測試紅燈,不是在斷言時間行為。
@@ -152,7 +152,7 @@ struct Fixture {
     agent: String,
 }
 
-fn options(pacing: &GatedPacing) -> ObserverOptions {
+pub(crate) fn options(pacing: &GatedPacing) -> ObserverOptions {
     ObserverOptions {
         reconnect_initial: Duration::from_millis(20),
         reconnect_maximum: Duration::from_millis(80),
@@ -161,7 +161,7 @@ fn options(pacing: &GatedPacing) -> ObserverOptions {
     }
 }
 
-fn pane_read(text: &str) -> Value {
+pub(crate) fn pane_read(text: &str) -> Value {
     json!({"result": {"type": "pane_read", "read": {"text": text, "truncated": false}}})
 }
 
