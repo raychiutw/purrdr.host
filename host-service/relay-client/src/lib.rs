@@ -1,23 +1,47 @@
-//! 經中繼連到主機的 client:以配對連結完成純中繼配對,再以拿到的憑證連線、讀聊天列表(ADR-0030、ADR-0032)。
+//! 經中繼連到主機的 client:以配對連結完成純中繼配對,再以拿到的憑證連線,看聊天與對話、送訊息、停止 Agent、回答核准與提問、使用終端機(ADR-0030、ADR-0032)。
 //! 不依賴任何介面框架,也不存憑證;要在 tokio runtime 裡使用。
 
+mod agent_names;
+mod capability;
 mod chats;
 mod connection;
 mod connector;
+mod conversation;
 mod error;
+mod grants;
 mod handshake;
+mod host;
+mod message;
 mod pairing;
+mod previews;
+mod requests;
 mod resume;
 mod secure_wire;
+mod send;
+mod status;
+mod stop;
+mod terminal;
 
 use std::sync::Arc;
 
 use purrdr_relay_wire::pairing_wire::parse_pair_link;
 
-pub use chats::{Chat, ChatStatus};
+pub use capability::Capability;
+pub use chats::{Chat, ChatId, ChatStatus, ChatUpdates, LastMessage, TabId};
 pub use connection::Connection;
+pub use conversation::{Conversation, ConversationChange, ConversationId};
 pub use error::Error;
+pub use grants::{Grant, Grants, Lasts};
+pub use message::{FileAction, Message, Part, Role};
 pub use pairing::{Credentials, Pairing, Stage};
+pub use requests::{
+    AgentRequest, AnswerOutcome, Approval, ApprovalOption, CloseReason, Decision, OnScreen, OptionEffect, Preview, PreviewKind, Question, QuestionOption,
+    QuestionReply, Questions, Reply, RequestChange, RequestContent, RequestId, Requests,
+};
+pub use send::{Delivery, OutgoingMessage};
+pub use status::{ConnectionStatus, ConnectionStatuses};
+pub use stop::{StopOutcome, StopReport};
+pub use terminal::{Scroll, ScrollDirection, ScrollSource, Terminal, TerminalEnd, TerminalEvent, TerminalSize};
 
 /// 換掉對外連線的測試接點,不在正式建置裡。
 #[cfg(feature = "test-support")]

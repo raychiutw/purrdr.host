@@ -1,0 +1,200 @@
+//! 一個對話:先給最近的內容,之後推送新的,往前翻用分頁(ADR-0024)。
+
+use purrdr_protocol::{
+    ClientMessage, ConversationClose, ConversationOlder, ConversationOpen, ConversationPage, ServerMessage, SessionReference, TranscriptLocate,
+    TranscriptStreamEnd,
+};
+use tokio::sync::mpsc;
+
+use crate::capability::Capability;
+use crate::error::Error;
+use crate::host::{Feed, Follow, Host, Outlet, Stream};
+use crate::message::{Message, messages};
+
+/// 一頁最多幾則訊息。
+const PAGE: i64 = 200;
+
+/// 一個對話;內容不透明,只用來開啟它與比對是不是同一個。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ConversationId {
+    pub(crate) kind: String,
+    pub(crate) value: String,
+}
+
+/// 對話內容的變化。訊息都由舊到新。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConversationChange {
+    /// 丟掉手上所有的訊息,換成這些。
+    Replaced { messages: Vec<Message>, has_older: bool },
+    /// 接在最後面。先前說過暫時讀不到時,空的表示又跟上了、沒有漏掉的。
+    Newer(Vec<Message>),
+    /// 接在最前面。
+    Older { messages: Vec<Message>, has_older: bool },
+}
+
+/// 開著的對話。放掉就關閉。
+pub struct Conversation {
+    changes: Feed<ConversationChange>,
+    older: mpsc::Sender<()>,
+}
+
+impl Conversation {
+    pub(crate) fn start(host: Host, id: ConversationId) -> Self {
+        let (older, older_wanted) = mpsc::channel(1);
+        let reader = Reader {
+            id,
+            cursor: None,
+            older_cursor: None,
+            older_wanted,
+            loads_older: false,
+        };
+        Conversation {
+            changes: Feed::start(host, reader),
+            older,
+        }
+    }
+
+    /// 下一個變化:先是最近的內容,之後照發生的順序。錯誤表示暫時讀不到、仍在重試;`None` 是連線不在了。可以取消。
+    pub async fn next(&mut self) -> Option<Result<ConversationChange, Error>> {
+        self.changes.next().await
+    }
+
+    /// 往前讀一頁,結果由 [`Conversation::next`] 給。讀到之前再要不會多讀;已經到開頭就不做事。
+    pub fn load_older(&self) {
+        let _ = self.older.try_send(());
+    }
+}
+
+struct Reader {
+    id: ConversationId,
+    /// 讀到哪裡;主機產生的,原樣帶回。
+    cursor: Option<String>,
+    older_cursor: Option<String>,
+    older_wanted: mpsc::Receiver<()>,
+    loads_older: bool,
+}
+
+impl Follow for Reader {
+    type Update = ConversationChange;
+
+    async fn follow(&mut self, host: &Host, outlet: &mut Outlet<ConversationChange>) -> Result<(), Error> {
+        host.require(Capability::Conversations)?;
+        let path = locate(host, &self.id).await?;
+        let (page, ended, mut updates) = self.open(host, &path).await?;
+        self.show(page, outlet).await;
+        if outlet.is_in_trouble() {
+            outlet.publish(ConversationChange::Newer(Vec::new())).await;
+        }
+        if ended.is_some() {
+            return Ok(());
+        }
+        loop {
+            if self.loads_older {
+                if !self.show_older(host, &path, outlet).await? {
+                    return Ok(());
+                }
+                self.loads_older = false;
+            }
+            tokio::select! {
+                update = updates.next() => match update {
+                    Some(ServerMessage::ConversationUpdate(update)) => {
+                        self.show(update.page, outlet).await;
+                        if update.ended.is_some() {
+                            return Ok(());
+                        }
+                    }
+                    Some(_) => {}
+                    None => return Ok(()),
+                },
+                Some(()) = self.older_wanted.recv() => self.loads_older = true,
+            }
+        }
+    }
+}
+
+/// 主機上這個對話的紀錄在哪裡;要讀它之前,每條連線都得先問過一次。
+pub(crate) async fn locate(host: &Host, id: &ConversationId) -> Result<String, Error> {
+    let session = SessionReference {
+        kind: id.kind.clone(),
+        value: id.value.clone(),
+    };
+    let locate = |request_id| {
+        ClientMessage::TranscriptLocate(TranscriptLocate {
+            request_id,
+            session,
+            header: false,
+        })
+    };
+    match host.request(locate).await? {
+        ServerMessage::TranscriptLocateResult(located) => Ok(located.path),
+        ServerMessage::ErrorMessage(error) => Err(Error::of_host(&error)),
+        _ => Err(Error::ConnectionFailed),
+    }
+}
+
+impl Reader {
+    async fn open(&self, host: &Host, path: &str) -> Result<(ConversationPage, Option<TranscriptStreamEnd>, Stream), Error> {
+        let open = |request_id, stream_id| {
+            ClientMessage::ConversationOpen(ConversationOpen {
+                request_id,
+                stream_id,
+                path: Some(path.to_owned()),
+                conversation: None,
+                limit: PAGE,
+                max_bytes: None,
+                cursor: self.cursor.clone(),
+                live: None,
+            })
+        };
+        let close = |request_id, stream_id| ClientMessage::ConversationClose(ConversationClose { request_id, stream_id });
+        match host.open(open, close).await? {
+            (ServerMessage::ConversationOpenResult(opened), updates) => Ok((opened.page, opened.ended, updates)),
+            (ServerMessage::ErrorMessage(error), _) => Err(Error::of_host(&error)),
+            _ => Err(Error::ConnectionFailed),
+        }
+    }
+
+    async fn show(&mut self, page: ConversationPage, outlet: &mut Outlet<ConversationChange>) {
+        let messages = messages(&page.messages);
+        if page.cursor.is_some() {
+            self.cursor = page.cursor;
+        }
+        if page.reset {
+            self.older_cursor = page.older_cursor;
+            let has_older = self.older_cursor.is_some();
+            outlet.publish(ConversationChange::Replaced { messages, has_older }).await;
+        } else if !messages.is_empty() {
+            outlet.publish(ConversationChange::Newer(messages)).await;
+        }
+    }
+
+    /// 往前讀一頁;主機不再接受游標時回 `false`,要重新開啟。
+    async fn show_older(&mut self, host: &Host, path: &str, outlet: &mut Outlet<ConversationChange>) -> Result<bool, Error> {
+        let Some(cursor) = self.older_cursor.clone() else { return Ok(true) };
+        let older = |request_id| {
+            ClientMessage::ConversationOlder(ConversationOlder {
+                request_id,
+                path: Some(path.to_owned()),
+                conversation: None,
+                cursor,
+                limit: PAGE,
+                max_bytes: None,
+            })
+        };
+        let page = match host.request(older).await? {
+            ServerMessage::ConversationOlderResult(older) => older.page,
+            ServerMessage::ErrorMessage(error) => return Err(Error::of_host(&error)),
+            _ => return Err(Error::ConnectionFailed),
+        };
+        if page.reset {
+            self.cursor = None;
+            self.loads_older = false;
+            return Ok(false);
+        }
+        self.older_cursor = page.older_cursor;
+        let has_older = self.older_cursor.is_some();
+        let messages = messages(&page.messages);
+        outlet.publish(ConversationChange::Older { messages, has_older }).await;
+        Ok(true)
+    }
+}
