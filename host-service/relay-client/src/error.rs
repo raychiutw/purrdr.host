@@ -40,6 +40,8 @@ pub enum Error {
     HerdrStopped,
     /// 主機問不到 herdr,原因不明。
     HerdrFailed,
+    /// 主機上還沒有這個對話的內容,或主機讀不了它。
+    ConversationUnavailable,
     /// 主機忙,或暫時做不到。
     HostBusy,
     /// 會改變主機的請求送出了,但不知道主機做了沒有;不可直接重送。
@@ -61,6 +63,13 @@ impl Error {
                 _ => Error::HerdrFailed,
             },
             ErrorCode::HerdrError | ErrorCode::HerdrCapabilityMissing => Error::HerdrFailed,
+            ErrorCode::TranscriptNotAllowed
+            | ErrorCode::TranscriptUnsupported
+            | ErrorCode::TranscriptAbsent
+            | ErrorCode::TranscriptUnreadable
+            | ErrorCode::TranscriptAmbiguous
+            | ErrorCode::TranscriptCompressed
+            | ErrorCode::TranscriptTooLarge => Error::ConversationUnavailable,
             ErrorCode::InternalError => Error::HostBusy,
             _ => Error::ConnectionFailed,
         }
@@ -102,6 +111,7 @@ impl std::fmt::Display for Error {
             Error::HerdrMissing => "herdr is not installed on the host; install it there, then try again.",
             Error::HerdrStopped => "herdr is not running on the host; start it there and try again.",
             Error::HerdrFailed => "Purrdr on the host could not get an answer from herdr; check on the host that herdr is running, then try again.",
+            Error::ConversationUnavailable => "There is nothing to show for this chat yet, or the host cannot read its conversation.",
             Error::HostBusy => "The host is busy or cannot do this right now; wait a minute and try again.",
             Error::OutcomeUnknown => {
                 "The connection was lost before the host confirmed the change, so it may or may not have happened; check on the host before trying again."

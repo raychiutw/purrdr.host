@@ -15,6 +15,7 @@ use tokio::time::{Instant, sleep, timeout};
 use crate::capability::{Capability, Greeting};
 use crate::chats::{self, Chat, ChatUpdates};
 use crate::connector::Connector;
+use crate::conversation::{Conversation, ConversationId};
 use crate::error::Error;
 use crate::host::{Effect, Host, Request, Subscription, Trouble};
 use crate::pairing::Credentials;
@@ -99,6 +100,11 @@ impl Connection {
     /// 持續跟著聊天列表;斷線接回或重新連上後補上最新的。
     pub fn watch_chats(&self) -> ChatUpdates {
         ChatUpdates::start(self.host.clone())
+    }
+
+    /// 開啟對話並持續接收新內容。
+    pub fn conversation(&self, id: &ConversationId) -> Conversation {
+        Conversation::start(self.host.clone(), id.clone())
     }
 
     /// 請主機移除這台裝置,然後中斷。送出之後被拒絕也算成功;

@@ -5,9 +5,11 @@ mod capability;
 mod chats;
 mod connection;
 mod connector;
+mod conversation;
 mod error;
 mod handshake;
 mod host;
+mod message;
 mod pairing;
 mod resume;
 mod secure_wire;
@@ -19,7 +21,9 @@ use purrdr_relay_wire::pairing_wire::parse_pair_link;
 pub use capability::Capability;
 pub use chats::{Chat, ChatId, ChatStatus, ChatUpdates};
 pub use connection::Connection;
+pub use conversation::{Conversation, ConversationChange, ConversationId};
 pub use error::Error;
+pub use message::{FileAction, Message, Part, Role};
 pub use pairing::{Credentials, Pairing, Stage};
 
 /// 換掉對外連線的測試接點,不在正式建置裡。

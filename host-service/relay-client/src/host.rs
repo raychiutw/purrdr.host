@@ -9,7 +9,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
-use crate::capability::Greeting;
+use crate::capability::{Capability, Greeting};
 use crate::error::Error;
 
 /// 一個請求等回應的上限,包括途中重新連線。
@@ -108,6 +108,11 @@ pub(crate) struct Host {
 }
 
 impl Host {
+    /// 沒有這項功能就回錯誤,什麼都不用送。
+    pub(crate) fn require(&self, capability: Capability) -> Result<(), Error> {
+        if self.greeting.supports(capability) { Ok(()) } else { Err(Error::HostTooOld) }
+    }
+
     /// 連線放掉了,或再也連不上。
     fn is_gone(&self) -> bool {
         self.requests.upgrade().is_none_or(|requests| requests.is_closed())

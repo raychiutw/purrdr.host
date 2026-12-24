@@ -2,10 +2,15 @@
 
 use crate::support;
 
-use purrdr_relay_client::{Capability, Chat, ChatStatus, ChatUpdates};
+use std::path::{Path, PathBuf};
+
+use purrdr_host_service::HostServiceConfig;
+use purrdr_host_service::transcript::TranscriptEnvironment;
+use purrdr_relay_client::{Capability, Chat, ChatStatus, ChatUpdates, Conversation, ConversationChange, Error, Message, Part, Role};
 use serde_json::{Value, json};
 use support::relay_host::{RelayHost, within};
 use support::{FakeHerdr, recorded};
+use tempfile::TempDir;
 
 async fn recorded_herdr() -> FakeHerdr {
     FakeHerdr::start(vec![
@@ -49,7 +54,7 @@ fn panes(agents: &[(&str, &str)]) -> Value {
         .map(|(pane, status)| {
             json!({"pane_id": pane, "workspace_id": "w1", "tab_id": format!("{pane}-tab"), "agent": "claude", "agent_status": status,
                    "cwd": "/Users/demo/Projects/ledger",
-                   "agent_session": {"source": "herdr:claude", "agent": "claude", "kind": "id", "value": format!("session-of-{pane}")}})
+                   "agent_session": {"source": "herdr:claude", "agent": "claude", "kind": "id", "value": format!("session-{}", pane.replace(':', "-"))}})
         })
         .collect();
     json!({"id": "", "result": {"type": "session_snapshot", "snapshot": {
@@ -162,4 +167,176 @@ async fn watching_ends_with_the_connection() {
     within(connection.close()).await;
 
     assert!(within(updates.next()).await.is_none());
+}
+
+/// 主機的家目錄;`w1:p1` 的對話紀錄在這裡。
+struct Home(TempDir);
+
+impl Home {
+    fn new() -> Home {
+        Home(tempfile::tempdir().unwrap())
+    }
+
+    fn configure(&self) -> impl Fn(HostServiceConfig) -> HostServiceConfig + Send + Sync + 'static {
+        let home = self.0.path().to_owned();
+        move |config| HostServiceConfig {
+            transcripts: TranscriptEnvironment {
+                home: Some(home.clone()),
+                ..TranscriptEnvironment::default()
+            },
+            ..config
+        }
+    }
+
+    fn transcript(&self) -> PathBuf {
+        self.0.path().join(".claude/projects/-Users-demo-Projects-ledger/session-w1-p1.jsonl")
+    }
+
+    fn write(&self, lines: &str) {
+        std::fs::create_dir_all(self.transcript().parent().unwrap()).unwrap();
+        std::fs::write(self.transcript(), lines).unwrap();
+    }
+
+    fn append(&self, lines: &str) {
+        append(&self.transcript(), lines);
+    }
+}
+
+fn append(path: &Path, lines: &str) {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    file.write_all(lines.as_bytes()).unwrap();
+}
+
+fn user(id: &str, text: &str) -> String {
+    json!({"type": "user", "uuid": id, "timestamp": "2026-12-03T01:00:00.000Z", "message": {"role": "user", "content": text}}).to_string() + "\n"
+}
+
+fn user_lines(ids: std::ops::Range<usize>) -> String {
+    ids.map(|id| user(&format!("m{id}"), "一句")).collect()
+}
+
+fn ids(messages: &[Message]) -> Vec<&str> {
+    messages.iter().map(|message| message.id.as_str()).collect()
+}
+
+async fn next_change(conversation: &mut Conversation) -> ConversationChange {
+    within(conversation.next()).await.expect("還連著").unwrap()
+}
+
+async fn replaced(conversation: &mut Conversation) -> (Vec<Message>, bool) {
+    match next_change(conversation).await {
+        ConversationChange::Replaced { messages, has_older } => (messages, has_older),
+        other => panic!("應該整份換掉:{other:?}"),
+    }
+}
+
+async fn newer(conversation: &mut Conversation) -> Vec<Message> {
+    match next_change(conversation).await {
+        ConversationChange::Newer(messages) => messages,
+        other => panic!("應該接在後面:{other:?}"),
+    }
+}
+
+async fn older(conversation: &mut Conversation) -> (Vec<Message>, bool) {
+    match next_change(conversation).await {
+        ConversationChange::Older { messages, has_older } => (messages, has_older),
+        other => panic!("應該接在前面:{other:?}"),
+    }
+}
+
+async fn host_with_conversation(home: &Home) -> RelayHost {
+    RelayHost::start_with(herdr_with(&[("w1:p1", "idle")]).await, home.configure()).await
+}
+
+async fn open_first(connection: &purrdr_relay_client::Connection) -> Conversation {
+    let chats = within(connection.chats()).await.unwrap();
+    connection.conversation(chats[0].conversation.as_ref().unwrap())
+}
+
+#[tokio::test]
+async fn an_opened_conversation_gives_the_latest_messages_then_new_ones() {
+    let home = Home::new();
+    home.write(&user("u1", "整理一下"));
+    let host = host_with_conversation(&home).await;
+    let connection = host.connect().await;
+    let mut conversation = open_first(&connection).await;
+
+    let expected = Message {
+        id: "u1".to_owned(),
+        role: Role::User,
+        sent_at: Some("2026-12-03T01:00:00.000Z".to_owned()),
+        parts: vec![Part::Text("整理一下".to_owned())],
+    };
+    assert_eq!(replaced(&mut conversation).await, (vec![expected], false));
+
+    home.append(&user("u2", "再一次"));
+    assert_eq!(ids(&newer(&mut conversation).await), ["u2"]);
+}
+
+#[tokio::test]
+async fn older_pages_reach_the_beginning_of_the_conversation() {
+    let home = Home::new();
+    home.write(&user_lines(0..450));
+    let host = host_with_conversation(&home).await;
+    let connection = host.connect().await;
+    let mut conversation = open_first(&connection).await;
+
+    let (mut all, mut has_older) = replaced(&mut conversation).await;
+    assert!(has_older);
+    while has_older {
+        conversation.load_older();
+        let (messages, more) = older(&mut conversation).await;
+        all.splice(0..0, messages);
+        has_older = more;
+    }
+
+    let expected: Vec<String> = (0..450).map(|id| format!("m{id}")).collect();
+    assert_eq!(ids(&all), expected);
+}
+
+#[tokio::test]
+async fn a_conversation_continues_where_it_was_after_a_drop_and_after_the_host_forgot_the_session() {
+    let home = Home::new();
+    home.write(&user("u1", "一"));
+    let host = host_with_conversation(&home).await;
+    let connection = host.connect().await;
+    let mut conversation = open_first(&connection).await;
+    replaced(&mut conversation).await;
+
+    host.drop_client().await;
+    home.append(&user("u2", "二"));
+    assert_eq!(ids(&newer(&mut conversation).await), ["u2"]);
+
+    let _host = host.restart().await;
+    home.append(&user("u3", "三"));
+    assert_eq!(ids(&newer(&mut conversation).await), ["u3"], "只補漏掉的");
+}
+
+#[tokio::test]
+async fn a_cursor_the_host_no_longer_accepts_replaces_the_messages() {
+    let home = Home::new();
+    home.write(&user_lines(0..450));
+    let host = host_with_conversation(&home).await;
+    let connection = host.connect().await;
+    let mut conversation = open_first(&connection).await;
+    replaced(&mut conversation).await;
+
+    home.write(&user("n1", "重寫過"));
+
+    let (messages, has_older) = replaced(&mut conversation).await;
+    assert_eq!((ids(&messages), has_older), (vec!["n1"], false));
+}
+
+#[tokio::test]
+async fn a_conversation_without_content_says_so_and_appears_once_it_exists() {
+    let home = Home::new();
+    let host = host_with_conversation(&home).await;
+    let connection = host.connect().await;
+    let mut conversation = open_first(&connection).await;
+    assert_eq!(within(conversation.next()).await, Some(Err(Error::ConversationUnavailable)));
+
+    home.write(&user("u1", "開始"));
+
+    assert_eq!(ids(&replaced(&mut conversation).await.0), ["u1"]);
 }

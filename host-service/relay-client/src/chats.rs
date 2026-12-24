@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use purrdr_protocol::{AgentStatus, AgentsList, AgentsListResult, ClientMessage, EventSubscription, EventsSubscribe, EventsUnsubscribe, ServerMessage};
 
+use crate::conversation::ConversationId;
 use crate::error::Error;
 use crate::host::{Feed, Follow, Host, Outlet, Stream};
 
@@ -19,6 +20,8 @@ pub struct Chat {
     pub name: String,
     pub workspace: String,
     pub status: ChatStatus,
+    /// 現在的對話;主機還不知道是哪一個時是空的。Agent 開始新的對話時會換掉。
+    pub conversation: Option<ConversationId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +59,10 @@ pub(crate) fn chats(result: AgentsListResult) -> Vec<Chat> {
                     AgentStatus::Idle => ChatStatus::Idle,
                     AgentStatus::Unknown | AgentStatus::Unrecognized => ChatStatus::Unknown,
                 },
+                conversation: agent.session.as_ref().map(|session| ConversationId {
+                    kind: session.kind.clone(),
+                    value: session.value.clone(),
+                }),
             }
         })
         .collect()
