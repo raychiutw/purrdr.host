@@ -20,6 +20,7 @@ use crate::error::Error;
 use crate::host::{Effect, Host, Request, Subscription, Trouble};
 use crate::pairing::Credentials;
 use crate::resume::{Backoff, HELLO_ID, Link, Loss, ResumableSession, Route};
+use crate::send::{self, Delivery, OutgoingMessage};
 
 /// 一次連線從撥號到主機接受這台裝置的上限。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -105,6 +106,12 @@ impl Connection {
     /// 開啟對話並持續接收新內容。
     pub fn conversation(&self, id: &ConversationId) -> Conversation {
         Conversation::start(self.host.clone(), id.clone())
+    }
+
+    /// 送出訊息。連線斷了會以同一個識別碼重送,主機不會做兩次;[`Error::OutcomeUnknown`] 是不知道主機做了沒有,
+    /// 再送同一則是安全的。主機對同一則總是回一樣的結果,所以說明原因的錯誤排除之後要用新的一則。
+    pub async fn send(&self, message: &OutgoingMessage) -> Result<Delivery, Error> {
+        send::send(&self.host, message).await
     }
 
     /// 請主機移除這台裝置,然後中斷。送出之後被拒絕也算成功;
@@ -312,6 +319,9 @@ impl Exchange {
     /// 把主機送來的交給等它的人;回來不及處理而要放棄的訂閱。
     fn answer(&mut self, text: String) -> Option<u64> {
         let envelope: Envelope = serde_json::from_str(&text).ok()?;
+        if envelope.kind == "request.accepted" {
+            return None;
+        }
         if let Some(id) = envelope.request_id {
             let id = id.parse().ok()?;
             let waiting = self.waiting.remove(&id)?;
@@ -545,7 +555,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_greeting_accepts_a_host_without_herdr_and_claims_nothing_else() {
+    async fn the_greeting_accepts_a_host_without_herdr_and_the_current_error_codes_and_claims_nothing_else() {
         let (mut relay, client) = Relay::new();
         let credentials = relay.credentials();
         tokio::spawn(async move { client.connect(&credentials).await });
@@ -554,7 +564,7 @@ mod tests {
         let hello = host.request().await;
         assert_eq!(
             hello,
-            json!({"type": "hello", "request_id": hello["request_id"], "protocol_version": 1, "accepts_herdr_state": true})
+            json!({"type": "hello", "request_id": hello["request_id"], "protocol_version": 1, "app_version": "0.56.0", "accepts_herdr_state": true})
         );
     }
 
@@ -1161,5 +1171,34 @@ mod tests {
         host.reply(opened(&again, &page(false, "399", None, &rest))).await;
         let expected: Vec<String> = (0..400).map(|id| id.to_string()).collect();
         assert_eq!(reading.await.unwrap(), expected);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_message_is_sent_again_with_the_same_key_when_the_host_lost_the_session() {
+        let (mut relay, connection, mut host) = connected().await;
+        let chat = {
+            let listed = list(&connection);
+            let asked = host.request().await;
+            host.reply(agents(&asked, "idle")).await;
+            listed.await.unwrap().unwrap().remove(0)
+        };
+        let message = OutgoingMessage::to(&chat, "一次").unwrap();
+        let sending = tokio::spawn({
+            let connection = connection.clone();
+            async move { connection.send(&message).await }
+        });
+        let first = host.request().await;
+        assert!(!first["idempotency_key"].as_str().unwrap().is_empty());
+        host.reply(json!({"type": "request.accepted", "request_id": first["request_id"], "idempotency_key": first["idempotency_key"], "repeated": false}))
+            .await;
+        host.relay_closes(None).await;
+
+        let mut fresh = relay.answer().await;
+        fresh.starts_over().await;
+        assert_eq!(fresh.request().await, first, "內容與識別碼都一樣");
+        fresh
+            .reply(json!({"type": "agent.prompt.result", "request_id": first["request_id"], "delivery": "written_to_pty"}))
+            .await;
+        assert_eq!(sending.await.unwrap(), Ok(Delivery::Sent));
     }
 }

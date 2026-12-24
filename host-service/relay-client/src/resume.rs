@@ -18,6 +18,8 @@ use crate::error::Error;
 use crate::pairing::Credentials;
 use crate::secure_wire::SecureWire;
 
+/// hello 的 `app_version`:說明看得懂到哪一版的錯誤碼。沒帶時主機把新的換成舊的,就分不出送出結果不明與請求已經結束。
+const UNDERSTOOD_ERRORS: &str = "0.56.0";
 /// 主機每 15 秒 ping 一次;這麼久沒收到它的任何東西就當成斷線。中繼服務的 pong 不算。
 pub(crate) const HOST_SILENCE: Duration = Duration::from_secs(45);
 const QUICK_RETRY: Duration = Duration::from_millis(500);
@@ -279,7 +281,7 @@ impl Link {
         let hello = ClientMessage::Hello(Hello {
             request_id: HELLO_ID.to_string(),
             protocol_version: PROTOCOL_VERSION,
-            app_version: None,
+            app_version: Some(UNDERSTOOD_ERRORS.to_owned()),
             challenge: None,
             accepts_herdr_state: Some(true),
             accepts_agent_sources: None,

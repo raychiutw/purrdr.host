@@ -3,14 +3,18 @@
 use crate::support;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use purrdr_host_service::HostServiceConfig;
 use purrdr_host_service::transcript::TranscriptEnvironment;
-use purrdr_relay_client::{Capability, Chat, ChatStatus, ChatUpdates, Conversation, ConversationChange, Error, Message, Part, Role};
+use purrdr_relay_client::{
+    Capability, Chat, ChatStatus, ChatUpdates, Connection, Conversation, ConversationChange, Delivery, Error, Message, OutgoingMessage, Part, Role,
+};
 use serde_json::{Value, json};
 use support::relay_host::{RelayHost, within};
 use support::{FakeHerdr, recorded};
 use tempfile::TempDir;
+use tokio::task::JoinHandle;
 
 async fn recorded_herdr() -> FakeHerdr {
     FakeHerdr::start(vec![
@@ -249,7 +253,7 @@ async fn host_with_conversation(home: &Home) -> RelayHost {
     RelayHost::start_with(herdr_with(&[("w1:p1", "idle")]).await, home.configure()).await
 }
 
-async fn open_first(connection: &purrdr_relay_client::Connection) -> Conversation {
+async fn open_first(connection: &Connection) -> Conversation {
     let chats = within(connection.chats()).await.unwrap();
     connection.conversation(chats[0].conversation.as_ref().unwrap())
 }
@@ -339,4 +343,95 @@ async fn a_conversation_without_content_says_so_and_appears_once_it_exists() {
     home.write(&user("u1", "開始"));
 
     assert_eq!(ids(&replaced(&mut conversation).await.0), ["u1"]);
+}
+
+async fn herdr_for_prompts() -> FakeHerdr {
+    let herdr = herdr_with(&[("w1:p1", "idle")]).await;
+    let mut prompted = recorded("agent.prompt.ndjson");
+    prompted["result"]["delivery"] = json!("written_to_pty");
+    herdr.set_reply("agent.prompt", prompted);
+    herdr.set_reply("agent.wait", recorded("agent.wait.matched.ndjson"));
+    herdr
+}
+
+async fn first_chat(connection: &Connection) -> Chat {
+    within(connection.chats()).await.unwrap().remove(0)
+}
+
+fn sending(connection: &Arc<Connection>, message: &Arc<OutgoingMessage>) -> JoinHandle<Result<Delivery, Error>> {
+    let (connection, message) = (connection.clone(), message.clone());
+    tokio::spawn(async move { connection.send(&message).await })
+}
+
+#[tokio::test]
+async fn a_message_is_sent_to_the_chat_and_confirmed() {
+    let host = RelayHost::start(herdr_for_prompts().await).await;
+    let connection = host.connect().await;
+    let chat = first_chat(&connection).await;
+
+    let delivery = within(connection.send(&OutgoingMessage::to(&chat, "下一步\n第二行").unwrap())).await;
+
+    assert_eq!(delivery, Ok(Delivery::Confirmed));
+    let requests = host.herdr.requests();
+    let prompt = requests.iter().find(|request| request["method"] == "agent.prompt").unwrap();
+    assert_eq!(
+        (&prompt["params"]["target"], &prompt["params"]["text"]),
+        (&json!("w1:p1"), &json!("下一步\n第二行"))
+    );
+}
+
+#[tokio::test]
+async fn a_message_interrupted_by_a_drop_is_delivered_once() {
+    let host = RelayHost::start(herdr_for_prompts().await).await;
+    let connection = Arc::new(host.connect().await);
+    let message = Arc::new(OutgoingMessage::to(&first_chat(&connection).await, "只要一次").unwrap());
+    let gate = host.herdr.hold_next("agent.prompt");
+    let sending = sending(&connection, &message);
+    host.herdr.wait_until(|herdr| herdr.count("agent.prompt") == 1).await;
+
+    host.drop_client().await;
+    gate.release();
+
+    assert_eq!(within(sending).await.unwrap(), Ok(Delivery::Confirmed));
+    assert_eq!(within(connection.send(&message)).await, Ok(Delivery::Confirmed), "同一則再送一次也不會重做");
+    assert_eq!(host.herdr.count("agent.prompt"), 1);
+}
+
+#[tokio::test]
+async fn a_message_the_host_was_working_on_when_it_restarted_has_an_unknown_outcome() {
+    let host = RelayHost::start(herdr_for_prompts().await).await;
+    let connection = Arc::new(host.connect().await);
+    let message = Arc::new(OutgoingMessage::to(&first_chat(&connection).await, "做到一半").unwrap());
+    let _gate = host.herdr.hold_next("agent.prompt");
+    let sending = sending(&connection, &message);
+    host.herdr.wait_until(|herdr| herdr.count("agent.prompt") == 1).await;
+
+    let host = host.restart().await;
+
+    assert_eq!(within(sending).await.unwrap(), Err(Error::OutcomeUnknown));
+    assert_eq!(host.herdr.count("agent.prompt"), 1, "不自動重做");
+}
+
+#[tokio::test]
+async fn a_message_that_was_not_sent_says_why() {
+    let host = RelayHost::start(herdr_for_prompts().await).await;
+    let connection = host.connect().await;
+    let chat = first_chat(&connection).await;
+    host.herdr.reply_once(
+        "agent.prompt",
+        json!({"id": "", "error": {"code": "agent_blocked", "message": "agent is waiting"}}),
+    );
+    let blocked = within(connection.send(&OutgoingMessage::to(&chat, "一").unwrap())).await;
+    assert_eq!(blocked, Err(Error::NeedsAnswer));
+
+    let mut another = panes(&[("w1:p1", "idle")]);
+    another["result"]["snapshot"]["agents"][0]["agent_session"]["value"] = json!("another-session");
+    host.herdr.set_reply("session.snapshot", another);
+    let changed = within(connection.send(&OutgoingMessage::to(&chat, "二").unwrap())).await;
+    assert_eq!(changed, Err(Error::ChatChanged));
+
+    let watcher = host.connect_read_only().await;
+    let refused = within(watcher.send(&OutgoingMessage::to(&chat, "三").unwrap())).await;
+    assert_eq!(refused, Err(Error::ReadOnly));
+    assert_eq!(host.herdr.count("agent.prompt"), 1, "後兩則沒有交給 herdr");
 }

@@ -113,6 +113,11 @@ impl Host {
         if self.greeting.supports(capability) { Ok(()) } else { Err(Error::HostTooOld) }
     }
 
+    /// 唯讀裝置就回錯誤,什麼都不用送。
+    pub(crate) fn may_write(&self) -> Result<(), Error> {
+        if self.greeting.is_read_only() { Err(Error::ReadOnly) } else { Ok(()) }
+    }
+
     /// 連線放掉了,或再也連不上。
     fn is_gone(&self) -> bool {
         self.requests.upgrade().is_none_or(|requests| requests.is_closed())

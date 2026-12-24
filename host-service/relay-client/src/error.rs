@@ -42,6 +42,12 @@ pub enum Error {
     HerdrFailed,
     /// 主機上還沒有這個對話的內容,或主機讀不了它。
     ConversationUnavailable,
+    /// 這台裝置配對成唯讀。
+    ReadOnly,
+    /// 主機上的聊天已經不是看到的那一個了;什麼都沒做。
+    ChatChanged,
+    /// Agent 正在等使用者回答;什麼都沒做。
+    NeedsAnswer,
     /// 主機忙,或暫時做不到。
     HostBusy,
     /// 會改變主機的請求送出了,但不知道主機做了沒有;不可直接重送。
@@ -62,6 +68,10 @@ impl Error {
                 Some(HerdrReadiness::NotRunning) => Error::HerdrStopped,
                 _ => Error::HerdrFailed,
             },
+            ErrorCode::ReadOnlyDevice => Error::ReadOnly,
+            ErrorCode::PaneChanged => Error::ChatChanged,
+            ErrorCode::RequestInterrupted => Error::OutcomeUnknown,
+            ErrorCode::HerdrError if matches!(answer.herdr_code.as_deref(), Some("agent_blocked" | "agent_input_pending")) => Error::NeedsAnswer,
             ErrorCode::HerdrError | ErrorCode::HerdrCapabilityMissing => Error::HerdrFailed,
             ErrorCode::TranscriptNotAllowed
             | ErrorCode::TranscriptUnsupported
@@ -112,6 +122,9 @@ impl std::fmt::Display for Error {
             Error::HerdrStopped => "herdr is not running on the host; start it there and try again.",
             Error::HerdrFailed => "Purrdr on the host could not get an answer from herdr; check on the host that herdr is running, then try again.",
             Error::ConversationUnavailable => "There is nothing to show for this chat yet, or the host cannot read its conversation.",
+            Error::ReadOnly => "This device was paired as read-only; pair it again without `--read-only` to make changes.",
+            Error::ChatChanged => "The chat on the host is not the one that was shown any more, so nothing was done; look at it again first.",
+            Error::NeedsAnswer => "The agent is waiting for an answer, so nothing was sent; answer it first.",
             Error::HostBusy => "The host is busy or cannot do this right now; wait a minute and try again.",
             Error::OutcomeUnknown => {
                 "The connection was lost before the host confirmed the change, so it may or may not have happened; check on the host before trying again."
