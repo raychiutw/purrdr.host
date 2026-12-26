@@ -136,3 +136,7 @@ harness = false
 [[test]]
 name = "terminal_replay"
 harness = false
+
+[[test]]
+name = "relay_client_terminal"
+harness = false

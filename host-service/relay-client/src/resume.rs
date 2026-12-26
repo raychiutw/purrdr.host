@@ -5,7 +5,7 @@ use std::future::pending;
 use std::sync::Arc;
 use std::time::Duration;
 
-use purrdr_protocol::{ClientMessage, ErrorCode, ErrorMessage, Hello, PROTOCOL_VERSION, ServerMessage};
+use purrdr_protocol::{ClientMessage, ErrorCode, ErrorMessage, Hello, PROTOCOL_VERSION, ServerMessage, Welcome};
 use purrdr_relay_wire::close::{SELF_REVOKED_CLOSE_CODE, SELF_REVOKED_CLOSE_REASON, UNAUTHORIZED_CLOSE_CODE};
 use purrdr_relay_wire::frame::Frame;
 use purrdr_relay_wire::resume::{
@@ -18,6 +18,8 @@ use crate::error::Error;
 use crate::pairing::Credentials;
 use crate::secure_wire::SecureWire;
 
+/// hello 的 `app_version`:說明看得懂到哪一版的錯誤碼。沒帶時主機把新的換成舊的,就分不出送出結果不明與請求已經結束。
+const UNDERSTOOD_ERRORS: &str = "0.56.0";
 /// 主機每 15 秒 ping 一次;這麼久沒收到它的任何東西就當成斷線。中繼服務的 pong 不算。
 pub(crate) const HOST_SILENCE: Duration = Duration::from_secs(45);
 const QUICK_RETRY: Duration = Duration::from_millis(500);
@@ -256,6 +258,8 @@ pub(crate) struct Link {
     missing: VecDeque<Frame>,
     /// 接回了原本的 session;否則主機不記得之前送過的請求。
     pub(crate) resumed: bool,
+    /// 新的 session 才有。
+    pub(crate) welcome: Option<Welcome>,
     heard_at: Instant,
     ack_at: Option<Instant>,
 }
@@ -267,6 +271,7 @@ impl Link {
             session,
             missing,
             resumed,
+            welcome: None,
             heard_at: Instant::now(),
             ack_at: None,
         }
@@ -276,7 +281,7 @@ impl Link {
         let hello = ClientMessage::Hello(Hello {
             request_id: HELLO_ID.to_string(),
             protocol_version: PROTOCOL_VERSION,
-            app_version: None,
+            app_version: Some(UNDERSTOOD_ERRORS.to_owned()),
             challenge: None,
             accepts_herdr_state: Some(true),
             accepts_agent_sources: None,
@@ -287,7 +292,10 @@ impl Link {
             let event = self.wait().await?;
             let Some(text) = self.handle(event).await? else { continue };
             match serde_json::from_str(&text) {
-                Ok(ServerMessage::Welcome(_)) => return Ok(()),
+                Ok(ServerMessage::Welcome(welcome)) => {
+                    self.welcome = Some(welcome);
+                    return Ok(());
+                }
                 Ok(ServerMessage::ErrorMessage(error)) => {
                     let loss = Loss::not_greeted(&error);
                     self.close().await;

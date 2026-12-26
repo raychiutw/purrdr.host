@@ -617,6 +617,7 @@ pub async fn start(mut config: HostServiceConfig) -> std::io::Result<RunningHost
         audit: audit.clone(),
         rejection_throttle: http::new_rejection_throttle(),
         pair_status_limiter: http::new_pair_status_limiter(),
+        pair_reveal_limiter: http::new_pair_reveal_limiter(),
         log: log.clone(),
         heartbeat: config.heartbeat,
         herdr_version_deadline: config.herdr_version_deadline,

@@ -57,6 +57,11 @@ pub(crate) fn new_pair_status_limiter() -> Arc<AttemptLimiter> {
     Arc::new(AttemptLimiter::new(AttemptLimiterConfig::default()))
 }
 
+/// 進行中配對的揭露自己一個:不和不認得的權杖共用名額與退避(ADR-0043)。
+pub(crate) fn new_pair_reveal_limiter() -> Arc<AttemptLimiter> {
+    Arc::new(AttemptLimiter::new(AttemptLimiterConfig::default()))
+}
+
 /// 每條連線共用的依賴。
 #[derive(Clone)]
 pub(crate) struct ServiceContext {
@@ -82,6 +87,8 @@ pub(crate) struct ServiceContext {
     pub rejection_throttle: Arc<EventThrottle>,
     /// `GET /v1/pair/status`(未驗證入口)的速率限制。
     pub pair_status_limiter: Arc<AttemptLimiter>,
+    /// 進行中配對的 `POST /v1/pair/reveal`。
+    pub pair_reveal_limiter: Arc<AttemptLimiter>,
     /// 主機服務自己的 log(`logs/host-service.log`)。
     pub log: crate::service_log::ServiceLog,
     pub heartbeat: Heartbeat,
@@ -427,7 +434,8 @@ async fn external_pair_status(State(context): State<ServiceContext>, ConnectInfo
 async fn pair_status(context: ServiceContext, peer: Option<PeerInfo>, headers: HeaderMap) -> Response {
     let context = for_peer(context, peer.as_ref());
     let now = SystemTime::now();
-    match with_unverified_token(&context, peer.as_ref(), &headers, move |devices, device_token| {
+    let limiter = unverified_limiter(&context, peer.as_ref());
+    match with_unverified_token(&context, limiter, &headers, move |devices, device_token| {
         devices.approval_status(device_token, now)
     })
     .await
@@ -441,10 +449,18 @@ async fn pair_status(context: ServiceContext, peer: Option<PeerInfo>, headers: H
     }
 }
 
+/// 未驗證入口的限流:TLS 對外監聽依來源 IP 分桶;本機連線看不到真正的來源,維持全域一個。
+fn unverified_limiter(context: &ServiceContext, peer: Option<&PeerInfo>) -> Arc<AttemptLimiter> {
+    match peer {
+        Some(peer) => peer.limiters.pair_status.for_source(peer.source_ip),
+        None => context.pair_status_limiter.clone(),
+    }
+}
+
 /// 未驗證入口(配對狀態、揭露亂數)以裝置權杖查一次裝置檔:先過限流,被拒絕的記稽核並回現成的回應。
 async fn with_unverified_token<T: Send + 'static>(
     context: &ServiceContext,
-    peer: Option<&PeerInfo>,
+    limiter: Arc<AttemptLimiter>,
     headers: &HeaderMap,
     lookup: impl FnOnce(&DeviceStore, &str) -> Result<T, TokenRejection> + Send + 'static,
 ) -> Result<T, Box<Response>> {
@@ -453,11 +469,6 @@ async fn with_unverified_token<T: Send + 'static>(
         return Err(Box::new(token_error_response(ErrorCode::DeviceTokenInvalid)));
     };
     let devices = context.devices.clone();
-    // TLS 對外監聽依來源 IP 分桶;本機連線看不到真正的來源,維持全域一個。
-    let limiter = match peer {
-        Some(peer) => peer.limiters.pair_status.for_source(peer.source_ip),
-        None => context.pair_status_limiter.clone(),
-    };
     // 未驗證入口:查權杖交給限流器(比照 paseo)。查不到的權杖算失敗(退避);查得到的(含已撤銷、待核准)與讀檔失敗不算失敗。
     let mut found = None;
     let admitted = limiter
@@ -504,7 +515,11 @@ async fn pair_reveal(context: ServiceContext, peer: Option<PeerInfo>, headers: H
         .ok()
         .and_then(|reveal| Nonce::from_hex(&reveal.device_nonce));
     let now = SystemTime::now();
-    let revealed = with_unverified_token(&context, peer.as_ref(), &headers, move |devices, device_token| {
+    let limiter = match bearer_token(&headers) {
+        Some(device_token) if context.devices.is_pairing_over_https(&device_token) => context.pair_reveal_limiter.clone(),
+        _ => unverified_limiter(&context, peer.as_ref()),
+    };
+    let revealed = with_unverified_token(&context, limiter, &headers, move |devices, device_token| {
         let published = crate::https::published_bindings(devices.directory());
         devices.reveal_over_https(device_token, device_nonce.as_ref(), &published, now)
     })

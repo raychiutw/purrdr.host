@@ -156,12 +156,12 @@ fn agent(tab: &str, pane: &str, status: &str) -> Value {
     json!({"pane_id": pane, "workspace_id": "w1", "tab_id": tab, "agent": "claude", "agent_status": status})
 }
 
-fn chat(name: &str, workspace: &str, status: ChatStatus) -> Chat {
-    Chat {
-        name: name.to_owned(),
-        workspace: workspace.to_owned(),
-        status,
-    }
+fn chat(name: &str, workspace: &str, status: ChatStatus) -> (String, String, ChatStatus) {
+    (name.to_owned(), workspace.to_owned(), status)
+}
+
+fn shown(chats: Vec<Chat>) -> Vec<(String, String, ChatStatus)> {
+    chats.into_iter().map(|chat| (chat.name, chat.workspace, chat.status)).collect()
 }
 
 pub async fn from_host(wire: &mut Wire) -> Vec<u8> {
@@ -214,6 +214,7 @@ async fn a_link_from_the_host_pairs_after_approval_and_the_credentials_work() {
 async fn a_pasted_link_leads_to_the_chats_of_the_host_over_the_long_term_key() {
     let env = Env::start().await;
     let credentials = approved(&env).await;
+    let credentials = Credentials::from_secret_string(&credentials.to_secret_string()).unwrap();
     let connection = within(env.client.connect(&credentials)).await.unwrap();
 
     let expected = [
@@ -221,8 +222,8 @@ async fn a_pasted_link_leads_to_the_chats_of_the_host_over_the_long_term_key() {
         chat("2", "garden-journal", ChatStatus::Working),
         chat("3", "garden-journal", ChatStatus::Working),
     ];
-    assert_eq!(within(connection.chats()).await.unwrap(), expected);
-    assert_eq!(within(connection.chats()).await.unwrap(), expected, "同一條連線可以再讀");
+    assert_eq!(shown(within(connection.chats()).await.unwrap()), expected);
+    assert_eq!(shown(within(connection.chats()).await.unwrap()), expected, "同一條連線可以再讀");
 
     let presented = env.relay.app_keys_presented();
     assert_eq!(presented.len(), 2, "配對一次、連線一次");
@@ -248,7 +249,7 @@ async fn a_chat_is_a_tab_with_an_agent_named_without_control_characters() {
     let env = Env::with_chats(snapshot(workspaces, tabs, agents)).await;
     let connection = within(env.client.connect(&approved(&env).await)).await.unwrap();
     assert_eq!(
-        within(connection.chats()).await.unwrap(),
+        shown(within(connection.chats()).await.unwrap()),
         [
             chat("]0;xcsvexport2J", "gar[31mden", ChatStatus::NeedsYou),
             chat("gar[31mden", "gar[31mden", ChatStatus::Done),
