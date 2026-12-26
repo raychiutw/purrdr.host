@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use purrdr_relay_wire::https_pairing::AddressBinding;
@@ -340,13 +341,12 @@ impl StoredDevice {
             && self.https_commitment.as_ref().is_some_and(|committed| committed.reveal_by <= now_seconds)
     }
 
-    /// 作廢(視同拒絕):權杖立即失效,承諾與亂數也不留。
+    /// 作廢(視同拒絕):權杖立即失效。
     fn withdraw(&mut self, now_seconds: u64) {
         self.approval = Approval::Denied;
         self.revoked_at = Some(now_seconds);
         self.approval_ended_at = Some(now_seconds);
         self.verification_code = None;
-        self.https_commitment = None;
     }
 
     /// 經 HTTPS 揭露了、還沒通知核准的人。
@@ -393,11 +393,22 @@ impl StoredDevice {
 #[derive(Debug, Clone)]
 pub struct DeviceStore {
     directory: PathBuf,
+    /// 裝置 ID → 進行中的 HTTPS 配對。
+    https_pairings: Arc<Mutex<HashMap<String, HttpsPairing>>>,
+}
+
+#[derive(Debug, Clone)]
+struct HttpsPairing {
+    token_sha256: String,
+    committed: StoredHttpsCommitment,
 }
 
 impl DeviceStore {
     pub fn new(directory: impl Into<PathBuf>) -> Self {
-        DeviceStore { directory: directory.into() }
+        DeviceStore {
+            directory: directory.into(),
+            https_pairings: Arc::default(),
+        }
     }
 
     /// 產生一次性配對碼，`now` 起 [`PAIRING_CODE_LIFETIME`] 內有效。
@@ -613,6 +624,36 @@ impl DeviceStore {
             }
         })
         .map_err(TokenRejection::Storage)?
+    }
+
+    /// 這把權杖屬於進行中的 HTTPS 配對(承諾過亂數、還沒有結果);不讀裝置檔。
+    pub fn is_pairing_over_https(&self, device_token: &str) -> bool {
+        let candidate = sha256_hex(device_token);
+        let pairings = self.https_pairings.lock().unwrap_or_else(PoisonError::into_inner);
+        pairings.values().any(|pairing| constant_time_equal(&pairing.token_sha256, &candidate))
+    }
+
+    /// 承諾只留給待核准的裝置:有結果的清掉;進行中的若被較舊的行程重寫裝置檔時丟掉,補回來。
+    fn settle_commitments(&self, state: &mut StoredState) {
+        let mut pairings = self.https_pairings.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut ongoing = HashMap::new();
+        for stored in &mut state.devices {
+            if stored.approval != Approval::Pending || stored.revoked_at.is_some() {
+                stored.https_commitment = None;
+                continue;
+            }
+            if stored.https_commitment.is_none() {
+                stored.https_commitment = pairings.get(&stored.device_id).map(|pairing| pairing.committed.clone());
+            }
+            if let Some(committed) = &stored.https_commitment {
+                let pairing = HttpsPairing {
+                    token_sha256: stored.token_sha256.clone(),
+                    committed: committed.clone(),
+                };
+                ongoing.insert(stored.device_id.clone(), pairing);
+            }
+        }
+        *pairings = ongoing;
     }
 
     /// 認領「通知核准的人」這件事:經 HTTPS 揭露的每一筆只有一次回 `true`,重送揭露與主機服務重新啟動都不會重複。
@@ -1144,6 +1185,7 @@ impl DeviceStore {
         let _lock = self.lock(true)?;
         let mut state = self.load()?;
         let outcome = change(&mut state);
+        self.settle_commitments(&mut state);
         let temporary = self.directory.join("devices.json.tmp");
         write_private_file(&temporary, &serde_json::to_vec_pretty(&state).expect("狀態可序列化"))?;
         std::fs::rename(&temporary, self.state_path())?;
@@ -1161,6 +1203,7 @@ impl DeviceStore {
                         stored.app_key_sha256 = app_key_sha256(&legacy_key);
                     }
                 }
+                self.settle_commitments(&mut state);
                 Ok(state)
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(StoredState::default()),

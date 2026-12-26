@@ -334,3 +334,147 @@ async fn a_device_that_leaves_while_waiting_closes_its_request_and_cannot_be_app
     assert_eq!(status_of(&service, &token).await["status"], "denied");
     assert_eq!(audited(&service, "result", "cancelled"), 1);
 }
+
+/// 改寫裝置檔,同別的行程一樣先鎖住。
+fn rewrite_devices(service: &TestHostService, change: impl Fn(&mut serde_json::Map<String, Value>)) {
+    let lock = std::fs::OpenOptions::new().write(true).open(service.state_path.join("devices.lock")).unwrap();
+    lock.lock().unwrap();
+    let path = service.state_path.join("devices.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for device in state["devices"].as_array_mut().unwrap() {
+        change(device.as_object_mut().unwrap());
+    }
+    let temporary = service.state_path.join("devices.json.tmp");
+    std::fs::write(&temporary, state.to_string()).unwrap();
+    std::fs::rename(temporary, path).unwrap();
+}
+
+/// 更新前就開著的配對畫面:不認得承諾,重寫裝置檔時丟掉它。
+fn older_process_rewrites(service: &TestHostService) {
+    rewrite_devices(service, |device| {
+        device.remove("https_commitment");
+    });
+}
+
+fn stored_commitments(service: &TestHostService) -> usize {
+    let stored = std::fs::read_to_string(service.state_path.join("devices.json")).unwrap();
+    stored.matches("https_commitment").count()
+}
+
+#[tokio::test]
+async fn a_pairing_screen_left_open_across_an_update_does_not_break_the_pairing() {
+    let (_herdr, service) = service().await;
+    let mut approver = Approver::connect(&service).await;
+    let app = HttpsApp::open(&link(&service, ADDRESS), DEVICE_NONCE);
+    let (token, pending) = commit(&service, &app).await;
+    let (reveal, code) = app.answer(&pending).unwrap();
+
+    for _ in 0..2 {
+        older_process_rewrites(&service);
+        let (status, revealed) = post(&service, "/v1/pair/reveal", Some(&token), reveal.clone()).await;
+        assert_eq!((status, &revealed["status"]), (200, &json!("pending")), "{revealed}");
+    }
+    older_process_rewrites(&service);
+
+    assert_eq!(status_of(&service, &token).await.get("verification_code"), None);
+    let approval_id = approver_sees(&mut approver, &pending).await;
+    let answered = approver.answer(&approval_id, true, Some(&code)).await;
+    assert_eq!(answered["outcome"], "approved", "{answered}");
+}
+
+async fn approver_sees(approver: &mut Approver, pending: &Value) -> String {
+    let approval_id = approver.opened().await;
+    assert_eq!(pending["approval_id"], approval_id);
+    approval_id
+}
+
+#[tokio::test]
+async fn an_older_process_cannot_keep_a_finished_pairing_open() {
+    let (_herdr, service) = service().await;
+    let app = HttpsApp::open(&link(&service, ADDRESS), DEVICE_NONCE);
+    let (token, pending) = commit(&service, &app).await;
+    let (reveal, _) = app.answer(&pending).unwrap();
+    assert_eq!(revoke(&service, &token).await.0, 204);
+
+    older_process_rewrites(&service);
+
+    let (status, ended) = post(&service, "/v1/pair/reveal", Some(&token), reveal).await;
+    assert_eq!((status, &ended["status"]), (200, &json!("denied")), "{ended}");
+}
+
+#[tokio::test]
+async fn requests_with_unknown_tokens_do_not_hold_up_a_pairing_in_progress() {
+    const FLOOD: usize = 60;
+    let (_herdr, service) = service().await;
+    let app = HttpsApp::open(&link(&service, ADDRESS), DEVICE_NONCE);
+    let (token, pending) = commit(&service, &app).await;
+    let (reveal, _) = app.answer(&pending).unwrap();
+    let unknown = format!("purrdr_dt_{}", "0".repeat(64));
+    for _ in 0..4 {
+        assert_eq!(post(&service, "/v1/pair/reveal", Some(&unknown), reveal.clone()).await.0, 401);
+    }
+
+    let mut others = futures_util::stream::FuturesUnordered::new();
+    for _ in 0..FLOOD {
+        others.push(post(&service, "/v1/pair/reveal", Some(&unknown), reveal.clone()));
+    }
+    let mut refused = 0;
+    while refused < FLOOD / 2 {
+        let (status, _) = futures_util::StreamExt::next(&mut others).await.unwrap();
+        refused += usize::from(status == 429);
+    }
+
+    for _ in 0..2 {
+        let (status, revealed) = post(&service, "/v1/pair/reveal", Some(&token), reveal.clone()).await;
+        assert_eq!((status, &revealed["status"]), (200, &json!("pending")), "{revealed}");
+    }
+}
+
+#[tokio::test]
+async fn a_finished_pairing_leaves_no_commitment_behind() {
+    let (_herdr, service) = service().await;
+    let mut approver = Approver::connect(&service).await;
+    for ending in ["approved", "denied", "guessed"] {
+        let app = HttpsApp::open(&link(&service, ADDRESS), DEVICE_NONCE);
+        let (token, pending) = commit(&service, &app).await;
+        let (reveal, code) = app.answer(&pending).unwrap();
+        post(&service, "/v1/pair/reveal", Some(&token), reveal).await;
+        let approval_id = approver_sees(&mut approver, &pending).await;
+        assert_eq!(stored_commitments(&service), 1, "{ending}");
+        match ending {
+            "approved" => {
+                approver.answer(&approval_id, true, Some(&code)).await;
+            }
+            "denied" => {
+                approver.answer(&approval_id, false, None).await;
+            }
+            _ => {
+                let wrong = if code == "000000" { "000001" } else { "000000" };
+                for _ in 0..5 {
+                    approver.answer(&approval_id, true, Some(wrong)).await;
+                }
+            }
+        }
+
+        assert_eq!(stored_commitments(&service), 0, "{ending}");
+        let expected = if ending == "approved" { "approved" } else { "denied" };
+        assert_eq!(status_of(&service, &token).await["status"], expected, "{ending}");
+    }
+}
+
+#[tokio::test]
+async fn commitments_left_by_an_earlier_version_are_removed() {
+    let (_herdr, service) = service().await;
+    let issued = service.pair_device("以前配對的 iPhone", false);
+    rewrite_devices(&service, |device| {
+        device.insert(
+            "https_commitment".to_owned(),
+            json!({"commitment": "ab".repeat(32), "host_nonce": "cd".repeat(32), "reveal_by": 1, "announced": true}),
+        );
+    });
+    assert_ne!(stored_commitments(&service), 0);
+
+    service.store().record_connection(&issued.device.device_id, SystemTime::now()).unwrap();
+
+    assert_eq!(stored_commitments(&service), 0);
+}
