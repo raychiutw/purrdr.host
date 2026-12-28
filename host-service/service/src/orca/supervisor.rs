@@ -6,6 +6,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::calls::OrcaCalls;
+use super::installation::OrcaInstallation;
 use super::link::{ConnectFailure, LinkTiming, OrcaFeatures, connect};
 use super::pairing::{Pairing, PairingStore};
 use super::published_status;
@@ -21,6 +22,8 @@ pub struct OrcaOptions {
     pub connect_timeout: Duration,
     pub ping_interval: Duration,
     pub silence_timeout: Duration,
+    /// 預設是空的(當成沒有安裝),正式執行才帶入這台主機的位置。
+    pub installation: OrcaInstallation,
 }
 
 impl Default for OrcaOptions {
@@ -34,6 +37,7 @@ impl Default for OrcaOptions {
             connect_timeout: Duration::from_secs(15),
             ping_interval: Duration::from_secs(15),
             silence_timeout: Duration::from_secs(45),
+            installation: OrcaInstallation::default(),
         }
     }
 }
@@ -65,11 +69,16 @@ pub(super) struct OrcaConnection {
 #[derive(Clone)]
 pub struct OrcaControl {
     connection: Arc<watch::Sender<OrcaConnection>>,
+    installation: OrcaInstallation,
 }
 
 impl OrcaControl {
     pub fn state(&self) -> OrcaState {
         self.connection.borrow().state
+    }
+
+    pub(super) fn awaits_first_connection(&self) -> bool {
+        self.state() == OrcaState::NotConfigured && self.installation.is_present()
     }
 
     pub(super) fn connection(&self) -> watch::Receiver<OrcaConnection> {
@@ -91,6 +100,7 @@ pub fn spawn(state_directory: &Path, options: OrcaOptions, log: ServiceLog) -> (
     };
     let control = OrcaControl {
         connection: Arc::new(watch::channel(OrcaConnection { state, calls: None }).0),
+        installation: options.installation.clone(),
     };
     let supervisor = Supervisor {
         control: control.clone(),

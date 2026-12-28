@@ -47,6 +47,7 @@ const BUSY: &str = "another action is still running in this terminal";
 
 #[derive(Clone)]
 pub struct OrcaSource {
+    control: OrcaControl,
     state: Arc<Mutex<State>>,
     acts: ActOnce,
     terminals: Terminals,
@@ -168,6 +169,7 @@ impl std::fmt::Debug for OrcaSource {
 impl OrcaSource {
     pub fn start(control: &OrcaControl) -> (Arc<OrcaSource>, tokio::task::JoinHandle<()>) {
         let source = OrcaSource {
+            control: control.clone(),
             state: Arc::default(),
             acts: ActOnce::default(),
             terminals: Terminals::default(),
@@ -514,6 +516,10 @@ fn unavailable(failure: ConnectFailure) -> Unavailable {
 }
 
 impl AgentSource for OrcaSource {
+    fn is_connectable(&self) -> bool {
+        self.control.awaits_first_connection()
+    }
+
     fn id(&self) -> &str {
         ID
     }

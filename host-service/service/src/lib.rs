@@ -330,7 +330,10 @@ impl HostServiceConfig {
             approval_push: device_approval::ApprovalPush::default(),
             codex_live: codex_live::CodexLiveOptions::default(),
             relay: relay::RelayRuntime::default(),
-            orca: orca::OrcaOptions::default(),
+            orca: orca::OrcaOptions {
+                installation: orca::OrcaInstallation::on_this_host(platform),
+                ..orca::OrcaOptions::default()
+            },
             agent_sources: Vec::new(),
             agent_setup: None,
             herdr_setup: herdr_setup::HerdrSetupOptions::default(),

@@ -21,8 +21,8 @@ use crate::connection::sendable_status;
 use crate::herdr_source::HerdrSource;
 use crate::pane_terminal::is_valid_target;
 use crate::protocol::{
-    Agent, AgentCapability, AgentRequest, AgentRequestOutcome, AgentSourceState, AgentSourceStatus, AgentStatus, AgentsListResult, PermissionAnswer,
-    QuestionActualAnswer, QuestionAnswer,
+    Agent, AgentCapability, AgentRequest, AgentRequestOutcome, AgentSourceState, AgentSourceStatus, AgentStatus, AgentsListResult, ConnectableSource,
+    PermissionAnswer, QuestionActualAnswer, QuestionAnswer,
 };
 use crate::random_key::random_key;
 use crate::source_attention::{SourceAttention, SourcePushes};
@@ -378,11 +378,20 @@ impl ConnectionSessions {
         }
         let mut references = self.references.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut statuses = Vec::new();
+        let mut connectable = Vec::new();
         let mut current = HashMap::new();
         for (index, watched) in self.sessions.others.iter().enumerate() {
             let listing = watched.listing();
-            let Some(state) = listing.state else { continue };
             let (id, name) = (watched.source.id(), watched.source.name());
+            let Some(state) = listing.state else {
+                if watched.source.is_connectable() {
+                    connectable.push(ConnectableSource {
+                        id: id.to_owned(),
+                        name: name.to_owned(),
+                    });
+                }
+                continue;
+            };
             for session in &listing.sessions {
                 let Some(pane_id) = watched.pane_id(session) else { continue };
                 let reference = readable_conversation(session).and_then(|conversation| {
@@ -424,6 +433,9 @@ impl ConnectionSessions {
         *references = current;
         if !statuses.is_empty() {
             result.agent_sources = Some(statuses);
+        }
+        if !connectable.is_empty() {
+            result.connectable_sources = Some(connectable);
         }
     }
 }

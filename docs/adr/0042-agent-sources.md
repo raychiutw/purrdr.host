@@ -47,7 +47,7 @@
 - **佇列共用**:做完再送、對象換了就暫停,herdr 與其他來源用同一份邏輯(`agent_observer::send_first`),剛變成暫停時都推播 `queue_paused`。其他來源的 `blocked` 直接變成 `done` 也算做完:輪詢的來源可能看不到中間的 `working`;變成 `idle` 則不算。無法證明送達時暫停成 `unconfirmed`,不自動重送。
 - **只適用 herdr 的訊息**:訊息指名的 Pane 屬於哪一類在 `MessageTraits` 宣告;`pane.terminal.*`、`pane.send_text`、`pane.send_keys` 其他來源也適用;其他來源的識別碼送到 herdr 專用訊息(例如 `pane.read`)回 `agent_action_unsupported`,不會交給 herdr。
 - **herdr 不宣告 `Answer`**:herdr 的核准與提問來自 hook、畫面與 Codex daemon,仍由 `AgentAnswers` 處理(#445)。herdr 的 `act` 只有送訊息與停止,目前只由契約測試使用;與 WebSocket 共用送出、確認與停止的程式。
-- **來源不能用時**:對話留在清單上,狀態 `unknown`、沒有任何能力、不給對話參照。沒有設定的來源完全不出現。
+- **來源不能用時**:對話留在清單上,狀態 `unknown`、沒有任何能力、不給對話參照。沒有設定的來源不出現在這裡;主機上有安裝而沒有設定的,另外列在 `connectable_sources`(#509)。
 - **對話參照是安全邊界**:app 拿到的是主機隨機產生的值,只在發給它的那條連線有效,不含來源自己的識別碼。對話換掉、不在清單上、不再能讀,參照就失效。猜測、過期與別條連線的參照都回 `transcript_not_allowed`。
 - **讀取不佔依序通道**:來源可能是另一個程式,會卡住。以參照讀取在自己的 task 進行,有逾時與數量上限。
 - **相容**:app 在 hello 帶 `accepts_agent_sources` 才會收到其他來源的 Agent、狀態、事件與 `agent_sources` 功能名稱。沒帶的連線收到的內容與只有 herdr 時逐位元組相同。

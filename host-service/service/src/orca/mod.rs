@@ -5,6 +5,7 @@ mod chats;
 pub mod command;
 mod conversation;
 mod groups;
+pub mod installation;
 pub mod link;
 mod mentions;
 mod messages;
@@ -21,6 +22,7 @@ mod terminal_conversation;
 mod terminal_frame;
 mod terminals;
 
+pub use installation::OrcaInstallation;
 pub use link::{ConnectFailure, OrcaFeatures};
 pub use pairing::{LinkError, Pairing, PairingStore};
 pub use source::OrcaSource;

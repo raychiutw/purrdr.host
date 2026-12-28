@@ -3297,6 +3297,7 @@ pub(crate) fn agents_list_result(request_id: String, snapshot: &HerdrSnapshot, s
         layouts: Some(layouts),
         agents,
         agent_sources: None,
+        connectable_sources: None,
         herdr_state: None,
         herdr: None,
     }

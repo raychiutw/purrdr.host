@@ -1732,12 +1732,14 @@ extension HostServiceProtocol {
         public var agents: [Agent]
         /// herdr 以外、已設定的 Agent 來源與目前的狀態(raychiutw/purrdr.host#446)。只在 hello 帶 accepts_agent_sources、而且至少設定了一個其他來源時給。herdr 自己的狀態看 herdr_state。
         public var agentSources: [AgentSourceStatus]?
+        /// 這台主機上有安裝、但還沒連接的其他來源(raychiutw/purrdr.host#509),app 用來帶使用者連接;連接之後改出現在 agent_sources。只在 hello 帶 accepts_agent_sources、而且至少有一個時給。不代表有可用的來源:讀不到 herdr 時照舊整個請求回錯誤。
+        public var connectableSources: [ConnectableSource]?
         /// 只在有 agent_sources、而且這次讀不到 herdr 時給:此時 workspaces、tabs、panes、layouts 是空的、agents 只有其他來源的,不代表 herdr 上沒有 Agent。沒有 agent_sources 時照舊整個請求回錯誤。
         public var herdrState: HerdrReadiness?
         /// 回覆當下正在跑的 herdr 伺服器,與 welcome.herdr 同型別、同一個來源(herdr 的 ping);主機服務不記住它,握手之後才啟動、更新或重啟的 herdr,同一條連線的下一份清單就是新值,app 以它取代 welcome.herdr。問版本不拖慢清單(清單讀到後只再等很短的時間);欄位省略表示這次沒問到(舊版主機服務也沒有),app 沿用已知的值,不清空。
         public var herdr: HerdrServer?
 
-        public init(requestId: String, workspaces: [Workspace], tabs: [Tab]? = nil, panes: [Pane]? = nil, layouts: [Layout]? = nil, agents: [Agent], agentSources: [AgentSourceStatus]? = nil, herdrState: HerdrReadiness? = nil, herdr: HerdrServer? = nil) {
+        public init(requestId: String, workspaces: [Workspace], tabs: [Tab]? = nil, panes: [Pane]? = nil, layouts: [Layout]? = nil, agents: [Agent], agentSources: [AgentSourceStatus]? = nil, connectableSources: [ConnectableSource]? = nil, herdrState: HerdrReadiness? = nil, herdr: HerdrServer? = nil) {
             self.requestId = requestId
             self.workspaces = workspaces
             self.tabs = tabs
@@ -1745,6 +1747,7 @@ extension HostServiceProtocol {
             self.layouts = layouts
             self.agents = agents
             self.agentSources = agentSources
+            self.connectableSources = connectableSources
             self.herdrState = herdrState
             self.herdr = herdr
         }
@@ -1757,6 +1760,7 @@ extension HostServiceProtocol {
             case layouts
             case agents
             case agentSources = "agent_sources"
+            case connectableSources = "connectable_sources"
             case herdrState = "herdr_state"
             case herdr
         }
@@ -2093,6 +2097,26 @@ extension HostServiceProtocol {
             case id
             case name
             case state
+        }
+    }
+}
+
+extension HostServiceProtocol {
+    /// 主機上有安裝、還沒連接的 Agent 來源(herdr 以外)。主機服務只看有沒有安裝,不啟動它,也不讀它的資料。
+    public struct ConnectableSource: Codable, Sendable, Equatable {
+        /// 來源識別碼,與 AgentSourceStatus.id 相同,例如 orca。
+        public var id: String
+        /// 顯示名稱,例如 Orca。
+        public var name: String
+
+        public init(id: String, name: String) {
+            self.id = id
+            self.name = name
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case id
+            case name
         }
     }
 }

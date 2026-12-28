@@ -29,6 +29,11 @@ pub trait AgentSource: Send + Sync + std::fmt::Debug {
     fn terminals(&self) -> Option<&dyn AgentTerminals> {
         None
     }
+
+    /// 主機上有這個工具,只差使用者把它連到 Purrdr;沒有設定而且沒安裝的不算。
+    fn is_connectable(&self) -> bool {
+        false
+    }
 }
 
 pub(crate) const SENDS: &[AgentCapability] = &[AgentCapability::Send, AgentCapability::PostToGroup];

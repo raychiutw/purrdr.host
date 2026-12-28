@@ -732,6 +732,9 @@ pub struct AgentsListResult {
     /// herdr 以外、已設定的 Agent 來源與目前的狀態(raychiutw/purrdr.host#446)。只在 hello 帶 accepts_agent_sources、而且至少設定了一個其他來源時給。herdr 自己的狀態看 herdr_state。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_sources: Option<Vec<AgentSourceStatus>>,
+    /// 這台主機上有安裝、但還沒連接的其他來源(raychiutw/purrdr.host#509),app 用來帶使用者連接;連接之後改出現在 agent_sources。只在 hello 帶 accepts_agent_sources、而且至少有一個時給。不代表有可用的來源:讀不到 herdr 時照舊整個請求回錯誤。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connectable_sources: Option<Vec<ConnectableSource>>,
     /// 只在有 agent_sources、而且這次讀不到 herdr 時給:此時 workspaces、tabs、panes、layouts 是空的、agents 只有其他來源的,不代表 herdr 上沒有 Agent。沒有 agent_sources 時照舊整個請求回錯誤。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub herdr_state: Option<HerdrReadiness>,
@@ -919,6 +922,15 @@ pub struct AgentSourceStatus {
     /// 顯示名稱,例如 Orca。
     pub name: String,
     pub state: AgentSourceState,
+}
+
+/// 主機上有安裝、還沒連接的 Agent 來源(herdr 以外)。主機服務只看有沒有安裝,不啟動它,也不讀它的資料。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConnectableSource {
+    /// 來源識別碼,與 AgentSourceStatus.id 相同,例如 orca。
+    pub id: String,
+    /// 顯示名稱,例如 Orca。
+    pub name: String,
 }
 
 /// herdr 回報的 Agent 狀態。
