@@ -36,6 +36,18 @@ pub enum Error {
     HostNotInstalled,
     /// 主機上的主機服務沒有在執行。
     HostNotRunning,
+    /// 這不是可以用的 HTTPS 位址。
+    InvalidAddress,
+    /// 連不到這個 HTTPS 位址,或回應的不是主機服務。
+    HostUnreachable,
+    /// 系統不信任這個 HTTPS 位址的憑證;什麼都沒送出。
+    CertificateUntrusted,
+    /// HTTPS 位址的公鑰和記住的指紋不同:主機換了金鑰,或回應的是別台;什麼都沒送出。
+    CertificateChanged,
+    /// 主機不接受自己輸入的配對碼:打錯、過期、用過了,或主機上沒有人能核准。
+    PairingCodeRefused,
+    /// 主機公布的 HTTPS 位址裡沒有連線用的這一個,驗證碼會對不上。
+    AddressNotPublished,
     /// 兩邊沒有共同支援的版本。
     VersionUnsupported,
     /// 主機上沒有安裝 herdr。
@@ -125,6 +137,22 @@ impl std::fmt::Display for Error {
             Error::HostTooOld => "Purrdr on the host is too old for this; run `purrdr update` on the host and try again.",
             Error::HostNotInstalled => "Purrdr is not installed on the host; install it there, then try again.",
             Error::HostNotRunning => "Purrdr on the host is not running; run `purrdr status` there to see why, then try again.",
+            Error::InvalidAddress => "This is not a complete address; enter a name or an IP address, with the port if it has one, like `192.168.1.20:47821`.",
+            Error::HostUnreachable => {
+                "Nothing at this address answered as a Purrdr host; check the address and the port, that the host is on, and that this computer can reach its network."
+            }
+            Error::CertificateUntrusted => {
+                "This computer does not trust the certificate at this address, so nothing was sent to it; copy a new link from `purrdr pair` on the host, or check the certificate there."
+            }
+            Error::CertificateChanged => {
+                "The key at this address is not the one this device knows, so nothing was sent to it. The host may have a new key; run `purrdr pair` on the host to pair again."
+            }
+            Error::PairingCodeRefused => {
+                "The host did not accept this pairing code. It may be mistyped, expired or already used; run `purrdr pair` on the host, keep it running, and use the code it shows."
+            }
+            Error::AddressNotPublished => {
+                "This address reaches the host, but the host does not list it; use an address that `purrdr https status` shows on the host, with a new pairing code."
+            }
             Error::VersionUnsupported => {
                 "Purrdr on the host and this tool have no version in common; update both, starting with `purrdr update` on the host."
             }

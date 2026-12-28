@@ -96,7 +96,7 @@ impl Env {
     }
 
     pub fn pair(&self, link: &str) -> purrdr_relay_client::Pairing {
-        self.client.pair(link, "Laptop").unwrap()
+        self.client.pair_over_relay(link, "Laptop").unwrap()
     }
 
     fn edit_devices(&self, edit: impl FnOnce(&mut Value)) {
@@ -136,7 +136,7 @@ pub async fn waiting(pairing: &mut purrdr_relay_client::Pairing) -> String {
 /// 配對並核准,回憑證。
 async fn approved(env: &Env) -> Credentials {
     let mut approver = Approver::connect(&env.service).await;
-    let mut pairing = env.client.pair(&env.link().await, "Laptop").unwrap();
+    let mut pairing = env.client.pair_over_relay(&env.link().await, "Laptop").unwrap();
     let verification_code = waiting(&mut pairing).await;
     let approval_id = approver.opened().await;
     approver.answer(&approval_id, true, Some(&verification_code)).await;
@@ -197,7 +197,7 @@ async fn a_link_from_the_host_pairs_after_approval_and_the_credentials_work() {
     let mut approver = Approver::connect(&env.service).await;
     let link = env.link().await;
 
-    let mut pairing = env.client.pair(&link, "Laptop").unwrap();
+    let mut pairing = env.client.pair_over_relay(&link, "Laptop").unwrap();
     let verification_code = waiting(&mut pairing).await;
     let approval_id = approver.opened().await;
     let answered = approver.answer(&approval_id, true, Some(&verification_code)).await;
@@ -313,7 +313,7 @@ async fn a_revoked_device_cannot_connect() {
 async fn a_denied_device_is_told_so() {
     let env = Env::start().await;
     let mut approver = Approver::connect(&env.service).await;
-    let mut pairing = env.client.pair(&env.link().await, "Laptop").unwrap();
+    let mut pairing = env.client.pair_over_relay(&env.link().await, "Laptop").unwrap();
     waiting(&mut pairing).await;
     let approval_id = approver.opened().await;
     approver.answer(&approval_id, false, None).await;
@@ -324,7 +324,7 @@ async fn a_denied_device_is_told_so() {
 async fn an_approval_that_expires_is_an_expired_link() {
     let env = Env::start().await;
     let mut approver = Approver::connect(&env.service).await;
-    let mut pairing = env.client.pair(&env.link().await, "Laptop").unwrap();
+    let mut pairing = env.client.pair_over_relay(&env.link().await, "Laptop").unwrap();
     let verification_code = waiting(&mut pairing).await;
     let approval_id = approver.opened().await;
     env.edit_devices(|state| {
@@ -343,7 +343,7 @@ async fn a_link_that_was_already_used_or_has_expired_is_refused() {
     let env = Env::start().await;
     let mut approver = Approver::connect(&env.service).await;
     let used = env.link().await;
-    let mut first = env.client.pair(&used, "Laptop").unwrap();
+    let mut first = env.client.pair_over_relay(&used, "Laptop").unwrap();
     waiting(&mut first).await;
     let approval_id = approver.opened().await;
     approver.answer(&approval_id, false, None).await;
@@ -359,7 +359,7 @@ async fn a_link_that_was_already_used_or_has_expired_is_refused() {
 
     let mut refusals = Vec::new();
     for link in [used, expired] {
-        let mut pairing = env.client.pair(&link, "Laptop").unwrap();
+        let mut pairing = env.client.pair_over_relay(&link, "Laptop").unwrap();
         assert!(matches!(next(&mut pairing).await, Ok(Stage::Connecting)));
         refusals.push(next(&mut pairing).await.unwrap_err());
     }
@@ -373,7 +373,7 @@ async fn another_host_in_the_room_gets_nothing_beyond_the_plaintext_hello() {
     let start = link.find("&hf=").unwrap() + 4;
     let other = format!("{}{}{}", &link[..start], "A".repeat(43), &link[start + 43..]);
 
-    let mut pairing = env.client.pair(&other, "Laptop").unwrap();
+    let mut pairing = env.client.pair_over_relay(&other, "Laptop").unwrap();
     assert!(matches!(next(&mut pairing).await, Ok(Stage::Connecting)));
     assert_eq!(next(&mut pairing).await.err(), Some(Error::HostMismatch));
 
@@ -386,7 +386,7 @@ async fn another_host_in_the_room_gets_nothing_beyond_the_plaintext_hello() {
 async fn cancelling_while_waiting_withdraws_the_request() {
     let env = Env::start().await;
     let mut approver = Approver::connect(&env.service).await;
-    let mut pairing = env.client.pair(&env.link().await, "Laptop").unwrap();
+    let mut pairing = env.client.pair_over_relay(&env.link().await, "Laptop").unwrap();
     let verification_code = waiting(&mut pairing).await;
     let approval_id = approver.opened().await;
     drop(pairing);

@@ -13,7 +13,7 @@ use tokio::sync::oneshot;
 use tokio::time::timeout;
 use yawc::{Frame, HttpRequestBuilder, Options, WebSocket};
 
-use crate::connector::{DIAL_TIMEOUT, Wire, carry};
+use crate::connector::{DIAL_TIMEOUT, DIRECT_FRAME_LIMIT, DIRECT_MESSAGE_LIMIT, Wire, carry};
 use crate::error::Error;
 
 /// `bridge` 找不到執行中的主機服務。
@@ -22,9 +22,6 @@ const JOIN_TIMEOUT: Duration = Duration::from_secs(30);
 /// 輸入結束之後等程式自己結束的上限;超過就停掉它。
 const EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 const ANSWER_LIMIT: u64 = 64 << 10;
-/// 主機服務的上限。
-const FRAME_LIMIT: usize = 16 << 20;
-const MESSAGE_LIMIT: usize = 64 << 20;
 
 struct Running {
     program: Child,
@@ -105,7 +102,7 @@ pub(crate) async fn open(bridge: Command, device_token: &str) -> Result<Wire<Str
     let Running { mut program, input, output } = run(bridge)?;
     let url = "ws://127.0.0.1/v1/ws".parse().map_err(|_| Error::ConnectionFailed)?;
     let request = HttpRequestBuilder::new().header("Authorization", format!("Bearer {device_token}"));
-    let options = Options::default().with_limits(FRAME_LIMIT, MESSAGE_LIMIT);
+    let options = Options::default().with_limits(DIRECT_FRAME_LIMIT, DIRECT_MESSAGE_LIMIT);
     let greeting = WebSocket::handshake_with_request(url, tokio::io::join(output, input), options, request);
     let Ok(Ok(socket)) = timeout(DIAL_TIMEOUT, greeting).await else {
         return Err(reason(program).await);

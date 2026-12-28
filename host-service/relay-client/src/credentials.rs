@@ -1,10 +1,14 @@
 //! 連上一台主機要用的憑證,每種連線方式一種內容。
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use purrdr_relay_wire::device_link::LinkAddress;
 use purrdr_relay_wire::pairing_wire::is_relay_url;
 use serde::{Deserialize, Serialize};
 
 use crate::connector::{Dial, Place};
 use crate::handshake::key_from_hex;
+use crate::https;
 
 /// 怎麼連到主機。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -13,6 +17,8 @@ pub enum ConnectionMethod {
     Relay,
     /// 直接連同一台電腦上的主機服務,不經網路。
     ThisComputer,
+    /// 直接連主機的 HTTPS 位址。
+    Https,
 }
 
 /// 經中繼連線要用的:主機在哪裡、是哪一台、長期 app 金鑰。
@@ -76,6 +82,12 @@ struct StoredDirect {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum StoredPlace {
     ThisComputer,
+    Https {
+        address: String,
+        /// 43 字元 base64url。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tls_fingerprint: Option<String>,
+    },
 }
 
 const STORED_VERSION: u32 = 1;
@@ -92,6 +104,7 @@ impl Credentials {
         match &self.access {
             Access::Relay(_) => ConnectionMethod::Relay,
             Access::Direct(Place::ThisComputer) => ConnectionMethod::ThisComputer,
+            Access::Direct(Place::Https(_)) => ConnectionMethod::Https,
         }
     }
 
@@ -111,6 +124,10 @@ impl Credentials {
                 version: STORED_VERSION,
                 place: match place {
                     Place::ThisComputer => StoredPlace::ThisComputer,
+                    Place::Https(server) => StoredPlace::Https {
+                        address: server.address.clone(),
+                        tls_fingerprint: server.tls_fingerprint.map(|fingerprint| URL_SAFE_NO_PAD.encode(fingerprint)),
+                    },
                 },
                 device_token,
             }),
@@ -123,6 +140,7 @@ impl Credentials {
     pub fn is_same_host(&self, other: &Credentials) -> bool {
         match (&self.access, &other.access) {
             (Access::Relay(one), Access::Relay(another)) => one.host_fingerprint == another.host_fingerprint,
+            (Access::Direct(Place::Https(one)), Access::Direct(Place::Https(another))) => https::is_same_host(one, another),
             (Access::Direct(one), Access::Direct(another)) => one == another,
             _ => false,
         }
@@ -138,6 +156,7 @@ impl Credentials {
             let stored: StoredDirect = serde_json::from_value(stored).ok()?;
             let place = match stored.place {
                 StoredPlace::ThisComputer => Place::ThisComputer,
+                StoredPlace::Https { address, tls_fingerprint } => Place::Https(LinkAddress::new(&address, tls_fingerprint.as_deref())?),
             };
             Credentials::direct(place, stored.device_token)
         } else {
@@ -285,5 +304,47 @@ mod tests {
             assert_ne!(broken, stored, "{from}");
             assert!(Credentials::from_secret_string(&broken).is_none(), "{from}");
         }
+    }
+
+    fn over_https(address: &str, tls_fingerprint: Option<[u8; 32]>) -> Credentials {
+        let server = LinkAddress {
+            address: address.to_owned(),
+            tls_fingerprint,
+        };
+        Credentials::direct(Place::Https(server), TOKEN.to_owned())
+    }
+
+    #[test]
+    fn credentials_for_an_https_address_survive_being_stored_and_never_lose_their_fingerprint() {
+        for fingerprint in [Some([0xab; 32]), None] {
+            let joined = over_https("https://studio.example:47821", fingerprint);
+            let stored = joined.to_secret_string();
+            let restored = Credentials::from_secret_string(&stored).unwrap();
+            assert_eq!((restored.method(), restored.device_token()), (ConnectionMethod::Https, TOKEN));
+            assert!(matches!(&restored.access, Access::Direct(place) if *place == Place::Https(LinkAddress {
+                address: "https://studio.example:47821".to_owned(),
+                tls_fingerprint: fingerprint,
+            })));
+            assert_eq!(format!("{restored:?}"), "Credentials { .. }");
+        }
+        let text = URL_SAFE_NO_PAD.encode([0xab; 32]);
+        let stored = over_https("https://studio.example:47821", Some([0xab; 32])).to_secret_string();
+        for (from, to) in [("https://", "http://"), (text.as_str(), "q6ur"), (TOKEN, "")] {
+            let broken = stored.replace(from, to);
+            assert_ne!(broken, stored, "{from}");
+            assert!(Credentials::from_secret_string(&broken).is_none(), "{from}");
+        }
+    }
+
+    #[test]
+    fn https_credentials_belong_to_the_same_host_when_its_key_or_its_address_is_the_same() {
+        let (key, another_key) = (Some([0xab; 32]), Some([0xcd; 32]));
+        let one = over_https("https://studio.example:47821", key);
+        assert!(one.is_same_host(&over_https("https://192.168.1.20:47821", key)));
+        assert!(!one.is_same_host(&over_https("https://studio.example:47821", another_key)));
+        let trusted = over_https("https://studio.example.ts.net", None);
+        assert!(trusted.is_same_host(&over_https("https://Studio.example.ts.net:443/", None)));
+        assert!(!trusted.is_same_host(&over_https("https://studio.example.ts.net:8443", None)));
+        assert!(!one.is_same_host(&credentials()));
     }
 }
