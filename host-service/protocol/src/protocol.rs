@@ -5594,7 +5594,7 @@ pub struct Ade {
     /// 顯示名稱,例如 Orca。
     pub name: String,
     pub state: AdeState,
-    /// 已連上時是正在執行的版本,否則是已安裝的版本;herdr 指 herdr CLI。不知道就省略。
+    /// available 時是正在執行的版本(herdr 是它的伺服器),否則是已安裝的版本(herdr 是 herdr CLI)。不知道就省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
 }

@@ -13,7 +13,7 @@ use tokio::task::JoinSet;
 use crate::agent_observer::{self, AgentObserver, QueuedDelivery};
 use crate::agent_requests::Change;
 use crate::agent_source::{
-    ActFailure, ActResult, ActTarget, Action, AgentSource, Answer, Outcome, ReadRequest, Reading, RequestEnd, SENDS, Setup, SourceChange, SourceFailure,
+    ActFailure, ActResult, ActTarget, Action, AgentSource, Answer, Outcome, ReadRequest, Reading, RequestEnd, SENDS, SourceChange, SourceFailure,
     SourceSession, Unavailable,
 };
 use crate::agent_terminal::{AttachedTerminal, TerminalAccess, TerminalInput};
@@ -109,14 +109,6 @@ fn ade_state(state: AgentSourceState) -> AdeState {
         AgentSourceState::ReconnectRequired => AdeState::ReconnectRequired,
         AgentSourceState::UnsupportedVersion => AdeState::UnsupportedVersion,
         AgentSourceState::Unrecognized => AdeState::Unknown,
-    }
-}
-
-fn setup_state(setup: Setup) -> AdeState {
-    match setup {
-        Setup::NotPaired => AdeState::NotPaired,
-        Setup::NotInstalled => AdeState::NotInstalled,
-        Setup::Unknown => AdeState::Unknown,
     }
 }
 
@@ -390,7 +382,7 @@ impl ConnectionSessions {
     pub(crate) async fn ades(&self) -> Vec<Ade> {
         let reading = self.sessions.others.iter().map(|watched| {
             let (source, listed) = (&watched.source, watched.listing().state);
-            let state = listed.map_or_else(|| setup_state(source.setup()), ade_state);
+            let state = listed.map_or_else(|| source.unlisted_state(), ade_state);
             async move {
                 Ade {
                     id: source.id().to_owned(),

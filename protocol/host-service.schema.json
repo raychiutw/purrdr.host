@@ -5095,7 +5095,7 @@
         "id": { "type": "string", "description": "herdr,或與 AgentSourceStatus.id 相同的來源識別碼,例如 orca。" },
         "name": { "type": "string", "description": "顯示名稱,例如 Orca。" },
         "state": { "$ref": "#/$defs/AdeState" },
-        "version": { "type": "string", "description": "已連上時是正在執行的版本,否則是已安裝的版本;herdr 指 herdr CLI。不知道就省略。" }
+        "version": { "type": "string", "description": "available 時是正在執行的版本(herdr 是它的伺服器),否則是已安裝的版本(herdr 是 herdr CLI)。不知道就省略。" }
       },
       "required": ["id", "name", "state"]
     },

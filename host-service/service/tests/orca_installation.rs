@@ -1,13 +1,13 @@
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use purrdr_host_service::agent_source::Setup;
 use purrdr_host_service::herdr_socket::{Platform, SocketEnvironment};
 use purrdr_host_service::management;
 use purrdr_host_service::orca::{OrcaInstallation, OrcaOptions};
+use purrdr_host_service::protocol::AdeState;
 use serde_json::{Value, json};
 
-use crate::support::fake_orca::FakeOrca;
+use crate::support::fake_orca::{Behavior, FakeOrca};
 use crate::support::{self, HANG_LIMIT, TestClient, TestHostService};
 
 fn create(path: &Path) {
@@ -37,23 +37,23 @@ fn on_a_host(os: &str, root: &Path) -> OrcaInstallation {
 #[test]
 fn it_is_found_where_each_installer_puts_it() {
     for (os, file, absent) in [
-        ("macos", "Applications/Orca.app/Contents/Resources/bin/orca", Setup::NotInstalled),
-        ("macos", "home/Applications/Orca.app/Contents/Resources/bin/orca", Setup::NotInstalled),
-        ("linux", "usr/bin/orca-ide", Setup::Unknown),
-        ("linux", "home/.local/bin/orca-ide", Setup::Unknown),
-        ("windows", "local/Programs/orca/resources/bin/orca.exe", Setup::NotInstalled),
-        ("windows", "roaming/Microsoft/Windows/Start Menu/Programs/Orca.lnk", Setup::NotInstalled),
-        ("windows", "shared/Microsoft/Windows/Start Menu/Programs/Orca.lnk", Setup::NotInstalled),
+        ("macos", "Applications/Orca.app/Contents/Resources/bin/orca", AdeState::NotInstalled),
+        ("macos", "home/Applications/Orca.app/Contents/Resources/bin/orca", AdeState::NotInstalled),
+        ("linux", "usr/bin/orca-ide", AdeState::Unknown),
+        ("linux", "home/.local/bin/orca-ide", AdeState::Unknown),
+        ("windows", "local/Programs/orca/resources/bin/orca.exe", AdeState::NotInstalled),
+        ("windows", "roaming/Microsoft/Windows/Start Menu/Programs/Orca.lnk", AdeState::NotInstalled),
+        ("windows", "shared/Microsoft/Windows/Start Menu/Programs/Orca.lnk", AdeState::NotInstalled),
     ] {
         let host = tempfile::tempdir().unwrap();
         let installation = on_a_host(os, host.path());
-        assert_eq!(installation.setup(), absent, "{file}");
+        assert_eq!(installation.state(), absent, "{file}");
 
         create(&host.path().join(file));
-        assert_eq!(installation.setup(), Setup::NotPaired, "{file}");
+        assert_eq!(installation.state(), AdeState::NotPaired, "{file}");
 
         std::fs::remove_file(host.path().join(file)).unwrap();
-        assert_eq!(installation.setup(), absent, "{file}");
+        assert_eq!(installation.state(), absent, "{file}");
     }
 }
 
@@ -63,8 +63,8 @@ fn other_programs_called_orca_are_not_it() {
     // GNOME 的螢幕報讀器與 Plotly 的 Orca。
     create(&host.path().join("usr/bin/orca"));
     create(&host.path().join("Applications/orca.app/Contents/MacOS/orca"));
-    assert_eq!(on_a_host("linux", host.path()).setup(), Setup::Unknown);
-    assert_eq!(on_a_host("macos", host.path()).setup(), Setup::NotInstalled);
+    assert_eq!(on_a_host("linux", host.path()).state(), AdeState::Unknown);
+    assert_eq!(on_a_host("macos", host.path()).state(), AdeState::NotInstalled);
 }
 
 #[cfg(unix)]
@@ -73,13 +73,23 @@ async fn the_version_follows_an_update() {
     let host = tempfile::tempdir().unwrap();
     let installation = on_a_host("linux", host.path());
     assert_eq!(installation.version().await, None);
-    for version in ["1.4.324", "1.4.1325"] {
-        write_script(
-            &host.path().join("usr/bin/orca-ide"),
-            &format!("#!/bin/sh\n[ \"$1\" = --version ] && echo {version}\n"),
-        );
+    // 同 AppImage:指令檔不變,實際的程式在別的檔案。
+    write_script(
+        &host.path().join("usr/bin/orca-ide"),
+        "#!/bin/sh\n[ \"$1\" = --version ] && cat \"$(dirname \"$0\")/installed\"\n",
+    );
+    for version in ["1.4.324", "1.4.325"] {
+        std::fs::write(host.path().join("usr/bin/installed"), version).unwrap();
         assert_eq!(installation.version().await.as_deref(), Some(version));
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_version_is_read_even_when_something_keeps_the_output_open() {
+    let host = tempfile::tempdir().unwrap();
+    write_script(&host.path().join("usr/bin/orca-ide"), "#!/bin/sh\necho 1.4.324\nsleep 30 &\n");
+    assert_eq!(on_a_host("linux", host.path()).version().await.as_deref(), Some("1.4.324"));
 }
 
 fn orca_command(service: &TestHostService, action: &str, input: &str) {
@@ -130,6 +140,14 @@ async fn its_state_follows_pairing_disconnecting_and_uninstalling() {
     assert_eq!(unpaired, json!({"id": "orca", "name": "Orca", "state": "not_paired"}));
     assert!(orca.dials().is_empty(), "只看有沒有安裝,不連線");
 
+    orca.behave(Behavior::GoesSilent);
+    orca_command(&service, "connect", &orca.link());
+    // 已經設定、還沒有結果:不能說成還沒配對。
+    orca_until(&mut client, |orca| orca["state"] == "unknown").await;
+    orca_command(&service, "disconnect", "");
+    orca_until(&mut client, |orca| orca["state"] == "not_paired").await;
+
+    orca.behave(Behavior::Normal);
     orca_command(&service, "connect", &orca.link());
     let paired = orca_until(&mut client, |orca| orca["state"] == "available").await;
     assert_eq!(paired["version"], "1.4.319", "用連線上回報的版本");

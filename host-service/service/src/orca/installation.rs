@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use crate::agent_source::Setup;
-use crate::installed_version::InstalledVersions;
+use crate::protocol::AdeState;
+use crate::version_command::{self, Outcome};
+
+const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 這台主機上有沒有安裝 Orca,以及它的版本。只看檔案在不在、只執行它的指令問版本:不啟動 Orca,也不讀它的資料。
 #[derive(Debug, Clone, Default)]
@@ -11,7 +14,6 @@ pub struct OrcaInstallation {
     shortcuts: Vec<PathBuf>,
     /// 都找不到時能不能說沒有安裝。
     is_exhaustive: bool,
-    versions: InstalledVersions,
 }
 
 impl OrcaInstallation {
@@ -42,23 +44,26 @@ impl OrcaInstallation {
             commands: commands.into_iter().flatten().collect(),
             shortcuts: shortcuts.into_iter().flatten().collect(),
             is_exhaustive: matches!(os, "macos" | "windows"),
-            versions: InstalledVersions::default(),
         }
     }
 
     /// 每次都重新看,裝好或移除之後不必重啟主機服務。
-    pub fn setup(&self) -> Setup {
+    pub fn state(&self) -> AdeState {
         if self.commands.iter().chain(&self.shortcuts).any(|file| file.exists()) {
-            Setup::NotPaired
+            AdeState::NotPaired
         } else if self.is_exhaustive {
-            Setup::NotInstalled
+            AdeState::NotInstalled
         } else {
-            Setup::Unknown
+            AdeState::Unknown
         }
     }
 
+    /// 每次都重新問:Linux 的 AppImage 更新後,指令檔本身不會變。
     pub async fn version(&self) -> Option<String> {
         let command = self.commands.iter().find(|file| file.exists())?;
-        self.versions.read(command).await
+        match version_command::run(command, VERSION_TIMEOUT, |_| {}).await {
+            Outcome::Exited(status, output) if status.success() => version_command::version_in(&output),
+            _ => None,
+        }
     }
 }

@@ -45,8 +45,6 @@ const PROCESS_ALLOWED: [&str; 18] = [
     "codex_usage.rs",
     "herdr_setup.rs",
     "install/system.rs",
-    // ADE 的版本:以固定的 `--version` 執行主機找到的 herdr 與 Orca 指令(#509,路徑與參數都不來自 app)。
-    "installed_version.rs",
     "login_shell.rs",
     "pane_terminal.rs",
     // 只在測試編譯:用 `cat` 扮演 herdr 驗證串流轉接(#408)。
@@ -57,6 +55,8 @@ const PROCESS_ALLOWED: [&str; 18] = [
     "supervisor.rs",
     // 只在 Windows 測試編譯:重新執行測試執行檔扮演服務(#243)。
     "supervisor_job_tests.rs",
+    // 以固定的 `--version` 執行主機找到的 herdr 與 Orca 指令(#509,路徑與參數都不來自 app)。
+    "version_command.rs",
 ];
 
 fn rust_files(directory: &Path, files: &mut Vec<PathBuf>) {
@@ -109,8 +109,8 @@ fn pane_terminal_only_runs_herdr_terminal_session() {
 }
 
 #[test]
-fn installed_version_only_asks_for_the_version() {
-    let source = std::fs::read_to_string(source_directory().join("installed_version.rs")).unwrap();
+fn version_command_only_asks_for_the_version() {
+    let source = std::fs::read_to_string(source_directory().join("version_command.rs")).unwrap();
 
     assert_eq!(source.matches("Command::new(").count(), 1, "只能有一個子行程");
     assert_eq!(source.matches(".arg").count(), 1);
@@ -382,8 +382,8 @@ fn herdr_setup_only_runs_the_official_installer_and_the_herdr_server() {
 
     assert_eq!(
         source.matches("Command::new(").count(),
-        7,
-        "sh、powershell、taskkill、systemd-run、herdr 兩處、登入 Shell"
+        6,
+        "sh、powershell、taskkill、systemd-run、herdr、登入 Shell"
     );
     // `shell` 只用來讀使用者的 PATH,指令固定。
     assert!(source.contains(r#".args(["-l", "-c", PRINT_ENVIRONMENT])"#));

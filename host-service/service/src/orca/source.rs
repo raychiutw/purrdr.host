@@ -24,11 +24,11 @@ use super::supervisor::{OrcaConnection, OrcaControl, OrcaState};
 use super::terminal_conversation::{TerminalConversation, TranscriptAccess, find_transcripts};
 use super::terminals::Terminals;
 use crate::agent_source::{
-    AWAITS_ANSWER, ActFailure, ActOnce, ActResult, ActTarget, Action, AgentSource, Outcome, ReadRequest, Reading, RequestEnd, Setup, SourceChange,
-    SourceFailure, SourceRequest, SourceSession, Unavailable,
+    AWAITS_ANSWER, ActFailure, ActOnce, ActResult, ActTarget, Action, AgentSource, Outcome, ReadRequest, Reading, RequestEnd, SourceChange, SourceFailure,
+    SourceRequest, SourceSession, Unavailable,
 };
 use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess};
-use crate::protocol::{AgentCapability, TranscriptStreamEnd};
+use crate::protocol::{AdeState, AgentCapability, TranscriptStreamEnd};
 use crate::source_updates::until_gone;
 use crate::terminal_agent::{self, Performed, TerminalAction};
 use crate::transcript::TranscriptFailure;
@@ -516,8 +516,8 @@ fn unavailable(failure: ConnectFailure) -> Unavailable {
 }
 
 impl AgentSource for OrcaSource {
-    fn setup(&self) -> Setup {
-        self.control.setup()
+    fn unlisted_state(&self) -> AdeState {
+        self.control.unlisted_state()
     }
 
     fn version(&self) -> BoxFuture<'static, Option<String>> {

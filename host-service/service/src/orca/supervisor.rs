@@ -10,7 +10,7 @@ use super::installation::OrcaInstallation;
 use super::link::{ConnectFailure, LinkTiming, OrcaFeatures, connect};
 use super::pairing::{Pairing, PairingStore};
 use super::published_status;
-use crate::agent_source::Setup;
+use crate::protocol::AdeState;
 use crate::service_log::ServiceLog;
 
 #[derive(Debug, Clone)]
@@ -79,10 +79,10 @@ impl OrcaControl {
         self.connection.borrow().state
     }
 
-    pub(super) fn setup(&self) -> Setup {
+    pub(super) fn unlisted_state(&self) -> AdeState {
         match self.state() {
-            OrcaState::NotConfigured => self.installation.setup(),
-            _ => Setup::Unknown,
+            OrcaState::NotConfigured => self.installation.state(),
+            _ => AdeState::Unknown,
         }
     }
 
