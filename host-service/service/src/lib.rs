@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 mod accepted_requests;
+mod ade_status;
 mod agent_activation;
 pub mod agent_activity;
 mod agent_answers;
@@ -98,6 +99,7 @@ mod host_probe;
 mod http;
 pub mod https;
 pub mod install;
+mod installed_version;
 mod interpretation_diagnostics;
 mod launch_options;
 pub mod legacy_app;
@@ -331,7 +333,7 @@ impl HostServiceConfig {
             codex_live: codex_live::CodexLiveOptions::default(),
             relay: relay::RelayRuntime::default(),
             orca: orca::OrcaOptions {
-                installation: orca::OrcaInstallation::on_this_host(platform),
+                installation: orca::OrcaInstallation::on_this_host(),
                 ..orca::OrcaOptions::default()
             },
             agent_sources: Vec::new(),

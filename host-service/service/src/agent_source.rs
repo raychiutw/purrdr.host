@@ -30,10 +30,27 @@ pub trait AgentSource: Send + Sync + std::fmt::Debug {
         None
     }
 
-    /// 主機上有這個工具,只差使用者把它連到 Purrdr;沒有設定而且沒安裝的不算。
-    fn is_connectable(&self) -> bool {
-        false
+    /// 只在來源沒有狀態時使用。
+    fn setup(&self) -> Setup {
+        Setup::Unknown
     }
+
+    /// 已連上時是正在執行的版本,否則是已安裝的版本。
+    fn version(&self) -> BoxFuture<'static, Option<String>> {
+        std::future::ready(None).boxed()
+    }
+}
+
+/// 還沒設定的來源,主機上看得到什麼。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Setup {
+    /// 有安裝,只差使用者把它連到 Purrdr。
+    NotPaired,
+    /// 確定沒有安裝。
+    NotInstalled,
+    /// 判斷不出來,或已經設定而還沒回報狀態。
+    #[default]
+    Unknown,
 }
 
 pub(crate) const SENDS: &[AgentCapability] = &[AgentCapability::Send, AgentCapability::PostToGroup];

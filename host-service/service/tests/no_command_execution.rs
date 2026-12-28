@@ -33,7 +33,7 @@ const FORBIDDEN: [&str; 9] = [
     "openpty",
 ];
 /// 可以執行子行程的檔案(相對 `src/`)。
-const PROCESS_ALLOWED: [&str; 17] = [
+const PROCESS_ALLOWED: [&str; 18] = [
     // 只在 Windows 測試編譯:以 cmd 建 junction、查 8.3 短名(#303)。
     "file_scope_windows_tests.rs",
     "agent_integration.rs",
@@ -45,6 +45,8 @@ const PROCESS_ALLOWED: [&str; 17] = [
     "codex_usage.rs",
     "herdr_setup.rs",
     "install/system.rs",
+    // ADE 的版本:以固定的 `--version` 執行主機找到的 herdr 與 Orca 指令(#509,路徑與參數都不來自 app)。
+    "installed_version.rs",
     "login_shell.rs",
     "pane_terminal.rs",
     // 只在測試編譯:用 `cat` 扮演 herdr 驗證串流轉接(#408)。
@@ -104,6 +106,15 @@ fn pane_terminal_only_runs_herdr_terminal_session() {
     assert_eq!(source.matches("Command::new(").count(), 1, "只能有一個子行程");
     assert!(source.contains("Command::new(herdr.program())"));
     assert!(source.contains(r#"["terminal", "session", if observe { "observe" } else { "control" }"#));
+}
+
+#[test]
+fn installed_version_only_asks_for_the_version() {
+    let source = std::fs::read_to_string(source_directory().join("installed_version.rs")).unwrap();
+
+    assert_eq!(source.matches("Command::new(").count(), 1, "只能有一個子行程");
+    assert_eq!(source.matches(".arg").count(), 1);
+    assert!(source.contains(r#"command.arg("--version").stdin(Stdio::null())"#));
 }
 
 #[test]
@@ -387,7 +398,7 @@ fn herdr_setup_only_runs_the_official_installer_and_the_herdr_server() {
 
     let schema: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../protocol/host-service.schema.json")).unwrap()).unwrap();
-    for message in ["HerdrSetup", "HerdrSetupStatus"] {
+    for message in ["HerdrSetup", "HerdrSetupStatus", "AdeStatus"] {
         let mut fields: Vec<&String> = schema["$defs"][message]["properties"].as_object().unwrap().keys().collect();
         fields.sort();
         assert_eq!(fields, ["request_id", "type"], "{message} 不收 app 傳來的參數");

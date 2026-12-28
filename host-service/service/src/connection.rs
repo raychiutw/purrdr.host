@@ -69,17 +69,17 @@ use crate::pane_screen;
 use crate::pane_terminal::{self, PaneTerminal};
 use crate::plan_usage::{self, PlanUsage};
 use crate::protocol::{
-    Agent, AgentActionOutcome, AgentPrompt, AgentPromptResult, AgentStatus, AgentStop, AgentStopOutcome, AgentStopResult, AgentStopTarget, AgentsListResult,
-    ClientMessage, DeviceRevokeSelfResult, DevicesListResult, DevicesRevokeResult, DirectoryEntry, DirectoryList, DirectoryListResult, ErrorCode, EventsEnded,
-    EventsSubscribe, EventsSubscribeResult, EventsUnsubscribeResult, FileRead, FileReadResult, FileStat, FileStatResult, FileStatus, FileUploadChunk,
-    FileUploadChunkResult, FileUploadStart, FileUploadStartResult, FolderUploadChunk, FolderUploadChunkResult, FolderUploadEncoding, FolderUploadStart,
-    FolderUploadStartResult, GitDiff, GitDiffResult, GitStatus, GitStatusResult, HerdrReadiness, HerdrServer, HerdrSetupResult, HerdrSetupStatusResult,
-    PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult, PaneTerminalOpen, PaneTerminalOpenResult,
-    PaneTerminalReplay, PaneTerminalReplayChunk, PaneTerminalReplayEnd, PermissionAnswer, PermissionAnswerOutcome, PermissionAnswerResult, PushTestResult,
-    QuestionAnswer, QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult, QueueRemove, QueueRemoveResult, QueueReorder,
-    QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, ShellAttach, ShellAttachResult, ShellCloseResult, ShellClosed,
-    ShellDetached, ShellInfo, ShellInputModes, ShellListResult, ShellOpen, ShellOpenResult, ShellOutput, SubscribedEvent, Tab, TerminalScrollDirection,
-    TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
+    AdeStatusResult, Agent, AgentActionOutcome, AgentPrompt, AgentPromptResult, AgentStatus, AgentStop, AgentStopOutcome, AgentStopResult, AgentStopTarget,
+    AgentsListResult, ClientMessage, DeviceRevokeSelfResult, DevicesListResult, DevicesRevokeResult, DirectoryEntry, DirectoryList, DirectoryListResult,
+    ErrorCode, EventsEnded, EventsSubscribe, EventsSubscribeResult, EventsUnsubscribeResult, FileRead, FileReadResult, FileStat, FileStatResult, FileStatus,
+    FileUploadChunk, FileUploadChunkResult, FileUploadStart, FileUploadStartResult, FolderUploadChunk, FolderUploadChunkResult, FolderUploadEncoding,
+    FolderUploadStart, FolderUploadStartResult, GitDiff, GitDiffResult, GitStatus, GitStatusResult, HerdrReadiness, HerdrServer, HerdrSetupResult,
+    HerdrSetupStatusResult, PROTOCOL_VERSION, PairedDevice, PaneSendKeys, PaneSendKeysResult, PaneSendText, PaneSendTextResult, PaneTerminalOpen,
+    PaneTerminalOpenResult, PaneTerminalReplay, PaneTerminalReplayChunk, PaneTerminalReplayEnd, PermissionAnswer, PermissionAnswerOutcome,
+    PermissionAnswerResult, PushTestResult, QuestionAnswer, QuestionAnswerResult, QuestionOutcome, QueueAdd, QueueAddResult, QueueList, QueueListResult,
+    QueueRemove, QueueRemoveResult, QueueReorder, QueueReorderResult, RequestAccepted, ServerMessage, SessionsList, SessionsListResult, ShellAttach,
+    ShellAttachResult, ShellCloseResult, ShellClosed, ShellDetached, ShellInfo, ShellInputModes, ShellListResult, ShellOpen, ShellOpenResult, ShellOutput,
+    SubscribedEvent, Tab, TerminalScrollDirection, TerminalScrollSource, TranscriptLocate, Welcome, Workspace,
 };
 use crate::protocol::{Layout, LayoutPane, LayoutRect, LayoutSplit, Pane, ShellActivity as ShellActivityState};
 use crate::push_plugin::{PushFailure, PushPlugin, PushState};
@@ -152,6 +152,7 @@ const FEATURE_AGENT_CONTROLS_ULTRACODE: &str = "agent_controls_ultracode";
 /// 工作中也能以 agent.controls.switch 切 Claude Code 的模型、effort、Ultracode(#428)。
 const FEATURE_AGENT_CONTROLS_SWITCH_WORKING: &str = "agent_controls_switch_working";
 const FEATURE_AGENT_STOP: &str = "agent_stop";
+const FEATURE_ADE_STATUS: &str = "ade_status";
 const FEATURE_SCREEN_REQUESTS: &str = "screen_requests";
 const FEATURE_PANE_SCREEN_STATE: &str = "pane_screen_state";
 const FEATURE_PANE_SCREEN_AGENTS_STATUS: &str = "pane_screen_agents_status";
@@ -1159,6 +1160,10 @@ impl SharedHandlers {
                     detail: progress.detail.filter(|_| !device.read_only),
                 })
             }
+            ClientMessage::AdeStatus(request) => ServerMessage::AdeStatusResult(AdeStatusResult {
+                request_id: request.request_id,
+                ades: crate::ade_status::read(&self.herdr, &self.herdr_cli, &self.agent_sessions).await,
+            }),
             ClientMessage::AgentsList(request) => self.agents_list(request.request_id).await,
             ClientMessage::PaneSendKeys(request) => self.pane_send_keys(request).await,
             ClientMessage::PaneSendText(request) => self.pane_send_text(request).await,
@@ -3046,6 +3051,7 @@ impl SharedHandlers {
             FEATURE_AGENT_CONTROLS_SWITCH.to_owned(),
             FEATURE_AGENT_CONTROLS_ULTRACODE.to_owned(),
             FEATURE_AGENT_STOP.to_owned(),
+            FEATURE_ADE_STATUS.to_owned(),
             FEATURE_AGENT_CONTROLS_SWITCH_WORKING.to_owned(),
             // 沒有 hook 時主機判讀畫面並送畫面來源的 permission/question 請求(#346);主機一律判讀,看不懂回 unknown。
             FEATURE_SCREEN_REQUESTS.to_owned(),
@@ -3297,7 +3303,6 @@ pub(crate) fn agents_list_result(request_id: String, snapshot: &HerdrSnapshot, s
         layouts: Some(layouts),
         agents,
         agent_sources: None,
-        connectable_sources: None,
         herdr_state: None,
         herdr: None,
     }

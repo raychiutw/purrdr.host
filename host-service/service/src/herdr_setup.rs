@@ -269,6 +269,14 @@ pub async fn readiness_after(herdr: &HerdrClient, cli: &HerdrCli, failure: &Herd
     }
 }
 
+/// 已安裝、能執行的 herdr CLI 的版本。
+pub(crate) async fn installed_version(cli: &HerdrCli) -> Option<String> {
+    match locate_runnable(cli).await {
+        Located::Found(program) => cli.versions().read(&program).await,
+        Located::Missing | Located::Unknown(_) => None,
+    }
+}
+
 /// 找能執行的 herdr 的結果。
 #[derive(Debug)]
 enum Located {
@@ -479,7 +487,7 @@ pub fn interrupted_install(options: &HerdrSetupOptions) -> Option<InterruptedIns
     })
 }
 
-fn hide_window(command: &mut std::process::Command) {
+pub(crate) fn hide_window(command: &mut std::process::Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -1113,7 +1121,7 @@ fn kill_group(group: Option<u32>) {
     let _ = group;
 }
 
-async fn kill_tree(child: &mut tokio::process::Child) {
+pub(crate) async fn kill_tree(child: &mut tokio::process::Child) {
     if let Some(id) = child.id() {
         kill_group(Some(id));
         #[cfg(windows)]

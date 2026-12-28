@@ -13,7 +13,7 @@ use tokio::task::JoinSet;
 use crate::agent_observer::{self, AgentObserver, QueuedDelivery};
 use crate::agent_requests::Change;
 use crate::agent_source::{
-    ActFailure, ActResult, ActTarget, Action, AgentSource, Answer, Outcome, ReadRequest, Reading, RequestEnd, SENDS, SourceChange, SourceFailure,
+    ActFailure, ActResult, ActTarget, Action, AgentSource, Answer, Outcome, ReadRequest, Reading, RequestEnd, SENDS, Setup, SourceChange, SourceFailure,
     SourceSession, Unavailable,
 };
 use crate::agent_terminal::{AttachedTerminal, TerminalAccess, TerminalInput};
@@ -21,7 +21,7 @@ use crate::connection::sendable_status;
 use crate::herdr_source::HerdrSource;
 use crate::pane_terminal::is_valid_target;
 use crate::protocol::{
-    Agent, AgentCapability, AgentRequest, AgentRequestOutcome, AgentSourceState, AgentSourceStatus, AgentStatus, AgentsListResult, ConnectableSource,
+    Ade, AdeState, Agent, AgentCapability, AgentRequest, AgentRequestOutcome, AgentSourceState, AgentSourceStatus, AgentStatus, AgentsListResult,
     PermissionAnswer, QuestionActualAnswer, QuestionAnswer,
 };
 use crate::random_key::random_key;
@@ -99,6 +99,24 @@ fn unavailable_state(why: Unavailable) -> AgentSourceState {
         Unavailable::NotRunning => AgentSourceState::NotRunning,
         Unavailable::ReconnectRequired => AgentSourceState::ReconnectRequired,
         Unavailable::UnsupportedVersion => AgentSourceState::UnsupportedVersion,
+    }
+}
+
+fn ade_state(state: AgentSourceState) -> AdeState {
+    match state {
+        AgentSourceState::Available => AdeState::Available,
+        AgentSourceState::NotRunning => AdeState::NotRunning,
+        AgentSourceState::ReconnectRequired => AdeState::ReconnectRequired,
+        AgentSourceState::UnsupportedVersion => AdeState::UnsupportedVersion,
+        AgentSourceState::Unrecognized => AdeState::Unknown,
+    }
+}
+
+fn setup_state(setup: Setup) -> AdeState {
+    match setup {
+        Setup::NotPaired => AdeState::NotPaired,
+        Setup::NotInstalled => AdeState::NotInstalled,
+        Setup::Unknown => AdeState::Unknown,
     }
 }
 
@@ -368,6 +386,23 @@ impl ConnectionSessions {
         self.sessions.herdr()
     }
 
+    /// herdr 以外的每個來源,沒有設定的也列。
+    pub(crate) async fn ades(&self) -> Vec<Ade> {
+        let reading = self.sessions.others.iter().map(|watched| {
+            let (source, listed) = (&watched.source, watched.listing().state);
+            let state = listed.map_or_else(|| setup_state(source.setup()), ade_state);
+            async move {
+                Ade {
+                    id: source.id().to_owned(),
+                    name: source.name().to_owned(),
+                    state,
+                    version: source.version().await,
+                }
+            }
+        });
+        futures_util::future::join_all(reading).await
+    }
+
     pub(crate) fn has_other_sources(&self) -> bool {
         self.accepts_sources() && self.sessions.others.iter().any(|watched| watched.listing().state.is_some())
     }
@@ -378,20 +413,11 @@ impl ConnectionSessions {
         }
         let mut references = self.references.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut statuses = Vec::new();
-        let mut connectable = Vec::new();
         let mut current = HashMap::new();
         for (index, watched) in self.sessions.others.iter().enumerate() {
             let listing = watched.listing();
+            let Some(state) = listing.state else { continue };
             let (id, name) = (watched.source.id(), watched.source.name());
-            let Some(state) = listing.state else {
-                if watched.source.is_connectable() {
-                    connectable.push(ConnectableSource {
-                        id: id.to_owned(),
-                        name: name.to_owned(),
-                    });
-                }
-                continue;
-            };
             for session in &listing.sessions {
                 let Some(pane_id) = watched.pane_id(session) else { continue };
                 let reference = readable_conversation(session).and_then(|conversation| {
@@ -433,9 +459,6 @@ impl ConnectionSessions {
         *references = current;
         if !statuses.is_empty() {
             result.agent_sources = Some(statuses);
-        }
-        if !connectable.is_empty() {
-            result.connectable_sources = Some(connectable);
         }
     }
 }

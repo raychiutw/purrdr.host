@@ -24,8 +24,8 @@ use super::supervisor::{OrcaConnection, OrcaControl, OrcaState};
 use super::terminal_conversation::{TerminalConversation, TranscriptAccess, find_transcripts};
 use super::terminals::Terminals;
 use crate::agent_source::{
-    AWAITS_ANSWER, ActFailure, ActOnce, ActResult, ActTarget, Action, AgentSource, Outcome, ReadRequest, Reading, RequestEnd, SourceChange, SourceFailure,
-    SourceRequest, SourceSession, Unavailable,
+    AWAITS_ANSWER, ActFailure, ActOnce, ActResult, ActTarget, Action, AgentSource, Outcome, ReadRequest, Reading, RequestEnd, Setup, SourceChange,
+    SourceFailure, SourceRequest, SourceSession, Unavailable,
 };
 use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess};
 use crate::protocol::{AgentCapability, TranscriptStreamEnd};
@@ -186,7 +186,7 @@ impl OrcaSource {
 
     async fn follow(self, mut connection: watch::Receiver<OrcaConnection>) {
         loop {
-            let OrcaConnection { state, calls } = connection.borrow_and_update().clone();
+            let OrcaConnection { state, calls, .. } = connection.borrow_and_update().clone();
             match (state, calls) {
                 (OrcaState::Connected(features), Some(calls)) if features.chats => {
                     tokio::select! {
@@ -516,8 +516,12 @@ fn unavailable(failure: ConnectFailure) -> Unavailable {
 }
 
 impl AgentSource for OrcaSource {
-    fn is_connectable(&self) -> bool {
-        self.control.awaits_first_connection()
+    fn setup(&self) -> Setup {
+        self.control.setup()
+    }
+
+    fn version(&self) -> BoxFuture<'static, Option<String>> {
+        self.control.clone().version().boxed()
     }
 
     fn id(&self) -> &str {

@@ -17,7 +17,10 @@
 
 - `purrdr orca connect | status | disconnect`;沒有配對就不建立任何連線。監督者(`orca/supervisor.rs`)每 5 秒重讀 `<state-dir>/orca-pairing.json`,並把狀態寫到 `orca-status.json` 給 `status` 看(超過 20 秒沒更新就當作服務沒在執行)。
 - 配對連結是長期憑證(不會過期、可重複使用):只從 stdin 收,不進參數、log、稽核與錯誤訊息。只收手機範圍、位址是回送位址的連結;連上後另以 Orca 回報的 `deviceScope` 再查一次。
-- 裝了但還沒連接(#509):`OrcaInstallation` 只看固定位置的檔案在不在,每次清單都重新看;結果是 `agents.list.result` 的 `connectable_sources`,不是 `agent_sources` 的一種狀態(舊版 app 會把新的狀態顯示成不明),也不算可用的來源。找不到就不回報:AppImage 沒有註冊指令時看不出來。Windows 的位置讀自安裝檔設定,還沒在真的 Windows 確認。
+- 每個 ADE 的狀態與版本只由 `ade.status` 回報(`ade_status`,#509),沒有設定的來源不進 `agent_sources`。
+  - 還沒設定時,有沒有安裝看 `OrcaInstallation`:只看固定位置的檔案,每次查詢都重新看。Linux 找不到時是 `unknown`,因為 AppImage 放在哪裡都行。
+  - 版本先用連線上 `status.get` 的 `appVersion`,沒有連線才執行 Orca 的指令加 `--version`(1.4.324 在 macOS 試過,不會開啟 Orca)。Windows 裝在自訂資料夾時,沒連上就沒有版本。
+  - Windows 與 Linux 的位置讀自安裝檔設定,還沒在真的主機確認。
 - 加密只實作 E2EE v2 直連加 `aes-256-gcm`(1.4.319 與 2026-12-22 的 `main` 都有),格式以 `fixtures/orca-1.4.319/handshake.json` 守門。不退回舊的加密格式,Orca 不認得就是「版本不相容」。
 - 不要用 `appVersion` 判斷功能,看協定版本範圍(要涵蓋 3)與能力清單(`OrcaFeatures`)。
 - 配對失效與版本不相容每 5 分鐘才重試:Orca 會統計連續被拒的登入。

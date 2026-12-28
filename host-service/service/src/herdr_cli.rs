@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use crate::herdr_socket::Platform;
+use crate::installed_version::InstalledVersions;
 
 /// 查找位置上的 herdr 檔案。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -193,6 +194,7 @@ pub struct HerdrCli {
     /// 查找位置;None 依主機服務的環境。
     search: Option<HerdrSearch>,
     probes: Arc<Probes>,
+    versions: InstalledVersions,
     /// 子程序的家目錄;只有測試換掉。
     home: Option<PathBuf>,
     interrupted_install: Option<InterruptedInstall>,
@@ -207,6 +209,7 @@ impl HerdrCli {
             session: session.filter(|name| !name.is_empty()).map(str::to_owned),
             search: None,
             probes: Probes::new(PROBE_TIMEOUT),
+            versions: InstalledVersions::default(),
             home: None,
             interrupted_install: None,
         }
@@ -220,6 +223,7 @@ impl HerdrCli {
             session: None,
             search: Some(search),
             probes: Probes::new(PROBE_TIMEOUT),
+            versions: InstalledVersions::default(),
             home: None,
             interrupted_install: None,
         }
@@ -233,6 +237,7 @@ impl HerdrCli {
             session: None,
             search: None,
             probes: Probes::new(PROBE_TIMEOUT),
+            versions: InstalledVersions::default(),
             home: None,
             interrupted_install: None,
         }
@@ -256,6 +261,10 @@ impl HerdrCli {
     pub fn with_interrupted_install(mut self, interrupted_install: Option<InterruptedInstall>) -> Self {
         self.interrupted_install = interrupted_install;
         self
+    }
+
+    pub(crate) fn versions(&self) -> &InstalledVersions {
+        &self.versions
     }
 
     pub(crate) fn probes(&self) -> &Probes {

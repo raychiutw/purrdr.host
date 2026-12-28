@@ -10,6 +10,7 @@ use super::installation::OrcaInstallation;
 use super::link::{ConnectFailure, LinkTiming, OrcaFeatures, connect};
 use super::pairing::{Pairing, PairingStore};
 use super::published_status;
+use crate::agent_source::Setup;
 use crate::service_log::ServiceLog;
 
 #[derive(Debug, Clone)]
@@ -64,6 +65,7 @@ pub enum OrcaState {
 pub(super) struct OrcaConnection {
     pub state: OrcaState,
     pub calls: Option<OrcaCalls>,
+    pub version: Option<String>,
 }
 
 #[derive(Clone)]
@@ -77,16 +79,32 @@ impl OrcaControl {
         self.connection.borrow().state
     }
 
-    pub(super) fn awaits_first_connection(&self) -> bool {
-        self.state() == OrcaState::NotConfigured && self.installation.is_present()
+    pub(super) fn setup(&self) -> Setup {
+        match self.state() {
+            OrcaState::NotConfigured => self.installation.setup(),
+            _ => Setup::Unknown,
+        }
+    }
+
+    pub(super) async fn version(self) -> Option<String> {
+        let running = self.connection.borrow().version.clone();
+        match running {
+            Some(version) => Some(version),
+            None => self.installation.version().await,
+        }
     }
 
     pub(super) fn connection(&self) -> watch::Receiver<OrcaConnection> {
         self.connection.subscribe()
     }
 
-    fn set(&self, state: OrcaState, calls: Option<OrcaCalls>) {
-        self.connection.send_replace(OrcaConnection { state, calls });
+    fn set(&self, state: OrcaState, link: Option<(OrcaCalls, Option<String>)>) {
+        let (calls, version) = link.unzip();
+        self.connection.send_replace(OrcaConnection {
+            state,
+            calls,
+            version: version.flatten(),
+        });
     }
 }
 
@@ -99,7 +117,14 @@ pub fn spawn(state_directory: &Path, options: OrcaOptions, log: ServiceLog) -> (
         OrcaState::NotConfigured
     };
     let control = OrcaControl {
-        connection: Arc::new(watch::channel(OrcaConnection { state, calls: None }).0),
+        connection: Arc::new(
+            watch::channel(OrcaConnection {
+                state,
+                calls: None,
+                version: None,
+            })
+            .0,
+        ),
         installation: options.installation.clone(),
     };
     let supervisor = Supervisor {
@@ -152,7 +177,7 @@ impl Supervisor {
         loop {
             let failure = match connect(pairing, timing).await {
                 Ok(link) => {
-                    self.set(pairing, OrcaState::Connected(link.features), Some(link.calls.clone()));
+                    self.set(pairing, OrcaState::Connected(link.features), Some((link.calls.clone(), link.version.clone())));
                     self.log.record("orca connected");
                     logged = None;
                     let connected_at = Instant::now();
@@ -192,8 +217,8 @@ impl Supervisor {
         }
     }
 
-    fn set(&self, pairing: &Pairing, state: OrcaState, calls: Option<OrcaCalls>) {
-        self.control.set(state, calls);
+    fn set(&self, pairing: &Pairing, state: OrcaState, link: Option<(OrcaCalls, Option<String>)>) {
+        self.control.set(state, link);
         self.publish(pairing);
     }
 

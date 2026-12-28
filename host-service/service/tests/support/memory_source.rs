@@ -35,7 +35,6 @@ struct State {
     watchers: Vec<UnboundedSender<SourceChange>>,
     followers: Vec<(String, UnboundedSender<ConversationChange>)>,
     reads_hang: bool,
-    is_installed: bool,
     done: Vec<Action>,
     results: HashMap<String, Outcome>,
     outcome: Outcome,
@@ -166,7 +165,6 @@ impl MemorySource {
                 watchers: Vec::new(),
                 followers: Vec::new(),
                 reads_hang: false,
-                is_installed: false,
                 done: Vec::new(),
                 results: HashMap::new(),
                 outcome: Outcome::Confirmed,
@@ -181,11 +179,6 @@ impl MemorySource {
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap()
-    }
-
-    pub fn installed_but_not_connected(&self) {
-        self.state().is_installed = true;
-        self.not_configured();
     }
 
     pub fn not_configured(&self) {
@@ -291,11 +284,6 @@ fn received<T: Send + 'static>(receiver: UnboundedReceiver<T>) -> BoxStream<'sta
 }
 
 impl AgentSource for MemorySource {
-    fn is_connectable(&self) -> bool {
-        let state = self.state();
-        state.is_installed && state.presence == Presence::NotConfigured
-    }
-
     fn id(&self) -> &str {
         self.id
     }

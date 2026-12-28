@@ -239,6 +239,39 @@ async fn a_herdr_check_that_hangs_does_not_delay_other_replies() {
     assert_eq!(agents["herdr_state"], "not_running", "{agents}");
 }
 
+async fn herdr_in_ade_status(service: &TestHostService) -> Value {
+    let mut client = TestClient::connect(service).await;
+    client
+        .request(json!({"type": "hello", "request_id": "hello", "protocol_version": 1, "app_version": "0.63.0", "accepts_herdr_state": true}))
+        .await;
+    let reply = client.request(json!({"type": "ade.status", "request_id": "ade"})).await;
+    assert_eq!(reply["type"], "ade.status.result", "{reply}");
+    reply["ades"][0].clone()
+}
+
+#[tokio::test]
+async fn ade_status_follows_herdr_from_missing_to_installed_to_running() {
+    let host = Host::new();
+    let service = host.start().await;
+    // herdr 桌面版的程式不是 herdr CLI。
+    write_executable(&host.herdr_path().with_file_name("herdr-core"), "#!/bin/sh\necho 'herdr-core 2.0.0'\n");
+    assert_eq!(
+        herdr_in_ade_status(&service).await,
+        json!({"id": "herdr", "name": "herdr", "state": "not_installed"})
+    );
+
+    host.put_herdr_executable("#!/bin/sh\necho 'herdr 0.9.4'\n");
+    let installed = if cfg!(windows) { env!("CARGO_PKG_VERSION") } else { "0.9.4" };
+    assert_eq!(
+        herdr_in_ade_status(&service).await,
+        json!({"id": "herdr", "name": "herdr", "state": "not_running", "version": installed})
+    );
+
+    let _herdr = host.start_herdr().await;
+    let running = herdr_in_ade_status(&service).await;
+    assert_eq!((&running["state"], &running["version"]), (&json!("available"), &json!("0.9.5")));
+}
+
 #[cfg(unix)]
 mod setup {
     use super::*;
