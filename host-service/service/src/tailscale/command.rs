@@ -229,8 +229,8 @@ pub fn status_json(report: &StatusReport) -> Value {
 
 fn describe_set(outcome: &SetOutcome) -> String {
     format!(
-        "Tailscale is set up.\n  HTTPS address: {}\nNext: run `purrdr pair` to show the QR code with this address.",
-        outcome.https_address
+        "Tailscale is set up.\n  HTTPS address: {}\nNext: run `{}` to show the QR code with this address.",
+        outcome.https_address, outcome.pair_command
     )
 }
 

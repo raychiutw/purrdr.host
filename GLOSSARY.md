@@ -135,7 +135,7 @@ _Avoid_: 重連(那是建立新的中繼連線，不一定接得回)、斷點續
 _Avoid_: 主機身分(那是 SSH 的主機身分確認)、裝置權杖
 
 **HTTPS 位址**(HTTPS address):
-app 以 HTTPS 連線方式連到主機服務的網址(`https://` 加網域或 IP,可帶埠號),存在主機上，配對時放進 QR code。由使用者設定，不限定由誰提供:Tailscale Serve(`purrdr tailscale set`)是內建支援的一種，使用者自己的反向代理或對外 IP 也可以;不分內網、外網。安裝主機服務不會產生 HTTPS 位址(ADR-0035)。
+app 以 HTTPS 連線方式連到主機服務的網址(`https://` 加網域或 IP,可帶埠號),存在主機上，配對時放進 QR code。一台主機可以同時有多個,有順序,`purrdr pair` 沒指定時用第一個;每個各記由誰提供 TLS(主機服務自己、公共 CA、Tailscale),個別新增與移除,互不影響(ADR-0044)。由使用者設定，不限定由誰提供:Tailscale Serve(`purrdr tailscale set`)是內建支援的一種，使用者自己的反向代理或對外 IP 也可以;不分內網、外網。安裝主機服務不會產生 HTTPS 位址(ADR-0035)。
 _Avoid_: Tailscale 位址、Serve 位址、直連位址
 
 **HTTPS 埠**(HTTPS port):
@@ -143,7 +143,7 @@ _Avoid_: Tailscale 位址、Serve 位址、直連位址
 _Avoid_: Serve 埠、本機埠、Port(單獨說 port 指 SSH 的埠)
 
 **TLS 監聽**(TLS listener):
-主機服務自己做 TLS、對外(所有網路介面)監聽的埠，只在 `purrdr https set` 之後開啟，只提供 app 連線、配對與撤銷;本機路由不在上面。與 127.0.0.1 的本機監聽是兩回事(ADR-0036)。
+主機服務自己做 TLS、對外(所有網路介面)監聽的埠，只在 `purrdr https set` 之後開啟，只提供 app 連線、配對與撤銷;本機路由不在上面。只有一個埠、一把金鑰,服務所有以 `purrdr https set` 加的位址(ADR-0044)。與 127.0.0.1 的本機監聽是兩回事(ADR-0036)。
 _Avoid_: 對外埠、公開埠、HTTPS 埠(那是 Tailscale Serve 的)
 
 **TLS 指紋**(TLS fingerprint):

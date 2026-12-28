@@ -27,12 +27,19 @@ pub(crate) fn spawn(context: ServiceContext, options: HttpsOptions) -> (JoinHand
     (tokio::spawn(reconcile(context, options, sender)), receiver)
 }
 
-/// 想要的監聽;和目前的不同就重開(換埠、換位址、換金鑰都算)。
-#[derive(PartialEq, Eq)]
+/// 想要的監聽。
 struct Wanted {
     listen_port: u16,
+    /// 放進自簽憑證的名稱;app 只認公鑰,所以換了也不必重開。
     host: String,
     key_pem: String,
+}
+
+impl Wanted {
+    /// 換埠、換金鑰才重開;增減位址不中斷既有的連線(ADR-0044)。
+    fn is_served_by(&self, current: &Wanted) -> bool {
+        self.listen_port == current.listen_port && self.key_pem == current.key_pem
+    }
 }
 
 fn wanted(state_directory: &std::path::Path) -> Result<Option<(Wanted, KeyPair)>, String> {
@@ -68,7 +75,12 @@ async fn reconcile(context: ServiceContext, options: HttpsOptions, sender: watch
                 continue;
             }
         };
-        if active.as_ref().map(|(current, _)| current) == target.as_ref().map(|(wanted, _)| wanted) {
+        let unchanged = match (&active, &target) {
+            (Some((current, _)), Some((wanted, _))) => wanted.is_served_by(current),
+            (None, None) => true,
+            _ => false,
+        };
+        if unchanged {
             continue;
         }
         if let Some((_, listening)) = active.take() {

@@ -4,6 +4,8 @@
 
 ## 未發行
 
+- 一台主機可以同時有好幾個 HTTPS 位址,例如在家用區網、外出用 Tailscale。`purrdr https set` 新增一個位址時,其他位址照常使用;`purrdr https remove <位址>` 只移除那一個;`purrdr https status` 列出全部位址與各自由誰提供。`purrdr https off` 與 `purrdr tailscale off` 只移除自己設定的位址。原本的設定不必重做,已配對的裝置不受影響。
+- `purrdr pair` 沒指定位址時用第一個;要用其他的,加上 `--address <位址>`。
 - 更新主機服務時,原本開著的配對畫面不會再讓新裝置配對失敗。
 - 主機忙著處理其他連線時,進行中的配對不會因為排隊而逾時。
 - 在 Orca 裡,Codex 一邊工作一邊問的問題會出現在手機上,可以選選項或自己輸入,Codex 馬上收到答案。
