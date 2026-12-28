@@ -6,6 +6,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use purrdr_protocol::{ErrorMessage, PairResponse};
+use purrdr_relay_wire::direct;
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
@@ -13,13 +14,11 @@ use tokio::sync::oneshot;
 use tokio::time::timeout;
 use yawc::{Frame, HttpRequestBuilder, Options, WebSocket};
 
-use crate::connector::{DIAL_TIMEOUT, DIRECT_FRAME_LIMIT, DIRECT_MESSAGE_LIMIT, Wire, carry};
+use crate::connector::{DIAL_TIMEOUT, Wire, carry};
 use crate::error::Error;
 use crate::greeting::AfterGreeting;
 use crate::ssh_command::Attempt;
 
-/// `bridge` 找不到執行中的主機服務。
-const NOT_RUNNING: i32 = 3;
 const JOIN_TIMEOUT: Duration = Duration::from_secs(30);
 /// 輸入結束之後等程式自己結束的上限;超過就停掉它。
 const EXIT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -101,7 +100,7 @@ fn run(command: Command, attempt: Option<Attempt>) -> Result<Running, Error> {
 async fn reason(mut program: Program) -> Error {
     match (timeout(EXIT_TIMEOUT, program.child.wait()).await, &program.attempt) {
         (Ok(Ok(status)), Some(attempt)) => attempt.explain(status.code()),
-        (Ok(Ok(status)), None) if status.code() == Some(NOT_RUNNING) => Error::HostNotRunning,
+        (Ok(Ok(status)), None) if status.code() == Some(i32::from(direct::BRIDGE_NOT_RUNNING)) => Error::HostNotRunning,
         _ => Error::ConnectionFailed,
     }
 }
@@ -189,7 +188,7 @@ pub(crate) async fn open(bridge: impl Into<Launch>, device_token: &str) -> Resul
     let Running { mut program, input, output } = run(command, attempt)?;
     let url = "ws://127.0.0.1/v1/ws".parse().map_err(|_| Error::ConnectionFailed)?;
     let request = HttpRequestBuilder::new().header("Authorization", format!("Bearer {device_token}"));
-    let options = Options::default().with_limits(DIRECT_FRAME_LIMIT, DIRECT_MESSAGE_LIMIT);
+    let options = Options::default().with_limits(direct::FRAME_LIMIT, direct::MESSAGE_LIMIT);
     let greeting = WebSocket::handshake_with_request(url, tokio::io::join(AfterGreeting::new(output), input), options, request);
     let Ok(Ok(socket)) = timeout(patience, greeting).await else {
         return Err(reason(program).await);

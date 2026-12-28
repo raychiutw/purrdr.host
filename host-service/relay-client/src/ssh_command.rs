@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use purrdr_relay_wire::direct::BRIDGE_NOT_RUNNING;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
@@ -18,7 +19,6 @@ const PATIENCE: Duration = Duration::from_secs(30);
 /// `ssh` 自己失敗時的結束碼;其他的是遠端指令的。
 const SSH_FAILED: i32 = 255;
 const NOT_FOUND: i32 = 127;
-const NOT_RUNNING: i32 = 3;
 /// 舊的主機服務不認得這個子命令。
 const USAGE: i32 = 2;
 
@@ -187,7 +187,7 @@ impl Attempt {
         match code {
             Some(SSH_FAILED) | None => why_ssh_failed(&self.log()),
             Some(NOT_FOUND) => Error::HostNotInstalled,
-            Some(NOT_RUNNING) => Error::HostNotRunning,
+            Some(code) if code == i32::from(BRIDGE_NOT_RUNNING) => Error::HostNotRunning,
             Some(USAGE) => Error::HostTooOld,
             Some(_) => Error::ConnectionFailed,
         }

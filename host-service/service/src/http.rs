@@ -11,6 +11,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use purrdr_relay_wire::direct;
 use purrdr_relay_wire::pairing_code::{Commitment, Nonce};
 use serde::Deserialize;
 
@@ -620,15 +621,11 @@ pub(crate) fn cleaned_device_name(name: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-/// 單一 frame 與整則訊息的上限，沿用 axum 內建 WebSocket 的預設值(16 MiB／64 MiB)。
-const MAX_FRAME_BYTES: usize = 16 << 20;
-const MAX_MESSAGE_BYTES: usize = 64 << 20;
-
 /// app 有提 permessage-deflate 才壓縮，沒提的照常連線。
 fn websocket_options() -> yawc::Options {
     yawc::Options::default()
         .with_balanced_compression()
-        .with_limits(MAX_FRAME_BYTES, MAX_MESSAGE_BYTES)
+        .with_limits(direct::FRAME_LIMIT, direct::MESSAGE_LIMIT)
 }
 
 /// 本機監聽的 WebSocket:標頭帶對橋接權杖算 SSH,否則是 HTTPS。
