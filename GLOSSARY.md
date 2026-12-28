@@ -135,7 +135,7 @@ _Avoid_: 重連(那是建立新的中繼連線，不一定接得回)、斷點續
 _Avoid_: 主機身分(那是 SSH 的主機身分確認)、裝置權杖
 
 **HTTPS 位址**(HTTPS address):
-app 以 HTTPS 連線方式連到主機服務的網址(`https://` 加網域或 IP,可帶埠號),存在主機上，配對時放進 QR code。一台主機可以同時有多個,有順序,`purrdr pair` 沒指定時用第一個;每個各記由誰提供 TLS(主機服務自己、公共 CA、Tailscale),個別新增與移除,互不影響(ADR-0044)。由使用者設定，不限定由誰提供:Tailscale Serve(`purrdr tailscale set`)是內建支援的一種，使用者自己的反向代理或對外 IP 也可以;不分內網、外網。安裝主機服務不會產生 HTTPS 位址(ADR-0035)。
+app 以 HTTPS 連線方式連到主機服務的網址(`https://` 加網域或 IP,可帶埠號),存在主機上，配對時放進 QR code 或連結。一台主機可以同時有多個,有順序,手機配對時選其中一個,給電腦的連結帶全部;每個各記由誰提供 TLS(主機服務自己、公共 CA、Tailscale),個別新增與移除,互不影響(ADR-0044)。由使用者設定，不限定由誰提供:Tailscale Serve(`purrdr tailscale set`)是內建支援的一種，使用者自己的反向代理或對外 IP 也可以;不分內網、外網。安裝主機服務不會產生 HTTPS 位址(ADR-0035)。
 _Avoid_: Tailscale 位址、Serve 位址、直連位址
 
 **HTTPS 埠**(HTTPS port):

@@ -66,6 +66,15 @@ pub(crate) struct Screen {
 
 impl Screen {
     pub(crate) fn start(command: &str, state_directory: &Path) -> Screen {
+        Screen::start_with(command, state_directory, false)
+    }
+
+    /// 輸入與輸出都是終端機。
+    pub(crate) fn start_in_terminal(command: &str, state_directory: &Path) -> Screen {
+        Screen::start_with(command, state_directory, true)
+    }
+
+    fn start_with(command: &str, state_directory: &Path, in_terminal: bool) -> Screen {
         let (typed, lines) = channel();
         let output = SharedOutput::default();
         let mut arguments: Vec<String> = command.split_whitespace().map(str::to_owned).collect();
@@ -77,7 +86,15 @@ impl Screen {
                 current: Vec::new(),
                 position: 0,
             });
-            management::run_screen(&arguments, Platform::current(), &SocketEnvironment::default(), Box::new(input), &mut sink, POLL)
+            management::run_screen(
+                &arguments,
+                Platform::current(),
+                &SocketEnvironment::default(),
+                in_terminal,
+                Box::new(input),
+                &mut sink,
+                POLL,
+            )
         });
         Screen {
             typed: Some(typed),
@@ -113,10 +130,20 @@ impl Screen {
         self.typed.as_ref().unwrap().send(format!("{line}\n")).unwrap();
     }
 
-    /// 按 Enter 關閉畫面,回結果與完整輸出。
-    pub(crate) fn close(mut self) -> (Result<(), String>, String) {
-        self.type_line("");
+    /// 輸入結束(EOF)。
+    pub(crate) fn end_input(&mut self) {
         self.typed.take();
+    }
+
+    /// 按 Enter 關閉畫面,回結果與完整輸出;已經自己結束的畫面不算錯。
+    pub(crate) fn close(mut self) -> (Result<(), String>, String) {
+        let _ = self.typed.as_ref().unwrap().send("\n".to_owned());
+        self.end_input();
+        self.finish()
+    }
+
+    /// 等畫面結束,回結果與完整輸出。
+    pub(crate) fn finish(self) -> (Result<(), String>, String) {
         let result = self.finished.join().unwrap();
         let text = String::from_utf8_lossy(&self.output.0.lock().unwrap()).into_owned();
         (result, text)
@@ -363,7 +390,7 @@ fn the_screen_ends_when_input_ends() {
     assert!(screen.finished.join().unwrap().is_ok());
 }
 
-fn setup_code(key_hex: &str, url: &str) -> String {
+pub(crate) fn setup_code(key_hex: &str, url: &str) -> String {
     let mut signed = unhex(key_hex);
     signed.extend_from_slice(url.as_bytes());
     let checksum = Sha256::digest(&signed);

@@ -119,6 +119,7 @@ mod orca_terminal_actions;
 mod orca_terminal_conversations;
 mod orca_terminals;
 mod paged_tool_output;
+mod pair_screen;
 mod pair_terminal_approval;
 mod paired_device_details;
 mod paired_devices;

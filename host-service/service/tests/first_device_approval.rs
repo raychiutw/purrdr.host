@@ -206,15 +206,11 @@ async fn pair_without_a_terminal_refuses_to_print_a_code_nobody_can_approve() {
 
     assert!(error.contains("purrdr pair --wait"), "{error}");
     assert!(!service.state_path.join("devices.json").exists(), "沒有發配對碼");
-    assert!(management::needs_terminal_approval(&arguments, Platform::current(), &environment));
     service.store().issue_device("已配對的手機", false, SystemTime::now()).unwrap();
     assert!(run().unwrap().contains("Pairing code:"));
-    assert!(!management::needs_terminal_approval(&arguments, Platform::current(), &environment));
-    assert!(!management::needs_terminal_approval(
-        &commands("devices", &service),
-        Platform::current(),
-        &environment
-    ));
+    assert!(!management::is_screen_command(&arguments, false));
+    assert!(management::is_screen_command(&arguments, true));
+    assert!(!management::is_screen_command(&commands("devices", &service), true));
 }
 
 #[tokio::test]
