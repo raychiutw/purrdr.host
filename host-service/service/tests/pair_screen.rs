@@ -49,12 +49,9 @@ fn run(command: &str, state: &Path) -> Result<String, String> {
     management::run(&arguments, Platform::current(), &SocketEnvironment::default(), SystemTime::now())
 }
 
+/// QR code 最後一列的寬度,沒有 QR code 是 0;第一列前面可能接著選單的提示(測試的輸入沒有回顯)。
 fn qr_columns(text: &str) -> usize {
-    text.lines()
-        .filter(|line| line.contains(['█', '▀', '▄']))
-        .map(|line| line.chars().count())
-        .max()
-        .unwrap_or(0)
+    text.lines().rfind(|line| line.contains(['█', '▀', '▄'])).map_or(0, |line| line.chars().count())
 }
 
 /// 自成一行、前面沒有任何東西的連結。
