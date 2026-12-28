@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 mod accepted_requests;
+mod ade_status;
 mod agent_activation;
 pub mod agent_activity;
 mod agent_answers;
@@ -179,6 +180,7 @@ pub mod update;
 pub mod update_push;
 pub mod uploads;
 pub mod usage_push;
+mod version_command;
 pub mod work_signal;
 pub mod workflow_run;
 mod you_should_know;
@@ -331,7 +333,10 @@ impl HostServiceConfig {
             approval_push: device_approval::ApprovalPush::default(),
             codex_live: codex_live::CodexLiveOptions::default(),
             relay: relay::RelayRuntime::default(),
-            orca: orca::OrcaOptions::default(),
+            orca: orca::OrcaOptions {
+                installation: orca::OrcaInstallation::on_this_host(),
+                ..orca::OrcaOptions::default()
+            },
             agent_sources: Vec::new(),
             agent_setup: None,
             herdr_setup: herdr_setup::HerdrSetupOptions::default(),

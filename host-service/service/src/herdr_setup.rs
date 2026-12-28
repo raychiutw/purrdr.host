@@ -20,6 +20,7 @@ use crate::herdr_cli::{FileIdentity, HerdrCli, InterruptedInstall};
 use crate::herdr_client::{HerdrClient, HerdrFailure};
 use crate::herdr_socket::Platform;
 use crate::protocol::{HerdrReadiness, HerdrSetupFailure, HerdrSetupPhase};
+use crate::version_command::{self, Outcome};
 
 const UNIX_INSTALLER_URL: &str = "https://herdr.dev/install.sh";
 const WINDOWS_INSTALLER_URL: &str = "https://herdr.dev/install.ps1";
@@ -269,6 +270,14 @@ pub async fn readiness_after(herdr: &HerdrClient, cli: &HerdrCli, failure: &Herd
     }
 }
 
+/// 已安裝、能執行的 herdr CLI 的版本。
+pub(crate) async fn installed_version(cli: &HerdrCli) -> Option<String> {
+    match locate_runnable(cli).await {
+        Located::Found(program) => cli.probes().version(&program),
+        Located::Missing | Located::Unknown(_) => None,
+    }
+}
+
 /// 找能執行的 herdr 的結果。
 #[derive(Debug)]
 enum Located {
@@ -314,48 +323,30 @@ async fn probe(cli: &HerdrCli, program: &Path) -> Probe {
     if identity.is_some_and(|identity| probes.ran(program, identity)) {
         return Probe::Runs;
     }
-    let result = run_version(program, cli.home(), probes.timeout).await;
+    let (result, version) = run_version(program, cli.home(), probes.timeout).await;
     if result == Probe::Runs
         && let Some(identity) = identity
     {
-        probes.record(program, identity);
+        probes.record(program, identity, version);
     }
     result
 }
 
-async fn run_version(program: &Path, home: Option<&Path>, timeout: Duration) -> Probe {
-    // 剛寫完的檔案可能還被別的行程開著(ETXTBSY),稍等再試。
-    for _ in 0..5 {
-        let mut command = std::process::Command::new(program);
-        command.arg("--version").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        hide_window(&mut command);
-        isolate(&mut command, home);
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            command.process_group(0);
+async fn run_version(program: &Path, home: Option<&Path>, timeout: Duration) -> (Probe, Option<String>) {
+    let mut version = None;
+    let result = match version_command::run(program, timeout, |command| isolate(command, home)).await {
+        Outcome::Exited(status, output) if status.success() => {
+            version = version_command::version_in(&output);
+            Probe::Runs
         }
-        let mut child = match tokio::process::Command::from(command).kill_on_drop(true).spawn() {
-            Ok(child) => child,
-            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                tokio::time::sleep(POLL_INTERVAL).await;
-                continue;
-            }
-            Err(error) => return blame_quarantine(spawn_failure(&error), quarantined(program)),
-        };
-        let result = match tokio::time::timeout(timeout, child.wait()).await {
-            Ok(Ok(status)) if status.success() => Probe::Runs,
-            Ok(Ok(status)) if status.code().is_some() => Probe::Broken(Unusable::StartFailed),
-            // 沒有結束碼是被信號結束(例如記憶體不足),不代表檔案壞了。
-            Ok(_) => Probe::Undetermined(Unusable::Other),
-            Err(_) => {
-                kill_tree(&mut child).await;
-                Probe::Undetermined(Unusable::TimedOut)
-            }
-        };
-        return blame_quarantine(result, quarantined(program));
-    }
-    Probe::Undetermined(Unusable::StartFailed)
+        Outcome::Exited(status, _) if status.code().is_some() => Probe::Broken(Unusable::StartFailed),
+        // 沒有結束碼是被信號結束(例如記憶體不足),不代表檔案壞了。
+        Outcome::Exited(..) | Outcome::Lost => Probe::Undetermined(Unusable::Other),
+        Outcome::TimedOut => Probe::Undetermined(Unusable::TimedOut),
+        Outcome::NotStarted(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => return (Probe::Undetermined(Unusable::StartFailed), None),
+        Outcome::NotStarted(error) => spawn_failure(&error),
+    };
+    (blame_quarantine(result, quarantined(program)), version)
 }
 
 /// 開不起來的原因:只有「不是可執行的格式」確定是檔案壞了;資源不足等都是判斷不了。
@@ -479,7 +470,7 @@ pub fn interrupted_install(options: &HerdrSetupOptions) -> Option<InterruptedIns
     })
 }
 
-fn hide_window(command: &mut std::process::Command) {
+pub(crate) fn hide_window(command: &mut std::process::Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -768,7 +759,7 @@ impl Shared {
         let result = async {
             let output = self.run_installer(lock, Platform::Unix, directory, script, Some(&staging)).await?;
             let staged = staging.join("herdr");
-            if run_version(&staged, self.cli.home(), self.cli.probes().timeout).await != Probe::Runs {
+            if run_version(&staged, self.cli.home(), self.cli.probes().timeout).await.0 != Probe::Runs {
                 return Err(failure(
                     HerdrSetupFailure::Other,
                     format!("the installer did not produce a herdr that runs\n{output}"),
@@ -1113,7 +1104,7 @@ fn kill_group(group: Option<u32>) {
     let _ = group;
 }
 
-async fn kill_tree(child: &mut tokio::process::Child) {
+pub(crate) async fn kill_tree(child: &mut tokio::process::Child) {
     if let Some(id) = child.id() {
         kill_group(Some(id));
         #[cfg(windows)]

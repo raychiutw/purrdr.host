@@ -26,6 +26,10 @@ _Avoid_: 回退(起不來時自動換回舊版才叫「退回舊版」)
 每台主機都要裝的 Purrdr 常駐程式(HTTPS 直接連,SSH 經主機橋接);只聽本機，直接連 herdr 的本機 socket,只提供已啟用的 Agent 來源裡的操作，不能執行任意指令。app 畫面稱「主機服務」(英文 Host Service),在主機首頁的「主機服務」區顯示版本、更新與已配對裝置。
 _Avoid_: Purrdr 連線助理(舊畫面名稱)、Daemon、Agent、Server、主機外掛(主機外掛是推播用的另一個元件)
 
+**ADE**(Agent Development Environment):
+使用者在主機上執行 Agent 的工具,目前是 herdr 與 Orca。`ade.status` 回報每個 ADE 有沒有安裝、是否已配對與版本。herdr 指 herdr CLI;herdr 桌面版(herdr-core)不算。
+_Avoid_: 對話來源(Agent source,指已經接上、會提供對話的那一邊)、IDE
+
 **herdr 狀態**(herdr readiness):
 主機服務對「這台主機的 herdr 能不能用」的判斷:可用、未安裝、沒啟動、無法確定。查不出來就是無法確定,不猜。只給握手時表明看得懂的 app(ADR-0040)。
 _Avoid_: 主機狀態、herdr 連線狀態

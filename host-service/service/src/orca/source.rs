@@ -28,7 +28,7 @@ use crate::agent_source::{
     SourceRequest, SourceSession, Unavailable,
 };
 use crate::agent_terminal::{AgentTerminals, AttachedTerminal, TerminalAccess};
-use crate::protocol::{AgentCapability, TranscriptStreamEnd};
+use crate::protocol::{AdeState, AgentCapability, TranscriptStreamEnd};
 use crate::source_updates::until_gone;
 use crate::terminal_agent::{self, Performed, TerminalAction};
 use crate::transcript::TranscriptFailure;
@@ -47,6 +47,7 @@ const BUSY: &str = "another action is still running in this terminal";
 
 #[derive(Clone)]
 pub struct OrcaSource {
+    control: OrcaControl,
     state: Arc<Mutex<State>>,
     acts: ActOnce,
     terminals: Terminals,
@@ -168,6 +169,7 @@ impl std::fmt::Debug for OrcaSource {
 impl OrcaSource {
     pub fn start(control: &OrcaControl) -> (Arc<OrcaSource>, tokio::task::JoinHandle<()>) {
         let source = OrcaSource {
+            control: control.clone(),
             state: Arc::default(),
             acts: ActOnce::default(),
             terminals: Terminals::default(),
@@ -184,7 +186,7 @@ impl OrcaSource {
 
     async fn follow(self, mut connection: watch::Receiver<OrcaConnection>) {
         loop {
-            let OrcaConnection { state, calls } = connection.borrow_and_update().clone();
+            let OrcaConnection { state, calls, .. } = connection.borrow_and_update().clone();
             match (state, calls) {
                 (OrcaState::Connected(features), Some(calls)) if features.chats => {
                     tokio::select! {
@@ -514,6 +516,14 @@ fn unavailable(failure: ConnectFailure) -> Unavailable {
 }
 
 impl AgentSource for OrcaSource {
+    fn unlisted_state(&self) -> AdeState {
+        self.control.unlisted_state()
+    }
+
+    fn version(&self) -> BoxFuture<'static, Option<String>> {
+        self.control.clone().version().boxed()
+    }
+
     fn id(&self) -> &str {
         ID
     }

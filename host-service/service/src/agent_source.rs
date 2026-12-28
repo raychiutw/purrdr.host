@@ -10,7 +10,7 @@ use futures_util::future::{BoxFuture, Shared};
 use futures_util::stream::BoxStream;
 
 use crate::agent_terminal::AgentTerminals;
-use crate::protocol::{AgentCapability, AgentSession, AgentStatus, ConversationPage, PermissionOptionSemantic, TranscriptStreamEnd};
+use crate::protocol::{AdeState, AgentCapability, AgentSession, AgentStatus, ConversationPage, PermissionOptionSemantic, TranscriptStreamEnd};
 use crate::transcript::TranscriptFailure;
 
 pub(crate) const AWAITS_ANSWER: &str = "the agent is waiting for an answer";
@@ -28,6 +28,16 @@ pub trait AgentSource: Send + Sync + std::fmt::Debug {
 
     fn terminals(&self) -> Option<&dyn AgentTerminals> {
         None
+    }
+
+    /// 來源沒有回報狀態(沒有設定,或還在連線)時,這台主機看得出什麼。
+    fn unlisted_state(&self) -> AdeState {
+        AdeState::Unknown
+    }
+
+    /// 已連上時是正在執行的版本,否則是已安裝的版本。
+    fn version(&self) -> BoxFuture<'static, Option<String>> {
+        std::future::ready(None).boxed()
     }
 }
 

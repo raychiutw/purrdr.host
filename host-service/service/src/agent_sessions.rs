@@ -21,8 +21,8 @@ use crate::connection::sendable_status;
 use crate::herdr_source::HerdrSource;
 use crate::pane_terminal::is_valid_target;
 use crate::protocol::{
-    Agent, AgentCapability, AgentRequest, AgentRequestOutcome, AgentSourceState, AgentSourceStatus, AgentStatus, AgentsListResult, PermissionAnswer,
-    QuestionActualAnswer, QuestionAnswer,
+    Ade, AdeState, Agent, AgentCapability, AgentRequest, AgentRequestOutcome, AgentSourceState, AgentSourceStatus, AgentStatus, AgentsListResult,
+    PermissionAnswer, QuestionActualAnswer, QuestionAnswer,
 };
 use crate::random_key::random_key;
 use crate::source_attention::{SourceAttention, SourcePushes};
@@ -99,6 +99,16 @@ fn unavailable_state(why: Unavailable) -> AgentSourceState {
         Unavailable::NotRunning => AgentSourceState::NotRunning,
         Unavailable::ReconnectRequired => AgentSourceState::ReconnectRequired,
         Unavailable::UnsupportedVersion => AgentSourceState::UnsupportedVersion,
+    }
+}
+
+fn ade_state(state: AgentSourceState) -> AdeState {
+    match state {
+        AgentSourceState::Available => AdeState::Available,
+        AgentSourceState::NotRunning => AdeState::NotRunning,
+        AgentSourceState::ReconnectRequired => AdeState::ReconnectRequired,
+        AgentSourceState::UnsupportedVersion => AdeState::UnsupportedVersion,
+        AgentSourceState::Unrecognized => AdeState::Unknown,
     }
 }
 
@@ -366,6 +376,23 @@ impl ConnectionSessions {
 
     pub(crate) fn herdr(&self) -> &HerdrSource {
         self.sessions.herdr()
+    }
+
+    /// herdr 以外的每個來源,沒有設定的也列。
+    pub(crate) async fn ades(&self) -> Vec<Ade> {
+        let reading = self.sessions.others.iter().map(|watched| {
+            let (source, listed) = (&watched.source, watched.listing().state);
+            let state = listed.map_or_else(|| source.unlisted_state(), ade_state);
+            async move {
+                Ade {
+                    id: source.id().to_owned(),
+                    name: source.name().to_owned(),
+                    state,
+                    version: source.version().await,
+                }
+            }
+        });
+        futures_util::future::join_all(reading).await
     }
 
     pub(crate) fn has_other_sources(&self) -> bool {

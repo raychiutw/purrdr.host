@@ -153,7 +153,7 @@ impl FileIdentity {
 #[derive(Debug)]
 pub(crate) struct Probes {
     pub(crate) timeout: Duration,
-    ran: Mutex<HashMap<PathBuf, FileIdentity>>,
+    ran: Mutex<HashMap<PathBuf, (FileIdentity, Option<String>)>>,
 }
 
 impl Probes {
@@ -165,11 +165,16 @@ impl Probes {
     }
 
     pub(crate) fn ran(&self, program: &Path, identity: FileIdentity) -> bool {
-        self.ran.lock().unwrap().get(program) == Some(&identity)
+        self.ran.lock().unwrap().get(program).is_some_and(|(known, _)| *known == identity)
     }
 
-    pub(crate) fn record(&self, program: &Path, identity: FileIdentity) {
-        self.ran.lock().unwrap().insert(program.to_owned(), identity);
+    pub(crate) fn record(&self, program: &Path, identity: FileIdentity, version: Option<String>) {
+        self.ran.lock().unwrap().insert(program.to_owned(), (identity, version));
+    }
+
+    /// 上次成功執行時印出的版本。
+    pub(crate) fn version(&self, program: &Path) -> Option<String> {
+        self.ran.lock().unwrap().get(program)?.1.clone()
     }
 }
 

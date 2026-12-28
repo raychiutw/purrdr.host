@@ -232,7 +232,8 @@ impl<'a> MessageTraits<'a> {
             | M::QueueRemove(_)
             | M::QueueReorder(_)
             | M::HerdrSetup(_)
-            | M::HerdrSetupStatus(_) => (Required, Handled, Every, Concurrent(Light, PaneTurn::None, Runs)),
+            | M::HerdrSetupStatus(_)
+            | M::AdeStatus(_) => (Required, Handled, Every, Concurrent(Light, PaneTurn::None, Runs)),
         };
         MessageTraits {
             is_write: message.is_write(),
@@ -398,7 +399,8 @@ impl<'a> PaneScope<'a> {
             | M::HostServiceSetAutoUpdate(_)
             | M::HostServiceSetChannel(_)
             | M::HerdrSetup(_)
-            | M::HerdrSetupStatus(_) => PaneScope::None,
+            | M::HerdrSetupStatus(_)
+            | M::AdeStatus(_) => PaneScope::None,
         }
     }
 }

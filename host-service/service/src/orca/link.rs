@@ -84,6 +84,8 @@ pub(crate) struct OrcaLink {
     wire: Wire,
     token: String,
     pub features: OrcaFeatures,
+    /// 只拿來顯示,不用來判斷功能。
+    pub version: Option<String>,
     pub calls: OrcaCalls,
     outgoing: mpsc::UnboundedReceiver<Outgoing>,
 }
@@ -148,6 +150,7 @@ async fn establish(pairing: &Pairing) -> Result<OrcaLink, ConnectFailure> {
         wire,
         token: token.to_owned(),
         features,
+        version: status["appVersion"].as_str().map(str::to_owned),
         calls,
         outgoing,
     })
