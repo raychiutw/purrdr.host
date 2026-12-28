@@ -112,7 +112,8 @@ impl WebSocketConnector {
     pub(crate) fn new(installation: Option<HostInstallation>) -> Self {
         WebSocketConnector {
             installation,
-            ..WebSocketConnector::default()
+            #[cfg(test)]
+            plaintext: false,
         }
     }
 

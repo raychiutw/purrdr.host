@@ -113,6 +113,18 @@ async fn opened(requests: &mut Requests) -> AgentRequest {
     }
 }
 
+/// 沒有接回時重新收到全部;新的請求可能在那之前,也可能在那之後。
+async fn waiting_after_starting_over(requests: &mut Requests) -> AgentRequest {
+    loop {
+        match next_change(requests).await {
+            RequestChange::All(waiting) if waiting.is_empty() => {}
+            RequestChange::All(mut waiting) => return waiting.remove(0),
+            RequestChange::Opened(request) => return request,
+            other => panic!("應該有新的請求:{other:?}"),
+        }
+    }
+}
+
 async fn closed(requests: &mut Requests, id: &RequestId) -> CloseReason {
     match next_change(requests).await {
         RequestChange::Closed { id: closed, reason } if closed == *id => reason,
@@ -242,7 +254,10 @@ async fn requests_catch_up_after_a_drop_and_start_over_when_the_host_restarted(w
 
     hooks.host.drop_client().await;
     let _hook = hooks.approval("ls").await;
-    let missed = opened(&mut requests).await;
+    let missed = match way {
+        Way::Relay => opened(&mut requests).await,
+        Way::ThisComputer => waiting_after_starting_over(&mut requests).await,
+    };
     let mut later = connection.requests();
     assert_eq!(next_change(&mut later).await, RequestChange::All(vec![missed]), "已經等著的也看得到");
 

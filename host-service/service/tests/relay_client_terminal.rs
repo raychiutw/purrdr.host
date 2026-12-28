@@ -307,6 +307,11 @@ async fn a_terminal_survives_a_drop_but_not_a_host_that_restarted(way: Way) {
     read_recording(&mut terminal).await;
 
     panes.host.drop_client().await;
+    if way == Way::ThisComputer {
+        assert_eq!(end(&mut terminal).await, TerminalEnd::Interrupted, "沒有接回");
+        terminal = open(&connection, ECHO).await;
+        read_recording(&mut terminal).await;
+    }
     terminal.input(b"during the drop").unwrap();
     panes.wait_for("stdin ", 1).await;
     assert_eq!(panes.typed(), [typed("during the drop")]);
