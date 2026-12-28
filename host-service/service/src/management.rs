@@ -303,13 +303,13 @@ fn pair(
     if !address.is_empty() && (host.is_empty() || host.contains(['/', ' ', '?', '#'])) {
         return Err(format!("address must look like https://<host>.<tailnet>.ts.net, got {address}"));
     }
-    let address_binding = if address.is_empty() {
+    let unpublished_address = if address.is_empty() {
         None
     } else {
-        let binding = crate::https::address_binding(state_directory, &address)?;
-        Some(binding.ok_or_else(|| {
+        let binding = crate::https::address_binding(state_directory, &address)?.ok_or_else(|| {
             format!("the app cannot pair with {address}; use an ASCII host name or IP address (xn-- for international names) and a port from 1 to 65535")
-        })?)
+        })?;
+        (!crate::https::published_bindings(state_directory).contains(&binding)).then_some(binding)
     };
     if terminal_session.is_none() && !has_approver(state_directory)? {
         return Err(NEEDS_TERMINAL_APPROVAL.to_owned());
@@ -326,7 +326,7 @@ fn pair(
                 read_only,
                 terminal_session: terminal_session.map(str::to_owned),
                 pairing_app_key_sha256: pairing_app_key_sha256.clone(),
-                address_binding,
+                unpublished_address,
             },
             now,
         )
