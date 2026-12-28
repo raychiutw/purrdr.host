@@ -147,7 +147,7 @@ async fn mutate(calls: &OrcaCalls, method: &'static str, session_id: &str, field
             None => Ok(None),
         },
         Err(CallFailure::NotSent) => Err(ActFailure::Unavailable),
-        Err(CallFailure::Refused(code)) if TURNED_AWAY.contains(&code.as_str()) => refused(&code),
+        Err(CallFailure::Refused(code)) if turned_away(&code) => refused(&code),
         Err(CallFailure::Refused(_) | CallFailure::Disconnected | CallFailure::NoAnswer) => Ok(None),
     }
 }
@@ -160,7 +160,11 @@ fn refusal(refusal: &Value) -> Option<ActFailure> {
     Some(ActFailure::Refused(refusal["message"].as_str().unwrap_or(code).to_owned()))
 }
 
-fn refused<T>(reason: &str) -> Result<T, ActFailure> {
+pub(super) fn turned_away(code: &str) -> bool {
+    TURNED_AWAY.contains(&code)
+}
+
+pub(super) fn refused<T>(reason: &str) -> Result<T, ActFailure> {
     Err(ActFailure::Refused(reason.to_owned()))
 }
 

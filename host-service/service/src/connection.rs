@@ -3279,6 +3279,7 @@ pub(crate) fn agents_list_result(request_id: String, snapshot: &HerdrSnapshot, s
                 title: agent.terminal_title_stripped.clone(),
                 title_is_default: Some(title.title_is_default),
                 session_title: title.session_title,
+                group_name: None,
                 cwd: agent.cwd.clone(),
                 session: agent.complete_session(),
                 source: None,

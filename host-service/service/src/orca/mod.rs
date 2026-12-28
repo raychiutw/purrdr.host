@@ -4,6 +4,7 @@ mod calls;
 mod chats;
 pub mod command;
 mod conversation;
+mod groups;
 pub mod link;
 mod messages;
 mod native_messages;

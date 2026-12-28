@@ -56,6 +56,7 @@ pub struct OrcaFeatures {
     pub stops: bool,
     pub answers: bool,
     pub terminal_screen: bool,
+    pub groups: bool,
 }
 
 impl OrcaFeatures {
@@ -67,6 +68,7 @@ impl OrcaFeatures {
             stops: has(CONVERSATION_STOP),
             answers: has(CURRENT_REQUESTS) && has(QUESTION_ANSWERS),
             terminal_screen: has("terminal.binary-stream.v1"),
+            groups: has("bots.groups.v1"),
         }
     }
 }
@@ -235,7 +237,8 @@ impl Waitings {
             Ok(message["result"].take())
         } else {
             let error = &message["error"];
-            let code = error["data"]["refusal"]["code"].as_str().or(error["code"].as_str());
+            let code = ["refusal", "botFailure"].iter().find_map(|kind| error["data"][kind]["code"].as_str());
+            let code = code.or(error["code"].as_str());
             Err(CallFailure::Refused(code.unwrap_or_default().to_owned()))
         };
         if let Ok(reply) = &reply

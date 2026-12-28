@@ -39,6 +39,18 @@
   - Codex 的核准沒有 `toolName`,只有固定標題(`Run a command?`、`Apply file changes?`)對應成 `Bash`、`apply_patch`,其他標題原樣顯示。
   - 這個 Orca 不收我們的回答時(`invalid_argument` 或沒有這個方法),這條連線不再宣告 `answer`。
   - 指紋用的方法名是 `agentSession.respondTo:approval` 與 `agentSession.respondTo:question`,不是 RPC 名。
+- 在 bot 群組發言(`orca/groups.rs`,#499;以下都對真的 Orca 1.4.324 試過,除非另外註明):
+  - 群組成員的對話(`bot-group-` 開頭)不能直接送訊息。主機用成員的 session 在 `bots.groups.list` 找出群組與討論串,經 `bots.groups.send` 發言;能力是 `post_to_group`,不是 `send`,舊版 app 不認得就不會提供輸入。
+  - 只呼叫 `bots.list`(成員的名字只有這裡有)、`bots.groups.list`、`bots.groups.send`,不碰會建立、修改、刪除 bot 或群組的方法。
+  - 沒有指名時,Orca 照群組的回覆設定決定誰回答,可能不是使用者正在看的 bot。主機在開頭加一行 `@名字`,由這個成員回答;使用者自己打了成員的名字或 `@everyone` 就照打的送。指名的判斷仿照 Orca 的 `bot-group-mentions.ts`(讀原始碼)。
+  - `messageId` 是由請求鍵算出的 UUID:同樣的識別碼加同樣的文字不會貼兩次,文字不同是 `groupMessageIdReused`。先前已經貼過一則,所以回 `Unproven`。
+  - 錯誤碼一律是 `runtime_error`,原因在 `error.data.botFailure.code`。`group` 開頭的都在貼上去之前就擋下(讀原始碼);沒有原因的當成 `Unproven`。
+  - `groupChangedBeforeSend` 重讀群組再送一次。發言與開討論串都不改變 `revision`。
+  - Orca 存下貼文就是 `Accepted`,不回 `Confirmed`。
+  - 成員在等核准或提問時,貼文會排進它的佇列,不會變成答案。`awaitsAnswer` 的提問例外:下一則訊息就是答案,所以群組或討論串裡有任何成員在等這種提問就不送。
+  - 開頭(可以在指名之後)的 `/compact` 是指令,其他 `/` 開頭的文字是一般訊息;都照送。
+  - 有其他電腦成員的群組,手機不能發言(只讀過文件與原始碼)。
+  - Orca 交給成員的使用者訊息包著一段英文說明與群組紀錄,`own_words` 只留使用者打的那一段,並去掉主機加的那一行指名。格式不符就送全文。
 - 終端機 Agent(`orca/terminals.rs`,#452)的規則:
   - 以 `paneKey`(`tabId:leafId`,兩段都可能是 UUID)識別。它超過推播後台的長度上限,對外的 key 是 `terminal:` 加上由 `paneKey` 算出的固定短值;`paneKey` 只留在 adapter 內,接上時從目前的清單對回。handle 會失效,每次接上都用 `terminal.list` 重找,不存起來。
   - `terminal.subscribe` 與 `terminal.send` 一律不帶 `viewport`:帶了會改桌面終端機的尺寸,離開後不一定還原。

@@ -867,12 +867,15 @@ pub struct Agent {
     /// 這段對話現在做得到什麼。有 source 就有(可能是空的,來源不能用時一定是空的);沒列的 app 不顯示入口,送了也會被拒。herdr 的 Agent 不帶,app 照舊判斷,不可當成沒有能力。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<Vec<AgentCapability>>,
+    /// 這段對話所屬群組的名稱(raychiutw/purrdr.host#499)。不能從手機在群組發言時也會帶,能不能發言只看 capabilities 的 post_to_group。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_name: Option<String>,
     /// 讀這段對話用的不透明參照,交給 conversation.open、conversation.older、conversation.previews 的 conversation。只有 capabilities 含 read 時有。只在這條連線有效,重連後以新的 agents.list 為準;同一條連線上同一段對話的值不變。app 不解析、不保存。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
 }
 
-/// 一段對話做得到的事(raychiutw/purrdr.host#446):read 讀對話、send 送訊息、answer 回答提問與核准、stop 停止、terminal 即時終端機畫面。沒列的動作送了會回 agent_action_unsupported(#447)。app 略過不認得的值。
+/// 一段對話做得到的事(raychiutw/purrdr.host#446):read 讀對話、send 送訊息、answer 回答提問與核准、stop 停止、terminal 即時終端機畫面、post_to_group 在所屬的群組發言(raychiutw/purrdr.host#499):送出方式與 send 相同,但整個群組都看得到;與 send 不會同時出現,app 送出前要說明訊息會傳給整個群組。沒列的動作送了會回 agent_action_unsupported(#447)。app 略過不認得的值。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AgentCapability {
     #[serde(rename = "read")]
@@ -885,6 +888,8 @@ pub enum AgentCapability {
     Stop,
     #[serde(rename = "terminal")]
     Terminal,
+    #[serde(rename = "post_to_group")]
+    PostToGroup,
     /// 不認得的值(較新版本才有);只用於解碼，不能送出。
     #[serde(other, skip_serializing)]
     Unrecognized,
