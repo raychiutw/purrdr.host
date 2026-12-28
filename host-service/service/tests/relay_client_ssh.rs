@@ -282,8 +282,14 @@ async fn no_program_is_left_behind() {
     let destination = studio();
     let mut joining = Box::pin(client.join_ssh(&destination, "Laptop"));
     within(async {
-        while host.ssh.processes().len() < 2 {
-            let _ = tokio::time::timeout(Duration::from_millis(20), &mut joining).await;
+        let both_started = async {
+            while host.ssh.processes().len() < 2 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::select! {
+            _ = &mut joining => panic!("加入在 ssh 停住之前就結束了"),
+            () = both_started => {}
         }
     })
     .await;
