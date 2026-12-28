@@ -1,6 +1,6 @@
 # 中繼 client 與共用套件
 
-改 `host-service/` 底下的共用套件、中繼 client 與它的小工具之前要知道的規則。設計與取捨見 `docs/adr/0029-relay-resume-and-replay.md`、`0030-relay-only-pairing.md`、`0032-relay-room-keys-without-backend.md` 與 `0043-pairing-code-computed-on-both-sides.md`。
+改 `host-service/` 底下的共用套件、中繼 client 與它的小工具之前要知道的規則。設計與取捨見 `docs/adr/0029-relay-resume-and-replay.md`、`0030-relay-only-pairing.md`、`0032-relay-room-keys-without-backend.md`、`0043-pairing-code-computed-on-both-sides.md` 與 `0044-multiple-https-addresses.md`。
 
 主機服務與 client 共用的部分拆成獨立套件,依賴方向固定是 `relay-cli` → `relay-client` → `relay-wire` 與 `protocol`:
 
@@ -9,12 +9,16 @@
 - `host-service/relay-client`(`purrdr-relay-client`):中繼 client(GLOSSARY)。不依賴 `service`,也不進主機服務的發行檔;`test-support` feature 只給測試換掉連線。
 - `host-service/relay-cli`(`purrdr-relay-cli`):中繼 client 的命令列小工具,薄外殼。
 
-中繼 client 的整合測試對行程內真的主機服務加假中繼:配對與連線在 `service/tests/relay_client.rs`,聊天、對話、送訊息與停止在 `relay_client_operations.rs`,核准與提問在 `relay_client_requests.rs`,終端機在 `relay_client_terminal.rs`(自己一個執行檔),加入這台電腦在 `relay_client_this_computer.rs`,共用 `service/tests/support/relay_host.rs`。操作的測試以 `each_way!` 經每種連線方式各跑一次;新的連線方式加進 `Way`。`service/tests/support/relay_app.rs` 是獨立的參考實作,不得改成呼叫 client。規則:
+中繼 client 的整合測試對行程內真的主機服務加假中繼:配對與連線在 `service/tests/relay_client.rs`,聊天、對話、送訊息與停止在 `relay_client_operations.rs`,核准與提問在 `relay_client_requests.rs`,終端機在 `relay_client_terminal.rs`(自己一個執行檔),加入這台電腦在 `relay_client_this_computer.rs`,以 HTTPS 配對在 `relay_client_https.rs`,共用 `service/tests/support/relay_host.rs`。操作的測試以 `each_way!` 經每種連線方式各跑一次;新的連線方式加進 `Way`。`service/tests/support/relay_app.rs` 是獨立的參考實作,不得改成呼叫 client。規則:
 
 - 斷線由 client 自己處理(`relay-client/src/resume.rs`,規則同 ADR-0029):接得回就補送;接不回就開新的 session,重送讀取、不重送已送出的寫入。斷線後重連遇 409 可能是自己的舊連線還占著名額,有限次重試後才說裝置已滿;第一次連線遇 409 立刻說明。
 - 怎麼建立通道只有一個接點:`connector.rs` 的 `Connector`。經中繼是一條密文的線(`connect`),直接連是一條協定訊息的線(`open`);連上之後的打招呼、沉默逾時、重連與操作都在 `resume.rs` 的 `Link` 以上,不分連線方式。新的直接連線方式只加一個 `Place`、它的憑證內容與建立通道的方法。
 - 直接連線沒有接回:斷線後是新的 session,照「主機不記得」處理。主機每 15 秒的 WebSocket ping 算聽到主機,45 秒沒聽到就重連。
 - 加入與連線這台電腦,是執行主機服務的 `ssh-pair` 與 `bridge`(`host_program.rs`,只收一個怎麼執行指令的 `Command`)。權杖與裝置名稱只經標準輸入,不進參數;放掉連線後程式沒有自己結束就停掉它。偵測用不需要權杖的路徑,才不會在稽核留下被拒絕的連線。
+- HTTPS 的 TLS、請求與 WebSocket 在 `https.rs`,配對流程在 `https_pairing.rs`,兩者之間是 `Connector::https`(一個請求一個回應)。指紋是 SPKI 的 SHA-256;不接受的憑證要在送出任何東西之前就擋下,原因分成系統不信任(帶指紋)與公鑰不同。
+- 配對分成 `Client::pair`(連結,先試 HTTPS 位址)、`pair_at`(自己輸入位址與配對碼)與 `pair_over_relay`(只用中繼,小工具用這個)。`Stage::ConfirmFingerprint` 與 `Stage::RelayOffered` 會停下來,呼叫端以 `Pairing::proceed` 同意。
+- 配對碼送出之後一律不重送、不換位址。`POST /v1/pair` 在背景做完,拿到的權杖由 `Issued` 保管:沒有結果就放掉時以 `/v1/revoke` 作廢。核准了但沒有人收下的憑證由 `Unclaimed` 移除。
+- HTTPS 連不上與系統不信任憑證算斷線,會繼續重試(換網路或登入網頁擋住時就會這樣);公鑰和指紋不同就結束。
 - 沒安裝與沒在執行在連上之後都算斷線,會繼續重試:主機服務更新或重新啟動時就會這樣。
 - 失敗原因是 `relay-client/src/error.rs` 的 `Error`,每一種要有依據:中繼的 401 不說明原因,只能說「可能」;401、409 以外的 HTTP 拒絕是 `RelayBusy`,不是連不到中繼;會改變主機的請求結果不明時用 `OutcomeUnknown`。
 - 主機在等核准的連線上不會自己 ping,所以由 client 每 15 秒 ping,45 秒沒收到主機任何東西就結束配對。
@@ -26,7 +30,7 @@
 - 聊天的最後一句(`previews.rs`)跟列表分開讀:先給列表,再把要讀的合併成一個請求;只讀新出現、狀態變了或換了對話的,工作中的每 30 秒再讀一次,剛停下來的補讀一次。帶上次的版本,路徑每條連線重新定位;讀不到不影響列表。最後一句是對話內容,`Debug` 不印。
 - 要記住一筆聊天(釘選、選取)用 `Chat::tab`:一筆聊天就是一個 Tab,Agent 重開、換對話或換 Pane 都不變。`ChatId` 是 Agent 現在的 Pane,只用來對它做事。Tab 關掉後 herdr 可能把編號給別的 Tab。
 - Agent 的顯示名稱(`agent_names.rs`)與 app 的 `AgentNames` 一致;認不得的顯示主機給的名稱。
-- `Credentials::is_same_host` 只比同一種連線方式的憑證(中繼比主機指紋;主機重裝後指紋會變,是另一台)。不同連線方式是不是同一台,連上後比 `Connection::host_id`;它只用來認出同一台,不能用來信任主機。
+- `Credentials::is_same_host` 只比同一種連線方式的憑證(HTTPS 都有指紋時比公鑰、否則比位址;中繼比主機指紋;主機重裝後指紋會變,是另一台)。不同連線方式是不是同一台,連上後比 `Connection::host_id`;它只用來認出同一台,不能用來信任主機。
 - 只有送訊息會重送寫入:每則 `OutgoingMessage` 帶自己的識別碼,重送的內容完全相同。停止、回答與其他寫入送出後結果不明就是 `OutcomeUnknown`,由使用者決定。
 - 終端機的輸入、改變大小與捲動不等回應,只送給還開著的那個串流;主機不記得這條連線時丟掉,不送到重新開啟的終端機。關閉前先送完已經收下的輸入。
 - 核准的選項與預覽、工具與模型的名稱、終端機結束的原因都用主機給的欄位,不解讀 Agent 的文字;主機沒給就是沒有。

@@ -1,4 +1,4 @@
-//! 連到主機的 client:以配對連結完成純中繼配對,或直接加入這台電腦的主機服務,再以拿到的憑證連線,看聊天與對話、送訊息、停止 Agent、回答核准與提問、使用終端機(ADR-0030、ADR-0032)。
+//! 連到主機的 client:以配對連結或自己輸入的位址與配對碼,直接以 HTTPS 或經中繼配對,或加入這台電腦的主機服務,再以拿到的憑證連線,看聊天與對話、送訊息、停止 Agent、回答核准與提問、使用終端機(ADR-0030、ADR-0032)。
 //! 不依賴任何介面框架,也不存憑證;要在 tokio runtime 裡使用。
 
 mod agent_names;
@@ -14,6 +14,8 @@ mod grants;
 mod handshake;
 mod host;
 mod host_program;
+mod https;
+mod https_pairing;
 mod message;
 mod pairing;
 mod previews;
@@ -28,6 +30,7 @@ mod this_computer;
 
 use std::sync::Arc;
 
+use purrdr_relay_wire::device_link::{DeviceInvitation, parse_device_link};
 use purrdr_relay_wire::pairing_wire::parse_pair_link;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
@@ -55,6 +58,8 @@ pub use this_computer::{HostInstallation, ThisComputer};
 #[cfg(feature = "test-support")]
 pub mod test_support {
     pub use crate::connector::{BoxFuture, Connector, Dial, DialError, Incoming, Place, Wire};
+    pub use crate::https::{HttpsAnswer, HttpsFailure, HttpsRequest};
+    pub use purrdr_relay_wire::device_link::LinkAddress;
 }
 
 /// 加入成功但還沒交給呼叫端的憑證;沒有人收下就把裝置移除。
@@ -64,6 +69,13 @@ struct Unclaimed {
 }
 
 impl Unclaimed {
+    fn new(connector: Arc<dyn connector::Connector>, credentials: Credentials) -> Self {
+        Unclaimed {
+            route: Some(resume::Route { connector, credentials }),
+            runtime: Handle::current(),
+        }
+    }
+
     fn claim(mut self) -> Option<Credentials> {
         self.route.take().map(|route| route.credentials)
     }
@@ -109,10 +121,36 @@ impl Client {
     }
 
     /// 以主機 `purrdr pair` 的配對連結開始配對;連結格式不對立刻回錯誤,其餘結果由 [`Pairing::next`] 依序回報。
+    /// 連結有 HTTPS 位址就依序直接連,確認連得到才使用配對碼;都不通而連結有中繼時停在 [`Stage::RelayOffered`]。只有中繼的連結直接經中繼。
     /// `device_name` 是主機端看到的裝置名稱。
     pub fn pair(&self, link: &str, device_name: &str) -> Result<Pairing, Error> {
-        let invitation = parse_pair_link(link).ok_or(Error::InvalidLink)?;
-        Ok(Pairing::start(self.connector.clone(), invitation, device_name.to_owned()))
+        let invitation = parse_device_link(link).ok_or(Error::InvalidLink)?;
+        Ok(self.start(pairing::Invitation::Link(invitation), device_name))
+    }
+
+    /// 同 [`Client::pair`],但不試連結上的 HTTPS 位址;連結沒有中繼就是 [`Error::InvalidLink`]。
+    pub fn pair_over_relay(&self, link: &str, device_name: &str) -> Result<Pairing, Error> {
+        let relay = parse_pair_link(link).ok_or(Error::InvalidLink)?;
+        let invitation = DeviceInvitation {
+            pairing_code: relay.pairing_code.clone(),
+            addresses: Vec::new(),
+            relay: Some(relay),
+        };
+        Ok(self.start(pairing::Invitation::Link(invitation), device_name))
+    }
+
+    /// 以自己輸入的 HTTPS 位址與配對碼開始配對。`address` 是網域或 IP,可以帶埠(沒寫是 443),`https://` 可以省略;格式不對立刻回 [`Error::InvalidAddress`]。
+    /// 系統不信任那裡的憑證時停在 [`Stage::ConfirmFingerprint`],同意之後才送出配對碼。
+    pub fn pair_at(&self, address: &str, pairing_code: &str, device_name: &str) -> Result<Pairing, Error> {
+        let invitation = pairing::Invitation::Typed {
+            address: https_pairing::typed_address(address).ok_or(Error::InvalidAddress)?,
+            pairing_code: pairing_code.trim().to_owned(),
+        };
+        Ok(self.start(invitation, device_name))
+    }
+
+    fn start(&self, invitation: pairing::Invitation, device_name: &str) -> Pairing {
+        Pairing::start(self.connector.clone(), invitation, device_name.to_owned())
     }
 
     /// 這台電腦上有沒有可以加入的主機服務。
@@ -128,17 +166,10 @@ impl Client {
 
     async fn join(&self, place: connector::Place, device_name: String) -> Result<Credentials, Error> {
         let connector = self.connector.clone();
-        let runtime = Handle::current();
         let (answer, answered) = oneshot::channel();
         tokio::spawn(async move {
             let joined = connector.join(place.clone(), device_name).await;
-            let _ = answer.send(joined.map(|device_token| Unclaimed {
-                route: Some(resume::Route {
-                    connector,
-                    credentials: Credentials::direct(place, device_token),
-                }),
-                runtime,
-            }));
+            let _ = answer.send(joined.map(|device_token| Unclaimed::new(connector, Credentials::direct(place, device_token))));
         });
         answered.await.unwrap_or(Err(Error::ConnectionFailed))?.claim().ok_or(Error::ConnectionFailed)
     }

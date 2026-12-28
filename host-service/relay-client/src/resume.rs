@@ -100,6 +100,8 @@ impl From<Error> for Loss {
             | Error::HostOffline
             | Error::HostNotInstalled
             | Error::HostNotRunning
+            | Error::HostUnreachable
+            | Error::CertificateUntrusted
             | Error::RelayUnreachable
             | Error::RelayBusy
             | Error::DeviceLimit

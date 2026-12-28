@@ -9,20 +9,26 @@ publish.workspace = true
 base64 = "0.22.1"
 futures-util.workspace = true
 getrandom = "0.4.3"
+http-body-util = "0.1.5"
+hyper = { version = "1.12.0", features = ["client", "http1"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
 ml-kem = "0.3.4"
 purrdr-protocol = { path = "../protocol" }
 purrdr-relay-wire = { path = "../relay-wire" }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.11.1"
 snow = { version = "0.10.3", default-features = false, features = ["std", "use-chacha20poly1305", "use-sha2", "use-curve25519", "use-getrandom"] }
 tokio = { workspace = true, features = ["process"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "1.0.12"
 yawc = { version = "0.5.0", default-features = false, features = ["tls", "rustls-ring"] }
 
 [dev-dependencies]
 ml-kem = { version = "0.3.4", features = ["hazmat"] }
 rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "ring", "pem"] }
 tokio = { workspace = true, features = ["test-util"] }
-tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 tokio-tungstenite.workspace = true
 
 [features]

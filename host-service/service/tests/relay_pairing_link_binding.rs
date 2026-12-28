@@ -52,7 +52,7 @@ impl OtherHost {
         let (to_client, incoming) = mpsc::channel(64);
         let (outgoing, mut from_client) = mpsc::channel::<Vec<u8>>(64);
         let client = Client::with_connector(Arc::new(OnlyConnection(Mutex::new(Some(Wire { incoming, outgoing })))));
-        let pairing = client.pair(&replaced, "Laptop").unwrap();
+        let pairing = client.pair_over_relay(&replaced, "Laptop").unwrap();
 
         to_client.send(Incoming::Text(r#"{"type":"peer","state":"up"}"#.to_owned())).await.unwrap();
         let hello: Value = serde_json::from_slice(&within(from_client.recv()).await.unwrap()).unwrap();
