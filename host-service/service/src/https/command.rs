@@ -139,7 +139,7 @@ fn describe_set_public_ca(address: &str, pair_command: &str) -> String {
     format!(
         "HTTPS address set (public CA).\n  HTTPS address: {address}\n\
          The host service opens no listener for it: your reverse proxy terminates TLS and forwards to 127.0.0.1. \
-         Next: run `{pair_command}`; its QR code carries no TLS fingerprint."
+         Next: run `{pair_command}` to add a phone or a computer; it checks your proxy's certificate the usual way, so there is no TLS fingerprint."
     )
 }
 
@@ -187,7 +187,7 @@ fn describe_status(report: &StatusReport) -> String {
     if report.addresses.is_empty() {
         return "HTTPS: not configured (see `purrdr https set`).".to_owned();
     }
-    let mut lines = vec!["HTTPS addresses (`purrdr pair` uses the first one; pass --address for another):".to_owned()];
+    let mut lines = vec!["HTTPS addresses (`purrdr pair` lets you choose; --address picks one):".to_owned()];
     lines.extend(
         report
             .addresses
@@ -223,7 +223,7 @@ fn describe_set(outcome: &SetOutcome, pair_command: &str) -> String {
         "HTTPS listener set.\n  HTTPS address:   {}\n  Listening port:  {port} (all network interfaces; shared by every address of this host service)\n  TLS fingerprint: {}\n\
          Open TCP port {port} in your firewall and forward it on your router to this computer; Purrdr changes neither \
          (on Windows, allow the host service when the firewall asks).\n\
-         The running host service starts listening within a few seconds. Next: run `{pair_command}`; its QR code carries the TLS fingerprint.",
+         The running host service starts listening within a few seconds. Next: run `{pair_command}` to add a phone or a computer; its QR code or link carries the TLS fingerprint.",
         outcome.https_address, outcome.fingerprint
     )
 }

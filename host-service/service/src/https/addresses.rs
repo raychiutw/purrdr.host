@@ -176,7 +176,7 @@ impl AddressList {
     }
 }
 
-/// 主機目前的 HTTPS 位址,依順序;`purrdr pair` 沒指定位址時用第一個。
+/// 主機目前的 HTTPS 位址,依順序;`purrdr pair` 不問時用第一個。
 pub fn addresses(state_directory: &Path) -> Result<Vec<PublishedAddress>, String> {
     let list = AddressList::load_readable(state_directory)?;
     let fingerprint = match list.first_from(AddressProvider::Listener) {
@@ -191,7 +191,7 @@ pub fn addresses(state_directory: &Path) -> Result<Vec<PublishedAddress>, String
     Ok(list.0.into_iter().map(published).collect())
 }
 
-/// 清單的第一個位址(`purrdr pair` 預設用它)。
+/// 清單的第一個位址(`purrdr pair` 不問時用它)。
 pub(crate) fn first_address(state_directory: &Path) -> Result<Option<String>, String> {
     Ok(AddressList::load_readable(state_directory)?
         .entries()

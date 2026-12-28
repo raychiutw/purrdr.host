@@ -2,6 +2,7 @@
 //! 沒有網路與檔案 I/O;握手本身、限流與裝置管理不在這裡。
 
 pub mod close;
+pub mod device_link;
 pub mod frame;
 pub mod https_pairing;
 pub mod negotiation;

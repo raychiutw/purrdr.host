@@ -76,7 +76,7 @@ pub fn pair_link_with_tls(url_scheme: &str, address: &str, code: &str, relay: Op
     }
 }
 
-const TLS_FINGERPRINT_PARAMETER: &str = "tf";
+pub(crate) const TLS_FINGERPRINT_PARAMETER: &str = "tf";
 
 fn is_tls_fingerprint(text: &str) -> bool {
     text.len() == 43 && URL_SAFE_NO_PAD.decode(text).is_ok_and(|bytes| bytes.len() == 32)
@@ -112,7 +112,7 @@ fn base64url_of_hex(text: &str) -> Option<String> {
 }
 
 /// query 的值:`:` `/` 保留(合法),其餘照 `percent_encoded`。
-fn query_value(text: &str) -> String {
+pub(crate) fn query_value(text: &str) -> String {
     text.bytes()
         .map(|byte| match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b':' | b'/' => (byte as char).to_string(),
@@ -174,21 +174,9 @@ impl std::fmt::Debug for RelayInvitation {
 /// 解析配對連結(精簡與舊格式都收,前後空白不拘);不是配對連結、不完整、欄位重複或沒有中繼欄位都回 `None`。
 /// 不認得的欄位忽略。
 pub fn parse_pair_link(text: &str) -> Option<RelayInvitation> {
-    let text = text.trim();
-    if text.len() > MAX_LINK_LENGTH || !text.bytes().all(|byte| byte.is_ascii_graphic()) {
-        return None;
-    }
-    let query = ["purrdr://pair?", "purrdr-beta://pair?"].iter().find_map(|prefix| text.strip_prefix(prefix))?;
-    let mut values = HashMap::new();
-    for item in query.split('&') {
-        let (name, value) = item.split_once('=')?;
-        if values.insert(name, percent_decoded(value)?).is_some() {
-            return None;
-        }
-    }
+    let values = link_values(text)?;
     let value = |name: &str| values.get(name).map(String::as_str);
-    let pairing_code = value("code")
-        .filter(|code| !code.is_empty() && code.len() <= MAX_PAIRING_CODE_LENGTH && code.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))?;
+    let pairing_code = link_pairing_code(&values)?;
     let compact = || {
         Some((
             hex_of_base64url(value(RK)?)?,
@@ -213,6 +201,30 @@ pub fn parse_pair_link(text: &str) -> Option<RelayInvitation> {
         relay_url,
         pairing_app_key,
     })
+}
+
+/// 配對連結的欄位(值已解開百分比編碼);不是配對連結、不完整或欄位重複回 `None`。
+pub(crate) fn link_values(text: &str) -> Option<HashMap<&str, String>> {
+    let text = text.trim();
+    if text.len() > MAX_LINK_LENGTH || !text.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return None;
+    }
+    let query = ["purrdr://pair?", "purrdr-beta://pair?"].iter().find_map(|prefix| text.strip_prefix(prefix))?;
+    let mut values = HashMap::new();
+    for item in query.split('&') {
+        let (name, value) = item.split_once('=')?;
+        if values.insert(name, percent_decoded(value)?).is_some() {
+            return None;
+        }
+    }
+    Some(values)
+}
+
+pub(crate) fn link_pairing_code<'a>(values: &'a HashMap<&str, String>) -> Option<&'a str> {
+    values
+        .get("code")
+        .map(String::as_str)
+        .filter(|code| !code.is_empty() && code.len() <= MAX_PAIRING_CODE_LENGTH && code.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
 }
 
 /// 43 字元的 base64url(無填充、唯一編碼)解成 64 位小寫 hex。
