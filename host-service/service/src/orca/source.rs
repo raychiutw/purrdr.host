@@ -493,15 +493,15 @@ pub(super) async fn list(calls: &OrcaCalls, chats: &mut Chats) -> Result<(), Cal
     if !chats.set_rows(&list) {
         return Err(CallFailure::NoAnswer);
     }
-    let rooms = if chats.has_group_members() {
-        groups::rooms(calls).await
-    } else {
-        Ok(Vec::new())
-    };
-    chats.set_rooms(match rooms {
-        Err(CallFailure::Refused(_)) => Vec::new(),
-        rooms => rooms?,
-    });
+    if !chats.has_group_members() {
+        return Ok(());
+    }
+    // 問不到群組只影響群組發言;其他對話照常。
+    match groups::rooms(calls).await {
+        Ok(rooms) => chats.set_rooms(rooms),
+        Err(CallFailure::Refused(_) | CallFailure::NoAnswer) => {}
+        Err(failure @ (CallFailure::NotSent | CallFailure::Disconnected)) => return Err(failure),
+    }
     Ok(())
 }
 

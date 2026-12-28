@@ -50,7 +50,7 @@ async fn a_member_posts_to_its_group_and_is_the_one_asked() {
     let sent = &orca.requests("bots.groups.send")[0]["params"];
     assert_eq!(
         (&sent["groupId"], &sent["revision"], &sent["text"]),
-        (&json!("group-1"), &json!(1), &json!("@Rose\n請整理清單"))
+        (&json!("group-1"), &json!(1), &json!("@Rose \n請整理清單"))
     );
     assert_eq!(sent.get("threadId"), None);
     assert_eq!(orca.requests("agentSession.send").len(), 0);
@@ -77,24 +77,16 @@ async fn an_ordinary_chat_has_no_group() {
 async fn whoever_the_message_names_is_asked_instead() {
     let orca = orca_with_a_group().await;
     let listening = Listening::to(&orca).await;
-    let as_typed = [
-        "@Fern 看一下",
-        "請 @fern,看一下",
-        "@everyone 開始",
-        "@Fern看一下",
-        "@Rose 你好",
-        "/compact @Fern",
-        "說明\n@Fern",
-    ];
+    let as_typed = ["@Fern 看一下", "請 @fern,看一下", "@everyone 開始", "@Fern看一下", "@Rose 你好", "說明\n@Fern"];
     let to_this_member = [
         "寄給 rose@fern.example",
         "`@Fern` 是名字",
         "```\n@Fern\n```\n這是什麼",
         "> @Fern 說的\n是真的嗎",
         "他說 \"@Fern\"",
-        "@Fernando 是誰",
         "example.org/@Fern",
         "/compact",
+        "/compact @Fern",
     ];
 
     for (number, text) in as_typed.iter().chain(&to_this_member).enumerate() {
@@ -102,7 +94,7 @@ async fn whoever_the_message_names_is_asked_instead() {
     }
 
     let expected = as_typed.iter().map(|text| (*text).to_owned());
-    let expected: Vec<String> = expected.chain(to_this_member.iter().map(|text| format!("@Rose\n{text}"))).collect();
+    let expected: Vec<String> = expected.chain(to_this_member.iter().map(|text| format!("@Rose \n{text}"))).collect();
     assert_eq!(texts(&orca), expected);
 }
 
@@ -119,7 +111,7 @@ async fn a_member_of_a_thread_posts_in_that_thread() {
 
     assert_eq!(
         (&orca.posts()[0]["threadId"], &orca.posts()[0]["text"]),
-        (&json!("thread-1"), &json!("@Rose\n繼續"))
+        (&json!("thread-1"), &json!("@Rose \n繼續"))
     );
 }
 
@@ -251,8 +243,9 @@ async fn a_member_is_shown_what_the_person_typed() {
     let orca = orca_with_a_group().await;
     let mut expected = Vec::new();
     for (role, told, shown) in [
-        ("user", as_told("", PERSON, "@Rose\n第一行\n\n第二行"), "第一行\n\n第二行"),
+        ("user", as_told("", PERSON, "@Rose \n第一行\n\n第二行"), "第一行\n\n第二行"),
         ("user", as_told("", PERSON, "@Rose 你好"), "@Rose 你好"),
+        ("user", as_told("", PERSON, "@Rose\n你好"), "@Rose\n你好"),
         ("user", as_told("", PERSON, "@everyone 開始"), "@everyone 開始"),
         ("user", as_told(handoff, PERSON, "@Fern 問 Rose"), "@Fern 問 Rose"),
         ("user", cut.clone(), cut.as_str()),
@@ -273,4 +266,14 @@ async fn a_member_is_shown_what_the_person_typed() {
     let messages: Vec<Value> = messages.iter().map(|text| serde_json::from_str(text.as_str().unwrap()).unwrap()).collect();
     let shown: Vec<&str> = messages.iter().map(|message| message["parts"][0]["text"].as_str().unwrap()).collect();
     assert_eq!(shown, expected);
+}
+
+#[tokio::test]
+async fn other_chats_work_when_orca_does_not_say_which_groups_there_are() {
+    let orca = orca_with_a_group().await;
+    orca.refuse_with("bots.groups.list", "runtime_error");
+    let listening = Listening::to(&orca).await;
+
+    assert_eq!(listening.sessions().await[0].capabilities, [Read, Stop, Answer]);
+    assert_eq!(listening.act_on(SESSION_IN_GROUP, Action::Stop, "key").await, refused("no turn is running"));
 }

@@ -3,6 +3,7 @@ use sha2::{Digest, Sha256};
 
 use super::actions::{refused, turned_away};
 use super::calls::{CallFailure, OrcaCalls};
+use super::mentions::is_addressed;
 use crate::agent_source::{AWAITS_ANSWER, ActFailure, ActResult, Outcome};
 use crate::text_format::hex;
 
@@ -110,72 +111,17 @@ fn addressed(text: &str, room: &Room, session_id: &str, bots: &Value) -> Option<
         let bot = bots["bots"].as_array()?.iter().find(|bot| bot["id"] == member.bot_id.as_str())?;
         bot["name"].as_str()
     };
-    let names = room.members.iter().filter_map(name).chain([EVERYONE]);
-    if names.into_iter().any(|name| mentions(text, name)) {
+    let names: Vec<&str> = room.members.iter().filter_map(name).chain([EVERYONE]).collect();
+    if is_addressed(text, &names) {
         return Some(text.to_owned());
     }
     let own = room.members.iter().find(|member| member.session_id == session_id).and_then(name)?;
     Some(format!("{}{text}", asking(own)))
 }
 
-/// 主機加上的指名自成一行,讀回來時才分得出不是使用者打的。
+/// 主機加上的指名自成一行,後面多一個空格,讀回來時才分得出不是使用者打的。
 fn asking(name: &str) -> String {
-    format!("@{name}\n")
-}
-
-/// 照 Orca 認指名的規則;程式碼、引用與引號裡的不算。
-fn mentions(text: &str, name: &str) -> bool {
-    let mut is_in_fence = false;
-    text.lines().any(|line| {
-        let start = line.trim_start();
-        if start.starts_with("```") || start.starts_with("~~~") {
-            is_in_fence = !is_in_fence;
-            return false;
-        }
-        !is_in_fence && !start.starts_with('>') && names_in(&without_quotes(line), name)
-    })
-}
-
-fn names_in(line: &str, name: &str) -> bool {
-    line.match_indices('@').any(|(at, _)| {
-        let is_start = line[..at]
-            .chars()
-            .next_back()
-            .is_none_or(|before| !before.is_alphanumeric() && !"_.@/=#".contains(before));
-        let after = &line[at + 1..];
-        let is_named = after.get(..name.len()).is_some_and(|word| word.to_lowercase() == name.to_lowercase());
-        is_start && is_named && ends_a_name(&after[name.len()..])
-    })
-}
-
-fn ends_a_name(rest: &str) -> bool {
-    let mut rest = rest.chars();
-    match rest.next() {
-        None => true,
-        Some('.') => rest.next().is_none_or(char::is_whitespace),
-        Some(next) => next.is_whitespace() || ",:;!?)，、。：；！？）".contains(next) || is_east_asian(next),
-    }
-}
-
-fn is_east_asian(character: char) -> bool {
-    matches!(character, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}')
-}
-
-fn without_quotes(line: &str) -> String {
-    let mut shown = String::new();
-    let mut rest = line;
-    while let Some(open) = rest.find(['`', '"', '“']) {
-        let quote = rest[open..].chars().next().unwrap_or_default();
-        let inside = &rest[open + quote.len_utf8()..];
-        let end = if quote == '“' { '”' } else { quote };
-        shown.push_str(&rest[..open]);
-        shown.push(' ');
-        rest = match inside.find(end) {
-            Some(close) => &inside[close + end.len_utf8()..],
-            None => inside,
-        };
-    }
-    shown + rest
+    format!("@{name} \n")
 }
 
 fn message_id(key: &str) -> String {

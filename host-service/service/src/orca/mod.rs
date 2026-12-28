@@ -6,6 +6,7 @@ pub mod command;
 mod conversation;
 mod groups;
 pub mod link;
+mod mentions;
 mod messages;
 mod native_messages;
 mod paging;
