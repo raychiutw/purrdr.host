@@ -49,6 +49,7 @@ async fn next(wire: &mut Wire) -> Result<FromRelay, Loss> {
                 Ok(Notice::Peer { state: PeerState::Down } | Notice::Dropped) => return Err(Loss::Dropped(Error::HostOffline)),
                 Ok(Notice::Other) | Err(_) => {}
             },
+            Some(Incoming::Ping) => {}
             Some(Incoming::Closed(code)) => return Err(Loss::relay_closed(code)),
             None => return Err(Loss::DROPPED),
         }

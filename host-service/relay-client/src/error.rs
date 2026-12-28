@@ -32,6 +32,10 @@ pub enum Error {
     AccessRefused,
     /// 主機服務太舊,沒有這項功能。
     HostTooOld,
+    /// 主機上沒有安裝主機服務。
+    HostNotInstalled,
+    /// 主機上的主機服務沒有在執行。
+    HostNotRunning,
     /// 兩邊沒有共同支援的版本。
     VersionUnsupported,
     /// 主機上沒有安裝 herdr。
@@ -119,6 +123,8 @@ impl std::fmt::Display for Error {
                 "The relay does not accept this device any more. The host has probably removed it, but that is not certain; run `purrdr devices` on the host to check."
             }
             Error::HostTooOld => "Purrdr on the host is too old for this; run `purrdr update` on the host and try again.",
+            Error::HostNotInstalled => "Purrdr is not installed on the host; install it there, then try again.",
+            Error::HostNotRunning => "Purrdr on the host is not running; run `purrdr status` there to see why, then try again.",
             Error::VersionUnsupported => {
                 "Purrdr on the host and this tool have no version in common; update both, starting with `purrdr update` on the host."
             }
@@ -136,7 +142,7 @@ impl std::fmt::Display for Error {
                 "The connection was lost before the host confirmed the change, so it may or may not have happened; check on the host before trying again."
             }
             Error::ConnectionFailed => {
-                "Could not complete the connection to the host through the relay, and the cause is not known; check that the host is online and try again."
+                "Could not complete the connection to the host, and the cause is not known; check that the host is online and try again."
             }
         })
     }

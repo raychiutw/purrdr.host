@@ -1,4 +1,4 @@
-//! 核准之後的連線:以長期 app 金鑰與裝置權杖連上主機,送請求、收回應;斷線時自動接回或重新建立。
+//! 核准之後的連線:以憑證連上主機,送請求、收回應;斷線時自動接回或重新建立。
 
 use std::collections::BTreeMap;
 use std::pin::pin;
@@ -16,9 +16,9 @@ use crate::capability::{Capability, Greeting};
 use crate::chats::{self, Chat, ChatId, ChatUpdates};
 use crate::connector::Connector;
 use crate::conversation::{Conversation, ConversationId};
+use crate::credentials::Credentials;
 use crate::error::Error;
 use crate::host::{Effect, Host, Request, Subscription, TELLS, Tell};
-use crate::pairing::Credentials;
 use crate::requests::{self, AnswerOutcome, Decision, Reply, RequestId, Requests};
 use crate::resume::{Backoff, HELLO_ID, Link, Loss, ResumableSession, Route};
 use crate::send::{self, Delivery, OutgoingMessage};
@@ -41,7 +41,7 @@ const REQUESTS: usize = 16;
 pub struct Connection {
     route: Route,
     requests: mpsc::Sender<Request>,
-    host: Host,
+    pub(crate) host: Host,
     exchanging: JoinHandle<()>,
 }
 
@@ -97,6 +97,11 @@ impl Connection {
     /// 這台裝置配對成唯讀:看得到,但送訊息、停止、回答與終端機輸入都會被拒絕。
     pub fn is_read_only(&self) -> bool {
         self.host.greeting.is_read_only()
+    }
+
+    /// 主機服務第一次啟動時產生的識別,不論哪種連線方式都相同;太舊的主機沒有。只用來認出同一台主機,不能用來信任它。
+    pub fn host_id(&self) -> Option<String> {
+        self.host.greeting.host_id()
     }
 
     /// 主機有沒有這項功能。
@@ -266,7 +271,7 @@ impl Exchange {
             };
             backoff.connection_lasted(connected.elapsed());
             let mut full = 0;
-            let mut kept = Some(link.into_session());
+            let mut kept = link.into_session();
             link = loop {
                 if matches!(loss, Loss::Refused(_)) {
                     self.trouble.set(ConnectionStatus::Ended(loss.into()));
@@ -429,6 +434,7 @@ mod tests {
 
     use super::*;
     use crate::connector::{BoxFuture, Dial, DialError, Incoming, Wire};
+    use crate::credentials::{Access, RelayAccess};
     use crate::pairing::tests::{Far, HostChannel, HostKeys, UP, client, host_keys, wire};
     use crate::{ChatStatus, Client, ConnectionStatus, ConversationChange};
 
@@ -436,11 +442,14 @@ mod tests {
     const TOKEN: &str = "device-token-value";
 
     fn credentials(fingerprint: String) -> Credentials {
-        Credentials {
+        let relay = RelayAccess {
             relay_url: "https://relay.example".to_owned(),
             room: "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd".to_owned(),
             host_fingerprint: fingerprint,
             app_key: APP_KEY.to_owned(),
+        };
+        Credentials {
+            access: Access::Relay(relay),
             device_token: TOKEN.to_owned(),
         }
     }

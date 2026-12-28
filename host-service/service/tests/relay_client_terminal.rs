@@ -16,7 +16,7 @@ use purrdr_host_service::HostServiceConfig;
 use purrdr_host_service::herdr_cli::HerdrCli;
 use purrdr_relay_client::{ChatId, Connection, Error, Scroll, ScrollDirection, ScrollSource, Terminal, TerminalEnd, TerminalEvent, TerminalSize};
 use serde_json::{Value, json};
-use support::relay_host::{RelayHost, within};
+use support::relay_host::{RelayHost, Way, within};
 use support::{FakeHerdr, HANG_LIMIT, recorded};
 use tempfile::TempDir;
 
@@ -185,9 +185,9 @@ fn typed(text: &str) -> Value {
     json!({"type": "terminal.input", "bytes": STANDARD.encode(text)})
 }
 
-async fn a_terminal_shows_its_screen_and_takes_keys_until_it_is_let_go() {
+async fn a_terminal_shows_its_screen_and_takes_keys_until_it_is_let_go(way: Way) {
     let panes = Panes::start().await;
-    let connection = panes.host.connect().await;
+    let connection = panes.host.connect(way).await;
     let mut terminal = open(&connection, ECHO).await;
     assert!(!terminal.is_read_only());
     read_recording(&mut terminal).await;
@@ -223,9 +223,9 @@ async fn a_terminal_shows_its_screen_and_takes_keys_until_it_is_let_go() {
     );
 }
 
-async fn a_large_paste_arrives_whole_and_in_order() {
+async fn a_large_paste_arrives_whole_and_in_order(way: Way) {
     let panes = Panes::start().await;
-    let connection = panes.host.connect().await;
+    let connection = panes.host.connect(way).await;
     let terminal = open(&connection, ECHO).await;
     let pasted: Vec<u8> = (0..150_000_u32).map(|index| b'a' + (index % 23) as u8).collect();
 
@@ -238,9 +238,9 @@ async fn a_large_paste_arrives_whole_and_in_order() {
     assert!(received.eq(pasted));
 }
 
-async fn reopening_a_terminal_replays_what_scrolled_away() {
+async fn reopening_a_terminal_replays_what_scrolled_away(way: Way) {
     let panes = Panes::start().await;
-    let connection = panes.host.connect().await;
+    let connection = panes.host.connect(way).await;
     let mut terminal = open(&connection, HISTORY).await;
     let shown = |event: TerminalEvent| match event {
         TerminalEvent::Replay { bytes, .. } | TerminalEvent::Output { bytes, .. } => String::from_utf8(bytes).unwrap(),
@@ -261,9 +261,9 @@ async fn reopening_a_terminal_replays_what_scrolled_away() {
     }
 }
 
-async fn a_terminal_that_ends_says_why() {
+async fn a_terminal_that_ends_says_why(way: Way) {
     let panes = Panes::start().await;
-    let connection = panes.host.connect().await;
+    let connection = panes.host.connect(way).await;
     for (name, reason) in [
         (TAKEN, TerminalEnd::TakenOver),
         (IN_USE, TerminalEnd::InUse),
@@ -288,9 +288,9 @@ async fn a_terminal_that_ends_says_why() {
     assert_eq!(opened.iter().filter(|arguments| arguments.ends_with(" --takeover")).count(), 1, "{opened:?}");
 }
 
-async fn a_read_only_device_sees_the_terminal_but_cannot_touch_it() {
+async fn a_read_only_device_sees_the_terminal_but_cannot_touch_it(way: Way) {
     let panes = Panes::start().await;
-    let connection = panes.host.connect_read_only().await;
+    let connection = panes.host.connect_read_only(way).await;
     let mut terminal = open(&connection, ECHO).await;
 
     assert!(terminal.is_read_only());
@@ -300,13 +300,18 @@ async fn a_read_only_device_sees_the_terminal_but_cannot_touch_it() {
     assert!(panes.logged("args ")[0].starts_with("terminal session observe"));
 }
 
-async fn a_terminal_survives_a_drop_but_not_a_host_that_restarted() {
+async fn a_terminal_survives_a_drop_but_not_a_host_that_restarted(way: Way) {
     let mut panes = Panes::start().await;
-    let connection = panes.host.connect().await;
+    let connection = panes.host.connect(way).await;
     let mut terminal = open(&connection, ECHO).await;
     read_recording(&mut terminal).await;
 
     panes.host.drop_client().await;
+    if way == Way::ThisComputer {
+        assert_eq!(end(&mut terminal).await, TerminalEnd::Interrupted, "沒有接回");
+        terminal = open(&connection, ECHO).await;
+        read_recording(&mut terminal).await;
+    }
     terminal.input(b"during the drop").unwrap();
     panes.wait_for("stdin ", 1).await;
     assert_eq!(panes.typed(), [typed("during the drop")]);
@@ -321,27 +326,29 @@ async fn a_terminal_survives_a_drop_but_not_a_host_that_restarted() {
     assert_eq!(panes.typed(), [typed("during the drop"), typed("after")], "舊的輸入不重送");
 }
 
-type TestCase = (&'static str, fn() -> Pin<Box<dyn Future<Output = ()>>>);
+type Test = fn(Way) -> Pin<Box<dyn Future<Output = ()>>>;
 
-fn tests() -> Vec<TestCase> {
-    vec![
-        ("a_terminal_shows_its_screen_and_takes_keys_until_it_is_let_go", || {
-            Box::pin(a_terminal_shows_its_screen_and_takes_keys_until_it_is_let_go())
+fn tests() -> Vec<(String, Way, Test)> {
+    let tests: Vec<(&str, Test)> = vec![
+        ("a_terminal_shows_its_screen_and_takes_keys_until_it_is_let_go", |way| {
+            Box::pin(a_terminal_shows_its_screen_and_takes_keys_until_it_is_let_go(way))
         }),
-        ("a_large_paste_arrives_whole_and_in_order", || {
-            Box::pin(a_large_paste_arrives_whole_and_in_order())
+        ("a_large_paste_arrives_whole_and_in_order", |way| {
+            Box::pin(a_large_paste_arrives_whole_and_in_order(way))
         }),
-        ("reopening_a_terminal_replays_what_scrolled_away", || {
-            Box::pin(reopening_a_terminal_replays_what_scrolled_away())
+        ("reopening_a_terminal_replays_what_scrolled_away", |way| {
+            Box::pin(reopening_a_terminal_replays_what_scrolled_away(way))
         }),
-        ("a_terminal_that_ends_says_why", || Box::pin(a_terminal_that_ends_says_why())),
-        ("a_read_only_device_sees_the_terminal_but_cannot_touch_it", || {
-            Box::pin(a_read_only_device_sees_the_terminal_but_cannot_touch_it())
+        ("a_terminal_that_ends_says_why", |way| Box::pin(a_terminal_that_ends_says_why(way))),
+        ("a_read_only_device_sees_the_terminal_but_cannot_touch_it", |way| {
+            Box::pin(a_read_only_device_sees_the_terminal_but_cannot_touch_it(way))
         }),
-        ("a_terminal_survives_a_drop_but_not_a_host_that_restarted", || {
-            Box::pin(a_terminal_survives_a_drop_but_not_a_host_that_restarted())
+        ("a_terminal_survives_a_drop_but_not_a_host_that_restarted", |way| {
+            Box::pin(a_terminal_survives_a_drop_but_not_a_host_that_restarted(way))
         }),
-    ]
+    ];
+    let over = |way: Way| tests.iter().map(move |(name, test)| (format!("{way:?}::{name}"), way, *test));
+    over(Way::Relay).chain(over(Way::ThisComputer)).collect()
 }
 
 fn main() -> std::process::ExitCode {
@@ -350,19 +357,19 @@ fn main() -> std::process::ExitCode {
         return std::process::ExitCode::from(fake_herdr(&arguments[1..]));
     }
     let filters: Vec<&String> = arguments.iter().filter(|argument| !argument.starts_with('-')).collect();
-    let selected: Vec<TestCase> = tests()
+    let selected: Vec<(String, Way, Test)> = tests()
         .into_iter()
-        .filter(|(name, _)| filters.is_empty() || filters.iter().any(|filter| name.contains(filter.as_str())))
+        .filter(|(name, ..)| filters.is_empty() || filters.iter().any(|filter| name.contains(filter.as_str())))
         .collect();
     println!("\nrunning {} tests", selected.len());
     let mut failures = Vec::new();
-    for (name, test) in &selected {
+    for (name, way, test) in &selected {
         let outcome = std::panic::catch_unwind(|| {
-            tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(test());
+            tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(test(*way));
         });
         println!("test {name} ... {}", if outcome.is_ok() { "ok" } else { "FAILED" });
         if outcome.is_err() {
-            failures.push(*name);
+            failures.push(name);
         }
     }
     println!("\ntest result: {} passed; {} failed", selected.len() - failures.len(), failures.len());

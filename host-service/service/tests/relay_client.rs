@@ -169,6 +169,7 @@ pub async fn from_host(wire: &mut Wire) -> Vec<u8> {
         match within(wire.incoming.recv()).await.expect("連線結束") {
             Incoming::Binary(bytes) => return bytes,
             Incoming::Text(_) => {}
+            Incoming::Ping => {}
             Incoming::Closed(code) => panic!("連線結束:{code:?}"),
         }
     }

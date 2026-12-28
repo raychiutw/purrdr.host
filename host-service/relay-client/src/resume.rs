@@ -14,8 +14,9 @@ use purrdr_relay_wire::resume::{
 use tokio::time::{Instant, sleep_until};
 
 use crate::connector::{Connector, DialError, Incoming, Wire};
+use crate::credentials::{Access, Credentials, RelayAccess};
+use crate::direct::DirectWire;
 use crate::error::Error;
-use crate::pairing::Credentials;
 use crate::secure_wire::SecureWire;
 
 /// hello 的 `app_version`:說明看得懂到哪一版的錯誤碼。沒帶時主機把新的換成舊的,就分不出送出結果不明與請求已經結束。
@@ -63,6 +64,10 @@ impl Loss {
         Loss::DROPPED
     }
 
+    pub(crate) fn direct_closed(code: Option<u16>) -> Self {
+        code.map_or(Loss::DROPPED, |code| Loss::host_closed(code, ""))
+    }
+
     fn host_closed(code: u16, reason: &str) -> Self {
         match (code, reason) {
             (UNAUTHORIZED_CLOSE_CODE, _) | (SELF_REVOKED_CLOSE_CODE, SELF_REVOKED_CLOSE_REASON) => Loss::Refused(Error::DeviceRevoked),
@@ -91,9 +96,14 @@ impl Loss {
 impl From<Error> for Loss {
     fn from(error: Error) -> Self {
         match error {
-            Error::ConnectionFailed | Error::HostOffline | Error::RelayUnreachable | Error::RelayBusy | Error::DeviceLimit | Error::HostBusy => {
-                Loss::Dropped(error)
-            }
+            Error::ConnectionFailed
+            | Error::HostOffline
+            | Error::HostNotInstalled
+            | Error::HostNotRunning
+            | Error::RelayUnreachable
+            | Error::RelayBusy
+            | Error::DeviceLimit
+            | Error::HostBusy => Loss::Dropped(error),
             error => Loss::Refused(error),
         }
     }
@@ -183,7 +193,7 @@ impl ResumableSession {
     }
 }
 
-/// 怎麼連到這台主機;每次連線都重新握手並核對主機指紋。
+/// 怎麼連到這台主機。
 #[derive(Clone)]
 pub(crate) struct Route {
     pub(crate) connector: Arc<dyn Connector>,
@@ -192,12 +202,26 @@ pub(crate) struct Route {
 
 impl Route {
     /// 連上主機並接回 `kept`;接不回(或沒有要接的)就開新的 session 並打過招呼。失敗時 `kept` 留著還接得回的 session。
+    /// 直接連線沒有接回,總是新的 session。
     pub(crate) async fn link(&self, kept: &mut Option<ResumableSession>) -> Result<Link, Loss> {
+        match &self.credentials.access {
+            Access::Relay(relay) => self.link_through_relay(relay, kept).await,
+            Access::Direct(place) => {
+                let wire = self.connector.open(place.clone(), self.credentials.device_token.clone()).await?;
+                let mut link = Link::new(Line::Direct(DirectWire(wire)), false);
+                link.greet().await?;
+                Ok(link)
+            }
+        }
+    }
+
+    /// 每次連線都重新握手並核對主機指紋。
+    async fn link_through_relay(&self, relay: &RelayAccess, kept: &mut Option<ResumableSession>) -> Result<Link, Loss> {
         let asked = match kept {
             Some(session) => session.request(),
             None => ResumableSession::new()?.request(),
         };
-        let mut host = SecureWire::connect(&*self.connector, self.credentials.target(), &self.credentials.host_fingerprint).await?;
+        let mut host = SecureWire::connect(&*self.connector, relay.target(), &relay.host_fingerprint).await?;
         host.send(&Frame::Auth(self.credentials.device_token.clone())).await?;
         host.send(&Frame::Resume(asked)).await?;
         let reply = resume_reply(&mut host).await?;
@@ -208,7 +232,7 @@ impl Route {
                 id: asked.session_id,
                 ..ResumableSession::new()?
             };
-            let mut link = Link::new(host, session, VecDeque::new(), false);
+            let mut link = Link::new(Line::resumable(host, session, VecDeque::new()), false);
             link.greet().await?;
             return Ok(link);
         }
@@ -216,7 +240,7 @@ impl Route {
         match (kept.take(), missing) {
             (Some(mut session), Some(missing)) => {
                 session.received.acknowledged(Instant::now());
-                Ok(Link::new(host, session, missing, true))
+                Ok(Link::new(Line::resumable(host, session, missing), true))
             }
             _ => {
                 host.send(&goodbye()).await?;
@@ -246,34 +270,113 @@ pub(crate) fn goodbye() -> Frame {
 }
 
 pub(crate) enum Event {
-    /// 主機送來東西;文字訊息還沒收完時是 `None`。
-    Received(Option<Frame>),
+    /// 接得回的連線送來框;文字訊息還沒收完時是 `None`。
+    Framed(Option<Frame>),
     AckDue,
+    /// 直接連線送來訊息;心跳是 `None`。
+    Direct(Option<String>),
 }
 
-/// 目前連著的那條連線與它承載的 session。
-pub(crate) struct Link {
+/// 接得回的一條連線,與它承載的 session。
+struct ResumableLine {
     host: SecureWire,
     session: ResumableSession,
     missing: VecDeque<Frame>,
+    ack_at: Option<Instant>,
+}
+
+impl ResumableLine {
+    async fn send(&mut self, text: String) -> Result<(), Loss> {
+        let now = Instant::now();
+        self.session.sent.expire(now);
+        let (seq, _) = self.session.sent.push(text.clone(), now);
+        self.host.send(&Frame::Sequenced { seq, text }).await
+    }
+
+    async fn wait(&mut self) -> Result<Event, Loss> {
+        let ack_at = self.ack_at;
+        let ack_due = async {
+            match ack_at {
+                Some(at) => sleep_until(at).await,
+                None => pending().await,
+            }
+        };
+        tokio::select! {
+            biased;
+            () = ack_due => Ok(Event::AckDue),
+            frame = self.host.receive() => frame.map(Event::Framed),
+        }
+    }
+
+    async fn acknowledge(&mut self) -> Result<(), Loss> {
+        self.host.send(&Frame::Ack(self.session.received.last_received())).await?;
+        self.session.received.acknowledged(Instant::now());
+        self.ack_at = None;
+        Ok(())
+    }
+
+    async fn arrived(&mut self, frame: Option<Frame>) -> Result<Option<String>, Loss> {
+        match frame {
+            None | Some(Frame::Pong) => {}
+            Some(Frame::Ping) => self.host.send(&Frame::Pong).await?,
+            Some(Frame::Ack(through)) => self.session.sent.acknowledge(through),
+            Some(Frame::Sequenced { seq, text }) => match self.session.received.arrive(seq) {
+                Arrival::Deliver => {
+                    let now = Instant::now();
+                    let due = if self.session.received.ack_due(now) { now } else { now + ACK_INTERVAL };
+                    self.ack_at = Some(self.ack_at.map_or(due, |at| at.min(due)));
+                    return Ok(Some(text));
+                }
+                Arrival::Duplicate => {}
+                Arrival::Gap => return Err(Loss::DROPPED),
+            },
+            Some(Frame::Close { code, reason }) => return Err(Loss::host_closed(code, &reason)),
+            Some(_) => return Err(Loss::DROPPED),
+        }
+        Ok(None)
+    }
+}
+
+enum Line {
+    Resumable(Box<ResumableLine>),
+    Direct(DirectWire),
+}
+
+impl Line {
+    fn resumable(host: SecureWire, session: ResumableSession, missing: VecDeque<Frame>) -> Self {
+        Line::Resumable(Box::new(ResumableLine {
+            host,
+            session,
+            missing,
+            ack_at: None,
+        }))
+    }
+
+    async fn wait(&mut self) -> Result<Event, Loss> {
+        match self {
+            Line::Resumable(line) => line.wait().await,
+            Line::Direct(wire) => wire.receive().await.map(Event::Direct),
+        }
+    }
+}
+
+/// 目前連著、打過招呼的那條連線;上層不必知道它是哪一種。
+pub(crate) struct Link {
+    line: Line,
     /// 接回了原本的 session;否則主機不記得之前送過的請求。
     pub(crate) resumed: bool,
     /// 新的 session 才有。
     pub(crate) welcome: Option<Welcome>,
     heard_at: Instant,
-    ack_at: Option<Instant>,
 }
 
 impl Link {
-    fn new(host: SecureWire, session: ResumableSession, missing: VecDeque<Frame>, resumed: bool) -> Self {
+    fn new(line: Line, resumed: bool) -> Self {
         Link {
-            host,
-            session,
-            missing,
+            line,
             resumed,
             welcome: None,
             heard_at: Instant::now(),
-            ack_at: None,
         }
     }
 
@@ -308,85 +411,66 @@ impl Link {
 
     /// 補送斷線期間主機漏掉的。
     pub(crate) async fn catch_up(&mut self) -> Result<(), Loss> {
-        while let Some(frame) = self.missing.pop_front() {
-            self.transmit(&frame).await?;
+        if let Line::Resumable(line) = &mut self.line {
+            while let Some(frame) = line.missing.pop_front() {
+                line.host.send(&frame).await?;
+            }
         }
         Ok(())
     }
 
     pub(crate) async fn send(&mut self, text: String) -> Result<(), Loss> {
-        let now = Instant::now();
-        self.session.sent.expire(now);
-        let (seq, _) = self.session.sent.push(text.clone(), now);
-        self.transmit(&Frame::Sequenced { seq, text }).await
-    }
-
-    async fn transmit(&mut self, frame: &Frame) -> Result<(), Loss> {
-        self.host.send(frame).await
+        match &mut self.line {
+            Line::Resumable(line) => line.send(text).await,
+            Line::Direct(wire) => wire.send(text).await,
+        }
     }
 
     /// 等下一件要處理的事;可以被取消。
     pub(crate) async fn wait(&mut self) -> Result<Event, Loss> {
-        let ack_at = self.ack_at;
-        let ack_due = async {
-            match ack_at {
-                Some(at) => sleep_until(at).await,
-                None => pending().await,
-            }
-        };
+        let silent_at = self.heard_at + HOST_SILENCE;
         tokio::select! {
             biased;
-            () = ack_due => Ok(Event::AckDue),
-            frame = self.host.receive() => frame.map(Event::Received),
-            () = sleep_until(self.heard_at + HOST_SILENCE) => Err(Loss::DROPPED),
+            event = self.line.wait() => event,
+            () = sleep_until(silent_at) => Err(Loss::DROPPED),
         }
     }
 
     /// 處理一件事;主機送來新的文字訊息時回傳。會加密送出,不可取消。
     pub(crate) async fn handle(&mut self, event: Event) -> Result<Option<String>, Loss> {
-        let frame = match event {
-            Event::Received(frame) => frame,
-            Event::AckDue => {
-                self.transmit(&Frame::Ack(self.session.received.last_received())).await?;
-                self.session.received.acknowledged(Instant::now());
-                self.ack_at = None;
-                return Ok(None);
-            }
-        };
-        let now = Instant::now();
-        self.heard_at = now;
-        match frame {
-            None | Some(Frame::Pong) => {}
-            Some(Frame::Ping) => self.transmit(&Frame::Pong).await?,
-            Some(Frame::Ack(through)) => self.session.sent.acknowledge(through),
-            Some(Frame::Sequenced { seq, text }) => match self.session.received.arrive(seq) {
-                Arrival::Deliver => {
-                    let due = if self.session.received.ack_due(now) { now } else { now + ACK_INTERVAL };
-                    self.ack_at = Some(self.ack_at.map_or(due, |at| at.min(due)));
-                    return Ok(Some(text));
-                }
-                Arrival::Duplicate => {}
-                Arrival::Gap => return Err(Loss::DROPPED),
-            },
-            Some(Frame::Close { code, reason }) => return Err(Loss::host_closed(code, &reason)),
-            Some(_) => return Err(Loss::DROPPED),
+        if !matches!(event, Event::AckDue) {
+            self.heard_at = Instant::now();
         }
-        Ok(None)
+        match (&mut self.line, event) {
+            (_, Event::Direct(text)) => Ok(text),
+            (Line::Resumable(line), Event::Framed(frame)) => line.arrived(frame).await,
+            (Line::Resumable(line), Event::AckDue) => line.acknowledge().await.map(|()| None),
+            (Line::Direct(_), Event::Framed(_) | Event::AckDue) => Ok(None),
+        }
     }
 
-    /// 不再回來:告訴主機不必留著這個 session。
+    /// 不再回來:告訴主機不必留著這個 session。直接連線放掉就是了。
     pub(crate) async fn close(&mut self) {
-        let _ = self.transmit(&goodbye()).await;
+        if let Line::Resumable(line) = &mut self.line {
+            let _ = line.host.send(&goodbye()).await;
+        }
     }
 
     /// 同 `close`,並等它真的送出去。
     pub(crate) async fn leave(mut self) {
         self.close().await;
-        self.host.leave().await;
+        match self.line {
+            Line::Resumable(line) => line.host.leave().await,
+            Line::Direct(wire) => wire.leave().await,
+        }
     }
 
-    pub(crate) fn into_session(self) -> ResumableSession {
-        self.session
+    /// 斷線後可以接回的 session;直接連線沒有。
+    pub(crate) fn into_session(self) -> Option<ResumableSession> {
+        match self.line {
+            Line::Resumable(line) => Some(line.session),
+            Line::Direct(_) => None,
+        }
     }
 }
 
