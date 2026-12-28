@@ -15,7 +15,7 @@ purrdr-relay-wire = { path = "../relay-wire" }
 serde.workspace = true
 serde_json.workspace = true
 snow = { version = "0.10.3", default-features = false, features = ["std", "use-chacha20poly1305", "use-sha2", "use-curve25519", "use-getrandom"] }
-tokio.workspace = true
+tokio = { workspace = true, features = ["process"] }
 yawc = { version = "0.5.0", default-features = false, features = ["tls", "rustls-ring"] }
 
 [dev-dependencies]

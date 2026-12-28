@@ -1,5 +1,6 @@
-//! 行程內真的主機服務加假中繼,以及經它配對、核准好的 client;中繼 client 的操作測試共用。
+//! 行程內真的主機服務加假中繼與本機入口,以及經它們加入的 client;client 的操作測試共用。
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -8,10 +9,11 @@ use purrdr_host_service::device_store::ApprovalDecision;
 use purrdr_host_service::herdr_socket::{Platform, SocketEnvironment};
 use purrdr_host_service::management;
 use purrdr_host_service::relay::{Pairing, PairingStore, RelayKey, RelayRuntime, handshake};
-use purrdr_relay_client::{Client, Connection, Credentials, Stage};
+use purrdr_relay_client::{Client, Connection, Credentials, HostInstallation, Stage};
 use serde_json::json;
 use tempfile::TempDir;
 
+use super::doorway::Doorway;
 use super::fake_relay::{FakeConnection, FakeRelay};
 use super::relay_app::pairing_app_key_of_link;
 use super::{FakeHerdr, HANG_LIMIT, TestHostService, start_and_pair, test_config};
@@ -19,12 +21,20 @@ use super::{FakeHerdr, HANG_LIMIT, TestHostService, start_and_pair, test_config}
 const HOST_SECRET: [u8; 32] = [0x42; 32];
 const KEY: &str = "cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34";
 
+/// 怎麼連到同一台主機。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    Relay,
+    ThisComputer,
+}
+
 type Configure = Box<dyn Fn(HostServiceConfig) -> HostServiceConfig + Send + Sync>;
 
 pub struct RelayHost {
     pub service: TestHostService,
     pub herdr: FakeHerdr,
     relay: FakeRelay,
+    doorway: Doorway,
     connection: FakeConnection,
     client: Client,
     directory: TempDir,
@@ -56,8 +66,10 @@ impl RelayHost {
         let relay = FakeRelay::new();
         let configure: Configure = Box::new(configure);
         let service = launch(&herdr, &directory, &relay, &configure).await;
+        let doorway = Doorway::open(&service).await;
         RelayHost {
             service,
+            doorway,
             connection: within(relay.wait_for_connection(1)).await,
             client: Client::with_connector(Arc::new(relay.clone())),
             herdr,
@@ -70,14 +82,17 @@ impl RelayHost {
     /// 主機服務重新啟動:配對過的裝置還在,等待接回的 session 與它的訂閱不在了。
     pub async fn restart(self) -> RelayHost {
         let connections = self.relay.connection_count();
+        self.doorway.shut();
         drop(self.service);
         let service = launch(&self.herdr, &self.directory, &self.relay, &self.configure).await;
+        self.doorway.lead_to(&service);
         let connection = within(self.relay.wait_for_connection(connections + 1)).await;
         RelayHost { service, connection, ..self }
     }
 
-    /// 中繼服務沒有說明就切斷 client;主機還留著它的 session。
+    /// 沒有說明就切斷 client;經中繼時主機還留著它的 session。
     pub async fn drop_client(&self) {
+        self.doorway.cut();
         self.connection.drop_apps(None).await;
     }
 
@@ -85,15 +100,44 @@ impl RelayHost {
         std::fs::read_to_string(self.directory.path().join("logs/host-service.log")).unwrap_or_default()
     }
 
-    /// 配對、核准並連上。
-    pub async fn connect(&self) -> Connection {
-        let credentials = self.pair(&[]).await;
-        within(self.client.connect(&credentials)).await.unwrap()
+    /// 加入並連上。
+    pub async fn connect(&self, way: Way) -> Connection {
+        match way {
+            Way::Relay => {
+                let credentials = self.pair(&[]).await;
+                within(self.client.connect(&credentials)).await.unwrap()
+            }
+            Way::ThisComputer => {
+                let client = self.client_on_this_computer();
+                let credentials = within(client.join_this_computer("Laptop")).await.unwrap();
+                within(client.connect(&credentials)).await.unwrap()
+            }
+        }
     }
 
-    pub async fn connect_read_only(&self) -> Connection {
-        let credentials = self.pair(&["--read-only"]).await;
-        within(self.client.connect(&credentials)).await.unwrap()
+    pub async fn connect_read_only(&self, way: Way) -> Connection {
+        match way {
+            Way::Relay => {
+                let credentials = self.pair(&["--read-only"]).await;
+                within(self.client.connect(&credentials)).await.unwrap()
+            }
+            Way::ThisComputer => {
+                let device_token = self.service.pair_device("Laptop", true).device_token;
+                let stored = json!({"version": 1, "kind": "this_computer", "device_token": device_token});
+                let credentials = Credentials::from_secret_string(&stored.to_string()).unwrap();
+                within(self.client_on_this_computer().connect(&credentials)).await.unwrap()
+            }
+        }
+    }
+
+    /// 和主機服務在同一台電腦上的 client。
+    pub fn client_on_this_computer(&self) -> Client {
+        Client::with_installation(self.installation(env!("CARGO_BIN_EXE_purrdr-host-service")))
+    }
+
+    /// 主機服務的執行檔換成 `program`。
+    pub fn installation(&self, program: impl Into<PathBuf>) -> HostInstallation {
+        HostInstallation::at(program).with_state_directory(self.directory.path())
     }
 
     async fn pair(&self, flags: &[&str]) -> Credentials {
@@ -146,4 +190,19 @@ async fn launch(herdr: &FakeHerdr, directory: &TempDir, relay: &FakeRelay, confi
         ..test_config(herdr.socket.clone(), directory.path().to_owned())
     };
     start_and_pair(configure(config), tempfile::tempdir().unwrap()).await
+}
+
+/// 每個測試經每種連線方式各跑一次。
+#[macro_export]
+macro_rules! each_way {
+    ($($test:ident)*) => { $crate::each_way!(@ over_relay Relay $($test)*); $crate::each_way!(@ on_this_computer ThisComputer $($test)*); };
+    (@ $module:ident $way:ident $($test:ident)*) => {
+        mod $module {
+            use $crate::support::relay_host::Way;
+            $(#[tokio::test(flavor = "multi_thread")]
+            async fn $test() {
+                super::$test(Way::$way).await;
+            })*
+        }
+    };
 }

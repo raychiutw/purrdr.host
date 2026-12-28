@@ -1,18 +1,23 @@
-//! 連上中繼服務 `/v1/app` 的 WebSocket。金鑰只放 header,不放網址。
+//! 建立通道的接點:經中繼服務 `/v1/app` 的 WebSocket,或直接連主機服務的 WebSocket。金鑰與權杖只放 header,不放網址。
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, MissedTickBehavior, timeout};
 use yawc::close::CloseCode;
 use yawc::{Frame, HttpRequestBuilder, OpCode, Options, WebSocket, WebSocketError};
 
+use crate::error::Error;
+use crate::this_computer::{HostInstallation, ThisComputer};
+
 const QUEUE: usize = 128;
-/// 連上中繼服務的上限。
-const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
+/// 撥號的上限。
+pub(crate) const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(20);
 /// 一次寫入卡住多久就當連線已死。
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -47,35 +52,74 @@ pub enum DialError {
 }
 
 pub enum Incoming {
-    /// 中繼服務自己的通知(JSON),不是主機送的。
+    /// 經中繼時是中繼服務自己的通知(JSON),不是主機送的;直接連線時是主機送的協定訊息。
     Text(String),
     /// 主機送的資料。
     Binary(Vec<u8>),
-    /// 中繼服務關閉了連線,帶它給的關閉碼;之後不會再有東西。
+    /// 另一端的心跳,說明它還在。
+    Ping,
+    /// 另一端(中繼服務,或直接連線時的主機)關閉了連線,帶它給的關閉碼;之後不會再有東西。
     Closed(Option<u16>),
 }
 
-/// 一條中繼連線;`incoming` 結束或給 [`Incoming::Closed`] 代表斷線,放掉任一端就關閉。
-pub struct Wire {
-    pub incoming: mpsc::Receiver<Incoming>,
-    pub outgoing: mpsc::Sender<Vec<u8>>,
+/// 不經中繼、直接連的主機在哪裡。
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Place {
+    ThisComputer,
 }
 
+/// 一條連線:經中繼時送出密文,直接連線時送出協定訊息(JSON);`incoming` 結束或給 [`Incoming::Closed`] 代表斷線,放掉任一端就關閉。
+pub struct Wire<T = Vec<u8>> {
+    pub incoming: mpsc::Receiver<Incoming>,
+    pub outgoing: mpsc::Sender<T>,
+}
+
+/// 怎麼建立一條通道;連上之後的事與它無關。只實作 [`Connector::connect`] 就是只有中繼。
 pub trait Connector: Send + Sync {
+    /// 連上中繼服務。
     fn connect(&self, dial: Dial) -> BoxFuture<'_, Result<Wire, DialError>>;
+
+    /// 這台電腦上的主機服務能不能加入。
+    fn this_computer(&self) -> BoxFuture<'_, ThisComputer> {
+        Box::pin(async { ThisComputer::NotInstalled })
+    }
+
+    /// 以那台電腦的登入身分換一個裝置權杖。
+    fn join(&self, _place: Place, _device_name: String) -> BoxFuture<'_, Result<String, Error>> {
+        Box::pin(async { Err(Error::HostNotInstalled) })
+    }
+
+    /// 直接連上主機服務。權杖不被接受時照樣連上,由主機說明原因後關閉。
+    fn open(&self, _place: Place, _device_token: String) -> BoxFuture<'_, Result<Wire<String>, Error>> {
+        Box::pin(async { Err(Error::HostNotInstalled) })
+    }
 }
 
 pub(crate) async fn dial(connector: &dyn Connector, target: Dial) -> Result<Wire, DialError> {
     timeout(DIAL_TIMEOUT, connector.connect(target)).await.unwrap_or(Err(DialError::Network))
 }
 
+/// 正式的通道。`installation` 是這台電腦的主機服務;找不到家目錄時沒有。
 #[derive(Default)]
 pub(crate) struct WebSocketConnector {
+    installation: Option<HostInstallation>,
     #[cfg(test)]
     plaintext: bool,
 }
 
 impl WebSocketConnector {
+    pub(crate) fn new(installation: Option<HostInstallation>) -> Self {
+        WebSocketConnector {
+            installation,
+            ..WebSocketConnector::default()
+        }
+    }
+
+    fn installed(&self) -> Result<&HostInstallation, Error> {
+        self.installation.as_ref().ok_or(Error::HostNotInstalled)
+    }
+
     fn url(&self, relay_url: &str) -> Option<String> {
         #[cfg(test)]
         if self.plaintext {
@@ -100,33 +144,71 @@ impl Connector for WebSocketConnector {
                     WebSocketError::InvalidStatusCode(status) => DialError::Rejected(status),
                     _ => DialError::Network,
                 })?;
-            let (sink, stream) = socket.split();
-            let (received, incoming) = mpsc::channel(QUEUE);
-            let (outgoing, to_send) = mpsc::channel(QUEUE);
-            let (reading, reader_ended) = oneshot::channel::<()>();
-            let (writing, writer_ended) = oneshot::channel::<()>();
-            tokio::spawn(async move {
-                let _reading = reading;
-                tokio::select! {
-                    () = read(stream, &received) => {}
-                    () = received.closed() => {}
-                    _ = writer_ended => {}
-                }
-            });
-            tokio::spawn(async move {
-                let _writing = writing;
-                let closing = async {
-                    let _ = reader_ended.await;
-                    tokio::time::sleep(CLOSE_TIMEOUT).await;
-                };
-                tokio::select! {
-                    () = write(sink, to_send) => {}
-                    () = closing => {}
-                }
-            });
-            Ok(Wire { incoming, outgoing })
+            Ok(carry(socket, Frame::binary, ()))
         })
     }
+
+    fn this_computer(&self) -> BoxFuture<'_, ThisComputer> {
+        Box::pin(async move {
+            match &self.installation {
+                Some(installation) => installation.state().await,
+                None => ThisComputer::NotInstalled,
+            }
+        })
+    }
+
+    fn join(&self, place: Place, device_name: String) -> BoxFuture<'_, Result<String, Error>> {
+        Box::pin(async move {
+            match place {
+                Place::ThisComputer => self.installed()?.join(&device_name).await,
+            }
+        })
+    }
+
+    fn open(&self, place: Place, device_token: String) -> BoxFuture<'_, Result<Wire<String>, Error>> {
+        Box::pin(async move {
+            match place {
+                Place::ThisComputer => self.installed()?.open(&device_token).await,
+            }
+        })
+    }
+}
+
+/// 在背景搬 WebSocket 的兩個方向;兩個方向都結束、放掉 `socket` 之後才放掉 `held`。
+pub(crate) fn carry<S, T>(socket: WebSocket<S>, frame: fn(T) -> Frame, held: impl Send + Sync + 'static) -> Wire<T>
+where
+    S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    T: Send + 'static,
+{
+    let (sink, stream) = socket.split();
+    let (received, incoming) = mpsc::channel(QUEUE);
+    let (outgoing, to_send) = mpsc::channel(QUEUE);
+    let (reading, reader_ended) = oneshot::channel::<()>();
+    let (writing, writer_ended) = oneshot::channel::<()>();
+    let held = Arc::new(held);
+    let also_held = held.clone();
+    tokio::spawn(async move {
+        let _held = held;
+        let _reading = reading;
+        tokio::select! {
+            () = read(stream, &received) => {}
+            () = received.closed() => {}
+            _ = writer_ended => {}
+        }
+    });
+    tokio::spawn(async move {
+        let _held = also_held;
+        let _writing = writing;
+        let closing = async {
+            let _ = reader_ended.await;
+            tokio::time::sleep(CLOSE_TIMEOUT).await;
+        };
+        tokio::select! {
+            () = write(sink, to_send, frame) => {}
+            () = closing => {}
+        }
+    });
+    Wire { incoming, outgoing }
 }
 
 /// 把收到的訊息交出去,直到斷線、接收端放掉,或 ping 過量。
@@ -150,7 +232,7 @@ async fn read(mut stream: impl Stream<Item = Frame> + Unpin, received: &mpsc::Se
                 if pings > MAXIMUM_PINGS {
                     return;
                 }
-                None
+                Some(Incoming::Ping)
             }
             _ => None,
         };
@@ -163,19 +245,19 @@ async fn read(mut stream: impl Stream<Item = Frame> + Unpin, received: &mpsc::Se
 }
 
 /// 送出資料與定時 ping;送出端放掉後送 Close。
-async fn write(mut sink: impl Sink<Frame> + Unpin, mut to_send: mpsc::Receiver<Vec<u8>>) {
+async fn write<T>(mut sink: impl Sink<Frame> + Unpin, mut to_send: mpsc::Receiver<T>, frame: fn(T) -> Frame) {
     let mut keepalive = tokio::time::interval(KEEPALIVE_INTERVAL);
     keepalive.set_missed_tick_behavior(MissedTickBehavior::Delay);
     keepalive.tick().await;
     loop {
-        let frame = tokio::select! {
+        let next = tokio::select! {
             message = to_send.recv() => match message {
-                Some(bytes) => Frame::binary(bytes),
+                Some(message) => frame(message),
                 None => break,
             },
             _ = keepalive.tick() => Frame::ping(Vec::new()),
         };
-        if !matches!(timeout(SEND_TIMEOUT, sink.send(frame)).await, Ok(Ok(()))) {
+        if !matches!(timeout(SEND_TIMEOUT, sink.send(next)).await, Ok(Ok(()))) {
             return;
         }
     }
@@ -186,8 +268,6 @@ async fn write(mut sink: impl Sink<Frame> + Unpin, mut to_send: mpsc::Receiver<V
 // tungstenite 的握手 callback 簽名固定回大的 ErrorResponse，不是我們能改的。
 #[allow(clippy::result_large_err)]
 mod tests {
-    use std::sync::Arc;
-
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio_tungstenite::tungstenite::Message;
@@ -206,6 +286,13 @@ mod tests {
             relay_url: format!("https://127.0.0.1:{port}"),
             room: ROOM.to_owned(),
             app_key: KEY.to_owned(),
+        }
+    }
+
+    fn plaintext() -> WebSocketConnector {
+        WebSocketConnector {
+            plaintext: true,
+            ..WebSocketConnector::default()
         }
     }
 
@@ -240,7 +327,7 @@ mod tests {
             (seen, received, closed)
         });
 
-        let mut wire = WebSocketConnector { plaintext: true }.connect(dial(port)).await.unwrap();
+        let mut wire = plaintext().connect(dial(port)).await.unwrap();
         assert!(matches!(wire.incoming.recv().await, Some(Incoming::Text(text)) if text.contains("up")));
         assert!(matches!(wire.incoming.recv().await, Some(Incoming::Binary(bytes)) if bytes == [1, 2, 3]));
         wire.outgoing.send(vec![9, 8]).await.unwrap();
@@ -265,7 +352,7 @@ mod tests {
                 };
                 let _ = tokio_tungstenite::accept_hdr_async(stream, refuse).await;
             });
-            let result = WebSocketConnector { plaintext: true }.connect(dial(port)).await;
+            let result = plaintext().connect(dial(port)).await;
             assert_eq!(result.err(), Some(DialError::Rejected(status)));
         }
     }
@@ -277,7 +364,7 @@ mod tests {
             let (stream, _) = listener.accept().await.unwrap();
             tokio_tungstenite::accept_async(stream).await.unwrap().into_inner()
         });
-        let wire = WebSocketConnector { plaintext: true }.connect(dial(port)).await.unwrap();
+        let wire = plaintext().connect(dial(port)).await.unwrap();
         (wire, server.await.unwrap())
     }
 
@@ -349,10 +436,13 @@ mod tests {
         let (mut wire, mut relay) = connected().await;
         relay.write_all(&PING.repeat(5)).await.unwrap();
         relay.write_all(&[0x82, 1, 7]).await.unwrap();
+        for _ in 0..5 {
+            assert!(matches!(within(wire.incoming.recv()).await, Some(Incoming::Ping)));
+        }
         assert!(matches!(within(wire.incoming.recv()).await, Some(Incoming::Binary(bytes)) if bytes == [7]));
 
         let flood = tokio::spawn(async move { while relay.write_all(&PING.repeat(1000)).await.is_ok() {} });
-        assert!(within(wire.incoming.recv()).await.is_none());
+        within(async { while let Some(Incoming::Ping) = wire.incoming.recv().await {} }).await;
         within(flood).await.unwrap();
     }
 

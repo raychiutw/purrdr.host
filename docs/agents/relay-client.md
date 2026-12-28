@@ -9,20 +9,24 @@
 - `host-service/relay-client`(`purrdr-relay-client`):中繼 client(GLOSSARY)。不依賴 `service`,也不進主機服務的發行檔;`test-support` feature 只給測試換掉連線。
 - `host-service/relay-cli`(`purrdr-relay-cli`):中繼 client 的命令列小工具,薄外殼。
 
-中繼 client 的整合測試對行程內真的主機服務加假中繼:配對與連線在 `service/tests/relay_client.rs`,聊天、對話、送訊息與停止在 `relay_client_operations.rs`,核准與提問在 `relay_client_requests.rs`,終端機在 `relay_client_terminal.rs`(自己一個執行檔),共用 `service/tests/support/relay_host.rs`。`service/tests/support/relay_app.rs` 是獨立的參考實作,不得改成呼叫 client。規則:
+中繼 client 的整合測試對行程內真的主機服務加假中繼:配對與連線在 `service/tests/relay_client.rs`,聊天、對話、送訊息與停止在 `relay_client_operations.rs`,核准與提問在 `relay_client_requests.rs`,終端機在 `relay_client_terminal.rs`(自己一個執行檔),加入這台電腦在 `relay_client_this_computer.rs`,共用 `service/tests/support/relay_host.rs`。操作的測試以 `each_way!` 經每種連線方式各跑一次;新的連線方式加進 `Way`。`service/tests/support/relay_app.rs` 是獨立的參考實作,不得改成呼叫 client。規則:
 
 - 斷線由 client 自己處理(`relay-client/src/resume.rs`,規則同 ADR-0029):接得回就補送;接不回就開新的 session,重送讀取、不重送已送出的寫入。斷線後重連遇 409 可能是自己的舊連線還占著名額,有限次重試後才說裝置已滿;第一次連線遇 409 立刻說明。
+- 怎麼建立通道只有一個接點:`connector.rs` 的 `Connector`。經中繼是一條密文的線(`connect`),直接連是一條協定訊息的線(`open`);連上之後的打招呼、沉默逾時、重連與操作都在 `resume.rs` 的 `Link` 以上,不分連線方式。新的直接連線方式只加一個 `Place`、它的憑證內容與建立通道的方法。
+- 直接連線沒有接回:斷線後是新的 session,照「主機不記得」處理。主機每 15 秒的 WebSocket ping 算聽到主機,45 秒沒聽到就重連。
+- 加入與連線這台電腦,是執行主機服務的 `ssh-pair` 與 `bridge`(`host_program.rs`,只收一個怎麼執行指令的 `Command`)。權杖與裝置名稱只經標準輸入,不進參數;放掉連線後程式沒有自己結束就停掉它。偵測用不需要權杖的路徑,才不會在稽核留下被拒絕的連線。
+- 沒安裝與沒在執行在連上之後都算斷線,會繼續重試:主機服務更新或重新啟動時就會這樣。
 - 失敗原因是 `relay-client/src/error.rs` 的 `Error`,每一種要有依據:中繼的 401 不說明原因,只能說「可能」;401、409 以外的 HTTP 拒絕是 `RelayBusy`,不是連不到中繼;會改變主機的請求結果不明時用 `OutcomeUnknown`。
 - 主機在等核准的連線上不會自己 ping,所以由 client 每 15 秒 ping,45 秒沒收到主機任何東西就結束配對。
 - hello 帶 `accepts_herdr_state`(沒有 herdr 的主機也連得上、撤銷得掉),`app_version` 固定是 `0.56.0`,意思是看得懂那一版起的錯誤碼,不是 client 自己的版本;不帶的話主機會把較新的錯誤碼換成舊的,分不出結果不明與請求已經結束。
 - 公開介面只有型別化的操作,不露出協定訊息、訂閱編號或游標;`Connection` 上一個操作一個模組。主機沒有的功能回 `HostTooOld`,唯讀裝置的寫入回 `ReadOnly`,兩者都不送出。
-- 憑證要留到下次啟動時,用 `Credentials::to_secret_string` 存進系統安全儲存區,以 `from_secret_string` 讀回;格式帶版本,改欄位要遞增並仍讀得懂舊版,否則使用者得重新配對。
+- 憑證要留到下次啟動時,用 `Credentials::to_secret_string` 存進系統安全儲存區,以 `from_secret_string` 讀回;格式帶版本,改欄位要遞增並仍讀得懂舊版,否則使用者得重新配對。中繼以外的連線方式多一個 `kind`;沒有 `kind` 的就是中繼。
 - 持續更新的內容(聊天列表、對話、核准與提問)走 `host.rs` 的 `Follow`:第一次與每次重新同步都給全部,之後給增減;讀不到時說一次原因並繼續試。接得回時主機留著訂閱,不必重新同步。
 - 連線現在怎麼樣走 `Connection::status`(`status.rs`):連著、重連中與原因、結束與原因。第一次連不上由使用 client 的程式自己重試;連上之後斷線由 client 重連。
 - 聊天的最後一句(`previews.rs`)跟列表分開讀:先給列表,再把要讀的合併成一個請求;只讀新出現、狀態變了或換了對話的,工作中的每 30 秒再讀一次,剛停下來的補讀一次。帶上次的版本,路徑每條連線重新定位;讀不到不影響列表。最後一句是對話內容,`Debug` 不印。
 - 要記住一筆聊天(釘選、選取)用 `Chat::tab`:一筆聊天就是一個 Tab,Agent 重開、換對話或換 Pane 都不變。`ChatId` 是 Agent 現在的 Pane,只用來對它做事。Tab 關掉後 herdr 可能把編號給別的 Tab。
 - Agent 的顯示名稱(`agent_names.rs`)與 app 的 `AgentNames` 一致;認不得的顯示主機給的名稱。
-- `Credentials::is_same_host` 只比主機指紋,不必露出憑證內容;主機重裝後指紋會變,是另一台。
+- `Credentials::is_same_host` 只比同一種連線方式的憑證(中繼比主機指紋;主機重裝後指紋會變,是另一台)。不同連線方式是不是同一台,連上後比 `Connection::host_id`;它只用來認出同一台,不能用來信任主機。
 - 只有送訊息會重送寫入:每則 `OutgoingMessage` 帶自己的識別碼,重送的內容完全相同。停止、回答與其他寫入送出後結果不明就是 `OutcomeUnknown`,由使用者決定。
 - 終端機的輸入、改變大小與捲動不等回應,只送給還開著的那個串流;主機不記得這條連線時丟掉,不送到重新開啟的終端機。關閉前先送完已經收下的輸入。
 - 核准的選項與預覽、工具與模型的名稱、終端機結束的原因都用主機給的欄位,不解讀 Agent 的文字;主機沒給就是沒有。

@@ -4,6 +4,7 @@
 
 pub mod codex_app_server;
 pub mod control_socket;
+pub mod doorway;
 pub mod fake_orca;
 pub mod fake_relay;
 pub mod frozen_protocol;
