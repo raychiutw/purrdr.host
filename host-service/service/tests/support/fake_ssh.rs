@@ -1,8 +1,8 @@
 //! 假的 `ssh`:照選項核對主機金鑰,然後在本機以 shell 執行要求的遠端指令;不連任何地方。
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use purrdr_relay_client::SshSettings;
 use tempfile::TempDir;
@@ -116,9 +116,15 @@ impl FakeSsh {
         fs::remove_file(self.path(name)).unwrap();
     }
 
+    /// 由另一個程序寫檔:自己寫的話,同時跑的測試啟動程式時會帶著還開著的檔案,Linux 就不讓它執行(ETXTBSY)。
     fn script(&self, name: &str, content: &str) {
-        self.write(name, &format!("#!/bin/sh\nD='{}'\n{content}", self.directory.path().display()));
-        fs::set_permissions(self.path(name), fs::Permissions::from_mode(0o755)).unwrap();
+        let content = format!("#!/bin/sh\nD='{}'\n{content}", self.directory.path().display());
+        let mut writing = Command::new("sh");
+        writing
+            .args(["-c", r#"printf %s "$2" > "$1" && chmod 755 "$1""#, "sh"])
+            .arg(self.path(name))
+            .arg(content);
+        assert!(writing.status().unwrap().success());
     }
 
     /// 使用者沒連過這台主機。
