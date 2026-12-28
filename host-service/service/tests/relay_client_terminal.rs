@@ -348,7 +348,7 @@ fn tests() -> Vec<(String, Way, Test)> {
         }),
     ];
     let over = |way: Way| tests.iter().map(move |(name, test)| (format!("{way:?}::{name}"), way, *test));
-    over(Way::Relay).chain(over(Way::ThisComputer)).chain(over(Way::Https)).collect()
+    Way::ALL.iter().copied().flat_map(over).collect()
 }
 
 fn main() -> std::process::ExitCode {

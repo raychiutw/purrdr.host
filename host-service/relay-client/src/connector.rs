@@ -15,6 +15,9 @@ use yawc::{Frame, HttpRequestBuilder, OpCode, Options, WebSocket, WebSocketError
 
 use crate::error::Error;
 use crate::https::{Https, HttpsAnswer, HttpsFailure, HttpsRequest};
+use crate::ssh::{SshPlace, SshReach, SshSettings};
+use crate::ssh_destination::SshDestination;
+use crate::ssh_host_key::SshHostKey;
 use crate::this_computer::{HostInstallation, ThisComputer};
 
 const QUEUE: usize = 128;
@@ -72,6 +75,7 @@ pub enum Incoming {
 #[non_exhaustive]
 pub enum Place {
     ThisComputer,
+    Ssh(SshPlace),
     /// 有指紋就只認那把公鑰。
     Https(LinkAddress),
 }
@@ -90,6 +94,16 @@ pub trait Connector: Send + Sync {
     /// 這台電腦上的主機服務能不能加入。
     fn this_computer(&self) -> BoxFuture<'_, ThisComputer> {
         Box::pin(async { ThisComputer::NotInstalled })
+    }
+
+    /// 以 SSH 登入主機看看;主機金鑰沒見過時不登入,交出指紋。
+    fn reach_ssh(&self, _destination: SshDestination) -> BoxFuture<'_, Result<SshReach, Error>> {
+        Box::pin(async { Err(Error::SshNotInstalled) })
+    }
+
+    /// 使用者確認過指紋,記住這把主機金鑰。
+    fn trust_ssh(&self, _host_key: SshHostKey) -> BoxFuture<'_, Result<(), Error>> {
+        Box::pin(async { Err(Error::SshNotInstalled) })
     }
 
     /// 以那台電腦的登入身分換一個裝置權杖。
@@ -112,25 +126,31 @@ pub(crate) async fn dial(connector: &dyn Connector, target: Dial) -> Result<Wire
     timeout(DIAL_TIMEOUT, connector.connect(target)).await.unwrap_or(Err(DialError::Network))
 }
 
-/// 正式的通道。`installation` 是這台電腦的主機服務;找不到家目錄時沒有。
+/// 正式的通道。`installation` 是這台電腦的主機服務;找不到家目錄時沒有。`ssh` 沒設定就不能用 SSH。
 #[derive(Default)]
 pub(crate) struct WebSocketConnector {
     installation: Option<HostInstallation>,
+    ssh: Option<SshSettings>,
     https: Https,
     #[cfg(test)]
     plaintext: bool,
 }
 
 impl WebSocketConnector {
-    pub(crate) fn new(installation: Option<HostInstallation>) -> Self {
+    pub(crate) fn new(installation: Option<HostInstallation>, ssh: Option<SshSettings>) -> Self {
         WebSocketConnector {
             installation,
+            ssh,
             ..WebSocketConnector::default()
         }
     }
 
     fn installed(&self) -> Result<&HostInstallation, Error> {
         self.installation.as_ref().ok_or(Error::HostNotInstalled)
+    }
+
+    fn ssh(&self) -> Result<&SshSettings, Error> {
+        self.ssh.as_ref().ok_or(Error::ConnectionFailed)
     }
 
     fn url(&self, relay_url: &str) -> Option<String> {
@@ -170,10 +190,19 @@ impl Connector for WebSocketConnector {
         })
     }
 
+    fn reach_ssh(&self, destination: SshDestination) -> BoxFuture<'_, Result<SshReach, Error>> {
+        Box::pin(async move { self.ssh()?.reach(&destination).await })
+    }
+
+    fn trust_ssh(&self, host_key: SshHostKey) -> BoxFuture<'_, Result<(), Error>> {
+        Box::pin(async move { self.ssh()?.trust(&host_key).await })
+    }
+
     fn join(&self, place: Place, device_name: String) -> BoxFuture<'_, Result<String, Error>> {
         Box::pin(async move {
             match place {
                 Place::ThisComputer => self.installed()?.join(&device_name).await,
+                Place::Ssh(place) => self.ssh()?.join(&place, &device_name).await,
                 Place::Https(_) => Err(Error::ConnectionFailed),
             }
         })
@@ -187,6 +216,7 @@ impl Connector for WebSocketConnector {
         Box::pin(async move {
             match place {
                 Place::ThisComputer => self.installed()?.open(&device_token).await,
+                Place::Ssh(place) => self.ssh()?.open(&place, &device_token).await,
                 Place::Https(server) => self.https.open(&server, &device_token).await,
             }
         })

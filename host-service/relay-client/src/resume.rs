@@ -103,6 +103,7 @@ impl From<Error> for Loss {
             | Error::HostUnreachable
             | Error::CertificateUntrusted
             | Error::RelayUnreachable
+            | Error::SshUnreachable
             | Error::RelayBusy
             | Error::DeviceLimit
             | Error::HostBusy => Loss::Dropped(error),

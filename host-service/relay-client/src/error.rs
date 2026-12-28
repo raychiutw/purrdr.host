@@ -30,6 +30,20 @@ pub enum Error {
     DeviceRevoked,
     /// 中繼服務不認得這台裝置的金鑰;通常是主機移除了它,但無法確定。
     AccessRefused,
+    /// 不是 `ssh` 的目的地,或帶了不支援的選項。
+    InvalidSshDestination,
+    /// 這台電腦上找不到 `ssh`。
+    SshNotInstalled,
+    /// `ssh` 連不到主機或跳板機。
+    SshUnreachable,
+    /// `ssh` 沒有主機接受的金鑰,只剩輸入密碼這類互動的登入方式。
+    SshPasswordRequired,
+    /// 主機不接受 `ssh` 的金鑰,也沒有別的登入方式。
+    SshKeyRefused,
+    /// 沒有這台主機的金鑰紀錄;要重新加入並核對指紋。
+    SshHostKeyUnknown,
+    /// 主機的金鑰和之前的不同,或已經作廢;沒有登入。
+    SshHostKeyChanged,
     /// 主機服務太舊,沒有這項功能。
     HostTooOld,
     /// 主機上沒有安裝主機服務。
@@ -133,6 +147,23 @@ impl std::fmt::Display for Error {
             Error::DeviceRevoked => "The host has removed this device; run `purrdr pair` on the host to pair again.",
             Error::AccessRefused => {
                 "The relay does not accept this device any more. The host has probably removed it, but that is not certain; run `purrdr devices` on the host to check."
+            }
+            Error::InvalidSshDestination => {
+                "This is not an SSH destination; enter what you type after `ssh` in a terminal, such as `me@host` or `me@host -p 2222`, without other options."
+            }
+            Error::SshNotInstalled => "This computer has no `ssh` command; install OpenSSH, then try again.",
+            Error::SshUnreachable => {
+                "`ssh` could not reach the host; check the address, the network and any jump host, and that connecting with `ssh` in a terminal works."
+            }
+            Error::SshPasswordRequired => {
+                "The host asked `ssh` for a password or another interactive login, which Purrdr does not use; set up an SSH key for this host so that `ssh` in a terminal connects without asking, then try again."
+            }
+            Error::SshKeyRefused => {
+                "The host did not accept this computer's SSH keys; make sure the right key is loaded (`ssh-add`) and allowed on the host, then try again."
+            }
+            Error::SshHostKeyUnknown => "There is no record of this host's SSH key on this computer any more; add the host again and check its fingerprint.",
+            Error::SshHostKeyChanged => {
+                "The host's SSH key is not the one recorded before, so Purrdr did not log in. It may be a different computer; check with whoever runs the host before connecting again."
             }
             Error::HostTooOld => "Purrdr on the host is too old for this; run `purrdr update` on the host and try again.",
             Error::HostNotInstalled => "Purrdr is not installed on the host; install it there, then try again.",

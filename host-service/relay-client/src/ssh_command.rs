@@ -1,0 +1,287 @@
+//! 執行系統的 `ssh`:固定的選項、遠端指令,以及從它自己的紀錄看出為什麼不成功(ADR-0045)。
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use serde::{Deserialize, Serialize};
+use tokio::process::Command;
+
+use crate::error::Error;
+use crate::host_program::Launch;
+use crate::ssh_destination::SshDestination;
+
+/// 登入(可能經過跳板機)加上 Windows 啟動 PowerShell 的上限。
+const PATIENCE: Duration = Duration::from_secs(30);
+/// `ssh` 自己失敗時的結束碼;其他的是遠端指令的。
+const SSH_FAILED: i32 = 255;
+const NOT_FOUND: i32 = 127;
+const NOT_RUNNING: i32 = 3;
+/// 舊的主機服務不認得這個子命令。
+const USAGE: i32 = 2;
+
+/// 放在暫存資料夾裡,以相對路徑交給 `ssh`,不必處理路徑裡的特殊字元。
+const LOG: &str = "log";
+const KNOWN_HOSTS: &str = "known_hosts";
+
+/// 不問問題、不轉送、不共用別條連線、不改使用者的 `known_hosts`;其餘照使用者的設定。
+const OPTIONS: [&str; 14] = [
+    "BatchMode=yes",
+    "ConnectTimeout=10",
+    "ControlMaster=no",
+    "ControlPath=none",
+    "ClearAllForwardings=yes",
+    "Tunnel=no",
+    "RemoteCommand=none",
+    "PermitLocalCommand=no",
+    "UpdateHostKeys=no",
+    "CheckHostIP=no",
+    "VerifyHostKeyDNS=no",
+    "NoHostAuthenticationForLocalhost=no",
+    "FingerprintHash=sha256",
+    "HashKnownHosts=no",
+];
+
+/// 主機的作業系統決定遠端指令怎麼寫。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RemoteSystem {
+    Unix,
+    Windows,
+}
+
+impl RemoteSystem {
+    /// 印出作業系統名稱的指令;Windows 的 cmd 與 PowerShell 沒有它。
+    pub(crate) const PROBE: &str = "uname";
+
+    /// [`Self::PROBE`] 執行完的樣子說明是哪一種。
+    pub(crate) fn of_probe(code: i32, output: &str) -> Self {
+        let on_windows = |line: &str| ["MINGW", "MSYS", "CYGWIN"].iter().any(|name| line.starts_with(name));
+        if code == 0 && !output.lines().any(on_windows) {
+            RemoteSystem::Unix
+        } else {
+            RemoteSystem::Windows
+        }
+    }
+
+    /// 執行主機服務的子命令;內容固定,不含使用者的輸入。
+    pub(crate) fn host_service(self, subcommand: &'static str) -> String {
+        match self {
+            RemoteSystem::Unix => format!(r#""$HOME"/'.purrdr/host-service/bin/purrdr-host-service' {subcommand}"#),
+            RemoteSystem::Windows => powershell(&format!(
+                r#"$ProgressPreference='SilentlyContinue'
+$h=Join-Path $env:USERPROFILE '.purrdr\host-service\bin\purrdr-host-service.exe'
+if(-not(Test-Path -LiteralPath $h)){{exit {NOT_FOUND}}}
+& $h '{subcommand}'
+exit $LASTEXITCODE"#
+            )),
+        }
+    }
+}
+
+/// 只有英數字與 `+/=.-`,cmd、PowerShell 與 Git Bash 都原樣執行。
+fn powershell(script: &str) -> String {
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    format!("powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand {}", STANDARD.encode(bytes))
+}
+
+/// 主機金鑰和哪裡的紀錄核對。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum HostKeyRecord {
+    /// 使用者的 `ssh` 設定。
+    User,
+    /// 只看在 Purrdr 裡確認過的。
+    Purrdr,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Purpose {
+    /// 看主機金鑰有沒有見過;沒見過就停在登入之前。
+    Look(HostKeyRecord),
+    /// 拿到主機現在的金鑰,不交出任何登入用的金鑰。
+    Learn,
+    Use(HostKeyRecord),
+}
+
+/// `known_hosts` 是 Purrdr 自己的檔案。
+pub(crate) fn launch(program: &Path, known_hosts: &Path, destination: &SshDestination, purpose: Purpose, remote: &str) -> Result<Launch, Error> {
+    let attempt = Attempt::new().map_err(|_| Error::ConnectionFailed)?;
+    let (own_record, purpose_options): (bool, &[&str]) = match purpose {
+        Purpose::Look(record) => (record == HostKeyRecord::Purrdr, &["StrictHostKeyChecking=ask", "LogLevel=DEBUG1"]),
+        Purpose::Learn => (true, &["StrictHostKeyChecking=accept-new", "LogLevel=INFO", "PreferredAuthentications=none"]),
+        Purpose::Use(record) => (record == HostKeyRecord::Purrdr, &["StrictHostKeyChecking=yes", "LogLevel=INFO"]),
+    };
+    let mut command = Command::new(program);
+    command.current_dir(&attempt.directory).args(["-T", "-a", "-x", "-E", LOG]);
+    for option in OPTIONS.iter().chain(purpose_options) {
+        command.args(["-o", option]);
+    }
+    if own_record {
+        let records = match purpose {
+            Purpose::Learn => String::new(),
+            _ => std::fs::read_to_string(known_hosts).unwrap_or_default(),
+        };
+        std::fs::write(attempt.directory.join(KNOWN_HOSTS), records).map_err(|_| Error::ConnectionFailed)?;
+        for option in ["UserKnownHostsFile", "GlobalKnownHostsFile"] {
+            command.args(["-o", &format!("{option}={KNOWN_HOSTS}")]);
+        }
+    }
+    if let Some(port) = destination.port() {
+        command.args(["-p", &port.to_string()]);
+    }
+    command.args(["--", destination.target(), remote]);
+    command.env("LC_ALL", "C").env("SSH_ASKPASS_REQUIRE", "never").env_remove("SSH_ASKPASS");
+    #[cfg(unix)]
+    command.process_group(0);
+    Ok(Launch::over_ssh(command, PATIENCE, attempt))
+}
+
+/// 執行一次 `ssh` 用的暫存資料夾;放掉就刪除。
+pub(crate) struct Attempt {
+    directory: PathBuf,
+}
+
+impl Attempt {
+    fn new() -> std::io::Result<Self> {
+        let mut name = [0; 16];
+        getrandom::fill(&mut name)?;
+        let directory = std::env::temp_dir().join(format!("purrdr-ssh-{:032x}", u128::from_ne_bytes(name)));
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&directory)?;
+        #[cfg(not(unix))]
+        std::fs::create_dir(&directory)?;
+        Ok(Attempt { directory })
+    }
+
+    fn log(&self) -> String {
+        std::fs::read(self.directory.join(LOG)).map_or_else(|_| String::new(), |log| String::from_utf8_lossy(&log).into_owned())
+    }
+
+    /// 這一次記下的主機金鑰。
+    pub(crate) fn known_hosts(&self) -> String {
+        std::fs::read_to_string(self.directory.join(KNOWN_HOSTS)).unwrap_or_default()
+    }
+
+    /// 主機出示的金鑰種類與指紋;只在 [`Purpose::Look`] 有。
+    pub(crate) fn host_key(&self) -> Option<(String, String)> {
+        let log = self.log();
+        let shown = |line: &str| {
+            let line = line.strip_prefix("debug1: Server host ")?;
+            let mut words = line.strip_prefix("key: ").or_else(|| line.strip_prefix("certificate: "))?.split_whitespace();
+            let algorithm = words.next()?;
+            let algorithm = algorithm.split_once("-cert-").map_or(algorithm, |(plain, _)| plain);
+            let fingerprint = words.next()?.trim_end_matches(',');
+            fingerprint.starts_with("SHA256:").then(|| (algorithm.to_owned(), fingerprint.to_owned()))
+        };
+        log.lines().filter_map(shown).next_back()
+    }
+
+    /// 執行完卻不成功的原因。遠端的輸出不在 `ssh` 自己的紀錄裡。
+    pub(crate) fn explain(&self, code: Option<i32>) -> Error {
+        match code {
+            Some(SSH_FAILED) | None => why_ssh_failed(&self.log()),
+            Some(NOT_FOUND) => Error::HostNotInstalled,
+            Some(NOT_RUNNING) => Error::HostNotRunning,
+            Some(USAGE) => Error::HostTooOld,
+            Some(_) => Error::ConnectionFailed,
+        }
+    }
+
+    pub(crate) fn failed_itself(code: Option<i32>) -> bool {
+        matches!(code, Some(SSH_FAILED) | None)
+    }
+}
+
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.directory);
+    }
+}
+
+/// 依 OpenSSH 的訊息分類;認不得的不猜。
+fn why_ssh_failed(log: &str) -> Error {
+    let says = |any: &[&str]| any.iter().any(|text| log.contains(text));
+    if says(&[
+        "REMOTE HOST IDENTIFICATION HAS CHANGED",
+        "REVOKED HOST KEY",
+        " revoked by file ",
+        " key found for host ",
+    ]) {
+        return Error::SshHostKeyChanged;
+    }
+    if says(&["Host key verification failed."]) {
+        return Error::SshHostKeyUnknown;
+    }
+    if let Some((_, methods)) = log.rsplit_once("Permission denied (") {
+        let methods = methods.split(')').next().unwrap_or_default();
+        return match methods.contains("password") || methods.contains("keyboard-interactive") {
+            true => Error::SshPasswordRequired,
+            false => Error::SshKeyRefused,
+        };
+    }
+    if says(&["Too many authentication failures"]) {
+        return Error::SshKeyRefused;
+    }
+    let unreachable = [
+        "Could not resolve hostname",
+        "ssh: connect to host",
+        "Connection closed by",
+        "Connection reset by",
+        "Connection refused",
+        "timed out",
+        "No route to host",
+        "Network is unreachable",
+        "Host is down",
+    ];
+    if says(&unreachable) { Error::SshUnreachable } else { Error::ConnectionFailed }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn attempt(log: &str) -> Attempt {
+        let attempt = Attempt::new().unwrap();
+        std::fs::write(attempt.directory.join(LOG), log).unwrap();
+        attempt
+    }
+
+    #[test]
+    fn the_fingerprint_is_the_last_one_ssh_itself_reports() {
+        for (log, expected) in [
+            (
+                "debug1: Remote protocol version 2.0, remote software version debug1: Server host key: x SHA256:forged\r\ndebug1: Server host key: ssh-ed25519 SHA256:real\r\nHost key verification failed.\r\n",
+                Some(("ssh-ed25519", "SHA256:real")),
+            ),
+            (
+                "debug1: Server host certificate: ssh-ed25519-cert-v01@openssh.com SHA256:real, serial 0 ID \"studio\" CA ssh-ed25519 SHA256:authority valid forever\n",
+                Some(("ssh-ed25519", "SHA256:real")),
+            ),
+            ("debug1: Server host key: ssh-ed25519 MD5:00:11\n", None),
+            ("", None),
+        ] {
+            let expected = expected.map(|(algorithm, fingerprint)| (algorithm.to_owned(), fingerprint.to_owned()));
+            assert_eq!(attempt(log).host_key(), expected, "{log}");
+        }
+    }
+
+    #[test]
+    fn exit_codes_of_the_remote_command_are_not_mistaken_for_ssh_failing() {
+        let attempt = attempt("me@studio: Permission denied (publickey).\n");
+        assert_eq!(attempt.explain(Some(255)), Error::SshKeyRefused);
+        assert_eq!(attempt.explain(Some(127)), Error::HostNotInstalled);
+        assert_eq!(attempt.explain(Some(3)), Error::HostNotRunning);
+        assert_eq!(attempt.explain(Some(2)), Error::HostTooOld);
+        assert_eq!(attempt.explain(Some(1)), Error::ConnectionFailed);
+    }
+
+    #[test]
+    fn what_ssh_wrote_is_deleted_afterwards() {
+        let attempt = attempt("secret-detail");
+        let directory = attempt.directory.clone();
+        drop(attempt);
+        assert!(!directory.exists());
+    }
+}
