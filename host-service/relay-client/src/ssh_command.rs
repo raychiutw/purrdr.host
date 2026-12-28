@@ -1,5 +1,6 @@
 //! 執行系統的 `ssh`:固定的選項、遠端指令,以及從它自己的紀錄看出為什麼不成功(ADR-0045)。
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -20,6 +21,9 @@ const NOT_FOUND: i32 = 127;
 const NOT_RUNNING: i32 = 3;
 /// 舊的主機服務不認得這個子命令。
 const USAGE: i32 = 2;
+
+const DELETE_RETRY_INTERVAL: Duration = Duration::from_millis(50);
+const DELETE_RETRIES: u32 = 200;
 
 /// 放在暫存資料夾裡,以相對路徑交給 `ssh`,不必處理路徑裡的特殊字元。
 const LOG: &str = "log";
@@ -196,8 +200,30 @@ impl Attempt {
 
 impl Drop for Attempt {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.directory);
+        let directory = std::mem::take(&mut self.directory);
+        let delete = move || std::fs::remove_dir_all(&directory);
+        if cfg!(windows) {
+            delete_when_released(delete);
+        } else {
+            let _ = delete();
+        }
     }
+}
+
+/// Windows 上剛停掉的 `ssh.exe` 結束之前還占用著檔案:刪不掉就在背景再試,最多 [`DELETE_RETRIES`] 次。放掉的時候不一定有 tokio runtime,所以用執行緒。
+fn delete_when_released(mut delete: impl FnMut() -> std::io::Result<()> + Send + 'static) {
+    let mut is_deleted = move || delete().map_or_else(|error| error.kind() == ErrorKind::NotFound, |()| true);
+    if is_deleted() {
+        return;
+    }
+    let _ = std::thread::Builder::new().spawn(move || {
+        for _ in 0..DELETE_RETRIES {
+            std::thread::sleep(DELETE_RETRY_INTERVAL);
+            if is_deleted() {
+                return;
+            }
+        }
+    });
 }
 
 /// 依 OpenSSH 的訊息分類;認不得的不猜。
@@ -240,6 +266,9 @@ fn why_ssh_failed(log: &str) -> Error {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use super::*;
 
     fn attempt(log: &str) -> Attempt {
@@ -283,5 +312,41 @@ mod tests {
         let directory = attempt.directory.clone();
         drop(attempt);
         assert!(!directory.exists());
+    }
+
+    /// 呼叫的這一方先回來,占用解除之後才刪得掉;這裡沒有 tokio runtime。
+    #[test]
+    fn files_still_in_use_are_deleted_once_they_are_released_without_holding_up_the_caller() {
+        let released = Arc::new(AtomicBool::new(false));
+        let (deleted, waiting) = std::sync::mpsc::channel();
+        let is_released = released.clone();
+
+        delete_when_released(move || {
+            if !is_released.load(Ordering::SeqCst) {
+                return Err(ErrorKind::PermissionDenied.into());
+            }
+            deleted.send(()).unwrap();
+            Ok(())
+        });
+        released.store(true, Ordering::SeqCst);
+
+        assert_eq!(waiting.recv(), Ok(()));
+    }
+
+    /// 停掉之後的 `ssh.exe` 還占用著紀錄檔。
+    #[cfg(windows)]
+    #[test]
+    fn a_log_that_is_still_open_does_not_leave_the_directory_behind() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let attempt = attempt("secret-detail");
+        let directory = attempt.directory.clone();
+        let open = std::fs::OpenOptions::new().read(true).share_mode(0).open(directory.join(LOG)).unwrap();
+        drop(attempt);
+        assert!(directory.exists());
+        drop(open);
+        while directory.exists() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
