@@ -148,10 +148,10 @@ impl Attempt {
         let mut name = [0; 16];
         getrandom::fill(&mut name)?;
         let directory = std::env::temp_dir().join(format!("purrdr-ssh-{:032x}", u128::from_ne_bytes(name)));
-        let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&directory)?;
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&directory)?;
+        #[cfg(not(unix))]
+        std::fs::create_dir(&directory)?;
         Ok(Attempt { directory })
     }
 

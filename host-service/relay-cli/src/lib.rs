@@ -157,7 +157,7 @@ fn write_chats(chats: &[Chat], output: &mut impl Write) -> io::Result<()> {
 }
 
 async fn pair(client: &Client, link: &str, output: &mut impl Write, stop: &mut mpsc::Receiver<()>) -> Paired {
-    let mut pairing = match client.pair(link, DEVICE_NAME) {
+    let mut pairing = match client.pair_over_relay(link, DEVICE_NAME) {
         Ok(pairing) => pairing,
         Err(error) => {
             let _ = say(output, &error.to_string());

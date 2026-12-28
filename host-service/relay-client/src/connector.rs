@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
+use purrdr_relay_wire::device_link::LinkAddress;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, MissedTickBehavior, timeout};
@@ -13,6 +14,7 @@ use yawc::close::CloseCode;
 use yawc::{Frame, HttpRequestBuilder, OpCode, Options, WebSocket, WebSocketError};
 
 use crate::error::Error;
+use crate::https::{Https, HttpsAnswer, HttpsFailure, HttpsRequest};
 use crate::ssh::{SshPlace, SshReach, SshSettings};
 use crate::ssh_destination::SshDestination;
 use crate::ssh_host_key::SshHostKey;
@@ -28,6 +30,9 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 /// yawc 拒絕「大於等於」上限的訊息。
 const MESSAGE_LIMIT: usize = 65_535 + 1;
+/// 直接連主機服務時一個 frame 與一則訊息的上限,和主機服務相同。
+pub(crate) const DIRECT_FRAME_LIMIT: usize = 16 << 20;
+pub(crate) const DIRECT_MESSAGE_LIMIT: usize = 64 << 20;
 /// `PING_WINDOW` 之內收到更多協定 ping 就斷線。
 const MAXIMUM_PINGS: u32 = 20;
 const PING_WINDOW: Duration = Duration::from_secs(10);
@@ -71,6 +76,8 @@ pub enum Incoming {
 pub enum Place {
     ThisComputer,
     Ssh(SshPlace),
+    /// 有指紋就只認那把公鑰。
+    Https(LinkAddress),
 }
 
 /// 一條連線:經中繼時送出密文,直接連線時送出協定訊息(JSON);`incoming` 結束或給 [`Incoming::Closed`] 代表斷線,放掉任一端就關閉。
@@ -104,6 +111,11 @@ pub trait Connector: Send + Sync {
         Box::pin(async { Err(Error::HostNotInstalled) })
     }
 
+    /// 對 HTTPS 位址上的主機服務送一個請求。
+    fn https(&self, _server: LinkAddress, _request: HttpsRequest) -> BoxFuture<'_, Result<HttpsAnswer, HttpsFailure>> {
+        Box::pin(async { Err(HttpsFailure::Unreachable) })
+    }
+
     /// 直接連上主機服務。權杖不被接受時照樣連上,由主機說明原因後關閉。
     fn open(&self, _place: Place, _device_token: String) -> BoxFuture<'_, Result<Wire<String>, Error>> {
         Box::pin(async { Err(Error::HostNotInstalled) })
@@ -119,6 +131,7 @@ pub(crate) async fn dial(connector: &dyn Connector, target: Dial) -> Result<Wire
 pub(crate) struct WebSocketConnector {
     installation: Option<HostInstallation>,
     ssh: Option<SshSettings>,
+    https: Https,
     #[cfg(test)]
     plaintext: bool,
 }
@@ -128,8 +141,7 @@ impl WebSocketConnector {
         WebSocketConnector {
             installation,
             ssh,
-            #[cfg(test)]
-            plaintext: false,
+            ..WebSocketConnector::default()
         }
     }
 
@@ -191,8 +203,13 @@ impl Connector for WebSocketConnector {
             match place {
                 Place::ThisComputer => self.installed()?.join(&device_name).await,
                 Place::Ssh(place) => self.ssh()?.join(&place, &device_name).await,
+                Place::Https(_) => Err(Error::ConnectionFailed),
             }
         })
+    }
+
+    fn https(&self, server: LinkAddress, request: HttpsRequest) -> BoxFuture<'_, Result<HttpsAnswer, HttpsFailure>> {
+        Box::pin(async move { self.https.request(&server, request).await })
     }
 
     fn open(&self, place: Place, device_token: String) -> BoxFuture<'_, Result<Wire<String>, Error>> {
@@ -200,6 +217,7 @@ impl Connector for WebSocketConnector {
             match place {
                 Place::ThisComputer => self.installed()?.open(&device_token).await,
                 Place::Ssh(place) => self.ssh()?.open(&place, &device_token).await,
+                Place::Https(server) => self.https.open(&server, &device_token).await,
             }
         })
     }

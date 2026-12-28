@@ -1,4 +1,4 @@
-//! 行程內真的主機服務加假中繼與本機入口,以及經它們加入的 client;client 的操作測試共用。
+//! 行程內真的主機服務加假中繼、本機入口與 HTTPS 入口,以及經它們加入的 client;client 的操作測試共用。
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -7,8 +7,10 @@ use std::time::SystemTime;
 use purrdr_host_service::HostServiceConfig;
 use purrdr_host_service::device_store::ApprovalDecision;
 use purrdr_host_service::herdr_socket::{Platform, SocketEnvironment};
+use purrdr_host_service::https::{self, HttpsOptions};
 use purrdr_host_service::management;
 use purrdr_host_service::relay::{Pairing, PairingStore, RelayKey, RelayRuntime, handshake};
+use purrdr_host_service::running_service;
 use purrdr_relay_client::{Client, Connection, Credentials, HostInstallation, Stage};
 #[cfg(unix)]
 use purrdr_relay_client::{SshDestination, SshJoin};
@@ -30,6 +32,7 @@ const KEY: &str = "cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34c
 pub enum Way {
     Relay,
     ThisComputer,
+    Https,
     #[cfg(unix)]
     Ssh,
 }
@@ -38,6 +41,7 @@ impl Way {
     pub const ALL: &[Way] = &[
         Way::Relay,
         Way::ThisComputer,
+        Way::Https,
         #[cfg(unix)]
         Way::Ssh,
     ];
@@ -52,6 +56,7 @@ pub struct RelayHost {
     pub ssh: FakeSsh,
     relay: FakeRelay,
     doorway: Doorway,
+    https_doorway: Doorway,
     connection: FakeConnection,
     client: Client,
     directory: TempDir,
@@ -82,11 +87,14 @@ impl RelayHost {
             .unwrap();
         let relay = FakeRelay::new();
         let configure: Configure = Box::new(configure);
+        let (doorway, https_doorway) = (Doorway::open().await, Doorway::open().await);
+        https::set(directory.path(), &format!("https://127.0.0.1:{}", https_doorway.port), 0).unwrap();
         let service = launch(&herdr, &directory, &relay, &configure).await;
-        let doorway = Doorway::open(&service).await;
+        lead(&doorway, &https_doorway, &service).await;
         RelayHost {
             service,
             doorway,
+            https_doorway,
             connection: within(relay.wait_for_connection(1)).await,
             client: Client::with_connector(Arc::new(relay.clone())),
             herdr,
@@ -102,9 +110,10 @@ impl RelayHost {
     pub async fn restart(self) -> RelayHost {
         let connections = self.relay.connection_count();
         self.doorway.shut();
+        self.https_doorway.shut();
         drop(self.service);
         let service = launch(&self.herdr, &self.directory, &self.relay, &self.configure).await;
-        self.doorway.lead_to(&service);
+        lead(&self.doorway, &self.https_doorway, &service).await;
         let connection = within(self.relay.wait_for_connection(connections + 1)).await;
         RelayHost { service, connection, ..self }
     }
@@ -112,7 +121,23 @@ impl RelayHost {
     /// 沒有說明就切斷 client;經中繼時主機還留著它的 session。
     pub async fn drop_client(&self) {
         self.doorway.cut();
+        self.https_doorway.cut();
         self.connection.drop_apps(None).await;
+    }
+
+    /// HTTPS 監聽重開之後(換了金鑰),HTTPS 入口改轉到新的那一個。
+    pub async fn follow_new_https_listener(&self) {
+        let before = self.service.service.https_addresses();
+        within(async {
+            loop {
+                let now = self.service.service.https_addresses();
+                if !now.is_empty() && now != before {
+                    break self.https_doorway.lead_to(now[0]);
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await;
     }
 
     pub fn log(&self) -> String {
@@ -125,6 +150,10 @@ impl RelayHost {
             Way::Relay => {
                 let credentials = self.pair(&[]).await;
                 within(self.client.connect(&credentials)).await.unwrap()
+            }
+            Way::Https => {
+                let credentials = self.pair_over_https(&[]).await;
+                within(self.client_over_https().connect(&credentials)).await.unwrap()
             }
             Way::ThisComputer => {
                 let client = self.client_on_this_computer();
@@ -148,6 +177,10 @@ impl RelayHost {
             Way::Relay => {
                 let credentials = self.pair(&["--read-only"]).await;
                 within(self.client.connect(&credentials)).await.unwrap()
+            }
+            Way::Https => {
+                let credentials = self.pair_over_https(&["--read-only"]).await;
+                within(self.client_over_https().connect(&credentials)).await.unwrap()
             }
             Way::ThisComputer => {
                 let device_token = self.service.pair_device("Laptop", true).device_token;
@@ -182,19 +215,42 @@ impl RelayHost {
         HostInstallation::at(program).with_state_directory(self.directory.path())
     }
 
+    /// 主機公布的 HTTPS 位址。
+    pub fn https_address(&self) -> String {
+        format!("https://127.0.0.1:{}", self.https_doorway.port)
+    }
+
+    /// 只有正式的連線方式,不接假中繼。
+    pub fn client_over_https(&self) -> Client {
+        Client::with_installation(self.installation("no-such-program"))
+    }
+
+    async fn pair_over_https(&self, flags: &[&str]) -> Credentials {
+        let link = self.link(&self.https_address(), flags).await;
+        self.approved(self.client_over_https().pair(&link, "Laptop").unwrap()).await
+    }
+
     async fn pair(&self, flags: &[&str]) -> Credentials {
+        let link = self.link("https://studio.example.ts.net", flags).await;
+        within(self.connection.wait_until_app_key_is_listed(&pairing_app_key_of_link(&link), true)).await;
+        self.approved(self.client.pair_over_relay(&link, "Laptop").unwrap()).await
+    }
+
+    /// 主機上 `purrdr pair` 印出的連結:`address` 與中繼。
+    pub async fn link(&self, address: &str, flags: &[&str]) -> String {
         let state = self.directory.path().to_string_lossy().into_owned();
-        let arguments: Vec<String> = ["pair", "--address", "https://studio.example.ts.net", "--state-dir", &state]
+        let arguments: Vec<String> = ["pair", "--address", address, "--state-dir", &state]
             .iter()
             .chain(flags)
             .map(|argument| (*argument).to_owned())
             .collect();
         let run = move || management::run(&arguments, Platform::current(), &SocketEnvironment::default(), SystemTime::now());
         let output = within(tokio::task::spawn_blocking(run)).await.unwrap().unwrap();
-        let link = output.lines().find_map(|line| line.strip_prefix("  Link:         ")).unwrap().to_owned();
-        within(self.connection.wait_until_app_key_is_listed(&pairing_app_key_of_link(&link), true)).await;
+        output.lines().find_map(|line| line.strip_prefix("  Link:         ")).unwrap().to_owned()
+    }
 
-        let mut pairing = self.client.pair(&link, "Laptop").unwrap();
+    /// 主機端輸入新裝置畫面上的驗證碼,直到核准。
+    pub async fn approved(&self, mut pairing: purrdr_relay_client::Pairing) -> Credentials {
         loop {
             match within(pairing.next()).await.expect("還有下一個階段").unwrap() {
                 Stage::Connecting => {}
@@ -222,12 +278,23 @@ impl RelayHost {
     }
 }
 
+async fn lead(doorway: &Doorway, https_doorway: &Doorway, service: &TestHostService) {
+    doorway.lead_to(service.local_addr());
+    running_service::write(&service.state_path, doorway.port).unwrap();
+    https_doorway.lead_to(within(service.service.wait_for_https_listener()).await[0]);
+}
+
 async fn launch(herdr: &FakeHerdr, directory: &TempDir, relay: &FakeRelay, configure: &Configure) -> TestHostService {
     let config = HostServiceConfig {
         relay: RelayRuntime {
             backend: relay.backend(),
             handshake: Some(handshake::handshake(HOST_SECRET)),
             pairing_clock: None,
+        },
+        https: HttpsOptions {
+            bind: vec![std::net::Ipv4Addr::LOCALHOST.into()],
+            reload_interval: std::time::Duration::from_millis(50),
+            ..HttpsOptions::default()
         },
         ..test_config(herdr.socket.clone(), directory.path().to_owned())
     };
@@ -237,7 +304,7 @@ async fn launch(herdr: &FakeHerdr, directory: &TempDir, relay: &FakeRelay, confi
 /// 每個測試經每種連線方式各跑一次。
 #[macro_export]
 macro_rules! each_way {
-    ($($test:ident)*) => { $crate::each_way!(@ over_relay Relay $($test)*); $crate::each_way!(@ on_this_computer ThisComputer $($test)*); #[cfg(unix)] $crate::each_way!(@ over_ssh Ssh $($test)*); };
+    ($($test:ident)*) => { $crate::each_way!(@ over_relay Relay $($test)*); $crate::each_way!(@ on_this_computer ThisComputer $($test)*); $crate::each_way!(@ over_https Https $($test)*); #[cfg(unix)] $crate::each_way!(@ over_ssh Ssh $($test)*); };
     (@ $module:ident $way:ident $($test:ident)*) => {
         mod $module {
             use $crate::support::relay_host::Way;
