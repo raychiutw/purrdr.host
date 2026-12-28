@@ -31,6 +31,8 @@ pub trait AgentSource: Send + Sync + std::fmt::Debug {
     }
 }
 
+pub(crate) const SENDS: &[AgentCapability] = &[AgentCapability::Send, AgentCapability::PostToGroup];
+
 pub type ActResult = Result<Outcome, ActFailure>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,12 +48,19 @@ pub enum Action {
     Stop,
 }
 
+impl SourceSession {
+    pub fn offers(&self, any_of: &[AgentCapability]) -> bool {
+        any_of.iter().any(|capability| self.capabilities.contains(capability))
+    }
+}
+
 impl Action {
-    pub fn capability(&self) -> AgentCapability {
+    /// 有其中一項就做得到。
+    pub fn capabilities(&self) -> &'static [AgentCapability] {
         match self {
-            Action::Send { .. } => AgentCapability::Send,
-            Action::Answer { .. } => AgentCapability::Answer,
-            Action::Stop => AgentCapability::Stop,
+            Action::Send { .. } => SENDS,
+            Action::Answer { .. } => &[AgentCapability::Answer],
+            Action::Stop => &[AgentCapability::Stop],
         }
     }
 }
@@ -121,6 +130,7 @@ pub struct SourceSession {
     pub agent: Option<String>,
     pub status: AgentStatus,
     pub title: Option<String>,
+    pub group_name: Option<String>,
     pub cwd: Option<String>,
     pub session: Option<AgentSession>,
     pub capabilities: Vec<AgentCapability>,

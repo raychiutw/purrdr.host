@@ -317,9 +317,38 @@ struct Chats {
     transcripts: BTreeMap<String, Transcript>,
     cleared_after_list: Option<(String, String)>,
     namings: usize,
+    bots: Vec<Value>,
+    groups: Vec<Value>,
+    posts: Vec<Value>,
+    changes_group_before_post: Option<Value>,
 }
 
 impl Chats {
+    /// 照 Orca 1.4.324 實測:先認識別碼,再比版本。
+    fn post(&mut self, params: &Value) -> Result<Value, Value> {
+        let failure = |code: &str| json!({ "code": "runtime_error", "message": "", "data": { "botFailure": { "code": code } } });
+        if let Some(changed) = self.changes_group_before_post.take() {
+            self.groups = vec![changed];
+        }
+        if let Some(known) = self.posts.iter().find(|post| post["id"] == params["messageId"]) {
+            let is_same = known["text"] == params["text"] && known["groupId"] == params["groupId"];
+            return if is_same {
+                Ok(json!({ "message": known }))
+            } else {
+                Err(failure("groupMessageIdReused"))
+            };
+        }
+        let group = self.groups.iter().find(|group| group["id"] == params["groupId"]);
+        let group = group.ok_or_else(|| json!({ "code": "runtime_error", "message": "Group not found." }))?;
+        if group["revision"] != params["revision"] {
+            return Err(failure("groupChangedBeforeSend"));
+        }
+        let post = json!({ "id": params["messageId"], "groupId": group["id"], "threadId": params["threadId"], "text": params["text"],
+            "sequence": self.posts.len() + 1, "author": { "kind": "owner" }, "turns": [] });
+        self.posts.push(post.clone());
+        Ok(json!({ "message": post }))
+    }
+
     fn clear(&mut self, pane_key: &str, root: &str) {
         let row = self.rows.iter_mut().find(|row| row["paneKey"] == pane_key).unwrap();
         row["orcaSessionId"] = json!(root);
@@ -823,6 +852,37 @@ impl FakeOrca {
         });
     }
 
+    /// 一個 bot 群組;成員是(名字, 對話)。
+    pub fn open_group(&self, name: &str, members: &[(&str, &str)]) {
+        let members = |chats: &mut Chats| {
+            let listed: Vec<Value> = members
+                .iter()
+                .map(|(bot, session)| json!({ "botId": format!("bot-{bot}"), "sessionId": session }))
+                .collect();
+            chats.bots = members.iter().map(|(bot, _)| json!({ "id": format!("bot-{bot}"), "name": bot })).collect();
+            chats.groups = vec![json!({ "id": "group-1", "name": name, "revision": 1, "members": listed,
+                "replyMode": { "kind": "bot", "botId": chats.bots[0]["id"] } })];
+        };
+        self.change_chats(members);
+    }
+
+    pub fn change_group(&self, change: impl FnOnce(&mut Value)) {
+        self.change_chats(|chats| change(&mut chats.groups[0]));
+    }
+
+    /// 主機讀過群組之後、發言之前,群組變了。
+    pub fn change_group_before_post(&self, change: impl FnOnce(&mut Value)) {
+        self.change_chats(|chats| {
+            let mut group = chats.groups[0].clone();
+            change(&mut group);
+            chats.changes_group_before_post = Some(group);
+        });
+    }
+
+    pub fn posts(&self) -> Vec<Value> {
+        self.shared.chats.lock().unwrap().posts.clone()
+    }
+
     /// 一個 40x6、沒有歷史的終端機,裡面跑著 Agent。
     pub fn open_terminal(&self, pane_key: &str, root: &str) {
         self.add_row(json!({
@@ -1195,7 +1255,7 @@ impl FakeOrca {
     }
 
     pub fn actions(&self) -> Vec<Value> {
-        let is_action = |request: &Value| matches!(request["method"].as_str(), Some(method) if ACTIONS.contains(&method));
+        let is_action = |request: &Value| matches!(request["method"].as_str(), Some(method) if ACTIONS.contains(&method) || method == GROUP_POST);
         self.received().into_iter().filter(is_action).collect()
     }
 
@@ -1236,6 +1296,7 @@ const ACTIONS: [&str; 4] = [
     "agentSession.respondToApproval",
     "agentSession.respondToQuestion",
 ];
+const GROUP_POST: &str = "bots.groups.send";
 const STRUCTURED: &str = "agent-session.structured.v1";
 
 fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptions: &mut HashMap<String, Subscribed>) -> Result<Value, &'static str> {
@@ -1280,6 +1341,8 @@ fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptio
             }
             Ok(list)
         }
+        "bots.list" => Ok(json!({ "bots": chats.bots })),
+        "bots.groups.list" => Ok(json!({ "groups": chats.groups })),
         "session.tabs.listAll" => {
             let tabs: Vec<&Value> = chats.tabs.values().collect();
             Ok(json!({ "snapshots": [{ "worktree": "seed-list", "publicationEpoch": "e", "snapshotVersion": 1, "tabs": tabs }] }))
@@ -1507,15 +1570,23 @@ async fn serve(stream: TcpStream, shared: &Shared) -> Option<()> {
         shared.received.lock().unwrap().push(request.clone());
         let keepalive = channel.seal(&json!({ "_keepalive": true }).to_string());
         socket.send(Message::text(keepalive)).await.ok()?;
-        let answer = respond(&request, shared, &capabilities, &mut connected.subscriptions);
         let method = request["method"].as_str().unwrap();
+        let mut error = None;
+        let answer = if method == GROUP_POST {
+            let posted = shared.chats.lock().unwrap().post(&request["params"]);
+            posted.map_err(|failure| {
+                error = Some(failure);
+                "runtime_error"
+            })
+        } else {
+            respond(&request, shared, &capabilities, &mut connected.subscriptions)
+        };
         let confirms_after = *shared.confirms_after.lock().unwrap();
         if let Some(delay) = confirms_after.filter(|_| method.starts_with("agentSession.respondTo") || method == "agentSession.item") {
             announce(&mut connected, &mut channel, &mut socket).await?;
             tokio::time::sleep(delay).await;
         }
-        let is_action = ACTIONS.contains(&method) || method == "terminal.send";
-        let mut error = None;
+        let is_action = ACTIONS.contains(&method) || matches!(method, "terminal.send" | GROUP_POST);
         let answer = match &*shared.action_answer.lock().unwrap() {
             Some(Answer::HangsUp) if is_action => return None,
             Some(Answer::Result(result)) if is_action => Ok(result.clone()),

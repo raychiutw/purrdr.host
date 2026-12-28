@@ -74,7 +74,7 @@ impl HerdrSource {
             .into_iter()
             .find(|session| session.key == target.session && session.conversation == target.conversation)
             .ok_or(ActFailure::Changed)?;
-        if !session.capabilities.contains(&action.capability()) {
+        if !session.offers(action.capabilities()) {
             return Err(ActFailure::Unsupported);
         }
         match action {
@@ -159,6 +159,7 @@ fn source_session(agent: Agent) -> SourceSession {
         agent: agent.agent,
         status: agent.status,
         title: agent.title,
+        group_name: None,
         cwd: agent.cwd,
         session: agent.session,
         requests: Vec::new(),

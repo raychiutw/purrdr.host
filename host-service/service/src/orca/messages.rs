@@ -1,5 +1,6 @@
 use serde_json::{Map, Value, json};
 
+use super::groups;
 use crate::claude_transcript::{
     INPUT_PREVIEW_LIMIT, InterruptionKind, QuestionAnswer, QuestionOutcome, Role, TranscriptMessage, TranscriptPart, file_path, input_preview,
     tool_result_excerpt, unrecognized,
@@ -89,7 +90,9 @@ fn spoken(id: &str, body: &Value) -> (Role, Vec<TranscriptPart>) {
     for block in blocks {
         match block["type"].as_str() {
             Some("text") => {
-                let text = block["text"].as_str().unwrap_or_default().to_owned();
+                let text = block["text"].as_str().unwrap_or_default();
+                let own_words = groups::own_words(text).filter(|_| role == Some("user"));
+                let text = own_words.unwrap_or(text).to_owned();
                 if !text.trim().is_empty() {
                     parts.push(match role {
                         Some("reasoning") => TranscriptPart::Thinking { text },

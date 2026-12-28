@@ -114,7 +114,7 @@ impl State {
         let Some(session) = session.filter(|session| session.conversation == target.conversation) else {
             return Err(ActFailure::Changed);
         };
-        if !session.capabilities.contains(&action.capability()) {
+        if !session.offers(action.capabilities()) {
             return Err(ActFailure::Unsupported);
         }
         if let Some(reason) = &self.refusal {
@@ -145,6 +145,7 @@ pub fn session(key: &str) -> SourceSession {
         agent: Some("claude".to_owned()),
         status: AgentStatus::Idle,
         title: Some(format!("對話 {key}")),
+        group_name: None,
         cwd: Some("/Users/demo/Projects/seed-list".to_owned()),
         session: None,
         capabilities: vec![AgentCapability::Read],

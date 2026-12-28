@@ -13,8 +13,8 @@ use tokio::task::JoinSet;
 use crate::agent_observer::{self, AgentObserver, QueuedDelivery};
 use crate::agent_requests::Change;
 use crate::agent_source::{
-    ActFailure, ActResult, ActTarget, Action, AgentSource, Answer, Outcome, ReadRequest, Reading, RequestEnd, SourceChange, SourceFailure, SourceSession,
-    Unavailable,
+    ActFailure, ActResult, ActTarget, Action, AgentSource, Answer, Outcome, ReadRequest, Reading, RequestEnd, SENDS, SourceChange, SourceFailure,
+    SourceSession, Unavailable,
 };
 use crate::agent_terminal::{AttachedTerminal, TerminalAccess, TerminalInput};
 use crate::connection::sendable_status;
@@ -253,7 +253,7 @@ impl AgentSessions {
         Ok((source, target))
     }
 
-    fn check(&self, source: usize, target: &ActTarget, capability: AgentCapability) -> Result<(), ActFailure> {
+    fn check(&self, source: usize, target: &ActTarget, any_of: &[AgentCapability]) -> Result<(), ActFailure> {
         let listing = self.others[source].listing();
         if !listing.is_available() {
             return Err(ActFailure::Unavailable);
@@ -263,15 +263,11 @@ impl AgentSessions {
             .iter()
             .find(|session| session.key == target.session && session.conversation == target.conversation)
             .ok_or(ActFailure::Changed)?;
-        if session.capabilities.contains(&capability) {
-            Ok(())
-        } else {
-            Err(ActFailure::Unsupported)
-        }
+        if session.offers(any_of) { Ok(()) } else { Err(ActFailure::Unsupported) }
     }
 
     async fn act(&self, source: usize, target: ActTarget, action: Action, key: &str) -> ActResult {
-        self.check(source, &target, action.capability())?;
+        self.check(source, &target, action.capabilities())?;
         let acting = tokio::spawn(self.others[source].source.act(target, action, key));
         match tokio::time::timeout(ACT_TIMEOUT, acting).await {
             Ok(Ok(result)) => result,
@@ -414,6 +410,7 @@ impl ConnectionSessions {
                     session: session.session.clone(),
                     source: Some(id.to_owned()),
                     source_name: Some(name.to_owned()),
+                    group_name: session.group_name.clone(),
                     capabilities: Some(if is_available { session.capabilities.clone() } else { Vec::new() }),
                     conversation: reference.filter(|_| is_available),
                 });
@@ -447,12 +444,12 @@ impl ConnectionSessions {
 
     pub(crate) fn check_terminal(&self, pane_id: &str) -> Result<(), ActFailure> {
         let (source, target) = self.sessions.current(pane_id, None)?;
-        self.sessions.check(source, &target, AgentCapability::Terminal)
+        self.sessions.check(source, &target, &[AgentCapability::Terminal])
     }
 
     pub(crate) async fn attach_terminal(&self, pane_id: &str, expected_session: Option<&str>, access: TerminalAccess) -> Result<AttachedTerminal, ActFailure> {
         let (source, mut target) = self.sessions.current(pane_id, expected_session)?;
-        self.sessions.check(source, &target, AgentCapability::Terminal)?;
+        self.sessions.check(source, &target, &[AgentCapability::Terminal])?;
         if expected_session.is_none() {
             target.conversation = None;
         }
@@ -481,7 +478,7 @@ impl ConnectionSessions {
 
     pub(crate) fn check_send(&self, pane_id: &str, expected_session: &str) -> Result<(), ActFailure> {
         let (source, target) = self.sessions.current(pane_id, Some(expected_session))?;
-        self.sessions.check(source, &target, AgentCapability::Send)
+        self.sessions.check(source, &target, SENDS)
     }
 
     pub(crate) fn pending_requests(&self) -> Vec<AgentRequest> {
@@ -624,6 +621,7 @@ mod tests {
                 agent: None,
                 status: AgentStatus::Idle,
                 title: None,
+                group_name: None,
                 cwd: None,
                 session: None,
                 capabilities: vec![AgentCapability::Send],

@@ -18,6 +18,7 @@ const ALL_FEATURES: OrcaFeatures = OrcaFeatures {
     stops: true,
     answers: true,
     terminal_screen: true,
+    groups: true,
 };
 
 fn quick() -> OrcaOptions {

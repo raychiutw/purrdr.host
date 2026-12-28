@@ -113,6 +113,7 @@ mod orca_answers;
 mod orca_chats;
 mod orca_cli;
 mod orca_connection;
+mod orca_groups;
 mod orca_handshake;
 mod orca_push;
 mod orca_terminal_actions;
