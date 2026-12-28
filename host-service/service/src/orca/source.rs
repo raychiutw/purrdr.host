@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -14,7 +14,7 @@ use tokio::time::Instant;
 use super::actions;
 use super::answers;
 use super::calls::{CallFailure, OrcaCalls, Reply, Subscription};
-use super::chats::{Chats, is_terminal};
+use super::chats::{AwaitingAnswer, Chats, is_naming_only, is_terminal};
 use super::conversation::Conversation;
 use super::link::{ConnectFailure, OrcaFeatures};
 use super::prompts::{PromptWatchers, TerminalPrompt, Turns};
@@ -64,7 +64,7 @@ enum Current {
     Unavailable(Unavailable),
     Listed {
         sessions: Vec<SourceSession>,
-        awaiting_answer: HashSet<String>,
+        awaiting_answer: AwaitingAnswer,
         calls: OrcaCalls,
         features: OrcaFeatures,
         takes_answers: watch::Sender<bool>,
@@ -87,7 +87,7 @@ struct RequestReads {
 }
 
 impl RequestReads {
-    fn start(&mut self, calls: &OrcaCalls, session_id: String) {
+    fn start(&mut self, calls: &OrcaCalls, session_id: String, awaited: Option<String>) {
         if let Some(is_outdated) = self.sessions.get_mut(&session_id) {
             *is_outdated = true;
             return;
@@ -95,8 +95,7 @@ impl RequestReads {
         self.sessions.insert(session_id.clone(), false);
         let calls = calls.clone();
         self.running.spawn(async move {
-            let items = requests::pending(&calls, &session_id).await.ok();
-            let shown = items.map(|items| items.iter().filter_map(requests::shown).collect());
+            let shown = requests::read(&calls, &session_id, awaited.as_deref()).await.ok();
             (session_id, shown)
         });
     }
@@ -302,9 +301,10 @@ impl OrcaSource {
                 Ok(()) = answering.changed() => chats.stop_answering(),
             }
             let still_asking = chats.asking();
+            let awaiting = chats.awaiting_answer();
             for session_id in &still_asking {
                 if is_time_to_read || changed.as_ref() == Some(session_id) || !asking.contains(session_id) {
-                    reads.start(calls, session_id.clone());
+                    reads.start(calls, session_id.clone(), awaiting.get(session_id).cloned().flatten());
                 }
             }
             asking = still_asking;
@@ -314,7 +314,15 @@ impl OrcaSource {
     }
 
     fn awaits_answer(&self, conversation: &str) -> bool {
-        matches!(&self.state().current, Some(Current::Listed { awaiting_answer, .. }) if awaiting_answer.contains(conversation))
+        matches!(&self.state().current, Some(Current::Listed { awaiting_answer, .. }) if awaiting_answer.contains_key(conversation))
+    }
+
+    fn awaits_answer_to(&self, conversation: &str, question: &str) -> bool {
+        let state = self.state();
+        let Some(Current::Listed { awaiting_answer, .. }) = &state.current else {
+            return false;
+        };
+        awaiting_answer.get(conversation).is_some_and(|awaited| awaited.as_deref() == Some(question))
     }
 
     async fn act_now(self, target: ActTarget, action: Action, key: String) -> ActResult {
@@ -343,6 +351,9 @@ impl OrcaSource {
             Action::Send { .. } if self.awaits_answer(&id) => Err(ActFailure::Refused(AWAITS_ANSWER.to_owned())),
             Action::Send { text } => actions::send(&calls, &id, &text, &key).await,
             Action::Stop => actions::stop(&calls, &id, &key).await,
+            Action::Answer { request, revision, answer } if self.awaits_answer_to(&id, &request) => {
+                answers::answer_by_message(&calls, &id, &request, &revision, &answer, &key).await
+            }
             Action::Answer { request, revision, answer } => {
                 let result = answers::answer(&calls, &id, &request, &revision, &answer, &key).await;
                 if result == Err(ActFailure::Unsupported) {
@@ -441,10 +452,11 @@ fn capable(chats: &Chats, target: &ActTarget, action: &Action) -> Result<SourceS
 }
 
 async fn follow_statuses(calls: &OrcaCalls, chats: &mut Chats) -> Result<Option<Subscription>, CallFailure> {
+    chats.forget_statuses();
     let mut statuses = calls.subscribe("agentSession.subscribeStatus", Value::Null, |_| None);
     loop {
         match statuses.next().await {
-            Ok(event) if chats.apply(&event) => return Ok(Some(statuses)),
+            Ok(event) if chats.apply(&event) && !is_naming_only(&event) => return Ok(Some(statuses)),
             Ok(_) => {}
             Err(CallFailure::Refused(code)) if code == CHATS_NOT_OPENED => return Ok(None),
             Err(failure) => return Err(failure),

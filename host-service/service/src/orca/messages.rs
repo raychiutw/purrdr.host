@@ -1,13 +1,17 @@
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::claude_transcript::{
-    INPUT_PREVIEW_LIMIT, QuestionAnswer, QuestionOutcome, Role, TranscriptMessage, TranscriptPart, file_path, input_preview, tool_result_excerpt, unrecognized,
+    INPUT_PREVIEW_LIMIT, InterruptionKind, QuestionAnswer, QuestionOutcome, Role, TranscriptMessage, TranscriptPart, file_path, input_preview,
+    tool_result_excerpt, unrecognized,
 };
+use crate::codex_transcript::ASYNC_QUESTION_TOOL;
 use crate::message_text::message_text;
 use crate::question_result;
 use crate::transcript_json::{date_from_unix_milliseconds, truncated};
 
 const RESULT_SUFFIX: &str = "#result";
+const STOP_NOTE_PREFIX: &str = "orca:stop%3A";
+const STOP_REQUESTED: &str = "Cancellation requested.";
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Message {
@@ -22,7 +26,7 @@ pub(super) fn messages(item: &Value) -> Vec<Message> {
     let shown = match body["kind"].as_str() {
         Some("turn" | "approval") => Vec::new(),
         Some("message") => {
-            let (role, parts) = spoken(body);
+            let (role, parts) = spoken(id, body);
             vec![message(id.to_owned(), role, parts)]
         }
         Some("tool-call") if body["name"] == question_result::TOOL_NAME => Vec::new(),
@@ -32,7 +36,15 @@ pub(super) fn messages(item: &Value) -> Vec<Message> {
         Some("status") => {
             let is_hidden = body["turnLifecycle"].is_object() || body["liveRetryShown"] == true;
             let text = body["text"].as_str().filter(|text| !is_hidden && !text.trim().is_empty());
-            let note = text.map(|text| TranscriptPart::Note { text: text.to_owned() });
+            let note = text.map(|text| {
+                if id.starts_with(STOP_NOTE_PREFIX) && text == STOP_REQUESTED {
+                    TranscriptPart::Interruption {
+                        kind: InterruptionKind::Stopped,
+                    }
+                } else {
+                    TranscriptPart::Note { text: text.to_owned() }
+                }
+            });
             vec![message(id.to_owned(), Role::System, note.into_iter().collect())]
         }
         _ => vec![message(id.to_owned(), Role::System, body.as_object().map(unrecognized).into_iter().collect())],
@@ -69,15 +81,15 @@ fn with_result(id: &str, call: TranscriptPart, result: Option<TranscriptPart>) -
     shown
 }
 
-fn spoken(body: &Value) -> (Role, Vec<TranscriptPart>) {
+fn spoken(id: &str, body: &Value) -> (Role, Vec<TranscriptPart>) {
     let role = body["role"].as_str();
-    let blocks = body["blocks"].as_array().into_iter().flatten().filter_map(Value::as_object);
+    let blocks = body["blocks"].as_array().into_iter().flatten();
     let mut parts = Vec::new();
     let mut images = 0;
     for block in blocks {
-        match block.get("type").and_then(Value::as_str) {
+        match block["type"].as_str() {
             Some("text") => {
-                let text = block.get("text").and_then(Value::as_str).unwrap_or_default().to_owned();
+                let text = block["text"].as_str().unwrap_or_default().to_owned();
                 if !text.trim().is_empty() {
                     parts.push(match role {
                         Some("reasoning") => TranscriptPart::Thinking { text },
@@ -87,7 +99,10 @@ fn spoken(body: &Value) -> (Role, Vec<TranscriptPart>) {
                 }
             }
             Some("image-ref") => images += 1,
-            _ => parts.push(unrecognized(block)),
+            _ => match async_questions(block) {
+                Some(questions) => parts.push(asked(&call_id(id, block), &questions)),
+                None => parts.extend(block.as_object().map(unrecognized)),
+            },
         }
     }
     if images > 0 {
@@ -162,8 +177,27 @@ fn questions(body: &Value) -> Vec<Value> {
     }
 }
 
+/// Codex 不停下來等答案的提問(`request_user_input_async`),排成 Orca 其他提問的樣子。題號就是識別碼;有一題讀不懂就是 `None`。
+pub(super) fn async_questions(block: &Value) -> Option<Vec<Value>> {
+    if block["type"] != "tool-call" || block["name"] != ASYNC_QUESTION_TOOL {
+        return None;
+    }
+    let asked = block["input"]["questions"].as_array().filter(|asked| !asked.is_empty())?;
+    let questions = asked.iter().zip(0..).map(|(question, number)| {
+        let options = question["options"].as_array().into_iter().flatten().zip(0..);
+        let options = options.map(|(label, choice)| Some(json!({ "id": format!("{number}:{choice}"), "label": label.as_str()? })));
+        let id = number.to_string();
+        Some(json!({ "id": id, "freeTextQuestionId": id, "question": question["title"].as_str()?, "options": options.collect::<Option<Vec<_>>>()? }))
+    });
+    questions.collect()
+}
+
 fn question_call(id: &str, body: &Value) -> TranscriptPart {
-    let asked = questions(body)
+    asked(id, &questions(body))
+}
+
+fn asked(id: &str, questions: &[Value]) -> TranscriptPart {
+    let asked = questions
         .iter()
         .map(|question| {
             let options = question["options"].as_array().into_iter().flatten();
@@ -175,7 +209,7 @@ fn question_call(id: &str, body: &Value) -> TranscriptPart {
                 }
                 Value::Object(shown)
             });
-            serde_json::json!({
+            json!({
                 "question": question["question"],
                 "header": question["header"].as_str().unwrap_or_default(),
                 "multiSelect": question["multiSelect"] == true,

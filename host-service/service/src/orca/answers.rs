@@ -14,6 +14,7 @@ const QUESTION: Mutation = Mutation {
     signed_as: "agentSession.respondTo:question",
 };
 const NOT_FOR_US: [&str; 3] = ["invalid_argument", "method_not_found", "method_not_supported"];
+const DOES_NOT_FIT: &str = "the answer does not fit this request";
 const MAX_TEXT_BYTES: usize = 64 * 1024;
 const MAX_KEY_UNITS: usize = 1024;
 
@@ -27,7 +28,7 @@ pub(super) async fn answer(calls: &OrcaCalls, session_id: &str, request: &str, r
     let asked = requests::shown(item).filter(|asked| asked.revision == revision);
     let asked = asked.ok_or(ActFailure::Changed)?;
     let mut fields = json!({ "itemId": request, "expectedRevision": item["revision"] });
-    let mutation = put(&mut fields, &asked.content, answer).ok_or_else(|| refused("the answer does not fit this request"))?;
+    let mutation = put(&mut fields, &asked.content, answer).ok_or_else(|| refused(DOES_NOT_FIT))?;
     match actions::submit(calls, mutation, session_id, fields, key).await {
         Ok(result) if result["ok"] == true => proof(calls, session_id, request, mutation).await,
         Ok(result) => refusal(&result["refusal"]),
@@ -36,6 +37,34 @@ pub(super) async fn answer(calls: &OrcaCalls, session_id: &str, request: &str, r
         Err(CallFailure::Refused(code)) if code == "unauthorized" => Err(refused(&code)),
         Err(CallFailure::Refused(_) | CallFailure::Disconnected | CallFailure::NoAnswer) => Ok(Outcome::Unproven),
     }
+}
+
+/// 回答 [`requests::answered_by_message`] 的提問:寫成一則訊息,格式與 Orca 自己的相同。
+pub(super) async fn answer_by_message(calls: &OrcaCalls, session_id: &str, request: &str, revision: &str, answer: &Answer, key: &str) -> ActResult {
+    let item = item(calls, session_id, request).await.ok_or(ActFailure::Unavailable)?;
+    let asked = requests::answered_by_message(&item).filter(|asked| asked.revision == revision);
+    let asked = asked.ok_or(ActFailure::Changed)?;
+    let text = quoted(&asked.content, answer).ok_or_else(|| refused(DOES_NOT_FIT))?;
+    if actions::is_followed_by_message(calls, session_id, &item).await.ok_or(ActFailure::Unavailable)? {
+        return Err(ActFailure::AnsweredElsewhere(None));
+    }
+    actions::steer(calls, session_id, &text, key).await
+}
+
+fn quoted(asked: &RequestContent, answer: &Answer) -> Option<String> {
+    let (RequestContent::Question { questions }, Answer::Questions(replies)) = (asked, answer) else {
+        return None;
+    };
+    let answered = questions.iter().map(|question| {
+        let reply = replies.iter().find(|reply| reply.question == question.id)?;
+        let label = |id: &String| question.options.iter().find(|option| option.id == *id).map(|option| option.label.as_str());
+        let chosen = reply.options.iter().map(label).collect::<Option<Vec<_>>>()?;
+        let given = chosen.into_iter().chain(reply.text.as_deref()).collect::<Vec<_>>().join(", ");
+        let lines = question.question.split(['\r', '\n']).filter(|line| !line.is_empty());
+        (!given.is_empty()).then(|| format!("> {}\n\n{given}", lines.collect::<Vec<_>>().join(" ")))
+    });
+    let answered = answered.collect::<Option<Vec<_>>>()?.join("\n\n");
+    (answered.len() <= MAX_TEXT_BYTES).then_some(answered)
 }
 
 fn refused(reason: &str) -> ActFailure {
@@ -139,9 +168,7 @@ async fn proof(calls: &OrcaCalls, session_id: &str, request: &str, mutation: Mut
 }
 
 async fn item(calls: &OrcaCalls, session_id: &str, id: &str) -> Option<Value> {
-    let params = json!({ "sessionId": session_id, "itemId": id });
-    let mut result = calls.call("agentSession.item", params).await.ok()?;
-    result.get_mut("item").map(Value::take)
+    requests::item(calls, session_id, id).await.ok()
 }
 
 fn uri_component(text: &str) -> String {

@@ -2,9 +2,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use purrdr_host_service::agent_source::{ActFailure, ActResult, ActTarget, Action, AgentSource, Outcome, SourceChange, SourceSession};
+use purrdr_host_service::agent_source::{ActFailure, ActResult, ActTarget, Action, AgentSource, Outcome, SourceChange, SourceRequest, SourceSession};
 use purrdr_host_service::orca::{OrcaOptions, OrcaSource, Pairing, PairingStore, supervisor};
-use purrdr_host_service::protocol::AgentCapability;
+use purrdr_host_service::protocol::{AgentCapability, AgentStatus};
 use purrdr_host_service::service_log::ServiceLog;
 use serde_json::{Value, json};
 
@@ -135,6 +135,7 @@ async fn stopping_a_chat_at_rest_says_nothing_runs_and_asks_orca_for_nothing() {
 
 pub(crate) struct Listening {
     source: Arc<OrcaSource>,
+    first_listed: Vec<SourceSession>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
     _state: tempfile::TempDir,
 }
@@ -151,12 +152,13 @@ impl Listening {
         PairingStore::new(state.path()).save(&Pairing::from_link(&orca.link()).unwrap()).unwrap();
         let (control, supervising) = supervisor::spawn(state.path(), OrcaOptions::default(), ServiceLog::under(state.path()));
         let (source, following) = OrcaSource::start(&control);
-        let listening = Listening {
+        let mut listening = Listening {
             source,
+            first_listed: Vec::new(),
             tasks: vec![supervising, following],
             _state: state,
         };
-        listening.sessions().await;
+        listening.first_listed = listening.sessions().await;
         listening
     }
 
@@ -168,6 +170,17 @@ impl Listening {
                 return sessions;
             }
         }
+    }
+
+    pub(crate) async fn requests_until(&self, condition: impl Fn(&[SourceRequest]) -> bool) {
+        let deadline = tokio::time::Instant::now() + HANG_LIMIT;
+        while tokio::time::Instant::now() < deadline {
+            if condition(&self.sessions().await[0].requests) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("等待中的請求沒有變成預期的樣子");
     }
 
     pub(crate) async fn act(&self, action: Action, key: &str) -> ActResult {
@@ -395,6 +408,13 @@ async fn only_what_this_orca_can_do_is_offered() {
         assert_eq!(listening.act(action, "key").await, Err(ActFailure::Unsupported));
         assert_eq!(orca.actions().len(), 0);
     }
+}
+
+#[tokio::test]
+async fn chats_are_first_listed_with_their_statuses() {
+    let orca = orca_with_a_chat().await;
+
+    assert_eq!(Listening::to(&orca).await.first_listed[0].status, AgentStatus::Idle);
 }
 
 #[tokio::test]

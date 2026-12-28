@@ -2,7 +2,8 @@ use std::collections::HashSet;
 
 use serde_json::{Map, Value, json};
 
-use super::calls::{CallFailure, OrcaCalls};
+use super::calls::{CallFailure, OrcaCalls, Reply};
+use super::messages::async_questions;
 use crate::agent_source::{RequestContent, SourceOption, SourceQuestion, SourceQuestionOption, SourceRequest};
 use crate::protocol::PermissionOptionSemantic;
 
@@ -14,6 +15,25 @@ const CUT_DETAIL_UNITS: usize = 4000;
 const PLAN_TOOL: &str = "ExitPlanMode";
 const ONLY_QUESTION: &str = "q1";
 const MAX_QUESTIONS: usize = 4;
+
+/// 這個對話現在可以回答的請求;`awaited` 是等著下一則訊息當答案的那個提問。
+pub(super) async fn read(calls: &OrcaCalls, session_id: &str, awaited: Option<&str>) -> Result<Vec<SourceRequest>, CallFailure> {
+    let mut requests: Vec<SourceRequest> = pending(calls, session_id).await?.iter().filter_map(shown).collect();
+    if let Some(awaited) = awaited {
+        match item(calls, session_id, awaited).await {
+            Ok(item) => requests.extend(answered_by_message(&item)),
+            Err(CallFailure::Refused(_)) => {}
+            Err(failure) => return Err(failure),
+        }
+    }
+    Ok(requests)
+}
+
+pub(super) async fn item(calls: &OrcaCalls, session_id: &str, id: &str) -> Reply {
+    let params = json!({ "sessionId": session_id, "itemId": id });
+    let mut result = calls.call("agentSession.item", params).await?;
+    result.get_mut("item").map(Value::take).ok_or(CallFailure::NoAnswer)
+}
 
 pub(super) async fn pending(calls: &OrcaCalls, session_id: &str) -> Result<Vec<Value>, CallFailure> {
     let mut version = UNKNOWN_VERSION.to_owned();
@@ -47,7 +67,7 @@ pub(super) async fn pending(calls: &OrcaCalls, session_id: &str) -> Result<Vec<V
 
 pub(super) fn shown(item: &Value) -> Option<SourceRequest> {
     let body = &item["body"];
-    if item["shortened"] == true || body["shortened"] == true || is_cut(body) || body["resolution"]["state"] != "pending" {
+    if body["resolution"]["state"] != "pending" {
         return None;
     }
     let content = match body["kind"].as_str()? {
@@ -55,6 +75,23 @@ pub(super) fn shown(item: &Value) -> Option<SourceRequest> {
         "question" => RequestContent::Question { questions: questions(body)? },
         _ => return None,
     };
+    request(item, content)
+}
+
+/// 下一則訊息就是答案的提問;整則訊息要剛好問一次。
+pub(super) fn answered_by_message(item: &Value) -> Option<SourceRequest> {
+    let blocks = item["body"]["blocks"].as_array()?;
+    let mut asked = blocks.iter().filter(|block| block["type"] == "tool-call");
+    let grouped = json!({ "questions": async_questions(asked.next()?)? });
+    let questions = questions(&grouped).filter(|_| asked.next().is_none())?;
+    request(item, RequestContent::Question { questions })
+}
+
+fn request(item: &Value, content: RequestContent) -> Option<SourceRequest> {
+    let body = &item["body"];
+    if item["shortened"] == true || body["shortened"] == true || is_cut(body) {
+        return None;
+    }
     Some(SourceRequest {
         key: text(item, "itemId")?.to_owned(),
         revision: item["revision"].as_u64()?.to_string(),
@@ -88,7 +125,7 @@ fn approval(body: &Value) -> Option<RequestContent> {
                 let around = ["description", "decisionReason"].into_iter().filter_map(|field| text(body, field));
                 around.chain([detail]).collect::<Vec<_>>().join("\n\n")
             };
-            (tool.or_else(|| text(body, "title"))?, asked)
+            (tool.or_else(|| text(body, "title").map(asked_by_title))?, asked)
         }
         _ => return None,
     };
@@ -121,6 +158,15 @@ fn approval(body: &Value) -> Option<RequestContent> {
             })
             .collect(),
     })
+}
+
+/// Orca 的 Codex 核准沒有 `toolName`,工具只看得出在固定的標題裡。
+fn asked_by_title(title: &str) -> &str {
+    match title {
+        "Run a command?" => "Bash",
+        "Apply file changes?" => "apply_patch",
+        title => title,
+    }
 }
 
 fn options(asked: &Value) -> Option<Vec<(SourceQuestionOption, Option<&str>)>> {

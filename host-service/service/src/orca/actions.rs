@@ -14,32 +14,76 @@ const OPERATION_PERIOD_MS: u64 = 12 * 60 * 60 * 1000;
 const NOTHING_RUNS: &str = "no turn is running";
 const STOP_CHECKS: usize = 15;
 const STOP_CHECK_INTERVAL: Duration = Duration::from_millis(200);
+const STEER_CHECKS: usize = 15;
+const STEER_CHECK_INTERVAL: Duration = Duration::from_millis(200);
+const RECENT_ITEMS: usize = 40;
 
 pub(super) async fn send(calls: &OrcaCalls, session_id: &str, text: &str, key: &str) -> ActResult {
-    let fields = json!({
-        "body": { "kind": "message", "role": "user", "blocks": [{ "type": "text", "text": text.trim_end() }] },
-        "delivery": "queue-if-active",
-    });
+    let mut fields = message(text);
+    fields["delivery"] = json!("queue-if-active");
     match mutate(calls, "agentSession.send", session_id, fields, key).await? {
         Some(result) => sent(&result["value"]),
         None => Ok(Outcome::Unproven),
     }
 }
 
+/// 插進正在進行的那一輪;沒有在進行就開始新的一輪。Agent 收下才是 `Confirmed`。
+pub(super) async fn steer(calls: &OrcaCalls, session_id: &str, text: &str, key: &str) -> ActResult {
+    let Some(result) = mutate(calls, "agentSession.send", session_id, message(text), key).await? else {
+        return Ok(Outcome::Unproven);
+    };
+    let outcome = sent(&result["value"])?;
+    let id = &result["value"]["clientMessageId"];
+    if outcome != Outcome::Accepted || !id.is_string() {
+        return Ok(outcome);
+    }
+    for _ in 0..STEER_CHECKS {
+        let page = latest_page(calls, session_id, RECENT_ITEMS).await.unwrap_or_default();
+        let is_ours = |submission: &&Value| submission["clientMessageId"] == *id || submission["queuedMessageId"] == *id;
+        if let Some(submission) = page["submissions"].as_array().into_iter().flatten().find(is_ours)
+            && dispatched(submission)? == Outcome::Confirmed
+        {
+            return Ok(Outcome::Confirmed);
+        }
+        tokio::time::sleep(STEER_CHECK_INTERVAL).await;
+    }
+    Ok(Outcome::Accepted)
+}
+
+/// 這個項目之後,使用者已經送出一則訊息(送達中也算)。
+pub(super) async fn is_followed_by_message(calls: &OrcaCalls, session_id: &str, item: &Value) -> Option<bool> {
+    let page = latest_page(calls, session_id, RECENT_ITEMS).await?;
+    let is_later = |submission: &Value| {
+        let is_sent = submission["source"]["kind"] == "user" && submission["dispatchState"] != "rejected";
+        is_sent && submission["submittedSequence"].as_u64() > item["sequence"].as_u64()
+    };
+    Some(page["submissions"].as_array().is_some_and(|submissions| submissions.iter().any(is_later)))
+}
+
+fn message(text: &str) -> Value {
+    json!({ "body": { "kind": "message", "role": "user", "blocks": [{ "type": "text", "text": text.trim_end() }] } })
+}
+
 fn sent(value: &Value) -> ActResult {
-    let submission = &value["submission"];
-    match (value["queued"]["state"].as_str(), submission["dispatchState"].as_str()) {
-        (Some("waiting" | "dispatched" | "returned"), _) | (_, Some("pending")) => Ok(Outcome::Accepted),
-        (Some("withdrawn"), _) => refused("the message was withdrawn in Orca"),
-        (_, Some("accepted")) => Ok(Outcome::Confirmed),
-        (_, Some("rejected")) if submission["keptAsQueuedMessageId"].is_string() => Ok(Outcome::Accepted),
-        (_, Some("rejected")) => refused(submission["reason"].as_str().unwrap_or("the agent did not take the message")),
+    match value["queued"]["state"].as_str() {
+        Some("waiting" | "dispatched" | "returned") => Ok(Outcome::Accepted),
+        Some("withdrawn") => refused("the message was withdrawn in Orca"),
+        _ => dispatched(&value["submission"]),
+    }
+}
+
+fn dispatched(submission: &Value) -> ActResult {
+    match submission["dispatchState"].as_str() {
+        Some("pending") => Ok(Outcome::Accepted),
+        Some("accepted") => Ok(Outcome::Confirmed),
+        Some("rejected") if submission["keptAsQueuedMessageId"].is_string() => Ok(Outcome::Accepted),
+        Some("rejected") => refused(submission["reason"].as_str().unwrap_or("the agent did not take the message")),
         _ => Ok(Outcome::Unproven),
     }
 }
 
 pub(super) async fn stop(calls: &OrcaCalls, session_id: &str, key: &str) -> ActResult {
-    let before = latest_page(calls, session_id).await.ok_or(ActFailure::Unavailable)?;
+    let before = latest_page(calls, session_id, 1).await.ok_or(ActFailure::Unavailable)?;
     if before["working"] == false {
         return refused(NOTHING_RUNS);
     }
@@ -51,7 +95,7 @@ pub(super) async fn stop(calls: &OrcaCalls, session_id: &str, key: &str) -> ActR
         _ => return Ok(Outcome::Unproven),
     }
     for _ in 0..STOP_CHECKS {
-        if latest_page(calls, session_id).await.is_some_and(|page| has_ended(&page, turn)) {
+        if latest_page(calls, session_id, 1).await.is_some_and(|page| has_ended(&page, turn)) {
             return Ok(Outcome::Confirmed);
         }
         tokio::time::sleep(STOP_CHECK_INTERVAL).await;
@@ -59,8 +103,8 @@ pub(super) async fn stop(calls: &OrcaCalls, session_id: &str, key: &str) -> ActR
     Ok(Outcome::Accepted)
 }
 
-async fn latest_page(calls: &OrcaCalls, session_id: &str) -> Option<Value> {
-    let params = json!({ "sessionId": session_id, "direction": "tail", "limit": 1 });
+async fn latest_page(calls: &OrcaCalls, session_id: &str, items: usize) -> Option<Value> {
+    let params = json!({ "sessionId": session_id, "direction": "tail", "limit": items });
     let mut history = calls.call("agentSession.history", params).await.ok()?;
     history["page"].is_object().then(|| history["page"].take())
 }

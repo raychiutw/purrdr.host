@@ -20,15 +20,23 @@
 - 加密只實作 E2EE v2 直連加 `aes-256-gcm`(1.4.319 與 2026-12-22 的 `main` 都有),格式以 `fixtures/orca-1.4.319/handshake.json` 守門。不退回舊的加密格式,Orca 不認得就是「版本不相容」。
 - 不要用 `appVersion` 判斷功能,看協定版本範圍(要涵蓋 3)與能力清單(`OrcaFeatures`)。
 - 配對失效與版本不相容每 5 分鐘才重試:Orca 會統計連續被拒的登入。
+- 狀態訂閱的 `snapshot` 要**併進**已知的狀態,不是取代;對話不在了另有 `removed`。Orca 替對話命名時會廣播只有名稱、`sessions` 是空的快照,訂閱時也先送一份。重新訂閱才清空。
+- 停止註記是識別為 `orca:stop%3A…` 的狀態列,送成 `interruption`,不送英文原文。
 - 送訊息與停止(`orca/actions.rs`,#450)的規則:
   - 送訊息一律帶 `delivery: "queue-if-active"`。不帶時 Orca 預設插進正在進行的那一輪。
-  - 摘要帶 `awaitsAnswer` 時不送:Orca 會把下一則訊息當成那個提問的答案。
+  - 摘要帶 `awaitsAnswer` 時不送一般訊息:Orca 會把下一則訊息當成那個提問的答案。要回答就走下面的提問回答。
   - 只有 Orca 明確拒絕(`ok:false`,或四種參數與權限錯誤)和確定沒寫上連線的(`CallFailure::NotSent`)才回 `Err`;其餘錯誤、逾時、斷線都回 `Unproven`。`agent_session_operation_unknown` 是 Orca 自己也不確定,不算拒絕;例外是 `details.reason` 為 `rewindUnconfirmed`:Orca 在寫入前就擋下,確定沒有送出,算拒絕。
   - `clientOperationId` 由請求鍵算出,Orca 以它去重;內容指紋的格式以 `tests/orca_actions.rs` 裡用 Orca 原始碼算出的值守門。
 - 回答核准與提問(`orca/requests.rs`、`orca/answers.rs`,#451)的規則:
   - 等待中的請求只從 `agentSession.currentRequests` 讀:內容完整,不受手機範圍的 256／512 bytes 摘錄影響,子 Agent 的也在裡面。訂閱與歷史裡的項目可能是縮短的,不拿來給人核准。
   - 看不完整的不放進 `requests`(Claude 的 `detail` 超過 4000 字會被 Orca 截斷、Orca 自己的截斷註記、沒有 `detail`、不認得的 `subject`、預填的答案)。沒有任何可回答的請求時收回 `answer` 能力;app 看到 `blocked` 而沒有 `answer` 就請使用者到 Orca。
   - 回答前重讀一次並核對 itemId 與 revision,不看 fence。成功後再用 `agentSession.item` 讀回:別人已選同一個選項、或 Orca 沒能把答案交給 Agent(`<itemId>#delivery` 那一列),Orca 都回 `ok:true`。
+  - Codex 不停下來等答案的提問(`request_user_input_async`)不在 `currentRequests`:它是 assistant 訊息裡的 `tool-call` 區塊,等著回答的項目看狀態摘要的 `awaitsQuestion.itemId`(只有最新的一個)。用 `agentSession.item` 讀完整內容,答案寫成一則訊息(每題 `> 題目`、空行、答案,與 Orca 自己的相同),**不帶 `delivery`**,插進正在進行的一輪:排進佇列的要等這一輪結束,Codex 收不到。
+    - 送出前看歷史頁的 `submissions`:提問之後已有使用者的訊息(送達中也算)就是已回答,不再送。摘要的狀態事件會晚到,不能只看它。
+    - 對應的 submission(`clientMessageId` 或 `queuedMessageId` 是回覆裡的識別)為 `accepted` 才算 Codex 收到。摘要不再等這個提問不是證明:使用者可能在 Orca 略過,或 Codex 又問了新的一題。
+    - 權限模式或 Plan 模式與這一輪不同時,Orca 會改排到下一輪,結果是 `Accepted`。
+    - 這種提問沒有 `resolution`,在 Orca 上回答、略過或 Codex 自己結束都分不出來:請求消失一律是 `Gone`。
+  - Codex 的核准沒有 `toolName`,只有固定標題(`Run a command?`、`Apply file changes?`)對應成 `Bash`、`apply_patch`,其他標題原樣顯示。
   - 這個 Orca 不收我們的回答時(`invalid_argument` 或沒有這個方法),這條連線不再宣告 `answer`。
   - 指紋用的方法名是 `agentSession.respondTo:approval` 與 `agentSession.respondTo:question`,不是 RPC 名。
 - 終端機 Agent(`orca/terminals.rs`,#452)的規則:

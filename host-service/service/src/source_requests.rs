@@ -160,7 +160,7 @@ impl Asked {
                 options,
             } => {
                 let content = PermissionContent {
-                    preview: Some(approval_preview::preview(tool_name, tool_input_json)),
+                    preview: Some(approval_preview::preview_from_source(tool_name, tool_input_json)),
                     tool_name: tool_name.clone(),
                     tool_input_json: tool_input_json.clone(),
                     options: options.iter().zip(0..).map(shown_option).collect(),
