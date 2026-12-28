@@ -1,12 +1,13 @@
 //! `purrdr tailscale set|off|status`:Tailscale 設定(ADR-0035)。
 //!
-//! 設好 `tailscale serve` 並把 HTTPS 位址寫進 `config.json`(`purrdr pair` 讀它);自己的紀錄放在 `tailscale.json`,`off` 只還原紀錄裡的東西。
+//! 設好 `tailscale serve` 並把 HTTPS 位址加進主機的位址清單(ADR-0044,其他位址不動);自己的紀錄放在 `tailscale.json`,`off` 只還原紀錄裡的東西。
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use super::{DEFAULT_HTTPS_PORT, OwnServe, PortUse, ServeStatus, Tailscale, TailscaleError, certificate_transparency_notice, https_address};
+use crate::https::{AddressList, AddressProvider};
 use crate::install::InstallPlatform;
 use crate::install::service_config;
 use crate::install::system::HostSystem;
@@ -61,6 +62,8 @@ pub struct SetRequest {
 pub struct SetOutcome {
     pub https_address: String,
     pub https_port: u16,
+    /// 配對這個位址要執行的指令。
+    pub pair_command: String,
     /// 沒能完成、但不影響結果的項目(例如關掉換埠前的舊 HTTPS 埠)。
     pub warnings: Vec<String>,
 }
@@ -118,6 +121,8 @@ impl<S: HostSystem> TailscaleSetup<S> {
     /// 設好 serve、寫入 HTTPS 位址與紀錄。`prompt` 在 `Consent::Ask` 時顯示 CT 說明並回答是否同意。
     pub fn set(&mut self, request: &SetRequest, mut prompt: impl FnMut(&str) -> bool) -> Result<SetOutcome, TailscaleError> {
         let previous = current_record(&self.state_directory)?;
+        // 要在改寫自己的紀錄之前讀:清單以紀錄核對。
+        let mut addresses = AddressList::load(&self.state_directory).map_err(TailscaleError::Io)?;
         let port = crate::install::installed_port(&self.state_directory).unwrap_or(crate::DEFAULT_PORT);
         let tailscale = Tailscale::locate(&mut self.system, self.platform)?;
         let host_name = tailscale.host_name(&mut self.system)?;
@@ -158,7 +163,8 @@ impl<S: HostSystem> TailscaleSetup<S> {
             https_address: https_address(&host_name, https_port),
         };
         write_record(&self.state_directory, &record)?;
-        service_config::write_https_address(&self.state_directory, Some(&record.https_address)).map_err(TailscaleError::Io)?;
+        addresses.set_tailscale(&record.https_address);
+        addresses.save(&self.state_directory).map_err(TailscaleError::Io)?;
 
         let mut warnings = Vec::new();
         // 換了 HTTPS 埠:關掉上次設的舊埠。
@@ -168,13 +174,14 @@ impl<S: HostSystem> TailscaleSetup<S> {
             warnings.push(format!("the previous HTTPS {} was not removed: {error}", previous.https_port));
         }
         Ok(SetOutcome {
+            pair_command: crate::https::pair_command(&self.state_directory, &record.https_address),
             https_address: record.https_address,
             https_port,
             warnings,
         })
     }
 
-    /// 取消 Tailscale 設定:只移除紀錄裡自己設的 serve;HTTPS 位址等於自己寫入的值才清除。
+    /// 取消 Tailscale 設定:只移除紀錄裡自己設的 serve 與它的 HTTPS 位址,其他位址不動。
     pub fn off(&mut self) -> Result<OffOutcome, TailscaleError> {
         let Some(record) = current_record(&self.state_directory)? else {
             return Ok(OffOutcome::default());
@@ -197,7 +204,11 @@ impl<S: HostSystem> TailscaleSetup<S> {
             Err(TailscaleError::Missing) => {}
             Err(error) => return Err(error),
         }
-        outcome.address_cleared = service_config::clear_https_address_if_unchanged(&self.state_directory, &record.https_address).map_err(TailscaleError::Io)?;
+        let mut addresses = AddressList::load(&self.state_directory).map_err(TailscaleError::Io)?;
+        outcome.address_cleared = !addresses.remove(|entry| entry.provider == AddressProvider::Tailscale).is_empty();
+        if outcome.address_cleared {
+            addresses.save(&self.state_directory).map_err(TailscaleError::Io)?;
+        }
         remove_record(&self.state_directory)?;
         Ok(outcome)
     }
@@ -220,7 +231,7 @@ impl<S: HostSystem> TailscaleSetup<S> {
 }
 
 /// 自己的紀錄;沒有時讀舊安裝紀錄裡由安裝設的 serve(尚未移轉的主機)。
-fn current_record(state_directory: &Path) -> Result<Option<TailscaleRecord>, TailscaleError> {
+pub(crate) fn current_record(state_directory: &Path) -> Result<Option<TailscaleRecord>, TailscaleError> {
     if let Some(record) = read_record(state_directory)? {
         return Ok(Some(record));
     }

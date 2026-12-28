@@ -313,11 +313,9 @@ fn pairing_app(state_directory: &Path) -> (&'static str, &'static str) {
     }
 }
 
-/// 安裝流程寫在 `config.json` 的 `https_address`。
+/// 主機的第一個 HTTPS 位址。
 fn saved_address(state_directory: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(state_directory.join("config.json")).ok()?;
-    let config: serde_json::Value = serde_json::from_str(&text).ok()?;
-    config["https_address"].as_str().map(str::to_owned)
+    crate::https::first_address(state_directory).ok().flatten()
 }
 
 fn cannot_update_devices(state_directory: &Path, error: &dyn std::fmt::Display) -> String {
