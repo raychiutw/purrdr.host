@@ -32,7 +32,7 @@ usage: purrdr <command>  (same as purrdr-host-service <command>)
                                                                    connect to Orca on this computer (paste the link from `orca pair --mobile --address 127.0.0.1`; it is never taken as an argument)
   purrdr tailscale set [--https-port <port>] [--yes] | off | status
                                                                    serve Purrdr over HTTPS with Tailscale (optional; --json for scripts)
-  purrdr https set <host or IP>[:<port>] [--listen-port <port> | --public-ca] | remove <address> | off | status | rotate
+  purrdr https set [<host or IP>[:<port>]] [--listen-port <port> | --public-ca] | remove <address> | off | status | rotate
                                                                    serve Purrdr over HTTPS directly from this computer (self-signed; the QR code or link pins its key); several addresses can be set
   purrdr file-roots list | add <path> | remove <path>              choose which folders the app may manage (default: your home folder)
   purrdr bypass-permissions allow|deny                             allow or block starting Claude with bypassPermissions from the app

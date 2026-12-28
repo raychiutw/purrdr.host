@@ -1,19 +1,24 @@
 //! `purrdr https set|remove|off|status|rotate` 的命令列(ADR-0036、ADR-0044)。
 
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use super::address_choice::{LocalNetwork, choose_address};
 use super::{AddressProvider, OffOutcome, RemoveOutcome, SetOutcome, StatusReport};
 use crate::install::HostEnvironment;
+use crate::install::non_interactive::asks_questions;
+use crate::prompter::{Prompter, TerminalPrompter};
 
 const USAGE: &str =
-    "usage: purrdr https set <host or IP>[:<port>] [--listen-port <port> | --public-ca] | remove <address> | off | status | rotate  [--state-dir <dir>]";
+    "usage: purrdr https set [<host or IP>[:<port>]] [--listen-port <port> | --public-ca] | remove <address> | off | status | rotate  [--state-dir <dir>]";
 
 /// 解析後的 `https` 指令。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HttpsCommand {
     Set {
-        address: String,
+        /// 沒寫時在終端機讓使用者選。
+        address: Option<String>,
         /// 沒指定時沿用目前監聽的埠。
         listen_port: Option<u16>,
         public_ca: bool,
@@ -71,7 +76,7 @@ impl HttpsCommand {
                     return Err(invalid("--public-ca opens no listener, so it cannot be combined with --listen-port"));
                 }
                 Ok(HttpsCommand::Set {
-                    address: address.ok_or_else(|| invalid("the address is missing"))?,
+                    address,
                     listen_port,
                     public_ca,
                     state_directory,
@@ -100,29 +105,9 @@ impl HttpsCommand {
 
 /// 執行指令並回傳結束碼。
 pub fn run(arguments: &[String]) -> ExitCode {
-    let result = HttpsCommand::parse(arguments).and_then(|command| {
-        let state_directory = match command.state_directory() {
-            Some(directory) => directory.clone(),
-            None => {
-                let environment = HostEnvironment::from_process().map_err(|error| error.to_string())?;
-                crate::state_directory::default_state_directory(&environment.home)
-            }
-        };
-        match command {
-            HttpsCommand::Set { address, public_ca: true, .. } => {
-                let address = super::set_public_ca(&state_directory, &address)?;
-                Ok(describe_set_public_ca(&address, &super::pair_command(&state_directory, &address)))
-            }
-            HttpsCommand::Set { address, listen_port, .. } => {
-                let outcome = super::set(&state_directory, &address, listen_port)?;
-                Ok(describe_set(&outcome, &super::pair_command(&state_directory, &outcome.https_address)))
-            }
-            HttpsCommand::Remove { address, .. } => super::remove(&state_directory, &address).map(|outcome| describe_remove(&outcome)),
-            HttpsCommand::Off { .. } => super::off(&state_directory).map(|outcome| describe_off(&outcome)),
-            HttpsCommand::Status { .. } => super::status(&state_directory).map(|report| describe_status(&report)),
-            HttpsCommand::Rotate { .. } => super::rotate(&state_directory).map(|outcome| describe_rotate(&outcome)),
-        }
-    });
+    let variable = |name: &str| std::env::var(name).ok();
+    let asks = asks_questions(false, false, variable, std::io::stdin().is_terminal(), std::io::stdout().is_terminal());
+    let result = execute(arguments, asks.then_some(&mut TerminalPrompter), LocalNetwork::detect);
     match result {
         Ok(output) => {
             println!("{output}");
@@ -132,6 +117,41 @@ pub fn run(arguments: &[String]) -> ExitCode {
             eprintln!("{message}");
             ExitCode::from(2)
         }
+    }
+}
+
+/// 執行指令,回傳要印到 stdout 的內容。`prompter` 是 None 時不詢問;要列出這台電腦的位址時才呼叫 `detect`。
+pub fn execute(arguments: &[String], prompter: Option<&mut impl Prompter>, detect: impl FnOnce() -> LocalNetwork) -> Result<String, String> {
+    let command = HttpsCommand::parse(arguments)?;
+    let state_directory = match command.state_directory() {
+        Some(directory) => directory.clone(),
+        None => {
+            let environment = HostEnvironment::from_process().map_err(|error| error.to_string())?;
+            crate::state_directory::default_state_directory(&environment.home)
+        }
+    };
+    let missing = || format!("the address is missing\n{USAGE}");
+    match command {
+        HttpsCommand::Set { address, public_ca: true, .. } => {
+            let address = super::set_public_ca(&state_directory, &address.ok_or_else(missing)?)?;
+            Ok(describe_set_public_ca(&address, &super::pair_command(&state_directory, &address)))
+        }
+        HttpsCommand::Set { address, listen_port, .. } => {
+            let address = match address {
+                Some(address) => address,
+                None => {
+                    let prompter = prompter.ok_or_else(missing)?;
+                    let port = super::listen_port_for(&state_directory, listen_port)?;
+                    choose_address(&detect(), port, prompter).ok_or("No address was chosen; nothing was changed.")?
+                }
+            };
+            let outcome = super::set(&state_directory, &address, listen_port)?;
+            Ok(describe_set(&outcome, &super::pair_command(&state_directory, &outcome.https_address)))
+        }
+        HttpsCommand::Remove { address, .. } => super::remove(&state_directory, &address).map(|outcome| describe_remove(&outcome)),
+        HttpsCommand::Off { .. } => super::off(&state_directory).map(|outcome| describe_off(&outcome)),
+        HttpsCommand::Status { .. } => super::status(&state_directory).map(|report| describe_status(&report)),
+        HttpsCommand::Rotate { .. } => super::rotate(&state_directory).map(|outcome| describe_rotate(&outcome)),
     }
 }
 

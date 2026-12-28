@@ -14,6 +14,7 @@
 - **一份有順序的清單**,每一項記位址與提供者:主機服務自己的 TLS、公共 CA(`--public-ca`)、Tailscale,以及直接寫在 `config.json` 的。新的排在最後;同一個位址(大小寫、寫不寫埠 443 都算同一個)原地更新。`purrdr pair` 不問也沒帶 `--address` 時用第一個。
 - **各指令只動自己的項目**:`https set` 新增或更新一個;`https remove` 移除一個;`https off` 移除所有 `https set` 加的;`tailscale set`／`off` 只動 Tailscale 那一項。Tailscale 提供的位址不能用 `https set`／`remove` 改,會說明改用 `purrdr tailscale off`。
 - **自己的 TLS 監聽仍只有一個埠、一把金鑰**,服務清單裡所有自己的位址,指紋相同。再加位址時沒寫 `--listen-port` 就沿用目前的埠;寫了就是換掉這個共用的埠。
+- **`https set` 沒寫位址時讓使用者選**(#502):在終端機列出這台電腦的名稱與私有網段的 IP,都帶監聽的埠,預設是名稱,因為路由器換了 IP 之後還連得到。也可以自己輸入或取消;取消就什麼都不改。不在終端機、或是 `--public-ca` 時不詢問,回用法說明。名稱用 mDNS 的 `<主機名稱>.local`;Linux 要有 Avahi 在執行才列。容器、虛擬機與 VPN 的介面不列。
 - **增減位址不重開監聽**:app 只認公鑰,不看憑證上的名稱,所以既有連線不中斷。換埠、換金鑰、最後一個自己的位址移除時才關閉。
 - **揭露時接受清單裡的每一個位址**(ADR-0043),移除後就不算。
 - **存放與相容**:清單放在 `config.json` 的 `https_addresses`,第一個同時寫進原本的 `https_address`;`https.json` 照原格式記第一個自己的位址與監聽埠,`tailscale.json` 不變。

@@ -23,6 +23,8 @@ getrandom = "0.4.3"
 gix = { version = "0.90.0", default-features = false, features = ["index", "excludes", "sha1"] }
 gix-imara-diff = { version = "0.3.3", features = ["unified_diff"] }
 humantime = "2.4.0"
+# 列出網路介面的 IP(`purrdr https set` 沒寫位址時):macOS／Linux 走 getifaddrs、Windows 走 GetAdaptersAddresses,不必自己寫 unsafe。MIT OR BSD-3-Clause。
+if-addrs = "0.16.0"
 # 中繼通道的後量子握手(ADR-0027):ML-KEM-768(FIPS 203,RustCrypto,純 Rust)。hazmat 只為了用呼叫端給的 32 bytes 亂數做 Encaps(FIPS 203 的 Encaps_internal)，亂數由我們以 getrandom 產生，測試向量才能固定。
 ml-kem = { version = "0.3.4", features = ["hazmat"] }
 # 主機身分金鑰(raychiutw/purrdr.host#204):Ed25519 簽章用 ring(已在相依樹,rustls 的密碼後端);Noise NK 靜態金鑰用 X25519(Curve25519,與 snow 相容)。

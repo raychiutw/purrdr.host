@@ -78,6 +78,7 @@ mod host_identity;
 mod host_path_mentions;
 mod host_probes;
 mod host_service_management;
+mod https_address_choice;
 mod https_addresses;
 mod https_listener;
 mod https_pairing_code_vectors;

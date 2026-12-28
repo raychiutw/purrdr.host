@@ -347,3 +347,16 @@ fn rotate_needs_a_listening_setup() {
     run(&["https", "set", "https://host.example.com", "--public-ca"], home.path());
     assert!(!run(&["https", "rotate"], home.path()).status.success());
 }
+
+#[test]
+fn set_without_an_address_outside_a_terminal_explains_the_usage_and_changes_nothing() {
+    let home = tempfile::tempdir().unwrap();
+
+    let output = run(&["https", "set"], home.path());
+
+    assert!(!output.status.success());
+    let message = text(&output.stderr);
+    assert!(message.contains("the address is missing"), "{message}");
+    assert!(message.contains("usage: purrdr https set [<host or IP>[:<port>]]"), "{message}");
+    assert!(files_in_state(home.path()).is_empty());
+}
