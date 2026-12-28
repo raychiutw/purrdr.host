@@ -108,6 +108,14 @@ impl Credentials {
         }
     }
 
+    /// 加入時實際連上的位址(`https://主機[:埠]`),可以顯示;只有 HTTPS 有。
+    pub fn address(&self) -> Option<&str> {
+        match &self.access {
+            Access::Direct(Place::Https(server)) => Some(&server.address),
+            _ => None,
+        }
+    }
+
     /// 存進系統安全儲存區用的內容;含金鑰與權杖,不可存成明文檔案或寫進記錄。
     pub fn to_secret_string(&self) -> String {
         let device_token = self.device_token.clone();
@@ -346,5 +354,13 @@ mod tests {
         assert!(trusted.is_same_host(&over_https("https://Studio.example.ts.net:443/", None)));
         assert!(!trusted.is_same_host(&over_https("https://studio.example.ts.net:8443", None)));
         assert!(!one.is_same_host(&credentials()));
+    }
+
+    #[test]
+    fn only_https_credentials_tell_the_address_they_connect_to() {
+        let restored = Credentials::from_secret_string(&over_https("https://studio.example:47821", Some([0xab; 32])).to_secret_string()).unwrap();
+        assert_eq!(restored.address(), Some("https://studio.example:47821"));
+        assert_eq!(Credentials::direct(Place::ThisComputer, TOKEN.to_owned()).address(), None);
+        assert_eq!(credentials().address(), None);
     }
 }
