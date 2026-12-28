@@ -104,8 +104,8 @@ pub struct NewPairingCode {
     pub terminal_session: Option<String>,
     /// 配對用 app 金鑰的雜湊(ADR-0032):跟配對碼一起作廢,只放進房間清單。
     pub pairing_app_key_sha256: Option<String>,
-    /// 連結上的 HTTPS 位址與 TLS 指紋(ADR-0043):經 HTTPS 兌換時拿來核對新裝置的承諾。
-    pub address_binding: Option<AddressBinding>,
+    /// 連結上不在公布清單裡的 HTTPS 位址(`--address`,ADR-0043):揭露時除了當時公布的位址,也接受它。公布的不記,移除後才不會再被接受。
+    pub unpublished_address: Option<AddressBinding>,
 }
 
 /// 新裝置經 HTTPS 帶的承諾,與主機回給它的亂數(ADR-0043)。
@@ -437,7 +437,7 @@ impl DeviceStore {
                 expires_at: unix_seconds(expires_at),
                 terminal_session: options.terminal_session.clone(),
                 pairing_app_key_sha256: options.pairing_app_key_sha256.clone(),
-                address_binding: options.address_binding.clone(),
+                address_binding: options.unpublished_address.clone(),
             });
         })?;
         Ok(PairingCode {
@@ -569,7 +569,7 @@ impl DeviceStore {
         self.redeem(code, device_name, now, Flow::Approval { committed: Some(committed) }, transport)
     }
 
-    /// 新裝置揭露亂數(`None` 是格式錯):承諾要與發碼時的位址或 `published`(主機現在公布的位址)之一相符,相符才算出驗證碼、可以核准;其他一律作廢。
+    /// 新裝置揭露亂數(`None` 是格式錯):承諾要與 `published`(主機現在公布的位址)或發碼時指定的未公布位址之一相符,相符才算出驗證碼、可以核准;其他一律作廢。
     pub fn reveal_over_https(
         &self,
         device_token: &str,

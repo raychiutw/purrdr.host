@@ -4,8 +4,11 @@
 
 pub mod codex_app_server;
 pub mod control_socket;
+pub mod doorway;
 pub mod fake_orca;
 pub mod fake_relay;
+#[cfg(unix)]
+pub mod fake_ssh;
 pub mod frozen_protocol;
 pub mod https_app;
 pub mod memory_source;

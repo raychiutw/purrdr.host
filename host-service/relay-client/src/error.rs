@@ -4,7 +4,7 @@ use purrdr_protocol::{ErrorCode, ErrorMessage, HerdrReadiness};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
-    /// 不是配對連結、不完整,或主機沒有開中繼。
+    /// 不是配對連結、不完整,或沒有這裡能用的連線方式。
     InvalidLink,
     /// 主機說連結過期或用過了,或等核准的期限過了。
     LinkExpired,
@@ -30,8 +30,38 @@ pub enum Error {
     DeviceRevoked,
     /// 中繼服務不認得這台裝置的金鑰;通常是主機移除了它,但無法確定。
     AccessRefused,
+    /// 不是 `ssh` 的目的地,或帶了不支援的選項。
+    InvalidSshDestination,
+    /// 這台電腦上找不到 `ssh`。
+    SshNotInstalled,
+    /// `ssh` 連不到主機或跳板機。
+    SshUnreachable,
+    /// `ssh` 沒有主機接受的金鑰,只剩輸入密碼這類互動的登入方式。
+    SshPasswordRequired,
+    /// 主機不接受 `ssh` 的金鑰,也沒有別的登入方式。
+    SshKeyRefused,
+    /// 沒有這台主機的金鑰紀錄;要重新加入並核對指紋。
+    SshHostKeyUnknown,
+    /// 主機的金鑰和之前的不同,或已經作廢;沒有登入。
+    SshHostKeyChanged,
     /// 主機服務太舊,沒有這項功能。
     HostTooOld,
+    /// 主機上沒有安裝主機服務。
+    HostNotInstalled,
+    /// 主機上的主機服務沒有在執行。
+    HostNotRunning,
+    /// 這不是可以用的 HTTPS 位址。
+    InvalidAddress,
+    /// 連不到這個 HTTPS 位址,或回應的不是主機服務。
+    HostUnreachable,
+    /// 系統不信任這個 HTTPS 位址的憑證;什麼都沒送出。
+    CertificateUntrusted,
+    /// HTTPS 位址的公鑰和記住的指紋不同:主機換了金鑰,或回應的是別台;什麼都沒送出。
+    CertificateChanged,
+    /// 主機不接受自己輸入的配對碼:打錯、過期、用過了,或主機上沒有人能核准。
+    PairingCodeRefused,
+    /// 主機公布的 HTTPS 位址裡沒有連線用的這一個,驗證碼會對不上。
+    AddressNotPublished,
     /// 兩邊沒有共同支援的版本。
     VersionUnsupported,
     /// 主機上沒有安裝 herdr。
@@ -93,7 +123,9 @@ impl Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
-            Error::InvalidLink => "This is not a complete Purrdr relay pairing link; run `purrdr pair` on the host and copy the whole link.",
+            Error::InvalidLink => {
+                "This is not a complete Purrdr pairing link, or it has no way to connect that can be used here; run `purrdr pair` on the host and copy the whole link."
+            },
             Error::LinkExpired => "The pairing link has expired or was already used; run `purrdr pair` on the host to get a new one.",
             Error::LinkRefused => {
                 "The relay did not accept this pairing link. It has probably expired or was already used, but the relay does not say why; run `purrdr pair` on the host to get a new one."
@@ -118,7 +150,42 @@ impl std::fmt::Display for Error {
             Error::AccessRefused => {
                 "The relay does not accept this device any more. The host has probably removed it, but that is not certain; run `purrdr devices` on the host to check."
             }
+            Error::InvalidSshDestination => {
+                "This is not an SSH destination; enter what you type after `ssh` in a terminal, such as `me@host` or `me@host -p 2222`, without other options."
+            }
+            Error::SshNotInstalled => "This computer has no `ssh` command; install OpenSSH, then try again.",
+            Error::SshUnreachable => {
+                "`ssh` could not reach the host; check the address, the network and any jump host, and that connecting with `ssh` in a terminal works."
+            }
+            Error::SshPasswordRequired => {
+                "The host asked `ssh` for a password or another interactive login, which Purrdr does not use; set up an SSH key for this host so that `ssh` in a terminal connects without asking, then try again."
+            }
+            Error::SshKeyRefused => {
+                "The host did not accept this computer's SSH keys; make sure the right key is loaded (`ssh-add`) and allowed on the host, then try again."
+            }
+            Error::SshHostKeyUnknown => "There is no record of this host's SSH key on this computer any more; add the host again and check its fingerprint.",
+            Error::SshHostKeyChanged => {
+                "The host's SSH key is not the one recorded before, so Purrdr did not log in. It may be a different computer; check with whoever runs the host before connecting again."
+            }
             Error::HostTooOld => "Purrdr on the host is too old for this; run `purrdr update` on the host and try again.",
+            Error::HostNotInstalled => "Purrdr is not installed on the host; install it there, then try again.",
+            Error::HostNotRunning => "Purrdr on the host is not running; run `purrdr status` there to see why, then try again.",
+            Error::InvalidAddress => "This is not a complete address; enter a name or an IP address, with the port if it has one, like `192.168.1.20:47821`.",
+            Error::HostUnreachable => {
+                "Nothing at this address answered as a Purrdr host; check the address and the port, that the host is on, and that this computer can reach its network."
+            }
+            Error::CertificateUntrusted => {
+                "This computer does not trust the certificate at this address, so nothing was sent to it; copy a new link from `purrdr pair` on the host, or check the certificate there."
+            }
+            Error::CertificateChanged => {
+                "The key at this address is not the one this device knows, so nothing was sent to it. The host may have a new key; run `purrdr pair` on the host to pair again."
+            }
+            Error::PairingCodeRefused => {
+                "The host did not accept this pairing code. It may be mistyped, expired or already used; run `purrdr pair` on the host, keep it running, and use the code it shows."
+            }
+            Error::AddressNotPublished => {
+                "This address reaches the host, but the host does not list it; use an address that `purrdr https status` shows on the host, with a new pairing code."
+            }
             Error::VersionUnsupported => {
                 "Purrdr on the host and this tool have no version in common; update both, starting with `purrdr update` on the host."
             }
@@ -136,7 +203,7 @@ impl std::fmt::Display for Error {
                 "The connection was lost before the host confirmed the change, so it may or may not have happened; check on the host before trying again."
             }
             Error::ConnectionFailed => {
-                "Could not complete the connection to the host through the relay, and the cause is not known; check that the host is online and try again."
+                "Could not complete the connection to the host, and the cause is not known; check that the host is online and try again."
             }
         })
     }

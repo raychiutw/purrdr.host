@@ -53,7 +53,7 @@ fn set_writes_the_address_a_record_with_the_default_port_and_a_key() {
     let record = record(home.path());
     assert_eq!(record["listen_port"], 47821);
     assert_eq!(record["mode"], "listener");
-    assert_eq!(record["https_address"], "https://203.0.113.5:47821", "off 比對用:config.json 裡該是這個值才清");
+    assert_eq!(record["https_address"], "https://203.0.113.5:47821", "舊版的 off 以它比對 config.json");
     let fingerprint = purrdr_host_service::https::tls_fingerprint(&state(home.path())).unwrap().expect("有 TLS 指紋");
     assert_eq!(fingerprint.len(), 43, "SHA-256 的 base64url(無填充)");
     let printed = text(&output.stdout);
@@ -144,6 +144,7 @@ fn setting_again_keeps_the_key_and_a_failed_set_keeps_the_previous_address() {
     assert_eq!(config(home.path())["https_address"], "https://203.0.113.5");
 
     run(&["https", "set", "https://198.51.100.7:9000"], home.path());
+    run(&["https", "remove", "https://203.0.113.5"], home.path());
     assert_eq!(config(home.path())["https_address"], "https://198.51.100.7:9000");
     assert_eq!(
         purrdr_host_service::https::tls_fingerprint(&state(home.path())).unwrap(),
@@ -345,4 +346,17 @@ fn rotate_needs_a_listening_setup() {
 
     run(&["https", "set", "https://host.example.com", "--public-ca"], home.path());
     assert!(!run(&["https", "rotate"], home.path()).status.success());
+}
+
+#[test]
+fn set_without_an_address_outside_a_terminal_explains_the_usage_and_changes_nothing() {
+    let home = tempfile::tempdir().unwrap();
+
+    let output = run(&["https", "set"], home.path());
+
+    assert!(!output.status.success());
+    let message = text(&output.stderr);
+    assert!(message.contains("the address is missing"), "{message}");
+    assert!(message.contains("usage: purrdr https set [<host or IP>[:<port>]]"), "{message}");
+    assert!(files_in_state(home.path()).is_empty());
 }

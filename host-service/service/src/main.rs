@@ -22,7 +22,8 @@ use purrdr_host_service::{antigravity_hook, antigravity_statusline, claude_hook,
 const HELP: &str = "\
 usage: purrdr <command>  (same as purrdr-host-service <command>)
 
-  purrdr pair [--read-only] [--address <https address>] [--wait]   show a pairing QR code
+  purrdr pair [--phone | --computer] [--read-only] [--address <https address>] [--wait]
+                                                                   add a phone (QR code) or a computer (link to paste); asks which one if you leave it out
   purrdr devices                                                   list paired devices
   purrdr revoke <device id>                                        remove a paired device
   purrdr relay set | remove | status
@@ -31,7 +32,8 @@ usage: purrdr <command>  (same as purrdr-host-service <command>)
                                                                    connect to Orca on this computer (paste the link from `orca pair --mobile --address 127.0.0.1`; it is never taken as an argument)
   purrdr tailscale set [--https-port <port>] [--yes] | off | status
                                                                    serve Purrdr over HTTPS with Tailscale (optional; --json for scripts)
-  purrdr https set <host or IP>[:<port>] [--listen-port <port> | --public-ca] | off | status | rotate   serve Purrdr over HTTPS directly from this computer (self-signed; the QR code pins its key)
+  purrdr https set [<host or IP>[:<port>]] [--listen-port <port> | --public-ca] | remove <address> | off | status | rotate
+                                                                   serve Purrdr over HTTPS directly from this computer (self-signed; the QR code or link pins its key); several addresses can be set
   purrdr file-roots list | add <path> | remove <path>              choose which folders the app may manage (default: your home folder)
   purrdr bypass-permissions allow|deny                             allow or block starting Claude with bypassPermissions from the app
   purrdr install [options]                                         install or reinstall (see Install options)
@@ -158,8 +160,8 @@ fn invoked_as_command_alias() -> bool {
         .unwrap_or(false)
 }
 
-/// `pair`(`--wait`,或還沒有能核准的裝置)與 `relay set`:顯示配對畫面並等終端機核准(ADR-0032),輸入一行一行讀。
-fn run_screen(arguments: &[String]) -> ExitCode {
+/// `pair` 與 `relay set` 的配對畫面(ADR-0032),輸入一行一行讀。
+fn run_screen(arguments: &[String], in_terminal: bool) -> ExitCode {
     use std::io::{BufReader, IsTerminal, Read};
     let stdin = std::io::stdin();
     let is_relay_set = arguments.first().is_some_and(|command| command == "relay");
@@ -183,6 +185,7 @@ fn run_screen(arguments: &[String]) -> ExitCode {
         arguments,
         Platform::current(),
         &SocketEnvironment::from_process(),
+        in_terminal,
         input,
         &mut stdout,
         std::time::Duration::from_millis(500),
@@ -214,8 +217,8 @@ fn run_management(arguments: &[String]) -> ExitCode {
     use std::io::IsTerminal;
     let environment = SocketEnvironment::from_process();
     let in_terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    if management::is_screen_command(arguments) || (in_terminal && management::needs_terminal_approval(arguments, Platform::current(), &environment)) {
-        return run_screen(arguments);
+    if management::is_screen_command(arguments, in_terminal) {
+        return run_screen(arguments, in_terminal);
     }
     let result = if purrdr_host_service::orca::command::reads_link(arguments) && std::io::stdin().is_terminal() {
         run_with_pasted_link(arguments)
@@ -236,7 +239,7 @@ fn run_management(arguments: &[String]) -> ExitCode {
     }
 }
 
-/// `pair --wait`:herdr 的 popup 在指令結束時就關掉，成功或失敗都等使用者按 Enter,讓 QR code 或錯誤留在畫面上。
+/// `pair --wait`:herdr 的 popup 在指令結束時就關掉，成功或失敗都等使用者按 Enter,讓配對畫面或錯誤留在畫面上。
 fn wait_for_enter_if_asked(arguments: &[String]) {
     use std::io::Write as _;
     if management::waits_for_enter(arguments) {

@@ -14,9 +14,14 @@ use rcgen::{KeyPair, PKCS_ECDSA_P256_SHA256, PublicKeyData};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub mod address_choice;
+mod addresses;
 pub mod command;
 pub(crate) mod guard;
 pub(crate) mod listener;
+
+pub(crate) use addresses::{AddressList, first_address, pair_command};
+pub use addresses::{AddressProvider, PublishedAddress, addresses};
 
 /// TLS 監聽的預設埠。
 pub const DEFAULT_LISTEN_PORT: u16 = 47_821;
@@ -91,7 +96,7 @@ pub enum HttpsMode {
 /// HTTPS 設定紀錄(`https.json`)。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct HttpsRecord {
-    /// 寫進 `config.json` 的 HTTPS 位址(app 連的位址;`off` 只在 `config.json` 仍是這個值時才清)。
+    /// `https set` 加的第一個位址(有自己的 TLS 時是它的第一個);全部位址在 [`AddressList`],這裡給舊版讀。
     pub https_address: String,
     #[serde(flatten)]
     pub mode: HttpsMode,
@@ -233,22 +238,66 @@ pub struct SetOutcome {
     pub fingerprint: String,
 }
 
-/// 設定 HTTPS 位址並開啟 TLS 監聽:產生(或沿用)金鑰、寫 `https.json` 與 `config.json` 的 HTTPS 位址。位址不合格時不改任何東西。
-pub fn set(state_directory: &Path, address: &str, listen_port: u16) -> Result<SetOutcome, String> {
-    let address = parse_address(address)?;
-    crate::install::service_config::read(state_directory)?;
+/// 新增(或更新)一個由自己的 TLS 監聽服務的位址,其他位址不變;金鑰沿用,沒有才產生。
+/// 監聽的埠只有一個:沒指定時沿用目前的,沒有就用 [`DEFAULT_LISTEN_PORT`]。位址不合格時不改任何東西。
+pub fn set(state_directory: &Path, address: &str, listen_port: impl Into<Option<u16>>) -> Result<SetOutcome, String> {
+    let address = parse_address(address)?.text;
+    let mut list = AddressList::load(state_directory)?;
+    refuse_tailscale(&list, &address)?;
+    let listen_port = listen_port_for(state_directory, listen_port.into())?;
     let key = load_or_create_key(state_directory)?;
-    HttpsRecord {
-        https_address: address.text.clone(),
-        mode: HttpsMode::Listener { listen_port },
-    }
-    .save(state_directory)?;
-    crate::install::service_config::write_https_address(state_directory, Some(&address.text))?;
+    list.set(&address, AddressProvider::Listener);
+    save(state_directory, &list, Some(listen_port))?;
     Ok(SetOutcome {
-        https_address: address.text,
+        https_address: address,
         listen_port,
         fingerprint: fingerprint_of(&key),
     })
+}
+
+/// `set` 會用的監聽埠:指定的,沒指定就沿用目前的,再沒有就是 [`DEFAULT_LISTEN_PORT`]。
+fn listen_port_for(state_directory: &Path, requested: Option<u16>) -> Result<u16, String> {
+    match requested {
+        Some(port) => Ok(port),
+        None => Ok(current_listen_port(state_directory)?.unwrap_or(DEFAULT_LISTEN_PORT)),
+    }
+}
+
+fn current_listen_port(state_directory: &Path) -> Result<Option<u16>, String> {
+    Ok(HttpsRecord::load(state_directory)?.and_then(|record| record.listen_port()))
+}
+
+/// Tailscale 提供的位址只由 `purrdr tailscale` 改。
+fn refuse_tailscale(list: &AddressList, address: &str) -> Result<(), String> {
+    match list.find(address) {
+        Some(entry) if entry.provider == AddressProvider::Tailscale => {
+            Err(format!("{} is provided by Tailscale; run `purrdr tailscale off` to remove it", entry.address))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// 寫回清單與 `https.json`;`https set` 加的位址都沒了就刪掉 `https.json`。
+fn save(state_directory: &Path, list: &AddressList, listen_port: Option<u16>) -> Result<(), String> {
+    let listener = list
+        .first_from(AddressProvider::Listener)
+        .zip(listen_port)
+        .map(|(entry, listen_port)| (entry, HttpsMode::Listener { listen_port }));
+    let own = listener.or_else(|| list.first_from(AddressProvider::PublicCa).map(|entry| (entry, HttpsMode::PublicCa)));
+    if let Some((entry, mode)) = own {
+        HttpsRecord {
+            https_address: entry.address.clone(),
+            mode,
+        }
+        .save(state_directory)?;
+        return list.save(state_directory);
+    }
+    list.save(state_directory)?;
+    let path = state_directory.join(RECORD_FILE);
+    match std::fs::remove_file(&path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {error}", path.display())),
+        _ => Ok(()),
+    }
 }
 
 /// 配對連結要帶的 TLS 指紋;沒有 TLS 監聽(沒有設定、或 `--public-ca`)時 None。
@@ -259,56 +308,78 @@ pub fn tls_fingerprint(state_directory: &Path) -> Result<Option<String>, String>
     }
 }
 
-/// 連結的位址就是 TLS 監聽服務的位址時才帶指紋(用 `--address` 換成別的位址,例如 Tailscale,走公共 CA)。
+/// 連結的位址由自己的 TLS 監聽服務時才帶指紋(其他位址,例如 Tailscale,走公共 CA)。
 pub(crate) fn pinned_fingerprint(state_directory: &Path, address: &str) -> Result<Option<String>, String> {
-    match HttpsRecord::load(state_directory)? {
-        Some(record) if record.https_address == address => tls_fingerprint(state_directory),
+    match AddressList::load_readable(state_directory)?.find(address) {
+        Some(entry) if entry.provider == AddressProvider::Listener => tls_fingerprint(state_directory),
         _ => Ok(None),
     }
 }
 
+fn binding(address: &str, tls_fingerprint: Option<String>) -> Option<AddressBinding> {
+    let fingerprint = tls_fingerprint.and_then(|text| URL_SAFE_NO_PAD.decode(text).ok()?.try_into().ok());
+    AddressBinding::new(address, fingerprint.as_ref())
+}
+
 /// 配對連結帶這個位址時,驗證碼要綁定的對象(ADR-0043);不能寫成標準形式的位址回 `None`。
 pub(crate) fn address_binding(state_directory: &Path, address: &str) -> Result<Option<AddressBinding>, String> {
-    let fingerprint = match pinned_fingerprint(state_directory, address)? {
-        Some(text) => URL_SAFE_NO_PAD.decode(text).ok().and_then(|bytes| bytes.try_into().ok()),
-        None => None,
-    };
-    Ok(AddressBinding::new(address, fingerprint.as_ref()))
+    Ok(binding(address, pinned_fingerprint(state_directory, address)?))
 }
 
-/// 目前設定實際使用的 HTTPS 位址各自的綁定對象(`config.json` 的位址與自己的 TLS 監聽):使用者手動輸入位址與配對碼時,app 用的是其中之一。
-/// 換掉設定後留下的舊位址不算(ADR-0043);讀不出來的略過。
+/// 清單裡每個位址的綁定對象:使用者手動輸入位址與配對碼時,app 用的是其中之一。
+/// 移除的位址不算(ADR-0043、ADR-0044);設定讀不出來就沒有。
 pub(crate) fn published_bindings(state_directory: &Path) -> Vec<AddressBinding> {
-    let addresses = [
-        crate::install::service_config::https_address(state_directory).ok().flatten(),
-        HttpsRecord::load(state_directory)
-            .ok()
-            .flatten()
-            .filter(|record| record.listen_port().is_some())
-            .map(|record| record.https_address),
-    ];
-    let mut bindings = Vec::new();
-    for address in addresses.into_iter().flatten() {
-        if let Ok(Some(binding)) = address_binding(state_directory, &address)
-            && !bindings.contains(&binding)
-        {
-            bindings.push(binding);
-        }
-    }
-    bindings
+    let addresses = addresses(state_directory).unwrap_or_default();
+    addresses
+        .into_iter()
+        .filter_map(|published| binding(&published.address, published.tls_fingerprint))
+        .collect()
 }
 
-/// 只存 HTTPS 位址、不開 TLS 監聽(`--public-ca`,TLS 由使用者的反向代理負責);不產生私鑰。
+/// 新增(或更新)一個由使用者的反向代理負責 TLS 的位址(`--public-ca`),其他位址不變;不產生私鑰。
 pub fn set_public_ca(state_directory: &Path, address: &str) -> Result<String, String> {
-    let address = parse_address(address)?;
-    crate::install::service_config::read(state_directory)?;
-    HttpsRecord {
-        https_address: address.text.clone(),
-        mode: HttpsMode::PublicCa,
-    }
-    .save(state_directory)?;
-    crate::install::service_config::write_https_address(state_directory, Some(&address.text))?;
-    Ok(address.text)
+    let address = parse_address(address)?.text;
+    let mut list = AddressList::load(state_directory)?;
+    refuse_tailscale(&list, &address)?;
+    list.set(&address, AddressProvider::PublicCa);
+    save(state_directory, &list, current_listen_port(state_directory)?)?;
+    Ok(address)
+}
+
+/// `remove` 的結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoveOutcome {
+    pub removed: String,
+    /// 剩下的位址,依順序。
+    pub remaining: Vec<String>,
+    /// 移除的是自己的 TLS 監聽最後一個位址,監聽跟著停。
+    pub listener_stopped: bool,
+}
+
+/// 移除一個位址,其他不變;清單裡沒有、或由 Tailscale 提供時是錯誤。私鑰保留,再 `set` 時指紋不變。
+pub fn remove(state_directory: &Path, address: &str) -> Result<RemoveOutcome, String> {
+    let mut list = AddressList::load(state_directory)?;
+    let address = match list.find(address.trim()) {
+        Some(entry) => entry.address.clone(),
+        None => parse_address(address)?.text,
+    };
+    refuse_tailscale(&list, &address)?;
+    let Some(entry) = list.find(&address).cloned() else {
+        return Err(format!(
+            "{address} is not one of this computer's HTTPS addresses; run `purrdr https status` to see them"
+        ));
+    };
+    list.remove(|candidate| *candidate == entry);
+    save(state_directory, &list, current_listen_port(state_directory)?)?;
+    Ok(RemoveOutcome {
+        listener_stopped: entry.provider == AddressProvider::Listener && list.first_from(AddressProvider::Listener).is_none(),
+        removed: entry.address,
+        remaining: remaining(&list),
+    })
+}
+
+fn remaining(list: &AddressList) -> Vec<String> {
+    list.entries().iter().map(|entry| entry.address.clone()).collect()
 }
 
 /// 換新私鑰;執行中的服務下個輪詢週期就換用,用 HTTPS 的裝置要重新配對。沒有開 TLS 監聽時是錯誤。
@@ -327,49 +398,44 @@ pub fn rotate(state_directory: &Path) -> Result<SetOutcome, String> {
 /// `off` 的結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OffOutcome {
-    /// 原本有 HTTPS 設定。
+    /// 原本有 `https set` 的設定。
     pub was_set: bool,
-    /// `config.json` 的位址仍是 `set` 寫的值而已清除;被別人改過則保留。
-    pub address_cleared: bool,
+    /// 移除的位址(`https set` 加的)。
+    pub removed: Vec<String>,
+    /// 保留的位址(Tailscale 或直接寫在 `config.json` 的)。
+    pub remaining: Vec<String>,
 }
 
-/// 關閉 TLS 監聽:刪 `https.json`;`config.json` 的位址仍是自己寫的值才清除。私鑰保留,再 `set` 時指紋不變。
+/// 關閉 TLS 監聽並移除 `https set` 加的位址,其他位址不變。私鑰保留,再 `set` 時指紋不變。
 pub fn off(state_directory: &Path) -> Result<OffOutcome, String> {
-    let Some(record) = HttpsRecord::load(state_directory)? else {
-        return Ok(OffOutcome {
-            was_set: false,
-            address_cleared: false,
-        });
-    };
-    let address_cleared = crate::install::service_config::clear_https_address_if_unchanged(state_directory, &record.https_address)?;
-    let path = state_directory.join(RECORD_FILE);
-    std::fs::remove_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let was_set = HttpsRecord::load(state_directory)?.is_some();
+    let mut list = AddressList::load(state_directory)?;
+    let removed = list.remove(addresses::Entry::is_own);
+    if was_set {
+        save(state_directory, &list, None)?;
+    }
     Ok(OffOutcome {
-        was_set: true,
-        address_cleared,
+        was_set,
+        removed,
+        remaining: remaining(&list),
     })
 }
 
 /// `status` 的內容。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusReport {
-    pub https_address: String,
-    pub mode: HttpsMode,
-    /// 公鑰指紋;`--public-ca` 沒有。
-    pub fingerprint: Option<String>,
+    /// 全部位址,依順序;沒有設定時是空的。
+    pub addresses: Vec<PublishedAddress>,
+    /// 自己的 TLS 監聽的埠;沒有開時 None。
+    pub listen_port: Option<u16>,
 }
 
-/// 讀目前的 HTTPS 設定;沒設定回 None。
-pub fn status(state_directory: &Path) -> Result<Option<StatusReport>, String> {
-    let Some(record) = HttpsRecord::load(state_directory)? else {
-        return Ok(None);
-    };
-    let fingerprint = tls_fingerprint(state_directory)?;
-    Ok(Some(StatusReport {
-        https_address: record.https_address,
-        mode: record.mode,
-        fingerprint,
-    }))
+/// 讀目前的 HTTPS 設定。
+pub fn status(state_directory: &Path) -> Result<StatusReport, String> {
+    Ok(StatusReport {
+        addresses: addresses(state_directory)?,
+        listen_port: current_listen_port(state_directory)?,
+    })
 }
 
 /// 本機的 TLS 埠有沒有人在聽(`status` 用;連回送位址,逾時 500 毫秒)。

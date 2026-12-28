@@ -1,6 +1,6 @@
 //! 主機上的管理指令(與執行中的主機服務共用 `devices.json`):
-//! - `pair [--read-only] [--address <https 位址>] [--wait]`:顯示 QR code、HTTPS 位址與一次性配對碼;
-//!   `--wait` 印完後等使用者按 Enter 才結束(herdr 快捷鍵的 popup 在指令結束時就關掉，raychiutw/purrdr.host#47)
+//! - `pair [--phone | --computer] [--read-only] [--address <https 位址>] [--wait]`:給手機的 QR code 或給電腦的連結,與一次性配對碼;
+//!   在終端機裡沒指定手機或電腦時先問。`--wait` 印完後等使用者按 Enter 才結束(herdr 快捷鍵的 popup 在指令結束時就關掉，raychiutw/purrdr.host#47)
 //! - `devices`:列出裝置與最後連線時間
 //! - `revoke <裝置 ID>`:撤銷裝置
 //! - `relay set`／`relay remove`／`relay status`:以 app 產生的設定碼啟用中繼(#331，ADR-0032);
@@ -25,7 +25,9 @@ use crate::device_store::{
     app_key_sha256, new_app_key, new_terminal_session_id,
 };
 use crate::herdr_socket::{Platform, SocketEnvironment};
+use crate::prompter::{LinePrompter, Prompter};
 use crate::state_directory::resolve_state_directory;
+use purrdr_relay_wire::device_link::{LinkAddress, device_link};
 
 /// 命令列上的金鑰、設定碼與已移除的舊參數一律拒絕;訊息不含那個值(它可能就是金鑰)。
 const SETUP_CODE_ARGUMENT_REFUSED: &str = "this option is not accepted: run `purrdr relay set` and paste the setup code from the app (a code or key on the command line shows in the process list and the shell history)";
@@ -33,7 +35,7 @@ const SETUP_CODE_ARGUMENT_REFUSED: &str = "this option is not accepted: run `pur
 /// 沒有裝置能核准、又沒有終端機可以輸入驗證碼時,不發一支沒有人能核准的配對碼(ADR-0043)。
 const NEEDS_TERMINAL_APPROVAL: &str = "no paired device can approve a new one yet, so the first device is approved here with the 6-digit code it shows; run `purrdr pair --wait` in a terminal on this computer";
 
-const USAGE: &str = "usage: purrdr pair [--read-only] [--address <https address>] [--wait] | devices | revoke <device id> | relay set|remove|status | orca connect|status|disconnect | bypass-permissions allow|deny | file-roots list|add <path>|remove <path>  [--state-dir <dir>]";
+const USAGE: &str = "usage: purrdr pair [--phone | --computer] [--read-only] [--address <https address>] [--wait] | devices | revoke <device id> | relay set|remove|status | orca connect|status|disconnect | bypass-permissions allow|deny | file-roots list|add <path>|remove <path>  [--state-dir <dir>]";
 
 #[derive(Default)]
 struct Options {
@@ -41,6 +43,8 @@ struct Options {
     address: Option<String>,
     read_only: bool,
     wait: bool,
+    phone: bool,
+    computer: bool,
     positionals: Vec<String>,
 }
 
@@ -60,11 +64,20 @@ impl Options {
                 }
                 "--read-only" => options.read_only = true,
                 "--wait" => options.wait = true,
+                "--phone" => options.phone = true,
+                "--computer" => options.computer = true,
                 flag if flag.starts_with("--") => return Err(format!("unknown argument: {flag}\n{USAGE}")),
                 positional => options.positionals.push(positional.to_owned()),
             }
         }
+        if options.phone && options.computer {
+            return Err(format!("--phone and --computer cannot be used together\n{USAGE}"));
+        }
         Ok(options)
+    }
+
+    fn has_pair_flags(&self) -> bool {
+        self.read_only || self.wait || self.phone || self.computer || self.address.is_some()
     }
 }
 
@@ -103,7 +116,7 @@ pub fn run_with_input(
         .or_else(|| resolve_state_directory(platform, environment))
         .ok_or("cannot find the home directory; pass --state-dir")?;
     let accepts_only = |allowed_positionals: usize, allows_pair_flags: bool| {
-        if options.positionals.len() != allowed_positionals || (!allows_pair_flags && (options.read_only || options.wait || options.address.is_some())) {
+        if options.positionals.len() != allowed_positionals || (!allows_pair_flags && options.has_pair_flags()) {
             Err(USAGE.to_owned())
         } else {
             Ok(())
@@ -112,7 +125,10 @@ pub fn run_with_input(
     match command.as_str() {
         "pair" => {
             accepts_only(0, true)?;
-            pair(&state_directory, options.address, options.read_only, now, None)
+            let Some(ways) = choose_ways(&state_directory, &options, None)? else {
+                return Ok(String::new());
+            };
+            pair(&state_directory, &ways, options.read_only, now, None)
         }
         "devices" => {
             accepts_only(0, false)?;
@@ -125,7 +141,7 @@ pub fn run_with_input(
         "relay" => relay(&state_directory, &options, now, input),
         "orca" => crate::orca::command::run(&state_directory, &options.positionals[0], now, input),
         "file-roots" => {
-            if options.read_only || options.wait || options.address.is_some() {
+            if options.has_pair_flags() {
                 return Err(USAGE.to_owned());
             }
             let home = match platform {
@@ -198,26 +214,90 @@ fn has_approver(state_directory: &Path) -> Result<bool, String> {
     Ok(!approvers.is_empty())
 }
 
-/// `terminal_session` 有值時,配對碼屬於正在執行的終端機配對畫面:沒有已核准裝置也能配對,由這個終端機核准(ADR-0032、ADR-0043)。
-fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: SystemTime, terminal_session: Option<&str>) -> Result<String, String> {
+/// 配對連結要帶哪些連線方式。
+enum WaysToConnect {
+    /// 不問的時候(腳本):指定的或第一個 HTTPS 位址,加上中繼。
+    Default(Option<String>),
+    /// 手機:只帶一種,QR code 比較小。
+    Only(Route),
+    /// 電腦:全部,指定的位址排第一。
+    All(Option<String>),
+}
+
+enum Route {
+    Https(String),
+    Relay,
+}
+
+impl Route {
+    fn label(&self) -> String {
+        match self {
+            Route::Https(address) => format!("HTTPS: {address}"),
+            Route::Relay => "Relay Mode (works from any network)".to_owned(),
+        }
+    }
+}
+
+const NO_ADDRESS: &str = "no HTTPS address configured; pass --address https://<host>.<tailnet>.ts.net";
+
+/// 手機可以用的連線方式,至少一種;指定了位址就只有它。
+fn phone_routes(state_directory: &Path, address: Option<&str>) -> Result<Vec<Route>, String> {
+    if let Some(address) = address {
+        return Ok(vec![Route::Https(address.to_owned())]);
+    }
+    let addresses = crate::https::addresses(state_directory)?;
+    let mut routes: Vec<Route> = addresses.into_iter().map(|published| Route::Https(published.address)).collect();
     let (relay, warning) = relay_invite(state_directory);
-    let address = match address.or_else(|| saved_address(state_directory)) {
-        Some(address) => address.trim_end_matches('/').to_owned(),
-        // 只靠中繼連線的主機沒有 HTTPS 位址:`address` 留空,app 以中繼欄位配對。
-        None if relay.is_some() => String::new(),
-        None => return Err("no HTTPS address configured; pass --address https://<host>.<tailnet>.ts.net".to_owned()),
+    if relay.is_some() {
+        routes.push(Route::Relay);
+    }
+    if routes.is_empty() {
+        return Err(warning.unwrap_or_else(|| NO_ADDRESS.to_owned()));
+    }
+    Ok(routes)
+}
+
+/// 指定的位址排第一,其餘照主機的順序;不能配對的位址不放。
+fn every_address(state_directory: &Path, first: Option<&str>) -> Result<Vec<String>, String> {
+    use purrdr_relay_wire::https_pairing::canonical_address;
+    let mut addresses: Vec<String> = first.map(str::to_owned).into_iter().collect();
+    for published in crate::https::addresses(state_directory)? {
+        let canonical = canonical_address(&published.address);
+        if canonical.is_some() && addresses.iter().all(|address| canonical_address(address) != canonical) {
+            addresses.push(published.address);
+        }
+    }
+    Ok(addresses)
+}
+
+/// `terminal_session` 有值時,配對碼屬於正在執行的終端機配對畫面:沒有已核准裝置也能配對,由這個終端機核准(ADR-0032、ADR-0043)。
+fn pair(state_directory: &Path, ways: &WaysToConnect, read_only: bool, now: SystemTime, terminal_session: Option<&str>) -> Result<String, String> {
+    let (relay, warning) = relay_invite(state_directory);
+    let (addresses, relay) = match ways {
+        WaysToConnect::Default(address) => (address.clone().or_else(|| saved_address(state_directory)).into_iter().collect(), relay),
+        WaysToConnect::Only(Route::Https(address)) => (vec![address.trim_end_matches('/').to_owned()], None),
+        WaysToConnect::Only(Route::Relay) => {
+            let missing = || warning.clone().unwrap_or_else(|| "Relay Mode is not set up; run `purrdr relay set`".to_owned());
+            (Vec::new(), Some(relay.ok_or_else(missing)?))
+        }
+        WaysToConnect::All(first) => (every_address(state_directory, first.as_deref())?, relay),
     };
+    if addresses.is_empty() && relay.is_none() {
+        return Err(NO_ADDRESS.to_owned());
+    }
+    // 只靠中繼連線時沒有 HTTPS 位址:`address` 留空,app 以中繼欄位配對。
+    let address = addresses.first().cloned().unwrap_or_default();
     let host = address.strip_prefix("https://").unwrap_or_default();
     if !address.is_empty() && (host.is_empty() || host.contains(['/', ' ', '?', '#'])) {
         return Err(format!("address must look like https://<host>.<tailnet>.ts.net, got {address}"));
     }
-    let address_binding = if address.is_empty() {
+    let unpublished_address = if address.is_empty() {
         None
     } else {
-        let binding = crate::https::address_binding(state_directory, &address)?;
-        Some(binding.ok_or_else(|| {
+        let binding = crate::https::address_binding(state_directory, &address)?.ok_or_else(|| {
             format!("the app cannot pair with {address}; use an ASCII host name or IP address (xn-- for international names) and a port from 1 to 65535")
-        })?)
+        })?;
+        (!crate::https::published_bindings(state_directory).contains(&binding)).then_some(binding)
     };
     if terminal_session.is_none() && !has_approver(state_directory)? {
         return Err(NEEDS_TERMINAL_APPROVAL.to_owned());
@@ -234,7 +314,7 @@ fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: S
                 read_only,
                 terminal_session: terminal_session.map(str::to_owned),
                 pairing_app_key_sha256: pairing_app_key_sha256.clone(),
-                address_binding,
+                unpublished_address,
             },
             now,
         )
@@ -258,37 +338,45 @@ fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: S
         _ => None,
     };
     let (url_scheme, app_name) = pairing_app(state_directory);
-    let tls_fingerprint = crate::https::pinned_fingerprint(state_directory, &address)?;
-    let invitation = crate::relay::pairing_wire::pair_link_with_tls(url_scheme, &address, &pairing_code.code, relay_fields, tls_fingerprint.as_deref());
-    let qr_code = QrCode::with_error_correction_level(invitation.as_bytes(), EcLevel::L).map_err(|error| format!("cannot render QR code: {error}"))?;
-    // 終端機多半是深色背景：反轉顏色，讓 QR code 以淺底深點呈現。
-    let rendered = qr_code
-        .render::<Dense1x2>()
-        .dark_color(Dense1x2::Light)
-        .light_color(Dense1x2::Dark)
-        .quiet_zone(true)
-        .build();
+    let first_fingerprint = crate::https::pinned_fingerprint(state_directory, &address)?;
+    let mut link_addresses = Vec::new();
+    for address in &addresses {
+        let tls_fingerprint = crate::https::pinned_fingerprint(state_directory, address)?;
+        link_addresses.extend(LinkAddress::new(address, tls_fingerprint.as_deref()));
+    }
+    let invitation = device_link(url_scheme, &link_addresses, &pairing_code.code, relay_fields);
     let access = if read_only { "read-only" } else { "full access" };
     let minutes = PAIRING_CODE_LIFETIME.as_secs() / 60;
+    let code_line = format!("  Pairing code: {}  ({access}; single use, expires in {minutes} minutes)\n", pairing_code.code);
     let mut output = String::new();
-    let _ = writeln!(output, "{rendered}");
-    if address.is_empty() {
-        let _ = writeln!(output, "Scan with {app_name} (Add host → Relay mode), or enter manually:");
+    if matches!(ways, WaysToConnect::All(_)) {
+        let _ = writeln!(
+            output,
+            "On the computer you want to add, open Purrdr, add a host, and paste this whole link:\n\n{invitation}\n"
+        );
+        if !address.is_empty() {
+            let _ = writeln!(output, "If you cannot copy it, type these instead:\n  Address:      {address}");
+        }
+        if let Some(fingerprint) = first_fingerprint {
+            let _ = writeln!(output, "  TLS fingerprint: {fingerprint}");
+        }
+        output.push_str(&code_line);
     } else {
-        let _ = writeln!(output, "Scan with {app_name} (Add host → HTTPS), or enter manually:");
-        let _ = writeln!(output, "  Address:      {address}");
+        let _ = write!(output, "{}", qr_code(&invitation)?);
+        if address.is_empty() {
+            let _ = writeln!(output, "Scan with {app_name} (Add host → Relay mode), or enter manually:");
+        } else {
+            let _ = writeln!(output, "Scan with {app_name} (Add host → HTTPS), or enter manually:");
+            let _ = writeln!(output, "  Address:      {address}");
+        }
+        output.push_str(&code_line);
+        let _ = writeln!(output, "  Link:         {invitation}");
     }
-    let _ = writeln!(
-        output,
-        "  Pairing code: {}  ({access}; single use, expires in {minutes} minutes)",
-        pairing_code.code
-    );
-    let _ = writeln!(output, "  Link:         {invitation}");
     if let Some(warning) = warning {
         let _ = writeln!(output, "{warning}");
     }
     if !published {
-        let _ = writeln!(output, "The relay has not confirmed the pairing key yet; wait a few seconds before scanning.");
+        let _ = writeln!(output, "The relay has not confirmed the pairing key yet; wait a few seconds before using it.");
     }
     if terminal_session.is_none() {
         let _ = writeln!(
@@ -297,6 +385,18 @@ fn pair(state_directory: &Path, address: Option<String>, read_only: bool, now: S
         );
     }
     Ok(output)
+}
+
+fn qr_code(text: &str) -> Result<String, String> {
+    let qr_code = QrCode::with_error_correction_level(text.as_bytes(), EcLevel::L).map_err(|error| format!("cannot render QR code: {error}"))?;
+    // 終端機多半是深色背景：反轉顏色，讓 QR code 以淺底深點呈現。
+    let rendered = qr_code
+        .render::<Dense1x2>()
+        .dark_color(Dense1x2::Light)
+        .light_color(Dense1x2::Dark)
+        .quiet_zone(true)
+        .build();
+    Ok(format!("{rendered}\n"))
 }
 
 /// 配對連結開哪顆 App(raychiutw/purrdr.host#327,purrdr.ios ADR-0035):beta 更新頻道的主機搭 Purrdr Beta
@@ -313,11 +413,9 @@ fn pairing_app(state_directory: &Path) -> (&'static str, &'static str) {
     }
 }
 
-/// 安裝流程寫在 `config.json` 的 `https_address`。
+/// 主機的第一個 HTTPS 位址。
 fn saved_address(state_directory: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(state_directory.join("config.json")).ok()?;
-    let config: serde_json::Value = serde_json::from_str(&text).ok()?;
-    config["https_address"].as_str().map(str::to_owned)
+    crate::https::first_address(state_directory).ok().flatten()
 }
 
 fn cannot_update_devices(state_directory: &Path, error: &dyn std::fmt::Display) -> String {
@@ -519,26 +617,46 @@ fn device_status(device: &Device) -> &'static str {
     }
 }
 
-/// 在終端機執行的 `pair`,主機上還沒有能核准的裝置:直接進入配對畫面,在這裡輸入驗證碼(ADR-0043)。
-pub fn needs_terminal_approval(arguments: &[String], platform: Platform, environment: &SocketEnvironment) -> bool {
-    let Some(("pair", rest)) = arguments.split_first().map(|(command, rest)| (command.as_str(), rest)) else {
-        return false;
-    };
-    Options::parse(rest)
-        .ok()
-        .and_then(|options| options.state_directory.or_else(|| resolve_state_directory(platform, environment)))
-        .is_some_and(|state_directory| has_approver(&state_directory) == Ok(false))
-}
-
-/// 指令要接管終端機畫面(`pair --wait`,以及設定碼貼上後接著進入的配對畫面),由 [`run_screen`] 執行。
-pub fn is_screen_command(arguments: &[String]) -> bool {
+/// 指令要接管終端機畫面,由 [`run_screen`] 執行:在終端機執行的 `pair`(先問再顯示)、`pair --wait`,以及設定碼貼上後接著進入配對畫面的 `relay set`。
+pub fn is_screen_command(arguments: &[String], in_terminal: bool) -> bool {
     let Some((command, rest)) = arguments.split_first() else { return false };
     let Ok(options) = Options::parse(rest) else { return false };
     match command.as_str() {
-        "pair" => options.wait,
+        "pair" => options.wait || in_terminal,
         "relay" => options.positionals.first().is_some_and(|action| action == "set"),
         _ => false,
     }
+}
+
+/// 要顯示什麼:沒指定手機或電腦時先問,手機有好幾種連線方式時再選一種;輸入結束回 `None`。沒有 `prompter`(不在終端機)就不問。
+fn choose_ways(state_directory: &Path, options: &Options, mut prompter: Option<LinePrompter<'_>>) -> Result<Option<WaysToConnect>, String> {
+    let address = options.address.as_deref().map(|address| address.trim_end_matches('/').to_owned());
+    let is_phone = if options.phone || options.computer {
+        options.phone
+    } else if let Some(prompter) = &mut prompter {
+        prompter.say("What do you want to add?");
+        match prompter.choose(&["A phone or tablet".to_owned(), "A computer".to_owned()], 0) {
+            Some(chosen) => chosen == 0,
+            None => return Ok(None),
+        }
+    } else {
+        return Ok(Some(WaysToConnect::Default(address)));
+    };
+    if !is_phone {
+        return Ok(Some(WaysToConnect::All(address)));
+    }
+    let mut routes = phone_routes(state_directory, address.as_deref())?;
+    let chosen = if let Some(prompter) = prompter.as_mut().filter(|_| routes.len() > 1) {
+        prompter.say("How will it connect?");
+        let labels: Vec<String> = routes.iter().map(Route::label).collect();
+        match prompter.choose(&labels, 0) {
+            Some(chosen) => chosen,
+            None => return Ok(None),
+        }
+    } else {
+        0
+    };
+    Ok(Some(WaysToConnect::Only(routes.swap_remove(chosen))))
 }
 
 /// 一行輸出就立即送出(提示沒有換行也要讓人看得到)。
@@ -547,12 +665,14 @@ fn emit(output: &mut dyn std::io::Write, text: &str) {
     let _ = output.flush();
 }
 
-/// 配對畫面(`pair --wait`;`relay set` 成功後接著進入同一個畫面):顯示 QR 與配對碼,手機配對時提示輸入手機顯示的 6 位數驗證碼核准
-/// (沒有已核准裝置也行,ADR-0032);按 Enter 或輸入結束時關閉,它發的碼與待核准一併作廢。`input` 的第一行在 `relay set` 時是設定碼。
+/// 配對畫面(`pair`;`relay set` 成功後接著進入同一個畫面,直接是手機加中繼):顯示 QR code 或連結與配對碼,新裝置配對時提示輸入它顯示的
+/// 6 位數驗證碼核准(沒有已核准裝置也行,ADR-0032);按 Enter 或輸入結束時關閉,它發的碼與待核准一併作廢。`input` 的第一行在 `relay set` 時是設定碼。
+/// 給手機、沒帶 `--wait` 而且已有能核准的裝置時,印完就結束。
 pub fn run_screen(
     arguments: &[String],
     platform: Platform,
     environment: &SocketEnvironment,
+    in_terminal: bool,
     mut input: Box<dyn std::io::BufRead + Send>,
     output: &mut dyn std::io::Write,
     poll_interval: Duration,
@@ -564,26 +684,36 @@ pub fn run_screen(
         .clone()
         .or_else(|| resolve_state_directory(platform, environment))
         .ok_or("cannot find the home directory; pass --state-dir")?;
-    let now = SystemTime::now();
     let after_relay_set = match (command.as_str(), options.positionals.as_slice()) {
         ("pair", []) => false,
         ("relay", [action]) if action == "set" => {
-            emit(output, &relay(&state_directory, &options, now, &mut *input)?);
+            emit(output, &relay(&state_directory, &options, SystemTime::now(), &mut *input)?);
             true
         }
         _ => return Err(USAGE.to_owned()),
     };
+    let ways = if after_relay_set {
+        WaysToConnect::Only(Route::Relay)
+    } else {
+        let prompter = in_terminal.then(|| LinePrompter::new(&mut *input, output));
+        match choose_ways(&state_directory, &options, prompter)? {
+            Some(ways) => ways,
+            None => return Ok(()),
+        }
+    };
+    let stays_open = after_relay_set || options.wait || matches!(ways, WaysToConnect::All(_)) || !has_approver(&state_directory)?;
+    let now = SystemTime::now();
+    if !stays_open {
+        let printed = pair(&state_directory, &ways, options.read_only, now, None)?;
+        emit(output, &printed);
+        return Ok(());
+    }
     let session = new_terminal_session_id().map_err(|error| format!("cannot start the pairing screen: {error}"))?;
-    // 心跳要先於配對碼存在:碼一印出來手機就可能兌換,那時這個畫面必須已算在執行中。
+    // 心跳要先於配對碼存在:碼一印出來新裝置就可能兌換,那時這個畫面必須已算在執行中。
     DeviceStore::new(&state_directory)
         .touch_terminal_session(&session, now)
         .map_err(|error| cannot_update_devices(&state_directory, &error))?;
-    let (address, read_only) = if after_relay_set {
-        (None, false)
-    } else {
-        (options.address.clone(), options.read_only)
-    };
-    let printed = match pair(&state_directory, address, read_only, now, Some(&session)) {
+    let printed = match pair(&state_directory, &ways, options.read_only, now, Some(&session)) {
         Ok(printed) => printed,
         // 設定碼已經存好:畫面起不來不算 `relay set` 失敗。
         Err(error) if after_relay_set => {
@@ -598,7 +728,7 @@ pub fn run_screen(
     emit(output, &printed);
     emit(
         output,
-        "\nWhen the phone shows a 6-digit verification code, type it here to approve it. Press Enter to close.\n",
+        "\nWaiting for the new device to connect. When it shows a 6-digit verification code, type that code here to approve it. Press Enter to close.\n",
     );
     let outcome = terminal_approval_loop(&state_directory, &session, input, output, poll_interval);
     let store = DeviceStore::new(&state_directory);
@@ -610,7 +740,7 @@ pub fn run_screen(
     outcome
 }
 
-/// 等手機配對、提示輸入驗證碼,直到使用者按 Enter(空行)或輸入結束。
+/// 等新裝置配對、提示輸入驗證碼,直到使用者按 Enter(空行)或輸入結束。
 fn terminal_approval_loop(
     state_directory: &Path,
     session: &str,
@@ -669,7 +799,7 @@ fn terminal_approval_loop(
                     emit(
                         output,
                         &format!(
-                            "\n\"{}\" wants to pair ({}). Type the 6-digit verification code shown on the phone, or press Enter to close.\n",
+                            "\n\"{}\" wants to pair ({}). Type the 6-digit verification code shown on the new device, or press Enter to close.\n",
                             device.name,
                             if device.read_only { "read-only" } else { "full access" }
                         ),
@@ -692,7 +822,10 @@ fn terminal_approval_loop(
             }
             None => {
                 if prompted_for.take().is_some() {
-                    emit(output, "The pairing request ended (the phone left or it timed out).\n");
+                    emit(
+                        output,
+                        "The pairing request ended (the new device left or it timed out). Press Enter to close.\n",
+                    );
                 }
                 if input_ended || queued.front().is_some_and(String::is_empty) {
                     return Ok(());
@@ -731,13 +864,17 @@ fn answer_with_typed_code(
 ) -> Result<TypedCodeOutcome, String> {
     let decision = ApprovalDecision::Approve { verification_code: line };
     let (result, message, pairing_ended) = match store.answer_approval(&device.device_id, &decision, SystemTime::now()) {
-        Ok(approved) => (Some("approved"), format!("Approved \"{}\". It can connect now.\n", approved.name), true),
+        Ok(approved) => (
+            Some("approved"),
+            format!("Approved \"{}\". It can connect now. Press Enter to close.\n", approved.name),
+            true,
+        ),
         Err(AnswerFailure::CodeMismatch) => {
             *wrong_codes += 1;
             (
                 Some("code_mismatch"),
                 format!(
-                    "The code does not match ({wrong_codes} of {MAX_FAILED_APPROVAL_CODE_ATTEMPTS}). Type the code shown on the phone, or press Enter to close.\n"
+                    "The code does not match ({wrong_codes} of {MAX_FAILED_APPROVAL_CODE_ATTEMPTS}). Type the code shown on the new device, or press Enter to close.\n"
                 ),
                 false,
             )
@@ -747,7 +884,7 @@ fn answer_with_typed_code(
             "Too many wrong codes; the pairing was cancelled. Run `purrdr pair --wait` again.\n".to_owned(),
             true,
         ),
-        Err(AnswerFailure::Closed) => (None, "That pairing request has already ended.\n".to_owned(), true),
+        Err(AnswerFailure::Closed) => (None, "That pairing request has already ended. Press Enter to close.\n".to_owned(), true),
         Err(AnswerFailure::Storage(error)) => return Err(cannot_update_devices(state_directory, &error)),
     };
     if let Some(result) = result {

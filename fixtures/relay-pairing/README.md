@@ -34,6 +34,7 @@ purrdr://pair?address=<HTTPS 位址,: 與 / 不編碼>&code=<配對碼>&rk=<base
 - 四個欄位**一起出現或一起省略**;`relay_key_hash`、`host_fingerprint`、`pairing_app_key` 是 hex 不需要百分比編碼;接在既有的 `address`、`code` 之後。只靠中繼連線(沒有 HTTPS 位址)的主機,`address` 的值是空字串。
 - 主機沒有啟用中繼(沒有中繼配對金鑰)時,連結與 QR 與加這幾個欄位之前**逐字相同**(`links.relay_disabled`)。主機若啟用了中繼但讀不出身分金鑰,也退回這個形式。
 - 舊 app 只取 `address` 與 `code`,忽略其他欄位,照常以 HTTPS／SSH 配對。新 app 沒看到這幾個欄位時不能走純中繼配對(手動輸入的短碼同理)。
+- 主機給電腦的連結另有 `aa`(其他 HTTPS 位址),格式見 ADR-0044;手機的連結不帶,app 忽略它。
 ### TLS 指紋 `tf`(對外 TLS 監聽,ADR-0036)
 
 - `tf`(選填):主機 TLS 公鑰(憑證裡的 SubjectPublicKeyInfo DER)的 SHA-256,32 bytes 以 base64url(無填充,43 字元)編碼。主機以 `purrdr https set` 開對外 TLS 監聽(自簽憑證)且連結的 `address` 就是該監聽的位址時才帶。

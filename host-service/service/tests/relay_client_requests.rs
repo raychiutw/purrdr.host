@@ -19,7 +19,7 @@ use purrdr_relay_client::{
     RequestContent, RequestId, Requests,
 };
 use serde_json::{Value, json};
-use support::relay_host::{RelayHost, within};
+use support::relay_host::{RelayHost, Way, within};
 use support::{FakeHerdr, recorded};
 use tempfile::TempDir;
 
@@ -113,6 +113,18 @@ async fn opened(requests: &mut Requests) -> AgentRequest {
     }
 }
 
+/// 沒有接回時重新收到全部;新的請求可能在那之前,也可能在那之後。
+async fn waiting_after_starting_over(requests: &mut Requests) -> AgentRequest {
+    loop {
+        match next_change(requests).await {
+            RequestChange::All(waiting) if waiting.is_empty() => {}
+            RequestChange::All(mut waiting) => return waiting.remove(0),
+            RequestChange::Opened(request) => return request,
+            other => panic!("應該有新的請求:{other:?}"),
+        }
+    }
+}
+
 async fn closed(requests: &mut Requests, id: &RequestId) -> CloseReason {
     match next_change(requests).await {
         RequestChange::Closed { id: closed, reason } if closed == *id => reason,
@@ -142,10 +154,9 @@ fn fruit_and_tea() -> Reply {
     Reply::Answer(vec![picks(&["Apple", "Cherry"]), picks(&["Tea"])])
 }
 
-#[tokio::test]
-async fn an_approval_arrives_with_what_the_host_prepared_and_the_answer_reaches_the_agent() {
+async fn an_approval_arrives_with_what_the_host_prepared_and_the_answer_reaches_the_agent(way: Way) {
     let hooks = Hooks::start().await;
-    let connection = hooks.host.connect().await;
+    let connection = hooks.host.connect(way).await;
     let mut requests = watching(&connection).await;
 
     let hook = hooks.approval("rm -rf build").await;
@@ -165,10 +176,9 @@ async fn an_approval_arrives_with_what_the_host_prepared_and_the_answer_reaches_
     assert_eq!(again, Ok(AnswerOutcome::Gone));
 }
 
-#[tokio::test]
-async fn an_approval_can_be_denied_with_a_reason_or_answered_with_one_of_its_options() {
+async fn an_approval_can_be_denied_with_a_reason_or_answered_with_one_of_its_options(way: Way) {
     let hooks = Hooks::start().await;
-    let connection = hooks.host.connect().await;
+    let connection = hooks.host.connect(way).await;
     let mut requests = watching(&connection).await;
 
     let hook = hooks.approval("rm -rf build").await;
@@ -194,11 +204,10 @@ async fn an_approval_can_be_denied_with_a_reason_or_answered_with_one_of_its_opt
     assert_eq!(hook_decision(&hook.response().await.1)["updatedPermissions"], json!([suggestion]));
 }
 
-#[tokio::test]
-async fn a_request_says_when_it_was_answered_elsewhere_or_is_no_longer_waiting() {
+async fn a_request_says_when_it_was_answered_elsewhere_or_is_no_longer_waiting(way: Way) {
     let hooks = Hooks::start().await;
-    let connection = hooks.host.connect().await;
-    let watcher = hooks.host.connect_read_only().await;
+    let connection = hooks.host.connect(way).await;
+    let watcher = hooks.host.connect_read_only(way).await;
     let mut requests = watching(&connection).await;
     let mut watched = watching(&watcher).await;
 
@@ -223,14 +232,13 @@ async fn a_request_says_when_it_was_answered_elsewhere_or_is_no_longer_waiting()
     assert_eq!(closed(&mut watched, &request.id).await, CloseReason::Gone);
 }
 
-#[tokio::test]
-async fn a_request_nobody_answers_in_time_says_so() {
+async fn a_request_nobody_answers_in_time_says_so(way: Way) {
     let hooks = Hooks::start_with(|config| HostServiceConfig {
         approval_wait: Duration::from_millis(400),
         ..config
     })
     .await;
-    let connection = hooks.host.connect().await;
+    let connection = hooks.host.connect(way).await;
     let mut requests = watching(&connection).await;
 
     let _hook = hooks.approval("ls").await;
@@ -239,15 +247,17 @@ async fn a_request_nobody_answers_in_time_says_so() {
     assert_eq!(closed(&mut requests, &request.id).await, CloseReason::TimedOut);
 }
 
-#[tokio::test]
-async fn requests_catch_up_after_a_drop_and_start_over_when_the_host_restarted() {
+async fn requests_catch_up_after_a_drop_and_start_over_when_the_host_restarted(way: Way) {
     let hooks = Hooks::start().await;
-    let connection = hooks.host.connect().await;
+    let connection = hooks.host.connect(way).await;
     let mut requests = watching(&connection).await;
 
     hooks.host.drop_client().await;
     let _hook = hooks.approval("ls").await;
-    let missed = opened(&mut requests).await;
+    let missed = match way {
+        Way::Relay => opened(&mut requests).await,
+        _ => waiting_after_starting_over(&mut requests).await,
+    };
     let mut later = connection.requests();
     assert_eq!(next_change(&mut later).await, RequestChange::All(vec![missed]), "已經等著的也看得到");
 
@@ -265,10 +275,9 @@ async fn requests_catch_up_after_a_drop_and_start_over_when_the_host_restarted()
     assert_eq!(after, RequestChange::All(Vec::new()), "重新啟動後不在等的不留著");
 }
 
-#[tokio::test]
-async fn questions_arrive_whole_and_the_answer_is_confirmed_by_the_conversation() {
+async fn questions_arrive_whole_and_the_answer_is_confirmed_by_the_conversation(way: Way) {
     let hooks = Hooks::start().await;
-    let connection = hooks.host.connect().await;
+    let connection = hooks.host.connect(way).await;
     let mut requests = watching(&connection).await;
     let input = two_questions();
 
@@ -295,14 +304,13 @@ async fn questions_arrive_whole_and_the_answer_is_confirmed_by_the_conversation(
     assert_eq!(decision["updatedInput"]["answers"], fruit_and_tea_answers());
 }
 
-#[tokio::test]
-async fn an_answer_that_lost_to_another_one_or_could_not_be_confirmed_says_so() {
+async fn an_answer_that_lost_to_another_one_or_could_not_be_confirmed_says_so(way: Way) {
     let hooks = Hooks::start_with(|config| HostServiceConfig {
         question_confirmation_wait: Duration::from_millis(500),
         ..config
     })
     .await;
-    let connection = hooks.host.connect().await;
+    let connection = hooks.host.connect(way).await;
     let mut requests = watching(&connection).await;
     let input = two_questions();
 
@@ -320,10 +328,9 @@ async fn an_answer_that_lost_to_another_one_or_could_not_be_confirmed_says_so() 
     assert_eq!(answer, Ok(AnswerOutcome::AnsweredElsewhere));
 }
 
-#[tokio::test]
-async fn a_question_can_be_discussed_or_cancelled() {
+async fn a_question_can_be_discussed_or_cancelled(way: Way) {
     let hooks = Hooks::start().await;
-    let connection = hooks.host.connect().await;
+    let connection = hooks.host.connect(way).await;
     let mut requests = watching(&connection).await;
     let note = "先說明差別";
 
@@ -340,10 +347,9 @@ async fn a_question_can_be_discussed_or_cancelled() {
     }
 }
 
-#[tokio::test]
-async fn an_answer_whose_outcome_is_unknown_is_not_repeated() {
+async fn an_answer_whose_outcome_is_unknown_is_not_repeated(way: Way) {
     let hooks = Hooks::start().await;
-    let connection = Arc::new(hooks.host.connect().await);
+    let connection = Arc::new(hooks.host.connect(way).await);
     let mut requests = watching(&connection).await;
     let hook = hooks.ask("AskUserQuestion", &two_questions(), json!([])).await;
     let request = opened(&mut requests).await;
@@ -386,10 +392,9 @@ async fn waiting(requests: &mut Requests) -> AgentRequest {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn an_approval_read_from_the_screen_names_its_options_and_refuses_an_answer_once_the_screen_changed() {
+async fn an_approval_read_from_the_screen_names_its_options_and_refuses_an_answer_once_the_screen_changed(way: Way) {
     let (host, _pacing) = asking_on_screen(CLAUDE_BASH).await;
-    let connection = host.connect().await;
+    let connection = host.connect(way).await;
     let mut requests = connection.requests();
     let request = waiting(&mut requests).await;
 
@@ -415,10 +420,9 @@ async fn an_approval_read_from_the_screen_names_its_options_and_refuses_an_answe
     assert_eq!(host.herdr.count("pane.send_keys"), 0);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn an_answer_the_host_could_not_see_take_effect_times_out() {
+async fn an_answer_the_host_could_not_see_take_effect_times_out(way: Way) {
     let (host, pacing) = asking_on_screen(CLAUDE_BASH).await;
-    let connection = Arc::new(host.connect().await);
+    let connection = Arc::new(host.connect(way).await);
     let mut requests = connection.requests();
     let request = waiting(&mut requests).await;
     let answering = tokio::spawn({
@@ -433,10 +437,9 @@ async fn an_answer_the_host_could_not_see_take_effect_times_out() {
     assert_eq!(host.herdr.count("pane.send_keys"), 1);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_question_the_host_cannot_answer_is_left_to_the_terminal() {
+async fn a_question_the_host_cannot_answer_is_left_to_the_terminal(way: Way) {
     let (host, _pacing) = asking_on_screen(CLAUDE_MULTI).await;
-    let connection = host.connect().await;
+    let connection = host.connect(way).await;
     let mut requests = connection.requests();
     let request = waiting(&mut requests).await;
 
@@ -444,4 +447,19 @@ async fn a_question_the_host_cannot_answer_is_left_to_the_terminal() {
     let answer = within(connection.answer_question(&request.id, Reply::Cancel)).await;
     assert_eq!(answer, Ok(AnswerOutcome::OnlyInTerminal));
     assert_eq!(host.herdr.count("pane.send_keys"), 0);
+}
+
+crate::each_way! {
+    an_approval_arrives_with_what_the_host_prepared_and_the_answer_reaches_the_agent
+    an_approval_can_be_denied_with_a_reason_or_answered_with_one_of_its_options
+    a_request_says_when_it_was_answered_elsewhere_or_is_no_longer_waiting
+    a_request_nobody_answers_in_time_says_so
+    requests_catch_up_after_a_drop_and_start_over_when_the_host_restarted
+    questions_arrive_whole_and_the_answer_is_confirmed_by_the_conversation
+    an_answer_that_lost_to_another_one_or_could_not_be_confirmed_says_so
+    a_question_can_be_discussed_or_cancelled
+    an_answer_whose_outcome_is_unknown_is_not_repeated
+    an_approval_read_from_the_screen_names_its_options_and_refuses_an_answer_once_the_screen_changed
+    an_answer_the_host_could_not_see_take_effect_times_out
+    a_question_the_host_cannot_answer_is_left_to_the_terminal
 }

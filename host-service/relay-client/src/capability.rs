@@ -46,6 +46,7 @@ pub(crate) struct Greeting(Arc<Mutex<Facts>>);
 struct Facts {
     read_only: bool,
     features: Vec<String>,
+    host_id: Option<String>,
 }
 
 impl Greeting {
@@ -54,11 +55,16 @@ impl Greeting {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Facts {
             read_only: welcome.read_only,
             features: welcome.features.unwrap_or_default(),
+            host_id: welcome.host_id,
         };
     }
 
     pub(crate) fn is_read_only(&self) -> bool {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).read_only
+    }
+
+    pub(crate) fn host_id(&self) -> Option<String> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).host_id.clone()
     }
 
     pub(crate) fn supports(&self, capability: Capability) -> bool {

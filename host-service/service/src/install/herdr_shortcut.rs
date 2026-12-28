@@ -1,5 +1,5 @@
 //! 安裝時在 herdr 的 config.toml 加一個快捷鍵(raychiutw/purrdr.host#47):在 herdr 裡按 `prefix+alt+p`,
-//! 用 popup 執行安裝好的 `purrdr-host-service pair --wait` 顯示配對 QR code。
+//! 用 popup 執行安裝好的 `purrdr-host-service pair --wait` 顯示配對畫面。
 //!
 //! herdr 的快捷鍵只能寫在使用者的 config.toml(plugin 不能自己綁按鍵),所以用與 PATH 相同的標記區塊，
 //! 解除安裝時移除(ADR-0010 完整還原)。按鍵已被使用者用掉時不寫入，只給警告。
@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::user_path::{BLOCK_END, BLOCK_START, read_if_exists, without_block};
 use super::{HostEnvironment, InstallError, InstallPlatform};
 
-/// 顯示配對 QR code 的快捷鍵。
+/// 顯示配對畫面的快捷鍵。
 pub(super) const KEY: &str = "prefix+alt+p";
 
 /// 安裝對 herdr config 做的變更，解除安裝依它還原。

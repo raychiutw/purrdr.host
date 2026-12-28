@@ -6,8 +6,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-/// app 連線用的 HTTPS 位址(`purrdr tailscale set`、`purrdr https set` 寫入)。
-const HTTPS_ADDRESS: &str = "https_address";
+/// 第一個 HTTPS 位址;全部位址與寫入都在 `https::AddressList`(ADR-0044)。
+pub(crate) const HTTPS_ADDRESS: &str = "https_address";
 
 pub(crate) fn file(state_directory: &Path) -> PathBuf {
     state_directory.join("config.json")
@@ -35,27 +35,6 @@ pub(crate) fn read(state_directory: &Path) -> Result<Map<String, Value>, String>
 /// `https_address`;沒有時 None。
 pub(crate) fn https_address(state_directory: &Path) -> Result<Option<String>, String> {
     Ok(read(state_directory)?.get(HTTPS_ADDRESS).and_then(Value::as_str).map(str::to_owned))
-}
-
-/// 設定 `https_address`(None 移除),其他欄位不動。
-pub(crate) fn write_https_address(state_directory: &Path, address: Option<&str>) -> Result<(), String> {
-    update(state_directory, |config| match address {
-        Some(address) => {
-            config.insert(HTTPS_ADDRESS.to_owned(), Value::String(address.to_owned()));
-        }
-        None => {
-            config.remove(HTTPS_ADDRESS);
-        }
-    })
-}
-
-/// `https_address` 仍是自己寫的 `written` 才清除(被別人改過就保留);回傳有沒有清。
-pub(crate) fn clear_https_address_if_unchanged(state_directory: &Path, written: &str) -> Result<bool, String> {
-    if https_address(state_directory)?.as_deref() != Some(written) {
-        return Ok(false);
-    }
-    write_https_address(state_directory, None)?;
-    Ok(true)
 }
 
 /// 狀態資料夾裡的 JSON 紀錄檔(`tailscale.json`、`https.json`);沒有檔案時 None。

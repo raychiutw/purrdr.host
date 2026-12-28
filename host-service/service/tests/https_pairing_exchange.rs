@@ -108,6 +108,59 @@ async fn an_address_typed_by_hand_pairs_when_it_is_one_the_host_uses() {
 }
 
 #[tokio::test]
+async fn every_address_of_the_host_pairs_and_a_removed_one_does_not() {
+    use purrdr_host_service::https;
+
+    let (_herdr, service) = service().await;
+    let state = &service.state_path;
+    https::set(state, "https://192.168.1.20:47821", 0).unwrap();
+    https::set(state, "https://203.0.113.5:47821", 0).unwrap();
+    https::set_public_ca(state, "https://purrdr.example.com").unwrap();
+    let fingerprint = https::tls_fingerprint(state).unwrap().unwrap();
+    let addresses = [
+        ("https://192.168.1.20:47821", Some(fingerprint.as_str())),
+        ("https://203.0.113.5:47821", Some(fingerprint.as_str())),
+        ("https://purrdr.example.com", None),
+    ];
+    for (address, pinned) in addresses {
+        let app = HttpsApp::at(address, pinned, &service.pairing_code(false), DEVICE_NONCE);
+        pairs_and_connects(&service, &app).await;
+    }
+
+    for (address, pinned) in addresses {
+        https::remove(state, address).unwrap();
+
+        let app = HttpsApp::at(address, pinned, &service.pairing_code(false), DEVICE_NONCE);
+        let (token, pending) = commit(&service, &app).await;
+        let (reveal, _) = app.answer(&pending).unwrap();
+        assert_eq!(post(&service, "/v1/pair/reveal", Some(&token), reveal).await.0, 400, "{address}");
+        assert_eq!(status_of(&service, &token).await["status"], "denied", "{address}");
+    }
+}
+
+#[tokio::test]
+async fn a_code_issued_for_an_address_stops_working_once_the_address_is_removed() {
+    use purrdr_host_service::https;
+
+    let (_herdr, service) = service().await;
+    let state = &service.state_path;
+    let addresses = ["https://192.168.1.20:47821", "https://purrdr.example.com"];
+    https::set(state, addresses[0], 0).unwrap();
+    https::set_public_ca(state, addresses[1]).unwrap();
+    for address in addresses {
+        let app = HttpsApp::open(&link(&service, address), DEVICE_NONCE);
+        https::remove(state, address).unwrap();
+
+        let (token, pending) = commit(&service, &app).await;
+        let (reveal, _) = app.answer(&pending).unwrap();
+        let (status, refused) = post(&service, "/v1/pair/reveal", Some(&token), reveal).await;
+
+        assert_eq!((status, &refused["code"]), (400, &json!("invalid_message")), "{address}: {refused}");
+        assert_eq!(status_of(&service, &token).await["status"], "denied", "{address}");
+    }
+}
+
+#[tokio::test]
 async fn an_address_the_host_never_published_is_refused_without_reaching_the_approvers() {
     let (_herdr, service) = service().await;
     let shown = HttpsApp::open(&link(&service, ADDRESS), DEVICE_NONCE);

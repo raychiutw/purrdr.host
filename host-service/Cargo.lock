@@ -1969,6 +1969,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "if-addrs"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66e27d2dfde140aa27f47efd755d684f7149e8144084b1ccca0c09870b1fca05"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2556,6 +2566,7 @@ dependencies = [
  "gix",
  "gix-imara-diff",
  "humantime",
+ "if-addrs",
  "libc",
  "ml-kem",
  "portable-pty",
@@ -2617,16 +2628,23 @@ dependencies = [
  "base64 0.22.1",
  "futures-util",
  "getrandom 0.4.3",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "ml-kem",
  "purrdr-protocol",
  "purrdr-relay-wire",
  "rcgen",
+ "rustix",
+ "rustls",
  "serde",
  "serde_json",
+ "sha2",
  "snow",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+ "webpki-roots",
  "yawc",
 ]
 

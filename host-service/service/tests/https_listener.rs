@@ -877,3 +877,19 @@ async fn turning_https_off_closes_existing_tls_connections() {
 
     client.closed().await;
 }
+
+#[tokio::test]
+async fn adding_or_removing_an_address_keeps_existing_tls_connections_open() {
+    let options = loopback_options();
+    let reload_interval = options.reload_interval;
+    let started = start_with_options(options).await;
+    let mut client = hello_over_tls(&started).await;
+
+    purrdr_host_service::https::set(started.state.path(), "https://192.168.1.20:47821", 0).unwrap();
+    tokio::time::sleep(reload_interval * 10).await;
+    purrdr_host_service::https::remove(started.state.path(), "https://203.0.113.5:47821").unwrap();
+    tokio::time::sleep(reload_interval * 10).await;
+
+    let reply = client.request(json!({"type": "hello", "request_id": "h2", "protocol_version": 1})).await;
+    assert_eq!(reply["request_id"], "h2");
+}

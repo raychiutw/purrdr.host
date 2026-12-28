@@ -12,7 +12,7 @@ use purrdr_relay_client::{
     Role, StopOutcome, StopReport, TabId,
 };
 use serde_json::{Value, json};
-use support::relay_host::{RelayHost, within};
+use support::relay_host::{RelayHost, Way, within};
 use support::{FakeHerdr, recorded};
 use tempfile::TempDir;
 use tokio::task::JoinHandle;
@@ -25,12 +25,11 @@ async fn recorded_herdr() -> FakeHerdr {
     .await
 }
 
-#[tokio::test]
-async fn a_connection_tells_what_the_host_supports_and_whether_the_device_is_read_only() {
+async fn a_connection_tells_what_the_host_supports_and_whether_the_device_is_read_only(way: Way) {
     let host = RelayHost::start(recorded_herdr().await).await;
 
-    let full = host.connect().await;
-    let read_only = host.connect_read_only().await;
+    let full = host.connect(way).await;
+    let read_only = host.connect_read_only(way).await;
 
     assert!(!full.is_read_only());
     assert!(read_only.is_read_only());
@@ -101,10 +100,9 @@ async fn watching(herdr: &FakeHerdr, panes: &[&str]) {
         .await;
 }
 
-#[tokio::test]
-async fn a_chat_names_its_agent_and_keeps_its_tab_when_the_agent_is_started_again() {
+async fn a_chat_names_its_agent_and_keeps_its_tab_when_the_agent_is_started_again(way: Way) {
     let host = RelayHost::start(herdr_with(&[("w1:p1", "done")]).await).await;
-    let connection = host.connect().await;
+    let connection = host.connect(way).await;
     let before = within(connection.chats()).await.unwrap().remove(0);
     assert_eq!(before.agent.as_deref(), Some("Claude Code"));
 
@@ -122,12 +120,11 @@ async fn a_chat_names_its_agent_and_keeps_its_tab_when_the_agent_is_started_agai
     assert_eq!(TabId::from(before.tab.as_str().to_owned()), after.tab, "存起來再讀回也對得到");
 }
 
-#[tokio::test]
-async fn watched_chats_get_the_last_message_of_each_conversation() {
+async fn watched_chats_get_the_last_message_of_each_conversation(way: Way) {
     let home = Home::new();
     home.write(&user("u1", "**整理**一下"));
     let host = host_with_conversation(&home).await;
-    let connection = host.connect().await;
+    let connection = host.connect(way).await;
     let mut updates = connection.watch_chats();
 
     assert_eq!(next_chats(&mut updates).await[0].last_message, None, "列表先給");
@@ -145,10 +142,9 @@ async fn watched_chats_get_the_last_message_of_each_conversation() {
     assert_eq!(next_chats(&mut updates).await[0].last_message.as_ref().unwrap().text, "再一次");
 }
 
-#[tokio::test]
-async fn watched_chats_follow_status_changes_and_new_agents() {
+async fn watched_chats_follow_status_changes_and_new_agents(way: Way) {
     let host = RelayHost::start(herdr_with(&[("w1:p1", "working")]).await).await;
-    let connection = host.connect().await;
+    let connection = host.connect(way).await;
     let mut updates = connection.watch_chats();
     assert_eq!(statuses(&next_chats(&mut updates).await), [("w1:p1", ChatStatus::Working)]);
     watching(&host.herdr, &["w1:p1"]).await;
@@ -172,10 +168,9 @@ async fn watched_chats_follow_status_changes_and_new_agents() {
     );
 }
 
-#[tokio::test]
-async fn watched_chats_catch_up_after_the_connection_drops() {
+async fn watched_chats_catch_up_after_the_connection_drops(way: Way) {
     let host = RelayHost::start(herdr_with(&[("w1:p1", "working")]).await).await;
-    let connection = host.connect().await;
+    let connection = host.connect(way).await;
     let mut updates = connection.watch_chats();
     next_chats(&mut updates).await;
     watching(&host.herdr, &["w1:p1"]).await;
@@ -184,13 +179,14 @@ async fn watched_chats_catch_up_after_the_connection_drops() {
     status_changes(&host.herdr, &[("w1:p1", "done")], "w1:p1");
 
     assert_eq!(statuses(&next_chats(&mut updates).await), [("w1:p1", ChatStatus::Done)]);
-    assert!(host.log().contains("relay app resumed"), "{}", host.log());
+    if way == Way::Relay {
+        assert!(host.log().contains("relay app resumed"), "{}", host.log());
+    }
 }
 
-#[tokio::test]
-async fn watched_chats_start_over_when_the_host_forgot_the_session() {
+async fn watched_chats_start_over_when_the_host_forgot_the_session(way: Way) {
     let host = RelayHost::start(herdr_with(&[("w1:p1", "working")]).await).await;
-    let connection = host.connect().await;
+    let connection = host.connect(way).await;
     let mut updates = connection.watch_chats();
     let before = next_chats(&mut updates).await;
     watching(&host.herdr, &["w1:p1"]).await;
@@ -206,10 +202,9 @@ async fn watched_chats_start_over_when_the_host_forgot_the_session() {
     assert_eq!(statuses(&next_chats(&mut updates).await), [("w1:p1", ChatStatus::Idle)]);
 }
 
-#[tokio::test]
-async fn watching_ends_with_the_connection() {
+async fn watching_ends_with_the_connection(way: Way) {
     let host = RelayHost::start(herdr_with(&[("w1:p1", "working")]).await).await;
-    let connection = host.connect().await;
+    let connection = host.connect(way).await;
     let mut updates = connection.watch_chats();
     next_chats(&mut updates).await;
 
@@ -303,12 +298,11 @@ async fn open_first(connection: &Connection) -> Conversation {
     connection.conversation(chats[0].conversation.as_ref().unwrap())
 }
 
-#[tokio::test]
-async fn an_opened_conversation_gives_the_latest_messages_then_new_ones() {
+async fn an_opened_conversation_gives_the_latest_messages_then_new_ones(way: Way) {
     let home = Home::new();
     home.write(&user("u1", "整理一下"));
     let host = host_with_conversation(&home).await;
-    let connection = host.connect().await;
+    let connection = host.connect(way).await;
     let mut conversation = open_first(&connection).await;
 
     let expected = Message {
@@ -323,12 +317,11 @@ async fn an_opened_conversation_gives_the_latest_messages_then_new_ones() {
     assert_eq!(ids(&newer(&mut conversation).await), ["u2"]);
 }
 
-#[tokio::test]
-async fn older_pages_reach_the_beginning_of_the_conversation() {
+async fn older_pages_reach_the_beginning_of_the_conversation(way: Way) {
     let home = Home::new();
     home.write(&user_lines(0..450));
     let host = host_with_conversation(&home).await;
-    let connection = host.connect().await;
+    let connection = host.connect(way).await;
     let mut conversation = open_first(&connection).await;
 
     let (mut all, mut has_older) = replaced(&mut conversation).await;
@@ -344,12 +337,11 @@ async fn older_pages_reach_the_beginning_of_the_conversation() {
     assert_eq!(ids(&all), expected);
 }
 
-#[tokio::test]
-async fn a_conversation_continues_where_it_was_after_a_drop_and_after_the_host_forgot_the_session() {
+async fn a_conversation_continues_where_it_was_after_a_drop_and_after_the_host_forgot_the_session(way: Way) {
     let home = Home::new();
     home.write(&user("u1", "一"));
     let host = host_with_conversation(&home).await;
-    let connection = host.connect().await;
+    let connection = host.connect(way).await;
     let mut conversation = open_first(&connection).await;
     replaced(&mut conversation).await;
 
@@ -362,12 +354,11 @@ async fn a_conversation_continues_where_it_was_after_a_drop_and_after_the_host_f
     assert_eq!(ids(&newer(&mut conversation).await), ["u3"], "只補漏掉的");
 }
 
-#[tokio::test]
-async fn a_cursor_the_host_no_longer_accepts_replaces_the_messages() {
+async fn a_cursor_the_host_no_longer_accepts_replaces_the_messages(way: Way) {
     let home = Home::new();
     home.write(&user_lines(0..450));
     let host = host_with_conversation(&home).await;
-    let connection = host.connect().await;
+    let connection = host.connect(way).await;
     let mut conversation = open_first(&connection).await;
     replaced(&mut conversation).await;
 
@@ -377,11 +368,10 @@ async fn a_cursor_the_host_no_longer_accepts_replaces_the_messages() {
     assert_eq!((ids(&messages), has_older), (vec!["n1"], false));
 }
 
-#[tokio::test]
-async fn a_conversation_without_content_says_so_and_appears_once_it_exists() {
+async fn a_conversation_without_content_says_so_and_appears_once_it_exists(way: Way) {
     let home = Home::new();
     let host = host_with_conversation(&home).await;
-    let connection = host.connect().await;
+    let connection = host.connect(way).await;
     let mut conversation = open_first(&connection).await;
     assert_eq!(within(conversation.next()).await, Some(Err(Error::ConversationUnavailable)));
 
@@ -408,10 +398,9 @@ fn sending(connection: &Arc<Connection>, message: &Arc<OutgoingMessage>) -> Join
     tokio::spawn(async move { connection.send(&message).await })
 }
 
-#[tokio::test]
-async fn a_message_is_sent_to_the_chat_and_confirmed() {
+async fn a_message_is_sent_to_the_chat_and_confirmed(way: Way) {
     let host = RelayHost::start(herdr_for_prompts().await).await;
-    let connection = host.connect().await;
+    let connection = host.connect(way).await;
     let chat = first_chat(&connection).await;
 
     let delivery = within(connection.send(&OutgoingMessage::to(&chat, "下一步\n第二行").unwrap())).await;
@@ -425,10 +414,9 @@ async fn a_message_is_sent_to_the_chat_and_confirmed() {
     );
 }
 
-#[tokio::test]
-async fn a_message_interrupted_by_a_drop_is_delivered_once() {
+async fn a_message_interrupted_by_a_drop_is_delivered_once(way: Way) {
     let host = RelayHost::start(herdr_for_prompts().await).await;
-    let connection = Arc::new(host.connect().await);
+    let connection = Arc::new(host.connect(way).await);
     let message = Arc::new(OutgoingMessage::to(&first_chat(&connection).await, "只要一次").unwrap());
     let gate = host.herdr.hold_next("agent.prompt");
     let sending = sending(&connection, &message);
@@ -442,10 +430,9 @@ async fn a_message_interrupted_by_a_drop_is_delivered_once() {
     assert_eq!(host.herdr.count("agent.prompt"), 1);
 }
 
-#[tokio::test]
-async fn a_message_the_host_was_working_on_when_it_restarted_has_an_unknown_outcome() {
+async fn a_message_the_host_was_working_on_when_it_restarted_has_an_unknown_outcome(way: Way) {
     let host = RelayHost::start(herdr_for_prompts().await).await;
-    let connection = Arc::new(host.connect().await);
+    let connection = Arc::new(host.connect(way).await);
     let message = Arc::new(OutgoingMessage::to(&first_chat(&connection).await, "做到一半").unwrap());
     let _gate = host.herdr.hold_next("agent.prompt");
     let sending = sending(&connection, &message);
@@ -457,10 +444,9 @@ async fn a_message_the_host_was_working_on_when_it_restarted_has_an_unknown_outc
     assert_eq!(host.herdr.count("agent.prompt"), 1, "不自動重做");
 }
 
-#[tokio::test]
-async fn a_message_that_was_not_sent_says_why() {
+async fn a_message_that_was_not_sent_says_why(way: Way) {
     let host = RelayHost::start(herdr_for_prompts().await).await;
-    let connection = host.connect().await;
+    let connection = host.connect(way).await;
     let chat = first_chat(&connection).await;
     host.herdr.reply_once(
         "agent.prompt",
@@ -475,7 +461,7 @@ async fn a_message_that_was_not_sent_says_why() {
     let changed = within(connection.send(&OutgoingMessage::to(&chat, "二").unwrap())).await;
     assert_eq!(changed, Err(Error::ChatChanged));
 
-    let watcher = host.connect_read_only().await;
+    let watcher = host.connect_read_only(way).await;
     let refused = within(watcher.send(&OutgoingMessage::to(&chat, "三").unwrap())).await;
     assert_eq!(refused, Err(Error::ReadOnly));
     assert_eq!(host.herdr.count("agent.prompt"), 1, "後兩則沒有交給 herdr");
@@ -506,10 +492,9 @@ fn sent_keys(herdr: &FakeHerdr) -> Vec<Value> {
         .collect()
 }
 
-#[tokio::test]
-async fn an_agent_is_stopped_and_what_still_runs_is_reported() {
+async fn an_agent_is_stopped_and_what_still_runs_is_reported(way: Way) {
     let host = RelayHost::start(herdr_for_stopping("claude", &["main-running", "background-stopped"]).await).await;
-    let connection = host.connect().await;
+    let connection = host.connect(way).await;
     let chat = first_chat(&connection).await;
 
     let expected = StopReport {
@@ -520,15 +505,14 @@ async fn an_agent_is_stopped_and_what_still_runs_is_reported() {
     assert_eq!(within(connection.stop(&chat)).await, Ok(expected));
     assert_eq!(sent_keys(&host.herdr), [json!(["esc"])]);
 
-    let watcher = host.connect_read_only().await;
+    let watcher = host.connect_read_only(way).await;
     assert_eq!(within(watcher.stop(&chat)).await, Err(Error::ReadOnly));
     assert_eq!(sent_keys(&host.herdr).len(), 1);
 }
 
-#[tokio::test]
-async fn an_agent_the_host_cannot_stop_is_interrupted_only_while_it_works() {
+async fn an_agent_the_host_cannot_stop_is_interrupted_only_while_it_works(way: Way) {
     let host = RelayHost::start(herdr_for_stopping("codex", &[]).await).await;
-    let connection = host.connect().await;
+    let connection = host.connect(way).await;
     let chat = first_chat(&connection).await;
 
     assert_eq!(within(connection.stop(&chat)).await.unwrap().outcome, StopOutcome::Requested);
@@ -541,10 +525,9 @@ async fn an_agent_the_host_cannot_stop_is_interrupted_only_while_it_works() {
     assert_eq!(sent_keys(&host.herdr).len(), 1);
 }
 
-#[tokio::test]
-async fn a_stop_whose_outcome_is_unknown_is_not_repeated() {
+async fn a_stop_whose_outcome_is_unknown_is_not_repeated(way: Way) {
     let host = RelayHost::start(herdr_for_stopping("claude", &["main-running"]).await).await;
-    let connection = Arc::new(host.connect().await);
+    let connection = Arc::new(host.connect(way).await);
     let chat = first_chat(&connection).await;
     let _gate = host.herdr.hold_next("pane.send_keys");
     let stopping = tokio::spawn({
@@ -558,4 +541,26 @@ async fn a_stop_whose_outcome_is_unknown_is_not_repeated() {
     assert_eq!(within(stopping).await.unwrap(), Err(Error::OutcomeUnknown));
     within(connection.chats()).await.unwrap();
     assert_eq!(host.herdr.count("pane.send_keys"), 1);
+}
+
+crate::each_way! {
+    a_connection_tells_what_the_host_supports_and_whether_the_device_is_read_only
+    a_chat_names_its_agent_and_keeps_its_tab_when_the_agent_is_started_again
+    watched_chats_get_the_last_message_of_each_conversation
+    watched_chats_follow_status_changes_and_new_agents
+    watched_chats_catch_up_after_the_connection_drops
+    watched_chats_start_over_when_the_host_forgot_the_session
+    watching_ends_with_the_connection
+    an_opened_conversation_gives_the_latest_messages_then_new_ones
+    older_pages_reach_the_beginning_of_the_conversation
+    a_conversation_continues_where_it_was_after_a_drop_and_after_the_host_forgot_the_session
+    a_cursor_the_host_no_longer_accepts_replaces_the_messages
+    a_conversation_without_content_says_so_and_appears_once_it_exists
+    a_message_is_sent_to_the_chat_and_confirmed
+    a_message_interrupted_by_a_drop_is_delivered_once
+    a_message_the_host_was_working_on_when_it_restarted_has_an_unknown_outcome
+    a_message_that_was_not_sent_says_why
+    an_agent_is_stopped_and_what_still_runs_is_reported
+    an_agent_the_host_cannot_stop_is_interrupted_only_while_it_works
+    a_stop_whose_outcome_is_unknown_is_not_repeated
 }

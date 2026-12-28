@@ -1,27 +1,30 @@
-//! 純中繼配對的流程:連中繼 → 握手 → 送配對請求 → 讀配對狀態直到結束。
-//! 這條連線不接回:在結果之前斷線就要用新的連結重來。
+//! 配對進行到哪裡、要不要繼續,以及純中繼配對的流程:連中繼 → 握手 → 送配對請求 → 讀配對狀態直到結束。直接以 HTTPS 配對在 `https_pairing.rs`。
+//! 中繼的配對連線不接回:在結果之前斷線就要用新的連結重來。
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use purrdr_relay_wire::device_link::DeviceInvitation;
 use purrdr_relay_wire::frame::Frame;
 use purrdr_relay_wire::pairing_code::{Commitment, Nonce, verification_code};
-use purrdr_relay_wire::pairing_wire::{FailureReason, PairingRequest, PairingReveal, PairingStatus, RelayInvitation, is_relay_url};
-use serde::{Deserialize, Serialize};
+use purrdr_relay_wire::pairing_wire::{FailureReason, PairingRequest, PairingReveal, PairingStatus, RelayInvitation};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, interval_at, sleep_until, timeout};
 
+use crate::Unclaimed;
 use crate::connector::{Connector, Dial};
+use crate::credentials::{Access, Credentials, RelayAccess, is_token};
 use crate::error::Error;
 use crate::handshake::key_from_hex;
+use crate::https_pairing::{Attempt, Target};
 use crate::resume::{HOST_SILENCE, goodbye};
 use crate::secure_wire::SecureWire;
 
 /// 從開始連線到主機第一次回報狀態的上限。
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 /// 等核准的上限。主機的核准期限是 10 分鐘,過期由主機回報。
-const APPROVAL_TIMEOUT: Duration = Duration::from_secs(11 * 60);
+pub(crate) const APPROVAL_TIMEOUT: Duration = Duration::from_secs(11 * 60);
 /// 取消之後,等主機可能已經送出的核准多久。
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
 /// 等結果時問主機還在不在的間隔。
@@ -32,6 +35,15 @@ const STAGES: usize = 8;
 #[non_exhaustive]
 pub enum Stage {
     Connecting,
+    /// 自己輸入的位址有回應,但系統不信任它的憑證。`fingerprint` 和主機上 `purrdr https status` 顯示的相同,才呼叫 [`Pairing::proceed`];
+    /// 之後只認這把公鑰。在那之前不送出配對碼。
+    ConfirmFingerprint {
+        fingerprint: String,
+    },
+    /// 連結上的 HTTPS 位址都連不上,配對碼還沒使用。要改經同一張連結的中繼就呼叫 [`Pairing::proceed`]。
+    RelayOffered {
+        reason: Error,
+    },
     /// 主機端要輸入這組驗證碼才會核准;由這一端自己算出(ADR-0043)。
     WaitingForApproval {
         verification_code: String,
@@ -44,108 +56,50 @@ impl std::fmt::Debug for Stage {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Stage::Connecting => "Connecting",
+            Stage::ConfirmFingerprint { .. } => "ConfirmFingerprint { .. }",
+            Stage::RelayOffered { .. } => "RelayOffered { .. }",
             Stage::WaitingForApproval { .. } => "WaitingForApproval { .. }",
             Stage::Approved(_) => "Approved(..)",
         })
     }
 }
 
-/// 核准之後連線要用的東西:主機在哪裡、是哪一台、長期 app 金鑰與裝置權杖。`Debug` 不印內容。
-#[derive(Clone)]
-pub struct Credentials {
-    pub(crate) relay_url: String,
-    pub(crate) room: String,
-    pub(crate) host_fingerprint: String,
-    pub(crate) app_key: String,
-    pub(crate) device_token: String,
+/// 要配對的主機:連結,或自己輸入的位址與配對碼。
+pub(crate) enum Invitation {
+    Link(DeviceInvitation),
+    Typed { address: String, pairing_code: String },
 }
 
-impl std::fmt::Debug for Credentials {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_struct("Credentials").finish_non_exhaustive()
-    }
+enum Step {
+    At(Stage),
+    Approved(Unclaimed),
 }
 
-impl Credentials {
-    pub(crate) fn target(&self) -> Dial {
-        Dial {
-            relay_url: self.relay_url.clone(),
-            room: self.room.clone(),
-            app_key: self.app_key.clone(),
-        }
-    }
+/// 進行中的配對對呼叫端的這一側:告訴它到哪裡了、等它同意。
+pub(crate) struct Caller {
+    steps: mpsc::Sender<Result<Step, Error>>,
+    agreed: mpsc::Receiver<()>,
 }
 
-/// 憑證存起來的樣子;`version` 不認得就當成沒有。
-#[derive(Serialize, Deserialize)]
-struct StoredCredentials {
-    version: u32,
-    relay_url: String,
-    room: String,
-    host_fingerprint: String,
-    app_key: String,
-    device_token: String,
-}
-
-const STORED_VERSION: u32 = 1;
-
-impl Credentials {
-    /// 存進系統安全儲存區用的內容;含金鑰與權杖,不可存成明文檔案或寫進記錄。
-    pub fn to_secret_string(&self) -> String {
-        serde_json::json!(StoredCredentials {
-            version: STORED_VERSION,
-            relay_url: self.relay_url.clone(),
-            room: self.room.clone(),
-            host_fingerprint: self.host_fingerprint.clone(),
-            app_key: self.app_key.clone(),
-            device_token: self.device_token.clone(),
-        })
-        .to_string()
+impl Caller {
+    pub(crate) async fn tell(&self, stage: Stage) -> Result<(), Error> {
+        self.steps.send(Ok(Step::At(stage))).await.map_err(|_| Error::ConnectionFailed)
     }
 
-    /// 兩份憑證是不是連到同一台主機,例如同一台主機又配對了一次。
-    pub fn is_same_host(&self, other: &Credentials) -> bool {
-        self.host_fingerprint == other.host_fingerprint
-    }
-
-    /// 讀回 [`Self::to_secret_string`] 的內容;格式不對就是沒有,要重新配對。
-    pub fn from_secret_string(text: &str) -> Option<Self> {
-        let stored: StoredCredentials = serde_json::from_str(text).ok()?;
-        let readable = stored.version == STORED_VERSION
-            && is_relay_url(&stored.relay_url)
-            && [&stored.room, &stored.host_fingerprint, &stored.app_key]
-                .iter()
-                .all(|key| key_from_hex(key).is_some())
-            && is_token(&stored.device_token);
-        readable.then_some(Credentials {
-            relay_url: stored.relay_url,
-            room: stored.room,
-            host_fingerprint: stored.host_fingerprint,
-            app_key: stored.app_key,
-            device_token: stored.device_token,
-        })
+    /// 停在 `stage`,直到呼叫端同意繼續。
+    pub(crate) async fn ask(&mut self, stage: Stage) -> Result<(), Error> {
+        self.tell(stage).await?;
+        self.agreed.recv().await.ok_or(Error::ConnectionFailed)?;
+        self.tell(Stage::Connecting).await
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-impl Credentials {
-    pub fn dial(&self) -> Dial {
-        self.target()
-    }
-
-    pub fn host_fingerprint(&self) -> &str {
-        &self.host_fingerprint
-    }
-
-    pub fn device_token(&self) -> &str {
-        &self.device_token
-    }
-}
-
-/// 進行中的配對。放掉它就取消:關閉連線,主機作廢這筆待核准。
+/// 進行中的配對。放掉它就取消:關閉連線,主機作廢這筆待核准;已經發給它的權杖會撤銷。
 pub struct Pairing {
-    stages: mpsc::Receiver<Result<Stage, Error>>,
+    steps: mpsc::Receiver<Result<Step, Error>>,
     cancelling: Option<oneshot::Sender<()>>,
+    agreeing: mpsc::Sender<()>,
+    asked: bool,
     task: JoinHandle<()>,
 }
 
@@ -162,38 +116,54 @@ impl Drop for Pairing {
 }
 
 impl Pairing {
-    pub(crate) fn start(connector: Arc<dyn Connector>, invitation: RelayInvitation, device_name: String) -> Self {
-        let (sender, stages) = mpsc::channel(STAGES);
-        let (cancelling, cancelled) = oneshot::channel();
+    pub(crate) fn start(connector: Arc<dyn Connector>, invitation: Invitation, device_name: String) -> Self {
+        let (sender, steps) = mpsc::channel(STAGES);
+        let (cancelling, mut cancelled) = oneshot::channel();
+        let (agreeing, agreed) = mpsc::channel(1);
+        let mut caller = Caller { steps: sender, agreed };
         let task = tokio::spawn(async move {
-            if sender.send(Ok(Stage::Connecting)).await.is_err() {
+            if caller.tell(Stage::Connecting).await.is_err() {
                 return;
             }
-            let result = run(connector, invitation, device_name, &sender, cancelled).await;
-            let result = result.map_err(|error| match error {
-                Error::AccessRefused | Error::DeviceRevoked => Error::LinkRefused,
-                error => error,
-            });
-            let _ = sender.send(result.map(Stage::Approved)).await;
+            let result = run(connector.clone(), invitation, device_name, &mut caller, &mut cancelled).await;
+            let result = result.map(|credentials| Step::Approved(Unclaimed::new(connector, credentials)));
+            let _ = caller.steps.send(result).await;
         });
         Pairing {
-            stages,
+            steps,
             cancelling: Some(cancelling),
+            agreeing,
+            asked: false,
             task,
         }
     }
 
     /// 下一個階段;`Approved` 或錯誤之後回 `None`。
     pub async fn next(&mut self) -> Option<Result<Stage, Error>> {
-        self.stages.recv().await
+        let step = self.steps.recv().await?;
+        Some(match step {
+            Ok(Step::At(stage)) => {
+                self.asked = matches!(stage, Stage::ConfirmFingerprint { .. } | Stage::RelayOffered { .. });
+                Ok(stage)
+            }
+            Ok(Step::Approved(unclaimed)) => unclaimed.claim().map(Stage::Approved).ok_or(Error::ConnectionFailed),
+            Err(error) => Err(error),
+        })
+    }
+
+    /// 同意 [`Pairing::next`] 剛回報的 [`Stage::ConfirmFingerprint`] 或 [`Stage::RelayOffered`];其他時候沒有作用。
+    pub fn proceed(&mut self) {
+        if std::mem::take(&mut self.asked) {
+            let _ = self.agreeing.try_send(());
+        }
     }
 
     /// 取消配對並告訴主機。取消與核准同時發生時主機可能已經核准:這時回傳憑證,呼叫端要撤銷它。
     pub async fn cancel(mut self) -> Option<Credentials> {
         let _ = self.cancelling.take()?.send(());
-        while let Some(stage) = self.stages.recv().await {
-            if let Ok(Stage::Approved(credentials)) = stage {
-                return Some(credentials);
+        while let Some(step) = self.steps.recv().await {
+            if let Ok(Step::Approved(unclaimed)) = step {
+                return unclaimed.claim();
             }
         }
         None
@@ -202,20 +172,57 @@ impl Pairing {
 
 async fn run(
     connector: Arc<dyn Connector>,
+    invitation: Invitation,
+    device_name: String,
+    caller: &mut Caller,
+    cancelled: &mut oneshot::Receiver<()>,
+) -> Result<Credentials, Error> {
+    let (target, pairing_code, relay) = match invitation {
+        Invitation::Typed { address, pairing_code } => (Some(Target::Typed(address)), pairing_code, None),
+        Invitation::Link(DeviceInvitation {
+            pairing_code,
+            addresses,
+            relay,
+        }) => {
+            let has_relay = relay.is_some();
+            let direct = (!addresses.is_empty()).then_some(Target::Link { addresses, has_relay });
+            (direct, pairing_code, relay)
+        }
+    };
+    if let Some(target) = target {
+        let attempt = Attempt {
+            connector: connector.clone(),
+            pairing_code,
+            device_name: device_name.clone(),
+            caller,
+            issued: None,
+        };
+        if let Some(credentials) = attempt.run(target, cancelled).await? {
+            return Ok(credentials);
+        }
+    }
+    let relay = relay.ok_or(Error::InvalidLink)?;
+    over_relay(connector, relay, device_name, caller, cancelled).await.map_err(|error| match error {
+        Error::AccessRefused | Error::DeviceRevoked => Error::LinkRefused,
+        error => error,
+    })
+}
+
+async fn over_relay(
+    connector: Arc<dyn Connector>,
     invitation: RelayInvitation,
     device_name: String,
-    stages: &mpsc::Sender<Result<Stage, Error>>,
-    mut cancelled: oneshot::Receiver<()>,
+    caller: &Caller,
+    cancelled: &mut oneshot::Receiver<()>,
 ) -> Result<Credentials, Error> {
     let (mut host, verification_code) = tokio::select! {
         begun = timeout(START_TIMEOUT, begin(connector, &invitation, device_name)) => begun.map_err(|_| Error::ConnectionFailed)??,
-        Ok(()) = &mut cancelled => return Err(Error::ConnectionFailed),
+        Ok(()) = &mut *cancelled => return Err(Error::ConnectionFailed),
     };
-    let stage = Stage::WaitingForApproval { verification_code };
-    stages.send(Ok(stage)).await.map_err(|_| Error::ConnectionFailed)?;
+    caller.tell(Stage::WaitingForApproval { verification_code }).await?;
     let decided = tokio::select! {
         decided = timeout(APPROVAL_TIMEOUT, decision(&mut host)) => decided,
-        Ok(()) = &mut cancelled => {
+        Ok(()) = &mut *cancelled => {
             host.send(&goodbye()).await?;
             let decided = timeout(CANCEL_TIMEOUT, decision(&mut host)).await;
             host.leave().await;
@@ -223,11 +230,14 @@ async fn run(
         }
     };
     let (device_token, app_key) = decided.map_err(|_| Error::ConnectionFailed)??;
-    Ok(Credentials {
+    let relay = RelayAccess {
         relay_url: invitation.relay_url,
         room: invitation.relay_key_hash,
         host_fingerprint: invitation.host_fingerprint,
         app_key,
+    };
+    Ok(Credentials {
+        access: Access::Relay(relay),
         device_token,
     })
 }
@@ -258,10 +268,6 @@ fn refusal(status: &PairingStatus) -> Error {
             FailureReason::InvalidMessage => Error::ConnectionFailed,
         },
     }
-}
-
-fn is_token(text: &str) -> bool {
-    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
 /// 連線、握手、送配對請求並交換亂數;回自己算出的驗證碼(ADR-0043),主機給的碼一律不用。
@@ -830,57 +836,5 @@ pub(crate) mod tests {
         for secret in [TOKEN, NEW_APP_KEY, APP_KEY, ROOM, "K7QM", &code, "relay.example"] {
             assert!(!seen.contains(secret), "{secret} 出現在:{seen}");
         }
-    }
-
-    fn credentials() -> Credentials {
-        Credentials {
-            relay_url: "https://relay.example".to_owned(),
-            room: ROOM.to_owned(),
-            host_fingerprint: ROOM.to_owned(),
-            app_key: APP_KEY.to_owned(),
-            device_token: TOKEN.to_owned(),
-        }
-    }
-
-    #[test]
-    fn credentials_survive_being_stored() {
-        let restored = Credentials::from_secret_string(&credentials().to_secret_string()).unwrap();
-        assert_eq!(restored.relay_url, "https://relay.example");
-        assert_eq!(restored.room, ROOM);
-        assert_eq!(restored.host_fingerprint, ROOM);
-        assert_eq!(restored.app_key, APP_KEY);
-        assert_eq!(restored.device_token, TOKEN);
-        assert_eq!(format!("{restored:?}"), "Credentials { .. }");
-    }
-
-    #[test]
-    fn credentials_of_another_pairing_with_the_same_host_are_recognized() {
-        let mut again = credentials();
-        again.app_key = NEW_APP_KEY.to_owned();
-        again.device_token = "another-token".to_owned();
-        again.relay_url = "https://moved.example".to_owned();
-        assert!(credentials().is_same_host(&again));
-
-        let mut another = credentials();
-        another.host_fingerprint = APP_KEY.to_owned();
-        assert!(!credentials().is_same_host(&another));
-    }
-
-    #[test]
-    fn unreadable_stored_credentials_are_refused() {
-        let stored = credentials().to_secret_string();
-        for (from, to) in [
-            ("\"version\":1", "\"version\":2"),
-            ("https://", "http://"),
-            (ROOM, "630d"),
-            (APP_KEY, "zz"),
-            (TOKEN, ""),
-            ("\"device_token\"", "\"token\""),
-        ] {
-            let broken = stored.replace(from, to);
-            assert_ne!(broken, stored, "{from}");
-            assert!(Credentials::from_secret_string(&broken).is_none(), "{from}");
-        }
-        assert!(Credentials::from_secret_string("").is_none());
     }
 }
