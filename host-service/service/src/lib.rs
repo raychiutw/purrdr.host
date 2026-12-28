@@ -119,6 +119,7 @@ mod permission_request;
 pub mod pi_journal;
 mod plan_usage;
 mod process_tree;
+pub mod prompter;
 mod push_delivery;
 mod push_plugin;
 mod push_preview;

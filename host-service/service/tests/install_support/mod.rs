@@ -659,7 +659,7 @@ impl ScriptedPrompter {
     }
 }
 
-impl purrdr_host_service::install::interactive::Prompter for ScriptedPrompter {
+impl purrdr_host_service::prompter::Prompter for ScriptedPrompter {
     fn say(&mut self, text: &str) {
         self.transcript.push_str(text);
         self.transcript.push('\n');
