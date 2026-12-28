@@ -216,13 +216,7 @@ fn run_with_pasted_link(arguments: &[String]) -> Result<String, String> {
 fn run_management(arguments: &[String]) -> ExitCode {
     use std::io::IsTerminal;
     let environment = SocketEnvironment::from_process();
-    let in_terminal = install::non_interactive::asks_questions(
-        false,
-        false,
-        |name| std::env::var(name).ok(),
-        std::io::stdin().is_terminal(),
-        std::io::stdout().is_terminal(),
-    );
+    let in_terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     if management::is_screen_command(arguments, in_terminal) {
         return run_screen(arguments, in_terminal);
     }

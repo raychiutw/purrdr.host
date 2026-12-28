@@ -125,14 +125,10 @@ pub fn run_with_input(
     match command.as_str() {
         "pair" => {
             accepts_only(0, true)?;
-            let ways = if options.computer {
-                WaysToConnect::All
-            } else if options.phone {
-                WaysToConnect::Only(phone_routes(&state_directory, options.address.as_deref())?.remove(0))
-            } else {
-                WaysToConnect::Default
+            let Some(ways) = choose_ways(&state_directory, &options, None)? else {
+                return Ok(String::new());
             };
-            pair(&state_directory, ways, options.address, options.read_only, now, None)
+            pair(&state_directory, &ways, options.read_only, now, None)
         }
         "devices" => {
             accepts_only(0, false)?;
@@ -221,11 +217,11 @@ fn has_approver(state_directory: &Path) -> Result<bool, String> {
 /// 配對連結要帶哪些連線方式。
 enum WaysToConnect {
     /// 不問的時候(腳本):指定的或第一個 HTTPS 位址,加上中繼。
-    Default,
+    Default(Option<String>),
     /// 手機:只帶一種,QR code 比較小。
     Only(Route),
-    /// 電腦:全部。
-    All,
+    /// 電腦:全部,指定的位址排第一。
+    All(Option<String>),
 }
 
 enum Route {
@@ -275,24 +271,16 @@ fn every_address(state_directory: &Path, first: Option<&str>) -> Result<Vec<Stri
 }
 
 /// `terminal_session` 有值時,配對碼屬於正在執行的終端機配對畫面:沒有已核准裝置也能配對,由這個終端機核准(ADR-0032、ADR-0043)。
-fn pair(
-    state_directory: &Path,
-    ways: WaysToConnect,
-    address: Option<String>,
-    read_only: bool,
-    now: SystemTime,
-    terminal_session: Option<&str>,
-) -> Result<String, String> {
+fn pair(state_directory: &Path, ways: &WaysToConnect, read_only: bool, now: SystemTime, terminal_session: Option<&str>) -> Result<String, String> {
     let (relay, warning) = relay_invite(state_directory);
-    let address = address.map(|address| address.trim_end_matches('/').to_owned());
-    let (addresses, relay) = match &ways {
-        WaysToConnect::Default => (address.or_else(|| saved_address(state_directory)).into_iter().collect(), relay),
+    let (addresses, relay) = match ways {
+        WaysToConnect::Default(address) => (address.clone().or_else(|| saved_address(state_directory)).into_iter().collect(), relay),
         WaysToConnect::Only(Route::Https(address)) => (vec![address.trim_end_matches('/').to_owned()], None),
         WaysToConnect::Only(Route::Relay) => {
             let missing = || warning.clone().unwrap_or_else(|| "Relay Mode is not set up; run `purrdr relay set`".to_owned());
             (Vec::new(), Some(relay.ok_or_else(missing)?))
         }
-        WaysToConnect::All => (every_address(state_directory, address.as_deref())?, relay),
+        WaysToConnect::All(first) => (every_address(state_directory, first.as_deref())?, relay),
     };
     if addresses.is_empty() && relay.is_none() {
         return Err(NO_ADDRESS.to_owned());
@@ -303,13 +291,13 @@ fn pair(
     if !address.is_empty() && (host.is_empty() || host.contains(['/', ' ', '?', '#'])) {
         return Err(format!("address must look like https://<host>.<tailnet>.ts.net, got {address}"));
     }
-    let address_binding = if address.is_empty() {
+    let unpublished_address = if address.is_empty() {
         None
     } else {
-        let binding = crate::https::address_binding(state_directory, &address)?;
-        Some(binding.ok_or_else(|| {
+        let binding = crate::https::address_binding(state_directory, &address)?.ok_or_else(|| {
             format!("the app cannot pair with {address}; use an ASCII host name or IP address (xn-- for international names) and a port from 1 to 65535")
-        })?)
+        })?;
+        (!crate::https::published_bindings(state_directory).contains(&binding)).then_some(binding)
     };
     if terminal_session.is_none() && !has_approver(state_directory)? {
         return Err(NEEDS_TERMINAL_APPROVAL.to_owned());
@@ -326,7 +314,7 @@ fn pair(
                 read_only,
                 terminal_session: terminal_session.map(str::to_owned),
                 pairing_app_key_sha256: pairing_app_key_sha256.clone(),
-                address_binding,
+                unpublished_address,
             },
             now,
         )
@@ -350,6 +338,7 @@ fn pair(
         _ => None,
     };
     let (url_scheme, app_name) = pairing_app(state_directory);
+    let first_fingerprint = crate::https::pinned_fingerprint(state_directory, &address)?;
     let mut link_addresses = Vec::new();
     for address in &addresses {
         let tls_fingerprint = crate::https::pinned_fingerprint(state_directory, address)?;
@@ -360,13 +349,16 @@ fn pair(
     let minutes = PAIRING_CODE_LIFETIME.as_secs() / 60;
     let code_line = format!("  Pairing code: {}  ({access}; single use, expires in {minutes} minutes)\n", pairing_code.code);
     let mut output = String::new();
-    if matches!(ways, WaysToConnect::All) {
+    if matches!(ways, WaysToConnect::All(_)) {
         let _ = writeln!(
             output,
             "On the computer you want to add, open Purrdr, add a host, and paste this whole link:\n\n{invitation}\n"
         );
         if !address.is_empty() {
             let _ = writeln!(output, "If you cannot copy it, type these instead:\n  Address:      {address}");
+        }
+        if let Some(fingerprint) = first_fingerprint {
+            let _ = writeln!(output, "  TLS fingerprint: {fingerprint}");
         }
         output.push_str(&code_line);
     } else {
@@ -636,31 +628,25 @@ pub fn is_screen_command(arguments: &[String], in_terminal: bool) -> bool {
     }
 }
 
-/// 要顯示什麼:沒指定手機或電腦時先問,手機有好幾種連線方式時再選一種;輸入結束回 `None`。不在終端機時不問。
-fn choose_ways(
-    state_directory: &Path,
-    options: &Options,
-    in_terminal: bool,
-    input: &mut dyn std::io::BufRead,
-    output: &mut dyn std::io::Write,
-) -> Result<Option<WaysToConnect>, String> {
-    let mut prompter = LinePrompter::new(input, output);
+/// 要顯示什麼:沒指定手機或電腦時先問,手機有好幾種連線方式時再選一種;輸入結束回 `None`。沒有 `prompter`(不在終端機)就不問。
+fn choose_ways(state_directory: &Path, options: &Options, mut prompter: Option<LinePrompter<'_>>) -> Result<Option<WaysToConnect>, String> {
+    let address = options.address.as_deref().map(|address| address.trim_end_matches('/').to_owned());
     let is_phone = if options.phone || options.computer {
         options.phone
-    } else if in_terminal {
+    } else if let Some(prompter) = &mut prompter {
         prompter.say("What do you want to add?");
         match prompter.choose(&["A phone or tablet".to_owned(), "A computer".to_owned()], 0) {
             Some(chosen) => chosen == 0,
             None => return Ok(None),
         }
     } else {
-        return Ok(Some(WaysToConnect::Default));
+        return Ok(Some(WaysToConnect::Default(address)));
     };
     if !is_phone {
-        return Ok(Some(WaysToConnect::All));
+        return Ok(Some(WaysToConnect::All(address)));
     }
-    let mut routes = phone_routes(state_directory, options.address.as_deref())?;
-    let chosen = if in_terminal && routes.len() > 1 {
+    let mut routes = phone_routes(state_directory, address.as_deref())?;
+    let chosen = if let Some(prompter) = prompter.as_mut().filter(|_| routes.len() > 1) {
         prompter.say("How will it connect?");
         let labels: Vec<String> = routes.iter().map(Route::label).collect();
         match prompter.choose(&labels, 0) {
@@ -709,15 +695,16 @@ pub fn run_screen(
     let ways = if after_relay_set {
         WaysToConnect::Only(Route::Relay)
     } else {
-        match choose_ways(&state_directory, &options, in_terminal, &mut *input, output)? {
+        let prompter = in_terminal.then(|| LinePrompter::new(&mut *input, output));
+        match choose_ways(&state_directory, &options, prompter)? {
             Some(ways) => ways,
             None => return Ok(()),
         }
     };
-    let stays_open = after_relay_set || options.wait || matches!(ways, WaysToConnect::All) || !has_approver(&state_directory)?;
+    let stays_open = after_relay_set || options.wait || matches!(ways, WaysToConnect::All(_)) || !has_approver(&state_directory)?;
     let now = SystemTime::now();
     if !stays_open {
-        let printed = pair(&state_directory, ways, options.address, options.read_only, now, None)?;
+        let printed = pair(&state_directory, &ways, options.read_only, now, None)?;
         emit(output, &printed);
         return Ok(());
     }
@@ -726,7 +713,7 @@ pub fn run_screen(
     DeviceStore::new(&state_directory)
         .touch_terminal_session(&session, now)
         .map_err(|error| cannot_update_devices(&state_directory, &error))?;
-    let printed = match pair(&state_directory, ways, options.address, options.read_only, now, Some(&session)) {
+    let printed = match pair(&state_directory, &ways, options.read_only, now, Some(&session)) {
         Ok(printed) => printed,
         // 設定碼已經存好:畫面起不來不算 `relay set` 失敗。
         Err(error) if after_relay_set => {

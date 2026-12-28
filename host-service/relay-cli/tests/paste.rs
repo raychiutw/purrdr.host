@@ -133,5 +133,5 @@ fn lines_pasted_while_the_tool_is_working_are_neither_shown_nor_run() {
 fn one_damaged_line_stays_hidden_and_gets_the_usual_sentence() {
     let result = paste_into_the_tool(&format!("{LINK}\n"));
     assert_nothing_leaked(&result);
-    assert!(result.0.contains("not a complete Purrdr relay pairing link"), "{}", result.0);
+    assert!(result.0.contains("not a complete Purrdr pairing link"), "{}", result.0);
 }

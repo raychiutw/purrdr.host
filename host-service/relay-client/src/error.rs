@@ -4,7 +4,7 @@ use purrdr_protocol::{ErrorCode, ErrorMessage, HerdrReadiness};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
-    /// 不是配對連結、不完整,或主機沒有開中繼。
+    /// 不是配對連結、不完整,或沒有這裡能用的連線方式。
     InvalidLink,
     /// 主機說連結過期或用過了,或等核准的期限過了。
     LinkExpired,
@@ -123,7 +123,9 @@ impl Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
-            Error::InvalidLink => "This is not a complete Purrdr relay pairing link; run `purrdr pair` on the host and copy the whole link.",
+            Error::InvalidLink => {
+                "This is not a complete Purrdr pairing link, or it has no way to connect that can be used here; run `purrdr pair` on the host and copy the whole link."
+            },
             Error::LinkExpired => "The pairing link has expired or was already used; run `purrdr pair` on the host to get a new one.",
             Error::LinkRefused => {
                 "The relay did not accept this pairing link. It has probably expired or was already used, but the relay does not say why; run `purrdr pair` on the host to get a new one."

@@ -8,10 +8,9 @@ use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use crate::herdr_socket::{Platform, SocketEnvironment};
+use purrdr_relay_wire::direct::BRIDGE_NOT_RUNNING;
 
-/// 主機服務沒在跑(沒有 `running.json` 或連不上)時的結束碼。
-pub const NOT_RUNNING_EXIT_CODE: u8 = 3;
+use crate::herdr_socket::{Platform, SocketEnvironment};
 
 const USAGE: &str = "usage: purrdr-host-service bridge [--port <port>] [--state-dir <dir>]";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -27,7 +26,7 @@ pub fn run(arguments: &[String], platform: Platform, environment: &SocketEnviron
         }
         Err(Failure::NotRunning(message)) => {
             eprintln!("{message}");
-            return ExitCode::from(NOT_RUNNING_EXIT_CODE);
+            return ExitCode::from(BRIDGE_NOT_RUNNING);
         }
     };
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
@@ -35,7 +34,7 @@ pub fn run(arguments: &[String], platform: Platform, environment: &SocketEnviron
         Ok(service) => service,
         Err(error) => {
             eprintln!("purrdr host service is not running on {address} ({error}); check it with `purrdr status`");
-            return ExitCode::from(NOT_RUNNING_EXIT_CODE);
+            return ExitCode::from(BRIDGE_NOT_RUNNING);
         }
     };
     let _ = service.set_nodelay(true);

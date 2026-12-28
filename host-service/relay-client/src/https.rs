@@ -12,6 +12,7 @@ use hyper::body::Bytes;
 use hyper::header::{AUTHORIZATION, CONNECTION, CONTENT_TYPE, HOST, RETRY_AFTER};
 use hyper_util::rt::TokioIo;
 use purrdr_relay_wire::device_link::LinkAddress;
+use purrdr_relay_wire::direct;
 use purrdr_relay_wire::https_pairing::canonical_address;
 use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -26,7 +27,7 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use yawc::{Frame, HttpRequestBuilder, Options, WebSocket, WebSocketError};
 
-use crate::connector::{DIAL_TIMEOUT, DIRECT_FRAME_LIMIT, DIRECT_MESSAGE_LIMIT, Wire, carry};
+use crate::connector::{DIAL_TIMEOUT, Wire, carry};
 use crate::error::Error;
 
 const ANSWER_LIMIT: usize = 64 << 10;
@@ -138,7 +139,7 @@ impl Https {
         let place = Authority::of(server).ok_or(Error::HostUnreachable)?;
         let url = format!("wss://{}/v1/ws", place.header()).parse().map_err(|_| Error::HostUnreachable)?;
         let request = HttpRequestBuilder::new().header(AUTHORIZATION, format!("Bearer {device_token}"));
-        let options = Options::default().with_limits(DIRECT_FRAME_LIMIT, DIRECT_MESSAGE_LIMIT);
+        let options = Options::default().with_limits(direct::FRAME_LIMIT, direct::MESSAGE_LIMIT);
         let greeting = async {
             let stream = self.connect(server, &place).await?;
             WebSocket::handshake_with_request(url, stream, options, request)

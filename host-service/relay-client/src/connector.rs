@@ -30,9 +30,6 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 /// yawc 拒絕「大於等於」上限的訊息。
 const MESSAGE_LIMIT: usize = 65_535 + 1;
-/// 直接連主機服務時一個 frame 與一則訊息的上限,和主機服務相同。
-pub(crate) const DIRECT_FRAME_LIMIT: usize = 16 << 20;
-pub(crate) const DIRECT_MESSAGE_LIMIT: usize = 64 << 20;
 /// `PING_WINDOW` 之內收到更多協定 ping 就斷線。
 const MAXIMUM_PINGS: u32 = 20;
 const PING_WINDOW: Duration = Duration::from_secs(10);
