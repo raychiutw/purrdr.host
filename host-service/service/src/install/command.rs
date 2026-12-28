@@ -3,13 +3,14 @@
 use std::io::{BufRead, IsTerminal, Write};
 use std::process::ExitCode;
 
-use super::interactive::{TerminalPrompter, install_interactively};
+use super::interactive::install_interactively;
 use super::location::InstalledService;
 use super::non_interactive::{asks_questions, failure_json, success_json};
 use super::settings::{InstallSettings, RequestedSettings, SettingsError, assume_yes, ignored_options};
 use super::system::{CliHostSystem, ProcessHostSystem};
 use super::{HostEnvironment, InstallCommand, InstallError, InstallOptions, Installer, rerun_install_command, shell_quoted};
 use crate::herdr_socket::SocketEnvironment;
+use crate::prompter::TerminalPrompter;
 use crate::update::{Channel, HttpReleaseSource, UpdateError, UpdateOutcome, Updater};
 
 /// 一行安裝腳本設定的環境變數：重跑安裝的指令(不含選項)。
