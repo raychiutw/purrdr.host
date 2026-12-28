@@ -1,6 +1,6 @@
 # 中繼 client 與共用套件
 
-改 `host-service/` 底下的共用套件、中繼 client 與它的小工具之前要知道的規則。設計與取捨見 `docs/adr/0029-relay-resume-and-replay.md`、`0030-relay-only-pairing.md`、`0032-relay-room-keys-without-backend.md` 與 `0043-pairing-code-computed-on-both-sides.md`。
+改 `host-service/` 底下的共用套件、中繼 client 與它的小工具之前要知道的規則。設計與取捨見 `docs/adr/0029-relay-resume-and-replay.md`、`0030-relay-only-pairing.md`、`0032-relay-room-keys-without-backend.md` 、`0043-pairing-code-computed-on-both-sides.md` 與 `0045-ssh-uses-the-system-ssh.md`。
 
 主機服務與 client 共用的部分拆成獨立套件,依賴方向固定是 `relay-cli` → `relay-client` → `relay-wire` 與 `protocol`:
 
@@ -9,12 +9,15 @@
 - `host-service/relay-client`(`purrdr-relay-client`):中繼 client(GLOSSARY)。不依賴 `service`,也不進主機服務的發行檔;`test-support` feature 只給測試換掉連線。
 - `host-service/relay-cli`(`purrdr-relay-cli`):中繼 client 的命令列小工具,薄外殼。
 
-中繼 client 的整合測試對行程內真的主機服務加假中繼:配對與連線在 `service/tests/relay_client.rs`,聊天、對話、送訊息與停止在 `relay_client_operations.rs`,核准與提問在 `relay_client_requests.rs`,終端機在 `relay_client_terminal.rs`(自己一個執行檔),加入這台電腦在 `relay_client_this_computer.rs`,共用 `service/tests/support/relay_host.rs`。操作的測試以 `each_way!` 經每種連線方式各跑一次;新的連線方式加進 `Way`。`service/tests/support/relay_app.rs` 是獨立的參考實作,不得改成呼叫 client。規則:
+中繼 client 的整合測試對行程內真的主機服務加假中繼:配對與連線在 `service/tests/relay_client.rs`,聊天、對話、送訊息與停止在 `relay_client_operations.rs`,核准與提問在 `relay_client_requests.rs`,終端機在 `relay_client_terminal.rs`(自己一個執行檔),加入這台電腦在 `relay_client_this_computer.rs`,以 SSH 加入在 `relay_client_ssh.rs`(只在 Unix 跑),共用 `service/tests/support/relay_host.rs`。操作的測試以 `each_way!` 經每種連線方式各跑一次;新的連線方式加進 `Way`。`service/tests/support/relay_app.rs` 是獨立的參考實作,不得改成呼叫 client。規則:
 
 - 斷線由 client 自己處理(`relay-client/src/resume.rs`,規則同 ADR-0029):接得回就補送;接不回就開新的 session,重送讀取、不重送已送出的寫入。斷線後重連遇 409 可能是自己的舊連線還占著名額,有限次重試後才說裝置已滿;第一次連線遇 409 立刻說明。
 - 怎麼建立通道只有一個接點:`connector.rs` 的 `Connector`。經中繼是一條密文的線(`connect`),直接連是一條協定訊息的線(`open`);連上之後的打招呼、沉默逾時、重連與操作都在 `resume.rs` 的 `Link` 以上,不分連線方式。新的直接連線方式只加一個 `Place`、它的憑證內容與建立通道的方法。
 - 直接連線沒有接回:斷線後是新的 session,照「主機不記得」處理。主機每 15 秒的 WebSocket ping 算聽到主機,45 秒沒聽到就重連。
 - 加入與連線這台電腦,是執行主機服務的 `ssh-pair` 與 `bridge`(`host_program.rs`,只收一個怎麼執行指令的 `Command`)。權杖與裝置名稱只經標準輸入,不進參數;放掉連線後程式沒有自己結束就停掉它。偵測用不需要權杖的路徑,才不會在稽核留下被拒絕的連線。
+- SSH 在 `ssh.rs`(加入、確認金鑰、連線)、`ssh_command.rs`(選項、遠端指令、失敗原因)、`ssh_host_key.rs` 與 `ssh_destination.rs`。它執行系統的 `ssh`,之後和這台電腦走同一段 `host_program.rs`。改選項之前先讀 ADR-0045,並以 `ssh -G -F <暫存設定檔>` 確認組合有效;新版才有的選項會讓舊的 `ssh` 直接失敗。
+- 沒確認過的主機金鑰一律停在登入之前;連線只用 `StrictHostKeyChecking=yes`。金鑰變了沒有略過的選項,也不自動改用另一份紀錄。
+- 測試的 `ssh` 是 `service/tests/support/fake_ssh.rs`:照選項核對主機金鑰,再在本機執行遠端指令。測試不執行真的 `ssh`。
 - 沒安裝與沒在執行在連上之後都算斷線,會繼續重試:主機服務更新或重新啟動時就會這樣。
 - 失敗原因是 `relay-client/src/error.rs` 的 `Error`,每一種要有依據:中繼的 401 不說明原因,只能說「可能」;401、409 以外的 HTTP 拒絕是 `RelayBusy`,不是連不到中繼;會改變主機的請求結果不明時用 `OutcomeUnknown`。
 - 主機在等核准的連線上不會自己 ping,所以由 client 每 15 秒 ping,45 秒沒收到主機任何東西就結束配對。

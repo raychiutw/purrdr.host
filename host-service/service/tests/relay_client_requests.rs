@@ -256,7 +256,7 @@ async fn requests_catch_up_after_a_drop_and_start_over_when_the_host_restarted(w
     let _hook = hooks.approval("ls").await;
     let missed = match way {
         Way::Relay => opened(&mut requests).await,
-        Way::ThisComputer => waiting_after_starting_over(&mut requests).await,
+        _ => waiting_after_starting_over(&mut requests).await,
     };
     let mut later = connection.requests();
     assert_eq!(next_change(&mut later).await, RequestChange::All(vec![missed]), "已經等著的也看得到");

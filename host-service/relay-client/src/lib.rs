@@ -1,4 +1,4 @@
-//! 連到主機的 client:以配對連結完成純中繼配對,或直接加入這台電腦的主機服務,再以拿到的憑證連線,看聊天與對話、送訊息、停止 Agent、回答核准與提問、使用終端機(ADR-0030、ADR-0032)。
+//! 連到主機的 client:以配對連結完成純中繼配對,或直接加入這台電腦、以 SSH 登入的電腦上的主機服務,再以拿到的憑證連線,看聊天與對話、送訊息、停止 Agent、回答核准與提問、使用終端機(ADR-0030、ADR-0032)。
 //! 不依賴任何介面框架,也不存憑證;要在 tokio runtime 裡使用。
 
 mod agent_names;
@@ -11,6 +11,7 @@ mod credentials;
 mod direct;
 mod error;
 mod grants;
+mod greeting;
 mod handshake;
 mod host;
 mod host_program;
@@ -21,6 +22,10 @@ mod requests;
 mod resume;
 mod secure_wire;
 mod send;
+mod ssh;
+mod ssh_command;
+mod ssh_destination;
+mod ssh_host_key;
 mod status;
 mod stop;
 mod terminal;
@@ -46,6 +51,9 @@ pub use requests::{
     QuestionReply, Questions, Reply, RequestChange, RequestContent, RequestId, Requests,
 };
 pub use send::{Delivery, OutgoingMessage};
+pub use ssh::{SshJoin, SshSettings};
+pub use ssh_destination::SshDestination;
+pub use ssh_host_key::SshHostKey;
 pub use status::{ConnectionStatus, ConnectionStatuses};
 pub use stop::{StopOutcome, StopReport};
 pub use terminal::{Scroll, ScrollDirection, ScrollSource, Terminal, TerminalEnd, TerminalEvent, TerminalSize};
@@ -55,6 +63,7 @@ pub use this_computer::{HostInstallation, ThisComputer};
 #[cfg(feature = "test-support")]
 pub mod test_support {
     pub use crate::connector::{BoxFuture, Connector, Dial, DialError, Incoming, Place, Wire};
+    pub use crate::ssh::{SshPlace, SshReach};
 }
 
 /// 加入成功但還沒交給呼叫端的憑證;沒有人收下就把裝置移除。
@@ -89,17 +98,22 @@ impl Default for Client {
 
 impl Client {
     pub fn new() -> Self {
-        Client::over(HostInstallation::in_home())
+        Client::over(HostInstallation::in_home(), None)
     }
 
     /// 同 [`Client::new`],但這台電腦的主機服務不在平常的位置。
     pub fn with_installation(installation: HostInstallation) -> Self {
-        Client::over(Some(installation))
+        Client::over(Some(installation), None)
     }
 
-    fn over(installation: Option<HostInstallation>) -> Self {
+    /// 也能以 SSH 連線。`installation` 是這台電腦的主機服務,平常是 [`HostInstallation::in_home`]。
+    pub fn with_ssh(installation: Option<HostInstallation>, ssh: SshSettings) -> Self {
+        Client::over(installation, Some(ssh))
+    }
+
+    fn over(installation: Option<HostInstallation>, ssh: Option<SshSettings>) -> Self {
         Client {
-            connector: Arc::new(connector::WebSocketConnector::new(installation)),
+            connector: Arc::new(connector::WebSocketConnector::new(installation, ssh)),
         }
     }
 
@@ -124,6 +138,23 @@ impl Client {
     /// 途中放掉回傳的 future 時,已經加入的會自動移除。
     pub async fn join_this_computer(&self, device_name: &str) -> Result<Credentials, Error> {
         self.join(connector::Place::ThisComputer, device_name.to_owned()).await
+    }
+
+    /// 以 SSH 登入 `destination` 並加入那台電腦的主機服務;能登入的人就能加入,不必另外核准。
+    /// 主機金鑰沒見過時還沒登入,交出指紋;使用者確認後呼叫 [`Client::trust_ssh_host_key`] 再加入一次。
+    pub async fn join_ssh(&self, destination: &SshDestination, device_name: &str) -> Result<SshJoin, Error> {
+        match self.connector.reach_ssh(destination.clone()).await? {
+            ssh::SshReach::Confirm(host_key) => Ok(SshJoin::ConfirmHostKey(host_key)),
+            ssh::SshReach::Ready(place) => {
+                let joined = self.join(connector::Place::Ssh(place), device_name.to_owned()).await?;
+                Ok(SshJoin::Joined(joined))
+            }
+        }
+    }
+
+    /// 記住使用者確認過的主機金鑰。主機現在的金鑰不是這一把時不記,回 [`Error::SshHostKeyChanged`]。
+    pub async fn trust_ssh_host_key(&self, host_key: &SshHostKey) -> Result<(), Error> {
+        self.connector.trust_ssh(host_key.clone()).await
     }
 
     async fn join(&self, place: connector::Place, device_name: String) -> Result<Credentials, Error> {

@@ -13,6 +13,9 @@ use yawc::close::CloseCode;
 use yawc::{Frame, HttpRequestBuilder, OpCode, Options, WebSocket, WebSocketError};
 
 use crate::error::Error;
+use crate::ssh::{SshPlace, SshReach, SshSettings};
+use crate::ssh_destination::SshDestination;
+use crate::ssh_host_key::SshHostKey;
 use crate::this_computer::{HostInstallation, ThisComputer};
 
 const QUEUE: usize = 128;
@@ -67,6 +70,7 @@ pub enum Incoming {
 #[non_exhaustive]
 pub enum Place {
     ThisComputer,
+    Ssh(SshPlace),
 }
 
 /// 一條連線:經中繼時送出密文,直接連線時送出協定訊息(JSON);`incoming` 結束或給 [`Incoming::Closed`] 代表斷線,放掉任一端就關閉。
@@ -85,6 +89,16 @@ pub trait Connector: Send + Sync {
         Box::pin(async { ThisComputer::NotInstalled })
     }
 
+    /// 以 SSH 登入主機看看;主機金鑰沒見過時不登入,交出指紋。
+    fn reach_ssh(&self, _destination: SshDestination) -> BoxFuture<'_, Result<SshReach, Error>> {
+        Box::pin(async { Err(Error::SshNotInstalled) })
+    }
+
+    /// 使用者確認過指紋,記住這把主機金鑰。
+    fn trust_ssh(&self, _host_key: SshHostKey) -> BoxFuture<'_, Result<(), Error>> {
+        Box::pin(async { Err(Error::SshNotInstalled) })
+    }
+
     /// 以那台電腦的登入身分換一個裝置權杖。
     fn join(&self, _place: Place, _device_name: String) -> BoxFuture<'_, Result<String, Error>> {
         Box::pin(async { Err(Error::HostNotInstalled) })
@@ -100,18 +114,20 @@ pub(crate) async fn dial(connector: &dyn Connector, target: Dial) -> Result<Wire
     timeout(DIAL_TIMEOUT, connector.connect(target)).await.unwrap_or(Err(DialError::Network))
 }
 
-/// 正式的通道。`installation` 是這台電腦的主機服務;找不到家目錄時沒有。
+/// 正式的通道。`installation` 是這台電腦的主機服務;找不到家目錄時沒有。`ssh` 沒設定就不能用 SSH。
 #[derive(Default)]
 pub(crate) struct WebSocketConnector {
     installation: Option<HostInstallation>,
+    ssh: Option<SshSettings>,
     #[cfg(test)]
     plaintext: bool,
 }
 
 impl WebSocketConnector {
-    pub(crate) fn new(installation: Option<HostInstallation>) -> Self {
+    pub(crate) fn new(installation: Option<HostInstallation>, ssh: Option<SshSettings>) -> Self {
         WebSocketConnector {
             installation,
+            ssh,
             #[cfg(test)]
             plaintext: false,
         }
@@ -119,6 +135,10 @@ impl WebSocketConnector {
 
     fn installed(&self) -> Result<&HostInstallation, Error> {
         self.installation.as_ref().ok_or(Error::HostNotInstalled)
+    }
+
+    fn ssh(&self) -> Result<&SshSettings, Error> {
+        self.ssh.as_ref().ok_or(Error::ConnectionFailed)
     }
 
     fn url(&self, relay_url: &str) -> Option<String> {
@@ -158,10 +178,19 @@ impl Connector for WebSocketConnector {
         })
     }
 
+    fn reach_ssh(&self, destination: SshDestination) -> BoxFuture<'_, Result<SshReach, Error>> {
+        Box::pin(async move { self.ssh()?.reach(&destination).await })
+    }
+
+    fn trust_ssh(&self, host_key: SshHostKey) -> BoxFuture<'_, Result<(), Error>> {
+        Box::pin(async move { self.ssh()?.trust(&host_key).await })
+    }
+
     fn join(&self, place: Place, device_name: String) -> BoxFuture<'_, Result<String, Error>> {
         Box::pin(async move {
             match place {
                 Place::ThisComputer => self.installed()?.join(&device_name).await,
+                Place::Ssh(place) => self.ssh()?.join(&place, &device_name).await,
             }
         })
     }
@@ -170,6 +199,7 @@ impl Connector for WebSocketConnector {
         Box::pin(async move {
             match place {
                 Place::ThisComputer => self.installed()?.open(&device_token).await,
+                Place::Ssh(place) => self.ssh()?.open(&place, &device_token).await,
             }
         })
     }

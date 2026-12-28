@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::connector::{Dial, Place};
 use crate::handshake::key_from_hex;
+use crate::ssh::{SshPlace, StoredSshPlace};
+use crate::ssh_destination::SshDestination;
 
 /// 怎麼連到主機。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -13,6 +15,8 @@ pub enum ConnectionMethod {
     Relay,
     /// 直接連同一台電腦上的主機服務,不經網路。
     ThisComputer,
+    /// 以這台電腦的 `ssh` 登入主機。
+    Ssh,
 }
 
 /// 經中繼連線要用的:主機在哪裡、是哪一台、長期 app 金鑰。
@@ -76,6 +80,7 @@ struct StoredDirect {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum StoredPlace {
     ThisComputer,
+    Ssh(StoredSshPlace),
 }
 
 const STORED_VERSION: u32 = 1;
@@ -92,6 +97,15 @@ impl Credentials {
         match &self.access {
             Access::Relay(_) => ConnectionMethod::Relay,
             Access::Direct(Place::ThisComputer) => ConnectionMethod::ThisComputer,
+            Access::Direct(Place::Ssh(_)) => ConnectionMethod::Ssh,
+        }
+    }
+
+    /// 以 SSH 連線時登入哪裡;其他連線方式沒有。
+    pub fn ssh_destination(&self) -> Option<&SshDestination> {
+        match &self.access {
+            Access::Direct(Place::Ssh(place)) => Some(place.destination()),
+            _ => None,
         }
     }
 
@@ -111,6 +125,7 @@ impl Credentials {
                 version: STORED_VERSION,
                 place: match place {
                     Place::ThisComputer => StoredPlace::ThisComputer,
+                    Place::Ssh(place) => StoredPlace::Ssh(place.stored()),
                 },
                 device_token,
             }),
@@ -123,6 +138,7 @@ impl Credentials {
     pub fn is_same_host(&self, other: &Credentials) -> bool {
         match (&self.access, &other.access) {
             (Access::Relay(one), Access::Relay(another)) => one.host_fingerprint == another.host_fingerprint,
+            (Access::Direct(Place::Ssh(one)), Access::Direct(Place::Ssh(another))) => one.destination() == another.destination(),
             (Access::Direct(one), Access::Direct(another)) => one == another,
             _ => false,
         }
@@ -138,6 +154,7 @@ impl Credentials {
             let stored: StoredDirect = serde_json::from_value(stored).ok()?;
             let place = match stored.place {
                 StoredPlace::ThisComputer => Place::ThisComputer,
+                StoredPlace::Ssh(place) => Place::Ssh(SshPlace::from_stored(place)?),
             };
             Credentials::direct(place, stored.device_token)
         } else {
@@ -281,6 +298,26 @@ mod tests {
         assert!(!joined.is_same_host(&credentials()));
 
         for (from, to) in [("\"version\":1", "\"version\":2"), ("this_computer", "from_the_future"), (TOKEN, "")] {
+            let broken = stored.replace(from, to);
+            assert_ne!(broken, stored, "{from}");
+            assert!(Credentials::from_secret_string(&broken).is_none(), "{from}");
+        }
+    }
+
+    #[test]
+    fn credentials_over_ssh_survive_being_stored_and_never_give_ssh_an_option() {
+        let destination = SshDestination::parse("me@studio -p 2222").unwrap();
+        let joined = Credentials::direct(Place::Ssh(SshPlace::new(destination.clone())), TOKEN.to_owned());
+        let stored = joined.to_secret_string();
+        let restored = Credentials::from_secret_string(&stored).unwrap();
+        assert_eq!(
+            (restored.method(), restored.device_token(), restored.ssh_destination()),
+            (ConnectionMethod::Ssh, TOKEN, Some(&destination))
+        );
+        assert!(joined.is_same_host(&restored));
+        assert!(!joined.is_same_host(&Credentials::direct(Place::ThisComputer, TOKEN.to_owned())));
+
+        for (from, to) in [("me@studio", "-oProxyCommand=x"), ("2222", "0"), ("unix", "from_the_future"), (TOKEN, "")] {
             let broken = stored.replace(from, to);
             assert_ne!(broken, stored, "{from}");
             assert!(Credentials::from_secret_string(&broken).is_none(), "{from}");

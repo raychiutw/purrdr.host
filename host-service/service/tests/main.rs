@@ -141,6 +141,8 @@ mod rate_limit;
 mod relay_client;
 mod relay_client_operations;
 mod relay_client_requests;
+#[cfg(unix)]
+mod relay_client_ssh;
 mod relay_client_this_computer;
 mod relay_handshake;
 mod relay_management;

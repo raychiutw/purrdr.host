@@ -10,11 +10,15 @@ use purrdr_host_service::herdr_socket::{Platform, SocketEnvironment};
 use purrdr_host_service::management;
 use purrdr_host_service::relay::{Pairing, PairingStore, RelayKey, RelayRuntime, handshake};
 use purrdr_relay_client::{Client, Connection, Credentials, HostInstallation, Stage};
+#[cfg(unix)]
+use purrdr_relay_client::{SshDestination, SshJoin};
 use serde_json::json;
 use tempfile::TempDir;
 
 use super::doorway::Doorway;
 use super::fake_relay::{FakeConnection, FakeRelay};
+#[cfg(unix)]
+use super::fake_ssh::FakeSsh;
 use super::relay_app::pairing_app_key_of_link;
 use super::{FakeHerdr, HANG_LIMIT, TestHostService, start_and_pair, test_config};
 
@@ -26,6 +30,17 @@ const KEY: &str = "cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34c
 pub enum Way {
     Relay,
     ThisComputer,
+    #[cfg(unix)]
+    Ssh,
+}
+
+impl Way {
+    pub const ALL: &[Way] = &[
+        Way::Relay,
+        Way::ThisComputer,
+        #[cfg(unix)]
+        Way::Ssh,
+    ];
 }
 
 type Configure = Box<dyn Fn(HostServiceConfig) -> HostServiceConfig + Send + Sync>;
@@ -33,6 +48,8 @@ type Configure = Box<dyn Fn(HostServiceConfig) -> HostServiceConfig + Send + Syn
 pub struct RelayHost {
     pub service: TestHostService,
     pub herdr: FakeHerdr,
+    #[cfg(unix)]
+    pub ssh: FakeSsh,
     relay: FakeRelay,
     doorway: Doorway,
     connection: FakeConnection,
@@ -73,6 +90,8 @@ impl RelayHost {
             connection: within(relay.wait_for_connection(1)).await,
             client: Client::with_connector(Arc::new(relay.clone())),
             herdr,
+            #[cfg(unix)]
+            ssh: FakeSsh::to_host_at(directory.path()),
             relay,
             directory,
             configure,
@@ -112,6 +131,15 @@ impl RelayHost {
                 let credentials = within(client.join_this_computer("Laptop")).await.unwrap();
                 within(client.connect(&credentials)).await.unwrap()
             }
+            #[cfg(unix)]
+            Way::Ssh => {
+                let client = self.client_over_ssh();
+                let destination = SshDestination::parse("me@studio").unwrap();
+                match within(client.join_ssh(&destination, "Laptop")).await.unwrap() {
+                    SshJoin::Joined(credentials) => within(client.connect(&credentials)).await.unwrap(),
+                    other => panic!("沒有加入:{other:?}"),
+                }
+            }
         }
     }
 
@@ -127,12 +155,26 @@ impl RelayHost {
                 let credentials = Credentials::from_secret_string(&stored.to_string()).unwrap();
                 within(self.client_on_this_computer().connect(&credentials)).await.unwrap()
             }
+            #[cfg(unix)]
+            Way::Ssh => {
+                let device_token = self.service.pair_device("Laptop", true).device_token;
+                let stored =
+                    json!({"version": 1, "kind": "ssh", "destination": "me@studio", "system": "unix", "host_key": "user", "device_token": device_token});
+                let credentials = Credentials::from_secret_string(&stored.to_string()).unwrap();
+                within(self.client_over_ssh().connect(&credentials)).await.unwrap()
+            }
         }
     }
 
     /// 和主機服務在同一台電腦上的 client。
     pub fn client_on_this_computer(&self) -> Client {
         Client::with_installation(self.installation(env!("CARGO_BIN_EXE_purrdr-host-service")))
+    }
+
+    /// 在另一台電腦上,以 SSH 登入主機的 client。
+    #[cfg(unix)]
+    pub fn client_over_ssh(&self) -> Client {
+        Client::with_ssh(None, self.ssh.settings())
     }
 
     /// 主機服務的執行檔換成 `program`。
@@ -195,7 +237,7 @@ async fn launch(herdr: &FakeHerdr, directory: &TempDir, relay: &FakeRelay, confi
 /// 每個測試經每種連線方式各跑一次。
 #[macro_export]
 macro_rules! each_way {
-    ($($test:ident)*) => { $crate::each_way!(@ over_relay Relay $($test)*); $crate::each_way!(@ on_this_computer ThisComputer $($test)*); };
+    ($($test:ident)*) => { $crate::each_way!(@ over_relay Relay $($test)*); $crate::each_way!(@ on_this_computer ThisComputer $($test)*); #[cfg(unix)] $crate::each_way!(@ over_ssh Ssh $($test)*); };
     (@ $module:ident $way:ident $($test:ident)*) => {
         mod $module {
             use $crate::support::relay_host::Way;

@@ -1,0 +1,292 @@
+//! client 以 SSH 加入主機:假的 `ssh` 在本機執行遠端指令,接到行程內的主機服務;資料都在暫存資料夾。
+
+use std::process::Command;
+use std::time::Duration;
+
+use crate::support;
+
+use purrdr_host_service::running_service;
+use purrdr_relay_client::{Client, ConnectionMethod, Credentials, Error, SshDestination, SshJoin, SshSettings};
+use support::fake_ssh::{ANOTHER_FINGERPRINT, FINGERPRINT};
+use support::relay_host::{RelayHost, Way, within};
+use support::{FakeHerdr, recorded};
+
+async fn host() -> RelayHost {
+    RelayHost::start(
+        FakeHerdr::start(vec![
+            ("ping", recorded("ping.ndjson")),
+            ("session.snapshot", recorded("session.snapshot.ndjson")),
+        ])
+        .await,
+    )
+    .await
+}
+
+fn studio() -> SshDestination {
+    SshDestination::parse("me@studio -p 2222").unwrap()
+}
+
+async fn join(client: &Client) -> Result<SshJoin, Error> {
+    within(client.join_ssh(&studio(), "Laptop")).await
+}
+
+async fn joined(client: &Client) -> Credentials {
+    match join(client).await.unwrap() {
+        SshJoin::Joined(credentials) => credentials,
+        other => panic!("沒有加入:{other:?}"),
+    }
+}
+
+async fn works(client: &Client, credentials: &Credentials) {
+    let connection = within(client.connect(credentials)).await.unwrap();
+    assert!(!within(connection.chats()).await.unwrap().is_empty());
+}
+
+fn devices(host: &RelayHost) -> usize {
+    let devices = host.service.store().devices().unwrap();
+    let here = devices
+        .into_iter()
+        .filter(|device| device.revoked_at.is_none() && device.name.starts_with("Laptop"));
+    here.count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_the_user_already_knows_is_joined_at_once() {
+    let host = host().await;
+    let client = host.client_over_ssh();
+
+    let credentials = joined(&client).await;
+
+    assert_eq!(credentials.method(), ConnectionMethod::Ssh);
+    assert_eq!(credentials.ssh_destination(), Some(&studio()));
+    let stored = Credentials::from_secret_string(&credentials.to_secret_string()).unwrap();
+    works(&client, &stored).await;
+    assert!(!host.ssh.known_hosts().exists(), "使用者已經有紀錄,不必另外記");
+
+    within(client.revoke(&stored)).await.unwrap();
+    assert_eq!(devices(&host), 0);
+    assert_eq!(within(client.connect(&stored)).await.err(), Some(Error::DeviceRevoked));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_host_is_logged_in_to_only_after_its_fingerprint_is_confirmed() {
+    let host = host().await;
+    host.ssh.is_new_to_the_user();
+    let client = host.client_over_ssh();
+
+    let Ok(SshJoin::ConfirmHostKey(host_key)) = join(&client).await else {
+        panic!("要先確認")
+    };
+    assert_eq!(
+        (host_key.destination(), host_key.algorithm(), host_key.fingerprint()),
+        (&studio(), "ssh-ed25519", FINGERPRINT)
+    );
+    assert_eq!((host.ssh.logins(), host.ssh.known_hosts().exists()), (0, false));
+
+    within(client.trust_ssh_host_key(&host_key)).await.unwrap();
+    let credentials = joined(&client).await;
+
+    works(&client, &credentials).await;
+    assert_eq!(host.ssh.read("user_known_hosts"), "", "不改使用者的紀錄");
+    joined(&client).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_key_that_changed_is_always_refused() {
+    let host = host().await;
+    let client = host.client_over_ssh();
+    let known_to_the_user = joined(&client).await;
+    host.ssh.is_new_to_the_user();
+    let Ok(SshJoin::ConfirmHostKey(host_key)) = join(&client).await else {
+        panic!("要先確認")
+    };
+    within(client.trust_ssh_host_key(&host_key)).await.unwrap();
+    let confirmed_in_purrdr = joined(&client).await;
+    let logins = host.ssh.logins();
+
+    host.ssh.changes_host_key();
+    assert_eq!(join(&client).await.err(), Some(Error::SshHostKeyChanged), "Purrdr 記的不同");
+    assert_eq!(within(client.connect(&confirmed_in_purrdr)).await.err(), Some(Error::SshHostKeyChanged));
+    assert_eq!(within(client.trust_ssh_host_key(&host_key)).await.err(), Some(Error::SshHostKeyChanged));
+    assert_eq!(within(client.connect(&known_to_the_user)).await.err(), Some(Error::SshHostKeyUnknown));
+
+    host.ssh.write("user_known_hosts", &host.ssh.read("purrdr/known_hosts"));
+    assert_eq!(join(&client).await.err(), Some(Error::SshHostKeyChanged), "使用者記的不同");
+    assert_eq!(within(client.connect(&known_to_the_user)).await.err(), Some(Error::SshHostKeyChanged));
+    assert_eq!(host.ssh.logins(), logins, "都沒有登入");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_swapped_while_the_user_is_confirming_is_not_trusted() {
+    let host = host().await;
+    host.ssh.is_new_to_the_user();
+    let client = host.client_over_ssh();
+    let Ok(SshJoin::ConfirmHostKey(host_key)) = join(&client).await else {
+        panic!("要先確認")
+    };
+
+    host.ssh.changes_host_key();
+
+    assert_eq!(within(client.trust_ssh_host_key(&host_key)).await.err(), Some(Error::SshHostKeyChanged));
+    assert!(!host.ssh.known_hosts().exists());
+    let Ok(SshJoin::ConfirmHostKey(now)) = join(&client).await else {
+        panic!("要重新確認")
+    };
+    assert_eq!(now.fingerprint(), ANOTHER_FINGERPRINT);
+    assert_eq!(host.ssh.logins(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_kind_of_key_for_a_known_host_counts_as_changed() {
+    let host = host().await;
+    host.ssh.is_new_to_the_user();
+    host.ssh.write("other_kind_recorded", "");
+    assert_eq!(join(&host.client_over_ssh()).await.err(), Some(Error::SshHostKeyChanged));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_reason_it_did_not_work_is_told_apart() {
+    let host = host().await;
+    let client = host.client_over_ssh();
+    for (stage, log, expected) in [
+        (
+            "refused",
+            "me@studio: Permission denied (publickey,password,keyboard-interactive).",
+            Error::SshPasswordRequired,
+        ),
+        ("refused", "me@studio: Permission denied (publickey).", Error::SshKeyRefused),
+        (
+            "refused",
+            "Received disconnect from 192.0.2.1 port 22:2: Too many authentication failures",
+            Error::SshKeyRefused,
+        ),
+        (
+            "unreachable",
+            "ssh: Could not resolve hostname studio: nodename nor servname provided, or not known",
+            Error::SshUnreachable,
+        ),
+        ("unreachable", "ssh: connect to host studio port 22: Connection refused", Error::SshUnreachable),
+        ("unreachable", "Connection closed by UNKNOWN port 65535", Error::SshUnreachable),
+        ("unreachable", "something nobody has seen secret-detail", Error::ConnectionFailed),
+    ] {
+        host.ssh.write(stage, log);
+        let error = join(&client).await.unwrap_err();
+        assert_eq!(error, expected, "{log}");
+        assert!(!format!("{error} {error:?}").contains("secret-detail"));
+        host.ssh.remove(stage);
+    }
+
+    running_service::remove(&host.service.state_path);
+    assert_eq!(join(&client).await.err(), Some(Error::HostNotRunning));
+    host.ssh.remove("home/.purrdr/host-service/bin/purrdr-host-service");
+    assert_eq!(join(&client).await.err(), Some(Error::HostNotInstalled));
+
+    let without_ssh = Client::with_ssh(None, SshSettings::new(host.ssh.known_hosts()).with_program(host.ssh.path("nothing-here")));
+    assert_eq!(join(&without_ssh).await.err(), Some(Error::SshNotInstalled));
+    assert_eq!(devices(&host), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_login_shell_prints_first_is_skipped() {
+    let host = host().await;
+    host.ssh.write("greeting", "Welcome to {studio}!\nLast login: Mon {\"not\": \"it\"} ");
+    let client = host.client_over_ssh();
+    works(&client, &joined(&client).await).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_windows_host_runs_the_host_service_through_powershell() {
+    for uname in ["exit 1\n", "echo MINGW64_NT-10.0-26100\n"] {
+        let host = host().await;
+        host.ssh.is_windows(uname);
+        let client = host.client_over_ssh();
+
+        works(&client, &joined(&client).await).await;
+
+        assert!(
+            host.ssh
+                .read("powershell")
+                .contains(r"Join-Path $env:USERPROFILE '.purrdr\host-service\bin\purrdr-host-service.exe'")
+        );
+        let through_any_shell = |login: &&str| login.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"+/= .-".contains(&byte));
+        let logins = host.ssh.read("logins");
+        assert_eq!(
+            logins
+                .lines()
+                .filter(|login| login.starts_with("powershell.exe "))
+                .filter(through_any_shell)
+                .count(),
+            3,
+            "{logins}"
+        );
+
+        host.ssh.remove("home/.purrdr/host-service/bin/purrdr-host-service");
+        assert_eq!(join(&client).await.err(), Some(Error::HostNotInstalled));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_destination_is_never_an_option_and_secrets_stay_out_of_the_arguments() {
+    let host = host().await;
+    let client = host.client_over_ssh();
+    let SshJoin::Joined(credentials) = within(client.join_ssh(&studio(), "Laptop of Someone")).await.unwrap() else {
+        panic!("沒有加入")
+    };
+    works(&client, &credentials).await;
+
+    let runs = host.ssh.read("runs");
+    for run in runs.lines() {
+        assert!(run.contains(" -p 2222 ") && run.contains(" -- me@studio "), "{run}");
+        for option in [
+            "BatchMode=yes",
+            "ControlPath=none",
+            "ClearAllForwardings=yes",
+            "RemoteCommand=none",
+            "PermitLocalCommand=no",
+            "UpdateHostKeys=no",
+        ] {
+            assert!(run.contains(&format!(" -o {option} ")), "{option}:{run}");
+        }
+    }
+    for secret in [credentials.device_token(), "Laptop of Someone"] {
+        assert!(!runs.contains(secret), "{runs}");
+    }
+}
+
+fn is_running(pid: &str) -> bool {
+    Command::new("kill").args(["-0", pid]).output().unwrap().status.success()
+}
+
+async fn all_end(processes: Vec<String>) {
+    within(async {
+        for pid in processes {
+            while is_running(&pid) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_program_is_left_behind() {
+    let host = host().await;
+    let connection = host.connect(Way::Ssh).await;
+    assert!(!within(connection.chats()).await.unwrap().is_empty());
+    drop(connection);
+    all_end(host.ssh.processes()).await;
+
+    host.ssh.remove("runs");
+    host.ssh.write("stuck", "");
+    let client = host.client_over_ssh();
+    let destination = studio();
+    let mut joining = Box::pin(client.join_ssh(&destination, "Laptop"));
+    within(async {
+        while host.ssh.processes().len() < 2 {
+            let _ = tokio::time::timeout(Duration::from_millis(20), &mut joining).await;
+        }
+    })
+    .await;
+    drop(joining);
+    all_end(host.ssh.processes()).await;
+}
