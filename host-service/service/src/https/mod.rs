@@ -14,6 +14,7 @@ use rcgen::{KeyPair, PKCS_ECDSA_P256_SHA256, PublicKeyData};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub mod address_choice;
 mod addresses;
 pub mod command;
 pub(crate) mod guard;
@@ -243,10 +244,7 @@ pub fn set(state_directory: &Path, address: &str, listen_port: impl Into<Option<
     let address = parse_address(address)?.text;
     let mut list = AddressList::load(state_directory)?;
     refuse_tailscale(&list, &address)?;
-    let listen_port = match listen_port.into() {
-        Some(port) => port,
-        None => current_listen_port(state_directory)?.unwrap_or(DEFAULT_LISTEN_PORT),
-    };
+    let listen_port = listen_port_for(state_directory, listen_port.into())?;
     let key = load_or_create_key(state_directory)?;
     list.set(&address, AddressProvider::Listener);
     save(state_directory, &list, Some(listen_port))?;
@@ -255,6 +253,14 @@ pub fn set(state_directory: &Path, address: &str, listen_port: impl Into<Option<
         listen_port,
         fingerprint: fingerprint_of(&key),
     })
+}
+
+/// `set` 會用的監聽埠:指定的,沒指定就沿用目前的,再沒有就是 [`DEFAULT_LISTEN_PORT`]。
+fn listen_port_for(state_directory: &Path, requested: Option<u16>) -> Result<u16, String> {
+    match requested {
+        Some(port) => Ok(port),
+        None => Ok(current_listen_port(state_directory)?.unwrap_or(DEFAULT_LISTEN_PORT)),
+    }
 }
 
 fn current_listen_port(state_directory: &Path) -> Result<Option<u16>, String> {
