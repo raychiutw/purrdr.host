@@ -16,10 +16,21 @@ const STOP_CHECKS: usize = 15;
 const STOP_CHECK_INTERVAL: Duration = Duration::from_millis(200);
 
 pub(super) async fn send(calls: &OrcaCalls, session_id: &str, text: &str, key: &str) -> ActResult {
-    let fields = json!({
-        "body": { "kind": "message", "role": "user", "blocks": [{ "type": "text", "text": text.trim_end() }] },
-        "delivery": "queue-if-active",
-    });
+    let mut fields = message(text);
+    fields["delivery"] = json!("queue-if-active");
+    deliver(calls, session_id, fields, key).await
+}
+
+/// 插進正在進行的那一輪;沒有在進行就開始新的一輪。
+pub(super) async fn steer(calls: &OrcaCalls, session_id: &str, text: &str, key: &str) -> ActResult {
+    deliver(calls, session_id, message(text), key).await
+}
+
+fn message(text: &str) -> Value {
+    json!({ "body": { "kind": "message", "role": "user", "blocks": [{ "type": "text", "text": text.trim_end() }] } })
+}
+
+async fn deliver(calls: &OrcaCalls, session_id: &str, fields: Value, key: &str) -> ActResult {
     match mutate(calls, "agentSession.send", session_id, fields, key).await? {
         Some(result) => sent(&result["value"]),
         None => Ok(Outcome::Unproven),

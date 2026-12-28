@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use purrdr_host_service::agent_source::{ActFailure, ActResult, Action, Answer, Outcome};
+use purrdr_host_service::agent_source::{ActFailure, ActResult, Action, Answer, Outcome, QuestionReply};
 use purrdr_host_service::protocol::{AgentCapability, AgentStatus};
 use serde_json::{Value, json};
 
@@ -220,7 +220,7 @@ async fn codex_stop_is_offered_as_what_it_is() {
     orca.ask(SESSION, recorded_request("codex", "approval", 0));
 
     let asked = asked(&mut client).await;
-    assert_eq!(asked["permission"]["tool_name"], "Run a command?");
+    assert_eq!(asked["permission"]["tool_name"], "Bash");
     assert_eq!(asked["permission"]["tool_input_json"], "/bin/zsh -lc 'touch ../weeds.txt .'");
     assert_eq!(
         asked["permission"]["options"],
@@ -243,7 +243,22 @@ async fn what_else_an_approval_grants_is_shown() {
 
     let asked = asked(&mut client).await;
 
-    assert_eq!(asked["permission"]["tool_input_json"], "Write access: /Users/demo\n\n要改設定\n\nM config.toml");
+    assert_eq!(asked["permission"]["tool_name"], "apply_patch");
+    let detail = "Write access: /Users/demo\n\n要改設定\n\nM config.toml";
+    assert_eq!(asked["permission"]["tool_input_json"], detail);
+    assert_eq!(asked["permission"]["preview"], json!({"state": "found", "kind": "raw", "text": detail}));
+}
+
+#[tokio::test]
+async fn an_approval_without_a_known_tool_keeps_its_own_title() {
+    let orca = orca_with_a_chat().await;
+    let (_service, mut client) = app(&orca).await;
+    orca.ask(
+        SESSION,
+        with(recorded_request("codex", "approval", 0), json!({"title": "Allow this tool call?"})),
+    );
+
+    assert_eq!(asked(&mut client).await["permission"]["tool_name"], "Allow this tool call?");
 }
 
 #[tokio::test]
@@ -366,6 +381,113 @@ async fn what_cannot_be_shown_in_full_is_left_to_orca() {
         agent_until(&mut client, is_unanswerable).await;
         assert_eq!(pending(&mut client).await, Vec::<Value>::new(), "{name}");
     }
+}
+
+#[tokio::test]
+async fn a_question_codex_does_not_wait_for_is_answered_within_the_turn() {
+    let orca = orca_with_a_chat().await;
+    let (_service, mut client) = app(&orca).await;
+    orca.ask_without_stopping(SESSION, json!([{"title": "選哪個\n顏色?", "options": ["紅色", "藍色"]}, {"title": "名稱?"}]));
+
+    let asked = asked(&mut client).await;
+    assert_eq!(
+        asked["question"]["questions"],
+        json!([{"question": "選哪個\n顏色?", "multi_select": false, "options": [{"label": "紅色"}, {"label": "藍色"}]},
+            {"question": "名稱?", "multi_select": false, "options": []}])
+    );
+    let reply = request(&mut client, reply_to(&asked, json!([{"selected": ["藍色"]}, {"text": "種子"}]))).await;
+
+    assert_eq!(reply["outcome"], "adopted", "{reply}");
+    let sent = &orca.requests("agentSession.send")[0]["params"];
+    assert_eq!(
+        sent["body"]["blocks"],
+        json!([{"type": "text", "text": "> 選哪個 顏色?\n\n藍色\n\n> 名稱?\n\n種子"}])
+    );
+    assert_eq!(sent.get("delivery"), None, "排進佇列的回答要等這一輪結束,Codex 收不到");
+    agent_until(&mut client, |agent| agent["status"] == "working").await;
+    assert_eq!(pending(&mut client).await, Vec::<Value>::new());
+}
+
+#[tokio::test]
+async fn an_answer_codex_has_not_taken_yet_is_only_accepted() {
+    let orca = orca_with_a_chat().await;
+    let (_service, mut client) = app(&orca).await;
+    orca.ask_without_stopping(SESSION, json!([{"title": "名稱?"}]));
+    let asked = asked(&mut client).await;
+    orca.hold_steers();
+
+    let reply = request(&mut client, reply_to(&asked, json!([{"text": "種子"}]))).await;
+
+    assert_eq!(reply["outcome"], "accepted", "{reply}");
+}
+
+#[tokio::test]
+async fn an_answer_to_a_question_that_moved_on_is_not_sent() {
+    let ask = json!([{"title": "名稱?"}]);
+    let answer = |request: String, revision: &str| Action::Answer {
+        request,
+        revision: revision.to_owned(),
+        answer: Answer::Questions(vec![QuestionReply {
+            question: "0".to_owned(),
+            options: Vec::new(),
+            text: Some("種子".to_owned()),
+        }]),
+    };
+    let orca = orca_with_a_chat().await;
+    let listening = Listening::to(&orca).await;
+    let id = orca.ask_without_stopping(SESSION, ask);
+    listening.requests_until(|requests| requests.iter().any(|request| request.key == id)).await;
+
+    assert_eq!(listening.act(answer(id.clone(), "0"), "stale").await, Err(ActFailure::Changed));
+    orca.change_summary(SESSION, json!({"awaitsAnswer": null, "awaitsQuestion": null}));
+    listening.requests_until(<[_]>::is_empty).await;
+    assert_eq!(listening.act(answer(id, "1"), "gone").await, Err(ActFailure::Gone));
+    assert_eq!(orca.actions().len(), 0);
+}
+
+#[tokio::test]
+async fn a_question_codex_does_not_wait_for_that_cannot_be_shown_in_full_is_left_to_orca() {
+    let five: Vec<Value> = (1..=5).map(|number| json!({"title": format!("第 {number} 題")})).collect();
+    for questions in [
+        json!([]),
+        json!(five),
+        json!([{"options": ["紅色"]}]),
+        json!([{"title": "選哪個?", "options": ["紅色", "紅色"]}]),
+        json!([{"title": "選哪個?", "options": [{"label": "紅色"}]}]),
+        json!([{"title": "選哪個? [Orca: output truncated — 200000 bytes total, digest 0]"}]),
+    ] {
+        let orca = orca_with_a_chat().await;
+        let (_service, mut client) = app(&orca).await;
+        orca.ask_without_stopping(SESSION, questions.clone());
+
+        agent_until(&mut client, is_unanswerable).await;
+        assert_eq!(pending(&mut client).await, Vec::<Value>::new(), "{questions}");
+    }
+}
+
+#[tokio::test]
+async fn an_approval_is_still_shown_when_the_question_beside_it_cannot_be_read() {
+    let orca = orca_with_a_chat().await;
+    let (_service, mut client) = app(&orca).await;
+    orca.refuse(Some("agentSession.item"));
+    orca.ask_without_stopping(SESSION, json!([{"title": "名稱?"}]));
+    orca.ask(SESSION, claude_approval());
+
+    assert_eq!(asked(&mut client).await["kind"], "permission");
+}
+
+#[tokio::test]
+async fn a_question_in_a_bot_group_is_left_to_orca() {
+    let orca = FakeOrca::start().await;
+    orca.open_chat("chat-a", "bot-group-member-a");
+    let (_service, mut client) = app(&orca).await;
+    orca.ask_without_stopping("bot-group-member-a", json!([{"title": "名稱?"}]));
+
+    agent_until(&mut client, |agent| {
+        agent["status"] == "blocked" && agent["capabilities"] == json!(["read", "stop"])
+    })
+    .await;
+    assert_eq!(pending(&mut client).await, Vec::<Value>::new());
 }
 
 #[tokio::test]

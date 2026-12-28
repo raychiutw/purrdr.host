@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -18,6 +18,9 @@ const LOCAL_HOST: &str = "local";
 const MAXIMUM_PANE_ID_LENGTH: usize = 64;
 const TERMINAL_KEY: &str = "terminal";
 const READABLE_AGENTS: [&str; 8] = ["claude", "openclaude", "codex", "grok", "omp", "opencode", "opencode2", "zcode"];
+
+/// 等著下一則訊息當答案的對話,與它等的那個提問的項目。
+pub(super) type AwaitingAnswer = HashMap<String, Option<String>>;
 
 #[derive(Debug, Clone, PartialEq)]
 struct Row {
@@ -126,10 +129,14 @@ impl Chats {
         true
     }
 
+    pub fn forget_statuses(&mut self) {
+        self.summaries.clear();
+    }
+
+    /// Orca 的快照是併進已知的狀態,不是取代;不在的對話另有 `removed`。
     pub fn apply(&mut self, event: &Value) -> bool {
         match event["type"].as_str() {
             Some("snapshot") => {
-                self.summaries.clear();
                 for session in event["sessions"].as_array().into_iter().flatten() {
                     self.set_summary(session);
                 }
@@ -155,9 +162,10 @@ impl Chats {
         })
     }
 
-    pub fn awaiting_answer(&self) -> HashSet<String> {
+    pub fn awaiting_answer(&self) -> AwaitingAnswer {
         let awaiting = self.summaries.iter().filter(|(_, summary)| summary["awaitsAnswer"] == true);
-        awaiting.map(|(id, _)| id.clone()).collect()
+        let asked = |id: &str, summary: &Value| text(&summary["awaitsQuestion"], "itemId").filter(|_| sends_to(id, self.features));
+        awaiting.map(|(id, summary)| (id.clone(), asked(id, summary))).collect()
     }
 
     pub fn sessions(&self) -> Vec<SourceSession> {
@@ -232,7 +240,7 @@ impl Row {
 
     fn capabilities(&self, requests: Option<&Vec<SourceRequest>>, features: OrcaFeatures) -> Vec<AgentCapability> {
         let mut capabilities = vec![AgentCapability::Read];
-        if features.sends && !self.session_id.starts_with(BOT_GROUP_PREFIX) {
+        if sends_to(&self.session_id, features) {
             capabilities.push(AgentCapability::Send);
         }
         if features.stops {
@@ -316,6 +324,15 @@ impl Terminal {
         }
         session
     }
+}
+
+fn sends_to(session_id: &str, features: OrcaFeatures) -> bool {
+    features.sends && !session_id.starts_with(BOT_GROUP_PREFIX)
+}
+
+/// 只說哪些對話正在命名、叫什麼名字,沒有狀態。Orca 訂閱時先送這種,再送真正的快照。
+pub(super) fn is_naming_only(event: &Value) -> bool {
+    event["namingActiveSessionIds"].is_array()
 }
 
 fn agent_kind(name: &str) -> Option<AgentKind> {

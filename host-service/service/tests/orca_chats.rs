@@ -95,7 +95,7 @@ fn outline(messages: &[Value]) -> Vec<String> {
         .iter()
         .map(|message| {
             let part = &message["parts"][0];
-            let content = ["name", "text", "count"].iter().find_map(|field| match &part[*field] {
+            let content = ["name", "text", "count", "kind"].iter().find_map(|field| match &part[*field] {
                 Value::Null => None,
                 Value::String(text) => Some(text.clone()),
                 other => Some(other.to_string()),
@@ -238,6 +238,44 @@ async fn a_status_is_reported_only_when_orca_says_so_clearly() {
 
     orca.forget_summary("session-a");
     list_until(&mut client, |list| agent(list, CHAT)["status"] == "unknown").await;
+}
+
+#[tokio::test]
+async fn naming_a_chat_changes_no_status() {
+    let orca = orca_with_a_chat().await;
+    orca.change_summary("session-a", json!({"status": "idle", "turnOutcome": "success"}));
+    let service = paired(&orca).await;
+    let mut client = app(&service).await;
+    list_until(&mut client, |list| agent(list, CHAT)["status"] == "done").await;
+
+    orca.name_a_chat();
+    orca.open_chat("chat-b", "session-b");
+
+    let list = list_until(&mut client, |list| agent(list, "orca:chat-b")["status"] == "idle").await;
+    assert_eq!(agent(&list, CHAT)["status"], "done");
+}
+
+#[tokio::test]
+async fn a_question_codex_does_not_wait_for_reads_like_a_question() {
+    let orca = orca_with_a_chat().await;
+    orca.ask_without_stopping("session-a", json!([{"title": "選哪個顏色?", "options": ["紅色", "藍色"]}, {"title": "名稱?"}]));
+    let service = paired(&orca).await;
+    let mut client = app(&service).await;
+
+    let page = open(&mut client, 10, None).await;
+
+    let asked = &messages(&page)[0]["parts"][0];
+    assert_eq!(
+        (&asked["type"], &asked["name"], &asked["id"]),
+        (&json!("toolCall"), &json!("AskUserQuestion"), &json!("call-question"))
+    );
+    let input = asked["input"].as_str().and_then(|input| input.strip_prefix("questions: "));
+    let questions: Value = serde_json::from_str(input.unwrap()).unwrap();
+    assert_eq!(
+        questions,
+        json!([{"question": "選哪個顏色?", "header": "", "multiSelect": false, "options": [{"label": "紅色"}, {"label": "藍色"}]},
+            {"question": "名稱?", "header": "", "multiSelect": false, "options": []}])
+    );
 }
 
 #[tokio::test]
@@ -397,7 +435,7 @@ async fn a_recorded_claude_chat_reads_like_any_other_conversation() {
             "user text: 寫一篇關於海的故事。",
             "assistant thinking: 先想好故事的走向,不用工具。\n\n",
             "assistant text: **退潮的守燈人**\n\n每天早上海鷗還沒醒,阿海就走下碼頭的石階,數一數潮池。\n\n一共有十一個,每一個都有名字。\n\n那天早上,第十二個潮池出現了。",
-            "system note: Cancellation requested.",
+            "system interruption: stopped",
             "user text: 請回覆「回來了」。",
             "assistant text: 回來了",
             "user text: 錄音結束",
@@ -438,7 +476,7 @@ async fn a_recorded_codex_chat_reads_like_any_other_conversation() {
             "assistant text: 完成",
             "user text: 寫一篇關於海的故事。",
             "assistant text: 會記得名字的海\n\n那年",
-            "system note: Cancellation requested.",
+            "system interruption: stopped",
             "user text: 先問我要選哪個顏色,我回答後再回覆。",
             "assistant toolCall: AskUserQuestion",
             "user toolResult: 藍色",

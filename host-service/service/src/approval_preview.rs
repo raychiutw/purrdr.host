@@ -56,6 +56,15 @@ pub fn preview(tool_name: &str, tool_input_json: &str) -> ApprovalPreview {
     fallback
 }
 
+/// 其他來源核准的預覽:內容可能是來源寫給人看的文字,不是工具的參數,照原文顯示。
+pub fn preview_from_source(tool_name: &str, asked: &str) -> ApprovalPreview {
+    if serde_json::from_str::<Map<String, Value>>(asked).is_ok() {
+        preview(tool_name, asked)
+    } else {
+        general(asked)
+    }
+}
+
 /// 共用案例(`protocol/approval-preview-cases.json`)比對用:回主機會多帶的 `preview`。
 pub fn describe(tool_name: &str, tool_input_json: &str) -> Value {
     json!(preview(tool_name, tool_input_json))

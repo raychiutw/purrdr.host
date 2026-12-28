@@ -52,6 +52,12 @@ pub enum Behavior {
     GoesSilent,
 }
 
+/// Codex `request_user_input_async` 的項目(2026-12-28 對 Orca 1.4.306 走查到的形狀)。
+pub fn async_question(id: &str, questions: Value) -> Value {
+    json!({ "itemId": id, "revision": 1, "observedAt": 1_767_225_600_000_u64, "body": { "kind": "message", "role": "assistant",
+        "blocks": [{ "type": "tool-call", "name": "request_user_input_async", "callId": "call-question", "input": { "questions": questions } }] } })
+}
+
 pub fn recorded_chat(agent: &str) -> Vec<Value> {
     let path = super::package_directory().join(format!("../../fixtures/orca-1.4.319/chat.{agent}.jsonl"));
     let text = std::fs::read_to_string(path).unwrap();
@@ -85,6 +91,7 @@ struct Journal {
     loses_answers: bool,
     is_between_turns: bool,
     ignores_stops: bool,
+    holds_steers: bool,
     waiting_cards: u64,
 }
 
@@ -307,6 +314,7 @@ struct Chats {
     tabs: BTreeMap<String, Value>,
     transcripts: BTreeMap<String, Transcript>,
     cleared_after_list: Option<(String, String)>,
+    namings: usize,
 }
 
 impl Chats {
@@ -455,6 +463,11 @@ pub enum Answer {
     Error(Value),
 }
 
+/// Orca 命名對話時廣播、訂閱時也最先送的快照:沒有任何對話的狀態。
+fn naming_snapshot() -> Value {
+    json!({ "type": "snapshot", "sessions": [], "namingActiveSessionIds": [], "conversationNames": [{ "sessionId": "session-a", "conversationName": "種子清單", "agent": "claude" }] })
+}
+
 fn refusal(code: &str, reason: &str, message: &str) -> Value {
     json!({ "ok": false, "refusal": { "code": code, "message": message, "details": { "reason": reason } } })
 }
@@ -522,7 +535,13 @@ impl Chats {
             ));
         };
         let (value, replayed_value) = if method == "agentSession.send" {
-            let value = journal.receive(&id, &fingerprint);
+            let steers = !fields.contains_key("delivery");
+            let value = journal.receive(&id, &fingerprint, steers);
+            if steers && !journal.holds_steers {
+                let summary = self.summaries.get_mut(&session).unwrap().as_object_mut().unwrap();
+                summary.remove("awaitsAnswer");
+                summary.remove("awaitsQuestion");
+            }
             (value.clone(), value)
         } else if let Some(kind) = signed_method.strip_prefix("agentSession.respondTo:") {
             match journal.take_answer(kind, &fields) {
@@ -562,12 +581,14 @@ impl Chats {
 }
 
 impl Journal {
-    fn receive(&mut self, id: &str, fingerprint: &str) -> Value {
-        if self.is_working() {
+    fn receive(&mut self, id: &str, fingerprint: &str, steers: bool) -> Value {
+        if self.is_working() && !steers {
             self.waiting_cards += 1;
             return json!({ "clientMessageId": id, "queued": { "messageId": id, "position": self.waiting_cards, "state": "waiting" } });
         }
-        self.begin_turn();
+        if !self.is_working() {
+            self.begin_turn();
+        }
         json!({ "clientMessageId": id, "submission": { "clientMessageId": id, "fence": 1, "payloadFingerprint": fingerprint,
             "dispatchState": "pending", "providerItemId": null, "reason": null, "submittedAt": 1_767_225_600_000_u64, "resolvedAt": null,
             "submittedSequence": 1, "handoverRecorded": true, "origin": "client", "source": { "kind": "user" } } })
@@ -575,7 +596,11 @@ impl Journal {
 }
 
 enum Subscribed {
-    Statuses(BTreeMap<String, Value>),
+    Statuses {
+        /// `None` 是只送了命名快照,真正的快照還沒送。
+        sent: Option<BTreeMap<String, Value>>,
+        namings: usize,
+    },
     Chat {
         session: String,
         after: u64,
@@ -640,7 +665,12 @@ impl Subscribed {
                     Some(_) => Vec::new(),
                 }
             }
-            Subscribed::Statuses(sent) => {
+            Subscribed::Statuses { sent, namings } => {
+                let Some(sent) = sent else {
+                    *sent = Some(chats.summaries.clone());
+                    let snapshot = json!({ "type": "snapshot", "sessions": chats.summaries.values().collect::<Vec<_>>() });
+                    return vec![Sent::Event(snapshot)];
+                };
                 let removed: Vec<String> = sent.keys().filter(|id| !chats.summaries.contains_key(*id)).cloned().collect();
                 let changed = chats.summaries.iter().filter(|(id, summary)| sent.get(*id) != Some(summary));
                 let mut events: Vec<Value> = changed.map(|(_, session)| json!({ "type": "status", "session": session })).collect();
@@ -648,6 +678,9 @@ impl Subscribed {
                     events.push(json!({ "type": "removed", "sessionIds": removed }));
                 }
                 *sent = chats.summaries.clone();
+                if std::mem::replace(namings, chats.namings) != chats.namings {
+                    events.push(naming_snapshot());
+                }
                 events
             }
             Subscribed::Chat { session, after } => {
@@ -987,6 +1020,10 @@ impl FakeOrca {
         self.change_chats(|chats| merge(chats.summaries.get_mut(session).unwrap(), fields));
     }
 
+    pub fn name_a_chat(&self) {
+        self.change_chats(|chats| chats.namings += 1);
+    }
+
     pub fn forget_summary(&self, session: &str) {
         self.change_chats(|chats| chats.summaries.remove(session));
     }
@@ -1109,6 +1146,20 @@ impl FakeOrca {
 
     pub fn ignore_stops(&self) {
         self.change_chats(|chats| chats.journals.values_mut().for_each(|journal| journal.ignores_stops = true));
+    }
+
+    /// 插進這一輪的訊息先留著,Agent 還沒收到。
+    pub fn hold_steers(&self) {
+        self.change_chats(|chats| chats.journals.values_mut().for_each(|journal| journal.holds_steers = true));
+    }
+
+    /// Codex 在進行中的一輪裡提問,不停下來等。
+    pub fn ask_without_stopping(&self, session: &str, questions: Value) -> String {
+        let id = "orca:codex-item%3Athread%3Acall-question".to_owned();
+        self.begin_turn(session);
+        self.write_item(session, async_question(&id, questions));
+        self.change_summary(session, json!({ "awaitsAnswer": true, "awaitsQuestion": { "itemId": id, "text": "題目" } }));
+        id
     }
 
     pub fn is_asking(&self, session: &str) -> bool {
@@ -1238,8 +1289,12 @@ fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptio
             Ok(json!({ "unsubscribed": true }))
         }
         "agentSession.subscribeStatus" => {
-            subscriptions.insert(id, Subscribed::Statuses(chats.summaries.clone()));
-            Ok(json!({ "type": "snapshot", "sessions": chats.summaries.values().collect::<Vec<_>>() }))
+            let statuses = Subscribed::Statuses {
+                sent: None,
+                namings: chats.namings,
+            };
+            subscriptions.insert(id, statuses);
+            Ok(naming_snapshot())
         }
         "agentSession.history" => {
             let journal = chats.journals.get(params["sessionId"].as_str().unwrap()).ok_or("session_not_found")?;
@@ -1458,7 +1513,7 @@ async fn serve(stream: TcpStream, shared: &Shared) -> Option<()> {
             Err(code) => json!({ "id": request["id"], "ok": false, "error": { "code": code, "message": "" } }),
         };
         socket.send(Message::text(channel.seal(&reply.to_string()))).await.ok()?;
-        if method == "terminal.subscribe" {
+        if matches!(method, "terminal.subscribe" | "agentSession.subscribeStatus") {
             chats_changed.mark_changed();
         }
         if behavior == Behavior::GoesSilent {
