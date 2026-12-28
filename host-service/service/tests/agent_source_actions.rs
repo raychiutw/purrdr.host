@@ -733,7 +733,6 @@ async fn messages_that_only_work_on_herdr_panes_never_fall_through_to_herdr() {
         json!({"type": "agent.controls", "pane_id": CHAT}),
         json!({"type": "agent.controls.switch", "pane_id": CHAT, "control": "model", "value": "opus"}),
         json!({"type": "agent.start", "pane_id": CHAT, "name": "x", "kind": "claude"}),
-        json!({"type": "slash.list", "pane_id": CHAT}),
         json!({"type": "events.subscribe", "stream_id": "e", "subscriptions": [{"event": "pane.agent_status_changed", "pane_id": CHAT}]}),
     ] {
         let mut message = message;

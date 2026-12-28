@@ -238,6 +238,7 @@ async fn welcome_declares_the_agent_requests_feature() {
             "pane_presence",
             "slash_list_context",
             "slash_list_agents",
+            "slash_list_sources",
             "authorized_key_restore",
             "device_revoke_self",
             "update_channel",

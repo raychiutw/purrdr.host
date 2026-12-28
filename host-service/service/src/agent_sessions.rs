@@ -245,20 +245,25 @@ impl AgentSessions {
         Some((index, key))
     }
 
-    fn current(&self, pane_id: &str, expected_session: Option<&str>) -> Result<(usize, ActTarget), ActFailure> {
+    fn listed(&self, pane_id: &str) -> Result<(usize, SourceSession), ActFailure> {
         let (source, key) = self.owner(pane_id).ok_or(ActFailure::Changed)?;
         let listing = self.others[source].listing();
         if !listing.is_available() {
             return Err(ActFailure::Unavailable);
         }
         let session = listing.sessions.iter().find(|session| session.key == key).ok_or(ActFailure::Changed)?;
+        Ok((source, session.clone()))
+    }
+
+    fn current(&self, pane_id: &str, expected_session: Option<&str>) -> Result<(usize, ActTarget), ActFailure> {
+        let (source, session) = self.listed(pane_id)?;
         let value = session.session.as_ref().map(|session| session.value.as_str());
         if expected_session.is_some_and(|expected| value != Some(expected)) {
             return Err(ActFailure::Changed);
         }
         let target = ActTarget {
-            session: session.key.clone(),
-            conversation: session.conversation.clone(),
+            session: session.key,
+            conversation: session.conversation,
         };
         Ok((source, target))
     }
@@ -458,6 +463,10 @@ impl ConnectionSessions {
 impl ConnectionSessions {
     pub(crate) fn is_from_source(&self, pane_id: &str) -> bool {
         self.sessions.owner(pane_id).is_some()
+    }
+
+    pub(crate) fn listed(&self, pane_id: &str) -> Result<SourceSession, ActFailure> {
+        self.sessions.listed(pane_id).map(|(_, session)| session)
     }
 
     pub(crate) fn may_see(&self, pane_id: &str) -> bool {

@@ -292,7 +292,7 @@ impl Terminal {
         let pane_key = text(row, "paneKey")?;
         let kind = agent
             .as_deref()
-            .and_then(agent_kind)
+            .and_then(AgentKind::from_source)
             .filter(|_| features.terminal_screen && session_id.is_some());
         let session = SourceSession {
             key: short_key(TERMINAL_KEY, &pane_key),
@@ -349,13 +349,6 @@ fn sends_to(session_id: &str, features: OrcaFeatures) -> bool {
 /// 只說哪些對話正在命名、叫什麼名字,沒有狀態。Orca 訂閱時先送這種,再送真正的快照。
 pub(super) fn is_naming_only(event: &Value) -> bool {
     event["namingActiveSessionIds"].is_array()
-}
-
-fn agent_kind(name: &str) -> Option<AgentKind> {
-    match name {
-        "antigravity" => Some(AgentKind::Antigravity),
-        name => AgentKind::from_herdr(name),
-    }
 }
 
 impl Transcript {
