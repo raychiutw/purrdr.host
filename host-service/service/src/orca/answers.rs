@@ -45,6 +45,9 @@ pub(super) async fn answer_by_message(calls: &OrcaCalls, session_id: &str, reque
     let asked = requests::answered_by_message(&item).filter(|asked| asked.revision == revision);
     let asked = asked.ok_or(ActFailure::Changed)?;
     let text = quoted(&asked.content, answer).ok_or_else(|| refused(DOES_NOT_FIT))?;
+    if actions::is_followed_by_message(calls, session_id, &item).await.ok_or(ActFailure::Unavailable)? {
+        return Err(ActFailure::AnsweredElsewhere(None));
+    }
     actions::steer(calls, session_id, &text, key).await
 }
 

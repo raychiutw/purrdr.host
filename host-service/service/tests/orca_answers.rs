@@ -421,10 +421,8 @@ async fn an_answer_codex_has_not_taken_yet_is_only_accepted() {
     assert_eq!(reply["outcome"], "accepted", "{reply}");
 }
 
-#[tokio::test]
-async fn an_answer_to_a_question_that_moved_on_is_not_sent() {
-    let ask = json!([{"title": "名稱?"}]);
-    let answer = |request: String, revision: &str| Action::Answer {
+fn answer(request: String, revision: &str) -> Action {
+    Action::Answer {
         request,
         revision: revision.to_owned(),
         answer: Answer::Questions(vec![QuestionReply {
@@ -432,7 +430,28 @@ async fn an_answer_to_a_question_that_moved_on_is_not_sent() {
             options: Vec::new(),
             text: Some("種子".to_owned()),
         }]),
-    };
+    }
+}
+
+#[tokio::test]
+async fn a_question_already_answered_with_a_message_is_not_answered_again() {
+    let elsewhere = Err(ActFailure::AnsweredElsewhere(None));
+    for (state, result) in [("accepted", elsewhere.clone()), ("pending", elsewhere), ("rejected", Ok(Outcome::Confirmed))] {
+        let orca = orca_with_a_chat().await;
+        let listening = Listening::to(&orca).await;
+        orca.send_from_orca(SESSION, "accepted");
+        let id = orca.ask_without_stopping(SESSION, json!([{"title": "名稱?"}]));
+        listening.requests_until(|requests| requests.iter().any(|request| request.key == id)).await;
+        orca.send_from_orca(SESSION, state);
+
+        assert_eq!(listening.act(answer(id, "1"), "late").await, result, "{state}");
+        assert_eq!(orca.actions().len(), usize::from(result.is_ok()), "{state}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_to_a_question_that_moved_on_is_not_sent() {
+    let ask = json!([{"title": "名稱?"}]);
     let orca = orca_with_a_chat().await;
     let listening = Listening::to(&orca).await;
     let id = orca.ask_without_stopping(SESSION, ask);

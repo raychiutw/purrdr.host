@@ -93,6 +93,7 @@ struct Journal {
     ignores_stops: bool,
     holds_steers: bool,
     waiting_cards: u64,
+    submissions: Vec<Value>,
 }
 
 impl Journal {
@@ -121,6 +122,7 @@ impl Journal {
             "latestTurn": self.latest_turn.as_ref().map(|(id, state)| json!({ "itemId": format!("orca:{id}"), "observedAt": 1_767_225_600_000_u64,
                 "turn": { "turnId": id, "state": state } })),
             "working": self.is_working(),
+            "submissions": self.submissions,
         })
     }
 
@@ -537,7 +539,7 @@ impl Chats {
         let (value, replayed_value) = if method == "agentSession.send" {
             let steers = !fields.contains_key("delivery");
             let value = journal.receive(&id, &fingerprint, steers);
-            if steers && !journal.holds_steers {
+            if steers {
                 let summary = self.summaries.get_mut(&session).unwrap().as_object_mut().unwrap();
                 summary.remove("awaitsAnswer");
                 summary.remove("awaitsQuestion");
@@ -582,8 +584,11 @@ impl Chats {
 
 impl Journal {
     fn receive(&mut self, id: &str, fingerprint: &str, steers: bool) -> Value {
-        if self.is_working() && !steers {
+        if self.is_working() {
             self.waiting_cards += 1;
+            if steers {
+                self.hand_over(id, if self.holds_steers { "pending" } else { "accepted" });
+            }
             return json!({ "clientMessageId": id, "queued": { "messageId": id, "position": self.waiting_cards, "state": "waiting" } });
         }
         if !self.is_working() {
@@ -592,6 +597,14 @@ impl Journal {
         json!({ "clientMessageId": id, "submission": { "clientMessageId": id, "fence": 1, "payloadFingerprint": fingerprint,
             "dispatchState": "pending", "providerItemId": null, "reason": null, "submittedAt": 1_767_225_600_000_u64, "resolvedAt": null,
             "submittedSequence": 1, "handoverRecorded": true, "origin": "client", "source": { "kind": "user" } } })
+    }
+
+    /// 排隊的訊息交給 Agent 時,Orca 換一個識別,原本的留在 `queuedMessageId`。
+    fn hand_over(&mut self, id: &str, state: &str) {
+        self.submissions.push(
+            json!({ "clientMessageId": format!("handed-over-{id}"), "queuedMessageId": id, "fence": 1, "dispatchState": state,
+            "reason": null, "submittedSequence": self.sequence + 1, "origin": "host", "source": { "kind": "user" } }),
+        );
     }
 }
 
@@ -1148,7 +1161,12 @@ impl FakeOrca {
         self.change_chats(|chats| chats.journals.values_mut().for_each(|journal| journal.ignores_stops = true));
     }
 
-    /// 插進這一輪的訊息先留著,Agent 還沒收到。
+    /// 在 Orca 上送了一則訊息;狀態事件還沒到。
+    pub fn send_from_orca(&self, session: &str, state: &str) {
+        self.change_chats(|chats| chats.journals.get_mut(session).unwrap().hand_over("from-orca", state));
+    }
+
+    /// 插進這一輪的訊息 Agent 還沒收到,而 Orca 已經不等那個提問(例如在桌面略過)。
     pub fn hold_steers(&self) {
         self.change_chats(|chats| chats.journals.values_mut().for_each(|journal| journal.holds_steers = true));
     }

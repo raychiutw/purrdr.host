@@ -31,7 +31,11 @@
   - 等待中的請求只從 `agentSession.currentRequests` 讀:內容完整,不受手機範圍的 256／512 bytes 摘錄影響,子 Agent 的也在裡面。訂閱與歷史裡的項目可能是縮短的,不拿來給人核准。
   - 看不完整的不放進 `requests`(Claude 的 `detail` 超過 4000 字會被 Orca 截斷、Orca 自己的截斷註記、沒有 `detail`、不認得的 `subject`、預填的答案)。沒有任何可回答的請求時收回 `answer` 能力;app 看到 `blocked` 而沒有 `answer` 就請使用者到 Orca。
   - 回答前重讀一次並核對 itemId 與 revision,不看 fence。成功後再用 `agentSession.item` 讀回:別人已選同一個選項、或 Orca 沒能把答案交給 Agent(`<itemId>#delivery` 那一列),Orca 都回 `ok:true`。
-  - Codex 不停下來等答案的提問(`request_user_input_async`)不在 `currentRequests`:它是 assistant 訊息裡的 `tool-call` 區塊,等著回答的項目看狀態摘要的 `awaitsQuestion.itemId`(只有最新的一個)。用 `agentSession.item` 讀完整內容,答案寫成一則訊息(每題 `> 題目`、空行、答案,與 Orca 自己的相同),**不帶 `delivery`**,插進正在進行的一輪:排進佇列的要等這一輪結束,Codex 收不到。摘要不再等這個提問才算 Codex 收到。
+  - Codex 不停下來等答案的提問(`request_user_input_async`)不在 `currentRequests`:它是 assistant 訊息裡的 `tool-call` 區塊,等著回答的項目看狀態摘要的 `awaitsQuestion.itemId`(只有最新的一個)。用 `agentSession.item` 讀完整內容,答案寫成一則訊息(每題 `> 題目`、空行、答案,與 Orca 自己的相同),**不帶 `delivery`**,插進正在進行的一輪:排進佇列的要等這一輪結束,Codex 收不到。
+    - 送出前看歷史頁的 `submissions`:提問之後已有使用者的訊息(送達中也算)就是已回答,不再送。摘要的狀態事件會晚到,不能只看它。
+    - 對應的 submission(`clientMessageId` 或 `queuedMessageId` 是回覆裡的識別)為 `accepted` 才算 Codex 收到。摘要不再等這個提問不是證明:使用者可能在 Orca 略過,或 Codex 又問了新的一題。
+    - 權限模式或 Plan 模式與這一輪不同時,Orca 會改排到下一輪,結果是 `Accepted`。
+    - 這種提問沒有 `resolution`,在 Orca 上回答、略過或 Codex 自己結束都分不出來:請求消失一律是 `Gone`。
   - Codex 的核准沒有 `toolName`,只有固定標題(`Run a command?`、`Apply file changes?`)對應成 `Bash`、`apply_patch`,其他標題原樣顯示。
   - 這個 Orca 不收我們的回答時(`invalid_argument` 或沒有這個方法),這條連線不再宣告 `answer`。
   - 指紋用的方法名是 `agentSession.respondTo:approval` 與 `agentSession.respondTo:question`,不是 RPC 名。

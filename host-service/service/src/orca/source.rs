@@ -42,8 +42,6 @@ const REQUESTS_INTERVAL: Duration = Duration::from_secs(3);
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 const TURN_TIMEOUT: Duration = Duration::from_secs(8);
 const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
-const TAKEN_CHECKS: usize = 15;
-const TAKEN_CHECK_INTERVAL: Duration = Duration::from_millis(200);
 const BUSY: &str = "another action is still running in this terminal";
 
 #[derive(Clone)]
@@ -319,24 +317,12 @@ impl OrcaSource {
         matches!(&self.state().current, Some(Current::Listed { awaiting_answer, .. }) if awaiting_answer.contains_key(conversation))
     }
 
-    /// `None` 是現在不知道(Orca 斷線)。
-    fn awaits_answer_to(&self, conversation: &str, question: &str) -> Option<bool> {
-        match &self.state().current {
-            Some(Current::Listed { awaiting_answer, .. }) => {
-                Some(awaiting_answer.get(conversation).is_some_and(|awaited| awaited.as_deref() == Some(question)))
-            }
-            _ => None,
-        }
-    }
-
-    async fn is_taken(&self, conversation: &str, question: &str) -> bool {
-        for _ in 0..TAKEN_CHECKS {
-            if self.awaits_answer_to(conversation, question) == Some(false) {
-                return true;
-            }
-            tokio::time::sleep(TAKEN_CHECK_INTERVAL).await;
-        }
-        false
+    fn awaits_answer_to(&self, conversation: &str, question: &str) -> bool {
+        let state = self.state();
+        let Some(Current::Listed { awaiting_answer, .. }) = &state.current else {
+            return false;
+        };
+        awaiting_answer.get(conversation).is_some_and(|awaited| awaited.as_deref() == Some(question))
     }
 
     async fn act_now(self, target: ActTarget, action: Action, key: String) -> ActResult {
@@ -365,11 +351,8 @@ impl OrcaSource {
             Action::Send { .. } if self.awaits_answer(&id) => Err(ActFailure::Refused(AWAITS_ANSWER.to_owned())),
             Action::Send { text } => actions::send(&calls, &id, &text, &key).await,
             Action::Stop => actions::stop(&calls, &id, &key).await,
-            Action::Answer { request, revision, answer } if self.awaits_answer_to(&id, &request) == Some(true) => {
-                match answers::answer_by_message(&calls, &id, &request, &revision, &answer, &key).await? {
-                    Outcome::Accepted if self.is_taken(&id, &request).await => Ok(Outcome::Confirmed),
-                    outcome => Ok(outcome),
-                }
+            Action::Answer { request, revision, answer } if self.awaits_answer_to(&id, &request) => {
+                answers::answer_by_message(&calls, &id, &request, &revision, &answer, &key).await
             }
             Action::Answer { request, revision, answer } => {
                 let result = answers::answer(&calls, &id, &request, &revision, &answer, &key).await;
