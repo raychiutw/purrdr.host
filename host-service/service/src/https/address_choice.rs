@@ -103,14 +103,14 @@ fn mdns_name(raw: &str) -> Option<String> {
 /// macOS 的 Bonjour 名稱。
 #[cfg(target_os = "macos")]
 fn raw_computer_name() -> Option<String> {
-    output_of(std::process::Command::new("/usr/sbin/scutil").args(["--get", "LocalHostName"]))
+    output_of("/usr/sbin/scutil", &["--get", "LocalHostName"])
 }
 
 /// Windows 10 起以完整的主機名稱回應 mDNS;環境變數 `COMPUTERNAME` 最多只有 15 個字元。
 #[cfg(windows)]
 fn raw_computer_name() -> Option<String> {
-    let system = std::path::PathBuf::from(std::env::var_os("SystemRoot")?).join("System32");
-    output_of(&mut std::process::Command::new(system.join("hostname.exe")))
+    let root = std::env::var("SystemRoot").ok()?;
+    output_of(&format!(r"{root}\System32\hostname.exe"), &[])
 }
 
 /// Linux 要有 Avahi 在執行,區網上的裝置才解析得到 `.local` 名稱。
@@ -122,10 +122,14 @@ fn raw_computer_name() -> Option<String> {
     std::fs::read_to_string("/proc/sys/kernel/hostname").ok()
 }
 
+/// 固定的程式與參數,經安裝指令共用的 [`HostSystem`] 執行。
 #[cfg(any(target_os = "macos", windows))]
-fn output_of(command: &mut std::process::Command) -> Option<String> {
-    let output = command.stdin(std::process::Stdio::null()).output().ok()?;
-    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+fn output_of(program: &str, arguments: &[&str]) -> Option<String> {
+    use crate::install::system::{HostSystem, ProcessHostSystem};
+
+    let arguments: Vec<String> = arguments.iter().map(|&argument| argument.to_owned()).collect();
+    let output = ProcessHostSystem.run(program, &arguments).ok()?;
+    output.success.then_some(output.stdout)
 }
 
 /// 列出名稱與 IP(都帶 `listen_port`)讓使用者選或自己輸入;沒有可列的就直接請使用者輸入。
