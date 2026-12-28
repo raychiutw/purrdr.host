@@ -16,6 +16,7 @@ use super::answers;
 use super::calls::{CallFailure, OrcaCalls, Reply, Subscription};
 use super::chats::{AwaitingAnswer, Chats, is_naming_only, is_terminal};
 use super::conversation::Conversation;
+use super::groups;
 use super::link::{ConnectFailure, OrcaFeatures};
 use super::prompts::{PromptWatchers, TerminalPrompt, Turns};
 use super::requests;
@@ -346,8 +347,10 @@ impl OrcaSource {
             self.list_again.notify_one();
             return result;
         }
+        let posts_to_group = session.capabilities.contains(&AgentCapability::PostToGroup);
         let id = session.conversation.ok_or(ActFailure::Changed)?;
         match action {
+            Action::Send { text } if posts_to_group => groups::post(&calls, &id, &text, &key, |member| self.awaits_answer(member)).await,
             Action::Send { .. } if self.awaits_answer(&id) => Err(ActFailure::Refused(AWAITS_ANSWER.to_owned())),
             Action::Send { text } => actions::send(&calls, &id, &text, &key).await,
             Action::Stop => actions::stop(&calls, &id, &key).await,
@@ -444,7 +447,7 @@ fn capable(chats: &Chats, target: &ActTarget, action: &Action) -> Result<SourceS
     let session = session
         .filter(|session| session.conversation == target.conversation)
         .ok_or(ActFailure::Changed)?;
-    if session.capabilities.contains(&action.capability()) {
+    if session.offers(action.capabilities()) {
         Ok(session)
     } else {
         Err(ActFailure::Unsupported)
@@ -487,7 +490,19 @@ async fn list_with_transcripts(calls: &OrcaCalls, chats: &mut Chats, transcripts
 
 pub(super) async fn list(calls: &OrcaCalls, chats: &mut Chats) -> Result<(), CallFailure> {
     let list = calls.call("agent.list", serde_json::json!({})).await?;
-    if chats.set_rows(&list) { Ok(()) } else { Err(CallFailure::NoAnswer) }
+    if !chats.set_rows(&list) {
+        return Err(CallFailure::NoAnswer);
+    }
+    if !chats.has_group_members() {
+        return Ok(());
+    }
+    // 問不到群組只影響群組發言;其他對話照常。
+    match groups::rooms(calls).await {
+        Ok(rooms) => chats.set_rooms(rooms),
+        Err(CallFailure::Refused(_) | CallFailure::NoAnswer) => {}
+        Err(failure @ (CallFailure::NotSent | CallFailure::Disconnected)) => return Err(failure),
+    }
+    Ok(())
 }
 
 fn unavailable(failure: ConnectFailure) -> Unavailable {

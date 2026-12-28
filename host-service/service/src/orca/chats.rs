@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use super::groups::Room;
 use super::link::OrcaFeatures;
 use super::prompts::TerminalPrompt;
 use crate::agent_kind::AgentKind;
@@ -51,6 +52,7 @@ pub(super) struct Transcript {
 pub(super) struct Chats {
     features: OrcaFeatures,
     rows: Vec<Row>,
+    rooms: Vec<Room>,
     terminals: Vec<Terminal>,
     summaries: HashMap<String, Value>,
     requests: HashMap<String, Vec<SourceRequest>>,
@@ -62,6 +64,7 @@ impl Chats {
         Chats {
             features,
             rows: Vec::new(),
+            rooms: Vec::new(),
             terminals: Vec::new(),
             summaries: HashMap::new(),
             requests: HashMap::new(),
@@ -129,6 +132,14 @@ impl Chats {
         true
     }
 
+    pub fn has_group_members(&self) -> bool {
+        self.features.groups && self.rows.iter().any(|row| row.session_id.starts_with(BOT_GROUP_PREFIX))
+    }
+
+    pub fn set_rooms(&mut self, rooms: Vec<Room>) {
+        self.rooms = rooms;
+    }
+
     pub fn forget_statuses(&mut self) {
         self.summaries.clear();
     }
@@ -173,7 +184,8 @@ impl Chats {
             .iter()
             .map(|row| {
                 let requests = self.requests.get(&row.session_id);
-                row.session(self.summaries.get(&row.session_id), requests, self.features)
+                let room = self.rooms.iter().find(|room| room.has(&row.session_id));
+                row.session(self.summaries.get(&row.session_id), requests, room, self.features)
             })
             .chain(self.terminals.iter().map(|terminal| terminal.shown(self.prompts.get(&terminal.pane_key))))
             .collect()
@@ -238,10 +250,12 @@ impl Row {
         })
     }
 
-    fn capabilities(&self, requests: Option<&Vec<SourceRequest>>, features: OrcaFeatures) -> Vec<AgentCapability> {
+    fn capabilities(&self, requests: Option<&Vec<SourceRequest>>, room: Option<&Room>, features: OrcaFeatures) -> Vec<AgentCapability> {
         let mut capabilities = vec![AgentCapability::Read];
         if sends_to(&self.session_id, features) {
             capabilities.push(AgentCapability::Send);
+        } else if room.is_some_and(|room| room.takes_posts) {
+            capabilities.push(AgentCapability::PostToGroup);
         }
         if features.stops {
             capabilities.push(AgentCapability::Stop);
@@ -252,7 +266,7 @@ impl Row {
         capabilities
     }
 
-    fn session(&self, summary: Option<&Value>, requests: Option<&Vec<SourceRequest>>, features: OrcaFeatures) -> SourceSession {
+    fn session(&self, summary: Option<&Value>, requests: Option<&Vec<SourceRequest>>, room: Option<&Room>, features: OrcaFeatures) -> SourceSession {
         let launched_in = summary.and_then(|summary| summary["launchDirectory"].as_str()).map(str::to_owned);
         SourceSession {
             key: self.key.clone(),
@@ -260,9 +274,10 @@ impl Row {
             agent: self.agent.clone(),
             status: status(summary),
             title: self.title.clone(),
+            group_name: room.map(|room| room.name.clone()),
             cwd: self.cwd.as_ref().and(launched_in).or_else(|| self.cwd.clone()),
             session: agent_session(self.agent.as_ref(), Some(&self.session_id)),
-            capabilities: self.capabilities(requests, features),
+            capabilities: self.capabilities(requests, room, features),
             requests: requests.cloned().unwrap_or_default(),
         }
     }
@@ -291,6 +306,7 @@ impl Terminal {
                 _ => AgentStatus::Unknown,
             },
             title: text(row, "title"),
+            group_name: None,
             cwd: cwd(row),
             capabilities: features.terminal_screen.then_some(AgentCapability::Terminal).into_iter().collect(),
             requests: Vec::new(),

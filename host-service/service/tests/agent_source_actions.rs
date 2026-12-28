@@ -875,6 +875,24 @@ async fn a_queued_prompt_is_sent_when_an_agent_of_another_source_finishes() {
 }
 
 #[tokio::test]
+async fn a_queued_prompt_is_posted_to_the_group_when_the_member_finishes() {
+    let member = |status| SourceSession {
+        status,
+        capabilities: vec![AgentCapability::Read, AgentCapability::PostToGroup],
+        ..chat()
+    };
+    let fixture = Fixture::start(member(AgentStatus::Working)).await;
+    let mut client = fixture.app().await;
+    let queued = queue(&mut client, "跑測試").await;
+
+    fixture.change(member(AgentStatus::Idle)).await;
+
+    let sent = queue_change(&mut client, |change| change.get("sent_item_id").is_some()).await;
+    assert_eq!(sent["sent_item_id"], queued.as_str());
+    assert_eq!(fixture.orca.done(), [send("跑測試")]);
+}
+
+#[tokio::test]
 async fn a_queued_prompt_is_sent_when_the_agent_finishes_right_after_waiting() {
     let fixture = Fixture::start(asking(approval("a-1", "1", claude_options()))).await;
     let mut client = fixture.app().await;

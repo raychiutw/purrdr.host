@@ -31,12 +31,16 @@ pub(crate) async fn app(orca: &FakeOrca) -> (TestHostService, TestClient) {
 }
 
 pub(crate) async fn agent_until(client: &mut TestClient, condition: impl Fn(&Value) -> bool) -> Value {
+    pane_until(client, CHAT, condition).await
+}
+
+pub(crate) async fn pane_until(client: &mut TestClient, pane: &str, condition: impl Fn(&Value) -> bool) -> Value {
     let mut agent = Value::Null;
     let deadline = tokio::time::Instant::now() + HANG_LIMIT;
     while tokio::time::Instant::now() < deadline {
         let list = client.request(json!({"type": "agents.list", "request_id": "list"})).await;
         let mut agents = list["agents"].as_array().into_iter().flatten();
-        agent = agents.find(|agent| agent["pane_id"] == CHAT).cloned().unwrap_or_default();
+        agent = agents.find(|agent| agent["pane_id"] == pane).cloned().unwrap_or_default();
         if condition(&agent) {
             return agent;
         }
@@ -184,9 +188,13 @@ impl Listening {
     }
 
     pub(crate) async fn act(&self, action: Action, key: &str) -> ActResult {
+        self.act_on(SESSION, action, key).await
+    }
+
+    pub(crate) async fn act_on(&self, conversation: &str, action: Action, key: &str) -> ActResult {
         let target = ActTarget {
             session: "chat-a".to_owned(),
-            conversation: Some(SESSION.to_owned()),
+            conversation: Some(conversation.to_owned()),
         };
         self.source.act(target, action, key).await
     }
