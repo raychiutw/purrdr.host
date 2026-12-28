@@ -43,7 +43,7 @@ fn a_damaged_link_from_standard_input_ends_with_one_sentence() {
     let output = run(&[], &format!("{LINK}\n"));
     assert_eq!(output.status.code(), Some(1));
     let text = all_output(&output);
-    assert!(text.contains("not a complete Purrdr relay pairing link"), "{text}");
+    assert!(text.contains("not a complete Purrdr pairing link"), "{text}");
     assert_eq!(text.lines().count(), 1, "{text}");
     assert_no_link(&text);
 }
