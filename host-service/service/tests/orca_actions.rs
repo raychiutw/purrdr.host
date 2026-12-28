@@ -135,6 +135,7 @@ async fn stopping_a_chat_at_rest_says_nothing_runs_and_asks_orca_for_nothing() {
 
 pub(crate) struct Listening {
     source: Arc<OrcaSource>,
+    first_listed: Vec<SourceSession>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
     _state: tempfile::TempDir,
 }
@@ -151,12 +152,13 @@ impl Listening {
         PairingStore::new(state.path()).save(&Pairing::from_link(&orca.link()).unwrap()).unwrap();
         let (control, supervising) = supervisor::spawn(state.path(), OrcaOptions::default(), ServiceLog::under(state.path()));
         let (source, following) = OrcaSource::start(&control);
-        let listening = Listening {
+        let mut listening = Listening {
             source,
+            first_listed: Vec::new(),
             tasks: vec![supervising, following],
             _state: state,
         };
-        listening.sessions().await;
+        listening.first_listed = listening.sessions().await;
         listening
     }
 
@@ -412,7 +414,7 @@ async fn only_what_this_orca_can_do_is_offered() {
 async fn chats_are_first_listed_with_their_statuses() {
     let orca = orca_with_a_chat().await;
 
-    assert_eq!(Listening::to(&orca).await.sessions().await[0].status, AgentStatus::Idle);
+    assert_eq!(Listening::to(&orca).await.first_listed[0].status, AgentStatus::Idle);
 }
 
 #[tokio::test]

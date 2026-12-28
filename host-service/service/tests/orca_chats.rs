@@ -256,6 +256,31 @@ async fn naming_a_chat_changes_no_status() {
 }
 
 #[tokio::test]
+async fn only_orcas_own_stop_note_reads_as_an_interruption() {
+    let orca = orca_with_a_chat().await;
+    for (id, text) in [
+        ("orca:stop%3A1", "Cancellation requested."),
+        ("orca:stop%3A2", "The agent did not stop."),
+        ("orca:status-3", "Cancellation requested."),
+    ] {
+        orca.write_item("session-a", json!({"itemId": id, "revision": 1, "body": {"kind": "status", "text": text}}));
+    }
+    let service = paired(&orca).await;
+    let mut client = app(&service).await;
+
+    let page = open(&mut client, 10, None).await;
+
+    assert_eq!(
+        outline(&messages(&page)),
+        [
+            "system interruption: stopped",
+            "system note: The agent did not stop.",
+            "system note: Cancellation requested."
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_question_codex_does_not_wait_for_reads_like_a_question() {
     let orca = orca_with_a_chat().await;
     orca.ask_without_stopping("session-a", json!([{"title": "選哪個顏色?", "options": ["紅色", "藍色"]}, {"title": "名稱?"}]));
