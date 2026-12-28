@@ -621,3 +621,79 @@ async fn a_source_that_never_answers_does_not_hold_up_herdr_conversations() {
     assert_eq!(opened["request_id"], "herdr", "{opened}");
     assert_eq!(texts(&opened["page"]), ["herdr 的對話"]);
 }
+
+async fn skills(client: &mut TestClient, pane_id: &str) -> Value {
+    let request = json!({"type": "slash.list", "request_id": "slash", "pane_id": pane_id, "per_agent": true});
+    client.request(request).await
+}
+
+/// 其他來源的對話列它自己的 Agent 看得到的 skill:種類與工作資料夾取自那個來源,不是 herdr。
+#[tokio::test]
+async fn a_source_conversation_lists_the_skills_of_its_own_agent_and_folder() {
+    let root = tempfile::tempdir_in(support::test_files_directory()).unwrap();
+    let base = std::path::PathBuf::from(std::fs::canonicalize(root.path()).unwrap().to_string_lossy().trim_start_matches(r"\\?\"));
+    let (home, project) = (base.join("home"), base.join("garden"));
+    for (folder, name) in [
+        (home.join(".claude/skills"), "for-claude"),
+        (home.join(".codex/skills"), "for-codex"),
+        (home.join(".gemini/config/skills"), "for-antigravity"),
+        (project.join(".claude/skills"), "garden-claude"),
+        (project.join(".agents/skills"), "garden-shared"),
+    ] {
+        std::fs::create_dir_all(folder.join(name)).unwrap();
+        std::fs::write(folder.join(name).join("SKILL.md"), format!("---\nname: {name}\ndescription: x\n---\n")).unwrap();
+    }
+    let chat = |key: &str, agent: &str| SourceSession {
+        agent: Some(agent.to_owned()),
+        cwd: Some(project.to_string_lossy().into_owned()),
+        ..support::memory_source::session(key)
+    };
+    let orca = MemorySource::new(
+        "orca",
+        "Orca",
+        vec![chat("a", "claude"), chat("b", "codex"), chat("c", "antigravity"), chat("d", "opencode")],
+    );
+    let herdr = herdr().await;
+    let environment = TranscriptEnvironment {
+        home: Some(home),
+        ..TranscriptEnvironment::default()
+    };
+    let service = service_with(herdr.socket.clone(), &[&orca], environment).await;
+    let mut client = TestClient::connect(&service).await;
+    let welcome = client.request(hello(true)).await;
+
+    for (pane_id, agent, expected) in [
+        ("orca:a", "claude_code", vec!["garden-claude", "for-claude"]),
+        ("orca:b", "codex", vec!["garden-shared", "for-codex"]),
+        ("orca:c", "antigravity", vec!["garden-shared", "for-antigravity"]),
+    ] {
+        let reply = skills(&mut client, pane_id).await;
+        assert_eq!(reply["type"], "slash.list.result", "{pane_id}:{reply}");
+        let listed: Vec<&str> = reply["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["name"].as_str().unwrap())
+            .collect();
+        assert_eq!((reply["agent"].as_str(), listed), (Some(agent), expected), "{pane_id}");
+    }
+
+    assert!(welcome["features"].as_array().unwrap().contains(&json!("slash_list_sources")), "{welcome}");
+
+    assert_eq!(skills(&mut client, "orca:gone").await["code"], "pane_changed");
+    assert_eq!(skills(&mut client, "orca:d").await["code"], "agent_action_unsupported");
+    orca.unavailable(Unavailable::NotRunning);
+    let refused = async {
+        loop {
+            let reply = skills(&mut client, "orca:a").await;
+            if reply["type"] == "error" {
+                return reply;
+            }
+        }
+    };
+    let refused = tokio::time::timeout(HANG_LIMIT, refused).await.expect("來源離線後仍回清單");
+    assert_eq!(refused["code"], "agent_source_unavailable");
+    let mut older = TestClient::connect(&service).await;
+    older.request(hello(false)).await;
+    assert_eq!(skills(&mut older, "orca:a").await["code"], "agent_action_unsupported");
+}

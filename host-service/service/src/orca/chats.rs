@@ -30,6 +30,7 @@ struct Row {
     agent: Option<String>,
     title: Option<String>,
     cwd: Option<String>,
+    runs_here: bool,
 }
 
 #[derive(Debug)]
@@ -247,6 +248,7 @@ impl Row {
             agent: text(row, "agent"),
             title: text(row, "title"),
             cwd: cwd(row),
+            runs_here: runs_here(row),
         })
     }
 
@@ -276,7 +278,10 @@ impl Row {
             title: self.title.clone(),
             group_name: room.map(|room| room.name.clone()),
             cwd: self.cwd.as_ref().and(launched_in).or_else(|| self.cwd.clone()),
+            runs_here: self.runs_here,
             session: agent_session(self.agent.as_ref(), Some(&self.session_id)),
+            // Orca 不給原生聊天裡 Agent 自己的識別碼。
+            agent_session_id: None,
             capabilities: self.capabilities(requests, room, features),
             requests: requests.cloned().unwrap_or_default(),
         }
@@ -292,7 +297,7 @@ impl Terminal {
         let pane_key = text(row, "paneKey")?;
         let kind = agent
             .as_deref()
-            .and_then(agent_kind)
+            .and_then(AgentKind::from_source)
             .filter(|_| features.terminal_screen && session_id.is_some());
         let session = SourceSession {
             key: short_key(TERMINAL_KEY, &pane_key),
@@ -308,6 +313,8 @@ impl Terminal {
             title: text(row, "title"),
             group_name: None,
             cwd: cwd(row),
+            runs_here: runs_here(row),
+            agent_session_id: None,
             capabilities: features.terminal_screen.then_some(AgentCapability::Terminal).into_iter().collect(),
             requests: Vec::new(),
         };
@@ -322,7 +329,8 @@ impl Terminal {
 
     fn shown(&self, prompt: Option<&TerminalPrompt>) -> SourceSession {
         let mut session = self.session.clone();
-        if self.transcript.is_some() {
+        if let Some(transcript) = &self.transcript {
+            session.agent_session_id = Some(transcript.session_id.clone());
             session.capabilities.insert(0, AgentCapability::Read);
         }
         let Some(kind) = self.kind else { return session };
@@ -349,13 +357,6 @@ fn sends_to(session_id: &str, features: OrcaFeatures) -> bool {
 /// 只說哪些對話正在命名、叫什麼名字,沒有狀態。Orca 訂閱時先送這種,再送真正的快照。
 pub(super) fn is_naming_only(event: &Value) -> bool {
     event["namingActiveSessionIds"].is_array()
-}
-
-fn agent_kind(name: &str) -> Option<AgentKind> {
-    match name {
-        "antigravity" => Some(AgentKind::Antigravity),
-        name => AgentKind::from_herdr(name),
-    }
 }
 
 impl Transcript {
@@ -398,8 +399,11 @@ fn agent_session(agent: Option<&String>, id: Option<&String>) -> Option<AgentSes
 }
 
 fn cwd(row: &Value) -> Option<String> {
-    let is_here = row["hostId"].is_null() || row["hostId"] == LOCAL_HOST;
-    row["worktreeId"].as_str().filter(|_| is_here).and_then(worktree_path)
+    row["worktreeId"].as_str().filter(|_| runs_here(row)).and_then(worktree_path)
+}
+
+fn runs_here(row: &Value) -> bool {
+    row["hostId"].is_null() || row["hostId"] == LOCAL_HOST
 }
 
 fn worktree_path(id: &str) -> Option<String> {

@@ -267,7 +267,7 @@ impl<'a> PaneScope<'a> {
             M::AgentControls(request) => herdr_only(&request.pane_id),
             M::AgentControlsSwitch(request) => herdr_only(&request.pane_id),
             M::AgentStart(request) => herdr_only(&request.pane_id),
-            M::SlashList(request) => request.pane_id.as_deref().map_or(PaneScope::None, herdr_only),
+            M::SlashList(request) => request.pane_id.as_deref().map_or(PaneScope::None, PaneScope::AnySource),
             M::EventsSubscribe(request) => PaneScope::HerdrOnly(
                 request
                     .subscriptions

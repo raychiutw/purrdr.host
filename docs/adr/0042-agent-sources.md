@@ -46,7 +46,8 @@
   - Agent 從清單消失、終端機結束、來源斷線都會結束串流,並分得出是哪一種。
 - **主機不代答**:動作只從 app 的 `agent.prompt`、`agent.stop`、`permission.answer`、`question.answer` 進來;唯一會在之後才送的是使用者自己排進佇列的訊息,只當成訊息送出。唯讀裝置照 schema 的 `x-write` 擋下,稽核記對話識別碼,不記內容。
 - **佇列共用**:做完再送、對象換了就暫停,herdr 與其他來源用同一份邏輯(`agent_observer::send_first`),剛變成暫停時都推播 `queue_paused`。其他來源的 `blocked` 直接變成 `done` 也算做完:輪詢的來源可能看不到中間的 `working`;變成 `idle` 則不算。無法證明送達時暫停成 `unconfirmed`,不自動重送。
-- **只適用 herdr 的訊息**:訊息指名的 Pane 屬於哪一類在 `MessageTraits` 宣告;`pane.terminal.*`、`pane.send_text`、`pane.send_keys` 其他來源也適用;其他來源的識別碼送到 herdr 專用訊息(例如 `pane.read`)回 `agent_action_unsupported`,不會交給 herdr。
+- **只適用 herdr 的訊息**:訊息指名的 Pane 屬於哪一類在 `MessageTraits` 宣告;`pane.terminal.*`、`pane.send_text`、`pane.send_keys`、`slash.list` 其他來源也適用;其他來源的識別碼送到 herdr 專用訊息(例如 `pane.read`)回 `agent_action_unsupported`,不會交給 herdr。
+- **skill 清單**(#511):`slash.list` 指名其他來源的對話時,Agent 種類、工作資料夾與 Claude 的 session 取自那個來源的清單,掃描規則與 herdr 的 Pane 共用。讀 Claude 的對話紀錄要用 Agent 自己的識別碼;Orca 只給終端機對話的,原生聊天就只有使用者層與專案層。來源不能用、對話已不在、不認得的 Agent 種類、Agent 在別台電腦上跑時回動作錯誤,不回別的清單。
 - **herdr 不宣告 `Answer`**:herdr 的核准與提問來自 hook、畫面與 Codex daemon,仍由 `AgentAnswers` 處理(#445)。herdr 的 `act` 只有送訊息與停止,目前只由契約測試使用;與 WebSocket 共用送出、確認與停止的程式。
 - **來源不能用時**:對話留在清單上,狀態 `unknown`、沒有任何能力、不給對話參照。沒有設定的來源完全不出現在清單上,只在 `ade.status` 列出狀態與版本(#509)。
 - **對話參照是安全邊界**:app 拿到的是主機隨機產生的值,只在發給它的那條連線有效,不含來源自己的識別碼。對話換掉、不在清單上、不再能讀,參照就失效。猜測、過期與別條連線的參照都回 `transcript_not_allowed`。

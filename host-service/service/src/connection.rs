@@ -115,6 +115,8 @@ const FEATURE_FOLDER_UPLOAD: &str = "folder_upload";
 const FEATURE_PANE_PRESENCE: &str = "pane_presence";
 const FEATURE_SLASH_LIST_CONTEXT: &str = "slash_list_context";
 const FEATURE_SLASH_LIST_AGENTS: &str = "slash_list_agents";
+/// slash.list 的 pane_id 也接受其他對話來源的對話。
+const FEATURE_SLASH_LIST_SOURCES: &str = "slash_list_sources";
 const FEATURE_AUTHORIZED_KEY_RESTORE: &str = "authorized_key_restore";
 const FEATURE_DEVICE_REVOKE_SELF: &str = "device_revoke_self";
 const FEATURE_UPDATE_CHANNEL: &str = "update_channel";
@@ -2482,7 +2484,7 @@ impl SharedHandlers {
     }
 
     /// Claude 的 slash 清單:讀 `CLAUDE_CONFIG_DIR`(沒設就是家目錄 `files.home` 底下的 `.claude`),規則在 `slash_list`。
-    /// 帶 `pane_id` 時,專案資料夾與對話紀錄取自 herdr snapshot 的那個 agent(app 不能指定路徑)。
+    /// 帶 `pane_id` 時,專案資料夾與對話紀錄取自那個對話(herdr snapshot 或其他來源的清單;app 不能指定路徑)。
     async fn slash_list(&self, request: crate::protocol::SlashList) -> ServerMessage {
         let home = self.files.home.clone();
         let claude_config_dir = self.transcript_environment.claude_config_dir.clone();
@@ -2493,7 +2495,10 @@ impl SharedHandlers {
         let per_agent = request.per_agent == Some(true);
         let context = match &request.pane_id {
             Some(pane_id) => {
-                let mut context = self.slash_context(pane_id).await;
+                let mut context = match self.slash_context(pane_id).await {
+                    Ok(context) => context,
+                    Err(failure) => return act_error(Some(request.request_id), failure),
+                };
                 if !per_agent {
                     context.agent = crate::slash_list::Agent::Claude;
                 }
@@ -2522,34 +2527,44 @@ impl SharedHandlers {
         })
     }
 
-    /// 這個 pane 的 agent 的專案資料夾與(Claude 才有的)對話紀錄;pane 不在 snapshot 或讀不到 snapshot 時什麼都沒有。
-    async fn slash_context(&self, pane_id: &str) -> crate::slash_list::Context {
+    /// 這個對話的 Agent、專案資料夾與(Claude 才有的)對話紀錄;herdr 的 pane 不在 snapshot 或讀不到 snapshot 時什麼都沒有。
+    async fn slash_context(&self, pane_id: &str) -> Result<crate::slash_list::Context, ActFailure> {
+        if self.agent_sessions.is_from_source(pane_id) {
+            let listed = self.agent_sessions.listed(pane_id)?;
+            let kind = listed.agent.as_deref().and_then(AgentKind::from_source);
+            if !listed.runs_here || !matches!(kind, Some(AgentKind::Claude | AgentKind::Codex | AgentKind::Antigravity)) {
+                return Err(ActFailure::Unsupported);
+            }
+            return Ok(self.slash_context_of(kind, listed.cwd, listed.agent_session_id));
+        }
         let Ok(snapshot) = self.agent_state.snapshot().await else {
-            return crate::slash_list::Context::default();
+            return Ok(crate::slash_list::Context::default());
         };
         let Some(agent) = snapshot.agents.iter().find(|agent| agent.pane_id.as_deref().unwrap_or_default() == pane_id) else {
-            return crate::slash_list::Context::default();
+            return Ok(crate::slash_list::Context::default());
         };
-        let cwd = agent.cwd.clone().filter(|cwd| std::path::Path::new(cwd).is_absolute());
-        let kind = match agent.agent.as_deref().and_then(AgentKind::from_herdr) {
-            Some(AgentKind::Codex) => crate::slash_list::Agent::Codex,
-            Some(AgentKind::Antigravity) => crate::slash_list::Agent::Antigravity,
-            _ => crate::slash_list::Agent::Claude,
-        };
-        let transcript = match (&agent.agent, agent.complete_session()) {
-            (Some(name), Some(session)) if session.kind == "id" && AgentKind::from_herdr(name) == Some(AgentKind::Claude) => {
-                let info = AgentSessionInfo {
-                    agent: name.clone(),
-                    cwd: cwd.clone().unwrap_or_default(),
-                    kind: session.kind,
-                    value: session.value,
-                };
-                crate::transcript::locate(&self.transcript_environment, &info).ok()
-            }
-            _ => None,
-        };
+        let kind = agent.agent.as_deref().and_then(AgentKind::from_herdr);
+        let session = agent.complete_session().filter(|session| session.kind == "id");
+        Ok(self.slash_context_of(kind, agent.cwd.clone(), session.map(|session| session.value)))
+    }
+
+    fn slash_context_of(&self, kind: Option<AgentKind>, cwd: Option<String>, session_id: Option<String>) -> crate::slash_list::Context {
+        let cwd = cwd.filter(|cwd| std::path::Path::new(cwd).is_absolute());
+        let transcript = session_id.filter(|_| kind == Some(AgentKind::Claude)).and_then(|value| {
+            let info = AgentSessionInfo {
+                agent: "claude".to_owned(),
+                cwd: cwd.clone().unwrap_or_default(),
+                kind: "id".to_owned(),
+                value,
+            };
+            crate::transcript::locate(&self.transcript_environment, &info).ok()
+        });
         crate::slash_list::Context {
-            agent: kind,
+            agent: match kind {
+                Some(AgentKind::Codex) => crate::slash_list::Agent::Codex,
+                Some(AgentKind::Antigravity) => crate::slash_list::Agent::Antigravity,
+                _ => crate::slash_list::Agent::Claude,
+            },
             project: cwd.map(PathBuf::from),
             transcript,
         }
@@ -3026,6 +3041,7 @@ impl SharedHandlers {
             FEATURE_PANE_PRESENCE.to_owned(),
             FEATURE_SLASH_LIST_CONTEXT.to_owned(),
             FEATURE_SLASH_LIST_AGENTS.to_owned(),
+            FEATURE_SLASH_LIST_SOURCES.to_owned(),
             FEATURE_AUTHORIZED_KEY_RESTORE.to_owned(),
             FEATURE_DEVICE_REVOKE_SELF.to_owned(),
             FEATURE_UPDATE_CHANNEL.to_owned(),

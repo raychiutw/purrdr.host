@@ -171,6 +171,14 @@ impl AgentKind {
         }
     }
 
+    /// 其他對話來源回報的名稱;herdr 叫 `agy` 的,別人用全名。
+    pub fn from_source(agent: &str) -> Option<AgentKind> {
+        match agent {
+            "antigravity" => Some(AgentKind::Antigravity),
+            name => AgentKind::from_herdr(name),
+        }
+    }
+
     /// 回答畫面上的選單(沒有 hook 時,raychiutw/purrdr.host#346)要送的按鍵規則,同 app 的 `AnswerDialect`;
     /// 沒有驗證過的種類是 `None`(不送可能選錯的按鍵,只能到終端機回答)。
     pub fn screen_answers(self) -> Option<ScreenAnswers> {

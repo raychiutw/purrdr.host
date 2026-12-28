@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -19,7 +20,11 @@ async fn orca_with_a_named_terminal() -> FakeOrca {
 }
 
 async fn app(orca: &FakeOrca) -> (TestHostService, TestClient) {
-    let service = start_service_paired_with_orca(unique_socket(), orca, None, None).await;
+    app_at(orca, None).await
+}
+
+async fn app_at(orca: &FakeOrca, home: Option<PathBuf>) -> (TestHostService, TestClient) {
+    let service = start_service_paired_with_orca(unique_socket(), orca, home, None).await;
     let mut client = TestClient::connect(&service).await;
     let hello = json!({"type": "hello", "request_id": "hello", "protocol_version": 1, "app_version": "0.63.0",
         "accepts_agent_sources": true, "accepts_herdr_state": true});
@@ -427,4 +432,44 @@ async fn clearing_between_two_lookups_is_still_a_new_conversation() {
     orca.clear_terminal_after_the_next_list(PANE_KEY, "root-new");
 
     assert_eq!(client.receive().await["ended"], "replaced");
+}
+
+async fn skills(client: &mut TestClient) -> Value {
+    let request = json!({"type": "slash.list", "request_id": "slash", "pane_id": PANE, "per_agent": true});
+    client.request(request).await
+}
+
+fn home_with_a_claude_transcript() -> tempfile::TempDir {
+    let home = tempfile::tempdir_in(crate::support::test_files_directory()).unwrap();
+    let folder = home.path().join(".claude/projects/-Users-demo-Projects-seed-list");
+    std::fs::create_dir_all(&folder).unwrap();
+    let listing = json!({"type": "attachment", "attachment": {"type": "skill_listing", "names": ["seed-check"], "isInitial": true,
+        "content": "- seed-check: Check the seeds"}});
+    std::fs::write(folder.join(format!("provider-{ROOT}.jsonl")), format!("{listing}\n")).unwrap();
+    home
+}
+
+/// 只在這段對話載入的 skill 寫在對話紀錄裡;檔名是 Agent 自己的識別碼,不是 Orca 的。
+#[tokio::test]
+async fn a_terminal_conversation_lists_the_skills_loaded_in_that_conversation() {
+    let home = home_with_a_claude_transcript();
+    let orca = orca_with_a_named_terminal().await;
+    orca.change_row(ROOT, json!({"agent": "claude"}));
+    orca.name_conversation(PANE_KEY);
+    let (_service, mut client) = app_at(&orca, Some(home.path().to_owned())).await;
+    agent_until(&mut client, |agent| can(agent, "read")).await;
+
+    let reply = skills(&mut client).await;
+
+    assert_eq!(reply["commands"][0]["name"], "seed-check", "{reply}");
+}
+
+/// Agent 在別台電腦上跑:這台主機的 skill 不是它的。
+#[tokio::test]
+async fn a_conversation_on_another_computer_has_no_skill_list() {
+    let orca = orca_with_a_named_terminal().await;
+    orca.change_row(ROOT, json!({"hostId": "studio-mac"}));
+    let (_service, mut client) = app(&orca).await;
+
+    assert_eq!(skills(&mut client).await["code"], "agent_action_unsupported");
 }
