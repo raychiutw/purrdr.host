@@ -129,6 +129,22 @@ fn a_computer_tries_the_given_address_first() {
 }
 
 #[test]
+fn a_computer_shows_the_fingerprint_to_compare_only_for_the_tls_of_the_host_itself() {
+    let state = host(&[OWN, PROXY], false);
+    pair_first_device(state.path());
+    let fingerprint = https::tls_fingerprint(state.path()).unwrap().unwrap();
+    let line = format!("  TLS fingerprint: {fingerprint}");
+
+    let own = run("pair --computer", state.path()).unwrap();
+    let proxy = run(&format!("pair --computer --address {PROXY}"), state.path()).unwrap();
+    let phone = run("pair --phone", state.path()).unwrap();
+
+    assert!(own.lines().any(|printed| printed == line), "{own}");
+    assert!(!proxy.contains("TLS fingerprint"), "{proxy}");
+    assert!(!phone.contains("TLS fingerprint"), "{phone}");
+}
+
+#[test]
 fn a_phone_chooses_one_way_to_connect_and_the_qr_code_carries_only_that() {
     let state = host(&[PROXY, OWN], true);
 
@@ -243,4 +259,43 @@ fn phone_and_computer_exclude_each_other_and_belong_to_pair_only() {
     for command in ["devices --phone", "file-roots list --computer"] {
         assert!(run(command, state.path()).unwrap_err().starts_with("usage:"), "{command}");
     }
+}
+
+/// `CI` 只影響安裝;在真的終端機裡配對照樣先問。
+#[cfg(unix)]
+#[test]
+fn a_terminal_is_still_a_terminal_when_ci_is_set() {
+    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+    use std::io::Read;
+
+    let state = host(&[OWN], false);
+    let terminal = native_pty_system().openpty(PtySize::default()).unwrap();
+    let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_purrdr-host-service"));
+    command.args(["pair", "--state-dir", &state.path().to_string_lossy()]);
+    command.env_clear();
+    command.env("HOME", state.path());
+    command.env("CI", "true");
+    let mut child = terminal.slave.spawn_command(command).unwrap();
+    drop(terminal.slave);
+    let mut reader = terminal.master.try_clone_reader().unwrap();
+    let (sender, output) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buffer = [0; 4096];
+        while let Ok(length @ 1..) = reader.read(&mut buffer) {
+            if sender.send(buffer[..length].to_vec()).is_err() {
+                return;
+            }
+        }
+    });
+
+    let mut seen = String::new();
+    while !seen.contains("Choose [") {
+        match output.recv_timeout(crate::support::HANG_LIMIT) {
+            Ok(bytes) => seen.push_str(&String::from_utf8_lossy(&bytes)),
+            Err(_) => break,
+        }
+    }
+    let _ = child.kill();
+    child.wait().unwrap();
+    assert!(seen.contains(FIRST_QUESTION), "{seen}");
 }

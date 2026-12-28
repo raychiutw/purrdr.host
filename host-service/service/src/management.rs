@@ -350,6 +350,7 @@ fn pair(
         _ => None,
     };
     let (url_scheme, app_name) = pairing_app(state_directory);
+    let first_fingerprint = crate::https::pinned_fingerprint(state_directory, &address)?;
     let mut link_addresses = Vec::new();
     for address in &addresses {
         let tls_fingerprint = crate::https::pinned_fingerprint(state_directory, address)?;
@@ -367,6 +368,9 @@ fn pair(
         );
         if !address.is_empty() {
             let _ = writeln!(output, "If you cannot copy it, type these instead:\n  Address:      {address}");
+        }
+        if let Some(fingerprint) = first_fingerprint {
+            let _ = writeln!(output, "  TLS fingerprint: {fingerprint}");
         }
         output.push_str(&code_line);
     } else {
