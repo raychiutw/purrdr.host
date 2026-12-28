@@ -2532,7 +2532,10 @@ impl SharedHandlers {
         if self.agent_sessions.is_from_source(pane_id) {
             let listed = self.agent_sessions.listed(pane_id)?;
             let kind = listed.agent.as_deref().and_then(AgentKind::from_source);
-            return Ok(self.slash_context_of(kind, listed.agent, listed.cwd, listed.session));
+            if !listed.runs_here || !matches!(kind, Some(AgentKind::Claude | AgentKind::Codex | AgentKind::Antigravity)) {
+                return Err(ActFailure::Unsupported);
+            }
+            return Ok(self.slash_context_of(kind, listed.cwd, listed.agent_session_id));
         }
         let Ok(snapshot) = self.agent_state.snapshot().await else {
             return Ok(crate::slash_list::Context::default());
@@ -2541,29 +2544,21 @@ impl SharedHandlers {
             return Ok(crate::slash_list::Context::default());
         };
         let kind = agent.agent.as_deref().and_then(AgentKind::from_herdr);
-        Ok(self.slash_context_of(kind, agent.agent.clone(), agent.cwd.clone(), agent.complete_session()))
+        let session = agent.complete_session().filter(|session| session.kind == "id");
+        Ok(self.slash_context_of(kind, agent.cwd.clone(), session.map(|session| session.value)))
     }
 
-    fn slash_context_of(
-        &self,
-        kind: Option<AgentKind>,
-        name: Option<String>,
-        cwd: Option<String>,
-        session: Option<crate::protocol::AgentSession>,
-    ) -> crate::slash_list::Context {
+    fn slash_context_of(&self, kind: Option<AgentKind>, cwd: Option<String>, session_id: Option<String>) -> crate::slash_list::Context {
         let cwd = cwd.filter(|cwd| std::path::Path::new(cwd).is_absolute());
-        let transcript = match (name, session) {
-            (Some(agent), Some(session)) if session.kind == "id" && kind == Some(AgentKind::Claude) => {
-                let info = AgentSessionInfo {
-                    agent,
-                    cwd: cwd.clone().unwrap_or_default(),
-                    kind: session.kind,
-                    value: session.value,
-                };
-                crate::transcript::locate(&self.transcript_environment, &info).ok()
-            }
-            _ => None,
-        };
+        let transcript = session_id.filter(|_| kind == Some(AgentKind::Claude)).and_then(|value| {
+            let info = AgentSessionInfo {
+                agent: "claude".to_owned(),
+                cwd: cwd.clone().unwrap_or_default(),
+                kind: "id".to_owned(),
+                value,
+            };
+            crate::transcript::locate(&self.transcript_environment, &info).ok()
+        });
         crate::slash_list::Context {
             agent: match kind {
                 Some(AgentKind::Codex) => crate::slash_list::Agent::Codex,

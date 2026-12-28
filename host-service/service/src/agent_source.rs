@@ -142,7 +142,11 @@ pub struct SourceSession {
     pub title: Option<String>,
     pub group_name: Option<String>,
     pub cwd: Option<String>,
+    /// Agent 在這台主機上跑;在別台電腦上跑的,這台主機的檔案不是它看得到的。
+    pub runs_here: bool,
     pub session: Option<AgentSession>,
+    /// Agent 自己的 session id(對話紀錄的檔名),不是來源給的;不知道就是 `None`。
+    pub agent_session_id: Option<String>,
     pub capabilities: Vec<AgentCapability>,
     pub requests: Vec<SourceRequest>,
 }

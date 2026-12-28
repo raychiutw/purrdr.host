@@ -659,7 +659,9 @@ mod tests {
                 title: None,
                 group_name: None,
                 cwd: None,
+                runs_here: true,
                 session: None,
+                agent_session_id: None,
                 capabilities: vec![AgentCapability::Send],
                 requests: Vec::new(),
             };

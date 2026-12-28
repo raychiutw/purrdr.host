@@ -147,7 +147,9 @@ pub fn session(key: &str) -> SourceSession {
         title: Some(format!("對話 {key}")),
         group_name: None,
         cwd: Some("/Users/demo/Projects/seed-list".to_owned()),
+        runs_here: true,
         session: None,
+        agent_session_id: None,
         capabilities: vec![AgentCapability::Read],
         requests: Vec::new(),
     }

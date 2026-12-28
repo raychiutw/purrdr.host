@@ -648,7 +648,11 @@ async fn a_source_conversation_lists_the_skills_of_its_own_agent_and_folder() {
         cwd: Some(project.to_string_lossy().into_owned()),
         ..support::memory_source::session(key)
     };
-    let orca = MemorySource::new("orca", "Orca", vec![chat("a", "claude"), chat("b", "codex"), chat("c", "antigravity")]);
+    let orca = MemorySource::new(
+        "orca",
+        "Orca",
+        vec![chat("a", "claude"), chat("b", "codex"), chat("c", "antigravity"), chat("d", "opencode")],
+    );
     let herdr = herdr().await;
     let environment = TranscriptEnvironment {
         home: Some(home),
@@ -677,6 +681,18 @@ async fn a_source_conversation_lists_the_skills_of_its_own_agent_and_folder() {
     assert!(welcome["features"].as_array().unwrap().contains(&json!("slash_list_sources")), "{welcome}");
 
     assert_eq!(skills(&mut client, "orca:gone").await["code"], "pane_changed");
+    assert_eq!(skills(&mut client, "orca:d").await["code"], "agent_action_unsupported");
+    orca.unavailable(Unavailable::NotRunning);
+    let refused = async {
+        loop {
+            let reply = skills(&mut client, "orca:a").await;
+            if reply["type"] == "error" {
+                return reply;
+            }
+        }
+    };
+    let refused = tokio::time::timeout(HANG_LIMIT, refused).await.expect("來源離線後仍回清單");
+    assert_eq!(refused["code"], "agent_source_unavailable");
     let mut older = TestClient::connect(&service).await;
     older.request(hello(false)).await;
     assert_eq!(skills(&mut older, "orca:a").await["code"], "agent_action_unsupported");

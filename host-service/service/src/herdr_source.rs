@@ -161,6 +161,12 @@ fn source_session(agent: Agent) -> SourceSession {
         title: agent.title,
         group_name: None,
         cwd: agent.cwd,
+        runs_here: true,
+        agent_session_id: agent
+            .session
+            .as_ref()
+            .filter(|session| session.kind == "id")
+            .map(|session| session.value.clone()),
         session: agent.session,
         requests: Vec::new(),
     }
