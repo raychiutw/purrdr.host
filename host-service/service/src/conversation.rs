@@ -1051,6 +1051,7 @@ pub(crate) fn preview(path: &Path, agent: AgentKind, key: String, known_version:
             text: None,
             date: None,
             is_from_user: None,
+            may_contain_secret: None,
             progress: None,
         });
     }
@@ -1065,6 +1066,7 @@ pub(crate) fn preview(path: &Path, agent: AgentKind, key: String, known_version:
         text: last.as_ref().map(|last| last.text.clone()),
         date: last.as_ref().and_then(|last| last.date.clone()),
         is_from_user: last.as_ref().map(|last| last.is_from_user),
+        may_contain_secret: last.as_ref().map(|last| crate::push_preview::may_contain_secret(&last.text)),
         progress: facts.progress(),
     })
 }
@@ -1080,6 +1082,7 @@ pub(crate) fn preview_of_page(page: &ConversationPage, key: String, known_versio
         text: last.as_ref().map(|last| last.text.clone()),
         date: last.as_ref().and_then(|last| last.date.clone()),
         is_from_user: last.as_ref().map(|last| last.is_from_user),
+        may_contain_secret: last.as_ref().map(|last| crate::push_preview::may_contain_secret(&last.text)),
         progress: page.progress.clone(),
     };
     let content = serde_json::to_vec(&(&preview.text, &preview.date, preview.is_from_user, &preview.progress)).expect("預覽可序列化");
@@ -1090,6 +1093,7 @@ pub(crate) fn preview_of_page(page: &ConversationPage, key: String, known_versio
             text: None,
             date: None,
             is_from_user: None,
+            may_contain_secret: None,
             progress: None,
             ..preview
         };

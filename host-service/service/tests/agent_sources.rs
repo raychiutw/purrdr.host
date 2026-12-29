@@ -454,7 +454,8 @@ async fn previews_of_another_source_come_from_its_latest_messages() {
     let version = first["previews"][0]["version"].clone();
     assert_eq!(
         first["previews"],
-        json!([{"key": "a", "change": "whole", "version": version, "text": "第三句", "date": "2026-12-23T01:00:03.000Z", "is_from_user": false}])
+        json!([{"key": "a", "change": "whole", "version": version, "text": "第三句", "date": "2026-12-23T01:00:03.000Z", "is_from_user": false,
+                "may_contain_secret": false}])
     );
 
     let entries = json!([{"key": "a", "conversation": conversation, "known_version": version}]);

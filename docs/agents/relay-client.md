@@ -9,7 +9,7 @@
 - `host-service/relay-client`(`purrdr-relay-client`):中繼 client(GLOSSARY)。不依賴 `service`,也不進主機服務的發行檔;`test-support` feature 只給測試換掉連線。
 - `host-service/relay-cli`(`purrdr-relay-cli`):中繼 client 的命令列小工具,薄外殼。
 
-中繼 client 的整合測試對行程內真的主機服務加假中繼:配對與連線在 `service/tests/relay_client.rs`,聊天、對話、送訊息與停止在 `relay_client_operations.rs`,核准與提問在 `relay_client_requests.rs`,終端機在 `relay_client_terminal.rs`(自己一個執行檔),加入這台電腦在 `relay_client_this_computer.rs`,以 HTTPS 配對在 `relay_client_https.rs`,以 SSH 加入在 `relay_client_ssh.rs`(只在 Unix 跑),共用 `service/tests/support/relay_host.rs`。操作的測試以 `each_way!` 經每種連線方式各跑一次;新的連線方式加進 `Way`。`service/tests/support/relay_app.rs` 是獨立的參考實作,不得改成呼叫 client。規則:
+中繼 client 的整合測試對行程內真的主機服務加假中繼:配對與連線在 `service/tests/relay_client.rs`,聊天、對話、送訊息與停止在 `relay_client_operations.rs`,開新聊天在 `relay_client_new_chat.rs`,改名與關閉 Tab 在 `relay_client_tabs.rs`,新增 worktree 在 `relay_client_worktrees.rs`,核准與提問在 `relay_client_requests.rs`,舊的 session 在 `relay_client_sessions.rs`,瀏覽資料夾在 `relay_client_folders.rs`,模型選項在 `relay_client_launch_options.rs`,版面在 `relay_client_layouts.rs`,終端機在 `relay_client_terminal.rs`(自己一個執行檔),加入這台電腦在 `relay_client_this_computer.rs`,以 HTTPS 配對在 `relay_client_https.rs`,以 SSH 加入在 `relay_client_ssh.rs`(只在 Unix 跑),共用 `service/tests/support/relay_host.rs`。操作的測試以 `each_way!` 經每種連線方式各跑一次;新的連線方式加進 `Way`。`service/tests/support/relay_app.rs` 是獨立的參考實作,不得改成呼叫 client。規則:
 
 - 斷線由 client 自己處理(`relay-client/src/resume.rs`,規則同 ADR-0029):接得回就補送;接不回就開新的 session,重送讀取、不重送已送出的寫入。斷線後重連遇 409 可能是自己的舊連線還占著名額,有限次重試後才說裝置已滿;第一次連線遇 409 立刻說明。
 - 怎麼建立通道只有一個接點:`connector.rs` 的 `Connector`。經中繼是一條密文的線(`connect`),直接連是一條協定訊息的線(`open`);連上之後的打招呼、沉默逾時、重連與操作都在 `resume.rs` 的 `Link` 以上,不分連線方式。新的直接連線方式只加一個 `Place`、它的憑證內容與建立通道的方法。
@@ -27,15 +27,33 @@
 - 主機在等核准的連線上不會自己 ping,所以由 client 每 15 秒 ping,45 秒沒收到主機任何東西就結束配對。
 - hello 帶 `accepts_herdr_state`(沒有 herdr 的主機也連得上、撤銷得掉),`app_version` 固定是 `0.56.0`,意思是看得懂那一版起的錯誤碼,不是 client 自己的版本;不帶的話主機會把較新的錯誤碼換成舊的,分不出結果不明與請求已經結束。
 - 公開介面只有型別化的操作,不露出協定訊息、訂閱編號或游標;`Connection` 上一個操作一個模組。主機沒有的功能回 `HostTooOld`,唯讀裝置的寫入回 `ReadOnly`,兩者都不送出。
+- 主機有沒有一項功能只看 `Capability`(`capability.rs`):有功能名稱的用 `Sign::Feature`,沒有功能名稱的舊訊息用 `Sign::Since`(第一個含有那則訊息的正式版;beta 比同版號的正式版舊,看不懂的版本當成沒有)。
+- 新的操作用 `host.rs` 的 `Host::read` 與 `Host::change` 送(列表共用 `chats::list`):先看唯讀與 `Capability`,主機的錯誤轉成 `Error`。要連同主機的說明用 `try_change`;主機自己就要花一段時間的讀取用 `read_within`。要分辨這裡沒有對應的錯誤碼時才直接用 `Host::request`(`git_project`),仍先 `require`。`rejected` 是功能有、主機仍回 `invalid_message` 時的原因,呼叫端要能從它知道改哪裡。
+- 新操作的失敗原因在 `Error::reason` 對應,由 `read`、`change` 與第一則訊息使用;較早的操作(列表、送訊息給聊天、停止、回答、終端機)用較粗的 `of_host`,使用端已經照它顯示,不改。會改變主機的請求先看 `leaves_doubt`:herdr 逾時、斷線或回應看不懂都是 `OutcomeUnknown`。使用者能採取不同行動的原因各有一種;herdr 給了這裡不認得的錯誤碼是 `HerdrRefused`,沒有回答是 `HerdrFailed`。主機在失敗之後才查 herdr 還在不在,協定的欄位分不出「沒送到 herdr」與「herdr 收到後才停」(只有給人看的 `message` 不同,不解讀),所以 `change` 遇到 `herdr_unavailable` 一律是 `OutcomeUnknown`;原因由重新讀取取得,herdr 還停著時 `Connection::workspaces` 回 `HerdrStopped`(主機沒裝 herdr 時可能回成功的空列表並附 `herdr_state`,`chats::list` 也當成讀不到),已經重新啟動就看列表的現況。herdr 本來就沒開時啟動 Agent 也算結果不明,那個 `NewTab` 之後用 `discard` 會留著(`Kept`)。送訊息、停止與回答維持原本的原因。
+- 開新聊天在 `new_chat.rs`,列表在 `workspaces.rs`。建立 Workspace 與 Tab 沒有識別碼,結果不明就回 `OutcomeUnknown`,由呼叫端重新讀取 `Connection::workspaces`;主機沒給編號也算不明,不猜。
+- `NewTab` 只能由建立得到,`Connection::discard` 只收它。關之前重新讀取列表,還是剛建立時的樣子才關;Agent 啟動了或結果不明、多了 Pane 或 Agent、shell 正在執行指令、關掉會連同原本就有的 Workspace 一起關的都留著。關掉或已經不在的不再送,結果不明後再關要比對終端機識別碼,編號可能已經給了別的 Tab。送出關閉之後,除非主機明確說沒關、之前也沒有不明的關閉,那個 Tab 不能再啟動 Agent。建立的回應沒有終端機識別碼,所以第一次關之前編號就換了主人的看不出來。
+- 替 Tab 改名與關閉在 `tabs.rs`,都沒有識別碼,結果不明時由呼叫端重新讀取 `Connection::workspaces`。Tab 不在是 `TabGone`。改名(0.13.1)比關閉(0.15.0)早有,各有自己的 `Capability`。有幾個 Pane、Agent 是否在工作、是不是 Workspace 的最後一個 Tab,都從同一份列表看;關掉最後一個 Tab 會連 Workspace 一起關。
+- 新增 worktree 在 `worktrees.rs`,和建立 Workspace 一樣得到 `NewTab`。分支已經存在時,主機會切到那個分支,不算失敗。git 拒絕的原因是 `WorktreeRefused` 加 `WorktreeError::detail`:原文隨主機的語言而不同,只給使用者看,不解讀。
+- `Connection::git_project` 用 `git.status` 判斷,主機只收目前有 Agent 的工作資料夾。每個 Pane 的資料夾都問得到而且答案相同才回是或不是,否則是 `Unknown`。
+- 舊的 session 在 `sessions.rs`:`recent_sessions` 是整台主機(`Capability::AllSessions`),`sessions_in` 是指定資料夾(`Capability::FolderSessions`),Claude 與 Codex 各問一次再合併。主機不說清單有沒有截短,到了上限 50 筆就當成可能還有。整台主機的清單會排除正在執行的,主機讀不到 herdr 或 Orca 等其他來源、或有 Agent 說不出自己的 session 時不保證;指定資料夾一律不排除,由 `may_include_running` 說明;`PastSession::is_open_in` 比對 Workspace 列表裡每個 Pane 的 Agent,不能用聊天列表,它一個 Tab 只有一個。摘要是對話內容,`Debug` 不印。
+- 接續以 `AgentLaunch::resume` 在 `NewTab` 啟動,建立與啟動的規則和開新聊天相同。Tab 要開在 session 原本的資料夾:主機只確認對話紀錄還在,不比對資料夾。
+- 瀏覽資料夾在 `folders.rs`,起點是打招呼時主機說的家目錄。上一層與子資料夾的路徑照主機的系統組(Windows 與其他不同),使用端不自己拼。
+- 模型與推理強度的選項在 `launch_options.rs`,只列主機給的。`AgentLaunch::with_options` 換了內容就換識別碼;主機沒有這項功能時不送,不會悄悄用預設值啟動。
+- 終端機以 Pane 開啟(`open_pane_terminal`),不必有 Agent;只有終端機的 Tab 就是建立之後不啟動 Agent。以聊天開啟的 `open_terminal` 是同一條路。
+- 版面在 `layouts.rs`:每個 Pane 的位置、分割方向與比例照 herdr 給的,起點換成 Tab 的左上角;有一處看不懂就整個不給。`Connection::watch_workspaces` 訂 herdr 的 Workspace、Tab、Pane 與 `layout.updated` 事件,收到就重讀整份列表。herdr 不認得其中一個事件會拒絕整個訂閱,那時只在重試時重讀。
+- 一個 Tab 有好幾個 Agent 時,聊天列表只有第一個;`Workspace::chat` 把任一 Pane 的 Agent 變成可以讀對話、送訊息與停止的 `Chat`。
+- 一次 `AgentLaunch` 有自己的識別碼。Pane 的 shell 還沒準備好(`agent_pane_busy`)時換識別碼再試幾次;識別碼依次數固定,再送同一次會照同樣的順序拿到同樣的結果,不會啟動兩次。
+- 只有 `Launched::Ready` 給的 `ReadyAgent` 能建立第一則訊息(`OutgoingMessage::first`);還沒就緒的從聊天列表送。`Chat::id` 的 `pane()` 與 `NewTab::pane` 相同就是那一筆聊天。
 - 憑證要留到下次啟動時,用 `Credentials::to_secret_string` 存進系統安全儲存區,以 `from_secret_string` 讀回;格式帶版本,改欄位要遞增並仍讀得懂舊版,否則使用者得重新配對。中繼以外的連線方式多一個 `kind`;沒有 `kind` 的就是中繼。
-- 持續更新的內容(聊天列表、對話、核准與提問)走 `host.rs` 的 `Follow`:第一次與每次重新同步都給全部,之後給增減;讀不到時說一次原因並繼續試。接得回時主機留著訂閱,不必重新同步。
+- 持續更新的內容(聊天列表、Workspace 與版面、對話、核准與提問)走 `host.rs` 的 `Follow`:第一次與每次重新同步都給全部,之後給增減;讀不到時說一次原因並繼續試。接得回時主機留著訂閱,不必重新同步。
 - 連線現在怎麼樣走 `Connection::status`(`status.rs`):連著、重連中與原因、結束與原因。第一次連不上由使用 client 的程式自己重試;連上之後斷線由 client 重連。
 - 聊天的最後一句(`previews.rs`)跟列表分開讀:先給列表,再把要讀的合併成一個請求;只讀新出現、狀態變了或換了對話的,工作中的每 30 秒再讀一次,剛停下來的補讀一次。帶上次的版本,路徑每條連線重新定位;讀不到不影響列表。最後一句是對話內容,`Debug` 不印。
+- 最後一句像不像機密只由主機判斷(`push_preview::may_contain_secret`,和推播同一個函式,案例在 `protocol/push-preview-cases.json`),以 `LastMessage::may_contain_secret` 原樣交給使用端。這裡不另外判斷:`text` 已經清掉格式控制字元,看不出偽裝。空的是主機太舊,使用端自己檢查;重新連上後會整句重讀,主機更新過就拿得到。
 - 要記住一筆聊天(釘選、選取)用 `Chat::tab`:一筆聊天就是一個 Tab,Agent 重開、換對話或換 Pane 都不變。`ChatId` 是 Agent 現在的 Pane,只用來對它做事。Tab 關掉後 herdr 可能把編號給別的 Tab。
 - Agent 的顯示名稱(`agent_names.rs`)與 app 的 `AgentNames` 一致;認不得的顯示主機給的名稱。
 - `Credentials::address` 是 HTTPS 憑證加入時實際連上的位址,可以顯示;其他連線方式沒有。
 - `Credentials::is_same_host` 只比同一種連線方式的憑證(HTTPS 都有指紋時比公鑰、否則比位址;中繼比主機指紋;主機重裝後指紋會變,是另一台)。不同連線方式是不是同一台,連上後比 `Connection::host_id`;它只用來認出同一台,不能用來信任主機。
-- 只有送訊息會重送寫入:每則 `OutgoingMessage` 帶自己的識別碼,重送的內容完全相同。停止、回答與其他寫入送出後結果不明就是 `OutcomeUnknown`,由使用者決定。
+- 只有送訊息與啟動 Agent 會重送寫入:每則 `OutgoingMessage` 與每次 `AgentLaunch` 帶自己的識別碼,重送的內容完全相同。停止、回答與其他寫入送出後結果不明就是 `OutcomeUnknown`,由使用者決定。
 - 終端機的輸入、改變大小與捲動不等回應,只送給還開著的那個串流;主機不記得這條連線時丟掉,不送到重新開啟的終端機。關閉前先送完已經收下的輸入。
 - 核准的選項與預覽、工具與模型的名稱、終端機結束的原因都用主機給的欄位,不解讀 Agent 的文字;主機沒給就是沒有。
 - 小工具不論怎麼結束都從主機移除自己(`device.revoke_self`,有期限;連線已經放棄時另開一條):送出撤銷之後被中繼或主機拒絕就是已移除,只有確認不了時才請使用者手動移除。Unix 的 SIGTERM 與 SIGHUP、Windows 的關閉視窗與關機也會移除,但 Windows 只給幾秒,時間不夠就會留在主機的清單上。

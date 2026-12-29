@@ -1,4 +1,4 @@
-//! 一筆聊天的終端機。畫面由主機推送,輸入不等回應、不重送;連線不連續時結束,由使用者決定要不要重新開啟。
+//! 一個 Pane 的終端機,有沒有 Agent 都可以。畫面由主機推送,輸入不等回應、不重送;連線不連續時結束,由使用者決定要不要重新開啟。
 
 use std::time::Duration;
 
@@ -13,9 +13,9 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 use crate::capability::Capability;
-use crate::chats::ChatId;
 use crate::error::Error;
 use crate::host::{Host, Stream};
+use crate::workspaces::PaneId;
 
 /// 一則輸入最多幾 bytes;主機的上限是 64 KiB。
 const INPUT_CHUNK: usize = 48 * 1024;
@@ -108,12 +108,12 @@ impl Drop for Terminal {
 }
 
 impl Terminal {
-    pub(crate) async fn open(host: Host, chat: &ChatId, size: TerminalSize, takeover: bool) -> Result<Self, Error> {
+    pub(crate) async fn open(host: Host, pane: &PaneId, size: TerminalSize, takeover: bool) -> Result<Self, Error> {
         let size = limited(size);
         let open = |request_id, _| {
             ClientMessage::PaneTerminalOpen(PaneTerminalOpen {
                 request_id,
-                target: chat.0.clone(),
+                target: pane.0.clone(),
                 columns: size.columns.into(),
                 rows: size.rows.into(),
                 takeover: takeover.then_some(true),
@@ -128,7 +128,7 @@ impl Terminal {
         };
         let (sender, events) = mpsc::channel(EVENTS);
         let stream = pushes.id();
-        let showing = tokio::spawn(show(host.clone(), chat.0.clone(), pushes, sender));
+        let showing = tokio::spawn(show(host.clone(), pane.0.clone(), pushes, sender));
         Ok(Terminal {
             host,
             stream,

@@ -1,7 +1,7 @@
 //! 一個對話:先給最近的內容,之後推送新的,往前翻用分頁(ADR-0024)。
 
 use purrdr_protocol::{
-    ClientMessage, ConversationClose, ConversationOlder, ConversationOpen, ConversationPage, ServerMessage, SessionReference, TranscriptLocate,
+    AgentSession, ClientMessage, ConversationClose, ConversationOlder, ConversationOpen, ConversationPage, ServerMessage, SessionReference, TranscriptLocate,
     TranscriptStreamEnd,
 };
 use tokio::sync::mpsc;
@@ -19,6 +19,15 @@ const PAGE: i64 = 200;
 pub struct ConversationId {
     pub(crate) kind: String,
     pub(crate) value: String,
+}
+
+impl ConversationId {
+    pub(crate) fn of(session: &AgentSession) -> Self {
+        ConversationId {
+            kind: session.kind.clone(),
+            value: session.value.clone(),
+        }
+    }
 }
 
 /// 對話內容的變化。訊息都由舊到新。

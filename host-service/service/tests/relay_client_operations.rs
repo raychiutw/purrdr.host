@@ -132,6 +132,7 @@ async fn watched_chats_get_the_last_message_of_each_conversation(way: Way) {
         text: "整理一下".to_owned(),
         sent_at: Some("2026-12-03T01:00:00.000Z".to_owned()),
         from_user: true,
+        may_contain_secret: Some(false),
     };
     assert_eq!(next_chats(&mut updates).await[0].last_message, Some(message));
 
@@ -140,6 +141,38 @@ async fn watched_chats_get_the_last_message_of_each_conversation(way: Way) {
     status_changes(&host.herdr, &[("w1:p1", "done")], "w1:p1");
     assert_eq!(next_chats(&mut updates).await[0].last_message.as_ref().unwrap().text, "整理一下");
     assert_eq!(next_chats(&mut updates).await[0].last_message.as_ref().unwrap().text, "再一次");
+}
+
+async fn the_host_judges_whether_a_last_message_may_hold_a_secret(way: Way) {
+    let file: Value = serde_json::from_str(include_str!("../../../protocol/push-preview-cases.json")).unwrap();
+    let cases = file["cases"].as_array().unwrap();
+    let names: Vec<String> = (1..=cases.len()).map(|number| format!("w1:p{number}")).collect();
+    let home = Home::new();
+    for (pane, case) in names.iter().zip(cases) {
+        let line = json!({"type": "assistant", "uuid": "a1", "timestamp": "2026-12-03T01:00:00.000Z",
+                          "message": {"role": "assistant", "content": [{"type": "text", "text": case["text"]}]}});
+        home.write_for(pane, &format!("{line}\n"));
+    }
+    let agents: Vec<(&str, &str)> = names.iter().map(|pane| (pane.as_str(), "done")).collect();
+    let host = RelayHost::start_with(herdr_with(&agents).await, home.configure()).await;
+    let connection = host.connect(way).await;
+    let mut updates = connection.watch_chats();
+
+    let chats = loop {
+        let chats = next_chats(&mut updates).await;
+        if chats.iter().all(|chat| chat.last_message.is_some()) {
+            break chats;
+        }
+    };
+
+    assert_eq!(chats.len(), cases.len());
+    for (chat, case) in chats.iter().zip(cases) {
+        let message = chat.last_message.as_ref().unwrap();
+        assert_eq!(message.may_contain_secret, case["may_contain_secret"].as_bool(), "{}", case["name"]);
+        assert!(!message.text.contains(|shown: char| shown.is_control() || "\u{200e}\u{202e}".contains(shown)));
+    }
+    let written = format!("{chats:?}{}", host.log());
+    assert!(!written.contains("hunter2") && !written.contains("AKIAIOSFODNN7EXAMPLE"));
 }
 
 async fn watched_chats_follow_status_changes_and_new_agents(way: Way) {
@@ -237,8 +270,13 @@ impl Home {
     }
 
     fn write(&self, lines: &str) {
-        std::fs::create_dir_all(self.transcript().parent().unwrap()).unwrap();
-        std::fs::write(self.transcript(), lines).unwrap();
+        self.write_for("w1:p1", lines);
+    }
+
+    fn write_for(&self, pane: &str, lines: &str) {
+        let folder = self.transcript().parent().unwrap().to_owned();
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(format!("session-{}.jsonl", pane.replace(':', "-"))), lines).unwrap();
     }
 
     fn append(&self, lines: &str) {
@@ -454,6 +492,16 @@ async fn a_message_that_was_not_sent_says_why(way: Way) {
     );
     let blocked = within(connection.send(&OutgoingMessage::to(&chat, "一").unwrap())).await;
     assert_eq!(blocked, Err(Error::NeedsAnswer));
+    let unsupported = json!({"code": "invalid_request", "message": "invalid request: unknown variant `agent.prompt`, expected one of"});
+    for error in [
+        unsupported,
+        json!({"code": "pane_not_found", "message": ""}),
+        json!({"code": "agent_not_ready", "message": ""}),
+    ] {
+        host.herdr.reply_once("agent.prompt", json!({"id": "", "error": error}));
+        let refused = within(connection.send(&OutgoingMessage::to(&chat, "一").unwrap())).await;
+        assert_eq!(refused, Err(Error::HerdrFailed), "既有操作的原因不變:{error}");
+    }
 
     let mut another = panes(&[("w1:p1", "idle")]);
     another["result"]["snapshot"]["agents"][0]["agent_session"]["value"] = json!("another-session");
@@ -464,7 +512,7 @@ async fn a_message_that_was_not_sent_says_why(way: Way) {
     let watcher = host.connect_read_only(way).await;
     let refused = within(watcher.send(&OutgoingMessage::to(&chat, "三").unwrap())).await;
     assert_eq!(refused, Err(Error::ReadOnly));
-    assert_eq!(host.herdr.count("agent.prompt"), 1, "後兩則沒有交給 herdr");
+    assert_eq!(host.herdr.count("agent.prompt"), 4, "後兩則沒有交給 herdr");
 }
 
 /// `w1:p1` 正在工作;`screens` 是主機依序讀到的畫面。
@@ -547,6 +595,7 @@ crate::each_way! {
     a_connection_tells_what_the_host_supports_and_whether_the_device_is_read_only
     a_chat_names_its_agent_and_keeps_its_tab_when_the_agent_is_started_again
     watched_chats_get_the_last_message_of_each_conversation
+    the_host_judges_whether_a_last_message_may_hold_a_secret
     watched_chats_follow_status_changes_and_new_agents
     watched_chats_catch_up_after_the_connection_drops
     watched_chats_start_over_when_the_host_forgot_the_session

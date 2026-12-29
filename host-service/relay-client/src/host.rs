@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use purrdr_protocol::{ClientMessage, ServerMessage};
+use purrdr_protocol::{ClientMessage, ErrorCode, ServerMessage};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
@@ -39,6 +39,7 @@ impl Effect {
     fn of(message: &ClientMessage) -> Self {
         match message {
             ClientMessage::AgentPrompt(prompt) if prompt.idempotency_key.is_some() => Effect::Repeatable,
+            ClientMessage::AgentStart(start) if start.idempotency_key.is_some() => Effect::Repeatable,
             message if message.is_write() => Effect::Once,
             _ => Effect::Read,
         }
@@ -126,6 +127,63 @@ impl Host {
 
     pub(crate) async fn request(&self, message: impl FnOnce(String) -> ClientMessage) -> Result<ServerMessage, Error> {
         self.ask(REQUEST_TIMEOUT, &Arc::default(), message).await
+    }
+
+    /// 主機有這項功能才送的讀取;主機以錯誤回應時就是那個原因。功能有而主機仍說訊息不合格時是 `rejected`。
+    pub(crate) async fn read(&self, capability: Capability, rejected: Error, message: impl FnOnce(String) -> ClientMessage) -> Result<ServerMessage, Error> {
+        self.read_within(REQUEST_TIMEOUT, capability, rejected, message).await
+    }
+
+    /// 同 [`Host::read`],給主機自己就要花一段時間的讀取。
+    pub(crate) async fn read_within(
+        &self,
+        limit: Duration,
+        capability: Capability,
+        rejected: Error,
+        message: impl FnOnce(String) -> ClientMessage,
+    ) -> Result<ServerMessage, Error> {
+        self.require(capability)?;
+        match self.ask(limit, &Arc::default(), message).await? {
+            ServerMessage::ErrorMessage(error) if error.code == ErrorCode::InvalidMessage => Err(rejected),
+            ServerMessage::ErrorMessage(error) => Err(Error::reason(&error)),
+            reply => Ok(reply),
+        }
+    }
+
+    /// 會改變主機的請求:唯讀裝置與沒有這項功能的主機都不送。herdr 不能用時結果不明,主機沒說它是沒收到還是收到後才停。功能有而主機仍說訊息不合格時是 `rejected`。
+    pub(crate) async fn change(
+        &self,
+        capability: Capability,
+        limit: Duration,
+        rejected: Error,
+        message: impl FnOnce(String) -> ClientMessage,
+    ) -> Result<ServerMessage, Error> {
+        self.try_change(capability, limit, rejected, message).await.map_err(|(reason, _)| reason)
+    }
+
+    /// 同 [`Host::change`],失敗時連同主機的說明。
+    pub(crate) async fn try_change(
+        &self,
+        capability: Capability,
+        limit: Duration,
+        rejected: Error,
+        message: impl FnOnce(String) -> ClientMessage,
+    ) -> Result<ServerMessage, (Error, Option<String>)> {
+        let unsent = |reason| (reason, None);
+        self.may_write().map_err(unsent)?;
+        self.require(capability).map_err(unsent)?;
+        match self.ask(limit, &Arc::default(), message).await.map_err(unsent)? {
+            ServerMessage::ErrorMessage(error) => {
+                let reason = match error.code {
+                    ErrorCode::InvalidMessage => rejected,
+                    ErrorCode::HerdrUnavailable => Error::OutcomeUnknown,
+                    _ if Error::leaves_doubt(&error) => Error::OutcomeUnknown,
+                    _ => Error::reason(&error),
+                };
+                Err((reason, Some(error.message)))
+            }
+            reply => Ok(reply),
+        }
     }
 
     /// 開始送給主機之後 `attempted` 就是真的。

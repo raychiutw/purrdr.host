@@ -70,6 +70,8 @@ pub enum Error {
     HerdrStopped,
     /// 主機問不到 herdr,原因不明。
     HerdrFailed,
+    /// herdr 拒絕了,原因是這裡不認得的。
+    HerdrRefused,
     /// 主機上還沒有這個對話的內容,或主機讀不了它。
     ConversationUnavailable,
     /// 這台裝置配對成唯讀。
@@ -82,26 +84,72 @@ pub enum Error {
     InvalidAnswer,
     /// 這個終端機已經結束;要重新開啟。
     TerminalClosed,
+    /// 名稱是空白、太長或含有不能用的字元;什麼都沒做。
+    InvalidName,
+    /// 不是主機上的完整路徑;什麼都沒做。
+    InvalidFolder,
+    /// 主機上沒有這個資料夾;什麼都沒做。
+    FolderNotFound,
+    /// 主機不讓裝置看這個資料夾。
+    FolderNotAllowed,
+    /// 主機讀不了這個資料夾,通常是沒有權限。
+    FolderUnreadable,
+    /// Workspace 已經不在主機上;什麼都沒做。
+    WorkspaceGone,
+    /// Tab 已經不在主機上;什麼都沒做。
+    TabGone,
+    /// 同一個 repo 的其他 worktree 還開著,herdr 不關這個 Workspace;什麼都沒做。
+    WorktreesOpen,
+    /// Pane 已經不在主機上;什麼都沒做。
+    PaneGone,
+    /// 主機上的 herdr 不會啟動這種 Agent;什麼都沒做。
+    AgentUnsupported,
+    /// Pane 裡已經有 Agent 或別的程式在執行;什麼都沒做。
+    PaneBusy,
+    /// 主機上已經有同名的 Agent;什麼都沒做。
+    AgentNameTaken,
+    /// 分支名稱是空白、太長或含有不能用的字元;什麼都沒做。
+    InvalidBranch,
+    /// 這個 Workspace 不是 Git 專案;什麼都沒做。
+    NotGitProject,
+    /// 主機上的 git 沒有建立 worktree,例如資料夾已經存在,或分支正在別的 worktree 使用。
+    WorktreeRefused,
+    /// 主機上已經沒有這個 session 的對話紀錄;什麼都沒做。
+    SessionGone,
+    /// 主機拿不到這種 Agent 的模型與推理強度清單:沒有安裝、沒有登入,或不支援這種 Agent。
+    OptionsUnavailable,
+    /// 主機的清單裡沒有選的模型或推理強度;什麼都沒做。
+    OptionNotOffered,
+    /// Agent 還在啟動,或停在啟動時的問題;什麼都沒送出。
+    AgentNotReady,
+    /// 主機上的 herdr 太舊,沒有這項功能;什麼都沒做。
+    HerdrTooOld,
     /// 主機忙,或暫時做不到。
     HostBusy,
-    /// 會改變主機的請求送出了,但不知道主機做了沒有;不可直接重送。
+    /// 會改變主機的請求送出了,但不知道主機做了沒有;操作沒有說可以再送的,不可直接重送。
+    /// 建立、啟動、改名與關閉遇到 herdr 停止時也是這個:重新讀取 [`Connection::workspaces`](crate::Connection::workspaces) 會說 [`Error::HerdrStopped`]。
     OutcomeUnknown,
     /// 其他原因,連線沒有完成。
     ConnectionFailed,
 }
 
 impl Error {
+    /// 主機連不上 herdr 時的原因。
+    pub(crate) fn of_herdr(state: Option<HerdrReadiness>) -> Self {
+        match state {
+            Some(HerdrReadiness::NotInstalled) => Error::HerdrMissing,
+            Some(HerdrReadiness::NotRunning) => Error::HerdrStopped,
+            _ => Error::HerdrFailed,
+        }
+    }
+
     /// 主機以錯誤回應時的原因。
     pub(crate) fn of_host(answer: &ErrorMessage) -> Self {
         match answer.code {
             ErrorCode::DeviceTokenInvalid | ErrorCode::DeviceTokenRevoked => Error::DeviceRevoked,
             ErrorCode::ProtocolVersionUnsupported => Error::VersionUnsupported,
             ErrorCode::InvalidMessage => Error::HostTooOld,
-            ErrorCode::HerdrUnavailable => match answer.herdr_state {
-                Some(HerdrReadiness::NotInstalled) => Error::HerdrMissing,
-                Some(HerdrReadiness::NotRunning) => Error::HerdrStopped,
-                _ => Error::HerdrFailed,
-            },
+            ErrorCode::HerdrUnavailable => Error::of_herdr(answer.herdr_state),
             ErrorCode::ReadOnlyDevice => Error::ReadOnly,
             ErrorCode::PaneChanged => Error::ChatChanged,
             ErrorCode::RequestInterrupted => Error::OutcomeUnknown,
@@ -116,6 +164,45 @@ impl Error {
             | ErrorCode::TranscriptTooLarge => Error::ConversationUnavailable,
             ErrorCode::InternalError => Error::HostBusy,
             _ => Error::ConnectionFailed,
+        }
+    }
+
+    /// 同 [`Error::of_host`],但分得更細。
+    pub(crate) fn reason(answer: &ErrorMessage) -> Self {
+        match (answer.code, answer.herdr_code.as_deref()) {
+            (ErrorCode::HerdrCapabilityMissing, _) => Error::HerdrTooOld,
+            (ErrorCode::DirectoryNotFound, _) => Error::FolderNotFound,
+            (ErrorCode::DirectoryNotAllowed, _) => Error::FolderNotAllowed,
+            (ErrorCode::DirectoryUnreadable, _) => Error::FolderUnreadable,
+            (ErrorCode::LaunchOptionsUnsupported, _) => Error::OptionsUnavailable,
+            (ErrorCode::ValueNotOffered, _) => Error::OptionNotOffered,
+            (ErrorCode::TranscriptAbsent, _) => Error::SessionGone,
+            (ErrorCode::HerdrError, Some(code)) => match code {
+                "workspace_not_found" => Error::WorkspaceGone,
+                "tab_not_found" => Error::TabGone,
+                "pane_not_found" | "agent_pane_not_found" => Error::PaneGone,
+                "workspace_group_close_required" => Error::WorktreesOpen,
+                "unsupported_agent_kind" => Error::AgentUnsupported,
+                "agent_pane_busy" => Error::PaneBusy,
+                "agent_name_taken" => Error::AgentNameTaken,
+                "agent_not_ready" => Error::AgentNotReady,
+                "not_git_worktree" => Error::NotGitProject,
+                "worktree_create_failed" => Error::WorktreeRefused,
+                _ => match Error::of_host(answer) {
+                    Error::HerdrFailed => Error::HerdrRefused,
+                    error => error,
+                },
+            },
+            _ => Error::of_host(answer),
+        }
+    }
+
+    /// 對會改變主機的請求回了這個錯誤時,herdr 仍可能做了。herdr 已停止或沒安裝在這裡算沒做,送訊息照這個顯示原因;`Host::try_change` 另外把它們也當成可能做了。
+    pub(crate) fn leaves_doubt(answer: &ErrorMessage) -> bool {
+        match answer.code {
+            ErrorCode::HerdrUnavailable => !matches!(answer.herdr_state, Some(HerdrReadiness::NotInstalled | HerdrReadiness::NotRunning)),
+            ErrorCode::HerdrError => matches!(answer.herdr_code.as_deref(), None | Some("timeout")),
+            _ => false,
         }
     }
 }
@@ -191,6 +278,7 @@ impl std::fmt::Display for Error {
             }
             Error::HerdrMissing => "herdr is not installed on the host; install it there, then try again.",
             Error::HerdrStopped => "herdr is not running on the host; start it there and try again.",
+            Error::HerdrRefused => "herdr on the host refused this for a reason Purrdr does not know; look at the host, or update Purrdr here, then try again.",
             Error::HerdrFailed => "Purrdr on the host could not get an answer from herdr; check on the host that herdr is running, then try again.",
             Error::ConversationUnavailable => "There is nothing to show for this chat yet, or the host cannot read its conversation.",
             Error::ReadOnly => "This device was paired as read-only; pair it again without `--read-only` to make changes.",
@@ -198,9 +286,35 @@ impl std::fmt::Display for Error {
             Error::NeedsAnswer => "The agent is waiting for an answer, so nothing was sent; answer it first.",
             Error::InvalidAnswer => "The host did not accept this answer; shorten the text, keep it on one line, and answer every question.",
             Error::TerminalClosed => "This terminal has ended; open it again to keep using it.",
+            Error::InvalidName => "This name cannot be used, so nothing was done; enter a shorter name on one line.",
+            Error::InvalidFolder => "This is not a full path on the host, so nothing was done; enter the whole path, starting from the top folder.",
+            Error::FolderNotFound => "The host does not have this folder, so nothing was done; check the path or choose another folder.",
+            Error::FolderNotAllowed => "The host does not show this folder to devices; choose another folder.",
+            Error::FolderUnreadable => "The host cannot read this folder; check its permissions there, or choose another folder.",
+            Error::WorkspaceGone => "This workspace is no longer on the host, so nothing was done; choose another one.",
+            Error::TabGone => "This tab is no longer on the host, so nothing was done.",
+            Error::WorktreesOpen => {
+                "Other worktrees of the same repository are still open, so herdr did not close this workspace; close them first, or leave it open."
+            }
+            Error::PaneGone => "This pane is no longer on the host, so nothing was done.",
+            Error::AgentUnsupported => "herdr on the host cannot start this agent, so nothing was done; choose another one, or update herdr there.",
+            Error::PaneBusy => "Something is already running in this pane, so nothing was started; look at its terminal first.",
+            Error::AgentNameTaken => "herdr already has an agent with this name, so nothing was started; close that one, or start in a new tab.",
+            Error::InvalidBranch => "This branch name cannot be used, so nothing was done; enter a shorter one without spaces or special characters.",
+            Error::NotGitProject => "This workspace is not in a Git repository, so no worktree was created; choose another workspace.",
+            Error::WorktreeRefused => {
+                "Git on the host did not create the worktree; its folder may already exist, or the branch may be in use in another worktree."
+            }
+            Error::SessionGone => "The host no longer has this session, so nothing was started; choose another one, or start a new chat.",
+            Error::OptionsUnavailable => {
+                "The host has no list of models for this agent; start it without choosing a model, or check on the host that it is installed and signed in."
+            }
+            Error::OptionNotOffered => "The host no longer offers this model or effort, so nothing was started; choose again.",
+            Error::AgentNotReady => "The agent is still starting, or is asking something first, so nothing was sent; look at its terminal, then try again.",
+            Error::HerdrTooOld => "herdr on the host is too old for this; update herdr there, then try again.",
             Error::HostBusy => "The host is busy or cannot do this right now; wait a minute and try again.",
             Error::OutcomeUnknown => {
-                "The connection was lost before the host confirmed the change, so it may or may not have happened; check on the host before trying again."
+                "The host did not confirm the change, so it may or may not have happened; check on the host before trying again."
             }
             Error::ConnectionFailed => {
                 "Could not complete the connection to the host, and the cause is not known; check that the host is online and try again."

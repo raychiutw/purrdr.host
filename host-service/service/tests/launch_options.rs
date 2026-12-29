@@ -33,7 +33,7 @@ fn claude_model(id: &str, name: &str, efforts: &[&str], default_effort: &str) ->
 }
 
 /// 家目錄:Claude 模型目錄快取(Opus 五級、Sonnet 四級、Haiku 沒有推理強度、一個不合格的 id)與使用者設定。
-fn claude_home(settings: &Value) -> TempDir {
+pub(crate) fn claude_home(settings: &Value) -> TempDir {
     let home = TempDir::new().unwrap();
     let claude = home.path().join(".claude");
     std::fs::create_dir_all(claude.join("cache").join("model-catalog")).unwrap();

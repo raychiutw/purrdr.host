@@ -13,18 +13,25 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::capability::{Capability, Greeting};
-use crate::chats::{self, Chat, ChatId, ChatUpdates};
+use crate::chats::{self, Chat, ChatId, ChatUpdates, TabId};
 use crate::connector::Connector;
 use crate::conversation::{Conversation, ConversationId};
 use crate::credentials::Credentials;
 use crate::error::Error;
+use crate::folders::{self, FolderListing};
 use crate::host::{Effect, Host, Request, Subscription, TELLS, Tell};
+use crate::launch_options::{self, LaunchOptions};
+use crate::new_chat::{self, AgentKind, AgentLaunch, AvailableAgent, Discarded, Launched, NewTab};
 use crate::requests::{self, AnswerOutcome, Decision, Reply, RequestId, Requests};
 use crate::resume::{Backoff, HELLO_ID, Link, Loss, ResumableSession, Route};
 use crate::send::{self, Delivery, OutgoingMessage};
+use crate::sessions::{self, PastSessions};
 use crate::status::{ConnectionStatus, ConnectionStatuses, Trouble};
 use crate::stop::{self, StopReport};
+use crate::tabs;
 use crate::terminal::{Terminal, TerminalSize};
+use crate::workspaces::{self, PaneId, Workspace, WorkspaceId, WorkspaceUpdates};
+use crate::worktrees::{self, GitProject, WorktreeError};
 
 /// 一次連線從撥號到主機接受這台裝置的上限。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -124,6 +131,86 @@ impl Connection {
         ChatUpdates::start(self.host.clone())
     }
 
+    /// 主機上現在的 Workspace,連同它們的 Tab 與 Pane,包含沒有 Agent 的。
+    pub async fn workspaces(&self) -> Result<Vec<Workspace>, Error> {
+        workspaces::list(&self.host).await
+    }
+
+    /// 持續跟著 [`Connection::workspaces`],包含版面與 Agent 的狀態;斷線接回或重新連上後補上最新的。
+    pub fn watch_workspaces(&self) -> WorkspaceUpdates {
+        WorkspaceUpdates::start(self.host.clone())
+    }
+
+    /// 主機上可以用來開新聊天的 Agent。
+    pub async fn agents(&self) -> Result<Vec<AvailableAgent>, Error> {
+        new_chat::agents(&self.host).await
+    }
+
+    /// 主機上 `folder` 裡的子資料夾;沒有給時從主機使用者的家目錄開始。`folder` 是主機上的完整路徑。
+    pub async fn folders(&self, folder: Option<&str>) -> Result<FolderListing, Error> {
+        folders::list(&self.host, folder).await
+    }
+
+    /// 啟動這種 Agent 時可以選的模型與推理強度;主機拿不到清單是 [`Error::OptionsUnavailable`],仍可以不選就啟動。
+    pub async fn launch_options(&self, kind: &AgentKind) -> Result<LaunchOptions, Error> {
+        launch_options::read(&self.host, kind).await
+    }
+
+    /// 主機上最近的舊 session,不分資料夾,不含正在執行的。只有 [`Capability::FolderSessions`] 的主機回 [`Error::HostTooOld`],改用 [`Connection::sessions_in`]。
+    pub async fn recent_sessions(&self) -> Result<PastSessions, Error> {
+        sessions::recent(&self.host).await
+    }
+
+    /// 在主機的 `folder` 開過的舊 session;`folder` 是主機上的完整路徑,不存在時清單是空的。
+    pub async fn sessions_in(&self, folder: &str) -> Result<PastSessions, Error> {
+        sessions::in_folder(&self.host, folder).await
+    }
+
+    /// 在主機的 `folder` 建立 Workspace,聊天開在它的第一個 Tab。`folder` 是主機上的完整路徑;沒有 `name` 時以資料夾命名。
+    /// 不自動重送:[`Error::OutcomeUnknown`] 或途中放掉時可能已經建立了,先重新讀取 [`Connection::workspaces`]。
+    pub async fn create_workspace(&self, folder: &str, name: Option<&str>) -> Result<NewTab, Error> {
+        new_chat::create_workspace(&self.host, folder, name).await
+    }
+
+    /// 在現有的 Workspace 建立 Tab;沒有 `name` 時 herdr 給順序號。同 [`Connection::create_workspace`],不自動重送。
+    pub async fn create_tab(&self, workspace: &WorkspaceId, name: Option<&str>) -> Result<NewTab, Error> {
+        new_chat::create_tab(&self.host, workspace, name).await
+    }
+
+    /// 從 `workspace` 的 Git 專案新增 worktree,開成新的 Workspace。沒有 `branch` 這個分支就建立,已經有就切到那個分支。
+    /// 同 [`Connection::create_workspace`],不自動重送。之後 [`Connection::discard`] 只關 Workspace,worktree 的資料夾與分支留在主機上。
+    pub async fn create_worktree(&self, workspace: &WorkspaceId, branch: &str) -> Result<NewTab, WorktreeError> {
+        worktrees::create(&self.host, workspace, branch).await
+    }
+
+    /// 這個 Workspace 是不是 Git 專案。主機只看得到有 Agent 的資料夾,判斷不了時是 [`GitProject::Unknown`]:照常可以新增,不是的話會回 [`Error::NotGitProject`]。
+    pub async fn git_project(&self, workspace: &Workspace) -> Result<GitProject, Error> {
+        worktrees::git_project(&self.host, workspace).await
+    }
+
+    /// 啟動 Agent 並等它就緒,可能要一分鐘。[`Error::OutcomeUnknown`] 是不知道啟動了沒有,再送同一次是安全的,拿到的是第一次的結果。
+    /// herdr 停止過的話,等 [`Connection::workspaces`] 讀得到而且 Pane 沒有 Agent,再以新的 [`AgentLaunch`] 啟動。
+    pub async fn start_agent(&self, launch: &AgentLaunch) -> Result<Launched, Error> {
+        new_chat::start_agent(&self.host, launch).await
+    }
+
+    /// 清掉建立了卻沒有用到的 Tab;連同 Workspace 一起建立的就關掉那個 Workspace。Agent 啟動了或可能啟動了、有人在用的都不關。
+    /// 不自動重送:[`Error::OutcomeUnknown`] 時可以再呼叫一次,會先重新讀取列表。
+    pub async fn discard(&self, tab: &NewTab) -> Result<Discarded, Error> {
+        new_chat::discard(&self.host, tab).await
+    }
+
+    /// 替 Tab 改名;herdr 可能會整理名稱,以重新讀到的為準。不自動重送:[`Error::OutcomeUnknown`] 時重新讀取 [`Connection::workspaces`] 看名稱。
+    pub async fn rename_tab(&self, tab: &TabId, name: &str) -> Result<(), Error> {
+        tabs::rename(&self.host, tab, name).await
+    }
+
+    /// 關閉 Tab,裡面的 Pane、Agent 與程式都會停止;是 Workspace 的最後一個 Tab 時 Workspace 也會關掉。關之前以 [`Connection::workspaces`] 確認會停掉什麼。
+    /// [`Error::TabGone`] 是已經不在了。不自動重送:[`Error::OutcomeUnknown`] 時重新讀取列表,Tab 還在才再關。
+    pub async fn close_tab(&self, tab: &TabId) -> Result<(), Error> {
+        tabs::close(&self.host, tab).await
+    }
+
     /// 開啟對話並持續接收新內容。
     pub fn conversation(&self, id: &ConversationId) -> Conversation {
         Conversation::start(self.host.clone(), id.clone())
@@ -157,12 +244,22 @@ impl Connection {
 
     /// 開啟聊天的終端機;已經有人在操作時以 [`crate::TerminalEnd::InUse`] 結束。
     pub async fn open_terminal(&self, chat: &ChatId, size: TerminalSize) -> Result<Terminal, Error> {
-        Terminal::open(self.host.clone(), chat, size, false).await
+        Terminal::open(self.host.clone(), &chat.pane(), size, false).await
     }
 
     /// 從正在操作的人手上接管終端機。
     pub async fn take_over_terminal(&self, chat: &ChatId, size: TerminalSize) -> Result<Terminal, Error> {
-        Terminal::open(self.host.clone(), chat, size, true).await
+        Terminal::open(self.host.clone(), &chat.pane(), size, true).await
+    }
+
+    /// 同 [`Connection::open_terminal`],開啟任一 Pane 的終端機,沒有 Agent 的也可以。
+    pub async fn open_pane_terminal(&self, pane: &PaneId, size: TerminalSize) -> Result<Terminal, Error> {
+        Terminal::open(self.host.clone(), pane, size, false).await
+    }
+
+    /// 同 [`Connection::take_over_terminal`],接管任一 Pane 的終端機。
+    pub async fn take_over_pane_terminal(&self, pane: &PaneId, size: TerminalSize) -> Result<Terminal, Error> {
+        Terminal::open(self.host.clone(), pane, size, true).await
     }
 
     /// 請主機移除這台裝置,然後中斷。送出之後被拒絕也算成功;
@@ -426,6 +523,7 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
+    use futures_util::FutureExt;
     use purrdr_protocol::TabClose;
     use purrdr_relay_wire::frame::Frame;
     use purrdr_relay_wire::pairing_wire::host_fingerprint;
@@ -560,10 +658,25 @@ mod tests {
         }
 
         async fn starts_over(&mut self) {
+            self.starts_over_at("0.30.0", &["conversation_channel"]).await;
+        }
+
+        async fn starts_over_at(&mut self, version: &str, features: &[&str]) {
             self.channel.send(Frame::ResumeReply(reply_json(false, 0))).await;
             let hello = self.request().await;
             assert_eq!(hello["type"], "hello");
-            self.reply(welcome(&hello["request_id"])).await;
+            let mut welcome = welcome(&hello["request_id"]);
+            welcome["host_service_version"] = json!(version);
+            welcome["features"] = json!(features);
+            self.reply(welcome).await;
+        }
+
+        /// 下一個請求以 herdr 不能用回應;回那個請求的種類。
+        async fn meets_herdr_that_is(&mut self, state: &str) -> String {
+            let asked = self.request().await;
+            self.reply(json!({"type": "error", "request_id": asked["request_id"], "code": "herdr_unavailable", "herdr_state": state, "message": ""}))
+                .await;
+            asked["type"].as_str().unwrap().to_owned()
         }
 
         /// 下一則有序號的訊息,略過 ack。
@@ -605,7 +718,7 @@ mod tests {
         json!({
             "type": "welcome", "request_id": request_id, "protocol_version": 1, "host_service_version": "0.30.0",
             "herdr": {"version": "0.9.5", "protocol": 1, "capabilities": []}, "read_only": false,
-            "features": ["conversation_channel"]
+            "features": []
         })
     }
 
@@ -619,12 +732,20 @@ mod tests {
     }
 
     async fn connected() -> (Relay, Arc<Connection>, Host) {
+        connected_to("0.30.0").await
+    }
+
+    async fn connected_to(version: &str) -> (Relay, Arc<Connection>, Host) {
+        connected_with(version, &["conversation_channel"]).await
+    }
+
+    async fn connected_with(version: &str, features: &[&str]) -> (Relay, Arc<Connection>, Host) {
         let (mut relay, client) = Relay::new();
         let credentials = relay.credentials();
         let connecting = tokio::spawn(async move { client.connect(&credentials).await });
         let mut host = relay.answer().await;
         assert_eq!(host.asked.last_received_seq, 0);
-        host.starts_over().await;
+        host.starts_over_at(version, features).await;
         (relay, Arc::new(connecting.await.unwrap().unwrap()), host)
     }
 
@@ -660,6 +781,313 @@ mod tests {
             hello,
             json!({"type": "hello", "request_id": hello["request_id"], "protocol_version": 1, "app_version": "0.56.0", "accepts_herdr_state": true})
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_an_older_host_does_not_know_is_not_sent() {
+        for (version, workspaces, new_chats) in [
+            ("0.16.9", false, false),
+            ("0.17.0", true, false),
+            ("0.22.0-beta.3", true, false),
+            ("0.22.0", true, true),
+            ("0.100.0-beta.1", true, true),
+            ("unknown", false, false),
+        ] {
+            let (_relay, connection, mut host) = connected_to(version).await;
+            assert_eq!(connection.supports(Capability::Workspaces), workspaces, "{version}");
+            assert_eq!(connection.supports(Capability::NewChats), new_chats, "{version}");
+            if !workspaces {
+                assert_eq!(connection.workspaces().await, Err(Error::HostTooOld), "{version}");
+            }
+            if !new_chats {
+                assert_eq!(connection.agents().await, Err(Error::HostTooOld), "{version}");
+            }
+            let _listing = list(&connection);
+            assert_eq!(host.request().await["type"], "agents.list", "{version}:前面的都沒送");
+            assert!(timeout(Duration::from_secs(1), host.channel.receive()).await.is_err(), "{version}");
+        }
+    }
+
+    /// 到目前為止什麼都沒送給主機。
+    async fn nothing_was_sent(connection: &Arc<Connection>, host: &mut Host) {
+        let _listing = list(connection);
+        assert_eq!(host.request().await["type"], "agents.list");
+        assert!(timeout(Duration::from_secs(1), host.channel.receive()).await.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tabs_are_not_changed_on_a_host_that_cannot() {
+        let tab = crate::TabId::from("t".to_owned());
+        let (_relay, connection, mut host) = connected_to("0.13.0").await;
+        assert_eq!(connection.rename_tab(&tab, "帳本").await, Err(Error::HostTooOld));
+        assert_eq!(connection.close_tab(&tab).await, Err(Error::HostTooOld));
+        nothing_was_sent(&connection, &mut host).await;
+
+        let (_relay, connection, mut host) = connected_to("0.14.9").await;
+        assert_eq!(connection.close_tab(&tab).await, Err(Error::HostTooOld), "改名比關閉早有");
+        let renaming = tokio::spawn({
+            let connection = connection.clone();
+            async move { connection.rename_tab(&tab, "帳本").await }
+        });
+        let asked = host.request().await;
+        assert_eq!(asked["type"], "tab.rename");
+        host.reply(json!({"type": "tab.rename.result", "request_id": asked["request_id"]})).await;
+        assert_eq!(renaming.await.unwrap(), Ok(()));
+
+        let (_relay, connection, _host) = connected_to("0.15.0").await;
+        assert!(connection.supports(Capability::CloseTab));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_worktree_is_not_created_on_a_host_that_cannot() {
+        let (_relay, connection, mut host) = connected_to("0.6.0").await;
+
+        let refused = connection.create_worktree(&WorkspaceId::from("w".to_owned()), "feature").await.unwrap_err();
+
+        assert_eq!(refused.reason, Error::HostTooOld);
+        nothing_was_sent(&connection, &mut host).await;
+        let (_relay, connection, mut host) = connected_to("0.6.1").await;
+        assert!(connection.supports(Capability::Worktrees));
+        let workspace = Workspace {
+            id: WorkspaceId::from("w".to_owned()),
+            name: String::new(),
+            tabs: Vec::new(),
+        };
+        assert_eq!(connection.git_project(&workspace).await, Err(Error::HostTooOld));
+        nothing_was_sent(&connection, &mut host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_that_only_lists_sessions_of_one_folder_is_told_apart() {
+        let (_relay, connection, mut host) = connected_to("0.6.9").await;
+        assert_eq!(connection.sessions_in("/a").await.unwrap_err(), Error::HostTooOld);
+        assert_eq!(connection.recent_sessions().await.unwrap_err(), Error::HostTooOld);
+        nothing_was_sent(&connection, &mut host).await;
+
+        let (_relay, connection, mut host) = connected_to("0.7.0").await;
+        assert!(connection.supports(Capability::FolderSessions) && !connection.supports(Capability::AllSessions));
+        assert_eq!(connection.recent_sessions().await.unwrap_err(), Error::HostTooOld);
+        let listing = tokio::spawn({
+            let connection = connection.clone();
+            async move { connection.sessions_in("/a").await }
+        });
+        for (kind, modified) in [("claude", "2025-11-20T00:00:00Z"), ("codex", "2025-11-21T00:00:00Z")] {
+            let asked = host.request().await;
+            assert_eq!(
+                (&asked["type"], &asked["cwd"], &asked["agent_kind"]),
+                (&json!("sessions.list"), &json!("/a"), &json!(kind))
+            );
+            let sessions = json!([{"id": kind, "modified": modified}]);
+            host.reply(json!({"type": "sessions.list.result", "request_id": asked["request_id"], "sessions": sessions}))
+                .await;
+        }
+        let listed = listing.await.unwrap().unwrap().sessions;
+        let listed: Vec<_> = listed.iter().map(|session| (session.agent.as_str(), session.folder.as_deref())).collect();
+        assert_eq!(listed, [("codex", Some("/a")), ("claude", Some("/a"))], "舊主機不說種類與資料夾");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn folders_and_launch_options_are_not_asked_of_a_host_without_them() {
+        let (_relay, connection, mut host) = connected_to("0.11.9").await;
+        let claude = AgentKind::from("claude".to_owned());
+
+        assert_eq!(connection.folders(Some("/a")).await.unwrap_err(), Error::HostTooOld);
+        assert_eq!(connection.folders(None).await.unwrap_err(), Error::HostTooOld);
+        assert_eq!(connection.launch_options(&claude).await.unwrap_err(), Error::HostTooOld);
+
+        nothing_was_sent(&connection, &mut host).await;
+        let (_relay, connection, _host) = connected_to("0.12.0").await;
+        assert!(connection.supports(Capability::Folders) && !connection.supports(Capability::LaunchOptions));
+        assert_eq!(connection.folders(None).await.unwrap_err(), Error::FolderUnreadable, "主機沒說家目錄在哪裡");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn launch_options_wait_as_long_as_the_host_does() {
+        let (_relay, connection, mut host) = connected_with("0.30.0", &["agent_launch_options"]).await;
+        let asking = tokio::spawn(async move { connection.launch_options(&AgentKind::from("agy".to_owned())).await });
+        let asked = host.request().await;
+        assert_eq!(asked["type"], "agent.launch_options");
+
+        tokio::time::sleep(Duration::from_secs(25)).await;
+        host.reply(json!({"type": "error", "request_id": asked["request_id"], "code": "launch_options_unsupported", "message": ""}))
+            .await;
+
+        assert_eq!(asking.await.unwrap().unwrap_err(), Error::OptionsUnavailable);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_agent_is_not_started_without_the_model_that_was_chosen() {
+        let (_relay, connection, mut host) = connected().await;
+        let tab = half_created_tab(&connection, &mut host).await;
+        let model = crate::LaunchModel {
+            id: "opus".to_owned(),
+            name: "Opus".to_owned(),
+            efforts: Vec::new(),
+            default_effort: None,
+        };
+        let launch = AgentLaunch::new(&tab, &AgentKind::from("claude".to_owned())).unwrap();
+        let chosen = launch.with_options(Some(&model), None).unwrap();
+
+        assert!(matches!(connection.start_agent(&chosen).await, Err(Error::HostTooOld)));
+
+        nothing_was_sent(&connection, &mut host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn workspaces_are_not_followed_on_a_host_that_cannot() {
+        let (_relay, connection, mut host) = connected_to("0.16.9").await;
+        let mut updates = connection.watch_workspaces();
+
+        assert_eq!(updates.next().await, Some(Err(Error::HostTooOld)));
+        assert!(timeout(Duration::from_secs(20), updates.next()).await.is_err(), "同一個原因只說一次");
+
+        nothing_was_sent(&connection, &mut host).await;
+    }
+
+    fn half_created(asked: &Value, terminal: &str, shell_activity: &str) -> Value {
+        let tab = |tab: &str| json!({"tab_id": tab, "workspace_id": "w", "label": ""});
+        let pane = json!({"pane_id": "p9", "terminal_id": terminal, "workspace_id": "w", "tab_id": "t9", "focused": false,
+                          "agent_status": "unknown", "shell_activity": shell_activity});
+        json!({"type": "agents.list.result", "request_id": asked["request_id"], "workspaces": [{"workspace_id": "w", "label": ""}],
+               "tabs": [tab("t1"), tab("t9")], "panes": [pane], "agents": []})
+    }
+
+    async fn half_created_tab(connection: &Arc<Connection>, host: &mut Host) -> NewTab {
+        let creating = tokio::spawn({
+            let connection = connection.clone();
+            async move { connection.create_tab(&WorkspaceId::from("w".to_owned()), None).await }
+        });
+        let asked = host.request().await;
+        host.reply(json!({"type": "tab.create.result", "request_id": asked["request_id"], "tab_id": "t9", "root_pane_id": "p9"}))
+            .await;
+        creating.await.unwrap().unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_change_that_met_a_stopped_herdr_may_have_happened() {
+        let (_relay, connection, mut host) = connected().await;
+        let created = half_created_tab(&connection, &mut host).await;
+        let unused = half_created_tab(&connection, &mut host).await;
+        let launch = AgentLaunch::new(&created, &AgentKind::from("claude".to_owned())).unwrap();
+        let (tab, workspace) = (TabId::from("t".to_owned()), WorkspaceId::from("w".to_owned()));
+        for (state, reason) in [("not_running", Error::HerdrStopped), ("not_installed", Error::HerdrMissing)] {
+            let changes: [(&str, BoxFuture<'_, Option<Error>>); 6] = [
+                ("workspace.create", connection.create_workspace("/a", None).map(Result::err).boxed()),
+                ("tab.create", connection.create_tab(&workspace, None).map(Result::err).boxed()),
+                ("tab.rename", connection.rename_tab(&tab, "帳本").map(Result::err).boxed()),
+                ("tab.close", connection.close_tab(&tab).map(Result::err).boxed()),
+                (
+                    "worktree.create",
+                    connection
+                        .create_worktree(&workspace, "feature")
+                        .map(|created| created.err().map(|error| error.reason))
+                        .boxed(),
+                ),
+                ("agent.start", connection.start_agent(&launch).map(Result::err).boxed()),
+            ];
+            for (kind, change) in changes {
+                let (outcome, asked) = tokio::join!(change, host.meets_herdr_that_is(state));
+                assert_eq!((asked.as_str(), outcome), (kind, Some(Error::OutcomeUnknown)), "{state}");
+            }
+            let (listed, _) = tokio::join!(connection.workspaces(), host.meets_herdr_that_is(state));
+            assert_eq!(listed, Err(reason), "讀取仍說得出原因");
+            let (discarded, asked) = tokio::join!(connection.discard(&unused), host.meets_herdr_that_is(state));
+            assert_eq!((asked.as_str(), discarded), ("agents.list", Err(reason)), "關閉還沒送");
+        }
+        nothing_was_sent(&connection, &mut host).await;
+    }
+
+    fn discard(connection: &Arc<Connection>, tab: &NewTab) -> JoinHandle<Result<Discarded, Error>> {
+        let (connection, tab) = (connection.clone(), tab.clone());
+        tokio::spawn(async move { connection.discard(&tab).await })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_terminal_that_runs_something_or_took_over_the_number_is_not_closed() {
+        let (_relay, connection, mut host) = connected().await;
+        let tab = half_created_tab(&connection, &mut host).await;
+
+        let discarding = discard(&connection, &tab);
+        let asked = host.request().await;
+        host.reply(half_created(&asked, "mine", "working")).await;
+        assert_eq!(discarding.await.unwrap(), Ok(Discarded::Kept));
+
+        let discarding = discard(&connection, &tab);
+        let asked = host.request().await;
+        host.reply(half_created(&asked, "mine", "idle")).await;
+        let closing = host.request().await;
+        assert_eq!(closing["type"], "tab.close");
+        host.reply(json!({"type": "error", "request_id": closing["request_id"], "code": "herdr_error", "message": ""}))
+            .await;
+        assert_eq!(discarding.await.unwrap(), Err(Error::OutcomeUnknown));
+
+        let discarding = discard(&connection, &tab);
+        let asked = host.request().await;
+        host.reply(half_created(&asked, "someone else's", "idle")).await;
+        assert_eq!(discarding.await.unwrap(), Ok(Discarded::AlreadyGone));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_agent_is_not_started_in_a_tab_that_may_be_closed() {
+        let (_relay, connection, mut host) = connected().await;
+        let tab = half_created_tab(&connection, &mut host).await;
+        let launch = AgentLaunch::new(&tab, &AgentKind::from("claude".to_owned())).unwrap();
+
+        let (discarding, again) = (discard(&connection, &tab), discard(&connection, &tab));
+        let asked = host.request().await;
+        host.reply(half_created(&asked, "mine", "idle")).await;
+        let closing = host.request().await;
+        assert_eq!(closing["type"], "tab.close", "同時要關兩次時一次做完再做下一次");
+        assert_eq!(soon(connection.start_agent(&launch)).await.unwrap_err(), Error::PaneGone);
+        host.reply(json!({"type": "error", "request_id": closing["request_id"], "code": "herdr_error", "message": ""}))
+            .await;
+        let asked = host.request().await;
+        assert_eq!(soon(connection.start_agent(&launch)).await.unwrap_err(), Error::PaneGone, "可能已經關了");
+        host.reply(half_created(&asked, "mine", "idle")).await;
+        let closing = host.request().await;
+        host.reply(json!({"type": "tab.close.result", "request_id": closing["request_id"]})).await;
+        let mut results = [discarding.await.unwrap(), again.await.unwrap()];
+        results.sort_by_key(|result| result.is_err());
+        assert_eq!(results, [Ok(Discarded::Closed), Err(Error::OutcomeUnknown)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_close_does_not_settle_an_earlier_one_that_may_still_happen() {
+        let (_relay, connection, mut host) = connected().await;
+        let tab = half_created_tab(&connection, &mut host).await;
+        let launch = AgentLaunch::new(&tab, &AgentKind::from("claude".to_owned())).unwrap();
+        for (herdr_code, reason) in [("timeout", Error::OutcomeUnknown), ("something_new", Error::HerdrRefused)] {
+            let discarding = discard(&connection, &tab);
+            let asked = host.request().await;
+            host.reply(half_created(&asked, "mine", "idle")).await;
+            let closing = host.request().await;
+            host.reply(json!({"type": "error", "request_id": closing["request_id"], "code": "herdr_error", "herdr_code": herdr_code, "message": ""}))
+                .await;
+            assert_eq!(discarding.await.unwrap(), Err(reason));
+        }
+        assert_eq!(soon(connection.start_agent(&launch)).await.unwrap_err(), Error::PaneGone);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_agent_started_before_the_tab_is_closed_keeps_it() {
+        let (_relay, connection, mut host) = connected().await;
+        let tab = half_created_tab(&connection, &mut host).await;
+        let launch = AgentLaunch::new(&tab, &AgentKind::from("claude".to_owned())).unwrap();
+
+        let abandoned = discard(&connection, &tab);
+        host.request().await;
+        abandoned.abort();
+        let _ = abandoned.await;
+        let discarding = discard(&connection, &tab);
+        let asked = host.request().await;
+        let starting = tokio::spawn({
+            let connection = connection.clone();
+            async move { connection.start_agent(&launch).await }
+        });
+        assert_eq!(host.request().await["type"], "agent.start");
+        host.reply(half_created(&asked, "mine", "idle")).await;
+        assert_eq!(discarding.await.unwrap(), Ok(Discarded::Kept));
+        starting.abort();
     }
 
     #[tokio::test(start_paused = true)]
@@ -935,6 +1363,16 @@ mod tests {
             stream
         }
 
+        async fn has_an_empty_list_because_herdr_is(&mut self, state: &str) {
+            let asked = self.request().await;
+            assert_eq!(asked["type"], "agents.list");
+            self.reply(
+                json!({"type": "agents.list.result", "request_id": asked["request_id"], "workspaces": [], "tabs": [], "panes": [], "agents": [],
+                              "herdr_state": state}),
+            )
+            .await;
+        }
+
         /// 有事件,列表變成這樣。
         async fn changes(&mut self, stream: &Value, chats: &[(&str, &str, &str)]) {
             self.reply(json!({"type": "events.event", "stream_id": stream, "event": "pane_agent_status_changed", "data": "{}"}))
@@ -1026,6 +1464,27 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn whether_the_host_judged_the_last_message_can_be_told_apart() {
+        for judged in [None, Some(false), Some(true)] {
+            let (_relay, connection, mut host) = connected().await;
+            let mut updates = connection.watch_chats();
+            host.shows(&[("a", "idle", "s1")]).await;
+            next_messages(&mut updates).await;
+            let (_, asked) = host.locates().await;
+            let mut answer = preview(&asked["entries"][0]["key"], "v1", "to\u{200e}ken: hunter2");
+            if let Some(judged) = judged {
+                answer["may_contain_secret"] = json!(judged);
+            }
+            host.previews(&asked, &[answer]).await;
+
+            let chats = soon(updates.next()).await.unwrap().unwrap();
+            let message = chats[0].last_message.as_ref().unwrap();
+            assert_eq!((message.may_contain_secret, message.text.as_str()), (judged, "token: hunter2"));
+            assert!(!format!("{chats:?}{message:?}").contains("hunter2"));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_working_chat_is_read_again_every_thirty_seconds_and_a_quiet_one_only_when_it_changes() {
         let (_relay, connection, mut host) = connected().await;
         let mut updates = connection.watch_chats();
@@ -1085,21 +1544,31 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn after_the_host_forgot_the_session_the_last_messages_stay_and_are_located_again() {
-        let (mut relay, connection, mut host) = connected().await;
-        let mut updates = connection.watch_chats();
-        host.shows(&[("a", "idle", "s1")]).await;
-        next_messages(&mut updates).await;
-        let (_, asked) = host.locates().await;
-        host.previews(&asked, &[preview(&asked["entries"][0]["key"], "v1", "一")]).await;
-        assert_eq!(next_messages(&mut updates).await, some(&["一"]));
+        for (judged, known) in [(Some(false), Some("v1")), (Some(true), Some("v1")), (None, None)] {
+            let (mut relay, connection, mut host) = connected().await;
+            let mut updates = connection.watch_chats();
+            host.shows(&[("a", "idle", "s1")]).await;
+            next_messages(&mut updates).await;
+            let (_, asked) = host.locates().await;
+            let mut answer = preview(&asked["entries"][0]["key"], "v1", "一");
+            if let Some(judged) = judged {
+                answer["may_contain_secret"] = json!(judged);
+            }
+            host.previews(&asked, &[answer]).await;
+            assert_eq!(next_messages(&mut updates).await, some(&["一"]));
 
-        host.relay_closes(None).await;
-        let mut host = relay.answer().await;
-        host.starts_over().await;
-        host.shows(&[("a", "done", "s1")]).await;
-        assert_eq!(next_messages(&mut updates).await, some(&["一"]));
-        let (located, asked) = host.locates().await;
-        assert_eq!((located, entries(&asked)), (vec!["s1".to_owned()], vec![("/s1", Some("v1"))]));
+            host.relay_closes(None).await;
+            let mut host = relay.answer().await;
+            host.starts_over().await;
+            host.shows(&[("a", "done", "s1")]).await;
+            assert_eq!(next_messages(&mut updates).await, some(&["一"]));
+            let (located, asked) = host.locates().await;
+            assert_eq!(
+                (located, entries(&asked)),
+                (vec!["s1".to_owned()], vec![("/s1", known)]),
+                "沒有判斷過的整句重讀,主機更新之後才拿得到判斷"
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -1379,6 +1848,25 @@ mod tests {
             answer["request_id"] = asked["request_id"].clone();
             host.reply(answer.clone()).await;
             assert_eq!(listed.await.unwrap(), Err(expected), "{answer}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_empty_list_of_a_host_that_cannot_reach_herdr_is_not_an_answer() {
+        let (_relay, connection, mut host) = connected().await;
+        let created = half_created_tab(&connection, &mut host).await;
+        for (state, expected) in [
+            ("not_installed", Error::HerdrMissing),
+            ("not_running", Error::HerdrStopped),
+            ("unknown", Error::HerdrFailed),
+            ("from_a_newer_host", Error::HerdrFailed),
+        ] {
+            let listing = list(&connection);
+            host.has_an_empty_list_because_herdr_is(state).await;
+            assert_eq!(listing.await.unwrap(), Err(expected), "{state}");
+            let discarding = discard(&connection, &created);
+            host.has_an_empty_list_because_herdr_is(state).await;
+            assert_eq!(discarding.await.unwrap(), Err(expected), "{state}");
         }
     }
 

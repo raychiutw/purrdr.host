@@ -14,7 +14,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use purrdr_host_service::HostServiceConfig;
 use purrdr_host_service::herdr_cli::HerdrCli;
-use purrdr_relay_client::{ChatId, Connection, Error, Scroll, ScrollDirection, ScrollSource, Terminal, TerminalEnd, TerminalEvent, TerminalSize};
+use purrdr_relay_client::{ChatId, Connection, Error, PaneId, Scroll, ScrollDirection, ScrollSource, Terminal, TerminalEnd, TerminalEvent, TerminalSize};
 use serde_json::{Value, json};
 use support::relay_host::{RelayHost, Way, within};
 use support::{FakeHerdr, HANG_LIMIT, recorded};
@@ -27,6 +27,8 @@ const IN_USE: &str = "06-takeover-B";
 const NOT_FOUND: &str = "13-not-found-control";
 const HISTORY: &str = "history";
 const MISSING: &str = "missing";
+/// 沒有 Agent 的 Pane;回放同一份錄製檔。
+const PLAIN: &str = "09-plain-terminal";
 const SIZE: TerminalSize = TerminalSize { columns: 40, rows: 12 };
 const HISTORY_ROWS: usize = 3;
 const HISTORY_LINES: usize = 6;
@@ -71,6 +73,7 @@ fn fake_herdr(arguments: &[String]) -> u8 {
             return 127;
         }
         HISTORY => scrolling(),
+        PLAIN => recording(ECHO),
         name => recording(name),
     };
     let (last, frames) = lines.split_last().unwrap();
@@ -300,6 +303,39 @@ async fn a_read_only_device_sees_the_terminal_but_cannot_touch_it(way: Way) {
     assert!(panes.logged("args ")[0].starts_with("terminal session observe"));
 }
 
+async fn a_pane_without_an_agent_opens_its_terminal_too(way: Way) {
+    let panes = Panes::start().await;
+    let connection = panes.host.connect(way).await;
+    let chats = within(connection.chats()).await.unwrap();
+    assert!(chats.iter().all(|chat| chat.name != PLAIN), "沒有聊天");
+    let pane = PaneId::from(PLAIN.to_owned());
+
+    let mut terminal = within(connection.open_pane_terminal(&pane, SIZE)).await.unwrap();
+    read_recording(&mut terminal).await;
+    terminal.input(b"ls\r").unwrap();
+    drop(terminal);
+    panes.wait_for("released", 1).await;
+    assert_eq!(panes.typed(), [typed("ls\r")]);
+
+    drop(within(connection.take_over_pane_terminal(&pane, SIZE)).await.unwrap());
+    panes.wait_for("args ", 2).await;
+    let opened = panes.logged("args ");
+    assert!(
+        opened
+            .iter()
+            .all(|arguments| arguments.starts_with(&format!("terminal session control {PLAIN}"))),
+        "{opened:?}"
+    );
+    assert_eq!(
+        opened.iter().map(|arguments| arguments.ends_with(" --takeover")).collect::<Vec<_>>(),
+        [false, true]
+    );
+
+    let watcher = panes.host.connect_read_only(way).await;
+    let seen = within(watcher.open_pane_terminal(&pane, SIZE)).await.unwrap();
+    assert_eq!(seen.input(b"x"), Err(Error::ReadOnly));
+}
+
 async fn a_terminal_survives_a_drop_but_not_a_host_that_restarted(way: Way) {
     let mut panes = Panes::start().await;
     let connection = panes.host.connect(way).await;
@@ -342,6 +378,9 @@ fn tests() -> Vec<(String, Way, Test)> {
         ("a_terminal_that_ends_says_why", |way| Box::pin(a_terminal_that_ends_says_why(way))),
         ("a_read_only_device_sees_the_terminal_but_cannot_touch_it", |way| {
             Box::pin(a_read_only_device_sees_the_terminal_but_cannot_touch_it(way))
+        }),
+        ("a_pane_without_an_agent_opens_its_terminal_too", |way| {
+            Box::pin(a_pane_without_an_agent_opens_its_terminal_too(way))
         }),
         ("a_terminal_survives_a_drop_but_not_a_host_that_restarted", |way| {
             Box::pin(a_terminal_survives_a_drop_but_not_a_host_that_restarted(way))

@@ -3,11 +3,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use purrdr_protocol::{AgentPrompt, AgentStatus, ClientMessage, ErrorCode, PromptWait, ServerMessage};
+use purrdr_protocol::{AgentPrompt, AgentStatus, ClientMessage, PromptWait, ServerMessage};
 
 use crate::chats::Chat;
 use crate::error::Error;
 use crate::host::Host;
+use crate::new_chat::ReadyAgent;
 
 /// 主機等 Agent 反應的時間。
 const REACTION_WAIT_MS: i64 = 8000;
@@ -21,6 +22,7 @@ pub struct OutgoingMessage {
     text: String,
     expected_session: Option<String>,
     key: String,
+    is_first: bool,
 }
 
 /// 主機收下了這則訊息。
@@ -41,15 +43,32 @@ impl std::fmt::Debug for OutgoingMessage {
 impl OutgoingMessage {
     /// 給 `chat` 現在的對話;送出前主機會確認對話沒換。
     pub fn to(chat: &Chat, text: impl Into<String>) -> Result<Self, Error> {
-        let mut key = [0; 16];
-        getrandom::fill(&mut key).map_err(|_| Error::ConnectionFailed)?;
         Ok(OutgoingMessage {
             pane: chat.id.0.clone(),
             text: text.into(),
             expected_session: chat.conversation.as_ref().map(|conversation| conversation.value.clone()),
-            key: key.iter().map(|byte| format!("{byte:02x}")).collect(),
+            key: new_key()?,
+            is_first: false,
         })
     }
+
+    /// 給剛啟動的 Agent 的第一則訊息;它的對話這時還沒出現在聊天列表。
+    pub fn first(agent: &ReadyAgent, text: impl Into<String>) -> Result<Self, Error> {
+        Ok(OutgoingMessage {
+            pane: agent.pane().0.clone(),
+            text: text.into(),
+            expected_session: None,
+            key: new_key()?,
+            is_first: true,
+        })
+    }
+}
+
+/// 重送時讓主機認得是同一件事的識別碼。
+pub(crate) fn new_key() -> Result<String, Error> {
+    let mut key = [0; 16];
+    getrandom::fill(&mut key).map_err(|_| Error::ConnectionFailed)?;
+    Ok(key.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 pub(crate) async fn send(host: &Host, message: &OutgoingMessage) -> Result<Delivery, Error> {
@@ -81,10 +100,9 @@ pub(crate) async fn send(host: &Host, message: &OutgoingMessage) -> Result<Deliv
             })
         }
         ServerMessage::ErrorMessage(error) if matches!(error.herdr_code.as_deref(), Some("timeout" | "agent_prompt_stalled")) => Ok(Delivery::Sent),
-        ServerMessage::ErrorMessage(error) => match Error::of_host(&error) {
-            Error::HerdrFailed if error.code == ErrorCode::HerdrUnavailable => Err(Error::OutcomeUnknown),
-            error => Err(error),
-        },
+        ServerMessage::ErrorMessage(error) if Error::leaves_doubt(&error) => Err(Error::OutcomeUnknown),
+        ServerMessage::ErrorMessage(error) if message.is_first => Err(Error::reason(&error)),
+        ServerMessage::ErrorMessage(error) => Err(Error::of_host(&error)),
         _ => Err(Error::OutcomeUnknown),
     }
 }

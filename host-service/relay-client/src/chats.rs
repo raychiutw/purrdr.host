@@ -9,14 +9,22 @@ use crate::conversation::ConversationId;
 use crate::error::Error;
 use crate::host::{Feed, Follow, Host, Outlet, Stream};
 use crate::previews::Previews;
+use crate::workspaces::PaneId;
 
 /// 對一筆聊天做事時用的識別:它的 Agent 現在在哪個 Pane。同一台主機上不會重複。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ChatId(pub(crate) String);
 
+impl ChatId {
+    /// 聊天的 Agent 所在的 Pane。
+    pub fn pane(&self) -> PaneId {
+        PaneId(self.0.clone())
+    }
+}
+
 /// 聊天所在的 Tab;同一台主機上不會重複。Agent 結束後重開、開始新的對話或換了 Pane 都不變,所以可以存起來、下次啟動再對。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct TabId(String);
+pub struct TabId(pub(crate) String);
 
 impl TabId {
     pub fn as_str(&self) -> &str {
@@ -56,6 +64,9 @@ pub struct LastMessage {
     /// UTC 的 RFC 3339;對話紀錄沒有記時是空的。
     pub sent_at: Option<String>,
     pub from_user: bool,
+    /// 主機判斷這句像是含有密碼、金鑰等機密,和主機推播是同一個判斷:是的話不要放進通知。主機看的是還沒清掉格式控制字元的內容。
+    /// 主機太舊、沒有判斷時是空的,不代表沒有機密。
+    pub may_contain_secret: Option<bool>,
 }
 
 impl std::fmt::Debug for LastMessage {
@@ -73,6 +84,18 @@ pub enum ChatStatus {
     Idle,
     /// 主機讀不出狀態,或是較新版本才有的狀態。
     Unknown,
+}
+
+impl ChatStatus {
+    pub(crate) fn of(status: AgentStatus) -> Self {
+        match status {
+            AgentStatus::Blocked => ChatStatus::NeedsYou,
+            AgentStatus::Working => ChatStatus::Working,
+            AgentStatus::Done => ChatStatus::Done,
+            AgentStatus::Idle => ChatStatus::Idle,
+            AgentStatus::Unknown | AgentStatus::Unrecognized => ChatStatus::Unknown,
+        }
+    }
 }
 
 /// 依主機回報的順序。
@@ -94,24 +117,15 @@ pub(crate) fn chats(result: AgentsListResult) -> Vec<Chat> {
                 agent: agent.agent.as_deref().map(agent_name).filter(|name| !name.is_empty()),
                 name: name.unwrap_or_else(|| workspace.clone()),
                 workspace,
-                status: match agent.status {
-                    AgentStatus::Blocked => ChatStatus::NeedsYou,
-                    AgentStatus::Working => ChatStatus::Working,
-                    AgentStatus::Done => ChatStatus::Done,
-                    AgentStatus::Idle => ChatStatus::Idle,
-                    AgentStatus::Unknown | AgentStatus::Unrecognized => ChatStatus::Unknown,
-                },
-                conversation: agent.session.as_ref().map(|session| ConversationId {
-                    kind: session.kind.clone(),
-                    value: session.value.clone(),
-                }),
+                status: ChatStatus::of(agent.status),
+                conversation: agent.session.as_ref().map(ConversationId::of),
                 last_message: None,
             }
         })
         .collect()
 }
 
-fn agent_name(agent: &str) -> String {
+pub(crate) fn agent_name(agent: &str) -> String {
     agent_names::display_name(agent).map_or_else(|| printable(agent), str::to_owned)
 }
 
@@ -197,7 +211,7 @@ impl Follow for Watch {
         self.previews.start_over();
         let mut watched = self.read(host, outlet).await?;
         loop {
-            let mut events = subscribe(host, &watched).await?;
+            let mut events = subscribe(host, &EVENTS, &watched).await?;
             // 訂閱成立之前的變化要再讀一次才看得到。
             let mut panes = self.read(host, outlet).await?;
             while panes == watched {
@@ -216,16 +230,18 @@ impl Follow for Watch {
     }
 }
 
+/// 沒有安裝 herdr 的主機可能回空的列表並附 `herdr_state`,那不是沒有聊天,是讀不到。
 pub(crate) async fn list(host: &Host) -> Result<AgentsListResult, Error> {
     match host.request(|request_id| ClientMessage::AgentsList(AgentsList { request_id })).await? {
+        ServerMessage::AgentsListResult(result) if result.herdr_state.is_some() => Err(Error::of_herdr(result.herdr_state)),
         ServerMessage::AgentsListResult(result) => Ok(result),
         ServerMessage::ErrorMessage(error) => Err(Error::of_host(&error)),
         _ => Err(Error::ConnectionFailed),
     }
 }
 
-async fn subscribe(host: &Host, panes: &BTreeSet<String>) -> Result<Stream, Error> {
-    let everywhere = EVENTS.iter().map(|event| EventSubscription {
+pub(crate) async fn subscribe(host: &Host, events: &[&str], panes: &BTreeSet<String>) -> Result<Stream, Error> {
+    let everywhere = events.iter().map(|event| EventSubscription {
         event: (*event).to_owned(),
         pane_id: None,
     });
