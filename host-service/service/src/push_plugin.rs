@@ -175,8 +175,8 @@ pub(crate) struct PushPlugin {
     serial: Arc<Mutex<()>>,
     /// Agent 觀察者有在執行(能直接送 blocked／done)。還要外掛不是舊版才算真的能直接送。
     observer_running: bool,
-    /// 用來分辨沒裝 herdr;None 只看找不找得到執行檔。
-    herdr_socket: Option<HerdrClient>,
+    /// 用來分辨沒裝 herdr(看 socket 有沒有人在聽);None 一律當作有裝。
+    herdr_client: Option<HerdrClient>,
 }
 
 impl PushPlugin {
@@ -186,7 +186,7 @@ impl PushPlugin {
             home,
             serial: Arc::new(Mutex::new(())),
             observer_running: false,
-            herdr_socket: None,
+            herdr_client: None,
         }
     }
 
@@ -198,12 +198,12 @@ impl PushPlugin {
     }
 
     pub fn with_herdr(mut self, herdr: HerdrClient) -> Self {
-        self.herdr_socket = Some(herdr);
+        self.herdr_client = Some(herdr);
         self
     }
 
     async fn herdr_is_absent(&self) -> bool {
-        crate::herdr_setup::is_absent(self.herdr_socket.as_ref(), &self.herdr).await
+        crate::herdr_setup::is_absent(self.herdr_client.as_ref(), &self.herdr).await
     }
 
     /// 取得共用這份 serial 鎖的更新器。
@@ -679,7 +679,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_updater_waits_for_the_services_own_serial_lock() {
-        // 不存在的執行檔:鎖放開後當成沒裝 herdr 立刻返回,不會碰到真的 herdr。
+        // 不存在的執行檔:鎖放開後 spawn 立刻失敗,不會碰到真的 herdr。
         let missing = HerdrCli::at_path(PathBuf::from("/nonexistent/purrdr-test-herdr"), Vec::new());
         let plugin = PushPlugin::new(missing, None);
         let updater = plugin.updater();

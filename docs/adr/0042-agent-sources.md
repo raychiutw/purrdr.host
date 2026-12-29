@@ -50,10 +50,10 @@
 - **主機不代答**:動作只從 app 的 `agent.prompt`、`agent.stop`、`permission.answer`、`question.answer` 進來;唯一會在之後才送的是使用者自己排進佇列的訊息,只當成訊息送出。唯讀裝置照 schema 的 `x-write` 擋下,稽核記對話識別碼,不記內容。
 - **佇列共用**:做完再送、對象換了就暫停,herdr 與其他來源用同一份邏輯(`agent_observer::send_first`),剛變成暫停時都推播 `queue_paused`。其他來源的 `blocked` 直接變成 `done` 也算做完:輪詢的來源可能看不到中間的 `working`;變成 `idle` 則不算。無法證明送達時暫停成 `unconfirmed`,不自動重送。
 - **主機共用的部分問每個來源**(#543):herdr 與其他來源回答同一組問題(工作中的資料夾、有沒有 Agent 正在工作、執行中的 session,`AgentSessions`),herdr 專屬的操作留在 herdr 的模組。沒有裝(找不到任何 herdr 檔案,socket 也沒人在聽)或沒有設定的來源等於不存在;讀不到的來源是「不知道」,不影響其他來源。
-  - 忙碌檢查(更新主機服務前):任何來源有 Agent 在工作就延後;其他來源讀不到(沒有啟動、需要重新連接、版本不支援)也延後,不當成閒置。herdr 照舊:連不上或回應看不懂視為閒置。
-  - `sessions.list`:各來源正在執行的不列;有來源讀不到時回 `running_unknown`。
-  - `agents.list`:沒裝 herdr 時回清單(沒有來源就是空的),`herdr_state` 只給表明看得懂的 app;herdr 有裝卻連不上、又沒有其他來源時照舊回錯誤。
-  - `file.stat`／`file.read` 與 `git.*`:接受來源回報、在這台主機上的對話資料夾(2026-12-29 使用者同意開放 Orca 的)。排除清單、symlink 解析、大小上限與唯讀裝置規則不變;來源的資料夾是根目錄、家目錄、其上層或排除位置(解析前後)時不放行。
+  - 忙碌檢查(更新主機服務前):任何來源有 Agent 在工作就延後;其他來源讀不到(還在連線、沒有啟動、需要重新連接、版本不支援)也延後,不當成閒置。「沒有啟動」不分連線被拒與逾時:Orca 的終端機與原生聊天由分離的 daemon 持有,關掉 Orca 後 Agent 可能還在跑。自動更新最多連續延後 3 次(`MAXIMUM_DEFERRALS`),之後照常更新。herdr 照舊:連不上或回應看不懂視為閒置。
+  - `sessions.list`:各來源正在執行的不列(Orca 原生聊天的 session id 取自狀態訂閱的 `providerSession`);有來源讀不到,或開著的 Claude／Codex 對話說不出自己的 session id 時回 `running_unknown`。
+  - `agents.list`:有其他來源,或沒裝 herdr 而 app 帶 `accepts_herdr_state` 時回清單(沒有來源就是空的);更舊的 app 沒有任何來源時照舊回錯誤。herdr 有裝卻連不上、又沒有其他來源時照舊回錯誤。
+  - `file.stat`／`file.read` 與 `git.*`:接受來源回報、在這台主機上的對話資料夾(2026-12-29 使用者同意開放 Orca 的)。只限 hello 帶 `accepts_agent_sources` 的 app;已結束的 Agent(終端機沒有 handle)的資料夾不放行,Windows 上不是磁碟機路徑(UNC)的一律不解析。排除清單、symlink 解析、大小上限與唯讀裝置規則不變;來源的資料夾是根目錄、家目錄、其上層或排除位置(解析前後)時不放行。
   - 沒裝 herdr 時:推播照常開關與查詢,由主機服務直接送,`plugin_installed` 是 false(之後才裝好 herdr 也一樣,用協定現有欄位回報);啟用 Agent 的 herdr 整合、Claude hook、Codex 標題、Antigravity 核准是 `not_applicable`,不寫入。之後裝好 herdr,狀態變成 `not_installed`,重新啟用才安裝。
 - **只適用 herdr 的訊息**:訊息指名的 Pane 屬於哪一類在 `MessageTraits` 宣告;`pane.terminal.*`、`pane.send_text`、`pane.send_keys`、`slash.list` 其他來源也適用;其他來源的識別碼送到 herdr 專用訊息(例如 `pane.read`)回 `agent_action_unsupported`,不會交給 herdr。
 - **skill 清單**(#511):`slash.list` 指名其他來源的對話時,Agent 種類、工作資料夾與 Claude 的 session 取自那個來源的清單,掃描規則與 herdr 的 Pane 共用。讀 Claude 的對話紀錄要用 Agent 自己的識別碼;Orca 只給終端機對話的,原生聊天就只有使用者層與專案層。來源不能用、對話已不在、不認得的 Agent 種類、Agent 在別台電腦上跑時回動作錯誤,不回別的清單。
@@ -61,7 +61,7 @@
 - **來源不能用時**:對話留在清單上,狀態 `unknown`、沒有任何能力、不給對話參照。沒有設定的來源完全不出現在清單上,只在 `ade.status` 列出狀態與版本(#509)。
 - **對話參照是安全邊界**:app 拿到的是主機隨機產生的值,只在發給它的那條連線有效,不含來源自己的識別碼。對話換掉、不在清單上、不再能讀,參照就失效。猜測、過期與別條連線的參照都回 `transcript_not_allowed`。
 - **讀取不佔依序通道**:來源可能是另一個程式,會卡住。以參照讀取在自己的 task 進行,有逾時與數量上限。
-- **相容**:app 在 hello 帶 `accepts_agent_sources` 才會收到其他來源的 Agent、狀態、事件與 `agent_sources` 功能名稱。沒帶的連線收到的內容與只有 herdr 時逐位元組相同。
+- **相容**:app 在 hello 帶 `accepts_agent_sources` 才會收到其他來源的 Agent、狀態、事件與 `agent_sources` 功能名稱。沒帶的連線收到的內容與只有 herdr 時逐位元組相同。例外是保護性的行為,對所有 app 生效:`sessions.list` 不列其他來源正在執行的 session(含 `running_unknown`),忙碌檢查包含所有來源。
 - herdr 的清單每次仍向 herdr 要新的快照(#434),事件轉送與常駐觀察者照舊走 `HerdrState`,不改經 `watch`。herdr 的 `watch` 目前只由契約測試使用。
 
 ## 考慮過但不採用

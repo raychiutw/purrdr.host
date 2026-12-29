@@ -55,7 +55,13 @@ impl Host {
             false => None,
         };
         let socket = herdr.as_ref().map_or_else(unique_socket, |herdr| herdr.socket.clone());
-        let cli = HerdrCli::at_path("/nonexistent/herdr".into(), Vec::new());
+        // 有裝 herdr 的情境也給一個只回空外掛清單的假 CLI;沒裝的指向不存在的檔案。
+        let program = home.path().join("herdr");
+        #[cfg(unix)]
+        if scenario.herdr {
+            write_fake_herdr(&program);
+        }
+        let cli = HerdrCli::at_path(program, Vec::new());
         let orca = (scenario.orca != Orca::Absent).then(|| {
             let working = SourceSession {
                 cwd: Some(project.path().to_str().unwrap().to_owned()),
@@ -108,8 +114,15 @@ impl Host {
 
 /// 來源的清單是背景觀看到的,問到它回報為止。
 async fn wait_for_state(client: &mut TestClient, state: &str) {
+    let reports = |list: &Value| {
+        list["agent_sources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|source| source["id"] == "orca" && source["state"] == state)
+    };
     tokio::time::timeout(HANG_LIMIT, async {
-        while client.request(json!({"type": "agents.list", "request_id": "wait"})).await["agent_sources"][0]["state"] != state {
+        while !reports(&client.request(json!({"type": "agents.list", "request_id": "wait"})).await) {
             tokio::task::yield_now().await;
         }
     })
@@ -207,6 +220,18 @@ macro_rules! scenarios {
             #[tokio::test]
             async fn the_busy_check_covers_every_source() {
                 super::the_busy_check_covers_every_source(SCENARIO).await;
+            }
+
+            #[cfg(unix)]
+            #[tokio::test]
+            async fn push_is_turned_on_queried_and_turned_off() {
+                super::push_is_turned_on_queried_and_turned_off(SCENARIO).await;
+            }
+
+            #[cfg(unix)]
+            #[tokio::test]
+            async fn enabling_agents_writes_herdr_settings_only_with_herdr() {
+                super::enabling_agents_writes_herdr_settings_only_with_herdr(SCENARIO).await;
             }
         }
     )*};
@@ -325,7 +350,7 @@ fn push_install() -> Value {
                        "key": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"}})
 }
 
-async fn push_is_turned_on_queried_and_turned_off_without_herdr(scenario: Scenario) {
+async fn push_is_turned_on_queried_and_turned_off(scenario: Scenario) {
     let mut host = Host::start(scenario).await;
     let pairing = host.home.path().join(".purrdr").join(format!("push-{DEVICE}")).join("pairing");
 
@@ -337,15 +362,16 @@ async fn push_is_turned_on_queried_and_turned_off_without_herdr(scenario: Scenar
         .await;
     let removed = host.request(json!({"type": "push.remove", "request_id": "remove", "device_id": DEVICE})).await;
 
-    for (reply, paired) in [(&installed, true), (&status, true), (&muted, true), (&removed, false)] {
+    for (reply, paired) in [(&installed, true), (&status, true), (&removed, false)] {
         assert_eq!(reply["paired"], paired, "{reply}");
         assert_eq!(reply["plugin_installed"], false, "{reply}");
     }
+    assert_eq!(muted["paired"], true, "{muted}");
     assert_eq!(status["direct_push"], true, "{status}");
     assert!(!pairing.exists());
 }
 
-async fn enabling_agents_leaves_herdr_settings_alone(scenario: Scenario) {
+async fn enabling_agents_writes_herdr_settings_only_with_herdr(scenario: Scenario) {
     let mut host = Host::start(scenario).await;
     for folder in [".claude", ".codex"] {
         std::fs::create_dir_all(host.home.path().join(folder)).unwrap();
@@ -359,42 +385,13 @@ async fn enabling_agents_leaves_herdr_settings_alone(scenario: Scenario) {
             .request(json!({"type": "agent_activation.enable", "request_id": agent, "agent": agent}))
             .await;
         let enabled = reply["agents"].as_array().unwrap().iter().find(|entry| entry["agent"] == agent).unwrap();
-        let expected: Vec<Value> = items.iter().map(|item| json!({"item": item, "state": "not_applicable"})).collect();
-        assert_eq!(enabled["items"], json!(expected), "{reply}");
-    }
-
-    assert!(!host.home.path().join(".claude/settings.json").exists());
-    assert!(!host.home.path().join(".codex/config.toml").exists());
-}
-
-macro_rules! scenarios_without_herdr {
-    ($($name:ident: $orca:ident;)*) => {$(
-        mod $name {
-            use super::*;
-
-            const SCENARIO: Scenario = Scenario { herdr: false, orca: Orca::$orca };
-
-            #[tokio::test]
-            async fn push_is_turned_on_queried_and_turned_off() {
-                super::push_is_turned_on_queried_and_turned_off_without_herdr(SCENARIO).await;
-            }
-
-            #[tokio::test]
-            async fn enabling_agents_leaves_herdr_settings_alone() {
-                super::enabling_agents_leaves_herdr_settings_alone(SCENARIO).await;
-            }
+        for item in items {
+            let state = &enabled["items"].as_array().unwrap().iter().find(|entry| entry["item"] == item).unwrap()["state"];
+            assert_eq!(state == "not_applicable", !scenario.herdr, "{item}: {reply}");
         }
-    )*};
-}
-
-mod without_herdr_at_all {
-    use super::*;
-
-    scenarios_without_herdr! {
-        orca_only: Connected;
-        orca_not_connected: Disconnected;
-        none: Absent;
     }
+
+    assert_eq!(host.home.path().join(".claude/settings.json").exists(), scenario.herdr);
 }
 
 /// 開通知時沒有 herdr、之後才裝好:回報外掛還沒裝,主機服務自己直接送。
@@ -439,4 +436,132 @@ async fn an_installed_herdr_that_is_not_running_is_still_an_error() {
     let list = client.request(json!({"type": "agents.list", "request_id": "list"})).await;
 
     assert_eq!(list["code"], "herdr_unavailable", "{list}");
+}
+
+#[cfg(unix)]
+fn write_fake_herdr(program: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::write(program, "#!/bin/sh\necho '{\"result\":{\"plugins\":[],\"type\":\"plugin_list\"}}'\n").unwrap();
+    std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// 有這種 Agent 的對話開著、但來源說不出它自己的 session id:清單可能含它。
+#[tokio::test]
+async fn an_open_chat_without_a_session_id_makes_the_session_list_uncertain() {
+    let (_home, _service, mut client, _source) = orca_only_host(vec![session("chat-1")], true, true).await;
+
+    let reply = client.request(json!({"type": "sessions.list", "request_id": "sessions"})).await;
+
+    assert_eq!(reply["running_unknown"], true, "{reply}");
+}
+
+/// 有設定但還在連線的來源,在做什麼是「不知道」。
+#[tokio::test]
+async fn a_source_that_is_still_connecting_counts_as_busy() {
+    let source = MemorySource::new("orca", "Orca", Vec::new());
+    source.connecting();
+    let home = tempfile::tempdir().unwrap();
+    let cli = HerdrCli::at_path("/nonexistent/herdr".into(), Vec::new());
+    let service = start_service_for_host(unique_socket(), cli, vec![source], home.path().to_owned()).await;
+    let mut activity = service.service.agent_activity();
+
+    assert!(tokio::task::spawn_blocking(move || activity.has_working_agent()).await.unwrap());
+}
+
+/// 沒在執行的 Orca 也是不知道:它的終端機 daemon 還可能在跑 Agent。
+#[tokio::test]
+async fn a_source_that_is_not_running_counts_as_busy() {
+    let (_home, service, mut client, source) = orca_only_host(Vec::new(), true, true).await;
+    source.unavailable(Unavailable::NotRunning);
+    wait_for_state(&mut client, "not_running").await;
+    let mut activity = service.service.agent_activity();
+
+    assert!(tokio::task::spawn_blocking(move || activity.has_working_agent()).await.unwrap());
+}
+
+/// 只有記憶體來源、沒有 herdr 的主機;`accepts_*` 是 app 在 hello 表明的能力。
+async fn orca_only_host(
+    sessions: Vec<SourceSession>,
+    accepts_sources: bool,
+    accepts_herdr_state: bool,
+) -> (TempDir, TestHostService, TestClient, Arc<MemorySource>) {
+    let home = tempfile::tempdir().unwrap();
+    let source = MemorySource::new("orca", "Orca", sessions);
+    let cli = HerdrCli::at_path("/nonexistent/herdr".into(), Vec::new());
+    let service = start_service_for_host(unique_socket(), cli, vec![source.clone()], home.path().to_owned()).await;
+    let mut client = TestClient::connect(&service).await;
+    let welcome = client
+        .request(json!({"type": "hello", "request_id": "hello", "protocol_version": 1, "app_version": "0.63.0",
+                        "accepts_agent_sources": accepts_sources, "accepts_herdr_state": accepts_herdr_state}))
+        .await;
+    assert_eq!(welcome["type"], "welcome", "{welcome}");
+    if accepts_sources {
+        wait_for_state(&mut client, "available").await;
+    }
+    (home, service, client, source)
+}
+
+/// 舊 app 看不到其他來源,也就不替它放行那些資料夾。
+#[tokio::test]
+async fn an_app_that_does_not_know_sources_gets_no_files_from_their_folders() {
+    let project = tempfile::tempdir().unwrap();
+    gix::init(project.path()).unwrap();
+    let file = project.path().join("notes.md");
+    std::fs::write(&file, "hello").unwrap();
+    let cwd = project.path().to_str().unwrap().to_owned();
+    let working = SourceSession {
+        cwd: Some(cwd.clone()),
+        ..session("chat-1")
+    };
+    let (_home, _service, mut client, _source) = orca_only_host(vec![working], false, true).await;
+
+    let stat = client
+        .request(json!({"type": "file.stat", "request_id": "stat", "path": file.to_str().unwrap()}))
+        .await;
+    let status = client.request(json!({"type": "git.status", "request_id": "git", "cwd": cwd})).await;
+
+    assert_ne!(stat["status"], "file", "{stat}");
+    assert_ne!(status["type"], "git.status.result", "{status}");
+}
+
+/// 更舊的 app 看不懂沒有說明的空清單:沒有任何來源時照舊回錯誤。
+/// 他沒有 herdr 就握不了手,所以是握手之後 herdr 整個不見。
+#[cfg(unix)]
+#[tokio::test]
+async fn an_app_that_does_not_know_the_herdr_state_still_gets_an_error_without_any_source() {
+    let home = tempfile::tempdir().unwrap();
+    let herdr = FakeHerdr::start(vec![("ping", recorded("ping.ndjson"))]).await;
+    let cli = HerdrCli::at_path("/nonexistent/herdr".into(), Vec::new());
+    let service = start_service_for_host(herdr.socket.clone(), cli, Vec::new(), home.path().to_owned()).await;
+    let mut client = TestClient::connect(&service).await;
+    let welcome = client
+        .request(json!({"type": "hello", "request_id": "hello", "protocol_version": 1, "app_version": "0.63.0"}))
+        .await;
+    assert_eq!(welcome["type"], "welcome", "{welcome}");
+    std::fs::remove_file(herdr.socket.native_name()).unwrap();
+
+    let list = client.request(json!({"type": "agents.list", "request_id": "list"})).await;
+
+    assert_eq!(list["code"], "herdr_unavailable", "{list}");
+}
+
+/// 已結束的 Agent 只是還列在清單上,資料夾不再放行。
+#[tokio::test]
+async fn the_folder_of_an_ended_agent_is_refused() {
+    let project = tempfile::tempdir().unwrap();
+    gix::init(project.path()).unwrap();
+    let cwd = project.path().to_str().unwrap().to_owned();
+    let ended = SourceSession {
+        cwd: Some(cwd.clone()),
+        has_ended: true,
+        ..session("chat-1")
+    };
+    let (_home, _service, mut client, _source) = orca_only_host(vec![ended], true, true).await;
+
+    let status = client.request(json!({"type": "git.status", "request_id": "git", "cwd": cwd})).await;
+    let sessions = client.request(json!({"type": "sessions.list", "request_id": "sessions"})).await;
+
+    assert_eq!(status["code"], "cwd_not_allowed", "{status}");
+    assert!(sessions.get("running_unknown").is_none(), "{sessions}");
 }

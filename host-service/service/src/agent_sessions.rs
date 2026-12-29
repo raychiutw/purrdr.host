@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinSet;
 
+use crate::agent_kind::AgentKind;
 use crate::agent_observer::{self, AgentObserver, QueuedDelivery};
 use crate::agent_requests::Change;
 use crate::agent_source::{
@@ -50,28 +51,40 @@ pub(crate) struct Occupancy {
     is_working: bool,
     /// 正在執行的 Agent 自己的 session id。
     session_ids: Vec<String>,
+    /// 有可續接的 Agent 在執行,卻說不出它的 session id。
+    has_unidentified_session: bool,
 }
 
 impl Occupancy {
     pub(crate) fn of_herdr(snapshot: &HerdrSnapshot) -> Self {
         Occupancy {
-            folders: snapshot.agents.iter().filter_map(|agent| agent.cwd.clone()).collect(),
+            folders: local_folders(snapshot.agents.iter().filter_map(|agent| agent.cwd.clone()), cfg!(windows)),
             is_working: snapshot.has_working_agent(),
             session_ids: snapshot.agents.iter().filter_map(|agent| agent.session_id().map(str::to_owned)).collect(),
+            has_unidentified_session: false,
         }
     }
 
     fn of_sessions(sessions: &[SourceSession]) -> Self {
-        let here = || sessions.iter().filter(|session| session.runs_here);
+        let here = || sessions.iter().filter(|session| session.runs_here && !session.has_ended);
+        let resumable = |session: &&SourceSession| {
+            matches!(
+                session.agent.as_deref().and_then(AgentKind::from_source),
+                Some(AgentKind::Claude | AgentKind::Codex)
+            )
+        };
         Occupancy {
-            folders: here()
-                .filter_map(|session| session.cwd.clone())
-                .filter(|cwd| std::path::Path::new(cwd).is_absolute())
-                .collect(),
+            folders: local_folders(here().filter_map(|session| session.cwd.clone()), cfg!(windows)),
             is_working: sessions.iter().any(|session| session.status == AgentStatus::Working),
             session_ids: here().filter_map(|session| session.agent_session_id.clone()).collect(),
+            has_unidentified_session: here().filter(resumable).any(|session| session.agent_session_id.is_none()),
         }
     }
+}
+
+/// 能放行的資料夾:本機的絕對路徑。Windows 的 UNC 路徑一解析就會對外送認證,不收。
+fn local_folders(folders: impl Iterator<Item = String>, windows: bool) -> Vec<String> {
+    folders.filter(|folder| crate::host_files::is_absolute_form_on(folder, windows)).collect()
 }
 
 #[derive(Debug)]
@@ -397,6 +410,7 @@ impl AgentSessions {
         self.others.iter().map(|watched| {
             let listing = watched.listing();
             match listing.state {
+                None if watched.source.is_pending() => Presence::Unknown(None),
                 None => Presence::Absent,
                 Some(AgentSourceState::Available) => Presence::Read(Occupancy::of_sessions(&listing.sessions)),
                 Some(_) => Presence::Unknown(None),
@@ -441,7 +455,10 @@ impl AgentSessions {
         let mut unknown = false;
         for presence in std::iter::once(herdr).chain(self.source_presences()) {
             match presence {
-                Presence::Read(occupancy) => running.extend(occupancy.session_ids),
+                Presence::Read(occupancy) => {
+                    unknown |= occupancy.has_unidentified_session;
+                    running.extend(occupancy.session_ids);
+                }
                 Presence::NotRunning(_) | Presence::Unknown(_) => unknown = true,
                 Presence::Absent => {}
             }
@@ -504,8 +521,13 @@ impl ConnectionSessions {
         self.sessions.herdr()
     }
 
+    /// 看不懂其他來源的 app 看不到那些 Agent,也就不替它放行他們的資料夾。
     pub(crate) async fn working_folders(&self) -> Folders {
-        self.sessions.working_folders().await
+        let mut folders = self.sessions.working_folders().await;
+        if !self.accepts_sources() {
+            folders.sources.clear();
+        }
+        folders
     }
 
     pub(crate) async fn agents_working(&self) -> bool {
@@ -769,6 +791,15 @@ pub(crate) fn request_key(device_id: &str, idempotency_key: Option<&str>) -> Opt
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_drive_letter_folders_are_taken_from_windows_reports() {
+        let reported = [r"\\server\share\project", "//server/share", r"\\?\C:\work", r"C:\work", "relative"];
+
+        let kept = super::local_folders(reported.iter().map(|&folder| folder.to_owned()), true);
+
+        assert_eq!(kept, [r"C:\work"]);
+    }
+
     use futures_util::future::BoxFuture;
     use futures_util::stream::{self, BoxStream};
 
@@ -801,6 +832,7 @@ mod tests {
                 runs_here: true,
                 session: None,
                 agent_session_id: None,
+                has_ended: false,
                 capabilities: vec![AgentCapability::Send],
                 requests: Vec::new(),
             };
@@ -820,6 +852,7 @@ mod tests {
     async fn an_action_the_source_never_finishes_is_unproven() {
         let herdr = HerdrSource::new(
             HerdrSocket::at_path(Platform::current(), "/nonexistent/herdr.sock"),
+            crate::herdr_cli::HerdrCli::at_path("/nonexistent/herdr".into(), Vec::new()),
             TranscriptEnvironment::default(),
             &ObserverOptions::default(),
         );

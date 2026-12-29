@@ -526,3 +526,45 @@ async fn secrets_in_a_chat_are_masked_like_in_any_other_conversation() {
 
     assert!(!page.to_string().contains(&secret), "{page}");
 }
+
+/// 對話開著時,Orca 回報 Agent 自己的 session id:可續接清單不列它,續接不會兩邊同時寫。
+#[tokio::test]
+async fn the_session_of_an_open_chat_is_not_offered_for_resuming() {
+    let orca = FakeOrca::start().await;
+    orca.open_chat("chat-a", "session-a");
+    orca.change_summary(
+        "session-a",
+        json!({"providerSession": {"key": "session_id", "id": "0b9e6f1c-2d4a-4c8e-9f00-5a1b2c3d4e5f"}}),
+    );
+    let home = tempfile::tempdir().unwrap();
+    let project = "/Users/demo/Projects/seed-list";
+    let folder = home
+        .path()
+        .join(".claude/projects")
+        .join(purrdr_host_service::transcript::claude_project_folder(project));
+    std::fs::create_dir_all(&folder).unwrap();
+    let line = json!({"type": "user", "cwd": project, "message": {"role": "user", "content": "繼續"}});
+    std::fs::write(folder.join("0b9e6f1c-2d4a-4c8e-9f00-5a1b2c3d4e5f.jsonl"), format!("{line}\n")).unwrap();
+    let service = start_service_paired_with_orca(unique_socket(), &orca, Some(home.path().to_owned()), None).await;
+    let mut client = TestClient::connect(&service).await;
+    client
+        .request(json!({"type": "hello", "request_id": "hello", "protocol_version": 1, "app_version": "0.63.0",
+                        "accepts_agent_sources": true, "accepts_herdr_state": true}))
+        .await;
+    tokio::time::timeout(HANG_LIMIT, async {
+        while client.request(json!({"type": "agents.list", "request_id": "list"})).await["agents"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let reply = client.request(json!({"type": "sessions.list", "request_id": "sessions"})).await;
+
+    assert_eq!(reply["sessions"], json!([]), "{reply}");
+    assert!(reply.get("running_unknown").is_none(), "{reply}");
+}

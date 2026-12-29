@@ -79,6 +79,10 @@ impl OrcaControl {
         self.connection.borrow().state
     }
 
+    pub(super) fn is_configured(&self) -> bool {
+        self.state() != OrcaState::NotConfigured
+    }
+
     pub(super) fn unlisted_state(&self) -> AdeState {
         match self.state() {
             OrcaState::NotConfigured => self.installation.state(),

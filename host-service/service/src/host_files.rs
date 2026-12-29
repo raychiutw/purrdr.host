@@ -642,8 +642,12 @@ pub(crate) fn is_plain_absolute(path: &str) -> bool {
 
 /// 絕對路徑、沒有控制字元(Windows 只收磁碟機路徑、不含資料流的冒號);`.`／`..` 段落不在這裡擋(`file_scope` 先正規化再比對)。
 pub(crate) fn is_absolute_form(path: &str) -> bool {
+    is_absolute_form_on(path, cfg!(windows))
+}
+
+pub(crate) fn is_absolute_form_on(path: &str, windows: bool) -> bool {
     let is_clean = !path.chars().any(char::is_control);
-    let is_absolute = if cfg!(windows) {
+    let is_absolute = if windows {
         let bytes = path.as_bytes();
         bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/') && !path[2..].contains(':')
     } else {

@@ -523,6 +523,10 @@ impl AgentSource for OrcaSource {
         self.control.unlisted_state()
     }
 
+    fn is_pending(&self) -> bool {
+        self.control.is_configured()
+    }
+
     fn version(&self) -> BoxFuture<'static, Option<String>> {
         self.control.clone().version().boxed()
     }

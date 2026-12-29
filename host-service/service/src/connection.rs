@@ -2564,7 +2564,8 @@ impl SharedHandlers {
     }
 
     fn slash_context_of(&self, kind: Option<AgentKind>, cwd: Option<String>, session_id: Option<String>) -> crate::slash_list::Context {
-        let cwd = cwd.filter(|cwd| std::path::Path::new(cwd).is_absolute());
+        // Windows 的 UNC 路徑一讀就會對外送認證。
+        let cwd = cwd.filter(|cwd| crate::host_files::is_absolute_form(cwd));
         let transcript = session_id.filter(|_| kind == Some(AgentKind::Claude)).and_then(|value| {
             let info = AgentSessionInfo {
                 agent: "claude".to_owned(),
@@ -3192,16 +3193,14 @@ impl SharedHandlers {
             }
             // 有其他來源,或根本沒裝 herdr:清單照給。herdr 有裝卻讀不到、又沒有別的來源時照舊回錯誤。
             Err(failure) => {
-                let has_other_sources = self.agent_sessions.has_other_sources();
-                if !has_other_sources && !crate::herdr_setup::is_absent(Some(&self.herdr), &self.herdr_cli).await {
+                // 沒裝 herdr 的空清單只給看得懂 `herdr_state` 的 app,否則他不知道為什麼是空的。
+                if !self.agent_sessions.has_other_sources()
+                    && !(self.outbound.herdr_aware.load(Ordering::Acquire) && crate::herdr_setup::is_absent(Some(&self.herdr), &self.herdr_cli).await)
+                {
                     return herdr_error(request_id, SNAPSHOT_METHOD, failure);
                 }
-                let herdr_state = match has_other_sources || self.outbound.herdr_aware.load(Ordering::Acquire) {
-                    true => Some(crate::herdr_setup::readiness_after(&self.herdr, &self.herdr_cli, &failure).await),
-                    false => None,
-                };
                 AgentsListResult {
-                    herdr_state,
+                    herdr_state: Some(crate::herdr_setup::readiness_after(&self.herdr, &self.herdr_cli, &failure).await),
                     ..agents_list_result(request_id, &HerdrSnapshot::default(), self.agent_state.shell_activity())
                 }
             }
