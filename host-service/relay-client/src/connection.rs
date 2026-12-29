@@ -156,7 +156,7 @@ impl Connection {
         launch_options::read(&self.host, kind).await
     }
 
-    /// 啟動這種 Agent 時可以選的權限模式;`None` 是這種 Agent 沒有這項設定。和模型清單無關,主機拿不到那份清單時仍可以選。
+    /// 啟動這種 Agent 時可以選的權限模式;`None` 是這種 Agent 沒有這項設定。主機拿不到模型清單時仍可以選,但會等它試著拿,Antigravity 可能要 20 秒。
     pub async fn permission_modes(&self, kind: &AgentKind) -> Result<Option<PermissionModes>, Error> {
         launch_options::read_permission_modes(&self.host, kind).await
     }
