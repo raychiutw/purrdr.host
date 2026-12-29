@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use purrdr_host_service::HostServiceConfig;
 use purrdr_host_service::claude_hook::input_digest;
+use purrdr_host_service::herdr_cli::HerdrCli;
 use purrdr_host_service::screen_requests::Pause;
 use purrdr_host_service::transcript::TranscriptEnvironment;
 use purrdr_relay_client::{
@@ -376,6 +377,7 @@ async fn asking_on_screen(screen: &str) -> (RelayHost, GatedPacing) {
     let observing = pacing.clone();
     let host = RelayHost::start_with(herdr, move |config| HostServiceConfig {
         observer: Some(options(&observing)),
+        herdr_cli: HerdrCli::at_path("/usr/bin/true".into(), Vec::new()),
         ..config
     })
     .await;
@@ -490,6 +492,56 @@ async fn an_answer_the_host_could_not_see_take_effect_times_out(way: Way) {
     assert_eq!(host.herdr.count("pane.send_keys"), 1);
 }
 
+async fn an_answer_herdr_may_have_received_has_an_unknown_outcome_and_is_not_repeated(way: Way) {
+    let (host, _pacing) = asking_on_screen(CLAUDE_BASH).await;
+    let connection = host.connect(way).await;
+    let request = waiting(&mut connection.requests()).await;
+    host.herdr.drops("pane.send_keys");
+
+    let answer = within(connection.answer_approval(&request.id, Decision::AllowOnce)).await;
+
+    assert_eq!(answer, Err(Error::OutcomeUnknown));
+    assert_eq!(host.herdr.count("pane.send_keys"), 1);
+}
+
+#[cfg(unix)]
+async fn an_answer_that_never_reached_herdr_says_why_and_the_request_keeps_waiting(way: Way) {
+    let (host, _pacing) = asking_on_screen(CLAUDE_BASH).await;
+    let connection = host.connect(way).await;
+    let request = waiting(&mut connection.requests()).await;
+    host.herdr.stop_listening();
+
+    let answer = within(connection.answer_approval(&request.id, Decision::AllowOnce)).await;
+    assert_eq!(answer, Err(Error::HerdrStopped));
+    assert_eq!(host.herdr.count("pane.send_keys"), 0);
+
+    host.herdr.set_reply("pane.read", pane_read(CLAUDE_OTHER));
+    host.herdr.listen_again();
+    let answer = within(connection.answer_approval(&request.id, Decision::AllowOnce)).await;
+    assert_eq!(answer, Ok(AnswerOutcome::ScreenChanged), "請求還在等");
+}
+
+#[cfg(unix)]
+async fn an_answer_of_which_herdr_got_the_first_part_has_an_unknown_outcome(way: Way) {
+    let (host, _pacing) = asking_on_screen(CLAUDE_BASH).await;
+    let connection = Arc::new(host.connect(way).await);
+    let request = waiting(&mut connection.requests()).await;
+    let selecting = host.herdr.hold_next("pane.send_keys");
+    let answering = tokio::spawn({
+        let (connection, id) = (connection.clone(), request.id.clone());
+        let denied = Decision::Deny {
+            reason: Some("use pnpm instead".to_owned()),
+        };
+        async move { connection.answer_approval(&id, denied).await }
+    });
+    host.herdr.wait_until(|herdr| herdr.count("pane.send_keys") == 1).await;
+    host.herdr.stop_listening();
+    selecting.release();
+
+    assert_eq!(within(answering).await.unwrap(), Err(Error::OutcomeUnknown), "選項送到了,文字沒有");
+    assert_eq!(host.herdr.count("pane.send_text"), 0);
+}
+
 async fn a_question_the_host_cannot_answer_is_left_to_the_terminal(way: Way) {
     let (host, _pacing) = asking_on_screen(CLAUDE_MULTI).await;
     let connection = host.connect(way).await;
@@ -515,6 +567,19 @@ crate::each_way! {
     an_approval_read_from_the_screen_names_its_options_and_refuses_an_answer_once_the_screen_changed
     an_approval_read_from_the_screen_says_whether_it_is_everything
     an_approval_from_a_hook_says_whether_it_is_everything
+    an_answer_herdr_may_have_received_has_an_unknown_outcome_and_is_not_repeated
     an_answer_the_host_could_not_see_take_effect_times_out
     a_question_the_host_cannot_answer_is_left_to_the_terminal
+}
+
+#[cfg(unix)]
+mod when_herdr_stops {
+    use super::{
+        an_answer_of_which_herdr_got_the_first_part_has_an_unknown_outcome, an_answer_that_never_reached_herdr_says_why_and_the_request_keeps_waiting,
+    };
+
+    crate::each_way! {
+        an_answer_that_never_reached_herdr_says_why_and_the_request_keeps_waiting
+        an_answer_of_which_herdr_got_the_first_part_has_an_unknown_outcome
+    }
 }

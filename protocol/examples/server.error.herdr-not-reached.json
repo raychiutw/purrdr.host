@@ -1,0 +1,1 @@
+{"type":"error","request_id":"r97","code":"herdr_unavailable","message":"cannot connect to herdr socket","herdr_state":"not_running","may_have_reached_herdr":false}

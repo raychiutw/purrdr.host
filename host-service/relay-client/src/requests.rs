@@ -500,7 +500,7 @@ fn refused(error: &ErrorMessage) -> Result<AnswerOutcome, Error> {
         ErrorCode::PaneChanged | ErrorCode::AgentRequestChanged => Ok(AnswerOutcome::ScreenChanged),
         ErrorCode::AgentRequestTerminalOnly => Ok(AnswerOutcome::OnlyInTerminal),
         ErrorCode::InvalidMessage => Err(Error::InvalidAnswer),
-        _ => Err(Error::of_host(error)),
+        _ => Err(Error::of_change(error, Error::of_host)),
     }
 }
 

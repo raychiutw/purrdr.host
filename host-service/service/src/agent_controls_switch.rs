@@ -27,7 +27,7 @@ use crate::agent_pane::Pane;
 use crate::claude_composer;
 use crate::connection::{error, guard_error, herdr_error};
 use crate::conversation::{CommandOutput, parse_command_output};
-use crate::herdr_client::{HerdrClient, HerdrFailure};
+use crate::herdr_client::{HerdrClient, HerdrFailure, Reach};
 use crate::herdr_state::HerdrState;
 use crate::http::blocking;
 use crate::interpretation_diagnostics::{Interpretation, note_unknown};
@@ -805,6 +805,7 @@ pub(crate) struct LivePane<'a> {
     transcript: Option<(std::path::PathBuf, u64)>,
     /// 送過字或鍵(含失敗的嘗試:可能已部分送達)。
     sent_keys: bool,
+    pub(crate) reach: Reach,
 }
 
 impl<'a> LivePane<'a> {
@@ -815,11 +816,14 @@ impl<'a> LivePane<'a> {
             failure: None,
             transcript: None,
             sent_keys: false,
+            reach: Reach::nothing_sent(),
         }
     }
 
     async fn send(&mut self, method: &'static str, params: serde_json::Value) -> bool {
-        match self.herdr.request(method, params).await {
+        let sent = self.herdr.request(method, params).await;
+        self.reach.note(&sent);
+        match sent {
             Ok(_) => true,
             Err(failure) => {
                 self.failure.get_or_insert((method, failure));

@@ -260,7 +260,7 @@ pub async fn readiness(herdr: &HerdrClient, cli: &HerdrCli) -> HerdrReadiness {
 
 /// 已經知道 `ping` 失敗時的判斷;不再問一次 herdr(卡住的 herdr 每問一次要等到逾時)。
 pub async fn readiness_after(herdr: &HerdrClient, cli: &HerdrCli, failure: &HerdrFailure) -> HerdrReadiness {
-    if !matches!(failure, HerdrFailure::Unavailable(_)) || !herdr.nobody_listening().await {
+    if !matches!(failure, HerdrFailure::Unreachable(_) | HerdrFailure::Unavailable(_)) || !herdr.nobody_listening().await {
         return HerdrReadiness::Unknown;
     }
     match locate_runnable(cli).await {

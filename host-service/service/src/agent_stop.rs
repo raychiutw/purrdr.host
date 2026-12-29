@@ -17,7 +17,7 @@ use crate::agent_kind::AgentKind;
 use crate::agent_pane::Pane;
 use crate::agent_source::{AWAITS_ANSWER, ActFailure, ActResult, Outcome};
 use crate::claude_composer;
-use crate::connection::{error, guard_error, herdr_error};
+use crate::connection::{error, guard_error, herdr_error, telling_reach};
 use crate::herdr_client::HerdrFailure;
 use crate::herdr_state::{HerdrState, SNAPSHOT_METHOD};
 use crate::interpretation_diagnostics::{Interpretation, note_unknown};
@@ -223,7 +223,7 @@ pub(crate) enum StopFailure {
     Herdr {
         method: &'static str,
         failure: HerdrFailure,
-        may_have_acted: bool,
+        may_have_reached: Option<bool>,
     },
 }
 
@@ -231,7 +231,7 @@ pub(crate) async fn stop_in_pane(state: &HerdrState, pane_id: &str, target: Agen
     let snapshot = state.snapshot().await.map_err(|failure| StopFailure::Herdr {
         method: SNAPSHOT_METHOD,
         failure,
-        may_have_acted: false,
+        may_have_reached: Some(false),
     })?;
     let entry = snapshot.agent(pane_id).ok_or(StopFailure::NoAgent)?;
     let status = entry.agent_status.unwrap_or(AgentStatus::Unknown);
@@ -244,7 +244,7 @@ pub(crate) async fn stop_in_pane(state: &HerdrState, pane_id: &str, target: Agen
         return Err(StopFailure::Herdr {
             method,
             failure,
-            may_have_acted: matches!(report.outcome, AgentStopOutcome::NotStopped | AgentStopOutcome::Stopped),
+            may_have_reached: pane.reach.0,
         });
     }
     if matches!(report.outcome, AgentStopOutcome::NotStopped | AgentStopOutcome::Unreadable) {
@@ -265,7 +265,11 @@ pub(crate) async fn handle(state: &HerdrState, request: AgentStop) -> ServerMess
     let report = match stop_in_pane(state, &request.pane_id, target).await {
         Ok(report) => report,
         Err(StopFailure::NoAgent) => return error(Some(request.request_id), ErrorCode::HerdrError, "pane has no agent"),
-        Err(StopFailure::Herdr { method, failure, .. }) => return herdr_error(request.request_id, method, failure),
+        Err(StopFailure::Herdr {
+            method,
+            failure,
+            may_have_reached,
+        }) => return telling_reach(herdr_error(request.request_id, method, failure), may_have_reached),
     };
     ServerMessage::AgentStopResult(AgentStopResult {
         request_id: request.request_id,

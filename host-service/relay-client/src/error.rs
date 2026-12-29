@@ -127,7 +127,7 @@ pub enum Error {
     /// 主機忙,或暫時做不到。
     HostBusy,
     /// 會改變主機的請求送出了,但不知道主機做了沒有;操作沒有說可以再送的,不可直接重送。
-    /// 建立、啟動、改名與關閉遇到 herdr 停止時也是這個:重新讀取 [`Connection::workspaces`](crate::Connection::workspaces) 會說 [`Error::HerdrStopped`]。
+    /// 請求確定沒有送到 herdr 時不是這個,而是 [`Error::HerdrStopped`] 這類原因。較舊的主機說不出有沒有送到,建立、啟動、改名與關閉遇到 herdr 停止時一律是這個;重新讀取 [`Connection::workspaces`](crate::Connection::workspaces) 會說原因。
     OutcomeUnknown,
     /// 其他原因,連線沒有完成。
     ConnectionFailed,
@@ -197,7 +197,17 @@ impl Error {
         }
     }
 
-    /// 對會改變主機的請求回了這個錯誤時,herdr 仍可能做了。herdr 已停止或沒安裝在這裡算沒做,送訊息照這個顯示原因;`Host::try_change` 另外把它們也當成可能做了。
+    /// 主機對會改變它的請求回了錯誤時的原因:可能已經送到 herdr 就是結果不明,確定沒有就說原因;主機沒有說時由 `unstated` 判斷。
+    pub(crate) fn of_change(answer: &ErrorMessage, unstated: impl FnOnce(&ErrorMessage) -> Self) -> Self {
+        match answer.may_have_reached_herdr {
+            Some(true) => Error::OutcomeUnknown,
+            Some(false) if answer.code == ErrorCode::HerdrError && answer.herdr_code.is_none() => Error::of_herdr(answer.herdr_state),
+            Some(false) => Error::reason(answer),
+            None => unstated(answer),
+        }
+    }
+
+    /// 主機沒有說有沒有送到 herdr 時,對會改變主機的請求回了這個錯誤,herdr 仍可能做了。herdr 已停止或沒安裝在這裡算沒做,送訊息照這個顯示原因;`Host::try_change` 另外把它們也當成可能做了。
     pub(crate) fn leaves_doubt(answer: &ErrorMessage) -> bool {
         match answer.code {
             ErrorCode::HerdrUnavailable => !matches!(answer.herdr_state, Some(HerdrReadiness::NotInstalled | HerdrReadiness::NotRunning)),

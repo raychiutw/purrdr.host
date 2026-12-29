@@ -45,7 +45,7 @@ pub(crate) async fn stop(host: &Host, chat: &Chat) -> Result<StopReport, Error> 
     };
     let result = match host.request(stop).await? {
         ServerMessage::AgentStopResult(result) => result,
-        ServerMessage::ErrorMessage(error) => return Err(Error::of_host(&error)),
+        ServerMessage::ErrorMessage(error) => return Err(Error::of_change(&error, Error::of_host)),
         _ => return Err(Error::OutcomeUnknown),
     };
     let outcome = match result.outcome {
@@ -89,7 +89,7 @@ async fn interrupt(host: &Host, chat: &Chat) -> Result<StopOutcome, Error> {
     };
     match host.request(escape).await? {
         ServerMessage::PaneSendKeysResult(_) => Ok(StopOutcome::Requested),
-        ServerMessage::ErrorMessage(error) => Err(Error::of_host(&error)),
+        ServerMessage::ErrorMessage(error) => Err(Error::of_change(&error, Error::of_host)),
         _ => Err(Error::OutcomeUnknown),
     }
 }

@@ -176,7 +176,7 @@ fn answer_error(request_id: Option<String>, failure: AnswerError) -> ServerMessa
         AnswerError::Rejected(AnswerFailure::TerminalOnly) => error(request_id, ErrorCode::AgentRequestTerminalOnly, TERMINAL_ONLY_MESSAGE),
         AnswerError::Rejected(AnswerFailure::Invalid(reason)) => error(request_id, ErrorCode::InvalidMessage, &reason),
         AnswerError::PaneChanged(reason) => error(request_id, ErrorCode::PaneChanged, &reason),
-        AnswerError::Herdr(reason) => error(request_id, ErrorCode::HerdrError, &reason),
+        AnswerError::Herdr { reason, may_have_reached } => telling_reach(error(request_id, ErrorCode::HerdrError, &reason), may_have_reached),
     }
 }
 
@@ -522,7 +522,7 @@ struct OutboundSources {
     first_request: crate::first_request_log::FirstRequestProbe,
 }
 
-/// 產生回應那一端的送出口:herdr_unavailable 錯誤在這裡附上 herdr 狀態(只給 hello 帶了
+/// 產生回應那一端的送出口:herdr_unavailable 與確定沒送到 herdr 的錯誤在這裡附上 herdr 狀態(只給 hello 帶了
 /// accepts_herdr_state 的連線)。查狀態可能要等,所以不放在送出迴圈。
 #[derive(Clone)]
 struct Outbox {
@@ -536,7 +536,7 @@ impl Outbox {
     /// 連線已結束(送出段不在了)時回 `Err`。
     async fn send(&self, mut item: Outbound) -> Result<(), ()> {
         if let Outbound::Message(ServerMessage::ErrorMessage(error)) = &mut item
-            && error.code == ErrorCode::HerdrUnavailable
+            && (error.code == ErrorCode::HerdrUnavailable || error.may_have_reached_herdr == Some(false))
             && error.herdr_state.is_none()
             && self.herdr_aware.load(Ordering::Acquire)
         {
@@ -2164,7 +2164,7 @@ impl SharedHandlers {
                 request_id: request.request_id,
                 outcome: None,
             }),
-            Err(failure) => herdr_error(request.request_id, "pane.send_text", failure),
+            Err(failure) => change_error(request.request_id, "pane.send_text", failure),
         }
     }
 
@@ -2271,7 +2271,7 @@ impl SharedHandlers {
                 enter_sent: submitted.enter_sent,
                 outcome: None,
             }),
-            Err(failure) => herdr_error(request.request_id, "agent.prompt", failure),
+            Err(failure) => change_error(request.request_id, "agent.prompt", failure),
         }
     }
 }
@@ -2389,7 +2389,7 @@ impl ClientConnection {
                         ended.herdr_code = Some(code);
                         break;
                     }
-                    Err(HerdrFailure::Unavailable(message) | HerdrFailure::UnexpectedResponse(message)) => {
+                    Err(HerdrFailure::Unreachable(message) | HerdrFailure::Unavailable(message) | HerdrFailure::UnexpectedResponse(message)) => {
                         ended.code = Some(ErrorCode::HerdrUnavailable);
                         ended.message = Some(message);
                         break;
@@ -2931,7 +2931,7 @@ impl SharedHandlers {
                 request_id: request.request_id,
                 outcome: None,
             }),
-            Err(failure) => herdr_error(request.request_id, "pane.send_keys", failure),
+            Err(failure) => change_error(request.request_id, "pane.send_keys", failure),
         }
     }
 
@@ -3385,7 +3385,7 @@ pub(crate) fn herdr_error(request_id: String, method: &str, failure: HerdrFailur
         );
     }
     match failure {
-        HerdrFailure::Unavailable(message) => error(Some(request_id), ErrorCode::HerdrUnavailable, &message),
+        HerdrFailure::Unreachable(message) | HerdrFailure::Unavailable(message) => error(Some(request_id), ErrorCode::HerdrUnavailable, &message),
         HerdrFailure::UnexpectedResponse(message) => error(Some(request_id), ErrorCode::HerdrError, &message),
         HerdrFailure::Herdr { code, message } => {
             let mut herdr_error = error_message(Some(request_id), ErrorCode::HerdrError, &message);
@@ -3393,6 +3393,20 @@ pub(crate) fn herdr_error(request_id: String, method: &str, failure: HerdrFailur
             ServerMessage::ErrorMessage(herdr_error)
         }
     }
+}
+
+/// 會改變主機的請求交給 herdr 時失敗;連同有沒有可能已經送到 herdr。
+pub(crate) fn change_error(request_id: String, method: &str, failure: HerdrFailure) -> ServerMessage {
+    let may_have_reached = failure.may_have_reached();
+    telling_reach(herdr_error(request_id, method, failure), may_have_reached)
+}
+
+/// 在錯誤註明這次的改變有沒有可能已經送到 herdr。
+pub(crate) fn telling_reach(mut reply: ServerMessage, may_have_reached: Option<bool>) -> ServerMessage {
+    if let ServerMessage::ErrorMessage(error) = &mut reply {
+        error.may_have_reached_herdr = may_have_reached;
+    }
+    reply
 }
 
 fn action_outcome(outcome: Outcome) -> AgentActionOutcome {
@@ -3425,7 +3439,7 @@ fn answer_act_error(request_id: String, failure: ActFailure) -> ServerMessage {
 pub(crate) fn guard_error(request_id: String, failure: GuardFailure) -> ServerMessage {
     match failure {
         GuardFailure::Changed(message) => error(Some(request_id), ErrorCode::PaneChanged, &message),
-        GuardFailure::Herdr { method, failure } => herdr_error(request_id, method, failure),
+        GuardFailure::Herdr { method, failure } => telling_reach(herdr_error(request_id, method, failure), Some(false)),
     }
 }
 

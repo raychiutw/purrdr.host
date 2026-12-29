@@ -5029,7 +5029,7 @@ extension HostServiceProtocol {
         public var expectedSession: String?
         /// app 看到的畫面指紋(pane.read 以 source visible、format text 回的 screen)。帶了就先讀畫面比對，不同時不送，回 pane_changed;回答選擇題時用。
         public var expectedScreen: String?
-        /// 送出識別碼(0.56.0 起,raychiutw/purrdr.host#133):app 為這一次送出產生的隨機值(1 到 128 字元)，重送時沿用同一個值。帶了時主機服務先回 request.accepted,再回結果;同一支裝置重送同一個識別碼不會再做一次，而是回第一次的結果(還在進行就等它做完)。識別碼記在主機服務資料夾，重啟後仍有效，保留 24 小時;重啟前沒做完的重送回 request_interrupted。同一個識別碼用在內容不同的請求回 invalid_message。沒帶時照舊(舊版 app)。
+        /// 送出識別碼(0.56.0 起,raychiutw/purrdr.host#133):app 為這一次送出產生的隨機值(1 到 128 字元)，重送時沿用同一個值。帶了時主機服務先回 request.accepted,再回結果;同一支裝置重送同一個識別碼不會再做一次，而是回第一次的結果(還在進行就等它做完);第一次的結果說 may_have_reached_herdr 是 false 時例外,會重新執行。識別碼記在主機服務資料夾，重啟後仍有效，保留 24 小時;重啟前沒做完的重送回 request_interrupted。同一個識別碼用在內容不同的請求回 invalid_message。沒帶時照舊(舊版 app)。
         public var idempotencyKey: String?
 
         public init(requestId: String, paneId: String, text: String, wait: PromptWait? = nil, expectedSession: String? = nil, expectedScreen: String? = nil, idempotencyKey: String? = nil) {
@@ -11652,17 +11652,20 @@ extension HostServiceProtocol {
         public var message: String
         /// code 是 herdr_error 時，herdr 原本的錯誤碼。
         public var herdrCode: String?
-        /// code 是 herdr_unavailable 且這條連線的 hello 帶 accepts_herdr_state 時,herdr 目前的狀態。
+        /// code 是 herdr_unavailable 或 may_have_reached_herdr 是 false,且這條連線的 hello 帶 accepts_herdr_state 時,herdr 目前的狀態。
         public var herdrState: HerdrReadiness?
+        /// 會改變主機的請求沒有完成時,它有沒有可能已經送到 herdr:false 是確定沒有(連不上 herdr,或送出前就停下來),什麼都沒做,可以再送,帶同一個 idempotency_key 也會重新執行;true 是可能已經做了,不可直接重送。省略是主機沒有說:舊版主機服務、herdr 以錯誤碼回應(herdr_code),或與 herdr 無關的錯誤。
+        public var mayHaveReachedHerdr: Bool?
         /// code 是 protocol_version_unsupported 時，主機服務支援的協定版本。
         public var supportedProtocolVersions: [Int]?
 
-        public init(requestId: String? = nil, code: ErrorCode, message: String, herdrCode: String? = nil, herdrState: HerdrReadiness? = nil, supportedProtocolVersions: [Int]? = nil) {
+        public init(requestId: String? = nil, code: ErrorCode, message: String, herdrCode: String? = nil, herdrState: HerdrReadiness? = nil, mayHaveReachedHerdr: Bool? = nil, supportedProtocolVersions: [Int]? = nil) {
             self.requestId = requestId
             self.code = code
             self.message = message
             self.herdrCode = herdrCode
             self.herdrState = herdrState
+            self.mayHaveReachedHerdr = mayHaveReachedHerdr
             self.supportedProtocolVersions = supportedProtocolVersions
         }
 
@@ -11672,6 +11675,7 @@ extension HostServiceProtocol {
             case message
             case herdrCode = "herdr_code"
             case herdrState = "herdr_state"
+            case mayHaveReachedHerdr = "may_have_reached_herdr"
             case supportedProtocolVersions = "supported_protocol_versions"
         }
     }

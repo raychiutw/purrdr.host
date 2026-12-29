@@ -217,7 +217,7 @@ impl Connection {
     }
 
     /// 送出訊息。連線斷了會以同一個識別碼重送,主機不會做兩次;[`Error::OutcomeUnknown`] 是不知道主機做了沒有,
-    /// 再送同一則是安全的。主機對同一則總是回一樣的結果,所以說明原因的錯誤排除之後要用新的一則。
+    /// 再送同一則是安全的。說明原因的錯誤排除之後用新的一則:除了確定沒送到 herdr 的,主機對同一則總是回一樣的結果。
     pub async fn send(&self, message: &OutgoingMessage) -> Result<Delivery, Error> {
         send::send(&self.host, message).await
     }
@@ -993,6 +993,63 @@ mod tests {
             assert_eq!(listed, Err(reason), "讀取仍說得出原因");
             let (discarded, asked) = tokio::join!(connection.discard(&unused), host.meets_herdr_that_is(state));
             assert_eq!((asked.as_str(), discarded), ("agents.list", Err(reason)), "關閉還沒送");
+        }
+        nothing_was_sent(&connection, &mut host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_that_says_whether_herdr_was_reached_is_believed_for_every_change() {
+        let says = |code: &str, state: &str, may_have_reached: Option<bool>| {
+            let mut answer = json!({"type": "error", "code": code, "herdr_state": state, "message": ""});
+            if let Some(may_have_reached) = may_have_reached {
+                answer["may_have_reached_herdr"] = json!(may_have_reached);
+            }
+            answer
+        };
+        let (stopped, unknown) = (Error::HerdrStopped, Error::OutcomeUnknown);
+        // 建立等改變、送訊息、停止、回答各自的結果。
+        let cases = [
+            (says("herdr_unavailable", "not_running", Some(false)), [stopped; 4]),
+            (says("herdr_error", "not_running", Some(false)), [stopped; 4]),
+            (says("herdr_error", "not_installed", Some(false)), [Error::HerdrMissing; 4]),
+            (says("herdr_unavailable", "unknown", Some(false)), [Error::HerdrFailed; 4]),
+            (says("herdr_unavailable", "not_running", Some(true)), [unknown; 4]),
+            (says("herdr_error", "not_running", Some(true)), [unknown; 4]),
+            (says("herdr_unavailable", "not_running", None), [unknown, stopped, stopped, stopped]),
+            (
+                says("herdr_unavailable", "unknown", None),
+                [unknown, unknown, Error::HerdrFailed, Error::HerdrFailed],
+            ),
+            (says("herdr_error", "unknown", None), [unknown, unknown, Error::HerdrFailed, Error::HerdrFailed]),
+        ];
+        let (_relay, connection, mut host) = connected_with("0.30.0", &["agent_requests", "agent_stop"]).await;
+        let listing = list(&connection);
+        let asked = host.request().await;
+        host.reply(agents(&asked, "working")).await;
+        let chat = listing.await.unwrap().unwrap().remove(0);
+        let (tab, approval) = (
+            TabId::from("t".to_owned()),
+            requests::request(serde_json::from_value(asks_to_run(None)).unwrap(), true).id,
+        );
+        for (answer, expected) in cases {
+            let message = OutgoingMessage::to(&chat, "一次").unwrap();
+            let changes: [BoxFuture<'_, Option<Error>>; 4] = [
+                connection.close_tab(&tab).map(Result::err).boxed(),
+                connection.send(&message).map(Result::err).boxed(),
+                connection.stop(&chat).map(Result::err).boxed(),
+                connection.answer_approval(&approval, Decision::AllowOnce).map(Result::err).boxed(),
+            ];
+            for (change, expected) in changes.into_iter().zip(expected) {
+                let answering = async {
+                    let asked = host.request().await;
+                    let mut answer = answer.clone();
+                    answer["request_id"] = asked["request_id"].clone();
+                    host.reply(answer).await;
+                    asked["type"].clone()
+                };
+                let (outcome, asked) = tokio::join!(change, answering);
+                assert_eq!(outcome, Some(expected), "{asked} {answer}");
+            }
         }
         nothing_was_sent(&connection, &mut host).await;
     }

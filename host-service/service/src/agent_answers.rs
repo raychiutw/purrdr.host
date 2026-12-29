@@ -3,7 +3,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::agent_requests::{AgentRequests, AnswerFailure, Content};
-use crate::antigravity_flow;
+use crate::antigravity_flow::{self, Untyped};
 use crate::antigravity_question;
 use crate::codex_requests;
 use crate::herdr_state::HerdrState;
@@ -55,7 +55,10 @@ pub(crate) enum AnswerError {
     /// 畫面已經不是請求當時的選單(什麼都沒送)。
     PaneChanged(String),
     /// herdr 讀不到畫面或拒絕送鍵。
-    Herdr(String),
+    Herdr {
+        reason: String,
+        may_have_reached: Option<bool>,
+    },
 }
 
 impl AgentAnswers {
@@ -116,7 +119,14 @@ impl AgentAnswers {
             .map_err(AnswerError::Rejected)?;
         if let Some((plan, questions)) = typing {
             let typed = antigravity_flow::type_plan(self.state.client(), &self.state, &receipt.pane_id, &receipt.session_id, &plan, &questions).await;
-            if let Err(stopped) = typed {
+            if let Err(Untyped::NothingSent { method, failure }) = &typed {
+                self.requests.abort_answer(&answer.agent_request_id);
+                return Err(AnswerError::Herdr {
+                    reason: format!("herdr {method} failed: {failure:?}"),
+                    may_have_reached: Some(false),
+                });
+            }
+            if let Err(Untyped::Stopped(stopped)) = typed {
                 self.requests.finish_answer(&answer.agent_request_id, AgentRequestOutcome::Unconfirmed);
                 return Ok(QuestionAnswered {
                     leftover_input: stopped.leftover_input.then_some(true),

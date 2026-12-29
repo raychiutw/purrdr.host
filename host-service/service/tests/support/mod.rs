@@ -239,6 +239,23 @@ impl FakeHerdr {
         self.shared.replies.lock().unwrap().insert(method.to_owned(), (reply, Duration::ZERO));
     }
 
+    /// 之後收到 `method` 就關閉連線,不回應(模擬 herdr 收到之後才停)。
+    pub fn drops(&self, method: &str) {
+        self.shared.replies.lock().unwrap().remove(method);
+    }
+
+    /// 不再接受新的連線(模擬 herdr 停止);開著的連線不動。
+    #[cfg(unix)]
+    pub fn stop_listening(&self) {
+        std::fs::remove_file(self.socket.native_name()).unwrap();
+    }
+
+    /// 停止之後在同一個 socket 重新開始聽。
+    #[cfg(unix)]
+    pub fn listen_again(&self) {
+        listen(&self.socket, self.shared.clone());
+    }
+
     /// 下一個 `method` 請求回 `reply`(只一次),之後回到原本的回應。
     pub fn reply_once(&self, method: &str, reply: Value) {
         self.shared.once.lock().unwrap().entry(method.to_owned()).or_default().push_back(reply);

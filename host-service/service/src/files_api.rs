@@ -50,6 +50,7 @@ pub fn roots(request_id: String, state_directory: &Path, home: Option<&Path>) ->
 pub(crate) fn error_message(request_id: Option<String>, code: ErrorCode, message: &str) -> ErrorMessage {
     ErrorMessage {
         herdr_state: None,
+        may_have_reached_herdr: None,
         request_id,
         code,
         message: message.to_owned(),

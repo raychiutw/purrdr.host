@@ -168,6 +168,7 @@ fn new_error_codes_become_codes_a_pre_0_56_app_knows() {
     assert_eq!(legacy_error_code(ErrorCode::DeviceApprovalCodeMismatch), ErrorCode::InvalidMessage);
     let message = ServerMessage::ErrorMessage(ErrorMessage {
         herdr_state: None,
+        may_have_reached_herdr: None,
         request_id: Some("r1".to_owned()),
         code: ErrorCode::DeviceApprovalClosed,
         message: "x".to_owned(),

@@ -14,9 +14,9 @@ use crate::agent_kind::AgentKind;
 use crate::agent_requests::{AgentRequests, Content, DEFAULT_WAIT, Seed};
 use crate::antigravity_question::{self, Expectation, Input, Plan, QuestionBox, QuestionSteps};
 use crate::claude_hook::input_digest;
-use crate::herdr_client::HerdrClient;
+use crate::herdr_client::{HerdrClient, HerdrFailure};
 use crate::herdr_state::HerdrState;
-use crate::pane_guard;
+use crate::pane_guard::{self, GuardFailure};
 use crate::protocol::{AgentRequestKind, AgentRequestOutcome, AgentStatus, Question, QuestionContent, QuestionOption};
 use crate::transcript::{self, TranscriptEnvironment};
 
@@ -183,6 +183,23 @@ pub(crate) struct Stopped {
     pub leftover_input: bool,
 }
 
+/// 沒有送完。
+#[derive(Debug)]
+pub(crate) enum Untyped {
+    /// 送鍵之前就讀不到 herdr。
+    NothingSent {
+        method: &'static str,
+        failure: HerdrFailure,
+    },
+    Stopped(Stopped),
+}
+
+impl From<Stopped> for Untyped {
+    fn from(stopped: Stopped) -> Self {
+        Untyped::Stopped(stopped)
+    }
+}
+
 /// 兩段送鍵:全程核對畫面，對不上就停手。成功回傳表示最後的確認鍵(或 Esc)已送出，之後以對話紀錄確認。
 pub(crate) async fn type_plan(
     herdr: &HerdrClient,
@@ -191,10 +208,12 @@ pub(crate) async fn type_plan(
     session_id: &str,
     plan: &Plan,
     questions: &[crate::question_request::AskedQuestion],
-) -> Result<(), Stopped> {
+) -> Result<(), Untyped> {
     let no_residue = Stopped { leftover_input: false };
-    if pane_guard::check(state, pane_id, Some(session_id), None).await.is_err() {
-        return Err(no_residue);
+    match pane_guard::check(state, pane_id, Some(session_id), None).await {
+        Ok(()) => {}
+        Err(GuardFailure::Changed(_)) => return Err(no_residue.into()),
+        Err(GuardFailure::Herdr { method, failure }) => return Err(Untyped::NothingSent { method, failure }),
     }
     let total = questions.len();
     match plan {
@@ -209,7 +228,7 @@ pub(crate) async fn type_plan(
             wait_for_screen(herdr, pane_id, on_a_question).await.ok_or(no_residue)?;
             send(herdr, "pane.send_keys", json!({"pane_id": pane_id, "keys": ["esc"]}))
                 .await
-                .map_err(|_| Stopped { leftover_input: false })
+                .map_err(|()| Stopped { leftover_input: false }.into())
         }
         Plan::Answer(steps) => {
             let mut unconfirmed_keys = false;
@@ -220,7 +239,8 @@ pub(crate) async fn type_plan(
                 if wait_for_screen(herdr, pane_id, starts_clean).await.is_none() {
                     return Err(Stopped {
                         leftover_input: unconfirmed_keys,
-                    });
+                    }
+                    .into());
                 }
                 unconfirmed_keys = false;
                 for input in &step.selection {
@@ -232,7 +252,8 @@ pub(crate) async fn type_plan(
                     if send(herdr, method, params).await.is_err() {
                         return Err(Stopped {
                             leftover_input: unconfirmed_keys,
-                        });
+                        }
+                        .into());
                     }
                 }
                 if !step.confirm {
@@ -244,12 +265,14 @@ pub(crate) async fn type_plan(
                 if wait_for_screen(herdr, pane_id, shows_selection).await.is_none() {
                     return Err(Stopped {
                         leftover_input: unconfirmed_keys,
-                    });
+                    }
+                    .into());
                 }
                 if send(herdr, "pane.send_keys", json!({"pane_id": pane_id, "keys": ["enter"]})).await.is_err() {
                     return Err(Stopped {
                         leftover_input: unconfirmed_keys,
-                    });
+                    }
+                    .into());
                 }
                 unconfirmed_keys = false;
             }

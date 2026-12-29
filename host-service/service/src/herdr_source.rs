@@ -122,6 +122,7 @@ impl HerdrSource {
             }),
             Err(HerdrFailure::Herdr { code, .. }) if code == "timeout" => Ok(Outcome::Unproven),
             Err(HerdrFailure::Herdr { message, .. }) => Err(ActFailure::Refused(message)),
+            Err(HerdrFailure::Unreachable(_)) => Err(ActFailure::Unavailable),
             Err(HerdrFailure::Unavailable(_) | HerdrFailure::UnexpectedResponse(_)) => Ok(Outcome::Unproven),
         }
     }
@@ -130,8 +131,10 @@ impl HerdrSource {
         match agent_stop::stop_in_pane(&self.state, pane_id, AgentStopTarget::Turn).await {
             Ok(report) => report.into(),
             Err(StopFailure::NoAgent) => Err(ActFailure::Changed),
-            Err(StopFailure::Herdr { may_have_acted: true, .. }) => Ok(Outcome::Unproven),
-            Err(StopFailure::Herdr { .. }) => Err(ActFailure::Unavailable),
+            Err(StopFailure::Herdr {
+                may_have_reached: Some(false), ..
+            }) => Err(ActFailure::Unavailable),
+            Err(StopFailure::Herdr { .. }) => Ok(Outcome::Unproven),
         }
     }
 

@@ -159,6 +159,12 @@ impl AcceptedRequests {
         self.save(&entries);
     }
 
+    fn forget(&self, entry_key: &EntryKey) {
+        let mut entries = self.lock();
+        entries.remove(entry_key);
+        self.save(&entries);
+    }
+
     /// 存檔失敗只少了重啟後的保護，不影響這次請求。
     fn save(&self, entries: &HashMap<EntryKey, Entry>) {
         let file = &self.file;
@@ -185,10 +191,15 @@ impl AcceptedRequests {
 }
 
 impl Completion {
-    /// 記下結果並交給所有在等的連線。
+    /// 記下結果並交給所有在等的連線;確定沒送到 herdr 的不記,同一個識別碼再送時重新執行。
     pub fn finish(mut self, reply: &ServerMessage) {
+        let never_reached = matches!(reply, ServerMessage::ErrorMessage(error) if error.may_have_reached_herdr == Some(false));
         let Ok(reply) = serde_json::to_value(reply) else { return };
-        self.registry.settle(&self.entry_key, Outcome::Finished(reply.clone()));
+        if never_reached {
+            self.registry.forget(&self.entry_key);
+        } else {
+            self.registry.settle(&self.entry_key, Outcome::Finished(reply.clone()));
+        }
         if let Some(sender) = self.sender.take() {
             let _ = sender.send(Some(reply));
         }

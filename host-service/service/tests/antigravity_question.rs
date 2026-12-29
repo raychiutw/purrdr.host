@@ -591,6 +591,27 @@ async fn a_stopped_answer_closes_the_request_as_unconfirmed_and_never_as_answere
     assert_eq!(closed["outcome"], "unconfirmed", "停手時不能對其他裝置謊報已回答:{closed}");
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_that_never_reached_herdr_says_so_and_the_request_keeps_waiting() {
+    let fixture = Fixture::start().await;
+    let mut device = fixture.device().await;
+    let id = fixture.asked(&mut device, &one_drink()).await;
+    fixture.herdr.stop_listening();
+
+    let failed = answer(&mut device, &id, json!([{"selected": ["Tea"]}])).await;
+    assert_eq!(
+        (&failed["code"], &failed["may_have_reached_herdr"]),
+        (&json!("herdr_error"), &json!(false)),
+        "{failed}"
+    );
+
+    fixture.herdr.listen_again();
+    fixture.herdr.script_screens(vec![drink_box(2, 2, 1)]);
+    let stopped = answer(&mut device, &id, json!([{"selected": ["Tea"]}])).await;
+    assert_eq!(stopped["outcome"], "unconfirmed", "請求還在等,第二次才因為畫面對不上停手:{stopped}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fully_typed_answer_closes_the_request_as_answered_only_after_the_keys_were_sent() {
     let fixture = Fixture::start().await;

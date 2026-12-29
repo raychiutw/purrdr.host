@@ -516,7 +516,7 @@ async fn a_message_that_was_not_sent_says_why(way: Way) {
 }
 
 /// `w1:p1` 正在工作;`screens` 是主機依序讀到的畫面。
-async fn herdr_for_stopping(agent: &str, screens: &[&str]) -> FakeHerdr {
+pub(crate) async fn herdr_for_stopping(agent: &str, screens: &[&str]) -> FakeHerdr {
     let mut snapshot = panes(&[("w1:p1", "working")]);
     snapshot["result"]["snapshot"]["agents"][0]["agent"] = json!(agent);
     let herdr = herdr_with(&[]).await;

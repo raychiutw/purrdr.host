@@ -16,7 +16,9 @@ pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// herdr 請求失敗的原因。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HerdrFailure {
-    /// 連不到 socket、沒回應就斷線或逾時(herdr 沒在跑)。
+    /// 連不到 socket(herdr 沒在跑);請求沒有送出。
+    Unreachable(String),
+    /// 連上之後沒回應就斷線或逾時;herdr 可能已經做了。
     Unavailable(String),
     /// herdr 的錯誤 envelope。
     Herdr { code: String, message: String },
@@ -30,6 +32,34 @@ impl HerdrFailure {
         match self {
             HerdrFailure::Herdr { code, message } => code == "invalid_request" && message.contains(&format!("unknown variant `{method}`")),
             _ => false,
+        }
+    }
+
+    /// 這個請求有沒有可能已經送到 herdr;herdr 以錯誤回應時不另外說。
+    pub(crate) fn may_have_reached(&self) -> Option<bool> {
+        match self {
+            HerdrFailure::Unreachable(_) => Some(false),
+            HerdrFailure::Unavailable(_) | HerdrFailure::UnexpectedResponse(_) => Some(true),
+            HerdrFailure::Herdr { .. } => None,
+        }
+    }
+}
+
+/// 分好幾次送往 herdr 的一個改變,目前有沒有可能已經送到一部分;意思同 [`HerdrFailure::may_have_reached`]。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Reach(pub(crate) Option<bool>);
+
+impl Reach {
+    pub(crate) fn nothing_sent() -> Self {
+        Reach(Some(false))
+    }
+
+    pub(crate) fn note<T>(&mut self, sent: &Result<T, HerdrFailure>) {
+        if self.0 != Some(true) {
+            self.0 = match sent {
+                Ok(_) => Some(true),
+                Err(failure) => failure.may_have_reached(),
+            };
         }
     }
 }
@@ -104,7 +134,7 @@ impl HerdrClient {
     async fn exchange(&self, line: &[u8]) -> Result<(BufReader<Box<dyn Duplex>>, String), HerdrFailure> {
         let stream = connect(&self.socket.native_name())
             .await
-            .map_err(|error| HerdrFailure::Unavailable(format!("cannot connect to herdr socket: {error}")))?;
+            .map_err(|error| HerdrFailure::Unreachable(format!("cannot connect to herdr socket: {error}")))?;
         read_first_line(Box::new(stream), line)
             .await
             .map_err(|error| HerdrFailure::Unavailable(format!("herdr socket closed: {error}")))

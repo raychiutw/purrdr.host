@@ -131,7 +131,7 @@ pub(crate) fn refusal(code: &str) -> Value {
     json!({"id": "", "error": {"code": code, "message": "refused"}})
 }
 
-fn created_workspace() -> Value {
+pub(crate) fn created_workspace() -> Value {
     json!({"id": "", "result": {"type": "workspace_created", "workspace": {"workspace_id": "w5"}, "tab": {"tab_id": "w5:t1"}, "root_pane": {"pane_id": "w5:p1"}}})
 }
 
@@ -239,7 +239,7 @@ async fn a_creation_whose_outcome_is_unknown_is_not_repeated(way: Way) {
 }
 
 #[cfg(unix)]
-async fn herdr_that_stops_leaves_the_outcome_unknown_and_the_list_says_it_stopped(way: Way) {
+async fn only_a_change_herdr_received_before_it_stopped_has_an_unknown_outcome(way: Way) {
     let herdr = herdr_with(snapshot(&[("w1", &[("w1:t1", "w1:p1", None)])])).await;
     let host = RelayHost::start_with(herdr, |config| HostServiceConfig {
         herdr_cli: HerdrCli::at_path("/usr/bin/true".into(), Vec::new()),
@@ -261,8 +261,8 @@ async fn herdr_that_stops_leaves_the_outcome_unknown_and_the_list_says_it_stoppe
 
     assert_eq!(
         within(connection.create_tab(&existing(), None)).await.unwrap_err(),
-        Error::OutcomeUnknown,
-        "主機沒說有沒有送到"
+        Error::HerdrStopped,
+        "這一次確定沒有送到"
     );
     assert_eq!(host.herdr.count("tab.create"), 1);
 }
@@ -280,7 +280,7 @@ async fn a_host_without_herdr_says_so_instead_of_showing_an_empty_list(way: Way)
 
     assert_eq!(within(connection.workspaces()).await.unwrap_err(), Error::HerdrMissing);
     assert_eq!(within(connection.chats()).await.unwrap_err(), Error::HerdrMissing);
-    assert_eq!(within(connection.create_tab(&existing(), None)).await.unwrap_err(), Error::OutcomeUnknown);
+    assert_eq!(within(connection.create_tab(&existing(), None)).await.unwrap_err(), Error::HerdrMissing);
 }
 
 pub(crate) async fn new_tab(connection: &Connection) -> NewTab {
@@ -545,10 +545,10 @@ crate::each_way! {
 
 #[cfg(unix)]
 mod when_herdr_stops {
-    use super::{a_host_without_herdr_says_so_instead_of_showing_an_empty_list, herdr_that_stops_leaves_the_outcome_unknown_and_the_list_says_it_stopped};
+    use super::{a_host_without_herdr_says_so_instead_of_showing_an_empty_list, only_a_change_herdr_received_before_it_stopped_has_an_unknown_outcome};
 
     crate::each_way! {
-        herdr_that_stops_leaves_the_outcome_unknown_and_the_list_says_it_stopped
+        only_a_change_herdr_received_before_it_stopped_has_an_unknown_outcome
         a_host_without_herdr_says_so_instead_of_showing_an_empty_list
     }
 }
