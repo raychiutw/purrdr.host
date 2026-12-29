@@ -1454,6 +1454,27 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn whether_the_host_judged_the_last_message_can_be_told_apart() {
+        for judged in [None, Some(false), Some(true)] {
+            let (_relay, connection, mut host) = connected().await;
+            let mut updates = connection.watch_chats();
+            host.shows(&[("a", "idle", "s1")]).await;
+            next_messages(&mut updates).await;
+            let (_, asked) = host.locates().await;
+            let mut answer = preview(&asked["entries"][0]["key"], "v1", "to\u{200e}ken: hunter2");
+            if let Some(judged) = judged {
+                answer["may_contain_secret"] = json!(judged);
+            }
+            host.previews(&asked, &[answer]).await;
+
+            let chats = soon(updates.next()).await.unwrap().unwrap();
+            let message = chats[0].last_message.as_ref().unwrap();
+            assert_eq!((message.may_contain_secret, message.text.as_str()), (judged, "token: hunter2"));
+            assert!(!format!("{chats:?}{message:?}").contains("hunter2"));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_working_chat_is_read_again_every_thirty_seconds_and_a_quiet_one_only_when_it_changes() {
         let (_relay, connection, mut host) = connected().await;
         let mut updates = connection.watch_chats();

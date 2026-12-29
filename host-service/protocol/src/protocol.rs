@@ -1906,6 +1906,9 @@ pub struct ConversationPreview {
     pub date: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_from_user: Option<bool>,
+    /// text 看起來含有密碼、金鑰等機密(raychiutw/purrdr.host#519):與推播「帶內容」同一個判斷,為 true 時推播不帶內容,app 自己發的通知也不要顯示 text。有 text 才給;舊版主機沒有這個欄位,不代表沒有機密。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub may_contain_secret: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<ConversationProgress>,
 }

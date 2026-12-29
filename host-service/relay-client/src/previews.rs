@@ -198,6 +198,7 @@ impl Known {
                 text: printable(text),
                 sent_at: preview.date.clone(),
                 from_user: preview.is_from_user.unwrap_or_default(),
+                may_contain_secret: preview.may_contain_secret,
             }),
             (None, TranscriptPreviewChange::Whole) => None,
             // 只看了附加的部分,裡面沒有新的話。

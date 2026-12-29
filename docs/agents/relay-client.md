@@ -48,6 +48,7 @@
 - 持續更新的內容(聊天列表、Workspace 與版面、對話、核准與提問)走 `host.rs` 的 `Follow`:第一次與每次重新同步都給全部,之後給增減;讀不到時說一次原因並繼續試。接得回時主機留著訂閱,不必重新同步。
 - 連線現在怎麼樣走 `Connection::status`(`status.rs`):連著、重連中與原因、結束與原因。第一次連不上由使用 client 的程式自己重試;連上之後斷線由 client 重連。
 - 聊天的最後一句(`previews.rs`)跟列表分開讀:先給列表,再把要讀的合併成一個請求;只讀新出現、狀態變了或換了對話的,工作中的每 30 秒再讀一次,剛停下來的補讀一次。帶上次的版本,路徑每條連線重新定位;讀不到不影響列表。最後一句是對話內容,`Debug` 不印。
+- 最後一句像不像機密只由主機判斷(`push_preview::may_contain_secret`,和推播同一個函式,案例在 `protocol/push-preview-cases.json`),以 `LastMessage::may_contain_secret` 原樣交給使用端。這裡不另外判斷:`text` 已經清掉格式控制字元,看不出偽裝。空的是主機太舊,使用端自己檢查。
 - 要記住一筆聊天(釘選、選取)用 `Chat::tab`:一筆聊天就是一個 Tab,Agent 重開、換對話或換 Pane 都不變。`ChatId` 是 Agent 現在的 Pane,只用來對它做事。Tab 關掉後 herdr 可能把編號給別的 Tab。
 - Agent 的顯示名稱(`agent_names.rs`)與 app 的 `AgentNames` 一致;認不得的顯示主機給的名稱。
 - `Credentials::address` 是 HTTPS 憑證加入時實際連上的位址,可以顯示;其他連線方式沒有。

@@ -64,6 +64,9 @@ pub struct LastMessage {
     /// UTC 的 RFC 3339;對話紀錄沒有記時是空的。
     pub sent_at: Option<String>,
     pub from_user: bool,
+    /// 主機判斷這句像是含有密碼、金鑰等機密,和主機推播是同一個判斷:是的話不要放進通知。主機看的是還沒清掉格式控制字元的內容。
+    /// 主機太舊、沒有判斷時是空的,不代表沒有機密。
+    pub may_contain_secret: Option<bool>,
 }
 
 impl std::fmt::Debug for LastMessage {

@@ -182,59 +182,15 @@ mod tests {
     }
 
     #[test]
-    fn replies_with_secrets_are_never_summarized() {
-        let samples = [
-            "金鑰在這:-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk=\n-----END OPENSSH PRIVATE KEY-----",
-            "我把 token 設成 ghp_abcdefghijklmnopqrstuvwxyz0123456789 了",
-            "Set password=hunter2 in the config",
-            "db PASSWORD: hunter2",
-            "\"api_key\": \"abc\"",
-            "密碼:hunter2",
-            "用 sk-ant-api03-abcdefghijklmnopqrstuvwx 呼叫",
-            "AKIAIOSFODNN7EXAMPLE 是範例金鑰",
-            "header 是 Authorization: Bearer abc.def",
-            "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig",
-            "連到 postgres://admin:s3cret@db.example.test/app",
-            "hash 是 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
-            "pass**word**=hunter2",
-        ];
-        for sample in samples {
-            assert_eq!(summarize(sample), None, "不該外送:{sample}");
+    fn every_shared_case_is_judged_as_expected_and_a_secret_is_never_summarized() {
+        let file: serde_json::Value = serde_json::from_str(include_str!("../../../protocol/push-preview-cases.json")).unwrap();
+        let cases = file["cases"].as_array().unwrap();
+        assert!(cases.iter().any(|case| case["may_contain_secret"] == true) && cases.iter().any(|case| case["may_contain_secret"] == false));
+        for case in cases {
+            let (name, text) = (&case["name"], case["text"].as_str().unwrap());
+            let secret = case["may_contain_secret"].as_bool().unwrap();
+            assert_eq!(may_contain_secret(text), secret, "{name}");
+            assert_eq!(summarize(text).is_none(), secret, "{name}");
         }
-    }
-
-    #[test]
-    fn disguised_assignments_are_still_caught() {
-        let samples = [
-            "password＝hunter2",
-            "PASSWORD：hunter2",
-            "pass\u{200B}word=x",
-            "pass\u{200D}word = x",
-            "to\u{FEFF}ken: abc",
-            "pass\u{2060}word=x",
-            "ｐａｓｓｗｏｒｄ=hunter2",
-            "password﹦hunter2",
-            "password﹕hunter2",
-            "secret\u{0007}=x",
-            "密\u{200B}碼:hunter2",
-            "Authorization\u{FF1A} Bearer abc",
-        ];
-        for sample in samples {
-            assert_eq!(summarize(sample), None, "不該外送:{sample:?}");
-        }
-    }
-
-    #[test]
-    fn a_secret_past_the_cut_still_blocks_the_whole_summary() {
-        let source = format!("{} password=hunter2", "好".repeat(80));
-
-        assert_eq!(summarize(&source), None);
-    }
-
-    #[test]
-    fn ordinary_words_that_merely_look_technical_pass() {
-        let source = "修好 src/push_preview.rs 的 token 計數(commit abc1234),測試 12 個全綠";
-
-        assert!(summarize(source).is_some());
     }
 }

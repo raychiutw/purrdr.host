@@ -4083,15 +4083,18 @@ extension HostServiceProtocol {
         /// UTC、精確到毫秒的 RFC 3339。
         public var date: String?
         public var isFromUser: Bool?
+        /// text 看起來含有密碼、金鑰等機密(raychiutw/purrdr.host#519):與推播「帶內容」同一個判斷,為 true 時推播不帶內容,app 自己發的通知也不要顯示 text。有 text 才給;舊版主機沒有這個欄位,不代表沒有機密。
+        public var mayContainSecret: Bool?
         public var progress: ConversationProgress?
 
-        public init(key: String, change: TranscriptPreviewChange, version: String, text: String? = nil, date: String? = nil, isFromUser: Bool? = nil, progress: ConversationProgress? = nil) {
+        public init(key: String, change: TranscriptPreviewChange, version: String, text: String? = nil, date: String? = nil, isFromUser: Bool? = nil, mayContainSecret: Bool? = nil, progress: ConversationProgress? = nil) {
             self.key = key
             self.change = change
             self.version = version
             self.text = text
             self.date = date
             self.isFromUser = isFromUser
+            self.mayContainSecret = mayContainSecret
             self.progress = progress
         }
 
@@ -4102,6 +4105,7 @@ extension HostServiceProtocol {
             case text
             case date
             case isFromUser = "is_from_user"
+            case mayContainSecret = "may_contain_secret"
             case progress
         }
     }
