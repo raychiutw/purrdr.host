@@ -1,6 +1,7 @@
 //! 連到主機的 client:以配對連結或自己輸入的位址與配對碼,直接以 HTTPS 或經中繼配對,或加入這台電腦、以 SSH 登入的電腦上的主機服務,再以拿到的憑證連線,看聊天與對話、送訊息、停止 Agent、回答核准與提問、使用終端機(ADR-0030、ADR-0032)。
 //! 不依賴任何介面框架,也不存憑證;要在 tokio runtime 裡使用。
 
+mod ades;
 mod agent_names;
 mod capability;
 mod chats;
@@ -39,7 +40,6 @@ mod stop;
 mod tabs;
 mod terminal;
 mod this_computer;
-mod tools;
 mod workspaces;
 mod worktrees;
 
@@ -50,6 +50,7 @@ use purrdr_relay_wire::pairing_wire::parse_pair_link;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
+pub use ades::{Ade, AdeState};
 pub use capability::Capability;
 pub use chats::{Chat, ChatId, ChatStatus, ChatUpdates, LastMessage, TabId};
 pub use connection::Connection;
@@ -77,7 +78,6 @@ pub use status::{ConnectionStatus, ConnectionStatuses};
 pub use stop::{ForceStopOutcome, StopOutcome, StopReport};
 pub use terminal::{Scroll, ScrollDirection, ScrollSource, Terminal, TerminalEnd, TerminalEvent, TerminalSize};
 pub use this_computer::{HostInstallation, ThisComputer};
-pub use tools::{Tool, ToolState};
 pub use workspaces::{Pane, PaneAgent, PaneId, Tab, Workspace, WorkspaceId, WorkspaceUpdates};
 pub use worktrees::{GitProject, WorktreeError};
 

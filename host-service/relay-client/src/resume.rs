@@ -282,6 +282,12 @@ pub(crate) enum Event {
     Direct(Option<String>),
 }
 
+impl Event {
+    pub(crate) fn is_from_host(&self) -> bool {
+        !matches!(self, Event::AckDue)
+    }
+}
+
 /// 接得回的一條連線,與它承載的 session。
 struct ResumableLine {
     host: SecureWire,
@@ -443,7 +449,7 @@ impl Link {
 
     /// 處理一件事;主機送來新的文字訊息時回傳。會加密送出,不可取消。
     pub(crate) async fn handle(&mut self, event: Event) -> Result<Option<String>, Loss> {
-        if !matches!(event, Event::AckDue) {
+        if event.is_from_host() {
             self.heard_at = Instant::now();
         }
         match (&mut self.line, event) {

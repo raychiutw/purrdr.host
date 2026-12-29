@@ -106,6 +106,8 @@ pub(crate) struct Host {
     pub(crate) tells: mpsc::Sender<Tell>,
     pub(crate) next_id: Arc<AtomicU64>,
     pub(crate) trouble: Trouble,
+    /// 收到過主機的東西幾次,包括 ping。
+    pub(crate) heard: Arc<AtomicU64>,
     pub(crate) greeting: Greeting,
 }
 

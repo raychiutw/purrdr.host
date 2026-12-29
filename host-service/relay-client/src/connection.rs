@@ -12,6 +12,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 
+use crate::ades::{self, Ade};
 use crate::capability::{Capability, Greeting};
 use crate::chats::{self, Chat, ChatId, ChatUpdates, TabId};
 use crate::connector::Connector;
@@ -31,7 +32,6 @@ use crate::status::{ConnectionStatus, ConnectionStatuses, Trouble};
 use crate::stop::{self, ForceStopOutcome, StopReport};
 use crate::tabs;
 use crate::terminal::{Terminal, TerminalSize};
-use crate::tools::{self, Tool};
 use crate::workspaces::{self, PaneId, Workspace, WorkspaceId, WorkspaceUpdates};
 use crate::worktrees::{self, GitProject, WorktreeError};
 
@@ -76,6 +76,7 @@ impl Connection {
             tells,
             next_id: Arc::new(AtomicU64::new(HELLO_ID + 1)),
             trouble: Trouble::default(),
+            heard: Arc::default(),
             greeting: Greeting::default(),
         };
         host.greeting.update(&mut link);
@@ -87,6 +88,7 @@ impl Connection {
             waiting: BTreeMap::new(),
             streams: BTreeMap::new(),
             trouble: host.trouble.clone(),
+            heard: host.heard.clone(),
             greeting: host.greeting.clone(),
         };
         let own_route = route.clone();
@@ -143,10 +145,10 @@ impl Connection {
         OtherChatUpdates::start(self.host.clone())
     }
 
-    /// 主機支援的每個工具(herdr 與其他來源)現在的狀態與版本,包含沒有安裝的;每次都重新看。不必要求其他來源。
-    /// 連得上而主機沒有回答是 [`Error::HostBusy`];其他錯誤是連線的問題。
-    pub async fn tools(&self) -> Result<Vec<Tool>, Error> {
-        tools::list(&self.host).await
+    /// 主機支援的每個 ADE(herdr 與 Orca 等執行 Agent 的工具)現在的狀態與版本,包含沒有安裝的;每次都重新看。不必要求其他來源。
+    /// 連著而主機沒有給能用的回應是 [`Error::HostBusy`]。連不上、重新連線中,或等回應時主機一點聲音都沒有,是連線的錯誤。
+    pub async fn ades(&self) -> Result<Vec<Ade>, Error> {
+        ades::list(&self.host).await
     }
 
     /// 主機上現在的 Workspace,連同它們的 Tab 與 Pane,包含沒有 Agent 的。
@@ -396,6 +398,7 @@ struct Exchange {
     waiting: BTreeMap<u64, Waiting>,
     streams: BTreeMap<u64, Subscription>,
     trouble: Trouble,
+    heard: Arc<AtomicU64>,
     greeting: Greeting,
 }
 
@@ -465,10 +468,16 @@ impl Exchange {
                 },
                 Some(id) = self.left.recv() => self.leave(id, link).await?,
                 Some(tell) = self.told.recv() => self.tell(tell, link).await?,
-                event = link.wait() => if let Some(text) = link.handle(event?).await?
-                    && let Some(fallen_behind) = self.answer(text)
-                {
-                    self.leave(fallen_behind, link).await?;
+                event = link.wait() => {
+                    let event = event?;
+                    if event.is_from_host() {
+                        self.heard.fetch_add(1, Ordering::Relaxed);
+                    }
+                    if let Some(text) = link.handle(event).await?
+                        && let Some(fallen_behind) = self.answer(text)
+                    {
+                        self.leave(fallen_behind, link).await?;
+                    }
                 },
             }
         }
@@ -941,10 +950,10 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn every_tool_the_host_reports_is_listed_in_its_order() {
-        use crate::ToolState as State;
+    async fn every_ade_the_host_reports_is_listed_in_its_order() {
+        use crate::AdeState as State;
         let (_relay, connection, mut host) = connected().await;
-        assert_eq!(connection.tools().await, Err(Error::HostTooOld));
+        assert_eq!(connection.ades().await, Err(Error::HostTooOld));
         nothing_was_sent(&connection, &mut host).await;
 
         let (_relay, connection, mut host) = connected_with("0.40.0", &["ade_status"]).await;
@@ -970,7 +979,7 @@ mod tests {
                 vec![("herdr", "not_installed", State::NotInstalled), ("orca", "not_installed", State::NotInstalled)],
             ),
             (
-                "其他狀態與第三種工具",
+                "其他狀態與第三種 ADE",
                 vec![
                     ("herdr", "unknown", State::Unknown),
                     ("orca", "reconnect_required", State::ReconnectRequired),
@@ -979,35 +988,52 @@ mod tests {
                 ],
             ),
         ];
-        for (situation, tools) in cases {
+        for (situation, ades) in cases {
             let answering = async {
                 let asked = host.request().await;
                 assert_eq!(asked["type"], "ade.status");
-                let ades: Vec<Value> = tools
+                let ades: Vec<Value> = ades
                     .iter()
                     .map(|(id, state, _)| json!({"id": id, "name": id, "state": state, "version": "1.2"}))
                     .collect();
                 host.reply(json!({"type": "ade.status.result", "request_id": asked["request_id"], "ades": ades}))
                     .await;
             };
-            let (listed, ()) = tokio::join!(connection.tools(), answering);
+            let (listed, ()) = tokio::join!(connection.ades(), answering);
             let listed = listed.unwrap();
-            let listed: Vec<_> = listed.iter().map(|tool| (tool.id.as_str(), tool.state, tool.version.as_deref())).collect();
-            let expected: Vec<_> = tools.iter().map(|(id, _, state)| (*id, *state, Some("1.2"))).collect();
+            let listed: Vec<_> = listed.iter().map(|ade| (ade.id.as_str(), ade.state, ade.version.as_deref())).collect();
+            let expected: Vec<_> = ades.iter().map(|(id, _, state)| (*id, *state, Some("1.2"))).collect();
             assert_eq!(listed, expected, "{situation}");
         }
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_host_that_does_not_answer_is_told_apart_from_a_lost_connection() {
-        let (_relay, connection, host) = connected_with("0.40.0", &["ade_status"]).await;
-        assert_eq!(connection.tools().await, Err(Error::HostBusy), "連著,主機沒有回答");
+        let (_relay, connection, mut host) = connected_with("0.40.0", &["ade_status"]).await;
+        let still_there = async {
+            host.request().await;
+            host.channel.send(Frame::Ping).await;
+        };
+        let (listed, ()) = tokio::join!(connection.ades(), still_there);
+        assert_eq!(listed, Err(Error::HostBusy), "連著,主機沒有回答");
+
+        let unusable = async {
+            let asked = host.request().await;
+            host.reply(json!({"type": "tab.close.result", "request_id": asked["request_id"]})).await;
+        };
+        let (listed, ()) = tokio::join!(connection.ades(), unusable);
+        assert_eq!(listed, Err(Error::HostBusy), "回應種類不對");
+
+        assert_eq!(connection.ades().await, Err(Error::ConnectionFailed), "一點聲音都沒有,還沒判定斷線");
+        connection.host.trouble.set(ConnectionStatus::Reconnecting(Error::HostBusy));
+        assert_eq!(connection.ades().await, Err(Error::ConnectionFailed), "重新連線時主機忙");
+        connection.host.trouble.set(ConnectionStatus::Connected);
 
         host.relay_closes(None).await;
         while connection.host.trouble.get().is_none() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert_eq!(connection.tools().await, Err(connection.host.trouble.get().unwrap()));
+        assert_eq!(connection.ades().await, Err(connection.host.trouble.get().unwrap()));
     }
 
     #[tokio::test(start_paused = true)]
