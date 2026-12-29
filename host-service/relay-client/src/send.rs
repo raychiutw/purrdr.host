@@ -97,7 +97,8 @@ pub(crate) async fn send(host: &Host, message: &OutgoingMessage) -> Result<Deliv
             })
         }
         ServerMessage::ErrorMessage(error) if matches!(error.herdr_code.as_deref(), Some("timeout" | "agent_prompt_stalled")) => Ok(Delivery::Sent),
-        ServerMessage::ErrorMessage(error) => Err(Error::of_change(&error)),
+        ServerMessage::ErrorMessage(error) if Error::leaves_doubt(&error) => Err(Error::OutcomeUnknown),
+        ServerMessage::ErrorMessage(error) => Err(Error::of_host(&error)),
         _ => Err(Error::OutcomeUnknown),
     }
 }

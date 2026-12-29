@@ -454,6 +454,16 @@ async fn a_message_that_was_not_sent_says_why(way: Way) {
     );
     let blocked = within(connection.send(&OutgoingMessage::to(&chat, "一").unwrap())).await;
     assert_eq!(blocked, Err(Error::NeedsAnswer));
+    let unsupported = json!({"code": "invalid_request", "message": "invalid request: unknown variant `agent.prompt`, expected one of"});
+    for error in [
+        unsupported,
+        json!({"code": "pane_not_found", "message": ""}),
+        json!({"code": "something_new", "message": ""}),
+    ] {
+        host.herdr.reply_once("agent.prompt", json!({"id": "", "error": error}));
+        let refused = within(connection.send(&OutgoingMessage::to(&chat, "一").unwrap())).await;
+        assert_eq!(refused, Err(Error::HerdrFailed), "既有操作的原因不變:{error}");
+    }
 
     let mut another = panes(&[("w1:p1", "idle")]);
     another["result"]["snapshot"]["agents"][0]["agent_session"]["value"] = json!("another-session");
@@ -464,7 +474,7 @@ async fn a_message_that_was_not_sent_says_why(way: Way) {
     let watcher = host.connect_read_only(way).await;
     let refused = within(watcher.send(&OutgoingMessage::to(&chat, "三").unwrap())).await;
     assert_eq!(refused, Err(Error::ReadOnly));
-    assert_eq!(host.herdr.count("agent.prompt"), 1, "後兩則沒有交給 herdr");
+    assert_eq!(host.herdr.count("agent.prompt"), 4, "後兩則沒有交給 herdr");
 }
 
 /// `w1:p1` 正在工作;`screens` 是主機依序讀到的畫面。

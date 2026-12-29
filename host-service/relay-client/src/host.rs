@@ -133,7 +133,7 @@ impl Host {
     pub(crate) async fn read(&self, capability: Capability, message: impl FnOnce(String) -> ClientMessage) -> Result<ServerMessage, Error> {
         self.require(capability)?;
         match self.request(message).await? {
-            ServerMessage::ErrorMessage(error) => Err(Error::of_host(&error)),
+            ServerMessage::ErrorMessage(error) => Err(Error::reason(&error)),
             reply => Ok(reply),
         }
     }
@@ -150,7 +150,8 @@ impl Host {
         self.require(capability)?;
         match self.ask(limit, &Arc::default(), message).await? {
             ServerMessage::ErrorMessage(error) if error.code == ErrorCode::InvalidMessage => Err(rejected),
-            ServerMessage::ErrorMessage(error) => Err(Error::of_change(&error)),
+            ServerMessage::ErrorMessage(error) if Error::leaves_doubt(&error) => Err(Error::OutcomeUnknown),
+            ServerMessage::ErrorMessage(error) => Err(Error::reason(&error)),
             reply => Ok(reply),
         }
     }

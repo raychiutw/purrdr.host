@@ -132,9 +132,8 @@ impl Error {
             ErrorCode::PaneChanged => Error::ChatChanged,
             ErrorCode::RequestInterrupted => Error::OutcomeUnknown,
             ErrorCode::HerdrError if matches!(answer.herdr_code.as_deref(), Some("agent_blocked" | "agent_input_pending")) => Error::NeedsAnswer,
-            ErrorCode::HerdrError => Error::of_herdr(answer.herdr_code.as_deref()),
-            ErrorCode::HerdrCapabilityMissing => Error::HerdrTooOld,
-            ErrorCode::DirectoryNotFound => Error::FolderNotFound,
+            ErrorCode::HerdrError if answer.herdr_code.as_deref() == Some("agent_not_ready") => Error::AgentNotReady,
+            ErrorCode::HerdrError | ErrorCode::HerdrCapabilityMissing => Error::HerdrFailed,
             ErrorCode::TranscriptNotAllowed
             | ErrorCode::TranscriptUnsupported
             | ErrorCode::TranscriptAbsent
@@ -147,29 +146,35 @@ impl Error {
         }
     }
 
-    fn of_herdr(code: Option<&str>) -> Self {
-        match code {
-            Some("workspace_not_found") => Error::WorkspaceGone,
-            Some("tab_not_found") => Error::TabGone,
-            Some("pane_not_found" | "agent_pane_not_found") => Error::PaneGone,
-            Some("workspace_group_close_required") => Error::WorktreesOpen,
-            Some("unsupported_agent_kind") => Error::AgentUnsupported,
-            Some("agent_pane_busy") => Error::PaneBusy,
-            Some("agent_name_taken") => Error::AgentNameTaken,
-            Some("agent_not_ready") => Error::AgentNotReady,
-            Some(_) => Error::HerdrRefused,
-            None => Error::HerdrFailed,
+    /// 同 [`Error::of_host`],但分得更細。
+    pub(crate) fn reason(answer: &ErrorMessage) -> Self {
+        match (answer.code, answer.herdr_code.as_deref()) {
+            (ErrorCode::HerdrCapabilityMissing, _) => Error::HerdrTooOld,
+            (ErrorCode::DirectoryNotFound, _) => Error::FolderNotFound,
+            (ErrorCode::HerdrError, Some(code)) => match code {
+                "workspace_not_found" => Error::WorkspaceGone,
+                "tab_not_found" => Error::TabGone,
+                "pane_not_found" | "agent_pane_not_found" => Error::PaneGone,
+                "workspace_group_close_required" => Error::WorktreesOpen,
+                "unsupported_agent_kind" => Error::AgentUnsupported,
+                "agent_pane_busy" => Error::PaneBusy,
+                "agent_name_taken" => Error::AgentNameTaken,
+                _ => match Error::of_host(answer) {
+                    Error::HerdrFailed => Error::HerdrRefused,
+                    error => error,
+                },
+            },
+            _ => Error::of_host(answer),
         }
     }
 
-    /// 同 [`Error::of_host`],但請求會改變主機:herdr 可能做了卻沒有回答清楚時是 [`Error::OutcomeUnknown`]。
-    pub(crate) fn of_change(answer: &ErrorMessage) -> Self {
-        let unanswered = match answer.code {
+    /// 對會改變主機的請求回了這個錯誤時,herdr 仍可能做了。
+    pub(crate) fn leaves_doubt(answer: &ErrorMessage) -> bool {
+        match answer.code {
             ErrorCode::HerdrUnavailable => !matches!(answer.herdr_state, Some(HerdrReadiness::NotInstalled | HerdrReadiness::NotRunning)),
             ErrorCode::HerdrError => matches!(answer.herdr_code.as_deref(), None | Some("timeout")),
             _ => false,
-        };
-        if unanswered { Error::OutcomeUnknown } else { Error::of_host(answer) }
+        }
     }
 }
 
