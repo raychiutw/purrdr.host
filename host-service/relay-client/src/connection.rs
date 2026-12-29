@@ -24,7 +24,9 @@ use crate::devices::{self, PairedDevice};
 use crate::error::Error;
 use crate::files::{self, HostFile};
 use crate::folders::{self, FolderListing};
+use crate::herdr_setup::{self, HerdrSetup};
 use crate::host::{Effect, Host, Request, Subscription, TELLS, Tell};
+use crate::host_service::{self, HostServiceStatus, HostServiceUpdate, UpdateChannel};
 use crate::launch_options::{self, LaunchOptions, PermissionModes};
 use crate::message::{OutputId, WorkflowId};
 use crate::new_chat::{self, AgentKind, AgentLaunch, AvailableAgent, Discarded, Launched, NewTab};
@@ -329,6 +331,37 @@ impl Connection {
     /// 讀取查詢到的檔案的內容,每讀完一塊以已經讀了幾 bytes 呼叫 `progress`。查詢之後檔案被改過就是 [`Error::FileChanged`],不會拼出兩個版本。可以取消。
     pub async fn read_file(&self, file: &HostFile, progress: impl FnMut(u64)) -> Result<Vec<u8>, Error> {
         files::read(&self.host, file, progress).await
+    }
+
+    /// 主機服務的版本、有沒有更新、更新頻道與自動更新。主機要去查最新的版本,可能要等一會兒;主機查到後記住十五分鐘。可以取消。
+    pub async fn host_service(&self) -> Result<HostServiceStatus, Error> {
+        host_service::status(&self.host).await
+    }
+
+    /// 把主機服務更新到更新頻道裡最新的版本。不等正在工作的 Agent;先從 [`HostServiceStatus::agents_working`] 看並告訴使用者。
+    pub async fn update_host_service(&self) -> Result<HostServiceUpdate, Error> {
+        host_service::update(&self.host).await
+    }
+
+    /// 開關主機服務在背景自動更新。
+    pub async fn set_auto_update(&self, enabled: bool) -> Result<(), Error> {
+        host_service::set_auto_update(&self.host, enabled).await
+    }
+
+    /// 切換更新頻道;只改設定,不會馬上更新。切回正式版時主機留在現在的 beta 版,等正式版比它新才更新。
+    pub async fn set_update_channel(&self, channel: UpdateChannel) -> Result<(), Error> {
+        host_service::set_channel(&self.host, channel).await
+    }
+
+    /// 主機安裝與啟動 herdr 的進度;重新連線之後也看得到。主機不推送,自己隔一會兒再讀。
+    pub async fn herdr_setup(&self) -> Result<HerdrSetup, Error> {
+        herdr_setup::status(&self.host).await
+    }
+
+    /// 要主機讓 herdr 可以用:沒有安裝就執行 herdr 官方的安裝程式再啟動,有安裝就只啟動。要先說明並取得使用者同意。
+    /// 給的是剛開始的進度,之後看 [`Connection::herdr_setup`];已經在進行就是同一次。斷線也會繼續。
+    pub async fn set_up_herdr(&self) -> Result<HerdrSetup, Error> {
+        herdr_setup::start(&self.host).await
     }
 
     /// 主機上已配對裝置,依配對先後;還在等核准的不在裡面。
@@ -742,7 +775,7 @@ mod tests {
     use crate::pairing::tests::{Far, HostChannel, HostKeys, UP, client, host_keys, wire};
     use crate::{
         AgentRequest, ChatStatus, Client, Completeness, ConnectionStatus, ConversationChange, LastConnected, NewDeviceChange, NewDeviceEnd, PermissionMode,
-        RequestChange, RequestContent, SwitchOutcome,
+        RequestChange, RequestContent, SwitchOutcome, UpdateProgress,
     };
 
     const APP_KEY: &str = "b0a1a2a3a4a5a6a7a8a9aaabacadaeaf202122232425262728292a2b2c2d2e2f";
@@ -1019,9 +1052,10 @@ mod tests {
 
     /// 到目前為止什麼都沒送給主機。
     async fn nothing_was_sent(connection: &Arc<Connection>, host: &mut Host) {
-        let _listing = list(connection);
+        let listing = list(connection);
         assert_eq!(host.request().await["type"], "agents.list");
         assert!(timeout(Duration::from_secs(1), host.channel.receive()).await.is_err());
+        listing.abort();
     }
 
     #[tokio::test(start_paused = true)]
@@ -1441,6 +1475,104 @@ mod tests {
         };
         let (answered, ()) = tokio::join!(connection.approve_new_device(&waiting[0].id, "123456"), interrupted);
         assert_eq!(answered, Err(Error::OutcomeUnknown));
+        nothing_was_sent(&connection, &mut host).await;
+    }
+
+    fn host_service_status(asked: &Value, more: &Value) -> Value {
+        assert_eq!(asked["type"], "host_service.status");
+        let mut status = json!({"type": "host_service.status.result", "request_id": asked["request_id"], "installed_version": "0.30.0",
+                                "latest_version": "0.31.0", "update_available": true, "auto_update": true});
+        status.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        status
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_update_is_judged_by_the_version_the_host_says_after_reconnecting() {
+        let (mut relay, connection, mut host) = connected().await;
+        let starting = async {
+            let asked = host.request().await;
+            assert_eq!(asked["type"], "host_service.update");
+            host.reply(json!({"type": "host_service.update.result", "request_id": asked["request_id"], "outcome": "started", "from_version": "0.30.0", "to_version": "0.31.0"}))
+                .await;
+        };
+        let (started, ()) = tokio::join!(connection.update_host_service(), starting);
+        let Ok(HostServiceUpdate::Started(update)) = started else {
+            panic!("{started:?}")
+        };
+        let old_host = async {
+            let asked = host.request().await;
+            host.reply(host_service_status(&asked, &json!({}))).await;
+        };
+        let (status, ()) = tokio::join!(connection.host_service(), old_host);
+        let status = status.unwrap();
+        assert_eq!((status.channel, status.is_updating), (Some(UpdateChannel::Stable), None));
+        assert_eq!(update.progress(&status), UpdateProgress::NotConfirmed);
+
+        host.relay_closes(None).await;
+        let restarted = async {
+            let mut host = relay.answer().await;
+            host.starts_over_at("0.31.0", &["update_channel"]).await;
+            let asked = host.request().await;
+            host.reply(host_service_status(
+                &asked,
+                &json!({"installed_version": "0.31.0", "channel": "nightly", "updating": true}),
+            ))
+            .await;
+        };
+        let (status, ()) = tokio::join!(connection.host_service(), restarted);
+        let status = status.unwrap();
+        assert_eq!((status.running.as_str(), status.channel), ("0.31.0", None));
+        assert_eq!(update.progress(&status), UpdateProgress::Updated);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_update_asked_for_after_the_host_already_changed_versions_is_not_taken_as_done() {
+        let (mut relay, connection, host) = connected().await;
+        host.relay_closes(None).await;
+        let mut host = relay.answer().await;
+        let newer_host = async {
+            host.starts_over_at("0.31.0", &["update_channel"]).await;
+            let asked = host.request().await;
+            assert_eq!(asked["type"], "host_service.update");
+            host.reply(json!({"type": "host_service.update.result", "request_id": asked["request_id"], "outcome": "started", "from_version": "0.31.0", "to_version": "0.32.0"}))
+                .await;
+            let asked = host.request().await;
+            host.reply(host_service_status(&asked, &json!({"installed_version": "0.31.0", "updating": true})))
+                .await;
+        };
+        let updating = async {
+            let Ok(HostServiceUpdate::Started(update)) = connection.update_host_service().await else {
+                panic!("應該開始更新")
+            };
+            update.progress(&connection.host_service().await.unwrap())
+        };
+        let (progress, ()) = tokio::join!(updating, newer_host);
+        assert_eq!(progress, UpdateProgress::Underway);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_update_whose_answer_was_lost_is_not_asked_for_again_and_an_old_host_is_not_asked() {
+        let (mut relay, connection, mut host) = connected().await;
+        assert_eq!(connection.set_update_channel(UpdateChannel::Beta).await, Err(Error::HostTooOld));
+        assert_eq!(connection.set_up_herdr().await, Err(Error::HostTooOld));
+        assert_eq!(connection.herdr_setup().await, Err(Error::HostTooOld));
+        nothing_was_sent(&connection, &mut host).await;
+
+        let lost = async {
+            assert_eq!(host.request().await["type"], "host_service.update");
+            host.relay_closes(None).await;
+            let mut host = relay.answer().await;
+            host.starts_over().await;
+            host
+        };
+        let (started, mut host) = tokio::join!(connection.update_host_service(), lost);
+        assert_eq!(started, Err(Error::OutcomeUnknown));
+        nothing_was_sent(&connection, &mut host).await;
+
+        let (_relay, connection, mut host) = connected_to("0.6.0").await;
+        assert_eq!(connection.host_service().await, Err(Error::HostTooOld));
+        assert_eq!(connection.update_host_service().await, Err(Error::HostTooOld));
+        assert_eq!(connection.set_auto_update(true).await, Err(Error::HostTooOld));
         nothing_was_sent(&connection, &mut host).await;
     }
 

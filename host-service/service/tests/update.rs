@@ -668,6 +668,22 @@ fn automatic_update_skips_without_counting_a_deferral_while_a_manual_update_hold
     );
 }
 
+#[test]
+fn an_update_from_the_app_that_cannot_start_records_why_and_can_be_tried_again() {
+    let mut installed = InstalledHost::new(InstallPlatform::Linux);
+    let server = FakeReleaseServer::start();
+    publish(&server, InstallPlatform::Linux, "0.5.1", "");
+    let mut updater = installed.updater(&server);
+
+    let failed = updater.launch(&mut FakeLauncher { fails: true, launches: 0 });
+    let recorded = updater.check().unwrap().last_result.unwrap().result;
+    let again = updater.launch(&mut FakeLauncher::default());
+
+    assert!(failed.is_err(), "{failed:?}");
+    assert!(recorded.starts_with("update failed: ") && recorded.contains("spawn failed"), "{recorded}");
+    assert!(again.is_ok(), "{again:?}");
+}
+
 /// 以 herdr 的 `session.snapshot` 判斷 Agent 狀態，跑一次自動檢查(`snapshot` 為 None 時 herdr 沒在跑)。
 fn automatic_check_with_herdr(snapshot: Option<serde_json::Value>) -> (AutomaticOutcome, usize) {
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();

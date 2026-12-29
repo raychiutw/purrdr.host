@@ -1,0 +1,1 @@
+{"type":"host_service.status.result","request_id":"r47","installed_version":"0.30.0","latest_version":"0.31.0","update_available":true,"auto_update":true,"channel":"stable","agents_working":false,"updating":true}

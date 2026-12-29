@@ -150,6 +150,7 @@ mod relay_client_controls;
 mod relay_client_devices;
 mod relay_client_files;
 mod relay_client_folders;
+mod relay_client_host_service;
 mod relay_client_https;
 mod relay_client_launch_options;
 mod relay_client_layouts;

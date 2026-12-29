@@ -160,6 +160,12 @@ pub enum Error {
     FileChanged,
     /// 要清除的是這台裝置自己;什麼都沒做,要移除就用 [`Connection::revoke`](crate::Connection::revoke)。
     ThisDevice,
+    /// 執行中的主機服務不是安裝好的那一份,不能從這裡更新或設定。
+    HostNotManaged,
+    /// 主機服務已經在更新;什麼都沒做。
+    UpdateInProgress,
+    /// 主機查不到最新的版本、啟動不了更新,或存不了設定;什麼都沒改。
+    UpdateFailed,
     /// 註記已經換成別的,已經在別處處理掉,或不能這樣處理;什麼都沒改,重新讀取。
     NoteGone,
     /// Claude Code 外掛同時在改註記,或主機寫不進外掛的檔案;可以再試。
@@ -225,6 +231,9 @@ impl Error {
             (ErrorCode::YouShouldKnowConflict, _) => Error::NotesChanged,
             (ErrorCode::YouShouldKnowNoteChanged | ErrorCode::YouShouldKnowNotFound, _) => Error::NoteGone,
             (ErrorCode::YouShouldKnowInvalidStore, _) => Error::NotesUnreadable,
+            (ErrorCode::HostServiceNotInstalled, _) => Error::HostNotManaged,
+            (ErrorCode::UpdateInProgress, _) => Error::UpdateInProgress,
+            (ErrorCode::UpdateFailed, _) => Error::UpdateFailed,
             (ErrorCode::NotGitRepository, _) => Error::NotGitProject,
             (ErrorCode::TranscriptAbsent, _) => Error::SessionGone,
             (ErrorCode::ClaudeCliNotFound | ErrorCode::CodexNotFound, _) => Error::AgentNotInstalled,
@@ -395,6 +404,9 @@ impl std::fmt::Display for Error {
             Error::FileUnreadable => "The host cannot read this file; check its permissions there.",
             Error::NotAFile => "This path is a folder or something else that cannot be read as a file.",
             Error::FileChanged => "This file changed while it was being read; open it again.",
+            Error::HostNotManaged => "The host service on this host was not installed normally, so it has to be updated on the host.",
+            Error::UpdateInProgress => "The host service is already being updated.",
+            Error::UpdateFailed => "The host could not find the latest version, start the update or save the setting; nothing was changed.",
             Error::ThisDevice => "This is the device you are using, so nothing was done; remove the host here instead.",
             Error::NoteGone => "This note changed or was already handled on the host, so nothing was changed.",
             Error::NotesChanged => "Claude Code was updating the notes at the same time, or the host could not write them; try again.",

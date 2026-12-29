@@ -5382,6 +5382,9 @@ pub struct HostServiceStatusResult {
     /// 0.56.0 起：這台主機現在有沒有 working 的 Agent(herdr 與其他 Agent 來源都算),app 送 host_service.update 前用來提醒使用者;herdr 連不上時不算它,其他來源讀不到時為 true。舊版主機服務沒有這欄。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agents_working: Option<bool>,
+    /// raychiutw/purrdr.host#534:從 app 或背景自動更新啟動的更新還在進行。變成 false 時 last_update 已經是這次的結果。主機上手動執行的 update 不算。舊版主機服務沒有這欄,不知道。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updating: Option<bool>,
 }
 
 /// 上一次檢查或更新的時間與結果(update.json)。

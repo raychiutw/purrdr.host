@@ -11,8 +11,8 @@ use std::time::{Duration, SystemTime};
 use install_support::release::FakeReleaseServer;
 use install_support::{FakeSystem, TestHost, executable_names, fake_host_service, reserved_port};
 use purrdr_host_service::install::{InstallPlatform, InstalledService, Installer};
-use purrdr_host_service::remote_management::{self, InstalledServiceManagement, ServiceManagement};
-use purrdr_host_service::update::{HttpReleaseSource, InstallLocation, UpdateLauncher, Updater};
+use purrdr_host_service::remote_management::{self, HostServiceManagement, InstalledServiceManagement, ServiceManagement};
+use purrdr_host_service::update::{HttpReleaseSource, InstallLocation, UpdateError, UpdateLauncher, UpdateRecord, Updater};
 use serde_json::{Value, json};
 use support::{FakeHerdr, TestClient, TestHostService, recorded, start_service_with_management};
 
@@ -171,7 +171,8 @@ async fn status_reports_installed_and_latest_versions_and_auto_update() {
             "update_available": true,
             "auto_update": true,
             "channel": "stable",
-            "agents_working": false
+            "agents_working": false,
+            "updating": false
         })
     );
 }
@@ -275,12 +276,15 @@ async fn update_replies_before_the_restart_and_the_helper_installs_the_new_versi
     );
     assert_eq!(managed.helper.launches.load(Ordering::SeqCst), 1);
     assert!(installed_executable(&managed).starts_with("fake-host-service 0.5.0 "), "回應時還沒替換、沒重啟");
+    let during = client.request(status("u1s")).await;
+    assert_eq!(during["updating"], true, "{during}");
     allow_helper.send(()).unwrap();
     let helper = managed.helper.finished.lock().unwrap().take().unwrap();
     tokio::task::spawn_blocking(move || helper.join().unwrap()).await.unwrap();
     let after = client.request(status("u2")).await;
     assert_eq!(after["installed_version"], "0.5.1", "{after}");
     assert_eq!(after["last_update"]["result"], "updated 0.5.0 -> 0.5.1", "{after}");
+    assert_eq!(after["updating"], false, "{after}");
 }
 
 /// 錄製的 snapshot 有 `working` 的 Agent;把它們都換成 idle。
@@ -403,6 +407,76 @@ async fn update_reservation_expires_when_the_helper_never_takes_over() {
     assert_eq!(blocked["code"], "update_in_progress", "{blocked}");
     assert_eq!(after_expiry["outcome"], "started", "更新程序一直沒接手，標記過期後可再試：{after_expiry}");
     assert_eq!(managed.helper.launches.load(Ordering::SeqCst), 2);
+}
+
+/// 下載比占位的有效時間久:更新程序拿著鎖就還在進行;沒有人拿著就是它中途不見了。
+#[tokio::test]
+async fn status_says_updating_while_the_helper_holds_the_lock_and_not_after_it_disappears() {
+    let managed = ManagedHost::start().await;
+    publish(&managed.server, "0.5.1", "");
+    let mut client = managed.client(false).await;
+    client.request(update("g1")).await;
+    let mut helper = managed.location();
+    let held = helper.lock().unwrap();
+    managed.advance_clock(Duration::from_secs(3 * 60));
+
+    let downloading = client.request(status("g2")).await;
+    drop(held);
+    let gone = client.request(status("g3")).await;
+
+    assert_eq!(downloading["updating"], true, "{downloading}");
+    assert_eq!(gone["updating"], false, "{gone}");
+}
+
+#[tokio::test]
+async fn an_update_run_on_the_host_meanwhile_leaves_the_one_from_the_app_underway() {
+    let managed = ManagedHost::start().await;
+    publish(&managed.server, "0.5.1", "");
+    let mut client = managed.client(false).await;
+    client.request(update("m1")).await;
+    let mut helper = managed.location();
+    let _held = helper.lock().unwrap();
+
+    let by_hand = Updater::new(HttpReleaseSource::at(&managed.server.url()), managed.location()).apply();
+    let meanwhile = client.request(status("m2")).await;
+
+    assert_eq!(by_hand, Err(UpdateError::InProgress));
+    assert_eq!(meanwhile["updating"], true, "{meanwhile}");
+    assert_eq!(meanwhile["last_update"]["result"], "update to 0.5.1 started", "{meanwhile}");
+}
+
+#[tokio::test]
+async fn an_update_that_ends_while_the_status_is_read_is_not_reported_as_over_with_the_old_result() {
+    let managed = ManagedHost::start().await;
+    let mut helper = managed.location();
+    helper.reserve_launch().unwrap();
+    helper.record_result(&UpdateRecord {
+        checked_at: SystemTime::now(),
+        result: "update to 0.5.1 started".into(),
+    });
+    let releases = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let release_url = format!("http://{}", releases.local_addr().unwrap());
+    let asked = std::thread::spawn(move || {
+        let _asked = releases.accept().unwrap();
+        helper.record_result(&UpdateRecord {
+            checked_at: SystemTime::now(),
+            result: "update failed: no network".into(),
+        });
+        helper.release_launch();
+    });
+    let home = managed.host.home.0.clone();
+    let management = InstalledServiceManagement::new(
+        managed.host.environment(),
+        move || FakeSystem::ready(&home),
+        move || HttpReleaseSource::at(&release_url),
+        |_: &InstalledService<FakeSystem>| -> Box<dyn UpdateLauncher> { panic!("讀狀態不啟動更新程序") },
+    );
+
+    let state = tokio::task::spawn_blocking(move || management.status().unwrap()).await.unwrap();
+
+    asked.join().unwrap();
+    assert_eq!(state.check.last_result.unwrap().result, "update to 0.5.1 started");
+    assert!(state.updating);
 }
 
 #[tokio::test]

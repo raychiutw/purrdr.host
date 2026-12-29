@@ -204,7 +204,12 @@ fn run_update(environment: HostEnvironment, check_only: bool, assume_yes: bool, 
     let mut updater = updater(environment).with_channel_override(channel);
     let (installed, latest) = match updater.check().and_then(|check| check.versions()) {
         Ok(versions) => versions,
-        Err(error) => return fail_update(&error, &rerun),
+        Err(error) => {
+            if !check_only {
+                updater.failed_before_applying(&error);
+            }
+            return fail_update(&error, &rerun);
+        }
     };
     let downgrade = allow_downgrade && latest < installed;
     if latest <= installed && !downgrade {

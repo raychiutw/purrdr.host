@@ -10949,8 +10949,10 @@ extension HostServiceProtocol {
         public var rolledBack: String?
         /// 0.56.0 起：這台主機現在有沒有 working 的 Agent(herdr 與其他 Agent 來源都算),app 送 host_service.update 前用來提醒使用者;herdr 連不上時不算它,其他來源讀不到時為 true。舊版主機服務沒有這欄。
         public var agentsWorking: Bool?
+        /// raychiutw/purrdr.host#534:從 app 或背景自動更新啟動的更新還在進行。變成 false 時 last_update 已經是這次的結果。主機上手動執行的 update 不算。舊版主機服務沒有這欄,不知道。
+        public var updating: Bool?
 
-        public init(requestId: String, installedVersion: String, latestVersion: String? = nil, latestError: String? = nil, updateAvailable: Bool, autoUpdate: Bool, channel: HostServiceChannel? = nil, lastUpdate: HostServiceUpdateRecord? = nil, rolledBack: String? = nil, agentsWorking: Bool? = nil) {
+        public init(requestId: String, installedVersion: String, latestVersion: String? = nil, latestError: String? = nil, updateAvailable: Bool, autoUpdate: Bool, channel: HostServiceChannel? = nil, lastUpdate: HostServiceUpdateRecord? = nil, rolledBack: String? = nil, agentsWorking: Bool? = nil, updating: Bool? = nil) {
             self.requestId = requestId
             self.installedVersion = installedVersion
             self.latestVersion = latestVersion
@@ -10961,6 +10963,7 @@ extension HostServiceProtocol {
             self.lastUpdate = lastUpdate
             self.rolledBack = rolledBack
             self.agentsWorking = agentsWorking
+            self.updating = updating
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -10974,6 +10977,7 @@ extension HostServiceProtocol {
             case lastUpdate = "last_update"
             case rolledBack = "rolled_back"
             case agentsWorking = "agents_working"
+            case updating
         }
     }
 }

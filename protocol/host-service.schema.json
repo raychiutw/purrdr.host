@@ -4862,7 +4862,8 @@
         "channel": { "$ref": "#/$defs/HostServiceChannel", "description": "0.23.0 起(welcome.features 有 update_channel):這台主機的更新頻道(安裝紀錄的設定，預設 stable);latest_version 與 update_available 依這個頻道算。舊版主機服務沒有這欄，等於 stable。" },
         "last_update": { "$ref": "#/$defs/HostServiceUpdateRecord" },
         "rolled_back": { "type": "string", "description": "上次更新後起不來、已換回舊版的版本;背景自動更新不再重試它，host_service.update 仍會再試。更新成功後清掉。" },
-        "agents_working": { "type": "boolean", "description": "0.56.0 起：這台主機現在有沒有 working 的 Agent(herdr 與其他 Agent 來源都算),app 送 host_service.update 前用來提醒使用者;herdr 連不上時不算它,其他來源讀不到時為 true。舊版主機服務沒有這欄。" }
+        "agents_working": { "type": "boolean", "description": "0.56.0 起：這台主機現在有沒有 working 的 Agent(herdr 與其他 Agent 來源都算),app 送 host_service.update 前用來提醒使用者;herdr 連不上時不算它,其他來源讀不到時為 true。舊版主機服務沒有這欄。" },
+        "updating": { "type": "boolean", "description": "raychiutw/purrdr.host#534:從 app 或背景自動更新啟動的更新還在進行。變成 false 時 last_update 已經是這次的結果。主機上手動執行的 update 不算。舊版主機服務沒有這欄,不知道。" }
       },
       "required": ["type", "request_id", "installed_version", "update_available", "auto_update"]
     },

@@ -92,6 +92,12 @@ pub enum Capability {
     DeviceDetails,
     /// 收到並核准新裝置。
     NewDevices,
+    /// 查看與更新主機服務,開關自動更新。
+    HostServiceUpdates,
+    /// 看出更新頻道並切換。
+    UpdateChannels,
+    /// 由主機安裝與啟動 herdr。
+    HerdrSetup,
 }
 
 /// 怎麼看出主機有沒有一項功能。
@@ -147,6 +153,9 @@ impl Capability {
             Capability::PairedDevices => Sign::Since(0, 6, 1),
             Capability::DeviceDetails => Sign::Feature("paired_device_details"),
             Capability::NewDevices => Sign::Feature("device_approval"),
+            Capability::HostServiceUpdates => Sign::Since(0, 6, 1),
+            Capability::UpdateChannels => Sign::Feature("update_channel"),
+            Capability::HerdrSetup => Sign::Feature("herdr_setup"),
         }
     }
 }
@@ -172,6 +181,7 @@ struct Facts {
     features: Vec<String>,
     host_id: Option<String>,
     home: Option<String>,
+    host_service_version: String,
     version: Option<Version>,
 }
 
@@ -184,6 +194,7 @@ impl Greeting {
             host_id: welcome.host_id,
             home: welcome.home_directory,
             version: version(&welcome.host_service_version),
+            host_service_version: welcome.host_service_version,
         };
     }
 
@@ -198,6 +209,11 @@ impl Greeting {
     /// 主機使用者家目錄的完整路徑。
     pub(crate) fn home(&self) -> Option<String> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).home.clone()
+    }
+
+    /// 正在執行的主機服務。
+    pub(crate) fn host_service_version(&self) -> String {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).host_service_version.clone()
     }
 
     pub(crate) fn supports(&self, capability: Capability) -> bool {
