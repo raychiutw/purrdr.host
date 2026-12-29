@@ -9,14 +9,18 @@ use std::future::Future;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use purrdr_host_service::HostServiceConfig;
+use purrdr_host_service::agent_source::{HostLogin, ReportedUsage, SessionUsage, SourceSession, Unavailable};
 use purrdr_host_service::claude_cli::ClaudeCli;
 use purrdr_host_service::codex_usage::CodexCli;
+use purrdr_host_service::protocol::{AgentCapability, PlanUsagePeriod, PlanUsagePeriodKind};
 use purrdr_host_service::transcript::TranscriptEnvironment;
-use purrdr_relay_client::{AgentKind, Capability, Connection, Error, ModelGroup, PlanUsage, UsagePeriod};
+use purrdr_relay_client::{AgentKind, Capability, Connection, Error, ModelGroup, OtherChat, PlanUsage, UsagePeriod};
 use serde_json::{Value, json};
+use support::memory_source::{MemorySource, session};
 use support::relay_host::{RelayHost, Way, within};
 use support::{FakeHerdr, TestClient, recorded};
 use tempfile::TempDir;
@@ -88,6 +92,11 @@ impl Fixture {
     }
 
     async fn start_with(scenario: &str, program: PathBuf) -> Fixture {
+        Fixture::start_beside(scenario, program, &[]).await
+    }
+
+    async fn start_beside(scenario: &str, program: PathBuf, tools: &[&Arc<MemorySource>]) -> Fixture {
+        let tools: Vec<_> = tools.iter().map(|tool| (*tool).clone()).collect();
         let (home, agents) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         std::fs::write(agents.path().join("scenario"), scenario).unwrap();
         let herdr = FakeHerdr::start(vec![
@@ -103,6 +112,7 @@ impl Fixture {
             },
             claude_cli: ClaudeCli::at_path(program.clone(), vec![FAKE_CLAUDE.to_owned(), folder.clone()]),
             codex_cli: CodexCli::at_path(program.clone(), vec![FAKE_CODEX.to_owned(), folder.clone()]),
+            agent_sources: tools.iter().map(|tool| tool.clone() as _).collect(),
             ..config
         })
         .await;
@@ -259,6 +269,153 @@ async fn the_context_of_a_chat_is_read_after_its_latest_reply(way: Way) {
     assert_eq!((context.tokens, context.limit), (470, None), "不猜上限");
 }
 
+const TOOLS: [(&str, &str); 2] = [("seedling", "Seedling 2"), ("later-tool", "Later")];
+
+fn chat_of(key: &str, agent: Option<&str>) -> SourceSession {
+    SourceSession {
+        agent: agent.map(str::to_owned),
+        ..session(key)
+    }
+}
+
+async fn beside(way: Way, tool: &Arc<MemorySource>) -> (Fixture, Connection, Vec<OtherChat>) {
+    let fixture = Fixture::start_beside("", std::env::current_exe().unwrap(), &[tool]).await;
+    let connection = fixture.host.connect_read_only_including_other_sources(way).await;
+    let mut updates = connection.watch_other_chats();
+    let chats = within(async {
+        loop {
+            match updates.next().await.expect("還連著") {
+                Ok(listed) if !listed.chats.is_empty() => return listed.chats,
+                _ => {}
+            }
+        }
+    });
+    let chats = chats.await;
+    (fixture, connection, chats)
+}
+
+fn reported(email: &str, used: f64) -> ReportedUsage {
+    let period = |kind, resets_at: &str| PlanUsagePeriod {
+        kind,
+        used_percentage: used,
+        resets_at: Some(resets_at.to_owned()),
+    };
+    ReportedUsage {
+        periods: vec![
+            period(PlanUsagePeriodKind::FiveHour, "2020-01-01T00:00:00Z"),
+            period(PlanUsagePeriodKind::Week, RESET),
+        ],
+        captured_at: "2026-12-30T00:00:00Z".to_owned(),
+        email: Some(email.to_owned()),
+        workspace: Some("Other garden".to_owned()),
+        stale: false,
+    }
+}
+
+async fn another_tools_chat_on_the_same_plan_shows_the_same_plan(way: Way) {
+    for (id, name) in TOOLS {
+        let tool = MemorySource::new(id, name, vec![chat_of("chat-1", Some("claude"))]);
+        let (fixture, connection, chats) = beside(way, &tool).await;
+        assert!(connection.supports(Capability::OtherUsage));
+        let folder = fixture.home.path().join(".claude");
+        std::fs::create_dir_all(&folder).unwrap();
+        tool.use_plan(SessionUsage {
+            host_login: Some(HostLogin::Folder(folder)),
+            reported: Some(reported("me@example.com", 1.0)),
+            may_change: false,
+        });
+
+        let of_chat = within(connection.other_plan_usage(&chats[0])).await.unwrap();
+
+        assert_eq!(chats[0].kind, Some(kind("claude")));
+        assert_eq!(of_chat, usage(&connection, "claude").await.unwrap(), "{id}");
+        assert_eq!(fixture.launches(), 1, "同一份,主機只問一次");
+        within(connection.refresh_other_plan_usage(&chats[0])).await.unwrap();
+        assert_eq!(fixture.launches(), 2);
+    }
+}
+
+async fn another_tools_chat_on_another_plan_shows_what_the_tool_says(way: Way) {
+    for (id, name) in TOOLS {
+        let tool = MemorySource::new(id, name, vec![chat_of("chat-1", Some("codex"))]);
+        tool.use_plan(SessionUsage {
+            reported: Some(ReportedUsage {
+                stale: true,
+                ..reported("you@example.com", 33.5)
+            }),
+            ..SessionUsage::default()
+        });
+        let (_fixture, connection, chats) = beside(way, &tool).await;
+
+        let of_chat = within(connection.other_plan_usage(&chats[0])).await.unwrap();
+
+        assert_eq!(numbers(&of_chat), [(UsagePeriod::Week, None, 33.5, Some(RESET))]);
+        assert_eq!((of_chat.read_at.as_deref(), of_chat.is_last_known), (Some("2026-12-30T00:00:00Z"), true));
+        let own = usage(&connection, "codex").await.unwrap();
+        assert_ne!(of_chat.account.unwrap(), own.account.unwrap());
+    }
+}
+
+async fn why_another_tools_chat_has_no_usage_can_be_told_apart(way: Way) {
+    let mut mute = chat_of("chat-5", Some("claude"));
+    mute.capabilities = vec![AgentCapability::Send];
+    let sessions = vec![
+        chat_of("chat-1", Some("claude")),
+        chat_of("chat-2", Some("codex")),
+        chat_of("chat-3", Some("agy")),
+        chat_of("chat-4", None),
+        mute,
+    ];
+    let tool = MemorySource::new("seedling", "Seedling 2", sessions);
+    let (_fixture, connection, chats) = beside(way, &tool).await;
+    let mut found = Vec::new();
+    for chat in &chats {
+        found.push((chat.name.as_deref().unwrap(), within(connection.other_plan_usage(chat)).await.map(|_| ())));
+    }
+    found.sort_by_key(|(name, _)| *name);
+    let results: Vec<_> = found.into_iter().map(|(_, result)| result).collect();
+    let (unknown, unsupported) = (Err(Error::UsageUnavailable), Err(Error::UsageUnsupported));
+    assert_eq!(results, [unknown, unknown, unsupported, unsupported, unknown]);
+
+    let chat = |key: &str| chats.iter().find(|chat| chat.name.as_deref() == Some(&format!("對話 {key}"))).unwrap();
+    let context = async |chat: &OtherChat| within(connection.other_context_usage(chat)).await.map(|found| found.map(|_| ()));
+    assert_eq!(context(chat("chat-5")).await, Err(Error::ActionUnsupported));
+    assert_eq!(context(chat("chat-1")).await, Err(Error::ConversationUnavailable), "還沒有對話內容");
+
+    tool.unavailable(Unavailable::NotRunning);
+    let gone = within(async {
+        loop {
+            let listed = connection.other_chats().await.unwrap();
+            if let Some(chat) = listed.chats.into_iter().find(|chat| chat.abilities.is_empty()) {
+                return chat;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    });
+    let gone = gone.await;
+    assert_eq!(within(connection.other_plan_usage(&gone)).await, Err(Error::SourceUnavailable));
+    assert_eq!(context(&gone).await, Err(Error::SourceUnavailable));
+}
+
+async fn the_context_of_another_tools_chat_is_what_the_host_says(way: Way) {
+    for (id, name) in TOOLS {
+        let tool = MemorySource::new(id, name, vec![session("chat-1")]);
+        tool.say("conversation-chat-1", "user", "早");
+        let (_fixture, connection, chats) = beside(way, &tool).await;
+        let read = async || within(connection.other_context_usage(&chats[0])).await.unwrap();
+        assert_eq!(read().await, None, "沒有數字不是零");
+
+        let before = SystemTime::now();
+        tool.fill_context(470, Some(200_000));
+        let context = read().await.unwrap();
+        assert_eq!((context.tokens, context.limit), (470, Some(200_000)));
+        assert!(context.received_at >= before);
+        tool.fill_context(480, None);
+        let context = read().await.unwrap();
+        assert_eq!((context.tokens, context.limit), (480, None));
+    }
+}
+
 type Test = fn(Way) -> Pin<Box<dyn Future<Output = ()>>>;
 
 fn tests() -> Vec<(String, Way, Test)> {
@@ -277,6 +434,18 @@ fn tests() -> Vec<(String, Way, Test)> {
         }),
         ("the_context_of_a_chat_is_read_after_its_latest_reply", |way| {
             Box::pin(the_context_of_a_chat_is_read_after_its_latest_reply(way))
+        }),
+        ("another_tools_chat_on_the_same_plan_shows_the_same_plan", |way| {
+            Box::pin(another_tools_chat_on_the_same_plan_shows_the_same_plan(way))
+        }),
+        ("another_tools_chat_on_another_plan_shows_what_the_tool_says", |way| {
+            Box::pin(another_tools_chat_on_another_plan_shows_what_the_tool_says(way))
+        }),
+        ("why_another_tools_chat_has_no_usage_can_be_told_apart", |way| {
+            Box::pin(why_another_tools_chat_has_no_usage_can_be_told_apart(way))
+        }),
+        ("the_context_of_another_tools_chat_is_what_the_host_says", |way| {
+            Box::pin(the_context_of_another_tools_chat_is_what_the_host_says(way))
         }),
     ];
     let over = |way: Way| tests.iter().map(move |(name, test)| (format!("{way:?}::{name}"), way, *test));

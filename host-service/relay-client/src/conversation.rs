@@ -1,8 +1,8 @@
 //! 一個對話:先給最近的內容,之後推送新的,往前翻用分頁(ADR-0024)。
 
 use purrdr_protocol::{
-    AgentSession, ClientMessage, ConversationClose, ConversationOlder, ConversationOpen, ConversationPage, ConversationSubagent, ErrorCode, ServerMessage,
-    SessionReference, TranscriptLocate, TranscriptLocateResult, TranscriptStreamEnd,
+    AgentSession, ClientMessage, ConversationClose, ConversationOlder, ConversationOpen, ConversationOpenResult, ConversationPage, ConversationProgress,
+    ConversationSubagent, ErrorCode, ServerMessage, SessionReference, TranscriptLocate, TranscriptLocateResult,
 };
 use tokio::sync::mpsc;
 
@@ -147,12 +147,12 @@ impl Follow for Reader {
     async fn follow(&mut self, host: &Host, outlet: &mut Outlet<ConversationChange>) -> Result<(), Error> {
         host.require(Capability::Conversations)?;
         let place = locate(host, &self.id).await?;
-        let (page, ended, mut updates) = self.open(host, &place).await?;
-        self.show(page, outlet).await;
+        let (opened, mut updates) = open(host, &place, PAGE, self.cursor.clone()).await?;
+        self.show(opened.page, outlet).await;
         if outlet.is_in_trouble() {
             outlet.publish(ConversationChange::Newer(Vec::new())).await;
         }
-        if ended.is_some() {
+        if opened.ended.is_some() {
             return Ok(());
         }
         loop {
@@ -246,28 +246,37 @@ pub(crate) async fn locate_record(host: &Host, id: &ConversationId) -> Result<Tr
     }
 }
 
-impl Reader {
-    async fn open(&self, host: &Host, place: &Located) -> Result<(ConversationPage, Option<TranscriptStreamEnd>, Stream), Error> {
-        let open = |request_id, stream_id| {
-            ClientMessage::ConversationOpen(ConversationOpen {
-                request_id,
-                stream_id,
-                path: place.path(),
-                conversation: place.reference(),
-                limit: PAGE,
-                max_bytes: None,
-                cursor: self.cursor.clone(),
-                live: None,
-            })
-        };
-        let close = |request_id, stream_id| ClientMessage::ConversationClose(ConversationClose { request_id, stream_id });
-        match host.open(open, close).await? {
-            (ServerMessage::ConversationOpenResult(opened), updates) => Ok((opened.page, opened.ended, updates)),
-            (ServerMessage::ErrorMessage(error), _) => Err(Error::of_host(&error)),
-            _ => Err(Error::ConnectionFailed),
-        }
+async fn open(host: &Host, place: &Located, limit: i64, cursor: Option<String>) -> Result<(ConversationOpenResult, Stream), Error> {
+    let open = |request_id, stream_id| {
+        ClientMessage::ConversationOpen(ConversationOpen {
+            request_id,
+            stream_id,
+            path: place.path(),
+            conversation: place.reference(),
+            limit,
+            max_bytes: None,
+            cursor,
+            live: None,
+        })
+    };
+    let close = |request_id, stream_id| ClientMessage::ConversationClose(ConversationClose { request_id, stream_id });
+    match host.open(open, close).await? {
+        (ServerMessage::ConversationOpenResult(opened), updates) => Ok((opened, updates)),
+        (ServerMessage::ErrorMessage(error), _) => Err(Error::of_host(&error)),
+        _ => Err(Error::ConnectionFailed),
     }
+}
 
+/// 對話現在的進度;只看一次,不跟著它。
+pub(crate) async fn progress(host: &Host, id: &ConversationId) -> Result<Option<ConversationProgress>, Error> {
+    let (opened, _) = open(host, &locate(host, id).await?, 1, None).await?;
+    if opened.ended.is_some() {
+        return Err(Error::ConversationUnavailable);
+    }
+    Ok(opened.page.progress)
+}
+
+impl Reader {
     async fn show(&mut self, page: ConversationPage, outlet: &mut Outlet<ConversationChange>) {
         let messages = messages(&page.messages, self.id.is_subagent());
         if page.cursor.is_some() {

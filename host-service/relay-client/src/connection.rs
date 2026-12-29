@@ -538,6 +538,24 @@ impl Connection {
         usage::context(&self.host, chat).await
     }
 
+    /// 同 [`Connection::plan_usage`],給 [`Connection::other_chats`] 裡的聊天,問的是這段對話用的帳號;需要 [`Capability::OtherUsage`]。
+    /// 和主機登入的是同一個帳號時,拿到的就是 [`Connection::plan_usage`] 的那一份;怎麼判斷同一個方案見 [`PlanAccount`](crate::PlanAccount)。
+    /// 這種 Agent 沒有是 [`Error::UsageUnsupported`],主機判斷不出是哪個帳號或問不到是 [`Error::UsageUnavailable`],工具不能用是 [`Error::SourceUnavailable`]。
+    pub async fn other_plan_usage(&self, chat: &OtherChat) -> Result<PlanUsage, Error> {
+        usage::plan_of_other(&self.host, chat, false).await
+    }
+
+    /// 同 [`Connection::other_plan_usage`],但請主機現在就重新查詢。
+    pub async fn refresh_other_plan_usage(&self, chat: &OtherChat) -> Result<PlanUsage, Error> {
+        usage::plan_of_other(&self.host, chat, true).await
+    }
+
+    /// 同 [`Connection::context_usage`],給 [`Connection::other_chats`] 裡的聊天;需要 [`Capability::OtherUsage`]。
+    /// 不能讀的對話([`Ability::Read`](crate::Ability::Read))是 [`Error::ActionUnsupported`];空的是主機現在沒有數字,不是用量為零。
+    pub async fn other_context_usage(&self, chat: &OtherChat) -> Result<Option<ContextUsage>, Error> {
+        usage::context_of_other(&self.host, chat).await
+    }
+
     /// 跟著所有等使用者回答的核准與提問。
     pub fn requests(&self) -> Requests {
         Requests::start(self.host.clone())
@@ -1376,6 +1394,43 @@ mod tests {
             };
             let (listed, ()) = tokio::join!(connection.other_chats(), answering);
             assert_eq!(listed, expected, "沒有設定其他來源時,讀不到 herdr 的錯誤和它們無關");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn usage_of_other_chats_is_not_asked_of_a_host_without_it_and_nothing_known_is_not_zero() {
+        for features in [&["agent_sources"][..], &["agent_sources", "agent_source_usage"]] {
+            let (_relay, connection, mut host) = connected_with("0.40.0", features).await;
+            let answering = async {
+                let asked = host.request().await;
+                let mut listed = agents(&asked, "idle");
+                listed["agent_sources"] = json!([{"id": "later-tool", "name": "Later", "state": "available"}]);
+                let chat = &mut listed["agents"][0];
+                (chat["source"], chat["capabilities"], chat["conversation"]) = (json!("later-tool"), json!(["read"]), json!("ref"));
+                chat["agent"] = json!("codex");
+                host.reply(listed).await;
+            };
+            let (listed, ()) = tokio::join!(connection.other_chats(), answering);
+            let chat = listed.unwrap().chats.remove(0);
+            if features.len() == 1 {
+                assert_eq!(connection.other_plan_usage(&chat).await, Err(Error::HostTooOld));
+                assert_eq!(connection.refresh_other_plan_usage(&chat).await, Err(Error::HostTooOld));
+                assert_eq!(connection.other_context_usage(&chat).await, Err(Error::HostTooOld));
+                nothing_was_sent(&connection, &mut host).await;
+                continue;
+            }
+            let answering = async {
+                let asked = host.request().await;
+                assert_eq!((&asked["type"], &asked["pane_id"]), (&json!("usage.codex"), &json!(chat.id.0)));
+                for _ in 0..5 {
+                    tokio::time::sleep(Duration::from_secs(20)).await;
+                    host.channel.send(Frame::Ping).await;
+                }
+                host.reply(json!({"type": "usage.codex.result", "request_id": asked["request_id"], "captured_at": "2026-12-05T00:00:00Z", "periods": []}))
+                    .await;
+            };
+            let (usage, ()) = tokio::join!(connection.other_plan_usage(&chat), answering);
+            assert_eq!(usage, Err(Error::UsageUnavailable));
         }
     }
 

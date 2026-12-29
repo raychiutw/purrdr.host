@@ -160,7 +160,7 @@ pub enum Error {
     UsageUnsupported,
     /// 主機上沒有開啟這種 Agent 的整合,所以沒有用量。
     UsageNotEnabled,
-    /// 主機問不到用量,也沒有同一個帳號上次的值。
+    /// 主機問不到用量,也沒有同一個帳號上次的值;或判斷不出這段對話用的是哪個帳號。
     UsageUnavailable,
     /// 主機上的設定檔或主機自己的紀錄壞了,主機不敢用它。
     HostSettingsBroken,

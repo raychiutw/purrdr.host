@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use crate::agent_kind::AgentKind;
 use crate::agent_sessions::ConnectionSessions;
 use crate::agent_source::{HostLogin, ReportedUsage, SessionUsage};
-use crate::plan_usage::{PlanUsage, ServedUsage, UsageAccount, UsageFailure, UsageSnapshot};
+use crate::plan_usage::{PlanUsage, ServedUsage, UsageAccount, UsageFailure, UsageSnapshot, without_expired_periods};
 
 const MINIMUM_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const SOURCE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -99,7 +99,7 @@ async fn resolve(host: &PlanUsage, agent: AgentKind, usage: SessionUsage, refres
 
 fn served(reported: ReportedUsage) -> ServedUsage {
     ServedUsage {
-        snapshot: UsageSnapshot {
+        snapshot: without_expired_periods(&UsageSnapshot {
             captured_at: reported.captured_at,
             periods: reported.periods,
             account: Some(UsageAccount {
@@ -107,7 +107,7 @@ fn served(reported: ReportedUsage) -> ServedUsage {
                 workspace: reported.workspace,
                 id: None,
             }),
-        },
+        }),
         stale: reported.stale,
     }
 }

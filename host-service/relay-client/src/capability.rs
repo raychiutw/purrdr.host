@@ -54,6 +54,8 @@ pub enum Capability {
     OtherTerminalSizes,
     /// 讀取與切換其他來源的聊天現在的模型、推理強度與權限模式;連線時要求了其他來源才會有。
     OtherControls,
+    /// 讀取其他來源的聊天的方案用量與 Context 用量;連線時要求了其他來源才會有。
+    OtherUsage,
     /// 列出主機上每個 ADE 的狀態與版本。
     Ades,
     /// 列出每個 ADE 能新增什麼、怎麼讓它可以用。
@@ -152,6 +154,7 @@ impl Capability {
             Capability::OtherSources => Sign::Feature("agent_sources"),
             Capability::OtherTerminalSizes => Sign::Feature("agent_terminal_fit"),
             Capability::OtherControls => Sign::Feature("agent_source_controls"),
+            Capability::OtherUsage => Sign::Feature("agent_source_usage"),
             Capability::Ades => Sign::Feature("ade_status"),
             Capability::Creations => Sign::Feature("ade_creates"),
             Capability::SourceCreation => Sign::Feature("agent_source_create"),

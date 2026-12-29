@@ -105,7 +105,7 @@ impl SourceState {
 }
 
 /// 重置時間已過的週期不顯示成現在的值。
-fn without_expired_periods(snapshot: &UsageSnapshot) -> UsageSnapshot {
+pub(crate) fn without_expired_periods(snapshot: &UsageSnapshot) -> UsageSnapshot {
     let now = SystemTime::now();
     let mut current = snapshot.clone();
     current.periods.retain(|period| {

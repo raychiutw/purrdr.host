@@ -5,12 +5,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use futures_util::future::BoxFuture;
 use futures_util::stream::{BoxStream, StreamExt, unfold};
 use purrdr_host_service::agent_source::{
-    ActFailure, ActResult, ActTarget, Action, AddEnd, AgentControlling, AgentCreating, AgentSource, Answer, ConversationChange, CreateEnd, CreateOptions,
-    NewInSource, Outcome, ReadAt, ReadRequest, Reading, RequestEnd, SourceChange, SourceFailure, SourceSession, SwitchEnd, Unavailable,
+    ActFailure, ActResult, ActTarget, Action, AddEnd, AgentControlling, AgentCreating, AgentSource, AgentUsage, Answer, ConversationChange, CreateEnd,
+    CreateOptions, NewInSource, Outcome, ReadAt, ReadRequest, Reading, RequestEnd, SessionUsage, SourceChange, SourceFailure, SourceSession, SwitchEnd,
+    Unavailable,
 };
 use purrdr_host_service::agent_terminal::AgentTerminals;
 use purrdr_host_service::protocol::{
-    AdeCreatableKind, AgentCapability, AgentControlsState, AgentSourceProject, AgentStatus, AgentSwitchControl, ConversationPage, TranscriptStreamEnd,
+    AdeCreatableKind, AgentCapability, AgentControlsState, AgentSourceProject, AgentStatus, AgentSwitchControl, ConversationPage, ConversationProgress,
+    TranscriptContext, TranscriptStreamEnd,
 };
 use purrdr_host_service::transcript::TranscriptFailure;
 use serde_json::json;
@@ -67,6 +69,8 @@ struct State {
     asked_options: Vec<(AdeCreatableKind, Option<String>, Option<String>)>,
     added: Vec<PathBuf>,
     created: Vec<NewInSource>,
+    usage: SessionUsage,
+    context: Option<TranscriptContext>,
 }
 
 impl State {
@@ -213,6 +217,8 @@ impl MemorySource {
                 asked_options: Vec::new(),
                 added: Vec::new(),
                 created: Vec::new(),
+                usage: SessionUsage::default(),
+                context: None,
             })),
         })
     }
@@ -306,6 +312,15 @@ impl MemorySource {
             Presence::Available => state.creation.clone().ok_or(ActFailure::Unsupported),
             _ => Err(ActFailure::Unavailable),
         }
+    }
+
+    /// 沒有呼叫過的沒有用量可回報。
+    pub fn use_plan(&self, usage: SessionUsage) {
+        self.state().usage = usage;
+    }
+
+    pub fn fill_context(&self, tokens: i64, limit: Option<i64>) {
+        self.state().context = Some(TranscriptContext { tokens, limit });
     }
 
     pub fn hold_changes(&self) {
@@ -407,7 +422,17 @@ impl AgentCreating for MemorySource {
     }
 }
 
+impl AgentUsage for MemorySource {
+    fn usage(&self, _: ActTarget) -> BoxFuture<'static, Result<SessionUsage, SourceFailure>> {
+        Box::pin(std::future::ready(Ok(self.state().usage.clone())))
+    }
+}
+
 impl AgentSource for MemorySource {
+    fn usage(&self) -> Option<&dyn AgentUsage> {
+        Some(self)
+    }
+
     fn creating(&self) -> Option<&dyn AgentCreating> {
         Some(self)
     }
@@ -462,6 +487,12 @@ impl AgentSource for MemorySource {
         let page = ConversationPage {
             cursor: (!is_older).then(|| messages.len().to_string()),
             older_cursor: ((reset || is_older) && range.start > 0).then(|| range.start.to_string()),
+            progress: state.context.clone().map(|context| ConversationProgress {
+                context: Some(context),
+                todos: None,
+                permission_mode: None,
+                observed_permission_modes: None,
+            }),
             ..page(reset, messages[range].to_vec())
         };
         let (sender, receiver) = unbounded_channel();

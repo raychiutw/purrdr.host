@@ -9,6 +9,7 @@ use crate::chats::{self, ChatId, ChatStatus, printable, shown};
 use crate::conversation::ConversationId;
 use crate::error::Error;
 use crate::host::{Feed, Follow, Host, Outlet};
+use crate::new_chat::AgentKind;
 use crate::refresh::{Refresher, Refreshes, refreshing};
 
 /// herdr 以外的來源與它們的聊天,都依主機回報的順序。
@@ -71,6 +72,8 @@ pub struct OtherChat {
     pub source_name: String,
     /// Agent 的顯示名稱;主機不知道是哪一種時是空的。
     pub agent: Option<String>,
+    /// Agent 的種類;主機不知道時是空的。兩份方案用量是不是同一個方案,要連同它一起比。
+    pub kind: Option<AgentKind>,
     /// 沒有標題時是空的。
     pub name: Option<String>,
     /// 來源不能用時是 [`ChatStatus::Unknown`]。
@@ -187,6 +190,7 @@ fn other_chat(agent: Agent, sources: &[ChatSource]) -> Option<OtherChat> {
         source_name: shown(agent.source_name).unwrap_or_else(|| printable(&source)),
         source: SourceId(source),
         agent: agent.agent.as_deref().map(chats::agent_name).filter(|name| !name.is_empty()),
+        kind: agent.agent.filter(|kind| !kind.is_empty()).map(AgentKind::from),
         name: shown(agent.session_title).or_else(|| shown(agent.title)),
         status: ChatStatus::of(agent.status),
         abilities: agent.capabilities.unwrap_or_default().into_iter().filter_map(Ability::of).collect(),
