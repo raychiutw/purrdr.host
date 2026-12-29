@@ -168,10 +168,17 @@ async fn welcome_without_herdr_tells_the_state_and_the_operating_system() {
     assert_eq!(welcome["host_os"], std::env::consts::OS);
     assert!(welcome["features"].as_array().unwrap().contains(&json!("herdr_setup")), "{welcome}");
 
-    // 需要 herdr 的操作仍回 herdr_unavailable,帶同一個狀態。
+    // 沒有任何來源時清單是空的,不是錯誤;照樣帶狀態。
     let agents = client.request(json!({"type": "agents.list", "request_id": "a1"})).await;
-    assert_eq!(agents["code"], "herdr_unavailable", "{agents}");
+    assert_eq!(agents["agents"], json!([]), "{agents}");
     assert_eq!(agents["herdr_state"], "not_installed");
+
+    // 需要 herdr 的操作仍回 herdr_unavailable,帶同一個狀態。
+    let keys = client
+        .request(json!({"type": "pane.send_keys", "request_id": "k1", "pane_id": "w1:p1", "keys": ["enter"]}))
+        .await;
+    assert_eq!(keys["code"], "herdr_unavailable", "{keys}");
+    assert_eq!(keys["herdr_state"], "not_installed");
 
     // 有執行檔、伺服器沒在跑。
     host.put_herdr_executable("#!/bin/sh\n");
@@ -888,7 +895,7 @@ mod setup {
         let (mut client, welcome) = connect(&service).await;
         assert_eq!(welcome["herdr_state"], "not_installed");
         let early = client.request(json!({"type": "agents.list", "request_id": "a0"})).await;
-        assert_eq!(early["code"], "herdr_unavailable", "{early}");
+        assert_eq!(early["agents"], json!([]), "{early}");
         let subscribe = json!({"type": "events.subscribe", "request_id": "e0", "stream_id": "s0", "subscriptions": [{"event": "workspace.created"}]});
         let refused = client.request(subscribe.clone()).await;
         assert_eq!(refused["code"], "herdr_unavailable", "{refused}");

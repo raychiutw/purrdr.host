@@ -22,6 +22,7 @@ use crate::codex_title_setting::CodexTitleSetting;
 use crate::connection::error;
 use crate::device_store::{Approval, Device, DeviceStore};
 use crate::herdr_cli::HerdrCli;
+use crate::herdr_client::HerdrClient;
 use crate::http::blocking;
 use crate::protocol::{
     AgentActivation, AgentActivationDisableResult, AgentActivationEnableResult, AgentActivationItem, AgentActivationItemState, AgentActivationRegisterResult,
@@ -47,6 +48,14 @@ pub enum SetupItem {
 }
 
 impl SetupItem {
+    /// 只有 herdr 用得到:沒裝 herdr 時不適用,不寫。
+    fn needs_herdr(self) -> bool {
+        match self {
+            SetupItem::AgentIntegration | SetupItem::ClaudeHook | SetupItem::CodexPaneTitle | SetupItem::AntigravityApproval => true,
+            SetupItem::AntigravityUsage => false,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             SetupItem::AgentIntegration => "agent_integration",
@@ -242,12 +251,26 @@ pub trait AgentSetupExecutor: Send + Sync + std::fmt::Debug {
 #[derive(Debug)]
 pub struct SystemAgentSetup {
     herdr_cli: HerdrCli,
+    herdr: Option<HerdrClient>,
     environment: TranscriptEnvironment,
 }
 
 impl SystemAgentSetup {
     pub fn new(herdr_cli: HerdrCli, environment: TranscriptEnvironment) -> Self {
-        SystemAgentSetup { herdr_cli, environment }
+        SystemAgentSetup {
+            herdr_cli,
+            herdr: None,
+            environment,
+        }
+    }
+
+    pub fn with_herdr(mut self, herdr: HerdrClient) -> Self {
+        self.herdr = Some(herdr);
+        self
+    }
+
+    async fn herdr_is_absent(&self) -> bool {
+        crate::herdr_setup::is_absent(self.herdr.as_ref(), &self.herdr_cli).await
     }
 
     fn integration(&self) -> AgentIntegration {
@@ -365,6 +388,9 @@ impl SystemAgentSetup {
     }
 
     async fn report(&self, agent: AgentKind, item: SetupItem) -> ItemReport {
+        if item.needs_herdr() && self.herdr_is_absent().await {
+            return ItemReport::new(item, AgentActivationItemState::NotApplicable);
+        }
         match item {
             SetupItem::AgentIntegration => self.integration_report(agent).await,
             other => self.local_report(other),
@@ -399,6 +425,10 @@ impl SystemAgentSetup {
 
     /// 還原這一項 Purrdr 加的部分(各模組依自己的安裝紀錄,沒有紀錄就不動);失敗回摘要。
     async fn restore_item(&self, agent: AgentKind, item: SetupItem) -> Result<(), String> {
+        // 沒裝 herdr 又沒替它裝過整合:沒有東西要還原。裝過的照舊嘗試,失敗就等 herdr 回來再還原。
+        if item == SetupItem::AgentIntegration && self.herdr_is_absent().await && !self.integration().has_record(agent.herdr_name()) {
+            return Ok(());
+        }
         match item {
             SetupItem::AgentIntegration => self
                 .integration()
@@ -427,14 +457,18 @@ impl AgentSetupExecutor for SystemAgentSetup {
         let agents = agents.to_vec();
         Box::pin(async move {
             // herdr 整合一次問完(每種 Agent 共用同一份輸出)。
-            let integration = self.integration().status().await.map_err(|failure| failure.item_failure());
+            let integration = match self.herdr_is_absent().await {
+                true => None,
+                false => Some(self.integration().status().await.map_err(|failure| failure.item_failure())),
+            };
             let mut all = Vec::new();
             for agent in agents {
                 let mut reports = Vec::new();
                 for item in items_for(agent) {
-                    reports.push(match item {
-                        SetupItem::AgentIntegration => self.integration_item(agent, &integration),
-                        other => self.local_report(*other),
+                    reports.push(match (item, &integration) {
+                        (item, None) if item.needs_herdr() => ItemReport::new(*item, AgentActivationItemState::NotApplicable),
+                        (SetupItem::AgentIntegration, Some(integration)) => self.integration_item(agent, integration),
+                        (other, _) => self.local_report(*other),
                     });
                 }
                 all.push((agent, reports));

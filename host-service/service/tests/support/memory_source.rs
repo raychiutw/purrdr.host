@@ -22,6 +22,7 @@ pub struct MemorySource {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Presence {
+    Connecting,
     NotConfigured,
     Unavailable(Unavailable),
     Available,
@@ -48,7 +49,7 @@ struct State {
 impl State {
     fn announcement(&self) -> SourceChange {
         match self.presence {
-            Presence::NotConfigured => SourceChange::NotConfigured,
+            Presence::Connecting | Presence::NotConfigured => SourceChange::NotConfigured,
             Presence::Unavailable(why) => SourceChange::Unavailable(why),
             Presence::Available => SourceChange::Listed(self.sessions.clone()),
         }
@@ -150,12 +151,18 @@ pub fn session(key: &str) -> SourceSession {
         runs_here: true,
         session: None,
         agent_session_id: None,
+        has_ended: false,
         capabilities: vec![AgentCapability::Read],
         requests: Vec::new(),
     }
 }
 
 impl MemorySource {
+    /// 有設定、還在連線:還沒回報清單。
+    pub fn connecting(&self) {
+        self.state.lock().unwrap().move_to(Presence::Connecting);
+    }
+
     pub fn new(id: &'static str, name: &'static str, sessions: Vec<SourceSession>) -> Arc<MemorySource> {
         Arc::new(MemorySource {
             id,
@@ -286,6 +293,10 @@ fn received<T: Send + 'static>(receiver: UnboundedReceiver<T>) -> BoxStream<'sta
 }
 
 impl AgentSource for MemorySource {
+    fn is_pending(&self) -> bool {
+        self.state.lock().unwrap().presence == Presence::Connecting
+    }
+
     fn id(&self) -> &str {
         self.id
     }

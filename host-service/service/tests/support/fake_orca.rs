@@ -94,6 +94,8 @@ struct Journal {
     holds_steers: bool,
     waiting_cards: u64,
     submissions: Vec<Value>,
+    /// (序號, 值):回合中即時送出的 context 用量。
+    context_frame: Option<(u64, Value)>,
 }
 
 impl Journal {
@@ -770,9 +772,14 @@ impl Subscribed {
                     return Vec::new();
                 }
                 let page = journal.forwards(*after, u64::from(u32::MAX));
+                let context = journal.context_frame.as_ref().filter(|(at, _)| *at > *after).map(|(_, usage)| usage.clone());
                 *after = journal.sequence;
-                vec![json!({ "type": "batch", "sessionId": session, "fence": 1,
-                    "batch": { "cursor": page["window"]["nextCursor"], "items": page["items"], "removedItemIds": page["removedItemIds"], "submissions": [] } })]
+                let mut batch = json!({ "type": "batch", "sessionId": session, "fence": 1,
+                    "batch": { "cursor": page["window"]["nextCursor"], "items": page["items"], "removedItemIds": page["removedItemIds"], "submissions": [] } });
+                if let Some(context) = context {
+                    batch["contextUsage"] = context;
+                }
+                vec![batch]
             }
         };
         events.into_iter().map(Sent::Event).collect()
@@ -800,6 +807,8 @@ struct Shared {
     /// 要放出哪個方法的回覆;`None` 是全部。
     released: tokio::sync::watch::Sender<Option<&'static str>>,
     truncates_terminal_list: Mutex<bool>,
+    /// 這些方法直接回指定的結果。
+    canned: Mutex<HashMap<String, Value>>,
 }
 
 pub struct FakeOrca {
@@ -826,6 +835,7 @@ impl FakeOrca {
                 held_once: Mutex::new(None),
                 released: tokio::sync::watch::channel(None).0,
                 truncates_terminal_list: Mutex::new(false),
+                canned: Mutex::default(),
                 dials: Mutex::default(),
                 received: Mutex::default(),
                 revoked: tokio::sync::Notify::new(),
@@ -870,6 +880,19 @@ impl FakeOrca {
 
     pub fn set_status(&self, change: impl FnOnce(&mut Value)) {
         change(&mut self.shared.status.lock().unwrap());
+    }
+
+    pub fn answers(&self, method: &str, result: Value) {
+        self.shared.canned.lock().unwrap().insert(method.to_owned(), result);
+    }
+
+    /// 回合中的即時 context 用量:訂閱者收到一個帶 `contextUsage` 的 batch。
+    pub fn push_context(&self, session: &str, usage: Value) {
+        self.change_chats(|chats| {
+            let journal = chats.journals.get_mut(session).unwrap();
+            journal.sequence += 1;
+            journal.context_frame = Some((journal.sequence, usage));
+        });
     }
 
     pub fn revoke(&self) {
@@ -1428,6 +1451,9 @@ fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptio
     if method.starts_with("agentSession.") && !capabilities.contains(&json!(STRUCTURED)) {
         return Err("unsupported_client");
     }
+    if let Some(answer) = shared.canned.lock().unwrap().get(method) {
+        return Ok(answer.clone());
+    }
     let mut chats = shared.chats.lock().unwrap();
     match method {
         "agentSession.currentRequests" => {
@@ -1512,12 +1538,16 @@ fn respond(request: &Value, shared: &Shared, capabilities: &[Value], subscriptio
                     after: journal.sequence,
                 },
             );
-            Ok(if history["ok"] == false {
-                json!({ "type": "reset", "sessionId": session, "reset": "epoch_mismatch", "page": page, "fence": 1 })
-            } else {
-                json!({ "type": "batch", "sessionId": session, "fence": 1, "batch": { "cursor": page["window"]["nextCursor"],
-                    "items": page["items"], "removedItemIds": page["removedItemIds"], "submissions": [] } })
-            })
+            if history["ok"] == false {
+                return Ok(json!({ "type": "reset", "sessionId": session, "reset": "epoch_mismatch", "page": page, "fence": 1 }));
+            }
+            let mut batch = json!({ "type": "batch", "sessionId": session, "fence": 1, "batch": { "cursor": page["window"]["nextCursor"],
+                "items": page["items"], "removedItemIds": page["removedItemIds"], "submissions": [] } });
+            // Orca 新訂閱者會立刻收到目前的即時用量。
+            if let Some((_, usage)) = &journal.context_frame {
+                batch["contextUsage"] = usage.clone();
+            }
+            Ok(batch)
         }
         "agentSession.unsubscribe" => {
             subscriptions.remove(params["subscriptionId"].as_str().unwrap());

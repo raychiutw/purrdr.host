@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use futures_util::FutureExt;
@@ -10,7 +11,7 @@ use futures_util::future::{BoxFuture, Shared};
 use futures_util::stream::BoxStream;
 
 use crate::agent_terminal::AgentTerminals;
-use crate::protocol::{AdeState, AgentCapability, AgentSession, AgentStatus, ConversationPage, PermissionOptionSemantic, TranscriptStreamEnd};
+use crate::protocol::{AdeState, AgentCapability, AgentSession, AgentStatus, ConversationPage, PermissionOptionSemantic, PlanUsagePeriod, TranscriptStreamEnd};
 use crate::transcript::TranscriptFailure;
 
 pub(crate) const AWAITS_ANSWER: &str = "the agent is waiting for an answer";
@@ -30,15 +31,56 @@ pub trait AgentSource: Send + Sync + std::fmt::Debug {
         None
     }
 
+    fn usage(&self) -> Option<&dyn AgentUsage> {
+        None
+    }
+
     /// 來源沒有回報狀態(沒有設定,或還在連線)時,這台主機看得出什麼。
     fn unlisted_state(&self) -> AdeState {
         AdeState::Unknown
+    }
+
+    /// 有設定、但還沒回報過清單(例如正在連線):它在做什麼是「不知道」,不是沒在用。
+    fn is_pending(&self) -> bool {
+        false
     }
 
     /// 已連上時是正在執行的版本,否則是已安裝的版本。
     fn version(&self) -> BoxFuture<'static, Option<String>> {
         std::future::ready(None).boxed()
     }
+}
+
+/// 來源知道自己的對話用哪個帳號時實作(#522)。
+pub trait AgentUsage {
+    fn usage(&self, target: ActTarget) -> BoxFuture<'static, Result<SessionUsage, SourceFailure>>;
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SessionUsage {
+    /// 對話用的登入和這台主機的比得出來時給;`None` 是不可沿用本機讀法。
+    pub host_login: Option<HostLogin>,
+    /// 來源回報的這個帳號的方案用量。
+    pub reported: Option<ReportedUsage>,
+    /// 暫時判斷不出是哪個登入;核心不記住這次的結果。
+    pub may_change: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostLogin {
+    /// email 加組織(Claude)或工作區帳號(Codex)的識別;同一個 email 可能有個人與團隊。
+    Account { email: String, id: String },
+    /// Agent 的設定資料夾(`CLAUDE_CONFIG_DIR`、`CODEX_HOME`)。
+    Folder(PathBuf),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReportedUsage {
+    pub periods: Vec<PlanUsagePeriod>,
+    pub captured_at: String,
+    pub email: Option<String>,
+    pub workspace: Option<String>,
+    pub stale: bool,
 }
 
 pub(crate) const SENDS: &[AgentCapability] = &[AgentCapability::Send, AgentCapability::PostToGroup];
@@ -147,6 +189,8 @@ pub struct SourceSession {
     pub session: Option<AgentSession>,
     /// Agent 自己的 session id(對話紀錄的檔名),不是來源給的;不知道就是 `None`。
     pub agent_session_id: Option<String>,
+    /// Agent 已經結束、只是還列在清單上。
+    pub has_ended: bool,
     pub capabilities: Vec<AgentCapability>,
     pub requests: Vec<SourceRequest>,
 }

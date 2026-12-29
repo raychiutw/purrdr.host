@@ -189,7 +189,7 @@ async fn with_no_other_source_configured_the_flag_only_adds_the_feature_name() {
         .await;
 
     let features = new_welcome["features"].as_array_mut().unwrap();
-    let added = ["agent_sources", "agent_terminal_fit"];
+    let added = ["agent_sources", "agent_terminal_fit", "agent_source_usage"];
     assert!(added.iter().all(|name| features.contains(&json!(name))));
     features.retain(|feature| !added.iter().any(|name| feature == name));
     assert_eq!(new_welcome, old_welcome);
@@ -282,17 +282,11 @@ async fn other_sources_stay_usable_when_herdr_cannot_be_reached() {
     let mut old = TestClient::connect(&service).await;
     assert_eq!(old.request(hello(false)).await["code"], "herdr_unavailable");
 
+    // 來源拿掉後,沒裝 herdr 的主機是空清單,不是錯誤(#543)。
     orca.not_configured();
-    let mut without_sources = Value::Null;
-    let deadline = tokio::time::Instant::now() + HANG_LIMIT;
-    while tokio::time::Instant::now() < deadline {
-        without_sources = client.request(json!({"type": "agents.list", "request_id": "list"})).await;
-        if without_sources["type"] == "error" {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    assert_eq!(without_sources["code"], "herdr_unavailable", "{without_sources}");
+    let without_sources = list_until(&mut client, |list| list.get("agent_sources").is_none()).await;
+    assert_eq!(without_sources["type"], "agents.list.result", "{without_sources}");
+    assert_eq!(without_sources["agents"], json!([]), "{without_sources}");
 }
 
 #[tokio::test]

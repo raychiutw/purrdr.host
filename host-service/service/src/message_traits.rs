@@ -267,6 +267,8 @@ impl<'a> PaneScope<'a> {
             M::AgentControls(request) => herdr_only(&request.pane_id),
             M::AgentControlsSwitch(request) => herdr_only(&request.pane_id),
             M::AgentStart(request) => herdr_only(&request.pane_id),
+            M::UsageClaude(request) => request.pane_id.as_deref().map_or(PaneScope::None, PaneScope::AnySource),
+            M::UsageCodex(request) => request.pane_id.as_deref().map_or(PaneScope::None, PaneScope::AnySource),
             M::SlashList(request) => request.pane_id.as_deref().map_or(PaneScope::None, PaneScope::AnySource),
             M::EventsSubscribe(request) => PaneScope::HerdrOnly(
                 request
@@ -319,9 +321,7 @@ impl<'a> PaneScope<'a> {
             | M::GitDiff(_)
             | M::SessionsList(_)
             | M::DirectoryList(_)
-            | M::UsageClaude(_)
             | M::UsageSessionContext(_)
-            | M::UsageCodex(_)
             | M::AgentLaunchOptions(_)
             | M::AgentsList(_)
             | M::WorkspaceCreate(_)

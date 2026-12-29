@@ -12,6 +12,7 @@ pub mod fake_ssh;
 pub mod frozen_protocol;
 pub mod https_app;
 pub mod memory_source;
+pub mod orca_usage;
 pub mod relay_app;
 pub mod relay_host;
 
@@ -1320,6 +1321,35 @@ pub async fn start_service_with_orca(herdr_socket: HerdrSocket, orca: purrdr_hos
     start_and_pair(config, state_root).await
 }
 
+/// 配對了 Orca、方案用量用假的 claude 與 codex;家目錄是 `home`。
+pub async fn start_service_paired_with_orca_and_usage(
+    herdr_socket: HerdrSocket,
+    orca: &fake_orca::FakeOrca,
+    home: PathBuf,
+    usage_clis: UsageClis,
+) -> TestHostService {
+    use purrdr_host_service::orca::{OrcaOptions, Pairing, PairingStore};
+    let state_root = tempfile::tempdir().unwrap();
+    PairingStore::new(state_root.path()).save(&Pairing::from_link(&orca.link()).unwrap()).unwrap();
+    let config = HostServiceConfig {
+        herdr_cli: HerdrCli::at_path(PathBuf::from("/nonexistent/herdr"), Vec::new()),
+        transcripts: TranscriptEnvironment {
+            home: Some(home),
+            ..TranscriptEnvironment::default()
+        },
+        codex_cli: usage_clis.codex,
+        claude_cli: usage_clis.claude,
+        orca: OrcaOptions {
+            backoff_start: Duration::from_millis(20),
+            backoff_max: Duration::from_millis(80),
+            poll: Duration::from_millis(20),
+            ..OrcaOptions::default()
+        },
+        ..test_config(herdr_socket, state_root.path().to_owned())
+    };
+    start_and_pair(config, state_root).await
+}
+
 pub async fn start_service_paired_with_orca(
     herdr_socket: HerdrSocket,
     orca: &fake_orca::FakeOrca,
@@ -1340,6 +1370,7 @@ pub async fn start_service_paired_with_orca(
             backoff_start: Duration::from_millis(20),
             backoff_max: Duration::from_millis(80),
             poll: Duration::from_millis(20),
+            context_poll: Duration::from_millis(10),
             ..OrcaOptions::default()
         },
         ..test_config(herdr_socket, state_root.path().to_owned())
@@ -1373,6 +1404,27 @@ pub async fn start_service_with_agent_sources_and_observer(
         herdr_cli: HerdrCli::at_path(PathBuf::from("/nonexistent/herdr"), Vec::new()),
         agent_sources,
         observer: Some(observer),
+        ..test_config(herdr_socket, state_root.path().to_owned())
+    };
+    start_and_pair(config, state_root).await
+}
+
+/// 指定這台主機裝了哪些 Agent 工具:herdr 的 socket 與 CLI、其他來源與家目錄。觀察者照正式執行開著。
+pub async fn start_service_for_host(
+    herdr_socket: HerdrSocket,
+    herdr_cli: HerdrCli,
+    agent_sources: Vec<std::sync::Arc<dyn purrdr_host_service::agent_source::AgentSource>>,
+    home: PathBuf,
+) -> TestHostService {
+    let state_root = tempfile::tempdir().unwrap();
+    let config = HostServiceConfig {
+        herdr_cli,
+        agent_sources,
+        transcripts: TranscriptEnvironment {
+            home: Some(home),
+            ..TranscriptEnvironment::default()
+        },
+        observer: Some(Default::default()),
         ..test_config(herdr_socket, state_root.path().to_owned())
     };
     start_and_pair(config, state_root).await

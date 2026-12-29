@@ -8,11 +8,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::agent_kind::AgentKind;
+use crate::agent_sessions::ConnectionSessions;
 use crate::antigravity_usage::AntigravityUsage;
 use crate::claude_cli::{self, ClaudeCli};
 use crate::codex_usage::{self, CodexCli};
 use crate::connection::error;
 use crate::protocol::{ErrorCode, PlanUsagePeriod, ServerMessage, UsageClaudeResult, UsageCodexResult};
+use crate::source_usage::SourceUsage;
+use crate::transcript::{TranscriptEnvironment, codex_home};
 use crate::update_push::pairings;
 use crate::usage_push::{Reading, UsageAgent, UsageNotifications, readings_from};
 
@@ -24,6 +27,8 @@ const MINIMUM_INTERVAL: Duration = Duration::from_secs(5 * 60);
 pub(crate) struct UsageAccount {
     pub email: Option<String>,
     pub workspace: Option<String>,
+    /// 組織(Claude)或工作區帳號(Codex)的識別,只用來比對是不是同一個登入,不回給裝置。
+    pub id: Option<String>,
 }
 
 /// 讀不到用量的原因。
@@ -144,17 +149,63 @@ pub(crate) struct PlanUsage {
     claude: Arc<UsageSource>,
     codex: Arc<UsageSource>,
     notifications: UsageNotifications,
+    claude_folder: Option<PathBuf>,
+    codex_folder: PathBuf,
+    /// Claude Code 記目前登入帳號的檔案。
+    claude_state_file: Option<PathBuf>,
+    sources: SourceUsage,
 }
 
 impl PlanUsage {
-    pub fn new(claude_cli: ClaudeCli, codex_cli: CodexCli, home: Option<PathBuf>, signal: crate::work_signal::WorkSignal) -> Self {
+    pub fn new(claude_cli: ClaudeCli, codex_cli: CodexCli, environment: &TranscriptEnvironment, signal: crate::work_signal::WorkSignal) -> Self {
+        let home = environment.home.clone();
         PlanUsage {
+            claude_folder: environment.claude_config_dir.clone().or_else(|| Some(home.as_ref()?.join(".claude"))),
+            codex_folder: codex_home(environment),
+            claude_state_file: environment
+                .claude_config_dir
+                .clone()
+                .or_else(|| home.clone())
+                .map(|folder| folder.join(".claude.json")),
             claude_cli,
             codex_cli,
             notifications: UsageNotifications::new(home.clone(), signal),
             home,
             claude: Arc::default(),
             codex: Arc::default(),
+            sources: SourceUsage::default(),
+        }
+    }
+
+    /// 本機讀法讀的是哪個設定資料夾登入的帳號。
+    pub fn folder(&self, agent: AgentKind) -> Option<PathBuf> {
+        match agent {
+            AgentKind::Claude => self.claude_folder.clone(),
+            AgentKind::Codex => Some(self.codex_folder.clone()),
+            AgentKind::Antigravity | AgentKind::Grok | AgentKind::Pi | AgentKind::Omp => None,
+        }
+    }
+
+    /// `pane_id` 是其他 Agent 來源的 Pane 時看那段對話用哪個帳號,否則是這台主機登入的帳號。
+    /// `Ok(None)` 是沒有用量可回報。`agent` 只能是 Claude 或 Codex。
+    pub async fn of_pane(
+        &self,
+        sessions: &ConnectionSessions,
+        agent: AgentKind,
+        pane_id: Option<&str>,
+        refresh: bool,
+    ) -> Result<Option<ServedUsage>, UsageFailure> {
+        match pane_id.filter(|pane_id| sessions.is_from_source(pane_id)) {
+            Some(pane_id) => self.sources.read(self, sessions, agent, pane_id, refresh).await,
+            None => self.of_host(agent, refresh).await.map(Some),
+        }
+    }
+
+    pub async fn of_host(&self, agent: AgentKind, refresh: bool) -> Result<ServedUsage, UsageFailure> {
+        match agent {
+            AgentKind::Claude => self.claude(refresh).await,
+            AgentKind::Codex => self.codex(refresh).await,
+            AgentKind::Antigravity | AgentKind::Grok | AgentKind::Pi | AgentKind::Omp => Err(UsageFailure::Failed("this agent has no plan usage".to_owned())),
         }
     }
 
@@ -165,11 +216,33 @@ impl PlanUsage {
     async fn claude_under(&self, refresh: bool, parent: Option<&Work>) -> Result<ServedUsage, UsageFailure> {
         self.claude
             .query(refresh, || async {
-                let reading = claude_cli::read(&self.claude_cli, self.home.as_deref()).await;
+                let mut reading = claude_cli::read(&self.claude_cli, self.home.as_deref()).await;
+                // 成功與失敗都要帶,換帳號的判斷才一致。
+                let account = match &mut reading {
+                    Ok(snapshot) => snapshot.account.as_mut(),
+                    Err(failed) => failed.account.as_mut(),
+                };
+                if let Some(account) = account {
+                    account.id = self.claude_organization(account.email.as_deref()).await;
+                }
                 self.notify_after_query(UsageAgent::Claude, &reading, parent);
                 reading
             })
             .await
+    }
+
+    /// `claude` 回報的帳號沒有組織識別,從它記登入帳號的檔案拿;email 對不上就當不知道。
+    async fn claude_organization(&self, email: Option<&str>) -> Option<String> {
+        let text = tokio::task::spawn_blocking({
+            let file = self.claude_state_file.clone()?;
+            move || std::fs::read(file)
+        });
+        let state: serde_json::Value = serde_json::from_slice(&text.await.ok()?.ok()?).ok()?;
+        let account = &state["oauthAccount"];
+        account["emailAddress"]
+            .as_str()
+            .filter(|own| email.is_some_and(|email| own.eq_ignore_ascii_case(email)))?;
+        account["organizationUuid"].as_str().filter(|id| !id.is_empty()).map(str::to_owned)
     }
 
     pub async fn codex(&self, refresh: bool) -> Result<ServedUsage, UsageFailure> {
@@ -269,6 +342,30 @@ pub(crate) fn claude_reply(request_id: String, outcome: Result<ServedUsage, Usag
         ),
         Err(UsageFailure::Failed(message)) => error(Some(request_id), ErrorCode::ClaudeUsageFailed, &message),
     }
+}
+
+/// 來源的對話判斷不出用量時的回應:沒有週期、沒有帳號。
+pub(crate) fn claude_none(request_id: String) -> ServerMessage {
+    ServerMessage::UsageClaudeResult(UsageClaudeResult {
+        request_id,
+        installed: true,
+        captured_at: None,
+        periods: Vec::new(),
+        account_email: None,
+        account_workspace: None,
+        stale: None,
+    })
+}
+
+pub(crate) fn codex_none(request_id: String) -> ServerMessage {
+    ServerMessage::UsageCodexResult(UsageCodexResult {
+        request_id,
+        captured_at: humantime::format_rfc3339_seconds(SystemTime::now()).to_string(),
+        periods: Vec::new(),
+        account_email: None,
+        account_workspace: None,
+        stale: None,
+    })
 }
 
 fn account_fields(served: &ServedUsage) -> (Option<String>, Option<String>) {

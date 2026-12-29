@@ -1,28 +1,26 @@
-//! 以 herdr snapshot 判斷有沒有 `working` 的 Agent(raychiutw/purrdr.host#20)。
+//! 問各來源有沒有 `working` 的 Agent(raychiutw/purrdr.host#20)。
 
 use std::path::PathBuf;
 
 use tokio::runtime::Handle;
 
-use crate::herdr_client::HerdrClient;
+use crate::agent_sessions::AgentSessions;
 use crate::herdr_setup::SetupLock;
-use crate::herdr_socket::HerdrSocket;
-use crate::herdr_state::HerdrState;
 use crate::update::AgentActivity;
 
-/// 問 herdr 本機 socket 的 `AgentActivity`。
-pub struct HerdrAgentActivity {
-    state: HerdrState,
+/// 問各來源的 `AgentActivity`。
+#[derive(Clone)]
+pub struct HostAgentActivity {
+    sessions: AgentSessions,
     runtime: Handle,
     /// 安裝鎖所在的家目錄;None 不看。
     setup_home: Option<PathBuf>,
 }
 
-impl HerdrAgentActivity {
-    /// `runtime` 用來在同步的更新流程裡等 herdr 回應。
-    pub fn new(socket: HerdrSocket, runtime: Handle) -> Self {
-        HerdrAgentActivity {
-            state: HerdrState::new(HerdrClient::new(socket)),
+impl HostAgentActivity {
+    pub(crate) fn of(sessions: AgentSessions, runtime: Handle) -> Self {
+        HostAgentActivity {
+            sessions,
             runtime,
             setup_home: None,
         }
@@ -35,15 +33,8 @@ impl HerdrAgentActivity {
     }
 }
 
-impl AgentActivity for HerdrAgentActivity {
-    /// herdr 連不上或回應看不懂時視為閒置。
+impl AgentActivity for HostAgentActivity {
     fn has_working_agent(&mut self) -> bool {
-        if self.setup_home.as_deref().is_some_and(SetupLock::held) {
-            return true;
-        }
-        match self.runtime.block_on(self.state.snapshot()) {
-            Ok(snapshot) => snapshot.has_working_agent(),
-            Err(_) => false,
-        }
+        self.setup_home.as_deref().is_some_and(SetupLock::held) || self.runtime.block_on(self.sessions.agents_working())
     }
 }

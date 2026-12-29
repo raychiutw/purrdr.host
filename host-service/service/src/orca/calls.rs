@@ -71,8 +71,12 @@ impl OrcaCalls {
     }
 
     pub(crate) async fn call(&self, method: &'static str, params: Value) -> Reply {
+        self.call_within(method, params, CALL_TIMEOUT).await
+    }
+
+    pub(crate) async fn call_within(&self, method: &'static str, params: Value, limit: Duration) -> Reply {
         let mut request = self.open(method, params, false);
-        tokio::time::timeout(CALL_TIMEOUT, request.next()).await.unwrap_or(Err(CallFailure::NoAnswer))
+        tokio::time::timeout(limit, request.next()).await.unwrap_or(Err(CallFailure::NoAnswer))
     }
 
     pub(crate) fn subscribe(&self, method: &'static str, params: Value, unsubscribe: impl FnOnce(&str) -> Option<(&'static str, Value)>) -> Subscription {
