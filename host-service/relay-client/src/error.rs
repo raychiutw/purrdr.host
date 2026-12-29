@@ -127,6 +127,7 @@ pub enum Error {
     /// 主機忙,或暫時做不到。
     HostBusy,
     /// 會改變主機的請求送出了,但不知道主機做了沒有;操作沒有說可以再送的,不可直接重送。
+    /// 建立、啟動、改名與關閉遇到 herdr 停止時也是這個:重新讀取 [`Connection::workspaces`](crate::Connection::workspaces) 會說 [`Error::HerdrStopped`]。
     OutcomeUnknown,
     /// 其他原因,連線沒有完成。
     ConnectionFailed,

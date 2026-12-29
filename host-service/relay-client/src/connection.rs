@@ -188,7 +188,8 @@ impl Connection {
         worktrees::git_project(&self.host, workspace).await
     }
 
-    /// 啟動 Agent 並等它就緒,可能要一分鐘。[`Error::OutcomeUnknown`] 是不知道啟動了沒有,再送同一次是安全的。
+    /// 啟動 Agent 並等它就緒,可能要一分鐘。[`Error::OutcomeUnknown`] 是不知道啟動了沒有,再送同一次是安全的,拿到的是第一次的結果。
+    /// herdr 停止過的話,等 [`Connection::workspaces`] 讀得到而且 Pane 沒有 Agent,再以新的 [`AgentLaunch`] 啟動。
     pub async fn start_agent(&self, launch: &AgentLaunch) -> Result<Launched, Error> {
         new_chat::start_agent(&self.host, launch).await
     }
@@ -522,6 +523,7 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
+    use futures_util::FutureExt;
     use purrdr_protocol::TabClose;
     use purrdr_relay_wire::frame::Frame;
     use purrdr_relay_wire::pairing_wire::host_fingerprint;
@@ -667,6 +669,14 @@ mod tests {
             welcome["host_service_version"] = json!(version);
             welcome["features"] = json!(features);
             self.reply(welcome).await;
+        }
+
+        /// 下一個請求以 herdr 不能用回應;回那個請求的種類。
+        async fn meets_herdr_that_is(&mut self, state: &str) -> String {
+            let asked = self.request().await;
+            self.reply(json!({"type": "error", "request_id": asked["request_id"], "code": "herdr_unavailable", "herdr_state": state, "message": ""}))
+                .await;
+            asked["type"].as_str().unwrap().to_owned()
         }
 
         /// 下一則有序號的訊息,略過 ack。
@@ -951,6 +961,40 @@ mod tests {
         host.reply(json!({"type": "tab.create.result", "request_id": asked["request_id"], "tab_id": "t9", "root_pane_id": "p9"}))
             .await;
         creating.await.unwrap().unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_change_that_met_a_stopped_herdr_may_have_happened() {
+        let (_relay, connection, mut host) = connected().await;
+        let created = half_created_tab(&connection, &mut host).await;
+        let unused = half_created_tab(&connection, &mut host).await;
+        let launch = AgentLaunch::new(&created, &AgentKind::from("claude".to_owned())).unwrap();
+        let (tab, workspace) = (TabId::from("t".to_owned()), WorkspaceId::from("w".to_owned()));
+        for (state, reason) in [("not_running", Error::HerdrStopped), ("not_installed", Error::HerdrMissing)] {
+            let changes: [(&str, BoxFuture<'_, Option<Error>>); 6] = [
+                ("workspace.create", connection.create_workspace("/a", None).map(Result::err).boxed()),
+                ("tab.create", connection.create_tab(&workspace, None).map(Result::err).boxed()),
+                ("tab.rename", connection.rename_tab(&tab, "帳本").map(Result::err).boxed()),
+                ("tab.close", connection.close_tab(&tab).map(Result::err).boxed()),
+                (
+                    "worktree.create",
+                    connection
+                        .create_worktree(&workspace, "feature")
+                        .map(|created| created.err().map(|error| error.reason))
+                        .boxed(),
+                ),
+                ("agent.start", connection.start_agent(&launch).map(Result::err).boxed()),
+            ];
+            for (kind, change) in changes {
+                let (outcome, asked) = tokio::join!(change, host.meets_herdr_that_is(state));
+                assert_eq!((asked.as_str(), outcome), (kind, Some(Error::OutcomeUnknown)), "{state}");
+            }
+            let (listed, _) = tokio::join!(connection.workspaces(), host.meets_herdr_that_is(state));
+            assert_eq!(listed, Err(reason), "讀取仍說得出原因");
+            let (discarded, asked) = tokio::join!(connection.discard(&unused), host.meets_herdr_that_is(state));
+            assert_eq!((asked.as_str(), discarded), ("agents.list", Err(reason)), "關閉還沒送");
+        }
+        nothing_was_sent(&connection, &mut host).await;
     }
 
     fn discard(connection: &Arc<Connection>, tab: &NewTab) -> JoinHandle<Result<Discarded, Error>> {

@@ -150,7 +150,7 @@ impl Host {
         }
     }
 
-    /// 會改變主機的請求:唯讀裝置與沒有這項功能的主機都不送。功能有而主機仍說訊息不合格時是 `rejected`。
+    /// 會改變主機的請求:唯讀裝置與沒有這項功能的主機都不送。herdr 不能用時結果不明,主機沒說它是沒收到還是收到後才停。功能有而主機仍說訊息不合格時是 `rejected`。
     pub(crate) async fn change(
         &self,
         capability: Capability,
@@ -176,6 +176,7 @@ impl Host {
             ServerMessage::ErrorMessage(error) => {
                 let reason = match error.code {
                     ErrorCode::InvalidMessage => rejected,
+                    ErrorCode::HerdrUnavailable => Error::OutcomeUnknown,
                     _ if Error::leaves_doubt(&error) => Error::OutcomeUnknown,
                     _ => Error::reason(&error),
                 };

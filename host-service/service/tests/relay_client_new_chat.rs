@@ -5,6 +5,8 @@ use crate::support;
 use std::sync::Arc;
 
 use purrdr_host_service::HostServiceConfig;
+#[cfg(unix)]
+use purrdr_host_service::herdr_cli::HerdrCli;
 use purrdr_host_service::transcript::TranscriptEnvironment;
 use purrdr_relay_client::{
     AgentKind, AgentLaunch, ChatStatus, Connection, Delivery, Discarded, Error, Launched, NewTab, OutgoingMessage, ReadyAgent, Tab, Workspace, WorkspaceId,
@@ -234,6 +236,35 @@ async fn a_creation_whose_outcome_is_unknown_is_not_repeated(way: Way) {
     assert_eq!(within(creating).await.unwrap().unwrap_err(), Error::OutcomeUnknown);
     assert_eq!(within(connection.workspaces()).await.unwrap().len(), 1, "可以重新讀取列表");
     assert_eq!(host.herdr.count("tab.create"), 3);
+}
+
+#[cfg(unix)]
+async fn herdr_that_stops_leaves_the_outcome_unknown_and_the_list_says_it_stopped(way: Way) {
+    let herdr = herdr_with(snapshot(&[("w1", &[("w1:t1", "w1:p1", None)])])).await;
+    let host = RelayHost::start_with(herdr, |config| HostServiceConfig {
+        herdr_cli: HerdrCli::at_path("/usr/bin/true".into(), Vec::new()),
+        ..config
+    })
+    .await;
+    let connection = Arc::new(host.connect(way).await);
+    let gate = host.herdr.hold_next("tab.create");
+    let creating = tokio::spawn({
+        let connection = connection.clone();
+        async move { connection.create_tab(&existing(), None).await }
+    });
+    host.herdr.wait_until(|herdr| herdr.count("tab.create") == 1).await;
+    std::fs::remove_file(host.herdr.socket.native_name()).unwrap();
+    gate.release();
+
+    assert_eq!(within(creating).await.unwrap().unwrap_err(), Error::OutcomeUnknown, "herdr 收到了才停");
+    assert_eq!(within(connection.workspaces()).await.unwrap_err(), Error::HerdrStopped);
+
+    assert_eq!(
+        within(connection.create_tab(&existing(), None)).await.unwrap_err(),
+        Error::OutcomeUnknown,
+        "主機沒說有沒有送到"
+    );
+    assert_eq!(host.herdr.count("tab.create"), 1);
 }
 
 pub(crate) async fn new_tab(connection: &Connection) -> NewTab {
@@ -494,4 +525,13 @@ crate::each_way! {
     a_creation_whose_outcome_is_unknown_is_not_repeated
     the_agents_installed_on_the_host_are_listed
     workspaces_are_listed_with_their_tabs_and_panes
+}
+
+#[cfg(unix)]
+mod when_herdr_stops {
+    use super::herdr_that_stops_leaves_the_outcome_unknown_and_the_list_says_it_stopped;
+
+    crate::each_way! {
+        herdr_that_stops_leaves_the_outcome_unknown_and_the_list_says_it_stopped
+    }
 }
