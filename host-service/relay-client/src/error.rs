@@ -90,6 +90,8 @@ pub enum Error {
     InvalidFolder,
     /// 主機上沒有這個資料夾;什麼都沒做。
     FolderNotFound,
+    /// 主機不知道 Agent 在哪個資料夾工作。
+    FolderUnknown,
     /// 主機不讓裝置看這個資料夾。
     FolderNotAllowed,
     /// 主機讀不了這個資料夾,通常是沒有權限。
@@ -110,7 +112,7 @@ pub enum Error {
     AgentNameTaken,
     /// 分支名稱是空白、太長或含有不能用的字元;什麼都沒做。
     InvalidBranch,
-    /// 這個 Workspace 不是 Git 專案;什麼都沒做。
+    /// Workspace 或聊天的資料夾不在 Git 專案裡;什麼都沒做。
     NotGitProject,
     /// 主機上的 git 沒有建立 worktree,例如資料夾已經存在,或分支正在別的 worktree 使用。
     WorktreeRefused,
@@ -191,11 +193,12 @@ impl Error {
         match (answer.code, answer.herdr_code.as_deref()) {
             (ErrorCode::HerdrCapabilityMissing, _) => Error::HerdrTooOld,
             (ErrorCode::DirectoryNotFound, _) => Error::FolderNotFound,
-            (ErrorCode::DirectoryNotAllowed, _) => Error::FolderNotAllowed,
+            (ErrorCode::DirectoryNotAllowed | ErrorCode::CwdNotAllowed, _) => Error::FolderNotAllowed,
             (ErrorCode::DirectoryUnreadable, _) => Error::FolderUnreadable,
             (ErrorCode::LaunchOptionsUnsupported, _) => Error::OptionsUnavailable,
             (ErrorCode::ValueNotOffered | ErrorCode::BypassPermissionsDisabled, _) => Error::OptionNotOffered,
             (ErrorCode::AgentActionUnsupported, _) => Error::ActionUnsupported,
+            (ErrorCode::NotGitRepository, _) => Error::NotGitProject,
             (ErrorCode::TranscriptAbsent, _) => Error::SessionGone,
             (ErrorCode::ClaudeCliNotFound | ErrorCode::CodexNotFound, _) => Error::AgentNotInstalled,
             (ErrorCode::ClaudeNotSignedIn | ErrorCode::CodexNotSignedIn, _) => Error::AgentNotSignedIn,
@@ -323,6 +326,7 @@ impl std::fmt::Display for Error {
             Error::InvalidName => "This name cannot be used, so nothing was done; enter a shorter name on one line.",
             Error::InvalidFolder => "This is not a full path on the host, so nothing was done; enter the whole path, starting from the top folder.",
             Error::FolderNotFound => "The host does not have this folder, so nothing was done; check the path or choose another folder.",
+            Error::FolderUnknown => "The host does not know which folder this agent works in; wait for the agent to start, or check it in the terminal.",
             Error::FolderNotAllowed => "The host does not show this folder to devices; choose another folder.",
             Error::FolderUnreadable => "The host cannot read this folder; check its permissions there, or choose another folder.",
             Error::WorkspaceGone => "This workspace is no longer on the host, so nothing was done; choose another one.",
@@ -335,7 +339,7 @@ impl std::fmt::Display for Error {
             Error::PaneBusy => "Something is already running in this pane, so nothing was started; look at its terminal first.",
             Error::AgentNameTaken => "herdr already has an agent with this name, so nothing was started; close that one, or start in a new tab.",
             Error::InvalidBranch => "This branch name cannot be used, so nothing was done; enter a shorter one without spaces or special characters.",
-            Error::NotGitProject => "This workspace is not in a Git repository, so no worktree was created; choose another workspace.",
+            Error::NotGitProject => "This folder is not in a Git repository, so nothing was done; choose another workspace or chat.",
             Error::WorktreeRefused => {
                 "Git on the host did not create the worktree; its folder may already exist, or the branch may be in use in another worktree."
             }

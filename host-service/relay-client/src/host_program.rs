@@ -188,7 +188,7 @@ pub(crate) async fn open(bridge: impl Into<Launch>, device_token: &str) -> Resul
     let Running { mut program, input, output } = run(command, attempt)?;
     let url = "ws://127.0.0.1/v1/ws".parse().map_err(|_| Error::ConnectionFailed)?;
     let request = HttpRequestBuilder::new().header("Authorization", format!("Bearer {device_token}"));
-    let options = Options::default().with_limits(direct::FRAME_LIMIT, direct::MESSAGE_LIMIT);
+    let options = Options::default().with_limits(direct::MESSAGE_LIMIT, direct::MESSAGE_LIMIT);
     let greeting = WebSocket::handshake_with_request(url, tokio::io::join(AfterGreeting::new(output), input), options, request);
     let Ok(Ok(socket)) = timeout(patience, greeting).await else {
         return Err(reason(program).await);

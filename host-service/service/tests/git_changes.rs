@@ -25,7 +25,7 @@ const LOGO: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
 
 /// HEAD:.env、.gitignore、README.md、logo.png、notes.txt;index 另外加了 TODO.md(已 add 未 commit)。
 /// 工作目錄:.env、README.md、logo.png 改了，notes.txt 刪了，src/garden.rs 是新檔，target/ 被 .gitignore 排除。
-fn garden_repository() -> TempDir {
+pub(crate) fn garden_repository() -> TempDir {
     let directory = TempDir::new().unwrap();
     let repo = gix::init(directory.path()).unwrap();
     // 預設分支不受主機的 init.defaultBranch 影響。
@@ -80,7 +80,7 @@ fn garden_repository() -> TempDir {
 }
 
 /// 錄製的 snapshot,把第一個 Agent 的工作目錄換成 `cwd`。
-fn snapshot_with_agent_in(cwd: &Path) -> Value {
+pub(crate) fn snapshot_with_agent_in(cwd: &Path) -> Value {
     let mut snapshot = recorded("session.snapshot.ndjson");
     snapshot["result"]["snapshot"]["agents"][0]["cwd"] = json!(path_text(cwd));
     snapshot
@@ -231,4 +231,74 @@ async fn a_working_directory_inside_the_repository_only_sees_its_own_changes() {
     assert_eq!(status["files"], json!([{"path": "src/garden.rs", "change": "untracked"}]));
     assert_eq!(diff["files"].as_array().unwrap().len(), 1);
     assert_eq!(outside["files"], json!([]));
+}
+
+#[tokio::test]
+async fn a_new_file_with_the_same_content_as_one_that_is_gone_is_a_rename() {
+    let repository = garden_repository();
+    let write = |name: &str, text: &str| std::fs::write(repository.path().join(name), text).unwrap();
+    write("diary.txt", "keep\n");
+    write("other.txt", "peek\n");
+    let (_herdr, _service, mut client) = connected(repository.path()).await;
+
+    let status = client
+        .request(json!({"type": "git.status", "request_id": "r2", "cwd": path_text(repository.path())}))
+        .await;
+    let diff = client
+        .request(json!({"type": "git.diff", "request_id": "r3", "cwd": path_text(repository.path()), "path": "diary.txt"}))
+        .await;
+
+    let files = status["files"].as_array().unwrap();
+    let file = |path: &str| files.iter().find(|file| file["path"] == path).unwrap();
+    assert_eq!(
+        file("diary.txt"),
+        &json!({"path": "diary.txt", "change": "untracked", "renamed_from": "notes.txt"})
+    );
+    assert_eq!(file("notes.txt"), &json!({"path": "notes.txt", "change": "deleted"}), "舊的 app 照舊看得懂");
+    assert_eq!(file("other.txt"), &json!({"path": "other.txt", "change": "untracked"}), "大小一樣、內容不同");
+    assert_eq!(diff["files"][0]["renamed_from"], "notes.txt");
+}
+
+#[tokio::test]
+async fn a_file_added_after_a_move_is_a_rename_even_if_its_line_endings_were_converted() {
+    let repository = garden_repository();
+    let moved = repository.path().join("moved.txt");
+    std::fs::write(&moved, "keep\r\n").unwrap();
+    let repo = gix::open(repository.path()).unwrap();
+    let mut index = repo.open_index().unwrap();
+    let stat = gix::index::entry::Stat::from_fs(&gix::index::fs::Metadata::from_path_no_follow(&moved).unwrap()).unwrap();
+    let committed = repo.write_blob(b"keep\n").unwrap().detach();
+    let (flags, mode) = (gix::index::entry::Flags::empty(), gix::index::entry::Mode::FILE);
+    index.dangerously_push_entry(stat, committed, flags, mode, BStr::new("moved.txt"));
+    index.sort_entries();
+    index.write(Default::default()).unwrap();
+    let (_herdr, _service, mut client) = connected(repository.path()).await;
+
+    let status = client
+        .request(json!({"type": "git.status", "request_id": "r2", "cwd": path_text(repository.path())}))
+        .await;
+
+    let expected = json!({"path": "moved.txt", "change": "added", "renamed_from": "notes.txt"});
+    assert!(status["files"].as_array().unwrap().contains(&expected), "{status}");
+}
+
+#[tokio::test]
+async fn one_missing_file_is_the_origin_of_only_one_rename() {
+    let repository = garden_repository();
+    for name in ["diary-1.txt", "diary-2.txt"] {
+        std::fs::write(repository.path().join(name), "keep\n").unwrap();
+    }
+    let (_herdr, _service, mut client) = connected(repository.path()).await;
+
+    let status = client
+        .request(json!({"type": "git.status", "request_id": "r2", "cwd": path_text(repository.path())}))
+        .await;
+
+    let renamed: Vec<_> = status["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|file| !file["renamed_from"].is_null())
+        .collect();
+    assert_eq!(renamed, [&json!({"path": "diary-1.txt", "change": "untracked", "renamed_from": "notes.txt"})]);
 }

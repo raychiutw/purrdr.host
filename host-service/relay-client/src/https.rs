@@ -139,7 +139,7 @@ impl Https {
         let place = Authority::of(server).ok_or(Error::HostUnreachable)?;
         let url = format!("wss://{}/v1/ws", place.header()).parse().map_err(|_| Error::HostUnreachable)?;
         let request = HttpRequestBuilder::new().header(AUTHORIZATION, format!("Bearer {device_token}"));
-        let options = Options::default().with_limits(direct::FRAME_LIMIT, direct::MESSAGE_LIMIT);
+        let options = Options::default().with_limits(direct::MESSAGE_LIMIT, direct::MESSAGE_LIMIT);
         let greeting = async {
             let stream = self.connect(server, &place).await?;
             WebSocket::handshake_with_request(url, stream, options, request)

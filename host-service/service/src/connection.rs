@@ -156,6 +156,7 @@ const FEATURE_AGENT_CONTROLS_ULTRACODE: &str = "agent_controls_ultracode";
 const FEATURE_AGENT_CONTROLS_SWITCH_WORKING: &str = "agent_controls_switch_working";
 const FEATURE_AGENT_STOP: &str = "agent_stop";
 const FEATURE_ADE_STATUS: &str = "ade_status";
+const FEATURE_GIT_RENAMES: &str = "git_renames";
 const FEATURE_SCREEN_REQUESTS: &str = "screen_requests";
 const FEATURE_PANE_SCREEN_STATE: &str = "pane_screen_state";
 const FEATURE_PANE_SCREEN_AGENTS_STATUS: &str = "pane_screen_agents_status";
@@ -3114,6 +3115,7 @@ impl SharedHandlers {
             FEATURE_AGENT_CONTROLS_ULTRACODE.to_owned(),
             FEATURE_AGENT_STOP.to_owned(),
             FEATURE_ADE_STATUS.to_owned(),
+            FEATURE_GIT_RENAMES.to_owned(),
             FEATURE_AGENT_CONTROLS_SWITCH_WORKING.to_owned(),
             // 沒有 hook 時主機判讀畫面並送畫面來源的 permission/question 請求(#346);主機一律判讀,看不懂回 unknown。
             FEATURE_SCREEN_REQUESTS.to_owned(),

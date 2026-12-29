@@ -36,6 +36,9 @@ struct Change {
     path: String,
     change: GitChangeKind,
     head: Option<ObjectId>,
+    /// 工作目錄那一邊;沒有加進 index 的不先算。
+    worktree: Option<ObjectId>,
+    renamed_from: Option<String>,
 }
 
 struct Repository {
@@ -54,6 +57,7 @@ pub(crate) fn status(cwd: &Path) -> Result<Changes, GitFailure> {
         .map(|change| GitFileChange {
             path: change.path,
             change: change.change,
+            renamed_from: change.renamed_from,
         })
         .collect();
     Ok(Changes { branch, files })
@@ -71,6 +75,7 @@ pub(crate) fn diff(cwd: &Path, only: Option<&str>) -> Result<(Vec<GitFileDiff>, 
             change: change.change,
             diff: None,
             omitted: None,
+            renamed_from: change.renamed_from.clone(),
         };
         match file_diff(&repository, &change)? {
             Ok(text) if text.len() as u64 <= budget => {
@@ -134,6 +139,8 @@ fn changes(repository: &Repository) -> Result<Vec<Change>, GitFailure> {
             path: path.to_string(),
             change,
             head: head_id,
+            worktree: worktree_id,
+            renamed_from: None,
         });
     }
     for path in untracked(repository, &index, &tracked)? {
@@ -141,13 +148,49 @@ fn changes(repository: &Repository) -> Result<Vec<Change>, GitFailure> {
             path,
             change: GitChangeKind::Untracked,
             head: None,
+            worktree: None,
+            renamed_from: None,
         });
     }
     // diff 只限 Agent 的工作目錄:cwd 是 repo 裡的子資料夾時，不回它以外的變更。
     let scope = &repository.scope;
     changes.retain(|change| scope.is_empty() || change.path == *scope || change.path.starts_with(&format!("{scope}/")));
     changes.sort_by(|left, right| left.path.cmp(&right.path));
+    find_renames(repository, &mut changes)?;
     Ok(changes)
+}
+
+/// 內容和一個不見了的檔案完全相同的新檔是改名;大小一樣才讀內容,每個不見的檔案只對一個。空檔案不算。
+fn find_renames(repository: &Repository, changes: &mut [Change]) -> Result<(), GitFailure> {
+    let mut gone = Vec::new();
+    for change in changes.iter().filter(|change| change.change == GitChangeKind::Deleted) {
+        let Some(id) = change.head else { continue };
+        let size = repository.repo.find_header(id).map_err(read_failure)?.size();
+        if (1..=MAXIMUM_FILE_SIZE).contains(&size) {
+            gone.push((size, id, change.path.clone()));
+        }
+    }
+    for change in changes
+        .iter_mut()
+        .filter(|change| matches!(change.change, GitChangeKind::Added | GitChangeKind::Untracked))
+    {
+        let id = match change.worktree {
+            Some(id) => id,
+            None => {
+                let full = repository.workdir.join(&change.path);
+                let Ok(metadata) = std::fs::symlink_metadata(&full) else { continue };
+                if !gone.iter().any(|(size, ..)| *size == metadata.len()) {
+                    continue;
+                }
+                let Ok(Some(id)) = worktree_id(&repository.repo, &full, None) else { continue };
+                id
+            }
+        };
+        if let Some(same) = gone.iter().position(|(_, gone, _)| *gone == id) {
+            change.renamed_from = Some(gone.remove(same).2);
+        }
+    }
+    Ok(())
 }
 
 /// HEAD tree 底下所有檔案(含 symlink,不含 submodule)的 blob id;還沒有 commit 時是空的。

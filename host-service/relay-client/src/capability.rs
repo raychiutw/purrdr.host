@@ -68,6 +68,10 @@ pub enum Capability {
     Workflows,
     /// 讀取只有摘錄的工具結果的全文。
     ToolOutput,
+    /// 讀取工作資料夾裡改過的檔案與差異。
+    Changes,
+    /// 認出改名的檔案;沒有的話是一個刪除加一個新檔。
+    Renames,
 }
 
 /// 怎麼看出主機有沒有一項功能。
@@ -111,6 +115,8 @@ impl Capability {
             Capability::Usage => Sign::Since(0, 19, 0),
             Capability::Workflows => Sign::Feature("workflow_parsed"),
             Capability::ToolOutput => Sign::Feature("paged_tool_output"),
+            Capability::Changes => Sign::Since(0, 7, 0),
+            Capability::Renames => Sign::Feature("git_renames"),
         }
     }
 }

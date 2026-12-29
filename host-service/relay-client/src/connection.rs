@@ -14,6 +14,7 @@ use tokio::time::{Instant, sleep, timeout};
 
 use crate::ades::{self, Ade};
 use crate::capability::{Capability, Greeting};
+use crate::changes::{self, Changes, Diffs, FileDiff};
 use crate::chats::{self, Chat, ChatId, ChatUpdates, TabId};
 use crate::controls::{self, AgentControls, Switch, SwitchReport};
 use crate::conversation::{Conversation, ConversationId};
@@ -271,6 +272,21 @@ impl Connection {
     /// 停止 Agent 在背景交代的 Agent,不停它自己這一輪。背景指令停不掉,還剩幾個看 [`StopReport::background_commands`]。不自動重送:[`Error::OutcomeUnknown`] 時先看聊天的狀態再決定。
     pub async fn stop_background(&self, chat: &Chat) -> Result<StopReport, Error> {
         stop::stop_background(&self.host, chat).await
+    }
+
+    /// 聊天的 Agent 工作資料夾裡改過的檔案,和最後一次 commit 比;資料夾是 Git 專案的子資料夾時只有它底下的。不在 Git 專案裡是 [`Error::NotGitProject`]。
+    pub async fn changes(&self, chat: &Chat) -> Result<Changes, Error> {
+        changes::list(&self.host, chat).await
+    }
+
+    /// 同 [`Connection::changes`] 的每個檔案的差異。
+    pub async fn diffs(&self, chat: &Chat) -> Result<Diffs, Error> {
+        changes::diffs(&self.host, chat).await
+    }
+
+    /// 一個檔案的差異,`path` 是 [`ChangedFile::path`](crate::ChangedFile::path);現在沒有改過是空的。
+    pub async fn diff(&self, chat: &Chat, path: &str) -> Result<Option<FileDiff>, Error> {
+        changes::diff(&self.host, chat, path).await
     }
 
     /// 跟著對話裡啟動的一個 workflow 的進度。`conversation` 是啟動它的那個對話。
@@ -1278,6 +1294,41 @@ mod tests {
         assert_eq!(usage.limits.len(), 1, "不認得的週期不猜");
         assert_eq!((usage.limits[0].period, usage.limits[0].used_percentage), (crate::UsagePeriod::Month, 2.5));
         assert_eq!(usage.account, None, "沒有 email 認不出是誰的方案");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn changes_are_not_asked_of_a_host_without_them_and_what_the_host_left_out_is_told() {
+        let (_relay, connection, mut host) = connected_to("0.6.0").await;
+        let listing = list(&connection);
+        let asked = host.request().await;
+        host.reply(agents(&asked, "idle")).await;
+        let chat = listing.await.unwrap().unwrap().remove(0);
+        assert_eq!(connection.changes(&chat).await, Err(Error::HostTooOld));
+        assert_eq!(connection.diffs(&chat).await, Err(Error::HostTooOld));
+        assert_eq!(connection.diff(&chat, "a").await, Err(Error::HostTooOld));
+        nothing_was_sent(&connection, &mut host).await;
+
+        let (_relay, connection, mut host) = connected().await;
+        assert!(!connection.supports(Capability::Renames));
+        let answering = async {
+            let asked = host.request().await;
+            let mut listed = agents(&asked, "idle");
+            listed["agents"][0]["cwd"] = json!("/w");
+            host.reply(listed).await;
+            let asked = host.request().await;
+            assert_eq!((&asked["type"], &asked["cwd"]), (&json!("git.diff"), &json!("/w")));
+            let files = json!([{"path": "a", "change": "modified", "omitted": "too_large"}, {"path": "b", "change": "later", "omitted": "later"}]);
+            host.reply(json!({"type": "git.diff.result", "request_id": asked["request_id"], "truncated": true, "files": files}))
+                .await;
+        };
+        let (diffs, ()) = tokio::join!(connection.diffs(&chat), answering);
+        let diffs = diffs.unwrap();
+        assert!(diffs.truncated);
+        assert_eq!(diffs.files[0].content, crate::DiffContent::TooLarge);
+        assert_eq!(
+            (&diffs.files[1].change, &diffs.files[1].content),
+            (&crate::FileChange::Unrecognized, &crate::DiffContent::Unreadable)
+        );
     }
 
     #[tokio::test(start_paused = true)]

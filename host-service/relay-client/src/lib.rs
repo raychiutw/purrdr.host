@@ -4,6 +4,7 @@
 mod ades;
 mod agent_names;
 mod capability;
+mod changes;
 mod chats;
 mod connection;
 mod connector;
@@ -57,6 +58,7 @@ use tokio::sync::oneshot;
 
 pub use ades::{Ade, AdeState};
 pub use capability::Capability;
+pub use changes::{ChangedFile, Changes, DiffContent, DiffHunk, DiffLine, Diffs, FileChange, FileDiff};
 pub use chats::{Chat, ChatId, ChatStatus, ChatUpdates, LastMessage, TabId};
 pub use connection::Connection;
 pub use controls::{AgentControls, CurrentModel, Setting, Switch, SwitchOutcome, SwitchReport};
