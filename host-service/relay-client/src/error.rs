@@ -165,7 +165,6 @@ impl Error {
             | ErrorCode::TranscriptCompressed
             | ErrorCode::TranscriptTooLarge => Error::ConversationUnavailable,
             ErrorCode::InternalError => Error::HostBusy,
-            ErrorCode::AgentActionUnsupported => Error::ActionUnsupported,
             _ => Error::ConnectionFailed,
         }
     }
@@ -179,6 +178,7 @@ impl Error {
             (ErrorCode::DirectoryUnreadable, _) => Error::FolderUnreadable,
             (ErrorCode::LaunchOptionsUnsupported, _) => Error::OptionsUnavailable,
             (ErrorCode::ValueNotOffered, _) => Error::OptionNotOffered,
+            (ErrorCode::AgentActionUnsupported, _) => Error::ActionUnsupported,
             (ErrorCode::TranscriptAbsent, _) => Error::SessionGone,
             (ErrorCode::HerdrError, Some(code)) => match code {
                 "workspace_not_found" => Error::WorkspaceGone,

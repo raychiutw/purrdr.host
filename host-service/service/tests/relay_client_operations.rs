@@ -628,6 +628,14 @@ async fn an_agent_that_stopped_waits_or_changed_is_not_force_stopped(way: Way) {
         host.herdr.set_reply("session.snapshot", changed);
         assert_eq!(within(connection.force_stop(&chat)).await, Err(Error::ChatChanged));
     }
+
+    let mut unnamed = panes(&[("w1:p1", "working")]);
+    unnamed["result"]["snapshot"]["agents"][0].as_object_mut().unwrap().remove("agent_session");
+    host.herdr.set_reply("session.snapshot", unnamed);
+    let without_session = first_chat(&connection).await;
+    assert_eq!(within(connection.force_stop(&without_session)).await, Ok(ForceStopOutcome::Unclear));
+    host.herdr.set_reply("session.snapshot", panes(&[("w1:p1", "working")]));
+    assert_eq!(within(connection.force_stop(&without_session)).await, Err(Error::ChatChanged));
     assert_eq!(sent_keys(&host.herdr), Vec::<Value>::new());
 }
 
