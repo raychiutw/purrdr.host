@@ -72,13 +72,15 @@ struct Section {
     lines: Vec<String>,
     /// 看得到上緣;比畫面高時看不到。
     has_top: bool,
+    /// 輸入框下面的頁尾;沒有輸入框時是空的。
+    footer: Vec<String>,
 }
 
 impl Section {
     fn of(screen: &str) -> Self {
         let indented = indented_lines(screen);
-        let composer = claude_composer::rows(&indented).map(|(top, _)| top);
-        let above = &indented[..composer.unwrap_or(indented.len())];
+        let composer = claude_composer::rows(&indented);
+        let above = &indented[..composer.map_or(indented.len(), |(top, _)| top)];
         let is_top = |line: &String| match composer {
             Some(_) => is_rule(line),
             None => line.chars().count() >= 10 && line.chars().all(|character| character == '▔'),
@@ -87,6 +89,7 @@ impl Section {
         Section {
             lines: clean_lines(screen)[top.map_or(0, |top| top + 1)..above.len()].to_vec(),
             has_top: top.is_some(),
+            footer: composer.map_or_else(Vec::new, |(_, bottom)| indented[bottom + 1..].to_vec()),
         }
     }
 
@@ -105,10 +108,11 @@ impl Section {
     }
 }
 
-/// 清單或詳細頁還開著。主回合在跑而頁尾寫著 Esc 會中斷它時,一定沒有開著。
+/// 清單或詳細頁還開著。主回合在跑而頁尾寫著 Esc 會中斷它時,一定沒有開著。只看操作提示與頁尾:對話裡也可能提到同樣的字。
 fn is_open(screen: &str) -> bool {
-    let interrupts = clean_lines(screen).iter().any(|line| line.contains("esc to interrupt"));
-    !interrupts && Section::of(screen).hints().iter().any(|hint| hint == "esc to close")
+    let section = Section::of(screen);
+    let interrupts = section.footer.iter().any(|line| line.contains("esc to interrupt"));
+    !interrupts && section.hints().iter().any(|hint| hint == "esc to close")
 }
 
 /// 有面板開著,打的字會被它收走。
@@ -164,8 +168,9 @@ impl Target {
         !row.name.is_empty() && is_shown_as(&row.name, &self.name)
     }
 
+    /// 停之前的最後確認:截斷的標題可能是另一個開頭相同的,不算。
     fn is_titled(&self, title: &str) -> bool {
-        is_shown_as(title, &self.name)
+        words(title) == words(&self.name)
     }
 }
 
@@ -198,6 +203,7 @@ async fn find_and_stop(pane: &mut impl Pane, target: &Target) -> AgentStopOutcom
                     _ => AgentStopOutcome::Unreadable,
                 };
             }
+            Panel::Detail { title, .. } if is_shown_as(title, &target.name) => return AgentStopOutcome::Unreadable,
             Panel::Detail { .. } => {
                 has_looked = true;
                 press(pane, &["left"], |next| matches!(next, Panel::List { .. })).await

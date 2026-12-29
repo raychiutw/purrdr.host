@@ -80,6 +80,69 @@ async fn shared_cases_stop_only_the_one_that_was_meant() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+fn target(name: &str) -> Target {
+    Target {
+        name: name.to_owned(),
+        kind: "general-purpose".to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn a_conversation_that_mentions_the_interrupt_hint_does_not_hide_the_list() {
+    for names in [
+        &[
+            "one-waiting",
+            "one-typed",
+            "one-list",
+            "one-list-on-target",
+            "one-detail",
+            "one-list-after",
+            "one-closed",
+        ][..],
+        &["one-waiting", "one-typed", "one-list-after", "one-closed"],
+    ] {
+        let mut pane = SteppingPane {
+            screens: names
+                .iter()
+                .map(|name| format!("⏺ The footer says esc to interrupt.\n\n{}", screen(name)))
+                .collect(),
+            shown: 0,
+            sent: Vec::new(),
+        };
+        let outcome = stop_one(&mut pane, &target("Review sign-in tests")).await;
+        let expected = if names.contains(&"one-detail") {
+            AgentStopOutcome::Stopped
+        } else {
+            AgentStopOutcome::Gone
+        };
+        assert_eq!(outcome, expected, "{:?}", pane.sent);
+        assert_eq!(pane.sent.last().unwrap(), "keys:esc", "清單一定要關掉:{:?}", pane.sent);
+    }
+}
+
+#[tokio::test]
+async fn a_cut_title_is_not_proof_and_nothing_is_stopped() {
+    let name = "Collect every place in the project that mentions the old name";
+    let detail = screen("one-detail-long-name");
+    assert!(detail.contains(name));
+    let mut pane = SteppingPane {
+        screens: vec![
+            screen("one-closed"),
+            screen("one-typed"),
+            screen("one-list-later"),
+            detail.replace(name, "Collect every place in the project that…"),
+            screen("one-closed"),
+        ],
+        shown: 0,
+        sent: Vec::new(),
+    };
+
+    let outcome = stop_one(&mut pane, &target(name)).await;
+
+    assert_eq!(outcome, AgentStopOutcome::Unreadable);
+    assert_eq!(pane.sent, ["text:/tasks", "keys:enter", "keys:enter", "keys:esc"]);
+}
+
 #[test]
 fn a_cut_name_only_matches_what_it_starts() {
     assert!(is_shown_as("Collect every pla…", "Collect every place"));
