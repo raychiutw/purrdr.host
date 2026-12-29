@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use purrdr_relay_client::{
-    Capability, ConversationChange, DelegatedState, DelegationKind, Error, Message, OutputId, Part, StopOutcome, StopReport, WorkflowAgentState,
-    WorkflowProgress, WorkflowUpdates, delegated,
+    Capability, ConversationChange, DelegatedState, DelegationKind, Error, Message, OutputId, Part, StopOneOutcome, StopOutcome, StopReport,
+    WorkflowAgentState, WorkflowProgress, WorkflowUpdates, delegated,
 };
 use serde_json::{Value, json};
 
@@ -228,7 +228,147 @@ async fn stopping_the_background_with_an_unknown_outcome_is_not_repeated(way: Wa
     assert_eq!(host.herdr.count("pane.send_keys"), 1);
 }
 
+/// 三個背景 Agent 還在跑,其中兩個同名。
+fn launch_agents(home: &Home) {
+    let mut lines = String::new();
+    for (index, (id, name)) in [("a15a7", "Review sign-in tests"), ("a1", "Check links"), ("a2", "Check links")]
+        .into_iter()
+        .enumerate()
+    {
+        let call = format!("call-{index}");
+        lines += &asks(
+            &format!("a{index}"),
+            &call,
+            "Agent",
+            json!({"description": name, "prompt": "p", "run_in_background": true}),
+        );
+        let told = format!("Async agent launched successfully.\nagentId: {id} (internal ID)");
+        let mut launched: Value = serde_json::from_str(&answers(&format!("u{index}"), &call, &told)).unwrap();
+        launched["toolUseResult"] = json!({"status": "async_launched", "agentId": id, "description": name});
+        lines += &format!("{launched}\n");
+        let meta = json!({"agentType": "general-purpose", "description": name});
+        home.session_file(&format!("subagents/agent-{id}.meta.json"), &meta.to_string());
+    }
+    home.write(&lines);
+}
+
+fn told_to_have_ended(id: &str, status: &str) -> String {
+    let told = format!("<task-notification>\n<task-id>{id}</task-id>\n<status>{status}</status>\n</task-notification>");
+    format!("{}\n", json!({"type": "queue-operation", "operation": "enqueue", "content": told}))
+}
+
+async fn host_with_agents(home: &Home, agent: &str, screens: &[&str]) -> RelayHost {
+    let herdr = herdr_for_stopping(agent, screens).await;
+    herdr.set_reply("pane.send_text", json!({"id": "", "result": {"type": "ok"}}));
+    RelayHost::start_with(herdr, home.configure()).await
+}
+
+async fn one_background_agent_is_stopped_and_the_others_go_on(way: Way) {
+    let home = Home::new();
+    launch_agents(&home);
+    let screens = [
+        "one-waiting",
+        "one-typed",
+        "one-list",
+        "one-list-on-target",
+        "one-detail",
+        "one-list-after",
+        "one-closed",
+    ];
+    let host = host_with_agents(&home, "claude", &screens).await;
+    let connection = host.connect(way).await;
+    assert!(connection.supports(Capability::StopOne));
+    let chat = first_chat(&connection).await;
+
+    let found = within(connection.background_agents(&chat)).await.unwrap().unwrap();
+
+    let shown: Vec<_> = found
+        .iter()
+        .map(|agent| (agent.name.as_str(), agent.kind.as_deref(), agent.task.is_some()))
+        .collect();
+    let kind = Some("general-purpose");
+    assert_eq!(
+        shown,
+        [("Review sign-in tests", kind, true), ("Check links", kind, false), ("Check links", kind, false)]
+    );
+    let task = found[0].task.clone().unwrap();
+    let (messages, _) = replaced(&mut open_first(&connection).await).await;
+    assert_eq!(delegated(&messages)[0].task, Some(task.clone()), "和對話裡交代它的是同一個");
+
+    let watcher = host.connect_read_only(way).await;
+    assert_eq!(within(watcher.background_agents(&chat)).await, Ok(Some(found)));
+    assert_eq!(within(watcher.stop_one(&chat, &task)).await, Err(Error::ReadOnly));
+    assert_eq!(sent_keys(&host.herdr), Vec::<Value>::new());
+
+    let ending = async {
+        host.herdr.wait_until(|herdr| sent_keys(herdr).contains(&json!(["x"]))).await;
+        home.append(&told_to_have_ended("a15a7", "killed"));
+    };
+    let (stopped, ()) = tokio::join!(within(connection.stop_one(&chat, &task)), ending);
+    assert_eq!(stopped, Ok(StopOneOutcome::Stopped));
+    let pressed = sent_keys(&host.herdr);
+    assert_eq!(pressed.iter().filter(|keys| **keys == json!(["x"])).count(), 1);
+    assert_eq!(pressed.last(), Some(&json!(["esc"])));
+}
+
+async fn why_one_background_agent_was_not_stopped_can_be_told_apart(way: Way) {
+    let home = Home::new();
+    launch_agents(&home);
+    for (agent, screen, expected) in [
+        ("claude", "one-typed", StopOneOutcome::HasDraft),
+        ("claude", "model-panel", StopOneOutcome::NotStopped),
+        ("codex", "one-waiting", StopOneOutcome::Unsupported),
+    ] {
+        let host = host_with_agents(&home, "claude", &[screen]).await;
+        let connection = host.connect(way).await;
+        let chat = first_chat(&connection).await;
+        let task = within(connection.background_agents(&chat)).await.unwrap().unwrap()[0].task.clone().unwrap();
+        if agent != "claude" {
+            host.herdr.set_reply("session.snapshot", {
+                let mut snapshot = panes(&[("w1:p1", "working")]);
+                snapshot["result"]["snapshot"]["agents"][0]["agent"] = json!(agent);
+                snapshot
+            });
+            assert_eq!(within(connection.background_agents(&chat)).await, Ok(None));
+        }
+        assert_eq!(within(connection.stop_one(&chat, &task)).await, Ok(expected), "{agent} {screen}");
+        assert_eq!((host.herdr.count("pane.send_text"), sent_keys(&host.herdr)), (0, Vec::new()));
+    }
+
+    let host = host_with_agents(&home, "claude", &["one-waiting"]).await;
+    let connection = host.connect(way).await;
+    let chat = first_chat(&connection).await;
+    let task = within(connection.background_agents(&chat)).await.unwrap().unwrap()[0].task.clone().unwrap();
+    home.write(&user("u9", "重新開始"));
+    assert_eq!(within(connection.stop_one(&chat, &task)).await, Ok(StopOneOutcome::Gone));
+    assert_eq!(host.herdr.count("pane.send_text"), 0);
+}
+
+async fn stopping_one_with_an_unknown_outcome_is_not_repeated(way: Way) {
+    let home = Home::new();
+    launch_agents(&home);
+    let host = host_with_agents(&home, "claude", &["one-waiting"]).await;
+    let connection = std::sync::Arc::new(host.connect(way).await);
+    let chat = first_chat(&connection).await;
+    let task = within(connection.background_agents(&chat)).await.unwrap().unwrap()[0].task.clone().unwrap();
+    let _gate = host.herdr.hold_next("pane.send_text");
+    let stopping = tokio::spawn({
+        let connection = connection.clone();
+        async move { connection.stop_one(&chat, &task).await }
+    });
+    host.herdr.wait_until(|herdr| herdr.count("pane.send_text") == 1).await;
+
+    let host = host.restart().await;
+
+    assert_eq!(within(stopping).await.unwrap(), Err(Error::OutcomeUnknown));
+    within(connection.chats()).await.unwrap();
+    assert_eq!(host.herdr.count("pane.send_text"), 1);
+}
+
 crate::each_way! {
+    one_background_agent_is_stopped_and_the_others_go_on
+    why_one_background_agent_was_not_stopped_can_be_told_apart
+    stopping_one_with_an_unknown_outcome_is_not_repeated
     an_agent_working_for_another_is_listed_and_its_conversation_is_read_like_any_other
     a_workflow_is_followed_until_it_ends
     a_long_tool_output_is_read_a_page_at_a_time

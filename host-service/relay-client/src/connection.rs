@@ -31,7 +31,7 @@ use crate::herdr_setup::{self, HerdrSetup};
 use crate::host::{Effect, FOLDER_REPLACEMENTS, FOLDER_UPLOADS, Host, Request, Subscription, TELLS, Tell};
 use crate::host_service::{self, HostServiceStatus, HostServiceUpdate, UpdateChannel};
 use crate::launch_options::{self, LaunchOptions, PermissionModes};
-use crate::message::{OutputId, WorkflowId};
+use crate::message::{OutputId, TaskId, WorkflowId};
 use crate::new_chat::{self, AgentKind, AgentLaunch, AvailableAgent, Discarded, Launched, NewTab};
 use crate::new_devices::{self, NewDeviceAnswer, NewDeviceId, NewDevices};
 use crate::notes::{self, Note, NoteAction};
@@ -47,7 +47,7 @@ use crate::source_creation::{
 };
 use crate::status::{ConnectionStatus, ConnectionStatuses, Trouble};
 use crate::status_bar::{self, StatusBar};
-use crate::stop::{self, ForceStopOutcome, OtherStopOutcome, StopReport};
+use crate::stop::{self, BackgroundAgent, ForceStopOutcome, OtherStopOutcome, StopOneOutcome, StopReport};
 use crate::tabs;
 use crate::terminal::{Terminal, TerminalOpening, TerminalSize};
 use crate::text_files::{self, TextFile, TextSave, TextVersion};
@@ -349,6 +349,18 @@ impl Connection {
     /// 停止 Agent 在背景交代的 Agent,不停它自己這一輪。背景指令停不掉,還剩幾個看 [`StopReport::background_commands`]。不自動重送:[`Error::OutcomeUnknown`] 時先看聊天的狀態再決定。
     pub async fn stop_background(&self, chat: &Chat) -> Result<StopReport, Error> {
         stop::stop_background(&self.host, chat).await
+    }
+
+    /// 聊天還在跑的背景 Agent,依啟動順序;需要 [`Capability::StopOne`]。空的是主機不會只停這種 Agent 的一個,不代表沒有背景 Agent,要停只能用 [`Connection::stop_background`]。
+    /// 給的是這個 Pane 現在的對話。讀不到對話紀錄是 [`Error::ConversationUnavailable`]。主機不推送,要重新整理就再問一次。
+    pub async fn background_agents(&self, chat: &Chat) -> Result<Option<Vec<BackgroundAgent>>, Error> {
+        stop::background_agents(&self.host, chat).await
+    }
+
+    /// 只停一個背景 Agent,Agent 這一輪和其他背景 Agent 照常;`task` 是 [`BackgroundAgent::task`](crate::BackgroundAgent::task)。需要 [`Capability::StopOne`]。
+    /// 主機會暫時打開 Agent 自己的清單去停,可能要幾秒。要求停止了但主機沒看到它停下來也是 [`Error::OutcomeUnknown`],不自動重送:先重新讀 [`Connection::background_agents`] 再決定。
+    pub async fn stop_one(&self, chat: &Chat, task: &TaskId) -> Result<StopOneOutcome, Error> {
+        stop::stop_one(&self.host, chat, task).await
     }
 
     /// 聊天的 Agent 工作資料夾裡改過的檔案,和最後一次 commit 比;資料夾是 Git 專案的子資料夾時只有它底下的。不在 Git 專案裡是 [`Error::NotGitProject`]。
@@ -2585,6 +2597,48 @@ mod tests {
         assert_eq!(progress.next().await, Some(Err(Error::HostTooOld)));
 
         nothing_was_sent(&connection, &mut host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stopping_one_background_agent_is_only_asked_of_a_host_that_can_and_says_what_happened() {
+        let task = TaskId("a1".to_owned());
+        for features in [&["agent_stop"][..], &["agent_stop", "agent_stop_one"]] {
+            let (_relay, connection, mut host) = connected_with("0.30.0", features).await;
+            let listing = list(&connection);
+            let asked = host.request().await;
+            let mut listed = agents(&asked, "working");
+            listed["agents"][0]["session"] = json!({"source": "herdr:claude", "agent": "claude", "kind": "id", "value": "s"});
+            host.reply(listed).await;
+            let chat = listing.await.unwrap().unwrap().remove(0);
+            if features.len() == 1 {
+                assert_eq!(connection.background_agents(&chat).await, Err(Error::HostTooOld));
+                assert_eq!(connection.stop_one(&chat, &task).await, Err(Error::HostTooOld));
+                nothing_was_sent(&connection, &mut host).await;
+                continue;
+            }
+            for (outcome, expected) in [
+                ("stopped", Ok(StopOneOutcome::Stopped)),
+                ("gone", Ok(StopOneOutcome::Gone)),
+                ("ambiguous", Ok(StopOneOutcome::CannotTellApart)),
+                ("blocked", Ok(StopOneOutcome::NeedsAnswer)),
+                ("unreadable", Ok(StopOneOutcome::NotStopped)),
+                ("not_stopped", Err(Error::OutcomeUnknown)),
+                ("later-outcome", Err(Error::OutcomeUnknown)),
+            ] {
+                let answering = async {
+                    let asked = host.request().await;
+                    assert_eq!(
+                        (&asked["target"], &asked["agent_id"], &asked["expected_session"]),
+                        (&json!("agent"), &json!("a1"), &json!("s"))
+                    );
+                    tokio::time::sleep(Duration::from_secs(40)).await;
+                    host.reply(json!({"type": "agent.stop.result", "request_id": asked["request_id"], "target": "agent", "outcome": outcome}))
+                        .await;
+                };
+                let (stopped, ()) = tokio::join!(connection.stop_one(&chat, &task), answering);
+                assert_eq!(stopped, expected, "{outcome}");
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]

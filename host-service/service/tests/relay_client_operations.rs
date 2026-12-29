@@ -341,7 +341,7 @@ impl Home {
         Home(tempfile::tempdir().unwrap())
     }
 
-    fn configure(&self) -> impl Fn(HostServiceConfig) -> HostServiceConfig + Send + Sync + 'static {
+    pub(crate) fn configure(&self) -> impl Fn(HostServiceConfig) -> HostServiceConfig + Send + Sync + 'static {
         let home = self.0.path().to_owned();
         move |config| HostServiceConfig {
             transcripts: TranscriptEnvironment {
@@ -366,7 +366,7 @@ impl Home {
         std::fs::write(folder.join(format!("session-{}.jsonl", pane.replace(':', "-"))), lines).unwrap();
     }
 
-    fn append(&self, lines: &str) {
+    pub(crate) fn append(&self, lines: &str) {
         append(&self.transcript(), lines);
     }
 }

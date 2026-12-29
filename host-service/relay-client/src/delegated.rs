@@ -1,4 +1,4 @@
-//! 從對話的訊息整理出交代給別的 Agent 與 workflow 的工作。主機沒有另外的清單,所以只看得到手上這些訊息裡的。
+//! 從對話的訊息整理出交代給別的 Agent 與 workflow 的工作。只看得到手上這些訊息裡的;哪些還在跑由主機說的是 [`Connection::background_agents`](crate::Connection::background_agents)。
 
 use crate::message::{DelegationKind, DelegationResult, Message, Part, TaskId, WorkflowId};
 
@@ -18,7 +18,8 @@ pub struct Delegated {
     pub state: DelegatedState,
     /// 啟動了的 workflow;給 [`Connection::workflow`](crate::Connection::workflow) 讀進度。
     pub workflow: Option<WorkflowId>,
-    task: Option<TaskId>,
+    /// 被交代的 Agent;給 [`Connection::stop_one`](crate::Connection::stop_one) 只停這一個,能不能停看 [`Connection::background_agents`](crate::Connection::background_agents)。
+    pub task: Option<TaskId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

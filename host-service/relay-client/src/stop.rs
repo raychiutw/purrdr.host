@@ -1,12 +1,20 @@
 //! 停止 Agent 這一輪,與強制結束。不自動重送:結果不明時由使用者看過再決定。
 
-use purrdr_protocol::{Agent, AgentStatus, AgentStop, AgentStopOutcome, AgentStopResult, AgentStopTarget, ClientMessage, PaneSendKeys, ServerMessage};
+use std::time::Duration;
+
+use purrdr_protocol::{
+    Agent, AgentBackground, AgentStatus, AgentStop, AgentStopOutcome, AgentStopResult, AgentStopTarget, ClientMessage, PaneSendKeys, ServerMessage,
+};
 
 use crate::capability::Capability;
 use crate::chats::{self, Chat, ChatId};
 use crate::error::Error;
 use crate::host::{Host, REQUEST_TIMEOUT};
+use crate::message::TaskId;
 use crate::other_sources::{Ability, OtherChat};
+
+/// 主機要在 Agent 的清單裡一步一步找到它,每一步都等畫面。
+const STOP_ONE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// 要求停止的結果;除了 `outcome` 說的,主機沒有做別的事。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +43,38 @@ pub enum StopOutcome {
     Unsupported,
 }
 
+/// 一個還在跑的背景 Agent。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BackgroundAgent {
+    /// 拿來停止這一個;和對話裡交代它的那個 [`DelegationResult::Started`](crate::DelegationResult::Started) 相同。空的就是不能單獨停:主機分不出是哪一個,例如同時有兩個同名的。
+    pub task: Option<TaskId>,
+    /// 交代它時給的說明。
+    pub name: String,
+    /// Agent 自己取的種類名;主機不知道時是空的。
+    pub kind: Option<String>,
+}
+
+/// 要求只停一個背景 Agent 的結果。除了 `Stopped`,什麼都沒停。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StopOneOutcome {
+    /// 確認它停了。
+    Stopped,
+    /// 它已經不在跑了。
+    Gone,
+    /// 主機不會只停這種 Agent 的一個。要不要改成全部停止由使用者決定。
+    Unsupported,
+    /// 主機分不出是哪一個,例如同時有兩個同名的。
+    CannotTellApart,
+    /// 終端機的輸入框裡有還沒送出的字;送出或清掉之後再試。
+    HasDraft,
+    /// Agent 在等使用者回答。
+    NeedsAnswer,
+    /// 主機在終端機上找不到它;到終端機處理。
+    NotStopped,
+}
+
 /// 要求停止 herdr 以外的聊天的結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -48,7 +88,7 @@ pub enum OtherStopOutcome {
 pub(crate) async fn stop(host: &Host, chat: &Chat) -> Result<StopReport, Error> {
     host.may_write()?;
     host.require(Capability::Stop)?;
-    let mut report = match host.request(asking(&chat.id, chat.session(), AgentStopTarget::Turn)).await? {
+    let mut report = match host.request(asking(&chat.id, chat.session(), AgentStopTarget::Turn, None)).await? {
         ServerMessage::AgentStopResult(result) => report(&result),
         ServerMessage::ErrorMessage(error) => return Err(Error::of_change(&error, Error::of_host)),
         _ => return Err(Error::OutcomeUnknown),
@@ -60,30 +100,68 @@ pub(crate) async fn stop(host: &Host, chat: &Chat) -> Result<StopReport, Error> 
 }
 
 pub(crate) async fn stop_background(host: &Host, chat: &Chat) -> Result<StopReport, Error> {
+    let ask = asking(&chat.id, chat.session(), AgentStopTarget::Background, None);
+    Ok(report(&stop_behind(host, chat, Capability::Stop, REQUEST_TIMEOUT, ask).await?))
+}
+
+async fn stop_behind(
+    host: &Host,
+    chat: &Chat,
+    capability: Capability,
+    limit: Duration,
+    ask: impl FnOnce(String) -> ClientMessage,
+) -> Result<AgentStopResult, Error> {
     host.may_write()?;
-    host.require(Capability::Stop)?;
+    host.require(capability)?;
     if chat.session().is_none() {
         same_conversation(chat, &current(host, chat).await?)?;
     }
-    match host
-        .change(
-            Capability::Stop,
-            REQUEST_TIMEOUT,
-            Error::HostTooOld,
-            asking(&chat.id, chat.session(), AgentStopTarget::Background),
-        )
-        .await?
-    {
-        ServerMessage::AgentStopResult(result) => Ok(report(&result)),
+    match host.change(capability, limit, Error::HostTooOld, ask).await? {
+        ServerMessage::AgentStopResult(result) => Ok(result),
         _ => Err(Error::OutcomeUnknown),
     }
+}
+
+pub(crate) async fn background_agents(host: &Host, chat: &Chat) -> Result<Option<Vec<BackgroundAgent>>, Error> {
+    let pane_id = chat.id.0.clone();
+    let ask = |request_id| ClientMessage::AgentBackground(AgentBackground { request_id, pane_id });
+    let ServerMessage::AgentBackgroundResult(result) = host.read(Capability::StopOne, Error::HostTooOld, ask).await? else {
+        return Err(Error::ConnectionFailed);
+    };
+    let agents = result.agents.into_iter().map(|agent| BackgroundAgent {
+        task: agent.agent_id.map(TaskId),
+        name: agent.name,
+        kind: agent.kind,
+    });
+    Ok(result.can_stop_one.then(|| agents.collect()))
+}
+
+pub(crate) async fn stop_one(host: &Host, chat: &Chat, task: &TaskId) -> Result<StopOneOutcome, Error> {
+    let ask = asking(&chat.id, chat.session(), AgentStopTarget::Agent, Some(task.0.clone()));
+    let result = stop_behind(host, chat, Capability::StopOne, STOP_ONE_TIMEOUT, ask).await?;
+    Ok(match result.outcome {
+        AgentStopOutcome::Stopped => StopOneOutcome::Stopped,
+        AgentStopOutcome::Gone => StopOneOutcome::Gone,
+        AgentStopOutcome::Unsupported => StopOneOutcome::Unsupported,
+        AgentStopOutcome::Ambiguous => StopOneOutcome::CannotTellApart,
+        AgentStopOutcome::InputNotEmpty => StopOneOutcome::HasDraft,
+        AgentStopOutcome::Blocked => StopOneOutcome::NeedsAnswer,
+        AgentStopOutcome::Unreadable => StopOneOutcome::NotStopped,
+        AgentStopOutcome::NotStopped
+        | AgentStopOutcome::Accepted
+        | AgentStopOutcome::NothingRunning
+        | AgentStopOutcome::BackgroundOnly
+        | AgentStopOutcome::Unrecognized => {
+            return Err(Error::OutcomeUnknown);
+        }
+    })
 }
 
 pub(crate) async fn stop_other(host: &Host, chat: &OtherChat) -> Result<OtherStopOutcome, Error> {
     host.may_write()?;
     host.require(Capability::OtherSources)?;
     chat.require(Ability::Stop)?;
-    let ask = asking(&chat.id, chat.session.clone(), AgentStopTarget::Turn);
+    let ask = asking(&chat.id, chat.session.clone(), AgentStopTarget::Turn, None);
     match host.change(Capability::OtherSources, REQUEST_TIMEOUT, Error::HostTooOld, ask).await? {
         ServerMessage::AgentStopResult(result) => match result.outcome {
             AgentStopOutcome::Stopped => Ok(OtherStopOutcome::Stopped),
@@ -94,14 +172,14 @@ pub(crate) async fn stop_other(host: &Host, chat: &OtherChat) -> Result<OtherSto
     }
 }
 
-fn asking(chat: &ChatId, expected_session: Option<String>, target: AgentStopTarget) -> impl FnOnce(String) -> ClientMessage {
+fn asking(chat: &ChatId, expected_session: Option<String>, target: AgentStopTarget, agent_id: Option<String>) -> impl FnOnce(String) -> ClientMessage {
     let pane_id = chat.0.clone();
     move |request_id| {
         ClientMessage::AgentStop(AgentStop {
             request_id,
             pane_id,
             target,
-            agent_id: None,
+            agent_id,
             expected_session,
         })
     }
