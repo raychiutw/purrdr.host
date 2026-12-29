@@ -27,6 +27,7 @@ mod herdr_setup;
 mod host;
 mod host_program;
 mod host_service;
+mod host_setup;
 mod https;
 mod https_pairing;
 mod launch_options;
@@ -91,6 +92,10 @@ pub use folders::{Folder, FolderListing};
 pub use grants::{Grant, Grants, Lasts};
 pub use herdr_setup::{HerdrSetup, HerdrSetupFailure, HerdrSetupPhase, HerdrState};
 pub use host_service::{HostServiceStatus, HostServiceUpdate, LastUpdate, StartedUpdate, UpdateChannel, UpdateProgress};
+pub use host_setup::{
+    HostChange, HostInstall, HostRemoval, HostServicePresence, HostServiceRelease, HostSetupError, InstallStage, InstalledHostService, RELEASES, SshHost,
+    SshLook,
+};
 pub use launch_options::{LaunchEffort, LaunchModel, LaunchOptions, PermissionMode, PermissionModes};
 pub use layouts::{PaneArea, PanePlace, PaneSplit, SplitDirection, TabLayout};
 pub use message::{DelegationKind, DelegationResult, FileAction, Message, OutputId, Part, Role, TaskId, WorkflowId};
@@ -266,6 +271,32 @@ impl Client {
                 Ok(SshJoin::Joined(joined))
             }
         }
+    }
+
+    /// 以 SSH 登入 `destination`,看那裡有沒有主機服務;什麼都不改。登入的規則同 [`Client::join_ssh`]:不收密碼,主機金鑰沒見過時先交出指紋。
+    pub async fn look_at_ssh_host(&self, destination: &SshDestination) -> Result<SshLook, Error> {
+        host_setup::look(self.connector.as_ref(), destination).await
+    }
+
+    /// 在主機上安裝主機服務。先以 [`SshHost::install_changes`] 讓使用者看會改變什麼,同意了再呼叫。
+    ///
+    /// 安裝之前會再看一次,已經裝了就什麼都不做;別的安裝還在主機上進行時也不另外執行,等它的結果。途中斷線時不再安裝一次,而是看主機實際裝好了沒有,看不出來是 [`Error::OutcomeUnknown`]。
+    /// 裝好了但沒有起來是 [`HostInstall::Installed`],`is_running` 是假。
+    /// 放掉回傳的 future 只是不再等,主機上的安裝可能會繼續做完。裝好之後以 [`Client::join_ssh`] 加入。
+    ///
+    /// Linux 要有 systemd 的使用者服務與 `curl`,macOS 要有登入中的桌面工作階段。Windows 主機不支援,是 [`Error::HostUnsupported`],先看 [`SshHost::can_be_set_up`]。
+    pub async fn install_host_service(
+        &self,
+        host: &SshHost,
+        release: &HostServiceRelease,
+        progress: impl FnMut(InstallStage),
+    ) -> Result<HostInstall, HostSetupError> {
+        host_setup::install(self.connector.as_ref(), host, release, progress).await
+    }
+
+    /// 從主機上移除主機服務,照它的安裝紀錄還原。先以 [`SshHost::removal_changes`] 讓使用者看會拿掉什麼。斷線與放掉的規則同 [`Client::install_host_service`]。
+    pub async fn remove_host_service(&self, host: &SshHost) -> Result<HostRemoval, HostSetupError> {
+        host_setup::remove(self.connector.as_ref(), host).await
     }
 
     /// 記住使用者確認過的主機金鑰。主機現在的金鑰不是這一把時不記,回 [`Error::SshHostKeyChanged`]。

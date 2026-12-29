@@ -17,6 +17,7 @@
 - 其餘照使用者的 `ssh` 設定,只蓋掉這些:不問問題(`BatchMode`)、沒有 TTY、不轉送 agent、X11、埠與通道、不執行 `LocalCommand` 與 `RemoteCommand`、不共用別條連線(`ControlPath=none`;共用時不會重新核對主機金鑰,也可能留下背景程序)、不更新使用者的 `known_hosts`(`UpdateHostKeys=no`、`CheckHostIP=no`)、不以 DNS 紀錄或「本機」略過核對。
 - 命令列的選項只用在目的地,不用在跳板機(`ssh_config(5)` 的 `ProxyJump`)。跳板機照使用者的設定,它的主機金鑰要先在終端機確認過。
 - 遠端指令是固定的字串;裝置名稱與權杖只走標準輸入。先執行 `uname` 分辨作業系統:回得出 Unix 的名稱就用 `"$HOME"/'.purrdr/…'`,其他的當成 Windows,用 `powershell.exe -EncodedCommand`,它在 cmd、PowerShell 與 Git Bash 都原樣執行。結果和憑證一起存。
+- 安裝主機服務也是固定的指令:正式 Release 的一行安裝腳本,只多一個檢查過的版本號。這種指令會很久沒有輸出,另外開 `ServerAliveInterval` 才看得出斷線;結果以主機的實際狀態為準。
 - 登入 shell 在回答之前印的文字最多略過 64 KiB。
 
 ### 主機金鑰

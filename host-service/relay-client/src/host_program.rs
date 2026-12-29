@@ -40,6 +40,10 @@ impl Launch {
             attempt: Some(attempt),
         }
     }
+
+    pub(crate) fn waiting(self, patience: Duration) -> Self {
+        Launch { patience, ..self }
+    }
 }
 
 impl From<Command> for Launch {
@@ -134,7 +138,7 @@ async fn everything(output: impl AsyncRead + Unpin) -> std::io::Result<String> {
 }
 
 /// 登入 shell 可能在回答前後印別的東西。
-fn answer_in<T: serde::de::DeserializeOwned>(output: &str) -> Option<T> {
+pub(crate) fn answer_in<T: serde::de::DeserializeOwned>(output: &str) -> Option<T> {
     let starts = output.match_indices('{').map(|(start, _)| &output[start..]);
     starts
         .filter_map(|text| serde_json::Deserializer::from_str(text).into_iter().next()?.ok())

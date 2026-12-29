@@ -192,6 +192,18 @@ pub enum Error {
     UpdateInProgress,
     /// 主機查不到最新的版本、啟動不了更新,或存不了設定;什麼都沒改。
     UpdateFailed,
+    /// 主機的作業系統或處理器不能從這裡安裝與移除主機服務(目前包括 Windows),或缺少安裝需要的環境;什麼都沒改。
+    HostUnsupported,
+    /// 主機下載不到主機服務:連不到 GitHub、沒有 `curl`,或沒有這個版本;什麼都沒裝。
+    InstallNotDownloaded,
+    /// 主機下載的檔案和公布的雜湊值不同;什麼都沒裝。
+    InstallNotVerified,
+    /// 主機設定不了登入後自動啟動;已經還原,沒有裝。
+    AutostartFailed,
+    /// 主機上的安裝程式因為其他原因停下;看過了,主機上沒有裝。
+    InstallFailed,
+    /// 主機服務移除不了,可能還在。
+    RemovalFailed,
     /// 註記已經換成別的,已經在別處處理掉,或不能這樣處理;什麼都沒改,重新讀取。
     NoteGone,
     /// Claude Code 外掛同時在改註記,或主機寫不進外掛的檔案;可以再試。
@@ -468,6 +480,16 @@ impl std::fmt::Display for Error {
             Error::UpdateInProgress => "The host service is already being updated.",
             Error::UpdateFailed => "The host could not find the latest version, start the update or save the setting; nothing was changed.",
             Error::ThisDevice => "This is the device you are using, so nothing was done; remove the host here instead.",
+            Error::HostUnsupported => "Purrdr cannot be set up on this kind of computer from here, or something it needs is missing there, so nothing was changed; set it up on that computer instead.",
+            Error::InstallNotDownloaded => {
+                "The host could not download Purrdr, so nothing was installed; check that it can reach github.com, has `curl`, and that this version exists."
+            }
+            Error::InstallNotVerified => "What the host downloaded does not match the published checksum, so nothing was installed; try again.",
+            Error::AutostartFailed => {
+                "The host could not set Purrdr to start at login, so it was not installed; on Linux check that `systemctl --user` works, on a Mac that someone is logged in to the desktop."
+            }
+            Error::InstallFailed => "The installer on the host stopped, so Purrdr was not installed; see what it said, then try again.",
+            Error::RemovalFailed => "Purrdr could not be removed from the host and may still be there; see what it said, then try again.",
             Error::NoteGone => "This note changed or was already handled on the host, so nothing was changed.",
             Error::NotesChanged => "Claude Code was updating the notes at the same time, or the host could not write them; try again.",
             Error::NotesUnreadable => "The notes file on the host is damaged, so Purrdr left it alone.",

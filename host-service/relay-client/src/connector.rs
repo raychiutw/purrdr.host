@@ -14,6 +14,7 @@ use yawc::close::CloseCode;
 use yawc::{Frame, HttpRequestBuilder, OpCode, Options, WebSocket, WebSocketError};
 
 use crate::error::Error;
+use crate::host_setup::{HostTask, TaskOutput};
 use crate::https::{Https, HttpsAnswer, HttpsFailure, HttpsRequest};
 use crate::ssh::{SshPlace, SshReach, SshSettings};
 use crate::ssh_destination::SshDestination;
@@ -100,6 +101,16 @@ pub trait Connector: Send + Sync {
 
     /// 使用者確認過指紋,記住這把主機金鑰。
     fn trust_ssh(&self, _host_key: SshHostKey) -> BoxFuture<'_, Result<(), Error>> {
+        Box::pin(async { Err(Error::SshNotInstalled) })
+    }
+
+    /// 在以 SSH 登入的主機上執行一項固定的指令,等它做完。
+    fn run_on_host(&self, _place: SshPlace, _task: HostTask) -> BoxFuture<'_, Result<TaskOutput, Error>> {
+        Box::pin(async { Err(Error::SshNotInstalled) })
+    }
+
+    /// 以 SSH 登入的主機上,主機服務有沒有在執行。
+    fn runs_on_host(&self, _place: SshPlace) -> BoxFuture<'_, Result<bool, Error>> {
         Box::pin(async { Err(Error::SshNotInstalled) })
     }
 
@@ -193,6 +204,14 @@ impl Connector for WebSocketConnector {
 
     fn trust_ssh(&self, host_key: SshHostKey) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move { self.ssh()?.trust(&host_key).await })
+    }
+
+    fn run_on_host(&self, place: SshPlace, task: HostTask) -> BoxFuture<'_, Result<TaskOutput, Error>> {
+        Box::pin(async move { self.ssh()?.run(&place, &task).await })
+    }
+
+    fn runs_on_host(&self, place: SshPlace) -> BoxFuture<'_, Result<bool, Error>> {
+        Box::pin(async move { self.ssh()?.is_running(&place).await })
     }
 
     fn join(&self, place: Place, device_name: String) -> BoxFuture<'_, Result<String, Error>> {

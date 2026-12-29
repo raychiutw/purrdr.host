@@ -49,6 +49,17 @@ fi
 [ -f "$D/refused" ] && refuse "$(cat "$D/refused")"
 echo "$3" >> "$D/logins"
 cat "$D/greeting"
+[ -f "$D/environment" ] && . "$D/environment"
+if [ -f "$D/cut" ]; then
+  case $3 in
+    *install.sh*)
+      rm "$D/cut"
+      (cd "$D/home" && HOME=$D/home PATH=$D/bin:$PATH sh -c "$3") > /dev/null 2>&1 &
+      sleep 0.5
+      echo 'client_loop: send disconnect: Broken pipe' >> "$log"
+      exit 255 ;;
+  esac
+fi
 cd "$D/home" && HOME=$D/home PATH=$D/bin:$PATH exec sh -c "$3"
 "#;
 
@@ -59,6 +70,7 @@ printf '%s\n' "$script" >> "$D/powershell"
 program=$HOME/.purrdr/host-service/bin/purrdr-host-service
 [ -f "$program" ] || exit 127
 case $script in
+  *"& \$h '--version'"*) exec "$program" --version ;;
   *"& \$h 'bridge'"*) exec "$program" bridge ;;
   *"& \$h 'ssh-pair'"*) exec "$program" ssh-pair ;;
 esac
@@ -117,7 +129,7 @@ impl FakeSsh {
     }
 
     /// 由另一個程序寫檔:自己寫的話,同時跑的測試啟動程式時會帶著還開著的檔案,Linux 就不讓它執行(ETXTBSY)。
-    fn script(&self, name: &str, content: &str) {
+    pub fn script(&self, name: &str, content: &str) {
         let content = format!("#!/bin/sh\nD='{}'\n{content}", self.directory.path().display());
         let mut writing = Command::new("sh");
         writing

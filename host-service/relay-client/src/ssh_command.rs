@@ -12,15 +12,23 @@ use tokio::process::Command;
 
 use crate::error::Error;
 use crate::host_program::Launch;
+use crate::host_setup::{HostTask, RELEASES};
 use crate::ssh_destination::SshDestination;
 
 /// 登入(可能經過跳板機)加上 Windows 啟動 PowerShell 的上限。
 const PATIENCE: Duration = Duration::from_secs(30);
 /// `ssh` 自己失敗時的結束碼;其他的是遠端指令的。
 const SSH_FAILED: i32 = 255;
-const NOT_FOUND: i32 = 127;
+pub(crate) const NOT_FOUND: i32 = 127;
 /// 舊的主機服務不認得這個子命令。
 const USAGE: i32 = 2;
+
+/// 安裝進行中的記號,裡面是那個 shell 的識別碼;做完就刪除,斷線時留下的過期後不算。
+const INSTALL_MARK: &str = "$HOME/.purrdr-installing";
+const IS_INSTALLING: &str =
+    r#"[ -n "$(find "$HOME/.purrdr-installing/pid" -mmin -15 2>/dev/null)" ] && kill -0 "$(cat "$HOME/.purrdr-installing/pid")" 2>/dev/null"#;
+/// 指令看到別的安裝還在進行時印的一行。
+pub(crate) const INSTALLING: &str = "purrdr: installing";
 
 const DELETE_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 const DELETE_RETRIES: u32 = 200;
@@ -73,14 +81,41 @@ impl RemoteSystem {
     pub(crate) fn host_service(self, subcommand: &'static str) -> String {
         match self {
             RemoteSystem::Unix => format!(r#""$HOME"/'.purrdr/host-service/bin/purrdr-host-service' {subcommand}"#),
-            RemoteSystem::Windows => powershell(&format!(
-                r#"$ProgressPreference='SilentlyContinue'
+            RemoteSystem::Windows => RemoteSystem::installed_on_windows(&format!("& $h '{subcommand}'")),
+        }
+    }
+
+    /// `$h` 是主機服務的執行檔;沒有就以 [`NOT_FOUND`] 結束。
+    fn installed_on_windows(run: &str) -> String {
+        powershell(&format!(
+            r#"$ProgressPreference='SilentlyContinue'
 $h=Join-Path $env:USERPROFILE '.purrdr\host-service\bin\purrdr-host-service.exe'
 if(-not(Test-Path -LiteralPath $h)){{exit {NOT_FOUND}}}
-& $h '{subcommand}'
+{run}
 exit $LASTEXITCODE"#
-            )),
-        }
+        ))
+    }
+
+    /// 執行一項固定的指令,錯誤訊息也印到標準輸出;Windows 只看得到有沒有裝。安裝腳本整份下載完才執行,來源與版本不受主機的環境變數影響。
+    pub(crate) fn task(self, task: &HostTask) -> Option<String> {
+        const PROGRAM: &str = "$HOME/.purrdr/host-service/bin/purrdr-host-service";
+        Some(match (self, task) {
+            (RemoteSystem::Unix, HostTask::Version) => format!(
+                r#"sh -c '{IS_INSTALLING} && echo "{INSTALLING}"; [ -f "$HOME/.purrdr/host-service/install.json" ] && [ -x "{PROGRAM}" ] || exit {NOT_FOUND}; exec "{PROGRAM}" --version 2>&1'"#
+            ),
+            (RemoteSystem::Unix, HostTask::Uninstall) => format!(r#"sh -c '[ -x "{PROGRAM}" ] || exit {NOT_FOUND}; exec "{PROGRAM}" uninstall 2>&1'"#),
+            (RemoteSystem::Unix, HostTask::Install(release)) => {
+                let version = release
+                    .exact()
+                    .map(|version| format!("PURRDR_HOST_SERVICE_VERSION={version} "))
+                    .unwrap_or_default();
+                format!(
+                    r#"sh -c 'if {IS_INSTALLING}; then echo "{INSTALLING}"; exit 1; fi; rm -rf "{INSTALL_MARK}"; mkdir "{INSTALL_MARK}" || exit 1; echo $$ > "{INSTALL_MARK}/pid"; trap "rm -rf ~/.purrdr-installing" EXIT; unset PURRDR_HOST_SERVICE_VERSION PURRDR_HOST_SERVICE_DOWNLOAD_URL; script=$(curl -fsSL --proto =https --connect-timeout 20 {RELEASES}/latest/download/install.sh 2>&1) || {{ echo "download failed: $script"; exit 1; }}; printf "%s\n" "$script" | {version}sh -s -- --yes --json 2>&1'"#
+                )
+            }
+            (RemoteSystem::Windows, HostTask::Version) => RemoteSystem::installed_on_windows("& $h '--version'"),
+            (RemoteSystem::Windows, HostTask::Install(_) | HostTask::Uninstall) => return None,
+        })
     }
 }
 
@@ -107,6 +142,8 @@ pub(crate) enum Purpose {
     /// 拿到主機現在的金鑰,不交出任何登入用的金鑰。
     Learn,
     Use(HostKeyRecord),
+    /// 執行要等很久才有輸出的指令,途中斷線也看得出來。
+    LongTask(HostKeyRecord),
 }
 
 /// `known_hosts` 是 Purrdr 自己的檔案。
@@ -116,6 +153,10 @@ pub(crate) fn launch(program: &Path, known_hosts: &Path, destination: &SshDestin
         Purpose::Look(record) => (record == HostKeyRecord::Purrdr, &["StrictHostKeyChecking=ask", "LogLevel=DEBUG1"]),
         Purpose::Learn => (true, &["StrictHostKeyChecking=accept-new", "LogLevel=INFO", "PreferredAuthentications=none"]),
         Purpose::Use(record) => (record == HostKeyRecord::Purrdr, &["StrictHostKeyChecking=yes", "LogLevel=INFO"]),
+        Purpose::LongTask(record) => (
+            record == HostKeyRecord::Purrdr,
+            &["StrictHostKeyChecking=yes", "LogLevel=INFO", "ServerAliveInterval=15", "ServerAliveCountMax=4"],
+        ),
     };
     let mut command = Command::new(program);
     command.current_dir(&attempt.directory).args(["-T", "-a", "-x", "-E", LOG]);

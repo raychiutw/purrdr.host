@@ -1,6 +1,7 @@
 //! 以系統的 `ssh` 登入主機,加入並連上那裡的主機服務(ADR-0045)。
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -8,9 +9,14 @@ use crate::connector::Wire;
 use crate::credentials::Credentials;
 use crate::error::Error;
 use crate::host_program::{self, Finished, Launch};
+use crate::host_setup::{HostTask, TaskOutput};
 use crate::ssh_command::{self, Attempt, HostKeyRecord, Purpose, RemoteSystem};
 use crate::ssh_destination::SshDestination;
 use crate::ssh_host_key::{self, SshHostKey};
+
+/// 慢的網路上下載主機服務的上限。
+const INSTALL_PATIENCE: Duration = Duration::from_secs(600);
+const TASK_PATIENCE: Duration = Duration::from_secs(120);
 
 /// 怎麼使用這台電腦的 `ssh`。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +90,28 @@ impl SshSettings {
         host_program::open(self.host_service(place, "bridge")?, device_token).await
     }
 
+    pub(crate) async fn is_running(&self, place: &SshPlace) -> Result<bool, Error> {
+        match host_program::check(self.host_service(place, "bridge")?).await {
+            Ok(()) => Ok(true),
+            Err(Error::HostNotRunning | Error::HostNotInstalled | Error::HostTooOld) => Ok(false),
+            Err(reason) => Err(reason),
+        }
+    }
+
+    pub(crate) async fn run(&self, place: &SshPlace, task: &HostTask) -> Result<TaskOutput, Error> {
+        let patience = match task {
+            HostTask::Install(_) => INSTALL_PATIENCE,
+            HostTask::Version | HostTask::Uninstall => TASK_PATIENCE,
+        };
+        let task = place.system.task(task).ok_or(Error::HostUnsupported)?;
+        let launch = self.launch(&place.destination, Purpose::LongTask(place.record), &task)?;
+        let Finished { code, output, attempt } = host_program::finish(launch.waiting(patience)).await?;
+        match code.filter(|_| !Attempt::failed_itself(code)) {
+            Some(code) => Ok(TaskOutput { code, text: output }),
+            None => Err(attempt.explain(code)),
+        }
+    }
+
     fn host_service(&self, place: &SshPlace, subcommand: &'static str) -> Result<Launch, Error> {
         self.launch(&place.destination, Purpose::Use(place.record), &place.system.host_service(subcommand))
     }
@@ -130,6 +158,18 @@ impl SshPlace {
 
     pub fn destination(&self) -> &SshDestination {
         &self.destination
+    }
+
+    /// 主機服務的資料夾,照那個系統的寫法。
+    pub(crate) fn can_be_set_up(&self) -> bool {
+        self.system == RemoteSystem::Unix
+    }
+
+    pub(crate) fn service_folder(&self) -> &'static str {
+        match self.system {
+            RemoteSystem::Unix => "~/.purrdr/host-service",
+            RemoteSystem::Windows => r"%USERPROFILE%\.purrdr\host-service",
+        }
     }
 
     pub(crate) fn stored(&self) -> StoredSshPlace {

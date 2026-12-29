@@ -152,6 +152,8 @@ mod relay_client_file_management;
 mod relay_client_files;
 mod relay_client_folders;
 mod relay_client_host_service;
+#[cfg(unix)]
+mod relay_client_host_setup;
 mod relay_client_https;
 mod relay_client_launch_options;
 mod relay_client_layouts;
