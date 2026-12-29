@@ -124,7 +124,7 @@ pub enum Error {
     AgentNotReady,
     /// 主機上的 herdr 太舊,沒有這項功能;什麼都沒做。
     HerdrTooOld,
-    /// 這個聊天不在 herdr 的 Pane 裡,不能這樣做;什麼都沒做。
+    /// 這個聊天不在 herdr 的 Pane 裡,不能這樣做,或它所在的工具拒絕了;什麼都沒做。
     ActionUnsupported,
     /// 這個聊天所在的工具現在不能用:沒有啟動、要重新連接,或版本不支援。
     SourceUnavailable,

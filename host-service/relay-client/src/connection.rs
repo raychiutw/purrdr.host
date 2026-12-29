@@ -247,7 +247,7 @@ impl Connection {
         workspaces::close(&self.host, workspace).await
     }
 
-    /// 開啟對話並持續接收新內容。[`OtherChat`](crate::OtherChat) 的對話在重新連線後失效,之後一直是 [`Error::ConversationUnavailable`],要以列表上新的重新開啟。
+    /// 開啟對話並持續接收新內容。[`OtherChat`](crate::OtherChat) 的對話在重新連線後,或列表上的值變了之後失效,之後一直是 [`Error::ConversationUnavailable`],要以列表上新的重新開啟。
     pub fn conversation(&self, id: &ConversationId) -> Conversation {
         Conversation::start(self.host.clone(), id.clone())
     }
@@ -912,6 +912,7 @@ mod tests {
 
         for (code, expected) in [
             ("herdr_unavailable", Ok(crate::OtherChats::default())),
+            ("herdr_capability_missing", Ok(crate::OtherChats::default())),
             ("internal_error", Err(Error::HostBusy)),
         ] {
             let answering = async {
@@ -921,6 +922,21 @@ mod tests {
             };
             let (listed, ()) = tokio::join!(connection.other_chats(), answering);
             assert_eq!(listed, expected, "沒有設定其他來源時,讀不到 herdr 的錯誤和它們無關");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_another_app_does_not_take_is_not_a_connection_problem() {
+        let (_relay, connection, mut host) = connected_with("0.30.0", &["agent_requests", "agent_sources"]).await;
+        let approval = requests::request(serde_json::from_value(asks_to_run(None)).unwrap(), true).id;
+        for code in ["agent_action_unsupported", "agent_action_refused"] {
+            let answering = async {
+                let asked = host.request().await;
+                host.reply(json!({"type": "error", "request_id": asked["request_id"], "code": code, "message": ""}))
+                    .await;
+            };
+            let (answered, ()) = tokio::join!(connection.answer_approval(&approval, Decision::AllowOnce), answering);
+            assert_eq!(answered, Err(Error::ActionUnsupported), "{code}");
         }
     }
 

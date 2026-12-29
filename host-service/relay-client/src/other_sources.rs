@@ -14,7 +14,7 @@ use crate::host::{Feed, Follow, Host, Outlet};
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct OtherChats {
-    /// 主機上設定過的來源;沒有設定的不在裡面。
+    /// 主機上設定過的來源;沒有設定的不在裡面。主機服務剛啟動、來源還沒回報時也不在裡面,回報後才連同聊天出現。
     pub sources: Vec<ChatSource>,
     pub chats: Vec<OtherChat>,
 }
@@ -81,7 +81,7 @@ pub struct OtherChat {
     /// 工作資料夾的完整路徑;主機不知道,或路徑含有不能直接顯示的字元時是空的。
     pub folder: Option<String>,
     /// 用來開啟對話;沒有 [`Ability::Read`] 時是空的。只在這條連線有效,重新連線後以新的列表為準,不要存起來。
-    /// 同一條連線上值變了,就是換了一段對話。
+    /// 同一條連線上也可能變:換了一段對話,或來源中斷後恢復。值變了就用新的重新開啟。
     pub conversation: Option<ConversationId>,
 }
 
@@ -138,7 +138,14 @@ pub(crate) async fn list(host: &Host) -> Result<OtherChats, Error> {
     host.require(Capability::OtherSources)?;
     match chats::ask(host).await? {
         ServerMessage::AgentsListResult(listed) => Ok(other_chats(listed)),
-        ServerMessage::ErrorMessage(error) if matches!(error.code, ErrorCode::HerdrUnavailable | ErrorCode::HerdrError) => Ok(OtherChats::default()),
+        ServerMessage::ErrorMessage(error)
+            if matches!(
+                error.code,
+                ErrorCode::HerdrUnavailable | ErrorCode::HerdrError | ErrorCode::HerdrCapabilityMissing
+            ) =>
+        {
+            Ok(OtherChats::default())
+        }
         ServerMessage::ErrorMessage(error) => Err(Error::of_host(&error)),
         _ => Err(Error::ConnectionFailed),
     }
