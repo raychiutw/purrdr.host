@@ -89,25 +89,29 @@ impl Host {
         host
     }
 
-    /// 來源的清單是背景觀看到的,等它出現在清單上。
     async fn wait_for_orca(&mut self) {
         let state = match self.scenario.orca {
             Orca::Absent => return,
             Orca::Connected => "available",
             Orca::Disconnected => "reconnect_required",
         };
-        tokio::time::timeout(HANG_LIMIT, async {
-            while self.client.request(json!({"type": "agents.list", "request_id": "wait"})).await["agent_sources"][0]["state"] != state {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("Orca 來源沒有回報");
+        wait_for_state(&mut self.client, state).await;
     }
 
     async fn request(&mut self, message: Value) -> Value {
         self.client.request(message).await
     }
+}
+
+/// 來源的清單是背景觀看到的,問到它回報為止。
+async fn wait_for_state(client: &mut TestClient, state: &str) {
+    tokio::time::timeout(HANG_LIMIT, async {
+        while client.request(json!({"type": "agents.list", "request_id": "wait"})).await["agent_sources"][0]["state"] != state {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("Orca 來源沒有回報");
 }
 
 async fn agents_list(scenario: Scenario) {
@@ -211,4 +215,100 @@ scenarios! {
     orca_only: false, Connected;
     orca_not_connected: false, Disconnected;
     none: false, Absent;
+}
+
+/// 放寬只限對話所在的資料夾:來源回報這些位置時,檔案與 Git 都不放行。
+#[derive(Debug, Clone, Copy)]
+enum Unsafe {
+    Home,
+    AboveHome,
+    Root,
+    Excluded,
+    OnAnotherComputer,
+    #[cfg(unix)]
+    LinkToHome,
+}
+
+async fn a_folder_reported_by_a_source_is_refused(case: Unsafe) {
+    let outer = tempfile::tempdir().unwrap();
+    let home = outer.path().join("home");
+    let excluded = home.join(".ssh");
+    std::fs::create_dir_all(&excluded).unwrap();
+    for folder in [outer.path(), &home, &excluded] {
+        gix::init(folder).unwrap();
+    }
+    let file = match case {
+        Unsafe::Excluded => excluded.join("notes.md"),
+        _ => home.join("notes.md"),
+    };
+    std::fs::write(&file, "secret").unwrap();
+    let cwd = match case {
+        Unsafe::Home => home.clone(),
+        Unsafe::AboveHome => outer.path().to_owned(),
+        Unsafe::Root => home.ancestors().last().unwrap().to_owned(),
+        Unsafe::Excluded => excluded.clone(),
+        Unsafe::OnAnotherComputer => home.join("project"),
+        #[cfg(unix)]
+        Unsafe::LinkToHome => {
+            let link = outer.path().join("link");
+            std::os::unix::fs::symlink(&home, &link).unwrap();
+            link
+        }
+    };
+    let file = match case {
+        Unsafe::OnAnotherComputer => {
+            std::fs::create_dir_all(&cwd).unwrap();
+            gix::init(&cwd).unwrap();
+            std::fs::write(cwd.join("notes.md"), "secret").unwrap();
+            cwd.join("notes.md")
+        }
+        #[cfg(unix)]
+        Unsafe::LinkToHome => cwd.join("notes.md"),
+        _ => file,
+    };
+    let cwd = cwd.to_str().unwrap().to_owned();
+    let source = MemorySource::new(
+        "orca",
+        "Orca",
+        vec![SourceSession {
+            cwd: Some(cwd.clone()),
+            runs_here: !matches!(case, Unsafe::OnAnotherComputer),
+            ..session("chat-1")
+        }],
+    );
+    let cli = HerdrCli::at_path("/nonexistent/herdr".into(), Vec::new());
+    let service = start_service_for_host(unique_socket(), cli, vec![source], home).await;
+    let mut client = TestClient::connect(&service).await;
+    client
+        .request(json!({"type": "hello", "request_id": "hello", "protocol_version": 1, "accepts_agent_sources": true}))
+        .await;
+    wait_for_state(&mut client, "available").await;
+
+    let stat = client
+        .request(json!({"type": "file.stat", "request_id": "stat", "path": file.to_str().unwrap()}))
+        .await;
+    let status = client.request(json!({"type": "git.status", "request_id": "git", "cwd": cwd})).await;
+
+    assert_eq!(stat["status"], "denied", "{case:?}: {stat}");
+    assert_eq!(status["code"], "cwd_not_allowed", "{case:?}: {status}");
+}
+
+macro_rules! refused_folders {
+    ($($(#[$only:meta])? $name:ident: $case:ident;)*) => {$(
+        $(#[$only])?
+        #[tokio::test]
+        async fn $name() {
+            a_folder_reported_by_a_source_is_refused(Unsafe::$case).await;
+        }
+    )*};
+}
+
+refused_folders! {
+    the_home_folder_is_refused: Home;
+    a_folder_above_home_is_refused: AboveHome;
+    the_root_folder_is_refused: Root;
+    an_excluded_folder_is_refused: Excluded;
+    a_folder_of_an_agent_on_another_computer_is_refused: OnAnotherComputer;
+    #[cfg(unix)]
+    a_link_to_the_home_folder_is_refused: LinkToHome;
 }
