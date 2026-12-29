@@ -4,7 +4,7 @@ pub mod terminal;
 
 use std::io::{self, BufRead, Write};
 
-use purrdr_relay_client::{Chat, ChatStatus, Client, Connection, Credentials, Error, Stage};
+use purrdr_relay_client::{Cancelled, Chat, ChatStatus, Client, Connection, Credentials, Error, Stage};
 use tokio::sync::mpsc;
 
 /// 主機端看到的裝置名稱。
@@ -171,15 +171,26 @@ async fn pair(client: &Client, link: &str, output: &mut impl Write, stop: &mut m
             biased;
             () = stopped(stop) => {
                 let _ = say(output, "Stopping... (Ctrl-C again leaves at once)");
-                let approved = tokio::select! {
+                let cancelled = tokio::select! {
                     biased;
-                    () = stopped(stop) => None,
-                    approved = pairing.cancel() => approved,
+                    () = stopped(stop) => Cancelled::MayRemain,
+                    cancelled = pairing.cancel() => cancelled,
                 };
-                if approved.is_none() && waiting {
-                    let _ = say(output, &format!("The pairing request was withdrawn. {uncertain}"));
-                }
-                return Paired::Cancelled(approved);
+                return Paired::Cancelled(match cancelled {
+                    Cancelled::Approved(credentials) => Some(credentials),
+                    Cancelled::Withdrawn => {
+                        if waiting {
+                            let _ = say(output, "The pairing request was withdrawn.");
+                        }
+                        None
+                    }
+                    Cancelled::MayRemain => {
+                        if waiting {
+                            let _ = say(output, &format!("The pairing request was cancelled. {uncertain}"));
+                        }
+                        None
+                    }
+                });
             }
             stage = pairing.next() => stage.unwrap_or(Err(Error::ConnectionFailed)),
         };

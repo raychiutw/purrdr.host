@@ -113,7 +113,7 @@ pub use new_chat::{AgentKind, AgentLaunch, AvailableAgent, Discarded, Launched, 
 pub use new_devices::{NewDevice, NewDeviceAnswer, NewDeviceChange, NewDeviceEnd, NewDeviceId, NewDevices};
 pub use notes::{Note, NoteAction};
 pub use other_sources::{Ability, ChatSource, OtherChat, OtherChatUpdates, OtherChats, SourceId, SourceState};
-pub use pairing::{Pairing, Stage};
+pub use pairing::{Cancelled, Pairing, Stage};
 pub use refresh::Refresher;
 pub use relay_service::{RelayDeploy, RelayDeployStep, RelayDeployed, RelayDeployment, RelayServiceChange, RelayServiceStatus, relay_service_version};
 pub use relay_setup_code::{RELAY_SETUP_COMMAND, RelaySetupCode};

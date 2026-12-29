@@ -14,7 +14,7 @@ use purrdr_host_service::relay::session::{ByteChannel, Established};
 use purrdr_host_service::relay::{Pairing, PairingStore, RelayKey, RelayRuntime};
 use purrdr_relay_cli::{Controls, Outcome};
 use purrdr_relay_client::test_support::{BoxFuture, Connector, Dial, DialError, Incoming, Wire};
-use purrdr_relay_client::{Chat, ChatStatus, Client, Credentials, Error, Stage};
+use purrdr_relay_client::{Cancelled, Chat, ChatStatus, Client, Credentials, Error, Stage};
 use purrdr_relay_wire::frame::Frame;
 use purrdr_relay_wire::pairing_wire::{PairingStatus, host_fingerprint, pair_link};
 use serde_json::{Value, json};
@@ -320,6 +320,86 @@ async fn a_denied_device_is_told_so() {
     assert_eq!(next(&mut pairing).await.err(), Some(Error::Denied));
 }
 
+/// 第一條連線(配對)在測試說了之後,app 送的到不了主機,主機送的先留著等測試放行;其他連線照常。
+struct FailingLine {
+    relay: FakeRelay,
+    pairing: std::sync::Mutex<Option<Held>>,
+}
+
+struct Held {
+    failing: tokio::sync::oneshot::Receiver<()>,
+    /// 主機送來的每一筆。
+    arrived: tokio::sync::mpsc::UnboundedSender<()>,
+    released: tokio::sync::oneshot::Receiver<()>,
+}
+
+impl Connector for FailingLine {
+    fn connect(&self, dial: Dial) -> BoxFuture<'_, Result<Wire, DialError>> {
+        let held = self.pairing.lock().unwrap().take();
+        Box::pin(async move {
+            let mut line = self.relay.connect(dial).await?;
+            let Some(mut held) = held else { return Ok(line) };
+            let (to_client, incoming) = tokio::sync::mpsc::channel(64);
+            let (outgoing, mut from_client) = tokio::sync::mpsc::channel(64);
+            tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        _ = &mut held.failing => break,
+                        Some(message) = from_client.recv() => line.outgoing.send(message).await.unwrap(),
+                        Some(message) = line.incoming.recv() => to_client.send(message).await.unwrap(),
+                    }
+                }
+                drop(from_client);
+                let mut waiting = Vec::new();
+                loop {
+                    tokio::select! {
+                        _ = &mut held.released => break,
+                        Some(message) = line.incoming.recv() => {
+                            waiting.push(message);
+                            let _ = held.arrived.send(());
+                        }
+                    }
+                }
+                for message in waiting {
+                    let _ = to_client.send(message).await;
+                }
+            });
+            Ok(Wire { incoming, outgoing })
+        })
+    }
+}
+
+/// 主機核准了、憑證也送出了,這時連線壞掉而使用者取消。
+#[tokio::test]
+async fn cancelling_as_the_approval_arrives_over_a_failing_line_leaves_no_device_on_the_host() {
+    let env = Env::start().await;
+    let mut approver = Approver::connect(&env.service).await;
+    let (fail, failing) = tokio::sync::oneshot::channel();
+    let (arrived, mut arrivals) = tokio::sync::mpsc::unbounded_channel();
+    let (release, released) = tokio::sync::oneshot::channel();
+    let client = Client::with_connector(Arc::new(FailingLine {
+        relay: env.relay.clone(),
+        pairing: std::sync::Mutex::new(Some(Held { failing, arrived, released })),
+    }));
+    let mut pairing = client.pair_over_relay(&env.link().await, "Laptop").unwrap();
+    let verification_code = waiting(&mut pairing).await;
+    let approval_id = approver.opened().await;
+    fail.send(()).unwrap();
+    approver.answer(&approval_id, true, Some(&verification_code)).await;
+    for _ in ["核准", "關閉"] {
+        within(arrivals.recv()).await.unwrap();
+    }
+
+    assert_eq!(devices_left(&env, "Laptop"), 1, "已經核准");
+    let cancelling = tokio::spawn(pairing.cancel());
+    release.send(()).unwrap();
+    let Cancelled::Approved(credentials) = within(cancelling).await.unwrap() else {
+        panic!("交回憑證");
+    };
+    within(client.revoke(&credentials)).await.unwrap();
+    assert_eq!(devices_left(&env, "Laptop"), 0);
+}
+
 #[tokio::test]
 async fn an_approval_that_expires_is_an_expired_link() {
     let env = Env::start().await;
@@ -393,6 +473,19 @@ async fn cancelling_while_waiting_withdraws_the_request() {
     assert_eq!(approver.closed().await, approval_id);
     let answered = approver.answer(&approval_id, true, Some(&verification_code)).await;
     assert_eq!(answered["type"], "error", "沒有人拿著權杖的裝置不能核准:{answered}");
+}
+
+#[tokio::test]
+async fn a_cancellation_the_host_heard_leaves_no_device_and_says_so() {
+    let env = Env::start().await;
+    let mut approver = Approver::connect(&env.service).await;
+    let mut pairing = env.client.pair_over_relay(&env.link().await, "Laptop").unwrap();
+    waiting(&mut pairing).await;
+    let approval_id = approver.opened().await;
+    let cancelled = within(pairing.cancel()).await;
+    assert!(matches!(cancelled, Cancelled::Withdrawn), "{cancelled:?}");
+    assert_eq!(approver.closed().await, approval_id);
+    assert_eq!(devices_left(&env, "Laptop"), 0);
 }
 
 /// 工具寫出的內容;出現驗證碼時交給核准的一方。
@@ -505,11 +598,9 @@ impl Tool {
 }
 
 /// 主機上還能用的小工具裝置有幾台(包括待核准的)。
-fn devices_left(env: &Env) -> usize {
+fn devices_left(env: &Env, name: &str) -> usize {
     let devices = env.service.store().devices().unwrap();
-    let left = devices
-        .iter()
-        .filter(|device| device.name == purrdr_relay_cli::DEVICE_NAME && device.revoked_at.is_none());
+    let left = devices.iter().filter(|device| device.name == name && device.revoked_at.is_none());
     left.count()
 }
 
@@ -541,7 +632,7 @@ async fn the_tool_pairs_lists_the_chats_and_removes_itself() {
             REMOVED,
         ]
     );
-    assert_eq!(devices_left(&env), 0);
+    assert_eq!(devices_left(&env, purrdr_relay_cli::DEVICE_NAME), 0);
 }
 
 #[tokio::test]
@@ -558,7 +649,7 @@ async fn the_tool_removes_itself_after_a_failure_too() {
     let (outcome, text) = run_tool(&env).await;
     assert_eq!(outcome, Outcome::Failed, "{text}");
     assert_eq!(text.lines().last(), Some(REMOVED), "{text}");
-    assert_eq!(devices_left(&env), 0);
+    assert_eq!(devices_left(&env, purrdr_relay_cli::DEVICE_NAME), 0);
 }
 
 #[tokio::test]
@@ -575,7 +666,7 @@ async fn a_host_whose_herdr_is_broken_is_explained_and_the_device_is_still_remov
     assert_eq!(outcome, Outcome::Failed, "{text}");
     assert!(text.lines().nth(3).unwrap().contains("herdr"), "{text}");
     assert_eq!(text.lines().last(), Some(REMOVED), "{text}");
-    assert_eq!(devices_left(&env), 0);
+    assert_eq!(devices_left(&env, purrdr_relay_cli::DEVICE_NAME), 0);
 }
 
 #[tokio::test]
@@ -589,6 +680,7 @@ async fn stopping_while_waiting_for_approval_leaves_nothing_to_approve() {
     assert_eq!(approver.closed().await, approval_id);
     let (outcome, text) = tool.finish(&env).await;
     assert_eq!(outcome, Outcome::Stopped, "{text}");
+    assert_eq!(text.lines().last(), Some("The pairing request was withdrawn."), "{text}");
     assert_eq!(approver.answer(&approval_id, true, Some("000000")).await["type"], "error");
 }
 
@@ -599,7 +691,7 @@ async fn the_chats_can_be_listed_again_across_a_drop_and_stopping_then_removes_t
     let mut tool = Tool::start(&env, true).await;
     tool.approve(&mut approver).await;
     tool.shows("Press Enter to list the chats again").await;
-    assert_eq!(devices_left(&env), 1);
+    assert_eq!(devices_left(&env, purrdr_relay_cli::DEVICE_NAME), 1);
     env.connection.drop_apps(None).await;
     tool.list_again.as_ref().unwrap().send(()).await.unwrap();
     while tool.shows("Chats on this host:").await.matches("Chats on this host:").count() < 2 {}
@@ -607,7 +699,7 @@ async fn the_chats_can_be_listed_again_across_a_drop_and_stopping_then_removes_t
     let (outcome, text) = tool.finish(&env).await;
     assert_eq!(outcome, Outcome::Stopped, "{text}");
     assert_eq!(text.lines().last(), Some(REMOVED), "{text}");
-    assert_eq!(devices_left(&env), 0);
+    assert_eq!(devices_left(&env, purrdr_relay_cli::DEVICE_NAME), 0);
 }
 
 #[tokio::test]

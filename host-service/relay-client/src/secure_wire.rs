@@ -72,6 +72,8 @@ async fn send(wire: &Wire, message: Vec<u8>) -> Result<(), Loss> {
 pub(crate) struct SecureWire {
     wire: Wire,
     channel: SecureChannel,
+    /// 送出去而主機還沒回的 ping。
+    unanswered: usize,
 }
 
 impl SecureWire {
@@ -87,7 +89,7 @@ impl SecureWire {
         let (waiting, message) = hello.answer(&reply, host_fingerprint)?;
         send(&wire, message).await?;
         let channel = waiting.finish(&data(&mut wire).await?)?;
-        Ok(SecureWire { wire, channel })
+        Ok(SecureWire { wire, channel, unanswered: 0 })
     }
 
     pub(crate) fn handshake_hash(&self) -> &HandshakeHash {
@@ -96,18 +98,48 @@ impl SecureWire {
 
     /// 不可放進會被取消的 `select!`。
     pub(crate) async fn send(&mut self, frame: &Frame) -> Result<(), Loss> {
-        for message in self.channel.seal(frame)? {
+        let messages = self.channel.seal(frame)?;
+        if self.hand_over(messages).await {
+            Ok(())
+        } else {
+            Err(Loss::of_broken(&mut self.wire))
+        }
+    }
+
+    /// 同 `send`,但送不出去時不丟掉主機已經送來的:回 `false`,原因由 `receive` 收完之後說。
+    pub(crate) async fn try_send(&mut self, frame: &Frame) -> bool {
+        let Ok(messages) = self.channel.seal(frame) else {
+            return false;
+        };
+        let sent = self.hand_over(messages).await;
+        if sent && *frame == Frame::Ping {
+            self.unanswered += 1;
+        }
+        sent
+    }
+
+    /// 以 `try_send` 送的 ping 主機都回了。
+    pub(crate) fn has_answered(&self) -> bool {
+        self.unanswered == 0
+    }
+
+    async fn hand_over(&mut self, messages: Vec<Vec<u8>>) -> bool {
+        for message in messages {
             if send(&self.wire, message).await.is_err() {
-                return Err(Loss::of_broken(&mut self.wire));
+                return false;
             }
         }
-        Ok(())
+        true
     }
 
     /// 主機送來的下一個框;文字訊息還沒收完最後一段時是 `None`。可以被取消。
     pub(crate) async fn receive(&mut self) -> Result<Option<Frame>, Loss> {
         let message = data(&mut self.wire).await?;
-        Ok(self.channel.open(&message)?)
+        let frame = self.channel.open(&message)?;
+        if frame == Some(Frame::Pong) {
+            self.unanswered = self.unanswered.saturating_sub(1);
+        }
+        Ok(frame)
     }
 
     /// 放掉連線,並等已交出的訊息與關閉通知送出去。
