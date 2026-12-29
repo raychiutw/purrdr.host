@@ -164,6 +164,7 @@ mod relay_client_sessions;
 mod relay_client_slash_commands;
 #[cfg(unix)]
 mod relay_client_ssh;
+mod relay_client_status_bar;
 mod relay_client_tabs;
 mod relay_client_this_computer;
 mod relay_client_workspaces;

@@ -98,6 +98,8 @@ pub enum Capability {
     UpdateChannels,
     /// 由主機安裝與啟動 herdr。
     HerdrSetup,
+    /// 判讀 Claude Code 自己的狀態列在終端機畫面的哪裡。
+    StatusBar,
 }
 
 /// 怎麼看出主機有沒有一項功能。
@@ -156,6 +158,7 @@ impl Capability {
             Capability::HostServiceUpdates => Sign::Since(0, 6, 1),
             Capability::UpdateChannels => Sign::Feature("update_channel"),
             Capability::HerdrSetup => Sign::Feature("herdr_setup"),
+            Capability::StatusBar => Sign::Since(0, 29, 1),
         }
     }
 }

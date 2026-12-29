@@ -39,6 +39,7 @@ use crate::send::{self, Delivery, OutgoingMessage};
 use crate::sessions::{self, PastSessions};
 use crate::slash_commands::{self, SlashCommands};
 use crate::status::{ConnectionStatus, ConnectionStatuses, Trouble};
+use crate::status_bar::{self, StatusBar};
 use crate::stop::{self, ForceStopOutcome, StopReport};
 use crate::tabs;
 use crate::terminal::{Terminal, TerminalSize};
@@ -491,6 +492,12 @@ impl Connection {
     /// 同 [`Connection::take_over_terminal`],接管任一 Pane 的終端機。
     pub async fn take_over_pane_terminal(&self, pane: &PaneId, size: TerminalSize) -> Result<Terminal, Error> {
         Terminal::open(self.host.clone(), pane, size, true).await
+    }
+
+    /// 這個 Pane 的終端機畫面最下面幾列是不是 Claude Code 自己的狀態列。主機讀不出來、不確定,或裡面不是 Claude Code 都是空的,照原樣顯示就好。
+    /// 要用才讀;畫面有新內容或改了大小之後,之前讀到的就不算數,重新讀取。
+    pub async fn status_bar(&self, pane: &PaneId) -> Result<Option<StatusBar>, Error> {
+        status_bar::read(&self.host, pane).await
     }
 
     /// 請主機移除這台裝置,然後中斷。送出之後被拒絕也算成功;
@@ -1475,6 +1482,43 @@ mod tests {
         };
         let (answered, ()) = tokio::join!(connection.approve_new_device(&waiting[0].id, "123456"), interrupted);
         assert_eq!(answered, Err(Error::OutcomeUnknown));
+        nothing_was_sent(&connection, &mut host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_status_bar_is_nowhere_unless_the_host_is_sure_and_the_sizes_match() {
+        let (_relay, connection, mut host) = connected().await;
+        let pane = PaneId("w1:p1".to_owned());
+        let size = |rows| crate::TerminalSize { columns: 80, rows };
+        let mut read = async |mut answer: Value| {
+            let answering = async {
+                let asked = host.request().await;
+                assert_eq!((&asked["type"], &asked["want"]), (&json!("pane.screen_state"), &json!(["status_bar"])));
+                answer["request_id"] = asked["request_id"].clone();
+                host.reply(answer).await;
+            };
+            let (read, ()) = tokio::join!(connection.status_bar(&pane), answering);
+            read.unwrap()
+        };
+
+        let result = |bar: Value| json!({"type": "pane.screen_state.result", "status_bar": bar});
+
+        let bar = read(result(json!({"state": "found", "bottom_rows": 7, "screen_rows": 24}))).await.unwrap();
+        assert_eq!((bar.rows_in(size(24)), bar.rows_in(size(30))), (Some(7), None));
+        for uncertain in [
+            result(json!({"state": "found", "lines": ["x"]})),
+            result(json!({"state": "found", "bottom_rows": 0, "screen_rows": 24})),
+            result(json!({"state": "found", "bottom_rows": 24, "screen_rows": 24})),
+            result(json!({"state": "found", "bottom_rows": -1, "screen_rows": 24})),
+            result(json!({"state": "from_a_newer_host", "bottom_rows": 7, "screen_rows": 24})),
+            result(json!({"state": "unsupported"})),
+            json!({"type": "error", "code": "herdr_error", "herdr_code": "pane_not_found", "message": ""}),
+        ] {
+            assert_eq!(read(uncertain.clone()).await, None, "{uncertain}");
+        }
+
+        let (_relay, connection, mut host) = connected_to("0.29.0").await;
+        assert_eq!(connection.status_bar(&pane).await, Err(Error::HostTooOld));
         nothing_was_sent(&connection, &mut host).await;
     }
 
