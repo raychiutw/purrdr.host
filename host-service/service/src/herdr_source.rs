@@ -8,11 +8,11 @@ use futures_util::{FutureExt, StreamExt};
 
 use crate::agent_kind::AgentKind;
 use crate::agent_observer::ObserverOptions;
+use crate::agent_sessions::{Occupancy, Presence};
 use crate::agent_source::{
     AWAITS_ANSWER, ActFailure, ActOnce, ActResult, ActTarget, Action, AgentSource, Outcome, ReadAt, ReadRequest, Reading, SourceChange, SourceFailure,
     SourceSession, Unavailable,
 };
-use crate::agent_sessions::{Occupancy, Presence};
 use crate::agent_stop::{self, StopFailure};
 use crate::connection::{agents_list_result, sendable_status};
 use crate::conversation::{self, ConversationSource};

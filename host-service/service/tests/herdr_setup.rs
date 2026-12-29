@@ -894,7 +894,7 @@ mod setup {
         let (mut client, welcome) = connect(&service).await;
         assert_eq!(welcome["herdr_state"], "not_installed");
         let early = client.request(json!({"type": "agents.list", "request_id": "a0"})).await;
-        assert_eq!(early["code"], "herdr_unavailable", "{early}");
+        assert_eq!(early["agents"], json!([]), "{early}");
         let subscribe = json!({"type": "events.subscribe", "request_id": "e0", "stream_id": "s0", "subscriptions": [{"event": "workspace.created"}]});
         let refused = client.request(subscribe.clone()).await;
         assert_eq!(refused["code"], "herdr_unavailable", "{refused}");

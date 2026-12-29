@@ -421,10 +421,13 @@ impl AgentSessions {
         Folders { herdr, sources, herdr_failure }
     }
 
-    /// 有沒有 Agent 正在工作;讀不到的來源不知道,不當成閒置。
+    /// 有沒有 Agent 正在工作。其他來源讀不到就是不知道,不當成閒置;
+    /// herdr 照舊:連不上或回應看不懂視為閒置。
     pub(crate) async fn agents_working(&self) -> bool {
-        let herdr = self.herdr.presence().await;
-        std::iter::once(herdr).chain(self.source_presences()).any(|presence| match presence {
+        if matches!(self.herdr.presence().await, Presence::Read(occupancy) if occupancy.is_working) {
+            return true;
+        }
+        self.source_presences().any(|presence| match presence {
             Presence::Read(occupancy) => occupancy.is_working,
             Presence::Unknown(_) => true,
             Presence::Absent | Presence::NotRunning(_) => false,

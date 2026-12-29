@@ -277,9 +277,10 @@ pub(crate) async fn is_absent(herdr: Option<&HerdrClient>, cli: &HerdrCli) -> bo
     if !found.files.is_empty() || !found.unrunnable.is_empty() || found.unknown {
         return false;
     }
+    // 沒給 client 就查不了 socket,不算沒裝。
     match herdr {
         Some(herdr) => herdr.nobody_listening().await,
-        None => true,
+        None => false,
     }
 }
 

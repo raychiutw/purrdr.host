@@ -218,7 +218,7 @@ _Avoid_: 團隊、頻道
 從成員的對話把訊息貼到它的 Bot 群組,整個群組都看得到;沒有指名時由那個成員回答。與只傳給一個 Agent 的送訊息不同。
 
 **Agent 來源**(Agent source):
-主機服務取得 Agent 對話的工具:herdr、Orca 等。使用者啟用的來源合成一份 Agent 清單,各來源的狀態(可用、沒有啟動、需要重新連接、版本不支援)分開回報(ADR-0042)。
+主機服務取得 Agent 對話的工具:herdr、Orca 等。使用者啟用的來源合成一份 Agent 清單,各來源的狀態(可用、沒有啟動、需要重新連接、版本不支援)分開回報(ADR-0042)。檔案與 Git 變更的資料夾、忙碌檢查、session 清單、通知看的是所有來源,不以 herdr 為前提(#543)。
 _Avoid_: Provider、Backend、整合
 
 **對話參照**(Conversation reference):

@@ -69,7 +69,10 @@ impl Host {
             }
             source
         });
-        let sources = orca.iter().map(|source| source.clone() as Arc<dyn purrdr_host_service::agent_source::AgentSource>).collect();
+        let sources = orca
+            .iter()
+            .map(|source| source.clone() as Arc<dyn purrdr_host_service::agent_source::AgentSource>)
+            .collect();
         let service = start_service_for_host(socket, cli, sources, home.path().to_owned()).await;
         let mut client = TestClient::connect(&service).await;
         let welcome = client
@@ -348,8 +351,13 @@ async fn enabling_agents_leaves_herdr_settings_alone(scenario: Scenario) {
         std::fs::create_dir_all(host.home.path().join(folder)).unwrap();
     }
 
-    for (agent, items) in [("claude", ["agent_integration", "claude_hook"]), ("codex", ["agent_integration", "codex_pane_title"])] {
-        let reply = host.request(json!({"type": "agent_activation.enable", "request_id": agent, "agent": agent})).await;
+    for (agent, items) in [
+        ("claude", ["agent_integration", "claude_hook"]),
+        ("codex", ["agent_integration", "codex_pane_title"]),
+    ] {
+        let reply = host
+            .request(json!({"type": "agent_activation.enable", "request_id": agent, "agent": agent}))
+            .await;
         let enabled = reply["agents"].as_array().unwrap().iter().find(|entry| entry["agent"] == agent).unwrap();
         let expected: Vec<Value> = items.iter().map(|item| json!({"item": item, "state": "not_applicable"})).collect();
         assert_eq!(enabled["items"], json!(expected), "{reply}");
@@ -408,9 +416,27 @@ async fn a_herdr_installed_after_pairing_reports_the_plugin_as_not_installed() {
 
     std::fs::write(&program, "#!/bin/sh\necho '{\"result\":{\"plugins\":[],\"type\":\"plugin_list\"}}'\n").unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let status = client.request(json!({"type": "push.status", "request_id": "status", "device_id": DEVICE})).await;
+    let status = client
+        .request(json!({"type": "push.status", "request_id": "status", "device_id": DEVICE}))
+        .await;
 
     assert_eq!(status["paired"], true, "{status}");
     assert_eq!(status["plugin_installed"], false, "{status}");
     assert_eq!(status["direct_push"], true, "{status}");
+}
+
+/// 裝了 herdr 卻連不上、又沒有其他來源:照舊回報錯誤。
+#[tokio::test]
+async fn an_installed_herdr_that_is_not_running_is_still_an_error() {
+    let home = tempfile::tempdir().unwrap();
+    let cli = HerdrCli::at_path(std::env::current_exe().unwrap(), Vec::new());
+    let service = start_service_for_host(unique_socket(), cli, Vec::new(), home.path().to_owned()).await;
+    let mut client = TestClient::connect(&service).await;
+    client
+        .request(json!({"type": "hello", "request_id": "hello", "protocol_version": 1, "app_version": "0.63.0", "accepts_herdr_state": true}))
+        .await;
+
+    let list = client.request(json!({"type": "agents.list", "request_id": "list"})).await;
+
+    assert_eq!(list["code"], "herdr_unavailable", "{list}");
 }
