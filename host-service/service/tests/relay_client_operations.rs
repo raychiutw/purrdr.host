@@ -48,7 +48,7 @@ async fn a_connection_tells_what_the_host_supports_and_whether_the_device_is_rea
 }
 
 /// 每個 (Pane, 狀態) 一個 Tab,名稱就是 Pane。
-fn panes(agents: &[(&str, &str)]) -> Value {
+pub(crate) fn panes(agents: &[(&str, &str)]) -> Value {
     let tabs: Vec<Value> = agents
         .iter()
         .map(|(pane, _)| json!({"tab_id": format!("{pane}-tab"), "workspace_id": "w1", "label": pane}))
@@ -247,10 +247,10 @@ async fn watching_ends_with_the_connection(way: Way) {
 }
 
 /// 主機的家目錄;`w1:p1` 的對話紀錄在這裡。
-struct Home(TempDir);
+pub(crate) struct Home(TempDir);
 
 impl Home {
-    fn new() -> Home {
+    pub(crate) fn new() -> Home {
         Home(tempfile::tempdir().unwrap())
     }
 
@@ -265,11 +265,11 @@ impl Home {
         }
     }
 
-    fn transcript(&self) -> PathBuf {
+    pub(crate) fn transcript(&self) -> PathBuf {
         self.0.path().join(".claude/projects/-Users-demo-Projects-ledger/session-w1-p1.jsonl")
     }
 
-    fn write(&self, lines: &str) {
+    pub(crate) fn write(&self, lines: &str) {
         self.write_for("w1:p1", lines);
     }
 
@@ -290,7 +290,7 @@ fn append(path: &Path, lines: &str) {
     file.write_all(lines.as_bytes()).unwrap();
 }
 
-fn user(id: &str, text: &str) -> String {
+pub(crate) fn user(id: &str, text: &str) -> String {
     json!({"type": "user", "uuid": id, "timestamp": "2026-12-03T01:00:00.000Z", "message": {"role": "user", "content": text}}).to_string() + "\n"
 }
 
@@ -298,7 +298,7 @@ fn user_lines(ids: std::ops::Range<usize>) -> String {
     ids.map(|id| user(&format!("m{id}"), "一句")).collect()
 }
 
-fn ids(messages: &[Message]) -> Vec<&str> {
+pub(crate) fn ids(messages: &[Message]) -> Vec<&str> {
     messages.iter().map(|message| message.id.as_str()).collect()
 }
 
@@ -306,14 +306,14 @@ async fn next_change(conversation: &mut Conversation) -> ConversationChange {
     within(conversation.next()).await.expect("還連著").unwrap()
 }
 
-async fn replaced(conversation: &mut Conversation) -> (Vec<Message>, bool) {
+pub(crate) async fn replaced(conversation: &mut Conversation) -> (Vec<Message>, bool) {
     match next_change(conversation).await {
         ConversationChange::Replaced { messages, has_older } => (messages, has_older),
         other => panic!("應該整份換掉:{other:?}"),
     }
 }
 
-async fn newer(conversation: &mut Conversation) -> Vec<Message> {
+pub(crate) async fn newer(conversation: &mut Conversation) -> Vec<Message> {
     match next_change(conversation).await {
         ConversationChange::Newer(messages) => messages,
         other => panic!("應該接在後面:{other:?}"),
@@ -327,11 +327,11 @@ async fn older(conversation: &mut Conversation) -> (Vec<Message>, bool) {
     }
 }
 
-async fn host_with_conversation(home: &Home) -> RelayHost {
+pub(crate) async fn host_with_conversation(home: &Home) -> RelayHost {
     RelayHost::start_with(herdr_with(&[("w1:p1", "idle")]).await, home.configure()).await
 }
 
-async fn open_first(connection: &Connection) -> Conversation {
+pub(crate) async fn open_first(connection: &Connection) -> Conversation {
     let chats = within(connection.chats()).await.unwrap();
     connection.conversation(chats[0].conversation.as_ref().unwrap())
 }
@@ -427,7 +427,7 @@ async fn herdr_for_prompts() -> FakeHerdr {
     herdr
 }
 
-async fn first_chat(connection: &Connection) -> Chat {
+pub(crate) async fn first_chat(connection: &Connection) -> Chat {
     within(connection.chats()).await.unwrap().remove(0)
 }
 
@@ -532,7 +532,7 @@ pub(crate) async fn herdr_for_stopping(agent: &str, screens: &[&str]) -> FakeHer
     herdr
 }
 
-fn sent_keys(herdr: &FakeHerdr) -> Vec<Value> {
+pub(crate) fn sent_keys(herdr: &FakeHerdr) -> Vec<Value> {
     let requests = herdr.requests().into_iter();
     requests
         .filter(|request| request["method"] == "pane.send_keys")

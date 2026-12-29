@@ -21,6 +21,7 @@ use crate::error::Error;
 use crate::folders::{self, FolderListing};
 use crate::host::{Effect, Host, Request, Subscription, TELLS, Tell};
 use crate::launch_options::{self, LaunchOptions, PermissionModes};
+use crate::message::{OutputId, WorkflowId};
 use crate::new_chat::{self, AgentKind, AgentLaunch, AvailableAgent, Discarded, Launched, NewTab};
 use crate::other_sources::{self, OtherChatUpdates, OtherChats};
 use crate::requests::{self, AnswerOutcome, Decision, Reply, RequestId, Requests};
@@ -31,7 +32,9 @@ use crate::status::{ConnectionStatus, ConnectionStatuses, Trouble};
 use crate::stop::{self, ForceStopOutcome, StopReport};
 use crate::tabs;
 use crate::terminal::{Terminal, TerminalSize};
+use crate::tool_output::{self, OutputPage};
 use crate::usage::{self, ContextUsage, PlanUsage};
+use crate::workflows::WorkflowUpdates;
 use crate::workspaces::{self, PaneId, Workspace, WorkspaceId, WorkspaceUpdates};
 use crate::worktrees::{self, GitProject, WorktreeError};
 
@@ -263,6 +266,21 @@ impl Connection {
     /// 停止 Agent 這一輪。不自動重送:[`Error::OutcomeUnknown`] 時先看聊天的狀態再決定。
     pub async fn stop(&self, chat: &Chat) -> Result<StopReport, Error> {
         stop::stop(&self.host, chat).await
+    }
+
+    /// 停止 Agent 在背景交代的 Agent,不停它自己這一輪。背景指令停不掉,還剩幾個看 [`StopReport::background_commands`]。不自動重送:[`Error::OutcomeUnknown`] 時先看聊天的狀態再決定。
+    pub async fn stop_background(&self, chat: &Chat) -> Result<StopReport, Error> {
+        stop::stop_background(&self.host, chat).await
+    }
+
+    /// 跟著對話裡啟動的一個 workflow 的進度。`conversation` 是啟動它的那個對話。
+    pub fn workflow(&self, conversation: &ConversationId, workflow: &WorkflowId) -> WorkflowUpdates {
+        WorkflowUpdates::start(self.host.clone(), conversation.clone(), workflow.clone())
+    }
+
+    /// 讀一頁工具結果的全文,`from` 先給 0,之後給 [`OutputPage::next`]。`conversation` 是有這個結果的那個對話。
+    pub async fn tool_output(&self, conversation: &ConversationId, output: &OutputId, from: u64) -> Result<OutputPage, Error> {
+        tool_output::read(&self.host, conversation, output, from).await
     }
 
     /// 對停不下來的 Agent 的 Pane 送一次 Ctrl-C。和 [`Connection::stop`] 不同:可能連 Agent 程式一起結束,聊天就不在了,先問過使用者。
@@ -1260,6 +1278,40 @@ mod tests {
         assert_eq!(usage.limits.len(), 1, "不認得的週期不猜");
         assert_eq!((usage.limits[0].period, usage.limits[0].used_percentage), (crate::UsagePeriod::Month, 2.5));
         assert_eq!(usage.account, None, "沒有 email 認不出是誰的方案");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn workflows_and_full_outputs_are_not_asked_of_a_host_without_them() {
+        let (_relay, connection, mut host) = connected().await;
+        let session = json!({"source": "herdr:claude", "agent": "claude", "kind": "id", "value": "s"});
+        let conversation = ConversationId::of(&serde_json::from_value(session).unwrap());
+
+        let full = connection.tool_output(&conversation, &OutputId("o".to_owned()), 0).await;
+        assert_eq!(full, Err(Error::HostTooOld));
+        let mut progress = connection.workflow(&conversation, &WorkflowId("w".to_owned()));
+        assert_eq!(progress.next().await, Some(Err(Error::HostTooOld)));
+
+        nothing_was_sent(&connection, &mut host).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_background_of_a_chat_that_is_gone_is_not_stopped() {
+        let (_relay, connection, mut host) = connected_with("0.30.0", &["agent_stop"]).await;
+        let listing = list(&connection);
+        let asked = host.request().await;
+        host.reply(agents(&asked, "idle")).await;
+        let chat = listing.await.unwrap().unwrap().remove(0);
+
+        let gone = async {
+            let asked = host.request().await;
+            assert_eq!(asked["type"], "agents.list");
+            host.reply(json!({"type": "agents.list.result", "request_id": asked["request_id"], "workspaces": [], "agents": []}))
+                .await;
+        };
+        let (stopped, ()) = tokio::join!(connection.stop_background(&chat), gone);
+
+        assert_eq!(stopped, Err(Error::ChatChanged));
+        nothing_was_sent(&connection, &mut host).await;
     }
 
     #[tokio::test(start_paused = true)]

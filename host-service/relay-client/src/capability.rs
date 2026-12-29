@@ -64,6 +64,10 @@ pub enum Capability {
     Ultracode,
     /// 讀取方案用量與 Context 用量。
     Usage,
+    /// 讀取 workflow 的進度。
+    Workflows,
+    /// 讀取只有摘錄的工具結果的全文。
+    ToolOutput,
 }
 
 /// 怎麼看出主機有沒有一項功能。
@@ -105,6 +109,8 @@ impl Capability {
             Capability::SwitchWhileWorking => Sign::Feature("agent_controls_switch_working"),
             Capability::Ultracode => Sign::Feature("agent_controls_ultracode"),
             Capability::Usage => Sign::Since(0, 19, 0),
+            Capability::Workflows => Sign::Feature("workflow_parsed"),
+            Capability::ToolOutput => Sign::Feature("paged_tool_output"),
         }
     }
 }

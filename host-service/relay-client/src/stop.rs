@@ -30,24 +30,53 @@ pub enum StopOutcome {
     NeedsAnswer,
     /// 沒有停下來,或主機看不出它在做什麼;到終端機處理。
     NotStopped,
+    /// 主機不會停這種 Agent 的背景工作,什麼都沒送。只有 [`Connection::stop_background`](crate::Connection::stop_background) 會有。
+    Unsupported,
 }
 
 pub(crate) async fn stop(host: &Host, chat: &Chat) -> Result<StopReport, Error> {
     host.may_write()?;
     host.require(Capability::Stop)?;
-    let stop = |request_id| {
-        ClientMessage::AgentStop(AgentStop {
-            request_id,
-            pane_id: chat.id.0.clone(),
-            target: AgentStopTarget::Turn,
-            expected_session: chat.session(),
-        })
-    };
-    let result = match host.request(stop).await? {
-        ServerMessage::AgentStopResult(result) => result,
+    let mut report = match host.request(asking(chat, AgentStopTarget::Turn)).await? {
+        ServerMessage::AgentStopResult(result) => report(&result),
         ServerMessage::ErrorMessage(error) => return Err(Error::of_change(&error, Error::of_host)),
         _ => return Err(Error::OutcomeUnknown),
     };
+    if report.outcome == StopOutcome::Unsupported {
+        report.outcome = interrupt(host, chat).await?;
+    }
+    Ok(report)
+}
+
+pub(crate) async fn stop_background(host: &Host, chat: &Chat) -> Result<StopReport, Error> {
+    host.may_write()?;
+    host.require(Capability::Stop)?;
+    if chat.session().is_none() {
+        same_conversation(chat, &current(host, chat).await?)?;
+    }
+    match host
+        .change(Capability::Stop, REQUEST_TIMEOUT, Error::HostTooOld, asking(chat, AgentStopTarget::Background))
+        .await?
+    {
+        ServerMessage::AgentStopResult(result) => Ok(report(&result)),
+        _ => Err(Error::OutcomeUnknown),
+    }
+}
+
+fn asking(chat: &Chat, target: AgentStopTarget) -> impl FnOnce(String) -> ClientMessage {
+    let (pane_id, expected_session) = (chat.id.0.clone(), chat.session());
+    move |request_id| {
+        ClientMessage::AgentStop(AgentStop {
+            request_id,
+            pane_id,
+            target,
+            expected_session,
+        })
+    }
+}
+
+fn report(result: &AgentStopResult) -> StopReport {
+    let count = |count: Option<i64>| count.and_then(|count| u64::try_from(count).ok());
     let outcome = match result.outcome {
         AgentStopOutcome::Stopped => StopOutcome::Stopped,
         AgentStopOutcome::Accepted => StopOutcome::Requested,
@@ -55,13 +84,8 @@ pub(crate) async fn stop(host: &Host, chat: &Chat) -> Result<StopReport, Error> 
         AgentStopOutcome::BackgroundOnly => StopOutcome::OnlyBackground,
         AgentStopOutcome::Blocked => StopOutcome::NeedsAnswer,
         AgentStopOutcome::NotStopped | AgentStopOutcome::Unreadable | AgentStopOutcome::Unrecognized => StopOutcome::NotStopped,
-        AgentStopOutcome::Unsupported => interrupt(host, chat).await?,
+        AgentStopOutcome::Unsupported => StopOutcome::Unsupported,
     };
-    Ok(report(outcome, &result))
-}
-
-fn report(outcome: StopOutcome, result: &AgentStopResult) -> StopReport {
-    let count = |count: Option<i64>| count.and_then(|count| u64::try_from(count).ok());
     StopReport {
         outcome,
         background_agents: count(result.background_agents),

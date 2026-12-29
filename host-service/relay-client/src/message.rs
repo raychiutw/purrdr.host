@@ -41,6 +41,10 @@ pub enum Part {
         failed: bool,
         /// 文字只是摘錄。
         truncated: bool,
+        /// 只有摘錄的結果才有:以 [`Connection::tool_output`](crate::Connection::tool_output) 讀全文;主機太舊時是空的。
+        full: Option<OutputId>,
+        /// 這是 [`Part::Delegation`] 的結果時,主機看出來的;主機太舊時是空的。
+        delegation: Option<DelegationResult>,
     },
     /// 使用者訊息附的圖片張數。
     Images(u64),
@@ -55,6 +59,7 @@ pub enum Part {
     /// 交給另一個 Agent 或 workflow 做。
     Delegation {
         call: Option<String>,
+        kind: DelegationKind,
         title: Option<String>,
         detail: Option<String>,
         agent: Option<String>,
@@ -64,6 +69,9 @@ pub enum Part {
     },
     /// 背景工作結束了。
     TaskEnded {
+        /// 啟動它的那次呼叫;又交代一次才做完的沒有。
+        call: Option<String>,
+        task: Option<TaskId>,
         completed: bool,
         summary: Option<String>,
         result: Option<String>,
@@ -98,6 +106,73 @@ pub enum FileAction {
     Edited,
     /// 讀了或產生了一張圖片。
     Image,
+}
+
+/// 一個工具結果的全文在哪裡;只用來讀它,在產生這則訊息的對話裡有效。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OutputId(pub(crate) String);
+
+/// 一次 workflow 的執行;只用來讀它的進度,在啟動它的對話裡有效。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct WorkflowId(pub(crate) String);
+
+/// 一個被交代工作的 Agent;同一個 Agent 又被交代時一樣,在交代它的對話裡有效。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TaskId(pub(crate) String);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DelegationKind {
+    Agent,
+    Workflow,
+    /// 這個版本不認得的。
+    Unrecognized,
+}
+
+/// 委派的工具結果說了什麼。沒有 `task` 的對不到之後的事。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DelegationResult {
+    /// 在背景執行,之後另有 [`Part::TaskEnded`]。
+    Started {
+        task: Option<TaskId>,
+    },
+    WorkflowStarted(WorkflowId),
+    Completed {
+        task: Option<TaskId>,
+        report: Option<String>,
+    },
+    /// 又交代一個先前的 Agent 在背景繼續做;這次呼叫本身不是 [`Part::Delegation`]。
+    Resumed {
+        task: Option<TaskId>,
+    },
+    /// 主機看不懂;顯示原文。
+    Unrecognized,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireDelegation {
+    outcome: String,
+    agent_id: Option<String>,
+    resumed_agent_id: Option<String>,
+    run_id: Option<String>,
+    report: Option<String>,
+}
+
+impl From<WireDelegation> for DelegationResult {
+    fn from(wire: WireDelegation) -> Self {
+        let task = wire.agent_id.map(TaskId);
+        match (wire.outcome.as_str(), wire.run_id) {
+            ("async_launched", _) => DelegationResult::Started { task },
+            ("workflow_launched", Some(run)) => DelegationResult::WorkflowStarted(WorkflowId(run)),
+            ("completed", _) => DelegationResult::Completed { task, report: wire.report },
+            ("resumed", _) => DelegationResult::Resumed {
+                task: wire.resumed_agent_id.map(TaskId),
+            },
+            _ => DelegationResult::Unrecognized,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -149,6 +224,8 @@ enum WirePart {
         is_error: bool,
         #[serde(default)]
         truncated: bool,
+        source: Option<String>,
+        delegation: Option<WireDelegation>,
     },
     Skill {
         name: String,
@@ -164,6 +241,8 @@ enum WirePart {
     },
     Delegation {
         call_id: Option<String>,
+        #[serde(default)]
+        kind: String,
         title: Option<String>,
         detail: Option<String>,
         agent_type: Option<String>,
@@ -172,6 +251,8 @@ enum WirePart {
         is_background: bool,
     },
     TaskNotification {
+        call_id: Option<String>,
+        task_id: Option<String>,
         status: String,
         summary: Option<String>,
         result: Option<String>,
@@ -194,12 +275,12 @@ enum WirePart {
     },
 }
 
-/// 主機送來的一頁;背景子 Agent 自己的訊息不屬於這個對話,略過。
-pub(crate) fn messages(texts: &[String]) -> Vec<Message> {
+/// 主機送來的一頁。`of_subagent` 是假的時,背景子 Agent 自己的訊息不屬於這個對話,略過。
+pub(crate) fn messages(texts: &[String], of_subagent: bool) -> Vec<Message> {
     texts
         .iter()
         .filter_map(|text| serde_json::from_str::<WireMessage>(text).ok())
-        .filter(|message| !message.is_sidechain)
+        .filter(|message| of_subagent || !message.is_sidechain)
         .map(message)
         .collect()
 }
@@ -248,11 +329,15 @@ fn part(value: Value) -> Part {
             text,
             is_error,
             truncated,
+            source,
+            delegation,
         } => Part::ToolResult {
             call: call_id,
             text,
             failed: is_error,
             truncated,
+            full: source.filter(|_| truncated).map(OutputId),
+            delegation: delegation.map(DelegationResult::from),
         },
         WirePart::Skill { name } => Part::Skill(name),
         WirePart::Note { text } => Part::Note(text),
@@ -264,6 +349,7 @@ fn part(value: Value) -> Part {
         WirePart::Images { count } => Part::Images(count),
         WirePart::Delegation {
             call_id,
+            kind,
             title,
             detail,
             agent_type,
@@ -272,13 +358,26 @@ fn part(value: Value) -> Part {
             is_background,
         } => Part::Delegation {
             call: call_id,
+            kind: match kind.as_str() {
+                "subagent" => DelegationKind::Agent,
+                "workflow" => DelegationKind::Workflow,
+                _ => DelegationKind::Unrecognized,
+            },
             title,
             detail,
             agent: agent_type,
             model: model_display.or(model),
             background: is_background,
         },
-        WirePart::TaskNotification { status, summary, result } => Part::TaskEnded {
+        WirePart::TaskNotification {
+            call_id,
+            task_id,
+            status,
+            summary,
+            result,
+        } => Part::TaskEnded {
+            call: call_id,
+            task: task_id.map(TaskId),
             completed: status == "completed",
             summary,
             result,
@@ -311,7 +410,7 @@ mod tests {
     use super::*;
 
     fn parsed(message: Value) -> Vec<Part> {
-        messages(&[message.to_string()]).remove(0).parts
+        messages(&[message.to_string()], false).remove(0).parts
     }
 
     #[test]
@@ -349,6 +448,7 @@ mod tests {
                 },
                 Part::Delegation {
                     call: None,
+                    kind: DelegationKind::Agent,
                     title: None,
                     detail: None,
                     agent: None,
@@ -374,11 +474,38 @@ mod tests {
     }
 
     #[test]
+    fn what_a_delegation_led_to_is_told_and_only_an_excerpt_can_be_read_in_full() {
+        let results = json!({"id": "m1", "role": "user", "parts": [
+            {"type": "toolResult", "callId": "w1", "text": "", "isError": false, "delegation": {"outcome": "workflow_launched", "runId": "wf_1"}},
+            {"type": "toolResult", "callId": "w2", "text": "", "isError": false, "delegation": {"outcome": "workflow_launched"}},
+            {"type": "toolResult", "callId": "t1", "text": "", "isError": false, "truncated": true, "source": "s"},
+            {"type": "toolResult", "callId": "t2", "text": "", "isError": false, "source": "s"}
+        ]});
+        let told: Vec<_> = parsed(results)
+            .into_iter()
+            .map(|part| match part {
+                Part::ToolResult { full, delegation, .. } => (full, delegation),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                (None, Some(DelegationResult::WorkflowStarted(WorkflowId("wf_1".to_owned())))),
+                (None, Some(DelegationResult::Unrecognized)),
+                (Some(OutputId("s".to_owned())), None),
+                (None, None),
+            ]
+        );
+    }
+
+    #[test]
     fn a_part_from_a_newer_host_keeps_its_message_and_subagent_messages_are_left_out() {
         let newer = json!({"id": "m1", "role": "assistant", "parts": [{"type": "hologram"}, {"type": "text", "text": "好"}]});
         assert_eq!(parsed(newer), [Part::Unsupported, Part::Text("好".to_owned())]);
 
         let subagent = json!({"id": "m2", "role": "assistant", "isSidechain": true, "parts": []});
-        assert_eq!(messages(&[subagent.to_string()]), []);
+        assert_eq!(messages(&[subagent.to_string()], false), []);
+        assert_eq!(messages(&[subagent.to_string()], true).len(), 1, "讀子 Agent 自己的對話時就是要這些");
     }
 }

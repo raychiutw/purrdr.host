@@ -1,8 +1,8 @@
 //! 一個對話:先給最近的內容,之後推送新的,往前翻用分頁(ADR-0024)。
 
 use purrdr_protocol::{
-    AgentSession, ClientMessage, ConversationClose, ConversationOlder, ConversationOpen, ConversationPage, ServerMessage, SessionReference, TranscriptLocate,
-    TranscriptLocateResult, TranscriptStreamEnd,
+    AgentSession, ClientMessage, ConversationClose, ConversationOlder, ConversationOpen, ConversationPage, ConversationSubagent, ErrorCode, ServerMessage,
+    SessionReference, TranscriptLocate, TranscriptLocateResult, TranscriptStreamEnd,
 };
 use tokio::sync::mpsc;
 
@@ -26,9 +26,26 @@ enum Identity {
     },
     /// 主機給這條連線的參照,不解讀。
     Reference(String),
+    /// `parent` 裡的一次呼叫交代的 Agent。
+    Subagent {
+        parent: Box<ConversationId>,
+        call: String,
+    },
 }
 
 impl ConversationId {
+    /// 這個對話裡的一次 [`Part::Delegation`](crate::Part::Delegation) 交代的 Agent 自己的對話,`call` 是那次呼叫;和一般對話一樣用 [`Connection::conversation`](crate::Connection::conversation) 讀。
+    pub fn of_agent_called_by(&self, call: &str) -> Self {
+        ConversationId(Identity::Subagent {
+            parent: Box::new(self.clone()),
+            call: call.to_owned(),
+        })
+    }
+
+    fn is_subagent(&self) -> bool {
+        matches!(self.0, Identity::Subagent { .. })
+    }
+
     pub(crate) fn of(session: &AgentSession) -> Self {
         ConversationId(Identity::Session {
             kind: session.kind.clone(),
@@ -44,7 +61,7 @@ impl ConversationId {
     pub(crate) fn session(&self) -> Option<&str> {
         match &self.0 {
             Identity::Session { value, .. } => Some(value),
-            Identity::Reference(_) => None,
+            Identity::Reference(_) | Identity::Subagent { .. } => None,
         }
     }
 }
@@ -164,9 +181,45 @@ impl Follow for Reader {
 
 /// 要讀 herdr 的對話之前,每條連線都得先問過一次紀錄在哪裡。
 pub(crate) async fn locate(host: &Host, id: &ConversationId) -> Result<Located, Error> {
-    match &id.0 {
-        Identity::Session { .. } => Ok(Located::Path(locate_record(host, id).await?.path)),
-        Identity::Reference(reference) => Ok(Located::Reference(reference.clone())),
+    let mut calls = Vec::new();
+    let mut root = id;
+    while let Identity::Subagent { parent, call } = &root.0 {
+        calls.push(call);
+        root = parent;
+    }
+    if let (Identity::Reference(reference), []) = (&root.0, &calls[..]) {
+        return Ok(Located::Reference(reference.clone()));
+    }
+    let mut path = locate_record(host, root).await?.path;
+    for call in calls.into_iter().rev() {
+        path = locate_subagent(host, path, call).await?;
+    }
+    Ok(Located::Path(path))
+}
+
+/// 對話紀錄的路徑;其他來源的對話沒有。
+pub(crate) async fn locate_path(host: &Host, id: &ConversationId) -> Result<String, Error> {
+    match locate(host, id).await? {
+        Located::Path(path) => Ok(path),
+        Located::Reference(_) => Err(Error::ConversationUnavailable),
+    }
+}
+
+async fn locate_subagent(host: &Host, parent: String, call: &str) -> Result<String, Error> {
+    let locate = |request_id| {
+        ClientMessage::ConversationSubagent(ConversationSubagent {
+            request_id,
+            path: parent,
+            call_id: call.to_owned(),
+            agent_id: None,
+            known_checksum: None,
+        })
+    };
+    match host.request(locate).await? {
+        ServerMessage::ConversationSubagentResult(located) => located.subagent_path.ok_or(Error::ConversationUnavailable),
+        ServerMessage::ErrorMessage(error) if error.code == ErrorCode::InvalidMessage => Err(Error::ConversationUnavailable),
+        ServerMessage::ErrorMessage(error) => Err(Error::of_host(&error)),
+        _ => Err(Error::ConnectionFailed),
     }
 }
 
@@ -216,7 +269,7 @@ impl Reader {
     }
 
     async fn show(&mut self, page: ConversationPage, outlet: &mut Outlet<ConversationChange>) {
-        let messages = messages(&page.messages);
+        let messages = messages(&page.messages, self.id.is_subagent());
         if page.cursor.is_some() {
             self.cursor = page.cursor;
         }
@@ -254,7 +307,7 @@ impl Reader {
         }
         self.older_cursor = page.older_cursor;
         let has_older = self.older_cursor.is_some();
-        let messages = messages(&page.messages);
+        let messages = messages(&page.messages, self.id.is_subagent());
         outlet.publish(ConversationChange::Older { messages, has_older }).await;
         Ok(true)
     }

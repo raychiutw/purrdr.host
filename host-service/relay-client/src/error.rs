@@ -128,6 +128,8 @@ pub enum Error {
     ActionUnsupported,
     /// 這個聊天所在的工具現在不能用:沒有啟動、要重新連接,或版本不支援。
     SourceUnavailable,
+    /// 對話紀錄裡已經沒有這段工具輸出,或它被改過。
+    OutputGone,
     /// 主機上找不到這種 Agent 的程式或設定。
     AgentNotInstalled,
     /// 這種 Agent 在主機上沒有以有方案的帳號登入。
@@ -346,6 +348,7 @@ impl std::fmt::Display for Error {
             Error::HerdrTooOld => "herdr on the host is too old for this; update herdr there, then try again.",
             Error::ActionUnsupported => "This chat does not run in herdr, so nothing was done; do this in the app it runs in.",
             Error::SourceUnavailable => "The app this chat runs in is not available on the host right now; open it there, or connect it to Purrdr again, then try again.",
+            Error::OutputGone => "The host no longer has this output; reload the conversation.",
             Error::AgentNotInstalled => "This agent was not found on the host; install it there, then try again.",
             Error::AgentNotSignedIn => "This agent is not signed in with a plan on the host; sign in there, then try again.",
             Error::UsageUnsupported => "The host cannot read plan usage for this agent.",
